@@ -270,7 +270,7 @@ func BuildHandler(opts Options) (*Result, error) {
 	// Best-effort file handler.
 	if !opts.FileDisabled && (opts.LogsDir != "" || opts.FilePath != "") {
 		var path string
-		var f *os.File
+		var f io.WriteCloser
 		var err error
 		if opts.FilePath != "" {
 			// Explicit path: use it directly, no rotation.
@@ -281,10 +281,9 @@ func BuildHandler(opts Options) (*Result, error) {
 				f, err = os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 			}
 		} else {
-			path, f, err = openDailyLogFile(
-				opts.LogsDir, now(),
-				opts.MaxFileBytes, opts.KeepRotated,
-			)
+			daily := &dailyLogFile{dir: opts.LogsDir, now: now, maxBytes: opts.MaxFileBytes, keepRotated: opts.KeepRotated}
+			err = daily.open()
+			path, f = daily.path, daily
 		}
 		switch err {
 		case nil:
@@ -378,6 +377,81 @@ func newRunID() string {
 	return hex.EncodeToString(b[:])
 }
 
+// dailyLogFile is the current day's log file. It starts a new file when the day
+// changes or the file is full, because one daemon can run for months.
+type dailyLogFile struct {
+	dir         string
+	now         func() time.Time
+	maxBytes    int64
+	keepRotated int
+
+	mu   sync.Mutex
+	path string
+	file *os.File
+	size int64 // written since the last check of the file on disk
+}
+
+func (l *dailyLogFile) open() error {
+	path, file, err := openDailyLogFile(l.dir, l.now(), l.maxBytes, l.keepRotated)
+	if err != nil {
+		return err
+	}
+	l.path, l.file, l.size = path, file, 0
+	if info, err := file.Stat(); err == nil {
+		l.size = info.Size()
+	}
+	return nil
+}
+
+func (l *dailyLogFile) Write(record []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.file == nil {
+		return 0, os.ErrClosed
+	}
+	if l.size >= l.maxBytes || l.path != dailyLogPath(l.dir, l.now()) {
+		if err := l.reopen(); err != nil {
+			return 0, err
+		}
+	}
+	n, err := l.file.Write(record)
+	l.size += int64(n)
+	return n, err
+}
+
+// reopen moves to a new file. Windows cannot rename an open file, so this one is
+// closed first. Another msgvault process can still hold it, and then the log
+// continues in the same file until it has grown by another maxBytes.
+func (l *dailyLogFile) reopen() error {
+	previous := l.path
+	_ = l.file.Close()
+	if err := l.open(); err == nil {
+		return nil
+	}
+	file, err := os.OpenFile(previous, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		l.file = nil
+		return fmt.Errorf("reopen log file: %w", err)
+	}
+	l.file, l.size = file, 0
+	return nil
+}
+
+func (l *dailyLogFile) Close() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.file == nil {
+		return nil
+	}
+	err := l.file.Close()
+	l.file = nil
+	return err
+}
+
+func dailyLogPath(dir string, now time.Time) string {
+	return filepath.Join(dir, fmt.Sprintf("msgvault-%s.log", now.UTC().Format("2006-01-02")))
+}
+
 // openDailyLogFile opens (or creates) <dir>/msgvault-YYYY-MM-DD.log
 // in append mode. If the file already exists and exceeds maxBytes,
 // it is rotated out to a numbered sibling (.1, .2, ...) before
@@ -389,10 +463,7 @@ func openDailyLogFile(
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", nil, fmt.Errorf("mkdir logs dir: %w", err)
 	}
-	name := fmt.Sprintf(
-		"msgvault-%s.log", now.UTC().Format("2006-01-02"),
-	)
-	path := filepath.Join(dir, name)
+	path := dailyLogPath(dir, now)
 
 	if fi, err := os.Stat(path); err == nil && fi.Size() >= maxBytes {
 		if rotErr := rotate(path, keepRotated); rotErr != nil {
