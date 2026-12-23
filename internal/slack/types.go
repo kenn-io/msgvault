@@ -131,10 +131,11 @@ type Edited struct {
 // attachment"). Bots and integrations often carry their entire content here
 // with an empty message text; user messages get them as link unfurls.
 type LegacyAttachment struct {
-	Fallback string `json:"fallback"` // required plain-text summary
-	Pretext  string `json:"pretext"`
-	Title    string `json:"title"`
-	Text     string `json:"text"`
+	Blocks   []Block `json:"blocks"`
+	Fallback string  `json:"fallback"` // required plain-text summary
+	Pretext  string  `json:"pretext"`
+	Title    string  `json:"title"`
+	Text     string  `json:"text"`
 	Fields   []struct {
 		Title string `json:"title"`
 		Value string `json:"value"`

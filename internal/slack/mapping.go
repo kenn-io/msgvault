@@ -155,24 +155,49 @@ type payloadSource struct {
 }
 
 // payloadSources returns the raw texts of a message's legacy attachments and
-// Block Kit blocks, in body order. Per attachment, the mandatory fallback
-// summary replaces the individual parts except the fields. Slack defines the
+// Block Kit blocks, in body order. Attachment blocks take precedence
+// over the fallback summary, which otherwise replaces all but the fields. Slack defines the
 // fallback and field titles as plain text, and field values as mrkdwn only
 // when mrkdwn_in lists "fields". rich_text blocks are skipped (they duplicate
 // the message text field).
 func payloadSources(m *Message) []payloadSource {
 	var src []payloadSource
 	add := func(textType, text string) {
-		src = append(src, payloadSource{Type: textType, Text: text})
+		if strings.TrimSpace(text) != "" {
+			src = append(src, payloadSource{Type: textType, Text: text})
+		}
+	}
+	addBlocks := func(blocks []Block) {
+		for i := range blocks {
+			b := &blocks[i]
+			switch b.Type {
+			case "section", "header":
+				if b.Text != nil {
+					add(b.Text.Type, b.Text.Text)
+				}
+				for _, f := range b.Fields {
+					add(f.Type, f.Text)
+				}
+			case "context":
+				for _, e := range b.Elements {
+					add(e.Type, e.Text)
+				}
+			}
+		}
 	}
 	for i := range m.Attachments {
 		a := &m.Attachments[i]
-		if a.Fallback != "" {
-			add("plain_text", a.Fallback)
-		} else {
+		start := len(src)
+		addBlocks(a.Blocks)
+		fallback := a.Fallback
+		if fallback == "" {
 			add("mrkdwn", a.Pretext)
 			add("mrkdwn", a.Title)
 			add("mrkdwn", a.Text)
+		} else if len(src) > start {
+			fallback = ""
+		} else {
+			add("plain_text", fallback)
 		}
 		valueType := "plain_text"
 		if slices.Contains(a.MrkdwnIn, "fields") {
@@ -183,29 +208,14 @@ func payloadSources(m *Message) []payloadSource {
 				Type:     valueType,
 				Text:     f.Value,
 				label:    f.Title,
-				fallback: a.Fallback,
+				fallback: fallback,
 			})
 		}
 		if a.Fallback == "" {
 			add("mrkdwn", a.Footer)
 		}
 	}
-	for i := range m.Blocks {
-		b := &m.Blocks[i]
-		switch b.Type {
-		case "section", "header":
-			if b.Text != nil {
-				add(b.Text.Type, b.Text.Text)
-			}
-			for _, f := range b.Fields {
-				add(f.Type, f.Text)
-			}
-		case "context":
-			for _, e := range b.Elements {
-				add(e.Type, e.Text)
-			}
-		}
-	}
+	addBlocks(m.Blocks)
 	return src
 }
 

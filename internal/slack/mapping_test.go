@@ -168,6 +168,16 @@ func TestPayloadTextExtraction(t *testing.T) {
 	t.Parallel()
 	lookup := func(string) string { return "" }
 
+	t.Run("attachment blocks replace the preview fallback", func(t *testing.T) {
+		const blob = `{"attachments":[{"fallback":"[no preview available]","blocks":[
+			{"type":"header","text":{"type":"plain_text","text":"Deploy failed"}},
+			{"type":"section","text":{"type":"mrkdwn","text":"Rollback started by <@U123>"}}
+		]}]}`
+		var m Message
+		require.NoError(t, json.Unmarshal([]byte(blob), &m))
+		assert.Equal(t, "Deploy failed\nRollback started by @U123", payloadText(&m, lookup))
+	})
+
 	t.Run("fallback wins per attachment", func(t *testing.T) {
 		m := Message{Attachments: []LegacyAttachment{
 			{Fallback: "Build #42 failed", Title: "ignored", Text: "ignored too"},
