@@ -5,55 +5,13 @@ import (
 	"encoding/json/v2"
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"go.kenn.io/msgvault/internal/store"
 )
 
-// Store sender keys inside the strict assumptions so older importers reject
-// chats whose message IDs depend on a rename.
-type textChatSettings struct {
-	textAssumptions
-	Senders map[string]string `json:"senders,omitempty"`
-}
-
-func matchTextSenders(ctx context.Context, st *store.Store, sourceID int64, opts TextOptions, rows []textRecord, settings textChatSettings, existing bool) ([]byte, error) {
-	senders := settings.Senders
-	present := make(map[string]bool)
-	unknown := false
-	for _, row := range rows {
-		if row.Sender != "" && row.Sender != opts.Me {
-			present[row.Sender] = true
-			unknown = unknown || senders[row.Sender] == ""
-		}
-	}
-	if unknown && existing {
-		if err := matchTextOverlap(ctx, st, sourceID, opts, rows, present, senders); err != nil {
-			return nil, err
-		}
-	}
-	for label := range present {
-		if senders[label] == "" {
-			senders[label] = label
-		}
-	}
-	raw, err := json.Marshal(settings)
-	if err != nil {
-		return nil, err
-	}
-	// Labels appearing together in one export belong to distinct senders.
-	uses := make(map[string]int)
-	for label := range present {
-		uses[senders[label]]++
-	}
-	for label := range present {
-		if uses[senders[label]] > 1 {
-			senders[label] = label
-		}
-	}
-	return raw, nil
-}
-
-func textNoticeReplacer(senders map[string]string) *strings.Replacer {
+func textNoticeReplacer(senders map[string]string) func(string) string {
 	var labels []string
 	for label, original := range senders {
 		if label != original {
@@ -61,34 +19,58 @@ func textNoticeReplacer(senders map[string]string) *strings.Replacer {
 		}
 	}
 	slices.SortFunc(labels, func(a, b string) int { return len(b) - len(a) })
-	var pairs []string
-	for _, label := range labels {
-		pairs = append(pairs, label, senders[label])
+	return func(body string) string {
+		if len(labels) == 0 {
+			return body
+		}
+		var out strings.Builder
+		start := 0
+		for i := range body {
+			if i < start {
+				continue
+			}
+			before, _ := utf8.DecodeLastRuneInString(body[:i])
+			if unicode.IsLetter(before) || unicode.IsDigit(before) {
+				continue
+			}
+			for _, label := range labels {
+				if !strings.HasPrefix(body[i:], label) {
+					continue
+				}
+				end := i + len(label)
+				after, _ := utf8.DecodeRuneInString(body[end:])
+				if unicode.IsLetter(after) || unicode.IsDigit(after) {
+					continue
+				}
+				out.WriteString(body[start:i])
+				out.WriteString(senders[label])
+				start = end
+				break
+			}
+		}
+		out.WriteString(body[start:])
+		return out.String()
 	}
-	return strings.NewReplacer(pairs...)
 }
 
-func matchTextOverlap(ctx context.Context, st *store.Store, sourceID int64, opts TextOptions, rows []textRecord, present map[string]bool, senders map[string]string) error {
-	// Count identical lines once. A shared line can't identify a sender.
+// Blank out keys shared by different senders in either history.
+func recordTextSender(index map[string]string, key, sender string) {
+	if prev, ok := index[key]; ok && prev != sender {
+		sender = ""
+	}
+	index[key] = sender
+}
+
+func matchTextOverlap(ctx context.Context, st *store.Store, sourceID int64, opts TextOptions, rows []textRecord, senders map[string]string) error {
 	lines := make(map[string]string)
 	for _, row := range rows {
-		if !present[row.Sender] {
-			continue
-		}
-		key := textHash(row.WallTime, row.Precision, row.Body)
-		if prev, ok := lines[key]; ok && prev != row.Sender {
-			lines[key] = ""
-		} else {
-			lines[key] = row.Sender
+		if senders[row.Sender] != "" {
+			recordTextSender(lines, textHash(row.WallTime, row.Precision, row.Body), row.Sender)
 		}
 	}
-	// Require two distinct matching lines and a one-to-one mapping.
-	type candidate struct {
-		original, firstLine string
-		confirmed, conflict bool
-	}
-	matches := make(map[string]candidate)
-	claimed := make(map[string]string)
+	archived := make(map[string]string)
+	originals := make(map[string]bool)
+	repeated := make(map[string]bool)
 	var after int64
 	for {
 		batch, err := st.ScanArchivedRawMessagesForConversation(ctx, sourceID, textChatKey(opts.ChatID), "whatsapp_txt", after, 500)
@@ -100,45 +82,48 @@ func matchTextOverlap(ctx context.Context, st *store.Store, sourceID int64, opts
 		}
 		for _, msg := range batch {
 			after = msg.MessageID
-			var old textRecord
+			var old textProvenance
 			if err := json.Unmarshal(msg.RawData, &old); err != nil {
 				return err
 			}
 			if old.Sender == "" || old.Sender == opts.Me {
 				continue
 			}
-			original := senders[old.Sender]
+			original := old.OriginalSender
 			if original == "" {
 				original = old.Sender
-				senders[original] = original
 			}
+			originals[original] = true
 			line := textHash(old.WallTime, old.Precision, old.Body)
-			label := lines[line]
-			if label == "" {
-				continue
-			}
-			m := matches[label]
-			if m.original == "" {
-				m.original, m.firstLine = original, line
-			}
-			m.conflict = m.conflict || m.original != original
-			m.confirmed = m.confirmed || m.firstLine != line
-			matches[label] = m
-			if prev, ok := claimed[original]; ok && prev != label {
-				claimed[original] = ""
-			} else {
-				claimed[original] = label
+			if label := lines[line]; label != "" {
+				if label == old.Sender {
+					repeated[line] = true
+				}
+				recordTextSender(archived, line, original)
 			}
 		}
 	}
-	for label := range present {
-		if original := senders[label]; original != "" {
-			claimed[original] = ""
+	matches := make(map[string]string)
+	claimed := make(map[string]string)
+	counts := make(map[string]int)
+	known := make(map[string]bool)
+	for line, original := range archived {
+		if original == "" {
+			continue
 		}
+		label := lines[line]
+		recordTextSender(matches, label, original)
+		recordTextSender(claimed, original, label)
+		counts[label]++
+		known[label] = known[label] || repeated[line]
 	}
-	for label, m := range matches {
-		if senders[label] == "" && m.confirmed && !m.conflict && claimed[m.original] == label {
-			senders[label] = m.original
+	for label, original := range matches {
+		if original == "" || senders[original] != "" || claimed[original] != label {
+			continue
+		}
+		// A trimmed export can repeat just one previously matched message.
+		if known[label] || (!originals[label] && counts[label] >= 2) {
+			senders[label] = original
 		}
 	}
 	return nil

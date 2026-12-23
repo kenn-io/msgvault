@@ -48,10 +48,11 @@ type textProvenance struct {
 	textRecord
 	textAssumptions
 
-	FileSHA256 string `json:"file_sha256"`
-	ChatID     string `json:"chat_id"`
-	Direction  string `json:"direction"`
-	Occurrence int    `json:"occurrence"`
+	FileSHA256     string `json:"file_sha256"`
+	ChatID         string `json:"chat_id"`
+	Direction      string `json:"direction"`
+	Occurrence     int    `json:"occurrence"`
+	OriginalSender string `json:"original_sender,omitempty"`
 }
 
 // LoadText checks and parses a complete TXT before opening an archive.
@@ -151,7 +152,7 @@ func (imp *Importer) ImportText(ctx context.Context, input *TextInput) (summary 
 	notices := textNoticeReplacer(senders)
 	for i, row := range rows {
 		if row.Kind == "notice" {
-			row.Body = notices.Replace(row.Body)
+			row.Body = notices(row.Body)
 		} else if row.Sender != "" && row.Sender != opts.Me {
 			row.Sender = senders[row.Sender]
 		}
@@ -206,7 +207,11 @@ func (imp *Importer) ImportText(ctx context.Context, input *TextInput) (summary 
 				if sender.Valid {
 					members = []store.ConversationParticipantRef{{ParticipantID: sender.Int64, Role: "member"}}
 				}
-				raw, err := json.Marshal(textProvenance{row, textAssumptionsFor(opts), digest, opts.ChatID, direction, occurrences[i]})
+				provenance := textProvenance{row, textAssumptionsFor(opts), digest, opts.ChatID, direction, occurrences[i], ""}
+				if direction == "incoming" && senders[row.Sender] != row.Sender {
+					provenance.OriginalSender = senders[row.Sender]
+				}
+				raw, err := json.Marshal(provenance)
 				if err != nil {
 					return summary, err
 				}
@@ -262,18 +267,24 @@ func prepareTextChat(ctx context.Context, st *store.Store, sourceID int64, opts 
 		}
 	}
 	want := textAssumptionsFor(opts)
-	settings := textChatSettings{want, senders}
-	raw, exists := metadata["whatsapp_txt"]
-	if exists {
-		settings.textAssumptions = textAssumptions{}
-		if err := json.Unmarshal(raw, &settings, json.RejectUnknownMembers(true)); err != nil {
-			return 0, fmt.Errorf("upgrade msgvault to import this chat: %w", err)
-		}
-		if settings.textAssumptions != want {
-			return 0, errors.New("TXT chat parsing assumptions conflict; reuse the original timezone, date order, chat type and --me value, or use a different --chat-id")
+	for _, row := range rows {
+		if row.Sender != "" && row.Sender != opts.Me {
+			senders[row.Sender] = row.Sender
 		}
 	}
-	raw, err = matchTextSenders(ctx, st, sourceID, opts, rows, settings, exists)
+	if raw, ok := metadata["whatsapp_txt"]; ok {
+		var got textAssumptions
+		if err := json.Unmarshal(raw, &got, json.RejectUnknownMembers(true)); err != nil {
+			return 0, fmt.Errorf("upgrade msgvault to import this chat: %w", err)
+		}
+		if got != want {
+			return 0, errors.New("TXT chat parsing assumptions conflict; reuse the original timezone, date order, chat type and --me value, or use a different --chat-id")
+		}
+		if err := matchTextOverlap(ctx, st, sourceID, opts, rows, senders); err != nil {
+			return 0, err
+		}
+	}
+	raw, err := json.Marshal(want)
 	if err != nil {
 		return 0, err
 	}

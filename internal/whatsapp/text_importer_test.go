@@ -396,18 +396,18 @@ func TestTextImportSavedContact(t *testing.T) {
 		require.NoError(t, err)
 		return s
 	}
-	old := "13/6/26, 10:00 - +44 7700 900123: drive\n13/6/26, 10:00 - +44 7700 900123: station\n13/6/26, 10:01 - +44 7700 900123 added Sam\n"
+	old := "13/6/26, 10:00 - +44 7700 900123: drive\n13/6/26, 10:00 - +44 7700 900123: station\n13/6/26, 10:01 - +44 7700 900123 added Sam\n13/6/26, 10:01 - Anna added Sam\n"
 	load(old)
-	next := "13/6/26, 10:02 - Priya: later\n"
-	renamed := strings.ReplaceAll(old, "+44 7700 900123", "Priya") + next
+	next := "13/6/26, 10:02 - Ann: later\n"
+	renamed := strings.ReplaceAll(old, "+44 7700 900123", "Ann") + next
 	s := load(renamed)
 	assert.Equal(t, 1, s.Added)
-	assert.Equal(t, 3, s.Unchanged)
+	assert.Equal(t, 4, s.Unchanged)
 	assert.Equal(t, 1, load(next+next).Added)
 	assert.Equal(t, 0, load(renamed).Added)
 	assert.Equal(t, 1, textCount(t, st, "participants"))
-	assert.Equal(t, 5, textCount(t, st, "messages"))
-	assert.Equal(t, 2, load("13/6/26, 10:03 - +44 7700 900123: hello\n13/6/26, 10:03 - Priya: hello\n").Added)
+	assert.Equal(t, 6, textCount(t, st, "messages"))
+	assert.Equal(t, 2, load("13/6/26, 10:03 - +44 7700 900123: hello\n13/6/26, 10:03 - Ann: hello\n").Added)
 	assert.Equal(t, 0, load(renamed).Added)
 }
 
@@ -419,6 +419,7 @@ func TestTextImportAmbiguousContact(t *testing.T) {
 		name, old, next string
 		added           int
 	}{
+		{"shared archived line", a + b + "13/6/26, 10:02 - A: ok\n13/6/26, 10:02 - C: ok\n", rename(a+b, "B") + "13/6/26, 10:02 - B: ok\n", 0},
 		{"same line twice", a + a, rename(a+a, "B"), 2},
 		{"two old senders", a + b + rename(a+b, "C"), rename(a+b, "B"), 2},
 		{"two new senders", a + b, rename(a+b, "B") + rename(a+b, "C"), 4},
@@ -433,4 +434,18 @@ func TestTextImportAmbiguousContact(t *testing.T) {
 			assert.Equal(t, tc.added, s.Added)
 		})
 	}
+}
+
+func TestTextImportReusedName(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	imp := NewImporter(st, nil)
+	old := "13/6/26, 10:00 - +44 7700 900123: drive\n13/6/26, 10:01 - +44 7700 900123: station\n"
+	saved := strings.ReplaceAll(old, "+44 7700 900123", "Priya") + "13/6/26, 10:02 - Priya: later\n"
+	reused := strings.ReplaceAll(saved, "Priya:", "Priya S:") + "13/6/26, 10:03 - Priya: hello\n"
+	for _, body := range []string{old, saved, reused} {
+		_, err := importTextForTest(t.Context(), imp, textFile(t, body), textOptions())
+		require.NoError(t, err)
+	}
+	assert.Equal(t, 4, textCount(t, st, "messages"))
+	assert.Equal(t, 2, textCount(t, st, "participants"))
 }
