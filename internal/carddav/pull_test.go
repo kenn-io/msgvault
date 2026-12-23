@@ -1229,6 +1229,58 @@ func TestParseRemoteResourceDecodesLegacyTransferEncoding(t *testing.T) {
 	assert.Equal(t, []string{"+1 202 555 0100"}, resource.Phones)
 }
 
+func TestSyncDecodesLegacyFullName(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, property, want string
+	}{
+		{"quoted-printable", "FN;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:=D0=90=D0=BD=D0=BD=D0=B0", "Анна"},
+		{"declared charset", "FN;CHARSET=ISO-8859-1;ENCODING=QUOTED-PRINTABLE:Jos=E9", "José"},
+		{"escaped text", `FN;ENCODING=QUOTED-PRINTABLE:Doe\, Jos=C3=A9`, "Doe, José"},
+		{"unknown charset", "FN;CHARSET=X-UNKNOWN:Alex Example", "Alex Example"},
+		{"invalid UTF-8", "FN;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:Alex=FF", "Alex=FF"},
+		{"encoded NUL", "FN;ENCODING=QUOTED-PRINTABLE:Alex=00", "Alex=00"},
+		{"encoded NUL in a URI value", "FN;VALUE=uri;ENCODING=QUOTED-PRINTABLE:Alex=00", "Alex=00"},
+		{"encoded backslash", "FN;ENCODING=QUOTED-PRINTABLE:DOMAIN=5Cnick", `DOMAIN\nick`},
+		{"plain backslash", `FN:DOMAIN\nick`, `DOMAIN\nick`},
+		{"undecodable backslash", `FN;CHARSET=X-UNKNOWN:DOMAIN\nick`, `DOMAIN\nick`},
+		{"encoded blank before a name", "FN;ENCODING=QUOTED-PRINTABLE:=20\r\nFN:Alex Example", "Alex Example"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert := assert.New(t)
+			require := require.New(t)
+			const href = "/books/personal/legacy.vcf"
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.Contains(readRequestBody(t, r), "sync-collection") {
+					writeDAVXML(t, w, syncResponse(changedResponse(href, `"1"`), "initial"))
+					return
+				}
+				writeDAVXML(t, w, syncResponse(cardResponseRaw(href, `"1"`,
+					"BEGIN:VCARD\r\nVERSION:2.1\r\nUID:legacy\r\n"+tc.property+"\r\nEND:VCARD\r\n"), ""))
+			}))
+			t.Cleanup(server.Close)
+			service, st, book := newPullService(t, server, true)
+
+			_, err := service.Sync(t.Context(), SyncOptions{Full: true})
+			require.NoError(err)
+
+			resource, err := st.GetCardDAVResourceContext(t.Context(), book.ID, server.URL+href)
+			require.NoError(err)
+			require.NotNil(resource.PersonID)
+			person, err := st.GetPersonContext(t.Context(), *resource.PersonID)
+			require.NoError(err)
+			require.NotNil(person.DisplayName)
+			assert.Equal(tc.want, *person.DisplayName)
+			names, err := st.ListPersonNamesContext(t.Context(), *resource.PersonID, true)
+			require.NoError(err)
+			require.Len(names, 1)
+			require.NotNil(names[0].Formatted)
+			assert.Equal(tc.want, *names[0].Formatted)
+		})
+	}
+}
+
 // googleLikeState drives a fake with Google's observed CardDAV behavior:
 // sync-collection rejects an empty token with a JSON 400, addressbook-query
 // answers with an empty multistatus even when the book has members, and
