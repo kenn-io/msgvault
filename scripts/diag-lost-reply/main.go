@@ -4,6 +4,7 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"io"
@@ -38,7 +39,9 @@ func main() {
 }
 
 func round(requests, lost *atomic.Int64) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ctx := context.Background()
+	var lc net.ListenConfig
+	ln, err := lc.Listen(ctx, "tcp", "127.0.0.1:0")
 	if err != nil {
 		fmt.Println("listen:", err)
 		return
@@ -55,8 +58,13 @@ func round(requests, lost *atomic.Int64) {
 	defer transport.CloseIdleConnections()
 	client := &http.Client{Timeout: 2 * time.Second, Transport: transport}
 	for i := range 6 {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+ln.Addr().String()+"/", nil)
+		if err != nil {
+			fmt.Println("request:", err)
+			return
+		}
 		start := time.Now()
-		resp, err := client.Get("http://" + ln.Addr().String() + "/")
+		resp, err := client.Do(req)
 		requests.Add(1)
 		if err != nil {
 			fmt.Printf("NETHTTP LOST request=%d served=%d after=%s err=%v\n", i, served.Load(), time.Since(start), err)
@@ -65,7 +73,7 @@ func round(requests, lost *atomic.Int64) {
 			}
 			return
 		}
-		_, _ = io.Copy(io.Discard, resp.Body)
+		// Close the body unread, as the startup test helpers do.
 		_ = resp.Body.Close()
 		if i > 2 {
 			time.Sleep(20 * time.Millisecond)

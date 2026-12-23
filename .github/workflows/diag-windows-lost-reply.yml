@@ -38,7 +38,7 @@ jobs:
         shell: bash
         env:
           CGO_ENABLED: "1"
-          CGO_CFLAGS: "-IC:/msys64/mingw64/include -fgnu89-inline"
+          CGO_CFLAGS: "-O2 -IC:/msys64/mingw64/include -fgnu89-inline"
           CGO_LDFLAGS: "-Wl,--allow-multiple-definition"
         run: |
           mkdir -p out
@@ -49,7 +49,7 @@ jobs:
         run: |
           for i in 1 2 3 4; do ./out/nethttp.exe -duration 60s -workers 4 > out/nethttp-$i.log 2>&1 & done
           wait
-          grep -h '^NETHTTP' out/nethttp-*.log | head -40
+          grep -h '^NETHTTP' out/nethttp-*.log | sed -n '1,40p'
       - name: Stress the daemon startup tests
         shell: bash
         run: |
