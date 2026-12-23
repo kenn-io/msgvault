@@ -6966,11 +6966,19 @@ conflicting `network` or `service` values still block the merge.
 For Messenger, `facebookgo` and `sh-meta` are equivalent only when the bridge
 type proves it, because a self-hosted Meta bridge can also carry Instagram.
 Beeper sync records the bridge type with each chat. At least one chat in the
-`sh-meta` source must have the type `facebookgo`, and no chat in either source
-may have a different type. A bridge that reports only `meta` stays blocked.
+`sh-meta` source must have the type `facebookgo`. Chats in either source with no
+type or the type `meta` do not block the merge, but any other type does.
+
+If no chat in the `sh-meta` source has the type `facebookgo`, first make sure
+Beeper reports the bridge as Messenger. Then run
+`msgvault sync-beeper --full --account <accountID>` for that source and preview
+the merge again. A bridge that still reports `meta` stays blocked.
 
 Network errors list recognized names on each side and group other names under
-`unknown` to avoid exposing account identifiers.
+`unknown` to avoid exposing account identifiers. For Messenger, they also say
+whether the `facebookgo` type is missing or a conflicting type is recorded.
+Sharing an unrecognized name does not let sources with different recognized
+networks merge.
 
 The merge namespaces incoming provider message and conversation IDs and hides
 only unambiguous duplicate pairs matched by an email `Message-ID` or a full
