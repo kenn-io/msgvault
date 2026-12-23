@@ -387,7 +387,11 @@ func TestPersonMerge_Inspect(t *testing.T) {
 	assert.Equal(detail.Participants, list[0].Labels.Participants)
 	assert.NotEmpty(detail.Rows)
 	assert.Len(detail.Splits, 1)
-	assert.Len(detail.ReviewCandidates, 1)
+	require.Len(detail.ReviewCandidates, 1)
+	candidate := detail.ReviewCandidates[0]
+	assert.Equal("Primary channel", candidate.FieldLabel)
+	assert.Equal("email", candidate.SurvivorValue)
+	assert.Equal("chat", candidate.AbsorbedValue)
 }
 
 func TestPersonMerge_InspectOrderAndPageLimit(t *testing.T) {
