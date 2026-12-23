@@ -463,8 +463,8 @@ In the merge queue, every job runs on Namespace, so a shortage of GitHub-hosted
 runners cannot hold up a merge. The build and test jobs use
 `namespace-profile-linux-4cpu`, and `checks` uses `namespace-profile-linux-8cpu`
 because golangci-lint needs more than 8 GB of memory. Both are Ubuntu 24.04,
-while most of these jobs use Ubuntu 26.04 on GitHub-hosted runners. If you add a
-job that runs on `merge_group`, give it the same `runs-on` expression as the
+while most of these jobs use `ubuntu-latest` on GitHub-hosted runners. If you add
+a job that runs on `merge_group`, give it the same `runs-on` expression as the
 others in `.github/workflows/ci.yml`. One queue job on a GitHub-hosted runner is
 enough to block every merge. Forks do not have these profiles, so the
 expressions select GitHub-hosted runners outside `kenn-io/msgvault`.
@@ -482,7 +482,7 @@ jobs warn when a test fails that selection would have skipped, and show how much
 test time selection would have saved. Each saves its comparison as an
 `affected-tests-*` artifact, which `affected-tests gather` adds up.
 
-[`.github/affected-tests.json`](../.github/affected-tests.json) lists what
+[`.github/affected-tests.json`](https://github.com/kenn-io/msgvault/blob/main/.github/affected-tests.json) lists what
 imports cannot show. When a test reads another package's files, or builds a
 command, add it under `inputs`. The
 [`affected-tests` action](https://github.com/kenn-io/actions/tree/main/affected-tests)
