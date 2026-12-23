@@ -1982,3 +1982,29 @@ func TestEngine_ContentHashSkipsGoogleVoiceExchange(t *testing.T) {
 	require.NoError(t, err)
 	assert.Zero(t, report.DuplicateGroups)
 }
+
+func TestEngine_UndoTruncatedBatchID(t *testing.T) {
+	f := storetest.New(t)
+	engine := dedup.NewEngine(f.Store, dedup.Config{DeletionsDir: t.TempDir()}, nil)
+	_, _, err := engine.Undo(t.Context(), "dedup-20261222-112118-run-534570b")
+	require.ErrorContains(t, err, "no such batch")
+}
+
+func TestEngine_UndoPendingDeletionOnly(t *testing.T) {
+	f := storetest.New(t)
+	dir := t.TempDir()
+	mgr, err := deletion.NewManager(dir)
+	require.NoError(t, err)
+	manifest := deletion.NewManifest("Dedup pruned duplicates (batch)", []string{"mail-1"})
+	manifest.ID = "batch-test-example-com"
+	manifest.CreatedBy = "dedup"
+	require.NoError(t, manifest.Save(filepath.Join(mgr.PendingDir(), manifest.ID+".json")))
+
+	engine := dedup.NewEngine(f.Store, dedup.Config{DeletionsDir: dir}, nil)
+	restored, _, err := engine.Undo(t.Context(), "batch")
+	require.NoError(t, err)
+	assert.Zero(t, restored)
+	pending, err := mgr.ListPending()
+	require.NoError(t, err)
+	assert.Empty(t, pending)
+}
