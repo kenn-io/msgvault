@@ -68,26 +68,24 @@ func TestBuildReplyAllDeduplicatesAndKeepsCc(t *testing.T) {
 }
 
 func TestBuildReplyAllToSelf(t *testing.T) {
-	parent := []byte("From: owner@example.test\r\n" +
-		"To: owner@example.test\r\n" +
-		"Message-ID: <parent@example.test>\r\n\r\nbody")
-	draft, err := BuildReplyWithOptions(parent, "owner@example.test", "ok", ReplyOptions{ReplyAll: true}, time.Now(), "reply@example.test")
-	require.NoError(t, err)
-	require.Len(t, draft.Parsed.To, 1)
-	assert.Equal(t, "owner@example.test", draft.Parsed.To[0].Email)
-	assert.Empty(t, draft.Parsed.Cc)
-}
-
-func TestBuildReplyAllDeduplicatesSelfReplyTo(t *testing.T) {
-	parent := []byte("From: owner@example.test\r\n" +
-		"Reply-To: owner@example.test, owner@example.test\r\n" +
-		"To: owner@example.test\r\n" +
-		"Message-ID: <parent@example.test>\r\n\r\nbody")
-	draft, err := BuildReplyWithOptions(parent, "owner@example.test", "ok", ReplyOptions{ReplyAll: true}, time.Now(), "reply@example.test")
-	require.NoError(t, err)
-	require.Len(t, draft.Parsed.To, 1)
-	assert.Equal(t, "owner@example.test", draft.Parsed.To[0].Email)
-	assert.Empty(t, draft.Parsed.Cc)
+	for _, tc := range []struct {
+		name    string
+		replyTo string
+	}{
+		{name: "no Reply-To"},
+		{name: "duplicate Reply-To", replyTo: "Reply-To: owner@example.test, owner@example.test\r\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			parent := []byte("From: owner@example.test\r\n" + tc.replyTo +
+				"To: owner@example.test\r\n" +
+				"Message-ID: <parent@example.test>\r\n\r\nbody")
+			draft, err := BuildReplyWithOptions(parent, "owner@example.test", "ok", ReplyOptions{ReplyAll: true}, time.Now(), "reply@example.test")
+			require.NoError(t, err)
+			require.Len(t, draft.Parsed.To, 1)
+			assert.Equal(t, "owner@example.test", draft.Parsed.To[0].Email)
+			assert.Empty(t, draft.Parsed.Cc)
+		})
+	}
 }
 
 func TestBuildReplyAllKeepsCcOnlyResult(t *testing.T) {
