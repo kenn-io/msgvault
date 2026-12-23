@@ -1,13 +1,16 @@
 package telegramsync
 
 import (
+	"bytes"
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"io"
 	"slices"
 	"strings"
 
+	"github.com/gotd/td/bin"
 	"github.com/gotd/td/telegram/downloader"
 	"github.com/gotd/td/tg"
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
@@ -27,9 +30,6 @@ type mediaFetcher struct {
 	policy   attachmentpolicy.Policy
 	noMedia  bool
 	summary  *SyncSummary
-	// stickers holds the files stored in this run by document ID, because a
-	// chat repeats the same few stickers.
-	stickers map[int64]storedFile
 }
 
 type mediaItem struct {
@@ -48,7 +48,7 @@ var errStoreMedia = errors.New("store Telegram media")
 
 func newMediaFetcher(api *tg.Client, st *store.Store, sourceID int64, opts SyncOptions, summary *SyncSummary) *mediaFetcher {
 	return &mediaFetcher{api: api, st: st, sourceID: sourceID, dir: opts.AttachmentsDir, policy: opts.MediaPolicy,
-		noMedia: opts.NoMedia || opts.AttachmentsDir == "", summary: summary, stickers: map[int64]storedFile{}}
+		noMedia: opts.NoMedia || opts.AttachmentsDir == "", summary: summary}
 }
 
 func (f *mediaFetcher) wants(pm *telegram.PendingMedia) bool {
@@ -96,6 +96,17 @@ func (f *mediaFetcher) page(ctx context.Context, items []mediaItem, before map[s
 			}) {
 				continue
 			}
+			raw, err := f.st.GetMessageRawContext(ctx, id)
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			var original tg.Message
+			if original.Decode(&bin.Buffer{Buf: raw}) != nil || !sameMedia(original.Media, item.media) {
+				continue
+			}
 		}
 		if err := f.fetch(ctx, item.media, &w); err != nil {
 			return err
@@ -106,6 +117,16 @@ func (f *mediaFetcher) page(ctx context.Context, items []mediaItem, before map[s
 		}
 	}
 	return nil
+}
+
+// File references and access hashes can change when a page is read again.
+func sameMedia(original, current tg.MessageMediaClass) bool {
+	a, ok := mediaFile(original)
+	if !ok {
+		return false
+	}
+	b, ok := mediaFile(current)
+	return ok && original.TypeID() == current.TypeID() && a.id == b.id && bytes.Equal(a.data, b.data)
 }
 
 // fetch downloads one file and records the outcome in w. It returns an error
@@ -123,31 +144,23 @@ func (f *mediaFetcher) fetch(ctx context.Context, media tg.MessageMediaClass, w 
 		}
 		return nil
 	}
-	sticker := w.Role == store.AttachmentRoleSticker
-	stored, ok := f.stickers[file.id]
-	if !sticker || !ok {
-		var err error
-		stored, err = f.store(ctx, file)
-		flood, isFlood := errors.AsType[*FloodWaitError](err)
-		switch {
-		case ctx.Err() != nil:
-			return ctx.Err()
-		case isFlood:
-			return flood
-		case IsSessionRevoked(err) || errors.Is(err, errStoreMedia):
-			return err
-		case errors.Is(err, export.ErrAttachmentTooLarge):
-			w.State, w.SkipReason = attachmentpolicy.StateSkipped, attachmentpolicy.SkipSizeCap
-			w.Size = int64(attachmentpolicy.OversizeMarkerSize(f.policy.MaxBytes, f.policy.MaxBytes+1))
-			return nil
-		case err != nil:
-			f.summary.MediaFailed++
-			w.State, w.SkipReason = attachmentpolicy.StateFailed, attachmentpolicy.SkipFetchFailure
-			return nil //nolint:nilerr // the row records the failure and the sync continues
-		}
-		if sticker {
-			f.stickers[file.id] = stored
-		}
+	stored, err := f.store(ctx, file)
+	flood, isFlood := errors.AsType[*FloodWaitError](err)
+	switch {
+	case ctx.Err() != nil:
+		return ctx.Err()
+	case isFlood:
+		return flood
+	case IsSessionRevoked(err) || errors.Is(err, errStoreMedia):
+		return err
+	case errors.Is(err, export.ErrAttachmentTooLarge):
+		w.State, w.SkipReason = attachmentpolicy.StateSkipped, attachmentpolicy.SkipSizeCap
+		w.Size = int64(attachmentpolicy.OversizeMarkerSize(f.policy.MaxBytes, f.policy.MaxBytes+1))
+		return nil
+	case err != nil:
+		f.summary.MediaFailed++
+		w.State, w.SkipReason = attachmentpolicy.StateFailed, attachmentpolicy.SkipFetchFailure
+		return nil //nolint:nilerr // the row records the failure and the sync continues
 	}
 	w.State, w.StoragePath, w.ContentHash, w.Size = attachmentpolicy.StateStored, stored.path, stored.hash, stored.size
 	f.summary.MediaDownloaded++

@@ -274,13 +274,35 @@ func TestSyncIgnoresReplacementMediaOnResume(t *testing.T) {
 	failed := slotOfMessage(t, st, sourceID, "user11:2")
 	require.Equal(t, attachmentpolicy.StateFailed, failed.State)
 
-	server = newFakeMediaServer(t, mediaMessage(1, documentMedia(5)), mediaMessage(2, documentMedia(5)))
+	refreshed := documentMedia(5)
+	refreshed.Document.(*tg.Document).FileReference = []byte{3}
+	server = newFakeMediaServer(t, mediaMessage(1, refreshed), mediaMessage(2, documentMedia(5)))
 	server.files[documentID] = []byte("%PDF-")
 	_, err = Sync(t.Context(), server.client(), st, sourceID, opts)
 	require.NoError(t, err)
 	assert.Equal(t, 1, server.getFiles)
 	assert.Equal(t, failed, slotOfMessage(t, st, sourceID, "user11:2"))
 	assertStored(t, opts.AttachmentsDir, slotOfMessage(t, st, sourceID, "user11:1"), server.files[documentID])
+}
+
+func TestSyncIgnoresReplacedDocumentOnResume(t *testing.T) {
+	st, sourceID := newSyncStore(t)
+	opts := mediaOptions(t)
+	server := newFakeMediaServer(t, mediaMessage(1, documentMedia(5)))
+	server.fileErr[documentID] = tgerr.New(420, "FLOOD_WAIT_3600")
+	summary, err := Sync(t.Context(), server.client(), st, sourceID, opts)
+	require.NoError(t, err)
+	require.NotNil(t, summary.Paused)
+	pending := slotOfMessage(t, st, sourceID, "user11:1")
+
+	replacement := documentMedia(5)
+	replacement.Document.(*tg.Document).ID = documentID + 1
+	server = newFakeMediaServer(t, mediaMessage(1, replacement))
+	server.files[documentID+1] = []byte("other")
+	_, err = Sync(t.Context(), server.client(), st, sourceID, opts)
+	require.NoError(t, err)
+	assert.Zero(t, server.getFiles)
+	assert.Equal(t, pending, slotOfMessage(t, st, sourceID, "user11:1"))
 }
 
 // A run can stop anywhere in a page. The next run has to fetch the media that
@@ -379,22 +401,6 @@ func TestSyncResumesMediaOfAStoppedPage(t *testing.T) {
 			assert.Greater(t, after, before, "cached views learn about media of a message they already hold")
 		})
 	}
-}
-
-func TestSyncDownloadsARepeatedStickerOnce(t *testing.T) {
-	st, sourceID := newSyncStore(t)
-	sticker := &tg.MessageMediaDocument{Document: &tg.Document{ID: documentID, MimeType: "image/webp", Size: 4,
-		Attributes: []tg.DocumentAttributeClass{&tg.DocumentAttributeSticker{Stickerset: &tg.InputStickerSetEmpty{}}}}}
-	server := newFakeMediaServer(t, mediaMessage(1, sticker), mediaMessage(2, sticker))
-	server.files[documentID] = []byte("webp")
-	opts := mediaOptions(t)
-
-	_, err := Sync(t.Context(), server.client(), st, sourceID, opts)
-
-	require.NoError(t, err)
-	assert.Equal(t, 1, server.getFiles)
-	assertStored(t, opts.AttachmentsDir, slotOfMessage(t, st, sourceID, "user11:1"), []byte("webp"))
-	assertStored(t, opts.AttachmentsDir, slotOfMessage(t, st, sourceID, "user11:2"), []byte("webp"))
 }
 
 func TestSyncLeavesDisappearingMediaAlone(t *testing.T) {
