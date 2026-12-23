@@ -2003,6 +2003,27 @@ func TestEngine_UndoTruncatedBatchID(t *testing.T) {
 	assert.Len(t, pending, 2)
 }
 
+func TestEngine_UndoIgnoresAPIDeletions(t *testing.T) {
+	f := storetest.New(t)
+	dir := t.TempDir()
+	mgr, err := deletion.NewManager(dir)
+	require.NoError(t, err)
+	manifest := deletion.NewManifest("Dedup pruned duplicates (batch)", []string{"mail-1"})
+	manifest.CreatedBy = "api"
+	manifest.ID = "api-pending"
+	pending := filepath.Join(mgr.PendingDir(), manifest.ID+".json")
+	require.NoError(t, manifest.Save(pending))
+	manifest.ID = "api-running"
+	manifest.Status = deletion.StatusInProgress
+	require.NoError(t, manifest.Save(filepath.Join(mgr.InProgressDir(), manifest.ID+".json")))
+
+	engine := dedup.NewEngine(f.Store, dedup.Config{DeletionsDir: dir}, nil)
+	_, running, err := engine.Undo(t.Context(), "batch")
+	assert.ErrorIs(t, err, dedup.ErrNoSuchBatch)
+	assert.Empty(t, running)
+	assert.FileExists(t, pending)
+}
+
 func TestEngine_UndoDeletionOnly(t *testing.T) {
 	f := storetest.New(t)
 	dir := t.TempDir()

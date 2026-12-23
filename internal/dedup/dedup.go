@@ -1561,7 +1561,7 @@ func (e *Engine) Undo(ctx context.Context, batchID string) (int64, []string, err
 	cancelled := 0
 	description := manifestDescription(batchID)
 	for _, m := range pending {
-		if m.Description != description {
+		if m.CreatedBy != "dedup" || m.Description != description {
 			continue
 		}
 		if err := mgr.CancelManifest(m.ID); err != nil {
@@ -1573,7 +1573,7 @@ func (e *Engine) Undo(ctx context.Context, batchID string) (int64, []string, err
 		cancelled++
 	}
 	for _, m := range inProgress {
-		if m.Description != description {
+		if m.CreatedBy != "dedup" || m.Description != description {
 			continue
 		}
 		stillExecuting = append(stillExecuting, m.ID)
