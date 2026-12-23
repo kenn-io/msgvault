@@ -229,10 +229,10 @@ var unsupportedHints = map[string]string{
 	"is":          "use a Gmail label, such as label:UNREAD",
 	"in":          "use a Gmail label, such as label:INBOX",
 	"category":    "use a Gmail label, such as label:CATEGORY_UPDATES",
-	"older":       "use before:",
-	"newer":       "use after:",
-	"size":        "use larger:",
-	"deliveredto": "use received:",
+	"older":       "use a date filter, such as before:2024-06-01",
+	"newer":       "use a date filter, such as after:2024-01-01",
+	"size":        "use a size filter, such as larger:5M",
+	"deliveredto": "use a confirmed address, such as received:work@example.org",
 	"rfc822msgid": "",
 }
 
@@ -255,7 +255,7 @@ func (op UnsupportedOperator) validationError() error {
 	if hint != "" {
 		hint = ", or " + hint
 	}
-	return fmt.Errorf("%s: is not supported; to search for that text, quote %s (in a shell, %s)%s", op.Name, literal, shell, hint)
+	return fmt.Errorf("the %s: operator is not supported; to search for that text, quote %s (in a shell, %s)%s", op.Name, literal, shell, hint)
 }
 
 // IsEmpty returns true if the query has no search criteria.

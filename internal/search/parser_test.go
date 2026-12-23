@@ -1110,17 +1110,17 @@ func TestParseUnsupportedOperators(t *testing.T) {
 		{"is:unread", "use a Gmail label, such as label:UNREAD"},
 		{"in:inbox party", "label:INBOX"},
 		{"category:updates", "label:CATEGORY_UPDATES"},
-		{"older:2020", "before:"},
-		{"newer:2020", "after:"},
-		{"size:10", "larger:"},
-		{"deliveredto:alice", "received:"},
+		{"older:2020", "before:2024-06-01"},
+		{"newer:2020", "after:2024-01-01"},
+		{"size:10", "larger:5M"},
+		{"deliveredto:alice", "received:work@example.org"},
 		{"rfc822msgid:abc", `quote "rfc822msgid:abc" (in a shell, '"rfc822msgid:abc"')`},
 		{"IS:unread", "label:UNREAD"},
 	} {
 		t.Run(tc.input, func(t *testing.T) {
 			q := Parse(tc.input)
 			op, _, _ := splitOperatorToken(tc.input)
-			require.ErrorContains(t, q.Err(), op+": is not supported")
+			require.ErrorContains(t, q.Err(), "the "+op+": operator is not supported")
 			assert.ErrorContains(t, q.Err(), tc.hint)
 			assert.Equal(t, strings.Fields(tc.input), q.TextTerms)
 		})

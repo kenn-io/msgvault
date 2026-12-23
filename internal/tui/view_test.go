@@ -97,7 +97,7 @@ func TestInlineSearchJoinedErrors(t *testing.T) {
 	m.inlineSearchError = err.Error()
 	line := stripANSI(m.inlineSearchLine("Search", "S"))
 	assert.NotContains(t, line, "\n")
-	assert.Contains(t, line, "label:UNREAD; in: is not supported")
+	assert.Contains(t, line, "label:UNREAD; the in: operator is not supported")
 	assert.Contains(t, line, "label:INBOX")
 }
 

@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-11-20"
+last_edited: "2026-12-22"
 title: Searching
 description: Find archived messages by words, meaning, account, conversation, or message type.
 ---
@@ -83,6 +83,18 @@ msgvault supports a local subset of Gmail-like search syntax.
 | `message_type:` | Stored message type | `message_type:teams`, `message_type=calendar_event` |
 | `conversation_id:` | Local conversation ID | `conversation_id:123` |
 | `include:cold` | Include cold large chat rooms (lexical search only) | `include:cold release` |
+
+Newer `main` builds refuse these Gmail operators instead of searching for them as text:
+
+| Gmail operator | Use instead |
+|---|---|
+| `is:`, `in:`, `category:` | A Gmail label, such as `label:UNREAD`, `label:INBOX`, or `label:CATEGORY_UPDATES` |
+| `older:`, `newer:` | `before:`, `after:` |
+| `size:` | `larger:` |
+| `deliveredto:` | [`received:`](#find-mail-by-the-address-that-received-it) with a confirmed address |
+| `rfc822msgid:` | No equivalent |
+
+To search for the literal text, quote it, as in `"is:unread"` or `-"in:spam"`. In a shell, add single quotes around the query, and put `--` before a leading `-`: `msgvault search '"is:unread"'` or `msgvault search -- '-"in:spam"'`.
 
 Bare words and `"quoted phrases"` run a full-text search across message subjects and bodies.
 
