@@ -46,6 +46,10 @@ func TestImportMboxBatchCommit(t *testing.T) {
 		c := raw.(*sqlite3.SQLiteConn)
 		var changed, inserted bool
 		c.RegisterUpdateHook(func(op int, _, table string, _ int64) {
+			// The sync fence updates messages_processed to itself even on a lookup.
+			if table == "sync_runs" && op == sqlite3.SQLITE_UPDATE {
+				return
+			}
 			changed = true
 			if op == sqlite3.SQLITE_INSERT && table == "messages" {
 				inserted = true
@@ -170,4 +174,32 @@ func TestImportMboxBatchCancel(t *testing.T) {
 	records, err = st.SourceMessageMetadata(t.Context(), summary.SourceID)
 	require.NoError(t, err)
 	assert.Len(t, records, 4)
+}
+
+func TestImportMboxBatchStartFailure(t *testing.T) {
+	st, _ := openTestStore(t)
+	_, err := st.DB().ExecContext(t.Context(), "CREATE TRIGGER reject_run BEFORE INSERT ON sync_runs BEGIN SELECT RAISE(ABORT, 'cannot start'); END")
+	require.NoError(t, err)
+	path := batchMboxFile(t, email.NewMessage().Subject("New thread").Bytes())
+	_, err = ImportMbox(t.Context(), st, path, MboxImportOptions{Identifier: "me@example.com"})
+	require.ErrorContains(t, err, "cannot start")
+	var threads int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT count(*) FROM conversations").Scan(&threads))
+	assert.Zero(t, threads)
+}
+
+func TestImportMboxBatchCancelLastMessage(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	path := batchMboxFile(t, email.NewMessage().Date("Mon, 01 Jan 1900 12:00:00 +0000").Bytes())
+	info, err := os.Stat(path)
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	opts := MboxImportOptions{Identifier: "me@example.com",
+		Logger: slog.New(&cancelOnLogMessageHandler{msg: "ignored implausible email Date header", cancel: cancel, next: slog.NewTextHandler(io.Discard, nil)})} //nolint:sloglint // The cancellation handler needs warnings enabled.
+	summary, err := ImportMbox(ctx, st, path, opts)
+	require.NoError(t, err)
+	require.ErrorIs(t, ctx.Err(), context.Canceled)
+	require.Equal(t, int64(1), summary.MessagesAdded)
+	assert.Equal(t, info.Size(), summary.FinalOffset)
 }

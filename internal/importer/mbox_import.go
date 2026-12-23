@@ -467,6 +467,9 @@ func ImportMbox(
 				if err != nil {
 					continue
 				}
+				if runErr = startRun(); runErr != nil {
+					return true
+				}
 				// Finish the current message and commit its files and thread before stopping.
 				data, err := prepareMboxMessage(ownershipCtx, st, src.ID, opts, groupFallback, labels, p.SourceMsg, p.RawHash, p.Msg, log)
 				if err != nil {
@@ -476,9 +479,6 @@ func ImportMbox(
 				saved[i] = true
 			}
 			if len(batch) > 0 {
-				if runErr = startRun(); runErr != nil {
-					return true
-				}
 				if _, err := st.PersistMessagesContext(ownershipCtx, batch); err != nil {
 					log.Warn("failed to save mbox batch; retrying individually", "error", err)
 					clear(saved)
@@ -502,16 +502,15 @@ func ImportMbox(
 		}
 
 		for i, p := range pending {
-			if ctx.Err() != nil {
-				stopCancelled()
-				return true
-			}
-
 			if saved != nil && saved[i] {
 				if !checkpointBlocked {
 					lastCheckpointOffset = p.NextOffset
 				}
 				continue
+			}
+			if ctx.Err() != nil {
+				stopCancelled()
+				return true
 			}
 			cp.MessagesProcessed++
 			summary.MessagesProcessed++
@@ -982,9 +981,9 @@ func prepareMboxMessage(ctx context.Context, st *store.Store, sourceID int64, op
 			data.Attachments = append(data.Attachments, *row)
 		}
 	}
-	if useStoredAttachmentCount(opts.AttachmentsDir, len(data.Attachments), len(parsed.Attachments)) {
-		data.Message.HasAttachments = len(data.Attachments) > 0
-		data.Message.AttachmentCount = len(data.Attachments)
+	if opts.AttachmentsDir != "" && len(parsed.Attachments) > 0 && len(data.Attachments) == 0 {
+		data.Message.HasAttachments = false
+		data.Message.AttachmentCount = 0
 	}
 	return data, nil
 }
