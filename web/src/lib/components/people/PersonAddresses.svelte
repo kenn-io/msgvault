@@ -60,7 +60,7 @@
     return all.filter(identifier => identifier.participant_id !== detail.id || !listed.has(addressKey(identifier.type, identifier.value)));
   });
   /** Unlinking keeps a saved profile's bindings, so say so before the user confirms. */
-  const sharedAfterUnlink = $derived(detail && isPersonDetail(detail) && detail.profile ? ' The two stay one saved profile.' : '');
+  const sharedAfterUnlink = $derived(detail && isPersonDetail(detail) && detail.profile ? ' Both contacts will still share one saved profile.' : '');
   const empty = $derived(identifiers.length === 0 && unrepresentedMembers.length === 0 && unlinkError === null);
 
   /** Evidence detail lives in the chip tooltip, in human words — internal

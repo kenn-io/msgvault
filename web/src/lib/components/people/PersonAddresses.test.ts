@@ -256,7 +256,7 @@ describe('PersonAddresses', () => {
   });
 
   it.each([
-    { profile: { id: 7, revision: 1 }, text: 'Unlink this address? The two stay one saved profile.' },
+    { profile: { id: 7, revision: 1 }, text: 'Unlink this address? Both contacts will still share one saved profile.' },
     { profile: undefined, text: 'Unlink this address?' },
   ])('says what stays shared before unlinking: $text', async ({ profile, text }) => {
     render(PersonAddresses, baseProps({ detail: { ...clusteredPerson(), profile } }));
