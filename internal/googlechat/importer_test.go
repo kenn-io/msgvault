@@ -366,7 +366,9 @@ func TestImportGoogleChatConversationKindRequiresRosterEvidence(t *testing.T) {
 		{"missing roster", "DM test", "", "chat"},
 		{"empty roster", "DM test", `{"members":[]}`, "chat"},
 		{"partial roster", "DM test", `{"members":[{"email":"owner@example.com"}]}`, "chat"},
-		{"two person DM", "DM test", `{"members":[{"email":"owner@example.com"},{"email":"peer@example.com"}]}`, "chat"},
+		{"two person DM", "DM test", `{"members":[{"email":"owner@example.com"},{"email":"peer@example.com"}]}`, "direct_chat"},
+		{"duplicate owner", "DM test", `{"members":[{"email":"owner@example.com"},{"email":"owner@example.com"}]}`, "chat"},
+		{"unknown peer", "DM test", `{"members":[{"email":"owner@example.com"},{}]}`, "chat"},
 		{"group DM", "DM test", `{"members":[{"email":"owner@example.com"},{"email":"peer@example.com"},{"email":"third@example.com"}]}`, "group_chat"},
 		{"space", "Space test", "", "group_chat"},
 	} {
@@ -386,6 +388,45 @@ func TestImportGoogleChatConversationKindRequiresRosterEvidence(t *testing.T) {
 			assert.Equal(tc.want, kind)
 		})
 	}
+}
+
+func TestGoogleChatDirectUpgrade(t *testing.T) {
+	ctx := t.Context()
+	st := testutil.NewTestStore(t)
+	root := t.TempDir()
+	write(t, root, "Groups/DM verified/group_info.json", `{"members":[{"email":"owner@example.com"},{"email":"peer@example.com"}]}`)
+	incoming := strings.ReplaceAll(fixtureMessages(t), "owner@example.com", "peer@example.com")
+	write(t, root, "Groups/DM verified/messages.json", incoming)
+	write(t, root, "Groups/DM sparse/messages.json", strings.ReplaceAll(incoming, "group/topic/message", "other"))
+	opts := ImportOptions{Me: "owner@example.com", Roots: []string{root}}
+	_, err := Import(ctx, st, opts)
+	require.NoError(t, err)
+
+	// Restore the state left by the previous importer.
+	for _, stmt := range []string{
+		`UPDATE conversations SET conversation_type = 'chat'`,
+		`DELETE FROM applied_migrations WHERE name = 'google_chat_direct_v1'`,
+		`UPDATE archive_metadata SET value = '73' WHERE key = 'schema_version'`,
+	} {
+		_, err = st.DB().ExecContext(ctx, stmt)
+		require.NoError(t, err)
+	}
+	require.NoError(t, st.InitSchemaContext(ctx))
+	check := func() {
+		t.Helper()
+		var verified, sparse string
+		require.NoError(t, st.DB().QueryRowContext(ctx, `SELECT conversation_type FROM conversations WHERE source_conversation_id = 'DM verified'`).Scan(&verified))
+		require.NoError(t, st.DB().QueryRowContext(ctx, `SELECT conversation_type FROM conversations WHERE source_conversation_id = 'DM sparse'`).Scan(&sparse))
+		assert.Equal(t, "direct_chat", verified)
+		assert.Equal(t, "chat", sparse)
+	}
+	check()
+	replay := t.TempDir()
+	write(t, replay, "Groups/DM verified/messages.json", incoming)
+	opts.Roots = []string{replay}
+	_, err = Import(ctx, st, opts)
+	require.NoError(t, err)
+	check()
 }
 
 func TestImportGoogleChatGroupDMTypeSurvivesPartialReplay(t *testing.T) {
@@ -444,7 +485,7 @@ func TestImportGoogleChatGroupDMTypeSurvivesPartialReplay(t *testing.T) {
 
 		var kind string
 		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT conversation_type FROM conversations`).Scan(&kind))
-		assert.Equal("chat", kind)
+		assert.Equal("direct_chat", kind)
 
 		// Additive membership reaching 3 unique participants promotes to group_chat.
 		second := t.TempDir()
@@ -536,7 +577,7 @@ func TestImportGoogleChatGroupDMTypeSurvivesPartialReplay(t *testing.T) {
 
 		var kind string
 		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT conversation_type FROM conversations`).Scan(&kind))
-		assert.Equal("chat", kind)
+		assert.Equal("direct_chat", kind)
 		var toCount int
 		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT count(*) FROM message_recipients WHERE recipient_type = 'to'`).Scan(&toCount))
 		assert.Equal(2, toCount)
@@ -578,7 +619,7 @@ func TestImportGoogleChatGroupDMTypeSurvivesPartialReplay(t *testing.T) {
 		assert.Equal([]personscope.Role{personscope.RoleFrom}, provenance[primaryMsgID].Roles)
 		assert.Equal([]personscope.Role{personscope.RoleFrom}, provenance[aliasMsgID].Roles)
 
-		// A replay with only the merged primary address in messages also keeps chat and to: owner.
+		// A replay with only the merged primary address in messages also keeps direct_chat and to: owner.
 		primaryOnly := t.TempDir()
 		write(t, primaryOnly, "Groups/DM merged/group_info.json", `{"members":[{"email":"owner@example.com","name":"Owner"},{"email":"peer@example.com","name":"Peer"}]}`)
 		write(t, primaryOnly, "Groups/DM merged/messages.json", `{"messages":[{"creator":{"name":"Peer Primary","email":"primary@example.org"},"created_date":"Monday, January 18, 2021 at 1:30:45 PM UTC","text":"primary only replay","message_id":"group/topic/primary-only"}]}`)
@@ -586,7 +627,7 @@ func TestImportGoogleChatGroupDMTypeSurvivesPartialReplay(t *testing.T) {
 		_, err = Import(t.Context(), st, opts)
 		require.NoError(err)
 		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT conversation_type FROM conversations`).Scan(&kind))
-		assert.Equal("chat", kind)
+		assert.Equal("direct_chat", kind)
 		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT count(*) FROM message_recipients WHERE recipient_type = 'to'`).Scan(&toCount))
 		assert.Equal(3, toCount)
 

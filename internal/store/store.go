@@ -3206,6 +3206,22 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 		return fmt.Errorf("backfill message import sender evidence: %w", err)
 	}
 
+	// The old importer recorded a To recipient only for an incoming message
+	// from a verified peer in a two-member DM. Two senders alone aren't proof.
+	if err := s.runOnceMigration(ctx, migrationGoogleChatDirect, 1, false, func(ctx context.Context) error {
+		_, err := s.db.ExecContext(ctx, `UPDATE conversations SET conversation_type = 'direct_chat'
+			WHERE conversation_type = 'chat' AND source_conversation_id LIKE 'DM %'
+			  AND source_id IN (SELECT id FROM sources WHERE source_type = 'google_chat')
+			  AND EXISTS (
+				SELECT 1 FROM messages m
+				JOIN message_recipients r ON r.message_id = m.id
+				WHERE m.conversation_id = conversations.id AND r.recipient_type = 'to'
+			  )`)
+		return err
+	}); err != nil {
+		return fmt.Errorf("classify Google Chat direct messages: %w", err)
+	}
+
 	// Reconcile the system relationship type catalog on every open: insert
 	// missing seeds, repair structural drift, and leave user-owned labels,
 	// vCard mappings, colours, icons, and descriptions alone. See
