@@ -99,7 +99,7 @@ func loadPersonVCardChatHandlesTx(
 			handle.NormalizedValue = strings.ToLower(handle.Value)
 		}
 		key := handle.identityKey()
-		if seen[key] || !publicChatHandle(kind, handle.Service, handle.Value) {
+		if seen[key] || !publicChatHandle(kind, handle.Value) {
 			continue
 		}
 		seen[key] = true
@@ -182,7 +182,7 @@ func (book CardDAVAddressBook) PublicationVersion(stored vcard.Version) vcard.Ve
 	return vcard.Version40
 }
 
-func publicChatHandle(kind ContactAddressKind, service, value string) bool {
+func publicChatHandle(kind ContactAddressKind, value string) bool {
 	if strings.IndexFunc(value, unicode.IsSpace) >= 0 || strings.IndexFunc(value, unicode.IsControl) >= 0 {
 		return false
 	}
@@ -194,7 +194,7 @@ func publicChatHandle(kind ContactAddressKind, service, value string) bool {
 		return false
 	}
 	name := strings.TrimPrefix(value, "@")
-	if name == "" || (service == "telegram" && strings.Trim(name, "0123456789") == "") {
+	if strings.Trim(name, "+-.()0123456789") == "" {
 		return false
 	}
 	return len(name) != 36 || uuid.Validate(name) != nil

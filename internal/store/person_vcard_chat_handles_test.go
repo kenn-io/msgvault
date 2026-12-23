@@ -133,7 +133,7 @@ func TestChatHandleEvidence(t *testing.T) {
 	assert.Equal(t, beforeCold.ProjectionRevision, snapshot().ProjectionRevision)
 	record(full, store.ProviderIdentityKey("telegram", "service", "", "123456789"), "123456789", store.ContactAddressUsername, new("telegram"))
 	record(full, anchor, "opaque", store.ContactAddressProviderIdentity, new("signal"))
-	for _, value := range []string{"8aeb54ce-5654-410d-a318-ed95dd866f32", "@8aeb54ce-5654-410d-a318-ed95dd866f32", "!room:bridge.example", "@alice:bridge.example", "two words"} {
+	for _, value := range []string{"8aeb54ce-5654-410d-a318-ed95dd866f32", "@8aeb54ce-5654-410d-a318-ed95dd866f32", "!room:bridge.example", "@alice:bridge.example", "two words", "+15550100123"} {
 		record(full, anchor, value, store.ContactAddressUsername, nil)
 	}
 	_, err = st.RecordContactObservationContext(ctx, pid, store.ParticipantContactObservationInput{

@@ -337,8 +337,9 @@ The Web UI and MCP can still change roles.
 The next publish or sync includes current public usernames and profile links
 for linked participants with a recorded service. Preview a card with
 `msgvault person publish <id> --preview`. For chats with room policies,
-the observation needs support from a Full room. Scoped usernames, internal
-IDs and unclassified accounts stay private. A Signal username needs an exact
+the observation needs support from a Full room. Phone numbers, all-numeric usernames,
+scoped usernames, internal IDs and unclassified accounts stay private.
+A Signal username needs an exact
 match to a service-labelled Beeper identity when the observation lacks a
 service. A native provider ID alone cannot supply that label.
 
