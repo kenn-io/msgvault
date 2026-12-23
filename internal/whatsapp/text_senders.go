@@ -53,6 +53,36 @@ func textNoticeReplacer(senders map[string]string) func(string) string {
 	}
 }
 
+// A notice already archived as written keeps that ID under a new sender alias.
+func textMessageIDs(ctx context.Context, st *store.Store, sourceID int64, opts TextOptions, rows []textRecord, senders map[string]string) ([]string, []int, error) {
+	counts := make(map[string]int)
+	ids := make([]string, len(rows))
+	occurrences := make([]int, len(rows))
+	notices := textNoticeReplacer(senders)
+	for i, row := range rows {
+		if row.Kind == "notice" {
+			row.Body = notices(row.Body)
+		} else if row.Sender != "" && row.Sender != opts.Me {
+			row.Sender = senders[row.Sender]
+		}
+		if row.Body != rows[i].Body {
+			id := textMessageKey(opts.ChatID, rows[i], counts[textMessageKey(opts.ChatID, rows[i], 0)])
+			existing, err := st.MessageMetadataBatch(ctx, sourceID, []string{id})
+			if err != nil {
+				return nil, nil, err
+			}
+			if existing[id].ID != 0 {
+				row = rows[i]
+			}
+		}
+		base := textMessageKey(opts.ChatID, row, 0)
+		occurrences[i] = counts[base]
+		ids[i] = textMessageKey(opts.ChatID, row, counts[base])
+		counts[base]++
+	}
+	return ids, occurrences, nil
+}
+
 // Blank out keys shared by different senders in either history.
 func recordTextSender(index map[string]string, key, sender string) {
 	if prev, ok := index[key]; ok && prev != sender {

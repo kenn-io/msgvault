@@ -146,20 +146,9 @@ func (imp *Importer) ImportText(ctx context.Context, input *TextInput) (summary 
 	if err != nil {
 		return summary, err
 	}
-	counts := make(map[string]int)
-	ids := make([]string, len(rows))
-	occurrences := make([]int, len(rows))
-	notices := textNoticeReplacer(senders)
-	for i, row := range rows {
-		if row.Kind == "notice" {
-			row.Body = notices(row.Body)
-		} else if row.Sender != "" && row.Sender != opts.Me {
-			row.Sender = senders[row.Sender]
-		}
-		base := textMessageKey(opts.ChatID, row, 0)
-		occurrences[i] = counts[base]
-		ids[i] = textMessageKey(opts.ChatID, row, counts[base])
-		counts[base]++
+	ids, occurrences, err := textMessageIDs(ctx, st, source.ID, opts, rows, senders)
+	if err != nil {
+		return summary, err
 	}
 	var selfID int64
 	participants := make(map[string]int64)
