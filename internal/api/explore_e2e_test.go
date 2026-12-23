@@ -1099,11 +1099,6 @@ func newExploreDuckDBFixtureWithClusters(
 	if noClusters {
 		clusters = `(0::BIGINT, 0::BIGINT)`
 	}
-	analyticsDir := tb.TempDir()
-	db, err := sql.Open("duckdb", "")
-	require.NoError(tb, err)
-	tb.Cleanup(func() { require.NoError(tb, db.Close()) })
-
 	tables := []struct {
 		dir, file, columns, values string
 		empty                      bool
@@ -1125,22 +1120,28 @@ func newExploreDuckDBFixtureWithClusters(
 		{dir: "owner_participants", file: "owner_participants.parquet", columns: "source_id, participant_id", values: `(0::BIGINT, 0::BIGINT)`, empty: true},
 		{dir: "participant_clusters", file: "participant_clusters.parquet", columns: "participant_id, canonical_id", values: clusters, empty: noClusters},
 	}
-	for _, table := range tables {
-		dir := filepath.Join(analyticsDir, table.dir)
-		require.NoError(tb, os.MkdirAll(dir, 0o755))
-		where := ""
-		if table.empty {
-			where = " WHERE false"
+	key := fmt.Sprintf("explore %q %+v", []string{messageValues, recipientValues, clusterValues}, options)
+	analyticsDir := cachedAnalyticsFixture(tb, key, func(analyticsDir string) {
+		db, err := sql.Open("duckdb", "")
+		require.NoError(tb, err)
+		defer func() { require.NoError(tb, db.Close()) }()
+		for _, table := range tables {
+			dir := filepath.Join(analyticsDir, table.dir)
+			require.NoError(tb, os.MkdirAll(dir, 0o755))
+			where := ""
+			if table.empty {
+				where = " WHERE false"
+			}
+			path := filepath.ToSlash(filepath.Join(dir, table.file))
+			projection := identityFixtureProjection(table.dir)
+			if strings.HasPrefix(table.dir, "messages/") {
+				projection += ", false AS archive_only"
+			}
+			_, err := db.ExecContext(tb.Context(), fmt.Sprintf("COPY (SELECT %s FROM (VALUES %s) AS t(%s)%s) TO '%s' (FORMAT PARQUET)", projection, table.values, table.columns, where, path))
+			require.NoError(tb, err, "write %s", table.dir)
 		}
-		path := filepath.ToSlash(filepath.Join(dir, table.file))
-		projection := identityFixtureProjection(table.dir)
-		if strings.HasPrefix(table.dir, "messages/") {
-			projection += ", false AS archive_only"
-		}
-		_, err := db.ExecContext(tb.Context(), fmt.Sprintf("COPY (SELECT %s FROM (VALUES %s) AS t(%s)%s) TO '%s' (FORMAT PARQUET)", projection, table.values, table.columns, where, path))
-		require.NoError(tb, err, "write %s", table.dir)
-	}
-	ensureIdentityCacheFixtureDatasets(tb, db, analyticsDir, options)
+		ensureIdentityCacheFixtureDatasets(tb, db, analyticsDir, options)
+	})
 	fingerprint, err := query.CacheDatasetFingerprint(analyticsDir)
 	require.NoError(tb, err)
 	state, err := json.Marshal(query.CacheSyncState{

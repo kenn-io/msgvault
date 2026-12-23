@@ -75,7 +75,7 @@ func TestBuildCache_RefreshesReplyUpdatedBeforeSlackYield(t *testing.T) {
 		assert.NoError(json.MarshalWrite(w, response))
 	}))
 	defer server.Close()
-	imp := slack.NewImporter(st, slack.NewClient(server.URL, "synthetic-token"), "T01")
+	imp := slack.NewImporter(st, slack.NewClient(server.URL, "synthetic-token").WithoutRateLimits(), "T01")
 	opts := slack.ImportOptions{TeamID: "T01", UserID: "UME", NoMedia: true}
 	_, err := imp.Import(t.Context(), opts)
 	require.NoError(err)

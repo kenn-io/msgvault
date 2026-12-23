@@ -17,11 +17,9 @@ func TestSearchOperatorsLookupPlan(t *testing.T) {
 	require := require.New(t)
 	checks := assert.New(t)
 	path := filepath.Join(t.TempDir(), "operators.db")
-	s, err := Open(path)
-	require.NoError(err)
-	require.NoError(s.InitSchema())
+	s := sqliteTestStoreAt(t, path)
 	seedLiveMessages(t, s, 2000)
-	_, err = s.db.Exec(`UPDATE messages SET deleted_from_source_at = NULL`)
+	_, err := s.db.Exec(`UPDATE messages SET deleted_from_source_at = NULL`)
 	require.NoError(err)
 	for _, stmt := range []string{
 		`INSERT INTO participants (id, email_address) VALUES (2, 'rare@example.com'), (3, 'broad@example.com'), (4, 'tenth@example.com')`,
