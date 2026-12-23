@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/sqliteutil"
+	"go.kenn.io/msgvault/internal/store"
 )
 
 func TestCacheSnapshotSyncCatchUp(t *testing.T) {
@@ -27,7 +28,7 @@ func TestCacheSnapshotSyncCatchUp(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			assert, require := assert.New(t), require.New(t)
-			t.Setenv("MSGVAULT_FORCE_CSV_SNAPSHOT", tt.csv)
+			setPairedCacheSnapshotMode(t, tt.csv != "")
 			c, st := openTestDaemonAnalyticsStore(t)
 			_, err := st.DB().ExecContext(t.Context(), `
 				INSERT INTO sources (id, source_type, identifier) VALUES (1, 'gmail', 'owner@example.com');
@@ -126,23 +127,28 @@ func TestCacheRelatedRefreshRaceFallsBackToFullBuild(t *testing.T) {
 			return buildCacheScheduled(t.Context(), dbPath, analyticsDir, 0, time.Now)
 		}},
 	}
+	seed, st := openTestDaemonAnalyticsStore(t)
+	_, err := st.DB().ExecContext(t.Context(), `
+		INSERT INTO sources (id, source_type, identifier) VALUES (1, 'gmail', 'owner@example.com');
+		INSERT INTO conversations (id, source_id, source_conversation_id, conversation_type)
+			VALUES (1, 1, 'thread', 'email_thread');
+		INSERT INTO messages (id, source_id, source_message_id, conversation_id, message_type, sent_at)
+			VALUES (1, 1, 'pending', 1, 'email', NULL),
+			       (2, 1, 'message-2', 1, 'email', '2024-01-02 00:00:00');
+		INSERT INTO labels (id, name) VALUES (1, 'synthetic');
+	`)
+	require.NoError(t, err)
+	_, err = buildCache(t.Context(), seed.DatabaseDSN(), seed.AnalyticsDir(), true)
+	require.NoError(t, err)
+	require.NoError(t, st.Close())
 	for _, entry := range builds {
 		for _, race := range races {
 			t.Run(entry.name+"/"+race.name, func(t *testing.T) {
 				assert, require := assert.New(t), require.New(t)
-				c, st := openTestDaemonAnalyticsStore(t)
-				_, err := st.DB().ExecContext(t.Context(), `
-					INSERT INTO sources (id, source_type, identifier) VALUES (1, 'gmail', 'owner@example.com');
-					INSERT INTO conversations (id, source_id, source_conversation_id, conversation_type)
-						VALUES (1, 1, 'thread', 'email_thread');
-					INSERT INTO messages (id, source_id, source_message_id, conversation_id, message_type, sent_at)
-						VALUES (1, 1, 'pending', 1, 'email', NULL),
-						       (2, 1, 'message-2', 1, 'email', '2024-01-02 00:00:00');
-					INSERT INTO labels (id, name) VALUES (1, 'synthetic');
-				`)
+				c := lifecycleTestConfig(copyPublishedCacheFixture(t, seed.Data.DataDir))
+				st, err := store.OpenForTest(t.Context(), c.DatabaseDSN())
 				require.NoError(err)
-				_, err = buildCache(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
-				require.NoError(err)
+				t.Cleanup(func() { require.NoError(st.Close()) })
 				_, err = st.DB().ExecContext(t.Context(), `
 					INSERT INTO message_labels (message_id, label_id) VALUES (2, 1);
 					INSERT INTO sync_runs (source_id, started_at, completed_at, status, messages_added)

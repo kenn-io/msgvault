@@ -1677,16 +1677,32 @@ func runBuildCacheSQLiteMutation(t *testing.T, dbPath, operation string) {
 	require.NoErrorf(t, err, "run concurrent SQLite mutation\noutput:\n%s", output)
 }
 
+// copyPublishedCacheFixture gives each subtest a private archive and cache.
+// CopyFS assigns new modification times, which are part of the inventory.
+func copyPublishedCacheFixture(t *testing.T, source string) string {
+	t.Helper()
+	tmp := t.TempDir()
+	require.NoError(t, os.CopyFS(tmp, os.DirFS(source)))
+	dir := filepath.Join(tmp, "analytics")
+	state, err := query.ReadCacheSyncState(dir)
+	require.NoError(t, err)
+	state.DatasetFingerprint, err = query.CacheDatasetFingerprint(dir)
+	require.NoError(t, err)
+	writeTestCacheState(t, dir, state)
+	return tmp
+}
+
 func TestBuildCache_PublishesSnapshotWhenTerminalAdditionLandsDuringExport(t *testing.T) {
+	seed := setupTestSQLite(t)
+	_, err := buildCache(t.Context(), filepath.Join(seed, "test.db"), filepath.Join(seed, "analytics"), false)
+	require.NoError(t, err)
 	for _, terminalStatus := range []string{"completed", "failed", "cancelled"} {
 		t.Run(terminalStatus, func(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
-			tmpDir := setupTestSQLite(t)
+			tmpDir := copyPublishedCacheFixture(t, seed)
 			dbPath := filepath.Join(tmpDir, "test.db")
 			analyticsDir := filepath.Join(tmpDir, "analytics")
-			_, err := buildCache(t.Context(), dbPath, analyticsDir, false)
-			require.NoError(err)
 			stateBefore, err := os.ReadFile(query.CacheStatePath(analyticsDir))
 			require.NoError(err)
 			filesBefore := snapshotCacheParquet(t, analyticsDir)
@@ -4756,89 +4772,97 @@ func TestBuildCacheWarningExportScope(t *testing.T) {
 		if csv {
 			name = "csv"
 		}
-		for _, mode := range []string{"identity", "incremental", "derived", "derived damaged"} {
-			t.Run(name+"/"+mode, func(t *testing.T) {
+		t.Run(name, func(t *testing.T) {
+			requirements := require.New(t)
+			old := cacheSnapshotGOOS
+			cacheSnapshotGOOS = "linux"
+			t.Cleanup(func() { cacheSnapshotGOOS = old })
+			value := ""
+			if csv {
+				value = "1"
+			}
+			t.Setenv("MSGVAULT_FORCE_CSV_SNAPSHOT", value)
+			if !csv {
+				probe, err := sql.Open("duckdb", "?threads=1&async_threads=1")
+				requirements.NoError(err)
+				requireSQLiteScanner(t, probe)
+				requirements.NoError(probe.Close())
+			}
+			dir := setupTestSQLite(t)
+			dbPath := filepath.Join(dir, "test.db")
+			cache := filepath.Join(dir, "analytics")
+			db, err := sql.Open("sqlite3", dbPath)
+			requirements.NoError(err)
+
+			_, err = db.ExecContext(t.Context(), `UPDATE messages SET subject=CAST(X'80' AS TEXT), rfc822_message_id=CAST(X'80' AS TEXT) WHERE id=1`)
+			requirements.NoError(err)
+			requirements.NoError(db.Close())
+			warnings := captureStderrDuring(t, func() { _, err = buildCache(t.Context(), dbPath, cache, true) })
+			requirements.NoError(err)
+			t.Run("identity", func(t *testing.T) {
 				require := require.New(t)
 				assert := assert.New(t)
-				old := cacheSnapshotGOOS
-				cacheSnapshotGOOS = "linux"
-				t.Cleanup(func() { cacheSnapshotGOOS = old })
-				value := ""
-				if csv {
-					value = "1"
-				}
-				t.Setenv("MSGVAULT_FORCE_CSV_SNAPSHOT", value)
-				if !csv {
-					probe, err := sql.Open("duckdb", "")
-					require.NoError(err)
-					requireSQLiteScanner(t, probe)
-					require.NoError(probe.Close())
-				}
-				dir := setupTestSQLite(t)
-				dbPath := filepath.Join(dir, "test.db")
-				cache := filepath.Join(dir, "analytics")
-				db, err := sql.Open("sqlite3", dbPath)
+				duck, err := sql.Open("duckdb", "?threads=1&async_threads=1")
 				require.NoError(err)
-				defer func() { _ = db.Close() }()
-				statement := `UPDATE messages SET subject=CAST(X'80' AS TEXT), rfc822_message_id=CAST(X'80' AS TEXT) WHERE id=1`
-				if mode == "identity" {
-					statement = `UPDATE messages SET rfc822_message_id=CAST(X'80' AS TEXT) WHERE id=1`
-				}
-				_, err = db.ExecContext(t.Context(), statement)
-				require.NoError(err)
-				var result *buildResult
-				stderr := captureStderrDuring(t, func() { result, err = buildCache(t.Context(), dbPath, cache, true) })
-				require.NoError(err)
-				if mode == "identity" {
-					duck, err := sql.Open("duckdb", "")
-					require.NoError(err)
-					defer func() { _ = duck.Close() }()
-					var got sql.NullString
-					require.NoError(duck.QueryRowContext(t.Context(), `SELECT rfc822_message_id FROM read_parquet(?, hive_partitioning=true) WHERE id=1`, filepath.Join(cache, "messages", "**", "*.parquet")).Scan(&got))
-					assert.False(got.Valid)
-					assert.Contains(stderr, "1 identity value(s) exported as unknown")
-					t.Logf("invalid identity exported NULL; warning=%q", stderr)
-					return
-				}
-				shards, err := filepath.Glob(filepath.Join(cache, "messages", "year=*", "*.parquet"))
-				require.NoError(err)
-				require.NotEmpty(shards)
-				original, err := os.ReadFile(shards[0])
-				require.NoError(err)
-				if mode == "incremental" {
-					_, err = db.ExecContext(t.Context(), `INSERT INTO messages(id,source_id,source_message_id,conversation_id,subject,sent_at) VALUES(6,1,'probe-clean',101,'clean','2025-01-01')`)
-					require.NoError(err)
-					stderr = captureStderrDuring(t, func() { result, err = buildCache(t.Context(), dbPath, cache, false) })
-					require.NoError(err)
-					assert.Equal(int64(6), result.ExportedCount)
-					after, err := os.ReadFile(shards[0])
-					require.NoError(err)
-					assert.Equal(original, after)
-				} else {
-					title := "changed clean title"
-					if mode == "derived damaged" {
-						title = "changed\x80title"
-					}
-					_, err = db.ExecContext(t.Context(), `UPDATE conversations SET title=CAST(? AS TEXT) WHERE id=101`, []byte(title))
-					require.NoError(err)
-					stderr = captureStderrDuring(t, func() {
-						result, err = refreshDerivedDatasetsOnly(t.Context(), dbPath, cache, false)
-					})
-					require.NoError(err)
-					assert.True(result.IdentityOnly)
-					assert.False(result.Skipped)
-					after, err := os.ReadFile(shards[0])
-					require.NoError(err)
-					assert.Equal(original, after)
-				}
-				if mode == "derived damaged" {
-					assert.Contains(stderr, "Warning: 1 invalid UTF-8 repair(s)")
-					assert.NotContains(stderr, "identity value(s)")
-				} else {
-					assert.NotContains(stderr, "Warning:")
-				}
-				t.Logf("mode=%s exported=%d identityOnly=%v warning=%q", mode, result.ExportedCount, result.IdentityOnly, strings.TrimSpace(stderr))
+				defer func() { _ = duck.Close() }()
+				var got sql.NullString
+				require.NoError(duck.QueryRowContext(t.Context(), `SELECT rfc822_message_id FROM read_parquet(?, hive_partitioning=true) WHERE id=1`, filepath.Join(cache, "messages", "**", "*.parquet")).Scan(&got))
+				assert.False(got.Valid)
+				assert.Contains(warnings, "1 identity value(s) exported as unknown")
+				t.Logf("invalid identity exported NULL; warning=%q", warnings)
 			})
-		}
+			for _, mode := range []string{"incremental", "derived", "derived damaged"} {
+				t.Run(mode, func(t *testing.T) {
+					require := require.New(t)
+					assert := assert.New(t)
+					tmp := copyPublishedCacheFixture(t, dir)
+					dbPath := filepath.Join(tmp, "test.db")
+					cache := filepath.Join(tmp, "analytics")
+					db, err := sql.Open("sqlite3", dbPath)
+					require.NoError(err)
+					defer func() { require.NoError(db.Close()) }()
+					var result *buildResult
+					var stderr string
+					shards, err := filepath.Glob(filepath.Join(cache, "messages", "year=*", "*.parquet"))
+					require.NoError(err)
+					require.NotEmpty(shards)
+					original, err := os.ReadFile(shards[0])
+					require.NoError(err)
+					if mode == "incremental" {
+						_, err = db.ExecContext(t.Context(), `INSERT INTO messages(id,source_id,source_message_id,conversation_id,subject,sent_at) VALUES(6,1,'probe-clean',101,'clean','2025-01-01')`)
+						require.NoError(err)
+						stderr = captureStderrDuring(t, func() { result, err = buildCache(t.Context(), dbPath, cache, false) })
+						require.NoError(err)
+						assert.Equal(int64(6), result.ExportedCount)
+						after, err := os.ReadFile(shards[0])
+						require.NoError(err)
+						assert.Equal(original, after)
+					} else {
+						title := "changed clean title"
+						if mode == "derived damaged" {
+							title = "changed\x80title"
+						}
+						_, err = db.ExecContext(t.Context(), `UPDATE conversations SET title=CAST(? AS TEXT) WHERE id=101`, []byte(title))
+						require.NoError(err)
+						stderr = captureStderrDuring(t, func() {
+							result, err = refreshDerivedDatasetsOnly(t.Context(), dbPath, cache, false)
+						})
+						require.NoError(err)
+						assert.True(result.IdentityOnly)
+						assert.False(result.Skipped)
+						after, err := os.ReadFile(shards[0])
+						require.NoError(err)
+						assert.Equal(original, after)
+					}
+					if mode == "derived damaged" {
+						assert.Contains(stderr, "Warning: 1 invalid UTF-8 repair(s)")
+						assert.NotContains(stderr, "identity value(s)")
+					} else {
+						assert.NotContains(stderr, "Warning:")
+					}
+					t.Logf("mode=%s exported=%d identityOnly=%v warning=%q", mode, result.ExportedCount, result.IdentityOnly, strings.TrimSpace(stderr))
+				})
+			}
+		})
 	}
 }
