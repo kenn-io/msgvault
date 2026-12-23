@@ -36,6 +36,7 @@ import (
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/slack"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/packcatalog"
 	"go.kenn.io/msgvault/internal/telegramsync"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -699,7 +700,7 @@ func TestRemoveAccountCmd_DeletesUniquePackedMappings(t *testing.T) {
 	defer func() { require.NoError(removed.Close()) }()
 	_, err = removed.GetSourceByIdentifier(t.Context(), "alice@example.com")
 	require.ErrorIs(err, store.ErrSourceNotFound)
-	bs, err := attachmentstore.New(store.NewPackCatalog(removed), attachmentsDir)
+	bs, err := attachmentstore.New(packcatalog.New(removed), attachmentsDir)
 	require.NoError(err)
 	defer func() { require.NoError(bs.Close()) }()
 	_, _, err = bs.Open(t.Context(), hash)

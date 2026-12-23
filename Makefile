@@ -204,6 +204,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/slack \
 	./internal/sourceops \
 	./internal/store \
+	./internal/store/packcatalog \
 	./internal/timeline \
 	./internal/sync \
 	./internal/synctechsms \

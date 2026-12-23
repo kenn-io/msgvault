@@ -40,10 +40,16 @@ func (p *PackVerificationPass) SkipLooseEnumeration() {
 	p.skipLooseEnumeration = true
 }
 
+// PackVerificationFromContext returns the verification pass started by BeginPackVerification.
+func PackVerificationFromContext(ctx context.Context) (*PackVerificationPass, bool) {
+	pass, ok := ctx.Value(packVerificationKey{}).(*PackVerificationPass)
+	return pass, ok
+}
+
 // PackVerificationSkipsLooseEnumeration reports whether this pass skipped
 // discovery of loose blobs that need packing.
 func PackVerificationSkipsLooseEnumeration(ctx context.Context) bool {
-	pass, ok := ctx.Value(packVerificationKey{}).(*PackVerificationPass)
+	pass, ok := PackVerificationFromContext(ctx)
 	return ok && pass.skipLooseEnumeration
 }
 
@@ -66,9 +72,9 @@ func (s *Store) BeginPackVerification(
 	return context.WithValue(ctx, packVerificationKey{}, pass), pass, nil
 }
 
-// listPackVerificationWindow fixes candidate hashes on the first listing and
+// ListPackVerificationWindow fixes candidate hashes on the first listing and
 // rereads their current mappings on the second, under the maintenance lease.
-func (s *Store) listPackVerificationWindow(ctx context.Context, pass *PackVerificationPass, root string) ([]PackIndexEntry, error) {
+func (s *Store) ListPackVerificationWindow(ctx context.Context, pass *PackVerificationPass, root string) ([]PackIndexEntry, error) {
 	if pass.selected {
 		if len(pass.hashes) == 0 {
 			return nil, nil
@@ -217,4 +223,18 @@ func (s *Store) FinishPackVerification(ctx context.Context, pass *PackVerificati
 		return false, fmt.Errorf("checkpoint pack verification: %w", err)
 	}
 	return pass.more, nil
+}
+
+// IndexEntry validates and converts a stored mapping for the pack engine.
+func (entry PackIndexEntry) IndexEntry() (packstore.IndexEntry, error) {
+	hash, err := packstore.ParseHash(entry.BlobHash)
+	if err != nil {
+		return packstore.IndexEntry{}, fmt.Errorf("parse pack index hash %q: %w", entry.BlobHash, err)
+	}
+	result := packstore.IndexEntry{Hash: hash, PackID: entry.PackID, Offset: entry.Offset,
+		StoredLen: entry.StoredLen, RawLen: entry.RawLen, Flags: entry.Flags, CRC32C: entry.CRC32C}
+	if err := result.Validate(); err != nil {
+		return packstore.IndexEntry{}, fmt.Errorf("validate converted pack index entry %s: %w", entry.BlobHash, err)
+	}
+	return result, nil
 }

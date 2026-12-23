@@ -31,6 +31,7 @@ import (
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/packcatalog"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
@@ -328,7 +329,7 @@ func TestRunBackupRestorePackedDefaultAndExplicitLooseCleanup(t *testing.T) {
 		Staging: packstore.StagingSameDirectory,
 	})
 	require.NoError(err)
-	maintainer, err := packstore.NewMaintainer(store.NewPackCatalog(st), layout, packstore.MaintainerOptions{})
+	maintainer, err := packstore.NewMaintainer(packcatalog.New(st), layout, packstore.MaintainerOptions{})
 	require.NoError(err)
 	t.Cleanup(func() { _ = maintainer.Close() })
 	packed, err := maintainer.Pack(ctx, packstore.PackOptions{})
@@ -900,7 +901,7 @@ func assertRestoredCLIBlob(t *testing.T, target, hash string, want []byte, packe
 		assert.Empty(indexed, "explicit loose restore must clear stale source-vault mappings")
 		assert.FileExists(filepath.Join(target, "attachments", hash[:2], hash))
 	}
-	blobs, err := attachmentstore.New(store.NewPackCatalog(restored), filepath.Join(target, "attachments"))
+	blobs, err := attachmentstore.New(packcatalog.New(restored), filepath.Join(target, "attachments"))
 	require.NoError(err)
 	reader, size, err := blobs.Open(t.Context(), hash)
 	require.NoError(err)
