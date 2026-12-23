@@ -1540,8 +1540,9 @@ func TestDuckDBEngine_SearchFastRecipientOperatorParity(t *testing.T) {
 		       (1, 5, 'to', 'Phone Recipient'),
 		       (2, 5, 'cc', 'Phone Recipient'),
 		       (3, 5, 'bcc', 'Phone Recipient'),
- (3, 5, 'from', 'Phone Recipient');
- UPDATE message_recipients SET email_address=' phone@stored.test ' WHERE participant_id=5;
+		       (3, 5, 'from', 'Phone Recipient');
+		UPDATE message_recipients SET email_address = ' phone@stored.test '
+		WHERE participant_id = 5 AND recipient_type IN ('to', 'cc', 'from');
 	`)
 	requirements.NoError(err)
 	sqliteEngine := NewSQLiteEngine(tdb.DB)
@@ -1554,7 +1555,7 @@ func TestDuckDBEngine_SearchFastRecipientOperatorParity(t *testing.T) {
 	builder.AddRecipient(3, recipientID, "bcc", "Test Recipient")
 	builder.AddRecipientWithEnvelope(1, phoneRecipientID, "to", "Phone Recipient", " phone@stored.test ")
 	builder.AddRecipientWithEnvelope(2, phoneRecipientID, "cc", "Phone Recipient", " phone@stored.test ")
-	builder.AddRecipientWithEnvelope(3, phoneRecipientID, "bcc", "Phone Recipient", " phone@stored.test ")
+	builder.AddRecipient(3, phoneRecipientID, "bcc", "Phone Recipient")
 	builder.AddRecipientWithEnvelope(3, phoneRecipientID, "from", "Phone Recipient", " phone@stored.test ")
 	duckDBEngine := builder.BuildEngine()
 

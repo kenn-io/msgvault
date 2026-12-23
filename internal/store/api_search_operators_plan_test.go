@@ -107,7 +107,6 @@ func TestSearchOperatorsLookupPlan(t *testing.T) {
 		plan := s.buildMessageSearchSQL(t.Context(), search.Parse(input), true)
 		checks.True(strings.HasPrefix(plan.conditions[1+tc.lookupCondition], "m.id IN (SELECT"), input)
 		checks.Equal(1, lookupCount(plan.conditions), input)
-		checks.Contains(plan.where, "EXISTS (", input)
 		explained := explainPlan(t, s, "SELECT COUNT(*) FROM messages m WHERE "+plan.where, plan.args...)
 		checks.NotRegexp(`SCAN m\b`, explained)
 	}

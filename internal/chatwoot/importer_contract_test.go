@@ -17,6 +17,7 @@ import (
 	"go.kenn.io/msgvault/internal/meetingarchive"
 	"go.kenn.io/msgvault/internal/meetingcontent"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/chatwootapi"
@@ -57,7 +58,7 @@ func TestImportContractActorsSendersAndRecipients(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
-	contact := map[string]any{"id": int64(7), "type": "contact", "name": "Example Contact", "phone_number": "+12025550101"}
+	contact := map[string]any{"id": int64(7), "type": "contact", "name": "Example Contact", "phone_number": "+12025550101", "email": " ann@example.org "}
 	agent := map[string]any{"id": int64(7), "type": "user", "name": "Example Agent", "email": "staffquartz@example.com"}
 	bot := map[string]any{"id": int64(7), "type": "agent_bot", "name": "Example Bot"}
 	owner := map[string]any{"id": int64(8), "type": "user", "name": "Example Owner"}
@@ -82,6 +83,7 @@ func TestImportContractActorsSendersAndRecipients(t *testing.T) {
 	messages[4]["private"] = true
 	messages[4]["content"] = "Synthetic employee note"
 	api := newContractAPI(t, 3, messages)
+	api.Contact = contact
 	st := testutil.NewTestStore(t)
 	importer, _ := contractRegister(t, st, api)
 	_, err := importer.Import(t.Context(), ImportOptions{InboxID: 7, IncludePrivate: true, SelfAgentIDs: []int64{8}})
@@ -124,6 +126,32 @@ func TestImportContractActorsSendersAndRecipients(t *testing.T) {
 	note := contractRecipients(t, st, ids[105], "to")
 	require.Len(note, 1)
 	assert.Equal(incoming[0].ParticipantID, note[0].ParticipantID, "private notes address the shared inbox")
+
+	engine := query.NewEngine(st.DB(), st.IsPostgreSQL())
+	for _, tc := range []struct {
+		input string
+		want  []int64
+	}{
+		{"from:ann@example.org", []int64{ids[101]}},
+		{"to:ann@example.org", []int64{ids[102], ids[103], ids[106], ids[107], ids[108], ids[109]}},
+		{"-from:ann@example.org", []int64{ids[102], ids[103], ids[104], ids[105], ids[106], ids[107], ids[108], ids[109]}},
+	} {
+		q := search.Parse(tc.input)
+		rows, err := engine.Search(t.Context(), q, 10, 0)
+		require.NoError(err)
+		var got []int64
+		for _, row := range rows {
+			got = append(got, row.ID)
+		}
+		assert.ElementsMatch(tc.want, got, tc.input)
+		hits, _, err := st.SearchMessagesQueryContext(t.Context(), q, 0, 10)
+		require.NoError(err)
+		got = nil
+		for _, hit := range hits {
+			got = append(got, hit.ID)
+		}
+		assert.ElementsMatch(tc.want, got, tc.input)
+	}
 
 	api.Mu.Lock()
 	api.Conversations[42] = append(api.Conversations[42], chatwootapi.Message(110, 1767225610, map[string]any{"id": int64(50), "type": "user", "name": "Late Agent"}))

@@ -1377,7 +1377,7 @@ func recipientAddressMatch(role, addr string) (string, string, bool, any) {
 		return "LOWER(p2.email_address) = ?", rows + `mr2.email_address IS NOT NULL AND TRIM(mr2.email_address) <> ''
  AND LOWER(TRIM(mr2.email_address)) = ? AND ` + search.MissingEmail("participants", "mr2.participant_id"), true, pattern
 	}
-	return `LOWER(p2.email_address) LIKE ? ESCAPE '\'`, rows + `LOWER(mr2.email_address) LIKE ? ESCAPE '\' AND ` + search.MissingEmailSet("participants", "mr2.participant_id"), false, pattern
+	return `LOWER(p2.email_address) LIKE ? ESCAPE '\'`, rows + `LOWER(TRIM(mr2.email_address)) LIKE ? ESCAPE '\' AND ` + search.MissingEmailSet("participants", "mr2.participant_id"), false, pattern
 }
 
 // escapeLike escapes SQL LIKE special characters (%, _) so they are

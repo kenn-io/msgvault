@@ -12,8 +12,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/msgvault/internal/query"
-	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/chatwootapi"
@@ -317,36 +315,5 @@ func TestRegisterToleratesDisplayNameAliasConflict(t *testing.T) {
 		saved, err := st.GetSourceByID(sources[0].ID)
 		require.NoError(err)
 		assert.Empty(saved.DisplayName.String)
-	}
-}
-
-func TestSearchStoredContactAddress(t *testing.T) {
-	ctx := t.Context()
-	contact := map[string]any{"id": int64(7), "type": "contact", "phone_number": "+12025550101", "email": " ann@example.org "}
-	incoming := chatwootapi.Message(1, 1767225600, contact)
-	outgoing := chatwootapi.Message(2, 1767225601, map[string]any{"id": int64(99), "type": "user", "name": "Example Assignee"})
-	outgoing["message_type"] = 1
-	api := newContractAPI(t, 10, []map[string]any{incoming, outgoing})
-	api.Contact = contact
-	st := testutil.NewTestStore(t)
-	importer, _ := contractRegister(t, st, api)
-	_, err := importer.Import(ctx, ImportOptions{InboxID: 7, Full: true})
-	require.NoError(t, err)
-	engine := query.NewEngine(st.DB(), st.IsPostgreSQL())
-	for _, tc := range []struct{ input, sourceID string }{
-		{"from:ann@example.org", "1"}, {"to:ann@example.org", "2"}, {"-from:ann@example.org", "2"}, {"-to:ann@example.org", "1"},
-	} {
-		t.Run(tc.input, func(t *testing.T) {
-			want := contractArchivedMessageID(t, st, tc.sourceID)
-			q := search.Parse(tc.input)
-			rows, err := engine.Search(t.Context(), q, 10, 0)
-			require.NoError(t, err)
-			require.Len(t, rows, 1)
-			assert.Equal(t, want, rows[0].ID)
-			hits, _, err := st.SearchMessagesQueryContext(t.Context(), q, 0, 10)
-			require.NoError(t, err)
-			require.Len(t, hits, 1)
-			assert.Equal(t, want, hits[0].ID)
-		})
 	}
 }

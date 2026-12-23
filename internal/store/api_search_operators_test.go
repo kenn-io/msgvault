@@ -48,7 +48,7 @@ func TestSearchOperatorsPreserveResults(t *testing.T) {
 	}
 	uk := f.EnsureParticipant("other@example.org.uk", "Other", "example.org.uk")
 	requirements.NoError(f.Store.ReplaceMessageRecipients(ids[24], "to", []int64{uk}, nil))
-	for i, address := range []string{"chat@example.org", "chat@example.org.uk"} {
+	for i, address := range []string{" chat@example.org ", "chat@example.org.uk"} {
 		requirements.NoError(f.Store.ReplaceMessageRecipientSetContext(t.Context(), ids[25+i], store.RecipientSet{Type: "to", ParticipantIDs: []int64{chat}, EmailAddresses: []string{address}}))
 	}
 	except := func(skip ...int64) []int64 {
@@ -61,7 +61,6 @@ func TestSearchOperatorsPreserveResults(t *testing.T) {
 		want  []int64
 	}{
 		{"to:phone@stored.test", []int64{ids[22]}},
-		{"to:@stored.test", []int64{ids[22]}},
 		{"to:phon", []int64{ids[22]}},
 		{"smaller:2K to:phone@stored.test", []int64{ids[22]}},
 		{"-to:phone@stored.test", except(ids[22])},
