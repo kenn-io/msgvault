@@ -49,6 +49,8 @@ func (p PersonContactPoint) VCardValue() string {
 		value = uri
 	}
 	switch p.AddressKind {
+	case ContactAddressEmail, ContactAddressSocial, ContactAddressLanguage:
+		return value
 	case ContactAddressPhone:
 		// Imported tel: text can contain spaces and carry an extension.
 		if vcard.IsURIValue(uri) || len(uri) >= 4 && strings.EqualFold(uri[:4], "tel:") && vcard.TelephoneNumber(uri) == value {

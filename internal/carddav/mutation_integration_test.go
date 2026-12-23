@@ -1402,7 +1402,7 @@ func TestPublishUneditedImportKeepsPhoneLines(t *testing.T) {
 				assert.Contains(t, numbers, "1800556,,123")
 			}
 			var got []string
-			for _, line := range strings.Split(strings.ReplaceAll(string(fixture.body), "\r\n", "\n"), "\n") {
+			for line := range strings.SplitSeq(strings.ReplaceAll(string(fixture.body), "\r\n", "\n"), "\n") {
 				if strings.HasPrefix(line, "TEL") {
 					got = append(got, line)
 				}
