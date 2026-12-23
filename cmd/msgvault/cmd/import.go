@@ -156,18 +156,17 @@ func runWhatsAppImport(cmd *cobra.Command, sourcePath string) error {
 	if cmd.Flags().Changed("key-file") {
 		keyFile, err := cmd.Flags().GetString("key-file")
 		if err != nil {
-			return err
+			return err //nolint:wrapcheck // pflag already identifies the flag and the error.
 		}
 		file, err := os.Open(keyFile)
 		var key string
 		if err == nil {
 			key, err = providercredentials.ReadSecret(file)
-			file.Close()
+			_ = file.Close()
 		}
 		if err != nil {
 			// Leave the path out: it may be the key itself, passed by mistake.
-			var pathErr *os.PathError
-			if errors.As(err, &pathErr) {
+			if pathErr, ok := errors.AsType[*os.PathError](err); ok {
 				err = pathErr.Err
 			}
 			return fmt.Errorf("cannot read the key file: %w; set --key-file to the path of a text file that contains the 64-digit key", err)
@@ -176,7 +175,7 @@ func runWhatsAppImport(cmd *cobra.Command, sourcePath string) error {
 		if err != nil {
 			return fmt.Errorf("cannot make a temporary directory for the decrypted backup: %w; check its free space and permissions, then try again", err)
 		}
-		defer os.RemoveAll(dir)
+		defer func() { _ = os.RemoveAll(dir) }()
 		inputPath = filepath.Join(dir, "msgstore.db")
 		if err := whatsapp.DecryptCrypt15(sourcePath, key, inputPath); err != nil {
 			return err

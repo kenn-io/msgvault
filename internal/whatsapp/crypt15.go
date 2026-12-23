@@ -6,7 +6,7 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/hkdf"
-	"crypto/md5" // WhatsApp's optional file checksum.
+	"crypto/md5" // #nosec G501 -- WhatsApp specifies MD5 for the optional file checksum.
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -32,14 +32,14 @@ func DecryptCrypt15(backupPath, keyText, dbPath string) error {
 	}
 	var checked bool
 	if len(data) >= md5.Size {
-		sum := md5.Sum(data[:len(data)-md5.Size])
+		sum := md5.Sum(data[:len(data)-md5.Size]) // #nosec G401 -- Only diagnoses corruption. GCM authenticates the payload.
 		data, checked = bytes.CutSuffix(data, sum[:])
 	}
 	size, n := binary.Uvarint(data)
-	if n <= 0 || size > uint64(len(data)-n) {
+	if n <= 0 || size > uint64(len(data)-n) { // #nosec G115 -- A positive Uvarint count cannot exceed len(data).
 		return errCrypt15Header
 	}
-	end := n + int(size)
+	end := n + int(size) // #nosec G115 -- size is bounded by len(data)-n above.
 	// BackupPrefix.c15_iv (3) contains IV (1).
 	iv := crypt15Bytes(crypt15Bytes(data[n:end], 3), 1)
 	if len(iv) != 16 {
@@ -47,15 +47,15 @@ func DecryptCrypt15(backupPath, keyText, dbPath string) error {
 	}
 	derived, err := hkdf.Key(sha256.New, key, nil, "backup encryption", 32)
 	if err != nil {
-		return err
+		return err //nolint:wrapcheck // Preserve the original HKDF diagnostic.
 	}
 	block, err := aes.NewCipher(derived)
 	if err != nil {
-		return err
+		return err //nolint:wrapcheck // Preserve the original AES diagnostic.
 	}
 	gcm, err := cipher.NewGCMWithNonceSize(block, len(iv))
 	if err != nil {
-		return err
+		return err //nolint:wrapcheck // Preserve the original GCM diagnostic.
 	}
 	payload := data[end:]
 	compressed, err := gcm.Open(payload[:0], iv, payload, nil)
@@ -69,12 +69,12 @@ func DecryptCrypt15(backupPath, keyText, dbPath string) error {
 	if err != nil {
 		return fmt.Errorf("the key is right, but the database inside the WhatsApp backup cannot be read: %w; make a new backup in WhatsApp, then import that", err)
 	}
-	defer reader.Close()
+	defer func() { _ = reader.Close() }()
 	out, err := os.OpenFile(dbPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		return fmt.Errorf("cannot create the decrypted database: %w; check the free space and permissions of the temporary directory, then try again", err)
 	}
-	_, err = io.Copy(out, reader)
+	_, err = io.Copy(out, reader) // #nosec G110 -- Stream the authenticated local backup to disk without limiting database size.
 	if err := errors.Join(err, out.Close()); err != nil {
 		return fmt.Errorf("cannot finish decrypting the WhatsApp backup: %w; free enough disk space for the full database and try again, or make a new backup if space is not the problem", err)
 	}

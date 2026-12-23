@@ -9,8 +9,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// From createGroupParticipantsImportFixture(t, nil), using wa-crypt-tools 0.1.0:
-// waencrypt --type 15 $(printf 'abcd%.0s' {1..16}) msgstore.db testdata/msgstore.db.crypt15
+// From createGroupParticipantsImportFixture(t, nil), using wa-crypt-tools 0.1.0.
+//
+//	waencrypt --type 15 $(printf 'abcd%.0s' {1..16}) msgstore.db testdata/msgstore.db.crypt15
 const crypt15Fixture = "testdata/msgstore.db.crypt15"
 
 func TestCrypt15Files(t *testing.T) {

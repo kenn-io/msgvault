@@ -46,7 +46,7 @@ func TestWhatsAppCrypt15Command(t *testing.T) {
 	var count int
 	st, err := store.Open(cfg.DatabaseDSN())
 	require.NoError(t, err)
-	defer st.Close()
+	defer func() { assert.NoError(t, st.Close()) }()
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM messages").Scan(&count))
 	assert.Equal(t, 2, count)
 }
