@@ -27,6 +27,7 @@ type scriptedBriefRunner struct {
 	briefPackets  []map[string]any
 
 	extractionRequests int
+	extractionInput    string
 	candidate          func(map[string]any) json.RawMessage
 }
 
@@ -70,6 +71,7 @@ func (r *scriptedBriefRunner) RunPreparedStructured(
 	}
 	if request.ProgramID != peoplesweep.BriefProgramID {
 		r.extractionRequests++
+		r.extractionInput = request.InputText
 		response.Output = json.RawMessage(`{"claims":[]}`)
 		return response, nil
 	}
@@ -280,6 +282,41 @@ func newBriefWorkerEndToEndFixture(
 		}, WorkerID: "worker-" + suffix}
 	return briefWorkerEndToEndFixture{journal: f, config: config, runner: runner,
 		worker: worker, now: now}
+}
+
+func TestPersonSweepWorkerLeavesOwnerAttributesAlone(t *testing.T) {
+	f := newBriefWorkerEndToEndFixture(t, "owner-fields")
+	st, personID := f.journal.store, f.journal.alicePersonID
+	for slug, value := range map[string]store.AttributeValue{
+		store.AttributeSlugContactFrequency: {Type: store.AttributeValueInteger, Integer: new(int64(14))},
+		store.AttributeSlugPersonality:      {Type: store.AttributeValueText, Text: new("patient")},
+	} {
+		_, err := st.SetPersonAttributeValueContext(t.Context(), store.PersonAttributeValueInput{
+			PersonID: personID, DefinitionSlug: slug, Value: value, Source: store.ProvenanceUser,
+		})
+		require.NoError(t, err)
+	}
+	before, err := st.ListPersonAttributeValuesContext(t.Context(), personID, store.PersonAttributeQuery{})
+	require.NoError(t, err)
+	require.Len(t, before, 2)
+	result, err := f.worker.Run(t.Context(), peoplesweep.RunRequest{
+		Kind: peoplesweep.RunManual, Mode: peoplesweep.RunIncremental,
+		PersonID: personID, Limit: 1, Brief: peoplesweep.BriefModeForce,
+	})
+	require.NoError(t, err)
+	require.Equal(t, 1, result.PeopleSucceeded)
+	require.NotEmpty(t, f.runner.extractionInput)
+	require.Len(t, f.runner.briefPackets, 1)
+	brief, err := json.Marshal(f.runner.briefPackets[0])
+	require.NoError(t, err)
+	for _, input := range []string{f.runner.extractionInput, string(brief)} {
+		assert.NotContains(t, input, store.AttributeUniversalIDContactFrequency)
+		assert.NotContains(t, input, store.AttributeUniversalIDPersonality)
+		assert.Contains(t, input, store.AttributeUniversalIDPrimaryChannel)
+	}
+	after, err := st.ListPersonAttributeValuesContext(t.Context(), personID, store.PersonAttributeQuery{})
+	require.NoError(t, err)
+	assert.Equal(t, before, after)
 }
 
 // TestPersonSweepWorkerStoresARealBriefThroughApplyPersonSweep is the

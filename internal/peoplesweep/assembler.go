@@ -279,27 +279,21 @@ func (a Assembler) BuildPacket(ctx context.Context, request AssemblyRequest, pro
 	if err != nil {
 		return Assembly{}, err
 	}
+	// The store validates the full cursor catalog. Filter targets and their state together.
+	state, err := a.Source.LoadPersonFactState(ctx, request.PersonID, request.Catalog)
+	if err != nil {
+		return Assembly{}, fmt.Errorf("load person fact state: %w", err)
+	}
 	packet, err := packetForProfile(EvidencePacket{
 		PersonID: request.PersonID, ProgramID: ExtractionProgramID,
 		ProgramVersion: ExtractionProgramVersion, Catalog: request.Catalog,
+		CurrentProjection: state.Current, UnresolvedClaims: state.Unresolved, Seeds: progress.Seeds,
 	}, request.Profile)
 	if err != nil {
 		return Assembly{}, err
 	}
 	result := Assembly{Windows: progress.Windows, CursorEnvelope: progress.CursorEnvelope,
 		EvidenceStatusChanges: progress.EvidenceStatusChanges, Packet: packet}
-	result.Packet.Seeds = progress.Seeds
-
-	state, err := a.Source.LoadPersonFactState(ctx, request.PersonID, packet.Catalog)
-	if err != nil {
-		return Assembly{}, fmt.Errorf("load person fact state: %w", err)
-	}
-	result.Packet.CurrentProjection = state.Current
-	result.Packet.UnresolvedClaims = state.Unresolved
-	result.Packet, err = packetForProfile(result.Packet, request.Profile)
-	if err != nil {
-		return Assembly{}, err
-	}
 
 	if len(result.Packet.Seeds) == 0 {
 		if len(result.EvidenceStatusChanges) == 0 {
