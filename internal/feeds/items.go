@@ -49,9 +49,8 @@ func itemKey(feedURL string, item *gofeed.Item, link string) string {
 
 func keyDescription(item *gofeed.Item) string {
 	if strings.TrimSpace(item.Title) == "" && strings.TrimSpace(item.Content) == "" && strings.TrimSpace(item.Description) == "" {
-		if body, _ := mediaDescription(item.Extensions["media"]); body != "" {
-			return body
-		}
+		body, _ := mediaDescription(item.Extensions["media"])
+		return body
 	}
 	return item.Description
 }

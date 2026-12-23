@@ -168,14 +168,6 @@ func (title *atomTitleType) UnmarshalXML(d *xml.Decoder, start xml.StartElement)
 	return nil
 }
 
-func (title atomTitleType) isHTML() bool {
-	switch strings.ToLower(strings.TrimSpace(title.Type)) {
-	case "html", "xhtml", "text/html":
-		return true
-	}
-	return false
-}
-
 // markAtomTextTypes converts the feed title to text and marks entries
 // with HTML titles or plain text summaries. Atom defaults to plain text.
 func markAtomTextTypes(body []byte, feed *gofeed.Feed) {
@@ -183,11 +175,11 @@ func markAtomTextTypes(body []byte, feed *gofeed.Feed) {
 	if err := newFeedDecoder(body).Decode(&doc); err != nil || len(doc.Entries) != len(feed.Items) {
 		return
 	}
-	if doc.Title.isHTML() {
+	if !atomTextType(doc.Title.Type) {
 		feed.Title = plainTitle(feed.Title)
 	}
 	for i, entry := range doc.Entries {
-		if entry.Title.isHTML() {
+		if !atomTextType(entry.Title.Type) {
 			markText(feed.Items[i], customTitleIsHTML)
 		}
 		if entry.Summary != nil && atomTextType(entry.Summary.Type) {
@@ -250,12 +242,7 @@ var september = regexp.MustCompile(`(?i)\bSept\b`)
 // Use the JSON translator to reach gofeed's date parser. Correct Sept on
 // a copy because itemKey hashes the raw strings.
 func parseDate(raw string) (*time.Time, bool) {
-	if strings.TrimSpace(raw) == "" {
-		return nil, false
-	}
-	if september.MatchString(raw) {
-		raw = september.ReplaceAllString(raw, "Sep")
-	}
+	raw = september.ReplaceAllString(raw, "Sep")
 	translator := gofeed.DefaultJSONTranslator{}
 	feed, err := translator.Translate(&gofeedjson.Feed{Items: []*gofeedjson.Item{{DatePublished: raw}}})
 	if err != nil {
