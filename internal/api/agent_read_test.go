@@ -1307,3 +1307,31 @@ func TestChangeFeedGrantDigestUsesStableSourceReferences(t *testing.T) {
 	assertions.NotEqual(emptyGrant.digest(), (changesFilter{}).digest())
 	assertions.NotEqual(emptyGrant.digest(), original.digest())
 }
+
+func TestAgentCLISourceOnly(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	src, _, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "reader@example.test", "message", "Project plan", "")
+	require.NoError(t, err)
+	srv := NewServerWithOptions(ServerOptions{Config: &config.Config{Server: config.ServerConfig{APIKey: "owner", AgentAccess: true}}, Store: st, Engine: query.NewEngine(st.DB(), st.IsPostgreSQL()), Logger: testLogger()})
+	t.Cleanup(func() { require.NoError(t, srv.Shutdown(context.WithoutCancel(t.Context()))) })
+	t.Cleanup(srv.agentGrants.Close)
+	_, token, _, err := srv.agentGrants.Issue("reader", []agentgrant.Permission{agentgrant.PermissionSearchRead}, []agentgrant.SourceRef{{ID: src.ID, Type: src.SourceType, Identifier: src.Identifier}}, time.Time{})
+	require.NoError(t, err)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf("/api/v1/cli/search?source_id=%d", src.ID), nil)
+	req.Header.Set(apiprotocol.AgentTokenHeader, token)
+	w := httptest.NewRecorder()
+	srv.Router().ServeHTTP(w, req)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.Contains(t, w.Body.String(), "Project plan")
+}
+
+func TestCLIPlusAccount(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	src, _, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "reader@example.test", "message", "Project plan", "")
+	require.NoError(t, err)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/cli/search", nil)
+	for _, account := range []string{fmt.Sprintf("+%d", src.ID), "+15551234567"} {
+		_, err := resolveCLIReadScope(req, st, account, "")
+		require.ErrorContains(t, err, account)
+	}
+}

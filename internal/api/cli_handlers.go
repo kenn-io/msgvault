@@ -3991,11 +3991,11 @@ func resolveCLIReadScope(r *http.Request, st CLIStore, account, collection strin
 	} else {
 		scope, err := resolveCLIStatsScope(r.Context(), st, account, collection)
 		// Numeric identifiers and aliases take precedence over the ID shorthand.
-		numeric, parseErr := strconv.ParseInt(account, 10, 64)
-		if opserr.KindOf(err) != opserr.KindNotFound || parseErr != nil || numeric <= 0 {
+		numeric, parseErr := strconv.ParseUint(account, 10, 63)
+		if opserr.KindOf(err) != opserr.KindNotFound || parseErr != nil || numeric == 0 {
 			return scope, err
 		}
-		id = numeric
+		id = int64(numeric)
 		account = ""
 	}
 	src, err := sourceops.ResolveExactOneContext(r.Context(), st, sourceops.Selector{Account: account, SourceID: id, SourceIDSet: true})

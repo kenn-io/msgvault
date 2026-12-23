@@ -172,6 +172,14 @@ func installAgentReadScope(r *http.Request, allowed []int64, incoming map[int64]
 	*r = *r.WithContext(context.WithValue(ctx, agentReadScopeKey{}, scope))
 }
 
+func resolveAgentReadScope(r *http.Request, st CLIStore, bySourceID bool) (cliScope, error) {
+	q := r.URL.Query()
+	if bySourceID {
+		return resolveCLIReadScope(r, st, q.Get("account"), q.Get("collection"))
+	}
+	return resolveCLIStatsScope(r.Context(), st, q.Get("account"), q.Get("collection"))
+}
+
 func (s *Server) authorizeAgentRead(r *http.Request, operation string, grant *agentgrant.Grant, permission agentgrant.Permission, indexGeneration uint64, indexComplete bool) *apiHTTPError {
 	resolver, ok := s.store.(operationSourceLister)
 	if !ok {
@@ -226,20 +234,28 @@ func (s *Server) authorizeAgentRead(r *http.Request, operation string, grant *ag
 		installAgentReadScope(r, allowed, incoming, agentReadScope{ids: allowed})
 		return nil
 	}
-	requested := []int64(nil)
+	single, hasSingle, err := queryInt64(r, "source_id")
+	if err != nil {
+		return newAPIHTTPError(400, "invalid_source", err.Error())
+	}
+	ids, hasMultiple, err := queryInt64s(r, "source_ids")
+	if err != nil {
+		return newAPIHTTPError(400, "invalid_source", err.Error())
+	}
+	var requested []int64
+	bySourceID := operation == "searchCLI" && hasSingle && !hasMultiple
 	var resolved cliScope
 	q := r.URL.Query()
-	if q.Get("account") != "" || q.Get("collection") != "" {
+	if q.Get("account") != "" || q.Get("collection") != "" || bySourceID {
 		st, apiErr := s.cliStore()
 		if apiErr != nil {
 			return apiErr
 		}
-		scope, err := resolveCLIStatsScope(r.Context(), bindCLIStoreContext(r.Context(), st), q.Get("account"), q.Get("collection"))
+		scope, err := resolveAgentReadScope(r, bindCLIStoreContext(r.Context(), st), bySourceID)
 		if err != nil {
 			return agentReadDenied(permission)
 		}
-		resolved = scope
-		requested = scope.sourceIDs()
+		resolved, requested = scope, scope.sourceIDs()
 		if requested == nil {
 			requested = []int64{}
 		}
@@ -249,14 +265,6 @@ func (s *Server) authorizeAgentRead(r *http.Request, operation string, grant *ag
 				return agentReadDenied(permission)
 			}
 		}
-	}
-	single, hasSingle, err := queryInt64(r, "source_id")
-	if err != nil {
-		return newAPIHTTPError(400, "invalid_source", err.Error())
-	}
-	ids, hasMultiple, err := queryInt64s(r, "source_ids")
-	if err != nil {
-		return newAPIHTTPError(400, "invalid_source", err.Error())
 	}
 	if hasMultiple || hasSingle {
 		// Match appendSourceFilter: plural IDs override the validated scalar.
