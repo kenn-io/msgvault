@@ -568,7 +568,7 @@ func (m Model) handleAggregateSelectionKeys(msg tea.KeyPressMsg) (tea.Model, tea
 	case "S": // Select all visible
 		m.selectVisibleAggregates()
 	case "d": // Stage selected aggregates, or the current row.
-		if !m.hasSelection() && len(m.rows) > 0 && m.cursor < len(m.rows) {
+		if !m.hasSelection() && m.cursor < m.visibleEnd(len(m.rows)) {
 			// No selection - select current row first
 			m.selection.aggregateKeys[m.rows[m.cursor].Key] = true
 		}
@@ -602,7 +602,7 @@ func (m Model) handleMessageSelectionKeys(msg tea.KeyPressMsg) (tea.Model, tea.C
 			m.selection.messageIDs[m.messages[i].ID] = true
 		}
 	case "d": // Stage selected messages, or the current row.
-		if !m.hasSelection() && len(m.messages) > 0 && m.cursor < len(m.messages) {
+		if !m.hasSelection() && m.cursor < m.visibleEnd(len(m.messages)) {
 			// No selection - select current row first
 			m.selection.messageIDs[m.messages[m.cursor].ID] = true
 		}

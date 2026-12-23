@@ -116,17 +116,25 @@ func TestSelectAllVisibleStopsAtTheLastDrawnRow(t *testing.T) {
 		require.NotContains(t, stripANSI(model.renderView()), "Subject 1")
 
 		model = applyMessageListKey(t, model, key('S'))
+		assert.Empty(t, model.selection.messageIDs)
+
+		model = applyMessageListKey(t, model, key('d'))
 
 		assert.Empty(t, model.selection.messageIDs)
+		assertPendingManifestCleared(t, model)
 	})
 	t.Run("groups without room for rows", func(t *testing.T) {
-		model := NewBuilder().WithRows(makeRow("group-001", 1)).Build()
+		model := NewBuilder().WithRows(makeRow("group-001", 1)).WithGmailIDs("msg1").Build()
 		model = resizeModel(t, model, 100, 6)
 		require.NotContains(t, stripANSI(model.renderView()), "group-")
 
 		model = applyAggregateKey(t, model, key('S'))
+		assertSelectionCount(t, model, 0)
+
+		model = applyAggregateKey(t, model, key('d'))
 
 		assertSelectionCount(t, model, 0)
+		assertPendingManifestCleared(t, model)
 	})
 }
 
