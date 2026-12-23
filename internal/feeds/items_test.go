@@ -31,10 +31,10 @@ func TestMediaDescription(t *testing.T) {
 Second &amp; last</media:description></media:group></entry>
 <entry><summary>Summary</summary><media:description>Ignored</media:description></entry>
 <entry><media:description> </media:description><media:description type="html">&lt;b&gt;Video&lt;/b&gt;</media:description></entry>
-<entry><media:content><media:description>Nested</media:description></media:content></entry></feed>`))
+<entry><media:content><media:group><media:description>Nested</media:description></media:group></media:content></entry></feed>`))
 	require.NoError(t, err)
 	require.Len(t, feed.Items, 4)
-	assert.NotEqual(t, itemKey("feed", feed.Items[0], ""), itemKey("feed", feed.Items[3], ""))
+	assert.Equal(t, hashParts("feed")[:feedPrefixChars]+":sha256:"+hashParts("", "", "", "", ""), itemKey("feed", feed.Items[0], ""))
 	for i, want := range []string{"First line\nSecond & last", "Summary", "<b>Video</b>", "Nested"} {
 		body, plain := itemBody(feed.Items[i])
 		assert.Equal(t, want, body)

@@ -1,7 +1,6 @@
 package feeds
 
 import (
-	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"net/url"
@@ -39,8 +38,7 @@ func itemKey(feedURL string, item *gofeed.Item, link string) string {
 		key = link
 	}
 	if key == "" {
-		media, _ := itemMediaDescription(item)
-		key = "sha256:" + hashParts(item.Title, item.Published, item.Updated, item.Content, cmp.Or(item.Description, media))
+		key = "sha256:" + hashParts(item.Title, item.Published, item.Updated, item.Content, item.Description)
 	}
 	key = hashParts(feedURL)[:feedPrefixChars] + ":" + key
 	if utf8.RuneCountInString(key) > maxExternalIDChars {
@@ -121,35 +119,20 @@ func itemBody(item *gofeed.Item) (string, bool) {
 	if summary := strings.TrimSpace(item.Description); summary != "" {
 		return summary, item.Custom[customDescriptionIsText] != ""
 	}
-	return itemMediaDescription(item)
-}
-
-func itemMediaDescription(item *gofeed.Item) (string, bool) {
-	media := item.Extensions["media"]
-	for _, group := range media["group"] {
-		if body, plain := mediaDescription(group.Children); body != "" {
-			return body, plain
-		}
-	}
-	return mediaDescription(media)
+	return mediaDescription(item.Extensions["media"])
 }
 
 func mediaDescription(media map[string][]ext.Extension) (string, bool) {
-	if body, plain := descriptionText(media["description"]); body != "" {
-		return body, plain
-	}
-	for _, content := range media["content"] {
-		if body, plain := descriptionText(content.Children["description"]); body != "" {
-			return body, plain
-		}
-	}
-	return "", false
-}
-
-func descriptionText(descriptions []ext.Extension) (string, bool) {
-	for _, d := range descriptions {
+	for _, d := range media["description"] {
 		if body := strings.TrimSpace(d.Value); body != "" {
 			return body, !strings.EqualFold(d.Attrs["type"], "html")
+		}
+	}
+	for _, name := range []string{"group", "content"} {
+		for _, child := range media[name] {
+			if body, plain := mediaDescription(child.Children); body != "" {
+				return body, plain
+			}
 		}
 	}
 	return "", false
