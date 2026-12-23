@@ -107,14 +107,6 @@ func TestBuildCacheFullRebuildReconcilesPolicyChange(t *testing.T) {
 			wantColdSender: "Cold Sender",
 		},
 	}
-	// Both demotion hooks reach the same state at the pinned time. Keep
-	// CSV references separate because their physical column types differ.
-	type referenceKey struct {
-		tier conversationpolicy.Tier
-		csv  bool
-	}
-	references := make(map[referenceKey]string)
-	root := t.TempDir()
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			requirements := require.New(t)
@@ -211,16 +203,12 @@ func TestBuildCacheFullRebuildReconcilesPolicyChange(t *testing.T) {
 				assertions.NotEqual("year", row[0], "physical message shard must not embed hive partition column year")
 			}
 
-			key := referenceKey{tc.targetTier, tc.forceCSV}
-			freshDir := references[key]
-			if freshDir == "" {
-				buildCacheAfterSnapshotHook = nil
-				buildCacheBeforePublicationMovesHook = nil
-				freshDir = filepath.Join(root, tc.name)
-				_, err = Build(t.Context(), c.DatabaseDSN(), freshDir, true)
-				requirements.NoError(err)
-				references[key] = freshDir
-			}
+			// Compare reconciled cache row-for-row against a fresh full rebuild.
+			freshDir := filepath.Join(t.TempDir(), "fresh-analytics")
+			buildCacheAfterSnapshotHook = nil
+			buildCacheBeforePublicationMovesHook = nil
+			_, err = Build(t.Context(), c.DatabaseDSN(), freshDir, true)
+			requirements.NoError(err)
 			assertCacheExportParity(t, t.TempDir(), c.AnalyticsDir(), freshDir, []string{
 				TableMessages,
 				"sources",
