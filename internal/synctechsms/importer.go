@@ -2,6 +2,7 @@ package synctechsms
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -126,7 +127,7 @@ func (i *Importer) ImportFilesIntoSource(ctx context.Context, sourceID int64, fi
 		}
 	}()
 	i.recordedNames = make(map[recordedName]struct{})
-	batch := &recordBatch{summary: &summary, keys: make(map[string]bool)}
+	batch := &recordBatch{sourceID: sourceID, summary: &summary, keys: make(map[string]bool)}
 	for _, file := range files {
 		rc, err := file.Opener()
 		if err != nil {
@@ -148,7 +149,10 @@ func (i *Importer) ImportFilesIntoSource(ctx context.Context, sourceID int64, fi
 }
 
 type recordBatch struct {
+	sourceID int64
 	summary  *ImportSummary
+	// emptied lists chats that pending writes move messages out of.
+	emptied  []int64
 	writes   []*store.MessagePersistData
 	keys     map[string]bool
 	rawBytes int
@@ -173,6 +177,12 @@ func (b *recordBatch) flush(ctx context.Context, st *store.Store) error {
 	clear(b.keys)
 	clear(b.writes)
 	b.writes = b.writes[:0]
+	for _, conversationID := range b.emptied {
+		if err := st.RemoveEmptySynctechConversation(ctx, b.sourceID, conversationID); err != nil {
+			return err
+		}
+	}
+	b.emptied = b.emptied[:0]
 	return nil
 }
 
@@ -303,10 +313,11 @@ func (i *Importer) importMMS(ctx context.Context, sourceID int64, mms MMS, batch
 	if err != nil {
 		return nil, false, err
 	}
-	participantIDs, senderID, recipients, err := i.mmsParticipants(ctx, mms, ownerID)
+	people, err := i.mmsParticipants(ctx, mms, ownerID)
 	if err != nil {
 		return nil, false, err
 	}
+	participantIDs, senderID, recipients := people.listed, people.sender, people.recipients
 	body := mmsText(mms)
 	srcIDPart := mms.MessageID.String
 	if srcIDPart == "" {
@@ -317,7 +328,7 @@ func (i *Importer) importMMS(ctx context.Context, sourceID int64, mms MMS, batch
 	msgID := stableID("mms", srcIDPart, mms.Timestamp.String(), sortedKey(participantIDs))
 	var preloaded *store.StoredMessage
 	if mms.MessageID.String == "" {
-		msgID, preloaded, err = i.resolveMMSKey(ctx, sourceID, mms, srcIDPart, participantIDs, senderID, batch)
+		msgID, preloaded, err = i.resolveMMSKey(ctx, sourceID, mms, srcIDPart, people, batch)
 		if err != nil {
 			return nil, false, err
 		}
@@ -326,6 +337,8 @@ func (i *Importer) importMMS(ctx context.Context, sourceID int64, mms MMS, batch
 			return nil, false, err
 		}
 	}
+	// A recovered sender belongs in the chat, but never in the historical message key.
+	participantIDs = uniqueInt64s(append(participantIDs, senderID))
 	attachmentCount := countImportableAttachments(mms, i.opts.IncludeAttachments)
 	// Unsent messages belong to the owner, as in importSMS.
 	expected := textMessage(sourceID, msgID, "mms", senderID, MMSFromOwner(mms.MessageBox), !MMSUnsent(mms.MessageBox), mms.Timestamp, body, mms.Subject.String, attachmentCount)
@@ -337,9 +350,24 @@ func (i *Importer) importMMS(ctx context.Context, sourceID int64, mms MMS, batch
 	if err != nil {
 		return nil, isNew, err
 	}
+	oldConversationID := expected.ConversationID
 	name := contactName("", mms.ContactName.String)
+	kind := "direct_chat"
+	if len(participantIDs) > 2 {
+		kind = "group_chat"
+	}
+	if unchanged && kind == "group_chat" {
+		storedKind, err := i.store.ConversationTypeContext(ctx, expected.ConversationID)
+		if err != nil {
+			return nil, false, err
+		}
+		if storedKind != kind {
+			_, err = i.store.EnsureConversationWithTypeContext(ctx, sourceID, textConversationKey(participantIDs), kind, "")
+		}
+		return nil, isNew, err
+	}
 	if !unchanged {
-		convID, err := i.ensureConversation(ctx, sourceID, textConversationKey(participantIDs), name)
+		convID, err := i.store.EnsureConversationWithTypeContext(ctx, sourceID, textConversationKey(participantIDs), kind, name)
 		if err != nil {
 			return nil, false, err
 		}
@@ -352,7 +380,11 @@ func (i *Importer) importMMS(ctx context.Context, sourceID int64, mms MMS, batch
 	}
 	if len(participantIDs) == 2 && name != "" {
 		owner := canonicalAddress(i.opts.OwnerPhone)
-		for _, addr := range mms.Addresses {
+		addresses := mms.Addresses
+		if people.sender != 0 && people.sender != people.oldSender {
+			addresses = []MMSAddress{{Address: mms.Address.String}}
+		}
+		for _, addr := range addresses {
 			address := canonicalAddress(addr.Address)
 			if address == "" || addr.Address == "insert-address-token" || address == owner {
 				continue
@@ -370,6 +402,9 @@ func (i *Importer) importMMS(ctx context.Context, sourceID int64, mms MMS, batch
 	if unchanged {
 		return nil, isNew, nil
 	}
+	if oldConversationID != 0 && oldConversationID != expected.ConversationID && people.sender != people.oldSender {
+		batch.emptied = append(batch.emptied, oldConversationID)
+	}
 	return data, isNew, nil
 }
 
@@ -377,11 +412,11 @@ func (i *Importer) importMMS(ctx context.Context, sourceID int64, mms MMS, batch
 // The sender keeps identical replies from different people apart. Earlier
 // imports left it out of the key, so a row archived under that key keeps it for
 // its own sender.
-func (i *Importer) resolveMMSKey(ctx context.Context, sourceID int64, mms MMS, text string, participantIDs []int64, senderID int64, batch *recordBatch) (string, *store.StoredMessage, error) {
-	senderKey := strconv.FormatInt(senderID, 10)
+func (i *Importer) resolveMMSKey(ctx context.Context, sourceID int64, mms MMS, text string, people mmsPeople, batch *recordBatch) (string, *store.StoredMessage, error) {
+	senderKey := strconv.FormatInt(people.oldSender, 10)
 	ids := func(text string) []string {
-		parts := []string{"mms", text, mms.Timestamp.String(), sortedKey(participantIDs)}
-		return []string{stableID(parts...), stableID(append(parts, senderKey)...)}
+		parts := []string{"mms", text, mms.Timestamp.String(), sortedKey(people.listed)}
+		return []string{stableID(append(parts, senderKey)...), stableID(parts...)}
 	}
 	keys := ids(text)
 	if lookup := legacySurrogateText(text); lookup != text {
@@ -391,13 +426,17 @@ func (i *Importer) resolveMMSKey(ctx context.Context, sourceID int64, mms MMS, t
 	if err != nil {
 		return "", nil, err
 	}
-	msgID := keys[1]
-	for _, key := range keys {
-		if rows[key].SenderID.Int64 == senderID {
-			msgID = key
-			break
+	// A senderless key may belong to a different copy with the same recovered sender.
+	for _, start := range []int{0, 1} {
+		for j := start; j < len(keys); j += 2 {
+			key := keys[j]
+			row := rows[key]
+			if row.ID != 0 && (row.SenderID.Int64 == people.sender || row.SenderID.Int64 == people.oldSender) {
+				return key, &row, nil
+			}
 		}
 	}
+	msgID := keys[0]
 	row := rows[msgID]
 	return msgID, &row, nil
 }
@@ -697,11 +736,20 @@ func (i *Importer) ensureConversation(ctx context.Context, sourceID int64, sourc
 	return i.store.EnsureConversationWithTypeContext(ctx, sourceID, sourceConversationID, "direct_chat", title)
 }
 
-func (i *Importer) mmsParticipants(ctx context.Context, mms MMS, ownerID int64) ([]int64, int64, []store.RecipientSet, error) {
+type mmsPeople struct {
+	listed            []int64
+	sender, oldSender int64
+	recipients        []store.RecipientSet
+}
+
+func (i *Importer) mmsParticipants(ctx context.Context, mms MMS, ownerID int64) (mmsPeople, error) {
 	ids := []int64{ownerID}
-	senderID := ownerID
+	var senderID int64
 	// Unsent messages belong to the owner, as in importSMS.
 	fromMe := MMSFromOwner(mms.MessageBox)
+	if fromMe {
+		senderID = ownerID
+	}
 	var to, cc, bcc []int64
 	for _, addr := range mms.Addresses {
 		if strings.TrimSpace(addr.Address) == "" || addr.Address == "insert-address-token" {
@@ -709,7 +757,7 @@ func (i *Importer) mmsParticipants(ctx context.Context, mms MMS, ownerID int64) 
 		}
 		id, err := i.participantID(ctx, addr.Address, "")
 		if err != nil {
-			return nil, 0, nil, err
+			return mmsPeople{}, err
 		}
 		ids = append(ids, id)
 		switch addr.Type {
@@ -726,14 +774,23 @@ func (i *Importer) mmsParticipants(ctx context.Context, mms MMS, ownerID int64) 
 			to = append(to, id)
 		}
 	}
-	if len(to)+len(cc)+len(bcc) == 0 {
-		to = []int64{ownerID}
+	oldSender := cmp.Or(senderID, ownerID)
+	address := strings.TrimSpace(mms.Address.String)
+	if senderID == 0 && address != "" && address != "insert-address-token" && !strings.Contains(address, "~") && canonicalAddress(address) != canonicalAddress(i.opts.OwnerPhone) {
+		id, err := i.participantID(ctx, address, "")
+		if err != nil {
+			return mmsPeople{}, err
+		}
+		senderID = id
+	}
+	if len(to)+len(cc)+len(bcc) == 0 || (!fromMe && !slices.Contains(to, ownerID) && !slices.Contains(cc, ownerID) && !slices.Contains(bcc, ownerID)) {
+		to = append(to, ownerID)
 	}
 	// Include empty roles so reimports remove stale recipients.
 	recipients := append(textRecipientSets(senderID, uniqueInt64s(to)),
 		store.RecipientSet{Type: "cc", ParticipantIDs: uniqueInt64s(cc)},
 		store.RecipientSet{Type: "bcc", ParticipantIDs: uniqueInt64s(bcc)})
-	return uniqueInt64s(ids), senderID, recipients, nil
+	return mmsPeople{listed: uniqueInt64s(ids), sender: senderID, oldSender: oldSender, recipients: recipients}, nil
 }
 
 func stableID(parts ...string) string {
@@ -806,7 +863,7 @@ func uniqueInt64s(ids []int64) []int64 {
 
 func textRecipientSets(senderID int64, to []int64) []store.RecipientSet {
 	return []store.RecipientSet{
-		{Type: "from", ParticipantIDs: []int64{senderID}},
+		{Type: "from", ParticipantIDs: uniqueInt64s([]int64{senderID})},
 		{Type: "to", ParticipantIDs: to},
 	}
 }
