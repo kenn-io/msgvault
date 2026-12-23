@@ -22,6 +22,12 @@ import (
 	"go.kenn.io/msgvault/internal/store"
 )
 
+func TestOutputMessageTextMissingDate(t *testing.T) {
+	var out bytes.Buffer
+	require.NoError(t, outputMessageText(&out, &query.MessageDetail{ID: 42}))
+	assert.Contains(t, out.String(), "Date:    unknown\n")
+}
+
 func TestOutputMessageTextSanitizesMultilineBody(t *testing.T) {
 	assert := assert.New(t)
 	done := captureStdout(t)

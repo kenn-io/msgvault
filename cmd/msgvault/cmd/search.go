@@ -15,6 +15,7 @@ import (
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/textutil"
 )
 
 const searchModeFTS = "fts"
@@ -388,10 +389,7 @@ func summaryTableText(subject, snippet string) string {
 }
 
 func formatSummaryDate(sentAt time.Time) string {
-	if sentAt.IsZero() {
-		return "unknown"
-	}
-	return sentAt.Format(time.DateOnly)
+	return textutil.FormatMessageDate(sentAt, time.DateOnly)
 }
 
 func formatSummarySize(size int64) string {
