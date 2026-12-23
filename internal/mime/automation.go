@@ -8,7 +8,7 @@ import (
 
 // AutomationEvidenceVersion changes when parsing or classifying automation
 // signals changes, so persisted loop evidence is recomputed with the new rules.
-const AutomationEvidenceVersion = 4
+const AutomationEvidenceVersion = 5
 
 // AutomationSignals records MIME evidence rather than deciding whether a
 // conversation deserves a reply. The parser owns this value type so archive
@@ -44,10 +44,10 @@ func (m *Message) AutomationSignals() AutomationSignals {
 	// raw field on Message, but compare only its keyword with "no".
 	autoSubmitted, _, _ := strings.Cut(stripAddressDecorations(m.AutoSubmitted), ";")
 	autoSubmitted = strings.TrimSpace(autoSubmitted)
-	autoRespond := strings.TrimSpace(m.AutoRespond)
+	autoRespond := strings.ToLower(strings.TrimSpace(m.AutoRespond))
 	result := AutomationSignals{
 		AutoSubmitted: autoSubmitted != "" && !strings.EqualFold(autoSubmitted, "no") ||
-			autoRespond != "" && !strings.EqualFold(autoRespond, "no"),
+			autoRespond != "" && autoRespond != "no" && autoRespond != "false" && autoRespond != "0",
 		ListID:          m.ListID != "",
 		ListUnsubscribe: m.ListUnsubscribe,
 		CalendarPart:    m.HasCalendarPart,
