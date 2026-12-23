@@ -27,7 +27,7 @@ jobs:
           go-version-file: go.mod
           cache: false
       - name: Restore Go caches
-        uses: ./.github/actions/go-cache-restore
+        uses: $/.github/actions/go-cache-restore
         with:
           group: windows
       - uses: kenn-io/kit/.github/actions/kit-retry@v0.71.0
