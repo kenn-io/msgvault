@@ -435,7 +435,9 @@ func collectAttachments(env *enmime.Envelope) []Attachment {
 		if part.Parent == nil || seen[part] {
 			return false
 		}
-		if part.Parent.ContentType == "multipart/alternative" && (part.ContentType == "text/plain" || part.ContentType == "text/html") {
+		parent := part.Parent
+		if (part.ContentType == "text/plain" || part.ContentType == "text/html") &&
+			(parent.ContentType == "multipart/alternative" || (parent.ContentType == "multipart/related" && parent.FirstChild == part)) {
 			return false
 		}
 		return !strings.HasPrefix(part.ContentType, "multipart/") &&

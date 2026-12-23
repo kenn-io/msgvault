@@ -969,6 +969,17 @@ func TestParseNamedAlternativeBodies(t *testing.T) {
 	assert.Empty(t, msg.Attachments)
 }
 
+func TestParseNamedRelatedBodyInAlternative(t *testing.T) {
+	msg := mustParse(t, []byte("Content-Type: multipart/alternative; boundary=b\r\n\r\n"+
+		"--b\r\nContent-Type: text/plain\r\n\r\nbody\r\n"+
+		"--b\r\nContent-Type: multipart/related; boundary=r\r\n\r\n"+
+		"--r\r\nContent-Type: text/html; name=message.html\r\n\r\n<p>body</p>\r\n"+
+		"--r\r\nContent-Type: image/png; name=image.png\r\nContent-ID: <image>\r\n\r\npng\r\n--r--\r\n--b--\r\n"))
+	assert.Contains(t, msg.BodyHTML, "<p>body</p>")
+	require.Len(t, msg.Attachments, 1)
+	assert.Equal(t, "image.png", msg.Attachments[0].Filename)
+}
+
 func TestParseNamedSinglePartBody(t *testing.T) {
 	for _, mediaType := range []string{"text/plain", "text/html"} {
 		t.Run(mediaType, func(t *testing.T) {
