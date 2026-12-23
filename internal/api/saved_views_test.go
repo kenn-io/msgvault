@@ -508,6 +508,16 @@ func TestSavedViewRemovedAccount(t *testing.T) {
 
 	const reason = "every account this view shows was removed"
 	path := savedViewsPath + "/" + strconv.FormatInt(view.ID, 10)
+	create := performSavedViewRequest(t, srv, http.MethodPost, savedViewsPath,
+		[]byte(`{"name":"Copy","canonical_state":`+string(view.CanonicalState)+`,"schema_version":1}`), nil)
+	headers := make(http.Header)
+	headers.Set("If-Match", savedViewETag(*view))
+	patch := performSavedViewRequest(t, srv, http.MethodPatch, path, []byte(`{"name":"Renamed"}`), headers)
+	for _, response := range []*httptest.ResponseRecorder{create, patch} {
+		assert.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
+		assert.Contains(t, response.Body.String(), "invalid_saved_view")
+		assert.Contains(t, response.Body.String(), reason)
+	}
 	for _, url := range []string{savedViewsPath, path} {
 		response := performSavedViewRequest(t, srv, http.MethodGet, url, nil, nil)
 		require.Equal(t, http.StatusOK, response.Code, response.Body.String())

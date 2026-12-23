@@ -171,7 +171,8 @@ func (s *Server) handleCreateSavedView(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	input := savedViewInput(request.Name, request.Description, canonicalState, request.SchemaVersion)
-	if _, err := prepareSavedView(store.SavedView{
+	var sources savedViewSources
+	if _, err := sources.prepare(r.Context(), s.savedViewStore, store.SavedView{
 		CanonicalState: input.CanonicalState, SchemaVersion: input.SchemaVersion,
 	}); err != nil {
 		s.writeSavedViewError(w, err)
@@ -264,7 +265,8 @@ func (s *Server) handlePatchSavedView(w http.ResponseWriter, r *http.Request) {
 	if request.SchemaVersion != nil {
 		input.SchemaVersion = *request.SchemaVersion
 	}
-	if _, err := prepareSavedView(store.SavedView{
+	var sources savedViewSources
+	if _, err := sources.prepare(r.Context(), s.savedViewStore, store.SavedView{
 		CanonicalState: input.CanonicalState, SchemaVersion: input.SchemaVersion,
 	}); err != nil {
 		s.writeSavedViewError(w, err)
