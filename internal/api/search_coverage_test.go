@@ -425,12 +425,12 @@ func TestSearchCoverageSkipsArchiveScanWithoutUsableGeneration(t *testing.T) {
 	}{
 		{name: "disabled", status: VectorStatusDisabled, wantStatus: SearchCoverageDisabled},
 		{
-			name: "first build in progress", status: VectorStatusInitializing,
+			name: "interrupted first build", status: VectorStatusInitializing,
 			backend: &filteredCoverageBackend{
 				activeErr: vector.ErrNoActiveGeneration,
 				building:  &vector.Generation{ID: 8, Fingerprint: fingerprint, State: vector.GenerationBuilding},
 			},
-			wantStatus: SearchCoverageInitializing,
+			wantStatus: SearchCoverageUnavailable,
 		},
 		{
 			name: "backend unavailable", status: VectorStatusReady,
@@ -723,14 +723,15 @@ func TestSearchCoverageResolvesGenerationStateAndRefreshesStale(t *testing.T) {
 	fingerprint := vectorCfg.GenerationFingerprint()
 	matching := vector.Generation{ID: 7, Fingerprint: fingerprint, State: vector.GenerationActive}
 	tests := []struct {
-		name       string
-		status     VectorStatus
-		backend    *filteredCoverageBackend
-		wantStatus SearchCoverageStatus
-		wantAction []SearchCoverageAction
+		name              string
+		status            VectorStatus
+		backend           *filteredCoverageBackend
+		wantStatus        SearchCoverageStatus
+		manual, scheduled bool
+		wantAction        []SearchCoverageAction
 	}{
 		{
-			name: "matching first build", status: VectorStatusReady,
+			name: "manual first build", manual: true, status: VectorStatusReady,
 			backend: &filteredCoverageBackend{
 				activeErr: vector.ErrNoActiveGeneration,
 				building:  &vector.Generation{ID: 8, Fingerprint: fingerprint, State: vector.GenerationBuilding},
@@ -746,7 +747,7 @@ func TestSearchCoverageResolvesGenerationStateAndRefreshesStale(t *testing.T) {
 			wantAction: []SearchCoverageAction{SearchCoverageActionRetry, SearchCoverageActionBuildIndex},
 		},
 		{
-			name: "different first build", status: VectorStatusReady,
+			name: "scheduled first build with different settings", scheduled: true, status: VectorStatusReady,
 			backend: &filteredCoverageBackend{
 				activeErr: vector.ErrNoActiveGeneration,
 				building:  &vector.Generation{ID: 8, Fingerprint: "different", State: vector.GenerationBuilding},
@@ -811,6 +812,18 @@ func TestSearchCoverageResolvesGenerationStateAndRefreshesStale(t *testing.T) {
 				Config: cfg, Store: &mockStore{stats: &StoreStats{}}, Engine: newExploreDuckDBFixture(t),
 				Backend: tt.backend, VectorCfg: vectorCfg, VectorStatus: tt.status, Logger: testLogger(),
 			})
+			if tt.manual {
+				gate := NewSerialOperationGate()
+				srv.operationGate = gate
+				release, ok := gate.BeginLabeledWorkContext(t.Context(), "msgvault embeddings build")
+				require.True(t, ok)
+				defer release()
+			}
+			if tt.scheduled {
+				srv.scheduler = &embeddingStatusScheduler{mockScheduler: newMockScheduler(), status: vector.EmbeddingStatus{
+					Job: vector.EmbeddingJobState{State: "running"},
+				}}
+			}
 			if tt.status == VectorStatusStale {
 				srv.SetVectorStale("old status")
 			}

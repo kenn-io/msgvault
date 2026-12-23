@@ -298,6 +298,7 @@ func TestManagedEmbeddingsReconcilesMessageChangedDuringYield(t *testing.T) {
 		require.FailNow(t, "sync did not run")
 	}
 	err = adapter.RunCLICommand(t.Context(), api.CLIRunRequest{Args: []string{"embeddings", "resume"}}, nil)
+	assert.True(t, adapter.EmbeddingsBuildRunning())
 	require.ErrorContains(t, err, "already running")
 	backend, err := sqlitevec.Open(t.Context(), sqlitevec.Options{Path: cfg.Vector.DBPath, MainPath: cfg.DatabaseDSN(), MainDB: st.DB(), Dimension: 4})
 	require.NoError(t, err)
@@ -319,6 +320,7 @@ func TestManagedEmbeddingsReconcilesMessageChangedDuringYield(t *testing.T) {
 	case <-time.After(20 * time.Second):
 		require.FailNow(t, "build did not finish")
 	}
+	assert.False(t, adapter.EmbeddingsBuildRunning())
 	active, err := backend.ActiveGeneration(t.Context())
 	require.NoError(t, err)
 	assert.Equal(t, vector.GenerationID(1), active.ID)

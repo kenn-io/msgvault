@@ -77,11 +77,6 @@ func (s *Server) handleSearchCoverage(w http.ResponseWriter, r *http.Request) {
 	}
 	_, backend, cfg := s.vectorComponents()
 	ctx = semanticCoverageContext(ctx, cfg.Embed.Scope.BuildScope())
-	explorer, ok := s.queryEngineForContext(r.Context()).(query.Explorer)
-	if !ok {
-		s.writeExploreUnavailable(r.Context(), w, query.CacheAbsent)
-		return
-	}
 	response := SearchCoverageResponse{
 		Actions: make([]SearchCoverageAction, 0),
 	}
@@ -94,6 +89,11 @@ func (s *Server) handleSearchCoverage(w http.ResponseWriter, r *http.Request) {
 		response.Status, response.Detail = coverage.status, coverage.detail
 		response.Actions = s.searchCoverageActions(coverage.status, coverage.fullBuildAvailable)
 		writeJSON(w, http.StatusOK, response)
+		return
+	}
+	explorer, ok := s.queryEngineForContext(r.Context()).(query.Explorer)
+	if !ok {
+		s.writeExploreUnavailable(r.Context(), w, query.CacheAbsent)
 		return
 	}
 	counter, _ := backend.(vector.FilteredCoverageBackend)
@@ -288,23 +288,45 @@ func (s *Server) resolveSearchCoverageGeneration(
 		fullBuildAvailable := buildingErr == nil && (building == nil ||
 			expectedFingerprint == "" || building.Fingerprint == expectedFingerprint)
 		return SearchCoverageStale, detail, &generation, fullBuildAvailable && cachedStaleAdvice(detail) == vectorRebuildAdvice
-	case errors.Is(err, vector.ErrIndexBuilding):
+	case errors.Is(err, vector.ErrIndexBuilding), errors.Is(err, vector.ErrNotEnabled):
+		// An unfinished generation survives a failed pass or a daemon restart.
+		busy := s.embeddingBuildBusy()
+		if errors.Is(err, vector.ErrNotEnabled) {
+			if !busy {
+				return SearchCoverageUnavailable, "No vector generation has been initialized", nil, true
+			}
+			return SearchCoverageInitializing, "The first semantic index build is starting", nil, false
+		}
 		building, buildingErr := backend.BuildingGeneration(ctx)
 		if buildingErr != nil || building == nil {
 			return SearchCoverageUnavailable, "The building vector generation could not be read", nil, false
+		}
+		if !busy {
+			if building.Fingerprint != expectedFingerprint && vector.NewerGenerationPolicy(building.Fingerprint) {
+				return SearchCoverageUnavailable, "The unfinished index uses an unknown or newer embedding policy. Use a newer version of msgvault to finish it.", nil, false
+			}
+			return SearchCoverageUnavailable, "The first semantic index build stopped before it finished.", nil, true
 		}
 		if expectedFingerprint != "" && building.Fingerprint != expectedFingerprint {
 			return SearchCoverageUnavailable, "A vector build is running for a different embedding configuration", nil, false
 		}
 		return SearchCoverageInitializing, "The first semantic index build is in progress", nil, false
-	case errors.Is(err, vector.ErrNotEnabled):
-		return SearchCoverageUnavailable, "No vector generation has been initialized", nil, true
 	default:
 		if detail == "" {
 			detail = "The vector generation state could not be read"
 		}
 		return SearchCoverageUnavailable, detail, nil, false
 	}
+}
+
+func (s *Server) embeddingBuildBusy() bool {
+	// Manual builds yield the archive gate to sync between batches.
+	if runner, ok := s.store.(interface{ EmbeddingsBuildRunning() bool }); ok && runner.EmbeddingsBuildRunning() {
+		return true
+	}
+	var status vector.EmbeddingStatus
+	s.setEmbeddingSchedulerState(&status)
+	return status.Job.State != "idle"
 }
 
 func sameCoverageGeneration(

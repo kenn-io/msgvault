@@ -335,7 +335,10 @@ describe('ExploreAPI routing', () => {
     expect(requests[0]!.signal.aborted).toBe(true);
   });
 
-  it('uses a non-interactive full rebuild and accepts only a completed NDJSON stream', async () => {
+  it.each([
+    { status: 'stale', flags: [] },
+    { status: 'unavailable', flags: ['--setup-if-needed'] },
+  ] as const)('requests a non-interactive rebuild for a $status index', async ({ status, flags }) => {
     const requests: Request[] = [];
     const fetchFn = vi.fn<typeof fetch>(async (input) => {
       const request = input instanceof Request ? input : new Request(input);
@@ -347,11 +350,11 @@ describe('ExploreAPI routing', () => {
     });
     const api = createExploreAPI(createAPIClient(fetchFn));
 
-    await api.runCoverageAction('build_index', 'stale');
+    await api.runCoverageAction('build_index', status);
 
     expect(requests).toHaveLength(1);
     await expect(requests[0]!.json()).resolves.toEqual({
-      args: ['embeddings', 'build', '--full-rebuild', '--yes']
+      args: ['embeddings', 'build', '--full-rebuild', '--yes', ...flags]
     });
   });
 
