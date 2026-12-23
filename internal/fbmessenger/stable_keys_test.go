@@ -364,8 +364,7 @@ func TestImportDYI_CutoverCollision(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	root, dir := messengerThreadDir(t)
 	opts := ImportOptions{Me: Address("Bob").Email, RootDir: root, AttachmentsDir: t.TempDir(), NoResume: true}
-	messages := filepath.Dir(filepath.Dir(dir))
-	old := filepath.Join(messages, "e2ee_cutover", filepath.Base(dir))
+	old := filepath.Join(filepath.Dir(filepath.Dir(dir)), "e2ee_cutover", filepath.Base(dir))
 	require.NoError(t, os.MkdirAll(old, 0755))
 	writeMessengerFile(t, old, messengerJSON(`{"sender_name":"Alice","timestamp_ms":1600000000000,"content":"hello"}`))
 	_, err := ImportDYI(t.Context(), st, opts)
@@ -374,10 +373,11 @@ func TestImportDYI_CutoverCollision(t *testing.T) {
 	require.NoError(t, os.Remove(old))
 	data, err := os.ReadFile("testdata/e2ee_simple/your_activity_across_facebook/messages/alice_1.json")
 	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(filepath.Join(messages, filepath.Base(dir)+".json"), data, 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(filepath.Dir(filepath.Dir(dir)), filepath.Base(dir)+".json"), data, 0600))
 	_, err = ImportDYI(t.Context(), st, opts)
 	require.NoError(t, err)
-	assert.Equal(t, 2, snapshotRowCounts(t, st)["conversations"])
+	assert.Equal(t, 1, snapshotRowCounts(t, st)["conversations"])
+	assert.Equal(t, 1, countMessages(t, st, "snippet = 'hello'"))
 }
 
 func TestThreadLabelRevision(t *testing.T) {

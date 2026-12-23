@@ -304,7 +304,7 @@ func ImportDYI(ctx context.Context, st *store.Store, opts ImportOptions) (*Impor
 		summary.ThreadsProcessed++
 		threadKey := td.Section + "/" + td.Name
 		if td.FilePath == "" && folders[td.Name] == 1 && !stored[threadKey] {
-			threadKey, err = storedFolderKey(ctx, st, source.ID, td.Name, threadKey, stored, folders)
+			threadKey, err = storedFolderKey(ctx, st, source.ID, td.Name, threadKey, stored)
 			if err != nil {
 				syncErr = err
 				return nil, err
@@ -347,7 +347,7 @@ func ImportDYI(ctx context.Context, st *store.Store, opts ImportOptions) (*Impor
 
 // storedFolderKey returns the key of the only stored chat folder called name, so
 // a moved folder keeps its conversation. With none or several, it returns current.
-func storedFolderKey(ctx context.Context, st *store.Store, sourceID int64, name, current string, stored map[string]bool, counts map[string]int) (string, error) {
+func storedFolderKey(ctx context.Context, st *store.Store, sourceID int64, name, current string, stored map[string]bool) (string, error) {
 	var matches []string
 	for _, section := range knownSections {
 		key := section + "/" + name
@@ -360,7 +360,7 @@ func storedFolderKey(ctx context.Context, st *store.Store, sourceID int64, name,
 			if err != nil {
 				return "", err
 			}
-			if !folder || counts[key] > 0 {
+			if !folder {
 				continue
 			}
 		}
@@ -372,16 +372,13 @@ func storedFolderKey(ctx context.Context, st *store.Store, sourceID int64, name,
 	return matches[0], nil
 }
 
-// countThreadNames counts chat folders by name. Flat encrypted files are not
-// folders, so they count by the key they are stored under.
+// countThreadNames counts only chat folders by name.
 func countThreadNames(threads []ThreadDir) map[string]int {
 	counts := make(map[string]int)
 	for _, td := range threads {
-		name := td.Name
-		if td.FilePath != "" {
-			name = td.Section + "/" + td.Name
+		if td.FilePath == "" {
+			counts[td.Name]++
 		}
-		counts[name]++
 	}
 	return counts
 }
