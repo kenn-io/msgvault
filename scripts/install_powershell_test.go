@@ -40,15 +40,18 @@ func TestInstallPowerShell(t *testing.T) {
 		require.NoError(t, cmd.Start())
 		defer func() {
 			_, err := fmt.Fprintln(stdin, "exit 0")
-			assert.NoError(t, err)
 			_ = stdin.Close()
-			assert.NoError(t, cmd.Wait())
+			waitErr := cmd.Wait()
+			require.NoError(t, err)
+			require.NoError(t, waitErr)
 		}()
 	} else {
 		require.NoError(t, os.WriteFile(dest, []byte("old"), 0o755))
 	}
 
 	const install = `
+# Use this shell's Archive module even when CI launched Go from PowerShell 7.
+$env:PSModulePath = Join-Path $PSHOME 'Modules'
 $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'Continue'
 function Invoke-WebRequest($Uri, $Method, $OutFile, [switch]$UseBasicParsing) {
