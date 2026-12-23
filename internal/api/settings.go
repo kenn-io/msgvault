@@ -383,12 +383,12 @@ var settingsCatalog = []settingDefinition{
 	stringSetting("integrations.kata.default_project", "integrations", nil, func(c *config.Config) string { return c.Integrations.Kata.DefaultProject }),
 }
 
-func (s *Server) registerSettingsRoutes(api huma.API) {
+func registerSettingsRoutes(api huma.API) {
 	get := rawAPIV1Operation("getSettings", http.MethodGet, "/settings", "Get browser-managed settings")
 	get.Responses = jsonResponsesFor[SettingsResponse](api)
 	addSettingsETagHeader(get.Responses[httpStatusKey(http.StatusOK)])
 	addSettingsCredentialETagHeader(get.Responses[httpStatusKey(http.StatusOK)])
-	registerRawHumaRoute(api, get, s.handleGetSettings)
+	registerRawHumaRoute(api, get, withServer((*Server).handleGetSettings))
 
 	patch := rawAPIV1Operation("patchSettings", http.MethodPatch, "/settings", "Update browser-managed settings")
 	patch.Parameters = append(patch.Parameters, &huma.Param{
@@ -411,10 +411,10 @@ func (s *Server) registerSettingsRoutes(api huma.API) {
 	}
 	addSettingsETagHeader(patch.Responses[httpStatusKey(http.StatusOK)])
 	addSettingsCredentialETagHeader(patch.Responses[httpStatusKey(http.StatusOK)])
-	registerRawHumaRoute(api, patch, s.handlePatchSettings)
-	s.registerProviderCredentialSettingsRoutes(api)
-	s.registerPersonEnrichmentSettingsRoute(api)
-	s.registerPeopleInferenceSettingsRoute(api)
+	registerRawHumaRoute(api, patch, withServer((*Server).handlePatchSettings))
+	registerProviderCredentialSettingsRoutes(api)
+	registerPersonEnrichmentSettingsRoute(api)
+	registerPeopleInferenceSettingsRoute(api)
 }
 
 func addSettingsETagHeader(response *huma.Response) {
