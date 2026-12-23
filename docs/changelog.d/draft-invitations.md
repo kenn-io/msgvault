@@ -1,3 +1,3 @@
 ### Bug fixes
 
-- Invitations in email drafts stay off your calendar until you send them. Events already created from drafts stay on your calendar.
+- Invitations in Gmail, Outlook, and server-marked Drafts folders stay off your calendar until sent. Events already added stay.
