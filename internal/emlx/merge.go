@@ -254,7 +254,11 @@ func splitParts(raw []byte) ([][]byte, error) {
 	}
 	// Keep the attached email's envelope in the preamble. Its multipart
 	// children use the enclosing message part's path.
+	childStart := 0
 	for !hasPlaceholder(lines[:hdr]) && isAttachedMessage(lines[:hdr]) {
+		for _, line := range lines[:hdr+1] {
+			childStart += len(line) + 1
+		}
 		lines = lines[hdr+1:]
 		hdr = indexBlank(lines, 0)
 		if hdr < 0 {
@@ -262,6 +266,11 @@ func splitParts(raw []byte) ([][]byte, error) {
 		}
 	}
 	boundary := findBoundary(lines[:hdr])
+	if boundary == "" && childStart > 0 {
+		// The blank line before the attached email serves as its delimiter.
+		start := bytes.LastIndexByte(raw[:childStart-1], '\n') + 1
+		return [][]byte{raw[:start], raw[start:], nil}, nil
+	}
 	if boundary == "" {
 		return nil, errors.New("missing EMLX multipart boundary")
 	}
@@ -303,7 +312,7 @@ func splitParts(raw []byte) ([][]byte, error) {
 // restoration rewrites.
 func stablePartKey(part []byte) string {
 	lines := strings.Split(string(part), "\n")
-	end := indexBlank(lines, 0)
+	end := indexBlank(lines, 1)
 	if end < 0 {
 		return string(part)
 	}

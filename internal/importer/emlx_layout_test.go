@@ -201,7 +201,8 @@ func TestImportEmlxNestedSignedAttachments(t *testing.T) {
 	r.Equal(int64(1), first.AttachmentsRestored)
 	retry, err := ImportEmlxDir(t.Context(), st, root, opts)
 	r.NoError(err)
-	r.Equal(int64(1), retry.AttachmentsUnresolved)
+	r.Equal(int64(1), retry.FilesUnchanged)
+	r.Zero(retry.AttachmentsUnresolved)
 	r.Zero(retry.AttachmentsRestored)
 	cacheAttachment(t, root, "1", "1.2.2", "old.bin", []byte("comp"))
 	cacheAttachment(t, root, "1", "1.2.3", "new.bin", []byte("new"))
@@ -228,9 +229,10 @@ func TestImportEmlxSinglePartPlaceholder(t *testing.T) {
 	raw := []byte("X-Apple-Content-Length: 7\r\nFrom: bob@example.test\r\nContent-Type: application/pdf\r\n\r\n")
 	mkMailboxDir(t, root, map[string][]byte{"1.partial.emlx": raw})
 	opts := EmlxImportOptions{Identifier: "owner@example.test", AttachmentsDir: filepath.Join(tmp, "blobs")}
-	for range 2 {
+	for run := range 2 {
 		result, err := ImportEmlxDir(t.Context(), st, root, opts)
 		require.NoError(t, err)
-		require.Equal(t, int64(1), result.AttachmentsUnresolved)
+		require.EqualValues(t, run, result.FilesUnchanged)
+		require.EqualValues(t, 1-run, result.AttachmentsUnresolved)
 	}
 }

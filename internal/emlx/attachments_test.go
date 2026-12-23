@@ -598,3 +598,22 @@ func TestParseFile_AttachedMessageAndQuotedBoundary(t *testing.T) {
 		})
 	}
 }
+
+func TestCountPlaceholdersIgnoresMessageText(t *testing.T) {
+	const text = "Content-Type: text/plain\n\nX-Apple-Content-Length: 42\n"
+	assert.Zero(t, CountPlaceholders([]byte(text)))
+	assert.Zero(t, CountPlaceholders([]byte("Content-Type: multipart/mixed; boundary=b\n\n--b\n"+text+"--b--\nX-Apple-Content-Length: 9\n")))
+}
+
+func TestAttachedMessageSingleAttachment(t *testing.T) {
+	const raw = "Content-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\nContent-Type: message/rfc822\r\n\r\nFrom: alice@example.com\r\nContent-Type: application/pdf\r\nX-Apple-Content-Length: 7\r\n\r\n--b--\r\n"
+	path := writePartial(t, t.TempDir(), 1, raw, map[string][]byte{"1.1/invoice.pdf": []byte("invoice")})
+	msg, err := ParseFile(path, 1<<20)
+	require.NoError(t, err)
+	require.Equal(t, 1, msg.RestoredAttachments)
+	assert.Equal(t, "1.1", msg.RestorationParts[0].Key)
+	assert.Equal(t, strings.Replace(raw, "X-Apple-Content-Length: 7\r\n\r\n", "Content-Transfer-Encoding: base64\r\n\r\naW52b2ljZQ==\r\n", 1), string(msg.Raw))
+	other := strings.Replace(raw, "application/pdf", "image/png", 1)
+	_, err = MergeAttachments([]byte(raw), msg.Raw, []byte(other), msg.RestorationParts, 1<<20, nil, nil)
+	require.ErrorContains(t, err, "incompatible EMLX part")
+}

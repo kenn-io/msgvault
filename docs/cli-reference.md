@@ -3128,8 +3128,9 @@ error that the import succeeded. Follow the cache error's
 The importer also handles Apple Mail's `N.partial.emlx` files, whose attachments
 live outside the MIME payload in a sibling `Attachments/N/` directory. It
 restores cached attachments at any depth in multipart messages, up to the
-message size limit. The summary counts placeholders that remain empty, including
-those without a cached file.
+message size limit. The summary counts empty placeholders as the importer processes
+each file it reads this run. It excludes skipped files. Another copy of the
+same message may fill a placeholder later in the run.
 An unreadable cached file or directory counts as an error and leaves the `.emlx`
 file to retry on the next import. Re-importing a partial message adds newly
 cached attachments to the existing message without creating a duplicate, and

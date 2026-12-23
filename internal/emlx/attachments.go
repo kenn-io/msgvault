@@ -92,7 +92,7 @@ func restoreSelectedAttachments(raw []byte, messagePath string, maxBytes int64, 
 
 	chunks, keys, err := attachmentLayout(raw)
 	if err != nil {
-		return raw, 0, nil, nil
+		return raw, 0, nil, nil //nolint:nilerr // Single-part messages have no numbered cache entries to restore.
 	}
 	restored := 0
 	var restoreErr error
@@ -215,13 +215,33 @@ func indexBlank(lines []string, from int) int {
 	return -1
 }
 
-// CountPlaceholders includes markers even when the MIME layout is unreadable.
+// CountPlaceholders counts at most one placeholder per MIME part.
 func CountPlaceholders(raw []byte) int64 {
-	count := bytes.Count(raw, []byte("\n"+applePlaceholderHeader))
-	if bytes.HasPrefix(raw, []byte(applePlaceholderHeader)) {
-		count++
+	if !bytes.Contains(raw, []byte(applePlaceholderHeader)) {
+		return 0
 	}
-	return int64(count)
+	parts, keys, err := attachmentLayout(raw)
+	if err != nil {
+		for line := range strings.SplitSeq(string(raw), "\n") {
+			if line == "" || line == "\r" {
+				break
+			}
+			if strings.HasPrefix(line, applePlaceholderHeader) {
+				return 1
+			}
+		}
+		return 0
+	}
+	var count int64
+	for i, key := range keys {
+		if key != "" {
+			header, _, _ := readPart(parts[i])
+			if hasPlaceholder(header) {
+				count++
+			}
+		}
+	}
+	return count
 }
 
 func hasPlaceholder(header []string) bool {

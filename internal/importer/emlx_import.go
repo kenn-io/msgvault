@@ -83,7 +83,8 @@ type EmlxImportSummary struct {
 	// earlier run are not counted again.
 	AttachmentsRestored int64
 
-	// AttachmentsUnresolved counts placeholders still empty after merging.
+	// AttachmentsUnresolved counts empty placeholders as each file is read and merged.
+	// Another copy of the message may fill them later in the run.
 	AttachmentsUnresolved int64
 
 	Errors     int64

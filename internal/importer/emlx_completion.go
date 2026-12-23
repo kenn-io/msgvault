@@ -420,7 +420,6 @@ type emlxCandidate struct {
 	legacy       bool
 	acknowledged map[string]string
 	merged       emlx.MergeResult
-	unresolved   int64
 	restoreErr   error
 	fallbackDate time.Time
 }
@@ -444,8 +443,7 @@ func (r *emlxOccurrenceImporter) importCold(
 		}
 		return out, err
 	}
-	c.unresolved = emlx.CountPlaceholders(c.merged.Raw)
-	out.unresolved = c.unresolved
+	out.unresolved = emlx.CountPlaceholders(c.merged.Raw)
 	if r.needsIngest(v, c) {
 		intent := &emlxIntent{Occurrence: v.id, Parts: c.merged.SourceParts, Raw: emlxRawDigest(c.merged.Raw)}
 		// Before the write lands, the receipt only claims parts already credited
@@ -649,7 +647,7 @@ func (r *emlxOccurrenceImporter) readyReceipt(
 	receipt := r.receipt(v, c)
 	// Cold occurrences retain content evidence but have no metadata signature
 	// authorizing a future content-read shortcut.
-	if r.opts.RemoteImages == nil && v.eligible && afterEligible && c.unresolved == 0 {
+	if r.opts.RemoteImages == nil && v.eligible && afterEligible {
 		receipt.Signature = v.signature
 	}
 	checksum, err := encodeEmlxReceipt(receipt)
