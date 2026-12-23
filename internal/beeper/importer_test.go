@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
@@ -562,6 +563,10 @@ func TestQuietRosterBudgetExpiryBacksOffBeforeTryingLaterRoom(t *testing.T) {
 		later.LastActivity = start.Add(-47 * time.Hour)
 		active.LastActivity = start
 		f.mu.Unlock()
+		// The first sync ran on the real clock, which is ahead of this one.
+		saved := latestBeeperState(t, imp)
+		saved.ListWatermark = formatWatermark(start)
+		saveBeeperState(t, imp, saved)
 		f.resetRequests()
 
 		_, err := imp.Import(t.Context(), ImportOptions{
@@ -782,6 +787,46 @@ func TestImportBackfillEndToEnd(t *testing.T) {
 		Scan(&processed, &added))
 	assert.EqualValues(44, processed)
 	assert.EqualValues(43, added)
+}
+
+func TestImportFindsQuietChatsDespiteAFutureActivityTime(t *testing.T) {
+	t.Parallel()
+	for _, alreadySaved := range []bool{false, true} {
+		t.Run(fmt.Sprintf("already saved=%t", alreadySaved), func(t *testing.T) {
+			t.Parallel()
+			require := require.New(t)
+			future := time.Now().UTC().Add(365 * 24 * time.Hour)
+			f := newFakeBeeper(t)
+			quiet, wrongClock := mediaChat(), mediaChat()
+			wrongClock.ID, wrongClock.Msgs = "!wrong-clock:beeper.local", nil
+			if !alreadySaved {
+				wrongClock.LastActivity = future
+			}
+			f.addChat(quiet)
+			f.addChat(wrongClock)
+			imp, _, done := newTestImporter(t, f)
+			defer done()
+			opts := ImportOptions{AccountID: "signal", NoMedia: true}
+			_, err := imp.Import(t.Context(), opts)
+			require.NoError(err)
+			state := latestBeeperState(t, imp)
+			if alreadySaved {
+				state.ListWatermark = formatWatermark(future)
+				saveBeeperState(t, imp, state)
+			} else {
+				require.False(parseWatermark(state.ListWatermark).After(time.Now()))
+				// The next sync runs after a gap, as in the bug report.
+				state.ListWatermark = formatWatermark(time.Now().Add(-72 * time.Hour))
+				saveBeeperState(t, imp, state)
+			}
+
+			f.appendMsg(quiet.ID, fakeMsg{ID: "after-gap", SortKey: 1, Timestamp: time.Now().UTC().Add(-48 * time.Hour), Text: "hello", SenderID: "@me:beeper.local"})
+			sum, err := imp.Import(t.Context(), opts)
+			require.NoError(err)
+			assert.EqualValues(t, 1, sum.MessagesAdded)
+			assert.False(t, parseWatermark(latestBeeperState(t, imp).ListWatermark).After(time.Now()))
+		})
+	}
 }
 
 func TestImportScopesFallbackUserIDsByAccount(t *testing.T) {

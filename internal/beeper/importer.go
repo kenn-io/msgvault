@@ -502,6 +502,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 	// A tail scan must see every chat, not just recently-active ones: a chat
 	// gains backfilled history without its lastActivity moving, so the usual
 	// enumeration filter would skip exactly the chats worth probing.
+	discardFutureWatermarks(state, start)
 	tailScan := opts.Full || state.TailScanStarted != "" || tailScanDue(state.LastTailScan, start)
 	if tailScan && state.TailScanStarted == "" {
 		state.TailScanStarted = tailScanCycleID(start)
@@ -542,6 +543,10 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 			if ch.LastActivity.After(maxActivity) {
 				maxActivity = ch.LastActivity
 			}
+		}
+		// A sender's clock can be wrong. A later time would hide quiet chats.
+		if maxActivity.After(start) {
+			maxActivity = start
 		}
 		if !maxActivity.IsZero() {
 			state.CycleWatermark = formatWatermark(maxActivity)
@@ -909,6 +914,19 @@ func (imp *Importer) enumerateChats(ctx context.Context, syncID, sourceID int64,
 		chats = append(chats, chatVisit{Chat: *detail})
 	}
 	return chats, nil
+}
+
+// discardFutureWatermarks forgets a saved discovery time that lies ahead of now.
+// Chats that were active since the last sync could be older than it, so this
+// run lists every chat again.
+func discardFutureWatermarks(state *SyncState, now time.Time) {
+	if parseWatermark(state.ListWatermark).After(now) {
+		slog.Warn("saved Beeper activity time is in the future; checking every chat", "saved", state.ListWatermark)
+		state.ListWatermark = ""
+	}
+	if parseWatermark(state.CycleWatermark).After(now) {
+		state.CycleWatermark = ""
+	}
 }
 
 // chatActivityCutoff returns the filter a normal incremental run would send

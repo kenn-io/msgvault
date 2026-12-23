@@ -1,9 +1,12 @@
 package chatwoot
 
 import (
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -128,4 +131,52 @@ func TestClientRetriesRateLimitAndReportsNotFound(t *testing.T) {
 	_, err = c.ListInboxes(t.Context())
 	require.ErrorIs(t, err, ErrNotFound, "deleted conversations retire their saved work")
 	assert.Equal(t, 2, attempts)
+}
+
+func TestListConversationsAcceptsLongNewestMessages(t *testing.T) {
+	t.Parallel()
+	assert, require := assert.New(t), require.New(t)
+	text := strings.Repeat("x", 600)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/conversations") {
+			_, _ = fmt.Fprintf(w, `{"payload":[{"id":1,"content":%q}]}`, text+text)
+			return
+		}
+		count, err := strconv.Atoi(r.URL.Query().Get("page"))
+		assert.NoError(err)
+		var items []string
+		for id := range count {
+			items = append(items, fmt.Sprintf(`{"id":%d,"messages":[{"id":%d,"content":%q}],"last_non_activity_message":{"id":%d,"content":%q}}`, id+1, id+100, text, id+100, text))
+		}
+		_, _ = fmt.Fprintf(w, `{"data":{"payload":[%s]}}`, strings.Join(items, ","))
+	}))
+	t.Cleanup(srv.Close)
+	c, err := NewClient(srv.URL, 9, "synthetic-token")
+	require.NoError(err)
+	c.WithoutRateLimit()
+	c.responseBytes, c.listingBytes = 1000, 4000
+
+	conversations, err := c.ListConversations(t.Context(), 3, 7, sortByActivity)
+	require.NoError(err)
+	require.Len(conversations, 3)
+	assert.Equal(int64(102), conversations[2].LastMessageID)
+
+	_, err = c.ListConversations(t.Context(), 4, 7, sortByActivity)
+	require.ErrorIs(err, ErrResponseTooLarge)
+	_, err = c.ListMessages(t.Context(), 1, 0, 0)
+	require.ErrorIs(err, ErrResponseTooLarge, "messages can be read in smaller ranges, so they keep the lower limit")
+}
+
+func TestClientReportsAResponseThatBreaksOff(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", "100")
+		_, _ = io.WriteString(w, `{"payload":[`)
+	}))
+	t.Cleanup(srv.Close)
+	c, err := NewClient(srv.URL, 9, "synthetic-token")
+	require.NoError(t, err)
+	c.WithoutRateLimit()
+	_, err = c.ListInboxes(t.Context())
+	require.ErrorContains(t, err, "read Chatwoot API response")
 }
