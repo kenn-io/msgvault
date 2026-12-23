@@ -256,10 +256,12 @@ describe('PersonAddresses', () => {
   });
 
   it.each([
-    { profile: { id: 7, revision: 1 }, text: 'Unlink this address? Both contacts will still share one saved profile.' },
-    { profile: undefined, text: 'Unlink this address?' },
-  ])('says what stays shared before unlinking: $text', async ({ profile, text }) => {
-    render(PersonAddresses, baseProps({ detail: { ...clusteredPerson(), profile } }));
+    { profile: { id: 7, revision: 1 }, profileParticipants: [12, 56], text: 'Unlink this address? Both contacts will still share one saved profile.' },
+    { profile: { id: 7, revision: 1 }, profileParticipants: [12], text: 'Unlink this address?' },
+    { profile: { id: 7, revision: 1 }, profileParticipants: [56, 99], text: 'Unlink this address?' },
+    { profile: undefined, profileParticipants: [], text: 'Unlink this address?' },
+  ])('says what stays shared before unlinking: $text', async ({ profile, profileParticipants, text }) => {
+    render(PersonAddresses, baseProps({ profileParticipants, detail: { ...clusteredPerson(), profile } }));
     await fireEvent.click(screen.getByRole('button', { name: 'Unlink carol@example.com' }));
     expect(screen.getByRole('group', { name: 'Confirm unlinking carol@example.com' }).querySelector('span')?.textContent).toBe(text);
   });

@@ -9,8 +9,9 @@
   import DetailRow from './DetailRow.svelte';
   import DetailSection from './DetailSection.svelte';
 
-  let { detail, onUnlinkParticipants, onAnnounce, listedInDetails = [] }:
+  let { detail, onUnlinkParticipants, onAnnounce, profileParticipants = [], listedInDetails = [] }:
     {
+      profileParticipants?: number[];
       detail: PersonSummary | DomainSummary | null;
       onUnlinkParticipants: (a: number, b: number) => Promise<LinkOutcome>;
       onAnnounce?: (message: string) => void;
@@ -60,7 +61,12 @@
     return all.filter(identifier => identifier.participant_id !== detail.id || !listed.has(addressKey(identifier.type, identifier.value)));
   });
   /** Unlinking keeps a saved profile's bindings, so say so before the user confirms. */
-  const sharedAfterUnlink = $derived(detail && isPersonDetail(detail) && detail.profile ? ' Both contacts will still share one saved profile.' : '');
+  const sharedAfterUnlink = $derived.by(() => {
+    if (!detail || !isPersonDetail(detail) || !detail.profile || confirmingParticipantID === null) return '';
+    if (!profileParticipants.includes(confirmingParticipantID)) return '';
+    return detail.cluster?.member_ids.some(id => id !== confirmingParticipantID && profileParticipants.includes(id))
+      ? ' Both contacts will still share one saved profile.' : '';
+  });
   const empty = $derived(identifiers.length === 0 && unrepresentedMembers.length === 0 && unlinkError === null);
 
   /** Evidence detail lives in the chip tooltip, in human words — internal

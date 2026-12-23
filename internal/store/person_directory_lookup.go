@@ -100,9 +100,8 @@ func (s *Store) DirectoryPeopleForParticipantsAtContext(
 	return result, nil
 }
 
-// SharedProfileParticipantsContext returns those participantIDs whose saved
-// person is also bound to a participant outside their identity cluster, so
-// People lists that one profile on more than one row.
+// SharedProfileParticipantsContext marks requested participants whose cluster
+// shares a saved person with another cluster.
 func (s *Store) SharedProfileParticipantsContext(
 	ctx context.Context, participantIDs []int64,
 ) (map[int64]bool, error) {
@@ -111,34 +110,30 @@ func (s *Store) SharedProfileParticipantsContext(
 	if len(ids) == 0 {
 		return shared, nil
 	}
-	clusters, err := s.ParticipantClusters(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("load identity clusters: %w", err)
-	}
-	cluster := func(id int64) int64 {
-		if canonical, ok := clusters[id]; ok {
-			return canonical
-		}
-		return id
-	}
+	// CardDAV can release one binding while its participant stays linked.
+	// Walk only the requested components, counting each member once per root.
 	for idBatch := range slices.Chunk(ids, directoryParticipantLookupBatchSize) {
 		placeholders, args := sortedIDPlaceholders(idBatch)
-		rows, err := s.db.QueryContext(ctx, `SELECT mine.participant_id, other.participant_id
-			FROM person_participants mine
-			JOIN person_participants other ON other.person_id = mine.person_id
-			WHERE mine.participant_id IN (`+placeholders+`)`, args...)
+		rows, err := s.db.QueryContext(ctx, `WITH RECURSIVE walk(root, id) AS (
+			SELECT id, id FROM participants WHERE id IN (`+placeholders+`)
+			UNION
+			SELECT walk.root, CASE WHEN l.participant_a = walk.id THEN l.participant_b ELSE l.participant_a END
+			FROM walk JOIN participant_links l ON l.participant_a = walk.id OR l.participant_b = walk.id
+		)
+		SELECT walk.root FROM walk
+		JOIN person_participants mine ON mine.participant_id = walk.id
+		GROUP BY walk.root, mine.person_id
+		HAVING COUNT(*) < (SELECT COUNT(*) FROM person_participants other WHERE other.person_id = mine.person_id)`, args...)
 		if err != nil {
 			return nil, fmt.Errorf("find shared saved profiles: %w", err)
 		}
 		for rows.Next() {
-			var mine, other int64
-			if err := rows.Scan(&mine, &other); err != nil {
+			var root int64
+			if err := rows.Scan(&root); err != nil {
 				_ = rows.Close()
 				return nil, fmt.Errorf("scan shared saved profile: %w", err)
 			}
-			if cluster(mine) != cluster(other) {
-				shared[mine] = true
-			}
+			shared[root] = true
 		}
 		if err := rows.Err(); err != nil {
 			_ = rows.Close()
