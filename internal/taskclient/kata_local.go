@@ -12,7 +12,7 @@ import (
 	"go.kenn.io/kit/daemon"
 )
 
-const NoLocalKataMessage = "msgvault couldn't find Kata on this computer. Start Kata, or enter its address."
+const NoLocalKataMessage = "msgvault couldn't find Kata on this computer. Start Kata and leave the address blank, or enter its address. An HTTP address also needs an API key."
 
 // DiscoverLocalKata finds the Kata for the configured local SQLite database.
 func DiscoverLocalKata(ctx context.Context) (string, error) {

@@ -14,9 +14,10 @@ Kata owns the issue, including its title, state, and history.
 Kata issues share the [`[integrations.kata]`](../configuration.md#integrationskata)
 connection used by person agendas. To use Kata 0.27.0 or later on the same
 computer, start Kata and leave the address blank. Leave the API key blank too,
-unless Kata uses auth tokens. msgvault creates the default `msgvault` project on
-first connection if needed; other projects must already exist. Restart msgvault
-after saving.
+and clear any made-up key you saved, unless Kata uses auth tokens. If you enter
+an HTTP address, even `http://127.0.0.1`, msgvault refuses it without an API
+key. msgvault creates the default `msgvault` project on first connection if
+needed; other projects must already exist. Restart msgvault after saving.
 
 msgvault attributes its writes to the actor associated with your Kata
 credential. Because a static Kata token has no actor, msgvault writes as

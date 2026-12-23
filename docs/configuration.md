@@ -1316,15 +1316,17 @@ This integration targets Kata v0.18.0 and requires Kata API schema version
 | Key | Default | Description |
 |---|---|---|
 | `enabled` | `false` | Enable Kata person agendas and evidence issues |
-| `endpoint` | — | Leave blank to find Kata on this computer, or enter an HTTPS URL, loopback HTTP URL, or Unix socket URL |
+| `endpoint` | — | Leave blank to find Kata on this computer, or enter an HTTPS URL, loopback HTTP URL, or Unix socket URL. HTTP URLs also need `api_key` |
 | `trust_private_network` | `false` | Also allow HTTP to DNS names and private, link-local, unspecified or CGNAT addresses on a network you trust; public literal IPs stay refused |
 | `api_key` | — | Bearer credential sent by the daemon to Kata; Settings returns only its configured state and a masked hint |
 | `default_project` | `msgvault` | Active Kata project used for person agendas and evidence issues |
 
 To use Kata on the same computer, start Kata, set `enabled = true`, and leave
-`endpoint` blank. Leave `api_key` blank too, unless Kata uses auth tokens.
-msgvault creates the default `msgvault` project when it first connects if it
-does not exist. Other projects must already exist.
+`endpoint` blank. Leave `api_key` blank too, and clear any made-up key you saved,
+unless Kata uses auth tokens. If you enter an HTTP address, even
+`http://127.0.0.1`, msgvault refuses it without an API key. msgvault creates the
+default `msgvault` project when it first connects if it does not exist. Other
+projects must already exist.
 
 To use Kata at another address, create the project in Kata first, then configure
 the connection on the daemon:
@@ -1347,8 +1349,9 @@ network. Without `trust_private_network = true`, non-loopback HTTP is rejected.
 Local discovery reads `KATA_HOME`, `KATA_DSN`, and `KATA_DB` from msgvault's
 environment and `[storage].dsn` from Kata's `config.toml`. It defaults to
 `kata.db` in `KATA_HOME`. If Kata was launched with different environment
-variables, enter its address explicitly. Also enter an address
-if Kata uses PostgreSQL. `[integrations.tasks]` does not configure person agendas.
+variables, give msgvault the same ones, or enter Kata's address. Also enter an
+address if Kata uses PostgreSQL. An HTTP address also needs an API key.
+`[integrations.tasks]` does not configure person agendas.
 
 Each Kata task can belong to one person. The scalar metadata value
 `msgvault.person` stores the person's canonical vCard UID rather than their
