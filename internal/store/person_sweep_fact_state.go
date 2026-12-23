@@ -195,9 +195,10 @@ func (s *Store) loadPersonSweepUnresolvedClaimsTx(
 func (s *Store) projectionInScopeTx(
 	ctx context.Context, tx *loggedTx, personID int64, value personfacts.CurrentProjection, scope peoplesweep.FactScope,
 ) (bool, error) {
-	// An attribute row keeps the value it was created with. A claim can still
-	// change the details of an employment row that someone else created.
-	if value.External && value.Ref.Kind != personFactProjectionKindEmployment {
+	// A value the owner declared replaced whatever a claim said before. An
+	// attribute row keeps the value it was created with, but a claim can change
+	// the details of an employment row that enrichment created.
+	if value.Declared || value.External && value.Ref.Kind != personFactProjectionKindEmployment {
 		return true, nil
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT claim_id FROM person_fact_decisions

@@ -2151,14 +2151,16 @@ func TestPersonProviderRevokeCoversTheRunningPolicy(t *testing.T) {
 			_, _, err = st.GrantPersonInferenceConsent(t.Context(), runningProfile.Fingerprint, "test")
 			require.NoError(err)
 
-			// The daemon passes its running policy to the command it starts.
+			// Run the request through the daemon, and the command it starts here.
 			adapter := &storeAPIAdapter{store: st, config: running}
-			env := adapter.cliChildEnv(api.CLIRunRequest{
+			err = adapter.runCLICommandWithRunner(t.Context(), api.CLIRunRequest{
 				Args: []string{"person", "provider", "revoke", "default"},
 				Env:  map[string]string{runningPeopleProviderEnv: "supplied by the caller"},
+			}, nil, func(_ context.Context, args []string, env map[string]string, _ string, _ func(string, string) error) error {
+				t.Setenv(runningPeopleProviderEnv, env[runningPeopleProviderEnv])
+				_, err := executePersonProviderCommand(t, localPersonProviderDeps(saved, st, nil), args[2:]...)
+				return err
 			})
-			t.Setenv(runningPeopleProviderEnv, env[runningPeopleProviderEnv])
-			_, err = executePersonProviderCommand(t, localPersonProviderDeps(saved, st, nil), "revoke", "default")
 			require.NoError(err)
 			active, err := st.HasActivePersonInferenceConsent(t.Context(), runningProfile.Fingerprint)
 			require.NoError(err)

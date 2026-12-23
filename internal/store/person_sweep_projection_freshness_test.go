@@ -1039,3 +1039,30 @@ func TestPersonFactStateKeepsEnrichmentValues(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{"Porto"}, projectedValues(t, state.Current))
 }
+
+func TestPersonFactStateKeepsEmploymentTheOwnerCorrected(t *testing.T) {
+	f, _, catalog := newProjectionFreshnessSweep(t)
+	organization, err := f.store.CreateOrganizationContext(t.Context(), store.OrganizationInput{Name: "Example Labs", Kind: store.OrganizationKindCompany})
+	require.NoError(t, err)
+	input := store.EmploymentInput{PersonID: f.alicePersonID, OrganizationID: organization.ID, Title: new("Analyst"), Source: store.ProvenanceExtraction}
+	employment, err := f.store.AddEmploymentContext(t.Context(), input)
+	require.NoError(t, err)
+	// The claim that located the person also stands in for one that shaped the job.
+	_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`INSERT INTO person_fact_decisions
+		(person_id, resolution_id, claim_id, decision_key, action, reason, score_json, projection_kind, projection_row_id)
+		SELECT person_id, resolution_id, claim_id, 'job', action, reason, score_json, 'employment', ?
+		FROM person_fact_decisions WHERE action = 'applied'`), employment.ID)
+	require.NoError(t, err)
+	employmentSent := func() bool {
+		state, err := f.store.LoadPersonFactState(t.Context(), f.alicePersonID, catalog,
+			peoplesweep.FactScope{Sources: []peoplesweep.SourceClass{peoplesweep.SourceMeetingText}})
+		require.NoError(t, err)
+		return len(state.Current) > 0
+	}
+	assert.False(t, employmentSent(), "the extracted job came from a source outside the limits")
+
+	input.Title, input.Source = new("Director"), store.ProvenanceUser
+	_, err = f.store.UpdateEmploymentContext(t.Context(), employment.ID, employment.Revision, input)
+	require.NoError(t, err)
+	assert.True(t, employmentSent(), "the owner's own correction is not archive content")
+}
