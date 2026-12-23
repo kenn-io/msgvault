@@ -699,6 +699,9 @@ func TestProjectPersonPropertiesFallBackWhenURIFieldsAreNotURIs(t *testing.T) {
 			Envelope:    store.ValueEnvelope{ID: 100, Source: store.ProvenanceUser},
 			AddressKind: store.ContactAddressPhone, OriginalValue: "(202) 555-0123",
 			NormalizedValue: "+12025550123", URI: new("12:30"),
+		}, {
+			Envelope:    store.ValueEnvelope{ID: 101, Source: store.ProvenanceUser},
+			AddressKind: store.ContactAddressPhone, OriginalValue: "tel:02079460018",
 		}},
 		Addresses: []store.PersonAddress{
 			{
@@ -734,6 +737,8 @@ func TestProjectPersonPropertiesFallBackWhenURIFieldsAreNotURIs(t *testing.T) {
 	assert.Equal("(202) 555-0123",
 		projectedByOwner(t, properties, "person_contact_points", 100, "original_value").Property.RawValue,
 		"a TEL override that is not a URI falls back to the original number")
+	typed := projectedByOwner(t, properties, "person_contact_points", 101, "original_value")
+	assert.Equal([]string{"uri"}, projectedParameterValues(typed.Property, "VALUE"))
 	birthplace := projectedByOwner(t, properties, "person_addresses", 200, fieldValue)
 	assert.Equal("Springfield", birthplace.Property.RawValue)
 	assert.Equal([]string{"text"}, projectedParameterValues(birthplace.Property, "VALUE"))

@@ -1377,11 +1377,26 @@ func TestPublishUneditedImportKeepsPhoneLines(t *testing.T) {
 		phones  []string
 	}{
 		{"3.0", []string{"TEL:1800555,,123", "TEL:020 7946 0018", "TEL:0421 123 456", "TEL:+1 604 555 0102 ext. 5", "TEL:+1 604 555 0102 ext. 12345"}},
-		{"4.0", []string{"TEL;VALUE=uri:tel:+16045550009", "TEL:+16045550008", `TEL;VALUE=text:1800555\,\,123`}},
+		{"4.0", []string{
+			"TEL;VALUE=uri:tel:+16045550009", "TEL:+16045550008",
+			`TEL;VALUE=text:1800555\,\,123`, `TEL:1800556\,\,123`,
+			"TEL;VALUE=text:tel:+16045550111", "TEL;VALUE=text:office:1234",
+			`TEL;VALUE=text:tel:+16045550112\;ext=5`,
+		}},
 	} {
 		t.Run(tc.version, func(t *testing.T) {
 			body := importedContactCard(tc.version, "FN:Ann Diaz\r\n"+strings.Join(tc.phones, "\r\n"))
-			fixture, _, _, _ := publishedImportFixture(t, body)
+			fixture, _, st, personID := publishedImportFixture(t, body)
+			if tc.version == "4.0" {
+				points, err := st.ListPersonContactPointsContext(t.Context(), personID, true)
+				require.NoError(t, err)
+				var numbers []string
+				for _, point := range points {
+					numbers = append(numbers, point.OriginalValue)
+				}
+				assert.Contains(t, numbers, "+16045550111")
+				assert.Contains(t, numbers, "1800556,,123")
+			}
 			var got []string
 			for _, line := range strings.Split(strings.ReplaceAll(string(fixture.body), "\r\n", "\n"), "\n") {
 				if strings.HasPrefix(line, "TEL") {

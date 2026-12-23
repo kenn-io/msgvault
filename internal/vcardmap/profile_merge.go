@@ -372,10 +372,25 @@ func withoutUsedPropID(property vcard.Property, used map[string]struct{}) vcard.
 
 func withCarriedParameters(property, original vcard.Property, names []string) vcard.Property {
 	for _, name := range names {
-		if len(property.ParametersNamed(name)) > 0 {
+		carried := original.ParametersNamed(name)
+		if len(carried) == 0 {
 			continue
 		}
-		property.Parameters = append(property.Parameters, original.ParametersNamed(name)...)
+		projected := property.ParametersNamed(name)
+		if len(projected) > 0 {
+			if name != "VALUE" || property.Name != "TEL" {
+				continue
+			}
+			// An imported phone's declared type overrides the inferred type.
+			if len(carried[0].Values) > 0 && strings.EqualFold(carried[0].Values[0].Decoded, "text") &&
+				strings.EqualFold(projected[0].Values[0].Decoded, "uri") {
+				property.RawValue = vcard.EscapeText(property.RawValue)
+			}
+			property.Parameters = slices.DeleteFunc(property.Parameters, func(p vcard.Parameter) bool {
+				return strings.EqualFold(p.Name, name)
+			})
+		}
+		property.Parameters = append(property.Parameters, carried...)
 	}
 	return property
 }
