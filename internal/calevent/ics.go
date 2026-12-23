@@ -213,9 +213,19 @@ func icsMethod(cal *ical.Calendar, method string) (string, error) {
 }
 
 func propText(props ical.Props, name string) (string, error) {
-	text, err := props.Text(name)
+	prop := props.Get(name)
+	if prop == nil {
+		return "", nil
+	}
+	parts, err := prop.TextList()
 	if err != nil {
 		return "", fmt.Errorf("%s: %w", name, err)
+	}
+	text := parts[0]
+	switch name {
+	case "SUMMARY", "LOCATION", "DESCRIPTION":
+		// These fields contain one string, even when the sender left commas unescaped.
+		text = strings.Join(parts, ",")
 	}
 	return textutil.ReplaceNUL(text), nil
 }

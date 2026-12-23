@@ -480,3 +480,15 @@ func TestParseICSCustomizedZone(t *testing.T) {
 		assert.Equal(t, "valid@example.com", components[0].UID)
 	})
 }
+
+func TestICSEventTextCommas(t *testing.T) {
+	raw := "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:dinner@example.com\r\nDTSTART:20270301T180000Z\r\n" +
+		"SUMMARY:Dinner with Ann, Bob and Carol\r\nLOCATION:Room 1, West Wing\r\nDESCRIPTION:First\\, second, third\\nFourth\r\n" +
+		"END:VEVENT\r\nEND:VCALENDAR\r\n"
+	components, err := ParseICS([]byte(raw), "", "")
+	require.NoError(t, err)
+	require.Len(t, components, 1)
+	assert.Equal(t, "Dinner with Ann, Bob and Carol", components[0].Summary)
+	assert.Equal(t, "Room 1, West Wing", components[0].Location)
+	assert.Equal(t, "First, second, third\nFourth", components[0].Description)
+}
