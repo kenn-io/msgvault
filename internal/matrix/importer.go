@@ -463,17 +463,17 @@ func (imp *Importer) importRoom(ctx context.Context, sourceID, syncID int64, roo
 		roomType = "direct_chat"
 	}
 	if name, changed := syncedRoomTitle(room); changed {
-		if name == "" {
-			var err error
-			name, err = imp.roomTitle(ctx, roomID)
-			if err != nil {
-				return err
-			}
-		}
 		rs.PendingTitle = &name
 	}
 	var title string
 	if rs.PendingTitle != nil {
+		if *rs.PendingTitle == "" {
+			var err error
+			*rs.PendingTitle, err = imp.roomTitle(ctx, roomID)
+			if err != nil {
+				return err
+			}
+		}
 		title = *rs.PendingTitle
 	}
 	imp.memberNames = make(map[id.UserID]string)
@@ -776,12 +776,25 @@ func (p *pollText) message() *event.MessageEventContent {
 	return &event.MessageEventContent{MsgType: event.MsgText, Body: strings.TrimSpace(p.GetText())}
 }
 
-// Render polls without changing Content.Parsed: mautrix merges parsed
-// fields into the original JSON when archiving or deferring an event.
+// Keep the rendered message unexported so mautrix won't merge its fields
+// into the original poll JSON when archiving or deferring an event.
+type parsedPoll struct {
+	message *event.MessageEventContent
+}
+
 func messageContent(evt *event.Event) *event.MessageEventContent {
 	if evt.Type != event.EventUnstablePollStart {
 		return evt.Content.AsMessage()
 	}
+	if poll, ok := evt.Content.Parsed.(*parsedPoll); ok {
+		return poll.message
+	}
+	msg := decodePoll(evt)
+	evt.Content.Parsed = &parsedPoll{message: msg}
+	return msg
+}
+
+func decodePoll(evt *event.Event) *event.MessageEventContent {
 	var poll struct {
 		pollText
 		RelatesTo  *event.RelatesTo `json:"m.relates_to"`
@@ -943,7 +956,7 @@ func (imp *Importer) rememberMember(ctx context.Context, evt *event.Event) error
 		}
 	}
 	userID := id.UserID(*evt.StateKey)
-	if name == "" || imp.memberNames[userID] != "" {
+	if _, known := imp.memberNames[userID]; name == "" || known {
 		return nil
 	}
 	imp.memberNames[userID] = name

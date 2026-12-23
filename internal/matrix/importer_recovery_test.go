@@ -844,7 +844,7 @@ func TestImportRecoveryRejectsReplayedIndex(t *testing.T) {
 }
 
 func TestEditRollbackPrefersEarlierArchivedCiphertext(t *testing.T) {
-	for _, mode := range []string{"same", "relations pages", "alternate base64", "encrypted target", "missing target", "stripped relation", "invalid earlier copy", "later copy", "already claimed"} {
+	for _, mode := range []string{"same", "poll", "relations pages", "alternate base64", "encrypted target", "missing target", "stripped relation", "invalid earlier copy", "later copy", "already claimed"} {
 		t.Run(mode, func(t *testing.T) {
 			req, check := require.New(t), assert.New(t)
 			f := newRecoveryFixture(t)
@@ -858,14 +858,29 @@ func TestEditRollbackPrefersEarlierArchivedCiphertext(t *testing.T) {
 				f.backup.data.SessionKey = string(exported)
 			}
 			other := f.message(t, "$other", "other", 11)
+			if mode == "poll" {
+				original = f.backup.encrypted(t, "$original", 10, event.EventUnstablePollStart, map[string]any{"org.matrix.msc1767.text": "original"})
+				other = f.backup.encrypted(t, "$other", 11, event.EventUnstablePollStart, map[string]any{"org.matrix.msc1767.text": "other"})
+			}
 			index := f.backup.out.MessageIndex()
-			edit := f.edit(t, "$edit", "$original", "edited", 20)
+			var edit *event.Event
+			if mode == "poll" {
+				edit = f.backup.encrypted(t, "$edit", 20, event.EventUnstablePollStart, map[string]any{
+					"m.relates_to":  map[string]any{"rel_type": "m.replace", "event_id": "$original"},
+					"m.new_content": map[string]any{"org.matrix.msc1767.text": "edited"},
+				})
+			} else {
+				edit = f.edit(t, "$edit", "$original", "edited", 20)
+			}
 			eligible := mode == "invalid earlier copy" || mode == "later copy" || mode == "already claimed"
 			target := "$other"
 			if eligible {
 				target = "$original"
 			}
 			newest := f.edit(t, "$newest", target, "newest", 30)
+			if mode == "poll" {
+				newest = f.backup.encrypted(t, "$newest", 30, event.EventUnstablePollStart, map[string]any{"m.relates_to": map[string]any{"rel_type": "m.replace", "event_id": target}, "m.new_content": map[string]any{"org.matrix.msc1767.text": "newest"}})
+			}
 			f.timeline = []*event.Event{original, other, newest}
 			if mode == "missing target" {
 				f.timeline = []*event.Event{other, newest}
@@ -1378,4 +1393,13 @@ func TestImportRecordsMediaAnInterruptedWriteLeftOut(t *testing.T) {
 	refs, err := f.store.MessageMatrixAttachments(t.Context(), ids["$media"])
 	req.NoError(err)
 	check.Equal(attachmentpolicy.StatePending, refs["matrix:mxc://example.org/file"].State)
+}
+
+func TestImportSkipsRecoveredPollWithoutText(t *testing.T) {
+	f := newRecoveryFixture(t)
+	f.timeline = []*event.Event{f.backup.encrypted(t, "$poll", 10, event.EventUnstablePollStart, map[string]any{"org.matrix.msc3381.poll.start": map[string]any{"question": map[string]string{"org.matrix.msc1767.text": "When?"}}})}
+	sum, err := f.run(t, true, false)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, sum.EventsSkipped)
+	assert.Zero(t, sum.PendingEncrypted)
 }

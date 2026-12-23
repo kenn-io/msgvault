@@ -1688,27 +1688,44 @@ func TestImporterRefusedRoomsDoNotBlockOthers(t *testing.T) {
 	})
 }
 
-func TestImporterRetriesRefusedMembersForSavedRoom(t *testing.T) {
-	for _, title := range []string{"Renamed", ""} {
-		t.Run(fmt.Sprintf("title=%q", title), func(t *testing.T) {
+func TestImporterRetriesRefusedReadsForSavedRoom(t *testing.T) {
+	for _, tc := range []struct{ name, change, want string }{
+		{"rename", `{"type":"m.room.name","state_key":"","content":{"name":"Renamed"}}`, "Renamed"},
+		{"members", `{"type":"m.room.name","state_key":"","content":{}}`, "@member:example.org"},
+		{"cleared name", `{"type":"m.room.name","state_key":"","content":{}}`, "#rust:hs.example"},
+		{"added alias", `{"type":"m.room.canonical_alias","state_key":"","content":{"alias":"#rust:hs.example"}}`, "#rust:hs.example"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			phase := 0
 			responses := []string{
 				`{"next_batch":"first","rooms":{"join":{"!room:example.org":{"state":{"events":[{"type":"m.room.name","state_key":"","content":{"name":"Original"}}]}}}}}`,
-				fmt.Sprintf(`{"next_batch":"second","rooms":{"join":{"!room:example.org":{"state":{"events":[{"type":"m.room.name","state_key":"","content":{"name":%q}}]}}}}}`, title),
+				fmt.Sprintf(`{"next_batch":"second","rooms":{"join":{"!room:example.org":{"state":{"events":[%s]}}}}}`, tc.change),
 				`{"next_batch":"fourth"}`,
 			}
 			mux := http.NewServeMux()
 			mux.HandleFunc("GET /_matrix/client/v3/rooms/{room}/state/m.room.name/", func(w http.ResponseWriter, _ *http.Request) {
-				if title != "" || phase == 0 {
+				if tc.name == "rename" || phase == 0 {
 					w.WriteHeader(http.StatusForbidden)
 					_, _ = w.Write([]byte(`{"errcode":"M_FORBIDDEN","error":"room denied"}`))
 					return
 				}
 				_, _ = w.Write([]byte(`{}`))
 			})
+			mux.HandleFunc("GET /_matrix/client/v3/rooms/{room}/state/m.room.canonical_alias/", func(w http.ResponseWriter, _ *http.Request) {
+				if tc.name == "members" {
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
+				if phase == 1 {
+					w.WriteHeader(http.StatusForbidden)
+					_, _ = w.Write([]byte(`{"errcode":"M_FORBIDDEN","error":"room denied"}`))
+					return
+				}
+				_, _ = w.Write([]byte(`{"alias":"#rust:hs.example"}`))
+			})
 			mux.HandleFunc("GET /_matrix/client/v3/sync", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(responses[phase])) })
 			mux.HandleFunc("GET /_matrix/client/v3/rooms/!room:example.org/joined_members", func(w http.ResponseWriter, _ *http.Request) {
-				if phase == 1 {
+				if phase == 1 && (tc.name == "members" || tc.name == "rename") {
 					w.WriteHeader(http.StatusForbidden)
 					_, _ = w.Write([]byte(`{"errcode":"M_FORBIDDEN","error":"room denied"}`))
 					return
@@ -1725,10 +1742,7 @@ func TestImporterRetriesRefusedMembersForSavedRoom(t *testing.T) {
 			}
 			var storedTitle string
 			require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT title FROM conversations WHERE source_conversation_id = ?`), "!room:example.org").Scan(&storedTitle))
-			if title == "" {
-				title = "@member:example.org"
-			}
-			assert.Equal(t, title, storedTitle)
+			assert.Equal(t, tc.want, storedTitle)
 		})
 	}
 }
@@ -1984,4 +1998,17 @@ func TestImporterSkipsPollEditWithoutTarget(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), sum.EventsSkipped)
 	assert.Zero(t, sum.MessagesAdded)
+}
+
+func TestCurrentMemberWithoutDisplayName(t *testing.T) {
+	imp := &Importer{memberNames: map[id.UserID]string{"@ann:example.org": ""}, store: newRecoveryFixture(t).store}
+	old := matrixTestEvent(t, `{"type":"m.room.member","state_key":"@ann:example.org","content":{"membership":"join","displayname":"Ann"}}`)
+	require.NoError(t, imp.rememberMember(t.Context(), old))
+	assert.Empty(t, imp.memberNames["@ann:example.org"])
+}
+
+func TestParsedPollReusesMessage(t *testing.T) {
+	poll := matrixTestEvent(t, `{"type":"org.matrix.msc3381.poll.start","content":{"org.matrix.msc1767.text":"When?"}}`)
+	require.True(t, parseContent(poll))
+	assert.Same(t, messageContent(poll), messageContent(poll))
 }
