@@ -16,6 +16,7 @@ var (
 	// or "please" plus an action verb.
 	request = regexp.MustCompile(`(?i)\?|\b(?:(?:can|could|would|will)\s+you|let\s+(?:me|us)\s+know|lmk|please\s+(?:(?:kindly|just)\s+)?(?:send|confirm|review|reply|advise|share|check|call))\b`)
 
+	chatReaction    = regexp.MustCompile(`^(?:Liked|Loved|Disliked|Laughed at|Emphasized|Questioned|(?:👍|👎|❤|😂|‼|❓)[🏻-🏿️]? to) (?:“.+”|".+")$`)
 	acknowledgement = regexp.MustCompile(`(?i)^(?:(?:thanks|thank you|thx|ty|many thanks|got it|noted|received|ack|ok|okay|cheers|perfect|great|(?:👍|🙏|👌|👏|🙌)(?:🏻|🏼|🏽|🏾|🏿)?|✅|❤|💯)[\s!.,]*)+$`)
 )
 
@@ -49,11 +50,14 @@ func isAcknowledgementOnly(text string) bool {
 
 // classify reduces a message's body and stored-original facts to the evidence
 // Detect reads.
-func classify(body string, signals mime.AutomationSignals, attachment, unreadable bool) store.LoopMessageEvidence {
+func classify(body string, signals mime.AutomationSignals, attachment, unreadable, chat bool) store.LoopMessageEvidence {
 	text := ownText(body)
+	reaction := signals.ReactionPart || chat && chatReaction.MatchString(text)
 	return store.LoopMessageEvidence{
-		Empty: text == "", Acknowledgement: signals.ReactionPart || isAcknowledgementOnly(text), Asks: !signals.ReactionPart && asks(text),
-		Automated:  signals.AutoSubmitted || signals.CalendarPart || signals.ReplyToNoReply || signals.PrecedenceBulk || signals.ListID || signals.ListUnsubscribe,
-		Attachment: attachment, Unreadable: unreadable,
+		Empty:           text == "",
+		Acknowledgement: reaction || isAcknowledgementOnly(text),
+		Asks:            !reaction && asks(text),
+		Automated:       signals.AutoSubmitted || signals.CalendarPart || signals.ReplyToNoReply || signals.PrecedenceBulk || signals.ListID || signals.ListUnsubscribe,
+		Attachment:      attachment, Unreadable: unreadable,
 	}
 }
