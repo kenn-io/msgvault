@@ -101,15 +101,16 @@ does not open older backups. See
 for the current steps.
 
 The import gives the same result as importing the decrypted `msgstore.db`, and
-the other Android options work the same way. If the key is wrong or the backup is
-damaged, the command reports an error and adds nothing to your archive.
+the other Android options work the same way. If the key is wrong,
+the encrypted database is damaged, or the header is unreadable, the command
+reports an error and adds nothing to your archive.
 
-msgvault decrypts the backup into a temporary directory, so leave enough free
-disk space for the full database, which is larger than the backup. It removes
-the decrypted copy when the import succeeds or fails, and normally when you
-cancel with Ctrl+C. If msgvault is killed before it can clean up, which includes
-canceling on Windows, delete the leftover `msgvault-whatsapp-*` directory from
-your temporary directory. msgvault does not delete your key file.
+Leave enough space in the msgvault data directory for the full decrypted
+database, which is larger than the backup. If msgvault cannot create a
+temporary directory there, it tries the system temporary directory and then
+`~/.msgvault/tmp`. It removes the decrypted copy on success or failure.
+If you interrupt decryption or the process stops before cleanup, check those
+locations and delete the leftover `msgvault-whatsapp-*` directory. msgvault does not delete your key file.
 
 crypt12 and crypt14 backups, and backups protected by a password or passkey, are
 not supported.

@@ -54,6 +54,18 @@ func TestCrypt15Files(t *testing.T) {
 	require.ErrorContains(t, DecryptCrypt15(crypt15Fixture, "invalid", out), "64-digit key")
 	require.ErrorContains(t, DecryptCrypt15(crypt15Fixture, strings.Repeat("0", 64), out), "wrong key")
 	path := filepath.Join(dir, "backup")
+	// Insert an invalid tag after the IV, inside or outside its enclosing field.
+	for _, nested := range []bool{false, true} {
+		broken := append([]byte(nil), data[:24]...)
+		broken[0]++ // BackupPrefix length
+		if nested {
+			broken[5]++ // c15_iv length
+		}
+		broken = append(broken, 0)
+		broken = append(broken, data[24:]...)
+		require.NoError(t, os.WriteFile(path, broken, 0600))
+		require.ErrorIs(t, DecryptCrypt15(path, key, out), errCrypt15Header)
+	}
 	data[len(data)/2] ^= 1
 	require.NoError(t, os.WriteFile(path, data, 0600))
 	require.ErrorContains(t, DecryptCrypt15(path, key, out), "damaged")

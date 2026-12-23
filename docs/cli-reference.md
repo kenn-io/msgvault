@@ -3251,9 +3251,10 @@ You must pass `--phone` in E.164 format, for example `+447700900000`.
 Android `msgstore.db` imports return an error if you set `--after` or
 `--before`.
 
-Pass `--key-file` only with an encrypted backup. A wrong key or damaged backup
-returns an error and adds nothing to the archive. crypt12, crypt14, password,
-and passkey backups are not supported. See
+Pass `--key-file` only with an encrypted backup. If the key is wrong, the
+encrypted database is damaged, or the header is unreadable, the command reports
+an error and adds nothing to the archive. crypt12, crypt14, password, and
+passkey backups are not supported. See
 [Encrypted Android backups](/docs/usage/text-messages/#encrypted-android-backups).
 
 `--format text` requires all flags marked Text and rejects database-only flags

@@ -20,9 +20,6 @@ func TestWhatsAppCrypt15Command(t *testing.T) {
 	cfg := config.NewDefaultConfig()
 	cfg.HomeDir = t.TempDir()
 	cfg.Data.DataDir = cfg.HomeDir
-	tmp := t.TempDir()
-	t.Setenv("TMPDIR", tmp)
-	t.Setenv("TMP", tmp)
 	key := filepath.Join(cfg.HomeDir, "key.txt")
 	run := func(extra ...string) error {
 		command := &cobra.Command{Use: "test", SilenceUsage: true}
@@ -33,9 +30,11 @@ func TestWhatsAppCrypt15Command(t *testing.T) {
 		return command.Execute()
 	}
 	require.ErrorContains(t, run("--format", "text"), "--key-file is not supported")
+	require.NoError(t, os.WriteFile(key, []byte(strings.Repeat(" ", 65537)), 0644))
+	require.ErrorContains(t, run(), "64 KiB")
 	require.NoError(t, os.WriteFile(key, []byte(strings.Repeat("0", 64)), 0644))
 	require.ErrorContains(t, run(), "wrong key")
-	matches, err := filepath.Glob(filepath.Join(tmp, "msgvault-whatsapp-*"))
+	matches, err := filepath.Glob(filepath.Join(cfg.Data.DataDir, "msgvault-whatsapp-*"))
 	require.NoError(t, err)
 	assert.Empty(t, matches)
 	st, err := store.Open(cfg.DatabaseDSN())
@@ -45,7 +44,7 @@ func TestWhatsAppCrypt15Command(t *testing.T) {
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM sources").Scan(&count))
 	assert.Zero(t, count)
 	require.NoError(t, st.Close())
-	require.NoError(t, os.WriteFile(key, []byte(strings.Repeat("abcd", 16)), 0644))
+	require.NoError(t, os.WriteFile(key, []byte("\uFEFF"+strings.Repeat("abcd", 16)), 0644))
 	require.NoError(t, run())
 	st, err = store.Open(cfg.DatabaseDSN())
 	require.NoError(t, err)

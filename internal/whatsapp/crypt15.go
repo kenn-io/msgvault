@@ -21,6 +21,7 @@ import (
 
 // DecryptCrypt15 authenticates a WhatsApp backup before inflating it into a new file.
 func DecryptCrypt15(backupPath, keyText, dbPath string) error {
+	keyText = strings.TrimPrefix(keyText, "\uFEFF")
 	key, err := hex.DecodeString(strings.Join(strings.Fields(keyText), ""))
 	if err != nil || len(key) != 32 {
 		return errors.New("the key file must contain only the 64-digit key (numbers 0-9 and letters a-f; spaces and line breaks are fine); correct the file, then try again")
@@ -83,6 +84,7 @@ func DecryptCrypt15(backupPath, keyText, dbPath string) error {
 var errCrypt15Header = errors.New("the file is not a crypt15 backup, or it is damaged; copy msgstore.db.crypt15 from the phone again, or leave out --key-file if the database is already decrypted")
 
 func crypt15Bytes(data []byte, field protowire.Number) []byte {
+	var value []byte
 	for len(data) > 0 {
 		num, typ, n := protowire.ConsumeField(data)
 		if n < 0 {
@@ -90,10 +92,9 @@ func crypt15Bytes(data []byte, field protowire.Number) []byte {
 		}
 		if num == field && typ == protowire.BytesType {
 			_, _, offset := protowire.ConsumeTag(data)
-			value, _ := protowire.ConsumeBytes(data[offset:n])
-			return value
+			value, _ = protowire.ConsumeBytes(data[offset:n])
 		}
 		data = data[n:]
 	}
-	return nil
+	return value
 }
