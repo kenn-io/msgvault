@@ -51,9 +51,14 @@ type convScope struct {
 	// filesHandledExternally lets the offline Slackdump importer preserve the
 	// shared message mapping while replacing file rows from exported bytes.
 	filesHandledExternally bool
-	mediaQueue             *[]pageMedia
-	batchProcessed         *[]string
-	budgetUsed             int
+	// indexStoredRows builds search entries from the saved rows. It suits the
+	// Slackdump importer, which writes one message at a time and may keep saved
+	// recipients that the export omits. API pages leave it unset, because it
+	// disables their PostgreSQL batch writes.
+	indexStoredRows bool
+	mediaQueue      *[]pageMedia
+	batchProcessed  *[]string
+	budgetUsed      int
 	// channelUnreadable is set when a reply fetch finds the conversation
 	// unreadable. A walk that sees it must stop without certifying
 	// coverage, because the threads it queued were dropped unfetched.
@@ -1564,9 +1569,13 @@ func (imp *Importer) prepareSlackMessage(
 			replyLinked = true
 		}
 	}
-	from, to, err := imp.searchAddresses(ctx, m, senderPID, recipients)
-	if err != nil {
-		return preparedSlackMessage{}, err
+	var fts *store.FTSDoc
+	if !cc.indexStoredRows {
+		from, to, err := imp.searchAddresses(ctx, m, senderPID, recipients)
+		if err != nil {
+			return preparedSlackMessage{}, err
+		}
+		fts = &store.FTSDoc{Body: text, FromAddr: from, ToAddrs: to}
 	}
 	return preparedSlackMessage{
 		data: &store.MessagePersistData{
@@ -1578,11 +1587,8 @@ func (imp *Importer) prepareSlackMessage(
 			Reactions:      reactions,
 			Edited:         m.Edited != nil,
 			PreserveLabels: true,
-			FTS: &store.FTSDoc{
-				Body:     text,
-				FromAddr: from,
-				ToAddrs:  to,
-			},
+			FTS:            fts,
+			IndexStoredFTS: cc.indexStoredRows,
 			OnFTSError: func(ftsErr error) error {
 				if errors.Is(ftsErr, context.Canceled) || errors.Is(ftsErr, context.DeadlineExceeded) {
 					return ftsErr
