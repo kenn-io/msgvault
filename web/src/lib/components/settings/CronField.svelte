@@ -14,6 +14,15 @@
     return zoneOptionsCache;
   }
 
+  // "asia/tokyo" as "Asia/Tokyo", or undefined for a zone the browser rejects.
+  function browserSpelling(zone: string): string | undefined {
+    try {
+      return new Intl.DateTimeFormat('en-US', { timeZone: zone }).resolvedOptions().timeZone;
+    } catch {
+      return undefined;
+    }
+  }
+
   // The current offset as "+3", "-4" or "+5:30". The browser spells it
   // "GMT+3"; the prefix says nothing the sign does not, so it is dropped.
   function zoneOffset(zone: string): string | undefined {
@@ -147,13 +156,18 @@
     oninput?.(next);
   }
 
-  // The picker hands over typed text as written. A listed zone typed in
-  // another case means that zone. The saved or draft zone is not listed, so
-  // its case can still be corrected.
+  // The picker hands over typed text as written, and the server needs the
+  // zone's usual capitals. The browser supplies them, except for a zone it
+  // renames (Asia/Kolkata to Asia/Calcutta): there a lowercase name takes the
+  // current zone's capitals.
   function selectZone(typed: string) {
     const name = typed.replaceAll(' ', '_');
-    const listed = zoneOptions().find((option) => option.name.toLowerCase() === name.toLowerCase());
-    update(listed?.name ?? name, parts.expression);
+    const lower = name.toLowerCase();
+    const spelled = browserSpelling(name);
+    let zone = name;
+    if (spelled?.toLowerCase() === lower) zone = spelled;
+    else if (name === lower && parts.zone.toLowerCase() === lower) zone = parts.zone;
+    update(zone, parts.expression);
   }
 
   function applyPreset(next: string) {
