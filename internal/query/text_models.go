@@ -101,9 +101,9 @@ func (f TextFilter) Drill() TextDrill {
 	}
 }
 
-// filter returns the drill as a TextFilter. The engines infer the time
+// Filter returns the drill as a TextFilter. The engines infer the time
 // granularity from the period.
-func (d TextDrill) filter() TextFilter {
+func (d TextDrill) Filter() TextFilter {
 	return TextFilter{
 		ContactPhone: d.ContactPhone,
 		ContactName:  d.ContactName,

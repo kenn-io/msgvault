@@ -3558,11 +3558,7 @@ func parseMessageFilter(r *http.Request) (query.MessageFilter, error) {
 }
 
 func parseTextFilter(r *http.Request) (query.TextFilter, error) {
-	var filter query.TextFilter
-	filter.ContactPhone = r.URL.Query().Get("contact_phone")
-	filter.ContactName = r.URL.Query().Get("contact_name")
-	filter.SourceType = r.URL.Query().Get("source_type")
-	filter.Label = r.URL.Query().Get("label")
+	filter := parseTextDrill(r).Filter()
 
 	if id, ok, err := queryInt64(r, "source_id"); err != nil {
 		return filter, err
@@ -3578,9 +3574,6 @@ func parseTextFilter(r *http.Request) (query.TextFilter, error) {
 			}
 		}
 		filter.ParticipantIDs = ids
-	}
-	if v := r.URL.Query().Get("time_period"); v != "" {
-		filter.TimeRange.Period = v
 	}
 	if v := r.URL.Query().Get("time_granularity"); v != "" {
 		gran, ok := parseTimeGranularity(v)

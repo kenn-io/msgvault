@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -1392,14 +1393,10 @@ func textDrillParams() []*huma.Param {
 }
 
 func textFilterParams() []*huma.Param {
-	return []*huma.Param{
+	return slices.Concat([]*huma.Param{
 		queryIntegerParam("source_id", "Source ID"),
 		queryIntegerArrayParam("participant_id", "Exact participant cluster member IDs"),
-		queryStringParam("contact_phone", "Sender phone/address filter", false),
-		queryStringParam("contact_name", "Sender display-name filter", false),
-		queryStringParam("source_type", "Source type filter", false),
-		queryStringParam("label", "Label filter", false),
-		queryStringParam("time_period", "Named time period", false),
+	}, textDrillParams(), []*huma.Param{
 		queryStringParam("time_granularity", "Time bucket granularity", false),
 		queryStringParam("after", "Lower date/time bound (RFC3339 or YYYY-MM-DD)", false),
 		queryStringParam("before", "Upper date/time bound (RFC3339 or YYYY-MM-DD)", false),
@@ -1407,7 +1404,7 @@ func textFilterParams() []*huma.Param {
 		queryIntegerParam(limitParam, "Maximum number of rows to return"),
 		queryStringParam("sort", "Sort field: last_message, count, or name", false),
 		queryStringParam("direction", "Sort direction: asc or desc", false),
-	}
+	})
 }
 
 func mergeParams(groups ...[]*huma.Param) []*huma.Param {

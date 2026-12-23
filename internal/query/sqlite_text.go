@@ -706,30 +706,14 @@ func (e *SQLiteEngine) TextAggregate(
 		return nil, err
 	}
 
-	conditions := []string{textMsgTypeFilter(), store.LiveMessagesWhere("m", false), store.FullMessageWhere("m")}
-	var args []any
-
-	if opts.SourceID != nil {
-		conditions = append(conditions, "m.source_id = ?")
-		args = append(args, *opts.SourceID)
-	}
-	if opts.After != nil {
-		conditions = append(conditions, e.dialect.DateComparison("m.sent_at", ">="))
-		args = append(args, e.dialect.DateParam(*opts.After))
-	}
-	if opts.Before != nil {
-		conditions = append(conditions, e.dialect.DateComparison("m.sent_at", "<"))
-		args = append(args, e.dialect.DateParam(*opts.Before))
-	}
+	filter := opts.Drill.Filter()
+	filter.SourceID, filter.After, filter.Before = opts.SourceID, opts.After, opts.Before
+	where, args := buildSQLiteTextFilterConditions(e.dialect, filter)
+	conditions := []string{where, store.FullMessageWhere("m")}
 	if opts.SearchQuery != "" {
 		likeTerm := "%" + escapeSQLiteLike(opts.SearchQuery) + "%"
 		conditions = append(conditions, `(m.subject LIKE ? ESCAPE '\' OR m.snippet LIKE ? ESCAPE '\')`)
 		args = append(args, likeTerm, likeTerm)
-	}
-	if opts.Drill != (TextDrill{}) {
-		where, drillArgs := buildSQLiteTextFilterConditions(e.dialect, opts.Drill.filter())
-		conditions = append(conditions, where)
-		args = append(args, drillArgs...)
 	}
 
 	aggOpts := AggregateOptions{
@@ -895,22 +879,14 @@ func (e *SQLiteEngine) GetTextStats(
 ) (*TotalStats, error) {
 	stats := &TotalStats{}
 
-	conditions := []string{textMsgTypeFilter(), store.LiveMessagesWhere("m", false), store.FullMessageWhere("m")}
-	var args []any
-
-	if opts.SourceID != nil {
-		conditions = append(conditions, "m.source_id = ?")
-		args = append(args, *opts.SourceID)
-	}
+	filter := opts.Drill.Filter()
+	filter.SourceID = opts.SourceID
+	where, args := buildSQLiteTextFilterConditions(e.dialect, filter)
+	conditions := []string{where, store.FullMessageWhere("m")}
 	if opts.SearchQuery != "" {
 		likeTerm := "%" + escapeSQLiteLike(opts.SearchQuery) + "%"
 		conditions = append(conditions, `(m.subject LIKE ? ESCAPE '\' OR m.snippet LIKE ? ESCAPE '\')`)
 		args = append(args, likeTerm, likeTerm)
-	}
-	if opts.Drill != (TextDrill{}) {
-		where, drillArgs := buildSQLiteTextFilterConditions(e.dialect, opts.Drill.filter())
-		conditions = append(conditions, where)
-		args = append(args, drillArgs...)
 	}
 
 	whereClause := strings.Join(conditions, " AND ")
@@ -926,7 +902,7 @@ func (e *SQLiteEngine) GetTextStats(
 		WHERE %s
 	`, whereClause)
 
-	if err := e.db.QueryRowContext(ctx, e.dialect.Rebind(msgQuery), args...).Scan(
+	if err := e.db.QueryRowContext(ctx, msgQuery, args...).Scan(
 		&stats.MessageCount,
 		&stats.ActiveMessageCount,
 		&stats.SourceDeletedMessageCount,
@@ -945,7 +921,7 @@ func (e *SQLiteEngine) GetTextStats(
 		WHERE %s
 	`, whereClause)
 
-	if err := e.db.QueryRowContext(ctx, e.dialect.Rebind(attQuery), args...).Scan(
+	if err := e.db.QueryRowContext(ctx, attQuery, args...).Scan(
 		&stats.AttachmentCount,
 		&stats.AttachmentSize,
 	); err != nil {
@@ -960,7 +936,7 @@ func (e *SQLiteEngine) GetTextStats(
 		WHERE %s
 	`, whereClause)
 
-	if err := e.db.QueryRowContext(ctx, e.dialect.Rebind(labelQuery), args...).Scan(
+	if err := e.db.QueryRowContext(ctx, labelQuery, args...).Scan(
 		&stats.LabelCount,
 	); err != nil {
 		stats.LabelCount = 0
