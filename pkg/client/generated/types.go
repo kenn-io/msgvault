@@ -4961,12 +4961,15 @@ type EntryRow struct {
 	Preview                    string              `json:"preview" validate:"required"`
 
 	// ReadState Provider read status last observed by sync; separate from msgvault local read state.
-	ReadState        *EntryRowReadState `json:"read_state,omitempty"`
-	SenderLabel      *string            `json:"sender_label,omitzero"`
-	SourceID         int64              `json:"source_id"`
-	SourceIdentifier string             `json:"source_identifier" validate:"required"`
-	SourceType       string             `json:"source_type" validate:"required"`
-	Title            string             `json:"title" validate:"required"`
+	ReadState   *EntryRowReadState `json:"read_state,omitempty"`
+	SenderLabel *string            `json:"sender_label,omitzero"`
+
+	// SenderParticipantID Participant who sent the anchor message, when known.
+	SenderParticipantID *int64 `json:"sender_participant_id,omitempty"`
+	SourceID            int64  `json:"source_id"`
+	SourceIdentifier    string `json:"source_identifier" validate:"required"`
+	SourceType          string `json:"source_type" validate:"required"`
+	Title               string `json:"title" validate:"required"`
 }
 
 func (e EntryRow) Validate() error {

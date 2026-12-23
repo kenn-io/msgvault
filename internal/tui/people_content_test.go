@@ -845,6 +845,17 @@ func TestPeopleContentTabsAdvertiseImplementedNavigation(t *testing.T) {
 	}
 }
 
+func TestPeopleActivityDoesNotCreditAnotherRecipientAsSender(t *testing.T) {
+	contact := contentTestContact()
+	model := peopleContentModel(nil, &contact)
+	model.peopleState.activity = []query.EntryRow{{
+		MessageType: emailMessageType, Title: "Picnic plan",
+		SenderParticipantID:        new(int64(42)),
+		MatchedRecipientIdentities: []string{"owner@example.test"},
+	}}
+	assert.Contains(t, strings.Join(model.peopleActivityLines(), "\n"), "Email  —  email  Picnic plan")
+}
+
 func TestPeopleActivityGroupsLocalDaysPagesAndOpensExistingMessageReader(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
@@ -862,14 +873,15 @@ func TestPeopleActivityGroupsLocalDaysPagesAndOpensExistingMessageReader(t *test
 							Key: "email:901", Kind: query.EntryEmail, AnchorMessageID: &emailMessageID,
 							OccurredAt: time.Date(2026, 8, 20, 16, 42, 0, 0, time.UTC),
 							SourceType: "gmail", MessageType: emailMessageType, Title: "Re: Plans",
-							MatchedRecipientIdentities: []string{"contact@example.test"},
+							SenderParticipantID:        new(int64(9)),
+							MatchedRecipientIdentities: []string{"owner@example.test"},
 						},
 						{
 							Key: "message:902", Kind: query.EntryConversation, AnchorMessageID: &chatMessageID,
 							OccurredAt: time.Date(2026, 8, 20, 23, 30, 0, 0, time.UTC),
 							SourceType: "beeper", SourceIdentifier: sourceTypeWhatsApp,
 							MessageType: sourceTypeWhatsApp, Title: "Morning",
-							MatchedSenderIdentities: []string{"contact@example.test"},
+							MatchedSenderIdentities: []string{"owner@example.test"},
 						},
 						{
 							Key: "meeting:903", Kind: query.EntryMeeting,

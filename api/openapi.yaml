@@ -5420,6 +5420,10 @@ components:
           type: string
         sender_label:
           type: string
+        sender_participant_id:
+          description: Participant who sent the anchor message, when known.
+          format: int64
+          type: integer
         source_id:
           format: int64
           type: integer
