@@ -268,6 +268,21 @@ func TestSplitPersonMerge_ExactReversal(t *testing.T) {
 	assert := assert.New(t)
 	f := newPersonSplitFixture(t)
 	ctx := t.Context()
+	first, second := f.absorbedParticipants[0], f.absorbedParticipants[1]
+	clusters, err := f.store.ParticipantClusters(ctx)
+	require.NoError(err)
+	assert.Equal(map[int64]int64{
+		f.survivorParticipant: f.survivorParticipant,
+		first:                 f.survivorParticipant,
+		second:                f.survivorParticipant,
+	}, clusters)
+	members, err := f.store.ClusterMembers(second)
+	require.NoError(err)
+	assert.Equal([]int64{f.survivorParticipant, first, second}, members)
+	edges, err := f.store.ClusterEdges(f.survivorParticipant)
+	require.NoError(err)
+	assert.Equal([]store.LinkEdge{{A: first, B: second}}, edges)
+
 	result, err := f.store.SplitPersonMergeContext(ctx, store.PersonSplitRequest{
 		SourcePersonID: f.survivor.ID, MergeID: f.merge.Merge.ID,
 		ParticipantIDs:         f.absorbedParticipants,
@@ -286,6 +301,9 @@ func TestSplitPersonMerge_ExactReversal(t *testing.T) {
 	cluster, err := f.store.ClusterMembers(f.absorbedParticipants[0])
 	require.NoError(err)
 	assert.Equal(f.absorbedParticipants, cluster)
+	clusters, err = f.store.ParticipantClusters(ctx)
+	require.NoError(err)
+	assert.Equal(map[int64]int64{first: first, second: first}, clusters)
 
 	profile, err := f.store.GetPersonProfileContext(ctx, result.NewPerson.ID)
 	require.NoError(err)
