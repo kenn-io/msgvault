@@ -3659,7 +3659,7 @@ reasons:
 - The deletable items come from more than one account. Staging returns
   `400 multi_account_selection`. The `reason` is `multi_account_selection:`
   followed by the account names, such as
-  `multi_account_selection:home@example.com, work@example.com`. Add a filter for
+  `multi_account_selection:home@example.com (gmail), work@example.com (msmail)`. Add a filter for
   one account and run preflight again.
 
 Items that can't be deleted don't block staging when others can. Staging skips

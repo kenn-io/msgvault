@@ -686,7 +686,8 @@ SELECT COUNT(*)::BIGINT, COALESCE(SUM(estimated_bytes), 0)::BIGINT,
 	CASE WHEN COUNT(*) = 1 AND MIN(entry_kind) <> 'conversation'
 		THEN MIN(anchor_message_id) ELSE NULL END,
 	CASE WHEN COUNT(DISTINCT source_id) FILTER (WHERE deletable) > 1
-		THEN string_agg(DISTINCT source_identifier, ', ' ORDER BY source_identifier) FILTER (WHERE deletable)
+		THEN string_agg(DISTINCT source_identifier || ' (' || source_type || ')', ', '
+			ORDER BY source_identifier || ' (' || source_type || ')') FILTER (WHERE deletable)
 		ELSE '' END
 FROM logical_entries` + selection
 	response := &ExploreSelectionStats{CacheRevision: state.Revision(), SearchProvenance: provenance}
