@@ -862,6 +862,9 @@ jobs:
       # the default include path. Install it from MSYS2 and point
       # CGO_CFLAGS at it. Keep the runner's default compiler for DuckDB.
       #
+      # Setting CGO_CFLAGS replaces Go's default of -O2 -g, so repeat -O2.
+      # Without it, SQLite runs unoptimized.
+      #
       # arrow-go/v18's cdata helpers.h declares its helpers as plain
       # `inline` (not `static inline`). Under C99 that requires exactly
       # one external definition somewhere, and no TU in arrow-go
@@ -877,7 +880,7 @@ jobs:
         shell: pwsh
         env:
           CGO_ENABLED: "1"
-          CGO_CFLAGS: "-IC:/msys64/mingw64/include -fgnu89-inline"
+          CGO_CFLAGS: "-O2 -IC:/msys64/mingw64/include -fgnu89-inline"
           CGO_LDFLAGS: "-Wl,--allow-multiple-definition"
         run: go build -tags "fts5 sqlite_vec" -o msgvault.exe ./cmd/msgvault
 
@@ -919,7 +922,7 @@ jobs:
         shell: pwsh
         env: &windows-test-env
           CGO_ENABLED: "1"
-          CGO_CFLAGS: "-IC:/msys64/mingw64/include -fgnu89-inline"
+          CGO_CFLAGS: "-O2 -IC:/msys64/mingw64/include -fgnu89-inline"
           CGO_LDFLAGS: "-Wl,--allow-multiple-definition"
         run: |
           $separatePackages = @(
@@ -1027,7 +1030,7 @@ jobs:
         shell: pwsh
         env: &windows-lint-env
           CGO_ENABLED: "1"
-          CGO_CFLAGS: "-IC:/msys64/mingw64/include -fgnu89-inline"
+          CGO_CFLAGS: "-O2 -IC:/msys64/mingw64/include -fgnu89-inline"
           CGO_LDFLAGS: "-Wl,--allow-multiple-definition"
           GOFLAGS: "-buildvcs=false -trimpath"
         run: |
@@ -1076,7 +1079,7 @@ jobs:
         shell: pwsh
         env:
           CGO_ENABLED: "1"
-          CGO_CFLAGS: "-IC:/msys64/mingw64/include -fgnu89-inline"
+          CGO_CFLAGS: "-O2 -IC:/msys64/mingw64/include -fgnu89-inline"
           CGO_LDFLAGS: "-Wl,--allow-multiple-definition"
         run: >-
           go tool gotestsum --format pkgname-and-test-fails --format-icons text --jsonfile gotestsum/windows-slow.json --rerun-fails=0 --rerun-fails-report gotestsum/windows-slow-reruns.txt --post-run-command "git grep --no-index -h -e -test.shuffle gotestsum/windows-slow.json"
@@ -1166,7 +1169,7 @@ jobs:
         shell: pwsh
         env:
           CGO_ENABLED: "1"
-          CGO_CFLAGS: "-IC:/msys64/mingw64/include -fgnu89-inline"
+          CGO_CFLAGS: "-O2 -IC:/msys64/mingw64/include -fgnu89-inline"
           CGO_LDFLAGS: "-Wl,--allow-multiple-definition"
         run: |
           $packages = @('${{ matrix.package }}', '${{ matrix.package2 }}') |
@@ -1239,7 +1242,7 @@ jobs:
         shell: pwsh
         env:
           CGO_ENABLED: "1"
-          CGO_CFLAGS: "-IC:/msys64/mingw64/include -fgnu89-inline"
+          CGO_CFLAGS: "-O2 -IC:/msys64/mingw64/include -fgnu89-inline"
           CGO_LDFLAGS: "-Wl,--allow-multiple-definition"
         run: |
           go test -tags "fts5 sqlite_vec" ./internal/backupapp `
