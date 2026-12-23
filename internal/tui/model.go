@@ -2444,18 +2444,15 @@ func (m Model) reflowMeetingReader(reader meetingState) meetingState {
 	return m.meetingState
 }
 
-// findDetailMatches finds all lines matching the detail search query.
+// findDetailMatches records the screen line where each occurrence of the detail
+// search query starts.
 func (m *Model) findDetailMatches() {
 	m.detailSearchMatches = nil
 	if m.detailSearchQuery == "" || m.messageDetail == nil {
 		return
 	}
-	lines := m.buildDetailLines()
-	query := strings.ToLower(m.detailSearchQuery)
-	for i, line := range lines {
-		if strings.Contains(strings.ToLower(line), query) {
-			m.detailSearchMatches = append(m.detailSearchMatches, i)
-		}
+	for _, spans := range m.detailFindMatches(m.detailSearchQuery) {
+		m.detailSearchMatches = append(m.detailSearchMatches, spans[0].line)
 	}
 }
 

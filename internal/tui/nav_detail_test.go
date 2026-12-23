@@ -2,11 +2,13 @@ package tui
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/query"
 )
 
@@ -421,4 +423,63 @@ func TestDetailNavigationFromThreadView(t *testing.T) {
 	assert.Equal(0, m.threadCursor, "after left")
 	// threadCursor (0) < threadScrollOffset (1), so offset should be adjusted to 0
 	assert.Equal(0, m.threadScrollOffset, "expected threadScrollOffset to keep cursor visible")
+}
+
+// Find searches message text before it is wrapped, so the window width does
+// not change what a phrase or address matches, even when it spans screen lines.
+func TestDetailFindAcrossWrappedLines(t *testing.T) {
+	forceColorProfile(t)
+	address := "https://example.com/reports/quarterly/regional-results-summary?ref=newsletter"
+	body := "Please bring the signed renewal agreement to the meeting on Friday morning.\n" +
+		"The full figures are at " + address + " for review.\n" +
+		"We will sign the renewal agreement after lunch."
+	open, closing, ok := strings.Cut(highlightStyle.Render("\x00"), "\x00")
+	require.True(t, ok)
+	highlighted := func(view string) string {
+		var sb strings.Builder
+		for _, part := range strings.Split(view, open)[1:] {
+			text, _, _ := strings.Cut(part, closing)
+			sb.WriteString(text)
+		}
+		return strings.ReplaceAll(stripANSI(sb.String()), " ", "")
+	}
+	tests := []struct {
+		query string
+		count int
+	}{
+		{query: "signed renewal agreement", count: 1},
+		{query: address, count: 1},
+		{query: "renewal agreement", count: 2},
+	}
+	for _, width := range []int{200, 24} {
+		for _, tt := range tests {
+			t.Run(fmt.Sprintf("width %d %s", width, tt.query), func(t *testing.T) {
+				assert := assert.New(t)
+				model := NewBuilder().
+					WithDetail(&query.MessageDetail{ID: 1, Subject: "Renewal", BodyText: body}).
+					WithLevel(levelMessageDetail).WithSize(width, 40).WithPageSize(35).Build()
+				model.loading = false
+				model, _ = sendKey(t, model, key('/'))
+				model.detailSearchInput.SetValue(tt.query)
+				model, _ = sendKey(t, model, keyEnter())
+
+				require.Len(t, model.detailSearchMatches, tt.count)
+				assert.Equal(strings.Repeat(strings.ReplaceAll(tt.query, " ", ""), tt.count),
+					highlighted(model.messageDetailView()))
+				for index := range tt.count {
+					assert.Equal(index, model.detailSearchMatchIndex)
+					var marked strings.Builder
+					for line := range strings.SplitSeq(stripANSI(model.messageDetailView()), "\n") {
+						if rest, found := strings.CutPrefix(line, "▶ "); found {
+							marked.WriteString(strings.TrimRight(rest, " "))
+						}
+					}
+					assert.Contains(strings.ReplaceAll(marked.String(), " ", ""),
+						strings.ReplaceAll(tt.query, " ", ""))
+					model, _ = sendKey(t, model, key('n'))
+				}
+				assert.Equal(0, model.detailSearchMatchIndex, "n wraps to the first match")
+			})
+		}
+	}
 }

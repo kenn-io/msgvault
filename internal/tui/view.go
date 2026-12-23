@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"image/color"
 	"strings"
+	"unicode/utf8"
 
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -721,7 +722,13 @@ func (m Model) buildDetailLines() []string {
 	if m.messageDetail == nil {
 		return nil
 	}
+	header, body := m.detailText()
+	return append(header, wrapText(body, m.width-2)...)
+}
 
+// detailText returns the message view's text before wrapping: the header, one
+// screen line per entry, and the body. It needs a loaded message.
+func (m Model) detailText() ([]string, string) {
 	msg := m.messageDetail
 	var lines []string
 
@@ -787,16 +794,60 @@ func (m Model) buildDetailLines() []string {
 	}
 	lines = append(lines, "", strings.Repeat("─", sepWidth), "")
 
-	// Body - wrap lines to fit width
 	body := embed.BodyTextForEmbedding(msg.BodyText, msg.BodyHTML)
 	if body == "" {
 		body = "(No text content)"
 	}
-	body = textutil.SanitizeTerminalMultiline(body)
-	bodyLines := wrapText(body, m.width-2)
-	lines = append(lines, bodyLines...)
+	return lines, textutil.SanitizeTerminalMultiline(body)
+}
 
-	return lines
+// detailSpan is the part of a find match shown on one screen line.
+type detailSpan struct {
+	highlightInterval
+	line int
+}
+
+// detailFindMatches returns each occurrence of query in the message view as the
+// spans it covers, one per screen line. It searches text before it is wrapped,
+// so the window width does not change what matches.
+func (m Model) detailFindMatches(query string) [][]detailSpan {
+	header, body := m.detailText()
+	needle := []rune(strings.ToLower(query))
+	var matches [][]detailSpan
+	line := 0
+	for i, source := range append(header, strings.Split(body, "\n")...) {
+		parts := []string{source}
+		if i >= len(header) {
+			parts = wrapText(source, m.width-2)
+		}
+		text := []rune(strings.ToLower(ansi.Strip(source)))
+		// Locate each screen line in its source line. wrapText drops
+		// only the spaces at a break.
+		segments := make([]highlightInterval, len(parts))
+		end := 0
+		for j, part := range parts {
+			start := end
+			for j > 0 && start < len(text) && text[start] == ' ' {
+				start++
+			}
+			end = start + utf8.RuneCountInString(ansi.Strip(part))
+			segments[j] = highlightInterval{start, end}
+		}
+		for _, found := range termIntervals(text, needle) {
+			var spans []detailSpan
+			for j, segment := range segments {
+				start, end := max(found.start, segment.start), min(found.end, segment.end)
+				if start < end {
+					spans = append(spans, detailSpan{highlightInterval{start - segment.start, end - segment.start}, line + j})
+				}
+			}
+			if len(spans) > 0 {
+				matches = append(matches, spans)
+			}
+		}
+		line += len(parts)
+	}
+	return matches
 }
 
 // fillScreenWithPageSize fills the remaining screen space with blank lines up to the given page size.
@@ -860,23 +911,30 @@ func (m Model) messageDetailView() string {
 
 	visibleLines := lines[startLine:endLine]
 
-	// Determine active highlight query: detail search overrides global search
-	detailHighlightQuery := m.detailSearchQuery
-	if detailHighlightQuery == "" {
-		detailHighlightQuery = m.searchQuery
+	// Detail search highlighting overrides global search highlighting.
+	found := make(map[int][]highlightInterval)
+	current := make(map[int]bool)
+	if m.detailSearchQuery != "" {
+		for index, spans := range m.detailFindMatches(m.detailSearchQuery) {
+			for _, span := range spans {
+				found[span.line] = append(found[span.line], span.highlightInterval)
+				if index == m.detailSearchMatchIndex {
+					current[span.line] = true
+				}
+			}
+		}
 	}
 
 	var sb strings.Builder
 	for lineIdx, line := range visibleLines {
-		if detailHighlightQuery != "" {
-			line = highlightTerms(line, detailHighlightQuery)
-		}
-		// Highlight current detail search match line
 		absLine := startLine + lineIdx
-		if m.detailSearchQuery != "" && len(m.detailSearchMatches) > 0 &&
-			m.detailSearchMatchIndex < len(m.detailSearchMatches) &&
-			absLine == m.detailSearchMatches[m.detailSearchMatchIndex] {
-			// Current match line gets a subtle indicator
+		if m.detailSearchQuery != "" {
+			line = applyIntervals(line, found[absLine])
+		} else if m.searchQuery != "" {
+			line = highlightTerms(line, m.searchQuery)
+		}
+		if current[absLine] {
+			// Current match lines get a subtle indicator
 			line = "▶ " + line
 		}
 		sb.WriteString(m.styles.normalRow.Render(padRight(line, m.width)))
