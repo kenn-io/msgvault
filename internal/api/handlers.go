@@ -2890,6 +2890,9 @@ type QueryRequest struct {
 var ErrSQLQueryEngineUnavailable = errors.New("SQL query requires DuckDB engine (analytics cache may not be built)")
 var ErrCacheBuildUnavailable = errors.New("analytics cache build unavailable")
 
+// AnalyticsInitializingMessage identifies a temporary startup failure.
+const AnalyticsInitializingMessage = "Analytics engine is initializing"
+
 // handleQuery executes a raw SQL query against DuckDB views.
 // POST /api/v1/query.
 func (s *Server) handleQuery(w http.ResponseWriter, r *http.Request) {
@@ -2943,7 +2946,7 @@ func (s *Server) handleSQLQuery(w http.ResponseWriter, r *http.Request, archiveO
 	// engine, but do not start a duplicate build while it is unavailable.
 	if s.analyticsCacheInitializingForContext(r.Context()) {
 		if _, usable := s.queryEngineForContext(r.Context()).(query.SQLQuerier); !usable {
-			writeError(w, http.StatusServiceUnavailable, "engine_unavailable", "Analytics engine is initializing")
+			writeError(w, http.StatusServiceUnavailable, "engine_unavailable", AnalyticsInitializingMessage)
 			return
 		}
 	}
@@ -3019,7 +3022,7 @@ func (s *Server) writeIfAnalyticsInitializing(ctx context.Context, w http.Respon
 	if !s.analyticsInitializingForContext(ctx) {
 		return false
 	}
-	writeError(w, http.StatusServiceUnavailable, "engine_unavailable", "Analytics engine is initializing")
+	writeError(w, http.StatusServiceUnavailable, "engine_unavailable", AnalyticsInitializingMessage)
 	return true
 }
 

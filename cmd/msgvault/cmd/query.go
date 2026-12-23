@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/query"
 )
@@ -63,6 +64,7 @@ func runHTTPQuery(cmd *cobra.Command, sqlStr string) error {
 
 	var result *query.QueryResult
 	fresh := queryFresh
+	reportedStartup := false
 	for {
 		var accepted *daemonclient.CacheBuildAccepted
 		result, accepted, err = st.RunSQLQueryWithFresh(cmd.Context(), sqlStr, fresh)
@@ -71,15 +73,19 @@ func runHTTPQuery(cmd *cobra.Command, sqlStr string) error {
 			// startup rejects the query before the runner can accept a build.
 			apiErr, ok := errors.AsType[*daemonclient.APIError](err)
 			if !ok || apiErr.Status != http.StatusServiceUnavailable ||
-				apiErr.Code != "engine_unavailable" || apiErr.Message != "Analytics engine is initializing" {
+				apiErr.Code != "engine_unavailable" || apiErr.Message != api.AnalyticsInitializingMessage {
 				return fmt.Errorf("query: %w", err)
 			}
-			select {
-			case <-cmd.Context().Done():
-				return fmt.Errorf("query: %w", cmd.Context().Err())
-			case <-time.After(250 * time.Millisecond):
-				continue
+			if !reportedStartup {
+				if _, err := fmt.Fprintln(cmd.ErrOrStderr(), "Analytics engine loading; waiting to run query"); err != nil {
+					return fmt.Errorf("write startup status: %w", err)
+				}
+				reportedStartup = true
 			}
+			if !waitForRetry(cmd.Context(), 250*time.Millisecond) {
+				return fmt.Errorf("query: %w", cmd.Context().Err())
+			}
+			continue
 		}
 		if accepted == nil {
 			break

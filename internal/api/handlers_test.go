@@ -8536,6 +8536,7 @@ func TestHandleQuery_DuckDBInitializing503(t *testing.T) {
 			var errResp ErrorResponse
 			require.NoError(json.NewDecoder(w.Body).Decode(&errResp), "failed to decode error response")
 			assert.Equal("engine_unavailable", errResp.Error, "error")
+			assert.Equal(AnalyticsInitializingMessage, errResp.Message)
 			assert.False(runnerCalled, "initializing DuckDB must not fall through to the SQLite query runner")
 		})
 	}
