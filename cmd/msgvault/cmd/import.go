@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/identityops"
 	"go.kenn.io/msgvault/internal/textutil"
 	"go.kenn.io/msgvault/internal/whatsapp"
@@ -36,7 +38,8 @@ func newImportWhatsAppCmd() *cobra.Command {
 	command := &cobra.Command{
 		Use:   "import-whatsapp <file>",
 		Short: "Import WhatsApp messages from a database or per-chat text export",
-		Long: `Import messages from a decrypted Android msgstore.db backup or an
+		Long: `Import messages from an Android msgstore.db backup (plain SQLite or
+crypt15 with --key-file) or an
 Apple ChatStorage.sqlite database. Apple imports include text and URL messages
 from direct and group chats and link replies to quoted messages in the archive.
 Reading the native macOS WhatsApp store may require Full Disk Access in
@@ -47,6 +50,7 @@ For an unpacked per-chat TXT export, select --format text and supply --chat-id,
 label). See the text messages guide for scope.
 
 Examples:
+  msgvault import-whatsapp msgstore.db.crypt15 --key-file key.txt --phone "+447700900000"
   msgvault import-whatsapp --phone "+447700900000" /path/to/msgstore.db
   msgvault import-whatsapp --phone "+447700900000" "$HOME/Library/Group Containers/group.net.whatsapp.WhatsApp.shared/ChatStorage.sqlite"
   msgvault import-whatsapp --phone "+447700900000" --contacts ~/contacts.vcf /path/to/msgstore.db
@@ -62,7 +66,7 @@ imports the rest. Android msgstore.db imports reject both flags.`,
 				return usageErr(cmd, errors.New("--format must be database or text"))
 			}
 			if format == "text" {
-				for _, name := range []string{"contacts", "limit", "full", "after", "before", "display-name"} {
+				for _, name := range []string{"key-file", "contacts", "limit", "full", "after", "before", "display-name"} {
 					if cmd.Flags().Changed(name) {
 						return usageErr(cmd, fmt.Errorf("--%s is not supported with --format text", name))
 					}
@@ -89,6 +93,7 @@ imports the rest. Android msgstore.db imports reject both flags.`,
 	command.Flags().IntVar(&importLimit, "limit", 0, "limit number of messages (for testing)")
 	command.Flags().StringVar(&importDisplayName, "display-name", "", "display name for the phone owner")
 	command.Flags().BoolVar(&importFull, "full", false, "Apple only: compare every message, including chats unchanged since the last import")
+	command.Flags().String("key-file", "", "file containing the 64-digit WhatsApp crypt15 backup key")
 	command.Flags().StringVar(&importWhatsAppAfter, "after", "", "only Apple messages on or after this date (YYYY-MM-DD)")
 	command.Flags().StringVar(&importWhatsAppBefore, "before", "", "only Apple messages before this date (YYYY-MM-DD)")
 	command.Flags().BoolVar(&noDefaultIdentityImportWhatsApp, "no-default-identity", false, noDefaultIdentityHelp)
@@ -144,6 +149,31 @@ func runWhatsAppImport(cmd *cobra.Command, sourcePath string) error {
 		}
 	}
 
+	ctx, cancel := signal.NotifyContext(cmd.Context(), syscall.SIGINT, syscall.SIGTERM)
+	defer cancel()
+	inputPath := sourcePath
+	if cmd.Flags().Changed("key-file") {
+		keyFile, err := cmd.Flags().GetString("key-file")
+		if err != nil {
+			return err
+		}
+		key, err := os.ReadFile(keyFile)
+		if err != nil {
+			return fmt.Errorf("read WhatsApp backup key: %w", err)
+		}
+		dir, err := config.MkTempDir("msgvault-whatsapp-")
+		if err != nil {
+			return err
+		}
+		defer os.RemoveAll(dir)
+		inputPath = filepath.Join(dir, "msgstore.db")
+		if err := whatsapp.DecryptCrypt15(sourcePath, string(key), inputPath); err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
 	s, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
 	if err != nil {
 		return err
@@ -151,20 +181,6 @@ func runWhatsAppImport(cmd *cobra.Command, sourcePath string) error {
 	defer cleanup()
 	dbPath := cfg.DatabaseDSN()
 
-	// Set up context with cancellation.
-	ctx, cancel := context.WithCancel(cmd.Context())
-	defer cancel()
-
-	// Handle Ctrl+C gracefully.
-	sigChan := make(chan os.Signal, 1)
-	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
-	go func() {
-		<-sigChan
-		fmt.Println("\nInterrupted. Saving progress...")
-		cancel()
-	}()
-
-	// Build import options.
 	opts := whatsapp.DefaultOptions()
 	opts.Phone = importPhone
 	opts.DisplayName = importDisplayName
@@ -195,7 +211,7 @@ func runWhatsAppImport(cmd *cobra.Command, sourcePath string) error {
 	}
 	fmt.Println()
 
-	summary, err := importer.Import(ctx, sourcePath, opts)
+	summary, err := importer.Import(ctx, inputPath, opts)
 	if err != nil {
 		if ctx.Err() != nil {
 			fmt.Println("\nImport interrupted. Run again to continue.")
