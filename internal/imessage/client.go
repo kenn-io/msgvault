@@ -898,15 +898,21 @@ func (c *Client) ensureConversation(
 	title := ""
 	if msg.ChatDisplayName != nil && *msg.ChatDisplayName != "" {
 		title = *msg.ChatDisplayName
-	} else if convType == "direct_chat" && msg.HandleID != nil {
-		// For 1:1 chats, use the other party's phone/email
-		phone, email, name := resolveHandle(*msg.HandleID)
-		if name != "" {
-			title = name
-		} else if phone != "" {
-			title = phone
-		} else if email != "" {
-			title = email
+	} else if convType == "direct_chat" {
+		// An outgoing first message may have no sender handle.
+		handle := msg.HandleID
+		if handle == nil || *handle == "" {
+			handle = msg.ChatIdentifier
+		}
+		if handle != nil {
+			phone, email, name := resolveHandle(*handle)
+			if name != "" {
+				title = name
+			} else if phone != "" {
+				title = phone
+			} else if email != "" {
+				title = email
+			}
 		}
 	}
 	// Group chats without a display_name: title will be set after
