@@ -3,6 +3,7 @@ package teams
 import (
 	"database/sql"
 	"encoding/json/v2"
+	xhtml "golang.org/x/net/html"
 	"html"
 	"net/url"
 	"strings"
@@ -11,6 +12,43 @@ import (
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/textutil"
 )
+
+// Teams stores the displayed character in the emoji tag's alt attribute.
+// Preserve the rest of the markup, including hosted image references.
+func expandEmoji(content string) string {
+	if !strings.Contains(content, "<emoji") {
+		return content
+	}
+	z := xhtml.NewTokenizer(strings.NewReader(content))
+	var b strings.Builder
+	start, end := 0, 0
+	for {
+		kind := z.Next()
+		if kind == xhtml.ErrorToken {
+			b.WriteString(content[start:])
+			return b.String()
+		}
+		pos := end
+		end += len(z.Raw())
+		if kind != xhtml.StartTagToken && kind != xhtml.SelfClosingTagToken && kind != xhtml.EndTagToken {
+			continue
+		}
+		name, more := z.TagName()
+		if string(name) != "emoji" {
+			continue
+		}
+		b.WriteString(content[start:pos])
+		start = end
+		for more {
+			key, value, next := z.TagAttr()
+			if string(key) == "alt" {
+				b.WriteString(html.EscapeString(string(value)))
+				break
+			}
+			more = next
+		}
+	}
+}
 
 // htmlToText converts an HTML string to plain text by delegating to
 // mime.StripHTML, which strips tags, decodes entities, and normalises
@@ -93,7 +131,7 @@ func bodyHTML(gm *ChatMessage) sql.NullString {
 	if gm.Body.ContentType != "html" {
 		return sql.NullString{}
 	}
-	content := gm.Body.Content
+	content := expandEmoji(gm.Body.Content)
 	var cards []string
 	for _, att := range gm.Attachments {
 		if t := adaptiveCardText(att); t != "" {
@@ -121,7 +159,7 @@ func bodyHTML(gm *ChatMessage) sql.NullString {
 func mapMessage(gm *ChatMessage, conversationID, sourceID int64, sourceMessageID string) (store.Message, string) {
 	text := gm.Body.Content
 	if strings.EqualFold(gm.Body.ContentType, "html") {
-		text = htmlToText(gm.Body.Content)
+		text = htmlToText(expandEmoji(gm.Body.Content))
 	}
 	attCount := 0
 	for _, att := range gm.Attachments {

@@ -169,3 +169,16 @@ func TestMapMessageIncludesAdaptiveCardText(t *testing.T) {
 	assert.Equal(t, text, msg.Snippet.String)
 	assert.False(t, msg.HasAttachments, "an embedded card is message text, not a file")
 }
+
+func TestTeamsEmoji(t *testing.T) {
+	for _, tc := range []struct{ input, plain, markup string }{
+		{`<p>Release <emoji alt="🎉"></emoji></p>`, "Release 🎉", "<p>Release 🎉</p>"},
+		{`<emoji alt="👍"/>`, "👍", "👍"},
+		{`<emoji alt="&lt;b&gt;"></emoji>`, "<b>", "&lt;b&gt;"},
+	} {
+		gm := &ChatMessage{Body: MessageBody{ContentType: "html", Content: tc.input}}
+		_, text := mapMessage(gm, 1, 2, "id")
+		assert.Equal(t, tc.plain, text)
+		assert.Equal(t, tc.markup, bodyHTML(gm).String)
+	}
+}
