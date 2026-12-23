@@ -210,13 +210,15 @@ search separately after the switch.
 
 On Windows, the sqlite-vec CGo binding needs `sqlite3.h` at compile time, and
 the MinGW 15 toolchain needs two extra flags to link arrow-go/v18's helpers.
+Setting `CGO_CFLAGS` replaces Go's default flags, so keep `-O2`. Without it,
+SQLite runs unoptimized.
 To set up everything automatically, run `powershell -File scripts/build.ps1`.
 If you prefer to invoke `go build` yourself from PowerShell, run:
 
 ```powershell
 C:\msys64\usr\bin\pacman.exe -S --noconfirm --needed mingw-w64-x86_64-sqlite3
 $env:CGO_ENABLED = "1"
-$env:CGO_CFLAGS = "-IC:/msys64/mingw64/include -fgnu89-inline"
+$env:CGO_CFLAGS = "-O2 -IC:/msys64/mingw64/include -fgnu89-inline"
 $env:CGO_LDFLAGS = "-Wl,--allow-multiple-definition"
 go build -tags "fts5 sqlite_vec" -o msgvault.exe ./cmd/msgvault
 ```
