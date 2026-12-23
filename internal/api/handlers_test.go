@@ -10130,3 +10130,20 @@ func TestHandleCLIExactSource(t *testing.T) {
 		assert.Equal(t, http.StatusBadRequest, get("source_id=1&account=alice").Code)
 	}
 }
+
+func TestHandleGmailIDsByFilterRefusesIndexRebuiltDuringSearch(t *testing.T) {
+	t.Parallel()
+	var srv *Server
+	engine := &querytest.MockEngine{
+		GetDeletionTargetsBySearchFunc: func(context.Context, *search.Query, query.MessageFilter, query.DeletionSearchMode) ([]query.DeletionTarget, error) {
+			srv.ftsRebuildGen.Add(2) // a whole rebuild ran while the search did
+			return []query.DeletionTarget{{MessageID: 1, SourceID: 1, SourceType: "gmail", SourceIdentifier: "user@example.com", SourceMessageID: "gm-1"}}, nil
+		},
+	}
+	srv = newTestServerWithEngine(t, engine)
+	srv.ftsIndexComplete.Store(true)
+	w := httptest.NewRecorder()
+	srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/messages/gmail-ids?q=-invoice&search_mode=deep", nil))
+	assert.Equal(t, http.StatusConflict, w.Code, w.Body.String())
+	assert.Contains(t, w.Body.String(), "search_index_incomplete")
+}
