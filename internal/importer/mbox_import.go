@@ -384,7 +384,7 @@ func ImportMbox(
 		}
 
 		lookupFailure := func(message string, err error) {
-			if err != nil && !errors.Is(err, ctx.Err()) {
+			if err != nil && !isImportCancellation(ctx, err) {
 				cp.ErrorsCount++
 				summary.Errors++
 				log.Warn(message, "error", err)
@@ -424,7 +424,7 @@ func ImportMbox(
 				messageIDs = append(messageIDs, id)
 			}
 			existingLabels, err = st.MessageLabelIDsBatchContext(ctx, messageIDs)
-			if err != nil && !errors.Is(err, ctx.Err()) {
+			if err != nil && !isImportCancellation(ctx, err) {
 				log.Warn("failed to load message labels", "error", err)
 			}
 		}

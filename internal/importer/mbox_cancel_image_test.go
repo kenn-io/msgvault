@@ -108,6 +108,14 @@ func TestImportMboxCancelDuringInterruptedImageRepair(t *testing.T) {
 	require.NotEmpty(t, refs)
 }
 
+func TestImageDeadlineWarns(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 0)
+	defer cancel()
+	var logs bytes.Buffer
+	warnImageFailures(ctx, slog.New(slog.NewTextHandler(&logs, nil)), 1, []error{ctx.Err()})
+	require.Contains(t, logs.String(), "failed to archive remote image")
+}
+
 func TestImportMboxCanceledImageDoesNotWarn(t *testing.T) {
 	st, tmp := openTestStore(t)
 	ctx, cancel := context.WithCancel(t.Context())

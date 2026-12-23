@@ -326,9 +326,13 @@ func emailFTSDoc(parsed *mime.Message, subject, body string) *store.FTSDoc {
 	}
 }
 
+func isImportCancellation(ctx context.Context, err error) bool {
+	return ctx.Err() == context.Canceled && OnlyErrorsOf(err, context.Canceled)
+}
+
 func warnImageFailures(ctx context.Context, log *slog.Logger, messageID int64, failures []error) {
 	for _, err := range failures {
-		if ctx.Err() == nil || !OnlyErrorsOf(err, ctx.Err()) {
+		if !isImportCancellation(ctx, err) {
 			log.Warn("failed to archive remote image", "message", messageID, "error", err)
 		}
 	}

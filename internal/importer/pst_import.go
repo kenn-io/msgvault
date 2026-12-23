@@ -201,7 +201,7 @@ func importPstWithBatchSize(
 		if err := st.UpdateSourceDisplayNameContext(ctx, src.ID, pstBase); err == nil {
 			src.DisplayName.Valid = true
 			src.DisplayName.String = pstBase
-		} else if !errors.Is(err, ctx.Err()) {
+		} else if !isImportCancellation(ctx, err) {
 			log.Warn("failed to set source display name", "error", err)
 		}
 	}
