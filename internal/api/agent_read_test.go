@@ -1324,14 +1324,3 @@ func TestAgentCLISourceOnly(t *testing.T) {
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	require.Contains(t, w.Body.String(), "Project plan")
 }
-
-func TestCLIPlusAccount(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	src, _, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "reader@example.test", "message", "Project plan", "")
-	require.NoError(t, err)
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/cli/search", nil)
-	for _, account := range []string{fmt.Sprintf("+%d", src.ID), "+15551234567"} {
-		_, err := resolveCLIReadScope(req, st, account, "")
-		require.ErrorContains(t, err, account)
-	}
-}

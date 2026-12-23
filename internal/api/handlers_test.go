@@ -10110,7 +10110,12 @@ func TestHandleCLIExactSource(t *testing.T) {
 				assert.Equal(t, 1, resp.ScopeSourceCount)
 				assert.Equal(t, int64(len(subjects)), resp.Stats.TotalMessages)
 			} else {
-				var resp cliSearchResponse
+				var resp struct {
+					ScopeSourceCount int `json:"scope_source_count"`
+					Results          []struct {
+						Subject string `json:"subject"`
+					} `json:"results"`
+				}
 				require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
 				assert.Equal(t, 1, resp.ScopeSourceCount)
 				var got []string

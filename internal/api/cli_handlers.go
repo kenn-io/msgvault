@@ -3984,19 +3984,11 @@ func resolveCLIReadScope(r *http.Request, st CLIStore, account, collection strin
 	if err != nil || (!explicit && r.URL.Query().Has("source_id")) {
 		return cliScope{}, opserr.Invalid(errors.New("source_id must be a positive integer"))
 	}
-	if explicit {
-		if len(r.URL.Query()["source_id"]) != 1 || collection != "" {
-			return cliScope{}, opserr.Invalid(errors.New("use source_id only once, and not with account or collection"))
-		}
-	} else {
-		scope, err := resolveCLIStatsScope(r.Context(), st, account, collection)
-		// Numeric identifiers and aliases take precedence over the ID shorthand.
-		numeric, parseErr := strconv.ParseUint(account, 10, 63)
-		if opserr.KindOf(err) != opserr.KindNotFound || parseErr != nil || numeric == 0 {
-			return scope, err
-		}
-		id = int64(numeric)
-		account = ""
+	if !explicit {
+		return resolveCLIStatsScope(r.Context(), st, account, collection)
+	}
+	if len(r.URL.Query()["source_id"]) != 1 || collection != "" {
+		return cliScope{}, opserr.Invalid(errors.New("use source_id only once, and not with account or collection"))
 	}
 	src, err := sourceops.ResolveExactOneContext(r.Context(), st, sourceops.Selector{Account: account, SourceID: id, SourceIDSet: true})
 	if err != nil {

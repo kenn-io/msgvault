@@ -4637,9 +4637,6 @@ On newer `main` builds, `msgvault stats --source-id 3` counts only source 3. Get
 the ID from `msgvault account list`. You can't combine `--source-id` with
 `--account` or `--collection`.
 
-In `stats` and full-text `search`, a number passed to `--account` is used as a
-source ID if no account or collection has that name.
-
 Text output is the default. Pass `--json` to print one JSON object:
 
 ```bash
