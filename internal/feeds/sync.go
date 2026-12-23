@@ -326,6 +326,10 @@ func (r *syncRun) report(ctx context.Context, result FeedResult) {
 	})
 }
 
+// maxFeedLinkBytes bounds how much one sync of a feed may add to its items by
+// making their links absolute. Later items keep their links as published.
+var maxFeedLinkBytes = 64 << 20
+
 // archive writes the feed's items that the archive does not hold yet. It
 // finds them by key first, and renders a missing item's message only to
 // write it: a rendered body can be as large as a whole message, so the run
@@ -356,6 +360,7 @@ func (r *syncRun) archive(ctx context.Context, feedURL string, fetched *Fetched)
 	if err != nil {
 		return 0, 0, len(keys), fmt.Errorf("look up archived items: %w", err)
 	}
+	linkRoom := maxFeedLinkBytes
 	for i, item := range pending {
 		if ctx.Err() != nil {
 			return added, skipped, len(keys), ctx.Err()
@@ -364,7 +369,7 @@ func (r *syncRun) archive(ctx context.Context, feedURL string, fetched *Fetched)
 		if _, ok := existing[keys[i]]; ok {
 			continue
 		}
-		message := itemMessage(feedURL, documentURL, feed, item, firstSeen)
+		message := itemMessage(feedURL, documentURL, feed, item, firstSeen, &linkRoom)
 		write, err := r.writer.Write(ctx, message)
 		if errors.Is(err, messageimport.ErrValidation) {
 			skipped++

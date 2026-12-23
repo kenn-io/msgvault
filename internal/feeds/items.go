@@ -61,7 +61,7 @@ func keyDescription(item *gofeed.Item) string {
 // firstSeen dates an item that carries no date; feeds archive each item once,
 // so that date stays as first recorded.
 func itemMessage(
-	feedURL, documentURL string, feed *gofeed.Feed, item *gofeed.Item, firstSeen time.Time,
+	feedURL, documentURL string, feed *gofeed.Feed, item *gofeed.Item, firstSeen time.Time, linkRoom *int,
 ) messageimport.ImportedMessage {
 	if documentURL == "" {
 		documentURL = feedURL
@@ -98,7 +98,8 @@ func itemMessage(
 	if plain {
 		message.BodyText = body
 	} else {
-		message.BodyHTML = absoluteURLs(body, documentURL, maxItemHTMLBytes)
+		message.BodyHTML = absoluteURLs(body, documentURL, min(maxItemHTMLBytes, len(body)+*linkRoom))
+		*linkRoom -= max(0, len(message.BodyHTML)-len(body))
 	}
 	return message
 }
