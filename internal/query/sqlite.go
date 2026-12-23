@@ -2538,7 +2538,7 @@ func (e *SQLiteEngine) searchNewestFirst(ctx context.Context, q *search.Query, c
 	conditions = []string{
 		conditions[0],
 		conditions[1],
-		"m.sent_at > (SELECT sent_at FROM messages ORDER BY sent_at DESC NULLS LAST LIMIT 1 OFFSET ?)",
+		"m.sent_at > (SELECT sent_at FROM messages ORDER BY sent_at DESC LIMIT 1 OFFSET ?)",
 		store.SQLiteFTSRowIDCondition(conditions[2]),
 	}
 	args = append([]any{window - 1}, args...)
