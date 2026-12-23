@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -1021,6 +1022,31 @@ func TestVisualActionsUnavailableWithoutHistory(t *testing.T) {
 				assert.Zero(calls)
 			})
 		}
+	}
+}
+
+func TestVisualBuildWithoutConsentNeedsALocalProvider(t *testing.T) {
+	t.Parallel()
+	for _, local := range []bool{false, true} {
+		t.Run("local="+strconv.FormatBool(local), func(t *testing.T) {
+			assert := assert.New(t)
+			srv := NewServerWithOptions(ServerOptions{
+				Config: &config.Config{}, Store: &mockStore{}, Logger: testLogger(),
+			})
+			builds := 0
+			srv.SetVisualOperations(func(context.Context, operations.PassScope) error { builds++; return nil }, nil, nil,
+				func(context.Context, bool) (visual.Status, error) { return visual.Status{Local: local}, nil }, nil)
+
+			response := doRequest(t, srv.Router(), http.MethodPost, "/api/v1/multimodal/build", []byte(`{"consent":false}`), nil)
+
+			if local {
+				assert.Equal(http.StatusOK, response.Code, response.Body.String())
+				assert.Equal(1, builds)
+				return
+			}
+			assert.Equal("visual_consent_required", decodeErrorEnvelope(t, response).Error)
+			assert.Zero(builds)
+		})
 	}
 }
 

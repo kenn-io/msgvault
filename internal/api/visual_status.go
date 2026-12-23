@@ -125,13 +125,21 @@ func (s *Server) handleVisualRun(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleVisualBuild(w http.ResponseWriter, r *http.Request) {
 	var request visualBuildRequest
 	r.Body = http.MaxBytesReader(w, r.Body, 4<<10)
-	if err := json.UnmarshalRead(r.Body, &request); err != nil || !request.Consent {
-		writeError(w, http.StatusBadRequest, "visual_consent_required", "Explicit hosted-processing consent is required")
-		return
-	}
+	err := json.UnmarshalRead(r.Body, &request)
 	s.vectorMu.RLock()
 	build, statusFn := s.visualBuild, s.visualStatus
 	s.vectorMu.RUnlock()
+	// Like the scheduled job, an unconfirmed build runs only when the running
+	// provider is local.
+	allowed := request.Consent
+	if err == nil && !allowed && statusFn != nil {
+		status, statusErr := statusFn(r.Context(), false)
+		allowed = statusErr == nil && status.Local
+	}
+	if err != nil || !allowed {
+		writeError(w, http.StatusBadRequest, "visual_consent_required", "Explicit hosted-processing consent is required")
+		return
+	}
 	s.runVisualOperation(w, r, build, statusFn, visualOperationBuild, nil, "visual_build_failed")
 }
 
