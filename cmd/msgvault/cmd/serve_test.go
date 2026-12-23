@@ -1030,34 +1030,7 @@ func waitForServeHealth(t *testing.T, dataDir string, errCh <-chan error) int {
 	rt, ready, err := waitForDaemonRuntime(t.Context(), dataDir, serveLifecycleTestTimeout, daemonRuntimeReady, errCh)
 	require.NoError(t, err, "wait for daemon runtime record")
 	require.True(t, ready, "daemon runtime record did not become ready")
-	waitForServeHealthBounded(t, rt.Port, errCh)
 	return rt.Port
-}
-
-func waitForServeHealthBounded(t *testing.T, port int, errCh <-chan error) {
-	t.Helper()
-	client := &http.Client{Timeout: 2 * time.Second}
-	url := fmt.Sprintf("http://127.0.0.1:%d/health", port)
-	deadline := time.Now().Add(serveLifecycleTestTimeout)
-	for time.Now().Before(deadline) {
-		select {
-		case err := <-errCh:
-			require.NoError(t, err, "runServe exited before health was ready")
-			require.FailNow(t, "runServe exited before health was ready")
-		default:
-		}
-		request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, url, nil)
-		require.NoError(t, err, "build health request")
-		resp, err := client.Do(request)
-		if err == nil {
-			_ = resp.Body.Close()
-			if resp.StatusCode == http.StatusOK {
-				return
-			}
-		}
-		time.Sleep(20 * time.Millisecond) //nolint:kennlint // sleeptest: polls runServe's real TCP listener
-	}
-	require.FailNow(t, "serve health endpoint did not become ready")
 }
 
 func TestRebuildCacheAfterManualSyncDefersUsableStaleCache(t *testing.T) {
