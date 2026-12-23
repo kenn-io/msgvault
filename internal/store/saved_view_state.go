@@ -162,26 +162,37 @@ func isJSONNull(value []byte) bool {
 	return bytes.Equal(bytes.TrimSpace(value), []byte("null"))
 }
 
+// ParseAccountFilterValue decodes a source ID, virtual account key, or
+// plain address. A plain address applies to every source and returns ID zero.
+func ParseAccountFilterValue(dimension, value string) (sourceID int64, address string, unattributed bool, err error) {
+	value = strings.TrimSpace(value)
+	switch dimension {
+	case explorecatalog.FilterSource:
+		id, err := strconv.ParseInt(value, 10, 64)
+		if err != nil || id < 1 {
+			return 0, "", false, fmt.Errorf("filter dimension %q requires positive integer IDs", dimension)
+		}
+		return id, "", false, nil
+	case explorecatalog.FilterAccount:
+		if IsVirtualAccountKey(value) {
+			return ParseVirtualAccountKey(value)
+		}
+		return 0, value, false, nil
+	default:
+		return 0, "", false, fmt.Errorf("unsupported account filter %q", dimension)
+	}
+}
+
 // SourceIDs returns the physical accounts named by this filter.
 // Plain email addresses don't refer to a particular source ID.
 func (filter SavedViewFilter) SourceIDs() []int64 {
 	var ids []int64
 	dimension := SavedViewFilterDimension(filter.Field)
+	if dimension != explorecatalog.FilterSource && dimension != explorecatalog.FilterAccount {
+		return nil
+	}
 	for _, value := range filter.Values {
-		value = strings.TrimSpace(value)
-		var id int64
-		var err error
-		switch dimension {
-		case explorecatalog.FilterSource:
-			id, err = strconv.ParseInt(value, 10, 64)
-		case explorecatalog.FilterAccount:
-			if !IsVirtualAccountKey(value) {
-				continue
-			}
-			id, _, _, err = ParseVirtualAccountKey(value)
-		default:
-			return nil
-		}
+		id, _, _, err := ParseAccountFilterValue(dimension, value)
 		if err == nil && id > 0 {
 			ids = append(ids, id)
 		}

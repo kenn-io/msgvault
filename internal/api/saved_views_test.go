@@ -501,12 +501,13 @@ func TestSavedViewRemovedAccount(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, int64(2), work.ID)
 	view := createRunTestView(t, st, "Work", `{"filters":[{"field":"source_id","operator":"in","values":["2"]}]}`)
+	identity := createRunTestView(t, st, "Identity", `{"filters":[{"field":"account","operator":"eq","values":["`+store.VirtualIdentityKey(work.ID, "work@example.com")+`"]}]}`)
 	both := createRunTestView(t, st, "Both", `{"filters":[{"field":"source","operator":"in","values":["1","2"]}]}`)
 	require.NoError(t, st.RemoveSource(work.ID))
 	_, err = st.GetOrCreateSource("mbox", "new@example.com")
 	require.NoError(t, err)
 
-	const reason = "every account this view shows was removed"
+	const reason = "an account filter in this view matches no accounts in the archive"
 	path := savedViewsPath + "/" + strconv.FormatInt(view.ID, 10)
 	create := performSavedViewRequest(t, srv, http.MethodPost, savedViewsPath,
 		[]byte(`{"name":"Copy","canonical_state":`+string(view.CanonicalState)+`,"schema_version":1}`), nil)
@@ -523,11 +524,13 @@ func TestSavedViewRemovedAccount(t *testing.T) {
 		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 		assert.Contains(t, response.Body.String(), reason)
 	}
-	response, _ := runSavedView(t, srv, view.ID, "{}")
-	assert.Equal(t, http.StatusBadRequest, response.Code)
-	assert.Contains(t, response.Body.String(), "invalid_saved_view")
-	assert.Contains(t, response.Body.String(), reason)
-	response, _ = runSavedView(t, srv, both.ID, "{}")
+	for _, id := range []int64{view.ID, identity.ID} {
+		response, _ := runSavedView(t, srv, id, "{}")
+		assert.Equal(t, http.StatusBadRequest, response.Code)
+		assert.Contains(t, response.Body.String(), "invalid_saved_view")
+		assert.Contains(t, response.Body.String(), reason)
+	}
+	response, _ := runSavedView(t, srv, both.ID, "{}")
 	assert.Equal(t, http.StatusOK, response.Code, response.Body.String())
 }
 

@@ -433,12 +433,12 @@ func (s *Server) writeSavedViewError(w http.ResponseWriter, err error) {
 	}
 }
 
-var errSavedViewAccountRemoved = errors.New("every account this view shows was removed")
+var errSavedViewAccountMissing = errors.New("an account filter in this view matches no accounts in the archive")
 
 func isSavedViewIncompatibility(err error) bool {
 	return errors.Is(err, store.ErrSavedViewInvalidState) ||
 		errors.Is(err, store.ErrSavedViewUnsupportedSchemaVersion) ||
-		errors.Is(err, errSavedViewAccountRemoved)
+		errors.Is(err, errSavedViewAccountMissing)
 }
 
 // savedViewSources loads the account catalog at most once per request.
@@ -465,7 +465,7 @@ func (sources *savedViewSources) prepare(ctx context.Context, st SavedViewStore,
 			}
 		}
 		if !slices.ContainsFunc(ids, func(id int64) bool { return sources.ids[id] }) {
-			return preparedSavedView{}, errSavedViewAccountRemoved
+			return preparedSavedView{}, errSavedViewAccountMissing
 		}
 	}
 	return prepared, nil
