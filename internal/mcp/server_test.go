@@ -2836,6 +2836,9 @@ func TestSanitizeFilename(t *testing.T) {
 		{"pipe|star*.txt", "pipe_star_.txt"},
 		{"quotes\"angle<>.txt", "quotes_angle__.txt"},
 		{"clean-file_v2.pdf", "clean-file_v2.pdf"},
+		{"invoice\u202efdp.exe", "invoice_fdp.exe"},
+		{"bell\x07.txt", "bell_.txt"},
+		{"résumé 日本.pdf", "résumé 日本.pdf"},
 		{"", ""},
 	}
 	for _, tc := range tests {
@@ -2859,6 +2862,8 @@ func TestExportAttachment_EdgeFilenames(t *testing.T) {
 	}{
 		{"empty filename falls back to hash", "", hash},
 		{"dot filename falls back to hash", ".", hash},
+		{"parent directory falls back to hash", "..", hash},
+		{"leading dot becomes visible", ".npmrc", "_npmrc"},
 		{"path traversal stripped by Base", "../evil.pdf", "evil.pdf"},
 		{"special chars sanitized", "file:name|v2.pdf", "file_name_v2.pdf"},
 	}

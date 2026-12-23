@@ -2269,10 +2269,7 @@ func (h *handlers) exportAttachment(ctx context.Context, req toolRequest) (*tool
 	}
 
 	// Sanitize and deduplicate filename.
-	filename := export.SanitizeFilename(filepath.Base(att.Filename))
-	if filename == "" || filename == "." {
-		filename = att.ContentHash
-	}
+	filename := export.AttachmentFilename(att.Filename, att.ContentHash)
 	f, outPath, err := createAttachmentExportFile(filepath.Join(destDir, filename), 0600)
 	if err != nil {
 		return nil, newInternalError("create attachment export", err)
@@ -2286,6 +2283,9 @@ func (h *handlers) exportAttachment(ctx context.Context, req toolRequest) (*tool
 	if closeErr != nil {
 		_ = os.Remove(outPath)
 		return nil, newInternalError("close attachment export", closeErr)
+	}
+	if err := export.MarkUntrusted(outPath); err != nil {
+		slog.WarnContext(ctx, "mark exported attachment as downloaded", "error", err)
 	}
 
 	resp := exportAttachmentResponse{
