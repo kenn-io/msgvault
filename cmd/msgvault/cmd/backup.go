@@ -20,6 +20,7 @@ import (
 	"go.kenn.io/kit/packstore"
 	"go.kenn.io/msgvault/internal/attachmentstore"
 	"go.kenn.io/msgvault/internal/backupapp"
+	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/query"
@@ -567,7 +568,7 @@ func (l *daemonRestoreTargetLease) invalidateRestoreCache(ctx context.Context, r
 	// A first build stages beside analytics and creates it only at publication.
 	// Leave fresh targets empty only when there's no builder to wait for either.
 	if _, err := root.Lstat(cache); errors.Is(err, os.ErrNotExist) {
-		if _, err := root.Lstat(cacheBuilderLockPath(cache)); errors.Is(err, os.ErrNotExist) {
+		if _, err := root.Lstat(cachebuild.CacheBuilderLockPath(cache)); errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
 	}
@@ -586,7 +587,7 @@ func (l *daemonRestoreTargetLease) invalidateRestoreCache(ctx context.Context, r
 
 	// Lock files are siblings of analytics. Create them through the pinned
 	// root and verify the path-based flock acquired the same inodes.
-	for _, name := range []string{cacheBuilderLockPath(cache), query.CacheBuildLockPath(cache)} {
+	for _, name := range []string{cachebuild.CacheBuilderLockPath(cache), query.CacheBuildLockPath(cache)} {
 		f, err := root.OpenFile(name, os.O_CREATE|os.O_RDWR, 0600)
 		if err != nil {
 			return fmt.Errorf("open pinned cache lock: %w", err)
@@ -596,12 +597,12 @@ func (l *daemonRestoreTargetLease) invalidateRestoreCache(ctx context.Context, r
 		}
 	}
 	analyticsDir := filepath.Join(root.Name(), cache)
-	builder, err := acquireCacheBuildLock(ctx, analyticsDir)
+	builder, err := cachebuild.AcquireCacheBuildLock(ctx, analyticsDir)
 	if err != nil {
 		return err
 	}
 	l.cacheBuilders = append(l.cacheBuilders, builder)
-	return invalidateCacheWithPublicationLock(ctx, analyticsDir, func(publication *flock.Flock) error {
+	return cachebuild.InvalidateCacheWithPublicationLock(ctx, analyticsDir, func(publication *flock.Flock) error {
 		for _, lock := range []*flock.Flock{builder, publication} {
 			name := filepath.Base(lock.Path())
 			pinned, err := root.Stat(name)

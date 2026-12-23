@@ -365,13 +365,13 @@ serial and explains why in a `// serial:` comment.
 
 ### Local test scheduling
 
-`make test` automatically overlaps the CLI, store, API, and query package shards
+`make test` automatically overlaps the CLI, cache builder, store, API, and query shards
 with the remaining SQLite packages when at least 32 CPUs and 64 GiB of available
 memory are detected. The planner reserves four test-process slots for the
 unsharded remainder, then divides the remaining slots across the sharded
 packages, up to 16 shards each. Each slot budgets two Go execution threads
-(`GOMAXPROCS=2`) and a 2 GiB memory allowance. For four sharded packages, a
-32-CPU budget permits three shards per package; 128 CPUs permits fifteen,
+(`GOMAXPROCS=2`) and a 2 GiB memory allowance. For five sharded packages, a
+32-CPU budget permits two shards per package and 128 CPUs permit twelve,
 provided memory also permits them. This changes scheduling, not test coverage.
 
 The planner emits the per-process and remainder settings with its shard count,

@@ -445,11 +445,8 @@ jobs:
       - name: Save Go caches
         uses: $/.github/actions/go-cache-save
 
-  # The packages in SHARDED_TEST_PKGS (Makefile) each hold thousands of tests
-  # that run one at a time inside one binary, so whole they set the wall clock
-  # of the test lane. Each runs here as four concurrent processes of the same
-  # binary — scripts/test-package-shards.sh, the Linux twin of the Windows
-  # lane's script — on its own runner.
+  # Each package in SHARDED_TEST_PKGS runs in four processes. The CLI
+  # runner runs the command and cache builder shards in sequence.
   test-sharded:
     needs: [changes, affected]
     if: *go-changed
@@ -546,6 +543,10 @@ jobs:
         env:
           TEST_SKIP: ${{ env.PID_NAMESPACE_TESTS }}
         run: scripts/test-package-shards.sh "${{ matrix.package }}" 4 "fts5 sqlite_vec" "${{ matrix.test_timeout }}" "sharded-${{ matrix.name }}"
+
+      - name: Test cache builder in isolated shards (SQLite)
+        if: ${{ !cancelled() && matrix.name == 'cli' }}
+        run: scripts/test-package-shards.sh ./internal/cachebuild 4 "fts5 sqlite_vec" 15m sharded-cachebuild
 
       - name: Compare with affected tests
         if: ${{ !cancelled() && needs.affected.outputs.packages != '' }}
@@ -930,6 +931,7 @@ jobs:
             "go.kenn.io/msgvault/internal/api"
             "go.kenn.io/msgvault/internal/backupapp"
             "go.kenn.io/msgvault/internal/beeper"
+            "go.kenn.io/msgvault/internal/cachebuild"
             "go.kenn.io/msgvault/internal/carddav"
             "go.kenn.io/msgvault/internal/chatwoot"
             "go.kenn.io/msgvault/internal/circleback"
@@ -1126,9 +1128,9 @@ jobs:
         include:
           # A 4-core runner is already saturated by one package's shards, so the
           # two slowest packages each split across 3 runners.
-          - { name: cli-1, package: ./cmd/msgvault/cmd, part: 1, parts: 3, timeout: 36m, job_timeout: 64, extra_packages: ./internal/peoplesweep ./internal/mcp ./internal/matrix ./internal/discord ./internal/omi ./internal/teams ./internal/imazingcsv ./internal/backupapp ./internal/muesli ./internal/rederive ./internal/circleback ./internal/carddav }
-          - { name: cli-2, package: ./cmd/msgvault/cmd, part: 2, parts: 3, timeout: 36m, job_timeout: 64, extra_packages: ./internal/deletion ./internal/beeper ./scripts/contextual-retrieval-eval ./internal/chatwoot ./internal/slack }
-          - { name: cli-3, package: ./cmd/msgvault/cmd, part: 3, parts: 3, timeout: 36m, job_timeout: 64 }
+          - { name: cli-1, package: ./cmd/msgvault/cmd, package2: ./internal/cachebuild, part: 1, parts: 3, timeout: 36m, job_timeout: 64, extra_packages: ./internal/peoplesweep ./internal/mcp ./internal/matrix ./internal/discord ./internal/omi ./internal/teams ./internal/imazingcsv ./internal/backupapp ./internal/muesli ./internal/rederive ./internal/circleback ./internal/carddav }
+          - { name: cli-2, package: ./cmd/msgvault/cmd, package2: ./internal/cachebuild, part: 2, parts: 3, timeout: 36m, job_timeout: 64, extra_packages: ./internal/deletion ./internal/beeper ./scripts/contextual-retrieval-eval ./internal/chatwoot ./internal/slack }
+          - { name: cli-3, package: ./cmd/msgvault/cmd, package2: ./internal/cachebuild, part: 3, parts: 3, timeout: 36m, job_timeout: 64 }
           - { name: store-1, package: ./internal/store, part: 1, parts: 3, timeout: 30m, job_timeout: 38 }
           - { name: store-2, package: ./internal/store, part: 2, parts: 3, timeout: 30m, job_timeout: 38 }
           - { name: store-3, package: ./internal/store, part: 3, parts: 3, timeout: 30m, job_timeout: 58 }
@@ -1359,12 +1361,18 @@ jobs:
         if: ${{ !cancelled() && steps.postgres.outcome == 'success' }}
         run: scripts/test-package-shards.sh ./cmd/msgvault/cmd 4 "fts5 sqlite_vec pgvector" 18m pgvector-cli
 
+      - name: Test cache builder in isolated shards (pgvector)
+        if: ${{ !cancelled() && steps.postgres.outcome == 'success' }}
+        run: scripts/test-package-shards.sh ./internal/cachebuild 4 "fts5 sqlite_vec pgvector" 18m pgvector-cachebuild
+
       - name: Upload test events
         if: failure() || github.run_attempt > 1
         uses: actions/upload-artifact@v7.0.2
         with:
           name: gotestsum-pgvector-cli-attempt-${{ github.run_attempt }}
-          path: gotestsum/pgvector-cli.json
+          path: |
+            gotestsum/pgvector-cli.json
+            gotestsum/pgvector-cachebuild.json
           retention-days: 14
           if-no-files-found: ignore
 
@@ -1523,12 +1531,16 @@ jobs:
           SHARD_TIMEOUT: ${{ matrix.name == 'store' && '71m' || matrix.name == 'cli' && '18m' || '8m' }}
         run: scripts/test-package-shards.sh "$SHARD_PACKAGE" 4 "fts5 sqlite_vec" "$SHARD_TIMEOUT" "postgres-sharded-${{ matrix.name }}"
 
+      - name: Test cache builder in isolated shards (PostgreSQL)
+        if: ${{ !cancelled() && matrix.name == 'cli' }}
+        run: scripts/test-package-shards.sh ./internal/cachebuild 4 "fts5 sqlite_vec" 18m postgres-sharded-cachebuild
+
       - name: Upload test events
         if: failure() || github.run_attempt > 1
         uses: actions/upload-artifact@v7.0.2
         with:
           name: gotestsum-postgres-sharded-${{ matrix.name }}-attempt-${{ github.run_attempt }}
-          path: gotestsum/postgres-sharded-${{ matrix.name }}.json
+          path: gotestsum/postgres-sharded-*.json
           retention-days: 14
           if-no-files-found: ignore
 
