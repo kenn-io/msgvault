@@ -188,9 +188,6 @@ func ParseAccountFilterValue(dimension, value string) (sourceID int64, address s
 func (filter SavedViewFilter) SourceIDs() []int64 {
 	var ids []int64
 	dimension := SavedViewFilterDimension(filter.Field)
-	if dimension != explorecatalog.FilterSource && dimension != explorecatalog.FilterAccount {
-		return nil
-	}
 	for _, value := range filter.Values {
 		id, _, _, err := ParseAccountFilterValue(dimension, value)
 		if err == nil && id > 0 {
