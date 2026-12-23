@@ -1191,6 +1191,9 @@ func (e *SQLiteEngine) ListMessages(ctx context.Context, filter MessageFilter) (
 	}
 	if filter.Sorting.Direction == SortDesc {
 		orderBy += " DESC"
+		if filter.Sorting.Field == MessageSortByDate {
+			orderBy += " NULLS LAST"
+		}
 	} else {
 		orderBy += " ASC"
 	}
@@ -1209,7 +1212,13 @@ func (e *SQLiteEngine) ListMessages(ctx context.Context, filter MessageFilter) (
 		whereClause = strings.Join(conditions, " AND ")
 	}
 	offset := filter.Pagination.Offset
-	if membership {
+	if _, pg := e.dialect.(PostgreSQLQueryDialect); pg && filter.Sorting.Field == MessageSortByDate && filter.Sorting.Direction == SortDesc {
+		page, pageArgs := postgresNewestPage(filterJoins, whereClause, args, limit, offset)
+		whereClause = "m.id IN (" + page + ")"
+		args = pageArgs
+		filterJoins = ""
+		offset = 0
+	} else if membership {
 		// Sort and page candidates before resolving display names and conversations.
 		// Otherwise those lookups run for every candidate before the sort's LIMIT.
 		whereClause = fmt.Sprintf(`m.id IN (SELECT m.id FROM messages m %s WHERE %s ORDER BY %s LIMIT ? OFFSET ?)`, filterJoins, whereClause, orderBy)
@@ -2540,7 +2549,7 @@ func (e *SQLiteEngine) searchNewestFirst(ctx context.Context, q *search.Query, c
 	conditions = []string{
 		conditions[0],
 		conditions[1],
-		"m.sent_at > (SELECT sent_at FROM messages ORDER BY sent_at DESC LIMIT 1 OFFSET ?)",
+		"m.sent_at > (SELECT sent_at FROM messages ORDER BY sent_at DESC NULLS LAST LIMIT 1 OFFSET ?)",
 		store.SQLiteFTSRowIDCondition(conditions[2]),
 	}
 	args = append([]any{window - 1}, args...)
@@ -2810,8 +2819,15 @@ func (e *SQLiteEngine) executeSearchQuery(ctx context.Context, conditions []stri
 
 	// Choose the page before joining display details. The sender join selects
 	// one row per message, preserving the page's size and order.
-	query := searchResultsSQL(pageSource, whereClause)
-	args = append(args, limit, offset)
+	var query string
+	if _, pg := e.dialect.(PostgreSQLQueryDialect); pg {
+		page, pageArgs := postgresNewestPage(pageSource, whereClause, args, limit, offset)
+		query = searchPageSQL(page)
+		args = pageArgs
+	} else {
+		query = searchResultsSQL(pageSource, whereClause)
+		args = append(args, limit, offset)
+	}
 
 	rows, err := e.queryContext(ctx, query, args...)
 	if err != nil {
@@ -2872,6 +2888,26 @@ func (e *SQLiteEngine) executeSearchQuery(ctx context.Context, conditions []stri
 // searchResultsSQL selects the result page before loading sender and
 // conversation details. Tests EXPLAIN it to pin the plan.
 func searchResultsSQL(pageSource, whereClause string) string {
+	return searchPageSQL(fmt.Sprintf(`SELECT m.id FROM messages m
+		%s WHERE %s ORDER BY m.sent_at DESC NULLS LAST, m.id DESC LIMIT ? OFFSET ?`, pageSource, whereClause))
+}
+
+// PostgreSQL's descending indexes put NULLs first. Read dated candidates
+// in index order and sort only the bounded candidates from each group.
+func postgresNewestPage(joins, where string, args []any, limit, offset int) (string, []any) {
+	return fmt.Sprintf(`WITH candidates AS NOT MATERIALIZED (
+		SELECT m.id, m.sent_at FROM messages m %s WHERE %s
+	)
+	SELECT id FROM (
+		(SELECT id, sent_at FROM candidates WHERE sent_at IS NOT NULL
+		 ORDER BY sent_at DESC, id DESC LIMIT (?::bigint + ?::bigint))
+		UNION ALL
+		(SELECT id, sent_at FROM candidates WHERE sent_at IS NULL
+		 ORDER BY id DESC LIMIT (?::bigint + ?::bigint))
+	) page ORDER BY sent_at DESC NULLS LAST, id DESC LIMIT ? OFFSET ?`, joins, where), append(args, limit, offset, limit, offset, limit, offset)
+}
+
+func searchPageSQL(page string) string {
 	return fmt.Sprintf(`
 		SELECT
 			m.id,
@@ -2892,18 +2928,12 @@ func searchResultsSQL(pageSource, whereClause string) string {
 			m.deleted_from_source_at,
 			COALESCE(m.message_type, ''),
 			COALESCE(conv.title, '')
-		FROM (
-			SELECT m.id FROM messages m
-			%s
-			WHERE %s
-			ORDER BY m.sent_at DESC, m.id DESC
-			LIMIT ? OFFSET ?
-		) page
+		FROM (%s) page
 		JOIN messages m ON m.id = page.id
 		%s
 		LEFT JOIN conversations conv ON conv.id = m.conversation_id
-		ORDER BY m.sent_at DESC, m.id DESC
-	`, eligibleSenderEmailExpr("p_sender"), eligibleRecipientNameExpr("mr_from", "p_sender"), eligibleParticipantPhoneExpr("p_sender"), pageSource, whereClause, sqliteSenderJoin)
+		ORDER BY m.sent_at DESC NULLS LAST, m.id DESC
+	`, eligibleSenderEmailExpr("p_sender"), eligibleRecipientNameExpr("mr_from", "p_sender"), eligibleParticipantPhoneExpr("p_sender"), page, sqliteSenderJoin)
 }
 
 // MergeFilterIntoQuery combines a MessageFilter context with a search.Query.

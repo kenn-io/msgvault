@@ -136,7 +136,7 @@ func persistData(sourceID int64, snapshot Snapshot, senderID int64) *store.Messa
 			PreserveAttachmentStats: true,
 			SourceMessageID:         snapshot.SourceMessageID,
 			MessageType:             snapshot.MessageType,
-			SentAt:                  sql.NullTime{Time: snapshot.SentAt, Valid: !snapshot.SentAt.IsZero()},
+			SentAt:                  snapshot.SentAt,
 			SenderID:                sql.NullInt64{Int64: senderID, Valid: true},
 			Subject:                 sql.NullString{String: snapshot.Title, Valid: snapshot.Title != ""},
 			Snippet:                 sql.NullString{String: snapshot.Snippet, Valid: snapshot.Snippet != ""},

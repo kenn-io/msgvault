@@ -5400,7 +5400,7 @@ func (s *Store) backfillFTSBatchContext(
 const latestConversationPreviewSubquery = `(SELECT snippet FROM messages
 	WHERE conversation_id = conversations.id
 	  AND deleted_at IS NULL
-	ORDER BY COALESCE(sent_at, received_at, internal_date) DESC, id DESC
+	ORDER BY COALESCE(sent_at, received_at, internal_date) DESC NULLS LAST, id DESC
 	LIMIT 1)`
 
 // RecomputeConversationStats updates the denormalized stats columns on all conversations

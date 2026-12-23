@@ -651,3 +651,15 @@ func TestWriterSenderIdentifierType(t *testing.T) {
 	assert.Equal(t, participant, sender)
 	assert.True(t, fromMe)
 }
+
+func TestImporterPreservesExplicitZeroTimestamp(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	req := validRequest(t)
+	req.Message.SentAt = "0001-01-01T00:00:00Z"
+	result, err := NewImporter(st, Hooks{}).Import(t.Context(), req)
+	require.NoError(t, err)
+	var sentAt sql.NullTime
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind("SELECT sent_at FROM messages WHERE id = ?"), result.MessageID).Scan(&sentAt))
+	assert.True(t, sentAt.Valid)
+	assert.True(t, sentAt.Time.IsZero())
+}
