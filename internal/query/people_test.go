@@ -1345,7 +1345,7 @@ func TestGetPersonByAliasUsesCanonicalRelationshipTemperature(t *testing.T) {
 }
 
 func TestObservedEmailInSearchAndDetail(t *testing.T) {
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	source := b.AddSourceWithType("archive@example.com", "gmail")
 	person := b.AddParticipant("Alice@example.com", "example.com", "Alice")
 	message := b.AddMessage(MessageOpt{SourceID: source})
@@ -1365,7 +1365,7 @@ func TestObservedEmailInSearchAndDetail(t *testing.T) {
 }
 
 func TestObservedEmailLinkedToChat(t *testing.T) {
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	source := b.AddSourceWithType("archive@example.com", "gmail")
 	email := b.AddParticipant("alice@example.com", "example.com", "Alice")
 	chat := b.AddPhoneParticipant("+12025550102", "Alice Chat")
@@ -1391,7 +1391,7 @@ func TestObservedEmailLinkedToChat(t *testing.T) {
 }
 
 func TestObservedAddressesDeduplicateWithinMember(t *testing.T) {
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	source := b.AddSourceWithType("archive@example.com", "gmail")
 	const formatted = "+44 (0)20 7946 0018"
 	email := b.AddParticipant("Alice@example.com", "example.com", "Alice")
