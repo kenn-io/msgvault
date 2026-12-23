@@ -287,7 +287,7 @@ jobs:
     needs: changes
     if: *go-changed
     # golangci-lint runs out of memory on the 4-CPU profile, which has 8 GB.
-    runs-on: ${{ github.repository == 'kenn-io/msgvault' && github.event_name == 'merge_group' && 'namespace-profile-linux-8cpu' || 'ubuntu-26.04' }}
+    runs-on: ${{ github.repository == 'kenn-io/msgvault' && github.event_name == 'merge_group' && 'namespace-profile-linux-8cpu' || 'ubuntu-latest' }}
     timeout-minutes: 37
     steps:
       - uses: actions/checkout@v7.0.1
@@ -350,7 +350,7 @@ jobs:
   test:
     needs: [changes, affected]
     if: *go-changed
-    runs-on: &linux-runner ${{ github.repository == 'kenn-io/msgvault' && github.event_name == 'merge_group' && 'namespace-profile-linux-4cpu' || 'ubuntu-26.04' }}
+    runs-on: &linux-runner ${{ github.repository == 'kenn-io/msgvault' && github.event_name == 'merge_group' && 'namespace-profile-linux-4cpu' || 'ubuntu-latest' }}
     timeout-minutes: 38
     steps:
       - uses: actions/checkout@v7.0.1
@@ -1259,7 +1259,7 @@ jobs:
   test-pgvector:
     needs: changes
     if: *go-changed-outside-queue
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 109
     env:
       # renovate: datasource=docker
@@ -1374,7 +1374,7 @@ jobs:
   test-postgres:
     needs: changes
     if: *go-changed-outside-queue
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 55
     env:
       # renovate: datasource=docker
