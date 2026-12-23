@@ -33,6 +33,16 @@ func TestLabelAggregateMergedMessages(t *testing.T) {
 	assert.Len(t, messages, int(rows[0].Count))
 }
 
+func TestTotalStatsLabelCaseVariants(t *testing.T) {
+	t.Parallel()
+	f := storetest.New(t)
+	f.EnsureLabels(map[string]string{"a": "Receipts", "b": "receipts"}, "user")
+	engine := query.NewEngine(f.Store.DB(), f.Store.IsPostgreSQL())
+	stats, err := engine.GetTotalStats(t.Context(), query.StatsOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), stats.LabelCount)
+}
+
 func TestLabelAggregateCaseVariants(t *testing.T) {
 	t.Parallel()
 	f := storetest.New(t)
