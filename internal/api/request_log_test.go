@@ -1,6 +1,8 @@
 package api
 
 import (
+	"bytes"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -39,4 +41,12 @@ func TestLoggedPathIsLimited(t *testing.T) {
 	assert.Equal(t, "/api/v1/stats", loggedPath(short))
 	long := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/"+strings.Repeat("a", 600), nil)
 	assert.Equal(t, "/"+strings.Repeat("a", 511)+"…", loggedPath(long))
+}
+
+func TestRejectedRequestLogsLimitedPath(t *testing.T) {
+	var logs bytes.Buffer
+	server := &Server{logger: slog.New(slog.NewTextHandler(&logs, nil))}
+	server.logUnauthorizedAPIRequest(httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/messages/"+strings.Repeat("a", 5000), nil))
+	assert.Contains(t, logs.String(), "unauthorized API request")
+	assert.Less(t, logs.Len(), 1000)
 }

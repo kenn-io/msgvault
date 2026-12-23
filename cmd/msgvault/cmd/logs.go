@@ -162,10 +162,7 @@ func logDirFiles(dir string, all bool) ([]string, error) {
 	}
 
 	if !all {
-		name := fmt.Sprintf(
-			"msgvault-%s.log", time.Now().UTC().Format("2006-01-02"),
-		)
-		path := filepath.Join(dir, name)
+		path := filepath.Join(dir, todaysLogName())
 		if _, err := os.Stat(path); err == nil {
 			return []string{path}, nil
 		}
@@ -384,8 +381,8 @@ func printLogFiles(
 }
 
 // followLogFile tails path for new lines as they're written and
-// prints those that match filter. Exits when the command context
-// is cancelled (Ctrl-C).
+// prints those that match filter. It moves on when the daemon starts a
+// new log file. Exits when the command context is cancelled (Ctrl-C).
 func followLogFile(
 	ctx context.Context, path string, filter logFilter, out io.Writer,
 ) error {
@@ -401,6 +398,7 @@ func followLogFile(
 
 	reader := bufio.NewReader(f)
 	var partial []byte
+	next := ""
 	for {
 		select {
 		case <-ctx.Done():
@@ -429,12 +427,53 @@ func followLogFile(
 		if err != nil && err != io.EOF {
 			return fmt.Errorf("read log line: %w", err)
 		}
+		if next != "" {
+			following, err := os.Open(next)
+			if err != nil {
+				return fmt.Errorf("open %s: %w", next, err)
+			}
+			_ = f.Close()
+			f, path, next, partial = following, next, "", nil
+			reader.Reset(f)
+			continue
+		}
+		if next = nextLogFile(f, path); next != "" {
+			// Lines can have reached the old file since the last read.
+			continue
+		}
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-time.After(300 * time.Millisecond):
 		}
 	}
+}
+
+// nextLogFile returns the log file that has taken the place of f, which was
+// opened at path, or "" while f is still the current one.
+func nextLogFile(f *os.File, path string) string {
+	opened, err := f.Stat()
+	if err != nil {
+		return ""
+	}
+	candidates := []string{path}
+	if strings.HasPrefix(filepath.Base(path), "msgvault-") {
+		today := filepath.Join(filepath.Dir(path), todaysLogName())
+		candidates = []string{today, path}
+	}
+	for _, candidate := range candidates {
+		if current, err := os.Stat(candidate); err == nil {
+			if os.SameFile(current, opened) {
+				return ""
+			}
+			return candidate
+		}
+	}
+	return ""
+}
+
+func todaysLogName() string {
+	return fmt.Sprintf("msgvault-%s.log", time.Now().UTC().Format("2006-01-02"))
 }
 
 // formatLogRecord renders a JSON log record as a compact, human

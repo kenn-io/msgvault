@@ -1,6 +1,7 @@
 package logging
 
 import (
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -52,4 +53,59 @@ func TestDailyLogFileStartsNewFileWhileOpen(t *testing.T) {
 	file := &dailyLogFile{}
 	_, err = file.Write([]byte("late"))
 	require.ErrorIs(err, os.ErrClosed)
+}
+
+func TestDailyLogFilesSharedByTwoWritersKeepEveryRecord(t *testing.T) {
+	require := require.New(t)
+	dir := t.TempDir()
+	open := func() *dailyLogFile {
+		file := &dailyLogFile{dir: dir, now: func() time.Time { return time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC) }, maxBytes: 20, keepRotated: 10}
+		require.NoError(file.open())
+		t.Cleanup(func() { _ = file.Close() })
+		return file
+	}
+	first, second := open(), open()
+	var want []string
+	for i := range 20 {
+		writer := first
+		// The second writer is idle while the first one rotates several times.
+		if i%7 == 6 {
+			writer = second
+		}
+		record := fmt.Sprintf("record %02d", i)
+		_, err := writer.Write([]byte(record + "\n"))
+		require.NoError(err)
+		want = append(want, record)
+	}
+	var got []string
+	entries, err := os.ReadDir(dir)
+	require.NoError(err)
+	for _, entry := range entries {
+		content, err := os.ReadFile(filepath.Join(dir, entry.Name()))
+		require.NoError(err)
+		assert.LessOrEqual(t, len(content), 30, entry.Name())
+		got = append(got, strings.Fields(strings.ReplaceAll(string(content), "record ", "record_"))...)
+	}
+	for i := range want {
+		want[i] = strings.ReplaceAll(want[i], " ", "_")
+	}
+	assert.ElementsMatch(t, want, got)
+}
+
+func TestRotateKeepsCopiesWhenTheLogCannotBeMoved(t *testing.T) {
+	require := require.New(t)
+	path := filepath.Join(t.TempDir(), "msgvault.log")
+	for i, content := range []string{"newest", "middle", "oldest"} {
+		require.NoError(os.WriteFile(fmt.Sprintf("%s.%d", path, i+1), []byte(content), 0o600))
+	}
+	// The log itself is missing, so every attempt fails at the same step as on
+	// Windows, where another process can hold it open.
+	for range 5 {
+		require.Error(rotate(path, 3))
+	}
+	for i, want := range map[int]string{2: "newest", 3: "middle"} {
+		content, err := os.ReadFile(fmt.Sprintf("%s.%d", path, i))
+		require.NoError(err)
+		assert.Equal(t, want, string(content))
+	}
 }

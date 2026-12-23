@@ -378,17 +378,19 @@ func newRunID() string {
 }
 
 // dailyLogFile is the current day's log file. It starts a new file when the day
-// changes or the file is full, because one daemon can run for months.
+// changes or the file is full, because one daemon can run for months. Other
+// msgvault processes write to the same file and can rotate it at any time.
 type dailyLogFile struct {
 	dir         string
 	now         func() time.Time
 	maxBytes    int64
 	keepRotated int
 
-	mu   sync.Mutex
-	path string
-	file *os.File
-	size int64 // written since the last check of the file on disk
+	mu     sync.Mutex
+	path   string
+	file   *os.File
+	opened os.FileInfo
+	limit  int64 // size at which to try the next rotation
 }
 
 func (l *dailyLogFile) open() error {
@@ -396,11 +398,31 @@ func (l *dailyLogFile) open() error {
 	if err != nil {
 		return err
 	}
-	l.path, l.file, l.size = path, file, 0
-	if info, err := file.Stat(); err == nil {
-		l.size = info.Size()
+	return l.use(path, file, 0)
+}
+
+// use makes file the open log. It can grow by maxBytes beyond size.
+func (l *dailyLogFile) use(path string, file *os.File, size int64) error {
+	info, err := file.Stat()
+	if err != nil {
+		_ = file.Close()
+		return fmt.Errorf("stat open log file: %w", err)
 	}
+	l.path, l.file, l.opened, l.limit = path, file, info, size+l.maxBytes
 	return nil
+}
+
+// stale reports whether the next record belongs in another file. A file that
+// another process rotated is still open here, but it is deleted in the end.
+func (l *dailyLogFile) stale() bool {
+	if l.path != dailyLogPath(l.dir, l.now()) {
+		return true
+	}
+	current, err := os.Stat(l.path)
+	if err != nil {
+		return errors.Is(err, os.ErrNotExist)
+	}
+	return current.Size() >= l.limit || !os.SameFile(current, l.opened)
 }
 
 func (l *dailyLogFile) Write(record []byte) (int, error) {
@@ -409,14 +431,12 @@ func (l *dailyLogFile) Write(record []byte) (int, error) {
 	if l.file == nil {
 		return 0, os.ErrClosed
 	}
-	if l.size >= l.maxBytes || l.path != dailyLogPath(l.dir, l.now()) {
+	if l.stale() {
 		if err := l.reopen(); err != nil {
 			return 0, err
 		}
 	}
-	n, err := l.file.Write(record)
-	l.size += int64(n)
-	return n, err
+	return l.file.Write(record)
 }
 
 // reopen moves to a new file. Windows cannot rename an open file, so this one is
@@ -428,13 +448,17 @@ func (l *dailyLogFile) reopen() error {
 	if err := l.open(); err == nil {
 		return nil
 	}
+	l.file = nil
 	file, err := os.OpenFile(previous, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
-		l.file = nil
 		return fmt.Errorf("reopen log file: %w", err)
 	}
-	l.file, l.size = file, 0
-	return nil
+	size, err := file.Seek(0, io.SeekEnd)
+	if err != nil {
+		_ = file.Close()
+		return fmt.Errorf("reopen log file: %w", err)
+	}
+	return l.use(previous, file, size)
 }
 
 func (l *dailyLogFile) Close() error {
@@ -482,31 +506,26 @@ func openDailyLogFile(
 	return path, f, nil
 }
 
-// rotate moves path -> path.1, path.1 -> path.2, etc., up to
-// keep copies. Files beyond keep are deleted.
+// rotate moves path -> path.1, path.1 -> path.2, etc., and keeps at most keep
+// copies. It moves copies only up to the first free number. When path itself
+// cannot be moved, number 1 stays free, so trying again drops no further copy.
 func rotate(path string, keep int) error {
-	// Walk from the oldest to the newest, shifting each slot up
-	// by one. Start from keep-1 so the last survivor lands at
-	// path.keep and anything beyond is unlinked.
-	for i := keep; i >= 1; i-- {
-		src := fmt.Sprintf("%s.%d", path, i-1)
-		if i-1 == 0 {
-			src = path
+	slot := func(i int) string {
+		if i == 0 {
+			return path
 		}
-		dst := fmt.Sprintf("%s.%d", path, i)
-
-		if i == keep {
-			// This slot would fall out of the window; remove
-			// the current occupant if any before shifting.
-			_ = os.Remove(dst)
-		}
-		if _, err := os.Stat(src); err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				continue
-			}
+		return fmt.Sprintf("%s.%d", path, i)
+	}
+	free := 1
+	for ; free < keep; free++ {
+		if _, err := os.Stat(slot(free)); errors.Is(err, os.ErrNotExist) {
+			break
+		} else if err != nil {
 			return err
 		}
-		if err := atomicfile.Replace(src, dst); err != nil {
+	}
+	for i := min(free, keep); i >= 1; i-- {
+		if err := atomicfile.Replace(slot(i-1), slot(i)); err != nil {
 			return err
 		}
 	}

@@ -1719,7 +1719,7 @@ func (s *Server) loopbackRateLimitExemptWithAuth(r *http.Request, auth requestAu
 
 func (s *Server) logUnauthorizedAPIRequest(r *http.Request) {
 	s.logger.Warn("unauthorized API request",
-		pathKey, r.URL.Path,
+		pathKey, loggedPath(r),
 		"remote_addr", r.RemoteAddr,
 	)
 }
