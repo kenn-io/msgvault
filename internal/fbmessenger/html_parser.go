@@ -269,7 +269,10 @@ func textContent(n *html.Node) string {
 var wsRun = regexp.MustCompile(`[ \t\f\v]+`)
 
 // Short lines with a year and time may be unread dates or message text.
-var htmlDateLine = regexp.MustCompile(`\p{Nd}{4}.*\p{Nd}{1,2}:\p{Nd}{2}|\p{Nd}{1,2}:\p{Nd}{2}.*\p{Nd}{4}`)
+const htmlYear = `(?:^|\P{Nd})\p{Nd}{4}(?:\P{Nd}|$)`
+const htmlTime = `\p{Nd}{1,2}:\p{Nd}{2}`
+
+var htmlDateLine = regexp.MustCompile(htmlYear + ".*" + htmlTime + "|" + htmlTime + ".*" + htmlYear)
 
 func collapseWhitespace(s string) string {
 	s = html.UnescapeString(s)

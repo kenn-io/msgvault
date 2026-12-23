@@ -121,6 +121,8 @@ func TestParseHTMLUnreadDates(t *testing.T) {
 		{"name in body", []string{"Alice", "please call", "Bob", "tomorrow", good}, 0},
 		{"mixed", []string{"Alice", good, "Bob", bad, "Alice", "hi", good}, 1},
 		{"long", append(long, bad), 0},
+		{"order after time", []string{"Alice", "Call at 10:00 about order 12345678"}, 0},
+		{"order before time", []string{"Alice", "Order 12345678 arrives at 10:00"}, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var thread Thread

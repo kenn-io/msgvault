@@ -449,7 +449,7 @@ func importThread(
 		// Mid-thread checkpoints replay this thread, including its unread dates.
 		defer func() {
 			if summary.UnreadDates == 0 && pair.thread.UnreadDates > 0 {
-				summary.UnreadDateExample = buildSnippet(pair.thread.UnreadDateExample)
+				summary.UnreadDateExample = pair.thread.UnreadDateExample
 			}
 			summary.UnreadDates += pair.thread.UnreadDates
 		}()
