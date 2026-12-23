@@ -682,7 +682,8 @@ msgvault draft-reply <message-id> --source-id 42 --body= --json
 
 Pass `--all` to include the parent sender along with the To and Cc recipients.
 msgvault deduplicates them in order, strips the destination account's confirmed
-identities, and never copies the parent's Bcc recipients. Pass `--account` or
+identities, and never copies the parent's Bcc recipients. If that leaves no
+recipients, msgvault uses the same recipients as a direct reply. Pass `--account` or
 `--source-id` to choose a destination. An offline parent requires one of those selectors, and msgvault never treats
 imported provenance as provider credentials.
 
@@ -927,9 +928,20 @@ options.
 - `--json` outputs one JSON result.
 
 In a draft created with `draft-forward`, `draft-edit --body` replaces your note
-and keeps the quoted text and attachments. Other drafts must be `text/plain`;
-any other multipart draft returns `invalid_draft` before changing the provider
-draft.
+and keeps the quoted text and attachments. A draft saved by a mail client with
+plain-text and HTML alternatives can also be edited; the edit updates
+both alternatives and preserves unrelated formatting, inline images, and
+attachments. Plain-only decorations such as link URLs and quote prefixes can be
+retained when the edit can be located safely in the HTML. Supported structures
+include a two-part `multipart/alternative` with plain text and HTML (including a `multipart/related` HTML part), optionally as the primary
+part of `multipart/mixed` or `multipart/related`. An alternative containing a
+`multipart/mixed` part is unsupported. HTML-only drafts, edits that cannot be
+located safely, and unsupported MIME structures return `invalid_draft` before changing the provider draft.
+Editing a displayed link address that matches its destination is rejected, as are
+insertions immediately at its boundaries, including separate words; update those
+in the mail client instead. An edit is also rejected if a nonempty
+attachment lacks a retained archive reference or was not stored, for example
+because it exceeded an attachment limit. The provider draft remains unchanged.
 
 `draft-get` reads retained archive content, including discarded drafts, without
 connecting to a provider or needing the source's draft mutation grant. For IMAP
@@ -5635,11 +5647,22 @@ opt in to cross-source deduplication.
 | `--account` | Scope dedup to one account |
 | `--collection` | Dedup across every member account of a collection |
 | `--content-hash` | Also detect duplicates by normalized raw MIME content |
+| `--across-conversations` | Preview or hide reviewed archive-only Beeper chat duplicates within one account |
+| `--pair <archive>:<live>:<fingerprint>` | Select a reviewed chat pair; repeatable |
 | `--prefer` | Comma-separated source type preference order |
 | `--undo <batch-id>` | Restore rows hidden by a previous dedup run; repeatable |
 | `--delete-dups-from-source-server` | Stage same-source pruned duplicates for remote deletion |
 | `--no-backup` | Skip the database backup before merging |
 | `-y`, `--yes` | Skip confirmation prompt |
+
+Chat mode requires one Beeper `--account` and `--dry-run` or `--yes`. Apply requires
+at least one token from a dry run. Tokens bind the rows to hide and their match
+evidence; changes to either fail the batch atomically. Renames and new unmatched
+messages do not invalidate a token. Possible overlaps needing review are not
+necessarily duplicates. Ambiguous copies and unique historical evidence remain
+visible. Undo restores visibility;
+`deletion purge-deduped` permanently purges selected hidden rows. See
+[Deduplication](usage/deduplication.md) for details.
 
 ---
 
@@ -6790,8 +6813,9 @@ uncertain wrapped headers, and ordinary prose intact. In JSON output, cleaning
 updates `body_text` while keeping the original `body_html`.
 
 On newer `main` builds, text output (including `--body-only`) shows
-`[attachment]` in place of each inline U+FFFC marker in iMessages with
-attachments. JSON output keeps the original markers.
+`[attachment]` for each inline U+FFFC marker in iMessages with attachments.
+For iMessage, SMS, or MMS imports with attachments but no text, it shows `[attachment]` once.
+JSON keeps the stored body.
 
 JSON output includes `web_url` when the selected daemon can provide a browser
 link. JSON output also includes the best-effort `hidden_text_present` flag. A
@@ -6833,7 +6857,8 @@ returns an empty page. JSON output includes `conversation_id`, `total`,
 share the same `--strip-quoted` behavior; pass `--strip-quoted=false` to keep
 quoted text and signatures. On newer `main` builds, text output replaces
 each inline iMessage attachment marker with `[attachment]`, just as in
-`show-message`. JSON keeps the original markers.
+`show-message`. For iMessage, SMS, or MMS imports with attachments but no
+text, it shows `[attachment]` once. JSON keeps the stored body.
 
 Each message in `show-thread --json` carries `hidden_text_present` using the
 same check as `show-message`, and text output prints the stderr warning once if
@@ -7253,6 +7278,11 @@ recalculated value, whereas a nonempty recalculated value makes `NULL`
 `inconclusive`. Stored non-`NULL` values, including empty strings, are compared
 directly. Missing legacy recipient addresses or attachment part keys can also
 produce `inconclusive` results without identifying why evidence is missing.
+
+HTML-only mail archived before msgvault changed how it turns HTML into text can
+report `body_text=mismatch` without being damaged. Run
+[`msgvault repair-derived`](#repair-derived) to refresh the stored text before
+you audit.
 
 Both human-readable and `--json` output follow these rules. JSON fields and
 status values stay the same, though consumers can receive additional

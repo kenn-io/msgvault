@@ -611,10 +611,7 @@ func (c *ActionController) ExportAttachments(detail *query.MessageDetail, select
 	if subject == "" {
 		subject = "attachments"
 	}
-	subject = export.SanitizeFilename(subject)
-	if len(subject) > 50 {
-		subject = subject[:50]
-	}
+	subject = textutil.PrefixBytes(export.SanitizeFilename(subject), 50)
 	zipFilename := fmt.Sprintf("%s_%d.zip", subject, detail.ID)
 
 	return retryableAction(func() ExportResultMsg {

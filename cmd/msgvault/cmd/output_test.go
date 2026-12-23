@@ -30,7 +30,7 @@ func TestParseCommonFlagsRejectsNonPositiveLimit(t *testing.T) {
 
 	for _, n := range []int{0, -1, -100} {
 		aggLimit = n
-		_, err := parseCommonFlags()
+		_, err := parseCommonFlags(nil)
 		require.Error(t, err, "limit %d should be rejected", n)
 		assert.Contains(t, err.Error(), "limit must be a positive integer", "error text for %d", n)
 	}

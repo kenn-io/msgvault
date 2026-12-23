@@ -104,7 +104,7 @@ func buildMessageSnapshot(platform, sourceIdentifier string, req NormalizedReque
 func renderBodies(body string, format BodyFormat, messageURL string) (string, string) {
 	text, htmlBody := body, ""
 	if format == BodyFormatHTML {
-		text, htmlBody = mime.StripHTML(body), body
+		text, htmlBody = mime.HTMLBodyText(body), body
 	}
 	if messageURL == "" {
 		return text, htmlBody

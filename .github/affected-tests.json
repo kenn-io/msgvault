@@ -26,6 +26,7 @@
     "internal/testutil/dbtest": {"files": ["internal/store/schema.sql"]},
     "scripts": {"files": ["docs/assets/**", "docs/screenshots/**"]},
     "scripts/contextual-retrieval-eval": {"files": ["testdata/contextual-eval/**"]},
+    "internal/cachebuild": {"files": ["internal/fbmessenger/testdata/**"]},
     "internal/carddav": {"packages": ["internal/testutil/secretcommand/**"]},
     "internal/oauth": {"packages": ["internal/testutil/secretcommand/**"]},
     "internal/rederive": {"files": ["internal/mime/testdata/**"]},

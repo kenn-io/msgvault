@@ -824,8 +824,9 @@ leading `>` markers, or 1 for an attribution line or unprefixed history block.
 
 Outlook history blocks count as quoted for both replies and forwards. To match,
 a block requires consecutive `From:` and `Sent:` lines, then a `Subject:` line
-within the first 64 lines, before any blank line. Header names may be bold,
-as in `*From:*`, which is how Outlook's HTML-only replies read as text.
+within the first 64 lines, before any blank line. Header names may have
+asterisks, as in `*From:*`, which is how older archived text shows bold headers
+from Outlook's HTML-only replies. Newly archived replies read `From:`.
 `Date:` can
 replace `Sent:` only when a divider of at least ten underscores precedes the
 block. Recognized separators are:
