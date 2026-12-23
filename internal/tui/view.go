@@ -238,7 +238,7 @@ func (m Model) buildBreadcrumb() string {
 		return breadcrumb
 	case levelDrillDown:
 		// Show drill context: "S: foo@example.com (by To)"
-		drillKey := textutil.SanitizeTerminal(m.drillFilterKey())
+		drillKey := textutil.SanitizeTerminal(m.drillFilterKey(m.drillViewType))
 		breadcrumb := fmt.Sprintf("%s: %s (by %s)", viewTypePrefix(m.drillViewType), truncateRunes(drillKey, 30), viewTypeAbbrev(m.viewType))
 		if m.viewType == query.ViewTime {
 			breadcrumb += " " + m.timeGranularity.String()
@@ -252,7 +252,7 @@ func (m Model) buildBreadcrumb() string {
 			return "All Messages"
 		}
 		if m.hasDrillFilter() {
-			rawDrillKey := m.drillFilterKey()
+			rawDrillKey := m.drillFilterKey(m.drillViewType)
 			drillKey := textutil.SanitizeTerminal(rawDrillKey)
 			if m.filterKey != "" && m.filterKey != rawDrillKey {
 				filterKey := textutil.SanitizeTerminal(m.filterKey)

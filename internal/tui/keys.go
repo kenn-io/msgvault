@@ -476,24 +476,16 @@ func (m Model) handleAggregateKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 
 	// View switching - 'g' cycles through groupings, Tab also works
-	// Sub-agg skips the drill view type (can't sub-group by the same dimension)
+	// Sub-agg skips the groupings already filtering the list
 	case "g", keyNameTab:
-		skipView := query.ViewType(-1)
-		if isSub {
-			skipView = m.drillViewType
-		}
-		m.cycleViewType(true, skipView)
+		m.cycleViewType(true)
 		m.resetViewState()
 		m.loading = true
 		m.aggregateRequestID++
 		return m, m.loadData()
 
 	case "shift+tab":
-		skipView := query.ViewType(-1)
-		if isSub {
-			skipView = m.drillViewType
-		}
-		m.cycleViewType(false, skipView)
+		m.cycleViewType(false)
 		m.resetViewState()
 		m.loading = true
 		m.aggregateRequestID++
@@ -501,8 +493,8 @@ func (m Model) handleAggregateKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 	// Lists view: jump directly to List ID aggregates.
 	case "l":
-		if isSub && m.drillViewType == query.ViewLists {
-			// Can't sub-aggregate by the same list dimension we drilled from.
+		if m.drillFilterKey(query.ViewLists) != "" {
+			// Can't sub-aggregate by a dimension that already filters the list.
 			return m, nil
 		}
 		m.viewType = query.ViewLists
@@ -515,8 +507,8 @@ func (m Model) handleAggregateKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "t":
 		if m.viewType == query.ViewTime {
 			m.timeGranularity = (m.timeGranularity + 1) % query.TimeGranularityCount
-		} else if isSub && m.drillViewType == query.ViewTime {
-			// Can't sub-aggregate by the same dimension we drilled from
+		} else if m.drillFilterKey(query.ViewTime) != "" {
+			// Can't sub-aggregate by a dimension that already filters the list
 			return m, nil
 		} else {
 			m.viewType = query.ViewTime
@@ -611,11 +603,24 @@ func (m Model) handleMessageSelectionKeys(msg tea.KeyPressMsg) (tea.Model, tea.C
 	return m, nil
 }
 
-// nextSubGroupView returns the next logical sub-group view type.
+// nextSubGroupView returns the next logical sub-group view type, stepping past
+// groupings that already filter the list. ok is false when every one does.
+func (m Model) nextSubGroupView(current query.ViewType) (view query.ViewType, ok bool) {
+	view = defaultSubGroupView(current)
+	for range query.ViewTypeCount {
+		if m.drillFilterKey(view) == "" {
+			return view, true
+		}
+		view = (view + 1) % query.ViewTypeCount
+	}
+	return view, false
+}
+
+// defaultSubGroupView returns the grouping that usually follows current.
 // Skips the "Name" variant when drilling from the corresponding email view,
 // since an email address almost always maps to exactly one display name.
 // The reverse (Name → email) is kept because one name can have multiple emails.
-func (m Model) nextSubGroupView(current query.ViewType) query.ViewType {
+func defaultSubGroupView(current query.ViewType) query.ViewType {
 	switch current {
 	case query.ViewSenders:
 		return query.ViewRecipients // skip SenderNames (redundant from email drill)
@@ -716,6 +721,10 @@ func (m Model) handleMessageListKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if m.hasDrillFilter() {
+			view, ok := m.nextSubGroupView(m.drillViewType)
+			if !ok {
+				return m, nil
+			}
 			m.transitionBuffer = m.renderView() // Freeze screen until data loads
 
 			// Save current state to breadcrumb (including viewType for proper restoration)
@@ -723,7 +732,7 @@ func (m Model) handleMessageListKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 			// Switch to sub-aggregate view
 			m.level = levelDrillDown
-			m.viewType = m.nextSubGroupView(m.drillViewType)
+			m.viewType = view
 			m.cursor = 0
 			m.scrollOffset = 0
 			m.rows = nil // Clear stale rows from previous view
@@ -762,7 +771,7 @@ func (m Model) handleMessageListKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if m.hasActiveSemanticSearch() {
 			return m, nil
 		}
-		if m.hasDrillFilter() && m.drillViewType != query.ViewLists {
+		if m.hasDrillFilter() && m.drillFilterKey(query.ViewLists) == "" {
 			m.transitionBuffer = m.renderView()
 			m.pushBreadcrumb()
 			m.level = levelDrillDown
@@ -783,7 +792,7 @@ func (m Model) handleMessageListKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if m.hasActiveSemanticSearch() {
 			return m, nil
 		}
-		if m.hasDrillFilter() && m.drillViewType != query.ViewTime {
+		if m.hasDrillFilter() && m.drillFilterKey(query.ViewTime) == "" {
 			m.transitionBuffer = m.renderView()
 			m.pushBreadcrumb()
 			m.level = levelDrillDown
@@ -804,6 +813,10 @@ func (m Model) handleMessageListKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if m.hasActiveSemanticSearch() {
 			return m, nil
 		}
+		view, ok := m.nextSubGroupView(m.drillViewType)
+		if m.hasDrillFilter() && !ok {
+			return m, nil
+		}
 		m.transitionBuffer = m.renderView() // Freeze screen until data loads
 		if m.hasDrillFilter() {
 			// Save current state to breadcrumb (including viewType for proper restoration)
@@ -811,7 +824,7 @@ func (m Model) handleMessageListKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 			// Switch to sub-aggregate view
 			m.level = levelDrillDown
-			m.viewType = m.nextSubGroupView(m.drillViewType)
+			m.viewType = view
 			m.cursor = 0
 			m.scrollOffset = 0
 			m.rows = nil // Clear stale rows from previous view
@@ -1558,27 +1571,17 @@ func (m Model) handleHelpKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// cycleViewType cycles the view type forward or backward, optionally skipping a view.
-// skipView is the view type to skip (e.g., drillViewType in sub-aggregate mode), or -1 to skip none.
-func (m *Model) cycleViewType(forward bool, skipView query.ViewType) {
-	numViews := int(query.ViewTypeCount)
-	if forward {
-		m.viewType = (m.viewType + 1) % query.ViewType(numViews)
-		if skipView >= 0 && m.viewType == skipView {
-			m.viewType = (m.viewType + 1) % query.ViewType(numViews)
-		}
-	} else {
-		if m.viewType == 0 {
-			m.viewType = query.ViewType(numViews - 1)
-		} else {
-			m.viewType--
-		}
-		if skipView >= 0 && m.viewType == skipView {
-			if m.viewType == 0 {
-				m.viewType = query.ViewType(numViews - 1)
-			} else {
-				m.viewType--
-			}
+// cycleViewType cycles the view type forward or backward, stepping past
+// groupings that already filter the list.
+func (m *Model) cycleViewType(forward bool) {
+	step := query.ViewType(1)
+	if !forward {
+		step = query.ViewTypeCount - 1
+	}
+	for range query.ViewTypeCount {
+		m.viewType = (m.viewType + step) % query.ViewTypeCount
+		if m.drillFilterKey(m.viewType) == "" {
+			return
 		}
 	}
 }

@@ -3,6 +3,7 @@ package tui
 import (
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/query"
@@ -720,12 +721,12 @@ func TestSenderNamesDrillFilterKey(t *testing.T) {
 	model.drillViewType = query.ViewSenderNames
 	model.drillFilter = query.MessageFilter{SenderName: "John Doe"}
 
-	key := model.drillFilterKey()
+	key := model.drillFilterKey(model.drillViewType)
 	assert.Equal(t, "John Doe", key)
 
 	// Test empty case
 	model.drillFilter = query.MessageFilter{EmptyValueTargets: map[query.ViewType]bool{query.ViewSenderNames: true}}
-	key = model.drillFilterKey()
+	key = model.drillFilterKey(model.drillViewType)
 	assert.Equal(t, "(empty)", key, "for MatchEmptySenderName")
 }
 
@@ -860,12 +861,12 @@ func TestRecipientNamesDrillFilterKey(t *testing.T) {
 	model.drillViewType = query.ViewRecipientNames
 	model.drillFilter = query.MessageFilter{RecipientName: "Jane Doe"}
 
-	key := model.drillFilterKey()
+	key := model.drillFilterKey(model.drillViewType)
 	assert.Equal(t, "Jane Doe", key)
 
 	// Test empty case
 	model.drillFilter = query.MessageFilter{EmptyValueTargets: map[query.ViewType]bool{query.ViewRecipientNames: true}}
-	key = model.drillFilterKey()
+	key = model.drillFilterKey(model.drillViewType)
 	assert.Equal(t, "(empty)", key, "for MatchEmptyRecipientName")
 }
 
@@ -1015,4 +1016,72 @@ func TestLoadDataSetsGroupByInStatsOpts(t *testing.T) {
 	dlm, ok := msg.(dataLoadedMsg)
 	require.True(ok, "expected dataLoadedMsg, got %T", msg)
 	assert.NotNil(dlm.filteredStats, "expected filteredStats to be set")
+}
+
+// TestUsedGroupingIsNotOfferedAgain verifies that a grouping already filtering
+// the list is skipped, so opening a row never replaces an earlier filter (#3804).
+func TestUsedGroupingIsNotOfferedAgain(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		used     query.ViewType
+		filter   query.MessageFilter
+		jumpKeys []rune // keys that jump straight to the used grouping
+	}{
+		{name: "label", used: query.ViewLabels, filter: query.MessageFilter{Label: "work"}},
+		{name: "recipient", used: query.ViewRecipients, filter: query.MessageFilter{Recipient: "bob@example.com"}},
+		{name: "list", used: query.ViewLists, filter: query.MessageFilter{ListID: "<l.example.com>"}, jumpKeys: []rune{'l'}},
+		{name: "time", used: query.ViewTime, filter: query.MessageFilter{TimeRange: query.TimeRange{Period: "2024"}}, jumpKeys: []rune{'t'}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert := assert.New(t)
+			model := NewBuilder().
+				WithMessages(query.MessageSummary{ID: 1, Subject: "Test"}).
+				WithLevel(levelMessageList).Build()
+			model.drillViewType = query.ViewSenders
+			model.drillFilter = tc.filter
+			model.drillFilter.Sender = "alice@example.com"
+
+			for _, r := range tc.jumpKeys {
+				m := applyMessageListKey(t, model, key(r))
+				assertLevel(t, m, levelMessageList)
+			}
+
+			m := applyMessageListKey(t, model, key('g'))
+			assertLevel(t, m, levelDrillDown)
+
+			for _, k := range []tea.KeyPressMsg{key('g'), keyTab(), keyShiftTab()} {
+				for range query.ViewTypeCount {
+					m = applyAggregateKey(t, m, k)
+					assert.NotEqual(tc.used, m.viewType, "after %s", k)
+					assert.NotEqual(query.ViewSenders, m.viewType, "after %s", k)
+				}
+			}
+			for _, r := range tc.jumpKeys {
+				before := m.viewType
+				m = applyAggregateKey(t, m, key(r))
+				assert.Equal(before, m.viewType, "after %c", r)
+			}
+		})
+	}
+}
+
+// TestNoSubGroupWhenEveryGroupingIsUsed verifies that g and Tab leave the
+// message list alone once no grouping is left to offer.
+func TestNoSubGroupWhenEveryGroupingIsUsed(t *testing.T) {
+	model := NewBuilder().
+		WithMessages(query.MessageSummary{ID: 1, Subject: "Test"}).
+		WithLevel(levelMessageList).Build()
+	model.drillViewType = query.ViewSenders
+	model.drillFilter = query.MessageFilter{
+		Sender: "alice@example.com", SenderName: "Alice", Recipient: "bob@example.com",
+		RecipientName: "Bob", Domain: "example.com", Label: "work",
+		ListID: "<l.example.com>", TimeRange: query.TimeRange{Period: "2024"},
+	}
+
+	for _, k := range []tea.KeyPressMsg{key('g'), keyTab()} {
+		m := applyMessageListKey(t, model, k)
+		assertLevel(t, m, levelMessageList)
+		assert.Empty(t, m.breadcrumbs, "after %s", k)
+		assert.Empty(t, m.transitionBuffer, "after %s", k)
+	}
 }

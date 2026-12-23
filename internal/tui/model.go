@@ -1300,12 +1300,13 @@ func (m Model) hasDrillFilter() bool {
 		m.drillFilter.HasEmptyTargets()
 }
 
-// drillFilterKey returns the key value from the drillFilter based on drillViewType.
-func (m Model) drillFilterKey() string {
-	if m.drillFilter.MatchesEmpty(m.drillViewType) {
+// drillFilterKey returns the value view filters the list by, "(empty)" for the
+// empty group, or "" when view is not filtering it.
+func (m Model) drillFilterKey(view query.ViewType) string {
+	if m.drillFilter.MatchesEmpty(view) {
 		return "(empty)"
 	}
-	switch m.drillViewType {
+	switch view {
 	case query.ViewSenders:
 		return m.drillFilter.Sender
 	case query.ViewSenderNames:

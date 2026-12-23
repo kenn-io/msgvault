@@ -229,6 +229,8 @@ func (m *Model) pushBreadcrumb() {
 	// Copy the maps so picks made in the next view leave this one's alone.
 	state.selection.aggregateKeys = maps.Clone(state.selection.aggregateKeys)
 	state.selection.messageIDs = maps.Clone(state.selection.messageIDs)
+	// An (empty) row opened next adds to the filter's map.
+	m.drillFilter = m.drillFilter.Clone()
 	m.breadcrumbs = append(m.breadcrumbs, navigationSnapshot{state: state, pending: m.rowsPending()})
 }
 
