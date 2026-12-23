@@ -39,3 +39,8 @@ func TestCrypt15Files(t *testing.T) {
 	formattedKey := "\uFEFF" + strings.Repeat("ABCD ", 16) + "\n"
 	require.NoError(t, DecryptCrypt15(path, formattedKey, out))
 }
+
+func TestImportCrypt15WithoutKey(t *testing.T) {
+	_, err := NewImporter(nil, nil).Import(t.Context(), crypt15Fixture, ImportOptions{})
+	require.ErrorContains(t, err, "--key-file")
+}

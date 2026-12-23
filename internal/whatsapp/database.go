@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/mattn/go-sqlite3"
 )
 
 type databaseKind int
@@ -36,6 +38,9 @@ func openReadOnlyDatabase(ctx context.Context, path string) (*sql.DB, error) {
 	db.SetMaxIdleConns(1)
 	if err := db.PingContext(ctx); err != nil {
 		_ = db.Close()
+		if sqliteErr, ok := errors.AsType[sqlite3.Error](err); ok && sqliteErr.Code == sqlite3.ErrNotADB {
+			return nil, fmt.Errorf("%w (for an encrypted msgstore.db.crypt15 backup, pass its 64-digit key in a file with --key-file)", err)
+		}
 		return nil, err
 	}
 	return db, nil
@@ -61,7 +66,7 @@ func detectDatabaseKind(ctx context.Context, db *sql.DB) (databaseKind, error) {
 		  AND name IN ('message', 'jid', 'chat', 'ZWAMESSAGE', 'ZWACHATSESSION')
 	`)
 	if err != nil {
-		return databaseKindUnknown, fmt.Errorf("inspect whatsapp database schema: %w (for an encrypted msgstore.db.crypt15 backup, pass its 64-digit key in a file with --key-file)", err)
+		return databaseKindUnknown, fmt.Errorf("inspect whatsapp database schema: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 

@@ -40,7 +40,6 @@ func TestDetectDatabaseKind(t *testing.T) {
 			`,
 			want: databaseKindApple,
 		},
-		{name: "Unreadable schema", want: databaseKindUnknown, wantErr: "--key-file"},
 		{
 			name:    "Unknown",
 			schema:  `CREATE TABLE unrelated (id INTEGER);`,
@@ -53,17 +52,12 @@ func TestDetectDatabaseKind(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			require := require.New(t)
 
-			dsn := ":memory:"
-			if tt.schema == "" {
-				dsn = "file:" + crypt15Fixture + "?mode=ro"
-			}
-			db, err := sql.Open("sqlite3", dsn)
+			db, err := sql.Open("sqlite3", ":memory:")
 			require.NoError(err)
 			defer func() { require.NoError(db.Close()) }()
-			if tt.schema != "" {
-				_, err = db.ExecContext(t.Context(), tt.schema)
-				require.NoError(err)
-			}
+			_, err = db.ExecContext(t.Context(), tt.schema)
+			require.NoError(err)
+
 			got, err := detectDatabaseKind(t.Context(), db)
 			if tt.wantErr != "" {
 				require.ErrorContains(err, tt.wantErr)
