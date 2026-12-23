@@ -1335,3 +1335,83 @@ func deriveRFC822MessageID(rawData []byte, compression sql.NullString) (string, 
 	normalizedID := mime.NormalizeMessageID(parsed.MessageID)
 	return normalizedID, normalizedID != ""
 }
+
+func (s *Store) hiddenDuplicateBatches(ctx context.Context, q accountIdentityQuerier, sourceID int64) ([]string, error) {
+	canonical := s.dialect.RFC822CanonicalIDExpr
+	key := canonical("h.rfc822_message_id")
+	query := `SELECT h.id, h.delete_batch_id, EXISTS (SELECT 1 FROM messages m WHERE m.source_id = ?
+			AND h.rfc822_message_id <> '' AND ` + canonical("m.rfc822_message_id") + ` = ` + key + `
+			AND ` + LiveMessagesWhere("m", false) + `)
+		FROM messages h
+		WHERE h.source_id <> ? AND h.deleted_at IS NOT NULL AND h.delete_batch_id IS NOT NULL`
+	rows, err := q.QueryContext(ctx, s.Rebind(query), sourceID, sourceID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var batches []string
+	var unmatched []int64
+	for rows.Next() {
+		var id int64
+		var batch string
+		var matched bool
+		if err := rows.Scan(&id, &batch, &matched); err != nil {
+			return nil, err
+		}
+		if matched {
+			batches = append(batches, batch)
+		} else {
+			unmatched = append(unmatched, id)
+		}
+	}
+	if err := rows.Err(); err != nil || len(unmatched) == 0 {
+		return batches, err
+	}
+
+	// Content deduplication can match mail with missing or different IDs. Meeting
+	// records stay out: undoing before removal would drop their link choices.
+	removed, err := s.visibleMessageHashes(ctx, q, sourceID)
+	if err != nil || len(removed) == 0 {
+		return batches, err
+	}
+	query = `SELECT m.delete_batch_id, r.raw_data, r.compression
+		FROM messages m JOIN message_raw r ON r.message_id = m.id
+		WHERE COALESCE(r.raw_format, 'mime') = 'mime' AND m.id IN (%s)`
+	err = queryInChunksContext(ctx, q, unmatched, nil, query, func(rows *loggedRows) error {
+		var batch string
+		var raw []byte
+		var compression sql.NullString
+		if err := rows.Scan(&batch, &raw, &compression); err != nil {
+			return err
+		}
+		hash, err := mime.NormalizedRawMIMEHash(raw, compression.String)
+		if err == nil && removed[hash] {
+			batches = append(batches, batch)
+		}
+		return nil
+	})
+	return batches, err
+}
+
+func (s *Store) visibleMessageHashes(ctx context.Context, q contextRowsQuerier, sourceID int64) (map[string]bool, error) {
+	query := `SELECT r.raw_data, r.compression FROM messages m JOIN message_raw r ON r.message_id = m.id
+		WHERE m.source_id = ? AND COALESCE(r.raw_format, 'mime') = 'mime' AND ` + LiveMessagesWhere("m", false)
+	rows, err := q.QueryContext(ctx, s.Rebind(query), sourceID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	hashes := make(map[string]bool)
+	for rows.Next() {
+		var raw []byte
+		var compression sql.NullString
+		if err := rows.Scan(&raw, &compression); err != nil {
+			return nil, err
+		}
+		hash, err := mime.NormalizedRawMIMEHash(raw, compression.String)
+		if err == nil {
+			hashes[hash] = true
+		}
+	}
+	return hashes, rows.Err()
+}
