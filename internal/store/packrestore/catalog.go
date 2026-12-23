@@ -1,4 +1,5 @@
-package store
+// Package packrestore installs packed attachment metadata in a staged SQLite archive.
+package packrestore
 
 import (
 	"context"
@@ -9,6 +10,7 @@ import (
 
 	"go.kenn.io/kit/pack"
 	"go.kenn.io/kit/packstore"
+	"go.kenn.io/msgvault/internal/store/packdb"
 )
 
 const (
@@ -31,18 +33,18 @@ const (
 	)`
 )
 
-// RestorePackCatalog replaces packed attachment authority in an unpublished
+// Catalog replaces packed attachment authority in an unpublished
 // restored SQLite database. It deliberately owns no Store or filesystem state.
-type RestorePackCatalog struct {
+type Catalog struct {
 	db *sql.DB
 }
 
-var _ packstore.RestoreCatalog = (*RestorePackCatalog)(nil)
+var _ packstore.RestoreCatalog = (*Catalog)(nil)
 
-// NewRestorePackCatalog creates only the packed-attachment tables and index
+// NewCatalog creates only the packed-attachment tables and index
 // required by restored authority. It never runs the application's broader
 // schema initialization or migrations and does not take ownership of db.
-func NewRestorePackCatalog(ctx context.Context, db *sql.DB) (*RestorePackCatalog, error) {
+func NewCatalog(ctx context.Context, db *sql.DB) (*Catalog, error) {
 	if db == nil {
 		return nil, errors.New("restore pack catalog: database is nil")
 	}
@@ -73,13 +75,13 @@ func NewRestorePackCatalog(ctx context.Context, db *sql.DB) (*RestorePackCatalog
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("commit restore pack schema: %w", err)
 	}
-	return &RestorePackCatalog{db: db}, nil
+	return &Catalog{db: db}, nil
 }
 
 // ReplaceRestoredPacks atomically replaces every pack record and selected
 // mapping after proving each mapped hash is live in the restored snapshot.
 // Attachment rows and paths remain untouched; they are the liveness authority.
-func (c *RestorePackCatalog) ReplaceRestoredPacks(
+func (c *Catalog) ReplaceRestoredPacks(
 	ctx context.Context,
 	records []packstore.PackRecord,
 	adoptions []packstore.Adoption,
@@ -203,7 +205,7 @@ func validateRestoredPackAuthority(
 }
 
 func restoredAttachmentMembership(ctx context.Context, tx *sql.Tx) (map[packstore.Hash]struct{}, error) {
-	rows, err := tx.QueryContext(ctx, attachmentReferencedHashesSQL)
+	rows, err := tx.QueryContext(ctx, packdb.ReferencedHashesSQL)
 	if err != nil {
 		return nil, fmt.Errorf("list restored attachment membership: %w", err)
 	}
