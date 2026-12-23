@@ -164,6 +164,7 @@ type Store struct {
 	personNetworkMaxNodesOverride         int
 	personNetworkMaxEdgesOverride         int
 	maxSenderRelationshipMessagesOverride int
+	senderRelationshipBatchSizeOverride   int
 }
 
 // Hot import writes carry trigger programs whose compilation dominated CPU time.

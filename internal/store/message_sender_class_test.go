@@ -100,7 +100,8 @@ func TestMessageSenderEvidenceContextBatches(t *testing.T) {
 	f := storetest.New(t)
 	own := senderRelationshipMessage(t, f, true, "to", "a000@example.com")
 	ids := []int64{own}
-	for i := 0; i <= store.MaxSenderRelationshipAddresses; i++ {
+	f.Store.SetSenderRelationshipBatchSizeForTest(2)
+	for i := range 3 {
 		ids = append(ids, senderRelationshipMessage(t, f, false, "to", fmt.Sprintf("a%03d@example.com", i)))
 	}
 	rows, err := f.Store.MessageSenderEvidenceContext(t.Context(), ids, nil)

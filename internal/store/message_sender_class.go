@@ -60,7 +60,11 @@ func (s *Store) MessageSenderEvidenceContext(ctx context.Context, messageIDs []i
 	}
 	slices.Sort(addresses)
 	relationships := map[string]SenderRelationshipEvidence{}
-	for batch := range slices.Chunk(slices.Compact(addresses), MaxSenderRelationshipAddresses) {
+	batchSize := MaxSenderRelationshipAddresses
+	if s.senderRelationshipBatchSizeOverride > 0 {
+		batchSize = s.senderRelationshipBatchSizeOverride
+	}
+	for batch := range slices.Chunk(slices.Compact(addresses), batchSize) {
 		evidence, err := s.SenderRelationships(ctx, batch, sourceIDs)
 		if errors.Is(err, ErrSenderRelationshipLimit) {
 			// Give each address the same history budget as a detail read.
