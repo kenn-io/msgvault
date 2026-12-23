@@ -430,7 +430,7 @@ with attachments, and forwarded drafts created with `draft forward` (where
 See the [draft editing reference](../cli-reference.md#draft-get-draft-edit-draft-delete-and-draft-recover)
 for supported MIME structures. Unsupported structures and edits that cannot be
 mapped safely are rejected. `--body=` sets an empty body. An edit keeps the From,
-To, Cc, Bcc, Reply-To, Subject, In-Reply-To, and References headers. msgvault appends one replacement, records
+Sender, To, Cc, Bcc, Reply-To, Subject, In-Reply-To, and References headers. msgvault appends one replacement, records
 the new revision, removes the exact old UID, and confirms that it is gone.
 
 Deleting removes the exact provider draft and marks the managed draft
@@ -444,8 +444,9 @@ returns `already_discarded`.
 Before writing anything, msgvault rejects stale revisions, UIDVALIDITY changes,
 external moves (including a client save that replaces the recorded UID), a missing
 `\Draft` flag, an existing `\Deleted` flag, or missing UIDPLUS. Unsupported
-multipart structures are rejected before editing. If a source sync is running,
-the command returns `sync_active`; retry after the sync finishes.
+multipart structures are rejected before editing, and so are drafts with an
+invalid or repeated Sender or Reply-To header. If a source sync is running, the
+command returns `sync_active`; retry after the sync finishes.
 
 When the mailbox provides CONDSTORE metadata, msgvault guards its singleton
 `UID STORE` with the exact UID's positive MODSEQ, then verifies that UID's
