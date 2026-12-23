@@ -388,6 +388,7 @@ type BodySearchContext struct {
 // MessageSummary represents a message in list responses.
 type MessageSummary struct {
 	senderclass.Readout
+
 	SenderAuth        *senderauth.Verdict `json:"sender_auth,omitempty"`
 	ID                int64               `json:"id"`
 	SourceID          int64               `json:"source_id,omitzero"`

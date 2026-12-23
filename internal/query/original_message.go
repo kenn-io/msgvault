@@ -294,6 +294,7 @@ type ThreadQuery struct {
 // ThreadMessage is one archived message in a conversation listing.
 type ThreadMessage struct {
 	senderclass.Readout
+
 	SenderAuth          *senderauth.Verdict `json:"sender_auth,omitempty"`
 	MessageType         string              `json:"-"`
 	ID                  int64               `json:"id"`

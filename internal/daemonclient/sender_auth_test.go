@@ -73,7 +73,7 @@ func TestRemoteSenderRows(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, hybrid.Results, 1)
 	check([]query.MessageSummary{hybrid.Results[0].Message}, nil)
-	page, err := e.ListThread(t.Context(), query.ThreadQuery{MessageRef: query.MessageRef{ID: 42}})
+	page, err := e.ListThread(t.Context(), query.ThreadQuery{ID: 42})
 	require.NoError(t, err)
 	require.Len(t, page.Messages, 1)
 	assert.Equal(t, auth, page.Messages[0].SenderAuth)

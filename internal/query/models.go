@@ -30,6 +30,7 @@ type AggregateRow struct {
 // Contains enough information for display without fetching the full body.
 type MessageSummary struct {
 	senderclass.Readout
+
 	SenderAuth        *senderauth.Verdict `json:"sender_auth,omitempty"`
 	AttachmentNames   []string            `json:"attachment_names,omitzero"`
 	MatchSnippet      string              `json:"match_snippet,omitempty"`

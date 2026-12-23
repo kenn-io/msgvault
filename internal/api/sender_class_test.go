@@ -83,9 +83,10 @@ func TestSenderClassRows(t *testing.T) {
 	})
 	t.Cleanup(func() { require.NoError(t, srv.Shutdown(context.WithoutCancel(t.Context()))) })
 	type row struct {
+		senderclass.Readout
+
 		ID   int64           `json:"id"`
 		Auth json.RawMessage `json:"sender_auth"`
-		senderclass.Readout
 	}
 	get := func(t *testing.T, path string, out any) {
 		t.Helper()
@@ -134,7 +135,7 @@ func TestSenderClassRows(t *testing.T) {
 		t.Helper()
 		var page struct{ Messages, Results []row }
 		get(t, path, &page)
-		rows := append(page.Messages, page.Results...)
+		rows := slices.Concat(page.Messages, page.Results)
 		assert.ElementsMatch(t, slices.Collect(maps.Values(want)), rows, path)
 	}
 	for _, path := range []string{
