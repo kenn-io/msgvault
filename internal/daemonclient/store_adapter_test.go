@@ -2148,6 +2148,7 @@ func TestRunCLICommandPreservesRecognizedStreamErrorCodes(t *testing.T) {
 	}{
 		{name: "draft_not_found", eventErr: "draft_not_found", wantCode: "draft_not_found", wantError: "draft_not_found"},
 		{name: "revision_mismatch", eventErr: "revision_mismatch", wantCode: "revision_mismatch", wantError: "revision_mismatch"},
+		{name: "argument detail", eventErr: "invalid_args: missing selector", wantCode: "invalid_args", wantError: "invalid_args: missing selector"},
 		{name: "arbitrary prose stays unclassified", eventErr: "unexpected daemon failure", wantCode: "", wantError: "unexpected daemon failure"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

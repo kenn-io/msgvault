@@ -148,7 +148,8 @@ func parseDraftComposeArgs(args []string) (draftComposeIntent, error) {
 		return invalidDraftComposeArgs("--reply-to requires --conversation")
 	}
 	if !accountSet && !sourceIDSet {
-		return invalidDraftComposeArgs("--account or --source-id is required")
+		const reason = "--account or --source-id is required"
+		return draftComposeIntent{}, fmt.Errorf("%w: %s", draftReplyError("invalid_args", errors.New(reason)), reason)
 	}
 	if accountSet && sourceIDSet {
 		return invalidDraftComposeArgs("--account and --source-id are mutually exclusive")

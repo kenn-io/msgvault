@@ -121,6 +121,9 @@ func (e *CLIRunError) APIErrorCode() string {
 // daemon CLI handlers (such as draft operations) while leaving arbitrary error
 // prose unclassified.
 func recognizedStreamErrorCode(raw string) string {
+	if strings.HasPrefix(raw, "invalid_args: ") {
+		return "invalid_args"
+	}
 	switch raw {
 	case "invalid_args", "from_ambiguous",
 		"invalid_from", "invalid_source", "invalid_parent", "invalid_mailbox",

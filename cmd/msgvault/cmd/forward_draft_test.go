@@ -31,8 +31,9 @@ func TestDraftForwardArgs(t *testing.T) {
 
 func TestDraftForwardArgsRequireExplicitDestinationAndRecipient(t *testing.T) {
 	assertions := assert.New(t)
+	_, err := parseDraftForwardArgs([]string{"draft-forward", "42", "--to", "to@example.test"})
+	assertions.EqualError(err, "invalid_args: --account or --source-id is required")
 	for _, args := range [][]string{
-		{"draft-forward", "42", "--to", "to@example.test"},
 		{"draft-forward", "42", "--source-id", "7"},
 		{"draft-forward", "42", "--source-id", "7", "--account", "account@example.test", "--to", "to@example.test"},
 	} {
