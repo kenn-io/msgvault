@@ -13,7 +13,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -1427,9 +1426,17 @@ func decodeConfig(cfg *Config, path string, explicit, homeOverride bool, content
 		cfg.OAuth.Apps[name] = app
 	}
 
-	// Unlike the paths below, a relative database path never depends on the
-	// working directory: each directory would silently get its own archive.
-	cfg.Data.DatabaseURL = resolveDatabaseURL(cfg.Data.DatabaseURL, cfg.HomeDir)
+	// Resolve relative database paths against the absolute config directory
+	// regardless of --home or working directory, so each run opens the same
+	// archive and Save() does not rewrite a relative path twice.
+	configDir := cfg.HomeDir
+	if path != "" {
+		configDir = filepath.Dir(path)
+	}
+	if absDir, err := filepath.Abs(configDir); err == nil {
+		configDir = absDir
+	}
+	cfg.Data.DatabaseURL = resolveDatabaseURL(cfg.Data.DatabaseURL, configDir)
 
 	// When --config is used, resolve relative paths against the config file's
 	// directory so behavior doesn't depend on the working directory.
@@ -3182,14 +3189,10 @@ func resolveRelative(path, base string) string {
 	return filepath.Join(base, path)
 }
 
-// postgresKeywordDSN matches the start of a libpq "keyword=value" DSN.
-var postgresKeywordDSN = regexp.MustCompile(`^\s*[a-z_]+\s*=`)
-
 // resolveDatabaseURL expands ~ in a SQLite file path and joins a relative one
-// with base. PostgreSQL DSNs, file: URIs, and :memory: are returned unchanged.
+// with base. Connection URLs, file: URIs, and :memory: are returned unchanged.
 func resolveDatabaseURL(dsn, base string) string {
-	if strings.Contains(dsn, "://") || strings.HasPrefix(dsn, "file:") ||
-		strings.HasPrefix(dsn, ":memory:") || postgresKeywordDSN.MatchString(dsn) {
+	if strings.Contains(dsn, "://") || strings.HasPrefix(dsn, "file:") || strings.HasPrefix(dsn, ":memory:") {
 		return dsn
 	}
 	return resolveRelative(expandPath(dsn), base)
