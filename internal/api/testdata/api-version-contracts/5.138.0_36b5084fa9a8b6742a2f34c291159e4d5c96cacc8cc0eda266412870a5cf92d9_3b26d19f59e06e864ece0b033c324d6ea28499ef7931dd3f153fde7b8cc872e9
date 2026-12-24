@@ -1,0 +1,1 @@
+Return carddav_resource_ambiguous when multiple address book cards are linked to a person.

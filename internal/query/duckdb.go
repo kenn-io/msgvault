@@ -385,7 +385,8 @@ func sqlValueSize(value any) int {
 func (e *DuckDBEngine) QuerySQL(
 	ctx context.Context, sqlStr string,
 ) (*QueryResult, error) {
-	if err := EnsureReadOnly(sqlStr); err != nil {
+	statement, err := readOnlyStatement(sqlStr)
+	if err != nil {
 		return nil, err
 	}
 
@@ -408,7 +409,15 @@ func (e *DuckDBEngine) QuerySQL(
 
 	// codeql[go/sql-injection] -- This is an explicit SQL interface. MCP uses
 	// NewArchiveDuckDBEngine's native access restrictions; owner SQL is privileged.
-	rows, err := e.db.QueryContext(ctx, sqlStr)
+	conn, err := e.db.Conn(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("open query connection: %w", err)
+	}
+	defer func() { _ = conn.Close() }()
+	if err := ensureNativeReadOnly(conn, statement); err != nil {
+		return nil, err
+	}
+	rows, err := conn.QueryContext(ctx, statement)
 	if err != nil {
 		return nil, fmt.Errorf("execute query: %w", err)
 	}

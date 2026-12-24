@@ -2,6 +2,11 @@
 
 package duckdbutil
 
+import (
+	"database/sql"
+	"errors"
+)
+
 // Available reports whether this build includes the DuckDB driver.
 const Available = false
 
@@ -10,3 +15,8 @@ func IsOutOfMemory(error) bool { return false }
 
 // MapEntries always returns false without the DuckDB driver.
 func MapEntries(any) (keys, values []any, ok bool) { return nil, nil, false }
+
+// ClassifyStatement fails because this build has no DuckDB driver.
+func ClassifyStatement(*sql.Conn, string) (StatementKind, error) {
+	return StatementOther, errors.New("this build does not include DuckDB")
+}

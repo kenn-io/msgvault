@@ -2766,6 +2766,19 @@ func TestExportAttachment(t *testing.T) {
 		assert.Equal(string(content), string(got), "content")
 	})
 
+	t.Run("reports a file it could not mark as downloaded", func(t *testing.T) {
+		previous := markUntrusted
+		markUntrusted = func(string) error { return errors.New("not supported here") }
+		t.Cleanup(func() { markUntrusted = previous })
+		resp := runTool[exportAttachmentResponse](t, "export_attachment", h.exportAttachment, map[string]any{
+			"attachment_id": float64(10),
+			"destination":   t.TempDir(),
+		})
+		assert.FileExists(t, resp.Path)
+		assert.Contains(t, resp.Warning, "report.pdf")
+		assert.Contains(t, resp.Warning, "not supported here")
+	})
+
 	t.Run("filename collision appends suffix", func(t *testing.T) {
 		destDir := t.TempDir()
 		// Create existing file to force collision.
@@ -2835,6 +2848,9 @@ func TestSanitizeFilename(t *testing.T) {
 		{"pipe|star*.txt", "pipe_star_.txt"},
 		{"quotes\"angle<>.txt", "quotes_angle__.txt"},
 		{"clean-file_v2.pdf", "clean-file_v2.pdf"},
+		{"invoice\u202efdp.exe", "invoice_fdp.exe"},
+		{"bell\x07.txt", "bell_.txt"},
+		{"résumé 日本.pdf", "résumé 日本.pdf"},
 		{"", ""},
 	}
 	for _, tc := range tests {
@@ -2858,6 +2874,8 @@ func TestExportAttachment_EdgeFilenames(t *testing.T) {
 	}{
 		{"empty filename falls back to hash", "", hash},
 		{"dot filename falls back to hash", ".", hash},
+		{"parent directory falls back to hash", "..", hash},
+		{"leading dot becomes visible", ".npmrc", "_npmrc"},
 		{"path traversal stripped by Base", "../evil.pdf", "evil.pdf"},
 		{"special chars sanitized", "file:name|v2.pdf", "file_name_v2.pdf"},
 		{"long name keeps its extension", strings.Repeat("a", 300) + ".pdf", strings.Repeat("a", 236) + ".pdf"},
@@ -4358,9 +4376,10 @@ func TestMCPHTTPServerMountsProtectedEndpoint(t *testing.T) {
 
 func TestGetMessagePreservesBrowserURLAndRelatedID(t *testing.T) {
 	const link = "https://archive.example/?explore=%7B%22workspace%22%3A%22everything%22%2C%22selectedRow%22%3A%22message%3A42%22%7D"
-	h := newTestHandlers(&querytest.MockEngine{Messages: map[int64]*query.MessageDetail{42: {ID: 42, WebURL: link, RelatedMessageID: new(int64(43))}}})
+	h := newTestHandlers(&querytest.MockEngine{Messages: map[int64]*query.MessageDetail{42: {ID: 42, WebURL: link, ReplyToMessageID: new(int64(41)), RelatedMessageID: new(int64(43))}}})
 	result := runTool[map[string]any](t, "get_message", h.getMessage, map[string]any{"id": float64(42)})
 	assert.Equal(t, link, result["web_url"])
+	assert.InDelta(t, 41, result["reply_to_message_id"], 0)
 	assert.InDelta(t, 43, result["related_message_id"], 0)
 }
 

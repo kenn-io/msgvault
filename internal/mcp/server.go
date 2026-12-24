@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
@@ -391,12 +392,26 @@ func exactAttributeToolHandler(definition operationalDefinition, backend Operati
 	}
 }
 
+// maxAttributeNumberBytes is far longer than any number an attribute can hold.
+const maxAttributeNumberBytes = 1000
+
 func attributeValidationValue(value any) any {
 	switch value := value.(type) {
 	case jsontext.Value:
+		if len(value) > maxAttributeNumberBytes {
+			return string(value) // no attribute takes text here, so this is refused
+		}
 		n, err := strconv.ParseFloat(string(value), 64)
 		if err != nil {
 			return math.Copysign(math.MaxFloat64, n)
+		}
+		if n == 0 {
+			// Working out 1e-999999 exactly takes a number with a million digits.
+			mantissa, _, _ := strings.Cut(strings.ToLower(string(value)), "e")
+			if strings.ContainsAny(mantissa, "123456789") {
+				return math.Copysign(math.SmallestNonzeroFloat64, n)
+			}
+			return n
 		}
 		if rational, ok := new(big.Rat).SetString(string(value)); ok && !rational.IsInt() && math.Trunc(n) == n {
 			direction := math.Inf(1)

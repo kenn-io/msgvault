@@ -80,6 +80,7 @@ type LoopMessage struct {
 type LoopConversation struct {
 	ConversationID   int64
 	SourceID         int64
+	SourceType       string
 	ConversationType string
 	GroupChat        bool
 	// Messages are the newest live messages, newest first.
@@ -187,7 +188,7 @@ func (s *Store) loopConversationHeads(ctx context.Context, q LoopQuery) ([]LoopC
 	var heads []LoopConversation
 	for rows.Next() {
 		var c LoopConversation
-		if err := rows.Scan(&c.ConversationID, &c.SourceID, &c.ConversationType); err != nil {
+		if err := rows.Scan(&c.ConversationID, &c.SourceID, &c.SourceType, &c.ConversationType); err != nil {
 			return nil, err
 		}
 		heads = append(heads, c)
@@ -196,7 +197,7 @@ func (s *Store) loopConversationHeads(ctx context.Context, q LoopQuery) ([]LoopC
 }
 
 func (s *Store) loopConversationQuery(q LoopQuery) (string, []any) {
-	query := `SELECT m.conversation_id, c.source_id, c.conversation_type
+	query := `SELECT m.conversation_id, c.source_id, src.source_type, c.conversation_type
 		FROM messages m
 		JOIN conversations c ON c.id = m.conversation_id
 		JOIN sources src ON src.id = m.source_id
@@ -217,7 +218,7 @@ func (s *Store) loopConversationQuery(q LoopQuery) (string, []any) {
 				WHERE cp.conversation_id = c.id AND cp.participant_id = pp.participant_id)))`
 		args = append(args, q.PersonID)
 	}
-	query += ` GROUP BY m.conversation_id, c.source_id, c.conversation_type`
+	query += ` GROUP BY m.conversation_id, c.source_id, src.source_type, c.conversation_type`
 	return query, args
 }
 
