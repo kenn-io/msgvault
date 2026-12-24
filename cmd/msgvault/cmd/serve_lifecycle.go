@@ -81,14 +81,23 @@ func newLifecycleCommand(name string, hidden bool) *cobra.Command {
 		cmd.Long = `Report the daemon for this machine's archive: URL, pid, version, API
 schema, and uptime, plus vector and operation health when it answers.
 Prints "No msgvault daemon is running." when there is none and exits 0
-either way. It never checks [remote].url. Text output only.`
-		cmd.Example = "  msgvault daemon status"
+either way. With --check it exits 1 unless the daemon answers its health
+endpoint. It never checks [remote].url. Text output only.`
+		cmd.Example = "  msgvault daemon status\n  msgvault daemon status --check"
+		check := cmd.Flags().Bool("check", false, "exit 1 unless the daemon answers its health endpoint")
 		cmd.RunE = func(cmd *cobra.Command, _ []string) error {
 			state := invocationFromCommand(cmd)
 			if state == nil || state.cfg == nil {
 				return errors.New("configuration is unavailable")
 			}
-			return runServeStatusWithAPIKey(cmd, state.cfg.Data.DataDir, bestEffortLifecycleAPIKey(state.cfg))
+			healthy, err := runServeStatusWithAPIKey(cmd, state.cfg.Data.DataDir, bestEffortLifecycleAPIKey(state.cfg))
+			if err != nil {
+				return err
+			}
+			if *check && !healthy {
+				return errors.New("msgvault daemon did not answer its health check")
+			}
+			return nil
 		}
 	case "stop":
 		cmd.Short = "Stop msgvault daemon"
@@ -147,14 +156,18 @@ reuse it. 'msgvault serve' runs it in the foreground instead.`,
 var daemonCmd = newDaemonCommand()
 
 func runServeStatus(cmd *cobra.Command, dataDir string) error {
-	return runServeStatusWithAPIKey(cmd, dataDir, "")
+	_, err := runServeStatusWithAPIKey(cmd, dataDir, "")
+	return err
 }
 
-func runServeStatusWithAPIKey(cmd *cobra.Command, dataDir string, apiKey string) error {
+// runServeStatusWithAPIKey prints the daemon's status and reports whether it
+// answered its health endpoint.
+func runServeStatusWithAPIKey(cmd *cobra.Command, dataDir string, apiKey string) (healthy bool, err error) {
 	out := cmd.OutOrStdout()
 	if rt := findDaemonRuntime(cmd.Context(), dataDir); rt != nil {
 		lines := serveStatusLines(rt)
-		if health := fetchDaemonHealthWithAPIKey(cmd.Context(), urlFromDaemonRuntime(rt), apiKey); health != nil {
+		health := fetchDaemonHealthWithAPIKey(cmd.Context(), urlFromDaemonRuntime(rt), apiKey)
+		if health != nil {
 			lines = append(lines, vectorStatusLines(health.Vector)...)
 			lines = append(lines, operationStatusLines(health.Operation)...)
 			lines = append(lines, failingSourceStatusLines(health)...)
@@ -162,11 +175,11 @@ func runServeStatusWithAPIKey(cmd *cobra.Command, dataDir string, apiKey string)
 		for _, line := range lines {
 			_, _ = fmt.Fprintln(out, line)
 		}
-		return nil
+		return health != nil, nil
 	}
 	recs, err := listLiveDaemonRuntimeRecords(dataDir)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if len(recs) > 0 {
 		rec := recs[0]
@@ -176,16 +189,16 @@ func runServeStatusWithAPIKey(cmd *cobra.Command, dataDir string, apiKey string)
 				_, _ = fmt.Fprintf(out, "  elapsed: %s\n", time.Since(rec.StartedAt).Round(time.Second))
 			}
 			_, _ = fmt.Fprintln(out, "Run `msgvault daemon status` again shortly.")
-			return nil
+			return false, nil
 		}
 		_, _ = fmt.Fprintf(out,
 			"msgvault process running (pid %d) but not responding to daemon ping.\n",
 			rec.PID,
 		)
-		return nil
+		return false, nil
 	}
 	_, _ = fmt.Fprintln(out, "No msgvault daemon is running.")
-	return nil
+	return false, nil
 }
 
 func serveStatusLines(rt *DaemonRuntime) []string {

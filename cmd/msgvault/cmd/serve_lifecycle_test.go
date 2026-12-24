@@ -307,6 +307,69 @@ func TestServeStatusCommandUsesAuthenticatedHealthForOperationDetails(t *testing
 	assert.Empty(stderr.String(), "status must not write to stderr")
 }
 
+func TestDaemonStatusCheckReportsHealth(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		running      bool
+		healthStatus int
+		wantErr      bool
+	}{
+		{name: "healthy", running: true, healthStatus: http.StatusOK},
+		{name: "health endpoint fails", running: true, healthStatus: http.StatusInternalServerError, wantErr: true},
+		{name: "no daemon", wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require := require.New(t)
+			dataDir := t.TempDir()
+			if tc.running {
+				mux := http.NewServeMux()
+				mux.Handle("/api/ping", daemon.NewPingHandler(daemon.PingHandlerOptions{
+					Service: daemonService,
+					Version: Version,
+				}))
+				mux.HandleFunc("/health", func(w http.ResponseWriter, _ *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(tc.healthStatus)
+					_, _ = w.Write([]byte(`{"status":"ok"}`))
+				})
+				server := httptest.NewServer(mux)
+				t.Cleanup(server.Close)
+				host, port, err := net.SplitHostPort(server.Listener.Addr().String())
+				require.NoError(err)
+				_, err = daemonRuntimeStore(dataDir).Write(daemon.RuntimeRecord{
+					PID:     os.Getpid(),
+					Network: daemon.NetworkTCP,
+					Address: server.Listener.Addr().String(),
+					Service: daemonService,
+					Version: Version,
+					Metadata: map[string]string{
+						runtimeHost:             host,
+						runtimePort:             port,
+						runtimeAPIVersion:       strconv.Itoa(daemonAPIVersion),
+						runtimeAPISchemaVersion: api.APISchemaVersion,
+						runtimeCreateTime:       matchingProcessCreateTime(t),
+					},
+				})
+				require.NoError(err)
+			}
+
+			for _, check := range []bool{false, true} {
+				cmd, _, _ := lifecycleTestCommand(t)
+				cmd.SetContext(testInvocationContext(t.Context(), lifecycleTestConfig(dataDir), invocationOptions{}))
+				statusCmd, _, err := newDaemonCommand().Find([]string{"status"})
+				require.NoError(err)
+				require.NoError(statusCmd.Flags().Set("check", strconv.FormatBool(check)))
+				err = statusCmd.RunE(cmd, nil)
+				if check && tc.wantErr {
+					require.ErrorContains(err, "did not answer its health check")
+				} else {
+					require.NoError(err)
+				}
+			}
+		})
+	}
+}
+
 func TestDaemonStatusContinuesWhenServerAPIKeyFileIsUnavailable(t *testing.T) {
 	clearServerKeyEnvironment(t)
 	require := require.New(t)

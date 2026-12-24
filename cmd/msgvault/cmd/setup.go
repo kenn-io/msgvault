@@ -466,12 +466,6 @@ rate_limit_qps = 5
       - TZ=America/Los_Angeles  # Adjust to your timezone
       - MSGVAULT_HOME=/data
     command: ["serve"]
-    healthcheck:
-      test: ["CMD", "wget", "-q", "--spider", "http://localhost:8080/health"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 10s
 `, port)
 
 	composePath := filepath.Join(bundleDir, "docker-compose.yml")

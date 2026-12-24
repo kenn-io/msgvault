@@ -69,44 +69,57 @@ RUN --mount=type=cache,id=msgvault-mod-${TARGETARCH},target=/go/pkg/mod,sharing=
     -o /msgvault \
     ./cmd/msgvault
 
-# Runtime stage - Debian provides current glibc for CGO/DuckDB bindings
-FROM debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc
+FROM gcr.io/distroless/cc-debian13:nonroot@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd AS runtime-base
 
-# Install runtime dependencies (libstdc++ required for CGO/DuckDB)
-RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends \
-    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-    ca-certificates \
-    tzdata \
-    wget \
-    libstdc++6 \
-    libpcre2-8-0 \
-    bubblewrap \
-    && rm -rf /var/lib/apt/lists/*
+# Collect the files that the runtime image adds to its base. Keep this on the
+# Debian release that the base is built from.
+FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS runtime-files
 
-# Create non-root user
-RUN groupadd --gid 1000 msgvault \
-    && useradd --uid 1000 --gid msgvault --home-dir /home/msgvault --create-home --shell /bin/sh msgvault
+# The Codex launcher runs Bubblewrap.
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends bubblewrap
 
-# Copy binary from builder
+# Skip libraries that the base already has.
+RUN --mount=type=bind,from=runtime-base,target=/base \
+    mkdir -p /runtime/usr/bin /runtime/etc \
+    && cp /usr/bin/bwrap /runtime/usr/bin/ \
+    && ldd /usr/bin/bwrap > /tmp/libraries \
+    && awk '$2 == "=>" {print "/usr" $3}' /tmp/libraries > /tmp/library-paths \
+    && while read -r library; do \
+        [ -e "/base$library" ] || cp -L --parents "$library" /runtime || exit 1; \
+    done < /tmp/library-paths \
+    && cp /base/etc/passwd /base/etc/group /runtime/etc/ \
+    && echo 'msgvault:x:1000:1000::/home/msgvault:/sbin/nologin' >> /runtime/etc/passwd \
+    && echo 'msgvault:x:1000:' >> /runtime/etc/group \
+    && install -d -o 1000 -g 1000 /runtime/data \
+    && install -d -o 1000 -g 1000 -m 0700 /runtime/home/msgvault
+
+# Shell and tools for the check below. The runtime image has neither.
+FROM busybox:1.37-musl@sha256:ab3c17bffe320906cb217e1ef8d840a2c188a4a133b53216f6f10acb6360981d AS smoke-tools
+
+# Runtime stage: glibc and libstdc++ for the CGO/DuckDB bindings, CA
+# certificates, and time zone data come from the base.
+FROM runtime-base
+
+COPY --from=runtime-files /runtime/ /
 COPY --from=builder /msgvault /usr/local/bin/msgvault
-COPY --from=builder --chown=msgvault:msgvault /msgvault-codex-bridge /usr/local/bin/msgvault-codex-bridge
+COPY --from=builder --chown=1000:1000 /msgvault-codex-bridge /usr/local/bin/msgvault-codex-bridge
 
-# Set up data directory with correct ownership
 ENV MSGVAULT_HOME=/data
-RUN mkdir -p /data && chown msgvault:msgvault /data
 VOLUME /data
 
 # Switch to non-root user
-USER msgvault
+USER 1000:1000
 WORKDIR /data
 
 # Exercise this runtime before exporting it, without shipping smoke data/scripts.
-RUN --network=none --mount=type=bind,source=scripts/smoke-image.sh,target=/tmp/smoke-image.sh \
-    sh /tmp/smoke-image.sh
+RUN --network=none \
+    --mount=type=bind,from=smoke-tools,source=/bin,target=/tmp/smoke/bin \
+    --mount=type=bind,source=scripts/smoke-image.sh,target=/tmp/smoke/smoke-image.sh \
+    ["/tmp/smoke/bin/env", "PATH=/tmp/smoke/bin:/usr/local/bin", "sh", "/tmp/smoke/smoke-image.sh"]
 
-# Health check using wget (curl not included to keep image small)
+# --no-log-file keeps these runs out of an enabled log file.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-    CMD wget -qO/dev/null http://localhost:8080/health || exit 1
+    CMD ["msgvault", "daemon", "status", "--check", "--no-log-file"]
 
 # Default port for HTTP API
 EXPOSE 8080
