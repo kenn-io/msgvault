@@ -6,7 +6,16 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"go.kenn.io/msgvault/internal/query/parquetviews"
 )
+
+// WithAllDayIDs prepares the viewer's date filter for analytical queries.
+func (e *DuckDBEngine) WithAllDayIDs(ctx context.Context, c Context, canonicalID int64) (Context, error) {
+	var err error
+	c.allDayIDs, err = e.allDayIDs(ctx, c, canonicalID)
+	return c, err
+}
 
 // allDayIDs returns the all-day calendar events that After and Before could
 // admit. They are stored at midnight UTC, up to a day from the viewer's midnight.
@@ -14,13 +23,10 @@ func (e *DuckDBEngine) allDayIDs(ctx context.Context, c Context, canonicalID int
 	if c.Timezone == "" || c.Timezone == "UTC" {
 		return nil, nil
 	}
-	if _, _, err := validateRelationshipTimezone(c.Timezone); err != nil {
-		return nil, err
-	}
 	if e.policyStore == nil || (c.After == nil && c.Before == nil) {
 		return nil, nil
 	}
-	source := "read_parquet('" + quoteIdentitySQLPath(e.parquetGlob()) + "', hive_partitioning=true, union_by_name=true)"
+	source := "read_parquet('" + parquetviews.QuotePath(e.ParquetGlob()) + "', hive_partitioning=true, union_by_name=true)"
 	var conditions []string
 	var args []any
 	if canonicalID != 0 {
@@ -29,11 +35,11 @@ func (e *DuckDBEngine) allDayIDs(ctx context.Context, c Context, canonicalID int
 	}
 	if c.After != nil {
 		conditions = append(conditions, "sent_at >= CAST(? AS TIMESTAMP)")
-		args = append(args, duckDBDateParam(c.After.Add(-24*time.Hour)))
+		args = append(args, DuckDBDateParam(c.After.Add(-24*time.Hour)))
 	}
 	if c.Before != nil {
 		conditions = append(conditions, "sent_at < CAST(? AS TIMESTAMP)")
-		args = append(args, duckDBDateParam(c.Before.Add(24*time.Hour)))
+		args = append(args, DuckDBDateParam(c.Before.Add(24*time.Hour)))
 	}
 	rows, err := e.db.QueryContext(ctx, `SELECT id FROM `+source+`
 		WHERE message_type = 'calendar_event' AND sent_at = date_trunc('day', sent_at)
@@ -64,9 +70,9 @@ func (e *DuckDBEngine) allDayIDs(ctx context.Context, c Context, canonicalID int
 	return ids, nil
 }
 
-// viewerTime renders column with all-day events moved to midnight in the
+// ViewerTime renders column with all-day events moved to midnight in the
 // viewer's timezone, still as naive UTC.
-func (c Context) viewerTime(id, column string) string {
+func (c Context) ViewerTime(id, column string) string {
 	if len(c.allDayIDs) == 0 {
 		return column
 	}
