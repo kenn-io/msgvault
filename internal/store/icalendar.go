@@ -266,6 +266,7 @@ func (s *Store) persistICalendarWith(ctx context.Context, tx *loggedTx, sourceID
 		apply := !exists || item.current || icsRevisionNewer(item.component, old)
 		if apply && exists && e.Status == SyncStatusCancelled && !item.current {
 			old.Sequence, old.Stamp, old.Status = item.meta.Sequence, item.meta.Stamp, SyncStatusCancelled
+			old.Superseded = false
 			if err := s.setICSMetadataWith(ctx, tx, id, old); err != nil {
 				return err
 			}

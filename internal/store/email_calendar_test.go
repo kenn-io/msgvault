@@ -891,6 +891,12 @@ func TestEmailCalendarRetimedSeries(t *testing.T) {
 				require.NoError(t, err)
 				require.Len(t, page.Occurrences, 3)
 				assert.Equal(t, 12, page.Occurrences[1].Start.UTC().Hour())
+				cancel := calendarDocument("CANCEL", "RECURRENCE-ID:20270309T120000Z\r\nSEQUENCE:4\r\nDTSTAMP:20270205T120000Z\r\nORGANIZER:mailto:organizer@example.com")
+				persistInviteEmail(t, st, "cancel", inviteEmail(cancel))
+				page, err = st.ListCalendarOccurrencesContext(t.Context(), start, start.AddDate(0, 1, 0))
+				require.NoError(t, err)
+				require.Len(t, page.Occurrences, 3)
+				assert.Equal(t, "cancelled", page.Occurrences[1].Status)
 			}
 		})
 	}
