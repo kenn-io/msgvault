@@ -5574,6 +5574,10 @@ func scheduledTeamsImportOptions(email string, cfg *config.Config) teams.ImportO
 	}
 }
 
+func (a *storeAPIAdapter) LoadMessageMarks(ctx context.Context, ids []int64) (map[int64]store.MessageMarks, error) {
+	return a.store.LoadMessageMarks(ctx, ids)
+}
+
 func (a *storeAPIAdapter) GetSearchMetadata(ctx context.Context, ids []int64, q *search.Query, includeSnippet bool) (map[int64]store.SearchMetadata, error) {
 	return a.store.GetSearchMetadata(ctx, ids, q, includeSnippet)
 }
