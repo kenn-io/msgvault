@@ -4823,8 +4823,8 @@ func TestDuckDBFilenameFilterParquet(t *testing.T) {
 	assertAggregateCounts(t, agg, map[string]int64{"alice@example.com": 1})
 }
 
-func TestDuckDBEngine_AggregateByRecipient_CountsMessageOnceAcrossRoles(t *testing.T) {
-	t.Parallel()
+func repeatedRecipientMessages(t *testing.T) (*TestDataBuilder, int64) {
+	t.Helper()
 	b := NewTestDataBuilder(t)
 	b.AddSource("owner@example.com")
 	sender := b.AddParticipant("sender@example.com", "example.com", "Sender")
@@ -4836,6 +4836,12 @@ func TestDuckDBEngine_AggregateByRecipient_CountsMessageOnceAcrossRoles(t *testi
 	b.AddFrom(toAndCc, sender, "Sender")
 	b.AddTo(toAndCc, reader, "Reader")
 	b.AddCc(toAndCc, reader, "Reader")
+	return b, toAndCc
+}
+
+func TestDuckDBEngine_AggregateByRecipient_CountsMessageOnceAcrossRoles(t *testing.T) {
+	t.Parallel()
+	b, _ := repeatedRecipientMessages(t)
 	engine := b.BuildEngine()
 
 	listed, err := engine.ListMessages(t.Context(), MessageFilter{Recipient: "reader@example.net"})
@@ -4852,17 +4858,10 @@ func TestDuckDBEngine_AggregateByRecipient_CountsMessageOnceAcrossRoles(t *testi
 
 func TestDuckDBEngine_AggregateByRecipientName_CountsMessageOncePerName(t *testing.T) {
 	t.Parallel()
-	b := NewTestDataBuilder(t)
-	b.AddSource("owner@example.com")
-	reader := b.AddParticipant("reader@example.net", "example.net", "Reader")
+	b, toAndCc := repeatedRecipientMessages(t)
 	other := b.AddParticipant("other@example.net", "example.net", "Reader")
-	first := b.AddMessage(MessageOpt{Subject: "To only", SentAt: makeDate(6, 1), SizeEstimate: 500})
-	second := b.AddMessage(MessageOpt{Subject: "To and Cc", SentAt: makeDate(6, 2), SizeEstimate: 500})
-	b.AddTo(first, reader, "Reader")
-	b.AddTo(second, reader, "Reader")
-	b.AddCc(second, reader, "Reader")
-	b.AddCc(second, other, "Reader")
-	b.AddAttachment(second, 75, "file.txt")
+	b.AddCc(toAndCc, other, "Reader")
+	b.AddAttachment(toAndCc, 75, "file.txt")
 	engine := b.BuildEngine()
 
 	opts := DefaultAggregateOptions()

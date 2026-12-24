@@ -732,10 +732,10 @@ func compareDeletionTargetRowsNewestFirst(a, b deletionTargetRow) int {
 // address for a name. Keep the message ID even when sizes are identical.
 func recipientNameMessages(from, alias, name, joins, where string) string {
 	return fmt.Sprintf(`(
-		SELECT %[1]s.id, %[1]s.size_estimate, %[2]s AS recipient_name
+		SELECT %[1]s.id, MAX(%[1]s.size_estimate) AS size_estimate, %[2]s AS recipient_name
 		FROM %[3]s
 		%[4]s
 		WHERE %[5]s
-		GROUP BY 1, 2, 3
+		GROUP BY 1, 3
 	) AS %[1]s`, alias, name, from, joins, where)
 }

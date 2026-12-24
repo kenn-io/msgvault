@@ -750,9 +750,7 @@ func TestAggregateByRecipientName_CountsMessageOncePerName(t *testing.T) {
 	require.NoError(t, f.Store.ReplaceMessageRecipients(first, "to", []int64{reader}, []string{"Reader"}))
 	require.NoError(t, f.Store.ReplaceMessageRecipients(second, "to", []int64{reader}, []string{"Reader"}))
 	require.NoError(t, f.Store.ReplaceMessageRecipients(second, "cc", []int64{reader, other}, []string{"Reader", "Reader"}))
-	_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(
-		`INSERT INTO attachments (message_id, size, storage_path) VALUES (?, 75, 'file.txt')`), second)
-	require.NoError(t, err)
+	require.NoError(t, f.Store.UpsertAttachment(t.Context(), second, "file.txt", "text/plain", "file.txt", "", 75))
 
 	engine := query.NewEngine(f.Store.DB(), f.Store.IsPostgreSQL())
 	rows, err := engine.Aggregate(t.Context(), query.ViewRecipientNames, query.DefaultAggregateOptions())
