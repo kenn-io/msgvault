@@ -1679,7 +1679,15 @@ func applyLexicalFilterPushdown(parsed *search.Query, filters query.Context) boo
 	for _, group := range filters.AdditionalMailingListGroups {
 		appendListGroup(group)
 	}
+	applyLexicalDateBounds(parsed, filters)
+	return true
+}
+
+// Search stores all-day dates at UTC midnight, so in other zones the date range
+// widens to keep them. The exact range still applies to everything else.
+func applyLexicalDateBounds(parsed *search.Query, filters query.Context) {
 	if filters.Timezone != "" && filters.Timezone != "UTC" {
+		parsed.TimedAfterDate, parsed.TimedBeforeDate = filters.After, filters.Before
 		includeAllDaySearchDates(&filters)
 	}
 	if filters.After != nil && (parsed.AfterDate == nil || filters.After.After(*parsed.AfterDate)) {
@@ -1690,7 +1698,6 @@ func applyLexicalFilterPushdown(parsed *search.Query, filters query.Context) boo
 		bound := *filters.Before
 		parsed.BeforeDate = &bound
 	}
-	return true
 }
 
 // Search stores all-day dates at UTC midnight. Extend the interval only

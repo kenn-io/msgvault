@@ -633,6 +633,37 @@ func newScopedFullTextServer(t *testing.T) (*Server, *store.Store) {
 	return srv, st
 }
 
+func TestExploreFullTextLocalTimeBeforeCandidateCap(t *testing.T) {
+	t.Parallel()
+	srv, _ := newScopedFullTextServer(t)
+	// The three matches are at 09:00, 10:00, and 11:00 UTC.
+	for _, tc := range []struct {
+		zone, dimension string
+		wantIDs         []int64
+	}{
+		{"Pacific/Kiritimati", "before", []int64{1, 3}},
+		{"Pacific/Honolulu", "after", []int64{2}},
+	} {
+		t.Run(tc.dimension, func(t *testing.T) {
+			srv.lexicalCandidateCap = len(tc.wantIDs)
+			response := postExploreJSON(t, srv, "/api/v1/explore", fmt.Sprintf(`{
+				"query":"alpha","search_mode":"full_text","timezone":%q,
+				"filters":[{"dimension":%q,"values":["2026-07-18T10:30:00Z"]}]
+			}`, tc.zone, tc.dimension))
+			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+			var body ExploreHTTPResponse
+			require.NoError(t, json.Unmarshal(response.Body.Bytes(), &body))
+			var ids []int64
+			for _, row := range body.Rows {
+				require.NotNil(t, row.AnchorMessageID)
+				ids = append(ids, *row.AnchorMessageID)
+			}
+			assert.ElementsMatch(t, tc.wantIDs, ids)
+			assert.False(t, body.CandidatePoolSaturated)
+		})
+	}
+}
+
 func TestExploreFullTextLocalDayExcludesNextDayBeforeCap(t *testing.T) {
 	t.Parallel()
 	srv, _ := newScopedFullTextServer(t)

@@ -923,14 +923,9 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 		timestampExpr = "julianday(" + timestampExpr + ")"
 		boundExpr = "julianday(?)"
 	}
-	if q.AfterDate != nil {
-		conditions = append(conditions, timestampExpr+" >= "+boundExpr)
-		args = append(args, q.AfterDate.UTC())
-	}
-	if q.BeforeDate != nil {
-		conditions = append(conditions, timestampExpr+" < "+boundExpr)
-		args = append(args, q.BeforeDate.UTC())
-	}
+	dateConditions, dateArgs := s.searchDateConditions(q, timestampExpr, boundExpr)
+	conditions = append(conditions, dateConditions...)
+	args = append(args, dateArgs...)
 
 	// Operators come last so a condition before them identifies a search
 	// already narrowed by another filter.
@@ -1135,6 +1130,29 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 		operators: operators, conditions: conditions, join: ftsJoin, where: strings.Join(conditions, " AND "), orderBy: orderBy,
 		args: args, orderArgs: orderArgs, rank: rank, fts: ftsUsed,
 	}
+}
+
+// searchDateConditions builds the conditions for after:, before:, and the
+// narrower bounds that all-day calendar events are exempt from.
+func (s *Store) searchDateConditions(q *search.Query, timestampExpr, boundExpr string) ([]string, []any) {
+	allDay := "CASE WHEN json_valid(m.metadata) THEN m.metadata ->> 'all_day' = 1 END"
+	if s.IsPostgreSQL() {
+		allDay = "m.metadata ->> 'all_day' = 'true'"
+	}
+	exempt := "(m.message_type = 'calendar_event' AND " + allDay + ") OR "
+	var conditions []string
+	var args []any
+	add := func(bound *time.Time, prefix, comparison string) {
+		if bound != nil {
+			conditions = append(conditions, "("+prefix+timestampExpr+comparison+boundExpr+")")
+			args = append(args, bound.UTC())
+		}
+	}
+	add(q.AfterDate, "", " >= ")
+	add(q.BeforeDate, "", " < ")
+	add(q.TimedAfterDate, exempt, " >= ")
+	add(q.TimedBeforeDate, exempt, " < ")
+	return conditions, args
 }
 
 // newestMessageSearchPlan orders common searches by date, using the date index
