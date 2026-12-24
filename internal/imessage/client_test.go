@@ -1539,3 +1539,25 @@ func TestImportRetractionClearsRawHistory(t *testing.T) {
 		})
 	}
 }
+
+func TestImportRetractionKeepsLaterEdits(t *testing.T) {
+	ctx := t.Context()
+	db, st, run := revisionFixture(t)
+	addRevisionColumns(t, db)
+	parts := originalParts{"0": {"lo": 0, "le": 3}, "1": {"lo": 3, "le": 6}}
+	_, err := db.ExecContext(ctx, "UPDATE message SET text = 'oldmarker'")
+	require.NoError(t, err)
+	run()
+	edits := editHistory{}
+	for _, text := range []string{"", "first", "second"} {
+		if text != "" {
+			edits["1"] = append(edits["1"], map[string]any{"t": makeStreamtypedBlob(text)})
+		}
+		_, err = db.ExecContext(ctx, "UPDATE message SET message_summary_info = ?", revisionBlob(t, parts, edits, 0))
+		require.NoError(t, err)
+		run()
+	}
+	var count int
+	require.NoError(t, st.DB().QueryRowContext(ctx, "SELECT COUNT(*) FROM message_raw_history").Scan(&count))
+	require.Equal(t, 2, count)
+}
