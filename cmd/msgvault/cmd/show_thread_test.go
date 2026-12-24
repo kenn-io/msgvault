@@ -271,11 +271,12 @@ func TestShowThreadStripsQuotesOnlyFromEmail(t *testing.T) {
 				return stdout.String()
 			}
 
-			wantText := "Thread 7 (5 messages, offset 0)\n"
+			var wantText strings.Builder
+			wantText.WriteString("Thread 7 (5 messages, offset 0)\n")
 			for i, body := range tc.want {
-				wantText += "\nMessage " + strconv.Itoa(i+1) + " · undated · \n\n" + body + "\n"
+				wantText.WriteString("\nMessage " + strconv.Itoa(i+1) + " · undated · \n\n" + body + "\n")
 			}
-			assert.Equal(wantText, run(tc.args...))
+			assert.Equal(wantText.String(), run(tc.args...))
 
 			var page struct {
 				Messages []struct {
