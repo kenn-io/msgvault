@@ -612,7 +612,7 @@ func (s *Store) removeSourceExec(
 type sourceIdentityQuery func(context.Context, string, ...any) (rowsScanner, error)
 type sourceIdentityExec func(context.Context, string, ...any) (sql.Result, error)
 
-// Source IDs can be reused after removal. Clear repair completion and progress
+// Clear repair completion and progress
 // in the removal transaction so a recreated source cannot inherit either.
 func (s *Store) deleteSourceRepairMigrationsContext(ctx context.Context, exec sourceIdentityExec, sourceID int64) error {
 	_, err := exec(ctx, s.Rebind(`DELETE FROM applied_migrations WHERE EXISTS (

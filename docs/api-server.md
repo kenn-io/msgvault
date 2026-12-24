@@ -235,9 +235,9 @@ limits, notification behavior, and reconciliation instructions.
 The API publishes its generated OpenAPI contract at `/openapi.json`.
 `msgvault openapi` prints the checked-in contract without starting a daemon or
 opening an archive. OpenAPI `info.version` is the **API schema version**;
-it is separate from the binary release version. The current schema is **5.145.0**.
+it is separate from the binary release version. The current schema is **5.146.0**.
 
-Schema 5.145.0 adds `event_type` to calendar occurrences and timeline meetings,
+Schema 5.146.0 adds `event_type` to calendar occurrences and timeline meetings,
 `conversation_title` to timeline chats, and an optional
 [`timezone`](#participant-and-domain-timelines) to Explore requests.
 

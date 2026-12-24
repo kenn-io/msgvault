@@ -29,8 +29,8 @@ func TestShowMessageCalendar(t *testing.T) {
 			},
 			want: "Date:    Tue, 01 Apr 2025 14:00:00 UTC\n" +
 				"Status:  cancelled\n" +
-				"Start:   Tue, 01 Apr 2025 10:00:00 -0400\n" +
-				"End:     Tue, 01 Apr 2025 10:30:00 -0400\n" +
+				"Start:   2025-04-01T10:00:00-04:00\n" +
+				"End:     2025-04-01T10:30:00-04:00\n" +
 				"Zone:    America/New_York\n" +
 				"Size:    ",
 		},

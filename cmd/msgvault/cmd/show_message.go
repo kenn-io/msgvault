@@ -233,25 +233,10 @@ func writeCalendarLines(w io.Writer, calendar *store.CalendarProjection) {
 		if end != nil {
 			end = new(*end + " (all day)")
 		}
-	} else {
-		start, end = calendarTime(start), calendarTime(end)
 	}
 	line("Start:", start)
 	line("End:", end)
 	line("Zone:", calendar.TimeZone)
-}
-
-// calendarTime writes a stored RFC 3339 time like the Date line, keeping its
-// offset. Anything else prints as stored.
-func calendarTime(value *string) *string {
-	if value == nil {
-		return nil
-	}
-	at, err := time.Parse(time.RFC3339, *value)
-	if err != nil {
-		return value
-	}
-	return new(at.Format(time.RFC1123Z))
 }
 
 func messageJSONValue(msg *query.MessageDetail) map[string]any {

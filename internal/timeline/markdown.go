@@ -152,7 +152,7 @@ func MarkdownWithEntries(tl *Timeline) (string, []RenderedEntry) {
 		b.WriteString("\nOpen loops coverage is incomplete; retry to finish scanning uncached messages.\n")
 	}
 	if tl.Truncated {
-		b.WriteString("\nSome entries may not be shown; choose a date range, or a shorter one, to see more.\n")
+		b.WriteString("\nResults capped to per-section limits; narrow the date window to inspect more.\n")
 	}
 	return b.String(), entries
 }
@@ -210,7 +210,12 @@ func writeEntry(b *strings.Builder, e Entry, loc *time.Location, showDate bool) 
 			if startDate == "" {
 				startDate = m.Start.In(loc).Format(time.DateOnly)
 			}
-			lastDate, _ := store.AllDayLastDate(startDate, m.EndDate)
+			lastDate := startDate
+			if m.EndDate != "" && m.EndDate > startDate {
+				if endParsed, parseErr := time.Parse(time.DateOnly, m.EndDate); parseErr == nil {
+					lastDate = endParsed.AddDate(0, 0, -1).Format(time.DateOnly)
+				}
+			}
 			switch {
 			case lastDate > startDate:
 				span = startDate + ".." + lastDate + " all-day"

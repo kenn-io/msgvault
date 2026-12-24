@@ -1246,6 +1246,7 @@ func TestRelationshipCalendarAllDayDates(t *testing.T) {
 	mock.Calendars = []gcal.Calendar{{ID: "primary", AccessRole: "owner"}}
 	midnight := time.Date(2024, 4, 3, 0, 0, 0, 0, time.UTC)
 	events := []gcal.Event{
+		{ID: "retreat", Start: gcal.EventDateTime{Date: "2018-11-04"}, End: gcal.EventDateTime{Date: "2018-11-05"}},
 		{ID: "offsite", Start: gcal.EventDateTime{Date: "2024-04-01"}, End: gcal.EventDateTime{Date: "2024-04-02"}},
 		{ID: "newyear", Start: gcal.EventDateTime{Date: "2024-01-01"}, End: gcal.EventDateTime{Date: "2024-01-02"}},
 		{ID: "timed", Start: gcal.EventDateTime{DateTime: midnight}, End: gcal.EventDateTime{DateTime: midnight.Add(time.Hour)}},
@@ -1282,6 +1283,20 @@ func TestRelationshipCalendarAllDayDates(t *testing.T) {
 	timelinePath := fmt.Sprintf("/api/v1/participants/%d/timeline", id)
 	invalid := postExploreJSON(t, srv, timelinePath, `{"timezone":"Nowhere/Special"}`)
 	assert.Equal(t, http.StatusBadRequest, invalid.Code, invalid.Body.String())
+	// São Paulo skipped midnight when daylight saving time began.
+	response := postExploreJSON(t, srv, timelinePath, `{
+		"timezone":"America/Sao_Paulo","query":"retreat","search_mode":"full_text",
+		"filters":[
+			{"dimension":"after","values":["2018-11-04T01:00:00-02:00"]},
+			{"dimension":"before","values":["2018-11-05T00:00:00-02:00"]}
+		]
+	}`)
+	r.Equal(http.StatusOK, response.Code, response.Body.String())
+	var retreat ExploreHTTPResponse
+	r.NoError(json.Unmarshal(response.Body.Bytes(), &retreat))
+	r.Len(retreat.Rows, 1)
+	assert.Equal(t, "retreat", retreat.Rows[0].Title)
+
 	for _, zone := range []string{"America/New_York", "UTC", "Asia/Tokyo"} {
 		cal, err := engine.RelationshipCalendar(t.Context(), query.RelationshipCalendarRequest{CanonicalID: id, Year: 2024, Timezone: zone})
 		r.NoError(err)

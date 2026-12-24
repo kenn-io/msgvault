@@ -344,7 +344,7 @@ describe('TimelineWorkspace', () => {
     expect(within(notice).getByText('1 message could not be read, so a reply in it may have settled a loop listed here.')).toBeTruthy();
     expect(within(notice).getByText("2 recurring calendar events couldn't be expanded, so meetings may be missing.")).toBeTruthy();
     expect(within(notice).getByText("This access doesn't include open loops, notes.")).toBeTruthy();
-    expect(within(notice).getByText('Some entries may not be shown. To see more from one day, pick it under Day.')).toBeTruthy();
+    expect(within(notice).getByText('Some sections reached their limit, so not everything is shown.')).toBeTruthy();
     expect(notice.querySelector('pre')!.textContent).toBe('evt:90: recurrence rule is not supported\nevt:91: too many occurrences');
     expect(document.querySelectorAll('.inline-notice')).toHaveLength(1);
     expect(notice.compareDocumentPosition(screen.getByRole('region', { name: 'Open loops' })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
