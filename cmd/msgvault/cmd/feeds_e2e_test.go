@@ -2,12 +2,18 @@ package cmd
 
 import (
 	"bytes"
+	"context"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/spf13/pflag"
@@ -34,11 +40,55 @@ const feedCommandsAtom = `<?xml version="1.0" encoding="utf-8"?>
 // daemon's CLI child would, and returns its stdout.
 func runRootForTest(t *testing.T, home string, args ...string) (string, error) {
 	t.Helper()
+	var stdout bytes.Buffer
+	err := executeRootForTest(t.Context(), nil, &stdout, io.Discard, append([]string{"--home", home}, args...)...)
+	return stdout.String(), err
+}
+
+// runChildCommandForTest runs a command that the daemon would start as a child
+// process in this process instead, with the child's arguments and environment.
+func runChildCommandForTest(ctx context.Context, child *exec.Cmd) (stdout, stderr string, err error) {
+	previous := os.Environ()
+	defer func() { err = errors.Join(err, replaceEnvironment(previous)) }()
+	if err := replaceEnvironment(child.Environ()); err != nil {
+		return "", "", err
+	}
+	// The child checks that these name its parent process.
+	for _, name := range []string{daemonCLISubprocessEnv, buildCacheDaemonSubprocessEnv} {
+		if os.Getenv(name) == strconv.Itoa(os.Getpid()) {
+			if err := os.Setenv(name, strconv.Itoa(os.Getppid())); err != nil {
+				return "", "", err
+			}
+		}
+	}
+	var out, errOut bytes.Buffer
+	err = executeRootForTest(ctx, nil, &out, &errOut, child.Args[1:]...)
+	return out.String(), errOut.String(), err
+}
+
+func replaceEnvironment(environment []string) error {
+	os.Clearenv()
+	for _, entry := range environment {
+		// Windows keeps entries such as "=C:=C:\\dir", which cannot be set.
+		if name, value, _ := strings.Cut(entry, "="); name != "" {
+			if err := os.Setenv(name, value); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// executeRootForTest runs one command line on the shared root command and
+// restores the root afterward.
+func executeRootForTest(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, args ...string) error {
 	command, _, err := rootCmd.Find(args)
-	require.NoError(t, err)
+	if err != nil {
+		return fmt.Errorf("find command: %w", err)
+	}
 	homeFlag := rootCmd.PersistentFlags().Lookup("home")
 	previousHome, previousHomeChanged := homeFlag.Value.String(), homeFlag.Changed
-	prevOut, prevErr := rootCmd.OutOrStdout(), rootCmd.ErrOrStderr()
+	prevIn, prevOut, prevErr := rootCmd.InOrStdin(), rootCmd.OutOrStdout(), rootCmd.ErrOrStderr()
 	defer func() {
 		command.Flags().VisitAll(func(flag *pflag.Flag) {
 			// A slice flag's DefValue is the text "[]"; setting it would
@@ -52,6 +102,7 @@ func runRootForTest(t *testing.T, home string, args ...string) (string, error) {
 		})
 		_ = homeFlag.Value.Set(previousHome)
 		homeFlag.Changed = previousHomeChanged
+		rootCmd.SetIn(prevIn)
 		rootCmd.SetOut(prevOut)
 		rootCmd.SetErr(prevErr)
 		rootCmd.SetArgs(nil)
@@ -65,12 +116,11 @@ func runRootForTest(t *testing.T, home string, args ...string) (string, error) {
 			rootCmd.AddCommand(child)
 		}
 	}
-	var stdout bytes.Buffer
-	rootCmd.SetOut(&stdout)
-	rootCmd.SetErr(io.Discard)
-	rootCmd.SetArgs(append([]string{"--home", home}, args...))
-	err = rootCmd.ExecuteContext(t.Context())
-	return stdout.String(), err
+	rootCmd.SetIn(stdin)
+	rootCmd.SetOut(stdout)
+	rootCmd.SetErr(stderr)
+	rootCmd.SetArgs(args)
+	return executeRootContext(ctx, rootCmd)
 }
 
 func TestFeedCommandsEndToEnd(t *testing.T) {

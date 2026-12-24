@@ -125,6 +125,10 @@ func ImportSlackdump(
 		now:   time.Now,
 	}
 	importer.res.loadUserSnapshot(users)
+	importer.channelNames = make(map[string]string, len(conversations))
+	for i := range conversations {
+		importer.channelNames[conversations[i].ID] = conversations[i].Name
+	}
 	importer.opts = ImportOptions{
 		TeamID:         me.TeamID,
 		UserID:         me.ID,

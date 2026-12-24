@@ -96,6 +96,13 @@ type CardDAVApplyResult struct {
 	Removed int
 }
 
+// Retry only the local transaction, never the network request.
+func (s *Store) withCardDAVWrite(ctx context.Context, operation string, opts *sql.TxOptions, fn func(*loggedTx) error) error {
+	return retryBusyWriteErr(ctx, s, operation, func() error {
+		return s.withTxOptionsContext(ctx, opts, fn)
+	})
+}
+
 // ApplyCardDAVSyncPlanContext applies a fully fetched network plan in one
 // transaction. Both account and book fences are checked before ledger or
 // person state is read, and the network client is intentionally absent from
@@ -106,8 +113,9 @@ func (s *Store) ApplyCardDAVSyncPlanContext(
 	if err := validateCardDAVSyncPlan(plan); err != nil {
 		return nil, err
 	}
-	result := &CardDAVApplyResult{}
-	err := s.withTxContext(ctx, func(tx *loggedTx) error {
+	var result *CardDAVApplyResult
+	err := s.withCardDAVWrite(ctx, "apply CardDAV sync plan", nil, func(tx *loggedTx) error {
+		result = &CardDAVApplyResult{}
 		var generation int64
 		if err := tx.QueryRowContext(ctx, `SELECT connection_generation
 			FROM carddav_accounts WHERE id = (SELECT account_id FROM carddav_address_books WHERE id = ?)`+s.dialect.SelectForUpdate(), plan.AddressBookID).Scan(&generation); err != nil {
@@ -588,7 +596,7 @@ func (s *Store) cardDAVResourceNeedsConflictTx(
 // CardDAVRemoteUpdateNeedsConflictContext shares the pull decision with transaction revalidation.
 func (s *Store) CardDAVRemoteUpdateNeedsConflictContext(ctx context.Context, bookID int64, href string, input CardDAVRemoteResource) (bool, error) {
 	var needed bool
-	err := s.withTxContext(ctx, func(tx *loggedTx) error {
+	err := s.withCardDAVWrite(ctx, "check CardDAV remote update conflict", nil, func(tx *loggedTx) error {
 		// Match participant reconciliation's identity-first order before this
 		// preflight locks a CardDAV resource or its person.
 		if err := s.lockIdentityMutationTxContext(ctx, tx); err != nil {
@@ -975,7 +983,7 @@ func (s *Store) acceptCardDAVIdentityMatchCandidateReviewedContext(
 		return nil, 0, ErrIdentityMatchNotAcceptable
 	}
 	var accepted *IdentityMatchCandidate
-	err := s.withTxContext(ctx, func(tx *loggedTx) error {
+	err := s.withCardDAVWrite(ctx, "accept CardDAV identity match", nil, func(tx *loggedTx) error {
 		if err := s.lockIdentityMutationTxContext(ctx, tx); err != nil {
 			return err
 		}
@@ -1410,7 +1418,7 @@ func (s *Store) adoptCardDAVNameOnAcceptTx(
 	input := CardDAVRemoteResource{Href: resource.Href, RemoteBody: resource.RemoteBody}
 	for _, occurrence := range envelope.PropertyTree {
 		if strings.EqualFold(occurrence.Property.Name, "FN") {
-			value, err := vcard.PropertyValue(envelope.RenderMetadata.StoredVersion, occurrence.Property)
+			value, err := vcard.FullNameValue(envelope.RenderMetadata.StoredVersion, occurrence.Property)
 			if err != nil {
 				return vcard.ResourceEnvelope{}, false, fmt.Errorf("decode accepted CardDAV candidate FN: %w", err)
 			}
@@ -1418,6 +1426,9 @@ func (s *Store) adoptCardDAVNameOnAcceptTx(
 				break
 			}
 		}
+	}
+	if input.DisplayName == "" {
+		input.DisplayName = envelope.FallbackFullName()
 	}
 	return s.adoptCardDAVNameForUnnamedPersonTx(ctx, tx, resource.AddressBookID, personID, input)
 }
@@ -1468,7 +1479,7 @@ func (s *Store) addCardDAVImportedProjectionTx(
 		var value, uri string
 		var err error
 		if name == "FN" {
-			value, err = vcard.PropertyValue(incoming.RenderMetadata.StoredVersion, property)
+			value, err = vcard.FullNameValue(incoming.RenderMetadata.StoredVersion, property)
 		} else {
 			// Legacy cards may quoted-printable encode addresses; an
 			// undecodable value is skipped, as participant binding does.
@@ -1604,7 +1615,7 @@ func cardDAVHasUsableFullName(envelope vcard.ResourceEnvelope) (bool, error) {
 		if !strings.EqualFold(occurrence.Property.Name, "FN") {
 			continue
 		}
-		value, err := vcard.PropertyValue(envelope.RenderMetadata.StoredVersion, occurrence.Property)
+		value, err := vcard.FullNameValue(envelope.RenderMetadata.StoredVersion, occurrence.Property)
 		if err != nil {
 			return false, fmt.Errorf("decode CardDAV FN: %w", err)
 		}
@@ -1613,6 +1624,41 @@ func cardDAVHasUsableFullName(envelope vcard.ResourceEnvelope) (bool, error) {
 		}
 	}
 	return false, nil
+}
+
+// releaseStaleCardDAVNamesTx drops the ownership of imported names that no
+// longer match the text of their unchanged FN, so the rebase replaces them. An
+// earlier version stored encoded vCard 2.1 names without decoding them. Imported
+// rows are never edited in place, so a mismatch is never a local change.
+func (s *Store) releaseStaleCardDAVNamesTx(
+	ctx context.Context, tx *loggedTx, personID int64, href string, incoming *vcard.ResourceEnvelope,
+) error {
+	for _, occurrence := range incoming.PropertyTree {
+		if !strings.EqualFold(occurrence.Property.Name, "FN") {
+			continue
+		}
+		value, err := vcard.FullNameValue(incoming.RenderMetadata.StoredVersion, occurrence.Property)
+		if err != nil {
+			return fmt.Errorf("decode CardDAV FN: %w", err)
+		}
+		for index, mapping := range incoming.NativeMappings {
+			if mapping.Table != personNamesTableName || mapping.Field != "formatted" || !mapping.Identity.Equal(occurrence.Identity) {
+				continue
+			}
+			var stale bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM person_names
+				WHERE id = ? AND `+cardDAVImportedRowFilter+` AND formatted <> ?)`,
+				mapping.RowID, personID, ProvenanceCardDAVImport, incoming.SourceRef, href,
+				strings.TrimSpace(value)).Scan(&stale); err != nil {
+				return fmt.Errorf("compare imported CardDAV name: %w", err)
+			}
+			if stale {
+				incoming.NativeMappings = slices.Delete(incoming.NativeMappings, index, index+1)
+			}
+			break
+		}
+	}
+	return nil
 }
 
 // Rebase replaces changed source rows while retaining unchanged and protected owners.
@@ -1652,6 +1698,9 @@ func (s *Store) rebaseCardDAVImportedProjectionTx(
 		return false, err
 	}
 
+	if err := s.releaseStaleCardDAVNamesTx(ctx, tx, personID, input.Href, incoming); err != nil {
+		return false, err
+	}
 	for _, table := range []string{personNamesTableName, personContactPointsTableName} {
 		var query strings.Builder
 		query.WriteString(`UPDATE ` + table + ` SET superseded_at = ` + s.dialect.Now() + `, updated_at = ` + s.dialect.Now() + `
@@ -1704,9 +1753,6 @@ func (s *Store) rebaseCardDAVImportedProjectionTx(
 	displayChanged := false
 	if remoteOwnsDisplay || clearLocalFullName {
 		acceptedDisplayName := strings.TrimSpace(input.DisplayName)
-		if clearLocalFullName {
-			acceptedDisplayName = ""
-		}
 		if _, err := tx.ExecContext(ctx,
 			`UPDATE persons SET display_name_source_name_id = NULL WHERE id = ?`, personID,
 		); err != nil {
@@ -1783,7 +1829,7 @@ func (s *Store) legacyCardDAVPublicationFullNameTx(
 		return "", err
 	}
 	if mode == cardDAVRebaseAcceptRemote {
-		seed, err := vcard.PropertyValue(incoming.RenderMetadata.StoredVersion, current.Property)
+		seed, err := vcard.FullNameValue(incoming.RenderMetadata.StoredVersion, current.Property)
 		if err != nil {
 			return "", fmt.Errorf("decode legacy CardDAV FN: %w", err)
 		}
@@ -1828,7 +1874,7 @@ func LegacyCardDAVPublicationFullName(envelope vcard.ResourceEnvelope, originalR
 		if occurrence.Identity.Equal(current.Identity) || !bareCardDAVFullName(occurrence) || owned(occurrence) {
 			continue
 		}
-		value, err := vcard.PropertyValue(envelope.RenderMetadata.StoredVersion, occurrence.Property)
+		value, err := vcard.FullNameValue(envelope.RenderMetadata.StoredVersion, occurrence.Property)
 		if err != nil {
 			return vcard.PropertyOccurrence{}, false, fmt.Errorf("decode duplicate CardDAV FN: %w", err)
 		}
@@ -1847,7 +1893,7 @@ func firstBareCardDAVFullName(envelope vcard.ResourceEnvelope) (vcard.PropertyOc
 		if !bareCardDAVFullName(occurrence) {
 			return vcard.PropertyOccurrence{}, "", false, nil
 		}
-		value, err := vcard.PropertyValue(envelope.RenderMetadata.StoredVersion, occurrence.Property)
+		value, err := vcard.FullNameValue(envelope.RenderMetadata.StoredVersion, occurrence.Property)
 		if err != nil {
 			return vcard.PropertyOccurrence{}, "", false, fmt.Errorf("decode CardDAV FN: %w", err)
 		}
@@ -1994,7 +2040,7 @@ func (s *Store) prepareCardDAVEnvelopeTx(
 			if !strings.EqualFold(occurrence.Property.Name, "FN") {
 				continue
 			}
-			value, err := vcard.PropertyValue(envelope.RenderMetadata.StoredVersion, occurrence.Property)
+			value, err := vcard.FullNameValue(envelope.RenderMetadata.StoredVersion, occurrence.Property)
 			if err != nil {
 				return envelope, nil, err
 			}
@@ -2064,7 +2110,7 @@ func (s *Store) putCardDAVPreparedEnvelopeTx(ctx context.Context, tx *loggedTx, 
 func (s *Store) removeCardDAVResourceTx(
 	ctx context.Context, tx *loggedTx, bookID int64, href string,
 ) (bool, error) {
-	return s.removeCardDAVResourceWithPersonRetentionTx(ctx, tx, bookID, href, false)
+	return s.removeCardDAVResourceWithModeTx(ctx, tx, bookID, href, false, cardDAVRemovalRemoteDelete)
 }
 
 func (s *Store) removeCardDAVResourceWithPersonRetentionTx(
@@ -2080,6 +2126,7 @@ type cardDAVResourceRemovalMode uint8
 const (
 	cardDAVRemovalPreserveProjection cardDAVResourceRemovalMode = iota
 	cardDAVRemovalRetireProjection
+	cardDAVRemovalRemoteDelete
 )
 
 func (s *Store) removeCardDAVResourceWithModeTx(
@@ -2138,6 +2185,24 @@ func (s *Store) removeCardDAVResourceWithModeTx(
 		if err := s.deleteUntouchedCardDAVImportedPersonTx(
 			ctx, tx, resource, cleanupImportedPerson, personHasUserOwnedState,
 		); err != nil {
+			return false, err
+		}
+	}
+	// A publication protects an imported person from deletion during cleanup above.
+	if mode != cardDAVRemovalRemoteDelete || resource.PersonID == nil {
+		return true, nil
+	}
+	result, err := tx.ExecContext(ctx, `DELETE FROM carddav_publications
+		WHERE person_id = ? AND address_book_id = ? AND href = ?`, *resource.PersonID, bookID, href)
+	if err != nil {
+		return false, fmt.Errorf("clear publication for deleted CardDAV resource: %w", err)
+	}
+	deleted, err := result.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	if deleted > 0 {
+		if err := s.clearPersonCardDAVInferenceApprovalTx(ctx, tx, *resource.PersonID); err != nil {
 			return false, err
 		}
 	}

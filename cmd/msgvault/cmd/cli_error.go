@@ -138,6 +138,10 @@ func classifyCLIError(cmd *cobra.Command, err error) *cliError {
 			result.Code = apiErr.Code
 		} else if code != "" {
 			result.Code = code
+		} else if errors.Is(err, store.ErrCollectionNotFound) {
+			result.Kind = cliNotFoundKind
+			result.Code = "collection_not_found"
+			result.ExitCode = 4
 		} else if errors.Is(err, store.ErrMessageNotFound) {
 			result.Kind = cliNotFoundKind
 			result.Code = "message_not_found"
@@ -231,6 +235,7 @@ var apiExitCodes = map[string]int{
 	"message_not_found": 4, "raw_message_not_found": 4, "draft_not_found": 4, "source_not_found": 4,
 	"vector_not_enabled": 5, "draft_disabled": 5,
 	"index_stale": 6, "index_building": 6, "revision_mismatch": 6, "draft_exists": 6, "draft_conflict": 6, "sync_active": 6, "agent_read_busy": 6,
+	"unsupported_provider": 7, "unsupported_keywords": 7, "archive_unsupported": 7,
 	"not_permitted": 7, "permission_denied": 7, "insufficient_scope": 7, "embedding_timeout": 7, "engine_unavailable": 7, "source_scope_unavailable": 7,
 }
 
@@ -291,6 +296,12 @@ func hintForAPICode(code string) string {
 		return "list confirmed senders with 'msgvault identity list --json' and select one with --from"
 	case "draft_exists", "draft_conflict":
 		return "inspect the existing provider draft before retrying"
+	case "unsupported_provider":
+		return "choose a message from a connected Gmail, IMAP, or Microsoft Graph account; check account types with 'msgvault account list'"
+	case "unsupported_keywords":
+		return "choose a keyword from available_tags in 'msgvault message tags <id> --json'; if none are listed, check which custom keywords the mail server allows in this mailbox"
+	case "archive_unsupported":
+		return "choose a Gmail message, or a Beeper chat that reports its archive state; check account types with 'msgvault account list'"
 	case "insufficient_scope":
 		return "check the provider account authorization and required permissions"
 	case "not_permitted":

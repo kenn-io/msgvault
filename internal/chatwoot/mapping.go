@@ -43,7 +43,7 @@ func messageBody(m Message) string {
 		HTMLContent map[string]string `json:"html_content"`
 	}
 	if json.Unmarshal(m.ContentAttributes["email"], &email) == nil && len(email.HTMLContent) > 0 && !hasPlainText(email.TextContent) {
-		content = mime.StripHTML(content)
+		content = mime.HTMLBodyText(content)
 	}
 	return strings.TrimSpace(strings.Join([]string{content, attachmentTranscript(m.Attachments)}, "\n\n"))
 }

@@ -31,6 +31,7 @@ import (
 	"go.kenn.io/msgvault/internal/matrix"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/packcatalog"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -1052,7 +1053,7 @@ func testAgentPackingSnapshot(t *testing.T) {
 					requirements.NoError(os.Remove(loose))
 				}
 				protected := newAgentReadGateStore(st)
-				resolver := &agentPackingResolver{Resolver: store.NewPackCatalog(st)}
+				resolver := &agentPackingResolver{Resolver: packcatalog.New(st)}
 				physical, err := attachmentstore.New(resolver, cfg.AttachmentsDir())
 				requirements.NoError(err)
 				t.Cleanup(func() { requirements.NoError(physical.Close()) })

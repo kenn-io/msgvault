@@ -9,19 +9,17 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/testutil"
 	"maunium.net/go/mautrix"
-	"maunium.net/go/mautrix/event"
+
 	"maunium.net/go/mautrix/id"
 )
 
 func TestImporterStripsTerminalControlsFromRoomTitles(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	named, present := roomTitle([]*event.Event{matrixTestEvent(t,
-		`{"type":"m.room.name","event_id":"$name","state_key":"","content":{"name":"Team\u001b]0;pwned\u0007 room\u001b[2J\r\nnext"}}`)})
-	assert.True(present)
-	assert.Equal("Team room  next", named, "CR and LF become spaces; escape sequences and BEL are removed")
-
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /_matrix/client/v3/rooms/{room}/state/m.room.name/", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"name":"Team\u001b]0;pwned\u0007 room\u001b[2J\r\nnext"}`))
+	})
 	mux.HandleFunc("GET /_matrix/client/v3/sync", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`{"next_batch":"next-1","rooms":{"join":{"!room:example.org":{"state":{"events":[]},"timeline":{"events":[]}}}}}`))
 	})
@@ -35,6 +33,10 @@ func TestImporterStripsTerminalControlsFromRoomTitles(t *testing.T) {
 	defer server.Close()
 	client, err := mautrix.NewClient(server.URL, id.UserID("@archive:example.org"), "token")
 	require.NoError(err)
+	imp := NewImporter(nil, &Runtime{Client: client})
+	named, err := imp.roomTitle(t.Context(), "!room:example.org")
+	require.NoError(err)
+	assert.Equal("Team room  next", named)
 	st := testutil.NewTestStore(t)
 	_, err = st.GetOrCreateSource(SourceType, "@archive:example.org")
 	require.NoError(err)

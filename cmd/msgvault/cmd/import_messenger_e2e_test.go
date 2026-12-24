@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -119,6 +120,50 @@ func TestImportMessenger_HTML_EndToEnd(t *testing.T) {
 	assert.Equal("fbmessenger_html", rawFormat, "raw_format")
 }
 
+func TestImportMessenger_FailuresSuggestRetry(t *testing.T) {
+	markDaemonCLISubprocessForTest(t)
+	fixture, err := filepath.Abs("../../../internal/fbmessenger/testdata/json_simple")
+	require.NoError(t, err)
+
+	for _, tc := range []struct{ name, trigger string }{
+		{"skipped message", `CREATE TRIGGER reject BEFORE INSERT ON message_bodies
+			WHEN NEW.message_id = (SELECT MIN(id) FROM messages)
+			BEGIN SELECT RAISE(ABORT, 'synthetic body failure'); END`},
+		{"failed thread", `CREATE TRIGGER reject BEFORE INSERT ON conversations
+			BEGIN SELECT RAISE(ABORT, 'synthetic conversation failure'); END`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require := require.New(t)
+			assert := assert.New(t)
+			tmp := t.TempDir()
+			t.Cleanup(saveMessengerState(t))
+			dbPath := filepath.Join(tmp, "msgvault.db")
+			st := testutil.NewSQLiteTestStoreAt(t, dbPath)
+			_, err := st.DB().ExecContext(t.Context(), tc.trigger)
+			require.NoError(err)
+			require.NoError(st.Close())
+
+			run := func() string {
+				var stdout bytes.Buffer
+				rootCmd.SetOut(&stdout)
+				rootCmd.SetErr(io.Discard)
+				rootCmd.SetArgs([]string{"--home", tmp, "import-messenger", "--me", "test.user@facebook.messenger", fixture})
+				require.NoError(rootCmd.ExecuteContext(t.Context()), "import-messenger")
+				return stdout.String()
+			}
+			const hint = "To retry failed threads and skipped messages, run the import again."
+			assert.Contains(run(), hint)
+
+			st, err = store.Open(dbPath)
+			require.NoError(err)
+			_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER reject`)
+			require.NoError(err)
+			require.NoError(st.Close())
+			assert.NotContains(run(), hint)
+		})
+	}
+}
+
 func TestImportMessengerRunsPostSourceMigrationWithoutMessengerIdentity(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
@@ -186,4 +231,21 @@ func TestImportMessenger_MissingDir(t *testing.T) {
 	msg := err.Error()
 	assert.True(t, strings.Contains(msg, "not found") || strings.Contains(msg, "no such"),
 		"error should describe missing path, got %v", err)
+}
+
+func TestImportMessenger_UnreadDates(t *testing.T) {
+	markDaemonCLISubprocessForTest(t)
+	t.Cleanup(saveMessengerState(t))
+	root := t.TempDir()
+	dir := filepath.Join(root, "messages", "inbox", "alice_1")
+	require.NoError(t, os.MkdirAll(dir, 0755))
+	html := "<div>Participants: Alice, Bob</div><div>Alice</div><div>hello</div><div>Jan 06, 2025 10:00:15 am</div>"
+	for _, file := range []string{"message_1.html", "message_2.html"} {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, file), []byte(html), 0600))
+	}
+	var stdout bytes.Buffer
+	rootCmd.SetOut(&stdout)
+	rootCmd.SetArgs([]string{"--home", t.TempDir(), "import-messenger", "--me", "bob@facebook.messenger", root})
+	require.NoError(t, rootCmd.ExecuteContext(t.Context()))
+	assert.Contains(t, stdout.String(), `Unread dates:   2 messages skipped, for example "Jan 06, 2025 10:00:15 am"`)
 }

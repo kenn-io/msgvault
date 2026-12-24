@@ -60,7 +60,7 @@
           {#if working[action.id]}
             <Button size="sm" surface="soft" tone="info" ariaLabel={`Build index, ${name}`} label="Working…" disabled />
           {:else}
-            <BuildIndexAction size="sm" surface="soft" label={retries ? 'Retry' : 'Build index'} ariaLabel={`${retries ? 'Retry' : 'Build index'}, ${name}`} onconfirm={() => onStart(action)} />
+            <BuildIndexAction resumable={action.resumable} size="sm" surface="soft" label={retries ? 'Retry' : 'Build index'} ariaLabel={`${retries ? 'Retry' : 'Build index'}, ${name}`} onconfirm={() => onStart(action)} />
           {/if}
         {:else if action?.kind === 'start'}
           <Button

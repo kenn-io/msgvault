@@ -9,6 +9,7 @@ import (
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/msginspect"
 )
 
 func TestSlackRetainedRosterUsesLiveOrigin(t *testing.T) {
@@ -87,7 +88,7 @@ func TestSlackColdMessageIdentitiesPreserveText(t *testing.T) {
 	requirements.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM participants WHERE email_address IS NOT NULL OR COALESCE(display_name,'')<>''`).Scan(&rich))
 	assertions.Zero(rich)
 	assertions.Empty(imp.res.rich)
-	archived, err := st.InspectMessage(sourceMessageID(cc.channelID, msg.TS))
+	archived, err := msginspect.Message(st, sourceMessageID(cc.channelID, msg.TS))
 	requirements.NoError(err)
 	assertions.Contains(archived.BodyText, "Retained")
 	var reactions int

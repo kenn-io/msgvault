@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-14"
+last_edited: "2026-12-15"
 title: People and Profiles
 description: Find people across your archive, keep their details together, and understand your contact history.
 ---
@@ -66,9 +66,10 @@ emails and 200 phones, and phone numbers must normalize to the international
 `+<country-code><number>` E.164 format.
 
 Passing `--org` creates a current, primary employment record. It reuses the
-company that employment facts would match by name or alias, or creates a company when
-none matches. If the name matches several companies, creation stops; create the
-person without `--org`, then add the employment with
+active organization with that name or alias, whatever its kind, or creates a
+company when none matches. If several match, it uses the only company among them.
+If they include no company, or more than one, creation stops; create the person
+without `--org`, then add the employment with
 `msgvault employment add --person <id> --organization <id>`. Passing `--title`
 requires `--org` and sets that employment's title.
 
@@ -328,7 +329,9 @@ See [how meetings connect to people](/docs/usage/meetings/#how-meetings-connect-
 Linking another cluster into a promoted one expands that profile's participant
 bindings, whereas linking two clusters that already belong to different profiles
 reports a conflict instead of silently merging curated data. Unlinking evidence
-does not move or delete profile bindings.
+does not move or delete profile bindings. After you unlink an address from a
+saved person, both rows in **People** show **Shared profile**, and a profile
+change made on one appears on the other.
 
 Your display-name override also appears in analytics, search results, and
 exports, while original addresses and message content stay available. To clear
@@ -619,7 +622,7 @@ both accept a date or RFC3339 timestamp.
 [Person briefs](/docs/usage/people-briefs/) summarize recent chat and text
 messages with citations. The guide covers enrollment, generation, reading in
 **People** **Details** or the TUI, refresh timing, and saved versions.
-Email-only contacts cannot receive a brief yet.
+For email-only contacts, [enable verified email](../configuration.md#peoplesweepbrief).
 
 ## Keep a person’s follow-ups in view
 
@@ -658,7 +661,11 @@ msgvault person merge 7 12 \
 ```
 
 Conflicting single-value attributes stay reviewable rather than being dropped.
-Inspect the merge and decide each candidate explicitly:
+`merge-show` lists each candidate's ID, field, state, and both values.
+Recorded values appear in quotes, including `""` for an empty string.
+If snapshot verification fails, both values appear as `(unavailable)`.
+Line breaks appear as `\n` and tabs as `\t`. Inspect the
+merge, then pass a candidate ID to `merge-candidate` to decide it:
 
 ```bash
 msgvault person merge-history 7
