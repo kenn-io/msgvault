@@ -3,6 +3,7 @@ package daemonclient
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
@@ -71,10 +72,11 @@ type CLIVerifyRequest struct {
 }
 
 type CLIRunRequest struct {
-	Args         []string          `json:"args"`
-	Env          map[string]string `json:"env,omitempty"`
-	Cwd          string            `json:"cwd,omitempty"`
-	GrantDecided bool              `json:"-"`
+	DrainOnCancel bool              `json:"-"`
+	Args          []string          `json:"args"`
+	Env           map[string]string `json:"env,omitempty"`
+	Cwd           string            `json:"cwd,omitempty"`
+	GrantDecided  bool              `json:"-"`
 }
 
 type CLIAddCalendarPlanRequest struct {
@@ -642,6 +644,31 @@ func (c *Client) RunCLICommand(
 		ctx = context.WithValue(ctx, ownerProofContextKey{}, true)
 	}
 	body := generated.RunCLIBody{Args: req.Args, Env: req.Env, Cwd: optionalString(req.Cwd)}
+	if req.DrainOnCancel {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		// Keep both HTTP contexts alive for the child's checkpoint and summary.
+		stream, cancel := context.WithCancel(context.WithoutCancel(ctx))
+		defer cancel()
+		client := *c
+		client.rootContext, client.typedClient = stream, nil
+		apiClient, err := client.GeneratedClient()
+		if err != nil {
+			return err
+		}
+		id := rand.Text()
+		body.RunID = &id
+		stop := context.AfterFunc(ctx, func() {
+			cancelCtx, release := context.WithTimeout(stream, 5*time.Second)
+			defer release()
+			if _, err := apiClient.CancelCLIRun(cancelCtx, &generated.CancelCLIRunRequestOptions{PathParams: &generated.CancelCLIRunPath{ID: id}}); err != nil {
+				cancel()
+			}
+		})
+		defer stop()
+		c, ctx = &client, stream
+	}
 	return c.runCLIStream(ctx, "/api/v1/cli/run", "run", &generated.RunCLIRequestOptions{Body: &body}, output)
 }
 

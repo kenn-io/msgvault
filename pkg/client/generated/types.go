@@ -4003,6 +4003,7 @@ type DeletionManifestSummary struct {
 	ID           string    `json:"id" validate:"required"`
 	MessageCount int64     `json:"message_count"`
 	Status       string    `json:"status" validate:"required"`
+	Succeeded    *int64    `json:"succeeded,omitempty"`
 }
 
 func (d DeletionManifestSummary) Validate() error {
