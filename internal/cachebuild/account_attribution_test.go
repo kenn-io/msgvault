@@ -3,7 +3,6 @@ package cachebuild
 import (
 	"database/sql"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -76,15 +75,6 @@ func TestAccountAttributionCacheParity(t *testing.T) {
 				assert.Equal(liveCount, duckCount, selector)
 				liveRows, err := live.Search(t.Context(), parsed, 100, 0)
 				require.NoError(err)
-				// The live sqlite_scan query selects the same IDs regardless
-				// of how we exported Parquet. Check that path once per selector.
-				if !csv {
-					duckRows, err := duck.Search(t.Context(), parsed, 100, 0)
-					if err == nil || !strings.Contains(err.Error(), "Search requires SQLite") {
-						require.NoError(err, selector)
-						assert.Equal(cachetest.SummaryIDs(liveRows), cachetest.SummaryIDs(duckRows), selector)
-					}
-				}
 				cachedRows, err := duck.SearchFast(t.Context(), parsed, query.MessageFilter{}, 100, 0)
 				require.NoError(err)
 				assert.Equal(cachetest.SummaryIDs(liveRows), cachetest.SummaryIDs(cachedRows), selector)

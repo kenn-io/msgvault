@@ -23,11 +23,8 @@ func messageByteLimit(ctx context.Context) int64 {
 }
 
 // messageRawColumns returns the raw_data column (NULL when over the limit) and its stored size.
-func messageRawColumns(tablePrefix string, limit int64) (string, string) {
+func messageRawColumns(limit int64) (string, string) {
 	rawSize := "length(mr.raw_data)"
-	if tablePrefix == "sqlite_db." {
-		rawSize = "octet_length(mr.raw_data)"
-	}
 	if limit <= 0 {
 		return "mr.raw_data", rawSize
 	}

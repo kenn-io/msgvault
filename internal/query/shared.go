@@ -133,13 +133,9 @@ func directSenderNameExpr() string {
 // Works for both SQLite (nullable phone_number) and DuckDB-over-Parquet
 // (phone_number coerced to empty string at export); NULLIF squashes both forms.
 func participantNameExpr(alias string) string {
-	return participantNameExprInSchema(alias, "")
-}
-
-func participantNameExprInSchema(alias, prefix string) string {
 	return fmt.Sprintf(
 		"COALESCE(NULLIF(TRIM(%s.display_name), ''), NULLIF(%s.phone_number, ''), NULLIF(%s.email_address, ''), %s)",
-		alias, alias, alias, identityindex.ParticipantIdentifierExpr(alias, prefix),
+		alias, alias, alias, identityindex.ParticipantIdentifierExpr(alias, ""),
 	)
 }
 
@@ -152,13 +148,9 @@ func participantNameExprInSchema(alias, prefix string) string {
 // on the participant. mrAlias/pAlias are the message_recipients and
 // participants table aliases (typically "mr" and "p").
 func recipientNameExpr(mrAlias, pAlias string) string {
-	return recipientNameExprInSchema(mrAlias, pAlias, "")
-}
-
-func recipientNameExprInSchema(mrAlias, pAlias, prefix string) string {
 	return fmt.Sprintf(
 		"COALESCE(NULLIF(TRIM(%s.display_name), ''), NULLIF(TRIM(%s.display_name), ''), NULLIF(%s.phone_number, ''), NULLIF(%s, ''), %s, '')",
-		mrAlias, pAlias, pAlias, identityindex.SenderAddressExpr(mrAlias, pAlias), identityindex.ParticipantIdentifierExpr(pAlias, prefix),
+		mrAlias, pAlias, pAlias, identityindex.SenderAddressExpr(mrAlias, pAlias), identityindex.ParticipantIdentifierExpr(pAlias, ""),
 	)
 }
 
@@ -184,9 +176,8 @@ type rebindFunc func(string) string
 func noopRebind(q string) string { return q }
 
 // fetchLabelsForMessageList adds labels to message summaries using a batch query.
-// tablePrefix is "" for direct SQLite or "sqlite_db." for DuckDB's sqlite_scan.
 // rebind rewrites the ? placeholders for the driver in use.
-func fetchLabelsForMessageList(ctx context.Context, db store.SQLReader, rebind rebindFunc, tablePrefix string, messages []MessageSummary) error {
+func fetchLabelsForMessageList(ctx context.Context, db store.SQLReader, rebind rebindFunc, messages []MessageSummary) error {
 	if len(messages) == 0 {
 		return nil
 	}
@@ -208,10 +199,10 @@ func fetchLabelsForMessageList(ctx context.Context, db store.SQLReader, rebind r
 
 		query := fmt.Sprintf(`
 			SELECT ml.message_id, l.name
-			FROM %smessage_labels ml
-			JOIN %slabels l ON l.id = ml.label_id
+			FROM message_labels ml
+			JOIN labels l ON l.id = ml.label_id
 			WHERE ml.message_id IN (%s)
-		`, tablePrefix, tablePrefix, strings.Join(placeholders, ","))
+		`, strings.Join(placeholders, ","))
 
 		if err := func() error {
 			rows, err := db.QueryContext(ctx, rebind(query), ids...)
@@ -239,9 +230,8 @@ func fetchLabelsForMessageList(ctx context.Context, db store.SQLReader, rebind r
 }
 
 // fetchParticipantsForMessageList adds recipients to message summaries using a batch query.
-// tablePrefix is "" for direct SQLite or "sqlite_db." for DuckDB's sqlite_scan.
 // rebind rewrites the ? placeholders for the driver in use.
-func fetchParticipantsForMessageList(ctx context.Context, db store.SQLReader, rebind rebindFunc, tablePrefix string, messages []MessageSummary) error {
+func fetchParticipantsForMessageList(ctx context.Context, db store.SQLReader, rebind rebindFunc, messages []MessageSummary) error {
 	if len(messages) == 0 {
 		return nil
 	}
@@ -254,24 +244,20 @@ func fetchParticipantsForMessageList(ctx context.Context, db store.SQLReader, re
 		placeholders[i] = "?"
 		idToIndex[msg.ID] = i
 	}
-	addressExpr := `COALESCE(NULLIF(p.email_address, ''), NULLIF(p.phone_number, ''), '')`
-	nameExpr := recipientNameExprInSchema("mr", "p", tablePrefix)
-	if tablePrefix == "" {
-		addressExpr = `COALESCE(NULLIF(` + eligibleParticipantEmailExpr("p") + `, ''), NULLIF(` + eligibleParticipantPhoneExpr("p") + `, ''), '')`
-		nameExpr = eligibleRecipientNameExpr("mr", "p")
-	}
+	addressExpr := `COALESCE(NULLIF(` + eligibleParticipantEmailExpr("p") + `, ''), NULLIF(` + eligibleParticipantPhoneExpr("p") + `, ''), '')`
+	nameExpr := eligibleRecipientNameExpr("mr", "p")
 
 	rows, err := db.QueryContext(ctx, rebind(fmt.Sprintf(`
 		SELECT mr.message_id,
 		       mr.recipient_type,
 		       %s,
 		       %s
-		FROM %smessage_recipients mr
-		JOIN %sparticipants p ON p.id = mr.participant_id
+		FROM message_recipients mr
+		JOIN participants p ON p.id = mr.participant_id
 		WHERE mr.message_id IN (%s)
 		  AND mr.recipient_type IN ('to', 'cc', 'bcc')
 		ORDER BY mr.message_id, mr.id
-	`, addressExpr, nameExpr, tablePrefix, tablePrefix, strings.Join(placeholders, ","))), ids...)
+	`, addressExpr, nameExpr, strings.Join(placeholders, ","))), ids...)
 	if err != nil {
 		return err
 	}
@@ -305,15 +291,14 @@ func appendSummaryRecipient(msg *MessageSummary, recipType string, addr Address)
 }
 
 // fetchMessageLabelsDetail fetches labels for a single message detail.
-// tablePrefix is "" for direct SQLite or "sqlite_db." for DuckDB's sqlite_scan.
 // rebind rewrites the ? placeholders for the driver in use.
-func fetchMessageLabelsDetail(ctx context.Context, db store.SQLReader, rebind rebindFunc, tablePrefix string, msg *MessageDetail) error {
-	rows, err := db.QueryContext(ctx, rebind(fmt.Sprintf(`
+func fetchMessageLabelsDetail(ctx context.Context, db store.SQLReader, rebind rebindFunc, msg *MessageDetail) error {
+	rows, err := db.QueryContext(ctx, rebind(`
 		SELECT l.name
-		FROM %smessage_labels ml
-		JOIN %slabels l ON l.id = ml.label_id
+		FROM message_labels ml
+		JOIN labels l ON l.id = ml.label_id
 		WHERE ml.message_id = ?
-	`, tablePrefix, tablePrefix)), msg.ID)
+	`), msg.ID)
 	if err != nil {
 		return err
 	}
@@ -331,33 +316,32 @@ func fetchMessageLabelsDetail(ctx context.Context, db store.SQLReader, rebind re
 }
 
 // fetchParticipantsShared fetches participants for a single message detail.
-// tablePrefix is "" for direct SQLite or "sqlite_db." for DuckDB's sqlite_scan.
 // rebind rewrites the ? placeholders for the driver in use.
-func fetchParticipantsShared(ctx context.Context, db store.SQLReader, rebind rebindFunc, tablePrefix string, msg *MessageDetail) error {
+func fetchParticipantsShared(ctx context.Context, db store.SQLReader, rebind rebindFunc, msg *MessageDetail) error {
 	rows, err := db.QueryContext(ctx, rebind(fmt.Sprintf(`
 		SELECT mr.recipient_type,
 		       COALESCE(NULLIF(`+identityindex.SenderAddressExpr("mr", "p")+`, ''), NULLIF(p.phone_number, ''), ''),
 		       %s
-		FROM %smessage_recipients mr
-		JOIN %sparticipants p ON p.id = mr.participant_id
+		FROM message_recipients mr
+		JOIN participants p ON p.id = mr.participant_id
 		WHERE mr.message_id = ?
 		  AND mr.recipient_type IN ('from', 'to', 'cc', 'bcc')
 		UNION ALL
 		SELECT 'from',
 		       COALESCE(NULLIF(p.email_address, ''), NULLIF(p.phone_number, ''), ''),
 		       COALESCE(%s, '')
-		FROM %smessages m
-		JOIN %sparticipants p ON p.id = m.sender_id
+		FROM messages m
+		JOIN participants p ON p.id = m.sender_id
 		WHERE m.id = ?
 		  AND NOT EXISTS (
 			SELECT 1
-			FROM %smessage_recipients mr_explicit
+			FROM message_recipients mr_explicit
 			WHERE mr_explicit.message_id = m.id
 			  AND mr_explicit.recipient_type = 'from'
 		  )
 	`,
-		recipientNameExprInSchema("mr", "p", tablePrefix), tablePrefix, tablePrefix,
-		participantNameExprInSchema("p", tablePrefix), tablePrefix, tablePrefix, tablePrefix,
+		recipientNameExpr("mr", "p"),
+		participantNameExpr("p"),
 	)), msg.ID, msg.ID)
 	if err != nil {
 		return err
@@ -386,14 +370,13 @@ func fetchParticipantsShared(ctx context.Context, db store.SQLReader, rebind reb
 }
 
 // fetchAttachmentsShared fetches attachments for a single message detail.
-// tablePrefix is "" for direct SQLite or "sqlite_db." for DuckDB's sqlite_scan.
 // rebind rewrites the ? placeholders for the driver in use.
-func fetchAttachmentsShared(ctx context.Context, db store.SQLReader, rebind rebindFunc, tablePrefix string, msg *MessageDetail) error {
-	rows, err := db.QueryContext(ctx, rebind(fmt.Sprintf(`
+func fetchAttachmentsShared(ctx context.Context, db store.SQLReader, rebind rebindFunc, msg *MessageDetail) error {
+	rows, err := db.QueryContext(ctx, rebind(`
 		SELECT id, COALESCE(filename, ''), COALESCE(mime_type, ''), COALESCE(size, 0), COALESCE(content_hash, ''), COALESCE(storage_path, ''), COALESCE(source_attachment_id, '')
-		FROM %sattachments
+		FROM attachments
 		WHERE message_id = ?
-	`, tablePrefix)), msg.ID)
+	`), msg.ID)
 	if err != nil {
 		return err
 	}
@@ -422,7 +405,7 @@ func fetchAttachmentsShared(ctx context.Context, db store.SQLReader, rebind rebi
 	if err := rows.Close(); err != nil {
 		return err
 	}
-	refs, err := store.LoadDocbankAttachmentRefs(ctx, db, rebind, tablePrefix, hashes)
+	refs, err := store.LoadDocbankAttachmentRefs(ctx, db, rebind, "", hashes)
 	if err != nil {
 		return err
 	}
@@ -447,18 +430,17 @@ func attachmentCASPath(contentHash string) string {
 }
 
 // extractBodyFromRawShared extracts text body from compressed MIME data.
-// tablePrefix is "" for direct SQLite or "sqlite_db." for DuckDB's sqlite_scan.
 // rebind rewrites the ? placeholders for the driver in use.
-func extractBodyFromRawShared(ctx context.Context, db store.SQLReader, rebind rebindFunc, tablePrefix string, messageID int64) (string, error) {
+func extractBodyFromRawShared(ctx context.Context, db store.SQLReader, rebind rebindFunc, messageID int64) (string, error) {
 	var compressed []byte
 	var compression sql.NullString
 	var storedBytes int64
 
 	limit := messageByteLimit(ctx)
-	rawColumn, rawSize := messageRawColumns(tablePrefix, limit)
+	rawColumn, rawSize := messageRawColumns(limit)
 	err := db.QueryRowContext(ctx, rebind(fmt.Sprintf(`
-		SELECT %s, mr.compression, %s FROM %smessage_raw mr WHERE mr.message_id = ?
-	`, rawColumn, rawSize, tablePrefix)), messageID).Scan(&compressed, &compression, &storedBytes)
+		SELECT %s, mr.compression, %s FROM message_raw mr WHERE mr.message_id = ?
+	`, rawColumn, rawSize)), messageID).Scan(&compressed, &compression, &storedBytes)
 	if err != nil {
 		return "", err
 	}
@@ -487,19 +469,19 @@ func extractBodyFromRawShared(ctx context.Context, db store.SQLReader, rebind re
 // Returns nil, nil if no original MIME is stored or if the message is an
 // internal deduplication loser (deleted_at). Source-deleted rows remain archive
 // data and are available to raw MIME consumers.
-func getMessageRawShared(ctx context.Context, db store.SQLReader, rebind rebindFunc, tablePrefix string, messageID int64) ([]byte, error) {
+func getMessageRawShared(ctx context.Context, db store.SQLReader, rebind rebindFunc, messageID int64) ([]byte, error) {
 	var compressed []byte
 	var compression sql.NullString
 	var storedBytes int64
 
 	limit := messageByteLimit(ctx)
-	rawColumn, rawSize := messageRawColumns(tablePrefix, limit)
+	rawColumn, rawSize := messageRawColumns(limit)
 	err := db.QueryRowContext(ctx, rebind(fmt.Sprintf(`
 		SELECT %s, mr.compression, %s
-		FROM %smessage_raw mr
-		JOIN %smessages m ON m.id = mr.message_id
+		FROM message_raw mr
+		JOIN messages m ON m.id = mr.message_id
 		WHERE mr.message_id = ? AND mr.raw_format = 'mime' AND %s
-	`, rawColumn, rawSize, tablePrefix, tablePrefix, store.LiveMessagesWhere("m", false))), messageID).Scan(&compressed, &compression, &storedBytes)
+	`, rawColumn, rawSize, store.LiveMessagesWhere("m", false))), messageID).Scan(&compressed, &compression, &storedBytes)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -518,10 +500,9 @@ func getMessageRawShared(ctx context.Context, db store.SQLReader, rebind rebindF
 }
 
 // getMessageByQueryShared retrieves a full message detail by an arbitrary WHERE clause.
-// tablePrefix is "" for direct SQLite or "sqlite_db." for DuckDB's sqlite_scan.
 // rebind rewrites the ? placeholders for the driver in use; it is applied
 // to every sub-query this function dispatches.
-func getMessageByQueryShared(ctx context.Context, db store.SQLReader, rebind rebindFunc, lower func(string) string, tablePrefix string, whereClause string, args ...any) (*MessageDetail, error) {
+func getMessageByQueryShared(ctx context.Context, db store.SQLReader, rebind rebindFunc, lower func(string) string, whereClause string, args ...any) (*MessageDetail, error) {
 	conditions, args := appendSourceFilter([]string{whereClause}, args, "m.", nil, sourcescope.IDs(ctx))
 	whereClause = strings.Join(conditions, " AND ")
 	query := fmt.Sprintf(`
@@ -544,11 +525,11 @@ func getMessageByQueryShared(ctx context.Context, db store.SQLReader, rebind reb
 			m.hidden_text_present,
 			COALESCE(m.is_from_me, FALSE),
 			m.deleted_from_source_at,
-			m.metadata, (SELECT original_start_date FROM %scalendar_events WHERE message_id = m.id)
-		FROM %smessages m
-		LEFT JOIN %sconversations conv ON conv.id = m.conversation_id
+			m.metadata, (SELECT original_start_date FROM calendar_events WHERE message_id = m.id)
+		FROM messages m
+		LEFT JOIN conversations conv ON conv.id = m.conversation_id
 		WHERE %s
-	`, tablePrefix, tablePrefix, tablePrefix, whereClause)
+	`, whereClause)
 
 	var msg MessageDetail
 	var sentAt, receivedAt, deletedAt sql.NullTime
@@ -584,7 +565,7 @@ func getMessageByQueryShared(ctx context.Context, db store.SQLReader, rebind reb
 	msg.ImportedRecords = mailrecords.ImportedFromMetadata(metadata.String)
 	msg.RelatedMessageID = store.RelatedMessageCandidate(msg.ID, msg.MessageType, metadata.String)
 	related := []store.APIMessage{{ID: msg.ID, SourceID: msg.SourceID, MessageType: msg.MessageType, RelatedMessageID: msg.RelatedMessageID}}
-	if err := store.PopulateRelatedMessagesContext(ctx, db, rebind, lower, tablePrefix, related); err != nil {
+	if err := store.PopulateRelatedMessagesContext(ctx, db, rebind, lower, "", related); err != nil {
 		return nil, err
 	}
 	msg.RelatedMessageID = related[0].RelatedMessageID
@@ -609,19 +590,16 @@ func getMessageByQueryShared(ctx context.Context, db store.SQLReader, rebind reb
 	limit := messageByteLimit(ctx)
 	if limit > 0 {
 		sizeExpr := "COALESCE(octet_length(body_text),0)+COALESCE(octet_length(body_html),0)"
-		if tablePrefix == "sqlite_db." {
-			sizeExpr = "COALESCE(octet_length(encode(body_text)),0)+COALESCE(octet_length(encode(body_html)),0)"
-		}
 		bodyColumns := fmt.Sprintf("CASE WHEN %s<=%d THEN body_text END,CASE WHEN %s<=%d THEN body_html END", sizeExpr, limit, sizeExpr, limit)
 		var bodyBytes int64
-		err = db.QueryRowContext(ctx, rebind(fmt.Sprintf("SELECT %s,%s FROM %smessage_bodies WHERE message_id = ?", bodyColumns, sizeExpr, tablePrefix)), msg.ID).Scan(&bodyText, &bodyHTML, &bodyBytes)
+		err = db.QueryRowContext(ctx, rebind(fmt.Sprintf("SELECT %s,%s FROM message_bodies WHERE message_id = ?", bodyColumns, sizeExpr)), msg.ID).Scan(&bodyText, &bodyHTML, &bodyBytes)
 		if err == nil && bodyBytes > limit {
 			return nil, ErrOriginalMessageTooLarge
 		}
 	} else {
-		err = db.QueryRowContext(ctx, rebind(fmt.Sprintf(`
-			SELECT body_text, body_html FROM %smessage_bodies WHERE message_id = ?
-		`, tablePrefix)), msg.ID).Scan(&bodyText, &bodyHTML)
+		err = db.QueryRowContext(ctx, rebind(`
+			SELECT body_text, body_html FROM message_bodies WHERE message_id = ?
+		`), msg.ID).Scan(&bodyText, &bodyHTML)
 	}
 	if err == nil {
 		if bodyText.Valid {
@@ -636,7 +614,7 @@ func getMessageByQueryShared(ctx context.Context, db store.SQLReader, rebind reb
 
 	// If body is empty, try to extract from raw MIME
 	if msg.BodyText == "" && msg.BodyHTML == "" {
-		if body, err := extractBodyFromRawShared(ctx, db, rebind, tablePrefix, msg.ID); err == nil && body != "" {
+		if body, err := extractBodyFromRawShared(ctx, db, rebind, msg.ID); err == nil && body != "" {
 			msg.BodyText = body
 		} else if errors.Is(err, ErrOriginalMessageTooLarge) {
 			return nil, err
@@ -644,17 +622,17 @@ func getMessageByQueryShared(ctx context.Context, db store.SQLReader, rebind reb
 	}
 
 	// Fetch participants
-	if err := fetchParticipantsShared(ctx, db, rebind, tablePrefix, &msg); err != nil {
+	if err := fetchParticipantsShared(ctx, db, rebind, &msg); err != nil {
 		return nil, fmt.Errorf("fetch participants: %w", err)
 	}
 
 	// Fetch labels
-	if err := fetchMessageLabelsDetail(ctx, db, rebind, tablePrefix, &msg); err != nil {
+	if err := fetchMessageLabelsDetail(ctx, db, rebind, &msg); err != nil {
 		return nil, fmt.Errorf("fetch labels: %w", err)
 	}
 
 	// Fetch attachments
-	if err := fetchAttachmentsShared(ctx, db, rebind, tablePrefix, &msg); err != nil {
+	if err := fetchAttachmentsShared(ctx, db, rebind, &msg); err != nil {
 		return nil, fmt.Errorf("fetch attachments: %w", err)
 	}
 

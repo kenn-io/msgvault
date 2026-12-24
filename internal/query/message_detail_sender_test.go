@@ -98,20 +98,6 @@ func TestSQLiteMessageDetailUsesDirectSenderFallback(t *testing.T) {
 	assertMessageDetailSenderFallback(t, NewSQLiteEngine(db))
 }
 
-func TestDuckDBMessageDetailUsesDirectSenderFallback(t *testing.T) {
-	t.Parallel()
-	dbPath, db := seedMessageDetailSenderFixture(t)
-	require.NoError(t, db.Close(), "close SQLite writer")
-
-	engine, err := NewDuckDBEngine(t.Context(), "", dbPath, nil)
-	require.NoError(t, err, "NewDuckDBEngine")
-	t.Cleanup(func() { _ = engine.Close() })
-	if !engine.hasSQLite() {
-		t.Skip("DuckDB sqlite_scanner extension unavailable")
-	}
-	assertMessageDetailSenderFallback(t, engine)
-}
-
 func TestMessageDetailExposesRFCMessageID(t *testing.T) {
 	t.Parallel()
 	dbtest.SkipIfPostgres(t, "SQLite fixtures require SQLite")

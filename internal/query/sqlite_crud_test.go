@@ -2687,7 +2687,7 @@ func TestFetchLabelsForMessageListChunksIDLookups(t *testing.T) {
 	env.AddMessageLabel(messages[0].ID, firstLabel)
 	env.AddMessageLabel(messages[len(messages)-1].ID, lastLabel)
 
-	require.NoError(t, fetchLabelsForMessageList(env.Ctx, env.DB, SQLiteQueryDialect{}.Rebind, "", messages))
+	require.NoError(t, fetchLabelsForMessageList(env.Ctx, env.DB, SQLiteQueryDialect{}.Rebind, messages))
 	assert.Contains(t, messages[0].Labels, "first chunk")
 	assert.Contains(t, messages[len(messages)-1].Labels, "last chunk")
 }
