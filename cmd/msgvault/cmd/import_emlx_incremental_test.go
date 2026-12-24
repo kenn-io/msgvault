@@ -15,6 +15,7 @@ import (
 )
 
 func TestImportEmlxCacheFailurePreservesSuccessfulImport(t *testing.T) {
+	useRealCacheRebuild(t)
 	for _, mode := range []string{"manual", "auto"} {
 		t.Run(mode, func(t *testing.T) {
 			requirements := require.New(t)
@@ -52,6 +53,7 @@ func TestImportEmlxCacheFailurePreservesSuccessfulImport(t *testing.T) {
 }
 
 func TestImportEmlxFailureDoesNotClaimSuccess(t *testing.T) {
+	useRealCacheRebuild(t)
 	home := t.TempDir()
 	sentinel := errors.New("synthetic cache failure")
 	cachebuild.BuildCacheBeforeMessagesExportHook = func() error { return sentinel }
