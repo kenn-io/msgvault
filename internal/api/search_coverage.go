@@ -290,7 +290,7 @@ func (s *Server) resolveSearchCoverageGeneration(
 		return SearchCoverageStale, detail, &generation, fullBuildAvailable && cachedStaleAdvice(detail) == vectorRebuildAdvice
 	case errors.Is(err, vector.ErrIndexBuilding), errors.Is(err, vector.ErrNotEnabled):
 		// An unfinished generation survives a failed pass or a daemon restart.
-		busy := s.embeddingBuildBusy()
+		busy := s.embeddingBuildRequested()
 		if errors.Is(err, vector.ErrNotEnabled) {
 			if !busy {
 				return SearchCoverageUnavailable, "No vector generation has been initialized", nil, true
@@ -300,6 +300,10 @@ func (s *Server) resolveSearchCoverageGeneration(
 		building, buildingErr := backend.BuildingGeneration(ctx)
 		if buildingErr != nil || building == nil {
 			return SearchCoverageUnavailable, "The building vector generation could not be read", nil, false
+		}
+		// A scheduled job can only continue a matching unfinished index.
+		if expectedFingerprint == "" || building.Fingerprint == expectedFingerprint {
+			busy = busy || s.embeddingJobActive()
 		}
 		if !busy {
 			if building.Fingerprint != expectedFingerprint && vector.NewerGenerationPolicy(building.Fingerprint) {
@@ -319,7 +323,9 @@ func (s *Server) resolveSearchCoverageGeneration(
 	}
 }
 
-func (s *Server) embeddingBuildBusy() bool {
+// embeddingBuildRequested reports local setup or a manual build, either of
+// which can create an index.
+func (s *Server) embeddingBuildRequested() bool {
 	s.importMu.Lock()
 	localSetupRunning := s.localSetup.Running
 	s.importMu.Unlock()
@@ -327,9 +333,11 @@ func (s *Server) embeddingBuildBusy() bool {
 		return true
 	}
 	// Manual builds yield the archive gate to sync between batches.
-	if runner, ok := s.store.(interface{ EmbeddingsBuildRunning() bool }); ok && runner.EmbeddingsBuildRunning() {
-		return true
-	}
+	runner, ok := s.store.(interface{ EmbeddingsBuildRunning() bool })
+	return ok && runner.EmbeddingsBuildRunning()
+}
+
+func (s *Server) embeddingJobActive() bool {
 	var status vector.EmbeddingStatus
 	s.setEmbeddingSchedulerState(&status)
 	return status.Job.State != "idle"

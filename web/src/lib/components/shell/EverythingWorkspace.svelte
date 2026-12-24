@@ -667,8 +667,12 @@
       coverageRetryRevision += 1;
       return;
     }
+    const status = session.coverage?.status ?? 'unavailable';
+    if (session.coverage) {
+      session.coverage = { ...session.coverage, status: 'initializing', detail: 'A semantic index build is in progress', actions: [] };
+    }
     try {
-      await api.runCoverageAction(action, session.coverage?.status ?? 'unavailable');
+      await api.runCoverageAction(action, status);
       coverageRetryRevision += 1;
     } catch (cause) {
       session.coverage = {

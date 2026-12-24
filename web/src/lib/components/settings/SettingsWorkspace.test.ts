@@ -1316,15 +1316,39 @@ it('marks failed coverage refreshes unavailable without hiding Overview', async 
   expect(within(features).getByText('Source sync')).toBeDefined();
 });
 
+it('follows an index build started and ended elsewhere', async () => {
+  let running = false;
+  let failed = false;
+  const run = (state: 'running' | 'failed') => ({ id: 'run-1', kind: 'message_embedding' as const, lane: 'messages' as const, state, started_at: '2026-01-01T00:00:00Z', counters: [] });
+  const { client, operationsController, onStatusChange } = fixture(settingsDoc(), request => {
+    if (request.url.endsWith('/operations/status')) {
+      return Response.json({ lanes: lanes(lane('message_embedding', running ? { active: run('running') } : failed ? { latest: run('failed') } : {})) });
+    }
+    if (request.url.includes('/search/coverage')) {
+      return Response.json({ eligible_count: 10, embedded_count: 0, percentage: 0, cache_revision: 'cache-1', status: running ? 'initializing' : 'unavailable', actions: running ? [] : ['build_index'] });
+    }
+  });
+  render(SettingsWorkspace, { client, operationsController, onStatusChange });
+  const name = 'Build index, Search by meaning';
+  await screen.findByRole('button', { name });
+  running = true;
+  await operationsController.refreshStatus(true);
+  await waitFor(() => expect(screen.queryByRole('button', { name })).toBeNull());
+  running = false;
+  failed = true;
+  await operationsController.refreshStatus(true);
+  await screen.findByRole('button', { name });
+});
+
 it.each([
   { name: 'Search by meaning', kind: 'message_embedding' as const, path: '/embeddings/status', status: { ...embeddingStatus, current: 2, pending: 8 } },
   { name: 'Visual search', kind: 'visual_embedding' as const, path: '/multimodal/status', status: { ...visualStatus, current: 2 } },
 ])('clears $name progress when a refresh fails over the network', async ({ name, kind, path, status }) => {
-  let reads = 0;
+  let offline = false;
   const { client, operationsController, onStatusChange } = fixture(settingsDoc(), request => {
     if (request.url.endsWith('/operations/status')) return Response.json({ lanes: lanes(lane(kind, { active: { id: 'run-1', kind, lane: lane(kind).lane, state: 'running', started_at: '2026-01-01T00:00:00Z', counters: [] } })) });
     if (request.url.endsWith(path)) {
-      if (++reads > 1) throw new TypeError('Failed to fetch');
+      if (offline) throw new TypeError('Failed to fetch');
       return Response.json(status);
     }
   });
@@ -1332,6 +1356,7 @@ it.each([
   await screen.findByRole('list', { name: 'Features' });
   const row = document.querySelector<HTMLElement>(`[data-feature="${kind}"]`)!;
   await within(row).findByText('Building 2 of 10');
+  offline = true;
   await fireEvent.click(screen.getByRole('button', { name: 'Refresh feature status' }));
   expect(await within(row).findByText('Running')).toBeDefined();
   expect(within(row).queryByText('Building 2 of 10')).toBeNull();

@@ -783,6 +783,8 @@ describe('EverythingWorkspace', () => {
     window.history.replaceState(null, '', `/?explore=${encodeURIComponent(JSON.stringify({ workspace: 'everything' }))}`);
     const requests: Request[] = [];
     let coverageCalls = 0;
+    let finishBuild!: (response: Response) => void;
+    const pendingBuild = new Promise<Response>((resolve) => { finishBuild = resolve; });
     const fetchFn = vi.fn<typeof fetch>(async (input) => {
       const request = input instanceof Request ? input : new Request(input);
       requests.push(request);
@@ -796,11 +798,7 @@ describe('EverythingWorkspace', () => {
           cache_revision: 'cache-1', actions: coverageCalls === 1 ? ['build_index'] : []
         });
       }
-      if (path.endsWith('/cli/run')) {
-        return new Response(`${JSON.stringify({ type: 'complete' })}\n`, {
-          headers: { 'Content-Type': 'application/x-ndjson' }
-        });
-      }
+      if (path.endsWith('/cli/run')) return pendingBuild;
       return Response.json(exploreResponse());
     });
     const state = new ExploreState(window);
@@ -815,6 +813,11 @@ describe('EverythingWorkspace', () => {
 
     await fireEvent.click(screen.getByRole('button', { name: 'Build index' }));
     await fireEvent.click(screen.getByRole('button', { name: 'Confirm full rebuild' }));
+    await screen.findByText('A semantic index build is in progress');
+    expect(screen.queryByRole('button', { name: 'Build index' })).toBeNull();
+    finishBuild(new Response(`${JSON.stringify({ type: 'complete' })}\n`, {
+      headers: { 'Content-Type': 'application/x-ndjson' }
+    }));
     await screen.findByText('Semantic index: 100% of 2 items.');
 
     expect(coverageCalls).toBe(2);

@@ -287,9 +287,14 @@
 
   // Refresh index counts when a build starts or ends.
   let statusRevision = $state(0);
+  // Changes when a build starts or ends elsewhere, such as in another tab.
+  const messageRun = $derived.by(() => {
+    const found = lanes.find(lane => lane.kind === 'message_embedding');
+    return [found?.active?.id, found?.latest?.id, found?.latest?.state].join();
+  });
   $effect(() => {
     if (activeCategory !== 'overview' && !(activeCategory === 'search' && searchTabRow)) return;
-    void [statusRevision, Object.keys(building)];
+    void [statusRevision, messageRun, Object.keys(building)];
     const controller = new AbortController();
     void createExploreAPI(client).coverage([], controller.signal)
       .catch(() => ({ status: 'unavailable' as const, actions: [] }))
