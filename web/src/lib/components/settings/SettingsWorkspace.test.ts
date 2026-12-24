@@ -2008,3 +2008,11 @@ it('refreshes the provider notice after saving an API key', async () => {
   await fireEvent.click(screen.getByRole('button', { name: 'Save API key for primary' }));
   await screen.findByText('Needs consent.');
 });
+
+it('offers no API key for a provider that has no key state', async () => {
+  const doc = settingsDoc({ person_enrichment_providers: [{ ...primaryProvider, credential: undefined }] });
+  const { client, operationsController, onStatusChange } = fixture(doc);
+  render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'people_catalog' });
+  await screen.findByRole('article', { name: 'primary' });
+  expect(screen.queryByRole('button', { name: 'Add API key for primary' })).toBeNull();
+});

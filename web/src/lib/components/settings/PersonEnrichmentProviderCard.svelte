@@ -157,19 +157,22 @@
   {#if provider.notice}
     <div class="provider-notice"><InlineNotice tone="warning" message={provider.notice} /></div>
   {/if}
-  <div class="field" aria-label={`${provider.name} credential`}>
-    <span>API key</span>
-    <ProviderCredentialControl
-      {client}
-      credentialID={provider.credential_id}
-      label={`API key for ${provider.name}`}
-      credentialState={provider.credential}
-      {credentialETag}
-      disabledReason={endpointDirty ? 'Save provider settings first before changing this credential.' : ''}
-      onSaved={onCredentialSaved}
-      onConflict={onCredentialConflict}
-    />
-  </div>
+  <!-- A bad name or endpoint comes with no key state, and no key can be saved for it. -->
+  {#if provider.credential}
+    <div class="field" aria-label={`${provider.name} credential`}>
+      <span>API key</span>
+      <ProviderCredentialControl
+        {client}
+        credentialID={provider.credential_id}
+        label={`API key for ${provider.name}`}
+        credentialState={provider.credential}
+        {credentialETag}
+        disabledReason={endpointDirty ? 'Save provider settings first before changing this credential.' : ''}
+        onSaved={onCredentialSaved}
+        onConflict={onCredentialConflict}
+      />
+    </div>
+  {/if}
   {#if fieldsReady}
     <div class="field target-fields" role="group" aria-labelledby={`provider-${provider.name}-fields`}>
       <span id={`provider-${provider.name}-fields`}>Fields it may fill in</span>
