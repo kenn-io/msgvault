@@ -10,6 +10,7 @@ import (
 	"github.com/mattn/go-sqlite3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/query/querydialect"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil/dbtest"
@@ -17,7 +18,7 @@ import (
 
 // Wrapping the dialect selects the historical scan path without changing its
 // SQL semantics. EXPLAIN separately proves the other engine uses trigram MATCH.
-type metadataScanDialect struct{ SQLiteQueryDialect }
+type metadataScanDialect struct{ querydialect.SQLite }
 
 func metadataSearchDB(tb testing.TB) *sql.DB {
 	tb.Helper()
@@ -41,7 +42,7 @@ func metadataSearchDB(tb testing.TB) *sql.DB {
 
 // searchResultsSQL is the SQL executeSearchQuery runs on SQLite.
 func searchResultsSQL(pageSource, whereClause string) string {
-	engine := &SQLiteEngine{dialect: SQLiteQueryDialect{}}
+	engine := &SQLiteEngine{dialect: querydialect.SQLite{}}
 	page, _ := engine.pageIDs(pageSource, whereClause, newestFirstOrder, nil, 0, 0)
 	return searchPageSQL(page)
 }
@@ -66,7 +67,7 @@ func TestMetadataSearchIndexedPlan(t *testing.T) {
 			assert.Contains(plan, "source_id=? AND rowid=?")
 		}
 	}
-	for _, q := range []*search.Query{search.Parse("after:2024-01-01 needle"), search.Parse("from:contact@example.org needle"), search.Parse("conversation_id:1 needle"), {TextTerms: []string{"ee"}}} {
+	for _, q := range []*search.Query{search.Parse("after:2024-01-01 needle"), search.Parse("from:contact@example.org needle"), search.Parse("conversation_id:1 needle"), {TextTerms: []string{"ee"}}, {TextTerms: []string{"e\u0301x"}}} {
 		assert.NotContains(metadataPlan(t, e, q), "messages_metadata_fts VIRTUAL TABLE INDEX")
 	}
 }

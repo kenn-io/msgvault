@@ -5,6 +5,7 @@ import (
 	scopejson "encoding/json/v2"
 	"errors"
 	"fmt"
+	"net/mail"
 	"slices"
 	"strings"
 	"time"
@@ -411,6 +412,11 @@ func textAggregateQuery(viewType query.TextViewType, opts query.TextAggregateOpt
 		SearchQuery:     optionalString(opts.SearchQuery),
 		After:           optionalTimeRFC3339(opts.After),
 		Before:          optionalTimeRFC3339(opts.Before),
+		ContactPhone:    optionalString(opts.Drill.ContactPhone),
+		ContactName:     optionalString(opts.Drill.ContactName),
+		SourceType:      optionalString(opts.Drill.SourceType),
+		Label:           optionalString(opts.Drill.Label),
+		TimePeriod:      optionalString(opts.Drill.TimePeriod),
 	}
 }
 
@@ -584,12 +590,18 @@ func queryAttachmentFromGenerated(att *generated.AttachmentInfo) *query.Attachme
 	}
 }
 
+func senderEmail(email, name, from string) string {
+	if email != "" || name != "" || from == "" {
+		return email
+	}
+	if addr, err := mail.ParseAddress(from); err == nil {
+		return addr.Address
+	}
+	return ""
+}
+
 func querySummaryFromAPIMessage(msg store.APIMessage, recipients *generated.MessageRecipients) query.MessageSummary {
 	to, cc, bcc := messageRecipients(&msg, recipients)
-	fromEmail := msg.FromEmail
-	if fromEmail == "" {
-		fromEmail = msg.From
-	}
 	return query.MessageSummary{
 		ID:                   msg.ID,
 		SourceID:             msg.SourceID,
@@ -598,7 +610,7 @@ func querySummaryFromAPIMessage(msg store.APIMessage, recipients *generated.Mess
 		SourceConversationID: msg.SourceConversationID,
 		Subject:              msg.Subject,
 		MessageType:          msg.MessageType,
-		FromEmail:            fromEmail,
+		FromEmail:            senderEmail(msg.FromEmail, msg.FromName, msg.From),
 		FromName:             msg.FromName,
 		FromPhone:            msg.FromPhone,
 		To:                   to,
@@ -857,7 +869,7 @@ func apiMessageFromAddress(msg *store.APIMessage) []query.Address {
 		identifier = msg.FromPhone
 	}
 	if identifier == "" {
-		identifier = msg.From
+		identifier = senderEmail("", msg.FromName, msg.From)
 	}
 	if identifier == "" && msg.FromName == "" {
 		return nil
@@ -1562,8 +1574,13 @@ func (e *Engine) GetTextStats(ctx context.Context, opts query.TextStatsOptions) 
 	resp, err := APIResponse(e.store, func(client *apiclient.Client) (*generated.GetTextStatsResp, error) {
 		return client.GetTextStatsWithResponse(ctx, &generated.GetTextStatsRequestOptions{
 			Query: &generated.GetTextStatsQuery{
-				SourceID:    copyInt64(opts.SourceID),
-				SearchQuery: optionalString(opts.SearchQuery),
+				SourceID:     copyInt64(opts.SourceID),
+				SearchQuery:  optionalString(opts.SearchQuery),
+				ContactPhone: optionalString(opts.Drill.ContactPhone),
+				ContactName:  optionalString(opts.Drill.ContactName),
+				SourceType:   optionalString(opts.Drill.SourceType),
+				Label:        optionalString(opts.Drill.Label),
+				TimePeriod:   optionalString(opts.Drill.TimePeriod),
 			},
 		})
 	})
