@@ -985,7 +985,7 @@ func (m *Model) maybeLoadMoreMessages() tea.Cmd {
 
 	// If total loaded messages isn't a multiple of the page size,
 	// the last page was short — we've reached the end of the data.
-	if len(m.messages)%messageListPageSize != 0 {
+	if len(m.messages)%m.messagePageSize() != 0 {
 		return nil
 	}
 

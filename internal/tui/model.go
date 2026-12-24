@@ -2,6 +2,7 @@
 package tui
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -453,7 +454,9 @@ type Model struct {
 	filters contentFilters
 
 	// Pagination config
-	pageSize int // Rows visible per page
+	pageSize         int // Rows visible per page
+	searchBatchSize  int // Search results per request, zero uses searchPageSize.
+	messageBatchSize int // Messages per request, zero uses messageListPageSize.
 
 	// Modal state
 	modal            modalType
@@ -1037,6 +1040,7 @@ func (m Model) loadSearch(queryStr string) tea.Cmd {
 // loadSearchWithOffset executes the search query with pagination.
 func (m Model) loadSearchWithOffset(queryStr string, offset int, appendResults bool) tea.Cmd {
 	requestID := m.searchRequestID
+	limit := cmp.Or(m.searchBatchSize, searchPageSize)
 	presentationGeneration := m.presentationGeneration
 	modeLabel := "fast"
 	switch m.searchMode {
@@ -1086,7 +1090,7 @@ func (m Model) loadSearchWithOffset(queryStr string, offset int, appendResults b
 			switch m.searchMode {
 			case actions.SearchModeFast:
 				// Fast search: single-scan with temp table materialization
-				result, fastErr := m.engine.SearchFastWithStats(ctx, q, queryStr, searchFilter, m.viewType, searchPageSize, offset)
+				result, fastErr := m.engine.SearchFastWithStats(ctx, q, queryStr, searchFilter, m.viewType, limit, offset)
 				if fastErr == nil {
 					results = result.Messages
 					totalCount = result.TotalCount
@@ -1098,7 +1102,7 @@ func (m Model) loadSearchWithOffset(queryStr string, offset int, appendResults b
 			case actions.SearchModeDeep:
 				// Deep search returns results and header metrics from one complete
 				// view filter so names, conversations, and empty buckets stay scoped.
-				result, deepErr := m.engine.SearchDeepWithStats(ctx, q, searchFilter, searchPageSize, offset)
+				result, deepErr := m.engine.SearchDeepWithStats(ctx, q, searchFilter, limit, offset)
 				if deepErr == nil {
 					results = result.Messages
 					totalCount = result.TotalCount
@@ -1122,7 +1126,7 @@ func (m Model) loadSearchWithOffset(queryStr string, offset int, appendResults b
 				result, semanticErr := m.semanticSearch.SearchSemanticMessages(ctx, query.SemanticMessageSearchRequest{
 					Query:  queryStr,
 					Filter: searchFilter,
-					Limit:  searchPageSize,
+					Limit:  limit,
 					Offset: offset,
 				})
 				err = semanticErr
@@ -1225,6 +1229,10 @@ func (m Model) buildMessageFilter() query.MessageFilter {
 	return filter
 }
 
+func (m Model) messagePageSize() int {
+	return cmp.Or(m.messageBatchSize, messageListPageSize)
+}
+
 // loadMessages fetches messages based on current filter (first page).
 func (m Model) loadMessages() tea.Cmd {
 	return m.loadMessagesWithOffset(0, false)
@@ -1241,7 +1249,7 @@ func (m Model) loadMessagesWithOffset(offset int, appendMode bool) tea.Cmd {
 	load = safeCmdWithPanic(
 		func() tea.Msg {
 			filter := m.buildMessageFilter()
-			filter.Pagination.Limit = messageListPageSize
+			filter.Pagination.Limit = m.messagePageSize()
 			filter.Pagination.Offset = offset
 
 			start := time.Now()
