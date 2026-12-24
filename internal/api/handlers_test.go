@@ -50,6 +50,7 @@ import (
 	"go.kenn.io/msgvault/internal/opserr"
 	"go.kenn.io/msgvault/internal/personenrichment"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/bodycontext"
 	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/query/querytest"
 	"go.kenn.io/msgvault/internal/scheduler"
@@ -7174,7 +7175,7 @@ func TestHandleDeepSearchScopeValidation(t *testing.T) {
 			engine: &bodySearchTestEngine{
 				MockEngine: &querytest.MockEngine{},
 				searchMessageBodiesFunc: func(context.Context, *search.Query, int, int) ([]query.MessageSummary, error) {
-					return nil, fmt.Errorf("%w: supports at most 32 free-text terms", query.ErrMessageBodySearchInvalidQuery)
+					return nil, fmt.Errorf("%w: supports at most 32 free-text terms", bodycontext.ErrInvalidQuery)
 				},
 			},
 			wantStatus: http.StatusBadRequest,
@@ -7199,7 +7200,7 @@ func TestHandleDeepSearchBodyReadinessErrorIsActionable(t *testing.T) {
 	engine := &bodySearchTestEngine{
 		MockEngine: &querytest.MockEngine{},
 		searchMessageBodiesFunc: func(context.Context, *search.Query, int, int) ([]query.MessageSummary, error) {
-			return nil, fmt.Errorf("%w: run 'msgvault rebuild-fts' or complete the FTS backfill", query.ErrMessageBodySearchIndexStale)
+			return nil, fmt.Errorf("%w: run 'msgvault rebuild-fts' or complete the FTS backfill", bodycontext.ErrIndexStale)
 		},
 	}
 	srv := newTestServerWithEngine(t, engine)

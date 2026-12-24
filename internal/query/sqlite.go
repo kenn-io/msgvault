@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/identityindex"
+	"go.kenn.io/msgvault/internal/query/bodycontext"
 	"go.kenn.io/msgvault/internal/query/parquetviews"
 	"go.kenn.io/msgvault/internal/query/querydialect"
 	"go.kenn.io/msgvault/internal/search"
@@ -2610,7 +2611,7 @@ func (e *SQLiteEngine) SearchMessageBodies(ctx context.Context, q *search.Query,
 	if q == nil || len(q.TextTerms) == 0 {
 		return nil, errors.New("message body search requires at least one free-text term")
 	}
-	if err := validateMessageBodyContextQuery(q.TextTerms); err != nil {
+	if err := bodycontext.ValidateQuery(q.TextTerms); err != nil {
 		return nil, err
 	}
 	if !e.hasFTSTable(ctx) {
@@ -2622,7 +2623,7 @@ func (e *SQLiteEngine) SearchMessageBodies(ctx context.Context, q *search.Query,
 			return nil, fmt.Errorf("check message body search index readiness: %w", err)
 		}
 		if !ready {
-			return nil, fmt.Errorf("%w: run 'msgvault rebuild-fts' or complete the FTS backfill, then retry", ErrMessageBodySearchIndexStale)
+			return nil, fmt.Errorf("%w: run 'msgvault rebuild-fts' or complete the FTS backfill, then retry", bodycontext.ErrIndexStale)
 		}
 	}
 
@@ -2651,7 +2652,15 @@ func (e *SQLiteEngine) SearchMessageBodies(ctx context.Context, q *search.Query,
 	if err != nil {
 		return nil, err
 	}
-	if err := e.attachMessageBodySearchContexts(ctx, results, q.TextTerms); err != nil {
+	ids := make([]int64, len(results))
+	for i := range results {
+		ids[i] = results[i].ID
+	}
+	reader := bodycontext.Reader{Dialect: e.dialect, QueryContext: e.queryContext}
+	if err := reader.Extract(ctx, ids, q.TextTerms, func(i int, snippets []string, truncated bool) {
+		results[i].BodyContextSnippets = snippets
+		results[i].BodyContextSnippetsTruncated = truncated
+	}); err != nil {
 		return nil, fmt.Errorf("extract message body contexts: %w", err)
 	}
 	return &SearchFastResult{Messages: results}, nil

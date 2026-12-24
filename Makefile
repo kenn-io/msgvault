@@ -189,6 +189,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/postgresprofile \
 	./internal/provideridentity \
 	./internal/query \
+	./internal/query/bodycontext \
 	./internal/query/querytest \
 	./internal/query/querydialect \
 	./internal/recordingref \

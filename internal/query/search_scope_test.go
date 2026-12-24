@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/bodycontext"
 	"go.kenn.io/msgvault/internal/query/querydialect"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/sourcescope"
@@ -320,7 +321,7 @@ func TestSearchMessageBodies_PostgreSQLRejectsStaleLayout(t *testing.T) {
 		t.Context(),
 		&search.Query{TextTerms: []string{"stalecheck"}}, 50, 0)
 	require.Error(err, "stale body search must fail closed")
-	require.ErrorIs(err, query.ErrMessageBodySearchIndexStale)
+	require.ErrorIs(err, bodycontext.ErrIndexStale)
 	assert.Contains(err.Error(), "rebuild-fts")
 	assert.Contains(err.Error(), "backfill")
 }
@@ -350,7 +351,7 @@ func TestSearchMessageBodies_RejectsCanonicalBodyIndexMismatch(t *testing.T) {
 		t.Context(),
 		&search.Query{TextTerms: []string{"oldneedle"}}, 50, 0)
 	require.Error(err, "body/index mismatch must fail closed")
-	require.ErrorIs(err, query.ErrMessageBodySearchIndexStale)
+	require.ErrorIs(err, bodycontext.ErrIndexStale)
 }
 
 func TestSearchMessageBodies_ValidatesTermsBeyondSnippetCap(t *testing.T) {
@@ -378,7 +379,7 @@ func TestSearchMessageBodies_ValidatesTermsBeyondSnippetCap(t *testing.T) {
 		TextTerms: []string{"one", "two", "three", "four", "five", "six"},
 	}, 50, 0)
 	require.Error(err, "a non-rendered query group must not hide a stale hit")
-	require.ErrorIs(err, query.ErrMessageBodySearchIndexStale)
+	require.ErrorIs(err, bodycontext.ErrIndexStale)
 }
 
 func TestSearchMessageBodies_SQLiteOversizedBodyDoesNotPoisonFollowingHit(t *testing.T) {
@@ -444,7 +445,7 @@ func TestSearchMessageBodies_LimitedHitDoesNotMaskAnotherStaleHit(t *testing.T) 
 		t.Context(),
 		&search.Query{TextTerms: []string{"needle marker"}}, 50, 0)
 	require.Error(err, "a limited valid hit must not excuse a separate stale hit")
-	require.ErrorIs(err, query.ErrMessageBodySearchIndexStale)
+	require.ErrorIs(err, bodycontext.ErrIndexStale)
 }
 
 func TestSearchMessageBodies_PhraseGrouping(t *testing.T) {

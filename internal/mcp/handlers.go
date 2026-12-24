@@ -24,6 +24,7 @@ import (
 	"go.kenn.io/msgvault/internal/personscope"
 	personresolver "go.kenn.io/msgvault/internal/personscope/resolver"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/bodycontext"
 	"go.kenn.io/msgvault/internal/query/readonly"
 	"go.kenn.io/msgvault/internal/savedview"
 	"go.kenn.io/msgvault/internal/search"
@@ -630,9 +631,9 @@ func bodySearchError(err error) (*toolResult, error) {
 	switch {
 	case errors.Is(err, query.ErrMessageBodySearchUnavailable):
 		return toolErrorResult("search failed: exact message body search is unavailable"), nil
-	case errors.Is(err, query.ErrMessageBodySearchIndexStale):
+	case errors.Is(err, bodycontext.ErrIndexStale):
 		return toolErrorResult("search failed: message body search index layout is stale"), nil
-	case errors.Is(err, query.ErrMessageBodySearchInvalidQuery):
+	case errors.Is(err, bodycontext.ErrInvalidQuery):
 		return toolErrorResult("search failed: invalid message body search query"), nil
 	default:
 		if result := translateDaemonRequestError(err); result != nil {
