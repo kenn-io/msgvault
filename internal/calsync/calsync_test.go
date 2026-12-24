@@ -1380,4 +1380,16 @@ func TestFull_EventReturningAfterDeletionIsCurrentAgain(t *testing.T) {
 	require.NoError(err)
 	back, _ := getMsg(t, st, src.ID, "e2")
 	assert.False(t, back.deletedFromSource.Valid, "event returned by a later sync is no longer marked deleted")
+
+	// The same holds for an event msgvault writes through before the next sync.
+	m.FullEvents["primary"] = [][]gcal.Event{{timedEvent("e1", "First")}}
+	m.FullSyncToken["primary"] = "T4"
+	_, err = s.Full(t.Context())
+	require.NoError(err)
+	gone, _ = getMsg(t, st, src.ID, "e2")
+	require.True(gone.deletedFromSource.Valid)
+	_, err = s.PersistEvent(t.Context(), gcal.Calendar{ID: "primary", AccessRole: "owner"}, timedEvent("e2", "Second, restored"))
+	require.NoError(err)
+	restored, _ := getMsg(t, st, src.ID, "e2")
+	assert.False(t, restored.deletedFromSource.Valid, "event written through after a deletion mark is current again")
 }
