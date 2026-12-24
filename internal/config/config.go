@@ -611,6 +611,7 @@ const (
 	// effective default is one number wherever the policy is resolved.
 	DefaultChatMaxMediaBytes       int64         = attachmentpolicy.DefaultChatMaxBytes
 	DefaultDiscordMaxMediaBytes    int64         = 50 << 20
+	DefaultTelegramMaxMediaBytes   int64         = 8 << 20
 	DefaultDiscordEditRescanWindow time.Duration = 7 * 24 * time.Hour
 
 	// DefaultMediaMaxParticipants is the participant cap applied to Beeper,
@@ -2044,6 +2045,22 @@ type TelegramConfig struct {
 	Chats        []string `toml:"chats"`
 	ExcludeChats []string `toml:"exclude_chats"`
 	Channels     bool     `toml:"channels"`
+	// Media toggles media download (nil/absent = disabled).
+	Media *bool `toml:"media"`
+	// MaxMediaMB caps individual media downloads in MiB (0 = 8).
+	MaxMediaMB int `toml:"max_media_mb"`
+}
+
+// MediaEnabled reports whether media download is on (default false).
+func (t TelegramConfig) MediaEnabled() bool {
+	return t.Media != nil && *t.Media
+}
+
+// MediaPolicy resolves the [telegram] media settings. Telegram has no scope
+// or participant limit, so only media and max_media_mb apply.
+func (t TelegramConfig) MediaPolicy() attachmentpolicy.Policy {
+	media := t.MediaEnabled()
+	return resolveMediaPolicy(&media, "", 0, t.MaxMediaMB, DefaultTelegramMaxMediaBytes, MediaAccountConfig{}, false)
 }
 
 // SlackConfig configures Slack workspace archive sources ([slack] table).
@@ -2248,6 +2265,7 @@ func (c *Config) validateMediaPolicies() error {
 		{name: "teams", policy: c.Teams.MediaPolicy(""), providerMaxMB: c.Teams.MaxMediaMB,
 			accountMaxMedia: mediaAccountMaximums(c.Teams.AccountsConfig)},
 		{name: "imessage", policy: c.IMessage.MediaPolicy(), providerMaxMB: c.IMessage.MaxMediaMB},
+		{name: "telegram", policy: c.Telegram.MediaPolicy(), providerMaxMB: c.Telegram.MaxMediaMB},
 	}
 	for _, provider := range providers {
 		if !validMaxMediaMB(provider.providerMaxMB) {

@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-14"
+last_edited: "2026-12-22"
 title: Web UI & API Server
 description: Daemon-served analytical Web UI and REST API for your msgvault archive, with optional background sync scheduling.
 ---
@@ -233,7 +233,9 @@ limits, notification behavior, and reconciliation instructions.
 The API publishes its generated OpenAPI contract at `/openapi.json`.
 `msgvault openapi` prints the checked-in contract without starting a daemon or
 opening an archive. OpenAPI `info.version` is the **API schema version**;
-it is separate from the binary release version. The current schema is **5.88.0**.
+it is separate from the binary release version. The current schema is **5.131.0**.
+
+Schema 5.131.0 adds `local` to visual attachment status, which is true when the built-in model indexes attachments on the daemon's computer.
 
 Schema 5.118.0 adds `needs_sign_in` to source status and `POST /api/v1/mail-sign-in/reconnect` and `POST /api/v1/mail-sign-in/callback`, which [reconnect a Gmail source](#mail-sign-in).
 
@@ -399,7 +401,7 @@ Schema 3.33.0 adds the read-only [person tier preview](#get-apiv1peopletiers) an
 
 Schema 3.34.0 adds `calls_short` and `calls_long`, the answered-call counts, to person tier signals.
 
-Schema 3.28.0 adds `calendar` to `GET /messages/{id}` and the CLI message route for calendar events: `status`, `sequence`, `start`, `end`, `all_day`, `time_zone`, and `ical_uid`. A field is `null` when the stored event does not carry it, such as a cancellation recorded before any details were seen. Calendar sync does not store a `sequence` of 0, so a `null` sequence usually means 0.
+Schema 3.28.0 adds `calendar` to `GET /messages/{id}` and the CLI message route for calendar events: `status`, `sequence`, `start`, `end`, `all_day`, `time_zone`, and `ical_uid`. A field is `null` when the stored event does not carry it, such as a cancellation recorded before any details were seen. A cancelled all-day occurrence without a start of its own reports its original date as `start`, with `all_day: true`. Calendar sync does not store a `sequence` of 0, so a `null` sequence usually means 0.
 
 Schema 3.30.0 adds `hidden_text_present` to message details and search rows. It is a best-effort flag: true means the stored HTML likely hides readable text, and false does not guarantee that text is visible.
 
@@ -1289,7 +1291,9 @@ For older versions, when citation order cannot be accounted for exactly,
 `evidence_ordinals` is empty and a client falls back to the whole `evidence`
 array rather than guessing a citation. `evidence` lists the
 archive items the brief used as a whole, with `evidence_supported: false` once a
-later status event invalidates an item's source. `dropped_item_count` counts the
+later status event invalidates an item's source. Email citations also report
+`false` in any version if verified email is off or the receiver is no longer
+pinned for that source. `dropped_item_count` counts the
 structured items msgvault refused. Responses set `Cache-Control: no-store`, and
 a brief can include short evidence-backed event and outcome quotes. The
 boundary contains retained event source references, the admission watermark,
@@ -1356,8 +1360,9 @@ no request body.
 `brief_version` is the version the attempt stored, or `0` when it stored none.
 `brief_failure_class` names a brief-generation failure when the overall attempt
 succeeded, and it can also be empty with version `0`: having no eligible
-evidence is a successful attempt that produces no brief, as with an email-only
-person. The forced run bypasses the minimum interval and the new-activity check,
+evidence is a successful attempt that produces no brief. This can happen for
+an email-only contact when [verified email](configuration.md#peoplesweepbrief)
+is off. The forced run bypasses the minimum interval and the new-activity check,
 but still requires enrollment, a consented provider profile with
 `allow_sensitive = true`, and available budget. It spends provider budget on
 every call it makes, and when a person's cursors are already caught up, it may
@@ -1374,10 +1379,11 @@ Before running, generation checks for these conditions:
 | `409` | `person_brief_busy` | Another worker holds the person's sweep lease; retry after it finishes |
 | `503` | `brief_generation_unavailable` | The daemon started without the people sweep worker, for example with `[people.sweep] enabled = false` |
 
-Briefs use only supported chat and text-message sources within
-`conversation_text`; email, meeting transcripts, documents, and owner-authored
-messages are excluded. A scheduled sweep skips brief generation if the profile
-does not permit its sources or sensitive content.
+Briefs use supported chat and text messages within `conversation_text`.
+Email in that lane requires [`verified_email`](configuration.md#peoplesweepbrief)
+and verification by a pinned receiver. Meeting transcripts, documents, and
+owner-authored messages stay excluded. A scheduled sweep skips brief generation
+if the profile does not permit its sources or sensitive content.
 
 After enabling sweeps or changing the selected provider, restart the daemon.
 Manual brief generation uses the configuration loaded at startup.
@@ -3652,10 +3658,21 @@ Gmail and Microsoft Graph mail subset that can be staged, and the difference is
 the number of items staging skips. A chat conversation counts as one item.
 
 `unavailable_actions` lists actions this selection does not support. A
-`stage_deletion` entry means nothing in the selection can be deleted from its
-source, so staging fails with `409 selection_not_deletable`. A selection that
-mixes deletable and non-deletable items omits that entry: staging takes the
-deletable subset and reports the rest as skipped.
+`stage_deletion` entry means staging this selection would fail, for one of
+three reasons:
+
+- The selection matches no items. Staging returns `400 no_messages_matched`.
+  The `reason` is the same as when nothing can be deleted.
+- The selection matches items, but none can be deleted from their source.
+  Staging returns `409 selection_not_deletable`.
+- The deletable items come from more than one account. Staging returns
+  `400 multi_account_selection`. The `reason` is `multi_account_selection:`
+  followed by the account names, such as
+  `multi_account_selection:home@example.com (gmail), work@example.com (msmail)`. Add a filter for
+  one account and run preflight again.
+
+Items that can't be deleted don't block staging when others can. Staging skips
+them, and their accounts don't count toward the one-account limit.
 
 The `operation_token` binds to this exact selection, its match count, and the
 current cache revision. It expires at `expires_at` (five minutes after issue)

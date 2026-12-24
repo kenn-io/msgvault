@@ -6,10 +6,12 @@ import (
 	"io"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/store"
 )
 
 var (
+	statsSourceID   int64
 	statsAccount    string
 	statsCollection string
 )
@@ -50,6 +52,9 @@ type statsJSONScope struct {
 }
 
 func runStats(cmd *cobra.Command, _ []string) error {
+	if cmd.Flags().Changed("source-id") && statsSourceID <= 0 {
+		return usageErr(cmd, errors.New("source ID must be positive"))
+	}
 	state := invocationFromCommand(cmd)
 	if state == nil || state.cfg == nil || state.logger == nil {
 		return errors.New("configuration is unavailable")
@@ -57,7 +62,8 @@ func runStats(cmd *cobra.Command, _ []string) error {
 	cfg := state.cfg
 	logger := state.logger
 	out := cmd.OutOrStdout()
-	scoped := statsAccount != "" || statsCollection != ""
+	accountScope := statsAccount != "" || statsSourceID != 0
+	scoped := accountScope || statsCollection != ""
 
 	s, info, err := OpenHTTPStore(cmd.Context())
 	if err != nil {
@@ -65,7 +71,7 @@ func runStats(cmd *cobra.Command, _ []string) error {
 	}
 	defer func() { _ = s.Close() }()
 
-	resp, err := s.GetCLIStats(cmd.Context(), statsAccount, statsCollection)
+	resp, err := s.GetCLIStats(cmd.Context(), statsAccount, statsCollection, statsSourceID)
 	if err != nil {
 		logger.Warn("stats failed", "error", err.Error())
 		return fmt.Errorf("get stats: %w", err)
@@ -76,15 +82,19 @@ func runStats(cmd *cobra.Command, _ []string) error {
 	hostScoped := !scoped && resp.ScopeLabel != ""
 	showSize := !hostScoped && info.Kind != HTTPStoreAgentDelegated
 	logger.Info("stats",
-		tableMessages, dbStats.MessageCount,
+		cachebuild.TableMessages, dbStats.MessageCount,
 		"threads", dbStats.ThreadCount,
-		tableAttachments, dbStats.AttachmentCount,
-		tableLabels, dbStats.LabelCount,
+		cachebuild.TableAttachments, dbStats.AttachmentCount,
+		cachebuild.TableLabels, dbStats.LabelCount,
 		"accounts", dbStats.SourceCount,
 		"db_bytes", dbStats.DatabaseSize,
 	)
 
 	label := resp.ScopeLabel
+	if statsSourceID != 0 {
+		// Sources can share an address, so name the one counted.
+		label = fmt.Sprintf("%s (source ID %d)", label, statsSourceID)
+	}
 	if scoped && label == "" {
 		if statsAccount != "" {
 			label = statsAccount
@@ -96,7 +106,7 @@ func runStats(cmd *cobra.Command, _ []string) error {
 	if jsonOutput {
 		scope := statsJSONScope{Kind: "archive", SourceCount: dbStats.SourceCount}
 		switch {
-		case statsAccount != "":
+		case accountScope:
 			scope.Kind = "account"
 		case statsCollection != "":
 			scope.Kind = "collection"
@@ -126,7 +136,7 @@ func runStats(cmd *cobra.Command, _ []string) error {
 	}
 
 	if scoped {
-		printScopedStats(out, dbStats, statsAccount != "", label, resp.ScopeSourceCount, showSize)
+		printScopedStats(out, dbStats, accountScope, label, resp.ScopeSourceCount, showSize)
 		return nil
 	}
 
@@ -190,5 +200,6 @@ func init() {
 	statsCmd.Flags().StringVar(&statsCollection, "collection", "",
 		"Show stats for all member accounts of one collection")
 	statsCmd.Flags().Bool("json", false, "Output as JSON")
-	statsCmd.MarkFlagsMutuallyExclusive("account", "collection")
+	statsCmd.Flags().Int64Var(&statsSourceID, "source-id", 0, "Show stats for one source ID (see msgvault account list)")
+	statsCmd.MarkFlagsMutuallyExclusive("account", "collection", "source-id")
 }

@@ -24,6 +24,7 @@ import (
 	"go.kenn.io/msgvault/internal/docbankmedia"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/packcatalog"
 	"go.kenn.io/msgvault/internal/testutil/docbanktest"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
@@ -46,7 +47,7 @@ func TestDocbankAttachmentJobReportsUploadFailure(t *testing.T) {
 			f := storetest.New(t)
 			t.Setenv(beeperMediaTestKeyEnv, "synthetic-key")
 			dir := t.TempDir()
-			blobs, err := attachmentstore.New(store.NewPackCatalog(f.Store), dir)
+			blobs, err := attachmentstore.New(packcatalog.New(f.Store), dir)
 			require.NoError(err)
 			t.Cleanup(func() { assert.NoError(blobs.Close()) })
 			uploads := docbanktest.NewUploadHandler(t)

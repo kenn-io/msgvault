@@ -34,6 +34,7 @@ import (
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/senderauth"
 	"go.kenn.io/msgvault/internal/senderclass"
+	"go.kenn.io/msgvault/internal/sourceops"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/syncalert"
 	"go.kenn.io/msgvault/internal/vector"
@@ -1077,6 +1078,17 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			s.rejectBadParam(w, err)
 			return
+		}
+		if id := structuredFilter.SourceID; id != nil {
+			st, apiErr := s.cliStore()
+			if apiErr != nil {
+				writeAPIHTTPError(w, apiErr)
+				return
+			}
+			if _, err := sourceops.ResolveExactOneContext(r.Context(), st, sourceops.Selector{SourceID: *id, SourceIDSet: true}); err != nil {
+				writeAPIHTTPError(w, s.cliScopeError(err))
+				return
+			}
 		}
 		page, _, err := queryInt(r, "page")
 		if err != nil {
@@ -2900,6 +2912,9 @@ type QueryRequest struct {
 var ErrSQLQueryEngineUnavailable = errors.New("SQL query requires DuckDB engine (analytics cache may not be built)")
 var ErrCacheBuildUnavailable = errors.New("analytics cache build unavailable")
 
+// AnalyticsInitializingMessage identifies a temporary startup failure.
+const AnalyticsInitializingMessage = "Analytics engine is initializing"
+
 // handleQuery executes a raw SQL query against DuckDB views.
 // POST /api/v1/query.
 func (s *Server) handleQuery(w http.ResponseWriter, r *http.Request) {
@@ -2953,7 +2968,7 @@ func (s *Server) handleSQLQuery(w http.ResponseWriter, r *http.Request, archiveO
 	// engine, but do not start a duplicate build while it is unavailable.
 	if s.analyticsCacheInitializingForContext(r.Context()) {
 		if _, usable := s.queryEngineForContext(r.Context()).(query.SQLQuerier); !usable {
-			writeError(w, http.StatusServiceUnavailable, "engine_unavailable", "Analytics engine is initializing")
+			writeError(w, http.StatusServiceUnavailable, "engine_unavailable", AnalyticsInitializingMessage)
 			return
 		}
 	}
@@ -2978,9 +2993,11 @@ func (s *Server) handleSQLQuery(w http.ResponseWriter, r *http.Request, archiveO
 			return
 		}
 		if errors.Is(err, ErrSQLQueryEngineUnavailable) {
-			writeError(w, http.StatusServiceUnavailable,
-				"engine_unavailable",
-				ErrSQLQueryEngineUnavailable.Error())
+			message := ErrSQLQueryEngineUnavailable.Error()
+			if s.analyticsModeForContext(r.Context()) == AnalyticsModePostgres {
+				message = "SQL queries require a SQLite archive; this archive uses PostgreSQL"
+			}
+			writeError(w, http.StatusServiceUnavailable, "engine_unavailable", message)
 			return
 		}
 		if s.writeIfContextError(w, err) {
@@ -3029,7 +3046,7 @@ func (s *Server) writeIfAnalyticsInitializing(ctx context.Context, w http.Respon
 	if !s.analyticsInitializingForContext(ctx) {
 		return false
 	}
-	writeError(w, http.StatusServiceUnavailable, "engine_unavailable", "Analytics engine is initializing")
+	writeError(w, http.StatusServiceUnavailable, "engine_unavailable", AnalyticsInitializingMessage)
 	return true
 }
 
@@ -3339,11 +3356,11 @@ func parseAggregateOptions(r *http.Request) (query.AggregateOptions, error) {
 	} else if ok {
 		opts.SourceIDs = normalizeSourceIDs(sourceIDs)
 	}
-	if r.URL.Query().Get("attachments_only") == "true" {
-		opts.WithAttachmentsOnly = true
+	if opts.WithAttachmentsOnly, _, err = queryBool(r, "attachments_only"); err != nil {
+		return opts, err
 	}
-	if r.URL.Query().Get("hide_deleted") == "true" {
-		opts.HideDeletedFromSource = true
+	if opts.HideDeletedFromSource, _, err = queryBool(r, "hide_deleted"); err != nil {
+		return opts, err
 	}
 	if v := r.URL.Query().Get("search_query"); v != "" {
 		if parsed := search.ParseOR(v); parsed.HasOR() && parsed.Err() != nil {
@@ -3431,11 +3448,11 @@ func parseMessageFilter(r *http.Request) (query.MessageFilter, error) {
 	} else if ok {
 		filter.SourceIDs = normalizeSourceIDs(ids)
 	}
-	if r.URL.Query().Get("attachments_only") == "true" {
-		filter.WithAttachmentsOnly = true
+	if filter.WithAttachmentsOnly, _, err = queryBool(r, "attachments_only"); err != nil {
+		return filter, err
 	}
-	if r.URL.Query().Get("hide_deleted") == "true" {
-		filter.HideDeletedFromSource = true
+	if filter.HideDeletedFromSource, _, err = queryBool(r, "hide_deleted"); err != nil {
+		return filter, err
 	}
 
 	if after, ok, err := queryDate(r, "after"); err != nil {
@@ -4744,18 +4761,8 @@ func (s *Server) handleTotalStats(w http.ResponseWriter, r *http.Request) {
 	} else if ok {
 		opts.SourceIDs = normalizeSourceIDs(ids)
 	}
-	if enabled, ok, err := queryBool(r, "attachments_only"); err != nil {
-		s.rejectBadParam(w, err)
-		return
-	} else if ok {
-		opts.WithAttachmentsOnly = enabled
-	}
-	if enabled, ok, err := queryBool(r, "hide_deleted"); err != nil {
-		s.rejectBadParam(w, err)
-		return
-	} else if ok {
-		opts.HideDeletedFromSource = enabled
-	}
+	opts.WithAttachmentsOnly = filter.WithAttachmentsOnly
+	opts.HideDeletedFromSource = filter.HideDeletedFromSource
 	if v := r.URL.Query().Get("search_query"); v != "" {
 		q := search.ParseOR(v)
 		if err := q.Err(); err != nil {

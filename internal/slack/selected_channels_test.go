@@ -6,6 +6,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/testutil/msginspect"
 )
 
 func TestImportChannelMentions(t *testing.T) {
@@ -17,7 +18,7 @@ func TestImportChannelMentions(t *testing.T) {
 	opts.ChannelIDs = []string{"C01"}
 	_, err := imp.Import(t.Context(), opts)
 	require.NoError(t, err)
-	body, err := imp.store.InspectBodyText("C01:" + ts(0))
+	body, err := msginspect.BodyText(imp.store, "C01:"+ts(0))
 	require.NoError(t, err)
 	assert.Equal(t, "please ask in #ops-alerts first; #ops-alerts #old #CGONE #UALICE @C02", body)
 }
