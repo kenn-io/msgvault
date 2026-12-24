@@ -8,6 +8,7 @@ import type { CliMessageResponseSenderClass } from "./cliMessageResponseSenderCl
 import type { CliMessageResponseSenderClassBasis } from "./cliMessageResponseSenderClassBasis";
 import type { CliMessageResponseSenderRelationship } from "./cliMessageResponseSenderRelationship";
 import type { ImportedRecord } from "./importedRecord";
+import type { MessageRawVersion } from "./messageRawVersion";
 import type { SenderAuthVerdict } from "./senderAuthVerdict";
 
 export interface CliMessageResponse {
@@ -28,6 +29,8 @@ export interface CliMessageResponse {
   labels: string[];
   linked_message_ids?: number[];
   message_type?: string;
+  /** Earlier raw payloads replaced by later writes, oldest first */
+  raw_versions?: MessageRawVersion[];
   /** @nullable */
   received_at: string | null;
   related_message_id?: number;

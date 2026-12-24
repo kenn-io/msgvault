@@ -110,9 +110,11 @@ func TestMergeSourcesRFC822MatchKeepsHistoryVisibleWhenSurvivorLacksContent(t *t
 		name                  string
 		survivorMissingBody   bool
 		historyHasMIMERawData bool
+		historyHasRawHistory  bool
 	}{
 		{name: "history body text absent from survivor", survivorMissingBody: true},
 		{name: "history MIME raw data absent from survivor", historyHasMIMERawData: true},
+		{name: "earlier raw version absent from survivor", historyHasRawHistory: true},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -137,6 +139,12 @@ func TestMergeSourcesRFC822MatchKeepsHistoryVisibleWhenSurvivorLacksContent(t *t
 			}
 			if test.historyHasMIMERawData {
 				require.NoError(st.UpsertMessageRaw(history, []byte("From: sender@example.test\r\nSubject: Historical copy\r\n\r\nbody")))
+			}
+			if test.historyHasRawHistory {
+				current := []byte("Subject: Example subject\r\n\r\nsame body")
+				require.NoError(st.UpsertMessageRaw(survivor, current))
+				require.NoError(st.UpsertMessageRaw(history, []byte("Subject: Example subject\r\n\r\nearlier body")))
+				require.NoError(st.UpsertMessageRaw(history, current))
 			}
 
 			result, err := st.MergeSourcesContext(t.Context(), store.MergeSourcesRequest{
