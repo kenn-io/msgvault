@@ -590,7 +590,7 @@ func stopDaemonRuntimeForUpgradeImpl(c config.Config, rt *DaemonRuntime, logger 
 	if err := prepareServeConfig(&c); err != nil {
 		return fmt.Errorf("validate replacement daemon: %w", err)
 	}
-	if err := stopDaemonRuntimeRecord(os.Stdout, c.Data.DataDir, rt.Record,
+	if err := stopDaemonRuntimeRecord(os.Stderr, c.Data.DataDir, rt.Record,
 		c.Server.AuthenticationKey(), serveStopGraceTimeout, logger); err != nil {
 		return fmt.Errorf("stop pid %d: %w", rt.Record.PID, err)
 	}
