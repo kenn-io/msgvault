@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -96,6 +97,19 @@ func keyByRequestedID[V any](s *Store, found map[string]V, requested []string) {
 			delete(found, stored)
 		}
 	}
+}
+
+// withStoredIDs adds the form in which PostgreSQL holds each provider ID, for a
+// comparison with stored IDs.
+func (s *Store) withStoredIDs(ids map[string]struct{}) map[string]struct{} {
+	if !s.IsPostgreSQL() {
+		return ids
+	}
+	result := maps.Clone(ids)
+	for id := range ids {
+		result[cleanPostgresText(id)] = struct{}{}
+	}
+	return result
 }
 
 // replaceEscapedNUL replaces the JSON escape for NUL. A backslash that is

@@ -31,9 +31,9 @@ func NormalizeMessageID(id string) string {
 	return textutil.SanitizeUTF8(id)
 }
 
-// maxMessageIDBytes is the longest header line RFC 5322 allows. PostgreSQL
-// indexes the Message-ID and refuses a row whose entry is a few times longer.
-const maxMessageIDBytes = 998
+// maxMessageIDBytes is just inside PostgreSQL's limit of 2,704 bytes for one
+// index entry. RFC 5322 allows no header line above 998 bytes.
+const maxMessageIDBytes = 2600
 
 // StorableMessageID returns the ID to save with a message, or "" if it is too
 // long to be one. Threading still uses the full ID, as replies refer to it.

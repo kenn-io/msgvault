@@ -4578,7 +4578,7 @@ func TestIMAPThreadsByOversizedMessageID(t *testing.T) {
 	t.Parallel()
 	env := newTestEnv(t)
 	env.SetOptions(t, func(o *Options) { o.SourceType = sourceTypeIMAP })
-	long := strings.Repeat("a", 1200) + "@example.com"
+	long := strings.Repeat("a", 2600) + "@example.com"
 	root := testemail.NewMessage().Subject("Root").Header("Message-ID", "<"+long+">").Body("Root.").Bytes()
 	reply := testemail.NewMessage().Subject("Re: Root").Header("Message-ID", "<reply@example.com>").
 		Header("In-Reply-To", "<"+long+">").Header("References", "<"+long+">").Body("Reply.").Bytes()

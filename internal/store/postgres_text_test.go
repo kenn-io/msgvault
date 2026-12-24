@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
@@ -196,8 +197,25 @@ func TestLookupsReturnTheRequestedID(t *testing.T) {
 	req.NoError(err)
 	check.Contains(chats, chatID)
 
+	gone, err := f.Store.ReconcileSourceMessageSnapshot(ctx, f.Source.ID, map[string]struct{}{messageID: {}})
+	req.NoError(err)
+	check.Zero(gone, "the message is still at its source")
+
 	req.NoError(f.Store.MarkMessageDeleted(f.Source.ID, messageID))
 	marked, err := f.Store.MarkedSourceMessageIDsBatchContext(ctx, f.Source.ID, []string{messageID})
 	req.NoError(err)
 	check.Contains(marked, messageID)
+}
+
+func TestPersistMessageWithLongestStorableMessageID(t *testing.T) {
+	f := storetest.New(t)
+	// Hashes do not compress, so the index entry has the full length.
+	longest := unindexableText("id")[:2600]
+	require.Equal(t, longest, mime.StorableMessageID(longest))
+	require.Empty(t, mime.StorableMessageID(longest+"a"))
+	_, err := f.Store.PersistMessageContext(t.Context(), &store.MessagePersistData{Message: &store.Message{
+		SourceID: f.Source.ID, ConversationID: f.ConvID, SourceMessageID: "long-id", MessageType: "email",
+		RFC822MessageID: sql.NullString{String: longest, Valid: true},
+	}})
+	require.NoError(t, err)
 }
