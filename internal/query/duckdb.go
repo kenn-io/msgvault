@@ -905,6 +905,11 @@ func (e *DuckDBEngine) parquetCTEsWithTierFilter(tierFilter string) string {
 	}
 	srcCTE += fmt.Sprintf(" FROM read_parquet('%s')", e.parquetPath("sources"))
 
+	mrExtra := ""
+	if !e.hasCol("message_recipients", "envelope_address") {
+		mrExtra = ", NULL::VARCHAR AS envelope_address"
+	}
+
 	return fmt.Sprintf(`
 		msg AS (
 			%s
@@ -915,7 +920,7 @@ func (e *DuckDBEngine) parquetCTEsWithTierFilter(tierFilter string) string {
 				CAST(participant_id AS BIGINT) AS participant_id,
 				CAST(recipient_type AS VARCHAR) AS recipient_type,
 				CAST(display_name AS VARCHAR) AS display_name
-			) FROM read_parquet('%s')
+			)%s FROM read_parquet('%s')
 		),
 		p AS (
 			%s
@@ -951,7 +956,7 @@ func (e *DuckDBEngine) parquetCTEsWithTierFilter(tierFilter string) string {
 				CAST(participant_id AS BIGINT) AS participant_id
 			FROM read_parquet('%s')
 		)
-		`, msgCTE,
+		`, msgCTE, mrExtra,
 		e.parquetPath("message_recipients"),
 		pCTE,
 		e.parquetPath("labels"),
@@ -3408,12 +3413,12 @@ func appendDuckDBRecipientSearchCondition(
 		address = strings.ToLower(address)
 		if strings.HasPrefix(address, "@") {
 			addressParts = append(addressParts, `(LOWER(p_recipient.email_address) LIKE ? ESCAPE '\'
-				OR (NULLIF(p_recipient.email_address, '') IS NULL AND LOWER(TRIM(mr_recipient.email_address)) LIKE ? ESCAPE '\'))`)
+				OR (NULLIF(p_recipient.email_address, '') IS NULL AND LOWER(TRIM(mr_recipient.envelope_address)) LIKE ? ESCAPE '\'))`)
 			pattern := "%" + escapeILIKE(address)
 			recipientArgs = append(recipientArgs, pattern, pattern)
 		} else {
 			addressParts = append(addressParts, `(LOWER(p_recipient.email_address) = ? OR p_recipient.phone_number = ?
-				OR (NULLIF(p_recipient.email_address, '') IS NULL AND LOWER(TRIM(mr_recipient.email_address)) = ?))`)
+				OR (NULLIF(p_recipient.email_address, '') IS NULL AND LOWER(TRIM(mr_recipient.envelope_address)) = ?))`)
 			recipientArgs = append(recipientArgs, address, address, address)
 		}
 	}
@@ -3454,9 +3459,14 @@ func (e *DuckDBEngine) ListThread(ctx context.Context, q ThreadQuery) (*ThreadPa
 	return e.sqliteEngine.ListThread(ctx, q)
 }
 
+// SenderLookup expects the recorded address. The cache's email_address
+// can include a participant address withheld by conversation policy.
+const duckDBSenderRecipients = `(SELECT message_id, participant_id, recipient_type, display_name,
+	is_relayed, envelope_address AS email_address FROM mr)`
+
 func appendDuckDBSenderConditions(conditions []string, args []any, addresses []string) ([]string, []any) {
 	for _, address := range addresses {
-		condition, _, senderArgs := search.SenderLookup(address, func(column string) string { return "LOWER(" + column + ")" }, "msg", "mr", "p", "msg", nil)
+		condition, _, senderArgs := search.SenderLookup(address, func(column string) string { return "LOWER(" + column + ")" }, "msg", duckDBSenderRecipients, "p", "msg", nil)
 		conditions = append(conditions, condition)
 		args = append(args, senderArgs...)
 	}
@@ -3465,7 +3475,7 @@ func appendDuckDBSenderConditions(conditions []string, args []any, addresses []s
 
 func appendDuckDBExcludeSenderConditions(conditions []string, args []any, addresses []string) ([]string, []any) {
 	for _, address := range addresses {
-		condition, _, senderArgs := search.SenderLookup(address, func(column string) string { return "LOWER(" + column + ")" }, "msg", "mr", "p", "msg", nil)
+		condition, _, senderArgs := search.SenderLookup(address, func(column string) string { return "LOWER(" + column + ")" }, "msg", duckDBSenderRecipients, "p", "msg", nil)
 		conditions = append(conditions, "NOT ("+condition+")")
 		args = append(args, senderArgs...)
 	}
