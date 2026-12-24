@@ -792,6 +792,7 @@ func queryDetailFromAPIMessage(msg *store.APIMessage, recipients *generated.Mess
 		ImportedRecords:      msg.ImportedRecords,
 		LinkedMessageIDs:     msg.LinkedMessageIDs,
 		ReplyToMessageID:     msg.ReplyToMessageID,
+		RawVersions:          msg.RawVersions,
 		RelatedMessageID:     msg.RelatedMessageID,
 		ID:                   msg.ID,
 		IsFromMe:             msg.IsFromMe,

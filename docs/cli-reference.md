@@ -4087,7 +4087,7 @@ msgvault search 'how did we approve the budget from:sender@example.com after:202
 msgvault search 'release planning newer_than:90d' --mode vector --sort date --snippet
 ```
 
-With `--mode fts`, `--sort relevance` ranks every match before choosing the page. It requires daemon API schema 5.143.0 or newer.
+With `--mode fts`, `--sort relevance` ranks every match before choosing the page. It requires daemon API schema 5.144.0 or newer.
 Searches with ` | `, searches with only filters, and archives without a full-text
 index stay newest first.
 
@@ -6840,6 +6840,13 @@ msgvault show <id> --body-only --strip-quoted
 | `--json` | Output as JSON; cannot be combined with `--body-only`. |
 | `--body-only` | Print plain body text without metadata or borders; fall back to the stored snippet. |
 | `--strip-quoted` | Remove quoted reply history and conventional signatures; preserve complete URLs and uncertain wrapped headers. |
+
+When a message has earlier raw payloads, **Earlier versions** lists the
+replacement time and format of each, oldest first. JSON includes these as
+`replaced_at` and `raw_format` in `raw_versions` only when history exists.
+The [archive](architecture/storage.md#archive-database) keeps these
+bytes without a retention cap, but you cannot view them yet. A bulk format
+conversion that changes decoded bytes saves one copy per converted message.
 
 Default output prints the full message. `--strip-quoted` is a display-only
 heuristic that never alters the archive: it strips `>` lines, complete

@@ -368,7 +368,7 @@ func TestSearchCmd_DeletionScopeForwardsToRemoteFTS(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				if r.URL.Path == "/api/v1/health" {
-					_, _ = w.Write([]byte(`{"status":"ok","api_schema_version":"5.143.0"}`))
+					_, _ = w.Write([]byte(`{"status":"ok","api_schema_version":"5.144.0"}`))
 					return
 				}
 				searchRequests.Add(1)
