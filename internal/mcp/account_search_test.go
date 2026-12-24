@@ -240,3 +240,13 @@ func TestAccountNamedBySourceDisplayNameSelectsTheSource(t *testing.T) {
 	require.Error(err)
 	assert.Contains(err.Error(), "matches multiple sources")
 }
+
+func TestAccountSharedByImports(t *testing.T) {
+	h := &handlers{engine: &querytest.MockEngine{Accounts: []query.AccountInfo{
+		{ID: 3, Identifier: "me@example.com", SourceType: "takeout"},
+		{ID: 7, Identifier: "me@example.com", SourceType: "gmail"},
+	}}}
+	r := runToolExpectError(t, ToolSearchMessages, h.searchMessages, map[string]any{"query": "plan", "account": "me@example.com"})
+	assert.Contains(t, resultText(t, r), "takeout (ID 3)")
+	assert.Contains(t, resultText(t, r), "gmail (ID 7)")
+}

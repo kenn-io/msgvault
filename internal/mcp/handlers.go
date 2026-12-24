@@ -701,19 +701,22 @@ func (h *handlers) getAccountID(ctx context.Context, account string) (*int64, er
 			return acc.DisplayName != "" && strings.EqualFold(acc.DisplayName, account)
 		},
 	} {
-		var matched *int64
+		var matches []query.AccountInfo
 		for _, acc := range accounts {
 			if !same(acc) {
 				continue
 			}
-			if matched != nil {
-				return nil, &expectedHandlerError{message: "account matches multiple sources: " + account}
-			}
-			id := acc.ID
-			matched = &id
+			matches = append(matches, acc)
 		}
-		if matched != nil {
-			return matched, nil
+		if len(matches) == 1 {
+			return &matches[0].ID, nil
+		}
+		if len(matches) > 1 {
+			sources := make([]string, 0, len(matches))
+			for _, acc := range matches {
+				sources = append(sources, fmt.Sprintf("%s (ID %d)", acc.SourceType, acc.ID))
+			}
+			return nil, &expectedHandlerError{message: fmt.Sprintf("account matches multiple sources for %s: %s", account, strings.Join(sources, ", "))}
 		}
 	}
 	return nil, &expectedHandlerError{message: "account not found: " + account}
