@@ -1012,12 +1012,16 @@ func TestStore_UpsertMessageRaw_RefreshedMediaSignatures(t *testing.T) {
 		{"Chatwoot attachment", "chatwoot_json", `{"attachments":[{"data_url":"https://cdn.example.com/audio.ogg?signature=old"}]}`},
 		{"Chatwoot recording", "chatwoot_json", `{"content_attributes":{"data":{"recording_url":"https://cdn.example.com/call.ogg?signature=old"}}}`},
 		{"Circleback recording", "circleback_json", `{"meeting":{"recordingUrl":"https://cdn.example.com/meeting.mp4?signature=old"}}`},
+		{"Chatwoot call", "meeting_json", `{"chatwoot":{"call":{"recording_url":"https://cdn.example.com/call.ogg?signature=old"}}}`},
+		{"S3", "chatwoot_json", `{"attachments":[{"data_url":"https://cdn.example.com/a.ogg?versionId=1&X-Amz-Date=old&X-Amz-Expires=300&X-Amz-Signature=old"}]}`},
+		{"Google Cloud Storage", "chatwoot_json", `{"attachments":[{"data_url":"https://cdn.example.com/a.ogg?X-Goog-Date=old&X-Goog-Signature=old"}]}`},
+		{"Expires", "chatwoot_json", `{"attachments":[{"data_url":"https://cdn.example.com/a.ogg?Expires=old&Signature=old"}]}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := storetest.New(t)
 			ctx := t.Context()
 			id := f.CreateMessage("single")
-			next := strings.Replace(tc.raw, "signature=old", "signature=new", 1)
+			next := strings.ReplaceAll(tc.raw, "=old", "=new")
 			require.NoError(t, f.Store.UpsertMessageRawWithFormatContext(ctx, id, []byte(tc.raw), tc.format))
 			require.NoError(t, f.Store.UpsertMessageRawWithFormatContext(ctx, id, []byte(next), tc.format))
 			current, err := f.Store.GetMessageRawContext(ctx, id)
@@ -1026,6 +1030,12 @@ func TestStore_UpsertMessageRaw_RefreshedMediaSignatures(t *testing.T) {
 			detail, err := f.Store.GetMessageContext(ctx, id)
 			require.NoError(t, err)
 			assert.Empty(t, detail.RawVersions)
+
+			moved := strings.Replace(next, "cdn.example.com", "files.example.com", 1)
+			require.NoError(t, f.Store.UpsertMessageRawWithFormatContext(ctx, id, []byte(moved), tc.format))
+			detail, err = f.Store.GetMessageContext(ctx, id)
+			require.NoError(t, err)
+			assert.Len(t, detail.RawVersions, 1)
 		})
 	}
 }

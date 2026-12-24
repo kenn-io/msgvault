@@ -2346,12 +2346,18 @@ const discordRawFormat = "discord_json"
 var discordSignedLinkRE = regexp.MustCompile(
 	`("(?:proxy_)?(?:icon_)?url"\s*:\s*"https://(?:cdn\.discordapp\.com|media\.discordapp\.net)/(?:ephemeral-)?attachments/[^"?#\\]+)\?([^"#\\]*(?:\\.[^"#\\]*)*)((?:#(?:[^"\\]|\\.)*)?")`)
 
+// Presigned S3 and Google Cloud Storage links change these query parameters.
+// A trailing hyphen matches every parameter with that prefix.
+var mediaSignatureKeys = []string{"signature", "Signature", "Expires", "X-Amz-", "X-Goog-"}
+
 // Other providers re-sign these media links without an edit.
 var signedMediaLinkREs = map[string]*regexp.Regexp{
 	"inline_cli_json": mediaLinkRE(`cdn_url`),
 	"inline_mcp_json": mediaLinkRE(`url`),
 	"chatwoot_json":   mediaLinkRE(`(?:data|recording)_url`),
 	"circleback_json": mediaLinkRE(`recordingUrl`),
+	// Calls taken from Chatwoot keep its payload.
+	"meeting_json": mediaLinkRE(`(?:data|recording)_url`),
 }
 
 func mediaLinkRE(field string) *regexp.Regexp {
@@ -2360,7 +2366,7 @@ func mediaLinkRE(field string) *regexp.Regexp {
 
 func mediaPayloadChanged(old, plain []byte, format string) bool {
 	re := signedMediaLinkREs[format]
-	return re == nil || !bytes.Equal(stripSignatureParams(re, old, "signature"), stripSignatureParams(re, plain, "signature"))
+	return re == nil || !bytes.Equal(stripSignatureParams(re, old, mediaSignatureKeys...), stripSignatureParams(re, plain, mediaSignatureKeys...))
 }
 
 func stripSignatureParams(re *regexp.Regexp, raw []byte, signatureKeys ...string) []byte {
@@ -2372,7 +2378,9 @@ func stripSignatureParams(re *regexp.Regexp, raw []byte, signatureKeys ...string
 		droppedSig := false
 		for _, param := range query {
 			key, _, _ := bytes.Cut(param, []byte("="))
-			if slices.Contains(signatureKeys, string(key)) {
+			if slices.ContainsFunc(signatureKeys, func(signature string) bool {
+				return string(key) == signature || strings.HasSuffix(signature, "-") && strings.HasPrefix(string(key), signature)
+			}) {
 				droppedSig = true
 				continue
 			}
