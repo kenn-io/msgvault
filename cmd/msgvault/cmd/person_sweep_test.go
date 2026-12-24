@@ -444,3 +444,34 @@ func TestPersonSweepShow(t *testing.T) {
 	checks.Contains(output, "Generation: none (no generation bound)")
 	checks.Contains(output, "Failure: invalid_output")
 }
+
+func TestPersonSweepShowTextRetirement(t *testing.T) {
+	retired := personfacts.OutcomeValueRetired
+	const job = `{"organization":{"name":"Example"},"title":"Engineer"}`
+	decision := func(kind, value, replaced string) peoplesweep.AttemptDecision {
+		return peoplesweep.AttemptDecision{
+			Value: value, NormalizedValue: value, Replaced: replaced,
+			Action: personfacts.DecisionApplied, Outcome: &retired,
+			Projection: &peoplesweep.AttemptProjection{
+				ProjectionRef: personfacts.ProjectionRef{Kind: kind, RowID: 1}, State: "current",
+			},
+		}
+	}
+	render := func(d peoplesweep.AttemptDecision) string {
+		t.Helper()
+		var out bytes.Buffer
+		require.NoError(t, writePersonSweepChanges(&out, &peoplesweep.AttemptChanges{
+			Targets: []peoplesweep.AttemptTarget{{Decisions: []peoplesweep.AttemptDecision{d}}},
+		}))
+		return out.String()
+	}
+
+	ended := render(decision("employment", job, job))
+	assert.Contains(t, ended, "    this sweep ended this job\n    employment row 1: current\n")
+	assert.NotContains(t, ended, "replaced:")
+	removed := render(decision("person_attribute", `"chat"`, `"chat"`))
+	assert.Contains(t, removed, "    this sweep removed this value\n")
+	assert.NotContains(t, removed, "replaced:")
+	earlier := render(decision("employment", job, `{"organization":{"name":"Example"},"title":"Analyst"}`))
+	assert.Contains(t, earlier, `replaced: {"organization":{"name":"Example"},"title":"Analyst"}`)
+}
