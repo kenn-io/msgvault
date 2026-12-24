@@ -493,6 +493,17 @@ func TestPersonDirectoryCadence(t *testing.T) {
 	}
 }
 
+func TestPersonDirectoryDistinguishesMissingListFromUnknownDueDate(t *testing.T) {
+	_, ctx := personDirectoryTestResponse(t, http.StatusOK, `{"people":[
+		{"id":1,"display_name":"Alex","cadence":{"status":"unknown"}},
+		{"id":2,"display_name":"Blair","cadence":{"frequency_days":17,"status":"unknown"}}
+	]}`)
+	output, err := runPersonDirectoryCommand(ctx, t)
+	require.NoError(t, err)
+	assert.Regexp(t, `Alex +- +- +- +no_list`, output)
+	assert.Regexp(t, `Blair +17 days +- +- +unknown`, output)
+}
+
 func TestPersonDirectoryCadenceHumanColumns(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)

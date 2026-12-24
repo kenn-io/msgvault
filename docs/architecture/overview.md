@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-11-11"
+last_edited: "2026-12-15"
 title: Architecture Overview
 description: How msgvault captures communications, preserves the archive, and serves people, search, and automation.
 ---
@@ -38,8 +38,9 @@ The daemon also serves [native MCP endpoints](../usage/chat.md#native-daemon-end
   [PostgreSQL scope](postgresql.md#current-scope).
 - Optional processing may contact external services. Consent and configuration
   are specific to each feature; ordinary keyword search needs neither.
-- Profile briefs currently summarize supported chat and text inputs only.
-  They do not cover email, meeting transcripts, documents, or the user's replies.
+- [Person briefs](../usage/people-briefs.md) summarize supported chat and text
+  messages. Email requires `verified_email` and verification by a pinned
+  receiver. Meeting transcripts, documents, and the user's replies stay out.
 
 ## Data flow
 

@@ -148,7 +148,9 @@ func writePersonDirectoryPage(cmd *cobra.Command, page *generated.DirectoryPeopl
 				list = fmt.Sprintf("%d days", *cadence.FrequencyDays)
 			}
 			due = personDirectoryLastContact(cadence.DueAt)
-			if cadence.Status != "" {
+			if cadence.FrequencyDays == nil {
+				status = "no_list"
+			} else if cadence.Status != "" {
 				status = textutil.SanitizeTerminal(cadence.Status)
 			}
 		}

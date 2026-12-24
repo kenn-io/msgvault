@@ -407,13 +407,18 @@ func (r *Remote) Get(ctx context.Context, href string) (store.CardDAVRemoteResou
 // create looks up the UID first. The gap between that read and the POST is
 // open only to the same user's own writes.
 func (r *Remote) Put(ctx context.Context, href string, body []byte, etag string, create bool) error {
-	fields, dropped, err := mapVCard(body)
+	fields, dropped, err := decodeVCard(body)
 	if err != nil {
 		return err
 	}
 	current, book, found, err := r.lookup(ctx, href)
 	if err != nil {
 		return unsent(err)
+	}
+	if found && current.marked() {
+		if _, err := current.sent(); err != nil {
+			return unsent(err)
+		}
 	}
 	// The warning is logged once for each contact: again only when its
 	// dropped lines differ from those of the vCard it last saved.
@@ -423,9 +428,11 @@ func (r *Remote) Put(ctx context.Context, href string, body []byte, etag string,
 	}
 	if found {
 		placePhones(&fields, &current)
+		placeEmails(&fields, &current)
 		keepEmailNames(&fields, &current)
 	} else {
 		placePhones(&fields, nil)
+		placeEmails(&fields, nil)
 	}
 	if create {
 		book, kind, uid, err := r.parseHref(href)

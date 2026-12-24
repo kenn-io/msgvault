@@ -81,6 +81,7 @@ type textMessage struct {
 	SenderPhone string
 	SenderName  string
 	Body        string
+	idBody      string // body text hashed into the message ID
 	Attachments []attachmentRef
 	IsMe        bool // true if sender is the device owner
 }

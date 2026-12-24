@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // dateLayoutSpec holds precomputed metadata for a date layout string.
@@ -211,6 +212,45 @@ func parseFromSeparatorDateFields(fields []string, strict bool) (time.Time, bool
 	return time.Time{}, false
 }
 
+// fromSeparatorFields splits a "From " line into whitespace-separated fields,
+// keeping an envelope sender with a quoted local-part such as
+// "rail desk"@example.org together as one field.
+func fromSeparatorFields(line string) []string {
+	rest, ok := strings.CutPrefix(line, "From ")
+	rest = strings.TrimLeftFunc(rest, unicode.IsSpace)
+	if !ok || !strings.HasPrefix(rest, `"`) {
+		return strings.Fields(line)
+	}
+	n := quotedMailboxLen(rest)
+	if n < 0 {
+		return strings.Fields(line)
+	}
+	return append([]string{"From", rest[:n]}, strings.Fields(rest[n:])...)
+}
+
+// quotedMailboxLen returns the length of the leading "local"@domain mailbox in
+// s, honoring backslash escapes inside the quotes, or -1 if s does not start
+// with one.
+func quotedMailboxLen(s string) int {
+	for i := 1; i < len(s); i++ {
+		switch s[i] {
+		case '\\':
+			i++
+		case '"':
+			domain := s[i+1:]
+			n := strings.IndexFunc(domain, unicode.IsSpace)
+			if n < 0 {
+				n = len(domain)
+			}
+			if n < 2 || domain[0] != '@' {
+				return -1
+			}
+			return i + 1 + n
+		}
+	}
+	return -1
+}
+
 // ParseFromSeparatorDate parses the ctime-like date portion of an mbox "From "
 // separator line.
 //
@@ -219,7 +259,7 @@ func parseFromSeparatorDateFields(fields []string, strict bool) (time.Time, bool
 // ("From <x> <ctime-like date> ...") can be misclassified; mbox writers should
 // escape such body lines (e.g. ">From ").
 func ParseFromSeparatorDate(line string) (time.Time, bool) {
-	return parseFromSeparatorDateFields(strings.Fields(line), false)
+	return parseFromSeparatorDateFields(fromSeparatorFields(line), false)
 }
 
 // ParseFromSeparatorDateStrict parses the ctime-like date portion of an mbox "From "
@@ -227,5 +267,5 @@ func ParseFromSeparatorDate(line string) (time.Time, bool) {
 // well-known timezone abbreviations. This avoids treating arbitrary abbreviations
 // as UTC.
 func ParseFromSeparatorDateStrict(line string) (time.Time, bool) {
-	return parseFromSeparatorDateFields(strings.Fields(line), true)
+	return parseFromSeparatorDateFields(fromSeparatorFields(line), true)
 }

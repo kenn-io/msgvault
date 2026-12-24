@@ -273,6 +273,10 @@ func (imp *Importer) syncChats(ctx context.Context, sourceID, syncID int64, opts
 		if _, err := imp.store.RefreshConversationPolicyIfNeeded(ctx, []int64{convID}, time.Now()); err != nil {
 			return err
 		}
+		wasFull, err := imp.store.ConversationFullEligibleContext(ctx, convID)
+		if err != nil {
+			return err
+		}
 		chatComplete := true
 		var toRecips []recipientRef
 		if merr == nil {
@@ -370,6 +374,13 @@ func (imp *Importer) syncChats(ctx context.Context, sourceID, syncID int64, opts
 		}
 		if _, err := imp.store.RefreshConversationPolicyIfNeeded(ctx, []int64{convID}, time.Now()); err != nil {
 			return err
+		}
+		full, err := imp.store.ConversationFullEligibleContext(ctx, convID)
+		if err != nil {
+			return err
+		}
+		if !wasFull && full && merr == nil {
+			imp.resolveRosterMembers(ctx, convID, members)
 		}
 		truncated := pageTruncated || (opts.Limit > 0 && convCount < len(msgs))
 		if chatComplete && !truncated && !maxTime.IsZero() {
@@ -560,6 +571,10 @@ func (imp *Importer) syncChannels(ctx context.Context, sourceID, syncID int64, o
 			if _, err := imp.store.RefreshConversationPolicyIfNeeded(ctx, []int64{convID}, time.Now()); err != nil {
 				return err
 			}
+			wasFull, err := imp.store.ConversationFullEligibleContext(ctx, convID)
+			if err != nil {
+				return err
+			}
 			for _, pid := range imp.resolveRosterMembers(ctx, convID, roster.members) {
 				if cerr := imp.store.EnsureConversationParticipant(convID, pid, "member"); cerr != nil {
 					sum.Errors++
@@ -622,6 +637,45 @@ func (imp *Importer) syncChannels(ctx context.Context, sourceID, syncID int64, o
 					}
 				}
 			}
+			var replyErr error
+			readReplies := func(root ChatMessage, collect bool) (time.Time, bool) {
+				latest := root.LastModifiedDateTime
+				replyLimit := remainingLimit()
+				if opts.Limit > 0 && replyLimit == 0 {
+					channelTruncated = true
+					return latest, false
+				}
+				replies, truncated, err := imp.client.ListReplies(ctx, team.ID, ch.ID, root.ID, replyLimit)
+				if err != nil {
+					if replyErr == nil {
+						replyErr = graphErrorReason(err)
+					}
+					return latest, false
+				}
+				channelTruncated = channelTruncated || truncated
+				for _, reply := range replies {
+					if reply.LastModifiedDateTime.After(latest) {
+						latest = reply.LastModifiedDateTime
+					}
+					if collect {
+						addMsg(reply)
+					}
+				}
+				return latest, !truncated
+			}
+
+			// Sample activity before listing threads. Replies arriving during paging
+			// can move a thread onto a page we've already read.
+			var nextActivity time.Time
+			if opts.Limit <= 0 {
+				err := imp.client.walkChannelThreads(ctx, team.ID, ch.ID, func(root ChatMessage) bool {
+					nextActivity, _ = readReplies(root, false)
+					return false
+				})
+				if err != nil {
+					replyErr = graphErrorReason(err)
+				}
+			}
 			if fullRead {
 				roots, rootsTruncated, lerr := imp.client.ListChannelMessages(ctx, team.ID, ch.ID, remainingLimit())
 				if lerr != nil {
@@ -631,34 +685,13 @@ func (imp *Importer) syncChannels(ctx context.Context, sourceID, syncID int64, o
 					continue
 				}
 				channelTruncated = channelTruncated || rootsTruncated
-				var replyErr error
-				readReplies := func(root ChatMessage) error {
-					replyLimit := remainingLimit()
-					if opts.Limit > 0 && replyLimit == 0 {
-						channelTruncated = true
-						return nil
-					}
-					replies, repliesTruncated, rerr := imp.client.ListReplies(ctx, team.ID, ch.ID, root.ID, replyLimit)
-					if rerr != nil {
+				for i := range roots {
+					addMsg(roots[i])
+					if _, ok := readReplies(roots[i], true); !ok {
 						if ctx.Err() != nil {
 							return ctx.Err()
 						}
 						channelComplete = false
-						if replyErr == nil {
-							replyErr = graphErrorReason(rerr)
-						}
-						return nil
-					}
-					channelTruncated = channelTruncated || repliesTruncated
-					for i := range replies {
-						addMsg(replies[i])
-					}
-					return nil
-				}
-				for i := range roots {
-					addMsg(roots[i])
-					if err := readReplies(roots[i]); err != nil {
-						return err
 					}
 				}
 				if channelComplete && !channelTruncated {
@@ -674,8 +707,11 @@ func (imp *Importer) syncChannels(ctx context.Context, sourceID, syncID int64, o
 							_, hadRoot := seen[gm.ID]
 							addMsg(gm)
 							if !hadRoot && gm.ReplyToID == "" {
-								if err := readReplies(gm); err != nil {
-									return err
+								if _, ok := readReplies(gm, true); !ok {
+									if ctx.Err() != nil {
+										return ctx.Err()
+									}
+									channelComplete = false
 								}
 							}
 						}
@@ -685,10 +721,35 @@ func (imp *Importer) syncChannels(ctx context.Context, sourceID, syncID int64, o
 						}
 					}
 				}
-				if replyErr != nil {
-					if err := imp.recordChannelError(ctx, syncID, key, title, "read replies", replyErr, opts.Progress, sum); err != nil {
-						return err
+			} else if opts.Limit <= 0 {
+				since, _ := time.Parse(time.RFC3339Nano, state.ChannelReplyCursor(key))
+				var roots []ChatMessage
+				var ids []string
+				err := imp.client.walkChannelThreads(ctx, team.ID, ch.ID, func(root ChatMessage) bool {
+					if _, exists := seen[root.ID]; !exists {
+						roots = append(roots, root)
+						ids = append(ids, channelSourceMessageID(team.ID, ch.ID, root.ID))
 					}
+					latest, ok := readReplies(root, true)
+					return ctx.Err() == nil && (!ok || !latest.Before(since))
+				})
+				if err != nil {
+					replyErr = graphErrorReason(err)
+				}
+				// The listing can lag behind delta edits. Only backfill missing posts.
+				archived, err := imp.store.MessageExistsBatchContext(ctx, sourceID, ids)
+				if err != nil {
+					return err
+				}
+				for i, id := range ids {
+					if _, exists := archived[id]; !exists {
+						addMsg(roots[i])
+					}
+				}
+			}
+			if replyErr != nil {
+				if err := imp.recordChannelError(ctx, syncID, key, title, "read replies", replyErr, opts.Progress, sum); err != nil {
+					return err
 				}
 			}
 
@@ -739,6 +800,13 @@ func (imp *Importer) syncChannels(ctx context.Context, sourceID, syncID int64, o
 			if _, err := imp.store.RefreshConversationPolicyIfNeeded(ctx, []int64{convID}, time.Now()); err != nil {
 				return err
 			}
+			full, err := imp.store.ConversationFullEligibleContext(ctx, convID)
+			if err != nil {
+				return err
+			}
+			if !wasFull && full && roster.err == nil {
+				imp.resolveRosterMembers(ctx, convID, roster.members)
+			}
 
 			// A canceled reply link or auxiliary write only counts as an
 			// item error. Stop before the delta advances: a checkpoint past
@@ -762,6 +830,9 @@ func (imp *Importer) syncChannels(ctx context.Context, sourceID, syncID int64, o
 			}
 			if channelComplete && newDelta != "" {
 				state.SetChannelDelta(key, newDelta)
+				if replyErr == nil && !nextActivity.IsZero() {
+					state.SetChannelReplyCursor(key, nextActivity.Format(time.RFC3339Nano))
+				}
 			}
 			imp.enqueueEmbeddings(ctx, opts, sum, persistedIDs)
 			sum.ChannelsProcessed++
@@ -1088,7 +1159,7 @@ func (imp *Importer) persistMessage(ctx context.Context, convID, sourceID int64,
 		}
 		return 0, false, nil
 	}
-	msg, text := mapMessage(gm, convID, sourceID, sourceMessageID)
+	msg, text, markup := mapMessage(gm, convID, sourceID, sourceMessageID)
 	if gm.From != nil {
 		pid, rerr := imp.res.resolve(ctx, identityOf(gm.From), convID)
 		if rerr != nil {
@@ -1107,7 +1178,7 @@ func (imp *Importer) persistMessage(ctx context.Context, convID, sourceID int64,
 	if err != nil {
 		return 0, false, err
 	}
-	if err := imp.store.UpsertMessageBodyContext(ctx, messageID, sql.NullString{String: text, Valid: text != ""}, bodyHTML(gm)); err != nil {
+	if err := imp.store.UpsertMessageBodyContext(ctx, messageID, sql.NullString{String: text, Valid: text != ""}, markup); err != nil {
 		return messageID, !exists, err
 	}
 	if imp.downloadInlineImages(ctx, messageID, gm.Body.Content, opts, sum) {

@@ -125,6 +125,10 @@ func ImportSlackdump(
 		now:   time.Now,
 	}
 	importer.res.loadUserSnapshot(users)
+	importer.channelNames = make(map[string]string, len(conversations))
+	for i := range conversations {
+		importer.channelNames[conversations[i].ID] = conversations[i].Name
+	}
 	importer.opts = ImportOptions{
 		TeamID:         me.TeamID,
 		UserID:         me.ID,
@@ -169,6 +173,10 @@ func ImportSlackdump(
 		}
 
 		if _, err = scopedStore.RefreshConversationPolicyIfNeeded(ctx, []int64{conversationID}, time.Now()); err != nil {
+			return summary, err
+		}
+		wasFull, err := scopedStore.ConversationFullEligibleContext(ctx, conversationID)
+		if err != nil {
 			return summary, err
 		}
 		var replyLinks [][2]string
@@ -235,6 +243,26 @@ func ImportSlackdump(
 		}
 		if _, err = scopedStore.RefreshConversationPolicyIfNeeded(ctx, []int64{conversationID}, time.Now()); err != nil {
 			return summary, err
+		}
+		isFull, err := scopedStore.ConversationFullEligibleContext(ctx, conversationID)
+		if err != nil {
+			return summary, err
+		}
+		if !wasFull && isFull {
+			userIDs := conversation.Members
+			if conversation.IsIM {
+				userIDs = []string{conversation.User, me.ID}
+			}
+			seen := make(map[string]bool, len(userIDs))
+			for _, id := range userIDs {
+				if id == "" || seen[id] {
+					continue
+				}
+				seen[id] = true
+				if _, err = importer.res.resolveID(ctx, id, conversationID); err != nil {
+					return summary, err
+				}
+			}
 		}
 		summary.ConversationsProcessed++
 		if opts.Progress != nil {

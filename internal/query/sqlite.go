@@ -287,10 +287,17 @@ func aggDimensionForView(d Dialect, view ViewType, timeGranularity TimeGranulari
 		}, nil
 	case ViewLabels:
 		return aggDimension{
-			keyExpr: "l.name",
+			keyExpr:   "MIN(l.name)",
+			groupExpr: d.UnicodeLowerExpression("l.name"),
 			joins: `JOIN message_labels ml ON ml.message_id = m.id
 				JOIN labels l ON l.id = ml.label_id`,
-			whereExpr: "",
+			whereExpr: `NOT EXISTS (
+				SELECT 1 FROM message_labels earlier
+				JOIN labels other ON other.id = earlier.label_id
+				WHERE earlier.message_id = ml.message_id
+				  AND earlier.label_id < ml.label_id
+				  AND ` + d.UnicodeLowerExpression("other.name") + " = " + d.UnicodeLowerExpression("l.name") + `
+			)`,
 		}, nil
 	case ViewLists:
 		return aggDimension{
@@ -651,7 +658,7 @@ func (e *SQLiteEngine) buildFilterWithSender(filter MessageFilter, sourceColumn 
 			SELECT 1 FROM message_labels ml_filter
 			JOIN labels l_filter ON l_filter.id = ml_filter.label_id
 			WHERE ml_filter.message_id = m.id
-			  AND LOWER(l_filter.name) = LOWER(?)
+			  AND `+exactLabelCondition(e.dialect, "l_filter.name")+`
 		)`)
 		args = append(args, filter.Label)
 	} else if filter.MatchesEmpty(ViewLabels) {
@@ -687,6 +694,10 @@ func (e *SQLiteEngine) buildFilterWithSender(filter MessageFilter, sourceColumn 
 	}
 
 	return "", conditions, args
+}
+
+func exactLabelCondition(d Dialect, column string) string {
+	return d.UnicodeLowerExpression(column) + " = " + d.UnicodeLowerExpression("?")
 }
 
 // appendExactListIDCondition compares List-Ids literally and without case,
@@ -1190,7 +1201,7 @@ func (e *SQLiteEngine) ListMessages(ctx context.Context, filter MessageFilter) (
 		return nil, fmt.Errorf("unsupported message sort field: %d", filter.Sorting.Field)
 	}
 	if filter.Sorting.Direction == SortDesc {
-		orderBy += " DESC"
+		orderBy += " DESC NULLS LAST"
 	} else {
 		orderBy += " ASC"
 	}
@@ -1209,13 +1220,11 @@ func (e *SQLiteEngine) ListMessages(ctx context.Context, filter MessageFilter) (
 		whereClause = strings.Join(conditions, " AND ")
 	}
 	offset := filter.Pagination.Offset
-	if membership {
+	if _, pg := e.dialect.(PostgreSQLQueryDialect); membership || pg && orderBy == newestFirstOrder {
 		// Sort and page candidates before resolving display names and conversations.
 		// Otherwise those lookups run for every candidate before the sort's LIMIT.
-		whereClause = fmt.Sprintf(`m.id IN (SELECT m.id FROM messages m %s WHERE %s ORDER BY %s LIMIT ? OFFSET ?)`, filterJoins, whereClause, orderBy)
-		args = append(args, limit, offset)
-		filterJoins = ""
-		offset = 0
+		page, pageArgs := e.pageIDs(filterJoins, whereClause, orderBy, args, limit, offset)
+		whereClause, args, filterJoins, offset = "m.id IN ("+page+")", pageArgs, "", 0
 	}
 
 	query := fmt.Sprintf(`
@@ -1297,7 +1306,7 @@ func (e *SQLiteEngine) ListMessages(ctx context.Context, filter MessageFilter) (
 
 	// Fetch labels for each message (batch would be more efficient but this is simpler)
 	if len(results) > 0 {
-		if err := fetchParticipantsForMessageList(ctx, store.ReadDBContext(ctx, e.db), e.dialect.Rebind, "", results); err != nil {
+		if err := fetchParticipantsForMessageList(ctx, store.ReadDBContext(ctx, e.db), e.dialect.Rebind, results); err != nil {
 			return nil, fmt.Errorf("fetch participants: %w", err)
 		}
 		if err := e.fetchLabelsForMessages(ctx, results); err != nil {
@@ -1440,7 +1449,7 @@ func (e *SQLiteEngine) fetchMessageSummariesByIDsInto(
 }
 
 func (e *SQLiteEngine) fetchLabelsForMessages(ctx context.Context, messages []MessageSummary) error {
-	return fetchLabelsForMessageList(ctx, store.ReadDBContext(ctx, e.db), e.dialect.Rebind, "", messages)
+	return fetchLabelsForMessageList(ctx, store.ReadDBContext(ctx, e.db), e.dialect.Rebind, messages)
 }
 
 // GetMessage retrieves a full message by internal ID.
@@ -1457,7 +1466,7 @@ func (e *SQLiteEngine) GetMessageBySourceID(ctx context.Context, sourceMessageID
 func (e *SQLiteEngine) getMessageByQuery(ctx context.Context, whereClause string, args ...any) (*MessageDetail, error) {
 	conditions, values := e.appendIncomingScope(ctx, []string{whereClause}, args)
 	whereClause, args = strings.Join(conditions, " AND "), values
-	return getMessageByQueryShared(ctx, store.ReadDBContext(ctx, e.db), e.dialect.Rebind, e.dialect.UnicodeLowerExpression, "", whereClause, args...)
+	return getMessageByQueryShared(ctx, store.ReadDBContext(ctx, e.db), e.dialect.Rebind, e.dialect.UnicodeLowerExpression, whereClause, args...)
 }
 
 // GetAttachment retrieves attachment metadata by ID.
@@ -1524,7 +1533,7 @@ func (e *SQLiteEngine) GetAttachmentsByHash(ctx context.Context, contentHash str
 
 // GetMessageRaw returns the decompressed raw MIME data for a message.
 func (e *SQLiteEngine) GetMessageRaw(ctx context.Context, id int64) ([]byte, error) {
-	return getMessageRawShared(ctx, store.ReadDBContext(ctx, e.db), e.dialect.Rebind, "", id)
+	return getMessageRawShared(ctx, store.ReadDBContext(ctx, e.db), e.dialect.Rebind, id)
 }
 
 // ListVirtualAccounts reads the virtual account catalog from the archive.
@@ -1718,7 +1727,7 @@ func (e *SQLiteEngine) GetTotalStats(ctx context.Context, opts StatsOptions) (*T
 			return nil
 		},
 		func(ctx context.Context) error {
-			if err := e.queryRowContext(ctx, "SELECT COUNT(*) FROM labels WHERE "+strings.Join(labelConditions, " AND "), labelArgs...).Scan(&stats.LabelCount); err != nil {
+			if err := e.queryRowContext(ctx, "SELECT COUNT(DISTINCT "+e.dialect.UnicodeLowerExpression("name")+") FROM labels WHERE "+strings.Join(labelConditions, " AND "), labelArgs...).Scan(&stats.LabelCount); err != nil {
 				return fmt.Errorf("label count: %w", err)
 			}
 			return nil
@@ -1817,7 +1826,7 @@ func (e *SQLiteEngine) GetDeletionTargetsByFilter(ctx context.Context, filter Me
 		conditions = append(conditions, `EXISTS (
 			SELECT 1 FROM message_labels ml
 			JOIN labels l ON l.id = ml.label_id
-			WHERE ml.message_id = m.id AND LOWER(l.name) = LOWER(?)
+			WHERE ml.message_id = m.id AND `+exactLabelCondition(e.dialect, "l.name")+`
 		)`)
 		args = append(args, filter.Label)
 	}
@@ -2004,9 +2013,13 @@ func (e *SQLiteEngine) GetDeletionTargetsByAggregateSearch(
 	if dim.whereExpr != "" {
 		conditions = append(conditions, dim.whereExpr)
 	}
-	if groupBy == ViewLists {
+	switch groupBy {
+	case ViewLabels:
+		conditions = append(conditions, exactLabelCondition(e.dialect, "l.name"))
+		args = append(args, key)
+	case ViewLists:
 		conditions, args = appendExactListIDCondition(e.dialect, conditions, args, "m.list_id", key)
-	} else {
+	default:
 		conditions = append(conditions, fmt.Sprintf("COALESCE(%s, '') = ?", dim.keyExpr))
 		args = append(args, key)
 	}
@@ -2179,6 +2192,15 @@ func (e *SQLiteEngine) buildSearchCriteria(ctx context.Context, q *search.Query,
 			  AND %s
 		)`, metadataContainsExpression(e.dialect, "l_lbl.name")))
 		args = append(args, "%"+escapeSQLiteLike(label)+"%")
+	}
+	for _, label := range q.ExactLabels {
+		conditions = append(conditions, `EXISTS (
+			SELECT 1 FROM message_labels ml_lbl
+			JOIN labels l_lbl ON l_lbl.id = ml_lbl.label_id
+			WHERE ml_lbl.message_id = m.id
+			  AND `+exactLabelCondition(e.dialect, "l_lbl.name")+`
+		)`)
+		args = append(args, label)
 	}
 
 	// Subject filter. Use the dialect's Unicode-aware fold on both sides so
@@ -2801,8 +2823,8 @@ func (e *SQLiteEngine) executeSearchQuery(ctx context.Context, conditions []stri
 
 	// Choose the page before joining display details. The sender join selects
 	// one row per message, preserving the page's size and order.
-	query := searchResultsSQL(pageSource, whereClause)
-	args = append(args, limit, offset)
+	page, args := e.pageIDs(pageSource, whereClause, newestFirstOrder, args, limit, offset)
+	query := searchPageSQL(page)
 
 	rows, err := e.queryContext(ctx, query, args...)
 	if err != nil {
@@ -2860,9 +2882,29 @@ func (e *SQLiteEngine) executeSearchQuery(ctx context.Context, conditions []stri
 	return results, nil
 }
 
-// searchResultsSQL selects the result page before loading sender and
-// conversation details. Tests EXPLAIN it to pin the plan.
-func searchResultsSQL(pageSource, whereClause string) string {
+const newestFirstOrder = "m.sent_at DESC NULLS LAST, m.id DESC"
+
+// pageIDs selects one page of message IDs in orderBy order. PostgreSQL's
+// descending indexes put NULLs first, so its newest-first page reads dated and
+// undated messages separately and sorts at most one page of each.
+func (e *SQLiteEngine) pageIDs(joins, where, orderBy string, args []any, limit, offset int) (string, []any) {
+	if _, pg := e.dialect.(PostgreSQLQueryDialect); pg && orderBy == newestFirstOrder {
+		return fmt.Sprintf(`WITH candidates AS NOT MATERIALIZED (
+			SELECT m.id, m.sent_at FROM messages m %s WHERE %s
+		)
+		SELECT id FROM (
+			(SELECT id, sent_at FROM candidates WHERE sent_at IS NOT NULL
+			 ORDER BY sent_at DESC, id DESC LIMIT (?::bigint + ?::bigint))
+			UNION ALL
+			(SELECT id, sent_at FROM candidates WHERE sent_at IS NULL
+			 ORDER BY id DESC LIMIT (?::bigint + ?::bigint))
+		) page ORDER BY sent_at DESC NULLS LAST, id DESC LIMIT ? OFFSET ?`, joins, where), append(args, limit, offset, limit, offset, limit, offset)
+	}
+	return fmt.Sprintf(`SELECT m.id FROM messages m
+		%s WHERE %s ORDER BY %s LIMIT ? OFFSET ?`, joins, where, orderBy), append(args, limit, offset)
+}
+
+func searchPageSQL(page string) string {
 	return fmt.Sprintf(`
 		SELECT
 			m.id,
@@ -2883,18 +2925,12 @@ func searchResultsSQL(pageSource, whereClause string) string {
 			m.deleted_from_source_at,
 			COALESCE(m.message_type, ''),
 			COALESCE(conv.title, '')
-		FROM (
-			SELECT m.id FROM messages m
-			%s
-			WHERE %s
-			ORDER BY m.sent_at DESC, m.id DESC
-			LIMIT ? OFFSET ?
-		) page
+		FROM (%s) page
 		JOIN messages m ON m.id = page.id
 		%s
 		LEFT JOIN conversations conv ON conv.id = m.conversation_id
-		ORDER BY m.sent_at DESC, m.id DESC
-	`, eligibleSenderEmailExpr("p_sender"), eligibleRecipientNameExpr("mr_from", "p_sender"), eligibleParticipantPhoneExpr("p_sender"), pageSource, whereClause, sqliteSenderJoin)
+		ORDER BY m.sent_at DESC NULLS LAST, m.id DESC
+	`, eligibleSenderEmailExpr("p_sender"), eligibleRecipientNameExpr("mr_from", "p_sender"), eligibleParticipantPhoneExpr("p_sender"), page, sqliteSenderJoin)
 }
 
 // MergeFilterIntoQuery combines a MessageFilter context with a search.Query.
@@ -2918,6 +2954,7 @@ func MergeFilterIntoQuery(q *search.Query, filter MessageFilter) *search.Query {
 	merged.BccAddrs = append([]string(nil), q.BccAddrs...)
 	merged.SubjectTerms = append([]string(nil), q.SubjectTerms...)
 	merged.Labels = append([]string(nil), q.Labels...)
+	merged.ExactLabels = append([]string(nil), q.ExactLabels...)
 	merged.Filenames = append([]string(nil), q.Filenames...)
 	merged.ListIDs = append([]string(nil), q.ListIDs...)
 	merged.AccountAddrs = append([]string(nil), q.AccountAddrs...)
@@ -2968,9 +3005,10 @@ func MergeFilterIntoQuery(q *search.Query, filter MessageFilter) *search.Query {
 		merged.ToAddrs = append(merged.ToAddrs, filter.Recipient)
 	}
 
-	// Label filter - append to existing label: filters
+	// Label filter - the view selected one label, so keep it exact rather
+	// than turning it into a typed label: substring filter.
 	if filter.Label != "" {
-		merged.Labels = append(merged.Labels, filter.Label)
+		merged.ExactLabels = append(merged.ExactLabels, filter.Label)
 	}
 
 	// message_type filter - scope FTS search to the drill-down context's
@@ -3132,7 +3170,7 @@ func (e *SQLiteEngine) getSearchMatchStats(ctx context.Context, conditions []str
 	`, searchMatches)
 	labelStatsQuery := fmt.Sprintf(`
 		WITH search_matches AS (%s)
-		SELECT COUNT(DISTINCT l.name)
+		SELECT COUNT(DISTINCT `+e.dialect.UnicodeLowerExpression("l.name")+`)
 		FROM labels l
 		JOIN message_labels ml ON ml.label_id = l.id
 		JOIN search_matches sm ON sm.id = ml.message_id

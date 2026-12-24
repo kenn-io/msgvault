@@ -10,6 +10,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestICSCancelRejectsDateOnlyDTSTAMP(t *testing.T) {
+	raw := strings.Replace(icsExample, "METHOD:REQUEST", "METHOD:CANCEL", 1)
+	raw = strings.Replace(raw, "DTSTAMP:20270301T120000Z", "DTSTAMP:20270302", 1)
+	_, err := ParseICS([]byte(raw), "", "")
+	require.ErrorContains(t, err, "DTSTAMP")
+}
+
 func TestICSUTF8BOM(t *testing.T) {
 	raw := append([]byte{0xef, 0xbb, 0xbf}, []byte(icsExample)...)
 	components, err := ParseICS(raw, "", "")
@@ -184,6 +191,78 @@ func TestICSDecode(t *testing.T) {
 	})
 }
 
+func TestICSAttendeeEmailParameter(t *testing.T) {
+	t.Run("case sensitive URI path", func(t *testing.T) {
+		raw := strings.Replace(icsExample, "ORGANIZER:mailto:ORGANIZER@EXAMPLE.COM", "ORGANIZER;EMAIL=host@example.org:https://example.org/users/A", 1)
+		raw = strings.Replace(raw, "ATTENDEE;CN=Guest;ROLE=OPT-PARTICIPANT;PARTSTAT=ACCEPTED:mailto:guest@example.org", "ATTENDEE;EMAIL=guest@example.org:https://example.org/users/a", 1)
+		components, err := ParseICS([]byte(raw), "", "")
+		require.NoError(t, err)
+		require.Len(t, components, 1)
+		require.NotEmpty(t, components[0].Event.Attendees)
+		assert.Equal(t, "required", components[0].Event.Attendees[0].Role)
+	})
+	const attendee = "ATTENDEE;CN=Guest;ROLE=OPT-PARTICIPANT;PARTSTAT=ACCEPTED"
+	const opaqueAddress = ":urn:uuid:04000000-0000-4000-8000-000000000001"
+	template := strings.Replace(icsExample, "ORGANIZER:mailto:ORGANIZER@EXAMPLE.COM",
+		"ORGANIZER;EMAIL=host@example.org:urn:uuid:04000000-0000-4000-8000-000000000002", 1)
+	for _, tc := range []struct{ name, paramsAndValue, wantEmail string }{
+		{"valid", `;EMAIL=" Guest@Example.ORG "` + opaqueAddress, "guest@example.org"},
+		{"quoted local", `;EMAIL="^'robin guest^'@example.org"` + opaqueAddress, "robin guest@example.org"},
+		{"quoted local without space", `;EMAIL=^'robin^'@example.org` + opaqueAddress, "robin@example.org"},
+		{"absent", opaqueAddress, ""},
+		{"invalid", ";EMAIL=invalid" + opaqueAddress, ""},
+		{"display name", `;EMAIL="Guest <guest@example.org>"` + opaqueAddress, ""},
+		{"escaped caret", ";EMAIL=robin^^guest@example.org" + opaqueAddress, "robin^guest@example.org"},
+		{"escaped newline", ";EMAIL=robin^nguest@example.org" + opaqueAddress, ""},
+		{"leading escaped newline", ";EMAIL=^nguest@example.org" + opaqueAddress, ""},
+		{"NUL", ";EMAIL=guest\x00@example.org" + opaqueAddress, ""},
+		{"multiple values", ";EMAIL=one@example.org,two@example.org" + opaqueAddress, ""},
+		{"multiple parameters", ";EMAIL=one@example.org;EMAIL=two@example.org" + opaqueAddress, ""},
+		{"mailto takes precedence", ";EMAIL=other@example.org:MAILTO:Guest@Example.ORG", "guest@example.org"},
+		{"empty mailto", ";EMAIL=other@example.org:mailto:", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := strings.Replace(template, attendee+":mailto:guest@example.org", attendee+tc.paramsAndValue, 1)
+			components, err := ParseICS([]byte(raw), "", "")
+
+			require.NoError(t, err)
+			require.Len(t, components, 1)
+			assert.Empty(t, components[0].OrganizerEmail)
+			require.Len(t, components[0].Event.Attendees, 2)
+			assert.Equal(t, Attendee{Email: tc.wantEmail, DisplayName: "Guest", Role: "optional", RSVP: "accepted"},
+				components[0].Event.Attendees[0])
+		})
+	}
+}
+
+func TestICSDirectoryOrganizerAttendee(t *testing.T) {
+	for _, tc := range []struct{ name, organizer, attendee, wantOrganizer string }{
+		{"directory email", "ORGANIZER;EMAIL=host@example.org:urn:uuid:1234", "ATTENDEE;EMAIL=host@example.org:urn:uuid:5678", ""},
+		{"directory value", "ORGANIZER;EMAIL=host@example.org:urn:uuid:1234", "ATTENDEE:urn:uuid:1234", ""},
+		{"mailto", "ORGANIZER:mailto:host@example.org", "ATTENDEE:mailto:host@example.org", "host@example.org"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := strings.Replace(icsExample, "ORGANIZER:mailto:ORGANIZER@EXAMPLE.COM", tc.organizer, 1)
+			raw = strings.Replace(raw, "ATTENDEE;CN=Guest;ROLE=OPT-PARTICIPANT;PARTSTAT=ACCEPTED:mailto:guest@example.org", tc.attendee, 1)
+			components, err := ParseICS([]byte(raw), "", "")
+			require.NoError(t, err)
+			require.Len(t, components, 1)
+			assert.Equal(t, tc.wantOrganizer, components[0].OrganizerEmail)
+			require.NotEmpty(t, components[0].Event.Attendees)
+			assert.Equal(t, "organizer", components[0].Event.Attendees[0].Role)
+		})
+	}
+}
+
+func TestICSDirectoryRoom(t *testing.T) {
+	raw := strings.Replace(icsExample, "ATTENDEE;CN=Guest;ROLE=OPT-PARTICIPANT;PARTSTAT=ACCEPTED:mailto:guest@example.org", "ATTENDEE;EMAIL=room@resource.calendar.google.com:urn:uuid:1234", 1)
+	components, err := ParseICS([]byte(raw), "", "")
+	require.NoError(t, err)
+	require.Len(t, components, 1)
+	require.NotEmpty(t, components[0].Event.Attendees)
+	assert.Equal(t, "room", components[0].Event.Attendees[0].Role)
+}
+
 func TestICSNULFields(t *testing.T) {
 	for _, tc := range []struct{ name, property, wantName, wantEmail, wantSummary string }{
 		{"summary", "SUMMARY:Before\x00after", "", "", "Before\uFFFDafter"},
@@ -309,6 +388,8 @@ func TestICSRetainsEachEventWithItsTimeZones(t *testing.T) {
 
 func TestICSRecurrenceAndBounds(t *testing.T) {
 	for _, tt := range []struct{ name, props, kind, end, original string }{
+		{"bare dates", "DTSTART:20270314\r\nDTEND:20270315", "single", "2027-03-15T04:00:00Z", ""},
+		{"bare exception", "RECURRENCE-ID:20270314\r\nSTATUS:CANCELLED", "exception", "", "20270314"},
 		{"all day default", "DTSTART;VALUE=DATE:20270314", "single", "2027-03-15T04:00:00Z", ""},
 		{"all day duration", "DTSTART;VALUE=DATE:20270314\r\nDURATION:P2D", "single", "2027-03-16T04:00:00Z", ""},
 		{"civil duration", "DTSTART;TZID=America/New_York:20270313T090000\r\nDURATION:P1D", "single", "2027-03-14T13:00:00Z", ""},
@@ -325,6 +406,9 @@ func TestICSRecurrenceAndBounds(t *testing.T) {
 			requirements.NoError(err)
 			requirements.True(ok)
 			assertions.Equal(tt.kind, e.Kind)
+			if tt.name == "bare dates" {
+				assertions.True(e.AllDay)
+			}
 			if tt.end != "" {
 				requirements.NotNil(e.End)
 				assertions.Equal(tt.end, e.End.Format(time.RFC3339))
@@ -337,6 +421,8 @@ func TestICSRecurrenceAndBounds(t *testing.T) {
 	}
 
 	for _, tc := range []struct{ name, props, line string }{
+		{"bare inclusions", "DTSTART:20270314\r\nRDATE:20270316,20270317", "RDATE;VALUE=DATE:20270316,20270317"},
+		{"bare exclusion", "DTSTART:20270314\r\nEXDATE:20270315", "EXDATE;VALUE=DATE:20270315"},
 		{"nominal duration", "DTSTART;TZID=America/New_York:20270313T090000\r\nDURATION:P1D", "DURATION:P1D"},
 		{"zero nominal duration", "DTSTART;TZID=America/New_York:20270313T090000\r\nDURATION:P0D", "DURATION:P0D"},
 		{"spring gap", "DTSTART;TZID=America/New_York:20270314T023000", "DTSTART;TZID=America/New_York:20270314T023000"},
@@ -403,4 +489,16 @@ func TestParseICSCustomizedZone(t *testing.T) {
 		require.Len(t, components, 1)
 		assert.Equal(t, "valid@example.com", components[0].UID)
 	})
+}
+
+func TestICSEventTextCommas(t *testing.T) {
+	raw := "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:dinner@example.com\r\nDTSTART:20270301T180000Z\r\n" +
+		"SUMMARY:Dinner with Ann, Bob and Carol\r\nLOCATION:Room 1, West Wing\r\nDESCRIPTION:First\\, second, third\\nFourth\r\n" +
+		"END:VEVENT\r\nEND:VCALENDAR\r\n"
+	components, err := ParseICS([]byte(raw), "", "")
+	require.NoError(t, err)
+	require.Len(t, components, 1)
+	assert.Equal(t, "Dinner with Ann, Bob and Carol", components[0].Summary)
+	assert.Equal(t, "Room 1, West Wing", components[0].Location)
+	assert.Equal(t, "First, second, third\nFourth", components[0].Description)
 }

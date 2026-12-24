@@ -407,6 +407,7 @@ type Server struct {
 	activityLabel string
 	activitySince time.Time
 	cfgMu         sync.RWMutex // protects cfg.Accounts
+	mailSignIns   pendingSignIns
 	// vectorMu guards the vector subsystem state: the daemon installs
 	// hybridEngine/backend/vectorCfg from a background init goroutine
 	// after the server is already handling requests.
@@ -842,10 +843,8 @@ func (s *Server) setupRouter() http.Handler {
 		s.routeSlotWait = defaultRouteSlotWait
 	}
 
+	router := sharedRouter(sharedRouterKey{daemonVersion: s.daemonVersion})
 	mux := http.NewServeMux()
-	api := s.setupHumaAPI(mux)
-	apiV1 := s.setupAPIV1Group(api)
-	s.registerHumaRoutes(api, apiV1)
 	s.registerPprofHandlers(mux)
 	s.mountNativeMCP(mux)
 
@@ -878,7 +877,13 @@ func (s *Server) setupRouter() http.Handler {
 	// but outside the operation gate, so rejected browser mutations never wait
 	// on or observe archive work. The gate still checks API auth itself so
 	// unauthenticated requests do not register as waiters.
-	var h http.Handler = mux
+	var h http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, pattern := router.Handler(r); pattern != "" {
+			router.ServeHTTP(w, r)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
 	h = s.analyticsEngineMiddleware(h)
 	h = operationGateMiddlewareWithUpgradeFailed(s.operationGate, s.requestGateEligible, s.archiveUpgradeFailedFunc)(h)
 	h = s.cardDAVUpgradePauseMiddleware(h)
@@ -904,7 +909,7 @@ func (s *Server) setupRouter() http.Handler {
 	h = s.loggerMiddleware(h)
 	h = requestIDMiddleware(h)
 	h = apiCacheControlMiddleware(h)
-	return h
+	return s.serve(h)
 }
 
 // registerPprofHandlers wires the standard net/http/pprof handlers under
@@ -1430,6 +1435,7 @@ func (s *Server) requestTimeoutForPath(path string) (time.Duration, bool) {
 func isLongDaemonRequest(path string) bool {
 	switch path {
 	case "/api/v1/mail-sign-in",
+		gmailReconnectPath,
 		"/api/v1/carddav/google/sign-in",
 		"/api/v1/cli/build-cache",
 		"/api/v1/cli/account/merge",

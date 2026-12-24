@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
+	"strings"
 
 	"go.kenn.io/msgvault/internal/sourcescope"
 )
@@ -38,14 +40,15 @@ func (s *Store) DraftThreadFactsContext(ctx context.Context, sourceID, conversat
 	parentArgs = append(parentArgs, sourceID, conversationID, targetID)
 	var kind, sourceType, identifier, metadata string
 	var parentID int64
+	var hasParent bool
 	err = s.db.QueryRowContext(ctx, `
-		SELECT c.conversation_type, src.source_type, src.identifier, COALESCE(c.metadata, '{}'), COALESCE(p.id, 0)
+		SELECT c.conversation_type, src.source_type, src.identifier, COALESCE(c.metadata, '{}'), COALESCE(p.id, 0), m.reply_to_message_id IS NOT NULL
 		FROM messages m JOIN sources src ON src.id = m.source_id
 		JOIN conversations c ON c.id = m.conversation_id AND c.source_id = m.source_id
 		LEFT JOIN messages p ON p.id = m.reply_to_message_id AND p.conversation_id = m.conversation_id
 			AND p.source_id = m.source_id AND `+s.draftThreadMessageSQL("p")+parentScope+`
 		WHERE m.source_id = ? AND m.conversation_id = ? AND m.id = ? AND `+s.draftThreadMessageSQL("m")+scope,
-		append(parentArgs, args...)...).Scan(&kind, &sourceType, &identifier, &metadata, &parentID)
+		append(parentArgs, args...)...).Scan(&kind, &sourceType, &identifier, &metadata, &parentID, &hasParent)
 	if errors.Is(err, sql.ErrNoRows) {
 		return DraftThreadFacts{MissingThread: true}, nil
 	}
@@ -55,7 +58,20 @@ func (s *Store) DraftThreadFactsContext(ctx context.Context, sourceID, conversat
 
 	// Slack archives threads even in DMs. Discord archives native threads
 	// and forum posts as separate conversations, with optional reply links.
-	linked := kind == "channel" || sourceType == sourceTypeSlack || sourceType == sourceTypeSlackdump
+	linked := kind == "channel"
+	if !linked && (sourceType == sourceTypeSlack || sourceType == sourceTypeSlackdump) {
+		linked = hasParent
+		if !linked {
+			// An unthreaded DM can be answered directly in the conversation.
+			err = s.db.QueryRowContext(ctx, `SELECT EXISTS (
+				SELECT 1 FROM messages m JOIN sources src ON src.id = m.source_id
+				WHERE m.source_id = ? AND m.conversation_id = ? AND m.reply_to_message_id = ? AND `+s.draftThreadMessageSQL("m")+scope+`)`,
+				append([]any{sourceID, conversationID, targetID}, args...)...).Scan(&linked)
+			if err != nil {
+				return DraftThreadFacts{}, fmt.Errorf("check Slack thread replies: %w", err)
+			}
+		}
+	}
 	if sourceType == sourceTypeDiscord && kind == "channel" {
 		container, _, err := normalizeMessageExportConversation(sourceType, kind, metadata)
 		if err != nil {
@@ -63,7 +79,7 @@ func (s *Store) DraftThreadFactsContext(ctx context.Context, sourceID, conversat
 		}
 		linked = container != MessageExportConversationThread
 	}
-	latestID, fromMe, incomplete, err := s.latestDraftThreadMessage(ctx, sourceID, conversationID, targetID, sourceType, linked)
+	latestID, fromMe, incomplete, err := s.latestDraftThreadMessage(ctx, sourceID, conversationID, targetID, parentID, sourceType, linked)
 	if err != nil {
 		return DraftThreadFacts{}, err
 	}
@@ -198,11 +214,19 @@ func (s *Store) draftThreadMetadataSQL(m, key string) string {
 	return "CAST(" + value + " AS TEXT)"
 }
 
-// Discord links system references (including pins) just like replies. Match
-// discord.isAuthoredMessageType and retain legacy rows without type metadata.
+var discordAuthoredTypes = []string{"0", "19", "20", "23"}
+
+// IsDiscordAuthoredMessageType excludes system notices such as pins.
+func IsDiscordAuthoredMessageType(kind int) bool {
+	return slices.Contains(discordAuthoredTypes, strconv.Itoa(kind))
+}
+
+var discordAuthoredTypesSQL = "'" + strings.Join(discordAuthoredTypes, "','") + "'"
+
+// Retain legacy rows without type metadata.
 func (s *Store) draftThreadMessageSQL(m string) string {
 	kind := s.draftThreadMetadataSQL(m, "discord_message_type")
-	return s.liveMessageSQL(m, "src") + " AND (src.source_type <> 'discord' OR COALESCE(" + kind + ", '0') IN ('0','19','20','23'))"
+	return s.liveMessageSQL(m, "src") + " AND (src.source_type <> 'discord' OR COALESCE(" + kind + ", '0') IN (" + discordAuthoredTypesSQL + "))"
 }
 
 // draftThreadGapSQL flags a linked parent that the scoped walk did not reach,
@@ -210,12 +234,16 @@ func (s *Store) draftThreadMessageSQL(m string) string {
 // same, so nothing about hidden messages leaks. A gap anywhere in the chain can
 // disconnect newer siblings. Discord also compares its referenced message ID
 // with the linked parent, including pre-merge IDs.
-func (s *Store) draftThreadGapSQL(sourceType string) string {
+func (s *Store) draftThreadGapSQL(sourceType string, linked bool) string {
 	if sourceType != sourceTypeDiscord {
 		return `EXISTS (
 			SELECT 1 FROM thread t LEFT JOIN thread p ON p.id = t.parent
 			WHERE t.parent IS NOT NULL AND p.id IS NULL
 		)`
+	}
+	filter := ""
+	if !linked {
+		filter = "t.id = ? AND "
 	}
 	return `EXISTS (
 		SELECT 1 FROM thread t
@@ -223,13 +251,13 @@ func (s *Store) draftThreadGapSQL(sourceType string) string {
 		LEFT JOIN thread p ON p.id = t.parent
 		LEFT JOIN messages parent ON parent.id = p.id
 		LEFT JOIN source_merge_archive_only_messages original ON original.message_id = p.id
-		WHERE (t.parent IS NOT NULL AND p.id IS NULL)
+		WHERE ` + filter + `((t.parent IS NOT NULL AND p.id IS NULL)
 			OR NULLIF(` + s.draftThreadMetadataSQL("child", "referenced_message_id") + `, '') <>
-				COALESCE(NULLIF(original.original_source_message_id, ''), parent.source_message_id, '')
+				COALESCE(NULLIF(original.original_source_message_id, ''), parent.source_message_id, ''))
 	)`
 }
 
-func (s *Store) latestDraftThreadMessage(ctx context.Context, sourceID, conversationID, targetID int64, sourceType string, linked bool) (int64, bool, bool, error) {
+func (s *Store) latestDraftThreadMessage(ctx context.Context, sourceID, conversationID, targetID, parentID int64, sourceType string, linked bool) (int64, bool, bool, error) {
 	scope, senderArgs := s.incomingScopeClause(ctx, "m.id", "m.source_id")
 	where := "m.source_id = ? AND m.conversation_id = ? AND " + s.draftThreadMessageSQL("m") + scope
 	args := append([]any{sourceID, conversationID}, senderArgs...)
@@ -251,7 +279,17 @@ func (s *Store) latestDraftThreadMessage(ctx context.Context, sourceID, conversa
 		) `
 		args = append([]any{targetID}, args...)
 		where = "m.id IN (SELECT id FROM thread)"
-		incompleteSQL = s.draftThreadGapSQL(sourceType)
+	} else if sourceType == sourceTypeDiscord {
+		// Native threads use the full timeline, but addressing still depends
+		// on the target's own reference. Include only its visible parent.
+		prefix = `WITH thread(id, parent) AS (
+			SELECT id, reply_to_message_id FROM messages WHERE id = ?
+			UNION ALL SELECT id, NULL FROM messages WHERE id = ?
+		) `
+		args = append([]any{targetID, parentID, targetID}, args...)
+	}
+	if prefix != "" {
+		incompleteSQL = s.draftThreadGapSQL(sourceType, linked)
 	}
 	// An undated live message makes the newest message unverifiable. Sort
 	// those rows first to detect this without walking the thread twice.

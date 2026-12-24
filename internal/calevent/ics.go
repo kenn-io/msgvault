@@ -11,6 +11,7 @@ import (
 	"io"
 	"maps"
 	"math"
+	"net/mail"
 	"net/url"
 	"regexp"
 	"slices"
@@ -22,6 +23,7 @@ import (
 	ical "github.com/emersion/go-ical"
 	"go.kenn.io/msgvault/internal/calrecur"
 	"go.kenn.io/msgvault/internal/textutil"
+	"go.kenn.io/msgvault/internal/vcard"
 )
 
 // EmailInviteSQL identifies email-derived events; source merges preserve source types.
@@ -211,17 +213,35 @@ func icsMethod(cal *ical.Calendar, method string) (string, error) {
 }
 
 func propText(props ical.Props, name string) (string, error) {
-	text, err := props.Text(name)
+	prop := props.Get(name)
+	if prop == nil {
+		return "", nil
+	}
+	parts, err := prop.TextList()
 	if err != nil {
 		return "", fmt.Errorf("%s: %w", name, err)
+	}
+	text := parts[0]
+	switch name {
+	case "UID", "SUMMARY", "LOCATION", "DESCRIPTION":
+		// These fields contain one string, even when the sender left commas unescaped.
+		text = strings.Join(parts, ",")
 	}
 	return textutil.ReplaceNUL(text), nil
 }
 
-// Resolve Windows IDs and libical's prefixed IANA names.
+var icsDates = regexp.MustCompile(`^[0-9]{8}(,[0-9]{8})*$`)
+
+// Normalize bare dates and resolve Windows IDs and libical's prefixed IANA names.
 func normalizeICSParams(props ical.Props) error {
 	for name, values := range props {
 		for i, prop := range values {
+			switch name {
+			case "DTSTART", "DTEND", "RECURRENCE-ID", "RDATE", "EXDATE":
+				if prop.Params.Get("VALUE") == "" && icsDates.MatchString(prop.Value) {
+					prop.Params.Set("VALUE", "DATE")
+				}
+			}
 			zone := normalizeICSZone(prop.Params.Get("TZID"))
 			parsedTime := (name == "DTSTART" || name == "DTEND" || name == "RECURRENCE-ID" || name == "DTSTAMP") && i == 0 && prop.ValueType() != ical.ValueDate && !strings.HasSuffix(prop.Value, "Z")
 			if zone != "" && !parsedTime {
@@ -479,9 +499,14 @@ func parseICSEvent(comp *ical.Component, method string, loc *time.Location, reta
 		e.Kind = "series"
 		e.SeriesProviderID = e.ProviderEventID
 	}
+	organizer := p.Get("ORGANIZER")
+	organizerAttendeeEmail := ""
+	if organizer != nil {
+		organizerAttendeeEmail = icsAttendeeEmail(organizer)
+	}
 	organizerSeen := false
 	for _, a := range p.Values("ATTENDEE") {
-		email := icsEmail(&a)
+		email := icsAttendeeEmail(&a)
 		role := "required"
 		switch {
 		case IsRoomAttendee(email, strings.EqualFold(a.Params.Get("CUTYPE"), "RESOURCE") || strings.EqualFold(a.Params.Get("CUTYPE"), "ROOM")):
@@ -489,7 +514,7 @@ func parseICSEvent(comp *ical.Component, method string, loc *time.Location, reta
 		case strings.EqualFold(a.Params.Get("ROLE"), "OPT-PARTICIPANT"):
 			role = "optional"
 		}
-		if c.OrganizerEmail != "" && email == c.OrganizerEmail {
+		if (email != "" && email == organizerAttendeeEmail) || (organizer != nil && strings.TrimSpace(organizer.Value) != "" && strings.TrimSpace(a.Value) == strings.TrimSpace(organizer.Value)) {
 			organizerSeen = true
 			role = "organizer"
 		}
@@ -545,4 +570,23 @@ func icsEmail(p *ical.Prop) string {
 		addr = decoded
 	}
 	return textutil.ReplaceNUL(strings.ToLower(addr))
+}
+
+func icsAttendeeEmail(p *ical.Prop) string {
+	if strings.HasPrefix(strings.ToLower(p.Value), "mailto:") {
+		return icsEmail(p)
+	}
+	values := p.Params.Values("EMAIL")
+	if len(values) != 1 {
+		return ""
+	}
+	decoded, err := vcard.DecodeParameterValue(values[0])
+	if err != nil || strings.Contains(decoded, "\n") {
+		return ""
+	}
+	parsed, err := mail.ParseAddress(strings.TrimSpace(decoded))
+	if err != nil || parsed.Name != "" {
+		return ""
+	}
+	return textutil.ReplaceNUL(strings.ToLower(parsed.Address))
 }

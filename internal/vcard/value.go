@@ -275,7 +275,7 @@ func PropertyValue(version Version, property Property) (string, error) {
 	}
 	name := strings.ToUpper(property.Name)
 	isText := valueType == "text" || valueType == "" &&
-		(name != "TEL" || version != Version40)
+		(name != "TEL" || version != Version40 || !IsURIValue(property.RawValue))
 	if !isText {
 		return property.RawValue, nil
 	}

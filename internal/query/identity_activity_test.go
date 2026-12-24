@@ -11,7 +11,7 @@ import (
 func TestIdentityActivityPreservesNonChatConversationEdgeSemantics(t *testing.T) {
 	t.Parallel()
 	requirementsForTest := require.New(t)
-	builder := NewTestDataBuilder(t)
+	builder := NewTestDataBuilder(t).WithRelationshipIndex()
 	sourceID := builder.AddSourceWithType("archive@example.com", "gmail")
 	direct := builder.AddParticipant("direct@example.com", "direct.example", "Direct")
 	conversationOnly := builder.AddParticipant(
@@ -65,7 +65,7 @@ func TestIdentityActivityPreservesNonChatConversationEdgeSemantics(t *testing.T)
 func TestUnfilteredIdentityIndexMatchesLegacyPeopleAndDomains(t *testing.T) {
 	t.Parallel()
 	requirementsForTest := require.New(t)
-	builder := NewTestDataBuilder(t)
+	builder := NewTestDataBuilder(t).WithRelationshipIndex()
 	mailSource := builder.AddSourceWithType("archive-a@example.com", "gmail")
 	chatSource := builder.AddSourceWithType("archive-b@example.com", "whatsapp")
 	alice := builder.AddParticipant("alice@example.com", "example.com", "Alice")
@@ -121,7 +121,7 @@ func TestSourceOnlyPeopleRollupFastPathMatchesLogicalReduction(t *testing.T) {
 	t.Parallel()
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	builder := NewTestDataBuilder(t)
+	builder := NewTestDataBuilder(t).WithRelationshipIndex()
 	selectedSource := builder.AddSourceWithType("selected@example.com", "gmail")
 	otherSource := builder.AddSourceWithType("other@example.com", "gmail")
 	selectedPerson := builder.AddParticipant(
@@ -181,7 +181,7 @@ func TestIdentityActivityAppliesFactFilters(t *testing.T) {
 	t.Parallel()
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	builder := NewTestDataBuilder(t)
+	builder := NewTestDataBuilder(t).WithRelationshipIndex()
 	selectedSource := builder.AddSourceWithType("selected@example.com", "gmail")
 	otherSource := builder.AddSourceWithType("other@example.com", "gmail")
 	start := time.Date(2026, 7, 20, 0, 0, 0, 0, time.UTC)
@@ -255,7 +255,7 @@ func TestIdentityActivityAppliesFactFilters(t *testing.T) {
 func TestIdentityActivityDeletionScopesMatchLegacyPeopleAndDomains(t *testing.T) {
 	t.Parallel()
 	requirementsForTest := require.New(t)
-	builder := NewTestDataBuilder(t)
+	builder := NewTestDataBuilder(t).WithRelationshipIndex()
 	sourceID := builder.AddSourceWithType("archive@example.com", "gmail")
 	activePerson := builder.AddParticipant(
 		"active@example.com",
@@ -377,7 +377,7 @@ func TestIdentityCandidateNarrowingSaturationFallsBackExactly(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
-	builder := NewTestDataBuilder(t)
+	builder := NewTestDataBuilder(t).WithRelationshipIndex()
 	sourceID := builder.AddSourceWithType("archive@example.com", "gmail")
 	personID := builder.AddParticipant("person@example.com", "example.com", "Person")
 	sentAt := time.Date(2026, 7, 20, 10, 0, 0, 0, time.UTC)

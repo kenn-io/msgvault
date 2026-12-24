@@ -13,6 +13,7 @@
 # to the package's last path element.
 #
 # Usage: scripts/test-package-shards.sh <package> [shards=4] [tags] [timeout=60m] [suite]
+# TEST_SKIP, a -test.skip pattern, leaves out tests the caller runs elsewhere.
 # Mirrors scripts/test-package-shards.ps1, which the Windows lanes use.
 set -euo pipefail
 
@@ -37,7 +38,9 @@ test_binary="$work/tests"
 # as verbose test output.
 (cd "$script_dir" && go build -o "$work/gotestsum" gotest.tools/gotestsum && go build -o "$work/test2json" cmd/test2json)
 
-go test -c -o "$test_binary" ${tags:+-tags "$tags"} "$package"
+# Like go test without -c, leave out debugger data, which slows linking a lot.
+# Stack traces do not need it.
+go test -c -ldflags="-s -w" -o "$test_binary" ${tags:+-tags "$tags"} "$package"
 if [ ! -x "$test_binary" ]; then
 	# go test -c writes nothing for a package without test files.
 	echo "No tests found in $package"
@@ -110,7 +113,7 @@ for ((i = 0; i < active_shards; i++)); do
 		TIMEFORMAT=%3R
 		{ time "$work/gotestsum" --format standard-verbose --format-icons text --jsonfile "$work/shard-$i.json" \
 			--raw-command -- "$work/test2json" -t -p "$import_path" \
-			"$test_binary" -test.v=test2json -test.shuffle=on "-test.run=$pattern" "-test.timeout=$timeout" >"$work/shard-$i.out" 2>&1; } 2>"$work/shard-$i.time"
+			"$test_binary" -test.v=test2json -test.shuffle=on "-test.run=$pattern" ${TEST_SKIP:+"-test.skip=$TEST_SKIP"} "-test.timeout=$timeout" >"$work/shard-$i.out" 2>&1; } 2>"$work/shard-$i.time"
 	) &
 	pids+=($!)
 done

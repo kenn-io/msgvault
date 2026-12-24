@@ -74,11 +74,15 @@ func TestDraftThreadChat(t *testing.T) {
 				return id
 			}
 			group := kind != "direct_chat"
+			question := add("question", other, 0, false)
 			root := add("root", me, 0, false)
+			facts, err := st.DraftThreadFactsContext(t.Context(), src.ID, conv, question, nil)
+			require.NoError(t, err)
+			assert.Equal(t, kind != "channel", facts.LatestMine)
 			target := add("reply", other, root, false)
 			mention := add("mention", other, target, true)
 			add("separate", me, 0, false)
-			facts, err := st.DraftThreadFactsContext(t.Context(), src.ID, conv, target, nil)
+			facts, err = st.DraftThreadFactsContext(t.Context(), src.ID, conv, target, nil)
 			require.NoError(t, err)
 			assert.Equal(t, store.DraftThreadFacts{Group: group, ReplyToMine: group}, facts)
 			facts, err = st.DraftThreadFactsContext(t.Context(), src.ID, conv, mention, nil)
@@ -137,6 +141,7 @@ func TestDraftThreadDiscord(t *testing.T) {
 		{"ancestor gap", `{"discord_channel_type":0}`, answer, "missing", "question", true},
 		{"stale descendant link", `{"discord_channel_type":0}`, target, "", "missing", true},
 		{"resolved", `{"discord_channel_type":0}`, target, "", "question", false},
+		{"native target gap", `{"discord_channel_type":11}`, answer, "", "missing", true},
 		{"native thread", `{"discord_channel_type":11}`, answer, "missing", "question", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

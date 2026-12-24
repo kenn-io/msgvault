@@ -19,6 +19,10 @@ import (
 
 const defaultPageSize = 500
 
+// legacyIDBodyBytes is how much of a text body earlier versions hashed into
+// its source message ID.
+const legacyIDBodyBytes = 50
+
 // Client reads from a Google Voice Takeout export and imports messages
 // into the msgvault store.
 type Client struct {
@@ -347,6 +351,10 @@ func (c *Client) importTextEntry(
 
 	hasAttachments := len(msg.Attachments) > 0
 
+	if err := rekeyEarlierText(ctx, s, sourceID, entry.ID, msg); err != nil {
+		return 0, err
+	}
+
 	msgID, err := s.UpsertMessageContext(ctx, &store.Message{
 		SourceID:        sourceID,
 		SourceMessageID: entry.ID,
@@ -408,6 +416,46 @@ func (c *Client) importTextEntry(
 
 	summary.MessagesImported++
 	return 1, nil
+}
+
+// Move a matching earlier row to the full ID before updating its body.
+// Otherwise a formatting change can prevent the next replay from matching it.
+// If the earlier import stopped before writing the body, compare snippet and size.
+func rekeyEarlierText(
+	ctx context.Context,
+	s *store.Store,
+	sourceID int64,
+	id string,
+	msg textMessage,
+) error {
+	if len(msg.idBody) < legacyIDBodyBytes {
+		return nil
+	}
+	legacyID := computeMessageID(
+		msg.SenderPhone,
+		msg.Timestamp.Format(time.RFC3339Nano),
+		msg.idBody[:legacyIDBodyBytes],
+	)
+	stored, err := s.StoredMessagesContext(ctx, sourceID, "gvoice_html", []string{legacyID, id})
+	if err != nil {
+		return fmt.Errorf("find earlier import: %w", err)
+	}
+	earlier, ok := stored[legacyID]
+	if _, taken := stored[id]; taken || !ok {
+		return nil
+	}
+	body, err := s.GetMessageBodyText(ctx, earlier.ID)
+	if err != nil {
+		return fmt.Errorf("read earlier import body: %w", err)
+	}
+	matches := func(text string) bool {
+		return body == text || body == "" && earlier.Snippet.String == snippet(text) && earlier.SizeEstimate == int64(len(text))
+	}
+	if matches(msg.Body) || matches(msg.idBody) {
+		_, err = s.RekeyMessageSourceID(ctx, earlier.ID, legacyID, id)
+		return err
+	}
+	return nil
 }
 
 func (c *Client) importCallEntry(
@@ -1019,15 +1067,12 @@ func (c *Client) indexTextFile(
 
 	var result []indexEntry
 	for i, msg := range messages {
-		bodyPrefix := msg.Body
-		if len(bodyPrefix) > 50 {
-			bodyPrefix = bodyPrefix[:50]
+		parts := []string{msg.SenderPhone, msg.Timestamp.Format(time.RFC3339Nano), msg.idBody}
+		if len(msg.idBody) >= legacyIDBodyBytes {
+			parts[2] = msg.Body
+			parts = append(parts, "full-body")
 		}
-		id := computeMessageID(
-			msg.SenderPhone,
-			msg.Timestamp.Format(time.RFC3339Nano),
-			bodyPrefix,
-		)
+		id := computeMessageID(parts...)
 
 		var threadID string
 		if ft == fileTypeGroup {

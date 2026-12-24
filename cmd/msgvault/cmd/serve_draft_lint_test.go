@@ -809,6 +809,7 @@ func TestDraftChatReplyGates(t *testing.T) {
 
 func TestDraftThreadDeletedLinkedParent(t *testing.T) {
 	for _, tc := range []struct{ provider, account, owner, peer string }{
+		{"discord", "guild", "123", "456"},
 		{"slack", "T1:U1", "T1:U1", "T1:U2"},
 		{"teams", "owner@example.test", "owner-id", "peer-id"},
 	} {
@@ -819,10 +820,15 @@ func TestDraftThreadDeletedLinkedParent(t *testing.T) {
 			require.NoError(t, err)
 			conv, err := st.EnsureConversationWithType(src.ID, "C1", "channel", "General")
 			require.NoError(t, err)
-			me, err := st.EnsureParticipantByIdentifier(tc.provider, tc.owner, "Owner")
+			identifier := tc.provider
+			if tc.provider == "discord" {
+				identifier = "discord_user_id"
+				require.NoError(t, st.SetConversationMetadataContext(ctx, conv, sql.NullString{String: `{"discord_channel_type":11}`, Valid: true}))
+			}
+			me, err := st.EnsureParticipantByIdentifier(identifier, tc.owner, "Owner")
 			require.NoError(t, err)
 			require.NoError(t, st.AddAccountIdentity(src.ID, tc.owner, "manual"))
-			peer, err := st.EnsureParticipantByIdentifier(tc.provider, tc.peer, "Peer")
+			peer, err := st.EnsureParticipantByIdentifier(identifier, tc.peer, "Peer")
 			require.NoError(t, err)
 			sent := time.Now().UTC()
 			add := func(key string, sender int64, at time.Time) int64 {
@@ -861,11 +867,17 @@ func TestDraftThreadDeletedLinkedParent(t *testing.T) {
 			parent, err := st.GetMessageReplyToMessageIDContext(ctx, target)
 			require.NoError(t, err)
 			require.Equal(t, sql.NullInt64{Int64: root, Valid: true}, parent)
-			events, err = lintRun(t, a, nil, append(args, "--strict")...)
-			require.EqualError(t, err, "draft_lint_failed")
+			events, err = lintRun(t, a, nil, append(args, "--validate-only")...)
+			require.NoError(t, err)
 			require.Len(t, events, 1)
 			assert.Contains(t, events[0].Data, "thread_check_partial")
-			assertDraftRows(t, st)
+			for _, flags := range [][]string{{"--strict"}, {"--strict", "--override-reply-gates"}} {
+				events, err = lintRun(t, a, nil, slices.Concat(args, flags)...)
+				require.EqualError(t, err, "draft_lint_failed")
+				require.Len(t, events, 1)
+				assert.Contains(t, events[0].Data, "thread_check_partial")
+				assertDraftRows(t, st)
+			}
 
 			events, err = lintRun(t, a, nil, args...)
 			require.NoError(t, err)
