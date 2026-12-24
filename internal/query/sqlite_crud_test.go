@@ -2678,18 +2678,22 @@ func TestFetchLabelsForMessageListChunksIDLookups(t *testing.T) {
 	env := newTestEnv(t)
 	// The bounded staging search can return 100,001 summaries, exceeding
 	// SQLite's 32,766-parameter limit for a single label lookup.
+	// Only the first and last need to exist in the archive.
 	messages := make([]MessageSummary, MaxDeletionTargetSearchResults)
-	for i := range messages {
-		messages[i].ID = env.AddMessage(dbtest.MessageOpts{Subject: "label lookup"})
+	messages[0].ID = env.AddMessage(dbtest.MessageOpts{Subject: "label lookup"})
+	last := len(messages) - 1
+	messages[last].ID = env.AddMessage(dbtest.MessageOpts{Subject: "label lookup"})
+	for i := 1; i < last; i++ {
+		messages[i].ID = messages[last].ID + int64(i)
 	}
 	firstLabel := env.AddLabel(dbtest.LabelOpts{Name: "first chunk"})
 	lastLabel := env.AddLabel(dbtest.LabelOpts{Name: "last chunk"})
 	env.AddMessageLabel(messages[0].ID, firstLabel)
-	env.AddMessageLabel(messages[len(messages)-1].ID, lastLabel)
+	env.AddMessageLabel(messages[last].ID, lastLabel)
 
 	require.NoError(t, fetchLabelsForMessageList(env.Ctx, env.DB, SQLiteQueryDialect{}.Rebind, "", messages))
 	assert.Contains(t, messages[0].Labels, "first chunk")
-	assert.Contains(t, messages[len(messages)-1].Labels, "last chunk")
+	assert.Contains(t, messages[last].Labels, "last chunk")
 }
 
 func TestGetDeletionTargetsByMessageIDs_LargeSelectionExceedsSingleQueryLimit(t *testing.T) {

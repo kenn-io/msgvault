@@ -300,7 +300,7 @@ func writeStageDeleteSkipped(w io.Writer, result *generated.StageDeletionRespons
 		matched = *result.MatchedCount
 	}
 	if _, err := fmt.Fprintf(w,
-		"%d of %d matching item(s) cannot be deleted from their source (chats, meetings, or mail from other sources) and were skipped.\n",
+		"%d of %d item(s) were skipped: not found, already deleted, or not deletable from their source (such as chats, meetings, or mail from other sources).\n",
 		skipped, matched); err != nil {
 		return fmt.Errorf("write skipped summary: %w", err)
 	}

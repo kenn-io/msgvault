@@ -50,7 +50,8 @@ func (m Model) handleTextListKeys(
 ) (tea.Model, tea.Cmd) {
 	// Handle list navigation (text-specific: operates on textState)
 	if m.navigateTextList(msg.String(), m.textRowCount()) {
-		return m, nil
+		cmd := m.maybeLoadMoreTextConversations()
+		return m, cmd
 	}
 
 	switch msg.String() {
@@ -593,6 +594,13 @@ func (m Model) textGoBack() (tea.Model, tea.Cmd) {
 	m.textState.selectedConvID = snap.selectedConvID
 	m.textState.globalSearchTimeline = snap.globalSearchTimeline
 	m.loading = true
-	cmd := m.loadTextData()
+	var cmd tea.Cmd
+	switch snap.level {
+	case textLevelConversations, textLevelDrillConversations:
+		// Read far enough to fill the screen from the row being returned to.
+		cmd = m.loadTextConversationPages(snap.cursor + m.visibleRows())
+	case textLevelAggregate, textLevelTimeline, textLevelDetail:
+		cmd = m.loadTextData()
+	}
 	return m, cmd
 }

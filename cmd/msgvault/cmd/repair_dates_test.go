@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	activitypkg "go.kenn.io/msgvault/internal/activity"
+	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/query"
@@ -540,7 +541,7 @@ func TestRunRepairDatesLocalInvalidatesAndUnlocksCacheWhenApplyFails(t *testing.
 	_, statErr := os.Stat(statePath)
 	require.ErrorIs(statErr, os.ErrNotExist)
 
-	cacheLock, err := cacheBuilderFileLock(cfg.AnalyticsDir())
+	cacheLock, err := cachebuild.CacheBuilderFileLock(cfg.AnalyticsDir())
 	require.NoError(err)
 	locked, err := cacheLock.TryLock()
 	require.NoError(err)

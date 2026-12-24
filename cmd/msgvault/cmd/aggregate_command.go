@@ -15,7 +15,7 @@ func runAggregateListCommand(
 	keyHeader string,
 	errorLabel string,
 ) error {
-	opts, err := parseCommonFlags()
+	opts, err := parseCommonFlags(cmd)
 	if err != nil {
 		return err
 	}

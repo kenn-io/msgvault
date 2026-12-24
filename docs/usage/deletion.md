@@ -62,7 +62,7 @@ You can review and stage deletions directly from the **Messages** view:
 
 The **Staged deletions** workspace lists batches by date, message count, and status. Select a row to inspect its account, description, and failed message IDs. If the account cannot be read, the panel shows "Account unavailable". Select **Cancel batch** and confirm to cancel the batch immediately. The sidebar shows **Staged deletions** while a listed batch is pending, running, or failed, and **Go to Staged deletions** in the command palette always opens the history. Executing a staged batch still requires the CLI command described below.
 
-Preflight validates that your selection still matches and that the cache or search revision has not moved, but it does not check which accounts the matched messages belong to. Because each deletion manifest executes against exactly one mailbox, staging "all matching" across an unfiltered or multi-account view fails with a `multi_account_selection` error even after preflight succeeds. Before you stage an all-matching selection that could span more than one account, filter to a single source or account using `A` in the TUI or the source filter in the Web UI.
+Each batch deletes mail from one account, so you can't stage a selection that holds Gmail or Microsoft mail from two or more. The review dialog names the accounts and disables **Stage N messages**. Changing the account filter clears your selection. In the TUI, press `A` to choose one account before you stage.
 
 ## Stage bulk deletions from aggregate groups
 

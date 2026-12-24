@@ -643,22 +643,9 @@ func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
 	}
-	enabled, endpoint, touched := current.Integrations.Kata.Enabled, current.Integrations.Kata.Endpoint, false
-	for _, edit := range edits {
-		switch edit.Key {
-		case "integrations.kata.enabled":
-			enabled = edit.Value.(bool) //nolint:forcetypeassert // settingsEdits validates and converts the value.
-			touched = true
-		case "integrations.kata.endpoint":
-			endpoint = edit.Value.(string) //nolint:forcetypeassert // settingsEdits validates and converts the value.
-			touched = true
-		}
-	}
-	if touched && enabled && strings.TrimSpace(endpoint) == "" {
-		if _, err := taskclient.DiscoverLocalKata(r.Context()); err != nil {
-			writeError(w, http.StatusUnprocessableEntity, "validation_failed", taskclient.LocalKataMessage())
-			return
-		}
+	if message := connectionProblem(r.Context(), current.Integrations, edits); message != "" {
+		writeError(w, http.StatusUnprocessableEntity, "validation_failed", message)
+		return
 	}
 	suppressionEdits, updatedCredentials, generatedSuppression, err :=
 		prepareFirstEnrichmentEnable(current, request.Updates, credentials)
@@ -703,6 +690,59 @@ func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set(settingsCredentialETagHeader, credentials.ETag)
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, response)
+}
+
+// connectionProblem says why an enabled task or Kata connection these edits
+// change can't work after a restart, or "" when nothing is known to stop it.
+func connectionProblem(ctx context.Context, current config.IntegrationsConfig, edits []config.Edit) string {
+	tasks, kata := current.Tasks, current.Kata
+	tasksEdited, kataEdited := false, false
+	for _, edit := range edits {
+		tasksEdited = tasksEdited || strings.HasPrefix(edit.Key, "integrations.tasks.")
+		kataEdited = kataEdited || strings.HasPrefix(edit.Key, "integrations.kata.")
+		switch value := edit.Value.(type) {
+		case bool:
+			switch edit.Key {
+			case "integrations.tasks.enabled":
+				tasks.Enabled = value
+			case "integrations.kata.enabled":
+				kata.Enabled = value
+			case "integrations.kata.trust_private_network":
+				kata.TrustPrivateNetwork = value
+			}
+		case string:
+			switch edit.Key {
+			case "integrations.tasks.endpoint":
+				tasks.Endpoint = value
+			case "integrations.tasks.api_key":
+				tasks.APIKey = value
+			case "integrations.kata.endpoint":
+				kata.Endpoint = value
+			case "integrations.kata.api_key":
+				kata.APIKey = value
+			}
+		}
+	}
+	needsKey := func(options taskclient.ClientOptions) bool {
+		_, err := taskclient.New(options)
+		return errors.Is(err, taskclient.ErrAuthenticationRequired)
+	}
+	if tasksEdited && tasks.Enabled && needsKey(taskclient.ClientOptions{Endpoint: tasks.Endpoint, APIKey: tasks.APIKey}) {
+		return taskclient.KeyRequiredMessage
+	}
+	if !kataEdited || !kata.Enabled {
+		return ""
+	}
+	if strings.TrimSpace(kata.Endpoint) == "" {
+		if _, err := taskclient.DiscoverLocalKata(ctx); err != nil {
+			return taskclient.NoLocalKataMessage
+		}
+		return ""
+	}
+	if needsKey(taskclient.ClientOptions{Endpoint: kata.Endpoint, APIKey: kata.APIKey, TrustPrivateNetwork: kata.TrustPrivateNetwork}) {
+		return taskclient.KeyRequiredMessage
+	}
+	return ""
 }
 
 func writeFirstEnrichmentEnableError(w http.ResponseWriter, err error) {

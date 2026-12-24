@@ -153,48 +153,30 @@ func TestAcceptStableProviderIDCandidateCancellationDoesNotCommitLink(t *testing
 
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
-	linkStarted := make(chan struct{})
 	conn, err := st.DB().Conn(t.Context())
 	require.NoError(err, "get SQLite connection")
 	err = conn.Raw(func(driverConn any) error {
 		sqliteConn, ok := driverConn.(*sqlite3.SQLiteConn)
 		require.True(ok, "driver connection is SQLite")
-		return sqliteConn.RegisterFunc("wait_for_identity_match_cancel", func() int {
-			close(linkStarted)
-			<-ctx.Done()
+		return sqliteConn.RegisterFunc("cancel_identity_match", func() int {
+			cancel()
 			return 0
-		}, true)
+		}, false)
 	})
 	require.NoError(err, "register cancellation function")
 	require.NoError(conn.Close(), "return SQLite connection to pool")
 	_, err = st.DB().ExecContext(t.Context(), `
-		CREATE TRIGGER wait_before_identity_match_link
+		CREATE TRIGGER cancel_before_identity_match_link
 		BEFORE INSERT ON participant_links
 		BEGIN
-			SELECT wait_for_identity_match_cancel();
+			SELECT cancel_identity_match();
 		END
 	`)
 	require.NoError(err, "create cancellation trigger")
 
-	done := make(chan error, 1)
-	go func() {
-		_, _, err := st.AcceptIdentityMatchCandidateContext(
-			ctx, candidate.ID, "system", nil)
-		done <- err
-	}()
-
-	select {
-	case <-linkStarted:
-	case <-time.After(time.Second):
-		require.FailNow("accepted identity match did not start linking")
-	}
-	cancel()
-
-	select {
-	case err = <-done:
-	case <-time.After(time.Second):
-		require.FailNow("accepted identity match did not stop after cancellation")
-	}
+	_, _, err = st.AcceptIdentityMatchCandidateContext(
+		ctx, candidate.ID, "system", nil)
+	require.ErrorIs(ctx.Err(), context.Canceled, "link trigger must cancel acceptance")
 	require.ErrorIs(err, context.Canceled)
 	assert.False(linkedPair(t, st, alice, bob),
 		"cancellation during the link statement must roll back the participant link")

@@ -15,6 +15,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/kit/atomicfile"
+	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -132,7 +133,7 @@ func runRepairDatesLocal(
 	usesAnalyticsCache := dateRepairUsesAnalyticsCache(cfg.DatabaseDSN())
 	unlockCache := func() error { return nil }
 	if usesAnalyticsCache {
-		releaseCacheLocks, err := lockCacheAndInvalidateSyncState(st, cfg.AnalyticsDir())
+		releaseCacheLocks, err := cachebuild.LockCacheAndInvalidateSyncState(st, cfg.AnalyticsDir())
 		if err != nil {
 			return fmt.Errorf("protect analytics cache for date repair: %w", err)
 		}
@@ -142,7 +143,7 @@ func runRepairDatesLocal(
 				return nil
 			}
 			released = true
-			return wrapError(releaseCacheLocks(), "release analytics cache lock")
+			return cachebuild.WrapError(releaseCacheLocks(), "release analytics cache lock")
 		}
 		defer func() {
 			runErr = errors.Join(runErr, unlockCache())
@@ -186,13 +187,13 @@ func runRepairDatesLocal(
 
 	cacheRebuilt := false
 	if usesAnalyticsCache {
-		if _, err := buildCacheLocked(
+		if _, err := cachebuild.BuildLocked(
 			ctx,
 			cfg.DatabaseDSN(),
 			cfg.AnalyticsDir(),
 			true,
 			false,
-			analyticsBuilderOverrides(cfg.Analytics),
+			cachebuild.AnalyticsBuilderOverrides(cfg.Analytics),
 		); err != nil {
 			ledger.Status = "applied-cache-failed"
 			ledger.Error = err.Error()
