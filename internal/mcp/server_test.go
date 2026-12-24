@@ -2860,6 +2860,7 @@ func TestExportAttachment_EdgeFilenames(t *testing.T) {
 		{"dot filename falls back to hash", ".", hash},
 		{"path traversal stripped by Base", "../evil.pdf", "evil.pdf"},
 		{"special chars sanitized", "file:name|v2.pdf", "file_name_v2.pdf"},
+		{"long name keeps its extension", strings.Repeat("a", 300) + ".pdf", strings.Repeat("a", 236) + ".pdf"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -4357,9 +4358,10 @@ func TestMCPHTTPServerMountsProtectedEndpoint(t *testing.T) {
 
 func TestGetMessagePreservesBrowserURLAndRelatedID(t *testing.T) {
 	const link = "https://archive.example/?explore=%7B%22workspace%22%3A%22everything%22%2C%22selectedRow%22%3A%22message%3A42%22%7D"
-	h := newTestHandlers(&querytest.MockEngine{Messages: map[int64]*query.MessageDetail{42: {ID: 42, WebURL: link, RelatedMessageID: new(int64(43))}}})
+	h := newTestHandlers(&querytest.MockEngine{Messages: map[int64]*query.MessageDetail{42: {ID: 42, WebURL: link, ReplyToMessageID: new(int64(41)), RelatedMessageID: new(int64(43))}}})
 	result := runTool[map[string]any](t, "get_message", h.getMessage, map[string]any{"id": float64(42)})
 	assert.Equal(t, link, result["web_url"])
+	assert.InDelta(t, 41, result["reply_to_message_id"], 0)
 	assert.InDelta(t, 43, result["related_message_id"], 0)
 }
 
