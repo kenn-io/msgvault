@@ -57,10 +57,7 @@ func TestApplyVisualSearchScopeMapsHardFilters(t *testing.T) {
 	assert.Equal(int64(7), visualQuery.SourceID, "a single-account scope rides into the vector search")
 	assert.Equal(&after, visualQuery.After)
 	assert.Equal(&before, visualQuery.Before)
-	assert.Empty(visualQuery.MIMEPrefix)
-	video := visual.SearchQuery{}
-	applyVisualSearchScope(&video, query.FileSearchRequest{MIMEFamilies: []query.FileMIMEFamily{query.FileMIMEVideo}})
-	assert.Empty(video.MIMEPrefix, "a MIME prefix would exclude clip.mp4 stored as application/octet-stream")
+	assert.Equal("image/", visualQuery.MIMEPrefix)
 	assert.Equal("diagram", visualQuery.Filename)
 	assert.Equal(request.Person, visualQuery.Person)
 

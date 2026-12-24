@@ -6234,7 +6234,7 @@ msgvault multimodal search --image ./reference.png
 | `--source <id>` | — | Restrict to one source |
 | `--message <id>` | — | Restrict to one owning message |
 | `--filename <text>` | — | Case-insensitive filename substring |
-| `--mime-prefix <text>` | — | Case-insensitive MIME prefix |
+| `--mime-prefix <text>` | — | Case-insensitive MIME prefix; `image/` and `video/` also match by filename when the type is missing or generic |
 | `--after`, `--before` | — | `YYYY-MM-DD` sent-date bounds |
 | `--json` | `false` | Emit JSON |
 
