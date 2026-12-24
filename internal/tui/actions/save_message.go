@@ -14,7 +14,7 @@ import (
 	"go.kenn.io/msgvault/internal/query"
 )
 
-// Keep save completion separate from actions that own the view's loading state.
+// SaveMessageResultMsg separates save completion from actions that own the view's loading state.
 type SaveMessageResultMsg ExportResultMsg
 
 // SaveMessage saves the archived email, including MIME attachments, in the

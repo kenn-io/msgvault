@@ -381,7 +381,7 @@ func (c *Controller) resolveAllMatchingDeletionTargets(
 	return targets, nil
 }
 
-// retryableDeletionError marks a preparation failure that running the same
+// RetryableDeletionError marks a preparation failure that running the same
 // preparation again can fix, such as the archive query failing. Errors the
 // preparation builds itself repeat on every attempt and carry no mark.
 type RetryableDeletionError struct{ err error }
@@ -411,7 +411,7 @@ func deletionSourceAllowed(sourceID int64, dctx DeletionContext) bool {
 	return dctx.AccountFilter == nil || sourceID == *dctx.AccountFilter
 }
 
-// buildFilterForAggregate constructs a MessageFilter for a single aggregate key.
+// BuildFilterForAggregate constructs a MessageFilter for a single aggregate key.
 func (c *Controller) BuildFilterForAggregate(key string, dctx DeletionContext) query.MessageFilter {
 	var filter query.MessageFilter
 	if dctx.AllMatches || dctx.SearchQuery != "" {
