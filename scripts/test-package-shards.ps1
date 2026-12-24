@@ -163,6 +163,14 @@ try {
 
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $suiteJson) | Out-Null
     [System.IO.File]::WriteAllText($suiteJson, '')
+    # Start-Process opens both files for read/write. Match its sharing mode
+    # so a lingering handle doesn't prevent reading a finished batch.
+    function Read-BatchOutput([string]$Path) {
+        $options = [System.IO.FileStreamOptions]@{ Mode = 'Open'; Access = 'Read'; Share = 'ReadWrite' }
+        $reader = [System.IO.StreamReader]::new($Path, $options)
+        try { return $reader.ReadToEnd() } finally { $reader.Dispose() }
+    }
+
     $failed = $false
     $runs = @(for ($i = 0; $i -lt $activeShards; $i++) {
         [pscustomobject]@{ Batch = 0; Process = $null; Timer = $null; StandardOut = $null; StandardErr = $null }
@@ -180,8 +188,8 @@ try {
                     $run.Timer.Stop()
                     $elapsed = $run.Timer.Elapsed
                     $spent[$i] += $elapsed.TotalSeconds
-                    $stdout = [System.IO.File]::ReadAllText($run.StandardOut)
-                    $stderr = [System.IO.File]::ReadAllText($run.StandardErr)
+                    $stdout = Read-BatchOutput $run.StandardOut
+                    $stderr = Read-BatchOutput $run.StandardErr
                     $batchJson = Join-Path $scratch "shard$i-batch$($run.Batch).json"
                     if (Test-Path -LiteralPath $batchJson) {
                         [System.IO.File]::AppendAllText($suiteJson, [System.IO.File]::ReadAllText($batchJson))
