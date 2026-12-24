@@ -2,6 +2,7 @@ package fbmessenger
 
 import (
 	"crypto/sha1" //nolint:gosec // used as a non-crypto fingerprint, not for authentication
+	"crypto/sha256"
 	"encoding/hex"
 	"strings"
 	"unicode"
@@ -62,6 +63,21 @@ func Address(name string) mime.Address {
 		Email:  local + "@" + Domain,
 		Domain: Domain,
 	}
+}
+
+// threadAddress returns the address of name in a thread. Anybody can write a
+// message request under any name, so the senders of requests and filtered
+// messages get an address of their own thread. Elsewhere the name is all that
+// the export has to tell that two threads are with the same person.
+func threadAddress(td ThreadDir, name, meLocal string) mime.Address {
+	address := Address(name)
+	if Slug(name) == meLocal || td.Section != "message_requests" && td.Section != "filtered_threads" {
+		return address
+	}
+	sum := sha256.Sum256([]byte(td.Section + "/" + td.Name))
+	local, _, _ := strings.Cut(address.Email, "@")
+	address.Email = local + ".request-" + hex.EncodeToString(sum[:4]) + "@" + Domain
+	return address
 }
 
 // DecodeMojibake reverses Facebook DYI JSON's well-known Latin-1-over-UTF-8

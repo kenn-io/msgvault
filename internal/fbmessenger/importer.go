@@ -510,7 +510,7 @@ func writeThreadToStore(
 	addrs := make([]mime.Address, 0, len(thread.Participants)+1)
 	addrs = append(addrs, mime.Address{Name: "", Email: opts.Me, Domain: Domain})
 	for _, p := range thread.Participants {
-		addrs = append(addrs, Address(p.Name))
+		addrs = append(addrs, threadAddress(td, p.Name, meLocal))
 	}
 	partIDs, err := st.EnsureParticipantsBatch(ctx, addrs)
 	if err != nil {
@@ -522,7 +522,7 @@ func writeThreadToStore(
 	nameToID := make(map[string]int64)
 	nameToEmail := make(map[string]string)
 	for _, p := range thread.Participants {
-		addr := Address(p.Name)
+		addr := threadAddress(td, p.Name, meLocal)
 		nameToID[p.Name] = partIDs[addr.Email]
 		nameToEmail[p.Name] = addr.Email
 	}
@@ -552,7 +552,7 @@ func writeThreadToStore(
 
 	// participantID resolves a name the thread's participant list may lack.
 	participantID := func(name string) (int64, error) {
-		addr := Address(name)
+		addr := threadAddress(td, name, meLocal)
 		if id := partIDs[addr.Email]; id != 0 {
 			return id, nil
 		}
@@ -587,7 +587,7 @@ func writeThreadToStore(
 					return pendingMessage{}, fmt.Errorf("ensure conversation participant: %w", err)
 				}
 				nameToID[senderName] = id
-				nameToEmail[senderName] = Address(senderName).Email
+				nameToEmail[senderName] = threadAddress(td, senderName, meLocal).Email
 			}
 			senderID = sql.NullInt64{Int64: id, Valid: true}
 			if Slug(senderName) == meLocal {

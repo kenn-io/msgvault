@@ -1692,3 +1692,36 @@ func BenchmarkImportDYI(b *testing.B) {
 		})
 	}
 }
+
+func TestImportDYI_MessageRequestIsNotTheContactOfThatName(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	root := t.TempDir()
+	write := func(thread string) {
+		t.Helper()
+		dir := filepath.Join(root, "your_activity_across_facebook", "messages", thread)
+		require.NoError(t, os.MkdirAll(dir, 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "message_1.json"), []byte(`{"participants":[{"name":"Test User"},{"name":"Alice Example"}],
+			"messages":[{"sender_name":"Test User","timestamp_ms":1600000060000,"content":"Who is this?","type":"Generic"},
+				{"sender_name":"Alice Example","timestamp_ms":1600000000000,"content":"Hello","type":"Generic"}],"title":"Alice Example"}`), 0o600))
+	}
+	threads := []string{"inbox/alice_1", "archived_threads/alice_2", "message_requests/alice_3", "filtered_threads/alice_4"}
+	for _, thread := range threads {
+		write(thread)
+	}
+	importFixture(t, st, root)
+	senders := func(index int) []int64 {
+		ids := make([]int64, len(threads))
+		for i, thread := range threads {
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT sender_id FROM messages WHERE id = ?`), messageIDAt(t, st, thread, index)).Scan(&ids[i]))
+		}
+		return ids
+	}
+	alice, me := senders(0), senders(1)
+	assert.Equal(t, alice[0], alice[1], "the same contact")
+	assert.NotEqual(t, alice[0], alice[2])
+	assert.NotEqual(t, alice[0], alice[3])
+	assert.NotEqual(t, alice[2], alice[3])
+	assert.Equal(t, []int64{me[0], me[0], me[0], me[0]}, me, "the owner is the same in every thread")
+	importFixture(t, st, root)
+	assert.Equal(t, alice, senders(0), "a second import finds the same contacts")
+}
