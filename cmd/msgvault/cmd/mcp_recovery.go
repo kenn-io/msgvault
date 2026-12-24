@@ -40,9 +40,6 @@ func openMCPHTTPStore(ctx context.Context, keyChanged func(error)) (*daemonclien
 // A lock alone can also mean another command is starting the daemon.
 func mcpDaemonUpgradePending(ctx context.Context, cfg *config.Config) bool {
 	policy := localDaemonRestartPolicy(cfg, cfg.DaemonConfigError())
-	if policy == config.DaemonAutoRestartNever {
-		return false
-	}
 	records, held, err := inspectDaemonRuntimeRecords(ctx, cfg.Data.DataDir)
 	if err != nil || !held {
 		return false
