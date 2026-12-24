@@ -411,7 +411,7 @@ func TestImportMissingAnchorsAfterAccountTimeout(t *testing.T) {
 		return "", context.DeadlineExceeded
 	}
 	_, err = imp.Import(t.Context(), opts)
-	assert.ErrorIs(t, err, context.DeadlineExceeded)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
 	_, marked, err := st.GetArchiveMarker(t.Context(), store.BeeperReanchorMarkerKey(src.ID))
 	require.NoError(t, err)
 	assert.False(t, marked)
