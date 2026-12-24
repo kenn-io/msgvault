@@ -460,6 +460,29 @@ func TestChatHandlesRequirePublicationInTarget(t *testing.T) {
 	assert.NotContains(t, string(fixture.body), "SOCIALPROFILE")
 }
 
+func TestChatHandlesSyncWhenProviderDropsServices(t *testing.T) {
+	ctx := t.Context()
+	fixture := &mutationFixture{}
+	service, st, personID, book := seededMutationService(t, fixture)
+	rediscoverChatBook(t, st, book, store.CardDAVDiscoveredBook{SupportedVCardVersions: []string{"4.0"}})
+	pid, _ := linkTelegramHandle(t, st, personID)
+	_, err := st.RecordContactObservationContext(ctx, pid, store.ParticipantContactObservationInput{
+		AddressKind: store.ContactAddressUsername, ServiceSlug: new("discord"), OriginalValue: "alice",
+		Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceArchiveObservation},
+	})
+	require.NoError(t, err)
+	require.NoError(t, service.SetBookRoles(ctx, book.ID, BookRoles{WriteTarget: true, Subscribed: true, ChatHandles: new(true)}))
+	require.NoError(t, service.PublishPerson(ctx, personID))
+	const telegram = "SOCIALPROFILE;SERVICE-TYPE=telegram;VALUE=text:alice\r\n"
+	const discord = "SOCIALPROFILE;SERVICE-TYPE=discord;VALUE=text:alice\r\n"
+	require.Contains(t, string(fixture.body), telegram)
+	require.Contains(t, string(fixture.body), discord)
+	merged := strings.NewReplacer(telegram, "SOCIALPROFILE;VALUE=text:alice\r\n", discord, "")
+	fixture.setRemote([]byte(merged.Replace(string(fixture.body))), `"merged"`)
+	_, err = service.Sync(ctx, SyncOptions{Full: true})
+	require.NoError(t, err)
+}
+
 func TestChatHandleMoveWithRemoteEdit(t *testing.T) {
 	ctx := t.Context()
 	// The imported v4 card lives in a book that defaults to v3 for new cards.

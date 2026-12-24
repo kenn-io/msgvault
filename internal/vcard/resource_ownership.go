@@ -100,7 +100,8 @@ func SameChatProfile(a, b Property) bool {
 		return false
 	}
 	left, right := chatProfileIdentity(a), chatProfileIdentity(b)
-	// Providers may add or strip parameters. Compare values only for shared names.
+	// Providers may add or strip parameters. Compare values only for shared names,
+	// but always compare the service, since one username can exist on several.
 	left.Parameters = sharedChatParameters(left.Parameters, right.Parameters)
 	right.Parameters = sharedChatParameters(right.Parameters, left.Parameters)
 	return CompareSemanticProperties(left, right) == 0
@@ -108,7 +109,7 @@ func SameChatProfile(a, b Property) bool {
 
 func sharedChatParameters(params, other []SemanticParameter) []SemanticParameter {
 	return slices.DeleteFunc(params, func(p SemanticParameter) bool {
-		return !slices.ContainsFunc(other, func(q SemanticParameter) bool { return p.Name == q.Name })
+		return p.Name != "SERVICE-TYPE" && p.Name != "TYPE" && !slices.ContainsFunc(other, func(q SemanticParameter) bool { return p.Name == q.Name })
 	})
 }
 
