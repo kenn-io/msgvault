@@ -27,16 +27,20 @@ func confirmMatchedMembersTx(ctx context.Context, tx *loggedTx, members []int64)
 	return nil
 }
 
-// releaseMatchedMembersTx removes members that an automatic match added, once no
-// link connects them to a confirmed member of the person anymore. A member that
-// an address book card supports stays, and belongs to the card from then on. Call
-// it after automatic links were withdrawn. The caller holds the identity-mutation lock.
-func (s *Store) releaseMatchedMembersTx(ctx context.Context, tx *loggedTx) error {
+func (s *Store) linkedMembersTx(ctx context.Context, tx *loggedTx, id int64) ([]int64, error) {
+	edges, err := s.loadComponentEdgesTxContext(ctx, tx, id, id)
+	if err != nil {
+		return nil, err
+	}
+	return sortedComponentMembers(id, edges), nil
+}
+
+// Recheck one profile after an edit, or all profiles after links change.
+func (s *Store) releaseMatchedMembersTx(ctx context.Context, tx *loggedTx, personID int64) error {
 	type member struct{ person, participant int64 }
-	rows, err := tx.QueryContext(ctx, `SELECT person_id, participant_id FROM person_participants pp
-		WHERE match_owned = TRUE AND EXISTS (SELECT 1 FROM person_participants confirmed
-			WHERE confirmed.person_id = pp.person_id AND confirmed.match_owned = FALSE)
-		ORDER BY person_id, participant_id`)
+	rows, err := tx.QueryContext(ctx, `SELECT person_id, participant_id FROM person_participants
+		WHERE match_owned = TRUE AND (? = 0 OR person_id = ?)
+		ORDER BY person_id, participant_id`, personID, personID)
 	if err != nil {
 		return fmt.Errorf("list matched person members: %w", err)
 	}
@@ -59,11 +63,11 @@ func (s *Store) releaseMatchedMembersTx(ctx context.Context, tx *loggedTx) error
 	var formatted serviceFormattedContactOwners
 	var unlinked []int64
 	for _, m := range matched {
-		edges, err := s.loadComponentEdgesTxContext(ctx, tx, m.participant, m.participant)
+		members, err := s.linkedMembersTx(ctx, tx, m.participant)
 		if err != nil {
 			return err
 		}
-		placeholders, args := sortedIDPlaceholders(slices.Concat([]int64{m.participant}, sortedComponentMembers(m.participant, edges)))
+		placeholders, args := sortedIDPlaceholders(members)
 		var connected bool
 		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM person_participants
 			WHERE person_id = ? AND match_owned = FALSE AND participant_id IN (`+placeholders+`))`,
@@ -71,7 +75,7 @@ func (s *Store) releaseMatchedMembersTx(ctx context.Context, tx *loggedTx) error
 			return fmt.Errorf("check matched person member %d: %w", m.participant, err)
 		}
 		if !connected {
-			owner, err := savedContactOwner(ctx, tx, []int64{m.participant}, false, &formatted)
+			owner, err := savedContactOwner(ctx, tx, members, false, &formatted)
 			if err != nil {
 				return err
 			}
@@ -112,31 +116,4 @@ func (s *Store) releaseUnlinkedMembersTx(ctx context.Context, tx *loggedTx, memb
 		return err
 	}
 	return confirmMatchedMembersTx(ctx, tx, members)
-}
-
-// Recheck standalone matches after all edits to the person's contacts.
-func (s *Store) releaseSavedContactMembersTx(ctx context.Context, tx *loggedTx, personID int64) error {
-	rows, err := tx.QueryContext(ctx, `SELECT participant_id FROM person_participants pp
-        WHERE person_id = ? AND match_owned = TRUE AND NOT EXISTS (
-            SELECT 1 FROM participant_links WHERE participant_a = pp.participant_id OR participant_b = pp.participant_id)`, personID)
-	if err != nil {
-		return err
-	}
-	ids, err := scanInt64Rows(rows)
-	_ = rows.Close()
-	if err != nil {
-		return err
-	}
-	var formatted serviceFormattedContactOwners
-	var released []int64
-	for _, id := range ids {
-		owner, err := savedContactOwner(ctx, tx, []int64{id}, false, &formatted)
-		if err != nil {
-			return err
-		}
-		if owner != personID {
-			released = append(released, id)
-		}
-	}
-	return s.releaseUnlinkedMembersTx(ctx, tx, released)
 }

@@ -1065,7 +1065,7 @@ func (s *Store) recomputeUnsupportedGeneratedIdentityMatchesContext(
 		WHERE key = ?`, identityRevisionKey); err != nil {
 		return fmt.Errorf("bump identity revision after source cleanup: %w", err)
 	}
-	return s.releaseMatchedMembersTx(ctx, tx)
+	return s.releaseMatchedMembersTx(ctx, tx, 0)
 }
 
 // Keep the exact raw-name authority and the matcher's Unicode EqualFold rule.

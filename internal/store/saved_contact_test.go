@@ -150,3 +150,54 @@ func TestSavedContactRetryAndUnrelatedUnlink(t *testing.T) {
 	require.NoError(t, err)
 	assertSavedOwner(t, st, second, person.ID)
 }
+
+func TestSavedContactOwnershipChanges(t *testing.T) {
+	for _, change := range []string{"shared", "reject", "remove", "linked before sync"} {
+		t.Run(change, func(t *testing.T) {
+			f := storetest.New(t)
+			st, ctx := f.Store, t.Context()
+			const phone = "+12025550143"
+			p, err := st.CreateStandalonePersonContext(ctx, store.PersonCreateInput{Name: "Dana", Phones: []store.PersonCreateContact{{Value: phone}}})
+			require.NoError(t, err)
+			id, err := st.EnsureParticipantByPhone(ctx, phone, "Dana", "imessage")
+			require.NoError(t, err)
+			email := f.EnsureParticipant("dana@example.com", "Dana", "example.com")
+			if change != "linked before sync" {
+				require.NoError(t, st.CompleteSync(f.StartSync(), ""))
+				assertSavedOwner(t, st, id, p.ID)
+			}
+			unbound := func(id int64) {
+				t.Helper()
+				owner, err := st.PersonForParticipantsContext(ctx, []int64{id})
+				require.NoError(t, err)
+				assert.Nil(t, owner)
+			}
+			if change == "shared" {
+				curatedContact(f, store.ContactAddressPhone, phone)
+				unbound(id)
+				return
+			}
+			candidate := upsertPairCandidate(t, st, id, email, store.IdentityMatchStableProviderID)
+			_, _, err = st.AcceptIdentityMatchCandidateContext(ctx, candidate.ID, "system", new("stable provider ID"))
+			require.NoError(t, err)
+			if change == "linked before sync" {
+				require.NoError(t, st.CompleteSync(f.StartSync(), ""))
+			}
+			assertSavedOwner(t, st, id, p.ID)
+			assertSavedOwner(t, st, email, p.ID)
+			switch change {
+			case "reject":
+				_, err = st.DecideIdentityMatchCandidateContext(ctx, candidate.ID, store.IdentityMatchStateRejected, "user", new("different people"))
+				require.NoError(t, err)
+				assertSavedOwner(t, st, id, p.ID)
+				unbound(email)
+			case "remove":
+				profile, err := st.GetPersonProfileContext(ctx, p.ID)
+				require.NoError(t, err)
+				require.NoError(t, st.SupersedePersonContactPointContext(ctx, p.ID, profile.ContactPoints[0].Envelope.ID, nil))
+				unbound(id)
+				unbound(email)
+			}
+		})
+	}
+}

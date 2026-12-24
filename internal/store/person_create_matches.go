@@ -103,19 +103,18 @@ const savedPoint = `c.service_id IS NULL AND c.scope_kind IS NULL AND c.scope_va
 
 // savedContactOwner returns a single owner across the whole component.
 // Imported points can rule out a match but cannot establish one on their own.
-func savedContactOwner(ctx context.Context, q *loggedTx, members []int64, standalone bool, formatted *serviceFormattedContactOwners) (int64, error) {
+func savedContactOwner(ctx context.Context, q *loggedTx, members []int64, requireUnbound bool, formatted *serviceFormattedContactOwners) (int64, error) {
 	var owner int64
 	var eligible bool
 	for _, id := range members {
 		query := `SELECT COALESCE(email_address,''), COALESCE(phone_number,'') FROM participants p WHERE p.id = ?`
-		if standalone {
-			query += ` AND NOT EXISTS (SELECT 1 FROM person_participants WHERE participant_id = p.id)
-				AND NOT EXISTS (SELECT 1 FROM participant_links WHERE participant_a = p.id OR participant_b = p.id)`
+		if requireUnbound {
+			query += ` AND NOT EXISTS (SELECT 1 FROM person_participants WHERE participant_id = p.id)`
 		}
 		var email, phone string
 		err := q.QueryRowContext(ctx, query, id).Scan(&email, &phone)
 		if errors.Is(err, sql.ErrNoRows) {
-			continue
+			return 0, nil
 		}
 		if err != nil {
 			return 0, err
@@ -178,17 +177,18 @@ func (s *Store) AttachSavedContacts(ctx context.Context) {
 	}
 }
 
-func (s *Store) attachSavedContacts(ctx context.Context) error {
-	rows, err := s.db.QueryContext(ctx, `WITH saved AS (
+const savedContactCandidates = `WITH saved AS (
         SELECT c.address_kind, c.normalized_value FROM person_contact_points c
-        WHERE c.active_until IS NULL AND c.superseded_at IS NULL AND `+savedPoint+`
+        WHERE c.active_until IS NULL AND c.superseded_at IS NULL AND ` + savedPoint + `
     ), candidates AS (
         SELECT p.id FROM saved c JOIN participants p ON p.phone_number = c.normalized_value WHERE c.address_kind = 'phone'
         UNION
         SELECT p.id FROM saved c JOIN participants p ON LOWER(p.email_address) = c.normalized_value WHERE c.address_kind = 'email'
     )
-    SELECT id FROM candidates WHERE NOT EXISTS (SELECT 1 FROM person_participants WHERE participant_id = candidates.id)
-        AND NOT EXISTS (SELECT 1 FROM participant_links WHERE participant_a = candidates.id OR participant_b = candidates.id)`)
+    SELECT id FROM candidates WHERE NOT EXISTS (SELECT 1 FROM person_participants WHERE participant_id = candidates.id)`
+
+func (s *Store) attachSavedContacts(ctx context.Context) error {
+	rows, err := s.db.QueryContext(ctx, savedContactCandidates)
 	if err != nil {
 		return err
 	}
@@ -204,7 +204,10 @@ func (s *Store) attachSavedContacts(ctx context.Context) error {
 		var formatted serviceFormattedContactOwners
 		changed := make(cardDAVPersonSet)
 		for _, id := range candidates {
-			members := []int64{id}
+			members, err := s.linkedMembersTx(ctx, tx, id)
+			if err != nil {
+				return err
+			}
 			owner, err := savedContactOwner(ctx, tx, members, true, &formatted)
 			if err != nil {
 				return err

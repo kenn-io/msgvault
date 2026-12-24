@@ -81,8 +81,8 @@ details are stored as user-curated data.
 When a sync or import completes, msgvault attaches each unsaved contact whose
 email or phone you saved on exactly one person, so their messages appear on that
 profile. This includes contacts already in your archive. A value on two or more
-people stays unmatched, and a contact linked to another address attaches only
-when you [promote it](#promote-a-durable-person).
+people stays unmatched. Linked addresses attach together only when all their
+saved matches point to the same person.
 
 Removing or correcting the email or phone detaches the contacts it matched
 automatically. Contacts you promoted or linked yourself stay, as do those an
