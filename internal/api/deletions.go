@@ -356,7 +356,7 @@ func (s *Server) requireCompleteSearchIndex(w http.ResponseWriter, r *http.Reque
 
 func writeIncompleteSearchIndex(w http.ResponseWriter) {
 	writeError(w, http.StatusConflict, "search_index_incomplete",
-		"The full-text search index is still being checked or rebuilt, so this search could choose the wrong messages. Try again when it finishes.")
+		"The full-text search index is still being checked or rebuilt, so this search could choose the wrong messages. Try again when it finishes. If this does not go away, look for an index error in the daemon log.")
 }
 
 // watchSearchIndex returns a function that reports whether the full-text index
