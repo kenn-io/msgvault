@@ -91,8 +91,8 @@ func registerPersonEnrichmentSettingsRoute(api huma.API) {
 }
 
 type enrichmentSettingsStore interface {
-	BuildPersonFactCatalogContext(context.Context, bool) (personfacts.Catalog, error)
-	ResolveEnabledEnrichmentProfiles(context.Context, []personenrichment.ProviderConfig, personfacts.Catalog, *personenrichment.ProviderConfig) (map[string]personenrichment.ProviderProfile, error)
+	BuildPersonFactCatalogContext(ctx context.Context, includeSensitive bool) (personfacts.Catalog, error)
+	ResolveEnabledEnrichmentProfiles(ctx context.Context, providers []personenrichment.ProviderConfig, catalog personfacts.Catalog, updated *personenrichment.ProviderConfig) (map[string]personenrichment.ProviderProfile, error)
 }
 
 func (s *Server) handlePutPersonEnrichmentProviderSetting(w http.ResponseWriter, r *http.Request) {
