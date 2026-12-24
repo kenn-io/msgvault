@@ -525,6 +525,9 @@ import (
 // 5.133.0 marks people list rows whose saved profile covers another row.
 // 5.134.0 preserves fractional seconds in message summaries and details.
 // 5.135.0 tells users how to grant missing provider consent for person briefs.
+// 5.136.0 accepts visual builds without upload consent only for the built-in model.
+// 5.137.0 adds reply_to_message_id to single-message reads when the reply parent is visible to the caller.
+// 5.138.0 explains how to resolve multiple CardDAV cards linked to one person.
 // 5.140.0 adds optional chat handle publication for the CardDAV write target.
 const APISchemaVersion = "5.140.0"
 

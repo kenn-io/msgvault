@@ -1308,10 +1308,12 @@ func TestCardDAVConflictResolutionIsOneStrictMutationWithTypedStaleResponse(t *t
 func TestCardDAVMutationPendingErrorsHaveStable409Codes(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
-		name string
-		err  error
-		code string
+		name    string
+		err     error
+		code    string
+		message string
 	}{
+		{name: "ambiguous resource", err: store.ErrCardDAVResourceAmbiguous, code: "carddav_resource_ambiguous", message: "This person has more than one card in this address book. Split the merge that added the extra one (History, or msgvault person split). If there isn't one, delete the extra card and sync."},
 		{name: "conflict pending", err: carddav.ErrCardDAVConflictPending, code: "carddav_conflict_pending"},
 		{name: "publication pending", err: store.ErrCardDAVPublicationPending, code: "carddav_publication_pending"},
 		{name: "inference review required", err: store.ErrCardDAVInferenceReviewRequired, code: "carddav_inference_review_required"},
@@ -1323,6 +1325,9 @@ func TestCardDAVMutationPendingErrorsHaveStable409Codes(t *testing.T) {
 				"/api/v1/carddav/publications/7", "")
 			require.Equal(t, http.StatusConflict, resp.Code, resp.Body.String())
 			assert.Contains(t, resp.Body.String(), `"error":"`+tt.code+`"`)
+			if tt.message != "" {
+				assert.Contains(t, resp.Body.String(), tt.message)
+			}
 		})
 	}
 }

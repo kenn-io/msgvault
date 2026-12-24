@@ -1756,6 +1756,7 @@ type getMessageResponse struct {
 	SourceConversationID string                    `json:"source_conversation_id"`
 	Subject              string                    `json:"subject"`
 	MessageType          string                    `json:"message_type,omitempty"`
+	ReplyToMessageID     *int64                    `json:"reply_to_message_id,omitempty"`
 	RelatedMessageID     *int64                    `json:"related_message_id,omitempty"`
 	LinkedMessageIDs     []int64                   `json:"linked_message_ids,omitempty"`
 	Calendar             *store.CalendarProjection `json:"calendar,omitempty"`
@@ -1865,6 +1866,7 @@ func (h *handlers) getMessage(ctx context.Context, req toolRequest) (*toolResult
 		SourceConversationID: msg.SourceConversationID,
 		Subject:              msg.Subject,
 		MessageType:          msg.MessageType,
+		ReplyToMessageID:     msg.ReplyToMessageID,
 		RelatedMessageID:     msg.RelatedMessageID,
 		LinkedMessageIDs:     msg.LinkedMessageIDs,
 		Snippet:              msg.Snippet,
@@ -2269,7 +2271,7 @@ func (h *handlers) exportAttachment(ctx context.Context, req toolRequest) (*tool
 	}
 
 	// Sanitize and deduplicate filename.
-	filename := export.SanitizeFilename(filepath.Base(att.Filename))
+	filename := export.AttachmentFilename(att.Filename)
 	if filename == "" || filename == "." {
 		filename = att.ContentHash
 	}

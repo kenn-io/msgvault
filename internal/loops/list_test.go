@@ -755,7 +755,38 @@ func TestColdListIncludesOldestEligibleLoopBeforeEvidenceCap(t *testing.T) {
 	assert.Equal(oldest, result.Loops[0].Anchor.ID, "the first partial response must include the oldest eligible question")
 }
 
-func addChatQuestion(t *testing.T, f *storetest.Fixture, id, kind string, outgoing bool, metadata string) int64 {
+func persistChatQuestion(t *testing.T, f *storetest.Fixture, provider, replyBody string) (question, reply int64) {
+	t.Helper()
+	require := require.New(t)
+	source, err := f.Store.GetOrCreateSourceContext(t.Context(), provider, me)
+	require.NoError(err)
+	require.NoError(f.Store.AddAccountIdentity(source.ID, me, "manual"))
+	owner := f.EnsureParticipant(me, "", "example.com")
+	friend := f.EnsureParticipant(alex, "", "example.test")
+	conversation, err := f.Store.EnsureConversationWithType(source.ID, "chat-question", "direct_chat", "Question")
+	require.NoError(err)
+	require.NoError(f.Store.EnsureConversationParticipant(conversation, owner, "member"))
+	require.NoError(f.Store.EnsureConversationParticipant(conversation, friend, "member"))
+	persist := func(sender int64, key, body string, age time.Duration) int64 {
+		t.Helper()
+		id, err := f.Store.PersistMessageContext(t.Context(), &store.MessagePersistData{
+			Message: &store.Message{
+				SourceID: source.ID, ConversationID: conversation, MessageType: provider, SourceMessageID: key,
+				SenderID: sql.NullInt64{Int64: sender, Valid: true}, SentAt: sql.NullTime{Time: ago(age), Valid: true},
+			},
+			BodyText: sql.NullString{String: body, Valid: true},
+		})
+		require.NoError(err)
+		return id
+	}
+	question = persist(friend, "question", "What happened to my pinned post?", 5*day)
+	if replyBody != "" {
+		reply = persist(owner, "reply", replyBody, 4*day)
+	}
+	return question, reply
+}
+
+func addChatQuestion(t *testing.T, f *storetest.Fixture, id string, outgoing bool, metadata string) int64 {
 	t.Helper()
 	require := require.New(t)
 
@@ -773,7 +804,7 @@ func addChatQuestion(t *testing.T, f *storetest.Fixture, id, kind string, outgoi
 	}
 	message, err := f.Store.PersistMessageContext(t.Context(), &store.MessagePersistData{
 		Message: &store.Message{
-			SourceID: f.Source.ID, ConversationID: chat, MessageType: kind, SourceMessageID: id,
+			SourceID: f.Source.ID, ConversationID: chat, MessageType: "telegram", SourceMessageID: id,
 			SenderID: sql.NullInt64{Int64: sender, Valid: true}, SentAt: sql.NullTime{Time: ago(5 * day), Valid: true},
 		},
 		BodyText: sql.NullString{String: "Can you send me your bank details today?", Valid: true},
@@ -787,7 +818,7 @@ func TestListChatDoesNotReadMIMEOriginal(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	f := storetest.New(t)
-	question := addChatQuestion(t, f, "chat-question", "whatsapp", false, "{}")
+	question, _ := persistChatQuestion(t, f, "whatsapp", "")
 	counted := &countingStore{Store: f.Store}
 
 	result, err := loops.List(t.Context(), counted, loops.Options{}, now)
@@ -823,9 +854,33 @@ func TestListIgnoresAutomaticRepliesAndReactions(t *testing.T) {
 	}
 }
 
+func TestListChatDeletionMarker(t *testing.T) {
+	for _, provider := range []string{"whatsapp", "slack"} {
+		t.Run(provider, func(t *testing.T) {
+			assert := assert.New(t)
+			require := require.New(t)
+			f := storetest.New(t)
+			question, reply := persistChatQuestion(t, f, provider, "You deleted this message.")
+			// Version 5 counted the deletion notice as a substantive reply.
+			const previousVersion = 5<<20 | preprocess.LoopEvidenceTextVersion<<10 | mime.AutomationEvidenceVersion
+			_, token, _, err := f.Store.LoopMessageEvidenceContext(t.Context(), reply, previousVersion)
+			require.NoError(err)
+			require.NoError(f.Store.SaveLoopMessageEvidenceContext(t.Context(), reply, previousVersion, token, store.LoopMessageEvidence{}))
+			result, err := loops.List(t.Context(), f.Store, loops.Options{}, now)
+			require.NoError(err)
+			if provider == "slack" {
+				assert.Empty(result.Loops)
+				return
+			}
+			require.Len(result.Loops, 1)
+			assert.Equal(question, result.Loops[0].Anchor.ID)
+		})
+	}
+}
+
 func TestListPriorImportedTelegramHistory(t *testing.T) {
 	f := storetest.New(t)
-	id := addChatQuestion(t, f, "imported", "telegram", false, `{"forwarded_from":"Ann"}`)
+	id := addChatQuestion(t, f, "imported", false, `{"forwarded_from":"Ann"}`)
 	msg := tg.Message{ID: 1, PeerID: &tg.PeerUser{UserID: 2}, Message: "Can you send me your bank details today?"}
 	msg.SetFwdFrom(tg.MessageFwdHeader{Imported: true, FromName: "Ann"})
 	var buf bin.Buffer
@@ -841,9 +896,9 @@ func TestListIgnoresForwardedTelegramQuestions(t *testing.T) {
 	require := require.New(t)
 	f := storetest.New(t)
 	const forwarded = `{"forwarded_from":"Channel"}`
-	addChatQuestion(t, f, "incoming", "telegram", false, forwarded)
-	addChatQuestion(t, f, "outgoing", "telegram", true, forwarded)
-	direct := addChatQuestion(t, f, "direct", "telegram", false, "{}")
+	addChatQuestion(t, f, "incoming", false, forwarded)
+	addChatQuestion(t, f, "outgoing", true, forwarded)
+	direct := addChatQuestion(t, f, "direct", false, "{}")
 
 	result := list(t, f, loops.Options{})
 	require.Len(result.Loops, 1)
