@@ -357,8 +357,9 @@ source on the daemon host.
     ```
 
 The parent message must have its original email stored in the archive. Reply-all
-uses Reply-To or From along with visible To and Cc recipients, removes confirmed
-identities for the selected destination, and never reads a parent's Bcc as a
+uses Reply-To or From along with visible To and Cc recipients, removes your
+own addresses (the confirmed identities of the selected destination and of the
+account holding the original email), and never reads a parent's Bcc as a
 reply recipient. If that leaves no recipients, as when replying to a note you
 sent yourself, msgvault uses the same recipients as a direct reply. Your IMAP
 server must support UIDPLUS, which returns a receipt identifying the stored

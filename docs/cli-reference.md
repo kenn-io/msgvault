@@ -688,8 +688,9 @@ without your own addresses. If the To line names nobody else, the reply goes to
 you.
 
 Pass `--all` to include the parent sender along with the To and Cc recipients.
-msgvault deduplicates them in order, strips the destination account's confirmed
-identities, and never copies the parent's Bcc recipients. If that leaves no
+msgvault deduplicates them in order, strips your own addresses
+(the confirmed identities of the destination account and of the account holding
+the original email), and never copies the parent's Bcc recipients. If that leaves no
 recipients, msgvault uses the same recipients as a direct reply. Pass `--account` or
 `--source-id` to choose a destination. An offline parent requires one of those selectors, and msgvault never treats
 imported provenance as provider credentials.
