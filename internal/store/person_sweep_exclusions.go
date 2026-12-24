@@ -79,10 +79,7 @@ func (s *Store) RecheckPersonSweepEvidence(ctx context.Context, lease peopleswee
 	}
 	var withdrawn []int64
 	for _, id := range ids {
-		skip, exists := blocked[id]
-		if !exists {
-			continue
-		}
+		skip := blocked[id]
 		for _, e := range byMessage[id] {
 			status := e.LatestStatus
 			// Room policy can mask support without recording a withdrawal.
