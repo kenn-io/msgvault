@@ -10,7 +10,16 @@ backend uses a different scoring model.
 
 ## Full-Text Ranking
 
-Full-text API searches with more than 10,000 matches return results newest first rather than by relevance.
+Keyword search orders results by date or by relevance, depending on where you search:
+
+| Search | Order |
+|---|---|
+| `msgvault search`, TUI, and MCP | Newest first |
+| `msgvault search --sort relevance` | Relevance, across all matches |
+| `GET /api/v1/search` | Relevance up to 10,000 matches, newest first above that |
+
+Searches with ` | ` or only filters are always newest first. The rest of this
+section describes how each backend scores relevance.
 
 ### SQLite
 

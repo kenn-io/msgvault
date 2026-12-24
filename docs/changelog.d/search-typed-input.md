@@ -1,0 +1,3 @@
+### Improvements
+
+- **Search understands more of what you type or paste.** Curly, angle, and single quotes now mark phrases, `from:"Alice Example <alice@example.com>"` finds that address, and `from:wei.wu` finds `wei.wu@example.com` as well as mail from the `wei.wu` domain. Phrases such as `"annual plan"` sent to `GET /api/v1/search` now match only those words in that order. Unquoted `AND`, `NOT`, parentheses, and braces show a warning with the form to use. Slash dates that could mean two days, such as `after:02/05/2026`, now return an error; write `2026-02-05` instead. `msgvault search --sort relevance` lists the best keyword match first instead of the newest.

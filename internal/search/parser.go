@@ -788,7 +788,8 @@ func ParseWithOR(queryStr string, allowOR bool) *Query {
 	return Parse(queryStr)
 }
 
-// LiteralORWarnings reports unsupported operators and groups searched as text.
+// LiteralORWarnings reports unquoted OR, AND, NOT, parentheses, and braces,
+// which are searched as text.
 func LiteralORWarnings(query string) []string {
 	tokens, _, found := tokenize(query, true)
 	var warnings []string
@@ -799,9 +800,9 @@ func LiteralORWarnings(query string) []string {
 		var warning string
 		switch token {
 		case "AND":
-			warning = "AND is a search word. Leave it out to match all terms."
+			warning = "AND was matched as a literal word; leave it out, because every word must match already."
 		case "NOT":
-			warning = "NOT is a search word. Use -word to exclude a term."
+			warning = "NOT was matched as a literal word; use -word to exclude a word."
 		default:
 			value := strings.TrimPrefix(token, "-")
 			if _, v, ok := splitOperatorToken(value); ok && !strings.HasPrefix(value, "(") && !strings.HasPrefix(value, "{") {
@@ -809,9 +810,9 @@ func LiteralORWarnings(query string) []string {
 			}
 			switch {
 			case strings.HasPrefix(value, "("):
-				warning = "Parentheses don't group terms. Repeat the filter for each term."
+				warning = `Parentheses don't group words; repeat the filter, as in subject:annual subject:plan, or use " | " between alternatives.`
 			case strings.HasPrefix(value, "{"):
-				warning = `Braces don't group terms. Use " | " between alternatives.`
+				warning = `Braces don't group words; use " | " between alternatives.`
 			}
 		}
 		if warning != "" && !slices.Contains(warnings, warning) {

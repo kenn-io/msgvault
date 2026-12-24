@@ -235,7 +235,9 @@ limits, notification behavior, and reconciliation instructions.
 The API publishes its generated OpenAPI contract at `/openapi.json`.
 `msgvault openapi` prints the checked-in contract without starting a daemon or
 opening an archive. OpenAPI `info.version` is the **API schema version**;
-it is separate from the binary release version. The current schema is **5.138.0**.
+it is separate from the binary release version. The current schema is **5.142.0**.
+
+Schema 5.142.0 adds `sort` to `GET /api/v1/cli/search`. `date`, the default, returns keyword matches newest first, and `relevance` returns the best match first. Other values return 400 `invalid_sort`.
 
 Schema 5.138.0 returns `carddav_resource_ambiguous` with HTTP 409 when a person has more than one card in the address book you publish to.
 
@@ -2798,7 +2800,7 @@ Operator-only queries such as `q=from:alice` have nothing to embed and return
 
 | Parameter | Type | Default | Description |
 |---|---|---|---|
-| `q` | string | (required) | Search query |
+| `q` | string | (required) | Search query. Quote a phrase to match its words in order, such as `"annual plan"`. |
 | `mode` | enum | `fts` | `fts`, `vector`, `hybrid`, or `auto` |
 | `page` | int | `1` | One-based page number (`mode=vector|hybrid` reject `page>1`; `mode=auto` derives `offset = (page - 1) * page_size` for hybrid when `offset` is omitted or `0`) |
 | `page_size` | int | `20` | Results per page (max 100 for FTS, max `[vector].search.max_page_size_hybrid` for vector/hybrid) |

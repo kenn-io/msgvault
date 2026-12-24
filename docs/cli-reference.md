@@ -4037,7 +4037,7 @@ msgvault search <query> [flags]
 | `--mode` | Search mode: `fts` (default), `vector`, or `hybrid`. `vector` and `hybrid` require vector search to be configured. |
 | `--explain` | Include per-signal scores (RRF, BM25, vector) in the output. Only applies to `--mode vector` and `--mode hybrid`. |
 | `--snippet` | Add a bounded match-context column. |
-| `--sort date` | Display the retrieved vector/hybrid page newest first; requires `--mode vector` or `--mode hybrid`. |
+| `--sort` | Result order: `date` (newest first) or `relevance` (best match first). Defaults to `date` for `--mode fts` and `relevance` for `--mode vector` and `--mode hybrid`. |
 
 Both `search` and `stats` reject an explicitly empty collection with
 `empty_scope` for owners and agents.
@@ -4080,12 +4080,16 @@ is visible. See `show-message` below for the detector and one-time backfill.
 
 Use `--mode hybrid` for natural-language intent paired with lexical clues, and
 `--mode vector` for meaning alone. Date operators filter before ranking, while
-`--sort date` sorts only the retrieved page. For example:
+`--sort date` sorts only the retrieved page in these modes. For example:
 
 ```bash
 msgvault search 'how did we approve the budget from:sender@example.com after:2026-01-01' --mode hybrid --explain
 msgvault search 'release planning newer_than:90d' --mode vector --sort date --snippet
 ```
+
+With `--mode fts`, `--sort relevance` ranks every match before choosing the page.
+Searches with ` | `, searches with only filters, and archives without a full-text
+index stay newest first.
 
 When a first-page FTS search with free text returns zero results and a usable
 embedding generation exists, `search` suggests hybrid mode on stderr. Non-active

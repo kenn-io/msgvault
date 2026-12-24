@@ -63,7 +63,7 @@ msgvault supports a local subset of Gmail-like search syntax.
 
 | Operator | Description | Example |
 |---|---|---|
-| `from:` | Sender name, address, or domain | `from:alice@example.com` |
+| `from:` | Sender name, address, or domain | `from:alice@example.com`, `from:"Alice Example"` |
 | `to:` | Recipient address | `to:bob@example.com` |
 | `cc:` | CC recipient | `cc:team@example.com` |
 | `bcc:` | BCC recipient | `bcc:admin@example.com` |
@@ -85,6 +85,23 @@ msgvault supports a local subset of Gmail-like search syntax.
 | `include:cold` | Include cold large chat rooms (lexical search only) | `include:cold release` |
 
 Bare words and `"quoted phrases"` run a full-text search across message subjects and bodies.
+
+### Quotes, dates, and pasted addresses
+
+- Curly quotes (`“annual plan”`, `„annual plan“`), angle quotes (`«annual plan»`), and paired single quotes (`'annual plan'`) work like straight double quotes, including after a filter such as `subject:`. An apostrophe stays part of its word, as in `O'Neil` or `the '26 plan`.
+- Write dates as `YYYY-MM-DD`. Slash dates work only when they have one reading: `after:20/05/2026` is May 20, while `after:02/05/2026` could be February 5 or May 2 and returns an error.
+- `from:`, `to:`, `cc:`, and `bcc:` accept an address pasted from a mail header, such as `from:"Example, Alice <alice@example.com>"`, and ignore a comma or semicolon at the end.
+
+### Words and symbols that don't combine terms
+
+Every word must match already, so leave out `AND`. msgvault searches for an unquoted `AND`, `OR`, or `NOT` as an ordinary word, doesn't group words in parentheses or braces, and shows a warning with the form to use:
+
+- For `annual AND plan`, use `annual plan`.
+- For `annual NOT draft`, use `annual -draft`.
+- For `annual OR yearly` or `{annual yearly}`, use `annual | yearly`.
+- For `subject:(annual plan)`, use `subject:annual subject:plan`.
+
+Vector and hybrid searches in the CLI don't show these warnings.
 
 ### Exclude terms and filters
 
@@ -119,9 +136,11 @@ Delivery headers are routing hints rather than proof that you own an address, an
 
 ### Domain search
 
-`from:` matches full email addresses exactly, domains by suffix, and other values as literal substrings of the sender's name, address, or phone number. Every repeated `from:` value must match. On SQLite archives with metadata search indexes, sender fragments of at least three Unicode characters use those indexes instead of scanning every sender row; shorter fragments fall back to a full sender scan.
+`from:` matches full email addresses exactly, domains as described below, and other values as literal substrings of the sender's name, address, or phone number. Every repeated `from:` value must match. On SQLite archives with metadata search indexes, sender fragments of at least three Unicode characters use those indexes instead of scanning every sender row; shorter fragments fall back to a full sender scan.
 
-The `from:`, `to:`, `cc:`, and `bcc:` operators recognize bare domain names with common TLDs. For example, `from:example.com` matches all messages from the `example.com` domain. For uncommon TLDs, add an explicit `@` prefix, such as `from:@brand.pizza`.
+The `from:`, `to:`, `cc:`, and `bcc:` operators recognize bare domain names with common TLDs. For example, `from:example.com` matches all messages from the `example.com` domain, but not from `mail.example.com`. For uncommon TLDs, add an explicit `@` prefix, such as `from:@brand.pizza`.
+
+A dotted name can look like a domain, so these values also match the whole part of an address before the `@`. For example, `from:wei.wu` finds `wei.wu@example.com` and `bob@wei.wu`, but not `x.wei.wu@example.com`. To match only the domain, use `from:@wei.wu`.
 
 ## Match any of several searches
 
@@ -343,5 +362,11 @@ msgvault search 'planning the next release after:2026-01-01' --mode vector --sor
 ```
 
 `after:` and `newer_than:` narrow candidates before semantic ranking. Passing `--sort date` displays the retrieved vector or hybrid page newest first; it does not select the newest messages from the entire archive. Increase `--limit` to consider more ranked hits. Leave `--sort` unset to preserve ranking.
+
+Keyword results are newest first. Pass `--sort relevance` to put the best match first, so a message with your words in its subject usually comes before a newer one that only mentions them. Searches with ` | `, searches with only filters, and archives without a full-text index stay newest first.
+
+```bash
+msgvault search 'annual plan' --sort relevance
+```
 
 When a first-page FTS query with free text finds nothing and hybrid is usable, search suggests `--mode hybrid` on stderr while keeping JSON stdout parseable.
