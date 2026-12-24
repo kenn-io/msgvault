@@ -119,7 +119,7 @@ Delivery headers are routing hints rather than proof that you own an address, an
 
 ### Domain search
 
-`from:` matches full email addresses exactly, domains by suffix, and other values as literal substrings of the sender's name, address, or phone number. Every repeated `from:` value must match. On SQLite archives with metadata search indexes, sender fragments of at least three Unicode characters use those indexes instead of scanning every sender row; shorter fragments fall back to a full sender scan.
+`from:` matches full email addresses exactly, domains by suffix, and other values as literal substrings of the sender's name, address, or phone number. Every repeated `from:` value must match. On SQLite archives with metadata search indexes, sender fragments of at least three Unicode characters use those indexes instead of scanning every sender row; shorter fragments fall back to a full sender scan. On SQLite, when the search words, the dates, or both leave fewer than 2,048 messages, `msgvault search` checks the sender on only those messages instead.
 
 The `from:`, `to:`, `cc:`, and `bcc:` operators recognize bare domain names with common TLDs. For example, `from:example.com` matches all messages from the `example.com` domain. For uncommon TLDs, add an explicit `@` prefix, such as `from:@brand.pizza`.
 
