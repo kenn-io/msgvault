@@ -1075,6 +1075,11 @@ func (imp *Importer) reconcile(
 		}
 		remoteHead = head[0].ID
 	}
+	if remoteHead == "" && localUpper != "" {
+		if err := imp.confirmEmptyHistory(ctx, containerID, localUpper); err != nil {
+			return err
+		}
+	}
 	upper := localUpper
 	if remoteHead != "" {
 		upper, err = maximumSnowflake(upper, remoteHead)
@@ -1360,7 +1365,31 @@ func newContainerIssue(containerID string, err error) (ContainerIssue, bool) {
 	return ContainerIssue{}, false
 }
 
+// errDiscordHistoryUnreadable reports a channel that lists no messages although
+// an archived message is still there.
+var errDiscordHistoryUnreadable = errors.New("discord lists no messages, but an archived message still exists")
+
+// confirmEmptyHistory checks that a channel without messages was really emptied.
+// If the bot may see a channel but not read its history, Discord lists no
+// messages and reports no error. A request for one message is refused then.
+func (imp *Importer) confirmEmptyHistory(ctx context.Context, containerID, archivedID string) error {
+	_, err := imp.api.Message(ctx, containerID, archivedID)
+	if err == nil {
+		return errDiscordHistoryUnreadable
+	}
+	var apiErr *APIError
+	if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound && apiErr.Code == discordUnknownMessage {
+		return nil
+	}
+	return fmt.Errorf("confirm empty Discord history: %w", err)
+}
+
+const discordUnknownMessage = 10008
+
 func containerAccessMarker(err error) (marker, reason string, ok bool) {
+	if errors.Is(err, errDiscordHistoryUnreadable) {
+		return "container_inaccessible_since", "", true
+	}
 	var apiErr *APIError
 	if !errors.As(err, &apiErr) {
 		return "", "", false
