@@ -287,6 +287,85 @@ func TestFlightReservationIDConfirmationCode(t *testing.T) {
 	assert.Equal(t, 1, result.Records[0].Dropped)
 }
 
+func TestGraphReferences(t *testing.T) {
+	graph := func(nodes string) string {
+		return markup(`{"@context":"https://schema.org","@graph":[` + nodes + `]}`)
+	}
+	const reservation = `{"@type":"FlightReservation","reservationNumber":"K7TEST","reservationFor":{"@id":"#outbound"}}`
+	const flight = `{"@type":"Flight","@id":"#outbound","flightNumber":"EX42","departureAirport":{"iataCode":"SEA"},"arrivalAirport":{"iataCode":"SFO"},"departureTime":"2026-10-10T10:00:00Z"}`
+	const pair = reservation + "," + flight
+	const literal = `{"@type":"@json","@value":` + flight + `}`
+	const embedded = `{"reservationFor":` + flight + `}`
+	// The wrapper and array consume two nodes, the reservation five and the flight nine.
+	atLimit := pair + strings.Repeat(",0", maxNodes-16)
+	for _, body := range []string{
+		graph(pair), graph(flight + "," + reservation),
+		graph(reservation + "," + embedded),
+		graph(strings.Replace(pair, `"@id"`, `"@type":"Flight","@id"`, 1)),
+		markup("[" + strings.Replace(pair, `"FlightReservation"`, `"https://schema.org/FlightReservation"`, 1) + "]"),
+		graph(strings.Replace(pair, `"@id"`, `"@context":"https://schema.org","@id"`, 1)),
+		graph(pair + "," + literal),
+		graph(strings.Replace(pair, `"@id"`, `"@index":"first","@id"`, 1)),
+		graph(atLimit),
+	} {
+		result := Extract(Input{HTML: body})
+		require.Len(t, result.Records, 1)
+		fields := result.Records[0].Fields
+		assert.Equal(t, "K7TEST", fields["confirmation_code"].Value)
+		assert.Equal(t, "EX42", fields["flight_number"].Value)
+		assert.Equal(t, "SEA", fields["origin"].Value)
+		assert.Equal(t, "SFO", fields["destination"].Value)
+		assert.Equal(t, "2026-10-10T10:00:00Z", fields["starts_at"].Value)
+	}
+	for name, body := range map[string]string{
+		"literal only":        graph(reservation + "," + literal),
+		"separate graphs":     markup(`[{"@context":"https://schema.org","@graph":[` + reservation + `]},{"@context":"https://schema.org","@graph":[` + flight + `]}]`),
+		"truncated":           graph(atLimit + ",0"),
+		"hidden duplicate":    graph(atLimit + "," + embedded),
+		"embedded conflict":   graph(pair + "," + strings.Replace(embedded, "EX42", "EX99", 1)),
+		"depth limit":         graph(pair + "," + strings.Repeat("[", maxDepth) + embedded + strings.Repeat("]", maxDepth)),
+		"duplicate":           graph(reservation + "," + flight + "," + flight),
+		"separate scripts":    graph(reservation) + graph(flight),
+		"external":            strings.ReplaceAll(graph(reservation+","+flight), "#outbound", "https://example.org/#outbound"),
+		"unsupported context": graph(reservation + "," + strings.Replace(flight, "{", `{"@context":"https://example.org/",`, 1)),
+	} {
+		t.Run(name, func(t *testing.T) {
+			result := Extract(Input{HTML: body})
+			require.Len(t, result.Records, 1)
+			assert.NotContains(t, result.Records[0].Fields, "flight_number")
+		})
+	}
+	opaque := graph(`{"description":{"@type":"@json","@value":[` + pair + `]}}`)
+	assert.Empty(t, Extract(Input{HTML: opaque}).Records)
+
+	full := graph(reservation + strings.Repeat(`,{"@type":"Order"}`, MaxRecords) + "," + flight)
+	result := Extract(Input{HTML: full})
+	require.Len(t, result.Records, MaxRecords)
+	assert.Equal(t, "EX42", result.Records[0].Fields["flight_number"].Value)
+
+	result = Extract(Input{HTML: graph(`{"@type":"ParcelDelivery","partOfOrder":{"@id":"#order"}},
+		{"@id":"#other","@type":"Order","orderNumber":"B456"},
+		{"@id":"#order","@type":"Order","orderNumber":"A123"}`)})
+	require.Len(t, result.Records, 3)
+	assert.Equal(t, "A123", result.Records[0].Fields["order_number"].Value)
+
+	typed := graph(`{"@type":"ParcelDelivery","partOfOrder":{"@type":"Order","@id":"#order"}},{"@id":"#order","@type":"Order","orderNumber":"A123","price":"42"}`)
+	result = Extract(Input{HTML: typed})
+	require.Len(t, result.Records, 3)
+	assert.Equal(t, "A123", result.Records[0].Fields["order_number"].Value)
+	assert.NotContains(t, result.Records[1].Fields, "amount")
+	assert.Contains(t, result.Records[2].Fields, "amount")
+
+	invoice := graph(`{"@type":"Invoice","provider":{"@id":"#hotel"},"broker":{"name":"City Bookings"},
+		"totalPaymentDue":{"@id":"#due"},"price":"10","priceCurrency":"USD"},
+		{"@id":"#hotel","name":"Northgate Inn"},{"@id":"#due","price":"TBD","priceCurrency":"EUR"}`)
+	result = Extract(Input{HTML: invoice})
+	require.Len(t, result.Records, 1)
+	assert.Equal(t, "Northgate Inn", result.Records[0].Fields["merchant"].Value)
+	assert.Equal(t, jsontext.Value("10"), result.Records[0].Fields["amount"].Value)
+	assert.Equal(t, "USD", result.Records[0].Fields["currency"].Value)
+}
+
 func TestInvoiceMerchantPrefersProvider(t *testing.T) {
 	for _, tc := range []struct{ provider, want string }{
 		{`"provider":{"name":"Northgate Inn"},`, "Northgate Inn"},
