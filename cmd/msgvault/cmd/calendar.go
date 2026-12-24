@@ -589,8 +589,8 @@ func newSyncCalendarLocalCmdWithClientBuilder(buildClient calendarSyncClientBuil
 			if err != nil {
 				return err
 			}
-			fmt.Printf("Calendar sync complete: %d calendar(s), %d event(s) added, %d cancelled\n",
-				res.CalendarsSynced, res.EventsAdded, res.EventsCancelled)
+			fmt.Printf("Calendar sync complete: %d calendar(s), %d event(s) added, %d updated, %d cancelled\n",
+				res.CalendarsSynced, res.EventsAdded, res.EventsUpdated, res.EventsCancelled)
 			return rebuildCacheAfterManualSync(cfg.DatabaseDSN(), state)
 		},
 	}

@@ -49,6 +49,11 @@ func textTypeFilter() string {
 	return "msg.message_type IN (" + TextMessageTypeSQLList + ")"
 }
 
+// textFromSender picks one sender per message from its 'from' rows. Grouping
+// and filtering both use it, so a row's drill lists the messages it counted.
+const textFromSender = `SELECT message_id, MIN(participant_id) AS participant_id
+	FROM mr WHERE recipient_type = 'from' GROUP BY message_id`
+
 // textSenderJoin resolves the sending participant (p_sender) for each text
 // message. The sender lives on either messages.sender_id (iMessage/SMS,
 // Messenger) or a message_recipients row of type 'from', so we COALESCE the
@@ -57,11 +62,19 @@ func textTypeFilter() string {
 // DuckDB cannot push the message_type filter through a correlated join and
 // instead evaluates it across the entire (email-dominated) messages dataset,
 // exhausting memory. The derived table optimizes cleanly.
-const textSenderJoin = `LEFT JOIN (
-			SELECT message_id, ANY_VALUE(participant_id) AS participant_id
-			FROM mr WHERE recipient_type = 'from' GROUP BY message_id
-		) fr ON fr.message_id = msg.id
+const textSenderJoin = `LEFT JOIN (` + textFromSender + `) fr ON fr.message_id = msg.id
 		JOIN p p_sender ON p_sender.id = COALESCE(msg.sender_id, fr.participant_id)`
+
+// textSenderCondition matches messages whose sender satisfies match, a
+// condition on p_filter with one argument, bound twice. The matching senders
+// are found once per query: a subquery tied to each message is far slower.
+func textSenderCondition(match string) string {
+	senders := "SELECT p_filter.id FROM p p_filter WHERE " + match
+	return `(msg.sender_id IN (` + senders + `)
+		OR (msg.sender_id IS NULL AND msg.id IN (
+			SELECT fr.message_id FROM (` + textFromSender + `) fr
+			WHERE fr.participant_id IN (` + senders + `))))`
+}
 
 // buildTextFilterConditions builds WHERE conditions from a TextFilter.
 // All conditions use the msg. prefix and assume the standard parquetCTEs.
@@ -103,29 +116,14 @@ func (e *DuckDBEngine) buildTextFilterConditions(
 		}
 	}
 	if filter.ContactPhone != "" {
-		conditions = append(conditions, `EXISTS (
-			SELECT 1 FROM p p_filter
-			WHERE p_filter.id = COALESCE(msg.sender_id,
-				(SELECT mr_fb.participant_id FROM mr mr_fb
-				 WHERE mr_fb.message_id = msg.id AND mr_fb.recipient_type = 'from'
-				 LIMIT 1))
-			  AND COALESCE(
-				NULLIF(p_filter.phone_number, ''),
-				p_filter.email_address
-			  ) = ?
-		)`)
-		args = append(args, filter.ContactPhone)
+		conditions = append(conditions, textSenderCondition(
+			"COALESCE(NULLIF(p_filter.phone_number, ''), p_filter.email_address) = ?"))
+		args = append(args, filter.ContactPhone, filter.ContactPhone)
 	}
 	if filter.ContactName != "" {
-		conditions = append(conditions, `EXISTS (
-			SELECT 1 FROM p p_filter
-			WHERE p_filter.id = COALESCE(msg.sender_id,
-				(SELECT mr_fb.participant_id FROM mr mr_fb
-				 WHERE mr_fb.message_id = msg.id AND mr_fb.recipient_type = 'from'
-				 LIMIT 1))
-			  AND `+participantNameExpr("p_filter")+` = ?
-		)`)
-		args = append(args, filter.ContactName)
+		conditions = append(conditions, textSenderCondition(
+			participantNameExpr("p_filter")+" = ?"))
+		args = append(args, filter.ContactName, filter.ContactName)
 	}
 	if filter.SourceType != "" {
 		conditions = append(conditions, `EXISTS (
@@ -354,26 +352,10 @@ func (e *DuckDBEngine) TextAggregate(
 		return nil, err
 	}
 
-	// Build WHERE clause with text type filter.
-	conditions := []string{textTypeFilter()}
-	var args []any
-
-	if opts.SourceID != nil {
-		conditions = append(conditions, "msg.source_id = ?")
-		args = append(args, *opts.SourceID)
-	}
-	if opts.After != nil {
-		conditions = append(conditions,
-			"msg.sent_at >= CAST(? AS TIMESTAMP)")
-		args = append(args,
-			duckDBDateParam(*opts.After))
-	}
-	if opts.Before != nil {
-		conditions = append(conditions,
-			"msg.sent_at < CAST(? AS TIMESTAMP)")
-		args = append(args,
-			duckDBDateParam(*opts.Before))
-	}
+	filter := opts.Drill.Filter()
+	filter.SourceID, filter.After, filter.Before = opts.SourceID, opts.After, opts.Before
+	where, args := e.buildTextFilterConditions(filter)
+	conditions := []string{where}
 
 	// Search filter on key columns.
 	if opts.SearchQuery != "" {
@@ -569,13 +551,10 @@ func (e *DuckDBEngine) GetTextStats(
 
 	stats := &TotalStats{}
 
-	conditions := []string{textTypeFilter(), store.LiveMessagesWhere("msg", false)}
-	var args []any
-
-	if opts.SourceID != nil {
-		conditions = append(conditions, "msg.source_id = ?")
-		args = append(args, *opts.SourceID)
-	}
+	filter := opts.Drill.Filter()
+	filter.SourceID = opts.SourceID
+	where, args := e.buildTextFilterConditions(filter)
+	conditions := []string{where, store.LiveMessagesWhere("msg", false)}
 	if opts.SearchQuery != "" {
 		termPattern := "%" + escapeILIKE(opts.SearchQuery) + "%"
 		conditions = append(conditions,
