@@ -795,6 +795,7 @@ func TestMergeSourcesBeeperObservationFamilies(t *testing.T) {
 		{name: "other networks sharing an unrecognized name", from: "signal opaque", into: "whatsapp opaque"},
 		{name: "Messenger sharing an unrecognized name", from: "facebookgo opaque", into: "signal opaque", refusal: "from [facebookgo unknown], into [signal unknown]"},
 		{name: "route only Messenger into Instagram contacts", fromRoutes: "facebookgo", into: "instagram", refusal: "from [facebookgo], into [instagram]"},
+		{name: "route only Messenger sharing an unrecognized name with Instagram", fromRoutes: "facebookgo", from: "opaque", into: "instagram opaque", refusal: "from [facebookgo unknown], into [instagram unknown]"},
 		{name: "unverified after Messenger merge", from: "sh-meta", into: "sh-meta", fromRoutes: "meta", intoRoutes: "facebookgo", mergeLegacyFirst: true, refusal: "no recorded facebookgo"},
 		{name: "different Meta networks", from: "sh-meta", into: "sh-meta", fromRoutes: "facebookgo", intoRoutes: "instagramgo", refusal: "conflicting bridge type"},
 		{name: "both Instagram", from: "sh-meta", into: "sh-meta", fromRoutes: "instagramgo", intoRoutes: "instagramgo"},

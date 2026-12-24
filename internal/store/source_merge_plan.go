@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -589,6 +590,23 @@ func validateMergeBeeperFamilies(ctx context.Context, tx *loggedTx, from, into i
 	type bridgeEvidence struct {
 		messenger, meta, other bool
 	}
+	// Only these recorded bridge names establish cross-generation compatibility.
+	// Account-qualified slugs and opaque IDs cannot be reduced by prefix.
+	bridges := map[string]string{
+		"sh-meta":    "facebookgo",
+		"sh-wechat":  "wechat",
+		"sh-line":    "line",
+		"sh-twitter": "x",
+	}
+	// Dynamic slugs and metadata can contain account handles. Report only
+	// recognized names, keeping the output bounded by the service catalog.
+	known := map[string]bool{"facebookgo": true}
+	for _, service := range seededCommunicationServices {
+		known[service.Slug] = true
+	}
+	for name := range bridges {
+		known[name] = true
+	}
 	// A true value marks an observation consistent with conversation metadata.
 	read := func(sourceID int64, evidence *bridgeEvidence) (map[string]bool, error) {
 		families := map[string]bool{}
@@ -646,7 +664,7 @@ func validateMergeBeeperFamilies(ctx context.Context, tx *loggedTx, from, into i
 			consistent := len(metadata) == 0 || (len(metadata) == 1 && matches)
 			families[slug] = consistent
 		}
-		if evidence.messenger && len(families) == 0 {
+		if evidence.messenger && !slices.ContainsFunc(slices.Collect(maps.Keys(families)), func(name string) bool { return known[name] }) {
 			families["facebookgo"] = true
 		}
 		return families, errors.Join(rows.Err(), rows.Close())
@@ -680,23 +698,6 @@ func validateMergeBeeperFamilies(ctx context.Context, tx *loggedTx, from, into i
 	}
 	if reason == "" && (len(left) == 0 || len(right) == 0) {
 		return nil
-	}
-	// Only these recorded bridge names establish cross-generation compatibility.
-	// Account-qualified slugs and opaque IDs cannot be reduced by prefix.
-	bridges := map[string]string{
-		"sh-meta":    "facebookgo",
-		"sh-wechat":  "wechat",
-		"sh-line":    "line",
-		"sh-twitter": "x",
-	}
-	// Dynamic slugs and metadata can contain account handles. Report only
-	// recognized names, keeping the output bounded by the service catalog.
-	known := map[string]bool{"facebookgo": true}
-	for _, service := range seededCommunicationServices {
-		known[service.Slug] = true
-	}
-	for name := range bridges {
-		known[name] = true
 	}
 	var leftKnown, rightKnown bool
 	for name := range known {
