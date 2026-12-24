@@ -327,39 +327,7 @@ func (s *Store) addPersonContactPointTx(
 	) RETURNING id`, args...).Scan(&id); err != nil {
 		return nil, fmt.Errorf("add person contact point property=%q prop_id=%v: %w", env.VCard.Property, env.VCard.PropID, err)
 	}
-	if err := s.releaseOtherContactOwnersTx(ctx, tx, personID, input.AddressKind, input.OriginalValue); err != nil {
-		return nil, err
-	}
 	return getPersonContactPointTx(ctx, tx, personID, id)
-}
-
-func (s *Store) releaseOtherContactOwnersTx(ctx context.Context, tx *loggedTx, personID int64, kind ContactAddressKind, value string) error {
-	if kind != ContactAddressPhone && kind != ContactAddressEmail {
-		return nil
-	}
-	normalized, err := NormalizeServiceValue(nil, kind, value)
-	if errors.Is(err, ErrNormalizationRejected) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	match, args := personCreateCuratedMatch(kind, normalized)
-	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT c.person_id FROM person_contact_points c WHERE `+match+` AND c.person_id <> ?`, append(args, personID)...)
-	if err != nil {
-		return err
-	}
-	owners, err := scanInt64Rows(rows)
-	_ = rows.Close()
-	if err != nil {
-		return err
-	}
-	for _, owner := range owners {
-		if err := s.releaseMatchedMembersTx(ctx, tx, owner); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 func (s *Store) listPersonContactPointsTx(

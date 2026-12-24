@@ -152,7 +152,7 @@ func TestSavedContactRetryAndUnrelatedUnlink(t *testing.T) {
 }
 
 func TestSavedContactOwnershipChanges(t *testing.T) {
-	for _, change := range []string{"shared", "reject", "remove", "linked before sync"} {
+	for _, change := range []string{"reject", "remove", "linked before sync"} {
 		t.Run(change, func(t *testing.T) {
 			f := storetest.New(t)
 			st, ctx := f.Store, t.Context()
@@ -171,11 +171,6 @@ func TestSavedContactOwnershipChanges(t *testing.T) {
 				owner, err := st.PersonForParticipantsContext(ctx, []int64{id})
 				require.NoError(t, err)
 				assert.Nil(t, owner)
-			}
-			if change == "shared" {
-				curatedContact(f, store.ContactAddressPhone, phone)
-				unbound(id)
-				return
 			}
 			candidate := upsertPairCandidate(t, st, id, email, store.IdentityMatchStableProviderID)
 			_, _, err = st.AcceptIdentityMatchCandidateContext(ctx, candidate.ID, "system", new("stable provider ID"))
