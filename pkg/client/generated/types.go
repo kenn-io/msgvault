@@ -863,6 +863,7 @@ func (b BeeperGhostLinkResult) Validate() error {
 type BeeperGhostParticipant struct {
 	ComponentID   int64   `json:"component_id"`
 	MessagesSent  int64   `json:"messages_sent"`
+	Name          *string `json:"name,omitzero"`
 	ParticipantID int64   `json:"participant_id"`
 	PersonID      int64   `json:"person_id"`
 	SourceIds     []int64 `json:"source_ids" validate:"required"`

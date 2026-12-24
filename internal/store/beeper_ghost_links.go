@@ -50,6 +50,7 @@ type BeeperGhostCluster struct {
 
 type BeeperGhostParticipant struct {
 	ParticipantID int64   `json:"participant_id"`
+	Name          string  `json:"name,omitzero"`
 	SourceIDs     []int64 `json:"source_ids"`
 	PersonID      int64   `json:"person_id"`
 	MessagesSent  int64   `json:"messages_sent"`

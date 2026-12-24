@@ -261,10 +261,11 @@ msgvault identity matches link-beeper --dry-run
 msgvault identity matches link-beeper --review-token <token>
 ```
 
-Check the messages sent, source IDs and saved person for each participant.
+Check the name, messages sent, source IDs and saved person for each participant.
 Rows with the same component ID are already linked. A row with no source IDs
-is an existing peer that would come along with its component. The preview
-omits names, raw handles and provider IDs. To inspect an ID privately, run
+is an existing peer that would come along with its component. A name shows
+only when a conversation set to Full, or a non-chat record, supports it. The
+preview omits raw handles and provider IDs. To inspect an ID privately, run
 `msgvault timeline --with participant:42` or `msgvault person card person:7`
 with the corresponding ID. If the reviewed groups change, preview again.
 

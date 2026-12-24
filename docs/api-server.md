@@ -800,8 +800,8 @@ clients must use the reviewed routes with a token.
 Owners can post `{"dry_run":true}` to `POST /api/v1/identity/beeper-links` to
 [review Beeper bridge changes](usage/people.md#link-beeper-participants-across-bridges).
 The response includes `clusters`, `skipped`, link and membership counts, and
-a `review_token`. Participant rows give archive IDs and live Full message
-counts. A zero `person_id` means no saved person. Phone-based matches are
+a `review_token`. Participant rows give archive IDs, names when available, and live Full
+message counts. A zero `person_id` means no saved person. Phone-based matches are
 excluded. Submit `{"review_token":"<token>"}` to apply. A changed preview
 returns HTTP 409 with `identity_match_review_stale`. A nonempty batch returns
 a positive `batch_id`.

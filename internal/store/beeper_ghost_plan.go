@@ -398,8 +398,8 @@ func (s *Store) planBeeperGhostLinksTx(ctx context.Context, tx *loggedTx, result
 		}
 	}
 	result.Links = len(plan)
-	// Bind the hidden keys and reviewed identities before adding live
-	// message counts. New messages alone do not change a decision.
+	// Bind the hidden keys and reviewed identities before adding names and
+	// live message counts. Neither changes a decision.
 	h := sha256.New()
 	if err := hashIdentityMatchValue(h, plan); err != nil {
 		return nil, err
@@ -408,10 +408,10 @@ func (s *Store) planBeeperGhostLinksTx(ctx context.Context, tx *loggedTx, result
 		return nil, err
 	}
 	result.ReviewToken = hex.EncodeToString(h.Sum(nil))
-	return plan, countGhostMessages(ctx, tx, result, countIDs)
+	return plan, describeGhostParticipants(ctx, tx, result, countIDs)
 }
 
-func countGhostMessages(ctx context.Context, tx *loggedTx, result *BeeperGhostLinkResult, ids []int64) error {
+func describeGhostParticipants(ctx context.Context, tx *loggedTx, result *BeeperGhostLinkResult, ids []int64) error {
 	counts := map[int64]int64{}
 	err := queryInChunksContext(ctx, tx, ids, nil, `SELECT m.sender_id,COUNT(*) FROM messages m
 		WHERE m.sender_id IN (%s) AND `+LiveMessagesWhere("m", true)+` AND `+FullMessageWhere("m")+`
@@ -426,8 +426,23 @@ func countGhostMessages(ctx context.Context, tx *loggedTx, result *BeeperGhostLi
 	if err != nil {
 		return err
 	}
+	names := map[int64]string{}
+	err = queryInChunksContext(ctx, tx, ids, nil, `SELECT p.id,COALESCE(`+participantNameValueSQL("p.display_name")+`,'')
+		FROM participants p WHERE p.id IN (%s)`, func(rows *loggedRows) error {
+		var id int64
+		var name string
+		if err := rows.Scan(&id, &name); err != nil {
+			return err
+		}
+		names[id] = name
+		return nil
+	})
+	if err != nil {
+		return err
+	}
 	for _, cluster := range result.Clusters {
 		for i, p := range cluster.Participants {
+			cluster.Participants[i].Name = names[p.ParticipantID]
 			cluster.Participants[i].MessagesSent = counts[p.ParticipantID]
 		}
 	}

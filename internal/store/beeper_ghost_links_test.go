@@ -116,8 +116,14 @@ func TestBeeperGhostLinksPreviewApplyUndo(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, s.SetConversationPolicyOverride(ctx, b.source, "cold", conversationpolicy.Cold))
 	for key, room := range map[string]int64{"one": b.room, "two": b.room, "hidden": cold} {
-		_, err = s.UpsertMessageContext(ctx, &store.Message{SourceID: b.source, ConversationID: room, SourceMessageID: key, MessageType: "beeper", SenderID: sql.NullInt64{Int64: b.id, Valid: true}})
+		message, err := s.UpsertMessageContext(ctx, &store.Message{SourceID: b.source, ConversationID: room, SourceMessageID: key, MessageType: "beeper", SenderID: sql.NullInt64{Int64: b.id, Valid: true}})
 		require.NoError(t, err)
+		// A name seen only in a Cold room stays hidden.
+		named := b.id
+		if key == "hidden" {
+			named = a.id
+		}
+		require.NoError(t, s.ReplaceMessageRecipients(message, "from", []int64{named}, []string{"Same name"}))
 	}
 	before := tableRowCount(t, s, "participant_contact_observations")
 	preview := ghostPreview(t, s)
@@ -125,12 +131,11 @@ func TestBeeperGhostLinksPreviewApplyUndo(t *testing.T) {
 	assert.Equal(t, "x", preview.Clusters[0].Network)
 	assert.Equal(t, []store.BeeperGhostParticipant{
 		{ParticipantID: a.id, ComponentID: a.id, SourceIDs: []int64{a.source}, PersonID: person.ID},
-		{ParticipantID: b.id, ComponentID: b.id, SourceIDs: []int64{b.source}, MessagesSent: 2},
+		{ParticipantID: b.id, Name: "Same name", ComponentID: b.id, SourceIDs: []int64{b.source}, MessagesSent: 2},
 	}, preview.Clusters[0].Participants)
 	raw, err := json.Marshal(preview)
 	require.NoError(t, err)
 	assert.NotContains(t, string(raw), "twitter")
-	assert.NotContains(t, string(raw), "Same name")
 	assert.False(t, linkedPair(t, s, a.id, b.id))
 	assert.Zero(t, tableRowCount(t, s, "beeper_ghost_link_batches"))
 	assert.Zero(t, tableRowCount(t, s, "identity_match_candidates"))

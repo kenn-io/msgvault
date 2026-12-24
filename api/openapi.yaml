@@ -971,6 +971,8 @@ components:
         messages_sent:
           format: int64
           type: integer
+        name:
+          type: string
         participant_id:
           format: int64
           type: integer

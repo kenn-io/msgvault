@@ -71,7 +71,7 @@ func writeBeeperGhostLinks(w io.Writer, dryRun, undo bool, r *generated.BeeperGh
 		if cluster.Conflict != nil {
 			status = " (skipped, " + clean(*cluster.Conflict) + ")"
 		}
-		if _, err := fmt.Fprintf(tw, "%s · %d participants%s\nPARTICIPANT\tMESSAGES SENT\tSOURCES\tPERSON\tCOMPONENT\n",
+		if _, err := fmt.Fprintf(tw, "%s · %d participants%s\nPARTICIPANT\tNAME\tMESSAGES SENT\tSOURCES\tPERSON\tCOMPONENT\n",
 			clean(cluster.Network), len(cluster.Participants), status); err != nil {
 			return fmt.Errorf("write Beeper cluster header: %w", err)
 		}
@@ -80,7 +80,11 @@ func writeBeeperGhostLinks(w io.Writer, dryRun, undo bool, r *generated.BeeperGh
 			if p.PersonID > 0 {
 				person = strconv.FormatInt(p.PersonID, 10)
 			}
-			if _, err := fmt.Fprintf(tw, "%d\t%d\t%v\t%s\t%d\n", p.ParticipantID, p.MessagesSent, p.SourceIds, person, p.ComponentID); err != nil {
+			name := "–"
+			if p.Name != nil {
+				name = strings.ReplaceAll(clean(*p.Name), "\t", " ")
+			}
+			if _, err := fmt.Fprintf(tw, "%d\t%s\t%d\t%v\t%s\t%d\n", p.ParticipantID, name, p.MessagesSent, p.SourceIds, person, p.ComponentID); err != nil {
 				return fmt.Errorf("write Beeper participant row: %w", err)
 			}
 		}

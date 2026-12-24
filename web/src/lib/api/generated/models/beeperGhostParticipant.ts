@@ -5,6 +5,7 @@
 export interface BeeperGhostParticipant {
   component_id: number;
   messages_sent: number;
+  name?: string;
   participant_id: number;
   person_id: number;
   source_ids: number[];

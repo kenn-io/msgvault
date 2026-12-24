@@ -36,7 +36,7 @@ func TestIdentityMatchesLinkBeeperCLI(t *testing.T) {
 			result.ReviewToken = "snapshot"
 			result.Clusters = []store.BeeperGhostCluster{
 				{Network: "x", Participants: []store.BeeperGhostParticipant{
-					{ParticipantID: 10, SourceIDs: []int64{2}, PersonID: 5, ComponentID: 10, MessagesSent: 12},
+					{ParticipantID: 10, Name: "Ada\tOld\x1b[31m", SourceIDs: []int64{2}, PersonID: 5, ComponentID: 10, MessagesSent: 12},
 					{ParticipantID: 11, SourceIDs: []int64{3}, ComponentID: 11, MessagesSent: 34},
 				}},
 				{Network: "telegram", Conflict: "two_people", Participants: []store.BeeperGhostParticipant{
@@ -77,9 +77,9 @@ func TestIdentityMatchesLinkBeeperCLI(t *testing.T) {
 	require.GreaterOrEqual(t, len(lines), 6)
 	assert.Equal(t, "Dry run. No changes written.", lines[0])
 	assert.Equal(t, "x · 2 participants", lines[1])
-	assert.Equal(t, []string{"PARTICIPANT", "MESSAGES", "SENT", "SOURCES", "PERSON", "COMPONENT"}, strings.Fields(lines[2]))
-	assert.Equal(t, []string{"10", "12", "[2]", "5", "10"}, strings.Fields(lines[3]))
-	assert.Equal(t, []string{"11", "34", "[3]", "–", "11"}, strings.Fields(lines[4]))
+	assert.Equal(t, []string{"PARTICIPANT", "NAME", "MESSAGES", "SENT", "SOURCES", "PERSON", "COMPONENT"}, strings.Fields(lines[2]))
+	assert.Equal(t, []string{"10", "Ada", "Old", "12", "[2]", "5", "10"}, strings.Fields(lines[3]))
+	assert.Equal(t, []string{"11", "–", "34", "[3]", "–", "11"}, strings.Fields(lines[4]))
 	assert.Equal(t, "telegram · 2 participants (skipped, two_people)", lines[5])
 	assert.Contains(t, lines, "Skipped 1 signal unparsed")
 	assert.Contains(t, out, "--review-token snapshot")
