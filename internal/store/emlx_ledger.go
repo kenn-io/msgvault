@@ -71,8 +71,18 @@ func (s *Store) PutEmlxLedgerItemsContext(ctx context.Context, items ...SourceIm
 	if len(items) == 0 {
 		return nil
 	}
+	err := s.withSyncSourceWriteContext(ctx, items[0].SourceID, func(q querier) error {
+		return s.putEmlxLedgerItems(q, items[0].SourceID, items)
+	})
+	if err != nil {
+		return fmt.Errorf("publish EMLX ledger: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) putEmlxLedgerItems(q querier, sourceID int64, items []SourceImportItem) error {
 	for _, item := range items {
-		if item.SourceID != items[0].SourceID || !isEmlxLedgerIdentity(item.Provider, item.ProviderID) ||
+		if item.SourceID != sourceID || !isEmlxLedgerIdentity(item.Provider, item.ProviderID) ||
 			(item.Status != "pending" && item.Status != "imported") {
 			return errors.New("invalid EMLX ledger identity or status")
 		}
@@ -87,18 +97,12 @@ func (s *Store) PutEmlxLedgerItemsContext(ctx context.Context, items ...SourceIm
    imported_at=excluded.imported_at,status=excluded.status,
    records_imported=excluded.records_imported,error_message=excluded.error_message,
    updated_at=%s`, now, now, now)
-	err := s.withSyncSourceWriteContext(ctx, items[0].SourceID, func(q querier) error {
-		for _, item := range items {
-			if _, err := q.Exec(query, item.SourceID, item.Provider, item.ProviderID, item.Name,
-				item.Checksum, item.Size, item.ModifiedAt, item.ImportedAt, item.Status,
-				item.RecordsImported, item.ErrorMessage); err != nil {
-				return err
-			}
+	for _, item := range items {
+		if _, err := q.Exec(query, item.SourceID, item.Provider, item.ProviderID, item.Name,
+			item.Checksum, item.Size, item.ModifiedAt, item.ImportedAt, item.Status,
+			item.RecordsImported, item.ErrorMessage); err != nil {
+			return err
 		}
-		return nil
-	})
-	if err != nil {
-		return fmt.Errorf("publish EMLX ledger: %w", err)
 	}
 	return nil
 }

@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/msgraph"
+	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/msginspect"
@@ -62,7 +63,7 @@ func selfChatAbsent(w http.ResponseWriter, r *http.Request) bool {
 func fakeChatGraph(t *testing.T, addMessage *atomic.Bool) *httptest.Server {
 	t.Helper()
 
-	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
 		if selfChatAbsent(w, r) {
 			return
 		}
@@ -111,7 +112,7 @@ func TestImportChatsPopulatesConversationParticipantsAndStats(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
 		if selfChatAbsent(w, r) {
 			return
 		}
@@ -121,8 +122,8 @@ func TestImportChatsPopulatesConversationParticipantsAndStats(t *testing.T) {
 			_, _ = w.Write([]byte(`{"value":[{"id":"19:stats@thread.v2","chatType":"group","topic":"Stats"}]}`))
 		case strings.HasSuffix(r.URL.Path, "/members"):
 			_, _ = w.Write([]byte(`{"value":[
-				{"id":"mem1","userId":"aad-alice","email":"alice@example.com","displayName":"Alice"},
-				{"id":"mem2","userId":"aad-bob","email":"bob@example.com","displayName":"Bob"}
+				{"id":"mem1","userId":"user-0","tenantId":"home","email":"alice@example.com","displayName":"Alice"},
+				{"id":"mem2","userId":"aad-bob","tenantId":"home","email":"bob@example.com","displayName":"Bob"}
 			]}`))
 		case strings.Contains(r.URL.Path, "/messages"):
 			_, _ = w.Write([]byte(`{"value":[
@@ -172,7 +173,7 @@ func TestImportChatsKeepsTheMeetingJoinURL(t *testing.T) {
 	assert := assert.New(t)
 	const joinURL = "https://teams.microsoft.com/l/meetup-join/19%3ameeting_x%40thread.v2/0"
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
 		if selfChatAbsent(w, r) {
 			return
 		}
@@ -234,7 +235,7 @@ func TestImportChatsArchivesAMeetingCallAsANote(t *testing.T) {
 		"eventDetail":{"@odata.type":"#microsoft.graph.callEndedEventMessageDetail","callId":"call-2","callDuration":"PT0S",
 			"initiator":{"user":{"id":"u1","displayName":"Alice","userIdentityType":"aadUser"}},"callParticipants":[]}}`
 	var deleted atomic.Bool
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
 		if selfChatAbsent(w, r) {
 			return
 		}
@@ -352,7 +353,7 @@ func fakeChannelGraph(t *testing.T, addReply *atomic.Bool) *httptest.Server {
 	t.Helper()
 
 	serverURL := ""
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
 		if selfChatAbsent(w, r) {
 			return
 		}
@@ -386,7 +387,7 @@ func TestInlineImageDownloaded(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	serverURL := ""
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
 		if selfChatAbsent(w, r) {
 			return
 		}
@@ -437,7 +438,7 @@ func TestContentlessGraphAttachmentDoesNotSetMessageAttachmentStats(t *testing.T
 	require := require.New(t)
 	assert := assert.New(t)
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
 		if selfChatAbsent(w, r) {
 			return
 		}
@@ -488,7 +489,7 @@ func TestTeamsReimportRemovesStaleInlineAttachments(t *testing.T) {
 
 	includeImage := true
 	serverURL := ""
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
 		if selfChatAbsent(w, r) {
 			return
 		}
@@ -579,7 +580,7 @@ func TestTeamsInlineMarkerSurvivesLinkAttachmentReplacement(t *testing.T) {
 
 	hostedFetches := 0
 	serverURL := ""
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
 		if selfChatAbsent(w, r) {
 			return
 		}
@@ -660,7 +661,7 @@ func TestBackfillInlineMedia(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
 		if selfChatAbsent(w, r) {
 			return
 		}
@@ -737,7 +738,7 @@ func TestBackfillInlineMediaSkipsMergedHistoryAndPreservesCopiedAttachments(t *t
 	require := require.New(t)
 	assert := assert.New(t)
 	var requestedPaths []string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
 		requestedPaths = append(requestedPaths, r.URL.Path)
 		if r.URL.Path == "/v1.0/chats/shared/messages/live/hostedContents/1/$value" {
 			_, _ = w.Write([]byte("current-image"))
@@ -848,7 +849,7 @@ func TestBackfillInlineMediaPolicySkipsChannelWithoutFetch(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	requests := 0
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := httptest.NewServer(signedIn(func(w http.ResponseWriter, _ *http.Request) {
 		requests++
 		_, _ = w.Write([]byte("must not download"))
 	}))
@@ -903,7 +904,7 @@ func TestBackfillInlineMediaPreservesLegacyStoredMediaUntilReplacementSucceeds(t
 		t.Run(tc.name, func(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			srv := httptest.NewServer(signedIn(func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Set("Retry-After", "0")
 				w.WriteHeader(tc.statusCode)
 			}))
@@ -943,7 +944,7 @@ func TestBackfillInlineMediaRecordsStreamedOversizeForRetryPolicy(t *testing.T) 
 	require := require.New(t)
 	assert := assert.New(t)
 	requests := 0
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := httptest.NewServer(signedIn(func(w http.ResponseWriter, _ *http.Request) {
 		requests++
 		if flusher, ok := w.(http.Flusher); ok {
 			flusher.Flush()
@@ -1002,19 +1003,66 @@ func TestHostedFetchPath(t *testing.T) {
 	gotTest := hostedFetchPath("http://127.0.0.1:1234", "http://127.0.0.1:1234/v1.0/chats/19:x@thread.v2/messages/m1/hostedContents/abc/$value")
 	assert.Equal("/v1.0/chats/19:x@thread.v2/messages/m1/hostedContents/abc/$value", gotTest)
 
-	// Query string is preserved.
-	gotQ := hostedFetchPath("https://graph.microsoft.com/v1.0", hosted+"?foo=bar")
-	assert.Equal("/chats/19:x@thread.v2/messages/m1/hostedContents/abc/$value?foo=bar", gotQ)
+	for _, path := range []string{
+		"/teams/t/channels/19:c@thread.tacv2/messages/1/hostedContents/abc==/$value",
+		"/teams/t/channels/19:c@thread.tacv2/messages/1/replies/2/hostedContents/abc/$value",
+	} {
+		assert.True(isHostedImagePath(hostedFetchPath("https://graph.microsoft.com/v1.0", "https://graph.microsoft.com/v1.0"+path)), path)
+	}
 
-	malicious := "https://graph.microsoft.com/v1.0https://attacker.example/hostedContents/1/$value"
-	assert.Empty(hostedFetchPath("https://graph.microsoft.com/v1.0", malicious))
+	// Another person writes the text, so it must not choose what is requested.
+	for _, path := range []string{
+		"/me/chats?x=/hostedContents/1/$value",
+		"/me%3Fx=/hostedContents/1/$value",
+		"/me/hostedContents/1/$value",
+		"/chats/a/messages/b/members/hostedContents/1/$value",
+		"/chats/a/messages/../hostedContents/1/$value",
+		"/chats/%252e%252e/messages/b/hostedContents/1/$value",
+		"/chats/a/messages/b/hostedContents/1/$value?x=1",
+	} {
+		assert.False(isHostedImagePath(hostedFetchPath("https://graph.microsoft.com/v1.0", "https://graph.microsoft.com/v1.0"+path)), path)
+	}
+	assert.Empty(hostedFetchPath("https://graph.microsoft.com/v1.0", "https://graph.microsoft.com/v1.0https://attacker.example/hostedContents/1/$value"))
+}
+
+func TestInlineImagesRequestOnlyImages(t *testing.T) {
+	const image = "/v1.0/chats/c/messages/m/hostedContents/1/$value"
+	var requested []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requested = append(requested, r.URL.RequestURI())
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write([]byte("PNGDATA"))
+	}))
+	defer srv.Close()
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource("teams", "me@example.com")
+	require.NoError(t, err)
+	convID, err := st.EnsureConversationWithType(src.ID, "c", "oneOnOne", "DM")
+	require.NoError(t, err)
+	msgID, err := st.UpsertMessage(&store.Message{ConversationID: convID, SourceID: src.ID, SourceMessageID: "m", MessageType: "teams"})
+	require.NoError(t, err)
+	// An earlier version stored the answer to this link.
+	const stored = "/me/chats?old=/hostedContents/1/$value"
+	require.NoError(t, st.ReplaceMessageInlineAttachments(t.Context(), msgID, []store.AttachmentRef{{
+		StoragePath: "aa/aa", ContentHash: "aa", Size: 1, SourceAttachmentID: "teams:inline:" + stored, State: attachmentpolicy.StateStored,
+	}}, false))
+	body := srv.URL + "/v1.0" + stored + " " + srv.URL + `/v1.0/me/chats?x=/hostedContents/1/$value <img src="` + srv.URL + image + `">`
+	client := NewClient(srv.URL+"/v1.0", func(context.Context) (string, error) { return "t", nil }, unlimited)
+	sum := &ImportSummary{}
+	NewImporter(st, client).downloadInlineImages(t.Context(), msgID, body, ImportOptions{AttachmentsDir: t.TempDir()}, sum)
+	assert.Equal(t, []string{image}, requested)
+	assert.EqualValues(t, 1, sum.InlineImagesCopied, "the real image is still stored")
+	attachments, err := st.MessageTeamsInlineAttachments(t.Context(), msgID)
+	require.NoError(t, err)
+	assert.Len(t, attachments, 2)
+	assert.Equal(t, "aa", attachments["teams:inline:"+stored].ContentHash, "an archived attachment is kept")
 }
 
 // fakeLimitChatGraph returns a fake Graph server that serves a single chat
 // with 3 messages, so the --limit flag can be tested against it.
 func fakeLimitChatGraph(t *testing.T) *httptest.Server {
 	t.Helper()
-	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
 		if selfChatAbsent(w, r) {
 			return
 		}
@@ -1090,7 +1138,7 @@ func TestLimitedChatImportStopsPaging(t *testing.T) {
 
 	serverURL := ""
 	var secondPageRequests int
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
 		if selfChatAbsent(w, r) {
 			return
 		}
@@ -1130,7 +1178,7 @@ func TestChatMemberFetchFailureDoesNotAdvanceCursor(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
 		if selfChatAbsent(w, r) {
 			return
 		}
@@ -1252,7 +1300,7 @@ func TestChatMessageIDsAreNamespacedByConversation(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
 		if selfChatAbsent(w, r) {
 			return
 		}
@@ -1389,7 +1437,7 @@ func TestChannelMediaPolicyUsesTeamParticipantCount(t *testing.T) {
 
 			hostedFetches := 0
 			serverURL := ""
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			srv := httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
 				if selfChatAbsent(w, r) {
 					return
 				}
@@ -1491,7 +1539,7 @@ func newPrivateChannelGraph(t *testing.T) *privateChannelGraph {
 	t.Helper()
 
 	g := &privateChannelGraph{}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
 		if selfChatAbsent(w, r) {
 			return
 		}
@@ -1712,7 +1760,7 @@ func TestBackfillChannelMediaRefreshesUnknownTeamMembership(t *testing.T) {
 			hostedFetches := 0
 			rosterReadable := false
 			serverURL := ""
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			srv := httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
 				if selfChatAbsent(w, r) {
 					return
 				}
@@ -1820,7 +1868,7 @@ func TestLimitedChannelImportDoesNotAdvanceDelta(t *testing.T) {
 	assert := assert.New(t)
 
 	serverURL := ""
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
 		if selfChatAbsent(w, r) {
 			return
 		}
@@ -1867,7 +1915,7 @@ func TestLimitedChannelImportStopsPagingAndDeltaPrime(t *testing.T) {
 	serverURL := ""
 	var secondPageRequests int
 	var deltaRequests int
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
 		if selfChatAbsent(w, r) {
 			return
 		}
@@ -1920,7 +1968,7 @@ func TestChannelReplyFetchErrorDoesNotAdvanceDelta(t *testing.T) {
 	assert := assert.New(t)
 
 	serverURL := ""
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
 		if selfChatAbsent(w, r) {
 			return
 		}
@@ -1964,7 +2012,7 @@ func TestChannelDeltaPrimeErrorStillPersistsBackfill(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
 		if selfChatAbsent(w, r) {
 			return
 		}
@@ -2019,7 +2067,7 @@ func TestChannelDeltaPrimeMessageReplacesBackfilledVersion(t *testing.T) {
 	assert := assert.New(t)
 
 	serverURL := ""
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
 		if selfChatAbsent(w, r) {
 			return
 		}
@@ -2068,7 +2116,7 @@ func TestReplyBeforeRoot(t *testing.T) {
 	assert := assert.New(t)
 
 	serverURL := ""
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
 		if selfChatAbsent(w, r) {
 			return
 		}
@@ -2125,7 +2173,7 @@ func TestRecipientAndMentionRows(t *testing.T) {
 	// - /me/chats → one oneOnOne chat
 	// - /chats/{id}/members → two members: alice (sender) and bob
 	// - chat /messages → one message from alice @mentioning bob
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
 		if selfChatAbsent(w, r) {
 			return
 		}
@@ -2135,8 +2183,8 @@ func TestRecipientAndMentionRows(t *testing.T) {
 			_, _ = w.Write([]byte(`{"value":[{"id":"19:chat1@thread.v2","chatType":"oneOnOne","topic":"Chat"}]}`))
 		case strings.HasSuffix(r.URL.Path, "/members"):
 			_, _ = w.Write([]byte(`{"value":[
-                {"id":"mem1","userId":"aad-alice","email":"alice@x.com","displayName":"Alice"},
-                {"id":"mem2","userId":"aad-bob","email":"bob@x.com","displayName":"Bob"}
+                {"id":"mem1","userId":"user-0","tenantId":"home","email":"alice@x.com","displayName":"Alice"},
+                {"id":"mem2","userId":"aad-bob","tenantId":"home","email":"bob@x.com","displayName":"Bob"}
             ]}`))
 		case strings.Contains(r.URL.Path, "/messages"):
 			_, _ = w.Write([]byte(`{"value":[{
@@ -2296,7 +2344,7 @@ func TestResumeFromCheckpoint(t *testing.T) {
 
 	// Server that returns one chat with one message newer than our pre-seeded cursor.
 	var requestedSince string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
 		if selfChatAbsent(w, r) {
 			return
 		}
@@ -2361,7 +2409,7 @@ func TestFullIgnoresCursor(t *testing.T) {
 	assert := assert.New(t)
 
 	var requestedSince string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
 		if selfChatAbsent(w, r) {
 			return
 		}
@@ -2463,7 +2511,7 @@ func TestImportMigratesLegacyRawMessageIDBeforeDelete(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
 		if selfChatAbsent(w, r) {
 			return
 		}
@@ -2547,7 +2595,7 @@ func TestTeamsReimportReplacesRemovedChildCollections(t *testing.T) {
 	assert := assert.New(t)
 
 	includeChildren := true
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
 		if selfChatAbsent(w, r) {
 			return
 		}
@@ -2604,7 +2652,7 @@ func TestCallRecordingAndAttachmentsPersisted(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
 		if selfChatAbsent(w, r) {
 			return
 		}
@@ -2678,7 +2726,7 @@ func TestTeamsMixedInlineAndLinkAttachmentsRefreshMessageStats(t *testing.T) {
 	assert := assert.New(t)
 
 	serverURL := ""
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
 		if selfChatAbsent(w, r) {
 			return
 		}
@@ -2742,7 +2790,7 @@ func TestDuplicateMentionDedup(t *testing.T) {
 
 	// Message that @mentions bob twice should produce exactly one 'mention' row
 	// and sum.Errors should remain 0.
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
 		if selfChatAbsent(w, r) {
 			return
 		}
@@ -2752,8 +2800,8 @@ func TestDuplicateMentionDedup(t *testing.T) {
 			_, _ = w.Write([]byte(`{"value":[{"id":"19:chat1@thread.v2","chatType":"oneOnOne","topic":"Chat"}]}`))
 		case strings.HasSuffix(r.URL.Path, "/members"):
 			_, _ = w.Write([]byte(`{"value":[
-                {"id":"mem1","userId":"aad-alice","email":"alice@x.com","displayName":"Alice"},
-                {"id":"mem2","userId":"aad-bob","email":"bob@x.com","displayName":"Bob"}
+                {"id":"mem1","userId":"user-0","tenantId":"home","email":"alice@x.com","displayName":"Alice"},
+                {"id":"mem2","userId":"aad-bob","tenantId":"home","email":"bob@x.com","displayName":"Bob"}
             ]}`))
 		case strings.Contains(r.URL.Path, "/messages"):
 			// Two mention entries for bob (same aad id).
@@ -2826,7 +2874,7 @@ func newChatRosterGraph(t *testing.T, rosterSize int) *chatRosterGraph {
 	t.Helper()
 
 	g := &chatRosterGraph{rosterSize: rosterSize}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
 		if selfChatAbsent(w, r) {
 			return
 		}
@@ -3103,7 +3151,7 @@ func TestChatSyncRecoversMessageSharingCursorTimestamp(t *testing.T) {
 	var secondSync atomic.Bool
 	var filters graphFilterFake
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
 		if selfChatAbsent(w, r) {
 			return
 		}
@@ -3237,7 +3285,7 @@ func TestLimitedChatSyncDoesNotStrandTiedMessages(t *testing.T) {
 	var lateArrived atomic.Bool
 	var filters graphFilterFake
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
 		if selfChatAbsent(w, r) {
 			return
 		}
@@ -3341,7 +3389,7 @@ func TestSyncImportsSelfChat(t *testing.T) {
 	assert := assert.New(t)
 
 	var memberCalls atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case r.URL.Path == "/me/chats":
@@ -3355,9 +3403,9 @@ func TestSyncImportsSelfChat(t *testing.T) {
 		case strings.Contains(r.URL.Path, "48:notes") && strings.HasSuffix(r.URL.Path, "/messages"):
 			_, _ = w.Write([]byte(`{"value":[
 				{"id":"s1","createdDateTime":"2026-01-03T00:00:00Z","lastModifiedDateTime":"2026-01-03T00:00:00Z","messageType":"systemEventMessage","from":null,"body":{"contentType":"html","content":"<systemEventMessage/>"}},
-				{"id":"n1","createdDateTime":"2026-01-02T00:00:00Z","lastModifiedDateTime":"2026-01-02T00:00:00Z","messageType":"message","from":{"user":{"id":"u-me","displayName":"Me","userIdentityType":"aadUser"}},"body":{"contentType":"text","content":"note to self"}}
+				{"id":"n1","createdDateTime":"2026-01-02T00:00:00Z","lastModifiedDateTime":"2026-01-02T00:00:00Z","messageType":"message","from":{"user":{"id":"user-0","displayName":"Me","userIdentityType":"aadUser"}},"body":{"contentType":"text","content":"note to self"}}
 			]}`))
-		case r.URL.Path == "/users/u-me":
+		case r.URL.Path == "/users/user-0":
 			http.Error(w, "directory lookup denied", http.StatusForbidden)
 		default:
 			http.Error(w, "404", http.StatusNotFound)
@@ -3413,7 +3461,7 @@ func TestSelfChatWithoutUserKeepsRosterUnresolved(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			var srv *httptest.Server
-			srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			srv = httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/me/chats":
 					_, _ = fmt.Fprint(w, `{"value":[]}`)
@@ -3478,7 +3526,7 @@ func TestSelfChatWithoutUserKeepsRosterUnresolved(t *testing.T) {
 }
 
 func TestRefusedChatsNamedInSources(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
 		if selfChatAbsent(w, r) {
 			return
 		}
@@ -3557,7 +3605,7 @@ func TestSelfChatProbeFailureReporting(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			srv := httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				switch r.URL.Path {
 				case "/me/chats":
@@ -3601,14 +3649,14 @@ func TestSelfChatProbeFailureReporting(t *testing.T) {
 }
 
 func TestSelfChatProbeTokenRefreshInvalidGrant(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = fmt.Fprint(w, `{"value":[]}`)
 	}))
 	t.Cleanup(srv.Close)
 	calls := 0
 	imp := NewImporter(testutil.NewTestStore(t), NewClient(srv.URL, func(context.Context) (string, error) {
 		calls++
-		if calls > 1 {
+		if calls > 2 {
 			return "", fmt.Errorf("refresh: %w", &oauth2.RetrieveError{ErrorCode: "invalid_grant"})
 		}
 		return "t", nil
@@ -3626,7 +3674,7 @@ func TestSelfChatProbeTokenRefreshInvalidGrant(t *testing.T) {
 func TestSelfChatProbeErrorSurvivesLaterSyncFailure(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/me/chats":
 			_, _ = w.Write([]byte(`{"value":[]}`))
@@ -3652,7 +3700,7 @@ func TestSelfChatProbeErrorSurvivesLaterSyncFailure(t *testing.T) {
 func TestSelfChatProbeCancellationStopsSync(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/me/chats/48:notes/messages" {
 			cancel()
 		}
@@ -3680,7 +3728,7 @@ func TestChannelReplyLinkCancellationRelinksOnResume(t *testing.T) {
 	defer cancel()
 
 	serverURL := ""
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
 		if selfChatAbsent(w, r) {
 			return
 		}
@@ -3766,7 +3814,7 @@ func TestAuxiliaryWriteCancellationRewritesOnResume(t *testing.T) {
 
 			var filters graphFilterFake
 			serverURL := ""
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			srv := httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
 				if selfChatAbsent(w, r) {
 					return
 				}
@@ -3839,7 +3887,7 @@ func TestChatRefusedLaterPageMessageWriteFails(t *testing.T) {
 	require.NoError(t, err)
 
 	var srv *httptest.Server
-	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv = httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
 		if selfChatAbsent(w, r) {
 			return
 		}
@@ -3882,7 +3930,7 @@ func TestChatRefusedLaterPageKeepsEarlierPages(t *testing.T) {
 
 			var recovered atomic.Bool
 			var srv *httptest.Server
-			srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			srv = httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
 				if selfChatAbsent(w, r) {
 					return
 				}
@@ -3955,7 +4003,7 @@ func TestChatRefusedLaterPageKeepsEarlierPages(t *testing.T) {
 func TestSelfChatRefusedLaterPageKeepsEarlierPage(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	var srv *httptest.Server
-	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv = httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/me/chats":
 			_, _ = fmt.Fprint(w, `{"value":[{"id":"other","chatType":"group"}]}`)
@@ -4039,7 +4087,7 @@ func TestExpiredChannelDeltaReread(t *testing.T) {
 			persistentDeltaFail := tc.deltaFail != "" && tc.deltaFail != "expired"
 			var replyFailures, rereadCalls, retryCalls atomic.Int32
 			serverURL := ""
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			srv := httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
 				if selfChatAbsent(w, r) {
 					return
 				}
@@ -4277,7 +4325,7 @@ func TestExpiredChannelDeltaReread(t *testing.T) {
 func TestExpiredChannelDeltaRereadRestoresReturnedPost(t *testing.T) {
 	stage := 0
 	serverURL := ""
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
 		if selfChatAbsent(w, r) {
 			return
 		}
@@ -4391,7 +4439,7 @@ func newTeamsDeletionFixture(t *testing.T, kind string) *teamsDeletionFixture {
 	t.Helper()
 	f := &teamsDeletionFixture{kind: kind}
 	serverURL := ""
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
 		if selfChatAbsent(w, r) {
 			return
 		}
@@ -4625,7 +4673,7 @@ func TestFullSyncCheckpointsBeforeFetchingConversations(t *testing.T) {
 	started := make(chan struct{})
 	release := make(chan struct{})
 	var startOnce sync.Once
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
 		startOnce.Do(func() { close(started) })
 		<-release
 		_, _ = w.Write([]byte(`{"value":[]}`))
@@ -4665,7 +4713,7 @@ func TestAdaptiveCardTextIsSearchable(t *testing.T) {
 		"attachments":[{"id":"a2","contentType":"application/vnd.microsoft.card.adaptive","content":` +
 		jsonString(t, `{"type":"AdaptiveCard","body":[{"type":"TextBlock","text":"Bay 7 & <loading>"},`+
 			`{"type":"TextBlock","text":"Forklift ready"}]}`) + `}]}`
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
 		if selfChatAbsent(w, r) {
 			return
 		}
@@ -4752,7 +4800,7 @@ func TestChannelIncrementalReplies(t *testing.T) {
 				newer := thread{"a", stamp(4), stamp(7)}
 				runs = [][]thread{{a, b, c, d}, {newer, d}, {newer, {"c", stamp(2), stamp(6)}, {"b", stamp(3), stamp(5)}, d}}
 			}
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			srv := httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
 				if selfChatAbsent(w, r) {
 					return
 				}
@@ -4916,4 +4964,71 @@ func TestTeamsReplayPreservesDeletionTime(t *testing.T) {
 	_, err = f.imp.Import(t.Context(), f.opts)
 	require.NoError(t, err)
 	assert.False(t, f.deleted(t))
+}
+
+func TestTeamsAttachmentLinkCannotNameAnArchivedFile(t *testing.T) {
+	const hash = "aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899"
+	deleted := ""
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if selfChatAbsent(w, r) {
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/me":
+			_, _ = io.WriteString(w, `{"id":"user-0"}`)
+		case r.URL.Path == "/me/chats":
+			_, _ = io.WriteString(w, `{"value":[{"id":"chat","chatType":"oneOnOne"}]}`)
+		case strings.HasSuffix(r.URL.Path, "/members"):
+			_, _ = io.WriteString(w, `{"value":[]}`)
+		case strings.HasSuffix(r.URL.Path, "/messages"):
+			_, _ = io.WriteString(w, `{"value":[
+				{"id":"m1"`+deleted+`,"createdDateTime":"2025-01-01T00:00:00Z","lastModifiedDateTime":"2025-01-01T00:00:00Z","body":{"contentType":"text","content":"file"},
+				 "attachments":[{"id":"a1","contentType":"reference","contentUrl":"aa/`+hash+`","name":"a.pdf"},
+				                {"id":"a2","contentType":"reference","contentUrl":"HTTPS://example.com/b.pdf","name":"b.pdf"}]},
+				{"id":"m2","createdDateTime":"2025-01-01T00:00:00Z","lastModifiedDateTime":"2025-01-01T00:00:00Z","body":{"contentType":"text","content":"call"},
+				 "eventDetail":{"@odata.type":"#microsoft.graph.callRecordingEventMessageDetail","callRecordingUrl":"aa/`+hash+`","callRecordingDisplayName":"Call"}}]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	st := testutil.NewTestStore(t)
+	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited))
+	sum, err := imp.Import(t.Context(), ImportOptions{Email: "me@example.com"})
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, sum.AttachmentsFound)
+	attachments, err := query.NewEngine(st.DB(), st.IsPostgreSQL()).GetAttachmentsByHash(t.Context(), hash)
+	require.NoError(t, err)
+	assert.Empty(t, attachments)
+	var path string
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT storage_path FROM attachments`).Scan(&path))
+	assert.Equal(t, "HTTPS://example.com/b.pdf", path)
+	var count int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT SUM(attachment_count) FROM messages`).Scan(&count))
+	assert.Equal(t, 1, count)
+
+	// Rows of an earlier version go away, also if Teams reports the message as
+	// deleted and the sync does not store it again.
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE attachments SET storage_path = ?, source_attachment_id = 'teams:link:a1', source_part_key = 'teams:link:a1'`), "aa/"+hash)
+	require.NoError(t, err)
+	deleted = `,"deletedDateTime":"2025-01-02T00:00:00Z"`
+	_, err = imp.Import(t.Context(), ImportOptions{Email: "me@example.com", Full: true})
+	require.NoError(t, err)
+	attachments, err = query.NewEngine(st.DB(), st.IsPostgreSQL()).GetAttachmentsByHash(t.Context(), hash)
+	require.NoError(t, err)
+	assert.Empty(t, attachments)
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT SUM(attachment_count) FROM messages`).Scan(&count))
+	assert.Zero(t, count)
+}
+
+// signedIn answers the request for the signed-in user with user-0, and leaves the rest to next.
+func signedIn(next http.HandlerFunc) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/me" {
+			_, _ = io.WriteString(w, `{"id":"user-0"}`)
+			return
+		}
+		next(w, r)
+	})
 }

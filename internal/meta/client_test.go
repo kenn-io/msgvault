@@ -242,3 +242,47 @@ func (tr streamedGraphTransport) RoundTrip(r *http.Request) (*http.Response, err
 	}
 	return response, err
 }
+
+func TestLongPostsAreReadInSmallerPages(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	var limits []string
+	c := fixtureClient(t, func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal("cursor", r.URL.Query().Get("after"))
+		limits = append(limits, r.URL.Query().Get("limit"))
+		limit, err := strconv.Atoi(r.URL.Query().Get("limit"))
+		assert.NoError(err)
+		var posts []string
+		for i := range limit {
+			posts = append(posts, fmt.Sprintf(`{"id":"100_%d","message":%q}`, i, strings.Repeat("x", 100)))
+		}
+		_, _ = fmt.Fprintf(w, `{"data":[%s],"paging":{"cursors":{"after":"later"},"next":"https://graph.example/next"}}`, strings.Join(posts, ","))
+	})
+	c.responseBytes = 4000
+	got, err := c.Posts(t.Context(), "100", VisitorPosts, "cursor")
+	require.NoError(err)
+	assert.Equal([]string{"100", "50", "25"}, limits)
+	assert.Len(got.Data, 25)
+	assert.Equal("later", got.After)
+
+	limits, c.responseBytes = nil, 10
+	_, err = c.Posts(t.Context(), "100", VisitorPosts, "cursor")
+	require.ErrorIs(err, errResponseTooLarge)
+	assert.Equal("1", limits[len(limits)-1])
+}
+
+func TestObjectMissing(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"deleted object", fmt.Errorf("read comment: %w", &APIError{Status: 400, Code: 100, Subcode: 33}), true},
+		{"bare 404", &APIError{Status: 404}, true},
+		{"bad parameter", &APIError{Status: 400, Code: 100}, false},
+		{"permission", &APIError{Status: 403, Code: 200}, false},
+		{"rate limit", &APIError{Status: 400, Code: 4}, false},
+		{"network", errors.New("graph request could not complete"), false},
+	} {
+		assert.Equal(t, tc.want, ObjectMissing(tc.err), tc.name)
+	}
+}

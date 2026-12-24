@@ -2669,3 +2669,25 @@ func TestEnsurePhoneParticipantContextCancelsBlockedNameBackfill(t *testing.T) {
 		participantID).Scan(&name))
 	assert.Empty(t, name, "cancelled name backfill must roll back")
 }
+
+func TestArchivedReactionEventKeepsItsReaction(t *testing.T) {
+	require := require.New(t)
+	f := storetest.New(t)
+	participantID := f.EnsureParticipant("member@example.test", "Member", "example.test")
+	messageID := f.CreateMessage("$message")
+	reactions := func() []store.ReactionRef {
+		stored, err := f.Store.MessageReactionsBatchContext(t.Context(), []int64{messageID})
+		require.NoError(err)
+		return stored[messageID]
+	}
+	long := strings.Repeat("a", 300)
+	for _, value := range []string{long, long[:256]} { // a later version shortens it
+		require.NoError(f.Store.UpsertReactionWithSourceID(
+			t.Context(), messageID, participantID, "emoji", value, "$reaction", time.Now().UTC()))
+	}
+	require.Len(reactions(), 1)
+	deleted, err := f.Store.DeleteReactionBySourceID(t.Context(), f.Source.ID, f.ConvID, "$reaction")
+	require.NoError(err)
+	require.True(deleted)
+	require.Empty(reactions())
+}

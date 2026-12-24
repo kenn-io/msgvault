@@ -286,7 +286,7 @@ func (s *Server) humaAuthMiddleware(ctx huma.Context, next func(huma.Context)) {
 		return
 	case AuthModeRemoteClient:
 		if op := ctx.Operation(); op == nil || !remoteClientOperationAllowed(op.OperationID, auth.RemoteClient.CollectionsWrite) {
-			s.logger.Warn("remote client operation denied", pathKey, req.URL.Path, "client_id", auth.RemoteClient.ClientID)
+			s.logger.Warn("remote client operation denied", pathKey, loggedPath(req), "client_id", auth.RemoteClient.ClientID)
 			writeHumaError(ctx, http.StatusForbidden, "forbidden", "Operation is not available to remote clients")
 			return
 		}

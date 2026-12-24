@@ -525,7 +525,7 @@ func getMessageByQueryShared(ctx context.Context, db store.SQLReader, rebind reb
 			m.hidden_text_present,
 			COALESCE(m.is_from_me, FALSE),
 			m.deleted_from_source_at,
-			m.metadata, (SELECT original_start_date FROM calendar_events WHERE message_id = m.id)
+			m.metadata, (SELECT original_start_date FROM calendar_events WHERE message_id = m.id), m.reply_to_message_id
 		FROM messages m
 		LEFT JOIN conversations conv ON conv.id = m.conversation_id
 		WHERE %s
@@ -553,7 +553,7 @@ func getMessageByQueryShared(ctx context.Context, db store.SQLReader, rebind reb
 		&msg.HiddenTextPresent,
 		&msg.IsFromMe,
 		&deletedAt,
-		&metadata, &originalDate,
+		&metadata, &originalDate, &msg.ReplyToMessageID,
 	)
 	if err == sql.ErrNoRows {
 		return nil, nil //nolint:nilnil // Engine.GetMessage/GetMessageBySourceID use (nil, nil) for not-found; callers chain fallback lookups on the nil result
@@ -564,10 +564,11 @@ func getMessageByQueryShared(ctx context.Context, db store.SQLReader, rebind reb
 
 	msg.ImportedRecords = mailrecords.ImportedFromMetadata(metadata.String)
 	msg.RelatedMessageID = store.RelatedMessageCandidate(msg.ID, msg.MessageType, metadata.String)
-	related := []store.APIMessage{{ID: msg.ID, SourceID: msg.SourceID, MessageType: msg.MessageType, RelatedMessageID: msg.RelatedMessageID}}
+	related := []store.APIMessage{{ID: msg.ID, SourceID: msg.SourceID, MessageType: msg.MessageType, ReplyToMessageID: msg.ReplyToMessageID, RelatedMessageID: msg.RelatedMessageID}}
 	if err := store.PopulateRelatedMessagesContext(ctx, db, rebind, lower, "", related); err != nil {
 		return nil, err
 	}
+	msg.ReplyToMessageID = related[0].ReplyToMessageID
 	msg.RelatedMessageID = related[0].RelatedMessageID
 	msg.LinkedMessageIDs = related[0].LinkedMessageIDs
 	if msg.MessageType == messageTypeCalendar {

@@ -2766,6 +2766,19 @@ func TestExportAttachment(t *testing.T) {
 		assert.Equal(string(content), string(got), "content")
 	})
 
+	t.Run("reports a file it could not mark as downloaded", func(t *testing.T) {
+		previous := markUntrusted
+		markUntrusted = func(string) error { return errors.New("not supported here") }
+		t.Cleanup(func() { markUntrusted = previous })
+		resp := runTool[exportAttachmentResponse](t, "export_attachment", h.exportAttachment, map[string]any{
+			"attachment_id": float64(10),
+			"destination":   t.TempDir(),
+		})
+		assert.FileExists(t, resp.Path)
+		assert.Contains(t, resp.Warning, "report.pdf")
+		assert.Contains(t, resp.Warning, "not supported here")
+	})
+
 	t.Run("filename collision appends suffix", func(t *testing.T) {
 		destDir := t.TempDir()
 		// Create existing file to force collision.
@@ -2835,6 +2848,9 @@ func TestSanitizeFilename(t *testing.T) {
 		{"pipe|star*.txt", "pipe_star_.txt"},
 		{"quotes\"angle<>.txt", "quotes_angle__.txt"},
 		{"clean-file_v2.pdf", "clean-file_v2.pdf"},
+		{"invoice\u202efdp.exe", "invoice_fdp.exe"},
+		{"bell\x07.txt", "bell_.txt"},
+		{"résumé 日本.pdf", "résumé 日本.pdf"},
 		{"", ""},
 	}
 	for _, tc := range tests {
@@ -2858,8 +2874,11 @@ func TestExportAttachment_EdgeFilenames(t *testing.T) {
 	}{
 		{"empty filename falls back to hash", "", hash},
 		{"dot filename falls back to hash", ".", hash},
+		{"parent directory falls back to hash", "..", hash},
+		{"leading dot becomes visible", ".npmrc", "_npmrc"},
 		{"path traversal stripped by Base", "../evil.pdf", "evil.pdf"},
 		{"special chars sanitized", "file:name|v2.pdf", "file_name_v2.pdf"},
+		{"long name keeps its extension", strings.Repeat("a", 300) + ".pdf", strings.Repeat("a", 236) + ".pdf"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -3106,6 +3125,32 @@ func TestSearchInMessage(t *testing.T) {
 		require.NotNil(resp.Data[0].Line, "line")
 		assert.Equal(2, *resp.Data[0].Line, "line")
 		assert.Contains(resp.Data[0].Snippet, "resistor")
+	})
+
+	t.Run("page keeps absolute lines and total", func(t *testing.T) {
+		assert := assert.New(t)
+		require := require.New(t)
+		eng := &querytest.MockEngine{
+			Messages: map[int64]*query.MessageDetail{
+				12: NewMessageDetail(12).WithBodyText("ohm\nohm ohm\n\nohm\nohm").BuildPtr(),
+			},
+		}
+		h := newTestHandlers(eng)
+
+		resp := runTool[paginatedInMessageMatches](t, "search_in_message", h.searchInMessage, map[string]any{
+			"id": float64(12), "query": "ohm", "offset": float64(2), "limit": float64(2),
+		})
+		assert.Equal(int64(5), resp.Total)
+		assert.True(resp.HasMore)
+		require.Len(resp.Data, 2)
+		require.NotNil(resp.Data[0].Line)
+		require.NotNil(resp.Data[1].Line)
+		assert.Equal([]int{2, 4}, []int{*resp.Data[0].Line, *resp.Data[1].Line})
+
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		_, _, err := findTermMatches(ctx, "ohm", "ohm", 0, 1)
+		require.ErrorIs(err, context.Canceled)
 	})
 
 	t.Run("long quoted line", func(t *testing.T) {
@@ -4357,9 +4402,10 @@ func TestMCPHTTPServerMountsProtectedEndpoint(t *testing.T) {
 
 func TestGetMessagePreservesBrowserURLAndRelatedID(t *testing.T) {
 	const link = "https://archive.example/?explore=%7B%22workspace%22%3A%22everything%22%2C%22selectedRow%22%3A%22message%3A42%22%7D"
-	h := newTestHandlers(&querytest.MockEngine{Messages: map[int64]*query.MessageDetail{42: {ID: 42, WebURL: link, RelatedMessageID: new(int64(43))}}})
+	h := newTestHandlers(&querytest.MockEngine{Messages: map[int64]*query.MessageDetail{42: {ID: 42, WebURL: link, ReplyToMessageID: new(int64(41)), RelatedMessageID: new(int64(43))}}})
 	result := runTool[map[string]any](t, "get_message", h.getMessage, map[string]any{"id": float64(42)})
 	assert.Equal(t, link, result["web_url"])
+	assert.InDelta(t, 41, result["reply_to_message_id"], 0)
 	assert.InDelta(t, 43, result["related_message_id"], 0)
 }
 
