@@ -153,7 +153,7 @@ func TestBuildFilter_RecipientAddressesResolveViaSubstring(t *testing.T) {
 	ctx := t.Context()
 	db := newFilterTestDB(t)
 
-	for _, email := range []string{"wei.wu@example.org", "x.wei.wu@example.org", "bob@wei.wu", "bob@mail.wei.wu"} {
+	for _, email := range []string{"wei.wu@example.org", "x.wei.wu@example.org", "bob@wei.wu", "bob@mail.wei.wu", "bob@wei.wu.com"} {
 		_, err := db.ExecContext(ctx, "INSERT INTO participants (email_address) VALUES (?)", email)
 		require.NoError(err)
 	}
@@ -162,6 +162,11 @@ func TestBuildFilter_RecipientAddressesResolveViaSubstring(t *testing.T) {
 	require.Len(dotted.ToGroups, 1)
 	assert.Len(dotted.ToGroups[0], 2)
 	assert.Equal(dotted.ToGroups, dotted.Exclude.CcGroups)
+	domain, err := BuildFilter(ctx, db, nil, search.Parse("to:@wei.wu -cc:@wei.wu"))
+	require.NoError(err)
+	require.Len(domain.ToGroups, 1)
+	assert.Len(domain.ToGroups[0], 1)
+	assert.Equal(domain.ToGroups, domain.Exclude.CcGroups)
 	q := search.Parse(`to:alice cc:other.com`)
 	f, err := BuildFilter(ctx, db, nil, q)
 	require.NoError(err, "BuildFilter")

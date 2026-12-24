@@ -1156,9 +1156,9 @@ func (e *DuckDBEngine) buildNonTextSearchConditions(q *search.Query, keyColumns 
 
 	conditions, args = appendDuckDBSenderConditions(conditions, args, q.FromAddrs)
 
-	conditions, args = appendDuckDBRecipientSearchCondition(conditions, args, q.ToAddrs, "to")
-	conditions, args = appendDuckDBRecipientSearchCondition(conditions, args, q.CcAddrs, "cc")
-	conditions, args = appendDuckDBRecipientSearchCondition(conditions, args, q.BccAddrs, "bcc")
+	conditions, args = appendDuckDBRecipientSearchCondition(conditions, args, q.ToAddrs, "to", false)
+	conditions, args = appendDuckDBRecipientSearchCondition(conditions, args, q.CcAddrs, "cc", false)
+	conditions, args = appendDuckDBRecipientSearchCondition(conditions, args, q.BccAddrs, "bcc", false)
 
 	// subject: filter
 	for _, subj := range q.SubjectTerms {
@@ -1281,9 +1281,9 @@ func (e *DuckDBEngine) appendDuckDBExclusionConditions(conditions []string, args
 	}
 
 	conditions, args = appendDuckDBExcludeSenderConditions(conditions, args, excl.FromAddrs)
-	conditions, args = appendDuckDBExcludeRecipientSearchCondition(conditions, args, excl.ToAddrs, "to")
-	conditions, args = appendDuckDBExcludeRecipientSearchCondition(conditions, args, excl.CcAddrs, "cc")
-	conditions, args = appendDuckDBExcludeRecipientSearchCondition(conditions, args, excl.BccAddrs, "bcc")
+	conditions, args = appendDuckDBRecipientSearchCondition(conditions, args, excl.ToAddrs, "to", true)
+	conditions, args = appendDuckDBRecipientSearchCondition(conditions, args, excl.CcAddrs, "cc", true)
+	conditions, args = appendDuckDBRecipientSearchCondition(conditions, args, excl.BccAddrs, "bcc", true)
 
 	for _, subj := range excl.SubjectTerms {
 		conditions = append(conditions, `NOT (COALESCE(msg.subject, '') ILIKE ? ESCAPE '\')`)
@@ -3345,9 +3345,9 @@ func (e *DuckDBEngine) buildSearchCriteria(q *search.Query) ([]string, []any) {
 
 	conditions, args = appendDuckDBSenderConditions(conditions, args, q.FromAddrs)
 
-	conditions, args = appendDuckDBRecipientSearchCondition(conditions, args, q.ToAddrs, "to")
-	conditions, args = appendDuckDBRecipientSearchCondition(conditions, args, q.CcAddrs, "cc")
-	conditions, args = appendDuckDBRecipientSearchCondition(conditions, args, q.BccAddrs, "bcc")
+	conditions, args = appendDuckDBRecipientSearchCondition(conditions, args, q.ToAddrs, "to", false)
+	conditions, args = appendDuckDBRecipientSearchCondition(conditions, args, q.CcAddrs, "cc", false)
+	conditions, args = appendDuckDBRecipientSearchCondition(conditions, args, q.BccAddrs, "bcc", false)
 
 	// Subject filter
 	if len(q.SubjectTerms) > 0 {
@@ -3450,6 +3450,7 @@ func appendDuckDBRecipientSearchCondition(
 	args []any,
 	addresses []string,
 	recipientType string,
+	exclude bool,
 ) ([]string, []any) {
 	if len(addresses) == 0 {
 		return conditions, args
@@ -3462,22 +3463,23 @@ func appendDuckDBRecipientSearchCondition(
 		if condition, pattern, ok := search.DottedAddressMatch("p_recipient.email_address", address, duckLower); ok {
 			addressParts = append(addressParts, condition)
 			recipientArgs = append(recipientArgs, pattern)
-		} else if strings.HasPrefix(address, "@") {
-			addressParts = append(addressParts, `LOWER(p_recipient.email_address) LIKE ? ESCAPE '\'`)
-			recipientArgs = append(recipientArgs, "%"+escapeILIKE(address))
 		} else {
 			addressParts = append(addressParts,
 				"(LOWER(p_recipient.email_address) = ? OR p_recipient.phone_number = ?)")
 			recipientArgs = append(recipientArgs, address, address)
 		}
 	}
-	conditions = append(conditions, fmt.Sprintf(`EXISTS (
+	membership := "EXISTS"
+	if exclude {
+		membership = "NOT EXISTS"
+	}
+	conditions = append(conditions, fmt.Sprintf(`%s (
 		SELECT 1 FROM mr mr_recipient
 		JOIN p p_recipient ON p_recipient.id = mr_recipient.participant_id
 		WHERE mr_recipient.message_id = msg.id
 		  AND mr_recipient.recipient_type = ?
 		  AND (%s)
-	)`, strings.Join(addressParts, " OR ")))
+	)`, membership, strings.Join(addressParts, " OR ")))
 	args = append(args, recipientArgs...)
 	return conditions, args
 }
@@ -3506,43 +3508,6 @@ func (e *DuckDBEngine) ListThread(ctx context.Context, q ThreadQuery) (*ThreadPa
 		return nil, errOriginalMessageNeedsSQLite
 	}
 	return e.sqliteEngine.ListThread(ctx, q)
-}
-
-func appendDuckDBExcludeRecipientSearchCondition(
-	conditions []string,
-	args []any,
-	addresses []string,
-	recipientType string,
-) ([]string, []any) {
-	if len(addresses) == 0 {
-		return conditions, args
-	}
-
-	addressParts := make([]string, 0, len(addresses))
-	recipientArgs := []any{recipientType}
-	for _, address := range addresses {
-		address = strings.ToLower(address)
-		if condition, pattern, ok := search.DottedAddressMatch("p_recipient.email_address", address, duckLower); ok {
-			addressParts = append(addressParts, condition)
-			recipientArgs = append(recipientArgs, pattern)
-		} else if strings.HasPrefix(address, "@") {
-			addressParts = append(addressParts, `LOWER(p_recipient.email_address) LIKE ? ESCAPE '\'`)
-			recipientArgs = append(recipientArgs, "%"+escapeILIKE(address))
-		} else {
-			addressParts = append(addressParts,
-				"(LOWER(p_recipient.email_address) = ? OR p_recipient.phone_number = ?)")
-			recipientArgs = append(recipientArgs, address, address)
-		}
-	}
-	conditions = append(conditions, fmt.Sprintf(`NOT EXISTS (
-		SELECT 1 FROM mr mr_recipient
-		JOIN p p_recipient ON p_recipient.id = mr_recipient.participant_id
-		WHERE mr_recipient.message_id = msg.id
-		  AND mr_recipient.recipient_type = ?
-		  AND (%s)
-	)`, strings.Join(addressParts, " OR ")))
-	args = append(args, recipientArgs...)
-	return conditions, args
 }
 
 func appendDuckDBSenderConditions(conditions []string, args []any, addresses []string) ([]string, []any) {

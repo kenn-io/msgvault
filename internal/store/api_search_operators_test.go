@@ -43,7 +43,7 @@ func TestSearchOperatorsPreserveResults(t *testing.T) {
 	joann := f.EnsureParticipant("joann@example.org", "Joann", "example.org")
 	requirements.NoError(f.Store.ReplaceMessageRecipients(ids[20], "to", []int64{ann}, nil))
 	requirements.NoError(f.Store.ReplaceMessageRecipients(ids[21], "to", []int64{joann}, nil))
-	for i, email := range []string{"wei.wu@elsewhere.test", "x.wei.wu@elsewhere.test", "sam@wei.wu", "sam@mail.wei.wu", "hans@MÜLLER.de"} {
+	for i, email := range []string{"wei.wu@elsewhere.test", "x.wei.wu@elsewhere.test", "sam@wei.wu", "sam@mail.wei.wu", "hans@MÜLLER.de", "sam@wei.wu.com"} {
 		pid := f.EnsureParticipant(email, "", "")
 		for _, kind := range []string{"from", "to"} {
 			requirements.NoError(f.Store.ReplaceMessageRecipients(ids[25+i], kind, []int64{pid}, nil))
@@ -59,6 +59,7 @@ func TestSearchOperatorsPreserveResults(t *testing.T) {
 		want  []int64
 	}{
 		{"from:müller.de", []int64{ids[29]}}, {"-from:müller.de", except(ids[29])}, {"to:müller.de", []int64{ids[29]}},
+		{"to:@wei.wu", []int64{ids[27]}}, {"-to:@wei.wu", except(ids[27])},
 		{"from:wei.wu", []int64{ids[25], ids[27]}}, {"to:wei.wu", []int64{ids[25], ids[27]}},
 		{"-from:wei.wu", except(ids[25], ids[27])}, {"-to:wei.wu", except(ids[25], ids[27])},
 		{"from:alex", []int64{ids[4], ids[11]}},

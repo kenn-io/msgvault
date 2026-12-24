@@ -1355,15 +1355,16 @@ func (s *Store) searchMessagesQueryNoFTS(
 
 // recipientAddressMatch compares participant p2's email address with one
 // to:, cc:, or bcc: value. A complete mailbox must match exactly, ignoring
-// case; any other value matches as a substring.
+// case. Match domains and dotted names at address boundaries and other fragments anywhere.
 func (s *Store) recipientAddressMatch(addr string) (string, any) {
+	addr = strings.ToLower(addr)
 	if condition, pattern, ok := search.DottedAddressMatch("p2.email_address", addr, s.dialect.UnicodeLowerExpression); ok {
 		return condition, pattern
 	}
 	if address, err := search.ParseAccountAddress(addr); err == nil {
 		return "LOWER(p2.email_address) = ?", address
 	}
-	return `LOWER(p2.email_address) LIKE ? ESCAPE '\'`, "%" + escapeLike(strings.ToLower(addr)) + "%"
+	return `LOWER(p2.email_address) LIKE ? ESCAPE '\'`, "%" + escapeLike(addr) + "%"
 }
 
 // escapeLike escapes SQL LIKE special characters (%, _) so they are

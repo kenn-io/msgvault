@@ -1142,6 +1142,13 @@ func TestSlashDateReadings(t *testing.T) {
 }
 
 func TestPastedAddresses(t *testing.T) {
+	for _, name := range []string{"@alice", "alice@example.com", "O@K Kim"} {
+		q := Parse(`from:"` + name + ` <alice@example.com>"`)
+		require.NoError(t, q.Err())
+		assert.Equal(t, []string{"alice@example.com"}, q.FromAddrs)
+	}
+	require.ErrorContains(t, Parse(`-from:"alice@example.com, Bob <bob@example.com>"`).Err(), "repeat -from:")
+	require.ErrorContains(t, Parse(`-from:"alice@example.com; Bob <bob@example.com>"`).Err(), "repeat -from:")
 	require.ErrorContains(t, Parse(`-from:"Alice <alice@example.com>, Bob <bob@example.com>"`).Err(), "repeat -from:")
 	require.ErrorContains(t, Parse(`to:"alice@example.com; bob@example.com"`).Err(), "repeat to:")
 	q := Parse(`from:"Example, Alice <Alice@example.com>", to:<alice@example.com> cc:alice@example.com, -bcc:"alice@example.com";`)

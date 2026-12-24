@@ -90,7 +90,7 @@ Bare words and `"quoted phrases"` run a full-text search across message subjects
 
 - Curly quotes (`“annual plan”`, `‘annual plan’`, `„annual plan“`), angle quotes (`«annual plan»`), and paired single quotes (`'annual plan'`) work like straight double quotes, including after a filter such as `subject:`. Paired quotes keep `subject:'2026 | budget'` together as one phrase. Apostrophes inside words and unmatched single quotes stay literal, as in `O’Neil` or `the '26 plan`.
 - Write dates as `YYYY-MM-DD`. Slash dates work only when they have one reading: `after:20/05/2026` is May 20, while `after:02/05/2026` could be February 5 or May 2 and returns an error.
-- `from:`, `to:`, `cc:`, and `bcc:` accept an address pasted from a mail header, such as `from:"Example, Alice <alice@example.com>"`, and ignore a comma or semicolon at the end. Use one address per filter. To exclude two senders, write `-from:alice@example.com -from:bob@example.com`.
+- `from:`, `to:`, `cc:`, and `bcc:` accept an address pasted from a mail header, such as `from:"Example, Alice <alice@example.com>"`, and ignore a comma or semicolon at the end. The display name can contain `@`, as in `from:"@alice <alice@example.com>"`. Use one address per filter. To exclude two senders, write `-from:alice@example.com -from:bob@example.com`.
 
 ### Words and symbols that don't combine terms
 
@@ -140,7 +140,7 @@ Delivery headers are routing hints rather than proof that you own an address, an
 
 The `from:`, `to:`, `cc:`, and `bcc:` operators recognize bare domain names with common TLDs. For example, `from:example.com` matches all messages from the `example.com` domain, but not from `mail.example.com`. For uncommon TLDs, add an explicit `@` prefix, such as `from:@brand.pizza`.
 
-A dotted name can look like a domain, so these values also match the whole part of an address before the `@`. For example, `from:wei.wu` finds `wei.wu@example.com` and `bob@wei.wu`, but not `x.wei.wu@example.com`. To match only the domain, use `from:@wei.wu`.
+A dotted name can look like a domain, so these values also match the whole part of an address before the `@`. For example, `from:wei.wu` finds `wei.wu@example.com` and `bob@wei.wu`, but not `x.wei.wu@example.com`. To match only the domain, use `from:@wei.wu` or the same form with `to:`, `cc:`, or `bcc:`. For example, `to:@wei.wu` excludes `bob@wei.wu.com`.
 
 ## Match any of several searches
 

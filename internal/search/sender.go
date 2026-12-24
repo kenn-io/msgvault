@@ -22,9 +22,11 @@ func escapeLike(value string) string {
 }
 
 // DottedAddressMatch matches a whole local part or domain, never a subdomain.
-// The column must be a trusted SQL expression.
+// Pass a trusted SQL column expression and a lowercase value.
 func DottedAddressMatch(column, value string, lower func(string) string) (condition, pattern string, ok bool) {
-	value = normalizeAddr(value)
+	if strings.HasPrefix(value, "@") {
+		return lower(column) + ` LIKE ? ESCAPE '\'`, "%" + escapeLike(value), true
+	}
 	if !isDottedAddress(value) {
 		return "", "", false
 	}

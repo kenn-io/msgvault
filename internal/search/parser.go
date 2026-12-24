@@ -333,13 +333,17 @@ func cleanAddress(op, value string) (string, error) {
 	if value == "" {
 		return "", operatorValueError(op, value, "expected a non-empty address filter")
 	}
-	if strings.Count(value, "@") > 1 || strings.Count(value, "<") > 1 {
-		return "", operatorValueError(op, value, "repeat "+op+": for each address")
-	}
-	if start := strings.IndexByte(value, '<'); start >= 0 && strings.HasSuffix(value, ">") {
-		if address, err := ParseAccountAddress(value[start+1 : len(value)-1]); err == nil {
-			return address, nil
+	name, mailbox, bracketed := strings.Cut(value, "<")
+	if bracketed && strings.HasSuffix(mailbox, ">") && !strings.Contains(mailbox, "<") {
+		// A display name can itself be an address or a handle.
+		if sep := strings.LastIndexAny(name, ",;"); sep < 0 || !strings.Contains(name[:sep], "@") {
+			if address, err := ParseAccountAddress(strings.TrimSuffix(mailbox, ">")); err == nil {
+				return address, nil
+			}
 		}
+	}
+	if strings.Count(value, "@") > 1 || strings.Contains(mailbox, "<") {
+		return "", operatorValueError(op, value, "repeat "+op+": for each address")
 	}
 	return value, nil
 }

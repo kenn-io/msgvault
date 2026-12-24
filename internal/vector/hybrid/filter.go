@@ -448,13 +448,14 @@ func resolveParticipantIDs(ctx context.Context, db store.SQLReader, rebind func(
 	parts := make([]string, 0, len(addrs))
 	args := make([]any, 0, len(addrs))
 	for _, a := range addrs {
+		a = strings.ToLower(a)
 		if condition, pattern, ok := search.DottedAddressMatch("p.email_address", a, lower); ok {
 			parts = append(parts, condition)
 			args = append(args, pattern)
 			continue
 		}
 		parts = append(parts, `LOWER(p.email_address) LIKE ? ESCAPE '\'`)
-		args = append(args, "%"+escapeLike(strings.ToLower(a))+"%")
+		args = append(args, "%"+escapeLike(a)+"%")
 	}
 	q := rebind("SELECT p.id FROM participants p WHERE (" + strings.Join(parts, " OR ") + ") AND " + store.FullParticipantValueWhere("p.id", "'email'", "p.email_address"))
 	rows, err := db.QueryContext(ctx, q, args...)
