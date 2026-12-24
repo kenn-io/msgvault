@@ -929,9 +929,7 @@ The importer keeps provider message IDs, folder conversation IDs, topic IDs,
 original date strings and full message records, including unknown fields. English
 UTC dates become timestamps; other dates remain unknown and are counted. Unknown-date
 messages remain archived and searchable, but timestamp-based analytical-cache lists
-and analytics exclude them. It does not infer reply links from topic IDs or identify people by display name. Roster
-members remain conversation members; they never become message recipients, even
-in two-person DMs. Sender and body search remain available. Owner profiles are
+and analytics exclude them. It does not infer reply links from topic IDs or identify people by display name. In a verified two-person DM, msgvault treats the other person as the recipient of messages you send and records you as the recipient of messages they send. Group membership alone doesn’t establish who received a message. Sender and body search remain available. Owner profiles are
 validated while reading.
 
 All supplied parts are indexed before importing. Limits are 128 roots, 100,000

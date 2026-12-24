@@ -616,6 +616,21 @@ func TestRunnerCallsVerificationConsentCredentialAndTransportInOrder(t *testing.
 	assert.Equal(peoplesweep.AuthBearer, transport.credentialScheme)
 }
 
+func TestRunnerRefusesReplacedProviderUntilDaemonRestarts(t *testing.T) {
+	authority := &countingConsent{active: true}
+	transport := &countingTransport{}
+	runner, err := peoplesweep.NewRunner(runnerTestConfig(), authority, testDriverRegistry(transport),
+		lookupCredentialResolver(func(string) (string, bool) { return "test-key", true }))
+	require.NoError(t, err)
+
+	// Replacing the provider revokes consent and removes the check while the daemon retains the old profile.
+	authority.active = false
+	authority.unverified = true
+	_, err = runner.RunStructured(t.Context(), structuredTestRequest())
+	require.ErrorIs(t, err, peoplesweep.ErrPersonSweepConsentRevoked)
+	assert.Zero(t, transport.calls.Load())
+}
+
 func TestRunnerFailsClosedBeforeCredentialOrTransport(t *testing.T) {
 	baseRequest := structuredTestRequest()
 	tests := []struct {
@@ -648,7 +663,7 @@ func TestRunnerFailsClosedBeforeCredentialOrTransport(t *testing.T) {
 		},
 		{
 			name: "missing verification", config: runnerTestConfig(), request: baseRequest,
-			unverified: true, wantVerified: 1, want: "run msgvault person provider status",
+			unverified: true, consented: true, wantVerified: 1, wantConsent: 1, want: "run msgvault person provider status",
 		},
 		{
 			name: "missing consent", config: runnerTestConfig(), request: baseRequest,
