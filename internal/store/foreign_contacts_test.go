@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"database/sql"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -92,6 +93,10 @@ func TestForeignContactValues(t *testing.T) {
 	persist(chat, "chat", shared, "")
 	values, err = st.ForeignContactValuesContext(ctx, ids)
 	require.NoError(t, err)
+	assert.Equal(t, details{"", ""}, clean("Alice Private", phones), "taking part in a phone service does not prove the number")
+	exec(`INSERT INTO participant_identifiers (participant_id, identifier_type, identifier_value) VALUES (?, 'whatsapp', ?)`, shared, phones)
+	values, err = st.ForeignContactValuesContext(ctx, ids)
+	require.NoError(t, err)
 	assert.Equal(t, details{"", phones}, clean("Alice Private", phones), "a granted phone account knows the number")
 
 	values, err = st.ForeignContactValuesContext(t.Context(), ids)
@@ -130,24 +135,38 @@ func TestForeignContactValuesCountOnlyWhatTheReaderMaySee(t *testing.T) {
 	}
 	private := source("gmail", "home@example.com")
 
-	t.Run("iMessage contact with an email address", func(t *testing.T) {
-		texts := source("imessage", "me")
-		me := contact("me@example.net", "", "")
-		byEmail, byPhone := contact("dana@example.net", "", "+15550101"), contact("eve@example.net", "", "+15550102")
-		_, err := st.RecordContactObservationContext(t.Context(), byEmail, store.ParticipantContactObservationInput{
-			SourceID: &texts, AddressKind: store.ContactAddressEmail, OriginalValue: "dana@example.net",
-			Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceArchiveObservation},
-		})
-		require.NoError(t, err)
-		message := persist(texts, "text", byEmail, byPhone, "", "")
-		persist(private, "private", byEmail, byPhone, "", "")
-		reply := persist(texts, "reply", byPhone, me, "", "")
-		values, err := st.ForeignContactValuesContext(sourcescope.WithSourceIDs(t.Context(), []int64{texts}), []int64{message, reply})
-		require.NoError(t, err)
-		_, hidden := values[message].Clean("", "+15550101")
-		assert.Empty(t, hidden, "only another account knows this number")
-		_, shown := values[message].Clean("", "+15550102")
-		assert.Equal(t, "+15550102", shown)
+	t.Run("phone numbers", func(t *testing.T) {
+		for i, tc := range []struct {
+			name, source, address string
+			known                 []string // identifier types under which the number is stored
+			shown                 bool
+		}{
+			{"iMessage by email address", "imessage", "dana@example.net", nil, false},
+			{"iMessage by number", "imessage", "eve@example.net", []string{"imessage"}, true},
+			{"Apple Messages by number", "apple_messages", "ann@example.net", []string{"imessage"}, true},
+			{"number of another service", "imessage", "kim@example.net", []string{"whatsapp"}, false},
+			{"iMazing by email address", "imazing_csv", "ida@example.net", nil, false},
+			{"Signal without a number or email address", "signal_export", "", nil, false},
+			{"Signal by number", "signal_export", "", []string{"signal"}, true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				texts, phone := source(tc.source, tc.name), fmt.Sprintf("+1555010%d", i)
+				sender, err := st.EnsureParticipantByIdentifier("test", tc.name, "")
+				require.NoError(t, err)
+				_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE participants SET email_address = NULLIF(?, ''), phone_number = ? WHERE id = ?`), tc.address, phone, sender)
+				require.NoError(t, err)
+				for _, kind := range tc.known {
+					_, err = st.DB().ExecContext(t.Context(), st.Rebind(`INSERT INTO participant_identifiers (participant_id, identifier_type, identifier_value) VALUES (?, ?, ?)`), sender, kind, phone)
+					require.NoError(t, err)
+				}
+				message := persist(texts, "text", sender, sender, "", "")
+				persist(private, tc.name, sender, sender, "", "")
+				values, err := st.ForeignContactValuesContext(sourcescope.WithSourceIDs(t.Context(), []int64{texts}), []int64{message})
+				require.NoError(t, err)
+				_, got := values[message].Clean("", phone)
+				assert.Equal(t, tc.shown, got == phone)
+			})
+		}
 	})
 
 	t.Run("mail from certain senders", func(t *testing.T) {

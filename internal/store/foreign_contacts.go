@@ -10,7 +10,12 @@ import (
 	"go.kenn.io/msgvault/internal/sourcescope"
 )
 
-const phoneSourceTypes = `'apple_messages','imessage','whatsapp','sms','synctech-sms','synctech_sms','google_messages','google-messages','imazing_csv','google_voice','google-voice','signal','signal_export'`
+// phoneIdentifierTypeSQL is the identifier type under which the import of a source
+// type stores the phone numbers of its contacts.
+const phoneIdentifierTypeSQL = `CASE src.source_type
+		WHEN 'apple_messages' THEN 'imessage'
+		WHEN 'signal_export' THEN 'signal'
+		ELSE src.source_type END`
 
 // foreignContact holds the shared name and phone number of a participant that no
 // source in the caller's scope supports. A value that is fine to show is empty.
@@ -56,20 +61,20 @@ func (s *Store) foreignContactsContext(ctx context.Context, db chunkQuerier, par
 		OR EXISTS (SELECT 1 FROM participant_contact_observations o
 			WHERE o.participant_id = p.id AND o.address_kind = 'display_name' AND ` + inScope("o") + `
 			  AND TRIM(p.display_name) IN (o.normalized_value, TRIM(o.original_value))))`
-	// Phone services know the number of everyone they carry. In iMessage, a
-	// contact can also have an email address instead, which its import records.
-	byPhone := `src.source_type IN (` + phoneSourceTypes + `) AND NOT (src.source_type IN ('imessage', 'apple_messages') AND EXISTS (
-			SELECT 1 FROM participant_contact_observations o
-			WHERE o.participant_id = p.id AND o.source_id = src.id AND o.address_kind = 'email'))`
-	// A phone number without an email address is how its source names the contact.
-	phoneKnown := `(COALESCE(p.email_address, '') = '' OR EXISTS (SELECT 1 FROM participant_contact_observations o
+	// A source knows the number if it recorded the number itself, or if the contact
+	// takes part in it and has the number as an identifier of that service.
+	// Identifiers do not say which account of a service they came from.
+	byService := `EXISTS (SELECT 1 FROM participant_identifiers pi WHERE pi.participant_id = p.id
+			AND pi.identifier_type = ` + phoneIdentifierTypeSQL + `
+			AND ` + StrippedPhoneSQL("pi.identifier_value") + ` = ` + StrippedPhoneSQL("p.phone_number") + `)`
+	phoneKnown := `(EXISTS (SELECT 1 FROM participant_contact_observations o
 			WHERE o.participant_id = p.id AND o.address_kind = 'phone' AND ` + inScope("o") + `
 			  AND o.normalized_value = ` + StrippedPhoneSQL("p.phone_number") + `)
 		OR EXISTS (SELECT 1 FROM messages m JOIN sources src ON src.id = m.source_id
-			WHERE m.sender_id = p.id AND ` + messageInScope() + ` AND ` + byPhone + `)
+			WHERE m.sender_id = p.id AND ` + messageInScope() + ` AND ` + byService + `)
 		OR EXISTS (SELECT 1 FROM conversation_participants cp JOIN conversations c ON c.id = cp.conversation_id
 			JOIN sources src ON src.id = c.source_id
-			WHERE cp.participant_id = p.id AND ` + inScope("c") + ` AND ` + byPhone + `))`
+			WHERE cp.participant_id = p.id AND ` + inScope("c") + ` AND ` + byService + `))`
 	elsewhere := `(EXISTS (SELECT 1 FROM messages m WHERE m.sender_id = p.id AND NOT ` + messageInScope() + `)
 		OR EXISTS (SELECT 1 FROM message_recipients mr JOIN messages m ON m.id = mr.message_id
 			WHERE mr.participant_id = p.id AND NOT ` + messageInScope() + `)
