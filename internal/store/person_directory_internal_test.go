@@ -131,7 +131,7 @@ func TestInitSchemaBackfillsDirectoryProjectionOnce(t *testing.T) {
 
 	var orderKey string
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT order_key FROM directory_people WHERE person_id = 1`).Scan(&orderKey))
-	assert.Equal("160515ef161d16ff168416cd1711171101091796164c17bd17f31771174f00000020002000200020002000200020002000200020002000200020002000200000020202020202020202020202020202", orderKey)
+	assert.Equal(directoryOrderKey("backfill person"), orderKey)
 	var dirty int
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM directory_projection_dirty`).Scan(&dirty))
 	assert.Zero(dirty)

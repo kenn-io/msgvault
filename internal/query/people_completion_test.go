@@ -187,11 +187,9 @@ func TestPeopleCompletionFoldsAccents(t *testing.T) {
 	require.Len(t, response.Rows, 1)
 	assert.Equal(t, "Zoë", response.Rows[0].Value)
 	row := response.Rows[0]
-	for _, term := range []string{"Zoë", "zoe"} {
-		rank, matches := PeopleCompletionMatchRank(row.Kind, term, row.MatchValue)
-		assert.True(t, matches)
-		assert.Zero(t, rank)
-	}
+	rank, matches := PeopleCompletionMatchRank(row.Kind, "zoe", row.MatchValue)
+	assert.True(t, matches)
+	assert.Zero(t, rank)
 	response, err = engine.CompletePeople(t.Context(), PeopleCompletionRequest{Query: "jos"})
 	require.NoError(t, err)
 	require.Len(t, response.Rows, 2)

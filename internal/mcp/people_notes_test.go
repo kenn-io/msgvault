@@ -446,7 +446,7 @@ func TestMCPSearchPeoplePrefersActiveParticipantSummary(t *testing.T) {
 		},
 		contacts: map[int64]*query.PersonSummary{
 			11: {ID: 11, ActivityCount: 0},
-			12: {ID: 12, DisplayName: "Zoë", ActivityCount: 3, FirstAt: now, LastAt: now},
+			12: {ID: 12, ActivityCount: 3, FirstAt: now, LastAt: now},
 		},
 	}
 

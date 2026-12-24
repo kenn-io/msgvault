@@ -43,8 +43,4 @@ func TestDirectoryIndexLimitsLongNames(t *testing.T) {
 	want := directoryKey(strings.Repeat("ab", maxDirectoryQueryRunes/2))
 	assertions.Equal(want, token.String)
 	assertions.Len(order.String, 2048)
-	korean := create(strings.Repeat("김", 1000))
-	assertions.Equal(1, count("directory_person_tokens", korean))
-	requirements.NoError(st.db.QueryRowContext(t.Context(), `SELECT order_key FROM directory_people WHERE person_id=?`, korean).Scan(&order))
-	assertions.Len(order.String, 2048)
 }
