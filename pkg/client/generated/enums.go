@@ -193,6 +193,41 @@ func (c CardDAVAccountRequestProvider) Validate() error {
 	}
 }
 
+type CardDAVBookResponsePublishPolicy string
+
+const (
+	CardDAVBookResponsePublishPolicyAll    CardDAVBookResponsePublishPolicy = "all"
+	CardDAVBookResponsePublishPolicyManual CardDAVBookResponsePublishPolicy = "manual"
+)
+
+// Validate checks if the CardDAVBookResponsePublishPolicy value is valid
+func (c CardDAVBookResponsePublishPolicy) Validate() error {
+	switch c {
+	case CardDAVBookResponsePublishPolicyAll, CardDAVBookResponsePublishPolicyManual:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid CardDAVBookResponsePublishPolicy value, got: %v", c))
+	}
+}
+
+// CardDAVBookRolesRequestPublishPolicy all publishes every eligible saved person on each sync and requires write_target; manual publishes only people you choose. Omit to keep the current write target’s policy. A book that stops being the write target returns to manual.
+type CardDAVBookRolesRequestPublishPolicy string
+
+const (
+	CardDAVBookRolesRequestPublishPolicyAll    CardDAVBookRolesRequestPublishPolicy = "all"
+	CardDAVBookRolesRequestPublishPolicyManual CardDAVBookRolesRequestPublishPolicy = "manual"
+)
+
+// Validate checks if the CardDAVBookRolesRequestPublishPolicy value is valid
+func (c CardDAVBookRolesRequestPublishPolicy) Validate() error {
+	switch c {
+	case CardDAVBookRolesRequestPublishPolicyAll, CardDAVBookRolesRequestPublishPolicyManual:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid CardDAVBookRolesRequestPublishPolicy value, got: %v", c))
+	}
+}
+
 type CardDAVConflictDetailResponseResolution string
 
 const (

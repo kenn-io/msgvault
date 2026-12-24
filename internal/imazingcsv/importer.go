@@ -7,12 +7,15 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"maps"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"go.kenn.io/msgvault/internal/identityops"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -125,6 +128,13 @@ func (importer *Importer) ImportPath(ctx context.Context, path string) (summary 
 	source, err := importer.store.GetOrCreateSource(SourceType, owner.Value)
 	if err != nil {
 		return Summary{}, fmt.Errorf("get iMazing CSV source: %w", err)
+	}
+	if owner.Kind != identityOpaque {
+		signal := "account-identifier"
+		if owner.Kind == identityPhone {
+			signal = "phone-e164"
+		}
+		identityops.ConfirmDefaultIdentity(ctx, io.Discard, importer.store, source.ID, owner.Value, owner.Value, signal, slog.Default())
 	}
 	syncID, err := importer.store.StartSyncContext(ctx, source.ID, "full")
 	if err != nil {

@@ -21,7 +21,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
-	"go.kenn.io/msgvault/internal/beeper"
+	"go.kenn.io/msgvault/internal/beeper/desktop"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/opserr"
 	"go.kenn.io/msgvault/internal/store"
@@ -164,7 +164,7 @@ func TestBeeperClosedDesktopCLIHint(t *testing.T) {
 	cfg.Analytics.AutoBuildCache = false
 	cfg.Beeper.URL = srv.URL
 	cfg.Beeper.RateLimitQPS = 1000
-	require.NoError(t, beeper.SaveToken(cfg.TokensDir(), "synthetic"))
+	require.NoError(t, desktop.SaveToken(cfg.TokensDir(), "synthetic"))
 	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
 	_, err := st.GetOrCreateSource(sourceTypeBeeper, "signal")
 	require.NoError(t, err)

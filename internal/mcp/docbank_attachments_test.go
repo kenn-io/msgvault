@@ -14,6 +14,7 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/querydialect"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
@@ -47,7 +48,7 @@ func TestAttachmentDocbankViewsThroughDaemon(t *testing.T) {
 	require.NoError(f.Store.RecordDocbankAttachment(t.Context(), "destination", store.DocbankAttachmentDelivery{ContentHash: hash}, store.DocbankAttachmentRef{NodeID: 8, VersionID: "version"}, ""))
 	engine := query.NewSQLiteEngine(f.Store.DB())
 	if f.Store.IsPostgreSQL() {
-		engine = query.NewEngineWithDialect(f.Store.DB(), query.PostgreSQLQueryDialect{})
+		engine = query.NewEngineWithDialect(f.Store.DB(), querydialect.PostgreSQL{})
 	}
 	daemon := httptest.NewServer(api.NewServerWithOptions(api.ServerOptions{Config: cfg, Store: f.Store, Engine: engine, Logger: slog.New(slog.DiscardHandler)}).Router())
 	defer daemon.Close()

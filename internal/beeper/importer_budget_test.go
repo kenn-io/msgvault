@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"net/http/httptest"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,11 +18,12 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/beepertest"
 )
 
 // budgetTestChat builds a single-network chat with n messages starting at base.
-func budgetTestChat(id string, n int, base time.Time) *fakeChat {
-	ch := &fakeChat{
+func budgetTestChat(id string, n int, base time.Time) *beepertest.Chat {
+	ch := &beepertest.Chat{
 		ID: id, AccountID: "signal", Network: "Signal", Title: id, Type: "single",
 		Participants: []map[string]any{
 			{"id": "@me:beeper.local", "fullName": "Test User", "isSelf": true},
@@ -31,7 +31,7 @@ func budgetTestChat(id string, n int, base time.Time) *fakeChat {
 		},
 	}
 	for i := range n {
-		ch.Msgs = append(ch.Msgs, fakeMsg{
+		ch.Msgs = append(ch.Msgs, beepertest.Message{
 			ID: id + "-" + strconv.Itoa(i), SortKey: i,
 			Timestamp: base.Add(time.Duration(i) * time.Minute),
 			Text:      "msg " + strconv.Itoa(i),
@@ -42,11 +42,11 @@ func budgetTestChat(id string, n int, base time.Time) *fakeChat {
 	return ch
 }
 
-func stopAfterMessagePages(f *fakeBeeper, n int) func() bool {
+func stopAfterMessagePages(f *beepertest.Server, n int) func() bool {
 	return func() bool {
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		return f.pagesServed >= n
+		f.Mu.Lock()
+		defer f.Mu.Unlock()
+		return f.PagesServed >= n
 	}
 }
 
@@ -62,10 +62,10 @@ func TestImportStopsAtChatBoundaryAndHoldsWatermark(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	base := time.Now().Add(-30 * 24 * time.Hour).UTC().Truncate(time.Second)
-	f := newFakeBeeper(t)
-	f.addChat(budgetTestChat("!one:beeper.local", 5, base))
-	f.addChat(budgetTestChat("!two:beeper.local", 5, base.Add(time.Hour)))
-	f.addChat(budgetTestChat("!three:beeper.local", 5, base.Add(2*time.Hour)))
+	f := beepertest.New(t)
+	f.AddChat(budgetTestChat("!one:beeper.local", 5, base))
+	f.AddChat(budgetTestChat("!two:beeper.local", 5, base.Add(time.Hour)))
+	f.AddChat(budgetTestChat("!three:beeper.local", 5, base.Add(2*time.Hour)))
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 
@@ -100,15 +100,15 @@ func TestImportStopsAtChatBoundaryAndHoldsWatermark(t *testing.T) {
 
 func TestImportResumesAfterMixedMediaFailures(t *testing.T) {
 	t.Parallel()
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	chat := mediaChat()
 	chat.Msgs[0].Attachments = append(chat.Msgs[0].Attachments, map[string]any{
 		"id": "mxc://beeper.local/transient", "type": "img", "mimeType": "image/png", "fileName": "other.png",
 	})
-	f.addChat(chat)
-	f.addChat(budgetTestChat("!later:beeper.local", 1, chat.LastActivity.Add(time.Hour)))
-	f.setAssetError("mxc://beeper.local/photo1", http.StatusBadGateway, `{"message":"Media no longer exists","code":"SERVE_ASSET_ERROR"}`)
-	f.setAssetError("mxc://beeper.local/transient", http.StatusBadGateway, `{"message":"temporary failure"}`)
+	f.AddChat(chat)
+	f.AddChat(budgetTestChat("!later:beeper.local", 1, chat.LastActivity.Add(time.Hour)))
+	f.SetAssetError("mxc://beeper.local/photo1", http.StatusBadGateway, `{"message":"Media no longer exists","code":"SERVE_ASSET_ERROR"}`)
+	f.SetAssetError("mxc://beeper.local/transient", http.StatusBadGateway, `{"message":"temporary failure"}`)
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 	opts := mediaImportOptions(t)
@@ -147,8 +147,8 @@ func TestStoppedImportUpdatesTouchedConversationStats(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
-	f := newFakeBeeper(t)
-	f.addChat(budgetTestChat("!stats:beeper.local", 50, time.Now().Add(-48*time.Hour)))
+	f := beepertest.New(t)
+	f.AddChat(budgetTestChat("!stats:beeper.local", 50, time.Now().Add(-48*time.Hour)))
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 	sum, err := imp.Import(t.Context(), ImportOptions{
@@ -175,9 +175,9 @@ func TestImportStopDuringConversationStatsCompletesSync(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				require := require.New(t)
 				assert := assert.New(t)
-				f := newFakeBeeper(t)
+				f := beepertest.New(t)
 				chat := budgetTestChat("!stats-yield:beeper.local", 2, time.Now().Add(-24*time.Hour))
-				f.addChat(chat)
+				f.AddChat(chat)
 				imp, st := newHandlerTestImporter(t, f)
 				st.DB().SetMaxOpenConns(1)
 
@@ -219,7 +219,7 @@ func TestImportStopDuringConversationStatsCompletesSync(t *testing.T) {
 				END
 			`)
 				require.NoError(err)
-				f.appendMsg(chat.ID, fakeMsg{
+				f.AppendMsg(chat.ID, beepertest.Message{
 					ID: "!stats-yield:beeper.local-2", SortKey: 2,
 					Timestamp: time.Now().Add(-23 * time.Hour),
 					Text:      "new message",
@@ -289,14 +289,14 @@ func TestQuietRosterStatsBudgetExpiryCompletesMessageSync(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		require := require.New(t)
 		assertions := assert.New(t)
-		f := newFakeBeeper(t)
+		f := beepertest.New(t)
 		quiet := mediaChat()
-		f.addChat(quiet)
+		f.AddChat(quiet)
 		active := mediaChat()
 		active.ID = "!active-roster-stats:beeper.local"
 		active.LastActivity = time.Now().UTC()
 		active.Msgs = nil
-		f.addChat(active)
+		f.AddChat(active)
 		imp, st := newHandlerTestImporter(t, f)
 		st.DB().SetMaxOpenConns(1)
 		_, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal", NoMedia: true})
@@ -310,11 +310,11 @@ func TestQuietRosterStatsBudgetExpiryCompletesMessageSync(t *testing.T) {
 		require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT id FROM conversations
 		WHERE source_id = ? AND source_conversation_id = ?`), source.ID, quiet.ID).Scan(&conversationID))
 		require.NoError(st.SetConversationMetadata(conversationID, sql.NullString{String: "{}", Valid: true}))
-		f.mu.Lock()
+		f.Mu.Lock()
 		quiet.Participants = append(quiet.Participants, map[string]any{
 			"id": "@signal_bob:beeper.local", "fullName": "Bob",
 		})
-		f.mu.Unlock()
+		f.Mu.Unlock()
 
 		statsStarted := make(chan struct{})
 		var startOnce sync.Once
@@ -396,14 +396,14 @@ func TestQuietRosterRepairWritesOutlastProbeTimeout(t *testing.T) {
 	testutil.SkipIfPostgres(t, "uses a SQLite function to slow quiet-roster writes")
 	synctest.Test(t, func(t *testing.T) {
 		assertions, requirements := assert.New(t), require.New(t)
-		f := newFakeBeeper(t)
+		f := beepertest.New(t)
 		quiet := mediaChat()
-		f.addChat(quiet)
+		f.AddChat(quiet)
 		active := mediaChat()
 		active.ID = "!active-slow-roster:beeper.local"
 		active.LastActivity = time.Now().UTC()
 		active.Msgs = nil
-		f.addChat(active)
+		f.AddChat(active)
 		imp, st := newHandlerTestImporter(t, f)
 		st.DB().SetMaxOpenConns(1)
 		opts := ImportOptions{AccountID: "signal", NoMedia: true}
@@ -414,11 +414,11 @@ func TestQuietRosterRepairWritesOutlastProbeTimeout(t *testing.T) {
 		_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE conversations SET metadata = '{}'
 			WHERE source_id = ? AND source_conversation_id = ?`), source.ID, quiet.ID)
 		requirements.NoError(err)
-		f.mu.Lock()
+		f.Mu.Lock()
 		quiet.Participants = append(quiet.Participants, map[string]any{
 			"id": "@signal_bob:beeper.local", "fullName": "Bob",
 		})
-		f.mu.Unlock()
+		f.Mu.Unlock()
 
 		oldTimeout := routeProbeTimeout
 		routeProbeTimeout = 50 * time.Millisecond
@@ -465,7 +465,7 @@ func TestImportStopsBeforeStaleRederivationWhenBudgetIsSpent(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 
@@ -484,7 +484,7 @@ func TestImportStopsBeforeStaleRederivationWhenBudgetIsSpent(t *testing.T) {
 		`SELECT COUNT(*) FROM sync_runs WHERE source_id = ?`,
 	), src.ID).Scan(&runs))
 	assert.Zero(runs, "a stopped setup phase must not start a sync run")
-	assert.Empty(f.requests(), "a stopped setup phase must not call Beeper")
+	assert.Empty(f.Requests(), "a stopped setup phase must not call Beeper")
 }
 
 func TestImportStopsAtBackfillPageBoundary(t *testing.T) {
@@ -492,15 +492,15 @@ func TestImportStopsAtBackfillPageBoundary(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	base := time.Now().Add(-30 * 24 * time.Hour).UTC().Truncate(time.Second)
-	f := newFakeBeeper(t)
-	f.addChat(budgetTestChat("!big:beeper.local", 60, base))
+	f := beepertest.New(t)
+	f.AddChat(budgetTestChat("!big:beeper.local", 60, base))
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 
 	sum, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal", ShouldStop: stopAfterMessagePages(f, 1)})
 	require.NoError(err)
 	assert.True(sum.Stopped)
-	assert.Equal(f.pageSize, countBeeperMessages(t, imp), "stopped after one backfill page")
+	assert.Equal(f.PageSize, countBeeperMessages(t, imp), "stopped after one backfill page")
 
 	src, err := st.GetOrCreateSource("beeper", "signal")
 	require.NoError(err)
@@ -521,33 +521,33 @@ func TestImportStopsAfterIncrementalPageAndResumesFromCursor(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	base := time.Now().Add(-30 * 24 * time.Hour).UTC().Truncate(time.Second)
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	chat := budgetTestChat("!incremental:beeper.local", 2, base)
-	f.addChat(chat)
+	f.AddChat(chat)
 	imp, _, done := newTestImporter(t, f)
 	defer done()
 
 	_, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.NoError(err)
 	for i := range 6 {
-		f.appendMsg(chat.ID, fakeMsg{
+		f.AppendMsg(chat.ID, beepertest.Message{
 			ID: chat.ID + "-new-" + strconv.Itoa(i), SortKey: i + 2,
 			Timestamp: base.Add(time.Duration(i+2) * time.Minute),
 			Text:      "new message " + strconv.Itoa(i),
 			SenderID:  "@signal_ann:beeper.local", SenderName: "Ann",
 		})
 	}
-	f.pageSize = 2
-	f.resetRequests()
-	f.mu.Lock()
-	f.pagesServed = 0
-	f.mu.Unlock()
+	f.PageSize = 2
+	f.ResetRequests()
+	f.Mu.Lock()
+	f.PagesServed = 0
+	f.Mu.Unlock()
 
 	sum, err := imp.Import(t.Context(), ImportOptions{
 		AccountID: "signal", ShouldStop: func() bool {
-			f.mu.Lock()
-			defer f.mu.Unlock()
-			return f.pagesServed >= 1
+			f.Mu.Lock()
+			defer f.Mu.Unlock()
+			return f.PagesServed >= 1
 		},
 	})
 	require.NoError(err, "cooperative stop completes the scheduled run")
@@ -557,7 +557,7 @@ func TestImportStopsAfterIncrementalPageAndResumesFromCursor(t *testing.T) {
 	state := latestBeeperState(t, imp)
 	require.NotNil(state.Chats[chat.ID])
 	assert.Equal("3", state.Chats[chat.ID].Newest, "the page cursor is checkpointed before yielding")
-	assert.NotContains(strings.Join(f.requests(), "\n"), "direction=before",
+	assert.NotContains(strings.Join(f.Requests(), "\n"), "direction=before",
 		"a stopped incremental pass skips reconciliation")
 
 	sum, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
@@ -566,40 +566,27 @@ func TestImportStopsAfterIncrementalPageAndResumesFromCursor(t *testing.T) {
 	assert.Equal(8, countBeeperMessages(t, imp), "the next run resumes after the checkpointed page")
 }
 
-// handlerTransport serves requests in process, so a synctest bubble sees a
-// blocked provider request as durably blocked and advances its fake clock.
-type handlerTransport http.HandlerFunc
-
-func (h handlerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	rec := httptest.NewRecorder()
-	h(rec, r)
-	if err := r.Context().Err(); err != nil {
-		return nil, err
-	}
-	return rec.Result(), nil
-}
-
 func TestImportBudgetCancelsBlockedMessagePageAndResumes(t *testing.T) {
 	t.Parallel()
 	base := time.Now().Add(-time.Hour).UTC().Truncate(time.Second)
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	chat := budgetTestChat("!deadline:beeper.local", 2, base)
-	f.addChat(chat)
+	f.AddChat(chat)
 	imp, st := newHandlerTestImporter(t, f)
 	first, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.NoError(t, err)
-	f.mu.Lock()
+	f.Mu.Lock()
 	chat.Participants = append(chat.Participants, map[string]any{"id": "@signal_added:beeper.local"})
-	f.mu.Unlock()
-	f.appendMsg(chat.ID, fakeMsg{
+	f.Mu.Unlock()
+	f.AppendMsg(chat.ID, beepertest.Message{
 		ID: chat.ID + "-new", SortKey: 2, Timestamp: base.Add(2 * time.Minute),
 		Text: "new message", SenderID: "@signal_ann:beeper.local", SenderName: "Ann",
 	})
 	started := make(chan struct{})
-	f.mu.Lock()
-	f.blockMessageListChatID = chat.ID
-	f.messageListStarted = started
-	f.mu.Unlock()
+	f.Mu.Lock()
+	f.BlockMessageListChatID = chat.ID
+	f.MessageListStarted = started
+	f.Mu.Unlock()
 
 	// The fake clock only moves once the import blocks, so setup time cannot spend the budget.
 	synctest.Test(t, func(t *testing.T) {
@@ -634,10 +621,10 @@ func TestImportBudgetCancelsBlockedMessagePageAndResumes(t *testing.T) {
 
 func TestImportMessageTurnSkipsTruncatedRosterDetail(t *testing.T) {
 	require, assert := require.New(t), assert.New(t)
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	chat := mediaGroupChat(4)
 	chat.ParticipantsTotalUnknown = true
-	f.addChat(chat)
+	f.AddChat(chat)
 	imp, st := newHandlerTestImporter(t, f)
 	t.Cleanup(func() { require.NoError(st.Close()) })
 	opts := mediaImportOptions(t)
@@ -650,9 +637,9 @@ func TestImportMessageTurnSkipsTruncatedRosterDetail(t *testing.T) {
 	state, err := LoadSyncState(run.CursorAfter.String)
 	require.NoError(err)
 	oldID := participantForBeeperUser(t, st, "@signal_member2:beeper.local")
-	f.mu.Lock()
+	f.Mu.Lock()
 	chat.Participants[3] = map[string]any{"id": "@signal_replacement:beeper.local"}
-	f.mu.Unlock()
+	f.Mu.Unlock()
 	work := state.Chats[chat.ID].RosterWork
 	require.True(work.Verified)
 	work.MemberFirst = false
@@ -662,9 +649,9 @@ func TestImportMessageTurnSkipsTruncatedRosterDetail(t *testing.T) {
 	require.NoError(err)
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE sync_runs SET cursor_after = ? WHERE id = ?`), blob, run.ID)
 	require.NoError(err)
-	f.appendMsg(chat.ID, fakeMsg{ID: "message-turn", SortKey: 10, Timestamp: time.Now(), SenderID: "@signal_member0:beeper.local", Text: "new"})
-	f.resetRequests()
-	f.blockChatGetFor(chat.ID)
+	f.AppendMsg(chat.ID, beepertest.Message{ID: "message-turn", SortKey: 10, Timestamp: time.Now(), SenderID: "@signal_member0:beeper.local", Text: "new"})
+	f.ResetRequests()
+	f.BlockChatGetFor(chat.ID)
 	imp = NewImporter(st, imp.client)
 	synctest.Test(t, func(t *testing.T) {
 		opts.StopAt = time.Now().Add(2 * time.Second)
@@ -672,16 +659,16 @@ func TestImportMessageTurnSkipsTruncatedRosterDetail(t *testing.T) {
 		require.NoError(err)
 		assert.False(sum.Stopped)
 	})
-	for _, request := range f.requests() {
+	for _, request := range f.Requests() {
 		assert.NotContains(request, "/v1/chats/"+chat.ID+"?", "message turn fetched chat detail")
 	}
 	var messages int
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages WHERE source_message_id = 'message-turn'`).Scan(&messages))
 	assert.Equal(1, messages)
 
-	f.mu.Lock()
-	f.blockChatGetID = ""
-	f.mu.Unlock()
+	f.Mu.Lock()
+	f.BlockChatGetID = ""
+	f.Mu.Unlock()
 	imp = NewImporter(st, imp.client)
 	opts.StopAt = time.Time{}
 	_, err = imp.Import(t.Context(), opts)
@@ -712,31 +699,31 @@ func TestImportStopsAfterReconcilePage(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	base := time.Now().Add(-time.Hour).UTC().Truncate(time.Second)
-	f := newFakeBeeper(t)
-	f.pageSize = 2
+	f := beepertest.New(t)
+	f.PageSize = 2
 	chat := budgetTestChat("!reconcile:beeper.local", 8, base)
-	f.addChat(chat)
+	f.AddChat(chat)
 	imp, _, done := newTestImporter(t, f)
 	defer done()
 
 	_, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.NoError(err)
-	f.resetRequests()
-	f.mu.Lock()
-	f.pagesServed = 0
-	f.mu.Unlock()
+	f.ResetRequests()
+	f.Mu.Lock()
+	f.PagesServed = 0
+	f.Mu.Unlock()
 
 	sum, err := imp.Import(t.Context(), ImportOptions{
 		AccountID: "signal", ShouldStop: func() bool {
-			f.mu.Lock()
-			defer f.mu.Unlock()
-			return f.pagesServed >= 2
+			f.Mu.Lock()
+			defer f.Mu.Unlock()
+			return f.PagesServed >= 2
 		},
 	})
 	require.NoError(err)
 	assert.True(sum.Stopped, "reconciliation yields at its page boundary")
 	messagePages := 0
-	for _, req := range f.requests() {
+	for _, req := range f.Requests() {
 		if strings.HasSuffix(req, "/messages") || strings.Contains(req, "/messages?") {
 			messagePages++
 		}
@@ -749,17 +736,17 @@ func TestImportStopsChatEnumerationAtPageBoundary(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	base := time.Now().Add(-30 * 24 * time.Hour).UTC().Truncate(time.Second)
-	f := newFakeBeeper(t)
-	f.chatPageSize = 1
+	f := beepertest.New(t)
+	f.ChatPageSize = 1
 	for i := range 4 {
-		f.addChat(budgetTestChat("!enumerate"+strconv.Itoa(i)+":beeper.local", 2, base.Add(time.Duration(i)*time.Hour)))
+		f.AddChat(budgetTestChat("!enumerate"+strconv.Itoa(i)+":beeper.local", 2, base.Add(time.Duration(i)*time.Hour)))
 	}
 	imp, _, done := newTestImporter(t, f)
 	defer done()
 
 	sum, err := imp.Import(t.Context(), ImportOptions{
 		AccountID: "signal", ShouldStop: func() bool {
-			for _, request := range f.requests() {
+			for _, request := range f.Requests() {
 				if strings.HasPrefix(request, "/v1/chats/search?") {
 					return true
 				}
@@ -773,7 +760,7 @@ func TestImportStopsChatEnumerationAtPageBoundary(t *testing.T) {
 	assert.Zero(countBeeperMessages(t, imp))
 
 	searchPages := 0
-	for _, req := range f.requests() {
+	for _, req := range f.Requests() {
 		if strings.HasPrefix(req, "/v1/chats/search?") {
 			searchPages++
 		}
@@ -786,13 +773,13 @@ func TestImportResumesTailProbeAfterBudgetStop(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	base := time.Now().Add(-time.Hour).UTC().Truncate(time.Second)
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	chat := budgetTestChat("!tailprobe:beeper.local", 6, base)
 	chat.TailCountdown = true
 	for i := range chat.Msgs {
 		chat.Msgs[i].IsHidden = true
 	}
-	f.addChat(chat)
+	f.AddChat(chat)
 	imp, _, done := newTestImporter(t, f)
 	defer done()
 	oldInterval := tailScanInterval
@@ -804,14 +791,14 @@ func TestImportResumesTailProbeAfterBudgetStop(t *testing.T) {
 	state := latestBeeperState(t, imp)
 	require.True(state.Chats[chat.ID].Done)
 
-	f.mu.Lock()
-	f.pagesServed = 0
-	f.mu.Unlock()
+	f.Mu.Lock()
+	f.PagesServed = 0
+	f.Mu.Unlock()
 	sum, err := imp.Import(t.Context(), ImportOptions{
 		AccountID: "signal", ShouldStop: func() bool {
-			f.mu.Lock()
-			defer f.mu.Unlock()
-			return f.pagesServed >= 1
+			f.Mu.Lock()
+			defer f.Mu.Unlock()
+			return f.PagesServed >= 1
 		},
 	})
 	require.NoError(err)
@@ -841,27 +828,27 @@ func TestImportRunsTailsBeforeBackfill(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
 	now := time.Now().UTC().Truncate(time.Second)
-	f := newFakeBeeper(t)
-	f.chatPageSize = 10 // newest-activity-first listing, like the live API
+	f := beepertest.New(t)
+	f.ChatPageSize = 10 // newest-activity-first listing, like the live API
 	tail := budgetTestChat("!tailchat:beeper.local", 3, now.Add(-30*24*time.Hour))
-	f.addChat(tail)
+	f.AddChat(tail)
 	imp, _, done := newTestImporter(t, f)
 	defer done()
 	_, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.NoError(err, "first run finishes the tail chat's backfill")
 
-	f.appendMsg(tail.ID, fakeMsg{
+	f.AppendMsg(tail.ID, beepertest.Message{
 		ID: "!tailchat:beeper.local-new", SortKey: 100, Timestamp: now.Add(-3 * time.Hour),
 		Text: "new tail message", SenderID: "@signal_ann:beeper.local", SenderName: "Ann",
 	})
-	f.addChat(budgetTestChat("!backlog:beeper.local", 30, now.Add(-2*time.Hour)))
-	f.resetRequests()
+	f.AddChat(budgetTestChat("!backlog:beeper.local", 30, now.Add(-2*time.Hour)))
+	f.ResetRequests()
 
 	_, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.NoError(err)
 
 	tailAt, backlogAt := -1, -1
-	for i, req := range f.requests() {
+	for i, req := range f.Requests() {
 		if !strings.Contains(req, "/messages?") {
 			continue
 		}
@@ -879,7 +866,7 @@ func TestImportRunsTailsBeforeBackfill(t *testing.T) {
 
 // serial: changes tailScanInterval.
 func TestImportTailScanProgressesAcrossBudgetedRuns(t *testing.T) {
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	imp, st := newHandlerTestImporter(t, f)
 	synctest.Test(t, func(t *testing.T) {
 		require := require.New(t)
@@ -888,7 +875,7 @@ func TestImportTailScanProgressesAcrossBudgetedRuns(t *testing.T) {
 		t.Cleanup(func() { require.NoError(st.Close()) })
 		base := time.Now().Add(-40 * 24 * time.Hour).UTC().Truncate(time.Second)
 		for i := range 4 {
-			f.addChat(budgetTestChat("!quiet"+strconv.Itoa(i)+":beeper.local", 3, base.Add(time.Duration(i)*time.Hour)))
+			f.AddChat(budgetTestChat("!quiet"+strconv.Itoa(i)+":beeper.local", 3, base.Add(time.Duration(i)*time.Hour)))
 		}
 		_, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 		require.NoError(err, "first run finishes every chat and a tail scan")
@@ -937,10 +924,10 @@ func TestImportBudgetedCycleReachesEveryChat(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	base := time.Now().Add(-48 * time.Hour)
 	for _, id := range []string{"!first:beeper.local", "!second:beeper.local", "!third:beeper.local"} {
-		f.addChat(budgetTestChat(id, 2, base))
+		f.AddChat(budgetTestChat(id, 2, base))
 	}
 	imp, _, done := newTestImporter(t, f)
 	defer done()
@@ -953,7 +940,7 @@ func TestImportBudgetedCycleReachesEveryChat(t *testing.T) {
 		})
 		require.NoError(err)
 		if tick == 0 {
-			f.appendMsg("!first:beeper.local", fakeMsg{
+			f.AppendMsg("!first:beeper.local", beepertest.Message{
 				ID: "new-during-cycle", SortKey: 2, Timestamp: time.Now(),
 				Text: "new activity", SenderID: "@signal_ann:beeper.local", SenderName: "Ann",
 			})
@@ -991,10 +978,10 @@ func TestImportLateStopRecordsCheckpointAndCompletion(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		assert, require := assert.New(t), require.New(t)
-		f := newFakeBeeper(t)
+		f := beepertest.New(t)
 		chat := budgetTestChat("!late-stop:beeper.local", 2, time.Now().Add(-48*time.Hour))
-		f.addChat(chat)
-		f.addChat(budgetTestChat("!later-chat:beeper.local", 2, time.Now().Add(-72*time.Hour)))
+		f.AddChat(chat)
+		f.AddChat(budgetTestChat("!later-chat:beeper.local", 2, time.Now().Add(-72*time.Hour)))
 		imp, st := newHandlerTestImporter(t, f)
 		t.Cleanup(func() { require.NoError(st.Close()) })
 		sum, err := imp.Import(t.Context(), ImportOptions{
@@ -1065,16 +1052,16 @@ func TestConversationStatsContextUsesCallerBudget(t *testing.T) {
 
 func TestImportBudgetAtCompletedChatStillAdvancesCycle(t *testing.T) {
 	t.Parallel()
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	for _, id := range []string{"!one:beeper.local", "!two:beeper.local", "!three:beeper.local"} {
-		f.addChat(budgetTestChat(id, 2, time.Now().Add(-48*time.Hour)))
+		f.AddChat(budgetTestChat(id, 2, time.Now().Add(-48*time.Hour)))
 	}
 	imp, _, done := newTestImporter(t, f)
 	defer done()
 	for range 3 {
-		f.mu.Lock()
-		pages := f.pagesServed
-		f.mu.Unlock()
+		f.Mu.Lock()
+		pages := f.PagesServed
+		f.Mu.Unlock()
 		_, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal", ShouldStop: stopAfterMessagePages(f, pages+2)})
 		require.NoError(t, err)
 	}

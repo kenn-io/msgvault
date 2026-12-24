@@ -11,7 +11,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/beeper/desktop"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil/beepertest"
 )
 
 func TestImportAnchorMismatchFailsFast(t *testing.T) {
@@ -19,8 +21,8 @@ func TestImportAnchorMismatchFailsFast(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	f := newFakeBeeper(t)
-	f.addChat(e2eChat())
+	f := beepertest.New(t)
+	f.AddChat(e2eChat())
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 
@@ -37,7 +39,7 @@ func TestImportAnchorMismatchFailsFast(t *testing.T) {
 
 	// Simulate a reinstall/re-index: the anchor message ID now maps to a
 	// different message (timestamp changed).
-	ch := f.chat("!e2e:beeper.local")
+	ch := f.Chat("!e2e:beeper.local")
 	var anchorTimestamp time.Time
 	for i := range ch.Msgs {
 		if ch.Msgs[i].ID == state.Anchors[0].MessageID {
@@ -101,8 +103,8 @@ func TestImportAnchorLostMessageReanchors(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
 
-	f := newFakeBeeper(t)
-	f.addChat(e2eChat())
+	f := beepertest.New(t)
+	f.AddChat(e2eChat())
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 
@@ -120,7 +122,7 @@ func TestImportAnchorLostMessageReanchors(t *testing.T) {
 	// The anchor message is deleted for everyone (gone from the API) but its
 	// chat still exists: ordinary churn, not a reinstall — the sync must
 	// continue and not demand a re-add.
-	ch := f.chat("!e2e:beeper.local")
+	ch := f.Chat("!e2e:beeper.local")
 	for i := range ch.Msgs {
 		if ch.Msgs[i].ID == state.Anchors[0].MessageID {
 			ch.Msgs = append(ch.Msgs[:i], ch.Msgs[i+1:]...)
@@ -148,8 +150,8 @@ func TestRearmAnchorFallsBackToKnownChats(t *testing.T) {
 	// A quiet account can enumerate zero chats in a run; re-arming must fall
 	// back to chats known from prior runs or the reinstall guard would stay
 	// disabled until new activity happens to arrive.
-	f := newFakeBeeper(t)
-	f.addChat(e2eChat())
+	f := beepertest.New(t)
+	f.AddChat(e2eChat())
 	imp, _, done := newTestImporter(t, f)
 	defer done()
 
@@ -167,13 +169,13 @@ func TestVerifyAnchorsChatChurnVsReinstall(t *testing.T) {
 	// Two chats, anchors in both. Deleting one anchored chat is ordinary
 	// churn (the other anchor still verifies); losing every anchored chat is
 	// reinstall evidence and must block the account.
-	f := newFakeBeeper(t)
-	f.addChat(e2eChat())
+	f := beepertest.New(t)
+	f.AddChat(e2eChat())
 	base := time.Now().Add(-20 * 24 * time.Hour).UTC().Truncate(time.Second)
-	f.addChat(&fakeChat{
+	f.AddChat(&beepertest.Chat{
 		ID: "!second:beeper.local", AccountID: "signal", Network: "Signal", Title: "Second", Type: "single",
 		Participants: []map[string]any{{"id": "@me:beeper.local", "isSelf": true}},
-		Msgs: []fakeMsg{{ID: "s0", SortKey: 0, Timestamp: base, Text: "hello",
+		Msgs: []beepertest.Message{{ID: "s0", SortKey: 0, Timestamp: base, Text: "hello",
 			SenderID: "@signal_ann:beeper.local", SenderName: "Ann"}},
 		LastActivity: base,
 	})
@@ -193,16 +195,16 @@ func TestVerifyAnchorsChatChurnVsReinstall(t *testing.T) {
 
 	// Churn: the user deletes one anchored chat entirely — the sync must
 	// continue on the strength of the surviving anchor.
-	f.mu.Lock()
-	f.chats = f.chats[:1] // drop !second
-	f.mu.Unlock()
+	f.Mu.Lock()
+	f.Chats = f.Chats[:1] // drop !second
+	f.Mu.Unlock()
 	_, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.NoError(err, "deleting one anchored chat is churn, not a reinstall")
 
 	// Disconnect the account, then reconnect it without its old messages.
-	f.mu.Lock()
-	f.chats = nil
-	f.mu.Unlock()
+	f.Mu.Lock()
+	f.Chats = nil
+	f.Mu.Unlock()
 	_, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.ErrorIs(err, ErrAccountNotConnected)
 	require.Contains(err.Error(), "signal is not connected in Beeper")
@@ -211,7 +213,7 @@ func TestVerifyAnchorsChatChurnVsReinstall(t *testing.T) {
 	_, marked, err := st.GetArchiveMarker(t.Context(), key)
 	require.NoError(err)
 	require.False(marked)
-	f.addAccount(map[string]any{"accountID": "signal", "network": "Signal"})
+	f.AddAccount(map[string]any{"accountID": "signal", "network": "Signal"})
 	_, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.Error(err)
 	require.Contains(err.Error(), "sync-beeper reanchor")
@@ -225,8 +227,8 @@ func TestVerifyAnchorsZeroAnchorsFallsBackToArchivedSample(t *testing.T) {
 	// A run can legitimately complete with zero anchors (all lost to churn,
 	// re-arm failed). The guard must not lapse: the next run verifies against
 	// recently archived messages instead.
-	f := newFakeBeeper(t)
-	f.addChat(e2eChat())
+	f := beepertest.New(t)
+	f.AddChat(e2eChat())
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 
@@ -262,7 +264,7 @@ func TestVerifyAnchorsZeroAnchorsFallsBackToArchivedSample(t *testing.T) {
 	syncID, err = st.StartSync(src.ID, "beeper")
 	require.NoError(err)
 	require.NoError(st.CompleteSync(syncID, blob))
-	ch := f.chat("!e2e:beeper.local")
+	ch := f.Chat("!e2e:beeper.local")
 	for i := range ch.Msgs {
 		ch.Msgs[i].Timestamp = ch.Msgs[i].Timestamp.Add(2 * time.Hour)
 	}
@@ -274,7 +276,7 @@ func TestVerifyAnchorsZeroAnchorsFallsBackToArchivedSample(t *testing.T) {
 
 // reassignFirstAnchor imports the e2e chat and then shifts the first anchor
 // message's timestamp, as a Beeper reinstall would.
-func reassignFirstAnchor(t *testing.T, f *fakeBeeper, imp *Importer, st *store.Store) int64 {
+func reassignFirstAnchor(t *testing.T, f *beepertest.Server, imp *Importer, st *store.Store) int64 {
 	t.Helper()
 	_, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.NoError(t, err)
@@ -285,7 +287,7 @@ func reassignFirstAnchor(t *testing.T, f *fakeBeeper, imp *Importer, st *store.S
 	state, err := LoadSyncState(run.CursorAfter.String)
 	require.NoError(t, err)
 	require.NotEmpty(t, state.Anchors)
-	ch := f.chat("!e2e:beeper.local")
+	ch := f.Chat("!e2e:beeper.local")
 	for i := range ch.Msgs {
 		if ch.Msgs[i].ID == state.Anchors[0].MessageID {
 			ch.Msgs[i].Timestamp = ch.Msgs[i].Timestamp.Add(time.Hour)
@@ -297,8 +299,8 @@ func reassignFirstAnchor(t *testing.T, f *fakeBeeper, imp *Importer, st *store.S
 func TestImportRecoversAfterAnchorRepair(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
-	f := newFakeBeeper(t)
-	f.addChat(e2eChat())
+	f := beepertest.New(t)
+	f.AddChat(e2eChat())
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 	sourceID := reassignFirstAnchor(t, f, imp, st)
@@ -309,8 +311,8 @@ func TestImportRecoversAfterAnchorRepair(t *testing.T) {
 	require.NoError(err)
 	state, err := LoadSyncState(run.CursorAfter.String)
 	require.NoError(err)
-	for i := range f.chat("!e2e:beeper.local").Msgs {
-		m := &f.chat("!e2e:beeper.local").Msgs[i]
+	for i := range f.Chat("!e2e:beeper.local").Msgs {
+		m := &f.Chat("!e2e:beeper.local").Msgs[i]
 		if m.ID == state.Anchors[0].MessageID {
 			m.Timestamp = state.Anchors[0].Timestamp
 		}
@@ -323,9 +325,9 @@ func TestFullImportRecoversUnreadableProgressAndVerifiesArchive(t *testing.T) {
 	for _, checkpoint := range []bool{false, true} {
 		t.Run(fmt.Sprintf("checkpoint=%t", checkpoint), func(t *testing.T) {
 			assert, require := assert.New(t), require.New(t)
-			f := newFakeBeeper(t)
+			f := beepertest.New(t)
 			chat := e2eChat()
-			f.addChat(chat)
+			f.AddChat(chat)
 			imp, st, done := newTestImporter(t, f)
 			defer done()
 			sum, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal", NoMedia: true})
@@ -360,8 +362,8 @@ func TestFullImportRecoversUnreadableProgressAndVerifiesArchive(t *testing.T) {
 
 func TestImportMissingAnchorsAfterAccountLookupFailure(t *testing.T) {
 	t.Parallel()
-	f := newFakeBeeper(t)
-	f.addChat(e2eChat())
+	f := beepertest.New(t)
+	f.AddChat(e2eChat())
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 	opts := ImportOptions{AccountID: "signal"}
@@ -370,12 +372,12 @@ func TestImportMissingAnchorsAfterAccountLookupFailure(t *testing.T) {
 	src, err := st.GetOrCreateSource("beeper", "signal")
 	require.NoError(t, err)
 
-	f.mu.Lock()
-	f.chats = nil
-	f.mu.Unlock()
-	f.setAccountsFailure(true)
+	f.Mu.Lock()
+	f.Chats = nil
+	f.Mu.Unlock()
+	f.SetAccountsFailure(true)
 	_, err = imp.Import(t.Context(), opts)
-	require.ErrorIs(t, err, ErrUnauthorized)
+	require.ErrorIs(t, err, desktop.ErrUnauthorized)
 	_, marked, err := st.GetArchiveMarker(t.Context(), store.BeeperReanchorMarkerKey(src.ID))
 	require.NoError(t, err)
 	assert.False(t, marked)

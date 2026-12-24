@@ -12,6 +12,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/tui/actions"
+	"go.kenn.io/msgvault/internal/tui/tuitest"
 )
 
 // TestFooterPositionDisplay verifies footer position indicator in message list view.
@@ -253,7 +255,7 @@ func TestHeaderShowsTitleBar(t *testing.T) {
 
 			require.GreaterOrEqual(t, len(lines), 2, "expected at least 2 header lines")
 
-			titleText := stripANSI(lines[0])
+			titleText := tuitest.StripANSI(lines[0])
 			assert.Contains(titleText, "msgvault", "title bar")
 			if tt.wantVersion {
 				assert.Contains(titleText, tt.wantText, "title bar version")
@@ -605,7 +607,7 @@ func TestListIDRenderingSanitizesTerminalControls(t *testing.T) {
 	table := model.aggregateTableView()
 	assert.NotContains(table, "\x1b[2J")
 	assert.NotContains(table, "\u009b")
-	assert.Contains(stripANSI(table), wantListID)
+	assert.Contains(tuitest.StripANSI(table), wantListID)
 	assert.Equal(rawListID, model.rows[0].Key, "rendering must preserve the raw drill key")
 
 	model.level = levelDrillDown
@@ -769,7 +771,7 @@ func TestListsViewRendersDistinctHeaderAndBreadcrumb(t *testing.T) {
 		WithViewType(query.ViewLists).
 		Build()
 
-	view := stripANSI(model.renderView())
+	view := tuitest.StripANSI(model.renderView())
 
 	assert.Contains(t, view, "List ID")
 	assert.Equal(t, "LI", viewTypePrefix(query.ViewLists))
@@ -890,10 +892,15 @@ func TestBuildDetailLinesSanitizesMultilineBody(t *testing.T) {
 	assert := assert.New(t)
 	model := NewBuilder().WithSize(80, 24).Build()
 	model.messageDetail = &query.MessageDetail{
+		Subject:  "re\u202eport",
+		From:     []query.Address{{Name: "A\u202ena", Email: "ana@example.org"}},
 		BodyText: "first line\n\x1b]52;c;evil\x07second line\u009b",
 	}
 
 	output := strings.Join(model.buildDetailLines(), "\n")
+	assert.NotContains(output, "\u202e")
+	assert.Contains(output, "report")
+	assert.Contains(output, "Ana")
 	assert.Contains(output, "first line\nsecond line")
 	assert.NotContains(output, "\x1b")
 	assert.NotContains(output, "\x07")
@@ -906,7 +913,7 @@ func TestBuildDetailLinesSanitizesMultilineBody(t *testing.T) {
 // Note: This test mutates the global lipgloss color profile. Do not add t.Parallel().
 func TestModalCompositingPreservesANSI(t *testing.T) {
 	assert := assert.New(t)
-	forceColorProfile(t)
+	tuitest.ForceColorProfile(t)
 
 	model := NewBuilder().
 		WithRows(
@@ -972,7 +979,7 @@ func TestExportAttachmentsModal(t *testing.T) {
 	// Should have all attachments selected by default
 	assert.Len(m.exportSelection, 2)
 	assert.True(m.exportSelection[0] && m.exportSelection[1], "expected all attachments to be selected by default")
-	modal := stripANSI(m.renderExportAttachmentsModal())
+	modal := tuitest.StripANSI(m.renderExportAttachmentsModal())
 	assert.Contains(modal, "[d] Download")
 	assert.Contains(modal, "[o] Open")
 	assert.Contains(modal, "[Enter] Export zip")
@@ -1021,7 +1028,7 @@ func TestAttachmentActionResultOpensResultModal(t *testing.T) {
 	model := NewBuilder().WithLevel(levelMessageDetail).Build()
 	model.loading = true
 
-	m := sendMsg(t, model, ExportResultMsg{
+	m := sendMsg(t, model, actions.ExportResultMsg{
 		Title:  "Download Complete",
 		Result: "Saved to /tmp/invoice.pdf",
 	})
@@ -1030,7 +1037,7 @@ func TestAttachmentActionResultOpensResultModal(t *testing.T) {
 	assert.Equal("Download Complete", m.modalResultTitle)
 	assert.Equal("Saved to /tmp/invoice.pdf", m.modalResult)
 	assert.False(m.loading)
-	view := stripANSI(m.renderExportResultModal())
+	view := tuitest.StripANSI(m.renderExportResultModal())
 	assert.Contains(view, "Download Complete")
 	assert.Contains(view, "/tmp/invoice.pdf")
 }
@@ -1145,7 +1152,7 @@ func TestHeaderUpdateNoticeNamesUpgradeCommand(t *testing.T) {
 			model := NewBuilder().WithSize(140, 24).WithDistribution(tc.distribution).Build()
 			updated, _ := model.Update(updateCheckMsg{version: "v2.0.0"})
 
-			title := stripANSI(asModel(t, updated).buildTitleBar())
+			title := tuitest.StripANSI(asModel(t, updated).buildTitleBar())
 
 			assert.Contains(t, title, tc.want)
 			assert.NotContains(t, title, tc.notWant)
@@ -1184,11 +1191,11 @@ func TestEmptyArchiveSourceSetup(t *testing.T) {
 			t.Run(fmt.Sprintf("%s/%dx%d", tt.name, size.width, size.height), func(t *testing.T) {
 				model := NewBuilder().WithSize(size.width, size.height).Build()
 				model.loading = false
-				noData := stripANSI(model.aggregateTableView())
+				noData := tuitest.StripANSI(model.aggregateTableView())
 				assert.Contains(t, noData, "No data")
 				updated, _ := model.Update(tt.message)
 				model = asModel(t, updated)
-				view := stripANSI(model.aggregateTableView())
+				view := tuitest.StripANSI(model.aggregateTableView())
 				for _, want := range tt.want {
 					assert.Contains(t, view, want)
 				}
@@ -1201,10 +1208,10 @@ func TestEmptyArchiveSourceSetup(t *testing.T) {
 		t.Run(fmt.Sprintf("short terminal keeps the command and height/%dx%d", size.width, size.height), func(t *testing.T) {
 			model := NewBuilder().WithSize(size.width, size.height).Build()
 			model.loading = false
-			noData := stripANSI(model.aggregateTableView())
+			noData := tuitest.StripANSI(model.aggregateTableView())
 			updated, _ := model.Update(accountsLoadedMsg{})
 			model = asModel(t, updated)
-			view := stripANSI(model.aggregateTableView())
+			view := tuitest.StripANSI(model.aggregateTableView())
 			assert.Contains(t, strings.Join(strings.Fields(view), " "), "msgvault add-account <email>")
 			assert.Contains(t, view, "web UI")
 			assert.Equal(t, strings.Count(noData, "\n"), strings.Count(view, "\n"))

@@ -17,16 +17,18 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
+	"go.kenn.io/msgvault/internal/beeper/wire"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil/beepertest"
 )
 
 func TestAttachmentMetadataPreservesSharedURLAndBoundsSourceTranscript(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	longTranscript := strings.Repeat("あ", 11_000) + "x"
-	m := &Message{
-		Type: typeImage, Text: "https://example.com/shared", Attachments: []Attachment{{
-			IsVoiceNote: true, Transcription: &Transcription{Transcription: longTranscript},
+	m := &wire.Message{
+		Type: typeImage, Text: "https://example.com/shared", Attachments: []wire.Attachment{{
+			IsVoiceNote: true, Transcription: &wire.Transcription{Transcription: longTranscript},
 		}},
 	}
 	var metadata struct {
@@ -46,14 +48,14 @@ func TestAttachmentMetadataPreservesSharedURLAndBoundsSourceTranscript(t *testin
 	assert.Equal(0, len([]byte(metadata.SourceTranscript.Text))%3)
 	assert.Contains(bodyText(m), longTranscript)
 
-	exact := &Attachment{Transcription: &Transcription{Transcription: strings.Repeat("é", 16_384)}}
+	exact := &wire.Attachment{Transcription: &wire.Transcription{Transcription: strings.Repeat("é", 16_384)}}
 	var exactMetadata struct {
 		SourceTranscript struct {
 			Text      string `json:"text"`
 			Truncated bool   `json:"truncated"`
 		} `json:"source_transcript"`
 	}
-	exactMetadataJSON := attachmentMetadataJSON(&Message{Attachments: []Attachment{{}}}, exact)
+	exactMetadataJSON := attachmentMetadataJSON(&wire.Message{Attachments: []wire.Attachment{{}}}, exact)
 	require.NoError(t, json.Unmarshal([]byte(exactMetadataJSON), &exactMetadata))
 	assert.Len([]byte(exactMetadata.SourceTranscript.Text), maxSourceTranscriptMetadataBytes)
 	assert.False(exactMetadata.SourceTranscript.Truncated)
@@ -63,9 +65,9 @@ func TestAttachmentMetadataPreservesSharedURLAndBoundsSourceTranscript(t *testin
 
 func TestAttachmentMetadataEmptyAndTranscriptAbsentStayNull(t *testing.T) {
 	t.Parallel()
-	assert.Empty(t, attachmentMetadataJSON(&Message{Type: typeImage, Attachments: []Attachment{{}}}, &Attachment{}))
+	assert.Empty(t, attachmentMetadataJSON(&wire.Message{Type: typeImage, Attachments: []wire.Attachment{{}}}, &wire.Attachment{}))
 	assert.JSONEq(t, `{"shared_url":"https://example.com"}`, attachmentMetadataJSON(
-		&Message{Text: "https://example.com", Attachments: []Attachment{{}}}, &Attachment{}))
+		&wire.Message{Text: "https://example.com", Attachments: []wire.Attachment{{}}}, &wire.Attachment{}))
 }
 
 func TestImportAndRepairPreserveAttachmentTranscriptMetadata(t *testing.T) {
@@ -73,10 +75,10 @@ func TestImportAndRepairPreserveAttachmentTranscriptMetadata(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	ch := mediaTranscriptChat()
-	f.addChat(ch)
-	f.setAsset("mxc://beeper.local/voice1", []byte("voice bytes"))
+	f.AddChat(ch)
+	f.SetAsset("mxc://beeper.local/voice1", []byte("voice bytes"))
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 
@@ -120,7 +122,7 @@ func TestImportAndRepairPreserveAttachmentTranscriptMetadata(t *testing.T) {
 	assert.Empty(metadata)
 }
 
-func mediaTranscriptChat() *fakeChat {
+func mediaTranscriptChat() *beepertest.Chat {
 	ch := mediaChat()
 	ch.ID = "!transcript:beeper.local"
 	ch.Msgs[0].ID = "voice1"
@@ -136,15 +138,15 @@ func mediaTranscriptChat() *fakeChat {
 
 // mediaChat builds a chat with one image message whose asset may or may not
 // be present on the fake server.
-func mediaChat() *fakeChat {
+func mediaChat() *beepertest.Chat {
 	base := time.Now().Add(-30 * 24 * time.Hour).UTC().Truncate(time.Second)
-	return &fakeChat{
+	return &beepertest.Chat{
 		ID: "!media:beeper.local", AccountID: "signal", Network: "Signal", Title: "Media", Type: "single",
 		Participants: []map[string]any{
 			{"id": "@me:beeper.local", "fullName": "Test User", "isSelf": true},
 			{"id": "@signal_ann:beeper.local", "fullName": "Ann"},
 		},
-		Msgs: []fakeMsg{{
+		Msgs: []beepertest.Message{{
 			ID: "p0", SortKey: 0, Timestamp: base, Type: "IMAGE",
 			SenderID: "@signal_ann:beeper.local", SenderName: "Ann",
 			Attachments: []map[string]any{{
@@ -159,10 +161,10 @@ func mediaChat() *fakeChat {
 
 // addFillerMessages appends plain text messages that persist at the source,
 // so verification sampling can distinguish single-message churn from a wipe.
-func addFillerMessages(ch *fakeChat, n int) {
+func addFillerMessages(ch *beepertest.Chat, n int) {
 	last := ch.Msgs[len(ch.Msgs)-1]
 	for i := range n {
-		ch.Msgs = append(ch.Msgs, fakeMsg{
+		ch.Msgs = append(ch.Msgs, beepertest.Message{
 			ID: "fill" + strconv.Itoa(i), SortKey: last.SortKey + 1 + i,
 			Timestamp: last.Timestamp.Add(time.Duration(i+1) * time.Minute),
 			Text:      "filler", SenderID: "@signal_ann:beeper.local", SenderName: "Ann",
@@ -181,11 +183,11 @@ func TestImportDownloadsAttachment(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	ch := mediaChat()
 	ch.Msgs[0].Attachments[0]["transcription"] = map[string]any{"transcription": "stored words"}
-	f.addChat(ch)
-	f.setAsset("mxc://beeper.local/photo1", []byte("hello bytes"))
+	f.AddChat(ch)
+	f.SetAsset("mxc://beeper.local/photo1", []byte("hello bytes"))
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 
@@ -219,7 +221,7 @@ func TestImportDownloadsAttachment(t *testing.T) {
 
 	// Re-running does not duplicate rows — and does not re-download media the
 	// message already has (re-persists must reuse the stored attachment).
-	f.resetRequests()
+	f.ResetRequests()
 	_, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal", AttachmentsDir: opts.AttachmentsDir, Full: true})
 	require.NoError(err)
 	var attCount int
@@ -227,7 +229,7 @@ func TestImportDownloadsAttachment(t *testing.T) {
 		SELECT COUNT(*) FROM attachments a JOIN messages m ON m.id = a.message_id
 		WHERE m.source_message_id = ?`), "p0").Scan(&attCount))
 	assert.Equal(1, attCount)
-	for _, req := range f.requests() {
+	for _, req := range f.Requests() {
 		assert.NotContains(req, "/v1/assets/serve", "already-stored media must not be re-fetched: %s", req)
 	}
 
@@ -245,25 +247,25 @@ func TestSetBeeperAttachmentRoleUsesSourceSemantics(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		name       string
-		attachment Attachment
+		attachment wire.Attachment
 		isPreview  bool
 		wantRole   store.AttachmentRole
 		wantSource store.AttachmentRoleSource
 	}{
 		{
-			name: "shared media", attachment: Attachment{Type: beeperAttachmentTypeImage},
+			name: "shared media", attachment: wire.Attachment{Type: wire.AttachmentTypeImage},
 			wantRole: store.AttachmentRoleStandalone, wantSource: store.AttachmentRoleSourceImporterSemantics,
 		},
 		{
-			name: "sticker", attachment: Attachment{Type: beeperAttachmentTypeImage, IsSticker: true},
+			name: "sticker", attachment: wire.Attachment{Type: wire.AttachmentTypeImage, IsSticker: true},
 			wantRole: store.AttachmentRoleSticker, wantSource: store.AttachmentRoleSourceProviderExplicit,
 		},
 		{
-			name: "link preview", attachment: Attachment{Type: beeperAttachmentTypeImage}, isPreview: true,
+			name: "link preview", attachment: wire.Attachment{Type: wire.AttachmentTypeImage}, isPreview: true,
 			wantRole: store.AttachmentRolePreview, wantSource: store.AttachmentRoleSourceImporterSemantics,
 		},
 		{
-			name: "sticker wins over preview", attachment: Attachment{Type: beeperAttachmentTypeImage, IsSticker: true}, isPreview: true,
+			name: "sticker wins over preview", attachment: wire.Attachment{Type: wire.AttachmentTypeImage, IsSticker: true}, isPreview: true,
 			wantRole: store.AttachmentRoleSticker, wantSource: store.AttachmentRoleSourceProviderExplicit,
 		},
 	}
@@ -281,9 +283,9 @@ func TestPersistAttachmentsPreservesReusedMediaFields(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
-	f := newFakeBeeper(t)
-	f.addChat(mediaChat())
-	f.setAsset("mxc://beeper.local/photo1", []byte("photo bytes"))
+	f := beepertest.New(t)
+	f.AddChat(mediaChat())
+	f.SetAsset("mxc://beeper.local/photo1", []byte("photo bytes"))
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 
@@ -304,11 +306,11 @@ func TestPersistAttachmentsPreservesReusedMediaFields(t *testing.T) {
 	// the current payload does not authoritatively replace.
 	require.NoError(err)
 
-	imp.persistAttachments(t.Context(), 0, messageID, "chat", &Message{
-		Attachments: []Attachment{{
+	imp.persistAttachments(t.Context(), 0, messageID, "chat", &wire.Message{
+		Attachments: []wire.Attachment{{
 			ID: "mxc://beeper.local/photo1", Type: "audio", MimeType: "audio/ogg",
 			FileName: "voice.ogg", FileSize: 11,
-			Transcription: &Transcription{Transcription: "new words"},
+			Transcription: &wire.Transcription{Transcription: "new words"},
 		}},
 	}, opts, &ImportSummary{})
 	var filename, mimeType, mediaType, role, roleSource, metadata string
@@ -334,9 +336,9 @@ func TestImportMediaPolicySkipsWithoutFetching(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	f := newFakeBeeper(t)
-	f.addChat(mediaChat())
-	f.setAsset("mxc://beeper.local/photo1", []byte("must not be fetched"))
+	f := beepertest.New(t)
+	f.AddChat(mediaChat())
+	f.SetAsset("mxc://beeper.local/photo1", []byte("must not be fetched"))
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 
@@ -346,7 +348,7 @@ func TestImportMediaPolicySkipsWithoutFetching(t *testing.T) {
 	require.NoError(err)
 	assert.EqualValues(1, sum.AttachmentsSkipped)
 	assert.EqualValues(0, sum.AttachmentsPending)
-	for _, request := range f.requests() {
+	for _, request := range f.Requests() {
 		assert.NotContains(request, "/v1/assets/serve")
 	}
 
@@ -364,12 +366,12 @@ func TestImportMediaFailureLeavesMarkerAndBackfillRepairs(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	ch := mediaChat()
 	// Keep the original photo outside the next sync's reconciliation window.
 	ch.LastActivity = time.Now().Add(-time.Hour).UTC()
 	ch.Msgs[0].Attachments[0]["transcription"] = map[string]any{"transcription": "pending words"}
-	f.addChat(ch)
+	f.AddChat(ch)
 	// Asset intentionally missing: download fails, message still archives.
 	imp, st, done := newTestImporter(t, f)
 	defer done()
@@ -428,7 +430,7 @@ func TestImportMediaFailureLeavesMarkerAndBackfillRepairs(t *testing.T) {
 	require.NoError(err)
 
 	// The asset becomes available; backfill repairs the marker.
-	f.setAsset("mxc://beeper.local/photo1", []byte("late bytes"))
+	f.SetAsset("mxc://beeper.local/photo1", []byte("late bytes"))
 	bsum, err := imp.BackfillMedia(t.Context(), ImportOptions{
 		AccountID: "signal", AttachmentsDir: opts.AttachmentsDir,
 	})
@@ -470,20 +472,20 @@ func TestImportMediaFailureLeavesMarkerAndBackfillRepairs(t *testing.T) {
 	require.NoError(err)
 	assert.NotEmpty(state.Chats, "backfill-beeper-media must not clobber the sync baseline")
 	assert.NotEmpty(state.Anchors)
-	f.resetRequests()
+	f.ResetRequests()
 	_, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal", AttachmentsDir: opts.AttachmentsDir})
 	require.NoError(err)
-	for _, req := range f.requests() {
+	for _, req := range f.Requests() {
 		assert.NotContains(req, "direction=before", "sync after media backfill must stay incremental: %s", req)
 	}
 }
 
 func TestImportMediaFailureDoesNotHideOtherErrors(t *testing.T) {
 	t.Parallel()
-	f := newFakeBeeper(t)
-	f.addChat(mediaChat())
-	f.addChat(budgetTestChat("!failed:beeper.local", 1, time.Now().Add(-time.Hour)))
-	f.setMessageListFailure("!failed:beeper.local", true)
+	f := beepertest.New(t)
+	f.AddChat(mediaChat())
+	f.AddChat(budgetTestChat("!failed:beeper.local", 1, time.Now().Add(-time.Hour)))
+	f.SetMessageListFailure("!failed:beeper.local", true)
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 
@@ -499,8 +501,8 @@ func TestImportMediaFailureDoesNotHideOtherErrors(t *testing.T) {
 
 func TestImportMediaFailureWithFailedMarkerWriteHoldsFreshness(t *testing.T) {
 	t.Parallel()
-	f := newFakeBeeper(t)
-	f.addChat(mediaChat())
+	f := beepertest.New(t)
+	f.AddChat(mediaChat())
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 	failWrites(t, st, "attachments", "INSERT")
@@ -521,12 +523,12 @@ func TestImportMediaSizeCap(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	ch := mediaChat()
 	ch.Msgs[0].Attachments[0]["id"] = "mxc://beeper.local/huge1"
 	ch.Msgs[0].Attachments[0]["fileSize"] = 10 << 20
-	f.addChat(ch)
-	f.setAsset("mxc://beeper.local/huge1", []byte("would be huge"))
+	f.AddChat(ch)
+	f.SetAsset("mxc://beeper.local/huge1", []byte("would be huge"))
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 
@@ -562,7 +564,7 @@ func TestImportMediaSizeCapSaturatesReportedBytes(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	chat := mediaChat()
 	chat.Msgs[0].Attachments = append(chat.Msgs[0].Attachments,
 		map[string]any{
@@ -570,7 +572,7 @@ func TestImportMediaSizeCapSaturatesReportedBytes(t *testing.T) {
 			"fileName": "huge2.mp4", "fileSize": float64(int64(1) << 62),
 		})
 	chat.Msgs[0].Attachments[0]["fileSize"] = float64(int64(1) << 62)
-	f.addChat(chat)
+	f.AddChat(chat)
 	imp, _, done := newTestImporter(t, f)
 	defer done()
 
@@ -588,10 +590,10 @@ func TestImportMediaSizeCapClampsExtremeDeclaredSize(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	chat := mediaChat()
 	chat.Msgs[0].Attachments[0]["fileSize"] = float64((int64(1) << 62) + (int64(1) << 50))
-	f.addChat(chat)
+	f.AddChat(chat)
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 
@@ -621,11 +623,11 @@ func TestImportMediaSizeCapUndeclaredSize(t *testing.T) {
 
 	// fileSize is untrusted metadata: with none declared, the cap must still
 	// hold at download time (bounded reader), not after buffering the body.
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	ch := mediaChat()
 	delete(ch.Msgs[0].Attachments[0], "fileSize")
-	f.addChat(ch)
-	f.setAsset("mxc://beeper.local/photo1", make([]byte, 2<<20)) // 2 MiB body
+	f.AddChat(ch)
+	f.SetAsset("mxc://beeper.local/photo1", make([]byte, 2<<20)) // 2 MiB body
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 
@@ -670,7 +672,7 @@ func TestBackfillMediaCountsExistingSizeSkipOnceInMixedMessage(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	chat := mediaChat()
 	chat.Msgs[0].Attachments = append(chat.Msgs[0].Attachments,
 		map[string]any{
@@ -678,8 +680,8 @@ func TestBackfillMediaCountsExistingSizeSkipOnceInMixedMessage(t *testing.T) {
 			"fileName": "small.png", "fileSize": 5,
 		})
 	chat.Msgs[0].Attachments[0]["fileSize"] = 10 << 20
-	f.addChat(chat)
-	f.setAsset("mxc://beeper.local/small", []byte("small"))
+	f.AddChat(chat)
+	f.SetAsset("mxc://beeper.local/small", []byte("small"))
 	imp, _, done := newTestImporter(t, f)
 	defer done()
 
@@ -703,9 +705,9 @@ func TestImportNoMediaSkipsDownloadsEntirely(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	f := newFakeBeeper(t)
-	f.addChat(mediaChat())
-	f.setAsset("mxc://beeper.local/photo1", []byte("bytes"))
+	f := beepertest.New(t)
+	f.AddChat(mediaChat())
+	f.SetAsset("mxc://beeper.local/photo1", []byte("bytes"))
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 
@@ -732,9 +734,9 @@ func TestImportClearsAttachmentsRemovedAtSource(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	f := newFakeBeeper(t)
-	f.addChat(mediaChat())
-	f.setAsset("mxc://beeper.local/photo1", []byte("bytes"))
+	f := beepertest.New(t)
+	f.AddChat(mediaChat())
+	f.SetAsset("mxc://beeper.local/photo1", []byte("bytes"))
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 
@@ -748,7 +750,7 @@ func TestImportClearsAttachmentsRemovedAtSource(t *testing.T) {
 
 	// The sender redacts the media: the re-persisted message has no
 	// attachments, so the stale row must be cleared, not kept forever.
-	f.chat("!media:beeper.local").Msgs[0].Attachments = nil
+	f.Chat("!media:beeper.local").Msgs[0].Attachments = nil
 	_, err = imp.Import(t.Context(), ImportOptions{
 		AccountID: "signal", AttachmentsDir: opts.AttachmentsDir, Full: true,
 	})
@@ -767,8 +769,8 @@ func TestBackfillMediaClearsMarkerWhenAttachmentGone(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	f := newFakeBeeper(t)
-	f.addChat(mediaChat())
+	f := beepertest.New(t)
+	f.AddChat(mediaChat())
 	// Asset missing: the sync leaves a pending marker.
 	imp, st, done := newTestImporter(t, f)
 	defer done()
@@ -779,7 +781,7 @@ func TestBackfillMediaClearsMarkerWhenAttachmentGone(t *testing.T) {
 
 	// Before the retry, the message loses its attachment at the source; the
 	// marker must be cleared or BackfillMedia would revisit it forever.
-	f.chat("!media:beeper.local").Msgs[0].Attachments = nil
+	f.Chat("!media:beeper.local").Msgs[0].Attachments = nil
 	bsum, err := imp.BackfillMedia(t.Context(), ImportOptions{
 		AccountID: "signal", AttachmentsDir: opts.AttachmentsDir,
 	})
@@ -802,16 +804,16 @@ func TestBackfillMediaTransientFetchErrorKeepsMarker(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	ch := mediaChat()
 	// A newer plain message so the sync anchors on it, keeping the anchor
 	// distinct from the message whose fetch this test makes fail.
-	ch.Msgs = append(ch.Msgs, fakeMsg{
+	ch.Msgs = append(ch.Msgs, beepertest.Message{
 		ID: "p1", SortKey: 1, Timestamp: ch.Msgs[0].Timestamp.Add(time.Minute),
 		Text: "anchor me", SenderID: "@signal_ann:beeper.local", SenderName: "Ann",
 	})
 	ch.LastActivity = ch.Msgs[len(ch.Msgs)-1].Timestamp
-	f.addChat(ch)
+	f.AddChat(ch)
 	// Asset missing: the sync leaves a pending marker.
 	imp, st, done := newTestImporter(t, f)
 	defer done()
@@ -822,7 +824,7 @@ func TestBackfillMediaTransientFetchErrorKeepsMarker(t *testing.T) {
 
 	// The retry hits a transient failure fetching the message: the run must
 	// surface the error (not report clean counts) and keep the marker.
-	f.setMessageGetFailure("p0", true)
+	f.SetMessageGetFailure("p0", true)
 	bsum, err := imp.BackfillMedia(t.Context(), ImportOptions{
 		AccountID: "signal", AttachmentsDir: opts.AttachmentsDir,
 	})
@@ -853,8 +855,8 @@ func TestBackfillMediaTransientFetchErrorKeepsMarker(t *testing.T) {
 	require.Equal(1, markers, "marker must survive a transient failure")
 
 	// Healed: the asset appears and the retry succeeds.
-	f.setMessageGetFailure("p0", false)
-	f.setAsset("mxc://beeper.local/photo1", []byte("finally"))
+	f.SetMessageGetFailure("p0", false)
+	f.SetAsset("mxc://beeper.local/photo1", []byte("finally"))
 	bsum, err = imp.BackfillMedia(t.Context(), ImportOptions{
 		AccountID: "signal", AttachmentsDir: opts.AttachmentsDir,
 	})
@@ -867,26 +869,26 @@ func TestBackfillMediaAppliesTightenedPolicyBeforeFetchingPendingMessage(t *test
 	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	chat := mediaChat()
-	chat.Msgs = append(chat.Msgs, fakeMsg{
+	chat.Msgs = append(chat.Msgs, beepertest.Message{
 		ID: "p1", SortKey: 1, Timestamp: chat.Msgs[0].Timestamp.Add(time.Minute),
 		Text: "newer anchor", SenderID: "@signal_ann:beeper.local", SenderName: "Ann",
 	})
 	chat.LastActivity = chat.Msgs[1].Timestamp
-	f.addChat(chat)
+	f.AddChat(chat)
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 	opts := mediaImportOptions(t)
 	_, err := imp.Import(t.Context(), opts)
 	require.NoError(err)
 
-	f.resetRequests()
+	f.ResetRequests()
 	opts.MediaPolicy = attachmentpolicy.Policy{MaxParticipants: 1}
 	summary, err := imp.BackfillMedia(t.Context(), opts)
 	require.NoError(err)
 	assert.EqualValues(1, summary.AttachmentsSkipped)
-	assert.Empty(f.requests(), "a fully policy-excluded backfill must remain local")
+	assert.Empty(f.Requests(), "a fully policy-excluded backfill must remain local")
 	var state, reason string
 	require.NoError(st.DB().QueryRowContext(t.Context(), `
 		SELECT attachment_state, attachment_skip_reason
@@ -895,17 +897,17 @@ func TestBackfillMediaAppliesTightenedPolicyBeforeFetchingPendingMessage(t *test
 	assert.Equal(string(attachmentpolicy.StateSkipped), state)
 	assert.Equal(string(attachmentpolicy.SkipParticipantThreshold), reason)
 
-	f.resetRequests()
+	f.ResetRequests()
 	summary, err = imp.BackfillMedia(t.Context(), opts)
 	require.NoError(err)
 	assert.Zero(summary.AttachmentsSkipped, "unchanged exclusions are not newly processed")
-	assert.Empty(f.requests(), "an unchanged fully policy-excluded backfill must remain local")
+	assert.Empty(f.Requests(), "an unchanged fully policy-excluded backfill must remain local")
 }
 
 // mediaGroupChat is a group chat whose search listing truncates the roster:
 // only two of its members appear there, so the participant rows the archive
 // accumulates undercount the chat until a detail fetch succeeds.
-func mediaGroupChat(members int) *fakeChat {
+func mediaGroupChat(members int) *beepertest.Chat {
 	chat := mediaChat()
 	chat.Type = "group"
 	chat.Participants = chat.Participants[:1]
@@ -919,9 +921,9 @@ func mediaGroupChat(members int) *fakeChat {
 	return chat
 }
 
-func assetRequests(f *fakeBeeper) []string {
+func assetRequests(f *beepertest.Server) []string {
 	var served []string
-	for _, req := range f.requests() {
+	for _, req := range f.Requests() {
 		if strings.Contains(req, "/v1/assets/serve") {
 			served = append(served, req)
 		}
@@ -940,11 +942,11 @@ func TestMediaPolicyArchivesAuthoritativeParticipantTotal(t *testing.T) {
 			t.Parallel()
 			require := require.New(t)
 			assert := assert.New(t)
-			f := newFakeBeeper(t)
+			f := beepertest.New(t)
 			chat := mediaGroupChat(total)
-			f.addChat(chat)
-			f.setChatGetFailure(chat.ID, true)
-			f.setAsset("mxc://beeper.local/photo1", []byte("group photo"))
+			f.AddChat(chat)
+			f.SetChatGetFailure(chat.ID, true)
+			f.SetAsset("mxc://beeper.local/photo1", []byte("group photo"))
 			imp, st, done := newTestImporter(t, f)
 			defer done()
 			opts := mediaImportOptions(t)
@@ -974,7 +976,7 @@ func TestMediaPolicyArchivesAuthoritativeParticipantTotal(t *testing.T) {
 				assert.Equal(string(attachmentpolicy.StateSkipped), state)
 				assert.Equal(string(attachmentpolicy.SkipParticipantThreshold), reason)
 
-				f.resetRequests()
+				f.ResetRequests()
 				summary, err := imp.BackfillMedia(t.Context(), opts)
 				require.NoError(err)
 				assert.Zero(summary.AttachmentsDownloaded)
@@ -996,12 +998,12 @@ func TestMediaPolicyFailsClosedWithoutParticipantTotal(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	chat := mediaGroupChat(4)
 	chat.ParticipantsTotalUnknown = true
-	f.addChat(chat)
-	f.setChatGetFailure(chat.ID, true)
-	f.setAsset("mxc://beeper.local/photo1", []byte("group photo"))
+	f.AddChat(chat)
+	f.SetChatGetFailure(chat.ID, true)
+	f.SetAsset("mxc://beeper.local/photo1", []byte("group photo"))
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 	opts := mediaImportOptions(t)
@@ -1026,7 +1028,7 @@ func TestMediaPolicyFailsClosedWithoutParticipantTotal(t *testing.T) {
 	require.NoError(err)
 	assert.False(membership.RosterArchived, "no total and no complete list leaves the roster unresolved")
 
-	f.resetRequests()
+	f.ResetRequests()
 	summary, err := imp.BackfillMedia(t.Context(), opts)
 	require.NoError(err)
 	assert.Zero(summary.AttachmentsDownloaded)
@@ -1034,8 +1036,8 @@ func TestMediaPolicyFailsClosedWithoutParticipantTotal(t *testing.T) {
 
 	// A detail fetch that succeeds reads the whole roster; the chat is under
 	// the limit, so the run that resolves it releases the deferred download.
-	f.setChatGetFailure(chat.ID, false)
-	f.resetRequests()
+	f.SetChatGetFailure(chat.ID, false)
+	f.ResetRequests()
 	_, err = imp.Import(t.Context(), ImportOptions{
 		AccountID: opts.AccountID, AttachmentsDir: opts.AttachmentsDir, MediaPolicy: opts.MediaPolicy, Full: true,
 	})
@@ -1057,8 +1059,8 @@ func TestBackfillMediaFailsClosedOnConversationWithoutArchivedRoster(t *testing.
 	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
-	f := newFakeBeeper(t)
-	f.addChat(mediaChat())
+	f := beepertest.New(t)
+	f.AddChat(mediaChat())
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 	opts := mediaImportOptions(t)
@@ -1070,7 +1072,7 @@ func TestBackfillMediaFailsClosedOnConversationWithoutArchivedRoster(t *testing.
 		`SELECT id FROM conversations WHERE source_conversation_id = ?`), "!media:beeper.local").Scan(&conversationID))
 	require.NoError(st.SetConversationMetadata(conversationID, sql.NullString{}),
 		"drop the archived roster to model a conversation synced before rosters were recorded")
-	f.setAsset("mxc://beeper.local/photo1", []byte("hello bytes"))
+	f.SetAsset("mxc://beeper.local/photo1", []byte("hello bytes"))
 	attachmentState := func() string {
 		var state string
 		require.NoError(st.DB().QueryRowContext(t.Context(), `
@@ -1080,7 +1082,7 @@ func TestBackfillMediaFailsClosedOnConversationWithoutArchivedRoster(t *testing.
 	}
 
 	opts.MediaPolicy = attachmentpolicy.Policy{MaxParticipants: 5}
-	f.resetRequests()
+	f.ResetRequests()
 	summary, err := imp.BackfillMedia(t.Context(), opts)
 	require.NoError(err)
 	assert.Zero(summary.AttachmentsDownloaded)
@@ -1090,7 +1092,7 @@ func TestBackfillMediaFailsClosedOnConversationWithoutArchivedRoster(t *testing.
 
 	// A sync that visits the chat archives its roster; the chat is under the
 	// limit, so the deferred download is released.
-	f.resetRequests()
+	f.ResetRequests()
 	_, err = imp.Import(t.Context(), ImportOptions{
 		AccountID: opts.AccountID, AttachmentsDir: opts.AttachmentsDir, MediaPolicy: opts.MediaPolicy, Full: true,
 	})
@@ -1111,15 +1113,15 @@ func TestBackfillMediaRefreshesLegacyConversationTypeForDirectScope(t *testing.T
 	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	room := mediaChat()
 	room.Type = "room"
-	f.addChat(room)
+	f.AddChat(room)
 	dm := mediaChat()
 	dm.ID = "!dm:beeper.local"
 	dm.Msgs[0].ID = "p1"
 	dm.Msgs[0].Attachments[0]["id"] = "mxc://beeper.local/photo2"
-	f.addChat(dm)
+	f.AddChat(dm)
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 	opts := mediaImportOptions(t)
@@ -1131,8 +1133,8 @@ func TestBackfillMediaRefreshesLegacyConversationTypeForDirectScope(t *testing.T
 		`UPDATE conversations SET conversation_type = 'group_chat' WHERE source_conversation_id = ?`,
 	), room.ID)
 	require.NoError(err)
-	f.setAsset("mxc://beeper.local/photo1", []byte("room bytes"))
-	f.setAsset("mxc://beeper.local/photo2", []byte("dm bytes"))
+	f.SetAsset("mxc://beeper.local/photo1", []byte("room bytes"))
+	f.SetAsset("mxc://beeper.local/photo2", []byte("dm bytes"))
 	opts.MediaPolicy = attachmentpolicy.Policy{Scope: attachmentpolicy.ScopeDirect}
 	attachmentOutcome := func(sourceAttachmentID string) (state, reason string) {
 		require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
@@ -1150,7 +1152,7 @@ func TestBackfillMediaRefreshesLegacyConversationTypeForDirectScope(t *testing.T
 	}
 
 	// An unreadable chat cannot resolve its type, so its media stays pending.
-	f.setChatGetFailure(room.ID, true)
+	f.SetChatGetFailure(room.ID, true)
 	summary, err := imp.BackfillMedia(t.Context(), opts)
 	require.NoError(err)
 	assert.Positive(summary.Errors)
@@ -1161,8 +1163,8 @@ func TestBackfillMediaRefreshesLegacyConversationTypeForDirectScope(t *testing.T
 	state, _ = attachmentOutcome("beeper:mxc://beeper.local/photo2")
 	assert.Equal(string(attachmentpolicy.StateStored), state, "the direct chat still downloads")
 
-	f.setChatGetFailure(room.ID, false)
-	f.resetRequests()
+	f.SetChatGetFailure(room.ID, false)
+	f.ResetRequests()
 	summary, err = imp.BackfillMedia(t.Context(), opts)
 	require.NoError(err)
 	assert.Zero(summary.AttachmentsDownloaded)
@@ -1180,8 +1182,8 @@ func TestBackfillMediaVerifiesAnchorFirst(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	f := newFakeBeeper(t)
-	f.addChat(mediaChat())
+	f := beepertest.New(t)
+	f.AddChat(mediaChat())
 	// Asset missing: the sync leaves a pending marker.
 	imp, _, done := newTestImporter(t, f)
 	defer done()
@@ -1193,19 +1195,19 @@ func TestBackfillMediaVerifiesAnchorFirst(t *testing.T) {
 	// Simulate a reinstall re-assigning message IDs: the backfill trusts
 	// stored IDs, so it must abort like the main sync instead of attaching
 	// some other message's media to archived rows.
-	ch := f.chat("!media:beeper.local")
+	ch := f.Chat("!media:beeper.local")
 	for i := range ch.Msgs {
 		ch.Msgs[i].Timestamp = ch.Msgs[i].Timestamp.Add(time.Hour)
 	}
-	f.setAsset("mxc://beeper.local/photo1", []byte("wrong install"))
-	f.resetRequests()
+	f.SetAsset("mxc://beeper.local/photo1", []byte("wrong install"))
+	f.ResetRequests()
 
 	_, err = imp.BackfillMedia(t.Context(), ImportOptions{
 		AccountID: "signal", AttachmentsDir: opts.AttachmentsDir,
 	})
 	require.Error(err)
 	assert.Contains(err.Error(), "re-assigned")
-	for _, req := range f.requests() {
+	for _, req := range f.Requests() {
 		assert.NotContains(req, "/v1/assets/serve", "no media may be fetched after an anchor mismatch: %s", req)
 	}
 }
@@ -1215,15 +1217,15 @@ func TestBackfillMediaGoneMessageKeepsDownloadedRows(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	ch := mediaChat()
 	// Two attachments on one message: one downloadable, one missing.
 	ch.Msgs[0].Attachments = append(ch.Msgs[0].Attachments, map[string]any{
 		"id": "mxc://beeper.local/photo2", "type": "img", "mimeType": "image/png", "fileName": "gone.png",
 	})
 	addFillerMessages(ch, 5)
-	f.addChat(ch)
-	f.setAsset("mxc://beeper.local/photo1", []byte("archived bytes"))
+	f.AddChat(ch)
+	f.SetAsset("mxc://beeper.local/photo1", []byte("archived bytes"))
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 
@@ -1237,7 +1239,7 @@ func TestBackfillMediaGoneMessageKeepsDownloadedRows(t *testing.T) {
 	// remain): only the pending marker may be cleared — the downloaded
 	// attachment is archived media — and a gone message is expected churn,
 	// not an error.
-	chat := f.chat("!media:beeper.local")
+	chat := f.Chat("!media:beeper.local")
 	chat.Msgs = chat.Msgs[1:] // drop p0, keep fillers
 	bsum, err := imp.BackfillMedia(t.Context(), ImportOptions{
 		AccountID: "signal", AttachmentsDir: opts.AttachmentsDir,
@@ -1268,9 +1270,9 @@ func TestImportMediaUnavailableIsTerminal(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	f := newFakeBeeper(t)
-	f.addChat(mediaChat())
-	f.setAssetError("mxc://beeper.local/photo1", http.StatusInternalServerError, expiredAssetBody)
+	f := beepertest.New(t)
+	f.AddChat(mediaChat())
+	f.SetAssetError("mxc://beeper.local/photo1", http.StatusInternalServerError, beepertest.ExpiredAssetBody)
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 
@@ -1296,7 +1298,7 @@ func TestImportMediaUnavailableIsTerminal(t *testing.T) {
 	assert.Equal(store.SyncRunItemStatusSkipped, itemStatus)
 
 	// Neither a backfill nor a full re-import asks for it again.
-	f.resetRequests()
+	f.ResetRequests()
 	bsum, err := imp.BackfillMedia(t.Context(), ImportOptions{
 		AccountID: "signal", AttachmentsDir: opts.AttachmentsDir,
 	})
@@ -1318,11 +1320,11 @@ func TestImportBoundsRepeatedAssetAttemptsAcrossIncrementalAndReconcile(t *testi
 	require := require.New(t)
 	assert := assert.New(t)
 
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	ch := mediaChat()
 	// Keep the original photo outside the next sync's reconciliation window.
 	ch.LastActivity = time.Now().Add(-time.Hour).UTC()
-	f.addChat(ch)
+	f.AddChat(ch)
 	imp, _, done := newTestImporter(t, f)
 	defer done()
 
@@ -1332,8 +1334,8 @@ func TestImportBoundsRepeatedAssetAttemptsAcrossIncrementalAndReconcile(t *testi
 	require.NoError(err)
 
 	newAsset := "mxc://beeper.local/repeated"
-	ch = f.chat("!media:beeper.local")
-	ch.Msgs = append(ch.Msgs, fakeMsg{
+	ch = f.Chat("!media:beeper.local")
+	ch.Msgs = append(ch.Msgs, beepertest.Message{
 		ID: "p1", SortKey: 1, Timestamp: time.Now().Add(-time.Minute).UTC(),
 		Type: "IMAGE", SenderID: "@signal_ann:beeper.local", SenderName: "Ann",
 		Attachments: []map[string]any{{
@@ -1341,7 +1343,7 @@ func TestImportBoundsRepeatedAssetAttemptsAcrossIncrementalAndReconcile(t *testi
 		}},
 	})
 	ch.LastActivity = ch.Msgs[len(ch.Msgs)-1].Timestamp
-	f.setAssetError(newAsset, http.StatusInternalServerError, `{"message":"temporary failure"}`)
+	f.SetAssetError(newAsset, http.StatusInternalServerError, `{"message":"temporary failure"}`)
 	opts.NoMedia = false
 
 	sum, err := imp.Import(t.Context(), opts)
@@ -1356,12 +1358,12 @@ func TestImportReconcileRetriesPendingMediaOnUnchangedMessage(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	ch := mediaChat()
 	ch.Msgs[0].Timestamp = time.Now().Add(-time.Hour).UTC().Truncate(time.Second)
 	ch.LastActivity = ch.Msgs[0].Timestamp
-	f.addChat(ch)
-	f.setAssetError("mxc://beeper.local/photo1", http.StatusInternalServerError, `{"message":"temporary failure"}`)
+	f.AddChat(ch)
+	f.SetAssetError("mxc://beeper.local/photo1", http.StatusInternalServerError, `{"message":"temporary failure"}`)
 	imp, _, done := newTestImporter(t, f)
 	defer done()
 
@@ -1371,14 +1373,14 @@ func TestImportReconcileRetriesPendingMediaOnUnchangedMessage(t *testing.T) {
 	assert.EqualValues(1, first.AttachmentsPending)
 
 	// The message itself is unchanged, but its media still needs a download.
-	f.setAsset("mxc://beeper.local/photo1", []byte("PNGDATA-xyz"))
+	f.SetAsset("mxc://beeper.local/photo1", []byte("PNGDATA-xyz"))
 	retried, err := imp.Import(t.Context(), opts)
 	require.NoError(err)
 	assert.EqualValues(1, retried.AttachmentsDownloaded)
 	assert.EqualValues(1, retried.MessagesUpdated)
 
 	// Once the media is stored, the unchanged message is left alone.
-	f.resetRequests()
+	f.ResetRequests()
 	settled, err := imp.Import(t.Context(), opts)
 	require.NoError(err)
 	assert.Zero(settled.MessagesUpdated)
@@ -1391,12 +1393,12 @@ func TestImportNoMediaEditClearsRemovedAttachments(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	ch := mediaChat()
 	ch.Msgs[0].Timestamp = time.Now().Add(-time.Hour).UTC().Truncate(time.Second)
 	ch.LastActivity = ch.Msgs[0].Timestamp
-	f.addChat(ch)
-	f.setAsset("mxc://beeper.local/photo1", []byte("PNGDATA-xyz"))
+	f.AddChat(ch)
+	f.SetAsset("mxc://beeper.local/photo1", []byte("PNGDATA-xyz"))
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 
@@ -1406,7 +1408,7 @@ func TestImportNoMediaEditClearsRemovedAttachments(t *testing.T) {
 	require.EqualValues(1, first.AttachmentsDownloaded)
 
 	// The sender edits the photo away; a --no-media run sees the edit.
-	msg := &f.chat("!media:beeper.local").Msgs[0]
+	msg := &f.Chat("!media:beeper.local").Msgs[0]
 	msg.Type = ""
 	msg.Text = "photo removed"
 	msg.Attachments = nil
@@ -1428,12 +1430,12 @@ func TestImportReconcileRetriesFailedAttachmentCleanup(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	ch := mediaChat()
 	ch.Msgs[0].Timestamp = time.Now().Add(-time.Hour).UTC().Truncate(time.Second)
 	ch.LastActivity = ch.Msgs[0].Timestamp
-	f.addChat(ch)
-	f.setAsset("mxc://beeper.local/photo1", []byte("PNGDATA-xyz"))
+	f.AddChat(ch)
+	f.SetAsset("mxc://beeper.local/photo1", []byte("PNGDATA-xyz"))
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 
@@ -1442,7 +1444,7 @@ func TestImportReconcileRetriesFailedAttachmentCleanup(t *testing.T) {
 	require.NoError(err)
 
 	// The photo is edited away, but clearing its row fails.
-	msg := &f.chat("!media:beeper.local").Msgs[0]
+	msg := &f.Chat("!media:beeper.local").Msgs[0]
 	msg.Type = ""
 	msg.Text = "photo removed"
 	msg.Attachments = nil
@@ -1469,12 +1471,12 @@ func TestImportReconcileDownloadsMediaAfterSizeCapRises(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	ch := mediaChat()
 	ch.Msgs[0].Timestamp = time.Now().Add(-time.Hour).UTC().Truncate(time.Second)
 	ch.LastActivity = ch.Msgs[0].Timestamp
-	f.addChat(ch)
-	f.setAsset("mxc://beeper.local/photo1", []byte("PNGDATA-xyz"))
+	f.AddChat(ch)
+	f.SetAsset("mxc://beeper.local/photo1", []byte("PNGDATA-xyz"))
 	imp, _, done := newTestImporter(t, f)
 	defer done()
 
@@ -1500,7 +1502,7 @@ func TestBackfillMediaDefinitiveLossKeepsUnavailableRow(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	ch := mediaChat()
 	// A recent message: definitive loss is terminal on the first miss,
 	// with no age or repeat requirement.
@@ -1509,8 +1511,8 @@ func TestBackfillMediaDefinitiveLossKeepsUnavailableRow(t *testing.T) {
 		"id": "mxc://beeper.local/photo2", "type": "img", "mimeType": "image/png", "fileName": "later.png",
 	})
 	addFillerMessages(ch, 5)
-	f.addChat(ch)
-	f.setAssetError("mxc://beeper.local/photo1", http.StatusInternalServerError, expiredAssetBody)
+	f.AddChat(ch)
+	f.SetAssetError("mxc://beeper.local/photo1", http.StatusInternalServerError, beepertest.ExpiredAssetBody)
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 
@@ -1520,7 +1522,7 @@ func TestBackfillMediaDefinitiveLossKeepsUnavailableRow(t *testing.T) {
 	require.EqualValues(1, sum.AttachmentsUnavailable)
 	require.EqualValues(1, sum.AttachmentsPending)
 
-	chat := f.chat("!media:beeper.local")
+	chat := f.Chat("!media:beeper.local")
 	chat.Msgs = chat.Msgs[1:]
 	_, err = imp.BackfillMedia(t.Context(), ImportOptions{
 		AccountID: "signal", AttachmentsDir: opts.AttachmentsDir,
@@ -1546,16 +1548,16 @@ func TestBackfillMediaRearmsLostAnchor(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
 
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	ch := mediaChat()
 	// A newer plain message becomes the anchor, distinct from the media message.
-	ch.Msgs = append(ch.Msgs, fakeMsg{
+	ch.Msgs = append(ch.Msgs, beepertest.Message{
 		ID: "p1", SortKey: 1, Timestamp: ch.Msgs[0].Timestamp.Add(time.Minute),
 		Text: "anchor me", SenderID: "@signal_ann:beeper.local", SenderName: "Ann",
 	})
 	ch.LastActivity = ch.Msgs[len(ch.Msgs)-1].Timestamp
-	f.addChat(ch)
-	f.setAsset("mxc://beeper.local/photo1", []byte("bytes"))
+	f.AddChat(ch)
+	f.SetAsset("mxc://beeper.local/photo1", []byte("bytes"))
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 
@@ -1566,7 +1568,7 @@ func TestBackfillMediaRearmsLostAnchor(t *testing.T) {
 	// The anchor message is deleted (chat alive). The media run soft-clears
 	// it and — becoming the newest completed baseline — must re-arm before
 	// persisting, or every later run would start unguarded.
-	chat := f.chat("!media:beeper.local")
+	chat := f.Chat("!media:beeper.local")
 	chat.Msgs = chat.Msgs[:1] // drop p1, keep p0
 	_, err = imp.BackfillMedia(t.Context(), ImportOptions{
 		AccountID: "signal", AttachmentsDir: opts.AttachmentsDir,
@@ -1583,32 +1585,6 @@ func TestBackfillMediaRearmsLostAnchor(t *testing.T) {
 	require.Equal("p0", state.Anchors[0].MessageID)
 }
 
-func TestMediaTypeOf(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	cases := []struct {
-		name string
-		att  Attachment
-		want string
-	}{
-		{"image", Attachment{Type: beeperAttachmentTypeImage}, "image"},
-		{"video", Attachment{Type: "video"}, "video"},
-		{"audio", Attachment{Type: "audio"}, "audio"},
-		{"unknown type", Attachment{Type: "something"}, "document"},
-		// Flags outrank the base type: a sticker served as img is a sticker.
-		{"sticker wins over img", Attachment{Type: beeperAttachmentTypeImage, IsSticker: true}, "sticker"},
-		{"gif wins over video", Attachment{Type: "video", IsGif: true}, "gif"},
-		{"voice note wins over audio", Attachment{Type: "audio", IsVoiceNote: true}, "voice_note"},
-	}
-	for _, tc := range cases {
-		assert.Equal(tc.want, mediaTypeOf(&tc.att), tc.name)
-	}
-
-	assert.Equal("mxc://x/1", assetRef(&Attachment{ID: "mxc://x/1", SrcURL: "http://y"}))
-	assert.Equal("http://y", assetRef(&Attachment{SrcURL: "http://y"}), "srcURL is the fallback when the asset ID is empty")
-	assert.Empty(assetRef(&Attachment{}))
-}
-
 // TestAssetNotFoundBecomesTerminalOnlyOnConfirmedRepeat runs the not-found
 // policy against a real store: a not-found costs one request and leaves a
 // retryable marker, and it becomes terminal only for an old message whose
@@ -1621,12 +1597,12 @@ func TestAssetNotFoundBecomesTerminalOnlyOnConfirmedRepeat(t *testing.T) {
 	t.Run("old message: first miss retryable, confirming repeat on a separate call goes terminal", func(t *testing.T) {
 		require := require.New(t)
 		assert := assert.New(t)
-		f := newFakeBeeper(t)
+		f := beepertest.New(t)
 		ch := mediaChat()
 		ch.Msgs[0].Timestamp = oldTimestamp()
 		ch.LastActivity = ch.Msgs[0].Timestamp
-		f.addChat(ch)
-		f.setAssetError(assetURL, http.StatusBadGateway, "Media not found")
+		f.AddChat(ch)
+		f.SetAssetError(assetURL, http.StatusBadGateway, "Media not found")
 		imp, st, done := newTestImporter(t, f)
 		defer done()
 		opts := mediaImportOptions(t)
@@ -1641,7 +1617,7 @@ func TestAssetNotFoundBecomesTerminalOnlyOnConfirmedRepeat(t *testing.T) {
 		assert.Zero(sum.AttachmentsUnavailable, "a first miss is not yet terminal")
 		assert.EqualValues(1, sum.AttachmentsPending)
 
-		f.resetRequests()
+		f.ResetRequests()
 		opts.Full = true
 		sum, err = imp.Import(t.Context(), opts)
 		require.NoError(err)
@@ -1655,12 +1631,12 @@ func TestAssetNotFoundBecomesTerminalOnlyOnConfirmedRepeat(t *testing.T) {
 	t.Run("a single miss recovers if the asset becomes available on the next run", func(t *testing.T) {
 		require := require.New(t)
 		assert := assert.New(t)
-		f := newFakeBeeper(t)
+		f := beepertest.New(t)
 		ch := mediaChat()
 		ch.Msgs[0].Timestamp = oldTimestamp()
 		ch.LastActivity = ch.Msgs[0].Timestamp
-		f.addChat(ch)
-		f.setAssetError(assetURL, http.StatusBadGateway, "Media not found")
+		f.AddChat(ch)
+		f.SetAssetError(assetURL, http.StatusBadGateway, "Media not found")
 		imp, st, done := newTestImporter(t, f)
 		defer done()
 		opts := mediaImportOptions(t)
@@ -1669,8 +1645,8 @@ func TestAssetNotFoundBecomesTerminalOnlyOnConfirmedRepeat(t *testing.T) {
 		require.NoError(err)
 		assert.Zero(sum.AttachmentsUnavailable)
 
-		f.setAsset(assetURL, []byte("recovered bytes"))
-		f.resetRequests()
+		f.SetAsset(assetURL, []byte("recovered bytes"))
+		f.ResetRequests()
 		bsum, err := imp.BackfillMedia(t.Context(), opts)
 		require.NoError(err)
 		assert.EqualValues(1, bsum.AttachmentsDownloaded)
@@ -1683,22 +1659,22 @@ func TestAssetNotFoundBecomesTerminalOnlyOnConfirmedRepeat(t *testing.T) {
 	t.Run("a different error between two not-founds resets the repeat", func(t *testing.T) {
 		require := require.New(t)
 		assert := assert.New(t)
-		f := newFakeBeeper(t)
+		f := beepertest.New(t)
 		ch := mediaChat()
 		ch.Msgs[0].Timestamp = oldTimestamp()
 		ch.LastActivity = ch.Msgs[0].Timestamp
-		f.addChat(ch)
-		f.setAssetError(assetURL, http.StatusBadGateway, "Media not found")
+		f.AddChat(ch)
+		f.SetAssetError(assetURL, http.StatusBadGateway, "Media not found")
 		imp, st, done := newTestImporter(t, f)
 		defer done()
-		imp.client.retryAfterMax = time.Millisecond
+		imp.client.RetryAfterMax = time.Millisecond
 		opts := mediaImportOptions(t)
 
 		_, err := imp.Import(t.Context(), opts)
 		require.NoError(err)
 
-		f.setAssetError(assetURL, http.StatusBadGateway, "upstream timeout")
-		f.resetRequests()
+		f.SetAssetError(assetURL, http.StatusBadGateway, "upstream timeout")
+		f.ResetRequests()
 		opts.Full = true
 		sum, err := imp.Import(t.Context(), opts)
 		require.NoError(err)
@@ -1707,8 +1683,8 @@ func TestAssetNotFoundBecomesTerminalOnlyOnConfirmedRepeat(t *testing.T) {
 		require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT attachment_skip_reason FROM attachments`).Scan(&reason))
 		assert.Equal(string(attachmentpolicy.SkipFetchFailure), reason, "the generic failure replaces the provisional not-found marker")
 
-		f.setAssetError(assetURL, http.StatusBadGateway, "Media not found")
-		f.resetRequests()
+		f.SetAssetError(assetURL, http.StatusBadGateway, "Media not found")
+		f.ResetRequests()
 		sum, err = imp.Import(t.Context(), opts)
 		require.NoError(err)
 		assert.Zero(sum.AttachmentsUnavailable, "the intervening generic failure means this not-found is a first sighting again")
@@ -1721,12 +1697,12 @@ func TestAssetNotFoundBecomesTerminalOnlyOnConfirmedRepeat(t *testing.T) {
 	t.Run("a --no-media deferral between the two misses does not reset the marker", func(t *testing.T) {
 		require := require.New(t)
 		assert := assert.New(t)
-		f := newFakeBeeper(t)
+		f := beepertest.New(t)
 		ch := mediaChat()
 		ch.Msgs[0].Timestamp = oldTimestamp()
 		ch.LastActivity = ch.Msgs[0].Timestamp
-		f.addChat(ch)
-		f.setAssetError(assetURL, http.StatusBadGateway, "Media not found")
+		f.AddChat(ch)
+		f.SetAssetError(assetURL, http.StatusBadGateway, "Media not found")
 		imp, st, done := newTestImporter(t, f)
 		defer done()
 		opts := mediaImportOptions(t)
@@ -1741,7 +1717,7 @@ func TestAssetNotFoundBecomesTerminalOnlyOnConfirmedRepeat(t *testing.T) {
 		noMediaOpts := opts
 		noMediaOpts.Full = true
 		noMediaOpts.NoMedia = true
-		f.resetRequests()
+		f.ResetRequests()
 		_, err = imp.Import(t.Context(), noMediaOpts)
 		require.NoError(err)
 		assert.Empty(assetRequests(f), "a --no-media run never fetches")

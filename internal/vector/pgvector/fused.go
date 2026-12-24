@@ -12,7 +12,7 @@ import (
 	"sort"
 	"strings"
 
-	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/querydialect"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/sqldialect"
 	"go.kenn.io/msgvault/internal/store"
@@ -42,7 +42,7 @@ func postgresFTSRankExpression(vectorExpr, queryArg string) string {
 // to_tsquery + ts_rank_cd on the inline messages.search_fts
 // column and pgvector's `<=>` cosine-distance operator. The FTS
 // argument is rendered from req.FTSTerms via
-// query.PostgreSQLQueryDialect.BuildFTSTerm (ordered phrases with a final prefix) so
+// querydialect.PostgreSQL.BuildFTSTerm (ordered phrases with a final prefix) so
 // the BM25 leg prefix-matches the same term set SQLite does. The
 // 'simple' text-search configuration matches what
 // FTSUpsert in internal/store/dialect_pg.go writes
@@ -142,7 +142,7 @@ func (b *Backend) FusedSearch(ctx context.Context, req vector.FusedRequest) ([]v
 
 		if useFTS {
 			// Use the shared phrase predicate before applying the pool limit.
-			_, tsArg := query.PostgreSQLQueryDialect{}.BuildFTSTerm(req.FTSTerms)
+			_, tsArg := querydialect.PostgreSQL{}.BuildFTSTerm(req.FTSTerms)
 			ftsArg := bind(tsArg)
 			ftsRank := postgresFTSRankExpression("m.search_fts", ftsArg)
 			ftsPredicate := sqldialect.PostgreSQLSearchPredicate(ftsArg, req.FTSTerms)

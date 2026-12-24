@@ -24,10 +24,10 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
-	"go.kenn.io/msgvault/internal/beeper"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/docbankmedia"
+	"go.kenn.io/msgvault/internal/mediasubmit"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
@@ -227,7 +227,7 @@ func (rf *recordingFixture) audio(
 	hash := rf.audioHash(sourceMessageID, part)
 	partKey := "beeper:mxc://audio/" + sourceMessageID + part
 	rawDigest := sha256.Sum256(raw)
-	revision, err := beeper.MediaRevision(t.Context(), st, attachmentID)
+	revision, err := mediasubmit.MediaRevision(t.Context(), st, attachmentID)
 	require.NoError(t, err)
 	transcriptHash := ""
 	if processingKey != "" {
