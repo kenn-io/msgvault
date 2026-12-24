@@ -121,8 +121,8 @@ func TestImportChatsPopulatesConversationParticipantsAndStats(t *testing.T) {
 			_, _ = w.Write([]byte(`{"value":[{"id":"19:stats@thread.v2","chatType":"group","topic":"Stats"}]}`))
 		case strings.HasSuffix(r.URL.Path, "/members"):
 			_, _ = w.Write([]byte(`{"value":[
-				{"id":"mem1","userId":"aad-alice","email":"alice@example.com","displayName":"Alice"},
-				{"id":"mem2","userId":"aad-bob","email":"bob@example.com","displayName":"Bob"}
+				{"id":"mem1","userId":"user-0","tenantId":"home","email":"alice@example.com","displayName":"Alice"},
+				{"id":"mem2","userId":"aad-bob","tenantId":"home","email":"bob@example.com","displayName":"Bob"}
 			]}`))
 		case strings.Contains(r.URL.Path, "/messages"):
 			_, _ = w.Write([]byte(`{"value":[
@@ -2135,8 +2135,8 @@ func TestRecipientAndMentionRows(t *testing.T) {
 			_, _ = w.Write([]byte(`{"value":[{"id":"19:chat1@thread.v2","chatType":"oneOnOne","topic":"Chat"}]}`))
 		case strings.HasSuffix(r.URL.Path, "/members"):
 			_, _ = w.Write([]byte(`{"value":[
-                {"id":"mem1","userId":"aad-alice","email":"alice@x.com","displayName":"Alice"},
-                {"id":"mem2","userId":"aad-bob","email":"bob@x.com","displayName":"Bob"}
+                {"id":"mem1","userId":"user-0","tenantId":"home","email":"alice@x.com","displayName":"Alice"},
+                {"id":"mem2","userId":"aad-bob","tenantId":"home","email":"bob@x.com","displayName":"Bob"}
             ]}`))
 		case strings.Contains(r.URL.Path, "/messages"):
 			_, _ = w.Write([]byte(`{"value":[{
@@ -2749,8 +2749,8 @@ func TestDuplicateMentionDedup(t *testing.T) {
 			_, _ = w.Write([]byte(`{"value":[{"id":"19:chat1@thread.v2","chatType":"oneOnOne","topic":"Chat"}]}`))
 		case strings.HasSuffix(r.URL.Path, "/members"):
 			_, _ = w.Write([]byte(`{"value":[
-                {"id":"mem1","userId":"aad-alice","email":"alice@x.com","displayName":"Alice"},
-                {"id":"mem2","userId":"aad-bob","email":"bob@x.com","displayName":"Bob"}
+                {"id":"mem1","userId":"user-0","tenantId":"home","email":"alice@x.com","displayName":"Alice"},
+                {"id":"mem2","userId":"aad-bob","tenantId":"home","email":"bob@x.com","displayName":"Bob"}
             ]}`))
 		case strings.Contains(r.URL.Path, "/messages"):
 			// Two mention entries for bob (same aad id).
@@ -3352,9 +3352,9 @@ func TestSyncImportsSelfChat(t *testing.T) {
 		case strings.Contains(r.URL.Path, "48:notes") && strings.HasSuffix(r.URL.Path, "/messages"):
 			_, _ = w.Write([]byte(`{"value":[
 				{"id":"s1","createdDateTime":"2026-01-03T00:00:00Z","lastModifiedDateTime":"2026-01-03T00:00:00Z","messageType":"systemEventMessage","from":null,"body":{"contentType":"html","content":"<systemEventMessage/>"}},
-				{"id":"n1","createdDateTime":"2026-01-02T00:00:00Z","lastModifiedDateTime":"2026-01-02T00:00:00Z","messageType":"message","from":{"user":{"id":"u-me","displayName":"Me","userIdentityType":"aadUser"}},"body":{"contentType":"text","content":"note to self"}}
+				{"id":"n1","createdDateTime":"2026-01-02T00:00:00Z","lastModifiedDateTime":"2026-01-02T00:00:00Z","messageType":"message","from":{"user":{"id":"user-0","displayName":"Me","userIdentityType":"aadUser"}},"body":{"contentType":"text","content":"note to self"}}
 			]}`))
-		case r.URL.Path == "/users/u-me":
+		case r.URL.Path == "/users/user-0":
 			http.Error(w, "directory lookup denied", http.StatusForbidden)
 		default:
 			http.Error(w, "404", http.StatusNotFound)

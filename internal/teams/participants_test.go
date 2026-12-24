@@ -247,3 +247,31 @@ func TestMembersOfOtherOrganizationsAreNotJoinedByEmail(t *testing.T) {
 	assert.Equal(member("outside-1"), sender)
 	assert.False(fromMe)
 }
+
+func TestMemberWithoutOrganizationIsNotJoinedBeforeTheOwnOneIsKnown(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	source, err := st.GetOrCreateSource("teams", "me@example.com")
+	require.NoError(t, err)
+	room, err := st.EnsureConversationWithType(source.ID, "chat", "group_chat", "Chat")
+	require.NoError(t, err)
+	contact, err := st.EnsureParticipant("alice@example.com", "Alice", "example.com")
+	require.NoError(t, err)
+	member := ChatMember{UserID: "consumer", Email: "alice@example.com", DisplayName: "Somebody"}
+	for _, tc := range []struct {
+		name   string
+		roster []ChatMember
+		joined bool
+	}{
+		{"the user is not in the roster", []ChatMember{member}, false},
+		{"the server names no organizations", []ChatMember{{UserID: "user-0"}, member}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resolver := newParticipantResolver(st, nil)
+			resolver.self = "user-0"
+			resolver.noteRoster(tc.roster)
+			pid, err := resolver.resolveMember(t.Context(), member, room)
+			require.NoError(t, err)
+			assert.Equal(t, tc.joined, pid == contact)
+		})
+	}
+}

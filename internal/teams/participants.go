@@ -35,6 +35,9 @@ type participantResolver struct {
 	// self is the object ID of the signed-in user, and home the organization
 	// that manages it, once a roster has shown it.
 	self, home string
+	// noTenants is set if a roster shows the signed-in user without an
+	// organization, so the server names none at all.
+	noTenants bool
 }
 
 func newParticipantResolver(s *store.Store, lookup userLookup) *participantResolver {
@@ -147,9 +150,13 @@ func (r *participantResolver) lookupMail(ctx context.Context, objectID string) s
 // noteRoster learns the user's own organization from a roster that lists them.
 func (r *participantResolver) noteRoster(members []ChatMember) {
 	for _, m := range members {
-		if r.self != "" && m.UserID == r.self && m.TenantID != "" {
+		if r.self == "" || m.UserID != r.self {
+			continue
+		}
+		if m.TenantID != "" {
 			r.home = m.TenantID
 		}
+		r.noTenants = m.TenantID == ""
 	}
 }
 
@@ -159,10 +166,10 @@ func (r *participantResolver) foreign(m ChatMember) bool {
 	return r.self != "" && m.TenantID != "" && !strings.EqualFold(m.TenantID, r.home)
 }
 
-// unknownHome reports whether m has no organization although the user has one, as
-// for a consumer account.
+// unknownHome reports whether the roster does not say which organization manages
+// m, as for a consumer account.
 func (r *participantResolver) unknownHome(m ChatMember) bool {
-	return r.home != "" && m.UserID != r.self && m.TenantID == ""
+	return r.self != "" && m.UserID != r.self && m.TenantID == "" && !r.noTenants
 }
 
 // resolveMember retains raw roster metadata separately from admitted profiles.

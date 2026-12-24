@@ -606,8 +606,8 @@ func TestImporterRecipientsFollowSenderMergeAfterRosterRead(t *testing.T) {
 		case strings.HasSuffix(r.URL.Path, "/members"):
 			setTier(conversationpolicy.Cold)
 			_, _ = w.Write([]byte(`{"value":[
-				{"id":"mem1","userId":"aad-alice","email":"alice@example.test","displayName":"Alice"},
-				{"id":"mem2","userId":"aad-bob","email":"bob@example.test","displayName":"Bob"}
+				{"id":"mem1","userId":"user-0","tenantId":"home","email":"alice@example.test","displayName":"Alice"},
+				{"id":"mem2","userId":"aad-bob","tenantId":"home","email":"bob@example.test","displayName":"Bob"}
 			]}`))
 		case strings.Contains(r.URL.Path, "/messages"):
 			setTier(conversationpolicy.Full)
