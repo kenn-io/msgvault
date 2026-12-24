@@ -235,11 +235,16 @@ limits, notification behavior, and reconciliation instructions.
 The API publishes its generated OpenAPI contract at `/openapi.json`.
 `msgvault openapi` prints the checked-in contract without starting a daemon or
 opening an archive. OpenAPI `info.version` is the **API schema version**;
-it is separate from the binary release version. The current schema is **5.143.0**.
+it is separate from the binary release version. The current schema is **5.144.0**.
 
-Schema 5.143.0 adds `publish_policy` (`manual` or `all`) to CardDAV book
+Schema 5.144.0 adds `publish_policy` (`manual` or `all`) to CardDAV book
 responses and to `PATCH /api/v1/carddav/books/{id}` requests. See
 [automatic publication](usage/people-carddav.md#publish-everyone-on-sync).
+
+Schema 5.143.0 adds `raw_versions` to `GET /api/v1/messages/{id}` when
+a message has earlier raw payloads. Each entry contains only `replaced_at`
+and `raw_format`, oldest first. The saved bytes are unavailable through
+the API.
 
 Schema 5.142.0 adds `conversation_scope` to Explore and saved views and reports visible entry counts for each saved selector.
 
