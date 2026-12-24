@@ -1,6 +1,7 @@
 package store
 
 import (
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -158,4 +159,62 @@ func TestPostgreSQLVisibilityFloor(t *testing.T) {
 			"once the invisible writer's transaction ends the feed must serve again; "+
 				"a refusal is a pause, not a wedge")
 	})
+}
+
+// Split the probe at the lock wait so the writer commits between the
+// version read and lock acquisition without relying on scheduler timing.
+func TestSQLiteStartBoundKeepsCommitsDuringLockWait(t *testing.T) {
+	ctx := t.Context()
+	st, err := OpenForTest(ctx, filepath.Join(t.TempDir(), "feed.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, st.Close()) })
+	require.NoError(t, st.InitSchema())
+	source, err := st.GetOrCreateSource("test", "start@example.test")
+	require.NoError(t, err)
+	conv, err := st.EnsureConversation(ctx, source.ID, "start", "Start")
+	require.NoError(t, err)
+	var ids []int64
+	for _, name := range []string{"history", "first", "second"} {
+		id, err := st.UpsertMessage(&Message{SourceID: source.ID, ConversationID: conv, SourceMessageID: name, MessageType: "email"})
+		require.NoError(t, err)
+		ids = append(ids, id)
+	}
+	d, ok := st.dialect.(*SQLiteDialect)
+	require.True(t, ok)
+	conn, err := st.DB().Conn(ctx)
+	require.NoError(t, err)
+	defer func() { _ = conn.Close() }()
+	prior := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	d.quiescentAt = prior
+	// The first batch shares the newest committed stamp.
+	_, err = st.DB().ExecContext(ctx, "UPDATE messages SET content_changed_at = '2019-01-01 00:00:00.000'")
+	require.NoError(t, err)
+	const update = "UPDATE messages SET content_changed_at = ? WHERE id = ?"
+	_, err = st.DB().ExecContext(ctx, update, "2020-01-01 00:00:00.000", ids[0])
+	require.NoError(t, err)
+	tx, err := st.DB().BeginTx(ctx, nil)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+	_, err = tx.ExecContext(ctx, update, "2020-01-01 00:00:00.000", ids[1])
+	require.NoError(t, err)
+	version, err := sqliteDataVersion(ctx, conn)
+	require.NoError(t, err)
+	require.NoError(t, tx.Commit())
+	_, err = st.DB().ExecContext(ctx, update, "2020-01-01 00:00:01.000", ids[2])
+	require.NoError(t, err)
+	start, err := d.readStartBounds(ctx, conn, prior, version)
+	require.NoError(t, err)
+	require.Equal(t, prior, start.CommitBound)
+	page, err := st.ListChangedMessages(ctx, ChangedMessagesFrom(start.CommitBound), 10)
+	require.NoError(t, err)
+	var got []int64
+	for _, message := range page.Messages {
+		got = append(got, message.ID)
+	}
+	assert.ElementsMatch(t, ids, got)
+	assert.True(t, page.CompleteThrough.After(start.CommitBound))
+
+	cold, err := d.readStartBounds(ctx, conn, time.Time{}, version)
+	require.NoError(t, err)
+	assert.True(t, cold.CommitBound.IsZero())
 }

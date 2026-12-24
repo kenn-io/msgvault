@@ -4095,6 +4095,9 @@ func (s *Server) handleMessageChanges(w http.ResponseWriter, r *http.Request) {
 		limit = maxPageSize
 	}
 
+	if startNow {
+		r = r.WithContext(store.WithChangeFeedStart(r.Context()))
+	}
 	if grant != nil {
 		release, apiErr := s.beginAgentRead(r, "listChangedMessages", grant, agentgrant.PermissionSearchRead)
 		if apiErr != nil {

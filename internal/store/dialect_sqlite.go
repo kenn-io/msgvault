@@ -103,6 +103,14 @@ const sqliteCheckpointBusyTimeout = 5 * time.Second
 // busy != 0 because an active reader still pins an older WAL snapshot.
 var errWALCheckpointBusy = errors.New("WAL checkpoint incomplete: database busy")
 
+type changeFeedStartKey struct{}
+
+// WithChangeFeedStart marks a bounds read that will skip all earlier changes.
+// Scoped reads need this before they open their authorization snapshot.
+func WithChangeFeedStart(ctx context.Context) context.Context {
+	return context.WithValue(ctx, changeFeedStartKey{}, true)
+}
+
 // ReadWatermarkBounds implements Dialect.
 //
 // SQLite has no pg_stat_activity: nothing exposes when another connection's
@@ -147,6 +155,52 @@ func (d *SQLiteDialect) ReadWatermarkBounds(
 	}
 	defer func() { _ = conn.Close() }()
 
+	if ctx.Value(changeFeedStartKey{}) != true {
+		return d.readPollBounds(ctx, conn)
+	}
+
+	// Capture the proof first: another poll could advance it after a writer
+	// commits. Compare data_version on this same connection across the probe.
+	// Don't wait behind a probe that might itself be waiting for the writer.
+	// If it holds the mutex, we have no earlier proof to fall back on.
+	var prior time.Time
+	if d.quiescentMu.TryLock() {
+		prior = d.quiescentAt
+		d.quiescentMu.Unlock()
+	}
+	version, err := sqliteDataVersion(ctx, conn)
+	if err != nil {
+		return WatermarkBounds{}, err
+	}
+	return d.readStartBounds(ctx, conn, prior, version)
+}
+
+func sqliteDataVersion(ctx context.Context, conn *sql.Conn) (int64, error) {
+	var version int64
+	if err := conn.QueryRowContext(ctx, "PRAGMA data_version").Scan(&version); err != nil {
+		return 0, fmt.Errorf("read change-feed database version: %w", err)
+	}
+	return version, nil
+}
+
+func (d *SQLiteDialect) readStartBounds(ctx context.Context, conn *sql.Conn, prior time.Time, version int64) (WatermarkBounds, error) {
+	bounds, err := d.readPollBounds(ctx, conn)
+	if err != nil {
+		return WatermarkBounds{}, err
+	}
+	after, err := sqliteDataVersion(ctx, conn)
+	if err != nil {
+		return WatermarkBounds{}, err
+	}
+	// A new proof can cover commits made during the wait. Keep it for
+	// later polls, but start this consumer at the earlier proof, if any.
+	if after != version && prior.Before(bounds.CommitBound) {
+		bounds.CommitBound = prior
+	}
+	return bounds, nil
+}
+
+func (d *SQLiteDialect) readPollBounds(ctx context.Context, conn *sql.Conn) (WatermarkBounds, error) {
 	return d.proveQuiescentInstant(func() (time.Time, bool, time.Time, error) {
 		quiescent, proved, err := d.probeQuiescentInstant(ctx, conn)
 		if err != nil {
