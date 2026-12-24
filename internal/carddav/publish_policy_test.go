@@ -283,13 +283,18 @@ func TestPublishPolicySkipsAmbiguousAndGroupCards(t *testing.T) {
 	groupResource, err := svc.store.GetCardDAVResourceContext(ctx, book.ID, groupHref)
 	require.NoError(t, err)
 	require.NotNil(t, groupResource.PersonID)
-	addProjectedEmail(t, svc.store, *groupResource.PersonID)
 	setPublishPolicy(t, svc, book.ID, "all")
-	require.NoError(t, svc.publishByPolicy(ctx, book))
-	assert.Zero(t, remote.puts)
-	ids, err := svc.store.ListCardDAVPublicationPersonIDsContext(ctx, book.AccountID)
-	require.NoError(t, err)
-	assert.NotContains(t, ids, *resource.PersonID)
+	for _, edited := range []bool{false, true} {
+		if edited {
+			addProjectedEmail(t, svc.store, *groupResource.PersonID)
+		}
+		require.NoError(t, svc.publishByPolicy(ctx, book))
+		assert.Zero(t, remote.puts)
+		ids, err := svc.store.ListCardDAVPublicationPersonIDsContext(ctx, book.AccountID)
+		require.NoError(t, err)
+		assert.NotContains(t, ids, *resource.PersonID)
+		assert.NotContains(t, ids, *groupResource.PersonID, "group edited: %t", edited)
+	}
 }
 
 func policySource(t *testing.T, svc *Service) (*Service, *memoryRemote, store.CardDAVAddressBook) {

@@ -188,6 +188,14 @@ func (s *Service) publishCurrentFromSourceUnlocked(ctx context.Context, mutation
 		if plan.AddressBookID != autoPublishBookID {
 			return store.ErrCardDAVPublicationChanged
 		}
+		// An unchanged card is recorded without a write, which is where groups
+		// are otherwise refused.
+		if source.Publication == nil && source.Resource != nil && len(source.Resource.RemoteBody) > 0 {
+			_, err := parseRemoteResource(source.Resource.Href, source.Resource.RemoteETag, source.Resource.RemoteBody)
+			if errors.Is(err, ErrGroupCard) {
+				return err
+			}
+		}
 		plan.AutoPublish = true
 	}
 	var prepared *store.CardDAVPublication
