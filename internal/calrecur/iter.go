@@ -141,3 +141,14 @@ func iter(ctx context.Context, s Set, until time.Time, budgetCounter *candidateB
 		}
 	}
 }
+
+// HasStartBefore stops at the first recurrence start not removed by EXDATE.
+func HasStartBefore(ctx context.Context, s Set, before time.Time, budget int) (bool, int, error) {
+	counter := &candidateBudget{ctx: ctx, limit: budget}
+	found := false
+	err := iter(ctx, s, before.Add(-time.Nanosecond), counter, func(instance) bool {
+		found = true
+		return false
+	})
+	return found, counter.used, err
+}

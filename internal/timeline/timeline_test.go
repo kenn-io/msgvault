@@ -1442,6 +1442,11 @@ func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 		assert.True(t, testSeries(t, "FREQ=MONTHLY;COUNT=24", false).Truncated)
 		assert.False(t, testSeries(t, "FREQ=MONTHLY", true).Truncated)
 	})
+	t.Run("excluded dates do not count as omitted history", func(t *testing.T) {
+		tl := testSeries(t, "FREQ=YEARLY;COUNT=4\nEXDATE:20230301T150000Z,20240301T150000Z,20250301T150000Z", false)
+		require.Len(t, tl.History, 1)
+		assert.False(t, tl.Truncated)
+	})
 	t.Run("extra date before the history window", func(t *testing.T) {
 		assert.True(t, testSeries(t, "FREQ=WEEKLY;COUNT=3\nRDATE:20210101T150000Z", false).Truncated)
 	})
