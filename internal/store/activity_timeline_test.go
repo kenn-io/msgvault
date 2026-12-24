@@ -672,25 +672,34 @@ func TestTimelineStoreBurstsScopeAndResolution(t *testing.T) {
 	assert.Equal(allDayStart, cutoffPage.Meetings[0].Occurrence.Start.UTC())
 }
 
-func TestTimelineShowsPhoneNumbersOnlyFromGrantedAccounts(t *testing.T) {
-	const phone = "+15550100"
+func TestTimelineShowsAddressesOnlyFromGrantedAccounts(t *testing.T) {
+	const phone, email = "+15550100", "alex@example.test"
 	day := time.Date(2026, 10, 22, 14, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
 		name string
 		// identifier is the service that knows the number.
 		identifier string
 		scoped     bool
+		// merged adds an email address that only the other account knows.
+		merged bool
 		// The stored name is the number itself, and no message has it.
 		wantName, wantAddress string
 	}{
-		{"another account has the number", "signal", true, "", ""},
-		{"the granted account has the number", "whatsapp", true, "", phone},
-		{"the owner reads the profile", "signal", false, phone, ""},
+		{"another account has the number", "signal", true, false, "", ""},
+		{"the granted account has the number", "whatsapp", true, false, "", phone},
+		{"another account has the email address", "whatsapp", true, true, "", phone},
+		{"another account has all addresses", "signal", true, true, "", ""},
+		{"the owner reads the profile", "signal", false, false, phone, ""},
+		{"the owner reads the profile with an email address", "whatsapp", false, true, phone, email},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := storetest.New(t)
 			contact, err := f.Store.EnsureParticipantByPhone(t.Context(), phone, phone, tc.identifier)
 			require.NoError(t, err)
+			if tc.merged {
+				_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE participants SET email_address = ? WHERE id = ?`), email, contact)
+				require.NoError(t, err)
+			}
 			_, _, err = f.Store.CreatePersonFromParticipant(contact)
 			require.NoError(t, err)
 			var granted int64

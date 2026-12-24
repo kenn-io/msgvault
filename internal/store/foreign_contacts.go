@@ -10,21 +10,22 @@ import (
 	"go.kenn.io/msgvault/internal/sourcescope"
 )
 
-// phoneIdentifierTypeSQL is the identifier type under which the import of a source
-// stores the phone numbers of its contacts. source is an alias of sources.
-func phoneIdentifierTypeSQL(source string) string {
+// serviceIdentifierTypeSQL is the identifier type under which the import of a source
+// stores the addresses of its contacts. source is an alias of sources.
+func serviceIdentifierTypeSQL(source string) string {
 	return `CASE ` + source + `.source_type
 		WHEN 'apple_messages' THEN 'imessage'
 		WHEN 'signal_export' THEN 'signal'
 		ELSE ` + source + `.source_type END`
 }
 
-// foreignContact holds the shared name and phone number of a participant that no
-// source in the caller's scope supports. A value that is fine to show is empty.
-type foreignContact struct{ name, phone string }
+// foreignContact holds the shared name, email address and phone number of a
+// participant that no source in the caller's scope supports. A value that is fine
+// to show is empty.
+type foreignContact struct{ name, email, phone string }
 
-// foreignContactsContext finds, among participants, those whose shared name or
-// phone number can only have come from outside the caller's source scope. One row
+// foreignContactsContext finds, among participants, those whose shared name, email
+// address or phone number can only have come from outside the caller's source scope. One row
 // describes a participant in all sources, so another account can fill it in.
 //
 // A participant that is only known from sources in scope is never reported. This
@@ -63,26 +64,40 @@ func (s *Store) foreignContactsContext(ctx context.Context, db chunkQuerier, par
 		OR EXISTS (SELECT 1 FROM participant_contact_observations o
 			WHERE o.participant_id = p.id AND o.address_kind = 'display_name' AND ` + inScope("o") + `
 			  AND TRIM(p.display_name) IN (o.normalized_value, TRIM(o.original_value))))`
-	// A source knows the number if it recorded the number itself, or if the contact
-	// takes part in it and has the number as an identifier of that service.
+	// A source knows an address if it recorded the address itself, or if the
+	// contact takes part in it and has the address as an identifier of that service.
 	// Identifiers do not say which account of a service they came from, so they
 	// prove nothing if the contact also takes part in an account of the same
 	// service that is not granted.
-	phoneKnown := `(EXISTS (SELECT 1 FROM participant_contact_observations o
-			WHERE o.participant_id = p.id AND o.address_kind = 'phone' AND ` + inScope("o") + `
-			  AND o.normalized_value = ` + StrippedPhoneSQL("p.phone_number") + `)
+	addressKnown := func(kind ContactAddressKind, column string, normalize func(string) string) string {
+		return `EXISTS (SELECT 1 FROM participant_contact_observations o
+			WHERE o.participant_id = p.id AND o.address_kind = '` + string(kind) + `' AND ` + inScope("o") + `
+			  AND ` + normalize("o.normalized_value") + ` = ` + normalize(column) + `)
 		OR EXISTS (SELECT 1 FROM sources src WHERE src.id IN (SELECT id FROM granted)
 			AND EXISTS (SELECT 1 FROM participant_identifiers pi WHERE pi.participant_id = p.id
-				AND pi.identifier_type = ` + phoneIdentifierTypeSQL("src") + `
-				AND ` + StrippedPhoneSQL("pi.identifier_value") + ` = ` + StrippedPhoneSQL("p.phone_number") + `)
+				AND pi.identifier_type = ` + serviceIdentifierTypeSQL("src") + `
+				AND ` + normalize("pi.identifier_value") + ` = ` + normalize(column) + `)
 			AND NOT EXISTS (SELECT 1 FROM sources other WHERE other.id NOT IN (SELECT id FROM granted)
-				AND ` + phoneIdentifierTypeSQL("other") + ` = ` + phoneIdentifierTypeSQL("src") + `
+				AND ` + serviceIdentifierTypeSQL("other") + ` = ` + serviceIdentifierTypeSQL("src") + `
 				AND (EXISTS (SELECT 1 FROM messages m WHERE m.sender_id = p.id AND m.source_id = other.id)
 					OR EXISTS (SELECT 1 FROM conversation_participants cp JOIN conversations c ON c.id = cp.conversation_id
 						WHERE cp.participant_id = p.id AND c.source_id = other.id)))
 			AND (EXISTS (SELECT 1 FROM messages m WHERE m.sender_id = p.id AND m.source_id = src.id AND ` + messageInScope() + `)
 				OR EXISTS (SELECT 1 FROM conversation_participants cp JOIN conversations c ON c.id = cp.conversation_id
-					WHERE cp.participant_id = p.id AND c.source_id = src.id AND ` + inScope("c") + `))))`
+					WHERE cp.participant_id = p.id AND c.source_id = src.id AND ` + inScope("c") + `)))`
+	}
+	phoneKnown := addressKnown(ContactAddressPhone, "p.phone_number", StrippedPhoneSQL)
+	lower := func(value string) string { return "LOWER(TRIM(" + value + "))" }
+	// Messages record the email address of their participants. Mail and calendar
+	// events know people by that address even where it was not recorded.
+	const byEmail = `COALESCE(m.message_type, '') IN ('', 'email', 'calendar_event')`
+	emailKnown := `(EXISTS (SELECT 1 FROM message_recipients mr JOIN messages m ON m.id = mr.message_id
+			WHERE mr.participant_id = p.id AND ` + messageInScope() + `
+			  AND (` + lower("mr.email_address") + ` = ` + lower("p.email_address") + `
+				OR COALESCE(mr.email_address, '') = '' AND ` + byEmail + `))
+		OR EXISTS (SELECT 1 FROM messages m WHERE m.sender_id = p.id AND ` + messageInScope() + ` AND ` + byEmail + `
+			  AND NOT EXISTS (SELECT 1 FROM message_recipients mr WHERE mr.message_id = m.id AND mr.participant_id = p.id))
+		OR ` + addressKnown(ContactAddressEmail, "p.email_address", lower) + `)`
 	elsewhere := `(EXISTS (SELECT 1 FROM messages m WHERE m.sender_id = p.id AND NOT ` + messageInScope() + `)
 		OR EXISTS (SELECT 1 FROM message_recipients mr JOIN messages m ON m.id = mr.message_id
 			WHERE mr.participant_id = p.id AND NOT ` + messageInScope() + `)
@@ -92,14 +107,15 @@ func (s *Store) foreignContactsContext(ctx context.Context, db chunkQuerier, par
 			WHERE o.participant_id = p.id AND o.source_id IS NOT NULL AND NOT ` + inScope("o") + `))`
 	query := `WITH granted AS (SELECT id FROM sources WHERE ` + granted + `),
 		whole AS (SELECT id FROM sources WHERE ` + wholeSources + `)
-		SELECT p.id, COALESCE(p.display_name, ''), COALESCE(p.phone_number, ''),
-		COALESCE(p.display_name, '') = '' OR ` + nameKnown + `, COALESCE(p.phone_number, '') = '' OR ` + phoneKnown + `
+		SELECT p.id, COALESCE(p.display_name, ''), COALESCE(p.phone_number, ''), COALESCE(p.email_address, ''),
+		COALESCE(p.display_name, '') = '' OR ` + nameKnown + `, COALESCE(p.phone_number, '') = '' OR ` + phoneKnown + `,
+		COALESCE(p.email_address, '') = '' OR ` + emailKnown + `
 		FROM participants p WHERE ` + elsewhere + ` AND p.id IN (%s)`
 	err := queryInChunksContext(ctx, db, participants, args, query, func(rows *loggedRows) error {
 		var id int64
 		var contact foreignContact
-		var nameOK, phoneOK bool
-		if err := rows.Scan(&id, &contact.name, &contact.phone, &nameOK, &phoneOK); err != nil {
+		var nameOK, phoneOK, emailOK bool
+		if err := rows.Scan(&id, &contact.name, &contact.phone, &contact.email, &nameOK, &phoneOK, &emailOK); err != nil {
 			return err
 		}
 		if nameOK {
@@ -107,6 +123,9 @@ func (s *Store) foreignContactsContext(ctx context.Context, db chunkQuerier, par
 		}
 		if phoneOK {
 			contact.phone = ""
+		}
+		if emailOK {
+			contact.email = ""
 		}
 		if contact != (foreignContact{}) {
 			found[id] = contact
@@ -131,18 +150,18 @@ func contactKey(name, address string) shownContact {
 // has the contacts whose own name may be shown. Name and address belong together
 // there, because participants can share an address as well.
 type ForeignContactValues struct {
-	names, phones map[string]bool
-	allowed       map[shownContact]bool
+	names, addresses map[string]bool
+	allowed          map[shownContact]bool
 }
 
 // Clean removes a name and an address that the caller's sources do not support.
 // address is the one shown with the name, or empty.
 func (v ForeignContactValues) Clean(name, address string) (cleanName, cleanAddress string) {
 	key := contactKey(name, address)
-	if v.phones[key.name] || v.names[key.name] && !v.allowed[key] {
+	if v.addresses[strings.ToLower(key.name)] || v.names[key.name] && !v.allowed[key] {
 		name = ""
 	}
-	if v.phones[key.address] {
+	if v.addresses[key.address] {
 		address = ""
 	}
 	return name, address
@@ -185,8 +204,9 @@ func (s *Store) ForeignContactValuesContext(ctx context.Context, messageIDs []in
 	}
 	// The contacts of each participant on each message, by the shared name.
 	contacts := make(map[int64]map[int64][]shownContact)
-	// A name on the message itself can always be shown.
+	// A name or an address on the message itself can always be shown.
 	recorded := make(map[int64][]shownContact)
+	recordedAddresses := make(map[int64][]string)
 	for _, query := range []string{
 		`SELECT m.sender_id, m.id, COALESCE(p.display_name, ''), COALESCE(p.email_address, ''), COALESCE(p.phone_number, ''), '', ''
 			FROM messages m JOIN participants p ON p.id = m.sender_id WHERE m.id IN (%s)`,
@@ -204,6 +224,7 @@ func (s *Store) ForeignContactValuesContext(ctx context.Context, messageIDs []in
 				contacts[participant] = make(map[int64][]shownContact)
 			}
 			name, recordedName = strings.TrimSpace(name), strings.TrimSpace(recordedName)
+			recordedAddresses[message] = append(recordedAddresses[message], strings.ToLower(strings.TrimSpace(addresses[2])))
 			for _, address := range addresses {
 				address = strings.ToLower(strings.TrimSpace(address))
 				if address == "" && addresses != [3]string{} {
@@ -227,18 +248,23 @@ func (s *Store) ForeignContactValuesContext(ctx context.Context, messageIDs []in
 		for message := range contacts[id] {
 			value, ok := values[message]
 			if !ok {
-				value = ForeignContactValues{names: map[string]bool{}, phones: map[string]bool{}, allowed: map[shownContact]bool{}}
+				value = ForeignContactValues{names: map[string]bool{}, addresses: map[string]bool{}, allowed: map[shownContact]bool{}}
 				values[message] = value
 			}
 			if name := strings.TrimSpace(contact.name); name != "" {
 				value.names[name] = true
 			}
-			if contact.phone != "" {
-				value.phones[strings.TrimSpace(contact.phone)] = true
+			for _, address := range []string{contact.email, contact.phone} {
+				if address = strings.ToLower(strings.TrimSpace(address)); address != "" {
+					value.addresses[address] = true
+				}
 			}
 		}
 	}
 	for message, value := range values {
+		for _, address := range recordedAddresses[message] {
+			delete(value.addresses, address)
+		}
 		for _, contact := range recorded[message] {
 			value.allowed[contact] = true
 		}

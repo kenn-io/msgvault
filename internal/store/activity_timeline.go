@@ -481,7 +481,7 @@ func (s *Store) loadTimelineCounterpartsTx(ctx context.Context, tx *loggedTx, id
 	}
 	pRows, err := tx.QueryContext(ctx, `
 		SELECT p.id, COALESCE(p.display_name, ''),
-		       COALESCE(NULLIF(p.email_address, ''), p.phone_number, '')
+		       COALESCE(p.email_address, ''), COALESCE(p.phone_number, '')
 		FROM participants p
 		WHERE p.id IN (`+placeholders(len(uniquePartIDs))+`)
 		  AND NOT EXISTS (
@@ -495,11 +495,15 @@ func (s *Store) loadTimelineCounterpartsTx(ctx context.Context, tx *loggedTx, id
 	}
 	defer func() { _ = pRows.Close() }()
 	partByID := make(map[int64]TimelineCounterpart, len(uniquePartIDs))
+	phones := make(map[int64]string)
 	for pRows.Next() {
 		var c TimelineCounterpart
-		if err := pRows.Scan(&c.ParticipantID, &c.DisplayName, &c.Address); err != nil {
+		var phone string
+		if err := pRows.Scan(&c.ParticipantID, &c.DisplayName, &c.Address, &phone); err != nil {
 			return nil, fmt.Errorf("scan timeline participant counterpart: %w", err)
 		}
+		phones[c.ParticipantID] = phone
+		c.Address = cmp.Or(c.Address, phone)
 		partByID[c.ParticipantID] = c
 	}
 	if err := pRows.Err(); err != nil {
@@ -514,11 +518,14 @@ func (s *Store) loadTimelineCounterpartsTx(ctx context.Context, tx *loggedTx, id
 		if !ok {
 			continue
 		}
-		if contact.name != "" || contact.phone != "" && c.DisplayName == contact.phone {
-			c.DisplayName = ""
+		if contact.phone != "" {
+			phones[pid] = ""
 		}
-		if contact.phone != "" && c.Address == contact.phone {
-			c.Address = ""
+		if c.Address == contact.email || c.Address == contact.phone {
+			c.Address = phones[pid]
+		}
+		if c.DisplayName == contact.name || c.DisplayName == contact.phone || strings.EqualFold(c.DisplayName, contact.email) {
+			c.DisplayName = ""
 		}
 		partByID[pid] = c
 	}

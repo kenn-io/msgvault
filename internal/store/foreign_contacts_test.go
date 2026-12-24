@@ -192,6 +192,66 @@ func TestForeignContactValuesCountOnlyWhatTheReaderMaySee(t *testing.T) {
 		assert.Equal(t, phone, shown(granted), "the granted account recorded the number")
 	})
 
+	t.Run("email addresses", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, source, recorded string
+			identifier             string // of the service, if the contact has one
+			observed, shown        bool
+		}{
+			{"recorded on a message", "gmail", "Address@example.net", "", false, true},
+			{"another address recorded", "gmail", "old@example.net", "", false, false},
+			{"mail without a recorded address", "gmail", "", "", false, true},
+			{"chat without a recorded address", "whatsapp", "", "", false, false},
+			{"known by a phone number", "whatsapp", "", "+15550130", false, false},
+			{"known by a phone number, address observed", "whatsapp", "", "+15550130", true, true},
+			{"iMessage by email address", "imessage", "", "address@example.net", false, true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				st := testutil.NewTestStore(t)
+				granted, err := st.GetOrCreateSource(tc.source, "work")
+				require.NoError(t, err)
+				other, err := st.GetOrCreateSource("gmail", "home@example.com")
+				require.NoError(t, err)
+				sender, err := st.EnsureParticipant("address@example.net", "", "example.net")
+				require.NoError(t, err)
+				exec := func(query string, args ...any) {
+					t.Helper()
+					_, err := st.DB().ExecContext(t.Context(), st.Rebind(query), args...)
+					require.NoError(t, err)
+				}
+				if tc.identifier != "" {
+					exec(`INSERT INTO participant_identifiers (participant_id, identifier_type, identifier_value) VALUES (?, ?, ?)`, sender, tc.source, tc.identifier)
+				}
+				if tc.observed {
+					exec(`INSERT INTO participant_contact_observations (participant_id, source_id, address_kind, original_value, normalized_value, source)
+						VALUES (?, ?, 'email', ?, ?, 'archive_observation')`, sender, granted.ID, "address@example.net", "address@example.net")
+				}
+				messageType := tc.source
+				if messageType == "gmail" {
+					messageType = "email"
+				}
+				ids := map[int64]int64{}
+				for source, address := range map[int64]string{granted.ID: tc.recorded, other.ID: "address@example.net"} {
+					ids[source], err = st.PersistMessage(&store.MessagePersistData{
+						Message:      &store.Message{SourceID: source, SourceMessageID: "message", MessageType: messageType, SenderID: sql.NullInt64{Int64: sender, Valid: true}},
+						Conversation: &store.ConversationPersistData{SourceConversationID: "thread"},
+						Recipients:   []store.RecipientSet{{Type: "from", ParticipantIDs: []int64{sender}, DisplayNames: []string{""}, EmailAddresses: []string{address}}},
+					})
+					require.NoError(t, err)
+				}
+				message := ids[granted.ID]
+				values, err := st.ForeignContactValuesContext(sourcescope.WithSourceIDs(t.Context(), []int64{granted.ID}), []int64{message})
+				require.NoError(t, err)
+				_, got := values[message].Clean("", "address@example.net")
+				assert.Equal(t, tc.shown, got != "")
+				if tc.recorded != "" {
+					_, got = values[message].Clean("", tc.recorded)
+					assert.Equal(t, tc.recorded, got, "the address on the message is always shown")
+				}
+			})
+		}
+	})
+
 	t.Run("mail from certain senders", func(t *testing.T) {
 		work := source("gmail", "work@example.com")
 		boss, other := contact("boss@example.com", "", ""), contact("other@example.com", "", "")
