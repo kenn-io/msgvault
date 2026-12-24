@@ -135,7 +135,7 @@ func (e *DuckDBEngine) buildIdentityLogicalSQL(
 ), person_flags AS (
 	SELECT le.anchor_message_id AS entry_num, mp.canonical_id,
 	       mp.is_author, mp.is_owner,
-	       le.occurred_at, le.is_from_me, le.message_type, le.entry_kind,
+	       le.occurred_at, le.sent_at, le.received_at, le.message_type, le.entry_kind,
 	       le.attachment_count, le.source_type
 	FROM logical_entries le
 	JOIN message_person mp ON mp.message_id = le.anchor_message_id
@@ -143,7 +143,7 @@ func (e *DuckDBEngine) buildIdentityLogicalSQL(
 	UNION ALL
 	SELECT -le.conversation_id AS entry_num, cp.canonical_id,
 	       cp.is_author, cp.is_owner,
-	       le.occurred_at, le.is_from_me, le.message_type, le.entry_kind,
+	       le.occurred_at, le.sent_at, le.received_at, le.message_type, le.entry_kind,
 	       le.attachment_count, le.source_type
 	FROM logical_entries le
 	JOIN chat_person cp ON cp.conversation_id = le.conversation_id

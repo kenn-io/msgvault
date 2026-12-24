@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-22"
+last_edited: "2026-12-24"
 title: Web UI
 description: Browse messages and files, maintain people, and monitor archive work from your browser.
 ---
@@ -645,9 +645,10 @@ hides the view and gives you eight seconds to select **Undo** before removing
 it for every connected browser.
 
 An incompatible view stays dimmed with its reason in the tooltip, and its menu
-offers only **Delete**. Updates and deletions carry the record revision. If
-another browser changes the view first, msgvault reports a conflict or restores
-the row after a failed deletion.
+offers only **Delete**. A view filtered to specific accounts is dimmed once you
+remove all of them; while any remain, it shows their items. Updates and
+deletions carry the record revision. If another browser changes the view first,
+msgvault reports a conflict or restores the row after a failed deletion.
 
 The daemon validates new definitions against the saved view vocabulary. Schema
 3 preserves local date bounds, schema 2 uses UTC dates, and schema 1 views keep
@@ -830,7 +831,7 @@ The **Staged deletions** workspace lists batches by creation date, message
 count, and status. Select a row to see its account and inspect its description,
 summary, execution counts, and failed message IDs; if the account cannot be
 read, the panel shows "Account unavailable". **Cancel batch** appears for
-staged or running batches and asks for confirmation before cancelling. Turn on
+staged, running, or failed batches and asks for confirmation before cancelling. Turn on
 **Show cancelled** to include cancelled batches in page history. When there are
 no batches, the workspace says "Nothing staged". The sidebar entry appears
 while a listed batch is pending, running, or failed, and **Go to Staged

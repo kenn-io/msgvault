@@ -85,7 +85,7 @@ func TestSanitizeMarkdownSourcePreservesLinesAndStripsAllControls(t *testing.T) 
 }
 
 func TestSanitizeMarkdownSourceDecodesEntitiesBeforeFiltering(t *testing.T) {
-	got := sanitizeMarkdownSource("before &#27;[2J after")
+	got := sanitizeMarkdownSource("before &#27;[2J&#x202E; after")
 
 	assert.Equal(t, "before  after", got)
 }
