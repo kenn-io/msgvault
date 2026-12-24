@@ -526,6 +526,14 @@ func writeThreadToStore(
 		nameToID[p.Name] = partIDs[addr.Email]
 		nameToEmail[p.Name] = addr.Email
 	}
+	// Earlier versions matched every thread by name.
+	for name, id := range nameToID {
+		if old := Address(name).Email; old != nameToEmail[name] {
+			if err := st.MoveConversationParticipantContext(ctx, convID, old, id); err != nil {
+				return fmt.Errorf("separate request sender: %w", err)
+			}
+		}
+	}
 	meID := partIDs[opts.Me]
 	// Ensure all participants (incl. self) are linked to the conversation.
 	_ = st.EnsureConversationParticipantContext(ctx, convID, meID, "member")

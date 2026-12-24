@@ -7727,6 +7727,67 @@ func (s *Store) ReplaceConversationParticipantsContext(ctx context.Context, conv
 	})
 }
 
+// MoveConversationParticipantContext gives everything that the participant with
+// the address fromEmail has in one conversation to another participant. It does
+// nothing if that participant is not a member.
+func (s *Store) MoveConversationParticipantContext(ctx context.Context, conversationID int64, fromEmail string, to int64) error {
+	return s.withTxContext(ctx, func(tx *loggedTx) error {
+		q := boundQuerier{ctx: ctx, q: tx}
+		if err := s.requireSyncConversationSourceTx(q, conversationID); err != nil {
+			return err
+		}
+		var from int64
+		err := q.QueryRow(`SELECT p.id FROM participants p JOIN conversation_participants cp ON cp.participant_id = p.id
+			WHERE cp.conversation_id = ? AND p.email_address = ?`, conversationID, fromEmail).Scan(&from)
+		if errors.Is(err, sql.ErrNoRows) || err == nil && from == to {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("find conversation member: %w", err)
+		}
+		rows, err := tx.QueryContext(ctx, `SELECT participant_id, COALESCE(role, 'member') FROM conversation_participants WHERE conversation_id = ?`, conversationID)
+		if err != nil {
+			return fmt.Errorf("list conversation members: %w", err)
+		}
+		members := []ConversationParticipantRef{{ParticipantID: to, Role: "member"}}
+		for rows.Next() {
+			var member ConversationParticipantRef
+			if err := rows.Scan(&member.ParticipantID, &member.Role); err != nil {
+				return errors.Join(err, rows.Close())
+			}
+			if member.ParticipantID != from && member.ParticipantID != to {
+				members = append(members, member)
+			}
+		}
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			return fmt.Errorf("list conversation members: %w", err)
+		}
+		const inConversation = ` AND message_id IN (SELECT id FROM messages WHERE conversation_id = ?)`
+		for _, change := range []struct {
+			query string
+			args  []any
+		}{
+			{`UPDATE messages SET sender_id = ? WHERE sender_id = ? AND conversation_id = ?`, []any{to, from, conversationID}},
+			{`UPDATE message_recipients SET participant_id = ? WHERE participant_id = ?` + inConversation + ` AND NOT EXISTS (
+				SELECT 1 FROM message_recipients other WHERE other.message_id = message_recipients.message_id
+				AND other.participant_id = ? AND other.recipient_type = message_recipients.recipient_type)`, []any{to, from, conversationID, to}},
+			{`DELETE FROM message_recipients WHERE participant_id = ?` + inConversation, []any{from, conversationID}},
+			{`UPDATE reactions SET participant_id = ? WHERE participant_id = ?` + inConversation + ` AND NOT EXISTS (
+				SELECT 1 FROM reactions other WHERE other.message_id = reactions.message_id AND other.participant_id = ?
+				AND other.reaction_type = reactions.reaction_type AND other.reaction_value = reactions.reaction_value)`, []any{to, from, conversationID, to}},
+			{`DELETE FROM reactions WHERE participant_id = ?` + inConversation, []any{from, conversationID}},
+		} {
+			if _, err := q.Exec(change.query, change.args...); err != nil {
+				return fmt.Errorf("move conversation member: %w", err)
+			}
+		}
+		if err := replaceConversationParticipantsTx(ctx, tx, s.dialect, conversationID, members); err != nil {
+			return err
+		}
+		return s.bumpDerivedDataRevisionContext(ctx, tx)
+	})
+}
+
 func replaceConversationParticipantsTx(
 	ctx context.Context,
 	tx *loggedTx,
