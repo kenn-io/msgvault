@@ -381,8 +381,9 @@ func sourceHasSentFolderSQL(src string) string {
 // outboundEvidenceExistsSQL is true when message m is mail the account wrote:
 // it carries a Sent or Drafts label of its own source, the IMAP \Draft flag,
 // or messages.draft_authored, which keeps a draft snapshot written after its
-// draft evidence is gone. src must be m's source row.
-func outboundEvidenceExistsSQL(m, src string) string {
+// draft evidence is gone. The query must name the source row of m "src".
+func outboundEvidenceExistsSQL(m string) string {
+	const src = "src"
 	return `(` + m + `.draft_authored
 		OR EXISTS (SELECT 1 FROM message_labels ml JOIN labels l ON l.id = ml.label_id
 		WHERE ml.message_id = ` + m + `.id AND l.source_id = ` + m + `.source_id
@@ -587,7 +588,7 @@ func (s *Store) refreshAccountAttributionTx(
 	// written after an edit or delete retires the draft and its evidence.
 	var sent, draft, authored, hasSentFolder bool
 	if err := tx.QueryRowContext(ctx, `
-		SELECT `+outboundEvidenceExistsSQL("m", "src")+`, `+draftEvidenceSQL("m", "src")+`, m.draft_authored,
+		SELECT `+outboundEvidenceExistsSQL("m")+`, `+draftEvidenceSQL("m", "src")+`, m.draft_authored,
 		       `+sourceHasSentFolderSQL("src")+`
 		FROM messages m JOIN sources src ON src.id = m.source_id
 		WHERE m.id = ?`, id,
@@ -924,7 +925,7 @@ func (s *Store) refreshAccountAttributionIfOutboundChangedTx(
 	var path sql.NullString
 	var outbound, authored bool
 	err := tx.QueryRowContext(ctx, `
-		SELECT m.account_path, `+outboundEvidenceExistsSQL("m", "src")+`, m.draft_authored
+		SELECT m.account_path, `+outboundEvidenceExistsSQL("m")+`, m.draft_authored
 		FROM messages m JOIN sources src ON src.id = m.source_id
 		WHERE m.id = ?`, messageID).Scan(&path, &outbound, &authored)
 	if errors.Is(err, sql.ErrNoRows) {

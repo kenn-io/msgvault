@@ -28,7 +28,7 @@ func (s *Store) senderNativeOwnershipSQL() string {
 	sent := sentConfirmedSQL(s.dialect, "", "m", "src")
 	// Microsoft mail sets the flag for every message with the owner's address in
 	// From, which its sender chooses. Only the Sent Items and Drafts folders count.
-	return `(CASE src.source_type WHEN 'msmail' THEN ` + sent + ` OR ` + outboundEvidenceExistsSQL("m", "src") + `
+	return `(CASE src.source_type WHEN 'msmail' THEN ` + sent + ` OR ` + outboundEvidenceExistsSQL("m") + `
   WHEN 'gmail' THEN COALESCE(m.source_is_from_me,FALSE) OR ` + sent + `
   WHEN 'imap' THEN COALESCE(m.source_is_from_me,FALSE) OR ` + sent + `
   ELSE COALESCE(m.source_is_from_me,FALSE) END) AND NOT ` + rawEmailImportSQL("m")

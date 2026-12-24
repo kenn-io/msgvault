@@ -1946,7 +1946,7 @@ func changedMessagesSelect(dialect Dialect) string {
 	           ORDER BY mr.id LIMIT 1), 0),
 	       COALESCE(is_from_me,FALSE) AND (COALESCE(NULLIF(message_type,''),'email') <> 'email' OR EXISTS (
 	           SELECT 1 FROM sources src WHERE src.id = messages.source_id AND (NOT ` + sourceHasSentFolderSQL("src") + `
-	             OR ` + rawEmailImportSQL("messages") + ` OR ` + sentConfirmedSQL(dialect, "", "messages", "src") + ` OR ` + outboundEvidenceExistsSQL("messages", "src") + `)))
+	             OR ` + rawEmailImportSQL("messages") + ` OR ` + sentConfirmedSQL(dialect, "", "messages", "src") + ` OR ` + outboundEvidenceExistsSQL("messages") + `)))
 	FROM messages
 	WHERE content_changed_at >= ?`
 }
