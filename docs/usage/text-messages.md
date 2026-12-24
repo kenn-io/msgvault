@@ -216,7 +216,13 @@ reject `--after` and `--before`.
 | Apple `ChatStorage.sqlite`                     | Text and URL messages from direct and group chats, reply links to archived quotes, sender attribution, and available contact, participant, and push names | Media downloads and reactions                   |
 
 When you use `--contacts` for name matching, vCard phone numbers must include a
-country code. msgvault does not guess a country for local numbers. Apple
+country code. msgvault does not guess a country for local numbers.
+It also matches older WhatsApp numbers with an extra 1 after Mexico’s +52
+or a missing 9 after Brazil’s area code when the address book gives one
+name for that number. Rerun the import with `--contacts` to name earlier
+chats and link them to the saved number.
+
+Apple
 imports can also fall back to the sender names stored by WhatsApp when no
 stronger name is available. Exports without the optional group-participant
 table can still be imported.

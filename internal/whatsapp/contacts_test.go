@@ -86,3 +86,88 @@ func TestImportContactsPhoneCountryCodePolicy(t *testing.T) {
 		})
 	}
 }
+
+func TestImportContactsLegacyMobile(t *testing.T) {
+	const (
+		mexico    = "+525512345678"
+		oldMexico = "+5215512345678"
+		brazil    = "+5531987654321"
+		oldBrazil = "+553187654321"
+	)
+	card := func(name, phone string) string {
+		return "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:" + name + "\r\nTEL:" + phone + "\r\nEND:VCARD\r\n"
+	}
+	for _, tc := range []struct {
+		name, phone, old, service, cards, want string
+		link                                   bool
+	}{
+		{"Mexico", mexico, oldMexico, "whatsapp", card("Ana", mexico), "Ana", true},
+		{"Brazil", brazil, oldBrazil, "whatsapp", card("Bia", brazil), "Bia", true},
+		{"exact first", mexico, oldMexico, "whatsapp", card("Bea", oldMexico) + card("Ana", mexico), "Bea", false},
+		{"exact last", mexico, oldMexico, "whatsapp", card("Ana", mexico) + card("Bea", oldMexico), "Bea", false},
+		{"shared", mexico, oldMexico, "whatsapp", card("Ana", mexico) + card("Bea", mexico), "", false},
+		{"other service", mexico, oldMexico, "sms", card("Ana", mexico), "", false},
+		{"landline", "+5531937654321", "+553137654321", "whatsapp", card("Bia", "+5531937654321"), "", false},
+		{"short Mexico", "+52551234567", "+521551234567", "whatsapp", card("Ana", "+52551234567"), "", false},
+		{"long Brazil", "+55319876543210", "+5531876543210", "whatsapp", card("Bia", "+55319876543210"), "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			st := testutil.NewTestStore(t)
+			id, err := st.EnsureParticipantByPhone(ctx, tc.old, "", tc.service)
+			require.NoError(t, err)
+			path := filepath.Join(t.TempDir(), "contacts.vcf")
+			require.NoError(t, os.WriteFile(path, []byte(tc.cards), 0o600))
+			matched, _, err := ImportContacts(ctx, st, path)
+			require.NoError(t, err)
+			names, err := st.ParticipantDisplayNamesContext(ctx, []int64{id})
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, names[id])
+			assert.Equal(t, len(names), matched)
+
+			saved, err := st.EnsureParticipantByPhone(ctx, tc.phone, "Saved", "imessage")
+			require.NoError(t, err)
+			_, _, err = ImportContacts(ctx, st, path)
+			require.NoError(t, err)
+			members, err := st.ClusterMembers(id)
+			require.NoError(t, err)
+			if !tc.link {
+				assert.Equal(t, []int64{id}, members)
+				return
+			}
+			assert.ElementsMatch(t, []int64{id, saved}, members)
+			for number, want := range map[string]int64{tc.phone: saved, tc.old: id} {
+				got, err := st.ParticipantByPhoneContext(ctx, number)
+				require.NoError(t, err)
+				assert.Equal(t, want, got)
+			}
+			_, err = st.UnlinkParticipants(id, saved)
+			require.NoError(t, err)
+			_, _, err = ImportContacts(ctx, st, path)
+			require.NoError(t, err)
+			members, err = st.ClusterMembers(id)
+			require.NoError(t, err)
+			assert.Equal(t, []int64{id}, members)
+		})
+	}
+}
+
+func TestImportContactsLegacyMobilePreservesSeparatePeople(t *testing.T) {
+	ctx := t.Context()
+	st := testutil.NewTestStore(t)
+	saved, err := st.EnsureParticipantByPhone(ctx, "+525512345678", "Ana", "imessage")
+	require.NoError(t, err)
+	old, err := st.EnsureParticipantByPhone(ctx, "+5215512345678", "Bea", "whatsapp")
+	require.NoError(t, err)
+	for _, id := range []int64{saved, old} {
+		_, _, err := st.CreatePersonFromParticipantContext(ctx, id)
+		require.NoError(t, err)
+	}
+	path := filepath.Join(t.TempDir(), "contacts.vcf")
+	require.NoError(t, os.WriteFile(path, []byte("BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Ana\r\nTEL:+525512345678\r\nEND:VCARD\r\n"), 0o600))
+	_, _, err = ImportContacts(ctx, st, path)
+	require.NoError(t, err)
+	members, err := st.ClusterMembers(old)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{old}, members)
+}
