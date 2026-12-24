@@ -61,7 +61,7 @@ describe('explore labels', () => {
     expect(fileTypeLabel('application/octet-stream', 'other', 'report.DOCX')).toBe('DOCX');
     expect(fileTypeLabel('application/octet-stream', 'other', 'archive.sqlite3')).toBe('SQLITE3');
     expect(fileTypeLabel('text/plain', 'text', 'notes.pdf')).toBe('Text');
-    for (const name of ['Meeting notes. Final', '.bashrc']) {
+    for (const name of ['Meeting notes. Final', '.bashrc', '.pdf']) {
       expect(fileTypeLabel('application/octet-stream', 'other', name)).toBe('File');
     }
     expect(fileTypeLabel(undefined, undefined)).toBe('File');
