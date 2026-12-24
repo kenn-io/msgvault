@@ -112,7 +112,9 @@ func TestSynctechSMSExistingOwnerPhone(t *testing.T) {
 		cmd.SetArgs(append(args, "--owner-phone", phone))
 		require.NoError(t, cmd.Execute())
 	}
-	require.Equal(t, phone, cfg.GetSynctechSMSSource("pixel").OwnerPhone)
+	saved, err := config.Load(cfg.ConfigFilePath(), cfg.HomeDir)
+	require.NoError(t, err)
+	require.Equal(t, phone, saved.GetSynctechSMSSource("pixel").OwnerPhone)
 }
 
 func TestSynctechSMSRejectsEmptySourceOwnerPhone(t *testing.T) {
