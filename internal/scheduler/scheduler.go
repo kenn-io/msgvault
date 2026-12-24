@@ -1108,6 +1108,11 @@ func (s *Scheduler) jobContext(label string, preemptible, cooperative bool, maxR
 	return s.cooperativeJobContext(s.ctx, label, preemptible, cooperative, maxRuntime)
 }
 
+// YieldingJobContext cancels a daemon subprocess when a request needs the gate.
+func (s *Scheduler) YieldingJobContext(ctx context.Context, label string) (context.Context, func()) {
+	return s.cooperativeJobContext(ctx, label, false, false, 0)
+}
+
 // CooperativeJobContext gives daemon-owned work the same yield policy as scheduled jobs.
 func (s *Scheduler) CooperativeJobContext(ctx context.Context, label string) (context.Context, func()) {
 	return s.cooperativeJobContext(ctx, label, true, true, 0)

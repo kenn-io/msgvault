@@ -179,7 +179,19 @@ func (s *Server) handleCreateImportJob(w http.ResponseWriter, r *http.Request) {
 	go func() {
 		defer s.importWG.Done()
 		defer finishIdleWork()
-		defer release()
+		defer func() {
+			if release != nil {
+				release()
+			}
+		}()
+		if gate, ok := s.operationGate.(LabeledOperationGate); ok {
+			runReq.YieldGate = func() bool {
+				release()
+				var acquired bool
+				release, acquired = gate.BeginLabeledWorkContext(s.importContext, "msgvault historical import")
+				return acquired
+			}
+		}
 		err := runner.RunCLISync(s.importContext, runReq, func(CLISyncEvent) error { return nil })
 		if err != nil {
 			s.logger.Error("historical import failed", "job_id", jobID, "error", err)

@@ -945,6 +945,16 @@ func (s *Store) recoverSyncSourceIfUnowned(ctx context.Context, sourceID int64) 
 	return true, execution.Release()
 }
 
+// PauseSyncOperationRuns closes runs left open by a stopped child without
+// losing their checkpoints or releasing the operation's source reservation.
+func (s *Store) PauseSyncOperationRuns(ctx context.Context, operationID string) error {
+	_, err := s.db.ExecContext(ctx, fmt.Sprintf(`
+		UPDATE sync_runs SET status = 'paused', completed_at = %s
+		WHERE operation_id = ? AND status = 'running'
+	`, s.dialect.Now()), operationID)
+	return err
+}
+
 // FinishSyncOperation records the first terminal result for an operation.
 // Repeated finalization is idempotent and cannot replace that result.
 func (s *Store) FinishSyncOperation(ctx context.Context, operationID, status string) error {

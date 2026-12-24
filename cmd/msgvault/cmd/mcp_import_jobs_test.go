@@ -235,3 +235,58 @@ func TestMCPImportRealWorker(t *testing.T) {
 		})
 	}
 }
+
+func TestImportJobYieldsToWriteAndResumes(t *testing.T) {
+	gate := api.NewSerialOperationGate()
+	logger := slog.New(slog.DiscardHandler)
+	sched, media := newServeSchedulers(nil, logger, noopWorkTracker{}, gate, nil)
+	sched.WithYieldPollInterval(time.Millisecond)
+	t.Cleanup(func() { <-sched.Stop().Done(); <-media.Stop().Done() })
+	st := &importMCPStore{storeAPIAdapter: &storeAPIAdapter{store: testutil.NewSQLiteTestStore(t), embeddingsScheduler: sched, operationGate: gate, logger: logger}}
+	source, err := st.store.GetOrCreateSource("gmail", "archive@example.com")
+	require.NoError(t, err)
+	started := make(chan struct{})
+	st.runner = func(ctx context.Context, req api.CLISyncRequest) error {
+		execution, err := st.store.AcquireSyncExecutionContext(ctx, source.ID)
+		if err != nil {
+			return err
+		}
+		defer func() { assert.NoError(t, execution.Release()) }()
+		runID, err := execution.StartSyncContext(ctx, "full", req.OperationID)
+		if err != nil {
+			return err
+		}
+		select {
+		case <-started:
+			return st.store.CompleteSyncContext(ctx, runID, "cursor")
+		default:
+			close(started)
+			<-ctx.Done()
+			return ctx.Err()
+		}
+	}
+	srv := api.NewServerWithOptions(api.ServerOptions{Config: &config.Config{Data: config.DataConfig{DataDir: t.TempDir()}}, Store: st, Logger: logger, OperationGate: gate})
+	t.Cleanup(func() { assert.NoError(t, srv.Shutdown(context.Background())) })
+	backend := sourceOperationFixture(t, srv)
+	result, err := backend.ExecuteOperation(t.Context(), "create_import_job", map[string]any{"account": source.Identifier})
+	require.NoError(t, err)
+	job := operationOutput[generated.ImportJobResponse](t, result)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	select {
+	case <-started:
+	case <-ctx.Done():
+		require.NoError(t, ctx.Err())
+	}
+	release, ok := gate.BeginRequestWorkContext(ctx, "save view")
+	require.True(t, ok)
+	op, err := st.store.GetSyncOperation(job.JobID)
+	release()
+	require.NoError(t, err)
+	assert.Equal(t, "running", op.Status)
+	require.Len(t, op.Runs, 1)
+	require.Eventually(t, func() bool {
+		op, err := st.store.GetSyncOperation(job.JobID)
+		return err == nil && op.Status == "done" && len(op.Runs) == 2
+	}, 5*time.Second, 10*time.Millisecond)
+}

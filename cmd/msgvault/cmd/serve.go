@@ -3049,7 +3049,28 @@ func (a *storeAPIAdapter) runCLISyncOperationWithRunner(
 	run cliSyncSubprocessRunner,
 ) error {
 	defer queueActivityProjection(a.embeddingsScheduler, a.logger)
-	err := a.runCLISyncWithRunner(ctx, req, emit, run)
+	var err error
+	for {
+		if req.YieldGate == nil || a.embeddingsScheduler == nil {
+			err = a.runCLISyncWithRunner(ctx, req, emit, run)
+			break
+		}
+		attempt, stop := a.embeddingsScheduler.YieldingJobContext(ctx, "msgvault historical import")
+		err = a.runCLISyncWithRunner(attempt, req, emit, run)
+		stop()
+		if err == nil || !jobctx.YieldedToWaiter(attempt) || ctx.Err() != nil {
+			break
+		}
+		if err = a.store.PauseSyncOperationRuns(ctx, req.OperationID); err != nil {
+			break
+		}
+		if !req.YieldGate() {
+			err = context.Canceled
+			break
+		}
+		// A fresh start applies only to the first attempt.
+		req.NoResume = false
+	}
 	if err == nil && ctx.Err() != nil {
 		err = ctx.Err()
 	}
