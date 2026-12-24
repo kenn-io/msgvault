@@ -152,19 +152,13 @@ type FakeBackend struct {
 	ActiveSequence  []vector.Generation
 	LastActive      vector.Generation
 	SearchHits      []vector.Hit
-	searchErr       error
 	SearchCalls     int
-	searchGen       vector.GenerationID
 	SearchFilter    vector.Filter
-	fusedHits       []vector.FusedHit
-	fusedErr        error
 	FusedCalls      int
 	Building        *vector.Generation
-	buildingErr     error
 	GenerationStats map[vector.GenerationID]vector.Stats
 	StatsErr        error
 	ChunkHits       map[int64][]vector.ChunkHit
-	chunkErr        error
 	ChunkGen        vector.GenerationID
 }
 
@@ -188,17 +182,13 @@ func (f *FakeBackend) ActiveGeneration(_ context.Context) (vector.Generation, er
 	f.LastActive = f.Active
 	return f.Active, f.ActiveErr
 }
-func (f *FakeBackend) Search(_ context.Context, gen vector.GenerationID, _ []float32, _ int, filter vector.Filter) ([]vector.Hit, error) {
+func (f *FakeBackend) Search(_ context.Context, _ vector.GenerationID, _ []float32, _ int, filter vector.Filter) ([]vector.Hit, error) {
 	f.SearchCalls++
-	f.searchGen = gen
 	f.SearchFilter = filter
-	return f.SearchHits, f.searchErr
+	return f.SearchHits, nil
 }
 func (f *FakeBackend) ScoreMessageChunks(_ context.Context, gen vector.GenerationID, messageID int64, _ []float32) ([]vector.ChunkHit, error) {
 	f.ChunkGen = gen
-	if f.chunkErr != nil {
-		return nil, f.chunkErr
-	}
 	if f.ChunkHits != nil {
 		return f.ChunkHits[messageID], nil
 	}
@@ -206,19 +196,13 @@ func (f *FakeBackend) ScoreMessageChunks(_ context.Context, gen vector.Generatio
 }
 func (f *FakeBackend) FusedSearch(_ context.Context, req vector.FusedRequest) ([]vector.FusedHit, vector.SearchMetadata, error) {
 	f.FusedCalls++
-	if f.fusedErr != nil {
-		return nil, vector.SearchMetadata{}, f.fusedErr
-	}
-	hits := f.fusedHits
-	if hits == nil {
-		hits = make([]vector.FusedHit, len(f.SearchHits))
-		for i, h := range f.SearchHits {
-			hits[i] = vector.FusedHit{
-				MessageID:   h.MessageID,
-				VectorScore: h.Score,
-				RRFScore:    h.Score,
-				BM25Score:   math.NaN(),
-			}
+	hits := make([]vector.FusedHit, len(f.SearchHits))
+	for i, h := range f.SearchHits {
+		hits[i] = vector.FusedHit{
+			MessageID:   h.MessageID,
+			VectorScore: h.Score,
+			RRFScore:    h.Score,
+			BM25Score:   math.NaN(),
 		}
 	}
 	return hits, vector.SearchMetadata{PoolSaturated: len(hits) >= req.Limit}, nil
@@ -233,7 +217,7 @@ func (f *FakeBackend) RetireGeneration(_ context.Context, _ vector.GenerationID,
 	return errors.New("not implemented")
 }
 func (f *FakeBackend) BuildingGeneration(_ context.Context) (*vector.Generation, error) {
-	return f.Building, f.buildingErr
+	return f.Building, nil
 }
 func (f *FakeBackend) Upsert(_ context.Context, _ vector.GenerationID, _ []vector.Chunk) error {
 	return errors.New("not implemented")

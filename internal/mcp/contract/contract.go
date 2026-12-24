@@ -16,7 +16,7 @@ type Request struct {
 	InputResponses                sdkmcp.InputResponseMap
 	ToolName                      string
 	RequestState                  string
-	Confirmations                 *confirmationChallenges
+	Confirmations                 *ConfirmationChallenges
 	ConfirmationSessionKey        string
 	RequireConfirmationSessionKey bool
 }
