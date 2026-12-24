@@ -153,6 +153,7 @@ type FakeBackend struct {
 	LastActive      vector.Generation
 	SearchHits      []vector.Hit
 	SearchCalls     int
+	SearchLimit     int
 	SearchFilter    vector.Filter
 	FusedCalls      int
 	Building        *vector.Generation
@@ -182,10 +183,11 @@ func (f *FakeBackend) ActiveGeneration(_ context.Context) (vector.Generation, er
 	f.LastActive = f.Active
 	return f.Active, f.ActiveErr
 }
-func (f *FakeBackend) Search(_ context.Context, _ vector.GenerationID, _ []float32, _ int, filter vector.Filter) ([]vector.Hit, error) {
+func (f *FakeBackend) Search(_ context.Context, _ vector.GenerationID, _ []float32, limit int, filter vector.Filter) ([]vector.Hit, error) {
 	f.SearchCalls++
+	f.SearchLimit = limit
 	f.SearchFilter = filter
-	return f.SearchHits, nil
+	return f.SearchHits[:min(len(f.SearchHits), max(0, limit))], nil
 }
 func (f *FakeBackend) ScoreMessageChunks(_ context.Context, gen vector.GenerationID, messageID int64, _ []float32) ([]vector.ChunkHit, error) {
 	f.ChunkGen = gen

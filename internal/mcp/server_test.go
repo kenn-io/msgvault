@@ -1688,7 +1688,11 @@ func TestSearchMessageBodies_HybridPagination_ProbeRowDetectsMore(t *testing.T) 
 	})
 	require := require.New(t)
 	assert := assert.New(t)
+	assert.Equal(21, backend.SearchLimit)
 	require.Len(resp.Data, 20, "data")
+	for i, hit := range resp.Data {
+		assert.Equal(int64(i+1), hit.ID)
+	}
 	assert.True(resp.HasMore, "has_more")
 
 	resp2 := mcptest.RunTool[hybridPage](t, "semantic_search_messages", h.semanticSearchMessages, map[string]any{
@@ -1697,7 +1701,11 @@ func TestSearchMessageBodies_HybridPagination_ProbeRowDetectsMore(t *testing.T) 
 		"offset": float64(20),
 		"limit":  float64(20),
 	})
+	assert.Equal(41, backend.SearchLimit)
 	require.Len(resp2.Data, 5, "data page 2")
+	for i, hit := range resp2.Data {
+		assert.Equal(int64(21+i), hit.ID)
+	}
 	assert.False(resp2.HasMore, "has_more page 2")
 }
 
