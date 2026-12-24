@@ -46,9 +46,10 @@ func expandUIDs(set imap.UIDSet, limit int) ([]imap.UID, error) {
 	}
 	uids := make([]imap.UID, 0, total)
 	for _, r := range set {
-		for uid := uint64(r.Start); uid <= uint64(r.Stop); uid++ {
-			uids = append(uids, imap.UID(uid))
+		for offset := range r.Stop - r.Start {
+			uids = append(uids, r.Start+offset)
 		}
+		uids = append(uids, r.Stop)
 	}
 	return uids, nil
 }
