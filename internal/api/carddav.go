@@ -1433,7 +1433,7 @@ func (s *Server) writeCardDAVOperationError(
 	case errors.Is(err, carddav.ErrCardDAVConflictPending):
 		writeError(w, http.StatusConflict, "carddav_conflict_pending", "Resolve the existing CardDAV conflict before trying again")
 	case errors.Is(err, store.ErrCardDAVResourceAmbiguous):
-		writeError(w, http.StatusConflict, "carddav_resource_ambiguous", "This person has more than one card in the address book you publish to. Open History in the person's menu, or run msgvault person merge-history <person-id>. Split each merge that added one of those cards, there or with msgvault person split (see --help). If no merge is listed, delete the extra cards from that address book and sync. Then try again.")
+		writeError(w, http.StatusConflict, "carddav_resource_ambiguous", "This person has more than one card in this address book. Split the merge that added the extra one (History, or msgvault person split). If there isn't one, delete the extra card and sync.")
 	case errors.Is(err, store.ErrCardDAVPublicationPending):
 		writeError(w, http.StatusConflict, "carddav_publication_pending", "CardDAV publication is pending; refresh before trying again")
 	case errors.Is(err, store.ErrCardDAVInferenceReviewRequired):
