@@ -233,7 +233,12 @@ func Sync(ctx context.Context, st *store.Store, c *Client, email string, discove
 		return nil, err
 	}
 	sum := &Summary{}
+	var failures []error
 	for _, src := range known {
+		if ctx.Err() != nil {
+			failures = append(failures, ctx.Err())
+			break
+		}
 		id := sourceCalendarID(src)
 		if src.MergedIntoSourceID != 0 || id == "" {
 			continue
@@ -243,20 +248,21 @@ func Sync(ctx context.Context, st *store.Store, c *Client, email string, discove
 			// A calendar that the mailbox no longer owns was deleted or moved
 			// away. Its events stay in the archive, marked deleted.
 			if err := retireCalendar(ctx, st, src); err != nil {
-				return sum, fmt.Errorf("calendar %s: %w", src.Identifier, err)
+				failures = append(failures, fmt.Errorf("calendar %s: %w", src.Identifier, err))
 			}
 			continue
 		}
 		if err := configure(ctx, st, src, email, cal); err != nil {
-			return sum, err
+			failures = append(failures, fmt.Errorf("calendar %s: %w", cal.Name, err))
+			continue
 		}
 		sum.Calendars++
 		if err := syncCalendar(ctx, st, c, src, cal, email, log, sum); err != nil {
-			return sum, fmt.Errorf("calendar %s: %w", cal.Name, err)
+			failures = append(failures, fmt.Errorf("calendar %s: %w", cal.Name, err))
 		}
 	}
 	sum.Duration = time.Since(start)
-	return sum, nil
+	return sum, errors.Join(failures...)
 }
 
 func retireCalendar(ctx context.Context, st *store.Store, src *store.Source) (err error) {
@@ -308,16 +314,18 @@ func syncCalendar(ctx context.Context, st *store.Store, c *Client, src *store.So
 		}
 	}
 
-	var masters []string
+	type eventHead struct {
+		ID      string `json:"id"`
+		Type    string `json:"type"`
+		Subject string `json:"subject"`
+	}
+	var masters []eventHead
 	listURL := "/me/calendars/" + url.PathEscape(cal.ID) + "/events?$top=100&$select=" + eventSelect
 	_, err = msgraph.PageThrough(ctx, c.Client, listURL, func(page []jsontext.Value) {
 		for _, raw := range page {
-			var head struct {
-				ID   string `json:"id"`
-				Type string `json:"type"`
-			}
+			var head eventHead
 			if json.Unmarshal(raw, &head) == nil && head.Type == "seriesMaster" {
-				masters = append(masters, head.ID)
+				masters = append(masters, head)
 				continue
 			}
 			persist(raw)
@@ -338,12 +346,13 @@ func syncCalendar(ctx context.Context, st *store.Store, c *Client, src *store.So
 		zone   string
 	}
 	seriesDates := map[string]seriesDate{}
-	for _, id := range masters {
+	for _, head := range masters {
+		id := head.ID
 		fetched[id] = true
 		raw, err := c.GetRaw(ctx, "/me/events/"+url.PathEscape(id)+"?$select="+eventSelect+
 			",cancelledOccurrences,exceptionOccurrences&$expand=exceptionOccurrences($select="+eventSelect+")")
 		if err != nil {
-			return fmt.Errorf("read series: %w", err)
+			return fmt.Errorf("read series %q (%s): %w", head.Subject, id, err)
 		}
 		persist(raw)
 		var detail struct {
@@ -351,7 +360,7 @@ func syncCalendar(ctx context.Context, st *store.Store, c *Client, src *store.So
 			Next       string           `json:"exceptionOccurrences@odata.nextLink"`
 		}
 		if err := json.Unmarshal(raw, &detail); err != nil {
-			return fmt.Errorf("decode series: %w", err)
+			return fmt.Errorf("decode series %q (%s): %w", head.Subject, id, err)
 		}
 		// An expanded collection can page. A partial list would make the
 		// missing edits look undone.
@@ -359,12 +368,12 @@ func syncCalendar(ctx context.Context, st *store.Store, c *Client, src *store.So
 			if _, err := msgraph.PageThrough(ctx, c.Client, detail.Next, func(page []jsontext.Value) {
 				detail.Exceptions = append(detail.Exceptions, page...)
 			}); err != nil {
-				return fmt.Errorf("read series edits: %w", err)
+				return fmt.Errorf("read series edits %q (%s): %w", head.Subject, id, err)
 			}
 		}
 		master, err := calevent.DecodeGraphEvent(raw)
 		if err != nil {
-			return fmt.Errorf("decode series: %w", err)
+			return fmt.Errorf("decode series %q (%s): %w", head.Subject, id, err)
 		}
 		ec.seriesAllDay = &master.IsAllDay
 		ec.seriesZone, _ = calevent.GraphSeriesZone(master, ec.zone)

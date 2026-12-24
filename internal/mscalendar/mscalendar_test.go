@@ -69,6 +69,7 @@ type graphState struct {
 	cancelEdit   bool // the moved occurrence was cancelled
 	customSeries bool
 	customEdit   bool // the moved occurrence has a custom Outlook zone
+	broken       bool
 	second       bool // the mailbox owns a second, non-default calendar
 	allDay       bool // the series and its edit are all-day, in a Berlin mailbox
 	zone         string
@@ -125,6 +126,10 @@ func fakeGraph(t *testing.T, state *graphState) *httptest.Server {
 		_, _ = fmt.Fprintf(w, `{"value":[%s],"@odata.nextLink":"%s/me/calendars/cal-own/events?page=2"}`, first, srv.URL)
 	})
 	mux.HandleFunc("/me/calendars/cal-other/events", func(w http.ResponseWriter, _ *http.Request) {
+		if state.broken {
+			_, _ = io.WriteString(w, `{"value":[{"id":"missing","subject":"Missing class","type":"seriesMaster"}]}`)
+			return
+		}
 		if state.second {
 			_, _ = io.WriteString(w, `{"value":[{"id":"other-1","type":"singleInstance","subject":"Dentist",
  "start":{"dateTime":"2027-01-08T15:00:00.0000000","timeZone":"UTC"},
@@ -654,4 +659,15 @@ func TestCustomSeries(t *testing.T) {
 	var body string
 	require.NoError(t, ts.st.DB().QueryRowContext(t.Context(), "SELECT body_text FROM message_bodies WHERE message_id=(SELECT id FROM messages WHERE source_message_id='series-1')").Scan(&body))
 	assert.Contains(t, body, "Time zone unknown")
+}
+
+func TestSyncPastBrokenSeries(t *testing.T) {
+	ts := newTestSync(t)
+	ts.state.second = true
+	ts.state.broken = true
+	_, err := ts.run("me@example.com")
+	require.Error(t, err)
+	assert.Len(t, ts.on(6), 1)
+	assert.ErrorContains(t, err, "Missing class")
+	assert.ErrorContains(t, err, "missing")
 }
