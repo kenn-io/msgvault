@@ -1412,3 +1412,28 @@ func TestCleanContactLabelKeepsWhatIsAllowed(t *testing.T) {
 		assert.Equal(t, want, cleanContactLabel(label, values[id]), label)
 	}
 }
+
+func TestCleanSenderUsesPhoneWithoutEmail(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	granted, id, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "work@example.com", "message", "glacier", "body")
+	require.NoError(t, err)
+	_, privateID, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "home@example.com", "private", "other", "body")
+	require.NoError(t, err)
+	private, err := st.EnsureParticipant("sam@example.net", "Sam", "example.net")
+	require.NoError(t, err)
+	caller, err := st.EnsureParticipant("caller@example.net", "Sam", "example.net")
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE participants SET email_address = NULL, phone_number = '+15550100' WHERE id = ?`), caller)
+	require.NoError(t, err)
+	require.NoError(t, st.ReplaceMessageRecipients(id, "from", []int64{caller}, nil))
+	require.NoError(t, st.ReplaceMessageRecipients(id, "to", []int64{private}, nil))
+	require.NoError(t, st.ReplaceMessageRecipients(privateID, "from", []int64{private}, nil))
+	values, err := st.ForeignContactValuesContext(sourcescope.WithSourceIDs(t.Context(), []int64{granted.ID}), []int64{id})
+	require.NoError(t, err)
+	name, email, phone := "Sam", "", "+15550100"
+	cleanSender(&name, &email, &phone, values[id])
+	assert.Equal(t, []string{"Sam", "", "+15550100"}, []string{name, email, phone})
+	name, email, phone = "Sam", "sam@example.net", ""
+	cleanSender(&name, &email, &phone, values[id])
+	assert.Equal(t, []string{"", "sam@example.net", ""}, []string{name, email, phone})
+}

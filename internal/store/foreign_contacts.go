@@ -83,22 +83,26 @@ func (s *Store) foreignContactsContext(ctx context.Context, db chunkQuerier, par
 	return found, nil
 }
 
+// shownContact is a contact as a message shows it.
+type shownContact struct{ name, address string }
+
 // ForeignContactValues are the shared contact details that must not be shown with
 // a message. Two participants of a message can have the same name, so it also
-// has the addresses of those whose own name may be shown.
+// has the contacts whose own name may be shown. Name and address belong together
+// there, because participants can share an address as well.
 type ForeignContactValues struct {
 	names, phones map[string]bool
-	named         map[string]bool
+	allowed       map[shownContact]bool
 }
 
 // Clean removes a name and an address that the caller's sources do not support.
 // address is the one shown with the name, or empty.
 func (v ForeignContactValues) Clean(name, address string) (cleanName, cleanAddress string) {
-	key := strings.TrimSpace(name)
-	if v.phones[key] || v.names[key] && !v.named[strings.ToLower(strings.TrimSpace(address))] {
+	key := shownContact{strings.TrimSpace(name), strings.ToLower(strings.TrimSpace(address))}
+	if v.phones[key.name] || v.names[key.name] && !v.allowed[key] {
 		name = ""
 	}
-	if v.phones[strings.TrimSpace(address)] {
+	if v.phones[key.address] {
 		address = ""
 	}
 	return name, address
@@ -112,33 +116,47 @@ func (s *Store) ForeignContactValuesContext(ctx context.Context, messageIDs []in
 	if !sourcescope.Restricted(ctx) || len(messageIDs) == 0 {
 		return values, nil
 	}
-	messages, addresses := make(map[int64][]int64), make(map[int64][2]string)
+	// The contacts of each participant on each message, by the shared name.
+	contacts := make(map[int64]map[int64][]shownContact)
 	for _, query := range []string{
-		`SELECT m.sender_id, m.id, COALESCE(p.email_address, ''), COALESCE(p.phone_number, '') FROM messages m JOIN participants p ON p.id = m.sender_id WHERE m.id IN (%s)`,
-		`SELECT mr.participant_id, mr.message_id, COALESCE(p.email_address, ''), COALESCE(p.phone_number, '') FROM message_recipients mr JOIN participants p ON p.id = mr.participant_id WHERE mr.message_id IN (%s)`,
+		`SELECT m.sender_id, m.id, COALESCE(p.display_name, ''), COALESCE(p.email_address, ''), COALESCE(p.phone_number, ''), ''
+			FROM messages m JOIN participants p ON p.id = m.sender_id WHERE m.id IN (%s)`,
+		`SELECT mr.participant_id, mr.message_id, COALESCE(p.display_name, ''), COALESCE(p.email_address, ''), COALESCE(p.phone_number, ''), COALESCE(mr.email_address, '')
+			FROM message_recipients mr JOIN participants p ON p.id = mr.participant_id WHERE mr.message_id IN (%s)`,
 	} {
 		if err := queryInChunksContext(ctx, s.db, messageIDs, nil, query, func(rows *loggedRows) error {
 			var participant, message int64
-			var email, phone string
-			if err := rows.Scan(&participant, &message, &email, &phone); err != nil {
+			var name string
+			var addresses [3]string
+			if err := rows.Scan(&participant, &message, &name, &addresses[0], &addresses[1], &addresses[2]); err != nil {
 				return err
 			}
-			messages[participant] = append(messages[participant], message)
-			addresses[participant] = [2]string{strings.ToLower(strings.TrimSpace(email)), strings.TrimSpace(phone)}
+			if contacts[participant] == nil {
+				contacts[participant] = make(map[int64][]shownContact)
+			}
+			name = strings.TrimSpace(name)
+			if addresses == [3]string{} {
+				contacts[participant][message] = append(contacts[participant][message], shownContact{name: name})
+			}
+			for _, address := range addresses {
+				if address = strings.ToLower(strings.TrimSpace(address)); address != "" {
+					contacts[participant][message] = append(contacts[participant][message], shownContact{name, address})
+				}
+			}
 			return nil
 		}); err != nil {
 			return nil, fmt.Errorf("list message participants: %w", err)
 		}
 	}
-	foreign, err := s.foreignContactsContext(ctx, s.db, slices.Sorted(maps.Keys(messages)))
+	foreign, err := s.foreignContactsContext(ctx, s.db, slices.Sorted(maps.Keys(contacts)))
 	if err != nil {
 		return nil, err
 	}
 	for id, contact := range foreign {
-		for _, message := range messages[id] {
+		for message := range contacts[id] {
 			value, ok := values[message]
 			if !ok {
-				value = ForeignContactValues{names: map[string]bool{}, phones: map[string]bool{}, named: map[string]bool{}}
+				value = ForeignContactValues{names: map[string]bool{}, phones: map[string]bool{}, allowed: map[shownContact]bool{}}
 				values[message] = value
 			}
 			if name := strings.TrimSpace(contact.name); name != "" {
@@ -149,15 +167,14 @@ func (s *Store) ForeignContactValuesContext(ctx context.Context, messageIDs []in
 			}
 		}
 	}
-	for id, contact := range addresses {
+	for id, messages := range contacts {
 		if foreign[id].name != "" {
 			continue
 		}
-		for _, message := range messages[id] {
-			value, ok := values[message]
-			for _, address := range contact {
-				if ok && address != "" {
-					value.named[address] = true
+		for message, shown := range messages {
+			if value, ok := values[message]; ok {
+				for _, contact := range shown {
+					value.allowed[contact] = true
 				}
 			}
 		}

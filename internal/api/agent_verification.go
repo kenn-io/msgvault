@@ -248,7 +248,12 @@ func cleanContactLabels(labels []string, foreign store.ForeignContactValues) {
 
 // cleanSender applies foreign to the separate fields of a sender.
 func cleanSender(name, email, phone *string, foreign store.ForeignContactValues) {
-	*name, *email = foreign.Clean(*name, *email)
+	address := *email
+	if address == "" {
+		address = *phone
+	}
+	*name, _ = foreign.Clean(*name, address)
+	_, *email = foreign.Clean("", *email)
 	_, *phone = foreign.Clean("", *phone)
 }
 

@@ -62,7 +62,9 @@ func TestForeignContactValues(t *testing.T) {
 	caller, err := st.EnsureParticipant("", "Alice Private", "")
 	require.NoError(t, err)
 	exec(`UPDATE participants SET display_name = 'Alice Private', phone_number = '+15550199' WHERE id = ?`, caller)
-	require.NoError(t, st.ReplaceMessageRecipients(unnamed, "to", []int64{namesake, caller}, nil))
+	list, err := st.EnsureParticipant("list@example.org", "Mailing list", "example.org")
+	require.NoError(t, err)
+	require.NoError(t, st.ReplaceMessageRecipients(unnamed, "to", []int64{namesake, caller, list}, nil))
 
 	ctx := sourcescope.WithSourceIDs(t.Context(), []int64{granted, chat})
 	ids := []int64{unnamed, bob, carol}
@@ -78,6 +80,7 @@ func TestForeignContactValues(t *testing.T) {
 	assert.Equal(t, details{"", "relay@example.com"}, clean("Alice Private\u00a0", "relay@example.com"))
 	assert.Equal(t, details{"Alice Private", "alice@example.org"}, clean("Alice Private", "alice@example.org"), "only one of the two names is foreign")
 	assert.Equal(t, details{"Alice Private", "+15550199"}, clean("Alice Private", "+15550199"), "a contact with only a phone number")
+	assert.Equal(t, details{"", "list@example.org"}, clean("Alice Private", "list@example.org"), "a list can be shown as the address of its authors")
 	assert.Equal(t, details{"", ""}, clean(phones, phones), "a number can stand in for the name and the address")
 	assert.Equal(t, details{"Someone else", "x@example.com"}, clean("Someone else", "x@example.com"))
 
