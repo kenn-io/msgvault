@@ -101,6 +101,7 @@ func TestMergeSourcesRepairsLiveRoster(t *testing.T) {
 
 func TestMergeSourcesRestartsBeeperRepairForMovedHistory(t *testing.T) {
 	t.Parallel()
+	const batchSize = 2
 	for _, mode := range []string{"completed destination", "partial destination", "fresh destination"} {
 		t.Run(mode, func(t *testing.T) {
 			require := require.New(t)
@@ -146,13 +147,13 @@ func TestMergeSourcesRestartsBeeperRepairForMovedHistory(t *testing.T) {
 				require.True(ran)
 				require.Zero(sum.MessagesScanned)
 			case "partial destination":
-				seedArchivedBeeperMessages(t, st, live.ID, liveConv, repairBatchSize+1)
-				ctx, cancel := context.WithCancel(t.Context())
+				seedArchivedBeeperMessages(t, st, live.ID, liveConv, batchSize+1)
+				ctx, cancel := context.WithCancel(context.WithValue(t.Context(), repairBatchSizeKey{}, batchSize))
 				defer cancel()
 				sum, ran, err := rederive.RunIfStale(ctx, st, "beeper", live.Identifier, live.ID, func(string) { cancel() })
 				require.ErrorIs(err, context.Canceled)
 				require.True(ran)
-				require.EqualValues(repairBatchSize, sum.MessagesScanned)
+				require.EqualValues(batchSize, sum.MessagesScanned)
 				before, err := st.GetSourceByID(live.ID)
 				require.NoError(err)
 				var state struct {
@@ -204,7 +205,7 @@ func TestMergeSourcesRestartsBeeperRepairForMovedHistory(t *testing.T) {
 			require.True(ran, "moved history must receive the current repair")
 			wantScanned := int64(1)
 			if mode == "partial destination" {
-				wantScanned = repairBatchSize + 2
+				wantScanned = batchSize + 2
 			}
 			assert.Equal(wantScanned, sum.MessagesScanned)
 			var html sql.NullString

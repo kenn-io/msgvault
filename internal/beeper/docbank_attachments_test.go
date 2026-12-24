@@ -799,7 +799,8 @@ func TestAttachmentMirrorPassProgress(t *testing.T) {
 				fresh = r.add(t.Context(), "fresh.pdf", "application/pdf", []byte("discovered file"))
 			}
 			mid := r.f.CreateMessage("journal backlog")
-			for i := range 501 {
+			r.worker.replayBatchSize = 4
+			for i := range r.worker.replayBatchSize + 1 {
 				must.NoError(r.f.Store.UpsertAttachmentRecord(t.Context(), mid, store.AttachmentWrite{Filename: "metadata", SourcePartKey: fmt.Sprintf("backlog:%d", i)}))
 			}
 			imports := 0
@@ -828,6 +829,9 @@ func TestAttachmentMirrorPassProgress(t *testing.T) {
 					require.True(more)
 				}
 			})
+			remaining, err := r.f.Store.ListAttachmentChanges(t.Context(), store.DocbankAttachmentConsumerKey("dest"), 1)
+			must.NoError(err)
+			must.NotEmpty(remaining, "delivery must progress while replay is still pending")
 			for _, hash := range []string{fresh, retry} {
 				_, delivered := r.Uploaded.Load(hash)
 				assert.True(delivered)
