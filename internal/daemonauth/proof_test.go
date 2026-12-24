@@ -38,3 +38,22 @@ func TestProofRejectsInvalidInputs(t *testing.T) {
 
 	assert.False(VerifyProof("runtime-secret", challenge, 1234, "not-hex"), "malformed proof")
 }
+
+func TestClientProof(t *testing.T) {
+	proof, err := ClientProof("secret")
+	require.NoError(t, err)
+	assert.True(t, VerifyClientProof("secret", proof))
+	assert.NotContains(t, proof, "secret")
+	assert.False(t, VerifyClientProof("other", proof))
+	for _, value := range []string{"", ":", "nonce", "nonce:"} {
+		assert.False(t, VerifyClientProof("secret", value), value)
+	}
+	assert.False(t, VerifyClientProof("", "nonce:"+clientMAC("", "nonce")), "a daemon without a secret trusts nobody")
+
+	// Anyone can ask the daemon to answer an identity challenge.
+	challenge, err := NewChallenge()
+	require.NoError(t, err)
+	answer, err := Proof("secret", challenge, 1)
+	require.NoError(t, err)
+	assert.False(t, VerifyClientProof("secret", challenge+":"+answer))
+}

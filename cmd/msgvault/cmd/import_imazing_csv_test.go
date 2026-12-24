@@ -87,6 +87,7 @@ func TestImportIMazingCSVReportsSummary(t *testing.T) {
 // the analytics cache, not stay invisible until the next maintenance build,
 // even though the command returns an error.
 func TestImportIMazingCSVRebuildsCacheAfterPartialImportFailure(t *testing.T) {
+	useRealCacheRebuild(t)
 	cfg := testConfigValue()
 
 	assert := assert.New(t)

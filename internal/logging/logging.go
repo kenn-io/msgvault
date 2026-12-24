@@ -270,7 +270,7 @@ func BuildHandler(opts Options) (*Result, error) {
 	// Best-effort file handler.
 	if !opts.FileDisabled && (opts.LogsDir != "" || opts.FilePath != "") {
 		var path string
-		var f *os.File
+		var f io.WriteCloser
 		var err error
 		if opts.FilePath != "" {
 			// Explicit path: use it directly, no rotation.
@@ -281,10 +281,9 @@ func BuildHandler(opts Options) (*Result, error) {
 				f, err = os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 			}
 		} else {
-			path, f, err = openDailyLogFile(
-				opts.LogsDir, now(),
-				opts.MaxFileBytes, opts.KeepRotated,
-			)
+			daily := &dailyLogFile{dir: opts.LogsDir, now: now, maxBytes: opts.MaxFileBytes, keepRotated: opts.KeepRotated}
+			err = daily.open()
+			path, f = daily.path, daily
 		}
 		switch err {
 		case nil:
@@ -378,6 +377,111 @@ func newRunID() string {
 	return hex.EncodeToString(b[:])
 }
 
+// dailyLogFile is the current day's log file. It starts a new file when the day
+// changes or the file is full, because one daemon can run for months. Other
+// msgvault processes write to the same file and can rotate it at any time.
+type dailyLogFile struct {
+	dir         string
+	now         func() time.Time
+	maxBytes    int64
+	keepRotated int
+
+	mu     sync.Mutex
+	closed bool
+	path   string
+	file   *os.File // nil after a failed reopen, until a later record can open it
+	opened os.FileInfo
+	limit  int64 // size at which to try the next rotation
+}
+
+func (l *dailyLogFile) open() error {
+	path, file, err := openDailyLogFile(l.dir, l.now(), l.maxBytes, l.keepRotated)
+	if err != nil {
+		return err
+	}
+	return l.use(path, file, 0)
+}
+
+// use makes file the open log. It can grow by maxBytes beyond size.
+func (l *dailyLogFile) use(path string, file *os.File, size int64) error {
+	info, err := file.Stat()
+	if err != nil {
+		_ = file.Close()
+		return fmt.Errorf("stat open log file: %w", err)
+	}
+	l.path, l.file, l.opened, l.limit = path, file, info, size+l.maxBytes
+	return nil
+}
+
+// stale reports whether the next record belongs in another file. A file that
+// another process rotated is still open here, but it is deleted in the end.
+func (l *dailyLogFile) stale() bool {
+	if l.path != dailyLogPath(l.dir, l.now()) {
+		return true
+	}
+	current, err := os.Stat(l.path)
+	if err != nil {
+		return errors.Is(err, os.ErrNotExist)
+	}
+	return current.Size() >= l.limit || !os.SameFile(current, l.opened)
+}
+
+func (l *dailyLogFile) Write(record []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.closed {
+		return 0, os.ErrClosed
+	}
+	if l.file == nil {
+		if err := l.open(); err != nil {
+			return 0, err
+		}
+	} else if l.stale() {
+		if err := l.reopen(); err != nil {
+			return 0, err
+		}
+	}
+	return l.file.Write(record)
+}
+
+// reopen moves to a new file. On Windows another program can keep the current
+// one from being renamed. The log then continues in the same file until it has
+// grown by another maxBytes.
+func (l *dailyLogFile) reopen() error {
+	previous := l.path
+	_ = l.file.Close()
+	if err := l.open(); err == nil {
+		return nil
+	}
+	l.file = nil
+	file, err := openSharedLog(previous)
+	if err != nil {
+		return fmt.Errorf("reopen log file: %w", err)
+	}
+	size, err := file.Seek(0, io.SeekEnd)
+	if err != nil {
+		_ = file.Close()
+		return fmt.Errorf("reopen log file: %w", err)
+	}
+	return l.use(previous, file, size)
+}
+
+func (l *dailyLogFile) Close() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.closed = true
+	if l.file == nil {
+		return nil
+	}
+	err := l.file.Close()
+	l.file = nil
+	return err
+}
+
+func dailyLogPath(dir string, now time.Time) string {
+	return filepath.Join(dir, fmt.Sprintf("msgvault-%s.log", now.UTC().Format("2006-01-02")))
+}
+
 // openDailyLogFile opens (or creates) <dir>/msgvault-YYYY-MM-DD.log
 // in append mode. If the file already exists and exceeds maxBytes,
 // it is rotated out to a numbered sibling (.1, .2, ...) before
@@ -389,10 +493,7 @@ func openDailyLogFile(
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", nil, fmt.Errorf("mkdir logs dir: %w", err)
 	}
-	name := fmt.Sprintf(
-		"msgvault-%s.log", now.UTC().Format("2006-01-02"),
-	)
-	path := filepath.Join(dir, name)
+	path := dailyLogPath(dir, now)
 
 	if fi, err := os.Stat(path); err == nil && fi.Size() >= maxBytes {
 		if rotErr := rotate(path, keepRotated); rotErr != nil {
@@ -402,40 +503,49 @@ func openDailyLogFile(
 		return "", nil, fmt.Errorf("stat log file: %w", err)
 	}
 
-	f, err := os.OpenFile(
-		path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600,
-	)
+	f, err := openSharedLog(path)
 	if err != nil {
 		return "", nil, fmt.Errorf("open log file: %w", err)
 	}
 	return path, f, nil
 }
 
-// rotate moves path -> path.1, path.1 -> path.2, etc., up to
-// keep copies. Files beyond keep are deleted.
-func rotate(path string, keep int) error {
-	// Walk from the oldest to the newest, shifting each slot up
-	// by one. Start from keep-1 so the last survivor lands at
-	// path.keep and anything beyond is unlinked.
-	for i := keep; i >= 1; i-- {
-		src := fmt.Sprintf("%s.%d", path, i-1)
-		if i-1 == 0 {
-			src = path
+// openSharedLog opens a log for appending so that another process can still
+// rename it. On Windows a file from os.OpenFile cannot be renamed until every
+// process has closed it. Files opened through a folder do not have that limit.
+func openSharedLog(path string) (*os.File, error) {
+	const flags, mode = os.O_APPEND | os.O_CREATE | os.O_WRONLY, 0o600
+	if dir, err := os.OpenRoot(filepath.Dir(path)); err == nil {
+		file, err := dir.OpenFile(filepath.Base(path), flags, mode)
+		_ = dir.Close()
+		if err == nil {
+			return file, nil
 		}
-		dst := fmt.Sprintf("%s.%d", path, i)
+	}
+	// The log can be a link that leads out of its folder.
+	return os.OpenFile(path, flags, mode)
+}
 
-		if i == keep {
-			// This slot would fall out of the window; remove
-			// the current occupant if any before shifting.
-			_ = os.Remove(dst)
+// rotate moves path -> path.1, path.1 -> path.2, etc., and keeps at most keep
+// copies. It moves copies only up to the first free number. When path itself
+// cannot be moved, number 1 stays free, so trying again drops no further copy.
+func rotate(path string, keep int) error {
+	slot := func(i int) string {
+		if i == 0 {
+			return path
 		}
-		if _, err := os.Stat(src); err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				continue
-			}
+		return fmt.Sprintf("%s.%d", path, i)
+	}
+	free := 1
+	for ; free < keep; free++ {
+		if _, err := os.Stat(slot(free)); errors.Is(err, os.ErrNotExist) {
+			break
+		} else if err != nil {
 			return err
 		}
-		if err := atomicfile.Replace(src, dst); err != nil {
+	}
+	for i := min(free, keep); i >= 1; i-- {
+		if err := atomicfile.Replace(slot(i-1), slot(i)); err != nil {
 			return err
 		}
 	}

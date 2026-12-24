@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/search"
+	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil/dbtest"
 )
@@ -1960,7 +1961,7 @@ func TestDuckDBOffsetDateBoundsMatchSQLite(t *testing.T) {
 	{
 		require := require.New(t)
 		var err error
-		db, err = sql.Open("sqlite3", dbPath)
+		db, err = sql.Open(sqliteutil.DriverName(), dbPath)
 		require.NoError(err)
 		t.Cleanup(func() { _ = db.Close() })
 		schema, err := os.ReadFile("../store/schema.sql")
@@ -4848,4 +4849,41 @@ func TestDuckDBEngine_AggregateByRecipient_CountsMessageOnceAcrossRoles(t *testi
 	assert.Equal(t, "reader@example.net", rows[0].Key)
 	assert.Equal(t, int64(len(listed)), rows[0].Count)
 	assert.Equal(t, int64(1000), rows[0].TotalSize)
+}
+
+func TestDuckDBLabelAggregateMergedMessages(t *testing.T) {
+	t.Parallel()
+	b := NewTestDataBuilder(t)
+	src := b.AddSource("owner@example.com")
+	first, second := b.AddLabel("Work"), b.AddLabel("work")
+	mail := b.AddMessage(MessageOpt{SourceID: src, SizeEstimate: 100})
+	b.AddAttachment(mail, 30, "file.txt")
+	chat := b.AddMessage(MessageOpt{SourceID: src, MessageType: "sms"})
+	for _, id := range []int64{mail, chat} {
+		b.AddMessageLabel(id, first)
+		b.AddMessageLabel(id, second)
+	}
+	b.AddMessageLabel(b.AddMessage(MessageOpt{SourceID: src, SizeEstimate: 200}), second)
+	engine := b.BuildEngine()
+	stats, err := engine.GetTotalStats(t.Context(), StatsOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), stats.LabelCount)
+	stats, err = engine.GetTextStats(t.Context(), TextStatsOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), stats.LabelCount)
+	opts := DefaultAggregateOptions()
+	rows, err := engine.Aggregate(t.Context(), ViewLabels, opts)
+	require.NoError(t, err)
+	assertAggregateCounts(t, rows, map[string]int64{"Work": 2})
+	row := requireAggregateRow(t, rows, "Work")
+	assert.Equal(t, int64(300), row.TotalSize)
+	assert.Equal(t, int64(1), row.AttachmentCount)
+	assert.Equal(t, int64(30), row.AttachmentSize)
+	opts.SearchQuery = "wor"
+	rows, err = engine.SubAggregate(t.Context(), MessageFilter{SourceID: &src}, ViewLabels, opts)
+	require.NoError(t, err)
+	assertAggregateCounts(t, rows, map[string]int64{"Work": 2})
+	rows, err = engine.TextAggregate(t.Context(), TextViewLabels, TextAggregateOptions{})
+	require.NoError(t, err)
+	assertAggregateCounts(t, rows, map[string]int64{"Work": 1})
 }

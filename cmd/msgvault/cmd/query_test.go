@@ -96,12 +96,13 @@ func TestQueryCommandWaitsForAcceptedBuild(t *testing.T) {
 		startupAttempts int32
 		fresh           bool
 		outcome         string
+		pending         []string
 		wantErr         string
 	}{
 		{name: "cancel during startup", startupAttempts: 1, outcome: "startup canceled"},
 		{name: "missing engine", startupAttempts: 1, outcome: "unavailable", wantErr: api.ErrSQLQueryEngineUnavailable.Error()},
-		{name: "plain query", startupAttempts: 2, outcome: "published"},
-		{name: "fresh query", fresh: true, startupAttempts: 2, outcome: "published"},
+		{name: "plain query", startupAttempts: 2, outcome: "published", pending: []string{"queued", "running"}},
+		{name: "fresh query", fresh: true, startupAttempts: 1, outcome: "published"},
 		{name: "failed build", fresh: true, outcome: "failed", wantErr: "synthetic build failure"},
 		{name: "missing job", outcome: "missing", wantErr: "Analytics cache build not found"},
 		{name: "canceled request", fresh: true, outcome: "canceled"},
@@ -146,7 +147,7 @@ func TestQueryCommandWaitsForAcceptedBuild(t *testing.T) {
 					return
 				}
 				assert.False(req.Fresh, "retry must read the completed publication")
-				assert.GreaterOrEqual(polls.Load(), int32(3), "query must wait for publication")
+				assert.Equal(int32(len(test.pending)+1), polls.Load(), "query must wait for publication")
 				_, _ = w.Write([]byte(`{"columns":["id"],"rows":[[9007199254740993]],"row_count":1}`))
 			})
 			mux.HandleFunc("GET /api/v1/cache-builds/synthetic-job", func(w http.ResponseWriter, r *http.Request) {
@@ -163,11 +164,8 @@ func TestQueryCommandWaitsForAcceptedBuild(t *testing.T) {
 					<-r.Context().Done()
 				default:
 					status := "published"
-					switch poll {
-					case 1:
-						status = "queued"
-					case 2:
-						status = "running"
+					if int(poll) <= len(test.pending) {
+						status = test.pending[poll-1]
 					}
 					assert.NoError(json.NewEncoder(w).Encode(map[string]string{
 						"job_id": "synthetic-job", "status": status,
