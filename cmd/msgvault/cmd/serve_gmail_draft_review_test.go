@@ -1598,3 +1598,21 @@ func TestGmailDraftLifecycleReportsStoreReadFailure(t *testing.T) {
 	err = f.adapter.runCLIDraftLifecycle(t.Context(), api.CLIRunRequest{Args: []string{api.CLIRunDraftGetCommand, draft.DraftID}}, nil)
 	require.ErrorContains(t, err, "draft_read_failed")
 }
+
+func TestGmailDraftIgnoresInvalidArchivedName(t *testing.T) {
+	f := newGmailDraftTestFixture(t)
+	owner := f.source.Identifier
+	id, err := f.store.EnsureParticipant(owner, "", "example.test")
+	require.NoError(t, err)
+	conversation, err := f.store.EnsureConversation(t.Context(), f.source.ID, "sent", "Sent")
+	require.NoError(t, err)
+	_, err = f.store.PersistMessage(&store.MessagePersistData{
+		Message:    &store.Message{ConversationID: conversation, SourceID: f.source.ID, SourceMessageID: "sent-1", MessageType: store.MessageTypeEmail, SenderID: sql.NullInt64{Int64: id, Valid: true}},
+		Metadata:   &sql.NullString{String: `{"imap_content_origin":"sent"}`, Valid: true},
+		Recipients: []store.RecipientSet{{Type: "from", ParticipantIDs: []int64{id}, EmailAddresses: []string{owner}, DisplayNames: []string{"Ann\tLee"}}},
+	})
+	require.NoError(t, err)
+	_, err = f.create(t, "reply", true)
+	require.NoError(t, err)
+	assert.Equal(t, 1, f.client.createCalls)
+}

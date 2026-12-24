@@ -78,13 +78,13 @@ func paragraphBreak(gap, leftBlock, rightBlock string) bool {
 }
 
 var (
-	draftLeadingBoldEnds    = regexp.MustCompile(`(?i)^(?:\s*</(?:b|strong)\s*>)*`)
-	draftTrailingBoldStarts = regexp.MustCompile(`(?i)(?:<(?:b|strong)(?:\s[^<>]*)?>\s*)*$`)
+	draftLeadingInlineEnds    = regexp.MustCompile(`(?i)^(?:\s*</(?:b|strong|i|em|u|s|span|font|a)\s*>)*`)
+	draftTrailingInlineStarts = regexp.MustCompile(`(?i)(?:<(?:b|strong|i|em|u|s|span|font|a)(?:\s[^<>]*)?>\s*)*$`)
 )
 
 // appendDraftBreak adds a layout span for the newlines between the last text
 // span and the text at the end of plain, where before is the HTML preceding that
-// text. Bold markers in plain and bold tags in the HTML stay outside the span.
+// text. Bold markers in plain and inline tags in the HTML stay outside the span.
 func appendDraftBreak(spans []draftTextSpan, before, plain string, from int, block string) []draftTextSpan {
 	gap := strings.TrimLeft(plain[from:], "*")
 	from = len(plain) - len(gap)
@@ -94,8 +94,8 @@ func appendDraftBreak(spans []draftTextSpan, before, plain string, from int, blo
 	}
 	prev := spans[len(spans)-1]
 	markup := before[prev.htmlEnd:]
-	start := len(draftLeadingBoldEnds.FindString(markup))
-	end := draftTrailingBoldStarts.FindStringIndex(markup)[0]
+	start := len(draftLeadingInlineEnds.FindString(markup))
+	end := draftTrailingInlineStarts.FindStringIndex(markup)[0]
 	if !paragraphBreak(markup[start:end], prev.block, block) {
 		return spans
 	}
@@ -527,7 +527,6 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 	// A final explicit <br> represents a real newline; otherwise a terminal
 	// newline may be the MIME serializer's CRLF and has no HTML counterpart.
 	if strings.HasSuffix(plain, "\n") {
-		mapped := false
 		if len(spans) > 0 && plain[plainAt:] == "\n" {
 			base := spans[len(spans)-1].htmlEnd
 			start, end, ok := terminalDraftBreak(original[base:])
@@ -537,13 +536,14 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 			if ok {
 				spans = append(spans, draftTextSpan{start: plainAt, end: len(plain), htmlStart: base + start, htmlEnd: base + end, value: "\n", layout: true})
 				plainAt = len(plain)
-				mapped = true
 			}
 		}
-		if !mapped && plainAt < len(plain) {
+		if plainAt < len(plain) {
 			plain = strings.TrimSuffix(plain, "\n")
 			edited = strings.TrimSuffix(edited, "\n")
 		}
+	} else if len(edited) < len(plain) {
+		edited = strings.TrimSuffix(edited, "\n")
 	}
 	edits, deletingLines := draftEdits(plain, edited)
 	if !draftDecorationOnly(plain[plainAt:], boldGap, listGap) {
@@ -555,7 +555,7 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 	if plain == "" && emptyAt >= 0 && strings.TrimSpace(msgmime.StripHTML(original)) == "" {
 		return original[:emptyAt] + draftHTMLText(edited, 0, 0) + original[emptyAt:], nil
 	}
-	formatting := errors.New("this edit touches formatting, such as bold text, a list, or an image; make it in your mail client")
+	formatting := errors.New("this edit touches formatting; make it in your mail client")
 	delta := 0
 	for _, edit := range edits {
 		i := sort.Search(len(spans), func(i int) bool { return spans[i].end > edit.Start })
@@ -723,7 +723,7 @@ func cleanDeletedBlocks(raw string, marks map[int]bool) string {
 	for at := 0; at < len(raw); {
 		parent := &stack[len(stack)-1]
 		if blank, ok := marks[at]; ok {
-			parent.marked, parent.blank = true, blank
+			parent.marked, parent.blank, parent.afterDeletion = true, blank, blank
 		}
 		kind := tok.Next()
 		if kind == xhtml.ErrorToken {

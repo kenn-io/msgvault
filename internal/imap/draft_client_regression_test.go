@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	msgmime "go.kenn.io/msgvault/internal/mime"
 )
@@ -454,4 +455,22 @@ func TestRichDraftDeleteParagraph(t *testing.T) {
 	}
 	_, err := editDraftHTML("<div>Hi<img></div><p>More</p>", "Hi [image: logo]\nMore", "More")
 	require.ErrorContains(t, err, "mail client")
+}
+
+func TestRichDraftDeleteLineBreaks(t *testing.T) {
+	for _, tc := range []struct{ markup, plain, edit, want string }{
+		{"Hi<br><i>middle</i><br>Bye", "Hi\nmiddle\nBye", "Hi\nBye", "Hi<br><i></i>Bye"},
+		{`<div dir="ltr">Hi Bob,<div><br></div><div>Bye</div></div>`, "Hi Bob,\n\nBye\n", "Bye\n", `<div dir="ltr"><div>Bye</div></div>`},
+		{"<p>Hi</p><p><b>middle</b></p><p>Bye</p>", "Hi\n*middle*\nBye", "Hi\nBye\n", "<p>Hi</p><p>Bye</p>"},
+	} {
+		got, err := editDraftHTML(tc.markup, tc.plain, tc.edit)
+		assert.NoError(t, err, tc.markup)
+		assert.Equal(t, tc.want, got)
+	}
+}
+
+func TestRichDraftQuoteRefusal(t *testing.T) {
+	_, err := editDraftHTML("<blockquote>Hi</blockquote>", "> Hi", "Hi")
+	require.ErrorContains(t, err, "mail client")
+	assert.NotContains(t, err.Error(), "bold")
 }

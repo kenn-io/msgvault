@@ -245,3 +245,11 @@ func TestSetSenderNameKeepsAddressCase(t *testing.T) {
 	require.NoError(t, draft.SetSenderName("Jane Doe"))
 	require.Contains(t, string(draft.Raw), "\r\nFrom: \"Jane Doe\" <Jane.Doe@Example.com>\r\n")
 }
+
+func TestReplyAllKeepsValidName(t *testing.T) {
+	raw := "From: sender@example.org\r\nTo: Bob <bob@example.org>; wrong@example.org <carl@example.org>\r\n\r\nbody"
+	d, err := BuildReplyWithOptions([]byte(raw), "me@example.org", "reply", ReplyOptions{ReplyAll: true}, time.Now(), "reply@example.org")
+	require.NoError(t, err)
+	require.Len(t, d.Parsed.To, 3)
+	assert.Equal(t, "Bob", d.Parsed.To[1].Name)
+}

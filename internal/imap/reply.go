@@ -157,14 +157,14 @@ func HeaderAddresses(header mail.Header, name string) ([]*mail.Address, error) {
 				if token == "" {
 					continue
 				}
-				if prefix, rest, ok := strings.Cut(token, "<"); ok {
+				address, err := parentAddressParser.Parse(token)
+				if prefix, rest, ok := strings.Cut(token, "<"); err != nil && ok {
 					inner, closed := strings.CutSuffix(rest, ">")
 					if !closed || strings.Contains(prefix, "@") && len(strings.Fields(prefix)) > 1 {
 						return nil, invalid
 					}
-					token = strings.TrimSpace(inner)
+					address, err = mail.ParseAddress(strings.TrimSpace(inner))
 				}
-				address, err := mail.ParseAddress(token)
 				if err != nil {
 					return nil, invalid
 				}
@@ -652,13 +652,10 @@ func (r draftRouting) writeHeaders(raw *bytes.Buffer) {
 	raw.Write(r.raw)
 }
 
-// SetSenderName updates the From header of a newly composed draft.
+// SetSenderName adds a valid inferred name to the From header and ignores unusable names.
 func (d *ReplyDraft) SetSenderName(name string) error {
-	if name == "" {
+	if name == "" || !validHeaderValue(name) {
 		return nil
-	}
-	if !validHeaderValue(name) {
-		return errors.New("invalid sender name")
 	}
 	before, rest, ok := bytes.Cut(d.Raw, []byte("\r\nFrom: "))
 	line, after, end := bytes.Cut(rest, []byte("\r\n"))
