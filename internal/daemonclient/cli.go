@@ -952,8 +952,8 @@ func (c *Client) GetCLISearch(ctx context.Context, req CLISearchRequest) (*CLISe
 		if err != nil {
 			return nil, err
 		}
-		if health == nil || health.APISchemaVersion == nil || !apiSchemaVersionAtLeast(*health.APISchemaVersion, "5.151.0") {
-			return nil, errors.New("keyword relevance sorting requires daemon API schema 5.151.0 or newer; upgrade the daemon")
+		if health == nil || health.APISchemaVersion == nil || !apiSchemaVersionAtLeast(*health.APISchemaVersion, "5.153.0") {
+			return nil, errors.New("keyword relevance sorting requires daemon API schema 5.153.0 or newer; upgrade the daemon")
 		}
 	}
 	resp, err := APIResponse(c, func(client *apiclient.Client) (*generated.SearchCLIResp, error) {

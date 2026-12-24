@@ -235,9 +235,15 @@ limits, notification behavior, and reconciliation instructions.
 The API publishes its generated OpenAPI contract at `/openapi.json`.
 `msgvault openapi` prints the checked-in contract without starting a daemon or
 opening an archive. OpenAPI `info.version` is the **API schema version**;
-it is separate from the binary release version. The current schema is **5.151.0**.
+it is separate from the binary release version. The current schema is **5.153.0**.
 
-Schema 5.151.0 adds `sort` to `GET /api/v1/cli/search`. `date`, the default, returns keyword matches newest first, and `relevance` returns the best match first. Other values return 400 `invalid_sort`.
+Schema 5.153.0 adds `sort` to `GET /api/v1/cli/search`. `date`, the default, returns keyword matches newest first, and `relevance` returns the best match first. Other values return 400 `invalid_sort`.
+
+Schema 5.152.0 adds `publish_policy` (`manual` or `all`) to CardDAV book
+responses and to `PATCH /api/v1/carddav/books/{id}` requests. See
+[automatic publication](usage/people-carddav.md#publish-everyone-on-sync).
+
+Schema 5.151.0 adds optional chat handles to CardDAV book responses and role updates.
 
 Schema 5.150.0 adds account and email domain rules to delivery policies.
 
