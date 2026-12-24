@@ -164,6 +164,13 @@ var personMergeTableRegistry = map[string]personMergeTableSpec{
 		TableName: "person_participants", KeyColumn: "participant_id", Snapshot: false,
 		PersonReferences: []personMergeReference{directPersonReference("person_id")},
 	},
+	// Merging keeps the memberships but drops the absorbed person's batch
+	// markers. Unmerging must not let batch undo remove those memberships.
+	"beeper_ghost_link_members": {
+		TableName: "beeper_ghost_link_members", KeyColumn: "participant_id",
+		KeyColumns: []string{"participant_id", "batch_id"}, Snapshot: false,
+		PersonReferences: []personMergeReference{directPersonReference(personMergePersonIDColumn)},
+	},
 	"person_tracking": {
 		TableName: "person_tracking", KeyColumn: "person_id", Snapshot: true,
 		PersonReferences: []personMergeReference{directPersonReference("person_id")},

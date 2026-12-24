@@ -26,6 +26,7 @@ func (s *Server) handleBeeperGhostLinks(w http.ResponseWriter, r *http.Request) 
 	// Omission means apply; an explicit null must never authorize a write.
 	request := struct {
 		store.BeeperGhostLinkOptions
+
 		DryRun *bool `json:"dry_run"`
 	}{DryRun: new(bool)}
 	if !decodeIdentityMatchJSON(w, r, &request) {
