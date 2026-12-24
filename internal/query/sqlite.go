@@ -2100,10 +2100,14 @@ func (e *SQLiteEngine) SearchByDomains(ctx context.Context, domains []string, af
 	}
 
 	// Lower-cased placeholders for case-insensitive domain matching.
+	_, pg := e.dialect.(PostgreSQLQueryDialect)
 	placeholders := make([]string, len(domains))
 	args := make([]any, 0, len(domains)+2)
 	for i, d := range domains {
 		placeholders[i] = "?"
+		if !pg {
+			placeholders[i] = fmt.Sprintf("?%d", i+1)
+		}
 		args = append(args, strings.ToLower(d))
 	}
 
@@ -2111,33 +2115,7 @@ func (e *SQLiteEngine) SearchByDomains(ctx context.Context, domains []string, af
 	match := fmt.Sprintf(`LOWER(%s) IN (%s) AND %s`, identityindex.SenderDomainExpr("mr_dom", "p_dom"), list, eligibleSenderAddressSQL("mr_dom", "p_dom"))
 	recipients := ` FROM message_recipients mr_dom JOIN participants p_dom ON p_dom.id = mr_dom.participant_id`
 	domainFilter := `EXISTS (SELECT 1` + recipients + ` WHERE mr_dom.message_id = m.id AND ` + match + `)`
-	if _, pg := e.dialect.(PostgreSQLQueryDialect); !pg {
-		// If at least four of the newest 64 messages match, keep walking
-		// the date index so a common domain can fill a page and stop.
-		var common bool
-		err := e.queryRowContext(ctx, `SELECT EXISTS (
-			SELECT 1 FROM (SELECT id FROM messages ORDER BY sent_at DESC LIMIT 64) m
-			WHERE `+domainFilter+` LIMIT 1 OFFSET 3)`, args...).Scan(&common)
-		if err != nil {
-			return DomainSearchResult{}, fmt.Errorf("sample domain matches: %w", err)
-		}
-		if !common {
-			// Resolve ordinary addresses once per participant. Relayed mail
-			// can have a different envelope domain on each message.
-			domainFilter = `m.id IN (
-				SELECT mr_dom.message_id FROM message_recipients mr_dom
-				WHERE NOT mr_dom.is_relayed AND mr_dom.participant_id IN (
-					SELECT p.id FROM participants p WHERE LOWER(p.domain) IN (` + list + `)
-					AND ` + store.FullParticipantValueWhere("p.id", "'email'", "p.email_address") + `
-				)
-				UNION ALL
-				SELECT mr_dom.message_id` + recipients + ` WHERE mr_dom.is_relayed AND ` + match + `
-			)`
-			args = append(args, args...)
-		}
-	}
-
-	conditions := []string{emailOnlyFilterM, store.LiveMessagesWhere("m", true), store.FullMessageWhere("m"), domainFilter}
+	conditions := []string{emailOnlyFilterM, store.LiveMessagesWhere("m", true), store.FullMessageWhere("m")}
 	conditions, args = appendSourceFilter(conditions, args, "m.", nil, sourceIDs)
 	if after != nil {
 		conditions = append(conditions, e.dialect.DateComparison("m.sent_at", ">="))
@@ -2155,8 +2133,34 @@ func (e *SQLiteEngine) SearchByDomains(ctx context.Context, domains []string, af
 		limit = 1000
 	}
 
-	// Fetch one row past the page to learn whether another page follows.
 	conditions, args = e.appendIncomingScope(ctx, conditions, args)
+	if !pg {
+		// Ordinary addresses belong to participants, but relayed addresses
+		// can have a different envelope domain on each message.
+		candidates := `SELECT mr_dom.message_id FROM message_recipients mr_dom
+			WHERE NOT mr_dom.is_relayed AND mr_dom.participant_id IN (
+				SELECT p.id FROM participants p WHERE LOWER(p.domain) IN (` + list + `)
+				AND ` + store.FullParticipantValueWhere("p.id", "'email'", "p.email_address") + `
+			)
+			UNION ALL
+			SELECT mr_dom.message_id` + recipients + ` WHERE mr_dom.is_relayed AND ` + match
+		// Count only eligible recipient rows, stopping once a date walk
+		// can avoid sorting a large set of matches.
+		window := e.searchWalkWindowSize() * (limit + offset)
+		var common bool
+		err := e.queryRowContext(ctx, `SELECT EXISTS (
+			SELECT 1 FROM (`+candidates+`) hits CROSS JOIN messages m ON m.id = hits.message_id
+			WHERE `+strings.Join(conditions, " AND ")+` LIMIT 1 OFFSET ?)`, append(args, window)...).Scan(&common)
+		if err != nil {
+			return DomainSearchResult{}, fmt.Errorf("count domain matches: %w", err)
+		}
+		if !common {
+			domainFilter = "m.id IN (" + candidates + ")"
+		}
+	}
+	conditions = append([]string{domainFilter}, conditions...)
+
+	// Fetch one row past the page to learn whether another page follows.
 	messages, err := e.executeSearchQuery(ctx, conditions, args, "", limit+1, offset)
 	if err != nil {
 		return DomainSearchResult{}, err

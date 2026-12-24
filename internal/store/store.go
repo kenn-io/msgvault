@@ -2270,6 +2270,13 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 		if err := s.ensureRecipientEnvelopeUniqueIndex(ctx); err != nil {
 			return fmt.Errorf("ensure idx_message_recipients_envelope unique: %w", err)
 		}
+		// Legacy archives gain is_relayed before the envelope table rebuild.
+		if !s.IsPostgreSQL() {
+			if _, err := s.db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_message_recipients_relayed
+				ON message_recipients(message_id) WHERE is_relayed`); err != nil {
+				return fmt.Errorf("index relayed recipients: %w", err)
+			}
+		}
 		return nil
 	}); err != nil {
 		return err

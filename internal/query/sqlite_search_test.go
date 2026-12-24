@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/search"
+	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/dbtest"
 	"go.kenn.io/msgvault/internal/testutil/ptr"
 )
@@ -884,30 +885,36 @@ func TestSearchFilenameLiteralFilters(t *testing.T) {
 	assert.Equal(t, id, rows[0].ID)
 }
 
-func TestSearchByDomains_MissingDomainUsesParticipantIndex(t *testing.T) {
+func TestSearchByDomains_SmallResultUsesRecipientIndexes(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewSQLiteTestStore(t).DB()
+	(&dbtest.TestDB{DB: db, T: t}).SeedStandardDataSet()
+	for domain, count := range map[string]int{"missing.example": 0, "example.com": 5} {
+		t.Run(domain, func(t *testing.T) {
+			dialect := &rebindRecordingDialect{Dialect: SQLiteQueryDialect{}}
+			engine := NewEngineWithDialect(db, dialect)
+			got, err := engine.SearchByDomains(t.Context(), []string{domain}, nil, nil, 10, 0, nil)
+			require.NoError(t, err)
+			assert.Len(t, got.Messages, count)
+			require.GreaterOrEqual(t, len(dialect.queries), 2)
+			plan := dbtest.ExplainQueryPlan(t, db, dialect.queries[1], domain, 11, 0)
+			assert.Contains(t, plan, "idx_message_recipients_participant")
+			assert.Contains(t, plan, "idx_message_recipients_relayed")
+		})
+	}
+}
+
+func TestSearchByDomains_LargeList(t *testing.T) {
 	t.Parallel()
 	env := newTestEnv(t)
-	dialect := &rebindRecordingDialect{Dialect: SQLiteQueryDialect{}}
-	engine := NewEngineWithDialect(env.DB, dialect)
-	got, err := engine.SearchByDomains(t.Context(), []string{"missing.example"}, nil, nil, 10, 0, nil)
-	require.NoError(t, err)
-	assert.Empty(t, got.Messages)
-
-	var plan []string
-	for _, q := range dialect.queries {
-		args := make([]any, strings.Count(q, "?"))
-		rows, err := env.DB.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+q, args...)
-		require.NoError(t, err)
-		for rows.Next() {
-			var id, parent, unused int
-			var detail string
-			require.NoError(t, rows.Scan(&id, &parent, &unused, &detail))
-			plan = append(plan, detail)
-		}
-		require.NoError(t, rows.Err())
-		require.NoError(t, rows.Close())
+	domains := make([]string, 17000)
+	for i := range domains {
+		domains[i] = "missing.example"
 	}
-	assert.Contains(t, strings.Join(plan, "\n"), "SEARCH mr_dom USING INDEX idx_message_recipients_participant")
+	domains[len(domains)-1] = "example.com"
+	got, err := env.Engine.SearchByDomains(t.Context(), domains, nil, nil, 10, 0, nil)
+	require.NoError(t, err)
+	assert.Len(t, got.Messages, 5)
 }
 
 func TestSearchByDomains_RelayAndParticipantMatches(t *testing.T) {
@@ -915,7 +922,7 @@ func TestSearchByDomains_RelayAndParticipantMatches(t *testing.T) {
 	env := newTestEnv(t)
 	_, err := env.DB.ExecContext(t.Context(), `
 		UPDATE message_recipients SET is_relayed = TRUE, email_address = 'sender@Relay.example'
-		WHERE recipient_type = 'from' AND message_id IN (1, 2);
+		WHERE recipient_type = 'from' AND message_id = 2;
 		UPDATE participants SET domain = 'rare.example', email_address = 'carol@rare.example' WHERE id = 3`)
 	require.NoError(t, err)
 
