@@ -6,6 +6,7 @@ import (
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
+	"net/mail"
 	"slices"
 	"strconv"
 	"strings"
@@ -61,6 +62,7 @@ type draftLifecycleObservation struct {
 }
 
 type draftLifecycleOutput struct {
+	draftEnvelope
 	draftRecipientAdvisory
 
 	Status               string                     `json:"status"`
@@ -320,6 +322,9 @@ func emitDraftLifecycleOutput(
 		output.RawMIME = ""
 		output.CandidateContent = ""
 	}
+	if intent.Operation == api.CLIRunDraftGetCommand && output.RawMIME != "" {
+		output.draftEnvelope = readDraftEnvelope(output.RawMIME)
+	}
 	if intent.JSON {
 		data, err := jsonv2.Marshal(output)
 		if err != nil {
@@ -333,6 +338,7 @@ func emitDraftLifecycleOutput(
 	fmt.Fprintf(&data, "status: %s\n", textutil.SanitizeTerminal(output.Status))
 	fmt.Fprintf(&data, "receipt (revision %d): %s\n",
 		output.Revision, textutil.SanitizeTerminal(formatDraftLifecycleReceipt(output.Receipt)))
+	output.draftEnvelope.writeText(&data)
 	fmt.Fprintf(&data, "content:\n%s\n",
 		strings.TrimRight(textutil.SanitizeTerminalMultiline(output.Content), "\n"))
 	if output.PendingOperation != "" {
@@ -1448,4 +1454,63 @@ func firstAddress(addresses []msgmime.Address) string {
 		return ""
 	}
 	return addresses[0].Email
+}
+
+type draftEnvelope struct {
+	From        string           `json:"from,omitempty"`
+	Recipients  *draftRecipients `json:"recipients,omitempty"`
+	Subject     string           `json:"subject,omitempty"`
+	Attachments []string         `json:"attachments,omitempty"`
+}
+
+func readDraftEnvelope(raw string) draftEnvelope {
+	msg, err := msgmime.Parse([]byte(raw))
+	if err != nil {
+		return draftEnvelope{}
+	}
+	message, err := mail.ReadMessage(strings.NewReader(raw))
+	if err != nil {
+		return draftEnvelope{}
+	}
+	addresses := func(name string) []string {
+		list, err := imaplib.HeaderAddresses(message.Header, name)
+		if err != nil {
+			return message.Header[name]
+		}
+		values := make([]string, len(list))
+		for i, addr := range list {
+			values[i] = addr.Address
+			if addr.Name != "" {
+				values[i] = fmt.Sprintf("%q <%s>", addr.Name, addr.Address)
+			}
+		}
+		return values
+	}
+	envelope := draftEnvelope{
+		From: strings.Join(addresses("From"), ", "), Subject: msg.Subject,
+		Recipients: &draftRecipients{To: addresses("To"), Cc: addresses("Cc"), Bcc: addresses("Bcc")},
+	}
+	for _, part := range msg.Attachments {
+		if part.Filename != "" {
+			envelope.Attachments = append(envelope.Attachments, part.Filename)
+		}
+	}
+	return envelope
+}
+
+func (e draftEnvelope) writeText(out *strings.Builder) {
+	if e.Recipients == nil {
+		return
+	}
+	line := func(label, value string) {
+		if value != "" {
+			fmt.Fprintf(out, "%s: %s\n", label, textutil.SanitizeTerminal(value))
+		}
+	}
+	line("from", e.From)
+	line("to", strings.Join(e.Recipients.To, ", "))
+	line("cc", strings.Join(e.Recipients.Cc, ", "))
+	line("bcc", strings.Join(e.Recipients.Bcc, ", "))
+	line("subject", e.Subject)
+	line("attachments", strings.Join(e.Attachments, ", "))
 }

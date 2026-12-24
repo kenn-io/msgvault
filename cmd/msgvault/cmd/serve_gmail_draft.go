@@ -574,6 +574,7 @@ type gmailDraftLifecycleObservation struct {
 }
 
 type gmailDraftLifecycleOutput struct {
+	draftEnvelope
 	draftRecipientAdvisory
 
 	Status                           string                          `json:"status"`
@@ -695,6 +696,9 @@ func emitGmailDraftLifecycleOutput(
 		output.RawMIME = ""
 		output.CandidateContent = ""
 	}
+	if intent.Operation == api.CLIRunDraftGetCommand && output.RawMIME != "" {
+		output.draftEnvelope = readDraftEnvelope(output.RawMIME)
+	}
 	if intent.JSON {
 		data, err := jsonv2.Marshal(output)
 		if err != nil {
@@ -709,6 +713,7 @@ func emitGmailDraftLifecycleOutput(
 	fmt.Fprintf(&data, "status: %s\n", textutil.SanitizeTerminal(output.Status))
 	fmt.Fprintf(&data, "receipt (revision %d): %s\n", output.Revision,
 		textutil.SanitizeTerminal(formatGmailDraftLifecycleReceipt(output.Receipt)))
+	output.draftEnvelope.writeText(&data)
 	fmt.Fprintf(&data, "content:\n%s\n",
 		strings.TrimRight(textutil.SanitizeTerminalMultiline(output.Content), "\n"))
 	if output.PendingOperation != "" {

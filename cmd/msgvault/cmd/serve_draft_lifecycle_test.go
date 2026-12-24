@@ -237,3 +237,37 @@ func TestParseStoredMailboxRejectsUnquotableAddress(t *testing.T) {
 		require.Error(t, err, value)
 	}
 }
+
+func TestDraftGetEnvelope(t *testing.T) {
+	raw := string(gmailDraftTestRawWithAttachment("draft@example.test"))
+	raw = "To: \"Lee, Ann\" <ann@example.test>\r\n" + raw
+	for _, gmail := range []bool{false, true} {
+		for _, asJSON := range []bool{false, true} {
+			for _, withheld := range []bool{false, true} {
+				intent := draftLifecycleIntent{Operation: api.CLIRunDraftGetCommand, JSON: asJSON, MetadataOnly: withheld}
+				var data string
+				emit := func(e api.CLIRunEvent) error { data = e.Data; return nil }
+				if gmail {
+					require.NoError(t, emitGmailDraftLifecycleOutput(emit, cliStreamStdout, intent, gmailDraftLifecycleOutput{RawMIME: raw}))
+				} else {
+					require.NoError(t, emitDraftLifecycleOutput(emit, cliStreamStdout, intent, draftLifecycleOutput{RawMIME: raw}))
+				}
+				if withheld {
+					assert.NotContains(t, data, "owner@example.test")
+					assert.NotContains(t, data, "notes.txt")
+					continue
+				}
+				if asJSON {
+					var result map[string]any
+					require.NoError(t, json.Unmarshal([]byte(data), &result))
+					assert.Equal(t, "owner@example.test", result["from"])
+					assert.Equal(t, "Re: Question", result["subject"])
+					assert.Equal(t, []any{"notes.txt"}, result["attachments"])
+					assert.Equal(t, map[string]any{"to": []any{`"Lee, Ann" <ann@example.test>`, "sender@example.test"}, "cc": []any{}, "bcc": []any{}}, result["recipients"])
+				} else {
+					assert.Contains(t, data, "from: owner@example.test\nto: \"Lee, Ann\" <ann@example.test>, sender@example.test\nsubject: Re: Question\nattachments: notes.txt\ncontent:")
+				}
+			}
+		}
+	}
+}
