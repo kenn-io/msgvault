@@ -2308,6 +2308,28 @@ func createMessagesForSource(t *testing.T, st *store.Store, srcID, convID int64,
 	return ids
 }
 
+func TestStore_GetStatsForScope_DistinctLabelNames(t *testing.T) {
+	f := storetest.New(t)
+	srcB, convB := makeSecondSource(t, f, "b@example.com")
+	addLabels := func(sourceID, convID int64, name string) {
+		t.Helper()
+		id := createMessagesForSource(t, f.Store, sourceID, convID, name, 1)[0]
+		for _, label := range []string{"Work", name} {
+			labelID, err := f.Store.EnsureLabel(t.Context(), sourceID, label, label, "user")
+			require.NoError(t, err)
+			require.NoError(t, f.Store.AddMessageLabels(t.Context(), id, []int64{labelID}))
+		}
+	}
+	addLabels(f.Source.ID, f.ConvID, "École")
+	addLabels(srcB.ID, convB, "école")
+
+	for _, scope := range [][]int64{nil, {f.Source.ID, srcB.ID}} {
+		stats, err := f.Store.GetStatsForScope(scope)
+		require.NoError(t, err)
+		assert.Equal(t, int64(2), stats.LabelCount, "scope %v", scope)
+	}
+}
+
 func TestStore_GetStatsForScope_SingleSource(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
