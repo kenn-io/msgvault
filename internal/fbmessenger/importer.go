@@ -475,6 +475,32 @@ func importThread(
 	return nil
 }
 
+// separateRequestPeople gives the people of an archived request their own
+// contacts. Earlier versions matched every thread by name.
+func separateRequestPeople(ctx context.Context, st *store.Store, convID int64, td ThreadDir, me string) error {
+	if !isRequestSection(td.Section) {
+		return nil
+	}
+	people, err := st.ConversationPeopleContext(ctx, convID)
+	if err != nil {
+		return fmt.Errorf("separate request senders: %w", err)
+	}
+	for id, person := range people {
+		if person.Email == me || !strings.HasSuffix(person.Email, "@"+Domain) || strings.Contains(person.Email, requestMark) {
+			continue
+		}
+		separate := mime.Address{Name: person.Name, Email: requestEmail(td, person.Email), Domain: Domain}
+		ids, err := st.EnsureParticipantsBatch(ctx, []mime.Address{separate})
+		if err != nil {
+			return fmt.Errorf("separate request senders: %w", err)
+		}
+		if err := st.MoveConversationParticipantContext(ctx, convID, id, ids[separate.Email]); err != nil {
+			return fmt.Errorf("separate request senders: %w", err)
+		}
+	}
+	return nil
+}
+
 func writeThreadToStore(
 	ctx context.Context,
 	st *store.Store,
@@ -500,11 +526,15 @@ func writeThreadToStore(
 		return fmt.Errorf("ensure conversation: %w", err)
 	}
 
+	if err := separateRequestPeople(ctx, st, convID, td, opts.Me); err != nil {
+		return err
+	}
+
 	// Build participant address map for this thread.
 	addrs := make([]mime.Address, 0, len(thread.Participants)+1)
 	addrs = append(addrs, mime.Address{Name: "", Email: opts.Me, Domain: Domain})
 	for _, p := range thread.Participants {
-		addrs = append(addrs, Address(p.Name))
+		addrs = append(addrs, threadAddress(td, p.Name, meLocal))
 	}
 	partIDs, err := st.EnsureParticipantsBatch(ctx, addrs)
 	if err != nil {
@@ -516,7 +546,7 @@ func writeThreadToStore(
 	nameToID := make(map[string]int64)
 	nameToEmail := make(map[string]string)
 	for _, p := range thread.Participants {
-		addr := Address(p.Name)
+		addr := threadAddress(td, p.Name, meLocal)
 		nameToID[p.Name] = partIDs[addr.Email]
 		nameToEmail[p.Name] = addr.Email
 	}
@@ -546,7 +576,7 @@ func writeThreadToStore(
 
 	// participantID resolves a name the thread's participant list may lack.
 	participantID := func(name string) (int64, error) {
-		addr := Address(name)
+		addr := threadAddress(td, name, meLocal)
 		if id := partIDs[addr.Email]; id != 0 {
 			return id, nil
 		}
@@ -581,7 +611,7 @@ func writeThreadToStore(
 					return pendingMessage{}, fmt.Errorf("ensure conversation participant: %w", err)
 				}
 				nameToID[senderName] = id
-				nameToEmail[senderName] = Address(senderName).Email
+				nameToEmail[senderName] = threadAddress(td, senderName, meLocal).Email
 			}
 			senderID = sql.NullInt64{Int64: id, Valid: true}
 			if Slug(senderName) == meLocal {

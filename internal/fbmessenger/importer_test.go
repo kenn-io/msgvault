@@ -1669,3 +1669,75 @@ func BenchmarkImportDYI(b *testing.B) {
 		})
 	}
 }
+
+func TestImportDYI_MessageRequestIsNotTheContactOfThatName(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	root := t.TempDir()
+	write := func(thread string) {
+		t.Helper()
+		reaction := ""
+		if thread == "message_requests/alice_3" {
+			reaction = `,"reactions":[{"reaction":"x","actor":"Alice Example"},{"reaction":"y","actor":"Bob Unlisted"}]`
+		}
+		dir := filepath.Join(root, "your_activity_across_facebook", "messages", thread)
+		require.NoError(t, os.MkdirAll(dir, 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "message_1.json"), []byte(`{"participants":[{"name":"Test User"},{"name":"Alice Example"}],
+			"messages":[{"sender_name":"Test User","timestamp_ms":1600000060000,"content":"Who is this?","type":"Generic"`+reaction+`},
+				{"sender_name":"Alice Example","timestamp_ms":1600000000000,"content":"Hello","type":"Generic"}],"title":"Alice Example"}`), 0o600))
+	}
+	threads := []string{"inbox/alice_1", "archived_threads/alice_2", "message_requests/alice_3", "filtered_threads/alice_4"}
+	for _, thread := range threads {
+		write(thread)
+	}
+	importFixture(t, st, root)
+	senders := func(index int) []int64 {
+		ids := make([]int64, len(threads))
+		for i, thread := range threads {
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT sender_id FROM messages WHERE id = ?`), messageIDAt(t, st, thread, index)).Scan(&ids[i]))
+		}
+		return ids
+	}
+	alice, me := senders(0), senders(1)
+	assert.Equal(t, alice[0], alice[1], "the same contact")
+	assert.NotEqual(t, alice[0], alice[2])
+	assert.NotEqual(t, alice[0], alice[3])
+	assert.NotEqual(t, alice[2], alice[3])
+	assert.Equal(t, []int64{me[0], me[0], me[0], me[0]}, me, "the owner is the same in every thread")
+	importFixture(t, st, root)
+	assert.Equal(t, alice, senders(0), "a second import finds the same contacts")
+
+	// An archive of an earlier version, which gave the request to the contact.
+	// The export no longer has the first message.
+	request := messageIDAt(t, st, threads[2], 0)
+	for _, query := range []string{
+		`UPDATE messages SET sender_id = ? WHERE sender_id = ?`,
+		`UPDATE message_recipients SET participant_id = ? WHERE participant_id = ?`,
+		`UPDATE conversation_participants SET participant_id = ? WHERE participant_id = ?`,
+		`UPDATE reactions SET participant_id = ? WHERE participant_id = ?`,
+	} {
+		_, err := st.DB().ExecContext(t.Context(), st.Rebind(query), alice[0], alice[2])
+		require.NoError(t, err)
+	}
+	bob, err := st.EnsureParticipant("bob.unlisted@"+Domain, "Bob, renamed", Domain)
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE reactions SET participant_id = ? WHERE reaction_value = 'y'`), bob)
+	require.NoError(t, err)
+	dir := filepath.Join(root, "your_activity_across_facebook", "messages", threads[2])
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "message_1.json"), []byte(`{"participants":[{"name":"Test User"},{"name":"Alice Example"}],
+		"messages":[{"sender_name":"Test User","timestamp_ms":1600000060000,"content":"Who is this?","type":"Generic","reactions":[{"reaction":"x","actor":"Alice Example"},{"reaction":"y","actor":"Bob Unlisted"}]}],"title":"Alice Example"}`), 0o600))
+	importFixture(t, st, root)
+	assert.Equal(t, alice, senders(0))
+	count := func(query string, args ...any) int {
+		var n int
+		require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(query), args...).Scan(&n))
+		return n
+	}
+	for _, table := range []string{"message_recipients", "reactions"} {
+		assert.Zero(t, count(`SELECT COUNT(*) FROM `+table+` x JOIN messages m ON m.id = x.message_id WHERE x.participant_id = ?
+			AND m.conversation_id = (SELECT conversation_id FROM messages WHERE id = ?)`, alice[0], request), table)
+	}
+	assert.Equal(t, 2, count(`SELECT COUNT(*) FROM reactions`), "each reaction is there once")
+	assert.Zero(t, count(`SELECT COUNT(*) FROM reactions WHERE participant_id = ?`, bob), "also from people the thread does not list")
+	assert.Equal(t, 2, count(`SELECT COUNT(*) FROM conversation_participants WHERE participant_id = ?`, alice[0]), "the contact keeps their own two chats")
+	assert.Equal(t, 1, count(`SELECT COUNT(*) FROM conversation_participants WHERE participant_id = ?`, alice[2]))
+}

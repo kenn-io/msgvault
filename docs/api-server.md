@@ -1670,8 +1670,11 @@ page.
 Pass `person_id` to select messages sent by a person's currently linked
 identities, repeat `source_id` or `conversation_id` to select those sources or
 conversations, and set `incoming_only=true` to exclude owner-sent messages on a
-best-effort basis. Direction corrections do not move the change watermark, so
-they can leave a missed or stale result. Different filters combine with AND,
+best-effort basis. For an account that marks its sent mail, an email counts as
+owner-sent only with that mark. An email that merely has your address as its
+sender counts as incoming, because its real sender can enter any address.
+Direction corrections do not move the change watermark, so they can leave a
+missed or stale result. Different filters combine with AND,
 while values within one list combine with OR, up to 50 positive IDs per list.
 Owners and agents with `search.read` can also call the MCP `list_changes` tool.
 Linking a new identity keeps your cursor valid and applies to later changes;

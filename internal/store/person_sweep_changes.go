@@ -245,7 +245,7 @@ func appendPersonSweepMessageInsert(q querier, d Dialect, messageID int64) error
 		FROM messages m
 		JOIN person_participants pp ON pp.participant_id = m.sender_id
 		JOIN person_tracking pt ON pt.person_id = pp.person_id
-		WHERE m.id = ? AND %s
+		WHERE m.id = %[1]s AND %[2]s
 		UNION
 		SELECT pp.person_id,
 		       CASE WHEN m.message_type = 'meeting_transcript'
@@ -255,7 +255,7 @@ func appendPersonSweepMessageInsert(q querier, d Dialect, messageID int64) error
 		JOIN message_recipients mr ON mr.message_id = m.id
 		JOIN person_participants pp ON pp.participant_id = mr.participant_id
 		JOIN person_tracking pt ON pt.person_id = pp.person_id
-		WHERE m.id = ? AND %s AND %s
+		WHERE m.id = %[1]s AND %[3]s AND %[2]s
 		UNION
 		SELECT pp.person_id,
 		       CASE WHEN m.message_type = 'meeting_transcript'
@@ -266,9 +266,8 @@ func appendPersonSweepMessageInsert(q querier, d Dialect, messageID int64) error
 		JOIN conversation_participants cp ON cp.conversation_id = c.id
 		JOIN person_participants pp ON pp.participant_id = cp.participant_id
 		JOIN person_tracking pt ON pt.person_id = pp.person_id
-		WHERE m.id = ? AND %s AND %s`,
-		LiveMessagesWhere("m", true), recipientRole, LiveMessagesWhere("m", true),
-		roster, LiveMessagesWhere("m", true))
+		WHERE m.id = %[1]s AND %[4]s AND %[2]s`,
+		bigintParam, LiveMessagesWhere("m", true), recipientRole, roster)
 	messageArgs := []any{messageID, messageID, messageID}
 	if _, err := q.Exec(`UPDATE person_sweep_change_clock
 		SET sequence = sequence + (SELECT COUNT(*) FROM (`+scope+`) affected)
