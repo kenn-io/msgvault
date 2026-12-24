@@ -54,13 +54,16 @@ func buildLegacyRelationshipsSQLForEquivalence(
         cn.canonical_id,
         le.entry_kind,
         le.occurred_at,
-        le.has_sent, le.has_received,
+        le.sent_at, le.received_at,
         le.with_owner,
         EXISTS (SELECT 1 FROM author_links al
                 WHERE al.message_id = le.anchor_message_id
                   AND al.canonical_id = cn.canonical_id) AS is_author,
-        exp(-? * GREATEST(0, date_diff('day', le.occurred_at, CAST(? AS TIMESTAMP)))) AS decay
+        exp(-decay_rate * GREATEST(0, date_diff('day', le.sent_at, request_at))) AS sent_decay,
+        exp(-decay_rate * GREATEST(0, date_diff('day', le.received_at, request_at))) AS received_decay,
+        exp(-decay_rate * GREATEST(0, date_diff('day', le.occurred_at, request_at))) AS decay
     FROM le_with_owner le
+    CROSS JOIN (SELECT ?::DOUBLE AS decay_rate, CAST(? AS TIMESTAMP) AS request_at) clock
     CROSS JOIN UNNEST(le.participant_ids) AS pid(participant_id)
     JOIN canon cn ON cn.participant_id = pid.participant_id
     WHERE cn.canonical_id NOT IN (SELECT canonical_id FROM owner_canon)
@@ -68,11 +71,11 @@ func buildLegacyRelationshipsSQLForEquivalence(
 ), aggregated AS (
     SELECT
         canonical_id,
-        SUM(CASE WHEN has_sent AND entry_kind IN ('email','conversation','item') THEN decay ELSE 0 END) AS sent_decayed,
-        COUNT(CASE WHEN has_sent AND entry_kind IN ('email','conversation','item') THEN 1 END) AS sent_count,
-        SUM(CASE WHEN has_received
+        SUM(CASE WHEN sent_at IS NOT NULL AND entry_kind IN ('email','conversation','item') THEN sent_decay ELSE 0 END) AS sent_decayed,
+        COUNT(CASE WHEN sent_at IS NOT NULL AND entry_kind IN ('email','conversation','item') THEN 1 END) AS sent_count,
+        SUM(CASE WHEN received_at IS NOT NULL
                   AND (entry_kind = 'conversation' OR (entry_kind IN ('email','item') AND is_author))
-                 THEN decay ELSE 0 END) AS received_decayed,
+                 THEN received_decay ELSE 0 END) AS received_decayed,
         SUM(CASE WHEN entry_kind IN ('event','meeting') AND with_owner THEN decay ELSE 0 END) AS meetings_decayed,
         COUNT(CASE WHEN entry_kind IN ('event','meeting') AND with_owner THEN 1 END) AS meeting_count,
         COUNT(DISTINCT CASE

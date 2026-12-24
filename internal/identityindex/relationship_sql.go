@@ -31,8 +31,8 @@ WITH filtered_facts AS (
 	       f.occurred_at::TIMESTAMP AS occurred_at,
 	       f.message_type::VARCHAR AS message_type,
 	       f.entry_kind::VARCHAR AS entry_kind,
-	       f.is_from_me::BOOLEAN AS has_sent,
-	       NOT f.is_from_me AS has_received,
+	       CASE WHEN f.is_from_me THEN f.occurred_at END AS sent_at,
+	       CASE WHEN NOT f.is_from_me THEN f.occurred_at END AS received_at,
 	       f.attachment_count::BIGINT AS attachment_count,
 	       f.deleted_from_source::BOOLEAN AS deleted_from_source
 	FROM filtered_facts f
@@ -52,8 +52,8 @@ WITH filtered_facts AS (
 	           struct_pack(occurred_at := f.occurred_at, message_id := f.message_id))::VARCHAR
 	           AS message_type,
 	       'conversation'::VARCHAR AS entry_kind,
-	       bool_or(f.is_from_me) AS has_sent,
-	       bool_or(NOT f.is_from_me) AS has_received,
+	       max(f.occurred_at) FILTER (WHERE f.is_from_me) AS sent_at,
+	       max(f.occurred_at) FILTER (WHERE NOT f.is_from_me) AS received_at,
 	       coalesce(sum(f.attachment_count), 0)::BIGINT AS attachment_count,
 	       arg_max(f.deleted_from_source, struct_pack(occurred_at := f.occurred_at, message_id := f.message_id))::BOOLEAN AS deleted_from_source
 	FROM filtered_facts f
@@ -182,7 +182,7 @@ func buildLogicalActivityMaterializationSQL(path string) string {
 	return logicalActivitySQL(path, "true") + `
 SELECT 1::UTINYINT AS relation_kind,
        p.entry_key, p.anchor_message_id, p.conversation_id, p.source_id,
-       p.source_type, p.occurred_at, p.message_type, p.entry_kind, p.has_sent, p.has_received,
+       p.source_type, p.occurred_at, p.message_type, p.entry_kind, p.sent_at, p.received_at,
        p.attachment_count, p.canonical_id, p.is_author, p.is_owner,
        p.with_owner, NULL::VARCHAR AS domain, p.deleted_from_source
 FROM logical_people p
@@ -191,7 +191,7 @@ UNION ALL
 
 SELECT 2::UTINYINT AS relation_kind,
        u.entry_key, u.anchor_message_id, u.conversation_id, u.source_id,
-       u.source_type, u.occurred_at, u.message_type, u.entry_kind, u.has_sent, u.has_received,
+       u.source_type, u.occurred_at, u.message_type, u.entry_kind, u.sent_at, u.received_at,
        u.attachment_count, NULL::BIGINT AS canonical_id,
        NULL::BOOLEAN AS is_author, NULL::BOOLEAN AS is_owner,
        NULL::BOOLEAN AS with_owner, k.domain, u.deleted_from_source
@@ -206,7 +206,7 @@ SELECT 3::UTINYINT AS relation_kind,
        NULL::BIGINT AS conversation_id, NULL::BIGINT AS source_id,
        NULL::VARCHAR AS source_type, NULL::TIMESTAMP AS occurred_at,
        NULL::VARCHAR AS message_type, NULL::VARCHAR AS entry_kind,
-       NULL::BOOLEAN AS has_sent, NULL::BOOLEAN AS has_received,
+       NULL::TIMESTAMP AS sent_at, NULL::TIMESTAMP AS received_at,
        NULL::BIGINT AS attachment_count, p.canonical_id,
        NULL::BOOLEAN AS is_author, NULL::BOOLEAN AS is_owner,
        NULL::BOOLEAN AS with_owner, p.domain, NULL::BOOLEAN AS deleted_from_source
@@ -219,7 +219,7 @@ UNION ALL
 -- A later append can then inherit its previous attachment total and anchor.
 SELECT 4::UTINYINT AS relation_kind,
        u.entry_key, u.anchor_message_id, u.conversation_id, u.source_id,
-       u.source_type, u.occurred_at, u.message_type, u.entry_kind, u.has_sent, u.has_received,
+       u.source_type, u.occurred_at, u.message_type, u.entry_kind, u.sent_at, u.received_at,
        u.attachment_count, NULL::BIGINT AS canonical_id,
        NULL::BOOLEAN AS is_author, NULL::BOOLEAN AS is_owner,
        NULL::BOOLEAN AS with_owner, NULL::VARCHAR AS domain, u.deleted_from_source

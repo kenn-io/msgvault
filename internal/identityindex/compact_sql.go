@@ -147,6 +147,11 @@ func MeetingCopyRank(person, message, messageType, occurredAt string) string {
 	return `row_number() OVER (PARTITION BY ` + person + `, coalesce(g.group_id, ` + message + `) ORDER BY (` + messageType + ` <> 'meeting_transcript'), ` + occurredAt + `, ` + message + `)`
 }
 
+// RelationshipCreditTimes splits a chat only when its directions have different timestamps.
+// Keep a single row for other entries, including meetings and non-author recipients.
+const RelationshipCreditTimes = `unnest(CASE WHEN sent_at <> received_at
+	THEN [sent_at, received_at] ELSE [occurred_at] END)`
+
 func buildRelationshipDailySQL(groups string) string {
 	return fmt.Sprintf(`
 WITH meeting_owners AS (
@@ -164,12 +169,15 @@ WITH meeting_owners AS (
 	      OR (l.message_type = 'meeting_transcript'
 	          AND EXISTS (SELECT 1 FROM meeting_owners o WHERE o.meeting_group = coalesce(g.group_id, l.anchor_message_id)))
 	      OR (l.message_type <> 'meeting_transcript' AND l.with_owner))
+), dated_interactions AS (
+	SELECT *, `+RelationshipCreditTimes+` AS credit_at
+	FROM logical_people
 ), interactions AS (
 	SELECT p.*,
-	       CASE WHEN p.has_sent
+	       CASE WHEN p.sent_at = p.credit_at
 	                 AND p.entry_kind IN ('email','conversation','item')
 	            THEN 1::BIGINT ELSE 0::BIGINT END AS sent_units,
-	       CASE WHEN p.has_received
+	       CASE WHEN p.received_at = p.credit_at
 	                 AND (p.entry_kind = 'conversation'
 	                      OR (p.entry_kind IN ('email','item') AND p.is_author))
 	            THEN 1::BIGINT ELSE 0::BIGINT END AS received_units,
@@ -181,16 +189,16 @@ WITH meeting_owners AS (
 	           WHEN p.entry_kind IN ('email','item') THEN %d::UTINYINT
 	           ELSE 0::UTINYINT
 	       END AS modality_mask
-	FROM logical_people p
+	FROM dated_interactions p
 	WHERE p.entry_kind NOT IN ('event','meeting') OR p.meeting_rank = 1
 )
 SELECT canonical_id,
-       occurred_at::DATE AS event_date,
+       credit_at::DATE AS event_date,
        sum(sent_units)::BIGINT AS sent_units,
        sum(received_units)::BIGINT AS received_units,
        sum(meeting_units)::BIGINT AS meeting_units,
        bit_or(modality_mask)::UTINYINT AS modality_mask,
-       max(occurred_at)::TIMESTAMP AS last_at
+       max(credit_at)::TIMESTAMP AS last_at
 FROM interactions
 GROUP BY canonical_id, event_date
 ORDER BY canonical_id, event_date`,

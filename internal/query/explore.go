@@ -1019,8 +1019,8 @@ func exploreLogicalEntriesCTE(withParticipantLists bool) string {
 		(entry_kind = 'email' AND lower(source_type) IN ` + deletableSourceTypesSQL + ` AND NOT internally_deleted AND NOT deleted_from_source AND NOT archive_only
 			AND COALESCE(source_message_id, '') <> '') AS deletable,
 		has_attachments,
-		is_from_me,
-		is_from_me AS has_sent, NOT is_from_me AS has_received,
+		CASE WHEN is_from_me THEN occurred_at END AS sent_at,
+		CASE WHEN NOT is_from_me THEN occurred_at END AS received_at,
         attachment_count::BIGINT AS attachment_count,
         attachment_size::BIGINT AS attachment_size,
         deleted_from_source
@@ -1049,8 +1049,8 @@ func exploreLogicalEntriesCTE(withParticipantLists bool) string {
 		SUM(` + exploreEstimatedBytesSQL + `)::BIGINT AS estimated_bytes,
 		false AS deletable,
 		bool_or(has_attachments) AS has_attachments,
-		arg_max(is_from_me, struct_pack(occurred_at := occurred_at, message_id := message_id)) AS is_from_me,
-		bool_or(is_from_me) AS has_sent, bool_or(NOT is_from_me) AS has_received,
+		max(occurred_at) FILTER (WHERE is_from_me) AS sent_at,
+		max(occurred_at) FILTER (WHERE NOT is_from_me) AS received_at,
         SUM(attachment_count)::BIGINT AS attachment_count,
         SUM(attachment_size)::BIGINT AS attachment_size,
         bool_or(deleted_from_source) AS deleted_from_source

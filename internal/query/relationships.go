@@ -365,12 +365,15 @@ meeting_owners AS (
 	    OR (p.message_type = 'meeting_transcript'
 	        AND EXISTS (SELECT 1 FROM meeting_owners o WHERE o.meeting_group = coalesce(g.group_id, p.entry_num)))
 	    OR (p.message_type <> 'meeting_transcript' AND p.with_owner))
+), dated_interactions AS (
+	SELECT *, ` + identityindex.RelationshipCreditTimes + ` AS credit_at
+	FROM relationship_ranked
 ), relationship_interactions AS (
 	SELECT p.*,
-	       CASE WHEN p.has_sent
+	       CASE WHEN p.sent_at = p.credit_at
 	                 AND p.entry_kind IN ('email','conversation','item')
 	            THEN 1::BIGINT ELSE 0::BIGINT END AS sent_units,
-	       CASE WHEN p.has_received
+	       CASE WHEN p.received_at = p.credit_at
 	                 AND (p.entry_kind = 'conversation'
 	                      OR (p.entry_kind IN ('email','item') AND p.is_author))
 	            THEN 1::BIGINT ELSE 0::BIGINT END AS received_units,
@@ -386,8 +389,8 @@ meeting_owners AS (
 	           ELSE 0::UTINYINT
 	       END AS modality_mask,
 	       exp(-? * greatest(
-	           0, date_diff('day', p.occurred_at, CAST(? AS TIMESTAMP)))) AS decay
-	FROM relationship_ranked p
+	           0, date_diff('day', p.credit_at, CAST(? AS TIMESTAMP)))) AS decay
+	FROM dated_interactions p
 	WHERE p.entry_kind NOT IN ('event','meeting') OR p.meeting_rank = 1
 ), aggregated AS (
 	SELECT canonical_id,
