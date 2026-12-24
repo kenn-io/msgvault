@@ -2755,7 +2755,7 @@ forwarded-address headers do not replace it.
 
 #### Group keyword matches by conversation
 
-API schema 5.139.0 accepts `group_by=conversation` on `GET /api/v1/search/fast`,
+API schema 5.140.0 accepts `group_by=conversation` on `GET /api/v1/search/fast`,
 `GET /api/v1/search/deep` with `scope=body`, and `GET /api/v1/cli/search`.
 With DuckDB, grouped searches run against the live SQL database.
 Each endpoint applies its usual filters before grouping. Omit `group_by` for
