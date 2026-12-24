@@ -11,6 +11,8 @@ import (
 	_ "github.com/mattn/go-sqlite3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -92,18 +94,18 @@ func createStoredMediaFixture(t *testing.T) (string, ImportOptions) {
 		);
 		CREATE TABLE message_media (
 			message_row_id INTEGER PRIMARY KEY, mime_type TEXT, file_size INTEGER,
-			file_path TEXT, width INTEGER, height INTEGER, media_duration INTEGER
+			file_path TEXT, width INTEGER, height INTEGER, media_duration INTEGER, media_caption TEXT
 		);
 		INSERT INTO jid VALUES
 			(1, '15555550101', 's.whatsapp.net', '15555550101@s.whatsapp.net');
 		INSERT INTO chat VALUES (10, 1, 0, NULL, 2000);
 		INSERT INTO message VALUES
-			(100, 10, 1, 'document-message', NULL, 1000, 9, 'Signed lease', 0, 0),
+			(100, 10, 1, 'document-message', NULL, 1000, 9, NULL, 0, 0),
 			(101, 10, 1, 'sticker-message', NULL, 2000, 20, NULL, 0, 0),
 			(103, 10, 1, 'missing-media', NULL, 4000, 1, 'Receipt', 0, 0);
 		INSERT INTO message_media VALUES
-			(100, 'application/pdf', 0, 'report.pdf', NULL, NULL, NULL),
-			(101, 'image/webp', 999, 'sticker.webp', NULL, NULL, NULL);
+			(100, 'application/pdf', 0, 'report.pdf', NULL, NULL, NULL, 'Signed lease'),
+			(101, 'image/webp', 999, 'sticker.webp', 64, 48, NULL, NULL);
 	`)
 	require.NoError(err)
 	require.NoError(waDB.Close())
@@ -113,13 +115,13 @@ func createStoredMediaFixture(t *testing.T) (string, ImportOptions) {
 	}
 }
 
-func TestImportCountsAttachmentAfterMetadataFailure(t *testing.T) {
+func TestImportRollsBackAttachmentAfterCountFailure(t *testing.T) {
 	waDBPath, opts := createStoredMediaFixture(t)
 	st := testutil.NewSQLiteTestStore(t)
 	_, err := st.DB().ExecContext(t.Context(), `
-		CREATE TRIGGER reject_document_metadata BEFORE UPDATE OF width ON attachments
-		WHEN OLD.filename = 'report.pdf'
-		BEGIN SELECT RAISE(ABORT, 'metadata rejected'); END;`)
+		CREATE TRIGGER reject_document_count BEFORE UPDATE OF attachment_count ON messages
+		WHEN OLD.source_message_id = 'document-message' AND NEW.attachment_count > 0
+		BEGIN SELECT RAISE(ABORT, 'count rejected'); END;`)
 	require.NoError(t, err)
 
 	progress := &importProgressRecorder{}
@@ -128,15 +130,17 @@ func TestImportCountsAttachmentAfterMetadataFailure(t *testing.T) {
 	assert.EqualValues(t, 1, summary.Errors)
 	require.Len(t, progress.errors, 1)
 	assert.Contains(t, progress.errors[0], "document-message")
-	assert.Contains(t, progress.errors[0], "metadata rejected")
+	assert.Contains(t, progress.errors[0], "count rejected")
 
 	var marked bool
 	var count int
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), `
 		SELECT has_attachments, attachment_count FROM messages
 		WHERE source_message_id = 'document-message'`).Scan(&marked, &count))
-	assert.True(t, marked)
-	assert.Equal(t, 1, count)
+	assert.False(t, marked)
+	assert.Zero(t, count)
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM attachments WHERE filename = 'report.pdf'").Scan(&count))
+	assert.Zero(t, count)
 }
 
 func TestImportClassifiesStoredMediaAttachments(t *testing.T) {
@@ -213,4 +217,54 @@ func TestImportClassifiesStoredMediaAttachments(t *testing.T) {
 		WHERE source_message_id = 'missing-media'`).Scan(&hasAttachments, &count))
 	assert.False(hasAttachments)
 	assert.Zero(count)
+}
+
+func TestImportMediaSearchAfterReimport(t *testing.T) {
+	ctx := t.Context()
+	path, opts := createStoredMediaFixture(t)
+	require.NoError(t, os.WriteFile(filepath.Join(opts.MediaDir, "map.jpg"), []byte("map"), 0o600))
+	db, err := sql.Open("sqlite3", path)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO message VALUES
+			(104, 10, 1, 'location', NULL, 5000, 5, NULL, 0, 0),
+			(105, 10, 1, 'missing-document', NULL, 6000, 9, NULL, 0, 0),
+			(106, 10, 1, 'contact', NULL, 7000, 4, NULL, 0, 0);
+		INSERT INTO message_media (message_row_id, file_path) VALUES (104, 'map.jpg'), (105, 'missing.pdf');`)
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+	st := testutil.NewSQLiteTestStore(t)
+	imp := NewImporter(st, nil)
+	check := func() {
+		t.Helper()
+		summary, err := imp.Import(ctx, path, opts)
+		require.NoError(t, err)
+		require.Zero(t, summary.Errors)
+		has := true
+		results, err := query.NewSQLiteEngine(st.DB()).Search(ctx, &search.Query{HasAttachment: &has}, 10, 0)
+		require.NoError(t, err)
+		var ids []string
+		for _, result := range results {
+			ids = append(ids, result.SourceMessageID)
+		}
+		assert.ElementsMatch(t, []string{"location", "document-message", "sticker-message"}, ids)
+	}
+	check()
+	_, err = st.DB().ExecContext(ctx, `
+		UPDATE attachments SET media_type = 'voice_note' WHERE filename = 'map.jpg';
+		UPDATE messages SET has_attachments = TRUE, attachment_count = 1 WHERE source_message_id = 'contact';
+		INSERT INTO attachments (message_id, source_part_key, media_type, storage_path, content_hash, attachment_role, role_source)
+		SELECT message_id, 'other', 'image', 'other.jpg', 'other-hash', 'standalone', 'importer_semantics'
+		FROM attachments WHERE filename = 'map.jpg';`)
+	require.NoError(t, err)
+	opts.MediaDir = ""
+	check()
+	var count int
+	require.NoError(t, st.DB().QueryRowContext(ctx, `
+		SELECT attachment_count FROM messages WHERE source_message_id = 'location'`).Scan(&count))
+	assert.Equal(t, 2, count)
+	require.NoError(t, st.DB().QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM attachments WHERE (filename = 'map.jpg' AND media_type IS NULL)
+		OR (source_part_key = 'other' AND media_type = 'image')`).Scan(&count))
+	assert.Equal(t, 2, count)
 }

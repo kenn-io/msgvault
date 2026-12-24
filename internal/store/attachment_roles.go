@@ -228,19 +228,17 @@ func (s *Store) UpsertAttachmentRecordWithStats(
 	})
 }
 
-// UpdateAttachmentMediaMetadataContext records provider media dimensions on
-// attachment occurrences belonging to one message.
+// UpdateAttachmentMediaMetadataContext repairs one stored occurrence without replacing its file.
 func (s *Store) UpdateAttachmentMediaMetadataContext(
 	ctx context.Context,
 	messageID int64,
-	mediaType string,
-	width, height, durationMS sql.NullInt64,
+	write AttachmentWrite,
 ) error {
 	return s.withSyncMessageWriteContext(ctx, messageID, func(q querier) error {
 		_, err := q.Exec(`
 			UPDATE attachments SET media_type = ?, width = ?, height = ?, duration_ms = ?
-			WHERE message_id = ?
-		`, mediaType, width, height, durationMS, messageID)
+			WHERE message_id = ? AND source_part_key = ?
+		`, nullIfEmpty(write.MediaType), nullIfZero(write.Width), nullIfZero(write.Height), nullIfZero(write.DurationMS), messageID, write.SourcePartKey)
 		return err
 	})
 }

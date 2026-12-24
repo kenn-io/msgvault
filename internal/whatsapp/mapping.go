@@ -72,7 +72,7 @@ func mapMessage(msg waMessage, conversationID, sourceID int64, senderID sql.Null
 		SenderID:                senderID,
 		IsFromMe:                msg.FromMe == 1,
 		Snippet:                 snippet,
-		PreserveAttachmentStats: isMediaType(msg.MessageType),
+		PreserveAttachmentStats: true,
 		ArchivedAt:              time.Now(),
 	}
 }
@@ -108,7 +108,7 @@ func isSkippedType(waMessageType int) bool {
 	switch waMessageType {
 	case 7: // system message
 		return true
-	case 10: // missed call
+	case 10, 90: // missed call or call
 		return true
 	case 15: // deleted message
 		return true
