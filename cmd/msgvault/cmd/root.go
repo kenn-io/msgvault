@@ -106,6 +106,14 @@ func newRootCommand() *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("load config: %w", err)
 			}
+			// Child processes get these flags and can run in another
+			// directory, so pass on the paths that were loaded.
+			if inv.options.cfgFile != "" {
+				inv.options.cfgFile = inv.cfg.ConfigFilePath()
+			}
+			if inv.options.homeDir != "" {
+				inv.options.homeDir = inv.cfg.HomeDir
+			}
 			if inv.options.remoteName != "" {
 				if inv.options.useLocal {
 					return withHint(usageErr(cmd, errors.New("--local and --remote are incompatible")), "drop --local to use the named remote, or drop --remote to use the local daemon")

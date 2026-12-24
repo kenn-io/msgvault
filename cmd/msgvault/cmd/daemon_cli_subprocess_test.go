@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"testing/iotest"
 	"unicode/utf8"
 
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -237,6 +239,56 @@ func TestNewDaemonCLISubprocessCommandAppliesWorkingDirectory(t *testing.T) {
 
 	require.NoError(t, err, "newDaemonCLISubprocessCommand")
 	assert.Equal(t, cwd, cmd.Dir, "working directory")
+}
+
+func TestDaemonCLISubprocessGetsAbsolutePaths(t *testing.T) {
+	t.Chdir(t.TempDir())
+	wd, err := os.Getwd()
+	require.NoError(t, err)
+	vault := filepath.Join(wd, "vault")
+	configPath := filepath.Join(vault, "config.toml")
+	require.NoError(t, os.Mkdir(vault, 0o700))
+	require.NoError(t, os.WriteFile(configPath, nil, 0o600))
+	callerDir := t.TempDir()
+
+	for _, tt := range []struct {
+		name, env string
+		flags     []string
+		want      []string
+	}{
+		{name: "MSGVAULT_HOME", env: "./vault"},
+		{name: "--home", flags: []string{"--home", "./vault"}, want: []string{"--home", vault}},
+		{name: "--config", flags: []string{"--config", "vault/config.toml"}, want: []string{"--config", configPath}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			assert := assert.New(t)
+			t.Setenv("MSGVAULT_HOME", tt.env)
+			root := newRootCommand()
+			root.SetOut(io.Discard)
+			root.SetErr(io.Discard)
+			var child *exec.Cmd
+			root.AddCommand(&cobra.Command{
+				Use: "probe",
+				RunE: func(cmd *cobra.Command, _ []string) (err error) {
+					child, err = newDaemonCLISubprocessCommand(cmd.Context(), []string{"version"}, nil, callerDir)
+					return err
+				},
+			})
+			root.SetArgs(append(tt.flags, "--no-log-file", "probe"))
+			require.NoError(t, executeRootContext(t.Context(), root))
+
+			require.NotNil(t, child)
+			assert.Equal(callerDir, child.Dir)
+			assert.Equal(append(tt.want, "--no-log-file", "version"), child.Args[1:])
+			var home string
+			for _, entry := range child.Env {
+				if value, ok := strings.CutPrefix(entry, "MSGVAULT_HOME="); ok {
+					home = value // exec.Cmd uses the last value.
+				}
+			}
+			assert.Equal(vault, home)
+		})
+	}
 }
 
 func TestStreamDaemonCLIPipeValidUTF8Chunks(t *testing.T) {

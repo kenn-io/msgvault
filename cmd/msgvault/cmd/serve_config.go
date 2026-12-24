@@ -47,6 +47,8 @@ func prepareServeConfig(cfg *config.Config) error {
 }
 
 // daemonRuntimeChildEnv keeps serve flags effective when children reload config.
+// It also names the loaded home directory: a relative MSGVAULT_HOME would mean
+// another place in a child that runs in the caller's directory.
 func daemonRuntimeChildEnv(ctx context.Context, env []string) []string {
 	state := invocationFromContext(ctx)
 	if state == nil || state.cfg == nil {
@@ -55,6 +57,9 @@ func daemonRuntimeChildEnv(ctx context.Context, env []string) []string {
 	bind := state.cfg.Server.BindAddr
 	if bind == "" {
 		bind = defaultDaemonBindAddr
+	}
+	if state.cfg.HomeDir != "" {
+		env = append(env, "MSGVAULT_HOME="+state.cfg.HomeDir)
 	}
 	// exec.Cmd uses the last value for a duplicate environment key.
 	return append(env,
