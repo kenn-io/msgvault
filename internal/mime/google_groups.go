@@ -2,7 +2,6 @@ package mime
 
 import (
 	"encoding/csv"
-	"regexp"
 	"strconv"
 	"strings"
 
@@ -58,15 +57,11 @@ func ParseGmailLabels(raw []byte) []string {
 	return gmailLabels(tokenizeHeaders(raw))
 }
 
-var encodedWord = regexp.MustCompile(`=\?[^?\s]+\?[bBqQ]\?[^?]*\?=`)
-
 func gmailLabels(headers map[string][]string) []string {
 	var result []string
 	for _, value := range headers["x-gmail-labels"] {
-		// Keep commas in encoded words from becoming CSV separators.
-		value = encodedWord.ReplaceAllStringFunc(value, func(word string) string {
-			return strings.ReplaceAll(word, ",", "=2C")
-		})
+		// Takeout can encode the entire CSV record as one or more MIME words.
+		value = decodeHeader(value)
 		reader := csv.NewReader(strings.NewReader(value))
 		reader.TrimLeadingSpace = true
 		labels, err := reader.Read()
@@ -74,7 +69,6 @@ func gmailLabels(headers map[string][]string) []string {
 			labels = strings.Split(value, ",")
 		}
 		for _, label := range labels {
-			label = decodeHeader(label)
 			if label = strings.TrimSpace(textutil.ReplaceNUL(strings.ToValidUTF8(label, "\uFFFD"))); label != "" {
 				result = append(result, label)
 			}
