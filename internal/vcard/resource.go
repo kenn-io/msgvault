@@ -77,6 +77,9 @@ type PropertyOccurrence struct {
 	Classification HandlingStrategy `json:"classification"`
 	// GeneratedFullName identifies a renderer-owned fallback, not an imported FN.
 	GeneratedFullName bool `json:"generated_full_name,omitzero"`
+	// GeneratedName identifies an N that the renderer derived for vCard 3.0.
+	// Rendering replaces it, so it follows a renamed person.
+	GeneratedName bool `json:"generated_name,omitzero"`
 }
 
 // PropertyEdit replaces or removes exactly one property occurrence. A zero
@@ -242,7 +245,6 @@ func (e ResourceEnvelope) MergeProperties(edits []PropertyEdit) (ResourceEnvelop
 		})
 		merged.NextOccurrenceOrdinal++
 	}
-	properties = followFullName(merged.PropertyTree, properties, merged.NativeMappings)
 	merged.PropertyTree = properties
 	if len(merged.NativeMappings) > 0 {
 		merged.NativeMappings = mappingsForTree(merged.NativeMappings, properties)
@@ -274,7 +276,7 @@ func applyPropertyEdits(
 		occurrence.Property = mergeEditedProperty(
 			occurrence.Property, cloneProperty(edit.Property), edit.OwnedParameters,
 		)
-		occurrence.GeneratedFullName = false
+		occurrence.GeneratedFullName, occurrence.GeneratedName = false, false
 		occurrence.Classification = classifyProperty(edit.Property)
 		properties = append(properties, occurrence)
 	}
@@ -437,7 +439,7 @@ func (e ResourceEnvelope) cardForRender(version Version) (Card, error) {
 	for _, occurrence := range e.PropertyTree {
 		// Without PHONETIC, which vCard 3.0 lacks, a pronunciation would read
 		// as the name.
-		if occurrence.GeneratedFullName || version == Version30 && isPronunciation(occurrence.Property) {
+		if occurrence.GeneratedFullName || occurrence.GeneratedName || version == Version30 && isPronunciation(occurrence.Property) {
 			continue
 		}
 		property := cloneProperty(occurrence.Property)
@@ -497,42 +499,6 @@ func ownFullName(tree []PropertyOccurrence) string {
 // goes in the given name, since nothing says how to split it.
 func givenNameOnly(fullName string) string {
 	return JoinStructuredText([]string{"", fullName, "", "", ""})
-}
-
-// followFullName keeps an N that only repeated the old FN in step with an
-// edit. It takes the new FN, or gives way to a structured name the edit added.
-func followFullName(before, after []PropertyOccurrence, mappings []NativeMapping) []PropertyOccurrence {
-	old := ownFullName(before)
-	repeats := func(occurrence PropertyOccurrence) bool {
-		components, err := SplitStructuredText(occurrence.Property.RawValue)
-		return err == nil && isStructuredName(occurrence.Property) && len(occurrence.Property.Parameters) == 0 &&
-			structuredNameText(components) == old && (old == "" || len(components) > 1 && strings.TrimSpace(components[1]) == old) &&
-			!slices.ContainsFunc(mappings, func(mapping NativeMapping) bool {
-				return mapping.Identity.Equal(occurrence.Identity)
-			})
-	}
-	index := slices.IndexFunc(before, repeats)
-	if index < 0 {
-		return after
-	}
-	index = slices.IndexFunc(after, func(occurrence PropertyOccurrence) bool {
-		return occurrence.Identity.Equal(before[index].Identity) && repeats(occurrence)
-	})
-	if index < 0 {
-		return after
-	}
-	added := slices.ContainsFunc(after, func(occurrence PropertyOccurrence) bool {
-		return isStructuredName(occurrence.Property) && !slices.ContainsFunc(before, func(existing PropertyOccurrence) bool {
-			return existing.Identity.Equal(occurrence.Identity)
-		})
-	})
-	if added {
-		return slices.Delete(after, index, index+1)
-	}
-	if fullName := ownFullName(after); fullName != old {
-		after[index].Property.RawValue = givenNameOnly(fullName)
-	}
-	return after
 }
 
 // placeVersionProperty adds a missing VERSION and, for vCard 4.0, moves it to
@@ -745,7 +711,7 @@ func ResidueWithMappings(
 	}
 	residue := make([]PropertyOccurrence, 0)
 	for _, property := range properties {
-		if property.GeneratedFullName {
+		if property.GeneratedFullName || property.GeneratedName {
 			continue
 		}
 		if kind, ok := mapped[property.Identity.Key()]; ok {
@@ -1024,10 +990,13 @@ func reconcilePropertyTree(stable, wire []PropertyOccurrence) []PropertyOccurren
 		return !occurrence.GeneratedFullName && strings.EqualFold(occurrence.Property.Name, "FN") &&
 			strings.TrimSpace(occurrence.Property.RawValue) != ""
 	})
+	generatedName := !slices.ContainsFunc(stable, func(occurrence PropertyOccurrence) bool {
+		return !occurrence.GeneratedName && isStructuredName(occurrence.Property)
+	})
 	used := make([]bool, len(stable))
 	for index, occurrence := range stable {
 		// An explicit FN replaces the generated fallback and keeps its own owner.
-		used[index] = occurrence.GeneratedFullName && !generatedFullName
+		used[index] = occurrence.GeneratedFullName && !generatedFullName || occurrence.GeneratedName && !generatedName
 	}
 	nextOrdinal := nextPropertyOrdinal(stable)
 	reconciled := make([]PropertyOccurrence, 0, len(wire))
@@ -1042,6 +1011,7 @@ func reconcilePropertyTree(stable, wire []PropertyOccurrence) []PropertyOccurren
 		candidate := clonePropertyOccurrence(wireOccurrence)
 		candidate.GeneratedFullName = generatedFullName && strings.EqualFold(candidate.Property.Name, "FN") &&
 			strings.TrimSpace(candidate.Property.RawValue) != ""
+		candidate.GeneratedName = generatedName && isStructuredName(candidate.Property)
 		if match >= 0 {
 			used[match] = true
 			candidate.Identity.Ordinal = stable[match].Identity.Ordinal

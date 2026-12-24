@@ -48,6 +48,16 @@ func RebindResourceOwnership(prepared, canonical ResourceEnvelope, requireAll bo
 		index := matches[preparedPosition[occurrence.Identity.Key()]]
 		canonical.PropertyTree[index].GeneratedFullName = true
 	}
+	// A derived N stays ours only while the card still has it next to the FN it
+	// came from. After any other edit to the name it belongs to the provider.
+	if derived := slices.IndexFunc(prepared.PropertyTree, func(occurrence PropertyOccurrence) bool { return occurrence.GeneratedName }); derived >= 0 {
+		name := prepared.PropertyTree[derived]
+		current := name.Property.RawValue == givenNameOnly(ownFullName(canonical.PropertyTree))
+		want := key(prepared.RenderMetadata.StoredVersion, name)
+		for index, occurrence := range canonical.PropertyTree {
+			canonical.PropertyTree[index].GeneratedName = current && key(canonical.RenderMetadata.StoredVersion, occurrence) == want
+		}
+	}
 	canonical.NativeMappings = nil
 	for _, mapping := range prepared.NativeMappings {
 		occurrence, ok := preparedByIdentity[mapping.Identity.Key()]

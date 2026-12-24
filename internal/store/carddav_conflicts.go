@@ -1290,6 +1290,7 @@ func (s *Store) releaseRejectedCardDAVRenameTx(
 		if strings.EqualFold(envelope.PropertyTree[index].Property.Name, "FN") {
 			envelope.PropertyTree[index].GeneratedFullName = false
 		}
+		envelope.PropertyTree[index].GeneratedName = false
 	}
 	envelope.NativeMappings = slices.DeleteFunc(envelope.NativeMappings, func(owner vcard.NativeMapping) bool {
 		return cardDAVScalarFullNameMapping(owner, envelope.SourceRef, personID)

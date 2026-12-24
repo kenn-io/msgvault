@@ -534,6 +534,35 @@ func TestPublicationRejectedRenameStaysRejectedAfterRemoteNameRemoval(t *testing
 	}
 }
 
+func TestPublicationLeavesStructuredNameEditedElsewhere(t *testing.T) {
+	t.Parallel()
+	require := require.New(t)
+	fixture := &conflictMutationServer{}
+	server := httptest.NewServer(fixture.handler(t))
+	t.Cleanup(server.Close)
+	service, st, personID, _ := seededMutationServiceForServer(t, server)
+	require.NoError(service.PublishPerson(t.Context(), personID))
+	fixture.body = changeRemoteStructuredName(t, fixture.body, "N:;Zoe;;;")
+	fixture.body = bytes.Replace(fixture.body, []byte("FN:Alice Example"), []byte("FN:Zoe"), 1)
+	fixture.etag = `"remote-rename"`
+	_, err := service.Sync(t.Context(), SyncOptions{Full: true})
+	require.NoError(err)
+
+	person, err := st.GetPersonContext(t.Context(), personID)
+	require.NoError(err)
+	renamed := "Zoe Example"
+	_, err = st.UpdatePersonDisplayNameContext(t.Context(), personID, person.Revision, &renamed)
+	require.NoError(err)
+	_, err = st.AddPersonContactPointContext(t.Context(), personID, store.PersonContactPointInput{
+		AddressKind: store.ContactAddressEmail, OriginalValue: "zoe@example.test",
+		Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+	})
+	require.NoError(err)
+	require.NoError(service.PublishPerson(t.Context(), personID))
+	require.Contains(string(fixture.body), "zoe@example.test")
+	require.Contains(string(fixture.body), "\r\nN:;Zoe;;;\r\n")
+}
+
 func TestPublicationConvergedRenameKeepsLabelOwnership(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)

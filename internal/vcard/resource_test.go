@@ -552,17 +552,20 @@ func TestResourceEnvelopeSingleNameSurvivesVersion4(t *testing.T) {
 	assert.Contains(t, string(body), "\r\nN:;Alice;;;\r\n")
 }
 
-func TestMergePropertiesKeepsPronunciationBesideRepeatedName(t *testing.T) {
-	envelope, err := ParseResourceEnvelope([]byte("BEGIN:VCARD\r\nVERSION:4.0\r\nN:;Alice;;;\r\nN;PHONETIC=ipa:;Alis;;;\r\nFN:Alice\r\nEND:VCARD\r\n"))
+func TestMergePropertiesKeepsImportedNameOnRename(t *testing.T) {
+	envelope, err := ParseResourceEnvelope([]byte("BEGIN:VCARD\r\nVERSION:3.0\r\nN:;Alice;;;\r\nFN:Alice\r\nEND:VCARD\r\n"))
 	require.NoError(t, err)
-	fullName := envelope.PropertyTree[3]
+	fullName := envelope.PropertyTree[2]
 	require.Equal(t, "FN", fullName.Property.Name)
 	fullName.Property.RawValue = "Alicia"
 	envelope, err = envelope.MergeProperties([]PropertyEdit{{Identity: fullName.Identity, Property: fullName.Property}})
 	require.NoError(t, err)
-	body, err := envelope.RenderView(Version40)
-	require.NoError(t, err)
-	assert.Contains(t, string(body), "\r\nN:;Alicia;;;\r\nN;PHONETIC=ipa:;Alis;;;\r\nFN:Alicia\r\n")
+	for _, version := range []Version{Version30, Version40} {
+		body, err := envelope.RenderView(version)
+		require.NoError(t, err)
+		assert.Contains(t, string(body), "\r\nN:;Alice;;;\r\n")
+		assert.Contains(t, string(body), "\r\nFN:Alicia\r\n")
+	}
 }
 
 func TestMergePropertiesAddsPronunciationBesideRepeatedName(t *testing.T) {
