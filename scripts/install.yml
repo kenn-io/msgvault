@@ -1,0 +1,17 @@
+name: msgvault
+repo: kenn-io/msgvault
+url: https://msgvault.io
+unix:
+  checksum: optional
+windows:
+  arm64_emulation: true
+  skip_checksum: true
+  after_upgrade: |-
+    Close and reopen any running msgvault programs. If you run the daemon, also run: msgvault daemon restart
+    The web UI's address can change on restart. Close its open tabs and open the address shown by: msgvault daemon status
+next_steps: |-
+  Get started:
+    msgvault database init
+    msgvault source gmail add you@gmail.com
+    msgvault sync-full you@gmail.com --limit 100
+    msgvault tui

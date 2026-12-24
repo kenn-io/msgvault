@@ -30,7 +30,7 @@ func TestInstallPath(t *testing.T) {
 	tools := filepath.Join(fixture, "tools")
 	req.NoError(os.Mkdir(tools, 0o700))
 	// The shell probes also read system login profiles that use these tools.
-	for name := range strings.FieldsSeq("uname mkdir mktemp tar gzip mv chmod grep dirname rm cp id run-parts tr") {
+	for name := range strings.FieldsSeq("uname mkdir mktemp tar gzip mv chmod grep dirname rm cp id run-parts tr cat sed sort awk") {
 		path, err := exec.LookPath(name)
 		if err == nil {
 			req.NoError(os.Symlink(path, filepath.Join(tools, name)))
@@ -43,11 +43,16 @@ func TestInstallPath(t *testing.T) {
 	output, err := exec.CommandContext(ctx, "tar", "-czf", archive, "-C", fixture, "msgvault").CombinedOutput()
 	req.NoError(err, string(output))
 	req.NoError(os.WriteFile(filepath.Join(transport, "curl"), []byte(`#!/bin/sh
-case "$1:$2" in
-    -fsSLI:-o) [ "$6" = https://github.com/kenn-io/msgvault/releases/latest ] || exit 1
+while [ "$#" -gt 1 ]; do
+    if [ "$1" = -o ]; then output=$2; shift; fi
+    shift
+done
+case "$1" in
+    https://github.com/kenn-io/msgvault/releases/latest)
         printf https://github.com/kenn-io/msgvault/releases/tag/v1.0.0 ;;
-    -fsSL:https://github.com/kenn-io/msgvault/releases/download/v1.0.0/msgvault_1.0.0_*.tar.gz)
-        cp "$FIXTURE/release.tar.gz" "$4" ;;
+    https://github.com/kenn-io/msgvault/releases/download/v1.0.0/msgvault_1.0.0_*.tar.gz)
+        cp "$FIXTURE/release.tar.gz" "$output" ;;
+    */SHA256SUMS) : > "$output" ;;
     *) exit 1 ;;
 esac
 `), 0o700))
@@ -66,6 +71,7 @@ esac
 				require.NoError(t, os.MkdirAll(dest, 0o700))
 			case "tar":
 				require.NoError(t, os.WriteFile(filepath.Join(home, "tar"), []byte(`#!/bin/sh
+if [ "$1" = -tzf ]; then echo msgvault; exit 0; fi
 printf partial > "$4/msgvault"
 exit 1
 `), 0o700))
@@ -79,7 +85,7 @@ exit 1
 				"PATH=" + home + ":" + transport + ":" + tools, "MSGVAULT_INSTALL_DIR=" + filepath.Dir(dest)}
 			out, err := cmd.CombinedOutput()
 			require.Error(t, err, string(out))
-			assert.NotContains(t, string(out), "Installed from GitHub release")
+			assert.NotContains(t, string(out), "Installed msgvault in")
 			if failure == "tar" {
 				data, err := os.ReadFile(dest)
 				require.NoError(t, err)
@@ -167,17 +173,11 @@ exit 1
 				require.NoError(err, string(output))
 				assert.Contains(string(output), "msgvault database init")
 				assert.Contains(string(output), "msgvault source gmail add you@gmail.com")
-				if tc.optOut != "" || tc.shell == "sh" {
-					assert.NotContains(string(output), "Open a new terminal")
-					if tc.shell == "sh" {
-						assert.Contains(string(output), "Configure PATH manually for your shell.")
-						assert.Contains(string(output), destination+"'/msgvault\n")
-						assert.Contains(string(output), "\n  "+manual+"\n")
-					} else {
-						assert.Contains(string(output), "Run in your current shell:")
-					}
+				if tc.shell == "sh" {
+					assert.Contains(string(output), "For POSIX shells, add:")
+					assert.Contains(string(output), manual)
 				} else if tc.pathEntry != "exact" {
-					assert.Contains(string(output), "Open a new terminal, or run:")
+					assert.Contains(string(output), "To use msgvault in this terminal, run:")
 				}
 				for profile, original := range profiles {
 					data, err := os.ReadFile(filepath.Join(home, profile))
