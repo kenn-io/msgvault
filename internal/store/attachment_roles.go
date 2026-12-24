@@ -106,7 +106,8 @@ func AttachmentRoleFromMIME(
 	}
 }
 
-func (w AttachmentWrite) normalized() AttachmentWrite {
+// Normalized returns the attachment metadata as the store saves it.
+func (w AttachmentWrite) Normalized() AttachmentWrite {
 	if w.Role == "" {
 		w.Role = AttachmentRoleUnknown
 	}
@@ -150,7 +151,7 @@ func (s *Store) UpsertAttachmentRecord(
 	messageID int64,
 	write AttachmentWrite,
 ) error {
-	write = write.normalized()
+	write = write.Normalized()
 	if err := write.validate(); err != nil {
 		return err
 	}
@@ -174,7 +175,7 @@ func (s *Store) UpsertAttachmentRecordPreservingStored(
 	messageID int64,
 	write AttachmentWrite,
 ) error {
-	write = write.normalized()
+	write = write.Normalized()
 	if err := write.validate(); err != nil {
 		return err
 	}
@@ -219,7 +220,7 @@ func (s *Store) UpsertAttachmentRecordPreservingStored(
 func (s *Store) UpsertAttachmentRecordWithStats(
 	ctx context.Context, messageID int64, write AttachmentWrite, invalidateCache bool,
 ) error {
-	write = write.normalized()
+	write = write.Normalized()
 	if err := write.validate(); err != nil {
 		return err
 	}
@@ -241,24 +242,39 @@ func (s *Store) UpsertAttachmentRecordWithStats(
 	})
 }
 
-// UpdateAttachmentMediaMetadataContext records provider media dimensions on
-// attachment occurrences belonging to one message.
+// UpdateAttachmentMediaMetadataContext repairs keyed and legacy media without replacing its file.
 func (s *Store) UpdateAttachmentMediaMetadataContext(
 	ctx context.Context,
 	messageID int64,
-	contentHash, mediaType string,
-	width, height, durationMS sql.NullInt64,
+	write AttachmentWrite,
 ) error {
-	for _, value := range []*sql.NullInt64{&width, &height, &durationMS} {
-		value.Valid = value.Valid && storableMediaDimension(value.Int64)
-	}
-	return s.withSyncMessageWriteContext(ctx, messageID, func(q querier) error {
-		_, err := q.Exec(`
-			UPDATE attachments SET media_type = ?, width = ?, height = ?, duration_ms = ?
-			WHERE message_id = ? AND (content_hash = ? OR content_hash IS NULL)
-		`, mediaType, width, height, durationMS, messageID, contentHash)
-		return err
+	write = write.Normalized()
+	return s.withSourceMaintenanceGateContext(ctx, func(tx *loggedTx) error {
+		q := boundQuerier{ctx: ctx, q: tx}
+		if err := s.requireSyncMessageSourceTx(q, messageID); err != nil {
+			return err
+		}
+		mediaType, width, height, duration := nullIfEmpty(write.MediaType), nullIfZero(write.Width), nullIfZero(write.Height), nullIfZero(write.DurationMS)
+		result, err := q.Exec(`
+			UPDATE attachments SET media_type = ?, width = ?, height = ?, duration_ms = ?, attachment_role = CASE WHEN source_part_key IS NULL THEN attachment_role ELSE ? END, role_source = CASE WHEN source_part_key IS NULL THEN role_source ELSE ? END
+			WHERE message_id = ? AND (source_part_key = ? OR source_part_key IS NULL)
+			  AND NOT EXISTS (SELECT 1 FROM source_merge_preserved_attachments spa WHERE spa.attachment_id = attachments.id)
+			  AND (media_type IS DISTINCT FROM ? OR width IS DISTINCT FROM ? OR height IS DISTINCT FROM ?
+			       OR duration_ms IS DISTINCT FROM ? OR (source_part_key IS NOT NULL AND (attachment_role IS DISTINCT FROM ? OR role_source IS DISTINCT FROM ?)))
+		`, mediaType, width, height, duration, write.Role, write.RoleSource, messageID, write.SourcePartKey, mediaType, width, height, duration, write.Role, write.RoleSource)
+		if err != nil {
+			return err
+		}
+		return s.invalidateChangedAttachments(ctx, tx, result)
 	})
+}
+
+func (s *Store) invalidateChangedAttachments(ctx context.Context, tx *loggedTx, result sql.Result) error {
+	n, err := result.RowsAffected()
+	if err != nil || n == 0 {
+		return err
+	}
+	return s.bumpDerivedDataRevisionContext(ctx, tx)
 }
 
 // DeleteLegacyHashlessAttachmentsContext removes obsolete unstored rows that
@@ -559,7 +575,7 @@ func (s *Store) replaceMIMEAttachmentsWith(
 		return err
 	}
 	for _, attachment := range *replacement {
-		attachment = attachment.normalized()
+		attachment = attachment.Normalized()
 		if err := attachment.validate(); err != nil {
 			return err
 		}
