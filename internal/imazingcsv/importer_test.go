@@ -1354,6 +1354,7 @@ func TestImporterRecordsSyncRunCountersOnImportAndRerun(t *testing.T) {
 	assert.Equal(int64(2), first.MessagesAdded, "first run added counter")
 	assert.Equal(int64(0), first.MessagesUpdated, "first run updated counter")
 
+	testutil.ReorderRawRow(t, st)
 	_, err = importer.ImportPath(t.Context(), exportDir)
 	require.NoError(err)
 	second, err := st.GetLatestSync(source.ID)
@@ -1368,6 +1369,9 @@ func TestImporterRecordsSyncRunCountersOnImportAndRerun(t *testing.T) {
 	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(
 		`SELECT COUNT(*) FROM messages WHERE source_id = ?`), source.ID).Scan(&messageCount))
 	assert.Equal(2, messageCount, "rerun must not duplicate messages")
+	var historyCount int
+	require.NoError(st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM message_raw_history").Scan(&historyCount))
+	assert.Zero(historyCount, "rerun must not create raw versions")
 }
 
 func TestImporterRejectsTimezoneChangeAndRecordsFailedSync(t *testing.T) {
