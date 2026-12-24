@@ -77,6 +77,11 @@ and the handling agent is an attendee. Captain assistant replies keep their own
 sender, and contacts without an email address retain their phone or provider
 identity.
 
+A contact is joined to a person in your archive only by the address that the
+inbox itself uses: the email address in an email inbox, and the phone number in a
+WhatsApp, SMS or voice inbox. Visitors of a website, and contacts of an API inbox,
+can enter any address, so they stay separate contacts that show what was entered.
+
 If you remove an account identity, msgvault un-marks its earlier messages and
 calls and keeps it removed during later syncs. Removing an agent from
 configuration drops importer-owned identity evidence, while removing and then

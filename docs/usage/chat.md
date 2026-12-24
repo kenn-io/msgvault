@@ -50,9 +50,21 @@ Owner clients can call `list_message_collections` when the daemon advertises col
 
 ## Calendar control
 
+Ask [`search_tools`](#find-tools-for-a-task) a question such as “Am I free
+tomorrow?” or “Would this meeting double-book me?”
+
+- `calendar_freebusy` checks a proposed time by showing when your Google
+  Calendars are busy. It doesn't reserve the time.
+- `calendar_conflicts` checks live availability for busy periods that overlap
+  between two or more Google Calendars.
+- `list_calendar_events` lists synced and imported events. If your archive has
+  only imported `.ics` files, you won't see the live calendar tools.
+- `calendar_create` adds an event to Google Calendar. Try “Schedule lunch tomorrow.”
+  If the full tool list has no calendar write tool, this session can't change events.
+
 Use `list_calendar_events` with RFC3339 `from` and `to` bounds to list archived calendar occurrences (from synced Google, Microsoft 365/Outlook.com, and CalDAV calendars, imported `.ics` files, and email invitations) without contacting an upstream provider. Pass an occurrence's `ref` to `get_meeting_record` for linked notes. Delegated grants require `calendar.event.read` and see only events from granted sources; without `verification.read`, subjects and attendee fields carrying verification codes (including codes identified from the event description or inherited series) are masked while unrelated meeting titles stay visible.
 
-With daemon API schema 3.1.0 or newer, you get seven calendar tools:
+With daemon API schema 3.1.0 or newer, MCP can expose seven live calendar tools:
 `calendar_create`, `calendar_update`, `calendar_delete`, `calendar_move`,
 `calendar_respond`, `calendar_freebusy`, and `calendar_conflicts`. Every tool
 requires `account`, and event mutations also require `calendar_id`.
@@ -387,8 +399,8 @@ require daemon API schema 3.9.0 or newer. Upgrade the daemon when the bridge
 requests it.
 
 With optional write flags off, the default stdio `tools/list` response budget
-(including output schemas) is capped in tests at 267,380 bytes for an mbox-only
-archive and 330,913 bytes with every family available.
+(including output schemas) is capped in tests at 328,171 bytes for an mbox-only
+archive and 393,171 bytes with every family available.
 
 ### Claude Desktop configuration
 
@@ -545,7 +557,8 @@ variable holding the key. Both flags require `--http`, and the file flag takes
 priority over the environment variable. If the selected source is empty,
 missing, or unreadable, the command fails before connecting to the backend.
 When you pass neither flag, the effective `[server]` key remains the inbound
-credential. See [Configuration](../configuration.md#server) for file security
+credential. If you replace that key and restart the daemon, the MCP server
+stops, because it would still accept the old key. Start it again. See [Configuration](../configuration.md#server) for file security
 and remote backend environment controls. You can also set `MSGVAULT_REMOTE_URL`,
 `MSGVAULT_REMOTE_API_KEY_FILE`, and `MSGVAULT_REMOTE_ALLOW_INSECURE` to select
 a backend without config seeding.
@@ -611,6 +624,9 @@ required fields. Check `tools/list` for complete schemas before calling a
 matched tool. Discovery searches tool metadata locally; it does not search
 messages, run matched tools, or call an embedding service.
 
+To find `calendar_create`, search for “book an appointment”. If it isn't listed,
+see [calendar control](#calendar-control) for the permissions and flags it needs.
+
 `query` must contain non-whitespace text and be at most 512 UTF-8 bytes.
 `limit` is an integer from 1 to 20 and defaults to 5. Results arrive in a
 stable relevance order with tool-name tie breaking. If nothing matches, the
@@ -635,8 +651,8 @@ The MCP server exposes these tools to connected AI clients:
 | `search_tools` | Find available tools for a task; see [task discovery](#find-tools-for-a-task). | `query` (string, required), `limit` (int, 1–20, default 5) |
 | `msgvault_skills` | List the bundled guides, or read one as Markdown. Available in every session, including delegated ones; reads no archive data. See [skills and the MCP server](../guides/agent-skills.md#skills-and-the-mcp-server). | `name` (string, optional); omit to list |
 | `search_messages` | Deprecated compatibility wrapper. Omitted mode dispatches to `search_metadata`; `vector`/`hybrid` dispatch to `semantic_search_messages`. | `query` (string, required), `mode` (string: `vector`/`hybrid`), `explain` (bool), `min_score` (number), `limit` (int), `offset` (int), `account` (string), `collection` (string) |
-| `search_metadata` | Search message metadata with a subset of Gmail query syntax (not full Gmail compatibility). Matches subject, snippet, and sender/recipient metadata, not message bodies. | `query` (string, required), `limit` (int), `offset` (int), `account` (string), `collection` (string) |
-| `search_message_bodies` | Keyword full-text search inside message bodies. Returns `matches` excerpts (up to 5 per message), ordered newest-first. Backend excerpts may omit `char_offset` and `line`; use `search_in_message` when exact locations are needed. | `query` (string, required), `limit` (int), `offset` (int), `account` (string), `collection` (string) |
+| `search_metadata` | Search message metadata with a subset of Gmail query syntax (not full Gmail compatibility). Matches subject, snippet, and sender/recipient metadata, not message bodies. | `query` (string, required), `limit` (int), `offset` (int), `account` (string), `collection` (string), `group_by` (string, `conversation`) |
+| `search_message_bodies` | Keyword full-text search inside message bodies. Returns `matches` excerpts (up to 5 per message), ordered newest-first. Backend excerpts may omit `char_offset` and `line`; use `search_in_message` when exact locations are needed. | `query` (string, required), `limit` (int), `offset` (int), `account` (string), `collection` (string), `group_by` (string, `conversation`) |
 | `semantic_search_messages` | Semantic search over preprocessed message subjects and bodies when [vector search](/docs/usage/vector-search/) is configured. Returns scored chunk excerpts; `min_score` filters excerpts, not ranked messages. | `query` (string, required), `mode` (string: `vector`/`hybrid`, default `hybrid`), `explain` (bool), `min_score` (number), `limit` (int), `offset` (int), `account` (string), `collection` (string) |
 | `search_in_message` | Find case-insensitive literal matches within one message body, with raw-body offsets and line numbers. | `id` (int, required), `query` (string, required), `limit` (int), `offset` (int) |
 | `find_similar_messages` | Nearest-neighbor search from a seed message's embedding. Requires vector search to be configured and an active index generation. | `message_id` (int, required), `limit` (int), `account` (string), `message_type` (string), `after` (string), `before` (string), `has_attachment` (bool) |
@@ -766,7 +782,7 @@ contact time and channel; its `brief` is `null` until a current brief exists.
 `search_metadata`, `search_message_bodies`, `semantic_search_messages`, and
 `list_messages` return paginated JSON. `search_metadata` and
 `search_message_bodies` include `attachment_count` on each matching message.
-`search_metadata` reports an exact `total`, whereas `search_message_bodies`,
+Ungrouped `search_metadata` reports an exact `total`, whereas `search_message_bodies`,
 `semantic_search_messages`, and `list_messages` return `total = -1` because
 they do not run a separate count query:
 
@@ -779,6 +795,16 @@ they do not run a separate count query:
   "has_more": true
 }
 ```
+
+On newer `main` builds, pass `"group_by": "conversation"` to `search_metadata`
+or `search_message_bodies` to page by conversation. Both return `total = -1`.
+Use `has_more` to continue. Rows are ordered by newest match.
+Metadata search returns the newest match. Body search returns the
+best-ranked match and uses recency to break ties. `newest_at`, `message_count`,
+and `participants` (senders and To/Cc recipients) cover every message in the
+conversation that search can show, matching or not.
+Metadata search shows the stored `snippet`, while body search supplies
+`matches` excerpts. Pass the row’s `id` to `list_thread`.
 
 `from:` accepts a sender name, address, or domain. See
 [sender matching](https://msgvault.io/docs/usage/searching/#domain-search) for
@@ -800,7 +826,9 @@ message-type filtering.
 `get_message_records` parses up to 20 schema.org Order, ParcelDelivery,
 Invoice, FlightReservation, LodgingReservation, or EventReservation records
 from one message's HTML. It makes no provider calls and stores nothing, and
-malformed or oversized HTML returns no records. Records represent sender
+malformed or oversized HTML returns no records. Local fragment links such as
+`#outbound` resolve only when the extractor can check the entire JSON-LD graph
+in that script and find a single definition. Records represent sender
 claims: `typed` trust means the syntax passed validation, while `markup_only`
 flags values that do not appear in the visible text. Because markup does not
 identify who wrote it, field origin is `unknown`. For email sources with
@@ -875,6 +903,12 @@ store a `sequence` of 0, a `null` sequence usually means 0.
 
 `get_message` returns `is_from_me`, which is true when the archive attributes
 the message to the account owner or a confirmed alias.
+
+For a reply, `get_message` returns `reply_to_message_id`. Pass it to
+`get_message` as `id` to read the parent message, such as the question
+behind a "Yes please". The field is left out when no parent is linked or the
+parent is not visible to you; see
+[message details](../api-server.md#get-apiv1messagesid).
 
 `get_message` and `search_in_message` include a best-effort
 `hidden_text_present` flag. True means the stored HTML likely hides readable

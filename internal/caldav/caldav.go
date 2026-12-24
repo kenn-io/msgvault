@@ -297,7 +297,11 @@ func syncCalendar(ctx context.Context, st *store.Store, client *carddav.Client, 
 	skipped := 0
 	resources := make([]resource, 0, len(members))
 	for _, member := range members {
-		prepared, err := store.PrepareCalendarResource(member.Body, account.TimeZone)
+		var prepared []store.PreparedICS
+		err := member.Err
+		if err == nil {
+			prepared, err = store.PrepareCalendarResource(member.Body, account.TimeZone)
+		}
 		if errors.Is(err, calevent.ErrNoEvent) {
 			// Tasks and journal entries are not events.
 			continue

@@ -750,3 +750,22 @@ func TestImporterRestoresAttachments(t *testing.T) {
 		assert.Equal(t, "hello", string(data))
 	})
 }
+
+func TestImporterKeepsSenderNameApartFromPhoneNumber(t *testing.T) {
+	f := storetest.New(t)
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "messages.xml"), `<smses count="2">
+  <sms address="+15551234567" date="1717214400000" type="1" body="from the contact" contact_name="Alice" />
+  <sms address="X5551234567" date="1717214500000" type="1" body="from a name" contact_name="null" />
+</smses>`)
+	imp := NewImporter(f.Store, ImportOptions{OwnerPhone: "+15550000001", IncludeSMS: true})
+	_, err := imp.ImportPath(t.Context(), dir)
+	require.NoError(t, err)
+	assertMessageCount(t, f.Store, 2)
+	assertConversationCount(t, f.Store, 2)
+	sender, _, err := f.Store.ParticipantByIdentifierContext(t.Context(), ParticipantIdentifierType, "X5551234567")
+	require.NoError(t, err)
+	var got int64
+	require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), `SELECT sender_id FROM messages WHERE snippet = 'from a name'`).Scan(&got))
+	assert.Equal(t, sender, got)
+}

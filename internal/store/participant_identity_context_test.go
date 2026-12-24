@@ -195,3 +195,54 @@ func TestGetFullParticipantIdentityContextFiltersColdValues(t *testing.T) {
 	assert.Equal("cold-only@example.test", filtered.Members[0].Email)
 	assert.Empty(filtered.Members[1].Phone)
 }
+
+func TestChatProfileChangesDoNotMergeExistingContacts(t *testing.T) {
+	const alice, bob, number = "alice@example.net", "bob@example.net", "+15550100"
+	for _, tc := range []struct {
+		name          string
+		first, second store.ConversationParticipantIdentity
+		phoneOwner    bool
+		wantMerge     bool
+	}{
+		{"email changes to that of another contact", store.ConversationParticipantIdentity{Email: alice}, store.ConversationParticipantIdentity{Email: bob}, false, false},
+		{"phone number of another contact", store.ConversationParticipantIdentity{Email: alice}, store.ConversationParticipantIdentity{Phone: number}, true, false},
+		{"new phone number", store.ConversationParticipantIdentity{Email: alice}, store.ConversationParticipantIdentity{Phone: number}, false, true},
+		{"first email", store.ConversationParticipantIdentity{}, store.ConversationParticipantIdentity{Email: bob}, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require, assert := require.New(t), assert.New(t)
+			st := testutil.NewTestStore(t)
+			source, err := st.GetOrCreateSource("slack", "T1:UME")
+			require.NoError(err)
+			room, err := st.EnsureConversation(t.Context(), source.ID, "C1", "room")
+			require.NoError(err)
+			require.NoError(st.SetConversationPolicyOverride(t.Context(), source.ID, "C1", conversationpolicy.Full))
+			_, err = st.EnsureParticipant(bob, "Bob", "example.net")
+			require.NoError(err)
+			if tc.phoneOwner {
+				_, err = st.EnsureParticipantByPhone(t.Context(), number, "Carol", "sms")
+				require.NoError(err)
+			}
+			resolve := func(identity store.ConversationParticipantIdentity) store.ConversationParticipantResolution {
+				identity.IdentifierType, identity.IdentifierValue = "slack", "T1:UALICE"
+				result, err := st.ResolveConversationParticipantContext(t.Context(), room, identity)
+				require.NoError(err)
+				return result
+			}
+			before := resolve(tc.first)
+			after := resolve(tc.second)
+			assert.NotEqual(before.ParticipantID, after.ParticipantID)
+			owner, _, err := st.ParticipantByIdentifier("slack", "T1:UALICE")
+			require.NoError(err)
+			assert.Equal(after.ParticipantID, owner, "the chat account follows its profile")
+			if tc.wantMerge {
+				assert.Equal(before.ParticipantID, after.MergedParticipantID)
+				return
+			}
+			assert.Zero(after.MergedParticipantID)
+			var address string
+			require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT email_address FROM participants WHERE id = ?`), before.ParticipantID).Scan(&address))
+			assert.Equal(alice, address, "Alice keeps her mail history")
+		})
+	}
+}

@@ -4574,6 +4574,28 @@ func TestIMAPThreading(t *testing.T) {
 	assert.Equal(t, 2, convCount, "expected 2 conversations (1 thread + 1 standalone)")
 }
 
+func TestIMAPThreadsByOversizedMessageID(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	env.SetOptions(t, func(o *Options) { o.SourceType = sourceTypeIMAP })
+	long := strings.Repeat("a", 2600) + "@example.com"
+	root := testemail.NewMessage().Subject("Root").Header("Message-ID", "<"+long+">").Body("Root.").Bytes()
+	reply := testemail.NewMessage().Subject("Re: Root").Header("Message-ID", "<reply@example.com>").
+		Header("In-Reply-To", "<"+long+">").Header("References", "<"+long+">").Body("Reply.").Bytes()
+	env.Mock.Profile.MessagesTotal = 2
+	env.Mock.Profile.HistoryID = 100
+	env.Mock.AddMessage("INBOX|1", root, []string{"INBOX"})
+	env.Mock.AddMessage("INBOX|2", reply, []string{"INBOX"})
+	runFullSync(t, env)
+	assertThreadSourceID(t, env.Store, "INBOX|1", long)
+	assertThreadSourceID(t, env.Store, "INBOX|2", long)
+
+	var stored sql.NullString
+	require.NoError(t, env.Store.DB().QueryRowContext(t.Context(), env.Store.Rebind(
+		`SELECT rfc822_message_id FROM messages WHERE source_message_id = ?`), "INBOX|1").Scan(&stored))
+	assert.False(t, stored.Valid, "the ID is too long to be saved with the message")
+}
+
 // TestIMAPCrossSyncDedup verifies that a message imported from one mailbox
 // is not re-imported when it appears under a different mailbox|uid on a
 // subsequent sync (e.g. moved from All Mail to Trash).
@@ -4654,6 +4676,9 @@ func TestIMAPFullRescanWithoutAllReconcilesMovedMessage(t *testing.T) {
 	summary := runFullSync(t, env)
 	assertSummary(t, summary, WantSummary{Added: new(int64(1))})
 	assertMessageHasLabel(t, env.Store, "INBOX|1", "INBOX")
+	inbox, statusErr := user.Status("INBOX", &imapv2.StatusOptions{UIDValidity: true})
+	require.NoError(statusErr)
+	firstClient.ExpectUIDValidity(map[string]uint32{"INBOX": inbox.UIDValidity})
 	require.NoError(firstClient.TrashMessage(env.Context, "INBOX|1"))
 	require.NoError(firstClient.Close())
 
@@ -4787,6 +4812,9 @@ func TestIMAPUnsupportedQresyncMoveUsesFullFallback(t *testing.T) {
 	assertSummary(t, summary, WantSummary{Added: new(int64(1))})
 	saved := firstClient.ObservedFolderStates()
 	require.NotEmpty(saved)
+	inbox, statusErr := user.Status("INBOX", &imapv2.StatusOptions{UIDValidity: true})
+	require.NoError(statusErr)
+	firstClient.ExpectUIDValidity(map[string]uint32{"INBOX": inbox.UIDValidity})
 	require.NoError(firstClient.TrashMessage(env.Context, "INBOX|1"))
 	require.NoError(firstClient.Close())
 
@@ -5378,6 +5406,9 @@ func TestIMAPFilteredMoveReconcilesBeforeAdvancingFolderState(t *testing.T) {
 	saved := firstClient.ObservedFolderStates()
 	require.NotEmpty(saved)
 	trashBefore := saved["Trash"]
+	inbox, statusErr := user.Status("INBOX", &imapv2.StatusOptions{UIDValidity: true})
+	require.NoError(statusErr)
+	firstClient.ExpectUIDValidity(map[string]uint32{"INBOX": inbox.UIDValidity})
 	require.NoError(firstClient.TrashMessage(env.Context, "INBOX|1"))
 	require.NoError(firstClient.Close())
 

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -14,11 +15,10 @@ type ConversationParticipantIdentity struct {
 	IdentifierValue string
 	DisplayName     string
 	Email           string
+	// UnverifiedEmail is an address that the provider does not vouch for. It is
+	// recorded as an observation, but never selects or joins a contact.
+	UnverifiedEmail string
 	Phone           string
-	// PreserveEmailOwner skips merging an existing email-backed participant
-	// when a provider identifier moves to a different email address (matching
-	// AssociateParticipantIdentifierContext for shared-mailbox users).
-	PreserveEmailOwner bool
 }
 
 type ConversationParticipantResolution struct {
@@ -33,6 +33,7 @@ func normalizeConversationParticipantIdentity(in ConversationParticipantIdentity
 	in.IdentifierValue = strings.TrimSpace(in.IdentifierValue)
 	in.DisplayName = strings.TrimSpace(in.DisplayName)
 	in.Email = strings.ToLower(strings.TrimSpace(in.Email))
+	in.UnverifiedEmail = strings.ToLower(strings.TrimSpace(in.UnverifiedEmail))
 	if in.IdentifierType == "" || in.IdentifierValue == "" {
 		return ConversationParticipantIdentity{}, errors.New("identifier type and value are required")
 	}
@@ -214,8 +215,8 @@ func (s *Store) ResolveConversationParticipantContext(ctx context.Context, room 
 			if err := tx.QueryRowContext(ctx, `SELECT c.source_id,src.source_type FROM conversations c JOIN sources src ON src.id=c.source_id WHERE c.id=?`, room).Scan(&sourceID, &sourceType); err != nil {
 				return err
 			}
-			if input.Email != "" {
-				if err := s.recordProviderEmailObservationTx(ctx, tx, result.ParticipantID, sourceID, room, input.Email); err != nil {
+			if email := cmp.Or(input.Email, input.UnverifiedEmail); email != "" {
+				if err := s.recordProviderEmailObservationTx(ctx, tx, result.ParticipantID, sourceID, room, email); err != nil {
 					return err
 				}
 			}
@@ -338,11 +339,12 @@ func (s *Store) ResolveConversationParticipantContext(ctx context.Context, room 
 		if err != nil {
 			return err
 		}
-		// Merge a bare fallback into a newly resolved email/phone participant,
-		// or upgrade an email-only participant when a phone arrives. Never
-		// merge two distinct phone owners (recycled numbers), and honor
-		// PreserveEmailOwner so shared-email history is kept when requested.
-		if previous != 0 && previous != result.ParticipantID && previousPhone == "" && (!input.PreserveEmailOwner || previousEmail == "" || input.Phone != "") {
+		// Merge a bare fallback into a newly resolved email or phone participant,
+		// and let an email participant gain a phone number that nobody has yet.
+		// Never merge two contacts that both exist on their own. A profile can
+		// change its email or number to one of somebody else, and only this
+		// account moves to the other contact then.
+		if previous != 0 && previous != result.ParticipantID && previousPhone == "" && (previousEmail == "" || input.Phone != "" && target == 0) {
 			if err = s.mergeParticipantsTx(ctx, tx, previous, result.ParticipantID); err != nil {
 				return err
 			}
@@ -384,7 +386,8 @@ func (s *Store) admittedConversationObservationsPresentTx(
 	ctx context.Context, tx *loggedTx, room, participantID int64, storedDisplayName string, input ConversationParticipantIdentity,
 ) (bool, error) {
 	needDisplayName := input.DisplayName != "" && strings.TrimSpace(storedDisplayName) == input.DisplayName
-	if input.Email == "" && input.Phone == "" && input.IdentifierType == sourceTypeBeeper && !needDisplayName {
+	email := cmp.Or(input.Email, input.UnverifiedEmail)
+	if email == "" && input.Phone == "" && input.IdentifierType == sourceTypeBeeper && !needDisplayName {
 		return true, nil
 	}
 	var sourceID int64
@@ -397,8 +400,8 @@ func (s *Store) admittedConversationObservationsPresentTx(
 		err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM participant_contact_observation_conversations WHERE observation_id=? AND conversation_id=?)`, obsID, room).Scan(&ok)
 		return ok, err
 	}
-	if input.Email != "" {
-		normalized, err := NormalizeServiceValue(nil, ContactAddressEmail, input.Email)
+	if email != "" {
+		normalized, err := NormalizeServiceValue(nil, ContactAddressEmail, email)
 		if err != nil {
 			return false, err
 		}

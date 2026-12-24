@@ -33,6 +33,37 @@ const defaultPageSize = 20
 const maxAttempts = 5
 const maxReportedGraphQLErrors = 3
 
+// defaultMaxParticipantBytes bounds the participants of one page of recordings,
+// which can come in many replies.
+const defaultMaxParticipantBytes = 64 << 20
+
+// maxPages bounds one listing. It allows two million recordings.
+const maxPages = 100_000
+
+// pageCursors finds a server that never ends a listing: it repeats a page or
+// invents new ones. It keeps a hash, because the server chooses the length of a
+// cursor.
+type pageCursors struct {
+	limit int
+	seen  map[[sha256.Size]byte]bool
+}
+
+func newPageCursors(limit int) *pageCursors {
+	return &pageCursors{limit: limit, seen: make(map[[sha256.Size]byte]bool)}
+}
+
+func (p *pageCursors) next(cursor string) error {
+	key := sha256.Sum256([]byte(cursor))
+	if p.seen[key] {
+		return errors.New("twenty pagination repeats a page")
+	}
+	if len(p.seen) >= p.limit {
+		return fmt.Errorf("twenty pagination has more than %d pages", p.limit)
+	}
+	p.seen[key] = true
+	return nil
+}
+
 const recordingFields = `id title status applicationId createdAt updatedAt startedAt endedAt calendarEventId transcript summary { markdown } calendarEvent { ` + calendarFields + ` }`
 const calendarFields = `id title startsAt endsAt iCalUid`
 const participantFields = `id calendarEventId displayName handle isOrganizer`
@@ -95,7 +126,8 @@ type Client struct {
 	// withoutICalUID records that the server rejected iCalUid, so later
 	// requests omit it instead of failing once per page. The client is not
 	// used concurrently.
-	withoutICalUID bool
+	withoutICalUID      bool
+	maxParticipantBytes int
 }
 
 // ValidateBaseURL accepts an API root, never an API path or a URL with
@@ -156,6 +188,7 @@ func NewClient(baseURL, apiKey string) (*Client, error) {
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}
 	client.pageLimit.Store(maxPageSize)
+	client.maxParticipantBytes = defaultMaxParticipantBytes
 	return client, nil
 }
 
@@ -487,6 +520,8 @@ func (c *Client) readParticipants(ctx context.Context, calendars map[string]*Cal
 	}
 	slices.Sort(ids)
 	var after string
+	pages := newPageCursors(maxPages)
+	size := 0
 	for {
 		var cursor any
 		if after != "" {
@@ -507,6 +542,9 @@ func (c *Client) readParticipants(ctx context.Context, calendars map[string]*Cal
 			if json.Unmarshal(edge.Node, &participant) != nil || calendars[participant.CalendarEventID] == nil {
 				return errors.New("invalid Twenty calendar participant fields")
 			}
+			if size += len(edge.Node); size > c.maxParticipantBytes {
+				return errors.New("twenty calendar events have too many participants")
+			}
 			calendar := calendars[participant.CalendarEventID]
 			calendar.Participants = append(calendar.Participants, edge.Node.Clone())
 		}
@@ -514,5 +552,8 @@ func (c *Client) readParticipants(ctx context.Context, calendars map[string]*Cal
 			return nil
 		}
 		after = page.PageInfo.EndCursor
+		if err := pages.next(after); err != nil {
+			return err
+		}
 	}
 }

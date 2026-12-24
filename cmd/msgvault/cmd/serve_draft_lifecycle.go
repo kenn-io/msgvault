@@ -6,6 +6,7 @@ import (
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -18,18 +19,21 @@ import (
 	msgmime "go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/textutil"
+	"go.kenn.io/msgvault/internal/verification"
 )
 
 type draftLifecycleIntent struct {
 	draftLintOptions
 
-	lint         draftlint.Result
-	Operation    string
-	DraftID      string
-	Revision     int64
-	Body         string
-	JSON         bool
-	MetadataOnly bool // Set by delegated authorization, never by CLI arguments.
+	lint      draftlint.Result
+	Operation string
+	DraftID   string
+	Revision  int64
+	Body      string
+	JSON      bool
+	// Set by delegated authorization, never by CLI arguments.
+	MetadataOnly         bool
+	WithholdVerification bool
 	// ConversationID lists a conversation's local chat drafts in place of DraftID.
 	ConversationID int64
 }
@@ -275,6 +279,32 @@ func (a *storeAPIAdapter) draftRecoveryOutput(
 	return a.draftLifecycleOutput(ctx, draft, status, providerObservation, observation)
 }
 
+// withholdsContent reports whether the agent gets only the metadata of a draft
+// whose stored and pending MIME are given.
+func (i draftLifecycleIntent) withholdsContent(mimes ...string) bool {
+	if i.MetadataOnly {
+		return true
+	}
+	return i.WithholdVerification && slices.ContainsFunc(mimes, func(raw string) bool {
+		return raw != "" && draftHasVerificationContent([]byte(raw))
+	})
+}
+
+func draftHasVerificationContent(raw []byte) bool {
+	parsed, err := msgmime.Parse(raw)
+	if err != nil {
+		return true
+	}
+	content := verification.Content{Subject: parsed.Subject, Text: parsed.BodyText, HTML: parsed.BodyHTML}
+	for _, attachment := range parsed.Attachments {
+		if api.CheckAttachmentVerification(&content, attachment.Filename, attachment.ContentType, attachment.Content) {
+			return true
+		}
+		content.Filenames = append(content.Filenames, attachment.Filename)
+	}
+	return verification.Is(content)
+}
+
 func emitDraftLifecycleOutput(
 	emit func(api.CLIRunEvent) error,
 	stream string,
@@ -285,7 +315,7 @@ func emitDraftLifecycleOutput(
 	if emit == nil {
 		return nil
 	}
-	if intent.MetadataOnly {
+	if intent.withholdsContent(output.RawMIME, output.CandidateContent) {
 		output.Content = ""
 		output.RawMIME = ""
 		output.CandidateContent = ""
@@ -465,6 +495,7 @@ func (a *storeAPIAdapter) runCLIDraftLifecycle(
 			return err
 		}
 		intent.MetadataOnly = !canReadContent
+		intent.WithholdVerification = !req.Grant.HasPermission(agentgrant.PermissionVerificationRead)
 	}
 	if intent.Operation == api.CLIRunDraftGetCommand {
 		provider := &draftLifecycleObservation{State: "not_checked", Code: "not_checked"}
@@ -983,6 +1014,11 @@ func (a *storeAPIAdapter) authorizeDelegatedDraftContent(
 			return false, draftReplyNotPermitted(fmt.Errorf("load managed draft sender: %w", err))
 		}
 		if grant.AllowsSender(permission, ref, senderKey) {
+			// An edit keeps the subject and attachments. With new text beside
+			// it, a code in them might no longer be recognized.
+			if intent.Operation == api.CLIRunDraftEditCommand && !grant.HasPermission(agentgrant.PermissionVerificationRead) && draftHasVerificationContent(raw) {
+				return false, draftReplyNotPermitted(errors.New("the draft has verification content, which needs verification.read"))
+			}
 			return grant.AllowsSender(agentgrant.PermissionDraftCreate, ref, senderKey) ||
 				grant.AllowsSender(agentgrant.PermissionDraftEdit, ref, senderKey), nil
 		}

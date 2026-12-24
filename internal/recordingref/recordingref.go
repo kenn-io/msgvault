@@ -142,6 +142,9 @@ func admit(raw string, allowed map[string]bool) (Ref, bool) {
 	return Ref{RouteKey: digest(string(kind) + "\x00" + identity), Reference: raw, Canonical: canonical}, true
 }
 
+// maxClosingMarkers bounds the emphasis markers matched around one URL. Real text nests a few.
+const maxClosingMarkers = 8
+
 func scanProse(text string, allowed map[string]bool, exact map[string]bool) []Ref {
 	seen := make(map[string]bool)
 	var refs []Ref
@@ -158,7 +161,7 @@ func scanProse(text string, allowed map[string]bool, exact map[string]bool) []Re
 		if !exact[token] {
 			before := text[:match[0]]
 			var closing []string
-			for {
+			for len(closing) < maxClosingMarkers {
 				matched := false
 				for _, marker := range []string{"***", "___", "**", "__", "~~", "||", "*", "_"} {
 					if strings.HasSuffix(before, marker) {

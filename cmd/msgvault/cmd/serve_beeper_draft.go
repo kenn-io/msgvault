@@ -13,6 +13,7 @@ import (
 	"go.kenn.io/msgvault/internal/draftlint"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/textutil"
+	"go.kenn.io/msgvault/internal/verification"
 )
 
 type beeperDraftOutput struct {
@@ -47,7 +48,12 @@ func emitBeeperDraft(emit func(api.CLIRunEvent) error, stream string, intent dra
 		output.PendingOperation, output.CandidateContent = draft.Pending.Operation, draft.Pending.Text
 	}
 	appendDraftLint(&output.draftRecipientAdvisory, intent.lint)
-	if intent.MetadataOnly {
+	// Check each version by itself: an unfinished tag in one could hide the code
+	// in the other. Beeper stores formatted drafts as HTML.
+	hasCode := func(text string) bool { return verification.Is(verification.Content{Text: text, HTML: text}) }
+	withhold := intent.WithholdVerification &&
+		(hasCode(output.CandidateContent) || output.Content != nil && hasCode(*output.Content))
+	if intent.MetadataOnly || withhold {
 		output.Content, output.CandidateContent = nil, ""
 	}
 	if intent.JSON {
@@ -244,6 +250,7 @@ func (a *storeAPIAdapter) runBeeperDraftLifecycle(ctx context.Context, intent dr
 		intent.MetadataOnly = !grant.Allows(agentgrant.PermissionDraftEdit, agentgrant.SourceRef{
 			Type: source.SourceType, Identifier: source.Identifier,
 		})
+		intent.WithholdVerification = !grant.HasPermission(agentgrant.PermissionVerificationRead)
 	}
 	if intent.Operation == api.CLIRunDraftGetCommand {
 		return emitBeeperDraft(emit, cliStreamStdout, intent, "ok", draft)

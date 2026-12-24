@@ -2283,3 +2283,36 @@ func TestMediaRevisionErrorClassification(t *testing.T) {
 		assert.False(MediaRevisionUnavailable(err))
 	}
 }
+
+func TestStoredMediaWithOversizedFilenameDoesNotBlockTheQueue(t *testing.T) {
+	t.Parallel()
+	world := importVoiceChat(t)
+	for i, filename := range []string{strings.Repeat("x", 70<<10) + ".wav", "meeting.wav"} {
+		id := fmt.Sprintf("mail-%d", i)
+		addStoredMediaSource(t.Context(), t, world, "gmail", "alice@example.com", id, syntheticWAV(800, byte(i+1)),
+			filename, "audio/wav", "", store.AttachmentRoleStandalone, "", nil, id, "mime:1.2")
+	}
+	docbank := newFakeDocbank(t)
+	server := httptest.NewServer(docbank)
+	defer server.Close()
+	runPasses(t, world.submitter(t, server, "destination-names"), 4)
+
+	states := map[string]string{}
+	for _, row := range occurrenceRows(t, world.st, "destination-names") {
+		states[row.MessageID] = row.State
+	}
+	assert.Equal(t, map[string]string{"mail-0": "retained", "mail-1": "retained"}, states)
+}
+
+func TestUsableMediaFilename(t *testing.T) {
+	for _, tc := range []struct{ name, filename, want string }{
+		{"ordinary", " voice note.wav ", "voice note.wav"},
+		{"invalid UTF-8", "caf\xe9.wav", "caf\uFFFD.wav"},
+		{"keeps the extension", strings.Repeat("é", 200) + ".mp3", strings.Repeat("é", 125) + ".mp3"},
+		{"long extension", "a." + strings.Repeat("b", 300), "a." + strings.Repeat("b", 253)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, usableMediaFilename(tc.filename))
+		})
+	}
+}

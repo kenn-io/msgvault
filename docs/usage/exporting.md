@@ -172,5 +172,8 @@ msgvault export-attachments 18f0abc123def
 | `-o`, `--output` | Output directory (default: current directory) |
 
 msgvault sanitizes and deduplicates filenames automatically, and shortens very
-long names while keeping their extension. It never overwrites existing files, and
-appends a numeric suffix when a filename conflicts.
+long names while keeping their extension. A leading dot becomes an underscore,
+so an attachment cannot become a hidden settings file such as `.zshenv`. It never
+overwrites existing files, and appends a numeric suffix when a filename
+conflicts. On macOS and Windows, exported files are marked as downloaded, so the
+system checks them when you open them.

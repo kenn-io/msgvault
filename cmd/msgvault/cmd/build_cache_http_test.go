@@ -276,6 +276,7 @@ func stubBuildCacheDaemonAutostart(
 	) (*DaemonRuntime, bool, error) {
 		rt := daemonRuntimeForHTTPServer(t, server, daemonAPIKeyFingerprint(""))
 		rt.Record.PID = 4242
+		rt.Record.Metadata[runtimeShutdownToken] = proveTestDaemon(t, server, 4242)
 		rt.Record.Metadata[runtimeStartupCacheBuildOutcome] = string(outcome)
 		return rt, true, nil
 	})

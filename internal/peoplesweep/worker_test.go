@@ -247,7 +247,7 @@ func (workerFailureSource) LoadPersonSweepWindow(_ context.Context, request Wind
 	return PersonWindow{Changes: []ArchiveChange{{Sequence: 1, PersonID: request.PersonID,
 		SourceLane: request.Lane}}, NextSequence: 1}, nil
 }
-func (workerFailureSource) LoadPersonFactState(context.Context, int64, personfacts.Catalog) (PersonFactState, error) {
+func (workerFailureSource) LoadPersonFactState(context.Context, int64, personfacts.Catalog, FactScope) (PersonFactState, error) {
 	return PersonFactState{}, nil
 }
 func (workerFailureSource) BuildPersonSweepEvidenceStatusChanges(context.Context, int64, []ArchiveChange) ([]personfacts.EvidenceStatusChange, error) {
@@ -388,7 +388,7 @@ func (s *workerProductionSource) LoadPersonSweepWindow(_ context.Context, reques
 	}
 	return s.windows[request.Mode], nil
 }
-func (*workerProductionSource) LoadPersonFactState(context.Context, int64, personfacts.Catalog) (PersonFactState, error) {
+func (*workerProductionSource) LoadPersonFactState(context.Context, int64, personfacts.Catalog, FactScope) (PersonFactState, error) {
 	return PersonFactState{}, nil
 }
 func (*workerProductionSource) BuildPersonSweepEvidenceStatusChanges(context.Context, int64, []ArchiveChange) ([]personfacts.EvidenceStatusChange, error) {

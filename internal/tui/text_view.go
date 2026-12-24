@@ -416,7 +416,7 @@ func (m Model) textAggregateView() string {
 			indicator = m.styles.cursorRow.Render("\u25b6  ")
 		}
 
-		key := truncateRunes(row.Key, keyWidth)
+		key := truncateRunes(textutil.SanitizeTerminal(row.Key), keyWidth)
 		key = fmt.Sprintf("%-*s", keyWidth, key)
 
 		line := fmt.Sprintf(
@@ -512,7 +512,7 @@ func (m Model) textTimelineView() string {
 	convTitle := ""
 	for _, c := range m.textState.conversations {
 		if c.ConversationID == m.textState.selectedConvID {
-			convTitle = c.Title
+			convTitle = textutil.SanitizeTerminal(c.Title)
 			break
 		}
 	}

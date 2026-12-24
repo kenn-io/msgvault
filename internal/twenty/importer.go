@@ -241,6 +241,7 @@ func (r *importRun) checkpoint() *store.Checkpoint {
 func (imp *Importer) scan(ctx context.Context, run *importRun, pos *position, advance bool) error {
 	since := pos.since().Format(time.RFC3339Nano)
 	cursor := ""
+	pages := newPageCursors(maxPages)
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -288,6 +289,9 @@ func (imp *Importer) scan(ctx context.Context, run *importRun, pos *position, ad
 			return nil
 		}
 		cursor = page.NextCursor
+		if err := pages.next(cursor); err != nil {
+			return err
+		}
 	}
 }
 

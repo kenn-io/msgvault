@@ -41,6 +41,9 @@ func buildPGFilterClauses(f vector.Filter, bind func(any) string, eligible searc
 	if len(f.SourceIDs) > 0 {
 		clauses = append(clauses, fmt.Sprintf("m.source_id = ANY(%s::bigint[])", bind(int64Array(f.SourceIDs))))
 	}
+	if scope := f.ConversationScope.Condition("m."); scope != "" {
+		clauses = append(clauses, scope)
+	}
 	if len(f.ConversationIDs) > 0 {
 		clauses = append(clauses, fmt.Sprintf("m.conversation_id = ANY(%s::bigint[])", bind(int64Array(f.ConversationIDs))))
 	}

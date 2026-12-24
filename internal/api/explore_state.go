@@ -30,7 +30,10 @@ type exploreCandidateSnapshot struct {
 	Generation      int64
 	LexicalRevision string
 	PoolSaturated   bool
-	ExpiresAt       time.Time
+	// IndexComplete reports whether the full-text index was complete when the
+	// candidates were chosen. Excluded words are looked up in that index.
+	IndexComplete bool
+	ExpiresAt     time.Time
 }
 
 type exploreMatchCountEntry struct {

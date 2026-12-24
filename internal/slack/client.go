@@ -205,6 +205,7 @@ func (c *Client) call(ctx context.Context, method string, params url.Values, out
 		if closeErr != nil {
 			return fmt.Errorf("slack %s: close body: %w", method, closeErr)
 		}
+		data = repairJSONText(data)
 
 		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
 			wait := httpretry.RetryAfter(resp.Header.Get("Retry-After"), attempt, maxRetryAfter)

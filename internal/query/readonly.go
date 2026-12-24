@@ -1,10 +1,13 @@
 package query
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
 	"strings"
 	"unicode"
+
+	"go.kenn.io/msgvault/internal/duckdbutil"
 )
 
 // ErrQueryNotReadOnly is returned by EnsureReadOnly when a raw SQL query is not
@@ -92,27 +95,71 @@ func mergeKeywordSets(sets ...map[string]bool) map[string]bool {
 // is classified by the statement it actually runs (so "WITH t AS (...) DELETE"
 // is rejected). It fails closed: anything it cannot confidently classify as
 // read-only is rejected.
-func EnsureReadOnly(sql string) error {
-	statements := splitStatements(sql)
+//
+// This is a fast check with clear messages. It cannot follow every detail of
+// DuckDB's grammar, so ensureNativeReadOnly has the final say before a query runs.
+func EnsureReadOnly(sqlText string) error {
+	_, err := readOnlyStatement(sqlText)
+	return err
+}
+
+// readOnlyStatement applies EnsureReadOnly and returns the statement without
+// its comments, so DuckDB cannot read a comment differently than the check did.
+func readOnlyStatement(sqlText string) (string, error) {
+	statements := splitStatements(sqlText)
 	switch len(statements) {
 	case 0:
-		return fmt.Errorf("%w: no executable SQL statement found", ErrQueryNotReadOnly)
+		return "", fmt.Errorf("%w: no executable SQL statement found", ErrQueryNotReadOnly)
 	case 1:
 		// Single statement — the only accepted shape.
 	default:
-		return fmt.Errorf("%w: only a single statement is allowed, got %d", ErrQueryNotReadOnly, len(statements))
+		return "", fmt.Errorf("%w: only a single statement is allowed, got %d", ErrQueryNotReadOnly, len(statements))
 	}
 
 	command, ok := effectiveCommand(statements[0])
 	if !ok {
-		return fmt.Errorf("%w: unable to classify statement; only read-only queries are allowed", ErrQueryNotReadOnly)
+		return "", fmt.Errorf("%w: unable to classify statement; only read-only queries are allowed", ErrQueryNotReadOnly)
 	}
 	if !readOnlyCommands[command] {
-		return fmt.Errorf(
-			"%w: %s statements are not allowed; use SELECT, WITH, FROM, VALUES, TABLE, DESCRIBE, SHOW, SUMMARIZE, PIVOT, or EXPLAIN",
-			ErrQueryNotReadOnly, command)
+		return "", rejectCommand(command)
 	}
-	return nil
+	return statements[0], nil
+}
+
+func rejectCommand(command string) error {
+	return fmt.Errorf(
+		"%w: %s statements are not allowed; use SELECT, WITH, FROM, VALUES, TABLE, DESCRIBE, SHOW, SUMMARIZE, PIVOT, or EXPLAIN",
+		ErrQueryNotReadOnly, command)
+}
+
+// ensureNativeReadOnly requires DuckDB itself to read statement as exactly one
+// read-only statement. Statement must come from readOnlyStatement.
+func ensureNativeReadOnly(conn *sql.Conn, statement string) error {
+	kind, err := duckdbutil.ClassifyStatement(conn, statement)
+	if errors.Is(err, duckdbutil.ErrNotSingleStatement) {
+		return fmt.Errorf("%w: only a single statement is allowed", ErrQueryNotReadOnly)
+	}
+	if err != nil {
+		return err
+	}
+	switch kind {
+	case duckdbutil.StatementSelect:
+		return nil
+	case duckdbutil.StatementExplain:
+		// readOnlyStatement refuses every form of EXPLAIN that runs its statement.
+		return nil
+	case duckdbutil.StatementPivot:
+		// DuckDB does not say what surrounds the PIVOT, so accept no writing
+		// command anywhere at the top level.
+		for _, token := range tokenizeWords(statement) {
+			if token.depth == 0 && commandKeywords[token.word] && !readOnlyCommands[token.word] {
+				return rejectCommand(token.word)
+			}
+		}
+		return nil
+	default:
+		return fmt.Errorf("%w: DuckDB reads this as a statement that can change data", ErrQueryNotReadOnly)
+	}
 }
 
 // splitStatements returns the non-empty, trimmed statements in sql, splitting on
@@ -137,20 +184,16 @@ func splitStatements(sql string) []string {
 		switch {
 		case c == '-' && i+1 < n && runes[i+1] == '-':
 			i += 2
-			for i < n && runes[i] != '\n' {
+			for i < n && runes[i] != '\n' && runes[i] != '\r' {
 				i++
 			}
 			cur.WriteRune(' ')
 		case c == '/' && i+1 < n && runes[i+1] == '*':
-			i += 2
-			for i+1 < n && (runes[i] != '*' || runes[i+1] != '/') {
-				i++
-			}
-			i += 2
+			i = skipBlockComment(runes, i)
 			cur.WriteRune(' ')
 		case c == '\'' || c == '"':
 			i = copyQuoted(&cur, runes, i, c)
-		case c == '$':
+		case c == '$' && !continuesWord(runes, i):
 			if end, ok := copyDollarQuoted(&cur, runes, i); ok {
 				i = end
 			} else {
@@ -169,52 +212,58 @@ func splitStatements(sql string) []string {
 	return statements
 }
 
+// skipBlockComment returns the index just past the block comment that starts at
+// i. DuckDB's block comments nest.
+func skipBlockComment(runes []rune, i int) int {
+	depth := 0
+	for i+1 < len(runes) {
+		switch {
+		case runes[i] == '/' && runes[i+1] == '*':
+			depth++
+			i += 2
+		case runes[i] == '*' && runes[i+1] == '/':
+			depth--
+			i += 2
+			if depth == 0 {
+				return i
+			}
+		default:
+			i++
+		}
+	}
+	return len(runes)
+}
+
+// isEscapeString reports whether the quote at i opens an E'...' string, where a
+// backslash escapes the next character.
+func isEscapeString(runes []rune, i int) bool {
+	return i > 0 && runes[i] == '\'' && (runes[i-1] == 'e' || runes[i-1] == 'E') && !continuesWord(runes, i-1)
+}
+
+// continuesWord reports whether the character at i is inside an identifier,
+// where neither E nor $ starts a string.
+func continuesWord(runes []rune, i int) bool {
+	return i > 0 && (runes[i-1] == '_' || runes[i-1] == '$' || unicode.IsLetter(runes[i-1]) || unicode.IsDigit(runes[i-1]))
+}
+
 // copyQuoted copies a quoted region (delimited by quote, doubled to escape)
 // starting at the opening quote index i and returns the index just past the
 // closing quote (or end of input for an unterminated literal).
 func copyQuoted(dst *strings.Builder, runes []rune, i int, quote rune) int {
-	n := len(runes)
-	dst.WriteRune(runes[i])
-	i++
-	for i < n {
-		if runes[i] == quote {
-			if i+1 < n && runes[i+1] == quote {
-				dst.WriteRune(quote)
-				dst.WriteRune(quote)
-				i += 2
-				continue
-			}
-			dst.WriteRune(quote)
-			return i + 1
-		}
-		dst.WriteRune(runes[i])
-		i++
-	}
-	return i
+	end := skipQuoted(runes, i, quote)
+	dst.WriteString(string(runes[i:end]))
+	return end
 }
 
 // copyDollarQuoted handles PostgreSQL/DuckDB dollar-quoted strings ($tag$...$tag$
 // or $$...$$). It returns the index past the closing tag and true when a valid
 // opening tag begins at i, otherwise false (the caller treats $ literally).
 func copyDollarQuoted(dst *strings.Builder, runes []rune, i int) (int, bool) {
-	tag, tagLen, ok := dollarTag(runes, i)
-	if !ok {
-		return i, false
+	end, ok := skipDollarQuoted(runes, i)
+	if ok {
+		dst.WriteString(string(runes[i:end]))
 	}
-	n := len(runes)
-	dst.WriteString(tag)
-	j := i + tagLen
-	for j < n {
-		if runes[j] == '$' {
-			if candidate, candLen, valid := dollarTag(runes, j); valid && candidate == tag {
-				dst.WriteString(candidate)
-				return j + candLen, true
-			}
-		}
-		dst.WriteRune(runes[j])
-		j++
-	}
-	return n, true
+	return end, ok
 }
 
 // dollarTag reports whether runes[i:] begins with a dollar-quote tag ($ + optional
@@ -225,6 +274,10 @@ func dollarTag(runes []rune, i int) (string, int, bool) {
 		return "", 0, false
 	}
 	j := i + 1
+	// A tag follows the rules for identifiers and cannot start with a digit.
+	if j < n && unicode.IsDigit(runes[j]) {
+		return "", 0, false
+	}
 	for j < n && (runes[j] == '_' || unicode.IsLetter(runes[j]) || unicode.IsDigit(runes[j])) {
 		j++
 	}
@@ -253,9 +306,18 @@ func effectiveCommand(statement string) (string, bool) {
 	// command keyword at the top paren level (depth 0), so CTE bodies and
 	// subqueries are skipped.
 	for command == "WITH" || command == "EXPLAIN" {
-		idx, command, ok = firstCommandKeyword(tokens, idx+1, true)
+		start, explain := idx+1, command == "EXPLAIN"
+		idx, command, ok = firstCommandKeyword(tokens, start, true)
 		if !ok {
 			return "", false
+		}
+		if explain {
+			// EXPLAIN ANALYZE runs the statement, in any of its spellings.
+			for _, token := range tokens[start:idx] {
+				if token.word == "ANALYZE" || token.word == "ANALYSE" {
+					return "ANALYZE", true
+				}
+			}
 		}
 	}
 	return command, true
@@ -289,7 +351,7 @@ func tokenizeWords(statement string) []wordToken {
 		switch {
 		case c == '\'' || c == '"':
 			i = skipQuoted(runes, i, c)
-		case c == '$':
+		case c == '$' && !continuesWord(runes, i):
 			if end, ok := skipDollarQuoted(runes, i); ok {
 				i = end
 			} else {
@@ -321,8 +383,13 @@ func tokenizeWords(statement string) []wordToken {
 
 func skipQuoted(runes []rune, i int, quote rune) int {
 	n := len(runes)
+	escapes := isEscapeString(runes, i)
 	i++
 	for i < n {
+		if escapes && runes[i] == '\\' {
+			i = min(i+2, n)
+			continue
+		}
 		if runes[i] == quote {
 			if i+1 < n && runes[i+1] == quote {
 				i += 2

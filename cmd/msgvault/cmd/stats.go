@@ -143,7 +143,7 @@ func runStats(cmd *cobra.Command, _ []string) error {
 	if info.Kind == HTTPStoreConfiguredRemote || info.Kind == HTTPStoreAgentDelegated {
 		_, _ = fmt.Fprintf(out, "Remote: %s\n", info.URL)
 	} else {
-		_, _ = fmt.Fprintf(out, "Database: %s\n", cfg.DatabaseDSN())
+		_, _ = fmt.Fprintf(out, "Database: %s\n", cfg.DatabaseLabel())
 	}
 	if hostScoped {
 		_, _ = fmt.Fprintf(out, "Scope: %s\n", resp.ScopeLabel)

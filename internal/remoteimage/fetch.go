@@ -231,17 +231,29 @@ func (f *Fetcher) doPinned(
 func (f *Fetcher) Fetch(
 	ctx context.Context, rawURL string,
 ) (contentType string, body []byte, fetchErr *FetchError) {
+	contentType, body, _, fetchErr = f.fetch(ctx, rawURL)
+	return contentType, body, fetchErr
+}
+
+// fetch is Fetch that also reports whether a failure can be temporary: the host
+// did not answer, was overloaded, or broke off.
+func (f *Fetcher) fetch(
+	ctx context.Context, rawURL string,
+) (contentType string, body []byte, temporary bool, fetchErr *FetchError) {
 	resp, ferr := f.Open(ctx, rawURL)
 	if ferr != nil {
-		return "", nil, ferr
+		return "", nil, ferr.Code == remoteImageErrFetchFailed, ferr
 	}
 	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		return "", nil, &FetchError{
+	if status := resp.StatusCode; status != http.StatusOK {
+		temporary := status >= http.StatusInternalServerError || status == http.StatusTooManyRequests ||
+			status == http.StatusRequestTimeout || status == http.StatusTooEarly
+		return "", nil, temporary, &FetchError{
 			http.StatusBadGateway, remoteImageErrUpstream,
-			fmt.Sprintf("Remote image host returned status %d", resp.StatusCode)}
+			fmt.Sprintf("Remote image host returned status %d", status)}
 	}
-	return f.readImageBody(resp)
+	contentType, body, ferr = f.readImageBody(resp)
+	return contentType, body, ferr != nil && ferr.Code == remoteImageErrFetchFailed, ferr
 }
 
 // Open returns a credential-free response after validating and pinning each redirect hop.

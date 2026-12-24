@@ -402,6 +402,9 @@ type CurrentProjection struct {
 	ActiveUntil     *time.Time      `json:"ActiveUntil"`
 	TransactionTime time.Time       `json:"TransactionTime"`
 	Declared        bool            `json:"Declared"`
+	// External reports that a person, an address book, or an enrichment service
+	// supplied the value, rather than text in the archive.
+	External bool `json:"-"`
 }
 
 type ResolvedClaim struct {

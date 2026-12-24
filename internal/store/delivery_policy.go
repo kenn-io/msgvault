@@ -568,7 +568,7 @@ func (s *Store) writeDeliveryPolicy(ctx context.Context, w DeliveryPolicyWrite, 
 			}
 		}
 		var approvedThrough sql.NullInt64
-		uncoveredAddress := false
+		uncovered := false
 		if !reset && w.Policy == DeliverySendAllowed && q.Endpoint == "" {
 			points, err := s.deliveryHoldersTx(ctx, tx, `SELECT id, person_id, source, normalized_value, service_id IS NULL AND scope_kind IS NULL AND scope_value IS NULL
 				FROM person_contact_points
@@ -584,19 +584,27 @@ func (s *Store) writeDeliveryPolicy(ctx context.Context, w DeliveryPolicyWrite, 
 						own = append(own, h.id)
 					}
 				}
-				if len(own) != 0 && !uncoveredAddress {
+				if len(own) != 0 && !uncovered {
 					covered, err := s.deliveryApprovalCoversPointsTx(ctx, tx, q.PersonUID, before.approvedThrough, own)
 					if err != nil {
 						return err
 					}
-					uncoveredAddress = !covered
+					uncovered = !covered
 				}
 			}
 			approvedThrough.Valid = true
+			if !uncovered && before.StoredPolicy != nil {
+				uncovered, err = s.chatsAfterDeliveryApprovalTx(ctx, tx, q.PersonUID, `c.conversation_type = 'direct_chat' AND EXISTS (
+					SELECT 1 FROM conversation_participants cp JOIN person_participants pp ON pp.participant_id = cp.participant_id
+					WHERE cp.conversation_id = c.id AND pp.person_id = ?)`, before.PersonID)
+				if err != nil {
+					return err
+				}
+			}
 		}
 		unchanged := before.StoredPolicy == nil
 		if !reset {
-			unchanged = before.StoredPolicy != nil && *before.StoredPolicy == w.Policy && before.Reason != "binding_changed" && !uncoveredAddress
+			unchanged = before.StoredPolicy != nil && *before.StoredPolicy == w.Policy && before.Reason != "binding_changed" && !uncovered
 		}
 		if unchanged {
 			receipt = &DeliveryPolicyReceipt{Before: *before, After: *before}

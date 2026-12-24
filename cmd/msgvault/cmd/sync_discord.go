@@ -160,6 +160,8 @@ func writeDiscordSyncIssues(out io.Writer, summary *discord.ImportSummary) {
 			label = "Container inaccessible"
 		case discord.ContainerIssueUnknownChannel:
 			label = "Container missing upstream"
+		case discord.ContainerIssueHistoryHidden:
+			label = "Container lists no messages, but archived ones still exist"
 		}
 		target := issue.ContainerID
 		if issue.Name != "" {

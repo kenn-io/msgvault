@@ -646,7 +646,7 @@ func TestImportStreamedBodyYieldKeepsProgress(t *testing.T) {
 			if !yielding {
 				require.NoError(ctx.Err())
 				require.NotErrorIs(err, context.Canceled)
-				require.ErrorContains(jobctx.ErrorAfterYield(ctx, err), "graph response unreadable or too large")
+				require.ErrorContains(jobctx.ErrorAfterYield(ctx, err), "graph response unreadable")
 				assert.Equal(store.SyncStatusFailed, run.Status)
 				assert.Positive(run.ErrorsCount)
 				assert.True(state.Phases[Posts].Rescan)

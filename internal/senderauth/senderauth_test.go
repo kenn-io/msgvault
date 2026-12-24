@@ -79,3 +79,16 @@ func TestVerifiedMailboxMalformedHeaders(t *testing.T) {
 		})
 	}
 }
+
+func TestFailed(t *testing.T) {
+	for results, want := range map[string]bool{
+		"mx.google.com; spf=pass smtp.mailfrom=other.test; dmarc=fail (p=NONE sp=NONE dis=NONE) header.from=example.test": true,
+		"spf=fail smtp.mailfrom=a.test; dkim=none; DMARC=Fail action=none header.from=example.test;compauth=fail":         true,
+		"mx.google.com; dmarc=pass (was dmarc=fail) header.from=example.test":                                             false,
+		`mx.google.com; spf=pass reason="dmarc=fail"; dmarc=pass`:                                                         false,
+		"mx.google.com; spf=fail; dkim=fail":                                                                              false,
+		"":                                                                                                                false,
+	} {
+		assert.Equal(t, want, Failed(results), results)
+	}
+}

@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 
 	"github.com/google/jsonschema-go/jsonschema"
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
+	"go.kenn.io/msgvault/internal/calcontrol"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
@@ -227,9 +229,7 @@ func operationCatalog(opts ServeOptions, _ *handlers) []toolDefinition {
 			}
 		}
 	}
-	if opts.Calendar != nil {
-		definitions = append(definitions, stableCalendarTools()...)
-	}
+	definitions = append(definitions, calendarToolsFor(opts)...)
 	if opts.Drafts != nil {
 		for _, command := range opts.DraftCommands {
 			if definition, ok := stableDraftDefinitions[command]; ok {
@@ -249,6 +249,24 @@ func operationCatalog(opts ServeOptions, _ *handlers) []toolDefinition {
 	definitions = append(definitions, stableToolDiscoveryDefinition)
 	sort.Slice(definitions, func(i, j int) bool { return definitions[i].name < definitions[j].name })
 	return definitions
+}
+
+func calendarToolsFor(opts ServeOptions) []toolDefinition {
+	if opts.Calendar == nil {
+		return nil
+	}
+	if !opts.DelegatedOnly {
+		return stableCalendarTools()
+	}
+	return slices.DeleteFunc(slices.Clone(stableCalendarTools()), func(d toolDefinition) bool {
+		request := calcontrol.Request{Action: strings.TrimPrefix(d.name, "calendar_")}
+		for _, permission := range calcontrol.RequestPermissions(request) {
+			if !slices.Contains(opts.GrantPermissions, string(permission)) {
+				return true
+			}
+		}
+		return false
+	})
 }
 
 func buildOperationCatalog(capabilities catalogCapabilities) []toolDefinition {
@@ -614,23 +632,28 @@ const (
 
 const searchMirroredFilesDoc = "For mirrored file content use search_media when available."
 
+func conversationProperty() *jsonschema.Schema {
+	return stringSchema("Page by newest match. list_thread(id) opens the best match. newest_at, count, and participants (From, To, Cc) cover all visible messages.", "conversation")
+}
+
 func searchMetadataDefinition(_ *handlers) toolDefinition {
 	searchIntro := "Search message metadata using a subset of Gmail query syntax (not full Gmail compatibility). " +
 		searchMetadataOperatorDoc + " " + searchMetadataFreeTextDoc + " "
-	queryDesc := "Search query (e.g. 'from:alice subject:meeting after:2024-01-01'). " +
-		"See tool description for supported operators and limitations."
+	queryDesc := "Free text, operators, or both: 'budget from:alice subject:meeting after:2024-01-01'. " +
+		"from: takes a name, address, or domain."
 	return readDefinition(
 		ToolSearchMetadata,
 		searchIntro+searchMetadataPaginationDoc+
 			"For body keywords use search_message_bodies; for vector/hybrid search use semantic_search_messages. "+searchMirroredFilesDoc,
 		closedObject(map[string]*jsonschema.Schema{
 			toolArgQuery:   stringSchema(queryDesc),
+			"group_by":     conversationProperty(),
 			toolArgAccount: accountProperty(),
 			"collection":   collectionProperty(),
 			toolArgLimit:   searchLimitProperty(),
 			toolArgOffset:  offsetProperty(),
 		}, toolArgQuery),
-		outputSchemaFor[searchMetadataResponse](),
+		outputSchemaFor[metadataPage[metadataItem]](),
 		(*handlers).searchMetadata,
 	)
 }
@@ -688,12 +711,13 @@ func searchMessageBodiesDefinition(_ *handlers) toolDefinition {
 			"Delegated body search requires one selected account; pass account when the grant covers several accounts.",
 		closedObject(map[string]*jsonschema.Schema{
 			toolArgQuery:   stringSchema(queryDesc),
+			"group_by":     conversationProperty(),
 			toolArgAccount: accountProperty(),
 			"collection":   collectionProperty(),
 			toolArgLimit:   searchLimitProperty(),
 			toolArgOffset:  offsetProperty(),
 		}, toolArgQuery),
-		outputSchemaFor[searchMessageBodiesResponse](),
+		outputSchemaFor[bodySearchPage[keywordItem]](),
 		(*handlers).searchMessageBodies,
 	)
 }
@@ -1050,8 +1074,10 @@ func searchPersonFilesDefinition(_ *handlers) toolDefinition {
 
 // The following named response types make every catalog output schema visible
 // without changing existing JSON field names.
-type searchMetadataResponse struct {
-	paginatedResponse[query.MessageSummary]
+type searchMetadataResponse = metadataPage[query.MessageSummary]
+
+type metadataPage[T any] struct {
+	paginatedResponse[T]
 
 	IndexState string   `json:"index_state,omitempty"`
 	Warnings   []string `json:"warnings,omitempty"`
@@ -1086,6 +1112,7 @@ type exportAttachmentResponse struct {
 	Path     string `json:"path"`
 	Filename string `json:"filename"`
 	Size     int64  `json:"size"`
+	Warning  string `json:"warning,omitempty"`
 }
 
 type stageDeletionResponse struct {

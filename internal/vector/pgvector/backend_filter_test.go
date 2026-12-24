@@ -432,3 +432,22 @@ func TestExactSenderExcludesRelayedEmail(t *testing.T) {
 		assert.Equal(t, int64(1), hits[0].MessageID)
 	}
 }
+
+func TestConversationScopeBeforeRanking(t *testing.T) {
+	f := seedThree(t)
+	_, err := f.db.ExecContext(f.ctx, `ALTER TABLE messages ADD COLUMN conversation_id BIGINT`)
+	require.NoError(t, err)
+	_, err = f.db.ExecContext(f.ctx, `UPDATE messages SET conversation_id=100+id`)
+	require.NoError(t, err)
+	filter := vector.Filter{ConversationScope: search.ConversationScope{{IsSource: true, ID: 20}, {ID: 103}}}
+	hits, err := f.b.Search(f.ctx, f.gen, unitVec(4, 0), 2, filter)
+	require.NoError(t, err)
+	require.Len(t, hits, 2)
+	assert.ElementsMatch(t, []int64{2, 3}, []int64{hits[0].MessageID, hits[1].MessageID})
+	fused, _, err := f.b.FusedSearch(f.ctx, vector.FusedRequest{
+		FTSTerms: []string{"quantum"}, QueryVec: unitVec(4, 0), Generation: f.gen, KPerSignal: 2, Limit: 2, RRFK: 60, Filter: filter,
+	})
+	require.NoError(t, err)
+	require.Len(t, fused, 2)
+	assert.ElementsMatch(t, []int64{2, 3}, []int64{fused[0].MessageID, fused[1].MessageID})
+}

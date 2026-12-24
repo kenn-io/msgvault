@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"errors"
+	"math"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -368,4 +369,19 @@ func TestPersonEnrichmentAttemptRejectsRequestHashCollisionAcrossPeople(t *testi
 	assert.Nil(t, got)
 	assert.False(t, created)
 	assert.Equal(t, claims[0].start.PersonID, first.Token.WorkPersonID)
+}
+
+func TestPersonEnrichmentCountersSurviveHugeProviderCharges(t *testing.T) {
+	require := require.New(t)
+	st, claims := newBudgetClaims(t, enrichmentBudgetProfile(t, 10, 0, 0, 0))
+	for _, claim := range claims[:2] {
+		attempt, _, err := st.BeginAttempt(t.Context(), claim.token, claim.start)
+		require.NoError(err)
+		require.NoError(store.CompletePersonEnrichmentAttemptForTest(t.Context(), st, attempt.Token, store.PersonEnrichmentAttemptCompletion{
+			State: "succeeded", ActualCost: personenrichment.Cost{Currency: "USD", AmountMicros: math.MaxInt64},
+		}))
+	}
+	var charged int64
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT cost_charged_usd_micros FROM person_enrichment_day_counters`).Scan(&charged))
+	assert.Equal(t, int64(2_000_000_000_000), charged)
 }

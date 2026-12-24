@@ -47,7 +47,7 @@ func TestBeeperEventsDisabledWithoutScheduledJob(t *testing.T) {
 	// Enabled control proves the fixture reaches discovery when both guards allow startup.
 	t.Run("enabled-control-reaches-discovery", func(t *testing.T) {
 		cfg, requests := newFixture(t, true)
-		rt := startBeeperEvents(t.Context(), cfg, &blockingBeeperScheduler{started: make(chan struct{}), release: make(chan struct{})}, true, testDiscardLogger())
+		rt := startBeeperEvents(t.Context(), cfg, &blockingBeeperScheduler{started: make(chan struct{}), release: make(chan struct{})}, true, beeperWakeupWindow, testDiscardLogger())
 		require.NotNil(t, rt)
 		t.Cleanup(rt.Stop)
 		<-requests
@@ -62,7 +62,7 @@ func TestBeeperEventsDisabledWithoutScheduledJob(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			cfg, requests := newFixture(t, tt.events)
-			rt := startBeeperEvents(t.Context(), cfg, nil, tt.registered, testDiscardLogger())
+			rt := startBeeperEvents(t.Context(), cfg, nil, tt.registered, beeperWakeupWindow, testDiscardLogger())
 			require.Nil(t, rt, "disabled event watcher must not start runtime goroutines")
 			rt.Stop()
 			assert.Empty(t, requests)
@@ -77,7 +77,7 @@ func TestBeeperWakeFixedWindowAndRetry(t *testing.T) {
 			defer cancel()
 			dirty := make(chan struct{}, 1)
 			var calls atomic.Int32
-			go runBeeperWakeups(ctx, dirty, func() error { calls.Add(1); return nil })
+			go runBeeperWakeups(ctx, dirty, beeperWakeupWindow, func() error { calls.Add(1); return nil })
 			for range 64 {
 				markBeeperDirty(dirty)
 			}
@@ -98,7 +98,7 @@ func TestBeeperWakeFixedWindowAndRetry(t *testing.T) {
 			defer cancel()
 			dirty := make(chan struct{}, 1)
 			var calls atomic.Int32
-			go runBeeperWakeups(ctx, dirty, func() error { calls.Add(1); return nil })
+			go runBeeperWakeups(ctx, dirty, beeperWakeupWindow, func() error { calls.Add(1); return nil })
 			markBeeperDirty(dirty)
 			synctest.Wait()
 			for range 10 {
@@ -116,7 +116,7 @@ func TestBeeperWakeFixedWindowAndRetry(t *testing.T) {
 			defer cancel()
 			dirty := make(chan struct{}, 1)
 			var calls atomic.Int32
-			go runBeeperWakeups(ctx, dirty, func() error {
+			go runBeeperWakeups(ctx, dirty, beeperWakeupWindow, func() error {
 				if calls.Add(1) < 3 {
 					return errors.New("admission unavailable")
 				}
@@ -141,7 +141,7 @@ func TestBeeperWakeFixedWindowAndRetry(t *testing.T) {
 			defer cancel()
 			dirty := make(chan struct{}, 1)
 			var calls atomic.Int32
-			go runBeeperWakeups(ctx, dirty, func() error {
+			go runBeeperWakeups(ctx, dirty, beeperWakeupWindow, func() error {
 				if calls.Add(1) == 1 {
 					markBeeperDirty(dirty)
 				}
@@ -178,7 +178,7 @@ func TestBeeperWakeQueuedAndRunning(t *testing.T) {
 		sched.Start()
 		defer func() { <-sched.Stop().Done() }()
 		dirty := make(chan struct{}, 1)
-		go runBeeperWakeups(ctx, dirty, func() error { _, err := sched.StartJob(api.BeeperJobName, false); return err })
+		go runBeeperWakeups(ctx, dirty, beeperWakeupWindow, func() error { _, err := sched.StartJob(api.BeeperJobName, false); return err })
 		markBeeperDirty(dirty)
 		synctest.Wait()
 		time.Sleep(time.Second)
@@ -260,7 +260,7 @@ func TestBeeperEventsStopWaits(t *testing.T) {
 	cfg.Beeper = config.BeeperConfig{Enabled: true, Events: true, Schedule: "* * * * *", URL: server.URL}
 	require.NoError(t, beeper.SaveToken(cfg.TokensDir(), "synthetic"))
 	sched := &blockingBeeperScheduler{started: jobStarted, release: releaseJob}
-	rt := startBeeperEvents(t.Context(), cfg, sched, true, testDiscardLogger())
+	rt := startBeeperEvents(t.Context(), cfg, sched, true, time.Millisecond, testDiscardLogger())
 	require.NotNil(t, rt)
 	t.Cleanup(func() {
 		select {

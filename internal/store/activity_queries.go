@@ -491,9 +491,9 @@ func applyActivityEligibility(row *activityCandidateRow) {
 		_ = json.Unmarshal([]byte(row.metadata.String), &metadata)
 	}
 	row.candidate.DateOnly = metadata.AllDay
-	hasTimestamp := activityUsableTime(row.candidate.SentAt) ||
-		activityUsableTime(row.candidate.ReceivedAt) ||
-		activityUsableTime(row.candidate.InternalDate)
+	hasTimestamp := ActivityUsableTime(row.candidate.SentAt) ||
+		ActivityUsableTime(row.candidate.ReceivedAt) ||
+		ActivityUsableTime(row.candidate.InternalDate)
 	cancelled := row.candidate.MessageType == "calendar_event" &&
 		strings.EqualFold(strings.TrimSpace(metadata.Status), "cancelled")
 	row.candidate.Eligible = row.policyEligible &&
@@ -503,8 +503,11 @@ func applyActivityEligibility(row *activityCandidateRow) {
 		!cancelled && !row.candidate.Unsent && !row.emailInvite
 }
 
-func activityUsableTime(value *time.Time) bool {
-	return value != nil && !value.IsZero()
+// ActivityUsableTime reports whether a message time can date an activity. A
+// sender can claim any time. Activity dates have four-digit years, and a time
+// zone can still move the first or last day of the range into another year.
+func ActivityUsableTime(value *time.Time) bool {
+	return value != nil && !value.IsZero() && value.UTC().Year() >= 1 && value.UTC().Year() < 9999
 }
 
 // activityCandidateIDChunk bounds exact candidate loads and the row locks used

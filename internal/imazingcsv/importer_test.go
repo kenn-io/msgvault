@@ -1354,6 +1354,7 @@ func TestImporterRecordsSyncRunCountersOnImportAndRerun(t *testing.T) {
 	assert.Equal(int64(2), first.MessagesAdded, "first run added counter")
 	assert.Equal(int64(0), first.MessagesUpdated, "first run updated counter")
 
+	testutil.ReorderRawRow(t, st)
 	_, err = importer.ImportPath(t.Context(), exportDir)
 	require.NoError(err)
 	second, err := st.GetLatestSync(source.ID)
@@ -1368,6 +1369,9 @@ func TestImporterRecordsSyncRunCountersOnImportAndRerun(t *testing.T) {
 	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(
 		`SELECT COUNT(*) FROM messages WHERE source_id = ?`), source.ID).Scan(&messageCount))
 	assert.Equal(2, messageCount, "rerun must not duplicate messages")
+	var historyCount int
+	require.NoError(st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM message_raw_history").Scan(&historyCount))
+	assert.Zero(historyCount, "rerun must not create raw versions")
 }
 
 func TestImporterRejectsTimezoneChangeAndRecordsFailedSync(t *testing.T) {
@@ -2320,4 +2324,40 @@ func messageLabelCount(t *testing.T, st *store.Store, messageID, labelID int64) 
 		SELECT COUNT(*) FROM message_labels WHERE message_id = ? AND label_id = ?`),
 		messageID, labelID).Scan(&count))
 	return count
+}
+
+// Earlier versions read the sender name X5550000002 as the number +15550000002.
+func TestImporterMovesMessageFromNumberToSenderName(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	row := []string{"Shop", "2024-06-01 12:01:00", "", "", "SMS", "Incoming", "+15550000002", "Shop", "", "", "", "hello", "", ""}
+	exportDir := newTestExport(t, [][]string{row})
+	importer := NewImporter(st, Options{Owner: "+15550000001", Timezone: "UTC"})
+	_, err := importer.ImportPath(t.Context(), exportDir)
+	require.NoError(t, err)
+	source, err := st.GetSourceByTypeAndIdentifier(t.Context(), SourceType, "+15550000001")
+	require.NoError(t, err)
+	before := sourceMessageIDs(t, st, source.ID)
+
+	row[6] = "X5550000002"
+	writeTestCSV(t, filepath.Join(exportDir, "csv", "messages.csv"), [][]string{row})
+	_, err = importer.ImportPath(t.Context(), exportDir)
+	require.NoError(t, err)
+	assert.Equal(t, before, sourceMessageIDs(t, st, source.ID), "the message is updated, not added again")
+	name, _, err := st.ParticipantByIdentifierContext(t.Context(), SourceType, "X5550000002")
+	require.NoError(t, err)
+	var sender int64
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT sender_id FROM messages`).Scan(&sender))
+	assert.Equal(t, name, sender)
+}
+
+func TestMessageIDSenderKeyIgnoresLettersOfSenderNames(t *testing.T) {
+	for value, want := range map[string]string{
+		"X5550000002":   "phone:+15550000002",
+		"X+15550000002": "opaque:X+15550000002",
+		"Shop":          "opaque:Shop",
+	} {
+		sender, err := normalizeIdentity(value, "")
+		require.NoError(t, err)
+		assert.Equal(t, want, messageIDSenderKey(sender), value)
+	}
 }

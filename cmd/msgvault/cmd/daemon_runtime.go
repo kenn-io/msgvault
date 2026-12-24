@@ -486,7 +486,7 @@ func probeDaemonRuntimeIdentity(ctx context.Context, rec daemon.RuntimeRecord) (
 	}
 	proofCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
 	defer cancel()
-	client, err := localDaemonAPIClient(url, "")
+	client, err := localDaemonAPIClient(localDaemonHTTPClient, url, "", "")
 	if err != nil {
 		return daemonIdentityUnverified, fmt.Errorf("create daemon identity client: %w", err)
 	}
@@ -540,6 +540,12 @@ func runtimeRecordIdentity(rec daemon.RuntimeRecord) createTimeComparison {
 	return compareProcessCreateTime(rec.PID, rec.Metadata[runtimeCreateTime])
 }
 
+func init() {
+	// Keep the same boot time across PID checks during stop. In containers,
+	// gopsutil estimates it from uptime and can round differently on each read.
+	process.EnableBootTimeCache(true)
+}
+
 // processCreateTimeMillisForRun is swappable in tests to simulate gopsutil
 // failures and skewed create-time reads.
 var processCreateTimeMillisForRun = processCreateTimeMillis
@@ -575,12 +581,8 @@ const (
 	createTimeUnknown
 )
 
-// createTimeToleranceMillis classifies whole-second jitter separately from a
-// process-identity mismatch. gopsutil derives a process's create time from the
-// boot time, and on Linux the boot-time read is recomputed per call with
-// one-second granularity (in container guests it is now-minus-uptime,
-// truncated), so two reads of the same live process legitimately differ by up
-// to a whole second in either direction.
+// The daemon and CLI can still estimate different boot times. Treat small
+// differences as skew for discovery, never as permission to signal a PID.
 const createTimeToleranceMillis int64 = 2000
 
 func compareProcessCreateTime(pid int, recordedMillis string) createTimeComparison {
@@ -781,9 +783,13 @@ func shouldUpgradeIncompatibleDaemonRuntimeWithPolicy(rt *DaemonRuntime, current
 	return shouldUpgradeDaemonRuntimeWithPolicy(rt, currentVersion, policy)
 }
 
-func localDaemonAPIClient(baseURL, apiKey string) (*apiclient.Client, error) {
+// localDaemonAPIClient returns a client for the daemon at baseURL. Requests with a
+// key or a token need an httpClient from provedDaemonHTTPClient. runtimeToken is
+// the private token from the runtime record of the daemon, or empty if it is not
+// needed.
+func localDaemonAPIClient(httpClient *http.Client, baseURL, apiKey, runtimeToken string) (*apiclient.Client, error) {
 	client, err := daemonclient.New(daemonclient.Config{
-		URL: baseURL, APIKey: apiKey, AllowInsecure: true, HTTPClient: localDaemonHTTPClient,
+		URL: baseURL, APIKey: apiKey, LocalDaemonToken: runtimeToken, AllowInsecure: true, HTTPClient: httpClient,
 	})
 	if err != nil {
 		return nil, err

@@ -328,7 +328,10 @@ See [how meetings connect to people](/docs/usage/meetings/#how-meetings-connect-
 
 Linking another cluster into a promoted one expands that profile's participant
 bindings, whereas linking two clusters that already belong to different profiles
-reports a conflict instead of silently merging curated data. Unlinking evidence
+reports a conflict instead of silently merging curated data. If msgvault itself
+made the link and later withdraws it, for example because you removed the account
+that supported it, the contact that the link added leaves the profile again.
+Contacts that you linked or confirmed stay. Unlinking evidence yourself
 does not move or delete profile bindings. After you unlink an address from a
 saved person, both rows in **People** show **Shared profile**, and a profile
 change made on one appears on the other.
@@ -636,7 +639,12 @@ schema 0.21.0 or later.
 ## Configure provider-backed person sweeps
 
 [Profile automation](/docs/usage/people-automation/) maintains facts for people
-you choose to track. Follow that guide to check and consent to a provider,
+you choose to track. Set `contact_frequency` and `personality` by hand. Sweeps
+no longer extract either field, even when you allow sensitive attributes. If
+you edit or delete the source message, a value an earlier sweep wrote can
+still be withdrawn or replaced by an earlier one.
+
+Follow that guide to check and consent to a provider,
 change its policy, recover stale consent after an upgrade, and inspect or pin
 automatic facts. [External enrichment](/docs/usage/people-enrichment/) has a
 separate setup for looking up public information.

@@ -1781,3 +1781,124 @@ func TestCardDAVDisplayNameOwnershipUpgrade(t *testing.T) {
 		})
 	}
 }
+
+func TestCardDAVMergedCardBaselines(t *testing.T) {
+	for _, action := range []string{"remote update", "move", "split", "published split", "local edit", "unresolved conflict", "pending publication"} {
+		t.Run(action, func(t *testing.T) {
+			ctx := t.Context()
+			st := testutil.NewTestStore(t)
+			books := discoverTwoCardDAVBooks(t, st)
+			book, other := books[0], books[1]
+			account, err := st.GetCardDAVAccountByIDContext(ctx, book.AccountID)
+			require.NoError(t, err)
+			require.NoError(t, st.SetCardDAVBookRolesContext(ctx, other.ID, store.CardDAVBookRoles{IsSubscribed: true}, nil))
+			require.NoError(t, st.SetCardDAVBookRolesContext(ctx, book.ID, store.CardDAVBookRoles{IsSubscribed: true, IsWriteTarget: true}, nil))
+			work := remoteResource(book.CanonicalURL+"work.vcf", "work", "Zoe Ng", "work@example.test", "one")
+			home := remoteResource(other.CanonicalURL+"home.vcf", "home", "Zoe Ng", "home@example.test", "one")
+			_, err = st.EnsureParticipant("home@example.test", "Zoe Ng", "example.test")
+			require.NoError(t, err)
+			applyParticipantBindingCards(t, st, *account, book, work)
+			applyParticipantBindingCards(t, st, *account, other, home)
+			left := bindingCardPerson(t, st, book, work.Href)
+			right := bindingCardPerson(t, st, other, home.Href)
+			if action == "local edit" {
+				right, err = st.UpdatePersonDisplayNameContext(ctx, right.ID, right.Revision, new("Local name"))
+				require.NoError(t, err)
+			}
+			merged, err := st.MergePersonsContext(ctx, store.PersonMergeRequest{
+				SurvivorID: left.ID, AbsorbedID: right.ID, ExpectedSurvivorRevision: left.Revision, ExpectedAbsorbedRevision: right.Revision,
+				IdempotencyKey: "merge", Actor: "test",
+			})
+			require.NoError(t, err)
+			check := func(book store.CardDAVAddressBook, card store.CardDAVRemoteResource, wantConflict bool) {
+				t.Helper()
+				card.SemanticHash += "-next"
+				conflict, err := st.CardDAVRemoteUpdateNeedsConflictContext(ctx, book.ID, card.Href, card)
+				require.NoError(t, err)
+				assert.Equal(t, wantConflict, conflict, card.Href)
+			}
+			check(book, work, false)
+			check(other, home, action == "local edit")
+			switch action {
+			case "remote update":
+				work = publishCardDAVResource(t, st, book, work)
+				work.RemoteBody = bytes.ReplaceAll(work.RemoteBody, []byte("work@example.test"), []byte("new@example.test"))
+				work.Emails, work.SemanticHash, work.RemoteETag = []string{"new@example.test"}, "changed", "two"
+				before, err := st.LoadPersonVCardSnapshotContext(ctx, left.ID)
+				require.NoError(t, err)
+				applyParticipantBindingCards(t, st, *account, book, work)
+				after, err := st.LoadPersonVCardSnapshotContext(ctx, left.ID)
+				require.NoError(t, err)
+				require.NotEqual(t, before.Fingerprint, after.Fingerprint)
+				check(other, home, false)
+			case "move", "unresolved conflict", "pending publication":
+				beforeMove, err := st.GetCardDAVResourceContext(ctx, book.ID, work.Href)
+				require.NoError(t, err)
+				switch action {
+				case "unresolved conflict":
+					_, err = st.RecordCardDAVConflictContext(ctx, conflictCapture(beforeMove))
+					require.NoError(t, err)
+				case "pending publication":
+					pending, err := st.PrepareCardDAVPublicationContext(ctx, store.CardDAVPublicationPlan{
+						PersonID: left.ID, Desired: true, AddressBookID: book.ID, Href: work.Href,
+						OutgoingBody:         bytes.ReplaceAll(work.RemoteBody, []byte("Zoe Ng"), []byte("Zoe")),
+						OutgoingSemanticHash: "pending", LocalHash: beforeMove.LocalHash,
+					})
+					require.NoError(t, err)
+					require.NotEmpty(t, pending.PendingOperation)
+				}
+				home.PreviousHref, home.Href = home.Href, other.CanonicalURL+"moved.vcf"
+				applyParticipantBindingCards(t, st, *account, other, home)
+				if action != "move" {
+					afterMove, err := st.GetCardDAVResourceContext(ctx, book.ID, work.Href)
+					require.NoError(t, err)
+					require.NotEqual(t, beforeMove.LocalHash, mustPersonSnapshot(t, st, left.ID).Fingerprint)
+					assert.Equal(t, beforeMove.LocalHash, afterMove.LocalHash)
+					return
+				}
+				check(book, work, false)
+			case "split", "published split":
+				if action == "published split" {
+					require.NoError(t, st.SetCardDAVBookRolesContext(ctx, other.ID, store.CardDAVBookRoles{IsSubscribed: true, IsWriteTarget: true}, nil))
+					home = publishCardDAVResource(t, st, other, home)
+				}
+				_, err = st.SplitPersonMergeContext(ctx, store.PersonSplitRequest{
+					SourcePersonID: left.ID, MergeID: merged.Merge.ID, ParticipantIDs: right.ParticipantIDs,
+					ExpectedSourceRevision: merged.Person.Revision, IdempotencyKey: "split", Actor: "test",
+				})
+				require.NoError(t, err)
+				check(book, work, false)
+				check(other, home, action == "published split")
+			}
+		})
+	}
+}
+
+func TestCardDAVPublishedCardAfterOtherAccountMove(t *testing.T) {
+	ctx := t.Context()
+	st, account, home := newCardDAVResourceStore(t)
+	work := discoverTwoCardDAVBooks(t, st)[0]
+	other, err := st.GetCardDAVAccountByIDContext(ctx, work.AccountID)
+	require.NoError(t, err)
+	require.NotEqual(t, account.ID, other.ID)
+	require.NoError(t, st.SetCardDAVBookRolesContext(ctx, home.ID, store.CardDAVBookRoles{IsSubscribed: true}, nil))
+	require.NoError(t, st.SetCardDAVBookRolesContext(ctx, work.ID, store.CardDAVBookRoles{IsSubscribed: true, IsWriteTarget: true}, nil))
+	moved := remoteResource(home.CanonicalURL+"home.vcf", "home", "Zoe Ng", "home@example.test", "one")
+	card := remoteResource(work.CanonicalURL+"work.vcf", "work", "Zoe Ng", "work@example.test", "one")
+	applyParticipantBindingCards(t, st, account, home, moved)
+	applyParticipantBindingCards(t, st, *other, work, card)
+	left := bindingCardPerson(t, st, work, card.Href)
+	right := bindingCardPerson(t, st, home, moved.Href)
+	_, err = st.MergePersonsContext(ctx, store.PersonMergeRequest{
+		SurvivorID: left.ID, AbsorbedID: right.ID, ExpectedSurvivorRevision: left.Revision, ExpectedAbsorbedRevision: right.Revision,
+		IdempotencyKey: "merge", Actor: "test",
+	})
+	require.NoError(t, err)
+	card = publishCardDAVResource(t, st, work, card)
+	moved.PreviousHref, moved.Href = moved.Href, home.CanonicalURL+"moved.vcf"
+	applyParticipantBindingCards(t, st, account, home, moved)
+	card.SemanticHash += "-next"
+	conflict, err := st.CardDAVRemoteUpdateNeedsConflictContext(ctx, work.ID, card.Href, card)
+	require.NoError(t, err)
+	assert.False(t, conflict)
+}
