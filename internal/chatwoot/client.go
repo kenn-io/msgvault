@@ -23,10 +23,11 @@ import (
 
 const maxAPIBytes = 32 << 20
 
-// defaultListingBytes bounds one page of conversations. Chatwoot puts the newest
-// message of each conversation in it twice, with the whole text of an email.
-// There is no smaller page to ask for, so it gets more room than other
-// responses. The page is decoded as it arrives, without keeping those texts.
+// defaultListingBytes bounds a page of conversations and the details of one.
+// Chatwoot puts the newest message of each conversation in them twice, with the
+// whole text of an email. There is no smaller response to ask for, so these get
+// more room than others. They are decoded as they arrive, without keeping those
+// texts.
 const defaultListingBytes = 8 * maxAPIBytes
 
 const (
@@ -299,7 +300,7 @@ func (c *Client) GetConversation(ctx context.Context, conversationID int64) (Con
 		return Conversation{}, errors.New("invalid Chatwoot conversation ID")
 	}
 	var result Conversation
-	if err := c.get(ctx, fmt.Sprintf("/conversations/%d", conversationID), nil, &result); err != nil {
+	if err := c.getUpTo(ctx, c.listingBytes, fmt.Sprintf("/conversations/%d", conversationID), nil, &result); err != nil {
 		return result, err
 	}
 	if result.ID != conversationID {

@@ -918,14 +918,22 @@ func (imp *Importer) enumerateChats(ctx context.Context, syncID, sourceID int64,
 
 // discardFutureWatermarks forgets a saved discovery time that lies ahead of now.
 // Chats that were active since the last sync could be older than it, so this
-// run lists every chat again.
+// run lists every chat again. An interrupted cycle starts over as well: the
+// chats it had visited can have new messages by now, and the new boundary would
+// move past them.
 func discardFutureWatermarks(state *SyncState, now time.Time) {
-	if parseWatermark(state.ListWatermark).After(now) {
-		slog.Warn("saved Beeper activity time is in the future; checking every chat", "saved", state.ListWatermark)
+	listed := parseWatermark(state.ListWatermark).After(now)
+	if !listed && !parseWatermark(state.CycleWatermark).After(now) {
+		return
+	}
+	slog.Warn("saved Beeper activity time is in the future; checking chats again",
+		"saved", state.ListWatermark, "cycle", state.CycleWatermark)
+	if listed {
 		state.ListWatermark = ""
 	}
-	if parseWatermark(state.CycleWatermark).After(now) {
-		state.CycleWatermark = ""
+	state.CycleWatermark = ""
+	for _, cs := range state.Chats {
+		cs.Visited = false
 	}
 }
 

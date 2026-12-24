@@ -138,6 +138,13 @@ func TestListConversationsAcceptsLongNewestMessages(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
 	text := strings.Repeat("x", 600)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conversation := func(id int) string {
+			return fmt.Sprintf(`{"id":%d,"messages":[{"id":%d,"content":%q}],"last_non_activity_message":{"id":%d,"content":%q}}`, id, id+99, text, id+99, text)
+		}
+		if strings.HasSuffix(r.URL.Path, "/conversations/1") {
+			_, _ = io.WriteString(w, conversation(1))
+			return
+		}
 		if !strings.HasSuffix(r.URL.Path, "/conversations") {
 			_, _ = fmt.Fprintf(w, `{"payload":[{"id":1,"content":%q}]}`, text+text)
 			return
@@ -146,7 +153,7 @@ func TestListConversationsAcceptsLongNewestMessages(t *testing.T) {
 		assert.NoError(err)
 		var items []string
 		for id := range count {
-			items = append(items, fmt.Sprintf(`{"id":%d,"messages":[{"id":%d,"content":%q}],"last_non_activity_message":{"id":%d,"content":%q}}`, id+1, id+100, text, id+100, text))
+			items = append(items, conversation(id+1))
 		}
 		_, _ = fmt.Fprintf(w, `{"data":{"payload":[%s]}}`, strings.Join(items, ","))
 	}))
@@ -160,6 +167,10 @@ func TestListConversationsAcceptsLongNewestMessages(t *testing.T) {
 	require.NoError(err)
 	require.Len(conversations, 3)
 	assert.Equal(int64(102), conversations[2].LastMessageID)
+
+	conversation, err := c.GetConversation(t.Context(), 1)
+	require.NoError(err)
+	assert.Equal(int64(100), conversation.LastMessageID)
 
 	_, err = c.ListConversations(t.Context(), 4, 7, sortByActivity)
 	require.ErrorIs(err, ErrResponseTooLarge)
