@@ -1176,6 +1176,18 @@ func TestLargeConversationsStoreEachDomainOnce(t *testing.T) {
 	old := moveRelationshipDatasetAside(t, root, "messages")
 	writeRelationshipParquet(t, db, root, "messages", `SELECT * REPLACE (i AS id, 'thread-' || i AS source_message_id)
 		FROM (SELECT * FROM read_parquet('`+quoteSQLString(relationshipParquetGlob(old, "messages"))+`') WHERE id = 100) CROSS JOIN range(101, 104) t(i)`)
+	messageIDs := func(query string, args ...any) (ids []int64) {
+		rows, err := db.QueryContext(t.Context(), query, args...)
+		require.NoError(t, err)
+		defer func() { require.NoError(t, rows.Close()) }()
+		for rows.Next() {
+			var id int64
+			require.NoError(t, rows.Scan(&id))
+			ids = append(ids, id)
+		}
+		require.NoError(t, rows.Err())
+		return ids
+	}
 	build := func(limit int) (rows int, selected map[string][]int64) {
 		maxExpandedDomainRows = limit
 		output := t.TempDir()
@@ -1187,17 +1199,7 @@ func TestLargeConversationsStoreEachDomainOnce(t *testing.T) {
 		selected = make(map[string][]int64)
 		for _, domain := range []string{"community.test", "example.com", "example.net", "missing.test"} {
 			for _, query := range []DomainQuery{DomainFilter, DomainOverview} {
-				var ids []int64
-				found, err := db.QueryContext(t.Context(), "SELECT DISTINCT id FROM ("+DomainMessagesSQL(query, members, messages, "?")+") ORDER BY id", domain, domain)
-				require.NoError(t, err)
-				for found.Next() {
-					var id int64
-					require.NoError(t, found.Scan(&id))
-					ids = append(ids, id)
-				}
-				require.NoError(t, found.Err())
-				require.NoError(t, found.Close())
-				selected[fmt.Sprintf("%s %d", domain, query)] = ids
+				selected[fmt.Sprintf("%s %d", domain, query)] = messageIDs("SELECT DISTINCT id FROM ("+DomainMessagesSQL(query, members, messages, "?")+") ORDER BY id", domain, domain)
 			}
 		}
 		return rows, selected
