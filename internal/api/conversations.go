@@ -185,6 +185,9 @@ func (s *Server) handleGetConversation(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "conversation_anchor_not_found", "Anchor message is not in this conversation")
 		return
 	}
+	if !maskForeignStoreMessages(s, w, r, window.Messages) {
+		return
+	}
 	messages := make([]MessageDetail, 0, len(window.Messages))
 	for _, message := range window.Messages {
 		tabTitle := ""

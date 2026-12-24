@@ -79,6 +79,7 @@ type MessageDetail struct {
 
 	ImportedRecords  []mailrecords.ImportedRecord `json:"imported_records,omitempty"`
 	LinkedMessageIDs []int64                      `json:"linked_message_ids,omitempty"`
+	RawVersions      []store.MessageRawVersion    `json:"raw_versions,omitempty"`
 
 	SenderAuth        *senderauth.Verdict       `json:"sender_auth,omitempty"`
 	ReplyToMessageID  *int64                    `json:"reply_to_message_id,omitempty"`

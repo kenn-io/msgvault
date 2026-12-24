@@ -4756,6 +4756,33 @@ func TestSchedulerJobNameForSource(t *testing.T) {
 	}
 }
 
+func TestMessageRawVersions(t *testing.T) {
+	t.Parallel()
+	f := newCLIOriginalFixture(t)
+	paths := []string{fmt.Sprintf("/api/v1/messages/%d", f.withRaw), "/api/v1/cli/message?id=provider-original"}
+	read := func(path string) map[string]json.RawMessage {
+		t.Helper()
+		w := f.get(t, path)
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		var resp map[string]json.RawMessage
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+		return resp
+	}
+	for _, path := range paths {
+		assert.NotContains(t, read(path), "raw_versions")
+	}
+	require.NoError(t, f.st.UpsertMessageRaw(f.withRaw, []byte("Subject: Edited\r\n\r\nCurrent body")))
+	for _, path := range paths {
+		var versions []map[string]string
+		require.NoError(t, json.Unmarshal(read(path)["raw_versions"], &versions))
+		require.Len(t, versions, 1)
+		assert.Len(t, versions[0], 2)
+		assert.Equal(t, "mime", versions[0]["raw_format"])
+		_, err := time.Parse(time.RFC3339, versions[0]["replaced_at"])
+		assert.NoError(t, err)
+	}
+}
+
 func TestHandleGetMessage(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
@@ -4763,6 +4790,7 @@ func TestHandleGetMessage(t *testing.T) {
 	mock.messages[0].ReplyToMessageID = new(int64(41))
 	mock.messages[0].RelatedMessageID = new(int64(43))
 	mock.messages[0].ConversationTitle = "Team chat"
+	mock.messages[0].RawVersions = []store.MessageRawVersion{{RawFormat: "mime", ReplacedAt: time.Unix(42, 0).UTC()}}
 	mock.messages[0].HiddenTextPresent = true
 
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/messages/1", nil)
@@ -4780,6 +4808,7 @@ func TestHandleGetMessage(t *testing.T) {
 	assert.Equal(new(int64(43)), resp.RelatedMessageID)
 	assert.Equal("Test Subject", resp.Subject, "subject")
 	assert.Equal("Team chat", resp.ConversationTitle, "conversation title")
+	assert.Equal(mock.messages[0].RawVersions, resp.RawVersions)
 	assert.Equal("This is the full message body text.", resp.Body, "body")
 	assert.True(resp.HiddenTextPresent)
 }
@@ -5909,6 +5938,7 @@ func TestHandleGmailIDsByFilterResolvesSearchAndFilterTogether(t *testing.T) {
 		},
 	}
 	srv := newTestServerWithEngine(t, engine)
+	srv.ftsIndexComplete.Store(true)
 
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/messages/gmail-ids?sender=alice@example.com&q=invoice&search_mode=deep", nil)
 	w := httptest.NewRecorder()
@@ -6004,6 +6034,7 @@ func TestHandleGmailIDsByFilterResolvesDisplayedAggregateSearch(t *testing.T) {
 		},
 	}
 	srv := newTestServerWithEngine(t, engine)
+	srv.ftsIndexComplete.Store(true)
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet,
 		"/api/v1/messages/gmail-ids?sender=alice@example.com&q=invoice&search_mode=aggregate&view_type=senders&aggregate_key=alice@example.com", nil)
 	w := httptest.NewRecorder()
@@ -10151,5 +10182,33 @@ func TestHandleCLIExactSource(t *testing.T) {
 		}
 		assert.Equal(t, http.StatusBadRequest, get("source_id=0").Code)
 		assert.Equal(t, http.StatusBadRequest, get("source_id=1&account=alice").Code)
+	}
+}
+
+func TestHandleGmailIDsByFilterRefusesIndexRebuiltDuringSearch(t *testing.T) {
+	t.Parallel()
+	var srv *Server
+	targets := []query.DeletionTarget{{MessageID: 1, SourceID: 1, SourceType: "gmail", SourceIdentifier: "user@example.com", SourceMessageID: "gm-1"}}
+	engine := &querytest.MockEngine{
+		GetDeletionTargetsBySearchFunc: func(context.Context, *search.Query, query.MessageFilter, query.DeletionSearchMode) ([]query.DeletionTarget, error) {
+			srv.ftsRebuildGen.Add(2) // a whole rebuild ran while the search did
+			return targets, nil
+		},
+		GetDeletionTargetsByAggregateSearchFunc: func(context.Context, string, query.MessageFilter, query.ViewType, string) ([]query.DeletionTarget, error) {
+			srv.ftsRebuildGen.Add(2)
+			return targets, nil
+		},
+	}
+	srv = newTestServerWithEngine(t, engine)
+	srv.ftsIndexComplete.Store(true)
+	for mode, want := range map[string]int{
+		"deep": http.StatusConflict, "aggregate&view_type=senders&aggregate_key=a%40example.com": http.StatusConflict, "fast": http.StatusOK,
+	} {
+		w := httptest.NewRecorder()
+		srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/messages/gmail-ids?q=-invoice&search_mode="+mode, nil))
+		assert.Equal(t, want, w.Code, "%s: %s", mode, w.Body.String())
+		if want == http.StatusConflict {
+			assert.Contains(t, w.Body.String(), "search_index_incomplete")
+		}
 	}
 }

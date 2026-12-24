@@ -1086,6 +1086,7 @@ type exportAttachmentResponse struct {
 	Path     string `json:"path"`
 	Filename string `json:"filename"`
 	Size     int64  `json:"size"`
+	Warning  string `json:"warning,omitempty"`
 }
 
 type stageDeletionResponse struct {

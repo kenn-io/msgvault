@@ -40,7 +40,7 @@ const (
 )
 
 type ExploreFilter struct {
-	Dimension string   `json:"dimension" enum:"source,participant,domain,message_type,kind,mailing_list,after,before,deletion,identity,account,inbox_state,read_state"`
+	Dimension string   `json:"dimension" enum:"source,participant,domain,message_type,kind,mailing_list,after,before,deletion,identity,account,inbox_state,read_state,conversation_scope"`
 	Values    []string `json:"values" minItems:"1"`
 }
 
@@ -380,6 +380,7 @@ func (s *Server) handleExploreWithScope(w http.ResponseWriter, r *http.Request, 
 		}
 	}
 	prepared.query.Search = searchSpec
+	prepared.query.CollectScopeCounts = savedViewScopeCollector(w, request.Cursor, searchSpec)
 	if scope != nil {
 		prepared.query.SentOnly = true
 		prepared.query.PersonInteractionsOnly = scope.Dimension == exploreFilterParticipant
@@ -652,8 +653,11 @@ func (s *Server) handleExploreGroups(w http.ResponseWriter, r *http.Request) {
 	}
 	groupingStarted := time.Now()
 	result, err := analyzer.ExploreGroups(r.Context(), query.ExploreGroupRequest{
-		Explore: query.ExploreRequest{Context: ctx, Search: searchSpec, SentOnly: request.SentOnly}, Dimension: string(dimension),
-		GroupKey: request.GroupKey, Timezone: request.Timezone, Sort: sortSpec,
+		Explore: query.ExploreRequest{
+			Context: ctx, Search: searchSpec, SentOnly: request.SentOnly,
+			CollectScopeCounts: savedViewScopeCollector(w, request.Cursor, searchSpec),
+		},
+		Dimension: string(dimension), GroupKey: request.GroupKey, Timezone: request.Timezone, Sort: sortSpec,
 		Page: query.PageSpec{Limit: request.Limit, Offset: offset},
 	})
 	addExploreTiming(w, "grouping", time.Since(groupingStarted))
@@ -1172,6 +1176,11 @@ func exploreContext(filters []ExploreFilter) (query.Context, error) {
 				return result, err
 			}
 			result.AccountScopes = append(result.AccountScopes, scope)
+		case explorecatalog.FilterConversationScope:
+			result.ConversationScope, err = explorecatalog.ParseConversationScope(filter.Values)
+			if err != nil {
+				return result, err
+			}
 		case exploreFilterSource:
 			ids := make([]int64, len(filter.Values))
 			for i, value := range filter.Values {
@@ -1542,6 +1551,15 @@ func (s *Server) resolvePagedExploreSearch(
 }
 
 func (s *Server) resolveExploreSearch(ctx context.Context, w http.ResponseWriter, request ExploreHTTPRequest) (query.SearchSpec, string, bool) {
+	return s.resolveExploreSearchWith(ctx, w, request, false)
+}
+
+// resolveExploreSearchWith resolves a request's search. With requireIndex, a
+// text search fails when the full-text index cannot answer it, instead of
+// matching subjects and snippets only.
+func (s *Server) resolveExploreSearchWith(
+	ctx context.Context, w http.ResponseWriter, request ExploreHTTPRequest, requireIndex bool,
+) (query.SearchSpec, string, bool) {
 	if request.SearchMode == "" {
 		return query.SearchSpec{}, "", true
 	}
@@ -1551,7 +1569,7 @@ func (s *Server) resolveExploreSearch(ctx context.Context, w http.ResponseWriter
 		return query.SearchSpec{}, "", false
 	}
 	if request.SearchMode == exploreSearchModeSemantic || request.SearchMode == exploreSearchModeHybrid {
-		return s.resolveExploreVectorSearch(ctx, w, request)
+		return s.resolveExploreVectorSearch(ctx, w, request, requireIndex)
 	}
 	if request.SearchMode != exploreSearchModeFullText {
 		writeError(w, http.StatusBadRequest, "invalid_search_mode", "search_mode must be full_text, semantic, or hybrid")
@@ -1586,7 +1604,11 @@ func (s *Server) resolveExploreSearch(ctx context.Context, w http.ResponseWriter
 	var reportedTotal int64
 	if matchable {
 		started := time.Now()
-		ids, reportedTotal, err = s.store.SearchMessageIDsQueryContext(ctx, parsed, candidateCap)
+		searchIDs := s.store.SearchMessageIDsQueryContext
+		if requireIndex && parsed.HasAnyTextTerms() {
+			searchIDs = s.store.SearchMessageIDsFTSContext
+		}
+		ids, reportedTotal, err = searchIDs(ctx, parsed, candidateCap)
 		addExploreTiming(w, "lexical", time.Since(started))
 		if err != nil {
 			if s.writeIfContextError(w, err) {
@@ -1610,26 +1632,9 @@ func (s *Server) resolveExploreSearch(ctx context.Context, w http.ResponseWriter
 	}, "", true
 }
 
-// applyLexicalFilterPushdown narrows the parsed search query with the
-// request filters the candidate resolvers evaluate natively — source,
-// message_type, mailing_list, after, and before — so the bounded candidate
-// cap applies
-// to the filtered population instead of truncating it before the filters
-// run. Both resolvers share it: the lexical resolver pushes the narrowed
-// query into SQLite FTS5, and the vector resolver builds its backend
-// filter from the narrowed query so semantic and hybrid candidates obey
-// identical intersection semantics. Participant, domain, and deletion
-// filters stay DuckDB-side: they need junction or derived data the
-// resolvers do not model, and re-applying every filter analytically keeps
-// deferred dimensions correct (pushdown only shrinks the candidate set,
-// never widens results).
-//
-// Pushed dimensions intersect with any equivalent operator already present
-// in the query text (in:, message_type:, list:, after:, before:). The candidate
-// set therefore never grows beyond what the parsed query alone would match. The
-// returned bool is false when such an intersection is empty, meaning the
-// combined predicate can match no messages and the resolver should skip
-// the index entirely.
+// applyLexicalFilterPushdown intersects supported filters with query operators
+// before the lexical and vector candidate caps. All filters still apply in
+// the analytical query. An empty intersection lets us skip the index.
 func applyLexicalFilterPushdown(parsed *search.Query, filters query.Context) bool {
 	parsed.AccountScopes = append(parsed.AccountScopes, search.CloneAccountScopes(filters.AccountScopes)...)
 	if len(filters.SourceIDs) > 0 {
@@ -1644,6 +1649,7 @@ func applyLexicalFilterPushdown(parsed *search.Query, filters query.Context) boo
 			}
 		}
 	}
+	parsed.ConversationScope = filters.ConversationScope
 	if len(filters.MessageTypes) > 0 {
 		// The parser lowercases message_type: values and stored types are
 		// lowercase, so lowercased filter values intersect exactly.
@@ -1685,7 +1691,10 @@ func requireCompleteCandidatePool(w http.ResponseWriter, spec query.SearchSpec) 
 	return false
 }
 
-func (s *Server) resolveExploreVectorSearch(ctx context.Context, w http.ResponseWriter, request ExploreHTTPRequest) (query.SearchSpec, string, bool) {
+func (s *Server) resolveExploreVectorSearch(
+	ctx context.Context, w http.ResponseWriter, request ExploreHTTPRequest, requireIndex bool,
+) (query.SearchSpec, string, bool) {
+	indexIntact := s.watchSearchIndex()
 	// Gate BEFORE the snapshot branch: a cached candidate snapshot would
 	// otherwise keep serving a wrongly-scoped index after scope drift
 	// without touching any fingerprint check at all.
@@ -1702,6 +1711,10 @@ func (s *Server) resolveExploreVectorSearch(ctx context.Context, w http.Response
 		snapshot, ok := state.snapshot(request.CandidateSnapshotID, requestHash)
 		if !ok {
 			writeError(w, http.StatusConflict, "candidate_snapshot_expired", "The semantic candidate snapshot is missing, expired, or belongs to another predicate")
+			return query.SearchSpec{}, "", false
+		}
+		if requireIndex && !snapshot.IndexComplete {
+			writeError(w, http.StatusConflict, "candidate_snapshot_expired", "The search ran before the full-text index was complete, so excluded words may have been missed; run the search again")
 			return query.SearchSpec{}, "", false
 		}
 		// A snapshot pins the generation its candidates were drawn from, so
@@ -1859,6 +1872,7 @@ func (s *Server) resolveExploreVectorSearch(ctx context.Context, w http.Response
 	snapshotID := state.issueSnapshot(exploreCandidateSnapshot{
 		RequestHash: requestHash, IDs: ids, LexicalIDs: lexicalSpec.CandidateMessageIDs, Hits: snapshotHits,
 		Generation: int64(meta.Generation.ID), LexicalRevision: lexicalRevision, PoolSaturated: poolSaturated,
+		IndexComplete: indexIntact(),
 	})
 	generation := int64(meta.Generation.ID)
 	spec := query.SearchSpec{Mode: query.SearchSemantic, Query: request.Query, CandidateMessageIDs: ids, VectorGeneration: &generation, CandidatePoolSaturated: poolSaturated}
@@ -1909,6 +1923,8 @@ func (s *Server) resolveEmptyVectorCandidates(
 		RequestHash: requestHash, IDs: ids, LexicalIDs: lexicalSpec.CandidateMessageIDs,
 		Hits: make([]exploreCandidateHit, 0), Generation: generation,
 		LexicalRevision: lexicalRevision, PoolSaturated: lexicalSpec.CandidatePoolSaturated,
+		// No message matches these filters, so the index left nothing out.
+		IndexComplete: true,
 	})
 	spec := query.SearchSpec{
 		Mode: query.SearchSemantic, Query: request.Query, CandidateMessageIDs: ids,

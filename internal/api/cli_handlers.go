@@ -887,6 +887,7 @@ type cliMessageResponse struct {
 
 	ImportedRecords  []mailrecords.ImportedRecord `json:"imported_records,omitempty"`
 	LinkedMessageIDs []int64                      `json:"linked_message_ids,omitempty"`
+	RawVersions      []store.MessageRawVersion    `json:"raw_versions,omitempty" doc:"Earlier raw payloads replaced by later writes, oldest first"`
 
 	SenderAuth           *senderauth.Verdict       `json:"sender_auth,omitempty"`
 	ReplyToMessageID     *int64                    `json:"reply_to_message_id,omitempty"`
@@ -1444,6 +1445,10 @@ func (s *Server) handleCLIRun(w http.ResponseWriter, r *http.Request) {
 		}
 		req.Grant = auth.Grant
 	}
+	if flag := clirun.DaemonFlagIn(req.Args); flag != "" {
+		writeError(w, http.StatusBadRequest, "invalid_args", flag+" is set by the daemon and is not accepted through the daemon CLI runner")
+		return
+	}
 	if cliRunArgsContainFlag(req.Args, "grant-decided") {
 		writeError(w, http.StatusBadRequest, "invalid_args", "--grant-decided is not accepted through the daemon CLI runner")
 		return
@@ -1457,13 +1462,21 @@ func (s *Server) handleCLIRun(w http.ResponseWriter, r *http.Request) {
 			"--watch is not accepted through the daemon CLI runner; poll GET /api/v1/embeddings/status instead")
 		return
 	}
+	needsOwnerProof := clirun.NeedsOwnerProof(req.Args)
+	ownerProven := false
 	if proof := r.Header.Get(apiprotocol.DaemonRuntimeTokenHeader); proof != "" {
-		if req.Args[0] != "add-account" || s.shutdownToken == "" ||
+		if req.Args[0] != "add-account" && !needsOwnerProof || s.shutdownToken == "" ||
 			subtle.ConstantTimeCompare([]byte(proof), []byte(s.shutdownToken)) != 1 {
 			writeError(w, http.StatusBadRequest, "invalid_grant_preflight", "grant preflight proof is invalid")
 			return
 		}
-		req.GrantDecided = true
+		ownerProven = true
+		req.GrantDecided = req.Args[0] == "add-account"
+	}
+	if needsOwnerProof && !ownerProven && auth.Mode == AuthModeLoopback {
+		writeError(w, http.StatusForbidden, "owner_proof_required",
+			"--"+clirun.InlineCLIPathFlag+" chooses a program for the daemon to run. Run the command with msgvault on the daemon host, or set a server API key and use that.")
+		return
 	}
 	for name := range req.Env {
 		if !s.cliRunEnvAllowedForCommand(req.Args, name) {
@@ -1708,6 +1721,10 @@ func (s *Server) handleCLICreateDeletionManifest(w http.ResponseWriter, r *http.
 		return
 	}
 	if err := saver.SaveCLIDeletionManifest(r.Context(), &manifest); err != nil {
+		if errors.Is(err, store.ErrIMAPMembershipNotCurrent) {
+			writeError(w, http.StatusConflict, "mailbox_not_synced", err.Error())
+			return
+		}
 		s.logger.Error("failed to save CLI deletion manifest", "id", manifest.ID, "error", err)
 		writeError(w, http.StatusInternalServerError, "save_deletion_manifest_failed", "Failed to save deletion manifest")
 		return
@@ -1786,6 +1803,11 @@ func cliRunCommandAllowed(args []string) bool {
 	// Internal subprocess commands are callable only by their owning public
 	// command on the daemon host, never through the generic HTTP runner.
 	if len(args) > 1 && strings.HasPrefix(args[1], "__") {
+		return false
+	}
+	// Flags can come before a subcommand, so the first check can miss one. No
+	// embeddings command takes an argument like this.
+	if args[0] == "embeddings" && slices.ContainsFunc(args, func(arg string) bool { return strings.HasPrefix(arg, "__") }) {
 		return false
 	}
 	if IsCLIRunMessageSend(args) || IsCLIRunDraftCreate(args) {
@@ -3612,10 +3634,15 @@ func (s *Server) handleCLIMessage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, cliErrorMessageNotFound, "Message not found")
 		return
 	}
+	if s.refuseCalendarEvent(w, r, msg.MessageType) {
+		return
+	}
 
 	from := soleFromEmail(msg.From)
 	s.fillSenders(r.Context(), []senderRow{{msg.ID, msg.SourceID, msg.MessageType, from, &msg.SenderAuth, &msg.Readout}})
-	s.maskMessageDetail(r, msg)
+	if !s.maskMessageDetail(w, r, msg) {
+		return
+	}
 	writeJSON(w, http.StatusOK, cliMessageResponseFromQuery(msg))
 }
 
@@ -3832,6 +3859,7 @@ func cliMessageResponseFromQuery(msg *query.MessageDetail) cliMessageResponse {
 		ImportedRecords:      msg.ImportedRecords,
 		LinkedMessageIDs:     msg.LinkedMessageIDs,
 		ReplyToMessageID:     msg.ReplyToMessageID,
+		RawVersions:          msg.RawVersions,
 		RelatedMessageID:     msg.RelatedMessageID,
 		Snippet:              msg.Snippet,
 		SentAt:               msg.SentAt,

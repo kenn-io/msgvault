@@ -369,7 +369,7 @@ func (e *SQLiteEngine) ListThread(ctx context.Context, q ThreadQuery) (*ThreadPa
 	}
 
 	statement := `
-		SELECT m.id, COALESCE(m.message_type,''), COALESCE(m.source_message_id, ''), COALESCE(m.subject, ''), m.sent_at,
+		SELECT m.id, COALESCE(m.source_message_id, ''), COALESCE(m.message_type, ''), COALESCE(m.subject, ''), m.sent_at,
 		       COALESCE(m.attachment_count, 0), m.deleted_from_source_at,
 		       CASE WHEN EXISTS (
 		           SELECT 1 FROM message_raw mr
@@ -394,7 +394,7 @@ func (e *SQLiteEngine) ListThread(ctx context.Context, q ThreadQuery) (*ThreadPa
 		var msg ThreadMessage
 		var sentAt, deletedAt sql.NullTime
 		var hasRaw int
-		if err := rows.Scan(&msg.ID, &msg.MessageType, &msg.SourceMessageID, &msg.Subject, &sentAt,
+		if err := rows.Scan(&msg.ID, &msg.SourceMessageID, &msg.MessageType, &msg.Subject, &sentAt,
 			&msg.AttachmentCount, &deletedAt, &hasRaw); err != nil {
 			return nil, fmt.Errorf("scan thread message: %w", err)
 		}

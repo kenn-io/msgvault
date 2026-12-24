@@ -16,6 +16,10 @@ import (
 // ErrRestorePermissionsConflict means an omitted entry cannot safely retain its access.
 var ErrRestorePermissionsConflict = errors.New("restored token permissions conflict with an omitted entry")
 
+// SecureRestoredFile lets only the current user open a restored file that is not
+// in the token directory.
+func SecureRestoredFile(path string) error { return secureFileACL(path) }
+
 // SecureRestored protects snapshot-selected token files while preserving omitted entries.
 func SecureRestored(dir string, restored []string) error {
 	if len(restored) == 0 {

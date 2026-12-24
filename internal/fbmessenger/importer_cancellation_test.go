@@ -2,6 +2,7 @@ package fbmessenger
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -246,6 +247,89 @@ func TestImportDYI_ResumeMidThreadCountsOnce(t *testing.T) {
 			assert.Equal(int64(4), resumed.MessagesProcessed)
 			assert.Equal(int64(4), resumed.MessagesAdded)
 			assert.Equal(4, countMessages(t, st, ""), "the limit must leave room for every message")
+		})
+	}
+}
+
+// A saved position is only usable while the threads before it are the ones the
+// interrupted import read. Once they change, it points at a different thread, and
+// resuming there would skip threads nothing has read.
+//
+// Not parallel: it replaces the process-wide slog default and SQL log options.
+func TestImportDYI_ResumeAfterThreadListChanges(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		interruptedAt int // the thread being read when the import stops
+		threads       int
+		remove, add   string
+		wantResumed   bool
+		wantRead      int
+		wantStored    []string
+	}{
+		{
+			name:    "first of two threads removed",
+			threads: 2, interruptedAt: 1, remove: "thread_00_OK",
+			wantRead:   1,
+			wantStored: []string{"hello from 0", "hello from 1"},
+		},
+		{
+			name:    "earlier thread removed from a longer list",
+			threads: 4, interruptedAt: 2, remove: "thread_00_OK",
+			wantRead:   3,
+			wantStored: []string{"hello from 0", "hello from 1", "hello from 2", "hello from 3"},
+		},
+		{
+			name:    "thread added before the position",
+			threads: 3, interruptedAt: 2, add: "thread_00_NEW",
+			wantRead:   4,
+			wantStored: []string{"hello from 0", "hello from 1", "hello from 2", "added"},
+		},
+		{
+			name:    "thread added after the position",
+			threads: 3, interruptedAt: 1, add: "thread_02_NEW",
+			wantResumed: true,
+			wantRead:    3,
+			wantStored:  []string{"hello from 0", "hello from 1", "hello from 2", "added"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert, require := assert.New(t), require.New(t)
+			st := testutil.NewTestStore(t)
+			root := writeMultiThreadFixture(t, tc.threads)
+			inbox := filepath.Join(root, "your_activity_across_facebook/messages/inbox")
+
+			queryCtx := context.WithoutCancel(t.Context())
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			// The conversation is created before any of its messages.
+			canceled := testutil.CancelAfterCommit(t, cancel, func() bool {
+				var n int
+				require.NoError(st.DB().QueryRowContext(queryCtx, st.Rebind(
+					`SELECT COUNT(*) FROM conversations WHERE source_conversation_id = ?`),
+					fmt.Sprintf("inbox/thread_%02d_OK", tc.interruptedAt)).Scan(&n))
+				return n > 0
+			})
+			_, err := ImportDYI(ctx, st, ImportOptions{
+				Me: "test.user@facebook.messenger", RootDir: root, AttachmentsDir: t.TempDir(),
+			})
+			require.ErrorIs(err, context.Canceled)
+			require.True(canceled())
+			require.Len(storedBodies(t, st), tc.interruptedAt, "the interrupted thread must be unread")
+
+			if tc.remove != "" {
+				require.NoError(os.RemoveAll(filepath.Join(inbox, tc.remove)))
+			}
+			if tc.add != "" {
+				dir := filepath.Join(inbox, tc.add)
+				require.NoError(os.Mkdir(dir, 0o755))
+				writeMessengerFile(t, dir, messengerJSON(
+					`{"sender_name":"Alice","timestamp_ms":1700000000000,"content":"added"}`))
+			}
+
+			summary := importFixture(t, st, root)
+			assert.Equal(tc.wantResumed, summary.WasResumed)
+			assert.Equal(tc.wantRead, summary.ThreadsProcessed)
+			assert.Equal(tc.wantStored, storedBodies(t, st))
 		})
 	}
 }
