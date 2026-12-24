@@ -13,7 +13,7 @@ Over time, an archive gathers overlapping sources such as a current Gmail sync, 
 Detection runs in two passes:
 
 1. **Message-ID pass.** msgvault groups messages by their RFC 822 `Message-ID` header, so each distinct ID forms one duplicate group. This pass is the default and works reliably for email. Different emails can share an ID, because the sender chooses it and some scanners use one ID for everything. msgvault keeps such emails apart, as described below.
-2. **Content-hash pass.** When you pass `--content-hash`, msgvault also groups messages by a normalized hash of their raw MIME content. This catches duplicates whose `Message-ID` headers were stripped or rewritten in transit, as well as messages that never had a `Message-ID`.
+2. **Content-hash pass.** When you pass `--content-hash`, msgvault also groups messages by a normalized hash of their raw MIME content. This catches duplicates whose `Message-ID` headers were stripped or rewritten in transit, as well as messages that never had a `Message-ID`. Line breaks at the end of a message do not count, because some mail files add them.
 
 Messages with the same `Message-ID` count as copies of one email unless their content contradicts:
 

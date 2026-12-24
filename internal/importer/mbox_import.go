@@ -766,13 +766,17 @@ func ImportMbox(
 		// - rawHash: sha256(raw MIME), used for thread fallback and dedup
 		// - sourceMsgID: mbox-{rawHash}-{seq}, or the key already stored for
 		//   the same bytes, so reordered or extended exports skip known mail.
+		// Earlier versions archived the entry's blank line, so mail they
+		// imported or left half-saved keeps the hash that includes it.
 		msgSeq++
-		sum := sha256.Sum256(msg.Raw)
-		rawHash := hex.EncodeToString(sum[:])
+		h := sha256.New()
+		_, _ = h.Write(msg.Raw)
+		rawHash := hex.EncodeToString(h.Sum(nil))
+		_, _ = h.Write([]byte(msg.Terminator))
+		oldHash := hex.EncodeToString(h.Sum(nil))
 		nextOffset := r.NextFromOffset()
-		sourceMsgID := store.MboxMessageKey(rawHash, msgSeq)
 		for _, p := range pending {
-			if p.RawHash == rawHash {
+			if p.RawHash == rawHash || p.RawHash == oldHash {
 				if flushPending() {
 					return summary, runErr
 				}
@@ -780,6 +784,12 @@ func ImportMbox(
 			}
 		}
 		storedKey, err := st.MboxKeyByHash(ctx, src.ID, rawHash)
+		if err == nil && storedKey == "" && oldHash != rawHash {
+			storedKey, err = st.MboxKeyByHash(ctx, src.ID, oldHash)
+			if _, saving := savingHere[oldHash]; saving || storedKey != "" {
+				rawHash = oldHash
+			}
+		}
 		if err != nil {
 			if errors.Is(err, context.Canceled) && ctx.Err() != nil {
 				stopCancelled()
@@ -791,9 +801,7 @@ func ImportMbox(
 			log.Warn("failed to resolve mbox message ID", "error", err)
 			continue
 		}
-		if storedKey != "" {
-			sourceMsgID = storedKey
-		}
+		sourceMsgID := cmp.Or(storedKey, store.MboxMessageKey(rawHash, msgSeq))
 		pending = append(pending, pendingMboxMessage{
 			Msg:        msg,
 			RawHash:    rawHash,

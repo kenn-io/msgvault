@@ -636,6 +636,50 @@ func TestEngine_ContentHashFallbackFindsNormalizedDuplicates(t *testing.T) {
 	require.Equal("normalized-hash", report.Groups[0].KeyType, "keyType")
 }
 
+func TestEngine_ContentHashMatchesMaildirAndMboxCopies(t *testing.T) {
+	const message = "From: sender@example.com\nTo: test@example.com\nSubject: No Message-ID\nDate: Mon, 1 Jan 2024 12:00:00 +0000\n\nSee you at noon.\n"
+	const separator = "From sender@example.com Mon Jan 1 12:00:00 2024\n"
+	st := testutil.NewTestStore(t)
+	dir := t.TempDir()
+	maildir, mboxPath := filepath.Join(dir, "mail"), filepath.Join(dir, "mail.mbox")
+	email.Maildir(t, maildir)
+	require.NoError(t, os.WriteFile(filepath.Join(maildir, "new", "one"), []byte(message), 0o600))
+	require.NoError(t, os.WriteFile(mboxPath, []byte(separator+message+"\n"+separator+"Subject: Other\n\nOther mail.\n\n"), 0o600))
+
+	fromMaildir, err := importer.ImportMaildir(t.Context(), st, maildir, importer.MaildirImportOptions{Identifier: "test@example.com"})
+	require.NoError(t, err)
+	fromMbox, err := importer.ImportMbox(t.Context(), st, mboxPath, importer.MboxImportOptions{Identifier: "test@example.com"})
+	require.NoError(t, err)
+	require.EqualValues(t, 1, fromMaildir.MessagesAdded)
+	require.EqualValues(t, 2, fromMbox.MessagesAdded)
+
+	var mboxCopy int64
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(
+		`SELECT id FROM messages WHERE source_id = ? AND subject = 'No Message-ID'`), fromMbox.SourceID).Scan(&mboxCopy))
+	raw, err := st.GetMessageRaw(mboxCopy)
+	require.NoError(t, err)
+	assert.Equal(t, message, string(raw), "the archived mbox copy is the original message")
+
+	scan := func() *dedup.Report {
+		t.Helper()
+		report, err := dedup.NewEngine(st, dedup.Config{
+			AccountSourceIDs:    []int64{fromMaildir.SourceID, fromMbox.SourceID},
+			ContentHashFallback: true,
+		}, nil).Scan(t.Context())
+		require.NoError(t, err)
+		return report
+	}
+	report := scan()
+	assert.Equal(t, 1, report.ContentHashGroups)
+	assert.Equal(t, 1, report.DuplicateMessages)
+
+	// Earlier versions archived the blank line that ends the mbox entry.
+	require.NoError(t, st.UpsertMessageRaw(mboxCopy, []byte(message+"\n")))
+	report = scan()
+	assert.Equal(t, 1, report.ContentHashGroups)
+	assert.Equal(t, 1, report.DuplicateMessages)
+}
+
 func TestEngine_ContentHashPrefersAttachmentCompleteCopy(t *testing.T) {
 	require := require.New(t)
 	f := storetest.New(t)

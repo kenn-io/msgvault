@@ -94,6 +94,21 @@ func TestNormalizeRawMIME_DeterministicOutput(t *testing.T) {
 	assert.Equal(t, hash1, hash2, "same message with different transport headers produced different hashes")
 }
 
+func TestContentHash_IgnoresLineBreaksAtEnd(t *testing.T) {
+	const message = "From: a@example.com\nSubject: Note\n\nFirst\n\nLast"
+	want := msgmime.ContentHash([]byte(message + "\n"))
+	for _, end := range []string{"", "\n\n", "\n\n\n", "\r\n\r\n"} {
+		assert.Equal(t, want, msgmime.ContentHash([]byte(message+end)), "message ending in %q", end)
+	}
+	for _, other := range []string{
+		"From: a@example.com\nSubject: Note\n\nFirst\nLast\n",
+		"From: a@example.com\nSubject: Note\n\nFirst\n\nLast \n",
+		"From: a@example.com\nSubject: Note\n\n\nFirst\n\nLast\n",
+	} {
+		assert.NotEqual(t, want, msgmime.ContentHash([]byte(other)), "message %q", other)
+	}
+}
+
 func TestContentHashConflictsWithMessageIDGroup(t *testing.T) {
 	tests := []struct {
 		name      string

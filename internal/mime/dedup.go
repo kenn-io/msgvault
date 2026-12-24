@@ -95,8 +95,10 @@ func NormalizeRawMIME(raw []byte) []byte {
 }
 
 // ContentHash hashes decoded MIME using the same rules as deduplication.
+// Line breaks at the end do not count: mail files add their own, and archived
+// mbox mail may include the blank line that ended its entry.
 func ContentHash(raw []byte) string {
-	h := sha256.Sum256(NormalizeRawMIME(raw))
+	h := sha256.Sum256(bytes.TrimRight(NormalizeRawMIME(raw), "\r\n"))
 	return hex.EncodeToString(h[:])
 }
 

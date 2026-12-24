@@ -1043,6 +1043,104 @@ func TestImportMbox_ReorderedExportAddsNoDuplicates(t *testing.T) {
 	assert.Equal(t, 3, count)
 }
 
+// Earlier versions archived the blank line that ends an mbox entry, so their
+// keys and saving markers hash it too.
+func TestImportMbox_RecognizesMailArchivedWithEntryBlankLine(t *testing.T) {
+	const separator = "From a@example.com Mon Jan 1 12:00:00 2024"
+	for _, eol := range []string{"\n", "\r\n"} {
+		message := strings.ReplaceAll("From: a@example.com\nSubject: Old\n\nOld mail.\n", "\n", eol)
+		sum := sha256.Sum256([]byte(message + eol))
+		oldHash := hex.EncodeToString(sum[:])
+		oldKey := "mbox-" + oldHash + "-1"
+		entry := separator + eol + message + eol
+		newEntry := separator + eol + "Subject: New" + eol + eol + "New mail." + eol + eol
+		for _, tc := range []struct {
+			name                    string
+			archived, raw, marker   bool
+			added, updated, skipped int64
+		}{
+			{name: "archived", archived: true, raw: true, added: 1, skipped: 2},
+			{name: "archived without raw MIME", archived: true, added: 1, updated: 1, skipped: 1},
+			{name: "interrupted while saving", archived: true, raw: true, marker: true, added: 1, updated: 1, skipped: 1},
+			{name: "interrupted before saving", marker: true, added: 2, skipped: 1},
+		} {
+			t.Run(fmt.Sprintf("%s %q", tc.name, eol), func(t *testing.T) {
+				require, assert := require.New(t), assert.New(t)
+				st := testutil.NewTestStore(t)
+				path := filepath.Join(t.TempDir(), "export.mbox")
+				src, err := st.GetOrCreateSource("mbox", "me@example.com")
+				require.NoError(err)
+				var oldConversation int64
+				if tc.archived {
+					require.NoError(ingestRawEmail(t.Context(), st, src.ID, "me@example.com", "", nil, oldKey, oldHash,
+						&mbox.Message{FromLine: separator, Raw: []byte(message + eol)}, slog.New(slog.DiscardHandler)))
+					require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT conversation_id FROM messages`).Scan(&oldConversation))
+				}
+				if tc.archived && !tc.raw {
+					_, err = st.DB().ExecContext(t.Context(), `DELETE FROM message_raw`)
+					require.NoError(err)
+				}
+				if tc.marker {
+					run, err := st.StartSync(src.ID, "import-mbox")
+					require.NoError(err)
+					require.NoError(st.RecordSyncRunItem(store.SyncRunItem{
+						SyncRunID: run, SourceMessageID: `mbox:"old.mbox"#1#` + oldHash + "#saving",
+						Phase: "ingest", Status: store.SyncRunItemStatusError, ErrorKind: "mbox_ingest",
+					}))
+					require.NoError(st.FailSync(run, "interrupted"))
+				}
+				importFile := func() *MboxImportSummary {
+					t.Helper()
+					summary, err := ImportMbox(t.Context(), st, path, MboxImportOptions{Identifier: "me@example.com"})
+					require.NoError(err)
+					require.Zero(summary.Errors)
+					return summary
+				}
+
+				// The old mail is listed twice, after mail that is new.
+				require.NoError(os.WriteFile(path, []byte(newEntry+entry+entry), 0o600))
+				summary := importFile()
+				assert.Equal(tc.added, summary.MessagesAdded, "added")
+				assert.Equal(tc.updated, summary.MessagesUpdated, "updated")
+				assert.Equal(tc.skipped, summary.MessagesSkipped, "skipped")
+
+				var count int
+				require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&count))
+				assert.Equal(2, count)
+				if tc.archived {
+					var key string
+					var conversation int64
+					require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT source_message_id, conversation_id FROM messages WHERE subject = 'Old'`).Scan(&key, &conversation))
+					assert.Equal(oldKey, key)
+					assert.Equal(oldConversation, conversation)
+				}
+				unresolved, err := st.SummarizeUnresolved(t.Context(), src.ID)
+				require.NoError(err)
+				assert.Zero(unresolved.Messages)
+
+				summary = importFile()
+				assert.Zero(summary.MessagesAdded, "added by a second import")
+				assert.EqualValues(3, summary.MessagesSkipped, "skipped by a second import")
+			})
+		}
+	}
+}
+
+// A mail program adds the blank line after the last entry only when it appends
+// the next message.
+func TestImportMbox_AppendingAfterLastEntryAddsOnlyNewMail(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	path := filepath.Join(t.TempDir(), "mail.mbox")
+	const first = "From a@example.com Mon Jan 1 12:00:00 2024\nSubject: First\n\nFirst mail.\n"
+	const second = "From a@example.com Mon Jan 1 12:00:01 2024\nSubject: Second\n\nSecond mail.\n"
+	for _, data := range []string{first, first + "\n" + second} {
+		require.NoError(t, os.WriteFile(path, []byte(data), 0o600))
+		summary, err := ImportMbox(t.Context(), st, path, MboxImportOptions{Identifier: "me@example.com"})
+		require.NoError(t, err)
+		assert.EqualValues(t, 1, summary.MessagesAdded)
+	}
+}
+
 func TestImportMbox_UnresolvedFailuresSettleOnRerun(t *testing.T) {
 	testutil.SkipIfPostgres(t, "SQLite fixtures require SQLite")
 	require := require.New(t)

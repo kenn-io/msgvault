@@ -1828,9 +1828,10 @@ func (e *Engine) formatDetectionMethodology(sb *strings.Builder) {
 	sb.WriteString(" Every remaining message with stored MIME is then compared via\n")
 	sb.WriteString("  a normalized raw-MIME hash that strips transport headers such as\n")
 	sb.WriteString("  Received, Delivered-To, X-Gmail-Labels, and DKIM/ARC traces.\n")
-	sb.WriteString("  The hash is byte-sensitive below the header boundary, so two\n")
-	sb.WriteString("  messages whose bodies differ only in line-ending style (CRLF vs LF)\n")
-	sb.WriteString("  will not match via content-hash.\n\n")
+	sb.WriteString("  Line breaks at the end of a message are ignored. Otherwise the hash\n")
+	sb.WriteString("  is byte-sensitive below the header boundary, so two messages whose\n")
+	sb.WriteString("  bodies differ only in line-ending style (CRLF vs LF) will not match\n")
+	sb.WriteString("  via content-hash.\n\n")
 }
 
 func (e *Engine) formatSurvivorMethodology(sb *strings.Builder) {
