@@ -786,7 +786,7 @@ func persistChatQuestion(t *testing.T, f *storetest.Fixture, provider, replyBody
 	return question, reply
 }
 
-func addChatQuestion(t *testing.T, f *storetest.Fixture, id, kind string, outgoing bool, metadata string) int64 {
+func addChatQuestion(t *testing.T, f *storetest.Fixture, id string, outgoing bool, metadata string) int64 {
 	t.Helper()
 	require := require.New(t)
 
@@ -804,7 +804,7 @@ func addChatQuestion(t *testing.T, f *storetest.Fixture, id, kind string, outgoi
 	}
 	message, err := f.Store.PersistMessageContext(t.Context(), &store.MessagePersistData{
 		Message: &store.Message{
-			SourceID: f.Source.ID, ConversationID: chat, MessageType: kind, SourceMessageID: id,
+			SourceID: f.Source.ID, ConversationID: chat, MessageType: "telegram", SourceMessageID: id,
 			SenderID: sql.NullInt64{Int64: sender, Valid: true}, SentAt: sql.NullTime{Time: ago(5 * day), Valid: true},
 		},
 		BodyText: sql.NullString{String: "Can you send me your bank details today?", Valid: true},
@@ -880,7 +880,7 @@ func TestListChatDeletionMarker(t *testing.T) {
 
 func TestListPriorImportedTelegramHistory(t *testing.T) {
 	f := storetest.New(t)
-	id := addChatQuestion(t, f, "imported", "telegram", false, `{"forwarded_from":"Ann"}`)
+	id := addChatQuestion(t, f, "imported", false, `{"forwarded_from":"Ann"}`)
 	msg := tg.Message{ID: 1, PeerID: &tg.PeerUser{UserID: 2}, Message: "Can you send me your bank details today?"}
 	msg.SetFwdFrom(tg.MessageFwdHeader{Imported: true, FromName: "Ann"})
 	var buf bin.Buffer
@@ -896,9 +896,9 @@ func TestListIgnoresForwardedTelegramQuestions(t *testing.T) {
 	require := require.New(t)
 	f := storetest.New(t)
 	const forwarded = `{"forwarded_from":"Channel"}`
-	addChatQuestion(t, f, "incoming", "telegram", false, forwarded)
-	addChatQuestion(t, f, "outgoing", "telegram", true, forwarded)
-	direct := addChatQuestion(t, f, "direct", "telegram", false, "{}")
+	addChatQuestion(t, f, "incoming", false, forwarded)
+	addChatQuestion(t, f, "outgoing", true, forwarded)
+	direct := addChatQuestion(t, f, "direct", false, "{}")
 
 	result := list(t, f, loops.Options{})
 	require.Len(result.Loops, 1)
