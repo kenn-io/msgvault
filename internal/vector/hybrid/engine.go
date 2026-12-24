@@ -371,3 +371,25 @@ func ftsTerms(terms []string) (matches, subjectTerms []string) {
 	}
 	return kept, nil
 }
+
+// LexicalQuery selects the same messages as the word signal before ranking.
+// All phrases are required. Without phrases, any content word suffices.
+func LexicalQuery(q search.Query) *search.Query {
+	terms, _ := ftsTerms(q.TextTerms)
+	q.TextTerms = nil
+	for _, term := range terms {
+		if len(strings.Fields(term)) > 1 {
+			q.TextTerms = append(q.TextTerms, term)
+		}
+	}
+	if len(q.TextTerms) == 0 {
+		if len(terms) == 1 {
+			q.TextTerms = terms
+		} else {
+			for _, term := range terms {
+				q.Alternatives = append(q.Alternatives, &search.Query{TextTerms: []string{term}})
+			}
+		}
+	}
+	return &q
+}

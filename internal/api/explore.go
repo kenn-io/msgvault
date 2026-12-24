@@ -1596,6 +1596,17 @@ func (s *Server) resolveExploreSearchWith(
 	// messages the FTS index does contain.
 	parsed.DeletionScope = lexicalDeletionScope(filters.Deletion)
 	matchable := applyLexicalFilterPushdown(parsed, filters)
+	if matchable {
+		if err := s.expandSearchParticipants(ctx, parsed); err != nil {
+			writeError(w, http.StatusServiceUnavailable, "search_filter_unavailable", "The participant filter could not be resolved")
+			return query.SearchSpec{}, "", false
+		}
+	}
+	return s.resolveLexicalCandidates(ctx, w, request.Query, parsed, matchable, requireIndex)
+}
+
+func (s *Server) resolveLexicalCandidates(ctx context.Context, w http.ResponseWriter, raw string, parsed *search.Query, matchable, requireIndex bool) (query.SearchSpec, string, bool) {
+	var err error
 	candidateCap := s.lexicalCandidateCap
 	if candidateCap <= 0 {
 		candidateCap = query.MaxExploreCandidateMessageIDs
@@ -1603,10 +1614,6 @@ func (s *Server) resolveExploreSearchWith(
 	ids := make([]int64, 0)
 	var reportedTotal int64
 	if matchable {
-		if err := s.expandSearchParticipants(ctx, parsed); err != nil {
-			writeError(w, http.StatusServiceUnavailable, "search_filter_unavailable", "The participant filter could not be resolved")
-			return query.SearchSpec{}, "", false
-		}
 		started := time.Now()
 		searchIDs := s.store.SearchMessageIDsQueryContext
 		if requireIndex && parsed.HasAnyTextTerms() {
@@ -1631,7 +1638,7 @@ func (s *Server) resolveExploreSearchWith(
 		Saturated   bool    `json:"saturated"`
 	}{ParsedQuery: canonicalParsedExploreQuery(parsed), IDs: ids, Total: reportedTotal, Saturated: saturated}, false)
 	return query.SearchSpec{
-		Mode: query.SearchFullText, Query: request.Query, CandidateMessageIDs: ids,
+		Mode: query.SearchFullText, Query: raw, CandidateMessageIDs: ids,
 		LexicalIndexRevision: revision, CandidatePoolSaturated: saturated,
 	}, "", true
 }
@@ -1797,41 +1804,31 @@ func (s *Server) resolveExploreVectorSearch(
 		writeError(w, http.StatusBadRequest, failure.code, failure.message)
 		return query.SearchSpec{}, "", false
 	}
-	// Only request filters reach ranking. Identity page scopes still apply afterward.
+	matchable := applyLexicalFilterPushdown(parsed, exploreCtx)
+	if matchable {
+		if err := s.expandSearchParticipants(ctx, parsed); err != nil {
+			writeError(w, http.StatusServiceUnavailable, "search_filter_unavailable", "The participant filter could not be resolved")
+			return query.SearchSpec{}, "", false
+		}
+	}
 	var lexicalSpec query.SearchSpec
 	if request.SearchMode == exploreSearchModeHybrid {
+		if s.store == nil {
+			writeError(w, http.StatusServiceUnavailable, "lexical_index_unavailable", "The full-text index is unavailable")
+			return query.SearchSpec{}, "", false
+		}
+		lexical := hybrid.LexicalQuery(*parsed)
+		lexical.DeletionScope = search.DeletionScopeActive
 		var ok bool
-		// Filters ride along so the lexical membership and its saturation
-		// flag describe the filtered population; an unfiltered branch could
-		// wrongly mark a narrow filtered result as saturated and block
-		// groups, files, and preflight. The deletion dimension is pinned to
-		// active: applySemanticDeletionScope narrows the hybrid analytical
-		// context to active-only, so the lexical branch must resolve the
-		// same population instead of the requested (possibly unrestricted)
-		// scope. deletion:deleted never reaches here — it was rejected above.
-		lexicalSpec, _, ok = s.resolveExploreSearch(ctx, w, ExploreHTTPRequest{
-			Query: search.Format(parsed), SearchMode: exploreSearchModeFullText,
-			Filters: withActiveDeletionFilter(request.Filters),
-		})
+		lexicalSpec, _, ok = s.resolveLexicalCandidates(ctx, w, request.Query, lexical, matchable && (len(lexical.TextTerms) > 0 || lexical.HasOR()), false)
 		if !ok {
 			return query.SearchSpec{}, "", false
 		}
 	}
-	freeText := strings.Join(parsed.TextTerms, " ")
-	// Mirror the lexical resolver's pushdown semantics: request source and
-	// message-type filters intersect with equivalent query operators, and
-	// date bounds only tighten. Because the vector backends OR the values
-	// within each filter dimension, appending here would broaden the
-	// candidate predicate beyond what the query text alone matches. An
-	// empty intersection can match nothing, so it skips the vector index
-	// entirely instead of running a broadened query.
-	if !applyLexicalFilterPushdown(parsed, exploreCtx) {
+	if !matchable {
 		return s.resolveEmptyVectorCandidates(ctx, w, request, state, requestHash, lexicalSpec)
 	}
-	if err := s.expandSearchParticipants(ctx, parsed); err != nil {
-		writeError(w, http.StatusServiceUnavailable, "search_filter_unavailable", "The participant filter could not be resolved")
-		return query.SearchSpec{}, "", false
-	}
+	freeText := strings.Join(parsed.TextTerms, " ")
 	filter, err := hybridEngine.BuildFilter(ctx, parsed)
 	if err != nil {
 		writeError(w, http.StatusServiceUnavailable, "search_filter_unavailable", "The semantic search filter could not be resolved")
@@ -1970,22 +1967,6 @@ func applySemanticDeletionScope(searchMode string, context *query.Context) strin
 	}
 	context.Deletion = query.DeletionActive
 	return string(query.DeletionActive)
-}
-
-// withActiveDeletionFilter returns the filters with the deletion dimension
-// replaced by (or set to) deletion:active. The hybrid lexical branch uses it
-// so the lexical candidate population matches the active-only analytical
-// context that applySemanticDeletionScope declares.
-func withActiveDeletionFilter(filters []ExploreFilter) []ExploreFilter {
-	result := make([]ExploreFilter, 0, len(filters)+1)
-	for _, filter := range filters {
-		if filter.Dimension != exploreFilterDeletion {
-			result = append(result, filter)
-		}
-	}
-	return append(result, ExploreFilter{
-		Dimension: exploreFilterDeletion, Values: []string{string(query.DeletionActive)},
-	})
 }
 
 // lexicalDeletionScope maps the analytical deletion filter onto the scope

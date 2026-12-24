@@ -478,7 +478,7 @@ func (b *Backend) batchGetSubjects(ctx context.Context, ids []int64) (map[int64]
 func hybridFTS(terms []string, bind func(any) string) (predicate, rank, columns, rarity string) {
 	var queries, matches, required, weights []string
 	for _, term := range terms {
-		q := sqldialect.TSQuery([]string{term}, "", " <-> ")
+		q := sqldialect.TSQuery([]string{term}, "", " & ")
 		if q == "" {
 			continue
 		}

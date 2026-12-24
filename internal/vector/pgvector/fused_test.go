@@ -355,6 +355,18 @@ func TestFusedSearch_Saturated(t *testing.T) {
 	assert.Len(t, hits, 1, "hits should be trimmed to KPerSignal")
 }
 
+func TestFusedSearchLatePhrase(t *testing.T) {
+	f := seedThree(t)
+	body := strings.Repeat("annual report ", 300) + "annual plan"
+	f.seedMsg(t, 7, "", body, 10, time.Now(), false)
+	require.NoError(t, (&store.PostgreSQLDialect{}).FTSUpsert(f.db, store.FTSDoc{MessageID: 7, Body: body}))
+
+	hits, _, err := f.b.FusedSearch(f.ctx, vector.FusedRequest{FTSTerms: []string{"annual plan"}, Generation: f.gen, KPerSignal: 1, Limit: 1, RRFK: 60})
+	require.NoError(t, err)
+	require.Len(t, hits, 1)
+	assert.Equal(t, int64(7), hits[0].MessageID)
+}
+
 func TestFusedSearchFiltersPhrasesBeforePoolLimit(t *testing.T) {
 	f := seedThree(t)
 	base := time.Date(2025, 1, 15, 12, 0, 0, 0, time.UTC)

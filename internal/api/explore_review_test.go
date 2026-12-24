@@ -1024,18 +1024,34 @@ func TestLexicalDeletionScope(t *testing.T) {
 		"unknown values fail closed to the narrowest population")
 }
 
-func TestWithActiveDeletionFilterPinsHybridLexicalScope(t *testing.T) {
+func TestExploreHybridLexicalMembership(t *testing.T) {
 	t.Parallel()
-	pinned := withActiveDeletionFilter([]ExploreFilter{
-		{Dimension: "source", Values: []string{"1"}},
-		{Dimension: exploreFilterDeletion, Values: []string{"any"}},
-	})
-	assert.Equal(t, []ExploreFilter{
-		{Dimension: "source", Values: []string{"1"}},
-		{Dimension: exploreFilterDeletion, Values: []string{"active"}},
-	}, pinned, "an existing deletion filter is replaced, not duplicated")
-	assert.Equal(t, []ExploreFilter{{Dimension: exploreFilterDeletion, Values: []string{"active"}}},
-		withActiveDeletionFilter(nil), "the active pin is added when no deletion filter exists")
+	for _, tc := range []struct {
+		query          string
+		words, phrases []string
+	}{
+		{"is there a zebra parcel", []string{"zebra", "parcel"}, nil},
+		{`"annual plan" parcel`, nil, []string{"annual plan"}},
+	} {
+		backend := &fakeFusingBackend{fakeVectorBackend: &fakeVectorBackend{
+			active: &vector.Generation{ID: 7, Model: "test", Dimension: 2, Fingerprint: "test:2", State: vector.GenerationActive},
+		}}
+		store := &mockStore{stats: &StoreStats{}}
+		srv := NewServerWithOptions(ServerOptions{
+			Config: &config.Config{}, Store: store, Backend: backend, Logger: testLogger(),
+			HybridEngine: hybrid.NewEngine(backend, nil, realEmbedder{dim: 2}, hybrid.Config{ExpectedFingerprint: "test:2"}),
+		})
+		_, _, ok := srv.resolveExploreSearch(t.Context(), httptest.NewRecorder(), ExploreHTTPRequest{Query: tc.query, SearchMode: exploreSearchModeHybrid})
+		require.True(t, ok)
+		got := store.searchMessagesQueryLast
+		require.NotNil(t, got)
+		assert.Equal(t, search.DeletionScopeActive, got.DeletionScope)
+		assert.Equal(t, tc.phrases, got.TextTerms)
+		require.Len(t, got.Alternatives, len(tc.words))
+		for i, word := range tc.words {
+			assert.Equal(t, []string{word}, got.Alternatives[i].TextTerms)
+		}
+	}
 }
 
 func TestExploreSemanticRejectsDeletedOnlyFilter(t *testing.T) {
