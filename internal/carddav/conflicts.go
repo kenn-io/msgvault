@@ -432,7 +432,14 @@ func (s *Service) resolveConflictKeepLocal(
 			return err
 		}
 		if !tombstone && remote.RemoteETag != conflict.RemoteETag {
-			// The next sync brings the new card into the comparison.
+			if _, err := s.store.RecordCardDAVConflictContext(operationCtx, store.CardDAVConflictCapture{
+				AddressBookID: conflict.AddressBookID, Href: conflict.Href, ExpectedMappingRevision: conflict.MappingRevision,
+				BaseLocalHash: conflict.BaseLocalHash, LocalHash: conflict.LocalHash, LocalTombstone: true,
+				BaseRemoteHash: conflict.BaseRemoteHash, BaseRemoteETag: conflict.BaseRemoteETag,
+				RemoteETag: remote.RemoteETag, RemoteBody: remote.RemoteBody,
+			}); err != nil {
+				return err
+			}
 			return store.ErrCardDAVConflictStale
 		}
 		if !tombstone {

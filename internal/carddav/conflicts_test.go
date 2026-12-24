@@ -1218,11 +1218,8 @@ func TestKeepLocalDeletionSparesCardThatChangedAfterReview(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 
-	fixture := &conflictMutationServer{syncToken: "token-after-edit"}
-	service, st, book, _, conflict := seedLocalTombstoneConflict(t, fixture)
-	_, err := st.DB().Exec(st.Rebind(`UPDATE carddav_address_books
-		SET supports_sync_collection = TRUE WHERE id = ?`), book.ID)
-	require.NoError(err)
+	fixture := &conflictMutationServer{}
+	service, st, _, _, conflict := seedLocalTombstoneConflict(t, fixture)
 	newer := conflictCard("person", "Alice Edited Again")
 	fixture.mu.Lock()
 	fixture.body, fixture.etag = newer, `"remote-newer"`
@@ -1233,11 +1230,9 @@ func TestKeepLocalDeletionSparesCardThatChangedAfterReview(t *testing.T) {
 	assert.Zero(fixture.deletes)
 	fixture.mu.Unlock()
 
-	_, err = service.Sync(t.Context(), SyncOptions{Full: true})
-	require.NoError(err)
 	refreshed, err := st.GetCardDAVConflictContext(t.Context(), conflict.ID)
 	require.NoError(err)
-	assert.Equal(newer, refreshed.RemoteBody, "a sync shows the new card in the comparison")
+	assert.Equal(newer, refreshed.RemoteBody, "the comparison shows the new card")
 	require.NoError(service.ResolveConflict(t.Context(), conflict.ID, ResolutionKeepLocal))
 	fixture.mu.Lock()
 	assert.Equal(1, fixture.deletes)
