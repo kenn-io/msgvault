@@ -602,3 +602,11 @@ func TestClientStopsWhenParticipantPagesRepeat(t *testing.T) {
 	_, err = client.ListRecordings(t.Context(), epoch, "", 1)
 	require.ErrorContains(t, err, "repeats a page")
 }
+
+func TestPageCursorsLimitPages(t *testing.T) {
+	pages := newPageCursors(2)
+	require.NoError(t, pages.next("a"))
+	require.NoError(t, pages.next("b"))
+	require.ErrorContains(t, pages.next("a"), "repeats a page")
+	require.ErrorContains(t, pages.next("c"), "more than 2 pages")
+}

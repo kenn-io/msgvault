@@ -36,14 +36,30 @@ const maxReportedGraphQLErrors = 3
 // maxPageParticipants bounds the participants of one page of recordings.
 const maxPageParticipants = 50_000
 
-// pageCursors finds a server that repeats a page, which would never end.
-type pageCursors map[string]bool
+// maxPages bounds one listing. It allows two million recordings.
+const maxPages = 100_000
 
-func (seen pageCursors) next(cursor string) error {
-	if seen[cursor] {
+// pageCursors finds a server that never ends a listing: it repeats a page or
+// invents new ones. It keeps a hash, because the server chooses the length of a
+// cursor.
+type pageCursors struct {
+	limit int
+	seen  map[[sha256.Size]byte]bool
+}
+
+func newPageCursors(limit int) *pageCursors {
+	return &pageCursors{limit: limit, seen: make(map[[sha256.Size]byte]bool)}
+}
+
+func (p *pageCursors) next(cursor string) error {
+	key := sha256.Sum256([]byte(cursor))
+	if p.seen[key] {
 		return errors.New("twenty pagination repeats a page")
 	}
-	seen[cursor] = true
+	if len(p.seen) >= p.limit {
+		return fmt.Errorf("twenty pagination has more than %d pages", p.limit)
+	}
+	p.seen[key] = true
 	return nil
 }
 
@@ -501,7 +517,7 @@ func (c *Client) readParticipants(ctx context.Context, calendars map[string]*Cal
 	}
 	slices.Sort(ids)
 	var after string
-	seen := make(pageCursors)
+	pages := newPageCursors(maxPages)
 	participants := 0
 	for {
 		var cursor any
@@ -533,7 +549,7 @@ func (c *Client) readParticipants(ctx context.Context, calendars map[string]*Cal
 			return nil
 		}
 		after = page.PageInfo.EndCursor
-		if err := seen.next(after); err != nil {
+		if err := pages.next(after); err != nil {
 			return err
 		}
 	}

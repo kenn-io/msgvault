@@ -3,6 +3,7 @@ package beeper
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -456,26 +457,40 @@ func TestClientDoesNotSleepAfterFinalAttempt(t *testing.T) {
 	})
 }
 
+type jsonTransport struct {
+	body   *strings.Reader
+	length int64
+}
+
+func (j *jsonTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	return &http.Response{StatusCode: http.StatusOK, ContentLength: j.length, Body: io.NopCloser(j.body), Request: r}, nil
+}
+
 func TestClientStopsReadingLargeJSON(t *testing.T) {
-	for name, header := range map[string]string{"with length": "31", "without length": ""} {
+	const message = `{"id":"1","text":"0123456789"}`
+	const size = int64(len(message))
+	for name, tc := range map[string]struct {
+		body            string
+		length, maxRead int64
+		tooLarge        bool
+	}{
+		"at the limit":          {message, size, size, false},
+		"too long, with length": {message + strings.Repeat(" ", 100), size + 100, 0, true},
+		"too long, chunked":     {message + strings.Repeat(" ", 100), -1, size + 1, true},
+	} {
 		t.Run(name, func(t *testing.T) {
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if header != "" {
-					w.Header().Set("Content-Length", header)
-				} else {
-					assert.NoError(t, http.NewResponseController(w).Flush()) // chunked
-				}
-				_, _ = w.Write([]byte(`{"id":"1","text":"0123456789"}` + " "))
-			}))
-			defer srv.Close()
-			c := NewClient(srv.URL, testToken, 1000)
-			c.maxJSONBytes = 31
+			transport := &jsonTransport{body: strings.NewReader(tc.body), length: tc.length}
+			c := NewClient("http://beeper.example.test", testToken, 1000)
+			c.http.Transport = transport
+			c.maxJSONBytes = size
 			_, err := c.GetMessage(t.Context(), "!c:x", "1")
-			require.NoError(t, err)
-			c.maxJSONBytes = 30
-			_, err = c.GetMessage(t.Context(), "!c:x", "1")
-			require.ErrorIs(t, err, errResponseTooLarge)
-			require.NotErrorIs(t, err, ErrAssetTooLarge)
+			if tc.tooLarge {
+				require.ErrorIs(t, err, errResponseTooLarge)
+				require.NotErrorIs(t, err, ErrAssetTooLarge)
+			} else {
+				require.NoError(t, err)
+			}
+			assert.Equal(t, tc.maxRead, int64(len(tc.body)-transport.body.Len()), "bytes read")
 		})
 	}
 }
