@@ -4760,6 +4760,7 @@ func TestHandleGetMessage(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	srv, mock := newTestServerWithMockStore(t)
+	mock.messages[0].ReplyToMessageID = new(int64(41))
 	mock.messages[0].RelatedMessageID = new(int64(43))
 	mock.messages[0].ConversationTitle = "Team chat"
 	mock.messages[0].HiddenTextPresent = true
@@ -4775,6 +4776,7 @@ func TestHandleGetMessage(t *testing.T) {
 	require.NoError(t, json.NewDecoder(w.Body).Decode(&resp), "failed to decode response")
 
 	assert.Equal(int64(1), resp.ID, "id")
+	assert.Equal(new(int64(41)), resp.ReplyToMessageID)
 	assert.Equal(new(int64(43)), resp.RelatedMessageID)
 	assert.Equal("Test Subject", resp.Subject, "subject")
 	assert.Equal("Team chat", resp.ConversationTitle, "conversation title")
@@ -4814,6 +4816,7 @@ func TestHandleGetMessage_EngineBodyHTMLAndRelatedID(t *testing.T) {
 		Messages: map[int64]*query.MessageDetail{
 			42: {
 				ID:                42,
+				ReplyToMessageID:  new(int64(41)),
 				RelatedMessageID:  new(int64(43)),
 				SourceMessageID:   "source-42",
 				Subject:           "HTML Email",
@@ -4845,6 +4848,7 @@ func TestHandleGetMessage_EngineBodyHTMLAndRelatedID(t *testing.T) {
 	assert.Equal("HTML Email", resp["subject"], "subject")
 	assert.Equal("Sender <sender@example.com>", resp["from"], "from")
 	assert.Equal(true, resp["is_from_me"], "is_from_me")
+	assert.InDelta(41, resp["reply_to_message_id"], 0)
 	assert.InDelta(43, resp["related_message_id"], 0)
 	assert.NotContains(resp, "deleted_at", "deleted_at should be omitted for live message")
 }
@@ -5905,6 +5909,7 @@ func TestHandleGmailIDsByFilterResolvesSearchAndFilterTogether(t *testing.T) {
 		},
 	}
 	srv := newTestServerWithEngine(t, engine)
+	srv.ftsIndexComplete.Store(true)
 
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/messages/gmail-ids?sender=alice@example.com&q=invoice&search_mode=deep", nil)
 	w := httptest.NewRecorder()
@@ -6000,6 +6005,7 @@ func TestHandleGmailIDsByFilterResolvesDisplayedAggregateSearch(t *testing.T) {
 		},
 	}
 	srv := newTestServerWithEngine(t, engine)
+	srv.ftsIndexComplete.Store(true)
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet,
 		"/api/v1/messages/gmail-ids?sender=alice@example.com&q=invoice&search_mode=aggregate&view_type=senders&aggregate_key=alice@example.com", nil)
 	w := httptest.NewRecorder()
@@ -7880,7 +7886,7 @@ func TestHandleSearch_HybridResponseItemShape(t *testing.T) {
 			FromName:       "Alice",
 			To:             []string{"bob@example.com"},
 			Cc:             []string{"carol@example.com"},
-			SentAt:         time.Date(2024, 1, 15, 10, 30, 0, 0, time.UTC),
+			SentAt:         time.Date(2024, 1, 15, 10, 30, 0, 123456789, time.UTC),
 			DeletedAt:      &deletedAt,
 			Snippet:        "discussion of Q1 priorities",
 			Labels:         []string{"INBOX", "Work"},
@@ -7931,6 +7937,7 @@ func TestHandleSearch_HybridResponseItemShape(t *testing.T) {
 	for _, k := range wantKeys {
 		assert.Contains(got, k, "missing key %q in hybrid result item, got keys: %v", k, mapKeys(got))
 	}
+	assert.Equal("2024-01-15T10:30:00.123456789Z", got["sent_at"])
 	assert.NotContains(got, "score", "'score' key present without explain=1, got %v", got["score"])
 	// Spot-check a couple of values to make sure it's the same message.
 	id, _ := got["id"].(float64)
@@ -10072,6 +10079,13 @@ func TestHandleSourceStatusIncludesPersistedDiscordSkips(t *testing.T) {
 	}, got.Unresolved.Groups[0].Examples)
 }
 
+func TestQueryMessageSentAt(t *testing.T) {
+	sentAt := time.Date(2026, 1, 1, 12, 0, 0, 123456789, time.UTC)
+	const want = "2026-01-01T12:00:00.123456789Z"
+	assert.Equal(t, want, messageDetailFromQuery(&query.MessageDetail{SentAt: sentAt}).SentAt)
+	assert.Equal(t, want, toMessageSummaryFromQuery(query.MessageSummary{SentAt: sentAt}).SentAt)
+}
+
 func TestHandleCLIExactSource(t *testing.T) {
 	t.Parallel()
 	st := testutil.NewTestStore(t)
@@ -10139,5 +10153,33 @@ func TestHandleCLIExactSource(t *testing.T) {
 		}
 		assert.Equal(t, http.StatusBadRequest, get("source_id=0").Code)
 		assert.Equal(t, http.StatusBadRequest, get("source_id=1&account=alice").Code)
+	}
+}
+
+func TestHandleGmailIDsByFilterRefusesIndexRebuiltDuringSearch(t *testing.T) {
+	t.Parallel()
+	var srv *Server
+	targets := []query.DeletionTarget{{MessageID: 1, SourceID: 1, SourceType: "gmail", SourceIdentifier: "user@example.com", SourceMessageID: "gm-1"}}
+	engine := &querytest.MockEngine{
+		GetDeletionTargetsBySearchFunc: func(context.Context, *search.Query, query.MessageFilter, query.DeletionSearchMode) ([]query.DeletionTarget, error) {
+			srv.ftsRebuildGen.Add(2) // a whole rebuild ran while the search did
+			return targets, nil
+		},
+		GetDeletionTargetsByAggregateSearchFunc: func(context.Context, string, query.MessageFilter, query.ViewType, string) ([]query.DeletionTarget, error) {
+			srv.ftsRebuildGen.Add(2)
+			return targets, nil
+		},
+	}
+	srv = newTestServerWithEngine(t, engine)
+	srv.ftsIndexComplete.Store(true)
+	for mode, want := range map[string]int{
+		"deep": http.StatusConflict, "aggregate&view_type=senders&aggregate_key=a%40example.com": http.StatusConflict, "fast": http.StatusOK,
+	} {
+		w := httptest.NewRecorder()
+		srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/messages/gmail-ids?q=-invoice&search_mode="+mode, nil))
+		assert.Equal(t, want, w.Code, "%s: %s", mode, w.Body.String())
+		if want == http.StatusConflict {
+			assert.Contains(t, w.Body.String(), "search_index_incomplete")
+		}
 	}
 }

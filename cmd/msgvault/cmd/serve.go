@@ -2444,7 +2444,7 @@ func newServeMCPEventsService(cfg *config.Config, st mcpevents.Store, idleTracke
 type storeAPIAdapter struct {
 	operationGate             api.OperationGate
 	embeddingsOptimizeMu      stdsync.Mutex
-	embeddingsBuildMu         stdsync.Mutex
+	embeddingsBuildRunning    atomic.Bool
 	embeddingsScheduler       *scheduler.Scheduler
 	store                     *store.Store
 	config                    *config.Config
@@ -2548,6 +2548,12 @@ func (a *storeAPIAdapter) DirectoryPeopleForParticipantsAtContext(
 	return a.store.DirectoryPeopleForParticipantsAtContext(ctx, participantIDs, evaluatedAt)
 }
 
+func (a *storeAPIAdapter) ProfilePeersContext(
+	ctx context.Context, participantIDs []int64,
+) (map[int64][]int64, error) {
+	return a.store.ProfilePeersContext(ctx, participantIDs)
+}
+
 var _ api.MessageStore = (*storeAPIAdapter)(nil)
 var _ api.CtxMessageStore = (*storeAPIAdapter)(nil)
 var _ api.MessageIdentityStore = (*storeAPIAdapter)(nil)
@@ -2599,6 +2605,9 @@ var _ api.ArchiveIdentifier = (*storeAPIAdapter)(nil)
 var _ operations.HistoryReader = (*storeAPIAdapter)(nil)
 var _ api.ActivityStore = (*storeAPIAdapter)(nil)
 var _ api.ParticipantIdentityContextStore = (*storeAPIAdapter)(nil)
+var _ interface {
+	ProfilePeersContext(ctx context.Context, participantIDs []int64) (map[int64][]int64, error)
+} = (*storeAPIAdapter)(nil)
 
 // personagenda.IdentityStore backs the live person agenda routes; without the
 // forwarding method below the backend starts nil and every agenda endpoint
@@ -2963,6 +2972,12 @@ func (a *storeAPIAdapter) SearchMessageIDsQueryContext(
 	return a.store.SearchMessageIDsQueryContext(ctx, q, limit)
 }
 
+func (a *storeAPIAdapter) SearchMessageIDsFTSContext(
+	ctx context.Context, q *search.Query, limit int,
+) ([]int64, int64, error) {
+	return a.store.SearchMessageIDsFTSContext(ctx, q, limit)
+}
+
 func (a *storeAPIAdapter) NeedsFTSBackfillContext(ctx context.Context) (bool, error) {
 	return a.store.NeedsFTSBackfillContext(ctx)
 }
@@ -3290,7 +3305,7 @@ func (a *storeAPIAdapter) runCLICommandWithRunner(
 	if len(req.Args) >= 2 && req.Args[0] == "policy" && (req.Args[1] == "set" || req.Args[1] == "reset") {
 		defer func() { runErr = errors.Join(runErr, a.queueCacheRefreshAfterManualSync(false, false)) }()
 	}
-	if deduplicateWriteCLICommand(req.Args) {
+	if deduplicateWriteCLICommand(req.Args) || (len(req.Args) >= 2 && req.Args[0] == "deletion" && req.Args[1] == "mark") {
 		defer func() {
 			runErr = errors.Join(runErr, a.queueCacheRefreshAfterWrite(false, false, true))
 		}()
@@ -3449,9 +3464,12 @@ func (a *storeAPIAdapter) deletionManager() (*deletion.Manager, error) {
 	return mgr, nil
 }
 
-func (a *storeAPIAdapter) SaveCLIDeletionManifest(_ context.Context, manifest *deletion.Manifest) error {
+func (a *storeAPIAdapter) SaveCLIDeletionManifest(ctx context.Context, manifest *deletion.Manifest) error {
 	mgr, err := a.deletionManager()
 	if err != nil {
+		return err
+	}
+	if err := manifest.BindMailboxes(ctx, a.store); err != nil {
 		return err
 	}
 	return mgr.SaveManifest(manifest)

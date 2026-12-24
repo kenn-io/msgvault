@@ -128,7 +128,9 @@ contacting upstream providers. Accepts required RFC3339 `from` and `to` bounds
 or exceptions overlapping the window) return `400 query_too_broad`. When
 recurrence expansion hits its per-series or request step limits, the endpoint
 returns HTTP `200` with completed occurrences and lists incomplete series under
-`unexpandable`; inspect `unexpandable` to confirm completeness. Requires owner
+`unexpandable`; inspect `unexpandable` to confirm completeness. It also
+names events whose attendees or emailed series were left out of a very large
+listing. Requires owner
 authentication or a delegated agent token with `calendar.event.read`, which
 limits results to the grant's calendar sources (with optional delegated
 `account`, `collection`, `source_id`, or `source_ids` narrowing) and masks
@@ -233,7 +235,17 @@ limits, notification behavior, and reconciliation instructions.
 The API publishes its generated OpenAPI contract at `/openapi.json`.
 `msgvault openapi` prints the checked-in contract without starting a daemon or
 opening an archive. OpenAPI `info.version` is the **API schema version**;
-it is separate from the binary release version. The current schema is **5.88.0**.
+it is separate from the binary release version. The current schema is **5.138.0**.
+
+Schema 5.138.0 returns `carddav_resource_ambiguous` with HTTP 409 when a person has more than one card in the address book you publish to.
+
+Schema 5.137.0 adds optional `reply_to_message_id` to [message details](#get-apiv1messagesid) and `GET /api/v1/cli/message`.
+
+Schema 5.136.0 accepts `{"consent":false}` on `POST /api/v1/multimodal/build` only when the daemon uses the built-in model.
+For a hosted provider, the daemon returns 400 `visual_consent_required` before starting a build.
+Send `{"consent":true}` only after the user confirms that attachments, and for Voyage part of the message text, may be sent to the provider.
+
+Schema 5.131.0 adds `local` to visual attachment status, which is true when the built-in model indexes attachments on the daemon's computer.
 
 Schema 5.118.0 adds `needs_sign_in` to source status and `POST /api/v1/mail-sign-in/reconnect` and `POST /api/v1/mail-sign-in/callback`, which [reconnect a Gmail source](#mail-sign-in).
 
@@ -1370,6 +1382,7 @@ Before running, generation checks for these conditions:
 
 | Status | Code | Meaning |
 |---|---|---|
+| `409` | `person_brief_consent_required` | Run `msgvault person provider consent` to review the provider disclosure, then rerun it with `--yes` to grant consent; if you changed the provider since the daemon started, also run `msgvault daemon restart` |
 | `409` | `person_brief_not_enrolled` | Enroll the person first |
 | `409` | `person_brief_lane_disabled` | `[people.sweep.brief] enabled` is `false` |
 | `409` | `person_brief_policy_refused` | The provider profile does not allow sensitive content |
@@ -2270,6 +2283,20 @@ Schema 3.42.0 adds an optional `sender_auth` object to message details and
 always present and empty results setting `verified: false`. Verification covers
 the `From` domain as reported by the pinned receiving server. List and search
 responses omit this field.
+
+For a reply, message details and `GET /api/v1/cli/message` include
+`reply_to_message_id`, the archive ID of its parent message. Some sources,
+including Slack, record the thread's first message as the parent rather than
+the message answered. The field is left out when:
+
+- The archive has no parent linked to the message.
+- The parent is hidden as a duplicate.
+- The caller's access does not cover the parent.
+
+An omitted field therefore does not prove that a message is not a reply.
+A parent that was deleted from its source, or that belongs to another source the
+caller can read, is still included. Conversation windows, lists, and search
+results never include the field.
 
 ---
 
@@ -4378,8 +4405,11 @@ exists only in its original MIME using subject, snippet, title, and filenames.
 
 Search rows are masked in place without changing membership or counts.
 
-Search can still confirm a withheld value through exact or prefix queries, and
-draft output can include verification content; these known limits are covered
-by later slices for search confirmation and draft quotes. Grant
-`verification.read` only when the delegated reader should receive verification
-content.
+Without `verification.read`, `draft-reply` refuses a parent that contains
+verification content with `not_permitted`, draft reads return only the metadata
+of a draft that contains it in its text or in a text attachment, and
+`draft-edit` refuses to change such a mail draft.
+
+Search can still confirm a withheld value through exact or prefix queries; a
+later slice covers this known limit. Grant `verification.read` only when the
+delegated reader should receive verification content.

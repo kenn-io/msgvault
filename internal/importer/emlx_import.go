@@ -83,6 +83,10 @@ type EmlxImportSummary struct {
 	// earlier run are not counted again.
 	AttachmentsRestored int64
 
+	// AttachmentsUnresolved counts empty placeholders as each file is read and merged.
+	// Another copy of the message may fill them later in the run.
+	AttachmentsUnresolved int64
+
 	Errors     int64
 	HardErrors bool
 }
@@ -103,7 +107,9 @@ const defaultMaxEmlxBytes int64 = 128 << 20 // 128 MiB
 func ImportEmlxDir(
 	ctx context.Context, st *store.Store, rootDir string, opts EmlxImportOptions,
 ) (*EmlxImportSummary, error) {
-	return importEmlxDir(ctx, st, rootDir, opts, defaultEmlxImportIO(opts))
+	io := defaultEmlxImportIO(opts)
+	io.batch = opts.IngestFunc == nil && opts.RemoteImages == nil
+	return importEmlxDir(ctx, st, rootDir, opts, io)
 }
 
 // emlxRun carries one invocation's progress across mailboxes.
@@ -282,21 +288,40 @@ func (r *emlxRun) importMailbox(ctx context.Context, sourceID int64, mboxIdx int
 			}
 			continue
 		}
-		for i, file := range files {
+		retryUntil := 0
+		for i := 0; i < len(files); {
 			if ctx.Err() != nil {
 				break
 			}
-			r.importFile(ctx, chunk, i, mboxIdx, mb.Path, file)
+			if r.occurrences.io.batch && i >= retryUntil {
+				saved, err := r.occurrences.saveNew(ctx, chunk, i)
+				if err != nil && ctx.Err() == nil {
+					r.log.Warn("failed to save EMLX batch; retrying individually", "error", err)
+					// Retry each member of the rolled-back transaction just once.
+					retryUntil = i + len(saved)
+				} else if err == nil && len(saved) > 0 {
+					for _, out := range saved {
+						r.recordFile(mboxIdx, mb.Path, files[i], out, nil)
+						i++
+					}
+					continue
+				}
+			}
+			if ctx.Err() != nil {
+				break
+			}
+			outcome, err := r.occurrences.process(ctx, chunk, i)
+			if err != nil && ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+				break
+			}
+			r.recordFile(mboxIdx, mb.Path, files[i], outcome, err)
+			i++
 		}
 	}
 	r.summary.MailboxesImported++
 }
 
-func (r *emlxRun) importFile(ctx context.Context, chunk *emlxChunk, i, mboxIdx int, mboxPath, file string) {
-	outcome, err := r.occurrences.process(ctx, chunk, i)
-	if err != nil && ctx.Err() != nil && errors.Is(err, ctx.Err()) {
-		return
-	}
+func (r *emlxRun) recordFile(mboxIdx int, mboxPath, file string, outcome emlxOutcome, err error) {
 	r.cp.MessagesProcessed++
 	r.summary.MessagesProcessed++
 	if err != nil {
@@ -310,6 +335,7 @@ func (r *emlxRun) importFile(ctx context.Context, chunk *emlxChunk, i, mboxIdx i
 	}
 	r.summary.PartialFiles += outcome.partial
 	r.summary.AttachmentsRestored += outcome.restored
+	r.summary.AttachmentsUnresolved += outcome.unresolved
 	switch outcome.kind {
 	case emlxOutcomeUnchanged:
 		r.summary.FilesUnchanged++

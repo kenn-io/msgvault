@@ -1,11 +1,13 @@
 package circleback
 
 import (
+	"bytes"
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -238,7 +240,57 @@ func toolResultJSON(res *mcp.CallToolResult) (jsontext.Value, error) {
 	if body == "" {
 		return nil, errors.New("empty tool result")
 	}
-	return jsontext.Value(body), nil
+	return repairInvalidText(jsontext.Value(body)), nil
+}
+
+// repairInvalidText puts U+FFFD in place of text that is not valid Unicode, such
+// as half of an emoji in a truncated title. Decoding would otherwise reject the
+// whole reply. JSON that is broken in any other way is returned as it is.
+func repairInvalidText(raw jsontext.Value) jsontext.Value {
+	if raw.IsValid() {
+		return raw
+	}
+	decoder := jsontext.NewDecoder(bytes.NewReader(raw), jsontext.AllowInvalidUTF8(true))
+	var repaired bytes.Buffer
+	encoder := jsontext.NewEncoder(&repaired)
+	for {
+		token, err := decoder.ReadToken()
+		if errors.Is(err, io.EOF) {
+			return jsontext.Value(bytes.TrimSpace(repaired.Bytes()))
+		}
+		if err != nil {
+			return raw
+		}
+		if token.Kind() == '"' {
+			token = jsontext.String(strings.ToValidUTF8(token.String(), "\uFFFD"))
+		}
+		if err := encoder.WriteToken(token); err != nil {
+			return raw
+		}
+	}
+}
+
+// unreadableItemsError reports the items of a reply that could not be decoded.
+// It comes beside the items that could.
+type unreadableItemsError struct{ errs []error }
+
+func (e *unreadableItemsError) Error() string   { return errors.Join(e.errs...).Error() }
+func (e *unreadableItemsError) Unwrap() []error { return e.errs }
+
+func unreadableItems(errs []error) error {
+	if len(errs) == 0 {
+		return nil
+	}
+	return &unreadableItemsError{errs}
+}
+
+// splitUnreadable separates unreadable items from an error that concerns the
+// whole call.
+func splitUnreadable(err error) (items []error, callErr error) {
+	if unreadable, ok := errors.AsType[*unreadableItemsError](err); ok {
+		return unreadable.errs, nil
+	}
+	return nil, err
 }
 
 // SearchMeetings finds one zero-based page of meetings in [start, end). Empty
@@ -296,14 +348,16 @@ func (s *Session) GetTranscripts(ctx context.Context, ids []string) (map[string]
 		return nil, fmt.Errorf("decode GetTranscriptsForMeetings result: %w", err)
 	}
 	out := make(map[string]*Transcript, len(items))
+	var unreadable []error
 	for _, item := range items {
 		tr, err := decodeTranscript(item)
 		if err != nil {
-			return nil, fmt.Errorf("decode GetTranscriptsForMeetings result: %w", err)
+			unreadable = append(unreadable, fmt.Errorf("decode GetTranscriptsForMeetings result: %w", err))
+			continue
 		}
 		out[tr.ResolvedID()] = tr
 	}
-	return out, nil
+	return out, unreadableItems(unreadable)
 }
 
 func decodeTranscript(item jsontext.Value) (*Transcript, error) {
@@ -321,18 +375,21 @@ func decodeTranscript(item jsontext.Value) (*Transcript, error) {
 	return &tr, nil
 }
 
-// decodeMeetings unmarshals meeting items, preserving each verbatim payload.
+// decodeMeetings unmarshals meeting items, preserving each payload. One item
+// that cannot be decoded does not hide the others: see unreadableItemsError.
 func decodeMeetings(items []jsontext.Value) ([]Meeting, error) {
 	out := make([]Meeting, 0, len(items))
+	var unreadable []error
 	for _, item := range items {
 		var m Meeting
 		if err := json.Unmarshal(item, &m); err != nil {
-			return nil, fmt.Errorf("decode meeting: %w", err)
+			unreadable = append(unreadable, fmt.Errorf("decode meeting: %w", err))
+			continue
 		}
 		m.Raw = item
 		out = append(out, m)
 	}
-	return out, nil
+	return out, unreadableItems(unreadable)
 }
 
 // decodeItems accepts the envelope shapes tool results come in: a bare JSON

@@ -187,19 +187,20 @@ var multimodalStatusCmd = &cobra.Command{
 var multimodalBuildCmd = &cobra.Command{
 	Use: multimodalBuildSubcommand, Short: "Consent and build visual attachment embeddings", Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, _ []string) error {
-		if !multimodalBuildYes {
+		state := invocationFromCommand(cmd)
+		if !multimodalBuildYes && !IsRemoteMode(state) && state.cfg.Vector.Multimodal.Provider != "builtin" {
 			return usageErr(cmd, errors.New("hosted visual processing sends eligible attachment bytes and, with Voyage, bounded message context to the configured provider; pass --yes to continue"))
 		}
-		return runVisualBuildLoop(cmd, true)
+		return runVisualBuildLoop(cmd, true, multimodalBuildYes)
 	},
 }
 
 var multimodalResumeCmd = &cobra.Command{
 	Use: cmdUseResume, Short: "Resume a consented visual attachment build", Args: cobra.NoArgs,
-	RunE: func(cmd *cobra.Command, _ []string) error { return runVisualBuildLoop(cmd, false) },
+	RunE: func(cmd *cobra.Command, _ []string) error { return runVisualBuildLoop(cmd, false, false) },
 }
 
-func runVisualBuildLoop(cmd *cobra.Command, consent bool) error {
+func runVisualBuildLoop(cmd *cobra.Command, start, confirmed bool) error {
 	client, _, err := OpenHTTPStore(cmd.Context())
 	if err != nil {
 		return err
@@ -208,8 +209,8 @@ func runVisualBuildLoop(cmd *cobra.Command, consent bool) error {
 	first := true
 	for {
 		var status *visual.Status
-		if first && consent {
-			status, err = client.ConsentVisualBuildPass(cmd.Context())
+		if first && start {
+			status, err = client.StartVisualBuildPass(cmd.Context(), confirmed)
 		} else {
 			status, err = client.RunVisualBuildPass(cmd.Context())
 		}
@@ -292,7 +293,7 @@ func init() {
 	multimodalSearchCmd.Flags().StringVar(&multimodalSearchFilename, "filename", "", "Case-insensitive filename substring")
 	multimodalSearchCmd.Flags().StringVar(&multimodalSearchMIME, "mime-prefix", "", "Case-insensitive MIME prefix")
 	multimodalStatusCmd.Flags().BoolVar(&multimodalStatusJSON, "json", false, "Output JSON")
-	multimodalBuildCmd.Flags().BoolVar(&multimodalBuildYes, "yes", false, "Confirm hosted processing and skip the disclosure prompt")
+	multimodalBuildCmd.Flags().BoolVar(&multimodalBuildYes, "yes", false, "Confirm sending attachments to a hosted provider; the built-in model needs no confirmation")
 	multimodalRetryCmd.Flags().Int64Var(&multimodalRetryMessageID, "message", 0, "Owning message ID")
 	multimodalRetryCmd.Flags().StringVar(&multimodalRetryHash, "hash", "", "Attachment SHA-256 hash")
 	multimodalRetireCmd.Flags().BoolVar(&multimodalRetireYes, "yes", false, "Confirm retirement and vector deletion")

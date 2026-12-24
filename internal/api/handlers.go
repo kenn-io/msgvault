@@ -431,6 +431,7 @@ type MessageDetail struct {
 	FromParticipantID int64                     `json:"from_participant_id,omitzero" doc:"Sender participant ID, populated for conversation windows."`
 	ToParticipants    []ConversationParticipant `json:"to_participants,omitempty" doc:"Recipient participants, populated for conversation windows."`
 
+	ReplyToMessageID  *int64                    `json:"reply_to_message_id,omitempty"`
 	RelatedMessageID  *int64                    `json:"related_message_id,omitempty"`
 	ConversationTitle string                    `json:"conversation_title,omitempty" doc:"Conversation title, when available."`
 	TabTitle          string                    `json:"tab_title" doc:"Title suitable for a browser tab; empty when unavailable."`
@@ -710,6 +711,7 @@ func messageDetailFromQuery(qMsg *query.MessageDetail) MessageDetail {
 	return MessageDetail{
 		ImportedRecords:   qMsg.ImportedRecords,
 		LinkedMessageIDs:  qMsg.LinkedMessageIDs,
+		ReplyToMessageID:  qMsg.ReplyToMessageID,
 		RelatedMessageID:  qMsg.RelatedMessageID,
 		ConversationTitle: qMsg.ConversationTitle,
 		TabTitle:          messageTabTitle(qMsg.ConversationType, qMsg.MessageType, messageVerificationContent(qMsg.Subject, qMsg.Snippet, qMsg.ConversationTitle, qMsg.BodyText, qMsg.BodyHTML, len(qMsg.Attachments), func(i int) string { return qMsg.Attachments[i].Filename })),
@@ -727,7 +729,7 @@ func messageDetailFromQuery(qMsg *query.MessageDetail) MessageDetail {
 		To:                toAddrs,
 		Cc:                ccAddrs,
 		Bcc:               bccAddrs,
-		SentAt:            qMsg.SentAt.UTC().Format(time.RFC3339),
+		SentAt:            qMsg.SentAt.UTC().Format(time.RFC3339Nano),
 		DeletedAt:         formatDeletedAt(qMsg.DeletedAt),
 		Snippet:           qMsg.Snippet,
 		Labels:            labels,
@@ -767,7 +769,7 @@ func toMessageSummary(m APIMessage) MessageSummary {
 		To:                to,
 		Cc:                m.Cc,
 		Bcc:               m.Bcc,
-		SentAt:            m.SentAt.UTC().Format(time.RFC3339),
+		SentAt:            m.SentAt.UTC().Format(time.RFC3339Nano),
 		DeletedAt:         formatDeletedAt(m.DeletedAt),
 		Snippet:           m.Snippet,
 		Labels:            labels,
@@ -976,6 +978,7 @@ func (s *Server) handleGetMessage(w http.ResponseWriter, r *http.Request) {
 	detail := MessageDetail{
 		ImportedRecords:   msg.ImportedRecords,
 		LinkedMessageIDs:  msg.LinkedMessageIDs,
+		ReplyToMessageID:  msg.ReplyToMessageID,
 		RelatedMessageID:  msg.RelatedMessageID,
 		MessageSummary:    toMessageSummary(*msg),
 		ConversationTitle: msg.ConversationTitle,
@@ -3747,7 +3750,7 @@ func toMessageSummaryFromQuery(m query.MessageSummary) MessageSummary {
 		To:                formatQueryAddresses(m.To),
 		Cc:                formatQueryAddresses(m.Cc),
 		Bcc:               formatQueryAddresses(m.Bcc),
-		SentAt:            m.SentAt.UTC().Format(time.RFC3339),
+		SentAt:            m.SentAt.UTC().Format(time.RFC3339Nano),
 		DeletedAt:         formatDeletedAt(m.DeletedAt),
 		Snippet:           m.Snippet,
 		Labels:            labels,
@@ -4371,6 +4374,7 @@ func (s *Server) handleGmailIDsByFilter(w http.ResponseWriter, r *http.Request) 
 	}
 	var targets []query.DeletionTarget
 	var matched int
+	indexIntact := func() bool { return true }
 	if searchQuery == "" {
 		if searchMode != "" {
 			writeError(w, http.StatusBadRequest, "invalid_search", "search_mode requires q")
@@ -4386,6 +4390,13 @@ func (s *Server) handleGmailIDsByFilter(w http.ResponseWriter, r *http.Request) 
 		if parsed.IncludeCold {
 			writeError(w, http.StatusBadRequest, "include_cold_lexical_only", "include:cold is for lexical search only; remove it before selecting provider deletion targets")
 			return
+		}
+		// A fast search matches subjects and senders without the index.
+		if searchMode != string(query.DeletionSearchFast) && parsed.HasAnyTextTerms() {
+			if !s.requireCompleteSearchIndex(w, r) {
+				return
+			}
+			indexIntact = s.watchSearchIndex()
 		}
 		switch searchMode {
 		case string(query.DeletionSearchFast), string(query.DeletionSearchDeep):
@@ -4437,6 +4448,10 @@ func (s *Server) handleGmailIDsByFilter(w http.ResponseWriter, r *http.Request) 
 		}
 		s.logger.Error("gmail id filter query failed", "error", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "Gmail ID query failed")
+		return
+	}
+	if !indexIntact() {
+		writeIncompleteSearchIndex(w)
 		return
 	}
 	if targets == nil {

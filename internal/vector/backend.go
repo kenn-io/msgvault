@@ -237,8 +237,7 @@ type Chunk struct {
 //     message_recipients; messages.sender_id is intentionally NOT
 //     consulted, mirroring the canonical FTS filter in
 //     internal/store/api.go so the vector and SQLite paths agree.
-//   - SubjectSubstrings each add one `m.subject LIKE ? ESCAPE '\'`
-//     condition, ANDed together (all substrings must match).
+//   - SubjectSubstrings match case-insensitively. All substrings must match.
 //   - ListIDSubstrings each add one case-insensitive `m.list_id LIKE ?`
 //     condition, ANDed together (all substrings must match).
 //   - ListIDExactGroups are AND-of-OR case-insensitive exact membership groups.

@@ -194,7 +194,8 @@ export class CardDAVPublicationController {
       if (result.response.status === 409 && result.error?.error === 'carddav_inference_review_required') {
         return await this.loadReview(personID, action, false, controller.signal, context, mutation);
       }
-      if (result.response.status === 413 && result.error?.message) {
+      if (result.error?.message && (result.response.status === 413 ||
+        result.error.error === 'carddav_resource_ambiguous')) {
         this.error = result.error.message;
         return { kind: 'error', action };
       }
