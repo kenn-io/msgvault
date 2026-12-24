@@ -37,11 +37,12 @@ func policyPerson(t *testing.T, st *store.Store, name string) *store.Person {
 type slowPolicyRemote struct{ *memoryRemote }
 
 func (r slowPolicyRemote) Put(ctx context.Context, href string, body []byte, etag string, create bool) error {
-	time.Sleep(40 * time.Second)
-	if err := ctx.Err(); err != nil {
-		return err
+	select {
+	case <-time.After(40 * time.Second):
+		return r.memoryRemote.Put(ctx, href, body, etag, create)
+	case <-ctx.Done():
+		return ctx.Err()
 	}
-	return r.memoryRemote.Put(ctx, href, body, etag, create)
 }
 
 func TestPublishPolicyTimeoutPerPerson(t *testing.T) {
