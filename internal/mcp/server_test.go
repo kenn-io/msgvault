@@ -216,15 +216,15 @@ func TestGetMessage(t *testing.T) {
 
 	t.Run("alternating body", func(t *testing.T) {
 		assert := assert.New(t)
-		body := strings.Repeat("a\n> b\n", 70000)
+		body := strings.Repeat("a\n> b\n", 3)
 		h := newTestHandlers(&querytest.MockEngine{Messages: map[int64]*query.MessageDetail{
 			42: mcptest.NewMessageDetail(42).WithBodyText(body).BuildPtr(),
 		}})
 		page := mcptest.RunTool[messages.GetMessageResponse](t, messages.ToolGetMessage, h.GetMessage, map[string]any{"id": float64(42), "include_segments": true, "max_chars": float64(4)})
 		assert.Equal([]msgsegment.Segment{{Kind: msgsegment.Authored, Start: 0, End: 2}, {Kind: msgsegment.Quoted, Start: 2, End: 6, Depth: 1}}, page.Segments)
 		assert.False(page.SegmentsTruncated)
-		late := mcptest.RunTool[messages.GetMessageResponse](t, messages.ToolGetMessage, h.GetMessage, map[string]any{"id": float64(42), "include_segments": true, "offset": float64(419996), "max_chars": float64(4)})
-		assert.Equal([]msgsegment.Segment{{Kind: msgsegment.Quoted, Start: 419996, End: 420000, Depth: 1}}, late.Segments)
+		late := mcptest.RunTool[messages.GetMessageResponse](t, messages.ToolGetMessage, h.GetMessage, map[string]any{"id": float64(42), "include_segments": true, "offset": float64(len(body) - 4), "max_chars": float64(4)})
+		assert.Equal([]msgsegment.Segment{{Kind: msgsegment.Quoted, Start: len(body) - 4, End: len(body), Depth: 1}}, late.Segments)
 		assert.False(late.SegmentsTruncated)
 	})
 

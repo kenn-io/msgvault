@@ -880,7 +880,8 @@ func TestSearchMessageBodies_LongBodyOutsideContextBudgetIsExplicitlyTruncated(t
 	if f.Store.IsPostgreSQL() {
 		t.Skip("SQLite indexes bodies beyond PostgreSQL's bounded tsvector input")
 	}
-	body := strings.Repeat("hay ", 300_000) + "needle marker"
+	// Cross the 1 MiB scan budget without indexing a page of filler words.
+	body := "hay" + strings.Repeat(" ", 1<<20) + "needle marker"
 	messageID := f.NewMessage().
 		WithSourceMessageID("mcp-context-scan-budget").
 		WithSubject("ordinary subject").
@@ -908,7 +909,9 @@ func TestSearchMessageBodies_SQLiteOversizedLexemeDoesNotEscapeContextBudget(t *
 	if f.Store.IsPostgreSQL() {
 		t.Skip("SQLite FTS5 oversized-token regression")
 	}
-	body := strings.Repeat("a", 2<<20)
+	// Span two 4 KiB chunks but stay below the request budget so the
+	// highlighter actually sees the word split at the chunk edges.
+	body := strings.Repeat("a", 8<<10)
 	messageID := f.NewMessage().
 		WithSourceMessageID("mcp-context-oversized-lexeme").
 		WithSubject("ordinary subject").
@@ -932,7 +935,9 @@ func TestSearchMessageBodies_DenseNativeMarkersStayBounded(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	f := storetest.New(t)
-	body := strings.Repeat("a ", 3_000) + "marker"
+	// Exceed the native 64-word fragment in both chunks.
+	dense := strings.Repeat("a ", 65)
+	body := dense + strings.Repeat(" ", 4<<10) + dense + "marker"
 	messageID := f.NewMessage().
 		WithSourceMessageID("mcp-context-dense-native-markers").
 		WithSubject("ordinary subject").
@@ -948,6 +953,7 @@ func TestSearchMessageBodies_DenseNativeMarkersStayBounded(t *testing.T) {
 		map[string]any{"query": "a"})
 	require.Len(response.Data, 1, "dense body hit")
 	require.NotEmpty(response.Data[0].Matches, "dense body context")
+	assert.LessOrEqual(len(response.Data[0].Matches), query.MessageBodyContextMaxSnippets)
 	assert.True(response.Data[0].MatchesTruncated)
 	for _, m := range response.Data[0].Matches {
 		assert.LessOrEqual(len(m.Snippet), searchContextChars)
