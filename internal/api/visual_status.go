@@ -60,7 +60,7 @@ func visualOperationPassScope(
 }
 
 type visualBuildRequest struct {
-	Consent bool `json:"consent"`
+	Consent *bool `json:"consent" nullable:"false"`
 }
 
 type visualRetryRequest struct {
@@ -125,13 +125,28 @@ func (s *Server) handleVisualRun(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleVisualBuild(w http.ResponseWriter, r *http.Request) {
 	var request visualBuildRequest
 	r.Body = http.MaxBytesReader(w, r.Body, 4<<10)
-	if err := json.UnmarshalRead(r.Body, &request); err != nil || !request.Consent {
-		writeError(w, http.StatusBadRequest, "visual_consent_required", "Explicit hosted-processing consent is required")
+	if err := json.UnmarshalRead(r.Body, &request); err != nil || request.Consent == nil {
+		writeError(w, http.StatusBadRequest, "visual_consent_required", "Set consent to true or false")
 		return
 	}
 	s.vectorMu.RLock()
 	build, statusFn := s.visualBuild, s.visualStatus
 	s.vectorMu.RUnlock()
+	if !*request.Consent {
+		var status visual.Status
+		if statusFn != nil {
+			var err error
+			status, err = statusFn(r.Context(), false)
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, "visual_status_failed", err.Error())
+				return
+			}
+		}
+		if !status.Local {
+			writeError(w, http.StatusBadRequest, "visual_consent_required", "This server sends attachments to a hosted provider. Pass --yes to msgvault multimodal build, or start the build in the web app, to confirm.")
+			return
+		}
+	}
 	s.runVisualOperation(w, r, build, statusFn, visualOperationBuild, nil, "visual_build_failed")
 }
 

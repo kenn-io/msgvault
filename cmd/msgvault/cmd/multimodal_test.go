@@ -16,16 +16,23 @@ import (
 
 func TestMultimodalBuildAsksForYesOnlyForHostedProviders(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		remote  bool
-		builtin bool
+		name     string
+		remote   bool
+		builtin  bool
+		yes      bool
+		switched bool
 	}{
 		{name: "local builtin", builtin: true},
 		{name: "remote builtin", remote: true, builtin: true},
 		{name: "remote hosted", remote: true},
+		{name: "remote hosted confirmed", remote: true, yes: true},
+		{name: "switched to hosted", remote: true, builtin: true, switched: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			builds := 0
+			oldYes := multimodalBuildYes
+			t.Cleanup(func() { multimodalBuildYes = oldYes })
+			multimodalBuildYes = tc.yes
+			var builds []string
 			mux := http.NewServeMux()
 			mux.Handle("/api/ping", daemon.NewPingHandler(daemon.PingHandlerOptions{Service: daemonService, Version: Version}))
 			mux.HandleFunc("/api/v1/health", func(w http.ResponseWriter, _ *http.Request) {
@@ -33,7 +40,15 @@ func TestMultimodalBuildAsksForYesOnlyForHostedProviders(t *testing.T) {
 			})
 			mux.HandleFunc("/api/v1/multimodal/", func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/api/v1/multimodal/build" {
-					builds++
+					body, err := io.ReadAll(r.Body)
+					assert.NoError(t, err)
+					builds = append(builds, string(body))
+					if tc.switched {
+						w.Header().Set("Content-Type", "application/json")
+						w.WriteHeader(http.StatusBadRequest)
+						_, _ = io.WriteString(w, `{"error":"visual_consent_required","message":"Pass --yes"}`)
+						return
+					}
 				}
 				w.Header().Set("Content-Type", "application/json")
 				_, _ = io.WriteString(w, `{"local":`+strconv.FormatBool(tc.builtin)+
@@ -58,13 +73,18 @@ func TestMultimodalBuildAsksForYesOnlyForHostedProviders(t *testing.T) {
 
 			err := multimodalBuildCmd.RunE(cmd, nil)
 
-			if tc.builtin {
-				require.NoError(t, err)
-				assert.Equal(t, 1, builds)
+			if tc.builtin || tc.yes {
+				if tc.switched {
+					require.ErrorContains(t, err, "--yes")
+				} else {
+					require.NoError(t, err)
+				}
+				require.Len(t, builds, 1)
+				assert.JSONEq(t, `{"consent":`+strconv.FormatBool(tc.yes)+`}`, builds[0])
 				return
 			}
 			require.ErrorContains(t, err, "pass --yes")
-			assert.Zero(t, builds)
+			assert.Empty(t, builds)
 		})
 	}
 }

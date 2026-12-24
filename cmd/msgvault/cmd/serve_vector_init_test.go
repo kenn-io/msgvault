@@ -733,6 +733,22 @@ func startVisualHTTPServer(t *testing.T, name string, configure func(*visualFeat
 	return srv, st
 }
 
+func TestVisualHTTPBuiltinBuildWithoutUploadConsent(t *testing.T) {
+	srv, st := startVisualHTTPServer(t, "builtin-consent", func(vf *visualFeatures) {
+		vf.Provider = &visual.BuiltinProvider{}
+		vf.PolicyFingerprint = "builtin-policy"
+	})
+	router := srv.Router()
+	for _, body := range []string{`{}`, `{"consent":null}`} {
+		response := serveVisualOperationRequest(t, router, "/api/v1/multimodal/build", body)
+		assert.Equal(t, http.StatusBadRequest, response.Code, body)
+	}
+	assert.Empty(t, visualOperationRuns(t, st))
+	response := serveVisualOperationRequest(t, router, "/api/v1/multimodal/build", `{"consent":false}`)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	assert.Len(t, visualOperationRuns(t, st), 1)
+}
+
 func TestVisualHTTPProductionRegistrationRecordsBuildResumeAndRetryPasses(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
@@ -749,8 +765,16 @@ func TestVisualHTTPProductionRegistrationRecordsBuildResumeAndRetryPasses(t *tes
 	privateBlobHash := strings.Repeat("ab", 32)
 	privateMessageID := "9000000000000000001"
 
-	response := serveVisualOperationRequest(t, router, "/api/v1/multimodal/build",
-		`{"consent":true}`)
+	response := serveVisualOperationRequest(t, router, "/api/v1/multimodal/build", `{"consent":false}`)
+	require.Equal(http.StatusBadRequest, response.Code)
+	assert.Contains(response.Body.String(), "visual_consent_required")
+	assert.Contains(response.Body.String(), "--yes")
+	assert.Empty(visualOperationRuns(t, st))
+	generation, err := st.BuildingVisualGeneration(t.Context())
+	require.NoError(err)
+	assert.False(generation.Consented)
+
+	response = serveVisualOperationRequest(t, router, "/api/v1/multimodal/build", `{"consent":true}`)
 	require.Equal(http.StatusOK, response.Code, response.Body.String())
 	require.Len(visualOperationRuns(t, st), 1)
 	assert.Equal(1, scopeChecks)

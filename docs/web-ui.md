@@ -793,7 +793,7 @@ Select a run to inspect its timestamps, counters, error, related status, and
 advertised actions, then select **All runs** to return to the list. Related
 status opens Sources, Contacts settings, or live visual index counts. **Start
 CardDAV sync**, **Build visual index**, and **Resume visual index** appear only
-when the daemon advertises them. Sources keeps **Sync now** and opens filtered
+when the daemon advertises them. If you use a hosted provider, Past runs warns you that building the visual index sends attachments to that provider. Sources keeps **Sync now** and opens filtered
 history through **Sync history**, while Contacts settings opens filtered
 history through **View CardDAV operations**.
 
