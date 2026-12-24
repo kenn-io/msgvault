@@ -295,6 +295,125 @@ func TestImportGoogleChatReplayKeepsOriginalMediaSlots(t *testing.T) {
 	assert.Equal("second bytes", string(content))
 }
 
+// A later export can hand an archived filename to another message. Repair must
+// follow the archived message's own reference in that export, or stay missing.
+func TestImportGoogleChatRepairIgnoresReassignedExportName(t *testing.T) {
+	const (
+		draft  = `{"message_id":"draft","attached_files":[%s]}`
+		final  = `{"message_id":"final","attached_files":[{"original_name":"budget.txt","export_name":"File-budget.txt"}]}`
+		first  = `{"original_name":"budget.txt","export_name":"File-budget.txt"}`
+		second = `{"original_name":"budget.txt","export_name":"File-budget(1).txt"}`
+		third  = `{"original_name":"budget.txt","export_name":"File-budget(2).txt"}`
+	)
+	export := func(draftFiles string, others ...string) string {
+		return `{"messages":[` + strings.Join(append(others, strings.Replace(draft, "%s", draftFiles, 1)), ",") + `]}`
+	}
+	for _, tc := range []struct {
+		name, archived, later string
+		want                  map[string]string
+		missing               int
+	}{
+		{
+			name:     "renamed attachment",
+			archived: export(first),
+			later:    export(second, final),
+			want:     map[string]string{"draft/file:0": "Draft 500", "final/file:0": "Approved 800"},
+		},
+		{
+			name:     "renamed attachment among distinct names",
+			archived: export(first + `,{"original_name":"notes.txt","export_name":"File-notes.txt"}`),
+			later:    export(`{"original_name":"notes.txt","export_name":"File-notes.txt"},`+second, final),
+			want:     map[string]string{"draft/file:0": "Draft 500", "draft/file:1": "Draft notes", "final/file:0": "Approved 800"},
+		},
+		{
+			name:     "two repeated names renamed",
+			archived: export(first + "," + second),
+			later:    export(second+","+third, final),
+			want:     map[string]string{"draft/file:0": "", "draft/file:1": "", "final/file:0": "Approved 800"},
+			missing:  2,
+		},
+		{
+			name:     "one of two repeated names removed",
+			archived: export(first + "," + second),
+			later:    export(second, final),
+			want:     map[string]string{"draft/file:0": "", "draft/file:1": "", "final/file:0": "Approved 800"},
+			missing:  2,
+		},
+		{
+			name:     "repeated name added",
+			archived: export(first),
+			later:    export(second+","+third, final),
+			want:     map[string]string{"draft/file:0": "", "final/file:0": "Approved 800"},
+			missing:  1,
+		},
+		{
+			name:     "attachment gone from the later export",
+			archived: export(first),
+			later:    export("", final),
+			want:     map[string]string{"draft/file:0": "", "final/file:0": "Approved 800"},
+			missing:  1,
+		},
+		{
+			name:     "name claimed by a record without an ID",
+			archived: export(first),
+			later:    export("", strings.Replace(final, `"message_id":"final",`, "", 1)),
+			want:     map[string]string{"draft/file:0": ""},
+			missing:  1,
+		},
+		{
+			name:     "unchanged repeated names",
+			archived: export(first + "," + second),
+			later:    export(first + "," + second),
+			want:     map[string]string{"draft/file:0": "Approved 800", "draft/file:1": "Draft 500"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert := assert.New(t)
+			require := require.New(t)
+			st := testutil.NewTestStore(t)
+			before, after := t.TempDir(), t.TempDir()
+			write(t, before, "Groups/DM a/messages.json", tc.archived)
+			opts := ImportOptions{Me: "owner@example.com", Roots: []string{before}, AttachmentsDir: t.TempDir()}
+			_, err := Import(t.Context(), st, opts)
+			require.NoError(err)
+
+			write(t, after, "Groups/DM a/messages.json", tc.later)
+			write(t, after, "Groups/DM a/File-budget.txt", "Approved 800")
+			write(t, after, "Groups/DM a/File-budget(1).txt", "Draft 500")
+			write(t, after, "Groups/DM a/File-budget(2).txt", "Draft 650")
+			write(t, after, "Groups/DM a/File-notes.txt", "Draft notes")
+			opts.Roots = []string{after}
+			summary, err := Import(t.Context(), st, opts)
+			require.NoError(err)
+			assert.Equal(tc.missing, summary.AttachmentsMissing)
+			assert.Equal(tc.want, storedMedia(t, st, opts.AttachmentsDir))
+		})
+	}
+}
+
+// storedMedia maps "message/slot" to its archived bytes, empty when missing.
+func storedMedia(t *testing.T, st *store.Store, dir string) map[string]string {
+	t.Helper()
+	require := require.New(t)
+	rows, err := st.DB().QueryContext(t.Context(), `SELECT m.source_message_id, a.source_part_key, a.storage_path
+		FROM attachments a JOIN messages m ON m.id = a.message_id`)
+	require.NoError(err)
+	defer func() { require.NoError(rows.Close()) }()
+	media := map[string]string{}
+	for rows.Next() {
+		var message, slot, path string
+		require.NoError(rows.Scan(&message, &slot, &path))
+		media[message+"/"+slot] = ""
+		if path != "" {
+			content, err := os.ReadFile(filepath.Join(dir, path))
+			require.NoError(err)
+			media[message+"/"+slot] = string(content)
+		}
+	}
+	require.NoError(rows.Err())
+	return media
+}
+
 // Public export derivatives retain provider structure, with wholly replaced
 // identities/content/media and documented publisher irregularities. See testdata.
 func TestImportGoogleChatRedactedPublicExports(t *testing.T) {

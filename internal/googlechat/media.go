@@ -9,6 +9,7 @@ import (
 	"mime"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -71,7 +72,28 @@ func (r *exportReader) openMedia(ctx context.Context, group, name string) (file 
 	return file, nil
 }
 
-func mediaWrites(ctx context.Context, st *store.Store, reader *exportReader, group string, messageID int64, m *message, opts ImportOptions, summary *ImportSummary) ([]store.AttachmentWrite, error) {
+// repairName returns the name that holds an archived slot's file in the current
+// export, or false when no match is certain. Takeout numbers colliding names per
+// export, so a name archived for one message can later belong to another.
+// exportNames holds every name the current export uses.
+func repairName(archived, current []attachedFile, index int, exportNames map[string]bool) (string, bool) {
+	att := archived[index]
+	if !exportNames[att.Export] || slices.Equal(archived, current) {
+		return att.Export, true
+	}
+	sameOriginal := func(files []attachedFile) []attachedFile {
+		return slices.DeleteFunc(slices.Clone(files), func(file attachedFile) bool { return file.Original != att.Original })
+	}
+	match := sameOriginal(current)
+	if len(match) != 1 || len(sameOriginal(archived)) != 1 {
+		return "", false
+	}
+	return match[0].Export, true
+}
+
+// mediaWrites stores the files of m. When repairing an archived message, current
+// and exportNames describe the export being read, whose names may have changed.
+func mediaWrites(ctx context.Context, st *store.Store, reader *exportReader, group string, messageID int64, m *message, current []attachedFile, exportNames map[string]bool, opts ImportOptions, summary *ImportSummary) ([]store.AttachmentWrite, error) {
 	if len(m.Files) == 0 {
 		return nil, nil
 	}
@@ -104,10 +126,11 @@ func mediaWrites(ctx context.Context, st *store.Store, reader *exportReader, gro
 		if write.MIMEType == "" {
 			write.MIMEType = "application/octet-stream"
 		}
-		if !filepath.IsLocal(att.Export) {
+		name, matched := repairName(m.Files, current, index, exportNames)
+		if matched && !filepath.IsLocal(name) {
 			summary.AttachmentsUnsupported++
-		} else if opts.AttachmentsDir != "" {
-			file, err := reader.openMedia(ctx, group, att.Export)
+		} else if matched && opts.AttachmentsDir != "" {
+			file, err := reader.openMedia(ctx, group, name)
 			if err == nil {
 				info, statErr := file.Stat()
 				if statErr != nil {
@@ -128,7 +151,7 @@ func mediaWrites(ctx context.Context, st *store.Store, reader *exportReader, gro
 				}
 				err = errors.Join(err, file.Close())
 				if err != nil {
-					return nil, fmt.Errorf("googlechat: store media %q: %w", att.Export, err)
+					return nil, fmt.Errorf("googlechat: store media %q: %w", name, err)
 				}
 			} else {
 				if ctx.Err() != nil {

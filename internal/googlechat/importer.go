@@ -123,6 +123,7 @@ func importGroup(ctx context.Context, st *store.Store, reader *exportReader, gro
 	}
 	var ids []string
 	var existing map[string]store.StoredMessage
+	exportNames := map[string]bool{}
 	knownEmails := map[string]bool{}
 	var peerEmail string
 	for i := range info.Members {
@@ -146,7 +147,13 @@ func importGroup(ctx context.Context, st *store.Store, reader *exportReader, gro
 		// Batch lookup stays bounded by one JSON file, without archive-wide ID maps.
 		for _, record := range envelope.Messages {
 			var m message
-			if json.Unmarshal(record, &m) == nil && m.ID != "" {
+			if json.Unmarshal(record, &m) != nil {
+				continue
+			}
+			for _, file := range m.Files {
+				exportNames[file.Export] = true
+			}
+			if m.ID != "" {
 				ids = append(ids, m.ID)
 			}
 		}
@@ -236,8 +243,9 @@ func importGroup(ctx context.Context, st *store.Store, reader *exportReader, gro
 			if len(stored.Raw) == 0 {
 				return false, fmt.Errorf("googlechat: unsupported or unreadable stored raw format for %q", m.ID)
 			}
-			// Repair the archived slots using their original provider references.
-			// A later edit/reordering must not attach a different file by index.
+			// Repair the archived slots using their original provider references,
+			// unless this export reuses a name. A later edit/reordering must not
+			// attach a different file by index.
 			original := stored.Raw
 			var archived message
 			if err := json.Unmarshal(original, &archived); err != nil {
@@ -254,7 +262,7 @@ func importGroup(ctx context.Context, st *store.Store, reader *exportReader, gro
 				summary.ReactionsSupplied++
 			}
 			var mediaSummary ImportSummary
-			writes, err := mediaWrites(ctx, st, reader, group, id, &archived, opts, &mediaSummary)
+			writes, err := mediaWrites(ctx, st, reader, group, id, &archived, m.Files, exportNames, opts, &mediaSummary)
 			if err != nil {
 				return false, err
 			}
@@ -304,7 +312,7 @@ func importGroup(ctx context.Context, st *store.Store, reader *exportReader, gro
 			return false, err
 		}
 		var mediaSummary ImportSummary
-		writes, err := mediaWrites(ctx, st, reader, group, 0, &m, opts, &mediaSummary)
+		writes, err := mediaWrites(ctx, st, reader, group, 0, &m, nil, nil, opts, &mediaSummary)
 		if err != nil {
 			return false, err
 		}
