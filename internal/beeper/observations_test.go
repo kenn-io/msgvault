@@ -14,6 +14,7 @@ import (
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/beepertest"
 )
 
 // newBeeperTestSource creates a synthetic Beeper source for the given
@@ -83,14 +84,14 @@ func observationsOfKinds(
 // the head re-walk terminates immediately.
 func observationChat(
 	accountID, network, senderID string, participants ...map[string]any,
-) *fakeChat {
+) *beepertest.Chat {
 	base := time.Now().Add(-30 * 24 * time.Hour).UTC().Truncate(time.Second)
-	chat := &fakeChat{
+	chat := &beepertest.Chat{
 		ID:        "!obs-" + accountID + ":beeper.local",
 		AccountID: accountID, Network: network,
 		Title: "Observations", Type: "group",
 		Participants: participants,
-		Msgs: []fakeMsg{{
+		Msgs: []beepertest.Message{{
 			ID: "m1", SortKey: 1, Timestamp: base, Text: "hello", SenderID: senderID,
 		}},
 	}
@@ -103,8 +104,8 @@ func TestImportCapturesEveryObservedAddressForOneParticipant(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	f := newFakeBeeper(t)
-	f.addChat(observationChat("telegram", "Telegram", "@telegram_alice:beeper.local",
+	f := beepertest.New(t)
+	f.AddChat(observationChat("telegram", "Telegram", "@telegram_alice:beeper.local",
 		map[string]any{"id": "@me:beeper.local", "fullName": "Test User", "isSelf": true},
 		map[string]any{
 			"id":          "@telegram_alice:beeper.local",
@@ -177,8 +178,8 @@ func TestImportRecordsAUsernameThePhoneServiceRejectsWithoutAService(t *testing.
 	// whatsapp is seeded with normalization phone_e164, which applies to every
 	// address kind, so a non-phone username cannot be normalized for it. The
 	// value must still be captured, just unclassified.
-	f := newFakeBeeper(t)
-	f.addChat(observationChat("whatsapp", "WhatsApp", "@15550100001:beeper.local",
+	f := beepertest.New(t)
+	f.AddChat(observationChat("whatsapp", "WhatsApp", "@15550100001:beeper.local",
 		map[string]any{"id": "@me:beeper.local", "fullName": "Test User", "isSelf": true},
 		map[string]any{
 			"id":          "@15550100001:beeper.local",
@@ -304,7 +305,7 @@ func TestImportUsesRequestedAccountForObservationIdentityScope(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	sharedProvider := "same-native-id"
 	first := observationChat("hostile-account", "Telegram",
 		"@telegram_account_a:beeper.local", map[string]any{
@@ -320,8 +321,8 @@ func TestImportUsesRequestedAccountForObservationIdentityScope(t *testing.T) {
 		})
 	second.ID = "!hostile-b:beeper.local"
 	second.SearchAccountID = "account-b"
-	f.addChat(first)
-	f.addChat(second)
+	f.AddChat(first)
+	f.AddChat(second)
 	imp, st, closeServer := newTestImporter(t, f)
 	defer closeServer()
 
@@ -353,8 +354,8 @@ func TestImportRegistersUnknownBridgeAndPreservesObservedValues(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	f := newFakeBeeper(t)
-	f.addChat(observationChat("example-bridge", "Example Bridge", "@example-bridge_alice:beeper.local",
+	f := beepertest.New(t)
+	f.AddChat(observationChat("example-bridge", "Example Bridge", "@example-bridge_alice:beeper.local",
 		map[string]any{"id": "@me:beeper.local", "fullName": "Test User", "isSelf": true},
 		map[string]any{
 			"id":       "@example-bridge_alice:beeper.local",
@@ -390,8 +391,8 @@ func TestImportClassifiesTheBeeperIdentifierAnchor(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	f := newFakeBeeper(t)
-	f.addChat(observationChat("slack", "Slack", "@slack_alice:beeper.local",
+	f := beepertest.New(t)
+	f.AddChat(observationChat("slack", "Slack", "@slack_alice:beeper.local",
 		map[string]any{"id": "@me:beeper.local", "fullName": "Test User", "isSelf": true},
 		map[string]any{"id": "@slack_alice:beeper.local", "fullName": "Alice Example"},
 	))
@@ -517,8 +518,8 @@ func TestImportCaptureIsIdempotentAcrossRuns(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	f := newFakeBeeper(t)
-	f.addChat(observationChat("telegram", "Telegram", "@telegram_alice:beeper.local",
+	f := beepertest.New(t)
+	f.AddChat(observationChat("telegram", "Telegram", "@telegram_alice:beeper.local",
 		map[string]any{"id": "@me:beeper.local", "fullName": "Test User", "isSelf": true},
 		map[string]any{
 			"id": "@telegram_alice:beeper.local", "fullName": "Alice Example",
@@ -549,8 +550,8 @@ func TestImportResetsRunLocalObservationDedupe(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	f := newFakeBeeper(t)
-	f.addChat(observationChat("telegram", "Telegram", "@telegram_alice:beeper.local",
+	f := beepertest.New(t)
+	f.AddChat(observationChat("telegram", "Telegram", "@telegram_alice:beeper.local",
 		map[string]any{"id": "@me:beeper.local", "fullName": "Test User", "isSelf": true},
 		map[string]any{
 			"id": "@telegram_alice:beeper.local", "fullName": "Alice Example",
@@ -579,12 +580,12 @@ func TestImportResetsRunLocalAnchorClassification(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	userID := "@shared_alice:beeper.local"
 	participant := map[string]any{"id": userID, "fullName": "Alice Example"}
 	self := map[string]any{"id": "@me:beeper.local", "fullName": "Test User", "isSelf": true}
-	f.addChat(observationChat("telegram", "Telegram", userID, self, participant))
-	f.addChat(observationChat("facebook", "Facebook", userID, self, participant))
+	f.AddChat(observationChat("telegram", "Telegram", userID, self, participant))
+	f.AddChat(observationChat("facebook", "Facebook", userID, self, participant))
 	imp, st, closeServer := newTestImporter(t, f)
 	defer closeServer()
 	ctx := t.Context()
@@ -616,8 +617,8 @@ func TestImportUsesParticipantBridgePrefixBeforeOpaqueAccountFallback(t *testing
 	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
-	f := newFakeBeeper(t)
-	f.addChat(observationChat(
+	f := beepertest.New(t)
+	f.AddChat(observationChat(
 		"acct-opaque-7", "Mystery Bridge", "@mysterybridge_alice:beeper.local",
 		map[string]any{
 			"id": "@me:beeper.local", "fullName": "Test User", "isSelf": true,
@@ -655,8 +656,8 @@ func TestImportUsesEachParticipantsOwnBridgePrefix(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
-	f := newFakeBeeper(t)
-	f.addChat(observationChat(
+	f := beepertest.New(t)
+	f.AddChat(observationChat(
 		"acct-opaque-9", "Mixed Bridge", "@bridge-a_alice:beeper.local",
 		map[string]any{
 			"id": "@bridge-a_alice:beeper.local", "fullName": "Alice Example",
@@ -691,8 +692,8 @@ func TestImportDoesNotGuessChatPrefixWhenParticipantsDisagree(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
-	f := newFakeBeeper(t)
-	f.addChat(observationChat(
+	f := beepertest.New(t)
+	f.AddChat(observationChat(
 		"acct-opaque-10", "Mixed Bridge", "@bridge-a_alice:beeper.local",
 		map[string]any{
 			"id": "@me:beeper.local", "fullName": "Test User", "isSelf": true,
@@ -733,8 +734,8 @@ func TestImportDoesNotUsePrefixConsensusFromIncompleteParticipants(t *testing.T)
 	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
-	f := newFakeBeeper(t)
-	f.addChat(&fakeChat{
+	f := beepertest.New(t)
+	f.AddChat(&beepertest.Chat{
 		ID: "!partial-prefix:beeper.local", AccountID: "acct-partial-prefix",
 		Network: "Mixed Bridge", Title: "Partial Prefix", Type: "group",
 		ParticipantsTruncated: true, ParticipantListingLimit: 2,
@@ -745,7 +746,7 @@ func TestImportDoesNotUsePrefixConsensusFromIncompleteParticipants(t *testing.T)
 		},
 		LastActivity: time.Now().UTC(),
 	})
-	f.setChatGetFailure("!partial-prefix:beeper.local", true)
+	f.SetChatGetFailure("!partial-prefix:beeper.local", true)
 	imp, st, closeServer := newTestImporter(t, f)
 	defer closeServer()
 	ctx := t.Context()
@@ -819,8 +820,8 @@ func TestImportCapturesTheSelfParticipant(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	f := newFakeBeeper(t)
-	f.addChat(observationChat("telegram", "Telegram", "@telegram_me:beeper.local",
+	f := beepertest.New(t)
+	f.AddChat(observationChat("telegram", "Telegram", "@telegram_me:beeper.local",
 		map[string]any{
 			"id": "@telegram_me:beeper.local", "fullName": "Test User",
 			"isSelf": true, "username": "@Owner",

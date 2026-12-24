@@ -19,6 +19,7 @@ import (
 	"go.kenn.io/msgvault/internal/personmatchworker"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/beepertest"
 )
 
 // captureAndMatch runs the production capture-then-match pair for one user and
@@ -889,8 +890,8 @@ func TestImportReappliesAnAcceptedMatchWhoseLinkIsMissing(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	f := newFakeBeeper(t)
-	f.addChat(observationChat("telegram", "Telegram", "@telegram_alice:beeper.local",
+	f := beepertest.New(t)
+	f.AddChat(observationChat("telegram", "Telegram", "@telegram_alice:beeper.local",
 		map[string]any{"id": "@me:beeper.local", "fullName": "Test User", "isSelf": true},
 		map[string]any{"id": "@telegram_alice:beeper.local", "fullName": "Alice Example"},
 	))
@@ -930,8 +931,8 @@ func TestFirstImportIdentityCandidateIncludesCurrentConversationEvidence(t *test
 	require := require.New(t)
 	assert := assert.New(t)
 
-	f := newFakeBeeper(t)
-	f.addChat(observationChat("telegram", "Telegram", "@telegram_alice:beeper.local",
+	f := beepertest.New(t)
+	f.AddChat(observationChat("telegram", "Telegram", "@telegram_alice:beeper.local",
 		map[string]any{
 			"id": "@telegram_alice:beeper.local", "fullName": "Alice Example",
 			"username": "alice", "providerID": "native-id-one",
@@ -969,8 +970,8 @@ func TestImportReportsAcceptedMatchReplayFailureWithoutAborting(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	f := newFakeBeeper(t)
-	f.addChat(observationChat("telegram", "Telegram", "@telegram_alice:beeper.local",
+	f := beepertest.New(t)
+	f.AddChat(observationChat("telegram", "Telegram", "@telegram_alice:beeper.local",
 		map[string]any{"id": "@me:beeper.local", "fullName": "Test User", "isSelf": true},
 		map[string]any{"id": "@telegram_alice:beeper.local", "fullName": "Alice Example"},
 	))
@@ -1014,8 +1015,8 @@ func TestImportDoesNotReportContestedAcceptedMatchAsReplayFailure(t *testing.T) 
 	require := require.New(t)
 	assert := assert.New(t)
 
-	f := newFakeBeeper(t)
-	f.addChat(observationChat("telegram", "Telegram", "@telegram_alice:beeper.local",
+	f := beepertest.New(t)
+	f.AddChat(observationChat("telegram", "Telegram", "@telegram_alice:beeper.local",
 		map[string]any{"id": "@me:beeper.local", "fullName": "Test User", "isSelf": true},
 		map[string]any{"id": "@telegram_alice:beeper.local", "fullName": "Alice Example"},
 	))

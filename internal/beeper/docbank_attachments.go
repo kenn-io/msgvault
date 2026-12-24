@@ -40,11 +40,12 @@ type AttachmentMirror struct {
 	blobs interface {
 		OpenStream(ctx context.Context, hash string) (io.ReadCloser, int64, error)
 	}
-	client        *docbankmedia.Client
-	destination   string
-	options       AttachmentMirrorOptions
-	gate          func(context.Context) (func(), bool)
-	uploadTimeout time.Duration
+	client          *docbankmedia.Client
+	destination     string
+	options         AttachmentMirrorOptions
+	gate            func(context.Context) (func(), bool)
+	uploadTimeout   time.Duration
+	replayBatchSize int
 }
 
 // AttachmentMirrorOptions is the part of the Docbank config the mirror needs.
@@ -60,7 +61,7 @@ func NewAttachmentMirror(
 	st *store.Store, blobs *attachmentstore.Store, client *docbankmedia.Client,
 	destination string, options AttachmentMirrorOptions,
 ) *AttachmentMirror {
-	return &AttachmentMirror{store: st, blobs: blobs, client: client, destination: destination, options: options}
+	return &AttachmentMirror{store: st, blobs: blobs, client: client, destination: destination, options: options, replayBatchSize: 500}
 }
 
 func (w *AttachmentMirror) WithOperationGate(gate func(context.Context) (func(), bool)) *AttachmentMirror {
@@ -469,7 +470,7 @@ func (w *AttachmentMirror) replayAttachmentChanges(ctx context.Context, deadline
 	if !time.Now().Before(deadline) {
 		return true, nil
 	}
-	const batch = 500
+	batch := w.replayBatchSize
 	changes, err := w.store.ListAttachmentChanges(ctx, consumer, batch)
 	if err != nil || len(changes) == 0 {
 		return false, err

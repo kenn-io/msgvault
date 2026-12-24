@@ -11,6 +11,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/msgvault/internal/testutil/beepertest"
 )
 
 // selfParticipantJSON builds an isSelf chat member for the fake server.
@@ -44,24 +46,24 @@ func TestDiscoverAccountsFindsAccountMissingFromAccountsEndpoint(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
-	f := newFakeBeeper(t)
-	f.addAccount(map[string]any{
+	f := beepertest.New(t)
+	f.AddAccount(map[string]any{
 		"accountID": "signal",
 		"network":   "Signal",
 		"user":      map[string]any{"id": "@signal_me:beeper.local", "phoneNumber": "+15550000001"},
 	})
-	f.addChat(&fakeChat{ID: "!s:x", AccountID: "signal", Network: "Signal", Title: "S", Type: "single",
+	f.AddChat(&beepertest.Chat{ID: "!s:x", AccountID: "signal", Network: "Signal", Title: "S", Type: "single",
 		LastActivity: time.Date(2026, 6, 2, 0, 0, 0, 0, time.UTC)})
-	f.addChat(&fakeChat{ID: "!i:x", AccountID: "imessage_abc", Network: "iMessage", Title: "Bob", Type: "single",
+	f.AddChat(&beepertest.Chat{ID: "!i:x", AccountID: "imessage_abc", Network: "iMessage", Title: "Bob", Type: "single",
 		LastActivity: time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC),
 		Participants: []map[string]any{
 			otherParticipantJSON("bob@example.com", "Bob"),
 			selfParticipantJSON("alice@example.com", "+15550000002", "alice@example.com"),
 		}})
-	srv := f.server()
+	srv := f.HTTPServer()
 	defer srv.Close()
 
-	accounts, err := NewClient(srv.URL, testToken, 1000).DiscoverAccounts(t.Context())
+	accounts, err := NewClient(srv.URL, beepertest.Token, 1000).DiscoverAccounts(t.Context())
 	require.NoError(err)
 	require.Len(accounts, 2)
 
@@ -82,27 +84,27 @@ func TestDiscoverAccountsDoesNotDuplicateListedAccounts(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
-	f := newFakeBeeper(t)
-	f.addAccount(map[string]any{
+	f := beepertest.New(t)
+	f.AddAccount(map[string]any{
 		"accountID": "signal",
 		"network":   "Signal",
 		"user":      map[string]any{"id": "@signal_me:beeper.local", "phoneNumber": "+15550000001"},
 	})
 	for i := range 3 {
-		f.addChat(&fakeChat{ID: "!s" + strconv.Itoa(i) + ":x", AccountID: "signal", Network: "Signal",
+		f.AddChat(&beepertest.Chat{ID: "!s" + strconv.Itoa(i) + ":x", AccountID: "signal", Network: "Signal",
 			Type: "single", LastActivity: time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC),
 			Participants: []map[string]any{selfParticipantJSON("@other:x", "+15559999999", "")}})
 	}
-	srv := f.server()
+	srv := f.HTTPServer()
 	defer srv.Close()
 
-	accounts, err := NewClient(srv.URL, testToken, 1000).DiscoverAccounts(t.Context())
+	accounts, err := NewClient(srv.URL, beepertest.Token, 1000).DiscoverAccounts(t.Context())
 	require.NoError(err)
 	require.Len(accounts, 1)
 	assert.Equal("signal", accounts[0].AccountID)
 	assert.False(accounts[0].Discovered)
 	assert.Equal("+15550000001", accounts[0].User.PhoneNumber, "chat data must not overwrite the account's own identity")
-	for _, req := range f.requests() {
+	for _, req := range f.Requests() {
 		assert.NotContains(req, "/v1/chats/!s0:x", "no chat detail fetch for an already known account")
 	}
 }
@@ -113,15 +115,15 @@ func TestDiscoverAccountsDegradesWhenChatSweepFails(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
-	f := newFakeBeeper(t)
-	f.addAccount(map[string]any{"accountID": "signal", "network": "Signal"})
-	f.addChat(&fakeChat{ID: "!i:x", AccountID: "imessage_abc", Network: "iMessage", Type: "single",
+	f := beepertest.New(t)
+	f.AddAccount(map[string]any{"accountID": "signal", "network": "Signal"})
+	f.AddChat(&beepertest.Chat{ID: "!i:x", AccountID: "imessage_abc", Network: "iMessage", Type: "single",
 		LastActivity: time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)})
-	f.setChatSearchFailure(true)
-	srv := f.server()
+	f.SetChatSearchFailure(true)
+	srv := f.HTTPServer()
 	defer srv.Close()
 
-	accounts, err := NewClient(srv.URL, testToken, 1000).DiscoverAccounts(t.Context())
+	accounts, err := NewClient(srv.URL, beepertest.Token, 1000).DiscoverAccounts(t.Context())
 	require.NoError(err, "a failed sweep must not fail discovery")
 	require.Len(accounts, 1)
 	assert.Equal("signal", accounts[0].AccountID)
@@ -133,17 +135,17 @@ func TestDiscoverAccountsFailsWhenAccountsEndpointFails(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
-	f := newFakeBeeper(t)
-	f.setAccountsFailure(true)
-	f.addChat(&fakeChat{ID: "!i:x", AccountID: "imessage_abc", Network: "iMessage", Type: "single",
+	f := beepertest.New(t)
+	f.SetAccountsFailure(true)
+	f.AddChat(&beepertest.Chat{ID: "!i:x", AccountID: "imessage_abc", Network: "iMessage", Type: "single",
 		LastActivity: time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)})
-	srv := f.server()
+	srv := f.HTTPServer()
 	defer srv.Close()
 
-	_, err := NewClient(srv.URL, testToken, 1000).DiscoverAccounts(t.Context())
+	_, err := NewClient(srv.URL, beepertest.Token, 1000).DiscoverAccounts(t.Context())
 	require.Error(err)
 	assert.Contains(err.Error(), "unauthorized")
-	assert.Equal(0, searchRequests(f.requests()), "a rejected token must not trigger a chat sweep")
+	assert.Equal(0, searchRequests(f.Requests()), "a rejected token must not trigger a chat sweep")
 }
 
 // Interrupting add-beeper must abort registration rather than half-finish it.
@@ -183,7 +185,7 @@ func TestDiscoverAccountsPropagatesCancellation(t *testing.T) {
 			}))
 			defer srv.Close()
 
-			_, err := NewClient(srv.URL, testToken, 1000).DiscoverAccounts(ctx)
+			_, err := NewClient(srv.URL, beepertest.Token, 1000).DiscoverAccounts(ctx)
 			require.ErrorIs(err, context.Canceled)
 		})
 	}
@@ -195,21 +197,21 @@ func TestDiscoverAccountsBoundsTheChatSweep(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
-	f := newFakeBeeper(t)
-	f.chatPageSize = 2
+	f := beepertest.New(t)
+	f.ChatPageSize = 2
 	base := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
 	for i := range 4 * discoverChatPages {
-		f.addChat(&fakeChat{ID: "!c" + strconv.Itoa(i) + ":x", AccountID: "imessage_abc", Network: "iMessage",
+		f.AddChat(&beepertest.Chat{ID: "!c" + strconv.Itoa(i) + ":x", AccountID: "imessage_abc", Network: "iMessage",
 			Type: "single", LastActivity: base.Add(-time.Duration(i) * time.Hour)})
 	}
-	srv := f.server()
+	srv := f.HTTPServer()
 	defer srv.Close()
 
-	accounts, err := NewClient(srv.URL, testToken, 1000).DiscoverAccounts(t.Context())
+	accounts, err := NewClient(srv.URL, beepertest.Token, 1000).DiscoverAccounts(t.Context())
 	require.NoError(err)
 	require.Len(accounts, 1)
 	assert.Equal("imessage_abc", accounts[0].AccountID)
-	assert.Equal(discoverChatPages, searchRequests(f.requests()), "sweep must stop at its page bound")
+	assert.Equal(discoverChatPages, searchRequests(f.Requests()), "sweep must stop at its page bound")
 }
 
 // Beeper exposes different identity fields on different chats, so the identity
@@ -218,32 +220,32 @@ func TestDiscoverAccountsMergesSelfIdentityAcrossChats(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
-	f := newFakeBeeper(t)
-	f.chatPageSize = 10
+	f := beepertest.New(t)
+	f.ChatPageSize = 10
 	base := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
 	// Newest chat first: no self member at all, then email only, then phone.
-	f.addChat(&fakeChat{ID: "!a:x", AccountID: "imessage_abc", Network: "iMessage", Type: "group",
+	f.AddChat(&beepertest.Chat{ID: "!a:x", AccountID: "imessage_abc", Network: "iMessage", Type: "group",
 		LastActivity: base,
 		Participants: []map[string]any{otherParticipantJSON("bob@example.com", "Bob")}})
-	f.addChat(&fakeChat{ID: "!b:x", AccountID: "imessage_abc", Network: "iMessage", Type: "single",
+	f.AddChat(&beepertest.Chat{ID: "!b:x", AccountID: "imessage_abc", Network: "iMessage", Type: "single",
 		LastActivity: base.Add(-time.Hour),
 		Participants: []map[string]any{selfParticipantJSON("alice@example.com", "", "alice@example.com")}})
-	f.addChat(&fakeChat{ID: "!c:x", AccountID: "imessage_abc", Network: "iMessage", Type: "single",
+	f.AddChat(&beepertest.Chat{ID: "!c:x", AccountID: "imessage_abc", Network: "iMessage", Type: "single",
 		LastActivity: base.Add(-2 * time.Hour),
 		Participants: []map[string]any{selfParticipantJSON("+15550000002", "+15550000002", "")}})
 	// Beyond the probe bound: never fetched.
-	f.addChat(&fakeChat{ID: "!d:x", AccountID: "imessage_abc", Network: "iMessage", Type: "single",
+	f.AddChat(&beepertest.Chat{ID: "!d:x", AccountID: "imessage_abc", Network: "iMessage", Type: "single",
 		LastActivity: base.Add(-3 * time.Hour),
 		Participants: []map[string]any{selfParticipantJSON("+15559999999", "+15559999999", "")}})
-	srv := f.server()
+	srv := f.HTTPServer()
 	defer srv.Close()
 
-	accounts, err := NewClient(srv.URL, testToken, 1000).DiscoverAccounts(t.Context())
+	accounts, err := NewClient(srv.URL, beepertest.Token, 1000).DiscoverAccounts(t.Context())
 	require.NoError(err)
 	require.Len(accounts, 1)
 	assert.Equal("alice@example.com", accounts[0].User.Email, "email survives from the chat that had it")
 	assert.Equal("+15550000002", accounts[0].User.PhoneNumber, "phone comes from a later chat")
-	for _, req := range f.requests() {
+	for _, req := range f.Requests() {
 		assert.NotEqual("/v1/chats/!d:x?maxParticipantCount=-1", req, "identity probing must stay bounded")
 	}
 }
@@ -254,15 +256,15 @@ func TestDiscoverAccountsRegistersAccountWithUnreadableChat(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
-	f := newFakeBeeper(t)
-	f.addChat(&fakeChat{ID: "!gone:x", AccountID: "imessage_abc", Network: "iMessage", Type: "single",
+	f := beepertest.New(t)
+	f.AddChat(&beepertest.Chat{ID: "!gone:x", AccountID: "imessage_abc", Network: "iMessage", Type: "single",
 		LastActivity: time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)})
-	srv := f.server()
+	srv := f.HTTPServer()
 	defer srv.Close()
 
-	f.setChatGetFailure("!gone:x", true)
+	f.SetChatGetFailure("!gone:x", true)
 
-	accounts, err := NewClient(srv.URL, testToken, 1000).DiscoverAccounts(t.Context())
+	accounts, err := NewClient(srv.URL, beepertest.Token, 1000).DiscoverAccounts(t.Context())
 	require.NoError(err)
 	require.Len(accounts, 1)
 	assert.Equal("imessage_abc", accounts[0].AccountID)

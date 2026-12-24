@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/msgvault/internal/beeper/wire"
+	"go.kenn.io/msgvault/internal/testutil/beepertest"
 )
 
 func TestSendMessageAndUploadAsset(t *testing.T) {
@@ -77,7 +78,7 @@ func TestBeeperWritesNeverRetry(t *testing.T) {
 					w.WriteHeader(status)
 				}))
 				defer server.Close()
-				client := NewClient(server.URL, testToken, 1000)
+				client := NewClient(server.URL, beepertest.Token, 1000)
 				var err error
 				switch operation {
 				case "send":
@@ -103,7 +104,7 @@ func (failedSendTransport) RoundTrip(*http.Request) (*http.Response, error) {
 func TestSendMessageUnknownOutcome(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	client := NewClient("http://localhost", testToken, 1000)
+	client := NewClient("http://localhost", beepertest.Token, 1000)
 	client.http = &http.Client{Transport: failedSendTransport{}}
 	_, err := client.SendMessage(t.Context(), "chat", SendParams{Text: "hello"})
 	var failure *WriteError
@@ -111,7 +112,7 @@ func TestSendMessageUnknownOutcome(t *testing.T) {
 	assert.Zero(failure.Status)
 	for _, body := range []string{`not json`, `{}`, `{"pendingMessageID":"pending-1"}`, `{"chatID":"chat"}`} {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, body) }))
-		client := NewClient(server.URL, testToken, 1000)
+		client := NewClient(server.URL, beepertest.Token, 1000)
 		_, err = client.SendMessage(t.Context(), "chat", SendParams{Text: "hello"})
 		require.ErrorAs(err, &failure)
 		assert.Zero(failure.Status)
@@ -141,7 +142,7 @@ func TestUploadAssetEarlyResponse(t *testing.T) {
 				_, _ = io.WriteString(w, tc.response)
 			}))
 			defer server.Close()
-			client := NewClient(server.URL, testToken, 1000)
+			client := NewClient(server.URL, beepertest.Token, 1000)
 			uploadID, err := client.UploadAsset(t.Context(), endlessReader{}, "example.txt")
 			assert.Equal(int32(1), calls.Load())
 			if tc.status != 0 {
@@ -187,7 +188,7 @@ func TestUploadUnknownExtensionSniffsContent(t *testing.T) {
 		_, _ = io.WriteString(w, `{"uploadID":"upload-1"}`)
 	}))
 	defer server.Close()
-	client := NewClient(server.URL, testToken, 1000)
+	client := NewClient(server.URL, beepertest.Token, 1000)
 	_, err := client.UploadAsset(t.Context(), strings.NewReader("\x89PNG\r\n\x1a\nexample"), "file")
 	require.NoError(t, err)
 }
@@ -208,7 +209,7 @@ func TestVerifyArchivedMessage(t *testing.T) {
 				_ = json.NewEncoder(w).Encode(wire.Message{ID: tc.id, ChatID: tc.chat, Timestamp: sentAt.Add(tc.delta)})
 			}))
 			defer server.Close()
-			err := NewClient(server.URL, testToken, 1000).VerifyArchivedMessage(t.Context(), "chat", "message", sentAt)
+			err := NewClient(server.URL, beepertest.Token, 1000).VerifyArchivedMessage(t.Context(), "chat", "message", sentAt)
 			if tc.ok {
 				require.NoError(t, err)
 			} else {

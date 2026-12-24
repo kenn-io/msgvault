@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/beeper/wire"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil/beepertest"
 )
 
 type storedBeeperMessage struct {
@@ -51,8 +52,8 @@ func TestMergedChatMessagesArchivedOncePerAccount(t *testing.T) {
 	assertions := assert.New(t)
 
 	base := time.Now().Add(-48 * time.Hour).UTC().Truncate(time.Second)
-	f := newFakeBeeper(t)
-	f.addChat(&fakeChat{
+	f := beepertest.New(t)
+	f.AddChat(&beepertest.Chat{
 		ID:               "!merged-container:example.test",
 		AccountID:        "beeper",
 		MemberAccountIDs: []string{"whatsapp", "signal", "telegram"},
@@ -68,7 +69,7 @@ func TestMergedChatMessagesArchivedOncePerAccount(t *testing.T) {
 			{"id": "@self:example.test", "fullName": "Self Example", "isSelf": true},
 			{"id": "@peer:example.test", "fullName": "Casey Example", "phoneNumber": "+15550100123"},
 		},
-		Msgs: []fakeMsg{
+		Msgs: []beepertest.Message{
 			{
 				ID: "101", ChatID: "!wa-member:example.test", AccountID: "whatsapp",
 				SortKey: 101, Timestamp: base,
@@ -97,7 +98,7 @@ func TestMergedChatMessagesArchivedOncePerAccount(t *testing.T) {
 		},
 	})
 	// Non-merged single-account chat must continue archiving every message.
-	f.addChat(&fakeChat{
+	f.AddChat(&beepertest.Chat{
 		ID:           "!plain-signal:example.test",
 		AccountID:    "signal",
 		Network:      "Signal",
@@ -108,7 +109,7 @@ func TestMergedChatMessagesArchivedOncePerAccount(t *testing.T) {
 			{"id": "@self:example.test", "fullName": "Self Example", "isSelf": true},
 			{"id": "@dana:example.test", "fullName": "Dana Example"},
 		},
-		Msgs: []fakeMsg{
+		Msgs: []beepertest.Message{
 			{
 				ID: "201", SortKey: 201, Timestamp: base.Add(5 * time.Minute),
 				Text: "plain signal message", SenderID: "@dana:example.test", SenderName: "Dana Example",
@@ -163,8 +164,8 @@ func TestMergedChatKeepsMessageWithoutAccountID(t *testing.T) {
 	assertions := assert.New(t)
 
 	base := time.Now().Add(-48 * time.Hour).UTC().Truncate(time.Second)
-	f := newFakeBeeper(t)
-	f.addChat(&fakeChat{
+	f := beepertest.New(t)
+	f.AddChat(&beepertest.Chat{
 		ID:               "!merged-missing-acct:example.test",
 		AccountID:        "beeper",
 		MemberAccountIDs: []string{"whatsapp"},
@@ -179,7 +180,7 @@ func TestMergedChatKeepsMessageWithoutAccountID(t *testing.T) {
 			{"id": "@self:example.test", "isSelf": true},
 			{"id": "@peer:example.test", "fullName": "Peer"},
 		},
-		Msgs: []fakeMsg{
+		Msgs: []beepertest.Message{
 			{
 				ID: "301", ChatID: "!wa-member:example.test", OmitAccountID: true,
 				SortKey: 301, Timestamp: base,
@@ -213,9 +214,9 @@ func TestMergedChatBackfillWalksPastOtherAccountPages(t *testing.T) {
 	assertions := assert.New(t)
 
 	base := time.Now().Add(-72 * time.Hour).UTC().Truncate(time.Second)
-	f := newFakeBeeper(t)
-	f.pageSize = 2
-	f.addChat(&fakeChat{
+	f := beepertest.New(t)
+	f.PageSize = 2
+	f.AddChat(&beepertest.Chat{
 		ID:               "!merged-paged:example.test",
 		AccountID:        "beeper",
 		MemberAccountIDs: []string{"whatsapp", "signal"},
@@ -230,7 +231,7 @@ func TestMergedChatBackfillWalksPastOtherAccountPages(t *testing.T) {
 			{"id": "@self:example.test", "isSelf": true},
 			{"id": "@peer:example.test", "fullName": "Peer"},
 		},
-		Msgs: []fakeMsg{
+		Msgs: []beepertest.Message{
 			{ID: "10", ChatID: "!wa-paged:example.test", AccountID: "whatsapp", SortKey: 10, Timestamp: base, Text: "wa oldest", SenderID: "@peer:example.test"},
 			{ID: "11", ChatID: "!wa-paged:example.test", AccountID: "whatsapp", SortKey: 11, Timestamp: base.Add(time.Minute), Text: "wa older", SenderID: "@peer:example.test"},
 			{ID: "12", ChatID: "!sig-paged:example.test", AccountID: "signal", SortKey: 12, Timestamp: base.Add(2 * time.Minute), Text: "sig 1", SenderID: "@peer:example.test"},
@@ -272,9 +273,9 @@ func TestMergedChatIncrementalReconcileAndReactions(t *testing.T) {
 	oldBase := now.Add(-48 * time.Hour)
 	recentBase := now.Add(-2 * time.Hour)
 
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	chatID := "!merged-inc:example.test"
-	f.addChat(&fakeChat{
+	f.AddChat(&beepertest.Chat{
 		ID:               chatID,
 		AccountID:        "beeper",
 		MemberAccountIDs: []string{"whatsapp", "signal"},
@@ -289,7 +290,7 @@ func TestMergedChatIncrementalReconcileAndReactions(t *testing.T) {
 			{"id": "@self:example.test", "isSelf": true},
 			{"id": "@peer:example.test", "fullName": "Peer"},
 		},
-		Msgs: []fakeMsg{
+		Msgs: []beepertest.Message{
 			{ID: "400", ChatID: "!wa-inc:example.test", AccountID: "whatsapp", SortKey: 400, Timestamp: oldBase, Text: "old wa target", SenderID: "@peer:example.test"},
 			{ID: "401", ChatID: "!wa-inc:example.test", AccountID: "whatsapp", SortKey: 401, Timestamp: recentBase, Text: "recent wa v1", SenderID: "@peer:example.test"},
 			{ID: "402", ChatID: "!sig-inc:example.test", AccountID: "signal", SortKey: 402, Timestamp: recentBase.Add(time.Minute), Text: "recent sig v1", SenderID: "@peer:example.test"},
@@ -312,8 +313,8 @@ func TestMergedChatIncrementalReconcileAndReactions(t *testing.T) {
 	// Append new messages for whatsapp, signal, and native beeper, edit 401,
 	// delete 402, and add two REACTION events targeting 400 (one carrying
 	// accountID="whatsapp", one omitting accountID).
-	f.mu.Lock()
-	ch := f.chats[0]
+	f.Mu.Lock()
+	ch := f.Chats[0]
 	editedAt := recentBase.Add(10 * time.Minute)
 	ch.Msgs[0].Reactions = []map[string]any{
 		{"id": "@self:example.test", "reactionKey": "👍", "participantID": "@self:example.test", "emoji": true},
@@ -321,35 +322,35 @@ func TestMergedChatIncrementalReconcileAndReactions(t *testing.T) {
 	ch.Msgs[1].Text = "recent wa v2"
 	ch.Msgs[1].EditedTimestamp = &editedAt
 	ch.Msgs[2].IsDeleted = true
-	f.mu.Unlock()
+	f.Mu.Unlock()
 
-	f.appendMsg(chatID, fakeMsg{
+	f.AppendMsg(chatID, beepertest.Message{
 		ID: "403", ChatID: "!wa-inc:example.test", AccountID: "whatsapp",
 		SortKey: 403, Timestamp: recentBase.Add(2 * time.Minute),
 		Text: "new wa message", SenderID: "@peer:example.test",
 	})
-	f.appendMsg(chatID, fakeMsg{
+	f.AppendMsg(chatID, beepertest.Message{
 		ID: "404", ChatID: "!sig-inc:example.test", AccountID: "signal",
 		SortKey: 404, Timestamp: recentBase.Add(3 * time.Minute),
 		Text: "new sig message", SenderID: "@peer:example.test",
 	})
-	f.appendMsg(chatID, fakeMsg{
+	f.AppendMsg(chatID, beepertest.Message{
 		ID: "405", ChatID: "!beeper-inc:example.test", AccountID: "beeper",
 		SortKey: 405, Timestamp: recentBase.Add(4 * time.Minute),
 		Text: "new native beeper message", SenderID: "@peer:example.test",
 	})
-	f.appendMsg(chatID, fakeMsg{
+	f.AppendMsg(chatID, beepertest.Message{
 		ID: "406", ChatID: "!wa-inc:example.test", AccountID: "whatsapp",
 		SortKey: 406, Timestamp: recentBase.Add(5 * time.Minute),
 		Type: "REACTION", LinkedMessageID: "400", SenderID: "@self:example.test",
 	})
-	f.appendMsg(chatID, fakeMsg{
+	f.AppendMsg(chatID, beepertest.Message{
 		ID: "407", ChatID: "!wa-inc:example.test", OmitAccountID: true,
 		SortKey: 407, Timestamp: recentBase.Add(6 * time.Minute),
 		Type: "REACTION", LinkedMessageID: "400", SenderID: "@self:example.test",
 	})
 
-	f.resetRequests()
+	f.ResetRequests()
 	sig2, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal", NoMedia: true})
 	requirements.NoError(err)
 	assertions.EqualValues(1, sig2.MessagesAdded, "signal should add only 404")
@@ -358,7 +359,7 @@ func TestMergedChatIncrementalReconcileAndReactions(t *testing.T) {
 	// Reaction 406 carried accountID="whatsapp" so signal must skip it; reaction
 	// 407 omitted accountID so signal fetched 400 once and rejected it by target
 	// accountID rather than archiving 400 under signal.
-	sigReqs := f.requests()
+	sigReqs := f.Requests()
 	get400Count := 0
 	for _, req := range sigReqs {
 		if strings.HasSuffix(req, "/messages/400") {
@@ -404,9 +405,9 @@ func TestMergedChatTailScanIgnoresOtherAccountHistory(t *testing.T) {
 	assertions := assert.New(t)
 
 	base := time.Now().Add(-72 * time.Hour).UTC().Truncate(time.Second)
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	chatID := "!merged-tail:example.test"
-	f.addChat(&fakeChat{
+	f.AddChat(&beepertest.Chat{
 		ID:               chatID,
 		AccountID:        "beeper",
 		MemberAccountIDs: []string{"whatsapp", "signal"},
@@ -422,7 +423,7 @@ func TestMergedChatTailScanIgnoresOtherAccountHistory(t *testing.T) {
 			{"id": "@self:example.test", "isSelf": true},
 			{"id": "@peer:example.test", "fullName": "Peer"},
 		},
-		Msgs: []fakeMsg{
+		Msgs: []beepertest.Message{
 			{ID: "502", ChatID: "!sig-tail:example.test", AccountID: "signal", SortKey: 502, Timestamp: base.Add(time.Minute), Text: "sig initial", SenderID: "@peer:example.test"},
 			{ID: "503", ChatID: "!wa-tail:example.test", AccountID: "whatsapp", SortKey: 503, Timestamp: base.Add(2 * time.Minute), Text: "wa initial", SenderID: "@peer:example.test"},
 		},
@@ -438,7 +439,7 @@ func TestMergedChatTailScanIgnoresOtherAccountHistory(t *testing.T) {
 
 	// Beeper backfills an older Signal message behind both accounts' Oldest
 	// cursor. Backdate LastTailScan so the next sync runs a tail scan.
-	f.prependMsgs(chatID, fakeMsg{
+	f.PrependMsgs(chatID, beepertest.Message{
 		ID: "501", ChatID: "!sig-tail:example.test", AccountID: "signal",
 		SortKey: 501, Timestamp: base, Text: "sig backfilled older", SenderID: "@peer:example.test",
 	})
@@ -484,8 +485,8 @@ func TestMergedChatReanchorMatchesAccountMessagesOnly(t *testing.T) {
 
 	base := time.Now().Add(-72 * time.Hour).UTC().Truncate(time.Second)
 	chatID := "!merged-reanchor:example.test"
-	f := newFakeBeeper(t)
-	f.addChat(&fakeChat{
+	f := beepertest.New(t)
+	f.AddChat(&beepertest.Chat{
 		ID:               chatID,
 		AccountID:        "beeper",
 		MemberAccountIDs: []string{"whatsapp", "signal"},
@@ -500,7 +501,7 @@ func TestMergedChatReanchorMatchesAccountMessagesOnly(t *testing.T) {
 			{"id": "@self:example.test", "isSelf": true},
 			{"id": "@peer:example.test", "fullName": "Peer", "phoneNumber": "+15550100999"},
 		},
-		Msgs: []fakeMsg{
+		Msgs: []beepertest.Message{
 			{ID: "601", ChatID: "!wa-reanchor:example.test", AccountID: "whatsapp", SortKey: 601, Timestamp: base, Text: "wa one", SenderID: "@peer:example.test"},
 			{ID: "602", ChatID: "!sig-reanchor:example.test", AccountID: "signal", SortKey: 602, Timestamp: base.Add(time.Minute), Text: "sig one", SenderID: "@peer:example.test"},
 			{ID: "603", ChatID: "!wa-reanchor:example.test", AccountID: "whatsapp", SortKey: 603, Timestamp: base.Add(2 * time.Minute), Text: "wa two", SenderID: "@self:example.test", IsSender: true},
@@ -516,14 +517,14 @@ func TestMergedChatReanchorMatchesAccountMessagesOnly(t *testing.T) {
 	requirements.EqualValues(2, waSum.MessagesAdded)
 
 	// Simulate Beeper reinstall reassigning every message ID.
-	f.mu.Lock()
-	ch := f.chats[0]
+	f.Mu.Lock()
+	ch := f.Chats[0]
 	ch.Msgs = slices.Clone(ch.Msgs)
 	ch.Msgs[0].ID, ch.Msgs[0].SortKey = "9001", 9001
 	ch.Msgs[1].ID, ch.Msgs[1].SortKey = "9002", 9002
 	ch.Msgs[2].ID, ch.Msgs[2].SortKey = "9003", 9003
 	ch.Msgs[3].ID, ch.Msgs[3].SortKey = "9004", 9004
-	f.mu.Unlock()
+	f.Mu.Unlock()
 
 	// Explicit anchor pointing at a Signal message must be rejected for whatsapp.
 	_, err = imp.Reanchor(t.Context(), ReanchorOptions{
@@ -545,11 +546,11 @@ func TestMergedChatReanchorMatchesAccountMessagesOnly(t *testing.T) {
 	assertions.EqualValues(2, report.MessagesRekeyed)
 
 	// Verify a follow-up sync adds only a newly arriving whatsapp message.
-	f.appendMsg(chatID, fakeMsg{
+	f.AppendMsg(chatID, beepertest.Message{
 		ID: "9005", ChatID: "!sig-reanchor:example.test", AccountID: "signal",
 		SortKey: 9005, Timestamp: base.Add(4 * time.Minute), Text: "sig three", SenderID: "@peer:example.test",
 	})
-	f.appendMsg(chatID, fakeMsg{
+	f.AppendMsg(chatID, beepertest.Message{
 		ID: "9006", ChatID: "!wa-reanchor:example.test", AccountID: "whatsapp",
 		SortKey: 9006, Timestamp: base.Add(5 * time.Minute), Text: "wa three", SenderID: "@peer:example.test",
 	})
@@ -582,10 +583,10 @@ func TestMergedChatQuietRunDoesNotArmOtherAccountAnchor(t *testing.T) {
 	assertions := assert.New(t)
 
 	now := time.Now().UTC().Truncate(time.Second)
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	quietChatID := "!merged-quiet:example.test"
 	activeChatID := "!merged-active:example.test"
-	f.addChat(&fakeChat{
+	f.AddChat(&beepertest.Chat{
 		ID:               quietChatID,
 		AccountID:        "beeper",
 		MemberAccountIDs: []string{"whatsapp"},
@@ -598,7 +599,7 @@ func TestMergedChatQuietRunDoesNotArmOtherAccountAnchor(t *testing.T) {
 			{"id": "@self:example.test", "isSelf": true},
 			{"id": "@peer-a:example.test", "fullName": "Peer A"},
 		},
-		Msgs: []fakeMsg{
+		Msgs: []beepertest.Message{
 			{
 				ID: "701", ChatID: "!wa-quiet:example.test", AccountID: "whatsapp",
 				SortKey: 701, Timestamp: now.Add(-48 * time.Hour),
@@ -606,7 +607,7 @@ func TestMergedChatQuietRunDoesNotArmOtherAccountAnchor(t *testing.T) {
 			},
 		},
 	})
-	f.addChat(&fakeChat{
+	f.AddChat(&beepertest.Chat{
 		ID:               activeChatID,
 		AccountID:        "beeper",
 		MemberAccountIDs: []string{"signal"},
@@ -619,7 +620,7 @@ func TestMergedChatQuietRunDoesNotArmOtherAccountAnchor(t *testing.T) {
 			{"id": "@self:example.test", "isSelf": true},
 			{"id": "@peer-b:example.test", "fullName": "Peer B"},
 		},
-		Msgs: []fakeMsg{
+		Msgs: []beepertest.Message{
 			{
 				ID: "702", ChatID: "!sig-active:example.test", AccountID: "signal",
 				SortKey: 702, Timestamp: now.Add(-time.Hour),
@@ -662,10 +663,10 @@ func TestMergedChatQuietRunDoesNotArmOtherAccountAnchor(t *testing.T) {
 	// An interrupted --full sync writes a checkpoint before visiting chats; it
 	// must preserve Merged so a subsequent BackfillMedia still refuses foreign
 	// messages as anchors.
-	f.setChatSearchFailure(true)
+	f.SetChatSearchFailure(true)
 	_, err = imp.Import(t.Context(), ImportOptions{AccountID: "beeper", Full: true, NoMedia: true})
 	requirements.Error(err)
-	f.setChatSearchFailure(false)
+	f.SetChatSearchFailure(false)
 
 	_, err = imp.BackfillMedia(t.Context(), ImportOptions{AccountID: "beeper", AttachmentsDir: t.TempDir()})
 	requirements.NoError(err)
@@ -675,9 +676,9 @@ func TestMergedChatQuietRunDoesNotArmOtherAccountAnchor(t *testing.T) {
 
 	// Remove the quiet container's WhatsApp message (ordinary account churn).
 	// Run 3 must still succeed without a false ErrNeedsReanchor pause.
-	f.mu.Lock()
-	f.chats[0].Msgs = nil
-	f.mu.Unlock()
+	f.Mu.Lock()
+	f.Chats[0].Msgs = nil
+	f.Mu.Unlock()
 
 	sum3, err := imp.Import(t.Context(), ImportOptions{AccountID: "beeper", NoMedia: true})
 	requirements.NoError(err)

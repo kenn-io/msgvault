@@ -25,6 +25,7 @@ import (
 	"go.kenn.io/msgvault/internal/docbankmedia"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/store/packcatalog"
+	"go.kenn.io/msgvault/internal/testutil/beepertest"
 	"go.kenn.io/msgvault/internal/testutil/docbanktest"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
@@ -691,7 +692,7 @@ func TestAttachmentMirrorPassProgress(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			require := require.New(t)
 			deadline := time.Now().Add(time.Second)
-			http.DefaultTransport = handlerTransport(func(w http.ResponseWriter, req *http.Request) {
+			http.DefaultTransport = beepertest.HandlerTransport(func(w http.ResponseWriter, req *http.Request) {
 				if req.Header.Get("X-Docbank-Blob-Hash") == fresh {
 					synctest.Sleep(time.Until(deadline))
 				}
@@ -798,7 +799,8 @@ func TestAttachmentMirrorPassProgress(t *testing.T) {
 				fresh = r.add(t.Context(), "fresh.pdf", "application/pdf", []byte("discovered file"))
 			}
 			mid := r.f.CreateMessage("journal backlog")
-			for i := range 501 {
+			r.worker.replayBatchSize = 4
+			for i := range r.worker.replayBatchSize + 1 {
 				must.NoError(r.f.Store.UpsertAttachmentRecord(t.Context(), mid, store.AttachmentWrite{Filename: "metadata", SourcePartKey: fmt.Sprintf("backlog:%d", i)}))
 			}
 			imports := 0
@@ -806,7 +808,7 @@ func TestAttachmentMirrorPassProgress(t *testing.T) {
 			defer func() { http.DefaultTransport = transport }()
 			synctest.Test(t, func(t *testing.T) {
 				require := require.New(t)
-				http.DefaultTransport = handlerTransport(r.serve)
+				http.DefaultTransport = beepertest.HandlerTransport(r.serve)
 				r.worker.WithOperationGate(func(context.Context) (func(), bool) {
 					if driver == "imports" {
 						imports++
@@ -827,6 +829,9 @@ func TestAttachmentMirrorPassProgress(t *testing.T) {
 					require.True(more)
 				}
 			})
+			remaining, err := r.f.Store.ListAttachmentChanges(t.Context(), store.DocbankAttachmentConsumerKey("dest"), 1)
+			must.NoError(err)
+			must.NotEmpty(remaining, "delivery must progress while replay is still pending")
 			for _, hash := range []string{fresh, retry} {
 				_, delivered := r.Uploaded.Load(hash)
 				assert.True(delivered)
@@ -1326,7 +1331,7 @@ func TestAttachmentMirrorProcessingSlowRetrySavePreservesFailure(t *testing.T) {
 		assert := assert.New(t)
 		deadline := time.Now().Add(500 * time.Millisecond)
 		planFailed := false
-		http.DefaultTransport = handlerTransport(func(w http.ResponseWriter, req *http.Request) {
+		http.DefaultTransport = beepertest.HandlerTransport(func(w http.ResponseWriter, req *http.Request) {
 			if req.URL.Path == "/api/v1/processing/plans" {
 				planFailed = true
 				w.WriteHeader(http.StatusServiceUnavailable)
@@ -1380,7 +1385,7 @@ func TestAttachmentMirrorProcessingRequestsUseRemainingDeadline(t *testing.T) {
 				ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 				defer cancel()
 				requestStarted := false
-				http.DefaultTransport = handlerTransport(func(w http.ResponseWriter, req *http.Request) {
+				http.DefaultTransport = beepertest.HandlerTransport(func(w http.ResponseWriter, req *http.Request) {
 					if req.URL.Path == tc.path {
 						requestStarted = true
 						if tc.cancelled {
@@ -1484,7 +1489,7 @@ func TestAttachmentMirrorBusyUploadGateStopsPass(t *testing.T) {
 			defer func() { http.DefaultTransport = transport }()
 			synctest.Test(t, func(t *testing.T) {
 				profileRead, gateBusy := false, false
-				http.DefaultTransport = handlerTransport(func(w http.ResponseWriter, req *http.Request) {
+				http.DefaultTransport = beepertest.HandlerTransport(func(w http.ResponseWriter, req *http.Request) {
 					if req.URL.Path == "/api/v1/processing/profiles" {
 						profileRead = true
 					}

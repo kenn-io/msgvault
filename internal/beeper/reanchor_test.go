@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil/beepertest"
 )
 
 func TestReanchorPreservesHistoryAcrossReassignedIDsAndCollisions(t *testing.T) {
@@ -20,14 +21,14 @@ func TestReanchorPreservesHistoryAcrossReassignedIDsAndCollisions(t *testing.T) 
 	ctx := t.Context()
 
 	now := time.Now().UTC().Truncate(time.Second)
-	f := newFakeBeeper(t)
-	f.addChat(&fakeChat{
+	f := beepertest.New(t)
+	f.AddChat(&beepertest.Chat{
 		ID: "!c1:beeper.local", AccountID: "signal", Network: "Signal", Title: "Direct", Type: "single",
 		Participants: []map[string]any{
 			{"id": "@me:beeper.local", "fullName": "Me", "isSelf": true},
 			{"id": "@signal_alice:beeper.local", "fullName": "Alice", "phoneNumber": "+15551234567"},
 		},
-		Msgs: []fakeMsg{
+		Msgs: []beepertest.Message{
 			{ID: "1", SortKey: 1, Timestamp: now.Add(-10 * 24 * time.Hour), Text: "ancient message", SenderID: "@signal_alice:beeper.local", SenderName: "Alice"},
 			{ID: "2", SortKey: 2, Timestamp: now.Add(-2 * time.Hour), Text: "deleted upstream", SenderID: "@me:beeper.local", SenderName: "Me", IsSender: true},
 			{ID: "3", SortKey: 3, Timestamp: now.Add(-1 * time.Hour), Text: "overlap one", SenderID: "@signal_alice:beeper.local", SenderName: "Alice"},
@@ -35,13 +36,13 @@ func TestReanchorPreservesHistoryAcrossReassignedIDsAndCollisions(t *testing.T) 
 		},
 		LastActivity: now.Add(-30 * time.Minute),
 	})
-	f.addChat(&fakeChat{
+	f.AddChat(&beepertest.Chat{
 		ID: "!gone:beeper.local", AccountID: "signal", Network: "Signal", Title: "Gone Chat", Type: "single",
 		Participants: []map[string]any{
 			{"id": "@me:beeper.local", "fullName": "Me", "isSelf": true},
 			{"id": "@signal_bob:beeper.local", "fullName": "Bob"},
 		},
-		Msgs: []fakeMsg{
+		Msgs: []beepertest.Message{
 			{ID: "5", SortKey: 5, Timestamp: now.Add(-48 * time.Hour), Text: "preserved from gone chat", SenderID: "@signal_bob:beeper.local", SenderName: "Bob"},
 		},
 		LastActivity: now.Add(-48 * time.Hour),
@@ -64,14 +65,14 @@ func TestReanchorPreservesHistoryAcrossReassignedIDsAndCollisions(t *testing.T) 
 	//   (which belonged to the deleted message!).
 	// - Alice also changed her display name; matching must still succeed on
 	//   stable SenderID.
-	f.mu.Lock()
-	f.chats = []*fakeChat{{
+	f.Mu.Lock()
+	f.Chats = []*beepertest.Chat{{
 		ID: "!c1:beeper.local", AccountID: "signal", Network: "Signal", Title: "Renamed Direct", Type: "single",
 		Participants: []map[string]any{
 			{"id": "@me:beeper.local", "fullName": "Me", "isSelf": true},
 			{"id": "@signal_alice:beeper.local", "fullName": "Alice Updated", "phoneNumber": "+15551234567"},
 		},
-		Msgs: []fakeMsg{
+		Msgs: []beepertest.Message{
 			{ID: "500", SortKey: 500, Timestamp: now.Add(-10 * 24 * time.Hour), Text: "ancient message", SenderID: "@signal_alice:beeper.local", SenderName: "Alice Updated"},
 			{ID: "501", SortKey: 501, Timestamp: now.Add(-1 * time.Hour), Text: "overlap one", SenderID: "@signal_alice:beeper.local", SenderName: "Alice Updated"},
 			{ID: "502", SortKey: 502, Timestamp: now.Add(-30 * time.Minute), Text: "overlap two", SenderID: "@me:beeper.local", SenderName: "Me", IsSender: true},
@@ -80,7 +81,7 @@ func TestReanchorPreservesHistoryAcrossReassignedIDsAndCollisions(t *testing.T) 
 		},
 		LastActivity: now.Add(-5 * time.Minute),
 	}}
-	f.mu.Unlock()
+	f.Mu.Unlock()
 
 	// First sync detects reassigned IDs and sets reanchor_required without
 	// suggesting destructive account removal.
@@ -174,10 +175,10 @@ func TestReanchorRecoversWhenFiveMostRecentMessagesWereDeletedUpstream(t *testin
 	ctx := t.Context()
 
 	base := time.Now().Add(-72 * time.Hour).UTC().Truncate(time.Second)
-	f := newFakeBeeper(t)
-	msgs := make([]fakeMsg, 0, 8)
+	f := beepertest.New(t)
+	msgs := make([]beepertest.Message, 0, 8)
 	for i := range 8 {
-		msgs = append(msgs, fakeMsg{
+		msgs = append(msgs, beepertest.Message{
 			ID:         fmt.Sprintf("old-%d", i+1),
 			SortKey:    i + 1,
 			Timestamp:  base.Add(time.Duration(i) * time.Hour),
@@ -186,7 +187,7 @@ func TestReanchorRecoversWhenFiveMostRecentMessagesWereDeletedUpstream(t *testin
 			SenderName: "Peer",
 		})
 	}
-	f.addChat(&fakeChat{
+	f.AddChat(&beepertest.Chat{
 		ID: "!c1:beeper.local", AccountID: "signal", Network: "Signal", Title: "Peer", Type: "single",
 		Participants: []map[string]any{
 			{"id": "@me:beeper.local", "isSelf": true},
@@ -204,8 +205,8 @@ func TestReanchorRecoversWhenFiveMostRecentMessagesWereDeletedUpstream(t *testin
 
 	// Reassign IDs AND delete the 5 newest archived messages upstream (old-4..old-8),
 	// leaving old-1..old-3 plus one new message after reinstall.
-	ch := f.chat("!c1:beeper.local")
-	ch.Msgs = []fakeMsg{
+	ch := f.Chat("!c1:beeper.local")
+	ch.Msgs = []beepertest.Message{
 		{ID: "new-1", SortKey: 101, Timestamp: msgs[0].Timestamp, Text: msgs[0].Text, SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 		{ID: "new-2", SortKey: 102, Timestamp: msgs[1].Timestamp, Text: msgs[1].Text, SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 		{ID: "new-3", SortKey: 103, Timestamp: msgs[2].Timestamp, Text: msgs[2].Text, SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
@@ -246,14 +247,14 @@ func TestReanchorRequiresOperatorResolutionOnAmbiguousMatches(t *testing.T) {
 	ctx := t.Context()
 
 	ts := time.Now().Add(-2 * time.Hour).UTC().Truncate(time.Second)
-	f := newFakeBeeper(t)
-	f.addChat(&fakeChat{
+	f := beepertest.New(t)
+	f.AddChat(&beepertest.Chat{
 		ID: "!ambig:beeper.local", AccountID: "signal", Network: "Signal", Title: "Ambig", Type: "single",
 		Participants: []map[string]any{
 			{"id": "@me:beeper.local", "isSelf": true},
 			{"id": "@signal_peer:beeper.local", "fullName": "Peer"},
 		},
-		Msgs: []fakeMsg{
+		Msgs: []beepertest.Message{
 			{ID: "old-1", SortKey: 1, Timestamp: ts.Add(-time.Minute), Text: "earlier", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 			{ID: "old-2", SortKey: 2, Timestamp: ts, Text: "ok", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 		},
@@ -267,8 +268,8 @@ func TestReanchorRequiresOperatorResolutionOnAmbiguousMatches(t *testing.T) {
 	require.NoError(err)
 
 	// Reinstall produces two identical live messages at the same timestamp.
-	ch := f.chat("!ambig:beeper.local")
-	ch.Msgs = []fakeMsg{
+	ch := f.Chat("!ambig:beeper.local")
+	ch.Msgs = []beepertest.Message{
 		{ID: "new-1", SortKey: 10, Timestamp: ts.Add(-time.Minute), Text: "earlier", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 		{ID: "new-2a", SortKey: 11, Timestamp: ts, Text: "ok", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 		{ID: "new-2b", SortKey: 12, Timestamp: ts, Text: "ok", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
@@ -323,14 +324,14 @@ func TestReanchorNeverGuessesFromDisplayNameOrChatTitle(t *testing.T) {
 	ctx := t.Context()
 
 	ts := time.Now().Add(-3 * time.Hour).UTC().Truncate(time.Second)
-	f := newFakeBeeper(t)
-	f.addChat(&fakeChat{
+	f := beepertest.New(t)
+	f.AddChat(&beepertest.Chat{
 		ID: "!room1:beeper.local", AccountID: "signal", Network: "Signal", Title: "Shared Name", Type: "single",
 		Participants: []map[string]any{
 			{"id": "@me:beeper.local", "isSelf": true},
 			{"id": "@signal_alice_1:beeper.local", "fullName": "Alice"},
 		},
-		Msgs: []fakeMsg{
+		Msgs: []beepertest.Message{
 			{ID: "old-1", SortKey: 1, Timestamp: ts, Text: "hello", SenderID: "@signal_alice_1:beeper.local", SenderName: "Alice"},
 		},
 		LastActivity: ts,
@@ -344,19 +345,19 @@ func TestReanchorNeverGuessesFromDisplayNameOrChatTitle(t *testing.T) {
 
 	// Live Beeper has the SAME chat title and SAME sender display name "Alice"
 	// and SAME timestamp and text, but a DIFFERENT stable SenderID!
-	ch := f.chat("!room1:beeper.local")
-	ch.Msgs = []fakeMsg{
+	ch := f.Chat("!room1:beeper.local")
+	ch.Msgs = []beepertest.Message{
 		{ID: "new-1", SortKey: 10, Timestamp: ts, Text: "hello", SenderID: "@signal_alice_2:beeper.local", SenderName: "Alice"},
 	}
 	// Also add another chat with the same Title "Shared Name" and same SenderID
 	// but a DIFFERENT stable ChatID.
-	f.addChat(&fakeChat{
+	f.AddChat(&beepertest.Chat{
 		ID: "!room2:beeper.local", AccountID: "signal", Network: "Signal", Title: "Shared Name", Type: "single",
 		Participants: []map[string]any{
 			{"id": "@me:beeper.local", "isSelf": true},
 			{"id": "@signal_alice_1:beeper.local", "fullName": "Alice"},
 		},
-		Msgs: []fakeMsg{
+		Msgs: []beepertest.Message{
 			{ID: "other-1", SortKey: 20, Timestamp: ts, Text: "hello", SenderID: "@signal_alice_1:beeper.local", SenderName: "Alice"},
 		},
 		LastActivity: ts,
@@ -378,8 +379,8 @@ func TestRepeatSyncWhileReanchorRequiredReportsPausedWithoutAddingFailedRuns(t *
 	assert := assert.New(t)
 	ctx := t.Context()
 
-	f := newFakeBeeper(t)
-	f.addChat(e2eChat())
+	f := beepertest.New(t)
+	f.AddChat(e2eChat())
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 
@@ -396,13 +397,13 @@ func TestRepeatSyncWhileReanchorRequiredReportsPausedWithoutAddingFailedRuns(t *
 
 	// Repeat scheduled sync pauses immediately without calling Beeper or
 	// creating another failed sync run.
-	f.resetRequests()
+	f.ResetRequests()
 	sumSched, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true, Scheduled: true})
 	var pausedErr *ReanchorPausedError
 	require.ErrorAs(err, &pausedErr)
 	require.ErrorIs(err, ErrNeedsReanchor)
 	assert.True(sumSched.ReanchorRequired)
-	assert.Empty(f.requests(), "scheduled sync of a paused account must not call Beeper")
+	assert.Empty(f.Requests(), "scheduled sync of a paused account must not call Beeper")
 
 	// Repeat manual sync probes anchors read-only and reports paused without
 	// creating another failed sync run.
@@ -424,15 +425,15 @@ func TestReanchorBoundedOverlapWindowTruncationRequiresResolution(t *testing.T) 
 	ctx := t.Context()
 
 	base := time.Now().Add(-12 * time.Hour).UTC().Truncate(time.Second)
-	f := newFakeBeeper(t)
-	f.pageSize = 2
-	f.addChat(&fakeChat{
+	f := beepertest.New(t)
+	f.PageSize = 2
+	f.AddChat(&beepertest.Chat{
 		ID: "!busy:beeper.local", AccountID: "signal", Network: "Signal", Title: "Busy", Type: "single",
 		Participants: []map[string]any{
 			{"id": "@me:beeper.local", "isSelf": true},
 			{"id": "@signal_peer:beeper.local", "fullName": "Peer"},
 		},
-		Msgs: []fakeMsg{
+		Msgs: []beepertest.Message{
 			{ID: "old-1", SortKey: 1, Timestamp: base, Text: "archived msg", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 		},
 		LastActivity: base,
@@ -445,12 +446,12 @@ func TestReanchorBoundedOverlapWindowTruncationRequiresResolution(t *testing.T) 
 	require.NoError(err)
 
 	// Reinstall + 6 newer messages (> MaxOverlapPages=2 * pageSize=2 = 4).
-	ch := f.chat("!busy:beeper.local")
-	ch.Msgs = []fakeMsg{
+	ch := f.Chat("!busy:beeper.local")
+	ch.Msgs = []beepertest.Message{
 		{ID: "new-1", SortKey: 10, Timestamp: base, Text: "archived msg", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 	}
 	for i := range 6 {
-		ch.Msgs = append(ch.Msgs, fakeMsg{
+		ch.Msgs = append(ch.Msgs, beepertest.Message{
 			ID:         fmt.Sprintf("newer-%d", i+1),
 			SortKey:    11 + i,
 			Timestamp:  base.Add(time.Duration(i+1) * time.Hour),
@@ -481,7 +482,7 @@ func TestReanchorBoundedOverlapWindowTruncationRequiresResolution(t *testing.T) 
 	assert.True(applied.Applied)
 
 	// Next sync appends only messages newer than the head, preserving archived msg.
-	f.appendMsg("!busy:beeper.local", fakeMsg{
+	f.AppendMsg("!busy:beeper.local", beepertest.Message{
 		ID: "after-head", SortKey: 99, Timestamp: base.Add(8 * time.Hour),
 		Text: "after keep-history", SenderID: "@signal_peer:beeper.local", SenderName: "Peer",
 	})
@@ -501,14 +502,14 @@ func TestReanchorManyArchivedToOneLiveRequiresExplicitPair(t *testing.T) {
 	ctx := t.Context()
 
 	ts := time.Now().Add(-3 * time.Hour).UTC().Truncate(time.Second)
-	f := newFakeBeeper(t)
-	f.addChat(&fakeChat{
+	f := beepertest.New(t)
+	f.AddChat(&beepertest.Chat{
 		ID: "!dup:beeper.local", AccountID: "signal", Network: "Signal", Title: "Dup", Type: "single",
 		Participants: []map[string]any{
 			{"id": "@me:beeper.local", "isSelf": true},
 			{"id": "@signal_peer:beeper.local", "fullName": "Peer"},
 		},
-		Msgs: []fakeMsg{
+		Msgs: []beepertest.Message{
 			{ID: "old-1", SortKey: 1, Timestamp: ts, Text: "ok", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 			{ID: "old-2", SortKey: 2, Timestamp: ts, Text: "ok", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 		},
@@ -522,8 +523,8 @@ func TestReanchorManyArchivedToOneLiveRequiresExplicitPair(t *testing.T) {
 	require.NoError(err)
 
 	// One of the two identical messages was deleted upstream and IDs reassigned.
-	ch := f.chat("!dup:beeper.local")
-	ch.Msgs = []fakeMsg{
+	ch := f.Chat("!dup:beeper.local")
+	ch.Msgs = []beepertest.Message{
 		{ID: "live-1", SortKey: 20, Timestamp: ts, Text: "ok", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 	}
 
@@ -568,14 +569,14 @@ func TestReanchorAllArchivedDeletedUpstreamRequiresExplicitConfirmationWhenZeroM
 	ctx := t.Context()
 
 	base := time.Now().Add(-12 * time.Hour).UTC().Truncate(time.Second)
-	f := newFakeBeeper(t)
-	f.addChat(&fakeChat{
+	f := beepertest.New(t)
+	f.AddChat(&beepertest.Chat{
 		ID: "!ephemeral:beeper.local", AccountID: "signal", Network: "Signal", Title: "Ephemeral", Type: "single",
 		Participants: []map[string]any{
 			{"id": "@me:beeper.local", "isSelf": true},
 			{"id": "@signal_peer:beeper.local", "fullName": "Peer"},
 		},
-		Msgs: []fakeMsg{
+		Msgs: []beepertest.Message{
 			{ID: "old-1", SortKey: 1, Timestamp: base, Text: "disappeared", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 		},
 		LastActivity: base,
@@ -588,8 +589,8 @@ func TestReanchorAllArchivedDeletedUpstreamRequiresExplicitConfirmationWhenZeroM
 	require.NoError(err)
 
 	// Upstream deleted old-1; live chat only has a strictly newer message.
-	ch := f.chat("!ephemeral:beeper.local")
-	ch.Msgs = []fakeMsg{
+	ch := f.Chat("!ephemeral:beeper.local")
+	ch.Msgs = []beepertest.Message{
 		{ID: "live-new", SortKey: 50, Timestamp: base.Add(10 * time.Hour), Text: "brand new", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 	}
 	ch.LastActivity = base.Add(10 * time.Hour)
@@ -628,14 +629,14 @@ func TestReanchorEditedNewestArchivedRequiresResolution(t *testing.T) {
 	ctx := t.Context()
 
 	base := time.Now().Add(-6 * time.Hour).UTC().Truncate(time.Second)
-	f := newFakeBeeper(t)
-	f.addChat(&fakeChat{
+	f := beepertest.New(t)
+	f.AddChat(&beepertest.Chat{
 		ID: "!edit:beeper.local", AccountID: "signal", Network: "Signal", Title: "Edit", Type: "single",
 		Participants: []map[string]any{
 			{"id": "@me:beeper.local", "isSelf": true},
 			{"id": "@signal_peer:beeper.local", "fullName": "Peer"},
 		},
-		Msgs: []fakeMsg{
+		Msgs: []beepertest.Message{
 			{ID: "1", SortKey: 1, Timestamp: base, Text: "older msg", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 			{ID: "2", SortKey: 2, Timestamp: base.Add(time.Minute), Text: "before edit", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 		},
@@ -652,8 +653,8 @@ func TestReanchorEditedNewestArchivedRequiresResolution(t *testing.T) {
 	// matches, plus a strictly newer message arrived. Auto-matching on the older
 	// message would duplicate the edited newest message on the next sync.
 	editAt := base.Add(2 * time.Minute)
-	ch := f.chat("!edit:beeper.local")
-	ch.Msgs = []fakeMsg{
+	ch := f.Chat("!edit:beeper.local")
+	ch.Msgs = []beepertest.Message{
 		{ID: "new-1", SortKey: 101, Timestamp: base, Text: "older msg", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 		{ID: "new-2", SortKey: 102, Timestamp: base.Add(time.Minute), EditedTimestamp: &editAt, Text: "after edit", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 		{ID: "new-3", SortKey: 103, Timestamp: base.Add(5 * time.Minute), Text: "brand new", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
@@ -697,14 +698,14 @@ func TestReanchorMissingRawImageCannotMatchUnrelatedTextPlaceholder(t *testing.T
 	ctx := t.Context()
 
 	base := time.Now().Add(-3 * time.Hour).UTC().Truncate(time.Second)
-	f := newFakeBeeper(t)
-	f.addChat(&fakeChat{
+	f := beepertest.New(t)
+	f.AddChat(&beepertest.Chat{
 		ID: "!img:beeper.local", AccountID: "signal", Network: "Signal", Title: "Img", Type: "single",
 		Participants: []map[string]any{
 			{"id": "@me:beeper.local", "isSelf": true},
 			{"id": "@signal_peer:beeper.local", "fullName": "Peer"},
 		},
-		Msgs: []fakeMsg{
+		Msgs: []beepertest.Message{
 			{ID: "1", SortKey: 1, Timestamp: base, Text: "stable older", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 			{
 				ID: "2", SortKey: 2, Timestamp: base.Add(time.Minute), Type: "IMAGE", Text: "",
@@ -727,8 +728,8 @@ func TestReanchorMissingRawImageCannotMatchUnrelatedTextPlaceholder(t *testing.T
 
 	// Image disappeared upstream; an unrelated plain TEXT message "[image]"
 	// from the same sender sits 1 second later.
-	ch := f.chat("!img:beeper.local")
-	ch.Msgs = []fakeMsg{
+	ch := f.Chat("!img:beeper.local")
+	ch.Msgs = []beepertest.Message{
 		{ID: "new-1", SortKey: 101, Timestamp: base, Text: "stable older", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 		{ID: "new-text", SortKey: 102, Timestamp: base.Add(time.Minute + time.Second), Type: "TEXT", Text: "[image]", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 	}
@@ -749,14 +750,14 @@ func TestReanchorAllGoneChatsCanBeConfirmedWithKeepHistory(t *testing.T) {
 	ctx := t.Context()
 
 	base := time.Now().Add(-4 * time.Hour).UTC().Truncate(time.Second)
-	f := newFakeBeeper(t)
-	f.addChat(&fakeChat{
+	f := beepertest.New(t)
+	f.AddChat(&beepertest.Chat{
 		ID: "!gone:beeper.local", AccountID: "signal", Network: "Signal", Title: "Gone", Type: "single",
 		Participants: []map[string]any{
 			{"id": "@me:beeper.local", "isSelf": true},
 			{"id": "@signal_peer:beeper.local", "fullName": "Peer"},
 		},
-		Msgs: []fakeMsg{
+		Msgs: []beepertest.Message{
 			{ID: "1", SortKey: 1, Timestamp: base, Text: "archived only", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 		},
 		LastActivity: base,
@@ -769,9 +770,9 @@ func TestReanchorAllGoneChatsCanBeConfirmedWithKeepHistory(t *testing.T) {
 	require.NoError(err)
 
 	// Remove the chat from Beeper entirely.
-	f.mu.Lock()
-	f.chats = nil
-	f.mu.Unlock()
+	f.Mu.Lock()
+	f.Chats = nil
+	f.Mu.Unlock()
 
 	// Unconfirmed plan stays blocked when zero chats matched.
 	preview, err := imp.Reanchor(ctx, ReanchorOptions{AccountID: "signal"})
@@ -822,15 +823,15 @@ func TestReanchorOverlapTruncationAfterMatchRequiresResolution(t *testing.T) {
 	ctx := t.Context()
 
 	base := time.Now().Add(-5 * time.Hour).UTC().Truncate(time.Second)
-	f := newFakeBeeper(t)
-	f.pageSize = 1
-	f.addChat(&fakeChat{
+	f := beepertest.New(t)
+	f.PageSize = 1
+	f.AddChat(&beepertest.Chat{
 		ID: "!trunc:beeper.local", AccountID: "signal", Network: "Signal", Title: "Trunc", Type: "single",
 		Participants: []map[string]any{
 			{"id": "@me:beeper.local", "isSelf": true},
 			{"id": "@signal_peer:beeper.local", "fullName": "Peer"},
 		},
-		Msgs: []fakeMsg{
+		Msgs: []beepertest.Message{
 			{ID: "1", SortKey: 1, Timestamp: base, Text: "ping", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 		},
 		LastActivity: base,
@@ -845,8 +846,8 @@ func TestReanchorOverlapTruncationAfterMatchRequiresResolution(t *testing.T) {
 	// Page 1 (newest) holds a candidate match at base+1s; page 2 holds a second
 	// candidate at base within the 2s tolerance window. With MaxOverlapPages=1,
 	// scanning enters the interval on page 1 but stops before completing it.
-	ch := f.chat("!trunc:beeper.local")
-	ch.Msgs = []fakeMsg{
+	ch := f.Chat("!trunc:beeper.local")
+	ch.Msgs = []beepertest.Message{
 		{ID: "new-a", SortKey: 10, Timestamp: base, Text: "ping", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 		{ID: "new-b", SortKey: 11, Timestamp: base.Add(time.Second), Text: "ping", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 	}
@@ -867,15 +868,15 @@ func TestReanchorPreservesUnfinishedBackfillAndTailProbeBoundary(t *testing.T) {
 	ctx := t.Context()
 
 	base := time.Now().Add(-6 * time.Hour).UTC().Truncate(time.Second)
-	f := newFakeBeeper(t)
-	f.pageSize = 2
-	f.addChat(&fakeChat{
+	f := beepertest.New(t)
+	f.PageSize = 2
+	f.AddChat(&beepertest.Chat{
 		ID: "!unfin:beeper.local", AccountID: "signal", Network: "Signal", Title: "Unfinished", Type: "single",
 		Participants: []map[string]any{
 			{"id": "@me:beeper.local", "isSelf": true},
 			{"id": "@signal_peer:beeper.local", "fullName": "Peer"},
 		},
-		Msgs: []fakeMsg{
+		Msgs: []beepertest.Message{
 			{ID: "1", SortKey: 1, Timestamp: base, Text: "msg 1", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 			{ID: "2", SortKey: 2, Timestamp: base.Add(time.Minute), Text: "msg 2", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 			{ID: "3", SortKey: 3, Timestamp: base.Add(2 * time.Minute), Text: "msg 3", LinkedMessageID: "1", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
@@ -893,8 +894,8 @@ func TestReanchorPreservesUnfinishedBackfillAndTailProbeBoundary(t *testing.T) {
 	assert.Equal(int64(2), sum1.MessagesAdded)
 
 	// Reassign IDs on all 4 messages.
-	ch := f.chat("!unfin:beeper.local")
-	ch.Msgs = []fakeMsg{
+	ch := f.Chat("!unfin:beeper.local")
+	ch.Msgs = []beepertest.Message{
 		{ID: "new-1", SortKey: 101, Timestamp: base, Text: "msg 1", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 		{ID: "new-2", SortKey: 102, Timestamp: base.Add(time.Minute), Text: "msg 2", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 		{ID: "new-3", SortKey: 103, Timestamp: base.Add(2 * time.Minute), Text: "msg 3", LinkedMessageID: "new-1", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
@@ -937,14 +938,14 @@ func TestReanchorReconnectsRetiredMessagesOnReactionAndFullSync(t *testing.T) {
 	ctx := t.Context()
 
 	base := time.Now().Add(-10 * time.Hour).UTC().Truncate(time.Second)
-	f := newFakeBeeper(t)
-	f.addChat(&fakeChat{
+	f := beepertest.New(t)
+	f.AddChat(&beepertest.Chat{
 		ID: "!large:beeper.local", AccountID: "signal", Network: "Signal", Title: "Large", Type: "single",
 		Participants: []map[string]any{
 			{"id": "@me:beeper.local", "isSelf": true},
 			{"id": "@signal_peer:beeper.local", "fullName": "Peer"},
 		},
-		Msgs: []fakeMsg{
+		Msgs: []beepertest.Message{
 			{ID: "1", SortKey: 1, Timestamp: base, Text: "oldest msg", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 			{ID: "2", SortKey: 2, Timestamp: base.Add(time.Minute), Text: "second msg", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 			{ID: "3", SortKey: 3, Timestamp: base.Add(2 * time.Minute), Text: "third msg", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
@@ -963,8 +964,8 @@ func TestReanchorReconnectsRetiredMessagesOnReactionAndFullSync(t *testing.T) {
 	require.NoError(st.DB().QueryRowContext(ctx, `SELECT id FROM messages WHERE source_message_id = '1'`).Scan(&origMsg1ID))
 
 	// Reassign IDs; reuse old ID "1" for a brand-new message at a later time.
-	ch := f.chat("!large:beeper.local")
-	ch.Msgs = []fakeMsg{
+	ch := f.Chat("!large:beeper.local")
+	ch.Msgs = []beepertest.Message{
 		{ID: "new-1", SortKey: 101, Timestamp: base, Text: "oldest msg", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 		{ID: "new-2", SortKey: 102, Timestamp: base.Add(time.Minute), Text: "second msg", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 		{ID: "new-3", SortKey: 103, Timestamp: base.Add(2 * time.Minute), Text: "third msg", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
@@ -986,12 +987,12 @@ func TestReanchorReconnectsRetiredMessagesOnReactionAndFullSync(t *testing.T) {
 	ch.Msgs[0].Reactions = []map[string]any{
 		{"id": "r1", "participantID": "@me:beeper.local", "reactionKey": "👍", "emoji": true},
 	}
-	f.appendMsg("!large:beeper.local", fakeMsg{
+	f.AppendMsg("!large:beeper.local", beepertest.Message{
 		ID: "rx-event-1", SortKey: 105, Timestamp: base.Add(4 * time.Minute),
 		Type: "REACTION", LinkedMessageID: "new-1", SenderID: "@me:beeper.local", IsSender: true,
 	})
 	// Also append a brand-new message reusing old pre-reanchor ID "1".
-	f.appendMsg("!large:beeper.local", fakeMsg{
+	f.AppendMsg("!large:beeper.local", beepertest.Message{
 		ID: "1", SortKey: 106, Timestamp: base.Add(5 * time.Minute),
 		Text: "reused old ID safely", SenderID: "@signal_peer:beeper.local", SenderName: "Peer",
 	})
@@ -1028,15 +1029,15 @@ func TestBackfillMediaHandlesRetiredSourceIDsWithoutDiscardingMarkers(t *testing
 	ctx := t.Context()
 
 	base := time.Now().Add(-10 * time.Hour).UTC().Truncate(time.Second)
-	f := newFakeBeeper(t)
-	f.setAsset("mxc://beeper.local/img1", []byte("png-bytes"))
-	f.addChat(&fakeChat{
+	f := beepertest.New(t)
+	f.SetAsset("mxc://beeper.local/img1", []byte("png-bytes"))
+	f.AddChat(&beepertest.Chat{
 		ID: "!media:beeper.local", AccountID: "signal", Network: "Signal", Title: "Media", Type: "single",
 		Participants: []map[string]any{
 			{"id": "@me:beeper.local", "isSelf": true},
 			{"id": "@signal_peer:beeper.local", "fullName": "Peer"},
 		},
-		Msgs: []fakeMsg{
+		Msgs: []beepertest.Message{
 			{
 				ID: "1", SortKey: 1, Timestamp: base, Type: "IMAGE",
 				SenderID: "@signal_peer:beeper.local", SenderName: "Peer",
@@ -1056,8 +1057,8 @@ func TestBackfillMediaHandlesRetiredSourceIDsWithoutDiscardingMarkers(t *testing
 
 	// Reassign IDs and re-anchor only msg 2 (ArchivedWindowLimit: 1) so msg 1
 	// stays retired with source_message_id = msgvault-invalidated:<id>.
-	ch := f.chat("!media:beeper.local")
-	ch.Msgs = []fakeMsg{
+	ch := f.Chat("!media:beeper.local")
+	ch.Msgs = []beepertest.Message{
 		{
 			ID: "new-1", SortKey: 101, Timestamp: base, Type: "IMAGE",
 			SenderID: "@signal_peer:beeper.local", SenderName: "Peer",
@@ -1087,15 +1088,15 @@ func TestReanchorFullSyncRejectsTwoLiveMatchingOneRetired(t *testing.T) {
 	ctx := t.Context()
 
 	base := time.Now().Add(-10 * time.Hour).UTC().Truncate(time.Second)
-	f := newFakeBeeper(t)
-	f.pageSize = 2
-	f.addChat(&fakeChat{
+	f := beepertest.New(t)
+	f.PageSize = 2
+	f.AddChat(&beepertest.Chat{
 		ID: "!bidir:beeper.local", AccountID: "signal", Network: "Signal", Title: "Bidir", Type: "single",
 		Participants: []map[string]any{
 			{"id": "@me:beeper.local", "isSelf": true},
 			{"id": "@signal_peer:beeper.local", "fullName": "Peer"},
 		},
-		Msgs: []fakeMsg{
+		Msgs: []beepertest.Message{
 			{ID: "1", SortKey: 1, Timestamp: base, Text: "ok", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 			{ID: "2", SortKey: 2, Timestamp: base.Add(time.Minute), Text: "recent", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 		},
@@ -1111,8 +1112,8 @@ func TestReanchorFullSyncRejectsTwoLiveMatchingOneRetired(t *testing.T) {
 	// Re-anchor only msg 2 (ArchivedWindowLimit: 1), leaving msg 1 retired.
 	// In live Beeper, TWO messages ("new-1a" and "new-1b") both match retired
 	// msg 1 (even across a pageSize=2 page boundary!).
-	ch := f.chat("!bidir:beeper.local")
-	ch.Msgs = []fakeMsg{
+	ch := f.Chat("!bidir:beeper.local")
+	ch.Msgs = []beepertest.Message{
 		{ID: "new-1a", SortKey: 100, Timestamp: base, Text: "ok", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 		{ID: "new-1b", SortKey: 101, Timestamp: base, Text: "ok", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 		{ID: "new-2", SortKey: 102, Timestamp: base.Add(time.Minute), Text: "recent", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
@@ -1143,14 +1144,14 @@ func TestReanchorCompletedChatOverWindowStillDiscoversOlderHistoryOnTailScan(t *
 	ctx := t.Context()
 
 	base := time.Now().Add(-12 * time.Hour).UTC().Truncate(time.Second)
-	f := newFakeBeeper(t)
-	f.addChat(&fakeChat{
+	f := beepertest.New(t)
+	f.AddChat(&beepertest.Chat{
 		ID: "!tail:beeper.local", AccountID: "signal", Network: "Signal", Title: "Tail", Type: "single",
 		Participants: []map[string]any{
 			{"id": "@me:beeper.local", "isSelf": true},
 			{"id": "@signal_peer:beeper.local", "fullName": "Peer"},
 		},
-		Msgs: []fakeMsg{
+		Msgs: []beepertest.Message{
 			{ID: "1", SortKey: 1, Timestamp: base, Text: "msg 1", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 			{ID: "2", SortKey: 2, Timestamp: base.Add(time.Minute), Text: "msg 2", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 			{ID: "3", SortKey: 3, Timestamp: base.Add(2 * time.Minute), Text: "msg 3", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
@@ -1166,8 +1167,8 @@ func TestReanchorCompletedChatOverWindowStillDiscoversOlderHistoryOnTailScan(t *
 	require.NoError(err)
 
 	// Reassign IDs and add newly backfilled older history ("new-0") before msg 1.
-	ch := f.chat("!tail:beeper.local")
-	ch.Msgs = []fakeMsg{
+	ch := f.Chat("!tail:beeper.local")
+	ch.Msgs = []beepertest.Message{
 		{ID: "new-0", SortKey: 100, Timestamp: base.Add(-time.Hour), Text: "newly added older msg", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 		{ID: "new-1", SortKey: 101, Timestamp: base, Text: "msg 1", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 		{ID: "new-2", SortKey: 102, Timestamp: base.Add(time.Minute), Text: "msg 2", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
@@ -1212,14 +1213,14 @@ func TestReanchorExplicitBackfillImportsEditedAndReconnectsUnchanged(t *testing.
 	ctx := t.Context()
 
 	base := time.Now().Add(-6 * time.Hour).UTC().Truncate(time.Second)
-	f := newFakeBeeper(t)
-	f.addChat(&fakeChat{
+	f := beepertest.New(t)
+	f.AddChat(&beepertest.Chat{
 		ID: "!bf:beeper.local", AccountID: "signal", Network: "Signal", Title: "Backfill", Type: "single",
 		Participants: []map[string]any{
 			{"id": "@me:beeper.local", "isSelf": true},
 			{"id": "@signal_peer:beeper.local", "fullName": "Peer"},
 		},
-		Msgs: []fakeMsg{
+		Msgs: []beepertest.Message{
 			{ID: "1", SortKey: 1, Timestamp: base, Text: "unchanged", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 			{ID: "2", SortKey: 2, Timestamp: base.Add(time.Minute), Text: "original text", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 		},
@@ -1234,8 +1235,8 @@ func TestReanchorExplicitBackfillImportsEditedAndReconnectsUnchanged(t *testing.
 
 	// Reassign IDs and edit msg 2 while keeping its original timestamp.
 	editAt := base.Add(2 * time.Minute)
-	ch := f.chat("!bf:beeper.local")
-	ch.Msgs = []fakeMsg{
+	ch := f.Chat("!bf:beeper.local")
+	ch.Msgs = []beepertest.Message{
 		{ID: "new-1", SortKey: 101, Timestamp: base, Text: "unchanged", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 		{ID: "new-2", SortKey: 102, Timestamp: base.Add(time.Minute), EditedTimestamp: &editAt, Text: "edited text", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 	}
@@ -1279,14 +1280,14 @@ func TestReanchorUnreadableSavedProgressRequiresExplicitResolution(t *testing.T)
 	ctx := t.Context()
 
 	base := time.Now().Add(-5 * time.Hour).UTC().Truncate(time.Second)
-	f := newFakeBeeper(t)
-	f.addChat(&fakeChat{
+	f := beepertest.New(t)
+	f.AddChat(&beepertest.Chat{
 		ID: "!corrupt:beeper.local", AccountID: "signal", Network: "Signal", Title: "Corrupt", Type: "single",
 		Participants: []map[string]any{
 			{"id": "@me:beeper.local", "isSelf": true},
 			{"id": "@signal_peer:beeper.local", "fullName": "Peer"},
 		},
-		Msgs: []fakeMsg{
+		Msgs: []beepertest.Message{
 			{ID: "1", SortKey: 1, Timestamp: base, Text: "hello", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 		},
 		LastActivity: base,
@@ -1304,8 +1305,8 @@ func TestReanchorUnreadableSavedProgressRequiresExplicitResolution(t *testing.T)
 	_, err = st.DB().ExecContext(ctx, st.Rebind(`UPDATE sync_runs SET cursor_after = '{not-json' WHERE source_id = ?`), src.ID)
 	require.NoError(err)
 
-	ch := f.chat("!corrupt:beeper.local")
-	ch.Msgs = []fakeMsg{
+	ch := f.Chat("!corrupt:beeper.local")
+	ch.Msgs = []beepertest.Message{
 		{ID: "new-1", SortKey: 101, Timestamp: base, Text: "hello", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 	}
 
@@ -1324,14 +1325,14 @@ func TestReanchorRejectsIndistinguishableMessagesAcrossArchivedCutoff(t *testing
 	ctx := t.Context()
 
 	base := time.Now().Add(-6 * time.Hour).UTC().Truncate(time.Second)
-	f := newFakeBeeper(t)
-	f.addChat(&fakeChat{
+	f := beepertest.New(t)
+	f.AddChat(&beepertest.Chat{
 		ID: "!cutoff:beeper.local", AccountID: "signal", Network: "Signal", Title: "Cutoff", Type: "single",
 		Participants: []map[string]any{
 			{"id": "@me:beeper.local", "isSelf": true},
 			{"id": "@signal_peer:beeper.local", "fullName": "Peer"},
 		},
-		Msgs: []fakeMsg{
+		Msgs: []beepertest.Message{
 			{ID: "1", SortKey: 1, Timestamp: base, Text: "ok", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 			{ID: "2", SortKey: 2, Timestamp: base, Text: "ok", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 			{ID: "3", SortKey: 3, Timestamp: base.Add(5 * time.Minute), Text: "latest", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
@@ -1348,8 +1349,8 @@ func TestReanchorRejectsIndistinguishableMessagesAcrossArchivedCutoff(t *testing
 	// Reassign IDs and delete one of the two identical messages straddling the
 	// ArchivedWindowLimit=2 cutoff (rows #2 and #1). Re-anchor must inspect the
 	// boundary neighborhood and report ambiguity instead of misbinding.
-	ch := f.chat("!cutoff:beeper.local")
-	ch.Msgs = []fakeMsg{
+	ch := f.Chat("!cutoff:beeper.local")
+	ch.Msgs = []beepertest.Message{
 		{ID: "new-ok", SortKey: 101, Timestamp: base, Text: "ok", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 		{ID: "new-3", SortKey: 103, Timestamp: base.Add(5 * time.Minute), Text: "latest", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 	}
@@ -1368,14 +1369,14 @@ func TestReanchorExplicitAnchorMatchingBoundaryRow(t *testing.T) {
 	ctx := t.Context()
 
 	base := time.Now().Add(-6 * time.Hour).UTC().Truncate(time.Second)
-	f := newFakeBeeper(t)
-	f.addChat(&fakeChat{
+	f := beepertest.New(t)
+	f.AddChat(&beepertest.Chat{
 		ID: "!banchor:beeper.local", AccountID: "signal", Network: "Signal", Title: "BoundaryAnchor", Type: "single",
 		Participants: []map[string]any{
 			{"id": "@me:beeper.local", "isSelf": true},
 			{"id": "@signal_peer:beeper.local", "fullName": "Peer"},
 		},
-		Msgs: []fakeMsg{
+		Msgs: []beepertest.Message{
 			{ID: "1", SortKey: 1, Timestamp: base, Text: "boundary-msg", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 			{ID: "2", SortKey: 2, Timestamp: base.Add(500 * time.Millisecond), Text: "core-older", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 			{ID: "3", SortKey: 3, Timestamp: base.Add(5 * time.Minute), Text: "core-newer", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
@@ -1393,8 +1394,8 @@ func TestReanchorExplicitAnchorMatchingBoundaryRow(t *testing.T) {
 	// ArchivedWindowLimit=2) match two live messages so preview recommends
 	// `--anchor !banchor:beeper.local=<liveID>` where <liveID> uniquely matches
 	// index 2 (beyond coreCount=2).
-	ch := f.chat("!banchor:beeper.local")
-	ch.Msgs = []fakeMsg{
+	ch := f.Chat("!banchor:beeper.local")
+	ch.Msgs = []beepertest.Message{
 		{ID: "new-b1", SortKey: 101, Timestamp: base, Text: "boundary-msg", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 		{ID: "new-b2", SortKey: 102, Timestamp: base, Text: "boundary-msg", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 		{ID: "new-2", SortKey: 103, Timestamp: base.Add(500 * time.Millisecond), Text: "core-older", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
@@ -1443,15 +1444,15 @@ func TestReanchorExplicitPairOnTruncatedScanDoesNotAutoRekeyOtherRows(t *testing
 	ctx := t.Context()
 
 	base := time.Now().Add(-6 * time.Hour).UTC().Truncate(time.Second)
-	f := newFakeBeeper(t)
-	f.pageSize = 2
-	f.addChat(&fakeChat{
+	f := beepertest.New(t)
+	f.PageSize = 2
+	f.AddChat(&beepertest.Chat{
 		ID: "!trunc:beeper.local", AccountID: "signal", Network: "Signal", Title: "Truncated", Type: "single",
 		Participants: []map[string]any{
 			{"id": "@me:beeper.local", "isSelf": true},
 			{"id": "@signal_peer:beeper.local", "fullName": "Peer"},
 		},
-		Msgs: []fakeMsg{
+		Msgs: []beepertest.Message{
 			{ID: "1", SortKey: 1, Timestamp: base, Text: "dup-text", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 			{ID: "2", SortKey: 2, Timestamp: base.Add(5 * time.Minute), Text: "anchor-msg", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 		},
@@ -1469,8 +1470,8 @@ func TestReanchorExplicitPairOnTruncatedScanDoesNotAutoRekeyOtherRows(t *testing
 
 	// Reassign IDs with an unscanned duplicate of "dup-text" on page 2 while
 	// MaxLivePages=1 only scans page 1 ("new-2" and "new-1b").
-	ch := f.chat("!trunc:beeper.local")
-	ch.Msgs = []fakeMsg{
+	ch := f.Chat("!trunc:beeper.local")
+	ch.Msgs = []beepertest.Message{
 		{ID: "new-1a", SortKey: 101, Timestamp: base, Text: "dup-text", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 		{ID: "new-1b", SortKey: 102, Timestamp: base, Text: "dup-text", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 		{ID: "new-2", SortKey: 103, Timestamp: base.Add(5 * time.Minute), Text: "anchor-msg", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
@@ -1510,15 +1511,15 @@ func TestReanchorPreservesProviderOrderAcrossTiedNumericIDsForTailProbe(t *testi
 	ctx := t.Context()
 
 	base := time.Now().Add(-10 * time.Hour).UTC().Truncate(time.Second)
-	f := newFakeBeeper(t)
-	f.pageSize = 1
-	f.addChat(&fakeChat{
+	f := beepertest.New(t)
+	f.PageSize = 1
+	f.AddChat(&beepertest.Chat{
 		ID: "!tied:beeper.local", AccountID: "signal", Network: "Signal", Title: "TiedIDs", Type: "single",
 		Participants: []map[string]any{
 			{"id": "@me:beeper.local", "isSelf": true},
 			{"id": "@signal_peer:beeper.local", "fullName": "Peer"},
 		},
-		Msgs: []fakeMsg{
+		Msgs: []beepertest.Message{
 			{ID: "old-99", SortKey: 1, Timestamp: base, Text: "msg 99", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 			{ID: "old-100", SortKey: 2, Timestamp: base, Text: "msg 100", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 			{ID: "old-101", SortKey: 3, Timestamp: base.Add(time.Minute), Text: "msg 101", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
@@ -1536,8 +1537,8 @@ func TestReanchorPreservesProviderOrderAcrossTiedNumericIDsForTailProbe(t *testi
 	// sharing the exact same timestamp. Text sorting ("100" < "99") would pick
 	// cursor 100 instead of 99, causing probeChatTail with pageSize=1 to see
 	// only already-archived "99" and never discover older history.
-	ch := f.chat("!tied:beeper.local")
-	ch.Msgs = []fakeMsg{
+	ch := f.Chat("!tied:beeper.local")
+	ch.Msgs = []beepertest.Message{
 		{ID: "99", SortKey: 99, Timestamp: base, Text: "msg 99", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 		{ID: "100", SortKey: 100, Timestamp: base, Text: "msg 100", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 		{ID: "101", SortKey: 101, Timestamp: base.Add(time.Minute), Text: "msg 101", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
@@ -1554,7 +1555,7 @@ func TestReanchorPreservesProviderOrderAcrossTiedNumericIDsForTailProbe(t *testi
 	assert.Equal("99", state.Chats["!tied:beeper.local"].Oldest, "oldest matched cursor must follow provider pagination order, not string ID sort")
 
 	// Prepend older history behind "99" and trigger a scheduled tail scan.
-	f.prependMsgs("!tied:beeper.local", fakeMsg{
+	f.PrependMsgs("!tied:beeper.local", beepertest.Message{
 		ID: "98", SortKey: 98, Timestamp: base.Add(-time.Hour), Text: "older 98", SenderID: "@signal_peer:beeper.local", SenderName: "Peer",
 	})
 	state.LastTailScan = ""
@@ -1580,15 +1581,15 @@ func TestReanchorUnfinishedChatFetchesBothOlderAndNewerWithActiveSecondChat(t *t
 
 	now := time.Now().UTC().Truncate(time.Second)
 	oldBase := now.Add(-48 * time.Hour)
-	f := newFakeBeeper(t)
-	f.pageSize = 2
-	f.addChat(&fakeChat{
+	f := beepertest.New(t)
+	f.PageSize = 2
+	f.AddChat(&beepertest.Chat{
 		ID: "!unfin-gap:beeper.local", AccountID: "signal", Network: "Signal", Title: "UnfinishedGap", Type: "single",
 		Participants: []map[string]any{
 			{"id": "@me:beeper.local", "isSelf": true},
 			{"id": "@signal_peer:beeper.local", "fullName": "Peer"},
 		},
-		Msgs: []fakeMsg{
+		Msgs: []beepertest.Message{
 			{ID: "1", SortKey: 1, Timestamp: oldBase, Text: "old 1", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 			{ID: "2", SortKey: 2, Timestamp: oldBase.Add(time.Minute), Text: "old 2", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 			{ID: "3", SortKey: 3, Timestamp: oldBase.Add(2 * time.Minute), Text: "mid 3", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
@@ -1608,8 +1609,8 @@ func TestReanchorUnfinishedChatFetchesBothOlderAndNewerWithActiveSecondChat(t *t
 	// Reassign IDs, add a newer message to !unfin-gap whose timestamp is still
 	// outside a recently active second chat's activity window, and add an active
 	// second chat that advances ListWatermark to now.
-	ch := f.chat("!unfin-gap:beeper.local")
-	ch.Msgs = []fakeMsg{
+	ch := f.Chat("!unfin-gap:beeper.local")
+	ch.Msgs = []beepertest.Message{
 		{ID: "new-1", SortKey: 101, Timestamp: oldBase, Text: "old 1", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 		{ID: "new-2", SortKey: 102, Timestamp: oldBase.Add(time.Minute), Text: "old 2", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 		{ID: "new-3", SortKey: 103, Timestamp: oldBase.Add(2 * time.Minute), Text: "mid 3", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
@@ -1617,13 +1618,13 @@ func TestReanchorUnfinishedChatFetchesBothOlderAndNewerWithActiveSecondChat(t *t
 		{ID: "new-5", SortKey: 105, Timestamp: oldBase.Add(4 * time.Minute), Text: "newer 5", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 	}
 	ch.LastActivity = oldBase.Add(4 * time.Minute)
-	f.addChat(&fakeChat{
+	f.AddChat(&beepertest.Chat{
 		ID: "!active-other:beeper.local", AccountID: "signal", Network: "Signal", Title: "ActiveOther", Type: "single",
 		Participants: []map[string]any{
 			{"id": "@me:beeper.local", "isSelf": true},
 			{"id": "@signal_bob:beeper.local", "fullName": "Bob"},
 		},
-		Msgs: []fakeMsg{
+		Msgs: []beepertest.Message{
 			{ID: "other-1", SortKey: 201, Timestamp: now.Add(-5 * time.Minute), Text: "recent", SenderID: "@signal_bob:beeper.local", SenderName: "Bob"},
 		},
 		LastActivity: now.Add(-5 * time.Minute),
@@ -1660,19 +1661,19 @@ func TestReanchorKeepHistoryHonoredOnEmptyArchivedChat(t *testing.T) {
 	ctx := t.Context()
 
 	base := time.Now().Add(-4 * time.Hour).UTC().Truncate(time.Second)
-	f := newFakeBeeper(t)
-	f.addChat(&fakeChat{
+	f := beepertest.New(t)
+	f.AddChat(&beepertest.Chat{
 		ID: "!matched:beeper.local", AccountID: "signal", Network: "Signal", Title: "Matched", Type: "single",
 		Participants: []map[string]any{
 			{"id": "@me:beeper.local", "isSelf": true},
 			{"id": "@signal_peer:beeper.local", "fullName": "Peer"},
 		},
-		Msgs: []fakeMsg{
+		Msgs: []beepertest.Message{
 			{ID: "1", SortKey: 1, Timestamp: base, Text: "hello", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 		},
 		LastActivity: base,
 	})
-	f.addChat(&fakeChat{
+	f.AddChat(&beepertest.Chat{
 		ID: "!empty-arch:beeper.local", AccountID: "signal", Network: "Signal", Title: "EmptyArch", Type: "single",
 		Participants: []map[string]any{
 			{"id": "@me:beeper.local", "isSelf": true},
@@ -1689,13 +1690,13 @@ func TestReanchorKeepHistoryHonoredOnEmptyArchivedChat(t *testing.T) {
 	require.NoError(err)
 
 	// Reassign IDs and add a live message to the empty-archive chat.
-	f.chat("!matched:beeper.local").Msgs = []fakeMsg{
+	f.Chat("!matched:beeper.local").Msgs = []beepertest.Message{
 		{ID: "new-1", SortKey: 101, Timestamp: base, Text: "hello", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 	}
-	f.chat("!empty-arch:beeper.local").Msgs = []fakeMsg{
+	f.Chat("!empty-arch:beeper.local").Msgs = []beepertest.Message{
 		{ID: "live-skip", SortKey: 201, Timestamp: base.Add(time.Minute), Text: "skip me", SenderID: "@signal_bob:beeper.local", SenderName: "Bob"},
 	}
-	f.chat("!empty-arch:beeper.local").LastActivity = base.Add(time.Minute)
+	f.Chat("!empty-arch:beeper.local").LastActivity = base.Add(time.Minute)
 
 	chatID, res, err := ParseAnchorResolution("!empty-arch:beeper.local=keep-history")
 	require.NoError(err)
@@ -1724,14 +1725,14 @@ func TestReanchorPreservesExistingReplyLinkWhenParentOutsideWindow(t *testing.T)
 	ctx := t.Context()
 
 	base := time.Now().Add(-3 * time.Hour).UTC().Truncate(time.Second)
-	f := newFakeBeeper(t)
-	f.addChat(&fakeChat{
+	f := beepertest.New(t)
+	f.AddChat(&beepertest.Chat{
 		ID: "!reply-far:beeper.local", AccountID: "signal", Network: "Signal", Title: "ReplyFar", Type: "single",
 		Participants: []map[string]any{
 			{"id": "@me:beeper.local", "isSelf": true},
 			{"id": "@signal_peer:beeper.local", "fullName": "Peer"},
 		},
-		Msgs: []fakeMsg{
+		Msgs: []beepertest.Message{
 			{ID: "1", SortKey: 1, Timestamp: base, Text: "old parent", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 			{ID: "2", SortKey: 2, Timestamp: base.Add(time.Minute), Text: "middle", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 			{ID: "3", SortKey: 3, Timestamp: base.Add(2 * time.Minute), Text: "recent reply", LinkedMessageID: "1", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
@@ -1752,8 +1753,8 @@ func TestReanchorPreservesExistingReplyLinkWhenParentOutsideWindow(t *testing.T)
 
 	// Reassign IDs and re-anchor only msg 3 (ArchivedWindowLimit=1) so parent
 	// msg 1 remains retired under msgvault-invalidated:*.
-	ch := f.chat("!reply-far:beeper.local")
-	ch.Msgs = []fakeMsg{
+	ch := f.Chat("!reply-far:beeper.local")
+	ch.Msgs = []beepertest.Message{
 		{ID: "new-1", SortKey: 101, Timestamp: base, Text: "old parent", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 		{ID: "new-2", SortKey: 102, Timestamp: base.Add(time.Minute), Text: "middle", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 		{ID: "new-3", SortKey: 103, Timestamp: base.Add(2 * time.Minute), Text: "recent reply", LinkedMessageID: "new-1", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
@@ -1766,7 +1767,7 @@ func TestReanchorPreservesExistingReplyLinkWhenParentOutsideWindow(t *testing.T)
 	// event referencing new-3) so persistMessage + flushReplies re-runs on new-3
 	// while new-1 is still retired.
 	ch.Msgs[2].Text = "recent reply (edited)"
-	ch.Msgs = append(ch.Msgs, fakeMsg{
+	ch.Msgs = append(ch.Msgs, beepertest.Message{
 		ID: "react-3", SortKey: 104, Timestamp: base.Add(3 * time.Minute), Type: "REACTION",
 		LinkedMessageID: "new-3", SenderID: "@signal_peer:beeper.local", SenderName: "Peer",
 	})
@@ -1787,16 +1788,16 @@ func TestReanchorReconnectsOldestMessageUnderTailCountdown(t *testing.T) {
 	ctx := t.Context()
 
 	base := time.Now().Add(-5 * time.Hour).UTC().Truncate(time.Second)
-	f := newFakeBeeper(t)
-	f.pageSize = 1
-	f.addChat(&fakeChat{
+	f := beepertest.New(t)
+	f.PageSize = 1
+	f.AddChat(&beepertest.Chat{
 		ID: "!countdown:beeper.local", AccountID: "signal", Network: "Signal", Title: "Countdown", Type: "single",
 		TailCountdown: true,
 		Participants: []map[string]any{
 			{"id": "@me:beeper.local", "isSelf": true},
 			{"id": "@signal_peer:beeper.local", "fullName": "Peer"},
 		},
-		Msgs: []fakeMsg{
+		Msgs: []beepertest.Message{
 			{ID: "1", SortKey: 1, Timestamp: base, Text: "oldest msg", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 			{ID: "2", SortKey: 2, Timestamp: base.Add(5 * time.Minute), Text: "newest msg", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 		},
@@ -1810,8 +1811,8 @@ func TestReanchorReconnectsOldestMessageUnderTailCountdown(t *testing.T) {
 	require.NoError(err)
 
 	// Reassign IDs and re-anchor only msg 2 so oldest msg 1 is retired.
-	ch := f.chat("!countdown:beeper.local")
-	ch.Msgs = []fakeMsg{
+	ch := f.Chat("!countdown:beeper.local")
+	ch.Msgs = []beepertest.Message{
 		{ID: "new-1", SortKey: 101, Timestamp: base, Text: "oldest msg", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 		{ID: "new-2", SortKey: 102, Timestamp: base.Add(5 * time.Minute), Text: "newest msg", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 	}
@@ -1843,15 +1844,15 @@ func TestReanchorFullSyncDetectsIndistinguishableCandidateSeveralPagesApart(t *t
 	ctx := t.Context()
 
 	base := time.Now().Add(-5 * time.Hour).UTC().Truncate(time.Second)
-	f := newFakeBeeper(t)
-	f.pageSize = 1
-	f.addChat(&fakeChat{
+	f := beepertest.New(t)
+	f.PageSize = 1
+	f.AddChat(&beepertest.Chat{
 		ID: "!multi-page:beeper.local", AccountID: "signal", Network: "Signal", Title: "MultiPage", Type: "single",
 		Participants: []map[string]any{
 			{"id": "@me:beeper.local", "isSelf": true},
 			{"id": "@signal_peer:beeper.local", "fullName": "Peer"},
 		},
-		Msgs: []fakeMsg{
+		Msgs: []beepertest.Message{
 			{ID: "1", SortKey: 1, Timestamp: base, Text: "same", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 			{ID: "4", SortKey: 4, Timestamp: base.Add(5 * time.Minute), Text: "anchor", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 		},
@@ -1867,8 +1868,8 @@ func TestReanchorFullSyncDetectsIndistinguishableCandidateSeveralPagesApart(t *t
 	// Reassign IDs and place an indistinguishable candidate ("new-dup") two
 	// pages newer than "new-1" (separated by cached prevPage "new-mid").
 	// Re-anchor only "4" so "1" stays retired.
-	ch := f.chat("!multi-page:beeper.local")
-	ch.Msgs = []fakeMsg{
+	ch := f.Chat("!multi-page:beeper.local")
+	ch.Msgs = []beepertest.Message{
 		{ID: "new-1", SortKey: 101, Timestamp: base, Text: "same", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 		{ID: "new-mid", SortKey: 102, Timestamp: base, Text: "middle", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 		{ID: "new-dup", SortKey: 103, Timestamp: base, Text: "same", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
@@ -1898,25 +1899,25 @@ func TestReanchorRequiresExplicitResolutionForTimestamplessArchivedChat(t *testi
 	ctx := t.Context()
 
 	base := time.Now().Add(-4 * time.Hour).UTC().Truncate(time.Second)
-	f := newFakeBeeper(t)
-	f.addChat(&fakeChat{
+	f := beepertest.New(t)
+	f.AddChat(&beepertest.Chat{
 		ID: "!ok:beeper.local", AccountID: "signal", Network: "Signal", Title: "OK", Type: "single",
 		Participants: []map[string]any{
 			{"id": "@me:beeper.local", "isSelf": true},
 			{"id": "@signal_peer:beeper.local", "fullName": "Peer"},
 		},
-		Msgs: []fakeMsg{
+		Msgs: []beepertest.Message{
 			{ID: "1", SortKey: 1, Timestamp: base, Text: "hello", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 		},
 		LastActivity: base,
 	})
-	f.addChat(&fakeChat{
+	f.AddChat(&beepertest.Chat{
 		ID: "!no-ts:beeper.local", AccountID: "signal", Network: "Signal", Title: "NoTS", Type: "single",
 		Participants: []map[string]any{
 			{"id": "@me:beeper.local", "isSelf": true},
 			{"id": "@signal_bob:beeper.local", "fullName": "Bob"},
 		},
-		Msgs: []fakeMsg{
+		Msgs: []beepertest.Message{
 			{ID: "2", SortKey: 1, Timestamp: base, Text: "legacy row", SenderID: "@signal_bob:beeper.local", SenderName: "Bob"},
 		},
 		LastActivity: base,
@@ -1931,10 +1932,10 @@ func TestReanchorRequiresExplicitResolutionForTimestamplessArchivedChat(t *testi
 	_, err = st.DB().ExecContext(ctx, `UPDATE messages SET sent_at = NULL WHERE source_message_id = '2'`)
 	require.NoError(err)
 
-	f.chat("!ok:beeper.local").Msgs = []fakeMsg{
+	f.Chat("!ok:beeper.local").Msgs = []beepertest.Message{
 		{ID: "new-1", SortKey: 101, Timestamp: base, Text: "hello", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 	}
-	f.chat("!no-ts:beeper.local").Msgs = []fakeMsg{
+	f.Chat("!no-ts:beeper.local").Msgs = []beepertest.Message{
 		{ID: "new-2", SortKey: 102, Timestamp: base, Text: "legacy row", SenderID: "@signal_bob:beeper.local", SenderName: "Bob"},
 	}
 
@@ -1968,14 +1969,14 @@ func TestReanchorReconcileRefreshesEditsOnMatchedOlderMessagesIn24hWindow(t *tes
 	ctx := t.Context()
 
 	now := time.Now().UTC().Truncate(time.Second)
-	f := newFakeBeeper(t)
-	f.addChat(&fakeChat{
+	f := beepertest.New(t)
+	f.AddChat(&beepertest.Chat{
 		ID: "!edit24h:beeper.local", AccountID: "signal", Network: "Signal", Title: "Edit24h", Type: "single",
 		Participants: []map[string]any{
 			{"id": "@me:beeper.local", "isSelf": true},
 			{"id": "@signal_peer:beeper.local", "fullName": "Peer"},
 		},
-		Msgs: []fakeMsg{
+		Msgs: []beepertest.Message{
 			{ID: "1", SortKey: 1, Timestamp: now.Add(-3 * time.Hour), Text: "before edit", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 			{ID: "2", SortKey: 2, Timestamp: now.Add(-1 * time.Hour), Text: "anchor msg", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 		},
@@ -1988,8 +1989,8 @@ func TestReanchorReconcileRefreshesEditsOnMatchedOlderMessagesIn24hWindow(t *tes
 	_, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
 
-	ch := f.chat("!edit24h:beeper.local")
-	ch.Msgs = []fakeMsg{
+	ch := f.Chat("!edit24h:beeper.local")
+	ch.Msgs = []beepertest.Message{
 		{ID: "new-1", SortKey: 101, Timestamp: now.Add(-3 * time.Hour), Text: "before edit", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 		{ID: "new-2", SortKey: 102, Timestamp: now.Add(-1 * time.Hour), Text: "anchor msg", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 	}
@@ -2020,20 +2021,20 @@ func TestReanchorKeepHistoryPreservesCursorWhenFirstPageHasOnlyReactions(t *test
 	ctx := t.Context()
 
 	base := time.Now().Add(-3 * time.Hour).UTC().Truncate(time.Second)
-	f := newFakeBeeper(t)
-	f.pageSize = 1
-	f.addChat(&fakeChat{
+	f := beepertest.New(t)
+	f.PageSize = 1
+	f.AddChat(&beepertest.Chat{
 		ID: "!matched-kh:beeper.local", AccountID: "signal", Network: "Signal", Title: "MatchedKH", Type: "single",
 		Participants: []map[string]any{
 			{"id": "@me:beeper.local", "isSelf": true},
 			{"id": "@signal_peer:beeper.local", "fullName": "Peer"},
 		},
-		Msgs: []fakeMsg{
+		Msgs: []beepertest.Message{
 			{ID: "1", SortKey: 1, Timestamp: base, Text: "hello", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 		},
 		LastActivity: base,
 	})
-	f.addChat(&fakeChat{
+	f.AddChat(&beepertest.Chat{
 		ID: "!empty-react:beeper.local", AccountID: "signal", Network: "Signal", Title: "EmptyReact", Type: "single",
 		Participants: []map[string]any{
 			{"id": "@me:beeper.local", "isSelf": true},
@@ -2049,13 +2050,13 @@ func TestReanchorKeepHistoryPreservesCursorWhenFirstPageHasOnlyReactions(t *test
 	_, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
 
-	f.chat("!matched-kh:beeper.local").Msgs = []fakeMsg{
+	f.Chat("!matched-kh:beeper.local").Msgs = []beepertest.Message{
 		{ID: "new-1", SortKey: 101, Timestamp: base, Text: "hello", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 	}
 	// With pageSize=1, the first page of !empty-react contains only a REACTION
 	// event while the older message sits on page 2.
-	reactChat := f.chat("!empty-react:beeper.local")
-	reactChat.Msgs = []fakeMsg{
+	reactChat := f.Chat("!empty-react:beeper.local")
+	reactChat.Msgs = []beepertest.Message{
 		{ID: "live-skip", SortKey: 201, Timestamp: base, Text: "skip me", SenderID: "@signal_bob:beeper.local", SenderName: "Bob"},
 		{ID: "react-head", SortKey: 202, Timestamp: base.Add(time.Minute), Type: "REACTION", LinkedMessageID: "live-skip", SenderID: "@signal_bob:beeper.local", SenderName: "Bob"},
 	}
@@ -2073,7 +2074,7 @@ func TestReanchorKeepHistoryPreservesCursorWhenFirstPageHasOnlyReactions(t *test
 
 	// Append a genuinely newer message after re-anchor: normal sync must skip
 	// live-skip and import only the new message.
-	f.appendMsg("!empty-react:beeper.local", fakeMsg{
+	f.AppendMsg("!empty-react:beeper.local", beepertest.Message{
 		ID: "live-new", SortKey: 203, Timestamp: base.Add(2 * time.Minute), Text: "after keep-history", SenderID: "@signal_bob:beeper.local", SenderName: "Bob",
 	})
 
@@ -2095,14 +2096,14 @@ func TestVerifyAnchorsRequiresReanchorAfterKeepHistoryWhenProbesDisappear(t *tes
 	ctx := t.Context()
 
 	base := time.Now().Add(-4 * time.Hour).UTC().Truncate(time.Second)
-	f := newFakeBeeper(t)
-	f.addChat(&fakeChat{
+	f := beepertest.New(t)
+	f.AddChat(&beepertest.Chat{
 		ID: "!kh-reinstall:beeper.local", AccountID: "signal", Network: "Signal", Title: "KHReinstall", Type: "single",
 		Participants: []map[string]any{
 			{"id": "@me:beeper.local", "isSelf": true},
 			{"id": "@signal_peer:beeper.local", "fullName": "Peer"},
 		},
-		Msgs: []fakeMsg{
+		Msgs: []beepertest.Message{
 			{ID: "orig-1", SortKey: 1, Timestamp: base, Text: "old archived", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 		},
 		LastActivity: base,
@@ -2116,8 +2117,8 @@ func TestVerifyAnchorsRequiresReanchorAfterKeepHistoryWhenProbesDisappear(t *tes
 
 	// Reassign IDs and recover via keep-history (all archived rows retired, head
 	// cursor saved, anchor probe armed on "live-1").
-	ch := f.chat("!kh-reinstall:beeper.local")
-	ch.Msgs = []fakeMsg{
+	ch := f.Chat("!kh-reinstall:beeper.local")
+	ch.Msgs = []beepertest.Message{
 		{ID: "live-1", SortKey: 101, Timestamp: base.Add(time.Minute), Text: "different text", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 	}
 	ch.LastActivity = base.Add(time.Minute)
@@ -2135,7 +2136,7 @@ func TestVerifyAnchorsRequiresReanchorAfterKeepHistoryWhenProbesDisappear(t *tes
 	// Second reinstall: armed probe "live-1" disappears (404) and no active
 	// non-retired archived IDs exist to verify the saved cursor. Sync must
 	// require re-anchor instead of trusting unverified saved cursors.
-	ch.Msgs = []fakeMsg{
+	ch.Msgs = []beepertest.Message{
 		{ID: "reinstall-1", SortKey: 1, Timestamp: base.Add(2 * time.Minute), Text: "post reinstall", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 	}
 	ch.LastActivity = base.Add(2 * time.Minute)
@@ -2151,16 +2152,16 @@ func TestReanchorRejectsChangedAttachmentRefWithIdenticalMetadata(t *testing.T) 
 	ctx := t.Context()
 
 	base := time.Now().Add(-4 * time.Hour).UTC().Truncate(time.Second)
-	f := newFakeBeeper(t)
-	f.setAsset("mxc://beeper.local/img-vanished", []byte("vanished-bytes"))
-	f.setAsset("mxc://beeper.local/img-other", []byte("different-bytes"))
-	f.addChat(&fakeChat{
+	f := beepertest.New(t)
+	f.SetAsset("mxc://beeper.local/img-vanished", []byte("vanished-bytes"))
+	f.SetAsset("mxc://beeper.local/img-other", []byte("different-bytes"))
+	f.AddChat(&beepertest.Chat{
 		ID: "!img-ref:beeper.local", AccountID: "signal", Network: "Signal", Title: "ImgRef", Type: "single",
 		Participants: []map[string]any{
 			{"id": "@me:beeper.local", "isSelf": true},
 			{"id": "@signal_peer:beeper.local", "fullName": "Peer"},
 		},
-		Msgs: []fakeMsg{
+		Msgs: []beepertest.Message{
 			{
 				ID: "1", SortKey: 1, Timestamp: base, Type: "IMAGE",
 				SenderID: "@signal_peer:beeper.local", SenderName: "Peer",
@@ -2183,8 +2184,8 @@ func TestReanchorRejectsChangedAttachmentRefWithIdenticalMetadata(t *testing.T) 
 
 	// Vanished image is replaced at the same timestamp with a different media
 	// reference that happens to share type, MIME type, filename, size, and flags.
-	ch := f.chat("!img-ref:beeper.local")
-	ch.Msgs = []fakeMsg{
+	ch := f.Chat("!img-ref:beeper.local")
+	ch.Msgs = []beepertest.Message{
 		{
 			ID: "new-1", SortKey: 101, Timestamp: base, Type: "IMAGE",
 			SenderID: "@signal_peer:beeper.local", SenderName: "Peer",
@@ -2212,14 +2213,14 @@ func TestReanchorKeepHistoryReactionDoesNotImportSkippedMessage(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	oldTS := now.Add(-48 * time.Hour)
 	headTS := now.Add(-30 * time.Hour)
-	f := newFakeBeeper(t)
-	f.addChat(&fakeChat{
+	f := beepertest.New(t)
+	f.AddChat(&beepertest.Chat{
 		ID: "!kh-react:beeper.local", AccountID: "signal", Network: "Signal", Title: "KHReact", Type: "single",
 		Participants: []map[string]any{
 			{"id": "@me:beeper.local", "isSelf": true},
 			{"id": "@signal_peer:beeper.local", "fullName": "Peer"},
 		},
-		Msgs: []fakeMsg{
+		Msgs: []beepertest.Message{
 			{ID: "orig-1", SortKey: 1, Timestamp: oldTS.Add(-time.Hour), Text: "archived original", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 		},
 		LastActivity: oldTS.Add(-time.Hour),
@@ -2233,8 +2234,8 @@ func TestReanchorKeepHistoryReactionDoesNotImportSkippedMessage(t *testing.T) {
 
 	// Reassign IDs with an unarchived skipped message and an older head (>24h
 	// ago so reconcileChat's cutoff is newer than ReconcileAfter).
-	ch := f.chat("!kh-react:beeper.local")
-	ch.Msgs = []fakeMsg{
+	ch := f.Chat("!kh-react:beeper.local")
+	ch.Msgs = []beepertest.Message{
 		{ID: "live-orig", SortKey: 100, Timestamp: oldTS.Add(-time.Hour), Text: "archived original", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 		{ID: "live-skipped", SortKey: 101, Timestamp: oldTS, Text: "skipped by keep-history", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 		{ID: "live-head", SortKey: 102, Timestamp: headTS, Text: "head at recovery", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
@@ -2260,11 +2261,11 @@ func TestReanchorKeepHistoryReactionDoesNotImportSkippedMessage(t *testing.T) {
 	// and the retired archived message (MUST reconnect and update in place).
 	ch.Msgs[0].Reactions = []map[string]any{{"id": "r-orig", "reactionKey": "👍", "participantID": "@signal_peer:beeper.local", "emoji": true}}
 	ch.Msgs[1].Reactions = []map[string]any{{"id": "r-skip", "reactionKey": "❤️", "participantID": "@signal_peer:beeper.local", "emoji": true}}
-	f.appendMsg("!kh-react:beeper.local", fakeMsg{
+	f.AppendMsg("!kh-react:beeper.local", beepertest.Message{
 		ID: "react-evt-1", SortKey: 103, Timestamp: now.Add(-2 * time.Minute), Type: "REACTION",
 		LinkedMessageID: "live-skipped", SenderID: "@signal_peer:beeper.local", SenderName: "Peer",
 	})
-	f.appendMsg("!kh-react:beeper.local", fakeMsg{
+	f.AppendMsg("!kh-react:beeper.local", beepertest.Message{
 		ID: "react-evt-2", SortKey: 104, Timestamp: now.Add(-time.Minute), Type: "REACTION",
 		LinkedMessageID: "live-orig", SenderID: "@signal_peer:beeper.local", SenderName: "Peer",
 	})
@@ -2293,14 +2294,14 @@ func TestReanchorPreservesReplyLinkToDeletedRetiredParent(t *testing.T) {
 	ctx := t.Context()
 
 	now := time.Now().UTC().Truncate(time.Second)
-	f := newFakeBeeper(t)
-	f.addChat(&fakeChat{
+	f := beepertest.New(t)
+	f.AddChat(&beepertest.Chat{
 		ID: "!del-parent:beeper.local", AccountID: "signal", Network: "Signal", Title: "DelParent", Type: "single",
 		Participants: []map[string]any{
 			{"id": "@me:beeper.local", "isSelf": true},
 			{"id": "@signal_peer:beeper.local", "fullName": "Peer"},
 		},
-		Msgs: []fakeMsg{
+		Msgs: []beepertest.Message{
 			{ID: "1", SortKey: 1, Timestamp: now.Add(-3 * time.Hour), Text: "parent msg", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 			{ID: "2", SortKey: 2, Timestamp: now.Add(-2 * time.Hour), Text: "reply msg", LinkedMessageID: "1", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 		},
@@ -2317,7 +2318,7 @@ func TestReanchorPreservesReplyLinkToDeletedRetiredParent(t *testing.T) {
 	require.NoError(st.DB().QueryRowContext(ctx, `SELECT id FROM messages WHERE source_message_id = '1'`).Scan(&parentDBID))
 
 	// Delete parent msg 1 in Beeper and sync so deleted_from_source_at is set.
-	ch := f.chat("!del-parent:beeper.local")
+	ch := f.Chat("!del-parent:beeper.local")
 	ch.Msgs[0].IsDeleted = true
 	_, err = imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
@@ -2325,7 +2326,7 @@ func TestReanchorPreservesReplyLinkToDeletedRetiredParent(t *testing.T) {
 	// Reassign live IDs: active msg 2 becomes live-2 (still pointing to missing
 	// live-1), while deleted parent msg 1 is absent from live history. Re-anchor
 	// rebounds ALL active messages (only deleted parent stays invalidated).
-	ch.Msgs = []fakeMsg{
+	ch.Msgs = []beepertest.Message{
 		{ID: "live-2", SortKey: 102, Timestamp: now.Add(-2 * time.Hour), Text: "reply msg", LinkedMessageID: "live-1", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 	}
 	applied, err := imp.Reanchor(ctx, ReanchorOptions{AccountID: "signal", Apply: true})
@@ -2351,19 +2352,19 @@ func TestReanchorInvalidatesRouteEvidenceForGoneChatsOnApplyOnly(t *testing.T) {
 
 	now := time.Now().UTC().Truncate(time.Second)
 	chatID := "!gone-route:example.test"
-	f := newFakeBeeper(t)
-	f.addChat(&fakeChat{
+	f := beepertest.New(t)
+	f.AddChat(&beepertest.Chat{
 		ID: chatID, AccountID: "account-a", Type: "single", Title: "Avery Example", LastActivity: now,
 		Participants: []map[string]any{
 			{"id": "@self:example.test", "isSelf": true},
 			{"id": "@avery:example.test", "fullName": "Avery Example"},
 		},
-		Msgs: []fakeMsg{{
+		Msgs: []beepertest.Message{{
 			ID: "route-1", SortKey: 1, Timestamp: now.Add(-time.Minute), Text: "one",
 			SenderID: "@avery:example.test", SenderName: "Avery Example",
 		}},
 	})
-	provider := f.handler()
+	provider := f.Handler()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1/accounts/account-a" {
 			w.Header().Set("Content-Type", "application/json")
@@ -2376,7 +2377,7 @@ func TestReanchorInvalidatesRouteEvidenceForGoneChatsOnApplyOnly(t *testing.T) {
 
 	_, st, done := newTestImporter(t, f)
 	defer done()
-	imp := NewImporter(st, NewClient(srv.URL, testToken, 10000))
+	imp := NewImporter(st, NewClient(srv.URL, beepertest.Token, 10000))
 
 	_, err := imp.Import(ctx, ImportOptions{AccountID: "account-a", NoMedia: true})
 	require.NoError(err)
@@ -2393,9 +2394,9 @@ func TestReanchorInvalidatesRouteEvidenceForGoneChatsOnApplyOnly(t *testing.T) {
 	require.Equal("archive_verified", verified.Routes.Items[0].Status)
 
 	// Chat disappears upstream -> sync triggers reanchor_required.
-	f.mu.Lock()
-	f.chats = nil
-	f.mu.Unlock()
+	f.Mu.Lock()
+	f.Chats = nil
+	f.Mu.Unlock()
 	require.ErrorIs(func() error {
 		_, rerr := imp.Import(ctx, ImportOptions{AccountID: "account-a", NoMedia: true})
 		return rerr
@@ -2444,16 +2445,16 @@ func TestReanchorDenseChatImportsProvenNonMatchWhileSkippingPossibleMatch(t *tes
 	ctx := t.Context()
 
 	base := time.Now().Add(-5 * time.Hour).UTC().Truncate(time.Second)
-	f := newFakeBeeper(t)
-	f.pageSize = 1
-	f.addChat(&fakeChat{
+	f := beepertest.New(t)
+	f.PageSize = 1
+	f.AddChat(&beepertest.Chat{
 		ID: "!dense:beeper.local", AccountID: "signal", Network: "Signal", Title: "Dense", Type: "group",
 		Participants: []map[string]any{
 			{"id": "@me:beeper.local", "isSelf": true},
 			{"id": "@signal_peer:beeper.local", "fullName": "Peer"},
 			{"id": "@signal_bob:beeper.local", "fullName": "Bob"},
 		},
-		Msgs: []fakeMsg{
+		Msgs: []beepertest.Message{
 			{ID: "1", SortKey: 1, Timestamp: base, Text: "peer old", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 			{ID: "2", SortKey: 2, Timestamp: base.Add(5 * time.Minute), Text: "anchor", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 		},
@@ -2470,12 +2471,12 @@ func TestReanchorDenseChatImportsProvenNonMatchWhileSkippingPossibleMatch(t *tes
 	// ±2s of base: new-peer-1 is a possible match to retired msg 1 whose live
 	// neighborhood exceeds maxReconnectNeighborPages, while new-bob-1..7 are
 	// proven non-matches from a different sender and non-identical instant.
-	ch := f.chat("!dense:beeper.local")
-	denseMsgs := []fakeMsg{
+	ch := f.Chat("!dense:beeper.local")
+	denseMsgs := []beepertest.Message{
 		{ID: "new-peer-1", SortKey: 100, Timestamp: base, Text: "peer old", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 	}
 	for i := 1; i <= 7; i++ {
-		denseMsgs = append(denseMsgs, fakeMsg{
+		denseMsgs = append(denseMsgs, beepertest.Message{
 			ID:         fmt.Sprintf("new-bob-%d", i),
 			SortKey:    100 + i,
 			Timestamp:  base.Add(time.Duration(i) * 100 * time.Millisecond),
@@ -2484,7 +2485,7 @@ func TestReanchorDenseChatImportsProvenNonMatchWhileSkippingPossibleMatch(t *tes
 			SenderName: "Bob",
 		})
 	}
-	denseMsgs = append(denseMsgs, fakeMsg{
+	denseMsgs = append(denseMsgs, beepertest.Message{
 		ID: "new-2", SortKey: 200, Timestamp: base.Add(5 * time.Minute), Text: "anchor",
 		SenderID: "@signal_peer:beeper.local", SenderName: "Peer",
 	})
@@ -2512,15 +2513,15 @@ func TestReanchorTailScanAdvancesPastReactionReconnectedOlderPage(t *testing.T) 
 	ctx := t.Context()
 
 	base := time.Now().Add(-12 * time.Hour).UTC().Truncate(time.Second)
-	f := newFakeBeeper(t)
-	f.pageSize = 2
-	f.addChat(&fakeChat{
+	f := beepertest.New(t)
+	f.PageSize = 2
+	f.AddChat(&beepertest.Chat{
 		ID: "!tail-react:beeper.local", AccountID: "signal", Network: "Signal", Title: "TailReact", Type: "single",
 		Participants: []map[string]any{
 			{"id": "@me:beeper.local", "isSelf": true},
 			{"id": "@signal_peer:beeper.local", "fullName": "Peer"},
 		},
-		Msgs: []fakeMsg{
+		Msgs: []beepertest.Message{
 			{ID: "1", SortKey: 1, Timestamp: base, Text: "msg 1", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 			{ID: "2", SortKey: 2, Timestamp: base.Add(time.Minute), Text: "msg 2", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 			{ID: "3", SortKey: 3, Timestamp: base.Add(2 * time.Minute), Text: "msg 3", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
@@ -2544,8 +2545,8 @@ func TestReanchorTailScanAdvancesPastReactionReconnectedOlderPage(t *testing.T) 
 
 	// Reassign IDs and add newly backfilled older history ("new-0") on page 2
 	// behind the first older page ([new-2, new-1]).
-	ch := f.chat("!tail-react:beeper.local")
-	ch.Msgs = []fakeMsg{
+	ch := f.Chat("!tail-react:beeper.local")
+	ch.Msgs = []beepertest.Message{
 		{ID: "new-0", SortKey: 100, Timestamp: base.Add(-time.Hour), Text: "newly added older msg", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 		{ID: "new-1", SortKey: 101, Timestamp: base, Text: "msg 1", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 		{ID: "new-2", SortKey: 102, Timestamp: base.Add(time.Minute), Text: "msg 2", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
@@ -2573,8 +2574,8 @@ func TestReanchorTailScanAdvancesPastReactionReconnectedOlderPage(t *testing.T) 
 	ch.Msgs[1].Reactions = []map[string]any{{"id": "r1", "participantID": "@me:beeper.local", "reactionKey": "👍"}}
 	ch.Msgs[2].Reactions = []map[string]any{{"id": "r2", "participantID": "@me:beeper.local", "reactionKey": "🔥"}}
 	ch.Msgs = append(ch.Msgs,
-		fakeMsg{ID: "rx-1", SortKey: 105, Timestamp: base.Add(4 * time.Minute), Type: "REACTION", LinkedMessageID: "new-1", SenderID: "@me:beeper.local"},
-		fakeMsg{ID: "rx-2", SortKey: 106, Timestamp: base.Add(5 * time.Minute), Type: "REACTION", LinkedMessageID: "new-2", SenderID: "@me:beeper.local"},
+		beepertest.Message{ID: "rx-1", SortKey: 105, Timestamp: base.Add(4 * time.Minute), Type: "REACTION", LinkedMessageID: "new-1", SenderID: "@me:beeper.local"},
+		beepertest.Message{ID: "rx-2", SortKey: 106, Timestamp: base.Add(5 * time.Minute), Type: "REACTION", LinkedMessageID: "new-2", SenderID: "@me:beeper.local"},
 	)
 	ch.LastActivity = base.Add(5 * time.Minute)
 
@@ -2630,15 +2631,15 @@ func TestReanchorTailScanClearsUncertainBoundaryWhenHistoryExhausted(t *testing.
 	ctx := t.Context()
 
 	base := time.Now().Add(-12 * time.Hour).UTC().Truncate(time.Second)
-	f := newFakeBeeper(t)
-	f.pageSize = 2
-	f.addChat(&fakeChat{
+	f := beepertest.New(t)
+	f.PageSize = 2
+	f.AddChat(&beepertest.Chat{
 		ID: "!tail-end:beeper.local", AccountID: "signal", Network: "Signal", Title: "TailEnd", Type: "single",
 		Participants: []map[string]any{
 			{"id": "@me:beeper.local", "isSelf": true},
 			{"id": "@signal_peer:beeper.local", "fullName": "Peer"},
 		},
-		Msgs: []fakeMsg{
+		Msgs: []beepertest.Message{
 			{ID: "1", SortKey: 1, Timestamp: base, Text: "msg 1", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 			{ID: "2", SortKey: 2, Timestamp: base.Add(time.Minute), Text: "msg 2", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 			{ID: "3", SortKey: 3, Timestamp: base.Add(2 * time.Minute), Text: "msg 3", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
@@ -2653,8 +2654,8 @@ func TestReanchorTailScanClearsUncertainBoundaryWhenHistoryExhausted(t *testing.
 	_, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
 
-	ch := f.chat("!tail-end:beeper.local")
-	ch.Msgs = []fakeMsg{
+	ch := f.Chat("!tail-end:beeper.local")
+	ch.Msgs = []beepertest.Message{
 		{ID: "new-1", SortKey: 101, Timestamp: base, Text: "msg 1", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 		{ID: "new-2", SortKey: 102, Timestamp: base.Add(time.Minute), Text: "msg 2", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 		{ID: "new-3", SortKey: 103, Timestamp: base.Add(2 * time.Minute), Text: "msg 3", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
@@ -2669,8 +2670,8 @@ func TestReanchorTailScanClearsUncertainBoundaryWhenHistoryExhausted(t *testing.
 	ch.Msgs[0].Reactions = []map[string]any{{"id": "r1", "participantID": "@me:beeper.local", "reactionKey": "👍"}}
 	ch.Msgs[1].Reactions = []map[string]any{{"id": "r2", "participantID": "@me:beeper.local", "reactionKey": "🔥"}}
 	ch.Msgs = append(ch.Msgs,
-		fakeMsg{ID: "rx-1", SortKey: 105, Timestamp: base.Add(4 * time.Minute), Type: "REACTION", LinkedMessageID: "new-1", SenderID: "@me:beeper.local"},
-		fakeMsg{ID: "rx-2", SortKey: 106, Timestamp: base.Add(5 * time.Minute), Type: "REACTION", LinkedMessageID: "new-2", SenderID: "@me:beeper.local"},
+		beepertest.Message{ID: "rx-1", SortKey: 105, Timestamp: base.Add(4 * time.Minute), Type: "REACTION", LinkedMessageID: "new-1", SenderID: "@me:beeper.local"},
+		beepertest.Message{ID: "rx-2", SortKey: 106, Timestamp: base.Add(5 * time.Minute), Type: "REACTION", LinkedMessageID: "new-2", SenderID: "@me:beeper.local"},
 	)
 	ch.LastActivity = base.Add(5 * time.Minute)
 
@@ -2708,14 +2709,14 @@ func TestReanchorKeepHistoryEventOnlyChatResumesSyncAndDetectsLaterReinstall(t *
 	ctx := t.Context()
 
 	base := time.Now().Add(-6 * time.Hour).UTC().Truncate(time.Second)
-	f := newFakeBeeper(t)
-	f.addChat(&fakeChat{
+	f := beepertest.New(t)
+	f.AddChat(&beepertest.Chat{
 		ID: "!events-only:beeper.local", AccountID: "signal", Network: "Signal", Title: "EventsOnly", Type: "single",
 		Participants: []map[string]any{
 			{"id": "@me:beeper.local", "isSelf": true},
 			{"id": "@signal_peer:beeper.local", "fullName": "Peer"},
 		},
-		Msgs: []fakeMsg{
+		Msgs: []beepertest.Message{
 			{ID: "orig-1", SortKey: 1, Timestamp: base, Text: "archived message", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 		},
 		LastActivity: base,
@@ -2729,8 +2730,8 @@ func TestReanchorKeepHistoryEventOnlyChatResumesSyncAndDetectsLaterReinstall(t *
 
 	// After reinstall, only non-persisted events remain upstream (a reaction,
 	// hidden event, and deletion marker), with no other chat to arm an anchor.
-	ch := f.chat("!events-only:beeper.local")
-	ch.Msgs = []fakeMsg{
+	ch := f.Chat("!events-only:beeper.local")
+	ch.Msgs = []beepertest.Message{
 		{ID: "del-1", SortKey: 101, Timestamp: base.Add(time.Minute), Text: "", IsDeleted: true, SenderID: "@signal_peer:beeper.local"},
 		{ID: "hid-1", SortKey: 102, Timestamp: base.Add(2 * time.Minute), Text: "hidden", IsHidden: true, SenderID: "@signal_peer:beeper.local"},
 		{ID: "rx-1", SortKey: 103, Timestamp: base.Add(3 * time.Minute), Type: "REACTION", LinkedMessageID: "del-1", SenderID: "@me:beeper.local"},
@@ -2762,7 +2763,7 @@ func TestReanchorKeepHistoryEventOnlyChatResumesSyncAndDetectsLaterReinstall(t *
 
 	// Once a real persisted message arrives, normal sync imports it and arms
 	// installation verification.
-	f.appendMsg("!events-only:beeper.local", fakeMsg{
+	f.AppendMsg("!events-only:beeper.local", beepertest.Message{
 		ID: "live-new", SortKey: 104, Timestamp: base.Add(4 * time.Minute), Text: "fresh message", SenderID: "@signal_peer:beeper.local", SenderName: "Peer",
 	})
 	sum, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
@@ -2770,7 +2771,7 @@ func TestReanchorKeepHistoryEventOnlyChatResumesSyncAndDetectsLaterReinstall(t *
 	assert.Equal(int64(1), sum.MessagesAdded)
 
 	// A subsequent reinstall that wipes live-new must still trip ErrNeedsReanchor.
-	ch.Msgs = []fakeMsg{
+	ch.Msgs = []beepertest.Message{
 		{ID: "reinstall-1", SortKey: 1, Timestamp: base.Add(5 * time.Minute), Text: "after second reinstall", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 	}
 	ch.LastActivity = base.Add(5 * time.Minute)
@@ -2785,14 +2786,14 @@ func TestReanchorKeepHistoryAllArchivedDeletedAndEventOnlyLiveResumesConsecutive
 	ctx := t.Context()
 
 	base := time.Now().Add(-6 * time.Hour).UTC().Truncate(time.Second)
-	f := newFakeBeeper(t)
-	f.addChat(&fakeChat{
+	f := beepertest.New(t)
+	f.AddChat(&beepertest.Chat{
 		ID: "!deleted-events:beeper.local", AccountID: "signal", Network: "Signal", Title: "DeletedEvents", Type: "single",
 		Participants: []map[string]any{
 			{"id": "@me:beeper.local", "isSelf": true},
 			{"id": "@signal_peer:beeper.local", "fullName": "Peer"},
 		},
-		Msgs: []fakeMsg{
+		Msgs: []beepertest.Message{
 			{ID: "orig-1", SortKey: 1, Timestamp: base, Text: "deleted later", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 		},
 		LastActivity: base,
@@ -2811,8 +2812,8 @@ func TestReanchorKeepHistoryAllArchivedDeletedAndEventOnlyLiveResumesConsecutive
 	require.NoError(err)
 	require.NoError(st.MarkMessageDeletedContext(ctx, src.ID, "orig-1"))
 
-	ch := f.chat("!deleted-events:beeper.local")
-	ch.Msgs = []fakeMsg{
+	ch := f.Chat("!deleted-events:beeper.local")
+	ch.Msgs = []beepertest.Message{
 		{ID: "del-1", SortKey: 101, Timestamp: base.Add(time.Minute), IsDeleted: true, SenderID: "@signal_peer:beeper.local"},
 		{ID: "rx-1", SortKey: 102, Timestamp: base.Add(2 * time.Minute), Type: "REACTION", LinkedMessageID: "del-1", SenderID: "@me:beeper.local"},
 	}
@@ -2836,14 +2837,14 @@ func TestReanchorKeepHistoryAllArchivedDeletedAndEventOnlyLiveResumesConsecutive
 	}
 
 	// Once a persisted message arrives, sync imports it and arms verification.
-	f.appendMsg("!deleted-events:beeper.local", fakeMsg{
+	f.AppendMsg("!deleted-events:beeper.local", beepertest.Message{
 		ID: "live-new", SortKey: 103, Timestamp: base.Add(3 * time.Minute), Text: "fresh after deleted", SenderID: "@signal_peer:beeper.local", SenderName: "Peer",
 	})
 	sum, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
 	assert.Equal(int64(1), sum.MessagesAdded)
 
-	ch.Msgs = []fakeMsg{
+	ch.Msgs = []beepertest.Message{
 		{ID: "reinstall-1", SortKey: 1, Timestamp: base.Add(4 * time.Minute), Text: "reinstalled", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 	}
 	ch.LastActivity = base.Add(4 * time.Minute)
@@ -2858,15 +2859,15 @@ func TestReanchorKeepHistorySkipsOlderMessagesBehindDeepEventOnlyHead(t *testing
 	ctx := t.Context()
 
 	base := time.Now().Add(-12 * time.Hour).UTC().Truncate(time.Second)
-	f := newFakeBeeper(t)
-	f.pageSize = 1
-	f.addChat(&fakeChat{
+	f := beepertest.New(t)
+	f.PageSize = 1
+	f.AddChat(&beepertest.Chat{
 		ID: "!deep-kh:beeper.local", AccountID: "signal", Network: "Signal", Title: "DeepKH", Type: "single",
 		Participants: []map[string]any{
 			{"id": "@me:beeper.local", "isSelf": true},
 			{"id": "@signal_peer:beeper.local", "fullName": "Peer"},
 		},
-		Msgs: []fakeMsg{
+		Msgs: []beepertest.Message{
 			{ID: "orig-1", SortKey: 1, Timestamp: base, Text: "archived orig", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 		},
 		LastActivity: base,
@@ -2882,12 +2883,12 @@ func TestReanchorKeepHistorySkipsOlderMessagesBehindDeepEventOnlyHead(t *testing
 	// head (exceeding defaultMaxOverlapPages=25 with pageSize=1), sitting ahead
 	// of an older unarchived message ("old-skip") and a matching archived row
 	// ("live-orig-1").
-	msgs := []fakeMsg{
+	msgs := []beepertest.Message{
 		{ID: "live-orig-1", SortKey: 100, Timestamp: base, Text: "archived orig", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 		{ID: "old-skip", SortKey: 101, Timestamp: base.Add(time.Minute), Text: "should stay skipped", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 	}
 	for i := 1; i <= 27; i++ {
-		msgs = append(msgs, fakeMsg{
+		msgs = append(msgs, beepertest.Message{
 			ID:              fmt.Sprintf("rx-%d", i),
 			SortKey:         101 + i,
 			Timestamp:       base.Add(time.Duration(i+1) * time.Minute),
@@ -2896,7 +2897,7 @@ func TestReanchorKeepHistorySkipsOlderMessagesBehindDeepEventOnlyHead(t *testing
 			SenderID:        "@me:beeper.local",
 		})
 	}
-	ch := f.chat("!deep-kh:beeper.local")
+	ch := f.Chat("!deep-kh:beeper.local")
 	ch.Msgs = msgs
 	ch.LastActivity = base.Add(30 * time.Minute)
 
@@ -2912,7 +2913,7 @@ func TestReanchorKeepHistorySkipsOlderMessagesBehindDeepEventOnlyHead(t *testing
 	assert.Equal(0, applied.AnchorsArmed)
 
 	// Append a genuinely newer message after keep-history recovery.
-	f.appendMsg("!deep-kh:beeper.local", fakeMsg{
+	f.AppendMsg("!deep-kh:beeper.local", beepertest.Message{
 		ID: "live-new", SortKey: 200, Timestamp: base.Add(35 * time.Minute), Text: "after recovery", SenderID: "@signal_peer:beeper.local", SenderName: "Peer",
 	})
 
@@ -2934,15 +2935,15 @@ func TestReanchorBackfillWithLimitAdvancesPastDeepEventOnlyHead(t *testing.T) {
 	ctx := t.Context()
 
 	base := time.Now().Add(-12 * time.Hour).UTC().Truncate(time.Second)
-	f := newFakeBeeper(t)
-	f.pageSize = 1
-	f.addChat(&fakeChat{
+	f := beepertest.New(t)
+	f.PageSize = 1
+	f.AddChat(&beepertest.Chat{
 		ID: "!deep-bf:beeper.local", AccountID: "signal", Network: "Signal", Title: "DeepBF", Type: "single",
 		Participants: []map[string]any{
 			{"id": "@me:beeper.local", "isSelf": true},
 			{"id": "@signal_peer:beeper.local", "fullName": "Peer"},
 		},
-		Msgs: []fakeMsg{
+		Msgs: []beepertest.Message{
 			{ID: "orig-1", SortKey: 1, Timestamp: base, Text: "archived orig", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 		},
 		LastActivity: base,
@@ -2955,11 +2956,11 @@ func TestReanchorBackfillWithLimitAdvancesPastDeepEventOnlyHead(t *testing.T) {
 	require.NoError(err)
 
 	// 27 event-only pages ahead of an older persisted message.
-	msgs := []fakeMsg{
+	msgs := []beepertest.Message{
 		{ID: "live-older", SortKey: 100, Timestamp: base.Add(time.Minute), Text: "older persisted", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 	}
 	for i := 1; i <= 27; i++ {
-		msgs = append(msgs, fakeMsg{
+		msgs = append(msgs, beepertest.Message{
 			ID:              fmt.Sprintf("rx-%d", i),
 			SortKey:         100 + i,
 			Timestamp:       base.Add(time.Duration(i+1) * time.Minute),
@@ -2968,7 +2969,7 @@ func TestReanchorBackfillWithLimitAdvancesPastDeepEventOnlyHead(t *testing.T) {
 			SenderID:        "@me:beeper.local",
 		})
 	}
-	ch := f.chat("!deep-bf:beeper.local")
+	ch := f.Chat("!deep-bf:beeper.local")
 	ch.Msgs = msgs
 	ch.LastActivity = base.Add(30 * time.Minute)
 
@@ -3005,7 +3006,7 @@ func TestReanchorBackfillWithLimitAdvancesPastDeepEventOnlyHead(t *testing.T) {
 	assert.NotEmpty(state.Anchors, "finding live-older must arm installation verification")
 
 	// Subsequent reinstall must still trigger ErrNeedsReanchor.
-	ch.Msgs = []fakeMsg{
+	ch.Msgs = []beepertest.Message{
 		{ID: "reinstall-1", SortKey: 1, Timestamp: base.Add(40 * time.Minute), Text: "reinstalled", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 	}
 	ch.LastActivity = base.Add(40 * time.Minute)
@@ -3020,20 +3021,20 @@ func TestReanchorKeepHistoryReconnectRetryDoesNotFailOrSkipLaterChats(t *testing
 	ctx := t.Context()
 
 	base := time.Now().Add(-12 * time.Hour).UTC().Truncate(time.Second)
-	f := newFakeBeeper(t)
-	f.pageSize = 1
-	f.addChat(&fakeChat{
+	f := beepertest.New(t)
+	f.PageSize = 1
+	f.AddChat(&beepertest.Chat{
 		ID: "!a-retry:beeper.local", AccountID: "signal", Network: "Signal", Title: "RetryChat", Type: "single",
 		Participants: []map[string]any{
 			{"id": "@me:beeper.local", "isSelf": true},
 			{"id": "@signal_peer:beeper.local", "fullName": "Peer"},
 		},
-		Msgs: []fakeMsg{
+		Msgs: []beepertest.Message{
 			{ID: "orig-1", SortKey: 1, Timestamp: base, Text: "archived orig", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 		},
 		LastActivity: base.Add(time.Hour),
 	})
-	f.addChat(&fakeChat{
+	f.AddChat(&beepertest.Chat{
 		ID: "!b-later:beeper.local", AccountID: "signal", Network: "Signal", Title: "LaterChat", Type: "single",
 		Participants: []map[string]any{
 			{"id": "@me:beeper.local", "isSelf": true},
@@ -3053,12 +3054,12 @@ func TestReanchorKeepHistoryReconnectRetryDoesNotFailOrSkipLaterChats(t *testing
 	// leaves its cursor unset and runs a keep-history backfill walk. Add a
 	// second older message so nearbyLiveMessagesForReconnect fetches the next
 	// page while reconnecting live-orig-1.
-	retryMsgs := []fakeMsg{
+	retryMsgs := []beepertest.Message{
 		{ID: "live-older-neighbor", SortKey: 99, Timestamp: base.Add(-time.Second), Text: "neighbor", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 		{ID: "live-orig-1", SortKey: 100, Timestamp: base, Text: "archived orig", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 	}
 	for i := 1; i <= 27; i++ {
-		retryMsgs = append(retryMsgs, fakeMsg{
+		retryMsgs = append(retryMsgs, beepertest.Message{
 			ID:              fmt.Sprintf("rx-%d", i),
 			SortKey:         100 + i,
 			Timestamp:       base.Add(time.Duration(i) * time.Minute),
@@ -3067,8 +3068,8 @@ func TestReanchorKeepHistoryReconnectRetryDoesNotFailOrSkipLaterChats(t *testing
 			SenderID:        "@me:beeper.local",
 		})
 	}
-	f.chat("!a-retry:beeper.local").Msgs = retryMsgs
-	f.chat("!a-retry:beeper.local").LastActivity = base.Add(35 * time.Minute)
+	f.Chat("!a-retry:beeper.local").Msgs = retryMsgs
+	f.Chat("!a-retry:beeper.local").LastActivity = base.Add(35 * time.Minute)
 
 	chatA, resA, err := ParseAnchorResolution("!a-retry:beeper.local=keep-history")
 	require.NoError(err)
@@ -3087,13 +3088,13 @@ func TestReanchorKeepHistoryReconnectRetryDoesNotFailOrSkipLaterChats(t *testing
 
 	// Add a new message to !b-later, and fail the neighbor-page fetch
 	// (cursor=100, direction=before) triggered while reconnecting live-orig-1.
-	f.chat("!b-later:beeper.local").Msgs = []fakeMsg{
+	f.Chat("!b-later:beeper.local").Msgs = []beepertest.Message{
 		{ID: "later-msg", SortKey: 10, Timestamp: base.Add(30 * time.Minute), Text: "later chat message", SenderID: "@signal_bob:beeper.local", SenderName: "Bob"},
 	}
-	f.chat("!b-later:beeper.local").LastActivity = base.Add(30 * time.Minute)
-	f.mu.Lock()
-	f.failMessageListCursor["!a-retry:beeper.local"] = "100"
-	f.mu.Unlock()
+	f.Chat("!b-later:beeper.local").LastActivity = base.Add(30 * time.Minute)
+	f.Mu.Lock()
+	f.FailMessageListCursor["!a-retry:beeper.local"] = "100"
+	f.Mu.Unlock()
 
 	sum, err := imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
 	require.ErrorContains(err, "partial Beeper sync: 1 fetch error(s)")
@@ -3113,14 +3114,14 @@ func TestReanchorFullSyncSkipsTimestamplessLiveWhenRetiredTimestamplessExists(t 
 	ctx := t.Context()
 
 	base := time.Now().Add(-6 * time.Hour).UTC().Truncate(time.Second)
-	f := newFakeBeeper(t)
-	f.addChat(&fakeChat{
+	f := beepertest.New(t)
+	f.AddChat(&beepertest.Chat{
 		ID: "!mixed-ts:beeper.local", AccountID: "signal", Network: "Signal", Title: "MixedTS", Type: "single",
 		Participants: []map[string]any{
 			{"id": "@me:beeper.local", "isSelf": true},
 			{"id": "@signal_peer:beeper.local", "fullName": "Peer"},
 		},
-		Msgs: []fakeMsg{
+		Msgs: []beepertest.Message{
 			{ID: "old-nots", SortKey: 1, Timestamp: time.Time{}, Text: "no timestamp", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 			{ID: "old-ts", SortKey: 2, Timestamp: base, Text: "has timestamp", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 		},
@@ -3139,8 +3140,8 @@ func TestReanchorFullSyncSkipsTimestamplessLiveWhenRetiredTimestamplessExists(t 
 
 	// Reassign both IDs; automatic re-anchor matches old-ts -> live-ts and
 	// leaves old-nots retired with sent_at IS NULL.
-	ch := f.chat("!mixed-ts:beeper.local")
-	ch.Msgs = []fakeMsg{
+	ch := f.Chat("!mixed-ts:beeper.local")
+	ch.Msgs = []beepertest.Message{
 		{ID: "live-nots", SortKey: 101, Timestamp: time.Time{}, Text: "no timestamp", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 		{ID: "live-ts", SortKey: 102, Timestamp: base, Text: "has timestamp", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 	}
@@ -3187,14 +3188,14 @@ func TestReanchorFullSyncSkipsSenderlessMessageOutsideOverlapWindow(t *testing.T
 	ctx := t.Context()
 
 	base := time.Now().Add(-8 * time.Hour).UTC().Truncate(time.Second)
-	f := newFakeBeeper(t)
-	f.addChat(&fakeChat{
+	f := beepertest.New(t)
+	f.AddChat(&beepertest.Chat{
 		ID: "!senderless:beeper.local", AccountID: "signal", Network: "Signal", Title: "Senderless", Type: "single",
 		Participants: []map[string]any{
 			{"id": "@me:beeper.local", "isSelf": true},
 			{"id": "@signal_peer:beeper.local", "fullName": "Peer"},
 		},
-		Msgs: []fakeMsg{
+		Msgs: []beepertest.Message{
 			{ID: "old-system", SortKey: 1, Timestamp: base, Text: "system notice", SenderID: "", SenderName: ""},
 			{ID: "old-anchor", SortKey: 2, Timestamp: base.Add(10 * time.Minute), Text: "anchor msg", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 		},
@@ -3209,8 +3210,8 @@ func TestReanchorFullSyncSkipsSenderlessMessageOutsideOverlapWindow(t *testing.T
 
 	// Reassign IDs; re-anchor with ArchivedWindowLimit=1 matches old-anchor
 	// while retiring old-system (which has no senderID) outside the overlap.
-	ch := f.chat("!senderless:beeper.local")
-	ch.Msgs = []fakeMsg{
+	ch := f.Chat("!senderless:beeper.local")
+	ch.Msgs = []beepertest.Message{
 		{ID: "live-system", SortKey: 101, Timestamp: base, Text: "system notice", SenderID: "", SenderName: ""},
 		{ID: "live-anchor", SortKey: 102, Timestamp: base.Add(10 * time.Minute), Text: "anchor msg", SenderID: "@signal_peer:beeper.local", SenderName: "Peer"},
 	}

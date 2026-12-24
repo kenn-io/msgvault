@@ -15,6 +15,7 @@ import (
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/beepertest"
 )
 
 // servedPolicyRoom serves one Beeper group so ensureConversation can verify
@@ -24,8 +25,8 @@ func servedPolicyRoom(t *testing.T, accountID, chatID string, size int, members 
 	for i := len(members); i < size; i++ {
 		members = append(members, map[string]any{"id": fmt.Sprintf("@member%d:beeper.local", i), "fullName": fmt.Sprintf("Member %d", i)})
 	}
-	f := newFakeBeeper(t)
-	f.addChat(&fakeChat{ID: chatID, AccountID: accountID, Network: "Signal", Title: "Room", Type: "group", Participants: members})
+	f := beepertest.New(t)
+	f.AddChat(&beepertest.Chat{ID: chatID, AccountID: accountID, Network: "Signal", Title: "Room", Type: "group", Participants: members})
 	imp, st, closeServer := newTestImporter(t, f)
 	t.Cleanup(closeServer)
 	sourceID := newBeeperTestSource(t, st, accountID)
@@ -114,8 +115,8 @@ func TestBeeperIdleSyncSkipsExclusivePolicyFence(t *testing.T) {
 	for i := range 21 {
 		members = append(members, map[string]any{"id": fmt.Sprintf("@peer%02d:example.test", i), "fullName": fmt.Sprintf("Peer %02d", i)})
 	}
-	f := newFakeBeeper(t)
-	chat := &fakeChat{
+	f := beepertest.New(t)
+	chat := &beepertest.Chat{
 		ID:           "!idle-cold:example.test",
 		AccountID:    "signal",
 		Network:      "Signal",
@@ -123,7 +124,7 @@ func TestBeeperIdleSyncSkipsExclusivePolicyFence(t *testing.T) {
 		Type:         "group",
 		LastActivity: time.Now().UTC().Add(-time.Hour),
 		Participants: members,
-		Msgs: []fakeMsg{{
+		Msgs: []beepertest.Message{{
 			ID:         "msg-1",
 			SortKey:    100,
 			Timestamp:  time.Now().UTC().Add(-time.Hour),
@@ -132,7 +133,7 @@ func TestBeeperIdleSyncSkipsExclusivePolicyFence(t *testing.T) {
 			SenderName: "Peer 00",
 		}},
 	}
-	f.addChat(chat)
+	f.AddChat(chat)
 	// The connected account lets the import record a usable self proof, so
 	// the second sync renews proof that actually feeds room activity.
 	imp, st, closeServer := coldPolicyImporter(t, f)
@@ -316,10 +317,10 @@ func TestBeeperGrownRoomIsDemotedBeforeRichResolution(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
 
-	f := newFakeBeeper(t)
-	room := &fakeChat{ID: "growing", AccountID: "account", Network: "Signal", Title: "Room", Type: "group",
+	f := beepertest.New(t)
+	room := &beepertest.Chat{ID: "growing", AccountID: "account", Network: "Signal", Title: "Room", Type: "group",
 		Participants: []map[string]any{{"id": "@member0:beeper.local"}, {"id": "@member1:beeper.local"}}}
-	f.addChat(room)
+	f.AddChat(room)
 	imp, s, closeServer := newTestImporter(t, f)
 	t.Cleanup(closeServer)
 	sourceID := newBeeperTestSource(t, s, "account")
@@ -340,12 +341,12 @@ func TestBeeperGrownRoomIsDemotedBeforeRichResolution(t *testing.T) {
 	requirements.NoError(err)
 	requirements.True(full, "a two-member room is within the limit")
 
-	f.mu.Lock()
+	f.Mu.Lock()
 	room.Participants = append(room.Participants, map[string]any{"id": "@phone-member:beeper.local", "phoneNumber": "+12025550131"})
 	for i := 2; len(room.Participants) < 22; i++ {
 		room.Participants = append(room.Participants, map[string]any{"id": fmt.Sprintf("@member%d:beeper.local", i)})
 	}
-	f.mu.Unlock()
+	f.Mu.Unlock()
 	chat, err = imp.client.GetChat(t.Context(), room.ID)
 	requirements.NoError(err)
 	revisited, _, _, err := imp.ensureConversation(t.Context(), 0, sourceID, chat, opts, &ImportSummary{})
@@ -366,10 +367,10 @@ func TestBeeperGrownRoomIsDemotedBeforeMessageFirstVisit(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
 
-	f := newFakeBeeper(t)
-	room := &fakeChat{ID: "growing-messages", AccountID: "account", Network: "Signal", Title: "Room", Type: "group",
+	f := beepertest.New(t)
+	room := &beepertest.Chat{ID: "growing-messages", AccountID: "account", Network: "Signal", Title: "Room", Type: "group",
 		Participants: []map[string]any{{"id": "@member0:beeper.local"}, {"id": "@member1:beeper.local"}}}
-	f.addChat(room)
+	f.AddChat(room)
 	imp, s, closeServer := newTestImporter(t, f)
 	t.Cleanup(closeServer)
 	sourceID := newBeeperTestSource(t, s, "account")
@@ -389,12 +390,12 @@ func TestBeeperGrownRoomIsDemotedBeforeMessageFirstVisit(t *testing.T) {
 	requirements.NoError(err)
 	requirements.True(full, "a two-member room is within the limit")
 
-	f.mu.Lock()
+	f.Mu.Lock()
 	room.Participants = append(room.Participants, map[string]any{"id": "@phone-member:beeper.local", "phoneNumber": "+12025550132"})
 	for i := 2; len(room.Participants) < 22; i++ {
 		room.Participants = append(room.Participants, map[string]any{"id": fmt.Sprintf("@member%d:beeper.local", i)})
 	}
-	f.mu.Unlock()
+	f.Mu.Unlock()
 	chat, err = imp.client.GetChat(t.Context(), room.ID)
 	requirements.NoError(err)
 	_, complete, _, err := imp.ensureConversation(t.Context(), 0, sourceID, chat, ImportOptions{AccountID: "account", rosterState: work, skipRoster: true}, &ImportSummary{})

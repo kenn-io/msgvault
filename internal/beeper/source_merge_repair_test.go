@@ -14,6 +14,7 @@ import (
 	"go.kenn.io/msgvault/internal/rederive"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/beepertest"
 )
 
 func TestMergeSourcesRepairsLiveRoster(t *testing.T) {
@@ -28,13 +29,13 @@ func TestMergeSourcesRepairsLiveRoster(t *testing.T) {
 			}
 			t.Run(name, func(t *testing.T) {
 				require, assert := require.New(t), assert.New(t)
-				f := newFakeBeeper(t)
+				f := beepertest.New(t)
 				chat := budgetTestChat("!merged:example.test", 1, time.Now().Add(-48*time.Hour))
-				f.addChat(chat)
+				f.AddChat(chat)
 				imp, st := newHandlerTestImporter(t, f)
 				t.Cleanup(func() { require.NoError(st.Close()) })
-				provider := f.handler()
-				imp.client.http.Transport = handlerTransport(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				provider := f.Handler()
+				imp.client.http.Transport = beepertest.HandlerTransport(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					if r.URL.Path == "/v1/accounts/signal" {
 						w.Header().Set("Content-Type", "application/json")
 						_, _ = w.Write([]byte(`{"accountID":"signal","bridge":{"type":"signal"},"status":"connected"}`))
@@ -80,7 +81,7 @@ func TestMergeSourcesRepairsLiveRoster(t *testing.T) {
 				require.NoError(err)
 				assert.Zero(shared)
 				if !quiet {
-					f.appendMsg(chat.ID, fakeMsg{ID: "active", SortKey: 99, Timestamp: time.Now(), SenderID: "@signal_ann:beeper.local", Text: "active"})
+					f.AppendMsg(chat.ID, beepertest.Message{ID: "active", SortKey: 99, Timestamp: time.Now(), SenderID: "@signal_ann:beeper.local", Text: "active"})
 				}
 				imp = NewImporter(st, imp.client)
 				_, err = imp.Import(t.Context(), opts)

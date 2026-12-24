@@ -22,6 +22,7 @@ import (
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/store/packcatalog"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/beepertest"
 	"go.kenn.io/msgvault/internal/whatsapp"
 )
 
@@ -858,7 +859,7 @@ func TestMediaRevisionMatchesWorker(t *testing.T) {
 	addStoredMediaSource(t.Context(), t, world, "gmail", "test@example.com", "mail-audio", syntheticWAV(800, 25),
 		"meeting.wav", "audio/wav", "", store.AttachmentRoleStandalone, "", nil,
 		"mail:attachment:1", "mime:1.2")
-	world.beeper.appendMsg("!audio:beeper.local", fakeMsg{
+	world.beeper.AppendMsg("!audio:beeper.local", beepertest.Message{
 		ID: "beeper-multipart", SortKey: 99, Timestamp: time.Now().Add(-29 * 24 * time.Hour).UTC(), Type: "VOICE", SenderID: "@signal_ann:beeper.local", SenderName: "Ann",
 		Attachments: []map[string]any{
 			{"id": "mxc://beeper.local/revision-supplied", "type": "audio", "isVoiceNote": true, "mimeType": "audio/wav", "fileName": "supplied.wav", "fileSize": len(wav)},
@@ -944,16 +945,16 @@ func TestBeeperMediaSurvivesReanchorForRetainedAndUnprocessedAudio(t *testing.T)
 	wavUnprocessed := syntheticWAV(800, 97)
 	base := time.Now().Add(-8 * time.Hour).UTC().Truncate(time.Second)
 
-	f := newFakeBeeper(t)
-	f.setAsset("mxc://beeper.local/voice-retained", wavRetained)
-	f.setAsset("mxc://beeper.local/voice-unprocessed", wavUnprocessed)
-	f.addChat(&fakeChat{
+	f := beepertest.New(t)
+	f.SetAsset("mxc://beeper.local/voice-retained", wavRetained)
+	f.SetAsset("mxc://beeper.local/voice-unprocessed", wavUnprocessed)
+	f.AddChat(&beepertest.Chat{
 		ID: "!voice-reanchor:beeper.local", AccountID: "signal", Network: "Signal", Title: "Voice", Type: "single",
 		Participants: []map[string]any{
 			{"id": "@me:beeper.local", "isSelf": true},
 			{"id": "@signal_peer:beeper.local", "fullName": "Peer"},
 		},
-		Msgs: []fakeMsg{
+		Msgs: []beepertest.Message{
 			{
 				ID: "voice-1", SortKey: 1, Timestamp: base, Type: "AUDIO",
 				SenderID: "@signal_peer:beeper.local", SenderName: "Peer",
@@ -1011,8 +1012,8 @@ func TestBeeperMediaSurvivesReanchorForRetainedAndUnprocessedAudio(t *testing.T)
 
 	// Reassign live IDs and re-anchor with ArchivedWindowLimit=2 so voice-1 is
 	// retired (msgvault-invalidated:*) while voice-2 and text-3 are rekeyed.
-	ch := f.chat("!voice-reanchor:beeper.local")
-	ch.Msgs = []fakeMsg{
+	ch := f.Chat("!voice-reanchor:beeper.local")
+	ch.Msgs = []beepertest.Message{
 		{
 			ID: "live-voice-1", SortKey: 101, Timestamp: base, Type: "AUDIO",
 			SenderID: "@signal_peer:beeper.local", SenderName: "Peer",
@@ -1104,7 +1105,7 @@ func TestBeeperMediaSurvivesReanchorForRetainedAndUnprocessedAudio(t *testing.T)
 	// valid and searchable without source_changed errors.
 	_, err = imp.Import(ctx, ImportOptions{AccountID: "signal", Full: true, AttachmentsDir: attDir})
 	require.NoError(err)
-	ch.Msgs = []fakeMsg{
+	ch.Msgs = []beepertest.Message{
 		{
 			ID: "live-c-voice-1", SortKey: 201, Timestamp: base, Type: "AUDIO",
 			SenderID: "@signal_peer:beeper.local", SenderName: "Peer",
@@ -1155,7 +1156,7 @@ func TestBeeperMediaSurvivesReanchorForRetainedAndUnprocessedAudio(t *testing.T)
 	// 4. Another recovery (C -> D) BEFORE refreshing audio via sync must keep
 	// beeper_raw_source_message_id pointing at the saved JSON (B) so rescanning
 	// still validates cleanly without revoking or recording a blocked gap.
-	ch.Msgs = []fakeMsg{
+	ch.Msgs = []beepertest.Message{
 		{
 			ID: "live-d-voice-1", SortKey: 301, Timestamp: base, Type: "AUDIO",
 			SenderID: "@signal_peer:beeper.local", SenderName: "Peer",

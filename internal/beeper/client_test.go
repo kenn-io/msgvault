@@ -15,6 +15,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/msgvault/internal/testutil/beepertest"
 )
 
 func TestClientRetriesOn429(t *testing.T) {
@@ -33,7 +35,7 @@ func TestClientRetriesOn429(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := NewClient(srv.URL, testToken, 1000)
+	c := NewClient(srv.URL, beepertest.Token, 1000)
 	accounts, err := c.ListAccounts(t.Context())
 	require.NoError(err)
 	assert.Empty(accounts)
@@ -56,7 +58,7 @@ func TestClientCapsOversizedRetryAfter(t *testing.T) {
 			_, _ = w.Write([]byte(`[]`))
 		}))
 
-		c := NewClient(srv.URL, testToken, 1000)
+		c := NewClient(srv.URL, beepertest.Token, 1000)
 		c.http.Transport = srv.Client().Transport
 		start := time.Now()
 		accounts, err := c.ListAccounts(t.Context())
@@ -77,7 +79,7 @@ func TestClientUnauthorizedMessage(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := NewClient(srv.URL, testToken, 1000)
+	c := NewClient(srv.URL, beepertest.Token, 1000)
 	_, err := c.ListAccounts(t.Context())
 	require.Error(err)
 	assert.Contains(err.Error(), "add-beeper")
@@ -93,7 +95,7 @@ func TestClientNotFound(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := NewClient(srv.URL, testToken, 1000)
+	c := NewClient(srv.URL, beepertest.Token, 1000)
 	_, err := c.GetMessage(t.Context(), "!c:x", "1")
 	require.Error(err)
 	require.ErrorIs(err, ErrNotFound)
@@ -112,7 +114,7 @@ func TestClientContextCancelDuringBackoff(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 		defer cancel()
 
-		c := NewClient(srv.URL, testToken, 1000)
+		c := NewClient(srv.URL, beepertest.Token, 1000)
 		c.http.Transport = srv.Client().Transport
 		start := time.Now()
 		_, err := c.ListAccounts(ctx)
@@ -133,7 +135,7 @@ func TestClientSendsBearerToken(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := NewClient(srv.URL, testToken, 1000)
+	c := NewClient(srv.URL, beepertest.Token, 1000)
 	_, err := c.ListAccounts(t.Context())
 	require.NoError(err)
 	assert.Equal("Bearer test-token", got)
@@ -143,17 +145,17 @@ func TestSearchChatsParams(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
-	f := newFakeBeeper(t)
-	f.addChat(&fakeChat{ID: "!a:x", AccountID: "signal", Network: "Signal", Title: "A", Type: "single",
+	f := beepertest.New(t)
+	f.AddChat(&beepertest.Chat{ID: "!a:x", AccountID: "signal", Network: "Signal", Title: "A", Type: "single",
 		LastActivity: time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)})
-	f.addChat(&fakeChat{ID: "!b:x", AccountID: "signal", Network: "Signal", Title: "B", Type: "single",
+	f.AddChat(&beepertest.Chat{ID: "!b:x", AccountID: "signal", Network: "Signal", Title: "B", Type: "single",
 		LastActivity: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)})
-	f.addChat(&fakeChat{ID: "!c:x", AccountID: "whatsapp", Network: "WhatsApp", Title: "C", Type: "single",
+	f.AddChat(&beepertest.Chat{ID: "!c:x", AccountID: "whatsapp", Network: "WhatsApp", Title: "C", Type: "single",
 		LastActivity: time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)})
-	srv := f.server()
+	srv := f.HTTPServer()
 	defer srv.Close()
 
-	c := NewClient(srv.URL, testToken, 1000)
+	c := NewClient(srv.URL, beepertest.Token, 1000)
 	out, err := c.SearchChats(t.Context(), SearchChatsParams{
 		AccountID:         "signal",
 		LastActivityAfter: time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC),
@@ -167,20 +169,20 @@ func TestListMessagesPagination(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	ch := &fakeChat{ID: "!p:x", AccountID: "signal", Network: "Signal", Title: "P", Type: "single", LastActivity: base}
+	ch := &beepertest.Chat{ID: "!p:x", AccountID: "signal", Network: "Signal", Title: "P", Type: "single", LastActivity: base}
 	for i := range 45 {
-		ch.Msgs = append(ch.Msgs, fakeMsg{
+		ch.Msgs = append(ch.Msgs, beepertest.Message{
 			ID: "m" + strconv.Itoa(i), SortKey: i, Timestamp: base.Add(time.Duration(i) * time.Minute),
 			Text: "msg", SenderID: "@a:x", SenderName: "A",
 		})
 	}
-	f.addChat(ch)
-	srv := f.server()
+	f.AddChat(ch)
+	srv := f.HTTPServer()
 	defer srv.Close()
 
-	c := NewClient(srv.URL, testToken, 1000)
+	c := NewClient(srv.URL, beepertest.Token, 1000)
 	ctx := t.Context()
 
 	// Newest page first, then walk older until the empty end-of-history page
@@ -230,7 +232,7 @@ func assetServer(t *testing.T, responses ...assetResponse) (*Client, *atomic.Int
 		_, _ = w.Write([]byte(resp.body))
 	}))
 	t.Cleanup(srv.Close)
-	c := NewClient(srv.URL, testToken, 10000)
+	c := NewClient(srv.URL, beepertest.Token, 10000)
 	c.retryAfterMax = time.Millisecond
 	return c, &calls
 }
@@ -445,7 +447,7 @@ func TestClientDoesNotSleepAfterFinalAttempt(t *testing.T) {
 			calls.Add(1)
 			w.WriteHeader(http.StatusInternalServerError)
 		}))
-		c := NewClient(srv.URL, testToken, 10000)
+		c := NewClient(srv.URL, beepertest.Token, 10000)
 		c.http.Transport = srv.Client().Transport
 		start := time.Now()
 		_, err := c.GetAssetBytes(t.Context(), "mxc://example.test/a", 1<<20)
@@ -480,7 +482,7 @@ func TestClientStopsReadingLargeJSON(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			transport := &jsonTransport{body: strings.NewReader(tc.body), length: tc.length}
-			c := NewClient("http://beeper.example.test", testToken, 1000)
+			c := NewClient("http://beeper.example.test", beepertest.Token, 1000)
 			c.http.Transport = transport
 			c.maxJSONBytes = size
 			_, err := c.GetMessage(t.Context(), "!c:x", "1")

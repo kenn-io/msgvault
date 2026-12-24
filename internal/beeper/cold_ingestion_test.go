@@ -10,6 +10,7 @@ import (
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/beepertest"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -30,7 +31,7 @@ func coldPolicyTier(t *testing.T, st *store.Store, providerID string) conversati
 	return ""
 }
 
-func coldPolicyChat(count int) *fakeChat {
+func coldPolicyChat(count int) *beepertest.Chat {
 	ch := mediaChat()
 	ch.Type = "group"
 	ch.Msgs[0].Text = "retained text"
@@ -55,14 +56,14 @@ func TestImporterColdPolicyRetainsTextAndMediaPolicy(t *testing.T) {
 			requirements := require.New(t)
 			assertions := assert.New(t)
 
-			f := newFakeBeeper(t)
+			f := beepertest.New(t)
 			ch := coldPolicyChat(tc.count)
 			if tc.unknown {
 				ch.ParticipantsTruncated = true
 				ch.ParticipantsTotalUnknown = true
-				f.failChatGets[ch.ID] = true
+				f.FailChatGets[ch.ID] = true
 			}
-			f.addChat(ch)
+			f.AddChat(ch)
 			imp, st, done := newTestImporter(t, f)
 			defer done()
 			settings := conversationpolicy.RecommendedSettings()
@@ -74,7 +75,7 @@ func TestImporterColdPolicyRetainsTextAndMediaPolicy(t *testing.T) {
 			}
 			_, err := st.ConfigureConversationPolicy(t.Context(), settings, time.Now())
 			requirements.NoError(err)
-			f.setAsset("mxc://beeper.local/photo1", []byte("image bytes"))
+			f.SetAsset("mxc://beeper.local/photo1", []byte("image bytes"))
 			opts := ImportOptions{AccountID: "signal", AttachmentsDir: t.TempDir(), MediaPolicy: attachmentpolicy.Policy{MaxParticipants: 20}}
 			sum, err := imp.Import(t.Context(), opts)
 			if tc.unknown {
@@ -108,13 +109,13 @@ func TestImporterColdPolicyRetainsTextAndMediaPolicy(t *testing.T) {
 func TestImporterColdPolicySameSyncActivityPromotion(t *testing.T) {
 	for _, signal := range []string{"own", "mention", "reply"} {
 		t.Run(signal, func(t *testing.T) {
-			f := newFakeBeeper(t)
-			f.accounts = []map[string]any{{"accountID": "signal", "status": "connected", "bridge": map[string]any{"type": "signal"}}}
-			f.pageSize = 1
+			f := beepertest.New(t)
+			f.Accounts = []map[string]any{{"accountID": "signal", "status": "connected", "bridge": map[string]any{"type": "signal"}}}
+			f.PageSize = 1
 			ch := coldPolicyChat(21)
 			old := time.Now().Add(-181 * 24 * time.Hour)
 			recent := time.Now().Add(-time.Hour)
-			ch.Msgs = []fakeMsg{{ID: "own", SortKey: 0, Timestamp: old, Text: "old own", SenderID: "user-0", IsSender: true}, {ID: "recent", SortKey: 1, Timestamp: recent, Text: "recent", SenderID: "user-1"}}
+			ch.Msgs = []beepertest.Message{{ID: "own", SortKey: 0, Timestamp: old, Text: "old own", SenderID: "user-0", IsSender: true}, {ID: "recent", SortKey: 1, Timestamp: recent, Text: "recent", SenderID: "user-1"}}
 			ch.LastActivity = recent
 			switch signal {
 			case "own":
@@ -125,7 +126,7 @@ func TestImporterColdPolicySameSyncActivityPromotion(t *testing.T) {
 			case "reply":
 				ch.Msgs[1].LinkedMessageID = "own"
 			}
-			f.addChat(ch)
+			f.AddChat(ch)
 			imp, st, done := coldPolicyImporter(t, f)
 			defer done()
 			sum, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal", NoMedia: true})
@@ -141,13 +142,13 @@ func TestImporterColdPolicySameSyncActivityPromotion(t *testing.T) {
 // that is already Cold.
 func TestImporterColdPolicyNewRoomBeforeObservations(t *testing.T) {
 	requirements := require.New(t)
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	ch := coldPolicyChat(21)
 	ch.ParticipantsTruncated = true
 	ch.ParticipantsTotalUnknown = true
-	f.failChatGets[ch.ID] = true
-	f.addChat(ch)
-	srv := f.server()
+	f.FailChatGets[ch.ID] = true
+	f.AddChat(ch)
+	srv := f.HTTPServer()
 	defer srv.Close()
 	st := testutil.NewSQLiteTestStore(t)
 	_, err := st.ConfigureConversationPolicy(t.Context(), conversationpolicy.RecommendedSettings(), time.Now())
@@ -157,7 +158,7 @@ func TestImporterColdPolicyNewRoomBeforeObservations(t *testing.T) {
 	requirements.NoError(err)
 	_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER observe_first_insert BEFORE INSERT ON messages BEGIN SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM conversation_policy WHERE conversation_id=NEW.conversation_id AND effective_tier='cold') THEN RAISE(ABORT,'first insert exposed pending room') END; END`)
 	requirements.NoError(err)
-	_, err = NewImporter(st, NewClient(srv.URL, testToken, 10000)).Import(t.Context(), ImportOptions{AccountID: "signal", NoMedia: true})
+	_, err = NewImporter(st, NewClient(srv.URL, beepertest.Token, 10000)).Import(t.Context(), ImportOptions{AccountID: "signal", NoMedia: true})
 	requirements.ErrorContains(err, "partial Beeper sync")
 	assert.Equal(t, conversationpolicy.Cold, coldPolicyTier(t, st, ch.ID))
 	var observations, inserted int
@@ -170,15 +171,15 @@ func TestImporterColdPolicyLateNotFoundDoesNotRestoreRoute(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
 
-	f := newFakeBeeper(t)
-	f.accounts = []map[string]any{{"accountID": "signal", "status": "connected", "bridge": map[string]any{"type": "signal"}}}
-	f.pageSize = 1
+	f := beepertest.New(t)
+	f.Accounts = []map[string]any{{"accountID": "signal", "status": "connected", "bridge": map[string]any{"type": "signal"}}}
+	f.PageSize = 1
 	ch := coldPolicyChat(21)
 	ch.Msgs[0].IsSender = true
 	ch.Msgs[0].SenderID = "user-0"
 	ch.Msgs[0].Timestamp = time.Now().Add(-time.Hour)
 	ch.LastActivity = ch.Msgs[0].Timestamp
-	f.addChat(ch)
+	f.AddChat(ch)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1/accounts/signal" {
 			_, _ = w.Write([]byte(`{"accountID":"signal","status":"connected","bridge":{"type":"signal"}}`))
@@ -188,7 +189,7 @@ func TestImporterColdPolicyLateNotFoundDoesNotRestoreRoute(t *testing.T) {
 			http.Error(w, `{"error":"not found"}`, http.StatusNotFound)
 			return
 		}
-		f.handler()(w, r)
+		f.Handler()(w, r)
 	}))
 	defer server.Close()
 	st := testutil.NewTestStore(t)
@@ -196,7 +197,7 @@ func TestImporterColdPolicyLateNotFoundDoesNotRestoreRoute(t *testing.T) {
 	// own message's promotion can make it Full and replay its route.
 	_, err := st.ConfigureConversationPolicy(t.Context(), conversationpolicy.RecommendedSettings(), time.Now())
 	requirements.NoError(err)
-	_, err = NewImporter(st, NewClient(server.URL, testToken, 10000)).Import(t.Context(), ImportOptions{AccountID: "signal", NoMedia: true})
+	_, err = NewImporter(st, NewClient(server.URL, beepertest.Token, 10000)).Import(t.Context(), ImportOptions{AccountID: "signal", NoMedia: true})
 	requirements.ErrorContains(err, "partial Beeper sync")
 	rows, err := st.ListConversationPolicies(t.Context())
 	requirements.NoError(err)
@@ -211,20 +212,20 @@ func TestImporterColdPolicyLateNotFoundDoesNotRestoreRoute(t *testing.T) {
 	assertions.False(m.Route.MembershipComplete, "late missing-chat proof must survive promotion replay")
 }
 
-func coldPolicyImporter(t *testing.T, f *fakeBeeper) (*Importer, *store.Store, func()) {
+func coldPolicyImporter(t *testing.T, f *beepertest.Server) (*Importer, *store.Store, func()) {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1/accounts/signal" {
 			_, _ = w.Write([]byte(`{"accountID":"signal","status":"connected","bridge":{"type":"signal"}}`))
 			return
 		}
-		f.handler()(w, r)
+		f.Handler()(w, r)
 	}))
 	st := testutil.NewTestStore(t)
 	// Turn classification on so a large room needs activity to stay full.
 	_, err := st.ConfigureConversationPolicy(t.Context(), conversationpolicy.RecommendedSettings(), time.Now())
 	require.NoError(t, err)
-	return NewImporter(st, NewClient(srv.URL, testToken, 10000)), st, srv.Close
+	return NewImporter(st, NewClient(srv.URL, beepertest.Token, 10000)), st, srv.Close
 }
 
 func assertColdPolicyAccountScope(t *testing.T, st *store.Store, sourceType, providerID string) {
@@ -255,9 +256,9 @@ func TestImporterQuietRepeatSyncSkipsActivityDirtyAndExclusiveFence(t *testing.T
 	requirements := require.New(t)
 	assertions := assert.New(t)
 
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	ch := coldPolicyChat(25)
-	f.addChat(ch)
+	f.AddChat(ch)
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 	_, err := st.ConfigureConversationPolicy(t.Context(), conversationpolicy.RecommendedSettings(), time.Now())

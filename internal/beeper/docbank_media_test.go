@@ -33,6 +33,7 @@ import (
 	"go.kenn.io/msgvault/internal/docbankmedia"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/store/packcatalog"
+	"go.kenn.io/msgvault/internal/testutil/beepertest"
 )
 
 const docbankTestKey = "synthetic-docbank-key"
@@ -49,16 +50,16 @@ type mediaWorld struct {
 	blobs  *attachmentstore.Store
 	dir    string
 	imp    *Importer
-	beeper *fakeBeeper
+	beeper *beepertest.Server
 }
 
 // importVoiceChat runs the Beeper importer against a fake Beeper
 // API so every test starts from rows, raw JSON and CAS written by capture.
 func importVoiceChat(t *testing.T, specs ...voiceSpec) *mediaWorld {
 	t.Helper()
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	base := time.Now().Add(-30 * 24 * time.Hour).UTC().Truncate(time.Second)
-	ch := &fakeChat{
+	ch := &beepertest.Chat{
 		ID: "!audio:beeper.local", AccountID: "signal", Network: "Signal", Title: "Audio", Type: "single",
 		Participants: []map[string]any{
 			{"id": "@me:beeper.local", "fullName": "Test User", "isSelf": true},
@@ -75,17 +76,17 @@ func importVoiceChat(t *testing.T, specs ...voiceSpec) *mediaWorld {
 				"transcription": spec.transcript, "engine": "synthetic", "language": "en",
 			}
 		}
-		ch.Msgs = append(ch.Msgs, fakeMsg{
+		ch.Msgs = append(ch.Msgs, beepertest.Message{
 			ID: spec.id, SortKey: i, Timestamp: base.Add(time.Duration(i)*time.Minute + 123*time.Millisecond),
 			Type: "VOICE", SenderID: "@signal_ann:beeper.local", SenderName: "Ann",
 			Attachments: []map[string]any{attachment},
 		})
-		f.setAsset(spec.asset, spec.data)
+		f.SetAsset(spec.asset, spec.data)
 	}
 	if len(ch.Msgs) > 0 {
 		ch.LastActivity = ch.Msgs[len(ch.Msgs)-1].Timestamp
 	}
-	f.addChat(ch)
+	f.AddChat(ch)
 	imp, st, done := newTestImporter(t, f)
 	t.Cleanup(done)
 	dir := t.TempDir()
@@ -340,7 +341,7 @@ func TestBeeperMediaSyncIsolation(t *testing.T) {
 			assert.Equal(wantCode, rows[0].ErrorCode)
 
 			// Capture keeps its own completion and checkpoint after the fault.
-			world.beeper.appendMsg("!audio:beeper.local", fakeMsg{
+			world.beeper.AppendMsg("!audio:beeper.local", beepertest.Message{
 				ID: "text-after-fault", SortKey: 99, Timestamp: time.Now().Add(-29 * 24 * time.Hour).UTC(),
 				Text: "later text", SenderID: "@signal_ann:beeper.local", SenderName: "Ann",
 			})
