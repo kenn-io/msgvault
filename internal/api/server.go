@@ -25,6 +25,7 @@ import (
 	"go.kenn.io/kit/daemon"
 	"go.kenn.io/kit/telemetry/posthog"
 	"go.kenn.io/msgvault/internal/agentgrant"
+	"go.kenn.io/msgvault/internal/api/taskbackend"
 	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonauth"
@@ -802,7 +803,7 @@ func NewServerWithOptions(opts ServerOptions) *Server {
 		s.taskIdentityResolver = s.resolveTaskMessageIdentity
 	}
 	if s.taskLinkOperations == nil {
-		s.taskLinkOperations = newTaskLinkBackend(opts.Config)
+		s.taskLinkOperations = taskbackend.New(opts.Config)
 	}
 	if s.personAgendaOperations == nil {
 		s.personAgendaOperations = newPersonAgendaBackend(opts.Config, opts.Store)

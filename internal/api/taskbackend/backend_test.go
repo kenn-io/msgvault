@@ -1,4 +1,4 @@
-package api
+package taskbackend
 
 import (
 	"context"
@@ -100,7 +100,7 @@ func TestTaskLinkBackendReusesFreshReverseIndex(t *testing.T) {
 	now := time.Date(2026, 7, 22, 10, 0, 0, 0, time.UTC)
 	index := tasklinks.NewIndexWithOptions(filepath.Join(t.TempDir(), "cache", "tasks.json"),
 		tasklinks.IndexOptions{Now: func() time.Time { return now }})
-	backend := &taskLinkBackend{config: config.TaskIntegrationConfig{Enabled: true, Endpoint: server.server.URL,
+	backend := &Backend{config: config.TaskIntegrationConfig{Enabled: true, Endpoint: server.server.URL,
 		APIKey: "test-key", DefaultProject: "project"}, index: index}
 
 	first := backend.Lookup(t.Context(), identity)
@@ -132,7 +132,7 @@ func TestTaskLinkBackendConcurrentLookupsShareOneRebuild(t *testing.T) {
 		Metadata: tasklinks.MetadataWithLink(nil, tasklinks.NewMailLink(identity, time.Now()))}
 	server := newCountingTaskServer(t, []taskclient.Task{linked})
 	index := tasklinks.NewIndex(filepath.Join(t.TempDir(), "cache", "tasks.json"), nil)
-	backend := &taskLinkBackend{config: config.TaskIntegrationConfig{Enabled: true, Endpoint: server.server.URL,
+	backend := &Backend{config: config.TaskIntegrationConfig{Enabled: true, Endpoint: server.server.URL,
 		APIKey: "test-key", DefaultProject: "project"}, index: index}
 
 	const lookups = 8
@@ -168,7 +168,7 @@ func TestTaskLinkBackendSurfacesCachePersistenceFailuresWithoutIdentityRelabelin
 		index := tasklinks.NewIndexWithOptions(filepath.Join(t.TempDir(), "cache", "tasks.json"), tasklinks.IndexOptions{
 			Now: time.Now, PersistencePolicy: func() error { return tasklinks.ErrDiskCacheSecurityUnsupported },
 		})
-		backend := &taskLinkBackend{config: config.TaskIntegrationConfig{Enabled: true, Endpoint: readyServer.URL, APIKey: "test-key", DefaultProject: "project"}, index: index}
+		backend := &Backend{config: config.TaskIntegrationConfig{Enabled: true, Endpoint: readyServer.URL, APIKey: "test-key", DefaultProject: "project"}, index: index}
 
 		result := backend.Lookup(t.Context(), identity)
 
@@ -184,7 +184,7 @@ func TestTaskLinkBackendSurfacesCachePersistenceFailuresWithoutIdentityRelabelin
 		index := tasklinks.NewIndexWithOptions(filepath.Join(t.TempDir(), "cache", "tasks.json"), tasklinks.IndexOptions{
 			Now: time.Now, PersistencePolicy: func() error { return errors.New("synthetic disk failure") },
 		})
-		backend := &taskLinkBackend{config: config.TaskIntegrationConfig{Enabled: true, Endpoint: readyServer.URL, APIKey: "test-key", DefaultProject: "project"}, index: index}
+		backend := &Backend{config: config.TaskIntegrationConfig{Enabled: true, Endpoint: readyServer.URL, APIKey: "test-key", DefaultProject: "project"}, index: index}
 
 		result := backend.Lookup(t.Context(), identity)
 
@@ -211,7 +211,7 @@ func TestTaskLinkBackendSurfacesCachePersistenceFailuresWithoutIdentityRelabelin
 		_, err := index.Rebuild(t.Context(), backendListClient{tasks: []taskclient.Task{linkedTask("old", "Last-good title")}}, cacheIdentity, "project-r0", 100)
 		requirements.NoError(err)
 		persistenceSupported = false
-		backend := &taskLinkBackend{config: config.TaskIntegrationConfig{Enabled: true, Endpoint: readyServer.URL, APIKey: "test-key", DefaultProject: "project"}, index: index}
+		backend := &Backend{config: config.TaskIntegrationConfig{Enabled: true, Endpoint: readyServer.URL, APIKey: "test-key", DefaultProject: "project"}, index: index}
 
 		result := backend.Lookup(t.Context(), identity)
 
@@ -281,14 +281,14 @@ func TestTaskLinkBackendDegradedStatesUseOnlySafeCache(t *testing.T) {
 	identity := tasklinks.MessageIdentity{ArchiveUID: "archive-a", ArchiveRevision: "1", MessageID: 42,
 		SourceType: "gmail", SourceIdentifier: "archive@example.com", SourceMessageID: "source-42"}
 	cacheIdentity := tasklinks.CacheIdentity{Project: "project", ArchiveUID: "archive-a", ArchiveRevision: "1"}
-	newBackend := func(t *testing.T, cfg config.TaskIntegrationConfig) *taskLinkBackend {
+	newBackend := func(t *testing.T, cfg config.TaskIntegrationConfig) *Backend {
 		t.Helper()
 		index := tasklinks.NewIndex(filepath.Join(t.TempDir(), "cache", "tasks.json"), time.Now)
 		linked := taskclient.Task{ID: "task-1", Project: "project", Title: "Cached title", Revision: "r1",
 			Metadata: tasklinks.MetadataWithLink(nil, tasklinks.NewMailLink(identity, time.Now()))}
 		_, err := index.Rebuild(t.Context(), backendListClient{tasks: []taskclient.Task{linked}}, cacheIdentity, "remote-1", 100)
 		require.NoError(t, err)
-		return &taskLinkBackend{config: cfg, index: index}
+		return &Backend{config: cfg, index: index}
 	}
 
 	t.Run("disabled retains identity-safe titles", func(t *testing.T) {
@@ -355,13 +355,14 @@ func TestTaskLinkBackendSearchEmptyQuery(t *testing.T) {
 			listed.Store(true)
 			assert.False(r.URL.Query().Has("q"))
 			assert.Equal("25", r.URL.Query().Get("limit"))
-			writeJSON(w, http.StatusOK, taskclient.TaskList{Tasks: tasks, NextCursor: "next-page"})
+			w.Header().Set("Content-Type", "application/json")
+			assert.NoError(json.NewEncoder(w).Encode(taskclient.TaskList{Tasks: tasks, NextCursor: "next-page"}))
 			return
 		}
 		service.Config.Handler.ServeHTTP(w, r)
 	}))
 	t.Cleanup(proxy.Close)
-	backend := &taskLinkBackend{config: config.TaskIntegrationConfig{Enabled: true, Endpoint: proxy.URL, APIKey: "test-key", DefaultProject: "project"}}
+	backend := &Backend{config: config.TaskIntegrationConfig{Enabled: true, Endpoint: proxy.URL, APIKey: "test-key", DefaultProject: "project"}}
 	result, truncated, err := backend.Search(t.Context(), "")
 	require.NoError(err)
 	assert.True(listed.Load())

@@ -1,4 +1,5 @@
-package api
+// Package taskbackend connects the API to the task service and its local reverse index.
+package taskbackend
 
 import (
 	"context"
@@ -15,7 +16,7 @@ import (
 
 const taskReverseIndexLimit = tasklinks.HardMaxTasks
 
-type taskLinkBackend struct {
+type Backend struct {
 	config          config.TaskIntegrationConfig
 	index           *tasklinks.Index
 	lastIndexStatus tasklinks.IndexStatus
@@ -23,8 +24,8 @@ type taskLinkBackend struct {
 	mu              sync.Mutex
 }
 
-func newTaskLinkBackend(cfg *config.Config) *taskLinkBackend {
-	backend := &taskLinkBackend{
+func New(cfg *config.Config) *Backend {
+	backend := &Backend{
 		config: cfg.Integrations.Tasks,
 		index:  tasklinks.NewIndex(filepath.Join(cfg.Data.DataDir, "cache", "task-links.json"), nil),
 	}
@@ -35,22 +36,22 @@ func newTaskLinkBackend(cfg *config.Config) *taskLinkBackend {
 	return backend
 }
 
-func (b *taskLinkBackend) integrationConfig() taskclient.IntegrationConfig {
+func (b *Backend) integrationConfig() taskclient.IntegrationConfig {
 	return taskclient.IntegrationConfig{Enabled: b.config.Enabled, Endpoint: b.config.Endpoint,
 		APIKey: b.config.APIKey, DefaultProject: b.config.DefaultProject}
 }
 
-func (b *taskLinkBackend) connect(ctx context.Context) (*taskclient.Client, taskclient.Project, error) {
+func (b *Backend) connect(ctx context.Context) (*taskclient.Client, taskclient.Project, error) {
 	return taskclient.Connect(ctx, b.integrationConfig())
 }
 
-func (b *taskLinkBackend) projectPath() string { return strings.TrimSpace(b.config.DefaultProject) }
+func (b *Backend) projectPath() string { return strings.TrimSpace(b.config.DefaultProject) }
 
-func (b *taskLinkBackend) cacheIdentity(identity tasklinks.MessageIdentity) tasklinks.CacheIdentity {
+func (b *Backend) cacheIdentity(identity tasklinks.MessageIdentity) tasklinks.CacheIdentity {
 	return tasklinks.CacheIdentity{Project: b.projectPath(), ArchiveUID: identity.ArchiveUID, ArchiveRevision: identity.ArchiveRevision}
 }
 
-func (b *taskLinkBackend) Create(ctx context.Context, key string, create taskclient.TaskCreate, identity tasklinks.MessageIdentity, addedAt time.Time) (taskclient.Task, error) {
+func (b *Backend) Create(ctx context.Context, key string, create taskclient.TaskCreate, identity tasklinks.MessageIdentity, addedAt time.Time) (taskclient.Task, error) {
 	client, project, err := b.connect(ctx)
 	if err != nil {
 		return taskclient.Task{}, err
@@ -62,7 +63,7 @@ func (b *taskLinkBackend) Create(ctx context.Context, key string, create taskcli
 	return task, err
 }
 
-func (b *taskLinkBackend) Link(ctx context.Context, taskID string, identity tasklinks.MessageIdentity, addedAt time.Time) (taskclient.Task, error) {
+func (b *Backend) Link(ctx context.Context, taskID string, identity tasklinks.MessageIdentity, addedAt time.Time) (taskclient.Task, error) {
 	client, project, err := b.connect(ctx)
 	if err != nil {
 		return taskclient.Task{}, err
@@ -74,7 +75,7 @@ func (b *taskLinkBackend) Link(ctx context.Context, taskID string, identity task
 	return task, err
 }
 
-func (b *taskLinkBackend) Unlink(ctx context.Context, taskID string, identity tasklinks.MessageIdentity) (taskclient.Task, error) {
+func (b *Backend) Unlink(ctx context.Context, taskID string, identity tasklinks.MessageIdentity) (taskclient.Task, error) {
 	client, project, err := b.connect(ctx)
 	if err != nil {
 		return taskclient.Task{}, err
@@ -86,7 +87,7 @@ func (b *taskLinkBackend) Unlink(ctx context.Context, taskID string, identity ta
 	return task, err
 }
 
-func (b *taskLinkBackend) Search(ctx context.Context, query string) ([]tasklinks.TaskSummary, bool, error) {
+func (b *Backend) Search(ctx context.Context, query string) ([]tasklinks.TaskSummary, bool, error) {
 	client, _, err := b.connect(ctx)
 	if err != nil {
 		return nil, false, err
@@ -107,13 +108,13 @@ func (b *taskLinkBackend) Search(ctx context.Context, query string) ([]tasklinks
 	return result, listed.NextCursor != "", nil
 }
 
-func (b *taskLinkBackend) refresh(ctx context.Context, client *taskclient.Client, project taskclient.Project, identity tasklinks.MessageIdentity) {
+func (b *Backend) refresh(ctx context.Context, client *taskclient.Client, project taskclient.Project, identity tasklinks.MessageIdentity) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.lastIndexStatus, b.lastIndexErr = b.index.Rebuild(ctx, client, b.cacheIdentity(identity), project.Revision, taskReverseIndexLimit)
 }
 
-func (b *taskLinkBackend) Lookup(ctx context.Context, identity tasklinks.MessageIdentity) tasklinks.LookupResult {
+func (b *Backend) Lookup(ctx context.Context, identity tasklinks.MessageIdentity) tasklinks.LookupResult {
 	expected := b.cacheIdentity(identity)
 	client, project, err := b.connect(ctx)
 	if err != nil {
@@ -137,7 +138,7 @@ func (b *taskLinkBackend) Lookup(ctx context.Context, identity tasklinks.Message
 	return result
 }
 
-func (b *taskLinkBackend) degradedLookup(expected tasklinks.CacheIdentity, identity tasklinks.MessageIdentity, integrationErr error) tasklinks.LookupResult {
+func (b *Backend) degradedLookup(expected tasklinks.CacheIdentity, identity tasklinks.MessageIdentity, integrationErr error) tasklinks.LookupResult {
 	authenticated := !errors.Is(integrationErr, taskclient.ErrAuthenticationRequired)
 	result := b.index.Lookup(expected, identity, authenticated)
 	result.Complete = false
