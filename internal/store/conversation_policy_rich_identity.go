@@ -341,23 +341,7 @@ func (s *Store) ResolveConversationParticipantContext(ctx context.Context, room 
 		// Keep both email rows for future mail imports. Count past IDs too:
 		// the last account to leave a shared mailbox must not take its history.
 		if previous != 0 && previousEmail != "" && insertedEmail {
-			app := input.IdentifierType
-			if classification, ok := classifyParticipantIdentifier(input.IdentifierType, input.IdentifierValue); ok {
-				app = classification.ServiceSlug
-			}
-			var link bool
-			err = tx.QueryRowContext(ctx, `SELECT
-				NOT EXISTS (SELECT 1 FROM participant_identifiers
-					WHERE participant_id=? AND identifier_type=? AND identifier_value<>?)
-				AND (SELECT COUNT(DISTINCT o.provider_user_id)
-					FROM participant_contact_observations o JOIN sources src ON src.id=o.source_id
-					WHERE o.participant_id=? AND `+chatSourceServiceSQL("src")+`=?) <= 1
-				AND NOT EXISTS (SELECT 1 FROM participant_identifiers
-					WHERE LOWER(identifier_value)=? AND participant_id<>?)
-				AND NOT EXISTS (SELECT 1 FROM participants
-					WHERE LOWER(email_address)=? AND id<>? AND id<>?)`,
-				previous, input.IdentifierType, input.IdentifierValue, previous, app,
-				input.Email, previous, input.Email, previous, result.ParticipantID).Scan(&link)
+			link, err := canLinkChatEmailTx(ctx, tx, input, previous, result.ParticipantID)
 			if err != nil {
 				return err
 			}
@@ -382,6 +366,39 @@ func (s *Store) ResolveConversationParticipantContext(ctx context.Context, room 
 		return ConversationParticipantResolution{}, err
 	}
 	return result, nil
+}
+
+func canLinkChatEmailTx(ctx context.Context, tx *loggedTx, input ConversationParticipantIdentity, previous, next int64) (bool, error) {
+	app := input.IdentifierType
+	if classification, ok := classifyParticipantIdentifier(input.IdentifierType, input.IdentifierValue); ok {
+		app = classification.ServiceSlug
+	}
+	// Beeper gives each bridge its own service and may record several provider IDs for one account.
+	var link bool
+	err := tx.QueryRowContext(ctx, `SELECT
+		NOT EXISTS (SELECT 1 FROM participant_identifiers peer
+			WHERE peer.participant_id=incoming.participant_id AND peer.identifier_type=incoming.identifier_type
+			AND peer.id<>incoming.id AND COALESCE(peer.service_id,0)=COALESCE(incoming.service_id,0))
+		AND (SELECT COUNT(DISTINCT COALESCE(o.source_ref,o.provider_user_id))
+			FROM participant_contact_observations o JOIN sources src ON src.id=o.source_id
+			WHERE o.participant_id=incoming.participant_id AND `+chatSourceServiceSQL("src")+`=?
+			AND COALESCE(o.service_id,0)=COALESCE(incoming.service_id,0)) <= 1
+		AND NOT EXISTS (SELECT 1 FROM participant_identifiers
+			WHERE LOWER(identifier_value)=? AND participant_id<>incoming.participant_id)
+		AND NOT EXISTS (SELECT 1 FROM participants
+			WHERE LOWER(email_address)=? AND id NOT IN (incoming.participant_id,?))
+		AND NOT EXISTS (SELECT 1 FROM person_contact_points cp
+			WHERE cp.address_kind='email' AND cp.normalized_value=? AND cp.active_until IS NULL AND cp.superseded_at IS NULL
+			AND NOT EXISTS (SELECT 1 FROM person_participants pp
+				WHERE pp.person_id=cp.person_id AND pp.participant_id=incoming.participant_id))
+		AND NOT EXISTS (SELECT 1 FROM participant_contact_observations
+			WHERE address_kind='email' AND normalized_value=? AND active_until IS NULL AND superseded_at IS NULL
+			AND participant_id NOT IN (incoming.participant_id,?))
+		FROM participant_identifiers incoming
+		WHERE incoming.participant_id=? AND incoming.identifier_type=? AND incoming.identifier_value=?`,
+		app, input.Email, input.Email, next, input.Email, input.Email, next,
+		previous, input.IdentifierType, input.IdentifierValue).Scan(&link)
+	return link, err
 }
 
 func conversationParticipantFastPathEligible(
