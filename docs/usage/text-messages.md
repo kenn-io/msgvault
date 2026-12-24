@@ -952,6 +952,11 @@ metadata and bytes stay as first imported. Membership is additive. Absence from
 a later export never deletes archived history. `--no-default-identity` skips
 assigning the source as your default identity.
 
+Emoji reactions are imported with the people who added them. Importing a newer
+export adds new reactions to messages you already archived and removes none.
+Custom workspace emoji are not imported as reactions. Reactions are saved in the
+archive, but no view shows them yet.
+
 Takeout covers retained exported history, with no lifetime-history guarantee.
 [Google's export help](https://support.google.com/chat/answer/10126829?hl=en)
 says personal Chat exports exclude group messages and spaces created by work or
