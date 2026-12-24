@@ -15634,6 +15634,7 @@ type PersonSummary struct {
 	Profile                        *PersonProfile                        `json:"profile,omitempty"`
 	SenderClassCeiling             *PersonSummarySenderClassCeiling      `json:"sender_class_ceiling,omitempty"`
 	SenderClassCeilingBasis        *PersonSummarySenderClassCeilingBasis `json:"sender_class_ceiling_basis,omitempty"`
+	SharedProfile                  *bool                                 `json:"shared_profile,omitempty"`
 	SourceCounts                   []SourceCount                         `json:"source_counts" validate:"required"`
 }
 
@@ -16338,6 +16339,7 @@ type RelationshipRow struct {
 	MemberIds          []int64              `json:"member_ids" validate:"required"`
 	PersonID           *int64               `json:"person_id,omitempty"`
 	Score              float64              `json:"score"`
+	SharedProfile      *bool                `json:"shared_profile,omitempty"`
 	Signals            RelationshipSignals  `json:"signals"`
 }
 
