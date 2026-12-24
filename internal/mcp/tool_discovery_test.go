@@ -110,7 +110,9 @@ func TestToolDiscoveryCalendarGuide(t *testing.T) {
 		assert.Contains(t, listed[ToolSearchTools]["description"], "archived events")
 		assert.Contains(t, listed[ToolSearchTools]["description"], calendarWriteGuide)
 		for _, name := range []string{"calendar_freebusy", "calendar_conflicts"} {
-			_, rest, _ := strings.Cut(listed[name]["description"].(string), ".")
+			description, ok := listed[name]["description"].(string)
+			require.True(t, ok, name)
+			_, rest, _ := strings.Cut(description, ".")
 			assert.True(t, strings.HasPrefix(rest, calendarWriteGuide), name)
 		}
 	}

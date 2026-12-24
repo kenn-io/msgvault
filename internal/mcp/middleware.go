@@ -267,7 +267,7 @@ func hideUnavailableTools(server *sdkmcp.Server, opts ServeOptions, allowWrites 
 	server.RemoveTools(hidden...)
 }
 
-func listFamilyTools(next sdkmcp.MethodHandler, ctx context.Context, method string, req sdkmcp.Request, families *ArchiveFamilies) (sdkmcp.Result, error) {
+func listFamilyTools(ctx context.Context, next sdkmcp.MethodHandler, method string, req sdkmcp.Request, families *ArchiveFamilies) (sdkmcp.Result, error) {
 	result, err := next(ctx, method, req)
 	if list, ok := result.(*sdkmcp.ListToolsResult); ok && !families.allows("calendar_freebusy") {
 		for i, tool := range list.Tools {
@@ -287,7 +287,7 @@ func familyDiscoveryMiddleware(server *sdkmcp.Server, opts ServeOptions, allowWr
 			if method == "tools/list" && opts.DiscoverFamilies != nil {
 				families := opts.DiscoverFamilies(ctx)
 				hideUnavailableTools(server, opts, allowWrites, families)
-				return listFamilyTools(next, ctx, method, req, families)
+				return listFamilyTools(ctx, next, method, req, families)
 			}
 			return next(ctx, method, req)
 		}
