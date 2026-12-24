@@ -9732,6 +9732,7 @@ func TestCLISearchSnippetPrefersProse(t *testing.T) {
 
 type hybridHintBackend struct {
 	fakeVectorBackend
+
 	db *sql.DB
 }
 
