@@ -420,10 +420,10 @@ func activateBuiltGeneration(
 }
 
 func checkRebuildScope(ctx context.Context, s *store.Store, scope vector.BuildScope, opts managedEmbedOptions) error {
-	if (!opts.fullRebuild && !opts.setupIfNeeded) || len(scope.SourceIDs) == 0 {
+	if !opts.fullRebuild || len(scope.SourceIDs) == 0 {
 		return nil
 	}
-	live, _, _, _, err := s.CoverageCountsScoped(ctx, 0, scope.MessageTypes, scope.SourceIDs)
+	live, _, _, _, err := s.CoverageCountsScoped(ctx, 0, scope.MessageTypes, scope.SourceIDs) //nolint:dogsled // Only the live count matters before a generation exists.
 	if err != nil {
 		return fmt.Errorf("coverage counts: %w", err)
 	}

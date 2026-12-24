@@ -793,7 +793,7 @@ func TestFullRebuildPreservesNewerActiveAndInterruptedBuild(t *testing.T) {
 	require.NoError(t, err)
 	_, _, err = pickEmbedGeneration(ctx, backend, embedGenerationOpts{FullRebuild: true, Model: "new", Dimension: 4, Fingerprint: "new:4:p1-111111:c100:e1", Stderr: openStderrSink(t)})
 	require.ErrorContains(t, err, "unknown or newer embedding policy")
-	assert.ErrorContains(t, err, fmt.Sprintf("retire --force-active %d", active))
+	require.ErrorContains(t, err, fmt.Sprintf("retire --force-active %d", active))
 	building, err := backend.BuildingGeneration(ctx)
 	require.NoError(t, err)
 	require.NotNil(t, building)
@@ -903,9 +903,9 @@ func TestPickEmbedGeneration_ResumeFingerprintMismatch(t *testing.T) {
 	})
 	require.Error(t, err, "expected fingerprint mismatch error")
 	require.ErrorContains(t, err, "fingerprint", "error should mention fingerprint")
-	assert.ErrorContains(t, err, "--account")
-	assert.ErrorContains(t, err, "--collection")
-	assert.ErrorContains(t, err, "[vector.embed.scope]")
+	require.ErrorContains(t, err, "--account")
+	require.ErrorContains(t, err, "--collection")
+	require.ErrorContains(t, err, "[vector.embed.scope]")
 	require.ErrorContains(t, err, "msgvault embeddings build --full-rebuild")
 }
 
@@ -1238,4 +1238,10 @@ func TestPickEmbedGenerationProtectsNewerActive(t *testing.T) {
 			require.ErrorContains(t, err, "unknown or newer embedding policy")
 		})
 	}
+}
+
+func TestSetupAllowsEmptyScope(t *testing.T) {
+	s := testutil.NewSQLiteTestStoreAt(t, filepath.Join(t.TempDir(), "msgvault.db"))
+	scope := vector.BuildScope{SourceIDs: []int64{1}}
+	require.NoError(t, checkRebuildScope(t.Context(), s, scope, managedEmbedOptions{setupIfNeeded: true}))
 }

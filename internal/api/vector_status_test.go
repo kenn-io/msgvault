@@ -358,13 +358,13 @@ func TestVectorStaleAdviceRefresh(t *testing.T) {
 		{"unset", nil, false, false},
 		{"edited again", func(context.Context) (string, error) { return "model-c", nil }, false, false},
 		{"read error", func(context.Context) (string, error) { return "", errors.New("read failed") }, false, true},
-		{"rebuilt", func(context.Context) (string, error) { return "model-b", nil }, true, false},
+		{"rebuilt", func(context.Context) (string, error) { return "model-b:4", nil }, true, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				assert := assert.New(t)
 				require := require.New(t)
-				backend := &resolvingVectorBackend{fingerprint: "model-old"}
+				backend := &resolvingVectorBackend{fingerprint: "model-old:4"}
 				srv := NewServerWithOptions(testServerOptions(t, backend))
 				defer func() { require.NoError(srv.Shutdown(t.Context())) }()
 				var logs bytes.Buffer
@@ -372,7 +372,7 @@ func TestVectorStaleAdviceRefresh(t *testing.T) {
 				srv.MarkVectorIndexStale(t.Context(), vector.ErrIndexStale)
 				_, detail := srv.VectorStatus()
 				assert.Contains(detail, "--full-rebuild")
-				backend.fingerprint = "model-b"
+				backend.fingerprint = "model-b:4"
 				checks := 0
 				if test.resolve != nil {
 					srv.SetVectorRestartFingerprint(func(ctx context.Context) (string, error) {
@@ -1101,4 +1101,16 @@ func TestSetVectorInitializingAndDisabledTransitions(t *testing.T) {
 	status, detail = driftSrv.VectorStatus()
 	assert.Equal(VectorStatusStale, status, "latched scope drift must not be cleared by setters")
 	assert.Equal("scope drifted", detail)
+}
+
+func TestNewerActiveIndexAdvice(t *testing.T) {
+	backend := &resolvingVectorBackend{fingerprint: "model:4:p1-111111:c100:e99"}
+	srv := NewServerWithOptions(testServerOptions(t, backend))
+	defer func() { require.NoError(t, srv.Shutdown(t.Context())) }()
+	srv.SetVectorRestartFingerprint(func(context.Context) (string, error) { return "model:4", nil })
+	for range 2 {
+		advice := srv.MarkVectorIndexStale(t.Context(), vector.ErrIndexStale)
+		assert.Contains(t, advice, "update msgvault")
+		assert.NotContains(t, advice, "--full-rebuild")
+	}
 }

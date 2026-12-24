@@ -583,7 +583,7 @@ var generationPolicyPattern = regexp.MustCompile(`^.+:[0-9]+:p([0-9]+)-[01]{6}:c
 
 // v0.14 stored only model:dimension. A tagged model can itself contain colons.
 var legacyGenerationPattern = regexp.MustCompile(`^.+:[1-9][0-9]*$`)
-var generationPolicyPrefix = regexp.MustCompile(`:[0-9]+:p[0-9]+-`)
+var generationPolicyPrefix = regexp.MustCompile(`:[0-9]+:`)
 
 // NewerGenerationPolicy reports whether a fingerprint has an unknown or newer policy.
 func NewerGenerationPolicy(fingerprint string) bool {

@@ -912,3 +912,8 @@ func TestEmbeddingsRequiredFields(t *testing.T) {
 		})
 	}
 }
+
+func TestLegacyDimensionSuffix(t *testing.T) {
+	assert.True(t, NewerGenerationPolicy("wrong:4:future:2"))
+	assert.False(t, NewerGenerationPolicy("name:v1:768"))
+}
