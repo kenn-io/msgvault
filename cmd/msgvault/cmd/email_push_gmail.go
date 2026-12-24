@@ -200,7 +200,7 @@ func runGmailPushListener(ctx context.Context, entry config.GmailPushConfig, bin
 		}
 		delay := imapPushRetryDelay(attempt)
 		state.logger.Warn("Gmail push listener reconnecting; polling remains enabled", "source_id", binding.sourceID, "retry_in", delay)
-		if !waitEmailPushRetry(ctx, delay) {
+		if !waitForRetry(ctx, delay) {
 			return
 		}
 	}

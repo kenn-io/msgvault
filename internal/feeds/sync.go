@@ -331,28 +331,67 @@ func (r *syncRun) report(ctx context.Context, result FeedResult) {
 // write it: a rendered body can be as large as a whole message, so the run
 // holds one at a time, and none for items already archived.
 func (r *syncRun) archive(ctx context.Context, feedURL string, fetched *Fetched) (added, skipped, items int, err error) {
-	feed := fetched.Feed
-	documentURL := fetched.URL
+	feed, documentURL := fetched.Feed, fetched.URL
 	if documentURL == "" {
 		documentURL = feedURL
 	}
 	firstSeen := r.syncer.now().UTC()
-	pending := make([]*gofeed.Item, 0, len(feed.Items))
-	keys := make([]string, 0, len(feed.Items))
-	seen := make(map[string]bool, len(feed.Items))
+	type candidate struct {
+		item      *gofeed.Item
+		key       string
+		published *time.Time
+	}
+	candidates := make([]candidate, 0, len(feed.Items))
+	listed := make(map[string]bool)
+	shared := make(map[string]bool)
+	var sharedKeys []string
 	for _, item := range feed.Items {
 		if item == nil {
 			continue
 		}
 		key := itemKey(feedURL, item, resolveURL(documentURL, item.Link))
+		var published *time.Time
+		if strings.TrimSpace(item.GUID) == "" {
+			if item.PublishedParsed != nil {
+				published = new(item.PublishedParsed.Truncate(time.Microsecond))
+			}
+			if listed[key] && !shared[key] {
+				shared[key] = true
+				sharedKeys = append(sharedKeys, key)
+			}
+			listed[key] = true
+		}
+		candidates = append(candidates, candidate{item, key, published})
+	}
+
+	// Preserve the original link key across feed reordering. On a new
+	// link the first item holds it, even when that item has no date.
+	stored, lookupErr := r.scoped.StoredMessagesContext(ctx, r.source.ID, "", sharedKeys)
+	holders := make(map[string]*time.Time, len(sharedKeys))
+	for key, message := range stored {
+		holders[key] = new(message.SentAt.Time.Truncate(time.Microsecond))
+	}
+	pending := make([]*gofeed.Item, 0, len(candidates))
+	keys := make([]string, 0, len(candidates))
+	seen := make(map[string]bool, len(candidates))
+	for _, c := range candidates {
+		key := c.key
+		if shared[key] {
+			if holder, ok := holders[key]; !ok {
+				holders[key] = c.published
+			} else if c.published != nil && (holder == nil || !holder.Equal(*c.published)) {
+				key = datedKey(key, *c.published)
+			}
+		}
 		if seen[key] {
 			continue
 		}
 		seen[key] = true
-		pending = append(pending, item)
+		pending = append(pending, c.item)
 		keys = append(keys, key)
 	}
 	existing, err := r.scoped.MessageExistsBatchContext(ctx, r.source.ID, keys)
+	err = errors.Join(lookupErr, err)
 	if err != nil {
 		return 0, 0, len(keys), fmt.Errorf("look up archived items: %w", err)
 	}
@@ -364,7 +403,7 @@ func (r *syncRun) archive(ctx context.Context, feedURL string, fetched *Fetched)
 		if _, ok := existing[keys[i]]; ok {
 			continue
 		}
-		message := itemMessage(feedURL, documentURL, feed, item, firstSeen)
+		message := itemMessage(feedURL, documentURL, keys[i], feed, item, firstSeen)
 		write, err := r.writer.Write(ctx, message)
 		if errors.Is(err, messageimport.ErrValidation) {
 			skipped++

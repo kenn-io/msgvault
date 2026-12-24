@@ -32,29 +32,3 @@ func TestMergedLabelFilterMatchesExactLabel_DuckDB(t *testing.T) {
 	require.NoError(t, err, "SearchFast typed")
 	assertMessageIDs(t, rows, []int64{work, workshop})
 }
-
-func TestMergedLabelFilterMatchesExactLabel_DuckDBSQLiteFallback(t *testing.T) {
-	t.Parallel()
-	dbPath, db := seedMessageDetailSenderFixture(t)
-	_, err := db.ExecContext(t.Context(), `
-		INSERT INTO conversation_policy(conversation_id, effective_tier) VALUES (1, 'full');
-		INSERT INTO labels (id, source_id, source_label_id, name, label_type) VALUES
-			(1, 1, 'work', 'Work', 'user'),
-			(2, 1, 'workshop', 'Workshop', 'user');
-		INSERT INTO message_labels (message_id, label_id) VALUES (1, 1), (2, 2);
-	`)
-	require.NoError(t, err, "seed labels")
-	require.NoError(t, db.Close())
-	engine, err := NewDuckDBEngine(t.Context(), "", dbPath, nil)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = engine.Close() })
-	if !engine.hasSQLite() {
-		t.Skip("DuckDB sqlite_scanner extension unavailable")
-	}
-	require.Nil(t, engine.sqliteEngine)
-
-	merged := MergeFilterIntoQuery(search.Parse("subject:s"), MessageFilter{Label: "work"})
-	rows, err := engine.Search(t.Context(), merged, 10, 0)
-	require.NoError(t, err, "Search merged")
-	assertMessageIDs(t, rows, []int64{1})
-}

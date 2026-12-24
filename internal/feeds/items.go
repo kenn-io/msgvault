@@ -55,13 +55,17 @@ func keyDescription(item *gofeed.Item) string {
 	return item.Description
 }
 
+func datedKey(key string, published time.Time) string {
+	return "sha256:" + hashParts(key, published.UTC().Format(time.RFC3339Nano))
+}
+
 // itemMessage maps one feed item to an import message. Relative links
 // resolve against documentURL, the address the feed document came from, as
 // RFC 4287 and RFC 3986 have it; gofeed has already applied any xml:base.
 // firstSeen dates an item that carries no date; feeds archive each item once,
 // so that date stays as first recorded.
 func itemMessage(
-	feedURL, documentURL string, feed *gofeed.Feed, item *gofeed.Item, firstSeen time.Time,
+	feedURL, documentURL, key string, feed *gofeed.Feed, item *gofeed.Item, firstSeen time.Time,
 ) messageimport.ImportedMessage {
 	if documentURL == "" {
 		documentURL = feedURL
@@ -79,7 +83,7 @@ func itemMessage(
 		title = plainTitle(title)
 	}
 	message := messageimport.ImportedMessage{
-		ExternalID:  itemKey(feedURL, item, link),
+		ExternalID:  key,
 		MessageType: MessageType,
 		Conversation: messageimport.MessageImportConversation{
 			ExternalID: conversationKey(feedURL),

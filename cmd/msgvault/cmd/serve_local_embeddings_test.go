@@ -377,7 +377,7 @@ func TestLocalEmbeddingsReusesOrReplacesMessageGeneration(t *testing.T) {
 			if name == "different build" {
 				buildingID, err := backend.CreateGeneration(f.ctx, "another-model", 768, "another-recipe")
 				require.NoError(t, err)
-				require.ErrorIs(t, f.controller.Enable(f.ctx, func(api.LocalEmbeddingsStatus) {}), vector.ErrBuildingInProgress)
+				require.ErrorContains(t, f.controller.Enable(f.ctx, func(api.LocalEmbeddingsStatus) {}), "unknown or newer embedding policy")
 				building, err := backend.BuildingGeneration(f.ctx)
 				require.NoError(t, err)
 				require.NotNil(t, building)

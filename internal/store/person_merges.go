@@ -402,6 +402,9 @@ func (s *Store) mergePersonsOnce(
 		); err != nil {
 			return err
 		}
+		if err := s.linkMergedParticipantsTx(ctx, tx, survivor.ParticipantIDs, absorbed.ParticipantIDs); err != nil {
+			return err
+		}
 		projectionIDs := []int64{}
 		if err := s.reconcilePersonRelationshipsTx(
 			ctx, tx, mergeID, survivor.ID, absorbed.ID, &projectionIDs,
@@ -537,6 +540,31 @@ func (s *Store) mergePersonsOnce(
 		return nil, err
 	}
 	return result, nil
+}
+
+func (s *Store) linkMergedParticipantsTx(ctx context.Context, tx *loggedTx, survivor, absorbed []int64) error {
+	for _, a := range survivor {
+		for _, b := range absorbed {
+			if err := s.linkSeparateParticipantsTx(ctx, tx, a, b); err != nil {
+				return fmt.Errorf("link merged participants: %w", err)
+			}
+		}
+	}
+	return nil
+}
+
+// linkSeparateParticipantsTx keeps the links loop-free, so removing one always separates its two sides.
+func (s *Store) linkSeparateParticipantsTx(ctx context.Context, tx *loggedTx, a, b int64) error {
+	edges, err := s.loadComponentEdgesTxContext(ctx, tx, a, b)
+	if err != nil {
+		return err
+	}
+	if _, connected := componentOf(a, edges)[b]; connected {
+		return nil
+	}
+	lo, hi := normalizeEdge(a, b)
+	_, err = tx.ExecContext(ctx, `INSERT INTO participant_links (participant_a, participant_b) VALUES (?, ?)`, lo, hi)
+	return err
 }
 
 func (s *Store) markAbsorbedPersonFactPinEventsDeletedTx(
