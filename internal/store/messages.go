@@ -1444,6 +1444,7 @@ func (s *Store) updateMessageOnDedup(
 // MigrateSourceMessageID rewrites a legacy source_message_id to a new value
 // for one conversation. If the new ID already exists, dependents are repointed
 // and the legacy row is removed so future imports converge on the new key.
+// Migration preserves the deletion mark until the importer observes live content.
 // It reports whether either message ID already existed.
 func (s *Store) MigrateSourceMessageID(ctx context.Context, sourceID, conversationID int64, legacySourceMessageID, newSourceMessageID string) (bool, error) {
 	if legacySourceMessageID == "" || legacySourceMessageID == newSourceMessageID {
@@ -1467,13 +1468,6 @@ func (s *Store) MigrateSourceMessageID(ctx context.Context, sourceID, conversati
 		}
 		if err == nil {
 			existed = true
-			if _, err = tx.ExecContext(
-				ctx,
-				`UPDATE messages SET deleted_from_source_at = NULL WHERE id = ?`,
-				newID,
-			); err != nil {
-				return fmt.Errorf("clear migrated message deletion marker: %w", err)
-			}
 
 			var legacyID int64
 			legacyErr := tx.QueryRowContext(
@@ -1546,7 +1540,7 @@ func (s *Store) MigrateSourceMessageID(ctx context.Context, sourceID, conversati
 		result, err := tx.ExecContext(
 			ctx,
 			`UPDATE messages
-			 SET source_message_id = ?, deleted_from_source_at = NULL
+			 SET source_message_id = ?
 			 WHERE source_id = ? AND conversation_id = ? AND source_message_id = ?`,
 			newSourceMessageID, sourceID, conversationID, legacySourceMessageID,
 		)
