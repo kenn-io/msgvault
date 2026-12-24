@@ -3,6 +3,7 @@ package vcard
 import (
 	"encoding/json/v2"
 	"errors"
+	"slices"
 	"strings"
 )
 
@@ -88,7 +89,14 @@ func SameChatProfile(a, b Property) bool {
 	if a.Name != b.Name || (a.Name != "SOCIALPROFILE" && a.Name != "X-SOCIALPROFILE") {
 		return false
 	}
-	return CompareSemanticProperties(chatProfileIdentity(a), chatProfileIdentity(b)) == 0
+	left, right := chatProfileIdentity(a), chatProfileIdentity(b)
+	// Providers may add or strip X-USER. An edit matters when both cards supply it.
+	isUser := func(p SemanticParameter) bool { return p.Name == "X-USER" }
+	if !slices.ContainsFunc(left.Parameters, isUser) || !slices.ContainsFunc(right.Parameters, isUser) {
+		left.Parameters = slices.DeleteFunc(left.Parameters, isUser)
+		right.Parameters = slices.DeleteFunc(right.Parameters, isUser)
+	}
+	return CompareSemanticProperties(left, right) == 0
 }
 
 func chatProfileIdentity(property Property) SemanticProperty {

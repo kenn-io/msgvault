@@ -125,6 +125,9 @@ func TestPublishChatHandles(t *testing.T) {
 	assert.Equal(t, 1, strings.Count(string(fixture.body), "X-SOCIALPROFILE"))
 	assert.Contains(t, string(fixture.body), ";x-user=renamed:x-apple:renamed")
 	syncCard()
+	stripped := strings.Replace(string(fixture.body), ";x-user=renamed", "", 1)
+	fixture.setRemote([]byte(stripped), `"stripped"`)
+	syncCard()
 	require.NoError(t, service.PublishPerson(ctx, personID))
 	assert.Equal(t, 1, strings.Count(string(fixture.body), "X-SOCIALPROFILE"))
 	roles.ChatHandles = new(false)
@@ -551,47 +554,61 @@ func TestChatHandleRetryOlderDuplicate(t *testing.T) {
 }
 
 func TestChatHandleKeepsRemoteProfile(t *testing.T) {
-	for _, tc := range []struct{ version, line string }{
-		{"3.0", "X-SOCIALPROFILE;type=telegram;x-user=alice:x-apple:alice"},
-		{"4.0", "SOCIALPROFILE;SERVICE-TYPE=telegram;VALUE=text:alice"},
+	for _, tc := range []struct {
+		version, service, line string
+		wantProfiles           int
+	}{
+		{"3.0", "telegram", "X-SOCIALPROFILE;type=telegram;x-user=alice:x-apple:alice", 1},
+		{"3.0", "Telegram", "X-SOCIALPROFILE;type=Telegram;x-user=alice:x-apple:alice", 1},
+		{"4.0", "telegram", "SOCIALPROFILE;SERVICE-TYPE=telegram;VALUE=text:alice", 1},
+		{"4.0", "Telegram", "SOCIALPROFILE;SERVICE-TYPE=Telegram;VALUE=text:alice", 1},
+		{"3.0", "changed user", "X-SOCIALPROFILE;type=telegram;x-user=bob:x-apple:alice", 2},
+		{"3.0", "linkedin", "X-SOCIALPROFILE;type=linkedin;x-user=alice:https://profiles.example/alice", 1},
 	} {
-		for _, serviceType := range []string{"telegram", "Telegram"} {
-			t.Run(tc.version+"/"+serviceType, func(t *testing.T) {
-				ctx := t.Context()
-				fixture := &mutationFixture{exactGet: true}
-				service, st, personID, book := seededMutationService(t, fixture)
-				rediscoverChatBook(t, st, book, store.CardDAVDiscoveredBook{SupportedVCardVersions: []string{tc.version}})
+		t.Run(tc.version+"/"+tc.service, func(t *testing.T) {
+			ctx := t.Context()
+			fixture := &mutationFixture{exactGet: true}
+			service, st, personID, book := seededMutationService(t, fixture)
+			rediscoverChatBook(t, st, book, store.CardDAVDiscoveredBook{SupportedVCardVersions: []string{tc.version}})
+			if tc.service == "linkedin" {
+				pid := linkChatParticipant(t, st, personID, "telegram", "user12345")
+				_, err := st.RecordContactObservationContext(ctx, pid, store.ParticipantContactObservationInput{
+					AddressKind: store.ContactAddressURL, ServiceSlug: new("linkedin"), OriginalValue: "https://profiles.example/alice",
+					Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceArchiveObservation},
+				})
+				require.NoError(t, err)
+			} else {
 				linkTelegramHandle(t, st, personID)
-				require.NoError(t, service.PublishPerson(ctx, personID))
-				line := strings.Replace(tc.line, "telegram", serviceType, 1)
-				fixture.setRemote([]byte(strings.Replace(string(fixture.body), "END:VCARD", line+"\r\nEND:VCARD", 1)), `"typed"`)
-				_, err := service.Sync(ctx, SyncOptions{Full: true})
-				require.NoError(t, err)
+			}
+			require.NoError(t, service.PublishPerson(ctx, personID))
+			line := tc.line
+			fixture.setRemote([]byte(strings.Replace(string(fixture.body), "END:VCARD", line+"\r\nEND:VCARD", 1)), `"typed"`)
+			_, err := service.Sync(ctx, SyncOptions{Full: true})
+			require.NoError(t, err)
 
-				roles := BookRoles{WriteTarget: true, Subscribed: true, ChatHandles: new(true)}
-				require.NoError(t, service.SetBookRoles(ctx, book.ID, roles))
-				addProjectedEmail(t, st, personID)
-				require.NoError(t, service.PublishPerson(ctx, personID))
-				check := func() {
-					t.Helper()
-					require.Equal(t, 1, strings.Count(string(fixture.body), "SOCIALPROFILE"))
-					assert.Contains(t, string(fixture.body), line)
-				}
-				check()
-				puts := fixture.puts
-				_, err = service.Sync(ctx, SyncOptions{Full: true})
-				require.NoError(t, err)
-				require.NoError(t, service.ReconcilePublications(ctx))
-				assert.Equal(t, puts, fixture.puts)
-				check()
-				roles.ChatHandles = new(false)
-				require.NoError(t, service.SetBookRoles(ctx, book.ID, roles))
-				require.NoError(t, service.ReconcilePublications(ctx))
-				check()
-				conflicts, err := st.ListCardDAVConflictsContext(ctx, true, store.AllCardDAVAccounts)
-				require.NoError(t, err)
-				assert.Empty(t, conflicts)
-			})
-		}
+			roles := BookRoles{WriteTarget: true, Subscribed: true, ChatHandles: new(true)}
+			require.NoError(t, service.SetBookRoles(ctx, book.ID, roles))
+			addProjectedEmail(t, st, personID)
+			require.NoError(t, service.PublishPerson(ctx, personID))
+			check := func(want int) {
+				t.Helper()
+				assert.Equal(t, want, strings.Count(string(fixture.body), "SOCIALPROFILE"))
+				assert.Contains(t, string(fixture.body), line)
+			}
+			check(tc.wantProfiles)
+			puts := fixture.puts
+			_, err = service.Sync(ctx, SyncOptions{Full: true})
+			require.NoError(t, err)
+			require.NoError(t, service.ReconcilePublications(ctx))
+			assert.Equal(t, puts, fixture.puts)
+			check(tc.wantProfiles)
+			roles.ChatHandles = new(false)
+			require.NoError(t, service.SetBookRoles(ctx, book.ID, roles))
+			require.NoError(t, service.ReconcilePublications(ctx))
+			check(1)
+			conflicts, err := st.ListCardDAVConflictsContext(ctx, true, store.AllCardDAVAccounts)
+			require.NoError(t, err)
+			assert.Empty(t, conflicts)
+		})
 	}
 }
