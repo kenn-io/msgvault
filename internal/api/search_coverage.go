@@ -286,7 +286,7 @@ func (s *Server) resolveSearchCoverageGeneration(
 		_, detail = s.VectorStatus()
 		building, buildingErr := backend.BuildingGeneration(ctx)
 		fullBuildAvailable := buildingErr == nil && !s.embeddingBuildRequested() && !s.embeddingJobActive() &&
-			!vector.NewerGenerationPolicy(generation.Fingerprint) && (building == nil || !vector.NewerGenerationPolicy(building.Fingerprint))
+			!vector.NewerGenerationPolicy(generation) && (building == nil || !vector.NewerGenerationPolicy(*building))
 		return SearchCoverageStale, detail, &generation, fullBuildAvailable && cachedStaleAdvice(detail) == vectorRebuildAdvice
 	case errors.Is(err, vector.ErrIndexBuilding), errors.Is(err, vector.ErrNotEnabled):
 		// An unfinished generation survives a failed pass or a daemon restart.
@@ -306,7 +306,7 @@ func (s *Server) resolveSearchCoverageGeneration(
 			busy = busy || s.embeddingJobActive()
 		}
 		if !busy {
-			if building.Fingerprint != expectedFingerprint && vector.NewerGenerationPolicy(building.Fingerprint) {
+			if building.Fingerprint != expectedFingerprint && vector.NewerGenerationPolicy(*building) {
 				return SearchCoverageUnavailable, "This version of msgvault can't finish the semantic index. Update msgvault, then try again.", nil, false
 			}
 			return SearchCoverageUnavailable, "The first semantic index build stopped before it finished.", nil, true

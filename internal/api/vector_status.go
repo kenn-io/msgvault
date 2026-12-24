@@ -220,11 +220,11 @@ func (s *Server) staleAdvice(ctx context.Context, backend vector.Backend) (strin
 }
 
 func newerVectorIndex(ctx context.Context, backend vector.Backend, active vector.Generation) bool {
-	if vector.NewerGenerationPolicy(active.Fingerprint) {
+	if vector.NewerGenerationPolicy(active) {
 		return true
 	}
 	building, err := backend.BuildingGeneration(ctx)
-	return err == nil && building != nil && vector.NewerGenerationPolicy(building.Fingerprint)
+	return err == nil && building != nil && vector.NewerGenerationPolicy(*building)
 }
 
 func (s *Server) matchesRestartFingerprint(ctx context.Context, active string) bool {

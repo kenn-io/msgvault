@@ -581,15 +581,12 @@ const GeminiQueryPrefix = "task: search result | query: "
 
 var generationPolicyPattern = regexp.MustCompile(`^.+:[0-9]+:p([0-9]+)-[01]{6}:c[0-9]+:e([0-9]+)(:[kt][0-9a-f]{64})?(:akit:d[0-9a-f]{64}|:avoyage-contextual:v([0-9]+))?(:s(mt-[a-z0-9_,-]+(:src-[0-9,]+)?|src-[0-9,]+))?$`)
 
-// v0.14 stored only model:dimension. A tagged model can itself contain colons.
-var legacyGenerationPattern = regexp.MustCompile(`^.+:[1-9][0-9]*$`)
-var generationPolicyPrefix = regexp.MustCompile(`:[0-9]+:`)
-
 // NewerGenerationPolicy reports whether a fingerprint has an unknown or newer policy.
-func NewerGenerationPolicy(fingerprint string) bool {
-	match := generationPolicyPattern.FindStringSubmatch(fingerprint)
+func NewerGenerationPolicy(generation Generation) bool {
+	match := generationPolicyPattern.FindStringSubmatch(generation.Fingerprint)
 	if match == nil {
-		return !legacyGenerationPattern.MatchString(fingerprint) || generationPolicyPrefix.MatchString(fingerprint)
+		// v0.14 stored only model:dimension. Model tags can be numeric.
+		return generation.Fingerprint != fmt.Sprintf("%s:%d", generation.Model, generation.Dimension)
 	}
 	newer := func(value string, current uint64) bool {
 		version, err := strconv.ParseUint(value, 10, 64)

@@ -368,7 +368,7 @@ func TestVectorStaleAdviceRefresh(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				assert := assert.New(t)
 				require := require.New(t)
-				backend := &resolvingVectorBackend{fingerprint: "model-old:4"}
+				backend := &filteredCoverageBackend{active: vector.Generation{ID: 1, Model: "model-old", Dimension: 4, Fingerprint: "model-old:4"}}
 				srv := NewServerWithOptions(testServerOptions(t, backend))
 				defer func() { require.NoError(srv.Shutdown(t.Context())) }()
 				var logs bytes.Buffer
@@ -376,7 +376,7 @@ func TestVectorStaleAdviceRefresh(t *testing.T) {
 				srv.MarkVectorIndexStale(t.Context(), vector.ErrIndexStale)
 				_, detail := srv.VectorStatus()
 				assert.Contains(detail, "--full-rebuild")
-				backend.fingerprint = "model-b:4"
+				backend.active = vector.Generation{ID: 2, Model: "model-b", Dimension: 4, Fingerprint: "model-b:4"}
 				checks := 0
 				if test.resolve != nil {
 					srv.SetVectorRestartFingerprint(func(ctx context.Context) (string, error) {
@@ -1121,7 +1121,7 @@ func TestNewerActiveIndexAdvice(t *testing.T) {
 
 func TestNewerBuildingIndexAdvice(t *testing.T) {
 	backend := &filteredCoverageBackend{
-		active:   vector.Generation{ID: 1, Fingerprint: "old:4"},
+		active:   vector.Generation{ID: 1, Model: "old", Dimension: 4, Fingerprint: "old:4"},
 		building: &vector.Generation{ID: 2, Fingerprint: "model:4:p1-111111:c100:e99"},
 	}
 	srv := NewServerWithOptions(testServerOptions(t, backend))
