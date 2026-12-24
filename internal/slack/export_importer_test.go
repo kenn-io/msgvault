@@ -708,7 +708,7 @@ func assertSlackdumpConversation(t *testing.T, st *store.Store, sourceConversati
 // the participant that owns it. When one message mentions the other user and
 // then that one, now under a new email, the second resolution merges the
 // first mention's participant away. The message must save only the survivor.
-func TestImportSlackdumpMentionsFollowMergeOfEarlierMention(t *testing.T) {
+func TestImportSlackdumpKeepsUsersApartWhenAnEmailMoves(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
 
@@ -743,9 +743,11 @@ func TestImportSlackdumpMentionsFollowMergeOfEarlierMention(t *testing.T) {
 	_, err = ImportSlackdump(t.Context(), st, root, SlackdumpImportOptions{Me: "UALICE"})
 	requirements.NoError(err)
 
-	survivor, _, err := st.ParticipantByIdentifier(participantIdentifierType, "T_TEST:UBOB")
+	bob, _, err := st.ParticipantByIdentifier(participantIdentifierType, "T_TEST:UBOB")
 	requirements.NoError(err)
-	requirements.NotEqual(shared, survivor, "the later mention merged the shared participant away")
+	carol, _, err := st.ParticipantByIdentifier(participantIdentifierType, "T_TEST:UCAROL")
+	requirements.NoError(err)
+	assertions.Equal(shared, carol, "the address belongs to Carol now")
 	rows, err := st.DB().QueryContext(t.Context(), `SELECT mr.participant_id FROM message_recipients mr
 		JOIN messages m ON m.id = mr.message_id WHERE mr.recipient_type = 'mention' ORDER BY mr.participant_id`)
 	requirements.NoError(err)
@@ -757,5 +759,6 @@ func TestImportSlackdumpMentionsFollowMergeOfEarlierMention(t *testing.T) {
 		mentions = append(mentions, id)
 	}
 	requirements.NoError(rows.Err())
-	assertions.Equal([]int64{survivor}, mentions)
+	assertions.ElementsMatch([]int64{carol, bob}, mentions)
+	assertions.NotEqual(carol, bob)
 }

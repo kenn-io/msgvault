@@ -6,6 +6,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
+	"go.kenn.io/msgvault/internal/identityops"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store"
@@ -208,6 +210,7 @@ func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceI
 	if err := c.prepareMessageColumns(ctx); err != nil {
 		return summary, fmt.Errorf("read message schema: %w", err)
 	}
+	replies := make(map[string][]string)
 	tapbacks := make(map[string][]messageRow)
 	if err := c.prepareAttachments(ctx); err != nil {
 		return summary, fmt.Errorf("read attachment schema: %w", err)
@@ -242,21 +245,27 @@ func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceI
 		return nil, fmt.Errorf("ensure RCS label: %w", err)
 	}
 
-	// Resolve owner participant for sender attribution on is_from_me messages.
-	// When --me is provided, resolve that handle (phone/email).
-	// Otherwise, create a generic "Me" participant so outbound messages
-	// aren't shown as "Unknown".
+	c, err = c.withSavedOwner(ctx, s, sourceID)
+	if err != nil {
+		return nil, err
+	}
 	var ownerPID int64
 	if c.ownerHandle != "" {
+		phone, email, _ := resolveHandle(c.ownerHandle)
 		pid, err := c.resolveParticipant(
 			ctx,
-			s, c.ownerHandle,
+			s, phone, email,
 			map[string]int64{}, map[string]int64{},
 			summary,
 		)
 		if err != nil {
 			return nil, fmt.Errorf("resolve owner handle %q: %w",
 				c.ownerHandle, err)
+		}
+		if phone != "" {
+			identityops.ConfirmDefaultIdentity(ctx, io.Discard, s, sourceID, phone, phone, "phone-e164", c.logger)
+		} else if email != "" {
+			identityops.ConfirmDefaultIdentity(ctx, io.Discard, s, sourceID, email, email, "account-identifier", c.logger)
 		}
 		ownerPID = pid
 	} else {
@@ -351,6 +360,10 @@ func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceI
 				})
 				continue
 			}
+			if guid := msg.OriginatorGUID; guid != "" {
+				key := strconv.FormatInt(msg.ROWID, 10)
+				replies[guid] = append(replies[guid], key)
+			}
 			undecodedBefore, attachmentsBefore := summary.BodiesUndecoded, summary.AttachmentFailures
 			if err := c.importMessage(
 				ctx, s, sourceID, &msg, stored, labels,
@@ -387,6 +400,9 @@ func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceI
 		}
 	}
 
+	if err := c.flushReplies(ctx, s, sourceID, replies); err != nil {
+		return summary, err
+	}
 	if err := c.flushTapbacks(ctx, s, sourceID, tapbacks, ownerPID, phoneCache, emailCache, summary); err != nil {
 		return summary, err
 	}
@@ -435,7 +451,8 @@ func (c *Client) fetchPage(
 			assocEmoji = "m.associated_message_emoji"
 		}
 	}
-	revisionColumns := strings.Join([]string{
+	optionalColumns := strings.Join([]string{
+		optionalColumn(c.messageColumns, "m", "thread_originator_guid", "''"),
 		optionalColumn(c.messageColumns, "m", "date_edited", "0"),
 		optionalColumn(c.messageColumns, "m", "date_retracted", "0"),
 		optionalColumn(c.messageColumns, "m", "message_summary_info", "x''"),
@@ -448,7 +465,7 @@ func (c *Client) fetchPage(
 			h.id,
 			c.ROWID, c.guid, c.display_name, c.chat_identifier,
 			` + assocType + `, ` + assocGUID + `, ` + assocEmoji + `,
-			` + revisionColumns + `
+			` + optionalColumns + `
 		FROM message m
 		LEFT JOIN handle h ON h.ROWID = m.handle_id
 		LEFT JOIN chat_message_join cmj ON cmj.message_id = m.ROWID
@@ -487,7 +504,7 @@ func (c *Client) fetchPage(
 			&msg.ChatROWID, &msg.ChatGUID, &msg.ChatDisplayName,
 			&msg.ChatIdentifier,
 			&msg.AssocType, &msg.AssocGUID, &msg.AssocEmoji,
-			&msg.DateEdited, &msg.DateRetracted, &msg.SummaryInfo,
+			&msg.OriginatorGUID, &msg.DateEdited, &msg.DateRetracted, &msg.SummaryInfo,
 		); err != nil {
 			return nil, fmt.Errorf("scan message: %w", err)
 		}
@@ -676,8 +693,9 @@ func (c *Client) importMessage(
 		labels = append(labels, labelID)
 	}
 	msgID, err := s.PersistMessageContext(ctx, &store.MessagePersistData{
-		Edited:  edited,
-		Message: message, BodyText: sql.NullString{String: bodyText, Valid: true},
+		Edited:          edited,
+		ClearRawHistory: rev.hasNewRetraction(existing.Raw),
+		Message:         message, BodyText: sql.NullString{String: bodyText, Valid: true},
 		RawMIME: raw, RawFormat: rawFormatIMessage, Recipients: recipients,
 		LabelIDs: labels,
 	})
@@ -845,6 +863,25 @@ func archivedMessageBody(raw []byte, storedText string) string {
 	return storedText
 }
 
+func (rev revisions) hasNewRetraction(raw []byte) bool {
+	if len(rev.retracted) == 0 {
+		return false
+	}
+	var stored struct {
+		SummaryInfo []byte `json:"message_summary_info"`
+	}
+	if json.Unmarshal(raw, &stored) != nil {
+		return true
+	}
+	before := parseRevisions(stored.SummaryInfo)
+	for part := range rev.retracted {
+		if !before.retracted[part] {
+			return true
+		}
+	}
+	return false
+}
+
 // marshalMessageRaw serializes the source message for comparison and storage.
 func marshalMessageRaw(msg *messageRow, body string) ([]byte, error) {
 	raw := map[string]any{
@@ -854,6 +891,9 @@ func marshalMessageRaw(msg *messageRow, body string) ([]byte, error) {
 		"is_from_me":      msg.IsFromMe,
 		"body":            body,
 		"attributed_body": msg.AttributedBody, // base64-encoded by json.Marshal
+	}
+	if msg.OriginatorGUID != "" {
+		raw["thread_originator_guid"] = msg.OriginatorGUID
 	}
 	if msg.DateEdited != 0 {
 		raw["date_edited"] = msg.DateEdited
@@ -1079,18 +1119,37 @@ func (c *Client) linkChatParticipants(
 	return nil
 }
 
-// resolveParticipant resolves a handle ID to a participant ID in the
+// withSavedOwner returns the client to import with: without --me, a copy that
+// uses the source's confirmed phone or email, so a reused client keeps no
+// handle between imports. Other saved identities, such as labels, are ignored.
+func (c *Client) withSavedOwner(ctx context.Context, s *store.Store, sourceID int64) (*Client, error) {
+	if c.ownerHandle != "" {
+		return c, nil
+	}
+	ids, err := s.ListAccountIdentitiesContext(ctx, sourceID)
+	if err != nil {
+		return nil, fmt.Errorf("list Apple Messages identities: %w", err)
+	}
+	for _, id := range ids {
+		if phone, email, _ := resolveHandle(id.Address); phone != "" || email != "" {
+			client := *c
+			client.ownerHandle = id.Address
+			return &client, nil
+		}
+	}
+	return c, nil
+}
+
+// resolveParticipant resolves a phone or email to a participant ID in the
 // store, creating the participant if needed.
 func (c *Client) resolveParticipant(
 	ctx context.Context,
 	s *store.Store,
-	handleID string,
+	phone, email string,
 	phoneCache map[string]int64,
 	emailCache map[string]int64,
 	summary *ImportSummary,
 ) (int64, error) {
-	phone, email, _ := resolveHandle(handleID)
-
 	if phone != "" {
 		if pid, ok := phoneCache[phone]; ok {
 			return pid, nil
@@ -1163,7 +1222,7 @@ func (c *Client) resolveImportedParticipant(
 		return pid, nil
 	}
 	_, wasResolved := emailCache[email]
-	participantID, err := c.resolveParticipant(ctx, s, handleID, phoneCache, emailCache, summary)
+	participantID, err := c.resolveParticipant(ctx, s, phone, email, phoneCache, emailCache, summary)
 	if err != nil || participantID == 0 {
 		return participantID, err
 	}

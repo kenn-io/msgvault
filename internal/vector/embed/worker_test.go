@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1133,3 +1135,106 @@ var _ interface {
 	RunBackstop(ctx context.Context, gen vector.GenerationID, scope operations.PassScope) (RunResult, error)
 	ReclaimStale(ctx context.Context) (int, error)
 } = (*Worker)(nil)
+
+// failingOn returns an embedder that fails for every request with text that
+// contains marker, and embeds all others.
+func failingOn(marker string, failure error) func([]string) ([][]float32, error) {
+	return func(inputs []string) ([][]float32, error) {
+		vectors := make([][]float32, len(inputs))
+		for i, input := range inputs {
+			if strings.Contains(input, marker) {
+				return nil, failure
+			}
+			vectors[i] = []float32{1, 0, 0, 0}
+		}
+		return vectors, nil
+	}
+}
+
+// Every message of the first batch is rejected. A later batch is fine, and the
+// endpoint works, so the rejected messages must not stop the run.
+func TestWorker_WholeBatchRejectedByAWorkingEndpoint(t *testing.T) {
+	require, assert := require.New(t), assert.New(t)
+	f := newWorkerFixture(t, 4)
+	rejected := failingOn("body 1", fmt.Errorf("embed: HTTP 400: too long: %w", ErrPermanent4xx))
+	f.FakeClient.OnEmbed = func(inputs []string) ([][]float32, error) {
+		if _, err := failingOn("body 2", ErrPermanent4xx)(inputs); err != nil {
+			return nil, err
+		}
+		return rejected(inputs)
+	}
+	res, err := newTestWorker(f, 2).RunOnce(t.Context(), f.BuildingGen, testEmbeddingPassScope())
+	require.NoError(err)
+	assert.Equal(2, res.Succeeded)
+	assert.Zero(countMissing(t, f.MainDB, int64(f.BuildingGen)), "rejected messages are not tried again")
+}
+
+func TestWorker_OneMessageKeepsFailingWithoutARejection(t *testing.T) {
+	require, assert := require.New(t), assert.New(t)
+	f := newWorkerFixture(t, 4)
+	f.FakeClient.OnEmbed = failingOn("body 1", errors.New("embed: HTTP 500"))
+	res, err := newTestWorker(f, 2).RunOnce(t.Context(), f.BuildingGen, testEmbeddingPassScope())
+	require.NoError(err)
+	assert.Equal(3, res.Succeeded)
+	assert.Equal(1, countMissing(t, f.MainDB, int64(f.BuildingGen)), "the failing message can be tried again")
+
+	f.FakeClient.OnEmbed = nil
+	_, err = newTestWorker(f, 2).RunBackstop(t.Context(), f.BuildingGen, testEmbeddingPassScope())
+	require.NoError(err)
+	assert.Zero(countMissing(t, f.MainDB, int64(f.BuildingGen)))
+}
+
+func TestWorker_FailedBatchesBetweenWorkingOnesDoNotEndTheRun(t *testing.T) {
+	f := newWorkerFixture(t, 9)
+	f.FakeClient.OnEmbed = func(inputs []string) ([][]float32, error) {
+		vectors := make([][]float32, len(inputs))
+		for i, input := range inputs {
+			if strings.HasSuffix(input, "1") || strings.HasSuffix(input, "3") || strings.HasSuffix(input, "5") || strings.HasSuffix(input, "7") {
+				return nil, errors.New("embed: HTTP 500")
+			}
+			vectors[i] = []float32{1, 0, 0, 0}
+		}
+		return vectors, nil
+	}
+	res, err := newTestWorker(f, 1).RunOnce(t.Context(), f.BuildingGen, testEmbeddingPassScope())
+	require.NoError(t, err)
+	assert.Equal(t, 5, res.Succeeded)
+}
+
+func TestWorker_WholeBatchesKeepFailingWithoutARejection(t *testing.T) {
+	require, assert := require.New(t), assert.New(t)
+	f := newWorkerFixture(t, 10)
+	healthy := map[string]bool{"body 9": true, "body 10": true}
+	f.FakeClient.OnEmbed = func(inputs []string) ([][]float32, error) {
+		vectors := make([][]float32, len(inputs))
+		for i, input := range inputs {
+			if strings.Contains(input, "body ") && !slices.ContainsFunc(slices.Collect(maps.Keys(healthy)), func(text string) bool { return strings.Contains(input, text) }) {
+				return nil, errors.New("embed: HTTP 500")
+			}
+			vectors[i] = []float32{1, 0, 0, 0}
+		}
+		return vectors, nil
+	}
+	// Messages 1 to 8 fail, which is four whole batches.
+	res, err := newTestWorker(f, 2).RunOnce(t.Context(), f.BuildingGen, testEmbeddingPassScope())
+	require.ErrorContains(err, "HTTP 500", "an endpoint that fails for all real text must not be tried for the whole archive")
+	assert.Zero(res.Succeeded)
+
+	res, err = newTestWorker(f, 2).RunOnce(t.Context(), f.BuildingGen, testEmbeddingPassScope())
+	require.NoError(err, "the next run continues after the failed batches")
+	assert.Equal(2, res.Succeeded)
+	assert.Equal(8, countMissing(t, f.MainDB, int64(f.BuildingGen)), "failed messages can be tried again")
+}
+
+func TestWorker_EmptyMessagesDoNotHideAFailingEndpoint(t *testing.T) {
+	f := newWorkerFixture(t, 10)
+	for id := 1; id <= 9; id += 2 {
+		_, err := f.MainDB.ExecContext(t.Context(), `UPDATE messages SET subject = '' WHERE id = ?`, id)
+		require.NoError(t, err)
+		_, err = f.MainDB.ExecContext(t.Context(), `UPDATE message_bodies SET body_text = '' WHERE message_id = ?`, id)
+		require.NoError(t, err)
+	}
+	f.FakeClient.OnEmbed = failingOn("body ", errors.New("embed: HTTP 500"))
+	_, err := newTestWorker(f, 2).RunOnce(t.Context(), f.BuildingGen, testEmbeddingPassScope())
+	require.ErrorContains(t, err, "HTTP 500", "each batch holds a message without text, which proves nothing about the endpoint")
+}

@@ -3069,7 +3069,7 @@ func TestBuildWhereClause_SearchOperators(t *testing.T) {
 		{
 			name:        "subject operator",
 			searchQuery: "subject:urgent",
-			wantClauses: []string{"msg.subject ILIKE"},
+			wantClauses: []string{"msgvault_fold(msg.subject) END LIKE msgvault_fold(?)"},
 		},
 		{
 			name:        "has attachment",
@@ -3079,14 +3079,14 @@ func TestBuildWhereClause_SearchOperators(t *testing.T) {
 		{
 			name:        "label operator",
 			searchQuery: "label:INBOX",
-			wantClauses: []string{"l_label.name ILIKE ? ESCAPE"}, // Case-insensitive match
+			wantClauses: []string{"msgvault_fold(l_label.name) END LIKE msgvault_fold(?) ESCAPE"}, // Case-insensitive match
 		},
 		{
 			name:        "combined operators",
 			searchQuery: "from:alice subject:meeting has:attachment",
 			wantClauses: []string{
 				"recipient_type = 'from'",
-				"msg.subject ILIKE",
+				"msgvault_fold(msg.subject) END LIKE msgvault_fold(?)",
 				"msg.has_attachments = 1",
 			},
 		},
@@ -3293,7 +3293,7 @@ func TestBuildSearchConditions_EscapedWildcards(t *testing.T) {
 			query: &search.Query{
 				SubjectTerms: []string{"50%_discount"},
 			},
-			wantClauses: []string{"msg.subject ILIKE", "ESCAPE"},
+			wantClauses: []string{"msgvault_fold(msg.subject) END LIKE msgvault_fold(?)", "ESCAPE"},
 			wantInArgs:  []string{"50\\%\\_discount"},
 		},
 	}
@@ -4896,4 +4896,38 @@ func TestDuckDBLabelAggregateMergedMessages(t *testing.T) {
 	rows, err = engine.TextAggregate(t.Context(), TextViewLabels, TextAggregateOptions{})
 	require.NoError(t, err)
 	assertAggregateCounts(t, rows, map[string]int64{"Work": 1})
+}
+
+func TestDuckDBAccentFilters(t *testing.T) {
+	t.Parallel()
+	b := NewTestDataBuilder(t)
+	b.AddSource("archive@example.test")
+	id := b.AddMessage(MessageOpt{Subject: "Café menú"})
+	b.AddFrom(id, b.AddParticipant("zq@example.test", "example.test", "Zoë Quill"), "")
+	b.AddAttachment(id, 10, "Résumé.pdf")
+	b.AddMessageLabel(id, b.AddLabel("Büro"))
+	engine := b.BuildEngine()
+	for _, term := range []string{"subject:cafe", "label:buro", "filename:resume"} {
+		rows, err := engine.SearchFast(t.Context(), search.Parse(term), MessageFilter{}, 10, 0)
+		require.NoError(t, err)
+		require.Len(t, rows, 1, term)
+		assert.Equal(t, id, rows[0].ID)
+	}
+	for _, term := range []string{"subject:cafe", "label:buro", "filename:resume", "from:zoe"} {
+		rows, err := engine.SearchFast(t.Context(), search.Parse("-"+term), MessageFilter{}, 10, 0)
+		require.NoError(t, err)
+		assert.Empty(t, rows, term)
+	}
+}
+
+func TestDuckFoldSkipsASCIISenderNames(t *testing.T) {
+	db, err := sql.Open("duckdb", "")
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, db.Close()) })
+	_, err = db.ExecContext(t.Context(), "CREATE MACRO msgvault_fold(x) AS CASE WHEN x = 'Alice' THEN error('folded ASCII sender') ELSE lower(strip_accents(x)) END")
+	require.NoError(t, err)
+	var matches int
+	err = db.QueryRowContext(t.Context(), "SELECT count(*) FROM (VALUES ('Alice'), ('Zoë')) p(display_name) WHERE "+duckFold("p.display_name")+" LIKE "+duckFold("?"), "%e").Scan(&matches)
+	require.NoError(t, err)
+	assert.Equal(t, 2, matches)
 }

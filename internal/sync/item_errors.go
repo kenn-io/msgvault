@@ -184,6 +184,7 @@ func (s *Syncer) initAcquisitionReplay(ctx context.Context, sourceID, syncID int
 
 func (s *Syncer) setAcquisitionReplay(syncID int64, ids []string) {
 	s.acquisitionSyncID = syncID
+	s.imageReplayTime = 0
 	s.pendingAcquisitions = make(map[string]struct{}, len(ids))
 	for _, id := range ids {
 		s.pendingAcquisitions[id] = struct{}{}

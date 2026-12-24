@@ -1746,3 +1746,69 @@ func distinctIMAPMembershipMessageIDs(ctx context.Context, tx *loggedTx, sourceI
 	}
 	return messageIDs, nil
 }
+
+// ErrIMAPMembershipNotCurrent reports a message whose stored mailbox UID is not
+// part of the mailbox's last synced state.
+var ErrIMAPMembershipNotCurrent = errors.New("message has no current mailbox record; sync the account and try again")
+
+// IMAPUIDValidityForMessagesContext returns the synced UIDVALIDITY of every
+// mailbox named by the given "mailbox|uid" source message IDs. A server that
+// renumbers a mailbox changes this value, and the same ID then names another
+// message. Every ID must be in the synced state of its mailbox.
+func (s *Store) IMAPUIDValidityForMessagesContext(
+	ctx context.Context, sourceID int64, sourceMessageIDs []string,
+) (map[string]uint32, error) {
+	mailboxes := make(map[string]uint32)
+	current := make(map[string]bool, len(sourceMessageIDs))
+	for chunk := range slices.Chunk(sourceMessageIDs, aliasUIDChunkSize) {
+		if err := s.readIMAPUIDValidity(ctx, sourceID, chunk, mailboxes, current); err != nil {
+			return nil, err
+		}
+	}
+	for _, id := range sourceMessageIDs {
+		if !current[id] {
+			return nil, fmt.Errorf("IMAP message %q: %w", id, ErrIMAPMembershipNotCurrent)
+		}
+	}
+	return mailboxes, nil
+}
+
+func (s *Store) readIMAPUIDValidity(
+	ctx context.Context, sourceID int64, ids []string, mailboxes map[string]uint32, current map[string]bool,
+) error {
+	args := make([]any, 0, len(ids)+1)
+	args = append(args, sourceID)
+	for _, id := range ids {
+		args = append(args, id)
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT m.source_message_id, membership.mailbox, membership.uidvalidity, membership.uid
+		FROM messages m
+		JOIN imap_message_memberships membership
+		  ON membership.message_id = m.id
+		 AND membership.source_id = m.source_id
+		JOIN imap_folder_state state
+		  ON state.source_id = membership.source_id
+		 AND state.mailbox = membership.mailbox
+		 AND state.uidvalidity = membership.uidvalidity
+		WHERE m.source_id = ?
+		  AND m.source_message_id IN (?`+strings.Repeat(",?", len(ids)-1)+`)
+	`, args...)
+	if err != nil {
+		return fmt.Errorf("query IMAP mailbox state for messages: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var sourceMessageID, mailbox string
+		var uidValidity, uid uint32
+		if err := rows.Scan(&sourceMessageID, &mailbox, &uidValidity, &uid); err != nil {
+			return fmt.Errorf("scan IMAP mailbox state for messages: %w", err)
+		}
+		// A message can be in several mailboxes; its ID names one of them.
+		if sourceMessageID == fmt.Sprintf("%s|%d", mailbox, uid) {
+			mailboxes[mailbox] = uidValidity
+			current[sourceMessageID] = true
+		}
+	}
+	return rows.Err()
+}

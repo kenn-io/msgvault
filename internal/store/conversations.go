@@ -960,6 +960,7 @@ func (s *Store) ConversationMetadataBatchContext(ctx context.Context,
 	if err != nil {
 		return nil, fmt.Errorf("load conversation metadata batch: %w", err)
 	}
+	keyByRequestedID(s, metadata, sourceConversationIDs)
 	return metadata, nil
 }
 
@@ -980,6 +981,7 @@ func (s *Store) ConversationTitlesBatchContext(ctx context.Context, sourceID int
 	if err != nil {
 		return nil, fmt.Errorf("load conversation titles batch: %w", err)
 	}
+	keyByRequestedID(s, titles, ids)
 	return titles, nil
 }
 

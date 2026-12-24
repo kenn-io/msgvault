@@ -5,6 +5,10 @@
 and `EventReservation`, including type arrays and `@graph`. It never fetches a
 context, follows a URL, calls a provider or writes to the archive.
 
+Bare and typed fragment references resolve only to a unique definition
+within the same script graph or nested `@graph`, and only if traversal
+finishes within the node and depth limits.
+
 Each type has a fixed field allowlist. Date, ISO 4217 currency and decimal
 values must pass strict validation. Every surviving value is also checked
 against the original HTML or plain text. Rejected fields remain null and

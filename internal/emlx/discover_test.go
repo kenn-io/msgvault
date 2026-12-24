@@ -44,7 +44,7 @@ func TestDiscoverMailboxes_SingleMailbox(t *testing.T) {
 	require := require.New(t)
 	root := t.TempDir()
 	mboxDir := filepath.Join(root, "INBOX.mbox")
-	mkMailbox(t, mboxDir, "1.emlx", "2.emlx")
+	mkMailbox(t, mboxDir, "1.emlx", "2.emlx", "._1.emlx")
 
 	// Pass the .mbox directory itself.
 	mailboxes, err := DiscoverMailboxes(mboxDir)

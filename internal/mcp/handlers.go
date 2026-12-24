@@ -459,6 +459,7 @@ type HybridSearcher interface {
 }
 
 type HybridSearchRequest struct {
+	SourceID       *int64
 	Query          string
 	Mode           string
 	Account        string
@@ -517,6 +518,7 @@ type SimilarSearcher interface {
 }
 
 type SimilarSearchRequest struct {
+	SourceID      *int64
 	AccountScopes []search.AccountScope
 	MessageID     int64
 	Limit         int
@@ -557,7 +559,7 @@ func translateDaemonRequestError(err error) *toolResult {
 
 	var message string
 	switch coded.APIErrorCode() {
-	case "permission_denied", "unsupported_agent_scope", "invalid_meeting_subtitles", "invalid_meeting_format", "context_budget_too_small":
+	case "permission_denied", "unsupported_agent_scope", "invalid_scope", "search_index_incomplete", "mailbox_not_synced", "invalid_meeting_subtitles", "invalid_meeting_format", "context_budget_too_small":
 		// These known public diagnostics explain how the caller can repair the request.
 		message = coded.APIErrorCode() + ": " + daemonErrorMessage(err)
 	case "unauthorized":
@@ -701,19 +703,22 @@ func (h *handlers) getAccountID(ctx context.Context, account string) (*int64, er
 			return acc.DisplayName != "" && strings.EqualFold(acc.DisplayName, account)
 		},
 	} {
-		var matched *int64
+		var matches []query.AccountInfo
 		for _, acc := range accounts {
 			if !same(acc) {
 				continue
 			}
-			if matched != nil {
-				return nil, &expectedHandlerError{message: "account matches multiple sources: " + account}
-			}
-			id := acc.ID
-			matched = &id
+			matches = append(matches, acc)
 		}
-		if matched != nil {
-			return matched, nil
+		if len(matches) == 1 {
+			return &matches[0].ID, nil
+		}
+		if len(matches) > 1 {
+			sources := make([]string, 0, len(matches))
+			for _, acc := range matches {
+				sources = append(sources, fmt.Sprintf("%s (ID %d)", acc.SourceType, acc.ID))
+			}
+			return nil, &expectedHandlerError{message: fmt.Sprintf("account %s matches multiple sources: %s. Pass one ID as source_id to search_metadata, search_messages, search_message_bodies, semantic_search_messages, find_similar_messages, list_messages, aggregate, or stage_deletion", account, strings.Join(sources, ", "))}
 		}
 	}
 	return nil, &expectedHandlerError{message: "account not found: " + account}
@@ -757,6 +762,39 @@ type searchMessageItem struct {
 	Score            *hybridScoreBreakdown `json:"score,omitzero"`
 }
 
+// Only the two keyword tools advertise the optional grouping fields. Keep
+// the legacy and semantic schemas on their original message item types.
+type conversationFields struct {
+	NewestAt     string   `json:"newest_at,omitzero"`
+	MessageCount int64    `json:"message_count,omitzero"`
+	Participants []string `json:"participants,omitzero"`
+}
+
+type metadataItem struct {
+	query.MessageSummary
+	conversationFields
+}
+
+type keywordItem struct {
+	searchMessageItem
+	conversationFields
+}
+
+func (h *handlers) conversationSearcher(args map[string]any) (query.ConversationSearcher, *toolResult) {
+	value, present := args["group_by"]
+	if !present {
+		return nil, nil
+	}
+	if value != "conversation" {
+		return nil, toolErrorResult("group_by must be conversation or omitted")
+	}
+	searcher, ok := h.engine.(query.ConversationSearcher)
+	if !ok {
+		return nil, toolErrorResult("conversation search is unavailable")
+	}
+	return searcher, nil
+}
+
 // searchMessages preserves the legacy combined search tool while clients
 // migrate to the split tools. An omitted mode retains metadata-search
 // semantics; vector and hybrid modes delegate to semantic_search_messages.
@@ -779,6 +817,10 @@ func (h *handlers) searchMessages(ctx context.Context, req toolRequest) (*toolRe
 // hybrid search.
 func (h *handlers) searchMetadata(ctx context.Context, req toolRequest) (*toolResult, error) {
 	args := req.GetArguments()
+	grouped, failure := h.conversationSearcher(args)
+	if failure != nil {
+		return failure, nil
+	}
 
 	queryStr, _ := args[toolArgQuery].(string)
 	if queryStr == "" {
@@ -804,7 +846,17 @@ func (h *handlers) searchMetadata(ctx context.Context, req toolRequest) (*toolRe
 	var filter query.MessageFilter
 	selection.applyToFilter(&filter)
 
-	// Fetch one extra row so unknown totals still support reliable pagination.
+	if grouped != nil {
+		result, err := grouped.SearchFastConversations(ctx, q, filter, limit, offset)
+		if err != nil {
+			return nil, newInternalError("search metadata by conversation", err)
+		}
+		hits := result.Conversations
+		return jsonResult(metadataPage[query.ConversationHit]{
+			paginatedResponse: newPaginatedResponseNoTotal(hits, offset, result.HasMore),
+			IndexState:        result.IndexState, Hints: result.Hints, Warnings: search.LiteralORWarnings(queryStr),
+		})
+	}
 	result, err := h.engine.SearchFastWithStats(ctx, q, queryStr, filter, query.ViewNoStats, limit+1, offset)
 	if err != nil {
 		return nil, newInternalError("search metadata", err)
@@ -880,24 +932,40 @@ func (h *handlers) searchMessageBodies(ctx context.Context, req toolRequest) (*t
 		), nil
 	}
 
-	bodySearcher, ok := h.engine.(query.MessageBodySearcher)
-	if !ok {
-		return toolErrorResult("search_message_bodies is unavailable: the query engine does not support exact body-only search"), nil
+	grouped, failure := h.conversationSearcher(args)
+	if failure != nil {
+		return failure, nil
 	}
-	result, err := bodySearcher.SearchMessageBodies(ctx, q, limit+1, offset)
+	var result *query.SearchFastResult
+	if grouped != nil {
+		result, err = grouped.SearchBodyConversations(ctx, q, limit, offset)
+	} else {
+		bodySearcher, ok := h.engine.(query.MessageBodySearcher)
+		if !ok {
+			return toolErrorResult("search_message_bodies is unavailable: the query engine does not support exact body-only search"), nil
+		}
+		result, err = bodySearcher.SearchMessageBodies(ctx, q, limit+1, offset)
+	}
 	if err != nil {
 		return bodySearchError(err)
 	}
-	results := result.Messages
-
-	hasMore := len(results) > limit
-	if hasMore {
-		results = results[:limit]
+	count := len(result.Messages)
+	if grouped != nil {
+		count = len(result.Conversations)
 	}
-
-	data := make([]searchMessageItem, 0, len(results))
-	for _, r := range results {
-		item := searchMessageItem{MessageSummary: r}
+	data := make([]keywordItem, min(count, limit))
+	for i := range data {
+		item := &data[i]
+		if grouped != nil {
+			hit := result.Conversations[i]
+			item.MessageSummary = hit.MessageSummary
+			// An undated group still has a timestamp, unlike an ungrouped row.
+			item.NewestAt = hit.NewestAt.Format(time.RFC3339Nano)
+			item.MessageCount, item.Participants = hit.MessageCount, hit.Participants
+		} else {
+			item.MessageSummary = result.Messages[i]
+		}
+		r := item.MessageSummary
 		switch {
 		case len(r.BodyContextSnippets) > 0:
 			item.Matches, item.MatchesTruncated = bodyContextSnippetsToMatches(r.BodyContextSnippets, r.BodyContextSnippetsTruncated)
@@ -909,12 +977,12 @@ func (h *handlers) searchMessageBodies(ctx context.Context, req toolRequest) (*t
 				"body context unavailable for message %d: search backend returned no context", r.ID,
 			)), nil
 		}
-		data = append(data, item)
 	}
 
-	return jsonResult(searchMessageBodiesResponse{
-		paginatedResponse: newPaginatedResponseNoTotal(data, offset, hasMore),
+	return jsonResult(bodySearchPage[keywordItem]{
+		paginatedResponse: newPaginatedResponseNoTotal(data, offset, result.HasMore || count > limit),
 		Mode:              searchModeKeyword,
+		Warnings:          search.BodySearchWarnings(queryStr),
 		IndexState:        result.IndexState,
 	})
 }
@@ -979,8 +1047,12 @@ type hybridGenerationSummary = HybridGeneration
 // searchMessageBodiesResponse is the paginated body for search_message_bodies.
 // It is returned for all modes (keyword, vector, hybrid); Mode/PoolSaturated/Generation
 // are only meaningful for vector/hybrid.
-type searchMessageBodiesResponse struct {
-	paginatedResponse[searchMessageItem]
+type searchMessageBodiesResponse = bodySearchPage[searchMessageItem]
+
+type bodySearchPage[T any] struct {
+	paginatedResponse[T]
+
+	Warnings []string `json:"warnings,omitempty"`
 
 	IndexState    string                  `json:"index_state,omitempty"`
 	Mode          string                  `json:"mode"`
@@ -1018,8 +1090,14 @@ func (h *handlers) searchMessageBodiesHybrid(
 	offset := intArg(args, toolArgOffset, 0)
 	var selection accountSelection
 	var err error
-	if _, ok := args["collection"]; ok {
-		selection, err = h.resolveReadSelection(ctx, account, args)
+	_, hasCollection := args["collection"]
+	_, hasSourceID := args[toolArgSourceID]
+	if hasCollection || hasSourceID {
+		if hasSourceID && h.hybridSearcher != nil {
+			selection, err = forwardedSourceSelection(account, args)
+		} else {
+			selection, err = h.resolveReadSelection(ctx, account, args)
+		}
 		if err != nil {
 			if result, ok := searchDeadlineToolError(ctx, err, ToolSemanticSearchMessages, mode, true, limit, h.hybridSearcher != nil, searchPhaseDiagnostics{
 				Phase:  "filter",
@@ -1036,7 +1114,7 @@ func (h *handlers) searchMessageBodiesHybrid(
 	if h.hybridSearcher != nil {
 		return h.searchMessageBodiesHybridViaSearcher(ctx, args, queryStr, mode, explain, selection, started)
 	}
-	if selection.sourceIDs == nil {
+	if selection.sourceIDs == nil && selection.sourceID == nil {
 		selection, err = h.resolveAccount(ctx, account)
 		if err != nil {
 			if result, ok := searchDeadlineToolError(ctx, err, ToolSemanticSearchMessages, mode, account != "", limit, false, searchPhaseDiagnostics{
@@ -1250,9 +1328,10 @@ func (h *handlers) searchMessageBodiesHybridViaSearcher(
 	} else {
 		collection = stringArgument(args, "collection")
 	}
-	scoped := account != "" || len(accountScopes) > 0 || collection != ""
+	scoped := selection.sourceID != nil || account != "" || len(accountScopes) > 0 || collection != ""
 	forwardStarted := time.Now()
 	result, err := h.hybridSearcher.SearchHybrid(ctx, HybridSearchRequest{
+		SourceID:       selection.sourceID,
 		Query:          queryStr,
 		Mode:           mode,
 		Account:        account,
@@ -1542,7 +1621,14 @@ func (h *handlers) findSimilarMessagesViaSearcher(ctx context.Context, req toolR
 		limit = maxPage
 	}
 	rawAccount := stringArgument(args, toolArgAccount)
-	account, accountScopes, err := h.resolveForwardedAccount(ctx, rawAccount)
+	var selection accountSelection
+	var account string
+	var accountScopes []search.AccountScope
+	if _, ok := args[toolArgSourceID]; ok {
+		selection, err = forwardedSourceSelection(rawAccount, args)
+	} else {
+		account, accountScopes, err = h.resolveForwardedAccount(ctx, rawAccount)
+	}
 	if err != nil {
 		if result, ok := searchDeadlineToolError(ctx, err, ToolFindSimilarMessages, "similar", rawAccount != "", limit, true, searchPhaseDiagnostics{
 			Phase:  "filter",
@@ -1565,10 +1651,11 @@ func (h *handlers) findSimilarMessagesViaSearcher(ctx context.Context, req toolR
 	if v, ok := args["has_attachment"].(bool); ok {
 		hasAttachment = &v
 	}
-	scoped := account != "" || len(accountScopes) > 0 || messageType != "" || after != nil || before != nil || hasAttachment != nil
+	scoped := selection.sourceID != nil || account != "" || len(accountScopes) > 0 || messageType != "" || after != nil || before != nil || hasAttachment != nil
 
 	forwardStarted := time.Now()
 	result, err := h.similarSearcher.FindSimilar(ctx, SimilarSearchRequest{
+		SourceID:      selection.sourceID,
 		AccountScopes: accountScopes,
 		MessageID:     seedID,
 		Limit:         limit,
@@ -1623,7 +1710,7 @@ func (h *handlers) filterFromFindSimilarArgs(ctx context.Context, args map[strin
 	var f vector.Filter
 
 	account, _ := args[toolArgAccount].(string)
-	selection, err := h.resolveAccount(ctx, account)
+	selection, err := h.resolveReadSelection(ctx, account, args)
 	if err != nil {
 		return f, err
 	}
@@ -1756,6 +1843,7 @@ type getMessageResponse struct {
 	SourceConversationID string                    `json:"source_conversation_id"`
 	Subject              string                    `json:"subject"`
 	MessageType          string                    `json:"message_type,omitempty"`
+	ReplyToMessageID     *int64                    `json:"reply_to_message_id,omitempty"`
 	RelatedMessageID     *int64                    `json:"related_message_id,omitempty"`
 	LinkedMessageIDs     []int64                   `json:"linked_message_ids,omitempty"`
 	Calendar             *store.CalendarProjection `json:"calendar,omitempty"`
@@ -1765,7 +1853,7 @@ type getMessageResponse struct {
 	DeletedAt            *time.Time                `json:"deleted_at,omitempty"`
 	SizeEstimate         int64                     `json:"size_estimate"`
 	HasAttachments       bool                      `json:"has_attachments"`
-	IsFromMe             bool                      `json:"is_from_me" jsonschema:"True when the account owner or a confirmed alias sent this message."`
+	IsFromMe             bool                      `json:"is_from_me" jsonschema:"True when From is the account owner or a confirmed alias, unproven."`
 	From                 []query.Address           `json:"from"`
 	To                   []query.Address           `json:"to"`
 	Cc                   []query.Address           `json:"cc"`
@@ -1865,6 +1953,7 @@ func (h *handlers) getMessage(ctx context.Context, req toolRequest) (*toolResult
 		SourceConversationID: msg.SourceConversationID,
 		Subject:              msg.Subject,
 		MessageType:          msg.MessageType,
+		ReplyToMessageID:     msg.ReplyToMessageID,
 		RelatedMessageID:     msg.RelatedMessageID,
 		LinkedMessageIDs:     msg.LinkedMessageIDs,
 		Snippet:              msg.Snippet,
@@ -2062,17 +2151,12 @@ func (h *handlers) searchInMessage(ctx context.Context, req toolRequest) (*toolR
 	}
 
 	body, _ := automaticMessageBody(msg)
-	allMatches := findTermMatches(body, queryStr)
-	total := int64(len(allMatches))
-	if offset >= len(allMatches) {
-		return jsonResult(searchInMessageResponse{
-			paginatedResponse: newPaginatedResponse([]messageMatch{}, total, offset),
-			HiddenTextPresent: msg.HiddenTextPresent,
-		})
+	page, total, err := findTermMatches(ctx, body, queryStr, offset, limit)
+	if err != nil {
+		return messageLookupError("search message body", err)
 	}
-	end := min(offset+limit, len(allMatches))
 	return jsonResult(searchInMessageResponse{
-		paginatedResponse: newPaginatedResponse(allMatches[offset:end], total, offset),
+		paginatedResponse: newPaginatedResponse(page, total, offset),
 		HiddenTextPresent: msg.HiddenTextPresent,
 	})
 }
@@ -2087,27 +2171,37 @@ func automaticMessageBody(msg *query.MessageDetail) (string, string) {
 
 // findTermMatches compares runes in the original body under Unicode simple
 // case folding, so offsets, lines, and snippets point at the original bytes
-// and every sigma form (Σ, σ, ς) matches the others.
-func findTermMatches(body, term string) []messageMatch {
-	if body == "" || term == "" {
-		return nil
-	}
-	var matches []messageMatch
-	for pos := 0; pos < len(body); {
+// and every sigma form (Σ, σ, ς) matches the others. It returns up to limit
+// matches starting at offset, and counts all of them.
+func findTermMatches(ctx context.Context, body, term string, offset, limit int) ([]messageMatch, int64, error) {
+	page := []messageMatch{}
+	total, line := 0, 1
+	for pos, nextCheck := 0, 0; pos < len(body); {
+		if pos >= nextCheck {
+			if err := ctx.Err(); err != nil {
+				return nil, 0, err
+			}
+			nextCheck = pos + 1<<20
+		}
 		if n := foldPrefixLen(body[pos:], term); n > 0 {
-			start, end := contextWindow(len(body), pos, n, searchContextChars)
-			charOffset := pos
-			line := lineNumberAt(body, pos)
-			matches = append(matches, messageMatch{
-				CharOffset: &charOffset,
-				Snippet:    bodyByteSlice(body, start, end),
-				Line:       &line,
-			})
+			if total >= offset && len(page) < limit {
+				start, end := contextWindow(len(body), pos, n, searchContextChars)
+				charOffset, matchLine := pos, line
+				page = append(page, messageMatch{
+					CharOffset: &charOffset,
+					Snippet:    bodyByteSlice(body, start, end),
+					Line:       &matchLine,
+				})
+			}
+			total++
+		}
+		if body[pos] == '\n' {
+			line++
 		}
 		_, size := utf8.DecodeRuneInString(body[pos:])
 		pos += size
 	}
-	return matches
+	return page, int64(total), nil
 }
 
 // foldPrefixLen returns the byte length of the prefix of s that equals term
@@ -2145,6 +2239,8 @@ type attachmentExportFile interface {
 	Write(data []byte) (int, error)
 	Close() error
 }
+
+var markUntrusted = export.MarkUntrusted
 
 var createAttachmentExportFile = func(path string, mode os.FileMode) (attachmentExportFile, string, error) {
 	return export.CreateExclusiveFile(path, mode)
@@ -2269,10 +2365,7 @@ func (h *handlers) exportAttachment(ctx context.Context, req toolRequest) (*tool
 	}
 
 	// Sanitize and deduplicate filename.
-	filename := export.SanitizeFilename(filepath.Base(att.Filename))
-	if filename == "" || filename == "." {
-		filename = att.ContentHash
-	}
+	filename := export.AttachmentFilename(att.Filename, att.ContentHash)
 	f, outPath, err := createAttachmentExportFile(filepath.Join(destDir, filename), 0600)
 	if err != nil {
 		return nil, newInternalError("create attachment export", err)
@@ -2287,11 +2380,13 @@ func (h *handlers) exportAttachment(ctx context.Context, req toolRequest) (*tool
 		_ = os.Remove(outPath)
 		return nil, newInternalError("close attachment export", closeErr)
 	}
-
 	resp := exportAttachmentResponse{
 		Path:     outPath,
 		Filename: filepath.Base(outPath),
 		Size:     int64(len(data)),
+	}
+	if err := markUntrusted(outPath); err != nil {
+		resp.Warning = export.UnmarkedWarning(resp.Filename, err)
 	}
 	return jsonResult(resp)
 }
@@ -2566,7 +2661,7 @@ func (h *handlers) stageDeletion(ctx context.Context, req toolRequest) (*toolRes
 
 	// Look up account filter
 	account, _ := args[toolArgAccount].(string)
-	selection, err := h.resolveAccount(ctx, account)
+	selection, err := h.resolveReadSelection(ctx, account, args)
 	if err != nil {
 		return dependencyError("resolve deletion account", err)
 	}
@@ -2639,7 +2734,7 @@ func (h *handlers) stageDeletion(ctx context.Context, req toolRequest) (*toolRes
 			return dependencyError("search messages for deletion", err)
 		}
 		if matched > maxStageDeletionResults {
-			return toolErrorResult(fmt.Sprintf("more than %d Gmail, Microsoft Graph, or IMAP messages match; stage_deletion stages at most %d per call. Narrow the selection with before:/after: or account and stage each part", maxStageDeletionResults, maxStageDeletionResults)), nil
+			return toolErrorResult(fmt.Sprintf("more than %d Gmail, Microsoft Graph, or IMAP messages match; stage_deletion stages at most %d per call. Narrow the selection with before:/after:, account, or source_id and stage each part", maxStageDeletionResults, maxStageDeletionResults)), nil
 		}
 		if matched > 0 && len(targets) == 0 {
 			return toolErrorResult(fmt.Sprintf("%d messages match, but none can be deleted from their source", matched)), nil
@@ -2672,7 +2767,7 @@ func (h *handlers) stageDeletion(ctx context.Context, req toolRequest) (*toolRes
 		}
 
 		if len(targets) > maxStageDeletionResults {
-			return toolErrorResult(fmt.Sprintf("more than %d messages match; stage_deletion stages at most %d per call. Narrow the selection with before:/after: or account and stage each part", maxStageDeletionResults, maxStageDeletionResults)), nil
+			return toolErrorResult(fmt.Sprintf("more than %d messages match; stage_deletion stages at most %d per call. Narrow the selection with before:/after:, account, or source_id and stage each part", maxStageDeletionResults, maxStageDeletionResults)), nil
 		}
 
 		// Build description from filters
@@ -2702,7 +2797,7 @@ func (h *handlers) stageDeletion(ctx context.Context, req toolRequest) (*toolRes
 	}
 
 	if len(targets) == 0 {
-		return toolErrorResult("no messages match the specified criteria"), nil
+		return toolErrorResult("no deletable messages match the specified criteria"), nil
 	}
 	source, sourceErr := deletion.SourceReferenceForTargets(targets)
 	if errors.Is(sourceErr, deletion.ErrMultipleDeletionSources) {
@@ -2738,7 +2833,7 @@ func (h *handlers) stageDeletion(ctx context.Context, req toolRequest) (*toolRes
 	}
 
 	if err := h.saveDeletionManifest(ctx, manifest); err != nil {
-		return nil, newInternalError("save deletion manifest", err)
+		return dependencyError("save deletion manifest", err)
 	}
 
 	return jsonResult(stageDeletionResponse{

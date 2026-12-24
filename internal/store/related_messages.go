@@ -49,8 +49,10 @@ func (s *Store) populateRelatedMessages(ctx context.Context, messages []APIMessa
 
 func relatedMessageTargetsQuery(ctx context.Context, tablePrefix string, placeholders []string, args []any, lower func(string) string) (string, []any) {
 	predicate, scopeArgs := sourcescope.IncomingPredicate(ctx, "m.id", "m.source_id", lower)
-	query := fmt.Sprintf("SELECT m.id, m.source_id, COALESCE(m.message_type, '') FROM %smessages m WHERE m.id IN (%s) AND %s AND %s", tablePrefix, strings.Join(placeholders, ","), LiveMessagesWhere("m", true), predicate)
-	return query, append(args, scopeArgs...)
+	scope, ids := sourceScopeClause(ctx, "m.source_id")
+	query := fmt.Sprintf("SELECT m.id, m.source_id, COALESCE(m.message_type, ''), m.deleted_from_source_at IS NOT NULL FROM %smessages m WHERE m.id IN (%s) AND %s AND %s", tablePrefix, strings.Join(placeholders, ","), LiveMessagesWhere("m", false), predicate)
+	args = append(args, scopeArgs...)
+	return query + scope, append(args, ids...)
 }
 
 // PopulateRelatedMessagesContext resolves explicit import links as well as
@@ -62,8 +64,11 @@ func PopulateRelatedMessagesContext(ctx context.Context, db SQLReader, rebind fu
 	var args []any
 	var placeholders []string
 	for _, message := range messages {
-		if message.RelatedMessageID != nil {
-			args = append(args, *message.RelatedMessageID)
+		for _, id := range []*int64{message.RelatedMessageID, message.ReplyToMessageID} {
+			if id == nil {
+				continue
+			}
+			args = append(args, *id)
 			placeholders = append(placeholders, "?")
 		}
 	}
@@ -76,10 +81,15 @@ func PopulateRelatedMessagesContext(ctx context.Context, db SQLReader, rebind fu
 		return fmt.Errorf("get related message targets: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
-	byID := make(map[int64]APIMessage, len(args))
+	type messageTarget struct {
+		ID, SourceID      int64
+		MessageType       string
+		DeletedFromSource bool
+	}
+	byID := make(map[int64]messageTarget, len(args))
 	for rows.Next() {
-		var target APIMessage
-		if err := rows.Scan(&target.ID, &target.SourceID, &target.MessageType); err != nil {
+		var target messageTarget
+		if err := rows.Scan(&target.ID, &target.SourceID, &target.MessageType, &target.DeletedFromSource); err != nil {
 			return fmt.Errorf("scan related message target: %w", err)
 		}
 		byID[target.ID] = target
@@ -89,9 +99,14 @@ func PopulateRelatedMessagesContext(ctx context.Context, db SQLReader, rebind fu
 	}
 	for i := range messages {
 		message := &messages[i]
+		if id := message.ReplyToMessageID; id != nil {
+			if _, found := byID[*id]; !found {
+				message.ReplyToMessageID = nil
+			}
+		}
 		if message.RelatedMessageID != nil {
 			target, found := byID[*message.RelatedMessageID]
-			if !found || !RelatedMessageTargetMatches(message.SourceID, message.MessageType, target.SourceID, target.MessageType) {
+			if !found || target.DeletedFromSource || !RelatedMessageTargetMatches(message.SourceID, message.MessageType, target.SourceID, target.MessageType) {
 				message.RelatedMessageID = nil
 			}
 		}

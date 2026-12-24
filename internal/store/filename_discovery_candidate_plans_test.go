@@ -132,7 +132,7 @@ func filenamePostingPlanFixture(t *testing.T) (*Store, *filenamePostingObserver)
 	require.NoError(tx.QueryRowContext(t.Context(), `INSERT INTO messages(source_id,conversation_id,source_message_id,message_type) VALUES(?,?,'posting-plan','email') RETURNING id`, source.ID, conv).Scan(&message))
 	state := filenameDiscoveryState{Generation: 1, Revision: 1, Phase: "ready"}
 	updates := make([]filenameProjectionUpdate, 0, 3000)
-	for i := 1; i <= 3000; i++ {
+	for i := 1; i <= 3000; i++ { //nolint:kennlint // benchtest: query plans need a realistic row count
 		name := "report.pdf"
 		if i > 600 {
 			name = fmt.Sprintf("synthetic%05d unrelated.pdf", i)
@@ -145,7 +145,7 @@ func filenamePostingPlanFixture(t *testing.T) (*Store, *filenamePostingObserver)
 	require.NoError(st.filenameApplyBatchTx(t.Context(), tx, &state, updates))
 	// A real unrelated population makes analyzed plans reflect point probes
 	// rather than a cheap scan of one-row message and conversation tables.
-	for i := range 2000 {
+	for i := range 2000 { //nolint:kennlint // benchtest: query plans need a realistic row count
 		var c int64
 		require.NoError(tx.QueryRowContext(t.Context(), `INSERT INTO conversations(source_id,source_conversation_id,conversation_type) VALUES(?,?,'email_thread') RETURNING id`, source.ID, fmt.Sprintf("unrelated-%d", i)).Scan(&c))
 		_, err = tx.ExecContext(t.Context(), `INSERT INTO messages(source_id,conversation_id,source_message_id,message_type) VALUES(?,?,?,'email')`, source.ID, c, fmt.Sprintf("unrelated-%d", i))

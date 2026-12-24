@@ -2,6 +2,7 @@ package query
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json/v2"
@@ -254,6 +255,10 @@ func newDuckDBEngine(ctx context.Context, analyticsDir string, sqliteDB *sql.DB,
 		archiveOnly:                  archiveOnly,
 		disableLegacyAnalyticalViews: opt.DisableLegacyAnalyticalViews,
 	}
+	if err := duckdbutil.RegisterFold(ctx, db); err != nil {
+		_ = engine.Close()
+		return nil, fmt.Errorf("register msgvault_fold: %w", err)
+	}
 	var releaseInitialCacheRead func()
 	if analyticsDir != "" {
 		releaseInitialCacheRead, err = engine.acquirePolicyCacheRead(ctx)
@@ -342,13 +347,51 @@ func (e *DuckDBEngine) Close() error {
 	return errors.Join(closeErr, cleanupErr)
 }
 
+// maxSQLResultBytes bounds the rows of one SQL query. The DuckDB memory limit
+// does not cover them, because the complete result is collected in Go.
+var maxSQLResultBytes = 256 << 20
+
+// ErrSQLResultTooLarge reports a result above maxSQLResultBytes. It names nothing
+// from the archive, so every caller may see it.
+var ErrSQLResultTooLarge = errors.New("the query result needs more than 256 MiB; add a LIMIT, select fewer columns, or aggregate")
+
+// sqlValueSize estimates the memory of a scanned value, with its interface.
+func sqlValueSize(value any) int {
+	const header = 16
+	switch value := value.(type) {
+	case nil, bool:
+		return header
+	case string:
+		return 2*header + len(value)
+	case []any:
+		size := 2 * header
+		for _, item := range value {
+			size += sqlValueSize(item)
+		}
+		return size
+	case map[string]any: // STRUCT
+		size := 2 * header
+		for key, item := range value {
+			size += header + len(key) + sqlValueSize(item)
+		}
+		return size
+	case []byte: // BLOB in a list or a struct
+		return 2*header + len(value)
+	}
+	if keys, values, ok := duckdbutil.MapEntries(value); ok {
+		return sqlValueSize(keys) + sqlValueSize(values)
+	}
+	return 2 * header
+}
+
 // QuerySQL executes an arbitrary SQL query against the DuckDB engine
 // and returns the results in a columnar format. Views registered by
 // RegisterViews (base + convenience) are available.
 func (e *DuckDBEngine) QuerySQL(
 	ctx context.Context, sqlStr string,
 ) (*QueryResult, error) {
-	if err := EnsureReadOnly(sqlStr); err != nil {
+	statement, err := readOnlyStatement(sqlStr)
+	if err != nil {
 		return nil, err
 	}
 
@@ -371,7 +414,15 @@ func (e *DuckDBEngine) QuerySQL(
 
 	// codeql[go/sql-injection] -- This is an explicit SQL interface. MCP uses
 	// NewArchiveDuckDBEngine's native access restrictions; owner SQL is privileged.
-	rows, err := e.db.QueryContext(ctx, sqlStr)
+	conn, err := e.db.Conn(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("open query connection: %w", err)
+	}
+	defer func() { _ = conn.Close() }()
+	if err := ensureNativeReadOnly(conn, statement); err != nil {
+		return nil, err
+	}
+	rows, err := conn.QueryContext(ctx, statement)
 	if err != nil {
 		return nil, fmt.Errorf("execute query: %w", err)
 	}
@@ -383,6 +434,7 @@ func (e *DuckDBEngine) QuerySQL(
 	}
 
 	result := &QueryResult{Columns: cols, Cache: cache}
+	size := 0
 	for rows.Next() {
 		vals := make([]any, len(cols))
 		ptrs := make([]any, len(cols))
@@ -396,6 +448,9 @@ func (e *DuckDBEngine) QuerySQL(
 			if b, ok := v.([]byte); ok {
 				vals[i] = string(b)
 			}
+		}
+		if size += sqlValueSize(vals); size > maxSQLResultBytes {
+			return nil, ErrSQLResultTooLarge
 		}
 		result.Rows = append(result.Rows, vals)
 	}
@@ -591,7 +646,7 @@ func (e *DuckDBEngine) parquetPath(table string) string {
 // filenameCondition matches msg rows with an attachment name ILIKE the bound pattern.
 // It reads the cached Parquet.
 func (e *DuckDBEngine) filenameCondition() string {
-	return fmt.Sprintf(`EXISTS (SELECT 1 FROM read_parquet('%s') fa WHERE CAST(fa.message_id AS BIGINT) = msg.id AND CAST(fa.filename AS VARCHAR) ILIKE ? ESCAPE '\')`, e.parquetPath("attachments"))
+	return fmt.Sprintf(`EXISTS (SELECT 1 FROM read_parquet('%s') fa WHERE CAST(fa.message_id AS BIGINT) = msg.id AND `+duckFold("CAST(fa.filename AS VARCHAR)")+` LIKE msgvault_fold(?) ESCAPE '\')`, e.parquetPath("attachments"))
 }
 
 // hasCol returns true if the named column exists in the Parquet schema for the given table.
@@ -1118,7 +1173,7 @@ func (e *DuckDBEngine) buildNonTextSearchConditions(q *search.Query, keyColumns 
 	// subject: filter
 	for _, subj := range q.SubjectTerms {
 		subjPattern := "%" + escapeILIKE(subj) + "%"
-		conditions = append(conditions, "msg.subject ILIKE ? ESCAPE '\\'")
+		conditions = append(conditions, duckFold("msg.subject")+" LIKE msgvault_fold(?) ESCAPE '\\'")
 		args = append(args, subjPattern)
 	}
 
@@ -1159,7 +1214,7 @@ func (e *DuckDBEngine) buildNonTextSearchConditions(q *search.Query, keyColumns 
 		// Use OR so label:arrow label:inbox shows both matching labels.
 		var labelParts []string
 		for _, label := range q.Labels {
-			labelParts = append(labelParts, labelKeyCol+` ILIKE ? ESCAPE '\'`)
+			labelParts = append(labelParts, duckFold(labelKeyCol)+` LIKE msgvault_fold(?) ESCAPE '\'`)
 			args = append(args, "%"+escapeILIKE(label)+"%")
 		}
 		conditions = append(conditions, "("+strings.Join(labelParts, " OR ")+")")
@@ -1170,7 +1225,7 @@ func (e *DuckDBEngine) buildNonTextSearchConditions(q *search.Query, keyColumns 
 				SELECT 1 FROM ml ml_label
 				JOIN lbl l_label ON l_label.id = ml_label.label_id
 				WHERE ml_label.message_id = msg.id
-				  AND l_label.name ILIKE ? ESCAPE '\'
+				  AND `+duckFold("l_label.name")+` LIKE msgvault_fold(?) ESCAPE '\'
 			)`)
 			args = append(args, "%"+escapeILIKE(label)+"%")
 		}
@@ -1241,7 +1296,7 @@ func (e *DuckDBEngine) appendDuckDBExclusionConditions(conditions []string, args
 	conditions, args = appendDuckDBRecipientSearchCondition(conditions, args, excl.BccAddrs, "bcc", "NOT EXISTS")
 
 	for _, subj := range excl.SubjectTerms {
-		conditions = append(conditions, `NOT (COALESCE(msg.subject, '') ILIKE ? ESCAPE '\')`)
+		conditions = append(conditions, `NOT (`+duckFold("COALESCE(msg.subject, '')")+` LIKE msgvault_fold(?) ESCAPE '\')`)
 		args = append(args, "%"+escapeILIKE(subj)+"%")
 	}
 	for _, listID := range excl.ListIDs {
@@ -1264,7 +1319,7 @@ func (e *DuckDBEngine) appendDuckDBExclusionConditions(conditions []string, args
 			SELECT 1 FROM ml ml_label
 			JOIN lbl l_label ON l_label.id = ml_label.label_id
 			WHERE ml_label.message_id = msg.id
-			  AND l_label.name ILIKE ? ESCAPE '\'
+			  AND `+duckFold("l_label.name")+` LIKE msgvault_fold(?) ESCAPE '\'
 		)`)
 		args = append(args, "%"+escapeILIKE(label)+"%")
 	}
@@ -1313,7 +1368,7 @@ func (e *DuckDBEngine) buildStatsSearchConditions(q *search.Query, groupBy ViewT
 		if len(q.Labels) > 0 {
 			labelParts := make([]string, 0, len(q.Labels))
 			for _, label := range q.Labels {
-				labelParts = append(labelParts, `lbl_rs.name ILIKE ? ESCAPE '\'`)
+				labelParts = append(labelParts, duckFold("lbl_rs.name")+` LIKE msgvault_fold(?) ESCAPE '\'`)
 				labelRowArgs = append(labelRowArgs, "%"+escapeILIKE(label)+"%")
 			}
 			labelRowConditions = append(labelRowConditions,
@@ -2433,6 +2488,30 @@ func (e *DuckDBEngine) SearchDeepWithStats(
 	return e.sqliteEngine.SearchDeepWithStats(ctx, q, filter, limit, offset)
 }
 
+func (e *DuckDBEngine) SearchBodyConversations(ctx context.Context, q *search.Query, limit, offset int) (*SearchFastResult, error) {
+	searcher := e.sqliteEngine
+	if searcher == nil {
+		return nil, ErrConversationSearchUnavailable
+	}
+	return searcher.SearchBodyConversations(ctx, q, limit, offset)
+}
+
+func (e *DuckDBEngine) SearchFastConversations(ctx context.Context, q *search.Query, filter MessageFilter, limit, offset int) (*SearchFastResult, error) {
+	searcher := e.sqliteEngine
+	if searcher == nil {
+		return nil, ErrConversationSearchUnavailable
+	}
+	return searcher.SearchFastConversations(ctx, q, filter, limit, offset)
+}
+
+func (e *DuckDBEngine) SearchConversations(ctx context.Context, q *search.Query, limit, offset int) (*SearchFastResult, error) {
+	searcher := e.sqliteEngine
+	if searcher == nil {
+		return nil, ErrConversationSearchUnavailable
+	}
+	return searcher.SearchConversations(ctx, q, limit, offset)
+}
+
 // SearchMessageBodies delegates to the direct SQLite engine so FTS5 can scope
 // MATCH to the indexed body column. It never scans message_bodies.
 func (e *DuckDBEngine) SearchMessageBodies(ctx context.Context, q *search.Query, limit, offset int) (*SearchFastResult, error) {
@@ -3307,7 +3386,7 @@ func (e *DuckDBEngine) buildSearchCriteria(q *search.Query) ([]string, []any) {
 	// Subject filter
 	if len(q.SubjectTerms) > 0 {
 		for _, term := range q.SubjectTerms {
-			conditions = append(conditions, "msg.subject ILIKE ? ESCAPE '\\'")
+			conditions = append(conditions, duckFold("msg.subject")+" LIKE msgvault_fold(?) ESCAPE '\\'")
 			args = append(args, "%"+escapeILIKE(term)+"%")
 		}
 	}
@@ -3338,7 +3417,7 @@ func (e *DuckDBEngine) buildSearchCriteria(q *search.Query) ([]string, []any) {
 			conditions = append(conditions, `EXISTS (
 				SELECT 1 FROM ml
 				JOIN lbl ON lbl.id = ml.label_id
-				WHERE ml.message_id = msg.id AND lbl.name ILIKE ? ESCAPE '\'
+				WHERE ml.message_id = msg.id AND `+duckFold("lbl.name")+` LIKE msgvault_fold(?) ESCAPE '\'
 			)`)
 			args = append(args, "%"+escapeILIKE(label)+"%")
 		}
@@ -3469,7 +3548,7 @@ const duckDBSenderRecipients = `(SELECT message_id, participant_id, recipient_ty
 
 func appendDuckDBSenderConditions(conditions []string, args []any, addresses []string) ([]string, []any) {
 	for _, address := range addresses {
-		condition, _, senderArgs := search.SenderLookup(address, func(column string) string { return "LOWER(" + column + ")" }, "msg", duckDBSenderRecipients, "p", "msg", nil)
+		condition, _, senderArgs := search.SenderLookup(address, func(column string) string { return "LOWER(" + column + ")" }, duckFold, "msg", duckDBSenderRecipients, "p", "msg", nil)
 		conditions = append(conditions, condition)
 		args = append(args, senderArgs...)
 	}
@@ -3478,9 +3557,16 @@ func appendDuckDBSenderConditions(conditions []string, args []any, addresses []s
 
 func appendDuckDBExcludeSenderConditions(conditions []string, args []any, addresses []string) ([]string, []any) {
 	for _, address := range addresses {
-		condition, _, senderArgs := search.SenderLookup(address, func(column string) string { return "LOWER(" + column + ")" }, "msg", duckDBSenderRecipients, "p", "msg", nil)
+		condition, _, senderArgs := search.SenderLookup(address, func(column string) string { return "LOWER(" + column + ")" }, duckFold, "msg", duckDBSenderRecipients, "p", "msg", nil)
 		conditions = append(conditions, "NOT ("+condition+")")
 		args = append(args, senderArgs...)
 	}
 	return conditions, args
 }
+
+var foldBound = map[string]string{"?": "msgvault_fold(?)"}
+
+// foldColumn calls Go only for values with a non-ASCII byte.
+const foldColumn = "CASE WHEN strlen(x) = length(x) THEN lower(x) ELSE msgvault_fold(x) END"
+
+func duckFold(c string) string { return cmp.Or(foldBound[c], strings.ReplaceAll(foldColumn, "x", c)) }

@@ -94,6 +94,7 @@ func TestEgressGateBlocksKnownProviderIDAndNameCompanySuppressions(t *testing.T)
 		name       string
 		identity   personenrichment.Identity
 		knownIDs   []string
+		person     personenrichment.RequestInput
 		class      personenrichment.SuppressionIdentifierClass
 		version    string
 		normalized string
@@ -111,6 +112,22 @@ func TestEgressGateBlocksKnownProviderIDAndNameCompanySuppressions(t *testing.T)
 			class:      personenrichment.SuppressionNameCompany,
 			version:    personenrichment.CompositeNormalizationV1,
 			normalized: "13:alice example12:example labs",
+		},
+		{
+			name:     "email the request leaves out",
+			identity: personenrichment.Identity{Name: "Alice Example", CurrentCompany: "New Company"},
+			person: personenrichment.RequestInput{
+				Emails: []personenrichment.IdentityCandidate{{Value: "not an address"}, {Value: "Alice@example.com"}},
+			},
+			class:   personenrichment.SuppressionEmail,
+			version: personenrichment.EmailNormalizationV1, normalized: "alice@example.com",
+		},
+		{
+			name:     "person with new identifiers",
+			identity: personenrichment.Identity{Name: "Alice Newname", CurrentCompany: "New Company"},
+			person:   personenrichment.RequestInput{PersonUIDs: []string{"own-uid", "merged-uid"}},
+			class:    personenrichment.SuppressionProviderPersonID,
+			version:  personenrichment.ProviderPersonIDNormalizationV1, normalized: "msgvault-person:merged-uid",
 		},
 	}
 	for _, test := range tests {
@@ -138,7 +155,7 @@ func TestEgressGateBlocksKnownProviderIDAndNameCompanySuppressions(t *testing.T)
 
 			_, err = gate.Authorize(t.Context(), personenrichment.EgressInput{
 				Request: personenrichment.Request{Identity: test.identity},
-				Profile: profile, KnownProviderPersonIDs: test.knownIDs,
+				Profile: profile, KnownProviderPersonIDs: test.knownIDs, Person: test.person,
 			})
 			requirements.ErrorIs(err, personenrichment.ErrSuppressed)
 			assert.NotContains(t, events, "credential")

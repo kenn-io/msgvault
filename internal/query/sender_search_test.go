@@ -22,7 +22,7 @@ func TestSenderSearch(t *testing.T) {
 	env.AddMessage(dbtest.MessageOpts{FromID: bob})
 	decoy := env.AddParticipant(dbtest.ParticipantOpts{Email: new("alex@example.company")})
 	env.AddMessage(dbtest.MessageOpts{FromID: decoy})
-	header := env.AddParticipant(dbtest.ParticipantOpts{Email: new("other@elsewhere.test"), DisplayName: new("Élodie Participant")})
+	header := env.AddParticipant(dbtest.ParticipantOpts{Email: new("other@elsewhere.test"), DisplayName: new("Élodie Participant 李Zoë")})
 	id := env.AddMessage(dbtest.MessageOpts{FromID: header})
 	env.SetFromName(id, `Álvaro Header_%\name`)
 	env.AddMessage(dbtest.MessageOpts{FromID: header})
@@ -44,7 +44,7 @@ func TestSenderSearch(t *testing.T) {
 	}{
 		{"from:alex", []int64{100, 101, 102, 103, 105, 109}},
 		{"from:kim", []int64{100, 101, 102, 103}},
-		{"from:élodie", []int64{106, 107}}, {"from:álvaro", []int64{106}},
+		{"from:李zoe", []int64{106, 107}}, {"from:élodie", []int64{106, 107}}, {"from:álvaro", []int64{106}},
 		{"from:alex@", []int64{100, 101, 102, 103, 105}},
 		{"from:alex@exam", nil},
 		{"from:alex@example.com from:jimbob@example.com", nil},
@@ -81,7 +81,7 @@ func TestDuckDBSenderSearch(t *testing.T) {
 	alex := b.AddParticipant("alex@example.com", "example.com", "Alex Kim")
 	bob := b.AddParticipant("jimbob@example.com", "example.com", "Jim Bob")
 	decoy := b.AddParticipant("alex@example.company", "example.company", "Decoy")
-	header := b.AddParticipant("other@elsewhere.test", "elsewhere.test", "Élodie Participant")
+	header := b.AddParticipant("other@elsewhere.test", "elsewhere.test", "Élodie Participant 李Zoë")
 	for i, sender := range []int64{alex, bob, decoy, header, header} {
 		id := b.AddMessage(MessageOpt{Subject: "senderfixture"})
 		name := ""
@@ -97,7 +97,7 @@ func TestDuckDBSenderSearch(t *testing.T) {
 		input string
 		want  []int64
 	}{
-		{"from:élodie", []int64{4, 5}},
+		{"from:李zoe", []int64{4, 5}}, {"from:élodie", []int64{4, 5}},
 		{"from:álvaro", []int64{4}},
 		{"from:chat", []int64{6}},
 		{"from:bob@example.com", nil},
@@ -167,7 +167,7 @@ func TestRelayedSenderNameSearch(t *testing.T) {
 		term string
 		want []int64
 	}{{"Relay Author", []int64{first, second, third}}, {"New Name", []int64{second}}} {
-		condition, matching, args := search.SenderLookup(tc.term, (&store.SQLiteDialect{}).UnicodeLowerExpression, "messages", "message_recipients", "participants", "m", nil)
+		condition, matching, args := search.SenderLookup(tc.term, (&store.SQLiteDialect{}).UnicodeLowerExpression, (&store.SQLiteDialect{}).FoldExpression, "messages", "message_recipients", "participants", "m", nil)
 		for _, query := range []string{"SELECT m.id FROM messages m WHERE " + condition, matching} {
 			func() {
 				rows, err := env.DB.QueryContext(t.Context(), query, args...)
@@ -208,7 +208,7 @@ func TestSenderSearchIndexedFragments(t *testing.T) {
  (17,1,1,'email','sender-17','envelope without relay','x','2024-02-08',14);
  INSERT INTO message_recipients(message_id,participant_id,recipient_type,display_name,email_address,is_relayed) VALUES
  (10,10,'from','Dana Quill','dana@example.org',FALSE),
- (11,14,'from','Éric Header','other@example.org',FALSE),
+ (11,14,'from','Éric Header Éx','other@example.org',FALSE),
  (12,11,'from','Via Gateway','gateway@relay.example',TRUE),
  (13,11,'from','','list@relay.example',TRUE),
  (14,11,'from','','quillpost@relay.example',TRUE),
@@ -222,7 +222,7 @@ func TestSenderSearchIndexedFragments(t *testing.T) {
 		query string
 		want  []int64
 	}{
-		{"from:quill", []int64{10, 14}},
+		{"from:e\u0301x", []int64{11}}, {"from:eric", []int64{11}}, {"from:quill", []int64{10, 14}},
 		{`from:"dana quill"`, []int64{10}},
 		{"from:ÉRIC", []int64{11}},
 		{"from:gateway", []int64{12}},
@@ -247,7 +247,7 @@ func TestSenderSearchIndexedFragments(t *testing.T) {
 			}
 			conditions, args, join := indexed.buildSearchQueryParts(t.Context(), q)
 			plan := dbtest.ExplainQueryPlan(t, db, searchResultsSQL(join, strings.Join(conditions, " AND ")), append(args, 50, 0)...)
-			if len([]rune(strings.TrimPrefix(tc.query, "from:"))) < 3 {
+			if tc.query == "from:e\u0301x" || len([]rune(strings.TrimPrefix(tc.query, "from:"))) < 3 {
 				assert.NotContains(plan, "recipients_metadata_fts")
 				return
 			}

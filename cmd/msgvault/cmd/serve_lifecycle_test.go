@@ -283,6 +283,7 @@ func TestServeStatusCommandUsesAuthenticatedHealthForOperationDetails(t *testing
 			runtimeAPISchemaVersion: api.APISchemaVersion,
 			runtimeAuthFingerprint:  daemonAPIKeyFingerprint("secret-key"),
 			runtimeCreateTime:       matchingProcessCreateTime(t),
+			runtimeShutdownToken:    proveTestDaemon(t, server, os.Getpid()),
 		},
 	})
 	require.NoError(err, "write runtime record")
@@ -392,8 +393,9 @@ func TestFetchDaemonOperationUsesAuthenticatedHealth(t *testing.T) {
 		Address: net.JoinHostPort(host, portText),
 		Service: daemonService,
 		Metadata: map[string]string{
-			runtimeHost: host,
-			runtimePort: portText,
+			runtimeHost:          host,
+			runtimePort:          portText,
+			runtimeShutdownToken: proveTestDaemon(t, server, os.Getpid()),
 		},
 	}, "secret-key")
 
@@ -674,12 +676,16 @@ func testStopLiveDaemons(
 		metadata[runtimeCreateTime] = recordedCreateTime
 	}
 
+	version := Version
+	if !identityEndpointSupported {
+		version = "0.18.0" // the last release without the identity endpoint
+	}
 	_, err = daemonRuntimeStore(dataDir).Write(daemon.RuntimeRecord{
 		PID:      os.Getpid(),
 		Network:  daemon.NetworkTCP,
 		Address:  net.JoinHostPort(host, portText),
 		Service:  daemonService,
-		Version:  Version,
+		Version:  version,
 		Metadata: metadata,
 	})
 	require.NoError(err, "write runtime record")
@@ -1168,6 +1174,32 @@ func TestRunServeStartDoesNotDowngradeNewerDaemon(t *testing.T) {
 			" (pid "+strconv.Itoa(os.Getpid())+")\n",
 		stdout.String())
 	assert.Empty(stderr.String())
+}
+
+func TestDaemonUpgradeProgressGoesToStderr(t *testing.T) {
+	clearServerKeyEnvironment(t)
+	restoreStopWaitPacing(t, 0, time.Second)
+	rec := daemon.RuntimeRecord{PID: os.Getpid(), Metadata: map[string]string{runtimeCreateTime: "1000"}}
+	stubProcessCreateTimeMillis(t, func(int) (int64, bool) { return 1000, true })
+	previousShutdown := requestDaemonShutdownForRun
+	t.Cleanup(func() { requestDaemonShutdownForRun = previousShutdown })
+	requestDaemonShutdownForRun = func(daemon.RuntimeRecord) (bool, error) {
+		// Keep the daemon present through the quiet window, then simulate PID reuse.
+		created := int64(1000)
+		stubProcessCreateTimeMillis(t, func(int) (int64, bool) {
+			current := created
+			created = 100000
+			return current, true
+		})
+		return true, nil
+	}
+
+	stdout, stderr := captureStdout(t), captureStderr(t)
+	err := stopDaemonRuntimeForUpgradeImpl(*lifecycleTestConfig(t.TempDir()), daemonRuntimeFromRecord(rec), testDiscardLogger())
+	out, diagnostics := stdout(), stderr()
+	require.NoError(t, err)
+	assert.Empty(t, out)
+	assert.Contains(t, diagnostics, "Waiting up to")
 }
 
 func TestRunServeStartUpgradesOlderDaemon(t *testing.T) {
@@ -1771,14 +1803,14 @@ func TestRequestDaemonShutdownUsesRuntimeToken(t *testing.T) {
 			runtimePort:             portText,
 			runtimeAPIVersion:       strconv.Itoa(daemonAPIVersion),
 			runtimeAPISchemaVersion: api.APISchemaVersion,
-			runtimeShutdownToken:    "test-runtime-token",
+			runtimeShutdownToken:    proveTestDaemon(t, server, os.Getpid()),
 		},
 	})
 	require.NoError(
 		err, "request shutdown")
 
 	assert.True(requested, "shutdown requested")
-	assert.Equal("test-runtime-token", gotToken, "shutdown token")
+	assert.Equal(testDaemonSecret, gotToken, "shutdown token")
 }
 
 func TestNewDaemonIdleTrackerDisabled(t *testing.T) {

@@ -273,7 +273,7 @@ func mapMessage(gm *ChatMessage, conversationID, sourceID int64, sourceMessageID
 	lines := attachmentLines(gm.Attachments)
 	attCount := 0
 	for _, att := range gm.Attachments {
-		if att.ContentURL != "" {
+		if store.IsURLStoragePath(att.ContentURL) {
 			attCount++
 		}
 	}

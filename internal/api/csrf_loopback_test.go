@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/config"
 )
 
 // postLoopbackJSONMutation issues a keyless (loopback-mode) POST with
@@ -213,6 +214,55 @@ func TestLoopbackMutation_MediaTypeGateCoversOtherJSONRoutes(t *testing.T) {
 		t.Run(path, func(t *testing.T) {
 			w := postLoopbackJSONMutation(t, srv, path, body, "", "text/plain")
 			assert.Equal(t, http.StatusUnsupportedMediaType, w.Code, "body: %s", w.Body.String())
+		})
+	}
+}
+
+func TestKeylessReadsFromOtherSites(t *testing.T) {
+	t.Parallel()
+	const listed, other = "https://dashboard.example", "https://evil.example"
+	for _, tc := range []struct {
+		name, path, origin, site string
+		key, refused             bool
+	}{
+		{"page of another site", "/api/v1/stats", other, "cross-site", false, true},
+		{"another site without an origin", "/api/v1/stats", "", "cross-site", false, true},
+		{"another port of this computer", "/api/v1/stats", "", "same-site", false, true},
+		{"older browser", "/api/v1/stats", other, "", false, true},
+		{"sandboxed page", "/api/v1/stats", "null", "cross-site", false, true},
+		{"listed origin", "/api/v1/stats", listed, "cross-site", false, false},
+		{"Web UI", "/api/v1/stats", "", "same-origin", false, false},
+		{"address bar", "/api/v1/stats", "", "none", false, false},
+		{"command line", "/api/v1/stats", "", "", false, false},
+		{"link to the Web UI", "/", "", "cross-site", false, false},
+		{"public route", "/health", other, "cross-site", false, false},
+		{"with a key", "/api/v1/stats", other, "cross-site", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			server := config.ServerConfig{CORSOrigins: []string{"*", listed}}
+			if tc.key {
+				server.APIKey = "owner-key"
+			}
+			srv := NewServer(&config.Config{Server: server}, &mockStore{stats: &StoreStats{}}, nil, testLogger())
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, tc.path, nil)
+			if tc.origin != "" {
+				req.Header.Set("Origin", tc.origin)
+			}
+			if tc.site != "" {
+				req.Header.Set("Sec-Fetch-Site", tc.site)
+			}
+			if tc.key {
+				req.Header.Set("X-Api-Key", "owner-key")
+			}
+			w := httptest.NewRecorder()
+			srv.Router().ServeHTTP(w, req)
+			assert.Equal(t, tc.refused, w.Code == http.StatusForbidden, w.Body.String())
+			if tc.refused {
+				assert.Contains(t, w.Body.String(), "cross_origin_loopback")
+			} else if tc.path != "/" { // test builds can lack the Web UI files
+				assert.Equal(t, http.StatusOK, w.Code, w.Body.String())
+			}
 		})
 	}
 }

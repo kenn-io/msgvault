@@ -50,6 +50,16 @@ func duplicateMergeHistory(ctx context.Context, q contextStatementQuerier, survi
 				return false, nil
 			}
 		}
+		// Keep archive-only and chat copies with earlier originals separate.
+		var hasRawHistory bool
+		if err := q.QueryRowContext(ctx, `SELECT EXISTS (
+			SELECT 1 FROM message_raw_history WHERE message_id = ?
+		)`, id).Scan(&hasRawHistory); err != nil {
+			return false, fmt.Errorf("check duplicate %d raw history: %w", id, err)
+		}
+		if hasRawHistory {
+			return false, nil
+		}
 		var missingAttachment bool
 		var err error
 		// Match physical occurrences, not just distinct content. Stored parts

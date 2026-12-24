@@ -81,8 +81,10 @@ type APIMessage struct {
 
 	ImportedRecords  []mailrecords.ImportedRecord
 	LinkedMessageIDs []int64
+	RawVersions      []MessageRawVersion
 
 	SenderAuth           *senderauth.Verdict
+	ReplyToMessageID     *int64
 	RelatedMessageID     *int64
 	ConversationTitle    string
 	ConversationType     string
@@ -334,7 +336,7 @@ func (s *Store) GetMessageContext(ctx context.Context, id int64) (*APIMessage, e
 			m.size_estimate,
 			m.is_from_me,
 			m.deleted_from_source_at,
-			m.metadata, (SELECT original_start_date FROM calendar_events WHERE message_id = m.id)
+			m.metadata, (SELECT original_start_date FROM calendar_events WHERE message_id = m.id), m.reply_to_message_id
 		FROM messages m
 		`+participantSenderJoinsSQL+`
 		LEFT JOIN conversations c ON c.id = m.conversation_id
@@ -370,7 +372,7 @@ func (s *Store) GetMessageContext(ctx context.Context, id int64) (*APIMessage, e
 		&m.SizeEstimate,
 		&isFromMe,
 		&deletedAt,
-		&metadata, &originalDate,
+		&metadata, &originalDate, &m.ReplyToMessageID,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("message %d: %w", id, ErrMessageNotFound)
@@ -387,6 +389,7 @@ func (s *Store) GetMessageContext(ctx context.Context, id int64) (*APIMessage, e
 	if err := s.populateRelatedMessages(ctx, messages); err != nil {
 		return nil, err
 	}
+	m.ReplyToMessageID = messages[0].ReplyToMessageID
 	m.RelatedMessageID = messages[0].RelatedMessageID
 	m.LinkedMessageIDs = messages[0].LinkedMessageIDs
 	m.IsFromMe = isFromMe.Bool
@@ -471,6 +474,11 @@ func (s *Store) GetMessageContext(ctx context.Context, id int64) (*APIMessage, e
 	}
 	m.Headers = make(map[string]string)
 
+	// Read history last so an edit observed in the body includes its predecessor.
+	m.RawVersions, err = MessageRawVersionsContext(ctx, ReadDBContext(ctx, s.DB()), s.Rebind, m.ID)
+	if err != nil {
+		return nil, err
+	}
 	return &m, nil
 }
 
@@ -776,8 +784,8 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 			continue
 		}
 		conditions = append(conditions, fmt.Sprintf(`%s LIKE %s ESCAPE '\'`,
-			s.dialect.UnicodeLowerExpression("COALESCE(m.subject, '')"), s.dialect.UnicodeLowerExpression("?")))
-		args = append(args, "%"+escapeLike(strings.ToLower(term))+"%")
+			s.dialect.FoldExpression("COALESCE(m.subject, '')"), s.dialect.FoldExpression("?")))
+		args = append(args, "%"+escapeLike(term)+"%")
 	}
 
 	// list: / list-id: filters. Each predicate is separate so repeated
@@ -793,7 +801,7 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 	}
 	for _, filename := range q.Filenames {
 		conditions = append(conditions, fmt.Sprintf(`EXISTS (SELECT 1 FROM attachments fa WHERE fa.message_id = m.id AND %s LIKE %s ESCAPE '\')`,
-			s.dialect.UnicodeLowerExpression("COALESCE(fa.filename, '')"), s.dialect.UnicodeLowerExpression("?")))
+			s.dialect.FoldExpression("COALESCE(fa.filename, '')"), s.dialect.FoldExpression("?")))
 		args = append(args, "%"+escapeLike(filename)+"%")
 	}
 	// Structured Explore mailing-list filters use exact membership. Each
@@ -869,6 +877,9 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 			"m.source_id IN ("+strings.Join(placeholders, ",")+")")
 	}
 
+	if scope := q.ConversationScope.Condition("m."); scope != "" {
+		conditions = append(conditions, scope)
+	}
 	// conversation_id: filters one or more internal conversation scopes.
 	// Repeated operators are alternatives within the same dimension.
 	if q.ConversationIDs != nil {
@@ -925,7 +936,7 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 	// already narrowed by another filter.
 	var operators []searchOperator
 	for _, address := range q.FromAddrs {
-		condition, matching, senderArgs := search.SenderLookup(address, s.dialect.UnicodeLowerExpression, "messages", "message_recipients", "participants", "m", SenderEligibility)
+		condition, matching, senderArgs := search.SenderLookup(address, s.dialect.UnicodeLowerExpression, s.dialect.FoldExpression, "messages", "message_recipients", "participants", "m", SenderEligibility)
 		if !rowIDs {
 			operators = append(operators, searchOperator{condition: len(conditions), matching: matching, args: senderArgs})
 		}
@@ -957,9 +968,9 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 			) OR m.id IN (SELECT mr2.message_id FROM message_recipients mr2 WHERE %s))`, group.role, match, eligible, storedMatch))
 		}
 	}
-	labelMatch := `ml2.label_id IN (SELECT l2.id FROM labels l2 WHERE ` + s.dialect.UnicodeLowerExpression("l2.name") + ` LIKE ? ESCAPE '\')`
+	labelMatch := `ml2.label_id IN (SELECT l2.id FROM labels l2 WHERE ` + s.dialect.FoldExpression("l2.name") + ` LIKE ` + s.dialect.FoldExpression("?") + ` ESCAPE '\')`
 	for _, lbl := range q.Labels {
-		arg := "%" + escapeLike(strings.ToLower(lbl)) + "%"
+		arg := "%" + escapeLike(lbl) + "%"
 		if !rowIDs {
 			operators = append(operators, searchOperator{condition: len(conditions), matching: `SELECT ml2.message_id FROM message_labels ml2
 				WHERE ` + labelMatch, args: []any{arg}})
@@ -1008,8 +1019,8 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 			continue
 		}
 		conditions = append(conditions, fmt.Sprintf(`NOT (%s LIKE %s ESCAPE '\')`,
-			s.dialect.UnicodeLowerExpression("COALESCE(m.subject, '')"), s.dialect.UnicodeLowerExpression("?")))
-		args = append(args, "%"+escapeLike(strings.ToLower(term))+"%")
+			s.dialect.FoldExpression("COALESCE(m.subject, '')"), s.dialect.FoldExpression("?")))
+		args = append(args, "%"+escapeLike(term)+"%")
 	}
 	for _, listID := range q.Exclude.ListIDs {
 		if strings.TrimSpace(listID) == "" {
@@ -1022,7 +1033,7 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 	}
 	for _, filename := range q.Exclude.Filenames {
 		conditions = append(conditions, fmt.Sprintf(`NOT EXISTS (SELECT 1 FROM attachments fa WHERE fa.message_id = m.id AND %s LIKE %s ESCAPE '\')`,
-			s.dialect.UnicodeLowerExpression("COALESCE(fa.filename, '')"), s.dialect.UnicodeLowerExpression("?")))
+			s.dialect.FoldExpression("COALESCE(fa.filename, '')"), s.dialect.FoldExpression("?")))
 		args = append(args, "%"+escapeLike(filename)+"%")
 	}
 	if exclAccountConds, exclAccountArgs := search.ExcludedAccountConditions(q, "m"); len(exclAccountConds) > 0 {
@@ -1081,7 +1092,7 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 		args = append(args, q.Exclude.BeforeDate.UTC())
 	}
 	for _, address := range q.Exclude.FromAddrs {
-		condition, _, senderArgs := search.SenderLookup(address, s.dialect.UnicodeLowerExpression, "messages", "message_recipients", "participants", "m", SenderEligibility)
+		condition, _, senderArgs := search.SenderLookup(address, s.dialect.UnicodeLowerExpression, s.dialect.FoldExpression, "messages", "message_recipients", "participants", "m", SenderEligibility)
 		conditions = append(conditions, "NOT ("+condition+")")
 		args = append(args, senderArgs...)
 	}
@@ -1104,7 +1115,7 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 		}
 	}
 	for _, lbl := range q.Exclude.Labels {
-		arg := "%" + escapeLike(strings.ToLower(lbl)) + "%"
+		arg := "%" + escapeLike(lbl) + "%"
 		conditions = append(conditions, `NOT EXISTS (
 			SELECT 1 FROM message_labels ml2
 			WHERE ml2.message_id = m.id
@@ -1823,8 +1834,10 @@ func (s *Store) GetMessageRecipientsContext(
 // inputs, not public feed fields.
 // Direction is not tracked and may change without moving the watermark.
 type ChangedMessage struct {
-	SenderID            int64
-	IsFromMe            bool
+	SenderID int64
+	// SentByOwner is false for an email that only has the owner's address as its
+	// sender, if the source marks sent mail and did not mark this message.
+	SentByOwner         bool
 	ID                  int64
 	SourceID            int64
 	SourceMessageID     string
@@ -1954,7 +1967,8 @@ func (c ChangedMessagesCursor) AfterID() (int64, bool) { return c.afterID, c.aft
 // rows are returned with their timestamps set, because a consumer mirroring the
 // archive must learn about removals — and a row filtered out after the cursor
 // passed it is indistinguishable from the end of a page.
-const changedMessagesSelect = `
+func changedMessagesSelect(dialect Dialect) string {
+	return `
 	SELECT id, source_id, COALESCE(source_message_id,''), COALESCE(conversation_id,0),
 	       COALESCE(message_type,''), list_id, COALESCE(subject,''), COALESCE(snippet,''),
 	       sent_at, received_at, internal_date, COALESCE(size_estimate,0),
@@ -1962,9 +1976,13 @@ const changedMessagesSelect = `
 	       deleted_at, deleted_from_source_at, content_changed_at,
 	       COALESCE(sender_id, (SELECT mr.participant_id FROM message_recipients mr
 	           WHERE mr.message_id = messages.id AND mr.recipient_type = 'from'
-	           ORDER BY mr.id LIMIT 1), 0), COALESCE(is_from_me,FALSE)
+	           ORDER BY mr.id LIMIT 1), 0),
+	       COALESCE(is_from_me,FALSE) AND (COALESCE(NULLIF(message_type,''),'email') <> 'email' OR EXISTS (
+	           SELECT 1 FROM sources src WHERE src.id = messages.source_id AND (NOT ` + sourceHasSentFolderSQL("src") + `
+	             OR ` + rawEmailImportSQL("messages") + ` OR ` + sentConfirmedSQL(dialect, "", "messages", "src") + ` OR ` + outboundEvidenceExistsSQL("messages") + `)))
 	FROM messages
 	WHERE content_changed_at >= ?`
+}
 
 const changedMessagesBounds = `
 	  AND content_changed_at < ?
@@ -2075,7 +2093,7 @@ func (s *Store) ListChangedMessages(
 
 	cursor := s.dialect.TimestampParam(since.At())
 	openInstant := s.dialect.TimestampParam(bounds.CommitBound)
-	query, args := changedMessagesSelect, []any{cursor}
+	query, args := changedMessagesSelect(s.dialect), []any{cursor}
 	if sinceID, ok := since.AfterID(); ok {
 		query += ` AND (content_changed_at > ? OR id > ?)`
 		args = append(args, cursor, sinceID)
@@ -2118,7 +2136,7 @@ func (s *Store) ListChangedMessages(
 			&deletedFromSourceAt,
 			&contentChangedAt,
 			&m.SenderID,
-			&m.IsFromMe,
+			&m.SentByOwner,
 		); err != nil {
 			return ChangedMessagePage{}, fmt.Errorf("scan changed message: %w", err)
 		}

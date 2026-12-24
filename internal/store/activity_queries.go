@@ -23,6 +23,10 @@ type ActivityCounterpart struct {
 	OwnerAddress  string
 }
 
+func (c *ActivityCandidate) directChatReceived() bool {
+	return c.ConversationType == string(MessageExportConversationDirectChat) && !c.SourceIsFromMe && !c.directRecipientUnknown
+}
+
 // ActivityQueueObservation is the exact durable queue generation observed
 // beside a candidate. Historical scans preserve drained rows too; an absent
 // row is distinct from revision zero so Task 4 can reserve it without ABA.
@@ -53,6 +57,8 @@ type ActivityCandidate struct {
 	// archive owner sent a message outranks counterpart resolution, which can
 	// miss entirely when the sender participant is unresolved.
 	SourceIsFromMe          bool
+	appleSource             bool
+	directRecipientUnknown  bool
 	Queue                   ActivityQueueObservation
 	TimezoneTransition      ActivityTimezoneTransition
 	DirectLimitTransition   ActivityDirectLimitTransition
@@ -146,6 +152,8 @@ func (s *Store) activityCandidateColumns() string {
 	COALESCE(c.conversation_type, ''), COALESCE(m.message_type, ''),
 	m.sent_at, m.received_at, m.internal_date, m.last_modified,
 	m.deleted_at, m.deleted_from_source_at, m.metadata,
+	src.source_type = 'apple_messages',
+	COALESCE(src.source_type = 'apple_messages' AND (c.source_conversation_id LIKE 'no-chat-%' OR c.source_conversation_id = '' OR m.source_is_from_me IS NULL), FALSE),
 	COALESCE(m.source_is_from_me, FALSE), ` + s.activityUnsentSQL() + `, ` + calevent.EmailInviteSQL("m.message_type", "src.source_type", "EXISTS (SELECT 1 FROM source_merge_archive_only_messages a WHERE a.message_id = m.id)") + `,
 	CASE WHEN ` + FullMessageWhere("m") + ` THEN 1 ELSE 0 END,
 	r.identity_revision, r.account_identity_revision,
@@ -440,6 +448,8 @@ func scanActivityCandidateRows(rows rowsScanner) ([]ActivityCandidate, error) {
 			&row.deletedAt,
 			&row.deletedFromSourceAt,
 			&row.metadata,
+			&row.candidate.appleSource,
+			&row.candidate.directRecipientUnknown,
 			&row.candidate.SourceIsFromMe,
 			&row.candidate.Unsent,
 			&row.emailInvite,
@@ -491,9 +501,9 @@ func applyActivityEligibility(row *activityCandidateRow) {
 		_ = json.Unmarshal([]byte(row.metadata.String), &metadata)
 	}
 	row.candidate.DateOnly = metadata.AllDay
-	hasTimestamp := activityUsableTime(row.candidate.SentAt) ||
-		activityUsableTime(row.candidate.ReceivedAt) ||
-		activityUsableTime(row.candidate.InternalDate)
+	hasTimestamp := ActivityUsableTime(row.candidate.SentAt) ||
+		ActivityUsableTime(row.candidate.ReceivedAt) ||
+		ActivityUsableTime(row.candidate.InternalDate)
 	cancelled := row.candidate.MessageType == "calendar_event" &&
 		strings.EqualFold(strings.TrimSpace(metadata.Status), "cancelled")
 	row.candidate.Eligible = row.policyEligible &&
@@ -503,8 +513,11 @@ func applyActivityEligibility(row *activityCandidateRow) {
 		!cancelled && !row.candidate.Unsent && !row.emailInvite
 }
 
-func activityUsableTime(value *time.Time) bool {
-	return value != nil && !value.IsZero()
+// ActivityUsableTime reports whether a message time can date an activity. A
+// sender can claim any time. Activity dates have four-digit years, and a time
+// zone can still move the first or last day of the range into another year.
+func ActivityUsableTime(value *time.Time) bool {
+	return value != nil && !value.IsZero() && value.UTC().Year() >= 1 && value.UTC().Year() < 9999
 }
 
 // activityCandidateIDChunk bounds exact candidate loads and the row locks used
@@ -752,8 +765,9 @@ func (s *Store) attachActivityCounterpartChunkContext(
 			ParticipantID: participantID,
 			PersonID:      personID,
 			RecipientType: recipientType,
-			IsOwner:       isOwner != 0,
-			OwnerAddress:  ownerAddress,
+			// Apple Messages records the device owner as the recipient even without a handle.
+			IsOwner:      isOwner != 0 || (candidate.appleSource && candidate.directChatReceived() && recipientType == "to"),
+			OwnerAddress: ownerAddress,
 		})
 	}
 	if err := rows.Err(); err != nil {

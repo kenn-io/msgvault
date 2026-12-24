@@ -110,6 +110,9 @@ and the next sync retries it.
   `msgvault source teams sync <email> --full` once.
 - Senders and conversation members as participants, so your Teams contacts can
   appear in the same contact graph as your email and text-message contacts.
+  Members of your own organization are joined to the contact with their email
+  address. Another organization can give its accounts any address, so its members
+  stay separate contacts that show the reported address.
 - The original Graph message JSON in raw-message storage with format
   `teams_json`.
 - The original text of forwarded messages, under a

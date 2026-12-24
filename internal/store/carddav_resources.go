@@ -79,13 +79,16 @@ type CardDAVRemoteResource struct {
 }
 
 type CardDAVSyncPlan struct {
-	AddressBookID          int64
-	ConnectionGeneration   int64
-	SyncRevision           int64
-	ReplaceAll             bool
-	NextSyncToken          string
-	Upserts                []CardDAVRemoteResource
-	RemovedHrefs           []string
+	AddressBookID        int64
+	ConnectionGeneration int64
+	SyncRevision         int64
+	ReplaceAll           bool
+	NextSyncToken        string
+	Upserts              []CardDAVRemoteResource
+	RemovedHrefs         []string
+	// SkippedHrefs are contacts the server still has but this sync could not
+	// use. They keep their stored state, also when ReplaceAll is set.
+	SkippedHrefs           []string
 	Conflicts              []CardDAVConflictCapture
 	CompletesFullReconcile bool
 }
@@ -225,7 +228,7 @@ func (s *Store) ApplyCardDAVSyncPlanContext(
 					_ = rows.Close()
 					return fmt.Errorf("scan CardDAV snapshot tombstone: %w", err)
 				}
-				if !seen[href] {
+				if !seen[href] && !slices.Contains(plan.SkippedHrefs, href) {
 					removed[href] = true
 				}
 			}
@@ -274,7 +277,7 @@ func (s *Store) ApplyCardDAVSyncPlanContext(
 			}
 		}
 
-		var appliedHrefs []string
+		var appliedIDs []int64
 		holders := &cardDAVParticipantHolders{}
 		for _, item := range prepared {
 			if _, supplied := conflicts[item.input.Href]; supplied {
@@ -300,7 +303,7 @@ func (s *Store) ApplyCardDAVSyncPlanContext(
 						return err
 					}
 					if resource.LocalHash == snapshot.Fingerprint {
-						appliedHrefs = append(appliedHrefs, item.input.Href)
+						appliedIDs = append(appliedIDs, resource.ID)
 					}
 				}
 			}
@@ -323,21 +326,8 @@ func (s *Store) ApplyCardDAVSyncPlanContext(
 				result.Removed++
 			}
 		}
-		for _, href := range appliedHrefs {
-			resource, err := s.findCardDAVResourceTx(ctx, tx, book.ID, href)
-			if err != nil {
-				return err
-			}
-			if resource.PersonID == nil {
-				continue
-			}
-			snapshot, err := s.loadPersonVCardSnapshotTx(ctx, tx, *resource.PersonID)
-			if err != nil {
-				return err
-			}
-			if _, err := tx.ExecContext(ctx, `UPDATE carddav_resources SET local_hash = ? WHERE id = ?`, snapshot.Fingerprint, resource.ID); err != nil {
-				return err
-			}
+		if err := s.refreshCardDAVLocalHashesTx(ctx, tx, appliedIDs); err != nil {
+			return err
 		}
 
 		if err := s.reconcileCardDAVParticipantBindingsTx(ctx, tx, false); err != nil {
@@ -395,6 +385,11 @@ func validateCardDAVSyncPlan(plan CardDAVSyncPlan) error {
 			return fmt.Errorf("%w: contradictory removal", ErrCardDAVInvalidPlan)
 		}
 	}
+	for _, href := range plan.SkippedHrefs {
+		if seen[href] || slices.Contains(plan.RemovedHrefs, href) {
+			return fmt.Errorf("%w: contradictory skip", ErrCardDAVInvalidPlan)
+		}
+	}
 	conflicts := make(map[string]bool, len(plan.Conflicts))
 	for _, capture := range plan.Conflicts {
 		if err := validateCardDAVConflictCapture(capture); err != nil {
@@ -436,8 +431,13 @@ func (s *Store) moveCardDAVResourceHrefTx(
 	} else if !errors.Is(err, ErrCardDAVResourceNotFound) {
 		return hashes, err
 	}
+	var siblings []int64
 	if resource.PersonID != nil {
 		snapshot, err := s.loadPersonVCardSnapshotTx(ctx, tx, *resource.PersonID)
+		if err != nil {
+			return hashes, err
+		}
+		siblings, err = s.cleanCardDAVPersonResourcesTx(ctx, tx, resource.ID, *resource.PersonID, snapshot.Fingerprint)
 		if err != nil {
 			return hashes, err
 		}
@@ -492,7 +492,7 @@ func (s *Store) moveCardDAVResourceHrefTx(
 		input.Href, bookID, input.PreviousHref); err != nil {
 		return hashes, fmt.Errorf("move CardDAV conflict href: %w", err)
 	}
-	return hashes, nil
+	return hashes, s.refreshCardDAVLocalHashesTx(ctx, tx, siblings)
 }
 
 func (s *Store) cardDAVResourceNeedsConflictTx(
@@ -770,6 +770,86 @@ func (s *Store) cardDAVImportedPersonPublishedTx(
 	return publication.Desired && publication.AddressBookID == bookID && publication.Href == resource.Href && publication.PendingOperation == "", nil
 }
 
+// Only carry forward baselines that matched before the profile changed.
+func (s *Store) cleanCardDAVResourcesTx(ctx context.Context, tx *loggedTx, excludeID int64, personIDs ...int64) ([]int64, error) {
+	var ids []int64
+	for _, personID := range personIDs {
+		clean, err := s.cleanCardDAVPersonResourcesTx(ctx, tx, excludeID, personID, "")
+		if err != nil {
+			return nil, err
+		}
+		ids = append(ids, clean...)
+	}
+	return ids, nil
+}
+
+func (s *Store) cleanCardDAVPersonResourcesTx(ctx context.Context, tx *loggedTx, excludeID, personID int64, fingerprint string) ([]int64, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT r.id, r.local_hash FROM carddav_resources r
+			WHERE r.person_id = ? AND r.id <> ?
+			AND NOT EXISTS (SELECT 1 FROM carddav_conflicts c WHERE c.address_book_id = r.address_book_id AND c.href = r.href AND c.status = 'unresolved')
+			AND NOT EXISTS (SELECT 1 FROM carddav_publications p WHERE p.person_id = r.person_id AND p.href = r.href AND p.address_book_id = r.address_book_id AND (? OR p.pending_operation IS NOT NULL))`,
+		personID, excludeID, excludeID == 0)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	type candidate struct {
+		id   int64
+		hash string
+	}
+	var candidates []candidate
+	for rows.Next() {
+		var card candidate
+		if err := rows.Scan(&card.id, &card.hash); err != nil {
+			return nil, err
+		}
+		candidates = append(candidates, card)
+	}
+	if err := rows.Err(); err != nil || len(candidates) == 0 {
+		return nil, err
+	}
+	if fingerprint == "" {
+		snapshot, err := s.loadPersonVCardSnapshotTx(ctx, tx, personID)
+		if err != nil {
+			return nil, err
+		}
+		fingerprint = snapshot.Fingerprint
+	}
+	var ids []int64
+	for _, card := range candidates {
+		if card.hash == fingerprint {
+			ids = append(ids, card.id)
+		}
+	}
+	return ids, nil
+}
+
+func (s *Store) refreshCardDAVLocalHashesTx(ctx context.Context, tx *loggedTx, ids []int64) error {
+	hashes := make(map[int64]string)
+	for _, id := range ids {
+		var personID sql.NullInt64
+		if err := tx.QueryRowContext(ctx, `SELECT person_id FROM carddav_resources WHERE id = ?`, id).Scan(&personID); err != nil {
+			return err
+		}
+		if !personID.Valid {
+			continue
+		}
+		hash, ok := hashes[personID.Int64]
+		if !ok {
+			snapshot, err := s.loadPersonVCardSnapshotTx(ctx, tx, personID.Int64)
+			if err != nil {
+				return err
+			}
+			hash = snapshot.Fingerprint
+			hashes[personID.Int64] = hash
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE carddav_resources SET local_hash = ? WHERE id = ?`, hash, id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (s *Store) applyCardDAVResourceTx(
 	ctx context.Context, tx *loggedTx, book CardDAVAddressBook,
 	input CardDAVRemoteResource, reconcileBinding bool, rebasedEnvelope *vcard.ResourceEnvelope,
@@ -837,6 +917,7 @@ func (s *Store) applyCardDAVResourceTx(
 			ownsDisplayName = true
 		}
 	}
+	var siblings []int64
 	semanticRemoteChanged := !created && current.RemoteSemanticHash != input.SemanticHash
 	if !created && (semanticRemoteChanged || rebasedEnvelope != nil) && current.MappingStatus == CardDAVMappingMapped && current.PersonID != nil {
 		shouldRebase := rebasedEnvelope != nil
@@ -848,6 +929,10 @@ func (s *Store) applyCardDAVResourceTx(
 			shouldRebase = shouldRebase || !hasUserOwnedState
 		}
 		if shouldRebase {
+			siblings, err = s.cleanCardDAVResourcesTx(ctx, tx, current.ID, *personID)
+			if err != nil {
+				return false, false, err
+			}
 			if rebasedEnvelope == nil {
 				envelope, _, err := s.prepareCardDAVEnvelopeTx(ctx, tx, book.ID, *personID, input)
 				if err != nil {
@@ -962,7 +1047,7 @@ func (s *Store) applyCardDAVResourceTx(
 			return false, false, err
 		}
 	}
-	return created, true, nil
+	return created, true, s.refreshCardDAVLocalHashesTx(ctx, tx, siblings)
 }
 
 // acceptCardDAVIdentityMatchCandidateContext records the explicit review
@@ -1488,7 +1573,10 @@ func (s *Store) addCardDAVImportedProjectionTx(
 				continue
 			}
 			property.RawValue = decoded
-			value, uri, err = vcard.ContactPointValue(incoming.RenderMetadata.StoredVersion, property)
+			value, uri, decodeErr = vcard.ContactPointValue(incoming.RenderMetadata.StoredVersion, property)
+			if decodeErr != nil {
+				continue
+			}
 		}
 		if err != nil {
 			return fmt.Errorf("decode CardDAV %s: %w", name, err)
@@ -1566,7 +1654,9 @@ func copyCardDAVNameParameters(property vcard.Property, input *PersonNameInput) 
 			}
 		}
 		value := strings.Join(values, ",")
-		if strings.TrimSpace(value) == "" {
+		// vCard 4 can encode a line break in a parameter; a typed field cannot
+		// hold one. The stored card still has it.
+		if strings.TrimSpace(value) == "" || strings.ContainsAny(value, "\r\n\x00") {
 			return nil
 		}
 		return &value

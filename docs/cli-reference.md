@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-22"
+last_edited: "2026-12-24"
 title: CLI Reference
 description: Complete command reference for all msgvault commands.
 ---
@@ -640,7 +640,9 @@ these checks, in order, and the first failure stops it:
    an archive-verified direct route to exactly one person, and that person's
    person-wide policy must be `send_allowed`. Group chats, chats with unbound
    members, stale route evidence, and `draft_only` people return
-   `draft_required` before Beeper is contacted.
+   `draft_required` before Beeper is contacted. So does a chat that was archived
+   after you approved the person, with reason `approval_predates_chat`: check
+   the chat, then approve the person again.
 6. Beeper still reports a direct chat for the same account, and the archived
    `--reply-to` message is unchanged. A chat that has become a group since the
    last sync returns `draft_required` with reason `chat_not_direct`.
@@ -710,7 +712,8 @@ never grant draft access or change the mailbox. The host policy applies per
 source. Any owner caller that can reach the daemon (using an API key, browser
 session, or keyless loopback) can create drafts on a granted source. A delegated
 caller using a restricted agent token also needs the target source and selected
-sender in the token's frozen grant; see [agent-token](#agent-token). Choosing a
+sender in the token's frozen grant, and `message.read`, because a reply shows the
+recipients and subject of its parent; see [agent-token](#agent-token). Choosing a
 `From` address only sets the local header and does not prove provider send-as
 permission. Draft creation never sends mail and never moves an IMAP cursor. A
 later sync reconciles the saved membership if the mailbox's UIDVALIDITY changes.
@@ -972,7 +975,8 @@ with `not_supported` for the owner and `not_permitted` for delegated tokens.
 The delegated refusal does not reveal whether the draft exists. Gmail reconciliation works through
 edit and delete retries instead.
 
-Delegated tokens with `draft.create` can create Gmail reply and compose drafts. For a Gmail
+Delegated tokens with `draft.create` can create Gmail compose drafts, and Gmail
+reply drafts when they also have `message.read`. For a Gmail
 or IMAP draft, delegated `draft-get` accepts `draft.create`, `draft.edit`, or
 `draft.delete`, while `draft-edit` requires `draft.edit` and `draft-delete`
 requires `draft.delete`. Every command requires the source's exact type and
@@ -985,8 +989,10 @@ A grant with only `draft.delete` receives lifecycle metadata, including the
 revision, from get and delete responses. Those responses omit `content`,
 `raw_mime`, and `candidate_content` in both JSON and human-readable output,
 including for pending and refused deletes. A matching `draft.create` or
-`draft.edit` grant permits content reads, while delegated recovery still returns
-metadata only.
+`draft.edit` grant permits content reads, except that a draft with verification
+content returns only metadata without `verification.read` and cannot be edited.
+Delegated recovery
+always returns metadata only.
 
 A missing command permission returns HTTP 400 `command_not_allowed`. If a
 permitted command targets another source or an unknown draft ID, it returns
@@ -2992,6 +2998,23 @@ forwarded emails as well as iTIP messages using the `REPLY`, `REFRESH`,
 email and logs a warning. Attendee RSVPs come from the invitation snapshot,
 while Google Calendar sync supplies provider-reported RSVPs.
 
+Only the organizer's own email can add or change an event: the `From` address
+must match the invitation's `ORGANIZER`. Otherwise, anyone who can email you
+could change your meetings. An invitation that a booking or ticket service sends
+for the host, or one without an organizer, stays in your archive as email but
+doesn't appear in `calendar events`. To add it, save its calendar attachment,
+then run [`import-ics`](#import-ics) on that file. Repeat this for each update,
+with the same `--identifier`. If the event is cancelled, import the file from the
+cancellation email the same way.
+
+An email that failed your mail server's sender check (DMARC) can add a new event,
+because forwarding can break that check. It can't change or cancel an event you
+already have, or one date of a repeating event.
+
+For each invitation these rules skip, msgvault logs `calendar invite ignored`
+with the email's message ID and the reason. Read the log with
+[`msgvault logs`](#logs).
+
 An invitation, its updates, and its cancellation share one event. Each
 contributing email keeps its full MIME and attachments, and the event survives
 if you delete any of them. Invalid calendar parts leave the email intact and log
@@ -3145,9 +3168,12 @@ error that the import succeeded. Follow the cache error's
 
 The importer also handles Apple Mail's `N.partial.emlx` files, whose attachments
 live outside the MIME payload in a sibling `Attachments/N/` directory. It
-restores cached attachments directly inside the message's outer multipart, up to
-the message size limit. Attachments inside nested parts, such as some forwarded
-messages, are not restored, and attachments without a cached file stay absent.
+restores cached attachments at any depth in multipart messages, up to the
+message size limit. Files inside an email attached to a message are restored into
+the archived message, but they aren't listed or searchable on their own. The
+summary counts empty placeholders as the importer processes each file it reads
+this run. It excludes skipped files. Another copy of the same message may fill a
+placeholder later in the run.
 An unreadable cached file or directory counts as an error and leaves the `.emlx`
 file to retry on the next import. Re-importing a partial message adds newly
 cached attachments to the existing message without creating a duplicate, and
@@ -4017,6 +4043,7 @@ msgvault search <query> [flags]
 | Flag | Description |
 |---|---|
 | `-n`, `--limit N` | Maximum number of results (default: 50) |
+| `--group-by conversation` | Show one row per matching conversation, including the excerpt. Requires `--mode fts`. |
 | `--offset N` | Skip first N results (only valid for `--mode fts`) |
 | `--json` | Output results as JSON |
 | `--account` | Limit results to a specific account |
@@ -4029,6 +4056,12 @@ msgvault search <query> [flags]
 | `--explain` | Include per-signal scores (RRF, BM25, vector) in the output. Only applies to `--mode vector` and `--mode hybrid`. |
 | `--snippet` | Add a bounded match-context column. |
 | `--sort date` | Display the retrieved vector/hybrid page newest first; requires `--mode vector` or `--mode hybrid`. |
+
+On newer `main` builds, `--group-by conversation` makes `--limit` and
+`--offset` count conversations. JSON adds `newest_at`, `message_count`,
+`participants` and, when available, `conversation_title` to the best matching
+message. A chat can have a title even when its `subject` is empty. See
+[Find conversations](usage/searching.md#find-conversations) for an example.
 
 Both `search` and `stats` reject an explicitly empty collection with
 `empty_scope` for owners and agents.
@@ -5643,12 +5676,20 @@ daemon even when a remote is configured.
 
 ```bash
 msgvault collection create <name> --accounts <account1,account2,...>
-msgvault collection list
-msgvault collection show <name>
+msgvault collection list [--json]
+msgvault collection show <name> [--json]
+msgvault collection rename <name> <new-name>
 msgvault collection add <name> --accounts <account1,account2,...>
 msgvault collection remove <name> --accounts <account1,account2,...>
 msgvault collection delete <name>
 ```
+
+Renaming keeps the collection's ID, description, members, and creation time.
+Choose an unused name. You can't rename the automatic `All` collection or use
+`All` as the new name. Update scripts that refer to the old name.
+
+With `--json`, `list` returns an array and `show` returns a single object.
+Both include source IDs, member details, and message counts.
 
 Deleting a collection leaves its sources and messages intact.
 
@@ -6828,6 +6869,13 @@ msgvault show <id> --body-only --strip-quoted
 | `--body-only` | Print plain body text without metadata or borders; fall back to the stored snippet. |
 | `--strip-quoted` | Remove quoted reply history and conventional signatures; preserve complete URLs and uncertain wrapped headers. |
 
+When a message has earlier raw payloads, **Earlier versions** lists the
+replacement time and format of each, oldest first. JSON includes these as
+`replaced_at` and `raw_format` in `raw_versions` only when history exists.
+The [archive](architecture/storage.md#archive-database) keeps these
+bytes without a retention cap, but you cannot view them yet. A bulk format
+conversion that changes decoded bytes saves one copy per converted message.
+
 Default output prints the full message. `--strip-quoted` is a display-only
 heuristic that never alters the archive: it strips `>` lines, complete
 single-line dated `On ... wrote:` headers before quoted lines, and `-- `
@@ -6840,6 +6888,11 @@ On newer `main` builds, text output (including `--body-only`) shows
 `[attachment]` for each inline U+FFFC marker in iMessages with attachments.
 For iMessage, SMS, or MMS imports with attachments but no text, it shows `[attachment]` once.
 JSON keeps the stored body.
+
+For a reply, text output shows an `In reply to` line with the parent message's
+ID, and JSON output includes it as `reply_to_message_id`. Both are left out when
+no parent is linked or the parent is not visible; see
+[message details](api-server.md#get-apiv1messagesid).
 
 JSON output includes `web_url` when the selected daemon can provide a browser
 link. JSON output also includes the best-effort `hidden_text_present` flag. A
@@ -7053,6 +7106,17 @@ original source rather than transferring resume state, destination re-anchor
 markers stay unchanged, and the retired source can no longer sync or accept
 imports.
 
+A merge ends every [agent token](#agent-token) that would gain messages from it,
+such as a token for the destination that does not also cover the original source.
+The dry run and the report list the labels of these tokens. Issue a new token if
+the agent may read the merged messages.
+
+The merge doesn't update [Saved Views](api-server.md#saved-views). Afterward, a
+view that selects the original account (`source:<id>`) shows a count of 0 for it.
+So does one that selects the original account's copy of a room both accounts
+held (`conversation:<id>`). Edit the view to select the destination's IDs. Other
+rooms keep their IDs.
+
 Retrying a committed merge into the same destination returns the saved report,
 while retrying into a different destination fails. A later Beeper history
 backfill may fetch a new live copy of a namespaced historical message; those
@@ -7169,7 +7233,8 @@ Review the staged batch with `msgvault show-deletion <batch-id>`, then run
 
 ## list-deletions
 
-List pending and recent deletion batches.
+List pending and recent deletion batches. A batch with failed messages shows as
+`partly failed` or `failed`, with the number deleted and failed.
 
 ```bash
 msgvault list-deletions
@@ -7189,8 +7254,8 @@ msgvault show-deletion <batch-id>
 
 ## cancel-deletion
 
-Cancel pending or in-progress deletion batches. Run it without a batch ID to
-list available batches.
+Cancel pending, in-progress, or failed deletion batches. Messages already deleted
+at the source stay deleted. Run it without a batch ID to list available batches.
 
 ```bash
 msgvault cancel-deletion [batch-id]
@@ -7199,7 +7264,7 @@ msgvault cancel-deletion --all
 
 | Flag | Description |
 |---|---|
-| `--all` | Cancel all pending and in-progress batches |
+| `--all` | Cancel all pending, in-progress, and failed batches |
 
 ---
 
@@ -7215,6 +7280,12 @@ on the provider; see [deletion behavior](usage/deletion.md).
 ```bash
 msgvault delete-staged [batch-id] [flags]
 ```
+
+Without a batch ID, the command runs pending and in-progress batches. If there
+are none, it retries batches with failed messages. Pass a batch ID to retry that
+batch at any time. A retry covers only the failed messages and must use the same
+mode, so add `--permanent` if the first run used it. The command exits non-zero
+and prints the retry command if any message could not be deleted.
 
 | Flag | Description |
 |---|---|
@@ -7356,16 +7427,17 @@ Repeat `--source-type` or `--identifier` to narrow which sources run; requesting
 a type with no re-derivation pass and no matching source in the archive returns
 an error. Sources with stored MIME (including custom email labels such as
 `outlook`) rebuild body text, HTML, body-derived snippets, and search while
-keeping provider snippets. Beeper and Discord sources also recompute their
-provider-derived text and metadata, and any email stored under those labels
-repairs from its MIME like other sources. Every source also derives pending
-account attribution for email and calendar rows so `received:` and `account:`
-find them, and indexes pending `Message-ID`, `In-Reply-To`, `References`, and
-attached-original identifiers read by [`family show`](#family-show). Missing or
-unreadable payloads are marked incomplete and do not block later messages.
-Because source syncs and imports run this work first, use `repair-derived` for
-on-demand repairs, file imports you do not run again, or retrying an interrupted
-pass.
+keeping provider snippets. Events from calendar files, CalDAV, and emailed
+invitations rebuild their searchable text, including guest names. Beeper and
+Discord sources also recompute their provider-derived text and metadata, and any
+email stored under those labels repairs from its MIME like other sources. Every
+source also derives pending account attribution for email and calendar rows so
+`received:` and `account:` find them, and indexes pending `Message-ID`,
+`In-Reply-To`, `References`, and attached-original identifiers read by
+[`family show`](#family-show). Missing or unreadable payloads are marked incomplete and
+do not block later messages. Because source syncs and imports run this work
+first, use `repair-derived` for on-demand repairs, file imports you do not run
+again, or retrying an interrupted pass.
 
 To restore missing nonempty MIME attachments for a single Gmail message from
 stored raw MIME without contacting Gmail, run:
@@ -7840,7 +7912,7 @@ msgvault --agent-url https://archive.example.test \
 | Permission | Granted reads |
 |---|---|
 | `search.read` | Keyword search with snippets and body-match excerpts, metadata lists, fast search, aggregate counts, domain search, and the message change feed (`GET /api/v1/messages/changes` / MCP `list_changes`) |
-| `message.read` | Message bodies and metadata, containing threads, transactional email records (`get_message_records`), meeting records (`get_meeting_record`), and meeting link suggestions (`suggest_meeting_links`) |
+| `message.read` | Message bodies and metadata, containing threads, transactional email records (`get_message_records`), meeting records (`get_meeting_record`), and meeting link suggestions (`suggest_meeting_links`). Reading a calendar event as a message, or a thread that holds one, also needs `calendar.event.read` |
 | `attachment.read` | Attachment metadata and stored bytes; message access alone does not grant bytes |
 | `stats.read` | Statistics within the granted sources; global database size is omitted |
 | `calendar.event.read` | Archived calendar events within granted calendar sources (`GET /api/v1/calendar/events` / MCP `list_calendar_events`), plus provider-derived event details in delegated calendar plans and write receipts |
@@ -7912,7 +7984,7 @@ msgvault agent-token issue --label <name> \
 | Flag | Description |
 |---|---|
 | `--label <name>` | (required) Human-readable name for the grant |
-| `--permissions <perms>` | Comma-separated permissions: `search.read`, `message.read`, `attachment.read`, `stats.read`, `message.archive` for [archive and unarchive](#archive-and-unarchive), and the `verification.read` reveal modifier (see [scoped archive reads](#scoped-archive-reads)); `calendar.read` for availability, `calendar.event.read` for archived calendar events (`GET /api/v1/calendar/events` and MCP `list_calendar_events`) and provider-derived event details in delegated plans and write receipts, `calendar.write` for calendar mutations, and additional `calendar.invite` for guest changes; `draft.create` for `draft-reply`, `draft-compose`, and `draft-get`; `draft.edit` for `draft-get`, `draft-edit`, and `draft-recover`; `draft.delete` for `draft-get`, `draft-delete`, and `draft-recover` (see [managed drafts](#draft-get-draft-edit-draft-delete-and-draft-recover)) |
+| `--permissions <perms>` | Comma-separated permissions: `search.read`, `message.read`, `attachment.read`, `stats.read`, `message.archive` for [archive and unarchive](#archive-and-unarchive), and the `verification.read` reveal modifier (see [scoped archive reads](#scoped-archive-reads)); `calendar.read` for availability, `calendar.event.read` for archived calendar events (`GET /api/v1/calendar/events` and MCP `list_calendar_events`) and provider-derived event details in delegated plans and write receipts, `calendar.write` for calendar mutations, and additional `calendar.invite` for guest changes; `draft.create` for `draft-compose` and `draft-get`, and together with `message.read` for `draft-reply`; `draft.edit` for `draft-get`, `draft-edit`, and `draft-recover`; `draft.delete` for `draft-get`, `draft-delete`, and `draft-recover` (see [managed drafts](#draft-get-draft-edit-draft-delete-and-draft-recover)) |
 | `--source-ids <ids>` | Comma-separated source IDs that the permissions apply to |
 | `--expires <expiry>` | Optional future RFC3339 timestamp or positive duration such as `24h`; the CLI clock converts a duration to absolute expiry |
 | `--sender <source-id>=<address>` | Restrict a source to one confirmed sender identity; repeat for multiple choices |

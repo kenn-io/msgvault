@@ -66,6 +66,7 @@ func TestImportDiscordPackageRejectsRemoteClientFiles(t *testing.T) {
 }
 
 func TestImportDiscordPackagePartialFailureReport(t *testing.T) {
+	useRealCacheRebuild(t)
 	require := require.New(t)
 	assert := assert.New(t)
 	cfg := lifecycleTestConfig(t.TempDir())

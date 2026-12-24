@@ -657,6 +657,8 @@ func TestRunServeDuckDBReportsInitializingWithoutSQLFallback(t *testing.T) {
 		"startup already owns cache recovery")
 	_ = resp.Body.Close()
 
+	// The server waits 5 seconds for a connection that was opened but not used.
+	healthClient.CloseIdleConnections()
 	cancel()
 	select {
 	case err := <-errCh:
@@ -736,6 +738,8 @@ func TestRunServeAutoSwitchesToDuckDBAfterBackgroundBuild(t *testing.T) {
 		return readAnalyticsMode() == api.AnalyticsModeDuckDB
 	}, serveLifecycleTestTimeout, 25*time.Millisecond, "auto mode should switch to DuckDB after cache build")
 
+	// The server waits 5 seconds for a connection that was opened but not used.
+	healthClient.CloseIdleConnections()
 	cancel()
 	select {
 	case err := <-errCh:

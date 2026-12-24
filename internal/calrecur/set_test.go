@@ -2,6 +2,7 @@ package calrecur
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -535,4 +536,30 @@ func TestIterUntilBoundsIteration(t *testing.T) {
 		return true
 	}))
 	assertions.Equal([]string{"20270302T170000Z"}, got)
+}
+
+func TestParseSetRejectsRulesThatCannotBeIterated(t *testing.T) {
+	for name, line := range map[string]string{
+		"monthly interval overflows": "RRULE:FREQ=MONTHLY;INTERVAL=9223372036854775807;COUNT=5",
+		"weekly interval overflows":  "RRULE:FREQ=WEEKLY;INTERVAL=2000000000000000000;COUNT=5",
+		"daily interval is too long": "RRULE:FREQ=DAILY;INTERVAL=5000000;COUNT=5",
+		"selector list is too long":  "RRULE:FREQ=DAILY;COUNT=5;BYDAY=" + strings.Repeat("MO,", 2000) + "MO",
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := ParseSet(instant(t, "2027-03-01T17:00:00Z"), false, "", time.UTC, []string{line})
+			require.ErrorIs(t, err, ErrUnsupportedRecurrence)
+			assert.Less(t, len(err.Error()), 500, "the error must not repeat an oversized rule")
+		})
+	}
+}
+
+func TestParseSetKeepsLongIntervals(t *testing.T) {
+	s, err := ParseSet(instant(t, "2027-03-01T17:00:00Z"), false, "", time.UTC, []string{"RRULE:FREQ=DAILY;INTERVAL=3650;COUNT=2"})
+	require.NoError(t, err)
+	var got []string
+	require.NoError(t, testIter(t.Context(), s, instant(t, "2040-01-01T00:00:00Z"), 100, func(i instance) bool {
+		got = append(got, i.Identity.Key())
+		return true
+	}))
+	assert.Len(t, got, 2)
 }

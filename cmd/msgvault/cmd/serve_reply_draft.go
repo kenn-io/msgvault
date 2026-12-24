@@ -372,6 +372,9 @@ func (a *storeAPIAdapter) resolveDraftTarget(
 			if err != nil || !allowed {
 				return draftReplyTarget{}, "", nil, draftReplyNotPermitted(errors.New("parent source is not available"))
 			}
+			if err := a.authorizeDelegatedDraftParent(ctx, grant, *parentID); err != nil {
+				return draftReplyTarget{}, "", nil, err
+			}
 		}
 	}
 
@@ -557,6 +560,38 @@ func authorizeDelegatedDraftSource(grant *agentgrant.Grant, source *store.Source
 		return agentgrant.SourceRef{}, draftReplyNotPermitted(fmt.Errorf("source %d is not in grant %s", source.ID, grant.ID))
 	}
 	return selected, nil
+}
+
+// authorizeDelegatedDraftParent checks that the agent may read the message it
+// replies to, because the reply shows it the recipients and the subject.
+func (a *storeAPIAdapter) authorizeDelegatedDraftParent(ctx context.Context, grant *agentgrant.Grant, parentID int64) error {
+	if !grant.HasPermission(agentgrant.PermissionMessageRead) {
+		return draftReplyNotPermitted(errors.New("a reply shows the recipients and subject of the message, which needs message.read"))
+	}
+	if grant.HasPermission(agentgrant.PermissionVerificationRead) {
+		return nil
+	}
+	parent := []store.APIMessage{{ID: parentID}}
+	if err := a.store.PopulateMessageBodiesContext(ctx, parent); err != nil {
+		return draftReplyNotPermitted(errors.New("parent content classification is unavailable"))
+	}
+	if parent[0].BodyText == "" && parent[0].BodyHTML == "" {
+		// Reading the message would take the body from the original email.
+		raw, err := a.store.GetMessageRawContext(ctx, parentID)
+		if err == nil {
+			var parsed *mime.Message
+			if parsed, err = mime.Parse(raw); err == nil {
+				parent[0].BodyText, parent[0].BodyHTML = parsed.BodyText, parsed.BodyHTML
+			}
+		}
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return draftReplyNotPermitted(errors.New("parent content classification is unavailable"))
+		}
+	}
+	if api.HasVerificationContent(parent[0]) {
+		return draftReplyNotPermitted(errors.New("the message has verification content, which needs verification.read"))
+	}
+	return nil
 }
 
 func validateComposedDraftMetadata(draft imaplib.ReplyDraft) (string, error) {

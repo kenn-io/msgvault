@@ -142,7 +142,7 @@ func exportAttachmentBinaryStream(r io.Reader) error {
 		return err
 	}
 
-	fmt.Fprintf(os.Stderr, "Exported attachment to: %s (%d bytes)\n", outputPath, n)
+	reportExportedAttachment(outputPath, n)
 	return nil
 }
 
@@ -170,8 +170,17 @@ func exportAttachmentBinaryDownload(body io.ReadCloser) (err error) {
 		return err
 	}
 
-	fmt.Fprintf(os.Stderr, "Exported attachment to: %s (%d bytes)\n", outputPath, n)
+	reportExportedAttachment(outputPath, n)
 	return nil
+}
+
+// reportExportedAttachment marks the saved file as downloaded, so the operating
+// system checks it before opening it, and tells the user where it is.
+func reportExportedAttachment(outputPath string, size int64) {
+	if err := export.MarkUntrusted(outputPath); err != nil {
+		fmt.Fprintf(os.Stderr, "Warning: %s\n", export.UnmarkedWarning(filepath.Base(outputPath), err))
+	}
+	fmt.Fprintf(os.Stderr, "Exported attachment to: %s (%d bytes)\n", outputPath, size)
 }
 
 func writeAttachmentStreamToFile(outputPath string, r io.Reader) (int64, error) {

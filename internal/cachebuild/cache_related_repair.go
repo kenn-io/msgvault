@@ -51,7 +51,7 @@ func refreshRelatedCacheStats(ctx context.Context, db sqlRunner, state *query.Ca
 		}
 	}
 	if kinds.attachments {
-		statement := `SELECT coalesce(sum(try_cast(a.size AS BIGINT)), 0)
+		statement := `SELECT ` + identityindex.SaturatedSumSQL("try_cast(a.size AS BIGINT)") + `
 			FROM sqlite_db.attachments a JOIN sqlite_db.messages m ON m.id = a.message_id
 			WHERE m.id <= ? AND ` + exportableMessageWhere("m") + " AND " + cacheFullMessageWhere("m")
 		if err := db.QueryRowContext(ctx, statement, state.LastMessageID).

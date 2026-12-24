@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/text/cases"
 
@@ -49,6 +51,7 @@ type ExportStats struct {
 	// can hold; each also has an entry in Errors.
 	Skipped     int
 	Errors      []string
+	Warnings    []string // the ZIP was written but could not be marked as downloaded
 	ZipPath     string
 	WriteError  bool // true if a write error occurred
 	RemoveError bool // true if the incomplete ZIP could not be removed
@@ -122,6 +125,9 @@ func AttachmentsWithOpener(zipFilename string, attachments []query.AttachmentInf
 		return stats
 	}
 
+	if err := MarkUntrusted(zipFilename); err != nil {
+		stats.Warnings = append(stats.Warnings, UnmarkedWarning(filepath.Base(zipFilename), err))
+	}
 	stats.ZipPath = zipFilename
 	if absolutePath, err := filepath.Abs(zipFilename); err == nil {
 		stats.ZipPath = absolutePath
@@ -154,6 +160,9 @@ func FormatExportResult(stats ExportStats) string {
 		stats.Count, FormatBytesLong(stats.Size), stats.ZipPath)
 	if len(stats.Errors) > 0 {
 		result += "\n\nErrors:\n" + strings.Join(stats.Errors, "\n")
+	}
+	if len(stats.Warnings) > 0 {
+		result += "\n\nWarnings:\n" + strings.Join(stats.Warnings, "\n")
 	}
 	return result
 }
@@ -196,11 +205,25 @@ func addAttachmentToZip(zw *zip.Writer, open AttachmentOpener, att query.Attachm
 	return n, nil
 }
 
-func resolveUniqueFilename(original, contentHash string, usedNames map[string]int) string {
-	filename := SanitizeFilename(filepath.Base(original))
+// AttachmentFilename returns a name for writing an attachment into a directory,
+// or its content hash when the original name cannot be used. It shortens a name
+// that is too long for most file systems, keeping its extension. A leading dot
+// becomes an underscore: the sender picks the name, and a hidden file such as
+// .zshenv or .npmrc can change how other programs run. Different names can
+// become the same, so the caller must resolve conflicts.
+func AttachmentFilename(original, contentHash string) string {
+	filename := shortenFilename(SanitizeFilename(filepath.Base(original)))
 	if filename == "" || filename == "." || filename == ".." || !filepath.IsLocal(filename) {
-		filename = contentHash
+		return contentHash
 	}
+	if rest, hidden := strings.CutPrefix(filename, "."); hidden {
+		return "_" + rest
+	}
+	return filename
+}
+
+func resolveUniqueFilename(original, contentHash string, usedNames map[string]int) string {
+	filename := AttachmentFilename(original, contentHash)
 
 	// Key by case-folded name so entries that differ only in case do not
 	// replace each other when extracted on a case-insensitive volume.
@@ -225,18 +248,37 @@ func resolveUniqueFilename(original, contentHash string, usedNames map[string]in
 	}
 }
 
-// SanitizeFilename removes or replaces characters that are invalid in filenames.
+// SanitizeFilename replaces characters that are invalid in filenames, and
+// control and text-direction characters, which can make a file manager show a
+// different extension from the real one.
 func SanitizeFilename(s string) string {
-	var result []rune
-	for _, r := range s {
-		switch r {
-		case '/', '\\', ':', '*', '?', '"', '<', '>', '|', '\n', '\r', '\t':
-			result = append(result, '_')
-		default:
-			result = append(result, r)
+	return strings.Map(func(r rune) rune {
+		if strings.ContainsRune(`/\:*?"<>|`, r) || unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) {
+			return '_'
 		}
+		return r
+	}, s)
+}
+
+// maxAttachmentNameBytes leaves room below the usual 255-byte limit for the
+// numeric suffix that resolves a conflict.
+const maxAttachmentNameBytes = 240
+
+// shortenFilename shortens a name that is too long for most file systems, and
+// keeps its extension.
+func shortenFilename(name string) string {
+	if len(name) <= maxAttachmentNameBytes {
+		return name
 	}
-	return string(result)
+	ext := filepath.Ext(name)
+	if len(ext) > 20 {
+		ext = "" // a dot inside the text, not a file type
+	}
+	end := maxAttachmentNameBytes - len(ext)
+	for !utf8.RuneStart(name[end]) {
+		end--
+	}
+	return name[:end] + ext
 }
 
 // StoragePath returns the content-addressed file path for an attachment:
@@ -269,6 +311,14 @@ type DirExportResult struct {
 	// write; each also has an entry in Errors.
 	Skipped int
 	Errors  []string
+	// Warnings lists files that were written but could not be marked as
+	// downloaded, for example on a filesystem without extended attributes.
+	Warnings []string
+}
+
+// UnmarkedWarning describes a file that was saved but could not be marked as downloaded.
+func UnmarkedWarning(name string, err error) string {
+	return fmt.Sprintf("%s: could not mark the file as downloaded: %v", name, err)
 }
 
 // TotalSize returns the sum of all exported file sizes.
@@ -303,6 +353,9 @@ func AttachmentsToDirWithOpener(outputDir string, attachments []query.Attachment
 		if err != nil {
 			result.Errors = append(result.Errors, fmt.Sprintf("%s: %v", att.Filename, err))
 			continue
+		}
+		if err := MarkUntrusted(exported.Path); err != nil {
+			result.Warnings = append(result.Warnings, UnmarkedWarning(filepath.Base(exported.Path), err))
 		}
 		result.Files = append(result.Files, exported)
 	}

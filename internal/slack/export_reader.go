@@ -320,7 +320,7 @@ func (e *slackdumpExport) readJSON(filename string, destination any, required bo
 		}
 		return false, e.pathError(filename, err)
 	}
-	if err := json.Unmarshal(content, destination); err != nil {
+	if err := json.Unmarshal(repairJSONText(content), destination); err != nil {
 		return true, e.pathError(filename, err)
 	}
 	return true, nil

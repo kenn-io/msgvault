@@ -218,6 +218,7 @@ func TestBuildCacheInternalModesAreMutuallyExclusive(t *testing.T) {
 }
 
 func TestRebuildCacheAfterWriteReturnsError(t *testing.T) {
+	useRealCacheRebuild(t)
 	cfg := testConfigValue()
 
 	require := require.New(t)
@@ -244,6 +245,7 @@ func TestRebuildCacheAfterWriteReturnsError(t *testing.T) {
 // Import commands refresh the cache with their own context after Ctrl-C.
 // Rows the import already committed must still reach the cache.
 func TestRebuildCacheAfterWriteRefreshesWithCancelledContext(t *testing.T) {
+	useRealCacheRebuild(t)
 	cfg := testConfigValue()
 
 	require := require.New(t)
@@ -288,6 +290,7 @@ func TestRebuildCacheAfterWriteRefreshesWithCancelledContext(t *testing.T) {
 }
 
 func TestRebuildCacheAfterDerivedRepairRefreshesCurrentCache(t *testing.T) {
+	useRealCacheRebuild(t)
 	cfg := testConfigValue()
 
 	require := require.New(t)
@@ -418,6 +421,7 @@ func TestRebuildCacheAfterDerivedRepairRefreshesCurrentCache(t *testing.T) {
 }
 
 func TestRebuildCacheAfterMixedBeeperMetadataRefreshRebuildsExistingRows(t *testing.T) {
+	useRealCacheRebuild(t)
 	cfg := testConfigValue()
 
 	require := require.New(t)

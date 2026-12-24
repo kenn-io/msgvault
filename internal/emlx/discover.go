@@ -360,7 +360,7 @@ func isDigitDir(name string) bool {
 }
 
 func isEmlxFile(name string) bool {
-	return strings.HasSuffix(strings.ToLower(name), ".emlx")
+	return !isFinderMetadata(name) && strings.HasSuffix(strings.ToLower(name), ".emlx")
 }
 
 // IsPartial reports whether name (or path) is a *.partial.emlx file.

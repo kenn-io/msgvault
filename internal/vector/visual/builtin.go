@@ -85,8 +85,13 @@ func (p *BuiltinProvider) PolicyFingerprint() string { return p.fingerprint }
 func (p *BuiltinProvider) AuthorizedCapabilities() []string {
 	return []string{voyage.CapabilityImageJPEG, voyage.CapabilityImagePNG, voyage.CapabilityImageWebP}
 }
+
+// maxBuiltinImageAxis is the longest side a JPEG can have. Scaling uses memory for every
+// source row and column, so an image one pixel wide needs gigabytes within MaxPixels alone.
+const maxBuiltinImageAxis = 65_535
+
 func (p *BuiltinProvider) VisualPolicy() MediaPolicy {
-	return MediaPolicy{MaxBytes: 20 << 20, MaxPixels: 64_000_000, IncludeImages: true, AuthorizedCapabilities: p.AuthorizedCapabilities()}
+	return MediaPolicy{MaxBytes: 20 << 20, MaxPixels: 64_000_000, MaxImageAxis: maxBuiltinImageAxis, IncludeImages: true, AuthorizedCapabilities: p.AuthorizedCapabilities()}
 }
 func builtinJPEG(input *MediaInput) (*MediaInput, error) {
 	img, err := imaging.Decode(bytes.NewReader(input.Bytes), imaging.AutoOrientation(true))

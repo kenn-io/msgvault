@@ -52,6 +52,15 @@ func TestSearchOperatorsPreserveResults(t *testing.T) {
 	for i, address := range []string{" chat@example.org ", "chat@example.org.uk"} {
 		requirements.NoError(f.Store.ReplaceMessageRecipientSetContext(t.Context(), ids[25+i], store.RecipientSet{Type: "to", ParticipantIDs: []int64{chat}, EmailAddresses: []string{address}}))
 	}
+	zoe := f.EnsureParticipant("test@bücher.example", "Zoë", "bücher.example")
+	requirements.NoError(f.Store.ReplaceMessageRecipients(ids[12], "from", []int64{zoe}, nil))
+	requirements.NoError(f.Store.ReplaceMessageRecipientSetContext(t.Context(), ids[12], store.RecipientSet{Type: "to", ParticipantIDs: []int64{chat}, EmailAddresses: []string{"chat@bücher.example"}}))
+	accent := f.EnsureLabels(map[string]string{"office": "Büro"}, "user")
+	requirements.NoError(f.Store.AddMessageLabels(t.Context(), ids[12], []int64{accent["office"]}))
+	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET subject='Café が 각' WHERE id=?`), ids[12])
+	requirements.NoError(err)
+	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`INSERT INTO attachments(message_id,storage_path,content_hash,filename) VALUES (?, '', 'hash', 'Résumé.pdf')`), ids[12])
+	requirements.NoError(err)
 	except := func(skip ...int64) []int64 {
 		return slices.DeleteFunc(slices.Clone(ids), func(id int64) bool { return slices.Contains(skip, id) })
 	}
@@ -65,6 +74,18 @@ func TestSearchOperatorsPreserveResults(t *testing.T) {
 		{"to:phon", []int64{ids[22]}},
 		{"smaller:2K to:phone@stored.test", []int64{ids[22]}},
 		{"-to:phone@stored.test", except(ids[22])},
+		{"subject:か", nil},
+		{"subject:가", nil},
+		{"from:zoe", []int64{ids[12]}},
+		{"-from:zoe", except(ids[12])},
+		{"-subject:cafe", except(ids[12])},
+		{"filename:resume", []int64{ids[12]}},
+		{"-filename:resume", except(ids[12])},
+		{"label:buro", []int64{ids[12]}},
+		{"-label:buro", except(ids[12])},
+		{"from:@bucher.example", []int64{}},
+		{"to:@bücher.example", []int64{ids[12]}},
+		{"to:@bucher.example", []int64{}},
 		{"from:alex", []int64{ids[4], ids[11]}},
 		{"from:álvaro", []int64{ids[10]}},
 		{"from:alice", []int64{ids[0]}},

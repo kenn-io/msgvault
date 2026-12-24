@@ -31,6 +31,12 @@ describe('explore labels', () => {
     expect(filterValueLabel('source', 'unattributed:7')).toBe('unattributed:7');
   });
 
+  it('names each entry of a saved conversation scope', () => {
+    expect(filterDimensionLabel('conversation_scope')).toBe('Sources or conversations');
+    expect(filterValueLabel('conversation_scope', 'source:2')).toBe('Source 2');
+    expect(filterValueLabel('conversation_scope', 'conversation:812')).toBe('Conversation 812');
+  });
+
   it('labels every filter dimension the API defines', () => {
     for (const dimension of Object.values(FilterDimensions)) {
       const label = filterDimensionLabel(dimension);

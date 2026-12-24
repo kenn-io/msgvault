@@ -805,7 +805,7 @@ func TestDownloadAttachmentDefaultsToPrivateDataDirectory(t *testing.T) {
 	result, ok := msg.(ExportResultMsg)
 	require.True(ok, "expected ExportResultMsg, got %T", msg)
 	require.NoError(result.Err)
-	downloadPath := filepath.Join(dataDir, "exports", ".zshenv")
+	downloadPath := filepath.Join(dataDir, "exports", "_zshenv")
 	assert.Contains(result.Result, downloadPath)
 	assert.FileExists(downloadPath)
 	if runtime.GOOS != "windows" {

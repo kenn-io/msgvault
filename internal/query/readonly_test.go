@@ -53,6 +53,9 @@ func TestEnsureReadOnly(t *testing.T) {
 		{"explain select", "EXPLAIN SELECT 1", true},
 		{"explain with", "EXPLAIN WITH t AS (SELECT 1) SELECT * FROM t", true},
 		{"explain analyze select rejected", "EXPLAIN ANALYZE SELECT 1", false},
+		{"explain analyse rejected", "EXPLAIN ANALYSE SELECT 1", false},
+		{"explain analyze option rejected", "EXPLAIN (ANALYZE, FORMAT json) SELECT 1", false},
+		{"explain analyze after nested comment", "EXPLAIN /* /* */ SELECT */ ANALYZE COPY (SELECT 1) TO 'x'", false},
 		{"explain delete rejected", "EXPLAIN DELETE FROM messages", false},
 
 		// Semicolons and keywords inside string literals must not matter.
@@ -63,6 +66,13 @@ func TestEnsureReadOnly(t *testing.T) {
 		{"keyword in quoted identifier", `SELECT 1 AS "delete"`, true},
 		{"semicolon in dollar quote", "SELECT $$a;b$$", true},
 		{"tagged dollar quote", "SELECT $tag$ DROP TABLE x; $tag$", true},
+
+		// Text that hides a second statement.
+		{"carriage return ends line comment", "SELECT 1 --\r; COPY (SELECT 1) TO 'x'", false},
+		{"backslash in escape string", `SELECT E'\''; COPY (SELECT 1) TO 'x' --'`, false},
+		{"backslash in plain string", `SELECT '\'`, true},
+		{"nested block comment", "SELECT 1 /* /* */ ; */ + 1", true},
+		{"dollar inside identifier", "SELECT 1 AS a$b$; COPY (SELECT 1) TO 'x'", false},
 
 		// Multi-statement input is rejected regardless of statement kind.
 		{"two selects", "SELECT 1; SELECT 2", false},

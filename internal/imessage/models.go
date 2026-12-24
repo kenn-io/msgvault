@@ -17,6 +17,7 @@ type messageRow struct {
 	AssocGUID       *string
 	AssocType       *int64
 	AssocEmoji      *string
+	OriginatorGUID  string
 	ROWID           int64
 	GUID            string
 	Text            *string // nullable - some messages only have attributedBody

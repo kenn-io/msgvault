@@ -106,6 +106,31 @@ func TestInitSchemaUnlessCurrentPostgreSQLFallsThroughToFullInitializer(t *testi
 	}
 }
 
+func TestConversationScopeUpgrade(t *testing.T) {
+	testutil.SkipIfPostgres(t, "SQLite row IDs")
+	ctx := t.Context()
+	f := storetest.New(t)
+	db := f.Store.DB()
+	var ddl string
+	require.NoError(t, db.QueryRowContext(ctx, "SELECT sql FROM sqlite_master WHERE name='conversations'").Scan(&ddl))
+	_, err := db.ExecContext(ctx, "DROP TABLE conversations; "+strings.Replace(ddl, " AUTOINCREMENT", "", 1)+"; UPDATE archive_metadata SET value='75' WHERE key='schema_version'")
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `INSERT INTO conversations(id,source_id,source_conversation_id,conversation_type) VALUES(42,?,'old','channel')`, f.Source.ID)
+	require.NoError(t, err)
+	finish, err := f.Store.PrepareSchemaForDaemonContext(ctx)
+	require.NoError(t, err)
+	if finish != nil {
+		require.NoError(t, finish(ctx))
+	}
+	var id int64
+	require.NoError(t, db.QueryRowContext(ctx, "SELECT id FROM conversations WHERE source_conversation_id='old'").Scan(&id))
+	assert.Equal(t, int64(42), id)
+	_, err = db.ExecContext(ctx, "DELETE FROM conversations WHERE id=42")
+	require.NoError(t, err)
+	require.NoError(t, db.QueryRowContext(ctx, `INSERT INTO conversations(source_id,source_conversation_id,conversation_type) VALUES(?,'new','channel') RETURNING id`, f.Source.ID).Scan(&id))
+	assert.Greater(t, id, int64(42))
+}
+
 func TestSchemaVersionIndexUpgrade(t *testing.T) {
 	require := require.New(t)
 	f := storetest.New(t)
@@ -487,6 +512,13 @@ var (
 		72: "9b397505ea26ce913d31453517483f503c889256d6e044577a6138cfb6a73818",
 		73: "1e55bbe4b7be2b8174be62f438533f7fe30e336a4d819e780bf5c397f329b47d",
 		74: "20f258d46063cafa6e738585ac67f0113cf62030b46ca6299c76a1f555baddda",
+		75: "80458b8967c9a9e7ae77ed71708e24c7b3711b6308f2c1313bf9815de7fecaa4",
+		76: "7a337b04ea35b132f1d8bcb8aec0ce096bfa2633687b719baeb5d96a2f725109",
+		77: "7b2505ae6b33261e913381684f0559cd6017c817d022fc09f5db129aa997e50e",
+		78: "0622501cbf1a84f880d285007bf344ff9f5e19df41fd00eb78ef0d6240fe3e46",
+		79: "17e14896086a4194e0fd63a59b1a07716ad85e85625adf49ecfd3279ca765c0d",
+		80: "fe54d83857d4d42acdc696ca09ef84d7b34bda38ae178490847d34aa17de4fc2",
+		81: "efb375fa4374aa3a11c4c156a8993c4a09c412ca961d7402cd4f1b6cb1e9f41e",
 	}
 	schemaContractPostgresDigests = []string{
 		1:  "7c554ff06468af9bf30950e6e4f2954b52f84d7dd0e6708f4fdd932fda007ed3",
@@ -558,6 +590,13 @@ var (
 		72: "5a4958373bb801d36a26dc922316520f2f29499765c37103bd55ecc5e082eedc",
 		73: "612ccc9f1ccb6c031dd8e988825ff6204d19463ca6c56f1a314dc561e8bf60fa",
 		74: "492a025387314bdf12e366b20c104c7d0d1e47ad93ce53a3c339f30af63f75a5",
+		75: "492a025387314bdf12e366b20c104c7d0d1e47ad93ce53a3c339f30af63f75a5",
+		76: "09213652bb7e2a96ff16783063fc394639065fbdbcd08802bed54d6e25bfb6e4",
+		77: "09213652bb7e2a96ff16783063fc394639065fbdbcd08802bed54d6e25bfb6e4",
+		78: "a973af1a716c35c4a8ab0396981d8b51e345ae73c3250d6287784e217d2e217b",
+		79: "a973af1a716c35c4a8ab0396981d8b51e345ae73c3250d6287784e217d2e217b",
+		80: "539743614049cee4d8d7d3bdf599ce24948f98df62c84c5f2c5251b5113a22aa",
+		81: "3ff3c357042837bbc274e811fd13a2fd3d9b69e201f2d98561961a9526ae5203",
 	}
 )
 
@@ -1101,7 +1140,7 @@ func TestSQLiteCurrentVersionFTSCapabilityReconciliation(t *testing.T) {
 
 		var metaVersion string
 		require.NoError(reopened.DB().QueryRowContext(ctx, `SELECT value FROM archive_metadata WHERE key='metadata_fts_version'`).Scan(&metaVersion))
-		assert.Equal("2", metaVersion)
+		assert.Equal("3", metaVersion)
 	})
 
 	t.Run("PrepareSchemaForDaemonContext keeps fallback until finish backfills messages_fts", func(t *testing.T) {
@@ -1159,7 +1198,7 @@ func TestSQLiteCurrentVersionFTSCapabilityReconciliation(t *testing.T) {
 
 		var metaVersion string
 		require.NoError(reopened.DB().QueryRowContext(ctx, `SELECT value FROM archive_metadata WHERE key='metadata_fts_version'`).Scan(&metaVersion))
-		assert.Equal("2", metaVersion)
+		assert.Equal("3", metaVersion)
 
 		// Steady-state restart once reconciled returns no deferred work.
 		finishAgain, err := reopened.PrepareSchemaForDaemonContext(ctx)

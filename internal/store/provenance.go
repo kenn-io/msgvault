@@ -54,6 +54,9 @@ func (p Provenance) IsDeclared() bool {
 	}
 }
 
+// isExternal reports whether the value was supplied from outside the archive.
+func (p Provenance) isExternal() bool { return p.IsDeclared() || p == ProvenanceEnrichment }
+
 // ParseProvenance trims whitespace and parses an exact provenance value.
 func ParseProvenance(raw string) (Provenance, error) {
 	trimmed := strings.TrimSpace(raw)

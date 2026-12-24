@@ -290,62 +290,61 @@ func (s *Syncer) incrementalWithRecovery(
 
 			// Batch-fetch and ingest new messages
 			if len(newMsgIDs) > 0 {
-				rawMessages, fetchErr := s.getMessagesRawBatchWithDiagnostics(ctx, newMsgIDs)
-				if fetchErr != nil {
-					s.logger.Warn("failed to batch fetch messages", "error", fetchErr)
-					for _, id := range newMsgIDs {
-						if err := s.recordAcquisitionFailure(syncID, id, syncItemPhaseFetch, syncItemKindBatchFetchError, fetchErr); err != nil {
+				groups := rawMessageGroups{syncer: s, messageIDs: newMsgIDs}
+				for i, fetch := range groups.all(ctx) {
+					raw := fetch.Message
+					if raw == nil {
+						if kind, gone := messageGoneKind(fetch.Err); gone {
+							s.logger.Debug("skipping message deleted before fetch", "id", newMsgIDs[i])
+							s.recordSyncItem(syncID, newMsgIDs[i], syncItemPhaseFetch, store.SyncRunItemStatusSkipped, kind, fetch.Err)
+							continue
+						}
+						errMsg := syncItemErrorMessage(fetch.Err, errRawBatchMissing.Error())
+						s.logger.Warn("failed to fetch message", "id", newMsgIDs[i], "error", errMsg)
+						if err := s.recordAcquisitionFailure(syncID, newMsgIDs[i], syncItemPhaseFetch, syncItemKindFetchError, fetch.Err); err != nil {
+							s.failStoppedSync(syncID, err)
+							return nil, err
+						}
+						checkpoint.ErrorsCount++
+						continue
+					}
+					if s.skipGmailAcquisition(syncID, newMsgIDs[i], raw.LabelIDs) {
+						summary.MessagesSkipped++
+						continue
+					}
+					threadID := newMsgThreads[newMsgIDs[i]]
+					_, err := s.ingestMessage(
+						ctx, source.ID, raw, threadID, labelMap,
+					)
+					if err != nil {
+						s.logger.Warn("failed to ingest added message", "id", newMsgIDs[i], "error", err)
+					}
+					_, acquired, recErr := s.recordIngestOutcome(syncID, newMsgIDs[i], err, checkpoint)
+					if recErr != nil {
+						s.failStoppedSync(syncID, recErr)
+						return nil, recErr
+					}
+					if !acquired {
+						continue
+					}
+					checkpoint.MessagesAdded++
+					summary.BytesDownloaded += int64(len(raw.Raw))
+					identityDiscoverySet[newMsgIDs[i]] = struct{}{}
+				}
+				if groups.err != nil {
+					s.logger.Warn("failed to batch fetch messages", "error", groups.err)
+					for _, id := range groups.missing {
+						if err := s.recordAcquisitionFailure(syncID, id, syncItemPhaseFetch, syncItemKindBatchFetchError, groups.err); err != nil {
 							s.failStoppedSync(syncID, err)
 							return nil, err
 						}
 					}
-					checkpoint.ErrorsCount += int64(len(newMsgIDs))
-				} else {
-					for i, fetch := range rawMessages {
-						raw := fetch.Message
-						if raw == nil {
-							if kind, gone := messageGoneKind(fetch.Err); gone {
-								s.logger.Debug("skipping message deleted before fetch", "id", newMsgIDs[i])
-								s.recordSyncItem(syncID, newMsgIDs[i], syncItemPhaseFetch, store.SyncRunItemStatusSkipped, kind, fetch.Err)
-								continue
-							}
-							errMsg := syncItemErrorMessage(fetch.Err, errRawBatchMissing.Error())
-							s.logger.Warn("failed to fetch message", "id", newMsgIDs[i], "error", errMsg)
-							if err := s.recordAcquisitionFailure(syncID, newMsgIDs[i], syncItemPhaseFetch, syncItemKindFetchError, fetch.Err); err != nil {
-								s.failStoppedSync(syncID, err)
-								return nil, err
-							}
-							checkpoint.ErrorsCount++
-							continue
-						}
-						if s.skipGmailAcquisition(syncID, newMsgIDs[i], raw.LabelIDs) {
-							summary.MessagesSkipped++
-							continue
-						}
-						threadID := newMsgThreads[newMsgIDs[i]]
-						_, err := s.ingestMessage(
-							ctx, source.ID, raw, threadID, labelMap,
-						)
-						if err != nil {
-							s.logger.Warn("failed to ingest added message", "id", newMsgIDs[i], "error", err)
-						}
-						_, acquired, recErr := s.recordIngestOutcome(syncID, newMsgIDs[i], err, checkpoint)
-						if recErr != nil {
-							s.failStoppedSync(syncID, recErr)
-							return nil, recErr
-						}
-						if !acquired {
-							continue
-						}
-						checkpoint.MessagesAdded++
-						summary.BytesDownloaded += int64(len(raw.Raw))
-						identityDiscoverySet[newMsgIDs[i]] = struct{}{}
-					}
-
-					// Newly-persisted messages get embed_gen = NULL by column
-					// default, so the scan-and-fill embed worker picks them up
-					// automatically — no sync-time enqueue step is needed.
+					checkpoint.ErrorsCount += int64(len(groups.missing))
 				}
+
+				// Newly-persisted messages get embed_gen = NULL by column
+				// default, so the scan-and-fill embed worker picks them up
+				// automatically — no sync-time enqueue step is needed.
 			}
 
 			// Batch-mark deleted messages

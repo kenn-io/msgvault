@@ -16,6 +16,7 @@ import (
 )
 
 func TestImportGvoiceStoresVoicemailAudioEndToEnd(t *testing.T) {
+	useRealCacheRebuild(t)
 	cfg := testConfigValue()
 	cfgFile := ""
 	homeDir := ""

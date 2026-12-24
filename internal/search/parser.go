@@ -19,7 +19,8 @@ type Query struct {
 	// engines. Only MergeFilterIntoQuery and engine code set it; the query
 	// syntax never parses or formats it, so a client must send scopes in
 	// its filter rather than in the query text.
-	AccountScopes []AccountScope
+	AccountScopes     []AccountScope
+	ConversationScope ConversationScope
 
 	TextTerms       []string   // Full-text search terms
 	FromAddrs       []string   // from: filters
@@ -238,7 +239,7 @@ func (q *Query) IsEmpty() bool {
 			}
 		}
 	}
-	return len(q.AccountScopes) == 0 && len(q.TextTerms) == 0 &&
+	return len(q.ConversationScope) == 0 && len(q.AccountScopes) == 0 && len(q.TextTerms) == 0 &&
 		len(q.FromAddrs) == 0 &&
 		len(q.ToAddrs) == 0 &&
 		len(q.CcAddrs) == 0 &&
@@ -781,6 +782,15 @@ func ParseWithOR(queryStr string, allowOR bool) *Query {
 	return Parse(queryStr)
 }
 
+// BodySearchWarnings reports alternatives that body search treats as text.
+func BodySearchWarnings(query string) []string {
+	_, pipes, literalOR := tokenize(query, true)
+	if literalOR || len(pipes) > 0 {
+		return []string{"Body search treats OR and | as text and requires every word, so it misses messages that contain only one alternative. Run one search for each alternative."}
+	}
+	return nil
+}
+
 // LiteralORWarnings reports a likely Gmail-style OR interpreted as a text term.
 func LiteralORWarnings(query string) []string {
 	_, _, found := tokenize(query, true)
@@ -1018,7 +1028,7 @@ func subtractMonths(now time.Time, months int) time.Time {
 // HasOperators returns true if the query contains any structured
 // operators beyond plain text terms.
 func (q *Query) HasOperators() bool {
-	return q.IncludeCold || len(q.AccountScopes) > 0 || len(q.FromAddrs) > 0 ||
+	return q.IncludeCold || len(q.ConversationScope) > 0 || len(q.AccountScopes) > 0 || len(q.FromAddrs) > 0 ||
 		len(q.ToAddrs) > 0 ||
 		len(q.CcAddrs) > 0 ||
 		len(q.BccAddrs) > 0 ||

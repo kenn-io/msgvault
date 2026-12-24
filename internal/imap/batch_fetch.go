@@ -575,8 +575,11 @@ func (c *Client) confirmOmittedPresent(
 			mailbox, err)
 	}
 
-	for _, uid := range searchData.AllUIDs() {
-		present[uid] = true
+	found, _ := searchData.All.(imap.UIDSet)
+	for _, uid := range omitted {
+		if found.Contains(uid) {
+			present[uid] = true
+		}
 	}
 	return present, nil
 }

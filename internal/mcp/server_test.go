@@ -2766,6 +2766,19 @@ func TestExportAttachment(t *testing.T) {
 		assert.Equal(string(content), string(got), "content")
 	})
 
+	t.Run("reports a file it could not mark as downloaded", func(t *testing.T) {
+		previous := markUntrusted
+		markUntrusted = func(string) error { return errors.New("not supported here") }
+		t.Cleanup(func() { markUntrusted = previous })
+		resp := runTool[exportAttachmentResponse](t, "export_attachment", h.exportAttachment, map[string]any{
+			"attachment_id": float64(10),
+			"destination":   t.TempDir(),
+		})
+		assert.FileExists(t, resp.Path)
+		assert.Contains(t, resp.Warning, "report.pdf")
+		assert.Contains(t, resp.Warning, "not supported here")
+	})
+
 	t.Run("filename collision appends suffix", func(t *testing.T) {
 		destDir := t.TempDir()
 		// Create existing file to force collision.
@@ -2835,6 +2848,9 @@ func TestSanitizeFilename(t *testing.T) {
 		{"pipe|star*.txt", "pipe_star_.txt"},
 		{"quotes\"angle<>.txt", "quotes_angle__.txt"},
 		{"clean-file_v2.pdf", "clean-file_v2.pdf"},
+		{"invoice\u202efdp.exe", "invoice_fdp.exe"},
+		{"bell\x07.txt", "bell_.txt"},
+		{"résumé 日本.pdf", "résumé 日本.pdf"},
 		{"", ""},
 	}
 	for _, tc := range tests {
@@ -2858,8 +2874,11 @@ func TestExportAttachment_EdgeFilenames(t *testing.T) {
 	}{
 		{"empty filename falls back to hash", "", hash},
 		{"dot filename falls back to hash", ".", hash},
+		{"parent directory falls back to hash", "..", hash},
+		{"leading dot becomes visible", ".npmrc", "_npmrc"},
 		{"path traversal stripped by Base", "../evil.pdf", "evil.pdf"},
 		{"special chars sanitized", "file:name|v2.pdf", "file_name_v2.pdf"},
+		{"long name keeps its extension", strings.Repeat("a", 300) + ".pdf", strings.Repeat("a", 236) + ".pdf"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -3108,6 +3127,32 @@ func TestSearchInMessage(t *testing.T) {
 		assert.Contains(resp.Data[0].Snippet, "resistor")
 	})
 
+	t.Run("page keeps absolute lines and total", func(t *testing.T) {
+		assert := assert.New(t)
+		require := require.New(t)
+		eng := &querytest.MockEngine{
+			Messages: map[int64]*query.MessageDetail{
+				12: NewMessageDetail(12).WithBodyText("ohm\nohm ohm\n\nohm\nohm").BuildPtr(),
+			},
+		}
+		h := newTestHandlers(eng)
+
+		resp := runTool[paginatedInMessageMatches](t, "search_in_message", h.searchInMessage, map[string]any{
+			"id": float64(12), "query": "ohm", "offset": float64(2), "limit": float64(2),
+		})
+		assert.Equal(int64(5), resp.Total)
+		assert.True(resp.HasMore)
+		require.Len(resp.Data, 2)
+		require.NotNil(resp.Data[0].Line)
+		require.NotNil(resp.Data[1].Line)
+		assert.Equal([]int{2, 4}, []int{*resp.Data[0].Line, *resp.Data[1].Line})
+
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		_, _, err := findTermMatches(ctx, "ohm", "ohm", 0, 1)
+		require.ErrorIs(err, context.Canceled)
+	})
+
 	t.Run("long quoted line", func(t *testing.T) {
 		require := require.New(t)
 		assert := assert.New(t)
@@ -3315,60 +3360,23 @@ func TestStageDeletion(t *testing.T) {
 		assert.NoDirExists(filepath.Join(dataDir, "deletions"), "local fallback should not be used")
 	})
 
-	t.Run("whitespace-only query rejected", func(t *testing.T) {
-		dataDir := t.TempDir()
-		h := &handlers{engine: eng, dataDir: dataDir}
-
-		r := runToolExpectError(
-			t, "stage_deletion", h.stageDeletion,
-			map[string]any{"query": "   "},
-		)
-		txt := resultText(t, r)
-		assert.Contains(t, txt, "must provide", "expected validation error, got: %s")
-	})
-
-	t.Run("query and filters rejected", func(t *testing.T) {
-		dataDir := t.TempDir()
-		h := &handlers{engine: eng, dataDir: dataDir}
-
-		r := runToolExpectError(
-			t, "stage_deletion", h.stageDeletion,
-			map[string]any{
-				"query": "from:alice",
-				"from":  "alice@example.com",
-			},
-		)
-		txt := resultText(t, r)
-		assert.Contains(t, txt, "not both", "expected mutual exclusion error, got: %s")
-	})
-
-	t.Run("no filters rejected", func(t *testing.T) {
-		dataDir := t.TempDir()
-		h := &handlers{engine: eng, dataDir: dataDir}
-
-		r := runToolExpectError(
-			t, "stage_deletion", h.stageDeletion,
-			map[string]any{},
-		)
-		txt := resultText(t, r)
-		assert.Contains(t, txt, "must provide", "expected validation error, got: %s")
-	})
-
-	t.Run("no matches returns error", func(t *testing.T) {
-		dataDir := t.TempDir()
-		emptyEng := &querytest.MockEngine{
-			SearchFastResults: nil,
-			GmailIDs:          nil,
-		}
-		h := &handlers{engine: emptyEng, dataDir: dataDir}
-
-		r := runToolExpectError(
-			t, "stage_deletion", h.stageDeletion,
-			map[string]any{"from": "nobody@example.com"},
-		)
-		txt := resultText(t, r)
-		assert.Contains(t, txt, "no messages match", "expected no-match error, got: %s")
-	})
+	for _, tc := range []struct {
+		name string
+		args map[string]any
+		want string
+	}{
+		{"whitespace-only query rejected", map[string]any{"query": "   "}, "must provide"},
+		{"query and filters rejected", map[string]any{"query": "from:alice", "from": "alice@example.com"}, "not both"},
+		{"no filters rejected", map[string]any{}, "must provide"},
+		{"invalid account rejected", map[string]any{"account": "unknown-account", "from": "news@example.com"}, "account not found"},
+		{"no matches returns error", map[string]any{"from": "nobody@example.com"}, "no deletable messages match"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := &handlers{engine: &querytest.MockEngine{Accounts: eng.Accounts}, dataDir: t.TempDir()}
+			r := runToolExpectError(t, ToolStageDeletion, h.stageDeletion, tc.args)
+			assert.Contains(t, resultText(t, r), tc.want)
+		})
+	}
 
 	t.Run("account filter propagated", func(t *testing.T) {
 		dataDir := t.TempDir()
@@ -3396,21 +3404,6 @@ func TestStageDeletion(t *testing.T) {
 		)
 		require.NotNil(t, capturedFilter.SourceID, "expected SourceID to be set")
 		assert.Equal(t, int64(1), *capturedFilter.SourceID, "SourceID")
-	})
-
-	t.Run("invalid account rejected", func(t *testing.T) {
-		dataDir := t.TempDir()
-		h := &handlers{engine: eng, dataDir: dataDir}
-
-		r := runToolExpectError(
-			t, "stage_deletion", h.stageDeletion,
-			map[string]any{
-				"account": "unknown-account",
-				"from":    "news@example.com",
-			},
-		)
-		txt := resultText(t, r)
-		assert.Contains(t, txt, "account not found", "expected account error, got: %s")
 	})
 
 	t.Run("ambiguous account rejected", func(t *testing.T) {
@@ -3442,7 +3435,7 @@ func TestStageDeletion(t *testing.T) {
 		}}
 		h := &handlers{engine: engine, manifestSaver: saver}
 		result := runToolExpectError(t, "stage_deletion", h.stageDeletion, map[string]any{"query": "from:news"})
-		assert.Contains(t, resultText(t, result), "before:/after: or account")
+		assert.Contains(t, resultText(t, result), "before:/after:, account, or source_id")
 		assert.Nil(t, saver.manifest)
 	})
 	t.Run("structured selection over the limit is refused without a batch", func(t *testing.T) {
@@ -3453,7 +3446,7 @@ func TestStageDeletion(t *testing.T) {
 		}}
 		h := &handlers{engine: engine, manifestSaver: saver}
 		result := runToolExpectError(t, "stage_deletion", h.stageDeletion, map[string]any{"domain": "example.com"})
-		assert.Contains(t, resultText(t, result), "before:/after: or account")
+		assert.Contains(t, resultText(t, result), "before:/after:, account, or source_id")
 		assert.Nil(t, saver.manifest)
 	})
 	for _, tc := range []struct {
@@ -4357,9 +4350,10 @@ func TestMCPHTTPServerMountsProtectedEndpoint(t *testing.T) {
 
 func TestGetMessagePreservesBrowserURLAndRelatedID(t *testing.T) {
 	const link = "https://archive.example/?explore=%7B%22workspace%22%3A%22everything%22%2C%22selectedRow%22%3A%22message%3A42%22%7D"
-	h := newTestHandlers(&querytest.MockEngine{Messages: map[int64]*query.MessageDetail{42: {ID: 42, WebURL: link, RelatedMessageID: new(int64(43))}}})
+	h := newTestHandlers(&querytest.MockEngine{Messages: map[int64]*query.MessageDetail{42: {ID: 42, WebURL: link, ReplyToMessageID: new(int64(41)), RelatedMessageID: new(int64(43))}}})
 	result := runTool[map[string]any](t, "get_message", h.getMessage, map[string]any{"id": float64(42)})
 	assert.Equal(t, link, result["web_url"])
+	assert.InDelta(t, 41, result["reply_to_message_id"], 0)
 	assert.InDelta(t, 43, result["related_message_id"], 0)
 }
 
@@ -4477,4 +4471,16 @@ func TestHTTPCallsSkipFamilyDiscovery(t *testing.T) {
 	handler.ServeHTTP(response, request)
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 	assert.Zero(t, probes)
+}
+
+func TestBodySearchAlternatives(t *testing.T) {
+	h := &handlers{engine: &querytest.MockEngine{}}
+	for _, q := range []string{"annual OR noodles", "annual | noodles", `"annual OR noodles"`, `"annual | noodles"`} {
+		r := runTool[map[string]any](t, ToolSearchMessageBodies, h.searchMessageBodies, map[string]any{"query": q})
+		if q[0] == '"' {
+			assert.Empty(t, r["warnings"], q)
+		} else {
+			assert.NotEmpty(t, r["warnings"], q)
+		}
+	}
 }
