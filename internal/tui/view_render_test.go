@@ -1222,3 +1222,46 @@ func TestDetailViewsShowLinkedMessages(t *testing.T) {
 		assert.Contains(t, lines, "Linked message: 9")
 	}
 }
+
+// TestBreadcrumbNamesEveryFilter verifies the title names each filter that is
+// on, and marks the ones it leaves out on a narrow screen (#3833).
+func TestBreadcrumbNamesEveryFilter(t *testing.T) {
+	sender := query.MessageFilter{Sender: "bob@b.example"}
+	sender.TimeRange.Period = "2024-06"
+	threeDeep := sender
+	threeDeep.ListID = "<l3.x>"
+	long := query.MessageFilter{Sender: "a-very-long-address@subdomain.example.com"}
+	long.TimeRange.Period = "2024-06"
+
+	for _, tc := range []struct {
+		name     string
+		level    viewLevel
+		filter   query.MessageFilter
+		viewType query.ViewType
+		search   string
+		width    int
+		want     string
+	}{
+		{"list", levelMessageList, threeDeep, query.ViewTime, "", 100, "S: bob@b.example > LI: <l3.x> > T: 2024-06"},
+		{"narrow list", levelMessageList, threeDeep, query.ViewTime, "", 65, "S: bob@b.example > … > T: 2024-06"},
+		{"narrow sub-group", levelDrillDown, threeDeep, query.ViewDomains, "", 80, "S: bob@b.example > … > T: 2024-06 (by Domain)"},
+		{"first filter only", levelMessageList, threeDeep, query.ViewTime, "", 50, "S: bob@b.example > …"},
+		{"two long values", levelMessageList, long, query.ViewTime, "", 50, "S: a-very-long-... > …"},
+		{"one long value", levelMessageList, query.MessageFilter{Sender: long.Sender}, query.ViewTime, "", 50, "S: a-very-long-addr..."},
+		{"wide", levelMessageList, query.MessageFilter{Sender: strings.Repeat("長い名前", 12)}, query.ViewSenders, "", 80, "S: 長い名前長い名前長い名前長い名前長い..."},
+		{"search", levelMessageList, query.MessageFilter{}, query.ViewSenders, "invoice", 80, "Search Results"},
+		{"search inside group", levelMessageList, query.MessageFilter{Sender: sender.Sender}, query.ViewSenders, "invoice", 80, "S: bob@b.example > Search Results"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			model := NewBuilder().
+				WithSize(tc.width, 24).WithLevel(tc.level).WithViewType(tc.viewType).
+				WithContextStats(&query.TotalStats{MessageCount: 1}).Build()
+			model.drillViewType = query.ViewSenders
+			model.drillFilter = tc.filter
+			model.searchQuery = tc.search
+
+			assert.Equal(t, tc.want, model.buildBreadcrumb())
+			assert.LessOrEqual(t, lipgloss.Width(model.headerView()), tc.width)
+		})
+	}
+}

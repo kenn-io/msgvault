@@ -1532,17 +1532,19 @@ jobs:
         run: scripts/test-package-shards.sh "$SHARD_PACKAGE" 4 "fts5 sqlite_vec" "$SHARD_TIMEOUT" "postgres-sharded-${{ matrix.name }}"
 
       # Merge groups skip the unsharded PostgreSQL job that normally runs these tests.
-      - name: Test store integration with providers (PostgreSQL)
+      - name: Test store integration with providers and API (PostgreSQL)
         if: github.event_name == 'merge_group' && matrix.name == 'store'
         run: |
           tests=(
             TestPersonSweepAttributesImazingCSVOutgoingMessagesToPerson
             TestSenderRelationshipsRawImportOwnershipSurvivesSourceMerge
             TestListConversationSummaries
+            TestPersonSweepBriefVerifiedEmailHistory
+            TestPersonSweepBriefVerifiedEmailWeeklyHistory
           )
           IFS='|'
           go test -tags "fts5 sqlite_vec" -count=1 -run "^(${tests[*]})$" \
-            ./internal/imazingcsv ./internal/importer ./internal/telegram
+            ./internal/imazingcsv ./internal/importer ./internal/telegram ./internal/api
 
       - name: Test cache builder in isolated shards (PostgreSQL)
         if: ${{ !cancelled() && matrix.name == 'cli' }}
