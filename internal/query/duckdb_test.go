@@ -3059,7 +3059,7 @@ func TestBuildWhereClause_SearchOperators(t *testing.T) {
 		{
 			name:        "subject operator",
 			searchQuery: "subject:urgent",
-			wantClauses: []string{"msgvault_fold(msg.subject) LIKE msgvault_fold(?)"},
+			wantClauses: []string{"msgvault_fold(msg.subject) END LIKE msgvault_fold(?)"},
 		},
 		{
 			name:        "has attachment",
@@ -3069,14 +3069,14 @@ func TestBuildWhereClause_SearchOperators(t *testing.T) {
 		{
 			name:        "label operator",
 			searchQuery: "label:INBOX",
-			wantClauses: []string{"msgvault_fold(l_label.name) LIKE msgvault_fold(?) ESCAPE"}, // Case-insensitive match
+			wantClauses: []string{"msgvault_fold(l_label.name) END LIKE msgvault_fold(?) ESCAPE"}, // Case-insensitive match
 		},
 		{
 			name:        "combined operators",
 			searchQuery: "from:alice subject:meeting has:attachment",
 			wantClauses: []string{
 				"recipient_type = 'from'",
-				"msgvault_fold(msg.subject) LIKE msgvault_fold(?)",
+				"msgvault_fold(msg.subject) END LIKE msgvault_fold(?)",
 				"msg.has_attachments = 1",
 			},
 		},
@@ -3283,7 +3283,7 @@ func TestBuildSearchConditions_EscapedWildcards(t *testing.T) {
 			query: &search.Query{
 				SubjectTerms: []string{"50%_discount"},
 			},
-			wantClauses: []string{"msgvault_fold(msg.subject) LIKE msgvault_fold(?)", "ESCAPE"},
+			wantClauses: []string{"msgvault_fold(msg.subject) END LIKE msgvault_fold(?)", "ESCAPE"},
 			wantInArgs:  []string{"50\\%\\_discount"},
 		},
 	}

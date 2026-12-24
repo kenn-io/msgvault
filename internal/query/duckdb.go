@@ -2,6 +2,7 @@ package query
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json/v2"
@@ -3561,4 +3562,9 @@ func appendDuckDBExcludeSenderConditions(conditions []string, args []any, addres
 	return conditions, args
 }
 
-func duckFold(column string) string { return "msgvault_fold(" + column + ")" }
+var foldBound = map[string]string{"?": "msgvault_fold(?)"}
+
+// foldColumn calls Go only for values with a non-ASCII byte.
+const foldColumn = "CASE WHEN strlen(x) = length(x) THEN lower(x) ELSE msgvault_fold(x) END"
+
+func duckFold(c string) string { return cmp.Or(foldBound[c], strings.ReplaceAll(foldColumn, "x", c)) }
