@@ -65,6 +65,7 @@ import (
 	"go.kenn.io/msgvault/internal/pocket"
 	"go.kenn.io/msgvault/internal/provideridentity"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/readonly"
 	"go.kenn.io/msgvault/internal/rederive"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/search"
@@ -1990,7 +1991,7 @@ func runDaemonSQLQueryWithJobs(
 	if jobs == nil || c == nil || s == nil {
 		return nil, nil, errors.New("daemon cache refresh unavailable")
 	}
-	if err := query.EnsureReadOnly(sqlStr); err != nil {
+	if err := readonly.EnsureReadOnly(sqlStr); err != nil {
 		return nil, nil, err
 	}
 	if s.IsPostgreSQL() {

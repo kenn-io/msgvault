@@ -6,6 +6,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/msgvault/internal/query/readonly"
 )
 
 func TestQuerySQLRunsOneReadOnlyStatement(t *testing.T) {
@@ -42,7 +44,7 @@ func TestQuerySQLRunsOneReadOnlyStatement(t *testing.T) {
 				require.NoError(t, err)
 				return
 			}
-			require.ErrorIs(t, err, ErrQueryNotReadOnly)
+			require.ErrorIs(t, err, readonly.ErrQueryNotReadOnly)
 			assert.NoFileExists(t, target)
 			var rows int
 			require.NoError(t, engine.db.QueryRowContext(t.Context(), "SELECT count(*) FROM t").Scan(&rows))
@@ -52,5 +54,5 @@ func TestQuerySQLRunsOneReadOnlyStatement(t *testing.T) {
 
 	_, err = engine.QuerySQL(t.Context(), "SELECT missing_column FROM t")
 	require.Error(t, err)
-	assert.NotErrorIs(t, err, ErrQueryNotReadOnly, "an ordinary mistake keeps DuckDB's own message")
+	assert.NotErrorIs(t, err, readonly.ErrQueryNotReadOnly, "an ordinary mistake keeps DuckDB's own message")
 }
