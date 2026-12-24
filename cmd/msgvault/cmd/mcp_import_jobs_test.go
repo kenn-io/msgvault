@@ -238,6 +238,7 @@ func TestMCPImportRealWorker(t *testing.T) {
 
 type pausingImportClient struct {
 	*gmail.MockAPI
+
 	secondPage chan struct{}
 }
 
@@ -257,6 +258,7 @@ func TestImportJobYieldsToWriteAndResumes(t *testing.T) {
 }
 
 func testImportYield(t *testing.T, noResume bool) {
+	t.Helper()
 	gate := api.NewSerialOperationGate()
 	logger := slog.New(slog.DiscardHandler)
 	sched, media := newServeSchedulers(nil, logger, noopWorkTracker{}, gate, nil)
@@ -281,7 +283,7 @@ func testImportYield(t *testing.T, noResume bool) {
 		return importChildExit(t, err)
 	}
 	srv := api.NewServerWithOptions(api.ServerOptions{Config: cfg, Store: st, Logger: logger, OperationGate: gate})
-	t.Cleanup(func() { assert.NoError(t, srv.Shutdown(context.Background())) })
+	t.Cleanup(func() { assert.NoError(t, srv.Shutdown(context.WithoutCancel(t.Context()))) })
 	backend := sourceOperationFixture(t, srv)
 	result, err := backend.ExecuteOperation(t.Context(), "create_import_job", map[string]any{"account": source.Identifier, "noresume": noResume})
 	require.NoError(t, err)
@@ -351,6 +353,7 @@ func TestImportFailureWhileWriteWaits(t *testing.T) {
 }
 
 func importChildExit(t *testing.T, err error) error {
+	t.Helper()
 	if errors.Is(err, context.Canceled) {
 		return classifyDaemonCLIWaitErr(helperProcessCommand(t.Context(), "interrupted").Run(), []string{"sync-full"}, nil)
 	}
