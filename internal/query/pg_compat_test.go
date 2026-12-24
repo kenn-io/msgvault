@@ -13,6 +13,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/parquettest"
+	"go.kenn.io/msgvault/internal/query/querydialect"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -540,7 +542,7 @@ func TestQueryDialect_HasFTSTableSQL_SchemaScoped(t *testing.T) {
 
 	var count int
 	require.NoError(
-		scopedDB.QueryRowContext(t.Context(), query.PostgreSQLQueryDialect{}.HasFTSTableSQL()).Scan(&count),
+		scopedDB.QueryRowContext(t.Context(), querydialect.PostgreSQL{}.HasFTSTableSQL()).Scan(&count),
 		"run HasFTSTableSQL probe")
 
 	assert.Equal(t, 0, count,
@@ -680,14 +682,14 @@ func newPipeORAggregateEngine(t *testing.T) query.Engine {
 
 func newDuckDBPipeORAggregateEngine(t *testing.T) query.Engine {
 	t.Helper()
-	b := query.NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	b.AddSource("analytics@example.com")
 	sender := b.AddParticipant("sender@example.com", "example.com", "Sender")
 	for _, row := range pipeORAggregateRows {
-		id := b.AddMessage(query.MessageOpt{Subject: row.subject, MessageType: row.typ})
+		id := b.AddMessage(parquettest.MessageOpt{Subject: row.subject, MessageType: row.typ})
 		b.AddFrom(id, sender, "Sender")
 	}
-	return b.BuildEngine()
+	return query.BuildEngine(b)
 }
 
 func runPipeORAggregateCases(t *testing.T, eng query.Engine) {

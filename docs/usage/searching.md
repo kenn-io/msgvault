@@ -92,6 +92,9 @@ Terms shorter than three Unicode characters, terms containing NUL or invalid UTF
 
 msgvault supports a local subset of Gmail-like search syntax.
 
+Sender names, subjects, attachment filenames, and labels match without Latin accents, including in exclusions.
+For example, `from:zoe` finds Zoë, and `subject:cafe` finds Café.
+
 | Operator | Description | Example |
 |---|---|---|
 | `from:` | Sender name, address, or domain | `from:alice@example.com` |
@@ -144,7 +147,7 @@ Several confirmed addresses can deliver into one archive source, for example wor
 - Confirming or removing an address updates the messages it affects before the command returns. If that update is interrupted, the running daemon or the next sync finishes it, and Explore lists each source with waiting messages alongside a Retry option.
 - Both operators work in full-text, vector, and hybrid search.
 
-In the TUI account picker and the Web UI's Explore account filter, a source whose confirmed addresses split its mail lists each address under it, plus an **Unattributed** entry for mail that no confirmed address claims. The **Unattributed** entry also appears while older mail is still waiting for repair. MCP tools accept the same entries as their `account` argument: the keys that `get_stats` lists (`identity:...` or `unattributed:...`). A source's own address or display name, in any letter case, still selects that whole source, while any other confirmed address selects the mail attributed to it on every source.
+In the TUI account picker and the Web UI's Explore account filter, a source whose confirmed addresses split its mail lists each address under it, plus an **Unattributed** entry for mail that no confirmed address claims. The **Unattributed** entry also appears while older mail is still waiting for repair. MCP tools accept the same entries as their `account` argument: the keys that `get_stats` lists (`identity:...` or `unattributed:...`). A source's own address or display name, in any letter case, still selects that whole source, while any other confirmed address selects the mail attributed to it on every source. If several sources share an address, [pass `source_id`](chat.md#accounts-that-share-an-address) to pick one.
 
 Delivery headers are routing hints rather than proof that you own an address, and attribution never lets msgvault send from it. The [design record](https://github.com/kenn-io/msgvault/blob/main/docs/internal/received-as-identity-design.md) lists the headers and the order msgvault trusts them in.
 

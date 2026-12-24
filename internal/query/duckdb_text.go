@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"strings"
 
+	"go.kenn.io/msgvault/internal/query/cachepub"
+	"go.kenn.io/msgvault/internal/query/parquetviews"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -25,7 +27,7 @@ func (e *DuckDBEngine) TextSnapshotRevision(
 		return e.sqliteEngine.TextSnapshotRevision(ctx, scope)
 	}
 
-	release, err := e.acquireCacheRead(ctx)
+	release, err := e.AcquireCacheRead(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -35,7 +37,7 @@ func (e *DuckDBEngine) TextSnapshotRevision(
 }
 
 func (e *DuckDBEngine) textCacheRevision() (string, error) {
-	state, err := ReadCacheSyncState(e.analyticsDir)
+	state, err := cachepub.ReadCacheSyncState(e.analyticsDir)
 	if err != nil {
 		return "", fmt.Errorf("read text snapshot revision: %w", err)
 	}
@@ -47,6 +49,11 @@ func textTypeFilter() string {
 	return "msg.message_type IN (" + TextMessageTypeSQLList + ")"
 }
 
+// textFromSender picks one sender per message from its 'from' rows. Grouping
+// and filtering both use it, so a row's drill lists the messages it counted.
+const textFromSender = `SELECT message_id, MIN(participant_id) AS participant_id
+	FROM mr WHERE recipient_type = 'from' GROUP BY message_id`
+
 // textSenderJoin resolves the sending participant (p_sender) for each text
 // message. The sender lives on either messages.sender_id (iMessage/SMS,
 // Messenger) or a message_recipients row of type 'from', so we COALESCE the
@@ -55,11 +62,19 @@ func textTypeFilter() string {
 // DuckDB cannot push the message_type filter through a correlated join and
 // instead evaluates it across the entire (email-dominated) messages dataset,
 // exhausting memory. The derived table optimizes cleanly.
-const textSenderJoin = `LEFT JOIN (
-			SELECT message_id, ANY_VALUE(participant_id) AS participant_id
-			FROM mr WHERE recipient_type = 'from' GROUP BY message_id
-		) fr ON fr.message_id = msg.id
+const textSenderJoin = `LEFT JOIN (` + textFromSender + `) fr ON fr.message_id = msg.id
 		JOIN p p_sender ON p_sender.id = COALESCE(msg.sender_id, fr.participant_id)`
+
+// textSenderCondition matches messages whose sender satisfies match, a
+// condition on p_filter with one argument, bound twice. The matching senders
+// are found once per query: a subquery tied to each message is far slower.
+func textSenderCondition(match string) string {
+	senders := "SELECT p_filter.id FROM p p_filter WHERE " + match
+	return `(msg.sender_id IN (` + senders + `)
+		OR (msg.sender_id IS NULL AND msg.id IN (
+			SELECT fr.message_id FROM (` + textFromSender + `) fr
+			WHERE fr.participant_id IN (` + senders + `))))`
+}
 
 // buildTextFilterConditions builds WHERE conditions from a TextFilter.
 // All conditions use the msg. prefix and assume the standard parquetCTEs.
@@ -101,29 +116,14 @@ func (e *DuckDBEngine) buildTextFilterConditions(
 		}
 	}
 	if filter.ContactPhone != "" {
-		conditions = append(conditions, `EXISTS (
-			SELECT 1 FROM p p_filter
-			WHERE p_filter.id = COALESCE(msg.sender_id,
-				(SELECT mr_fb.participant_id FROM mr mr_fb
-				 WHERE mr_fb.message_id = msg.id AND mr_fb.recipient_type = 'from'
-				 LIMIT 1))
-			  AND COALESCE(
-				NULLIF(p_filter.phone_number, ''),
-				p_filter.email_address
-			  ) = ?
-		)`)
-		args = append(args, filter.ContactPhone)
+		conditions = append(conditions, textSenderCondition(
+			"COALESCE(NULLIF(p_filter.phone_number, ''), p_filter.email_address) = ?"))
+		args = append(args, filter.ContactPhone, filter.ContactPhone)
 	}
 	if filter.ContactName != "" {
-		conditions = append(conditions, `EXISTS (
-			SELECT 1 FROM p p_filter
-			WHERE p_filter.id = COALESCE(msg.sender_id,
-				(SELECT mr_fb.participant_id FROM mr mr_fb
-				 WHERE mr_fb.message_id = msg.id AND mr_fb.recipient_type = 'from'
-				 LIMIT 1))
-			  AND `+participantNameExpr("p_filter")+` = ?
-		)`)
-		args = append(args, filter.ContactName)
+		conditions = append(conditions, textSenderCondition(
+			participantNameExpr("p_filter")+" = ?"))
+		args = append(args, filter.ContactName, filter.ContactName)
 	}
 	if filter.SourceType != "" {
 		conditions = append(conditions, `EXISTS (
@@ -153,13 +153,13 @@ func (e *DuckDBEngine) buildTextFilterConditions(
 		conditions = append(conditions,
 			"msg.sent_at >= CAST(? AS TIMESTAMP)")
 		args = append(args,
-			duckDBDateParam(*filter.After))
+			DuckDBDateParam(*filter.After))
 	}
 	if filter.Before != nil {
 		conditions = append(conditions,
 			"msg.sent_at < CAST(? AS TIMESTAMP)")
 		args = append(args,
-			duckDBDateParam(*filter.Before))
+			DuckDBDateParam(*filter.Before))
 	}
 
 	return strings.Join(conditions, " AND "), args
@@ -170,7 +170,7 @@ func (e *DuckDBEngine) buildTextFilterConditions(
 func (e *DuckDBEngine) ListConversations(
 	ctx context.Context, filter TextFilter,
 ) ([]ConversationRow, error) {
-	release, err := e.acquireQuerySlot(ctx)
+	release, err := e.AcquireQuerySlot(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -183,7 +183,7 @@ func (e *DuckDBEngine) ListConversations(
 func (e *DuckDBEngine) ListConversationsSnapshot(
 	ctx context.Context, filter TextFilter,
 ) ([]ConversationRow, string, error) {
-	release, err := e.acquireQuerySlot(ctx)
+	release, err := e.AcquireQuerySlot(ctx)
 	if err != nil {
 		if e.useLiveSQL(err) {
 			return e.sqliteEngine.ListConversationsSnapshot(ctx, filter)
@@ -338,7 +338,7 @@ func (e *DuckDBEngine) TextAggregate(
 ) ([]AggregateRow, error) {
 	// Gate here, not in the shared runAggregation helper: Aggregate and
 	// SubAggregate already hold a slot when they reach it.
-	release, err := e.acquireQuerySlot(ctx)
+	release, err := e.AcquireQuerySlot(ctx)
 	if err != nil {
 		if e.useLiveSQL(err) {
 			return e.sqliteEngine.TextAggregate(ctx, viewType, opts)
@@ -352,26 +352,10 @@ func (e *DuckDBEngine) TextAggregate(
 		return nil, err
 	}
 
-	// Build WHERE clause with text type filter.
-	conditions := []string{textTypeFilter()}
-	var args []any
-
-	if opts.SourceID != nil {
-		conditions = append(conditions, "msg.source_id = ?")
-		args = append(args, *opts.SourceID)
-	}
-	if opts.After != nil {
-		conditions = append(conditions,
-			"msg.sent_at >= CAST(? AS TIMESTAMP)")
-		args = append(args,
-			duckDBDateParam(*opts.After))
-	}
-	if opts.Before != nil {
-		conditions = append(conditions,
-			"msg.sent_at < CAST(? AS TIMESTAMP)")
-		args = append(args,
-			duckDBDateParam(*opts.Before))
-	}
+	filter := opts.Drill.Filter()
+	filter.SourceID, filter.After, filter.Before = opts.SourceID, opts.After, opts.Before
+	where, args := e.buildTextFilterConditions(filter)
+	conditions := []string{where}
 
 	// Search filter on key columns.
 	if opts.SearchQuery != "" {
@@ -413,7 +397,7 @@ func (e *DuckDBEngine) ListConversationMessages(
 		return nil, nil
 	}
 
-	release, err := e.acquireQuerySlot(ctx)
+	release, err := e.AcquireQuerySlot(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -430,7 +414,7 @@ func (e *DuckDBEngine) ListConversationMessagesSnapshot(
 	if e.sqliteEngine != nil {
 		return e.sqliteEngine.ListConversationMessagesSnapshot(ctx, convID, filter)
 	}
-	release, err := e.acquireQuerySlot(ctx)
+	release, err := e.AcquireQuerySlot(ctx)
 	if err != nil {
 		return nil, "", err
 	}
@@ -477,7 +461,7 @@ func (e *DuckDBEngine) listConversationMessages(
 		msg_sender AS (
 			SELECT mr.message_id,
 				FIRST(p.email_address) AS from_email,
-				FIRST(`+recipientNameExpr("mr", "p")+`) AS from_name,
+				FIRST(`+parquetviews.RecipientNameExpr("mr", "p")+`) AS from_name,
 				FIRST(COALESCE(p.phone_number, '')) AS from_phone
 			FROM mr
 			JOIN p ON p.id = mr.participant_id
@@ -488,7 +472,7 @@ func (e *DuckDBEngine) listConversationMessages(
 		direct_sender AS (
 			SELECT msg.id AS message_id,
 				COALESCE(p.email_address, '') AS from_email,
-				`+directSenderNameExpr()+` AS from_name,
+				`+parquetviews.DirectSenderNameExpr()+` AS from_name,
 				COALESCE(p.phone_number, '') AS from_phone
 			FROM msg
 			JOIN filtered_msgs fm ON fm.id = msg.id
@@ -556,7 +540,7 @@ func (e *DuckDBEngine) TextSearch(
 func (e *DuckDBEngine) GetTextStats(
 	ctx context.Context, opts TextStatsOptions,
 ) (*TotalStats, error) {
-	release, err := e.acquireQuerySlot(ctx)
+	release, err := e.AcquireQuerySlot(ctx)
 	if err != nil {
 		if e.useLiveSQL(err) {
 			return e.sqliteEngine.GetTextStats(ctx, opts)
@@ -567,13 +551,10 @@ func (e *DuckDBEngine) GetTextStats(
 
 	stats := &TotalStats{}
 
-	conditions := []string{textTypeFilter(), store.LiveMessagesWhere("msg", false)}
-	var args []any
-
-	if opts.SourceID != nil {
-		conditions = append(conditions, "msg.source_id = ?")
-		args = append(args, *opts.SourceID)
-	}
+	filter := opts.Drill.Filter()
+	filter.SourceID = opts.SourceID
+	where, args := e.buildTextFilterConditions(filter)
+	conditions := []string{where, store.LiveMessagesWhere("msg", false)}
 	if opts.SearchQuery != "" {
 		termPattern := "%" + escapeILIKE(opts.SearchQuery) + "%"
 		conditions = append(conditions,

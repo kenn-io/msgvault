@@ -50,6 +50,9 @@ import (
 	"go.kenn.io/msgvault/internal/opserr"
 	"go.kenn.io/msgvault/internal/personenrichment"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/analytics"
+	"go.kenn.io/msgvault/internal/query/bodycontext"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/query/querytest"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/search"
@@ -1406,7 +1409,7 @@ func TestMarkedCLIQueryCancellationInterruptsDuckDB(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
-	engine, err := query.NewDuckDBEngine(t.Context(), "", "", nil)
+	engine, err := analytics.Open(t.Context(), "", "", nil)
 	require.NoError(err, "NewDuckDBEngine")
 	t.Cleanup(func() { _ = engine.Close() })
 
@@ -5789,7 +5792,7 @@ func TestHandleAggregatesCacheUnavailable(t *testing.T) {
 	engine := &querytest.MockEngine{
 		AggregateFunc: func(_ context.Context, viewType query.ViewType, _ query.AggregateOptions) ([]query.AggregateRow, error) {
 			assert.Equal(query.ViewSenders, viewType)
-			return nil, fmt.Errorf("aggregate: %w", query.ErrCacheUnavailable)
+			return nil, fmt.Errorf("aggregate: %w", cachepub.ErrCacheUnavailable)
 		},
 	}
 	srv := newTestServerWithEngine(t, engine)
@@ -6866,6 +6869,65 @@ func TestTextSearchDoesNotPublishConversationSnapshotRevision(t *testing.T) {
 	assert.JSONEq(`[]`, string(body["messages"]))
 }
 
+// drillRecordingTextEngine records the drill each text query receives.
+type drillRecordingTextEngine struct {
+	textEngineWithoutSnapshot
+
+	aggregate, stats query.TextDrill
+}
+
+func (e *drillRecordingTextEngine) TextAggregate(
+	_ context.Context, _ query.TextViewType, opts query.TextAggregateOptions,
+) ([]query.AggregateRow, error) {
+	e.aggregate = opts.Drill
+	return nil, nil
+}
+
+func (e *drillRecordingTextEngine) GetTextStats(
+	_ context.Context, opts query.TextStatsOptions,
+) (*query.TotalStats, error) {
+	e.stats = opts.Drill
+	return &query.TotalStats{}, nil
+}
+
+func TestTextEndpointsRejectInvalidTimePeriod(t *testing.T) {
+	t.Parallel()
+	srv := newTestServerWithEngine(t, &contextErrorTextEngine{MockEngine: &querytest.MockEngine{}, err: context.Canceled})
+	for _, path := range []string{
+		"/api/v1/text/conversations?time_period=2026-02-30",
+		"/api/v1/text/aggregates?view_type=contacts&time_period=week",
+		"/api/v1/text/stats?time_period=2026-13",
+	} {
+		response := httptest.NewRecorder()
+		srv.Router().ServeHTTP(response, httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil))
+		require.Equal(t, http.StatusBadRequest, response.Code, path)
+		var errResp ErrorResponse
+		require.NoError(t, json.NewDecoder(response.Body).Decode(&errResp))
+		assert.Equal(t, "invalid_time_period", errResp.Error, path)
+	}
+}
+
+func TestTextAggregatesAndStatsForwardDrill(t *testing.T) {
+	t.Parallel()
+	engine := &drillRecordingTextEngine{MockEngine: &querytest.MockEngine{}}
+	srv := newTestServerWithEngine(t, engine)
+	const drill = "contact_phone=%2B14155550001&contact_name=Ann&source_type=sms&label=Work&time_period=2026-01"
+	for _, path := range []string{
+		"/api/v1/text/aggregates?view_type=contacts&" + drill,
+		"/api/v1/text/stats?" + drill,
+	} {
+		response := httptest.NewRecorder()
+		srv.Router().ServeHTTP(response, httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil))
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	}
+	want := query.TextDrill{
+		ContactPhone: "+14155550001", ContactName: "Ann",
+		SourceType: "sms", Label: "Work", TimePeriod: "2026-01",
+	}
+	assert.Equal(t, want, engine.aggregate, "aggregates")
+	assert.Equal(t, want, engine.stats, "stats")
+}
+
 // TestTextEndpointsContextErrorReturns503 verifies that a context
 // deadline/cancellation from the text engine (e.g. a request timing out
 // while waiting for a DuckDB query slot) surfaces as a structured 503
@@ -7199,7 +7261,7 @@ func TestHandleDeepSearchScopeValidation(t *testing.T) {
 			engine: &bodySearchTestEngine{
 				MockEngine: &querytest.MockEngine{},
 				searchMessageBodiesFunc: func(context.Context, *search.Query, int, int) ([]query.MessageSummary, error) {
-					return nil, fmt.Errorf("%w: supports at most 32 free-text terms", query.ErrMessageBodySearchInvalidQuery)
+					return nil, fmt.Errorf("%w: supports at most 32 free-text terms", bodycontext.ErrInvalidQuery)
 				},
 			},
 			wantStatus: http.StatusBadRequest,
@@ -7224,7 +7286,7 @@ func TestHandleDeepSearchBodyReadinessErrorIsActionable(t *testing.T) {
 	engine := &bodySearchTestEngine{
 		MockEngine: &querytest.MockEngine{},
 		searchMessageBodiesFunc: func(context.Context, *search.Query, int, int) ([]query.MessageSummary, error) {
-			return nil, fmt.Errorf("%w: run 'msgvault rebuild-fts' or complete the FTS backfill", query.ErrMessageBodySearchIndexStale)
+			return nil, fmt.Errorf("%w: run 'msgvault rebuild-fts' or complete the FTS backfill", bodycontext.ErrIndexStale)
 		},
 	}
 	srv := newTestServerWithEngine(t, engine)
@@ -8175,6 +8237,20 @@ func TestHandleSearch_VectorMatchEnrichmentIsOptInAndPageAware(t *testing.T) {
 	assert.Equal(int32(2), store.getMessageCalls.Load(), "body hydration calls")
 	assert.Equal([]int64{2, 3}, backend.chunkScoreIDs, "chunk scoring ids")
 	assert.Equal(4, backend.searchLimit, "ranking prefix includes one probe")
+}
+
+func TestSimilarSearchFilterSelectsOneSource(t *testing.T) {
+	t.Parallel()
+	st := testutil.NewTestStore(t)
+	_, err := st.GetOrCreateSource("gmail", "alice@example.com")
+	require.NoError(t, err)
+	src, err := st.GetOrCreateSource("mbox", "alice@example.com")
+	require.NoError(t, err)
+	srv := NewServerWithOptions(ServerOptions{Config: &config.Config{}, Store: st, Logger: testLogger()})
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf("/api/v1/search/similar?message_id=1&source_id=%d", src.ID), nil)
+	filter, apiErr := srv.similarSearchFilter(req)
+	require.Nil(t, apiErr)
+	assert.Equal(t, []int64{src.ID}, filter.SourceIDs)
 }
 
 func TestHandleSimilarSearchUsesVectorBackend(t *testing.T) {

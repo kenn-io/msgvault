@@ -114,8 +114,9 @@ Both conflicts exit with an error. Text-mode ambiguity errors give a summary;
 [person creation conflict details](../api-server.md#person-creation-conflicts)
 for both response shapes.
 
-Without `--publish`, the new person stays in your archive. Add `--publish` to
-send the profile to your configured
+Without `--publish`, the new person is saved only in your archive. If your write
+target uses [the `all` policy](people-carddav.md#publish-everyone-on-sync), the
+next sync can publish them. Add `--publish` to send the profile now to your
 [CardDAV write target](people-carddav.md#sync-and-publish-selected-people). If
 publication fails, the person stays saved, and the command prints their ID along
 with instructions to retry publication or review the preview.
@@ -382,6 +383,9 @@ msgvault person directory --last-contact-after 2026-06-01 --last-contact-before 
 
 `--query` runs the Directory's lexical search over current curated names,
 contact points, and organizations, and works without semantic search.
+Search without Latin accents: `zoe` finds Zoë, and `nunez` finds Núñez.
+For Chinese, Japanese, and Korean names, you can also match part of a name, such as `小龙` in 李小龙.
+With `--sort name`, Émilie sorts under E and Øyvind under O.
 `--address` matches a literal, case-insensitive substring of addresses and
 identifiers on the person's currently bound participants or current curated
 contact points, with `%`, `_`, and backslash treated as ordinary characters.

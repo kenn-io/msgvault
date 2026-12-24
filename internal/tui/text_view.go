@@ -36,11 +36,13 @@ func (m Model) renderTextView() string {
 func (m Model) textHeaderView() string {
 	line1 := m.textTitleBar()
 
-	breadcrumb := m.textBreadcrumb()
-	statsStr := m.textStatsString()
-
+	statsStyled := m.styles.stats.Render(m.textStatsString() + " ")
+	// The totals keep their place; a long breadcrumb gets what's left.
+	room := m.width - lipgloss.Width(statsStyled) - lipgloss.Width(m.styles.stats.Render("  "))
+	label, grouping := m.textBreadcrumbParts()
+	label = truncateRunes(label, max(room-lipgloss.Width(grouping), 0))
+	breadcrumb := truncateRunes(label+grouping, max(room, 0))
 	breadcrumbStyled := m.styles.stats.Render(" " + breadcrumb + " ")
-	statsStyled := m.styles.stats.Render(statsStr + " ")
 	gap := max(m.width-
 		lipgloss.Width(breadcrumbStyled)-
 		lipgloss.Width(statsStyled), 0)
@@ -75,68 +77,65 @@ func (m Model) textTitleBar() string {
 
 // textBreadcrumb builds the breadcrumb for the current text view.
 func (m Model) textBreadcrumb() string {
+	label, grouping := m.textBreadcrumbParts()
+	return label + grouping
+}
+
+// textBreadcrumbParts splits off the grouping name, which a narrow header
+// keeps while it shortens the rest.
+func (m Model) textBreadcrumbParts() (label, grouping string) {
+	drill := textDrillLabel(m.textState.filter.Drill())
 	switch m.textState.level {
-	case textLevelConversations:
-		return "Conversations"
+	case textLevelConversations, textLevelDrillConversations:
+		if drill == "" {
+			return "Conversations", ""
+		}
+		// Tab back to the conversation list keeps the filters.
+		if m.textState.level == textLevelConversations {
+			return drill, " (by Conversations)"
+		}
+		return drill, ""
 	case textLevelAggregate:
-		return m.textState.viewType.String()
-	case textLevelDrillConversations:
-		return fmt.Sprintf(
-			"%s: %s",
-			textViewTypePrefix(m.textState.viewType),
-			textDrillKey(m),
-		)
+		if drill == "" {
+			return m.textState.viewType.String(), ""
+		}
+		return drill, fmt.Sprintf(" (by %s)", m.textState.viewType)
 	case textLevelTimeline:
 		order := "\u2191 oldest first"
 		if m.textState.filter.SortDirection == query.SortDesc {
 			order = "\u2193 newest first"
 		}
-		return "Timeline " + order
+		return "Timeline " + order, ""
 	case textLevelDetail:
-		return "Message"
+		return "Message", ""
 	}
-	return ""
+	return "", ""
 }
 
-// textDrillKey returns the active drill filter key for breadcrumbs.
-func textDrillKey(m Model) string {
-	f := m.textState.filter
-	if f.ContactPhone != "" {
-		return truncateRunes(f.ContactPhone, 30)
+// textDrillLabel names every active drill filter, so the screen shows what
+// the rows and counts are limited to. The month is short, so it goes first
+// where a narrow header can't cut it off.
+func textDrillLabel(d query.TextDrill) string {
+	var parts []string
+	for _, part := range []struct{ prefix, key string }{
+		{"Time", d.TimePeriod},
+		{"Contact", d.ContactPhone},
+		{"Name", d.ContactName},
+		{"Source", d.SourceType},
+		{"Label", d.Label},
+	} {
+		if part.key != "" {
+			parts = append(parts, part.prefix+": "+truncateRunes(textutil.SanitizeTerminal(part.key), 30))
+		}
 	}
-	if f.ContactName != "" {
-		return truncateRunes(f.ContactName, 30)
-	}
-	if f.SourceType != "" {
-		return f.SourceType
-	}
-	if f.Label != "" {
-		return truncateRunes(f.Label, 30)
-	}
-	return "?"
+	return strings.Join(parts, " > ")
 }
 
-// textViewTypePrefix returns a short prefix for text view breadcrumbs.
-func textViewTypePrefix(vt query.TextViewType) string {
-	switch vt {
-	case query.TextViewContacts:
-		return "Contact"
-	case query.TextViewContactNames:
-		return "Name"
-	case query.TextViewSources:
-		return "Source"
-	case query.TextViewLabels:
-		return "Label"
-	case query.TextViewTime:
-		return "Time"
-	default:
-		return "?"
-	}
-}
-
-// textStatsString builds the stats summary for the Texts header.
+// textStatsString builds the stats summary for the Texts header. The totals
+// count the lists, so a conversation and search results show none.
 func (m Model) textStatsString() string {
-	if m.textState.stats != nil {
+	overMessages := m.textState.level == textLevelTimeline || m.textState.level == textLevelDetail
+	if m.textState.stats != nil && !overMessages {
 		return fmt.Sprintf(
 			"%d msgs | %s",
 			m.textState.stats.MessageCount,
@@ -699,31 +698,16 @@ func (m Model) textFooterView() string {
 	var posStr string
 
 	switch m.textState.level {
-	case textLevelConversations, textLevelDrillConversations:
-		keys = []string{
-			helpLabelUp, helpLabelDown, helpLabelEnter,
-			"Tab group", "s sort", "A acct",
-			"m email", helpLabelHelp,
+	case textLevelConversations, textLevelAggregate,
+		textLevelDrillConversations:
+		keys = []string{helpLabelEnter}
+		// Without a breadcrumb, Esc has nowhere to go.
+		if len(m.textState.breadcrumbs) > 0 {
+			keys = append(keys, helpLabelBack)
 		}
-		if m.textState.level == textLevelDrillConversations {
-			keys = append([]string{helpLabelUp, helpLabelDown, helpLabelEnter,
-				helpLabelBack, "Tab group", "s sort",
-				"m email", helpLabelHelp}, []string{}...)
-		}
-		n := len(m.textState.conversations)
-		if n > 0 {
-			posStr = fmt.Sprintf(
-				" %d/%d ", m.textState.cursor+1, n,
-			)
-		}
-
-	case textLevelAggregate:
-		keys = []string{
-			helpLabelUp, helpLabelDown, helpLabelEnter,
-			helpLabelBack, "Tab group", "s sort",
-			"m email", helpLabelHelp,
-		}
-		n := len(m.textState.aggregateRows)
+		keys = append(keys, "Tab group", "s sort", "A acct",
+			helpLabelMode, helpLabelHelp)
+		n := m.textRowCount()
 		if n > 0 {
 			posStr = fmt.Sprintf(
 				" %d/%d ", m.textState.cursor+1, n,
@@ -734,7 +718,7 @@ func (m Model) textFooterView() string {
 		keys = []string{
 			"\u2191/\u2193 navigate", "r reverse",
 			"/ search", helpLabelBack,
-			"m email", helpLabelHelp,
+			helpLabelMode, helpLabelHelp,
 		}
 		n := len(m.textState.messages)
 		if n > 0 {

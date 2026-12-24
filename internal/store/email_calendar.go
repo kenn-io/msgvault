@@ -178,6 +178,7 @@ func (s *Store) persistEmailCalendarPartsWith(ctx context.Context, tx *loggedTx,
 		return summary, err
 	}
 	for i := range prepared {
+		prepared[i].emailID = id
 		prepared[i].sender = parsed.GetFirstFrom().Email
 		prepared[i].forged = senderauth.Failed(parsed.AuthenticationResults)
 	}

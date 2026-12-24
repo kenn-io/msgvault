@@ -6,6 +6,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/msgvault/internal/query/parquettest"
+	"go.kenn.io/msgvault/internal/query/readonly"
 )
 
 func TestQuerySQLRunsOneReadOnlyStatement(t *testing.T) {
@@ -13,7 +16,7 @@ func TestQuerySQLRunsOneReadOnlyStatement(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, engine.Close()) })
 	target := filepath.Join(t.TempDir(), "out.csv")
-	copyTo := "COPY (SELECT 1) TO '" + escapePath(target) + "'"
+	copyTo := "COPY (SELECT 1) TO '" + parquettest.EscapePath(target) + "'"
 
 	for _, tc := range []struct {
 		name, sql string
@@ -42,7 +45,7 @@ func TestQuerySQLRunsOneReadOnlyStatement(t *testing.T) {
 				require.NoError(t, err)
 				return
 			}
-			require.ErrorIs(t, err, ErrQueryNotReadOnly)
+			require.ErrorIs(t, err, readonly.ErrQueryNotReadOnly)
 			assert.NoFileExists(t, target)
 			var rows int
 			require.NoError(t, engine.db.QueryRowContext(t.Context(), "SELECT count(*) FROM t").Scan(&rows))
@@ -52,5 +55,5 @@ func TestQuerySQLRunsOneReadOnlyStatement(t *testing.T) {
 
 	_, err = engine.QuerySQL(t.Context(), "SELECT missing_column FROM t")
 	require.Error(t, err)
-	assert.NotErrorIs(t, err, ErrQueryNotReadOnly, "an ordinary mistake keeps DuckDB's own message")
+	assert.NotErrorIs(t, err, readonly.ErrQueryNotReadOnly, "an ordinary mistake keeps DuckDB's own message")
 }
