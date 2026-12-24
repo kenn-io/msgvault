@@ -559,10 +559,10 @@ func (e *DuckDBEngine) identityPeopleCandidatesSQL(
 		SELECT * FROM (
 			SELECT d.*, d.canonical_id AS person_id,
 			       list_min(list_transform(
-			           list_filter(d.search_values, lambda value: contains(value, lower(?))),
+			           list_filter(list_transform(d.search_values, lambda item: ` + duckFold("item") + `), lambda value: contains(value, msgvault_fold(?))),
 			           lambda value: CASE
-			               WHEN value = lower(?) THEN 0
-			               WHEN starts_with(value, lower(?)) THEN 1
+			               WHEN value = msgvault_fold(?) THEN 0
+			               WHEN starts_with(value, msgvault_fold(?)) THEN 1
 			               ELSE 2
 			           END))::INTEGER AS match_rank
 			FROM read_parquet('` + directory + `') d
