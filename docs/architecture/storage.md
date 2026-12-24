@@ -153,13 +153,16 @@ hydration warnings. Integration tokens and authorization headers are never
 part of the envelope.
 
 **message_raw_history** keeps the previous payload, its format and compression,
-and the replacement time whenever a write changes the decoded raw bytes.
+and the replacement time when a write changes the decoded raw bytes, with the
+exceptions below.
 Changing only the format or compression adds no history. Neither does a
 LinkedIn or iMazing CSV import that only reorders a row's stored fields, or a
 Discord sync that only reformats the JSON or refreshes the expiring signatures
 on attachment links; the current payload keeps the newest links. Importing a
 Google Voice text again adds none either, because the message keeps the first
-payload saved for it. Each other replacement keeps a copy, even if the message
+payload saved for it. Facebook Messenger keeps one original per thread file, and
+a re-import replaces it without history, so the old bytes of an edited or unsent
+message are lost. Each other replacement keeps a copy, even if the message
 reverts to an earlier version, except that an import that first sees a newly
 unsent iMessage part erases that message's history.
 A sync where only provider data such as reactions, reply counts, or view counts
