@@ -690,6 +690,9 @@ func (s *Store) buildMessageSearchSQLMode(ctx context.Context, q *search.Query, 
 	incoming, incomingArgs := s.incomingScopeClause(ctx, "m.id", "m.source_id")
 	scope += incoming
 	scopeArgs = append(scopeArgs, incomingArgs...)
+	if sourcescope.HidesCodes(ctx) && q.TestsContent() {
+		scope += " AND " + sourcescope.CodeFreeCondition("m")
+	}
 	plan.where += scope
 	plan.args = append(plan.args, scopeArgs...)
 	return plan

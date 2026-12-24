@@ -4668,3 +4668,57 @@ CREATE TABLE IF NOT EXISTS delivery_policy_audit (
 );
 CREATE INDEX IF NOT EXISTS idx_delivery_policy_audit_latest
     ON delivery_policy_audit(person_uid, scope, revision DESC);
+
+-- Whether a message contains a sign-in code, for searches by agents that may not
+-- see codes. A result counts only while content_changed_at is that of the
+-- message. NULL marks a message to check again after a change that does not move
+-- that stamp; revision then keeps a running check from saving an old result.
+CREATE TABLE IF NOT EXISTS message_code_checks (
+    message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+    has_code BOOLEAN NOT NULL DEFAULT TRUE,
+    revision INTEGER NOT NULL DEFAULT 0,
+    content_changed_at DATETIME
+);
+CREATE INDEX IF NOT EXISTS idx_message_code_checks_pending ON message_code_checks(message_id) WHERE content_changed_at IS NULL;
+
+CREATE TRIGGER IF NOT EXISTS trg_message_code_checks_title
+AFTER UPDATE OF title ON conversations FOR EACH ROW WHEN OLD.title IS NOT NEW.title
+BEGIN
+    UPDATE message_code_checks SET revision = revision + 1, content_changed_at = NULL WHERE message_id IN (SELECT id FROM messages WHERE conversation_id = NEW.id);
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_message_code_checks_attachments_ins
+AFTER INSERT ON attachments FOR EACH ROW
+BEGIN
+    UPDATE message_code_checks SET revision = revision + 1, content_changed_at = NULL WHERE message_id = NEW.message_id;
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_message_code_checks_attachments_upd
+AFTER UPDATE OF filename, message_id ON attachments FOR EACH ROW
+BEGIN
+    UPDATE message_code_checks SET revision = revision + 1, content_changed_at = NULL WHERE message_id IN (OLD.message_id, NEW.message_id);
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_message_code_checks_attachments_del
+AFTER DELETE ON attachments FOR EACH ROW
+BEGIN
+    UPDATE message_code_checks SET revision = revision + 1, content_changed_at = NULL WHERE message_id = OLD.message_id;
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_message_code_checks_voice_ins
+AFTER INSERT ON voice_transcripts FOR EACH ROW
+BEGIN
+    UPDATE message_code_checks SET revision = revision + 1, content_changed_at = NULL WHERE message_id = NEW.message_id;
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_message_code_checks_voice_upd
+AFTER UPDATE OF transcript_text, message_id ON voice_transcripts FOR EACH ROW
+BEGIN
+    UPDATE message_code_checks SET revision = revision + 1, content_changed_at = NULL WHERE message_id IN (OLD.message_id, NEW.message_id);
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_message_code_checks_voice_del
+AFTER DELETE ON voice_transcripts FOR EACH ROW
+BEGIN
+    UPDATE message_code_checks SET revision = revision + 1, content_changed_at = NULL WHERE message_id = OLD.message_id;
+END;

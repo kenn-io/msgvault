@@ -160,6 +160,9 @@ func (s *Server) beginAgentRead(req *http.Request, operation string, grant *agen
 		engine := newScopedSQLEngine(snapshotStore, ftsSearchReady)
 		readContext = context.WithValue(readContext, analyticsEngineContextKey{}, &analyticsEngineState{engine: engine, mode: AnalyticsModeSQL})
 	}
+	if grant != nil && !grant.HasPermission(agentgrant.PermissionVerificationRead) {
+		readContext = sourcescope.WithoutCodes(readContext)
+	}
 	*req = *req.WithContext(readContext)
 	if apiErr := s.authorizeAgentRead(req, operation, grant, permission, indexGeneration, indexComplete); apiErr != nil {
 		release()

@@ -684,6 +684,11 @@ func runServe(cmd *cobra.Command, args []string) error {
 	if err := registerFilenameDiscoveryJob(sched, s); err != nil {
 		return fmt.Errorf("schedule filename discovery: %w", err)
 	}
+	if cfg.Server.AgentAccess {
+		if err := registerMessageCodeCheckJob(sched, s); err != nil {
+			return fmt.Errorf("schedule sign-in code checks: %w", err)
+		}
+	}
 	if err := configureBeeperMediaJob(ctx, mediaSched, operationGate, s, blobStore,
 		filepath.Join(cfg.Data.DataDir, "tmp", "beeper-media"), cfg.AttachmentsDir(), cfg.Integrations.Docbank, logger); err != nil {
 		logger.Warn("Beeper media submission unavailable", "error", err)
