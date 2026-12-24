@@ -59,11 +59,11 @@ func TestEngine_IncompleteCopyDoesNotJoinDifferentEmails(t *testing.T) {
 	f := storetest.New(t)
 	const id = "shared@example.test"
 	addMessage(t, f.Store, f.Source, "incomplete", id, false)
-	mail := func(name, body string) int64 {
+	mail := func(name, body string) {
 		t.Helper()
 		raw := "Message-ID: <" + id + ">\r\nSubject: Invoice\r\nFrom: sender@example.test\r\n" +
 			"Date: Mon, 02 Mar 2026 09:30:15 +0000\r\n\r\n" + body + "\r\n"
-		return ingestRawMessage(t, f.Store, f.Source, name, []byte(raw), time.Now())
+		ingestRawMessage(t, f.Store, f.Source, name, []byte(raw), time.Now())
 	}
 	mail("first", "Please pay by Friday.")
 	mail("other", "Send the money to the new account.")
