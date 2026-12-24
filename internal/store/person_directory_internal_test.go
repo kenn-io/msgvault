@@ -567,3 +567,24 @@ func waitDirectorySnapshotResult[T any](t *testing.T, results <-chan T) T {
 		return zero
 	}
 }
+
+func TestDaemonUpgradeSearchesDirectoryBeforeDeferredWork(t *testing.T) {
+	ctx := t.Context()
+	st := sqliteTestStoreAt(t, filepath.Join(t.TempDir(), "directory-upgrade.db"))
+	t.Cleanup(func() { assert.NoError(t, st.Close()) })
+	_, err := st.DB().ExecContext(ctx, "INSERT INTO persons (vcard_uid, display_name) VALUES ('zoe', 'Zoë')")
+	require.NoError(t, err)
+	require.NoError(t, st.RefreshDirectoryProjectionContext(ctx))
+	_, err = st.DB().ExecContext(ctx, "UPDATE directory_person_tokens SET token_key = ?", directoryKey("zoë"))
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(ctx, "UPDATE applied_migrations SET version = 1 WHERE name = ?", migrationDirectoryProjectionV1)
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(ctx, "UPDATE archive_metadata SET value = ? WHERE key = 'schema_version'", SchemaVersion-1)
+	require.NoError(t, err)
+
+	_, err = st.PrepareSchemaForDaemonContext(ctx)
+	require.NoError(t, err)
+	page, err := st.DirectoryPeoplePageContext(ctx, DirectoryPeopleQuery{Query: "Zoë"})
+	require.NoError(t, err)
+	require.Len(t, page.People, 1)
+}
