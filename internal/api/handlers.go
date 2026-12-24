@@ -2110,12 +2110,12 @@ func (s *Server) similarSearchFilter(r *http.Request) (vector.Filter, *apiHTTPEr
 		return filter, apiHTTPErrorFromParam(err)
 	}
 	filter.AccountScopes = scopes
-	if account := r.URL.Query().Get("account"); account != "" {
+	if account := r.URL.Query().Get("account"); account != "" || r.URL.Query().Has("source_id") {
 		cliStore, apiErr := s.cliStore()
 		if apiErr != nil {
 			return filter, apiErr
 		}
-		scope, err := resolveCLIStatsScope(r.Context(), cliStore, account, "")
+		scope, err := resolveCLIReadScope(r, cliStore, account, "")
 		if err != nil {
 			return filter, s.cliScopeError(err)
 		}

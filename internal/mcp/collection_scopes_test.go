@@ -177,7 +177,14 @@ func TestSearchMessagesForwardsSourceID(t *testing.T) {
 		assert.Equal(t, new(int64(7)), req.SourceID)
 		return &HybridSearchResult{}, nil
 	})
-	runTool[searchMessageBodiesResponse](t, ToolSearchMessages, h.searchMessages, map[string]any{"query": "plan", "mode": "hybrid", "source_id": float64(7)})
+	args := map[string]any{"query": "plan", "mode": "hybrid", "source_id": float64(7)}
+	runTool[searchMessageBodiesResponse](t, ToolSearchMessages, h.searchMessages, args)
+	runTool[searchMessageBodiesResponse](t, ToolSemanticSearchMessages, h.semanticSearchMessages, args)
+	h.similarSearcher = similarSearcherFunc(func(_ context.Context, req SimilarSearchRequest) (*SimilarSearchResult, error) {
+		assert.Equal(t, new(int64(7)), req.SourceID)
+		return &SimilarSearchResult{}, nil
+	})
+	runTool[similarResponse](t, ToolFindSimilarMessages, h.findSimilarMessages, map[string]any{"message_id": float64(1), "source_id": float64(7)})
 }
 
 func TestCollectionScopesThroughDaemonAndSDK(t *testing.T) {
@@ -234,6 +241,10 @@ func TestCollectionScopesThroughDaemonAndSDK(t *testing.T) {
 		require.Len(page.Data, 1, name)
 		assert.Equal(secondID, page.Data[0].ID, name)
 	}
+	var body searchMessageBodiesResponse
+	callJSON(ToolSearchMessageBodies, map[string]any{"query": "alpine", "source_id": second.ID}, &body)
+	require.Len(body.Data, 1)
+	assert.Equal(secondID, body.Data[0].ID)
 	var counts aggregateResponse
 	callJSON(ToolAggregate, map[string]any{"group_by": "time", "source_id": second.ID}, &counts)
 	require.Len(counts.Data, 1)

@@ -8122,6 +8122,20 @@ func TestHandleSearch_VectorMatchEnrichmentIsOptInAndPageAware(t *testing.T) {
 	assert.Equal(4, backend.searchLimit, "ranking prefix includes one probe")
 }
 
+func TestSimilarSearchFilterSelectsOneSource(t *testing.T) {
+	t.Parallel()
+	st := testutil.NewTestStore(t)
+	_, err := st.GetOrCreateSource("gmail", "alice@example.com")
+	require.NoError(t, err)
+	src, err := st.GetOrCreateSource("mbox", "alice@example.com")
+	require.NoError(t, err)
+	srv := NewServerWithOptions(ServerOptions{Config: &config.Config{}, Store: st, Logger: testLogger()})
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf("/api/v1/search/similar?message_id=1&source_id=%d", src.ID), nil)
+	filter, apiErr := srv.similarSearchFilter(req)
+	require.Nil(t, apiErr)
+	assert.Equal(t, []int64{src.ID}, filter.SourceIDs)
+}
+
 func TestHandleSimilarSearchUsesVectorBackend(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)

@@ -518,6 +518,7 @@ type SimilarSearcher interface {
 }
 
 type SimilarSearchRequest struct {
+	SourceID      *int64
 	AccountScopes []search.AccountScope
 	MessageID     int64
 	Limit         int
@@ -717,7 +718,7 @@ func (h *handlers) getAccountID(ctx context.Context, account string) (*int64, er
 			for _, acc := range matches {
 				sources = append(sources, fmt.Sprintf("%s (ID %d)", acc.SourceType, acc.ID))
 			}
-			return nil, &expectedHandlerError{message: fmt.Sprintf("account %s matches multiple sources: %s. Pass one ID as source_id to search_metadata, search_messages, list_messages, or aggregate", account, strings.Join(sources, ", "))}
+			return nil, &expectedHandlerError{message: fmt.Sprintf("account %s matches multiple sources: %s. Pass one ID as source_id to search_metadata, search_messages, search_message_bodies, semantic_search_messages, find_similar_messages, list_messages, or aggregate", account, strings.Join(sources, ", "))}
 		}
 	}
 	return nil, &expectedHandlerError{message: "account not found: " + account}
@@ -1552,7 +1553,14 @@ func (h *handlers) findSimilarMessagesViaSearcher(ctx context.Context, req toolR
 		limit = maxPage
 	}
 	rawAccount := stringArgument(args, toolArgAccount)
-	account, accountScopes, err := h.resolveForwardedAccount(ctx, rawAccount)
+	var selection accountSelection
+	var account string
+	var accountScopes []search.AccountScope
+	if _, ok := args[toolArgSourceID]; ok {
+		selection, err = h.resolveReadSelection(ctx, rawAccount, args)
+	} else {
+		account, accountScopes, err = h.resolveForwardedAccount(ctx, rawAccount)
+	}
 	if err != nil {
 		if result, ok := searchDeadlineToolError(ctx, err, ToolFindSimilarMessages, "similar", rawAccount != "", limit, true, searchPhaseDiagnostics{
 			Phase:  "filter",
@@ -1575,10 +1583,11 @@ func (h *handlers) findSimilarMessagesViaSearcher(ctx context.Context, req toolR
 	if v, ok := args["has_attachment"].(bool); ok {
 		hasAttachment = &v
 	}
-	scoped := account != "" || len(accountScopes) > 0 || messageType != "" || after != nil || before != nil || hasAttachment != nil
+	scoped := selection.sourceID != nil || account != "" || len(accountScopes) > 0 || messageType != "" || after != nil || before != nil || hasAttachment != nil
 
 	forwardStarted := time.Now()
 	result, err := h.similarSearcher.FindSimilar(ctx, SimilarSearchRequest{
+		SourceID:      selection.sourceID,
 		AccountScopes: accountScopes,
 		MessageID:     seedID,
 		Limit:         limit,
@@ -1633,7 +1642,7 @@ func (h *handlers) filterFromFindSimilarArgs(ctx context.Context, args map[strin
 	var f vector.Filter
 
 	account, _ := args[toolArgAccount].(string)
-	selection, err := h.resolveAccount(ctx, account)
+	selection, err := h.resolveReadSelection(ctx, account, args)
 	if err != nil {
 		return f, err
 	}

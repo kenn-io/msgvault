@@ -36949,6 +36949,12 @@ paths:
           schema:
             format: int64
             type: integer
+        - description: Restrict to one archived source
+          in: query
+          name: source_id
+          schema:
+            format: int64
+            type: integer
         - description: Account email or configured source identifier
           in: query
           name: account

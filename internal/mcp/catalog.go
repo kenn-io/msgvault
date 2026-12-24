@@ -693,11 +693,12 @@ func searchMessageBodiesDefinition(_ *handlers) toolDefinition {
 			"Body search does not return a total; use has_more to detect more pages. "+
 			"Delegated body search requires one selected account; pass account when the grant covers several accounts.",
 		closedObject(map[string]*jsonschema.Schema{
-			toolArgQuery:   stringSchema(queryDesc),
-			toolArgAccount: accountProperty(),
-			"collection":   collectionProperty(),
-			toolArgLimit:   searchLimitProperty(),
-			toolArgOffset:  offsetProperty(),
+			toolArgQuery:    stringSchema(queryDesc),
+			toolArgSourceID: sourceIDProperty(),
+			toolArgAccount:  accountProperty(),
+			"collection":    collectionProperty(),
+			toolArgLimit:    searchLimitProperty(),
+			toolArgOffset:   offsetProperty(),
 		}, toolArgQuery),
 		outputSchemaFor[searchMessageBodiesResponse](),
 		(*handlers).searchMessageBodies,
@@ -737,6 +738,7 @@ func semanticSearchMessagesDefinition(_ *handlers, vectorAvailable bool) toolDef
 			"total is not available; use has_more to page. "+searchMirroredFilesDoc,
 		closedObject(map[string]*jsonschema.Schema{
 			toolArgQuery:    stringSchema(queryDesc),
+			toolArgSourceID: sourceIDProperty(),
 			toolArgAccount:  accountProperty(),
 			"collection":    collectionProperty(),
 			toolArgLimit:    searchLimitProperty(),
@@ -1012,6 +1014,7 @@ func findSimilarMessagesDefinition(_ *handlers) toolDefinition {
 		closedObject(map[string]*jsonschema.Schema{
 			toolArgMessageID: safeIDSchema("Seed message ID; its embedding is used as the query vector"),
 			toolArgLimit:     nonNegativeIntegerSchema("Maximum results to return (default 20)", 20),
+			toolArgSourceID:  sourceIDProperty(),
 			toolArgAccount:   accountProperty(),
 			"message_type":   stringSchema("Restrict results to one message type, such as email, sms, mms, fbmessenger, or calendar_event"),
 			toolArgAfter:     afterProperty(),

@@ -440,6 +440,7 @@ func (s daemonMCPSimilarSearcher) FindSimilar(
 	req mcpserver.SimilarSearchRequest,
 ) (*mcpserver.SimilarSearchResult, error) {
 	resp, err := s.client.FindSimilarMessages(ctx, daemonclient.SimilarSearchRequest{
+		SourceID:      req.SourceID,
 		AccountScopes: search.CloneAccountScopes(req.AccountScopes),
 		MessageID:     req.MessageID,
 		Limit:         req.Limit,

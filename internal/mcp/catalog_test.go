@@ -387,11 +387,11 @@ func TestCatalogSchemas(t *testing.T) {
 
 				byName := toolsByName(t, tools)
 
-				searchMessagesProperties := []string{"account", "limit", "offset", "query"}
+				searchMessagesProperties := []string{"account", "limit", "offset", "query", "source_id"}
 				semanticProperties := []string{"query"}
 				if shape.semantic {
 					searchMessagesProperties = append(searchMessagesProperties, "explain", "min_score", "mode")
-					semanticProperties = []string{"account", "explain", "limit", "min_score", "mode", "offset", "query"}
+					semanticProperties = []string{"account", "explain", "limit", "min_score", "mode", "offset", "query", "source_id"}
 				}
 				sort.Strings(searchMessagesProperties)
 				checks.Equal(searchMessagesProperties, toolPropertyNames(t, byName[ToolSearchMessages]))
@@ -409,7 +409,7 @@ func TestCatalogSchemas(t *testing.T) {
 				checks.Equal(searchInMessageProperties, toolPropertyNames(t, byName[ToolSearchInMessage]))
 				if shape.similar {
 					checks.Equal(
-						[]string{"account", "after", "before", "has_attachment", "limit", "message_id", "message_type"},
+						[]string{"account", "after", "before", "has_attachment", "limit", "message_id", "message_type", "source_id"},
 						toolPropertyNames(t, byName[ToolFindSimilarMessages]),
 					)
 				}

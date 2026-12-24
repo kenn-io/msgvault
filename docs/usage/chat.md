@@ -50,7 +50,7 @@ Owner clients can call `list_message_collections` when the daemon advertises col
 
 ## Accounts that share an address
 
-If one address has several sources, such as a Takeout import and a Gmail sync, `account` cannot tell them apart. The error lists each source's type and ID. Pass one ID as `source_id` to `search_metadata`, `search_messages`, `list_messages`, or `aggregate`, without `account` or `collection`. `get_stats` lists the same IDs.
+If one address has several sources, such as a Takeout import and a Gmail sync, `account` cannot tell them apart. The error lists each source's type and ID. Pass one ID as `source_id` to `search_metadata`, `search_messages`, `search_message_bodies`, `semantic_search_messages`, `find_similar_messages`, `list_messages`, or `aggregate`, without `account` or `collection`. `get_stats` lists the same IDs.
 
 ## Calendar control
 

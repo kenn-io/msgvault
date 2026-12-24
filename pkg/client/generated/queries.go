@@ -1655,6 +1655,9 @@ type FindSimilarMessagesQuery struct {
 	// Limit Maximum number of rows to return
 	Limit *int64 `json:"limit,omitempty"`
 
+	// SourceID Restrict to one archived source
+	SourceID *int64 `json:"source_id,omitempty"`
+
 	// Account Account email or configured source identifier
 	Account *string `json:"account,omitempty"`
 
