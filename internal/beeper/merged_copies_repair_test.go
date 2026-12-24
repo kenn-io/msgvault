@@ -34,7 +34,7 @@ func TestMergedCopiesRepairImportedFixture(t *testing.T) {
 	require.NoError(t, json.Unmarshal(raws[ownerID], &message))
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT s.id,c.id FROM sources s JOIN conversations c ON c.source_id=s.id WHERE s.identifier='beeper' AND c.source_conversation_id='!container:example.test'`).Scan(&sourceID, &convID))
 	imp.res = newParticipantResolver(st, "beeper")
-	require.NoError(t, imp.persistMessage(t.Context(), &chatScope{sourceID: sourceID, convID: convID, chatID: "!container:example.test", cs: &ChatState{}, opts: ImportOptions{AccountID: "beeper", NoMedia: true}}, &message, nil, &ImportSummary{}))
+	require.NoError(t, imp.persistMessage(t.Context(), &chatScope{sourceID: sourceID, convID: convID, chatID: "!container:example.test", cs: &ChatState{}, opts: ImportOptions{AccountID: "beeper", NoMedia: true}}, &message, map[string]int64{}, &ImportSummary{}))
 	report, err := st.PreviewBeeperMergedCopies(t.Context())
 	require.NoError(t, err)
 	require.Len(t, report.Hide, 1)

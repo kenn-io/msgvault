@@ -65,7 +65,7 @@ func TestBeeperRosterDemotionPreservesText(t *testing.T) {
 	conversationID, _, _, err := imp.ensureConversation(t.Context(), 0, sourceID, chat, ImportOptions{AccountID: "retained-account"}, sum)
 	requirements.NoError(err)
 	assertions.Equal(room, conversationID)
-	requirements.NoError(imp.persistMessage(t.Context(), &chatScope{convID: room, sourceID: sourceID, cs: &ChatState{}}, &Message{ID: "retained-message", SenderID: "message-only-user", SenderName: "Cold message name", Text: "Retained synthetic text"}, nil, sum))
+	requirements.NoError(imp.persistMessage(t.Context(), &chatScope{convID: room, sourceID: sourceID, cs: &ChatState{}}, &Message{ID: "retained-message", SenderID: "message-only-user", SenderName: "Cold message name", Text: "Retained synthetic text"}, map[string]int64{}, sum))
 	var rich int
 	requirements.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM participants WHERE email_address='retained@example.test' OR display_name IN ('Retained directory name','Cold message name')`).Scan(&rich))
 	assertions.Zero(rich)
@@ -105,7 +105,7 @@ func TestColdRoomMentionsAndReactionsStayBare(t *testing.T) {
 			} else {
 				message.Reactions = []Reaction{{ID: "reaction", ReactionKey: "👍", ParticipantID: "member", Emoji: true}}
 			}
-			requirements.NoError(imp.persistMessage(t.Context(), &chatScope{convID: room, sourceID: source.ID, cs: &ChatState{}}, message, nil, &ImportSummary{}))
+			requirements.NoError(imp.persistMessage(t.Context(), &chatScope{convID: room, sourceID: source.ID, cs: &ChatState{}}, message, map[string]int64{}, &ImportSummary{}))
 			member, _, err := st.ParticipantByIdentifier("beeper", beeperidentity.Fallback("account", "member"))
 			requirements.NoError(err)
 			assertions.NotZero(member)

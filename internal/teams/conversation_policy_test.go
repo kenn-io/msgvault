@@ -759,3 +759,41 @@ func TestStubRetentionStoredChannelParentAndLegacyEdit(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, map[string]bool{"noise": true}, drop)
 }
+
+func TestStubOwnerFailureKeepsCursorAndSyncsNextChat(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if selfChatAbsent(w, r) {
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/me/chats":
+			_, _ = w.Write([]byte(`{"value":[{"id":"stub-chat","chatType":"group"},{"id":"full-chat","chatType":"group"}]}`))
+		case r.URL.Path == "/me":
+			http.Error(w, "profile unavailable", http.StatusForbidden)
+		case strings.HasSuffix(r.URL.Path, "/members"):
+			_, _ = w.Write([]byte(`{"value":[]}`))
+		case strings.HasSuffix(r.URL.Path, "/messages"):
+			_, _ = w.Write([]byte(`{"value":[{"id":"m1","createdDateTime":"2025-01-01T00:00:00Z","lastModifiedDateTime":"2025-01-01T00:00:00Z","body":{"contentType":"text","content":"hello"}}]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	st := testutil.NewTestStore(t)
+	settings := conversationpolicy.RecommendedSettings()
+	settings.Overrides = []conversationpolicy.Override{{SourceType: "teams", SourceIdentifier: "me@example.test", ConversationID: "stub-chat", Tier: conversationpolicy.Stub}}
+	_, err := st.ConfigureConversationPolicy(t.Context(), settings, time.Now())
+	require.NoError(t, err)
+	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited))
+	sum, err := imp.Import(t.Context(), ImportOptions{Email: "me@example.test"})
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, sum.Errors)
+	assert.EqualValues(t, 1, sum.MessagesAdded)
+	run, err := st.GetLastSuccessfulSync(sum.SourceID)
+	require.NoError(t, err)
+	state, err := LoadSyncState(run.CursorAfter.String)
+	require.NoError(t, err)
+	assert.Empty(t, state.ChatCursor("stub-chat"))
+	assert.Equal(t, "2025-01-01T00:00:00Z", state.ChatCursor("full-chat"))
+}

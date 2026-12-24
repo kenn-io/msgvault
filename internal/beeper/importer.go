@@ -2405,9 +2405,7 @@ func (imp *Importer) persistMessage(ctx context.Context, cc *chatScope, m *Messa
 	if err != nil {
 		return err
 	}
-	if existing != nil {
-		existing[m.ID] = messageID
-	}
+	existing[m.ID] = messageID
 	// The stored rows may now show a newer version than the archived JSON,
 	// which a later revert at the source would match. Any failure from here
 	// on marks the message unfinished so the reconcile pass still rewrites it.

@@ -331,6 +331,12 @@ func (imp *Importer) syncChats(ctx context.Context, sourceID, syncID int64, opts
 		}
 
 		drop, err := imp.droppedMessages(ctx, retention, sourceID, convID, msgs, func(id string) string { return chatSourceMessageID(ch.ID, id) })
+		if errors.Is(err, errTeamsOwner) {
+			if err := recordFailure(ch, "owner", err, "", false); err != nil {
+				return err
+			}
+			continue
+		}
 		if err != nil {
 			return err
 		}
@@ -783,6 +789,12 @@ func (imp *Importer) syncChannels(ctx context.Context, sourceID, syncID int64, o
 			// Phase 1: persist collected messages, respecting the per-conversation
 			// limit. Track messages with ReplyToID for the linking phase.
 			drop, err := imp.droppedMessages(ctx, retention, sourceID, convID, collected, func(id string) string { return channelSourceMessageID(team.ID, ch.ID, id) })
+			if errors.Is(err, errTeamsOwner) {
+				if err := imp.recordChannelError(ctx, syncID, key, title, "identify owner", graphErrorReason(err), opts.Progress, sum); err != nil {
+					return err
+				}
+				continue
+			}
 			if err != nil {
 				return err
 			}
@@ -1580,6 +1592,8 @@ func messageCount(n int) string {
 	return fmt.Sprintf("%d messages", n)
 }
 
+var errTeamsOwner = errors.New("identify Teams owner")
+
 // Graph can return replies before their roots. Check both the batch and
 // stored roots, including IDs from before room-qualified keys.
 func (imp *Importer) droppedMessages(ctx context.Context, tier conversationpolicy.Tier, sourceID, room int64, msgs []ChatMessage, key func(string) string) (map[string]bool, error) {
@@ -1590,10 +1604,10 @@ func (imp *Importer) droppedMessages(ctx context.Context, tier conversationpolic
 	if imp.ownerID == "" {
 		var me Identity
 		if err := imp.client.GetJSON(ctx, "/me", &me); err != nil {
-			return nil, fmt.Errorf("identify Teams owner: %w", err)
+			return nil, fmt.Errorf("%w: %w", errTeamsOwner, err)
 		}
 		if me.ID == "" {
-			return nil, errors.New("missing Teams user ID from /me")
+			return nil, fmt.Errorf("%w: missing Teams user ID from /me", errTeamsOwner)
 		}
 		imp.ownerID = me.ID
 	}
