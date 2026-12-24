@@ -17,9 +17,6 @@ var declaredCharsetParser = enmime.NewParser(
 		kind, params, invalid, err := parseMediaTypeLenient(value)
 		// Pass text through without transcoding after transfer decoding.
 		if strings.HasPrefix(kind, "text/") {
-			if params == nil {
-				params = make(map[string]string)
-			}
 			params["charset"] = "utf-8"
 		}
 		return kind, params, invalid, err
@@ -53,7 +50,7 @@ func restoreDeclaredCharset(raw []byte, root *enmime.Part) map[*enmime.Part][]by
 	for _, part := range declared.BreadthMatchAll(func(*enmime.Part) bool { return true }) {
 		byID[part.PartID] = part
 	}
-	var calendars map[*enmime.Part][]byte
+	calendars := make(map[*enmime.Part][]byte)
 	for _, part := range candidates {
 		source := byID[part.PartID]
 		if source == nil {
@@ -81,9 +78,6 @@ func restoreDeclaredCharset(raw []byte, root *enmime.Part) map[*enmime.Part][]by
 		}
 		if isCalendarPart(part) {
 			// Keep attachment bytes and hashes independent of invite parsing.
-			if calendars == nil {
-				calendars = make(map[*enmime.Part][]byte)
-			}
 			calendars[part] = []byte(decoded)
 		} else {
 			part.Content, part.Charset = []byte(decoded), name
