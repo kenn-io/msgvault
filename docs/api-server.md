@@ -233,7 +233,9 @@ limits, notification behavior, and reconciliation instructions.
 The API publishes its generated OpenAPI contract at `/openapi.json`.
 `msgvault openapi` prints the checked-in contract without starting a daemon or
 opening an archive. OpenAPI `info.version` is the **API schema version**;
-it is separate from the binary release version. The current schema is **5.137.0**.
+it is separate from the binary release version. The current schema is **5.138.0**.
+
+Schema 5.138.0 returns `carddav_resource_ambiguous` with HTTP 409 when more than one address book card is linked to a person.
 
 Schema 5.137.0 adds optional `reply_to_message_id` to [message details](#get-apiv1messagesid) and `GET /api/v1/cli/message`.
 

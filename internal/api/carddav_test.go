@@ -1307,10 +1307,12 @@ func TestCardDAVConflictResolutionIsOneStrictMutationWithTypedStaleResponse(t *t
 func TestCardDAVMutationPendingErrorsHaveStable409Codes(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
-		name string
-		err  error
-		code string
+		name    string
+		err     error
+		code    string
+		message string
 	}{
+		{name: "ambiguous resource", err: store.ErrCardDAVResourceAmbiguous, code: "carddav_resource_ambiguous", message: "This person is linked to more than one address book card. If you merged people, split every merge: on the web, open the ⋯ menu, then History; on the command line, start with `msgvault person merge-history`. If you didn't, delete the extra card in your address book and sync. Then try again."},
 		{name: "conflict pending", err: carddav.ErrCardDAVConflictPending, code: "carddav_conflict_pending"},
 		{name: "publication pending", err: store.ErrCardDAVPublicationPending, code: "carddav_publication_pending"},
 		{name: "inference review required", err: store.ErrCardDAVInferenceReviewRequired, code: "carddav_inference_review_required"},
@@ -1322,17 +1324,11 @@ func TestCardDAVMutationPendingErrorsHaveStable409Codes(t *testing.T) {
 				"/api/v1/carddav/publications/7", "")
 			require.Equal(t, http.StatusConflict, resp.Code, resp.Body.String())
 			assert.Contains(t, resp.Body.String(), `"error":"`+tt.code+`"`)
+			if tt.message != "" {
+				assert.Contains(t, resp.Body.String(), tt.message)
+			}
 		})
 	}
-}
-
-func TestCardDAVPublishAmbiguousResource(t *testing.T) {
-	t.Parallel()
-	resp := cardDAVRouteResponse(t, cardDAVErrorFixture{mutateErr: store.ErrCardDAVResourceAmbiguous}, http.MethodPost,
-		"/api/v1/carddav/publications/7", "")
-	require.Equal(t, http.StatusConflict, resp.Code, resp.Body.String())
-	assert.Contains(t, resp.Body.String(), `"error":"carddav_resource_ambiguous"`)
-	assert.Contains(t, resp.Body.String(), "This person is linked to more than one address book card. Split the merge in their merge history, then publish again.")
 }
 
 func TestCardDAVPublicationTooLargeResponses(t *testing.T) {
