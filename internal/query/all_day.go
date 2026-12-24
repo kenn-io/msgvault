@@ -10,7 +10,7 @@ import (
 
 // allDayIDs returns the all-day calendar events that After and Before could
 // admit. They are stored at midnight UTC, up to a day from the viewer's midnight.
-func (e *DuckDBEngine) allDayIDs(ctx context.Context, c Context) ([]int64, error) {
+func (e *DuckDBEngine) allDayIDs(ctx context.Context, c Context, canonicalID int64) ([]int64, error) {
 	if c.Timezone == "" || c.Timezone == "UTC" {
 		return nil, nil
 	}
@@ -20,8 +20,13 @@ func (e *DuckDBEngine) allDayIDs(ctx context.Context, c Context) ([]int64, error
 	if e.policyStore == nil || (c.After == nil && c.Before == nil) {
 		return nil, nil
 	}
+	source := "read_parquet('" + quoteIdentitySQLPath(e.parquetGlob()) + "', hive_partitioning=true, union_by_name=true)"
 	var conditions []string
 	var args []any
+	if canonicalID != 0 {
+		source = "(SELECT message_id AS id, occurred_at AS sent_at, message_type FROM relationship_activity_expanded WHERE canonical_id = ?)"
+		args = append(args, canonicalID)
+	}
 	if c.After != nil {
 		conditions = append(conditions, "sent_at >= CAST(? AS TIMESTAMP)")
 		args = append(args, duckDBDateParam(c.After.Add(-24*time.Hour)))
@@ -30,8 +35,7 @@ func (e *DuckDBEngine) allDayIDs(ctx context.Context, c Context) ([]int64, error
 		conditions = append(conditions, "sent_at < CAST(? AS TIMESTAMP)")
 		args = append(args, duckDBDateParam(c.Before.Add(24*time.Hour)))
 	}
-	rows, err := e.db.QueryContext(ctx, `SELECT id FROM read_parquet('`+quoteIdentitySQLPath(e.parquetGlob())+`',
-		hive_partitioning=true, union_by_name=true)
+	rows, err := e.db.QueryContext(ctx, `SELECT id FROM `+source+`
 		WHERE message_type = 'calendar_event' AND sent_at = date_trunc('day', sent_at)
 		  AND `+strings.Join(conditions, " AND "), args...)
 	if err != nil {

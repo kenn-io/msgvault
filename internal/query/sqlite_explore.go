@@ -129,7 +129,13 @@ func (e *LiveExploreEngine) ArchiveEmpty(ctx context.Context) (bool, error) {
 
 // Explore lists current archive rows while auto mode has no analytical cache.
 func (e *LiveExploreEngine) Explore(ctx context.Context, request ExploreRequest) (*ExploreResponse, error) {
-	if request.Context.needsLocalDateFilter() || len(request.Context.ParticipantIDs) > 0 || len(request.Context.AdditionalParticipantGroups) > 0 ||
+	if request.Context.needsLocalDateFilter() {
+		if _, _, err := validateRelationshipTimezone(request.Context.Timezone); err != nil {
+			return nil, err
+		}
+		return nil, &CacheUnavailableError{Readiness: CacheAbsent}
+	}
+	if len(request.Context.ParticipantIDs) > 0 || len(request.Context.AdditionalParticipantGroups) > 0 ||
 		request.SentOnly || request.PersonInteractionsOnly || request.Search.Mode == SearchSemantic || request.Search.Mode == SearchHybrid {
 		return nil, &CacheUnavailableError{Readiness: CacheAbsent}
 	}

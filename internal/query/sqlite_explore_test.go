@@ -320,6 +320,8 @@ func TestSQLiteExploreRefusesCacheOperations(t *testing.T) {
 	assert := assert.New(t)
 	live := liveExploreFixture(t).live
 	after := time.Unix(0, 0).UTC()
+	_, err := live.Explore(t.Context(), ExploreRequest{Context: Context{Timezone: "Invalid/Zone", After: &after}})
+	require.ErrorIs(t, err, ErrInvalidExploreRequest)
 	for _, c := range []Context{{Timezone: "America/New_York"}, {Timezone: "UTC", After: &after}} {
 		result, err := live.Explore(t.Context(), ExploreRequest{Context: c})
 		if assert.NoError(err, c.Timezone) {

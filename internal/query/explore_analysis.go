@@ -511,7 +511,7 @@ func (e *DuckDBEngine) expandParticipantFilterClusters(ctx context.Context, expl
 		}
 		explore.Context.AdditionalParticipantGroups[i] = expandedGroup
 	}
-	explore.Context.allDayIDs, err = e.allDayIDs(ctx, explore.Context)
+	explore.Context.allDayIDs, err = e.allDayIDs(ctx, explore.Context, 0)
 	if err != nil {
 		return explore, err
 	}

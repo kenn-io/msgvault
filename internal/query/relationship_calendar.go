@@ -252,7 +252,7 @@ func (e *DuckDBEngine) relationshipCalendarDays(
 	}
 	cutoff := effectiveAt.UTC()
 	bounds := Context{After: &startUTC, Before: &endUTC, Timezone: request.Timezone}
-	bounds.allDayIDs, err = e.allDayIDs(ctx, bounds)
+	bounds.allDayIDs, err = e.allDayIDs(ctx, bounds, request.CanonicalID)
 	if err != nil {
 		return nil, err
 	}
