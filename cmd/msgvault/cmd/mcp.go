@@ -21,6 +21,7 @@ import (
 	"go.kenn.io/msgvault/internal/providercredentials"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/search"
+	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/vector/visual"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
@@ -102,7 +103,14 @@ Add to Claude Desktop config:
 		if httpAddr == "" || ownKey {
 			keyChanged = nil
 		}
-		st, info, err := openMCPHTTPStore(cmd.Context(), keyChanged)
+		upgrading := httpAddr == "" && !isAgentMode(state) && !isRemoteModeFor(state) && mcpDaemonUpgradePending(ctx, cfg)
+		var st *daemonclient.Client
+		var info HTTPStoreInfo
+		if upgrading {
+			st, err = openUpgradingMCPStore(ctx, cancel)
+		} else {
+			st, info, err = openMCPHTTPStore(cmd.Context(), keyChanged)
+		}
 		if err != nil {
 			return fmt.Errorf("open daemon: %w", err)
 		}
@@ -124,6 +132,8 @@ Add to Claude Desktop config:
 			if opts, err = delegatedMCPServeOptions(ctx, st); err != nil {
 				return err
 			}
+		} else if upgrading {
+			opts = upgradingMCPServeOptions(st, cfg)
 		} else {
 			opts = daemonMCPServeOptions(ctx, st, state)
 		}
@@ -142,7 +152,11 @@ Add to Claude Desktop config:
 			}
 			return err
 		}
-		return serveMCPStdioWithOptions(ctx, opts)
+		err = serveMCPStdioWithOptions(ctx, opts)
+		if upgrading && context.Cause(ctx) != nil {
+			return context.Cause(ctx)
+		}
+		return err
 	},
 }
 
@@ -222,9 +236,39 @@ func daemonMCPServeOptions(ctx context.Context, st *daemonclient.Client, state *
 			log = state.logger
 		}
 	}
+	capabilities, discoveryErr := st.MCPCapabilities(ctx)
+	if discoveryErr != nil {
+		log.Warn("operational MCP tools disabled because daemon discovery failed", "error", discoveryErr)
+	}
+	health, healthErr := st.Health(ctx)
+	opts := buildDaemonMCPServeOptions(st, cfg, capabilities, health)
+	opts.DiscoverFamilies = func(ctx context.Context) *mcpserver.ArchiveFamilies { return discoverMCPFamilies(ctx, st, log) }
+	if healthErr != nil {
+		log.Warn("daemon-backed MCP tools disabled because the daemon health check failed", "error", healthErr)
+	} else {
+		opts.KataDocbank = probeKataDocbank(ctx, st, log)
+	}
+	return opts
+}
+
+// The replacement runs this binary. Advertise its tools without probing
+// archive families or transcript support until the next session.
+func upgradingMCPServeOptions(st *daemonclient.Client, cfg *config.Config) mcpserver.ServeOptions {
+	capabilities := api.MCPCapabilities(api.OpenAPIDocument(), cfg.MCPEvents.Enabled)
+	health := &generated.HealthResponse{}
+	if cfg.Vector.AnyLaneEnabled() {
+		health.Vector = &generated.VectorHealth{TextEnabled: &cfg.Vector.Enabled, VisualEnabled: &cfg.Vector.Multimodal.Enabled}
+	}
+	if store.IsPostgresURL(cfg.DatabaseDSN()) {
+		mode := api.AnalyticsModePostgres
+		health.AnalyticsEngine = &mode
+	}
+	return buildDaemonMCPServeOptions(st, cfg, &capabilities, health)
+}
+
+func buildDaemonMCPServeOptions(st *daemonclient.Client, cfg *config.Config, capabilities *api.MCPCapabilitiesResponse, health *generated.HealthResponse) mcpserver.ServeOptions {
 	engine := daemonclient.NewEngineAdapter(st)
 	opts := mcpserver.ServeOptions{
-		DiscoverFamilies:   func(ctx context.Context) *mcpserver.ArchiveFamilies { return discoverMCPFamilies(ctx, st, log) },
 		Engine:             engine,
 		AttachmentReader:   st,
 		ManifestSaver:      daemonMCPManifestSaver{client: st},
@@ -236,10 +280,7 @@ func daemonMCPServeOptions(ctx context.Context, st *daemonclient.Client, state *
 		opts.AttachmentsDir = cfg.AttachmentsDir()
 		opts.DataDir = cfg.Data.DataDir
 	}
-	capabilities, discoveryErr := st.MCPCapabilities(ctx)
-	if discoveryErr != nil {
-		log.Warn("operational MCP tools disabled because daemon discovery failed", "error", discoveryErr)
-	} else {
+	if capabilities != nil {
 		opts.CollectionScopesAvailable = mcpCollectionScopesAvailable(capabilities)
 		backend := newDaemonMCPOperations(st, capabilities)
 		opts.Operations = backend
@@ -249,10 +290,9 @@ func daemonMCPServeOptions(ctx context.Context, st *daemonclient.Client, state *
 			opts.Events = st
 		}
 	}
-	health, healthErr := st.Health(ctx)
 	// Turn on can enable text search after this server starts.
 	activatable := mcpRequestPropertiesPresent(capabilities, "enableLocalEmbeddings")
-	lanes := healthErr == nil && health != nil && health.Vector != nil
+	lanes := health != nil && health.Vector != nil
 	if activatable || lanes && health.Vector.TextEnabled != nil && *health.Vector.TextEnabled {
 		opts.HybridSearcher = daemonMCPHybridSearcher{client: st}
 		opts.SimilarSearcher = daemonMCPSimilarSearcher{client: st}
@@ -263,8 +303,7 @@ func daemonMCPServeOptions(ctx context.Context, st *daemonclient.Client, state *
 	if activatable || lanes {
 		opts.EmbeddingStatus = st
 	}
-	if healthErr != nil {
-		log.Warn("daemon-backed MCP tools disabled because the daemon health check failed", "error", healthErr)
+	if health == nil {
 		return opts
 	}
 	people := daemonclient.NewPeopleBrowser(engine)
@@ -293,7 +332,6 @@ func daemonMCPServeOptions(ctx context.Context, st *daemonclient.Client, state *
 	opts.PersonTierBackend = st
 	opts.Kata = st
 	opts.KataLookup = true
-	opts.KataDocbank = probeKataDocbank(ctx, st, log)
 	if health.AnalyticsEngine == nil || *health.AnalyticsEngine != api.AnalyticsModePostgres {
 		opts.ArchiveSQLQuerier = engine
 	}

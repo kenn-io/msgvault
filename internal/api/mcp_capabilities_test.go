@@ -42,6 +42,7 @@ func TestMCPCapabilitiesRequiresOwner(t *testing.T) {
 	requirements.Equal(http.StatusOK, owner.Code, owner.Body.String())
 	var ownerBody MCPCapabilitiesResponse
 	requirements.NoError(json.Unmarshal(owner.Body.Bytes(), &ownerBody))
+	assertions.Equal(MCPCapabilities(OpenAPIDocument(), srv.mcpEventsEnabled()), ownerBody)
 	routes := make(map[string]apiprotocol.MCPRouteDescriptor)
 	for _, route := range ownerBody.Routes {
 		routes[route.OperationID] = route

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"path/filepath"
 
+	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/mcpdiscovery"
 )
@@ -31,12 +32,89 @@ func openMCPHTTPStore(ctx context.Context, keyChanged func(error)) (*daemonclien
 	if info.Kind != HTTPStoreLocalDaemon {
 		return client, info, nil
 	}
-	invocation := invocationFromContext(ctx)
+	client.EnableLocalDaemonRecovery(mcpDaemonResolver(invocationFromContext(ctx), keyChanged))
+	return client, info, nil
+}
+
+// Only predict a replacement when every live owner would be upgraded.
+// A lock alone can also mean another command is starting the daemon.
+func mcpDaemonUpgradePending(ctx context.Context, cfg *config.Config) bool {
+	policy := localDaemonRestartPolicy(cfg, cfg.DaemonConfigError())
+	if policy == config.DaemonAutoRestartNever {
+		return false
+	}
+	held, err := daemonOwnerLockHeld(cfg.Data.DataDir)
+	if err != nil || !held {
+		return false
+	}
+	records, err := listLiveDaemonRuntimeRecordsContext(ctx, cfg.Data.DataDir)
+	if err != nil {
+		return false
+	}
+	found := false
+	for _, rec := range records {
+		if runtimeRecordIdentityMismatched(rec) {
+			continue
+		}
+		rt := daemonRuntimeFromRecord(rec)
+		upgrade := shouldUpgradeDaemonRuntimeWithPolicy
+		if daemonRuntimeCompatibilityError(rt) != nil {
+			upgrade = shouldUpgradeIncompatibleDaemonRuntimeWithPolicy
+		}
+		if !upgrade(rt, Version, policy) {
+			return false
+		}
+		found = true
+	}
+	return found
+}
+
+func openUpgradingMCPStore(ctx context.Context, cancel context.CancelCauseFunc) (*daemonclient.Client, error) {
+	state := invocationFromContext(ctx)
+	// Port zero forces the first request through local recovery without
+	// sending credentials or a request to the retiring daemon.
+	client, err := newDaemonCLIClient(ctx, daemonclient.Config{
+		URL: "http://127.0.0.1:0", AllowInsecure: true, BusyWaitLimit: -1,
+		HTTPClient: provedDaemonHTTPClient(currentDaemonRecords(state.cfg.Data.DataDir)),
+	})
+	if err != nil {
+		return nil, err
+	}
+	resolve := mcpDaemonResolver(state, nil)
+	ready := make(chan struct{})
+	var endpoint daemonclient.LocalDaemonEndpoint
+	var startupErr error
+	go func() {
+		defer close(ready)
+		endpoint, startupErr = resolve(ctx)
+		if startupErr != nil {
+			cancel(fmt.Errorf("open daemon: %w", startupErr))
+		}
+	}()
+	// Recovery serializes calls. Consume the startup result once, then
+	// rediscover normally on subsequent restarts.
+	first := true
+	client.EnableLocalDaemonRecovery(func(ctx context.Context) (daemonclient.LocalDaemonEndpoint, error) {
+		if !first {
+			return resolve(ctx)
+		}
+		select {
+		case <-ctx.Done():
+			return daemonclient.LocalDaemonEndpoint{}, ctx.Err()
+		case <-ready:
+			first = false
+			return endpoint, startupErr
+		}
+	})
+	return client, nil
+}
+
+func mcpDaemonResolver(invocation *invocation, keyChanged func(error)) func(context.Context) (daemonclient.LocalDaemonEndpoint, error) {
 	// Discovery refreshes credentials. Keep those mutations private to the
 	// serialized resolver rather than changing the shared invocation config.
 	cfg := *invocation.cfg
 	startKey := cfg.Server.AuthenticationKey()
-	client.EnableLocalDaemonRecovery(func(ctx context.Context) (daemonclient.LocalDaemonEndpoint, error) {
+	return func(ctx context.Context) (daemonclient.LocalDaemonEndpoint, error) {
 		// MCP tool contexts carry request cancellation but not command metadata.
 		// Reattach the original invocation so a replacement daemon honors flags
 		// such as --config while retaining the request's cancellation chain.
@@ -60,6 +138,5 @@ func openMCPHTTPStore(ctx context.Context, keyChanged func(error)) (*daemonclien
 			slog.Warn("update MCP backend discovery", "error", err)
 		}
 		return endpoint, nil
-	})
-	return client, info, nil
+	}
 }
