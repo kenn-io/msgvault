@@ -153,7 +153,7 @@ func TestPersonSweepShowEmploymentSource(t *testing.T) {
 	row, err := f.store.GetEmploymentContext(t.Context(), result.Generation.Projections[0].RowID)
 	require.NoError(t, err)
 	require.Greater(t, row.Revision, int64(1))
-	title := row.Title
+	swept := row
 	retitle := func(value *string) {
 		t.Helper()
 		row, err = f.store.UpdateEmploymentContext(t.Context(), row.ID, row.Revision, EmploymentInput{
@@ -164,7 +164,7 @@ func TestPersonSweepShowEmploymentSource(t *testing.T) {
 	}
 	retitle(new("Manager"))
 	assert.Equal(t, "superseded", state())
-	retitle(title)
+	retitle(swept.Title)
 	assert.Equal(t, "current", state())
 	other, err := f.store.CreateOrganizationContext(t.Context(), OrganizationInput{Name: "Other", Kind: OrganizationKindCompany})
 	require.NoError(t, err)
@@ -186,8 +186,8 @@ func TestPersonSweepShowEmploymentSource(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "superseded", state())
 	_, err = f.store.UpdateEmploymentContext(t.Context(), row.ID, row.Revision, EmploymentInput{
-		PersonID: f.personID, OrganizationID: row.OrganizationID, Title: row.Title, Source: ProvenanceUser,
-		EndDate: row.EndDate,
+		PersonID: f.personID, OrganizationID: swept.OrganizationID, IsCurrent: new(true),
+		Title: swept.Title, Department: swept.Department, Source: ProvenanceUser,
 	})
 	require.NoError(t, err)
 	assert.Equal(t, "superseded", state())
