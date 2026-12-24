@@ -794,8 +794,10 @@ func (imp *Importer) syncChannels(ctx context.Context, sourceID, syncID int64, o
 				if serr := imp.store.SetReplyToContext(ctx, sourceID,
 					channelSourceMessageID(team.ID, ch.ID, toLink[i].ID),
 					channelSourceMessageID(team.ID, ch.ID, toLink[i].ReplyToID)); serr != nil {
-					sum.Errors++
 					newDelta = ""
+					if err := imp.recordChannelError(ctx, syncID, key, title, "link reply", errors.New("database could not save the link to the parent message"), opts.Progress, sum); err != nil {
+						return err
+					}
 				}
 			}
 			if _, err := imp.store.RefreshConversationPolicyIfNeeded(ctx, []int64{convID}, time.Now()); err != nil {
