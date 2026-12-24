@@ -53,6 +53,9 @@ type ICSMetadata struct {
 	// keeping its series, or that a later emailed series update left without
 	// its occurrence. It stays archived but overrides nothing.
 	Superseded bool `json:"superseded,omitzero"`
+	// Organizer links a cancelled event to the series it belongs to when the
+	// cancellation named an organizer that the retained event lacks.
+	Organizer string `json:"organizer,omitempty"`
 }
 
 type ICSComponent struct {
@@ -69,6 +72,17 @@ func ICSMessageID(organizer, uid, recurrenceID string) string {
 	b, _ := json.Marshal([]string{organizer, uid, recurrenceID})
 	sum := sha256.Sum256(b)
 	return "calendar-invite:" + hex.EncodeToString(sum[:])
+}
+
+func (e *Event) setICSIdentity(organizer, uid string) {
+	var recurrenceID string
+	if e.Original != nil {
+		recurrenceID = e.Original.Key()
+	}
+	e.ProviderEventID = ICSMessageID(organizer, uid, recurrenceID)
+	if e.SeriesProviderID != "" {
+		e.SeriesProviderID = ICSMessageID(organizer, uid, "")
+	}
 }
 
 // DecodeICS reads a retained event; metadata carries the accepted status.
@@ -90,6 +104,9 @@ func DecodeICS(raw, metadata []byte, calendarZone string) (Event, bool, error) {
 	}
 	e := components[0].Event
 	e.ICalUID = components[0].UID
+	if meta.Organizer != "" {
+		e.setICSIdentity(meta.Organizer, e.ICalUID)
+	}
 	if meta.Status != "" {
 		e.Status = meta.Status
 		if e.Status == "cancelled" && e.Kind == kindException {

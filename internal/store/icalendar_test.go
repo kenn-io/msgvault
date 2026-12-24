@@ -621,6 +621,53 @@ func TestICalendarAddGuestCancelledDate(t *testing.T) {
 	assert.Equal(t, "cancelled", page.Occurrences[0].Status)
 }
 
+func TestICalendarAddGuestCancellationKeepsDetails(t *testing.T) {
+	const organizer = "ORGANIZER:mailto:owner@example.com\r\n"
+	event := func(props string) string {
+		return "BEGIN:VEVENT\r\nUID:family@example.com\r\n" + organizer + "DTSTAMP:20270301T130000Z\r\nSEQUENCE:1\r\n" + props + "END:VEVENT\r\n"
+	}
+	const rule = "DTSTART:20270302T120000Z\r\nDURATION:PT1H\r\nRRULE:FREQ=DAILY;COUNT=2\r\nSUMMARY:Original series\r\n"
+	const date = "RECURRENCE-ID:20270303T120000Z\r\n"
+	for name, tc := range map[string]struct {
+		events      string
+		occurrences int
+	}{
+		"date without title": {event(rule) + event("STATUS:CANCELLED\r\n"+date), 2},
+		"date with title":    {event(rule) + event("STATUS:CANCELLED\r\nSUMMARY:Moved occurrence\r\n"+date), 2},
+		"whole series":       {event("STATUS:CANCELLED\r\n"+rule) + event("STATUS:CANCELLED\r\n"+date), 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			st := newRFC822IDBackfillBackendStore(t)
+			source := icsSource(t, st)
+			original := strings.Replace(string(calendarFamilyDocument()), "SUMMARY:Moved occurrence", "SUMMARY:Moved occurrence\r\nDESCRIPTION:Bring snacks\r\nATTENDEE:mailto:first@example.com", 1)
+			update := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Example//EN\r\n" + tc.events + "END:VCALENDAR\r\n"
+			for _, raw := range []string{original, update, strings.ReplaceAll(update, "SEQUENCE:1", "SEQUENCE:2")} {
+				_, err := importICalendarForTest(t, st, source, []byte(raw))
+				require.NoError(t, err)
+			}
+			ids := emailEvents(t, st, source)
+			require.Len(t, ids, 2)
+			from := time.Date(2027, 3, 2, 0, 0, 0, 0, time.UTC)
+			page, err := st.ListCalendarOccurrencesContext(t.Context(), from, from.AddDate(0, 0, 2))
+			require.NoError(t, err)
+			require.Empty(t, page.Unexpandable)
+			// A cancelled series lists only its edited dates.
+			require.Len(t, page.Occurrences, tc.occurrences)
+			cancelled := 0
+			for _, occurrence := range page.Occurrences {
+				if occurrence.Status == "cancelled" {
+					cancelled++
+				}
+			}
+			assert.Equal(t, 1, cancelled)
+			raw, err := st.GetMessageRaw(ids[1])
+			require.NoError(t, err)
+			assert.Contains(t, string(raw), "DESCRIPTION:Bring snacks")
+			assert.Contains(t, string(raw), "first@example.com")
+		})
+	}
+}
+
 func TestICalendarCancelAfterAddingGuest(t *testing.T) {
 	for name, fields := range map[string]string{
 		"without start": "",
