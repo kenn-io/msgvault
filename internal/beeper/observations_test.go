@@ -1362,3 +1362,35 @@ func fullBeeperObservationRoom(t *testing.T, st *store.Store, sourceID int64) in
 	require.NoError(t, st.SetConversationPolicyOverride(t.Context(), sourceID, "identity-test-room", conversationpolicy.Full))
 	return room
 }
+
+func TestChatHandleSignalCapture(t *testing.T) {
+	ctx := t.Context()
+	st := testutil.NewTestStore(t)
+	_, books, err := st.ReplaceCardDAVDiscoveryContext(ctx, store.CardDAVDiscoveryInput{
+		BaseURL: "https://contacts.example/dav", Username: "alice",
+		PrincipalURL: "https://contacts.example/alice/", HomeURL: "https://contacts.example/books/",
+		Books: []store.CardDAVDiscoveredBook{{CanonicalURL: "https://contacts.example/books/personal/", CanCreate: new(true)}},
+	})
+	require.NoError(t, err)
+	require.NoError(t, st.SetCardDAVBookRolesContext(ctx, books[0].ID, store.CardDAVBookRoles{
+		IsWriteTarget: true, IsSubscribed: true, ChatHandles: new(true),
+	}, nil))
+	for _, u := range []User{
+		{ID: "@alice:bridge.example", Username: "alice.01", Raw: []byte(`{"providerID":"native-alice"}`)},
+		{ID: "@bob:bridge.example", Username: "bobby.02"},
+	} {
+		cc := captureContext{AccountID: "signal", Network: "Signal", SourceID: newBeeperTestSource(t, st, "signal")}
+		pid, err := st.EnsureParticipantByIdentifierContext(ctx, participantIdentifierType, beeperidentity.Fallback(cc.AccountID, u.ID), u.Username)
+		require.NoError(t, err)
+		_, err = captureFullTestObservations(ctx, t, newObservationRecorder(st), pid, &u, cc)
+		require.NoError(t, err)
+		person, _, err := st.CreatePersonFromParticipantContext(ctx, pid)
+		require.NoError(t, err)
+		card, err := st.LoadCardDAVPersonSnapshotContext(ctx, person.ID, books[0].ID, "")
+		require.NoError(t, err)
+		if assert.Len(t, card.ChatHandles, 1, u.Username) {
+			assert.Equal(t, "signal", card.ChatHandles[0].Service)
+			assert.Equal(t, u.Username, card.ChatHandles[0].Value)
+		}
+	}
+}

@@ -148,7 +148,7 @@ func linkSignalHandle(t *testing.T, st *store.Store, personID int64) int64 {
 	require.NoError(t, st.ClassifyParticipantIdentifierServiceContext(ctx, "beeper", anchor, &signal.ID, nil, nil))
 	_, err = st.RecordContactObservationContext(ctx, signalPID, store.ParticipantContactObservationInput{
 		SourceID: &source.ID, ConversationID: &room, AddressKind: store.ContactAddressUsername, ProviderUserID: &anchor,
-		OriginalValue: "alice.01", Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceArchiveObservation, SourceRef: &anchor},
+		OriginalValue: "alice.01", Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceArchiveObservation, SourceRef: new("beeper:fixture:@alice:bridge.example")},
 	})
 	require.NoError(t, err)
 	return source.ID
@@ -526,4 +526,26 @@ func TestChatHandleWriteConfirmation(t *testing.T) {
 			assert.Contains(t, string(fixture.body), "SERVICE-TYPE=instagram")
 		})
 	}
+}
+
+func TestChatHandleRetryOlderDuplicate(t *testing.T) {
+	ctx := t.Context()
+	fixture := &mutationFixture{putFailures: 1, exactGet: true}
+	service, st, personID, book := seededMutationService(t, fixture)
+	older, err := st.EnsureParticipantByIdentifierContext(ctx, "telegram", "user67890", "Alice Example")
+	require.NoError(t, err)
+	source, err := st.GetOrCreateSourceContext(ctx, "telegram", "other-fixture")
+	require.NoError(t, err)
+	require.NoError(t, telegram.RecordUsername(ctx, st, source.ID, "user67890", "alice"))
+	linkTelegramHandle(t, st, personID)
+	require.NoError(t, service.SetBookRoles(ctx, book.ID, BookRoles{
+		WriteTarget: true, Subscribed: true, ChatHandles: new(true),
+	}))
+	require.Error(t, service.PublishPerson(ctx, personID))
+	pending, err := st.GetCardDAVPublicationContext(ctx, personID)
+	require.NoError(t, err)
+	require.Contains(t, string(pending.OutgoingBody), "type=telegram;x-user=alice")
+	require.Equal(t, older, linkChatParticipant(t, st, personID, "telegram", "user67890"))
+	require.NoError(t, service.ReconcilePublications(ctx))
+	assert.Equal(t, pending.OutgoingBody, fixture.body)
 }

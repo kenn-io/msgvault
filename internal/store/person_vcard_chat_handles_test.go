@@ -49,11 +49,20 @@ func observedChatUsername(t *testing.T, st *store.Store, pid int64, service, use
 	return result.Observation.Envelope.ID
 }
 
+func chatObservationRef(provider string) string {
+	for _, user := range []string{"@alice:bridge.example", "@other:bridge.example"} {
+		if provider == beeperidentity.Fallback("observation-account", user) {
+			return "beeper:observation-account:" + user
+		}
+	}
+	return "beeper:observation-account:@unclassified:bridge.example"
+}
+
 func TestChatHandleEvidence(t *testing.T) {
 	ctx := t.Context()
 	st, source, full, cold, second := policyObservationFixture(t)
 	const legacy = "@alice:bridge.example"
-	anchor := beeperidentity.Fallback("signal-account", legacy)
+	anchor := beeperidentity.Fallback("observation-account", legacy)
 	pid, err := st.EnsureParticipantByIdentifierContext(ctx, "beeper", legacy, "Alice Example")
 	require.NoError(t, err)
 	person, _, err := st.CreatePersonFromParticipantContext(ctx, pid)
@@ -72,7 +81,7 @@ func TestChatHandleEvidence(t *testing.T) {
 		result, err := st.RecordContactObservationContext(ctx, pid, store.ParticipantContactObservationInput{
 			SourceID: &source, ConversationID: &room, AddressKind: kind, ServiceSlug: service,
 			ProviderUserID: &provider, OriginalValue: value,
-			Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceArchiveObservation, SourceRef: new("user:" + provider)},
+			Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceArchiveObservation, SourceRef: new(chatObservationRef(provider))},
 		})
 		require.NoError(t, err)
 		return result.Observation.Envelope.ID
@@ -116,7 +125,7 @@ func TestChatHandleEvidence(t *testing.T) {
 		[]byte("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Alice\r\nEND:VCARD\r\n"), "local", "Alice Example")
 	_, err = st.CommitVCardResourceEnvelopeContext(ctx, "book", "local", created.Revision, generic.Fingerprint, prepared)
 	require.NoError(t, err)
-	other := beeperidentity.Fallback("signal-account", "@other:bridge.example")
+	other := beeperidentity.Fallback("observation-account", "@other:bridge.example")
 	otherID, err := st.EnsureParticipantByIdentifierContext(ctx, "beeper", other, "Other Example")
 	require.NoError(t, err)
 	require.NoError(t, st.SetParticipantIdentifierContext(ctx, otherID, "beeper", anchor))

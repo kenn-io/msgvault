@@ -169,7 +169,7 @@ func (s *Store) loadPersonVCardSnapshotTx(
 		)
 	}
 	if bookID != 0 {
-		snapshot.ChatHandles, err = loadPersonVCardChatHandlesTx(ctx, tx, personID, bookID, href, profile.ContactPoints)
+		snapshot.ChatHandles, err = s.loadPersonVCardChatHandlesTx(ctx, tx, personID, bookID, href, profile.ContactPoints)
 		if err != nil {
 			return nil, err
 		}

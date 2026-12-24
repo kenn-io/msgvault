@@ -337,11 +337,12 @@ The Web UI and MCP can still change roles.
 The next publish or sync includes current public usernames and profile links
 for linked participants with a recorded service. Preview a card with
 `msgvault person publish <id> --preview`. For chats with room policies,
-the observation needs support from a Full room. Phone numbers, all-numeric usernames,
-scoped usernames, internal IDs and unclassified accounts stay private.
-A Signal username needs an exact
-match to a service-labelled Beeper identity when the observation lacks a
-service. A native provider ID alone cannot supply that label.
+the observation needs support from a Full room. Email addresses used as
+usernames, phone numbers, all-numeric usernames, scoped usernames, internal
+IDs and unclassified accounts stay private.
+When a Signal username lacks a service, msgvault uses the service recorded
+for the exact Beeper account and user that supplied it. This works with or
+without a native provider ID.
 
 Discord and Instagram accounts need a recorded public handle and service.
 A display name or provider ID alone does not qualify. If a pending create

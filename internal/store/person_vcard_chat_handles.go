@@ -49,20 +49,25 @@ func (h PersonVCardChatHandle) VCardProjection(version vcard.Version) (PersonCon
 }
 
 // CROSS JOIN keeps SQLite from scanning observations across the archive.
-var personVCardChatHandlesSQL = `
+func personVCardChatHandlesSQL(postgres bool) string {
+	_, match := beeperIdentifierOriginSQL("i", "o", "src", "origin", postgres)
+	return `
 		SELECT o.id, o.address_kind, s.slug, o.original_value, o.normalized_value, o.normalization
 		FROM person_participants p
 		CROSS JOIN participant_contact_observations o
 		LEFT JOIN participant_identifiers i ON o.service_id IS NULL AND o.address_kind = 'username'
 		  AND i.participant_id = o.participant_id AND i.identifier_type = 'beeper'
-		  AND i.identifier_value = o.provider_user_id AND i.scope_kind IS NULL AND i.scope_value IS NULL
+		  AND i.scope_kind IS NULL AND i.scope_value IS NULL
+		  AND EXISTS (SELECT 1 FROM sources src, sources origin
+		              WHERE src.id = o.source_id AND ` + match + `)
 		JOIN communication_services s ON s.id = COALESCE(o.service_id, i.service_id)
 		WHERE p.person_id = ? AND o.participant_id = p.participant_id
 		  AND o.active_until IS NULL AND o.superseded_at IS NULL
 		  AND o.address_kind IN ('username','url') AND o.scope_kind IS NULL AND o.scope_value IS NULL
 		  AND ` + FullObservationWhere("o") + ` ORDER BY o.id`
+}
 
-func loadPersonVCardChatHandlesTx(
+func (s *Store) loadPersonVCardChatHandlesTx(
 	ctx context.Context, tx *loggedTx, personID, bookID int64, href string, points []PersonContactPoint,
 ) ([]PersonVCardChatHandle, error) {
 	var enabled bool
@@ -80,7 +85,7 @@ func loadPersonVCardChatHandlesTx(
 	// Beeper can retain a username without a service when the service
 	// normalizes phone numbers. Only an exact, classified anchor on the
 	// same participant can supply the label. Provider keys stay opaque.
-	rows, err := tx.QueryContext(ctx, personVCardChatHandlesSQL, personID)
+	rows, err := tx.QueryContext(ctx, personVCardChatHandlesSQL(s.IsPostgreSQL()), personID)
 	if err != nil {
 		return nil, fmt.Errorf("load public chat handles: %w", err)
 	}
@@ -194,15 +199,14 @@ func publicChatHandle(kind ContactAddressKind, value string) bool {
 		return false
 	}
 	name := strings.TrimPrefix(value, "@")
-	if strings.Trim(name, "+-.()0123456789") == "" {
+	if looksLikeEmail(name) || strings.Trim(name, "+-.()0123456789") == "" {
 		return false
 	}
 	return len(name) != 36 || uuid.Validate(name) != nil
 }
 
-// A retry sends frozen bytes. Only the observations behind generated lines
-// must still qualify. A later edit to another field cannot revoke approval.
-// The same Beeper anchor can be reclassified without changing its row ID.
+// Frozen lines still need public evidence for the same service and value.
+// An older duplicate can replace the observation that first supplied a line.
 func validateCardDAVRetryHandles(metadata []byte, handles []PersonVCardChatHandle) error {
 	if len(metadata) == 0 {
 		return nil // Legacy intents predate generated handles.
@@ -211,35 +215,34 @@ func validateCardDAVRetryHandles(metadata []byte, handles []PersonVCardChatHandl
 	if err != nil {
 		return err
 	}
-	current := make(map[int64]PersonVCardChatHandle, len(handles))
-	for _, handle := range handles {
-		current[handle.ObservationID] = handle
-	}
-	owners := make(map[int]PersonVCardChatHandle)
+	generated := make(map[int]bool)
 	for _, mapping := range envelope.NativeMappings {
 		if mapping.Table == "participant_contact_observations" {
-			handle, ok := current[mapping.RowID]
-			if !ok {
-				return ErrCardDAVReviewStale
-			}
-			owners[mapping.Identity.Ordinal] = handle
+			generated[mapping.Identity.Ordinal] = true
 		}
 	}
 	for _, occurrence := range envelope.PropertyTree {
-		handle, ok := owners[occurrence.Identity.Ordinal]
-		if !ok {
+		if !generated[occurrence.Identity.Ordinal] {
 			continue
 		}
-		projection, serviceParam := handle.VCardProjection(envelope.RenderMetadata.StoredVersion)
-		user := occurrence.Property.ParametersNamed("X-USER")
-		if projection.XUser != nil && (len(user) != 1 || len(user[0].Values) != 1 || user[0].Values[0].Decoded != *projection.XUser) {
-			return ErrCardDAVReviewStale
-		}
-		service := occurrence.Property.ParametersNamed(serviceParam)
-		if occurrence.Property.Name != projection.Property || occurrence.Property.RawValue != projection.Value ||
-			len(service) != 1 || len(service[0].Values) != 1 || !strings.EqualFold(service[0].Values[0].Decoded, handle.Service) {
+		if !slices.ContainsFunc(handles, func(handle PersonVCardChatHandle) bool {
+			return handle.matchesProperty(occurrence.Property, envelope.RenderMetadata.StoredVersion)
+		}) {
 			return ErrCardDAVReviewStale
 		}
 	}
 	return nil
+}
+
+func (h PersonVCardChatHandle) matchesProperty(property vcard.Property, version vcard.Version) bool {
+	projection, serviceParam := h.VCardProjection(version)
+	if property.Name != projection.Property || property.RawValue != projection.Value {
+		return false
+	}
+	user := property.ParametersNamed("X-USER")
+	if projection.XUser != nil && (len(user) != 1 || len(user[0].Values) != 1 || user[0].Values[0].Decoded != *projection.XUser) {
+		return false
+	}
+	service := property.ParametersNamed(serviceParam)
+	return len(service) == 1 && len(service[0].Values) == 1 && strings.EqualFold(service[0].Values[0].Decoded, h.Service)
 }
