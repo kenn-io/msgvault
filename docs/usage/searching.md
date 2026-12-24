@@ -59,22 +59,24 @@ msgvault search "quarterly report" --group-by conversation --offset 10 --json
 
 Search still returns individual messages by default. With grouping, each
 conversation appears once, ordered by its newest matching message, undated
-last. `DATE` shows that newest date. The ID, subject and excerpt come from
-the best-ranked match, which can be older. When an excerpt is unavailable,
-the row shows that message’s stored preview. Pass the ID to
-`msgvault show-thread <id>`.
+last. The ID, subject and excerpt come from the best-ranked match, which can
+be older. When an excerpt is unavailable, the row shows that message’s
+stored preview. Pass the ID to `msgvault show-thread <id>`.
 
 Full-text ranking uses [the archive backend’s scoring rules](../architecture/search-ranking.md).
 Ties, filter-only searches, OR queries and searches without a full-text
 index use the newest match, breaking date ties by higher message ID.
-JSON keeps the representative’s `sent_at` and adds `newest_match_at`.
+JSON keeps the representative’s `sent_at` and adds `newest_at`, the `DATE` value.
 
-`MESSAGES` counts every message in the conversation that search can show,
-matching or not. `WITH` lists their senders and To/Cc recipients.
+`DATE`, `MESSAGES` and `WITH` cover every message in the conversation that
+search can show, matching or not. `DATE` is the newest message’s date, so it can
+be out of order. `WITH` lists senders and To/Cc recipients, with you last if
+you sent a message.
 Two people with the same display name can appear separately.
 Each page groups all matches, so broad queries can take longer even with a
 small limit. A large thread can also return a long list of participants.
-Vector and hybrid searches do not support grouping.
+Vector and hybrid searches do not support grouping. When nothing matches, search
+can suggest `--mode hybrid`, as it does without grouping.
 
 ## Search metadata
 

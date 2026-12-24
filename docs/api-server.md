@@ -2764,13 +2764,15 @@ individual messages. Empty, repeated or unsupported `group_by` values return
 `501 conversation_search_unavailable`.
 
 `limit` and `offset` count conversations. The `conversations` array contains
-one entry per conversation, ordered by `newest_match_at` descending. Each
-entry includes the best-ranked matching `message`, `message_count`, and
-`participants` (senders and To/Cc recipients). The count and participants cover
-every message in the conversation that the search's deletion filter and the
-caller's access allow, matching or not. Distinct people can have identical labels.
+one entry per conversation, newest matching message first. Each entry includes
+the best-ranked matching `message`, `newest_at`, `message_count`, and
+`participants` (senders and To/Cc recipients). The date, count, and participants
+cover every message in the conversation that the search's deletion filter and the
+caller's access allow, matching or not, so `newest_at` can be out of order.
+An archive owner who sent a message is listed last.
+Distinct people can have identical labels.
 Ties and searches without a relevance score use the newest match.
-The nested `message.sent_at` can precede `newest_match_at`.
+The nested `message.sent_at` can precede `newest_at`.
 Undated groups use the same zero timestamp as undated messages.
 Use `has_more` to page forward.
 An omitted `has_more` means the page is final.
@@ -2782,7 +2784,7 @@ and on empty pages with a positive offset.
 The ordinary `messages` or `results` array is empty. Body search
 returns `body_contexts` for each returned `message`. It checks stored text only
 for those messages, so an undetected stale index entry for another message can
-affect which conversations match, `newest_match_at`, and pagination until the
+affect which conversations match, their order, and pagination until the
 index is rebuilt.
 CLI search includes available match excerpts automatically. Grouped fast
 search returns `total_count: -1` and requires a positive page size with no
