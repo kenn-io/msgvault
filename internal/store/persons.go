@@ -1036,6 +1036,18 @@ func (s *Store) mergePersonBindingsTx(
 			return false, fmt.Errorf("check surviving person member %d: %w", survivor, err)
 		}
 	}
+	// Carry batch attribution across the redirect before the absorbed row cascades.
+	var batches []int64
+	if matched {
+		batches, err = readContactLookupRows(ctx, tx, "SELECT batch_id FROM beeper_ghost_link_members WHERE participant_id=?", func(row scanner) (*int64, error) {
+			var id int64
+			err := row.Scan(&id)
+			return &id, err
+		}, absorbed)
+		if err != nil {
+			return false, err
+		}
+	}
 	result, err := tx.ExecContext(ctx,
 		`DELETE FROM person_participants WHERE participant_id = ?`, absorbed)
 	if err != nil {
@@ -1060,6 +1072,13 @@ func (s *Store) mergePersonBindingsTx(
 	}
 	if err != nil {
 		return false, err
+	}
+	for _, batch := range batches {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO beeper_ghost_link_members(batch_id, participant_id)
+			SELECT ?, participant_id FROM person_participants WHERE participant_id=? AND match_owned=TRUE
+			ON CONFLICT (participant_id,batch_id) DO NOTHING`, batch, survivor); err != nil {
+			return false, err
+		}
 	}
 	if removed > 0 {
 		if err := s.markContactStateDirtyTx(ctx, tx, personID); err != nil {

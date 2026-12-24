@@ -51,7 +51,7 @@ func (s *Store) ReconcileCardDAVParticipantBindingsContext(ctx context.Context, 
 				return err
 			}
 		}
-		plan, err := s.planCardDAVParticipantBindingsTx(ctx, tx, options.Undo, false)
+		plan, err := s.planCardDAVParticipantBindingsTx(ctx, tx, options.Undo, false, nil, nil)
 		if err != nil {
 			return err
 		}
@@ -74,7 +74,7 @@ func (s *Store) ReconcileCardDAVParticipantBindingsContext(ctx context.Context, 
 
 // Callers hold the identity mutation lock, before any person/resource locks.
 func (s *Store) reconcileCardDAVParticipantBindingsTx(ctx context.Context, tx *loggedTx, cleanupOnly bool) error {
-	plan, err := s.planCardDAVParticipantBindingsTx(ctx, tx, false, cleanupOnly)
+	plan, err := s.planCardDAVParticipantBindingsTx(ctx, tx, false, cleanupOnly, nil, nil)
 	if err != nil {
 		return err
 	}
@@ -92,7 +92,7 @@ func (s *Store) cleanupCardDAVParticipantBindingsTx(ctx context.Context, tx *log
 	return s.reconcileCardDAVParticipantBindingsTx(ctx, tx, true)
 }
 
-func (s *Store) planCardDAVParticipantBindingsTx(ctx context.Context, tx *loggedTx, undo, cleanupOnly bool) (*cardDAVParticipantBindingPlan, error) {
+func (s *Store) planCardDAVParticipantBindingsTx(ctx context.Context, tx *loggedTx, undo, cleanupOnly bool, unlinked []int64, remaining map[int64]int64) (*cardDAVParticipantBindingPlan, error) {
 	plan := &cardDAVParticipantBindingPlan{result: CardDAVParticipantBindingResult{ConflictDetails: []CardDAVParticipantBindingConflict{}}}
 	bindings := map[int64]cardDAVParticipantBinding{}
 	rows, err := tx.QueryContext(ctx, `SELECT person_id, participant_id, carddav_owned, match_owned FROM person_participants ORDER BY participant_id`)
@@ -118,6 +118,32 @@ func (s *Store) planCardDAVParticipantBindingsTx(ctx context.Context, tx *logged
 	if undo {
 		plan.result.ParticipantsUnbound = len(plan.remove)
 		return plan, nil
+	}
+	for _, id := range unlinked {
+		binding := bindings[id]
+		binding.owned = true
+		bindings[id] = binding
+	}
+	// A preview hasn't removed the links yet. Use the projected components
+	// for their members and the stored graph everywhere else.
+	projected := map[int64][]int64{}
+	for id, root := range remaining {
+		projected[root] = append(projected[root], id)
+		// Another batch's automatic member isn't a manual claim on this component.
+		if binding := bindings[id]; binding.matched {
+			binding.owned = true
+			bindings[id] = binding
+		}
+	}
+	component := func(id int64) ([]int64, error) {
+		if root, ok := remaining[id]; ok {
+			return projected[root], nil
+		}
+		edges, err := s.loadComponentEdgesTxContext(ctx, tx, id, id)
+		if err != nil {
+			return nil, err
+		}
+		return sortedComponentMembers(id, edges), nil
 	}
 	claims, conflicted, common, uncertain, scanned, err := s.cardDAVParticipantClaimsTx(ctx, tx)
 	if err != nil {
@@ -145,11 +171,11 @@ func (s *Store) planCardDAVParticipantBindingsTx(ctx context.Context, tx *logged
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		edges, err := s.loadComponentEdgesTxContext(ctx, tx, seed, seed)
+		members, err := component(seed)
 		if err != nil {
 			return nil, err
 		}
-		members := sortedComponentMembers(seed, edges)
+		slices.Sort(members)
 		wanted := cardDAVPersonSet{}
 		uncertainOwners := cardDAVPersonSet{}
 		hasSupportedClaim := false
@@ -186,11 +212,11 @@ func (s *Store) planCardDAVParticipantBindingsTx(ctx context.Context, tx *logged
 		owners := maps.Clone(localOwners)
 		for _, id := range members {
 			for _, holder := range shadowed[id] {
-				edges, err := s.loadComponentEdgesTxContext(ctx, tx, holder, holder)
+				peers, err := component(holder)
 				if err != nil {
 					return nil, err
 				}
-				for owner := range cardDAVManualOwners(bindings, sortedComponentMembers(holder, edges)) {
+				for owner := range cardDAVManualOwners(bindings, peers) {
 					owners[owner] = struct{}{}
 				}
 			}

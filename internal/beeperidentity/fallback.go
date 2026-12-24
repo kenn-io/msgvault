@@ -47,3 +47,22 @@ func FallbackSQL(driverName, accountExpr, userExpr string) string {
 	return "CASE WHEN " + user + " = '' THEN '' WHEN " + account + " = '' THEN '" + Prefix + ":' || " + part(user) +
 		" ELSE '" + Prefix + ":' || " + part(account) + " || ':' || " + part(user) + " END"
 }
+
+// ObservationSourceRef identifies the fact that produced an observation: the
+// Beeper account and the user it was seen on.
+func ObservationSourceRef(accountID, userID string) string {
+	return "beeper:" + accountID + ":" + userID
+}
+
+// SplitMatrixUserID splits "@localpart:server" into its two halves.
+func SplitMatrixUserID(userID string) (localpart, server string, ok bool) {
+	trimmed := strings.TrimSpace(userID)
+	if !strings.HasPrefix(trimmed, "@") {
+		return "", "", false
+	}
+	localpart, server, found := strings.Cut(trimmed[1:], ":")
+	if !found || localpart == "" || server == "" {
+		return "", "", false
+	}
+	return localpart, server, true
+}

@@ -235,7 +235,9 @@ limits, notification behavior, and reconciliation instructions.
 The API publishes its generated OpenAPI contract at `/openapi.json`.
 `msgvault openapi` prints the checked-in contract without starting a daemon or
 opening an archive. OpenAPI `info.version` is the **API schema version**;
-it is separate from the binary release version. The current schema is **5.147.0**.
+it is separate from the binary release version. The current schema is **5.148.0**.
+
+Schema 5.148.0 adds preview, apply, and undo for Beeper bridge links.
 
 Schema 5.147.0 adds `group_by=conversation` to keyword search, which [returns one entry per conversation](#group-keyword-matches-by-conversation).
 
@@ -805,6 +807,28 @@ candidate again and make a fresh decision. Other conflicts keep their own error
 codes, including `person_merge_required` when separate profiles need a merge
 review. The older `.../{id}/accept` and `.../{id}/reject` routes are gone, so
 clients must use the reviewed routes with a token.
+
+To [link Beeper participants across bridges](usage/people.md#link-beeper-participants-across-bridges),
+owners post `{"dry_run":true}` to `POST /api/v1/identity/beeper-links`.
+The response has `clusters`, `skipped`, `links` and `memberships` counts, and a
+`review_token`. Each participant row has archive IDs, a name when available, and
+`messages_sent`, which counts undeleted messages in conversations set to Full.
+A `person_id` of 0 means no saved person.
+
+Post `{"review_token":"<token>"}` to apply the preview. If the groups have
+changed, the request returns HTTP 409 with `identity_match_review_stale`. A
+`batch_id` of 0 means there was nothing to link.
+
+Post `{"undo":true,"batch_id":7}` to undo batch 7, and add `"dry_run":true` to
+preview the undo. `links` and `memberships` count what the undo removes, and
+`kept` counts the links it leaves in place. CardDAV memberships removed because
+their card no longer matches aren't counted. Invalid field combinations return
+HTTP 400, and an unknown batch returns HTTP 404.
+
+When an apply or undo changes links, the response includes `identity_revision`
+and `cache_state` (`ready` or `stale`). The change is saved even when the cache
+is stale. An undo can return a new revision with zero counts when another match
+still supports the link, or when it removes only CardDAV memberships.
 
 Identity scoring runs only when you request it. Call
 `GET /api/v1/identity/scoring/status` to check `ready`, `blocker`, credential

@@ -443,17 +443,20 @@ func FullParticipantIdentifierWherePostgres(alias string) string {
 }
 
 func fullIdentifierObservationWhere(alias, observation string, postgres bool) string {
+	return observation + `.participant_id=` + alias + `.participant_id
+ AND ` + observation + `.active_until IS NULL AND ` + observation + `.superseded_at IS NULL
+ AND ` + FullObservationWhere(observation) + `
+ AND ` + identifierClassificationWhere(alias, observation, postgres)
+}
+
+func identifierClassificationWhere(alias, observation string, postgres bool) string {
 	nullSafeEqual := "IS"
 	if postgres {
 		nullSafeEqual = "IS NOT DISTINCT FROM"
 	}
-	classification := observation + `.service_id ` + nullSafeEqual + ` ` + alias + `.service_id
+	return observation + `.service_id ` + nullSafeEqual + ` ` + alias + `.service_id
  AND ` + observation + `.scope_kind ` + nullSafeEqual + ` ` + alias + `.scope_kind
  AND ` + observation + `.scope_value ` + nullSafeEqual + ` ` + alias + `.scope_value`
-	return observation + `.participant_id=` + alias + `.participant_id
- AND ` + observation + `.active_until IS NULL AND ` + observation + `.superseded_at IS NULL
- AND ` + FullObservationWhere(observation) + `
- AND ` + classification
 }
 
 // beeperIdentifierOriginSQL returns the observed user ID and the predicate

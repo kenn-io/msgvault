@@ -38,7 +38,7 @@ func telegramSharedKey(serviceSlug string, u *User) string {
 		return ""
 	}
 	native, _ := providerNativeUserID(u.Raw)
-	localpart, _, _ := splitMatrixUserID(u.ID)
+	localpart, _, _ := beeperidentity.SplitMatrixUserID(u.ID)
 	localID, found := strings.CutPrefix(localpart, "telegram_")
 	if !found {
 		localID = ""
@@ -132,7 +132,7 @@ func providerNativeUserID(raw jsontext.Value) (string, bool) {
 // digits, and dashes. Anything else returns "" and leaves the bridge
 // unclassified rather than inventing a service.
 func bridgePrefixFromUserID(userID string) string {
-	localpart, _, ok := splitMatrixUserID(userID)
+	localpart, _, ok := beeperidentity.SplitMatrixUserID(userID)
 	if !ok {
 		return ""
 	}
@@ -154,22 +154,9 @@ func bridgePrefixFromUserID(userID string) string {
 // The matrix service's scope policy is "required" with a default scope kind of
 // "server", and this is the only server value the archive actually observes.
 func matrixServerFromUserID(userID string) string {
-	_, server, ok := splitMatrixUserID(userID)
+	_, server, ok := beeperidentity.SplitMatrixUserID(userID)
 	if !ok {
 		return ""
 	}
 	return server
-}
-
-// splitMatrixUserID splits "@localpart:server" into its two halves.
-func splitMatrixUserID(userID string) (localpart, server string, ok bool) {
-	trimmed := strings.TrimSpace(userID)
-	if !strings.HasPrefix(trimmed, "@") {
-		return "", "", false
-	}
-	localpart, server, found := strings.Cut(trimmed[1:], ":")
-	if !found || localpart == "" || server == "" {
-		return "", "", false
-	}
-	return localpart, server, true
 }

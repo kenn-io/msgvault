@@ -73,12 +73,29 @@ func (s *Store) releaseMatchedMembersTx(ctx context.Context, tx *loggedTx) error
 			unlinked = append(unlinked, m.participant)
 		}
 	}
-	return s.releaseUnlinkedMembersTx(ctx, tx, unlinked)
+	if len(unlinked) == 0 {
+		return nil
+	}
+	plan, err := s.planUnlinkedMembersTx(ctx, tx, unlinked, nil)
+	if err != nil {
+		return err
+	}
+	return s.applyUnlinkedMembersTx(ctx, tx, unlinked, plan)
 }
 
-// releaseUnlinkedMembersTx hands matched members to the address book, and removes
-// those that no card supports.
-func (s *Store) releaseUnlinkedMembersTx(ctx context.Context, tx *loggedTx, members []int64) error {
+// Preview the handoff to cards against the components left after withdrawal.
+func (s *Store) planUnlinkedMembersTx(ctx context.Context, tx *loggedTx, members []int64, remaining map[int64]int64) (*cardDAVParticipantBindingPlan, error) {
+	plan, err := s.planCardDAVParticipantBindingsTx(ctx, tx, false, true, members, remaining)
+	if err != nil {
+		return nil, fmt.Errorf("check matched person members against cards: %w", err)
+	}
+	plan.remove = slices.DeleteFunc(plan.remove, func(binding cardDAVParticipantBinding) bool {
+		return !slices.Contains(members, binding.participantID)
+	})
+	return plan, nil
+}
+
+func (s *Store) applyUnlinkedMembersTx(ctx context.Context, tx *loggedTx, members []int64, plan *cardDAVParticipantBindingPlan) error {
 	placeholders, args := sortedIDPlaceholders(members)
 	if placeholders == "" {
 		return nil
@@ -87,13 +104,6 @@ func (s *Store) releaseUnlinkedMembersTx(ctx context.Context, tx *loggedTx, memb
 		WHERE match_owned = TRUE AND participant_id IN (`+placeholders+`)`, args...); err != nil {
 		return fmt.Errorf("hand matched person members to cards: %w", err)
 	}
-	plan, err := s.planCardDAVParticipantBindingsTx(ctx, tx, false, true)
-	if err != nil {
-		return fmt.Errorf("check matched person members against cards: %w", err)
-	}
-	plan.remove = slices.DeleteFunc(plan.remove, func(binding cardDAVParticipantBinding) bool {
-		return !slices.Contains(members, binding.participantID)
-	})
 	for _, binding := range plan.remove {
 		// A merge confirms its members, so this one only joined afterwards.
 		if _, err := tx.ExecContext(ctx, `DELETE FROM person_merge_participants WHERE participant_id = ? AND split_id IS NULL

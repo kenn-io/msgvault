@@ -330,6 +330,7 @@ var operationPolicies = map[string]OperationPolicy{
 	"listCLICollections":                 {AgentReadPermission: agentgrant.PermissionSearchRead, RemoteRead: true},
 	"listChangedMessages":                {AgentReadPermission: agentgrant.PermissionSearchRead},
 	"listDeletions":                      {},
+	"linkBeeperGhostParticipants":        {},
 	"listIdentityMatchCandidates":        {},
 	"listMessageRecordings":              {},
 	"listMessages":                       {AgentReadPermission: agentgrant.PermissionSearchRead},

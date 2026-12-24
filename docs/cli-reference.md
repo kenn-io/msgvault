@@ -4776,6 +4776,33 @@ review snapshot:
 | `identity matches show <id> [--json]` | Inspect evidence, blockers, and the current review token |
 | `identity matches accept <id> --review-token <token> [--notes-file <path> | --notes-stdin] [--json]` | Accept the reviewed suggestion and apply its participant link |
 | `identity matches reject <id> --review-token <token> [--notes-file <path> | --notes-stdin] [--json]` | Reject the reviewed suggestion while retaining its record |
+| `identity matches link-beeper --dry-run [--json]` | Preview links between Beeper participants on different bridges and get a review token |
+| `identity matches link-beeper --review-token <token> [--json]` | Apply the preview and print the batch ID |
+| `identity matches link-beeper --undo --batch <id> [--dry-run] [--json]` | Undo a batch, or preview the undo |
+
+See [Link Beeper participants across bridges](usage/people.md#link-beeper-participants-across-bridges)
+for the workflow and supported networks. `link-beeper` skips a participant or
+group for one of these reasons:
+
+| Reason | What it means |
+|---|---|
+| `no_account` | The archived ID doesn't say which Beeper account it came from. |
+| `account_unproven` | No current record from a conversation set to Full confirms the account. If the chat has been quiet, run `msgvault sync-beeper --full`, then preview again. |
+| `service_unverified` | The chat service is unknown. If the chat has been quiet, run `msgvault sync-beeper --full`, then preview again. |
+| `service_mismatch` | The chat service disagrees with the bridge. |
+| `native_id_disagrees` | The recorded provider ID disagrees with the Beeper ID. |
+| `unsupported_network`, `unparsed` | The bridge isn't supported, or the ID has an unexpected format. |
+| `phone_based` | The ID is a phone number, as in iMessage and some Signal IDs. |
+| `already_linked` | The participants are already linked. |
+| `two_people` | The link would join two saved people. |
+| `multiple_keys` | Participants already linked to each other have different provider IDs on this network. |
+| `declined` | You rejected a match between these participants, or one has an unresolved conflict. |
+| `existing_candidate` | A match for this pair is waiting for review, or for its link to be applied. |
+| `overlapping_cluster` | Another group in this preview includes the same participants. Apply it, then preview again. |
+
+An undo reports the links it didn't remove as `confirmed` (you accepted the
+match or linked the participants yourself), `other_evidence` (another match
+still supports the link), or `already_gone`.
 
 Always inspect a match before deciding. If evidence or endpoints change, the
 review token becomes stale, and you must fetch the match again to get a fresh
