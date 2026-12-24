@@ -15,6 +15,7 @@ import (
 	"go.kenn.io/msgvault/internal/peoplebrowser"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/tui/actions"
 )
 
 type peopleDirectoryLoadedMsg struct {
@@ -173,7 +174,7 @@ type peopleFileMessageLoadedMsg struct {
 }
 
 type peopleFileExportedMsg struct {
-	result                 ExportResultMsg
+	result                 actions.ExportResultMsg
 	requestID              uint64
 	participantID          int64
 	tab                    peopleTab
@@ -1086,9 +1087,9 @@ func (m Model) handlePeopleFileMessageLoaded(
 
 func tagPeopleFileExport(cmd tea.Cmd, context peopleFileExportedMsg) tea.Cmd {
 	return func() tea.Msg {
-		result, ok := cmd().(ExportResultMsg)
+		result, ok := cmd().(actions.ExportResultMsg)
 		if !ok {
-			result = ExportResultMsg{Err: errors.New("export failed: unexpected response")}
+			result = actions.ExportResultMsg{Err: errors.New("export failed: unexpected response")}
 		}
 		context.result = result
 		return context
@@ -1109,9 +1110,9 @@ func (m Model) handlePeopleFileExported(msg peopleFileExportedMsg) (tea.Model, t
 	m.peopleState.fileOpening = false
 	m.updatePeopleLoading()
 	result := msg.result
-	if result.retry != nil {
+	if result.Retry != nil {
 		// A retry result must pass the same selection checks as the first one.
-		result.retry = tagPeopleFileExport(result.retry, msg)
+		result.Retry = tagPeopleFileExport(result.Retry, msg)
 	}
 	return m.showExportResult(result, func(m *Model) tea.Cmd {
 		m.peopleState.fileOpening = true

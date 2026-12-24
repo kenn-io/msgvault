@@ -6,6 +6,7 @@ import (
 	"charm.land/bubbles/v2/viewport"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
+	"go.kenn.io/msgvault/internal/tui/render"
 )
 
 // settingsViewport reserves space for the body and reachable actions.
@@ -44,7 +45,7 @@ func (m Model) settingsViewportContent(title, body, actions string) (int, int, s
 
 // wrapActions keeps each key beside the first word of its label when wrapping.
 func wrapActions(actions string, width int) []string {
-	lines := wrapText(strings.ReplaceAll(actions, "] ", "]\u00a0"), width)
+	lines := render.WrapText(strings.ReplaceAll(actions, "] ", "]\u00a0"), width)
 	for i := range lines {
 		lines[i] = strings.ReplaceAll(lines[i], "\u00a0", " ")
 	}
@@ -76,7 +77,7 @@ func (m Model) settingsFocusVisible() bool {
 
 func (m Model) settingsScreen() (string, string, string, int) {
 	if m.settings.confirmDiscard {
-		return m.styles.titleBar.Render("Settings *"), m.styles.modalTitle.Render("Discard unsaved changes?") + "\n\nYour settings drafts have not been saved.", "[Y] Yes [N/Esc] No", 0
+		return m.styles.TitleBar.Render("Settings *"), m.styles.ModalTitle.Render("Discard unsaved changes?") + "\n\nYour settings drafts have not been saved.", "[Y] Yes [N/Esc] No", 0
 	}
 	if m.settings.peopleControls.active {
 		return m.peopleControlsParts()

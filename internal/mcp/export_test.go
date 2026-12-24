@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/mcp/download"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/querydialect"
 	"go.kenn.io/msgvault/internal/query/querytest"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
@@ -61,7 +62,7 @@ func newExportFixture(t *testing.T) exportFixture {
 	f := storetest.New(t)
 	engine := query.NewSQLiteEngine(f.Store.DB())
 	if f.Store.IsPostgreSQL() {
-		engine = query.NewEngineWithDialect(f.Store.DB(), query.PostgreSQLQueryDialect{})
+		engine = query.NewEngineWithDialect(f.Store.DB(), querydialect.PostgreSQL{})
 	}
 	withRaw := f.NewMessage().WithSourceMessageID("export-provider-id").
 		WithSentAt(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)).Create(t, f.Store)

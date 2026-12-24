@@ -24,6 +24,7 @@ test('pointer-free archive journey leaves an overflowing Display menu and preser
   await stubOperationStatus(page);
   await page.route('**/api/v1/sources/status', route => route.fulfill({ json: { sources: [sourceStatus({ scheduled: false })] } }));
   const fixture = await loadMixedArchive();
+  expect(fixture.rawChatMessageCount).toBe(200);
   const firstServedRow = fixture.firstPage.rows[0]!;
   const terminalServedRow = fixture.firstPage.rows.at(-1)!;
   let authenticated = false;
