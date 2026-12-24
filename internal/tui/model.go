@@ -1768,7 +1768,7 @@ func (m Model) handleTextSearchResult(msg textSearchResultMsg) (tea.Model, tea.C
 		return m, nil
 	}
 	if msg.err != nil {
-		m.showLoadError(msg.err, msg.retry, nil)
+		m.showLoadError(msg.err, msg.retry, m.dropTextSearchStep())
 		return m, nil
 	}
 	// Show search results as a timeline. TextSearch returns newest first, so
@@ -1784,6 +1784,21 @@ func (m Model) handleTextSearchResult(msg textSearchResultMsg) (tea.Model, tea.C
 	m.textState.scrollOffset = 0
 	cmd := m.acceptedSearchAction(msg.query, searchModeFast, len(msg.messages))
 	return m, cmd
+}
+
+// dropTextSearchStep removes the back step saved when a failed search was
+// submitted from a list, and returns how a retry saves it again. A search from
+// the global results, a timeline, saved none.
+func (m *Model) dropTextSearchStep() func(*Model) {
+	last := len(m.textState.breadcrumbs) - 1
+	if m.textState.level == textLevelTimeline || last < 0 {
+		return nil
+	}
+	step := m.textState.breadcrumbs[last]
+	m.textState.breadcrumbs = m.textState.breadcrumbs[:last]
+	return func(m *Model) {
+		m.textState.breadcrumbs = append(m.textState.breadcrumbs, step)
+	}
 }
 
 // handleTextStatsLoaded processes text stats load completion.

@@ -706,21 +706,10 @@ func (e *SQLiteEngine) TextAggregate(
 		return nil, err
 	}
 
-	conditions := []string{textMsgTypeFilter(), store.LiveMessagesWhere("m", false), store.FullMessageWhere("m")}
-	var args []any
-
-	if opts.SourceID != nil {
-		conditions = append(conditions, "m.source_id = ?")
-		args = append(args, *opts.SourceID)
-	}
-	if opts.After != nil {
-		conditions = append(conditions, e.dialect.DateComparison("m.sent_at", ">="))
-		args = append(args, e.dialect.DateParam(*opts.After))
-	}
-	if opts.Before != nil {
-		conditions = append(conditions, e.dialect.DateComparison("m.sent_at", "<"))
-		args = append(args, e.dialect.DateParam(*opts.Before))
-	}
+	filter := opts.Drill.Filter()
+	filter.SourceID, filter.After, filter.Before = opts.SourceID, opts.After, opts.Before
+	where, args := buildSQLiteTextFilterConditions(e.dialect, filter)
+	conditions := []string{where, store.FullMessageWhere("m")}
 	if opts.SearchQuery != "" {
 		likeTerm := "%" + escapeSQLiteLike(opts.SearchQuery) + "%"
 		conditions = append(conditions, `(m.subject LIKE ? ESCAPE '\' OR m.snippet LIKE ? ESCAPE '\')`)
@@ -890,13 +879,10 @@ func (e *SQLiteEngine) GetTextStats(
 ) (*TotalStats, error) {
 	stats := &TotalStats{}
 
-	conditions := []string{textMsgTypeFilter(), store.LiveMessagesWhere("m", false), store.FullMessageWhere("m")}
-	var args []any
-
-	if opts.SourceID != nil {
-		conditions = append(conditions, "m.source_id = ?")
-		args = append(args, *opts.SourceID)
-	}
+	filter := opts.Drill.Filter()
+	filter.SourceID = opts.SourceID
+	where, args := buildSQLiteTextFilterConditions(e.dialect, filter)
+	conditions := []string{where, store.FullMessageWhere("m")}
 	if opts.SearchQuery != "" {
 		likeTerm := "%" + escapeSQLiteLike(opts.SearchQuery) + "%"
 		conditions = append(conditions, `(m.subject LIKE ? ESCAPE '\' OR m.snippet LIKE ? ESCAPE '\')`)
