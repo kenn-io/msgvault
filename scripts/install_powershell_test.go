@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -82,9 +83,16 @@ if ($ProgressPreference -ne 'Continue' -or $ErrorActionPreference -ne 'Continue'
 	require.NoError(t, os.WriteFile(stale, nil, 0o600))
 	upgrade := run(dir)
 	assert.Contains(t, upgrade, "Close and reopen any running msgvault programs")
-	assert.Contains(t, upgrade, "If you run the daemon, also run: & '")
-	assert.Contains(t, upgrade, filepath.Join("O''Brien bin", "msgvault.exe")+"' daemon restart")
+	command := "& '" + strings.ReplaceAll(dest, "'", "''") + "'"
+	assert.Contains(t, upgrade, "If you run the daemon, also run: "+command+" daemon restart")
 	assert.FileExists(t, manual)
 	assert.NoFileExists(t, stale)
-	assert.NotContains(t, run(t.TempDir()), "Close and reopen", "fresh install")
+	const tabAdvice = "The web UI's address can change on restart. Close its open tabs and open the address shown by: "
+	assert.Contains(t, upgrade, tabAdvice+command+" daemon status")
+
+	fresh := run(t.TempDir())
+	assert.NotContains(t, fresh, "Close and reopen", "fresh install")
+	assert.NotContains(t, fresh, tabAdvice)
+	assert.Contains(t, fresh, "msgvault database init")
+	assert.Contains(t, fresh, "msgvault source gmail add you@gmail.com")
 }

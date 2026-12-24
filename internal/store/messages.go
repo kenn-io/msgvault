@@ -100,6 +100,8 @@ type MessageDeliveryEvidence struct {
 // MessagePersistData bundles everything needed to atomically
 // persist a message and its related rows in a single transaction.
 type MessagePersistData struct {
+	// EmlxLedger publishes the occurrence and target only if the raw commits.
+	EmlxLedger []SourceImportItem
 	// Edited records a source edit atomically with the message.
 	Edited bool
 	// Reactions replaces the provider reaction snapshot when non-nil.
@@ -2710,6 +2712,11 @@ func (s *Store) PersistMessageContext(ctx context.Context, data *MessagePersistD
 
 func (s *Store) persistMessageSnapshotAfter(ctx context.Context, tx *loggedTx, data *MessagePersistData, id int64) error {
 	q := boundQuerier{ctx: ctx, q: tx}
+	if len(data.EmlxLedger) != 0 {
+		if err := s.putEmlxLedgerItems(q, data.Message.SourceID, data.EmlxLedger); err != nil {
+			return err
+		}
+	}
 	if data.MIMEAttachmentReplacement != nil {
 		if err := s.persistAttachmentSnapshotWith(q, id, data.MIMEAttachmentReplacement); err != nil {
 			return err
@@ -7855,7 +7862,7 @@ func (s *Store) UpsertReaction(ctx context.Context, messageID, participantID int
 			return err
 		}
 		_, err := q.Exec(s.dialect.InsertOrIgnore(`INSERT OR IGNORE INTO reactions (message_id, participant_id, reaction_type, reaction_value, created_at)
-			VALUES (?, ?, ?, ?, ?)`), messageID, participantID, reactionType, reactionValue, createdAt)
+			VALUES (?, ?, ?, ?, ?)`), messageID, participantID, reactionType, reactionValue, sql.NullTime{Time: createdAt, Valid: !createdAt.IsZero()})
 		return err
 	}
 	if s.syncGeneration != nil {
