@@ -1205,6 +1205,25 @@ func (s *Store) ListUnresolvedSyncItemErrors(ctx context.Context, sourceID int64
 	return scanSyncRunItems(rows)
 }
 
+// ListRemoteImageErrorsContext returns the failed outcomes of a message that had
+// remote images to save, oldest first. The failure can also be about its other
+// files.
+func (s *Store) ListRemoteImageErrorsContext(ctx context.Context, sourceID int64, sourceMessageID string) ([]SyncRunItem, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT i.id, i.sync_run_id, i.source_message_id, i.phase, i.status,
+		       i.error_kind, i.error_message, i.created_at
+		FROM sync_run_items i JOIN sync_runs r ON r.id = i.sync_run_id
+		WHERE i.phase = 'ingest' AND i.source_message_id = ? AND r.source_id = ? AND i.status = ?
+		  AND i.error_kind IN ('remote_image_error', 'attachment_remote_image_error')
+		ORDER BY i.id
+	`, sourceMessageID, sourceID, SyncRunItemStatusError)
+	if err != nil {
+		return nil, fmt.Errorf("list remote image errors: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	return scanSyncRunItems(rows)
+}
+
 const SyncRunItemPhaseAttachmentRepair = "attachment_repair"
 
 // DeferredAttachmentRepair identifies retained MIME whose last repair could not

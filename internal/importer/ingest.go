@@ -387,7 +387,8 @@ func completeSavedMessage(ctx context.Context, st *store.Store, sourceID int64, 
 			log.Warn("failed to archive remote image", "message", messageID, "error", imageErr)
 		}
 		// Without attachment storage, images are opted out along with attachments.
-		if requireImages && attachmentsDir != "" && len(result.Errors) > 0 {
+		// An image that can never be saved does not keep the message unfinished.
+		if requireImages && attachmentsDir != "" && result.Retry {
 			incomplete(&remoteImageCompletionError{fmt.Errorf("archive remote images: %w", errors.Join(result.Errors...))})
 		}
 	}
