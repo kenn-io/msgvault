@@ -164,11 +164,11 @@ func HeaderAddresses(header mail.Header, name string) ([]*mail.Address, error) {
 					}
 					token = strings.TrimSpace(inner)
 				}
-				found := msgmime.FallbackAddressList(token)
-				if len(found) != 1 || !strings.EqualFold(found[0].Email, token) {
+				address, err := mail.ParseAddress(token)
+				if err != nil {
 					return nil, invalid
 				}
-				addresses = append(addresses, &mail.Address{Address: token})
+				addresses = append(addresses, address)
 			}
 			if len(addresses) == 0 {
 				return nil, invalid
@@ -654,7 +654,7 @@ func (r draftRouting) writeHeaders(raw *bytes.Buffer) {
 
 // SetSenderName updates the From header of a newly composed draft.
 func (d *ReplyDraft) SetSenderName(name string) error {
-	if name == "" || d.Parsed.From[0].Name != "" {
+	if name == "" {
 		return nil
 	}
 	if !validHeaderValue(name) {
