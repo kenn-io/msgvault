@@ -528,6 +528,7 @@ import (
 // 5.136.0 accepts visual builds without upload consent only for the built-in model.
 // 5.137.0 adds reply_to_message_id to single-message reads when the reply parent is visible to the caller.
 // 5.138.0 explains how to resolve multiple CardDAV cards linked to one person.
+// 5.138.0 adds start=now to the message change feed for a cursor at the safe commit bound.
 const APISchemaVersion = "5.138.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration

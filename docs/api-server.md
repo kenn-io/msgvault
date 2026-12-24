@@ -235,6 +235,8 @@ The API publishes its generated OpenAPI contract at `/openapi.json`.
 opening an archive. OpenAPI `info.version` is the **API schema version**;
 it is separate from the binary release version. The current schema is **5.138.0**.
 
+Schema 5.138.0 adds `start=now` to the [message change feed](#get-apiv1messageschanges).
+
 Schema 5.138.0 returns `carddav_resource_ambiguous` with HTTP 409 when a person has more than one card in the address book you publish to.
 
 Schema 5.137.0 adds optional `reply_to_message_id` to [message details](#get-apiv1messagesid) and `GET /api/v1/cli/message`.
@@ -1662,7 +1664,7 @@ page.
 
 To follow new changes without walking the archive, start with
 `GET /api/v1/messages/changes?start=now` (unreleased `main`). First check that
-authenticated `GET /api/v1/health` reports `api_schema_version` 5.137.0 or a
+authenticated `GET /api/v1/health` reports `api_schema_version` 5.138.0 or a
 later 5.x version.
 Older daemons ignore `start` and return archive history. MCP `list_changes`
 detects that response and returns `operation_not_supported`.
