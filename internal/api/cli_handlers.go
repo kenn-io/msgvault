@@ -2065,6 +2065,11 @@ func cliRunPersonEnrichmentFlags(args []string) (*pflag.FlagSet, bool) {
 	flags := clirun.NewFlagSet()
 	parsed := func() bool { return clirun.Parse(flags, args[1:]) == nil }
 	switch args[0] {
+	case "history":
+		person := flags.Int64("person", 0, "")
+		limit := flags.Int("limit", 20, "")
+		flags.Bool("json", false, "")
+		return flags, parsed() && flags.NArg() == 0 && (!flags.Changed("person") || *person > 0) && *limit >= 1 && *limit <= 200
 	case "status":
 		flags.Int("limit", 0, "")
 		flags.Bool("json", false, "")

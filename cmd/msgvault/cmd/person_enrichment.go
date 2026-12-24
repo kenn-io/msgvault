@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -98,6 +99,7 @@ func newPersonEnrichmentCommand(deps personEnrichmentCommandDeps) *cobra.Command
 	command := &cobra.Command{Use: "enrichment", Short: "Manage external person enrichment"}
 	command.AddCommand(
 		newPersonEnrichmentStatusCommand(deps),
+		newPersonEnrichmentHistoryCommand(deps),
 		newPersonEnrichmentProfilesCommand(deps),
 		newPersonEnrichmentConsentCommand(deps),
 		newPersonEnrichmentRevokeCommand(deps),
@@ -816,4 +818,146 @@ func enrichmentState(ctx context.Context, st *store.Store, profile personenrichm
 		}
 	}
 	return state, err
+}
+
+type enrichmentHistoryRow struct {
+	AttemptID    int64     `json:"attempt_id"`
+	RunID        int64     `json:"run_id"`
+	PersonID     int64     `json:"person_id"`
+	Provider     string    `json:"provider"`
+	CreatedAt    time.Time `json:"created_at"`
+	State        string    `json:"state"`
+	FailureClass *string   `json:"failure_class,omitempty"`
+	Cost         *int64    `json:"actual_cost_usd_micros,omitempty"`
+	Outcome      string    `json:"outcome"`
+}
+
+func enrichmentRow(a store.PersonEnrichmentAttempt, p personenrichment.ProviderProfile) enrichmentHistoryRow {
+	return enrichmentHistoryRow{
+		AttemptID: a.ID, RunID: a.RunID, PersonID: a.PersonID, Provider: p.Name,
+		CreatedAt: a.CreatedAt, State: a.State, FailureClass: a.FailureClass,
+		Cost: a.ActualCostUSDMicros, Outcome: enrichmentOutcome(a, p),
+	}
+}
+
+func (row enrichmentHistoryRow) write(w io.Writer) error {
+	cost := "unknown"
+	if row.Cost != nil {
+		cost = fmt.Sprint(*row.Cost)
+	}
+	_, err := fmt.Fprintf(w, "Run %d: %s person=%d provider=%s cost_usd_micros=%s %s\n", row.RunID, row.CreatedAt.Format(time.RFC3339), row.PersonID, row.Provider, cost, row.Outcome)
+	return err
+}
+
+func enrichmentOutcome(a store.PersonEnrichmentAttempt, p personenrichment.ProviderProfile) string {
+	if a.FailureClass != nil {
+		switch personenrichment.FailureClass(*a.FailureClass) {
+		case "missing_identity":
+			if p.Kind == personenrichment.ProviderSixtyfour {
+				return "Not sent: needs a name and a current company"
+			}
+			if p.Mode == "people" {
+				link := slices.Contains(p.AllowedIdentifiers, personenrichment.IdentifierPublicProfileURL)
+				pair := slices.Contains(p.AllowedIdentifiers, personenrichment.IdentifierName) && slices.Contains(p.AllowedIdentifiers, personenrichment.IdentifierCurrentCompany)
+				switch {
+				case link && pair:
+					return "Not sent: needs a profile link, or a name and a current company"
+				case pair:
+					return "Not sent: needs a name and a current company"
+				case !link:
+					return "Not sent: the provider's allowed_identifiers must include a profile link, or a name and a current company"
+				}
+			}
+			return "Not sent: needs a profile link"
+		case personenrichment.FailureCredentialRejected:
+			return "Failed: the provider refused the API key"
+		case personenrichment.FailurePaymentRequired:
+			return "Failed: the provider account is out of credit"
+		case personenrichment.FailurePolicy:
+			return "Stopped: the provider's settings or consent changed"
+		case personenrichment.FailureInvalidOutput:
+			return "Failed: msgvault couldn't use the provider's response"
+		case personenrichment.FailureRateLimited:
+			return "The provider's rate limit was reached"
+		}
+	}
+	switch a.State {
+	case "succeeded":
+		return "Found"
+	case "identity_rejected":
+		return "Not saved: the provider didn't return this person"
+	case "suppressed":
+		if a.AttemptCount > 0 {
+			return "Nothing saved: this person opted out"
+		}
+		return "Not sent: this person opted out"
+	case "terminal", "uncertain_start":
+		return "Failed: the provider didn't answer or returned an error"
+	case "retry_wait":
+		return "Waiting to retry after a temporary problem"
+	case "queued":
+		return "Waiting to start"
+	case "starting":
+		return "Starting the lookup"
+	case "pending":
+		return "Waiting for the provider"
+	default:
+		return "Unknown outcome"
+	}
+}
+
+func newPersonEnrichmentHistoryCommand(deps personEnrichmentCommandDeps) *cobra.Command {
+	var filter store.PersonEnrichmentAttemptFilter
+	var jsonOutput bool
+	command := &cobra.Command{Use: "history", Short: "List past lookups with their outcomes and costs", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+		ctx := cmd.Context()
+		if invocationFromContext(ctx) != nil && deps.bind != nil {
+			deps = deps.bind(ctx)
+		}
+		if cmd.Flags().Changed("person") && filter.PersonID <= 0 {
+			return errors.New("--person must be a positive person ID")
+		}
+		if filter.Limit < 1 || filter.Limit > 200 {
+			return errors.New("--limit must be between 1 and 200")
+		}
+		if !deps.isDaemonSubprocess() {
+			return proxyPersonEnrichmentCommand(cmd, args, deps)
+		}
+		st, cleanup, err := deps.openStore()
+		if err != nil {
+			return err
+		}
+		defer cleanup()
+		attempts, err := st.ListPersonEnrichmentAttemptsContext(ctx, filter)
+		if err != nil {
+			return err
+		}
+		profiles := map[string]personenrichment.ProviderProfile{}
+		rows := make([]enrichmentHistoryRow, 0, len(attempts))
+		for _, a := range attempts {
+			p, ok := profiles[a.ProfileFingerprint]
+			if !ok {
+				p, err = st.LoadProviderProfile(ctx, a.ProfileFingerprint)
+				if err != nil {
+					return err
+				}
+				profiles[a.ProfileFingerprint] = p
+			}
+			row := enrichmentRow(a, p)
+			rows = append(rows, row)
+			if !jsonOutput {
+				if err := row.write(cmd.OutOrStdout()); err != nil {
+					return err
+				}
+			}
+		}
+		if jsonOutput {
+			return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), rows, json.Deterministic(true))
+		}
+		return nil
+	}}
+	command.Flags().Int64Var(&filter.PersonID, "person", 0, "Show only this person ID")
+	command.Flags().IntVar(&filter.Limit, "limit", 20, "Maximum lookups to show, newest first (1-200)")
+	command.Flags().BoolVar(&jsonOutput, flagJSON, false, "Output structured JSON")
+	return command
 }

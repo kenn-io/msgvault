@@ -4954,15 +4954,16 @@ consented Exa or Sixtyfour policies:
 
 | Command | Purpose |
 |---|---|
+| `person enrichment history [--person <id>] [--limit 20] [--json]` | List past lookups, newest first, with their outcomes and costs |
 | `person enrichment profiles` | List saved policy fingerprints |
-| `person enrichment status [--limit 20]` | Inspect policies, consent, and bounded suppression history |
+| `person enrichment status [--limit 20]` | Show setup problems, consent, requests today, total cost, and people waiting for each provider, plus recent opt-outs |
 | `person enrichment consent <fingerprint>` | Grant consent for that exact enrichment policy |
 | `person enrichment revoke [fingerprint]` | Revoke an exact policy; `--all` revokes all enrichment policies |
 | `person enrichment run --person <id> --provider <name> --idempotency-key <key>` | Request a lookup for one person |
 | `person enrichment suppress --person <id> --reason <reason>` | Record an opt-out for the person's current identifiers |
 | `person enrichment suppress --provider <name> --identifier-class <class> --reason <reason> < identifier.txt` | Suppress an identifier read from standard input |
 
-`status`, `profiles`, `consent`, `revoke`, and `run` all accept `--json`.
+`history`, `status`, `profiles`, `consent`, `revoke`, and `run` all accept `--json`.
 Suppression reasons are `opt_out` and `data_subject_request`. The two
 suppression forms are mutually exclusive, so `--person` does not accept
 `--provider` or `--identifier-class`.
