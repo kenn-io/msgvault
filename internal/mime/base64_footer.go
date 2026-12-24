@@ -2,6 +2,7 @@ package mime
 
 import (
 	"bytes"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode"
@@ -94,9 +95,10 @@ const fullBase64Line = 60
 // decoded from the start of the body and a long footer has many.
 const maxBase64Ends = 8
 
-// minWord is the shortest run of letters that shows text. A shorter one can be
-// the last characters of encoded data.
-const minWord = 5
+// lowerCaseWord matches a whole run of base64 characters that is a word in lower
+// case, with or without a capital first letter. Encoded data mixes capitals and
+// digits into its letters. A run of fewer than five can be the end of the data.
+var lowerCaseWord = regexp.MustCompile(`(?:^|[^A-Za-z0-9+/])[A-Za-z][a-z]{4,}(?:[^A-Za-z0-9+/]|$)`)
 
 // cutBase64Footer returns the encoded data and the plain text after it, without
 // the line breaks between them. Quoted or damaged data can look like it ends
@@ -114,7 +116,7 @@ func cutBase64Footer(part *enmime.Part, content []byte) (data, footer []byte) {
 	// The data may have garbage of its own, such as text in the wrong charset.
 	allowed, _ := countGarbage(part, content[:cut])
 	for i, end := range ends[1:] {
-		if hasWord(content[ends[i]:end]) {
+		if lowerCaseWord.Match(content[ends[i]:end]) {
 			break
 		}
 		if garbage, ok := countGarbage(part, content[:end]); ok && garbage <= allowed {
@@ -126,18 +128,6 @@ func cutBase64Footer(part *enmime.Part, content []byte) (data, footer []byte) {
 		return content, nil
 	}
 	return content[:cut], footer
-}
-
-// hasWord reports whether text has a word in lower case, with or without a
-// capital first letter. Encoded data mixes capitals and digits into its letters.
-func hasWord(text []byte) bool {
-	for run := range bytes.FieldsFuncSeq(text, func(r rune) bool { return r > unicode.MaxASCII || !isBase64Char(byte(r)) }) {
-		if len(run) >= minWord && 'A' <= run[0] &&
-			!slices.ContainsFunc(run[1:], func(b byte) bool { return b < 'a' || b > 'z' }) {
-			return true
-		}
-	}
-	return false
 }
 
 // statedCharsetParser trusts the declared charset. Detection would pick a
