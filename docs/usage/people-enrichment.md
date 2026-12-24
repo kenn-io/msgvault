@@ -146,8 +146,9 @@ msgvault person enrichment status
 ```
 
 Costs are in millionths of a US dollar, and `unknown` means the provider
-reported none. Exa reports an estimated cost, so its per-lookup amounts and
-totals are estimates.
+reported none. The `status` total leaves out charges the provider didn't
+report. Exa reports an estimated cost, so its per-lookup amounts and totals are
+estimates.
 
 - **Wrong setting or deleted field.** Settings and `status` explain what to fix.
   Other providers can keep running until you restart the daemon. If the problem
