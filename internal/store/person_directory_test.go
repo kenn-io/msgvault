@@ -633,3 +633,13 @@ func TestDirectoryOrganizationScopePaginationProperty(t *testing.T) {
 		check.ElementsMatch(want, got)
 	})
 }
+
+func TestDirectoryLatinAccents(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	person := createDirectoryPerson(t, st, "Zoë Noé Núñez", "person@example.test", "friend", "active", "Acme")
+	for _, q := range []string{"zoe", "noe", "nunez"} {
+		page, err := st.DirectoryPeoplePageContext(t.Context(), store.DirectoryPeopleQuery{Query: q})
+		require.NoError(t, err)
+		assert.Equal(t, []int64{person.ID}, directoryPersonIDs(page.People), q)
+	}
+}

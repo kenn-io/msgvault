@@ -19,6 +19,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/contactcadence"
 	"go.kenn.io/msgvault/internal/namematch"
+	"go.kenn.io/msgvault/internal/textutil"
 )
 
 const (
@@ -193,7 +194,7 @@ func normalizeDirectoryPeopleQuery(query DirectoryPeopleQuery) (normalizedDirect
 	if normalized.contactState != "" && normalized.contactState != "active" && normalized.contactState != "inactive" {
 		return normalized, fmt.Errorf("%w: unknown contact state", ErrInvalidDirectoryQuery)
 	}
-	normalized.terms = directoryTokens(query.Query)
+	normalized.terms = directoryTokens(textutil.FoldAccents(query.Query))
 	normalized.query = strings.Join(normalized.terms, " ")
 	normalized.limit = query.Limit
 	if normalized.limit <= 0 {

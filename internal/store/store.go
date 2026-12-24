@@ -1989,7 +1989,7 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 	// keep the projection current from then on.
 	if err := runOrDefer(func(ctx context.Context) error {
 		return s.runOnceMigration(
-			ctx, migrationDirectoryProjectionV1, 1, false,
+			ctx, migrationDirectoryProjectionV1, 2, false,
 			func(ctx context.Context) error {
 				return s.backfillDirectoryProjectionContext(ctx)
 			},
