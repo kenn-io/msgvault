@@ -237,7 +237,7 @@ it is separate from the binary release version. The current schema is **5.136.0*
 
 Schema 5.136.0 accepts `{"consent":false}` on `POST /api/v1/multimodal/build` only when the daemon uses the built-in model.
 For a hosted provider, the daemon returns 400 `visual_consent_required` before starting a build.
-Send `{"consent":true}` only after the user confirms that attachments may be sent to the provider.
+Send `{"consent":true}` only after the user confirms that attachments, and for Voyage part of the message text, may be sent to the provider.
 
 Schema 5.131.0 adds `local` to visual attachment status, which is true when the built-in model indexes attachments on the daemon's computer.
 

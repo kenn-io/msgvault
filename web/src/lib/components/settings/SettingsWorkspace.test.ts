@@ -1079,7 +1079,7 @@ it('warns before a hosted visual build and refreshes the Overview row afterward'
   });
   render(SettingsWorkspace, { client, operationsController, onStatusChange });
   const name = 'Build visual index, Visual search';
-  const description = 'Sends attachments to your search provider.';
+  const description = 'Sends attachments to your search provider. With Voyage, also sends part of the message text.';
   const button = await screen.findByRole('button', { name, description });
   expect(screen.getByText(description)).toBeDefined();
   await fireEvent.click(button);
@@ -1101,12 +1101,12 @@ it('requests a built-in visual build without consent and warns if the provider b
   });
   render(SettingsWorkspace, { client, operationsController, onStatusChange });
   const button = await screen.findByRole('button', { name: 'Build visual index, Visual search' });
-  expect(screen.queryByText('Sends attachments to your search provider.')).toBeNull();
+  expect(screen.queryByText('Sends attachments to your search provider. With Voyage, also sends part of the message text.')).toBeNull();
   expect(button.getAttribute('aria-describedby')).toBeNull();
   await fireEvent.click(button);
   await waitFor(() => expect(body).toEqual({ consent: false }));
-  await screen.findByText('This build now sends attachments to your search provider. To confirm, start it again.');
-  await screen.findByText('Sends attachments to your search provider.');
+  await screen.findByText('This build now sends attachments, and with Voyage part of the message text, to your search provider. To confirm, start it again.');
+  await screen.findByText('Sends attachments to your search provider. With Voyage, also sends part of the message text.');
 });
 
 it('keeps feature rows during refresh and recovers from a later status failure', async () => {
