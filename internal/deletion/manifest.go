@@ -310,7 +310,7 @@ func (m *Manifest) Retryable() bool {
 
 // StatusLabel describes the outcome without changing the stored status.
 func (m *Manifest) StatusLabel() string {
-	if m.Status != StatusFailed || m.Execution == nil {
+	if m.Status != StatusFailed || m.Execution == nil || m.Execution.Succeeded+m.Execution.Failed == 0 {
 		return string(m.Status)
 	}
 	label := "failed"

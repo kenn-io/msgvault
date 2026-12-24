@@ -1537,3 +1537,8 @@ func TestManager_ClaimCancelStress(t *testing.T) {
 		assertSingleValidManifest(t, mgr, id)
 	}
 }
+
+func TestStatusLabelFailedBeforeFirstAttempt(t *testing.T) {
+	m := Manifest{Status: StatusFailed, Execution: &Execution{}}
+	assert.Equal(t, "failed", m.StatusLabel())
+}
