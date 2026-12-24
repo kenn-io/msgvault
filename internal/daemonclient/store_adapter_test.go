@@ -2188,3 +2188,19 @@ func TestOpenCLIAttachmentNotFoundKind(t *testing.T) {
 	assert.Equal(opserr.KindNotFound, opserr.KindOf(err))
 	assert.Contains(err.Error(), hash)
 }
+
+func TestRunCLICommandProvesOwnershipWhenChoosingProgram(t *testing.T) {
+	var tokens []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tokens = append(tokens, r.Header.Get(apiprotocol.DaemonRuntimeTokenHeader))
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		_, _ = w.Write([]byte(`{"type":"complete"}` + "\n"))
+	}))
+	t.Cleanup(srv.Close)
+	st, err := New(Config{URL: srv.URL, AllowInsecure: true, HTTPClient: srv.Client(), LocalDaemonToken: "runtime-secret"})
+	require.NoError(t, err)
+	for _, args := range [][]string{{"add-inline", "--cli-path=inline"}, {"sync-inline"}} {
+		require.NoError(t, st.RunCLICommand(t.Context(), CLIRunRequest{Args: args}, nil))
+	}
+	assert.Equal(t, []string{"runtime-secret", ""}, tokens, "the token goes only with a request that needs it")
+}

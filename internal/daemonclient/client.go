@@ -12,6 +12,7 @@ import (
 
 	"github.com/doordash-oss/oapi-codegen-dd/v3/pkg/runtime"
 	"go.kenn.io/msgvault/internal/apiprotocol"
+	"go.kenn.io/msgvault/internal/daemonauth"
 	"go.kenn.io/msgvault/internal/httpretry"
 	apiclient "go.kenn.io/msgvault/pkg/client"
 	"go.kenn.io/msgvault/pkg/client/generated"
@@ -516,7 +517,9 @@ func (b *cancelOnCloseBody) Close() error {
 	return err
 }
 
-type grantDecisionContextKey struct{}
+// ownerProofContextKey asks for the token that proves this client can read the
+// local daemon's private runtime file.
+type ownerProofContextKey struct{}
 
 func requestEditor(apiKey, agentToken string, credential func(context.Context) (string, error), mode RequestMode, localDaemonToken string) apiclient.RequestEditorFn {
 	return func(ctx context.Context, req *http.Request) error {
@@ -536,8 +539,15 @@ func requestEditor(apiKey, agentToken string, credential func(context.Context) (
 		if mode == RequestModeCLI {
 			req.Header.Set(apiprotocol.ClientClassHeader, apiprotocol.ClientClassCLI)
 		}
-		if decided, _ := ctx.Value(grantDecisionContextKey{}).(bool); decided {
+		if prove, _ := ctx.Value(ownerProofContextKey{}).(bool); prove {
 			req.Header.Set(apiprotocol.DaemonRuntimeTokenHeader, localDaemonToken)
+		}
+		if localDaemonToken != "" {
+			proof, err := daemonauth.ClientProof(localDaemonToken)
+			if err != nil {
+				return fmt.Errorf("prove local client: %w", err)
+			}
+			req.Header.Set(apiprotocol.LocalClientProofHeader, proof)
 		}
 		req.Header.Set("Accept", "application/json")
 		daemonW3CPropagator.Inject(ctx, propagation.HeaderCarrier(req.Header))

@@ -63,14 +63,18 @@ func datedKey(key string, published time.Time) string {
 // resolve against documentURL, the address the feed document came from, as
 // RFC 4287 and RFC 3986 have it; gofeed has already applied any xml:base.
 // firstSeen dates an item that carries no date; feeds archive each item once,
-// so that date stays as first recorded.
+// so that date stays as first recorded. linkRoom is what this sync may still add
+// to the feed's items. Below zero, there was no room for this item's addresses.
 func itemMessage(
-	feedURL, documentURL, key string, feed *gofeed.Feed, item *gofeed.Item, firstSeen time.Time,
+	feedURL, documentURL, key string, feed *gofeed.Feed, item *gofeed.Item, firstSeen time.Time, linkRoom *int,
 ) messageimport.ImportedMessage {
 	if documentURL == "" {
 		documentURL = feedURL
 	}
 	link := resolveURL(documentURL, item.Link)
+	sender := itemSender(feedURL, documentURL, feed, item)
+	// These two must be absolute, so they come before the links in the content.
+	*linkRoom -= len(link) + len(sender.URL)
 	sentAt := firstSeen
 	switch {
 	case item.PublishedParsed != nil:
@@ -89,11 +93,11 @@ func itemMessage(
 			ExternalID: conversationKey(feedURL),
 			Title:      truncate(feedTitle(feedURL, feed), maxTitleChars),
 		},
-		Sender:   itemSender(feedURL, documentURL, feed, item),
+		Sender:   sender,
 		Title:    truncate(title, maxTitleChars),
 		URL:      link,
 		SentAt:   sentAt.UTC().Format(time.RFC3339Nano),
-		Metadata: itemMetadata(item, documentURL),
+		Metadata: itemMetadata(item, documentURL, linkRoom),
 	}
 	body, plain := itemBody(item)
 	if message.Title == "" && body == "" {
@@ -102,7 +106,8 @@ func itemMessage(
 	if plain {
 		message.BodyText = body
 	} else {
-		message.BodyHTML = absoluteURLs(body, documentURL, maxItemHTMLBytes)
+		message.BodyHTML = absoluteURLs(body, documentURL, min(maxItemHTMLBytes, len(body)+*linkRoom))
+		*linkRoom -= max(0, len(message.BodyHTML)-len(body))
 	}
 	return message
 }
@@ -187,8 +192,18 @@ func firstAuthor(authors []*gofeed.Person) *gofeed.Person {
 	return nil
 }
 
-func itemMetadata(item *gofeed.Item, base string) map[string]any {
+func itemMetadata(item *gofeed.Item, base string, linkRoom *int) map[string]any {
 	metadata := map[string]any{}
+	// resolve keeps an address as published once the feed has used its room.
+	resolve := func(published string) string {
+		resolved := resolveURL(base, published)
+		grown := max(0, len(resolved)-len(published))
+		if grown > *linkRoom {
+			return published
+		}
+		*linkRoom -= grown
+		return resolved
+	}
 	if len(item.Categories) > 0 {
 		metadata["categories"] = item.Categories
 	}
@@ -197,7 +212,7 @@ func itemMetadata(item *gofeed.Item, base string) map[string]any {
 		if enclosure == nil {
 			continue
 		}
-		if href := resolveURL(base, enclosure.URL); href != "" {
+		if href := resolve(enclosure.URL); href != "" {
 			entry := map[string]any{"url": href}
 			if enclosure.Type != "" {
 				entry["type"] = enclosure.Type
@@ -212,7 +227,7 @@ func itemMetadata(item *gofeed.Item, base string) map[string]any {
 		metadata["enclosures"] = enclosures
 	}
 	if item.Image != nil {
-		if image := resolveURL(base, item.Image.URL); image != "" {
+		if image := resolve(item.Image.URL); image != "" {
 			metadata["image"] = image
 		}
 	}
