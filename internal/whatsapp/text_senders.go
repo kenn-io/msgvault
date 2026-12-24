@@ -103,12 +103,9 @@ func recordTextSender(index map[string]string, key, sender string) {
 }
 
 func matchTextOverlap(ctx context.Context, st *store.Store, sourceID int64, opts TextOptions, rows []textRecord, senders map[string]string) error {
-	var notices []string
 	lines := make(map[string]string)
 	for _, row := range rows {
-		if row.Kind == "notice" {
-			notices = append(notices, row.Body)
-		} else if senders[row.Sender] != "" {
+		if senders[row.Sender] != "" {
 			recordTextSender(lines, textHash(row.WallTime, row.Precision, row.Body), row.Sender)
 		}
 	}
@@ -155,19 +152,11 @@ func matchTextOverlap(ctx context.Context, st *store.Store, sourceID int64, opts
 		recordTextSender(claimed, original, label)
 		counts[label]++
 	}
-candidates:
 	for label, original := range matches {
 		if original == "" || senders[original] != "" || claimed[original] != label {
 			continue
 		}
 		if !originals[label] && counts[label] >= 2 {
-			for _, body := range notices {
-				for i := range body {
-					if textNameAt(body, i, original) {
-						continue candidates
-					}
-				}
-			}
 			senders[label] = original
 		}
 	}

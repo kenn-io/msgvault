@@ -413,6 +413,7 @@ func TestTextImportSavedContact(t *testing.T) {
 func TestTextImportAmbiguousContact(t *testing.T) {
 	a := "13/6/26, 10:00 - A: yes\n"
 	b := "13/6/26, 10:01 - A: later\n"
+	subject := "13/6/26, 10:02 - Bo changed the subject to Sam's walk\n"
 	rename := func(s, name string) string { return strings.ReplaceAll(s, "A:", name+":") }
 	for _, tc := range []struct {
 		name, old, next string
@@ -422,7 +423,7 @@ func TestTextImportAmbiguousContact(t *testing.T) {
 		{"same line twice", a + a, rename(a+a, "B"), 2},
 		{"two old senders", a + b + rename(a+b, "C"), rename(a+b, "B"), 2},
 		{"two new senders", a + b, rename(a+b, "B") + rename(a+b, "C"), 4},
-		{"original named in notice", a + b, rename(a+b, "B") + "13/6/26, 10:02 - A added B\n", 3},
+		{"original name in subject", rename(a+b, "Sam") + subject, rename(a+b, "Sam Jones") + subject + "13/6/26, 10:03 - Sam Jones added Cy\n", 1},
 		{"unlisted notice verb", a + b + "13/6/26, 10:02 - A pinned a message\n", rename(a+b, "B") + "13/6/26, 10:02 - B pinned a message\n", 0},
 		{"original still present", a + b, rename(a+b, "B") + "13/6/26, 10:02 - A: ok\n", 3},
 	} {
