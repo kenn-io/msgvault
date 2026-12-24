@@ -147,11 +147,6 @@ func MeetingCopyRank(person, message, messageType, occurredAt string) string {
 	return `row_number() OVER (PARTITION BY ` + person + `, coalesce(g.group_id, ` + message + `) ORDER BY (` + messageType + ` <> 'meeting_transcript'), ` + occurredAt + `, ` + message + `)`
 }
 
-// RelationshipCreditTimes splits a chat only when its directions have different timestamps.
-// Keep a single row for other entries, including meetings and non-author recipients.
-const RelationshipCreditTimes = `unnest(CASE WHEN sent_at <> received_at
-	THEN [sent_at, received_at] ELSE [occurred_at] END)`
-
 func buildRelationshipDailySQL(groups string) string {
 	return fmt.Sprintf(`
 WITH meeting_owners AS (

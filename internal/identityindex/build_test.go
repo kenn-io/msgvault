@@ -443,7 +443,7 @@ func TestBuildIncrementalChatContributionsMatchFullReductionAcrossYears(t *testi
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			committedRoot, db := writeRelationshipBaseFixture(t, false)
-			setChatRelationshipFixture(t, db, committedRoot, 100, tc.committedYear)
+			setChatRelationshipFixture(t, db, committedRoot, 100, tc.committedYear, false)
 			effectiveAt := time.Date(2027, 7, 21, 10, 30, 0, 0, time.UTC)
 			_, err := Build(t.Context(), db, BuildOptions{
 				Mode: ModeFull, StagedBaseRoot: committedRoot, OutputRoot: committedRoot,
@@ -453,17 +453,7 @@ func TestBuildIncrementalChatContributionsMatchFullReductionAcrossYears(t *testi
 
 			stagedRoot, stagedDB := writeRelationshipBaseFixture(t, false)
 			rewriteRelationshipFixtureIDs(t, stagedDB, stagedRoot, 200, 10)
-			setChatRelationshipFixture(t, stagedDB, stagedRoot, 200, tc.stagedYear)
-			_, err = stagedDB.ExecContext(t.Context(), `CREATE TEMP TABLE outgoing AS
-				SELECT * EXCLUDE (archive_only) REPLACE (true AS is_from_me, 1::BIGINT AS sender_id)
-				FROM read_parquet(?)`, parquetDatasetGlob(stagedRoot, "messages"))
-			require.NoError(t, err)
-			replaceRelationshipParquet(t, stagedDB, stagedRoot, "messages", "SELECT * FROM outgoing")
-			replaceRelationshipParquet(t, stagedDB, stagedRoot, "message_recipients", `
-				SELECT * FROM (VALUES
-					(200::BIGINT, 1::BIGINT, 'from', 'Alice'),
-					(200::BIGINT, 2::BIGINT, 'to', 'Bob')
-				) AS t(message_id, participant_id, recipient_type, display_name)`)
+			setChatRelationshipFixture(t, stagedDB, stagedRoot, 200, tc.stagedYear, true)
 			_, err = Build(t.Context(), db, BuildOptions{
 				Mode: ModeIncremental, CommittedRoot: committedRoot,
 				StagedBaseRoot: stagedRoot, OutputRoot: stagedRoot,
@@ -478,7 +468,7 @@ func TestBuildIncrementalChatContributionsMatchFullReductionAcrossYears(t *testi
 
 func TestBuildIncrementalRecomputesNewlyEligibleOldTemperatureFacts(t *testing.T) {
 	committedRoot, db := writeRelationshipBaseFixture(t, false)
-	setChatRelationshipFixture(t, db, committedRoot, 100, 2026)
+	setChatRelationshipFixture(t, db, committedRoot, 100, 2026, false)
 	_, err := Build(t.Context(), db, BuildOptions{
 		Mode: ModeFull, StagedBaseRoot: committedRoot, OutputRoot: committedRoot,
 		EffectiveAt: time.Date(2025, 7, 21, 10, 30, 0, 0, time.UTC),
@@ -487,7 +477,7 @@ func TestBuildIncrementalRecomputesNewlyEligibleOldTemperatureFacts(t *testing.T
 
 	stagedRoot, stagedDB := writeRelationshipBaseFixture(t, false)
 	rewriteRelationshipFixtureIDs(t, stagedDB, stagedRoot, 201, 10)
-	setChatRelationshipFixture(t, stagedDB, stagedRoot, 201, 2027)
+	setChatRelationshipFixture(t, stagedDB, stagedRoot, 201, 2027, false)
 	effectiveAt := time.Date(2027, 7, 21, 10, 30, 0, 0, time.UTC)
 	_, err = Build(t.Context(), db, BuildOptions{
 		Mode: ModeIncremental, CommittedRoot: committedRoot,
@@ -500,7 +490,7 @@ func TestBuildIncrementalRecomputesNewlyEligibleOldTemperatureFacts(t *testing.T
 
 func TestBuildIncrementalChatInheritsParticipantlessHistory(t *testing.T) {
 	committedRoot, db := writeRelationshipBaseFixture(t, false)
-	setChatRelationshipFixture(t, db, committedRoot, 100, 2026)
+	setChatRelationshipFixture(t, db, committedRoot, 100, 2026, false)
 	replaceRelationshipParquet(t, db, committedRoot, "message_recipients", `
 		SELECT 0::BIGINT AS message_id, 0::BIGINT AS participant_id,
 		       ''::VARCHAR AS recipient_type, ''::VARCHAR AS display_name WHERE false`)
@@ -524,7 +514,7 @@ func TestBuildIncrementalChatInheritsParticipantlessHistory(t *testing.T) {
 
 	stagedRoot, stagedDB := writeRelationshipBaseFixture(t, false)
 	rewriteRelationshipFixtureIDs(t, stagedDB, stagedRoot, 200, 10)
-	setChatRelationshipFixture(t, stagedDB, stagedRoot, 200, 2027)
+	setChatRelationshipFixture(t, stagedDB, stagedRoot, 200, 2027, false)
 	replaceRelationshipParquet(t, stagedDB, stagedRoot, "conversation_participants", `
 		SELECT 0::BIGINT AS conversation_id, 0::BIGINT AS participant_id WHERE false`)
 	_, err = Build(t.Context(), db, BuildOptions{
@@ -536,8 +526,12 @@ func TestBuildIncrementalChatInheritsParticipantlessHistory(t *testing.T) {
 	assertIncrementalContributionsMatchFullReduction(t, db, committedRoot, stagedRoot, effectiveAt)
 }
 
-func setChatRelationshipFixture(t *testing.T, db *sql.DB, root string, messageID int64, year int) {
+func setChatRelationshipFixture(t *testing.T, db *sql.DB, root string, messageID int64, year int, fromMe bool) {
 	t.Helper()
+	senderID, aliceRole, bobRole := 2, "to", "from"
+	if fromMe {
+		senderID, aliceRole, bobRole = 1, "from", "to"
+	}
 	replaceRelationshipParquet(t, db, root, "conversations", `
 		SELECT 10::BIGINT AS id, 'thread-10'::VARCHAR AS source_conversation_id,
 		       'Thread'::VARCHAR AS title, 'group_chat'::VARCHAR AS conversation_type`)
@@ -547,14 +541,14 @@ func setChatRelationshipFixture(t *testing.T, db *sql.DB, root string, messageID
 		       'Preview'::VARCHAR AS snippet, TIMESTAMP '%d-07-21 10:30:00' AS sent_at,
 		       50::BIGINT AS size_estimate, true AS has_attachments,
 		       1::INTEGER AS attachment_count, NULL::TIMESTAMP AS deleted_from_source_at,
-		       2::BIGINT AS sender_id, 1::BIGINT AS owner_participant_id,
-		       'chat'::VARCHAR AS message_type, false AS is_from_me,
-		       %d::INTEGER AS year, 7::INTEGER AS month`, messageID, messageID, year, year))
+		       %d::BIGINT AS sender_id, 1::BIGINT AS owner_participant_id,
+		       'chat'::VARCHAR AS message_type, %t AS is_from_me,
+		       %d::INTEGER AS year, 7::INTEGER AS month`, messageID, messageID, year, senderID, fromMe, year))
 	replaceRelationshipParquet(t, db, root, "message_recipients", fmt.Sprintf(`
 		SELECT * FROM (VALUES
-			(%d::BIGINT, 2::BIGINT, 'from'::VARCHAR, 'Bob'::VARCHAR),
-			(%d::BIGINT, 1::BIGINT, 'to'::VARCHAR, 'Alice'::VARCHAR)
-		) AS t(message_id, participant_id, recipient_type, display_name)`, messageID, messageID))
+			(%d::BIGINT, 2::BIGINT, '%s'::VARCHAR, 'Bob'::VARCHAR),
+			(%d::BIGINT, 1::BIGINT, '%s'::VARCHAR, 'Alice'::VARCHAR)
+		) AS t(message_id, participant_id, recipient_type, display_name)`, messageID, bobRole, messageID, aliceRole))
 }
 
 func setMeetingRelationshipFixture(t *testing.T, db *sql.DB, root string, messageID int64) {

@@ -5,6 +5,16 @@ import (
 	"strings"
 )
 
+// Project the latest timestamp in each direction for a single message or a whole chat.
+const MessageDirectionTimes = `CASE WHEN is_from_me THEN occurred_at END AS sent_at,
+		CASE WHEN NOT is_from_me THEN occurred_at END AS received_at`
+
+const ChatDirectionTimes = `max(occurred_at) FILTER (WHERE is_from_me) AS sent_at,
+		max(occurred_at) FILTER (WHERE NOT is_from_me) AS received_at`
+
+// RelationshipCreditTimes emits each distinct non-null direction timestamp once.
+const RelationshipCreditTimes = `unnest(list_distinct([sent_at, received_at]))`
+
 // logicalActivitySQL returns CTEs named logical_units, logical_people, and
 // logical_domains over the canonical activity dataset at activityPath.
 // filterSQL is trusted SQL rendered by the query layer and may refer to the
@@ -31,8 +41,7 @@ WITH filtered_facts AS (
 	       f.occurred_at::TIMESTAMP AS occurred_at,
 	       f.message_type::VARCHAR AS message_type,
 	       f.entry_kind::VARCHAR AS entry_kind,
-	       CASE WHEN f.is_from_me THEN f.occurred_at END AS sent_at,
-	       CASE WHEN NOT f.is_from_me THEN f.occurred_at END AS received_at,
+	       `+MessageDirectionTimes+`,
 	       f.attachment_count::BIGINT AS attachment_count,
 	       f.deleted_from_source::BOOLEAN AS deleted_from_source
 	FROM filtered_facts f
@@ -52,8 +61,7 @@ WITH filtered_facts AS (
 	           struct_pack(occurred_at := f.occurred_at, message_id := f.message_id))::VARCHAR
 	           AS message_type,
 	       'conversation'::VARCHAR AS entry_kind,
-	       max(f.occurred_at) FILTER (WHERE f.is_from_me) AS sent_at,
-	       max(f.occurred_at) FILTER (WHERE NOT f.is_from_me) AS received_at,
+	       `+ChatDirectionTimes+`,
 	       coalesce(sum(f.attachment_count), 0)::BIGINT AS attachment_count,
 	       arg_max(f.deleted_from_source, struct_pack(occurred_at := f.occurred_at, message_id := f.message_id))::BOOLEAN AS deleted_from_source
 	FROM filtered_facts f
