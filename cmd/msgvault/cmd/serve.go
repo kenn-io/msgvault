@@ -1200,7 +1200,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 
 	// Start the schedulers
 	sched.Start()
-	beeperEvents := startBeeperEvents(ctx, cfg, sched, beeperJobRegistered, logger)
+	beeperEvents := startBeeperEvents(ctx, cfg, sched, beeperJobRegistered, beeperWakeupWindow, logger)
 	defer beeperEvents.Stop()
 	startSQLiteMaintenanceJob(sched, s, logger)
 	mediaSched.Start()

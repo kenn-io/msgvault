@@ -1207,12 +1207,29 @@ func (b *parquetBuilder) createTempDirs() string {
 	return tmpDir
 }
 
+// parquetTableFiles keeps the finished file of each distinct fixture table. Most
+// archives differ in only a few tables, so the rest are written once.
+var parquetTableFiles sync.Map
+
+type parquetTableKey struct {
+	name, columns, values        string
+	empty, legacyRecipientSchema bool
+}
+
 // writeParquetFiles writes all table data to Parquet files.
 func (b *parquetBuilder) writeParquetFiles(db *sql.DB, tmpDir string) {
 	b.t.Helper()
 
 	for _, tbl := range b.tables {
-		path := escapePath(filepath.Join(tmpDir, tbl.subdir, tbl.file))
+		file := filepath.Join(tmpDir, tbl.subdir, tbl.file)
+		key := parquetTableKey{tbl.name, tbl.columns, tbl.values, tbl.empty, b.legacyRecipientSchema}
+		if data, ok := parquetTableFiles.Load(key); ok {
+			contents, ok := data.([]byte)
+			require.True(b.t, ok, "parquet table cache entry type")
+			require.NoError(b.t, os.WriteFile(file, contents, 0o600), "copy parquet table %s", tbl.name)
+			continue
+		}
+		path := escapePath(file)
 		writeTableParquet(b.t, db, path, tbl.columns, tbl.values, tbl.empty)
 		if tbl.name == "message_recipients" && tbl.columns == messageRecipientsCols {
 			// Every cache v36 shard has is_relayed. Only legacy TestDataBuilder
@@ -1225,6 +1242,9 @@ func (b *parquetBuilder) writeParquetFiles(db *sql.DB, tmpDir string) {
 			require.NoError(b.t, err)
 			require.NoError(b.t, os.Rename(filepath.FromSlash(path+".v36"), filepath.FromSlash(path)))
 		}
+		contents, err := os.ReadFile(file)
+		require.NoError(b.t, err, "read parquet table %s", tbl.name)
+		parquetTableFiles.Store(key, contents)
 	}
 }
 

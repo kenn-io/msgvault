@@ -713,12 +713,14 @@ func TestImporterRetryRetainsDiscoveredRecording(t *testing.T) {
 					writeJSON(t, w, map[string]any{"recordings": recordings})
 				case "/2010-04-01/Accounts/" + testAC + "/Calls/" + testCA + ".json":
 					if !retrying.Load() && failure == "call" {
+						w.Header().Set("Retry-After", "0")
 						w.WriteHeader(http.StatusServiceUnavailable)
 						return
 					}
 					w.WriteHeader(http.StatusNotFound)
 				case "/2010-04-01/Accounts/" + testAC + "/Calls/" + testCA + "/Recordings.json":
 					if !retrying.Load() && failure == "recordings" {
+						w.Header().Set("Retry-After", "0")
 						w.WriteHeader(http.StatusServiceUnavailable)
 						return
 					}
