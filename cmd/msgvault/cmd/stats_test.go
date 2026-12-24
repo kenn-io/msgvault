@@ -283,6 +283,7 @@ func writeStatsHTTPDaemonRuntime(t *testing.T, dataDir string, server *httptest.
 			runtimeAPISchemaVersion: api.APISchemaVersion,
 			runtimeAuthFingerprint:  daemonAPIKeyFingerprint(""),
 			runtimeCreateTime:       matchingProcessCreateTime(t),
+			runtimeShutdownToken:    proveTestDaemon(t, server, os.Getpid()),
 		},
 	})
 	require.NoError(t, err, "write daemon runtime")
