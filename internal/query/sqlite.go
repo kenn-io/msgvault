@@ -2470,7 +2470,10 @@ func (e *SQLiteEngine) appendSQLiteExcludeAddressCondition(
 	parts := make([]string, 0, len(addresses))
 	matchArgs := make([]any, 0, len(addresses)*2)
 	for _, address := range addresses {
-		switch {
+		switch condition, pattern, ok := search.DottedAddressMatch("p_addr.email_address", address); {
+		case ok:
+			parts = append(parts, "("+condition+" AND "+store.FullParticipantValueWhere("p_addr.id", "'email'", "p_addr.email_address")+")")
+			matchArgs = append(matchArgs, pattern)
 		case strings.HasPrefix(address, "@"):
 			parts = append(parts, `(LOWER(p_addr.email_address) LIKE ? ESCAPE '\' AND `+store.FullParticipantValueWhere("p_addr.id", "'email'", "p_addr.email_address")+`)`)
 			matchArgs = append(matchArgs, "%"+escapeSQLiteLike(strings.ToLower(address)))
@@ -2517,7 +2520,10 @@ func (e *SQLiteEngine) appendSQLiteAddressCondition(
 	parts := make([]string, 0, len(addresses))
 	matchArgs := make([]any, 0, len(addresses)*2)
 	for _, address := range addresses {
-		switch {
+		switch condition, pattern, ok := search.DottedAddressMatch("p_addr.email_address", address); {
+		case ok:
+			parts = append(parts, "("+condition+" AND "+store.FullParticipantValueWhere("p_addr.id", "'email'", "p_addr.email_address")+")")
+			matchArgs = append(matchArgs, pattern)
 		case strings.HasPrefix(address, "@"):
 			parts = append(parts, `(LOWER(p_addr.email_address) LIKE ? ESCAPE '\' AND `+store.FullParticipantValueWhere("p_addr.id", "'email'", "p_addr.email_address")+`)`)
 			matchArgs = append(matchArgs, "%"+escapeSQLiteLike(strings.ToLower(address)))

@@ -1357,6 +1357,9 @@ func (s *Store) searchMessagesQueryNoFTS(
 // to:, cc:, or bcc: value. A complete mailbox must match exactly, ignoring
 // case; any other value matches as a substring.
 func recipientAddressMatch(addr string) (string, any) {
+	if condition, pattern, ok := search.DottedAddressMatch("p2.email_address", addr); ok {
+		return condition, pattern
+	}
 	if address, err := search.ParseAccountAddress(addr); err == nil {
 		return "LOWER(p2.email_address) = ?", address
 	}

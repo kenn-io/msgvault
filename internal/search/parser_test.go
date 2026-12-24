@@ -425,9 +425,9 @@ func TestParse(t *testing.T) {
 			name: "DomainNormalization",
 			tests: []testCase{
 				{
-					name:  "from bare domain gets @ prefix",
+					name:  "from bare domain remains ambiguous",
 					query: "from:example.com",
-					want:  Query{FromAddrs: []string{"@example.com"}},
+					want:  Query{FromAddrs: []string{"example.com"}},
 				},
 				{
 					name:  "from with @ prefix unchanged",
@@ -440,9 +440,9 @@ func TestParse(t *testing.T) {
 					want:  Query{FromAddrs: []string{"alice@example.com"}},
 				},
 				{
-					name:  "to bare domain gets @ prefix",
+					name:  "to bare domain remains ambiguous",
 					query: "to:example.com",
-					want:  Query{ToAddrs: []string{"@example.com"}},
+					want:  Query{ToAddrs: []string{"example.com"}},
 				},
 				{
 					name:  "from bare word without dot unchanged",
@@ -450,9 +450,9 @@ func TestParse(t *testing.T) {
 					want:  Query{FromAddrs: []string{"alice"}},
 				},
 				{
-					name:  "from subdomain gets @ prefix",
+					name:  "from subdomain remains ambiguous",
 					query: "from:mail.example.co.uk",
-					want:  Query{FromAddrs: []string{"@mail.example.co.uk"}},
+					want:  Query{FromAddrs: []string{"mail.example.co.uk"}},
 				},
 				{
 					name:  "from dotted local part unchanged",
@@ -465,19 +465,19 @@ func TestParse(t *testing.T) {
 					want:  Query{ToAddrs: []string{"first.middle.last"}},
 				},
 				{
-					name:  "from two-letter ccTLD detected as domain",
+					name:  "from two-letter ccTLD preserved",
 					query: "from:company.io",
-					want:  Query{FromAddrs: []string{"@company.io"}},
+					want:  Query{FromAddrs: []string{"company.io"}},
 				},
 				{
-					name:  "new gTLD email detected as domain",
+					name:  "new gTLD email preserved",
 					query: "from:contact.email",
-					want:  Query{FromAddrs: []string{"@contact.email"}},
+					want:  Query{FromAddrs: []string{"contact.email"}},
 				},
 				{
-					name:  "new gTLD news detected as domain",
+					name:  "new gTLD news preserved",
 					query: "from:brand.news",
-					want:  Query{FromAddrs: []string{"@brand.news"}},
+					want:  Query{FromAddrs: []string{"brand.news"}},
 				},
 			},
 		},
@@ -851,9 +851,9 @@ func TestParseNegation(t *testing.T) {
 			query: `-from:alice@example.com -from:spam.org -to:bob@example.com -cc:team.io -bcc:archive@example.com`,
 			want: Query{
 				Exclude: Exclusions{
-					FromAddrs: []string{"alice@example.com", "@spam.org"},
+					FromAddrs: []string{"alice@example.com", "spam.org"},
 					ToAddrs:   []string{"bob@example.com"},
-					CcAddrs:   []string{"@team.io"},
+					CcAddrs:   []string{"team.io"},
 					BccAddrs:  []string{"archive@example.com"},
 				},
 			},

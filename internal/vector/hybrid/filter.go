@@ -447,6 +447,11 @@ func resolveParticipantIDs(ctx context.Context, db store.SQLReader, rebind func(
 	parts := make([]string, 0, len(addrs))
 	args := make([]any, 0, len(addrs))
 	for _, a := range addrs {
+		if condition, pattern, ok := search.DottedAddressMatch("p.email_address", a); ok {
+			parts = append(parts, condition)
+			args = append(args, pattern)
+			continue
+		}
 		parts = append(parts, `LOWER(p.email_address) LIKE ? ESCAPE '\'`)
 		args = append(args, "%"+escapeLike(strings.ToLower(a))+"%")
 	}

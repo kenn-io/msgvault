@@ -3459,7 +3459,10 @@ func appendDuckDBRecipientSearchCondition(
 	recipientArgs := []any{recipientType}
 	for _, address := range addresses {
 		address = strings.ToLower(address)
-		if strings.HasPrefix(address, "@") {
+		if condition, pattern, ok := search.DottedAddressMatch("p_recipient.email_address", address); ok {
+			addressParts = append(addressParts, condition)
+			recipientArgs = append(recipientArgs, pattern)
+		} else if strings.HasPrefix(address, "@") {
 			addressParts = append(addressParts, `LOWER(p_recipient.email_address) LIKE ? ESCAPE '\'`)
 			recipientArgs = append(recipientArgs, "%"+escapeILIKE(address))
 		} else {
@@ -3519,7 +3522,10 @@ func appendDuckDBExcludeRecipientSearchCondition(
 	recipientArgs := []any{recipientType}
 	for _, address := range addresses {
 		address = strings.ToLower(address)
-		if strings.HasPrefix(address, "@") {
+		if condition, pattern, ok := search.DottedAddressMatch("p_recipient.email_address", address); ok {
+			addressParts = append(addressParts, condition)
+			recipientArgs = append(recipientArgs, pattern)
+		} else if strings.HasPrefix(address, "@") {
 			addressParts = append(addressParts, `LOWER(p_recipient.email_address) LIKE ? ESCAPE '\'`)
 			recipientArgs = append(recipientArgs, "%"+escapeILIKE(address))
 		} else {

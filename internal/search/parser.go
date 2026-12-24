@@ -335,17 +335,7 @@ func cleanAddress(value string) string {
 	return value
 }
 
-// normalizeAddr normalizes an address filter value. If it looks like a bare
-// domain (e.g. "example.com"), it is prefixed with "@" so downstream engines
-// treat it as a domain pattern. Dotted local parts like "john.doe" are left
-// unchanged because the suffix is not a recognized TLD.
-func normalizeAddr(v string) string {
-	v = strings.ToLower(v)
-	if !strings.Contains(v, "@") && looksLikeDomain(v) {
-		v = "@" + v
-	}
-	return v
-}
+func normalizeAddr(v string) string { return strings.ToLower(v) }
 
 // looksLikeDomain returns true if v appears to be a bare domain name
 // rather than a dotted local part. The value is treated as a domain
