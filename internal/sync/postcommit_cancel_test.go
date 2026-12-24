@@ -37,6 +37,13 @@ func TestFullSyncCanceledAfterMessageCommitFinishesAttachmentAndSearch(t *testin
 	require.ErrorIs(err, context.Canceled, "sync surfaces the cancellation")
 	require.True(canceled(), "cancellation landed after the message commit")
 
+	source, err := env.Store.GetSourceByTypeAndIdentifier(t.Context(), "gmail", testEmail)
+	require.NoError(err)
+	run, err := env.Store.GetLatestSync(source.ID)
+	require.NoError(err)
+	assert.EqualValues(1, run.MessagesAdded)
+	assert.Zero(run.MessagesProcessed)
+
 	var messageID int64
 	var hasAttachments bool
 	var attachmentCount int

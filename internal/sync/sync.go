@@ -1301,12 +1301,13 @@ func (s *Syncer) processBatchWithArchivedRows(
 			}
 
 			result.added++
+			// Committed messages survive a retry even when the page cursor cannot advance.
+			checkpoint.MessagesAdded++
 			result.acknowledged = append(result.acknowledged, sourceMessageID)
 			summary.BytesDownloaded += int64(len(raw.Raw))
 		}
 		if groups.err != nil {
 			s.recordMissingGroups(syncID, &groups, checkpoint)
-			checkpoint.MessagesAdded += result.added
 			checkpoint.MessagesUpdated += result.updated
 			return nil, fmt.Errorf("fetch messages: %w", groups.err)
 		}
@@ -1743,17 +1744,17 @@ func (s *Syncer) full(
 
 		// Process batch
 		result, err := s.processBatch(ctx, state.syncID, source.ID, listResp, labelMap, state.checkpoint, summary)
+		if err == nil {
+			discoveryHealth.observe(s.runPageIdentityDiscovery(ctx, source.ID, result.sourceMessageIDs))
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				err = fmt.Errorf("sync canceled during identity discovery: %w", ctxErr)
+			}
+		}
 		if err != nil {
-			if checkpointErr := s.saveFullCheckpoint(ctx, state); checkpointErr != nil {
+			// Persist partial progress even when cancellation stopped this page.
+			if checkpointErr := s.saveFullCheckpoint(context.WithoutCancel(ctx), state); checkpointErr != nil {
 				s.logger.Warn("failed to save checkpoint before failing sync", "error", checkpointErr)
 			}
-			s.failStoppedSync(state.syncID, err)
-			return nil, err
-		}
-
-		discoveryHealth.observe(s.runPageIdentityDiscovery(ctx, source.ID, result.sourceMessageIDs))
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			err := fmt.Errorf("sync canceled during identity discovery: %w", ctxErr)
 			s.failStoppedSync(state.syncID, err)
 			return nil, err
 		}
@@ -1762,7 +1763,6 @@ func (s *Syncer) full(
 		}
 
 		state.checkpoint.MessagesProcessed += result.processed
-		state.checkpoint.MessagesAdded += result.added
 		state.checkpoint.MessagesUpdated += result.updated
 
 		// Report current position date before progress (so UI shows consistent state)

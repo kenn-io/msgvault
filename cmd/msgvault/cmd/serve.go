@@ -3068,8 +3068,6 @@ func (a *storeAPIAdapter) runCLISyncOperationWithRunner(
 			err = context.Canceled
 			break
 		}
-		// A fresh start applies only to the first attempt.
-		req.NoResume = false
 	}
 	if err == nil && ctx.Err() != nil {
 		err = ctx.Err()

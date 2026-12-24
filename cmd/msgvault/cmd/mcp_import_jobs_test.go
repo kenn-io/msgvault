@@ -236,6 +236,21 @@ func TestMCPImportRealWorker(t *testing.T) {
 	}
 }
 
+type pausingImportClient struct {
+	*gmail.MockAPI
+	secondPage chan struct{}
+}
+
+func (c *pausingImportClient) ListMessages(ctx context.Context, query, token string) (*gmail.MessageListResponse, error) {
+	if token != "" && c.secondPage != nil {
+		close(c.secondPage)
+		c.secondPage = nil
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return c.MockAPI.ListMessages(ctx, query, token)
+}
+
 func TestImportJobYieldsToWriteAndResumes(t *testing.T) {
 	gate := api.NewSerialOperationGate()
 	logger := slog.New(slog.DiscardHandler)
@@ -245,27 +260,22 @@ func TestImportJobYieldsToWriteAndResumes(t *testing.T) {
 	st := &importMCPStore{storeAPIAdapter: &storeAPIAdapter{store: testutil.NewSQLiteTestStore(t), embeddingsScheduler: sched, operationGate: gate, logger: logger}}
 	source, err := st.store.GetOrCreateSource("gmail", "archive@example.com")
 	require.NoError(t, err)
+	cfg := config.NewDefaultConfig()
+	cfg.Data.DataDir = t.TempDir()
+	st.config = cfg
 	started := make(chan struct{})
-	st.runner = func(ctx context.Context, req api.CLISyncRequest) error {
-		execution, err := st.store.AcquireSyncExecutionContext(ctx, source.ID)
-		if err != nil {
-			return err
-		}
-		defer func() { assert.NoError(t, execution.Release()) }()
-		runID, err := execution.StartSyncContext(ctx, "full", req.OperationID)
-		if err != nil {
-			return err
-		}
-		select {
-		case <-started:
-			return st.store.CompleteSyncContext(ctx, runID, "cursor")
-		default:
-			close(started)
-			<-ctx.Done()
-			return ctx.Err()
-		}
+	client := &pausingImportClient{MockAPI: gmail.NewMockAPI(), secondPage: started}
+	client.MessagePages = [][]string{{"one"}, {"two"}}
+	for _, id := range []string{"one", "two"} {
+		client.AddMessage(id, []byte("From: sender@example.com\r\nTo: archive@example.com\r\nSubject: Example\r\nMessage-ID: <"+id+"@example.com>\r\n\r\nExample body"), []string{"INBOX"})
 	}
-	srv := api.NewServerWithOptions(api.ServerOptions{Config: &config.Config{Data: config.DataConfig{DataDir: t.TempDir()}}, Store: st, Logger: logger, OperationGate: gate})
+	st.runner = func(ctx context.Context, req api.CLISyncRequest) error {
+		opts := msgsync.DefaultOptions()
+		opts.OperationID = req.OperationID
+		_, err := newMessageSyncer(client, st.store, opts, testInvocationWithConfig(cfg)).WithLogger(logger).FullWithFinalizer(ctx, source, nil)
+		return err
+	}
+	srv := api.NewServerWithOptions(api.ServerOptions{Config: cfg, Store: st, Logger: logger, OperationGate: gate})
 	t.Cleanup(func() { assert.NoError(t, srv.Shutdown(context.Background())) })
 	backend := sourceOperationFixture(t, srv)
 	result, err := backend.ExecuteOperation(t.Context(), "create_import_job", map[string]any{"account": source.Identifier})
@@ -285,8 +295,20 @@ func TestImportJobYieldsToWriteAndResumes(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "running", op.Status)
 	require.Len(t, op.Runs, 1)
+	assert.Equal(t, "paused", op.Runs[0].Status)
+	assert.False(t, op.Runs[0].ErrorMessage.Valid)
+	assert.EqualValues(t, 1, op.Runs[0].MessagesProcessed)
+	assert.EqualValues(t, 1, op.Runs[0].MessagesAdded)
 	require.Eventually(t, func() bool {
 		op, err := st.store.GetSyncOperation(job.JobID)
 		return err == nil && op.Status == "done" && len(op.Runs) == 2
 	}, 5*time.Second, 10*time.Millisecond)
+	result, err = backend.ExecuteOperation(t.Context(), "get_import_job", map[string]any{"job_id": job.JobID})
+	require.NoError(t, err)
+	done := operationOutput[generated.ImportJobResponse](t, result)
+	assert.EqualValues(t, 2, done.Processed)
+	assert.EqualValues(t, 2, done.Added)
+	assert.Zero(t, done.Skipped)
+	require.NotNil(t, done.Summary)
+	assert.EqualValues(t, 2, done.Summary.Added)
 }

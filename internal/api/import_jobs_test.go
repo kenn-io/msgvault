@@ -245,7 +245,7 @@ func TestImportJobUsesDurableSyncOperationForProgressAndSummary(t *testing.T) {
 		op.Runs[0].MessagesUpdated = 2
 		op.Runs = append(op.Runs, &store.SyncRun{
 			ID: 101, SourceID: 42, StartedAt: time.Now().UTC(), Status: store.SyncStatusRunning,
-			MessagesProcessed: 5, MessagesAdded: 2, MessagesUpdated: 1, ErrorsCount: 1,
+			MessagesProcessed: 17, MessagesAdded: 9, MessagesUpdated: 3, ErrorsCount: 1,
 		})
 		st.mu.Unlock()
 
@@ -260,7 +260,13 @@ func TestImportJobUsesDurableSyncOperationForProgressAndSummary(t *testing.T) {
 		synctest.Wait()
 		_, result, _ := getImportJob(t, srv, created.JobID)
 		assert.Equal("done", result.Status)
-		assert.NotNil(result.Summary)
+		require.NotNil(result.Summary)
+		assert.Equal(ImportJobSummary{Processed: 17, Added: 9, Updated: 3, Skipped: 5, Errors: 1}, *result.Summary)
+
+		st.sources[42].SourceType = "imap"
+		op.Runs[1].MessagesAdded = 2
+		_, rescanned, _ := getImportJob(t, srv, created.JobID)
+		assert.Equal(result.Summary, rescanned.Summary)
 	})
 }
 

@@ -274,13 +274,19 @@ func importJobResponse(jobStore importJobStore, op *store.SyncOperation) (Import
 		response.StartedAt = &startedAt
 	}
 	var summary ImportJobSummary
-	for _, run := range op.Runs {
-		processed, added, skipped := importRunCounts(run)
-		summary.Processed += processed
-		summary.Added += added
-		summary.Updated += run.MessagesUpdated
-		summary.Skipped += skipped
-		summary.Errors += run.ErrorsCount
+	if len(op.Runs) > 0 {
+		latest := op.Runs[len(op.Runs)-1]
+		summary.Processed = latest.MessagesProcessed
+		summary.Updated = latest.MessagesUpdated
+		summary.Errors = latest.ErrorsCount
+		summary.Added = latest.MessagesAdded
+		// Gmail carries totals forward. IMAP rescans the mailbox on each attempt.
+		if source.SourceType == "imap" {
+			for _, run := range op.Runs[:len(op.Runs)-1] {
+				summary.Added += run.MessagesAdded
+			}
+		}
+		summary.Skipped = max(0, summary.Processed-summary.Added-summary.Updated)
 	}
 	response.Processed = summary.Processed
 	response.Added = summary.Added
@@ -296,13 +302,6 @@ func importJobResponse(jobStore importJobStore, op *store.SyncOperation) (Import
 		response.Error = "import failed"
 	}
 	return response, nil
-}
-
-func importRunCounts(run *store.SyncRun) (processed, added, skipped int64) {
-	processed = run.MessagesProcessed
-	added = run.MessagesAdded
-	skipped = max(0, processed-added-run.MessagesUpdated)
-	return processed, added, skipped
 }
 
 func newImportJobID() (string, error) {

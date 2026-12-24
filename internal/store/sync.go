@@ -949,8 +949,8 @@ func (s *Store) recoverSyncSourceIfUnowned(ctx context.Context, sourceID int64) 
 // losing their checkpoints or releasing the operation's source reservation.
 func (s *Store) PauseSyncOperationRuns(ctx context.Context, operationID string) error {
 	_, err := s.db.ExecContext(ctx, fmt.Sprintf(`
-		UPDATE sync_runs SET status = 'paused', completed_at = %s
-		WHERE operation_id = ? AND status = 'running'
+		UPDATE sync_runs SET status = 'paused', completed_at = %s, error_message = NULL
+		WHERE operation_id = ? AND status IN ('running', 'failed')
 	`, s.dialect.Now()), operationID)
 	return err
 }
