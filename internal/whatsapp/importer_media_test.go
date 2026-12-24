@@ -458,10 +458,37 @@ func TestImportMediaCacheRevision(t *testing.T) {
 	require.NoError(t, err)
 	repaired := run()
 	assert.Greater(t, repaired, initial)
+	mediaDir := opts.MediaDir
 	opts.MediaDir = ""
 	_, err = st.DB().ExecContext(ctx, "UPDATE attachments SET media_type = 'gif' WHERE filename = 'sticker.webp'")
 	require.NoError(t, err)
 	relabelled := run()
 	assert.Greater(t, relabelled, repaired)
 	assert.Equal(t, relabelled, run())
+
+	sticker := func() (ids []int64, role, roleSource string) {
+		t.Helper()
+		rows, err := st.DB().QueryContext(ctx, "SELECT id, attachment_role, role_source FROM attachments WHERE filename = 'sticker.webp'")
+		require.NoError(t, err)
+		defer func() { require.NoError(t, rows.Close()) }()
+		for rows.Next() {
+			var id int64
+			require.NoError(t, rows.Scan(&id, &role, &roleSource))
+			ids = append(ids, id)
+		}
+		require.NoError(t, rows.Err())
+		return ids, role, roleSource
+	}
+	before, _, _ := sticker()
+	require.Len(t, before, 1)
+	_, err = st.DB().ExecContext(ctx, "UPDATE attachments SET attachment_role = 'standalone', role_source = 'importer_semantics' WHERE filename = 'sticker.webp'")
+	require.NoError(t, err)
+	assert.Greater(t, run(), relabelled)
+	_, role, roleSource := sticker()
+	assert.Equal(t, "sticker", role)
+	assert.Equal(t, "provider_explicit", roleSource)
+	opts.MediaDir = mediaDir
+	run()
+	after, _, _ := sticker()
+	assert.Equal(t, before, after)
 }
