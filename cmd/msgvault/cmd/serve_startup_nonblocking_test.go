@@ -52,11 +52,9 @@ func requireEndpointOK(ctx context.Context, t require.TestingT, port int, path s
 }
 
 func startupTestContext(t *testing.T, cfg *config.Config) (context.Context, context.CancelFunc) {
-	ctx := testInvocationContext(t.Context(), cfg, invocationOptions{})
 	// Request logging runs before net/http flushes the response. A stalled
 	// test output pipe mustn't count against the endpoint's two-second budget.
-	invocationFromContext(ctx).logger = slog.New(slog.DiscardHandler)
-	return context.WithCancel(ctx)
+	return context.WithCancel(withInvocation(t.Context(), testInvocationWithConfig(cfg)))
 }
 
 func TestServePingAndHealthRespondWhileArchiveUpgradeBlocked(t *testing.T) {
@@ -294,7 +292,7 @@ func TestServePingAndHealthRespondWhileCardDAVCredentialCommandBlocks(t *testing
 func TestServePingAndHealthRespondWhileConversationPolicyRefreshBlocks(t *testing.T) {
 	requirements := require.New(t)
 
-	st, cfg, baseCtx, room := policyRuntimeFixture(t)
+	st, cfg, _, room := policyRuntimeFixture(t)
 	_, err := st.DB().ExecContext(t.Context(), `UPDATE conversation_policy SET effective_tier='full'`)
 	requirements.NoError(err)
 
@@ -316,7 +314,7 @@ func TestServePingAndHealthRespondWhileConversationPolicyRefreshBlocks(t *testin
 		return oldInit(ctx, st, cfg, now)
 	}
 
-	ctx, cancel := context.WithCancel(baseCtx)
+	ctx, cancel := startupTestContext(t, cfg)
 	defer cancel()
 	cmd := &cobra.Command{Use: "serve"}
 	cmd.SetContext(ctx)
