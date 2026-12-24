@@ -116,6 +116,7 @@ func TestImportEmlxCommandFullReconcileRepairsSearch(t *testing.T) {
 }
 
 func TestImportEmlxNoBuildCacheSkipsCacheRefresh(t *testing.T) {
+	useRealCacheRebuild(t)
 	home, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)
 	account := filepath.Join(home, "Mail", "V10", "11111111-2222-3333-4444-555555555555")
