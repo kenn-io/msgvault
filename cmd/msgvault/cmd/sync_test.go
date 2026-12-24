@@ -60,6 +60,7 @@ func TestSyncFullCancellationRetainsEarlierSourceError(t *testing.T) {
 	_ = listener.Close()
 	<-done
 	require.ErrorIs(t, err, context.Canceled)
+	require.NotErrorIs(t, err, ErrSyncInterrupted)
 	require.ErrorContains(t, err, "bad@example.test")
 	assert.Contains(t, printed, "bad@example.test")
 }

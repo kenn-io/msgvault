@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/gmail"
 	imaplib "go.kenn.io/msgvault/internal/imap"
+	"go.kenn.io/msgvault/internal/importer"
 	"go.kenn.io/msgvault/internal/oauth"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/sync"
@@ -275,6 +276,10 @@ func runSyncFullLocal(cmd *cobra.Command, args []string) error {
 	}
 	if ctx.Err() != nil {
 		cmd.SilenceErrors = true
+		// A stop from the daemon cancels only the command, not main's signal context.
+		if ctx.Err() == context.Canceled && sourceErr == nil && cacheErr == nil {
+			return errors.Join(ErrSyncInterrupted, ctx.Err())
+		}
 	}
 	return errors.Join(sourceErr, cacheErr, ctx.Err())
 }
@@ -760,7 +765,7 @@ func runFullSync(ctx context.Context, s *store.Store, getOAuthMgr func(ctx conte
 		},
 	)
 	if err != nil {
-		if ctx.Err() != nil {
+		if ctx.Err() != nil && importer.OnlyErrorsOf(err, ctx.Err()) {
 			if reportInterrupt {
 				if opts.NoResume && opts.RefreshLabels {
 					fmt.Println("\nSync interrupted. Run again to restart; archived labels will be refreshed again.")

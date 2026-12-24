@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -13,15 +14,33 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	imap "github.com/emersion/go-imap/v2"
+	"github.com/emersion/go-imap/v2/imapserver"
+	"github.com/emersion/go-imap/v2/imapserver/imapmemserver"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/testutil"
 )
+
+type firstSyncSession struct {
+	imapserver.Session
+
+	beforeFetch func()
+}
+
+func (s *firstSyncSession) Fetch(w *imapserver.FetchWriter, set imap.NumSet, opts *imap.FetchOptions) error {
+	s.beforeFetch()
+	if err := s.Session.Fetch(w, set, opts); err != nil {
+		return fmt.Errorf("fetch first sync messages: %w", err)
+	}
+	return nil
+}
 
 func TestMailSetupIMAPRegistrationAndFirstImport(t *testing.T) {
 	binary := os.Getenv("MSGVAULT_E2E_BINARY")
@@ -40,8 +59,11 @@ func TestMailSetupIMAPRegistrationAndFirstImport(t *testing.T) {
 	require.NoError(t, err)
 	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
 	logger := slog.New(slog.DiscardHandler)
-	adapter := &storeAPIAdapter{store: st, config: cfg, options: invocationOptions{cfgFile: path}, logger: logger}
-	srv := api.NewServer(cfg, adapter, nil, logger)
+	gate := api.NewSerialOperationGate()
+	sched, media := newServeSchedulers(nil, logger, noopWorkTracker{}, gate, nil)
+	t.Cleanup(func() { <-sched.Stop().Done(); <-media.Stop().Done() })
+	adapter := &storeAPIAdapter{store: st, operationGate: gate, embeddingsScheduler: sched, config: cfg, options: invocationOptions{cfgFile: path}, logger: logger}
+	srv := api.NewServerWithOptions(api.ServerOptions{Config: cfg, Store: adapter, Logger: logger, OperationGate: gate})
 	t.Cleanup(func() { assert.NoError(t, srv.Shutdown(context.WithoutCancel(t.Context()))) })
 	request := func(method, path string, body any) *httptest.ResponseRecorder {
 		t.Helper()
@@ -56,7 +78,30 @@ func TestMailSetupIMAPRegistrationAndFirstImport(t *testing.T) {
 		srv.Router().ServeHTTP(response, req)
 		return response
 	}
-	addr, _ := testutil.StartIMAPMemServerWithSpecialUse(t, map[string]int{"INBOX": 1}, nil)
+	// Hold the first download until the waiting write has stopped the real CLI child.
+	fetching, resume := make(chan struct{}), make(chan struct{})
+	beforeFetch := sync.OnceFunc(func() {
+		close(fetching)
+		<-resume
+	})
+	user := imapmemserver.NewUser(testutil.IMAPTestUsername, testutil.IMAPTestPassword)
+	require.NoError(t, user.Create("INBOX", nil))
+	testutil.AppendIMAPMessage(t, user, "INBOX")
+	mem := imapmemserver.New()
+	mem.AddUser(user)
+	server := imapserver.New(&imapserver.Options{
+		InsecureAuth: true,
+		NewSession: func(*imapserver.Conn) (imapserver.Session, *imapserver.GreetingData, error) {
+			return &firstSyncSession{Session: mem.NewSession(), beforeFetch: beforeFetch}, nil, nil
+		},
+	})
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	go func() { _ = server.Serve(ln) }()
+	t.Cleanup(func() { _ = server.Close() })
+	unblock := sync.OnceFunc(func() { close(resume) })
+	defer unblock()
+	addr := ln.Addr().String()
 	host, port, err := net.SplitHostPort(addr)
 	require.NoError(t, err)
 	response := request(http.MethodPost, "/api/v1/cli/run", api.CLIRunRequest{Args: []string{"add-imap", "--host=" + host, "--port=" + port, "--username=" + testutil.IMAPTestUsername, "--no-tls", "--result-json"}, Env: map[string]string{"MSGVAULT_IMAP_PASSWORD": testutil.IMAPTestPassword}})
@@ -87,6 +132,21 @@ func TestMailSetupIMAPRegistrationAndFirstImport(t *testing.T) {
 	require.Equal(t, http.StatusAccepted, response.Code, response.Body.String())
 	var job api.ImportJobResponse
 	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &job))
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	select {
+	case <-fetching:
+	case <-ctx.Done():
+		require.FailNow(t, "first sync never fetched mail")
+	}
+	release, ok := gate.BeginRequestWorkContext(ctx, "save view")
+	require.True(t, ok)
+	op, err := st.GetSyncOperation(job.JobID)
+	unblock()
+	release()
+	require.NoError(t, err)
+	require.Len(t, op.Runs, 1)
+	require.Equal(t, "paused", op.Runs[0].Status)
 	require.Eventually(t, func() bool {
 		response = request(http.MethodGet, "/api/v1/imports/"+job.JobID, nil)
 		if response.Code != http.StatusOK {
