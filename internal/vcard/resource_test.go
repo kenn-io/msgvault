@@ -565,6 +565,28 @@ func TestMergePropertiesKeepsPronunciationBesideRepeatedName(t *testing.T) {
 	assert.Contains(t, string(body), "\r\nN:;Alicia;;;\r\nN;PHONETIC=ipa:;Alis;;;\r\nFN:Alicia\r\n")
 }
 
+func TestMergePropertiesAddsPronunciationBesideRepeatedName(t *testing.T) {
+	envelope, err := ParseResourceEnvelope([]byte("BEGIN:VCARD\r\nVERSION:3.0\r\nN:;Alice;;;\r\nFN:Alice\r\nEND:VCARD\r\n"))
+	require.NoError(t, err)
+	pronunciation, err := NewProperty("", "N", ";Alis;;;")
+	require.NoError(t, err)
+	phonetic, err := NewParameter("PHONETIC", "ipa")
+	require.NoError(t, err)
+	pronunciation.Parameters = append(pronunciation.Parameters, phonetic)
+	envelope, err = envelope.MergeProperties([]PropertyEdit{{Property: pronunciation}})
+	require.NoError(t, err)
+
+	body, err := envelope.RenderView(Version40)
+	require.NoError(t, err)
+	assert.Contains(t, string(body), "\r\nN:;Alice;;;\r\n")
+	assert.Contains(t, string(body), "\r\nN;PHONETIC=ipa:;Alis;;;\r\n")
+	// Version 3.0 has no way to mark a pronunciation, so it would read as the name.
+	body, err = envelope.RenderView(Version30)
+	require.NoError(t, err)
+	assert.Contains(t, string(body), "\r\nN:;Alice;;;\r\n")
+	assert.NotContains(t, string(body), "Alis")
+}
+
 // A card whose only name is N gets its FN from N, so that N must survive
 // every later render.
 func TestResourceEnvelopeV3RenderKeepsNameThatFullNameCameFrom(t *testing.T) {

@@ -258,6 +258,18 @@ func TestPublishV3CardKeepsStructuredNameCurrent(t *testing.T) {
 	require.NoError(service.PublishPerson(t.Context(), personID))
 	assert.ElementsMatch([]string{"N:;Alice Renamed;;;", "FN:Alice Renamed"}, names())
 
+	phonetic, system := "Alis", "ipa"
+	_, err = st.AddPersonNameContext(t.Context(), personID, store.PersonNameInput{
+		NameKind: store.PersonNamePhonetic, GivenName: &phonetic, PhoneticSystem: &system,
+		OriginalValue: ";Alis;;;", Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+	})
+	require.NoError(err)
+	require.NoError(service.PublishPerson(t.Context(), personID))
+	assert.ElementsMatch([]string{"N:;Alice Renamed;;;", "FN:Alice Renamed"}, names(), "a pronunciation is not the name")
+	puts := fixture.puts
+	require.NoError(service.PublishPerson(t.Context(), personID))
+	assert.Equal(puts, fixture.puts)
+
 	given, family := "Alice", "Renamed"
 	_, err = st.AddPersonNameContext(t.Context(), personID, store.PersonNameInput{
 		NameKind: store.PersonNameStructured, GivenName: &given, FamilyName: &family,

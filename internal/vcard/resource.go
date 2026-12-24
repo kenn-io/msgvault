@@ -435,7 +435,9 @@ func (e ResourceEnvelope) cardForRender(version Version) (Card, error) {
 	sourceVersion := e.RenderMetadata.StoredVersion
 	properties := make([]Property, 0, len(e.PropertyTree)+2)
 	for _, occurrence := range e.PropertyTree {
-		if occurrence.GeneratedFullName {
+		// Without PHONETIC, which vCard 3.0 lacks, a pronunciation would read
+		// as the name.
+		if occurrence.GeneratedFullName || version == Version30 && isPronunciation(occurrence.Property) {
 			continue
 		}
 		property := cloneProperty(occurrence.Property)
@@ -470,7 +472,11 @@ func (e ResourceEnvelope) cardForRender(version Version) (Card, error) {
 }
 
 func isStructuredName(property Property) bool {
-	return strings.EqualFold(property.Name, "N")
+	return strings.EqualFold(property.Name, "N") && !isPronunciation(property)
+}
+
+func isPronunciation(property Property) bool {
+	return strings.EqualFold(property.Name, "N") && len(property.ParametersNamed("PHONETIC")) > 0
 }
 
 // ownFullName returns the first non-empty FN that the card carries itself,
