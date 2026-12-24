@@ -477,7 +477,7 @@ func (s *Store) removeSourceSerialized(
 	if err := s.deleteUnsupportedObservationIdentityConflictsContext(ctx, conn); err != nil {
 		return hadActiveSync, 0, err
 	}
-	if err := s.recomputeUnsupportedGeneratedIdentityMatchesConnContext(ctx, conn); err != nil {
+	if err := s.recomputeUnsupportedGeneratedIdentityMatchesTxContext(ctx, tx); err != nil {
 		return hadActiveSync, 0, err
 	}
 	// Analytics caches cannot unpublish exported rows incrementally.
@@ -704,47 +704,13 @@ var currentCandidateObservationPairSQL = `EXISTS (
 func (s *Store) recomputeUnsupportedGeneratedIdentityMatchesTxContext(
 	ctx context.Context, tx *loggedTx,
 ) error {
-	return s.recomputeUnsupportedGeneratedIdentityMatchesContext(
-		ctx,
-		func(ctx context.Context, query string, args ...any) (rowsScanner, error) {
-			return tx.QueryContext(ctx, query, args...)
-		},
-		func(ctx context.Context, query string, args ...any) (sql.Result, error) {
-			return tx.ExecContext(ctx, query, args...)
-		},
-		true, 0,
-	)
+	return s.recomputeUnsupportedGeneratedIdentityMatchesContext(ctx, tx, true, 0)
 }
 
 func (s *Store) recomputeUnsupportedCurrentObservationIdentityMatchesTxContext(
 	ctx context.Context, tx *loggedTx, participantID int64,
 ) error {
-	return s.recomputeUnsupportedGeneratedIdentityMatchesContext(
-		ctx,
-		func(ctx context.Context, query string, args ...any) (rowsScanner, error) {
-			return tx.QueryContext(ctx, query, args...)
-		},
-		func(ctx context.Context, query string, args ...any) (sql.Result, error) {
-			return tx.ExecContext(ctx, query, args...)
-		},
-		false, participantID,
-	)
-}
-
-func (s *Store) recomputeUnsupportedGeneratedIdentityMatchesConnContext(
-	ctx context.Context, conn *sql.Conn,
-) error {
-	return s.recomputeUnsupportedGeneratedIdentityMatchesContext(
-		ctx,
-		func(ctx context.Context, query string, args ...any) (rowsScanner, error) {
-			//nolint:rowserrcheck // Ownership transfers to the shared iterator, which checks Err after iteration.
-			return conn.QueryContext(ctx, s.dialect.Rebind(query), args...)
-		},
-		func(ctx context.Context, query string, args ...any) (sql.Result, error) {
-			return conn.ExecContext(ctx, s.dialect.Rebind(query), args...)
-		},
-		true, 0,
-	)
+	return s.recomputeUnsupportedGeneratedIdentityMatchesContext(ctx, tx, false, participantID)
 }
 
 // recomputeUnsupportedGeneratedIdentityMatches removes generated identity
@@ -758,9 +724,13 @@ func (s *Store) recomputeUnsupportedGeneratedIdentityMatchesConnContext(
 // email/phone suggestions enter pair cleanup. Source removal still withdraws
 // generated suggestions when their last source support disappears.
 func (s *Store) recomputeUnsupportedGeneratedIdentityMatchesContext(
-	ctx context.Context, query sourceIdentityQuery, exec sourceIdentityExec,
+	ctx context.Context, tx *loggedTx,
 	removeRowsWithoutSourceSupport bool, participantID int64,
 ) error {
+	query := func(ctx context.Context, query string, args ...any) (rowsScanner, error) {
+		return tx.QueryContext(ctx, query, args...)
+	}
+	exec := tx.ExecContext
 	var evidenceScope, candidateScope string
 	var scopeArgs []any
 	if participantID != 0 {
@@ -1095,7 +1065,7 @@ func (s *Store) recomputeUnsupportedGeneratedIdentityMatchesContext(
 		WHERE key = ?`, identityRevisionKey); err != nil {
 		return fmt.Errorf("bump identity revision after source cleanup: %w", err)
 	}
-	return nil
+	return s.releaseMatchedMembersTx(ctx, tx)
 }
 
 // Keep the exact raw-name authority and the matcher's Unicode EqualFold rule.

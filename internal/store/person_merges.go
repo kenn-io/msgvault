@@ -375,7 +375,7 @@ func (s *Store) mergePersonsOnce(
 			return err
 		}
 		for _, person := range []*Person{survivor, absorbed} {
-			if err := confirmCardDAVParticipantBindingsTx(ctx, tx, person.ID, person.ParticipantIDs); err != nil {
+			if err := confirmPersonMembersTx(ctx, tx, person.ID, person.ParticipantIDs); err != nil {
 				return err
 			}
 		}
