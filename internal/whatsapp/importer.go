@@ -468,20 +468,19 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 
 				// Handle quoted/reply messages.
 				if quoted, ok := quotedMap[waMsg.RowID]; ok {
+					// The target is 0 if two messages have the ID and the quoted one is not certain.
 					replyToMsgID, found := shared.target(quoted.QuotedKeyID, conversationID)
 					if !found {
 						replyToMsgID, found = keyIDToMsgID[quoted.QuotedKeyID]
 					}
-					if found && replyToMsgID != 0 {
-						if err := imp.setReplyTo(ctx, messageID, replyToMsgID); err != nil {
-							syncErr = err
-							return nil, fmt.Errorf("link reply: %w", err)
+					if !found {
+						// It can be in the archive from a previous import run or another chat.
+						if dbMsgID, lookupErr := imp.lookupMessageByKeyID(ctx, source.ID, quoted.QuotedKeyID); lookupErr == nil {
+							replyToMsgID = dbMsgID
 						}
-					} else if found {
-						// Two messages have this ID, so the quoted one is not certain.
-					} else if dbMsgID, lookupErr := imp.lookupMessageByKeyID(ctx, source.ID, quoted.QuotedKeyID); lookupErr == nil && dbMsgID > 0 {
-						// Found in DB from a previous import run or another chat.
-						if err := imp.setReplyTo(ctx, messageID, dbMsgID); err != nil {
+					}
+					if replyToMsgID > 0 {
+						if err := imp.setReplyTo(ctx, messageID, replyToMsgID); err != nil {
 							syncErr = err
 							return nil, fmt.Errorf("link reply: %w", err)
 						}
