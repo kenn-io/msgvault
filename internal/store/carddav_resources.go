@@ -79,13 +79,16 @@ type CardDAVRemoteResource struct {
 }
 
 type CardDAVSyncPlan struct {
-	AddressBookID          int64
-	ConnectionGeneration   int64
-	SyncRevision           int64
-	ReplaceAll             bool
-	NextSyncToken          string
-	Upserts                []CardDAVRemoteResource
-	RemovedHrefs           []string
+	AddressBookID        int64
+	ConnectionGeneration int64
+	SyncRevision         int64
+	ReplaceAll           bool
+	NextSyncToken        string
+	Upserts              []CardDAVRemoteResource
+	RemovedHrefs         []string
+	// SkippedHrefs are contacts the server still has but this sync could not
+	// use. They keep their stored state, also when ReplaceAll is set.
+	SkippedHrefs           []string
 	Conflicts              []CardDAVConflictCapture
 	CompletesFullReconcile bool
 }
@@ -225,7 +228,7 @@ func (s *Store) ApplyCardDAVSyncPlanContext(
 					_ = rows.Close()
 					return fmt.Errorf("scan CardDAV snapshot tombstone: %w", err)
 				}
-				if !seen[href] {
+				if !seen[href] && !slices.Contains(plan.SkippedHrefs, href) {
 					removed[href] = true
 				}
 			}
@@ -380,6 +383,11 @@ func validateCardDAVSyncPlan(plan CardDAVSyncPlan) error {
 	for _, href := range plan.RemovedHrefs {
 		if strings.TrimSpace(href) == "" || seen[href] {
 			return fmt.Errorf("%w: contradictory removal", ErrCardDAVInvalidPlan)
+		}
+	}
+	for _, href := range plan.SkippedHrefs {
+		if seen[href] || slices.Contains(plan.RemovedHrefs, href) {
+			return fmt.Errorf("%w: contradictory skip", ErrCardDAVInvalidPlan)
 		}
 	}
 	conflicts := make(map[string]bool, len(plan.Conflicts))
@@ -1565,7 +1573,10 @@ func (s *Store) addCardDAVImportedProjectionTx(
 				continue
 			}
 			property.RawValue = decoded
-			value, uri, err = vcard.ContactPointValue(incoming.RenderMetadata.StoredVersion, property)
+			value, uri, decodeErr = vcard.ContactPointValue(incoming.RenderMetadata.StoredVersion, property)
+			if decodeErr != nil {
+				continue
+			}
 		}
 		if err != nil {
 			return fmt.Errorf("decode CardDAV %s: %w", name, err)
@@ -1643,7 +1654,9 @@ func copyCardDAVNameParameters(property vcard.Property, input *PersonNameInput) 
 			}
 		}
 		value := strings.Join(values, ",")
-		if strings.TrimSpace(value) == "" {
+		// vCard 4 can encode a line break in a parameter; a typed field cannot
+		// hold one. The stored card still has it.
+		if strings.TrimSpace(value) == "" || strings.ContainsAny(value, "\r\n\x00") {
 			return nil
 		}
 		return &value

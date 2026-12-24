@@ -354,15 +354,26 @@ func appendSource(src []payloadSource, textType, text string) []payloadSource {
 func containsWords(text, phrase string) bool {
 	text = " " + strings.Join(strings.Fields(text), " ") + " "
 	phrase = strings.Join(strings.Fields(phrase), " ")
+	// wordStart reports whether only opening brackets separate text[scanned]
+	// from the space before it. It moves forward with start, so a long run of
+	// brackets is read once.
+	wordStart, scanned := false, 0
 	for start := 0; ; start++ {
 		i := strings.Index(text[start:], phrase)
 		if i < 0 {
 			return false
 		}
 		start += i
-		before := strings.TrimRight(text[:start], "([")
-		after := strings.TrimLeft(text[start+len(phrase):], ".,;)]")
-		if strings.HasSuffix(before, " ") && strings.HasPrefix(after, " ") {
+		for ; scanned < start; scanned++ {
+			switch text[scanned] {
+			case ' ':
+				wordStart = true
+			case '(', '[':
+			default:
+				wordStart = false
+			}
+		}
+		if wordStart && strings.HasPrefix(strings.TrimLeft(text[start+len(phrase):], ".,;)]"), " ") {
 			return true
 		}
 	}

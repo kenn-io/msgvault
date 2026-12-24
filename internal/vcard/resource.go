@@ -331,17 +331,21 @@ func (e ResourceEnvelope) RenderView(version Version) ([]byte, error) {
 	}
 	card, err := e.cardForRender(version)
 	if err != nil {
-		return nil, fmt.Errorf("prepare vCard %s view: %w", version, err)
+		return nil, fmt.Errorf("prepare vCard %s view: %w: %w", version, ErrUnrenderable, err)
 	}
 	if err := validateRenderedCard(card, version); err != nil {
-		return nil, fmt.Errorf("validate vCard %s view: %w", version, err)
+		return nil, fmt.Errorf("validate vCard %s view: %w: %w", version, ErrUnrenderable, err)
 	}
 	body, err := Marshal(Document{Cards: []Card{card}})
 	if err != nil {
-		return nil, fmt.Errorf("render vCard %s view: %w", version, err)
+		return nil, fmt.Errorf("render vCard %s view: %w: %w", version, ErrUnrenderable, err)
 	}
 	return body, nil
 }
+
+// ErrUnrenderable reports a card that was read but holds a value with no exact
+// spelling in the requested version, such as a malformed GEO.
+var ErrUnrenderable = errors.New("vCard cannot be rendered")
 
 // PrepareCanonicalRender renders and installs a canonical vCard 4 body in a
 // complete envelope value. Callers persist that value atomically with its

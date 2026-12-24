@@ -162,6 +162,7 @@ func TestInspectMediaProviderLimits(t *testing.T) {
 	vertex, err := NewKitProvider("vertex", "https://aiplatform.googleapis.com/v1/projects/project-a/locations/global/publishers/google/models", "gemini-embedding-2", 2, "", nil, "generation")
 	require.NoError(t, err)
 	kitPolicy, vertexPolicy := kit.VisualPolicy(), vertex.VisualPolicy()
+	builtinPolicy := NewBuiltinProvider(nil, nil, "generation").VisualPolicy()
 	tests := []struct {
 		name       string
 		occurrence Occurrence
@@ -175,6 +176,8 @@ func TestInspectMediaProviderLimits(t *testing.T) {
 		{name: "vertex height boundary", occurrence: eligibleOccurrence("image/png"), opener: memoryOpener{data: mediatest.PNG(2, 16384, color.White)}, policy: vertexPolicy},
 		{name: "vertex width over", occurrence: eligibleOccurrence("image/png"), opener: memoryOpener{data: mediatest.PNG(16385, 2, color.White)}, policy: vertexPolicy, want: ReasonPixelLimit},
 		{name: "vertex height over", occurrence: eligibleOccurrence("image/png"), opener: memoryOpener{data: mediatest.PNG(2, 16385, color.White)}, policy: vertexPolicy, want: ReasonPixelLimit},
+		{name: "builtin panorama", occurrence: eligibleOccurrence("image/png"), opener: memoryOpener{data: mediatest.PNG(20000, 2, color.White)}, policy: builtinPolicy},
+		{name: "builtin too long to scale", occurrence: eligibleOccurrence("image/png"), opener: memoryOpener{data: mediatest.PNG(1, 65536, color.White)}, policy: builtinPolicy, want: ReasonPixelLimit},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

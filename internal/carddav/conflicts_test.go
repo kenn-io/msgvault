@@ -122,6 +122,53 @@ func TestPullConflictBlocksOnlyMappingAndAdvancesBookFence(t *testing.T) {
 	assert.Contains(detail.Local.Emails, "alice-local@example.test")
 }
 
+func TestSyncKeepsGoingPastAContactThatCannotBeCompared(t *testing.T) {
+	t.Parallel()
+	for _, removed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("removed=%t", removed), func(t *testing.T) {
+			t.Parallel()
+			assert, require := assert.New(t), require.New(t)
+			// This location has no vCard 4 spelling, so the contact cannot be rendered.
+			alice := "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:alice\r\nFN:Alice\r\nGEO:somewhere\r\n%sEND:VCARD\r\n"
+			round := 1
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if round == 1 {
+					writeDAVXML(t, w, syncResponse(cardResponseRaw("/books/personal/alice.vcf", `"1"`, fmt.Sprintf(alice, ""))+
+						cardResponseRaw("/books/personal/bob.vcf", `"1"`, escapedCardData(conflictCard("bob", "Bob"))), ""))
+					return
+				}
+				events := cardResponseRaw("/books/personal/bob.vcf", `"2"`, escapedCardData(conflictCard("bob", "Bob New")))
+				if !removed {
+					events += cardResponseRaw("/books/personal/alice.vcf", `"2"`, fmt.Sprintf(alice, "TITLE:Engineer\r\n"))
+				}
+				writeDAVXML(t, w, syncResponse(events, ""))
+			}))
+			t.Cleanup(server.Close)
+			service, st, book := newPullService(t, server, false)
+			_, err := service.Sync(t.Context(), SyncOptions{Full: true})
+			require.NoError(err)
+			before, err := st.GetCardDAVResourceContext(t.Context(), book.ID, server.URL+"/books/personal/alice.vcf")
+			require.NoError(err)
+			_, err = st.AddPersonContactPointContext(t.Context(), *before.PersonID, store.PersonContactPointInput{
+				AddressKind: store.ContactAddressEmail, OriginalValue: "alice-local@example.test",
+				Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+			})
+			require.NoError(err)
+
+			round = 2
+			_, err = service.Sync(t.Context(), SyncOptions{Full: true})
+			require.NoError(err)
+			after, err := st.GetCardDAVResourceContext(t.Context(), book.ID, before.Href)
+			require.NoError(err)
+			assert.Equal(before.RemoteBody, after.RemoteBody)
+			assert.Equal(before.PersonID, after.PersonID)
+			bob, err := st.GetCardDAVResourceContext(t.Context(), book.ID, server.URL+"/books/personal/bob.vcf")
+			require.NoError(err)
+			assert.Equal(`"2"`, bob.RemoteETag)
+		})
+	}
+}
+
 func TestPullConflictCapturesLocalEditAgainstRemoteDelete(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)

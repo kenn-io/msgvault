@@ -14,7 +14,7 @@ import (
 )
 
 var (
-	personCardCalendarSeriesBudget    = maxCalendarSeries
+	personCardCalendarSeriesBudget    = calendarSeriesCap
 	personCardCalendarReadBudget      = calrecur.RequestReadBudget
 	personCardCalendarExceptionBudget = maxCalendarExceptions
 )

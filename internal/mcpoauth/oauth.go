@@ -402,7 +402,7 @@ func (m *Manager) browserFlow(ctx context.Context, conf *oauth2.Config) (*oauth2
 
 	select {
 	case code := <-codeChan:
-		token, err := conf.Exchange(ctx, code,
+		token, err := conf.Exchange(context.WithValue(ctx, oauth2.HTTPClient, m.tokenClient()), code,
 			oauth2.VerifierOption(verifier),
 			oauth2.SetAuthURLParam("resource", m.endpoint),
 		)
@@ -469,6 +469,14 @@ func (r *refreshingTokenSource) Token() (*oauth2.Token, error) {
 	return &tokCopy, nil
 }
 
+// tokenClient sends authorization codes and refresh tokens. It returns a
+// redirect as the response, so neither reaches another address.
+func (m *Manager) tokenClient() *http.Client {
+	client := *m.http
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &client
+}
+
 // refreshGrant runs one refresh_token grant against the persisted token
 // endpoint, keeping the old refresh token when the server doesn't rotate it.
 func (m *Manager) refreshGrant(ctx context.Context, tf *tokenFile) (*oauth2.Token, error) {
@@ -486,7 +494,7 @@ func (m *Manager) refreshGrant(ctx context.Context, tf *tokenFile) (*oauth2.Toke
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	resp, err := m.http.Do(req)
+	resp, err := m.tokenClient().Do(req)
 	if err != nil {
 		return nil, err
 	}

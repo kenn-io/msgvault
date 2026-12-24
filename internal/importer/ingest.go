@@ -242,7 +242,7 @@ func prepareRawMessage(ctx context.Context, st *store.Store,
 	hasAttachments := len(parsed.Attachments) > 0
 	attachmentCount := len(parsed.Attachments)
 
-	rfcID := mime.NormalizeMessageID(parsed.MessageID)
+	rfcID := mime.StorableMessageID(mime.NormalizeMessageID(parsed.MessageID))
 	rec := &store.Message{
 		ConversationID:  conversationID,
 		SourceID:        sourceID,
