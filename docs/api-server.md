@@ -1665,8 +1665,11 @@ page.
 Pass `person_id` to select messages sent by a person's currently linked
 identities, repeat `source_id` or `conversation_id` to select those sources or
 conversations, and set `incoming_only=true` to exclude owner-sent messages on a
-best-effort basis. Direction corrections do not move the change watermark, so
-they can leave a missed or stale result. Different filters combine with AND,
+best-effort basis. For an account that marks its sent mail, an email counts as
+owner-sent only with that mark. An email that merely has your address as its
+sender counts as incoming, because its real sender can enter any address.
+Direction corrections do not move the change watermark, so they can leave a
+missed or stale result. Different filters combine with AND,
 while values within one list combine with OR, up to 50 positive IDs per list.
 Owners and agents with `search.read` can also call the MCP `list_changes` tool.
 Linking a new identity keeps your cursor valid and applies to later changes;
@@ -4113,6 +4116,13 @@ The API uses two separate general rate limiters, configurable under
   Keying by credential isolates distinct agents and prevents a reverse proxy
   from collapsing all authenticated callers into one IP bucket.
 
+If the API key has fewer than 20 characters, requests with the correct key also
+get `429` while failed attempts from the same address have used up its limit.
+Otherwise a guessed key would work at once, however many guesses were refused.
+Behind a proxy on the same computer all callers share one address, so use a
+longer random key there, for example from `openssl rand -hex 32`. Commands on the
+daemon's own computer are not held back.
+
 When a request exceeds a limit, the server responds with HTTP `429` and a
 `Retry-After` header telling you how long to wait before retrying. The
 `msgvault` daemon client honors `Retry-After` on `429` responses automatically
@@ -4133,6 +4143,11 @@ concurrency caps with a brief queue wait:
 - `GET /api/v1/media/search`: 1 req/s (burst 2), up to 2 concurrent requests
 - `GET /api/v1/multimodal/status?coverage=1`: 1 request per 15 seconds (burst 1), 1 concurrent scan
 
+Remote clients can run one `GET /api/v1/cli/messages/export` at a time; a second
+one waits briefly and then gets `429 message_export_busy`. An export to a remote
+client, or within a host's source scope, ends when the client reads nothing for
+one minute.
+
 ## CORS
 
 Cross-Origin Resource Sharing is disabled by default. To allow browser-based
@@ -4144,6 +4159,11 @@ cors_origins = ["http://localhost:3000", "https://my-dashboard.example.com"]
 cors_credentials = true
 cors_max_age = 3600
 ```
+
+Without an API key, the daemon answers reads from web pages of other sites only
+if `cors_origins` lists their exact origin. The entry `"*"` allows any site to
+call the API with a key, but opens nothing on a daemon that has no key. Changes
+from other sites always need a key.
 
 ## Scheduled sync
 

@@ -109,6 +109,9 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (*ImportSum
 		}
 	}
 
+	if imp.res.self, err = imp.client.CurrentUserID(ctx); err != nil {
+		return sum, err
+	}
 	if err = imp.syncChats(ctx, src.ID, syncID, opts, state, sum); err != nil {
 		return sum, err
 	}
@@ -281,6 +284,7 @@ func (imp *Importer) syncChats(ctx context.Context, sourceID, syncID int64, opts
 		var toRecips []recipientRef
 		if merr == nil {
 			toRecips = make([]recipientRef, 0, len(members))
+			imp.res.noteRoster(members)
 			for _, m := range members {
 				pid, rerr := imp.res.resolveMember(ctx, m, convID)
 				if rerr != nil || pid == 0 {
@@ -967,6 +971,7 @@ func (imp *Importer) resolveChatRoster(ctx context.Context, chatID string) *memb
 
 func (imp *Importer) resolveRosterMembers(ctx context.Context, convID int64, members []ChatMember) []int64 {
 	ids := make([]int64, 0, len(members))
+	imp.res.noteRoster(members)
 	for _, m := range members {
 		pid, rerr := imp.res.resolveMember(ctx, m, convID)
 		if rerr != nil || pid == 0 {
@@ -1097,6 +1102,13 @@ func (imp *Importer) refreshMembership(
 		return unknownMembership
 	}
 	roster := resolver.forConversation(ctx, ref, sum)
+	if roster.err == nil && imp.res.self == "" {
+		// The members cannot be told apart without knowing the user.
+		if imp.res.self, err = imp.client.CurrentUserID(ctx); err != nil {
+			sum.Errors++
+			roster = &memberRoster{err: err}
+		}
+	}
 	if err := imp.recordRosterOutcome(ctx, ref.ConversationID, roster); err != nil {
 		sum.Errors++
 		return unknownMembership
