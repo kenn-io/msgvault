@@ -913,6 +913,36 @@ func TestFullSyncCanceledFailsRunAndKeepsCheckpointResumable(t *testing.T) {
 	assertMessageCount(t, env.Store, 4)
 }
 
+// cancelOnProgress cancels after a page's messages are committed and before
+// its checkpoint is saved.
+type cancelOnProgress struct {
+	gmail.NullProgress
+
+	cancel context.CancelFunc
+}
+
+func (p cancelOnProgress) OnProgress(int64, int64, int64) { p.cancel() }
+
+func TestFullSyncCanceledBeforePageCheckpointKeepsAddedCount(t *testing.T) {
+	t.Parallel()
+	require := require.New(t)
+	env := newTestEnv(t)
+	env.Mock.Profile.HistoryID = 12345
+	seedPagedMessages(env, 4)
+
+	ctx, cancel := context.WithCancel(env.Context)
+	defer cancel()
+	syncer := New(&cancelOnSecondListAPI{MockAPI: env.Mock}, env.Store, nil).
+		WithProgress(cancelOnProgress{cancel: cancel})
+	_, err := syncer.Full(ctx, testEmail)
+	require.ErrorIs(err, context.Canceled)
+	assertMessageCount(t, env.Store, 2)
+
+	summary, err := New(env.Mock, env.Store, nil).Full(env.Context, testEmail)
+	require.NoError(err, "resumed sync")
+	assert.Equal(t, int64(4), summary.MessagesAdded)
+}
+
 func TestFullSyncRestartsWhenCheckpointRequestDiffers(t *testing.T) {
 	t.Parallel()
 	requirements := require.New(t)

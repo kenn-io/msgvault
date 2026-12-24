@@ -1799,12 +1799,12 @@ func (s *Syncer) full(
 		// Report progress
 		s.progress.OnProgress(state.checkpoint.MessagesProcessed, state.checkpoint.MessagesAdded, result.skipped)
 
-		// Save checkpoint. While relocation targets remain failed, the
-		// saved cursor stays empty. The resume query only picks up runs with
-		// a non-empty cursor_before, so the next attempt is a fresh full
-		// replan whose first page carries the forced targets ahead of any
-		// ordinary routing — the run-scoped guards cannot be lost across a
-		// resume boundary because there is none. Production IMAP syncs
+		// Save checkpoint, even if canceled: the page's messages are committed.
+		// While relocation targets remain failed, the saved cursor stays empty.
+		// The resume query only picks up runs with a non-empty cursor_before,
+		// so the next attempt is a fresh full replan whose first page carries
+		// the forced targets ahead of any ordinary routing — the run-scoped
+		// guards cannot be lost across a resume boundary. Production IMAP syncs
 		// disable resume anyway (session-local page offsets).
 		pageToken = listResp.NextPageToken
 		state.checkpoint.PageToken = pageToken
@@ -1814,7 +1814,7 @@ func (s *Syncer) full(
 		if s.relocationGuardsActive() {
 			state.checkpoint.PageToken = ""
 		}
-		if err := s.saveFullCheckpoint(ctx, state); err != nil {
+		if err := s.saveFullCheckpoint(context.WithoutCancel(ctx), state); err != nil {
 			if s.requireLabelRefresh {
 				s.failStoppedSync(state.syncID, err)
 				return nil, fmt.Errorf("save Gmail full-sync page: %w", err)

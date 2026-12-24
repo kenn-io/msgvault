@@ -845,6 +845,39 @@ func TestRemoveAccountConfirmedDoesNotBypassActiveSyncGuard(t *testing.T) {
 	require.ErrorContains(err, "active sync in progress")
 }
 
+// A historical import reserves its source with a sync operation, which stays
+// unfinished while the import pauses between runs.
+func TestRemoveAccountRefusesSourceWithImportBeforeTouchingCache(t *testing.T) {
+	cfg := testConfigValue()
+
+	require := require.New(t)
+	tmpDir := t.TempDir()
+
+	s := testutil.NewSQLiteTestStoreAt(t, filepath.Join(tmpDir, "msgvault.db"))
+	source, err := s.GetOrCreateSource("gmail", "alice@example.com")
+	require.NoError(err, "create source")
+	_, err = s.CreateSyncOperation(source.ID, "first-sync")
+	require.NoError(err, "CreateSyncOperation")
+	require.NoError(s.Close())
+
+	savedCfg := cfg
+	defer func() { cfg = savedCfg }()
+	cfg = &config.Config{HomeDir: tmpDir, Data: config.DataConfig{DataDir: tmpDir}}
+	testCtx := testInvocationContext(t.Context(), cfg, invocationOptions{})
+
+	touchedCache := false
+	removeAccountAfterCascadeHook = func() { touchedCache = true }
+	t.Cleanup(func() { removeAccountAfterCascadeHook = nil })
+
+	root := newTestRootCmd()
+	root.SetContext(testCtx)
+	root.AddCommand(newRemoveAccountLocalTestCmd())
+	root.SetArgs([]string{"remove-account", "alice@example.com", "--yes"})
+
+	require.ErrorIs(root.Execute(), store.ErrSyncAlreadyActive)
+	assert.False(t, touchedCache, "refused removal must not rebuild the analytics cache")
+}
+
 func TestRemoveAccountCmd_RequiresEmail(t *testing.T) {
 	root := newTestRootCmd()
 	root.AddCommand(newRemoveAccountLocalTestCmd())

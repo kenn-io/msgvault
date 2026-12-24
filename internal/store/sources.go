@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -205,7 +206,7 @@ var ErrSourceMergeParticipant = errors.New("source has preserved merge history")
 func (s *Store) CheckSourceRemovalAllowedContext(ctx context.Context, sourceID int64) error {
 	// Hashing a large account's mail can outlast PostgreSQL's 30s statement limit.
 	return s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
-		return s.requireSourceRemovalAllowed(ctx, tx, sourceID)
+		return cmp.Or(s.requireSourceRemovalAllowed(ctx, tx, sourceID), s.rejectConflictingSyncOperation(ctx, tx, sourceID, ""))
 	})
 }
 
