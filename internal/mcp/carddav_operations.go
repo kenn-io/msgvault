@@ -20,11 +20,11 @@ type CardDAVConnections struct {
 }
 
 func cardDAVOperationalDefinitions() []operationalDefinition {
-	connection := stringSchema("Exact saved connection name; omit for all")
+	connection := stringSchema("Exact name (omit for all)")
 	id := safeIDSchema("Durable ID from the corresponding CardDAV list")
 	definitions := []operationalDefinition{
 		newOperationalDefinition("list_carddav_connections", "List saved CardDAV connections and their current status.", OperationFamilyCardDAV, closedObject(nil), outputSchemaFor[CardDAVConnections](), false),
-		newOperationalDefinition("list_carddav_books", "List address books and their durable IDs and roles.", OperationFamilyCardDAV, closedObject(map[string]*jsonschema.Schema{"connection": connection}), outputSchemaFor[generated.CardDAVBooksResponse](), false),
+		newOperationalDefinition("list_carddav_books", "List durable book IDs and roles.", OperationFamilyCardDAV, closedObject(map[string]*jsonschema.Schema{"connection": connection}), outputSchemaFor[generated.CardDAVBooksResponse](), false),
 		newOperationalDefinition("list_carddav_runs", "List sync runs newest first; use next_before_id for the next page.", OperationFamilyCardDAV, closedObject(map[string]*jsonschema.Schema{"connection": connection, "before_id": id, toolArgLimit: {Type: "integer", Minimum: new(float64(1)), Maximum: new(float64(100))}}), outputSchemaFor[generated.CardDAVRunsResponse](), false),
 		newOperationalDefinition("list_carddav_conflicts", "List unresolved conflicts and durable IDs.", OperationFamilyCardDAV, closedObject(nil), outputSchemaFor[generated.CardDAVConflictsResponse](), false),
 		newOperationalDefinition("get_carddav_conflict", "Inspect bounded base, local and remote contact summaries for a conflict.", OperationFamilyCardDAV, closedObject(map[string]*jsonschema.Schema{"conflict_id": id}, "conflict_id"), outputSchemaFor[generated.CardDAVConflictDetailResponse](), false),

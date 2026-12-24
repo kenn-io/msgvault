@@ -35,6 +35,7 @@ type messageSendOutput struct {
 	Reason           string              `json:"reason,omitempty"`
 	SourceID         int64               `json:"source_id"`
 	ChatID           string              `json:"chat_id"`
+	PolicyScope      string              `json:"policy_scope,omitempty"`
 	PersonUID        string              `json:"person_uid,omitempty"`
 	PendingMessageID string              `json:"pending_message_id,omitempty"`
 	ReplyToMessageID string              `json:"reply_to_message_id,omitempty"`
@@ -198,12 +199,12 @@ func (a *storeAPIAdapter) runCLIMessageSend(ctx context.Context, req api.CLIRunR
 		return err
 	}
 	defer func() { _ = execution.Release() }()
-	err = a.store.WithChatDeliveryAdmissionContext(ctx, source.ID, intent.To, func(ctx context.Context) error {
+	states, err := a.store.WithChatDeliveryAdmissionContext(ctx, source.ID, intent.To, func(ctx context.Context) error {
 		return sendBeeperMessage(ctx, client, source, intent, replyTo, file, &output)
 	})
 	admission, _ := errors.AsType[*store.DeliveryAdmissionError](err)
-	if admission != nil && len(admission.Policies) == 1 {
-		output.PersonUID = admission.Policies[0].PersonUID
+	if len(states) == 1 {
+		output.PersonUID, output.PolicyScope = states[0].PersonUID, states[0].InheritanceSource
 	}
 	stream := cliStreamStdout
 	switch {
@@ -329,6 +330,9 @@ func emitMessageSend(emit func(api.CLIRunEvent) error, stream string, asJSON boo
 	fmt.Fprintf(&b, "beeper chat: %s\n", textutil.SanitizeTerminal(output.ChatID))
 	if output.PersonUID != "" {
 		fmt.Fprintf(&b, "person: %s\n", textutil.SanitizeTerminal(output.PersonUID))
+	}
+	if output.PolicyScope != "" {
+		fmt.Fprintf(&b, "policy: %s\n", textutil.SanitizeTerminal(output.PolicyScope))
 	}
 	if output.PendingMessageID != "" {
 		fmt.Fprintf(&b, "pending message: %s\n", textutil.SanitizeTerminal(output.PendingMessageID))

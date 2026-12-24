@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/msgvault/internal/meetingarchive"
 	"go.kenn.io/msgvault/internal/meetingcontent"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/querydialect"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/chatwootapi"
@@ -683,9 +684,9 @@ func TestImportContractRelatedMessageAvailability(t *testing.T) {
 			checks.Equal(new(meetingID), item.RelatedMessageID)
 		}
 	}
-	var dialect query.Dialect = query.SQLiteQueryDialect{}
+	var dialect querydialect.Dialect = querydialect.SQLite{}
 	if store.IsPostgresURL(os.Getenv("MSGVAULT_TEST_DB")) {
-		dialect = query.PostgreSQLQueryDialect{}
+		dialect = querydialect.PostgreSQL{}
 	}
 	engine := query.NewEngineWithDialect(st.DB(), dialect)
 	for _, pair := range [][2]int64{{chatID, meetingID}, {meetingID, chatID}} {
@@ -762,7 +763,7 @@ func TestImportContractRelatedMessageSubset(t *testing.T) {
 	detail, err := subset.GetMessage(id)
 	must.NoError(err)
 	checks.Nil(detail.RelatedMessageID)
-	engine := query.NewEngineWithDialect(subset.DB(), query.SQLiteQueryDialect{})
+	engine := query.NewEngineWithDialect(subset.DB(), querydialect.SQLite{})
 	queried, err := engine.GetMessage(t.Context(), id)
 	must.NoError(err)
 	checks.Nil(queried.RelatedMessageID)

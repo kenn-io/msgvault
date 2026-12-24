@@ -42,7 +42,7 @@ func TestRefreshRelationshipActivity(t *testing.T) {
 			}
 			committed, db := writeRelationshipBaseFixture(t, false)
 			if archive.name == "chat history" {
-				setChatRelationshipFixture(t, db, committed, 100, 2026)
+				setChatRelationshipFixture(t, db, committed, 100, 2026, false)
 			} else if archive.name != "owner sender" {
 				// A received email from the non-owner contributes to temperature.
 				rewriteRelationshipBase(t, db, committed, "messages", "SELECT * REPLACE (2::BIGINT AS sender_id) FROM src")

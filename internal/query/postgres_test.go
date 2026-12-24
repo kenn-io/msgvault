@@ -5,6 +5,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/msgvault/internal/query/querydialect"
 )
 
 var _ Engine = (*SQLiteEngine)(nil)
@@ -36,7 +38,7 @@ func TestPostgresEngineExposesAggregateDeletionResolver(t *testing.T) {
 // TestPostgresTimeTruncExpression verifies the PostgreSQL time truncation expressions.
 func TestPostgresTimeTruncExpression(t *testing.T) {
 	t.Parallel()
-	d := PostgreSQLQueryDialect{}
+	d := querydialect.PostgreSQL{}
 	for _, tc := range []struct {
 		gran string
 		want string
