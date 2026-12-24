@@ -286,6 +286,7 @@ CREATE TABLE IF NOT EXISTS carddav_address_books (
     is_subscribed            BOOLEAN NOT NULL DEFAULT FALSE,
     is_lookup_source         BOOLEAN NOT NULL DEFAULT TRUE,
     chat_handles             BOOLEAN NOT NULL DEFAULT FALSE,
+    publish_policy           TEXT NOT NULL DEFAULT 'manual',
     sync_token               TEXT NOT NULL DEFAULT '',
     sync_revision            BIGINT NOT NULL DEFAULT 1 CHECK (sync_revision > 0),
     needs_full_reconcile     BOOLEAN NOT NULL DEFAULT FALSE,
@@ -1205,6 +1206,12 @@ CREATE TABLE IF NOT EXISTS carddav_resources (
     updated_at              TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     UNIQUE (address_book_id, href)
 );
+CREATE TABLE IF NOT EXISTS carddav_publication_optouts (
+    address_book_id BIGINT NOT NULL REFERENCES carddav_address_books(id) ON DELETE CASCADE,
+    person_id       BIGINT NOT NULL REFERENCES persons(id) ON DELETE CASCADE,
+    PRIMARY KEY (address_book_id, person_id)
+);
+
 CREATE TABLE IF NOT EXISTS carddav_publications (
     person_id                   BIGINT PRIMARY KEY REFERENCES persons(id) ON DELETE RESTRICT,
     desired                     BOOLEAN NOT NULL DEFAULT TRUE,

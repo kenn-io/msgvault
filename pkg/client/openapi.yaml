@@ -1937,6 +1937,14 @@ components:
           type: string
         needs_full_reconcile:
           type: boolean
+        publish_policy:
+          enum:
+            - manual
+            - all
+          type: string
+          x-enum-names:
+            - CardDAVBookResponsePublishPolicyManual
+            - CardDAVBookResponsePublishPolicyAll
         subscribed:
           type: boolean
         url:
@@ -1951,6 +1959,7 @@ components:
         - subscribed
         - lookup_source
         - needs_full_reconcile
+        - publish_policy
       type: object
     CardDAVBookRolesExpectation:
       additionalProperties: false
@@ -1979,6 +1988,15 @@ components:
           $ref: "#/components/schemas/CardDAVBookRolesExpectation"
         lookup_source:
           type: boolean
+        publish_policy:
+          description: all publishes every eligible saved person on each sync and requires write_target; manual publishes only people you choose. Omit to keep the current write target’s policy. A book that stops being the write target returns to manual.
+          enum:
+            - manual
+            - all
+          type: string
+          x-enum-names:
+            - CardDAVBookRolesRequestPublishPolicyManual
+            - CardDAVBookRolesRequestPublishPolicyAll
         subscribed:
           type: boolean
         write_target:
@@ -19731,7 +19749,7 @@ components:
       type: apiKey
 info:
   title: msgvault API
-  version: 5.152.0
+  version: 5.153.0
 openapi: 3.0.3
 paths:
   /api/daemon/identity:
@@ -21635,7 +21653,7 @@ paths:
             format: int64
             minimum: 1
             type: integer
-        - description: Refuse with carddav_publication_changed unless the person is published in this book and it is the write target
+        - description: Require the current write target and any existing publication to match this book or return carddav_publication_changed. For an unpublished person, record an exclusion from automatic publication.
           in: query
           name: expected_address_book_id
           schema:
