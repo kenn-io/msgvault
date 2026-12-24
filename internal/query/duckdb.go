@@ -346,6 +346,10 @@ func (e *DuckDBEngine) Close() error {
 // does not cover them, because the complete result is collected in Go.
 var maxSQLResultBytes = 256 << 20
 
+// ErrSQLResultTooLarge reports a result above maxSQLResultBytes. It names nothing
+// from the archive, so every caller may see it.
+var ErrSQLResultTooLarge = errors.New("the query result needs more than 256 MiB; add a LIMIT, select fewer columns, or aggregate")
+
 // sqlValueSize estimates the memory of a scanned value, with its interface.
 func sqlValueSize(value any) int {
 	const header = 16
@@ -432,7 +436,7 @@ func (e *DuckDBEngine) QuerySQL(
 			}
 		}
 		if size += sqlValueSize(vals); size > maxSQLResultBytes {
-			return nil, fmt.Errorf("query result needs more than %d MiB; add a LIMIT, select fewer columns, or aggregate", maxSQLResultBytes>>20)
+			return nil, ErrSQLResultTooLarge
 		}
 		result.Rows = append(result.Rows, vals)
 	}

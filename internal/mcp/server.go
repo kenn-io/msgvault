@@ -435,6 +435,8 @@ func mapArchiveSQLFailure(err error) error {
 	switch {
 	case apiErr.Status == http.StatusBadRequest && apiErr.Code == "query_error":
 		message = "the archive could not run this query; check the supported fields and try again"
+	case apiErr.Status == http.StatusBadRequest && apiErr.Code == "result_too_large":
+		message = query.ErrSQLResultTooLarge.Error()
 	case apiErr.Status == http.StatusTooManyRequests && apiErr.Code == "rate_limit_exceeded":
 		message = "too many archive requests; try again later"
 	case apiErr.Status == http.StatusServiceUnavailable && apiErr.Code == "engine_unavailable":

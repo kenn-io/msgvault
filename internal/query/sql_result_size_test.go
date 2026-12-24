@@ -28,9 +28,9 @@ func TestQuerySQLStopsAboveTheResultLimit(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := engine.QuerySQL(t.Context(), `SELECT `+column+` AS value FROM range(11)`)
-			require.ErrorContains(t, err, "query result needs more than 1 MiB")
+			require.ErrorIs(t, err, ErrSQLResultTooLarge)
 		})
 	}
 	_, err = engine.QuerySQL(t.Context(), `SELECT 1 AS a, 2 AS b, 3 AS c, 4 AS d FROM range(10000)`)
-	require.ErrorContains(t, err, "query result needs more than 1 MiB", "many small rows need memory too")
+	require.ErrorIs(t, err, ErrSQLResultTooLarge, "many small rows need memory too")
 }
