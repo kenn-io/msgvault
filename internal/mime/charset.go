@@ -3,6 +3,7 @@ package mime
 import (
 	"bytes"
 	"fmt"
+	"math"
 	"regexp"
 	"strings"
 	"unicode/utf8"
@@ -22,12 +23,16 @@ var declaredCharsetParser = enmime.NewParser(
 		return kind, params, invalid, err
 	}),
 	enmime.DisableCharacterDetection(true),
+	enmime.MinCharsetDetectRunes(math.MaxInt),
 	enmime.SetReadPartErrorPolicy(func(*enmime.Part, error) bool { return true }),
 )
 
 // restoreDeclaredCharset recovers declarations enmime missed or replaced with a guess.
-func restoreDeclaredCharset(raw []byte, root *enmime.Part) {
+func restoreDeclaredCharset(raw []byte, root *enmime.Part) map[*enmime.Part][]byte {
 	candidates := root.BreadthMatchAll(func(part *enmime.Part) bool {
+		if isCalendarPart(part) {
+			return true
+		}
 		if isUTF8Charset(part.OrigCharset) && !isUTF8Charset(part.Charset) {
 			return true
 		}
@@ -48,25 +53,38 @@ func restoreDeclaredCharset(raw []byte, root *enmime.Part) {
 		return !isUTF8Charset(part.Charset) || !utf8.Valid(part.Content)
 	})
 	if len(candidates) == 0 {
-		return
+		return nil
 	}
 
 	// Reparse only candidates, retaining enmime's transport decoding. Reverse
 	// transcoding could not recover original bytes lost by a legacy charset decoder.
 	declared, err := declaredCharsetParser.ReadParts(bytes.NewReader(raw))
 	if err != nil {
-		return
+		return nil
 	}
 	byID := make(map[string]*enmime.Part)
 	for _, part := range declared.BreadthMatchAll(func(*enmime.Part) bool { return true }) {
 		byID[part.PartID] = part
 	}
+	calendars := make(map[*enmime.Part][]byte)
 	for _, part := range candidates {
 		source := byID[part.PartID]
 		if source == nil {
 			continue
 		}
 		data := source.Content
+		if isCalendarPart(part) {
+			// Keep the transfer-decoded file separate from the text used for events.
+			calendars[part], part.Content = part.Content, data
+			_, params, _, _ := parseMediaTypeLenient(part.Header.Get("Content-Type"))
+			unfolded := textutil.UnfoldICS(string(data))
+			if textutil.IsNonASCIIUTF8([]byte(unfolded)) {
+				calendars[part] = data
+			} else if decoded, name := textutil.DecodeDeclared([]byte(unfolded), params["charset"], false); name != "" {
+				calendars[part] = []byte(decoded)
+			}
+			continue
+		}
 		if isUTF8Charset(part.OrigCharset) && utf8.Valid(data) {
 			part.Content, part.Charset = data, "utf-8"
 			continue
@@ -88,6 +106,7 @@ func restoreDeclaredCharset(raw []byte, root *enmime.Part) {
 		}
 		part.Content, part.Charset = []byte(decoded), name
 	}
+	return calendars
 }
 
 func isUTF8Charset(charset string) bool {

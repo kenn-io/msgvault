@@ -368,3 +368,24 @@ func (e ResourceEnvelope) FallbackFullName() string {
 	}
 	return ""
 }
+
+// AmbiguousContactKeys returns the keys that named cards list under
+// different names, ignoring case.
+func AmbiguousContactKeys(contacts []Contact, keys func(Contact) []string) map[string]bool {
+	names := make(map[string]string)
+	ambiguous := make(map[string]bool)
+	for _, contact := range contacts {
+		if contact.FullName == "" {
+			continue
+		}
+		for _, key := range keys(contact) {
+			name, seen := names[key]
+			if !seen {
+				names[key] = contact.FullName
+			} else if !strings.EqualFold(name, contact.FullName) {
+				ambiguous[key] = true
+			}
+		}
+	}
+	return ambiguous
+}

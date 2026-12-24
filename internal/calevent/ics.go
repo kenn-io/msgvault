@@ -50,7 +50,8 @@ type ICSMetadata struct {
 	ICalUID  string    `json:"ical_uid,omitempty"`
 	Stamp    time.Time `json:"ics_stamp"`
 	// Superseded marks an occurrence edit that a calendar server undid while
-	// keeping its series. It stays archived but overrides nothing.
+	// keeping its series, or that a later emailed series update left without
+	// its occurrence. It stays archived but overrides nothing.
 	Superseded bool `json:"superseded,omitzero"`
 }
 
@@ -138,6 +139,8 @@ func parseICS(raw []byte, method, calendarZone string, retainedCancellation bool
 	// retains the original bytes.
 	text := raw
 	if !utf8.Valid(text) {
+		// A fold can split a UTF-8 character (RFC 5545 §3.1).
+		text = []byte(textutil.UnfoldICS(string(raw)))
 		decoded, name := textutil.DecodeDeclared(text, "", false)
 		if name == "" {
 			decoded = textutil.EnsureUTF8(string(text))
@@ -519,6 +522,7 @@ func parseICSEvent(comp *ical.Component, method string, loc *time.Location, reta
 	organizerSeen := false
 	for _, a := range p.Values("ATTENDEE") {
 		email := icsAttendeeEmail(&a)
+		name := a.Params.Get("CN")
 		role := "required"
 		switch {
 		case IsRoomAttendee(email, strings.EqualFold(a.Params.Get("CUTYPE"), "RESOURCE") || strings.EqualFold(a.Params.Get("CUTYPE"), "ROOM")):
@@ -528,6 +532,9 @@ func parseICSEvent(comp *ical.Component, method string, loc *time.Location, reta
 		}
 		if (email != "" && email == organizerAttendeeEmail) || (organizer != nil && strings.TrimSpace(organizer.Value) != "" && strings.TrimSpace(a.Value) == strings.TrimSpace(organizer.Value)) {
 			organizerSeen = true
+			if strings.TrimSpace(name) == "" {
+				name = organizer.Params.Get("CN")
+			}
 			role = "organizer"
 		}
 		rsvp := "unknown"
@@ -541,7 +548,7 @@ func parseICSEvent(comp *ical.Component, method string, loc *time.Location, reta
 		case "", "NEEDS-ACTION":
 			rsvp = "needs_action"
 		}
-		e.Attendees = append(e.Attendees, Attendee{Email: email, DisplayName: textutil.ReplaceNUL(a.Params.Get("CN")), Role: role, RSVP: rsvp})
+		e.Attendees = append(e.Attendees, Attendee{Email: email, DisplayName: textutil.ReplaceNUL(name), Role: role, RSVP: rsvp})
 	}
 	if organizer := p.Get("ORGANIZER"); c.OrganizerEmail != "" && !organizerSeen {
 		e.Attendees = append(e.Attendees, Attendee{Email: c.OrganizerEmail, DisplayName: textutil.ReplaceNUL(organizer.Params.Get("CN")), Role: "organizer", RSVP: "unknown"})
