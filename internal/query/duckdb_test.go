@@ -946,7 +946,7 @@ func TestDuckDBEngine_SearchFast_MessageTypeConflictReturnsNoMatches(t *testing.
 		Subject:      "zzducktypeterm sms",
 		SentAt:       parquettest.Date(1, 16),
 		SizeEstimate: 1000,
-		MessageType:  messageTypeSMS,
+		MessageType:  MessageTypeSMS,
 	})
 	b.SetEmptyAttachments()
 	engine := BuildEngine(b)
@@ -955,7 +955,7 @@ func TestDuckDBEngine_SearchFast_MessageTypeConflictReturnsNoMatches(t *testing.
 		TextTerms:    []string{"zzducktypeterm"},
 		MessageTypes: []string{"email"},
 	}
-	results, err := engine.SearchFast(t.Context(), q, MessageFilter{MessageType: messageTypeSMS}, 100, 0)
+	results, err := engine.SearchFast(t.Context(), q, MessageFilter{MessageType: MessageTypeSMS}, 100, 0)
 
 	require.NoError(t, err)
 	assert.Empty(t, results)
@@ -976,20 +976,20 @@ func TestDuckDBEngine_SearchFast_MessageTypeFilterReturnsScopedType(t *testing.T
 		Subject:      "zzducktypeterm sms",
 		SentAt:       parquettest.Date(1, 16),
 		SizeEstimate: 1000,
-		MessageType:  messageTypeSMS,
+		MessageType:  MessageTypeSMS,
 	})
 	b.SetEmptyAttachments()
 	engine := BuildEngine(b)
 
 	q := &search.Query{
 		TextTerms:    []string{"zzducktypeterm"},
-		MessageTypes: []string{messageTypeSMS},
+		MessageTypes: []string{MessageTypeSMS},
 	}
 	results, err := engine.SearchFast(t.Context(), q, MessageFilter{}, 100, 0)
 
 	require.NoError(t, err)
 	require.Len(t, results, 1)
-	assert.Equal(t, messageTypeSMS, results[0].MessageType)
+	assert.Equal(t, MessageTypeSMS, results[0].MessageType)
 }
 
 func TestDuckDBEngine_ListMessages_MatchEmptySenderName(t *testing.T) {
@@ -1574,7 +1574,7 @@ func TestDuckDBEngine_GetTotalStats_SearchScope(t *testing.T) {
 	b.AddSource("test@example.com")
 	b.AddMessage(parquettest.MessageOpt{
 		Subject:      "ordinary email",
-		MessageType:  messageTypeEmail,
+		MessageType:  MessageTypeEmail,
 		SizeEstimate: 100,
 	})
 	meetingID := b.AddMessage(parquettest.MessageOpt{
@@ -2380,8 +2380,8 @@ func TestDuckDBEngine_GetDeletionTargetsByAggregateSearch(t *testing.T) {
 	requirements.NoError(err)
 	t.Cleanup(func() { _ = engine.Close() })
 
-	filter := MessageFilter{Sender: "alice@example.com", MessageType: messageTypeEmail}
-	rows, err := engine.SubAggregate(t.Context(), MessageFilter{MessageType: messageTypeEmail}, ViewSenders,
+	filter := MessageFilter{Sender: "alice@example.com", MessageType: MessageTypeEmail}
+	rows, err := engine.SubAggregate(t.Context(), MessageFilter{MessageType: MessageTypeEmail}, ViewSenders,
 		AggregateOptions{SearchQuery: "Hello"})
 	requirements.NoError(err)
 	requirements.NotEmpty(rows)
@@ -2394,7 +2394,7 @@ func TestDuckDBEngine_GetDeletionTargetsByAggregateSearch(t *testing.T) {
 	assertions.ElementsMatch([]string{"msg1", "msg2"}, ids)
 
 	targets, err = engine.GetDeletionTargetsByAggregateSearch(
-		t.Context(), "Hello", MessageFilter{MessageType: messageTypeEmail}, ViewLists, listID)
+		t.Context(), "Hello", MessageFilter{MessageType: MessageTypeEmail}, ViewLists, listID)
 	requirements.NoError(err)
 	ids, err = deletionTargetSourceMessageIDs(targets, nil)
 	requirements.NoError(err)
@@ -2417,7 +2417,7 @@ func TestDuckDBEngine_AggregateSearchAndDeletionShareBodyScope(t *testing.T) {
 	requirements.NoError(err)
 	t.Cleanup(func() { _ = engine.Close() })
 
-	filter := MessageFilter{MessageType: messageTypeEmail}
+	filter := MessageFilter{MessageType: MessageTypeEmail}
 	rows, err := engine.SubAggregate(t.Context(), filter, ViewSenders,
 		AggregateOptions{SearchQuery: "aggregatebodyneedle"})
 	requirements.NoError(err)
@@ -2466,7 +2466,7 @@ func TestDuckDBEngine_GetDeletionTargetsUseAuthoritativeSQLiteScope(t *testing.T
 			ELSE deleted_from_source_at END`)
 	requirements.NoError(err)
 	q := search.Parse("Hello")
-	filter := MessageFilter{MessageType: messageTypeEmail}
+	filter := MessageFilter{MessageType: MessageTypeEmail}
 
 	visible, err := engine.SearchFast(t.Context(), q, filter, 100, 0)
 	requirements.NoError(err)
@@ -2479,7 +2479,7 @@ func TestDuckDBEngine_GetDeletionTargetsUseAuthoritativeSQLiteScope(t *testing.T
 	requirements.NoError(err)
 	assertions.Equal([]string{"msg3"}, ids)
 
-	attachmentFilter := MessageFilter{MessageType: messageTypeEmail, WithAttachmentsOnly: true}
+	attachmentFilter := MessageFilter{MessageType: MessageTypeEmail, WithAttachmentsOnly: true}
 	visible, err = engine.ListMessages(t.Context(), attachmentFilter)
 	requirements.NoError(err)
 	requirements.Len(visible, 2)
@@ -2492,7 +2492,7 @@ func TestDuckDBEngine_GetDeletionTargetsUseAuthoritativeSQLiteScope(t *testing.T
 	assertions.Equal([]string{"msg1"}, ids)
 
 	limitedFilter := MessageFilter{
-		MessageType: messageTypeEmail,
+		MessageType: MessageTypeEmail,
 		Pagination:  Pagination{Limit: 1},
 	}
 	targets, err = engine.GetDeletionTargetsByFilter(t.Context(), limitedFilter)
@@ -4559,16 +4559,16 @@ func TestDuckDBEngine_StaleParquetSchema(t *testing.T) {
 		`)
 	analyticsDir, cleanup := pb.Build()
 	t.Cleanup(cleanup)
-	rewriteParquetForTest(t,
+	parquettest.RewriteParquet(t,
 		filepath.Join(analyticsDir, "messages", "year=2024", "data.parquet"),
 		oldMessagesCols, `
 			(1::BIGINT, 1::BIGINT, 'msg1', 100::BIGINT, 'Stale Hello', 'snip1', TIMESTAMP '2024-01-15 10:00:00', 1000::BIGINT, false, NULL::TIMESTAMP, 2024, 1),
 			(2::BIGINT, 1::BIGINT, 'msg2', 101::BIGINT, 'Stale Goodbye', 'snip2', TIMESTAMP '2024-01-16 10:00:00', 2000::BIGINT, true, NULL::TIMESTAMP, 2024, 1)
 		`)
-	rewriteParquetForTest(t,
+	parquettest.RewriteParquet(t,
 		filepath.Join(analyticsDir, "participants", "participants.parquet"),
 		oldParticipantsCols, `(1::BIGINT, 'alice@test.com', 'test.com', 'Alice')`)
-	rewriteParquetForTest(t,
+	parquettest.RewriteParquet(t,
 		filepath.Join(analyticsDir, "conversations", "conversations.parquet"),
 		oldConversationsCols, `
 			(100::BIGINT, 'thread100'),
@@ -4646,7 +4646,7 @@ func TestDuckDBEngine_StaleParquetSchema(t *testing.T) {
 			{"messages", "is_from_me"},
 			{"conversations", "title"},
 		} {
-			assert.False(t, engine.hasCol(col.table, col.col),
+			assert.False(t, engine.HasCol(col.table, col.col),
 				"expected %s.%s to be detected as missing", col.table, col.col)
 		}
 	})

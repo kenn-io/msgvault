@@ -20,6 +20,7 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/identityindex"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/query/querytest"
 	"go.kenn.io/msgvault/internal/store"
@@ -36,7 +37,7 @@ const (
 const relationshipIdentityIdentifier = "z-owner@example.test"
 
 type recordingRelationshipEngine struct {
-	*query.DuckDBEngine
+	*analytics.Engine
 
 	relationshipsCalls    int
 	relationshipRequests  []query.RelationshipsRequest
@@ -50,7 +51,7 @@ func (e *recordingRelationshipEngine) Relationships(
 ) (*query.RelationshipsResponse, error) {
 	e.relationshipsCalls++
 	e.relationshipRequests = append(e.relationshipRequests, request)
-	return e.DuckDBEngine.Relationships(ctx, request)
+	return e.Engine.Relationships(ctx, request)
 }
 
 func (e *recordingRelationshipEngine) RelationshipTimeline(
@@ -58,7 +59,7 @@ func (e *recordingRelationshipEngine) RelationshipTimeline(
 	request query.RelationshipTimelineRequest,
 ) (*query.RelationshipTimelineResponse, error) {
 	e.timelineCalls++
-	return e.DuckDBEngine.RelationshipTimeline(ctx, request)
+	return e.Engine.RelationshipTimeline(ctx, request)
 }
 
 func (e *recordingRelationshipEngine) ResolveCanonicalParticipant(
@@ -66,19 +67,19 @@ func (e *recordingRelationshipEngine) ResolveCanonicalParticipant(
 	participantID int64,
 ) (int64, error) {
 	e.resolveCanonicalCalls++
-	return e.DuckDBEngine.ResolveCanonicalParticipant(ctx, participantID)
+	return e.Engine.ResolveCanonicalParticipant(ctx, participantID)
 }
 
 func newRelationshipIdentityAPIServer(
 	t *testing.T,
-	duckDB *query.DuckDBEngine,
+	duckDB *analytics.Engine,
 	participantAddresses []string,
 ) (*Server, *recordingMessageIdentityStore, *recordingRelationshipEngine) {
 	t.Helper()
 	return relationshipServerWithStore(t, testutil.NewSQLiteTestStore(t), duckDB, participantAddresses)
 }
 
-func relationshipServerWithStore(t *testing.T, st *store.Store, duckDB *query.DuckDBEngine, participantAddresses []string) (*Server, *recordingMessageIdentityStore, *recordingRelationshipEngine) {
+func relationshipServerWithStore(t *testing.T, st *store.Store, duckDB *analytics.Engine, participantAddresses []string) (*Server, *recordingMessageIdentityStore, *recordingRelationshipEngine) {
 	t.Helper()
 	requirements := require.New(t)
 	source, err := st.GetOrCreateSource("gmail", "archive@example.test")
@@ -92,7 +93,7 @@ func relationshipServerWithStore(t *testing.T, st *store.Store, duckDB *query.Du
 	requirements.NoError(st.AddAccountIdentity(source.ID, relationshipIdentityIdentifier, "manual"))
 
 	identityStore := newRecordingMessageIdentityStore(st)
-	engine := &recordingRelationshipEngine{DuckDBEngine: duckDB}
+	engine := &recordingRelationshipEngine{Engine: duckDB}
 	srv := NewServerWithOptions(ServerOptions{
 		Config: &config.Config{Server: config.ServerConfig{APIPort: 8080}},
 		Store:  identityStore,
@@ -108,7 +109,7 @@ func relationshipServerWithStore(t *testing.T, st *store.Store, duckDB *query.Du
 // newsletter sender (relNewsletterID). Mirrors the scenario used by the
 // query-package fixture test, built directly as Parquet since the typed
 // TestDataBuilder lives in an unexported _test.go file in another package.
-func newRelationshipsDuckDBFixture(t *testing.T, now time.Time) *query.DuckDBEngine {
+func newRelationshipsDuckDBFixture(t *testing.T, now time.Time) *analytics.Engine {
 	t.Helper()
 	engine, _ := newRelationshipsDuckDBFixtureWithDir(t, now)
 	return engine
@@ -117,7 +118,7 @@ func newRelationshipsDuckDBFixture(t *testing.T, now time.Time) *query.DuckDBEng
 // newRelationshipsDuckDBFixtureWithDir is newRelationshipsDuckDBFixture plus
 // the analytics directory, for tests that need to mutate the committed cache
 // state file directly (e.g. simulating a real identity-revision bump).
-func newRelationshipsDuckDBFixtureWithDir(t *testing.T, now time.Time) (*query.DuckDBEngine, string) {
+func newRelationshipsDuckDBFixtureWithDir(t *testing.T, now time.Time) (*analytics.Engine, string) {
 	t.Helper()
 	return newRelationshipsDuckDBFixtureForParticipantCount(t, now, 4)
 }
@@ -126,7 +127,7 @@ func newRelationshipsDuckDBFixtureForParticipantCount(
 	t *testing.T,
 	now time.Time,
 	participantCount int64,
-) (*query.DuckDBEngine, string) {
+) (*analytics.Engine, string) {
 	t.Helper()
 	requirementsForTest := require.New(t)
 	requirementsForTest.GreaterOrEqual(participantCount, int64(4))
@@ -237,7 +238,7 @@ func newRelationshipsDuckDBFixtureForParticipantCount(
 	requirementsForTest.NoError(err)
 	requirementsForTest.NoError(os.WriteFile(cachepub.CacheStatePath(analyticsDir), state, 0o600))
 
-	engine, err := query.NewDuckDBEngine(t.Context(), analyticsDir, "", nil)
+	engine, err := analytics.Open(t.Context(), analyticsDir, "", nil)
 	requirementsForTest.NoError(err)
 	t.Cleanup(func() { require.NoError(t, engine.Close()) })
 	return engine, analyticsDir

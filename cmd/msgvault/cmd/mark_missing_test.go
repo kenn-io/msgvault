@@ -14,7 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/importer"
-	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/email"
@@ -81,7 +81,7 @@ func TestMarkMissingNamesTheMessages(t *testing.T) {
 	assert.Contains(t, out, "22 live messages (0 without a usable Message-ID); marked 21 deleted, restored 0")
 	assert.Equal(t, 21, marked())
 
-	engine, err := query.NewDuckDBEngine(t.Context(), cfg.AnalyticsDir(), "", nil)
+	engine, err := analytics.Open(t.Context(), cfg.AnalyticsDir(), "", nil)
 	require.NoError(t, err)
 	result, err := engine.QuerySQL(t.Context(), `SELECT COUNT(*) FROM messages WHERE deleted_from_source_at IS NULL`)
 	require.NoError(t, errors.Join(err, engine.Close()))

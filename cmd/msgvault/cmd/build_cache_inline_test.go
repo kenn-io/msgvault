@@ -16,6 +16,7 @@ import (
 	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/inline"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -85,7 +86,7 @@ func TestBuildCache_RefreshesInlineBackfillSize(t *testing.T) {
 	must.NoError(duckDB.QueryRowContext(t.Context(), `SELECT size_estimate FROM read_parquet(?, hive_partitioning=true)`, messagePattern).Scan(&size))
 	wantSize := int64(len(body) + len(content))
 	checks.Equal(wantSize, size, "normal refresh must replace the previously cached provider size")
-	engine, err := query.NewDuckDBEngine(t.Context(), analyticsDir, "", nil)
+	engine, err := analytics.Open(t.Context(), analyticsDir, "", nil)
 	must.NoError(err)
 	t.Cleanup(func() { _ = engine.Close() })
 	stats, err := engine.GetTotalStats(t.Context(), query.StatsOptions{SearchQuery: "message_type:inline larger:40", SearchScope: true})

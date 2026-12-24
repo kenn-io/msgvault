@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/identityindex"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -295,7 +296,7 @@ func TestDomainMembershipPublishedAfterCacheUpdates(t *testing.T) {
 	require.NoError(t, err)
 	count := func(domain string) int64 {
 		t.Helper()
-		engine, err := query.NewDuckDBEngine(t.Context(), analyticsDir, "", nil)
+		engine, err := analytics.Open(t.Context(), analyticsDir, "", nil)
 		require.NoError(t, err)
 		defer func() { require.NoError(t, engine.Close()) }()
 		result, err := engine.Explore(t.Context(), query.ExploreRequest{

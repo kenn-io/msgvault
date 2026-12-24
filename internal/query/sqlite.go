@@ -42,8 +42,9 @@ type SQLiteEngine struct {
 	searchWalkWindowOverride   int // test-only override for searchWalkWindow when > 0
 }
 
-// The portable marker survives subsets that cannot retain full merge provenance.
-const archiveOnlyDeletionTargetGuard = `NOT EXISTS (
+// ArchiveOnlyDeletionTargetGuard checks the portable marker that survives
+// subsets without full merge provenance.
+const ArchiveOnlyDeletionTargetGuard = `NOT EXISTS (
 	SELECT 1 FROM source_merge_archive_only_messages marker
 	WHERE marker.message_id = m.id
 )`
@@ -71,7 +72,7 @@ func (e *SQLiteEngine) SetFTSSearchReady(fn func() bool) {
 	e.ftsSearchReady = fn
 }
 
-func (e *SQLiteEngine) currentFTSSearchReady() (bool, bool) {
+func (e *SQLiteEngine) CurrentFTSSearchReady() (bool, bool) {
 	e.ftsMu.Lock()
 	fn := e.ftsSearchReady
 	e.ftsMu.Unlock()
@@ -112,7 +113,7 @@ func (e *SQLiteEngine) hasFTSTable(ctx context.Context) bool {
 	// silently fall back to subject/snippet LIKE instead of the tsvector
 	// ranking path.
 	var count int
-	err := e.queryRowContext(ctx, e.dialect.HasFTSTableSQL()).Scan(&count)
+	err := e.QueryRowContext(ctx, e.dialect.HasFTSTableSQL()).Scan(&count)
 	if err != nil {
 		// On error (canceled context, temporary DB issue), return false
 		// but don't cache so next call can retry.
@@ -133,7 +134,7 @@ func (e *SQLiteEngine) hasFTSTable(ctx context.Context) bool {
 	// PostgreSQL returns "" here (its column probe is authoritative).
 	if liveness := e.dialect.FTSLivenessSQL(); liveness != "" {
 		var probe int
-		lerr := e.queryRowContext(ctx, liveness).Scan(&probe)
+		lerr := e.QueryRowContext(ctx, liveness).Scan(&probe)
 		// sql.ErrNoRows means the table is queryable but empty — still
 		// available. Any other error (e.g. no such module) means FTS is
 		// not usable: cache false so search uses the LIKE fallback.
@@ -154,13 +155,13 @@ func (e *SQLiteEngine) Close() error {
 	return nil
 }
 
-// queryContext runs QueryContext with dialect-aware placeholder rebinding.
-func (e *SQLiteEngine) queryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+// QueryContext runs QueryContext with dialect-aware placeholder rebinding.
+func (e *SQLiteEngine) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
 	return store.ReadDBContext(ctx, e.db).QueryContext(ctx, e.dialect.Rebind(query), args...)
 }
 
-// queryRowContext runs QueryRowContext with dialect-aware placeholder rebinding.
-func (e *SQLiteEngine) queryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
+// QueryRowContext runs QueryRowContext with dialect-aware placeholder rebinding.
+func (e *SQLiteEngine) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
 	return store.ReadDBContext(ctx, e.db).QueryRowContext(ctx, e.dialect.Rebind(query), args...)
 }
 
@@ -441,13 +442,13 @@ func sortClause(opts AggregateOptions) (string, error) {
 	var field string
 	switch opts.SortField {
 	case SortByCount:
-		field = sortFieldCount
+		field = SortFieldCount
 	case SortBySize:
 		field = "total_size"
 	case SortByAttachmentSize:
 		field = "attachment_size"
 	case SortByName:
-		field = sortFieldKey
+		field = SortFieldKey
 	default:
 		return "", fmt.Errorf("unsupported sort field: %d", opts.SortField)
 	}
@@ -458,7 +459,7 @@ func sortClause(opts AggregateOptions) (string, error) {
 	}
 
 	// Secondary sort by key ensures deterministic ordering for ties
-	if field == sortFieldKey {
+	if field == SortFieldKey {
 		return fmt.Sprintf("ORDER BY %s %s", field, dir), nil
 	}
 	return fmt.Sprintf("ORDER BY %s %s, key ASC", field, dir), nil
@@ -515,7 +516,7 @@ func (e *SQLiteEngine) buildFilterWithSender(filter MessageFilter, sourceColumn 
 	}
 
 	if filter.MessageType != "" {
-		condition, conditionArgs := sqliteMessageTypeCondition("m", []string{filter.MessageType})
+		condition, conditionArgs := SQLiteMessageTypeCondition("m", []string{filter.MessageType})
 		if condition != "" {
 			conditions = append(conditions, condition)
 			args = append(args, conditionArgs...)
@@ -774,7 +775,7 @@ func (e *SQLiteEngine) Aggregate(ctx context.Context, groupBy ViewType, opts Agg
 	)
 }
 
-func sqliteMessageTypeCondition(alias string, messageTypes []string) (string, []any) {
+func SQLiteMessageTypeCondition(alias string, messageTypes []string) (string, []any) {
 	var conditions []string
 	var args []any
 	var exact []string
@@ -785,7 +786,7 @@ func sqliteMessageTypeCondition(alias string, messageTypes []string) (string, []
 		if typ == "" {
 			continue
 		}
-		if typ == messageTypeEmail {
+		if typ == MessageTypeEmail {
 			includeEmail = true
 			continue
 		}
@@ -799,7 +800,7 @@ func sqliteMessageTypeCondition(alias string, messageTypes []string) (string, []
 	if includeEmail {
 		conditions = append(conditions,
 			fmt.Sprintf("(%s = ? OR %s IS NULL OR %s = '')", col, col, col))
-		args = append(args, messageTypeEmail)
+		args = append(args, MessageTypeEmail)
 	}
 	if len(exact) > 0 {
 		placeholders := make([]string, len(exact))
@@ -1067,7 +1068,7 @@ func (e *SQLiteEngine) executeAggregate(ctx context.Context, groupBy ViewType, o
 // executeAggregateQuery runs an aggregate query and returns the results.
 // Expects 6 columns: key, count, total_size, attachment_size, attachment_count, total_unique.
 func (e *SQLiteEngine) executeAggregateQuery(ctx context.Context, query string, args []any) ([]AggregateRow, error) {
-	rows, err := e.queryContext(ctx, query, args...)
+	rows, err := e.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("aggregate query: %w", err)
 	}
@@ -1172,7 +1173,7 @@ func (e *SQLiteEngine) ListMessages(ctx context.Context, filter MessageFilter) (
 		bound := e.effectiveSenderMessageBound()
 		candidateSQL, candidateArgs := senderMatchSQL(MessageFilter{Sender: filter.Sender}, bound+1)
 		var count int
-		if err := e.queryRowContext(ctx, candidateSQL, candidateArgs...).Scan(&count); err != nil {
+		if err := e.QueryRowContext(ctx, candidateSQL, candidateArgs...).Scan(&count); err != nil {
 			return nil, fmt.Errorf("probe sender candidates: %w", err)
 		}
 		if count <= bound {
@@ -1262,7 +1263,7 @@ func (e *SQLiteEngine) ListMessages(ctx context.Context, filter MessageFilter) (
 
 	args = append(args, limit, offset)
 
-	rows, err := e.queryContext(ctx, query, args...)
+	rows, err := e.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list messages: %w", err)
 	}
@@ -1406,7 +1407,7 @@ func (e *SQLiteEngine) fetchMessageSummariesByIDsInto(
 		WHERE m.id IN (%s) AND %s
 	`, eligibleSenderEmailExpr("p_sender"), eligibleRecipientNameExpr("mr_from", "p_sender"), eligibleParticipantPhoneExpr("p_sender"), sqliteSenderJoin, strings.Join(placeholders, ","), store.LiveMessagesWhere("m", true)+" AND "+store.FullMessageWhere("m"))
 
-	rows, err := e.queryContext(ctx, q, args...)
+	rows, err := e.QueryContext(ctx, q, args...)
 	if err != nil {
 		return fmt.Errorf("get message summaries by ids: %w", err)
 	}
@@ -1479,7 +1480,7 @@ func (e *SQLiteEngine) GetAttachment(ctx context.Context, id int64) (*Attachment
 	conditions, args = e.appendIncomingScope(ctx, conditions, args)
 	var att AttachmentInfo
 	var sourceAttachmentID string
-	err := e.queryRowContext(ctx, `
+	err := e.QueryRowContext(ctx, `
 		SELECT a.id, COALESCE(a.message_id, 0), COALESCE(m.source_id, 0), COALESCE(a.filename, ''), COALESCE(a.mime_type, ''), COALESCE(a.size, 0), COALESCE(a.content_hash, ''), COALESCE(a.storage_path, ''), COALESCE(a.source_attachment_id, '')
 		FROM attachments a LEFT JOIN messages m ON m.id = a.message_id
 		WHERE `+strings.Join(conditions, " AND "), args...).Scan(&att.ID, &att.MessageID, &att.SourceID, &att.Filename, &att.MimeType, &att.Size, &att.ContentHash, &att.StoragePath, &sourceAttachmentID)
@@ -1509,7 +1510,7 @@ func (e *SQLiteEngine) GetAttachment(ctx context.Context, id int64) (*Attachment
 func (e *SQLiteEngine) GetAttachmentsByHash(ctx context.Context, contentHash string) ([]AttachmentInfo, error) {
 	predicate, scopeArgs := sourcescope.IncomingPredicate(ctx, "m.id", "m.source_id", e.dialect.UnicodeLowerExpression)
 	args := append([]any{contentHash, attachmentCASPath(contentHash)}, scopeArgs...)
-	rows, err := e.queryContext(ctx, `
+	rows, err := e.QueryContext(ctx, `
 		SELECT a.id, a.message_id, COALESCE(m.source_id, 0), COALESCE(a.filename, ''), COALESCE(a.mime_type, ''), COALESCE(a.size, 0), COALESCE(a.content_hash, ''), COALESCE(a.storage_path, '')
 		FROM attachments a LEFT JOIN messages m ON m.id = a.message_id
 		WHERE (a.content_hash = ? OR (COALESCE(a.content_hash, '') = '' AND a.storage_path = ?)) AND `+predicate+`
@@ -1549,7 +1550,7 @@ func (e *SQLiteEngine) ListVirtualAccounts(ctx context.Context) (map[int64][]sto
 func (e *SQLiteEngine) ListAccounts(ctx context.Context) ([]AccountInfo, error) {
 	conditions, args := appendIDFilter([]string{"TRUE"}, nil, "id", nil, sourcescope.IDs(ctx))
 	where := strings.Join(conditions, " AND ")
-	rows, err := e.queryContext(ctx, `
+	rows, err := e.QueryContext(ctx, `
 		SELECT id, source_type, identifier, COALESCE(display_name, ''), last_sync_at
 		FROM sources WHERE `+where+`
 		ORDER BY identifier
@@ -1714,7 +1715,7 @@ func (e *SQLiteEngine) GetTotalStats(ctx context.Context, opts StatsOptions) (*T
 
 	if err := store.RunIndependentReads(ctx, e.db,
 		func(ctx context.Context) error {
-			if err := e.queryRowContext(ctx, msgQuery, args...).Scan(
+			if err := e.QueryRowContext(ctx, msgQuery, args...).Scan(
 				&stats.MessageCount,
 				&stats.ActiveMessageCount,
 				&stats.SourceDeletedMessageCount,
@@ -1725,19 +1726,19 @@ func (e *SQLiteEngine) GetTotalStats(ctx context.Context, opts StatsOptions) (*T
 			return nil
 		},
 		func(ctx context.Context) error {
-			if err := e.queryRowContext(ctx, attQuery, args...).Scan(&stats.AttachmentCount, &stats.AttachmentSize); err != nil {
+			if err := e.QueryRowContext(ctx, attQuery, args...).Scan(&stats.AttachmentCount, &stats.AttachmentSize); err != nil {
 				return fmt.Errorf("attachment stats: %w", err)
 			}
 			return nil
 		},
 		func(ctx context.Context) error {
-			if err := e.queryRowContext(ctx, "SELECT COUNT(DISTINCT "+e.dialect.UnicodeLowerExpression("name")+") FROM labels WHERE "+strings.Join(labelConditions, " AND "), labelArgs...).Scan(&stats.LabelCount); err != nil {
+			if err := e.QueryRowContext(ctx, "SELECT COUNT(DISTINCT "+e.dialect.UnicodeLowerExpression("name")+") FROM labels WHERE "+strings.Join(labelConditions, " AND "), labelArgs...).Scan(&stats.LabelCount); err != nil {
 				return fmt.Errorf("label count: %w", err)
 			}
 			return nil
 		},
 		func(ctx context.Context) error {
-			if err := e.queryRowContext(ctx, "SELECT COUNT(*) FROM sources WHERE "+strings.Join(accountConditions, " AND "), accountArgs...).Scan(&stats.AccountCount); err != nil {
+			if err := e.QueryRowContext(ctx, "SELECT COUNT(*) FROM sources WHERE "+strings.Join(accountConditions, " AND "), accountArgs...).Scan(&stats.AccountCount); err != nil {
 				return fmt.Errorf("account count: %w", err)
 			}
 			return nil
@@ -1777,7 +1778,7 @@ func (e *SQLiteEngine) GetDeletionTargetsByFilter(ctx context.Context, filter Me
 	// Exclude remote-deleted and dedup-soft-deleted messages.
 	// Always pass true: this surface feeds remote-deletion staging and
 	// must never honor an opt-in.
-	conditions = append(conditions, store.LiveMessagesWhere("m", true), store.FullMessageWhere("m"), archiveOnlyDeletionTargetGuard)
+	conditions = append(conditions, store.LiveMessagesWhere("m", true), store.FullMessageWhere("m"), ArchiveOnlyDeletionTargetGuard)
 	if filter.HasEmptyTargets() {
 		_, emptyConditions, emptyArgs := e.buildFilterJoinsAndConditions(MessageFilter{
 			EmptyValueTargets:     filter.EmptyValueTargets,
@@ -1794,7 +1795,7 @@ func (e *SQLiteEngine) GetDeletionTargetsByFilter(ctx context.Context, filter Me
 		args = append(args, *filter.ConversationID)
 	}
 	if filter.MessageType != "" {
-		condition, conditionArgs := sqliteMessageTypeCondition("m", []string{filter.MessageType})
+		condition, conditionArgs := SQLiteMessageTypeCondition("m", []string{filter.MessageType})
 		if condition != "" {
 			conditions = append(conditions, condition)
 			args = append(args, conditionArgs...)
@@ -1810,7 +1811,7 @@ func (e *SQLiteEngine) GetDeletionTargetsByFilter(ctx context.Context, filter Me
 	// other source IDs. 1:1 with messages, so kept as a
 	// JOIN; the other filter predicates below use EXISTS to stay
 	// non-multiplicative.
-	joins := []string{`JOIN sources s_gmail ON s_gmail.id = m.source_id AND s_gmail.source_type IN ` + deletableSourceTypesSQL}
+	joins := []string{`JOIN sources s_gmail ON s_gmail.id = m.source_id AND s_gmail.source_type IN ` + DeletableSourceTypesSQL}
 
 	// Resolve participant filters through the same eligibility-aware builder
 	// that aggregates and message lists use. A name or address supported only
@@ -1890,7 +1891,7 @@ func (e *SQLiteEngine) GetDeletionTargetsByFilter(ctx context.Context, filter Me
 		args = append(args, filter.Pagination.Limit)
 	}
 
-	rows, err := e.queryContext(ctx, query, args...)
+	rows, err := e.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("get deletion targets: %w", err)
 	}
@@ -1938,19 +1939,19 @@ func (e *SQLiteEngine) GetDeletionTargetsBySearch(
 	default:
 		return nil, fmt.Errorf("unsupported deletion search mode %q", mode)
 	}
-	searchConditions = append(searchConditions, archiveOnlyDeletionTargetGuard)
+	searchConditions = append(searchConditions, ArchiveOnlyDeletionTargetGuard)
 
 	queryText := fmt.Sprintf(`
 		SELECT m.id, m.source_id, s_gmail.source_type, s_gmail.identifier,
 		       m.source_message_id
 		FROM messages m
-		JOIN sources s_gmail ON s_gmail.id = m.source_id AND s_gmail.source_type IN `+deletableSourceTypesSQL+`
+		JOIN sources s_gmail ON s_gmail.id = m.source_id AND s_gmail.source_type IN `+DeletableSourceTypesSQL+`
 		%s
 		WHERE %s
 		ORDER BY m.sent_at DESC, m.id DESC
 	`, searchJoin, strings.Join(searchConditions, " AND "))
 
-	rows, err := e.queryContext(ctx, queryText, searchArgs...)
+	rows, err := e.QueryContext(ctx, queryText, searchArgs...)
 	if err != nil {
 		return nil, fmt.Errorf("get deletion targets by search: %w", err)
 	}
@@ -2002,7 +2003,7 @@ func (e *SQLiteEngine) GetDeletionTargetsByAggregateSearch(
 	}
 	filter.HideDeletedFromSource = true
 	filterJoins, conditions, args := e.buildFilterJoinsAndConditions(filter)
-	conditions = append(conditions, archiveOnlyDeletionTargetGuard)
+	conditions = append(conditions, ArchiveOnlyDeletionTargetGuard)
 	timeGranularity := filter.TimeRange.Granularity
 	if groupBy == ViewTime {
 		timeGranularity = inferTimeGranularity(timeGranularity, key)
@@ -2039,7 +2040,7 @@ func (e *SQLiteEngine) GetDeletionTargetsByAggregateSearch(
 		SELECT m.id, m.source_id, s_gmail.source_type, s_gmail.identifier,
 		       m.source_message_id
 		FROM messages m
-		JOIN sources s_gmail ON s_gmail.id = m.source_id AND s_gmail.source_type IN `+deletableSourceTypesSQL+`
+		JOIN sources s_gmail ON s_gmail.id = m.source_id AND s_gmail.source_type IN `+DeletableSourceTypesSQL+`
 		WHERE m.id IN (
 			SELECT m.id
 			FROM messages m
@@ -2050,7 +2051,7 @@ func (e *SQLiteEngine) GetDeletionTargetsByAggregateSearch(
 		ORDER BY m.sent_at DESC, m.id DESC
 	`, joins, strings.Join(conditions, " AND "))
 
-	rows, err := e.queryContext(ctx, queryText, args...)
+	rows, err := e.QueryContext(ctx, queryText, args...)
 	if err != nil {
 		return nil, fmt.Errorf("get deletion targets by aggregate search: %w", err)
 	}
@@ -2063,7 +2064,7 @@ func (e *SQLiteEngine) GetDeletionTargetsByMessageIDs(ctx context.Context, ids [
 		return nil, nil
 	}
 	return deletionTargetsByMessageIDsChunked(ctx, ids, func(ctx context.Context, ids []int64) ([]deletionTargetRow, error) {
-		return e.deletionTargetsForMessageIDChunk(ctx, ids, deletableSourceTypesSQL)
+		return e.deletionTargetsForMessageIDChunk(ctx, ids, DeletableSourceTypesSQL)
 	})
 }
 
@@ -2079,9 +2080,9 @@ func (e *SQLiteEngine) deletionTargetsForMessageIDChunk(ctx context.Context, ids
 		       m.source_message_id, m.sent_at
 		FROM messages m
 		JOIN sources s_gmail ON s_gmail.id = m.source_id AND s_gmail.source_type IN `+sourceTypesSQL+`
-			WHERE %s AND %s AND `+archiveOnlyDeletionTargetGuard+` AND COALESCE(m.source_message_id, '') <> '' AND m.id IN (%s)
+			WHERE %s AND %s AND `+ArchiveOnlyDeletionTargetGuard+` AND COALESCE(m.source_message_id, '') <> '' AND m.id IN (%s)
 	`, store.LiveMessagesWhere("m", true), emailOnlyFilterM, strings.Join(placeholders, ","))
-	rows, err := e.queryContext(ctx, q, args...)
+	rows, err := e.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, fmt.Errorf("get deletion targets by message ids: %w", err)
 	}
@@ -2152,7 +2153,7 @@ func (e *SQLiteEngine) SearchByDomains(ctx context.Context, domains []string, af
 			dateFilter = " WHERE " + strings.Join(dates, " AND ")
 		}
 		var inRange int
-		if err := e.queryRowContext(ctx, `SELECT COUNT(*) FROM (SELECT 1 FROM messages m`+dateFilter+` LIMIT ?)`,
+		if err := e.QueryRowContext(ctx, `SELECT COUNT(*) FROM (SELECT 1 FROM messages m`+dateFilter+` LIMIT ?)`,
 			append(dateArgs, maxMatches*messagesPerMatch)...).Scan(&inRange); err != nil {
 			return DomainSearchResult{}, fmt.Errorf("count messages in date range: %w", err)
 		}
@@ -2168,7 +2169,7 @@ func (e *SQLiteEngine) SearchByDomains(ctx context.Context, domains []string, af
 			WHERE mr_dom.is_relayed AND ` + relayDomain + ` IN (` + list + `)`
 		// Only check participant visibility when fetching results.
 		var matches int
-		if err := e.queryRowContext(ctx, `SELECT COUNT(*) FROM (SELECT DISTINCT message_id FROM (
+		if err := e.QueryRowContext(ctx, `SELECT COUNT(*) FROM (SELECT DISTINCT message_id FROM (
 			SELECT mr_dom.message_id `+people+`)
 			UNION ALL SELECT mr_dom.message_id `+relays+`) LIMIT ?)`,
 			slices.Concat(args[:len(domains)], []any{bound + 1})...).Scan(&matches); err != nil {
@@ -2282,7 +2283,7 @@ func (e *SQLiteEngine) buildSearchCriteria(ctx context.Context, q *search.Query,
 	// too, or `--mode=fts` search silently ignores message_type scoping for
 	// every non-email type.
 	if len(q.MessageTypes) > 0 {
-		condition, conditionArgs := sqliteMessageTypeCondition("m", q.MessageTypes)
+		condition, conditionArgs := SQLiteMessageTypeCondition("m", q.MessageTypes)
 		if condition != "" {
 			conditions = append(conditions, condition)
 			args = append(args, conditionArgs...)
@@ -2398,7 +2399,7 @@ func (e *SQLiteEngine) appendSQLiteExclusionConditions(
 		args = append(args, "%"+escapeSQLiteLike(filename)+"%")
 	}
 	if len(excl.MessageTypes) > 0 {
-		condition, conditionArgs := sqliteMessageTypeCondition("m", excl.MessageTypes)
+		condition, conditionArgs := SQLiteMessageTypeCondition("m", excl.MessageTypes)
 		if condition != "" {
 			conditions = append(conditions, "NOT COALESCE("+condition+", FALSE)")
 			args = append(args, conditionArgs...)
@@ -2574,7 +2575,7 @@ func (e *SQLiteEngine) searchNewestFirst(ctx context.Context, q *search.Query, c
 	}
 	window := e.searchWalkWindowSize() * (limit + offset)
 	var hits int
-	if err := e.queryRowContext(ctx, `SELECT COUNT(*) FROM (SELECT 1 FROM messages_fts WHERE messages_fts MATCH ? LIMIT ?)`, args[0], window).Scan(&hits); err != nil {
+	if err := e.QueryRowContext(ctx, `SELECT COUNT(*) FROM (SELECT 1 FROM messages_fts WHERE messages_fts MATCH ? LIMIT ?)`, args[0], window).Scan(&hits); err != nil {
 		return nil, false, fmt.Errorf("count search hits for newest-first page: %w", err)
 	}
 	if hits == 0 {
@@ -2588,7 +2589,7 @@ func (e *SQLiteEngine) searchNewestFirst(ctx context.Context, q *search.Query, c
 	// The policy condition binds no arguments, so the cutoff argument still
 	// precedes the FTS match argument.
 	var sentAtIndexExists bool
-	if err := e.queryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'idx_messages_sent_at')`).Scan(&sentAtIndexExists); err != nil {
+	if err := e.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'idx_messages_sent_at')`).Scan(&sentAtIndexExists); err != nil {
 		return nil, false, fmt.Errorf("check sent_at index for newest-first search: %w", err)
 	}
 	if !sentAtIndexExists {
@@ -2628,7 +2629,7 @@ func (e *SQLiteEngine) attachMessageBodySearchContexts(ctx context.Context, resu
 	for i := range results {
 		ids[i] = results[i].ID
 	}
-	reader := bodycontext.Reader{Dialect: e.dialect, QueryContext: e.queryContext}
+	reader := bodycontext.Reader{Dialect: e.dialect, QueryContext: e.QueryContext}
 	return reader.Extract(ctx, ids, terms, func(i int, snippets []string, truncated bool) {
 		results[i].BodyContextSnippets = snippets
 		results[i].BodyContextSnippetsTruncated = truncated
@@ -2647,7 +2648,7 @@ func (e *SQLiteEngine) bodySearchParts(ctx context.Context, q *search.Query) ([]
 	}
 	if readinessSQL := e.dialect.FTSBodySearchReadinessSQL(); readinessSQL != "" {
 		var ready bool
-		if err := e.queryRowContext(ctx, readinessSQL).Scan(&ready); err != nil {
+		if err := e.QueryRowContext(ctx, readinessSQL).Scan(&ready); err != nil {
 			return nil, nil, "", fmt.Errorf("check message body search index readiness: %w", err)
 		}
 		if !ready {
@@ -2901,7 +2902,7 @@ func (e *SQLiteEngine) executeSearchQuery(ctx context.Context, conditions []stri
 	page, args := e.pageIDs(pageSource, whereClause, newestFirstOrder, args, limit, offset)
 	query := searchPageSQL(page)
 
-	rows, err := e.queryContext(ctx, query, args...)
+	rows, err := e.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("search messages: %w", err)
 	}
@@ -3198,7 +3199,7 @@ func (e *SQLiteEngine) executeSearchCount(ctx context.Context, conditions []stri
 	`, ftsJoin, whereClause)
 
 	var count int64
-	if err := e.queryRowContext(ctx, query, args...).Scan(&count); err != nil {
+	if err := e.QueryRowContext(ctx, query, args...).Scan(&count); err != nil {
 		return 0, fmt.Errorf("search fast count: %w", err)
 	}
 	return count, nil
@@ -3250,7 +3251,7 @@ func (e *SQLiteEngine) getSearchMatchStats(ctx context.Context, conditions []str
 	`, searchMatches)
 	if err := store.RunIndependentReads(ctx, e.db,
 		func(ctx context.Context) error {
-			if err := e.queryRowContext(ctx, messageStatsQuery, args...).Scan(
+			if err := e.QueryRowContext(ctx, messageStatsQuery, args...).Scan(
 				&stats.MessageCount,
 				&stats.ActiveMessageCount,
 				&stats.SourceDeletedMessageCount,
@@ -3262,7 +3263,7 @@ func (e *SQLiteEngine) getSearchMatchStats(ctx context.Context, conditions []str
 			return nil
 		},
 		func(ctx context.Context) error {
-			if err := e.queryRowContext(ctx, attachmentStatsQuery, args...).Scan(
+			if err := e.QueryRowContext(ctx, attachmentStatsQuery, args...).Scan(
 				&stats.AttachmentCount,
 				&stats.AttachmentSize,
 			); err != nil {
@@ -3271,7 +3272,7 @@ func (e *SQLiteEngine) getSearchMatchStats(ctx context.Context, conditions []str
 			return nil
 		},
 		func(ctx context.Context) error {
-			if err := e.queryRowContext(ctx, labelStatsQuery, args...).Scan(&stats.LabelCount); err != nil {
+			if err := e.QueryRowContext(ctx, labelStatsQuery, args...).Scan(&stats.LabelCount); err != nil {
 				return fmt.Errorf("search match label stats: %w", err)
 			}
 			return nil
@@ -3329,3 +3330,9 @@ func (e *SQLiteEngine) SearchFastWithStats(ctx context.Context, q *search.Query,
 	}
 	return &SearchFastResult{Messages: results, TotalCount: count, Stats: stats}, nil
 }
+
+// DB identifies the archive connection pool for live read snapshots.
+func (e *SQLiteEngine) DB() *sql.DB { return e.db }
+
+// Dialect supplies SQL expressions for live entry filters.
+func (e *SQLiteEngine) Dialect() querydialect.Dialect { return e.dialect }

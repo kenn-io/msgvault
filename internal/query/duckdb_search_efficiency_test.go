@@ -1,12 +1,11 @@
 package query
 
 import (
-	"fmt"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
 	"go.kenn.io/msgvault/internal/query/parquettest"
 	"go.kenn.io/msgvault/internal/query/parquetviews"
 	"go.kenn.io/msgvault/internal/search"
@@ -36,39 +35,6 @@ func TestMetadataSearchDuckDBLazyStats(t *testing.T) {
 	require.NoError(err)
 	assert.Empty(countOnly.Messages)
 	assert.Equal(with.TotalCount, countOnly.TotalCount)
-}
-
-func searchSenderGroupRows(profile domainPopulationProfile) []int64 {
-	var senderGroups []int64
-	var visit func(domainPopulationProfile)
-	visit = func(p domainPopulationProfile) {
-		if strings.Contains(p.Type, "GROUP_BY") && strings.Contains(fmt.Sprint(p.ExtraInfo["Aggregates"]), `"first"`) {
-			senderGroups = append(senderGroups, p.IntermediateRows)
-		}
-		for _, child := range p.Children {
-			visit(child)
-		}
-	}
-	visit(profile)
-	return senderGroups
-}
-
-func TestMetadataSearchCachedPageSenderProfile(t *testing.T) {
-	t.Parallel()
-	b := parquettest.NewBuilder(t)
-	b.AddSource("owner@example.com")
-	sender := b.AddParticipant("sender@example.com", "example.com", "Sender")
-	for range 4 {
-		id := b.AddMessage(parquettest.MessageOpt{Subject: "invoice", HasAttachments: true, SenderID: &sender})
-		b.AddFrom(id, sender, "Sender")
-	}
-	engine := BuildEngine(b)
-	profile, err := profileQuery(t, engine, func() error {
-		_, err := engine.SearchFastWithStats(t.Context(), search.Parse("has:attachment"), "has:attachment", MessageFilter{}, ViewNoStats, 2, 0)
-		return err
-	})
-	require.NoError(t, err)
-	assert.Equal(t, []int64{2}, searchSenderGroupRows(profile))
 }
 
 func TestMetadataSearchPageSenders(t *testing.T) {
@@ -122,10 +88,10 @@ func TestDuckDBSearchColdPageDirectSender(t *testing.T) {
 	coldID := b.AddMessage(parquettest.MessageOpt{Subject: "needle", SenderID: &sender})
 	dir, cleanup := b.Build()
 	t.Cleanup(cleanup)
-	rewriteParquetForTest(t, firstRequiredParquetForTest(t, dir, parquetviews.DatasetMessages), parquettest.MessagesCols+", conversation_tier", `
+	parquettest.RewriteParquet(t, parquettest.FirstRequiredParquet(t, dir, parquetviews.DatasetMessages), parquettest.MessagesCols+", conversation_tier", `
 		(1::BIGINT, 1::BIGINT, 'msg1', 200::BIGINT, 'needle', 'Preview', TIMESTAMP '2024-01-15 10:00:00', 0::BIGINT, false, false, 0, NULL::TIMESTAMP, 1::BIGINT, NULL::BIGINT, 'email', NULL::VARCHAR, false, 2024, 1, 'full'),
 		(2::BIGINT, 1::BIGINT, 'msg2', 201::BIGINT, 'needle', 'Preview', TIMESTAMP '2024-01-15 10:00:00', 0::BIGINT, false, false, 0, NULL::TIMESTAMP, 1::BIGINT, NULL::BIGINT, 'email', NULL::VARCHAR, false, 2024, 1, 'cold')`)
-	republishCacheStateForTest(t, dir)
+	parquettest.RepublishCacheState(t, dir)
 	e, err := NewDuckDBEngine(t.Context(), dir, "", nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, e.Close()) })

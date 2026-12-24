@@ -25,6 +25,7 @@ import (
 	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/query"
+	queryanalytics "go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/query/querytest"
 	"go.kenn.io/msgvault/internal/store"
@@ -227,7 +228,7 @@ func TestStartDaemonAnalyticsInitializerAutoInstallsDuckDB(t *testing.T) {
 	assert.False(srv.AnalyticsInitializationActive())
 	assert.True(h.Swapped())
 	assert.Equal(api.AnalyticsModeDuckDB, srv.AnalyticsMode())
-	assert.IsType(&query.DuckDBEngine{}, srv.QueryEngine())
+	assert.IsType(&queryanalytics.Engine{}, srv.QueryEngine())
 	require.NoError(closeDaemonAnalyticsEngines(srv, initial, h))
 }
 
@@ -238,7 +239,7 @@ func TestPrepareUpgradeSQLReaderInstallsLiveEngine(t *testing.T) {
 	engine, mode, err := prepareUpgradeSQLReader(c, st, initial, api.AnalyticsModeSQL, true)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, engine.Close()) })
-	assert.IsType(t, &query.LiveExploreEngine{}, engine)
+	assert.IsType(t, &queryanalytics.LiveExploreEngine{}, engine)
 	assert.Equal(t, api.AnalyticsModeSQL, mode)
 }
 
@@ -338,7 +339,7 @@ func TestStartDaemonAnalyticsInitializerInstallsSwapsAndClosesLiveEngine(t *test
 	)
 	<-started
 	assertions.True(srv.AnalyticsInitializationActive())
-	live, ok := srv.QueryEngine().(*query.LiveExploreEngine)
+	live, ok := srv.QueryEngine().(*queryanalytics.LiveExploreEngine)
 	requirements.True(ok)
 	snapshot, releaseSnapshot, _, err := live.BeginExploreSnapshot(t.Context())
 	requirements.NoError(err)
@@ -350,7 +351,7 @@ func TestStartDaemonAnalyticsInitializerInstallsSwapsAndClosesLiveEngine(t *test
 	requirements.True(h.WaitContext(waitCtx), "cache installation must let in-flight live reads finish")
 	requirements.NoError(h.Err())
 	assertions.False(srv.AnalyticsInitializationActive())
-	assertions.IsType(&query.DuckDBEngine{}, srv.QueryEngine())
+	assertions.IsType(&queryanalytics.Engine{}, srv.QueryEngine())
 	_, err = live.Explore(snapshot, query.ExploreRequest{})
 	requirements.NoError(err, "an in-flight live request survives the swap")
 	releaseSnapshot()
@@ -507,7 +508,7 @@ func TestStartDaemonAnalyticsInitializerValidCacheWaitsForDuckDB(t *testing.T) {
 	require.NoError(err)
 	started, release := make(chan struct{}), make(chan struct{})
 	oldOpen := openDaemonDuckDBEngineForRun
-	openDaemonDuckDBEngineForRun = func(ctx context.Context, c *config.Config, st *store.Store) (*query.DuckDBEngine, error) {
+	openDaemonDuckDBEngineForRun = func(ctx context.Context, c *config.Config, st *store.Store) (*queryanalytics.Engine, error) {
 		close(started)
 		select {
 		case <-release:
@@ -530,7 +531,7 @@ func TestStartDaemonAnalyticsInitializerValidCacheWaitsForDuckDB(t *testing.T) {
 	close(release)
 	require.True(h.WaitContext(t.Context()))
 	require.NoError(h.Err())
-	assert.IsType(t, &query.DuckDBEngine{}, srv.QueryEngine())
+	assert.IsType(t, &queryanalytics.Engine{}, srv.QueryEngine())
 	require.NoError(closeDaemonAnalyticsEngines(srv, initial, h))
 }
 
@@ -562,9 +563,9 @@ func TestStartDaemonAnalyticsInitializerFullRebuildFailure(t *testing.T) {
 			require.NoError(h.Err())
 			assertions.False(srv.AnalyticsInitializationActive())
 			if scenario == "partial publication" {
-				assertions.IsType(&query.DuckDBEngine{}, srv.QueryEngine())
+				assertions.IsType(&queryanalytics.Engine{}, srv.QueryEngine())
 			} else {
-				assertions.IsType(&query.LiveExploreEngine{}, srv.QueryEngine())
+				assertions.IsType(&queryanalytics.LiveExploreEngine{}, srv.QueryEngine())
 				req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/explore", strings.NewReader(`{"limit":1}`))
 				req.Header.Set("Content-Type", "application/json")
 				response := httptest.NewRecorder()
@@ -759,7 +760,7 @@ func TestStartDaemonAnalyticsInitializerServesOfflineChangesWhileAnotherBuilderR
 	case <-time.After(serveLifecycleTestTimeout):
 		require.FailNow("provisional cache was not installed")
 	}
-	assert.IsType(&query.DuckDBEngine{}, srv.QueryEngine())
+	assert.IsType(&queryanalytics.Engine{}, srv.QueryEngine())
 	close(proceed)
 	select {
 	case <-building:
@@ -767,7 +768,7 @@ func TestStartDaemonAnalyticsInitializerServesOfflineChangesWhileAnotherBuilderR
 		require.FailNow("build did not start")
 	}
 	// Live results carry the offline change while the other builder runs.
-	assert.IsType(&query.LiveExploreEngine{}, srv.QueryEngine())
+	assert.IsType(&queryanalytics.LiveExploreEngine{}, srv.QueryEngine())
 	assert.True(srv.AnalyticsInitializationActive())
 	code, page := postExplore(t, srv, `{"limit":10}`)
 	assert.Equal(http.StatusOK, code)
@@ -776,7 +777,7 @@ func TestStartDaemonAnalyticsInitializerServesOfflineChangesWhileAnotherBuilderR
 	close(released)
 	require.True(h.WaitContext(t.Context()))
 	require.NoError(h.Err())
-	assert.IsType(&query.DuckDBEngine{}, srv.QueryEngine())
+	assert.IsType(&queryanalytics.Engine{}, srv.QueryEngine())
 	code, page = postExplore(t, srv, `{"limit":10,"filters":[{"dimension":"participant","values":["1"]}]}`)
 	assert.Equal(http.StatusOK, code)
 	assert.Len(page.Rows, 2)

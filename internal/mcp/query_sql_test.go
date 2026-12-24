@@ -24,6 +24,7 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/query/querytest"
 )
@@ -145,7 +146,7 @@ func TestQuerySQLToolConfinesDaemonOwnerCredentialsToArchive(t *testing.T) {
 	require.NoError(err)
 	require.NoError(os.WriteFile(cachepub.CacheStatePath(analyticsDir), state, 0o600))
 	options := query.DuckDBOptions{DisableLegacyAnalyticalViews: true}
-	owner, err := query.NewDuckDBEngine(t.Context(), analyticsDir, "", nil, options)
+	owner, err := analytics.Open(t.Context(), analyticsDir, "", nil, options)
 	require.NoError(err)
 	t.Cleanup(func() { require.NoError(owner.Close()) })
 	archive, err := query.NewArchiveDuckDBEngine(t.Context(), analyticsDir, options)

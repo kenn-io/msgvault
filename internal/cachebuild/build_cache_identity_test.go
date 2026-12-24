@@ -13,6 +13,7 @@ import (
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/identityindex"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -755,7 +756,7 @@ func TestBuildCache_OwnerParticipantsHonorPrimaryEmailGuard(t *testing.T) {
 	assert.True(sourceNativeCoauthorIsOwner,
 		"the source-native sender must carry ownership")
 
-	engine, err := query.NewDuckDBEngine(t.Context(), analyticsDir, "", nil)
+	engine, err := analytics.Open(t.Context(), analyticsDir, "", nil)
 	require.NoError(err)
 	defer func() { require.NoError(engine.Close()) }()
 
@@ -900,8 +901,9 @@ func TestBuildCache_PeopleAfterMergeAndReversal(t *testing.T) {
 		t.Helper()
 		_, err := BuildAuto(ctx, path, dir)
 		require.NoError(err)
-		engine, err := query.NewArchiveDuckDBEngine(ctx, dir)
+		archive, err := query.NewArchiveDuckDBEngine(ctx, dir)
 		require.NoError(err)
+		engine := &analytics.Engine{DuckDBEngine: archive}
 		defer func() { _ = engine.Close() }()
 		people, err := engine.SearchPeople(ctx, query.PersonSearchRequest{Query: "alice", Page: query.PageSpec{Limit: 10}})
 		require.NoError(err)
@@ -966,7 +968,7 @@ func TestBuildCacheChatDirectionDecayAfterAppend(t *testing.T) {
 		if age == 0 {
 			require.Equal(t, int64(1), result.StagedCount)
 		}
-		engine, err := query.NewDuckDBEngine(ctx, dir, "", nil)
+		engine, err := analytics.Open(ctx, dir, "", nil)
 		require.NoError(t, err)
 		for _, filter := range []query.Context{{}, {MessageTypes: []string{"imessage"}}} {
 			list, err := engine.Relationships(ctx, query.RelationshipsRequest{Context: filter, Now: now})

@@ -133,7 +133,7 @@ func (e *SQLiteEngine) ReadOriginalMessage(ctx context.Context, ref MessageRef, 
 	var format, compression sql.NullString
 	var storedBytes int64
 	rawColumn := messageRawColumn(maxBytes)
-	err = e.queryRowContext(ctx, fmt.Sprintf(`
+	err = e.QueryRowContext(ctx, fmt.Sprintf(`
 		SELECT %s, mr.raw_format, mr.compression, %s
 		FROM message_raw mr WHERE mr.message_id = ?
 	`, rawColumn, messageRawSizeSQL), record.MessageID).Scan(&compressed, &format, &compression, &storedBytes)
@@ -173,7 +173,7 @@ func (e *SQLiteEngine) resolveMessageRecord(ctx context.Context, ref MessageRef,
 	conditions, args = appendSourceFilter(conditions, args, "m.", nil, sourceIDs)
 	conditions, args = appendSourceFilter(conditions, args, "m.", nil, sourcescope.IDs(ctx))
 	conditions, args = e.appendIncomingScope(ctx, conditions, args)
-	rows, err := e.queryContext(ctx, `
+	rows, err := e.QueryContext(ctx, `
 		SELECT m.id, COALESCE(m.source_message_id, ''), COALESCE(m.conversation_id, 0),
 		       COALESCE(conv.source_conversation_id, ''),
 		       s.id, s.identifier, s.source_type, s.last_sync_at
@@ -358,7 +358,7 @@ func (e *SQLiteEngine) ListThread(ctx context.Context, q ThreadQuery) (*ThreadPa
 	where := strings.Join(conditions, " AND ")
 	page := &ThreadPage{MessageRecord: *header, Offset: offset, Messages: []ThreadMessage{}}
 	if !q.All {
-		if err := e.queryRowContext(ctx, `
+		if err := e.QueryRowContext(ctx, `
 			SELECT COUNT(*) FROM messages m WHERE `+where, args...).Scan(&page.Total); err != nil {
 			return nil, fmt.Errorf("count thread messages: %w", err)
 		}
@@ -381,7 +381,7 @@ func (e *SQLiteEngine) ListThread(ctx context.Context, q ThreadQuery) (*ThreadPa
 	if q.All && q.MaxMembers > 0 {
 		statement += fmt.Sprintf(" LIMIT %d", q.MaxMembers+1)
 	}
-	rows, err := e.queryContext(ctx, statement, args...)
+	rows, err := e.QueryContext(ctx, statement, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list thread messages: %w", err)
 	}
@@ -435,7 +435,7 @@ func (e *SQLiteEngine) resolveThreadRecord(ctx context.Context, threadID, accoun
 	}
 	filtered, args := appendSourceFilter([]string{conditions}, args, "conv.", nil, sourceIDs)
 	filtered, args = appendSourceFilter(filtered, args, "conv.", nil, sourcescope.IDs(ctx))
-	rows, err := e.queryContext(ctx, `
+	rows, err := e.QueryContext(ctx, `
 		SELECT conv.id, conv.source_conversation_id, s.id, s.identifier, s.source_type, s.last_sync_at
 		FROM conversations conv
 		JOIN sources s ON s.id = conv.source_id
@@ -482,7 +482,7 @@ func (e *SQLiteEngine) fillThreadParticipants(ctx context.Context, messages []Th
 		ids[i] = msg.ID
 		placeholders[i] = "?"
 	}
-	rows, err := e.queryContext(ctx, fmt.Sprintf(`
+	rows, err := e.QueryContext(ctx, fmt.Sprintf(`
 		SELECT message_id, recipient_type, address, display_name
 		FROM (
 			SELECT mr.message_id, mr.recipient_type,

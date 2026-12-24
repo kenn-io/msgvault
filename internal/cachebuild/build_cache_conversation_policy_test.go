@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
@@ -30,7 +31,7 @@ func TestBuildCacheAttachmentChangeRefreshesExploreGroupTotals(t *testing.T) {
 	require.NoError(t, err)
 	_, err = BuildScheduled(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), 0, time.Now)
 	require.NoError(t, err)
-	e, err := query.NewDuckDBEngine(t.Context(), c.AnalyticsDir(), "", nil)
+	e, err := analytics.Open(t.Context(), c.AnalyticsDir(), "", nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, e.Close()) })
 	before := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -615,7 +616,7 @@ func TestCachePolicyMaintenanceInvalidatesBeforeExclusiveMutation(t *testing.T) 
 	c, s := cachetest.PolicyFixture(t)
 	_, err := Build(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
 	requirements.NoError(err)
-	e, err := query.NewDuckDBEngine(t.Context(), c.AnalyticsDir(), "", nil)
+	e, err := analytics.Open(t.Context(), c.AnalyticsDir(), "", nil)
 	requirements.NoError(err)
 	t.Cleanup(func() { require.NoError(t, e.Close()) })
 	release, err := LockCacheAndInvalidateSyncState(s, c.AnalyticsDir())
@@ -638,7 +639,7 @@ func TestConversationPolicyLexicalWorksWhileCacheRebuilds(t *testing.T) {
 	c, s := cachetest.PolicyFixture(t)
 	_, err := Build(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
 	requirements.NoError(err)
-	e, err := query.NewDuckDBEngine(t.Context(), c.AnalyticsDir(), "", s.DB(), query.DuckDBOptions{PolicyStore: s})
+	e, err := analytics.Open(t.Context(), c.AnalyticsDir(), "", s.DB(), query.DuckDBOptions{PolicyStore: s})
 	requirements.NoError(err)
 	t.Cleanup(func() { require.NoError(t, e.Close()) })
 	called := false
@@ -761,7 +762,7 @@ func TestBuildCachePolicyExplicitDeletionRetainsCold(t *testing.T) {
 	requirements.NoError(err)
 	_, err = Build(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
 	requirements.NoError(err)
-	e, err := query.NewDuckDBEngine(t.Context(), c.AnalyticsDir(), "", nil)
+	e, err := analytics.Open(t.Context(), c.AnalyticsDir(), "", nil)
 	requirements.NoError(err)
 	t.Cleanup(func() { require.NoError(t, e.Close()) })
 	filtered, err := e.GetDeletionTargetsByFilter(t.Context(), query.MessageFilter{})
@@ -781,7 +782,7 @@ func TestDuckDBSearchRetainsExplicitColdScope(t *testing.T) {
 	_, s := cachetest.PolicyFixture(t)
 	_, err := s.RebuildFTS(nil)
 	requirements.NoError(err)
-	e, err := query.NewDuckDBEngine(t.Context(), "", "", s.DB())
+	e, err := analytics.Open(t.Context(), "", "", s.DB())
 	requirements.NoError(err)
 	t.Cleanup(func() { require.NoError(t, e.Close()) })
 	rows, err := e.Search(t.Context(), search.Parse("needle"), 10, 0)
@@ -817,7 +818,7 @@ func TestBuildCachePolicyLexicalNeverRelabelsExcludedTiers(t *testing.T) {
 	requirements.NoError(err)
 	_, err = Build(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
 	requirements.NoError(err)
-	e, err := query.NewDuckDBEngine(t.Context(), c.AnalyticsDir(), "", nil)
+	e, err := analytics.Open(t.Context(), c.AnalyticsDir(), "", nil)
 	requirements.NoError(err)
 	t.Cleanup(func() { require.NoError(t, e.Close()) })
 	for _, tc := range []struct {

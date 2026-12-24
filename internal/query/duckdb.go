@@ -36,7 +36,7 @@ import (
 // instead of piling up.
 const duckDBQueryConcurrency = 1
 
-func duckDBDateParam(value time.Time) string {
+func DuckDBDateParam(value time.Time) string {
 	return querydialect.TimeUTC(value).Format(querydialect.TimestampLayout)
 }
 
@@ -104,22 +104,12 @@ type DuckDBEngine struct {
 	searchCacheCount int64       // cached COUNT(*) from materialization
 	searchCacheStats *TotalStats // cached stats from Phase 4
 
-	// exploreFastPathDisabled forces Explore and SearchFiles onto the
-	// single-pass legacy listing queries. Test hook only: the fast-path
-	// equivalence tests compare both shapes on the same engine.
-	exploreFastPathDisabled bool
 	// disableLegacyAnalyticalViews proves the unfiltered identity-index
 	// read paths serve entirely from the relationship rollup datasets.
 	// Production leaves this false: filtered identity searches route
 	// through the explore logical-entry machinery, which — like
 	// timelines, Explore, and files — reads the analytical views.
 	disableLegacyAnalyticalViews bool
-	// sourceRollupFastPathDisabled is a test-only equivalence hook.
-	sourceRollupFastPathDisabled bool
-	// identityCandidateFastPathDisabled is a test-only equivalence hook.
-	identityCandidateFastPathDisabled bool
-	// maxExploreCandidateMessageIDs overrides MaxExploreCandidateMessageIDs in tests when > 0.
-	maxExploreCandidateMessageIDs int
 }
 
 // DuckDBOptions configures optional DuckDB engine behavior.
@@ -398,7 +388,7 @@ func (e *DuckDBEngine) QuerySQL(
 		return nil, err
 	}
 
-	release, err := e.acquireQuerySlot(ctx)
+	release, err := e.AcquireQuerySlot(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -464,7 +454,7 @@ func (e *DuckDBEngine) QuerySQL(
 	return result, nil
 }
 
-// acquireQuerySlot blocks until a DuckDB query slot is free or ctx is done,
+// AcquireQuerySlot blocks until a DuckDB query slot is free or ctx is done,
 // bounding concurrent heavy queries (see duckDBQueryConcurrency), then takes
 // the shared cache lock for the query's duration and refreshes the registered
 // views if the cache was republished (see acquireCacheRead). The
@@ -472,14 +462,14 @@ func (e *DuckDBEngine) QuerySQL(
 // Callers must not nest acquisitions — every gated method is a top-level
 // entry point that does not call another gated method, so the slots cannot
 // deadlock (the shared cache lock itself nests freely).
-func (e *DuckDBEngine) acquireQuerySlot(ctx context.Context) (func(), error) {
+func (e *DuckDBEngine) AcquireQuerySlot(ctx context.Context) (func(), error) {
 	if e.querySem == nil {
-		return e.acquireCacheRead(ctx)
+		return e.AcquireCacheRead(ctx)
 	}
 	if err := e.querySem.Acquire(ctx, 1); err != nil {
 		return nil, fmt.Errorf("acquire query slot: %w", err)
 	}
-	releaseRead, err := e.acquireCacheRead(ctx)
+	releaseRead, err := e.AcquireCacheRead(ctx)
 	if err != nil {
 		e.querySem.Release(1)
 		return nil, err
@@ -494,7 +484,7 @@ func (e *DuckDBEngine) useLiveSQL(err error) bool {
 	return e.liveSQLWhenCacheUnavailable && e.sqliteEngine != nil && errors.Is(err, cachepub.ErrCacheUnavailable)
 }
 
-// acquireCacheRead holds the policy fence and shared cache lock for one query
+// AcquireCacheRead holds the policy fence and shared cache lock for one query
 // so a concurrent cache publication (which holds it exclusively) cannot
 // delete or replace Parquet files mid-read. Shared holders never conflict
 // with each other; a reader blocks only during the brief rename+marker
@@ -511,7 +501,7 @@ func (e *DuckDBEngine) useLiveSQL(err error) bool {
 // the query's duration, so every reader — legacy view-based endpoints
 // (Explore and timelines) and direct-Parquet identity endpoints alike — sees
 // one coherent committed cache.
-func (e *DuckDBEngine) acquireCacheRead(ctx context.Context) (func(), error) {
+func (e *DuckDBEngine) AcquireCacheRead(ctx context.Context) (func(), error) {
 	if e.analyticsDir == "" {
 		return func() {}, nil
 	}
@@ -633,13 +623,13 @@ func (e *DuckDBEngine) cacheValidationHitLocked(marker []byte, statSig string) b
 		statSig == e.validatedStatSig
 }
 
-// parquetGlob returns the glob pattern for reading message Parquet files.
-func (e *DuckDBEngine) parquetGlob() string {
+// ParquetGlob returns the glob pattern for reading message Parquet files.
+func (e *DuckDBEngine) ParquetGlob() string {
 	return filepath.Join(e.analyticsDir, parquetviews.DatasetMessages, "**", "*.parquet")
 }
 
-// parquetPath returns the path pattern for a specific Parquet table.
-func (e *DuckDBEngine) parquetPath(table string) string {
+// ParquetPath returns the path pattern for a specific Parquet table.
+func (e *DuckDBEngine) ParquetPath(table string) string {
 	if table == identityindex.DatasetActivity {
 		return filepath.Join(e.analyticsDir, table, "**", "*.parquet")
 	}
@@ -649,11 +639,11 @@ func (e *DuckDBEngine) parquetPath(table string) string {
 // filenameCondition matches msg rows with an attachment name ILIKE the bound pattern.
 // It reads the cached Parquet.
 func (e *DuckDBEngine) filenameCondition() string {
-	return fmt.Sprintf(`EXISTS (SELECT 1 FROM read_parquet('%s') fa WHERE CAST(fa.message_id AS BIGINT) = msg.id AND `+parquetviews.FoldExpression("CAST(fa.filename AS VARCHAR)")+` LIKE msgvault_fold(?) ESCAPE '\')`, e.parquetPath("attachments"))
+	return fmt.Sprintf(`EXISTS (SELECT 1 FROM read_parquet('%s') fa WHERE CAST(fa.message_id AS BIGINT) = msg.id AND `+parquetviews.FoldExpression("CAST(fa.filename AS VARCHAR)")+` LIKE msgvault_fold(?) ESCAPE '\')`, e.ParquetPath("attachments"))
 }
 
-// hasCol returns true if the named column exists in the Parquet schema for the given table.
-func (e *DuckDBEngine) hasCol(table, col string) bool {
+// HasCol returns true if the named column exists in the Parquet schema for the given table.
+func (e *DuckDBEngine) HasCol(table, col string) bool {
 	e.optColsMu.RLock()
 	defer e.optColsMu.RUnlock()
 	if e.optionalCols == nil {
@@ -696,7 +686,7 @@ func (e *DuckDBEngine) cacheFingerprintGlobs() []string {
 			globs = append(globs, filepath.Join(e.analyticsDir, dir, "*", "*.parquet"))
 			continue
 		}
-		globs = append(globs, e.parquetPath(dir))
+		globs = append(globs, e.ParquetPath(dir))
 		if dir == identityindex.DatasetActivity {
 			// Empty partitioned datasets carry one schema-only root shard.
 			// Go's filepath.Glob does not give ** DuckDB's zero-directory
@@ -792,19 +782,19 @@ func (e *DuckDBEngine) parquetCTEsWithCold(includeCold bool) string {
 	if includeCold {
 		tierFilter = "conversation_tier IN ('full','cold')"
 	}
-	return parquetviews.BuildCTEs(e.parquetGlob(), e.parquetPath, e.hasCol, tierFilter)
+	return parquetviews.BuildCTEs(e.ParquetGlob(), e.ParquetPath, e.HasCol, tierFilter)
 }
 
 // Explicit archival details/IDs retain every physical row, including excluded tiers.
 func (e *DuckDBEngine) archivalParquetCTEs() string {
-	return parquetviews.BuildCTEs(e.parquetGlob(), e.parquetPath, e.hasCol, "")
+	return parquetviews.BuildCTEs(e.ParquetGlob(), e.ParquetPath, e.HasCol, "")
 }
 
-// duckDBMessageTypeCondition builds a message_type predicate for the parquet
+// DuckDBMessageTypeCondition builds a message_type predicate for the parquet
 // datasets. An "email" value also matches NULL/empty message_type: rows
 // imported before message_type existed are email (see emailOnlyFilterMsg and
 // store.IsEmailMessageType). An empty alias renders an unqualified column.
-func duckDBMessageTypeCondition(alias string, messageTypes []string) (string, []any) {
+func DuckDBMessageTypeCondition(alias string, messageTypes []string) (string, []any) {
 	var conditions []string
 	var args []any
 	var exact []string
@@ -815,7 +805,7 @@ func duckDBMessageTypeCondition(alias string, messageTypes []string) (string, []
 		if typ == "" {
 			continue
 		}
-		if typ == messageTypeEmail {
+		if typ == MessageTypeEmail {
 			includeEmail = true
 			continue
 		}
@@ -829,7 +819,7 @@ func duckDBMessageTypeCondition(alias string, messageTypes []string) (string, []
 	if includeEmail {
 		conditions = append(conditions,
 			fmt.Sprintf("(%s = ? OR %s IS NULL OR %s = '')", col, col, col))
-		args = append(args, messageTypeEmail)
+		args = append(args, MessageTypeEmail)
 	}
 	if len(exact) > 0 {
 		placeholders := make([]string, len(exact))
@@ -932,7 +922,7 @@ func (e *DuckDBEngine) buildNonTextSearchConditions(q *search.Query, keyColumns 
 	var args []any
 
 	if len(q.MessageTypes) > 0 {
-		condition, conditionArgs := duckDBMessageTypeCondition("msg", q.MessageTypes)
+		condition, conditionArgs := DuckDBMessageTypeCondition("msg", q.MessageTypes)
 		if condition != "" {
 			conditions = append(conditions, condition)
 			args = append(args, conditionArgs...)
@@ -1017,11 +1007,11 @@ func (e *DuckDBEngine) buildNonTextSearchConditions(q *search.Query, keyColumns 
 	// Date filters from search query
 	if q.AfterDate != nil {
 		conditions = append(conditions, "msg.sent_at >= CAST(? AS TIMESTAMP)")
-		args = append(args, duckDBDateParam(*q.AfterDate))
+		args = append(args, DuckDBDateParam(*q.AfterDate))
 	}
 	if q.BeforeDate != nil {
 		conditions = append(conditions, "msg.sent_at < CAST(? AS TIMESTAMP)")
-		args = append(args, duckDBDateParam(*q.BeforeDate))
+		args = append(args, DuckDBDateParam(*q.BeforeDate))
 	}
 
 	// Size filters
@@ -1034,7 +1024,7 @@ func (e *DuckDBEngine) buildNonTextSearchConditions(q *search.Query, keyColumns 
 		args = append(args, *q.SmallerThan)
 	}
 	if len(q.MessageTypes) > 0 {
-		condition, conditionArgs := duckDBMessageTypeCondition("msg", q.MessageTypes)
+		condition, conditionArgs := DuckDBMessageTypeCondition("msg", q.MessageTypes)
 		if condition != "" {
 			conditions = append(conditions, condition)
 			args = append(args, conditionArgs...)
@@ -1053,7 +1043,7 @@ func (e *DuckDBEngine) appendDuckDBExclusionConditions(conditions []string, args
 	}
 
 	if len(excl.MessageTypes) > 0 {
-		condition, conditionArgs := duckDBMessageTypeCondition("msg", excl.MessageTypes)
+		condition, conditionArgs := DuckDBMessageTypeCondition("msg", excl.MessageTypes)
 		if condition != "" {
 			conditions = append(conditions, "NOT COALESCE("+condition+", FALSE)")
 			args = append(args, conditionArgs...)
@@ -1106,11 +1096,11 @@ func (e *DuckDBEngine) appendDuckDBExclusionConditions(conditions []string, args
 	}
 	if excl.AfterDate != nil {
 		conditions = append(conditions, "(msg.sent_at IS NULL OR msg.sent_at < CAST(? AS TIMESTAMP))")
-		args = append(args, duckDBDateParam(*excl.AfterDate))
+		args = append(args, DuckDBDateParam(*excl.AfterDate))
 	}
 	if excl.BeforeDate != nil {
 		conditions = append(conditions, "(msg.sent_at IS NULL OR msg.sent_at >= CAST(? AS TIMESTAMP))")
-		args = append(args, duckDBDateParam(*excl.BeforeDate))
+		args = append(args, DuckDBDateParam(*excl.BeforeDate))
 	}
 	if excl.LargerThan != nil {
 		conditions = append(conditions, "(msg.size_estimate IS NULL OR msg.size_estimate <= ?)")
@@ -1277,12 +1267,12 @@ func (e *DuckDBEngine) buildWhereClause(opts AggregateOptions, keyColumns ...str
 
 	if opts.After != nil {
 		conditions = append(conditions, "msg.sent_at >= CAST(? AS TIMESTAMP)")
-		args = append(args, duckDBDateParam(*opts.After))
+		args = append(args, DuckDBDateParam(*opts.After))
 	}
 
 	if opts.Before != nil {
 		conditions = append(conditions, "msg.sent_at < CAST(? AS TIMESTAMP)")
-		args = append(args, duckDBDateParam(*opts.Before))
+		args = append(args, DuckDBDateParam(*opts.Before))
 	}
 
 	if opts.WithAttachmentsOnly {
@@ -1463,14 +1453,14 @@ func (e *DuckDBEngine) runAggregation(ctx context.Context, def aggViewDef, where
 
 // sortClause returns ORDER BY clause for aggregates.
 func (e *DuckDBEngine) sortClause(opts AggregateOptions) string {
-	field := sortFieldCount
+	field := SortFieldCount
 	switch opts.SortField {
 	case SortBySize:
 		field = "total_size"
 	case SortByAttachmentSize:
 		field = "attachment_size"
 	case SortByName:
-		field = sortFieldKey
+		field = SortFieldKey
 	default:
 		// SortByCount (and any unset field) keeps the "count" default.
 	}
@@ -1495,7 +1485,7 @@ func (e *DuckDBEngine) aggregateByView(ctx context.Context, view ViewType, opts 
 
 // Aggregate performs grouping based on the provided ViewType.
 func (e *DuckDBEngine) Aggregate(ctx context.Context, groupBy ViewType, opts AggregateOptions) ([]AggregateRow, error) {
-	release, err := e.acquireQuerySlot(ctx)
+	release, err := e.AcquireQuerySlot(ctx)
 	if err != nil {
 		if e.useLiveSQL(err) {
 			return e.sqliteEngine.Aggregate(ctx, groupBy, opts)
@@ -1524,12 +1514,12 @@ func (e *DuckDBEngine) buildFilterConditions(filter MessageFilter) (string, []an
 
 	if filter.After != nil {
 		conditions = append(conditions, "msg.sent_at >= CAST(? AS TIMESTAMP)")
-		args = append(args, duckDBDateParam(*filter.After))
+		args = append(args, DuckDBDateParam(*filter.After))
 	}
 
 	if filter.Before != nil {
 		conditions = append(conditions, "msg.sent_at < CAST(? AS TIMESTAMP)")
-		args = append(args, duckDBDateParam(*filter.Before))
+		args = append(args, DuckDBDateParam(*filter.Before))
 	}
 
 	if filter.WithAttachmentsOnly {
@@ -1537,7 +1527,7 @@ func (e *DuckDBEngine) buildFilterConditions(filter MessageFilter) (string, []an
 	}
 
 	if filter.MessageType != "" {
-		condition, conditionArgs := duckDBMessageTypeCondition("msg", []string{filter.MessageType})
+		condition, conditionArgs := DuckDBMessageTypeCondition("msg", []string{filter.MessageType})
 		if condition != "" {
 			conditions = append(conditions, condition)
 			args = append(args, conditionArgs...)
@@ -1741,7 +1731,7 @@ func (e *DuckDBEngine) SubAggregate(ctx context.Context, filter MessageFilter, g
 		filter.SourceIDs = nil
 	}
 
-	release, err := e.acquireQuerySlot(ctx)
+	release, err := e.AcquireQuerySlot(ctx)
 	if err != nil {
 		if e.useLiveSQL(err) {
 			return e.sqliteEngine.SubAggregate(ctx, filter, groupBy, opts)
@@ -1773,11 +1763,11 @@ func (e *DuckDBEngine) SubAggregate(ctx context.Context, filter MessageFilter, g
 	}
 	if opts.After != nil {
 		where += " AND msg.sent_at >= CAST(? AS TIMESTAMP)"
-		args = append(args, duckDBDateParam(*opts.After))
+		args = append(args, DuckDBDateParam(*opts.After))
 	}
 	if opts.Before != nil {
 		where += " AND msg.sent_at < CAST(? AS TIMESTAMP)"
-		args = append(args, duckDBDateParam(*opts.Before))
+		args = append(args, DuckDBDateParam(*opts.Before))
 	}
 	if opts.WithAttachmentsOnly {
 		where += " AND msg.has_attachments = true"
@@ -1840,7 +1830,7 @@ func (e *DuckDBEngine) GetTotalStats(ctx context.Context, opts StatsOptions) (*T
 		return e.sqliteEngine.GetTotalStats(ctx, opts)
 	}
 
-	release, err := e.acquireQuerySlot(ctx)
+	release, err := e.AcquireQuerySlot(ctx)
 	if err != nil {
 		if e.useLiveSQL(err) {
 			return e.sqliteEngine.GetTotalStats(ctx, opts)
@@ -1963,7 +1953,7 @@ func (e *DuckDBEngine) ListAccounts(ctx context.Context) ([]AccountInfo, error) 
 // ListMessages retrieves messages from Parquet files for fast filtered queries.
 // Joins normalized Parquet tables to reconstruct denormalized view.
 func (e *DuckDBEngine) ListMessages(ctx context.Context, filter MessageFilter) ([]MessageSummary, error) {
-	release, err := e.acquireCacheRead(ctx)
+	release, err := e.AcquireCacheRead(ctx)
 	if err != nil {
 		if e.useLiveSQL(err) {
 			return e.sqliteEngine.ListMessages(ctx, filter)
@@ -2320,7 +2310,7 @@ func (e *DuckDBEngine) GetDeletionTargetsByFilter(ctx context.Context, filter Me
 	if e.analyticsDir == "" {
 		return nil, errors.New("GetDeletionTargetsByFilter requires SQLite or Parquet data")
 	}
-	release, err := e.acquireCacheRead(ctx)
+	release, err := e.AcquireCacheRead(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -2338,7 +2328,7 @@ func (e *DuckDBEngine) GetDeletionTargetsByFilter(ctx context.Context, filter Me
 		WITH %s
 		SELECT msg.id, msg.source_id, COALESCE(src.source_type, 'gmail'), src.account_email, msg.source_message_id
 		FROM msg
-		JOIN src ON src.id = msg.source_id AND COALESCE(src.source_type, 'gmail') IN `+deletableSourceTypesSQL+`
+		JOIN src ON src.id = msg.source_id AND COALESCE(src.source_type, 'gmail') IN `+DeletableSourceTypesSQL+`
 		WHERE %s
 		ORDER BY msg.sent_at DESC, msg.id DESC
 	`, e.parquetCTEs(), where)
@@ -2416,7 +2406,7 @@ func (e *DuckDBEngine) GetDeletionTargetsByMessageIDs(ctx context.Context, ids [
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	release, err := e.acquireCacheRead(ctx)
+	release, err := e.AcquireCacheRead(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -2436,7 +2426,7 @@ func (e *DuckDBEngine) deletionTargetsForMessageIDChunk(ctx context.Context, ids
 		SELECT msg.id, msg.source_id, COALESCE(src.source_type, 'gmail'), src.account_email,
 		       msg.source_message_id, msg.sent_at
 		FROM msg
-		JOIN src ON src.id = msg.source_id AND COALESCE(src.source_type, 'gmail') IN `+deletableSourceTypesSQL+`
+		JOIN src ON src.id = msg.source_id AND COALESCE(src.source_type, 'gmail') IN `+DeletableSourceTypesSQL+`
 		       WHERE %s AND %s AND NOT msg.archive_only AND COALESCE(msg.source_message_id, '') <> '' AND msg.id IN (%s)
 	`, e.archivalParquetCTEs(), store.LiveMessagesWhere("msg", true), emailOnlyFilterMsg, strings.Join(placeholders, ","))
 	rows, err := e.db.QueryContext(ctx, q, args...)
@@ -2509,7 +2499,7 @@ func (e *DuckDBEngine) SearchFast(ctx context.Context, q *search.Query, filter M
 		return e.sqliteEngine.SearchFast(ctx, q, filter, limit, offset)
 	}
 
-	release, err := e.acquireQuerySlot(ctx)
+	release, err := e.AcquireQuerySlot(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -2652,7 +2642,7 @@ func (e *DuckDBEngine) SearchFastCount(ctx context.Context, q *search.Query, fil
 		return e.sqliteEngine.SearchFastCount(ctx, q, filter)
 	}
 
-	release, err := e.acquireQuerySlot(ctx)
+	release, err := e.AcquireQuerySlot(ctx)
 	if err != nil {
 		return 0, err
 	}
@@ -2929,7 +2919,7 @@ func (e *DuckDBEngine) SearchFastWithStats(ctx context.Context, q *search.Query,
 		return e.sqliteEngine.SearchFastWithStats(ctx, q, queryStr, filter, statsGroupBy, limit, offset)
 	}
 
-	release, err := e.acquireQuerySlot(ctx)
+	release, err := e.AcquireQuerySlot(ctx)
 	if err != nil {
 		if e.useLiveSQL(err) {
 			return e.sqliteEngine.SearchFastWithStats(ctx, q, queryStr, filter, statsGroupBy, limit, offset)
@@ -3062,7 +3052,7 @@ func (e *DuckDBEngine) SearchFastWithStats(ctx context.Context, q *search.Query,
 func (e *DuckDBEngine) buildSearchConditions(q *search.Query, filter MessageFilter) ([]string, []any) {
 	filterWhere, filterArgs := e.buildFilterConditions(filter)
 	conditions, args := e.buildSearchCriteria(q)
-	if e.hasCol(parquetviews.DatasetMessages, "conversation_tier") {
+	if e.HasCol(parquetviews.DatasetMessages, "conversation_tier") {
 		if q.IncludeCold {
 			conditions = append(conditions, "msg.conversation_tier IN ('full','cold')")
 		} else {
@@ -3184,11 +3174,11 @@ func (e *DuckDBEngine) buildSearchCriteria(q *search.Query) ([]string, []any) {
 	// Date range filters
 	if q.AfterDate != nil {
 		conditions = append(conditions, "msg.sent_at >= CAST(? AS TIMESTAMP)")
-		args = append(args, duckDBDateParam(*q.AfterDate))
+		args = append(args, DuckDBDateParam(*q.AfterDate))
 	}
 	if q.BeforeDate != nil {
 		conditions = append(conditions, "msg.sent_at < CAST(? AS TIMESTAMP)")
-		args = append(args, duckDBDateParam(*q.BeforeDate))
+		args = append(args, DuckDBDateParam(*q.BeforeDate))
 	}
 
 	// Size filters
@@ -3201,7 +3191,7 @@ func (e *DuckDBEngine) buildSearchCriteria(q *search.Query) ([]string, []any) {
 		args = append(args, *q.SmallerThan)
 	}
 	if len(q.MessageTypes) > 0 {
-		condition, conditionArgs := duckDBMessageTypeCondition("msg", q.MessageTypes)
+		condition, conditionArgs := DuckDBMessageTypeCondition("msg", q.MessageTypes)
 		if condition != "" {
 			conditions = append(conditions, condition)
 			args = append(args, conditionArgs...)
@@ -3334,4 +3324,23 @@ func appendDuckDBExcludeSenderConditions(conditions []string, args []any, addres
 		args = append(args, senderArgs...)
 	}
 	return conditions, args
+}
+
+func (e *DuckDBEngine) RelationshipQuerySetsError() error {
+	e.optColsMu.RLock()
+	defer e.optColsMu.RUnlock()
+	return e.unsentRefreshErr
+}
+
+// DB is the DuckDB session used by analytical reads under the cache lock.
+func (e *DuckDBEngine) DB() *sql.DB { return e.db }
+
+// AnalyticsDir is the root of the engine's committed Parquet datasets.
+func (e *DuckDBEngine) AnalyticsDir() string { return e.analyticsDir }
+
+// ProbedColumn reports a positive schema probe, without assuming missing tables have the column.
+func (e *DuckDBEngine) ProbedColumn(table, column string) bool {
+	e.optColsMu.RLock()
+	defer e.optColsMu.RUnlock()
+	return e.optionalCols[table][column]
 }

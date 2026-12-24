@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -346,7 +347,7 @@ func TestCacheNeedsBuildTracksCoveredRelatedRows(t *testing.T) {
 	// A complete provider snapshot can remove memberships, including all of
 	// them. Verify the cached filter itself, with the old published results
 	// as a control before each ordinary cache refresh.
-	engine, err := query.NewDuckDBEngine(t.Context(), analyticsDir, "", nil)
+	engine, err := analytics.Open(t.Context(), analyticsDir, "", nil)
 	require.NoError(err)
 	t.Cleanup(func() { assert.NoError(engine.Close()) })
 	assertCachedMembership := func(filter query.MessageFilter, want []int64) {

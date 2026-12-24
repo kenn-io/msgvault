@@ -23,6 +23,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/identityindex"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
@@ -249,7 +250,7 @@ func TestBuildCachePublishInterruptionKeepsCommittedCacheReadable(t *testing.T) 
 
 	_, err := Build(t.Context(), dbPath, analyticsDir, false)
 	require.NoError(err, "initial build")
-	engine, err := query.NewDuckDBEngine(t.Context(), analyticsDir, "", nil)
+	engine, err := analytics.Open(t.Context(), analyticsDir, "", nil)
 	require.NoError(err, "open committed cache")
 	t.Cleanup(func() { _ = engine.Close() })
 	insertSixthMessage(t, dbPath)
@@ -2071,7 +2072,7 @@ func TestBuildCacheSQLiteScannerInvalidUTF8KeepsFastSearchWorking(t *testing.T) 
 	require.NoError(buildErr)
 	assert.NotContains(stderr, "using CSV fallback")
 	assert.Contains(stderr, "msgvault repair-encoding")
-	engine, err := query.NewDuckDBEngine(t.Context(), analyticsDir, "", nil)
+	engine, err := analytics.Open(t.Context(), analyticsDir, "", nil)
 	require.NoError(err)
 	defer func() { _ = engine.Close() }()
 	q := search.Parse("from:alice@example.com")
@@ -2309,7 +2310,7 @@ func TestBuildCacheInvalidIdentifiersDoNotMatchValidKeys(t *testing.T) {
 			assert.Contains(stderr, "8 identity value(s) exported as unknown")
 			assert.NotContains(stderr, "repair(s) applied")
 
-			engine, err := query.NewDuckDBEngine(t.Context(), analyticsDir, "", nil)
+			engine, err := analytics.Open(t.Context(), analyticsDir, "", nil)
 			require.NoError(err)
 			defer func() { _ = engine.Close() }()
 			for _, key := range []struct {
@@ -2634,7 +2635,7 @@ func TestBuildCacheExportsAttachmentMetadataForRawQuery(t *testing.T) {
 
 			_, err = Build(t.Context(), dbPath, analyticsDir, true)
 			require.NoError(err, "build analytics cache")
-			engine, err := query.NewDuckDBEngine(t.Context(), analyticsDir, "", nil)
+			engine, err := analytics.Open(t.Context(), analyticsDir, "", nil)
 			require.NoError(err, "open analytics query engine")
 			defer func() { _ = engine.Close() }()
 

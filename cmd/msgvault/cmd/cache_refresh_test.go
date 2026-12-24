@@ -26,6 +26,7 @@ import (
 	"go.kenn.io/msgvault/internal/gcal"
 	"go.kenn.io/msgvault/internal/oauth"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/rederive"
 	"go.kenn.io/msgvault/internal/store"
@@ -369,7 +370,7 @@ func TestRebuildCacheAfterDerivedRepairRefreshesCurrentCache(t *testing.T) {
 
 	readCached := func() (string, any) {
 		t.Helper()
-		engine, openErr := query.NewDuckDBEngine(t.Context(), analyticsDir, "", nil)
+		engine, openErr := analytics.Open(t.Context(), analyticsDir, "", nil)
 		require.NoError(openErr)
 		result, queryErr := engine.QuerySQL(t.Context(), `
 			SELECT m.snippet, a.attachment_metadata
@@ -488,7 +489,7 @@ func TestRebuildCacheAfterMixedBeeperMetadataRefreshRebuildsExistingRows(t *test
 	assert.True(staleness.HasDerivedDataDrift)
 	assert.True(staleness.FullRebuild)
 	require.NoError(rebuildCacheAfterWrite(t.Context(), dbPath, invocationFromContext(testCtx)))
-	engine, err := query.NewDuckDBEngine(t.Context(), analyticsDir, "", nil)
+	engine, err := analytics.Open(t.Context(), analyticsDir, "", nil)
 	require.NoError(err)
 	result, err := engine.QuerySQL(testCtx, `
 		SELECT m.source_message_id, a.attachment_metadata
@@ -980,7 +981,7 @@ func TestPersonDisplayNameDriftDetectedAndRepairedByDerivedRefresh(t *testing.T)
 	assertions.Equal(before.PersonDisplayNameRevision+1, after.PersonDisplayNameRevision)
 	assertions.Equal(messagesBefore, cachetest.SnapshotMessagesDatasetBytes(t, analyticsDir))
 	t.Logf("revision before=%s after=%s", before.Revision(), after.Revision())
-	e, err := query.NewDuckDBEngine(t.Context(), analyticsDir, "", nil)
+	e, err := analytics.Open(t.Context(), analyticsDir, "", nil)
 	requirements.NoError(err)
 	people, err := e.SearchPeople(t.Context(), query.PersonSearchRequest{Query: name})
 	requirements.NoError(err)
@@ -1006,7 +1007,7 @@ func TestPersonDisplayNameDriftDetectedAndRepairedByDerivedRefresh(t *testing.T)
 	st = nil
 	_, err = cachebuild.BuildDerivedOnly(t.Context(), dbPath, analyticsDir)
 	requirements.NoError(err)
-	e, err = query.NewDuckDBEngine(t.Context(), analyticsDir, "", nil)
+	e, err = analytics.Open(t.Context(), analyticsDir, "", nil)
 	requirements.NoError(err)
 	people, err = e.SearchPeople(t.Context(), query.PersonSearchRequest{Query: name})
 	requirements.NoError(err)
