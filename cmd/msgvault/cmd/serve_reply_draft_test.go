@@ -712,7 +712,7 @@ func TestDelegatedDraftAccessWithholdsSignInCodes(t *testing.T) {
 		"--b\r\nContent-Type: text/html\r\nContent-Disposition: attachment; filename=note.html\r\n\r\n<p>Your login code is <b>482913</b></p>\r\n--b--\r\n"
 	for _, tc := range []struct{ name, raw string }{
 		{"subject", "Subject: Your login code is 482913\r\n\r\nThanks\r\n"},
-		{"subject explained by the text", "Subject: 482913\r\n\r\nEnter this login code to continue.\r\n"},
+		{"subject explained by the text", "Subject: 482913\r\n\r\nYour login code:\r\n"},
 		{"attachment", "Subject: Note\r\nMIME-Version: 1.0\r\n" + attachment},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
