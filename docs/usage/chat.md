@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-22"
+last_edited: "2026-12-24"
 title: MCP Server
 description: Expose your email, chat, calendar, and meeting archive to AI assistants over MCP.
 ---
@@ -14,6 +14,14 @@ proxy finds it again and starts it if `daemon_auto_start` allows. If a
 connection fails before a request is sent, the proxy retries once. Once the
 connection succeeds, failures are not replayed. If recovery fails, the tool
 returns `daemon_unavailable` and suggests checking `msgvault daemon status`.
+
+After you upgrade msgvault, the old local daemon can take a while to finish its
+work and exit. If your assistant starts `msgvault mcp` over stdio during that
+time, it connects and gets its tool list right away. Tool calls wait until the
+new daemon is ready. If the new daemon can't start, `msgvault mcp` exits with
+the error. If you close the assistant before the new daemon is ready, the
+daemon may stay stopped. Run `msgvault daemon start` to bring it and its
+scheduled syncs back.
 
 Through the daemon, MCP can search your archive, manage drafts, and edit native
 email tags. It cannot send email or read Google credentials. Semantic search
@@ -395,6 +403,10 @@ enabled with an endpoint. If `get_person_agenda` fails with
 `kata_unavailable`, check that Kata is running. An mbox-only archive still includes search, messages,
 attachments, people, and Saved Views. After you add a source or integration,
 reconnect to refresh the tool list, including on the native daemon endpoints.
+If you connected while an upgrade was replacing the old daemon, the list can
+include tools your archive can't use and omit how to
+[cite Docbank transcripts](kata-issues.md#cite-a-docbank-transcript) until you
+reconnect.
 Each discovery read has its own 10-second deadline. If a read fails, MCP hides
 its families while keeping tools from successful reads available. Family
 discovery controls which tools appear in listings; HTTP calls still use the
