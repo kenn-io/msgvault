@@ -282,6 +282,11 @@ func TestGraphSupersededEditIsNotProjected(t *testing.T) {
 	assert.False(t, ok)
 }
 
+func TestGraphAllDayDateCustomZoneEastOfUTC(t *testing.T) {
+	bound := graphDateTime{DateTime: "2027-01-10T14:00:00", TimeZone: "UTC"}
+	assert.Equal(t, "2027-01-11", GraphAllDayDate(bound, "Customized Time Zone", "UTC"))
+}
+
 func TestGraphAllDayDateReadsConvertedBounds(t *testing.T) {
 	assertions := assert.New(t)
 	floating := graphDateTime{DateTime: "2027-01-12T00:00:00.0000000", TimeZone: "UTC"}

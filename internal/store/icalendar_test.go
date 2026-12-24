@@ -560,3 +560,13 @@ func TestICalendarNameSearch(t *testing.T) {
 		assert.EqualValues(t, 1, total, name)
 	}
 }
+
+func TestCalendarSeriesRejectsTimedMoveAfterAllDayChange(t *testing.T) {
+	series, err := PrepareICalendar(calendarDocument("REQUEST", "DTSTAMP:20270302T120000Z\r\nDTSTART;VALUE=DATE:20270302\r\nRRULE:FREQ=DAILY;COUNT=3\r\nSUMMARY:All day"))
+	require.NoError(t, err)
+	family, err := PrepareICalendar(calendarFamilyDocument())
+	require.NoError(t, err)
+	generated, known := calendarSeriesGenerates(t.Context(), series[0], family[1])
+	assert.False(t, generated)
+	assert.True(t, known)
+}
