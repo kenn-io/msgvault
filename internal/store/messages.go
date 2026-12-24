@@ -619,7 +619,8 @@ func (stored StoredMessage) Matches(message *Message, raw []byte) bool {
 		stored.MessageType == message.MessageType &&
 		sameStoredInstant(stored.SentAt, message.SentAt) &&
 		sameStoredInstant(stored.InternalDate, message.InternalDate) &&
-		stored.Snippet == message.Snippet &&
+		stored.Snippet.Valid == message.Snippet.Valid &&
+		(stored.Snippet == message.Snippet || stored.Snippet.String == cleanPostgresText(message.Snippet.String)) &&
 		stored.SizeEstimate == message.SizeEstimate &&
 		bytes.Equal(stored.Raw, raw)
 }
@@ -773,6 +774,9 @@ func (s *Store) messageContentMatches(
 		storedText = bodyText
 	} else if err != nil {
 		return false, fmt.Errorf("read message body: %w", err)
+	}
+	if s.IsPostgreSQL() {
+		bodyText.String = cleanPostgresText(bodyText.String)
 	}
 	if storedText != bodyText || storedHTML.Valid {
 		return false, nil
@@ -2168,6 +2172,10 @@ func upsertMessageBody(
 	bodyText, bodyHTML sql.NullString,
 	inserted bool,
 ) error {
+	if dialect.DriverName() == postgresDriverName {
+		// Compare what will be stored, or odd characters look like a change.
+		bodyText.String, bodyHTML.String = cleanPostgresText(bodyText.String), cleanPostgresText(bodyHTML.String)
+	}
 	var embeddingChanged, textChanged bool
 	var err error
 	if inserted {

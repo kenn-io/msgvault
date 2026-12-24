@@ -137,3 +137,23 @@ func TestReplaceReactionsKeepsReactionWithUnstorableText(t *testing.T) {
 		req.Len(stored[messageID], 1)
 	}
 }
+
+func TestRepeatedBodyWithUnstorableTextIsNoChange(t *testing.T) {
+	f := storetest.New(t)
+	id := f.CreateMessage("odd-body")
+	text := sql.NullString{String: "before\x00after", Valid: true}
+	html := sql.NullString{String: "<p>before\x00after</p>", Valid: true}
+	revision := func() (value int64) {
+		t.Helper()
+		require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind(
+			`SELECT COALESCE(embedding_revision, 0) FROM messages WHERE id = ?`), id).Scan(&value))
+		return value
+	}
+	require.NoError(t, f.Store.UpsertMessageBodyContext(t.Context(), id, text, html))
+	first := revision()
+	require.NoError(t, f.Store.UpsertMessageBodyContext(t.Context(), id, text, html))
+	assert.Equal(t, first, revision(), "the same body does not invalidate the embeddings")
+	text.String += "!"
+	require.NoError(t, f.Store.UpsertMessageBodyContext(t.Context(), id, text, html))
+	assert.Greater(t, revision(), first)
+}
