@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -113,14 +114,11 @@ func TestSeededRelationshipTypeOrientationAndSymmetry(t *testing.T) {
 
 func TestEnsureSeededRelationshipTypesNeedsNoWriterWhenCurrent(t *testing.T) {
 	require := require.New(t)
-	st := storetest.New(t).Store
-	if st.IsPostgreSQL() {
-		t.Skip("SQLite writer lock")
-	}
+	st := testutil.NewSQLiteTestStore(t)
 
 	writer, err := st.DB().BeginTx(t.Context(), nil)
 	require.NoError(err)
-	defer writer.Rollback()
+	defer func() { require.NoError(writer.Rollback()) }()
 	_, err = writer.ExecContext(t.Context(), "UPDATE relationship_types SET revision = revision WHERE slug = 'parent'")
 	require.NoError(err)
 
