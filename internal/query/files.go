@@ -12,6 +12,7 @@ import (
 	"go.kenn.io/msgvault/internal/personscope"
 	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/query/parquetviews"
+	"go.kenn.io/msgvault/internal/query/querydialect"
 )
 
 const maxFileSearchLimit = 500
@@ -611,9 +612,9 @@ func fileGroupExpressions(
 		return simple("'file'"), nil
 	case "year":
 		return simple("strftime(occurred_at, '%Y')"), nil
-	case timeGranularityMonth:
+	case querydialect.TimeGranularityMonth:
 		return simple("strftime(occurred_at, '%Y-%m')"), nil
-	case timeGranularityDay:
+	case querydialect.TimeGranularityDay:
 		return simple("strftime(occurred_at, '%Y-%m-%d')"), nil
 	default:
 		return groupExpressions{}, fmt.Errorf("%w: unknown file group dimension %q", ErrInvalidExploreRequest, dimension)

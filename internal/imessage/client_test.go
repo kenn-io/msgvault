@@ -21,6 +21,7 @@ import (
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	internalmime "go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/querydialect"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -589,9 +590,9 @@ func TestImportShortCodeAndNamedSenders(t *testing.T) {
 				INSERT INTO chat_message_join VALUES (1,1);
 				INSERT INTO chat_handle_join VALUES (1,1);`)
 			require.NoError(t, err)
-			var dialect query.Dialect = query.SQLiteQueryDialect{}
+			var dialect querydialect.Dialect = querydialect.SQLite{}
 			if store.IsPostgresURL(os.Getenv("MSGVAULT_TEST_DB")) {
-				dialect = query.PostgreSQLQueryDialect{}
+				dialect = querydialect.PostgreSQL{}
 			}
 			engine := query.NewEngineWithDialect(f.st.DB(), dialect)
 			for range 2 {

@@ -1,4 +1,4 @@
-// Package query - database dialect abstraction for query engine.
+// Package querydialect renders SQLite and PostgreSQL expressions for the query engines.
 //
 // The query engine uses a small dialect interface to handle SQLite vs.
 // PostgreSQL differences that surface in aggregate/search SQL:
@@ -10,8 +10,7 @@
 // The store package has a richer Dialect interface for its own needs;
 // this package maintains a minimal parallel abstraction to avoid a
 // cross-package dependency.
-
-package query
+package querydialect
 
 import (
 	"fmt"
@@ -23,17 +22,22 @@ import (
 	"go.kenn.io/msgvault/internal/store"
 )
 
-type messageBodyContextBackend uint8
+const (
+	TimeGranularityMonth = "month"
+	TimeGranularityDay   = "day"
+)
 
-const queryTimestampLayout = "2006-01-02 15:04:05.999999999"
+type BodyContextBackend uint8
 
-func queryTimeUTC(value time.Time) time.Time {
+const TimestampLayout = "2006-01-02 15:04:05.999999999"
+
+func TimeUTC(value time.Time) time.Time {
 	return value.UTC()
 }
 
 const (
-	messageBodyContextSQLite messageBodyContextBackend = iota
-	messageBodyContextPostgreSQL
+	BodyContextSQLite BodyContextBackend = iota
+	BodyContextPostgreSQL
 )
 
 // Dialect abstracts SQL generation differences for SQLite vs PostgreSQL.
@@ -121,66 +125,66 @@ type Dialect interface {
 	// SourceTimelineColumn returns the source expression for date-sorted listings.
 	SourceTimelineColumn() string
 
-	// messageBodyContextBackend selects the backend-native highlighter used to
+	// BodyContextBackend selects the backend-native highlighter used to
 	// extract exact context for body-index hits.
-	messageBodyContextBackend() messageBodyContextBackend
+	BodyContextBackend() BodyContextBackend
 }
 
-// SQLiteQueryDialect implements Dialect for SQLite.
-type SQLiteQueryDialect struct{}
+// SQLite implements Dialect for SQLite.
+type SQLite struct{}
 
-func (SQLiteQueryDialect) SourceTimelineColumn() string { return "coalesce(m.source_id, m.source_id)" }
+func (SQLite) SourceTimelineColumn() string { return "coalesce(m.source_id, m.source_id)" }
 
-func (SQLiteQueryDialect) Rebind(query string) string { return query }
+func (SQLite) Rebind(query string) string { return query }
 
-func (SQLiteQueryDialect) BoolTrueExpr(col string) string { return col + " = 1" }
+func (SQLite) BoolTrueExpr(col string) string { return col + " = 1" }
 
-func (SQLiteQueryDialect) UnicodeLowerExpression(expr string) string {
+func (SQLite) UnicodeLowerExpression(expr string) string {
 	return sqliteutil.UnicodeLowerFunction + "(" + expr + ")"
 }
 
-func (SQLiteQueryDialect) DateParam(value time.Time) any {
-	return queryTimeUTC(value).Format(queryTimestampLayout)
+func (SQLite) DateParam(value time.Time) any {
+	return TimeUTC(value).Format(TimestampLayout)
 }
 
-func (SQLiteQueryDialect) DateComparison(column, operator string) string {
+func (SQLite) DateComparison(column, operator string) string {
 	return fmt.Sprintf("julianday(%s) %s julianday(?)", column, operator)
 }
 
-func (SQLiteQueryDialect) messageBodyContextBackend() messageBodyContextBackend {
-	return messageBodyContextSQLite
+func (SQLite) BodyContextBackend() BodyContextBackend {
+	return BodyContextSQLite
 }
 
-func (SQLiteQueryDialect) TimeTruncExpression(column string, granularity string) string {
+func (SQLite) TimeTruncExpression(column string, granularity string) string {
 	switch granularity {
 	case "year":
 		return fmt.Sprintf("strftime('%%Y', %s)", column)
-	case timeGranularityMonth:
+	case TimeGranularityMonth:
 		return fmt.Sprintf("strftime('%%Y-%%m', %s)", column)
-	case timeGranularityDay:
+	case TimeGranularityDay:
 		return fmt.Sprintf("strftime('%%Y-%%m-%%d', %s)", column)
 	default:
 		return fmt.Sprintf("strftime('%%Y-%%m', %s)", column)
 	}
 }
 
-func (SQLiteQueryDialect) HasFTSTableSQL() string {
+func (SQLite) HasFTSTableSQL() string {
 	return `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='messages_fts'`
 }
 
 // FTSLivenessSQL probes that the fts5 module is actually loadable, not just
 // that the messages_fts row exists in sqlite_master. See the interface doc.
-func (SQLiteQueryDialect) FTSLivenessSQL() string {
+func (SQLite) FTSLivenessSQL() string {
 	return `SELECT 1 FROM messages_fts LIMIT 1`
 }
 
-func (SQLiteQueryDialect) FTSJoin() string {
+func (SQLite) FTSJoin() string {
 	return "JOIN messages_fts fts ON fts.rowid = m.id"
 }
 
 // BuildFTSTerm for SQLite FTS5: quote each term and add "*" for prefix match,
 // AND them together. Escaping double-quotes prevents injection of FTS5 operators.
-func (SQLiteQueryDialect) BuildFTSTerm(terms []string) (expr string, arg string) {
+func (SQLite) BuildFTSTerm(terms []string) (expr string, arg string) {
 	ftsTerms := make([]string, len(terms))
 	for i, term := range terms {
 		term = strings.ReplaceAll(term, "\"", "\"\"")
@@ -190,7 +194,7 @@ func (SQLiteQueryDialect) BuildFTSTerm(terms []string) (expr string, arg string)
 	return "messages_fts MATCH ?", strings.Join(ftsTerms, " ")
 }
 
-func (SQLiteQueryDialect) BuildFTSExclude(terms []string) (expr string, args []any) {
+func (SQLite) BuildFTSExclude(terms []string) (expr string, args []any) {
 	arg := sqldialect.SQLiteFTSExcludeExpr(terms)
 	if arg == "" {
 		return "", nil
@@ -198,7 +202,7 @@ func (SQLiteQueryDialect) BuildFTSExclude(terms []string) (expr string, args []a
 	return "m.id NOT IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?)", []any{arg}
 }
 
-func (d SQLiteQueryDialect) BuildFTSBodyTerm(terms []string) (expr string, arg string) {
+func (d SQLite) BuildFTSBodyTerm(terms []string) (expr string, arg string) {
 	expr, arg = d.BuildFTSTerm(terms)
 	if arg == "" {
 		return expr, arg
@@ -206,7 +210,7 @@ func (d SQLiteQueryDialect) BuildFTSBodyTerm(terms []string) (expr string, arg s
 	return expr, "body : (" + arg + ")"
 }
 
-func (SQLiteQueryDialect) BuildFTSBodyExclude(terms []string) (expr string, args []any) {
+func (SQLite) BuildFTSBodyExclude(terms []string) (expr string, args []any) {
 	arg := sqldialect.SQLiteFTSExcludeExpr(terms)
 	if arg == "" {
 		return "", nil
@@ -214,53 +218,53 @@ func (SQLiteQueryDialect) BuildFTSBodyExclude(terms []string) (expr string, args
 	return "m.id NOT IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?)", []any{"body : (" + arg + ")"}
 }
 
-func (SQLiteQueryDialect) FTSBodySearchReadinessSQL() string { return "" }
+func (SQLite) FTSBodySearchReadinessSQL() string { return "" }
 
-// PostgreSQLQueryDialect implements Dialect for PostgreSQL.
-type PostgreSQLQueryDialect struct{}
+// PostgreSQL implements Dialect for PostgreSQL.
+type PostgreSQL struct{}
 
-func (PostgreSQLQueryDialect) SourceTimelineColumn() string { return "m.source_id" }
+func (PostgreSQL) SourceTimelineColumn() string { return "m.source_id" }
 
 // Rebind converts ? placeholders to $1, $2, ... for PostgreSQL.
 // Delegates to sqldialect so store.PostgreSQLDialect.Rebind stays in
 // lockstep — divergence here would route the same query to two
 // different rebinds depending on which package owns the call site.
-func (PostgreSQLQueryDialect) Rebind(query string) string {
+func (PostgreSQL) Rebind(query string) string {
 	return sqldialect.RebindPostgreSQL(query)
 }
 
-func (PostgreSQLQueryDialect) BoolTrueExpr(col string) string { return col }
+func (PostgreSQL) BoolTrueExpr(col string) string { return col }
 
-func (PostgreSQLQueryDialect) UnicodeLowerExpression(expr string) string {
+func (PostgreSQL) UnicodeLowerExpression(expr string) string {
 	return "LOWER(" + expr + ")"
 }
 
-func (PostgreSQLQueryDialect) DateParam(value time.Time) any {
-	return queryTimeUTC(value)
+func (PostgreSQL) DateParam(value time.Time) any {
+	return TimeUTC(value)
 }
 
-func (PostgreSQLQueryDialect) DateComparison(column, operator string) string {
+func (PostgreSQL) DateComparison(column, operator string) string {
 	return fmt.Sprintf("%s %s ?", column, operator)
 }
 
-func (PostgreSQLQueryDialect) messageBodyContextBackend() messageBodyContextBackend {
-	return messageBodyContextPostgreSQL
+func (PostgreSQL) BodyContextBackend() BodyContextBackend {
+	return BodyContextPostgreSQL
 }
 
-func (PostgreSQLQueryDialect) TimeTruncExpression(column string, granularity string) string {
+func (PostgreSQL) TimeTruncExpression(column string, granularity string) string {
 	switch granularity {
 	case "year":
 		return fmt.Sprintf("to_char(%s AT TIME ZONE 'UTC', 'YYYY')", column)
-	case timeGranularityMonth:
+	case TimeGranularityMonth:
 		return fmt.Sprintf("to_char(%s AT TIME ZONE 'UTC', 'YYYY-MM')", column)
-	case timeGranularityDay:
+	case TimeGranularityDay:
 		return fmt.Sprintf("to_char(%s AT TIME ZONE 'UTC', 'YYYY-MM-DD')", column)
 	default:
 		return fmt.Sprintf("to_char(%s AT TIME ZONE 'UTC', 'YYYY-MM')", column)
 	}
 }
 
-func (PostgreSQLQueryDialect) HasFTSTableSQL() string {
+func (PostgreSQL) HasFTSTableSQL() string {
 	// Scope to the connection's current schema (matching the store dialect's
 	// postgresColumnExistsSQL). Without this, a schema-scoped connection would
 	// falsely report FTS available because a sibling schema happens to have a
@@ -275,13 +279,13 @@ func (PostgreSQLQueryDialect) HasFTSTableSQL() string {
 // probe in HasFTSTableSQL is already authoritative, and there is no
 // messages_fts relation to probe (PG uses an inline search_fts tsvector
 // column). Returning "" keeps the SQLite-only liveness query off the PG path.
-func (PostgreSQLQueryDialect) FTSLivenessSQL() string { return "" }
+func (PostgreSQL) FTSLivenessSQL() string { return "" }
 
 // FTSJoin: PostgreSQL's tsvector column lives on messages — no join needed.
-func (PostgreSQLQueryDialect) FTSJoin() string { return "" }
+func (PostgreSQL) FTSJoin() string { return "" }
 
 // BuildFTSTerm matches each term's pieces in order, with a final prefix.
-func (PostgreSQLQueryDialect) BuildFTSTerm(terms []string) (expr string, arg string) {
+func (PostgreSQL) BuildFTSTerm(terms []string) (expr string, arg string) {
 	arg = sqldialect.TSQuery(terms, "", " & ")
 	if arg == "" {
 		return "FALSE", ""
@@ -289,7 +293,7 @@ func (PostgreSQLQueryDialect) BuildFTSTerm(terms []string) (expr string, arg str
 	return sqldialect.PostgreSQLSearchPredicate("?", terms), arg
 }
 
-func (PostgreSQLQueryDialect) BuildFTSExclude(terms []string) (expr string, args []any) {
+func (PostgreSQL) BuildFTSExclude(terms []string) (expr string, args []any) {
 	clauses := sqldialect.PostgreSQLSearchExcludeClauses(terms, false, func(v any) string {
 		args = append(args, v)
 		return "?"
@@ -300,7 +304,7 @@ func (PostgreSQLQueryDialect) BuildFTSExclude(terms []string) (expr string, args
 	return strings.Join(clauses, " AND "), args
 }
 
-func (PostgreSQLQueryDialect) BuildFTSBodyTerm(terms []string) (expr string, arg string) {
+func (PostgreSQL) BuildFTSBodyTerm(terms []string) (expr string, arg string) {
 	arg = sqldialect.TSQuery(terms, "", " & ")
 	if arg == "" {
 		return "FALSE", ""
@@ -308,7 +312,7 @@ func (PostgreSQLQueryDialect) BuildFTSBodyTerm(terms []string) (expr string, arg
 	return sqldialect.PostgreSQLBodyPredicate("?", terms), arg
 }
 
-func (PostgreSQLQueryDialect) BuildFTSBodyExclude(terms []string) (expr string, args []any) {
+func (PostgreSQL) BuildFTSBodyExclude(terms []string) (expr string, args []any) {
 	clauses := sqldialect.PostgreSQLSearchExcludeClauses(terms, true, func(v any) string {
 		args = append(args, v)
 		return "?"
@@ -319,15 +323,15 @@ func (PostgreSQLQueryDialect) BuildFTSBodyExclude(terms []string) (expr string, 
 	return strings.Join(clauses, " AND "), args
 }
 
-func (PostgreSQLQueryDialect) FTSBodySearchReadinessSQL() string {
+func (PostgreSQL) FTSBodySearchReadinessSQL() string {
 	return fmt.Sprintf(
 		"SELECT NOT EXISTS (SELECT 1 FROM messages WHERE search_fts IS NULL OR indexing_version IS DISTINCT FROM %d)",
 		store.CurrentFTSIndexingVersion,
 	)
 }
 
-func (SQLiteQueryDialect) DateOrderExpression(column string) string {
+func (SQLite) DateOrderExpression(column string) string {
 	// Keep zero times undated, as the timestamp key does.
 	return "NULLIF(julianday(" + column + "), " + sqliteutil.ZeroTimeJulianDay + ")"
 }
-func (PostgreSQLQueryDialect) DateOrderExpression(column string) string { return column }
+func (PostgreSQL) DateOrderExpression(column string) string { return column }

@@ -12,6 +12,7 @@ import (
 	"database/sql"
 	"errors"
 
+	"go.kenn.io/msgvault/internal/query/querydialect"
 	"go.kenn.io/msgvault/internal/search"
 )
 
@@ -106,18 +107,18 @@ func (e *pgEngine) SearchMessageBodies(
 }
 
 // NewPostgreSQLEngine creates a query engine backed by PostgreSQL. The engine
-// uses PostgreSQLQueryDialect for all SQL generation: $N placeholders via
+// uses querydialect.PostgreSQL for all SQL generation: $N placeholders via
 // Rebind, to_char() time truncation, tsvector @@ for full-text search.
 //
 // The returned value is the Engine interface (not the concrete
 // *SQLiteEngine) so the SQLite-specific TextEngine implementation is
 // hidden from type assertions on the PG path.
 func NewPostgreSQLEngine(db *sql.DB) Engine {
-	return &pgEngine{Engine: NewEngineWithDialect(db, PostgreSQLQueryDialect{})}
+	return &pgEngine{Engine: NewEngineWithDialect(db, querydialect.PostgreSQL{})}
 }
 
 // NewEngine picks the appropriate engine for the given database. isPostgres
-// selects between PostgreSQLQueryDialect (true) and SQLiteQueryDialect (false).
+// selects between querydialect.PostgreSQL (true) and querydialect.SQLite (false).
 // This is the preferred entry point for callers that have a Store with an
 // unknown backend — pass store.IsPostgres() as the flag.
 //

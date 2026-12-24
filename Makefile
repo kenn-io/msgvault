@@ -190,6 +190,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/provideridentity \
 	./internal/query \
 	./internal/query/querytest \
+	./internal/query/querydialect \
 	./internal/recordingref \
 	./internal/reddit \
 	./internal/rederive \

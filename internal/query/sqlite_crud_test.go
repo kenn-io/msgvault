@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/query/parquettest"
+	"go.kenn.io/msgvault/internal/query/querydialect"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/store"
@@ -19,7 +20,7 @@ import (
 )
 
 type rebindRecordingDialect struct {
-	Dialect
+	querydialect.Dialect
 
 	queries []string
 }
@@ -155,7 +156,7 @@ func TestListMessagesBySourceUsesSourceTimelineIndex(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
-			dialect := &rebindRecordingDialect{Dialect: SQLiteQueryDialect{}}
+			dialect := &rebindRecordingDialect{Dialect: querydialect.SQLite{}}
 			engine := NewEngineWithDialect(env.DB, dialect)
 			if !tc.scoped {
 				tc.filter.SourceID = new(int64(1))
@@ -413,7 +414,7 @@ func TestGetAttachmentsByHashUsesDialectRebind(t *testing.T) {
 	`, hash)
 	require.NoError(err, "insert attachment")
 
-	dialect := &rebindRecordingDialect{Dialect: PostgreSQLQueryDialect{}}
+	dialect := &rebindRecordingDialect{Dialect: querydialect.PostgreSQL{}}
 	engine := NewEngineWithDialect(env.DB, dialect)
 	attachments, err := engine.GetAttachmentsByHash(env.Ctx, hash)
 	require.NoError(err, "GetAttachmentsByHash")
@@ -2692,7 +2693,7 @@ func TestFetchLabelsForMessageListChunksIDLookups(t *testing.T) {
 	env.AddMessageLabel(messages[0].ID, firstLabel)
 	env.AddMessageLabel(messages[last].ID, lastLabel)
 
-	require.NoError(t, fetchLabelsForMessageList(env.Ctx, env.DB, SQLiteQueryDialect{}.Rebind, messages))
+	require.NoError(t, fetchLabelsForMessageList(env.Ctx, env.DB, querydialect.SQLite{}.Rebind, messages))
 	assert.Contains(t, messages[0].Labels, "first chunk")
 	assert.Contains(t, messages[last].Labels, "last chunk")
 }

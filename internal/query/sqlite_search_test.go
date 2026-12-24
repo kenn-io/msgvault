@@ -11,6 +11,7 @@ import (
 	"github.com/google/go-cmp/cmp/cmpopts"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/query/querydialect"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/dbtest"
@@ -416,12 +417,12 @@ func TestHasFTSTable(t *testing.T) {
 
 // ftsModuleMissingDialect simulates an fts5-less SQLite binary: the
 // messages_fts row exists in sqlite_master (HasFTSTableSQL still returns
-// >0, inherited from SQLiteQueryDialect), but the runtime liveness probe
+// >0, inherited from querydialect.SQLite), but the runtime liveness probe
 // fails as it would with `no such module: fts5`. We model the failure by
 // pointing the liveness SQL at a relation that does not exist, which the
 // SQLite driver rejects with an error (not sql.ErrNoRows).
 type ftsModuleMissingDialect struct {
-	SQLiteQueryDialect
+	querydialect.SQLite
 }
 
 func (ftsModuleMissingDialect) FTSLivenessSQL() string {
@@ -912,7 +913,7 @@ func TestSearchByDomains_SmallResultUsesRecipientIndexes(t *testing.T) {
 	require.NoError(t, err)
 	for domain, count := range map[string]int{"missing.example": 0, "example.com": 5, "group.example": 1} {
 		t.Run(domain, func(t *testing.T) {
-			dialect := &rebindRecordingDialect{Dialect: SQLiteQueryDialect{}}
+			dialect := &rebindRecordingDialect{Dialect: querydialect.SQLite{}}
 			engine := NewEngineWithDialect(db, dialect)
 			got, err := engine.SearchByDomains(t.Context(), []string{domain}, nil, nil, 5, 0, nil)
 			require.NoError(t, err)
@@ -930,7 +931,7 @@ func TestSearchByDomains_CommonDomainWithDateFilter(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewSQLiteTestStore(t).DB()
 	(&dbtest.TestDB{DB: db, T: t}).SeedStandardDataSet()
-	dialect := &rebindRecordingDialect{Dialect: SQLiteQueryDialect{}}
+	dialect := &rebindRecordingDialect{Dialect: querydialect.SQLite{}}
 	engine := NewEngineWithDialect(db, dialect)
 	after := time.Date(2024, 3, 1, 0, 0, 0, 0, time.UTC)
 

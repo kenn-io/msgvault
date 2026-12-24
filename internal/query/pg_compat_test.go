@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/parquettest"
+	"go.kenn.io/msgvault/internal/query/querydialect"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -541,7 +542,7 @@ func TestQueryDialect_HasFTSTableSQL_SchemaScoped(t *testing.T) {
 
 	var count int
 	require.NoError(
-		scopedDB.QueryRowContext(t.Context(), query.PostgreSQLQueryDialect{}.HasFTSTableSQL()).Scan(&count),
+		scopedDB.QueryRowContext(t.Context(), querydialect.PostgreSQL{}.HasFTSTableSQL()).Scan(&count),
 		"run HasFTSTableSQL probe")
 
 	assert.Equal(t, 0, count,

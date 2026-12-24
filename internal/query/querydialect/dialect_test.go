@@ -1,4 +1,4 @@
-package query
+package querydialect
 
 import (
 	"testing"
@@ -16,7 +16,7 @@ import (
 // direct test now that the hybrid path renders terms per-dialect.
 func TestSQLiteBuildFTSTerm(t *testing.T) {
 	t.Parallel()
-	d := SQLiteQueryDialect{}
+	d := SQLite{}
 
 	cases := []struct {
 		name    string
@@ -52,7 +52,7 @@ func TestSQLiteBuildFTSTerm(t *testing.T) {
 func TestBuildFTSBodyTermScopesExactBodyField(t *testing.T) {
 	t.Parallel()
 	t.Run("SQLite body column", func(t *testing.T) {
-		expr, arg := (SQLiteQueryDialect{}).BuildFTSBodyTerm([]string{"foo", "bar"})
+		expr, arg := (SQLite{}).BuildFTSBodyTerm([]string{"foo", "bar"})
 		assert.Equal(t, "messages_fts MATCH ?", expr)
 		assert.Equal(t, `body : ("foo"* "bar"*)`, arg)
 	})
@@ -60,7 +60,7 @@ func TestBuildFTSBodyTermScopesExactBodyField(t *testing.T) {
 
 func TestSQLiteBuildFTSExclude(t *testing.T) {
 	t.Parallel()
-	d := SQLiteQueryDialect{}
+	d := SQLite{}
 
 	exclExpr, exclArgs := d.BuildFTSExclude([]string{"sam", "weekly digest", "---"})
 	assert.Equal(t, "m.id NOT IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?)", exclExpr)

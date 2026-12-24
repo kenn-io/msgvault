@@ -18,7 +18,7 @@ import (
 	"go.kenn.io/kit/search/rrf"
 
 	"go.kenn.io/msgvault/internal/identityindex"
-	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/querydialect"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store"
@@ -611,7 +611,7 @@ SELECT message_id, rrf_score, bm25_score, vector_score,
 		// Render the dialect-neutral terms into the FTS5 MATCH arg
 		// (quoted, prefix-* terms). nil ftsArg → the CTE's
 		// `:fts_query IS NOT NULL` guard skips the BM25 leg.
-		_, arg := query.SQLiteQueryDialect{}.BuildFTSTerm(req.FTSTerms)
+		_, arg := querydialect.SQLite{}.BuildFTSTerm(req.FTSTerms)
 		ftsArg = arg
 	}
 

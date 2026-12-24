@@ -21,6 +21,7 @@ import (
 	"go.kenn.io/msgvault/internal/identityindex"
 	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/query/parquetviews"
+	"go.kenn.io/msgvault/internal/query/querydialect"
 	"go.kenn.io/msgvault/internal/query/readonly"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
@@ -36,7 +37,7 @@ import (
 const duckDBQueryConcurrency = 1
 
 func duckDBDateParam(value time.Time) string {
-	return queryTimeUTC(value).Format(queryTimestampLayout)
+	return querydialect.TimeUTC(value).Format(querydialect.TimestampLayout)
 }
 
 // DuckDBEngine implements Engine using DuckDB for fast Parquet queries.

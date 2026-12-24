@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/querydialect"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
@@ -33,7 +34,7 @@ var originalMIME = []byte("From: Sender <sender@example.com>\r\n" +
 
 func originalEngine(f *storetest.Fixture) *query.SQLiteEngine {
 	if f.Store.IsPostgreSQL() {
-		return query.NewEngineWithDialect(f.Store.DB(), query.PostgreSQLQueryDialect{})
+		return query.NewEngineWithDialect(f.Store.DB(), querydialect.PostgreSQL{})
 	}
 	return query.NewSQLiteEngine(f.Store.DB())
 }

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"go.kenn.io/msgvault/internal/query/querydialect"
 	"go.kenn.io/msgvault/internal/search"
 )
 
@@ -15,7 +16,7 @@ import (
 // maintenance. Only the probe that this process can open the index tables is
 // cached; a failed probe (including cancellation) is retried.
 func (e *SQLiteEngine) hasMetadataFTS(ctx context.Context) bool {
-	if _, ok := e.dialect.(SQLiteQueryDialect); !ok {
+	if _, ok := e.dialect.(querydialect.SQLite); !ok {
 		return false
 	}
 	var version string

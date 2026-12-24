@@ -13,6 +13,7 @@ import (
 	"go.kenn.io/msgvault/internal/identityindex"
 	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/query/parquetviews"
+	"go.kenn.io/msgvault/internal/query/querydialect"
 )
 
 type civilDayCorrection struct {
@@ -88,7 +89,7 @@ func (e *DuckDBEngine) exploreGroups(ctx context.Context, request ExploreGroupRe
 	if err != nil {
 		return nil, err
 	}
-	timeGroup := request.Dimension == timeGranularityDay || request.Dimension == "year" || request.Dimension == timeGranularityMonth
+	timeGroup := request.Dimension == querydialect.TimeGranularityDay || request.Dimension == "year" || request.Dimension == querydialect.TimeGranularityMonth
 	var zone string
 	var location *time.Location
 	if timeGroup || request.GroupKey != "" {
@@ -132,7 +133,7 @@ func (e *DuckDBEngine) exploreGroups(ctx context.Context, request ExploreGroupRe
 	if limit == 0 {
 		limit = defaultExploreLimit
 	}
-	overview := request.GroupKey != "" && request.Dimension != timeGranularityDay
+	overview := request.GroupKey != "" && request.Dimension != querydialect.TimeGranularityDay
 	var queryText string
 	var args []any
 	if canUseExploreGroupTotals(request) {
@@ -184,7 +185,7 @@ func (e *DuckDBEngine) exploreGroups(ctx context.Context, request ExploreGroupRe
 		queryText = buildPopulation(conditions, "NULL::BIGINT") +
 			exploreLogicalEntriesCTE(!spec.noLists)
 		byteExpression := "estimated_bytes"
-		if request.Dimension == timeGranularityDay {
+		if request.Dimension == querydialect.TimeGranularityDay {
 			byteExpression = exploreEstimatedBytesSQL
 		}
 		aggregateExtra, pageExtra := "", ", total_items"
@@ -192,7 +193,7 @@ func (e *DuckDBEngine) exploreGroups(ctx context.Context, request ExploreGroupRe
 			bucket := "substr(" + day + ", 1, 7)"
 			if timeGroup {
 				bucket = "strftime(local_at, '%Y-%m')"
-				if request.Dimension == timeGranularityMonth {
+				if request.Dimension == querydialect.TimeGranularityMonth {
 					bucket = "strftime(local_at, '%Y-%m-%d')"
 				}
 			} else {
@@ -239,7 +240,7 @@ func (e *DuckDBEngine) exploreGroups(ctx context.Context, request ExploreGroupRe
 		if err := rows.Scan(destinations...); err != nil {
 			return nil, fmt.Errorf("scan analytical group: %w", err)
 		}
-		if request.Dimension == "year" || request.Dimension == timeGranularityMonth {
+		if request.Dimension == "year" || request.Dimension == querydialect.TimeGranularityMonth {
 			row.TotalItems = totalItems
 		}
 		if overview {
@@ -286,7 +287,7 @@ func (e *DuckDBEngine) exploreGroupPeopleSQL(spec groupExpressions, dimension st
 // withDayHeatLevels assigns shared relationship heat levels only when the page
 // contains every day row; keyed lookups and other dimensions carry no level.
 func withDayHeatLevels(request ExploreGroupRequest, response *ExploreGroupResponse) *ExploreGroupResponse {
-	if request.Dimension != timeGranularityDay || request.GroupKey != "" || int64(len(response.Rows)) != response.TotalCount {
+	if request.Dimension != querydialect.TimeGranularityDay || request.GroupKey != "" || int64(len(response.Rows)) != response.TotalCount {
 		return response
 	}
 	signals := make([]identityindex.DailyTemperatureSignals, len(response.Rows))
@@ -455,9 +456,9 @@ func exploreGroupExpressions(
 		return simple("entry_kind"), nil
 	case "year":
 		return timeGroup("%Y"), nil
-	case timeGranularityMonth:
+	case querydialect.TimeGranularityMonth:
 		return timeGroup("%Y-%m"), nil
-	case timeGranularityDay:
+	case querydialect.TimeGranularityDay:
 		return groupExpressions{
 			key: "local_day", label: "local_day", groupBy: "local_day", source: "day_bucketed", noLists: true,
 			cte: `), day_bucketed AS (
