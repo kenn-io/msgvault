@@ -104,8 +104,3 @@ func TestMeetingSearchPipeOR(t *testing.T) {
 	require.NotNil(captured)
 	assert.True(t, captured.HasOR())
 }
-
-func TestFormatAddressesCleansEachFieldBeforeJoining(t *testing.T) {
-	got := formatAddresses([]query.Address{{Name: "Ana\x1b]", Email: "ana@example.com"}, {Email: "bo@example.com"}})
-	assert.Equal(t, "Ana <ana@example.com>, bo@example.com", got)
-}

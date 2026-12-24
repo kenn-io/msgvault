@@ -117,7 +117,7 @@ func outputMessageText(w io.Writer, msg *query.MessageDetail) error {
 	}
 	// Header section
 	_, _ = fmt.Fprintln(output, "═══════════════════════════════════════════════════════════════════════════════")
-	_, _ = fmt.Fprintf(output, "Message ID: %d (Source ID: %s)\n", msg.ID, textutil.SanitizeTerminal(msg.SourceMessageID))
+	_, _ = fmt.Fprintf(output, "Message ID: %d (Source ID: %s)\n", msg.ID, msg.SourceMessageID)
 	if msg.ReplyToMessageID != nil {
 		_, _ = fmt.Fprintf(output, "In reply to: %d (show-message %d)\n", *msg.ReplyToMessageID, *msg.ReplyToMessageID)
 	}
@@ -171,11 +171,10 @@ func outputMessageText(w io.Writer, msg *query.MessageDetail) error {
 		_, _ = fmt.Fprintln(output, "\nAttachments:")
 		for _, att := range msg.Attachments {
 			filename := textutil.SanitizeTerminal(att.Filename)
-			mimeType := textutil.SanitizeTerminal(att.MimeType)
 			if att.URL != "" {
-				_, _ = fmt.Fprintf(output, "  • %s (%s, link) %s\n", filename, mimeType, textutil.SanitizeTerminal(att.URL))
+				_, _ = fmt.Fprintf(output, "  • %s (%s, link) %s\n", filename, att.MimeType, textutil.SanitizeTerminal(att.URL))
 			} else {
-				_, _ = fmt.Fprintf(output, "  • %s (%s, %s)\n", filename, mimeType, formatSize(att.Size))
+				_, _ = fmt.Fprintf(output, "  • %s (%s, %s)\n", filename, att.MimeType, formatSize(att.Size))
 			}
 			for _, ref := range att.Docbank {
 				_, _ = fmt.Fprintf(output, "    Docbank node %d (%s)\n", ref.NodeID, textutil.SanitizeTerminal(ref.Endpoint+ref.Folder))

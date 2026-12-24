@@ -416,14 +416,14 @@ func (imp *Importer) syncChats(ctx context.Context, sourceID, syncID int64, opts
 }
 
 func chatLabel(ch Chat) string {
-	if topic := strings.TrimSpace(textutil.ImportLine(ch.Topic)); topic != "" {
+	if topic := strings.TrimSpace(textutil.SanitizeTerminal(ch.Topic)); topic != "" {
 		return topic
 	}
 	chatType := strings.ReplaceAll(conversationType(ch.ChatType), "_", " ")
 	if ch.ChatType == "meeting" {
 		chatType = "meeting"
 	}
-	return chatType + " " + textutil.ImportLine(ch.ID)
+	return chatType + " " + textutil.SanitizeTerminal(ch.ID)
 }
 
 func (imp *Importer) recordChatReadError(ctx context.Context, syncID int64, ch Chat, email, phase string, readErr error, earlierSaved bool) (string, error) {
@@ -439,10 +439,10 @@ func (imp *Importer) recordChatReadError(ctx context.Context, syncID int64, ch C
 	var tokenErr *oauth2.RetrieveError
 	if errors.Is(readErr, msgraph.ErrForbidden) {
 		kind = "teams_chat_forbidden"
-		message = fmt.Sprintf("%s: MsgVault isn't allowed to read %s. Check the connected account is still in it and has chat access, run msgvault add-teams %s again, then sync again.", chatLabel(ch), object, textutil.ImportLine(email))
+		message = fmt.Sprintf("%s: MsgVault isn't allowed to read %s. Check the connected account is still in it and has chat access, run msgvault add-teams %s again, then sync again.", chatLabel(ch), object, textutil.SanitizeTerminal(email))
 	} else if errors.Is(readErr, msgraph.ErrUnauthorized) || (errors.As(readErr, &tokenErr) && tokenErr.ErrorCode == "invalid_grant") {
 		kind = "teams_chat_unauthorized"
-		message = fmt.Sprintf("%s: Teams authorization failed while reading %s. Run msgvault add-teams %s again, then sync again.", chatLabel(ch), object, textutil.ImportLine(email))
+		message = fmt.Sprintf("%s: Teams authorization failed while reading %s. Run msgvault add-teams %s again, then sync again.", chatLabel(ch), object, textutil.SanitizeTerminal(email))
 	}
 	if earlierSaved {
 		message += " Its earlier message pages were saved."
@@ -451,7 +451,7 @@ func (imp *Importer) recordChatReadError(ctx context.Context, syncID int64, ch C
 		SyncRunID: syncID, SourceMessageID: ch.ID, Phase: phase, Status: store.SyncRunItemStatusError,
 		ErrorKind: kind, ErrorMessage: message,
 	})
-	return textutil.SanitizeTerminal(message), err
+	return message, err
 }
 
 // selfChat reports the chat a user holds with themselves, which Graph does not

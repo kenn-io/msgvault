@@ -366,7 +366,7 @@ func (imp *Importer) importSyncedRooms(ctx context.Context, sourceID, syncID int
 				if rs.SyncedTo == nextBatch {
 					rs.SyncedTo = ""
 				}
-				if recordErr := imp.store.RecordSyncRunItemContext(ctx, store.SyncRunItem{SyncRunID: syncID, SourceMessageID: roomID.String(), Phase: "fetch", Status: store.SyncRunItemStatusError, ErrorKind: "matrix_room_refused", ErrorMessage: textutil.ImportLine(err.Error())}); recordErr != nil {
+				if recordErr := imp.store.RecordSyncRunItemContext(ctx, store.SyncRunItem{SyncRunID: syncID, SourceMessageID: roomID.String(), Phase: "fetch", Status: store.SyncRunItemStatusError, ErrorKind: "matrix_room_refused", ErrorMessage: textutil.SanitizeTerminal(err.Error())}); recordErr != nil {
 					return recordErr
 				}
 				sum.ErrorsCount++
@@ -501,7 +501,7 @@ func (imp *Importer) importRoom(ctx context.Context, sourceID, syncID int64, roo
 	// archived room name with the member list on every incremental run.
 	if title == "" && (rs.PendingTitle != nil || !hadRoomState || opts.Full) {
 		const maxNames = 5
-		title = textutil.ImportLine(strings.Join(memberNames[:min(len(memberNames), maxNames)], ", "))
+		title = textutil.SanitizeTerminal(strings.Join(memberNames[:min(len(memberNames), maxNames)], ", "))
 		if remaining := len(memberNames) - maxNames; remaining > 0 {
 			title += fmt.Sprintf(" and %d other", remaining)
 			if remaining > 1 {
@@ -885,7 +885,7 @@ func syncedRoomTitle(room *mautrix.SyncJoinedRoom) (string, bool) {
 			switch evt.Type {
 			case event.StateRoomName:
 				if parseContent(evt) {
-					return strings.TrimSpace(textutil.ImportLine(evt.Content.AsRoomName().Name)), true
+					return strings.TrimSpace(textutil.SanitizeTerminal(evt.Content.AsRoomName().Name)), true
 				}
 			case event.StateCanonicalAlias:
 				aliasChanged = true
@@ -910,12 +910,12 @@ func (imp *Importer) roomTitle(ctx context.Context, roomID id.RoomID) (string, e
 		return "", err
 	}
 	name, _ := content["name"].(string)
-	if title := strings.TrimSpace(textutil.ImportLine(name)); title != "" {
+	if title := strings.TrimSpace(textutil.SanitizeTerminal(name)); title != "" {
 		return title, nil
 	}
 	content, err = imp.readRoomState(ctx, roomID, event.StateCanonicalAlias)
 	alias, _ := content["alias"].(string)
-	return strings.TrimSpace(textutil.ImportLine(alias)), err
+	return strings.TrimSpace(textutil.SanitizeTerminal(alias)), err
 }
 
 func (imp *Importer) members(ctx context.Context, roomID id.RoomID) ([]store.ConversationParticipantRef, []string, error) {
@@ -949,7 +949,7 @@ func joinedName(member *event.MemberEventContent) string {
 	if member.Membership != event.MembershipJoin {
 		return ""
 	}
-	return strings.TrimSpace(textutil.ImportLine(member.Displayname))
+	return strings.TrimSpace(textutil.SanitizeTerminal(member.Displayname))
 }
 
 func (imp *Importer) rememberMember(ctx context.Context, evt *event.Event) error {

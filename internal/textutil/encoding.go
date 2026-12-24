@@ -4,7 +4,6 @@ package textutil
 import (
 	"bufio"
 	"io"
-	"regexp"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -210,10 +209,6 @@ func SanitizeTerminalMultiline(s string) string {
 	return termtext.SanitizeBlock(strings.ToValidUTF8(s, ""))
 }
 
-// importEscapes matches complete escape sequences. An unfinished one loses only
-// its introducer, so the text after it is kept.
-var importEscapes = regexp.MustCompile(`\x1b(?:\][^\x07\x18\x1a\x1b]*(?:\x07|\x1b\\)|[P_^X][^\x18\x1a\x1b]*\x1b\\|\[[0-?]*[ -/]*[@-~]|[#%()*+]?[0-~])`)
-
 // StripImportControls keeps Unicode formatting in archived text and match keys.
 func StripImportControls(s string) string {
 	return strings.Map(func(r rune) rune {
@@ -221,12 +216,7 @@ func StripImportControls(s string) string {
 			return -1
 		}
 		return r
-	}, importEscapes.ReplaceAllString(strings.ToValidUTF8(s, ""), ""))
-}
-
-// ImportLine flattens line breaks in imported names and diagnostics.
-func ImportLine(s string) string {
-	return strings.ReplaceAll(StripImportControls(strings.ReplaceAll(s, "\r", " ")), "\n", " ")
+	}, termtext.StripANSI(strings.ToValidUTF8(s, "")))
 }
 
 // RuneSlice returns s from rune startRune up to endRune, and false when that

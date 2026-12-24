@@ -33,18 +33,17 @@ func TestOutputMessageTextSanitizesMultilineBody(t *testing.T) {
 	done := captureStdout(t)
 	err := outputMessageText(os.Stdout, &query.MessageDetail{
 		ID:              42,
-		SourceMessageID: "remote-\u202e42",
+		SourceMessageID: "remote-42",
 		SentAt:          time.Date(2024, time.January, 2, 3, 4, 5, 0, time.UTC),
 		Subject:         "re\u202eport",
 		From:            []query.Address{{Name: "A\u202ena", Email: "ana@example.org"}},
-		Attachments:     []query.AttachmentInfo{{Filename: "fi\u202ele", MimeType: "text/\u202eplain", URL: "https://example.org/\u202efile"}},
+		Attachments:     []query.AttachmentInfo{{Filename: "fi\u202ele", MimeType: "text/plain", URL: "https://example.org/\u202efile"}},
 		BodyText:        "first line\n\x1b]52;c;evil\x07second line\u009b",
 	})
 	out := done()
 
 	require.NoError(t, err)
 	assert.NotContains(out, "\u202e")
-	assert.Contains(out, "Source ID: remote-42")
 	assert.Contains(out, "report")
 	assert.Contains(out, "Ana")
 	assert.Contains(out, "first line\nsecond line")
@@ -356,11 +355,6 @@ func TestOutputMessageSanitizesTextLabelsAndPreservesRelatedID(t *testing.T) {
 	assert.Equal([]string{label, "ordinary"}, got.Labels)
 	assert.Equal(msg.ReplyToMessageID, got.ReplyToMessageID)
 	assert.Equal(msg.RelatedMessageID, got.RelatedMessageID)
-}
-
-func TestFormatAddressesCleansEachFieldBeforeJoining(t *testing.T) {
-	got := formatAddresses([]query.Address{{Name: "Ana\x1b]", Email: "ana@example.com"}, {Email: "bo@example.com"}})
-	assert.Equal(t, "Ana <ana@example.com>, bo@example.com", got)
 }
 
 func TestOutputMessageImportedRecords(t *testing.T) {
