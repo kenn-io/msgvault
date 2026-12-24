@@ -14,7 +14,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/cenkalti/backoff/v7"
 	"github.com/doordash-oss/oapi-codegen-dd/v3/pkg/runtime"
@@ -1184,9 +1183,6 @@ func (c *Client) RenameCLICollection(
 	ctx context.Context,
 	req CLICollectionRenameRequest,
 ) (*CLICollectionMutationResult, error) {
-	if !utf8.ValidString(req.Name) || !utf8.ValidString(req.NewName) {
-		return nil, opserr.Invalid(errors.New("collection names must be valid UTF-8"))
-	}
 	resp, err := CLIResponse(c, func(client *apiclient.Client) (*generated.RenameCLICollectionResp, error) {
 		return client.RenameCLICollectionWithResponse(ctx, &generated.RenameCLICollectionRequestOptions{
 			Body: &generated.RenameCLICollectionBody{Name: req.Name, NewName: req.NewName},

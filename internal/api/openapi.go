@@ -526,8 +526,9 @@ import (
 // 5.134.0 preserves fractional seconds in message summaries and details.
 // 5.135.0 tells users how to grant missing provider consent for person briefs.
 // 5.136.0 accepts visual builds without upload consent only for the built-in model.
-// 5.137.0 adds PATCH /api/v1/cli/collections to rename a collection in place.
-const APISchemaVersion = "5.137.0"
+// 5.137.0 adds reply_to_message_id to single-message reads when the reply parent is visible to the caller.
+// 5.138.0 adds PATCH /api/v1/cli/collections to rename a collection in place.
+const APISchemaVersion = "5.138.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.
