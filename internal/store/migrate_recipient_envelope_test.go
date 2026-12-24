@@ -562,19 +562,12 @@ func TestIdentityRefreshSelectionsUseIndexes(t *testing.T) {
 		return strings.Join(steps, "\n")
 	}
 	assert.Contains(t, plan(fmt.Sprintf(identityEnvelopeSelection, "LOWER(?)"), int64(1), "alias@example.test"), "SEARCH mr USING INDEX idx_message_recipients_email_from")
-	normalizedPlan := plan(
-		`WITH requested(address) AS (VALUES (?),(?)),
-		envelope_matches(address, message_id) AS MATERIALIZED (
-			SELECT requested.address, mr.message_id
-			FROM requested JOIN message_recipients mr
-			ON `+senderRecipientAddress+`=requested.address
-			AND `+senderRecipientAddressPresent+`
-		)
-		SELECT * FROM envelope_matches`,
-		"first@example.test", "second@example.test",
-	)
-	assert.Contains(t, normalizedPlan, "SEARCH mr USING")
-	assert.Contains(t, normalizedPlan, "idx_message_recipients_normalized_email")
+	query, args := st.senderContactQuery([]string{"first@example.test", "second@example.test"}, nil, false, 0)
+	normalizedPlan := plan(query, args...)
+	// Missing addresses must not each trigger a full participant scan.
+	assert.NotRegexp(t, `CORRELATED SCALAR SUBQUERY [0-9]+\nSCAN p\b`, normalizedPlan)
+	// Both real history and draft-inclusive envelope use must probe the address index.
+	assert.Equal(t, 2, strings.Count(normalizedPlan, "SEARCH mr USING INDEX idx_message_recipients_normalized_email"), normalizedPlan)
 	source, err := st.GetOrCreateSource("gmail", "plan@example.test")
 	require.NoError(err)
 	conv, err := st.EnsureConversation(t.Context(), source.ID, "plan", "Plan")
@@ -602,4 +595,32 @@ func TestIdentityRefreshSelectionsUseIndexes(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestSenderContactSkipsUnrelatedHistory(t *testing.T) {
+	skipUnlessPostgresInternal(t)
+	st := newPGStoreInternal(t)
+	ctx := t.Context()
+	_, err := st.db.ExecContext(ctx, `INSERT INTO participants(email_address) VALUES ('unrelated@example.test')`)
+	require.NoError(t, err)
+
+	// The fallback must filter participants by address before probing their history.
+	query, args := st.senderContactQuery([]string{"absent@example.test"}, nil, false, 0)
+	rows, err := st.db.QueryContext(ctx, "EXPLAIN (ANALYZE, TIMING OFF) "+query, args...)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, rows.Close()) }()
+	var fallback, found bool
+	for rows.Next() {
+		var step string
+		require.NoError(t, rows.Scan(&step))
+		if strings.HasPrefix(step, "  CTE ") {
+			fallback = strings.TrimSpace(step) == "CTE participant_uses"
+		}
+		if fallback && strings.Contains(step, " on messages ") {
+			found = true
+			assert.Contains(t, step, "never executed")
+		}
+	}
+	require.NoError(t, rows.Err())
+	assert.True(t, found, "expected a participant history probe in the plan")
 }

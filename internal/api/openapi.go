@@ -532,7 +532,12 @@ import (
 // 5.140.0 requires calendar.event.read for delegated message and thread reads of calendar events.
 // 5.141.0 reports the agent tokens that an account merge ends.
 // 5.142.0 adds conversation_scope to Explore and saved views, with entry counts for each saved ID.
-const APISchemaVersion = "5.142.0"
+// 5.143.0 lists earlier raw versions of edited messages in message details.
+// 5.144.0 reports successful deletions in failed batches and allows cancelling them.
+// 5.145.0 rejects saved views when an account filter matches no existing source.
+// 5.146.0 adds PATCH /api/v1/cli/collections to rename a collection in place.
+// 5.147.0 adds group_by=conversation to CLI, metadata and body search.
+const APISchemaVersion = "5.147.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.

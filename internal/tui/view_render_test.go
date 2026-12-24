@@ -890,10 +890,15 @@ func TestBuildDetailLinesSanitizesMultilineBody(t *testing.T) {
 	assert := assert.New(t)
 	model := NewBuilder().WithSize(80, 24).Build()
 	model.messageDetail = &query.MessageDetail{
+		Subject:  "re\u202eport",
+		From:     []query.Address{{Name: "A\u202ena", Email: "ana@example.org"}},
 		BodyText: "first line\n\x1b]52;c;evil\x07second line\u009b",
 	}
 
 	output := strings.Join(model.buildDetailLines(), "\n")
+	assert.NotContains(output, "\u202e")
+	assert.Contains(output, "report")
+	assert.Contains(output, "Ana")
 	assert.Contains(output, "first line\nsecond line")
 	assert.NotContains(output, "\x1b")
 	assert.NotContains(output, "\x07")

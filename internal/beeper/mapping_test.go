@@ -41,6 +41,7 @@ func TestBodyText(t *testing.T) {
 		msg  wire.Message
 		want string
 	}{
+		{"preserve match text", wire.Message{Type: "TEXT", Text: "one\u200b\u200ftwo\r\n\x1b[31mthree"}, "one\u200b\u200ftwo\nthree"},
 		{"plain text", wire.Message{Type: "TEXT", Text: "hello"}, "hello"},
 		{"image placeholder", wire.Message{Type: typeImage}, "[image]"},
 		{"video placeholder", wire.Message{Type: "VIDEO"}, "[video]"},

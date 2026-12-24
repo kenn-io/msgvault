@@ -3768,6 +3768,10 @@ func (a *storeAPIAdapter) RemoveSourcesFromCollectionContext(
 	return a.store.RemoveSourcesFromCollectionContext(ctx, name, sourceIDs)
 }
 
+func (a *storeAPIAdapter) RenameCollectionContext(ctx context.Context, name, newName string) error {
+	return a.store.RenameCollectionContext(ctx, name, newName)
+}
+
 func (a *storeAPIAdapter) DeleteCollection(name string) error {
 	return a.store.DeleteCollection(name)
 }
