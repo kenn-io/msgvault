@@ -120,8 +120,9 @@ func writeSearchTable(out io.Writer, headers []string, rows [][]searchTableCell,
 			widths[2] = max(4, min(widths[2], 30, available-7))
 			widths[3] = max(7, min(widths[3], available-widths[2]))
 		} else {
-			widths[2] = max(4, min(widths[2], 20, available/4))
-			widths[3] = max(7, min(widths[3], available/3))
+			// The sender gets its width first, leaving 7 cells each for the rest.
+			widths[2] = max(4, min(widths[2], 20, available-14))
+			widths[3] = max(7, min(widths[3], available/3, available-widths[2]-7))
 			widths[snippetIndex] = max(7, min(widths[snippetIndex], available-widths[2]-widths[3]))
 		}
 	}

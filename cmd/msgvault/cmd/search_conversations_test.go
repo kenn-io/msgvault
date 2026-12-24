@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/query"
@@ -57,6 +58,17 @@ func TestConversationSearchTable(t *testing.T) {
 	assertTableColumn(t, lines[0], "MESSAGES", lines[3], "31337")
 	assertTableColumn(t, lines[0], "STATE", lines[3], "DRAFT,TRASH")
 	assert.True(t, strings.HasSuffix(out.String(), "\n\nShowing 2 conversations\n"), "%q", out.String())
+}
+
+func TestConversationSearchTableShowsATypicalAddress(t *testing.T) {
+	hit := conversationTestHits()[0]
+	hit.Participants = []string{"alexandra@example.io"}
+	var out bytes.Buffer
+	require.NoError(t, writeConversationSearchTableWidth(&out, []query.ConversationHit{hit}, 80))
+	lines := strings.Split(out.String(), "\n")
+	require.GreaterOrEqual(t, len(lines), 3)
+	assert.Contains(t, lines[2], "alexandra@example.io")
+	assert.LessOrEqual(t, ansi.StringWidth(lines[2]), 80, "%q", lines[2])
 }
 
 func TestConversationSearchTableWidthZeroKeepsCellsComplete(t *testing.T) {
