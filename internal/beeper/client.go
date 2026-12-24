@@ -174,9 +174,9 @@ func (c *Client) fetch(ctx context.Context, path string, maxBytes int64, asset b
 		resp, err := c.http.Do(req)
 		if err != nil {
 			if errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.Errno(10061)) {
-				err = fmt.Errorf("connect to Beeper Desktop at %s (is Beeper Desktop running?): %w", c.baseURL, err)
+				return nil, transportError{fmt.Errorf("connect to Beeper Desktop at %s (is Beeper Desktop running?): %w", c.baseURL, err)}
 			}
-			return nil, transportError{err}
+			return nil, err
 		}
 		if asset {
 			assetAttempts++

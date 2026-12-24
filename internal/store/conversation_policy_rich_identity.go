@@ -373,9 +373,6 @@ func conversationParticipantFastPathEligible(
 	input ConversationParticipantIdentity,
 	previousEmail, previousPhone, previousDisplayName string,
 ) (byPhone bool, ok bool) {
-	if input.RefreshDisplayName && input.DisplayName != "" && input.DisplayName != previousDisplayName {
-		return false, false
-	}
 	if input.Phone == "" && previousPhone != "" {
 		return true, true
 	}
@@ -397,14 +394,21 @@ func (s *Store) admittedConversationObservationsPresentTx(
 	ctx context.Context, tx *loggedTx, room, participantID int64, storedDisplayName string, input ConversationParticipantIdentity,
 ) (bool, error) {
 	needDisplayName := input.DisplayName != "" && strings.TrimSpace(storedDisplayName) == input.DisplayName
+	checkRename := input.RefreshDisplayName && !needDisplayName && !beeperPlaceholder(input.DisplayName)
 	email := cmp.Or(input.Email, input.UnverifiedEmail)
-	if email == "" && input.Phone == "" && input.IdentifierType == sourceTypeBeeper && !needDisplayName {
+	if !checkRename && email == "" && input.Phone == "" && input.IdentifierType == sourceTypeBeeper && !needDisplayName {
 		return true, nil
 	}
 	var sourceID int64
 	var sourceType string
 	if err := tx.QueryRowContext(ctx, `SELECT c.source_id,src.source_type FROM conversations c JOIN sources src ON src.id=c.source_id WHERE c.id=?`, room).Scan(&sourceID, &sourceType); err != nil {
 		return false, err
+	}
+	if checkRename && sourceType == sourceTypeBeeper {
+		rename, err := canRefreshBeeperNameTx(ctx, tx, participantID, sourceID, room, strings.TrimSpace(storedDisplayName))
+		if err != nil || rename {
+			return false, err
+		}
 	}
 	hasEdge := func(obsID int64) (bool, error) {
 		var ok bool
@@ -514,16 +518,9 @@ func (s *Store) refreshBeeperNameTx(ctx context.Context, tx *loggedTx, participa
 	if current == name {
 		return nil
 	}
-	if current != "" {
-		var ours, external bool
-		err := tx.QueryRowContext(ctx, `SELECT COUNT(CASE WHEN o.source_id=? AND oc.conversation_id=? THEN 1 END)>0,
-            COUNT(CASE WHEN s.source_type IS NULL OR s.source_type<>? THEN 1 END)>0
-            FROM participant_contact_observations o LEFT JOIN sources s ON s.id=o.source_id
-            LEFT JOIN participant_contact_observation_conversations oc ON oc.observation_id=o.id
-            WHERE o.participant_id=? AND o.address_kind=? AND o.original_value=?`, sourceID, room, sourceTypeBeeper, participantID, ContactAddressDisplayName, current).Scan(&ours, &external)
-		if err != nil || external || (!ours && !beeperPlaceholder(current)) {
-			return err
-		}
+	rename, err := canRefreshBeeperNameTx(ctx, tx, participantID, sourceID, room, current)
+	if err != nil || !rename {
+		return err
 	}
 	result, err := tx.ExecContext(ctx, "UPDATE participants SET display_name=? WHERE id=? AND COALESCE(display_name,'')=?", name, participantID, old)
 	if err != nil {
@@ -534,4 +531,17 @@ func (s *Store) refreshBeeperNameTx(ctx context.Context, tx *loggedTx, participa
 		return err
 	}
 	return s.invalidateParticipantPersonEnrichmentTx(ctx, tx, participantID)
+}
+
+func canRefreshBeeperNameTx(ctx context.Context, tx *loggedTx, participantID, sourceID, room int64, current string) (bool, error) {
+	if current == "" {
+		return true, nil
+	}
+	var ours, external bool
+	err := tx.QueryRowContext(ctx, `SELECT COUNT(CASE WHEN o.source_id=? AND oc.conversation_id=? THEN 1 END)>0,
+            COUNT(CASE WHEN s.source_type IS NULL OR s.source_type<>? THEN 1 END)>0
+            FROM participant_contact_observations o LEFT JOIN sources s ON s.id=o.source_id
+            LEFT JOIN participant_contact_observation_conversations oc ON oc.observation_id=o.id
+            WHERE o.participant_id=? AND o.address_kind=? AND o.original_value=?`, sourceID, room, sourceTypeBeeper, participantID, ContactAddressDisplayName, current).Scan(&ours, &external)
+	return !external && (ours || beeperPlaceholder(current)), err
 }

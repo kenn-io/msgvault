@@ -662,6 +662,15 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 		finalizeCtx, cancel = opts.finalizeContext(ctx)
 		defer cancel()
 	}
+	// A message can leave a previous merge container that Beeper no longer lists.
+	for _, chat := range state.Chats {
+		if chat != nil && chat.Merged {
+			if err = imp.store.RecomputeConversationStatsContext(finalizeCtx, src.ID); err != nil {
+				return sum, err
+			}
+			break
+		}
+	}
 	// Mid-run checkpoints are throttled, so persist the final counters before completing.
 	if err = imp.checkpointNowContext(finalizeCtx, syncID, state, sum); err != nil {
 		return sum, err
@@ -985,18 +994,6 @@ func (imp *Importer) syncChat(ctx context.Context, syncID, sourceID int64, ch *C
 		statsCtx, cancel := opts.conversationStatsContext(ctx)
 		defer cancel()
 		statsErr := imp.store.RecomputeConversationStatsForConversationContext(statsCtx, convID)
-		if ch.Merge != nil {
-			for _, id := range ch.Merge.ChatIDs {
-				if statsErr != nil {
-					break
-				}
-				memberID, found, lookupErr := imp.store.LookupConversationIDContext(statsCtx, sourceID, id)
-				statsErr = lookupErr
-				if found && statsErr == nil && memberID != convID {
-					statsErr = imp.store.RecomputeConversationStatsForConversationContext(statsCtx, memberID)
-				}
-			}
-		}
 		statsRefreshed := statsErr == nil
 		statsErr = opts.budgetError(ctx, statsErr)
 		if opts.stopRequested() {

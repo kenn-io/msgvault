@@ -373,7 +373,9 @@ func TestFullImportRecoversUnreadableProgressAndVerifiesArchive(t *testing.T) {
 }
 
 func TestUnverifiedEmptySourceKeepsMarker(t *testing.T) {
-	imp, st, done := newTestImporter(t, newFakeBeeper(t))
+	f := newFakeBeeper(t)
+	f.addAccount(map[string]any{"accountID": "empty", "network": "Signal"})
+	imp, st, done := newTestImporter(t, f)
 	defer done()
 	src, err := st.GetOrCreateSource("beeper", "empty")
 	require.NoError(t, err)
@@ -383,4 +385,21 @@ func TestUnverifiedEmptySourceKeepsMarker(t *testing.T) {
 	_, marked, err := st.GetArchiveMarker(t.Context(), key)
 	require.NoError(t, err)
 	require.True(t, marked)
+}
+
+func TestDisconnectedEmptyChat(t *testing.T) {
+	f := newFakeBeeper(t)
+	chat := e2eChat()
+	chat.Msgs = nil
+	f.addChat(chat)
+	imp, _, done := newTestImporter(t, f)
+	defer done()
+	opts := ImportOptions{AccountID: "signal"}
+	_, err := imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	f.mu.Lock()
+	f.chats = nil
+	f.mu.Unlock()
+	_, err = imp.Import(t.Context(), opts)
+	require.ErrorIs(t, err, ErrAccountNotConnected)
 }

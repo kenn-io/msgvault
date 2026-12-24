@@ -145,8 +145,7 @@ func hasSavedSyncPositions(state *SyncState) bool {
 // anchor probe survives (and the fallback when none was armed): a match means
 // the losses were ordinary churn; different content or nothing resolving
 // means the installation was rebuilt and stored cursors must not be trusted.
-// A no-op for accounts with nothing archived yet and no lost verification
-// evidence.
+// With no history, check that the account is still connected.
 func (imp *Importer) verifyArchivedSample(ctx context.Context, sourceID int64, accountID string, state *SyncState, hadAnchors bool, lookupErr *error) (bool, error) {
 	refs, err := imp.store.ListRecentMessagesForSource(ctx, sourceID, 5)
 	if err != nil {
@@ -167,7 +166,6 @@ func (imp *Importer) verifyArchivedSample(ctx context.Context, sourceID int64, a
 					ErrNeedsReanchor, reanchorGuidance(accountID))
 			}
 		}
-		return false, nil // nothing archived yet, nothing to corrupt
 	}
 	for _, ref := range refs {
 		m, err := imp.client.GetMessage(ctx, ref.ChatID, ref.SourceMessageID)
@@ -207,6 +205,9 @@ func (imp *Importer) verifyArchivedSample(ctx context.Context, sourceID int64, a
 		}
 	} else if err != nil {
 		return false, err
+	}
+	if len(refs) == 0 {
+		return false, nil
 	}
 	return false, fmt.Errorf("%w (Beeper Desktop reinstall or re-index?): no anchor and none of the %d most recently archived messages resolve at the source; %s",
 		ErrNeedsReanchor, len(refs), reanchorGuidance(accountID))

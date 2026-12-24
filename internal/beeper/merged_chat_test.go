@@ -702,7 +702,18 @@ func TestMergedMemberStaysEmpty(t *testing.T) {
 	old.SearchAccountID = "hidden"
 	old.MergedIntoChatID = merged.ID
 	f.addChat(&merged)
-	for _, mode := range []string{"merge", "daily", "full"} {
+	counts := map[string]int{old.ID: 0, merged.ID: 2}
+	for _, mode := range []string{"merge", "daily", "full", "remerge"} {
+		if mode == "remerge" {
+			next := merged
+			next.ID = "!next:example.test"
+			next.LastActivity = time.Now().UTC()
+			merged.SearchAccountID = "hidden"
+			merged.MergedIntoChatID = next.ID
+			old.MergedIntoChatID = next.ID
+			f.addChat(&next)
+			counts[merged.ID], counts[next.ID] = 0, 2
+		}
 		if mode == "daily" {
 			state, err := imp.loadResumeState(ctx, sum.SourceID, false)
 			require.NoError(t, err)
@@ -715,7 +726,7 @@ func TestMergedMemberStaysEmpty(t *testing.T) {
 		opts.Full = mode == "full"
 		_, err = imp.Import(ctx, opts)
 		require.NoError(t, err)
-		for id, want := range map[string]int{old.ID: 0, merged.ID: 2} {
+		for id, want := range counts {
 			var count, actual int
 			require.NoError(t, st.DB().QueryRowContext(ctx, st.Rebind("SELECT message_count,(SELECT COUNT(*) FROM messages WHERE conversation_id=c.id) FROM conversations c WHERE source_conversation_id=?"), id).Scan(&count, &actual))
 			assert.Equal(t, want, count, mode)
