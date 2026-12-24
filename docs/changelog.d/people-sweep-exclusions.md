@@ -1,5 +1,5 @@
 ### Bug fixes
 
-- People sweeps and briefs now exclude drafts, unsent chats, hidden-text
-  messages, list mail, and mail from no-reply addresses. The next sweep
-  rechecks existing facts and briefs for each tracked person.
+- People sweeps and briefs now skip drafts, unsent chats, hidden-text
+  messages, list mail, and no-reply mail. Sweeps recheck existing facts and
+  briefs after new activity or, by default, every 24 hours.

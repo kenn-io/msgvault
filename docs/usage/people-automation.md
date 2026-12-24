@@ -15,10 +15,10 @@ They skip email from addresses whose local part (before `@`) matches
 `exclude_address_patterns` in `[people.tiers]`. The defaults include
 `noreply`, `no-reply`, `notifications`, and `newsletter`.
 
-At each person's next sweep, msgvault rechecks the messages cited by existing
-facts and briefs. Excluded messages stop supporting facts. A brief that cites
-one is retired and can be rebuilt from eligible messages. A draft you later
-send can count again when a full-history sweep reaches it.
+Sweeps recheck messages cited by a person's facts and briefs. One is due after
+new activity, when a brief is due, or every `backstop_interval` (default 24
+hours). Excluded messages stop supporting facts. A brief citing one is retired
+and can be rebuilt. A draft can count again once sent.
 
 An owner assistant can inspect and run sweeps using the [MCP guide](chat.md#people-sweep).
 
