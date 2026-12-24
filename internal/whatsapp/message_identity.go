@@ -2,6 +2,8 @@ package whatsapp
 
 import (
 	"database/sql"
+	"slices"
+	"strconv"
 	"time"
 
 	"go.kenn.io/msgvault/internal/store"
@@ -34,10 +36,33 @@ func storedIdentity(id int64, message *store.Message) store.StoredMessage {
 }
 
 // ReusedMessageID returns the archive ID of a message whose own ID belongs to
-// another one.
-func ReusedMessageID(id, chat, sender string, fromMe bool) string {
-	if fromMe {
-		sender = "me"
+// another one. The time of a message is the same in every import.
+func ReusedMessageID(id string, sentAt time.Time) string {
+	return id + "@" + strconv.FormatInt(sentAt.Unix(), 10)
+}
+
+// sharedIDs has the messages that use the same ID, by that ID.
+type sharedIDs map[string][]store.StoredMessage
+
+func (s sharedIDs) add(id string, messages ...store.StoredMessage) {
+	for _, message := range messages {
+		if !slices.ContainsFunc(s[id], func(m store.StoredMessage) bool { return m.ID == message.ID }) {
+			s[id] = append(s[id], message)
+		}
 	}
-	return id + "@" + chat + "/" + sender
+}
+
+// target returns the message that a reply in the conversation quotes. It is 0 if
+// that is not certain. ok is false if only one message has the ID.
+func (s sharedIDs) target(id string, conversationID int64) (messageID int64, ok bool) {
+	for _, message := range s[id] {
+		if message.ConversationID != conversationID {
+			continue
+		}
+		if messageID != 0 {
+			return 0, true
+		}
+		messageID = message.ID
+	}
+	return messageID, len(s[id]) > 0
 }

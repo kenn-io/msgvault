@@ -31,6 +31,8 @@ func TestWhatsAppBridgeKeepsMessageWhoseIDIsUsedAgain(t *testing.T) {
 	events := map[string]string{
 		"$first":   `{"type":"m.room.message","event_id":"$first","sender":"@a:example.org","content":{"msgtype":"m.text","body":"from Alice"}}`,
 		"$second":  `{"type":"m.room.message","event_id":"$second","sender":"@b:example.org","content":{"msgtype":"m.text","body":"from Bob"}}`,
+		"$old":     `{"type":"m.room.message","event_id":"$old","sender":"@b:example.org","content":{"msgtype":"m.text","body":"old from Bob"}}`,
+		"$reply":   `{"type":"m.room.message","event_id":"$reply","sender":"@b:example.org","content":{"msgtype":"m.text","body":"reply","m.relates_to":{"m.in_reply_to":{"event_id":"$second"}}}}`,
 		"redacted": `{"type":"m.room.message","event_id":"$second","sender":"@b:example.org","unsigned":{"redacted_because":{"event_id":"$redact","type":"m.room.redaction"}},"content":{}}`,
 	}
 	var redacted atomic.Bool
@@ -49,9 +51,9 @@ func TestWhatsAppBridgeKeepsMessageWhoseIDIsUsedAgain(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = bridge.Close() }()
 	st := testutil.NewTestStore(t)
-	run := func() *WhatsAppBridgeSummary {
+	run := func(full bool) *WhatsAppBridgeSummary {
 		t.Helper()
-		sum, err := ImportWhatsAppBridge(t.Context(), st, &Runtime{Client: client}, bridge, WhatsAppBridgeOptions{UserID: me, Full: true})
+		sum, err := ImportWhatsAppBridge(t.Context(), st, &Runtime{Client: client}, bridge, WhatsAppBridgeOptions{UserID: me, Full: full})
 		require.NoError(t, err)
 		return sum
 	}
@@ -72,13 +74,23 @@ func TestWhatsAppBridgeKeepsMessageWhoseIDIsUsedAgain(t *testing.T) {
 		return texts
 	}
 
-	run()
+	run(true)
 	f.message(t, bob, "33600000001", bob, "WA-SAME", "$second", time.Now().Add(-time.Hour), 0)
-	assert.Equal(t, int64(1), run().MessagesAdded)
-	assert.Zero(t, run().MessagesAdded)
-	assert.Equal(t, map[string]bool{"from Alice": false, "from Bob": false}, archived())
+	f.message(t, bob, "33600000001", bob, "WA-REPLY", "$reply", time.Now().Add(-time.Minute), 0)
+	assert.Equal(t, int64(2), run(true).MessagesAdded)
+	assert.Zero(t, run(true).MessagesAdded)
+	assert.Equal(t, map[string]bool{"from Alice": false, "from Bob": false, "reply": false}, archived())
+	var quoted string
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT b.body_text FROM messages m
+		JOIN message_bodies b ON b.message_id = m.reply_to_message_id`).Scan(&quoted))
+	assert.Equal(t, "from Bob", quoted)
+
+	// The bridge finds an old message later, and another one has its ID.
+	f.message(t, bob, "33600000001", bob, "WA-SAME", "$old", time.Now().Add(-90*24*time.Hour), 0)
+	assert.Equal(t, int64(1), run(false).MessagesAdded)
+	assert.Zero(t, run(false).MessagesAdded)
 
 	redacted.Store(true)
-	run()
-	assert.Equal(t, map[string]bool{"from Alice": false, "from Bob": true}, archived())
+	run(true)
+	assert.Equal(t, map[string]bool{"from Alice": false, "from Bob": true, "reply": false, "old from Bob": false}, archived())
 }

@@ -61,10 +61,11 @@ func appleQuotedStanza(metadata []byte) string {
 }
 
 type appleReply struct {
-	messageID int64
-	chatRowID int64
-	targetID  int64
-	stanzaID  string
+	messageID      int64
+	conversationID int64
+	chatRowID      int64
+	targetID       int64
+	stanzaID       string
 }
 
 // appendAppleReplies uses archived targets from the current batch first.
@@ -82,7 +83,7 @@ func appendAppleReplies(
 		if archived.ReplyToMessageID.Valid {
 			continue
 		}
-		reply := appleReply{messageID: archived.ID, chatRowID: message.ChatRowID, stanzaID: quoted}
+		reply := appleReply{messageID: archived.ID, conversationID: archived.ConversationID, chatRowID: message.ChatRowID, stanzaID: quoted}
 		if target := stored[quoted]; target.Raw != nil {
 			reply.targetID = target.ID
 		}
@@ -93,7 +94,7 @@ func appendAppleReplies(
 
 // linkAppleReplies returns the chat rows that still have unresolved replies.
 func (imp *Importer) linkAppleReplies(
-	ctx context.Context, sourceID int64, replies []appleReply,
+	ctx context.Context, sourceID int64, replies []appleReply, shared sharedIDs,
 ) (map[int64]struct{}, error) {
 	var pending []string
 	for _, reply := range replies {
@@ -108,6 +109,12 @@ func (imp *Importer) linkAppleReplies(
 	unresolvedChats := make(map[int64]struct{})
 	for _, reply := range replies {
 		targetID := reply.targetID
+		if quoted, ok := shared.target(reply.stanzaID, reply.conversationID); ok {
+			if quoted == 0 {
+				continue
+			}
+			targetID = quoted
+		}
 		if targetID == 0 {
 			target := targets[reply.stanzaID]
 			// A same-source message imported from Android does not establish

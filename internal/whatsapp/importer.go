@@ -123,6 +123,7 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 	// Scoped per chat to bound memory; cross-chat quotes won't thread
 	// but that's rare and the quoted text is still in the message body.
 	keyIDToMsgID := make(map[string]int64)
+	shared := make(sharedIDs)
 
 	totalLimit := opts.Limit
 	totalAdded := int64(0)
@@ -326,10 +327,10 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 
 				// Build and upsert the message.
 				msg := mapMessage(waMsg, mediaMap[waMsg.RowID].MediaCaption, conversationID, source.ID, senderID)
-				reused := false
-				if existing, exists := stored[waMsg.KeyID]; exists && !SameMessage(existing, &msg) {
-					reused = true
-					msg.SourceMessageID = ReusedMessageID(waMsg.KeyID, sourceConvID, waMsg.SenderUser.String+"@"+waMsg.SenderServer.String, msg.IsFromMe)
+				owner, exists := stored[waMsg.KeyID]
+				reused := exists && !SameMessage(owner, &msg)
+				if reused {
+					msg.SourceMessageID = ReusedMessageID(waMsg.KeyID, msg.SentAt.Time)
 				}
 				messageID, err := imp.store.UpsertMessageContext(ctx, &msg)
 				if err != nil {
@@ -339,7 +340,9 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 				}
 
 				// Track for reply threading.
-				if !reused {
+				if reused {
+					shared.add(waMsg.KeyID, owner, storedIdentity(messageID, &msg))
+				} else {
 					stored[waMsg.KeyID] = storedIdentity(messageID, &msg)
 					keyIDToMsgID[waMsg.KeyID] = messageID
 				}
@@ -465,11 +468,17 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 
 				// Handle quoted/reply messages.
 				if quoted, ok := quotedMap[waMsg.RowID]; ok {
-					if replyToMsgID, found := keyIDToMsgID[quoted.QuotedKeyID]; found {
+					replyToMsgID, found := shared.target(quoted.QuotedKeyID, conversationID)
+					if !found {
+						replyToMsgID, found = keyIDToMsgID[quoted.QuotedKeyID]
+					}
+					if found && replyToMsgID != 0 {
 						if err := imp.setReplyTo(ctx, messageID, replyToMsgID); err != nil {
 							syncErr = err
 							return nil, fmt.Errorf("link reply: %w", err)
 						}
+					} else if found {
+						// Two messages have this ID, so the quoted one is not certain.
 					} else if dbMsgID, lookupErr := imp.lookupMessageByKeyID(ctx, source.ID, quoted.QuotedKeyID); lookupErr == nil && dbMsgID > 0 {
 						// Found in DB from a previous import run or another chat.
 						if err := imp.setReplyTo(ctx, messageID, dbMsgID); err != nil {

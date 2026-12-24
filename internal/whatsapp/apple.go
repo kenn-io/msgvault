@@ -248,6 +248,7 @@ func (imp *Importer) importApple(
 	var totalAdded int64
 	pendingPushNames := make(map[string]string)
 	var replies []appleReply
+	shared := make(sharedIDs)
 
 	for _, chat := range chats {
 		if err := ctx.Err(); err != nil {
@@ -442,13 +443,18 @@ func (imp *Importer) importApple(
 				}
 				existing, exists := stored[sourceMessage.StanzaID]
 				if exists && !SameMessage(existing, &message) {
-					message.SourceMessageID = ReusedMessageID(sourceMessage.StanzaID, chat.RawJID, sourceMessage.GroupMemberJID, message.IsFromMe)
+					owner := existing
+					message.SourceMessageID = ReusedMessageID(sourceMessage.StanzaID, message.SentAt.Time)
 					own, err := imp.store.StoredMessagesContext(ctx, source.ID, appleRawFormat, []string{message.SourceMessageID})
 					if err != nil {
 						return summary, fmt.Errorf("load stored Apple message: %w", err)
 					}
 					existing, exists = own[message.SourceMessageID]
 					stored[message.SourceMessageID] = existing
+					shared.add(sourceMessage.StanzaID, owner)
+					if exists {
+						shared.add(sourceMessage.StanzaID, existing)
+					}
 					if sourceMessage.QuotedStanzaID != "" {
 						quotedMessages[len(quotedMessages)-1].reusedID = message.SourceMessageID
 					}
@@ -472,6 +478,9 @@ func (imp *Importer) importApple(
 				saved := storedIdentity(messageID, &message)
 				saved.Raw, saved.ReplyToMessageID = rawJSON, existing.ReplyToMessageID
 				stored[message.SourceMessageID] = saved
+				if message.SourceMessageID != sourceMessage.StanzaID {
+					shared.add(sourceMessage.StanzaID, saved)
+				}
 				if exists {
 					summary.MessagesUpdated++
 				} else {
@@ -509,7 +518,7 @@ func (imp *Importer) importApple(
 		}
 		imp.progress.OnChatComplete(canonicalChatJID, chatAdded)
 	}
-	unresolvedChats, err := imp.linkAppleReplies(ctx, source.ID, replies)
+	unresolvedChats, err := imp.linkAppleReplies(ctx, source.ID, replies, shared)
 	if err != nil {
 		return summary, err
 	}
