@@ -2444,7 +2444,7 @@ func newServeMCPEventsService(cfg *config.Config, st mcpevents.Store, idleTracke
 type storeAPIAdapter struct {
 	operationGate             api.OperationGate
 	embeddingsOptimizeMu      stdsync.Mutex
-	embeddingsBuildMu         stdsync.Mutex
+	embeddingsBuildRunning    atomic.Bool
 	embeddingsScheduler       *scheduler.Scheduler
 	store                     *store.Store
 	config                    *config.Config
