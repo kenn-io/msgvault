@@ -81,6 +81,7 @@ type APIMessage struct {
 
 	ImportedRecords  []mailrecords.ImportedRecord
 	LinkedMessageIDs []int64
+	RawVersions      []MessageRawVersion
 
 	SenderAuth           *senderauth.Verdict
 	ReplyToMessageID     *int64
@@ -473,6 +474,11 @@ func (s *Store) GetMessageContext(ctx context.Context, id int64) (*APIMessage, e
 	}
 	m.Headers = make(map[string]string)
 
+	// Read history last so an edit observed in the body includes its predecessor.
+	m.RawVersions, err = MessageRawVersionsContext(ctx, ReadDBContext(ctx, s.DB()), s.Rebind, m.ID)
+	if err != nil {
+		return nil, err
+	}
 	return &m, nil
 }
 

@@ -39,7 +39,7 @@ func explainPersonTierDefinition() toolDefinition {
 	d := readDefinition(ToolExplainPersonTier,
 		"Show every count behind one durable person's tier against its configured threshold, including people in tier 3 and the exclusion that "+
 			"forced tier 3, if any. "+personTierHandling,
-		closedObject(map[string]*jsonschema.Schema{toolArgPersonID: safeIDSchema("Durable person ID")}, toolArgPersonID),
+		closedObject(map[string]*jsonschema.Schema{contract.ArgPersonID: safeIDSchema("Durable person ID")}, contract.ArgPersonID),
 		outputSchemaFor[generated.PersonTierExplanation](),
 		(*handlers).explainPersonTier,
 	)
@@ -59,7 +59,7 @@ func (h *handlers) previewPersonTiers(ctx context.Context, _ contract.Request) (
 }
 
 func (h *handlers) explainPersonTier(ctx context.Context, req contract.Request) (*contract.Result, error) {
-	personID, err := requiredPeopleID(req.GetArguments(), toolArgPersonID)
+	personID, err := requiredPeopleID(req.GetArguments(), contract.ArgPersonID)
 	if err != nil {
 		return contract.ErrorResult(err.Error()), nil
 	}

@@ -68,7 +68,9 @@ import (
 // Version 48 re-reads mail records for Gmail's hotel and invoice field names.
 // Version 49 stores the domains of a very large conversation once instead of per
 // message.
-const CacheSchemaVersion = 49
+// Version 50 rebuilds mail records with linked JSON-LD fields.
+// Version 51 stores both directions of each chat in relationship contributions.
+const CacheSchemaVersion = 51
 
 // CacheSyncState is the commit marker written after a complete analytics
 // cache publication. SQLite remains authoritative; these watermarks only

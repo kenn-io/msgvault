@@ -17,7 +17,7 @@ type PersonRecordChunk struct {
 	DataBase64 *string `json:"data_base64,omitzero"`
 }
 
-func personRecordChunk(chunk byteChunk) PersonRecordChunk {
+func personRecordChunk(chunk download.Chunk) PersonRecordChunk {
 	return PersonRecordChunk{Offset: &chunk.Offset, Length: &chunk.Length, Size: &chunk.Size, SHA256: &chunk.SHA256, Complete: &chunk.Complete, DataBase64: &chunk.DataBase64}
 }
 
@@ -28,7 +28,7 @@ type StructuredPersonRecord struct {
 	Profile *generated.StructuredPersonProfile `json:"profile,omitzero"`
 }
 type PersonMediaContent struct {
-	byteChunk
+	download.Chunk
 
 	MediaType string `json:"media_type"`
 }
@@ -55,12 +55,12 @@ func personRecordDefinitions() []operationalDefinition {
 			err := json.Unmarshal(s.Data, &profile)
 			return StructuredPersonRecord{ETag: s.ETag, Profile: &profile}, err
 		},
-		chunk: func(s *download.Snapshot, c byteChunk) any {
+		chunk: func(s *download.Snapshot, c download.Chunk) any {
 			return StructuredPersonRecord{ETag: s.ETag, PersonRecordChunk: personRecordChunk(c)}
 		},
 	}
-	definitions[2].chunked = &chunkedOperation{chunk: func(s *download.Snapshot, c byteChunk) any {
-		return PersonMediaContent{byteChunk: c, MediaType: s.MediaType}
+	definitions[2].chunked = &chunkedOperation{chunk: func(s *download.Snapshot, c download.Chunk) any {
+		return PersonMediaContent{Chunk: c, MediaType: s.MediaType}
 	}}
 	return definitions
 }

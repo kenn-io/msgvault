@@ -46,7 +46,7 @@ func (h *handlers) updateMessageTags(ctx context.Context, req contract.Request) 
 }
 func (h *handlers) messageTagsCall(ctx context.Context, req contract.Request, write bool) (*contract.Result, error) {
 	args := req.GetArguments()
-	id, err := getIDArg(args, "message_id")
+	id, err := contract.GetIDArg(args, "message_id")
 	if err != nil {
 		return contract.ErrorResult(err.Error()), nil
 	}

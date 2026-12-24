@@ -2,90 +2,16 @@ package mcp
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"math"
-	"strings"
 	"time"
 
-	"go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/mcp/contract"
 	"go.kenn.io/msgvault/internal/mcp/download"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
 )
-
-// Chunk bounds. Each result carries its JSON as both text and structured
-// content, so a 1 MiB chunk is about 2.8 MB on the wire; gateway sandboxes
-// abort on much larger strings.
-const (
-	defaultChunkBytes = 1 << 20
-	maxChunkBytes     = 4 << 20
-)
-
-// byteChunk is one verified slice of a larger object. The field names
-// match the chunk contract other archive bridges use, so one client can
-// download from any of them: fetch from offset 0 until complete, then
-// check the concatenation against size and sha256.
-type byteChunk struct {
-	Offset     int64  `json:"offset"`
-	Length     int64  `json:"length"`
-	Size       int64  `json:"size"`
-	SHA256     string `json:"sha256"`
-	Complete   bool   `json:"complete"`
-	DataBase64 string `json:"data_base64"`
-}
-
-// chunkArgs reads the optional offset, length, and sha256 arguments.
-// present reports whether the caller supplied any of them.
-func chunkArgs(args map[string]any) (req download.Request, present bool, err error) {
-	req.Length = defaultChunkBytes
-	if raw, ok := args[toolArgOffset]; ok {
-		present = true
-		v, isNumber := raw.(float64)
-		if !isNumber || v != math.Trunc(v) || v < 0 || v > maxJSONSafeInteger {
-			return req, present, errors.New("offset must be a non-negative integer")
-		}
-		req.Offset = int64(v)
-	}
-	if raw, ok := args[toolArgLength]; ok {
-		present = true
-		v, isNumber := raw.(float64)
-		if !isNumber || v != math.Trunc(v) || v < 1 || v > maxChunkBytes {
-			return req, present, fmt.Errorf("length must be between 1 and %d", maxChunkBytes)
-		}
-		req.Length = int64(v)
-	}
-	if raw, ok := args["sha256"]; ok {
-		present = true
-		value, ok := raw.(string)
-		if !ok || export.ValidateContentHash(value) != nil {
-			return req, present, errors.New("sha256 must be a 64-character hexadecimal digest")
-		}
-		req.Digest = strings.ToLower(value)
-	}
-	if req.Offset > 0 && req.Digest == "" {
-		return req, present, errors.New("sha256 from the first chunk is required when offset is greater than zero")
-	}
-	return req, present, nil
-}
-
-func sliceChunk(data []byte, digest string, req download.Request) (byteChunk, error) {
-	size := int64(len(data))
-	if req.Offset > size {
-		return byteChunk{}, fmt.Errorf("offset %d is past the end (size %d)", req.Offset, size)
-	}
-	end := min(req.Offset+req.Length, size)
-	return byteChunk{
-		Offset:     req.Offset,
-		Length:     end - req.Offset,
-		Size:       size,
-		SHA256:     digest,
-		Complete:   end == size,
-		DataBase64: base64.StdEncoding.EncodeToString(data[req.Offset:end]),
-	}, nil
-}
 
 type exportEMLResponse struct {
 	MessageID            int64      `json:"message_id"`
@@ -115,10 +41,10 @@ func (h *handlers) originalMessageReader() (query.OriginalMessageReader, *contra
 // messageRefArgs reads exactly one of id or source_message_id, plus account.
 func messageRefArgs(args map[string]any) (query.MessageRef, error) {
 	var ref query.MessageRef
-	ref.Account, _ = args[toolArgAccount].(string)
-	ref.SourceMessageID, _ = args[toolArgSourceMsgID].(string)
+	ref.Account, _ = args[contract.ArgAccount].(string)
+	ref.SourceMessageID, _ = args[contract.ArgSourceMsgID].(string)
 	if _, ok := args["id"]; ok {
-		id, err := getIDArg(args, "id")
+		id, err := contract.GetIDArg(args, "id")
 		if err != nil {
 			return ref, err
 		}
@@ -140,7 +66,7 @@ func (h *handlers) exportEML(ctx context.Context, req contract.Request) (*contra
 	if (ref.ID == 0) == (ref.SourceMessageID == "") {
 		return contract.ErrorResult(query.ErrInvalidMessageRef.Error()), nil
 	}
-	chunkReq, _, err := chunkArgs(args)
+	chunkReq, _, err := download.ParseArgs(args)
 	if err != nil {
 		return contract.ErrorResult(err.Error()), nil
 	}
@@ -154,7 +80,7 @@ func (h *handlers) exportEML(ctx context.Context, req contract.Request) (*contra
 	if err != nil {
 		return originalExportError("read original message", err)
 	}
-	chunk, err := sliceChunk(snapshot.Data, snapshot.Digest, chunkReq)
+	chunk, err := download.Slice(snapshot.Data, snapshot.Digest, chunkReq)
 	if err != nil {
 		return contract.ErrorResult(err.Error()), nil
 	}
@@ -211,7 +137,7 @@ func (h *handlers) listThread(ctx context.Context, req contract.Request) (*contr
 		return contract.ErrorResult(err.Error()), nil
 	}
 	q := query.ThreadQuery{MessageRef: ref, Limit: query.ThreadDefaultLimit}
-	q.ThreadID, _ = args[toolArgThreadID].(string)
+	q.ThreadID, _ = args[contract.ArgThreadID].(string)
 	anchors := 0
 	for _, set := range []bool{ref.ID != 0, ref.SourceMessageID != "", q.ThreadID != ""} {
 		if set {
@@ -221,14 +147,14 @@ func (h *handlers) listThread(ctx context.Context, req contract.Request) (*contr
 	if anchors != 1 {
 		return contract.ErrorResult("provide exactly one of id, source_message_id, or thread_id"), nil
 	}
-	if raw, ok := args[toolArgLimit]; ok {
+	if raw, ok := args[contract.ArgLimit]; ok {
 		v, isNumber := raw.(float64)
 		if !isNumber || v != math.Trunc(v) || v < 1 || v > query.ThreadMaxLimit {
 			return contract.ErrorResult(fmt.Sprintf("limit must be between 1 and %d", query.ThreadMaxLimit)), nil
 		}
 		q.Limit = int(v)
 	}
-	if raw, ok := args[toolArgOffset]; ok {
+	if raw, ok := args[contract.ArgOffset]; ok {
 		v, isNumber := raw.(float64)
 		if !isNumber || v != math.Trunc(v) || v < 0 || v > math.MaxInt32 {
 			return contract.ErrorResult("offset must be a non-negative integer"), nil

@@ -25,7 +25,7 @@ func getEmailFamilyDefinition() toolDefinition {
 }
 
 func (h *handlers) getEmailFamily(ctx context.Context, req contract.Request) (*contract.Result, error) {
-	id, err := positiveInt64Arg(req.GetArguments(), "message_id")
+	id, err := contract.PositiveInt64Arg(req.GetArguments(), "message_id")
 	if err != nil {
 		return contract.ErrorResult(err.Error()), nil
 	}

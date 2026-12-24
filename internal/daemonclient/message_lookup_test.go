@@ -11,6 +11,7 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/querytest"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
@@ -85,4 +86,21 @@ func newMessageClient(t *testing.T, st api.MessageStore, engine query.Engine) *d
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, client.Close()) })
 	return client
+}
+
+func TestChatSenderThroughDaemon(t *testing.T) {
+	f := storetest.New(t)
+	direct := &querytest.MockEngine{Messages: map[int64]*query.MessageDetail{42: {ID: 42, SourceID: f.Source.ID, MessageType: "beeper", SourceConversationID: "signal-chat", From: []query.Address{{Name: "Bo Park"}}}},
+		ListResults: []query.MessageSummary{{ID: 42, SourceID: f.Source.ID, MessageType: "beeper", FromName: "Bo Park"}}}
+	engine := daemonclient.NewEngineAdapter(newMessageClient(t, f.Store, direct))
+	d, err := engine.GetMessage(t.Context(), 42)
+	require.NoError(t, err)
+	require.NotNil(t, d)
+	assert.Equal(t, []query.Address{{Name: "Bo Park"}}, d.From)
+	assert.Equal(t, "signal-chat", d.SourceConversationID)
+	list, err := engine.ListMessages(t.Context(), query.MessageFilter{})
+	require.NoError(t, err)
+	require.Len(t, list, 1)
+	assert.Empty(t, list[0].FromEmail)
+	assert.Equal(t, "Bo Park", list[0].FromName)
 }

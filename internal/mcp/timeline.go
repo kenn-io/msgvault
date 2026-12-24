@@ -110,9 +110,9 @@ func (h *handlers) timeline(ctx context.Context, request contract.Request) (*con
 		}
 	}
 	req.Mode = timeline.Mode(mode)
-	req.Days = intArg(args, "days", 0)
-	req.Before = intArg(args, "before", 0)
-	req.After = intArg(args, "after", 0)
+	req.Days = contract.IntArg(args, "days", 0)
+	req.Before = contract.IntArg(args, "before", 0)
+	req.After = contract.IntArg(args, "after", 0)
 	_, req.BeforeSet = args["before"]
 	_, req.AfterSet = args["after"]
 

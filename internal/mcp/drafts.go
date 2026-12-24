@@ -91,7 +91,7 @@ func draftToolHandler(command, positional string) catalogToolHandler {
 			var values []string
 			switch key {
 			case "message_id", "source_id", "conversation", "reply_to", "revision":
-				id, err := getIDArg(args, key)
+				id, err := contract.GetIDArg(args, key)
 				if err != nil {
 					return contract.ErrorResult(err.Error()), nil
 				}
@@ -102,12 +102,12 @@ func draftToolHandler(command, positional string) catalogToolHandler {
 				}
 			case "to", "cc", "bcc":
 				var err error
-				values, err = stringArrayArg(args, key)
+				values, err = contract.StringArrayArg(args, key)
 				if err != nil {
 					return contract.ErrorResult(err.Error()), nil
 				}
 			default:
-				values = []string{stringArgument(args, key)}
+				values = []string{contract.StringArgument(args, key)}
 			}
 			if key == positional {
 				if strings.HasPrefix(values[0], "-") {
@@ -175,10 +175,10 @@ type draftFinding struct {
 
 func draftSensitiveFindings(args map[string]any) []draftFinding {
 	var findings []draftFinding
-	for _, finding := range sensitive.Scan(stringArgument(args, "subject")) {
+	for _, finding := range sensitive.Scan(contract.StringArgument(args, "subject")) {
 		findings = append(findings, draftFinding{Finding: finding})
 	}
-	body := stringArgument(args, "body")
+	body := contract.StringArgument(args, "body")
 	masked := preprocess.MaskReplyQuotes(body)
 	for _, finding := range sensitive.Scan(body) {
 		start := strings.LastIndexByte(body[:finding.Start], '\n') + 1

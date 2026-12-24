@@ -2957,29 +2957,6 @@ func TestExportAttachment_RejectsOversizedBeforeFileIO(t *testing.T) {
 	assert.Contains(t, txt, "too large", "expected 'too large' rejection from metadata check, got: %s")
 }
 
-func TestLimitArgClamping(t *testing.T) {
-	tests := []struct {
-		name string
-		val  float64
-		want int
-	}{
-		{"negative clamped to 0", -5, 0},
-		{"zero stays zero", 0, 0},
-		{"normal value", 50, 50},
-		{"above max clamped", 5000, maxLimit},
-		{"huge float clamped", 1e18, maxLimit},
-		{"NaN clamped to 0", math.NaN(), 0},
-		{"Inf clamped", math.Inf(1), maxLimit},
-		{"negative Inf clamped to 0", math.Inf(-1), 0},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := limitArg(map[string]any{"x": tt.val}, "x", 20)
-			assert.Equal(t, tt.want, got, "limitArg(%v)", tt.val)
-		})
-	}
-}
-
 func TestAccountFilter(t *testing.T) {
 	eng := &querytest.MockEngine{
 		Accounts: []query.AccountInfo{
@@ -3362,60 +3339,23 @@ func TestStageDeletion(t *testing.T) {
 		assert.NoDirExists(filepath.Join(dataDir, "deletions"), "local fallback should not be used")
 	})
 
-	t.Run("whitespace-only query rejected", func(t *testing.T) {
-		dataDir := t.TempDir()
-		h := &handlers{engine: eng, dataDir: dataDir}
-
-		r := runToolExpectError(
-			t, "stage_deletion", h.stageDeletion,
-			map[string]any{"query": "   "},
-		)
-		txt := resultText(t, r)
-		assert.Contains(t, txt, "must provide", "expected validation error, got: %s")
-	})
-
-	t.Run("query and filters rejected", func(t *testing.T) {
-		dataDir := t.TempDir()
-		h := &handlers{engine: eng, dataDir: dataDir}
-
-		r := runToolExpectError(
-			t, "stage_deletion", h.stageDeletion,
-			map[string]any{
-				"query": "from:alice",
-				"from":  "alice@example.com",
-			},
-		)
-		txt := resultText(t, r)
-		assert.Contains(t, txt, "not both", "expected mutual exclusion error, got: %s")
-	})
-
-	t.Run("no filters rejected", func(t *testing.T) {
-		dataDir := t.TempDir()
-		h := &handlers{engine: eng, dataDir: dataDir}
-
-		r := runToolExpectError(
-			t, "stage_deletion", h.stageDeletion,
-			map[string]any{},
-		)
-		txt := resultText(t, r)
-		assert.Contains(t, txt, "must provide", "expected validation error, got: %s")
-	})
-
-	t.Run("no matches returns error", func(t *testing.T) {
-		dataDir := t.TempDir()
-		emptyEng := &querytest.MockEngine{
-			SearchFastResults: nil,
-			GmailIDs:          nil,
-		}
-		h := &handlers{engine: emptyEng, dataDir: dataDir}
-
-		r := runToolExpectError(
-			t, "stage_deletion", h.stageDeletion,
-			map[string]any{"from": "nobody@example.com"},
-		)
-		txt := resultText(t, r)
-		assert.Contains(t, txt, "no messages match", "expected no-match error, got: %s")
-	})
+	for _, tc := range []struct {
+		name string
+		args map[string]any
+		want string
+	}{
+		{"whitespace-only query rejected", map[string]any{"query": "   "}, "must provide"},
+		{"query and filters rejected", map[string]any{"query": "from:alice", "from": "alice@example.com"}, "not both"},
+		{"no filters rejected", map[string]any{}, "must provide"},
+		{"invalid account rejected", map[string]any{"account": "unknown-account", "from": "news@example.com"}, "account not found"},
+		{"no matches returns error", map[string]any{"from": "nobody@example.com"}, "no deletable messages match"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := &handlers{engine: &querytest.MockEngine{Accounts: eng.Accounts}, dataDir: t.TempDir()}
+			r := runToolExpectError(t, ToolStageDeletion, h.stageDeletion, tc.args)
+			assert.Contains(t, resultText(t, r), tc.want)
+		})
+	}
 
 	t.Run("account filter propagated", func(t *testing.T) {
 		dataDir := t.TempDir()
@@ -3443,21 +3383,6 @@ func TestStageDeletion(t *testing.T) {
 		)
 		require.NotNil(t, capturedFilter.SourceID, "expected SourceID to be set")
 		assert.Equal(t, int64(1), *capturedFilter.SourceID, "SourceID")
-	})
-
-	t.Run("invalid account rejected", func(t *testing.T) {
-		dataDir := t.TempDir()
-		h := &handlers{engine: eng, dataDir: dataDir}
-
-		r := runToolExpectError(
-			t, "stage_deletion", h.stageDeletion,
-			map[string]any{
-				"account": "unknown-account",
-				"from":    "news@example.com",
-			},
-		)
-		txt := resultText(t, r)
-		assert.Contains(t, txt, "account not found", "expected account error, got: %s")
 	})
 
 	t.Run("ambiguous account rejected", func(t *testing.T) {
@@ -3489,7 +3414,7 @@ func TestStageDeletion(t *testing.T) {
 		}}
 		h := &handlers{engine: engine, manifestSaver: saver}
 		result := runToolExpectError(t, "stage_deletion", h.stageDeletion, map[string]any{"query": "from:news"})
-		assert.Contains(t, resultText(t, result), "before:/after: or account")
+		assert.Contains(t, resultText(t, result), "before:/after:, account, or source_id")
 		assert.Nil(t, saver.manifest)
 	})
 	t.Run("structured selection over the limit is refused without a batch", func(t *testing.T) {
@@ -3500,7 +3425,7 @@ func TestStageDeletion(t *testing.T) {
 		}}
 		h := &handlers{engine: engine, manifestSaver: saver}
 		result := runToolExpectError(t, "stage_deletion", h.stageDeletion, map[string]any{"domain": "example.com"})
-		assert.Contains(t, resultText(t, result), "before:/after: or account")
+		assert.Contains(t, resultText(t, result), "before:/after:, account, or source_id")
 		assert.Nil(t, saver.manifest)
 	})
 	for _, tc := range []struct {
@@ -4525,4 +4450,16 @@ func TestHTTPCallsSkipFamilyDiscovery(t *testing.T) {
 	handler.ServeHTTP(response, request)
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 	assert.Zero(t, probes)
+}
+
+func TestBodySearchAlternatives(t *testing.T) {
+	h := &handlers{engine: &querytest.MockEngine{}}
+	for _, q := range []string{"annual OR noodles", "annual | noodles", `"annual OR noodles"`, `"annual | noodles"`} {
+		r := runTool[map[string]any](t, ToolSearchMessageBodies, h.searchMessageBodies, map[string]any{"query": q})
+		if q[0] == '"' {
+			assert.Empty(t, r["warnings"], q)
+		} else {
+			assert.NotEmpty(t, r["warnings"], q)
+		}
+	}
 }

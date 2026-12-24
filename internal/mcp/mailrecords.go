@@ -25,7 +25,7 @@ func getMessageRecordsDefinition() toolDefinition {
 }
 
 func (h *handlers) getMessageRecords(ctx context.Context, req contract.Request) (*contract.Result, error) {
-	id, err := getIDArg(req.GetArguments(), "message_id")
+	id, err := contract.GetIDArg(req.GetArguments(), "message_id")
 	if err != nil {
 		return contract.ErrorResult(err.Error()), nil
 	}

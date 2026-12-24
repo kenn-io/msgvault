@@ -552,8 +552,8 @@ Undo is not full time travel.
 
 `--undo <batch-id>` restores rows hidden by that dedup batch by
 clearing `deleted_at` and `delete_batch_id` on every row whose
-`delete_batch_id` matches. It also cancels the batch's pending
-remote-deletion manifest where the source has not yet executed it.
+`delete_batch_id` matches. It also cancels the batch's
+remote-deletion manifests that are pending or have failed messages to retry.
 
 `--undo` does not:
 
@@ -742,8 +742,8 @@ the command errors with `must specify --batch or --all-hidden`.
 | ------------------------------------ | ------------------------------------------------------------------------------------------------ |
 | `list-deletions`                     | List pending and recent deletion batches. Always permitted regardless of the execution guardrail. |
 | `show-deletion <batch-id>`           | Show one batch's manifest. Read-only; permitted regardless of the guardrail.                     |
-| `cancel-deletion [batch-id] [--all]` | Cancel pending or in-progress batches. `--all` cancels every pending or in-progress batch.       |
-| `delete-staged [batch-id]`           | Execute pending remote deletions. Requires durable invoking-CLI `[deletion] remote_enabled = true` consent or `MSGVAULT_ENABLE_REMOTE_DELETE=1` for one command. |
+| `cancel-deletion [batch-id] [--all]` | Cancel pending, in-progress, or failed batches. `--all` cancels every one of them.               |
+| `delete-staged [batch-id]`           | Execute staged remote deletions, or retry the failed messages in a batch. Requires durable invoking-CLI `[deletion] remote_enabled = true` consent or `MSGVAULT_ENABLE_REMOTE_DELETE=1` for one command. |
 
 `delete-staged` flags:
 
