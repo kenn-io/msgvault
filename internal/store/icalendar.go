@@ -245,10 +245,11 @@ func (s *Store) persistICalendarWith(ctx context.Context, tx *loggedTx, sourceID
 		var format string
 		err := icsMessageRow(q, sourceID, e.ProviderEventID).Scan(&id, &metadata, &format, &sourceMessageID)
 		local := !item.fromEmail && !item.current && item.component.OrganizerEmail != ""
-		gained := false
+		relinkSeries := false
 		if errors.Is(err, sql.ErrNoRows) && local {
 			err = scanOrganizerlessICS(q, sourceID, item, items, &id, &metadata, &format, &sourceMessageID)
-			gained = err == nil
+			// Keep a cancelled series and its edited dates under the same organizer.
+			relinkSeries = err == nil && item.component.Summary != "" && (e.Kind == calendarSeriesKind || e.Original != nil)
 		}
 		exists := err == nil
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -287,7 +288,7 @@ func (s *Store) persistICalendarWith(ctx context.Context, tx *loggedTx, sourceID
 			return err
 		}
 		apply := !exists || item.current || icsRevisionNewer(item.component, old)
-		if apply && exists && e.Status == SyncStatusCancelled && !item.current && !(gained && item.component.Summary != "") {
+		if apply && exists && e.Status == SyncStatusCancelled && !item.current && !relinkSeries {
 			old.Sequence, old.Stamp, old.Status = item.meta.Sequence, item.meta.Stamp, SyncStatusCancelled
 			if err := s.setICSMetadataWith(ctx, tx, id, old); err != nil {
 				return err
