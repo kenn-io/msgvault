@@ -50,12 +50,9 @@ func Extract(input Input) Result {
 		if json.Unmarshal([]byte(block), &value, jsonexact.PreserveNumbers) != nil {
 			continue
 		}
-		var pending []graphRecord
+		pending := make([]graphRecord, 0, MaxRecords-len(result.Records))
 		walkGraph(value, contextAbsent, 0, &nodes, &pending)
 		for _, item := range pending {
-			if len(result.Records) >= MaxRecords {
-				break
-			}
 			record := extractRecord(item, source, visible, origin)
 			result.Records = append(result.Records, record)
 			result.Dropped += record.Dropped
@@ -220,18 +217,18 @@ func walk(value any, context jsonldContext, depth int, nodes *int, graph graphIn
 	case map[string]any:
 		context = objectContext(v, context)
 		graph.add(v, context)
-		if name := recordType(v["@type"], context == contextSchema); name != "" {
+		if name := recordType(v["@type"], context == contextSchema); name != "" && len(*pending) < cap(*pending) {
 			*pending = append(*pending, graphRecord{name, v, context, graph})
 		}
 		keys := make([]string, 0, len(v))
 		for key := range v {
-			if key != "@context" {
+			if key != "@context" && key != "@value" {
 				keys = append(keys, key)
 			}
 		}
 		sort.Strings(keys)
 		for _, key := range keys {
-			if key == "@graph" || key == "@value" {
+			if key == "@graph" {
 				walkGraph(v[key], context, depth+1, nodes, pending)
 			} else if !walk(v[key], context, depth+1, nodes, graph, pending) {
 				complete = false

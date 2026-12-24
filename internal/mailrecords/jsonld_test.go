@@ -335,8 +335,18 @@ func TestGraphReferences(t *testing.T) {
 			assert.NotContains(t, result.Records[0].Fields, "flight_number")
 		})
 	}
-	result := Extract(Input{HTML: graph(`{"@type":"ParcelDelivery","partOfOrder":{"@id":"#order"}},{"@id":"#order","@type":"Order","orderNumber":"A123"}`)})
-	require.Len(t, result.Records, 2)
+	opaque := graph(`{"description":{"@type":"@json","@value":[` + pair + `]}}`)
+	assert.Empty(t, Extract(Input{HTML: opaque}).Records)
+
+	full := graph(reservation + strings.Repeat(`,{"@type":"Order"}`, MaxRecords) + "," + flight)
+	result := Extract(Input{HTML: full})
+	require.Len(t, result.Records, MaxRecords)
+	assert.Equal(t, "EX42", result.Records[0].Fields["flight_number"].Value)
+
+	result = Extract(Input{HTML: graph(`{"@type":"ParcelDelivery","partOfOrder":{"@id":"#order"}},
+		{"@id":"#other","@type":"Order","orderNumber":"B456"},
+		{"@id":"#order","@type":"Order","orderNumber":"A123"}`)})
+	require.Len(t, result.Records, 3)
 	assert.Equal(t, "A123", result.Records[0].Fields["order_number"].Value)
 
 	typed := graph(`{"@type":"ParcelDelivery","partOfOrder":{"@type":"Order","@id":"#order"}},{"@id":"#order","@type":"Order","orderNumber":"A123","price":"42"}`)
