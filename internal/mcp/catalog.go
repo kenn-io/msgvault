@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 
 	"github.com/google/jsonschema-go/jsonschema"
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
+	"go.kenn.io/msgvault/internal/calcontrol"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
@@ -227,9 +229,7 @@ func operationCatalog(opts ServeOptions, _ *handlers) []toolDefinition {
 			}
 		}
 	}
-	if opts.Calendar != nil {
-		definitions = append(definitions, stableCalendarTools()...)
-	}
+	definitions = append(definitions, calendarToolsFor(opts)...)
 	if opts.Drafts != nil {
 		for _, command := range opts.DraftCommands {
 			if definition, ok := stableDraftDefinitions[command]; ok {
@@ -249,6 +249,24 @@ func operationCatalog(opts ServeOptions, _ *handlers) []toolDefinition {
 	definitions = append(definitions, stableToolDiscoveryDefinition)
 	sort.Slice(definitions, func(i, j int) bool { return definitions[i].name < definitions[j].name })
 	return definitions
+}
+
+func calendarToolsFor(opts ServeOptions) []toolDefinition {
+	if opts.Calendar == nil {
+		return nil
+	}
+	if !opts.DelegatedOnly {
+		return stableCalendarTools()
+	}
+	return slices.DeleteFunc(slices.Clone(stableCalendarTools()), func(d toolDefinition) bool {
+		request := calcontrol.Request{Action: strings.TrimPrefix(d.name, "calendar_")}
+		for _, permission := range calcontrol.RequestPermissions(request) {
+			if !slices.Contains(opts.GrantPermissions, string(permission)) {
+				return true
+			}
+		}
+		return false
+	})
 }
 
 func buildOperationCatalog(capabilities catalogCapabilities) []toolDefinition {

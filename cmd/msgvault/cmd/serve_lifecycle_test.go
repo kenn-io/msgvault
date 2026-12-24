@@ -1176,6 +1176,32 @@ func TestRunServeStartDoesNotDowngradeNewerDaemon(t *testing.T) {
 	assert.Empty(stderr.String())
 }
 
+func TestDaemonUpgradeProgressGoesToStderr(t *testing.T) {
+	clearServerKeyEnvironment(t)
+	restoreStopWaitPacing(t, 0, time.Second)
+	rec := daemon.RuntimeRecord{PID: os.Getpid(), Metadata: map[string]string{runtimeCreateTime: "1000"}}
+	stubProcessCreateTimeMillis(t, func(int) (int64, bool) { return 1000, true })
+	previousShutdown := requestDaemonShutdownForRun
+	t.Cleanup(func() { requestDaemonShutdownForRun = previousShutdown })
+	requestDaemonShutdownForRun = func(daemon.RuntimeRecord) (bool, error) {
+		// Keep the daemon present through the quiet window, then simulate PID reuse.
+		created := int64(1000)
+		stubProcessCreateTimeMillis(t, func(int) (int64, bool) {
+			current := created
+			created = 100000
+			return current, true
+		})
+		return true, nil
+	}
+
+	stdout, stderr := captureStdout(t), captureStderr(t)
+	err := stopDaemonRuntimeForUpgradeImpl(*lifecycleTestConfig(t.TempDir()), daemonRuntimeFromRecord(rec), testDiscardLogger())
+	out, diagnostics := stdout(), stderr()
+	require.NoError(t, err)
+	assert.Empty(t, out)
+	assert.Contains(t, diagnostics, "Waiting up to")
+}
+
 func TestRunServeStartUpgradesOlderDaemon(t *testing.T) {
 	assert := assert.New(t)
 	require :=

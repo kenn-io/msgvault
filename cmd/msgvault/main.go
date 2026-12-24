@@ -14,9 +14,16 @@ func main() {
 	os.Exit(run())
 }
 
+func interruptContext() (context.Context, context.CancelFunc) {
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	// Restore default signal handling while the first interrupt drains.
+	context.AfterFunc(ctx, cancel)
+	return ctx, cancel
+}
+
 func run() int {
 	os.Args = cmd.LauncherArgs(os.Args)
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, cancel := interruptContext()
 	defer cancel()
 
 	if err := cmd.ExecuteContext(ctx); err != nil {
