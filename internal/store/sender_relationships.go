@@ -173,14 +173,17 @@ func (s *Store) senderContactQuery(keys []string, sources []int64, scoped bool, 
 		// the address has none at all, drafts included. Mutable participant
 		// pointers are negative evidence for that fallback, never positive
 		// evidence of an envelope address after a participant merge.
+		// Use a scalar probe so PostgreSQL cannot turn EXISTS into a hash
+		// join that groups every envelope in the archive for a batch.
 		query += `,
 			envelope_uses(address) AS MATERIALIZED (
 				SELECT requested.address FROM requested
-				WHERE EXISTS (
+				WHERE (
 					SELECT 1 FROM message_recipients mr
 					JOIN messages m ON m.id=mr.message_id
 					WHERE ` + senderRequestedEnvelope + scope + `
-				)
+					LIMIT 1
+				)=1
 			),
 			participant_uses(address) AS MATERIALIZED (
 				SELECT requested.address
