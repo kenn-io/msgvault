@@ -808,17 +808,18 @@ func TestDraftChatReplyGates(t *testing.T) {
 }
 
 func TestDraftThreadDeletedLinkedParent(t *testing.T) {
-	for _, tc := range []struct{ provider, account, owner, peer string }{
-		{"discord", "guild", "123", "456"},
-		{"slack", "T1:U1", "T1:U1", "T1:U2"},
-		{"teams", "owner@example.test", "owner-id", "peer-id"},
+	for _, tc := range []struct{ provider, account, owner, peer, kind string }{
+		{"discord", "guild", "123", "456", "channel"},
+		{"slack", "T1:U1", "T1:U1", "T1:U2", "channel"},
+		{"teams", "owner@example.test", "owner-id", "peer-id", "channel"},
+		{"teams", "owner@example.test", "owner-id", "peer-id", "group_chat"},
 	} {
-		t.Run(tc.provider, func(t *testing.T) {
+		t.Run(tc.provider+"/"+tc.kind, func(t *testing.T) {
 			ctx := t.Context()
 			st := testutil.NewTestStore(t)
 			src, err := st.GetOrCreateSource(tc.provider, tc.account)
 			require.NoError(t, err)
-			conv, err := st.EnsureConversationWithType(src.ID, "C1", "channel", "General")
+			conv, err := st.EnsureConversationWithType(src.ID, "C1", tc.kind, "General")
 			require.NoError(t, err)
 			identifier := tc.provider
 			if tc.provider == "discord" {
@@ -840,15 +841,19 @@ func TestDraftThreadDeletedLinkedParent(t *testing.T) {
 				require.NoError(t, err)
 				return id
 			}
-			root := add("root", peer, sent)
-			copyID := add("copy", peer, sent)
+			root := add("root", me, sent)
+			copyID := add("copy", me, sent)
 			target := add("question", peer, sent.Add(time.Minute))
-			require.NoError(t, st.ReplaceMessageRecipientsContext(ctx, target, "mention", []int64{me}, []string{"Owner"}))
-			add("answer", me, sent.Add(2*time.Minute))
+			if tc.kind == "channel" {
+				require.NoError(t, st.ReplaceMessageRecipientsContext(ctx, target, "mention", []int64{me}, []string{"Owner"}))
+				add("answer", me, sent.Add(2*time.Minute))
+			}
 			link := func() {
 				t.Helper()
 				require.NoError(t, st.SetReplyToContext(ctx, src.ID, "question", "root"))
-				require.NoError(t, st.SetReplyToContext(ctx, src.ID, "answer", "root"))
+				if tc.kind == "channel" {
+					require.NoError(t, st.SetReplyToContext(ctx, src.ID, "answer", "root"))
+				}
 			}
 			link()
 			a := &storeAPIAdapter{store: st}
@@ -857,10 +862,15 @@ func TestDraftThreadDeletedLinkedParent(t *testing.T) {
 			events, err := lintRun(t, a, nil, append(args, "--validate-only")...)
 			require.NoError(t, err)
 			require.Len(t, events, 1)
-			require.Contains(t, events[0].Data, "latest_message_is_mine")
+			if tc.kind == "channel" {
+				require.Contains(t, events[0].Data, "latest_message_is_mine")
+			} else {
+				require.NotContains(t, events[0].Data, "latest_message_is_mine")
+				require.NotContains(t, events[0].Data, "not_addressed")
+			}
 			require.NotContains(t, events[0].Data, "thread_check_partial")
 
-			// A later sync can link both live replies back to the original, soft-deleted root.
+			// A later sync can link live replies back to the original, soft-deleted root.
 			_, err = st.MergeDuplicates(ctx, copyID, []int64{root}, "dedup")
 			require.NoError(t, err)
 			link()

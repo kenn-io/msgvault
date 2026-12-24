@@ -90,9 +90,6 @@ func (s *Store) DraftThreadFactsContext(ctx context.Context, sourceID, conversat
 		MissingParent: hasParent && parentID == 0,
 		Group:         kind == "group_chat" || kind == "channel",
 	}
-	if sourceType == sourceTypeDiscord && facts.MissingParent {
-		facts.MissingThread = true
-	}
 	if envelope != nil || kind == "email_thread" {
 		err = s.draftEmailRoles(ctx, &facts, sourceID, targetID, latestID, envelope)
 		return facts, err
@@ -133,6 +130,9 @@ func (s *Store) DraftThreadFactsContext(ctx context.Context, sourceID, conversat
 			facts.LatestMine = facts.LatestMine || id == latestID
 			facts.ReplyToMine = facts.ReplyToMine || facts.Group && id == parentID
 		}
+	}
+	if facts.MissingParent && (sourceType == sourceTypeDiscord || facts.Group && !facts.Mentioned) {
+		facts.MissingThread = true
 	}
 	return facts, rows.Err()
 }
