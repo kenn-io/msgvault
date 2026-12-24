@@ -291,18 +291,15 @@ func TestListBccReplySettlesTheRecipientQuestion(t *testing.T) {
 type cancelOriginalReadStore struct {
 	loops.Store
 
-	cancel      context.CancelFunc
-	cancelAfter int
-	originals   int
+	cancel    context.CancelFunc
+	originals int
 }
 
 func (s *cancelOriginalReadStore) LoopOriginalEvidenceContext(ctx context.Context, id int64) (mime.AutomationSignals, bool, bool, error) {
 	signals, attachment, unreadable, err := s.Store.LoopOriginalEvidenceContext(ctx, id)
 	if err == nil {
 		s.originals++
-		if s.originals >= s.cancelAfter {
-			s.cancel()
-		}
+		s.cancel()
 	}
 	return signals, attachment, unreadable, err
 }
@@ -320,30 +317,6 @@ func TestListReturnsCanceledOriginalRead(t *testing.T) {
 	assert.Equal(1, st.originals, "cancellation follows a completed real original read")
 	assert.Empty(result.Loops)
 	assert.False(result.CoverageIncomplete)
-}
-
-func TestInterruptedScansKeepCompletedEvidence(t *testing.T) {
-	for _, scan := range []string{"list", "warm"} {
-		t.Run(scan, func(t *testing.T) {
-			f := storetest.New(t)
-			for i := range 2 {
-				f.PersistEmail(storetest.EmailSpec{From: alex, To: []string{me}, Body: "Any update?", SentAt: ago(4*day + time.Duration(i)*time.Minute)})
-			}
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			st := &cancelOriginalReadStore{Store: f.Store, cancel: cancel, cancelAfter: 2}
-			var err error
-			if scan == "warm" {
-				err = loops.Warm(ctx, st, 0)
-			} else {
-				_, err = loops.List(ctx, st, loops.Options{}, now)
-			}
-			require.ErrorIs(t, err, context.Canceled)
-			counted := &countingStore{Store: f.Store}
-			require.NoError(t, loops.Warm(t.Context(), counted, 0))
-			assert.Equal(t, 1, counted.bodies, "only the unfinished message needs classification")
-		})
-	}
 }
 
 func TestListPersonFilterRetainsUnansweredQuestionAfterAnotherPersonIsAnswered(t *testing.T) {

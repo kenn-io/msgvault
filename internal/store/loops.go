@@ -779,23 +779,7 @@ func (s *Store) CachedLoopMessageEvidenceContext(ctx context.Context, id int64, 
 
 // Loop evidence can be rebuilt. Avoid flushing the WAL for each message,
 // but never relax durability for other writes on the same connection.
-func (s *Store) writeLoopEvidence(ctx context.Context, query string, args ...any) error {
-	write := func(tx *loggedTx) error {
-		_, err := tx.ExecContext(ctx, query, args...)
-		return err
-	}
-	if writableSnapshot(ctx, s.db.DB) != nil {
-		return s.withSourceMaintenanceGateContext(ctx, write)
-	}
-	if s.IsPostgreSQL() {
-		return s.withSourceMaintenanceGateContext(ctx, func(tx *loggedTx) error {
-			if _, err := tx.ExecContext(ctx, "SET LOCAL synchronous_commit = off"); err != nil {
-				return err
-			}
-			return write(tx)
-		})
-	}
-
+func (s *Store) writeSQLiteLoopEvidence(ctx context.Context, query string, args ...any) error {
 	conn, err := s.db.Conn(ctx)
 	if err != nil {
 		return err
@@ -805,6 +789,7 @@ func (s *Store) writeLoopEvidence(ctx context.Context, query string, args ...any
 	if err := conn.QueryRowContext(ctx, "PRAGMA synchronous").Scan(&previous); err != nil {
 		return err
 	}
+	// Restore the pooled connection even when the scan was canceled.
 	defer func() {
 		if _, err := conn.ExecContext(context.WithoutCancel(ctx), "PRAGMA synchronous = "+strconv.Itoa(previous)); err != nil {
 			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
@@ -813,19 +798,8 @@ func (s *Store) writeLoopEvidence(ctx context.Context, query string, args ...any
 	if _, err := conn.ExecContext(ctx, "PRAGMA synchronous = NORMAL"); err != nil {
 		return err
 	}
-	raw, err := conn.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer raw.Rollback()
-	tx := &loggedTx{Tx: raw, rebind: s.db.rebind, ctx: ctx}
-	if err := s.fenceSyncGenerationTx(ctx, tx); err != nil {
-		return err
-	}
-	if err := write(tx); err != nil {
-		return err
-	}
-	return raw.Commit()
+	_, err = conn.ExecContext(ctx, query, args...)
+	return err
 }
 
 // LoopMessageEvidenceContext returns cached facts only for the requested rules.
@@ -844,12 +818,20 @@ func (s *Store) LoopMessageEvidenceContext(ctx context.Context, id int64, versio
 		return e, "", false, err
 	}
 	token = rand.Text()
-	err = s.writeLoopEvidence(ctx, `INSERT INTO loop_message_evidence(message_id,rule_version,token,facts)
+	const reserve = `INSERT INTO loop_message_evidence(message_id,rule_version,token,facts)
  SELECT id, ?, ?, NULL FROM messages WHERE id = ?
  ON CONFLICT(message_id) DO UPDATE SET
   rule_version = excluded.rule_version,
   token = CASE WHEN loop_message_evidence.rule_version <> excluded.rule_version THEN excluded.token ELSE loop_message_evidence.token END,
-  facts = CASE WHEN loop_message_evidence.rule_version <> excluded.rule_version THEN NULL ELSE loop_message_evidence.facts END`, version, token, id)
+  facts = CASE WHEN loop_message_evidence.rule_version <> excluded.rule_version THEN NULL ELSE loop_message_evidence.facts END`
+	if s.IsPostgreSQL() {
+		err = s.withSourceMaintenanceGateContext(ctx, func(tx *loggedTx) error {
+			_, err := tx.ExecContext(ctx, reserve, version, token, id)
+			return err
+		})
+	} else {
+		err = s.writeSQLiteLoopEvidence(ctx, reserve, version, token, id)
+	}
 	if err != nil {
 		return e, "", false, err
 	}
@@ -875,6 +857,11 @@ func (s *Store) SaveLoopMessageEvidenceContext(ctx context.Context, id int64, ve
 	if err != nil {
 		return err
 	}
-	return s.writeLoopEvidence(ctx, `UPDATE loop_message_evidence SET facts = ?
- WHERE message_id = ? AND rule_version = ? AND token = ?`, string(facts), id, version, token)
+	const save = `UPDATE loop_message_evidence SET facts = ?
+ WHERE message_id = ? AND rule_version = ? AND token = ?`
+	if s.IsPostgreSQL() {
+		_, err = s.db.ExecContext(ctx, save, string(facts), id, version, token)
+		return err
+	}
+	return s.writeSQLiteLoopEvidence(ctx, save, string(facts), id, version, token)
 }
