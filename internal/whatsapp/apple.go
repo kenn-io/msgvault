@@ -31,6 +31,7 @@ type appleMessage struct {
 	RowID          int64               `json:"row_id"`
 	ChatRowID      int64               `json:"chat_row_id"`
 	StanzaID       string              `json:"stanza_id"`
+	reusedID       string              // the archive ID, if another message has StanzaID
 	FromMe         int                 `json:"from_me"`
 	MessageDate    appleTimestampValue `json:"message_date"`
 	Text           sql.NullString      `json:"text"`
@@ -440,6 +441,18 @@ func (imp *Importer) importApple(
 					},
 				}
 				existing, exists := stored[sourceMessage.StanzaID]
+				if exists && !SameMessage(existing, &message) {
+					message.SourceMessageID = ReusedMessageID(sourceMessage.StanzaID, chat.RawJID, sourceMessage.GroupMemberJID, message.IsFromMe)
+					own, err := imp.store.StoredMessagesContext(ctx, source.ID, appleRawFormat, []string{message.SourceMessageID})
+					if err != nil {
+						return summary, fmt.Errorf("load stored Apple message: %w", err)
+					}
+					existing, exists = own[message.SourceMessageID]
+					stored[message.SourceMessageID] = existing
+					if sourceMessage.QuotedStanzaID != "" {
+						quotedMessages[len(quotedMessages)-1].reusedID = message.SourceMessageID
+					}
+				}
 				if exists && existing.Matches(data.Message, data.RawMIME) {
 					unchanged, err := imp.store.MessageContentMatchesContext(
 						ctx, existing.ID, data.BodyText, *data.FTS,
@@ -456,9 +469,9 @@ func (imp *Importer) importApple(
 				if err != nil {
 					return summary, fmt.Errorf("persist Apple message: %w", err)
 				}
-				existing.ID = messageID
-				existing.Raw = rawJSON
-				stored[sourceMessage.StanzaID] = existing
+				saved := storedIdentity(messageID, &message)
+				saved.Raw, saved.ReplyToMessageID = rawJSON, existing.ReplyToMessageID
+				stored[message.SourceMessageID] = saved
 				if exists {
 					summary.MessagesUpdated++
 				} else {

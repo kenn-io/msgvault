@@ -239,8 +239,15 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 
 			// Collect message row IDs for batch media/reaction/quote lookups.
 			msgRowIDs := make([]int64, len(messages))
+			keyIDs := make([]string, len(messages))
 			for i, m := range messages {
 				msgRowIDs[i] = m.RowID
+				keyIDs[i] = m.KeyID
+			}
+			stored, err := imp.store.StoredMessagesContext(ctx, source.ID, "whatsapp_json", keyIDs)
+			if err != nil {
+				syncErr = err
+				return nil, fmt.Errorf("load stored messages: %w", err)
 			}
 
 			// Batch-fetch media, reactions, and quotes.
@@ -319,6 +326,11 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 
 				// Build and upsert the message.
 				msg := mapMessage(waMsg, mediaMap[waMsg.RowID].MediaCaption, conversationID, source.ID, senderID)
+				reused := false
+				if existing, exists := stored[waMsg.KeyID]; exists && !SameMessage(existing, &msg) {
+					reused = true
+					msg.SourceMessageID = ReusedMessageID(waMsg.KeyID, sourceConvID, waMsg.SenderUser.String+"@"+waMsg.SenderServer.String, msg.IsFromMe)
+				}
 				messageID, err := imp.store.UpsertMessageContext(ctx, &msg)
 				if err != nil {
 					summary.Errors++
@@ -327,7 +339,10 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 				}
 
 				// Track for reply threading.
-				keyIDToMsgID[waMsg.KeyID] = messageID
+				if !reused {
+					stored[waMsg.KeyID] = storedIdentity(messageID, &msg)
+					keyIDToMsgID[waMsg.KeyID] = messageID
+				}
 
 				summary.MessagesAdded++
 				chatAdded++

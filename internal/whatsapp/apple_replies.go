@@ -1,6 +1,7 @@
 package whatsapp
 
 import (
+	"cmp"
 	"context"
 	"encoding/binary"
 	"fmt"
@@ -77,7 +78,7 @@ func appendAppleReplies(
 		if _, duplicate := duplicateStanzas[quoted]; duplicate || quoted == message.StanzaID {
 			continue
 		}
-		archived := stored[message.StanzaID]
+		archived := stored[cmp.Or(message.reusedID, message.StanzaID)]
 		if archived.ReplyToMessageID.Valid {
 			continue
 		}

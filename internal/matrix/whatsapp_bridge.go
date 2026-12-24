@@ -636,8 +636,29 @@ type whatsAppBridgeRaw struct {
 	Edit      *event.Event `json:"edit,omitempty"`
 }
 
+// sameBridgeMessage reports whether an archived row is msg. The sender's app
+// chooses the ID, so another person can use it again. Another importer's row has
+// no bridge keys, and counts as the same message.
+func sameBridgeMessage(stored store.StoredMessage, msg bridgeMessage) bool {
+	if stored.Raw == nil || !stored.SentAt.Valid || msg.Timestamp.IsZero() ||
+		stored.SentAt.Time.Truncate(time.Second).Equal(msg.Timestamp.Truncate(time.Second)) {
+		return true
+	}
+	var raw whatsAppBridgeRaw
+	return json.Unmarshal(stored.Raw, &raw) != nil || raw.ChatJID == msg.ChatJID && raw.SenderJID == msg.SenderJID
+}
+
 func (imp *whatsAppBridgeImporter) importMessage(ctx context.Context, msg bridgeMessage, stored map[string]store.StoredMessage) error {
 	existing, exists := stored[msg.WAID]
+	archiveID := msg.WAID
+	if exists && !sameBridgeMessage(existing, msg) {
+		archiveID = whatsapp.ReusedMessageID(msg.WAID, msg.ChatJID, msg.SenderJID, false)
+		own, err := imp.store.StoredMessagesContext(ctx, imp.sourceID, whatsAppBridgeRawFormat, []string{archiveID})
+		if err != nil {
+			return fmt.Errorf("load stored bridged message: %w", err)
+		}
+		existing, exists = own[archiveID]
+	}
 	// A row stored by another importer (WhatsApp Desktop) stays as it is.
 	if exists && existing.Raw == nil {
 		imp.sum.MessagesSkipped++
@@ -654,7 +675,7 @@ func (imp *whatsAppBridgeImporter) importMessage(ctx context.Context, msg bridge
 	if evt.Unsigned.RedactedBecause != nil {
 		if exists {
 			imp.sum.MessagesDeleted++
-			return imp.store.MarkMessageDeletedContext(ctx, imp.sourceID, msg.WAID)
+			return imp.store.MarkMessageDeletedContext(ctx, imp.sourceID, archiveID)
 		}
 		imp.sum.MessagesSkipped++
 		return nil
@@ -720,7 +741,7 @@ func (imp *whatsAppBridgeImporter) importMessage(ctx context.Context, msg bridge
 	}
 	sentAt := sql.NullTime{Time: msg.Timestamp, Valid: !msg.Timestamp.IsZero()}
 	message := store.Message{
-		ConversationID: convID, SourceID: imp.sourceID, SourceMessageID: msg.WAID,
+		ConversationID: convID, SourceID: imp.sourceID, SourceMessageID: archiveID,
 		MessageType: whatsAppSourceType, SentAt: sentAt, InternalDate: sentAt,
 		SenderID: senderID, IsFromMe: fromMe, Snippet: sql.NullString{String: snippet(body), Valid: body != ""},
 		SizeEstimate: int64(len(body)), ArchivedAt: time.Now(),
@@ -759,6 +780,9 @@ func (imp *whatsAppBridgeImporter) importMessage(ctx context.Context, msg bridge
 	messageID, err := imp.store.PersistMessageContext(ctx, data)
 	if err != nil {
 		return fmt.Errorf("persist bridged message: %w", err)
+	}
+	if !exists {
+		stored[archiveID] = store.StoredMessage{ID: messageID, ConversationID: convID, SenderID: senderID, SentAt: sentAt, Raw: raw}
 	}
 	if err := writeExtras(messageID); err != nil {
 		return err
