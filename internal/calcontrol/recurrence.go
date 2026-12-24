@@ -1,6 +1,7 @@
 package calcontrol
 
 import (
+	"cmp"
 	"context"
 	"encoding/json/v2"
 	"errors"
@@ -131,18 +132,24 @@ func (s *Service) seriesPatch(ctx context.Context, cal gcal.Calendar, series, se
 // occurrence's own date to the series would drop every earlier meeting. Errors
 // omit dates because the caller may lack permission to read the event.
 func applyToFirstMeeting(input gcal.EventInput, series, occurrence gcal.Event, calendarTimeZone string) (gcal.EventInput, error) {
-	first, err := localBound(series.Start, series.Start.TimeZone, calendarTimeZone)
+	// Compare all dates in the time zone of the series. An all-day series has
+	// no time zone, so its dates are the ones the request names.
+	timeZone := series.Start.TimeZone
+	if series.Start.IsAllDay() && input.Start != nil {
+		timeZone = cmp.Or(input.Start.TimeZone, timeZone)
+	}
+	first, err := boundIn(series.Start, timeZone, calendarTimeZone)
 	if err != nil {
 		return input, err
 	}
-	selected, err := localBound(occurrence.Start, series.Start.TimeZone, calendarTimeZone)
+	selected, err := boundIn(occurrence.Start, timeZone, calendarTimeZone)
 	if err != nil {
 		return input, err
 	}
 	from, start := occurrence.Start, first
 	if input.Start != nil {
 		from = *input.Start
-		requested, err := localBound(from, series.Start.TimeZone, calendarTimeZone)
+		requested, err := boundIn(from, timeZone, calendarTimeZone)
 		if err != nil {
 			return input, err
 		}
@@ -157,12 +164,17 @@ func applyToFirstMeeting(input gcal.EventInput, series, occurrence gcal.Event, c
 			}
 			return input, invalid("the start of a whole-series update must be on the date of the selected occurrence or of the first meeting; to move the series to another date, use the series event ID")
 		}
-		year, month, day := first.Date()
-		hour, minute, second := requested.Clock()
-		start = time.Date(year, month, day, hour, minute, second, requested.Nanosecond(), requested.Location())
-		if start.Format(time.TimeOnly) != requested.Format(time.TimeOnly) {
+		// The request can set another time zone for the series. Keep its local
+		// time there, and move it by whole days counted in the series time zone.
+		local, err := boundIn(from, cmp.Or(from.TimeZone, timeZone), calendarTimeZone)
+		if err != nil {
+			return input, err
+		}
+		start = local.AddDate(0, 0, daysBetween(requested, first))
+		if start.Format(time.TimeOnly) != local.Format(time.TimeOnly) {
 			return input, invalid("the clock change on the date of the first meeting skips the new start time")
 		}
+		start = onSameSideOfClockChange(start, first)
 		input.Start = new(boundAt(from, start))
 	}
 	if input.End == nil {
@@ -170,11 +182,11 @@ func applyToFirstMeeting(input gcal.EventInput, series, occurrence gcal.Event, c
 	}
 	if input.Start == nil {
 		// An end on the date of the first meeting is already the series end.
-		end, err := localBound(*input.End, series.Start.TimeZone, calendarTimeZone)
+		end, err := boundIn(*input.End, timeZone, calendarTimeZone)
 		if err != nil {
 			return input, err
 		}
-		seriesEnd, err := localBound(series.End, series.Start.TimeZone, calendarTimeZone)
+		seriesEnd, err := boundIn(series.End, timeZone, calendarTimeZone)
 		if err != nil {
 			return input, err
 		}
@@ -191,10 +203,33 @@ func applyToFirstMeeting(input gcal.EventInput, series, occurrence gcal.Event, c
 	return input, nil
 }
 
-// localBound returns a bound in its own time zone, falling back to the event's
-// and then the calendar's. An all-day date is midnight UTC.
-func localBound(bound gcal.EventDateTime, eventTimeZone, calendarTimeZone string) (time.Time, error) {
-	zoned, err := recurrenceTimeZone(&bound, eventTimeZone, calendarTimeZone)
+// daysBetween counts calendar days between two local dates.
+func daysBetween(from, to time.Time) int {
+	date := func(t time.Time) time.Time {
+		year, month, day := t.Date()
+		return time.Date(year, month, day, 0, 0, 0, 0, time.UTC)
+	}
+	return int(date(to).Sub(date(from)) / (24 * time.Hour))
+}
+
+// onSameSideOfClockChange picks between the two instants of a local time that
+// repeats when clocks go back. It keeps the UTC offset in force at reference,
+// because time.Date can return either instant.
+func onSameSideOfClockChange(value, reference time.Time) time.Time {
+	_, offset := value.Zone()
+	_, want := reference.In(value.Location()).Zone()
+	other := value.Add(time.Duration(offset-want) * time.Second)
+	if other.Format(time.DateTime) == value.Format(time.DateTime) {
+		return other
+	}
+	return value
+}
+
+// boundIn returns a bound in the given time zone, falling back to the
+// calendar's. An all-day date is midnight UTC.
+func boundIn(bound gcal.EventDateTime, timeZone, calendarTimeZone string) (time.Time, error) {
+	bound.TimeZone = ""
+	zoned, err := recurrenceTimeZone(&bound, timeZone, calendarTimeZone)
 	if err != nil {
 		return time.Time{}, err
 	}

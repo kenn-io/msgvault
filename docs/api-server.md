@@ -186,8 +186,9 @@ For an `update` with `scope` `all` that names an occurrence by `event_id` or
 `original_start`, `start` and `end` on that occurrence's date change the time and
 length of every meeting, and the series keeps its first date. A `start` on the
 first meeting's date is also accepted. For a later occurrence, any other `start`
-date returns 400. Without an occurrence, `start` and `end` apply to the series as
-given.
+date returns 400. These dates are compared in the time zone of the series, even
+if `start` names another `timeZone`. Without an occurrence, `start` and `end`
+apply to the series as given.
 Reminders take `useDefault` and `overrides`, where each override specifies a
 `method` (`popup` or `email`) and `minutes` from `0` to `40320`.
 

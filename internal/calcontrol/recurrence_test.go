@@ -1,8 +1,10 @@
 package calcontrol
 
 import (
+	"cmp"
 	"encoding/json/jsontext"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -816,6 +818,8 @@ func TestScopeAllAppliesOccurrenceTimesToFirstMeeting(t *testing.T) {
 		timeZone           string
 		series, occurrence bounds
 		original           string // set when the occurrence was rescheduled
+		occurrenceZone     string // set when it differs from the series time zone
+		requestZone        string // set when the request names a time zone
 		request, want      bounds // an empty want bound keeps the series bound
 	}{
 		{
@@ -897,6 +901,53 @@ func TestScopeAllAppliesOccurrenceTimesToFirstMeeting(t *testing.T) {
 			request: bounds{"2027-01-05T10:00:00Z", "2027-01-05T11:00:00Z"},
 			want:    bounds{"2027-01-05T10:00:00Z", "2027-01-05T11:00:00Z"},
 		},
+		{
+			name:       "second pass through the repeated hour",
+			timeZone:   newYork,
+			series:     bounds{"2027-11-07T01:30:00-05:00", "2027-11-07T02:30:00-05:00"},
+			occurrence: bounds{"2027-11-14T01:30:00-05:00", "2027-11-14T02:30:00-05:00"},
+			request:    bounds{"2027-11-14T01:30:00-05:00", "2027-11-14T02:30:00-05:00"},
+			want:       bounds{"2027-11-07T01:30:00-05:00", "2027-11-07T02:30:00-05:00"},
+		},
+		{
+			name:       "first pass through the repeated hour",
+			timeZone:   newYork,
+			series:     bounds{"2027-11-07T01:30:00-04:00", "2027-11-07T01:30:00-05:00"},
+			occurrence: bounds{"2027-11-14T01:30:00-05:00", "2027-11-14T02:30:00-05:00"},
+			request:    bounds{"2027-11-14T01:45:00-05:00", "2027-11-14T02:45:00-05:00"},
+			want:       bounds{"2027-11-07T01:45:00-04:00", "2027-11-07T01:45:00-05:00"},
+		},
+		{
+			name: "rescheduled meeting with the request in another time zone", timeZone: newYork, series: weeklyNewYork,
+			occurrence: bounds{"2027-03-16T20:00:00-04:00", "2027-03-16T21:00:00-04:00"}, original: marchNewYork.start,
+			requestZone: "UTC",
+			request:     bounds{"2027-03-17T00:30:00Z", "2027-03-17T01:30:00Z"},
+			want:        bounds{"2027-01-05T00:30:00Z", "2027-01-05T01:30:00Z"},
+		},
+		{
+			name: "rescheduled meeting in another time zone", timeZone: newYork, series: weeklyNewYork,
+			occurrence: bounds{"2027-03-17T00:00:00Z", "2027-03-17T01:00:00Z"}, original: marchNewYork.start,
+			occurrenceZone: "UTC",
+			request:        bounds{"2027-03-16T21:00:00-04:00", "2027-03-16T22:00:00-04:00"},
+			want:           bounds{"2027-01-04T21:00:00-05:00", "2027-01-04T22:00:00-05:00"},
+		},
+		{
+			name:        "end only on the date of the first meeting in another time zone",
+			timeZone:    newYork,
+			series:      bounds{"2027-01-04T20:00:00-05:00", "2027-01-04T21:00:00-05:00"},
+			occurrence:  bounds{"2027-03-15T20:00:00-04:00", "2027-03-15T21:00:00-04:00"},
+			requestZone: "UTC",
+			request:     bounds{end: "2027-01-05T02:30:00Z"},
+			want:        bounds{end: "2027-01-05T02:30:00Z"},
+		},
+		{
+			name:        "all-day to timed in another time zone than the calendar",
+			series:      bounds{"2027-01-04", "2027-01-05"},
+			occurrence:  bounds{"2027-03-15", "2027-03-16"},
+			requestZone: "Europe/London",
+			request:     bounds{"2027-03-15T02:00:00Z", "2027-03-15T03:00:00Z"},
+			want:        bounds{"2027-01-04T02:00:00Z", "2027-01-04T03:00:00Z"},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, f, r := fixture(t)
@@ -905,9 +956,10 @@ func TestScopeAllAppliesOccurrenceTimesToFirstMeeting(t *testing.T) {
 			if original == "" {
 				original = tc.occurrence.start
 			}
+			occurrenceZone := cmp.Or(tc.occurrenceZone, tc.timeZone)
 			instance := gcal.Event{
 				ID: "instance", RecurringEventID: "series", OriginalStartTime: calendarBound(t, original, tc.timeZone),
-				Start: calendarBound(t, tc.occurrence.start, tc.timeZone), End: calendarBound(t, tc.occurrence.end, tc.timeZone),
+				Start: calendarBound(t, tc.occurrence.start, occurrenceZone), End: calendarBound(t, tc.occurrence.end, occurrenceZone),
 			}
 			f.instances = []gcal.Event{instance}
 			f.EventsByID["team@example.com"] = map[string]gcal.Event{"instance": instance, "series": {
@@ -916,10 +968,10 @@ func TestScopeAllAppliesOccurrenceTimesToFirstMeeting(t *testing.T) {
 			}}
 			r.Action, r.Scope, r.Event = actionUpdate, "all", gcal.EventInput{}
 			if tc.request.start != "" {
-				r.Event.Start = new(calendarBound(t, tc.request.start, ""))
+				r.Event.Start = new(calendarBound(t, tc.request.start, tc.requestZone))
 			}
 			if tc.request.end != "" {
-				r.Event.End = new(calendarBound(t, tc.request.end, ""))
+				r.Event.End = new(calendarBound(t, tc.request.end, tc.requestZone))
 			}
 			for _, target := range []struct{ eventID, originalStart string }{{eventID: "instance"}, {"series", original}} {
 				r.EventID, r.OriginalStart = target.eventID, target.originalStart
@@ -930,9 +982,9 @@ func TestScopeAllAppliesOccurrenceTimesToFirstMeeting(t *testing.T) {
 					got          *gcal.EventDateTime
 					want, series string
 				}{{f.input.Start, tc.want.start, tc.series.start}, {f.input.End, tc.want.end, tc.series.end}} {
-					want := bound.want
+					want, wantZone := bound.want, cmp.Or(tc.requestZone, tc.timeZone)
 					if want == "" {
-						want = bound.series
+						want, wantZone = bound.series, tc.timeZone
 					}
 					require.NotNil(t, bound.got)
 					if bound.got.IsAllDay() {
@@ -940,7 +992,7 @@ func TestScopeAllAppliesOccurrenceTimesToFirstMeeting(t *testing.T) {
 						assert.True(t, bound.got.DateTime.IsZero())
 					} else {
 						assert.Equal(t, want, bound.got.DateTime.Format(time.RFC3339))
-						assert.Equal(t, tc.timeZone, bound.got.TimeZone)
+						assert.Equal(t, wantZone, bound.got.TimeZone)
 					}
 				}
 			}
@@ -953,12 +1005,17 @@ func TestScopeAllRefusesUnclearSeriesStart(t *testing.T) {
 		name, series, occurrence, start, want string
 	}{
 		{"other date", "2027-01-04T09:00:00-05:00", "2027-03-15T09:00:00-04:00", "2027-03-16T10:00:00-04:00", "use the series event ID"},
+		{"other date in the series time zone", "2027-01-04T09:00:00-05:00", "2027-03-15T09:00:00-04:00", "2027-03-15T01:00:00Z", "use the series event ID"},
 		{"skipped local time", "2027-03-14T09:00:00-04:00", "2027-03-21T09:00:00-04:00", "2027-03-21T02:30:00-04:00", "clock change"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, f, r := fixture(t)
 			at := func(value string, length time.Duration) gcal.EventDateTime {
-				bound := calendarBound(t, value, "America/New_York")
+				timeZone := "America/New_York"
+				if strings.HasSuffix(value, "Z") {
+					timeZone = "UTC"
+				}
+				bound := calendarBound(t, value, timeZone)
 				bound.DateTime = bound.DateTime.Add(length)
 				return bound
 			}

@@ -361,8 +361,9 @@ msgvault calendar update team INSTANCE_ID --account you@example.com --scope all 
 ```
 
 You can also give the date of the first meeting. If you picked a later meeting,
-any other date is refused. To move the series to other dates, pass the series ID
-without `--original-start`; `--from` then sets the start of the series.
+any other date is refused. Dates are compared in the time zone of the series,
+even if you pass another `--tz`. To move the series to other dates, pass the
+series ID without `--original-start`; `--from` then sets the start of the series.
 
 With future scope:
 
