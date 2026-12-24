@@ -171,6 +171,21 @@ type Store struct {
 // 128 fits ~33-64 statements plus recipient variants; larger caches were no faster and use more memory.
 const sqliteStmtCacheParams = "&_stmt_cache_size=128"
 
+// Placeholders for SQL that runs for every saved message. SQLite lets the value
+// bound to a bare "column = ?" influence the plan when the query has a join or
+// ORDER BY, or when a partial index compares that column to a constant. The
+// driver clears bindings before each reuse, which expires such a statement and
+// recompiles it, with all its triggers, on every call. The planner does not look
+// inside a cast, so these keep the cached statement usable.
+//
+// The cast also hides the value when it could pick a better plan. Go back to a
+// bare "?" in a query that should use a partial index on the compared column,
+// and review every use before building SQLite with STAT4 statistics.
+const (
+	bigintParam = "CAST(? AS BIGINT)"
+	textParam   = "CAST(? AS TEXT)"
+)
+
 // synchronous=FULL + fullfsync=true protects WAL writes against OS/power crashes
 // (NORMAL only protects against process crashes). msgvault is commonly run as a
 // laptop daemon (`msgvault serve`) where sleep/wake, forced reboots, and OOM kills
@@ -374,7 +389,7 @@ func OpenPostgresContext(ctx context.Context, dbURL string) (*Store, error) {
 	}
 
 	s := &Store{
-		db:                 newLoggedDB(db, dialect.Rebind),
+		db:                 newPostgresLoggedDB(db, dialect.Rebind),
 		dbPath:             dbURL,
 		dialect:            dialect,
 		closeCleanup:       cleanup,
@@ -524,7 +539,7 @@ func openPostgresReadOnly(ctx context.Context, dbURL string) (*Store, error) {
 	}
 
 	s := &Store{
-		db:                 newLoggedDB(db, dialect.Rebind),
+		db:                 newPostgresLoggedDB(db, dialect.Rebind),
 		dbPath:             dbURL,
 		dialect:            dialect,
 		readOnly:           true,

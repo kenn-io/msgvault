@@ -527,7 +527,10 @@ import (
 // 5.135.0 tells users how to grant missing provider consent for person briefs.
 // 5.136.0 accepts visual builds without upload consent only for the built-in model.
 // 5.137.0 adds reply_to_message_id to single-message reads when the reply parent is visible to the caller.
-const APISchemaVersion = "5.137.0"
+// 5.138.0 explains how to resolve multiple CardDAV cards linked to one person.
+// 5.139.0 requires message.read for delegated replies and withholds sign-in codes from delegated draft output.
+// 5.140.0 requires calendar.event.read for delegated message and thread reads of calendar events.
+const APISchemaVersion = "5.140.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.

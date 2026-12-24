@@ -784,6 +784,100 @@ func TestCancelDeletionRejectsTraversalID(t *testing.T) {
 	assert.Empty(t, st.cancelled)
 }
 
+func TestStageDeletionRequiresCompleteSearchIndex(t *testing.T) {
+	t.Parallel()
+	requirements := require.New(t)
+	assertions := assert.New(t)
+	st := &deletionMockStore{}
+	st.messages = []APIMessage{{ID: 1}, {ID: 2}}
+	st.total = 2
+	srv := newDeletionTestServer(t, st, newExploreDuckDBFixture(t))
+	predicate := `{"query":"-invoice","search_mode":"full_text"}`
+
+	explore := postExploreJSON(t, srv, "/api/v1/explore", predicate)
+	requirements.Equal(http.StatusOK, explore.Code, explore.Body.String())
+	var explored ExploreHTTPResponse
+	requirements.NoError(json.Unmarshal(explore.Body.Bytes(), &explored))
+	provenance, err := json.Marshal(explored.SearchProvenance)
+	requirements.NoError(err)
+	selection := fmt.Sprintf(`{"mode":"all_matching","predicate":%s,"cache_revision":%q,"search_provenance":%s}`,
+		predicate, explored.CacheRevision, provenance)
+	preflight := postExploreJSON(t, srv, "/api/v1/explore/preflight", `{"selection":`+selection+`}`)
+	requirements.Equal(http.StatusOK, preflight.Code, preflight.Body.String())
+	var reviewed ExplorePreflightResponse
+	requirements.NoError(json.Unmarshal(preflight.Body.Bytes(), &reviewed))
+	stageBody := fmt.Sprintf(`{"selection":%s,"operation_token":%q}`, selection, reviewed.OperationToken)
+
+	srv.ftsEnsureRunning.Store(true)
+	srv.ftsIndexState.Store(cliSearchIndexStateChecking)
+	refused := postDeletions(t, srv, stageBody)
+	assertions.Equal(http.StatusConflict, refused.Code, refused.Body.String())
+	assertions.Contains(refused.Body.String(), "search_index_incomplete")
+	assertions.Empty(st.saved)
+
+	srv.ftsIndexComplete.Store(true)
+	staged := postDeletions(t, srv, stageBody)
+	assertions.Equal(http.StatusCreated, staged.Code, staged.Body.String())
+	assertions.Len(st.saved, 1)
+}
+
+func TestStageDeletionSemanticSearchNeedsIndexOnlyForExcludedWords(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ query, want string }{
+		{"receipt -invoice", "search_index_incomplete"},
+		{"receipt", "candidate_snapshot_expired"}, // reaches the search, where this snapshot is unknown
+	} {
+		t.Run(tc.query, func(t *testing.T) {
+			srv := newDeletionTestServer(t, &deletionMockStore{}, newExploreDuckDBFixture(t))
+			srv.ftsEnsureRunning.Store(true)
+			srv.ftsIndexState.Store(cliSearchIndexStateChecking)
+			refused := postDeletions(t, srv, fmt.Sprintf(
+				`{"operation_token":"token","selection":{"mode":"all_matching","predicate":{"query":%q,"search_mode":"semantic"},"cache_revision":"revision","candidate_snapshot_id":"snapshot"}}`,
+				tc.query))
+			assert.Contains(t, refused.Body.String(), tc.want)
+		})
+	}
+}
+
+func TestStageDeletionIndexUseFollowsQueryAlternatives(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		query     string
+		wantIndex bool
+	}{
+		{"subject:receipt | subject:invoice", false},
+		{"subject:receipt | invoice", true},
+	} {
+		t.Run(tc.query, func(t *testing.T) {
+			srv := newDeletionTestServer(t, &deletionMockStore{}, newExploreDuckDBFixture(t))
+			srv.ftsEnsureRunning.Store(true)
+			srv.ftsIndexState.Store(cliSearchIndexStateChecking)
+			response := postDeletions(t, srv, fmt.Sprintf(
+				`{"operation_token":"token","selection":{"mode":"all_matching","predicate":{"query":%q,"search_mode":"full_text"},"cache_revision":"revision"}}`,
+				tc.query))
+			if tc.wantIndex {
+				assert.Contains(t, response.Body.String(), "search_index_incomplete")
+			} else {
+				assert.NotContains(t, response.Body.String(), "search_index_incomplete")
+			}
+		})
+	}
+}
+
+func TestSearchIndexWatchNoticesRebuild(t *testing.T) {
+	t.Parallel()
+	srv := &Server{}
+	assert.False(t, srv.watchSearchIndex()(), "not verified yet")
+	srv.ftsIndexComplete.Store(true)
+	intact := srv.watchSearchIndex()
+	assert.True(t, intact())
+	srv.ftsRebuildGen.Add(1)
+	assert.False(t, intact(), "rebuild running")
+	srv.ftsRebuildGen.Add(1)
+	assert.False(t, intact(), "rebuilt while the search ran")
+	assert.True(t, srv.watchSearchIndex()(), "a search after the rebuild")
+}
+
 func TestStageDeletionReportsSkippedMessageIDs(t *testing.T) {
 	t.Parallel()
 	engine := &querytest.MockEngine{

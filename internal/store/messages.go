@@ -574,6 +574,7 @@ func (s *Store) MessageExistsBatchContext(ctx context.Context, sourceID int64, s
 	if err != nil {
 		return nil, err
 	}
+	keyByRequestedID(s, result, sourceMessageIDs)
 	return result, nil
 }
 
@@ -609,7 +610,8 @@ func (stored StoredMessage) Matches(message *Message, raw []byte) bool {
 		stored.MessageType == message.MessageType &&
 		sameStoredInstant(stored.SentAt, message.SentAt) &&
 		sameStoredInstant(stored.InternalDate, message.InternalDate) &&
-		stored.Snippet == message.Snippet &&
+		stored.Snippet.Valid == message.Snippet.Valid &&
+		(stored.Snippet == message.Snippet || stored.Snippet.String == cleanPostgresText(message.Snippet.String)) &&
 		stored.SizeEstimate == message.SizeEstimate &&
 		bytes.Equal(stored.Raw, raw)
 }
@@ -669,6 +671,7 @@ func (s *Store) StoredMessagesContext(
 	if err != nil {
 		return nil, fmt.Errorf("load stored messages: %w", err)
 	}
+	keyByRequestedID(s, result, sourceMessageIDs)
 	return result, nil
 }
 
@@ -763,6 +766,9 @@ func (s *Store) messageContentMatches(
 		storedText = bodyText
 	} else if err != nil {
 		return false, fmt.Errorf("read message body: %w", err)
+	}
+	if s.IsPostgreSQL() {
+		bodyText.String = cleanPostgresText(bodyText.String)
 	}
 	if storedText != bodyText || storedHTML.Valid {
 		return false, nil
@@ -1049,6 +1055,7 @@ func (s *Store) MessageMetadataBatch(
 	if err != nil {
 		return nil, err
 	}
+	keyByRequestedID(s, result, sourceMessageIDs)
 	return result, nil
 }
 
@@ -1587,6 +1594,7 @@ func (s *Store) MessageExistsWithRawBatchContext(ctx context.Context, sourceID i
 	if err != nil {
 		return nil, err
 	}
+	keyByRequestedID(s, result, sourceMessageIDs)
 	return result, nil
 }
 
@@ -1627,6 +1635,7 @@ func (s *Store) MessageMetadataWithRawBatch(
 	if err != nil {
 		return nil, err
 	}
+	keyByRequestedID(s, result, sourceMessageIDs)
 	return result, nil
 }
 
@@ -1656,6 +1665,7 @@ func (s *Store) MarkedSourceMessageIDsBatchContext(
 	if err != nil {
 		return nil, err
 	}
+	keyByRequestedID(s, result, sourceMessageIDs)
 	return result, nil
 }
 
@@ -1667,6 +1677,7 @@ func (s *Store) MarkedSourceMessageIDsBatchContext(
 // the whole thread once per synced message — quadratic queue churn on a large
 // thread.
 func (s *Store) EnsureConversation(ctx context.Context, sourceID int64, sourceConversationID, title string) (int64, error) {
+	sourceConversationID = s.indexableThreadKey(sourceConversationID)
 	return s.ensureConversationPolicyContext(ctx, sourceID, sourceConversationID, "email_thread", title, true)
 }
 
@@ -1739,7 +1750,7 @@ func upsertMessageSQL(now string) string {
 			CAST(? AS BOOLEAN) AS source_is_from_me,
 			(
 				CAST(? AS BOOLEAN)
-				OR `+senderOwnerFallback("?", "?")+`
+				OR `+senderOwnerFallback(bigintParam, bigintParam)+`
 			) AS identity_is_from_me
 	)
 	INSERT INTO messages (
@@ -2157,6 +2168,10 @@ func upsertMessageBody(
 	bodyText, bodyHTML sql.NullString,
 	inserted bool,
 ) error {
+	if dialect.DriverName() == postgresDriverName {
+		// Compare what will be stored, or odd characters look like a change.
+		bodyText.String, bodyHTML.String = cleanPostgresText(bodyText.String), cleanPostgresText(bodyHTML.String)
+	}
 	var embeddingChanged, textChanged bool
 	var err error
 	if inserted {
@@ -2747,6 +2762,7 @@ func (s *Store) PersistMessagesContext(ctx context.Context, batch []*MessagePers
 		if data == nil || data.Message == nil {
 			return nil, errors.New("persist message requires a message")
 		}
+		s.cleanPostgresMessage(data)
 		lock.Sources = append(lock.Sources,
 			attributionLockForMessage(data.Message.SourceID, data.Message.MessageType).Sources...)
 	}
@@ -3060,6 +3076,7 @@ func (s *Store) persistMessageWithParticipantsTx(
 	if data == nil || data.Message == nil {
 		return 0, errors.New("persist message requires a message")
 	}
+	s.cleanPostgresMessage(data)
 	if prepare != nil {
 		var err error
 		data, err = prepare(ctx, tx, data)
@@ -3101,7 +3118,7 @@ func (s *Store) persistMessageWith(
 	if data.Conversation != nil {
 		conversationID, err := ensureConversationWithTypePolicy(
 			q, s.dialect, data.Message.SourceID,
-			data.Conversation.SourceConversationID,
+			s.indexableThreadKey(data.Conversation.SourceConversationID),
 			data.Conversation.ConversationType,
 			data.Conversation.Title,
 			data.Conversation.PreserveExistingType,
@@ -3551,7 +3568,7 @@ func (s *Store) replaceMessageRecipientsTx(ctx context.Context, tx *loggedTx, me
 			return recipientActivityUnchanged, nil
 		}
 		if _, err := q.Exec(`
-		DELETE FROM message_recipients WHERE message_id = ? AND recipient_type = ?
+		DELETE FROM message_recipients WHERE message_id = ? AND recipient_type = `+textParam+`
 	`, messageID, rs.Type); err != nil {
 			return recipientActivityUnchanged, err
 		}
@@ -3630,7 +3647,7 @@ func (s *Store) invalidateRecipientEvidenceTx(ctx context.Context, tx *loggedTx,
 			var unsupported bool
 			if err := tx.QueryRowContext(ctx, `SELECT NOT EXISTS (
 				SELECT 1 FROM message_recipients r JOIN messages m ON m.id = r.message_id
-				WHERE r.participant_id = ? AND `+support.column+` = ?
+				WHERE r.participant_id = `+bigintParam+` AND `+support.column+` = `+textParam+`
 				  AND `+FullMessageWhere("m")+` AND `+LiveMessagesWhere("m", true)+`)`,
 				row.participantID, support.value).Scan(&unsupported); err != nil {
 				return err
@@ -3687,7 +3704,7 @@ func loadMessageRecipientRowsTx(ctx context.Context, tx *loggedTx, messageID int
 	rows, err := tx.QueryContext(ctx, `
 		SELECT participant_id, COALESCE(display_name, ''), COALESCE(email_address, ''), COALESCE(is_relayed, FALSE)
 		FROM message_recipients
-		WHERE message_id = ? AND recipient_type = ?
+		WHERE message_id = ? AND recipient_type = `+textParam+`
 	`, messageID, recipientType)
 	if err != nil {
 		return nil, err
@@ -4818,6 +4835,7 @@ func (s *Store) reconcileMessageSnapshot(
 	if err := s.requireSyncSource(sourceID); err != nil {
 		return 0, err
 	}
+	present = s.withStoredIDs(present)
 
 	var missing []string
 	err := s.withTxContext(ctx, func(tx *loggedTx) error {
@@ -7695,6 +7713,7 @@ func (s *Store) BeeperRosterOwnersContext(ctx context.Context, identifiers []str
 		owners[key] = id
 		return nil
 	})
+	keyByRequestedID(s, owners, identifiers)
 	return owners, err
 }
 
@@ -7864,6 +7883,19 @@ func (s *Store) UpsertReactionWithSourceID(ctx context.Context, messageID, parti
 	write := func(q querier) error {
 		if err := s.requireSyncMessageSourceTx(q, messageID); err != nil {
 			return err
+		}
+		// An event never changes. One that is archived keeps its reaction, also
+		// when that was saved in a longer form than the value given now.
+		var archived bool
+		if err := q.QueryRow(`SELECT EXISTS (
+			SELECT 1 FROM reaction_source_events rse JOIN reactions r ON r.id = rse.reaction_id
+			WHERE rse.source_id = (SELECT source_id FROM messages WHERE id = ?)
+			  AND rse.source_reaction_id = ? AND r.message_id = ?)`,
+			messageID, sourceReactionID, messageID).Scan(&archived); err != nil {
+			return err
+		}
+		if archived {
+			return nil
 		}
 		if _, err := q.Exec(s.dialect.InsertOrIgnore(`INSERT OR IGNORE INTO reactions
 			(message_id, participant_id, reaction_type, reaction_value, created_at)
@@ -8058,6 +8090,15 @@ func (s *Store) replaceReactionsWith(ctx context.Context, tx *loggedTx, messageI
 	}
 	if err := rows.Err(); err != nil {
 		return 0, err
+	}
+	if s.IsPostgreSQL() {
+		// The stored values are clean. Comparing them with others would delete
+		// the reaction that was just written.
+		reactions = slices.Clone(reactions)
+		for i := range reactions {
+			reactions[i].Type = cleanPostgresText(reactions[i].Type)
+			reactions[i].Value = cleanPostgresText(reactions[i].Value)
+		}
 	}
 	upserts, deletes, added := diffReactions(existing, reactions)
 	for _, r := range upserts {
@@ -9006,7 +9047,7 @@ func (row *derivedEmailText) scanDest() []any {
 func (s *Store) loadDerivedEmailText(q querier, messageID int64) (derivedEmailText, error) {
 	row := derivedEmailText{fts: FTSDoc{MessageID: messageID}}
 	err := q.QueryRow(`SELECT `+s.derivedEmailTextColumns()+`
-		FROM messages m LEFT JOIN message_bodies b ON b.message_id = m.id WHERE m.id = ?`, messageID).
+		FROM messages m LEFT JOIN message_bodies b ON b.message_id = m.id WHERE m.id = `+bigintParam, messageID).
 		Scan(row.scanDest()...)
 	row.fts.voiceLoaded = err == nil
 	return row, err
@@ -9197,6 +9238,7 @@ func (s *Store) ArchivedSourceMessageIDs(ctx context.Context, sourceID int64, so
 		}
 		out[id] = struct{}{}
 	}
+	keyByRequestedID(s, out, sourceMessageIDs)
 	return out, rows.Err()
 }
 
