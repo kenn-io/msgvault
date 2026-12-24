@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/meetingarchive"
 )
 
@@ -19,26 +18,6 @@ import (
 // counts as attendance.
 func (imp *Importer) persistCall(ctx context.Context, sourceID, convID int64, opts ImportOptions, ch Chat, gm *ChatMessage, chatMessageID int64, sum *ImportSummary, chatComplete *bool) error {
 	sourceMessageID := "call:" + escapeSourceIDPart(ch.ID) + ":" + escapeSourceIDPart(gm.ID)
-	call, ok := gm.callEnded()
-	seconds, timed := isoDurationSeconds(call.CallDuration)
-	// A call without a length never connected, so nobody attended it.
-	if gm.DeletedDateTime == nil && (chatMessageID == 0 || !ok || !timed || seconds <= 0) {
-		return nil
-	}
-
-	noteID, found, err := imp.store.LookupConversationIDContext(ctx, sourceID, sourceMessageID)
-	if err != nil {
-		return err
-	}
-	if found {
-		tier, err := imp.store.ConversationTier(ctx, noteID)
-		if err != nil {
-			return err
-		}
-		if tier == conversationpolicy.Skip {
-			return nil
-		}
-	}
 	if gm.DeletedDateTime != nil {
 		if err := imp.store.MarkMessageDeletedContext(ctx, sourceID, sourceMessageID); err != nil {
 			*chatComplete = false
@@ -46,6 +25,15 @@ func (imp *Importer) persistCall(ctx context.Context, sourceID, convID int64, op
 				return fmt.Errorf("save deletion of Teams post %s: %w; record failure: %w", sourceMessageID, err, reportErr)
 			}
 		}
+		return nil
+	}
+	if chatMessageID == 0 {
+		return nil
+	}
+	call, ok := gm.callEnded()
+	seconds, timed := isoDurationSeconds(call.CallDuration)
+	// A call without a length never connected, so nobody attended it.
+	if !ok || !timed || seconds <= 0 {
 		return nil
 	}
 	person := func(set *IdentitySet) (meetingarchive.Person, error) {

@@ -134,6 +134,7 @@ type SyncState struct {
 // HistoryPass is traversal progress, separate from each channel's coverage.
 // Changing the requested work starts another traversal without losing cursors.
 type HistoryPass struct {
+	Skipped     map[string]bool `json:"skipped,omitempty"`
 	Limit       int             `json:"limit,omitzero"`
 	Visited     map[string]bool `json:"visited"`
 	FetchErrors int             `json:"fetch_errors,omitzero"`

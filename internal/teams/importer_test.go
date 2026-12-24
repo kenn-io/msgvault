@@ -18,7 +18,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
-	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/msgraph"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -274,11 +273,9 @@ func TestImportChatsArchivesAMeetingCallAsANote(t *testing.T) {
 		duration float64
 		deleted  bool
 	}
-	var sourceID int64
 	notes := func() []note {
-		sum, err := imp.Import(t.Context(), ImportOptions{Email: "me@example.com", Full: true})
+		_, err := imp.Import(t.Context(), ImportOptions{Email: "me@example.com", Full: true})
 		require.NoError(err)
-		sourceID = sum.SourceID
 		var out []note
 		rows, err := st.DB().QueryContext(t.Context(), `SELECT m.id, m.subject, m.sent_at, d.duration_seconds, m.deleted_from_source_at IS NOT NULL
 			FROM messages m JOIN meeting_details d ON d.message_id = m.id WHERE m.message_type = 'meeting_transcript' ORDER BY m.subject`)
@@ -327,14 +324,7 @@ func TestImportChatsArchivesAMeetingCallAsANote(t *testing.T) {
 		assert.ElementsMatch([]string{"Review", "Sync"}, matchedNotes, "searching %s must find imported Teams call notes", addr)
 	}
 
-	noteID := "call:" + escapeSourceIDPart("19:meeting@thread.v2") + ":m1"
-	require.NoError(st.SetConversationPolicyOverride(t.Context(), sourceID, noteID, conversationpolicy.Skip))
 	deleted.Store(true)
-	got = notes()
-	require.Len(got, 2)
-	assert.False(got[0].deleted, "a skipped note survives deletion of its call event")
-
-	require.NoError(st.SetConversationPolicyOverride(t.Context(), sourceID, noteID, conversationpolicy.Full))
 	got = notes()
 	require.Len(got, 2)
 	assert.True(got[0].deleted, "a deleted call event deletes its note")

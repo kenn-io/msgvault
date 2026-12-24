@@ -176,10 +176,6 @@ func ImportSlackdump(
 		if _, err = scopedStore.RefreshConversationPolicyIfNeeded(ctx, []int64{conversationID}, time.Now()); err != nil {
 			return summary, err
 		}
-		wasFull, err := scopedStore.ConversationFullEligibleContext(ctx, conversationID)
-		if err != nil {
-			return summary, err
-		}
 		var replyLinks [][2]string
 		before := summary.MessagesProcessed
 		cc := &convScope{
@@ -257,7 +253,7 @@ func ImportSlackdump(
 		if err != nil {
 			return summary, err
 		}
-		if !wasFull && isFull {
+		if cc.retention != conversationpolicy.Full && isFull {
 			userIDs := conversation.Members
 			if conversation.IsIM {
 				userIDs = []string{conversation.User, me.ID}

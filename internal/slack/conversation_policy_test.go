@@ -430,6 +430,27 @@ func TestStubRetention(t *testing.T) {
 	}
 }
 
+func TestSkipRetentionResumedRepair(t *testing.T) {
+	f := testWorkspace(t)
+	f.scopes = "channels:read,channels:history,users:read,users:read.email"
+	f.convs = f.convs[:1]
+	imp, opts := testImporter(t, f)
+	settings := conversationpolicy.RecommendedSettings()
+	settings.Overrides = []conversationpolicy.Override{{SourceType: "slack", SourceIdentifier: "T01:UME", ConversationID: f.convs[0].ID, Tier: conversationpolicy.Skip}}
+	_, err := imp.store.ConfigureConversationPolicy(t.Context(), settings, time.Now())
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	opts.Full = true
+	opts.Progress = func(string) { cancel() }
+	_, err = imp.Import(ctx, opts)
+	require.ErrorIs(t, err, context.Canceled)
+	opts.Progress = nil
+	sum, err := imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	assert.False(t, requireResumeState(t, imp, sum.SourceID).RepairPending)
+}
+
 func TestSkipRetentionFullRepair(t *testing.T) {
 	f := testWorkspace(t)
 	f.convs = f.convs[:1]

@@ -579,6 +579,51 @@ func TestStubRetention(t *testing.T) {
 		}
 	})
 
+	t.Run("omitted parent leaves no reply debt after reanchor", func(t *testing.T) {
+		f := newFakeBeeper(t)
+		now := time.Now().UTC().Add(-time.Hour)
+		chat := &fakeChat{ID: "!room:example.test", AccountID: "signal", Network: "Signal", Type: "group", LastActivity: now,
+			Participants: []map[string]any{{"id": "peer"}, {"id": "self", "isSelf": true}},
+			Msgs: []fakeMsg{
+				{ID: "parent", Text: "parent", SenderID: "peer", SortKey: 1, Timestamp: now},
+				{ID: "reply", Text: "reply", LinkedMessageID: "parent", SenderID: "self", IsSender: true, SortKey: 2, Timestamp: now.Add(time.Second)},
+			}}
+		imp, st := setup(t, f, chat)
+		src := newBeeperTestSource(t, st, "signal")
+		listing, err := imp.client.GetChat(t.Context(), chat.ID)
+		require.NoError(t, err)
+		state := NewSyncState()
+		opts := ImportOptions{AccountID: "signal", NoMedia: true, hasAnyInvalidatedMessages: true}
+		_, _, err = imp.syncChat(t.Context(), 0, src, listing, opts, state, time.Time{}, false, false, &ImportSummary{})
+		require.NoError(t, err)
+		ids, err := st.MessageExistsBatchContext(t.Context(), src, []string{"parent", "reply"})
+		require.NoError(t, err)
+		require.Contains(t, ids, "reply")
+		require.NotContains(t, ids, "parent")
+		assert.Empty(t, state.EnsureChat(chat.ID).PendingReplies)
+	})
+
+	t.Run("omitted history does not reopen backfill", func(t *testing.T) {
+		defer func(d time.Duration) { tailScanInterval = d }(tailScanInterval)
+		tailScanInterval = 0
+		f := newFakeBeeper(t)
+		f.pageSize = 1
+		now := time.Now().UTC().Add(-time.Hour)
+		chat := &fakeChat{ID: "!room:example.test", AccountID: "signal", Network: "Signal", Type: "group", LastActivity: now,
+			Participants: []map[string]any{{"id": "peer"}},
+			Msgs:         []fakeMsg{{ID: "first", Text: "first", SenderID: "peer", SortKey: maxTailProbePages + 1, Timestamp: now}}}
+		imp, _ := setup(t, f, chat)
+		opts := ImportOptions{AccountID: "signal", NoMedia: true}
+		_, err := imp.Import(t.Context(), opts)
+		require.NoError(t, err)
+		for i := maxTailProbePages; i > 0; i-- {
+			f.prependMsgs(chat.ID, fakeMsg{ID: fmt.Sprint(i), SortKey: i, Timestamp: now.Add(-time.Duration(maxTailProbePages+1-i) * time.Minute), Text: "noise", SenderID: "peer"})
+		}
+		sum, err := imp.Import(t.Context(), opts)
+		require.NoError(t, err)
+		assert.Zero(t, sum.ChatsReopened)
+	})
+
 	t.Run("same page parent", func(t *testing.T) {
 		f := newFakeBeeper(t)
 		now := time.Now().UTC().Add(-time.Hour)

@@ -1595,7 +1595,7 @@ func (imp *Importer) probeChatTail(ctx context.Context, cc *chatScope, sum *Impo
 		}
 		recent.add(pageIDs)
 
-		familiar := len(ids) > 0
+		familiar := false
 		if len(ids) > 0 {
 			archived, err := imp.store.ArchivedSourceMessageIDs(ctx, cc.sourceID, ids)
 			if err != nil {
@@ -1607,11 +1607,11 @@ func (imp *Importer) probeChatTail(ctx context.Context, cc *chatScope, sum *Impo
 				return false, false, ctxErr
 			}
 			cc.rememberParents(page.Items)
+			familiar = len(archived) > 0
 			for _, m := range candidates {
 				if _, ok := archived[m.ID]; ok {
 					continue
 				}
-				familiar = false
 				keep, err := imp.retainMessage(ctx, cc, m, nil, sum)
 				if errors.Is(err, errRetryPage) {
 					return false, false, nil
@@ -1656,6 +1656,7 @@ func (imp *Importer) probeChatTail(ctx context.Context, cc *chatScope, sum *Impo
 			cc.cs.OldestUncertain = false
 			return false, true, nil
 		}
+		advancedArchived = advancedArchived || len(ids) > 0
 		cursor = page.OldestCursor
 		cc.cs.TailProbeCursor = cursor
 		if cc.opts.stopRequested() {
@@ -1665,10 +1666,7 @@ func (imp *Importer) probeChatTail(ctx context.Context, cc *chatScope, sum *Impo
 	}
 
 	if advancedArchived {
-		// Keep the tail scan open after making bounded progress across
-		// already-archived pages from an uncertain re-anchor boundary so the
-		// next run resumes from the updated Oldest cursor without rewriting
-		// archived pages via backfillChat.
+		// Resume beyond archived or policy-omitted pages without a backfill.
 		return false, false, nil
 	}
 
@@ -2964,9 +2962,6 @@ func (imp *Importer) flushReplies(ctx context.Context, cc *chatScope, sum *Impor
 	if len(parentIDs) > 0 && cc.opts.hasAnyInvalidatedMessages {
 		archived, err := imp.store.ArchivedSourceMessageIDs(ctx, cc.sourceID, parentIDs)
 		if err != nil {
-			if ctx.Err() != nil {
-				return
-			}
 			// Keep pending replies buffered when we cannot verify whether a
 			// retired parent has reconnected yet.
 			return
@@ -2977,9 +2972,10 @@ func (imp *Importer) flushReplies(ctx context.Context, cc *chatScope, sum *Impor
 	for _, pr := range deduped {
 		if archivedParents != nil && pr[1] != "" {
 			if _, ok := archivedParents[pr[1]]; !ok {
-				// Parent may still be retired under a pre-reanchor ID; preserve
-				// any existing reply_to_message_id and retry on a later sync.
-				failed = append(failed, pr)
+				// Preserve retired links, but don't wait for a peer parent omitted by stub.
+				if own, seen := cc.parents[pr[1]]; !seen || own {
+					failed = append(failed, pr)
+				}
 				continue
 			}
 		}

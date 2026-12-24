@@ -1,6 +1,7 @@
 package slack
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -357,12 +358,14 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (_ *ImportS
 		return schedulingTime(a).Compare(schedulingTime(b))
 	})
 
-	total := len(convs)
-	skipped := map[string]bool{}
+	pass := cmp.Or(state.HistoryPass, &HistoryPass{})
+	if pass.Skipped == nil {
+		pass.Skipped = map[string]bool{}
+	}
 	targets := map[string]sweepTarget{}
 	for idx := range convs {
 		c := &convs[idx]
-		if state.HistoryPass != nil && state.HistoryPass.Visited[c.ID] {
+		if pass.Visited[c.ID] {
 			continue
 		}
 		if err = ctx.Err(); err != nil {
@@ -384,14 +387,13 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (_ *ImportS
 		}
 		var cc *convScope
 		cc, err = imp.syncConversation(ctx, syncID, src.ID, c, opts, state, sum)
-		if state.HistoryPass != nil {
-			state.HistoryPass.FetchErrors += sum.FetchErrors - sum.refusedFetches - fetchErrors
-		}
+		pass.FetchErrors += sum.FetchErrors - sum.refusedFetches - fetchErrors
 		if err != nil {
 			return sum, err
 		}
+		delete(pass.Skipped, c.ID)
 		if cc.retention == conversationpolicy.Skip {
-			skipped[c.ID] = true
+			pass.Skipped[c.ID] = true
 		} else if cc.membershipReady && state.EnsureConv(c.ID).Done {
 			targets[c.ID] = sweepTarget{retention: cc.retention, convID: cc.convID, title: cc.title, toRecipients: cc.toRecipients}
 		}
@@ -408,7 +410,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (_ *ImportS
 		sum.ConversationsProcessed++
 		if opts.Progress != nil {
 			opts.Progress(fmt.Sprintf("conversation %d/%d (%s): %d messages",
-				idx+1, total, conversationTitle(c, imp.res.displayName), sum.MessagesProcessed-before))
+				idx+1, len(convs), conversationTitle(c, imp.res.displayName), sum.MessagesProcessed-before))
 		}
 		// Flush checkpoint so an interrupted run resumes from this point.
 		if err = imp.checkpoint(ctx, syncID, state, sum); err != nil {
@@ -441,14 +443,12 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (_ *ImportS
 	}
 	if state.RepairPending && fetchErrors == 0 {
 		eligible := make(map[string]bool, len(convs))
-		for i := range convs {
-			if !skipped[convs[i].ID] {
-				eligible[convs[i].ID] = true
+		for _, c := range convs {
+			if !pass.Skipped[c.ID] {
+				eligible[c.ID] = true
 			}
 		}
-		if state.RepairComplete(eligible) {
-			state.RepairPending = false
-		}
+		state.RepairPending = !state.RepairComplete(eligible)
 	}
 	var fetchErr error
 	if fetchErrors > 0 {
