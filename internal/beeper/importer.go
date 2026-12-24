@@ -536,7 +536,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 		return sum, err
 	}
 
-	// Reconciliation re-walks each active chat's last-24h head to catch
+	// Reconciliation rechecks recent messages in each active chat to catch
 	// in-place edits/deletions/reaction changes the forward-only cursor cannot
 	// see. Cheap on re-runs: already-stored media is never re-downloaded.
 	// Freeze the discovery boundary for this cycle. New activity on a chat
@@ -1531,7 +1531,7 @@ func (imp *Importer) probeChatTail(ctx context.Context, cc *chatScope, sum *Impo
 		cc.cs.OldestUncertain = false
 		return false, true, nil
 	}
-	recent := newRecentIDWindow(recentIDWindowPages)
+	var recent recentIDWindow
 	advancedArchived := false
 	for range maxTailProbePages {
 		page, err := imp.listMessagesPage(ctx, cc.opts, cc.chatID, cursor, "before")
@@ -1695,15 +1695,10 @@ func (imp *Importer) captureObservations(
 // bounded on multi-million-message chats.
 type recentIDWindow struct {
 	pages []map[string]struct{}
-	max   int
 }
 
 // recentIDWindowPages bounds the duplicate-detection window (see recentIDWindow).
 const recentIDWindowPages = 5
-
-func newRecentIDWindow(maxPages int) *recentIDWindow {
-	return &recentIDWindow{max: maxPages}
-}
 
 func (w *recentIDWindow) contains(id string) bool {
 	for _, page := range w.pages {
@@ -1720,7 +1715,7 @@ func (w *recentIDWindow) add(pageIDs []string) {
 		page[id] = struct{}{}
 	}
 	w.pages = append(w.pages, page)
-	if len(w.pages) > w.max {
+	if len(w.pages) > recentIDWindowPages {
 		w.pages = w.pages[1:]
 	}
 }
@@ -1733,7 +1728,7 @@ func (w *recentIDWindow) add(pageIDs []string) {
 func (imp *Importer) backfillChat(ctx context.Context, cc *chatScope, state *SyncState, sum *ImportSummary) error {
 	cs := cc.cs
 	pages := 0
-	recent := newRecentIDWindow(recentIDWindowPages)
+	var recent recentIDWindow
 	startedWithoutPosition := cs.Newest == "" && cs.Oldest == ""
 	keepHistoryWalk := cs.Done && !cc.opts.Full && !cs.ReanchorBackfill && cs.ReconcileAfter != ""
 	var insertFloor time.Time
@@ -2047,7 +2042,7 @@ func (imp *Importer) reconcileChat(ctx context.Context, cc *chatScope, cutoff ti
 	}
 	cc.cs.pruneUnfinished(cutoff)
 	cursor, direction := "", ""
-	recent := newRecentIDWindow(recentIDWindowPages)
+	var recent recentIDWindow
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -2107,7 +2102,7 @@ func (imp *Importer) reconcileChat(ctx context.Context, cc *chatScope, cutoff ti
 			} else if !insertFloor.IsZero() && m.Timestamp.Before(insertFloor) {
 				// Do not insert unknown messages predating the re-anchor floor
 				// (such as unarchived messages skipped by keep-history); existing
-				// archived rows above still refresh across the full 24h window.
+				// archived rows above still refresh across the full recheck window.
 				continue
 			}
 			// Targets in this window are re-persisted when they change,
