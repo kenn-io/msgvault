@@ -242,7 +242,7 @@ func prepareRawMessage(ctx context.Context, st *store.Store,
 	hasAttachments := len(parsed.Attachments) > 0
 	attachmentCount := len(parsed.Attachments)
 
-	rfcID := mime.NormalizeMessageID(parsed.MessageID)
+	rfcID := mime.StorableMessageID(mime.NormalizeMessageID(parsed.MessageID))
 	rec := &store.Message{
 		ConversationID:  conversationID,
 		SourceID:        sourceID,
@@ -324,6 +324,18 @@ func emailFTSDoc(parsed *mime.Message, subject, body string) *store.FTSDoc {
 	}
 }
 
+func isImportCancellation(ctx context.Context, err error) bool {
+	return ctx.Err() == context.Canceled && OnlyErrorsOf(err, context.Canceled)
+}
+
+func warnImageFailures(ctx context.Context, log *slog.Logger, messageID int64, failures []error) {
+	for _, err := range failures {
+		if !isImportCancellation(ctx, err) {
+			log.Warn("failed to archive remote image", "message", messageID, "error", err)
+		}
+	}
+}
+
 func completeSavedMessage(ctx context.Context, st *store.Store, sourceID int64, attachmentsDir string, messageID int64, parsed *mime.Message, subject, bodyText, bodyHTML string, log *slog.Logger, images *remoteimage.Fetcher, strict, requireImages bool) error {
 	var completionErr error
 	incomplete := func(err error) {
@@ -381,11 +393,10 @@ func completeSavedMessage(ctx context.Context, st *store.Store, sourceID int64, 
 
 	if images != nil {
 		result := images.Archive(ctx, st, attachmentsDir, messageID, bodyHTML)
-		for _, imageErr := range result.Errors {
-			log.Warn("failed to archive remote image", "message", messageID, "error", imageErr)
-		}
+		warnImageFailures(ctx, log, messageID, result.Errors)
 		// Without attachment storage, images are opted out along with attachments.
-		if requireImages && attachmentsDir != "" && len(result.Errors) > 0 {
+		// An image that can never be saved does not keep the message unfinished.
+		if requireImages && attachmentsDir != "" && result.Retry {
 			incomplete(&remoteImageCompletionError{fmt.Errorf("archive remote images: %w", errors.Join(result.Errors...))})
 		}
 	}

@@ -402,6 +402,8 @@ msgvault imported them as iMessage, the next full read corrects both.
 
 Each full read updates archived messages to match `chat.db`.
 msgvault marks edited messages and removes any parts the sender unsent.
+The first import to see a newly unsent part also erases that message's saved
+earlier versions; later edits keep history as usual.
 Edited text replaces the archived text. When a message no longer has text in
 `chat.db` (such as when someone unsends a message on iOS 16, macOS 13, or
 later), the next full read clears its archived text and snippet, and keyword
@@ -660,7 +662,7 @@ msgvault import-messenger --me test.user@facebook.messenger --format both ./dyi
 ```
 
 !!! note
-    Facebook DYI exports do not contain stable participant IDs. msgvault synthesizes participant identifiers from names as `<slug>@facebook.messenger`, and treats identical slugs as the same participant.
+    Facebook DYI exports do not contain stable participant IDs. msgvault synthesizes participant identifiers from names as `<slug>@facebook.messenger`, and treats identical slugs as the same participant. Message requests and filtered messages are the exception: anybody can write one under any name, so their senders stay separate contacts.
 
 ## import-synctech-sms
 

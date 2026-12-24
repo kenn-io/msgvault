@@ -461,7 +461,7 @@ type UpdateCLIAccountErrorResponseJSON500 = APIHTTPError
 
 type UpdateCLIAccountErrorResponseJSON503 = APIHTTPError
 
-type MergeCLIAccountsResponse = SourceMergeResult
+type MergeCLIAccountsResponse = AccountMergeResult
 
 type MergeCLIAccountsErrorResponse = APIHTTPError
 

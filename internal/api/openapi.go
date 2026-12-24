@@ -528,8 +528,14 @@ import (
 // 5.136.0 accepts visual builds without upload consent only for the built-in model.
 // 5.137.0 adds reply_to_message_id to single-message reads when the reply parent is visible to the caller.
 // 5.138.0 explains how to resolve multiple CardDAV cards linked to one person.
-// 5.139.0 adds PATCH /api/v1/cli/collections to rename a collection in place.
-const APISchemaVersion = "5.139.0"
+// 5.139.0 requires message.read for delegated replies and withholds sign-in codes from delegated draft output.
+// 5.140.0 requires calendar.event.read for delegated message and thread reads of calendar events.
+// 5.141.0 reports the agent tokens that an account merge ends.
+// 5.142.0 adds conversation_scope to Explore and saved views, with entry counts for each saved ID.
+// 5.143.0 lists earlier raw versions of edited messages in message details.
+// 5.144.0 reports successful deletions in failed batches and allows cancelling them.
+// 5.145.0 adds PATCH /api/v1/cli/collections to rename a collection in place.
+const APISchemaVersion = "5.145.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.
@@ -1692,7 +1698,7 @@ func applyClientCodegenExtensions(doc *huma.OpenAPI) {
 			"readiness": {"ExploreCacheUnavailableResponseReadinessAbsent", "ExploreCacheUnavailableResponseReadinessBuilding", "ExploreCacheUnavailableResponseReadinessInterrupted", "ExploreCacheUnavailableResponseReadinessStaleSchema", "ExploreCacheUnavailableResponseReadinessDrifted"},
 		},
 		"ExploreFilter": {
-			"dimension": {"ExploreFilterDimensionSource", "ExploreFilterDimensionParticipant", "ExploreFilterDimensionDomain", "ExploreFilterDimensionMessageType", "ExploreFilterDimensionKind", "ExploreFilterDimensionMailingList", "ExploreFilterDimensionAfter", "ExploreFilterDimensionBefore", "ExploreFilterDimensionDeletion", "ExploreFilterDimensionIdentity", "ExploreFilterDimensionAccount", "ExploreFilterDimensionInboxState", "ExploreFilterDimensionReadState"},
+			"dimension": {"ExploreFilterDimensionSource", "ExploreFilterDimensionParticipant", "ExploreFilterDimensionDomain", "ExploreFilterDimensionMessageType", "ExploreFilterDimensionKind", "ExploreFilterDimensionMailingList", "ExploreFilterDimensionAfter", "ExploreFilterDimensionBefore", "ExploreFilterDimensionDeletion", "ExploreFilterDimensionIdentity", "ExploreFilterDimensionAccount", "ExploreFilterDimensionInboxState", "ExploreFilterDimensionReadState", "ExploreFilterDimensionConversationScope"},
 		},
 		"ExploreGroupRow": {"level": {"ExploreGroupRowLevelNone", "ExploreGroupRowLevelFirstQuartile", "ExploreGroupRowLevelSecondQuartile", "ExploreGroupRowLevelThirdQuartile", "ExploreGroupRowLevelFourthQuartile"}},
 		"ExploreGroupSort": {

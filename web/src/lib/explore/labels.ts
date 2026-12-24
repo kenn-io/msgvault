@@ -47,7 +47,8 @@ const FILTER_DIMENSIONS: Partial<Record<string, string>> = {
   mailing_list: 'Mailing list',
   after: 'After',
   before: 'Before',
-  deletion: 'Deletion'
+  deletion: 'Deletion',
+  conversation_scope: 'Sources or conversations'
 };
 
 export const FILE_FAMILY_LABELS: Record<FileMIMEFamily, string> = {
@@ -123,11 +124,13 @@ export function filterDimensionLabel(
   return sentenceCase(dimension);
 }
 
-// filterValueLabel shows a filter value as people read it. An account key
+// filterValueLabel shows a filter value as people read it. A conversation
+// scope key names a source or a conversation (source:<id>). An account key
 // names a confirmed address (identity:<source>:<base64url address>) or a
 // source's unattributed mail; other values show as stored.
 export function filterValueLabel(dimension: string, value: string): string {
   if (dimension === 'inbox_state' || dimension === 'read_state') return mailboxStateLabel(dimension, value);
+  if (dimension === 'conversation_scope') return /^(source|conversation):\d+$/.test(value) ? sentenceCase(value.replace(':', ' ')) : value;
   if (dimension !== 'account') return value;
   if (/^unattributed:\d+$/.test(value)) return 'Unattributed';
   const identity = /^identity:\d+:([A-Za-z0-9_-]+)$/.exec(value);

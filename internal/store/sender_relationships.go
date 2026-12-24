@@ -10,18 +10,28 @@ import (
 	"unicode"
 )
 
-// Raw email imports can carry historical address-derived ownership. Source
-// merges rewrite provider IDs, so inspect their preserved original ID too.
+// rawEmailImportSQL is true when an importer read message m from an email file.
+// Source merges rewrite provider IDs, so inspect their preserved original ID too.
 // Importer-generated IDs never contain the native IMAP mailbox|uid separator.
-func (s *Store) senderNativeOwnershipSQL() string {
+func rawEmailImportSQL(m string) string {
 	original := `COALESCE(NULLIF((SELECT p.original_source_message_id
-  FROM source_merge_archive_only_messages p WHERE p.message_id=m.id), ''), m.source_message_id)`
-	providerSent := `(src.source_type IN ('gmail','imap') AND ` + sentConfirmedSQL(s.dialect, "", "m", "src") + `)`
-	return `(COALESCE(m.source_is_from_me,FALSE) OR ` + providerSent + `) AND NOT (
-  COALESCE(NULLIF(m.message_type,''),'email')='email' AND ` + original + ` NOT LIKE '%|%' AND (
+  FROM source_merge_archive_only_messages p WHERE p.message_id=` + m + `.id), ''), ` + m + `.source_message_id)`
+	return `(COALESCE(NULLIF(` + m + `.message_type,''),'email')='email' AND ` + original + ` NOT LIKE '%|%' AND (
   ` + original + ` LIKE 'mbox-%' OR ` + original + ` LIKE 'eml-%' OR
   ` + original + ` LIKE 'maildir-%' OR ` + original + ` LIKE 'emlx-%' OR
   ` + original + ` LIKE 'pst-%'))`
+}
+
+// senderNativeOwnershipSQL is true when the source itself marks message m as the
+// owner's. Raw email imports can carry historical address-derived ownership.
+func (s *Store) senderNativeOwnershipSQL() string {
+	sent := sentConfirmedSQL(s.dialect, "", "m", "src")
+	// Microsoft mail sets the flag for every message with the owner's address in
+	// From, which its sender chooses. Only the Sent Items and Drafts folders count.
+	return `(CASE src.source_type WHEN 'msmail' THEN ` + sent + ` OR ` + outboundEvidenceExistsSQL("m") + `
+  WHEN 'gmail' THEN COALESCE(m.source_is_from_me,FALSE) OR ` + sent + `
+  WHEN 'imap' THEN COALESCE(m.source_is_from_me,FALSE) OR ` + sent + `
+  ELSE COALESCE(m.source_is_from_me,FALSE) END) AND NOT ` + rawEmailImportSQL("m")
 }
 
 const (
@@ -127,32 +137,29 @@ func senderSourceScope(sources []int64, excluded int64) (string, []any) {
 // not inherit the current address of a renamed or merged participant.
 const senderRecipientAddress = `LOWER(TRIM(mr.email_address))`
 const senderRecipientAddressPresent = `mr.email_address IS NOT NULL AND TRIM(mr.email_address) <> ''`
+const senderRequestedEnvelope = senderRecipientAddress + `=requested.address AND ` + senderRecipientAddressPresent
 
-func (s *Store) senderContactRelationships(ctx context.Context, tx *loggedTx, keys []string, sources []int64, scoped bool, excluded int64, result map[string]SenderRelationshipEvidence) error {
+func (s *Store) senderContactQuery(keys []string, sources []int64, scoped bool, excluded int64) (string, []any) {
 	values := strings.TrimSuffix(strings.Repeat("(?),", len(keys)), ",")
 	args := make([]any, 0, len(keys)+len(sources)*5)
 	for _, key := range keys {
 		args = append(args, key)
 	}
 	scope, sourceArgs := senderSourceScope(sources, excluded)
-	// Resolve all requested addresses from the immutable envelope snapshots in
-	// one indexed pass. The same bounded address set drives contact reachability
-	// and archive presence, instead of scanning messages once per address.
+	// Materialize at most one match per requested address. Each probe can
+	// stop at the first qualifying envelope, even for a frequent recipient.
 	query := `WITH requested(address) AS (VALUES ` + values + `),
-		envelope_matches(address, message_id) AS MATERIALIZED (
-			SELECT requested.address, mr.message_id
-			FROM requested JOIN message_recipients mr
-			ON ` + senderRecipientAddress + `=requested.address
-			AND ` + senderRecipientAddressPresent + `
-		),
 		real_matches(address) AS MATERIALIZED (
-			SELECT em.address
-			FROM envelope_matches em
-			JOIN messages m ON m.id=em.message_id
-			JOIN sources src ON src.id=m.source_id
-			WHERE m.deleted_at IS NULL AND m.deleted_from_source_at IS NULL
-			AND NOT ` + s.activityUnsentSQL() + scope + `
-			GROUP BY em.address
+			SELECT requested.address FROM requested
+			WHERE (
+				SELECT 1 FROM message_recipients mr
+				JOIN messages m ON m.id=mr.message_id
+				JOIN sources src ON src.id=m.source_id
+				WHERE ` + senderRequestedEnvelope + `
+				AND m.deleted_at IS NULL AND m.deleted_from_source_at IS NULL
+				AND NOT ` + s.activityUnsentSQL() + scope + `
+				LIMIT 1
+			)=1
 		),
 		contacts(address) AS MATERIALIZED (
 			SELECT requested.address
@@ -177,24 +184,30 @@ func (s *Store) senderContactRelationships(ctx context.Context, tx *loggedTx, ke
 		// the address has none at all, drafts included. Mutable participant
 		// pointers are negative evidence for that fallback, never positive
 		// evidence of an envelope address after a participant merge.
+		// Use a scalar probe so PostgreSQL cannot turn EXISTS into a hash
+		// join that groups every envelope in the archive for a batch.
 		query += `,
 			envelope_uses(address) AS MATERIALIZED (
-				SELECT em.address
-				FROM envelope_matches em
-				JOIN messages m ON m.id=em.message_id
-				WHERE 1=1` + scope + `
-				GROUP BY em.address
+				SELECT requested.address FROM requested
+				WHERE (
+					SELECT 1 FROM message_recipients mr
+					JOIN messages m ON m.id=mr.message_id
+					WHERE ` + senderRequestedEnvelope + scope + `
+					LIMIT 1
+				)=1
+			),
+			requested_participants(address, id) AS MATERIALIZED (
+				SELECT requested.address, p.id FROM requested
+				JOIN participants p ON LOWER(TRIM(p.email_address))=requested.address
 			),
 			participant_uses(address) AS MATERIALIZED (
-				SELECT requested.address
-				FROM requested
-				JOIN participants p ON LOWER(TRIM(p.email_address))=requested.address
-				WHERE EXISTS (SELECT 1 FROM messages m WHERE m.sender_id=p.id` + scope + `)
-				OR EXISTS (SELECT 1 FROM message_recipients mr WHERE mr.participant_id=p.id
-					AND EXISTS (SELECT 1 FROM messages m WHERE m.id=mr.message_id` + scope + `))
-				OR EXISTS (SELECT 1 FROM conversation_participants cp WHERE cp.participant_id=p.id
-					AND EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id=cp.conversation_id` + scope + `))
-				GROUP BY requested.address
+				SELECT p.address FROM requested_participants p
+				WHERE (SELECT 1 FROM messages m WHERE m.sender_id=p.id` + scope + ` LIMIT 1)=1
+					OR (SELECT 1 FROM message_recipients mr JOIN messages m ON m.id=mr.message_id
+						WHERE mr.participant_id=p.id` + scope + ` LIMIT 1)=1
+					OR (SELECT 1 FROM conversation_participants cp JOIN messages m ON m.conversation_id=cp.conversation_id
+						WHERE cp.participant_id=p.id` + scope + ` LIMIT 1)=1
+				GROUP BY p.address
 			)`
 		args = append(args, sourceArgs...)
 		args = append(args, sourceArgs...)
@@ -219,6 +232,11 @@ func (s *Store) senderContactRelationships(ctx context.Context, tx *loggedTx, ke
 		LEFT JOIN envelope_uses ON envelope_uses.address=requested.address
 		LEFT JOIN participant_uses ON participant_uses.address=requested.address`
 	}
+	return query, args
+}
+
+func (s *Store) senderContactRelationships(ctx context.Context, tx *loggedTx, keys []string, sources []int64, scoped bool, excluded int64, result map[string]SenderRelationshipEvidence) error {
+	query, args := s.senderContactQuery(keys, sources, scoped, excluded)
 	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return fmt.Errorf("read sender contacts: %w", err)
@@ -319,8 +337,7 @@ func (s *Store) senderOutboundCandidateIDs(ctx context.Context, tx *loggedTx, ke
 	chat := senderOneToOneChat
 	query := `WITH requested(address) AS (VALUES ` + strings.TrimSuffix(strings.Repeat("(?),", len(keys)), ",") + `)
 		SELECT m.id FROM requested
-		JOIN message_recipients mr ON ` + senderRecipientAddress + `=requested.address
-			AND ` + senderRecipientAddressPresent + `
+		JOIN message_recipients mr ON ` + senderRequestedEnvelope + `
 		JOIN messages m ON m.id=mr.message_id
 		JOIN sources src ON src.id=m.source_id
 		JOIN conversations c ON c.id=m.conversation_id

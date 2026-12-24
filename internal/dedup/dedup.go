@@ -210,18 +210,22 @@ func (m DuplicateMessage) IsSentCopy() bool {
 
 // Report summarises the results of a dedup scan.
 type Report struct {
-	TotalMessages              int64
-	DuplicateGroups            int
-	DuplicateMessages          int            // messages that would be pruned
-	BySourcePair               map[string]int // "gmail+mbox" -> groups
-	SampleGroups               []DuplicateGroup
-	Groups                     []DuplicateGroup
-	RFC822IDsReady             int64
-	BackfillCandidates         int64
-	BackfillFailed             int64
-	BackfillPlanDigest         string
-	rfc822Backfill             store.RFC822IDBackfillPlan
-	ContentHashGroups          int
+	TotalMessages      int64
+	DuplicateGroups    int
+	DuplicateMessages  int            // messages that would be pruned
+	BySourcePair       map[string]int // "gmail+mbox" -> groups
+	SampleGroups       []DuplicateGroup
+	Groups             []DuplicateGroup
+	RFC822IDsReady     int64
+	BackfillCandidates int64
+	BackfillFailed     int64
+	BackfillPlanDigest string
+	rfc822Backfill     store.RFC822IDBackfillPlan
+	ContentHashGroups  int
+	// SharedMessageIDs counts Message-IDs that different emails use. These
+	// emails are not duplicates of each other.
+	SharedMessageIDs           int
+	sharedIDMessages           []int64 // already compared by content, so the content-hash pass skips them
 	SkippedDecompressionErrors int
 }
 
@@ -459,19 +463,39 @@ func (e *Engine) appendMessageIDGroups(
 		if len(group.Messages) < 2 {
 			continue
 		}
-		report.Groups = append(report.Groups, group)
-		for _, m := range group.Messages {
-			status[m.ID] = excluded
-			ids = append(ids, m.conversationID)
+		reader := newContentReader(e.store)
+		emails, err := splitByContent(ctx, reader, group.Messages)
+		if err != nil {
+			return err
 		}
-		finalists, _ := e.survivorCandidates(&group)
-		id := group.Messages[finalists[0]].conversationID
-		state := pinned
-		if slices.ContainsFunc(finalists, func(i int) bool { return group.Messages[i].conversationID != id }) {
-			state = movable
+		if len(emails) > 1 {
+			report.SharedMessageIDs++
+			if emails, err = sameContent(ctx, reader, group.Messages); err != nil {
+				return err
+			}
+			for _, message := range group.Messages {
+				report.sharedIDMessages = append(report.sharedIDMessages, message.ID)
+			}
 		}
-		for _, i := range finalists {
-			status[group.Messages[i].ID] = state
+		for _, copies := range emails {
+			if len(copies) < 2 {
+				continue
+			}
+			group := DuplicateGroup{Key: group.Key, KeyType: group.KeyType, Messages: copies}
+			report.Groups = append(report.Groups, group)
+			for _, m := range copies {
+				status[m.ID] = excluded
+				ids = append(ids, m.conversationID)
+			}
+			finalists, _ := e.survivorCandidates(&group)
+			id := copies[finalists[0]].conversationID
+			state := pinned
+			if slices.ContainsFunc(finalists, func(i int) bool { return copies[i].conversationID != id }) {
+				state = movable
+			}
+			for _, i := range finalists {
+				status[copies[i].ID] = state
+			}
 		}
 	}
 	slices.Sort(ids)
@@ -517,6 +541,9 @@ func (e *Engine) duplicateMessage(
 
 func (e *Engine) appendContentHashGroups(ctx context.Context, report *Report) error {
 	excludeIDs := make(map[int64]bool, len(report.Groups)*2)
+	for _, id := range report.sharedIDMessages {
+		excludeIDs[id] = true
+	}
 	messageIDSurvivors := make(map[int64]bool, len(report.Groups))
 	for _, group := range report.Groups {
 		for i, message := range group.Messages {
@@ -1506,7 +1533,7 @@ func dedupStrings(in []string) []string {
 }
 
 // Undo restores every message with the given batch ID and cancels any
-// pending deletion manifests that dedup created for that batch.
+// pending or retryable deletion manifests that dedup created for that batch.
 //
 // Manifest cancellation is best-effort: if cancelling one manifest
 // fails, the remaining manifests are still attempted, and any errors
@@ -1550,6 +1577,15 @@ func (e *Engine) Undo(ctx context.Context, batchID string) (int64, []string, err
 		return restored, nil, fmt.Errorf("list in-progress: %w", err)
 	}
 
+	failed, err := mgr.ListFailed()
+	if err != nil {
+		return restored, nil, fmt.Errorf("list failed: %w", err)
+	}
+	for _, m := range failed {
+		if m.Retryable() {
+			pending = append(pending, m)
+		}
+	}
 	var stillExecuting []string
 	var cancelErrs []error
 	cancelled := 0
@@ -1633,6 +1669,15 @@ func formatBackfillStatus(sb *strings.Builder, report *Report) {
 		fmt.Fprintf(sb,
 			"%d message%s could not provide a usable Message-ID and will be skipped.\n",
 			report.BackfillFailed, pluralSuffix(report.BackfillFailed))
+		wroteStatus = true
+	}
+	if report.SharedMessageIDs > 0 {
+		verb := "are"
+		if report.SharedMessageIDs == 1 {
+			verb = "is"
+		}
+		fmt.Fprintf(sb, "%d Message-ID%s %s used by messages with different content; these messages stay visible.\n",
+			report.SharedMessageIDs, pluralSuffix(int64(report.SharedMessageIDs)), verb)
 		wroteStatus = true
 	}
 	if wroteStatus {
@@ -1772,6 +1817,7 @@ func (e *Engine) formatDetectionMethodology(sb *strings.Builder) {
 	sb.WriteString("Detection:\n")
 	sb.WriteString("  Message-ID is primary; content-hash is a supplementary fallback.\n")
 	sb.WriteString("  Messages are grouped by the RFC822 Message-ID header.\n")
+	sb.WriteString("  Messages that share an ID but contradict each other in text, attachments, or date are kept apart.\n")
 	sb.WriteString("  Derivable Message-IDs missing from stored metadata are planned during the scan\n")
 	sb.WriteString("  and applied only after confirmation; dedup rescans and stops if the plan changes.")
 	if !e.config.ContentHashFallback {

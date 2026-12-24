@@ -469,7 +469,7 @@ func TestAttachmentFilename(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, AttachmentFilename(tt.input))
+			assert.Equal(t, tt.want, AttachmentFilename(tt.input, "hash"))
 		})
 	}
 }
@@ -808,4 +808,26 @@ func TestAttachmentsReservesGeneratedZipNames(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAttachmentsToDirWithOpenerWritesVisibleNames(t *testing.T) {
+	content := []byte("untrusted content")
+	hash := fmt.Sprintf("%x", sha256.Sum256(content))
+	outDir := t.TempDir()
+	attachments := []query.AttachmentInfo{
+		{Filename: ".zshenv", ContentHash: hash},
+		{Filename: "_zshenv", ContentHash: hash},
+		{Filename: "report.pdf", ContentHash: hash},
+	}
+	result := AttachmentsToDirWithOpener(outDir, attachments, func(string) (io.ReadCloser, error) {
+		return io.NopCloser(bytes.NewReader(content)), nil
+	})
+	require.Empty(t, result.Errors)
+	entries, err := os.ReadDir(outDir)
+	require.NoError(t, err)
+	var names []string
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+	assert.Equal(t, []string{"_zshenv", "_zshenv_2", "report.pdf"}, names)
 }

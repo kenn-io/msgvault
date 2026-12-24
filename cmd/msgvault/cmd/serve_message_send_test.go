@@ -110,6 +110,9 @@ func newMessageSendFixture(t *testing.T, conversationType string) messageSendFix
 	conversationID, err := st.EnsureConversationWithType(source.ID, messageSendTestChat, conversationType, "Avery Example")
 	require.NoError(t, err)
 	require.NoError(t, st.EnsureConversationParticipant(conversationID, peer, "member"))
+	// An approval covers only the chats that were archived before it.
+	_, err = st.DB().ExecContext(ctx, st.Rebind(`UPDATE conversations SET created_at=? WHERE id=?`), time.Now().Add(-time.Hour).UTC(), conversationID)
+	require.NoError(t, err)
 	_, err = st.DB().ExecContext(ctx, st.Rebind(`UPDATE sources SET last_sync_at=? WHERE id=?`), time.Now().UTC(), source.ID)
 	require.NoError(t, err)
 	require.NoError(t, st.SetConversationMessagingRouteEvidence(ctx, conversationID, store.MessagingRouteEvidence{

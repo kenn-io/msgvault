@@ -1,14 +1,17 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strconv"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
@@ -471,6 +474,136 @@ func TestDaemonCLIArgsFromCobraForwardsLoggingButSkipsOtherRootPersistentFlags(t
 	})
 
 	require.NoError(root.Execute(), "execute")
+}
+
+type interruptOnOutput struct {
+	bytes.Buffer
+
+	cancel context.CancelFunc
+}
+
+func (out *interruptOnOutput) Write(p []byte) (int, error) {
+	n, _ := out.Buffer.Write(p)
+	out.cancel()
+	return n, nil
+}
+
+func TestDaemonMailImportInterruptAfterIdentityDisconnects(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("DELETE /api/v1/cli/runs/{id}", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	})
+	mux.HandleFunc("POST /api/v1/cli/run", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		_, _ = io.WriteString(w, `{"type":"stdout","data":"Confirmed identity: me@example.com\n"}`+"\n")
+		assert.NoError(t, http.NewResponseController(w).Flush())
+		select {
+		case <-r.Context().Done():
+		case <-time.After(10 * time.Second):
+			assert.Fail(t, "import did not disconnect")
+		}
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	ctx, cancel := context.WithCancel(configureRemoteDaemonForTest(t, srv.URL))
+	defer cancel()
+	cmd := &cobra.Command{Use: "import-mbox"}
+	cmd.SetContext(ctx)
+	out := &interruptOnOutput{cancel: cancel}
+	cmd.SetOut(out)
+	err := runDaemonCLICommandHTTPFromCobra(cmd, []string{"me@example.com", "archive"})
+	require.ErrorAs(t, err, new(*mailImportInterruptedError))
+	assert.Equal(t, "Confirmed identity: me@example.com\nImport interrupted. Run again to resume.\n", out.String())
+}
+
+func TestDaemonMailImportInterruptDrainsSummary(t *testing.T) {
+	for _, name := range []string{"import-mbox", "import-pst"} {
+		t.Run(name, func(t *testing.T) {
+			stopped := make(chan string, 1)
+			mux := http.NewServeMux()
+			srv := httptest.NewServer(mux)
+			t.Cleanup(srv.Close)
+			ctx, cancel := context.WithCancel(configureRemoteDaemonForTest(t, srv.URL))
+			defer cancel()
+			mux.HandleFunc("DELETE /api/v1/cli/runs/{id}", func(w http.ResponseWriter, r *http.Request) {
+				stopped <- r.PathValue("id")
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusAccepted)
+				_, _ = io.WriteString(w, `{"status":"stopping"}`)
+			})
+			mux.HandleFunc("POST /api/v1/cli/run", func(w http.ResponseWriter, r *http.Request) {
+				var req api.CLIRunRequest
+				if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&req)) || !assert.NotEmpty(t, req.RunID) {
+					return
+				}
+				cancel()
+				select {
+				case id := <-stopped:
+					assert.Equal(t, req.RunID, id)
+				case <-r.Context().Done():
+					return
+				case <-time.After(5 * time.Second):
+					assert.Fail(t, "missing cancellation request")
+					return
+				}
+				w.Header().Set("Content-Type", "application/x-ndjson")
+				_, _ = io.WriteString(w, `{"type":"stdout","data":"Import interrupted. "}
+{"type":"stdout","data":"Run again to resume.\nImported: 42\n"}
+{"type":"outcome","data":"interrupted"}
+{"type":"error","error":"context canceled"}
+`)
+			})
+			cmd := &cobra.Command{Use: name}
+			cmd.SetContext(ctx)
+			var out bytes.Buffer
+			cmd.SetOut(&out)
+			err := runDaemonCLICommandHTTPFromCobra(cmd, []string{"me@example.com", "archive"})
+			require.ErrorIs(t, err, context.Canceled)
+			require.ErrorAs(t, err, new(*mailImportInterruptedError))
+			assert.Equal(t, "Import interrupted. Run again to resume.\nImported: 42\n", out.String())
+		})
+	}
+}
+
+func TestDaemonMailImportInterruptedBeforeSend(t *testing.T) {
+	ctx, cancel := context.WithCancel(configureRemoteDaemonForTest(t, "http://127.0.0.1:1"))
+	cancel()
+	cmd := &cobra.Command{Use: "import-mbox"}
+	cmd.SetContext(ctx)
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	err := runDaemonCLICommandHTTPFromCobra(cmd, []string{"me@example.com", "archive"})
+	require.ErrorAs(t, err, new(*mailImportInterruptedError))
+	assert.Equal(t, "Import interrupted. Run again to resume.\n", out.String())
+}
+
+func TestDaemonMailImportInterruptedBeforeChild(t *testing.T) {
+	srv, _ := newDaemonCLIRunnerTestServer(t, nil,
+		`{"type":"outcome","data":"interrupted"}`,
+		`{"type":"error","error":"context canceled"}`)
+	cmd := &cobra.Command{Use: "import-mbox"}
+	cmd.SetContext(configureRemoteDaemonForTest(t, srv.URL))
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	err := runDaemonCLICommandHTTPFromCobra(cmd, []string{"me@example.com", "archive"})
+	require.ErrorAs(t, err, new(*mailImportInterruptedError))
+	assert.Equal(t, mailImportInterruptedMessage+"\n", out.String())
+}
+
+func TestDaemonMailImportInterruptedDuringStartup(t *testing.T) {
+	cfg := lifecycleTestConfig(t.TempDir())
+	lock, ok := acquireBackgroundLaunchLock(cfg.Data.DataDir)
+	require.True(t, ok)
+	defer func() { _ = lock.Unlock() }()
+	ctx, cancel := context.WithCancel(withStoreResolverConfig(t, cfg))
+	cancel()
+	cmd := &cobra.Command{Use: "import-pst"}
+	cmd.SetContext(ctx)
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	err := runDaemonCLICommandHTTPFromCobraWithLocalFiles(cmd, []string{"me@example.com", "archive"})
+	require.ErrorAs(t, err, new(*mailImportInterruptedError))
+	assert.Equal(t, mailImportInterruptedMessage+"\n", out.String())
 }
 
 func TestLocalFileImportsRejectConfiguredRemote(t *testing.T) {

@@ -344,6 +344,18 @@ func TestShipmentReferences(t *testing.T) {
 	}
 }
 
+func TestShipmentReferencesSkipsUnusableMessageID(t *testing.T) {
+	f := storetest.New(t)
+	addMail(t, f, "long", "Tracking ABC123", "<"+strings.Repeat("x", 600)+"@example.test>")
+	addMail(t, f, "control", "Tracking ABC123", "<bad\x01id@example.test>")
+	addMail(t, f, "mail", "Tracking ABC123", "<mail@example.test>")
+
+	refs, err := shipmentReferences(t.Context(), f.Store, delivery{TrackingNumber: "ABC123"}, messageimport.ImportedMessage{}, nil)
+
+	require.NoError(t, err)
+	assert.Equal(t, []messageimport.MessageReference{{RFCMessageID: "mail@example.test"}}, refs)
+}
+
 func TestSyncUpgradesVersionOneScan(t *testing.T) {
 	f := storetest.New(t)
 	syncer := newSyncer(t, f, func(w http.ResponseWriter, _ *http.Request) {
