@@ -28,9 +28,7 @@ func (s *Store) personFactConversationEligibleTx(ctx context.Context, tx *logged
 			return false, err
 		}
 		var eligible bool
-		err = tx.QueryRowContext(ctx, `SELECT NOT EXISTS(SELECT 1 FROM messages m
-			WHERE m.id=? AND m.source_id IN (`+marks+`) AND NOT (`+FullMessageWhere("m")+`))`,
-			append([]any{ref.MessageID}, args...)...).Scan(&eligible)
+		err = tx.QueryRowContext(ctx, `SELECT NOT EXISTS(SELECT 1 FROM messages m WHERE m.id=? AND NOT (`+FullMessageWhere("m")+`))`, ref.MessageID).Scan(&eligible)
 		return eligible, err
 	}
 	// Unsupported archive evidence belongs to another aligner.
