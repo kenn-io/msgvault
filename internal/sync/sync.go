@@ -2,7 +2,6 @@
 package sync
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"crypto/sha256"
