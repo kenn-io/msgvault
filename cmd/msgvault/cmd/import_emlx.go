@@ -78,7 +78,7 @@ Examples:
 		}
 		cfg := state.cfg
 		if !isDaemonCLISubprocess() {
-			return runDaemonCLICommandHTTPFromCobra(cmd, args)
+			return runDaemonCLICommandHTTPFromCobraWithLocalFiles(cmd, args)
 		}
 
 		// Use a local copy so we don't mutate the package-global
