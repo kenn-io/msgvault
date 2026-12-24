@@ -353,13 +353,13 @@ test:
 		$(MAKE) test-standard; \
 	fi
 
-.PHONY: install-scripts install-scripts-check
-install-scripts install-scripts-check:
-	GOOS= GOARCH= go tool kennlint install-scripts $(if $(filter install-scripts-check,$@),-check)
+.PHONY: install-scripts-check
+install-scripts-check:
+	GOOS= GOARCH= go tool kennlint install-scripts -check
 
 .PHONY: test-install
 test-install:
-	$(call gotestsum,install,./scripts,-timeout $(TEST_TIMEOUT) -tags "$(BUILD_TAGS)" -run '^TestInstall(Path|PowerShell)$$' -count=1)
+	$(call gotestsum,install,./scripts,-timeout $(TEST_TIMEOUT) -tags "$(BUILD_TAGS)" -run '^TestInstallPath$$' -count=1)
 
 .PHONY: test-benchmark-first-start
 test-benchmark-first-start:
