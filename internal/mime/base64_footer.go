@@ -129,8 +129,8 @@ var statedCharsetParser = enmime.NewParser(
 func countGarbage(part *enmime.Part, data []byte) (int, bool) {
 	contentType := part.Header.Get("Content-Type")
 	// UTF-8 shows garbage best, and ASCII text is also UTF-8.
-	_, params, _, _ := parseMediaTypeLenient(contentType)
-	if charset := params["charset"]; charset == "" || strings.EqualFold(charset, "us-ascii") {
+	_, params, _, err := parseMediaTypeLenient(contentType)
+	if charset := params["charset"]; err != nil || charset == "" || strings.EqualFold(charset, "us-ascii") {
 		contentType = "text/plain; charset=utf-8"
 	}
 	decoded, ok := decodeBody(statedCharsetParser, contentType, "base64", data)
