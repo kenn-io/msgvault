@@ -193,6 +193,26 @@ func TestEngine_ScanRejectsRecoveredMalformedRFC822Group(t *testing.T) {
 	assertSoftDeleted(t, f.Store, secondID, false)
 }
 
+func TestEngine_SkipsGroupsWithRawHistory(t *testing.T) {
+	f := storetest.New(t)
+	for _, key := range []string{"first", "second"} {
+		id := addMessage(t, f.Store, f.Source, key, "changed@example.test", false)
+		require.NoError(t, f.Store.UpsertMessageRaw(id, []byte("Message-ID: <changed@example.test>\r\n\r\nearlier")))
+		require.NoError(t, f.Store.UpsertMessageRaw(id, []byte("Message-ID: <changed@example.test>\r\n\r\ncurrent")))
+		addMessage(t, f.Store, f.Source, key+"-stable", "stable@example.test", false)
+	}
+	engine := dedup.NewEngine(f.Store, dedup.Config{
+		AccountSourceIDs: []int64{f.Source.ID},
+		Account:          f.Source.Identifier,
+	}, nil)
+	report, err := engine.Scan(t.Context())
+	require.NoError(t, err)
+	require.Len(t, report.Groups, 1)
+	summary, err := engine.Execute(t.Context(), report, "raw-history")
+	require.NoError(t, err)
+	assert.Equal(t, 1, summary.GroupsMerged)
+}
+
 func TestEngine_ScanMergesEmbeddedNULMessageIDForms(t *testing.T) {
 	testutil.SkipIfPostgres(t, "PostgreSQL TEXT rejects embedded NUL bytes")
 	require := require.New(t)
