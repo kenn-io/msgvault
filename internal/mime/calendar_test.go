@@ -10,6 +10,7 @@ import (
 	"go.kenn.io/msgvault/internal/calevent"
 	"golang.org/x/text/encoding/charmap"
 	"golang.org/x/text/encoding/japanese"
+	"golang.org/x/text/encoding/unicode"
 )
 
 func TestCalendarMIMEParts(t *testing.T) {
@@ -119,4 +120,17 @@ func TestCalendarDeclaredEncoding(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCalendarUTF16WithoutBOM(t *testing.T) {
+	const calendar = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:example\r\nDTSTART:20260101T120000Z\r\nSUMMARY:ऊर्जा café\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+	data, err := unicode.UTF16(unicode.LittleEndian, unicode.IgnoreBOM).NewEncoder().Bytes([]byte(calendar))
+	require.NoError(t, err)
+	raw := "Content-Type: text/calendar; charset=utf-16le\r\nContent-Transfer-Encoding: base64\r\n\r\n" + base64.StdEncoding.EncodeToString(data)
+	msg := mustParse(t, []byte(raw))
+	require.Len(t, msg.CalendarParts, 1)
+	events, err := calevent.ParseICS(msg.CalendarParts[0].Content, "", "")
+	require.NoError(t, err)
+	require.Len(t, events, 1)
+	assert.Equal(t, "ऊर्जा café", events[0].Summary)
 }
