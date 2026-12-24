@@ -734,3 +734,27 @@ func TestMergedMemberStaysEmpty(t *testing.T) {
 		}
 	}
 }
+
+func TestMergedChatQuietSyncSkipsRecount(t *testing.T) {
+	ctx := t.Context()
+	f := newFakeBeeper(t)
+	chat := e2eChat()
+	chat.Merge = &ChatMerge{ChatIDs: []string{"!member:example.test"}}
+	f.addChat(chat)
+	imp, st, done := newTestImporter(t, f)
+	defer done()
+	opts := ImportOptions{AccountID: "signal", NoMedia: true}
+	sum, err := imp.Import(ctx, opts)
+	require.NoError(t, err)
+	require.Positive(t, sum.MessagesAdded)
+
+	// A recount only writes changed counts, so use a sentinel to detect it.
+	_, err = st.DB().ExecContext(ctx, st.Rebind("UPDATE conversations SET message_count=99 WHERE source_id=?"), sum.SourceID)
+	require.NoError(t, err)
+	chat.SearchAccountID = "hidden"
+	_, err = imp.Import(ctx, opts)
+	require.NoError(t, err)
+	var count int
+	require.NoError(t, st.DB().QueryRowContext(ctx, st.Rebind("SELECT message_count FROM conversations WHERE source_id=?"), sum.SourceID).Scan(&count))
+	assert.Equal(t, 99, count)
+}

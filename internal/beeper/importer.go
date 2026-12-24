@@ -664,7 +664,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 	}
 	// A message can leave a previous merge container that Beeper no longer lists.
 	for _, chat := range state.Chats {
-		if chat != nil && chat.Merged {
+		if sum.MessagesUpdated > 0 && chat != nil && chat.Merged {
 			if err = imp.store.RecomputeConversationStatsContext(finalizeCtx, src.ID); err != nil {
 				return sum, err
 			}
