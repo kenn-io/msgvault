@@ -30,7 +30,7 @@ func TestInstallPath(t *testing.T) {
 	tools := filepath.Join(fixture, "tools")
 	req.NoError(os.Mkdir(tools, 0o700))
 	// The shell probes also read system login profiles that use these tools.
-	for name := range strings.FieldsSeq("uname mkdir mktemp tar gzip mv chmod grep dirname rm cp id run-parts tr cat sed sort awk") {
+	for name := range strings.FieldsSeq("uname mkdir mktemp tar gzip mv chmod grep tail dirname rm cp id run-parts tr cat sed sort awk") {
 		path, err := exec.LookPath(name)
 		if err == nil {
 			req.NoError(os.Symlink(path, filepath.Join(tools, name)))

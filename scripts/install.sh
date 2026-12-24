@@ -87,6 +87,7 @@ verify_checksum() {
 
 
 install_release() {
+    tmpdir=$(mktemp -d) || return 1
     version=
     if [ -z "$version" ]; then
         fetch "$releases/latest" /dev/null latest || return 1
@@ -151,7 +152,7 @@ configure_path() {
                 if [ -f "$HOME/$profile" ] && [ -r "$HOME/$profile" ]; then break; fi
             done
             set -- "$HOME/.bashrc" "$HOME/$profile" ;;
-        zsh) set -- "$HOME/.zshenv" "${ZDOTDIR:-$HOME}/.zshenv" ;;
+        zsh) set -- "$HOME/.zshenv" "${ZDOTDIR:-$HOME}/.zshenv" "${ZDOTDIR:-$HOME}/.zshrc" "${ZDOTDIR:-$HOME}/.zlogin" ;;
         fish)
             quoted=$(printf '%s' "$install_dir" | sed "s/\\\\/\\\\\\\\/g; s/'/\\\\'/g")
             line="fish_add_path --append --path '$quoted'"
@@ -160,7 +161,7 @@ configure_path() {
     esac
     manual=
     for profile do
-        if grep -qxF -- "$line" "$profile" 2>/dev/null; then continue; fi
+        if [ "$(tail -n 1 "$profile" 2>/dev/null)" = "$line" ]; then continue; fi
         if enabled "${MSGVAULT_NO_MODIFY_PATH:-}"; then
             manual=1
         elif mkdir -p "$(dirname "$profile")" && printf '\n%s\n' "$line" >> "$profile"; then
@@ -178,9 +179,10 @@ configure_path() {
 
 resolve_install_dir() {
     install_dir="${MSGVAULT_INSTALL_DIR:-}"
+    if [ -z "$install_dir" ] && [ -w /usr/local/bin ]; then install_dir=/usr/local/bin; fi
     if [ -z "$install_dir" ]; then
+        [ -n "$HOME" ] || fail "Set HOME or MSGVAULT_INSTALL_DIR to choose an install directory."
         install_dir="$HOME/.local/bin"
-        if [ -w /usr/local/bin ]; then install_dir=/usr/local/bin; fi
     fi
     case "$install_dir" in /*) ;; *) install_dir="$PWD/$install_dir" ;; esac
     case "$install_dir" in *:*) fail "Install directory cannot contain ':': $install_dir" ;; esac
@@ -202,8 +204,7 @@ main() {
     dest="$install_dir/$binary"
     [ ! -d "$dest" ] || fail "Cannot install: $dest is a directory. Move or delete it, then try again."
     sudo=
-    pid= staged=
-    tmpdir=$(mktemp -d) || fail "Cannot create a temporary directory"
+    pid= staged= tmpdir=
     trap cleanup EXIT
     trap 'exit 1' HUP INT TERM
     if ! install_release; then
