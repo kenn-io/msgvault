@@ -744,7 +744,7 @@ func (d *PostgreSQLDialect) LegacyColumnMigrations() []ColumnMigration {
 		// envelope commits serialize on. Existing rows take the same DEFAULT 1
 		// as fresh ones; the absolute value never matters, only that a
 		// projection write moves it, so no backfill is needed.
-		{`ALTER TABLE persons ADD COLUMN IF NOT EXISTS vcard_projection_revision BIGINT NOT NULL DEFAULT 1`,
+		{postgresPersonVCardProjectionRevisionMigration,
 			"persons.vcard_projection_revision"},
 		{`ALTER TABLE persons ADD COLUMN IF NOT EXISTS delivery_revision BIGINT NOT NULL DEFAULT 0`,
 			"persons.delivery_revision"},

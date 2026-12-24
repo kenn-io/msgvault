@@ -2082,7 +2082,7 @@ func (d *SQLiteDialect) LegacyColumnMigrations() []ColumnMigration {
 		// envelope commits serialize on. Existing rows start at 1 like fresh
 		// ones; the absolute value never matters, only that a projection
 		// write moves it, so no backfill is needed.
-		{`ALTER TABLE persons ADD COLUMN vcard_projection_revision INTEGER NOT NULL DEFAULT 1`,
+		{sqlitePersonVCardProjectionRevisionMigration,
 			"persons.vcard_projection_revision"},
 		{`ALTER TABLE persons ADD COLUMN delivery_revision INTEGER NOT NULL DEFAULT 0`,
 			"persons.delivery_revision"},

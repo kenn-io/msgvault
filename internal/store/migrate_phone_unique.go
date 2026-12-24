@@ -12,6 +12,9 @@ const (
 	sqliteCardDAVChatHandlesMigration   = `ALTER TABLE carddav_address_books ADD COLUMN chat_handles BOOLEAN NOT NULL DEFAULT FALSE`
 	postgresCardDAVChatHandlesMigration = `ALTER TABLE carddav_address_books ADD COLUMN IF NOT EXISTS chat_handles BOOLEAN NOT NULL DEFAULT FALSE`
 
+	sqlitePersonVCardProjectionRevisionMigration   = `ALTER TABLE persons ADD COLUMN vcard_projection_revision INTEGER NOT NULL DEFAULT 1`
+	postgresPersonVCardProjectionRevisionMigration = `ALTER TABLE persons ADD COLUMN IF NOT EXISTS vcard_projection_revision BIGINT NOT NULL DEFAULT 1`
+
 	identityMatchObservationConflictOriginMigrationDesc     = "identity_match_candidates.observation_conflict_origin"
 	sqliteParticipantLinkIdentityMatchCandidateMigration    = `ALTER TABLE participant_links ADD COLUMN identity_match_candidate_id INTEGER`
 	postgresParticipantLinkIdentityMatchCandidateMigration  = `ALTER TABLE participant_links ADD COLUMN IF NOT EXISTS identity_match_candidate_id BIGINT`
@@ -123,6 +126,7 @@ func (s *Store) ensureParticipantsPhoneUniqueIndex(ctx context.Context) error {
 func (s *Store) ensurePhoneMergeColumns(ctx context.Context) error {
 	migrations := []string{
 		sqliteCardDAVChatHandlesMigration,
+		sqlitePersonVCardProjectionRevisionMigration,
 		sqliteParticipantLinkIdentityMatchCandidateMigration,
 		sqliteIdentityMatchObservationConflictOriginMigration,
 		sqliteIdentityMatchPreConflictStateMigration,
@@ -135,6 +139,7 @@ func (s *Store) ensurePhoneMergeColumns(ctx context.Context) error {
 	if s.IsPostgreSQL() {
 		migrations = []string{
 			postgresCardDAVChatHandlesMigration,
+			postgresPersonVCardProjectionRevisionMigration,
 			postgresParticipantLinkIdentityMatchCandidateMigration,
 			postgresIdentityMatchObservationConflictOriginMigration,
 			postgresIdentityMatchPreConflictStateMigration,
