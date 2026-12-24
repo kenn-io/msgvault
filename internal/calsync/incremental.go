@@ -6,6 +6,8 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"slices"
+	"sync"
 
 	"go.kenn.io/msgvault/internal/gcal"
 	"go.kenn.io/msgvault/internal/rederive"
@@ -15,7 +17,8 @@ import (
 // Incremental syncs each of the account's existing calendar sources from its
 // stored syncToken. A calendar with no token yet is full-synced. A 410 (expired
 // token) self-heals: the cursor is cleared and the calendar is full-resynced.
-// Per-calendar failures are logged and do not abort the others.
+// Per-calendar failures are logged and do not abort the others. A calendar that
+// is gone from the account is retired instead of failing on every run.
 func (s *Syncer) Incremental(ctx context.Context) (Result, error) {
 	if err := ValidateMinAccessRole(s.opts.MinAccessRole); err != nil {
 		return Result{}, err
@@ -32,6 +35,29 @@ func (s *Syncer) Incremental(ctx context.Context) (Result, error) {
 		if firstErr == nil {
 			firstErr = err
 		}
+	}
+	listed := sync.OnceValues(func() ([]gcal.Calendar, error) { return s.listCalendars(ctx) })
+	recordSyncErr := func(src *store.Source, cal gcal.Calendar, err error) {
+		if _, notFound := errors.AsType[*gcal.NotFoundError](err); !notFound {
+			recordErr(err)
+			return
+		}
+		// A 404 alone is not proof: retire only when a complete calendar list
+		// also lacks the calendar.
+		cals, listErr := listed()
+		if listErr != nil {
+			recordErr(errors.Join(err, fmt.Errorf("check for removed calendar: %w", listErr)))
+			return
+		}
+		if slices.ContainsFunc(cals, func(c gcal.Calendar) bool { return c.ID == cal.ID && !c.Deleted }) {
+			recordErr(err)
+			return
+		}
+		if err := s.retireCalendar(ctx, src, cal); err != nil {
+			recordErr(fmt.Errorf("retire removed calendar %q: %w", cal.ID, err))
+			return
+		}
+		result.CalendarsRemoved++
 	}
 	selectedCalendars := make(map[string]struct{}, len(s.opts.Calendars))
 	for _, calendarID := range s.opts.Calendars {
@@ -68,7 +94,7 @@ func (s *Syncer) Incremental(ctx context.Context) (Result, error) {
 			continue
 		}
 		cfg := parseSourceConfig(src.SyncConfig)
-		if cfg.CalendarID == "" {
+		if cfg.CalendarID == "" || cfg.Removed {
 			continue
 		}
 		cal := gcal.Calendar{
@@ -85,7 +111,7 @@ func (s *Syncer) Incremental(ctx context.Context) (Result, error) {
 		// No token yet → full sync.
 		if !src.SyncCursor.Valid || src.SyncCursor.String == "" {
 			if err := s.syncCalendarFull(ctx, cal, &result); err != nil {
-				recordErr(err)
+				recordSyncErr(src, cal, err)
 				continue
 			}
 			result.CalendarsSynced++
@@ -96,14 +122,14 @@ func (s *Syncer) Incremental(ctx context.Context) (Result, error) {
 		if errors.Is(err, ErrSyncTokenExpired) {
 			s.logger.Warn("calendar sync token expired; running full resync", "calendar", cal.ID)
 			if ferr := s.syncCalendarFull(ctx, cal, &result); ferr != nil {
-				recordErr(ferr)
+				recordSyncErr(src, cal, ferr)
 				continue
 			}
 			result.CalendarsSynced++
 			continue
 		}
 		if err != nil {
-			recordErr(err)
+			recordSyncErr(src, cal, err)
 			continue
 		}
 		result.CalendarsSynced++
@@ -111,6 +137,38 @@ func (s *Syncer) Incremental(ctx context.Context) (Result, error) {
 
 	s.enqueue(ctx, result.InsertedIDs)
 	return result, firstErr
+}
+
+// retireCalendar keeps a removed calendar's events in the archive, marks them
+// deleted at the source, and excludes the calendar from later incremental runs.
+// The cursor is cleared so a calendar that comes back gets a full sync.
+func (s *Syncer) retireCalendar(ctx context.Context, src *store.Source, cal gcal.Calendar) error {
+	syncID, err := s.store.StartSync(src.ID, "full")
+	if err != nil {
+		return fmt.Errorf("start sync: %w", err)
+	}
+	fail := func(e error) error {
+		_ = s.store.FailSync(syncID, e.Error())
+		return e
+	}
+	marked, err := s.store.ScopedToSync(src.ID, syncID).ReconcileSourceMessageSnapshot(ctx, src.ID, map[string]struct{}{})
+	if err != nil {
+		return fail(fmt.Errorf("mark events deleted: %w", err))
+	}
+	if err := s.store.CompleteSyncAndUpdateSourceCursorContext(ctx, syncID, src.ID, ""); err != nil {
+		return fail(fmt.Errorf("complete sync: %w", err))
+	}
+	// Written last: a failure here leaves no cursor, so the next run retires the
+	// calendar again.
+	cfg := parseSourceConfig(src.SyncConfig)
+	cfg.Removed = true
+	if err := s.store.UpdateSourceSyncConfig(ctx, src.ID, buildSourceConfigJSON(cfg)); err != nil {
+		return fmt.Errorf("write sync config: %w", err)
+	}
+	s.logger.Warn("calendar is no longer on the account; its events are kept and marked deleted; "+
+		"incremental runs skip it until a full sync finds it again",
+		"calendar", cal.ID, "events_marked_deleted", marked)
+	return nil
 }
 
 // incrementalCalendar runs a single calendar's incremental sync. It advances the

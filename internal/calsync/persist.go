@@ -22,6 +22,9 @@ type sourceConfig struct {
 	AccessRole      string `json:"access_role,omitempty"`
 	Primary         bool   `json:"primary,omitzero"`
 	TimeZone        string `json:"time_zone,omitempty"`
+	// Removed marks a calendar that is no longer on the account. Registering or
+	// full-syncing the calendar again rewrites the config and drops the mark.
+	Removed bool `json:"removed,omitzero"`
 }
 
 func buildSourceConfigJSON(c sourceConfig) string {

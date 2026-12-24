@@ -28,6 +28,9 @@ func (s *Syncer) PersistEvent(ctx context.Context, cal gcal.Calendar, event gcal
 	if err := s.updateCalendarSourceOAuthApp(ctx, source.ID, cal.ID); err != nil {
 		return 0, err
 	}
+	if err := s.clearDeletedMark(ctx, source.ID, event); err != nil {
+		return 0, err
+	}
 	var id int64
 	if event.IsCancelled() {
 		id, _, err = s.flagCancelled(ctx, source.ID, cal, event)

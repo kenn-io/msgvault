@@ -591,6 +591,16 @@ func newSyncCalendarLocalCmdWithClientBuilder(buildClient calendarSyncClientBuil
 			}
 			fmt.Printf("Calendar sync complete: %d calendar(s), %d event(s) added, %d cancelled\n",
 				res.CalendarsSynced, res.EventsAdded, res.EventsCancelled)
+			if res.CalendarsRemoved > 0 {
+				fmt.Printf("%d calendar(s) no longer on the account; their events are kept and marked deleted.\n"+
+					"Later runs skip them. If one comes back, run: %s\n",
+					res.CalendarsRemoved, calendarSyncNextCommand(email, oauthApp, calendarSyncNextOptions{
+						Full:          true,
+						AllCalendars:  calSyncAll,
+						MinAccessRole: calSyncMinRole,
+						Calendars:     calendars,
+					}))
+			}
 			return rebuildCacheAfterManualSync(cfg.DatabaseDSN(), state)
 		},
 	}
@@ -994,6 +1004,7 @@ func calendarSyncOAuthAppDecision(
 }
 
 type calendarSyncNextOptions struct {
+	Full          bool
 	AllCalendars  bool
 	MinAccessRole string
 	Calendars     []string
@@ -1003,6 +1014,9 @@ func calendarSyncNextCommand(email, oauthApp string, opts calendarSyncNextOption
 	parts := []string{daemonService, "sync-calendar"}
 	if oauthApp != "" {
 		parts = append(parts, "--oauth-app", oauthApp)
+	}
+	if opts.Full {
+		parts = append(parts, "--full")
 	}
 	if opts.AllCalendars {
 		parts = append(parts, "--all-calendars")

@@ -448,6 +448,37 @@ func TestSyncCalendarExplicitDiscoveryWithOnlyRetiredSources(t *testing.T) {
 	}
 }
 
+func TestCalendarSyncResumeCommandKeepsSelection(t *testing.T) {
+	require := require.New(t)
+	savedFull, savedCalendars := calSyncFull, calSyncCalendars
+	t.Cleanup(func() { calSyncFull, calSyncCalendars = savedFull, savedCalendars })
+
+	dataDir := t.TempDir()
+	cfg := &config.Config{HomeDir: dataDir, Data: config.DataConfig{DataDir: dataDir}}
+	client := gcal.NewMockAPI()
+	client.Calendars = []gcal.Calendar{{ID: "shared@example.test", AccessRole: "reader"}}
+	run := func() string {
+		calSyncFull, calSyncCalendars = false, nil
+		cmd := newSyncCalendarLocalCmdWithClientBuilder(func(
+			context.Context, string, string, bool, ...bool,
+		) (gcal.API, error) {
+			return client, nil
+		})
+		cmd.SetArgs([]string{"--calendar", "shared@example.test", "user@example.test"})
+		cmd.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
+		done := captureStdout(t)
+		err := cmd.Execute()
+		out := done()
+		require.NoError(err)
+		return out
+	}
+	require.NotContains(run(), "no longer on the account")
+
+	client.Calendars = nil
+	client.MissingCalendars = map[string]bool{"shared@example.test": true}
+	require.Contains(run(), "run: msgvault sync-calendar --full --calendar shared@example.test user@example.test\n")
+}
+
 func TestCalendarAddTokenReusableRejectsMismatchedInheritedClient(t *testing.T) {
 	cfg := testConfigValue()
 	logger := testLoggerValue()
