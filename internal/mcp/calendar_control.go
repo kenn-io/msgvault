@@ -27,17 +27,17 @@ const untrustedCalendarContent = "Archived calendar event text and attendee-prov
 
 const calendarWriteGuide = " If the full tool list has no calendar write tool or a call is refused for lacking calendar.write, this session can't set up, schedule, reschedule, or cancel appointments or meetings; see https://msgvault.io/docs/usage/chat/#calendar-control."
 
-var bookingQuery = regexp.MustCompile(`(?i)\b(meetings?|appointments?|book|booking|booked|schedule)\b`)
+var bookingQuery = regexp.MustCompile(`(?i)\b(meetings?|appointments?|schedule)\b`)
 
 var calendarSearchTerms = map[string][]string{
 	"calendar_freebusy": {"meeting availability", "free meeting slot"},
-	"calendar_create":   {"appointment"},
 	"calendar_update":   {"reschedule"},
+	"calendar_respond":  {"accept", "invite"},
 }
 
 var bookingSearchTerms = map[string][]string{
 	"calendar_freebusy": {"double"},
-	"calendar_create":   {"schedule a meeting", "set up a meeting"},
+	"calendar_create":   {"book", "schedule", "set up"},
 	"calendar_delete":   {"cancel"},
 }
 

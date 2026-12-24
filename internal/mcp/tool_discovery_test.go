@@ -138,6 +138,14 @@ func TestToolDiscoveryArchivedCalendarGuide(t *testing.T) {
 	}
 }
 
+func TestToolDiscoveryCalendarInvite(t *testing.T) {
+	opts := daemonProxyMemoryOptions()
+	opts.AllowCalendarWrites = true
+	invite := searchToolsResponse(t, opts, true, "accept the meeting invite", 1).Results
+	require.Len(t, invite, 1)
+	assert.Equal(t, "calendar_respond", invite[0].Name)
+}
+
 func TestToolDiscoveryCalendarWrites(t *testing.T) {
 	opts := daemonProxyMemoryOptions()
 	opts.AllowCalendarWrites = true
