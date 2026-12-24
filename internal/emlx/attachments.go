@@ -12,6 +12,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/jhillyerd/enmime/v2/mediatype"
 )
 
 // applePlaceholderHeader marks an attachment part whose body Apple Mail did
@@ -19,10 +21,7 @@ import (
 // Messages/ directory instead, under Attachments/<msg>/<part-index>/<name>.
 const applePlaceholderHeader = "X-Apple-Content-Length:"
 
-var (
-	boundaryRe = regexp.MustCompile(`(?i)boundary\s*=\s*"?([^";\s]+)"?`)
-	filenameRe = regexp.MustCompile(`(?i)filename="?([^";]+)"?`)
-)
+var filenameRe = regexp.MustCompile(`(?i)filename="?([^";]+)"?`)
 
 // attachmentsDir returns Apple Mail's Attachments/<num> directory for the
 // message at path, without checking whether the directory exists. It returns
@@ -43,7 +42,7 @@ func attachmentsDir(path string) string {
 	return filepath.Join(filepath.Dir(msgDir), "Attachments", num)
 }
 
-// RestoreAttachments fills top-level attachment parts carrying an
+// RestoreAttachments fills attachment parts carrying an
 // X-Apple-Content-Length placeholder with cached bodies beside messagePath.
 // Parts whose file cannot be found are left as they are, and so are parts
 // whose base64-encoded size would push the message past maxBytes. All other
@@ -79,7 +78,7 @@ func restoreAttachments(raw []byte, messagePath string, maxBytes int64) ([]byte,
 	return restoreSelectedAttachments(raw, messagePath, maxBytes, "")
 }
 
-// A nonempty selected key bounds restoration to one original top-level part.
+// A nonempty selected key bounds restoration to one original part.
 func restoreSelectedAttachments(raw []byte, messagePath string, maxBytes int64, selected string) ([]byte, int, []RestorationPart, error) {
 	if !bytes.Contains(raw, []byte(applePlaceholderHeader)) {
 		return raw, 0, nil, nil
@@ -90,129 +89,77 @@ func restoreSelectedAttachments(raw []byte, messagePath string, maxBytes int64, 
 	}
 	remaining := maxBytes - int64(len(raw))
 
-	// Split on LF and keep any CR on its line: one message can mix both
-	// endings, as when a relay folds a header it added with CRLF.
-	lines := strings.Split(string(raw), "\n")
-
-	// Locate the top-level boundary in the message header.
-	hdrEnd := indexBlank(lines, 0)
-	if hdrEnd < 0 {
-		return raw, 0, nil, nil
+	chunks, keys, err := attachmentLayout(raw)
+	if err != nil {
+		return raw, 0, nil, nil //nolint:nilerr // Single-part messages have no numbered cache entries to restore.
 	}
-	boundary := findBoundary(lines[:hdrEnd])
-	if boundary == "" {
-		return raw, 0, nil, nil
-	}
-	open, closeB := "--"+boundary, "--"+boundary+"--"
-
-	var out []string
 	restored := 0
 	var restoreErr error
 	var parts []RestorationPart
-	partIndex := 0
-	i := 0
-	for i < len(lines) {
-		line := lines[i]
-		// The epilogue after the closing delimiter holds no parts, even when it
-		// contains text shaped like one. Copy it unchanged, as splitParts does.
-		if delimiterLine(line) == closeB {
-			out = append(out, lines[i:]...)
-			break
-		}
-		if delimiterLine(line) != open {
-			out = append(out, line)
-			i++
+	for i, key := range keys {
+		if key == "" || (selected != "" && selected != key) {
 			continue
 		}
-		// Start of a part: copy the boundary line, then read its header.
-		partIndex++
-		// Lines added to this part take the ending of its boundary line.
-		cr := ""
-		if strings.HasSuffix(line, "\r") {
-			cr = "\r"
-		}
-		out = append(out, line)
-		i++
-		phEnd := indexBlank(lines, i)
-		if phEnd < 0 {
-			out = append(out, lines[i:]...)
-			break
-		}
-		header := lines[i:phEnd]
-		if !hasPlaceholder(header) || (selected != "" && selected != strconv.Itoa(partIndex)) {
-			out = append(out, header...)
-			i = phEnd
+		lines := strings.Split(string(chunks[i]), "\n")
+		end := indexBlank(lines)
+		if end < 0 || !hasPlaceholder(lines[1:end]) {
 			continue
 		}
-		// Replace the encoding header, including folded continuations, to
-		// match the base64 body written below.
-		restoredHeader := attachmentHeaders(header, cr)
-		// Skip files already known to exceed the budget, then bound the read
-		// and charge its actual size in case the cache changed after Stat.
-		file, size, err := resolveAttachment(attDir, strconv.Itoa(partIndex), findFilename(header))
-		headerGrowth := len(strings.Join(restoredHeader, "\n")) - len(strings.Join(header, "\n"))
-		// Include the separator's line ending when charging replacement bytes.
-		headerGrowth += len(cr) - len(lines[phEnd])
-		bodyEnd := phEnd + 1
-		bodyBytes := int64(0)
-		for bodyEnd < len(lines) {
-			if l := delimiterLine(lines[bodyEnd]); l == open || l == closeB {
-				break
-			}
-			bodyBytes += int64(len(lines[bodyEnd]) + 1)
-			bodyEnd++
+		header := lines[1:end]
+		prefix, cr := attachmentPrefix(lines[0], header)
+		file, size, err := resolveAttachment(attDir, key, findFilename(header))
+		budget := remaining + int64(len(chunks[i])-len(prefix))
+		if i == len(chunks)-1 {
+			budget++
 		}
-		if bodyEnd == len(lines) {
-			bodyBytes-- // The original final line has no LF at EOF.
-		}
-		restoredCost := func(size int64) int64 {
-			encoded := encodedSize(size, len(cr)+1)
-			if size == 0 {
-				encoded = int64(len(cr) + 1) // base64Lines still emits an empty line.
-			}
-			cost := encoded + int64(headerGrowth) - bodyBytes
-			if bodyEnd == len(lines) {
-				// Join writes no final LF when this part ends at EOF.
-				cost--
-			}
-			return cost
-		}
-		cost := restoredCost(size)
+		cost := attachmentBodySize(size, cr)
 		var content []byte
-		if err == nil && file != "" && cost <= remaining {
-			content, err = readAttachment(file, remaining-int64(headerGrowth)+bodyBytes)
-			cost = restoredCost(int64(len(content)))
+		if err == nil && file != "" && cost <= budget {
+			content, err = readAttachment(file, budget)
+			cost = attachmentBodySize(int64(len(content)), cr)
 		}
-		if err != nil || file == "" || cost > remaining {
+		missing := file == "" || (len(content) == 0 && (size == 0 || cost <= budget) && headerValue(unfold(header), "X-Apple-Content-Length") != "0")
+		if err != nil || missing || cost > budget {
 			state := RestorationSourceExcluded
-			if file == "" {
+			if missing {
 				state = RestorationMissing
 			}
 			if err != nil {
 				state = RestorationError
 			}
-			parts = append(parts, RestorationPart{Key: strconv.Itoa(partIndex), State: state, Err: err})
+			parts = append(parts, RestorationPart{Key: key, State: state, Err: err})
 			restoreErr = errors.Join(restoreErr, err)
-			out = append(out, header...)
-			i = phEnd
 			continue
 		}
-		remaining -= cost
-		// Emit the header without the placeholder, then the base64 body,
-		// and skip the original (empty) body up to the next boundary line.
-		out = append(out, restoredHeader...)
-		out = append(out, cr)
-		for _, l := range base64Lines(content) {
-			out = append(out, l+cr)
+		remaining = budget - cost
+		body := strings.Join(base64Lines(content), cr+"\n") + cr
+		if i != len(chunks)-1 {
+			body += "\n"
 		}
-		i = bodyEnd
+		chunks[i] = []byte(prefix + body)
 		sum := sha256.Sum256(content)
 		parts = append(parts, RestorationPart{
-			Key: strconv.Itoa(partIndex), State: RestorationSupplied, ContentHash: hex.EncodeToString(sum[:]),
+			Key: key, State: RestorationSupplied, ContentHash: hex.EncodeToString(sum[:]),
 		})
 		restored++
 	}
-	return []byte(strings.Join(out, "\n")), restored, parts, restoreErr
+	return bytes.Join(chunks, nil), restored, parts, restoreErr
+}
+
+// Use the delimiter's line ending for the new encoding header and body.
+func attachmentPrefix(delimiter string, header []string) (string, string) {
+	cr := ""
+	if strings.HasSuffix(delimiter, "\r") {
+		cr = "\r"
+	}
+	return delimiter + "\n" + strings.Join(attachmentHeaders(header, cr), "\n") + "\n" + cr + "\n", cr
+}
+
+func attachmentBodySize(size int64, cr string) int64 {
+	if size == 0 {
+		return int64(len(cr) + 1)
+	}
+	return encodedSize(size, len(cr)+1)
 }
 
 // attachmentHeaders replaces placeholder and encoding headers together with
@@ -256,15 +203,44 @@ func delimiterLine(line string) string {
 	return strings.TrimRight(strings.TrimSuffix(line, "\r"), " \t")
 }
 
-// indexBlank returns the index of the first empty line at or after from.
+// indexBlank returns the index of the first empty line after lines[0].
 // A line holding only the CR of a CRLF ending counts as empty.
-func indexBlank(lines []string, from int) int {
-	for i := from; i < len(lines); i++ {
+func indexBlank(lines []string) int {
+	for i := 1; i < len(lines); i++ {
 		if lines[i] == "" || lines[i] == "\r" {
 			return i
 		}
 	}
 	return -1
+}
+
+// CountPlaceholders counts at most one placeholder per MIME part.
+func CountPlaceholders(raw []byte) int64 {
+	if !bytes.Contains(raw, []byte(applePlaceholderHeader)) {
+		return 0
+	}
+	parts, keys, err := attachmentLayout(raw)
+	if err != nil {
+		for line := range strings.SplitSeq(string(raw), "\n") {
+			if line == "" || line == "\r" {
+				break
+			}
+			if strings.HasPrefix(line, applePlaceholderHeader) {
+				return 1
+			}
+		}
+		return 0
+	}
+	var count int64
+	for i, key := range keys {
+		if key != "" {
+			header, _, _ := readPart(parts[i])
+			if hasPlaceholder(header) {
+				count++
+			}
+		}
+	}
+	return count
 }
 
 func hasPlaceholder(header []string) bool {
@@ -291,15 +267,21 @@ func unfold(header []string) string {
 }
 
 func findBoundary(header []string) string {
-	for l := range strings.SplitSeq(unfold(header), "\n") {
-		if !strings.HasPrefix(strings.ToLower(l), "content-type:") {
-			continue
-		}
-		if m := boundaryRe.FindStringSubmatch(l); m != nil {
-			return m[1]
-		}
+	return mediaParams(headerValue(unfold(header), "Content-Type"))["boundary"]
+}
+
+// mediaParams returns the parameters of a Content-Type value. A malformed
+// media type such as "multipart mixed" must not hide a valid boundary.
+func mediaParams(value string) map[string]string {
+	_, params, _, err := mediatype.Parse(value)
+	if err != nil {
+		_, list, _ := strings.Cut(value, ";")
+		_, params, _, err = mediatype.Parse("multipart/mixed;" + list)
 	}
-	return ""
+	if err != nil {
+		return nil
+	}
+	return params
 }
 
 // findFilename returns the attachment's filename from the part header, or ""

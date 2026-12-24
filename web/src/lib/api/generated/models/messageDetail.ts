@@ -46,6 +46,7 @@ export interface MessageDetail {
   /** Recipient names and addresses from query engine responses for GET /messages/filter, /messages/{id}, /search/domains, /search/fast, and /search/deep. */
   recipients?: MessageRecipients;
   related_message_id?: number;
+  reply_to_message_id?: number;
   sender_auth?: SenderAuthVerdict;
   /** Authentication-gated sender identity class, derived at read time. */
   sender_class?: MessageDetailSenderClass;

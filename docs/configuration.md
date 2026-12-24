@@ -30,9 +30,10 @@ Those daemon-only settings are `[server]`, `MSGVAULT_API_PORT`, and
 `daemon_auto_restart`, and the other `MSGVAULT_*` overrides), `[web]`,
 `[integrations.*]`, `[carddav]`, `[carddav_connections]`,
 `[people.identity_scoring]`, `[people.tiers]`, `[sync]`
-(`imap_max_commands_per_minute` and `imap_skip_folders`), the `phone` of
-enabled `[[whatsapp_apple]]` entries, `[[imap.drafts]]`, `[[gmail.drafts]]`,
-`[[beeper.drafts]]`, and `[[fastmail]]`.
+(`imap_max_commands_per_minute` and `imap_skip_folders`), the `schedule` of
+enabled `[[accounts]]` entries, the `phone` of enabled `[[whatsapp_apple]]`
+entries, `[[imap.drafts]]`, `[[gmail.drafts]]`, `[[beeper.drafts]]`, and
+`[[fastmail]]`.
 
 When a command encounters an invalid value in one of those daemon-only settings,
 it still runs and prints `Warning: invalid daemon config: ...` to stderr after

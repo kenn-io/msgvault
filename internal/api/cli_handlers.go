@@ -889,6 +889,7 @@ type cliMessageResponse struct {
 	LinkedMessageIDs []int64                      `json:"linked_message_ids,omitempty"`
 
 	SenderAuth           *senderauth.Verdict       `json:"sender_auth,omitempty"`
+	ReplyToMessageID     *int64                    `json:"reply_to_message_id,omitempty"`
 	RelatedMessageID     *int64                    `json:"related_message_id,omitempty"`
 	Calendar             *store.CalendarProjection `json:"calendar,omitempty"`
 	ID                   int64                     `json:"id"`
@@ -3830,6 +3831,7 @@ func cliMessageResponseFromQuery(msg *query.MessageDetail) cliMessageResponse {
 		MessageType:          msg.MessageType,
 		ImportedRecords:      msg.ImportedRecords,
 		LinkedMessageIDs:     msg.LinkedMessageIDs,
+		ReplyToMessageID:     msg.ReplyToMessageID,
 		RelatedMessageID:     msg.RelatedMessageID,
 		Snippet:              msg.Snippet,
 		SentAt:               msg.SentAt,

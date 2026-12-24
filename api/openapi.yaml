@@ -3258,6 +3258,9 @@ components:
         related_message_id:
           format: int64
           type: integer
+        reply_to_message_id:
+          format: int64
+          type: integer
         rfc822_message_id:
           type: string
         sender_auth:
@@ -9485,6 +9488,9 @@ components:
           $ref: "#/components/schemas/MessageRecipients"
           description: Recipient names and addresses from query engine responses for GET /messages/filter, /messages/{id}, /search/domains, /search/fast, and /search/deep.
         related_message_id:
+          format: int64
+          type: integer
+        reply_to_message_id:
           format: int64
           type: integer
         sender_auth:
@@ -20055,7 +20061,7 @@ components:
       type: apiKey
 info:
   title: msgvault API
-  version: 5.137.0
+  version: 5.139.0
 openapi: 3.1.0
 paths:
   /api/ping:

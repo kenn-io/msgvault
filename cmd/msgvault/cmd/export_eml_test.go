@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -174,6 +175,22 @@ func TestWriteExportedEMLDefaultsToSourceMessageIDFilename(t *testing.T) {
 	require.NoError(err)
 	assert.Equal(raw, got)
 	assert.Contains(out.String(), "Exported message to: INBOX___42.eml")
+}
+
+func TestWriteExportedEMLKeepsLongIMAPMessagesApart(t *testing.T) {
+	t.Chdir(t.TempDir())
+	cmd := &cobra.Command{Use: "export-eml"}
+	cmd.SetOut(io.Discard)
+	// The UID that tells messages apart comes after the mailbox name.
+	mailbox := strings.Repeat("a", 240)
+	for _, uid := range []string{"1", "2"} {
+		require.NoError(t, writeExportedEML(cmd, mailbox+"|"+uid, "", []byte("message "+uid)))
+	}
+	for _, uid := range []string{"1", "2"} {
+		got, err := os.ReadFile(mailbox + "_" + uid + ".eml")
+		require.NoError(t, err)
+		assert.Equal(t, "message "+uid, string(got))
+	}
 }
 
 func TestWriteExportedEMLWritesRawBytesToStdout(t *testing.T) {

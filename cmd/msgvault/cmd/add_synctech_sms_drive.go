@@ -72,7 +72,7 @@ func newAddSynctechSMSDriveCmd() *cobra.Command {
 					return err
 				}
 			}
-			cfg.SynctechSMS.Sources = append(cfg.SynctechSMS.Sources, config.SynctechSMSSource{
+			source := config.SynctechSMSSource{
 				Name:               name,
 				Enabled:            true,
 				Backend:            "drive",
@@ -86,8 +86,8 @@ func newAddSynctechSMSDriveCmd() *cobra.Command {
 				IncludeAttachments: true,
 				StableAfter:        "10m",
 				OAuthApp:           opts.OAuthApp,
-			})
-			if err := cfg.Save(); err != nil {
+			}
+			if err := config.AddSynctechSMSSource(cfg.ConfigFilePath(), source); err != nil {
 				return fmt.Errorf("save config: %w", err)
 			}
 			if !opts.SkipAuthForTest {

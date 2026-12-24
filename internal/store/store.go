@@ -3697,6 +3697,7 @@ func (s *Store) GetStatsForScopeContext(ctx context.Context, sourceIDs []int64) 
 		return stats, nil
 	}
 
+	labelCount := "COUNT(DISTINCT " + s.dialect.UnicodeLowerExpression("l.name") + ")"
 	var queries []struct {
 		query string
 		args  []any
@@ -3737,7 +3738,7 @@ func (s *Store) GetStatsForScopeContext(ctx context.Context, sourceIDs []int64) 
 				&stats.AttachmentCount,
 			},
 			{
-				"SELECT COUNT(*) FROM labels l WHERE EXISTS (" +
+				"SELECT " + labelCount + " FROM labels l WHERE EXISTS (" +
 					"SELECT 1 FROM message_labels ml JOIN messages m ON m.id = ml.message_id WHERE ml.label_id = l.id AND " + LiveMessagesWhere("m", true) +
 					")",
 				nil,
@@ -3799,7 +3800,8 @@ func (s *Store) GetStatsForScopeContext(ctx context.Context, sourceIDs []int64) 
 				&stats.AttachmentCount,
 			},
 			{
-				"SELECT COUNT(DISTINCT ml.label_id) FROM message_labels ml " +
+				"SELECT " + labelCount + " FROM message_labels ml " +
+					"JOIN labels l ON l.id = ml.label_id " +
 					"JOIN messages m ON m.id = ml.message_id WHERE " + LiveMessagesWhere("m", true) +
 					" AND m." + inClause + messageScope,
 				withScope(messageArgs),
