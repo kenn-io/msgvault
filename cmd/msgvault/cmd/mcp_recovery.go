@@ -43,6 +43,7 @@ func openMCPHTTPStore(ctx context.Context) (*daemonclient.Client, HTTPStoreInfo,
 		}
 		endpoint := daemonclient.LocalDaemonEndpoint{
 			URL: urlFromDaemonRuntime(runtime), APIKey: cfg.Server.AuthenticationKey(),
+			RuntimeToken: runtime.Record.Metadata[runtimeShutdownToken],
 		}
 		if err := mcpdiscovery.UpdateBackendURL(filepath.Join(cfg.HomeDir, "mcp"), endpoint.URL); err != nil {
 			slog.Warn("update MCP backend discovery", "error", err)
