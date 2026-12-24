@@ -73,7 +73,7 @@ func plainText(s string) string {
 	default:
 		text = s
 	}
-	return textutil.SanitizeTerminalMultiline(text)
+	return textutil.StripImportControls(text)
 }
 
 // typeImage is the Beeper message type for a photo — including the link

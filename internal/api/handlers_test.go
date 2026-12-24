@@ -661,7 +661,33 @@ func TestHandleCLICollectionMutations(t *testing.T) {
 	require.NoError(err, "GetCollectionByName after remove")
 	assert.Equal([]int64{bob.ID}, coll.SourceIDs, "sources after remove")
 
-	deleteHTTPReq := httptest.NewRequestWithContext(t.Context(), http.MethodDelete, "/api/v1/cli/collections/Team", nil)
+	rename := func(body string, status int) {
+		t.Helper()
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPatch, "/api/v1/cli/collections", strings.NewReader(body))
+		resp := httptest.NewRecorder()
+		srv.Router().ServeHTTP(resp, req)
+		require.Equal(status, resp.Code, "%s: %s", body, resp.Body.String())
+		if status == http.StatusOK {
+			assert.JSONEq(`{"name":"Archive"}`, resp.Body.String())
+		}
+	}
+	rename(`{"name":"Team","new_name":"Archive","dry_run":true}`, http.StatusUnprocessableEntity)
+	unchanged, err := st.GetCollectionByName("Team")
+	require.NoError(err)
+	assert.Equal(coll, unchanged)
+
+	rename(`{"name":"Team","new_name":" Archive "}`, http.StatusOK)
+	renamed, err := st.GetCollectionByName("Archive")
+	require.NoError(err)
+	assert.Equal(coll.ID, renamed.ID)
+	assert.Equal(coll.SourceIDs, renamed.SourceIDs)
+
+	_, err = st.CreateCollection("Work", "", []int64{alice.ID})
+	require.NoError(err)
+	rename(`{"name":"Archive","new_name":"Work"}`, http.StatusBadRequest)
+	rename(`{"name":"Team","new_name":"Team"}`, http.StatusNotFound)
+
+	deleteHTTPReq := httptest.NewRequestWithContext(t.Context(), http.MethodDelete, "/api/v1/cli/collections/Archive", nil)
 	deleteResp := httptest.NewRecorder()
 
 	srv.Router().ServeHTTP(deleteResp, deleteHTTPReq)
@@ -671,9 +697,9 @@ func TestHandleCLICollectionMutations(t *testing.T) {
 		Name string `json:"name"`
 	}
 	require.NoError(json.NewDecoder(deleteResp.Body).Decode(&deleteOut), "decode delete response")
-	assert.Equal("Team", deleteOut.Name, "delete name")
+	assert.Equal("Archive", deleteOut.Name, "delete name")
 
-	_, err = st.GetCollectionByName("Team")
+	_, err = st.GetCollectionByName("Archive")
 	require.ErrorIs(err, store.ErrCollectionNotFound, "collection deleted")
 }
 
@@ -734,7 +760,7 @@ func TestOpenAPIExportsServerRouteTable(t *testing.T) {
 		"/api/v1/cli/message/original":           {"get"},
 		"/api/v1/cli/message/thread":             {"get"},
 		"/api/v1/cli/attachment":                 {"get"},
-		"/api/v1/cli/collections":                {"get", "post"},
+		"/api/v1/cli/collections":                {"get", "post", "patch"},
 		"/api/v1/cli/collections/{name}":         {"delete"},
 		"/api/v1/cli/collections/{name}/sources": {"patch", "delete"},
 		"/api/v1/cli/collection":                 {"get"},
@@ -8154,6 +8180,20 @@ func TestHandleSearch_VectorMatchEnrichmentIsOptInAndPageAware(t *testing.T) {
 	assert.Equal(4, backend.searchLimit, "ranking prefix includes one probe")
 }
 
+func TestSimilarSearchFilterSelectsOneSource(t *testing.T) {
+	t.Parallel()
+	st := testutil.NewTestStore(t)
+	_, err := st.GetOrCreateSource("gmail", "alice@example.com")
+	require.NoError(t, err)
+	src, err := st.GetOrCreateSource("mbox", "alice@example.com")
+	require.NoError(t, err)
+	srv := NewServerWithOptions(ServerOptions{Config: &config.Config{}, Store: st, Logger: testLogger()})
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf("/api/v1/search/similar?message_id=1&source_id=%d", src.ID), nil)
+	filter, apiErr := srv.similarSearchFilter(req)
+	require.Nil(t, apiErr)
+	assert.Equal(t, []int64{src.ID}, filter.SourceIDs)
+}
+
 func TestHandleSimilarSearchUsesVectorBackend(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
@@ -9711,6 +9751,7 @@ func TestCLISearchSnippetPrefersProse(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, srv.Shutdown(context.WithoutCancel(t.Context()))) })
 
 	for _, tc := range []struct{ query, want string }{
+		{"archive", "archive@example.org"},
 		{"needle", "needle arrives tomorrow"},
 		{"hello", "hello.needle.example.org"}, // Only the URL matches.
 		{"unsubscribe", "unsubscribe"},        // Path hits remain searchable.
@@ -9732,14 +9773,39 @@ func TestCLISearchSnippetPrefersProse(t *testing.T) {
 	}
 }
 
+type hybridHintBackend struct {
+	fakeVectorBackend
+
+	db *sql.DB
+}
+
+func (b *hybridHintBackend) ActiveGeneration(ctx context.Context) (vector.Generation, error) {
+	var one int
+	if err := store.ReadDBContext(ctx, b.db).QueryRowContext(ctx, "SELECT 1").Scan(&one); err != nil {
+		return vector.Generation{}, err
+	}
+	return b.fakeVectorBackend.ActiveGeneration(ctx)
+}
+
+type hybridHintEngine struct {
+	querytest.MockEngine
+}
+
+func (*hybridHintEngine) SearchConversations(context.Context, *search.Query, int, int) (*query.SearchFastResult, error) {
+	return &query.SearchFastResult{}, nil
+}
+
 func TestCLISearchHybridHintAvailability(t *testing.T) {
+	f := storetest.New(t)
 	for _, tc := range []struct {
 		name, q, scope string
 		active, want   bool
 		offset         int
 		stale, scoped  bool
+		grouped        bool
 	}{
 		{name: "usable generation", q: "intent", active: true, want: true},
+		{name: "grouped conversations", q: "intent", active: true, grouped: true, want: true},
 		{name: "account filter", q: "intent account:archive@example.org", active: true},
 		{name: "received filter", q: "intent received:archive@example.org", active: true},
 		{name: "no generation", q: "intent"},
@@ -9751,7 +9817,7 @@ func TestCLISearchHybridHintAvailability(t *testing.T) {
 		{name: "scoped index with matching type", q: "intent message_type:sms", active: true, scoped: true, want: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			backend := &fakeVectorBackend{}
+			backend := &hybridHintBackend{db: f.Store.DB()}
 			vectorCfg := vector.Config{}
 			if tc.scoped {
 				vectorCfg.Embed.Scope.MessageTypes = []string{"sms"}
@@ -9764,11 +9830,14 @@ func TestCLISearchHybridHintAvailability(t *testing.T) {
 				backend.active = &vector.Generation{ID: 1, State: vector.GenerationActive, Fingerprint: fingerprint}
 			}
 			engine := hybrid.NewEngine(backend, nil, stubEmbedder{}, hybrid.Config{})
-			srv := NewServerWithOptions(ServerOptions{Config: &config.Config{}, Store: &mockStore{}, Engine: &querytest.MockEngine{SearchFunc: func(context.Context, *search.Query, int, int) ([]query.MessageSummary, error) { return nil, nil }}, HybridEngine: engine, Backend: backend, VectorCfg: vectorCfg, Logger: testLogger()})
+			srv := NewServerWithOptions(ServerOptions{Config: &config.Config{}, Store: f.Store, Engine: &hybridHintEngine{}, HybridEngine: engine, Backend: backend, VectorCfg: vectorCfg, Logger: testLogger()})
 			// Cleanup runs after t.Context() is canceled.
 			t.Cleanup(func() { require.NoError(t, srv.Shutdown(context.WithoutCancel(t.Context()))) })
-			w := httptest.NewRecorder()
-			srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/cli/search?q="+url.QueryEscape(tc.q)+"&deletion_scope="+tc.scope+"&offset="+strconv.Itoa(tc.offset), nil))
+			path := "/api/v1/cli/search?q=" + url.QueryEscape(tc.q) + "&deletion_scope=" + tc.scope + "&offset=" + strconv.Itoa(tc.offset)
+			if tc.grouped {
+				path += "&group_by=conversation"
+			}
+			w := doGet(t.Context(), srv, path)
 			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 			var out struct {
 				HybridAvailable bool `json:"hybrid_available"`
@@ -10213,5 +10282,122 @@ func TestHandleGmailIDsByFilterRefusesIndexRebuiltDuringSearch(t *testing.T) {
 		if want == http.StatusConflict {
 			assert.Contains(t, w.Body.String(), "search_index_incomplete")
 		}
+	}
+}
+
+type reindexBeforeExcerptStore struct {
+	*store.Store
+}
+
+func (s reindexBeforeExcerptStore) GetSearchMetadata(ctx context.Context, ids []int64, q *search.Query, snippet bool) (map[int64]store.SearchMetadata, error) {
+	// Simulate a sync updating the index after ranking but before excerpt lookup.
+	if err := s.UpsertFTSContext(store.WithoutReadSnapshotContext(ctx), ids[0], "Budget", "revised project", "", "", ""); err != nil {
+		return nil, err
+	}
+	return s.Store.GetSearchMetadata(ctx, ids, q, snippet)
+}
+
+func TestConversationSearchOwnerExcerptSnapshot(t *testing.T) {
+	st := testutil.NewSQLiteTestStore(t)
+	ctx := t.Context()
+	_, _, err := testutil.CreateIndexedSourceMessage(ctx, st, "writer@example.org", "1", "Budget", "original project")
+	require.NoError(t, err)
+	srv := NewServerWithOptions(ServerOptions{
+		Config: &config.Config{HomeDir: t.TempDir()}, Store: reindexBeforeExcerptStore{st},
+		Engine: query.NewEngine(st.DB(), false), Logger: testLogger(),
+	})
+	// Cleanup runs after t.Context() is canceled.
+	t.Cleanup(func() { require.NoError(t, srv.Shutdown(context.WithoutCancel(ctx))) })
+	srv.ftsIndexComplete.Store(true)
+	req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/cli/search?q=project&group_by=conversation", nil)
+	w := &agentStreamBarrier{ResponseRecorder: httptest.NewRecorder(), started: make(chan struct{}), resume: make(chan struct{})}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		srv.Router().ServeHTTP(w, req)
+	}()
+	select {
+	case <-w.started:
+		assert.Zero(t, st.DB().Stats().InUse, "a slow client must not hold the search snapshot")
+		close(w.resume)
+		<-done
+	case <-done:
+		require.FailNow(t, "missing search response body")
+	}
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.Contains(t, w.Body.String(), "original project")
+	assert.NotContains(t, w.Body.String(), "revised project")
+}
+
+func TestConversationSearchHTTP(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	ctx := t.Context()
+	for i, account := range []string{"first@example.org", "second@example.org"} {
+		_, _, err := testutil.CreateIndexedSourceMessage(ctx, st, account, strconv.Itoa(i), "Budget", "a project estimate")
+		require.NoError(t, err)
+	}
+	srv := NewServerWithOptions(ServerOptions{Config: &config.Config{HomeDir: t.TempDir()}, Store: st, Engine: query.NewEngine(st.DB(), st.IsPostgreSQL()), Logger: testLogger()})
+	// Cleanup runs after t.Context() is canceled.
+	t.Cleanup(func() { require.NoError(t, srv.Shutdown(context.WithoutCancel(ctx))) })
+	srv.ftsIndexComplete.Store(true)
+	for _, path := range []string{"/api/v1/cli/search?q=project", "/api/v1/search/fast?q=budget", "/api/v1/search/deep?q=project&scope=body"} {
+		for _, value := range []string{"subject", "", "conversation&group_by=subject"} {
+			bad := doGet(ctx, srv, path+"&group_by="+value)
+			require.Equal(t, http.StatusBadRequest, bad.Code, "%s group_by=%s", path, value)
+			assert.Contains(t, bad.Body.String(), "invalid_group_by")
+		}
+		w := doGet(ctx, srv, path+"&group_by=conversation&limit=1")
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		var page struct {
+			Conversations []ConversationHit      `json:"conversations"`
+			HasMore       bool                   `json:"has_more"`
+			Results       []query.MessageSummary `json:"results"`
+			Messages      []query.MessageSummary `json:"messages"`
+		}
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &page))
+		require.Len(t, page.Conversations, 1)
+		hit := page.Conversations[0]
+		assert.Equal(t, int64(1), hit.MessageCount)
+		assert.True(t, page.HasMore)
+		last := doGet(ctx, srv, path+"&group_by=conversation&limit=1&offset=1")
+		require.Equal(t, http.StatusOK, last.Code, last.Body.String())
+		var final struct {
+			HasMore       bool              `json:"has_more"`
+			Conversations []ConversationHit `json:"conversations"`
+		}
+		require.NoError(t, json.Unmarshal(last.Body.Bytes(), &final))
+		require.Len(t, final.Conversations, 1)
+		assert.False(t, final.HasMore)
+		if strings.Contains(path, "/cli/") {
+			assert.Equal(t, []query.MessageSummary{}, page.Results)
+			if !st.IsPostgreSQL() {
+				assert.Contains(t, hit.Message.MatchSnippet, "project")
+			}
+		} else {
+			assert.Equal(t, []query.MessageSummary{}, page.Messages)
+		}
+	}
+	for _, value := range []string{"limit=-1", "limit=0", "view_type=senders"} {
+		bad := doGet(ctx, srv, "/api/v1/search/fast?q=budget&group_by=conversation&"+value)
+		require.Equal(t, http.StatusBadRequest, bad.Code, value)
+		assert.Contains(t, bad.Body.String(), "invalid_group_by")
+	}
+	assert.Equal(t, http.StatusOK, doGet(ctx, srv, "/api/v1/search/fast?q=budget&limit=-1").Code)
+}
+
+func TestConversationSearchUnavailable(t *testing.T) {
+	// The analytics engine advertises grouped search but needs a direct engine.
+	st := testutil.NewSQLiteTestStore(t)
+	srv := NewServerWithOptions(ServerOptions{
+		Config: &config.Config{HomeDir: t.TempDir()}, Store: st,
+		Engine: &query.DuckDBEngine{}, Logger: testLogger(),
+	})
+	// Cleanup runs after t.Context() is canceled.
+	t.Cleanup(func() { require.NoError(t, srv.Shutdown(context.WithoutCancel(t.Context()))) })
+	srv.ftsIndexComplete.Store(true)
+	for _, path := range []string{"/api/v1/cli/search?q=project", "/api/v1/search/fast?q=project", "/api/v1/search/deep?q=project&scope=body"} {
+		w := doGet(t.Context(), srv, path+"&group_by=conversation")
+		require.Equal(t, http.StatusNotImplemented, w.Code, "%s: %s", path, w.Body.String())
+		assert.Contains(t, w.Body.String(), "conversation_search_unavailable")
 	}
 }
