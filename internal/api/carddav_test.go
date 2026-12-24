@@ -1824,7 +1824,7 @@ func TestCardDAVBookPublishPolicy(t *testing.T) {
 			if tc.policy == "null" {
 				policy = "null"
 			}
-			field := fmt.Sprintf(`"publish_policy":%s`, policy)
+			field := `"publish_policy":` + policy
 			if tc.expected {
 				field = fmt.Sprintf(`"expected":{"subscribed":true,"lookup_source":true,"write_target_book_id":%d,"write_target_publish_policy":%s}`, books[0].ID, policy)
 			}
