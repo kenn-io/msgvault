@@ -6,6 +6,7 @@ import (
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -18,18 +19,21 @@ import (
 	msgmime "go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/textutil"
+	"go.kenn.io/msgvault/internal/verification"
 )
 
 type draftLifecycleIntent struct {
 	draftLintOptions
 
-	lint         draftlint.Result
-	Operation    string
-	DraftID      string
-	Revision     int64
-	Body         string
-	JSON         bool
-	MetadataOnly bool // Set by delegated authorization, never by CLI arguments.
+	lint      draftlint.Result
+	Operation string
+	DraftID   string
+	Revision  int64
+	Body      string
+	JSON      bool
+	// Set by delegated authorization, never by CLI arguments.
+	MetadataOnly         bool
+	WithholdVerification bool
 	// ConversationID lists a conversation's local chat drafts in place of DraftID.
 	ConversationID int64
 }
@@ -275,6 +279,28 @@ func (a *storeAPIAdapter) draftRecoveryOutput(
 	return a.draftLifecycleOutput(ctx, draft, status, providerObservation, observation)
 }
 
+// withholdsContent reports whether the agent gets only the metadata of a draft
+// whose stored and pending MIME are given.
+func (i draftLifecycleIntent) withholdsContent(mimes ...string) bool {
+	if i.MetadataOnly {
+		return true
+	}
+	return i.WithholdVerification && slices.ContainsFunc(mimes, func(raw string) bool {
+		if raw == "" {
+			return false
+		}
+		parsed, err := msgmime.Parse([]byte(raw))
+		if err != nil {
+			return true
+		}
+		content := verification.Content{Subject: parsed.Subject, Text: parsed.BodyText, HTML: parsed.BodyHTML}
+		for _, attachment := range parsed.Attachments {
+			content.Filenames = append(content.Filenames, attachment.Filename)
+		}
+		return verification.Is(content)
+	})
+}
+
 func emitDraftLifecycleOutput(
 	emit func(api.CLIRunEvent) error,
 	stream string,
@@ -285,7 +311,7 @@ func emitDraftLifecycleOutput(
 	if emit == nil {
 		return nil
 	}
-	if intent.MetadataOnly {
+	if intent.withholdsContent(output.RawMIME, output.CandidateContent) {
 		output.Content = ""
 		output.RawMIME = ""
 		output.CandidateContent = ""
@@ -465,6 +491,7 @@ func (a *storeAPIAdapter) runCLIDraftLifecycle(
 			return err
 		}
 		intent.MetadataOnly = !canReadContent
+		intent.WithholdVerification = !req.Grant.HasPermission(agentgrant.PermissionVerificationRead)
 	}
 	if intent.Operation == api.CLIRunDraftGetCommand {
 		provider := &draftLifecycleObservation{State: "not_checked", Code: "not_checked"}

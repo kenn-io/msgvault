@@ -67,7 +67,7 @@ func TestDraftSenderRecipientSelection(t *testing.T) {
 			}
 			var grant *agentgrant.Grant
 			if tc.grantSenders != nil {
-				grant = &agentgrant.Grant{Permissions: []agentgrant.Permission{agentgrant.PermissionDraftCreate}, Sources: []agentgrant.SourceRef{{ID: 1, SenderKeys: tc.grantSenders}}}
+				grant = &agentgrant.Grant{Permissions: []agentgrant.Permission{agentgrant.PermissionDraftCreate, agentgrant.PermissionMessageRead}, Sources: []agentgrant.SourceRef{{ID: 1, SenderKeys: tc.grantSenders}}}
 			}
 			from, selves, err := (&storeAPIAdapter{}).selectDraftSender(identities, recipients, tc.requested, grant, &store.Source{ID: 1})
 			if tc.code != "" {
@@ -139,7 +139,7 @@ func TestDraftReplyInferredSenderGrantBoundary(t *testing.T) {
 	setDraftParentRecipient(t, f.store, f.parentID, "to")
 	ref := draftSourceRef(f.source)
 	ref.SenderKeys = []string{store.NormalizeIdentifierForCompare(testutil.IMAPTestUsername)}
-	grant := &agentgrant.Grant{Permissions: []agentgrant.Permission{agentgrant.PermissionDraftCreate}, Sources: []agentgrant.SourceRef{ref}}
+	grant := &agentgrant.Grant{Permissions: []agentgrant.Permission{agentgrant.PermissionDraftCreate, agentgrant.PermissionMessageRead}, Sources: []agentgrant.SourceRef{ref}}
 	adapter := f.grantedAdapter()
 	calls := 0
 	adapter.draftClientFactory = func(context.Context, *store.Source) (*imaplib.Client, error) {
@@ -523,7 +523,7 @@ func TestDraftReplyOfflineParentWithLiveDestination(t *testing.T) {
 			}
 		}
 		body, err := json.Marshal(map[string]any{
-			"label": "offline-reply-agent", "permissions": []string{"draft.create"},
+			"label": "offline-reply-agent", "permissions": []string{"draft.create", "message.read"},
 			"source_ids": sourceIDs, "sender_selections": senderSelections,
 		})
 		requirements.NoError(err)
@@ -651,7 +651,7 @@ func TestDelegatedDraftReplyCreatesDraft(t *testing.T) {
 
 	grant := &agentgrant.Grant{
 		ID:          "g-in-grant",
-		Permissions: []agentgrant.Permission{agentgrant.PermissionDraftCreate},
+		Permissions: []agentgrant.Permission{agentgrant.PermissionDraftCreate, agentgrant.PermissionMessageRead},
 		Sources: []agentgrant.SourceRef{{
 			ID:         fixture.source.ID,
 			Type:       fixture.source.SourceType,
@@ -675,6 +675,66 @@ func TestDelegatedDraftReplyCreatesDraft(t *testing.T) {
 		SELECT id FROM messages WHERE source_id = ? AND source_message_id = ?
 	`), fixture.source.ID, "Drafts|1").Scan(&localID))
 	assertions.NotZero(localID)
+}
+
+func TestDelegatedDraftReplyNeedsAccessToTheParent(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		permissions []agentgrant.Permission
+		subject     string
+		want        string
+	}{
+		{"without message.read", []agentgrant.Permission{agentgrant.PermissionDraftCreate, agentgrant.PermissionSearchRead}, "Question", "not_permitted"},
+		{"sign-in code", []agentgrant.Permission{agentgrant.PermissionDraftCreate, agentgrant.PermissionMessageRead}, "Your login code is 482913", "not_permitted"},
+		{"sign-in code with verification.read", []agentgrant.Permission{agentgrant.PermissionDraftCreate, agentgrant.PermissionMessageRead, agentgrant.PermissionVerificationRead}, "Your login code is 482913", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newDraftReplyFixture(t)
+			_, err := f.store.DB().ExecContext(t.Context(), f.store.Rebind("UPDATE messages SET subject = ? WHERE id = ?"), tc.subject, f.parentID)
+			require.NoError(t, err)
+			ref := draftSourceRef(f.source)
+			ref.SenderKeys = []string{store.NormalizeIdentifierForCompare(testutil.IMAPTestUsername)}
+			events, err := f.runAs(t, f.grantedAdapter(), &agentgrant.Grant{Permissions: tc.permissions, Sources: []agentgrant.SourceRef{ref}},
+				"--body", "reply", "--validate-only", "--json")
+			if tc.want == "" {
+				require.NoError(t, err)
+				assert.Contains(t, events[0].Data, "sender@example.com")
+				return
+			}
+			require.EqualError(t, err, tc.want)
+			assert.Empty(t, events, "a refusal must not show the recipients")
+		})
+	}
+}
+
+func TestDelegatedDraftReadWithholdsSignInCodes(t *testing.T) {
+	require, assert := require.New(t), assert.New(t)
+	f := newDraftReplyFixture(t)
+	raw, err := f.store.GetMessageRaw(f.parentID)
+	require.NoError(err)
+	require.NoError(f.store.UpsertMessageRaw(f.parentID, bytes.Replace(raw, []byte("Subject: Question"), []byte("Subject: Your login code is 482913"), 1)))
+	adapter := f.grantedAdapter()
+	events, err := f.run(t, adapter, "--body", "reply", "--json")
+	require.NoError(err)
+	var created draftReplyOutput
+	require.NoError(json.Unmarshal([]byte(events[0].Data), &created))
+	ref := draftSourceRef(f.source)
+	ref.SenderKeys = []string{store.NormalizeIdentifierForCompare(testutil.IMAPTestUsername)}
+	get := func(permissions ...agentgrant.Permission) string {
+		var out strings.Builder
+		require.NoError(adapter.runCLIDraftLifecycle(t.Context(), api.CLIRunRequest{
+			Args:  []string{api.CLIRunDraftGetCommand, created.DraftID, "--json"},
+			Grant: &agentgrant.Grant{Permissions: permissions, Sources: []agentgrant.SourceRef{ref}},
+		}, func(event api.CLIRunEvent) error {
+			out.WriteString(event.Data)
+			return nil
+		}))
+		return out.String()
+	}
+	masked := get(agentgrant.PermissionDraftCreate, agentgrant.PermissionMessageRead)
+	assert.NotContains(masked, "482913")
+	assert.Contains(masked, created.DraftID)
+	assert.Contains(get(agentgrant.PermissionDraftCreate, agentgrant.PermissionVerificationRead), "482913")
 }
 
 func TestRunCLIReplyDraftPublishesRemoteAndLocalRows(t *testing.T) {
@@ -1004,7 +1064,7 @@ func TestDelegatedDraftRefusesOutOfGrantSource(t *testing.T) {
 	// A grant that references a different source entirely.
 	outOfScopeGrant := &agentgrant.Grant{
 		ID:          "g-out-of-scope",
-		Permissions: []agentgrant.Permission{agentgrant.PermissionDraftCreate},
+		Permissions: []agentgrant.Permission{agentgrant.PermissionDraftCreate, agentgrant.PermissionMessageRead},
 		Sources: []agentgrant.SourceRef{
 			{ID: fixture.source.ID + 999, Type: "imap", Identifier: "other@example.com"},
 		},
@@ -1042,12 +1102,12 @@ func TestDraftRequiresBothChecks(t *testing.T) {
 	}
 	inGrant := &agentgrant.Grant{
 		ID:          "g-in-grant",
-		Permissions: []agentgrant.Permission{agentgrant.PermissionDraftCreate},
+		Permissions: []agentgrant.Permission{agentgrant.PermissionDraftCreate, agentgrant.PermissionMessageRead},
 		Sources:     []agentgrant.SourceRef{inGrantRef},
 	}
 	outOfGrant := &agentgrant.Grant{
 		ID:          "g-other",
-		Permissions: []agentgrant.Permission{agentgrant.PermissionDraftCreate},
+		Permissions: []agentgrant.Permission{agentgrant.PermissionDraftCreate, agentgrant.PermissionMessageRead},
 		Sources:     []agentgrant.SourceRef{{ID: 9999, Type: "imap", Identifier: "stranger@example.com"}},
 	}
 
@@ -1089,7 +1149,7 @@ func TestDraftRequiresBothChecks(t *testing.T) {
 		adapter := fixture.grantedAdapter()
 		grantWithoutSender := &agentgrant.Grant{
 			ID:          "g-no-sender",
-			Permissions: []agentgrant.Permission{agentgrant.PermissionDraftCreate},
+			Permissions: []agentgrant.Permission{agentgrant.PermissionDraftCreate, agentgrant.PermissionMessageRead},
 			Sources:     []agentgrant.SourceRef{{ID: fixture.source.ID, Type: "imap", Identifier: fixture.source.Identifier}},
 		}
 		target, selectedFrom, selfAddresses, err := adapter.resolveDraftTarget(
@@ -1106,7 +1166,7 @@ func TestDraftRequiresBothChecks(t *testing.T) {
 		adapter := fixture.grantedAdapter()
 		grantWithoutCurrentSender := &agentgrant.Grant{
 			ID:          "g-other-sender",
-			Permissions: []agentgrant.Permission{agentgrant.PermissionDraftCreate},
+			Permissions: []agentgrant.Permission{agentgrant.PermissionDraftCreate, agentgrant.PermissionMessageRead},
 			Sources:     []agentgrant.SourceRef{{ID: fixture.source.ID, Type: "imap", Identifier: fixture.source.Identifier, SenderKeys: []string{"alias@example.com"}}},
 		}
 		from := ""
@@ -1186,7 +1246,7 @@ func TestDraftReplyIncomingSenderCrossSource(t *testing.T) {
 	ref := draftSourceRef(fixture.source)
 	ref.SenderKeys = []string{store.NormalizeIdentifierForCompare(testutil.IMAPTestUsername)}
 	ref.IncomingSenderKeys = []string{"sender@example.com"}
-	grant := &agentgrant.Grant{Permissions: []agentgrant.Permission{agentgrant.PermissionDraftCreate}, Sources: []agentgrant.SourceRef{ref}}
+	grant := &agentgrant.Grant{Permissions: []agentgrant.Permission{agentgrant.PermissionDraftCreate, agentgrant.PermissionMessageRead}, Sources: []agentgrant.SourceRef{ref}}
 	for _, requested := range []string{"", testutil.IMAPTestUsername} {
 		target, _, _, err := adapter.resolveDraftTarget(t.Context(), &fixture.parentID, "", 0, false, requested, grant, true)
 		requirementsForTest.NoError(err)
@@ -1214,7 +1274,7 @@ func TestDraftReplyIncomingSenderCrossSource(t *testing.T) {
 	destination.SenderKeys = []string{store.NormalizeIdentifierForCompare(testutil.IMAPTestUsername)}
 	parent := draftSourceRef(parentSource)
 	parent.IncomingSenderKeys = []string{"other@example.test"}
-	grant = &agentgrant.Grant{Permissions: []agentgrant.Permission{agentgrant.PermissionDraftCreate}, Sources: []agentgrant.SourceRef{parent, destination}}
+	grant = &agentgrant.Grant{Permissions: []agentgrant.Permission{agentgrant.PermissionDraftCreate, agentgrant.PermissionMessageRead}, Sources: []agentgrant.SourceRef{parent, destination}}
 	_, _, _, err = adapter.resolveDraftTarget(t.Context(), &id, "", fixture.source.ID, true, testutil.IMAPTestUsername, grant, true) //nolint:dogsled // Only denial matters here.
 	requirementsForTest.Error(err)
 	assertionsForTest.Equal("not_permitted", err.Error())
