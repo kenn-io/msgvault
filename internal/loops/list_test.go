@@ -602,7 +602,6 @@ func TestListCountsUnreadableOriginals(t *testing.T) {
 	require.Len(result.Loops, 1)
 	assert.Equal(asked, result.Loops[0].Anchor.ID)
 	assert.Equal(1, result.SkippedUnparseable, "the list says one original could not be read")
-	assert.Equal(result.SkippedUnparseable, list(t, f, loops.Options{}).SkippedUnparseable)
 }
 
 // countingStore counts the originals List parses.

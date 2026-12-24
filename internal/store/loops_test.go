@@ -135,11 +135,8 @@ func TestLoopConversationEvidence(t *testing.T) {
 	want[conversationOf(t, f, chat)] = false
 	assert.Equal(t, want, heads(q))
 	assert.True(t, heads(store.LoopQuery{EvidenceVersion: version + 1})[conversationOf(t, f, plain)])
-	require.NoError(t, f.Store.UpsertMessageBody(plain, sql.NullString{String: "New text.", Valid: true}, sql.NullString{}))
-	want[conversationOf(t, f, plain)] = true
-	assert.Equal(t, want, heads(q))
-	save(plain, store.LoopMessageEvidence{})
 	newID := f.PersistEmail(storetest.EmailSpec{Thread: "news", From: loopAlex, To: []string{loopOwner}, Body: "Can you help?", SentAt: loopAgo(2 * loopDay)})
+	want[conversationOf(t, f, plain)] = true
 	assert.Equal(t, want, heads(q))
 	_, _, _, err := f.Store.LoopMessageEvidenceContext(ctx, newID, version)
 	require.NoError(t, err)

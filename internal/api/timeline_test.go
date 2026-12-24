@@ -521,23 +521,32 @@ func TestTimelineReadQueuesProjection(t *testing.T) {
 	}
 }
 
-func TestTimelineFillsUncheckedMailWithCompleteCoverage(t *testing.T) {
-	f := storetest.New(t)
-	f.PersistEmail(storetest.EmailSpec{From: "no-reply@example.test", To: []string{storetest.OwnerAddress}, Body: "Receipt.", SentAt: time.Now().Add(-48 * time.Hour)})
-	projector, err := activity.NewProjector(f.Store, activity.Options{Timezone: "UTC"})
-	require.NoError(t, err)
-	_, err = projector.RunOnce(t.Context())
-	require.NoError(t, err)
-	srv := NewServerWithOptions(ServerOptions{Config: config.NewDefaultConfig(), Store: f.Store, Scheduler: newMockScheduler(), Logger: testLogger()})
-	t.Cleanup(func() { shutdownLoopServer(t, srv) })
-	rec := httptest.NewRecorder()
-	srv.Router().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/timeline", nil))
-	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	var tl timeline.Timeline
-	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &tl))
-	assert.False(t, tl.LoopsIncomplete)
-	srv.importWG.Wait()
-	result, err := loops.List(t.Context(), f.Store, loops.Options{}, time.Now())
-	require.NoError(t, err)
-	assert.False(t, result.Unchecked)
+func TestFillsUncheckedMailWithCompleteCoverage(t *testing.T) {
+	for _, endpoint := range []string{"loops", "timeline"} {
+		t.Run(endpoint, func(t *testing.T) {
+			f := storetest.New(t)
+			f.PersistEmail(storetest.EmailSpec{From: "no-reply@example.test", To: []string{storetest.OwnerAddress}, Body: "Receipt.", SentAt: time.Now().Add(-48 * time.Hour)})
+			srv := NewServerWithOptions(ServerOptions{Config: config.NewDefaultConfig(), Store: f.Store, Scheduler: newMockScheduler(), Logger: testLogger()})
+			t.Cleanup(func() { shutdownLoopServer(t, srv) })
+			if endpoint == "loops" {
+				fixture := loopFixture{f: f, router: srv.Router()}
+				assert.False(t, fixture.list(t, "").CoverageIncomplete)
+			} else {
+				projector, err := activity.NewProjector(f.Store, activity.Options{Timezone: "UTC"})
+				require.NoError(t, err)
+				_, err = projector.RunOnce(t.Context())
+				require.NoError(t, err)
+				rec := httptest.NewRecorder()
+				srv.Router().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/timeline", nil))
+				require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+				var tl timeline.Timeline
+				require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &tl))
+				assert.False(t, tl.LoopsIncomplete)
+			}
+			srv.importWG.Wait()
+			result, err := loops.List(t.Context(), f.Store, loops.Options{}, time.Now())
+			require.NoError(t, err)
+			assert.False(t, result.Unchecked)
+		})
+	}
 }

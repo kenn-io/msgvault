@@ -404,18 +404,6 @@ func awaitLoopSignal(t *testing.T, ch <-chan struct{}) {
 	}
 }
 
-func TestListLoopsFillsUncheckedMailWithCompleteCoverage(t *testing.T) {
-	f := storetest.New(t)
-	f.PersistEmail(storetest.EmailSpec{From: "no-reply@example.test", To: []string{storetest.OwnerAddress}, Body: "Receipt.", SentAt: time.Now().Add(-48 * time.Hour)})
-	st := &pausedLoopStore{MessageStore: f.Store, Store: f.Store, pauseAt: 1, paused: make(chan struct{}), resume: make(chan struct{})}
-	server := NewServerWithOptions(ServerOptions{Config: config.NewDefaultConfig(), Store: st, Scheduler: newMockScheduler(), Logger: testLogger()})
-	t.Cleanup(func() { shutdownLoopServer(t, server) })
-	fixture := loopFixture{f: f, router: server.Router()}
-	assert.False(t, fixture.list(t, "").CoverageIncomplete)
-	awaitLoopSignal(t, st.paused)
-	close(st.resume)
-}
-
 func TestIncompleteListsContinueEachQueuedScope(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
