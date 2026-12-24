@@ -226,6 +226,7 @@ func TestReplyToSentMessage(t *testing.T) {
 		{"me@example.org; friend@example.org", "", "friend@example.org"},
 		{"me@example.org", "", "me@example.org"},
 		{"<>", "", "me@example.org"},
+		{"friend@example.org", "Reply-To: me@example.org, me@example.org\r\n", "friend@example.org"},
 		{"friend@example.org", "Reply-To: team@example.org\r\n", "team@example.org"},
 	} {
 		raw := "From: me@example.org\r\nTo: " + tc.to + "\r\n" + tc.replyTo + "\r\nbody"

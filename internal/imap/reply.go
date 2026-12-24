@@ -225,7 +225,7 @@ func replyRecipients(parentRaw []byte, header mail.Header, from *mail.Address, o
 			_, ok := excluded[store.NormalizeIdentifierForCompare(address.Address)]
 			return ok
 		}
-		if len(primary) != 1 || !self(primary[0]) {
+		if slices.ContainsFunc(primary, func(a *mail.Address) bool { return !self(a) }) {
 			return primary, nil, nil
 		}
 		if !absent {
