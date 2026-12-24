@@ -75,8 +75,8 @@ you sent a message.
 Two people with the same display name can appear separately.
 Each page groups all matches, so broad queries can take longer even with a
 small limit. A large thread can also return a long list of participants.
-Vector and hybrid searches do not support grouping. When nothing matches, search
-can suggest `--mode hybrid`, as it does without grouping.
+Vector and hybrid searches do not support grouping. If nothing matches,
+remove `--group-by conversation` before trying `--mode hybrid`.
 
 ## Search metadata
 

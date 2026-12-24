@@ -331,7 +331,7 @@ func runHTTPSearch(cmd *cobra.Command, queryStr string) (result error) {
 	)
 
 	if resultCount == 0 && resp.HybridAvailable {
-		_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "No full-text matches. Try --mode hybrid for an intent search with your active embeddings.")
+		_, _ = fmt.Fprintln(cmd.ErrOrStderr(), hybridSearchHint(searchGroupBy))
 	}
 	if resp.HasMore {
 		defer func() {
@@ -354,6 +354,13 @@ func runHTTPSearch(cmd *cobra.Command, queryStr string) (result error) {
 		result = outputSearchResultsTable(resp.Results)
 	}
 	return result
+}
+
+func hybridSearchHint(groupBy string) string {
+	if groupBy != "" {
+		return "No full-text matches. Drop --group-by conversation and try --mode hybrid."
+	}
+	return "No full-text matches. Try --mode hybrid for an intent search with your active embeddings."
 }
 
 func outputSearchResultsTable(results []query.MessageSummary) error {
