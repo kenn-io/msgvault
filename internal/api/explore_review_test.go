@@ -1031,7 +1031,7 @@ func TestExploreHybridLexicalMembership(t *testing.T) {
 		words, phrases []string
 	}{
 		{"is there a zebra parcel", []string{"zebra", "parcel"}, nil},
-		{`"annual plan" parcel`, nil, []string{"annual plan"}},
+		{`"annual plan" parcel`, []string{"annual plan", "parcel"}, nil},
 	} {
 		backend := &fakeFusingBackend{fakeVectorBackend: &fakeVectorBackend{
 			active: &vector.Generation{ID: 7, Model: "test", Dimension: 2, Fingerprint: "test:2", State: vector.GenerationActive},

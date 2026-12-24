@@ -39,7 +39,7 @@ func postgresFTSRankExpression(vectorExpr, queryArg string) string {
 // Mirrors sqlitevec.FusedSearch (spec §5.3) but built around
 // to_tsquery + ts_rank_cd on the inline messages.search_fts
 // column and pgvector's `<=>` cosine-distance operator. The FTS
-// predicates require phrases but allow independent prefix matches. The
+// predicates match any word or intact phrase. The
 // 'simple' text-search configuration matches what
 // FTSUpsert in internal/store/dialect_pg.go writes
 // into search_fts, so query-time tokens line up with stored tokens (no
@@ -476,7 +476,7 @@ func (b *Backend) batchGetSubjects(ctx context.Context, ids []int64) (map[int64]
 // PostgreSQL's rank accounts for frequency within a message, not across
 // messages. Count each term before limiting the pool so rare matches win.
 func hybridFTS(terms []string, bind func(any) string) (predicate, rank, columns, rarity string) {
-	var queries, matches, required, weights []string
+	var queries, matches, weights []string
 	for _, term := range terms {
 		q := sqldialect.TSQuery([]string{term}, "", " & ")
 		if q == "" {
@@ -485,25 +485,19 @@ func hybridFTS(terms []string, bind func(any) string) (predicate, rank, columns,
 		queries = append(queries, q)
 		match := "(" + sqldialect.PostgreSQLSearchPredicate(bind(q), []string{term}) + ")"
 		matches = append(matches, match)
-		if len(strings.Fields(term)) > 1 {
-			required = append(required, match)
-		}
-		// OFFSET 0 keeps PostgreSQL from inlining these tests into both
-		// the window counts and the per-message score.
-		column := fmt.Sprintf("matched_%d", len(matches))
-		columns += ", " + match + " AS " + column
+		// Keep one array column even when the query exceeds PostgreSQL's
+		// target list limit. OFFSET 0 lets both score calculations reuse it.
+		column := fmt.Sprintf("term_matches[%d]", len(matches))
 		weights = append(weights, fmt.Sprintf("CASE WHEN %[1]s THEN ln(1 + count(*) OVER ()::float8 / NULLIF(count(*) FILTER (WHERE %[1]s) OVER (), 0)) ELSE 0 END", column))
 	}
 	if len(matches) == 0 {
 		return "FALSE", "0::real", "", "0::float8"
 	}
 	predicate = "(" + strings.Join(matches, " OR ") + ")"
-	if len(required) > 0 {
-		predicate = strings.Join(required, " AND ")
-	}
 	rank = postgresFTSRankExpression("m.search_fts", bind(strings.Join(queries, " | ")))
 	if len(matches) == 1 {
 		return predicate, rank, "", "0::float8"
 	}
+	columns = ", ARRAY[" + strings.Join(matches, ", ") + "] AS term_matches"
 	return predicate, rank, columns, strings.Join(weights, " + ")
 }

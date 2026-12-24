@@ -353,11 +353,11 @@ msgvault search 'project approval from:sender@example.com newer_than:90d' --mode
 msgvault search 'planning the next release after:2026-01-01' --mode vector --sort date
 ```
 
-In hybrid search, words and quoted phrases affect the keyword half differently:
+Hybrid search assigns keyword scores as follows:
 
 - **Words are optional.** A message gets a keyword score if it contains any of your words, and rare words count for more. `when does parcel 91234 arrive?` can find a message that contains only `parcel 91234`.
 - **Common words are skipped.** Words such as "a", "is", and "the" count only when your query has no other words.
-- **Only quoted phrases with two or more space-separated words are required.** For `"annual plan" budget`, a message needs the phrase "annual plan" to get a keyword score, and "budget" only affects its rank. A quoted hyphenated word like `"annual-plan"` stays together but is optional alongside other words.
+- **Quoted phrases stay together.** For `"annual plan" budget`, a message gets a keyword score for "annual plan", "budget", or both. "The plan is annual" alone doesn't match.
 - **Whole words in the subject rank higher.** A subject containing one of your words or phrases gets a [boost](../configuration.md#vectorsearch).
 
 Hybrid search can still return a message without your words or phrase when its meaning is close. To require them, use `--mode fts`.

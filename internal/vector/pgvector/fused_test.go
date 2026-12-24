@@ -5,6 +5,7 @@ package pgvector
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"math"
 	"strings"
 	"testing"
@@ -688,4 +689,23 @@ func TestHybridRareTermWinsBeforePoolLimit(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, hits, 1)
 	assert.Equal(t, int64(4), hits[0].MessageID)
+}
+
+func TestFusedSearchLongPaste(t *testing.T) {
+	f := seedThree(t)
+	var terms []string
+	for i := range 1699 {
+		terms = append(terms, fmt.Sprintf("word%d", i))
+	}
+	terms = append(terms, "quantum")
+	hits, _, err := f.b.FusedSearch(f.ctx, vector.FusedRequest{FTSTerms: terms, Generation: f.gen, KPerSignal: 10, Limit: 10, RRFK: 60})
+	require.NoError(t, err)
+	require.Len(t, hits, 2)
+}
+
+func TestFusedSearchMixedTerms(t *testing.T) {
+	f := seedThree(t)
+	hits, _, err := f.b.FusedSearch(f.ctx, vector.FusedRequest{FTSTerms: []string{"quantum roadmap", "vector"}, Generation: f.gen, KPerSignal: 10, Limit: 10, RRFK: 60})
+	require.NoError(t, err)
+	require.Len(t, hits, 2)
 }

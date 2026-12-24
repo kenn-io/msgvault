@@ -87,8 +87,8 @@ Full-text query parsing also differs:
 |---|---|
 | SQLite FTS | FTS5 `MATCH` |
 | PostgreSQL FTS | Ordered phrases with a prefix on the final token |
-| SQLite hybrid FTS signal | FTS5 `MATCH` for any term, requiring every quoted phrase |
-| PostgreSQL hybrid FTS signal | Any term, requiring every quoted phrase |
+| SQLite hybrid FTS signal | FTS5 `MATCH` for any term, keeping phrases intact |
+| PostgreSQL hybrid FTS signal | Any term, keeping phrases intact |
 
 Plain FTS requires every term. On PostgreSQL, it filters for ordered phrases with
 a prefix on the final token, then ranks with `ts_rank()` over unordered terms.
@@ -99,8 +99,7 @@ Hybrid search builds its keyword signal the same way on both backends:
 
 - A message matches if it contains any term. The final token of each term can
   match a prefix.
-- If the query has quoted phrases of two or more words, a message must contain
-  all of them. The other terms only affect rank.
+- Each quoted phrase counts as one term. Its words must appear together in order.
 - Common English words such as "a", "is", and "the" are dropped, unless the query
   has nothing else.
 

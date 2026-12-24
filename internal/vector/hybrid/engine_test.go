@@ -5,7 +5,7 @@ package hybrid
 import (
 	"context"
 	"database/sql"
-	"go.kenn.io/msgvault/internal/search"
+	"fmt"
 	"math"
 	"path/filepath"
 	"strings"
@@ -15,6 +15,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/msgvault/internal/search"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 	"go.kenn.io/msgvault/internal/vector"
 	"go.kenn.io/msgvault/internal/vector/sqlitevec"
 )
@@ -503,7 +505,7 @@ func TestEngineHybridQuotedPhrase(t *testing.T) {
 
 func TestEngineHybridSentences(t *testing.T) {
 	f := newEngineFixture(t)
-	for _, text := range []string{"is there a zebra?", "when does parcel 91234 arrive?", "\"annual plan\" budget"} {
+	for _, text := range []string{"is there a zebra?", "when does parcel 91234 arrive?"} {
 		q := search.Parse(text)
 		hits, _, err := f.Engine.Search(t.Context(), SearchRequest{Mode: ModeHybrid, FreeText: strings.Join(q.TextTerms, " "), Terms: q.TextTerms, Limit: 5})
 		require.NoError(t, err)
@@ -516,4 +518,31 @@ func TestEngineHybridSentences(t *testing.T) {
 	terms, boost := ftsTerms([]string{"is", "a"})
 	assert.Equal(t, []string{"is", "a"}, terms)
 	assert.Empty(t, boost)
+}
+
+func TestLexicalQueryLongPaste(t *testing.T) {
+	f := storetest.New(t)
+	var words []string
+	for i := range 1000 {
+		words = append(words, fmt.Sprintf("word%d", i))
+	}
+	q := LexicalQuery(*search.Parse(strings.Join(words, " ")))
+	_, _, err := f.Store.SearchMessagesQueryContext(t.Context(), q, 0, 10)
+	require.NoError(t, err)
+}
+
+func TestEngineHybridMixedTerms(t *testing.T) {
+	f := newEngineFixture(t)
+	for _, text := range []string{"annual\tplan budget", `"annual plan" budget`} {
+		q := search.Parse(text)
+		hits, _, err := f.Engine.Search(t.Context(), SearchRequest{Mode: ModeHybrid, FreeText: text, Terms: q.TextTerms, Limit: 5})
+		require.NoError(t, err)
+		var ids []int64
+		for _, hit := range hits {
+			if !math.IsNaN(hit.BM25Score) {
+				ids = append(ids, hit.MessageID)
+			}
+		}
+		assert.ElementsMatch(t, []int64{1, 2}, ids, text)
+	}
 }
