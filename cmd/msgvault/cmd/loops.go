@@ -283,11 +283,8 @@ func writeLoopWarnings(sb *strings.Builder, result generated.LoopListResponse, n
 	if len(result.BehindSources) == 0 {
 		return
 	}
-	noun := "accounts"
-	if len(result.BehindSources) == 1 {
-		noun = cmdUseAccount
-	}
-	fmt.Fprintf(sb, "Newer messages may be missing from %d %s:\n", len(result.BehindSources), noun)
+	n := len(result.BehindSources)
+	fmt.Fprintf(sb, "Newer messages may be missing from %d %s:\n", n, plural(int64(n), "account", "accounts"))
 	rows := tabwriter.NewWriter(sb, 0, 0, 3, ' ', 0)
 	clean := func(s string) string { return strings.ReplaceAll(textutil.SanitizeTerminal(s), "\t", " ") }
 	for _, src := range result.BehindSources {

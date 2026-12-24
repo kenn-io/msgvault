@@ -539,7 +539,6 @@ func TestListLoopsBehindSources(t *testing.T) {
 		last                  time.Time
 		hint                  string
 	}{
-		{"", "legacy@example.test", "", time.Time{}, "sync-full"},
 		{"gmail", "old@example.test", "full", old, "sync"},
 		{"imap", "failed@example.test", "failed", time.Time{}, "sync-full"},
 		{"slack", "work", "", time.Time{}, web},
@@ -583,9 +582,6 @@ func TestListLoopsBehindSources(t *testing.T) {
 			continue
 		}
 		item := LoopBehindSource{SourceID: src.ID, SourceType: tc.kind, Identifier: tc.identifier, Hint: tc.hint}
-		if tc.identifier == "legacy@example.test" {
-			item.SourceType = "gmail"
-		}
 		if tc.hint != web {
 			item.Hint = fmt.Sprintf("Run 'msgvault %s --source-id %d'.", tc.hint, src.ID)
 		}

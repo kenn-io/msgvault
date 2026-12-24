@@ -428,12 +428,8 @@ func (s *Server) loopBehindSources(ctx context.Context, now time.Time) []LoopBeh
 			SourceID: src.ID, SourceType: src.SourceType, Identifier: src.Identifier,
 			DisplayName: src.DisplayName.String, Hint: loopSyncHint(src, sync.LastSuccessAt.IsZero()),
 		}
-		if item.SourceType == "" {
-			item.SourceType = sourceTypeGmail
-		}
 		if !sync.LastSuccessAt.IsZero() {
-			last := sync.LastSuccessAt.UTC()
-			item.LastSyncedAt = &last
+			item.LastSyncedAt = &sync.LastSuccessAt
 		}
 		out = append(out, item)
 	}
@@ -442,7 +438,7 @@ func (s *Server) loopBehindSources(ctx context.Context, now time.Time) []LoopBeh
 
 func (s *Server) loopSource(src *store.Source, hasRun bool) bool {
 	switch src.SourceType {
-	case "", sourceTypeGmail, "imap", "msmail", "teams", sourceTypeSlack, sourceTypeBeeper, sourceTypeMatrix,
+	case sourceTypeGmail, "imap", "msmail", "teams", sourceTypeSlack, sourceTypeBeeper, sourceTypeMatrix,
 		sourceTypeInline, sourceTypeTelegramSync, "chatwoot", "apple_messages", "facebook_messages", "instagram_messages":
 		return true
 	case "whatsapp":
@@ -462,7 +458,7 @@ func (s *Server) loopSource(src *store.Source, hasRun bool) bool {
 func loopSyncHint(src *store.Source, never bool) string {
 	command := "sync"
 	switch src.SourceType {
-	case "", sourceTypeGmail:
+	case sourceTypeGmail:
 		if src.SyncCursor.String == "" {
 			command = "sync-full"
 		}

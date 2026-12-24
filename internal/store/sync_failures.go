@@ -212,7 +212,6 @@ type SourceSync struct {
 // WhatsApp file imports share a source type with live accounts. Label refreshes
 // update existing Gmail messages without fetching missing mail.
 func (s *Store) LastSourceSyncsContext(ctx context.Context) (map[int64]SourceSync, error) {
-	scope, args := sourceScopeClause(ctx, "src.id")
 	poll := pollingRun("r") + ` AND r.sync_type NOT LIKE 'import-%'
 		AND (src.source_type <> 'whatsapp' OR r.sync_type NOT IN ('', 'whatsapp_import', 'full'))`
 	rows, err := s.db.QueryContext(ctx, `
@@ -223,7 +222,7 @@ func (s *Store) LastSourceSyncsContext(ctx context.Context) (map[int64]SourceSyn
 		         WHERE r.source_id = src.id AND r.status = 'completed' AND `+poll+`
 		           AND COALESCE(r.request_fingerprint, '') NOT LIKE '%`+RefreshLabelsMarker+`%'
 		         ORDER BY r.id DESC LIMIT 1)
-		FROM sources src WHERE 1=1`+scope, args...)
+		FROM sources src`)
 	if err != nil {
 		return nil, fmt.Errorf("list last source syncs: %w", err)
 	}
