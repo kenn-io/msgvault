@@ -133,9 +133,6 @@ func ImportPackage(ctx context.Context, st *store.Store, directory string) (summ
 			return summary, err
 		}
 		summary.Channels++
-		if _, err := st.RefreshConversationPolicyIfNeeded(ctx, []int64{conversationID}, time.Now()); err != nil {
-			return summary, err
-		}
 		retention, err := st.ConversationTier(ctx, conversationID)
 		if err != nil {
 			return summary, err

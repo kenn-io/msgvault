@@ -421,6 +421,23 @@ func TestStubRetention(t *testing.T) {
 		return imp, st
 	}
 
+	t.Run("incomplete roster includes sender of omitted message", func(t *testing.T) {
+		now := time.Now().UTC().Add(-time.Hour)
+		chat := &fakeChat{
+			ID: "!room:example.test", AccountID: "signal", Network: "Signal", Type: "group", LastActivity: now,
+			ParticipantsTruncated: true, DetailTruncated: true,
+			Participants: []map[string]any{{"id": "@self:example.test", "isSelf": true}, {"id": "@peer:example.test"}},
+			Msgs:         []fakeMsg{{ID: "noise", SortKey: 1, Timestamp: now, Text: "noise", SenderID: "@peer:example.test"}},
+		}
+		imp, st := setup(t, newFakeBeeper(t), chat)
+		sum, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal", NoMedia: true})
+		require.NoError(t, err)
+		assert.Zero(t, sum.MessagesAdded)
+		var members int
+		require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM conversation_participants").Scan(&members))
+		assert.Equal(t, 2, members)
+	})
+
 	t.Run("paginated replies and tail scan", func(t *testing.T) {
 		f := newFakeBeeper(t)
 		f.pageSize = 1

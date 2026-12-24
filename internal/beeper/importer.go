@@ -2229,7 +2229,7 @@ func (imp *Importer) processMessageWithExisting(ctx context.Context, cc *chatSco
 			existing[m.ID] = reconnectedID
 		}
 	}
-	if keep, err := imp.retainMessage(ctx, cc, m, existing, sum); err != nil || !keep {
+	if keep, err := imp.retainMessageAndRoster(ctx, cc, m, existing, sum); err != nil || !keep {
 		return err
 	}
 	err := imp.persistMessage(ctx, cc, m, existing, sum)
@@ -2367,7 +2367,7 @@ func (imp *Importer) refreshReactionTarget(ctx context.Context, cc *chatScope, m
 			return nil
 		}
 	}
-	if keep, err := imp.retainMessage(ctx, cc, target, existing, sum); err != nil || !keep {
+	if keep, err := imp.retainMessageAndRoster(ctx, cc, target, existing, sum); err != nil || !keep {
 		return err
 	}
 	if err := imp.persistMessage(ctx, cc, target, existing, sum); err != nil {
@@ -2375,6 +2375,19 @@ func (imp *Importer) refreshReactionTarget(ctx context.Context, cc *chatScope, m
 	}
 	sum.ReactionsRefreshed++
 	return nil
+}
+
+func (imp *Importer) resolveMessageSender(ctx context.Context, cc *chatScope, m *Message, sum *ImportSummary) (int64, error) {
+	id, err := imp.res.resolveIDForPolicy(ctx, m.SenderID, m.SenderName, cc.convID)
+	if err != nil {
+		return 0, err
+	}
+	if id != 0 && !cc.membershipComplete {
+		if err := imp.store.EnsureConversationParticipantContext(ctx, cc.convID, id, "member"); err != nil {
+			sum.Errors++
+		}
+	}
+	return id, nil
 }
 
 // persistMessage writes a single message via the granular store path.
@@ -2389,17 +2402,12 @@ func (imp *Importer) persistMessage(ctx context.Context, cc *chatScope, m *Messa
 	// Failed downloads are excluded: their typed markers already drive retries.
 	errorsBefore := sum.Errors
 	msg, text := mapMessage(m, cc.convID, cc.sourceID)
-	senderPID, err := imp.res.resolveIDForPolicy(ctx, m.SenderID, m.SenderName, cc.convID)
+	senderPID, err := imp.resolveMessageSender(ctx, cc, m, sum)
 	if err != nil {
 		return err
 	}
 	if senderPID != 0 {
 		msg.SenderID = sql.NullInt64{Int64: senderPID, Valid: true}
-		if !cc.membershipComplete {
-			if cerr := imp.store.EnsureConversationParticipantContext(ctx, cc.convID, senderPID, "member"); cerr != nil {
-				sum.Errors++
-			}
-		}
 	}
 	messageID, err := imp.store.UpsertMessageContext(ctx, &msg)
 	if err != nil {
@@ -3138,6 +3146,14 @@ func (cc *chatScope) rememberParents(items []Message) {
 			cc.parents[m.ID] = m.IsSender
 		}
 	}
+}
+
+func (imp *Importer) retainMessageAndRoster(ctx context.Context, cc *chatScope, m *Message, existing map[string]int64, sum *ImportSummary) (bool, error) {
+	keep, err := imp.retainMessage(ctx, cc, m, existing, sum)
+	if err == nil && !keep && !cc.membershipComplete {
+		_, err = imp.resolveMessageSender(ctx, cc, m, sum)
+	}
+	return keep, err
 }
 
 func (imp *Importer) retainMessage(ctx context.Context, cc *chatScope, m *Message, existing map[string]int64, sum *ImportSummary) (bool, error) {
