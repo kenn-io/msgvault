@@ -4905,7 +4905,7 @@ func representatives(hits []query.ConversationHit) []query.MessageSummary {
 func conversationHits(hits []query.ConversationHit, masked []query.MessageSummary) []ConversationHit {
 	rows := make([]ConversationHit, len(hits))
 	for i, hit := range hits {
-		rows[i] = ConversationHit{Message: masked[i], NewestAt: hit.NewestAt, MessageCount: hit.MessageCount, Participants: hit.Participants}
+		rows[i] = ConversationHit{Message: masked[i], NewestAt: hit.NewestAt, MessageCount: hit.MessageCount, Participants: slices.DeleteFunc(hit.Participants, func(label string) bool { return label == "" })}
 	}
 	return rows
 }
@@ -4996,7 +4996,7 @@ func (s *Server) handleFastSearch(w http.ResponseWriter, r *http.Request) {
 	var conversations []ConversationHit
 	if grouped != nil {
 		rows := representatives(result.Conversations)
-		if !s.maskQuerySummaries(w, r, rows) {
+		if !s.maskSearchResults(w, r, rows, result.Conversations) {
 			return
 		}
 		conversations = conversationHits(result.Conversations, rows)
@@ -5181,7 +5181,7 @@ func (s *Server) handleDeepSearch(w http.ResponseWriter, r *http.Request) {
 	summaries := []MessageSummary{}
 	var conversations []ConversationHit
 	if grouped != nil {
-		if !s.maskQuerySummaries(w, r, messages) {
+		if !s.maskSearchResults(w, r, messages, hits) {
 			return
 		}
 		conversations = conversationHits(hits, messages)

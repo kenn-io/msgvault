@@ -485,3 +485,25 @@ func CheckAttachmentVerification(content *verification.Content, filename, mimeTy
 	}
 	return false
 }
+
+func (s *Server) maskSearchResults(w http.ResponseWriter, r *http.Request, rows []query.MessageSummary, hits []query.ConversationHit) bool {
+	if !s.maskQuerySummaries(w, r, rows) {
+		return false
+	}
+	if len(hits) == 0 || !sourcescope.Restricted(r.Context()) {
+		return true
+	}
+	type participant struct {
+		messageID int64
+		label     *string
+	}
+	var labels []participant
+	for _, hit := range hits {
+		for i, id := range hit.ParticipantMessageIDs {
+			labels = append(labels, participant{id, &hit.Participants[i]})
+		}
+	}
+	return maskForeignContacts(s, w, r, labels, func(p *participant) int64 { return p.messageID }, func(p *participant, foreign store.ForeignContactValues) {
+		*p.label = foreign.CleanLabel(*p.label)
+	})
+}

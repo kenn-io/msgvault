@@ -20,9 +20,10 @@ import (
 type ConversationHit struct {
 	MessageSummary
 
-	NewestAt     time.Time `json:"newest_at"`
-	MessageCount int64     `json:"message_count"`
-	Participants []string  `json:"participants"`
+	NewestAt              time.Time `json:"newest_at"`
+	MessageCount          int64     `json:"message_count"`
+	Participants          []string  `json:"participants"`
+	ParticipantMessageIDs []int64   `json:"-"`
 }
 
 var ErrConversationSearchUnavailable = errors.New("conversation search requires a direct SQL engine")
@@ -139,7 +140,7 @@ func (e *SQLiteEngine) conversationSearchSQL(join, where, rank, visibility strin
 			FROM page JOIN messages m ON m.conversation_id = page.cid WHERE %s
 			WINDOW chronology AS (PARTITION BY page.cid ORDER BY %s DESC NULLS LAST, m.id DESC)
 		), occurrences AS (
-			SELECT page.id, page.newest_id, page.instant, page.rep, page.n, page.more, page.rn, roles.priority,
+			SELECT page.id, page.message_id, page.newest_id, page.instant, page.rep, page.n, page.more, page.rn, roles.priority,
 				CASE WHEN roles.kind = 'from' AND page.is_from_me THEN 1 ELSE 0 END AS sent_by_me,
 				COALESCE(mr.participant_id, page.sender_id) AS participant_id,
 				CASE WHEN roles.kind = 'from' AND mr.is_relayed THEN COALESCE(TRIM(mr.email_address), '') END AS relay_address,
@@ -150,12 +151,12 @@ func (e *SQLiteEngine) conversationSearchSQL(join, where, rank, visibility strin
 			LEFT JOIN message_recipients mr ON mr.message_id = page.message_id AND mr.recipient_type = roles.kind
 			WHERE roles.kind = 'from' OR mr.participant_id IS NOT NULL
 		), actors AS (
-			SELECT id, newest_id, instant, rep, n, more, participant_id, relay_address,
+			SELECT id, MIN(message_id) AS message_id, newest_id, instant, rep, n, more, participant_id, relay_address,
 				MIN(occurrence_address) AS occurrence_address, MIN(occurrence_name) AS occurrence_name,
 				MAX(sent_by_me) AS sent_by_me, MIN(rn) AS first_seen, MIN(priority) AS priority
 			FROM occurrences GROUP BY id, newest_id, instant, rep, n, more, participant_id, relay_address
 		)
-		SELECT a.rep, a.n, a.more, newest.sent_at,
+		SELECT a.rep, a.n, a.more, newest.sent_at, a.message_id,
 			CASE WHEN a.relay_address IS NOT NULL THEN COALESCE(NULLIF(a.relay_address, ''), a.occurrence_name, '')
 				ELSE COALESCE(a.occurrence_address, NULLIF(%s, ''), NULLIF(%s, ''), a.occurrence_name, '') END
 		FROM actors a JOIN messages newest ON newest.id = a.newest_id
@@ -185,10 +186,10 @@ func (e *SQLiteEngine) searchConversations(ctx context.Context, conditions []str
 	var ids []int64
 	byID := make(map[int64]int)
 	for rows.Next() {
-		var id, count int64
+		var id, count, messageID int64
 		var newest sql.NullTime
 		var label string
-		if err := rows.Scan(&id, &count, &result.HasMore, &newest, &label); err != nil {
+		if err := rows.Scan(&id, &count, &result.HasMore, &newest, &messageID, &label); err != nil {
 			return nil, fmt.Errorf("scan conversation participants: %w", err)
 		}
 		if _, ok := byID[id]; !ok {
@@ -198,8 +199,7 @@ func (e *SQLiteEngine) searchConversations(ctx context.Context, conditions []str
 			result.Conversations = append(result.Conversations, hit)
 		}
 		if strings.TrimSpace(label) != "" {
-			hit := &result.Conversations[byID[id]]
-			hit.Participants = append(hit.Participants, label)
+			result.Conversations[byID[id]].addParticipant(messageID, label)
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -229,4 +229,9 @@ func (e *SQLiteEngine) searchConversations(ctx context.Context, conditions []str
 		result.Conversations[byID[msg.ID]].MessageSummary = msg
 	}
 	return result, nil
+}
+
+func (hit *ConversationHit) addParticipant(messageID int64, label string) {
+	hit.Participants = append(hit.Participants, label)
+	hit.ParticipantMessageIDs = append(hit.ParticipantMessageIDs, messageID)
 }

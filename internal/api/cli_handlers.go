@@ -2603,7 +2603,7 @@ func (s *Server) handleCLISearch(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	if !s.maskQuerySummaries(w, r, results) {
+	if !s.maskSearchResults(w, r, results, hits) {
 		return
 	}
 	if releaseSnapshot != nil {

@@ -643,10 +643,7 @@ func TestConversationSearchAgentScopeAndMasking(t *testing.T) {
 	const code = "Your verification code is 482913"
 	source, id, err := testutil.CreateIndexedSourceMessage(ctx, st, "reader@example.test", "code", code, code+" verification verification")
 	require.NoError(t, err)
-	_, _, err = testutil.CreateIndexedSourceMessage(ctx, st, "reader@example.test", "newer", "Routine update", "verification received")
-	require.NoError(t, err)
-	_, _, err = testutil.CreateIndexedSourceMessage(ctx, st, "outside@example.test", "other", "verification outside", "verification outside")
-	require.NoError(t, err)
+	attachSharedContacts(t, st)
 	srv := NewServerWithOptions(ServerOptions{
 		Config: &config.Config{HomeDir: t.TempDir(), Server: config.ServerConfig{APIKey: "owner", AgentAccess: true}},
 		Store:  st, Engine: query.NewEngine(st.DB(), st.IsPostgreSQL()), Logger: testLogger(),
@@ -676,6 +673,7 @@ func TestConversationSearchAgentScopeAndMasking(t *testing.T) {
 			assert.Equal(t, verification.Masked, hit.Message.MatchSnippet)
 			assert.Equal(t, verification.Masked, hit.Message.ConversationTitle)
 			assert.NotContains(t, w.Body.String(), "482913")
+			assert.Empty(t, hit.Participants)
 			if strings.Contains(path, "scope=body") {
 				require.Len(t, response.Contexts, 1)
 				assert.Equal(t, id, response.Contexts[0].MessageID)
@@ -683,4 +681,25 @@ func TestConversationSearchAgentScopeAndMasking(t *testing.T) {
 			}
 		})
 	}
+}
+
+func attachSharedContacts(t *testing.T, st *store.Store) {
+	t.Helper()
+	ctx := t.Context()
+	_, newer, err := testutil.CreateIndexedSourceMessage(ctx, st, "reader@example.test", "newer", "Routine update", "verification received")
+	require.NoError(t, err)
+	_, outside, err := testutil.CreateIndexedSourceMessage(ctx, st, "outside@example.test", "other", "verification outside", "verification outside")
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(ctx, st.Rebind("UPDATE messages SET message_type = 'slack' WHERE id = ?"), newer)
+	require.NoError(t, err)
+	email, err := st.EnsureParticipant("private@example.test", "", "example.test")
+	require.NoError(t, err)
+	name, err := st.EnsureParticipantByIdentifier("slack", "T1:U1", "Private Name")
+	require.NoError(t, err)
+	for _, id := range []int64{newer, outside} {
+		require.NoError(t, st.ReplaceMessageRecipients(id, "to", []int64{email}, nil))
+		require.NoError(t, st.ReplaceMessageRecipients(id, "cc", []int64{name}, nil))
+	}
+	_, err = st.DB().ExecContext(ctx, st.Rebind("UPDATE participants SET display_name = 'Private Name' WHERE id = ?"), name)
+	require.NoError(t, err)
 }
