@@ -109,7 +109,7 @@ func (e *DuckDBEngine) CompletePeople(
 			                   params.query_username != '' AND contains(primitive.folded, params.query_username)
 			               WHEN contains(primitive.folded, params.query_text) THEN true
 			               WHEN primitive.kind = 'phone' AND params.query_digits != '' THEN
-			                   contains(regexp_replace(primitive.folded, '[^0-9]', '', 'g'), params.query_digits)
+			                   contains(regexp_replace(primitive.match_value, '[^0-9]', '', 'g'), params.query_digits)
 			               ELSE false
 			           END
 			       )) AS primitive
@@ -126,8 +126,8 @@ func (e *DuckDBEngine) CompletePeople(
 			       CASE
 			           WHEN primitive.kind = 'phone' AND d.query_digits != '' THEN
 			               CASE
-			                   WHEN regexp_replace(primitive.folded, '[^0-9]', '', 'g') = d.query_digits THEN 0
-			                   WHEN starts_with(regexp_replace(primitive.folded, '[^0-9]', '', 'g'), d.query_digits) THEN 1
+			                   WHEN regexp_replace(primitive.match_value, '[^0-9]', '', 'g') = d.query_digits THEN 0
+			                   WHEN starts_with(regexp_replace(primitive.match_value, '[^0-9]', '', 'g'), d.query_digits) THEN 1
 			                   ELSE 2
 			               END
 			           WHEN primitive.kind = 'username' AND d.query_username != '' THEN

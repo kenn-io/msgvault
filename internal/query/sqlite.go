@@ -2660,16 +2660,16 @@ func foldedContainsExpression(d Dialect, column string) string {
 	return d.FoldExpression("COALESCE("+column+", '')") + ` LIKE ` + d.FoldExpression("?") + ` ESCAPE '\'`
 }
 
+// buildMetadataSearchQueryParts builds the metadata-only predicate shared by
+// SearchFast and SearchFastCount. Structured operators retain the generic
+// Search semantics, while free text is deliberately kept off the composite
+// body FTS index.
 func metadataContainsExpression(d Dialect, column string) string {
 	value := d.UnicodeLowerExpression("COALESCE(" + column + ", '')")
 	pattern := d.UnicodeLowerExpression("?")
 	return fmt.Sprintf(`%s LIKE %s ESCAPE '\'`, value, pattern)
 }
 
-// buildMetadataSearchQueryParts builds the metadata-only predicate shared by
-// SearchFast and SearchFastCount. Structured operators retain the generic
-// Search semantics, while free text is deliberately kept off the composite
-// body FTS index.
 func (e *SQLiteEngine) buildMetadataSearchQueryParts(ctx context.Context, q *search.Query) (conditions []string, args []any, ftsJoin string) {
 	conditions, args, ftsJoin = e.buildMetadataSearchCriteria(ctx, q)
 	return append([]string{store.LiveMessagesWhere("m", q.HideDeleted), store.LexicalMessageWhere("m", q.IncludeCold)}, conditions...), args, ftsJoin

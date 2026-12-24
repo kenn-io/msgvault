@@ -15,7 +15,6 @@ func FoldAccents(value string) string {
 		return value
 	}
 	var out strings.Builder
-	out.Grow(len(value))
 	latin := false
 	for _, r := range value {
 		if unicode.Is(unicode.Mn, r) && latin {

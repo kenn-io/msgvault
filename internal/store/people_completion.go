@@ -134,7 +134,7 @@ func (s *Store) CompletePersonProfilesContext(
 			FROM primitives, params
 			WHERE value IS NOT NULL AND TRIM(value) != '' AND (
 				(kind = 'phone' AND query_digits != ''
-				 AND REPLACE(folded, '+', '') LIKE '%' || query_digits || '%')
+				 AND REPLACE(match_value, '+', '') LIKE '%' || query_digits || '%')
 				OR (kind = 'username' AND query_username != ''
 				 AND folded LIKE '%' || query_username_like || '%' ESCAPE '\')
 				OR (kind NOT IN ('phone', 'username')

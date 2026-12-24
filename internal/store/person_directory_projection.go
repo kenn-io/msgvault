@@ -616,10 +616,7 @@ func directoryFuzzyTokenKeys(token string) []string {
 
 // Keep the hex key within the same PostgreSQL index budget as 256 UTF-8 runes.
 func directoryOrderKey(name string) string {
-	if name == "" {
-		return ""
-	}
 	var buf collate.Buffer
 	key := collate.New(language.Und).KeyFromString(&buf, name)
-	return hex.EncodeToString(key[:min(len(key), 1024)])
+	return directoryKey(string(key[:min(len(key), 1024)]))
 }
