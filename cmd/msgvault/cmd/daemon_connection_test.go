@@ -99,3 +99,19 @@ func TestLocalDaemonClientSendsNothingPrivateToAnotherProcess(t *testing.T) {
 	require.NoError(err)
 	assert.EqualValues(2, served.Load())
 }
+
+func TestOldDaemonTokenDoesNotProveIdentity(t *testing.T) {
+	var private atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Api-Key") != "" {
+			private.Add(1)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"status":"ok"}`)
+	}))
+	t.Cleanup(server.Close)
+	runtime := daemonRuntimeForHTTPServer(t, server, daemonAPIKeyFingerprint("owner-key"))
+	runtime.Record.Version = "0.18.1"
+	fetchDaemonOperation(runtime.Record, "owner-key")
+	assert.Zero(t, private.Load(), "the token was sent without a proof before, so it proves nothing")
+}

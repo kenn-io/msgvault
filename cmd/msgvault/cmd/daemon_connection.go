@@ -127,6 +127,11 @@ func proveDaemonConnection(
 	}
 	proof := response.Header.Get(api.DaemonIdentityProofHeader)
 	for _, rec := range known {
+		if predatesDaemonIdentityProof(rec) {
+			// Such a daemon gets its token without a proof, so another process
+			// may have it.
+			continue
+		}
 		rt := daemonRuntimeFromRecord(rec)
 		if net.JoinHostPort(probeHostForDial(rt.Host), strconv.Itoa(rt.Port)) != address || rec.Metadata == nil {
 			continue
