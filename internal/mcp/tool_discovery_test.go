@@ -101,16 +101,34 @@ func TestToolDiscoveryUsefulQueriesAndMetadataParity(t *testing.T) {
 	}
 }
 
-func TestToolDiscoveryCalendar(t *testing.T) {
+func TestToolDiscoveryCalendarGuide(t *testing.T) {
 	opts := daemonProxyMemoryOptions()
 	opts.AllowCalendarWrites = true
 	for _, writes := range []bool{false, true} {
 		listed := toolsByName(t, rawListTools(t, opts, writes))
-		for _, name := range []string{ToolSearchTools, "calendar_freebusy", "calendar_conflicts"} {
-			assert.Contains(t, listed[name]["description"], calendarWriteGuide)
+		assert.Contains(t, listed[ToolSearchTools]["description"], "Live calendar tools")
+		assert.Contains(t, listed[ToolSearchTools]["description"], "archived events")
+		assert.Contains(t, listed[ToolSearchTools]["description"], calendarWriteGuide)
+		for _, name := range []string{"calendar_freebusy", "calendar_conflicts"} {
+			_, rest, _ := strings.Cut(listed[name]["description"].(string), ".")
+			assert.True(t, strings.HasPrefix(rest, calendarWriteGuide), name)
 		}
+	}
+	opts.DiscoverFamilies = func(context.Context) *ArchiveFamilies { return &ArchiveFamilies{} }
+	listed := toolsByName(t, rawListTools(t, opts, false))
+	assert.NotContains(t, listed[ToolSearchTools]["description"], calendarWriteGuide)
+}
+
+func TestToolDiscoveryCalendar(t *testing.T) {
+	opts := daemonProxyMemoryOptions()
+	opts.AllowCalendarWrites = true
+	for _, writes := range []bool{false, true} {
 		for _, tc := range []struct{ query, want string }{
 			{"address book", "search_metadata"},
+			{"check for new messages", ""},
+			{"transfer files", ""},
+			{"meeting invitation email", ""},
+			{"overlaps between people", ""},
 			{"book recommendations in email", ""},
 			{"flight booking confirmation email", ""},
 			{"find a free slot", "calendar_freebusy"},

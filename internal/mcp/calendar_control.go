@@ -42,12 +42,11 @@ const calendarWriteGuide = " If no calendar write tool is listed, this session c
 
 var calendarSearchTerms = map[string][]string{
 	ToolListCalendarEvents: {"archived", "occurrences"},
-	"calendar_freebusy":    {"meeting availability", "free meeting slot", "double", "check"},
-	"calendar_conflicts":   {"conflicts", "overlaps"},
-	"calendar_create":      {"appointment", "schedule a meeting", "set up a meeting", "meeting invitation"},
+	"calendar_freebusy":    {"meeting availability", "free meeting slot", "double"},
+	"calendar_conflicts":   {"conflicts"},
+	"calendar_create":      {"appointment", "schedule a meeting", "set up a meeting"},
 	"calendar_update":      {"reschedule", "change"},
 	"calendar_delete":      {"cancel", "remove"},
-	"calendar_move":        {"transfer"},
 	"calendar_respond":     {"RSVP", "accept", "decline"},
 }
 
@@ -55,12 +54,12 @@ var stableCalendarTools = sync.OnceValue(func() []toolDefinition {
 	definitions := []toolDefinition{}
 	var pendingApprovals calendarApprovalStore
 	for _, tool := range []struct{ action, purpose string }{
-		{"create", "Book a meeting or appointment with a live Google Calendar event."},
+		{"create", "Book a meeting or appointment on Google Calendar. Set meeting details and guests in the event."},
 		{"update", "Update or reschedule a live Google Calendar event, or change its guests."},
 		{"delete", "Delete or cancel a live Google Calendar event."},
 		{"move", "Move a live Google Calendar event to another calendar."},
 		{"respond", "RSVP to a live Google Calendar invitation."},
-		{"freebusy", "Check live Google Calendar free/busy availability before you book a meeting."},
+		{"freebusy", "Check live Google Calendar free/busy availability before booking."},
 		{"conflicts", "Find meeting conflicts: live busy periods that overlap between Google Calendars."},
 	} {
 		action := tool.action
@@ -206,17 +205,16 @@ var stableCalendarTools = sync.OnceValue(func() []toolDefinition {
 			}
 			return output, nil
 		}
-		description := tool.purpose + " " + untrustedCalendarContent
+		description := " " + untrustedCalendarContent
 		var definition toolDefinition
 		if calcontrol.IsRead(action) {
-			description += " A provider error does not mean the time is free."
+			description = tool.purpose + calendarWriteGuide + description + " A provider error does not mean the time is free."
 			definition = readDefinition("calendar_"+action, description, closedObject(properties, required...), outputSchemaFor[calcontrol.Result](), handler)
 			if action == "conflicts" {
 				definition.description += " Requires at least two different calendars. To check a proposed time, use calendar_freebusy."
 			}
-			definition.description += calendarWriteGuide
 		} else {
-			description += " The calendar must be configured for writes. Delegated grants need calendar.write, plus calendar.invite to RSVP, change guests, or notify them, and calendar.event.read to see event details in plans and receipts. The user must confirm each change outside the tool call unless dry_run is true. send_updates defaults to none. Receipts for completed writes include the archive result."
+			description = tool.purpose + description + " The calendar must be configured for writes. Delegated grants need calendar.write, plus calendar.invite to RSVP, change guests, or notify them, and calendar.event.read to see event details in plans and receipts. The user must confirm each change outside the tool call unless dry_run is true. send_updates defaults to none. Receipts for completed writes include the archive result."
 			definition = writeDefinition("calendar_"+action, description, closedObject(properties, required...), outputSchemaFor[calcontrol.Result](), handler)
 			definition.security = toolSecurityCalendarWrite
 		}

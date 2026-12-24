@@ -252,6 +252,33 @@ func traceMiddleware(next sdkmcp.MethodHandler) sdkmcp.MethodHandler {
 	}
 }
 
+func hideUnavailableTools(server *sdkmcp.Server, opts ServeOptions, allowWrites bool, families *ArchiveFamilies) {
+	var hidden []string
+	for _, d := range operationCatalog(opts, nil) {
+		if !families.allows(d.name) {
+			hidden = append(hidden, d.name)
+		}
+	}
+	for _, d := range operationalCatalog(opts, allowWrites) {
+		if !families.allows(d.definition.name) {
+			hidden = append(hidden, d.definition.name)
+		}
+	}
+	server.RemoveTools(hidden...)
+}
+
+func listFamilyTools(next sdkmcp.MethodHandler, ctx context.Context, method string, req sdkmcp.Request, families *ArchiveFamilies) (sdkmcp.Result, error) {
+	result, err := next(ctx, method, req)
+	if list, ok := result.(*sdkmcp.ListToolsResult); ok && !families.allows("calendar_freebusy") {
+		for i, tool := range list.Tools {
+			if tool.Name == ToolSearchTools {
+				list.Tools[i] = stableToolDiscoveryDefinition.tool()
+			}
+		}
+	}
+	return result, err
+}
+
 // HTTP servers belong to one stateless request. Remove tools before the SDK
 // paginates its list, using the decoded method for every protocol version.
 func familyDiscoveryMiddleware(server *sdkmcp.Server, opts ServeOptions, allowWrites bool) sdkmcp.Middleware {
@@ -259,18 +286,8 @@ func familyDiscoveryMiddleware(server *sdkmcp.Server, opts ServeOptions, allowWr
 		return func(ctx context.Context, method string, req sdkmcp.Request) (sdkmcp.Result, error) {
 			if method == "tools/list" && opts.DiscoverFamilies != nil {
 				families := opts.DiscoverFamilies(ctx)
-				var hidden []string
-				for _, d := range operationCatalog(opts, nil) {
-					if !families.allows(d.name) {
-						hidden = append(hidden, d.name)
-					}
-				}
-				for _, d := range operationalCatalog(opts, allowWrites) {
-					if !families.allows(d.definition.name) {
-						hidden = append(hidden, d.definition.name)
-					}
-				}
-				server.RemoveTools(hidden...)
+				hideUnavailableTools(server, opts, allowWrites, families)
+				return listFamilyTools(next, ctx, method, req, families)
 			}
 			return next(ctx, method, req)
 		}
