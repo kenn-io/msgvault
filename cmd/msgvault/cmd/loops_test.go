@@ -198,14 +198,16 @@ Showing the oldest 50. Use --limit up to 200 to see more.
 	assert.NotContains(out.String(), "Waiting on you")
 
 	old := now.Add(-72 * time.Hour)
-	work := "\x1b[31mWork\x1b[0m"
+	work, team := "\x1b[31mWork\x1b[0m", "team@example.com"
 	result := generated.LoopListResponse{BehindSources: []generated.LoopBehindSource{
 		{SourceID: 4, Identifier: "me@example.com", SourceType: "gmail", LastSyncedAt: &old, Hint: "Run 'msgvault sync --source-id 4'."},
 		{SourceID: 5, Identifier: "T0123", DisplayName: &work, SourceType: "slack", Hint: "Check msgvault's Sources page."},
+		{SourceID: 6, Identifier: "imaps://team%40example.com@imap.example.com:993", DisplayName: &team, SourceType: "imap", Hint: "Run 'msgvault sync-full --source-id 6'."},
 	}}
-	const warning = `Newer messages may be missing from 2 accounts:
-  me@example.com (gmail)   last synced 3d ago   Run 'msgvault sync --source-id 4'.
-  Work (slack, T0123)      never synced         Check msgvault's Sources page.
+	const warning = `Newer messages may be missing from 3 accounts:
+  me@example.com (gmail)    last synced 3d ago   Run 'msgvault sync --source-id 4'.
+  Work (slack, T0123)       never synced         Check msgvault's Sources page.
+  team@example.com (imap)   never synced         Run 'msgvault sync-full --source-id 6'.
 `
 	out.Reset()
 	require.NoError(writeLoops(&out, result, 50, now))

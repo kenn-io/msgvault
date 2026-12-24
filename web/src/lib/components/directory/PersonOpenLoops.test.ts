@@ -120,6 +120,13 @@ describe("PersonOpenLoops", () => {
         display_name: "Work",
         hint: "Check msgvault's Sources page.",
       },
+      {
+        source_id: 6,
+        source_type: "imap",
+        identifier: "imaps://team%40example.com@imap.example.com:993",
+        display_name: "team@example.com",
+        hint: "Run 'msgvault sync-full --source-id 6'.",
+      },
     ];
     for (const items of [[loop()], []]) {
       const { client } = clientFor(items, false, 0, false, behind);
@@ -133,6 +140,7 @@ describe("PersonOpenLoops", () => {
       expect(screen.getByText("Run 'msgvault sync --source-id 4'.")).toBeDefined();
       expect(screen.getByText("Work · Slack · T0EXAMPLE · never synced")).toBeDefined();
       expect(screen.getByText("Check msgvault's Sources page.")).toBeDefined();
+      expect(screen.getByText("team@example.com · IMAP · never synced")).toBeDefined();
       view.unmount();
     }
   });

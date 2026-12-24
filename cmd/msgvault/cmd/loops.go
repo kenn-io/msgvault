@@ -13,6 +13,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/daemonclient"
+	"go.kenn.io/msgvault/internal/imap"
 	"go.kenn.io/msgvault/internal/loops"
 	"go.kenn.io/msgvault/internal/textutil"
 	"go.kenn.io/msgvault/pkg/client/generated"
@@ -288,7 +289,13 @@ func writeLoopWarnings(sb *strings.Builder, result generated.LoopListResponse, n
 	rows := tabwriter.NewWriter(sb, 0, 0, 3, ' ', 0)
 	clean := func(s string) string { return strings.ReplaceAll(textutil.SanitizeTerminal(s), "\t", " ") }
 	for _, src := range result.BehindSources {
-		name, detail := clean(src.Identifier), clean(src.SourceType)
+		address := src.Identifier
+		if src.SourceType == "imap" {
+			if parsed, err := imap.ParseIdentifier(address); err == nil && parsed.Username != "" {
+				address = parsed.Username
+			}
+		}
+		name, detail := clean(address), clean(src.SourceType)
 		if src.DisplayName != nil {
 			if display := clean(*src.DisplayName); display != "" && display != name {
 				detail += ", " + name

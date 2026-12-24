@@ -6,7 +6,7 @@
   import { formatContactDate } from '../../directory/labels';
   import { listLoops } from '../../api/generated/api/api';
   import type { LoopBehindSource, LoopItem } from '../../api/generated/models';
-  import { sourceDetails, sourceTypeLabel } from '../../sources/labels';
+  import { sourceDetails, sourceMailbox, sourceTypeLabel } from '../../sources/labels';
   import { formatRelativeTime } from '../../util/format';
 
   // refreshKey changes when the person's identities change, so the list reloads.
@@ -85,9 +85,10 @@
   }
 
   function behindLabel(source: LoopBehindSource): string {
-    const name = source.display_name || source.identifier;
+    const address = source.source_type === 'imap' ? sourceMailbox(source.identifier) : source.identifier;
+    const name = source.display_name || address;
     const synced = source.last_synced_at ? `last synced ${formatRelativeTime(source.last_synced_at)}` : 'never synced';
-    return [name, ...sourceDetails(name, sourceTypeLabel(source.source_type), source.identifier), synced].join(' · ');
+    return [name, ...sourceDetails(name, sourceTypeLabel(source.source_type), address), synced].join(' · ');
   }
 </script>
 
@@ -147,7 +148,7 @@
   a { min-width: 0; overflow: hidden; color: var(--link-ink); text-decoration: none; text-overflow: ellipsis; white-space: nowrap; }
   a:hover { text-decoration: underline; }
   li > span { flex: none; }
-  .behind, .behind ul { gap: var(--space-2); }
+  .behind, .behind ul { gap: var(--space-3); }
   .behind li { display: grid; gap: 0; overflow-wrap: anywhere; }
   .muted { color: var(--text-muted); font-size: var(--type-meta-size); line-height: var(--type-meta-line); }
   [role="alert"] { color: var(--text-danger); }
