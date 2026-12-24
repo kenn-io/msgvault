@@ -883,7 +883,10 @@ func TestGenerationPolicyRecognizesStoredFormats(t *testing.T) {
 		{"future worker", strings.Replace(known, ":e1", ":e2", 1), true},
 		{"unknown suffix", known + ":zfuture:dabc", true},
 		{"unknown API", known + ":akit2:dabc", true},
-		{"unrecognized", "old:4", true},
+		{"legacy", "old:4", false},
+		{"legacy tagged model", "old:latest:4", false},
+		{"unknown", "old:4:future", true},
+		{"unknown numeric extension", known + ":2", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) { assert.Equal(t, tc.want, NewerGenerationPolicy(tc.fingerprint)) })
 	}

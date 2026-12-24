@@ -753,6 +753,7 @@ func TestSetupGenerationReplacesInterruptedBuild(t *testing.T) {
 			var stderr bytes.Buffer
 			require.NoError(t, err)
 			opts := embedGenerationOpts{FullRebuild: true, SetupIfNeeded: setup, Model: "new", Dimension: 4, Fingerprint: "new:4:p1-111111:c100:e1", Stderr: &stderr}
+			opts.Confirm = func(prompt string) bool { assert.Contains(t, prompt, "Discard the unfinished index"); return true }
 			_, building, err := pickEmbedGeneration(ctx, backend, opts)
 			require.NoError(t, err)
 			assert.True(t, building)
@@ -771,6 +772,7 @@ func TestSetupGenerationPreservesNewerBuildingPolicy(t *testing.T) {
 			original, err := backend.CreateGeneration(t.Context(), "model", 4, "model:4:p2-111111:c100:e1")
 			require.NoError(t, err)
 			opts := embedGenerationOpts{FullRebuild: true, SetupIfNeeded: setup, Model: "new", Dimension: 4, Fingerprint: "new:4:p1-111111:c100:e1", Stderr: openStderrSink(t)}
+			opts.Confirm = func(string) bool { assert.Fail(t, "prompted before refusing newer build"); return false }
 			_, _, err = pickEmbedGeneration(t.Context(), backend, opts)
 			require.ErrorContains(t, err, "unknown or newer embedding policy")
 			building, err := backend.BuildingGeneration(t.Context())
@@ -791,6 +793,7 @@ func TestFullRebuildPreservesNewerActiveAndInterruptedBuild(t *testing.T) {
 	require.NoError(t, err)
 	_, _, err = pickEmbedGeneration(ctx, backend, embedGenerationOpts{FullRebuild: true, Model: "new", Dimension: 4, Fingerprint: "new:4:p1-111111:c100:e1", Stderr: openStderrSink(t)})
 	require.ErrorContains(t, err, "unknown or newer embedding policy")
+	assert.ErrorContains(t, err, fmt.Sprintf("retire --force-active %d", active))
 	building, err := backend.BuildingGeneration(ctx)
 	require.NoError(t, err)
 	require.NotNil(t, building)
@@ -900,6 +903,9 @@ func TestPickEmbedGeneration_ResumeFingerprintMismatch(t *testing.T) {
 	})
 	require.Error(t, err, "expected fingerprint mismatch error")
 	require.ErrorContains(t, err, "fingerprint", "error should mention fingerprint")
+	assert.ErrorContains(t, err, "--account")
+	assert.ErrorContains(t, err, "--collection")
+	assert.ErrorContains(t, err, "[vector.embed.scope]")
 	require.ErrorContains(t, err, "msgvault embeddings build --full-rebuild")
 }
 
@@ -1063,7 +1069,7 @@ func TestPickEmbedGeneration_FullRebuildAbortsWhenDeclined(t *testing.T) {
 		Model:       "fake",
 		Dimension:   4,
 		Fingerprint: "fake:4",
-		Confirm:     func() bool { return false },
+		Confirm:     func(string) bool { return false },
 		Stderr:      openStderrSink(t),
 	})
 	require.Error(t, err, "expected abort error")
@@ -1211,6 +1217,25 @@ func TestKitMigrationReusesExistingGenerationForIndexAndSearch(t *testing.T) {
 			require.ErrorIs(t, err, vector.ErrIndexStale)
 			_, _, err = pickEmbedGeneration(ctx, backend, embedGenerationOpts{Model: changed.Embeddings.Model, Dimension: 4, Fingerprint: changed.GenerationFingerprint(), Stderr: openStderrSink(t)})
 			require.ErrorIs(t, err, vector.ErrIndexStale)
+		})
+	}
+}
+
+func TestPickEmbedGenerationProtectsNewerActive(t *testing.T) {
+	for _, mode := range []string{"start", "resume", "full resume"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := t.Context()
+			b := openTestBackend(t)
+			active, err := b.CreateGeneration(ctx, "future", 4, "future:4:p2-111111:c100:e1")
+			require.NoError(t, err)
+			require.NoError(t, b.ActivateGeneration(ctx, active, true))
+			opts := embedGenerationOpts{FullRebuild: mode != "resume", Model: "new", Dimension: 4, Fingerprint: "new:4:p1-111111:c100:e1", Stderr: openStderrSink(t)}
+			if mode != "start" {
+				_, err = b.CreateGeneration(ctx, opts.Model, 4, opts.Fingerprint)
+				require.NoError(t, err)
+			}
+			_, _, err = pickEmbedGeneration(ctx, b, opts)
+			require.ErrorContains(t, err, "unknown or newer embedding policy")
 		})
 	}
 }
