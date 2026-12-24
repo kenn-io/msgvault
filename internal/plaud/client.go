@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"regexp"
 	"strings"
 	"time"
@@ -46,11 +47,21 @@ type ToolInfo struct {
 	InputSchema jsontext.Value
 }
 
+// requestTimeout bounds one request to the provider, including its whole reply.
+// Without it a server that never answers keeps the sync, and every scheduled job
+// after it, waiting.
+const requestTimeout = 2 * time.Minute
+
 func Connect(ctx context.Context, endpoint string, handler auth.OAuthHandler) (*Session, error) {
+	return connect(ctx, endpoint, handler, requestTimeout)
+}
+
+func connect(ctx context.Context, endpoint string, handler auth.OAuthHandler, timeout time.Duration) (*Session, error) {
 	client := mcp.NewClient(&mcp.Implementation{Name: "msgvault", Version: "dev"}, nil)
 	cs, err := client.Connect(ctx, &mcp.StreamableClientTransport{
 		Endpoint:             endpoint,
 		OAuthHandler:         handler,
+		HTTPClient:           &http.Client{Timeout: timeout},
 		DisableStandaloneSSE: true,
 	}, nil)
 	if err != nil {

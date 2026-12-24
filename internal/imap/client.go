@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -196,6 +197,7 @@ type Client struct {
 	connectRetryInitialInterval time.Duration
 	connectRetryNotify          backoff.Notify
 	commandLimiter              *rate.Limiter
+	received                    atomic.Int64
 	commandNow                  func() time.Time
 	commandSleep                func(context.Context, time.Duration) error
 	tlsConfig                   *tls.Config
@@ -252,12 +254,18 @@ func (c *Client) labelsSnapshotFilteredLocked() bool {
 type transportProbe struct {
 	net.Conn
 
+	// received is when the server last sent anything, for commandSilence.
+	received *atomic.Int64
+
 	mu  sync.Mutex
 	err error
 }
 
 func (c *transportProbe) Read(p []byte) (int, error) {
 	n, err := c.Conn.Read(p)
+	if n > 0 && c.received != nil {
+		c.received.Store(time.Now().UnixNano())
+	}
 	c.record(n, err)
 	return n, err //nolint:wrapcheck // net.Conn errors retain their typed transport cause
 }
@@ -497,7 +505,7 @@ func (c *Client) connectTransportOnce(ctx context.Context) (*imapclient.Client, 
 	}
 
 	if c.config.STARTTLS {
-		probe := &transportProbe{Conn: rawConn}
+		probe := &transportProbe{Conn: rawConn, received: &c.received}
 		startTLSOpts := *imapOpts
 		startTLSOpts.TLSConfig = c.newTLSConfig(false)
 		conn, err := newStartTLSContext(ctx, probe, &startTLSOpts)
@@ -517,7 +525,7 @@ func (c *Client) connectTransportOnce(ctx context.Context) (*imapclient.Client, 
 		}
 		greetingConn = tlsConn
 	}
-	probe := &transportProbe{Conn: greetingConn}
+	probe := &transportProbe{Conn: greetingConn, received: &c.received}
 	conn := imapclient.New(probe, imapOpts)
 	if err := waitGreetingContext(ctx, conn); err != nil {
 		_ = conn.Close()
