@@ -2,6 +2,7 @@ package store
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -748,18 +749,26 @@ func TestICalendarRemoveGuestKeepsPartsLinked(t *testing.T) {
 }
 
 func TestICalendarKeepsEventsSharingUID(t *testing.T) {
-	event := func(organizer, sequence, title string) string {
-		return "BEGIN:VEVENT\r\nUID:shared@example.com\r\n" + organizer + "SEQUENCE:" + sequence + "\r\nDTSTAMP:20270301T120000Z\r\nDTSTART:20270302T120000Z\r\nDURATION:PT1H\r\nSUMMARY:" + title + "\r\nEND:VEVENT\r\n"
+	event := func(organizer, revision, props, title string) string {
+		if organizer != "" {
+			organizer = "ORGANIZER:mailto:" + organizer + "@example.com\r\n"
+		}
+		return "BEGIN:VEVENT\r\nUID:shared@example.com\r\n" + organizer + "SEQUENCE:" + revision + "\r\nDTSTAMP:20270301T120000Z\r\nDURATION:PT1H\r\n" + props + "\r\nSUMMARY:" + title + "\r\nEND:VEVENT\r\n"
 	}
-	plain := event("", "0", "Plain")
-	first := event("ORGANIZER:mailto:first@example.com\r\n", "1", "First")
-	second := event("ORGANIZER:mailto:second@example.com\r\n", "2", "Second")
+	const start = "DTSTART:20270302T120000Z"
+	const series = start + "\r\nRRULE:FREQ=DAILY;COUNT=2"
+	const edit = "DTSTART:20270303T140000Z\r\nRECURRENCE-ID:20270303T120000Z"
+	plain, first, second := event("", "0", start, "Plain"), event("first", "1", start, "First"), event("second", "2", start, "Second")
+	plainSeries := event("", "0", series, "Plain") + event("", "0", edit, "Plain edit")
+	firstSeries := event("first", "0", series, "First")
 	for name, tc := range map[string]struct {
 		imports []string
 		want    []string
 	}{
-		"same file":                   {[]string{plain + first, plain + first}, []string{"First", "Plain"}},
-		"two organizers, later files": {[]string{plain, first, second, first}, []string{"First", "Second"}},
+		"same file":                    {[]string{plain + first, plain + first}, []string{"First", "Plain"}},
+		"two organizers, later files":  {[]string{plain, first, second, first}, []string{"First", "Second"}},
+		"two organizers, one file":     {[]string{plain, first, first + second, event("first", "3", start, "First again") + second}, []string{"First again", "Second"}},
+		"edit of the organizer's copy": {[]string{plainSeries + firstSeries, event("first", "1", edit, "First edit"), firstSeries + event("first", "1", edit, "First edit")}, []string{"Plain", "Plain edit", "First", "First edit"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			st := newRFC822IDBackfillBackendStore(t)
@@ -769,13 +778,18 @@ func TestICalendarKeepsEventsSharingUID(t *testing.T) {
 				require.NoError(t, err)
 			}
 			from := time.Date(2027, 3, 2, 0, 0, 0, 0, time.UTC)
-			page, err := st.ListCalendarOccurrencesContext(t.Context(), from, from.AddDate(0, 0, 1))
+			page, err := st.ListCalendarOccurrencesContext(t.Context(), from, from.AddDate(0, 0, 2))
 			require.NoError(t, err)
 			var titles []string
 			for _, occurrence := range page.Occurrences {
 				titles = append(titles, occurrence.Subject)
 			}
 			assert.ElementsMatch(t, tc.want, titles)
+			if slices.Contains(tc.want, "First edit") {
+				var conversations int
+				require.NoError(t, st.db.QueryRow(`SELECT COUNT(DISTINCT conversation_id) FROM messages WHERE subject IN ('First','First edit')`).Scan(&conversations))
+				assert.Equal(t, 1, conversations)
+			}
 		})
 	}
 }
