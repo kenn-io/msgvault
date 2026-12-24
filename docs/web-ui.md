@@ -339,7 +339,8 @@ names the zone above the results.
   People page.
 - **Around** shows the entries just before and after one entry. Select
   **Around** on any row, or enter a date. **Before** and **After** set how many
-  neighbors to show, up to 50 each.
+  neighbors to show, up to 50 each. Your daily notes for the date you chose and
+  the days shown are listed too, and don't count toward **Before** or **After**.
 
 A row's title opens the message, or the transcript of a meeting that has one.
 **Conversation** opens the whole thread. A row whose message has hidden text
