@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-22"
+last_edited: "2026-12-24"
 title: Web UI & API Server
 description: Daemon-served analytical Web UI and REST API for your msgvault archive, with optional background sync scheduling.
 ---
@@ -235,7 +235,9 @@ limits, notification behavior, and reconciliation instructions.
 The API publishes its generated OpenAPI contract at `/openapi.json`.
 `msgvault openapi` prints the checked-in contract without starting a daemon or
 opening an archive. OpenAPI `info.version` is the **API schema version**;
-it is separate from the binary release version. The current schema is **5.138.0**.
+it is separate from the binary release version. The current schema is **5.141.0**.
+
+Schema 5.141.0 adds `behind_sources` to the [open loops list](#open-loops).
 
 Schema 5.138.0 returns `carddav_resource_ambiguous` with HTTP 409 when a person has more than one card in the address book you publish to.
 
@@ -2446,6 +2448,7 @@ for what counts as a loop.
 | `truncated` | More loops are open than `limit` returned. |
 | `coverage_incomplete` | The request stopped before checking all history, because it read 1,000 new messages or ran out of time. Items come only from conversations checked in full. Call again to continue; saved results carry over. |
 | `skipped_unparseable` | Stored emails that couldn't be parsed. A reply in one of them may have answered a listed loop. |
+| `behind_sources` | [Accounts that are behind](usage/open-loops.md#accounts-that-are-behind), or `[]`. `person_id` doesn't narrow it. Each has `source_id`, `source_type`, `identifier`, optional `display_name`, `last_synced_at` (omitted if the account never synced), and `hint` (what to run or where to look). If the daemon can't read sync times, it logs a warning and returns `[]`. |
 
 A list doesn't wait for backups or syncs. While one is running, the list still
 answers, but saves nothing new for the next request. A smaller `limit` doesn't

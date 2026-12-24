@@ -7972,10 +7972,12 @@ func (l LocalEmbeddingsStatus) Validate() error {
 
 type LoopBehindSource struct {
 	DisplayName *string `json:"display_name,omitzero"`
-	Hint        string  `json:"hint" validate:"required"`
-	Identifier  string  `json:"identifier" validate:"required"`
 
-	// LastSyncedAt Last successful message sync, omitted if none succeeded
+	// Hint What to run or where to look
+	Hint       string `json:"hint" validate:"required"`
+	Identifier string `json:"identifier" validate:"required"`
+
+	// LastSyncedAt When messages last synced successfully; omitted if they never have
 	LastSyncedAt *time.Time `json:"last_synced_at,omitempty"`
 	SourceID     int64      `json:"source_id"`
 	SourceType   string     `json:"source_type" validate:"required"`
@@ -8068,7 +8070,7 @@ func (l LoopItem) Validate() error {
 }
 
 type LoopListResponse struct {
-	// BehindSources Accounts that never synced or last synced over 24 hours ago, even when filtering by person
+	// BehindSources Email and chat accounts that never synced or last synced over 24 hours ago, so newer messages may be missing. person_id does not narrow this list.
 	BehindSources []LoopBehindSource `json:"behind_sources" validate:"required"`
 
 	// CoverageIncomplete True when more history remains after checking 1,000 uncached messages; another request reuses saved evidence to continue

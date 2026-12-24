@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-12-22
+last_edited: 2026-12-24
 title: Open loops
 description: See which conversations still wait on your reply, and which replies you are waiting on.
 ---
@@ -33,6 +33,35 @@ If a list says more history remains, the daemon keeps filling the cache in the
 background and later requests reuse completed work. If the daemon stops or the
 background pass reaches its time limit, a later incomplete request starts
 another pass.
+
+## Accounts that are behind
+
+A reply that hasn't synced can't clear a loop, and a new question can't start
+one. The list therefore names each email or chat account that has never synced,
+or last synced more than 24 hours ago, even when no loops are open:
+
+```text
+No open loops.
+Newer messages may be missing from 2 accounts:
+  me@example.com (gmail)   last synced 3d ago   Run 'msgvault sync --source-id 4'.
+  Work (slack)             never synced         Check msgvault's Sources page.
+```
+
+Mail accounts come with the command to run. For the others, open
+[Sources](../web-ui.md#sources-and-sync-status) in the Web UI. The note covers
+all your accounts, even when you list one person's loops.
+
+Only a successful message sync counts. Attachment downloads and Gmail label
+refreshes don't, so Sources may show a later time.
+
+These are never named:
+
+- File imports, such as mbox files and WhatsApp or SMS exports.
+- Accounts kept for history only or merged into another account.
+- Calendars, meeting sources, and Discord, which don't feed loops.
+
+An account you have set up isn't named until msgvault has saved it in the
+archive, which may not happen if its first sync fails.
 
 ## What counts as a loop
 

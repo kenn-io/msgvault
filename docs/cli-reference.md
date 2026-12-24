@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-22"
+last_edited: "2026-12-24"
 title: CLI Reference
 description: Complete command reference for all msgvault commands.
 ---
@@ -85,8 +85,9 @@ msgvault loops reopen 4521
 
 `list` prints **Waiting on you** and **Waiting on them** sections, oldest first,
 showing the age, person, subject, and message ID for each loop. It adds a note
-when `--limit` cuts the list, when it cannot read stored messages, or when more
-history remains. The daemon keeps checking in the background and reuses
+when `--limit` cuts the list, when it cannot read stored messages, when more
+history remains, or when
+[accounts are behind](usage/open-loops.md#accounts-that-are-behind). The daemon keeps checking in the background and reuses
 completed work on later requests, while JSON output sets `coverage_incomplete`.
 If the daemon stops or its background pass times out, a later incomplete request
 starts another pass. When nothing is open, `list` prints `No open loops.` If you

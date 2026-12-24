@@ -118,7 +118,7 @@ describe("PersonOpenLoops", () => {
         source_type: "slack",
         identifier: "T0EXAMPLE",
         display_name: "Work",
-        hint: "Open Sources in the Web UI.",
+        hint: "Check msgvault's Sources page.",
       },
     ];
     for (const items of [[loop()], []]) {
@@ -132,7 +132,7 @@ describe("PersonOpenLoops", () => {
       ).toBeDefined();
       expect(screen.getByText("Run 'msgvault sync --source-id 4'.")).toBeDefined();
       expect(screen.getByText("Work · Slack · never synced")).toBeDefined();
-      expect(screen.getByText("Open Sources in the Web UI.")).toBeDefined();
+      expect(screen.getByText("Check msgvault's Sources page.")).toBeDefined();
       view.unmount();
     }
   });

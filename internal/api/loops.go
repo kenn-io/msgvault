@@ -43,13 +43,13 @@ type LoopBehindSource struct {
 	SourceType   string     `json:"source_type"`
 	Identifier   string     `json:"identifier"`
 	DisplayName  string     `json:"display_name,omitempty"`
-	LastSyncedAt *time.Time `json:"last_synced_at,omitempty" doc:"Last successful message sync, omitted if none succeeded"`
-	Hint         string     `json:"hint"`
+	LastSyncedAt *time.Time `json:"last_synced_at,omitempty" doc:"When messages last synced successfully; omitted if they never have"`
+	Hint         string     `json:"hint" doc:"What to run or where to look"`
 }
 
 // LoopListResponse lists open loops oldest first.
 type LoopListResponse struct {
-	BehindSources      []LoopBehindSource `json:"behind_sources" doc:"Accounts that never synced or last synced over 24 hours ago, even when filtering by person"`
+	BehindSources      []LoopBehindSource `json:"behind_sources" doc:"Email and chat accounts that never synced or last synced over 24 hours ago, so newer messages may be missing. person_id does not narrow this list."`
 	Items              []LoopItem         `json:"items"`
 	Truncated          bool               `json:"truncated" doc:"True when more loops are open than limit returned"`
 	CoverageIncomplete bool               `json:"coverage_incomplete" doc:"True when more history remains after checking 1,000 uncached messages; another request reuses saved evidence to continue"`
@@ -466,7 +466,7 @@ func loopSyncHint(src *store.Source, never bool) string {
 		}
 	case "msmail":
 	default:
-		return "Open Sources in the Web UI."
+		return "Check msgvault's Sources page."
 	}
 	return fmt.Sprintf("Run 'msgvault %s --source-id %d'.", command, src.ID)
 }

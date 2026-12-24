@@ -4,9 +4,10 @@
 
 export interface LoopBehindSource {
   display_name?: string;
+  /** What to run or where to look */
   hint: string;
   identifier: string;
-  /** Last successful message sync, omitted if none succeeded */
+  /** When messages last synced successfully; omitted if they never have */
   last_synced_at?: string;
   source_id: number;
   source_type: string;

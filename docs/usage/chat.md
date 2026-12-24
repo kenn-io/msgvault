@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-22"
+last_edited: "2026-12-24"
 title: MCP Server
 description: Expose your email, chat, calendar, and meeting archive to AI assistants over MCP.
 ---
@@ -1301,6 +1301,9 @@ Check the list's warnings before acting:
   `person_id`; there is no cursor.
 - **`skipped_unparseable`.** Some stored emails could not be read, and a reply
   in one of them may have answered a listed loop.
+- **`behind_sources`.** These
+  [accounts are behind](open-loops.md#accounts-that-are-behind), so a new
+  question or reply may be missing. Each `hint` says what to run or where to look.
 
 If a decision fails with `loop_scan_incomplete`, nothing was saved. Wait at
 least one second, then make a new call, which requires approval again; MCP

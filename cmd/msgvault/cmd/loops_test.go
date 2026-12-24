@@ -226,11 +226,11 @@ func TestWriteLoopsBehindSources(t *testing.T) {
 	work := "\x1b[31mWork\x1b[0m"
 	result := generated.LoopListResponse{BehindSources: []generated.LoopBehindSource{
 		{SourceID: 4, Identifier: "me@example.com", SourceType: "gmail", LastSyncedAt: &old, Hint: "Run 'msgvault sync --source-id 4'."},
-		{SourceID: 5, Identifier: "workspace", DisplayName: &work, SourceType: "slack", Hint: "Open Sources in the Web UI."},
+		{SourceID: 5, Identifier: "workspace", DisplayName: &work, SourceType: "slack", Hint: "Check msgvault's Sources page."},
 	}}
 	const warning = `Newer messages may be missing from 2 accounts:
   me@example.com (gmail)   last synced 3d ago   Run 'msgvault sync --source-id 4'.
-  Work (slack)             never synced         Open Sources in the Web UI.
+  Work (slack)             never synced         Check msgvault's Sources page.
 `
 	var out strings.Builder
 	require.NoError(t, writeLoops(&out, result, 50, now))

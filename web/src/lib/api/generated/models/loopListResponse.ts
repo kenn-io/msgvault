@@ -5,7 +5,7 @@ import type { LoopBehindSource } from "./loopBehindSource";
 import type { LoopItem } from "./loopItem";
 
 export interface LoopListResponse {
-  /** Accounts that never synced or last synced over 24 hours ago, even when filtering by person */
+  /** Email and chat accounts that never synced or last synced over 24 hours ago, so newer messages may be missing. person_id does not narrow this list. */
   behind_sources: LoopBehindSource[];
   /** True when more history remains after checking 1,000 uncached messages; another request reuses saved evidence to continue */
   coverage_incomplete: boolean;

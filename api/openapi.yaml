@@ -8219,11 +8219,12 @@ components:
         display_name:
           type: string
         hint:
+          description: What to run or where to look
           type: string
         identifier:
           type: string
         last_synced_at:
-          description: Last successful message sync, omitted if none succeeded
+          description: When messages last synced successfully; omitted if they never have
           format: date-time
           type: string
         source_id:
@@ -8331,7 +8332,7 @@ components:
       additionalProperties: true
       properties:
         behind_sources:
-          description: Accounts that never synced or last synced over 24 hours ago, even when filtering by person
+          description: Email and chat accounts that never synced or last synced over 24 hours ago, so newer messages may be missing. person_id does not narrow this list.
           items:
             $ref: "#/components/schemas/LoopBehindSource"
           type: array

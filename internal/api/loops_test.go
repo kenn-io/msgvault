@@ -528,7 +528,7 @@ func TestListLoopsBehindSources(t *testing.T) {
 	cfg := config.NewDefaultConfig()
 	cfg.SynctechSMS.Sources = []config.SynctechSMSSource{{Enabled: true, OwnerPhone: "+12025550101"}}
 	l.router = NewServerWithOptions(ServerOptions{Config: cfg, Store: st, Scheduler: newMockScheduler(), Logger: testLogger()}).Router()
-	const web = "Open Sources in the Web UI."
+	const web = "Check msgvault's Sources page."
 	var want []LoopBehindSource
 	for _, tc := range []struct {
 		kind, identifier, run string
