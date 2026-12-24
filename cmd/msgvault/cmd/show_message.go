@@ -117,7 +117,7 @@ func outputMessageText(w io.Writer, msg *query.MessageDetail) error {
 	}
 	// Header section
 	_, _ = fmt.Fprintln(output, "═══════════════════════════════════════════════════════════════════════════════")
-	_, _ = fmt.Fprintf(output, "Message ID: %d (Source ID: %s)\n", msg.ID, msg.SourceMessageID)
+	_, _ = fmt.Fprintf(output, "Message ID: %d (Source ID: %s)\n", msg.ID, textutil.SanitizeTerminal(msg.SourceMessageID))
 	if msg.ReplyToMessageID != nil {
 		_, _ = fmt.Fprintf(output, "In reply to: %d (show-message %d)\n", *msg.ReplyToMessageID, *msg.ReplyToMessageID)
 	}

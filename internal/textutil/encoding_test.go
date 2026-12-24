@@ -439,6 +439,10 @@ func TestFirstLine(t *testing.T) {
 	}
 }
 
+func TestStripImportControlsKeepsLinesAfterUnterminatedEscape(t *testing.T) {
+	assert.Equal(t, "first\nsecond", textutil.StripImportControls("first\x1bP\nsecond"))
+}
+
 func TestSanitizeTerminal(t *testing.T) {
 	tests := []struct {
 		name  string

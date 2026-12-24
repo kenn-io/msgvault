@@ -230,12 +230,12 @@ func (m Model) meetingDetailLines() []string {
 		lines = append(lines, fmt.Sprintf("Linked message: %d", id))
 	}
 	if len(detail.From) > 0 {
-		lines = append(lines, "Organizer: "+textutil.SanitizeTerminal(formatAddresses(detail.From)))
+		lines = append(lines, "Organizer: "+formatAddresses(detail.From))
 	}
 	attendees := append([]query.Address(nil), detail.To...)
 	attendees = append(attendees, detail.Cc...)
 	if len(attendees) > 0 {
-		lines = append(lines, "Attendees: "+textutil.SanitizeTerminal(formatAddresses(attendees)))
+		lines = append(lines, "Attendees: "+formatAddresses(attendees))
 	}
 	lines = append(lines,
 		"Source: "+m.meetingSourceLabel(detail.SourceID),

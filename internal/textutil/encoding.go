@@ -211,12 +211,17 @@ func SanitizeTerminalMultiline(s string) string {
 
 // StripImportControls keeps Unicode formatting in archived text and match keys.
 func StripImportControls(s string) string {
+	// An unterminated escape must not consume subsequent lines.
+	lines := strings.Split(strings.ToValidUTF8(s, ""), "\n")
+	for i, line := range lines {
+		lines[i] = termtext.StripANSI(line)
+	}
 	return strings.Map(func(r rune) rune {
 		if r != '\t' && r != '\n' && unicode.IsControl(r) {
 			return -1
 		}
 		return r
-	}, termtext.StripANSI(strings.ToValidUTF8(s, "")))
+	}, strings.Join(lines, "\n"))
 }
 
 // ImportLine flattens line breaks in imported names and diagnostics.

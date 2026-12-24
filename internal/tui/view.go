@@ -797,25 +797,25 @@ func (m Model) detailText() ([]string, string) {
 	}
 	// From
 	if len(msg.From) > 0 {
-		from := textutil.SanitizeTerminal(formatAddresses(msg.From))
+		from := formatAddresses(msg.From)
 		lines = append(lines, "From: "+from)
 	}
 
 	// To
 	if len(msg.To) > 0 {
-		to := textutil.SanitizeTerminal(formatAddresses(msg.To))
+		to := formatAddresses(msg.To)
 		lines = append(lines, "To: "+to)
 	}
 
 	// Cc
 	if len(msg.Cc) > 0 {
-		cc := textutil.SanitizeTerminal(formatAddresses(msg.Cc))
+		cc := formatAddresses(msg.Cc)
 		lines = append(lines, "Cc: "+cc)
 	}
 
 	// Bcc
 	if len(msg.Bcc) > 0 {
-		bcc := textutil.SanitizeTerminal(formatAddresses(msg.Bcc))
+		bcc := formatAddresses(msg.Bcc)
 		lines = append(lines, "Bcc: "+bcc)
 	}
 

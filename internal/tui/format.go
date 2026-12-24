@@ -11,6 +11,7 @@ import (
 	"github.com/mattn/go-runewidth"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/search"
+	"go.kenn.io/msgvault/internal/textutil"
 )
 
 // highlightTerms applies highlight styling to all occurrences of search terms in text.
@@ -254,7 +255,7 @@ func formatAddresses(addrs []query.Address) string {
 			parts = append(parts, addr.Email)
 		}
 	}
-	return strings.Join(parts, ", ")
+	return textutil.SanitizeTerminal(strings.Join(parts, ", "))
 }
 
 // wrapText wraps text to fit within width terminal cells.

@@ -113,7 +113,7 @@ Examples:
 					date = msg.SentAt.Format("2006-01-02 15:04:05Z07:00")
 				}
 				body, _ := messageTextBody(msg, stripQuoted)
-				if _, err := fmt.Fprintf(cmd.OutOrStdout(), "\nMessage %d · %s · %s\n%s\n%s\n", msg.ID, date, textutil.SanitizeTerminal(formatAddresses(msg.From)), textutil.SanitizeTerminal(msg.Subject), textutil.SanitizeTerminalMultiline(body)); err != nil {
+				if _, err := fmt.Fprintf(cmd.OutOrStdout(), "\nMessage %d · %s · %s\n%s\n%s\n", msg.ID, date, formatAddresses(msg.From), textutil.SanitizeTerminal(msg.Subject), textutil.SanitizeTerminalMultiline(body)); err != nil {
 					return fmt.Errorf("write thread: %w", err)
 				}
 			}
