@@ -764,6 +764,12 @@ var rfc5322ZoneOffsets = map[string]int{
 	"PST": -8 * 3600,
 }
 
+// RFC5322ZoneOffset returns the fixed offset in seconds for a US zone in RFC 5322 §4.3.
+func RFC5322ZoneOffset(name string) (int, bool) {
+	offset, ok := rfc5322ZoneOffsets[name]
+	return offset, ok
+}
+
 // toUTC converts a time to UTC. If the original had a numeric offset, perform
 // proper timezone conversion. For the eight named zones with fixed RFC 5322
 // section 4.3 offsets (EST/EDT/CST/CDT/MST/MDT/PST/PDT), apply those offsets
@@ -773,17 +779,10 @@ func toUTC(t time.Time, numericOffset bool) time.Time {
 	if numericOffset {
 		return t.UTC()
 	}
-	if name, _ := t.Zone(); name != "" {
-		if offset, ok := rfc5322ZoneOffsets[name]; ok {
-			return time.Date(
-				t.Year(), t.Month(), t.Day(),
-				t.Hour(), t.Minute(), t.Second(), t.Nanosecond(),
-				time.FixedZone(name, offset),
-			).UTC()
-		}
-	}
-	// Unknown named timezone or no timezone: keep same time values, mark as UTC
-	return time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), t.Nanosecond(), time.UTC)
+	name, _ := t.Zone()
+	offset, _ := RFC5322ZoneOffset(name)
+	wall := time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), t.Nanosecond(), time.UTC)
+	return wall.Add(-time.Duration(offset) * time.Second)
 }
 
 // parseDate attempts to parse a date string in various formats.

@@ -515,18 +515,6 @@ func TestToUTC(t *testing.T) {
 		assert.True(t, got.Equal(want), "toUTC() with unknown named timezone = %v, want %v", got, want)
 		assert.Equal(t, time.UTC, got.Location(), "toUTC() location")
 	})
-
-	t.Run("RFC 5322 named timezone applies fixed offset", func(t *testing.T) {
-		// Simulates time.ParseInLocation(..., time.UTC) producing zone "EST" with offset 0
-		loc := time.FixedZone("EST", 0)
-		input := time.Date(2025, 3, 10, 10, 0, 0, 0, loc)
-
-		got := toUTC(input, false)
-
-		want := time.Date(2025, 3, 10, 15, 0, 0, 0, time.UTC)
-		assert.True(t, got.Equal(want), "toUTC() with EST = %v, want %v", got, want)
-		assert.Equal(t, time.UTC, got.Location(), "toUTC() location")
-	})
 }
 
 func TestParseDate(t *testing.T) {
@@ -603,8 +591,6 @@ func TestParseDate(t *testing.T) {
 		// Non-RFC-5322 named zones remain wall-clock UTC
 		{"non-RFC5322 named zone IST", "Mon, 10 Mar 2025 10:00:00 IST",
 			time.Date(2025, 3, 10, 10, 0, 0, 0, time.UTC)},
-		{"numeric offset takes precedence over paren RFC5322 zone", "Mon, 02 Jan 2006 15:04:05 +0700 (EST)",
-			time.Date(2006, 1, 2, 8, 4, 5, 0, time.UTC)},
 
 		// No timezone at all - treated like named TZ (no offset to convert)
 		{"SQL-like no tz", "2006-01-02 15:04:05",

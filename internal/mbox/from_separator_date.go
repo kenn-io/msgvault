@@ -5,6 +5,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"go.kenn.io/msgvault/internal/mime"
 )
 
 // dateLayoutSpec holds precomputed metadata for a date layout string.
@@ -75,14 +77,6 @@ var fromSeparatorTZAbbrevOffsets = map[string]int{
 	"GMT":  0,
 	"UT":   0,
 	"Z":    0,
-	"EST":  -5 * 60 * 60,
-	"EDT":  -4 * 60 * 60,
-	"CST":  -6 * 60 * 60,
-	"CDT":  -5 * 60 * 60,
-	"MST":  -7 * 60 * 60,
-	"MDT":  -6 * 60 * 60,
-	"PST":  -8 * 60 * 60,
-	"PDT":  -7 * 60 * 60,
 	"AKST": -9 * 60 * 60,
 	"AKDT": -8 * 60 * 60,
 	"HST":  -10 * 60 * 60,
@@ -102,6 +96,9 @@ func offsetHHMM(offsetSeconds int) string {
 func tzOffsetFromAbbrev(abbrev string) (int, bool) {
 	abbrev = strings.Trim(abbrev, "()")
 	abbrev = strings.ToUpper(abbrev)
+	if off, ok := mime.RFC5322ZoneOffset(abbrev); ok {
+		return off, true
+	}
 	off, ok := fromSeparatorTZAbbrevOffsets[abbrev]
 	return off, ok
 }
