@@ -948,6 +948,8 @@ func TestDraftReplyGrantAliases(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, f.store.ReplaceMessageRecipientsContext(t.Context(), f.parentID, "to", []int64{alias}, []string{"alias@example.test"}))
 	require.NoError(t, f.store.ReplaceMessageRecipientsContext(t.Context(), f.parentID, "cc", []int64{owner}, []string{testutil.IMAPTestUsername}))
+	require.NoError(t, f.store.UpsertMessageRaw(f.parentID, []byte("From: Sender <sender@example.com>\r\nTo: alias@example.test\r\nCc: "+
+		testutil.IMAPTestUsername+"\r\nSubject: Question\r\nMessage-ID: <parent@example.com>\r\n\r\nParent body\r\n")))
 	ref := draftSourceRef(f.source)
 	ref.SenderKeys = []string{store.NormalizeIdentifierForCompare(testutil.IMAPTestUsername)}
 	grant := &agentgrant.Grant{Permissions: []agentgrant.Permission{agentgrant.PermissionDraftCreate, agentgrant.PermissionMessageRead}, Sources: []agentgrant.SourceRef{ref}}
