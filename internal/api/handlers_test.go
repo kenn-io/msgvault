@@ -10211,3 +10211,27 @@ func TestHandleSearchQuotedPhrase(t *testing.T) {
 		}
 	}
 }
+
+func TestHandleCLISearchSort(t *testing.T) {
+	for _, order := range []string{"date", "relevance", "wrong"} {
+		t.Run(order, func(t *testing.T) {
+			var got *search.Query
+			engine := &querytest.MockEngine{SearchFunc: func(_ context.Context, q *search.Query, _, _ int) ([]query.MessageSummary, error) {
+				got = q
+				return nil, nil
+			}}
+			srv := NewServerWithOptions(ServerOptions{Config: &config.Config{}, Store: &mockStore{}, Engine: engine, Logger: testLogger()})
+			srv.ftsIndexComplete.Store(true)
+			resp := httptest.NewRecorder()
+			srv.Router().ServeHTTP(resp, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/cli/search?q=plan&sort="+order, nil))
+			if order == "wrong" {
+				assert.Equal(t, http.StatusBadRequest, resp.Code)
+				assert.Nil(t, got)
+				return
+			}
+			require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
+			require.NotNil(t, got)
+			assert.Equal(t, order == "relevance", got.SortRelevance)
+		})
+	}
+}

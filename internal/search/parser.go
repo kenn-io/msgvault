@@ -73,6 +73,9 @@ type Query struct {
 	// MessageFilter deletion context.
 	DeletionScope DeletionScope
 
+	// SortRelevance requests ranked keyword results when a text index is available.
+	SortRelevance bool `json:",omitempty"`
+
 	// UnsupportedOperators records recognized Gmail operators that msgvault
 	// does not implement locally. The original token is still kept as a text
 	// term for backwards-compatible callers; front doors that need strict

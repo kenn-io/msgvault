@@ -24,6 +24,10 @@ export type SearchCLIParams = {
    */
   message_type?: string;
   /**
+   * Order matches by date (default) or relevance
+   */
+  sort?: string;
+  /**
    * Source deletion scope: active (default), deleted, or any
    */
   deletion_scope?: string;

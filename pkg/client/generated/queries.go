@@ -358,6 +358,9 @@ type SearchCLIQuery struct {
 	// MessageType Message type filter; repeat or comma-separate for multiple values
 	MessageType *string `json:"message_type,omitempty"`
 
+	// Sort Order matches by date (default) or relevance
+	Sort *string `json:"sort,omitempty"`
+
 	// DeletionScope Source deletion scope: active (default), deleted, or any
 	DeletionScope *string `json:"deletion_scope,omitempty"`
 

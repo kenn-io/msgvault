@@ -2548,11 +2548,24 @@ func (e *SQLiteEngine) appendSQLiteAddressCondition(
 
 func (e *SQLiteEngine) Search(ctx context.Context, q *search.Query, limit, offset int) ([]MessageSummary, error) {
 	conditions, args, ftsJoin := e.buildSearchQueryParts(ctx, q)
-	if page, ok, err := e.searchNewestFirst(ctx, q, conditions, args, ftsJoin, limit, offset); ok || err != nil {
-		return page, err
+	rank := ""
+	if q.SortRelevance && len(q.TextTerms) > 0 && !q.HasOR() && e.hasFTSTable(ctx) {
+		if _, pg := e.dialect.(PostgreSQLQueryDialect); pg {
+			if _, term := e.dialect.BuildFTSTerm(q.TextTerms); term != "" {
+				_, _, rank, _ = (&store.PostgreSQLDialect{}).FTSSearchClause(false, q.TextTerms)
+				args = append([]any{term}, args...)
+			}
+		} else if ftsJoin != "" {
+			_, _, rank, _ = (&store.SQLiteDialect{}).FTSSearchClause(false, q.TextTerms)
+		}
+	}
+	if rank == "" {
+		if page, ok, err := e.searchNewestFirst(ctx, q, conditions, args, ftsJoin, limit, offset); ok || err != nil {
+			return page, err
+		}
 	}
 	conditions, args = e.appendIncomingScope(ctx, conditions, args)
-	return e.executeSearchQuery(ctx, conditions, args, ftsJoin, limit, offset)
+	return e.executeOrderedSearchQuery(ctx, conditions, args, ftsJoin, rank, limit, offset)
 }
 
 const (
@@ -2858,6 +2871,10 @@ func (e *SQLiteEngine) SearchFast(ctx context.Context, q *search.Query, filter M
 // executeSearchQuery returns paginated MessageSummary results from conditions
 // and joins or an index hint that follow messages m. Shared by Search and SearchFast.
 func (e *SQLiteEngine) executeSearchQuery(ctx context.Context, conditions []string, args []any, pageSource string, limit, offset int) ([]MessageSummary, error) {
+	return e.executeOrderedSearchQuery(ctx, conditions, args, pageSource, "", limit, offset)
+}
+
+func (e *SQLiteEngine) executeOrderedSearchQuery(ctx context.Context, conditions []string, args []any, pageSource, rank string, limit, offset int) ([]MessageSummary, error) {
 	if limit == 0 {
 		limit = 100
 	}
@@ -2869,8 +2886,16 @@ func (e *SQLiteEngine) executeSearchQuery(ctx context.Context, conditions []stri
 
 	// Choose the page before joining display details. The sender join selects
 	// one row per message, preserving the page's size and order.
-	page, args := e.pageIDs(pageSource, whereClause, newestFirstOrder, args, limit, offset)
-	query := searchPageSQL(page)
+	var page string
+	order := newestFirstOrder
+	if rank == "" {
+		page, args = e.pageIDs(pageSource, whereClause, order, args, limit, offset)
+	} else {
+		page = "SELECT m.id, " + rank + " AS score FROM messages m " + pageSource + " WHERE " + whereClause + " ORDER BY score, " + order + " LIMIT ? OFFSET ?"
+		args = append(args, limit, offset)
+		order = "page.score, " + order
+	}
+	query := searchPageSQL(page, order)
 
 	rows, err := e.queryContext(ctx, query, args...)
 	if err != nil {
@@ -2950,7 +2975,7 @@ func (e *SQLiteEngine) pageIDs(joins, where, orderBy string, args []any, limit, 
 		%s WHERE %s ORDER BY %s LIMIT ? OFFSET ?`, joins, where, orderBy), append(args, limit, offset)
 }
 
-func searchPageSQL(page string) string {
+func searchPageSQL(page, order string) string {
 	return fmt.Sprintf(`
 		SELECT
 			m.id,
@@ -2975,8 +3000,8 @@ func searchPageSQL(page string) string {
 		JOIN messages m ON m.id = page.id
 		%s
 		LEFT JOIN conversations conv ON conv.id = m.conversation_id
-		ORDER BY m.sent_at DESC NULLS LAST, m.id DESC
-	`, eligibleSenderEmailExpr("p_sender"), eligibleRecipientNameExpr("mr_from", "p_sender"), eligibleParticipantPhoneExpr("p_sender"), page, sqliteSenderJoin)
+		ORDER BY %s
+	`, eligibleSenderEmailExpr("p_sender"), eligibleRecipientNameExpr("mr_from", "p_sender"), eligibleParticipantPhoneExpr("p_sender"), page, sqliteSenderJoin, order)
 }
 
 // MergeFilterIntoQuery combines a MessageFilter context with a search.Query.

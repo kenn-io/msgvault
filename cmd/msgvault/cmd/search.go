@@ -126,8 +126,8 @@ Examples:
 			return usageErr(cmd, errors.New("provide a search query, --account, --collection, --source-id, or --message-type"))
 		}
 
-		if searchSort != "" && searchSort != "date" {
-			return usageErr(cmd, fmt.Errorf("invalid --sort: %q (want date)", searchSort))
+		if searchSort != "" && searchSort != "date" && searchSort != "relevance" {
+			return usageErr(cmd, fmt.Errorf("invalid --sort: %q (want date or relevance)", searchSort))
 		}
 		// Validate mode before any scope work so we fail fast on a typo.
 		if searchMode != searchModeFTS && searchMode != "vector" && searchMode != "hybrid" {
@@ -135,9 +135,6 @@ Examples:
 		}
 		if searchMode != searchModeFTS && search.Parse(queryStr).IncludeCold {
 			return usageErr(cmd, errors.New("include:cold requires --mode=fts"))
-		}
-		if searchSort == "date" && searchMode == searchModeFTS {
-			return usageErr(cmd, errors.New("--sort date requires --mode vector or hybrid"))
 		}
 		if searchDeletionScope != "active" && searchDeletionScope != "deleted" && searchDeletionScope != "any" {
 			return usageErr(cmd, fmt.Errorf(
@@ -254,6 +251,7 @@ func runHTTPSearch(cmd *cobra.Command, queryStr string) (result error) {
 		Collection:     searchCollection,
 		MessageTypes:   searchMessageTypes,
 		DeletionScope:  searchRequestDeletionScope(cmd, state.cfg),
+		Sort:           searchSort,
 		Limit:          searchLimit,
 		Offset:         searchOffset,
 	})
@@ -470,7 +468,7 @@ func init() {
 	searchCmd.Flags().IntVarP(&searchLimit, "limit", "n", 50, "Maximum number of results")
 	searchCmd.Flags().IntVar(&searchOffset, "offset", 0, "Skip first N results")
 	searchCmd.Flags().BoolVar(&searchJSON, flagJSON, false, "Output as JSON")
-	searchCmd.Flags().StringVar(&searchSort, "sort", "", "Sort the vector/hybrid result page by date (newest first); default keeps relevance")
+	searchCmd.Flags().StringVar(&searchSort, "sort", "", "Sort by date or relevance (default: date for keywords, relevance for vector and hybrid)")
 	searchCmd.Flags().BoolVar(&searchShowSnippet, "snippet", false, "Include bounded match context (stored previews for semantic search)")
 	searchCmd.Flags().StringVar(&searchAccount, "account", "", "Limit results to a specific account (email address)")
 	searchCmd.Flags().StringVar(&searchCollection, "collection", "",

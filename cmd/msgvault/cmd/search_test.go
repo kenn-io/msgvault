@@ -351,46 +351,51 @@ func TestSearchCmd_MessageTypeFlagAcceptsImportedTypes(t *testing.T) {
 }
 
 func TestSearchCmd_DeletionScopeForwardsToRemoteFTS(t *testing.T) {
-	cfg := testConfigValue()
-	useLocal := false
+	for _, order := range []string{"date", "relevance"} {
+		t.Run(order, func(t *testing.T) {
+			cfg := testConfigValue()
+			useLocal := false
 
-	savedCfg := cfg
-	savedUseLocal := useLocal
-	defer func() {
-		cfg = savedCfg
-		useLocal = savedUseLocal
-		resetSearchFlags()
-	}()
+			savedCfg := cfg
+			savedUseLocal := useLocal
+			defer func() {
+				cfg = savedCfg
+				useLocal = savedUseLocal
+				resetSearchFlags()
+			}()
 
-	searchRequests := &atomic.Int32{}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		if r.URL.Path == "/api/v1/health" {
-			_, _ = w.Write([]byte(`{"status":"ok","api_schema_version":"2.12.0"}`))
-			return
-		}
-		searchRequests.Add(1)
-		assert.Equal(t, "/api/v1/cli/search", r.URL.Path, "path")
-		assert.Equal(t, "deleted", r.URL.Query().Get("deletion_scope"), "deletion_scope query")
-		_, _ = w.Write([]byte(`{"results":[]}`))
-	}))
-	defer srv.Close()
+			searchRequests := &atomic.Int32{}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if r.URL.Path == "/api/v1/health" {
+					_, _ = w.Write([]byte(`{"status":"ok","api_schema_version":"2.12.0"}`))
+					return
+				}
+				searchRequests.Add(1)
+				assert.Equal(t, "/api/v1/cli/search", r.URL.Path, "path")
+				assert.Equal(t, "deleted", r.URL.Query().Get("deletion_scope"), "deletion_scope query")
+				assert.Equal(t, order, r.URL.Query().Get("sort"))
+				_, _ = w.Write([]byte(`{"results":[]}`))
+			}))
+			defer srv.Close()
 
-	cfg = &config.Config{}
-	testCtx := testInvocationContext(t.Context(), cfg, invocationOptions{})
-	_ = testCtx
-	cfg.Remote.URL = srv.URL
-	cfg.Remote.AllowInsecure = true
-	useLocal = false
+			cfg = &config.Config{}
+			testCtx := testInvocationContext(t.Context(), cfg, invocationOptions{})
+			_ = testCtx
+			cfg.Remote.URL = srv.URL
+			cfg.Remote.AllowInsecure = true
+			useLocal = false
 
-	root := newTestRootCmd()
-	root.SetContext(testCtx)
-	root.AddCommand(searchCmd)
-	root.SetArgs([]string{"search", "--deletion-scope", "deleted", "statement"})
+			root := newTestRootCmd()
+			root.SetContext(testCtx)
+			root.AddCommand(searchCmd)
+			root.SetArgs([]string{"search", "--deletion-scope", "deleted", "--sort", order, "statement"})
 
-	err := root.Execute()
-	require.NoError(t, err, "source-deleted FTS search")
-	assert.Equal(t, int32(1), searchRequests.Load(), "search endpoint calls")
+			err := root.Execute()
+			require.NoError(t, err, "source-deleted FTS search")
+			assert.Equal(t, int32(1), searchRequests.Load(), "search endpoint calls")
+		})
+	}
 }
 
 func TestSearchCmd_ConfiguredDeletionScopeDefault(t *testing.T) {

@@ -178,6 +178,7 @@ type CLISearchRequest struct {
 	Account        string
 	Collection     string
 	DeletionScope  string
+	Sort           string
 	MessageTypes   []string
 	Limit          int
 	Offset         int
@@ -924,6 +925,7 @@ func (c *Client) GetCLISearch(ctx context.Context, req CLISearchRequest) (*CLISe
 				Account:        optionalString(req.Account),
 				Collection:     optionalString(req.Collection),
 				DeletionScope:  optionalString(req.DeletionScope),
+				Sort:           optionalString(req.Sort),
 				MessageType:    optionalMessageTypes(req.MessageTypes),
 				Limit:          optionalPositiveInt64(req.Limit),
 				Offset:         optionalPositiveInt64(req.Offset),
