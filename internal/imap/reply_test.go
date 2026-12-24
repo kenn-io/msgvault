@@ -187,3 +187,7 @@ func TestBuildReplyRefusesAddressTheArchiveDoesNotRead(t *testing.T) {
 		})
 	}
 }
+
+func TestReplyLegacySubject(t *testing.T) {
+	assert.Equal(t, "Re: Café", normalizeReplySubject(decodeHeader("=?windows-1252?Q?RE=3A_Caf=E9?=")))
+}

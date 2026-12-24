@@ -252,7 +252,7 @@ func validHeaderValue(value string) bool {
 }
 
 func decodeHeader(value string) string {
-	decoded, err := new(stdmime.WordDecoder).DecodeHeader(value)
+	decoded, err := parentAddressParser.WordDecoder.DecodeHeader(value)
 	if err != nil {
 		return value
 	}
