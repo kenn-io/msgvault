@@ -110,7 +110,7 @@ func TestBeeperGhostLinksUndoAfterOverlappingSplit(t *testing.T) {
 			second := ghostApply(t, s)
 			require.Equal(t, 1, second.Memberships)
 
-			// Splitting A-B keeps A's assignment even while A-C is active.
+			// A retains its original ownership until the next cleanup.
 			require.Equal(t, tc.card, bindingOwned(t, s, a.id))
 			if !tc.reject {
 				_, err = s.UnlinkParticipants(a.id, b.id)
@@ -125,13 +125,17 @@ func TestBeeperGhostLinksUndoAfterOverlappingSplit(t *testing.T) {
 			require.NoError(t, err)
 			require.False(t, linkedPair(t, s, a.id, b.id))
 			require.True(t, linkedPair(t, s, a.id, c.id))
-			assert.False(t, bindingOwned(t, s, a.id))
+			assert.Equal(t, tc.card, bindingOwned(t, s, a.id))
 			assert.Equal(t, tc.card, bindingOwned(t, s, b.id))
 			assert.Equal(t, tc.card, bindingOwned(t, s, c.id))
 			assert.Equal(t, 1, ghostUndo(t, s, second).Memberships)
 			got, err := s.GetPersonContext(ctx, person.ID)
 			require.NoError(t, err)
-			assert.ElementsMatch(t, []int64{a.id, b.id}, got.ParticipantIDs)
+			want := []int64{b.id}
+			if !tc.card {
+				want = append(want, a.id)
+			}
+			assert.ElementsMatch(t, want, got.ParticipantIDs)
 		})
 	}
 }

@@ -86,10 +86,10 @@ func newTestWorker(f *workerFixture, batchSize int) *Worker {
 }
 
 func TestEmbeddingChunkPolicy_IsCanonicalForWorkerCallers(t *testing.T) {
-	policy := EmbeddingChunkPolicy(32768)
-	assert.Equal(t, 32768, policy.MaxRunes)
-	assert.Positive(t, policy.OverlapRunes)
-	assert.Positive(t, policy.MaxSpans)
+	policy := EmbeddingChunkPolicy(2048)
+	assert.Equal(t, 2048, policy.MaxRunes)
+	assert.Equal(t, 68, policy.OverlapRunes)
+	assert.Equal(t, 64, policy.MaxSpans)
 	assert.Positive(t, policy.MaxBodyRunes)
 	text := strings.Repeat("x", policy.MaxRunes+100)
 	spans, dropped := policy.Chunk(text)

@@ -415,7 +415,7 @@ func parseRemoteResource(href, etag string, body []byte) (store.CardDAVRemoteRes
 			}
 		case "FN":
 			if resource.DisplayName == "" {
-				value, err := vcard.PropertyValue(envelope.RenderMetadata.StoredVersion, property)
+				value, err := vcard.FullNameValue(envelope.RenderMetadata.StoredVersion, property)
 				if err != nil {
 					return store.CardDAVRemoteResource{}, fmt.Errorf("decode CardDAV FN: %w", err)
 				}
@@ -444,6 +444,9 @@ func parseRemoteResource(href, etag string, body []byte) (store.CardDAVRemoteRes
 				}
 			}
 		}
+	}
+	if resource.DisplayName == "" {
+		resource.DisplayName = envelope.FallbackFullName()
 	}
 	return resource, nil
 }

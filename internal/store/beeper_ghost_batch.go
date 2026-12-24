@@ -52,6 +52,21 @@ func (s *Store) applyBeeperGhostLinksTx(ctx context.Context, tx *loggedTx, resul
 			return err
 		}
 	}
+	// The reviewed snapshot distinguishes newly bound peers from existing ones.
+	for _, cluster := range result.Clusters {
+		if cluster.Conflict != "" {
+			continue
+		}
+		for _, member := range cluster.Participants {
+			if member.PersonID != 0 {
+				continue
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO beeper_ghost_link_members(batch_id,person_id,participant_id)
+				SELECT ?,person_id,participant_id FROM person_participants WHERE participant_id=?`, result.BatchID, member.ParticipantID); err != nil {
+				return err
+			}
+		}
+	}
 	return nil
 }
 
@@ -139,10 +154,19 @@ func (s *Store) ghostRemainingComponents(ctx context.Context, tx *loggedTx, with
 	// Only assertions within the original component can reconnect a split.
 	before := clustersFromEdges(edges)
 	edges = slices.DeleteFunc(edges, func(e linkEdge) bool { return len(withdraw[e]) > 0 })
-	err := visitAcceptedParticipantMatchesTx(ctx, tx, before, func(id int64, edge linkEdge, _ bool) {
-		if !slices.Contains(withdraw[edge], id) {
+	args := []any{IdentityMatchStateAccepted, IdentityMatchParticipant, IdentityMatchParticipant}
+	err := queryInChunksContext(ctx, tx, slices.Sorted(maps.Keys(before)), args, `SELECT id, left_id, right_id
+		FROM identity_match_candidates WHERE state = ? AND left_kind = ? AND right_kind = ?
+		AND left_id IN (%s)`, func(rows *loggedRows) error {
+		var id int64
+		var edge linkEdge
+		if err := rows.Scan(&id, &edge.a, &edge.b); err != nil {
+			return err
+		}
+		if before[edge.a] == before[edge.b] && !slices.Contains(withdraw[edge], id) {
 			edges = append(edges, edge)
 		}
+		return nil
 	})
 	if err != nil {
 		return nil, err
@@ -198,6 +222,7 @@ func (s *Store) undoBeeperGhostLinksTx(ctx context.Context, tx *loggedTx, result
 	// Count a physical link once even when a merge put several keys on it.
 	// Both resulting components may contain dependent assignments.
 	split := map[int64]bool{}
+	retained := map[int64]bool{}
 	for _, item := range items {
 		reason := item.reason
 		if reason == "redundant" {
@@ -215,13 +240,23 @@ func (s *Store) undoBeeperGhostLinksTx(ctx context.Context, tx *loggedTx, result
 			}
 			reason = "other_evidence"
 		}
+		if reason == "confirmed" || reason == "other_evidence" {
+			retained[ghostComponent(remaining, item.edge.a)] = true
+		}
 		result.keep(reason)
 	}
-	if err := s.releaseGhostMembersTx(ctx, tx, result, remaining, split, dryRun); err != nil || dryRun {
+	if err := s.releaseGhostMembersTx(ctx, tx, result, remaining, split, retained, dryRun); err != nil || dryRun {
 		return err
 	}
-	// Replacing a link owner also advances the revision, even when no link
-	// or membership was removed.
+	if len(split) > 0 {
+		if err := s.cleanupCardDAVParticipantBindingsTx(ctx, tx); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM beeper_ghost_link_members WHERE batch_id=?", result.BatchID); err != nil {
+		return err
+	}
+	// Replacing an owner advances the revision even if the link survives.
 	if linkChanged {
 		result.IdentityRevision, err = s.currentIdentityRevisionTxContext(ctx, tx)
 		if err != nil {
@@ -235,60 +270,10 @@ func (s *Store) undoBeeperGhostLinksTx(ctx context.Context, tx *loggedTx, result
 	return err
 }
 
-// Manual unlink preserves the endpoint's assignment. If no batch link
-// remains on this side of the split, all its assignments are independent.
-func retireUnlinkedGhostMembersTx(ctx context.Context, tx *loggedTx, endpoint int64, component map[int64]struct{}) error {
-	ids := slices.Sorted(maps.Keys(component))
-	var pending bool
-	err := queryInChunksContext(ctx, tx, ids, nil, `SELECT 1 FROM participant_links l
-		JOIN beeper_ghost_link_edges e ON e.candidate_id=l.identity_match_candidate_id
-		WHERE l.participant_a IN (%s) LIMIT 1`, func(*loggedRows) error {
-		pending = true
-		return nil
-	})
-	if err != nil {
-		return err
-	}
-	if pending {
-		ids = []int64{endpoint}
-	}
-	// Retained members no longer inherit CardDAV ownership through the
-	// batch. Leave independent bindings and reassigned participants alone.
-	if err := execInChunksContext(ctx, tx, ids, nil, `UPDATE person_participants SET carddav_owned = FALSE
-		WHERE participant_id IN (%s) AND carddav_owned = TRUE AND auto_link_person_id = person_id`); err != nil {
-		return err
-	}
-	return execInChunksContext(ctx, tx, ids, nil, "UPDATE person_participants SET auto_link_person_id = NULL WHERE participant_id IN (%s)")
-}
-
-// A reviewed rejection that actually splits a link keeps the assignments, as a
-// manual unlink does. Batch undo decides through decideIdentityMatchCandidateTx
-// directly and releases its members itself, so it never reaches this. An
-// accepted match whose link was never applied splits nothing.
-func (s *Store) retireRejectedGhostMembersTx(ctx context.Context, tx *loggedTx, before *IdentityMatchCandidate, state IdentityMatchState) error {
-	if before.State != IdentityMatchStateAccepted || before.ApplicationPending || state != IdentityMatchStateRejected ||
-		before.LeftKind != IdentityMatchParticipant || before.RightKind != IdentityMatchParticipant {
-		return nil
-	}
-	edges, err := s.loadComponentEdgesTxContext(ctx, tx, before.LeftID, before.RightID)
-	if err != nil {
-		return err
-	}
-	left := componentOf(before.LeftID, edges)
-	if _, joined := left[before.RightID]; joined {
-		return nil
-	}
-	if err := retireUnlinkedGhostMembersTx(ctx, tx, before.LeftID, left); err != nil {
-		return err
-	}
-	return retireUnlinkedGhostMembersTx(ctx, tx, before.RightID, componentOf(before.RightID, edges))
-}
-
-func (s *Store) releaseGhostMembersTx(ctx context.Context, tx *loggedTx, result *BeeperGhostLinkResult, remaining map[int64]int64, split map[int64]bool, dryRun bool) error {
+func (s *Store) releaseGhostMembersTx(ctx context.Context, tx *loggedTx, result *BeeperGhostLinkResult, remaining map[int64]int64, split, retained map[int64]bool, dryRun bool) error {
 	if len(split) == 0 {
 		return nil
 	}
-	// Include singleton roots as well as participants still linked after undo.
 	affected := maps.Clone(split)
 	for id, root := range remaining {
 		if split[root] {
@@ -296,125 +281,45 @@ func (s *Store) releaseGhostMembersTx(ctx context.Context, tx *loggedTx, result 
 		}
 	}
 	people := cardDAVPersonSet{}
-	anchored := map[int64]bool{}
-	pending := map[int64]bool{}
-	groups := map[int64][]int64{}
-	dependents := map[int64]cardDAVParticipantBinding{}
+	var remove []cardDAVParticipantBinding
 	err := queryInChunksContext(ctx, tx, slices.Sorted(maps.Keys(affected)), []any{result.BatchID},
-		`SELECT member.id,COALESCE(p.person_id,0),COALESCE(p.auto_link_person_id=p.person_id,FALSE),COALESCE(p.carddav_owned,FALSE),
-			EXISTS (SELECT 1 FROM participant_links l JOIN beeper_ghost_link_edges e ON e.candidate_id=l.identity_match_candidate_id
-				WHERE l.participant_a=member.id AND e.batch_id<>?)
-			FROM participants member
-			LEFT JOIN person_participants p ON p.participant_id=member.id
-			WHERE member.id IN (%s) ORDER BY member.id`, func(rows *loggedRows) error {
-			var binding cardDAVParticipantBinding
-			var live bool
-			if err := rows.Scan(&binding.participantID, &binding.personID, &binding.dependent, &binding.owned, &live); err != nil {
+		`SELECT p.person_id,p.participant_id,m.batch_id IS NOT NULL FROM person_participants p
+		LEFT JOIN beeper_ghost_link_members m ON m.participant_id=p.participant_id AND m.person_id=p.person_id AND m.batch_id=?
+		WHERE p.participant_id IN (%s)`, func(rows *loggedRows) error {
+			var b cardDAVParticipantBinding
+			var added bool
+			if err := rows.Scan(&b.personID, &b.participantID, &added); err != nil {
 				return err
 			}
-			id, person := binding.participantID, binding.personID
-			root := ghostComponent(remaining, id)
-			pending[root] = pending[root] || live
-			// Even an unassigned peer can supply the group's exact card match.
-			groups[root] = append(groups[root], id)
-			if person == 0 {
-				return nil
-			}
-			people[person] = struct{}{}
-			anchored[root] = anchored[root] || (!binding.dependent && !binding.owned)
-			if binding.dependent {
-				dependents[id] = binding
+			people[b.personID] = struct{}{}
+			if added && !retained[ghostComponent(remaining, b.participantID)] {
+				remove = append(remove, b)
 			}
 			return nil
 		})
 	if err != nil {
 		return err
 	}
-	// Only groups with existing assignments and no manual anchor need review.
-	released := map[int64][]int64{}
-	for root, group := range groups {
-		if hasAnchor, assigned := anchored[root]; !assigned || hasAnchor {
-			continue
-		}
-		for _, id := range group {
-			released[id] = group
-		}
-	}
-	plan, err := s.planCardDAVParticipantBindingsTx(ctx, tx, false, false, released)
-	if err != nil {
-		return err
-	}
-	// A card may have moved to the other side of the split. Only CardDAV
-	// can withdraw an existing automatic binding outside the batch ledger.
-	removed := map[int64]bool{}
-	for _, binding := range plan.remove {
-		removed[binding.participantID] = true
-		if _, tracked := dependents[binding.participantID]; !tracked {
-			dependents[binding.participantID] = binding
-		}
-	}
-	// Undo may change ownership of an existing binding, never move it to
-	// another person or run a general reconciliation.
-	supported := map[int64]bool{}
-	for _, binding := range plan.add {
-		if dependents[binding.participantID].personID == binding.personID {
-			supported[binding.participantID] = true
-		}
-	}
-	for id, binding := range dependents {
-		// Unreadable evidence can retain an owned binding without a new claim.
-		if binding.owned {
-			supported[id] = !removed[id]
-		}
-		if released[id] != nil && !supported[id] {
-			result.Memberships++
-		}
-	}
+	result.Memberships = len(remove)
 	if dryRun {
 		return nil
 	}
 	changed := cardDAVPersonSet{}
-	for _, id := range slices.Sorted(maps.Keys(dependents)) {
-		binding := dependents[id]
-		root := ghostComponent(remaining, id)
-		// An anchor or exact card may support just one peer after a later split.
-		if binding.dependent && !pending[root] && (anchored[root] || supported[id]) {
-			if _, err := tx.ExecContext(ctx, "UPDATE person_participants SET auto_link_person_id=NULL WHERE participant_id=?", id); err != nil {
-				return err
-			}
+	for _, b := range remove {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM person_participants WHERE participant_id=? AND person_id=?", b.participantID, b.personID); err != nil {
+			return err
 		}
-		if anchored[root] {
-			continue
-		}
-		if supported[id] {
-			if !binding.owned {
-				if _, err := tx.ExecContext(ctx, "UPDATE person_participants SET carddav_owned=TRUE WHERE participant_id=? AND person_id=?", id, binding.personID); err != nil {
-					return err
-				}
-			}
-		} else {
-			if _, err := tx.ExecContext(ctx, "DELETE FROM person_participants WHERE participant_id=? AND person_id=?", id, binding.personID); err != nil {
-				return err
-			}
-			changed[binding.personID] = struct{}{}
-		}
-		if !binding.dependent {
-			continue
-		}
-		// The batch extended the active merge lineage when it bound this
-		// previously unbound participant. Preserve completed splits.
+		changed[b.personID] = struct{}{}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM person_merge_participants
 			WHERE participant_id=? AND split_id IS NULL AND merge_id IN (
 				SELECT id FROM person_merges WHERE current_person_id=?
-			)`, id, binding.personID); err != nil {
+			)`, b.participantID, b.personID); err != nil {
 			return err
 		}
 	}
 	if err := s.finishParticipantBindingChangesTx(ctx, tx, changed); err != nil {
 		return err
 	}
-	// A split changes identity scope even if promotion or a retained card
-	// preserved every membership. Binding changes already invalidated enrichment.
 	scope := slices.Sorted(maps.Keys(people))
 	for person := range changed {
 		delete(people, person)

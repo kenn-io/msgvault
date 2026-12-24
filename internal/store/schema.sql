@@ -404,10 +404,6 @@ CREATE TABLE IF NOT EXISTS person_participants (
     person_id      INTEGER NOT NULL REFERENCES persons(id) ON DELETE CASCADE,
     participant_id INTEGER NOT NULL REFERENCES participants(id) ON DELETE CASCADE,
     carddav_owned BOOLEAN NOT NULL DEFAULT FALSE,
-    -- Person a reviewed Beeper link batch first bound this participant to.
-    -- The binding depends on the batch while this still equals person_id; a
-    -- person merge leaves it behind, so undo never follows a merged person.
-    auto_link_person_id INTEGER,
     PRIMARY KEY (person_id, participant_id),
     UNIQUE(participant_id)
 );
@@ -2004,6 +2000,11 @@ CREATE TABLE IF NOT EXISTS visual_publications (
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (generation_id, message_id, blob_hash, media_input_key)
 );
+-- Vector cleanup and publication look rows up by token.
+CREATE INDEX IF NOT EXISTS idx_visual_publications_current_token
+    ON visual_publications(current_vector_token) WHERE current_vector_token IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_visual_publications_pending_token
+    ON visual_publications(pending_vector_token) WHERE pending_vector_token IS NOT NULL;
 
 -- Backend vector tokens the archive no longer references but whose backend
 -- rows still need deleting. Every statement that drops a token from
@@ -2148,6 +2149,9 @@ CREATE TABLE IF NOT EXISTS imap_message_memberships (
 
 CREATE INDEX IF NOT EXISTS idx_imap_message_memberships_source_message
     ON imap_message_memberships(source_id, message_id);
+-- Deleting a message cascades here by message_id alone.
+CREATE INDEX IF NOT EXISTS idx_imap_message_memberships_message
+    ON imap_message_memberships(message_id);
 
 -- Managed outbound drafts retain the exact APPEND receipt and any interrupted
 -- replacement bytes. The receipt is the mutation authority; mailbox sync only
@@ -2377,6 +2381,7 @@ CREATE INDEX IF NOT EXISTS idx_message_recipients_participant ON message_recipie
 
 -- Reactions
 CREATE INDEX IF NOT EXISTS idx_reactions_message ON reactions(message_id);
+CREATE INDEX IF NOT EXISTS idx_reactions_participant ON reactions(participant_id);
 
 -- Attachments
 CREATE INDEX IF NOT EXISTS idx_attachments_message ON attachments(message_id);
@@ -3493,6 +3498,14 @@ CREATE TABLE IF NOT EXISTS beeper_ghost_link_edges (
     PRIMARY KEY (candidate_id, batch_id)
 );
 CREATE INDEX IF NOT EXISTS idx_beeper_ghost_link_edges_batch ON beeper_ghost_link_edges(batch_id);
+
+CREATE TABLE IF NOT EXISTS beeper_ghost_link_members (
+    batch_id INTEGER NOT NULL REFERENCES beeper_ghost_link_batches(id) ON DELETE CASCADE,
+    person_id INTEGER NOT NULL REFERENCES persons(id) ON DELETE CASCADE,
+    participant_id INTEGER NOT NULL REFERENCES person_participants(participant_id) ON DELETE CASCADE,
+    PRIMARY KEY (participant_id, batch_id)
+);
+CREATE INDEX IF NOT EXISTS idx_beeper_ghost_link_members_batch ON beeper_ghost_link_members(batch_id);
 
 -- Scoring stores only a fingerprint and redacted outcome. The work row is a
 -- mutable lease/retry slot; the journal itself is append-only.

@@ -189,6 +189,9 @@ func initArchive(ctx context.Context, st *store.Store) error {
 	if _, err := st.ExpireConversationPolicy(ctx, now); err != nil {
 		return fmt.Errorf("expire conversation policy: %w", err)
 	}
+	if _, err := st.ReconfigureConversationPolicy(ctx, now); err != nil {
+		return fmt.Errorf("reconfigure conversation policy: %w", err)
+	}
 	return nil
 }
 

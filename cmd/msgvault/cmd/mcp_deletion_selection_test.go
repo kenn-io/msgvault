@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"go.kenn.io/msgvault/internal/cachebuild"
+
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -94,7 +96,7 @@ func TestMCPStageDeletionSelectionConfirmsReviewedSelection(t *testing.T) {
 	addMessage("second", "synthetic preview")
 	_, err = st.BackfillFTSContext(t.Context(), nil)
 	require.NoError(t, err)
-	_, err = buildCache(t.Context(), dbPath, analytics, false)
+	_, err = cachebuild.Build(t.Context(), dbPath, analytics, false)
 	require.NoError(t, err)
 	engine, err := query.NewDuckDBEngine(t.Context(), analytics, "", st.DB())
 	require.NoError(t, err)
@@ -184,7 +186,7 @@ func TestMCPStageDeletionSelectionConfirmsReviewedSelection(t *testing.T) {
 
 	// A selection explored before the archive changed is refused unchanged.
 	addMessage("third", "synthetic preview")
-	_, err = buildCache(t.Context(), dbPath, analytics, false)
+	_, err = cachebuild.Build(t.Context(), dbPath, analytics, false)
 	require.NoError(t, err)
 	failure := loopToolFailure(t, call(session, "stage_deletion", map[string]any{"selection": selection}))
 	assert.Equal(t, map[string]any{"error": "archive_revision_changed", "operation_may_have_completed": false}, failure)

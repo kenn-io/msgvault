@@ -132,7 +132,7 @@ func TestDuckDBEngine_LiveSQLWhenCacheUnavailable(t *testing.T) {
 	engines := make(map[bool]*DuckDBEngine)
 	for _, enabled := range []bool{false, true} {
 		engine, err := NewDuckDBEngine(t.Context(), analyticsDir, "", db.DB, DuckDBOptions{
-			DisableSQLiteScanner: true, LiveSQLWhenCacheUnavailable: enabled,
+			LiveSQLWhenCacheUnavailable: enabled,
 		})
 		requirements.NoError(err)
 		t.Cleanup(func() { requirements.NoError(engine.Close()) })
@@ -448,7 +448,7 @@ func TestStableOptionalColumnsRetriesWhenFingerprintChanges(t *testing.T) {
 
 func bobExchangeFixture(t *testing.T) (*TestDataBuilder, int64) {
 	t.Helper()
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	sourceID := b.AddSource("me@example.test")
 	me := b.AddParticipant("me@example.test", "example.test", "Me")
 	bob := b.AddParticipant("bob@example.com", "example.com", "Bob")

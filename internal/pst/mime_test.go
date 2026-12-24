@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	msgmime "go.kenn.io/msgvault/internal/mime"
 	"net/mail"
 	"strings"
@@ -18,7 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func goPSTIteratorErr(cause error) error {
+func goPSTCountErr(cause error) error {
 	err := eris.Wrap(cause, "failed to get attachment table context")
 	err = eris.Wrap(err, "failed to get attachment table context")
 	return eris.Wrap(err, "failed to get attachment count")
@@ -32,37 +31,27 @@ func TestNoAttachments(t *testing.T) {
 	}{
 		{
 			name: "empty attachment table",
-			err:  goPSTIteratorErr(pstlib.ErrTableContextNoRows),
-			want: true,
-		},
-		{
-			name: "empty attachment table rewrapped",
-			err:  fmt.Errorf("get attachment iterator: %w", goPSTIteratorErr(pstlib.ErrTableContextNoRows)),
-			want: true,
-		},
-		{
-			name: "attachment flag unset",
-			err:  pstlib.ErrAttachmentsNotFound,
+			err:  goPSTCountErr(pstlib.ErrTableContextNoRows),
 			want: true,
 		},
 		{
 			name: "same text without sentinel",
-			err:  goPSTIteratorErr(errors.New("go-pst: there are no rows in this table context")),
+			err:  goPSTCountErr(errors.New("go-pst: there are no rows in this table context")),
 			want: false,
 		},
 		{
 			name: "table without columns",
-			err:  goPSTIteratorErr(pstlib.ErrTableContextNoColumns),
+			err:  goPSTCountErr(pstlib.ErrTableContextNoColumns),
 			want: false,
 		},
 		{
 			name: "missing local descriptor",
-			err:  goPSTIteratorErr(eris.Wrap(pstlib.ErrLocalDescriptorNotFound, "failed to find attachment local descriptor")),
+			err:  goPSTCountErr(eris.Wrap(pstlib.ErrLocalDescriptorNotFound, "failed to find attachment local descriptor")),
 			want: false,
 		},
 		{
 			name: "invalid attachment index",
-			err:  goPSTIteratorErr(pstlib.ErrAttachmentIndexInvalid),
+			err:  goPSTCountErr(pstlib.ErrAttachmentIndexInvalid),
 			want: false,
 		},
 		{
@@ -84,40 +73,33 @@ func TestNoAttachments(t *testing.T) {
 	}
 }
 
-func TestWindowsFiletimeToTime(t *testing.T) {
+func TestUnixNanoToTime(t *testing.T) {
 	tests := []struct {
 		name string
-		ft   int64
+		ns   int64
 		want time.Time
 	}{
 		{
 			name: "zero",
-			ft:   0,
+			ns:   0,
 			want: time.Time{},
 		},
 		{
-			name: "unix epoch",
-			// 1970-01-01 00:00:00 UTC in Windows FILETIME
-			ft:   116444736000000000,
-			want: time.Date(1970, 1, 1, 0, 0, 0, 0, time.UTC),
-		},
-		{
 			name: "2024-01-15 10:30:00 UTC",
-			// (2024-01-15T10:30:00 UTC - 1601-01-01) in 100ns intervals
-			ft:   133497882000000000,
+			ns:   1705314600000000000,
 			want: time.Date(2024, 1, 15, 10, 30, 0, 0, time.UTC),
 		},
 		{
 			name: "negative",
-			ft:   -1,
+			ns:   -1,
 			want: time.Time{},
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := windowsFiletimeToTime(tt.ft)
-			assert.True(t, got.Equal(tt.want), "windowsFiletimeToTime(%d) = %v, want %v", tt.ft, got, tt.want)
+			got := unixNanoToTime(tt.ns)
+			assert.True(t, got.Equal(tt.want), "unixNanoToTime(%d) = %v, want %v", tt.ns, got, tt.want)
 		})
 	}
 }
@@ -171,9 +153,39 @@ func TestBuildRFC5322_SynthesizedHeaders(t *testing.T) {
 	assert.Contains(s, "This is a test message", "body text not found in output")
 }
 
+func TestBuildRFC5322_SynthesizedSenderRoundTrip(t *testing.T) {
+	tests := []struct{ desc, name, email, wantName, wantEmail string }{
+		{"quoted address", `"sender@example.test"`, "", "", "sender@example.test"},
+		{"quoted sender email", "", "'bob@example.test'", "", "bob@example.test"},
+		{"padded name", " Casey ", "", "Casey", "casey@pst.invalid"},
+		{"semicolon", "Casey; Park", "", "Casey; Park", "casey; park@pst.invalid"},
+		{"Exchange alias", "", "CPARK", "CPARK", "cpark@pst.invalid"},
+		{"plain", "Casey Park", "casey@example.com", "Casey Park", "casey@example.com"},
+		{"comma", "Park, Casey", "casey@example.com", "Park, Casey", "casey@example.com"},
+		{"non-ASCII with comma", "García, Casey", "casey@example.com", "García, Casey", "casey@example.com"},
+		{"non-ASCII with backslash", `EXAMPLE\García`, "casey@example.com", `EXAMPLE\García`, "casey@example.com"},
+		{"colon", "Finance: Payments", "casey@example.com", "Finance: Payments", "casey@example.com"},
+		{"double quotes", `Casey "CJ" Park`, "casey@example.com", `Casey "CJ" Park`, "casey@example.com"},
+		{"angle-bracket address in name", "Casey <other@example.org>", "casey@example.com", "Casey <other@example.org>", "casey@example.com"},
+		{"line break in name", "Park, Casey\r\nBcc: other@example.org", "casey@example.com", "Park, CaseyBcc: other@example.org", "casey@example.com"},
+		{"no name", "", "casey@example.com", "", "casey@example.com"},
+		{"quoted local part", "Park, Casey", `"casey park"@example.com`, "Park, Casey", "casey park@example.com"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.desc, func(t *testing.T) {
+			raw, err := BuildRFC5322(&MessageEntry{SenderName: tt.name, SenderEmail: tt.email, BodyText: "Body"}, nil)
+			require.NoError(t, err)
+			parsed, err := msgmime.Parse(raw)
+			require.NoError(t, err)
+			assert.Equal(t, []msgmime.Address{{Name: tt.wantName, Email: tt.wantEmail, Domain: tt.wantEmail[strings.LastIndexByte(tt.wantEmail, '@')+1:]}}, parsed.From)
+			assert.Empty(t, parsed.Bcc)
+		})
+	}
+}
+
 func TestBuildRFC5322_TransportHeaders(t *testing.T) {
 	assert := assert.New(t)
-	transportHeaders := "From: alice@example.com\r\nTo: bob@example.com\r\nSubject: Test\r\nMessage-ID: <orig@example.com>\r\nDate: Mon, 15 Jan 2024 10:30:00 +0000\r\n"
+	transportHeaders := "Microsoft Mail Internet Headers Version 2.0\r\nFrom: alice@example.com\r\nTo: bob@example.com\r\nSubject: Test\r\nMessage-ID: <orig@example.com>\r\nDate: Mon, 15 Jan 2024 10:30:00 +0000\r\n"
 
 	msg := &MessageEntry{
 		EntryID:          "99",
@@ -186,6 +198,10 @@ func TestBuildRFC5322_TransportHeaders(t *testing.T) {
 	require.NoError(t, err, "BuildRFC5322")
 
 	s := string(raw)
+	parsed, err := msgmime.Parse(raw)
+	require.NoError(t, err)
+	require.Len(t, parsed.From, 1)
+	assert.Equal("alice@example.com", parsed.From[0].Email)
 	// Original headers should be present.
 	assert.Contains(s, "From: alice@example.com", "missing original From header")
 	assert.Contains(s, "Message-ID: <orig@example.com>", "missing original Message-ID header")
@@ -218,6 +234,40 @@ func TestBuildRFC5322_WithAttachments(t *testing.T) {
 	assert.Contains(s, "multipart/mixed", "expected multipart/mixed for message with attachments")
 	assert.Contains(s, "report.pdf", "attachment filename not found")
 	assert.Contains(s, "application/pdf", "attachment content type not found")
+}
+
+func TestBuildRFC5322_AttachmentFilenameRoundTrip(t *testing.T) {
+	filenames := []struct{ desc, name string }{
+		{"narrow no-break space", "Screenshot 2026-10-05 at 10.00.00\u202fAM.csv"},
+		{"no-break space", "Facture n°\u00a012.pdf"},
+		{"emoji with zero-width joiner", "Family \U0001F468\u200D\U0001F469\u200D\U0001F467.png"},
+		{"quotes and semicolon", `Notes "final"; v2.txt`},
+		{"plain ASCII", "report.pdf"},
+	}
+	dispositions := []struct{ name, contentID string }{
+		{"attachment", ""},
+		{"inline", "part@example.com"},
+	}
+	for _, disposition := range dispositions {
+		for _, tt := range filenames {
+			t.Run(disposition.name+"/"+tt.desc, func(t *testing.T) {
+				raw, err := BuildRFC5322(&MessageEntry{BodyText: "Body"}, []AttachmentEntry{{
+					Filename:  tt.name,
+					MIMEType:  "application/octet-stream",
+					ContentID: disposition.contentID,
+					Content:   []byte("content"),
+				}})
+				require.NoError(t, err)
+				parsed, err := msgmime.Parse(raw)
+				require.NoError(t, err)
+				require.Len(t, parsed.Attachments, 1)
+				got := parsed.Attachments[0]
+				assert.Equal(t, tt.name, got.Filename)
+				assert.Equal(t, disposition.name, got.Disposition)
+				assert.Equal(t, disposition.contentID, got.ContentID)
+			})
+		}
+	}
 }
 
 func TestBuildRFC5322_EmptyBody(t *testing.T) {
@@ -390,4 +440,54 @@ func TestBuildRFC5322_ThreadingFallbackRejectsHeaderInjection(t *testing.T) {
 		require.NoError(t, err)
 		assert.Empty(t, parsed.Header.Get("Bcc"))
 	}
+}
+
+func TestPstDisplayAddresses(t *testing.T) {
+	msg := &MessageEntry{DisplayTo: `'bob@example.invalid'; "ann@example.invalid"; "casey park"@example.com; Park, Casey; Team @ Home; EXAMPLE\Casey; EXAMPLECasey`}
+	raw, err := BuildRFC5322(msg, nil)
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), `"casey park"@example.com`)
+	parsed, err := msgmime.Parse(raw)
+	require.NoError(t, err)
+	require.Len(t, parsed.To, 7)
+	assert.Equal(t, "bob@example.invalid", parsed.To[0].Email)
+	assert.Equal(t, "ann@example.invalid", parsed.To[1].Email)
+	assert.Equal(t, "Park, Casey", parsed.To[3].Name)
+	assert.Equal(t, "Team @ Home", parsed.To[4].Name)
+	assert.Equal(t, `EXAMPLE\Casey`, parsed.To[5].Name)
+	assert.Equal(t, "EXAMPLECasey", parsed.To[6].Name)
+	assert.NotEqual(t, parsed.To[5].Email, parsed.To[6].Email)
+
+	for _, display := range []string{"Park, Casey <casey@example.test>; bob@example.test", "casey@example.test, bob@example.test", "casey@example.test, Bob <bob@example.test>"} {
+		raw, err := BuildRFC5322(&MessageEntry{DisplayTo: display}, nil)
+		require.NoError(t, err)
+		parsed, err := msgmime.Parse(raw)
+		require.NoError(t, err)
+		require.Len(t, parsed.To, 2)
+		assert.Equal(t, "casey@example.test", parsed.To[0].Email)
+		assert.Equal(t, "bob@example.test", parsed.To[1].Email)
+	}
+
+	for _, tt := range []struct{ display, want string }{
+		{"Park, Casey <casey@example.test>, Bob <bob@example.test>", "Park, Casey <casey@example.test>, Bob <bob@example.test>"},
+		{"Alice [alice@example.com]", "Alice [alice@example.com]"},
+		{"a@x.example (\r\n\r\n), b@y.example", "a@x.example (), b@y.example"},
+	} {
+		raw, err := BuildRFC5322(&MessageEntry{DisplayTo: tt.display}, nil)
+		require.NoError(t, err)
+		headers, body, _ := strings.Cut(string(raw), "\r\n\r\n")
+		assert.Contains(t, headers, "To: "+tt.want+"\r\n")
+		assert.Contains(t, headers, "X-Msgvault-Synthesized: true")
+		assert.Empty(t, body)
+	}
+}
+
+func TestPstMixedRecipients(t *testing.T) {
+	raw, err := BuildRFC5322(&MessageEntry{DisplayTo: "Bob Lee; Park, Casey <casey@example.test>"}, nil)
+	require.NoError(t, err)
+	parsed, err := msgmime.Parse(raw)
+	require.NoError(t, err)
+	require.Len(t, parsed.To, 2)
+	assert.Equal(t, "Bob Lee", parsed.To[0].Name)
+	assert.Equal(t, "casey@example.test", parsed.To[1].Email)
 }

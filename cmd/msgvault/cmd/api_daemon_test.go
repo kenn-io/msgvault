@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"log/slog"
 	"net/http/httptest"
 	"testing"
 
@@ -23,16 +22,21 @@ func startStoreAPIDaemon(
 		HomeDir: dataDir,
 		Data:    config.DataConfig{DataDir: dataDir},
 	}
+	writeStatsHTTPDaemonRuntime(t, dataDir, newStoreAPIDaemon(t, apiCfg, st, engine))
+}
+
+func newStoreAPIDaemon(t *testing.T, cfg *config.Config, st *store.Store, engine query.Engine) *httptest.Server {
+	t.Helper()
 	srv := api.NewServerWithOptions(api.ServerOptions{
-		Config:        apiCfg,
+		Config:        cfg,
 		Store:         st,
 		Engine:        engine,
-		Logger:        slog.New(slog.DiscardHandler),
+		Logger:        testDiscardLogger(),
 		DaemonVersion: Version,
 	})
 	httpSrv := httptest.NewServer(srv.Router())
 	t.Cleanup(httpSrv.Close)
-	writeStatsHTTPDaemonRuntime(t, dataDir, httpSrv)
+	return httpSrv
 }
 
 func startStoreQueryAPIDaemon(t *testing.T, dataDir string, st *store.Store) {

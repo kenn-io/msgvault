@@ -1706,8 +1706,8 @@ func TestEmbeddingServerPlansEachLane(t *testing.T) {
 		{name: "unreadable manifest keeps photos", config: serverSetupOllamaText + serverSetupVoyagePhotos,
 			model: "gemini-embedding-2", dimensions: 1024,
 			wantText: planActionEnable, wantVisual: planActionKeep, reason: "capabilities.json", doc: setupGeminiDocPrefix, query: setupGeminiQueryPrefix},
-		{name: "Nemotron uses search prefixes", config: serverSetupOllamaText, model: embedlocal.Nemotron35Embed8BModel, dimensions: 4096,
-			wantText: planActionEnable, wantVisual: planActionKeep, reason: "photos stay on builtin", doc: "passage: ", query: "query: "},
+		{name: "Nemotron uses search prefixes", config: serverSetupOllamaText + serverSetupVoyagePhotos, model: embedlocal.Nemotron35Embed8BModel, dimensions: 4096,
+			wantText: planActionEnable, doc: "passage: ", query: "query: "},
 		{name: "other models get no prefixes", config: serverSetupOllamaText, model: "custom-text", dimensions: 512,
 			wantText: planActionEnable, wantVisual: planActionKeep, reason: "photos stay on builtin"},
 		{name: "Voyage contextual text stays", config: `[vector]
@@ -1726,7 +1726,29 @@ dimension = 1024
 			if tc.manifest != nil {
 				f.writeVisualManifest(t, filepath.Join(f.dir, "capabilities.json"), tc.manifest...)
 			}
-			plan := planSetupProviders(f.load(t), setupDetection{}, serverSetupOptions(tc.model, tc.dimensions), time.Now())
+			loaded := f.load(t)
+			plan := planSetupProviders(loaded, setupDetection{}, serverSetupOptions(tc.model, tc.dimensions), time.Now())
+			if tc.model == embedlocal.Nemotron35Embed8BModel {
+				require.Len(t, plan.Lanes, 1)
+				text := plan.Lanes[0]
+				assert.Equal(t, planActionEnable, text.Action, text.Reason)
+				assert.Empty(t, text.edits)
+				values := serverRecipeEdit(nemotronRecipe(loaded.Vector.Embeddings, plan.server)).Values
+				assert.Equal(t, "kit", values["api_format"])
+				assert.Equal(t, tc.model, values["model"])
+				assert.Equal(t, tc.dimensions, values["dimension"])
+				assert.Equal(t, tc.doc, values["document_prefix"])
+				assert.Equal(t, tc.query, values["query_prefix"])
+				snapshot, err := config.ReadConfigFile(loaded.ConfigFilePath())
+				require.NoError(t, err)
+				candidate, err := config.PreviewConfigTableEdits(snapshot, []config.TableEdit{serverRecipeEdit(nemotronRecipe(loaded.Vector.Embeddings, plan.server))})
+				require.NoError(t, err)
+				next, err := loaded.ReloadConfigFile(candidate)
+				require.NoError(t, err)
+				assert.Equal(t, loaded.Vector.Multimodal, next.Vector.Multimodal)
+				return
+			}
+			require.GreaterOrEqual(t, len(plan.Lanes), 3)
 			text, visualLane := plan.Lanes[0], plan.Lanes[2]
 			assert.Equal(t, tc.wantText, text.Action, text.Reason)
 			assert.Equal(t, tc.wantVisual, visualLane.Action, visualLane.Reason)
@@ -2212,6 +2234,16 @@ func TestPlanTextSearchKeepsChosenBuiltinRecipe(t *testing.T) {
 			assert.Equal(t, before.QueryPrefix, values["query_prefix"])
 			assert.Equal(t, before.MaxInputChars, values["max_input_chars"])
 			assert.Equal(t, "msgvault embeddings build --yes", lane.next[0], "no --full-rebuild")
+		})
+	}
+}
+
+func TestVoyageDisclosureListsAttachmentsOnlyWhenVoyageIndexesThem(t *testing.T) {
+	for provider, sends := range map[string]bool{"voyage": true, "builtin": false} {
+		t.Run(provider, func(t *testing.T) {
+			plan := &setupProvidersPlan{Lanes: []setupLanePlan{{Lane: laneVisualSearch, Action: planActionKeep, Provider: provider}}}
+
+			assert.Equal(t, sends, strings.Contains(gateDisclosure(gateVoyage, plan), "attachment bytes"))
 		})
 	}
 }

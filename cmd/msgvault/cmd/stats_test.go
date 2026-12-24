@@ -217,6 +217,10 @@ func statsHTTPDaemon(t *testing.T) (*httptest.Server, *atomic.Int32) {
 		}
 		statsRequests.Add(1)
 		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Query().Get("source_id") == "42" {
+			_, _ = w.Write([]byte(`{"stats":{"total_messages":7},"scope_label":"alice@example.com","scope_source_count":1}`))
+			return
+		}
 		if r.URL.Query().Get("collection") == "Important" {
 			_, _ = w.Write([]byte(`{
 				"stats": {
@@ -309,4 +313,22 @@ func TestPrintStats_ThousandsGroupingUniform(t *testing.T) {
 	assert.Contains(got, "Accounts:    12,345", "accounts grouped")
 	assert.NotContains(got, "561070", "no bare thread count")
 	assert.NotContains(got, "202662", "no bare attachment count")
+}
+
+func TestStatsCommand_SourceID(t *testing.T) {
+	server, _ := statsHTTPDaemon(t)
+	dataDir := t.TempDir()
+	writeStatsHTTPDaemonRuntime(t, dataDir, server)
+	cfg := &config.Config{HomeDir: dataDir, Data: config.DataConfig{DataDir: dataDir}}
+	saved := statsSourceID
+	defer func() { statsSourceID = saved }()
+	var out bytes.Buffer
+	cmd := &cobra.Command{Use: "stats", RunE: runStats, SilenceUsage: true, SilenceErrors: true}
+	cmd.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{useLocal: true}))
+	cmd.Flags().Int64Var(&statsSourceID, "source-id", 0, "")
+	cmd.SetArgs([]string{"--source-id", "42"})
+	cmd.SetOut(&out)
+	require.NoError(t, cmd.Execute())
+	assert.Contains(t, out.String(), `Stats for account "alice@example.com (source ID 42)":`)
+	assert.Contains(t, out.String(), "Messages:    7")
 }

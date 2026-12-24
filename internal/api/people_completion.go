@@ -38,7 +38,7 @@ type ParticipantCompletionHTTPResponse struct {
 	CacheRevision string                         `json:"cache_revision"`
 }
 
-func (s *Server) registerParticipantCompletionRoute(api huma.API) {
+func registerParticipantCompletionRoute(api huma.API) {
 	op := rawAPIV1Operation(
 		"completeParticipants", http.MethodPost, "/participants/completions",
 		"Complete observed people by typed contact primitives",
@@ -48,7 +48,7 @@ func (s *Server) registerParticipantCompletionRoute(api huma.API) {
 	op.Responses = jsonResponsesFor[ParticipantCompletionHTTPResponse](api)
 	addErrorResponses(api, op.Responses, http.StatusBadRequest,
 		http.StatusInternalServerError, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, op, s.handleCompleteParticipants)
+	registerRawHumaRoute(api, op, withServer((*Server).handleCompleteParticipants))
 }
 
 func (s *Server) handleCompleteParticipants(w http.ResponseWriter, r *http.Request) {

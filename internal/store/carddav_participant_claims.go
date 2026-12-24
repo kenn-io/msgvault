@@ -47,7 +47,7 @@ func cardDAVParticipantAddressValue(kind ContactAddressKind, raw string) (cardDA
 	return cardDAVParticipantAddress{kind, value}, err == nil
 }
 
-func (s *Store) cardDAVParticipantClaimsTx(ctx context.Context, tx *loggedTx, wanted map[cardDAVParticipantAddress]bool) (map[cardDAVParticipantAddress]cardDAVPersonSet, map[cardDAVParticipantAddress]cardDAVPersonSet, map[cardDAVParticipantAddress]cardDAVPersonSet, map[int64]cardDAVUncertainKinds, int, error) {
+func (s *Store) cardDAVParticipantClaimsTx(ctx context.Context, tx *loggedTx) (map[cardDAVParticipantAddress]cardDAVPersonSet, map[cardDAVParticipantAddress]cardDAVPersonSet, map[cardDAVParticipantAddress]cardDAVPersonSet, map[int64]cardDAVUncertainKinds, int, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT resource.person_id, resource.remote_body,
  conflict.id IS NOT NULL,
  CASE WHEN conflict.local_tombstone THEN NULL ELSE conflict.local_body END,
@@ -120,9 +120,6 @@ func (s *Store) cardDAVParticipantClaimsTx(ctx context.Context, tx *loggedTx, wa
 			continue
 		}
 		for key := range addresses {
-			if wanted != nil && !wanted[key] {
-				continue
-			}
 			if claims[key] == nil {
 				claims[key] = cardDAVPersonSet{}
 			}
@@ -196,114 +193,62 @@ func (s *Store) cardDAVIMessageCloudUserSQL() string {
  AND ` + fullIdentifierObservationWhere("pi", "o", s.IsPostgreSQL()) + ` LIMIT 1) END`
 }
 
-func (s *Store) visitCardDAVParticipantAddressesTx(ctx context.Context, tx *loggedTx, fullOnly bool, ids []int64, visit func(int64, cardDAVParticipantAddress)) error {
-	var email, phone, identifier string
-	if fullOnly {
-		email = " AND " + FullParticipantValueWhere("p.id", "'email'", "p.email_address")
-		phone = " AND " + FullParticipantValueWhere("p.id", "'phone'", "p.phone_number")
-		identifier = " AND " + s.fullParticipantIdentifierWhere("pi")
-	}
-	if ids != nil {
-		email += " AND p.id IN (SELECT id FROM selected)"
-		phone += " AND p.id IN (SELECT id FROM selected)"
-		identifier += " AND pi.participant_id IN (SELECT id FROM selected)"
-	}
-	query := `SELECT id, 'email', email_address, NULL FROM participants p WHERE email_address IS NOT NULL` + email + `
- UNION ALL SELECT id, 'phone', phone_number, NULL FROM participants p WHERE phone_number IS NOT NULL` + phone + `
- UNION ALL SELECT pi.participant_id, pi.identifier_type, pi.identifier_value, ` + s.cardDAVIMessageCloudUserSQL() + `
+func (s *Store) cardDAVParticipantMatchesTx(ctx context.Context, tx *loggedTx, claims, conflicted, common map[cardDAVParticipantAddress]cardDAVPersonSet) (map[int64]cardDAVPersonSet, map[int64]cardDAVPersonSet, map[int64]cardDAVPersonSet, map[int64][]int64, map[int64]cardDAVUncertainKinds, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT id, 'email', email_address, NULL FROM participants WHERE email_address IS NOT NULL
+ UNION ALL SELECT id, 'phone', phone_number, NULL FROM participants WHERE phone_number IS NOT NULL
+ UNION ALL SELECT pi.participant_id, pi.identifier_type, pi.identifier_value, `+s.cardDAVIMessageCloudUserSQL()+`
  FROM participant_identifiers pi
  WHERE pi.scope_kind IS NULL AND pi.scope_value IS NULL
- AND pi.identifier_type IN (` + cardDAVParticipantIdentifierTypes + `)` + identifier
+ AND pi.identifier_type IN (`+cardDAVParticipantIdentifierTypes+`)`)
+	if err != nil {
+		return nil, nil, nil, nil, nil, fmt.Errorf("read participant addresses for CardDAV binding: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var candidates, disputedCandidates, commonCandidates []cardDAVAddressMatch
+	participantKinds := map[int64]cardDAVUncertainKinds{}
 	seenBridgePhones := map[cardDAVAddressMatch]struct{}{}
-	scan := func(rows *loggedRows) error {
+	for rows.Next() {
 		var id int64
 		var kind, value string
 		var user *string
 		if err := rows.Scan(&id, &kind, &value, &user); err != nil {
-			return err
+			return nil, nil, nil, nil, nil, err
 		}
 		if user != nil {
 			match := cardDAVIMessageCloudID.FindStringSubmatch(*user)
 			if match == nil {
-				return nil
+				continue
 			}
 			value = match[1]
 		}
 		key, ok := cardDAVParticipantAddressFromIdentifier(kind, value)
 		if !ok {
-			return nil
-		}
-		if user != nil {
-			// Multiple bridge IDs can supply the same phone after a participant merge.
-			phone := cardDAVAddressMatch{id, key}
-			if _, seen := seenBridgePhones[phone]; seen {
-				return nil
-			}
-			seenBridgePhones[phone] = struct{}{}
-		}
-		visit(id, key)
-		return nil
-	}
-	if ids != nil {
-		// The bridge lookup contains LIKE wildcards, which the chunk helper formats.
-		return queryInChunksContext(ctx, tx, ids, nil, "WITH selected AS (SELECT id FROM participants WHERE id IN (%s)) "+
-			strings.ReplaceAll(query, "%", "%%"), scan)
-	}
-	rows, err := tx.QueryContext(ctx, query)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = rows.Close() }()
-	for rows.Next() {
-		if err := scan(rows); err != nil {
-			return err
-		}
-	}
-	return rows.Err()
-}
-
-func (s *Store) cardDAVParticipantMatchesTx(ctx context.Context, tx *loggedTx, claims, conflicted, common map[cardDAVParticipantAddress]cardDAVPersonSet, wanted map[cardDAVParticipantAddress]bool) (map[int64]cardDAVPersonSet, map[int64]cardDAVPersonSet, map[int64]cardDAVPersonSet, map[int64][]int64, map[int64]cardDAVUncertainKinds, error) {
-	// Compare normalized values globally, including aliases and formatted
-	// phones. Only possible holders need the more expensive Full predicates.
-	var ids []int64
-	if wanted != nil {
-		if len(wanted) == 0 {
-			// No address to match; an empty ID list would scan every participant.
-			return nil, nil, nil, nil, nil, nil
-		}
-		holders := cardDAVPersonSet{}
-		err := s.visitCardDAVParticipantAddressesTx(ctx, tx, false, nil, func(id int64, key cardDAVParticipantAddress) {
-			if wanted[key] {
-				holders[id] = struct{}{}
-			}
-		})
-		if err != nil {
-			return nil, nil, nil, nil, nil, err
-		}
-		ids = sortedInt64Set(holders)
-	}
-	var candidates, disputedCandidates, commonCandidates []cardDAVAddressMatch
-	participantKinds := map[int64]cardDAVUncertainKinds{}
-	err := s.visitCardDAVParticipantAddressesTx(ctx, tx, wanted != nil, ids, func(id int64, key cardDAVParticipantAddress) {
-		if wanted != nil && !wanted[key] {
-			return
+			continue
 		}
 		if participantKinds[id] == nil {
 			participantKinds[id] = cardDAVUncertainKinds{}
 		}
 		participantKinds[id][key.kind] = true
+		candidate := cardDAVAddressMatch{id, key}
+		if user != nil {
+			// Multiple bridge IDs can supply the same phone after a participant merge.
+			if _, seen := seenBridgePhones[candidate]; seen {
+				continue
+			}
+			seenBridgePhones[candidate] = struct{}{}
+		}
 		if len(claims[key]) > 0 {
-			candidates = append(candidates, cardDAVAddressMatch{id, key})
+			candidates = append(candidates, candidate)
 		}
 		if len(conflicted[key]) > 0 {
-			disputedCandidates = append(disputedCandidates, cardDAVAddressMatch{id, key})
+			disputedCandidates = append(disputedCandidates, candidate)
 		}
 		if len(common[key]) > 0 {
-			commonCandidates = append(commonCandidates, cardDAVAddressMatch{id, key})
+			commonCandidates = append(commonCandidates, candidate)
 		}
-	})
-	if err != nil {
-		return nil, nil, nil, nil, nil, fmt.Errorf("read participant addresses for CardDAV binding: %w", err)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, nil, nil, nil, err
 	}
 	matched, shadowed := cardDAVMatchCandidates(claims, candidates)
 	disputed, disputedShadowed := cardDAVMatchCandidates(conflicted, disputedCandidates)

@@ -66,7 +66,7 @@ func (imp *Importer) recordMissingMedia(ctx context.Context, messageID int64, co
 
 // Stickers omit msgtype, so downloads use image content while the occurrence keeps its sticker role.
 func mediaContent(evt *event.Event) *event.MessageEventContent {
-	content := evt.Content.AsMessage()
+	content := messageContent(evt)
 	if evt.Type != event.EventSticker {
 		return content
 	}
@@ -147,7 +147,7 @@ func (imp *Importer) discoverLegacyMedia(ctx context.Context, sourceID int64, st
 						continue
 					}
 				}
-				if !parseContent(edit) || !validReplacement(archived, edit) || edit.Content.AsMessage().RelatesTo.GetReplaceID() != archived.ID {
+				if !parseContent(edit) || !validReplacement(archived, edit) || messageContent(edit).RelatesTo.GetReplaceID() != archived.ID {
 					continue
 				}
 				content = mediaContent(edit).NewContent

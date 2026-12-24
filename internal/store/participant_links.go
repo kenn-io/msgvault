@@ -367,7 +367,7 @@ func (s *Store) restoreConfirmedMembershipsTx(ctx context.Context, tx *loggedTx,
 	if err := extendActivePersonMergeLineageTx(ctx, tx, personID, lo, hi, edges, false); err != nil {
 		return false, err
 	}
-	changed, err := s.bindPersonParticipantsOwnedTx(ctx, tx, personID, members, bindingOwnership{})
+	changed, err := s.bindPersonParticipantsOwnedTx(ctx, tx, personID, members, false)
 	if err != nil || !changed {
 		return changed, err
 	}
@@ -544,15 +544,18 @@ func (s *Store) insertParticipantLinkTx(ctx context.Context, tx *loggedTx, lo, h
 		); err != nil {
 			return 0, err
 		}
-		var owned bindingOwnership
-		if !confirmMembership {
-			var err error
-			owned, err = automaticBindingOwnershipTx(ctx, tx, personID, unionMembers)
+		var changed bool
+		var err error
+		if confirmMembership {
+			changed, err = s.bindPersonParticipantsTx(ctx, tx, personID, unionMembers)
+		} else {
+			var owned bool
+			owned, err = cardDAVBindingOwnershipTx(ctx, tx, personID, unionMembers)
 			if err != nil {
 				return 0, err
 			}
+			changed, err = s.bindPersonParticipantsOwnedTx(ctx, tx, personID, unionMembers, owned)
 		}
-		changed, err := s.bindPersonParticipantsOwnedTx(ctx, tx, personID, unionMembers, owned)
 		if err != nil {
 			return 0, err
 		}
@@ -643,6 +646,17 @@ func extendActivePersonMergeLineageTx(
 	slices.Sort(mergeIDs)
 	for _, mergeID := range mergeIDs {
 		mergeLineage := lineage[mergeID]
+		// This merge and later ones added links between two people. Lineage
+		// doesn't pass over those, so each merge stays reversible.
+		localEdges := slices.DeleteFunc(slices.Clone(edges), func(e linkEdge) bool {
+			return slices.ContainsFunc(mergeIDs, func(id int64) bool {
+				a, hasA := lineage[id][e.a]
+				b, hasB := lineage[id][e.b]
+				return id >= mergeID && hasA && hasB && a.origin != b.origin
+			})
+		})
+		left := sortedComponentMembers(lo, localEdges)
+		right := sortedComponentMembers(hi, localEdges)
 		leftState, leftPresent, leftUnambiguous := activePersonMergeComponentState(
 			left, mergeLineage,
 		)
@@ -834,13 +848,6 @@ func (s *Store) rejectAcceptedIdentityMatchesAcrossUnlinkTx(
 	right := componentOf(b, remaining)
 	if _, stillConnected := left[b]; stillConnected {
 		return nil
-	}
-
-	if err := retireUnlinkedGhostMembersTx(context.Background(), tx, a, left); err != nil {
-		return err
-	}
-	if err := retireUnlinkedGhostMembersTx(context.Background(), tx, b, right); err != nil {
-		return err
 	}
 
 	// Scan accepted participant candidates without interpolating the component

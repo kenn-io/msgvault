@@ -652,8 +652,25 @@ func markdownSingleLine(value string) string {
 	return strings.Join(strings.Fields(value), " ")
 }
 
+// markdownCode wraps value in a CommonMark code span that renders value
+// verbatim: the fence is one backtick longer than the longest backtick run in
+// value, and one space of padding on each side survives the parser's stripping.
 func markdownCode(value string) string {
-	return "`" + strings.ReplaceAll(value, "`", "\\`") + "`"
+	longest, run := 0, 0
+	for index := range len(value) {
+		if value[index] == '`' {
+			run++
+			longest = max(longest, run)
+		} else {
+			run = 0
+		}
+	}
+	fence := strings.Repeat("`", longest+1)
+	if strings.HasPrefix(value, "`") || strings.HasSuffix(value, "`") ||
+		(strings.HasPrefix(value, " ") && strings.HasSuffix(value, " ") && strings.Trim(value, " ") != "") {
+		value = " " + value + " "
+	}
+	return fence + value + fence
 }
 
 func formatIDs(ids []int64) string {

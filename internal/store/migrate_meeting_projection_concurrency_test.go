@@ -73,6 +73,9 @@ func (c *meetingProjectionConn) ExecContext(ctx context.Context, query string, a
 	if err == nil && strings.HasPrefix(strings.TrimSpace(query), "INSERT INTO meeting_details") {
 		c.projected = true
 	}
+	if err == nil && strings.EqualFold(strings.TrimSpace(query), "COMMIT") && c.gate.committed != nil {
+		c.gate.committed(c.projected)
+	}
 	return result, err
 }
 func (c *meetingProjectionConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {

@@ -2069,6 +2069,14 @@ type StartMailSignInResponse = []byte
 
 type StartMailSignInErrorResponse = ErrorResponse
 
+type CompleteMailSignInResponse = StatusMessageResponse
+
+type CompleteMailSignInErrorResponse = ErrorResponse
+
+type ReconnectGmailSourceResponse = []byte
+
+type ReconnectGmailSourceErrorResponse = ErrorResponse
+
 type McpEventsSubscribeResponse = MCPEventsSubscribeResult
 
 type McpEventsSubscribeErrorResponse = ErrorResponse
@@ -6416,6 +6424,21 @@ type StartMailSignInResp struct {
 	Body         []byte
 	StatusCode   int
 	JSONDefault  *StartMailSignInErrorResponse
+}
+
+type CompleteMailSignInResp struct {
+	HTTPResponse *http.Response
+	Body         []byte
+	StatusCode   int
+	JSON200      *CompleteMailSignInResponse
+	JSONDefault  *CompleteMailSignInErrorResponse
+}
+
+type ReconnectGmailSourceResp struct {
+	HTTPResponse *http.Response
+	Body         []byte
+	StatusCode   int
+	JSONDefault  *ReconnectGmailSourceErrorResponse
 }
 
 type McpEventsSubscribeResp struct {

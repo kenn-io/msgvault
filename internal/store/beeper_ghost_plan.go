@@ -66,29 +66,29 @@ func (a *ghostAnchor) agrees(provider string) bool {
 // The classified anchor, source reference and provider must still agree.
 // A source merge moves room support but leaves the account in source_ref.
 // Only follow recorded Beeper-to-Beeper merges.
-func readGhostAnchors(ctx context.Context, tx *loggedTx) ([]ghostAnchor, error) {
-	rows, err := tx.QueryContext(ctx, `WITH RECURSIVE accounts(origin,account,source_id) AS (
-		SELECT id,identifier,id FROM sources WHERE source_type='beeper'
+func (s *Store) readGhostAnchors(ctx context.Context, tx *loggedTx) ([]ghostAnchor, error) {
+	_, originMatch := beeperIdentifierOriginSQL("pi", "o", "src", "origin", s.IsPostgreSQL())
+	rows, err := tx.QueryContext(ctx, `WITH RECURSIVE accounts(origin,source_id) AS (
+		SELECT id,id FROM sources WHERE source_type='beeper'
 		UNION
-		SELECT a.origin,a.account,d.id FROM accounts a
+		SELECT a.origin,d.id FROM accounts a
 		JOIN source_settings ss ON ss.source_id=a.source_id
 		JOIN sources d ON d.id=ss.merged_into_source_id AND d.source_type='beeper'
 	)
 	SELECT pi.id,pi.participant_id,pi.identifier_value,COALESCE(cs.slug,''),
-		COALESCE(a.origin,0),COALESCE(a.account,''),COALESCE(o.source_ref,''),COALESCE(o.provider_user_id,''),
+		COALESCE(origin.id,0),COALESCE(o.provider_user_id,''),
 		CASE WHEN cs.slug='signal' AND o.address_kind='username'
 		 AND o.service_id IS NULL AND o.scope_kind IS NULL AND o.scope_value IS NULL
 		 AND COALESCE(o.provider_user_id,'')<>'' THEN true
-		 WHEN o.service_id=pi.service_id
-		 AND (o.scope_kind=pi.scope_kind OR (o.scope_kind IS NULL AND pi.scope_kind IS NULL))
-		 AND (o.scope_value=pi.scope_value OR (o.scope_value IS NULL AND pi.scope_value IS NULL))
-		 THEN true ELSE false END
+		 WHEN `+identifierClassificationWhere("pi", "o", s.IsPostgreSQL())+` THEN true ELSE false END
 	FROM participant_identifiers pi
 	LEFT JOIN communication_services cs ON cs.id=pi.service_id
 	LEFT JOIN participant_contact_observations o ON o.participant_id=pi.participant_id
 	 AND o.active_until IS NULL AND o.superseded_at IS NULL AND o.source='archive_observation'
 	 AND `+FullObservationWhere("o")+`
+	LEFT JOIN sources src ON src.id=o.source_id
 	LEFT JOIN accounts a ON a.source_id=o.source_id
+	LEFT JOIN sources origin ON origin.id=a.origin AND `+originMatch+`
 	WHERE pi.identifier_type='beeper' ORDER BY pi.id,a.origin`)
 	if err != nil {
 		return nil, err
@@ -98,9 +98,9 @@ func readGhostAnchors(ctx context.Context, tx *loggedTx) ([]ghostAnchor, error) 
 	var last int64
 	for rows.Next() {
 		var row, pid, source int64
-		var value, service, account, ref, provider string
+		var value, service, provider string
 		var classified bool
-		if err := rows.Scan(&row, &pid, &value, &service, &source, &account, &ref, &provider, &classified); err != nil {
+		if err := rows.Scan(&row, &pid, &value, &service, &source, &provider, &classified); err != nil {
 			return nil, err
 		}
 		if len(anchors) == 0 || last != row {
@@ -110,7 +110,7 @@ func readGhostAnchors(ctx context.Context, tx *loggedTx) ([]ghostAnchor, error) 
 			anchors = append(anchors, ghostAnchor{participant: pid, account: origin, user: user, service: service, network: network, native: native})
 		}
 		a := &anchors[len(anchors)-1]
-		if source == 0 || account != a.account || ref != beeperidentity.ObservationSourceRef(account, a.user) {
+		if source == 0 {
 			continue
 		}
 		if classified && !slices.Contains(a.sources, source) {
@@ -145,23 +145,6 @@ func (r *BeeperGhostLinkResult) keep(reason string) {
 	if reason != "already_gone" {
 		r.Kept++
 	}
-}
-
-func ghostBindings(ctx context.Context, tx *loggedTx) (map[int64]int64, error) {
-	rows, err := tx.QueryContext(ctx, "SELECT participant_id,person_id FROM person_participants")
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
-	bindings := map[int64]int64{}
-	for rows.Next() {
-		var id, person int64
-		if err := rows.Scan(&id, &person); err != nil {
-			return nil, err
-		}
-		bindings[id] = person
-	}
-	return bindings, rows.Err()
 }
 
 func ghostComponent(components map[int64]int64, id int64) int64 {
@@ -217,7 +200,7 @@ func readGhostDecisions(ctx context.Context, tx *loggedTx, components map[int64]
 }
 
 func (s *Store) planBeeperGhostLinksTx(ctx context.Context, tx *loggedTx, result *BeeperGhostLinkResult) ([]ghostLink, error) {
-	anchors, err := readGhostAnchors(ctx, tx)
+	anchors, err := s.readGhostAnchors(ctx, tx)
 	if err != nil {
 		return nil, err
 	}
@@ -227,10 +210,6 @@ func (s *Store) planBeeperGhostLinksTx(ctx context.Context, tx *loggedTx, result
 	}
 	adj := buildAdjacency(edges)
 	components := clustersFromAdjacency(adj)
-	bindings, err := ghostBindings(ctx, tx)
-	if err != nil {
-		return nil, err
-	}
 	decisions, err := readGhostDecisions(ctx, tx, components)
 	if err != nil {
 		return nil, err
@@ -261,6 +240,33 @@ func (s *Store) planBeeperGhostLinksTx(ctx context.Context, tx *loggedTx, result
 			groups[key] = map[int64][]int64{}
 		}
 		groups[key][a.participant] = append(groups[key][a.participant], a.sources...)
+	}
+
+	needed := map[int64]bool{}
+	for _, group := range groups {
+		if len(group) < 2 {
+			continue
+		}
+		for id := range group {
+			if !needed[id] {
+				for member := range componentOfAdj(id, adj) {
+					needed[member] = true
+				}
+			}
+		}
+	}
+	bindings := map[int64]int64{}
+	err = queryInChunksContext(ctx, tx, slices.Sorted(maps.Keys(needed)), nil,
+		"SELECT participant_id,person_id FROM person_participants WHERE participant_id IN (%s)", func(rows *loggedRows) error {
+			var id, person int64
+			if err := rows.Scan(&id, &person); err != nil {
+				return err
+			}
+			bindings[id] = person
+			return nil
+		})
+	if err != nil {
+		return nil, err
 	}
 
 	// One component may participate in exact matches on two networks.

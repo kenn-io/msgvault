@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -74,4 +75,21 @@ func TestPrepareIMAPDraftAttachmentWritesKeepsOccurrences(t *testing.T) {
 	assertions.NotEqual(writes[0].SourcePartKey, writes[1].SourcePartKey)
 	assertions.Equal(hash, writes[0].ContentHash)
 	assertions.Equal(hash, writes[1].ContentHash)
+}
+
+func TestDraftRequiredFlagGroups(t *testing.T) {
+	for _, tc := range []struct {
+		cmd  *cobra.Command
+		args []string
+		want string
+	}{
+		{newDraftComposeCommand(), []string{"--to", "a@example.com"}, "--account or --source-id"},
+		{newDraftComposeCommand(), []string{"--source-id", "7"}, "--to, --cc, or --bcc"},
+		{newDraftComposeCommand(), []string{"--reply-to", "9"}, "--reply-to requires --conversation"},
+		{newDraftForwardCommand(), []string{"1", "--to", "a@example.com"}, "account source-id"},
+		{newDraftForwardCommand(), []string{"1", "--source-id", "7"}, "to cc bcc"},
+	} {
+		tc.cmd.SetArgs(tc.args)
+		require.ErrorContains(t, tc.cmd.Execute(), tc.want)
+	}
 }

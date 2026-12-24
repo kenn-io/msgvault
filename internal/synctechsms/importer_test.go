@@ -6,7 +6,9 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -14,6 +16,7 @@ import (
 	"go.kenn.io/msgvault/internal/attachmentstore"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/packcatalog"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
@@ -463,6 +466,67 @@ func TestImporterRepairsMMSRecipientRoles(t *testing.T) {
 	assertMessageCount(t, st, 1)
 }
 
+func TestImporterKeepsIdenticalMMSRepliesFromDifferentSenders(t *testing.T) {
+	const first, second = "+15550000002", "+15550000003"
+	reply := func(from, to string) string {
+		return `<mms date="1717214460000" msg_box="1" m_id="">
+<parts><part ct="text/plain" text="Yes" /></parts><addrs>
+<addr address="` + from + `" type="137" />
+<addr address="` + to + `" type="151" />
+<addr address="+15550000001" type="151" />
+</addrs></mms>`
+	}
+	write := func(dir string, replies ...string) {
+		writeFile(t, filepath.Join(dir, "messages.xml"), "<smses>"+strings.Join(replies, "")+"</smses>")
+	}
+	opts := ImportOptions{OwnerPhone: "+15550000001", IncludeMMS: true}
+	senders := func(st *store.Store, ids []int64) (phones []string, conversations []int64) {
+		t.Helper()
+		for _, id := range ids {
+			detail, err := st.GetMessageContext(t.Context(), id)
+			require.NoError(t, err)
+			phones = append(phones, detail.FromPhone)
+			conversations = append(conversations, detail.ConversationID)
+		}
+		return phones, conversations
+	}
+
+	st := storetest.New(t).Store
+	dir := t.TempDir()
+	write(dir, reply(first, second))
+	imp := NewImporter(st, opts)
+	initial, err := imp.ImportPath(t.Context(), dir)
+	require.NoError(t, err)
+	require.Len(t, initial.MessageIDs, 1)
+	id := initial.MessageIDs[0]
+
+	var participantIDs []int64
+	for _, address := range []string{opts.OwnerPhone, first, second} {
+		participantID, err := imp.participantID(t.Context(), address, "")
+		require.NoError(t, err)
+		participantIDs = append(participantIDs, participantID)
+	}
+	oldKey := stableID("mms", "Yes", time.UnixMilli(1717214460000).UTC().String(), sortedKey(participantIDs))
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET source_message_id = ? WHERE id = ?`), oldKey, id)
+	require.NoError(t, err)
+
+	write(dir, reply(second, first), reply(first, second))
+	restored, err := imp.ImportPath(t.Context(), dir)
+	require.NoError(t, err)
+	assert.Equal(t, 1, restored.MMSImported)
+	assertMessageCount(t, st, 2)
+	require.Len(t, restored.MessageIDs, 1)
+	phones, conversations := senders(st, []int64{id, restored.MessageIDs[0]})
+	assert.Equal(t, []string{first, second}, phones)
+	require.Len(t, conversations, 2)
+	assert.Equal(t, conversations[0], conversations[1])
+
+	again, err := imp.ImportPath(t.Context(), dir)
+	require.NoError(t, err)
+	assert.Empty(t, again.MessageIDs)
+	assertMessageCount(t, st, 2)
+}
+
 func TestImporterMMSRecipientFallback(t *testing.T) {
 	for _, tc := range []struct {
 		name, recipient string
@@ -654,7 +718,7 @@ func TestImporterRestoresAttachments(t *testing.T) {
 		require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), `SELECT content_hash FROM attachments`).Scan(&hash))
 		layout, err := packstore.NewLayout(attachmentsDir, packstore.LayoutOptions{Staging: packstore.StagingSameDirectory})
 		require.NoError(t, err)
-		maintainer, err := packstore.NewMaintainer(store.NewPackCatalog(f.Store), layout, packstore.MaintainerOptions{})
+		maintainer, err := packstore.NewMaintainer(packcatalog.New(f.Store), layout, packstore.MaintainerOptions{})
 		require.NoError(t, err)
 		t.Cleanup(func() { assert.NoError(t, maintainer.Close()) })
 		_, err = maintainer.Pack(t.Context(), packstore.PackOptions{})
@@ -675,7 +739,7 @@ func TestImporterRestoresAttachments(t *testing.T) {
 		summary, err = imp.ImportPath(t.Context(), dir)
 		require.NoError(t, err)
 		assert.Empty(t, summary.MessageIDs)
-		blobs, err := attachmentstore.New(store.NewPackCatalog(f.Store), attachmentsDir)
+		blobs, err := attachmentstore.New(packcatalog.New(f.Store), attachmentsDir)
 		require.NoError(t, err)
 		t.Cleanup(func() { assert.NoError(t, blobs.Close()) })
 		reader, _, err := blobs.Open(t.Context(), hash)

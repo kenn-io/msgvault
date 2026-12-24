@@ -14,6 +14,7 @@ import (
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 	"go.kenn.io/msgvault/internal/vector"
 )
 
@@ -37,6 +38,15 @@ func newFilterTestDB(t *testing.T) *sql.DB {
 		require.NoError(err, "insert label")
 	}
 	return db
+}
+
+func TestBuildFilterExactUnicodeLabel(t *testing.T) {
+	t.Parallel()
+	f := storetest.New(t)
+	labels := f.EnsureLabels(map[string]string{"a": "école", "b": "école notes"}, "user")
+	filter, err := BuildFilter(t.Context(), f.Store.DB(), f.Store.Rebind, &search.Query{ExactLabels: []string{"École"}})
+	require.NoError(t, err)
+	assert.Equal(t, [][]int64{{labels["a"]}}, filter.LabelGroups)
 }
 
 func TestApplyMessageFilterPreservesExactTUIScope(t *testing.T) {
@@ -250,6 +260,26 @@ func TestBuildFilter_LabelsAndAttachments(t *testing.T) {
 	}
 }
 
+// A label merged from a view selects that label exactly, while a typed
+// label: operator still matches label names by substring.
+func TestBuildFilter_MergedLabelIsExact(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	db := newFilterTestDB(t)
+	_, err := db.ExecContext(t.Context(), `INSERT INTO labels (name) VALUES (?)`, "Workshop")
+	require.NoError(err)
+
+	merged := query.MergeFilterIntoQuery(&search.Query{}, query.MessageFilter{Label: "work"})
+	f, err := BuildFilter(t.Context(), db, nil, merged)
+	require.NoError(err, "BuildFilter merged")
+	assert.Equal([][]int64{{2}}, f.LabelGroups, "merged label matches Work only")
+
+	f, err = BuildFilter(t.Context(), db, nil, search.Parse("label:Work"))
+	require.NoError(err, "BuildFilter typed")
+	require.Len(f.LabelGroups, 1)
+	assert.ElementsMatch([]int64{2, 4}, f.LabelGroups[0], "typed label matches Work and Workshop")
+}
+
 // TestBuildFilter_EmptyQueryYieldsEmptyFilter covers the
 // "no operators" path.
 func TestBuildFilter_EmptyQueryYieldsEmptyFilter(t *testing.T) {
@@ -397,6 +427,16 @@ func TestBuildFilter_LabelsMatchCaseInsensitiveSubstring(t *testing.T) {
 				"query %q: LabelGroups[0] %v", c.query, f.LabelGroups[0])
 		})
 	}
+}
+
+func TestBuildFilterUnicodeLabels(t *testing.T) {
+	db := newFilterTestDB(t)
+	_, err := db.ExecContext(t.Context(), `INSERT INTO labels (name) VALUES ('Été')`)
+	require.NoError(t, err)
+	f, err := BuildFilter(t.Context(), db, nil, search.Parse("label:ét -label:été"))
+	require.NoError(t, err)
+	assert.Equal(t, [][]int64{{4}}, f.LabelGroups)
+	assert.Equal(t, [][]int64{{4}}, f.Exclude.LabelGroups)
 }
 
 func TestBuildFilterCarriesAccountScopes(t *testing.T) {

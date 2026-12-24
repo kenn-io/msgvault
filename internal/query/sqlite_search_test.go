@@ -630,10 +630,10 @@ func TestMergeFilterIntoQuery(t *testing.T) {
 			expected: &search.Query{ToAddrs: []string{"recipient1@example.com", "recipient2@example.com"}},
 		},
 		{
-			name:     "LabelAppends",
+			name:     "LabelStaysExact",
 			initial:  &search.Query{Labels: []string{"inbox"}},
 			filter:   MessageFilter{Label: "important"},
-			expected: &search.Query{Labels: []string{"inbox", "important"}},
+			expected: &search.Query{Labels: []string{"inbox"}, ExactLabels: []string{"important"}},
 		},
 		{
 			name:     "Attachments",
@@ -665,7 +665,7 @@ func TestMergeFilterIntoQuery(t *testing.T) {
 				TextTerms:     []string{"search", "term"},
 				FromAddrs:     []string{"alice@example.com"},
 				ToAddrs:       []string{"carol@example.com"},
-				Labels:        []string{"starred"},
+				ExactLabels:   []string{"starred"},
 				HasAttachment: new(true),
 				AccountIDs:    []int64{sourceID1},
 			},

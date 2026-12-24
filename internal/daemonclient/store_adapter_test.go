@@ -667,7 +667,7 @@ func TestGetStatsRejectsEmptyGeneratedOKBody(t *testing.T) {
 	defer srv.Close()
 
 	s := newTestStore(srv, "key")
-	_, err := s.GetCLIStats(t.Context(), "", "")
+	_, err := s.GetCLIStats(t.Context(), "", "", 0)
 
 	require.Error(t, err, "empty 200 JSON body must fail")
 	assert.NotContains(t, err.Error(), "API error (200)", "empty success decode failures are not API errors")
@@ -853,7 +853,7 @@ func TestGetCLIStats_Success(t *testing.T) {
 	defer srv.Close()
 
 	s := newTestStore(srv, "key")
-	stats, err := s.GetCLIStats(t.Context(), "", "Important")
+	stats, err := s.GetCLIStats(t.Context(), "", "Important", 0)
 	require.NoError(t, err, "GetCLIStats")
 
 	require.NotNil(t, stats.Stats, "Stats")
@@ -1520,6 +1520,7 @@ func TestGetCLIMessage_Success(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{
 			"id": 42,
+            "reply_to_message_id": 41,
             "related_message_id": 43,
 			"source_message_id": "remote-42",
 			"conversation_id": 7,
@@ -1543,6 +1544,7 @@ func TestGetCLIMessage_Success(t *testing.T) {
 
 	require.NotNil(t, msg, "message")
 	assert.Equal(int64(42), msg.ID, "ID")
+	assert.Equal(new(int64(41)), msg.ReplyToMessageID)
 	assert.Equal(new(int64(43)), msg.RelatedMessageID)
 	assert.Equal("remote-42", msg.SourceMessageID, "SourceMessageID")
 	assert.Empty(msg.RFC822MessageID, "older daemons may omit the RFC Message-ID")
@@ -1789,6 +1791,7 @@ func TestGetMessage_Success(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(generated.MessageDetail{
 			ID:               42,
+			ReplyToMessageID: new(int64(41)),
 			RelatedMessageID: new(int64(43)),
 			Subject:          "Test Subject",
 			From:             "sender@example.com",
@@ -1810,8 +1813,10 @@ func TestGetMessage_Success(t *testing.T) {
 	require.NotNil(msg, "GetMessage returned nil")
 	assert.Equal("Test Subject", msg.Subject, "Subject")
 	assert.Equal("Hello, world!", msg.Body, "Body")
+	assert.Equal(new(int64(41)), msg.ReplyToMessageID)
 	assert.Equal(new(int64(43)), msg.RelatedMessageID)
-	assert.Equal(msg.RelatedMessageID, queryDetailFromAPIMessage(msg).RelatedMessageID)
+	assert.Equal(msg.ReplyToMessageID, queryDetailFromAPIMessage(msg, nil).ReplyToMessageID)
+	assert.Equal(msg.RelatedMessageID, queryDetailFromAPIMessage(msg, nil).RelatedMessageID)
 	require.Len(msg.Attachments, 1, "len(Attachments)")
 	assert.Equal("doc.pdf", msg.Attachments[0].Filename, "Attachments[0].Filename")
 }

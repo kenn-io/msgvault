@@ -16,12 +16,17 @@ import (
 
 func instagramTestShard(t *testing.T, root, thread string, records ...map[string]any) {
 	t.Helper()
-	dir := filepath.Join(root, "your_instagram_activity", "messages", "inbox", thread)
+	instagramTestShardAt(t, root, "inbox/"+thread, records...)
+}
+
+func instagramTestShardAt(t *testing.T, root, threadPath string, records ...map[string]any) {
+	t.Helper()
+	dir := filepath.Join(root, "your_instagram_activity", "messages", threadPath)
 	require.NoError(t, os.MkdirAll(dir, 0700))
 	payload := map[string]any{
 		"participants": []map[string]string{{"name": "Nova Example"}, {"name": "Mira Example"}},
 		"title":        "Mira Example",
-		"thread_path":  "inbox/" + thread,
+		"thread_path":  threadPath,
 		"messages":     records,
 	}
 	data, err := json.Marshal(payload)
@@ -31,6 +36,79 @@ func instagramTestShard(t *testing.T, root, thread string, records ...map[string
 
 func instagramTestRecord(content string, ts int64) map[string]any {
 	return map[string]any{"sender_name": "Mira Example", "timestamp_ms": ts, "content": content}
+}
+
+func TestImportInstagramOverlappingRequests(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	opts := InstagramImportOptions{RootDir: t.TempDir(), Account: "orbit", SelfName: "Nova Example"}
+	common := instagramTestRecord("Hello", 1700000000000)
+	instagramTestShardAt(t, opts.RootDir, "message_requests/mira_1", common, instagramTestRecord("Earlier", 1699999999000))
+	instagramTestShardAt(t, opts.RootDir, "inbox/mira_1", common, instagramTestRecord("Later", 1700000001000))
+	summary, err := ImportInstagram(t.Context(), st, opts)
+	require.NoError(t, err)
+	assert.EqualValues(t, 3, summary.MessagesAdded)
+	assert.False(t, summary.Incomplete)
+	var count int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT count(*) FROM conversations").Scan(&count))
+	assert.Equal(t, 1, count)
+}
+
+func TestImportInstagramMismatchedRequestPath(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	opts := InstagramImportOptions{RootDir: t.TempDir(), Account: "orbit", SelfName: "Nova Example"}
+	instagramTestShardAt(t, opts.RootDir, "message_requests/mira_1", instagramTestRecord("Request", 1699999999000))
+	requests := filepath.Join(opts.RootDir, instagramMessagesRel, "message_requests")
+	require.NoError(t, os.Rename(filepath.Join(requests, "mira_1"), filepath.Join(requests, "old_1")))
+	instagramTestShardAt(t, opts.RootDir, "inbox/mira_1", instagramTestRecord("Hello", 1700000000000))
+
+	summary, err := ImportInstagram(t.Context(), st, opts)
+	require.NoError(t, err)
+	assert.EqualValues(t, 2, summary.MessagesAdded)
+	assert.False(t, summary.Incomplete)
+}
+
+func TestImportInstagramUnreadableRequests(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	opts := InstagramImportOptions{RootDir: t.TempDir(), Account: "orbit", SelfName: "Nova Example"}
+	instagramTestShardAt(t, opts.RootDir, "inbox/mira_1", instagramTestRecord("Hello", 1700000000000))
+	require.NoError(t, os.WriteFile(filepath.Join(opts.RootDir, instagramMessagesRel, "message_requests"), nil, 0600))
+	_, err := ImportInstagram(t.Context(), st, opts)
+	require.ErrorContains(t, err, "message_requests")
+}
+
+func TestImportInstagramMessageRequests(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	opts := InstagramImportOptions{RootDir: t.TempDir(), Account: "orbit", SelfName: "Nova Example", AttachmentsDir: t.TempDir()}
+	writeThread := func(thread string) {
+		t.Helper()
+		uri := "your_instagram_activity/messages/" + thread + "/photo.jpg"
+		request := instagramTestRecord("Hello", 1700000000000)
+		photo := instagramTestRecord("", 1700000000001)
+		request["photos"] = []map[string]string{{"uri": uri}}
+		photo["photos"] = []map[string]string{{"uri": uri}}
+		instagramTestShardAt(t, opts.RootDir, thread, request, photo)
+		require.NoError(t, os.WriteFile(filepath.Join(opts.RootDir, uri), []byte("photo"), 0600))
+	}
+	writeThread("message_requests/mira_1")
+	first, err := ImportInstagram(t.Context(), st, opts)
+	require.NoError(t, err)
+	assert.EqualValues(t, 2, first.MessagesAdded)
+	assert.Equal(t, 2, first.AttachmentsStored)
+
+	// The first request was accepted and a second one arrived.
+	// Extract over the previous download, leaving the old request in place.
+	writeThread("inbox/mira_1")
+	instagramTestShardAt(t, opts.RootDir, "message_requests/sky_2", instagramTestRecord("Hi", 1700000001000))
+	next, err := ImportInstagram(t.Context(), st, opts)
+	require.NoError(t, err)
+	assert.Equal(t, 3, next.ThreadsProcessed)
+	assert.EqualValues(t, 1, next.MessagesAdded)
+	assert.EqualValues(t, 4, next.MessagesSkipped)
+	assert.Zero(t, next.AttachmentsStored)
+	assert.False(t, next.Incomplete)
+	var count int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT count(*) FROM conversations").Scan(&count))
+	assert.Equal(t, 2, count)
 }
 
 func TestImportInstagramFixtureAndReplay(t *testing.T) {
@@ -539,4 +617,41 @@ func TestImportInstagramReplayPreservesArchivedReactions(t *testing.T) {
 	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT body_text FROM message_bodies WHERE message_id = ?`), msgID).Scan(&body))
 	assert.Contains(body, "✨")
 	assert.Contains(body, "🔭")
+}
+
+func TestImportInstagramAnsweredCallReplayUpdatesInPlace(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	st := testutil.NewTestStore(t)
+	root := t.TempDir()
+	opts := InstagramImportOptions{RootDir: root, Account: "example", SelfName: "Nova Example"}
+	call := instagramTestRecord("The video call ended.", 1730500000123)
+	call["type"] = "Call"
+	call["reactions"] = []map[string]string{{"actor": "Nova Example", "reaction": "✨"}}
+
+	// Earlier imports archived this answered call under the missed-call body.
+	call["missed"] = true
+	instagramTestShard(t, root, "mira", call)
+	first, err := ImportInstagram(t.Context(), st, opts)
+	require.NoError(err)
+	require.EqualValues(1, first.MessagesAdded)
+	var msgID int64
+	var key string
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT id, source_message_id FROM messages`).Scan(&msgID, &key))
+	// The key earlier releases stored: the digest is the SHA-256 prefix of
+	// "[call: missed, 0s]". Changing it would duplicate archived calls.
+	require.Equal("inbox/mira__c1730500000123-c3bee3e03ab9-0", key)
+
+	call["missed"] = false
+	instagramTestShard(t, root, "mira", call)
+	replay, err := ImportInstagram(t.Context(), st, opts)
+	require.NoError(err)
+	assert.Zero(replay.MessagesAdded)
+	assert.Equal(1, countMessages(t, st, ""))
+	body, err := st.GetMessageBodyText(t.Context(), msgID)
+	require.NoError(err)
+	assert.Equal("[call]\n\n[reacted: ✨ (Nova Example)]", body)
+	_, total, err := st.SearchMessagesQueryContext(t.Context(), &search.Query{TextTerms: []string{"missed"}}, 0, 10)
+	require.NoError(err)
+	assert.Zero(total)
 }

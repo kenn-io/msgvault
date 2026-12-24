@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-15"
+last_edited: "2026-12-22"
 title: Web UI & API Server
 description: Daemon-served analytical Web UI and REST API for your msgvault archive, with optional background sync scheduling.
 ---
@@ -172,7 +172,7 @@ multiple JSON objects, and caps the request body at 1 MiB.
 | `scope`, `original_start` | Recurring scope `single` (default), `all`, or `future` for update/delete; original occurrence start is RFC3339 or an all-day date |
 | `destination` | Required calendar ID or alias for move |
 | `response` | Required self RSVP: `accepted`, `declined`, or `tentative` |
-| `time_min`, `time_max`, `calendar_ids`, `time_zone` | Availability range, selected calendars (at most 50), and IANA time zone; explicit `calendar_ids` are the only calendars validated and authorized |
+| `time_min`, `time_max`, `calendar_ids`, `time_zone` | Availability range, selected calendars (at most 50), and IANA time zone; explicit `calendar_ids` are the only calendars validated and authorized; `conflicts` needs at least two different calendars |
 | `dry_run`, `read_only` | Verify and plan without writes; reject all event mutations |
 | `expected_plan_fingerprint` | Optional precondition from a prior dry run; return 409 `calendar_plan_changed` before writing if the current write plan, normalized OAuth account, or normalized notification mode differs |
 
@@ -233,7 +233,21 @@ limits, notification behavior, and reconciliation instructions.
 The API publishes its generated OpenAPI contract at `/openapi.json`.
 `msgvault openapi` prints the checked-in contract without starting a daemon or
 opening an archive. OpenAPI `info.version` is the **API schema version**;
-it is separate from the binary release version. The current schema is **5.88.0**.
+it is separate from the binary release version. The current schema is **5.139.0**.
+
+Schema 5.139.0 adds preview, apply, and undo for Beeper bridge links.
+
+Schema 5.138.0 returns `carddav_resource_ambiguous` with HTTP 409 when a person has more than one card in the address book you publish to.
+
+Schema 5.137.0 adds optional `reply_to_message_id` to [message details](#get-apiv1messagesid) and `GET /api/v1/cli/message`.
+
+Schema 5.136.0 accepts `{"consent":false}` on `POST /api/v1/multimodal/build` only when the daemon uses the built-in model.
+For a hosted provider, the daemon returns 400 `visual_consent_required` before starting a build.
+Send `{"consent":true}` only after the user confirms that attachments, and for Voyage part of the message text, may be sent to the provider.
+
+Schema 5.131.0 adds `local` to visual attachment status, which is true when the built-in model indexes attachments on the daemon's computer.
+
+Schema 5.118.0 adds `needs_sign_in` to source status and `POST /api/v1/mail-sign-in/reconnect` and `POST /api/v1/mail-sign-in/callback`, which [reconnect a Gmail source](#mail-sign-in).
 
 Schema 5.88.0 adds `person_id`, `cadence`, and `last_contact_channel` to ranked
 relationship rows and adds `cadence` and `due_within_days` filters to
@@ -397,7 +411,7 @@ Schema 3.33.0 adds the read-only [person tier preview](#get-apiv1peopletiers) an
 
 Schema 3.34.0 adds `calls_short` and `calls_long`, the answered-call counts, to person tier signals.
 
-Schema 3.28.0 adds `calendar` to `GET /messages/{id}` and the CLI message route for calendar events: `status`, `sequence`, `start`, `end`, `all_day`, `time_zone`, and `ical_uid`. A field is `null` when the stored event does not carry it, such as a cancellation recorded before any details were seen. Calendar sync does not store a `sequence` of 0, so a `null` sequence usually means 0.
+Schema 3.28.0 adds `calendar` to `GET /messages/{id}` and the CLI message route for calendar events: `status`, `sequence`, `start`, `end`, `all_day`, `time_zone`, and `ical_uid`. A field is `null` when the stored event does not carry it, such as a cancellation recorded before any details were seen. A cancelled all-day occurrence without a start of its own reports its original date as `start`, with `all_day: true`. Calendar sync does not store a `sequence` of 0, so a `null` sequence usually means 0.
 
 Schema 3.30.0 adds `hidden_text_present` to message details and search rows. It is a best-effort flag: true means the stored HTML likely hides readable text, and false does not guarantee that text is visible.
 
@@ -793,8 +807,8 @@ returns HTTP 409 with `identity_match_review_stale`. A nonempty batch returns
 a positive `batch_id`.
 
 Submit `{"undo":true,"batch_id":7}` to undo batch 7. Add `"dry_run":true` to
-preview the withdrawal. The counts show links and memberships removed and
-links left unchanged (`kept`). Invalid combinations return HTTP 400 and
+preview the withdrawal. The counts cover links and memberships removed from the batch and
+links left unchanged (`kept`). They exclude separate cleanup of stale CardDAV assignments. Invalid combinations return HTTP 400 and
 unknown batches return HTTP 404.
 
 When apply or undo advances the identity revision, the response includes
@@ -920,6 +934,8 @@ See [read-only remote clients](guides/remote-deployment.md#read-only-remote-clie
 ## Mail sign-in
 
 `GET /api/v1/mail-sign-in` reports whether Google and Microsoft clients are configured and returns the Microsoft redirect URI. `POST /api/v1/mail-sign-in` accepts `provider`, `email`, and, when needed, `client_json` for Gmail or `client_id` for Microsoft. It streams newline-delimited JSON events: `url` supplies a consent URL, `complete` reports success and whether the Gmail grant is read-only, and `error` reports a failure. Closing the request cancels sign-in.
+
+`GET /api/v1/sources/status` sets `needs_sign_in` on a Gmail source whose latest sync failed because its Google sign-in expired, was revoked, or is missing. `POST /api/v1/mail-sign-in/reconnect` accepts that source's `source_id` and streams the same events, keeping the account's OAuth app and granted scopes, or asking for read-only access when no saved token records them. Google returns to the request's `Origin` when the OAuth client accepts it. Otherwise the `url` event has `loopback: true`, and Google returns to `http://localhost:8089/callback` on the server. Pass the `state` and `code` from the address Google returned to `POST /api/v1/mail-sign-in/callback`; an empty `code` reports that the user declined. Each `state` works once.
 
 ## Historical import jobs {#historical-import-jobs}
 
@@ -1304,7 +1320,9 @@ For older versions, when citation order cannot be accounted for exactly,
 `evidence_ordinals` is empty and a client falls back to the whole `evidence`
 array rather than guessing a citation. `evidence` lists the
 archive items the brief used as a whole, with `evidence_supported: false` once a
-later status event invalidates an item's source. `dropped_item_count` counts the
+later status event invalidates an item's source. Email citations also report
+`false` in any version if verified email is off or the receiver is no longer
+pinned for that source. `dropped_item_count` counts the
 structured items msgvault refused. Responses set `Cache-Control: no-store`, and
 a brief can include short evidence-backed event and outcome quotes. The
 boundary contains retained event source references, the admission watermark,
@@ -1371,8 +1389,9 @@ no request body.
 `brief_version` is the version the attempt stored, or `0` when it stored none.
 `brief_failure_class` names a brief-generation failure when the overall attempt
 succeeded, and it can also be empty with version `0`: having no eligible
-evidence is a successful attempt that produces no brief, as with an email-only
-person. The forced run bypasses the minimum interval and the new-activity check,
+evidence is a successful attempt that produces no brief. This can happen for
+an email-only contact when [verified email](configuration.md#peoplesweepbrief)
+is off. The forced run bypasses the minimum interval and the new-activity check,
 but still requires enrollment, a consented provider profile with
 `allow_sensitive = true`, and available budget. It spends provider budget on
 every call it makes, and when a person's cursors are already caught up, it may
@@ -1382,6 +1401,7 @@ Before running, generation checks for these conditions:
 
 | Status | Code | Meaning |
 |---|---|---|
+| `409` | `person_brief_consent_required` | Run `msgvault person provider consent` to review the provider disclosure, then rerun it with `--yes` to grant consent; if you changed the provider since the daemon started, also run `msgvault daemon restart` |
 | `409` | `person_brief_not_enrolled` | Enroll the person first |
 | `409` | `person_brief_lane_disabled` | `[people.sweep.brief] enabled` is `false` |
 | `409` | `person_brief_policy_refused` | The provider profile does not allow sensitive content |
@@ -1389,10 +1409,11 @@ Before running, generation checks for these conditions:
 | `409` | `person_brief_busy` | Another worker holds the person's sweep lease; retry after it finishes |
 | `503` | `brief_generation_unavailable` | The daemon started without the people sweep worker, for example with `[people.sweep] enabled = false` |
 
-Briefs use only supported chat and text-message sources within
-`conversation_text`; email, meeting transcripts, documents, and owner-authored
-messages are excluded. A scheduled sweep skips brief generation if the profile
-does not permit its sources or sensitive content.
+Briefs use supported chat and text messages within `conversation_text`.
+Email in that lane requires [`verified_email`](configuration.md#peoplesweepbrief)
+and verification by a pinned receiver. Meeting transcripts, documents, and
+owner-authored messages stay excluded. A scheduled sweep skips brief generation
+if the profile does not permit its sources or sensitive content.
 
 After enabling sweeps or changing the selected provider, restart the daemon.
 Manual brief generation uses the configuration loaded at startup.
@@ -2282,6 +2303,20 @@ always present and empty results setting `verified: false`. Verification covers
 the `From` domain as reported by the pinned receiving server. List and search
 responses omit this field.
 
+For a reply, message details and `GET /api/v1/cli/message` include
+`reply_to_message_id`, the archive ID of its parent message. Some sources,
+including Slack, record the thread's first message as the parent rather than
+the message answered. The field is left out when:
+
+- The archive has no parent linked to the message.
+- The parent is hidden as a duplicate.
+- The caller's access does not cover the parent.
+
+An omitted field therefore does not prove that a message is not a reply.
+A parent that was deleted from its source, or that belongs to another source the
+caller can read, is still included. Conversation windows, lists, and search
+results never include the field.
+
 ---
 
 ### Related copies {#get-apiv1messagesidfamily}
@@ -2994,6 +3029,12 @@ the available proof:
 | `group_context` | A group or channel containing the person. Membership does not prove a direct endpoint. |
 | `merged_container` | A Beeper container. Its member chat IDs require independent route evidence; `missing_member_chat_ids` identifies missing or ambiguous archived members. |
 
+A merged Beeper chat can appear with `sender_only` when an undeleted incoming
+message comes from a participant bound to the person but the roster omits them.
+An explicit departure prevents this fallback until a later inbound message. A sender match does not verify
+the chat as a direct endpoint. Messages from the account owner do not qualify.
+Unverified chats named in a merged container's `member_chat_ids` on the same source are omitted; `archive_verified` direct endpoints remain listed. Beeper chats confirmed missing have the `chat_gone` reason and appear after current chats, ordered by conversation ID within each group. A later listing clears that reason.
+
 For Beeper, normal sync captures authoritative `Account.bridge.type` and the
 exact roster. Bridge types that correspond to a native importer use that
 importer's source type as `network` (`discordgo` becomes `discord`, and
@@ -3660,10 +3701,21 @@ Gmail and Microsoft Graph mail subset that can be staged, and the difference is
 the number of items staging skips. A chat conversation counts as one item.
 
 `unavailable_actions` lists actions this selection does not support. A
-`stage_deletion` entry means nothing in the selection can be deleted from its
-source, so staging fails with `409 selection_not_deletable`. A selection that
-mixes deletable and non-deletable items omits that entry: staging takes the
-deletable subset and reports the rest as skipped.
+`stage_deletion` entry means staging this selection would fail, for one of
+three reasons:
+
+- The selection matches no items. Staging returns `400 no_messages_matched`.
+  The `reason` is the same as when nothing can be deleted.
+- The selection matches items, but none can be deleted from their source.
+  Staging returns `409 selection_not_deletable`.
+- The deletable items come from more than one account. Staging returns
+  `400 multi_account_selection`. The `reason` is `multi_account_selection:`
+  followed by the account names, such as
+  `multi_account_selection:home@example.com (gmail), work@example.com (msmail)`. Add a filter for
+  one account and run preflight again.
+
+Items that can't be deleted don't block staging when others can. Staging skips
+them, and their accounts don't count toward the one-account limit.
 
 The `operation_token` binds to this exact selection, its match count, and the
 current cache revision. It expires at `expires_at` (five minutes after issue)

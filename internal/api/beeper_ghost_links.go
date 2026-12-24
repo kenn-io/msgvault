@@ -13,13 +13,13 @@ type beeperGhostLinkStore interface {
 	LinkBeeperGhostParticipantsContext(ctx context.Context, options store.BeeperGhostLinkOptions) (*store.BeeperGhostLinkResult, error)
 }
 
-func (s *Server) registerBeeperGhostLinkRoute(api huma.API) {
+func registerBeeperGhostLinkRoute(api huma.API) {
 	op := rawAPIV1Operation("linkBeeperGhostParticipants", http.MethodPost, "/identity/beeper-links", "Preview, apply or undo a reviewed batch of Beeper participant links")
 	op.RequestBody = jsonRequestBodyFor[store.BeeperGhostLinkOptions](api)
 	op.RequestBody.Required = true
 	op.Responses = jsonResponsesFor[store.BeeperGhostLinkResult](api)
 	addErrorResponses(api, op.Responses, http.StatusBadRequest, http.StatusNotFound, http.StatusConflict, http.StatusInternalServerError, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, op, s.handleBeeperGhostLinks)
+	registerRawHumaRoute(api, op, withServer((*Server).handleBeeperGhostLinks))
 }
 
 func (s *Server) handleBeeperGhostLinks(w http.ResponseWriter, r *http.Request) {
