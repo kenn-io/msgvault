@@ -9459,7 +9459,7 @@ func (s *Store) RemoveTeamsFileLinksContext(ctx context.Context, sourceID int64)
 		return fmt.Errorf("find Teams file links: %w", err)
 	}
 	ids, err := scanInt64Rows(rows)
-	if err != nil {
+	if err := errors.Join(err, rows.Close()); err != nil {
 		return fmt.Errorf("find Teams file links: %w", err)
 	}
 	for _, id := range ids {
