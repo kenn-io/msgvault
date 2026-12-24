@@ -225,3 +225,36 @@ func TestSavedContactObservation(t *testing.T) {
 		})
 	}
 }
+
+func TestSavedContactKeepsFormattedPhone(t *testing.T) {
+	f := storetest.New(t)
+	st, ctx := f.Store, t.Context()
+	owner := curatedContact(f, store.ContactAddressPhone, "+12025550143")
+	email, err := st.AddPersonContactPointContext(ctx, owner, store.PersonContactPointInput{
+		AddressKind: store.ContactAddressEmail, OriginalValue: "primary@example.org", Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+	})
+	require.NoError(t, err)
+	telegramObservedPhone(f, store.ContactAddressPhone, "+1 202 555 0143")
+	id := f.EnsureParticipant("primary@example.org", "Existing Example", "example.org")
+	require.NoError(t, st.CompleteSync(f.StartSync(), ""))
+	assertSavedOwner(t, st, id, owner)
+	require.NoError(t, st.SupersedePersonContactPointContext(ctx, owner, email.Envelope.ID, nil))
+	assertSavedOwner(t, st, id, owner)
+}
+
+func TestSavedContactAttachedEmailConflict(t *testing.T) {
+	f := storetest.New(t)
+	st, ctx := f.Store, t.Context()
+	const email = "dana@example.com"
+	id := f.EnsureParticipant(email, "Dana", "example.com")
+	_, _, err := st.CreatePersonFromParticipantWithDisplayNameContext(ctx, id, nil)
+	require.NoError(t, err)
+	curatedContact(f, store.ContactAddressEmail, email)
+	sender, err := st.EnsureParticipantByIdentifierContext(ctx, "beeper", strings.ToUpper(email), "Dana")
+	require.NoError(t, err)
+	require.NotEqual(t, id, sender)
+	require.NoError(t, st.CompleteSync(f.StartSync(), ""))
+	owner, err := st.PersonForParticipantsContext(ctx, []int64{sender})
+	require.NoError(t, err)
+	assert.Nil(t, owner)
+}

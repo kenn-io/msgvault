@@ -66,16 +66,8 @@ func (s *Store) releaseMatchedMembersTx(ctx context.Context, tx *loggedTx) error
 		if err != nil {
 			return err
 		}
-		placeholders, args := sortedIDPlaceholders(members)
-		var connected bool
-		if err := tx.QueryRowContext(ctx, `WITH members AS (
-			SELECT id FROM participants WHERE id IN (`+placeholders+`)
-		)
-		SELECT EXISTS (SELECT 1 FROM person_participants WHERE person_id = ? AND match_owned = FALSE AND participant_id IN (SELECT id FROM members))
-		OR EXISTS (SELECT 1 FROM person_contact_points c
-			JOIN (`+observedContacts+`) o ON c.address_kind = o.kind AND c.normalized_value = o.value
-			WHERE c.person_id = ? AND c.active_until IS NULL AND c.superseded_at IS NULL AND `+savedPoint+`
-			AND o.participant_id IN (SELECT id FROM members))`, append(args, m.person, m.person)...).Scan(&connected); err != nil {
+		connected, err := supportedMember(ctx, tx, m.person, members)
+		if err != nil {
 			return fmt.Errorf("check matched person member %d: %w", m.participant, err)
 		}
 		if !connected {
@@ -83,6 +75,29 @@ func (s *Store) releaseMatchedMembersTx(ctx context.Context, tx *loggedTx) error
 		}
 	}
 	return s.releaseUnlinkedMembersTx(ctx, tx, unlinked)
+}
+
+func supportedMember(ctx context.Context, tx *loggedTx, person int64, members []int64) (bool, error) {
+	placeholders, args := sortedIDPlaceholders(members)
+	var connected bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM person_participants
+		WHERE person_id = ? AND match_owned = FALSE AND participant_id IN (`+placeholders+`))`, append([]any{person}, args...)...).Scan(&connected)
+	if err != nil || connected {
+		return connected, err
+	}
+	points, err := normalizedMemberContacts(ctx, tx, members)
+	if err != nil {
+		return false, err
+	}
+	for _, point := range points {
+		match, args := personCreateCuratedMatch(point.kind, point.normalized)
+		err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM person_contact_points c
+			WHERE `+match+` AND `+savedPoint+` AND c.person_id = ?)`, append(args, person)...).Scan(&connected)
+		if err != nil || connected {
+			return connected, err
+		}
+	}
+	return false, nil
 }
 
 // releaseUnlinkedMembersTx hands matched members to the address book, and removes

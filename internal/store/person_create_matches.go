@@ -109,53 +109,73 @@ const observedContacts = `SELECT id AS participant_id, 'email' AS kind, LOWER(em
  UNION ALL SELECT participant_id, address_kind, normalized_value FROM participant_contact_observations
  WHERE address_kind IN ('email','phone') AND active_until IS NULL AND superseded_at IS NULL`
 
-// savedContactOwner returns a single owner across the whole component.
-// Imported points can rule out a match but cannot establish one on their own.
-func savedContactOwner(ctx context.Context, q *loggedTx, members []int64, formatted *serviceFormattedContactOwners) (int64, error) {
-	var owner int64
-	var eligible bool
+func normalizedMemberContacts(ctx context.Context, q *loggedTx, members []int64) ([]personCreateContactPoint, error) {
 	placeholders, args := sortedIDPlaceholders(members)
 	rows, err := q.QueryContext(ctx, `SELECT kind, value FROM (`+observedContacts+`) o WHERE participant_id IN (`+placeholders+`)`, args...)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
 	var points []personCreateContactPoint
 	for rows.Next() {
 		var point personCreateContactPoint
 		if err := rows.Scan(&point.kind, &point.value); err != nil {
-			return 0, err
+			return nil, err
 		}
-		points = append(points, point)
-	}
-	if err := rows.Err(); err != nil {
-		return 0, err
-	}
-	for _, point := range points {
-		kind := point.kind
-		value, err := NormalizeServiceValue(nil, kind, point.value)
+		point.normalized, err = NormalizeServiceValue(nil, point.kind, point.value)
 		if errors.Is(err, ErrNormalizationRejected) {
 			continue
 		}
 		if err != nil {
-			return 0, err
+			return nil, err
 		}
-		match, args := personCreateCuratedMatch(kind, value)
-		var first, last sql.NullInt64
-		var saved sql.NullInt64
-		err = q.QueryRowContext(ctx, `SELECT MIN(c.person_id), MAX(c.person_id),
-				MAX(CASE WHEN `+savedPoint+` THEN 1 ELSE 0 END)
-				FROM person_contact_points c WHERE `+match, args...).Scan(&first, &last, &saved)
-		if err != nil {
-			return 0, err
-		}
+		points = append(points, point)
+	}
+	return points, rows.Err()
+}
+
+// savedContactOwner returns a single owner across the whole component.
+// Imported points can rule out a match but cannot establish one on their own.
+func savedContactOwner(ctx context.Context, q *loggedTx, members []int64, formatted *serviceFormattedContactOwners) (int64, error) {
+	var owner int64
+	var eligible bool
+	points, err := normalizedMemberContacts(ctx, q, members)
+	if err != nil {
+		return 0, err
+	}
+	for _, point := range points {
+		kind, value := point.kind, point.normalized
 		if formatted.persons == nil {
 			formatted.persons = make(map[string][]contactOwner)
+			formatted.participants = make(map[string][]contactOwner)
 			if err := formatted.load(ctx, q, []personCreateContactPoint{{kind: ContactAddressPhone}, {kind: ContactAddressEmail}}); err != nil {
 				return 0, err
 			}
 		}
-		for _, other := range formatted.persons[serviceFormattedContactKey(kind, value)] {
+		key := serviceFormattedContactKey(kind, value)
+		match, args := personCreateCuratedMatch(kind, value)
+		observed, observedArgs := personCreateObservedMatches(kind, value)
+		if participants := formatted.participants[key]; len(participants) > 0 {
+			ids := make([]int64, len(participants))
+			for i, participant := range participants {
+				ids[i] = participant.id
+			}
+			placeholders, values := sortedIDPlaceholders(ids)
+			observed += " UNION ALL SELECT id, 'observation' FROM participants WHERE id IN (" + placeholders + ")"
+			observedArgs = append(observedArgs, values...)
+		}
+		var first, last, saved sql.NullInt64
+		err = q.QueryRowContext(ctx, `SELECT MIN(person_id), MAX(person_id), MAX(saved) FROM (
+			SELECT c.person_id, CASE WHEN `+savedPoint+` THEN 1 ELSE 0 END AS saved
+			FROM person_contact_points c WHERE `+match+`
+			UNION ALL
+			SELECT pp.person_id, 0 FROM person_participants pp
+			JOIN (`+observed+`) o ON o.participant_id = pp.participant_id
+		) owners`, append(args, observedArgs...)...).Scan(&first, &last, &saved)
+		if err != nil {
+			return 0, err
+		}
+		for _, other := range formatted.persons[key] {
 			if owner != 0 && other.id != owner {
 				return 0, nil
 			}
