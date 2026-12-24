@@ -1049,9 +1049,34 @@ func endpointOrigin(endpoint string) string {
 	return scheme + "://" + parsed.Opaque + parsed.Path
 }
 
-// credentialSeveranceEdits returns the extra edits that clear stored
-// credentials whose endpoint origin is being changed by this PATCH without an
-// explicit credential update alongside it.
+// environmentKeyBinding ties an endpoint setting to the environment variable
+// whose key gets sent to it. The variable was chosen on the host for the old
+// destination, and only the host can choose one for the new destination.
+type environmentKeyBinding struct {
+	endpointKey     string
+	variableKey     string
+	currentEndpoint func(*config.Config) string
+	currentVariable func(*config.Config) string
+}
+
+var environmentKeyBindings = []environmentKeyBinding{
+	{
+		endpointKey:     "vector.embeddings.endpoint",
+		variableKey:     "vector.embeddings.api_key_env",
+		currentEndpoint: func(c *config.Config) string { return c.Vector.Embeddings.Endpoint },
+		currentVariable: func(c *config.Config) string { return c.Vector.Embeddings.APIKeyEnv },
+	},
+	{
+		endpointKey:     "vector.multimodal.endpoint",
+		variableKey:     "vector.multimodal.api_key_env",
+		currentEndpoint: func(c *config.Config) string { return c.Vector.Multimodal.Endpoint },
+		currentVariable: func(c *config.Config) string { return c.Vector.Multimodal.APIKeyEnv },
+	},
+}
+
+// credentialSeveranceEdits returns the extra edits that clear credentials
+// whose endpoint origin is being changed by this PATCH without an explicit
+// credential update alongside it.
 func credentialSeveranceEdits(current *config.Config, edits []config.Edit) []config.Edit {
 	byKey := make(map[string]any, len(edits))
 	for _, edit := range edits {
@@ -1074,6 +1099,13 @@ func credentialSeveranceEdits(current *config.Config, edits []config.Edit) []con
 			continue
 		}
 		severance = append(severance, config.Edit{Key: binding.credentialKey, Value: ""})
+	}
+	for _, binding := range environmentKeyBindings {
+		endpoint, edited := byKey[binding.endpointKey].(string)
+		if edited && binding.currentVariable(current) != "" &&
+			endpointOrigin(endpoint) != endpointOrigin(binding.currentEndpoint(current)) {
+			severance = append(severance, config.Edit{Key: binding.variableKey, Value: ""})
+		}
 	}
 	return severance
 }

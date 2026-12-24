@@ -1478,7 +1478,7 @@ func TestPatchSettingsEndpointChangeWithoutStoredCredentialAddsNoKey(t *testing.
 	assertions.NotContains(string(got), "api_key")
 }
 
-func TestPatchSettingsRetainsEmbeddingsAPIKeyEnvWhenEndpointOriginChanges(t *testing.T) {
+func TestPatchSettingsClearsEmbeddingsAPIKeyEnvWhenEndpointOriginChanges(t *testing.T) {
 	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
@@ -1492,17 +1492,17 @@ func TestPatchSettingsRetainsEmbeddingsAPIKeyEnvWhenEndpointOriginChanges(t *tes
 	got, err := os.ReadFile(path)
 	requirements.NoError(err)
 	assertions.Contains(string(got), "endpoint = \"https://elsewhere.example.net/v1\"")
-	assertions.Contains(string(got), "api_key_env = \"MSGVAULT_EMBED_API_KEY\"")
+	assertions.NotContains(string(got), "MSGVAULT_EMBED_API_KEY", "only the host may send this key to another server")
 
 	var body SettingsResponse
 	requirements.NoError(json.Unmarshal(resp.Body.Bytes(), &body))
 	byKey := settingsByKey(body.Settings)
 	requirements.NotNil(byKey["vector.embeddings.api_key_env"].Value)
 	requirements.NotNil(byKey["vector.embeddings.api_key_env"].Value.String)
-	assertions.Equal("MSGVAULT_EMBED_API_KEY", *byKey["vector.embeddings.api_key_env"].Value.String)
+	assertions.Empty(*byKey["vector.embeddings.api_key_env"].Value.String)
 }
 
-func TestPatchSettingsRetainsMultimodalAPIKeyEnvWhenEndpointOriginChanges(t *testing.T) {
+func TestPatchSettingsClearsMultimodalAPIKeyEnvWhenEndpointOriginChanges(t *testing.T) {
 	t.Parallel()
 	requirements := require.New(t)
 	assertions := assert.New(t)
@@ -1517,14 +1517,58 @@ func TestPatchSettingsRetainsMultimodalAPIKeyEnvWhenEndpointOriginChanges(t *tes
 	got, err := os.ReadFile(path)
 	requirements.NoError(err)
 	assertions.Contains(string(got), `endpoint = "https://voyage.example.test/v1"`)
-	assertions.Contains(string(got), `api_key_env = "SYNTHETIC_VOYAGE_KEY"`)
+	assertions.NotContains(string(got), "SYNTHETIC_VOYAGE_KEY")
 
 	var body SettingsResponse
 	requirements.NoError(json.Unmarshal(resp.Body.Bytes(), &body))
 	keySetting := settingsByKey(body.Settings)["vector.multimodal.api_key_env"]
 	requirements.NotNil(keySetting.Value)
 	requirements.NotNil(keySetting.Value.String)
-	assertions.Equal("SYNTHETIC_VOYAGE_KEY", *keySetting.Value.String)
+	assertions.Empty(*keySetting.Value.String)
+}
+
+func TestPatchSettingsKeepsAPIKeyEnvOnTheSameServer(t *testing.T) {
+	t.Parallel()
+	srv, path := newSettingsTestServer(t,
+		"[vector.embeddings]\nendpoint = \"https://embed.example.com/v1\"\napi_key_env = \"MSGVAULT_EMBED_API_KEY\"\n")
+	resp := patchSettings(t, srv,
+		`{"updates":[{"key":"vector.embeddings.endpoint","value":{"string":"https://embed.example.com/v2"}}]}`)
+	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
+	got, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Contains(t, string(got), `api_key_env = "MSGVAULT_EMBED_API_KEY"`)
+}
+
+func TestEnrichmentProviderKeepsAnEnvironmentKeyOnItsServer(t *testing.T) {
+	const body = `{"kind":"exa","enabled":false,"endpoint":%q,"mode":"people",` +
+		`"allowed_identifiers":["name"],"target_keys":["attribute:bio"],"allow_sensitive_targets":false,` +
+		`"retention_posture":"zero_retention","training_posture":"no_training","refresh_interval":"24h",` +
+		`"request_timeout":"1m","max_retries":5,"max_requests_per_run":20,"max_requests_per_day":100}`
+	for _, tc := range []struct {
+		name, key, endpoint string
+		want                int
+	}{
+		{"another server", "secret", "https://elsewhere.example/search", http.StatusConflict},
+		{"same server", "secret", "https://api.exa.ai/v2/search", http.StatusOK},
+		{"no key in the environment", "", "https://elsewhere.example/search", http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("EXA_API_KEY", tc.key)
+			srv, path := newSettingsTestServer(t, "")
+			before, err := os.ReadFile(path)
+			require.NoError(t, err)
+			get := performSettingsRequest(t, srv, http.MethodGet, settingsPath, nil, "", "")
+			resp := performSettingsRequest(t, srv, http.MethodPut, "/api/v1/settings/person-enrichment/providers/new",
+				fmt.Appendf(nil, body, tc.endpoint), get.Header().Get("ETag"), "")
+			require.Equal(t, tc.want, resp.Code, resp.Body.String())
+			if tc.want == http.StatusConflict {
+				assert.Contains(t, resp.Body.String(), "EXA_API_KEY")
+				after, err := os.ReadFile(path)
+				require.NoError(t, err)
+				assert.Equal(t, before, after)
+			}
+		})
+	}
 }
 
 func TestPatchSettingsEditableChangeSucceedsWhileReadOnlySettingIsConfigured(t *testing.T) {

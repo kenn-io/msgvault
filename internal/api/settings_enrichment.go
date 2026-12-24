@@ -133,6 +133,14 @@ func (s *Server) handlePutPersonEnrichmentProviderSetting(w http.ResponseWriter,
 		writeError(w, http.StatusPreconditionFailed, "settings_conflict", "The config file changed; reload settings and retry")
 		return
 	}
+	// Every provider names a key variable, so it cannot be cleared here. Only
+	// the host may send the key of that variable to another server.
+	key, _ := osLookupEnv(base.APIKeyEnv)
+	if key != "" && endpointOrigin(updated.Endpoint) != endpointOrigin(base.Endpoint) {
+		writeError(w, http.StatusConflict, "environment_key_bound",
+			"The daemon has the key of this provider in "+base.APIKeyEnv+". To send it to another server, change the endpoint in config.toml")
+		return
+	}
 	written, err := config.EditPersonEnrichmentProvider(s.cfg.ConfigFilePath(), ifMatch, name, updated)
 	if err != nil {
 		s.writeSettingsConfigError(w, err)

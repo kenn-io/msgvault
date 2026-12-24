@@ -987,6 +987,12 @@ Credentials carry a separate revision from `config.toml`. When you change both
 an endpoint or model and its credential, save the endpoint or model first, then
 save the credential. This binds the key to the destination it was entered for.
 
+A key from an environment variable is also bound to its server. If you move the
+text or visual embedding endpoint to another server, Settings clears its
+`api_key_env`. A person-enrichment provider always names a variable, so Settings
+refuses to move it while the daemon has that key. To use an environment key with
+the new server, edit `config.toml` on the daemon's computer.
+
 ### CardDAV contacts
 
 CardDAV settings manage your contact accounts and discovered address books.
