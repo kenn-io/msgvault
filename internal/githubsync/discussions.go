@@ -115,9 +115,9 @@ func (c *Client) query(ctx context.Context, q string, vars map[string]any) (gqlE
 		case "RATE_LIMITED":
 			return response, fmt.Errorf("%w: %s", errGraphQLRateLimit, item.Message)
 		case "NOT_FOUND":
-			gone = cmp.Or(gone, fmt.Errorf("%w: %s", errDiscussionGone, item.Message))
+			gone = fmt.Errorf("%w: %s", errDiscussionGone, item.Message)
 		case "FORBIDDEN":
-			forbidden = cmp.Or(forbidden, fmt.Errorf("%w: %s", errDiscussionForbidden, item.Message))
+			forbidden = fmt.Errorf("%w: %s", errDiscussionForbidden, item.Message)
 		default:
 			return response, fmt.Errorf("GitHub GraphQL: %s", item.Message)
 		}
