@@ -336,10 +336,7 @@ func (s *Store) persistICSDetailsWith(ctx context.Context, tx *loggedTx, sourceI
 	if err != nil {
 		return err
 	}
-	body := c.Description
-	if c.Location != "" {
-		body = strings.TrimSpace(body + "\nLocation: " + c.Location)
-	}
+	body := icsBody(c)
 	participants := make([]ParticipantPersistData, 0, len(e.Attendees))
 	organizer := -1
 	for _, attendee := range e.Attendees {
@@ -393,4 +390,46 @@ func (s *Store) persistICSDetailsWith(ctx context.Context, tx *loggedTx, sourceI
 		}
 	}
 	return s.recomputeConversationStatsWith(q, "id = (SELECT conversation_id FROM messages WHERE id = ?)", id)
+}
+
+func icsBody(c calevent.ICSComponent) string {
+	e := c.Event
+	var start, end time.Time
+	if e.AllDay {
+		start, _ = time.Parse(time.DateOnly, e.StartDate)
+		end, _ = time.Parse(time.DateOnly, e.EndDate)
+	} else if e.Start != nil {
+		start = *e.Start
+		if loc, err := calevent.LoadZone(e.EventTimeZone); err == nil {
+			start = start.In(loc)
+		}
+		if e.End != nil {
+			end = e.End.In(start.Location())
+		}
+	}
+	var names []string
+	for _, a := range e.Attendees {
+		if a.Role != "room" && a.DisplayName != "" {
+			names = append(names, a.DisplayName)
+		}
+	}
+	return calevent.BodyText(c.Summary, calevent.WhenLine(start, end, e.AllDay), c.Location, c.Description, names)
+}
+
+// RepairICSTextContext rebuilds search text without replacing invitation metadata.
+func (s *Store) RepairICSTextContext(ctx context.Context, item ArchivedRawMessage) (changed, unreadable bool, err error) {
+	if item.RawDecodeError != nil {
+		return false, true, nil
+	}
+	items, err := PrepareCalendarResource(item.RawData, "")
+	if err != nil || len(items) != 1 {
+		return false, true, nil
+	}
+	body := icsBody(items[0].component)
+	snippet := textutil.SnippetFromBody(body)
+	if body == item.BodyText && snippet == item.Snippet {
+		return false, false, nil
+	}
+	err = s.RepairMessageBodyContext(ctx, item.MessageID, sql.NullString{String: body, Valid: body != ""}, sql.NullString{String: snippet, Valid: snippet != ""})
+	return err == nil, false, err
 }

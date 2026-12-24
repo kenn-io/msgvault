@@ -640,18 +640,12 @@ func rfc3339(v struct {
 // serializeBody matches the Google body: title, time, location, description
 // and attendee names. Addresses reach full-text search through ToAddrs only.
 func serializeBody(g calevent.GraphEvent, start sql.NullTime, zone string) string {
-	var b strings.Builder
-	line := func(s string) {
-		if s = strings.TrimSpace(s); s != "" {
-			b.WriteString(s + "\n")
-		}
-	}
-	line(g.Subject)
+	var when string
 	if start.Valid {
 		if g.IsAllDay {
 			first, _ := time.Parse(time.DateOnly, calevent.GraphAllDayDate(g.Start, g.OriginalStartTimeZone, zone))
 			last, _ := time.Parse(time.DateOnly, calevent.GraphAllDayDate(g.End, g.OriginalStartTimeZone, zone))
-			line(calevent.WhenLine(first, last, true))
+			when = calevent.WhenLine(first, last, true)
 		} else if end, err := calevent.GraphDateTime(g.End); err == nil {
 			// Show the clock of the event's zone, as the Google body does.
 			// Only a missing or unknown zone falls back to the mailbox's.
@@ -661,21 +655,14 @@ func serializeBody(g calevent.GraphEvent, start sql.NullTime, zone string) strin
 					loc = time.UTC
 				}
 			}
-			line(calevent.WhenLine(start.Time.In(loc), end.In(loc), false))
+			when = calevent.WhenLine(start.Time.In(loc), end.In(loc), false)
 		}
 	}
-	if g.Location.DisplayName != "" {
-		line("Location: " + g.Location.DisplayName)
-	}
-	line(g.Body.Content)
 	var names []string
 	for _, a := range g.Attendees {
 		if a.EmailAddress.Name != "" && a.Type != "resource" {
 			names = append(names, a.EmailAddress.Name)
 		}
 	}
-	if len(names) > 0 {
-		line("Attendees: " + strings.Join(names, ", "))
-	}
-	return strings.TrimSpace(b.String())
+	return calevent.BodyText(g.Subject, when, g.Location.DisplayName, strings.TrimSpace(g.Body.Content), names)
 }

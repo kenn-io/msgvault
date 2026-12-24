@@ -2,6 +2,8 @@ package rederive
 
 import (
 	"context"
+	"database/sql"
+	"go.kenn.io/msgvault/internal/search"
 	"log/slog"
 	"testing"
 
@@ -212,4 +214,29 @@ func TestHealRepairsPendingEmailLinkage(t *testing.T) {
 	var outcome string
 	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT email_linkage_outcome FROM messages WHERE id = ?`), id).Scan(&outcome))
 	assert.NotEqual(t, "pending", outcome)
+}
+
+func TestHealICSNames(t *testing.T) {
+	ctx := t.Context()
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource("ics", "archive")
+	require.NoError(t, err)
+	items, err := store.PrepareICalendar([]byte("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Example//EN\r\nBEGIN:VEVENT\r\nDTSTAMP:20270101T000000Z\r\nUID:damaged\r\nDTSTART:20270104T150000Z\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nDTSTAMP:20270101T000000Z\r\nUID:class\r\nDTSTART:20270105T150000Z\r\nATTENDEE;CN=Wintergreen:mailto:guest@example.org\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"))
+	require.NoError(t, err)
+	_, err = st.PersistICalendarContext(ctx, src.ID, items)
+	require.NoError(t, err)
+	rows, err := st.ScanArchivedRawMessagesContext(ctx, src.ID, "ics", 0, 2)
+	require.NoError(t, err)
+	require.Len(t, rows, 2)
+	_, err = st.DB().ExecContext(ctx, st.Rebind("UPDATE message_raw SET compression='zlib',raw_data=? WHERE message_id=?"), []byte("damaged"), rows[0].MessageID)
+	require.NoError(t, err)
+	require.NoError(t, st.RepairMessageBodyContext(ctx, rows[1].MessageID, sql.NullString{}, sql.NullString{}))
+	for _, want := range []int{0, 1} {
+		if want == 1 {
+			Heal(ctx, slog.Default(), st, src)
+		}
+		_, total, err := st.SearchMessagesQueryContext(ctx, search.Parse("Wintergreen"), 0, 10)
+		require.NoError(t, err)
+		assert.EqualValues(t, want, total)
+	}
 }

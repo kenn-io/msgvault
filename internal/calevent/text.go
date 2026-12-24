@@ -1,6 +1,9 @@
 package calevent
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 // WhenLine formats an event range, including the last occupied day.
 func WhenLine(start, end time.Time, allDay bool) string {
@@ -20,4 +23,21 @@ func WhenLine(start, end time.Time, allDay bool) string {
 		return "When: " + start.Format("2006-01-02 15:04") + " - " + end.Format("2006-01-02 15:04")
 	}
 	return "When: " + start.Format("2006-01-02 15:04")
+}
+
+// BodyText keeps display names searchable without adding address fields.
+func BodyText(title, when, location, description string, names []string) string {
+	var lines []string
+	if location != "" {
+		location = "Location: " + location
+	}
+	for _, line := range []string{title, when, location, description} {
+		if line != "" {
+			lines = append(lines, line)
+		}
+	}
+	if len(names) > 0 {
+		lines = append(lines, "Attendees: "+strings.Join(names, ", "))
+	}
+	return strings.TrimSpace(strings.Join(lines, "\n"))
 }

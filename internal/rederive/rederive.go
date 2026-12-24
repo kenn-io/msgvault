@@ -84,11 +84,12 @@ func Lookup(sourceType string) (Func, string, bool) {
 }
 
 func passes(sourceType, identifier string, retry bool) []entry {
+	ics := entry{fn: icsText, version: "ics-text-v1"}
 	email := entry{fn: emailPass(LedgerKey(sourceType, identifier, emailVersion), retry), version: emailVersion}
 	if fn, version, ok := Lookup(sourceType); ok {
-		return []entry{{fn: fn, version: version}, email}
+		return []entry{{fn: fn, version: version}, email, ics}
 	}
-	return []entry{email}
+	return []entry{email, ics}
 }
 
 // SourceTypes lists every registered source type, sorted for stable output.
@@ -205,4 +206,30 @@ func Pending(ctx context.Context, s *store.Store, sourceType, identifier string)
 		}
 	}
 	return false, nil
+}
+
+func icsText(ctx context.Context, s *store.Store, sourceID int64, _ func(string)) (*Summary, error) {
+	sum := &Summary{unchanged: true}
+	var after int64
+	for {
+		rows, err := s.ScanArchivedRawMessagesContext(ctx, sourceID, "ics", after, 100)
+		if err != nil || len(rows) == 0 {
+			return sum, err
+		}
+		for _, row := range rows {
+			after = row.MessageID
+			sum.MessagesScanned++
+			changed, bad, err := s.RepairICSTextContext(ctx, row)
+			if err != nil {
+				return sum, err
+			}
+			if bad {
+				sum.Undecodable++
+			}
+			if changed {
+				sum.BodiesRewritten++
+				sum.unchanged = false
+			}
+		}
+	}
 }

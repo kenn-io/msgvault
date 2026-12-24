@@ -330,30 +330,13 @@ func dateTimeString(dt gcal.EventDateTime) string {
 // attendee email addresses are deliberately excluded (they reach FTS via the
 // toAddrs column only).
 func serializeBody(ev gcal.Event) string {
-	var b strings.Builder
-	writeLine := func(s string) {
-		if s != "" {
-			b.WriteString(s)
-			b.WriteString("\n")
-		}
-	}
-	writeLine(ev.Summary)
-	writeLine(whenLine(ev))
-	if ev.Location != "" {
-		writeLine("Location: " + ev.Location)
-	}
-	writeLine(ev.Description)
-
 	var names []string
 	for _, a := range ev.Attendees {
 		if a.DisplayName != "" {
 			names = append(names, a.DisplayName)
 		}
 	}
-	if len(names) > 0 {
-		writeLine("Attendees: " + strings.Join(names, ", "))
-	}
-	return strings.TrimSpace(b.String())
+	return calevent.BodyText(ev.Summary, whenLine(ev), ev.Location, ev.Description, names)
 }
 
 // whenLine renders a human/searchable time range.

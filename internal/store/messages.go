@@ -8893,7 +8893,11 @@ func (s *Store) ScanArchivedRawMessagesContext(ctx context.Context, sourceID int
 			return nil, err
 		}
 		if item.RawData, err = decompressArchivedRaw(item.MessageID, raw, compression); err != nil {
-			return nil, err
+			// Calendar repair can skip an unreadable event and continue the page.
+			if format != rawFormatICS {
+				return nil, err
+			}
+			item.RawDecodeError = err
 		}
 		out = append(out, item)
 	}

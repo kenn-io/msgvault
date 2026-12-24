@@ -69,6 +69,9 @@ func TestICalendarDeclaredTimeZone(t *testing.T) {
 		row := calendarRows(t, st, id)[0]
 		requirements.NotNil(row.Event.Start)
 		requirements.Equal("2027-01-15T14:00:00Z", row.Event.Start.Format(time.RFC3339))
+		var body string
+		requirements.NoError(st.db.QueryRowContext(t.Context(), "SELECT body_text FROM message_bodies WHERE message_id=?", id).Scan(&body))
+		assert.Contains(t, body, "When: 2027-01-15 09:00")
 	}
 }
 
@@ -544,4 +547,16 @@ func TestICalendarCancelledAllDayOccurrence(t *testing.T) {
 	dates, err := st.AllDayDates(t.Context(), ids)
 	require.NoError(t, err)
 	assert.Equal(t, "2026-10-31", dates[ids[0]])
+}
+
+func TestICalendarNameSearch(t *testing.T) {
+	st := newRFC822IDBackfillBackendStore(t)
+	raw := calendarDocument("REQUEST", "DTSTART:20270302T120000Z\r\nORGANIZER;CN=Brackenridge:mailto:host@example.org\r\nATTENDEE;CN=Wintergreen:mailto:guest@example.org")
+	_, err := importICalendarForTest(t, st, icsSource(t, st), raw)
+	require.NoError(t, err)
+	for _, name := range []string{"Brackenridge", "Wintergreen"} {
+		_, total, err := st.SearchMessagesQueryContext(t.Context(), search.Parse(name), 0, 10)
+		require.NoError(t, err)
+		assert.EqualValues(t, 1, total, name)
+	}
 }
