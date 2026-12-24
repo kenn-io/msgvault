@@ -141,14 +141,15 @@ func (s *Store) senderContactQuery(keys []string, sources []int64, scoped bool, 
 	query := `WITH requested(address) AS (VALUES ` + values + `),
 		real_matches(address) AS MATERIALIZED (
 			SELECT requested.address FROM requested
-			WHERE EXISTS (
+			WHERE (
 				SELECT 1 FROM message_recipients mr
 				JOIN messages m ON m.id=mr.message_id
 				JOIN sources src ON src.id=m.source_id
 				WHERE ` + senderRequestedEnvelope + `
 				AND m.deleted_at IS NULL AND m.deleted_from_source_at IS NULL
 				AND NOT ` + s.activityUnsentSQL() + scope + `
-			)
+				LIMIT 1
+			)=1
 		),
 		contacts(address) AS MATERIALIZED (
 			SELECT requested.address
