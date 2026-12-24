@@ -2338,8 +2338,6 @@ const archiveRawSQL = `
 
 const discordRawFormat = "discord_json"
 
-var errRawLonger = errors.New("previous raw payload exceeds comparison limit")
-
 // Discord signs its attachment links again on every fetch, rotating ex, is, and
 // hm query parameters without an edit. These links also appear in embeds,
 // forwarded and quoted messages, and components. Unescaped quotes keep message
@@ -2351,9 +2349,6 @@ var discordSignedLinkRE = regexp.MustCompile(
 func stripDiscordSignatureParams(raw []byte) []byte {
 	return discordSignedLinkRE.ReplaceAllFunc(raw, func(match []byte) []byte {
 		parts := discordSignedLinkRE.FindSubmatch(match)
-		if len(parts) != 4 {
-			return match
-		}
 		query := bytes.Split(parts[2], []byte("&"))
 		kept := make([][]byte, 0, len(query))
 		droppedSig := false
@@ -2390,13 +2385,7 @@ func stripDiscordSignatureParams(raw []byte) []byte {
 // Different encodings can represent identical bytes. Preserve an unreadable
 // old payload too, since overwriting it would lose the only copy.
 func rawPayloadChanged(stored []byte, compression sql.NullString, plain []byte, format string) bool {
-	// Keep the limit positive even when comparing two empty payloads.
-	limit := int64(len(plain)) + 1
-	if format == discordRawFormat {
-		// The old links can carry longer query strings than the new ones.
-		limit *= 2
-	}
-	old, _, err := decodeMessageRawBounded(stored, compression, limit, errRawLonger)
+	old, err := decodeMessageRaw(stored, compression)
 	if err != nil {
 		return true
 	}
@@ -2486,7 +2475,7 @@ type MessageRawVersion struct {
 func MessageRawVersionsContext(ctx context.Context, db SQLReader, rebind func(string) string, id int64) ([]MessageRawVersion, error) {
 	rows, err := db.QueryContext(ctx, rebind(`
 		SELECT replaced_at, raw_format FROM message_raw_history
-		WHERE message_id = ? ORDER BY id`), id)
+		WHERE message_id = ? ORDER BY replaced_at, id`), id)
 	if err != nil {
 		return nil, fmt.Errorf("list earlier raw versions: %w", err)
 	}

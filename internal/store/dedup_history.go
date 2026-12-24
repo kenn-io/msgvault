@@ -50,7 +50,7 @@ func duplicateMergeHistory(ctx context.Context, q contextStatementQuerier, survi
 				return false, nil
 			}
 		}
-		// Merging can backfill the current raw payload, but never its history.
+		// Keep archive-only and chat copies with earlier originals separate.
 		var hasRawHistory bool
 		if err := q.QueryRowContext(ctx, `SELECT EXISTS (
 			SELECT 1 FROM message_raw_history WHERE message_id = ?

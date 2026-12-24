@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -1025,7 +1026,7 @@ func TestStore_UpsertMessageRaw_DiscordSignedLinks(t *testing.T) {
 		versions int
 	}{
 		{"signed again", original, payload("hello", "a.png", "?ex=67000000&is=66ffffff&hm=bbbb&"), "discord_json", 0},
-		{"shorter without signature", original, payload("hello", "a.png", ""), "discord_json", 0},
+		{"shorter without signature", payload("hello", "a.png", "?hm="+strings.Repeat("a", 256)), payload("hello", "a.png", ""), "discord_json", 0},
 		{"signed again with JSON escapes", original, escaped, "discord_json", 0},
 		{"signed again with preserved width", withWidth, payload("hello", "a.png", "?width=400&ex=67000000&is=66ffffff&hm=bbbb&"), "discord_json", 0},
 		{"non-signature query param edited", withWidth, payload("hello", "a.png", "?width=800&ex=67000000&is=66ffffff&hm=bbbb&"), "discord_json", 1},
