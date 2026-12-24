@@ -534,8 +534,9 @@ import (
 // 5.142.0 adds conversation_scope to Explore and saved views, with entry counts for each saved ID.
 // 5.143.0 lists earlier raw versions of edited messages in message details.
 // 5.144.0 reports successful deletions in failed batches and allows cancelling them.
-// 5.145.0 adds behind_sources to open loop lists.
-const APISchemaVersion = "5.145.0"
+// 5.145.0 rejects saved views when an account filter matches no existing source.
+// 5.146.0 adds behind_sources to open loop lists.
+const APISchemaVersion = "5.146.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.
