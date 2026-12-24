@@ -100,6 +100,37 @@ func TestChatDeliveryAdmission(t *testing.T) {
 	}
 }
 
+func TestChatArchivedAfterApprovalNeedsNewApproval(t *testing.T) {
+	f := storetest.New(t)
+	person, peer := messagingPerson(t, f.Store, "chat-later")
+	sourceID, known := messagingConversation(t, f.Store, "account", "!known:example.test", "direct_chat", peer)
+	setCreated := func(conversationID int64, at time.Time) {
+		t.Helper()
+		_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE conversations SET created_at=? WHERE id=?`), at.UTC(), conversationID)
+		require.NoError(t, err)
+	}
+	send := func(chat string) string {
+		t.Helper()
+		err := f.Store.WithChatDeliveryAdmissionContext(t.Context(), sourceID, chat, func(context.Context) error { return nil })
+		if err == nil {
+			return "sent"
+		}
+		admission, ok := errors.AsType[*store.DeliveryAdmissionError](err)
+		require.True(t, ok, "error: %v", err)
+		return admission.Reason
+	}
+	setCreated(known, time.Now().Add(-time.Hour))
+	setPersonDeliveryDefault(t, f.Store, person, store.DeliverySendAllowed)
+	_, later := messagingConversation(t, f.Store, "account", "!later:example.test", "direct_chat", peer)
+	setCreated(later, time.Now().Add(time.Second))
+	assert.Equal(t, "sent", send("!known:example.test"))
+	assert.Equal(t, "approval_predates_chat", send("!later:example.test"))
+
+	setCreated(later, time.Now())
+	setPersonDeliveryDefault(t, f.Store, person, store.DeliverySendAllowed)
+	assert.Equal(t, "sent", send("!later:example.test"), "approving the person again includes the chat")
+}
+
 func TestChatDeliveryAdmissionReportsUncertainAttempt(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
 	f := storetest.New(t)

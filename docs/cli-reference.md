@@ -640,7 +640,9 @@ these checks, in order, and the first failure stops it:
    an archive-verified direct route to exactly one person, and that person's
    person-wide policy must be `send_allowed`. Group chats, chats with unbound
    members, stale route evidence, and `draft_only` people return
-   `draft_required` before Beeper is contacted.
+   `draft_required` before Beeper is contacted. So does a chat that was archived
+   after you approved the person, with reason `approval_predates_chat`: check
+   the chat, then approve the person again.
 6. Beeper still reports a direct chat for the same account, and the archived
    `--reply-to` message is unchanged. A chat that has become a group since the
    last sync returns `draft_required` with reason `chat_not_direct`.
