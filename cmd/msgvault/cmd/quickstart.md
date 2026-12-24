@@ -243,16 +243,17 @@ msgvault deletion list
 # Show details of a specific batch
 msgvault deletion show <batch-id>
 
-# Cancel a pending batch
+# Cancel a pending, in-progress, or failed batch
 msgvault deletion cancel <batch-id>
 
 # List staged batches without executing (always allowed)
 msgvault deletion execute --list
 
-# Execute pending deletions (default = trash, recoverable for 30 days)
+# Execute staged deletions (default = trash, recoverable for 30 days)
 msgvault deletion execute --yes
 
-# Execute a specific batch
+# Execute a specific batch, or retry only its failed messages
+# (add --permanent if the first run used it)
 msgvault deletion execute <batch-id>
 
 # Permanently delete via batch API (fast, no recovery — opt-in)

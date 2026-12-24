@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-23"
+last_edited: "2026-12-24"
 title: Web UI
 description: Browse messages and files, maintain people, and monitor archive work from your browser.
 ---
@@ -831,7 +831,7 @@ The **Staged deletions** workspace lists batches by creation date, message
 count, and status. Select a row to see its account and inspect its description,
 summary, execution counts, and failed message IDs; if the account cannot be
 read, the panel shows "Account unavailable". **Cancel batch** appears for
-staged or running batches and asks for confirmation before cancelling. Turn on
+staged, running, or failed batches and asks for confirmation before cancelling. Turn on
 **Show cancelled** to include cancelled batches in page history. When there are
 no batches, the workspace says "Nothing staged". The sidebar entry appears
 while a listed batch is pending, running, or failed, and **Go to Staged
