@@ -6949,8 +6949,9 @@ JSON rows include `id`, `email`, `type`, `display_name`, and `last_sync`. Pass `
 to `export-messages`.
 
 Table and JSON output also show the archive alias, history-only state,
-and Beeper re-anchor marker. JSON rows also include
-`message_count` and `source_deleted_count`; both are always current.
+and Beeper re-anchor marker. JSON rows also include `retired`, which is true for
+sources merged into another account, plus `message_count` and
+`source_deleted_count`; both counts are always current.
 
 ```bash
 msgvault list-accounts [flags]

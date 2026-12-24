@@ -235,7 +235,10 @@ The API publishes its generated OpenAPI contract at `/openapi.json`.
 opening an archive. OpenAPI `info.version` is the **API schema version**;
 it is separate from the binary release version. The current schema is **5.137.0**.
 
-Schema 5.137.0 adds `retired` to `GET /api/v1/cli/accounts` even when the reader cannot see the successor.
+Schema 5.137.0 adds `retired`, which marks a source merged into another source, to two routes:
+
+- `GET /api/v1/cli/accounts` returns `retired` as true or false on every account. It stays true when the reader cannot see the successor and `merged_into_source_id` is 0.
+- `GET /api/v1/sources/status` returns `retired: true` on merged sources and omits the field on others.
 
 Schema 5.136.0 accepts `{"consent":false}` on `POST /api/v1/multimodal/build` only when the daemon uses the built-in model.
 For a hosted provider, the daemon returns 400 `visual_consent_required` before starting a build.
