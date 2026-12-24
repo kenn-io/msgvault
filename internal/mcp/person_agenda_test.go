@@ -6,18 +6,20 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/query/querytest"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
 
 type recordingPersonAgendaBackend struct {
 	personID int64
+	err      error
 	result   generated.PersonAgendaResult
 }
 
 func (b *recordingPersonAgendaBackend) ListPersonAgenda(_ context.Context, personID int64) (generated.PersonAgendaResult, error) {
 	b.personID = personID
-	return b.result, nil
+	return b.result, b.err
 }
 
 func TestMCPPersonAgendaQuarantinesAllTaskServiceStrings(t *testing.T) {
@@ -84,4 +86,16 @@ func TestMCPPersonAgendaCapabilityAndReadOnlyPolicy(t *testing.T) {
 	require.Contains(tools, ToolGetPersonAgenda)
 	assert.Equal(true, toolReadOnlyHint(t, tools[ToolGetPersonAgenda]))
 	assert.Equal([]string{"person_id"}, toolRequiredPropertyNames(t, tools[ToolGetPersonAgenda]))
+}
+
+func TestPersonAgendaErrors(t *testing.T) {
+	for _, e := range []*daemonclient.APIError{{Status: 503, Code: "task_integration_unavailable"}, {Status: 404, Code: "person_profile_not_found"}} {
+		t.Run(e.Code, func(t *testing.T) {
+			e.Message = "private detail"
+			h := &handlers{personAgendaBackend: &recordingPersonAgendaBackend{err: e}}
+			r := runToolExpectError(t, ToolGetPersonAgenda, h.getPersonAgenda, map[string]any{"person_id": float64(7)})
+			assert.Contains(t, resultText(t, r), e.Code)
+			assert.NotContains(t, resultText(t, r), e.Message)
+		})
+	}
 }

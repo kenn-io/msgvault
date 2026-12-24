@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/google/jsonschema-go/jsonschema"
+	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/textutil"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
@@ -124,7 +125,7 @@ func (h *handlers) getPersonAgenda(ctx context.Context, req toolRequest) (*toolR
 	}
 	result, err := h.personAgendaBackend.ListPersonAgenda(ctx, personID)
 	if err != nil {
-		return nil, newInternalError("get person agenda", err)
+		return toolErrorResult(daemonclient.SafeMCPError(err).Error()), nil
 	}
 	items := make([]personAgendaItem, 0, len(result.Items))
 	for _, item := range result.Items {
