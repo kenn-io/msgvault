@@ -203,17 +203,40 @@ it('keeps the selected batch when another batch-detail lookup finishes late', as
   expect(screen.getByText('Batch B review')).toBeDefined();
 });
 
-it('opens failed batch details without offering cancellation', async () => {
-  const current = detail('terminal', 'failed', { description: 'Old newsletter cleanup', execution: { failed_ids: ['message-a', 'message-b'], succeeded: 0, failed: 2 } });
+it.each([
+  ['Partly failed', 4, 2, 'kit-chip--tone-warning'],
+  ['Failed', 0, 6, 'kit-chip--tone-danger'],
+])('shows a batch as "%s" in the list and panel and offers cancellation', async (label, succeeded, failed, tone) => {
   const client = createAPIClient(async input => (input as Request).url.endsWith('/deletions')
-    ? Response.json({ manifests: [batch('terminal', 'failed', 2)] })
-    : Response.json(current));
+    ? Response.json({ manifests: [{ ...batch('terminal', 'failed', 6), succeeded }] })
+    : Response.json(detail('terminal', 'failed', { execution: { failed_ids: ['message-a', 'message-b'], succeeded, failed } })));
   render(DeletionsWorkspace, { client, controller: new DeletionsController(client) });
   await fireEvent.click(await screen.findByRole('button', { name: /^Open batch from/ }));
-  await screen.findByText('Old newsletter cleanup');
-  expect(screen.queryByRole('button', { name: 'Cancel batch' })).toBeNull();
-  expect(screen.getByText('message-a')).toBeDefined();
-  expect(screen.getByText('message-b')).toBeDefined();
+  const panel = screen.getByRole('dialog', { name: /^Staged / });
+  await within(panel).findByText(`${succeeded} deleted · ${failed} failed`);
+  const table = screen.getByRole('table', { name: 'Staged deletions' });
+  for (const region of [table, panel]) {
+    expect(within(region).getByText(label).closest('.kit-chip')!.className).toContain(tone);
+  }
+  expect(within(panel).getByText('message-a')).toBeDefined();
+  expect(within(panel).getByText('message-b')).toBeDefined();
+  expect(within(panel).getByRole('button', { name: 'Cancel batch' })).toBeDefined();
+});
+
+it('rereads the open panel when only the listed success count changes', async () => {
+  let succeeded = 4;
+  const client = createAPIClient(async input => (input as Request).url.endsWith('/deletions')
+    ? Response.json({ manifests: [{ ...batch('retry', 'failed', 6), succeeded }] })
+    : Response.json(detail('retry', 'failed', { execution: { succeeded, failed: 6 - succeeded } })));
+  const controller = new DeletionsController(client);
+  const view = render(DeletionsWorkspace, { client, controller });
+  try {
+    await fireEvent.click(await screen.findByRole('button', { name: /^Open batch from/ }));
+    await screen.findByText('4 deleted · 2 failed');
+    succeeded = 5;
+    await controller.refresh();
+    expect(await screen.findByText('5 deleted · 1 failed')).toBeDefined();
+  } finally { view.unmount(); controller.destroy(); }
 });
 
 it('keeps the table and open detail visible during background list reads', async () => {
