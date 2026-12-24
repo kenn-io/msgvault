@@ -6200,7 +6200,7 @@ requires a probed capability manifest. See
 | Subcommand | Purpose |
 |---|---|
 | `probe --seeds <dir> --output <file> --yes` | Send synthetic fixtures to Voyage and write a capability manifest. `--output` (alias `--out`) requires a new file path. `--fixtures` keeps the generated fixtures instead of using a temporary directory. |
-| `build --yes` | Record consent for the configured generation and build the visual index. |
+| `build [--yes]` | Build the visual index. Hosted providers require `--yes`, which records consent for the configured generation. |
 | `resume` | Continue a consented build. |
 | `status [--json]` | Report generation state and coverage. |
 | `retry --message <id> --hash <sha256>` | Retry one attachment occurrence. |

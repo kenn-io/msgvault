@@ -2237,3 +2237,13 @@ func TestPlanTextSearchKeepsChosenBuiltinRecipe(t *testing.T) {
 		})
 	}
 }
+
+func TestVoyageDisclosureListsAttachmentsOnlyWhenVoyageIndexesThem(t *testing.T) {
+	for provider, sends := range map[string]bool{"voyage": true, "builtin": false} {
+		t.Run(provider, func(t *testing.T) {
+			plan := &setupProvidersPlan{Lanes: []setupLanePlan{{Lane: laneVisualSearch, Action: planActionKeep, Provider: provider}}}
+
+			assert.Equal(t, sends, strings.Contains(gateDisclosure(gateVoyage, plan), "attachment bytes"))
+		})
+	}
+}
