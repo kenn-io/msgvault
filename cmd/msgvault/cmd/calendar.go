@@ -592,8 +592,9 @@ func newSyncCalendarLocalCmdWithClientBuilder(buildClient calendarSyncClientBuil
 			fmt.Printf("Calendar sync complete: %d calendar(s), %d event(s) added, %d cancelled\n",
 				res.CalendarsSynced, res.EventsAdded, res.EventsCancelled)
 			if res.CalendarsRemoved > 0 {
-				fmt.Printf("%d calendar(s) no longer on the account; their events are kept and marked deleted\n",
-					res.CalendarsRemoved)
+				fmt.Printf("%d calendar(s) no longer on the account; their events are kept and marked deleted.\n"+
+					"Later runs skip them. If one comes back, run: msgvault sync-calendar %s --full\n",
+					res.CalendarsRemoved, email)
 			}
 			return rebuildCacheAfterManualSync(cfg.DatabaseDSN(), state)
 		},

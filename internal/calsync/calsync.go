@@ -399,12 +399,20 @@ func decodeCalendarFullCheckpoint(raw sql.NullString) (string, bool) {
 	return cp.PageToken, true
 }
 
+// clearDeletedMark makes an event current again: a calendar that came back to
+// the account still has the marks retireCalendar left.
+func (s *Syncer) clearDeletedMark(ctx context.Context, sourceID int64, ev gcal.Event) error {
+	if err := s.store.ClearMessageDeletedFromSourceContext(ctx, sourceID, deriveSourceMessageID(ev)); err != nil {
+		return fmt.Errorf("clear deleted mark: %w", err)
+	}
+	return nil
+}
+
 // persistOne routes an event to ingest or cancellation handling and updates the
 // run result. Returns (added, cancelled).
 func (s *Syncer) persistOne(ctx context.Context, sourceID int64, cal gcal.Calendar, ev gcal.Event, result *Result) (bool, bool, error) {
-	// An event of a calendar that came back to the account is current again.
-	if err := s.store.ClearMessageDeletedFromSourceContext(ctx, sourceID, deriveSourceMessageID(ev)); err != nil {
-		return false, false, fmt.Errorf("clear deleted mark: %w", err)
+	if err := s.clearDeletedMark(ctx, sourceID, ev); err != nil {
+		return false, false, err
 	}
 	if ev.IsCancelled() {
 		id, inserted, err := s.flagCancelled(ctx, sourceID, cal, ev)

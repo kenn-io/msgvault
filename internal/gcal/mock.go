@@ -33,7 +33,8 @@ type MockAPI struct {
 	// GoneTokens[incomingSyncToken]=true makes ListEvents return *GoneError.
 	GoneTokens map[string]bool
 
-	// MissingCalendars[calendarID]=true makes ListEvents return *NotFoundError.
+	// MissingCalendars[calendarID]=true makes ListEvents return *NotFoundError,
+	// unless the incoming syncToken is in GoneTokens.
 	MissingCalendars map[string]bool
 
 	// EventsByID[calendarID][eventID] backs GetEvent.
@@ -84,14 +85,14 @@ func (m *MockAPI) ListEvents(_ context.Context, calendarID string, p EventsListP
 	if m.ListEventsErr != nil {
 		return nil, m.ListEventsErr
 	}
+	if m.GoneTokens[p.SyncToken] {
+		return nil, &GoneError{Path: "events:" + calendarID}
+	}
 	if m.MissingCalendars[calendarID] {
 		return nil, &NotFoundError{Path: "events:" + calendarID}
 	}
 
 	if p.SyncToken != "" {
-		if m.GoneTokens[p.SyncToken] {
-			return nil, &GoneError{Path: "events:" + calendarID}
-		}
 		return pageAt(m.IncEvents[p.SyncToken], pageIdx(p.PageToken), m.IncNextToken[p.SyncToken]), nil
 	}
 	return pageAt(m.FullEvents[calendarID], pageIdx(p.PageToken), m.FullSyncToken[calendarID]), nil

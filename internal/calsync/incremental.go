@@ -165,7 +165,8 @@ func (s *Syncer) retireCalendar(ctx context.Context, src *store.Source, cal gcal
 	if err := s.store.UpdateSourceSyncConfig(ctx, src.ID, buildSourceConfigJSON(cfg)); err != nil {
 		return fmt.Errorf("write sync config: %w", err)
 	}
-	s.logger.Warn("calendar is no longer on the account; its events are kept and marked deleted",
+	s.logger.Warn("calendar is no longer on the account; its events are kept and marked deleted; "+
+		"incremental runs skip it until a full sync finds it again",
 		"calendar", cal.ID, "events_marked_deleted", marked)
 	return nil
 }

@@ -1,6 +1,7 @@
 package calsync
 
 import (
+	"encoding/json/v2"
 	"errors"
 	"testing"
 
@@ -154,6 +155,38 @@ func TestRemovedCalendarThatComesBackSyncsAgain(t *testing.T) {
 			require.NoError(err)
 			assert.Equal("TEAM2", after.SyncCursor.String)
 			assert.False(parseSourceConfig(after.SyncConfig).Removed)
+		})
+	}
+}
+
+func TestPersistEvent_RestoresEventOfReturnedCalendar(t *testing.T) {
+	for _, tc := range []struct{ name, status string }{
+		{"updated", gcal.StatusConfirmed},
+		{"cancelled", gcal.StatusCancelled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert := assert.New(t)
+			require := require.New(t)
+			m, s, st, src := removedCalendarFixture(t)
+			team := m.Calendars[0]
+			m.Calendars = m.Calendars[1:]
+			_, err := s.Incremental(t.Context())
+			require.NoError(err)
+
+			ev := timedEvent("t1", "Planning")
+			ev.Status = tc.status
+			_, err = s.PersistEvent(t.Context(), team, ev)
+			require.NoError(err)
+
+			row, ok := getMsg(t, st, src.ID, "t1")
+			require.True(ok)
+			assert.False(row.deletedFromSource.Valid, "a live write makes the event current")
+			var meta eventMetadata
+			require.NoError(json.Unmarshal([]byte(row.metadata.String), &meta))
+			assert.Equal(tc.status, meta.Status)
+			after, err := st.GetSourceByIdentifier(t.Context(), testAccount+"/team")
+			require.NoError(err)
+			assert.Empty(after.SyncCursor.String, "the next run still does a full sync")
 		})
 	}
 }
