@@ -335,11 +335,6 @@ func ImportMbox(
 		Seq        int64
 	}
 
-	const (
-		existsCheckBatchSize  = 50
-		existsCheckBatchBytes = 32 << 20 // 32 MiB
-	)
-
 	var pending []pendingMboxMessage
 	var pendingBytes int64
 	headerLabelIDs := make(map[string]int64)
@@ -812,7 +807,7 @@ func ImportMbox(
 		})
 		pendingBytes += int64(len(msg.Raw))
 
-		if len(pending) >= min(existsCheckBatchSize, opts.CheckpointInterval) || pendingBytes >= existsCheckBatchBytes {
+		if len(pending) >= min(mailBatchSize, opts.CheckpointInterval) || pendingBytes >= mailBatchBytes {
 			if flushPending() {
 				return summary, runErr
 			}
@@ -980,30 +975,5 @@ func mboxMessageFields(msg *mbox.Message, identifier, groupFallback string) (str
 
 func prepareMboxMessage(ctx context.Context, st *store.Store, sourceID int64, opts MboxImportOptions, groupFallback string, labelIDs []int64, sourceMsgID, rawHash string, msg *mbox.Message, log *slog.Logger) (*store.MessagePersistData, error) {
 	identifier, threadID, fallbackDate := mboxMessageFields(msg, opts.Identifier, groupFallback)
-	parsed, data, err := prepareRawMessage(ctx, st, sourceID, identifier, labelIDs, sourceMsgID, rawHash, msg.Raw, fallbackDate, log, threadID, true, opts.RelayedSenders)
-	if err != nil {
-		return nil, err
-	}
-	metadata, err := store.EmailReplyMetadata(parsed.InReplyTo)
-	if err != nil {
-		return nil, err
-	}
-	if metadata.Valid {
-		data.Metadata = &metadata
-	}
-	data.FTS = emailFTSDoc(parsed, data.Message.Subject.String, data.BodyText.String)
-	for i := range parsed.Attachments {
-		row, err := prepareAttachment(opts.AttachmentsDir, &parsed.Attachments[i], true)
-		if err != nil {
-			return nil, err
-		}
-		if row != nil {
-			data.Attachments = append(data.Attachments, *row)
-		}
-	}
-	if opts.AttachmentsDir != "" && len(parsed.Attachments) > 0 && len(data.Attachments) == 0 {
-		data.Message.HasAttachments = false
-		data.Message.AttachmentCount = 0
-	}
-	return data, nil
+	return prepareMailSnapshot(ctx, st, sourceID, identifier, opts.AttachmentsDir, labelIDs, sourceMsgID, rawHash, msg.Raw, fallbackDate, log, threadID, opts.RelayedSenders)
 }
