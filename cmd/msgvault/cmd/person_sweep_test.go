@@ -412,6 +412,8 @@ func TestPersonSweepShow(t *testing.T) {
 	checks.Contains(output, `recorded applied "chat"  submitted: "  chat  "`)
 	checks.Contains(output, "supported now=true")
 	checks.Contains(output, "replaced: unavailable")
+	checks.NotContains(output, "superseded by:")
+	checks.NotContains(output, "Status-only phase:")
 	checks.Contains(output, "Use chat please")
 	checks.NotContains(output, "\x1b")
 	output, err = executePersonSweepCommand(t, deps, "show", "attempt-1", "--json")

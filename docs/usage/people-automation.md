@@ -296,22 +296,20 @@ verify the message, the message was deleted locally or upstream, or its
 current conversation is excluded by policy. The output includes evidence
 keys and omits message and source references.
 
-- An open attribute row is `current`. A row marked as superseded reads
-  `superseded` and other closed rows read `changed`. An explicit retirement
-  shows the value from the linked closed row in `replaced`. When the previous
-  value is unavailable, JSON omits `replaced` and gives a `replaced_reason`.
-- An employment is `current` only at revision 1 with a source reference to
-  this decision. A changed or cleared reference reads `changed`. Later
-  revisions with the same reference are `unavailable` because an owner edit
-  can preserve the reference. Missing rows and rows belonging to someone
-  else are also `unavailable`.
+- When a sweep replaces or retires an attribute, `replaced` shows the old value.
+  On the earlier attempt, a `superseded` row shows the replacement and the
+  attempt that wrote it, or an owner edit, when the archive identifies one.
+  If several rows match, `show` leaves the replacement unknown.
+- A job corrected by the sweep reads `current` while its reference and job
+  details still match. Missing rows and rows belonging to another person
+  read `unavailable`.
 - A replay can show the same decisions with zero writes. Even an `applied`
-  decision can leave a matching value in place. Only `projected_write_count`
-  records the attempt's projection writes. The archive does not store which
-  rows an attempt wrote or which attempt later superseded a row.
-- A status-only phase or brief retirement can commit without an attempt link.
-  Their attribution is `unavailable`. A failed attempt with no bound generation
-  can still have a nonzero write count.
+  decision can leave a matching value in place. Use `projected_write_count`
+  for the number of writes.
+- A sweep can record lost support before extraction fails. The detail view
+  includes those changes by matching the person and attempt start time.
+  If attempts started together, `other_attempt_ids` lists the other possible
+  attempts. Brief retirements have no attempt link.
 
 ## Understand and correct automatic facts
 

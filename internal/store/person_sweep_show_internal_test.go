@@ -119,9 +119,13 @@ func TestPersonSweepShowRetiredAttribute(t *testing.T) {
 
 func TestPersonSweepShowEmploymentSource(t *testing.T) {
 	f := newPersonSweepApplyFixture(t, "employment", true)
+	target := projectionTargetBySlug(t, f.store, "employment")
+	seed := personFactProjectionClaim(f.personID, target, `{"organization":{"name":"Example","domain":"company.example"},"title":"Engineer"}`, "seed")
+	_, err := f.store.ApplyPersonFactGenerationContext(t.Context(), personFactProjectionInput(f.personID, "seed", []personfacts.ProposedClaim{seed}, nil), nil)
+	require.NoError(t, err)
 	f.request.Generation.Claims = []personfacts.ProposedClaim{
-		personFactProjectionClaim(f.personID, projectionTargetBySlug(t, f.store, "employment"),
-			`{"organization":{"name":"Example","domain":"company.example"},"title":"Engineer"}`, "employment"),
+		personFactProjectionClaim(f.personID, target,
+			`{"organization":{"name":"Example","domain":"company.example"},"title":"Engineer","department":"Systems"}`, "employment"),
 	}
 	result, err := f.store.ApplyPersonSweep(t.Context(), f.request)
 	require.NoError(t, err)
@@ -130,11 +134,17 @@ func TestPersonSweepShowEmploymentSource(t *testing.T) {
 		t.Helper()
 		got, err := f.store.GetPersonSweepAttemptChangesContext(t.Context(), f.attemptID)
 		require.NoError(t, err)
-		return got.Targets[0].Decisions[0].Projection.State
+		for _, d := range got.Targets[0].Decisions {
+			if d.Action == personfacts.DecisionApplied && d.Projection != nil {
+				return d.Projection.State
+			}
+		}
+		return "missing"
 	}
 	assert.Equal(t, "current", state())
 	row, err := f.store.GetEmploymentContext(t.Context(), result.Generation.Projections[0].RowID)
 	require.NoError(t, err)
+	require.Greater(t, row.Revision, int64(1))
 	row, err = f.store.UpdateEmploymentContext(t.Context(), row.ID, row.Revision, EmploymentInput{
 		PersonID: f.personID, OrganizationID: row.OrganizationID, Title: new("Manager"),
 		Source: row.Source, SourceRef: row.SourceRef,
@@ -149,7 +159,7 @@ func TestPersonSweepShowEmploymentSource(t *testing.T) {
 		EndDate: row.EndDate,
 	})
 	require.NoError(t, err)
-	assert.Equal(t, "changed", state())
+	assert.Equal(t, "superseded", state())
 }
 
 func TestPersonSweepShowReplay(t *testing.T) {
@@ -267,4 +277,50 @@ func TestPersonSweepShowBrief(t *testing.T) {
 	assert.Equal(t, []peoplesweep.AttemptBrief{{
 		Version: 1, Status: PersonBriefStatusCurrent, GeneratedAt: f.request.Brief.GeneratedAt,
 	}}, got.Briefs)
+}
+
+func TestPersonSweepShowReplacement(t *testing.T) {
+	f := newPersonSweepApplyFixture(t, "replace", true)
+	ctx := t.Context()
+	seed := personFactProjectionClaim(f.personID, f.targets[AttributeSlugPrimaryChannel], `"email"`, "initial")
+	seed.Confidence.ReportedScore = 0
+	initial, err := f.store.ApplyPersonFactGenerationContext(ctx, personFactProjectionInput(f.personID, "initial", []personfacts.ProposedClaim{seed}, nil), nil)
+	require.NoError(t, err)
+	f.request.Generation.Claims[0].Confidence.ReportedScore = 1000
+	f.request.Generation.ResolvedAt = personFactLedgerNow.Add(time.Second)
+	_, err = f.store.ApplyPersonSweep(ctx, f.request)
+	require.NoError(t, err)
+	got, err := f.store.GetPersonSweepAttemptChangesContext(ctx, f.attemptID)
+	require.NoError(t, err)
+	var replaced string
+	for _, d := range got.Targets[0].Decisions {
+		if d.Action == personfacts.DecisionApplied {
+			replaced = d.Replaced
+		}
+	}
+	assert.Equal(t, `"email"`, replaced)
+	_, err = f.store.DB().ExecContext(ctx, f.store.Rebind(`INSERT INTO person_sweep_attempts
+		(id, run_id, person_id, lease_fence, mode, status, cursor_envelope_json, envelope_hash, program_fingerprint, catalog_fingerprint, provider_fingerprint, generation_id, started_at)
+		SELECT 'initial', run_id, person_id, lease_fence, mode, status, cursor_envelope_json, envelope_hash, program_fingerprint, catalog_fingerprint, provider_fingerprint, ?, started_at
+		FROM person_sweep_attempts WHERE id = ?`), initial.GenerationID, f.attemptID)
+	require.NoError(t, err)
+	prior, err := f.store.GetPersonSweepAttemptChangesContext(ctx, "initial")
+	require.NoError(t, err)
+	projection := prior.Targets[0].Decisions[0].Projection
+	require.NotNil(t, projection)
+	assert.Equal(t, "superseded", projection.State)
+	assert.Equal(t, f.attemptID, projection.SupersededByAttemptID)
+	assert.Equal(t, `"chat"`, projection.SuccessorValue)
+
+	// A second matching row makes the successor uncertain.
+	_, err = f.store.DB().ExecContext(ctx, f.store.Rebind(`INSERT INTO person_attribute_values
+		(person_id, definition_id, ordinal, value_text, active_from, active_until, created_at, superseded_at, source)
+		SELECT person_id, definition_id, ordinal, 'other', active_from, active_until, superseded_at, superseded_at, source
+		FROM person_attribute_values WHERE id = ?`), projection.RowID)
+	require.NoError(t, err)
+	ambiguous, err := f.store.GetPersonSweepAttemptChangesContext(ctx, "initial")
+	require.NoError(t, err)
+	unknown := ambiguous.Targets[0].Decisions[0].Projection
+	assert.Empty(t, unknown.SupersededByAttemptID)
+	assert.Empty(t, unknown.SuccessorValue)
 }

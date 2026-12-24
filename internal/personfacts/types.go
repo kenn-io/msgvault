@@ -466,22 +466,24 @@ type ProjectionPlan struct {
 }
 
 type Decision struct {
-	ID                int64            `json:"id,omitzero"`
-	PersonID          int64            `json:"person_id,omitzero"`
-	ResolutionID      int64            `json:"resolution_id,omitzero"`
-	DecisionKey       string           `json:"decision_key,omitempty"`
-	ClaimKey          string           `json:"claim_key"`
-	ClaimValue        string           `json:"-"`
-	Outcome           *DecisionOutcome `json:"outcome" nullable:"true"`
-	Target            TargetRef        `json:"target"`
-	ResolverVersion   string           `json:"resolver_version"`
-	ScoreMaxima       *ScoreBreakdown  `json:"score_maxima,omitzero" nullable:"false"`
-	Action            DecisionAction   `json:"action"`
-	Reason            DecisionReason   `json:"reason"`
-	Score             ScoreBreakdown   `json:"score"`
-	CompetingClaimKey string           `json:"competing_claim_key,omitempty"`
-	Projection        *ProjectionRef   `json:"projection,omitzero" nullable:"false"`
-	CreatedAt         time.Time        `json:"created_at"`
+	ID                   int64            `json:"id,omitzero"`
+	PersonID             int64            `json:"person_id,omitzero"`
+	ResolutionID         int64            `json:"resolution_id,omitzero"`
+	DecisionKey          string           `json:"decision_key,omitempty"`
+	ClaimKey             string           `json:"claim_key"`
+	ClaimValue           string           `json:"-"`
+	ClaimID              int64            `json:"-"`
+	NormalizedClaimValue string           `json:"-"`
+	Outcome              *DecisionOutcome `json:"outcome" nullable:"true"`
+	Target               TargetRef        `json:"target"`
+	ResolverVersion      string           `json:"resolver_version"`
+	ScoreMaxima          *ScoreBreakdown  `json:"score_maxima,omitzero" nullable:"false"`
+	Action               DecisionAction   `json:"action"`
+	Reason               DecisionReason   `json:"reason"`
+	Score                ScoreBreakdown   `json:"score"`
+	CompetingClaimKey    string           `json:"competing_claim_key,omitempty"`
+	Projection           *ProjectionRef   `json:"projection,omitzero" nullable:"false"`
+	CreatedAt            time.Time        `json:"created_at"`
 }
 
 // OutcomeFacts supplies the projection state available to classify a decision.

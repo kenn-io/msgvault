@@ -583,6 +583,8 @@ func TestPersonSweepShowWithheldEvidence(t *testing.T) {
 				require.NoError(t, st.SetConversationPolicyOverride(ctx, f.sourceID, "person-sweep-chat", conversationpolicy.Full))
 				require.NoError(t, st.RemoveSource(f.sourceID))
 				check(false)
+				later := worker.Clock().Add(time.Second)
+				worker.Clock = func() time.Time { return later }
 				runFreshnessSweep(t, worker, f.alicePersonID)
 				got := check(false)
 				assert.Empty(t, got.EvidenceStatusEvents, "later support events belong to another generation")
@@ -616,7 +618,26 @@ func TestPersonSweepShowWithheldEvidence(t *testing.T) {
 }
 
 func TestPersonSweepShowFailedAfterStatusCommit(t *testing.T) {
+	testSweepStatusCommit(t, false)
+}
+
+func TestPersonSweepShowSharedStatusCommit(t *testing.T) {
+	testSweepStatusCommit(t, true)
+}
+
+func testSweepStatusCommit(t *testing.T, shared bool) {
+	t.Helper()
 	f, worker, _ := newProjectionFreshnessSweep(t)
+	var others []string
+	if shared {
+		prior, err := f.store.ListPersonSweepAttempts(t.Context(), peoplesweep.AttemptFilter{Limit: 1})
+		require.NoError(t, err)
+		require.Len(t, prior, 1)
+		others = []string{prior[0].ID}
+	} else {
+		later := worker.Clock().Add(time.Second)
+		worker.Clock = func() time.Time { return later }
+	}
 	addFreshnessRetractionAndMessage(t, f, worker.Clock())
 	worker.Runner = failingFreshnessRunner{capturingSweepRunner: emptyFreshnessRunner()}
 	run, err := worker.Run(t.Context(), peoplesweep.RunRequest{
@@ -631,6 +652,9 @@ func TestPersonSweepShowFailedAfterStatusCommit(t *testing.T) {
 	assert.Equal(t, peoplesweep.AttemptFailed, got.Status)
 	assert.Equal(t, 1, got.ProjectedWriteCount)
 	assert.Equal(t, "no_generation_bound", got.Generation.Reason)
-	assert.Empty(t, got.Targets)
-	assert.Empty(t, got.EvidenceStatusEvents)
+	require.NotEmpty(t, got.Targets)
+	assert.Equal(t, others, got.Targets[0].OtherAttemptIDs)
+	require.NotEmpty(t, got.EvidenceStatusEvents)
+	assert.False(t, got.EvidenceStatusEvents[0].Supported)
+	assert.Equal(t, others, got.EvidenceStatusEvents[0].OtherAttemptIDs)
 }

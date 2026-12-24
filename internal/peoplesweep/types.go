@@ -374,7 +374,8 @@ type AttemptChanges struct {
 type AttemptTarget struct {
 	personfacts.TargetRef `json:",inline"`
 
-	Decisions []AttemptDecision `json:"decisions"`
+	OtherAttemptIDs []string          `json:"other_attempt_ids,omitempty"`
+	Decisions       []AttemptDecision `json:"decisions"`
 }
 
 type AttemptDecision struct {
@@ -395,7 +396,10 @@ type AttemptDecision struct {
 type AttemptProjection struct {
 	personfacts.ProjectionRef `json:",inline"`
 
-	State string `json:"state"`
+	State                 string `json:"state"`
+	SupersededByAttemptID string `json:"superseded_by_attempt_id,omitempty"`
+	SupersededByOwner     bool   `json:"superseded_by_owner,omitzero"`
+	SuccessorValue        string `json:"successor_value,omitempty"`
 }
 
 type AttemptEvidence struct {
@@ -407,10 +411,11 @@ type AttemptEvidence struct {
 }
 
 type AttemptEvidenceStatus struct {
-	EvidenceKey   string                           `json:"evidence_key"`
-	SourceVersion string                           `json:"source_version"`
-	Supported     bool                             `json:"supported"`
-	Reason        personfacts.EvidenceStatusReason `json:"reason"`
+	OtherAttemptIDs []string                         `json:"other_attempt_ids,omitempty"`
+	EvidenceKey     string                           `json:"evidence_key"`
+	SourceVersion   string                           `json:"source_version"`
+	Supported       bool                             `json:"supported"`
+	Reason          personfacts.EvidenceStatusReason `json:"reason"`
 }
 
 type AttemptBrief struct {

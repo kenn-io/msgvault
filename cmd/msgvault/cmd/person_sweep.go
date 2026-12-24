@@ -504,7 +504,12 @@ func writePersonSweepChanges(w io.Writer, a *peoplesweep.AttemptChanges) error {
 		fmt.Fprintf(&b, "Brief failure: %s\n", a.BriefFailureClass)
 	}
 	fmt.Fprintf(&b, "Writes: projected_write_count=%d\n", a.ProjectedWriteCount)
-	b.WriteString("Status-only phase: unavailable  Brief retirements: unavailable (no attempt links)\n")
+	attribution := func(ids []string) string {
+		if len(ids) == 0 {
+			return ""
+		}
+		return " (recorded by this attempt or " + clean(strings.Join(ids, " or ")) + ")"
+	}
 	if a.Generation.ID == nil {
 		fmt.Fprintf(&b, "Generation: unavailable (%s)\n", strings.ReplaceAll(a.Generation.Reason, "_", " "))
 	} else {
@@ -518,7 +523,7 @@ func writePersonSweepChanges(w io.Writer, a *peoplesweep.AttemptChanges) error {
 		b.WriteByte('\n')
 	}
 	for _, target := range a.Targets {
-		fmt.Fprintf(&b, "\n%s:%s\n", clean(string(target.Kind)), clean(target.Key))
+		fmt.Fprintf(&b, "\n%s:%s%s\n", clean(string(target.Kind)), clean(target.Key), attribution(target.OtherAttemptIDs))
 		for _, d := range target.Decisions {
 			outcome := "unavailable"
 			if d.Outcome != nil {
@@ -534,8 +539,19 @@ func writePersonSweepChanges(w io.Writer, a *peoplesweep.AttemptChanges) error {
 			fmt.Fprintf(&b, "  reason: %s  outcome: %s\n    claim: %s  competing: %s\n",
 				d.Reason, outcome, clean(d.ClaimKey), dashIfEmpty(clean(d.CompetingClaimKey)))
 			if p := d.Projection; p != nil {
-				fmt.Fprintf(&b, "    %s row %d: %s  superseded by: unavailable (no successor link)\n",
-					clean(p.Kind), p.RowID, p.State)
+				fmt.Fprintf(&b, "    %s row %d: %s", clean(p.Kind), p.RowID, p.State)
+				if p.State == "superseded" {
+					if p.SuccessorValue != "" {
+						fmt.Fprintf(&b, "  replaced with: %s", clean(p.SuccessorValue))
+					}
+					switch {
+					case p.SupersededByAttemptID != "":
+						fmt.Fprintf(&b, "  superseded by: %s", clean(p.SupersededByAttemptID))
+					case p.SupersededByOwner:
+						b.WriteString("  superseded by: owner edit")
+					}
+				}
+				b.WriteByte('\n')
 			}
 			if d.ReplacedReason != "" {
 				fmt.Fprintf(&b, "    replaced: unavailable (%s)\n", strings.ReplaceAll(d.ReplacedReason, "_", " "))
@@ -554,7 +570,7 @@ func writePersonSweepChanges(w io.Writer, a *peoplesweep.AttemptChanges) error {
 	if len(a.EvidenceStatusEvents) > 0 {
 		b.WriteString("\nEvidence status\n")
 		for _, e := range a.EvidenceStatusEvents {
-			fmt.Fprintf(&b, "  %s  %s  supported=%t  %s\n", clean(e.EvidenceKey), clean(e.SourceVersion), e.Supported, e.Reason)
+			fmt.Fprintf(&b, "  %s  %s  supported=%t  %s%s\n", clean(e.EvidenceKey), clean(e.SourceVersion), e.Supported, e.Reason, attribution(e.OtherAttemptIDs))
 		}
 	}
 	if _, err := io.WriteString(w, b.String()); err != nil {
