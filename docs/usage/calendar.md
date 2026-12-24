@@ -350,6 +350,20 @@ directly. Use `--scope all` to target the series master. Passing
 `--scope future --original-start ...` truncates the original series and creates
 a replacement when updating, or only truncates it when deleting.
 
+To change the time of a whole series, pick any of its meetings and give the new
+time on that meeting's date. Every meeting gets the new time and length, and the
+series keeps its first date. For example, this moves a weekly 09:00 meeting to
+10:00 from its first meeting on:
+
+```bash
+msgvault calendar update team INSTANCE_ID --account you@example.com --scope all \
+  --from 2027-03-15T10:00 --to 2027-03-15T11:00 --tz Europe/London --dry-run
+```
+
+You can also give the date of the first meeting. If you picked a later meeting,
+any other date is refused. To move the series to other dates, pass the series ID
+without `--original-start`; `--from` then sets the start of the series.
+
 With future scope:
 
 - It supports one RRULE and rejects RDATE, EXDATE, multiple rules, non-default

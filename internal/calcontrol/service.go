@@ -249,9 +249,16 @@ func (s *Service) Execute(ctx context.Context, r Request, grant *agentgrant.Gran
 		if err != nil {
 			return nil, fmt.Errorf("read event: %w", err)
 		}
-		existing, err = s.selectScope(ctx, cal, *existing, r)
+		selected := *existing
+		existing, err = s.selectScope(ctx, cal, selected, r)
 		if err != nil {
 			return nil, err
+		}
+		if r.Action == actionUpdate && r.Scope == "all" {
+			input, err = s.seriesPatch(ctx, cal, *existing, selected, r)
+			if err != nil {
+				return nil, err
+			}
 		}
 	}
 	if r.Action == actionCreate || r.Action == actionUpdate {
