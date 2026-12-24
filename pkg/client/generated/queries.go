@@ -711,7 +711,7 @@ type ListMessagesQuery struct {
 }
 
 type ListChangedMessagesQuery struct {
-	// Start Initial position without a cursor. Use now on API 5.119.0 or later for an empty page and cursor at the safe commit bound. Returns 503 with Retry-After if no bound exists yet
+	// Start Initial position without a cursor. Use now on API 5.137.0 or later for an empty page and cursor at the safe commit bound. Returns 503 with Retry-After if no bound exists yet
 	Start *ListChangedMessagesQueryStart `json:"start,omitempty"`
 
 	// PersonID Only messages sent by a linked identity of this person

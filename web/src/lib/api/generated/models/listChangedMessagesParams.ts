@@ -5,7 +5,7 @@ import type { ListChangedMessagesStart } from "./listChangedMessagesStart";
 
 export type ListChangedMessagesParams = {
   /**
-   * Initial position without a cursor. Use now on API 5.119.0 or later for an empty page with a cursor at the safe commit bound. Retry a 503 with Retry-After if no bound exists yet
+   * Initial position without a cursor. Use now on API 5.137.0 or later for an empty page and cursor at the safe commit bound. Returns 503 with Retry-After if no bound exists yet
    */
   start?: ListChangedMessagesStart;
   /**

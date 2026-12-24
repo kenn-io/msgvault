@@ -1662,7 +1662,7 @@ page.
 
 To follow new changes without walking the archive, start with
 `GET /api/v1/messages/changes?start=now` (unreleased `main`). First check that
-authenticated `GET /api/v1/health` reports `api_schema_version` 5.119.0 or a
+authenticated `GET /api/v1/health` reports `api_schema_version` 5.137.0 or a
 later 5.x version.
 Older daemons ignore `start` and return archive history. MCP `list_changes`
 detects that response and returns `operation_not_supported`.
@@ -1673,6 +1673,10 @@ the same filters. The cursor skips changes strictly before `complete_through`,
 a safe commit bound. It never skips a change that commits after the server
 takes this position. An open or just-finished writer can hold the bound behind
 the clock, so your first poll can include changes from before your request.
+On SQLite, the server reads the newest committed message timestamp before and
+after waiting for the write lock. If the timestamp changes, or the saved bound
+predates the first reading, the cursor starts at that first reading. Writes
+outside the message feed don't cause a replay.
 Changes stamped at `complete_through` arrive once the feed's commit bound moves
 past that instant.
 The usual grant, filter, and [restore rules](#delivery-contract) apply.
@@ -1898,7 +1902,8 @@ the newest changes arrive on the next poll.
 On a freshly started SQLite server, `complete_through` can be `null` because no bound
 has been established yet. That happens when a writer beats every attempt to read
 the bound, and it resolves on the first quiet moment. Ordinary polls return no
-rows and leave your position unchanged. With `start=now`, the server returns
+rows and leave your position unchanged. With `start=now`, the newest committed
+message timestamp can still provide a safe start. Without either position, the server returns
 `503 feature_unavailable` without a cursor. Wait for the interval in
 `Retry-After` and repeat the same `start=now` request. In Go, use `ListChangedMessagesWithResponse` to read `Retry-After` from
 `HTTPResponse` on a 503 error.
