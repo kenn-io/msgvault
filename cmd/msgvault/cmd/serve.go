@@ -4880,7 +4880,7 @@ func preparePersonEnrichment(ctx context.Context, st *store.Store, cfg personenr
 		if !provider.Enabled {
 			continue
 		}
-		profile, err := st.ResolvePersonEnrichmentProfile(ctx, provider, catalog)
+		profile, err := st.ResolveSavedPersonEnrichmentProfile(ctx, provider, catalog)
 		if err != nil {
 			return nil, nil, fmt.Errorf("provider %q: %w", provider.Name, err)
 		}

@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"strconv"
@@ -60,9 +61,29 @@ func (s *Store) verifyPersonEnrichmentProfile(
 	if fingerprint != profile.Fingerprint || name != profile.Name || kind != profile.Kind ||
 		namespace != profile.ProviderNamespace || endpoint != profile.Endpoint ||
 		apiKeyEnv != profile.APIKeyEnv || !equalJSON([]byte(policyJSON), profile.PolicyJSON) {
-		return errors.New("person enrichment profile fingerprint already has different immutable policy")
+		return savedEnrichmentProfileMismatch(name, profile.Name)
 	}
 	return nil
+}
+
+func savedEnrichmentProfileMismatch(stored, configured string) error {
+	if stored != configured {
+		return fmt.Errorf("these provider settings are saved under the name %q, not %q; use the name %q again", stored, configured, stored)
+	}
+	return errors.New("person enrichment profile fingerprint already has different immutable policy")
+}
+
+// ResolveSavedPersonEnrichmentProfile resolves a configured provider's profile
+// and, without writing, rejects one that conflicts with its saved row.
+func (s *Store) ResolveSavedPersonEnrichmentProfile(ctx context.Context, provider personenrichment.ProviderConfig, catalog personfacts.Catalog) (personenrichment.ProviderProfile, error) {
+	profile, err := s.ResolvePersonEnrichmentProfile(ctx, provider, catalog)
+	if err != nil {
+		return profile, err
+	}
+	if err := s.verifyPersonEnrichmentProfile(ctx, profile); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return profile, err
+	}
+	return profile, nil
 }
 
 // ListPersonEnrichmentProfilesContext returns immutable policies in stable

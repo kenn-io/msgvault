@@ -836,6 +836,19 @@ func TestPersonEnrichmentHistoryRejectsInvalidFiltersBeforeProxy(t *testing.T) {
 	}
 }
 
+func TestPersonEnrichmentRenamedProvider(t *testing.T) {
+	f := storetest.New(t)
+	provider, profile, _ := scheduleWorkerProfile(t, f, "original", "TEST_PROVIDER_KEY")
+	_, _, err := f.Store.GrantPersonEnrichmentConsent(t.Context(), profile.Fingerprint, "test")
+	require.NoError(t, err)
+	provider.Name = "renamed"
+	deps := testPersonEnrichmentCommandDeps(t, personenrichment.Config{Enabled: true, SuppressionKeyEnv: "TEST_SUPPRESSION_KEY", Providers: []personenrichment.ProviderConfig{provider}}, f.Store)
+	states, problem, err := personEnrichmentStates(t.Context(), f.Store, deps.config(), deps.lookupEnv, nil)
+	require.NoError(t, err)
+	assert.Contains(t, problem, profile.Name)
+	assert.Contains(t, states[0].Notice, provider.Name)
+}
+
 func TestPersonEnrichmentInvalidEndpoint(t *testing.T) {
 	f := storetest.New(t)
 	cfg := personEnrichmentCLIConfig("TEST_SUPPRESSION_KEY")
