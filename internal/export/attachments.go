@@ -13,6 +13,7 @@ import (
 	"strings"
 	"syscall"
 	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/text/cases"
 
@@ -205,11 +206,13 @@ func addAttachmentToZip(zw *zip.Writer, open AttachmentOpener, att query.Attachm
 }
 
 // AttachmentFilename returns a name for writing an attachment into a directory,
-// or its content hash when the original name cannot be used. A leading dot
+// or its content hash when the original name cannot be used. It shortens a name
+// that is too long for most file systems, keeping its extension. A leading dot
 // becomes an underscore: the sender picks the name, and a hidden file such as
-// .zshenv or .npmrc can change how other programs run.
+// .zshenv or .npmrc can change how other programs run. Different names can
+// become the same, so the caller must resolve conflicts.
 func AttachmentFilename(original, contentHash string) string {
-	filename := SanitizeFilename(filepath.Base(original))
+	filename := shortenFilename(SanitizeFilename(filepath.Base(original)))
 	if filename == "" || filename == "." || filename == ".." || !filepath.IsLocal(filename) {
 		return contentHash
 	}
@@ -255,6 +258,27 @@ func SanitizeFilename(s string) string {
 		}
 		return r
 	}, s)
+}
+
+// maxAttachmentNameBytes leaves room below the usual 255-byte limit for the
+// numeric suffix that resolves a conflict.
+const maxAttachmentNameBytes = 240
+
+// shortenFilename shortens a name that is too long for most file systems, and
+// keeps its extension.
+func shortenFilename(name string) string {
+	if len(name) <= maxAttachmentNameBytes {
+		return name
+	}
+	ext := filepath.Ext(name)
+	if len(ext) > 20 {
+		ext = "" // a dot inside the text, not a file type
+	}
+	end := maxAttachmentNameBytes - len(ext)
+	for !utf8.RuneStart(name[end]) {
+		end--
+	}
+	return name[:end] + ext
 }
 
 // StoragePath returns the content-addressed file path for an attachment:

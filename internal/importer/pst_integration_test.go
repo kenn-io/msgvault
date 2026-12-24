@@ -1141,7 +1141,8 @@ func TestImportPst_UnrecordedPendingSaveLeavesMessageForLater(t *testing.T) {
 	pstPath := filepath.Join(pstTestdataDir, "support.pst")
 	_, err := st.DB().ExecContext(t.Context(), `CREATE TRIGGER reject_pending BEFORE INSERT ON sync_run_items WHEN NEW.source_message_id LIKE '%#saving' AND NEW.status = 'error' BEGIN SELECT RAISE(FAIL, 'ledger unavailable'); END`)
 	require.NoError(err)
-	summary, err := ImportPst(t.Context(), st, pstPath, PstImportOptions{Identifier: "support@hackingteam.com", NoResume: true, AttachmentsDir: t.TempDir()})
+	// Exercise the individual save path. Atomic batches need no pending marker.
+	summary, err := ImportPst(t.Context(), st, pstPath, PstImportOptions{IngestFunc: pstMessageIngester(nil, nil), Identifier: "support@hackingteam.com", NoResume: true, AttachmentsDir: t.TempDir()})
 	require.NoError(err)
 	require.True(summary.HardErrors)
 	require.Len(summary.NotImported, 17)
@@ -1155,7 +1156,8 @@ func TestImportPst_RecordsPendingSaveWithoutAttachments(t *testing.T) {
 	st := openIntegrationStore(t)
 	_, err := st.DB().ExecContext(t.Context(), `CREATE TRIGGER reject_pending BEFORE INSERT ON sync_run_items WHEN NEW.source_message_id LIKE '%#saving' AND NEW.status = 'error' BEGIN SELECT RAISE(FAIL, 'ledger unavailable'); END`)
 	require.NoError(t, err)
-	summary, err := ImportPst(t.Context(), st, filepath.Join(pstTestdataDir, "support.pst"), PstImportOptions{Identifier: "support@hackingteam.com", NoResume: true})
+	// Exercise the individual save path. Atomic batches need no pending marker.
+	summary, err := ImportPst(t.Context(), st, filepath.Join(pstTestdataDir, "support.pst"), PstImportOptions{IngestFunc: pstMessageIngester(nil, nil), Identifier: "support@hackingteam.com", NoResume: true})
 	require.NoError(t, err)
 	require.True(t, summary.HardErrors)
 	var saved int

@@ -1000,10 +1000,15 @@ func TestMCPInternalErrorIsolationCoversEveryDependencyClass(t *testing.T) {
 			args:     map[string]any{"attachment_id": 1, "destination": exportDir},
 			httpOpts: HTTPOptions{AllowWrites: true},
 			opts: func(failure error) ServeOptions {
-				failureName := strings.Repeat("x", 300) + failure.Error()
+				create := createAttachmentExportFile
+				t.Cleanup(func() { createAttachmentExportFile = create })
+				createAttachmentExportFile = func(string, os.FileMode) (attachmentExportFile, string, error) {
+					createAttachmentExportFile = create
+					return nil, "", failure
+				}
 				return ServeOptions{
 					Engine: &querytest.MockEngine{Attachments: map[int64]*query.AttachmentInfo{
-						1: {ID: 1, Filename: failureName, Size: 1, ContentHash: contentHash},
+						1: {ID: 1, Filename: "file.txt", Size: 1, ContentHash: contentHash},
 					}},
 					AttachmentReader: attachmentReaderFunc(func(context.Context, string) ([]byte, error) {
 						return []byte("x"), nil
