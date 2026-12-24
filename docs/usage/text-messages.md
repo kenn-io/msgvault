@@ -136,8 +136,9 @@ date order or timezone.
 - **Renamed contacts.** Every export after a contact rename must include at
   least two distinct earlier messages that uniquely identify that sender.
   Otherwise, the new name is archived as a separate sender, and later exports
-  may duplicate that person's history. Search by the original name or number to
-  find a matched sender.
+  may duplicate that person's history. An export with fewer than two such
+  messages can also re-add messages first imported after the rename. Search by
+  the original name or number to find a matched sender.
 - **Supported headers and bounds.** Supports numeric Android
   `date, time - payload` and iOS `[date, time] payload` headers with multiline
   bodies. Unrecognized lines that start with a date, numeric clock, and header
