@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"go.kenn.io/msgvault/internal/sqliteutil"
 )
 
 // These indexes deliberately exclude bodies and keep fields separate. Folding
@@ -13,8 +15,8 @@ import (
 // LIKE predicates; the query engine still verifies every candidate with LIKE.
 // Searches need only candidate rowids, so the indexes are contentless and
 // store no second copy of the folded text.
-// Version 2 changed only the recipient index; the first two retain version 1's layout.
-const metadataFTSUnchangedIndexes = 2
+// Version 3 folds accents in the participant and recipient indexes only.
+const metadataFTSUnchangedIndexes = 1
 
 var metadataFTSIndexes = []struct {
 	table, index string
@@ -25,7 +27,7 @@ var metadataFTSIndexes = []struct {
 	{"message_recipients", "recipients_metadata_fts", []string{"display_name", "email_address"}},
 }
 
-// metadataFTSReady reports whether all version-2 metadata FTS virtual tables
+// metadataFTSReady reports whether all version-3 metadata FTS virtual tables
 // and triggers exist and pass a lightweight MATCH probe.
 func metadataFTSReady(ctx context.Context, q contextRowQuerier) (bool, error) {
 	var version string
@@ -33,7 +35,7 @@ func metadataFTSReady(ctx context.Context, q contextRowQuerier) (bool, error) {
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return false, err
 	}
-	if version != "2" {
+	if version != "3" {
 		return false, nil
 	}
 	for _, idx := range metadataFTSIndexes {
@@ -111,7 +113,7 @@ func (s *Store) ensureMetadataFTS(ctx context.Context, available bool) error {
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		preserve := available && version == "1"
+		preserve := available && (version == "1" || version == "2")
 		for _, idx := range metadataFTSIndexes[:metadataFTSUnchangedIndexes] {
 			for _, name := range []string{idx.index, idx.index + "_insert", idx.index + "_update", idx.index + "_delete"} {
 				var count int
@@ -155,10 +157,14 @@ func (s *Store) ensureMetadataFTS(ctx context.Context, available bool) error {
 			if _, err := tx.ExecContext(ctx, fmt.Sprintf(`CREATE VIRTUAL TABLE %s USING fts5(%s, tokenize='trigram case_sensitive 1', detail=full, content='', contentless_delete=1)`, idx.index, columns)); err != nil {
 				return err
 			}
+			fn := sqliteutil.FoldFunction
+			if idx.table == "messages" {
+				fn = sqliteutil.UnicodeLowerFunction
+			}
 			folded := func(prefix string) string {
 				values := make([]string, len(idx.columns))
 				for i, col := range idx.columns {
-					values[i] = "msgvault_unicode_lower(COALESCE(" + prefix + col + ", ''))"
+					values[i] = fn + "(COALESCE(" + prefix + col + ", ''))"
 				}
 				return strings.Join(values, ", ")
 			}
@@ -183,7 +189,7 @@ func (s *Store) ensureMetadataFTS(ctx context.Context, available bool) error {
 				return err
 			}
 		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO archive_metadata(key,value) VALUES('metadata_fts_version','2')`)
+		_, err = tx.ExecContext(ctx, `INSERT INTO archive_metadata(key,value) VALUES('metadata_fts_version','3')`)
 		return err
 	})
 }
