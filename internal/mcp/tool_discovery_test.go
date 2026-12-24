@@ -115,21 +115,25 @@ func TestToolDiscoveryCalendar(t *testing.T) {
 			{"flight booking confirmation email", ""},
 			{"find a free slot", "calendar_freebusy"},
 			{"am I free tomorrow?", "calendar_freebusy"},
+			{"am I free on Friday at 3?", "calendar_freebusy"},
 			{"would this meeting double-book me?", "calendar_freebusy"},
 			{"check for meeting conflicts", "calendar_conflicts"},
 			{"check whether I am free", "calendar_freebusy"},
 			{"meeting conflicts", "calendar_conflicts"},
 			{"list archived calendar events", ToolListCalendarEvents},
 			{"book an appointment", "calendar_create"},
+			{"book a meeting with Sam", "calendar_create"},
+			{"schedule a meeting", "calendar_create"},
 			{"reschedule my appointment", "calendar_update"},
 			{"cancel my appointment", "calendar_delete"},
 			{"set up a meeting", "calendar_create"},
 		} {
-			if !writes && slices.Contains([]string{"calendar_create", "calendar_update", "calendar_delete"}, tc.want) {
-				continue
-			}
 			results := searchToolsResponse(t, opts, writes, tc.query, 1).Results
 			require.Len(t, results, 1, tc.query)
+			if !writes && slices.Contains([]string{"calendar_create", "calendar_update", "calendar_delete"}, tc.want) {
+				assert.Contains(t, []string{"calendar_freebusy", "calendar_conflicts", ToolSearchTools}, results[0].Name, tc.query)
+				continue
+			}
 			if tc.want == "" {
 				assert.NotContains(t, results[0].Name, "calendar", tc.query)
 			} else {

@@ -38,13 +38,13 @@ func calendarToolGranted(name string, permissions []string) bool {
 	return true
 }
 
-const calendarWriteGuide = " If no calendar write tool is listed, this session can't change events; see https://msgvault.io/docs/usage/chat/#calendar-control."
+const calendarWriteGuide = " If no calendar write tool is listed, this session can't set up, schedule, reschedule, or cancel appointments or meetings; see https://msgvault.io/docs/usage/chat/#calendar-control."
 
 var calendarSearchTerms = map[string][]string{
 	ToolListCalendarEvents: {"archived", "occurrences"},
-	"calendar_freebusy":    {"availability", "slot", "meeting", "double", "check"},
+	"calendar_freebusy":    {"meeting availability", "free meeting slot", "double", "check"},
 	"calendar_conflicts":   {"conflicts", "overlaps"},
-	"calendar_create":      {"appointment", "schedule", "set up a meeting"},
+	"calendar_create":      {"appointment", "schedule a meeting", "set up a meeting", "meeting invitation"},
 	"calendar_update":      {"reschedule", "change"},
 	"calendar_delete":      {"cancel", "remove"},
 	"calendar_move":        {"transfer"},
@@ -55,12 +55,12 @@ var stableCalendarTools = sync.OnceValue(func() []toolDefinition {
 	definitions := []toolDefinition{}
 	var pendingApprovals calendarApprovalStore
 	for _, tool := range []struct{ action, purpose string }{
-		{"create", "Schedule a meeting or appointment with a live Google Calendar event."},
+		{"create", "Book a meeting or appointment with a live Google Calendar event."},
 		{"update", "Update or reschedule a live Google Calendar event, or change its guests."},
 		{"delete", "Delete or cancel a live Google Calendar event."},
 		{"move", "Move a live Google Calendar event to another calendar."},
 		{"respond", "RSVP to a live Google Calendar invitation."},
-		{"freebusy", "Check live Google Calendar free/busy availability for a proposed meeting time."},
+		{"freebusy", "Check live Google Calendar free/busy availability before you book a meeting."},
 		{"conflicts", "Find meeting conflicts: live busy periods that overlap between Google Calendars."},
 	} {
 		action := tool.action
