@@ -272,7 +272,8 @@ func TestFTSTerms(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, ftsTerms(search.Parse(tc.in).TextTerms))
+			terms, _ := ftsTerms(search.Parse(tc.in).TextTerms)
+			assert.Equal(t, tc.want, terms)
 		})
 	}
 }
@@ -513,5 +514,7 @@ func TestEngineHybridSentences(t *testing.T) {
 			assert.Equal(t, hit.MessageID == 1, !math.IsNaN(hit.BM25Score), text)
 		}
 	}
-	assert.Equal(t, []string{"is", "a"}, ftsTerms([]string{"is", "a"}))
+	terms, boost := ftsTerms([]string{"is", "a"})
+	assert.Equal(t, []string{"is", "a"}, terms)
+	assert.Empty(t, boost)
 }

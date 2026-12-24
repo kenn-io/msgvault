@@ -1143,18 +1143,7 @@ func labelGroupClauses(groups [][]int64) (string, []any, error) {
 	return sb.String(), args, nil
 }
 
-// applySubjectBoost multiplies the RRF score of each hit whose
-// subject contains any of the supplied (already-lowercased) terms as
-// a case-insensitive substring, then re-sorts hits by RRF score so
-// the boosted entries float to the top. Sets SubjectBoosted=true on
-// the hits that received the multiplier so callers (the API explain
-// surface, MCP responses) can report it back to the user.
-//
-// Subjects are fetched in one batch query against the main DB; the
-// fused query intentionally does not include them so we keep the
-// CTE column shape stable. Failures in the subject lookup are
-// logged-and-ignored — the hits remain in their pre-boost order
-// rather than dropping the response.
+// Keep the original order if subject lookup fails.
 func (b *Backend) applySubjectBoost(ctx context.Context, hits []vector.FusedHit, subjectTerms []string, boost float64) {
 	if len(hits) == 0 || len(subjectTerms) == 0 || boost <= 1.0 {
 		return
@@ -1169,31 +1158,7 @@ func (b *Backend) applySubjectBoost(ctx context.Context, hits []vector.FusedHit,
 		// caller will see unboosted scores and can retry.
 		return
 	}
-	for i := range hits {
-		subj := subjects[hits[i].MessageID]
-		if subj == "" {
-			continue
-		}
-		lower := strings.ToLower(subj)
-		for _, term := range subjectTerms {
-			if term == "" {
-				continue
-			}
-			if strings.Contains(lower, term) {
-				hits[i].RRFScore *= boost
-				hits[i].SubjectBoosted = true
-				break
-			}
-		}
-	}
-	// Re-sort by RRF DESC, message_id ASC so post-boost ordering
-	// matches the SQL CTE's tiebreak rule.
-	sort.SliceStable(hits, func(i, j int) bool {
-		if hits[i].RRFScore != hits[j].RRFScore {
-			return hits[i].RRFScore > hits[j].RRFScore
-		}
-		return hits[i].MessageID < hits[j].MessageID
-	})
+	vector.BoostSubjects(hits, subjects, subjectTerms, boost)
 }
 
 // batchGetSubjects loads m.subject for the given ids in a single

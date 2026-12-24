@@ -260,7 +260,7 @@ func (e *Engine) Search(ctx context.Context, req SearchRequest) ([]vector.FusedH
 	if !ok {
 		return nil, ResultMeta{}, errors.New("hybrid mode requires a FusingBackend; non-fusing fallback not wired in MVP")
 	}
-	terms := ftsTerms(req.Terms)
+	terms, subjectTerms := ftsTerms(req.Terms)
 	fReq := vector.FusedRequest{
 		FTSTerms:     terms,
 		QueryVec:     queryVec,
@@ -269,7 +269,7 @@ func (e *Engine) Search(ctx context.Context, req SearchRequest) ([]vector.FusedH
 		Limit:        req.Limit,
 		RRFK:         e.cfg.RRFK,
 		SubjectBoost: e.cfg.SubjectBoost,
-		SubjectTerms: terms,
+		SubjectTerms: subjectTerms,
 		Filter:       req.Filter,
 	}
 	retrievalStarted := time.Now()
@@ -345,7 +345,7 @@ func vectorHitsToFused(hits []vector.Hit) []vector.FusedHit {
 }
 
 // Keep quoted phrases intact and skip terms the full-text index can't match.
-func ftsTerms(terms []string) []string {
+func ftsTerms(terms []string) (matches, subjectTerms []string) {
 	var kept, content []string
 	for _, term := range terms {
 		if sqldialect.HasFTSToken(term) {
@@ -357,7 +357,7 @@ func ftsTerms(terms []string) []string {
 		}
 	}
 	if len(content) > 0 {
-		return content
+		return content, content
 	}
-	return kept
+	return kept, nil
 }
