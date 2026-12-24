@@ -748,6 +748,42 @@ func TestICalendarRemoveGuestKeepsPartsLinked(t *testing.T) {
 	}
 }
 
+func TestICalendarGuestChangesFollowEditedDates(t *testing.T) {
+	const organizer = "ORGANIZER:mailto:owner@example.com\r\n"
+	event := func(organizer, revision, props string) string {
+		return "BEGIN:VEVENT\r\nUID:family@example.com\r\n" + organizer + "SEQUENCE:" + revision + "\r\nDTSTAMP:20270301T120000Z\r\nDURATION:PT1H\r\nSUMMARY:Lunch\r\n" + props + "\r\nEND:VEVENT\r\n"
+	}
+	const series = "DTSTART:20270302T120000Z\r\nRRULE:FREQ=DAILY;COUNT=2"
+	edit := func(hour string) string {
+		return "DTSTART:20270303T" + hour + "0000Z\r\nRECURRENCE-ID:20270303T120000Z"
+	}
+	plain := event("", "0", series) + event("", "0", edit("14"))
+	guest := event(organizer, "1", series) + event(organizer, "0", edit("14"))
+	for name, tc := range map[string]struct {
+		imports []string
+		status  string
+		hour    int
+	}{
+		"date moved again after the guest leaves": {[]string{event("", "0", series), event(organizer, "1", series) + event(organizer, "1", edit("14")), event("", "2", series) + event("", "2", edit("16"))}, "confirmed", 16},
+		"date cancelled after an old file":        {[]string{plain, guest, plain, event(organizer, "2", "STATUS:CANCELLED\r\n"+edit("14"))}, "cancelled", 12},
+	} {
+		t.Run(name, func(t *testing.T) {
+			st := newRFC822IDBackfillBackendStore(t)
+			source := icsSource(t, st)
+			for _, events := range tc.imports {
+				_, err := importICalendarForTest(t, st, source, []byte("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Example//EN\r\n"+events+"END:VCALENDAR\r\n"))
+				require.NoError(t, err)
+			}
+			from := time.Date(2027, 3, 2, 0, 0, 0, 0, time.UTC)
+			page, err := st.ListCalendarOccurrencesContext(t.Context(), from, from.AddDate(0, 0, 2))
+			require.NoError(t, err)
+			require.Len(t, page.Occurrences, 2)
+			assert.Equal(t, tc.status, page.Occurrences[1].Status)
+			assert.Equal(t, tc.hour, page.Occurrences[1].Start.UTC().Hour())
+		})
+	}
+}
+
 func TestICalendarKeepsEventsSharingUID(t *testing.T) {
 	event := func(organizer, revision, props, title string) string {
 		if organizer != "" {

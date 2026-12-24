@@ -222,21 +222,34 @@ func organizerlessICSID(c calevent.ICSComponent) string {
 	return calevent.ICSMessageID("", c.UID, key)
 }
 
-// icsOrganizerGained reports whether item's organizer owns the event or series
-// saved under its UID without one, and returns that saved event's row ID. The
-// answer covers a whole series, so its edited dates never split from it.
-func icsOrganizerGained(q boundQuerier, sourceID int64, item PreparedICS, items []PreparedICS) (int64, bool, error) {
+// savedICSSeries is what an import of one organizer and UID finds saved.
+type savedICSSeries struct {
+	id int64
+	// gained means the organizer owns the event or series saved without one.
+	gained bool
+	// older means the import holds an earlier series than the saved one and
+	// nothing newer, so it doesn't change who organizes it.
+	older bool
+}
+
+// savedICSSeriesFor decides once for a whole series, so its edited dates never
+// split from it.
+func savedICSSeriesFor(q boundQuerier, sourceID int64, item PreparedICS, items []PreparedICS) (savedICSSeries, error) {
+	var none savedICSSeries
 	c := item.component
 	seriesID := calevent.ICSMessageID(c.OrganizerEmail, c.UID, "")
-	seriesImported, otherOrganizer := false, false
-	for _, p := range items {
+	var series *PreparedICS
+	otherOrganizer := false
+	for i, p := range items {
 		if p.component.UID != c.UID {
 			continue
 		}
-		seriesImported = seriesImported || p.EventID() == seriesID
+		if p.EventID() == seriesID {
+			series = &items[i]
+		}
 		if !strings.EqualFold(p.component.OrganizerEmail, c.OrganizerEmail) {
 			if p.component.OrganizerEmail == "" {
-				return 0, false, nil
+				return none, nil
 			}
 			otherOrganizer = true
 		}
@@ -244,49 +257,75 @@ func icsOrganizerGained(q boundQuerier, sourceID int64, item PreparedICS, items 
 	var id int64
 	var metadata sql.NullString
 	var format, messageID string
-	err := icsMessageRow(q, sourceID, seriesID).Scan(&id, &metadata, &format, &messageID)
-	if err == nil {
-		return 0, false, nil
+	if c.OrganizerEmail != "" {
+		err := icsMessageRow(q, sourceID, seriesID).Scan(&id, &metadata, &format, &messageID)
+		if err == nil {
+			return none, nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return none, fmt.Errorf("read prior ICS series: %w", err)
+		}
 	}
-	if errors.Is(err, sql.ErrNoRows) {
-		err = icsMessageRow(q, sourceID, calevent.ICSMessageID("", c.UID, "")).Scan(&id, &metadata, &format, &messageID)
-	}
+	err := icsMessageRow(q, sourceID, calevent.ICSMessageID("", c.UID, "")).Scan(&id, &metadata, &format, &messageID)
 	if errors.Is(err, sql.ErrNoRows) || err == nil && format != rawFormatICS {
-		return 0, false, nil
+		return none, nil
 	}
 	if err != nil {
-		return 0, false, fmt.Errorf("read prior ICS series: %w", err)
+		return none, fmt.Errorf("read prior ICS series: %w", err)
 	}
-	var saved calevent.ICSMetadata
-	if err := json.Unmarshal([]byte(metadata.String), &saved); err != nil {
-		return 0, false, fmt.Errorf("decode retained ICS metadata: %w", err)
+	var meta calevent.ICSMetadata
+	if err := json.Unmarshal([]byte(metadata.String), &meta); err != nil {
+		return none, fmt.Errorf("decode retained ICS metadata: %w", err)
 	}
-	if saved.Organizer != nil && *saved.Organizer != "" {
-		return id, strings.EqualFold(*saved.Organizer, c.OrganizerEmail), nil
+	saved := savedICSSeries{id: id}
+	if series != nil {
+		in := series.component
+		saved.older = in.Sequence < meta.Sequence || in.Sequence == meta.Sequence && in.Stamp.Before(meta.Stamp)
 	}
-	return id, seriesImported && !otherOrganizer, nil
+	for _, p := range items {
+		if !saved.older || p.component.UID != c.UID || p.component.Event.Original == nil {
+			continue
+		}
+		var editID int64
+		err := icsMessageRow(q, sourceID, organizerlessICSID(p.component)).Scan(&editID, &metadata, &format, &messageID)
+		if errors.Is(err, sql.ErrNoRows) {
+			saved.older = false
+			continue
+		}
+		if err != nil {
+			return none, fmt.Errorf("read prior ICS edit: %w", err)
+		}
+		var edit calevent.ICSMetadata
+		if err := json.Unmarshal([]byte(metadata.String), &edit); err != nil {
+			return none, fmt.Errorf("decode retained ICS metadata: %w", err)
+		}
+		saved.older = !icsRevisionNewer(p.component, edit)
+	}
+	switch {
+	case c.OrganizerEmail == "":
+	case meta.Organizer != nil && *meta.Organizer != "":
+		saved.gained = strings.EqualFold(*meta.Organizer, c.OrganizerEmail)
+	default:
+		saved.gained = series != nil && !otherOrganizer
+	}
+	return saved, nil
 }
 
 // The caller holds the participant directory lock before writing calendar events.
 func (s *Store) persistICalendarWith(ctx context.Context, tx *loggedTx, sourceID int64, items []PreparedICS, summary *ICalendarImportSummary) error {
 	q := boundQuerier{ctx: ctx, q: tx}
 	families := map[string]bool{}
-	type gained struct {
-		seriesID int64
-		ok       bool
-	}
 	// Decide before writing, since saving a series changes its organizer.
-	gains := map[string]gained{}
+	saved := map[string]savedICSSeries{}
 	for _, item := range items {
 		id := calevent.ICSMessageID(item.component.OrganizerEmail, item.component.UID, "")
-		if _, done := gains[id]; done || item.fromEmail || item.current || item.component.OrganizerEmail == "" {
+		if _, done := saved[id]; done || item.fromEmail || item.current {
 			continue
 		}
-		seriesID, ok, err := icsOrganizerGained(q, sourceID, item, items)
-		if err != nil {
+		var err error
+		if saved[id], err = savedICSSeriesFor(q, sourceID, item, items); err != nil {
 			return err
 		}
-		gains[id] = gained{seriesID, ok}
 	}
 	for _, item := range items {
 		if err := ctx.Err(); err != nil {
@@ -298,12 +337,13 @@ func (s *Store) persistICalendarWith(ctx context.Context, tx *loggedTx, sourceID
 		var metadata sql.NullString
 		var format string
 		err := icsMessageRow(q, sourceID, e.ProviderEventID).Scan(&id, &metadata, &format, &sourceMessageID)
-		gain := gains[calevent.ICSMessageID(item.component.OrganizerEmail, item.component.UID, "")]
+		series := saved[calevent.ICSMessageID(item.component.OrganizerEmail, item.component.UID, "")]
 		organizerAdded := false
-		if errors.Is(err, sql.ErrNoRows) && gain.ok {
+		if errors.Is(err, sql.ErrNoRows) && series.gained {
 			err = icsMessageRow(q, sourceID, organizerlessICSID(item.component)).Scan(&id, &metadata, &format, &sourceMessageID)
 			if errors.Is(err, sql.ErrNoRows) {
-				sourceMessageID = e.ProviderEventID
+				// A new edited date is saved like its series, so it still matches if the organizer goes away.
+				sourceMessageID = organizerlessICSID(item.component)
 			}
 			organizerAdded = err == nil
 		}
@@ -322,13 +362,16 @@ func (s *Store) persistICalendarWith(ctx context.Context, tx *loggedTx, sourceID
 		}
 		// Keep a series and its edited dates under one organizer, even when only some have a newer revision.
 		organizer := old.Organizer
-		if exists && !item.fromEmail && !item.current && (organizerAdded || organizer != nil) {
+		if exists && !item.fromEmail && !item.current && !series.older && (organizerAdded || organizer != nil) {
 			if organizerAdded || e.Original == nil || slices.ContainsFunc(items, func(p PreparedICS) bool { return p.EventID() == item.EditedSeries() }) {
 				organizer = &item.component.OrganizerEmail
 			}
 		}
+		if !exists && series.gained {
+			organizer = &item.component.OrganizerEmail
+		}
 		item.meta.Organizer = organizer
-		relink := organizer != nil && (old.Organizer == nil || !strings.EqualFold(*old.Organizer, *organizer)) && (e.Original != nil || slices.ContainsFunc(items, func(p PreparedICS) bool { return p.EditedSeries() == e.ProviderEventID }))
+		relink := exists && organizer != nil && (old.Organizer == nil || !strings.EqualFold(*old.Organizer, *organizer)) && (e.Original != nil || slices.ContainsFunc(items, func(p PreparedICS) bool { return p.EditedSeries() == e.ProviderEventID }))
 		// Only the organizer's own email creates or changes an event under its ID.
 		if item.fromEmail && (item.sender == "" || !strings.EqualFold(item.sender, item.component.OrganizerEmail)) {
 			reason := "sender is not the organizer"
@@ -340,8 +383,8 @@ func (s *Store) persistICalendarWith(ctx context.Context, tx *loggedTx, sourceID
 			continue
 		}
 		familyID := id
-		if gain.ok && !exists {
-			familyID = gain.seriesID
+		if series.gained && !exists {
+			familyID = series.id
 		}
 		familyKey, familyExists, err := s.icsFamily(ctx, tx, sourceID, familyID, calevent.ICSMessageID(item.component.OrganizerEmail, item.component.UID, ""))
 		if err != nil {
