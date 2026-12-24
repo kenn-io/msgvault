@@ -1506,7 +1506,7 @@ func dedupStrings(in []string) []string {
 }
 
 // Undo restores every message with the given batch ID and cancels any
-// pending deletion manifests that dedup created for that batch.
+// pending or retryable deletion manifests that dedup created for that batch.
 //
 // Manifest cancellation is best-effort: if cancelling one manifest
 // fails, the remaining manifests are still attempted, and any errors

@@ -197,8 +197,9 @@ var cancelAll bool
 
 var cancelDeletionCmd = &cobra.Command{
 	Use:   "cancel-deletion [batch-id]",
-	Short: "Cancel pending or in-progress deletion batches",
-	Long: `Cancel deletion batches by ID, or use --all to cancel all pending and in-progress batches.
+	Short: "Cancel pending, in-progress, or failed deletion batches",
+	Long: `Cancel deletion batches by ID, or use --all to cancel all pending, in-progress, and failed batches.
+Messages already deleted at the source stay deleted.
 
 Examples:
   msgvault cancel-deletion 20260202-195132-Senders-wingide-user
@@ -587,7 +588,7 @@ func requireSingleDeletionSourceTuple(manifests []*deletion.Manifest, selectorSe
 		}
 		if sourceType != manifest.Source.Type || identifier != manifest.Source.Identifier {
 			return newDeleteStagedUsageError(errors.New(
-				"pending batches target multiple sources; select one batch or use --source-id"))
+				"batches target multiple sources; select one batch or use --source-id"))
 		}
 	}
 	if hasUnboundLegacy && !selectorSet {
@@ -766,7 +767,7 @@ func resolveDeleteStagedTargetWithSourceID(
 		}
 		if durable.Type != manifest.Source.Type || durable.Identifier != manifest.Source.Identifier {
 			return deleteStagedTarget{}, newDeleteStagedUsageError(errors.New(
-				"pending batches target multiple sources; select one batch or use --source-id"))
+				"batches target multiple sources; select one batch or use --source-id"))
 		}
 	}
 
@@ -970,7 +971,13 @@ func newDeleteStagedScopeEscalation(
 var deleteStagedCmd = &cobra.Command{
 	Use:   "delete-staged [batch-id]",
 	Short: "Execute staged deletions",
-	Long: `Execute pending deletion batches.
+	Long: `Execute staged deletion batches.
+
+Without a batch ID, runs pending and in-progress batches. If there are none,
+retries batches with failed messages. Pass a batch ID to retry that batch at
+any time. A retry covers only the failed messages and must use the same mode,
+so add --permanent if the first run used it. The command exits non-zero if any
+message could not be deleted.
 
 By default, messages are moved to the trash: Gmail Trash (recoverable for
 30 days), or Deleted Items for Microsoft Graph mail.
@@ -995,7 +1002,7 @@ Examples:
   msgvault delete-staged --list         # Show staged batches (always allowed)
   msgvault delete-staged --dry-run      # Preview without executing (always allowed)
   msgvault delete-staged                 # With durable config consent
-  msgvault delete-staged batch-123       # With durable config consent
+  msgvault delete-staged batch-123       # Execute one batch, or retry its failed messages
   msgvault delete-staged --permanent     # With durable config consent
   MSGVAULT_ENABLE_REMOTE_DELETE=1 msgvault delete-staged --yes  # One command`,
 	RunE: func(cmd *cobra.Command, args []string) error {
@@ -1994,7 +2001,7 @@ func init() {
 	listDeletionsCmd.Flags().BoolVar(&listDeletionsJSON, flagJSON, false, "Output as JSON with full batch IDs")
 	rootCmd.AddCommand(listDeletionsCmd)
 	rootCmd.AddCommand(showDeletionCmd)
-	cancelDeletionCmd.Flags().BoolVar(&cancelAll, "all", false, "Cancel all pending and in-progress batches")
+	cancelDeletionCmd.Flags().BoolVar(&cancelAll, "all", false, "Cancel all pending, in-progress, and failed batches")
 	rootCmd.AddCommand(cancelDeletionCmd)
 	rootCmd.AddCommand(deleteStagedCmd)
 }
