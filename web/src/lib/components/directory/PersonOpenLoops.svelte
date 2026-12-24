@@ -87,7 +87,7 @@
   function behindLabel(source: LoopBehindSource): string {
     const name = source.display_name || source.identifier;
     const synced = source.last_synced_at ? `last synced ${formatRelativeTime(source.last_synced_at)}` : 'never synced';
-    return [name, ...sourceDetails(name, sourceTypeLabel(source.source_type)), synced].join(' · ');
+    return [name, ...sourceDetails(name, sourceTypeLabel(source.source_type), source.identifier), synced].join(' · ');
   }
 </script>
 

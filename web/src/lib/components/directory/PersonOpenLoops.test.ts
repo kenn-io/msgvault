@@ -131,7 +131,7 @@ describe("PersonOpenLoops", () => {
         screen.getByText("me@example.com · Gmail · last synced 3 days ago"),
       ).toBeDefined();
       expect(screen.getByText("Run 'msgvault sync --source-id 4'.")).toBeDefined();
-      expect(screen.getByText("Work · Slack · never synced")).toBeDefined();
+      expect(screen.getByText("Work · Slack · T0EXAMPLE · never synced")).toBeDefined();
       expect(screen.getByText("Check msgvault's Sources page.")).toBeDefined();
       view.unmount();
     }
