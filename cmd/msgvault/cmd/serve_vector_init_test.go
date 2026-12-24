@@ -236,7 +236,7 @@ func TestStartVectorInitFlagsStaleIndex(t *testing.T) {
 	overrideSetupVectorFeatures(t, func(context.Context, *store.Store, string, bool) (*vectorFeatures, error) {
 		return &vectorFeatures{
 			Backend: &fakeCmdVectorBackend{
-				active: &vector.Generation{ID: 1, Fingerprint: "old-model:384:c6000:e1"},
+				active: &vector.Generation{ID: 1, Fingerprint: "old-model:384:p1-111111:c6000:e1"},
 			},
 			Cfg:   c.Vector,
 			Close: func() error { return nil },
@@ -250,7 +250,7 @@ func TestStartVectorInitFlagsStaleIndex(t *testing.T) {
 	status, detail := srv.VectorStatus()
 	require.Equal(t, api.VectorStatusStale, status)
 	assert := assert.New(t)
-	assert.Contains(detail, "old-model:384:c6000:e1", "detail names the stored fingerprint")
+	assert.Contains(detail, "old-model:384:p1-111111:c6000:e1", "detail names the stored fingerprint")
 	assert.Contains(detail, c.Vector.GenerationFingerprint(), "detail names the configured fingerprint")
 	assert.Contains(detail, "msgvault embeddings build --full-rebuild", "detail names the rebuild command")
 
@@ -266,7 +266,7 @@ func TestStartVectorInitFlagsStaleIndex(t *testing.T) {
 		require.NoError(t, decoder.Decode(&record))
 		if record.Level == "WARN" && record.Msg == "vector index does not match configured embedding settings; vector search unavailable" {
 			foundWarning = true
-			assert.Contains(record.Error, `active="old-model:384:c6000:e1"`)
+			assert.Contains(record.Error, `active="old-model:384:p1-111111:c6000:e1"`)
 			assert.Contains(record.Error, `configured="`+c.Vector.GenerationFingerprint()+`"`)
 			assert.Contains(record.Detail, "msgvault embeddings build --full-rebuild")
 		}
