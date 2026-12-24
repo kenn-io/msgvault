@@ -983,7 +983,7 @@ ID. The start and progress responses share the same shape:
 | `job_id` | Durable ID to save and poll |
 | `account` | Resolved source identifier |
 | `status` | `pending`, `running`, `done`, or `failed` |
-| `processed`, `added`, `skipped` | Counts across sync runs belonging to this job |
+| `processed`, `added`, `skipped` | Progress counts for this job |
 | `created_at` | UTC creation time |
 | `started_at` | UTC start time, or `null` before work starts |
 | `finished_at` | UTC completion time, or `null` while unfinished |
@@ -994,6 +994,12 @@ ID. The start and progress responses share the same shape:
 and updates. Check `summary.errors` alongside the terminal status when you
 assess coverage. Detailed failure information lives in daemon logs and sync-run
 diagnostics rather than the job's generic `error` field.
+
+A running import pauses when another change, such as saving a view, is waiting
+to write to the archive. It then resumes under the same `job_id`, and `status`
+stays `running` throughout. Gmail jobs continue from saved progress. IMAP jobs,
+and Gmail jobs with `noresume` set to `true`, scan again from the start and skip
+messages already saved, so `processed` can drop after a pause.
 
 ### Disconnects, failures, and restarts
 
