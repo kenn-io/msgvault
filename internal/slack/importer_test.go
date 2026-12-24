@@ -729,6 +729,7 @@ func TestImportHistoryFailureLeavesConversationResumable(t *testing.T) {
 			imp, opts := testImporter(t, f)
 			st := imp.store
 			if refusal {
+				f.conv("C01").Name = "gen\u202eeral"
 				f.notInChannel["C01"] = true
 			} else {
 				f.failHistory["C01"] = true
@@ -738,8 +739,9 @@ func TestImportHistoryFailureLeavesConversationResumable(t *testing.T) {
 			if refusal {
 				message := "#general: Slack refused access because the connected account isn't in this channel; add it to the channel and sync again."
 				assert.Equal([]string{message}, sum.RefusedChannels)
+				stored := strings.Replace(message, "general", "gen\u202eeral", 1)
 				var count int
-				require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM sync_run_items WHERE status = 'error' AND error_message = ?`), message).Scan(&count))
+				require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM sync_run_items WHERE status = 'error' AND error_message = ?`), stored).Scan(&count))
 				assert.Equal(1, count)
 			}
 			var n int

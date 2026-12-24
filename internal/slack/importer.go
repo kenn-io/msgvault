@@ -1748,8 +1748,8 @@ func (imp *Importer) recordFetchError(ctx context.Context, cc *convScope, itemID
 			if sum.refusedRecorded == nil {
 				sum.refusedRecorded = make(map[string]bool)
 			}
-			message := textutil.SanitizeTerminal(cc.title) + ": Slack refused access because the connected account isn't in this channel; add it to the channel and sync again."
-			sum.RefusedChannels = append(sum.RefusedChannels, message)
+			message := textutil.ImportLine(cc.title) + ": Slack refused access because the connected account isn't in this channel; add it to the channel and sync again."
+			sum.RefusedChannels = append(sum.RefusedChannels, textutil.SanitizeTerminal(message))
 			imp.recordItem(ctx, cc.syncID, cc.channelID, "fetch", store.SyncRunItemStatusError, "slack_fetch_error", errors.New(message))
 			sum.refusedRecorded[cc.channelID] = true
 		}
