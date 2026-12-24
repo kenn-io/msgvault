@@ -2860,6 +2860,7 @@ func TestExportAttachment_EdgeFilenames(t *testing.T) {
 		{"dot filename falls back to hash", ".", hash},
 		{"path traversal stripped by Base", "../evil.pdf", "evil.pdf"},
 		{"special chars sanitized", "file:name|v2.pdf", "file_name_v2.pdf"},
+		{"long name keeps its extension", strings.Repeat("a", 300) + ".pdf", strings.Repeat("a", 236) + ".pdf"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
