@@ -1588,3 +1588,68 @@ func TestTimelineDateAnchorUsesLocalNoonAcrossDST(t *testing.T) {
 		})
 	}
 }
+
+func TestTimelineAnchorMeetingLaterDayNotes(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		hour     int
+		raw      string
+		noteDate string
+	}{
+		{
+			name:     "overnight",
+			hour:     23,
+			raw:      `{"id":"overnight","status":"confirmed","start":{"dateTime":"2026-10-20T23:00:00Z"},"end":{"dateTime":"2026-10-21T01:00:00Z"}}`,
+			noteDate: "2026-10-21",
+		},
+		{
+			name:     "all-day",
+			raw:      `{"id":"offsite","status":"confirmed","start":{"date":"2026-10-20"},"end":{"date":"2026-10-24"}}`,
+			noteDate: "2026-10-23",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := storetest.New(t)
+			calSrc, err := f.Store.GetOrCreateSource("gcal", "owner@example.test")
+			require.NoError(t, err)
+			require.NoError(t, f.Store.UpdateSourceSyncConfig(t.Context(), calSrc.ID, `{"calendar_id":"owner@example.test","time_zone":"UTC"}`))
+			_, err = f.Store.PersistMessage(&store.MessagePersistData{
+				Message: &store.Message{
+					SourceID:        calSrc.ID,
+					SourceMessageID: tc.name,
+					MessageType:     "calendar_event",
+					SentAt:          sql.NullTime{Time: time.Date(2026, 10, 20, tc.hour, 0, 0, 0, time.UTC), Valid: true},
+					Subject:         sql.NullString{String: tc.name, Valid: true},
+				},
+				Conversation: &store.ConversationPersistData{
+					SourceConversationID: tc.name, ConversationType: "calendar", Title: tc.name,
+				},
+				RawMIME:   []byte(tc.raw),
+				RawFormat: "gcal_json",
+				Metadata:  &sql.NullString{String: `{"calendar_id":"owner@example.test"}`, Valid: true},
+			})
+			require.NoError(t, err)
+			_, err = f.Store.CreateDailyNoteEntryContext(t.Context(), store.DailyNoteEntryInput{
+				LocalDate: tc.noteDate, Body: tc.noteDate, Author: "owner",
+			})
+			require.NoError(t, err)
+
+			tl, err := timeline.Build(t.Context(), timeline.Sources{Store: f.Store, Location: time.UTC}, timeline.Request{
+				Around: "2026-10-20", Scope: timeline.Scope{Owner: true, AllowCalendar: true},
+			})
+			require.NoError(t, err)
+			var bodies []string
+			var meetings int
+			for _, entry := range tl.History {
+				if entry.Meeting != nil {
+					meetings++
+				}
+				if entry.Note != nil {
+					bodies = append(bodies, entry.Note.Body.Text)
+				}
+			}
+			require.Equal(t, 1, meetings)
+			assert.Equal(t, []string{tc.noteDate}, bodies)
+		})
+	}
+}
