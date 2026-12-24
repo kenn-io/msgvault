@@ -388,6 +388,9 @@ func writeCacheStatsLine(w io.Writer, format string, args ...any) error {
 	return nil
 }
 
+// buildCacheAfterWrite is replaced in tests that do not check the cache.
+var buildCacheAfterWrite = cachebuild.BuildAuto
+
 // rebuildCacheAfterWrite refreshes the SQLite-backed analytics cache after a
 // write operation. Cache maintenance is part of the operation result: SQLite
 // remains authoritative, but callers must surface any refresh failure.
@@ -408,7 +411,7 @@ func rebuildCacheAfterWrite(ctx context.Context, dbPath string, state *invocatio
 	if !staleness.NeedsBuild {
 		return nil
 	}
-	result, err := cachebuild.BuildAuto(ctx, dbPath, analyticsDir, cachebuild.AnalyticsBuilderOverrides(cfg.Analytics))
+	result, err := buildCacheAfterWrite(ctx, dbPath, analyticsDir, cachebuild.AnalyticsBuilderOverrides(cfg.Analytics))
 	if err != nil {
 		return fmt.Errorf("refresh analytics cache: %w", err)
 	}

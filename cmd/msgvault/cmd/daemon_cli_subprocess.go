@@ -70,7 +70,7 @@ func runDaemonCLISubprocessStreamWithEnv(
 				}
 				return fmt.Errorf("signal import cancellation: %w", err)
 			}
-			return nil
+			return os.ErrProcessDone // Let the child's exit status decide whether cancellation came too late.
 		}
 	}
 	stdout, err := cmd.StdoutPipe()

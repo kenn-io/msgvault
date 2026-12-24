@@ -140,6 +140,7 @@ func TestReimportClearedIMessageDateRebuildsExistingCache(t *testing.T) {
 }
 
 func TestFinishImessageImportSkipsCacheBuildForPostgres(t *testing.T) {
+	useRealCacheRebuild(t)
 	assert, require := assert.New(t), require.New(t)
 	st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(t.TempDir(), "msgvault.db"))
 	src, err := resolveImessageSource(st)

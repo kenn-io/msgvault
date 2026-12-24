@@ -62,7 +62,7 @@ func filenameScopePlanFixture(t *testing.T) (*Store, *filenamePostingObserver, [
 	require.NoError(err)
 	// Give the optimizer a real unrelated population, so native plan evidence
 	// measures point probes rather than a cheaper scan of a one-page table.
-	for i := range 2000 {
+	for i := range 2000 { //nolint:kennlint // benchtest: query plans need a realistic row count
 		var c, m int64
 		require.NoError(tx.QueryRowContext(t.Context(), `INSERT INTO conversations(source_id,source_conversation_id,conversation_type) VALUES(?,?,'email_thread') RETURNING id`, source.ID, fmt.Sprintf("unrelated-%d", i)).Scan(&c))
 		require.NoError(tx.QueryRowContext(t.Context(), `INSERT INTO messages(source_id,conversation_id,source_message_id,message_type) VALUES(?,?,?,'email') RETURNING id`, source.ID, c, fmt.Sprintf("unrelated-%d", i)).Scan(&m))
