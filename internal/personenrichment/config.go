@@ -352,7 +352,7 @@ func validatePosture(name, value string) error {
 func validateHTTPSEndpoint(name, raw string) (*url.URL, error) {
 	parsed, err := url.Parse(raw)
 	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
-		return nil, fmt.Errorf("invalid %s", name)
+		return nil, fmt.Errorf("%s must be a valid web address starting with https://", strings.ReplaceAll(name, "_", " "))
 	}
 	if parsed.Scheme != "https" {
 		return nil, fmt.Errorf("%s must use HTTPS", name)

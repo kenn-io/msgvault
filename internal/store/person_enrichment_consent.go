@@ -68,7 +68,7 @@ func (s *Store) verifyPersonEnrichmentProfile(
 
 func savedEnrichmentProfileMismatch(stored, configured string) error {
 	if stored != configured {
-		return fmt.Errorf("these provider settings are saved under the name %q, not %q; use the name %q again", stored, configured, stored)
+		return fmt.Errorf("this provider was saved as %q and can't be renamed; change its name back to %q in config.toml", stored, stored)
 	}
 	return errors.New("person enrichment profile fingerprint already has different immutable policy")
 }

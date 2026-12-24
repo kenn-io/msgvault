@@ -309,7 +309,7 @@ func TestConfigRejectsUnsafeProviderPolicies(t *testing.T) {
 	requirements.ErrorContains(sixtyfour.Validate(), "tier")
 	sixtyfour = validProviderConfig(personenrichment.ProviderSixtyfour)
 	sixtyfour.PollEndpoint = ""
-	requirements.ErrorContains(sixtyfour.Validate(), "poll_endpoint")
+	requirements.ErrorContains(sixtyfour.Validate(), "poll endpoint")
 	sixtyfour = validProviderConfig(personenrichment.ProviderSixtyfour)
 	sixtyfour.Mode = "people"
 	requirements.ErrorContains(sixtyfour.Validate(), "mode")

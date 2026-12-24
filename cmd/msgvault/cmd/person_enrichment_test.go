@@ -856,7 +856,7 @@ func TestPersonEnrichmentInvalidEndpoint(t *testing.T) {
 	cfg.ApplyDefaults()
 	states, problem, err := personEnrichmentStates(t.Context(), f.Store, cfg, nil, nil)
 	require.NoError(t, err)
-	assert.Contains(t, problem, "invalid endpoint")
+	assert.Contains(t, problem, "endpoint must be a valid web address")
 	assert.NotContains(t, states[0].Notice, "secret")
 }
 
