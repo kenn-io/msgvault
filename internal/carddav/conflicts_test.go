@@ -122,6 +122,53 @@ func TestPullConflictBlocksOnlyMappingAndAdvancesBookFence(t *testing.T) {
 	assert.Contains(detail.Local.Emails, "alice-local@example.test")
 }
 
+func TestSyncKeepsGoingPastAContactThatCannotBeCompared(t *testing.T) {
+	t.Parallel()
+	for _, removed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("removed=%t", removed), func(t *testing.T) {
+			t.Parallel()
+			assert, require := assert.New(t), require.New(t)
+			// This location has no vCard 4 spelling, so the contact cannot be rendered.
+			alice := "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:alice\r\nFN:Alice\r\nGEO:somewhere\r\n%sEND:VCARD\r\n"
+			round := 1
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if round == 1 {
+					writeDAVXML(t, w, syncResponse(cardResponseRaw("/books/personal/alice.vcf", `"1"`, fmt.Sprintf(alice, ""))+
+						cardResponseRaw("/books/personal/bob.vcf", `"1"`, escapedCardData(conflictCard("bob", "Bob"))), ""))
+					return
+				}
+				events := cardResponseRaw("/books/personal/bob.vcf", `"2"`, escapedCardData(conflictCard("bob", "Bob New")))
+				if !removed {
+					events += cardResponseRaw("/books/personal/alice.vcf", `"2"`, fmt.Sprintf(alice, "TITLE:Engineer\r\n"))
+				}
+				writeDAVXML(t, w, syncResponse(events, ""))
+			}))
+			t.Cleanup(server.Close)
+			service, st, book := newPullService(t, server, false)
+			_, err := service.Sync(t.Context(), SyncOptions{Full: true})
+			require.NoError(err)
+			before, err := st.GetCardDAVResourceContext(t.Context(), book.ID, server.URL+"/books/personal/alice.vcf")
+			require.NoError(err)
+			_, err = st.AddPersonContactPointContext(t.Context(), *before.PersonID, store.PersonContactPointInput{
+				AddressKind: store.ContactAddressEmail, OriginalValue: "alice-local@example.test",
+				Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+			})
+			require.NoError(err)
+
+			round = 2
+			_, err = service.Sync(t.Context(), SyncOptions{Full: true})
+			require.NoError(err)
+			after, err := st.GetCardDAVResourceContext(t.Context(), book.ID, before.Href)
+			require.NoError(err)
+			assert.Equal(before.RemoteBody, after.RemoteBody)
+			assert.Equal(before.PersonID, after.PersonID)
+			bob, err := st.GetCardDAVResourceContext(t.Context(), book.ID, server.URL+"/books/personal/bob.vcf")
+			require.NoError(err)
+			assert.Equal(`"2"`, bob.RemoteETag)
+		})
+	}
+}
+
 func TestPullConflictCapturesLocalEditAgainstRemoteDelete(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
@@ -984,6 +1031,14 @@ func TestConditional412CapturesConflictAndKeepLocalRefetchesCurrentETag(t *testi
 		is_write_target = FALSE, is_subscribed = TRUE, can_update = TRUE WHERE id = ?`), book.ID)
 	require.NoError(err)
 
+	require.ErrorIs(service.ResolveConflict(t.Context(), conflictErr.ID, ResolutionKeepLocal), store.ErrCardDAVConflictStale)
+	fixture.mu.Lock()
+	assert.Equal(putsBeforeBlockedRetry, fixture.puts, "the user has not seen this card yet")
+	fixture.mu.Unlock()
+	refreshed, err := st.GetCardDAVConflictContext(t.Context(), conflictErr.ID)
+	require.NoError(err)
+	assert.Equal(conflictCard("person", "Alice Even Newer"), refreshed.RemoteBody, "the comparison shows the new card")
+
 	service.dav().client.requestTimeout = 250 * time.Millisecond //nolint:kennlint // deadlinetest: the fixture withholds the mutation response until expiry to test recovery without replay
 	require.Error(service.ResolveConflict(t.Context(), conflictErr.ID, ResolutionKeepLocal))
 	fixture.mu.Lock()
@@ -1205,6 +1260,50 @@ func TestKeepLocalTombstoneTimeoutPersistsIntentAndRecoversWithoutReplay(t *test
 	resolved, err := st.GetCardDAVConflictContext(t.Context(), conflict.ID)
 	require.NoError(err)
 	assert.Equal(store.CardDAVConflictResolved, resolved.Status)
+}
+
+func TestKeepLocalDeletionSparesCardThatChangedAfterReview(t *testing.T) {
+	t.Parallel()
+	for name, seed := range map[string]func(*testing.T, *conflictMutationServer) (*Service, *store.Store, int64){
+		"deleted contact": func(t *testing.T, fixture *conflictMutationServer) (*Service, *store.Store, int64) {
+			t.Helper()
+			service, st, _, _, conflict := seedLocalTombstoneConflict(t, fixture)
+			return service, st, conflict.ID
+		},
+		"unpublished contact": func(t *testing.T, fixture *conflictMutationServer) (*Service, *store.Store, int64) {
+			t.Helper()
+			service, st, _, _, _, conflict := seedUnpublishConflict(t, fixture)
+			return service, st, conflict.ID
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			assert := assert.New(t)
+			require := require.New(t)
+			fixture := &conflictMutationServer{}
+			service, st, id := seed(t, fixture)
+			newer := conflictCard("person", "Alice Edited Again")
+			fixture.mu.Lock()
+			fixture.body, fixture.etag = newer, `"remote-newer"`
+			fixture.delete412 = false
+			deletes := fixture.deletes
+			fixture.mu.Unlock()
+
+			require.ErrorIs(service.ResolveConflict(t.Context(), id, ResolutionKeepLocal), store.ErrCardDAVConflictStale)
+			fixture.mu.Lock()
+			assert.Equal(deletes, fixture.deletes, "the user has not seen this card yet")
+			fixture.mu.Unlock()
+			refreshed, err := st.GetCardDAVConflictContext(t.Context(), id)
+			require.NoError(err)
+			assert.Equal(newer, refreshed.RemoteBody, "the comparison shows the new card")
+			assert.True(refreshed.LocalTombstone)
+
+			require.NoError(service.ResolveConflict(t.Context(), id, ResolutionKeepLocal))
+			fixture.mu.Lock()
+			assert.Equal(deletes+1, fixture.deletes)
+			fixture.mu.Unlock()
+		})
+	}
 }
 
 func TestPullTombstoneCompletesTimedOutKeepLocalWithoutDeleteReplay(t *testing.T) {

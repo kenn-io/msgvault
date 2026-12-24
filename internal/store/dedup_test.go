@@ -567,6 +567,25 @@ func TestStore_RFC822IDBackfillHandlesNULByBackend(t *testing.T) {
 	}
 }
 
+func TestStore_RFC822IDBackfillSkipsOversizedID(t *testing.T) {
+	require := require.New(t)
+	f := storetest.New(t)
+	messageID := newRFC822Message(t, f, "oversized", "")
+	other := newRFC822Message(t, f, "other", "")
+	// Hashes do not compress, so PostgreSQL cannot fit this ID in an index entry.
+	require.NoError(f.Store.UpsertMessageRaw(messageID, []byte("Message-ID: <"+unindexableText("id")+">\r\n\r\nBody")))
+	require.NoError(f.Store.UpsertMessageRaw(other, []byte("Message-ID: <other@example.test>\r\n\r\nBody")))
+
+	plan, err := f.Store.PlanRFC822IDBackfill(t.Context(), []int64{f.Source.ID})
+	require.NoError(err)
+	require.Equal(int64(1), plan.Failed)
+	updated, err := f.Store.ApplyRFC822IDBackfill(t.Context(), []int64{f.Source.ID}, plan, nil)
+	require.NoError(err)
+	require.Equal(int64(1), updated)
+	require.Empty(storedRFC822ID(t, f.Store, messageID))
+	require.Equal("other@example.test", storedRFC822ID(t, f.Store, other))
+}
+
 func TestStore_ApplyRFC822IDBackfillCommitsSanitizedInvalidUTF8ID(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)

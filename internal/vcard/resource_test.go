@@ -511,6 +511,99 @@ func TestResourceEnvelopeDerivesFullNameFromContactPointsWhenNameMissing(t *test
 	}
 }
 
+// iCloud refuses a version 3.0 card without N, which RFC 2426 requires.
+func TestResourceEnvelopeV3ViewAlwaysHasStructuredName(t *testing.T) {
+	for _, test := range []struct {
+		name, source, want string
+		version            Version
+	}{
+		{"formatted name only", "VERSION:4.0\r\nFN:Alice Example\r\n", "N:;Alice Example;;;", Version30},
+		{"escaped name", "VERSION:4.0\r\nFN:Example\\, Alice\\; A.\r\n", "N:;Example\\, Alice\\; A.;;;", Version30},
+		{"no name", "VERSION:4.0\r\nEMAIL:alice@example.test\r\n", "N:;;;;", Version30},
+		{"own structured name", "VERSION:4.0\r\nN:Example;Alice;;;\r\nFN:Alice Example\r\n", "N:Example;Alice;;;", Version30},
+		{"version 4.0", "VERSION:4.0\r\nFN:Alice Example\r\n", "", Version40},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			envelope, err := ParseResourceEnvelope([]byte("BEGIN:VCARD\r\n" + test.source + "END:VCARD\r\n"))
+			require.NoError(t, err)
+			envelope.RenderMetadata.RenderRequired = true
+			body, err := envelope.RenderView(test.version)
+			require.NoError(t, err)
+			var names []string
+			for line := range strings.SplitSeq(string(body), "\r\n") {
+				if strings.HasPrefix(line, "N:") {
+					names = append(names, line)
+				}
+			}
+			if test.want == "" {
+				assert.Empty(t, names)
+			} else {
+				assert.Equal(t, []string{test.want}, names)
+			}
+		})
+	}
+}
+
+func TestResourceEnvelopeSingleNameSurvivesVersion4(t *testing.T) {
+	envelope, err := ParseResourceEnvelope([]byte("BEGIN:VCARD\r\nVERSION:3.0\r\nN:;Alice;;;\r\nFN:Alice\r\nEND:VCARD\r\n"))
+	require.NoError(t, err)
+	body, err := envelope.RenderView(Version40)
+	require.NoError(t, err)
+	assert.Contains(t, string(body), "\r\nN:;Alice;;;\r\n")
+}
+
+func TestMergePropertiesKeepsImportedNameOnRename(t *testing.T) {
+	envelope, err := ParseResourceEnvelope([]byte("BEGIN:VCARD\r\nVERSION:3.0\r\nN:;Alice;;;\r\nFN:Alice\r\nEND:VCARD\r\n"))
+	require.NoError(t, err)
+	fullName := envelope.PropertyTree[2]
+	require.Equal(t, "FN", fullName.Property.Name)
+	fullName.Property.RawValue = "Alicia"
+	envelope, err = envelope.MergeProperties([]PropertyEdit{{Identity: fullName.Identity, Property: fullName.Property}})
+	require.NoError(t, err)
+	for _, version := range []Version{Version30, Version40} {
+		body, err := envelope.RenderView(version)
+		require.NoError(t, err)
+		assert.Contains(t, string(body), "\r\nN:;Alice;;;\r\n")
+		assert.Contains(t, string(body), "\r\nFN:Alicia\r\n")
+	}
+}
+
+func TestMergePropertiesAddsPronunciationBesideRepeatedName(t *testing.T) {
+	envelope, err := ParseResourceEnvelope([]byte("BEGIN:VCARD\r\nVERSION:3.0\r\nN:;Alice;;;\r\nFN:Alice\r\nEND:VCARD\r\n"))
+	require.NoError(t, err)
+	pronunciation, err := NewProperty("", "N", ";Alis;;;")
+	require.NoError(t, err)
+	phonetic, err := NewParameter("PHONETIC", "ipa")
+	require.NoError(t, err)
+	pronunciation.Parameters = append(pronunciation.Parameters, phonetic)
+	envelope, err = envelope.MergeProperties([]PropertyEdit{{Property: pronunciation}})
+	require.NoError(t, err)
+
+	body, err := envelope.RenderView(Version40)
+	require.NoError(t, err)
+	assert.Contains(t, string(body), "\r\nN:;Alice;;;\r\n")
+	assert.Contains(t, string(body), "\r\nN;PHONETIC=ipa:;Alis;;;\r\n")
+	// Version 3.0 has no way to mark a pronunciation, so it would read as the name.
+	body, err = envelope.RenderView(Version30)
+	require.NoError(t, err)
+	assert.Contains(t, string(body), "\r\nN:;Alice;;;\r\n")
+	assert.NotContains(t, string(body), "Alis")
+}
+
+// A card whose only name is N gets its FN from N, so that N must survive
+// every later render.
+func TestResourceEnvelopeV3RenderKeepsNameThatFullNameCameFrom(t *testing.T) {
+	envelope, err := ParseResourceEnvelope([]byte("BEGIN:VCARD\r\nVERSION:3.0\r\nN:;Alice;;;\r\nEND:VCARD\r\n"))
+	require.NoError(t, err)
+	for range 2 {
+		envelope.RenderMetadata.RenderRequired = true
+		envelope, err = envelope.PrepareWireRender(Version30)
+		require.NoError(t, err)
+		assert.Contains(t, string(envelope.StoredBody), "\r\nN:;Alice;;;\r\n")
+		assert.Contains(t, string(envelope.StoredBody), "\r\nFN:Alice\r\n")
+	}
+}
+
 func TestResourceEnvelopeTelephoneFallbackRespectsValueType(t *testing.T) {
 	for _, tc := range []struct{ name, property, want string }{
 		{"text", "TEL;VALUE=text:tel:+15551234567", "tel:+15551234567"},

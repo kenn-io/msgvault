@@ -352,6 +352,9 @@ func TestDeletedContactsCardKeepsPresentAttendeeHistory(t *testing.T) {
 	observations, err := f.st.ListParticipantObservationsContext(t.Context(), alice, true)
 	require.NoError(err)
 	require.Len(observations, 1)
+	// The user confirmed the link, so it outlasts the observation.
+	_, err = f.st.LinkParticipants(alice, f.phoneID)
+	require.NoError(err)
 	require.NoError(f.st.SupersedeParticipantObservationContext(t.Context(), alice, observations[0].Envelope.ID, nil))
 	contactsDB := newFixtureDB(t, filepath.Join(f.contacts, "Sources", "A", addressBookFile), "")
 	_, err = contactsDB.ExecContext(t.Context(), `DELETE FROM ZABCDRECORD WHERE ZUNIQUEID='CARD-A:ABPerson'`)

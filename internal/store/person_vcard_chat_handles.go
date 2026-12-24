@@ -114,12 +114,15 @@ func (s *Store) loadPersonVCardChatHandlesTx(
 	// fingerprinting so a hidden handle cannot turn a remote edit into a conflict.
 	var version vcard.Version
 	for _, point := range points {
-		key := point.IdentityKey
-		if value := point.VCardValue(); value != strings.TrimSpace(point.OriginalValue) {
-			key = contactPointIdentityKey(point.AddressKind, point.ServiceSlug, point.ScopeKind, point.ScopeValue, value)
-		} else if point.Normalization == NormalizationPhoneE164 && point.AddressKind == ContactAddressSocial {
-			key = contactPointIdentityKey(point.AddressKind, point.ServiceSlug, point.ScopeKind, point.ScopeValue, strings.ToLower(point.OriginalValue))
+		// The card carries a saved link instead of the original value.
+		published := point.VCardValue()
+		normalized, err := NormalizeServiceValue(&CommunicationService{Normalization: point.Normalization}, point.AddressKind, published)
+		if point.Normalization == NormalizationPhoneE164 && point.AddressKind == ContactAddressSocial {
+			normalized = strings.ToLower(published)
+		} else if err != nil {
+			continue
 		}
+		key := contactPointIdentityKey(point.AddressKind, point.ServiceSlug, point.ScopeKind, point.ScopeValue, normalized)
 		if !seen[key] {
 			continue
 		}

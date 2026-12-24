@@ -77,6 +77,9 @@ type PropertyOccurrence struct {
 	Classification HandlingStrategy `json:"classification"`
 	// GeneratedFullName identifies a renderer-owned fallback, not an imported FN.
 	GeneratedFullName bool `json:"generated_full_name,omitzero"`
+	// GeneratedName identifies an N that the renderer derived for vCard 3.0.
+	// Rendering replaces it, so it follows a renamed person.
+	GeneratedName bool `json:"generated_name,omitzero"`
 }
 
 // PropertyEdit replaces or removes exactly one property occurrence. A zero
@@ -273,7 +276,7 @@ func applyPropertyEdits(
 		occurrence.Property = mergeEditedProperty(
 			occurrence.Property, cloneProperty(edit.Property), edit.OwnedParameters,
 		)
-		occurrence.GeneratedFullName = false
+		occurrence.GeneratedFullName, occurrence.GeneratedName = false, false
 		occurrence.Classification = classifyProperty(edit.Property)
 		properties = append(properties, occurrence)
 	}
@@ -330,17 +333,21 @@ func (e ResourceEnvelope) RenderView(version Version) ([]byte, error) {
 	}
 	card, err := e.cardForRender(version)
 	if err != nil {
-		return nil, fmt.Errorf("prepare vCard %s view: %w", version, err)
+		return nil, fmt.Errorf("prepare vCard %s view: %w: %w", version, ErrUnrenderable, err)
 	}
 	if err := validateRenderedCard(card, version); err != nil {
-		return nil, fmt.Errorf("validate vCard %s view: %w", version, err)
+		return nil, fmt.Errorf("validate vCard %s view: %w: %w", version, ErrUnrenderable, err)
 	}
 	body, err := Marshal(Document{Cards: []Card{card}})
 	if err != nil {
-		return nil, fmt.Errorf("render vCard %s view: %w", version, err)
+		return nil, fmt.Errorf("render vCard %s view: %w: %w", version, ErrUnrenderable, err)
 	}
 	return body, nil
 }
+
+// ErrUnrenderable reports a card that was read but holds a value with no exact
+// spelling in the requested version, such as a malformed GEO.
+var ErrUnrenderable = errors.New("vCard cannot be rendered")
 
 // PrepareCanonicalRender renders and installs a canonical vCard 4 body in a
 // complete envelope value. Callers persist that value atomically with its
@@ -428,9 +435,11 @@ func validatePropertyEncoding(property Property, version Version) error {
 
 func (e ResourceEnvelope) cardForRender(version Version) (Card, error) {
 	sourceVersion := e.RenderMetadata.StoredVersion
-	properties := make([]Property, 0, len(e.PropertyTree)+1)
+	properties := make([]Property, 0, len(e.PropertyTree)+2)
 	for _, occurrence := range e.PropertyTree {
-		if occurrence.GeneratedFullName {
+		// Without PHONETIC, which vCard 3.0 lacks, a pronunciation would read
+		// as the name.
+		if occurrence.GeneratedFullName || occurrence.GeneratedName || version == Version30 && isPronunciation(occurrence.Property) {
 			continue
 		}
 		property := cloneProperty(occurrence.Property)
@@ -449,11 +458,47 @@ func (e ResourceEnvelope) cardForRender(version Version) (Card, error) {
 	if err != nil {
 		return Card{}, err
 	}
+	if version == Version30 && !slices.ContainsFunc(properties, isStructuredName) {
+		// RFC 2426 §3.1.2 requires N, and iCloud refuses a card without it.
+		name, err := NewProperty("", "N", givenNameOnly(ownFullName(e.PropertyTree)))
+		if err != nil {
+			return Card{}, err
+		}
+		properties = append(properties, name)
+	}
 	properties, err = placeVersionProperty(properties, version)
 	if err != nil {
 		return Card{}, err
 	}
 	return Card{Properties: properties}, nil
+}
+
+func isStructuredName(property Property) bool {
+	return strings.EqualFold(property.Name, "N") && !isPronunciation(property)
+}
+
+func isPronunciation(property Property) bool {
+	return strings.EqualFold(property.Name, "N") && len(property.ParametersNamed("PHONETIC")) > 0
+}
+
+// ownFullName returns the first non-empty FN that the card carries itself,
+// rather than one the renderer derived.
+func ownFullName(tree []PropertyOccurrence) string {
+	for _, occurrence := range tree {
+		if occurrence.GeneratedFullName || !strings.EqualFold(occurrence.Property.Name, "FN") {
+			continue
+		}
+		if value, err := UnescapeText(occurrence.Property.RawValue); err == nil && strings.TrimSpace(value) != "" {
+			return strings.TrimSpace(value)
+		}
+	}
+	return ""
+}
+
+// givenNameOnly is the N value for a card with only a full name. All of it
+// goes in the given name, since nothing says how to split it.
+func givenNameOnly(fullName string) string {
+	return JoinStructuredText([]string{"", fullName, "", "", ""})
 }
 
 // placeVersionProperty adds a missing VERSION and, for vCard 4.0, moves it to
@@ -666,7 +711,7 @@ func ResidueWithMappings(
 	}
 	residue := make([]PropertyOccurrence, 0)
 	for _, property := range properties {
-		if property.GeneratedFullName {
+		if property.GeneratedFullName || property.GeneratedName {
 			continue
 		}
 		if kind, ok := mapped[property.Identity.Key()]; ok {
@@ -945,10 +990,13 @@ func reconcilePropertyTree(stable, wire []PropertyOccurrence) []PropertyOccurren
 		return !occurrence.GeneratedFullName && strings.EqualFold(occurrence.Property.Name, "FN") &&
 			strings.TrimSpace(occurrence.Property.RawValue) != ""
 	})
+	generatedName := !slices.ContainsFunc(stable, func(occurrence PropertyOccurrence) bool {
+		return !occurrence.GeneratedName && isStructuredName(occurrence.Property)
+	})
 	used := make([]bool, len(stable))
 	for index, occurrence := range stable {
 		// An explicit FN replaces the generated fallback and keeps its own owner.
-		used[index] = occurrence.GeneratedFullName && !generatedFullName
+		used[index] = occurrence.GeneratedFullName && !generatedFullName || occurrence.GeneratedName && !generatedName
 	}
 	nextOrdinal := nextPropertyOrdinal(stable)
 	reconciled := make([]PropertyOccurrence, 0, len(wire))
@@ -963,6 +1011,7 @@ func reconcilePropertyTree(stable, wire []PropertyOccurrence) []PropertyOccurren
 		candidate := clonePropertyOccurrence(wireOccurrence)
 		candidate.GeneratedFullName = generatedFullName && strings.EqualFold(candidate.Property.Name, "FN") &&
 			strings.TrimSpace(candidate.Property.RawValue) != ""
+		candidate.GeneratedName = generatedName && isStructuredName(candidate.Property)
 		if match >= 0 {
 			used[match] = true
 			candidate.Identity.Ordinal = stable[match].Identity.Ordinal

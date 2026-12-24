@@ -229,6 +229,57 @@ func TestPublishedLegacyGroupRejectsWrites(t *testing.T) {
 	}
 }
 
+func TestPublishV3CardKeepsStructuredNameCurrent(t *testing.T) {
+	t.Parallel()
+	assert := assert.New(t)
+	require := require.New(t)
+
+	fixture := &mutationFixture{}
+	service, st, personID, _ := seededMutationService(t, fixture)
+	names := func() []string {
+		var lines []string
+		for line := range strings.SplitSeq(string(fixture.body), "\r\n") {
+			if strings.HasPrefix(line, "N:") || strings.HasPrefix(line, "FN:") {
+				lines = append(lines, line)
+			}
+		}
+		return lines
+	}
+	require.NoError(service.PublishPerson(t.Context(), personID))
+	assert.ElementsMatch([]string{"N:;Alice Example;;;", "FN:Alice Example"}, names())
+	require.NoError(service.PublishPerson(t.Context(), personID))
+	assert.Equal(1, fixture.puts, "an unchanged person is not sent again")
+
+	person, err := st.GetPersonContext(t.Context(), personID)
+	require.NoError(err)
+	renamed := "Alice Renamed"
+	_, err = st.UpdatePersonDisplayNameContext(t.Context(), personID, person.Revision, &renamed)
+	require.NoError(err)
+	require.NoError(service.PublishPerson(t.Context(), personID))
+	assert.ElementsMatch([]string{"N:;Alice Renamed;;;", "FN:Alice Renamed"}, names())
+
+	phonetic, system := "Alis", "ipa"
+	_, err = st.AddPersonNameContext(t.Context(), personID, store.PersonNameInput{
+		NameKind: store.PersonNamePhonetic, GivenName: &phonetic, PhoneticSystem: &system,
+		OriginalValue: ";Alis;;;", Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+	})
+	require.NoError(err)
+	require.NoError(service.PublishPerson(t.Context(), personID))
+	assert.ElementsMatch([]string{"N:;Alice Renamed;;;", "FN:Alice Renamed"}, names(), "a pronunciation is not the name")
+	puts := fixture.puts
+	require.NoError(service.PublishPerson(t.Context(), personID))
+	assert.Equal(puts, fixture.puts)
+
+	given, family := "Alice", "Renamed"
+	_, err = st.AddPersonNameContext(t.Context(), personID, store.PersonNameInput{
+		NameKind: store.PersonNameStructured, GivenName: &given, FamilyName: &family,
+		OriginalValue: "Renamed;Alice;;;", Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+	})
+	require.NoError(err)
+	require.NoError(service.PublishPerson(t.Context(), personID))
+	assert.ElementsMatch([]string{"N:Renamed;Alice;;;", "FN:Alice Renamed"}, names())
+}
+
 func TestPublishPersonCreatesConditionallyAndCommitsCanonicalCard(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)

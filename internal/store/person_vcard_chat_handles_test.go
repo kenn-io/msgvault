@@ -210,7 +210,7 @@ func TestChatHandleEvidence(t *testing.T) {
 	// Different usernames can normalize to the same digits on phone-first services.
 	// Replacing the first observation with its duplicate only changes the order.
 	var first, observation int64
-	for i, name := range []string{"alice12345.67", "bobby12345.67", "alice12345.67"} {
+	for i, name := range []string{"_12345.67", "__12345.67", "_12345.67"} {
 		peer, err := st.EnsureParticipantByIdentifierContext(ctx, "beeper", fmt.Sprintf("user%d", i), "Alice Example")
 		require.NoError(t, err)
 		_, err = st.LinkParticipants(pid, peer)
@@ -222,12 +222,52 @@ func TestChatHandleEvidence(t *testing.T) {
 	}
 	original := snapshot()
 	require.Len(t, original.ChatHandles, 2)
-	assert.Equal(t, "alice12345.67", original.ChatHandles[0].Value)
-	assert.Equal(t, "bobby12345.67", original.ChatHandles[1].Value)
+	assert.Equal(t, "_12345.67", original.ChatHandles[0].Value)
+	assert.Equal(t, "__12345.67", original.ChatHandles[1].Value)
 	require.NoError(t, st.SupersedeParticipantObservationContext(ctx, first, observation, nil))
 	after := snapshot()
 	assert.Equal(t, original.Fingerprint, after.Fingerprint)
 	assert.NotEqual(t, original.ChatHandles, after.ChatHandles)
+}
+
+// A saved link is what the card carries, so only that link can hide a handle.
+func TestChatHandleHiddenOnlyByPublishedLink(t *testing.T) {
+	ctx := t.Context()
+	st := testutil.NewTestStore(t)
+	discovery := cardDAVRoleDiscovery()
+	discovery.Books[0].SupportedVCardVersions = []string{"4.0"}
+	_, books, err := st.ReplaceCardDAVDiscoveryContext(ctx, discovery)
+	require.NoError(t, err)
+	require.NoError(t, st.SetCardDAVBookRolesContext(ctx, books[0].ID, store.CardDAVBookRoles{
+		IsWriteTarget: true, IsSubscribed: true, IsLookupSource: true, ChatHandles: new(true),
+	}, nil))
+	pid, err := st.EnsureParticipantByIdentifierContext(ctx, "telegram", "user1", "Alice Example")
+	require.NoError(t, err)
+	person, _, err := st.CreatePersonFromParticipantContext(ctx, pid)
+	require.NoError(t, err)
+	observedChatUsername(t, st, pid, "telegram", "alice")
+	handles := func() []string {
+		t.Helper()
+		snapshot, err := st.LoadCardDAVPersonSnapshotContext(ctx, person.ID, books[0].ID, "")
+		require.NoError(t, err)
+		values := []string{}
+		for _, handle := range snapshot.ChatHandles {
+			values = append(values, handle.Value)
+		}
+		return values
+	}
+	save := func(uri *string) {
+		t.Helper()
+		_, err := st.AddPersonContactPointContext(ctx, person.ID, store.PersonContactPointInput{
+			AddressKind: store.ContactAddressSocial, ServiceSlug: new("telegram"), OriginalValue: "Alice", URI: uri,
+			Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+		})
+		require.NoError(t, err)
+	}
+	save(new("https://profiles.example/bob"))
+	assert.Equal(t, []string{"alice"}, handles())
+	save(nil)
+	assert.Empty(t, handles())
 }
 
 func TestChatHandleConsentFollowsWriteTarget(t *testing.T) {
