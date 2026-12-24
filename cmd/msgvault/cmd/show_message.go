@@ -155,6 +155,8 @@ func outputMessageText(w io.Writer, msg *query.MessageDetail) error {
 	// Date
 	_, _ = fmt.Fprintf(output, "Date:    %s\n", textutil.FormatMessageDate(msg.SentAt, time.RFC1123))
 
+	writeCalendarLines(output, msg.Calendar)
+
 	// Size
 	_, _ = fmt.Fprintf(output, "Size:    %s\n", formatSize(msg.SizeEstimate))
 
@@ -204,6 +206,52 @@ func outputMessageText(w io.Writer, msg *query.MessageDetail) error {
 		return fmt.Errorf("write message: %w", err)
 	}
 	return nil
+}
+
+// writeCalendarLines prints a calendar event's state, skipping fields the
+// stored event does not carry.
+func writeCalendarLines(w io.Writer, calendar *store.CalendarProjection) {
+	if calendar == nil {
+		return
+	}
+	line := func(label string, value *string) {
+		if value != nil && *value != "" {
+			_, _ = fmt.Fprintf(w, "%-9s%s\n", label, textutil.SanitizeTerminal(*value))
+		}
+	}
+	line("Status:", calendar.Status)
+	start, end := calendar.Start, calendar.End
+	if calendar.AllDay != nil && *calendar.AllDay {
+		if start != nil && end != nil {
+			if last, ok := store.AllDayLastDate(*start, *end); ok {
+				end = &last
+			}
+		}
+		if start != nil {
+			start = new(*start + " (all day)")
+		}
+		if end != nil {
+			end = new(*end + " (all day)")
+		}
+	} else {
+		start, end = calendarTime(start), calendarTime(end)
+	}
+	line("Start:", start)
+	line("End:", end)
+	line("Zone:", calendar.TimeZone)
+}
+
+// calendarTime writes a stored RFC 3339 time like the Date line, keeping its
+// offset. Anything else prints as stored.
+func calendarTime(value *string) *string {
+	if value == nil {
+		return nil
+	}
+	at, err := time.Parse(time.RFC3339, *value)
+	if err != nil {
+		return value
+	}
+	return new(at.Format(time.RFC1123Z))
 }
 
 func messageJSONValue(msg *query.MessageDetail) map[string]any {
@@ -265,6 +313,9 @@ func messageJSONValue(msg *query.MessageDetail) map[string]any {
 		"hidden_text_present":    msg.HiddenTextPresent,
 	}
 
+	if msg.Calendar != nil {
+		output["calendar"] = msg.Calendar
+	}
 	if msg.MessageType != "" {
 		output["message_type"] = msg.MessageType
 	}

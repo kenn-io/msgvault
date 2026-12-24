@@ -6862,6 +6862,12 @@ ID, and JSON output includes it as `reply_to_message_id`. Both are left out when
 no parent is linked or the parent is not visible; see
 [message details](api-server.md#get-apiv1messagesid).
 
+For a calendar event, text output shows `Status`, `Start`, `End`, and `Zone`
+under `Date`, leaving out any the event does not have. An all-day event shows
+its first and last day. JSON output, here and in `show-thread --json`, puts these
+details in a `calendar` object, where an all-day event's `end` is the day after
+its last day.
+
 JSON output includes `web_url` when the selected daemon can provide a browser
 link. JSON output also includes the best-effort `hidden_text_present` flag. A
 `true` value means stored HTML likely hides readable text. The check uses

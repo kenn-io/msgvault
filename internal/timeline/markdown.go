@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/loops"
+	"go.kenn.io/msgvault/internal/store"
 )
 
 // RenderedEntry maps one entry in MarkdownWithEntries output to its zero-based
@@ -209,12 +210,7 @@ func writeEntry(b *strings.Builder, e Entry, loc *time.Location, showDate bool) 
 			if startDate == "" {
 				startDate = m.Start.In(loc).Format(time.DateOnly)
 			}
-			lastDate := startDate
-			if m.EndDate != "" && m.EndDate > startDate {
-				if endParsed, parseErr := time.Parse(time.DateOnly, m.EndDate); parseErr == nil {
-					lastDate = endParsed.AddDate(0, 0, -1).Format(time.DateOnly)
-				}
-			}
+			lastDate, _ := store.AllDayLastDate(startDate, m.EndDate)
 			switch {
 			case lastDate > startDate:
 				span = startDate + ".." + lastDate + " all-day"

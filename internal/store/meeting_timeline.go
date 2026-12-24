@@ -823,12 +823,7 @@ func calendarOccurrenceDateBounds(occ CalendarOccurrence, loc *time.Location) (s
 		if first == "" {
 			first = occ.Start.In(loc).Format(time.DateOnly)
 		}
-		last := first
-		if occ.EndDate != "" && occ.EndDate > first {
-			if endParsed, err := time.Parse(time.DateOnly, occ.EndDate); err == nil {
-				last = endParsed.AddDate(0, 0, -1).Format(time.DateOnly)
-			}
-		}
+		last, _ := AllDayLastDate(first, occ.EndDate)
 		return first, last
 	}
 	first := occ.Start.In(loc).Format(time.DateOnly)
