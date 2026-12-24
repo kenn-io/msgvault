@@ -337,7 +337,7 @@ func (imp *Importer) syncChats(ctx context.Context, sourceID, syncID int64, opts
 		var convCount int
 		var persistedIDs []int64
 		for i := range msgs {
-			if opts.Limit > 0 && i >= opts.Limit {
+			if opts.Limit > 0 && convCount >= opts.Limit {
 				break
 			}
 			gm := &msgs[i]
@@ -796,7 +796,7 @@ func (imp *Importer) syncChannels(ctx context.Context, sourceID, syncID int64, o
 				ParticipantCount: roster.policyCount(opts.MediaPolicy),
 			}
 			for i := range collected {
-				if opts.Limit > 0 && i >= opts.Limit {
+				if opts.Limit > 0 && convCount >= opts.Limit {
 					break
 				}
 				gm := &collected[i]

@@ -88,6 +88,7 @@ type ImportSummary struct {
 type ContainerIssueKind string
 
 const (
+	ContainerIssueOwnerIDMissing ContainerIssueKind = "owner_id_missing"
 	ContainerIssueAPI            ContainerIssueKind = "api"
 	ContainerIssueForbidden      ContainerIssueKind = "forbidden"
 	ContainerIssueUnknownChannel ContainerIssueKind = "unknown_channel"
@@ -830,6 +831,9 @@ func (imp *Importer) importContainer(
 		return err
 	}
 	if summary.retention == conversationpolicy.Stub && len(summary.owners) == 0 {
+		summary.ContainerIssues = append(summary.ContainerIssues, ContainerIssue{
+			ContainerID: container.Channel.ID, Name: container.Channel.Name, Kind: ContainerIssueOwnerIDMissing,
+		})
 		err := fmt.Errorf("stub requires your numeric Discord user ID, run msgvault identity add --source-id %d <numeric-discord-user-id>", sourceID)
 		return imp.recordChannelFailure(ctx, syncID, container.Channel.ID, container.Channel.Name, err, summary)
 	}

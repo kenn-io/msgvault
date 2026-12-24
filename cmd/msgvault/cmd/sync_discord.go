@@ -37,12 +37,7 @@ func newSyncDiscordLocalCmd(deps discordCommandDeps) *cobra.Command {
 		Short: "Sync registered Discord guild history",
 		Long: `Sync one registered Discord guild, or every registered guild when no
 argument is supplied. Guilds run sequentially in stable source order, and one
-guild failure does not prevent later guilds from running.
-
-Without your numeric Discord user ID, sync reports a channel error for each
-stub room and continues with other rooms. Run
-msgvault identity add --source-id <source-id> <numeric-discord-user-id>
-and sync again without --full.`,
+guild failure does not prevent later guilds from running.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if invocationFromContext(cmd.Context()) != nil && deps.bind != nil {
@@ -157,18 +152,21 @@ func writeDiscordSyncIssues(out io.Writer, summary *discord.ImportSummary) {
 		_, _ = fmt.Fprintf(out, "  Warning: %s for %s (%s)\n", label, target, discordIssueStatus(issue.StatusCode, issue.DiscordCode, string(issue.Kind)))
 	}
 	for _, issue := range summary.ContainerIssues {
+		target := issue.ContainerID
+		if issue.Name != "" {
+			target = fmt.Sprintf("%s (%s)", issue.Name, issue.ContainerID)
+		}
 		label := "Container unavailable"
 		switch issue.Kind {
+		case discord.ContainerIssueOwnerIDMissing:
+			_, _ = fmt.Fprintf(out, "  Warning: Stub room requires your Discord user ID: %s: msgvault identity add --source-id %d <numeric-discord-user-id>\n", target, summary.SourceID)
+			continue
 		case discord.ContainerIssueAPI:
 			label = "Container sync failed"
 		case discord.ContainerIssueForbidden:
 			label = "Container inaccessible"
 		case discord.ContainerIssueUnknownChannel:
 			label = "Container missing upstream"
-		}
-		target := issue.ContainerID
-		if issue.Name != "" {
-			target = fmt.Sprintf("%s (%s)", issue.Name, issue.ContainerID)
 		}
 		_, _ = fmt.Fprintf(out, "  Warning: %s: %s (%s)\n", label, target, discordIssueStatus(issue.StatusCode, issue.DiscordCode, string(issue.Kind)))
 	}

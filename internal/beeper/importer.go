@@ -1595,16 +1595,6 @@ func (imp *Importer) probeChatTail(ctx context.Context, cc *chatScope, sum *Impo
 		familiar := len(ids) > 0
 		if len(ids) > 0 {
 			archived, err := imp.store.ArchivedSourceMessageIDs(ctx, cc.sourceID, ids)
-			var parents map[string]bool
-			if err == nil && cc.retention == conversationpolicy.Stub {
-				var keys []string
-				for _, m := range candidates {
-					if _, exists := archived[m.ID]; !exists && m.LinkedMessageID != "" {
-						keys = append(keys, m.LinkedMessageID)
-					}
-				}
-				parents, err = imp.store.StoredMessageOwnership(ctx, cc.sourceID, cc.convID, keys, "")
-			}
 			if err != nil {
 				sum.Errors++
 				clearProbeCursor()
@@ -1613,12 +1603,20 @@ func (imp *Importer) probeChatTail(ctx context.Context, cc *chatScope, sum *Impo
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return false, false, ctxErr
 			}
+			cc.rememberParents(page.Items)
 			for _, m := range candidates {
 				if _, ok := archived[m.ID]; ok {
 					continue
 				}
 				familiar = false
-				if cc.retention != conversationpolicy.Stub || cc.directlyInvolvesOwner(m) || parents[m.LinkedMessageID] {
+				keep, err := imp.retainMessage(ctx, cc, m, nil, sum)
+				if errors.Is(err, errRetryPage) {
+					return false, false, nil
+				}
+				if err != nil {
+					return false, false, err
+				}
+				if keep {
 					cc.cs.Done = false
 					sum.ChatsReopened++
 					clearProbeCursor()

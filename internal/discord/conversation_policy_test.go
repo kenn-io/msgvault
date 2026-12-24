@@ -277,6 +277,7 @@ func TestStubRetention(t *testing.T) {
 	sum, err := imp.Import(t.Context(), opts)
 	require.NoError(t, err)
 	assert.EqualValues(t, 1, sum.Errors)
+	assert.Equal(t, []ContainerIssue{{ContainerID: "300", Name: "room", Kind: "owner_id_missing"}}, sum.ContainerIssues)
 	assert.Empty(t, api.channelQueries("300"))
 	assert.EqualValues(t, 1, sum.MessagesAdded)
 	run, err := st.GetLastSuccessfulSync(src.ID)

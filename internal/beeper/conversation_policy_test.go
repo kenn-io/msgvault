@@ -478,6 +478,41 @@ func TestStubRetention(t *testing.T) {
 		assert.EqualValues(t, 1, sum.ChatsReopened)
 	})
 
+	t.Run("tail probe resolves unarchived parents", func(t *testing.T) {
+		defer func(d time.Duration) { tailScanInterval = d }(tailScanInterval)
+		tailScanInterval = 0
+		f := newFakeBeeper(t)
+		now := time.Now().UTC().Add(-60 * 24 * time.Hour)
+		chat := &fakeChat{ID: "!room:example.test", AccountID: "signal", Network: "Signal", Type: "group", LastActivity: now,
+			Participants: []map[string]any{{"id": "peer"}},
+			Msgs:         []fakeMsg{{ID: "parent", Text: "peer", SenderID: "peer", SortKey: 3, Timestamp: now}}}
+		imp, st := setup(t, f, chat)
+		opts := ImportOptions{AccountID: "signal", NoMedia: true}
+		_, err := imp.Import(t.Context(), opts)
+		require.NoError(t, err)
+		f.prependMsgs(chat.ID, fakeMsg{ID: "ignored", LinkedMessageID: "parent", SortKey: 2, Timestamp: now.Add(-time.Minute), Text: "reply", SenderID: "peer"})
+		sum, err := imp.Import(t.Context(), opts)
+		require.NoError(t, err)
+		assert.Zero(t, sum.ChatsReopened)
+
+		f.prependMsgs(chat.ID, fakeMsg{ID: "reply", LinkedMessageID: "missing", SortKey: 1, Timestamp: now.Add(-time.Hour), Text: "reply", SenderID: "peer"})
+		f.setMessageGetFailure("missing", true)
+		sum, err = imp.Import(t.Context(), opts)
+		var partial *PartialSyncError
+		require.ErrorAs(t, err, &partial)
+		assert.Positive(t, sum.FetchErrors)
+		assert.Zero(t, sum.ChatsReopened)
+
+		f.setMessageGetFailure("missing", false)
+		sum, err = imp.Import(t.Context(), opts)
+		require.NoError(t, err)
+		assert.EqualValues(t, 1, sum.ChatsReopened)
+		ids, err := st.MessageExistsBatchContext(t.Context(), sum.SourceID, []string{"ignored", "reply"})
+		require.NoError(t, err)
+		assert.Contains(t, ids, "reply")
+		assert.NotContains(t, ids, "ignored")
+	})
+
 	t.Run("message first roster retry", func(t *testing.T) {
 		f := newFakeBeeper(t)
 		now := time.Now().UTC().Add(-time.Hour)
