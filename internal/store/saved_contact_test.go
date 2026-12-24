@@ -269,21 +269,21 @@ func TestSavedContactFormattedObservationOnly(t *testing.T) {
 	assertSavedOwner(t, f.Store, id, owner)
 }
 
-func TestSavedContactAutomaticConflict(t *testing.T) {
+func TestSavedContactAutomaticLink(t *testing.T) {
 	f := storetest.New(t)
 	st, ctx := f.Store, t.Context()
 	owner := curatedContact(f, store.ContactAddressPhone, "+12025550143")
-	other := curatedContact(f, store.ContactAddressEmail, "other@example.org")
+	curatedContact(f, store.ContactAddressEmail, "other@example.org")
 	id, err := st.EnsureParticipantByPhone(ctx, "+12025550143", "Dana", "imessage")
 	require.NoError(t, err)
 	require.NoError(t, st.CompleteSync(f.StartSync(), ""))
 	email := f.EnsureParticipant("other@example.org", "Other", "example.org")
 	candidate := upsertPairCandidate(t, st, id, email, store.IdentityMatchStableProviderID)
 	_, _, err = st.AcceptIdentityMatchCandidateContext(ctx, candidate.ID, "system", new("stable provider ID"))
-	assert.ErrorIs(t, err, store.ErrPersonBindingConflict)
+	require.NoError(t, err)
 	require.NoError(t, st.CompleteSync(f.StartSync(), ""))
 	assertSavedOwner(t, st, id, owner)
-	assertSavedOwner(t, st, email, other)
+	assertSavedOwner(t, st, email, owner)
 }
 
 func TestSavedContactRoomEvidence(t *testing.T) {
@@ -324,4 +324,35 @@ func observationEmails(observations []store.ParticipantContactObservation) []str
 		}
 	}
 	return emails
+}
+
+func TestSavedContactLocalPhone(t *testing.T) {
+	f := storetest.New(t)
+	owner := curatedContact(f, store.ContactAddressPhone, "+12025550143")
+	telegramObservedPhone(f, store.ContactAddressPhone, "(202) 555-0143")
+	id := f.EnsureParticipant("primary@example.org", "Existing Example", "example.org")
+	require.NoError(t, f.Store.CompleteSync(f.StartSync(), ""))
+	assertSavedOwner(t, f.Store, id, owner)
+}
+
+func TestSavedContactOtherPersonEdit(t *testing.T) {
+	f := storetest.New(t)
+	st, ctx := f.Store, t.Context()
+	owner := curatedContact(f, store.ContactAddressPhone, "+12025550143")
+	other := curatedContact(f, store.ContactAddressEmail, "bob@example.org")
+	id := f.EnsureParticipant("primary@example.org", "Dana", "example.org")
+	obs, err := st.RecordContactObservationContext(ctx, id, store.ParticipantContactObservationInput{
+		AddressKind: store.ContactAddressPhone, OriginalValue: "+12025550143",
+		Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceArchiveObservation},
+	})
+	require.NoError(t, err)
+	require.NoError(t, st.CompleteSync(f.StartSync(), ""))
+	assertSavedOwner(t, st, id, owner)
+	require.NoError(t, st.SupersedeParticipantObservationContext(ctx, id, obs.Observation.Envelope.ID, nil))
+	assertSavedOwner(t, st, id, owner)
+	profile, err := st.GetPersonProfileContext(ctx, other)
+	require.NoError(t, err)
+	require.Len(t, profile.ContactPoints, 1)
+	require.NoError(t, st.SupersedePersonContactPointContext(ctx, other, profile.ContactPoints[0].Envelope.ID, nil))
+	assertSavedOwner(t, st, id, owner)
 }

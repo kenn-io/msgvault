@@ -36,27 +36,19 @@ func (s *Store) linkedMembersTx(ctx context.Context, tx *loggedTx, id int64) ([]
 }
 
 // Keep automatic members supported by a confirmed member or a saved address.
-func (s *Store) releaseMatchedMembersTx(ctx context.Context, tx *loggedTx) error {
+func (s *Store) releaseMatchedMembersTx(ctx context.Context, tx *loggedTx, people ...int64) error {
 	type member struct{ person, participant int64 }
-	rows, err := tx.QueryContext(ctx, `SELECT person_id, participant_id FROM person_participants
-		WHERE match_owned = TRUE
-		ORDER BY person_id, participant_id`)
-	if err != nil {
-		return fmt.Errorf("list matched person members: %w", err)
+	query := `SELECT person_id, participant_id FROM person_participants WHERE match_owned = TRUE`
+	ids, args := sortedIDPlaceholders(people)
+	if ids != "" {
+		query += " AND person_id IN (" + ids + ")"
 	}
-	defer func() { _ = rows.Close() }()
-	var matched []member
-	for rows.Next() {
+	matched, err := queryProfileRowsTx(ctx, tx, query+" ORDER BY person_id, participant_id", func(row scanner) (*member, error) {
 		var m member
-		if err := rows.Scan(&m.person, &m.participant); err != nil {
-			return fmt.Errorf("scan matched person member: %w", err)
-		}
-		matched = append(matched, m)
-	}
-	if err := rows.Err(); err != nil {
-		return fmt.Errorf("list matched person members: %w", err)
-	}
-	if err := rows.Close(); err != nil {
+		err := row.Scan(&m.person, &m.participant)
+		return &m, err
+	}, args...)
+	if err != nil {
 		return fmt.Errorf("list matched person members: %w", err)
 	}
 

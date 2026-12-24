@@ -8,15 +8,6 @@ import (
 	"strings"
 )
 
-const unverifiedEmailRef = "provider:unverified-email"
-
-func (in ConversationParticipantIdentity) emailSourceRef() *string {
-	if in.Email == "" && in.UnverifiedEmail != "" {
-		return new(unverifiedEmailRef)
-	}
-	return nil
-}
-
 // ConversationParticipantIdentity contains already-fetched provider metadata.
 // Directory/network lookup belongs to the caller, outside the policy fence.
 type ConversationParticipantIdentity struct {
@@ -225,7 +216,7 @@ func (s *Store) ResolveConversationParticipantContext(ctx context.Context, room 
 				return err
 			}
 			if email := cmp.Or(input.Email, input.UnverifiedEmail); email != "" {
-				if err := s.recordProviderEmailObservationTx(ctx, tx, result.ParticipantID, sourceID, room, email, input.emailSourceRef()); err != nil {
+				if err := s.recordProviderEmailObservationTx(ctx, tx, result.ParticipantID, sourceID, room, email); err != nil {
 					return err
 				}
 			}
@@ -414,7 +405,7 @@ func (s *Store) admittedConversationObservationsPresentTx(
 		if err != nil {
 			return false, err
 		}
-		obs, err := findParticipantObservationTx(ctx, tx, participantID, &sourceID, ContactAddressEmail, nil, nil, nil, normalized, nil, input.emailSourceRef())
+		obs, err := findParticipantObservationTx(ctx, tx, participantID, &sourceID, ContactAddressEmail, nil, nil, nil, normalized, nil, nil)
 		if errors.Is(err, ErrProfileValueNotFound) {
 			return false, nil
 		}

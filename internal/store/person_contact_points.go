@@ -256,7 +256,7 @@ func (s *Store) SupersedePersonContactPointContext(
 		}); err != nil {
 			return err
 		}
-		if err := s.releaseMatchedMembersTx(ctx, tx); err != nil {
+		if err := s.releaseMatchedMembersTx(ctx, tx, personID); err != nil {
 			return err
 		}
 		if err := s.bumpPersonRevisionsTx(ctx, tx, personID); err != nil {

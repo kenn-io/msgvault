@@ -115,10 +115,10 @@ func (s *Store) observedContacts() string {
  AND ` + savedObservationWhere()
 }
 
-// Older Teams imports kept unverified claims without a source reference.
-// Only verified resolution also set the participant's primary email.
+// Teams imports keep unverified claims without a source reference.
+// Only verified resolution also sets the participant's primary email.
 func savedObservationWhere() string {
-	return FullObservationWhere("o") + ` AND COALESCE(o.source_ref,'') <> '` + unverifiedEmailRef + `'
+	return FullObservationWhere("o") + `
  AND NOT (o.address_kind='email' AND o.source_ref IS NULL AND EXISTS (
  SELECT 1 FROM sources src JOIN participants member ON member.id=o.participant_id
  WHERE src.id=o.source_id AND src.source_type='teams' AND COALESCE(LOWER(member.email_address),'')<>o.normalized_value))`
@@ -164,22 +164,26 @@ func (s *Store) savedContactObservations(kind ContactAddressKind, value string, 
 	return observed, args
 }
 
+func (owners *serviceFormattedContactOwners) loadSaved(ctx context.Context, tx *loggedTx) error {
+	owners.persons = make(map[string][]contactOwner)
+	owners.participants = make(map[string][]contactOwner)
+	return owners.loadWhere(ctx, tx, []personCreateContactPoint{{kind: ContactAddressPhone}, {kind: ContactAddressEmail}}, savedObservationWhere())
+}
+
 // savedContactOwner returns a single owner across the whole component.
 // Imported points can rule out a match but cannot establish one on their own.
-func (s *Store) savedContactOwner(ctx context.Context, q *loggedTx, members []int64, formatted *serviceFormattedContactOwners) (int64, bool, error) {
+func (s *Store) savedContactOwner(ctx context.Context, q *loggedTx, members []int64, formatted *serviceFormattedContactOwners) (int64, error) {
 	var owner int64
 	var eligible bool
 	points, err := s.normalizedMemberContacts(ctx, q, members)
 	if err != nil {
-		return 0, false, err
+		return 0, err
 	}
 	for _, point := range points {
 		kind, value := point.kind, point.normalized
 		if formatted.persons == nil {
-			formatted.persons = make(map[string][]contactOwner)
-			formatted.participants = make(map[string][]contactOwner)
-			if err := formatted.loadWhere(ctx, q, []personCreateContactPoint{{kind: ContactAddressPhone}, {kind: ContactAddressEmail}}, savedObservationWhere()); err != nil {
-				return 0, false, err
+			if err := formatted.loadSaved(ctx, q); err != nil {
+				return 0, err
 			}
 		}
 		key := serviceFormattedContactKey(kind, value)
@@ -194,11 +198,11 @@ func (s *Store) savedContactOwner(ctx context.Context, q *loggedTx, members []in
 			JOIN (`+observed+`) o ON o.participant_id = pp.participant_id
 		) owners`, append(args, observedArgs...)...).Scan(&first, &last, &saved)
 		if err != nil {
-			return 0, false, err
+			return 0, err
 		}
 		for _, other := range formatted.persons[key] {
 			if owner != 0 && other.id != owner {
-				return 0, true, nil
+				return 0, nil
 			}
 			owner = other.id
 		}
@@ -206,15 +210,15 @@ func (s *Store) savedContactOwner(ctx context.Context, q *loggedTx, members []in
 			continue
 		}
 		if first.Int64 != last.Int64 || owner != 0 && owner != first.Int64 {
-			return 0, true, nil
+			return 0, nil
 		}
 		owner = first.Int64
 		eligible = eligible || saved.Int64 == 1
 	}
 	if !eligible {
-		return 0, false, nil
+		return 0, nil
 	}
-	return owner, false, nil
+	return owner, nil
 }
 
 // AttachSavedContacts retries unmatched senders after each successful import.
@@ -238,21 +242,38 @@ func (s *Store) savedContactCandidates() string {
     GROUP BY o.participant_id`
 }
 
-func (s *Store) attachSavedContacts(ctx context.Context) error {
-	rows, err := s.db.QueryContext(ctx, s.savedContactCandidates())
+func (s *Store) savedContactCandidateIDs(ctx context.Context, tx *loggedTx, formatted *serviceFormattedContactOwners) ([]int64, error) {
+	if err := formatted.loadSaved(ctx, tx); err != nil {
+		return nil, err
+	}
+	rows, err := tx.QueryContext(ctx, s.savedContactCandidates())
 	if err != nil {
-		return err
+		return nil, err
 	}
-	candidates, err := scanInt64Rows(rows)
-	_ = rows.Close()
-	if err != nil || len(candidates) == 0 {
-		return err
+	defer func() { _ = rows.Close() }()
+	ids, err := scanInt64Rows(rows)
+	if err != nil {
+		return nil, err
 	}
+	for _, participants := range formatted.participants {
+		for _, participant := range participants {
+			ids = append(ids, participant.id)
+		}
+	}
+	slices.Sort(ids)
+	return slices.Compact(ids), nil
+}
+
+func (s *Store) attachSavedContacts(ctx context.Context) error {
 	return s.withPolicyAttributionTxContext(ctx, func(tx *loggedTx) error {
 		if err := s.lockParticipantDirectoryMutationTxContext(ctx, tx); err != nil {
 			return err
 		}
 		var formatted serviceFormattedContactOwners
+		candidates, err := s.savedContactCandidateIDs(ctx, tx, &formatted)
+		if err != nil {
+			return err
+		}
 		changed := make(cardDAVPersonSet)
 		for _, id := range candidates {
 			members, err := s.linkedMembersTx(ctx, tx, id)
@@ -266,7 +287,7 @@ func (s *Store) attachSavedContacts(ctx context.Context) error {
 			if len(bound) != 0 {
 				continue
 			}
-			owner, _, err := s.savedContactOwner(ctx, tx, members, &formatted)
+			owner, err := s.savedContactOwner(ctx, tx, members, &formatted)
 			if err != nil {
 				return err
 			}

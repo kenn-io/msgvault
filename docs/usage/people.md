@@ -80,9 +80,7 @@ details are stored as user-curated data.
 
 When a sync or import completes, msgvault attaches each unsaved contact whose
 email or phone you saved on exactly one person, so their messages appear on that
-profile. This includes contacts already in your archive. Contacts whose emails
-and phones, including those of linked contacts, match more than one person stay
-unmatched.
+profile. This includes contacts already in your archive.
 
 Removing or correcting a saved email or phone detaches the contacts it matched,
 unless another email or phone you saved on that person still matches them or a

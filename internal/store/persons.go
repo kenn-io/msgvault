@@ -117,7 +117,7 @@ func (s *Store) CreatePersonFromParticipantWithDisplayNameContext(
 			return err
 		}
 		if len(personIDs) == 0 {
-			owner, _, err := s.savedContactOwner(ctx, tx, members, &serviceFormattedContactOwners{})
+			owner, err := s.savedContactOwner(ctx, tx, members, &serviceFormattedContactOwners{})
 			if err != nil {
 				return err
 			}
