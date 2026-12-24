@@ -133,9 +133,10 @@ func ghostWithdrawals(ctx context.Context, tx *loggedTx, batch int64) ([]ghostWi
 // Load only components touched by this batch. After withdrawal both
 // endpoints are seeds so a split cannot hide either side.
 // Several assertions can support one physical link, so each edge keeps all of them.
-func (s *Store) ghostRemainingComponents(ctx context.Context, tx *loggedTx, withdraw map[linkEdge][]int64, dryRun bool) (map[int64]int64, error) {
+func (s *Store) ghostRemainingComponents(ctx context.Context, tx *loggedTx, items []ghostWithdrawal, withdraw map[linkEdge][]int64, dryRun bool) (map[int64]int64, error) {
 	seeds := map[int64]bool{}
-	for edge := range withdraw {
+	for _, item := range items {
+		edge := item.edge
 		seeds[edge.a], seeds[edge.b] = true, true
 	}
 	var edges []linkEdge
@@ -215,7 +216,7 @@ func (s *Store) undoBeeperGhostLinksTx(ctx context.Context, tx *loggedTx, result
 			}
 		}
 	}
-	remaining, err := s.ghostRemainingComponents(ctx, tx, withdraw, dryRun)
+	remaining, err := s.ghostRemainingComponents(ctx, tx, items, withdraw, dryRun)
 	if err != nil {
 		return err
 	}
@@ -228,17 +229,20 @@ func (s *Store) undoBeeperGhostLinksTx(ctx context.Context, tx *loggedTx, result
 		if reason == "redundant" {
 			reason = "already_gone"
 		}
-		if reason == "" {
-			if withdraw[item.edge][0] != item.candidate {
-				continue
-			}
+		if reason == "" && withdraw[item.edge][0] != item.candidate {
+			continue
+		}
+		if reason == "" || reason == "already_gone" {
 			a, b := ghostComponent(remaining, item.edge.a), ghostComponent(remaining, item.edge.b)
 			if a != b {
 				split[a], split[b] = true, true
-				result.Links++
-				continue
+				if reason == "" {
+					result.Links++
+					continue
+				}
+			} else if reason == "" {
+				reason = "other_evidence"
 			}
-			reason = "other_evidence"
 		}
 		if reason == "confirmed" || reason == "other_evidence" {
 			retained[ghostComponent(remaining, item.edge.a)] = true
@@ -257,7 +261,7 @@ func (s *Store) undoBeeperGhostLinksTx(ctx context.Context, tx *loggedTx, result
 		return err
 	}
 	// Replacing an owner advances the revision even if the link survives.
-	if linkChanged {
+	if linkChanged || result.Memberships > 0 {
 		result.IdentityRevision, err = s.currentIdentityRevisionTxContext(ctx, tx)
 		if err != nil {
 			return err

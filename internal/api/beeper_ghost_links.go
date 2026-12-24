@@ -23,10 +23,20 @@ func registerBeeperGhostLinkRoute(api huma.API) {
 }
 
 func (s *Server) handleBeeperGhostLinks(w http.ResponseWriter, r *http.Request) {
-	var options store.BeeperGhostLinkOptions
-	if !decodeIdentityMatchJSON(w, r, &options) {
+	// Omission means apply; an explicit null must never authorize a write.
+	request := struct {
+		store.BeeperGhostLinkOptions
+		DryRun *bool `json:"dry_run"`
+	}{DryRun: new(bool)}
+	if !decodeIdentityMatchJSON(w, r, &request) {
 		return
 	}
+	if request.DryRun == nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", "dry_run must be a boolean")
+		return
+	}
+	options := request.BeeperGhostLinkOptions
+	options.DryRun = *request.DryRun
 	links, ok := s.store.(beeperGhostLinkStore)
 	if !ok {
 		writeError(w, http.StatusServiceUnavailable, "beeper_links_unavailable", "Beeper linking is unavailable")

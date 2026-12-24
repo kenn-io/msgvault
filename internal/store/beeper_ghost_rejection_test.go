@@ -24,21 +24,21 @@ func TestBeeperGhostLinksUndoAfterReviewedRejection(t *testing.T) {
 	_, _, err = s.DecideIdentityMatchReviewedContext(ctx, match.ID, match.ReviewToken, store.IdentityMatchStateRejected, nil)
 	require.NoError(t, err)
 	require.False(t, linkedPair(t, s, a.id, b.id))
-	require.Zero(t, ghostUndo(t, s, first).Memberships)
+	undo := ghostUndo(t, s, first)
+	assert.Zero(t, undo.Links)
+	assert.Equal(t, 1, undo.Memberships)
+	assert.Positive(t, undo.IdentityRevision)
 	got, err := s.GetPersonContext(ctx, person.ID)
 	require.NoError(t, err)
-	require.ElementsMatch(t, []int64{a.id, b.id}, got.ParticipantIDs)
+	assert.Equal(t, []int64{a.id}, got.ParticipantIDs)
 
-	// Exclude A so only B's retained assignment can support C.
+	// Without A, B must not bring C into A's profile.
 	require.NoError(t, s.SetConversationPolicyOverride(ctx, a.source, "identity-test-room", conversationpolicy.Cold))
 	c := addGhost(t, s, "third", "@twitter_123:beeper.local", "x", "")
 	second := ghostApply(t, s)
-	require.Equal(t, 1, second.Memberships)
+	require.Zero(t, second.Memberships)
 	require.True(t, linkedPair(t, s, b.id, c.id))
-	assert.Equal(t, 1, ghostUndo(t, s, second).Memberships)
-	got, err = s.GetPersonContext(ctx, person.ID)
-	require.NoError(t, err)
-	assert.ElementsMatch(t, []int64{a.id, b.id}, got.ParticipantIDs)
+	assert.Zero(t, ghostUndo(t, s, second).Memberships)
 }
 
 func TestBeeperGhostLinksUndoAfterRejectingUnappliedMatch(t *testing.T) {

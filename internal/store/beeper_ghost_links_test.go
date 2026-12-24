@@ -311,7 +311,7 @@ func TestBeeperGhostLinksGeneratedPeerConflicts(t *testing.T) {
 }
 
 func TestBeeperGhostLinksUndoPreservesLaterDecisions(t *testing.T) {
-	for _, action := range []string{"confirm", "accept", "promote", "merge", "unlink", "replace", "reconnect", "reinsert"} {
+	for _, action := range []string{"confirm", "accept", "promote", "merge", "replace", "reconnect", "reinsert"} {
 		t.Run(action, func(t *testing.T) {
 			s, a, b := twitterGhosts(t)
 			ctx := t.Context()
@@ -345,8 +345,6 @@ func TestBeeperGhostLinksUndoPreservesLaterDecisions(t *testing.T) {
 					SurvivorID: survivor.ID, AbsorbedID: person.ID, ExpectedSurvivorRevision: survivor.Revision,
 					ExpectedAbsorbedRevision: person.Revision, IdempotencyKey: "ghost-merge", Actor: "test"})
 				person = survivor
-			case "unlink":
-				_, err = s.UnlinkParticipants(a.id, b.id)
 			case "replace", "reconnect":
 				if other == 0 {
 					other = a.id
@@ -1004,20 +1002,23 @@ func TestBeeperGhostLinksUndoAfterManualUnlink(t *testing.T) {
 	require.Equal(t, 1, first.Memberships)
 	_, err = s.UnlinkParticipants(a.id, b.id)
 	require.NoError(t, err)
-	assert.Zero(t, ghostUndo(t, s, first).Memberships)
+	undo := ghostUndo(t, s, first)
+	assert.Zero(t, undo.Links)
+	assert.False(t, linkedPair(t, s, a.id, b.id))
+	assert.Equal(t, 1, undo.Memberships)
+	assert.Positive(t, undo.IdentityRevision)
+	got, err := s.GetPersonContext(ctx, person.ID)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{a.id}, got.ParticipantIDs)
 	assert.Zero(t, autoLinkedBindingCount(t, s))
 
-	// A no longer participates in the proposal. B's retained assignment
-	// supports C, and withdrawing B-C must only release C.
+	// Without A, B must not bring C into A's profile.
 	require.NoError(t, s.SetConversationPolicyOverride(ctx, a.source, "identity-test-room", conversationpolicy.Cold))
 	c := addGhost(t, s, "third", "@twitter_123:beeper.local", "x", "")
 	second := ghostApply(t, s)
-	require.Equal(t, 1, second.Memberships)
+	require.Zero(t, second.Memberships)
 	require.True(t, linkedPair(t, s, b.id, c.id))
-	assert.Equal(t, 1, ghostUndo(t, s, second).Memberships)
-	got, err := s.GetPersonContext(ctx, person.ID)
-	require.NoError(t, err)
-	assert.ElementsMatch(t, []int64{a.id, b.id}, got.ParticipantIDs)
+	assert.Zero(t, ghostUndo(t, s, second).Memberships)
 }
 
 func TestBeeperGhostLinksUndoPreservesIndependentCardDAVBinding(t *testing.T) {

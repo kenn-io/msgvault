@@ -15,21 +15,22 @@ import (
 
 func newLinkBeeperCommand() *cobra.Command {
 	var dryRun, undo, jsonOutput bool
-	var batch int64
-	var token string
+	var batch, token string
 	cmd := &cobra.Command{
 		Use: "link-beeper", Short: "Link Beeper participants who are the same contact on different bridges", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			options := generated.BeeperGhostLinkOptions{DryRun: &dryRun, Undo: &undo}
 			switch {
-			case undo && batch <= 0:
-				return usageErr(cmd, errors.New("--undo requires a positive --batch"))
 			case !undo && cmd.Flags().Changed("batch"):
 				return usageErr(cmd, errors.New("--batch requires --undo"))
 			case (undo || dryRun) && cmd.Flags().Changed("review-token"):
 				return usageErr(cmd, errors.New("--review-token applies only to a new batch"))
 			case undo:
-				options.BatchID = &batch
+				id, err := positiveIdentityMatchID(batch)
+				if err != nil {
+					return usageErr(cmd, errors.New("--undo requires a positive --batch"))
+				}
+				options.BatchID = &id
 			case !dryRun && strings.TrimSpace(token) == "":
 				return usageErr(cmd, errors.New("preview with --dry-run, then apply with --review-token"))
 			case !dryRun:
@@ -53,7 +54,7 @@ func newLinkBeeperCommand() *cobra.Command {
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Preview a new batch or an undo without writing")
 	cmd.Flags().StringVar(&token, "review-token", "", "Apply the preview that printed this token")
 	cmd.Flags().BoolVar(&undo, "undo", false, "Remove the links and person memberships a batch added, and reject its matches so link-beeper won't propose them again")
-	cmd.Flags().Int64Var(&batch, "batch", 0, "Batch ID to undo")
+	cmd.Flags().StringVar(&batch, "batch", "", "Batch ID to undo")
 	cmd.Flags().BoolVar(&jsonOutput, "json", false, "Print the complete API response")
 	return cmd
 }

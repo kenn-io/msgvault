@@ -56,6 +56,7 @@ func TestBeeperGhostLinksHTTP(t *testing.T) {
 		return response.Body.String()
 	}
 	assert.Contains(t, call(`{}`, http.StatusBadRequest), `"invalid_request"`)
+	call(`{"undo":true,"batch_id":7,"dry_run":null}`, http.StatusBadRequest)
 	assert.Empty(t, st.options)
 	call(`{"dry_run":true}`, http.StatusOK)
 	call(`{"review_token":"empty"}`, http.StatusOK)
