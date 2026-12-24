@@ -4057,6 +4057,10 @@ func (a *storeAPIAdapter) SetPersonBriefEnrollmentContext(
 	return a.store.SetPersonBriefEnrollmentContext(ctx, personID, enabled, actor, track)
 }
 
+func (a *storeAPIAdapter) ResolveEnabledEnrichmentProfiles(ctx context.Context, providers []personenrichment.ProviderConfig, catalog personfacts.Catalog, updated *personenrichment.ProviderConfig) (map[string]personenrichment.ProviderProfile, error) {
+	return a.store.ResolveEnabledEnrichmentProfiles(ctx, providers, catalog, updated)
+}
+
 func (a *storeAPIAdapter) BuildPersonFactCatalogContext(
 	ctx context.Context, includeSensitive bool,
 ) (personfacts.Catalog, error) {
@@ -4875,18 +4879,8 @@ func preparePersonEnrichment(ctx context.Context, st *store.Store, cfg personenr
 	if err != nil {
 		return nil, nil, err
 	}
-	profiles := make(map[string]personenrichment.ProviderProfile)
-	for _, provider := range cfg.Providers {
-		if !provider.Enabled {
-			continue
-		}
-		profile, err := st.ResolveSavedPersonEnrichmentProfile(ctx, provider, catalog)
-		if err != nil {
-			return nil, nil, fmt.Errorf("provider %q: %w", provider.Name, err)
-		}
-		profiles[provider.Name] = profile
-	}
-	return hasher, profiles, nil
+	profiles, err := st.ResolveEnabledEnrichmentProfiles(ctx, cfg.Providers, catalog, nil)
+	return hasher, profiles, err
 }
 
 func registerPersonEnrichmentJob(

@@ -886,3 +886,22 @@ func TestPersonEnrichmentDeepInputs(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, out, "public_profile_url")
 }
+
+func TestEnrichmentDuplicatePolicy(t *testing.T) {
+	f := storetest.New(t)
+	cfg := personEnrichmentCLIConfig("TEST_SUPPRESSION_KEY")
+	cfg.Providers[0].TargetKeys = []string{store.AttributeUniversalIDLocation}
+	copyProvider := cfg.Providers[0]
+	copyProvider.Name = "copy"
+	cfg.Providers = append(cfg.Providers, copyProvider)
+	cfg.ApplyDefaults()
+	_, _, err := preparePersonEnrichment(t.Context(), f.Store, cfg, func(string) (string, bool) { return strings.Repeat("s", 32), true })
+	require.ErrorContains(t, err, "exa-default")
+	assert.ErrorContains(t, err, "copy")
+}
+
+func TestEnrichmentUnavailableHistory(t *testing.T) {
+	class := string(personenrichment.FailureProfileUnavailable)
+	a := store.PersonEnrichmentAttempt{State: "terminal", FailureClass: &class}
+	assert.Equal(t, "Stopped: the provider's settings or consent changed", enrichmentOutcome(a, personenrichment.ProviderProfile{}))
+}

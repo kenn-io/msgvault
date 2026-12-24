@@ -613,7 +613,7 @@ suppression_key_env = "SUPPRESSION_KEY"
 name = "exa-primary"
 kind = "exa"
 enabled = false
-api_key_env = "EXA_KEY"
+api_key_env = "EXA_API_KEY"
 allowed_identifiers = ["name", "email"]
 target_keys = ["attribute:bio"]
 retention_posture = "zero_retention"
@@ -637,10 +637,7 @@ max_requests_per_run = 5
 max_requests_per_day = 50
 `)
 
-	catalog, err := storetest.New(t).Store.BuildPersonFactCatalogContext(t.Context(), false)
-	requirements.NoError(err)
-	requirements.NotEmpty(catalog.Targets)
-	srv.store = &personFactCapturingStore{stubIdentityCacheStore: &stubIdentityCacheStore{}, catalog: catalog}
+	srv.store = storetest.New(t).Store
 	get := performSettingsRequest(t, srv, http.MethodGet, settingsPath, nil, "", "")
 	requirements.Equal(http.StatusOK, get.Code, get.Body.String())
 	body := []byte(`{
@@ -682,6 +679,10 @@ max_requests_per_day = 50
 	assertions.Equal(int64(20), loaded.People.Enrichment.Providers[0].MaxRequestsPerRun)
 	assertions.Equal("sixtyfour-primary", loaded.People.Enrichment.Providers[1].Name)
 	assertions.Equal(int64(50), loaded.People.Enrichment.Providers[1].MaxRequestsPerDay)
+	get = performSettingsRequest(t, srv, http.MethodGet, settingsPath, nil, "", "")
+	duplicate := performSettingsRequest(t, srv, http.MethodPut, "/api/v1/settings/person-enrichment/providers/exa-copy", bytes.ReplaceAll(body, []byte("attribute:location"), []byte(store.AttributeUniversalIDLocation)), get.Header().Get("ETag"), "")
+	requirements.Equal(http.StatusUnprocessableEntity, duplicate.Code)
+	assertions.Contains(duplicate.Body.String(), "exa-primary")
 }
 
 func TestPatchSettingsFirstEnrichmentEnableGeneratesPrivateSuppressionKey(t *testing.T) {

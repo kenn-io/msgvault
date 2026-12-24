@@ -2299,11 +2299,21 @@ func (s *Store) LoadProviderPersonIDs(
 	return identities, nil
 }
 
+const enrichmentPauseQuery = `
+	SELECT rejection.failure_class FROM person_enrichment_attempts rejection
+	WHERE rejection.profile_fingerprint = ? AND rejection.completed_at >= ?
+	  AND rejection.failure_class IN ('credential_rejected','payment_required')
+	  AND NOT EXISTS (
+		SELECT 1 FROM person_enrichment_attempts recovery
+		WHERE recovery.profile_fingerprint = rejection.profile_fingerprint
+		  AND recovery.state IN ('succeeded','identity_rejected')
+		  AND recovery.created_at > rejection.completed_at
+	  )
+	ORDER BY rejection.completed_at DESC, rejection.id DESC LIMIT 1`
+
 func (s *Store) EnrichmentPauseReason(ctx context.Context, fingerprint string, since time.Time) (personenrichment.FailureClass, error) {
 	var class personenrichment.FailureClass
-	err := s.db.QueryRowContext(ctx, `SELECT CASE WHEN state IN ('succeeded','identity_rejected') THEN '' ELSE failure_class END FROM person_enrichment_attempts WHERE profile_fingerprint=? AND completed_at>=?
- AND (state IN ('succeeded','identity_rejected') OR failure_class IN ('credential_rejected','payment_required'))
- ORDER BY id DESC LIMIT 1`, fingerprint, since).Scan(&class)
+	err := s.db.QueryRowContext(ctx, enrichmentPauseQuery, fingerprint, since).Scan(&class)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}

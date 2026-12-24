@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
@@ -8,12 +9,14 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/personenrichment"
+	"go.kenn.io/msgvault/internal/personfacts"
 	"go.kenn.io/msgvault/internal/providercredentials"
 )
 
@@ -87,6 +90,11 @@ func registerPersonEnrichmentSettingsRoute(api huma.API) {
 	registerRawHumaRoute(api, operation, withServer((*Server).handlePutPersonEnrichmentProviderSetting))
 }
 
+type enrichmentSettingsStore interface {
+	BuildPersonFactCatalogContext(context.Context, bool) (personfacts.Catalog, error)
+	ResolveEnabledEnrichmentProfiles(context.Context, []personenrichment.ProviderConfig, personfacts.Catalog, *personenrichment.ProviderConfig) (map[string]personenrichment.ProviderProfile, error)
+}
+
 func (s *Server) handlePutPersonEnrichmentProviderSetting(w http.ResponseWriter, r *http.Request) {
 	ifMatch, ok := requiredSingleIfMatch(w, r)
 	if !ok {
@@ -106,14 +114,8 @@ func (s *Server) handlePutPersonEnrichmentProviderSetting(w http.ResponseWriter,
 		writeError(w, http.StatusInternalServerError, "settings_read_failed", "Could not read settings")
 		return
 	}
-	providers := append([]personenrichment.ProviderConfig(nil), current.People.Enrichment.Providers...)
-	index := -1
-	for providerIndex := range providers {
-		if providers[providerIndex].Name == name {
-			index = providerIndex
-			break
-		}
-	}
+	providers := current.People.Enrichment.Providers
+	index := slices.IndexFunc(providers, func(p personenrichment.ProviderConfig) bool { return p.Name == name })
 	var base personenrichment.ProviderConfig
 	if index >= 0 {
 		base = providers[index]
@@ -135,8 +137,9 @@ func (s *Server) handlePutPersonEnrichmentProviderSetting(w http.ResponseWriter,
 		return
 	}
 	if updated.Enabled {
-		facts, ok := s.personFactStore(w)
+		facts, ok := s.store.(enrichmentSettingsStore)
 		if !ok {
+			writeError(w, 503, "person_facts_unavailable", "Person fact diagnostics are unavailable")
 			return
 		}
 		catalog, err := facts.BuildPersonFactCatalogContext(r.Context(), true)
@@ -144,7 +147,7 @@ func (s *Server) handlePutPersonEnrichmentProviderSetting(w http.ResponseWriter,
 			writeError(w, 500, "catalog_failed", "Couldn't load the fields; retry")
 			return
 		}
-		if _, err := updated.Profile(catalog); err != nil {
+		if _, err := facts.ResolveEnabledEnrichmentProfiles(r.Context(), providers, catalog, &updated); err != nil {
 			writeError(w, http.StatusUnprocessableEntity, "validation_failed", "Can't save this provider: "+err.Error())
 			return
 		}

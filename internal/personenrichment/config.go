@@ -95,7 +95,7 @@ func (c Config) Validate() error {
 		return fmt.Errorf("invalid [people.enrichment] lease_duration %s: must be positive", c.LeaseDuration)
 	}
 	if c.SuppressionKeyEnv != "" && !environmentNamePattern.MatchString(c.SuppressionKeyEnv) {
-		return fmt.Errorf("invalid [people.enrichment] suppression_key_env %q", c.SuppressionKeyEnv)
+		return errors.New("[people.enrichment] suppression_key_env must be an environment variable name")
 	}
 
 	seen := make(map[string]struct{}, len(c.Providers))
@@ -218,7 +218,7 @@ func (c ProviderConfig) validatePolicy(enforceGuaranteedCost bool) error {
 		return err
 	}
 	if c.APIKeyEnv == "" || !environmentNamePattern.MatchString(c.APIKeyEnv) {
-		return fmt.Errorf("invalid api_key_env %q", c.APIKeyEnv)
+		return errors.New("api_key_env must be an environment variable name")
 	}
 	if err := validateAllowedIdentifiers(c.AllowedIdentifiers); err != nil {
 		return err

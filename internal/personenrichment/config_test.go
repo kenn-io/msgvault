@@ -399,3 +399,12 @@ func validProviderConfig(kind string) personenrichment.ProviderConfig {
 	}
 	return provider
 }
+
+func TestEnrichmentInvalidSecretNames(t *testing.T) {
+	provider := validProviderConfig(personenrichment.ProviderExa)
+	provider.APIKeyEnv = "secret-key"
+	assert.EqualError(t, provider.Validate(), "api_key_env must be an environment variable name")
+	cfg := personenrichment.Config{SuppressionKeyEnv: "secret-key"}
+	cfg.ApplyDefaults()
+	assert.EqualError(t, cfg.Validate(), "[people.enrichment] suppression_key_env must be an environment variable name")
+}

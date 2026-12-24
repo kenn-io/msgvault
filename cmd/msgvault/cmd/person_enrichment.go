@@ -907,13 +907,13 @@ func enrichmentOutcome(a store.PersonEnrichmentAttempt, p personenrichment.Provi
 			return "Failed: the provider refused the API key"
 		case personenrichment.FailurePaymentRequired:
 			return "Failed: the provider account is out of credit"
-		case personenrichment.FailurePolicy:
+		case personenrichment.FailurePolicy, personenrichment.FailureProfileUnavailable:
 			return "Stopped: the provider's settings or consent changed"
 		case personenrichment.FailureInvalidOutput:
 			return "Failed: msgvault couldn't use the provider's response"
 		case personenrichment.FailureRateLimited:
 			return "The provider's rate limit was reached"
-		case personenrichment.FailureProfileUnavailable, personenrichment.FailureSuppressed,
+		case personenrichment.FailureSuppressed,
 			personenrichment.FailureTransient, personenrichment.FailureIdentityRejected,
 			personenrichment.FailureTerminal, personenrichment.FailureUncertainStart:
 			// Report the attempt state below.
