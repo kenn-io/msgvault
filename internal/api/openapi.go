@@ -538,8 +538,9 @@ import (
 // 5.146.0 adds PATCH /api/v1/cli/collections to rename a collection in place.
 // 5.147.0 adds group_by=conversation to CLI, metadata and body search.
 // 5.148.0 includes the source conversation ID in message details and filters similar messages by source ID.
-// 5.149.0 adds account and email domain rules to delivery policies.
-const APISchemaVersion = "5.149.0"
+// 5.149.0 lets text aggregates and stats take the drill-down filters.
+// 5.150.0 adds account and email domain rules to delivery policies.
+const APISchemaVersion = "5.150.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.
