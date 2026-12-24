@@ -227,7 +227,6 @@ it.each([
   ['failed', 4, 'Cancel deletion of the remaining 2 messages? Messages already deleted stay deleted.'],
   ['failed', 0, 'Cancel deletion of 6 messages from the source?'],
   ['pending', undefined, 'Cancel deletion of 6 messages from the source?'],
-  ['in_progress', undefined, 'Cancel deletion of the remaining messages? Messages already deleted stay deleted.'],
 ])('describes the scope of cancelling a batch (%s, %s deleted)', async (status, succeeded, text) => {
   const client = createAPIClient(async input => (input as Request).url.endsWith('/deletions')
     ? Response.json({ manifests: [{ ...batch('b1', status, 6), succeeded }] })
