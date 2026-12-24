@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/query/parquetviews"
 	"go.kenn.io/msgvault/internal/search"
 )
 
@@ -120,7 +121,7 @@ func TestDuckDBSearchColdPageDirectSender(t *testing.T) {
 	coldID := b.AddMessage(MessageOpt{Subject: "needle", SenderID: &sender})
 	dir, cleanup := b.Build()
 	t.Cleanup(cleanup)
-	rewriteParquetForTest(t, firstRequiredParquetForTest(t, dir, datasetMessages), messagesCols+", conversation_tier", `
+	rewriteParquetForTest(t, firstRequiredParquetForTest(t, dir, parquetviews.DatasetMessages), messagesCols+", conversation_tier", `
 		(1::BIGINT, 1::BIGINT, 'msg1', 200::BIGINT, 'needle', 'Preview', TIMESTAMP '2024-01-15 10:00:00', 0::BIGINT, false, false, 0, NULL::TIMESTAMP, 1::BIGINT, NULL::BIGINT, 'email', NULL::VARCHAR, false, 2024, 1, 'full'),
 		(2::BIGINT, 1::BIGINT, 'msg2', 201::BIGINT, 'needle', 'Preview', TIMESTAMP '2024-01-15 10:00:00', 0::BIGINT, false, false, 0, NULL::TIMESTAMP, 1::BIGINT, NULL::BIGINT, 'email', NULL::VARCHAR, false, 2024, 1, 'cold')`)
 	republishCacheStateForTest(t, dir)

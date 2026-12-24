@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"fmt"
 	"time"
+
+	"go.kenn.io/msgvault/internal/query/parquetviews"
 )
 
 type PersonInboxRequest struct {
@@ -70,7 +72,7 @@ FROM contact_chat c
 JOIN read_parquet('%s') s ON s.id = c.source_id
 GROUP BY c.source_id, c.source_type, s.account_email
 ORDER BY MAX(c.occurred_at) DESC, c.source_id`,
-		quoteIdentitySQLPath(e.parquetPath(datasetSources)))
+		parquetviews.QuotePath(e.parquetPath(parquetviews.DatasetSources)))
 	rows, err := e.db.QueryContext(ctx, queryText, request.CanonicalID)
 	if err != nil {
 		return nil, fmt.Errorf("query person inboxes: %w", err)

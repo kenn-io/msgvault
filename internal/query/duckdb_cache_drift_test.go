@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/identityindex"
+	"go.kenn.io/msgvault/internal/query/parquetviews"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/testutil/dbtest"
 )
@@ -417,35 +418,6 @@ func TestDuckDBEngine_CacheFingerprintCoversRequiredParquetDirs(t *testing.T) {
 	}
 }
 
-func TestStableOptionalColumnsRetriesWhenFingerprintChanges(t *testing.T) {
-	t.Parallel()
-	require := require.New(t)
-	assert := assert.New(t)
-
-	staleCols := map[string]map[string]bool{datasetMessages: map[string]bool{"message_type": true}}
-	freshCols := map[string]map[string]bool{datasetMessages: map[string]bool{"message_type": false}}
-	fingerprints := []string{"before", "after", "after", "after"}
-	probeCalls := 0
-
-	cols, fp, err := stableOptionalColumns(t.Context(), func() string {
-		require.NotEmpty(fingerprints, "unexpected fingerprint call")
-		fp := fingerprints[0]
-		fingerprints = fingerprints[1:]
-		return fp
-	}, func() (map[string]map[string]bool, error) {
-		probeCalls++
-		if probeCalls == 1 {
-			return staleCols, nil
-		}
-		return freshCols, nil
-	})
-
-	require.NoError(err)
-	assert.Equal(2, probeCalls)
-	assert.Equal(freshCols, cols)
-	assert.Equal("after", fp)
-}
-
 func bobExchangeFixture(t *testing.T) (*TestDataBuilder, int64) {
 	t.Helper()
 	b := NewTestDataBuilder(t).WithRelationshipIndex()
@@ -494,7 +466,7 @@ func TestDuckDBEngine_AnalyticalEndpointsFollowCommittedCacheSchemaSwap(t *testi
 	relBefore, err := engine.Relationships(ctx, RelationshipsRequest{Now: now, Limit: 10, ShowAll: true})
 	require.NoError(err, "Relationships before swap")
 	require.Len(relBefore.Rows, 1)
-	require.True(engine.hasCol(datasetMessages, "message_type"),
+	require.True(engine.hasCol(parquetviews.DatasetMessages, "message_type"),
 		"message_type should be detected as present in the initial schema")
 
 	// A stale cache builder republishes the messages Parquet with the OLD
@@ -517,7 +489,7 @@ func TestDuckDBEngine_AnalyticalEndpointsFollowCommittedCacheSchemaSwap(t *testi
 	}
 	assert.NotEqual(exploreBefore.CacheRevision, exploreAfter.CacheRevision,
 		"republication must produce a new committed cache revision")
-	assert.False(engine.hasCol(datasetMessages, "message_type"),
+	assert.False(engine.hasCol(parquetviews.DatasetMessages, "message_type"),
 		"optional-column probe must reflect the swapped-in schema")
 
 	relAfter, err := engine.Relationships(ctx, RelationshipsRequest{Now: now, Limit: 10, ShowAll: true})
@@ -556,7 +528,7 @@ func TestDuckDBEngine_ReloadsOwnerEventIDsAfterPublication(t *testing.T) {
 	_, err = engine.db.ExecContext(t.Context(), "COPY (SELECT * REPLACE (false AS is_owner) FROM read_parquet('"+escapePath(activity)+"')) TO '"+escapePath(activity)+".tmp' (FORMAT PARQUET)")
 	require.NoError(err)
 	require.NoError(os.Rename(activity+".tmp", activity))
-	owners := firstRequiredParquetForTest(t, root, datasetOwnerParticipants)
+	owners := firstRequiredParquetForTest(t, root, parquetviews.DatasetOwnerParticipants)
 	_, err = engine.db.ExecContext(t.Context(), "COPY (SELECT * FROM read_parquet('"+escapePath(owners)+"') WHERE false) TO '"+escapePath(owners)+".tmp' (FORMAT PARQUET)")
 	require.NoError(err)
 	require.NoError(os.Rename(owners+".tmp", owners))
@@ -689,7 +661,7 @@ func TestDuckDBEngine_QueryPathMemoizesFullFingerprintWalks(t *testing.T) {
 	// An out-of-band shard mutation without a marker change alters the stat
 	// signature, forcing a full inspection that classifies the cache as
 	// drifted.
-	touchParquetForTest(t, firstRequiredParquetForTest(t, analyticsDir, datasetMessages))
+	touchParquetForTest(t, firstRequiredParquetForTest(t, analyticsDir, parquetviews.DatasetMessages))
 	_, err = engine.Aggregate(ctx, ViewSenders, DefaultAggregateOptions())
 	require.ErrorIs(err, ErrCacheUnavailable)
 	var unavailable *CacheUnavailableError

@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"go.kenn.io/msgvault/internal/identityindex"
+	"go.kenn.io/msgvault/internal/query/parquetviews"
 	"go.kenn.io/msgvault/internal/textutil"
 )
 
@@ -93,7 +94,7 @@ func (e *DuckDBEngine) CompletePeople(
 	normalized := NormalizePeopleCompletionText(queryText)
 	normalizedUsername := normalizePeopleCompletionUsernameText(queryText)
 	digits := peopleCompletionDigits(queryText)
-	directory := quoteIdentitySQLPath(e.parquetPath(identityindex.DatasetPeople))
+	directory := parquetviews.QuotePath(e.parquetPath(identityindex.DatasetPeople))
 	rows, err := e.db.QueryContext(ctx, `
 		WITH params AS (
 			SELECT msgvault_fold(?::VARCHAR) AS query_text, msgvault_fold(?::VARCHAR) AS query_username,
@@ -102,7 +103,7 @@ func (e *DuckDBEngine) CompletePeople(
 			SELECT d.canonical_id, d.display_label, d.current_temperature, d.last_at,
 			       params.*,
 			       unnest(list_filter(list_transform(d.search_primitives, lambda item:
-			           struct_insert(item, folded := `+duckFold("item.match_value")+`)), lambda primitive:
+			           struct_insert(item, folded := `+parquetviews.FoldExpression("item.match_value")+`)), lambda primitive:
 			           -- CASE keeps regexp_replace off non-phone primitives.
 			           CASE
 			               WHEN primitive.kind = 'username' THEN

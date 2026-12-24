@@ -13,34 +13,22 @@ import (
 	"go.kenn.io/msgvault/internal/identityindex"
 	"go.kenn.io/msgvault/internal/mailrecords"
 	"go.kenn.io/msgvault/internal/mime"
+	"go.kenn.io/msgvault/internal/query/parquetviews"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/store"
 )
 
-// Analytics dataset names. Each is both the Parquet subdirectory under
-// analyticsDir and the view/probe key for that dataset's optional columns.
 const (
-	datasetMessages                 = "messages"
-	datasetSources                  = "sources"
-	datasetParticipants             = "participants"
-	datasetParticipantIdentifiers   = "participant_identifiers"
-	datasetConversations            = "conversations"
-	datasetConversationParticipants = "conversation_participants"
-	datasetOwnerParticipants        = "owner_participants"
-	datasetPersonDisplayNames       = "person_display_names"
-	datasetParticipantClusters      = "participant_clusters"
-	datasetMessageRecords           = "message_records"
-	messageTypeDimension            = "message_type"
-	messageTypeEmail                = "email"
-	messageTypeCalendar             = "calendar_event"
-	timeGranularityMonth            = "month"
-	timeGranularityDay              = "day"
-	sortDirectionAsc                = "asc"
-	sortDirectionDesc               = "desc"
-	sortFieldCount                  = "count"
-	sortFieldKey                    = "key"
-	sortFieldOccurredAt             = "occurred_at"
+	messageTypeEmail     = "email"
+	messageTypeCalendar  = "calendar_event"
+	timeGranularityMonth = "month"
+	timeGranularityDay   = "day"
+	sortDirectionAsc     = "asc"
+	sortDirectionDesc    = "desc"
+	sortFieldCount       = "count"
+	sortFieldKey         = "key"
+	sortFieldOccurredAt  = "occurred_at"
 )
 
 // sqlSortDirections maps validated request sort directions to fixed SQL
@@ -119,11 +107,6 @@ func effectiveStatsFilter(opts StatsOptions) *MessageFilter {
 	return &filter
 }
 
-// directSenderNameExpr labels the direct sender participant p of a cache view.
-func directSenderNameExpr() string {
-	return "COALESCE(NULLIF(p.display_name, ''), " + identityindex.ParticipantIdentifierExpr("p", "") + ", '')"
-}
-
 // participantNameExpr returns the SQL expression for a participant's display
 // label, falling back through display_name → phone_number → email_address → numeric X ID.
 // Used by name-based aggregates and filters so phone-only participants
@@ -136,21 +119,6 @@ func participantNameExpr(alias string) string {
 	return fmt.Sprintf(
 		"COALESCE(NULLIF(TRIM(%s.display_name), ''), NULLIF(%s.phone_number, ''), NULLIF(%s.email_address, ''), %s)",
 		alias, alias, alias, identityindex.ParticipantIdentifierExpr(alias, ""),
-	)
-}
-
-// recipientNameExpr returns the SQL expression for a from/to label tied to a
-// specific message_recipients row. Prefers mr.display_name (per-message Gmail
-// "From: Bob <...>" override) and otherwise falls through to the participant's
-// own name, phone, or email. Empty strings count as missing — iMessage rows
-// land in message_recipients with an empty (non-NULL) display_name, so a
-// plain COALESCE would let that empty value mask the backfilled contact name
-// on the participant. mrAlias/pAlias are the message_recipients and
-// participants table aliases (typically "mr" and "p").
-func recipientNameExpr(mrAlias, pAlias string) string {
-	return fmt.Sprintf(
-		"COALESCE(NULLIF(TRIM(%s.display_name), ''), NULLIF(TRIM(%s.display_name), ''), NULLIF(%s.phone_number, ''), NULLIF(%s, ''), %s, '')",
-		mrAlias, pAlias, pAlias, identityindex.SenderAddressExpr(mrAlias, pAlias), identityindex.ParticipantIdentifierExpr(pAlias, ""),
 	)
 }
 
@@ -340,7 +308,7 @@ func fetchParticipantsShared(ctx context.Context, db store.SQLReader, rebind reb
 			  AND mr_explicit.recipient_type = 'from'
 		  )
 	`,
-		recipientNameExpr("mr", "p"),
+		parquetviews.RecipientNameExpr("mr", "p"),
 		participantNameExpr("p"),
 	)), msg.ID, msg.ID)
 	if err != nil {

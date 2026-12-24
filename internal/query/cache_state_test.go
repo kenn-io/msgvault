@@ -11,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/query/parquetviews"
 )
 
 func TestCacheSyncStateEncodesStatsAsNestedObject(t *testing.T) {
@@ -116,7 +117,7 @@ func TestInspectCacheReadiness(t *testing.T) {
 			setup: func(t *testing.T) string {
 				t.Helper()
 				dir := completeReadinessCache(t)
-				require.NoError(t, os.RemoveAll(filepath.Join(dir, datasetConversations)))
+				require.NoError(t, os.RemoveAll(filepath.Join(dir, parquetviews.DatasetConversations)))
 				writeReadinessState(t, dir, validState)
 				return dir
 			},
@@ -182,7 +183,7 @@ func TestInspectCacheReadinessNamesStaleSchemaAndDrift(t *testing.T) {
 
 	state.SchemaVersion = CacheSchemaVersion
 	writeReadinessState(t, dir, state)
-	require.NoError(os.WriteFile(filepath.Join(dir, datasetSources, "drift.parquet"), []byte("drift"), 0o600))
+	require.NoError(os.WriteFile(filepath.Join(dir, parquetviews.DatasetSources, "drift.parquet"), []byte("drift"), 0o600))
 	readiness, err = InspectCacheReadiness(dir)
 	require.NoError(err)
 	assert.Equal(CacheDrifted, readiness)
@@ -195,7 +196,7 @@ func TestInspectCacheReadinessPrefersStaleSchemaWhenNewDatasetIsMissing(t *testi
 	state, err := ReadCacheSyncState(dir)
 	require.NoError(err)
 	state.SchemaVersion = CacheSchemaVersion - 1
-	require.NoError(os.RemoveAll(filepath.Join(dir, datasetParticipantIdentifiers)))
+	require.NoError(os.RemoveAll(filepath.Join(dir, parquetviews.DatasetParticipantIdentifiers)))
 	writeReadinessState(t, dir, state)
 
 	readiness, err := InspectCacheReadiness(dir)

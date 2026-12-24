@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/duckdbutil"
 	"go.kenn.io/msgvault/internal/identityindex"
+	"go.kenn.io/msgvault/internal/query/parquetviews"
 )
 
 var relationshipScaleRoot = flag.String("relationship-bench-root", "", "Scratch cache directory for relationship scale benchmarks")
@@ -44,7 +45,7 @@ func buildRelationshipScaleCache(b *testing.B, emailCount, contactCount int) {
 
 func buildRelationshipScaleFixture(tb testing.TB, root string, emailCount, contactCount, chatCount, iterations int) {
 	tb.Helper()
-	if _, err := os.Stat(filepath.Join(root, datasetSources)); os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(root, parquetviews.DatasetSources)); os.IsNotExist(err) {
 		seed, cleanup := NewTestDataBuilder(tb).Build()
 		defer cleanup()
 		require.NoError(tb, os.CopyFS(root, os.DirFS(seed)))
@@ -70,19 +71,19 @@ func buildRelationshipScaleFixture(tb testing.TB, root string, emailCount, conta
 		FROM range(1, %[1]d + %[3]d + 1) t(i)`, emailCount, contactCount, chatCount))
 	require.NoError(tb, err)
 	for dataset, query := range map[string]string{
-		datasetMessages: `SELECT * FROM scale_messages`,
-		datasetSources:  `SELECT 1::BIGINT AS id, 'owner@example.test' AS account_email, 'gmail' AS source_type`,
-		datasetParticipants: fmt.Sprintf(`SELECT i::BIGINT AS id,
+		parquetviews.DatasetMessages: `SELECT * FROM scale_messages`,
+		parquetviews.DatasetSources:  `SELECT 1::BIGINT AS id, 'owner@example.test' AS account_email, 'gmail' AS source_type`,
+		parquetviews.DatasetParticipants: fmt.Sprintf(`SELECT i::BIGINT AS id,
 			'person-' || i || '@' || domain AS email_address,
 			domain, 'Person ' || i AS display_name, '' AS phone_number
 			FROM (SELECT i, CASE WHEN i = 1 THEN 'example.test'
 				ELSE 'domain-' || i %% 1000 || '.example.test' END AS domain
 				FROM range(1, %d) t(i))`, contactCount+2),
-		datasetConversations: fmt.Sprintf(`SELECT id, 'thread-' || id AS source_conversation_id, 'Synthetic thread' AS title,
+		parquetviews.DatasetConversations: fmt.Sprintf(`SELECT id, 'thread-' || id AS source_conversation_id, 'Synthetic thread' AS title,
 			CASE WHEN id = %[1]d + 1 THEN 'group_chat' ELSE 'email' END AS conversation_type
 			FROM range(1, %[1]d + 2) t(id)`, emailCount),
-		datasetConversationParticipants: fmt.Sprintf(`SELECT %d::BIGINT AS conversation_id, i::BIGINT AS participant_id FROM range(1, 305) t(i)`, emailCount+1),
-		datasetOwnerParticipants:        `SELECT 1::BIGINT AS source_id, 1::BIGINT AS participant_id`,
+		parquetviews.DatasetConversationParticipants: fmt.Sprintf(`SELECT %d::BIGINT AS conversation_id, i::BIGINT AS participant_id FROM range(1, 305) t(i)`, emailCount+1),
+		parquetviews.DatasetOwnerParticipants:        `SELECT 1::BIGINT AS source_id, 1::BIGINT AS participant_id`,
 		"message_recipients": `SELECT id AS message_id, sender_id AS participant_id, 'from' AS recipient_type,
 			'' AS display_name, 'person-' || sender_id || '@domain-' || sender_id % 1000 || '.example.test' AS email_address,
 			NULL::VARCHAR AS envelope_address, false AS is_relayed FROM scale_messages
@@ -93,7 +94,7 @@ func buildRelationshipScaleFixture(tb testing.TB, root string, emailCount, conta
 		require.NoError(tb, os.MkdirAll(dir, 0o700))
 		output := filepath.Join(dir, "data.parquet")
 		options := "FORMAT PARQUET"
-		if dataset == datasetMessages {
+		if dataset == parquetviews.DatasetMessages {
 			output = dir
 			options += ", PARTITION_BY (year), WRITE_PARTITION_COLUMNS true"
 		}
@@ -133,7 +134,7 @@ func TestRelationshipScaleFixture(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { require.NoError(t, engine.Close()) }()
 	for _, col := range []string{"account_address", "account_path"} {
-		require.True(t, engine.optionalCols[datasetMessages][col], col)
+		require.True(t, engine.optionalCols[parquetviews.DatasetMessages][col], col)
 	}
 	result, err := engine.ExploreGroups(t.Context(), ExploreGroupRequest{Dimension: "domain", Page: PageSpec{Limit: 50}})
 	require.NoError(t, err)

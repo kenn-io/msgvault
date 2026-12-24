@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/identityindex"
+	"go.kenn.io/msgvault/internal/query/parquetviews"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -264,7 +265,7 @@ func (e *DuckDBEngine) indexedPersonSummary(ctx context.Context, id int64, membe
 	if err != nil {
 		return nil, false, fmt.Errorf("read committed cache state: %w", err)
 	}
-	directory := quoteIdentitySQLPath(e.parquetPath(identityindex.DatasetPeople))
+	directory := parquetviews.QuotePath(e.parquetPath(identityindex.DatasetPeople))
 	matches, err := e.indexedPersonClusterMatches(ctx, directory, id, memberIDs)
 	if err != nil || !matches {
 		return nil, false, err
@@ -395,7 +396,7 @@ func (e *DuckDBEngine) searchPeopleLegacy(
 		clusterMemberIDs = []int64{*exactID}
 	}
 	entriesCTE, entryArgs := personEntriesCTE(exactID, clusterMemberIDs,
-		e.parquetPath(datasetParticipantClusters))
+		e.parquetPath(parquetviews.DatasetParticipantClusters))
 	args = append(args, entryArgs...)
 	// bestNameExpr is the shared cluster label policy (see person_label.go).
 	// Listing/search rows are canonical identities, so the label evaluates
@@ -416,7 +417,7 @@ func (e *DuckDBEngine) searchPeopleLegacy(
 			args = append(args, memberID)
 		}
 	}
-	personDisplayNamesGlob := quoteIdentitySQLPath(e.parquetPath(datasetPersonDisplayNames))
+	personDisplayNamesGlob := parquetviews.QuotePath(e.parquetPath(parquetviews.DatasetPersonDisplayNames))
 	overrideFilter := "pnv.participant_id = p.id"
 	switch {
 	case exactID == nil:
@@ -427,7 +428,7 @@ func (e *DuckDBEngine) searchPeopleLegacy(
 			args = append(args, memberID)
 		}
 	}
-	overrideExpr := sqlPersonNameOverrideExpr(e.parquetPath(datasetPersonDisplayNames), overrideFilter)
+	overrideExpr := sqlPersonNameOverrideExpr(e.parquetPath(parquetviews.DatasetPersonDisplayNames), overrideFilter)
 	personWhere := []string{"true"}
 	populationFrom := "FROM person_entries pe JOIN participants p ON p.id = pe.person_id"
 	if keepInactive {
@@ -501,7 +502,7 @@ func (e *DuckDBEngine) searchPeopleLegacy(
 		limit = defaultExploreLimit
 	}
 	args = append(args, limit, request.Page.Offset)
-	peopleRollup := quoteIdentitySQLPath(e.parquetPath(identityindex.DatasetPeople))
+	peopleRollup := parquetviews.QuotePath(e.parquetPath(identityindex.DatasetPeople))
 	queryText := buildExploreLogicalSQLNoLists(conditions) + entriesCTE + `
 ), person_population AS (
 	SELECT p.id AS person_id, COALESCE(p.display_name, '') AS display_name,
@@ -514,7 +515,7 @@ func (e *DuckDBEngine) searchPeopleLegacy(
 		COALESCE(SUM(pe.attachment_count), 0)::BIGINT AS file_count,
 		MIN(pe.occurred_at) AS first_at, MAX(pe.occurred_at) AS last_at
 	` + populationFrom + `
-	LEFT JOIN read_parquet('` + quoteIdentitySQLPath(e.parquetPath(identityindex.DatasetMeetingGroups)) + `') g ON g.message_id = pe.anchor_message_id
+	LEFT JOIN read_parquet('` + parquetviews.QuotePath(e.parquetPath(identityindex.DatasetMeetingGroups)) + `') g ON g.message_id = pe.anchor_message_id
 	GROUP BY p.id, p.display_name, p.email_address, p.phone_number
 ), filtered_people AS (
 	SELECT *, COALESCE(person_display_name, best_display_name, fallback_label) AS display_label,
@@ -595,7 +596,7 @@ func personEntriesCTE(exactID *int64, memberIDs []int64, clustersGlob string) (s
 ), canon AS (
 	SELECT p.id AS participant_id, COALESCE(c.canonical_id, p.id) AS canonical_id
 	FROM participants p LEFT JOIN clusters c ON c.participant_id = p.id
-), person_entries AS (`, quoteIdentitySQLPath(clustersGlob)) +
+), person_entries AS (`, parquetviews.QuotePath(clustersGlob)) +
 			sqlActivityEntryEdges(
 				"a.canonical_id AS person_id, le.anchor_message_id, le.occurred_at, le.message_type, le.attachment_count, le.source_type",
 				"a.is_direct", "(a.is_direct OR a.is_conversation_member)"), nil

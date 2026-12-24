@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/duckdbutil"
 	"go.kenn.io/msgvault/internal/identityindex"
+	"go.kenn.io/msgvault/internal/query/parquetviews"
 	"go.kenn.io/msgvault/internal/search"
 )
 
@@ -244,11 +245,11 @@ func buildBenchData(tb testing.TB) *DuckDBEngine {
 		// fixture; write empty, schema-bearing files so RequiredParquetDirs
 		// stays complete.
 		{"SELECT 0::BIGINT AS source_id, 0::BIGINT AS participant_id WHERE false",
-			datasetOwnerParticipants, datasetOwnerParticipants + ".parquet"},
+			parquetviews.DatasetOwnerParticipants, parquetviews.DatasetOwnerParticipants + ".parquet"},
 		{"SELECT 0::BIGINT AS participant_id, 0::BIGINT AS canonical_id WHERE false",
-			datasetParticipantClusters, datasetParticipantClusters + ".parquet"},
+			parquetviews.DatasetParticipantClusters, parquetviews.DatasetParticipantClusters + ".parquet"},
 		{"SELECT 0::BIGINT AS participant_id, 0::BIGINT AS person_id, NULL::VARCHAR AS display_name WHERE false",
-			datasetPersonDisplayNames, datasetPersonDisplayNames + ".parquet"},
+			parquetviews.DatasetPersonDisplayNames, parquetviews.DatasetPersonDisplayNames + ".parquet"},
 	}
 
 	for _, t := range tables {

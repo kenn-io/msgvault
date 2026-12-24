@@ -21,6 +21,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/identityindex"
+	"go.kenn.io/msgvault/internal/query/parquetviews"
 	"go.kenn.io/msgvault/internal/testutil/dbtest"
 )
 
@@ -811,7 +812,7 @@ func (b *TestDataBuilder) addAuxiliaryTables(pb *parquetBuilder) {
 	}{
 		{"mailbox_state", "mailbox_state", "state.parquet", "message_id, inbox_state, read_state", "(0::BIGINT, 'unknown', 'unknown')", strings.Join(b.mailboxStates, ","), len(b.mailboxStates) == 0},
 		{"sources", "sources", "sources.parquet", sourcesCols, "(0::BIGINT, '', 'gmail')", b.sourcesSQL(), len(b.sources) == 0},
-		{datasetPersonDisplayNames, datasetPersonDisplayNames, "person_display_names.parquet", "participant_id, person_id, display_name", "(0::BIGINT, 0::BIGINT, NULL::VARCHAR)", strings.Join(b.personDisplayNames, ","), len(b.personDisplayNames) == 0},
+		{parquetviews.DatasetPersonDisplayNames, parquetviews.DatasetPersonDisplayNames, "person_display_names.parquet", "participant_id, person_id, display_name", "(0::BIGINT, 0::BIGINT, NULL::VARCHAR)", strings.Join(b.personDisplayNames, ","), len(b.personDisplayNames) == 0},
 		{"participants", "participants", "participants.parquet", participantsCols, "(0::BIGINT, '', '', '', '')", b.participantsSQL(), len(b.participants) == 0},
 		{"participant_identifiers", "participant_identifiers", "participant_identifiers.parquet", participantIdentifiersCols, "(0::BIGINT, '', '', '', false)", b.participantIdentifiersSQL(), len(b.participantIdentifiers) == 0},
 		{"message_recipients", "message_recipients", "message_recipients.parquet", b.recipientCols(), b.recipientDummyRow(), b.recipientsSQL(), len(b.recipients) == 0},
@@ -819,8 +820,8 @@ func (b *TestDataBuilder) addAuxiliaryTables(pb *parquetBuilder) {
 		{"message_labels", "message_labels", "message_labels.parquet", messageLabelsCols, "(0::BIGINT, 0::BIGINT)", b.messageLabelsSQL(), len(b.msgLabels) == 0},
 		{"conversations", "conversations", "conversations.parquet", conversationsCols, "(0::BIGINT, '', '', 'email')", b.conversationsSQL(), len(b.conversations) == 0},
 		{"conversation_participants", "conversation_participants", "conversation_participants.parquet", conversationParticipantsCols, "(0::BIGINT, 0::BIGINT)", b.conversationParticipantsSQL(), len(b.conversationParticipants) == 0},
-		{datasetOwnerParticipants, datasetOwnerParticipants, datasetOwnerParticipants + ".parquet", ownerParticipantsCols, "(0::BIGINT, 0::BIGINT)", b.ownerParticipantsSQL(), len(b.ownerParticipants) == 0},
-		{datasetParticipantClusters, datasetParticipantClusters, datasetParticipantClusters + ".parquet", participantClustersCols, "(0::BIGINT, 0::BIGINT)", b.participantClustersSQL(), len(b.participantClusters) == 0},
+		{parquetviews.DatasetOwnerParticipants, parquetviews.DatasetOwnerParticipants, parquetviews.DatasetOwnerParticipants + ".parquet", ownerParticipantsCols, "(0::BIGINT, 0::BIGINT)", b.ownerParticipantsSQL(), len(b.ownerParticipants) == 0},
+		{parquetviews.DatasetParticipantClusters, parquetviews.DatasetParticipantClusters, parquetviews.DatasetParticipantClusters + ".parquet", participantClustersCols, "(0::BIGINT, 0::BIGINT)", b.participantClustersSQL(), len(b.participantClusters) == 0},
 	}
 	for _, a := range auxTables {
 		if a.empty {
@@ -1135,55 +1136,55 @@ func writeWidestRows(tb testing.TB, db *sql.DB, path string) {
 
 func (b *parquetBuilder) ensureParticipantIdentifiersTable() {
 	for _, table := range b.tables {
-		if table.name == datasetParticipantIdentifiers {
+		if table.name == parquetviews.DatasetParticipantIdentifiers {
 			return
 		}
 	}
-	b.addEmptyTable(datasetParticipantIdentifiers, datasetParticipantIdentifiers,
-		datasetParticipantIdentifiers+".parquet", participantIdentifiersCols,
+	b.addEmptyTable(parquetviews.DatasetParticipantIdentifiers, parquetviews.DatasetParticipantIdentifiers,
+		parquetviews.DatasetParticipantIdentifiers+".parquet", participantIdentifiersCols,
 		"(0::BIGINT, '', '', '', false)")
 }
 
 func (b *parquetBuilder) ensurePersonDisplayNamesTable() {
 	for _, table := range b.tables {
-		if table.name == datasetPersonDisplayNames {
+		if table.name == parquetviews.DatasetPersonDisplayNames {
 			return
 		}
 	}
-	b.addEmptyTable(datasetPersonDisplayNames, datasetPersonDisplayNames, "person_display_names.parquet",
+	b.addEmptyTable(parquetviews.DatasetPersonDisplayNames, parquetviews.DatasetPersonDisplayNames, "person_display_names.parquet",
 		"participant_id, person_id, display_name", "(0::BIGINT, 0::BIGINT, NULL::VARCHAR)")
 }
 
 func (b *parquetBuilder) ensureOwnerParticipantsTable() {
 	for _, table := range b.tables {
-		if table.name == datasetOwnerParticipants {
+		if table.name == parquetviews.DatasetOwnerParticipants {
 			return
 		}
 	}
-	b.addEmptyTable(datasetOwnerParticipants, datasetOwnerParticipants,
-		datasetOwnerParticipants+".parquet", ownerParticipantsCols, "(0::BIGINT, 0::BIGINT)")
+	b.addEmptyTable(parquetviews.DatasetOwnerParticipants, parquetviews.DatasetOwnerParticipants,
+		parquetviews.DatasetOwnerParticipants+".parquet", ownerParticipantsCols, "(0::BIGINT, 0::BIGINT)")
 }
 
 func (b *parquetBuilder) ensureParticipantClustersTable() {
 	for _, table := range b.tables {
-		if table.name == datasetParticipantClusters {
+		if table.name == parquetviews.DatasetParticipantClusters {
 			return
 		}
 	}
-	b.addEmptyTable(datasetParticipantClusters, datasetParticipantClusters,
-		datasetParticipantClusters+".parquet", participantClustersCols, "(0::BIGINT, 0::BIGINT)")
+	b.addEmptyTable(parquetviews.DatasetParticipantClusters, parquetviews.DatasetParticipantClusters,
+		parquetviews.DatasetParticipantClusters+".parquet", participantClustersCols, "(0::BIGINT, 0::BIGINT)")
 }
 
 func (b *parquetBuilder) ensureConversationParticipantsTable() {
 	for _, table := range b.tables {
-		if table.name == datasetConversationParticipants {
+		if table.name == parquetviews.DatasetConversationParticipants {
 			return
 		}
 	}
 	b.addEmptyTable(
-		datasetConversationParticipants,
-		datasetConversationParticipants,
-		datasetConversationParticipants+".parquet",
+		parquetviews.DatasetConversationParticipants,
+		parquetviews.DatasetConversationParticipants,
+		parquetviews.DatasetConversationParticipants+".parquet",
 		conversationParticipantsCols,
 		"(0::BIGINT, 0::BIGINT)",
 	)

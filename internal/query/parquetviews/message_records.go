@@ -1,4 +1,4 @@
-package query
+package parquetviews
 
 import (
 	"context"
@@ -25,7 +25,7 @@ const MessageRecordsSchemaSQL = `SELECT
 // view shows, so conversation policy applies to them as well. A directory
 // without records files reads as an empty view.
 func createMessageRecordsView(ctx context.Context, db *sql.DB, analyticsDir string) error {
-	pattern := filepath.Join(analyticsDir, datasetMessageRecords, "*.parquet")
+	pattern := filepath.Join(analyticsDir, DatasetMessageRecords, "*.parquet")
 	files, err := filepath.Glob(pattern)
 	if err != nil {
 		return fmt.Errorf("find message records: %w", err)

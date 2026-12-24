@@ -15,6 +15,7 @@ import (
 	"uuid"
 
 	"go.kenn.io/msgvault/internal/identityindex"
+	"go.kenn.io/msgvault/internal/query/parquetviews"
 	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store"
 	"golang.org/x/sync/semaphore"
@@ -166,7 +167,7 @@ func (e *LiveExploreEngine) Explore(ctx context.Context, request ExploreRequest)
 	fullConversations := `WITH full_conversations AS MATERIALIZED (
  SELECT allowed_conversation.id FROM conversations allowed_conversation WHERE ` + store.FullConversationWhere("allowed_conversation") + `
 ), `
-	entryCore := buildScalarAnalyticalEntriesCTEWithSource("entry_core", false, true, "s.identifier", "NOT ("+archiveOnlyDeletionTargetGuard+")", full)
+	entryCore := parquetviews.BuildScalarAnalyticalEntriesCTEWithSource("entry_core", false, true, "s.identifier", "NOT ("+archiveOnlyDeletionTargetGuard+")", full)
 	// Projecting every message's provider state costs a pass over the whole
 	// archive, so count and paging use it only when a filter reads it, and the
 	// page hydration below projects just its own messages.
@@ -411,7 +412,7 @@ func (e *LiveExploreEngine) loadLiveExploreParticipants(
   FROM owner_cluster c JOIN participant_links edge ON edge.participant_a = c.id OR edge.participant_b = c.id
  )
  SELECT l.entry_key, l.participant_id, person.id IS NOT NULL,
-  CASE WHEN person.id IS NOT NULL THEN ` + sqlAnalyticalEntriesParticipantLabel("person") + ` ELSE '' END,
+  CASE WHEN person.id IS NOT NULL THEN ` + parquetviews.SQLAnalyticalEntriesParticipantLabel("person") + ` ELSE '' END,
   EXISTS (SELECT 1 FROM owner_cluster o WHERE o.entry_key = l.entry_key),
   EXISTS (SELECT 1 FROM owner_cluster o WHERE o.entry_key = l.entry_key AND o.id = l.participant_id)
  FROM links l
@@ -465,7 +466,7 @@ const noMailboxStateSQL = "SELECT CAST(NULL AS INTEGER) AS message_id, CAST(NULL
 
 func buildSQLiteExplorePageSQL(pageMailboxState string, values []string) string {
 	// SQLite's bare grouped columns select one sender row, like DuckDB FIRST.
-	senders := strings.ReplaceAll(sqlPageSenderLabels("SELECT anchor_id FROM page"), "FIRST(", "(")
+	senders := strings.ReplaceAll(parquetviews.SQLPageSenderLabels("SELECT anchor_id FROM page"), "FIRST(", "(")
 	return `WITH page(entry_key, entry_kind, anchor_id, position) AS MATERIALIZED (
  VALUES ` + strings.Join(values, ",") + `
  ), page_mailbox_state AS (` + pageMailboxState + `), page_senders AS (` + senders + `)
