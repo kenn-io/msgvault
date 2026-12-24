@@ -890,7 +890,7 @@ func cliRunCommandWords(args []string) string {
 		return ""
 	}
 	if first == cliRunPersonCommand && len(args) > 2 && args[1] == "tiers" {
-		return first + " " + args[1] + " " + args[2]
+		return first + " tiers " + args[2]
 	}
 	if !cliRunCommandGroups[first] {
 		return first

@@ -308,15 +308,16 @@ each saved value can change after the sweep:
 
 | State | Meaning |
 |---|---|
-| `current` | The saved value is still in the profile, or the job the sweep ended is still ended as the sweep left it. |
+| `current` | The saved value is still in the profile, or the job is still marked as ended on the date the sweep set. |
 | `superseded` | The saved value has since been edited, replaced, or retired. |
 | `unavailable` | The saved row is gone or belongs to another person. |
 
 For a superseded value, `show` names the attempt that replaced
 it when the archive identifies one. For attributes, it also gives the new
 value. When a sweep replaces an attribute, `replaced` gives the old
-value. When a sweep ends a job or removes an attribute value, text output says
-so, reads the row as `still ended` or `still removed` instead of `current`, and
+value. When a decision ends a job or removes an attribute value, text output says
+`this decision ended this job` or `this decision removed this value`.
+It shows the row as `still ended` or `still removed` instead of `current`, and
 leaves out a `replaced` line that would only repeat that value. JSON keeps
 `current` and `replaced`. If more than one row could be the match, `show`
 reports none of them.

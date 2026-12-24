@@ -220,6 +220,12 @@ func TestPersonSweepShowEndedJob(t *testing.T) {
 	}
 	ended := decision(f.attemptID)
 	require.Equal(t, personfacts.OutcomeValueRetired, *ended.Outcome)
+	// Model a recorded retirement that mentions a role the job never had.
+	const withRole = `{"organization":{"name":"Example","domain":"company.example"},"title":"Engineer","role":"Platform"}`
+	_, err = f.store.DB().ExecContext(ctx, f.store.Rebind(`UPDATE person_fact_claims SET normalized_value_json = ? WHERE claim_key = ?`), withRole, ended.ClaimKey)
+	require.NoError(t, err)
+	ended = decision(f.attemptID)
+	require.JSONEq(t, withRole, ended.NormalizedValue)
 	assert.Equal(t, "current", ended.Projection.State)
 	assert.JSONEq(t, job, ended.Replaced)
 	assert.Empty(t, ended.ReplacedReason)

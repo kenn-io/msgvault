@@ -630,6 +630,7 @@ func (s *Store) readPersonSweepProjectionTx(ctx context.Context, tx *loggedTx, p
 				}
 			}
 			if retired {
+				claim = personFactEmploymentValue(*row, claim.Organization)
 				written := personFactRetirementEndDate(activeFrom, row.StartDate)
 				claim.EndDate = personFactEmploymentPartialDate(&written)
 			}

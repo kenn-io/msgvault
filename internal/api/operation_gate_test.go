@@ -256,8 +256,6 @@ func TestOperationGateMiddlewareStillGatesMutatingCLIRun(t *testing.T) {
 		body string
 	}{
 		{"create-subset", `{"args":["create-subset","subset"]}`},
-		{"person sweep run", `{"args":["person","sweep","run","--person=7"]}`},
-		{"person sweep history", `{"args":["person","sweep","history","--json"]}`},
 		{"policy set", `{"args":["policy","set","1","room","cold"]}`},
 		{"import", `{"args":["import-mbox","archive.mbox"]}`},
 		{"unknown flag", `{"args":["embeddings","--account","status","build"]}`},

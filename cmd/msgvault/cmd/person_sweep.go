@@ -543,7 +543,7 @@ func writePersonSweepChanges(w io.Writer, a *peoplesweep.AttemptChanges) error {
 					if p.Kind != "employment" {
 						done, still = "removed this value", "still removed"
 					}
-					fmt.Fprintf(&b, "    this sweep %s\n", done)
+					fmt.Fprintf(&b, "    this decision %s\n", done)
 					if state == "current" {
 						state = still
 					}
