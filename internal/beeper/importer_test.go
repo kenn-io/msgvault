@@ -946,7 +946,10 @@ func TestImportSecondRunIncremental(t *testing.T) {
 	assert := assert.New(t)
 
 	f := newFakeBeeper(t)
-	f.addChat(e2eChat())
+	ch := e2eChat()
+	// Keep the old history outside the next sync's reconciliation window.
+	ch.LastActivity = time.Now().Add(-time.Hour).UTC()
+	f.addChat(ch)
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 
@@ -2305,7 +2308,7 @@ func TestImportTailScanThrottled(t *testing.T) {
 	f := newFakeBeeper(t)
 	f.addChat(&fakeChat{
 		ID: "!quiet:beeper.local", AccountID: "signal", Network: "Signal", Title: "Quiet", Type: "single",
-		LastActivity: base,
+		LastActivity: time.Now().UTC(), // Keep the old message outside reconciliation so a backward request means a tail probe.
 		Participants: []map[string]any{{"id": "@me:beeper.local", "isSelf": true}},
 		Msgs: []fakeMsg{
 			{ID: "q1", SortKey: 1, Timestamp: base, Text: "hello", SenderID: "@signal_ann:beeper.local", SenderName: "Ann"},
