@@ -661,12 +661,12 @@ func (d *ReplyDraft) SetSenderName(name string) error {
 		return errors.New("invalid sender name")
 	}
 	before, rest, ok := bytes.Cut(d.Raw, []byte("\r\nFrom: "))
-	_, after, end := bytes.Cut(rest, []byte("\r\n"))
-	if !ok || !end {
+	line, after, end := bytes.Cut(rest, []byte("\r\n"))
+	from, err := mail.ParseAddress(string(line)) // Parsed.From lowercases the address.
+	if !ok || !end || err != nil {
 		return errors.New("missing draft From header")
 	}
-	from := mail.Address{Name: name, Address: d.Parsed.From[0].Email}
+	from.Name, d.Parsed.From[0].Name = name, name
 	d.Raw = fmt.Appendf(before[:len(before):len(before)], "\r\nFrom: %s\r\n%s", from.String(), after)
-	d.Parsed.From[0].Name = name
 	return nil
 }

@@ -236,3 +236,12 @@ func TestReplyToSentMessage(t *testing.T) {
 		assert.Equal(t, tc.want, d.Parsed.To[0].Email)
 	}
 }
+
+func TestSetSenderNameKeepsAddressCase(t *testing.T) {
+	draft, err := BuildCompose(ComposeOptions{
+		From: "Jane.Doe@Example.com", To: []string{"recipient@example.com"}, Body: "Hello",
+	}, time.Time{}, "new@example.com")
+	require.NoError(t, err)
+	require.NoError(t, draft.SetSenderName("Jane Doe"))
+	require.Contains(t, string(draft.Raw), "\r\nFrom: \"Jane Doe\" <Jane.Doe@Example.com>\r\n")
+}
