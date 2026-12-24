@@ -24,7 +24,9 @@ import (
 func TestDaemonProcessCreateTimeStableAcrossBootTimeSkew(t *testing.T) {
 	// Isolate gopsutil's process-wide boot time cache from other tests.
 	if os.Getenv("MSGVAULT_TEST_BOOT_TIME") != "1" {
-		cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^"+t.Name()+"$")
+		executable, err := os.Executable()
+		require.NoError(t, err)
+		cmd := exec.CommandContext(t.Context(), executable, "-test.run=^"+t.Name()+"$")
 		cmd.Env = append(os.Environ(), "MSGVAULT_TEST_BOOT_TIME=1")
 		out, err := cmd.CombinedOutput()
 		require.NoError(t, err, "%s", out)

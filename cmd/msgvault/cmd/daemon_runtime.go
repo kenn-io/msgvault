@@ -543,9 +543,7 @@ func runtimeRecordIdentity(rec daemon.RuntimeRecord) createTimeComparison {
 func init() {
 	// Keep the same boot time across PID checks during stop. In containers,
 	// gopsutil estimates it from uptime and can round differently on each read.
-	if runtime.GOOS == "linux" {
-		process.EnableBootTimeCache(true)
-	}
+	process.EnableBootTimeCache(true)
 }
 
 // processCreateTimeMillisForRun is swappable in tests to simulate gopsutil
