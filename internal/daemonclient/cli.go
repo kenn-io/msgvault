@@ -333,6 +333,7 @@ type CLICollectionSource struct {
 
 // CLICollectionCreateRequest creates a collection through the CLI API.
 type CLICollectionCreateRequest = collectionops.CreateRequest
+type CLICollectionRenameRequest = collectionops.RenameRequest
 
 // CLICollectionSourcesRequest adds or removes accounts from a CLI collection.
 type CLICollectionSourcesRequest = collectionops.SourcesRequest
@@ -1209,14 +1210,47 @@ func (c *Client) CreateCLICollection(
 	return cliCollectionMutationResultFromGenerated(resp.JSON200), nil
 }
 
+func (c *Client) RenameCLICollection(
+	ctx context.Context,
+	req CLICollectionRenameRequest,
+) (*CLICollectionMutationResult, error) {
+	resp, err := CLIResponse(c, func(client *apiclient.Client) (*generated.RenameCLICollectionResp, error) {
+		return client.RenameCLICollectionWithResponse(ctx, &generated.RenameCLICollectionRequestOptions{
+			Body: &generated.RenameCLICollectionBody{Name: req.Name, NewName: req.NewName},
+		})
+	})
+	if err != nil {
+		return nil, err
+	}
+	return cliCollectionMutationResultFromGenerated(resp.JSON200), nil
+}
+
+// ServeMux redirects empty and dot segments, which can target a different collection.
+func collectionPathSegment(name string) (string, error) {
+	switch name {
+	case "":
+		return "", opserr.Invalid(collectionops.ErrNameRequired)
+	case ".":
+		return "%2E", nil
+	case "..":
+		return "%2E%2E", nil
+	default:
+		return url.PathEscape(name), nil
+	}
+}
+
 func (c *Client) AddCLICollectionSources(
 	ctx context.Context,
 	name string,
 	req CLICollectionSourcesRequest,
 ) (*CLICollectionMutationResult, error) {
+	segment, err := collectionPathSegment(name)
+	if err != nil {
+		return nil, err
+	}
 	resp, err := CLIResponse(c, func(client *apiclient.Client) (*generated.AddCLICollectionSourcesResp, error) {
 		return client.AddCLICollectionSourcesWithResponse(ctx, &generated.AddCLICollectionSourcesRequestOptions{
-			PathParams: &generated.AddCLICollectionSourcesPath{Name: url.PathEscape(name)},
+			PathParams: &generated.AddCLICollectionSourcesPath{Name: segment},
 			Body:       &generated.AddCLICollectionSourcesBody{Accounts: req.Accounts},
 		})
 	})
@@ -1231,9 +1265,13 @@ func (c *Client) RemoveCLICollectionSources(
 	name string,
 	req CLICollectionSourcesRequest,
 ) (*CLICollectionMutationResult, error) {
+	segment, err := collectionPathSegment(name)
+	if err != nil {
+		return nil, err
+	}
 	resp, err := CLIResponse(c, func(client *apiclient.Client) (*generated.RemoveCLICollectionSourcesResp, error) {
 		return client.RemoveCLICollectionSourcesWithResponse(ctx, &generated.RemoveCLICollectionSourcesRequestOptions{
-			PathParams: &generated.RemoveCLICollectionSourcesPath{Name: url.PathEscape(name)},
+			PathParams: &generated.RemoveCLICollectionSourcesPath{Name: segment},
 			Body:       &generated.RemoveCLICollectionSourcesBody{Accounts: req.Accounts},
 		})
 	})
@@ -1247,9 +1285,13 @@ func (c *Client) DeleteCLICollection(
 	ctx context.Context,
 	name string,
 ) (*CLICollectionMutationResult, error) {
+	segment, err := collectionPathSegment(name)
+	if err != nil {
+		return nil, err
+	}
 	resp, err := CLIResponse(c, func(client *apiclient.Client) (*generated.DeleteCLICollectionResp, error) {
 		return client.DeleteCLICollectionWithResponse(ctx, &generated.DeleteCLICollectionRequestOptions{
-			PathParams: &generated.DeleteCLICollectionPath{Name: url.PathEscape(name)},
+			PathParams: &generated.DeleteCLICollectionPath{Name: segment},
 		})
 	})
 	if err != nil {
