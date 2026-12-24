@@ -22,7 +22,7 @@ func OpenRegularInDir(dir, name string) (*os.File, os.FileInfo, error) {
 	info, err := root.Stat(name)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		// Root refuses every absolute link, also one that stays below dir.
-		if target, ok := resolveInDir(dir, name); ok {
+		if target, ok := ResolveInDir(dir, name); ok {
 			name = target
 			info, err = root.Stat(name)
 		}
@@ -47,8 +47,13 @@ func OpenRegularInDir(dir, name string) (*os.File, os.FileInfo, error) {
 	return file, info, nil
 }
 
-// resolveInDir returns the name below dir that the links in name lead to.
-func resolveInDir(dir, name string) (string, bool) {
+// ResolveInDir returns the name below dir that the links in name lead to. It is
+// false if there is no such file, or if it is not below dir.
+func ResolveInDir(dir, name string) (string, bool) {
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		return "", false
+	}
 	base, err := filepath.EvalSymlinks(dir)
 	if err != nil {
 		return "", false

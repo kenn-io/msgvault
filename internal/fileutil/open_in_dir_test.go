@@ -37,7 +37,11 @@ func TestOpenRegularInDir(t *testing.T) {
 		require.Error(t, err, name)
 		require.NotErrorIs(t, err, os.ErrNotExist, name)
 	}
-	_, _, err := OpenRegularInDir(dir, "files")
+	t.Chdir(parent)
+	file, _, err := OpenRegularInDir("export", "absolute/photo.jpg")
+	require.NoError(t, err, "a relative folder with an absolute link")
+	require.NoError(t, file.Close())
+	_, _, err = OpenRegularInDir(dir, "files")
 	require.ErrorIs(t, err, ErrNotRegularFile)
 	_, _, err = OpenRegularInDir(dir, "files/other.jpg")
 	require.ErrorIs(t, err, os.ErrNotExist)

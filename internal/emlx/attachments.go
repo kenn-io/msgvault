@@ -334,7 +334,8 @@ func findFilename(header []string) string {
 // Apple Mail stores one file per part and may have decoded the name differently
 // than the raw header spells it. name must already have passed findFilename's validation.
 func resolveAttachment(attDir, partID, name string) (string, int64, error) {
-	mailbox, err := os.OpenRoot(mailboxOf(attDir))
+	base := mailboxOf(attDir)
+	mailbox, err := os.OpenRoot(base)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return "", 0, nil
@@ -344,9 +345,16 @@ func resolveAttachment(attDir, partID, name string) (string, int64, error) {
 	defer func() { _ = mailbox.Close() }()
 	dir := filepath.Join(attDir, partID)
 	rel := filepath.Join("Attachments", filepath.Base(attDir), partID)
+	// Root refuses absolute links, also those that stay in the mailbox.
+	resolved := func(name string) string {
+		if target, ok := fileutil.ResolveInDir(base, name); ok {
+			return target
+		}
+		return name
+	}
 	var nameErr error
 	if name != "" {
-		if fi, err := mailbox.Stat(filepath.Join(rel, name)); err == nil && fi.Mode().IsRegular() {
+		if fi, err := mailbox.Stat(resolved(filepath.Join(rel, name))); err == nil && fi.Mode().IsRegular() {
 			return filepath.Join(dir, name), fi.Size(), nil
 		} else if err != nil && !errors.Is(err, os.ErrNotExist) {
 			// Encoded header names can be invalid on the local filesystem.
@@ -354,7 +362,7 @@ func resolveAttachment(attDir, partID, name string) (string, int64, error) {
 			nameErr = err
 		}
 	}
-	entries, err := fs.ReadDir(mailbox.FS(), filepath.ToSlash(rel))
+	entries, err := fs.ReadDir(mailbox.FS(), filepath.ToSlash(resolved(rel)))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return "", 0, nil
@@ -370,7 +378,7 @@ func resolveAttachment(attDir, partID, name string) (string, int64, error) {
 	if len(files) != 1 {
 		return "", 0, nameErr
 	}
-	fi, err := mailbox.Stat(filepath.Join(rel, files[0].Name()))
+	fi, err := mailbox.Stat(resolved(filepath.Join(rel, files[0].Name())))
 	if err != nil || !fi.Mode().IsRegular() {
 		return "", 0, err
 	}

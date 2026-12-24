@@ -35,8 +35,10 @@ func TestParseFileDoesNotFollowLinksOutOfTheMailbox(t *testing.T) {
 		},
 		"attachment tree": func(t *testing.T, root string) {
 			t.Helper()
-			require.NoError(t, os.MkdirAll(filepath.Join(outside, "1"), 0o700))
-			link(t, outside, filepath.Join(root, "Attachments"))
+			tree := t.TempDir()
+			require.NoError(t, os.MkdirAll(filepath.Join(tree, "1", "2"), 0o700))
+			require.NoError(t, os.WriteFile(filepath.Join(tree, "1", "2", "invoice.pdf"), secret, 0o600))
+			link(t, tree, filepath.Join(root, "Attachments"))
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -51,9 +53,35 @@ func TestParseFileDoesNotFollowLinksOutOfTheMailbox(t *testing.T) {
 	}
 	t.Run("message", func(t *testing.T) {
 		root := t.TempDir()
-		link(t, filepath.Join(outside, "invoice.pdf"), filepath.Join(root, "Messages", "1.emlx"))
+		other := writePartial(t, t.TempDir(), 1, "From: a@example.com\n\nprivate mail\n", nil)
+		link(t, other, filepath.Join(root, "Messages", "1.emlx"))
 		_, err := ParseFile(filepath.Join(root, "Messages", "1.emlx"), 1<<20)
-		require.Error(t, err)
-		assert.NotContains(t, err.Error(), "private key")
+		require.ErrorContains(t, err, "path escapes")
 	})
+	for name, add := range map[string]func(t *testing.T, root, cached string){
+		"absolute link to a file": func(t *testing.T, root, cached string) {
+			t.Helper()
+			link(t, filepath.Join(cached, "invoice.pdf"), filepath.Join(root, "Attachments", "1", "2", "invoice.pdf"))
+		},
+		"absolute link to a file with another name": func(t *testing.T, root, cached string) {
+			t.Helper()
+			link(t, filepath.Join(cached, "invoice.pdf"), filepath.Join(root, "Attachments", "1", "2", "other.pdf"))
+		},
+		"absolute link to a folder": func(t *testing.T, root, cached string) {
+			t.Helper()
+			link(t, cached, filepath.Join(root, "Attachments", "1", "2"))
+		},
+	} {
+		t.Run(name+" in the mailbox", func(t *testing.T) {
+			root := t.TempDir()
+			cached := filepath.Join(root, "Cache")
+			require.NoError(t, os.Mkdir(cached, 0o700))
+			require.NoError(t, os.WriteFile(filepath.Join(cached, "invoice.pdf"), secret, 0o600))
+			path := writePartial(t, root, 1, placeholderMIME("\n", "b", "invoice.pdf", len(secret)), nil)
+			add(t, root, cached)
+			msg, err := ParseFile(path, 1<<20)
+			require.NoError(t, err)
+			assert.Equal(t, 1, msg.RestoredAttachments)
+		})
+	}
 }
