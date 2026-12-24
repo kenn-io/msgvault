@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -22,6 +23,15 @@ import (
 	"go.kenn.io/msgvault/internal/gmail"
 	"go.kenn.io/msgvault/internal/query/querytest"
 )
+
+func delegatedCalendarOptions(backend CalendarBackend, permissions ...string) ServeOptions {
+	return ServeOptions{
+		Calendar:            backend,
+		DelegatedOnly:       true,
+		GrantPermissions:    permissions,
+		AllowCalendarWrites: slices.Contains(permissions, string(agentgrant.PermissionCalendarWrite)),
+	}
+}
 
 type calendarServiceBackend func(context.Context, calcontrol.Request) (*calcontrol.Result, error)
 
@@ -110,7 +120,7 @@ func TestCalendarConfirmationIdentifiesExistingEvent(t *testing.T) {
 				return service.Execute(ctx, request, grant)
 			})
 			clientTransport, serverTransport := sdkmcp.NewInMemoryTransports()
-			server, err := newMCPServer(ServeOptions{Calendar: backend, DelegatedOnly: true, AllowCalendarWrites: true}, true).Connect(t.Context(), serverTransport, nil)
+			server, err := newMCPServer(delegatedCalendarOptions(backend, "calendar.write", "calendar.invite"), true).Connect(t.Context(), serverTransport, nil)
 			requirements.NoError(err)
 			t.Cleanup(func() { assertions.NoError(server.Close()) })
 			var message string
@@ -223,7 +233,7 @@ func TestWriteOnlyCalendarConfirmation(t *testing.T) {
 				})
 			})
 			clientTransport, serverTransport := sdkmcp.NewInMemoryTransports()
-			server, err := newMCPServer(ServeOptions{Calendar: backend, DelegatedOnly: true, AllowCalendarWrites: true}, true).Connect(t.Context(), serverTransport, nil)
+			server, err := newMCPServer(delegatedCalendarOptions(backend, "calendar.write", "calendar.invite"), true).Connect(t.Context(), serverTransport, nil)
 			requirements.NoError(err)
 			t.Cleanup(func() { assert.NoError(t, server.Close()) })
 			var message string
@@ -380,7 +390,7 @@ func TestCalendarMutationRequiresOutOfBandConfirmation(t *testing.T) {
 			assertions := assert.New(t)
 			backend := &calendarMCPFake{changePlanBeforeMutation: tc.changePlan, omitFingerprint: tc.omitFingerprint}
 			clientTransport, serverTransport := sdkmcp.NewInMemoryTransports()
-			server, err := newMCPServer(ServeOptions{Calendar: backend, DelegatedOnly: true, AllowCalendarWrites: true}, true).Connect(t.Context(), serverTransport, nil)
+			server, err := newMCPServer(delegatedCalendarOptions(backend, "calendar.write"), true).Connect(t.Context(), serverTransport, nil)
 			requirements.NoError(err)
 			t.Cleanup(func() { assert.NoError(t, server.Close()) })
 			clientOptions := &sdkmcp.ClientOptions{}
@@ -443,7 +453,7 @@ func TestCalendarApprovalCannotAuthorizeChangedArguments(t *testing.T) {
 	assertions := assert.New(t)
 	backend := &calendarMCPFake{}
 	clientTransport, serverTransport := sdkmcp.NewInMemoryTransports()
-	server, err := newMCPServer(ServeOptions{Calendar: backend, DelegatedOnly: true, AllowCalendarWrites: true}, true).Connect(t.Context(), serverTransport, nil)
+	server, err := newMCPServer(delegatedCalendarOptions(backend, "calendar.write"), true).Connect(t.Context(), serverTransport, nil)
 	requirements.NoError(err)
 	t.Cleanup(func() { assert.NoError(t, server.Close()) })
 	client := sdkmcp.NewClient(&sdkmcp.Implementation{Name: "calendar-changed-arguments-test", Version: "1"}, &sdkmcp.ClientOptions{
@@ -491,7 +501,7 @@ func TestCalendarToolsDelegatedBridgeExcludesArchiveAccess(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
 	clientTransport, serverTransport := sdkmcp.NewInMemoryTransports()
-	server, err := newMCPServer(ServeOptions{Calendar: &calendarMCPFake{}, DelegatedOnly: true, AllowCalendarWrites: true}, true).Connect(t.Context(), serverTransport, nil)
+	server, err := newMCPServer(delegatedCalendarOptions(&calendarMCPFake{}, "calendar.read", "calendar.write", "calendar.invite"), true).Connect(t.Context(), serverTransport, nil)
 	requirements.NoError(err)
 	t.Cleanup(func() { assert.NoError(t, server.Close()) })
 	client := sdkmcp.NewClient(&sdkmcp.Implementation{Name: "delegated-calendar-test", Version: "1"}, nil)
@@ -571,7 +581,7 @@ func TestCalendarAvailabilityAcceptsExplicitCalendarIDsWithoutCalendarID(t *test
 	assertions := assert.New(t)
 	backend := &calendarMCPFake{}
 	clientTransport, serverTransport := sdkmcp.NewInMemoryTransports()
-	server, err := newMCPServer(ServeOptions{Calendar: backend, DelegatedOnly: true}, false).Connect(t.Context(), serverTransport, nil)
+	server, err := newMCPServer(delegatedCalendarOptions(backend, "calendar.read"), false).Connect(t.Context(), serverTransport, nil)
 	requirements.NoError(err)
 	t.Cleanup(func() { assert.NoError(t, server.Close()) })
 	client := sdkmcp.NewClient(&sdkmcp.Implementation{Name: "calendar-availability-test", Version: "1"}, nil)
@@ -599,7 +609,7 @@ func TestCalendarAvailabilityAcceptsExplicitCalendarIDsWithoutCalendarID(t *test
 func TestCalendarRespondScopeSchemaOmitsUnsupportedFutureScope(t *testing.T) {
 	requirements := require.New(t)
 	clientTransport, serverTransport := sdkmcp.NewInMemoryTransports()
-	server, err := newMCPServer(ServeOptions{Calendar: &calendarMCPFake{}, DelegatedOnly: true, AllowCalendarWrites: true}, true).Connect(t.Context(), serverTransport, nil)
+	server, err := newMCPServer(delegatedCalendarOptions(&calendarMCPFake{}, "calendar.write", "calendar.invite"), true).Connect(t.Context(), serverTransport, nil)
 	requirements.NoError(err)
 	t.Cleanup(func() { assert.NoError(t, server.Close()) })
 	client := sdkmcp.NewClient(&sdkmcp.Implementation{Name: "calendar-scope-test", Version: "1"}, nil)

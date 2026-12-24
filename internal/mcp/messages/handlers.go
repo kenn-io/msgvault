@@ -331,7 +331,7 @@ func TranslateDaemonRequestError(err error) *contract.Result {
 
 	var message string
 	switch coded.APIErrorCode() {
-	case "permission_denied", "unsupported_agent_scope", "search_index_incomplete", "mailbox_not_synced", "invalid_meeting_subtitles", "invalid_meeting_format", "context_budget_too_small":
+	case "permission_denied", "unsupported_agent_scope", "invalid_scope", "search_index_incomplete", "mailbox_not_synced", "invalid_meeting_subtitles", "invalid_meeting_format", "context_budget_too_small":
 		// These known public diagnostics explain how the caller can repair the request.
 		message = coded.APIErrorCode() + ": " + daemonErrorMessage(err)
 	case "unauthorized":
@@ -475,19 +475,22 @@ func (h *Handlers) getAccountID(ctx context.Context, account string) (*int64, er
 			return acc.DisplayName != "" && strings.EqualFold(acc.DisplayName, account)
 		},
 	} {
-		var matched *int64
+		var matches []query.AccountInfo
 		for _, acc := range accounts {
 			if !same(acc) {
 				continue
 			}
-			if matched != nil {
-				return nil, &expectedHandlerError{message: "account matches multiple sources: " + account}
-			}
-			id := acc.ID
-			matched = &id
+			matches = append(matches, acc)
 		}
-		if matched != nil {
-			return matched, nil
+		if len(matches) == 1 {
+			return &matches[0].ID, nil
+		}
+		if len(matches) > 1 {
+			sources := make([]string, 0, len(matches))
+			for _, acc := range matches {
+				sources = append(sources, fmt.Sprintf("%s (ID %d)", acc.SourceType, acc.ID))
+			}
+			return nil, &expectedHandlerError{message: fmt.Sprintf("account %s matches multiple sources: %s. Pass one ID as source_id to search_metadata, search_messages, search_message_bodies, semantic_search_messages, find_similar_messages, list_messages, aggregate, or stage_deletion", account, strings.Join(sources, ", "))}
 		}
 	}
 	return nil, &expectedHandlerError{message: "account not found: " + account}
@@ -504,6 +507,39 @@ type searchMessageItem struct {
 	Matches          []searchapi.MessageMatch `json:"matches,omitempty"`
 	MatchesTruncated bool                     `json:"matches_truncated,omitzero"`
 	Score            *hybridScoreBreakdown    `json:"score,omitzero"`
+}
+
+// Only the two keyword tools advertise the optional grouping fields. Keep
+// the legacy and semantic schemas on their original message item types.
+type conversationFields struct {
+	NewestAt     string   `json:"newest_at,omitzero"`
+	MessageCount int64    `json:"message_count,omitzero"`
+	Participants []string `json:"participants,omitzero"`
+}
+
+type MetadataItem struct {
+	query.MessageSummary
+	conversationFields
+}
+
+type KeywordItem struct {
+	searchMessageItem
+	conversationFields
+}
+
+func (h *Handlers) conversationSearcher(args map[string]any) (query.ConversationSearcher, *contract.Result) {
+	value, present := args["group_by"]
+	if !present {
+		return nil, nil
+	}
+	if value != "conversation" {
+		return nil, contract.ErrorResult("group_by must be conversation or omitted")
+	}
+	searcher, ok := h.Engine.(query.ConversationSearcher)
+	if !ok {
+		return nil, contract.ErrorResult("conversation search is unavailable")
+	}
+	return searcher, nil
 }
 
 // SearchMessages preserves the legacy combined search tool while clients
@@ -528,6 +564,10 @@ func (h *Handlers) SearchMessages(ctx context.Context, req contract.Request) (*c
 // hybrid search.
 func (h *Handlers) SearchMetadata(ctx context.Context, req contract.Request) (*contract.Result, error) {
 	args := req.GetArguments()
+	grouped, failure := h.conversationSearcher(args)
+	if failure != nil {
+		return failure, nil
+	}
 
 	queryStr, _ := args[contract.ArgQuery].(string)
 	if queryStr == "" {
@@ -553,7 +593,17 @@ func (h *Handlers) SearchMetadata(ctx context.Context, req contract.Request) (*c
 	var filter query.MessageFilter
 	selection.ApplyToFilter(&filter)
 
-	// Fetch one extra row so unknown totals still support reliable pagination.
+	if grouped != nil {
+		result, err := grouped.SearchFastConversations(ctx, q, filter, limit, offset)
+		if err != nil {
+			return nil, contract.NewInternalError("search metadata by conversation", err)
+		}
+		hits := result.Conversations
+		return contract.JSONResult(MetadataPage[query.ConversationHit]{
+			paginatedResponse: newPaginatedResponseNoTotal(hits, offset, result.HasMore),
+			IndexState:        result.IndexState, Hints: result.Hints, Warnings: search.LiteralORWarnings(queryStr),
+		})
+	}
 	result, err := h.Engine.SearchFastWithStats(ctx, q, queryStr, filter, query.ViewNoStats, limit+1, offset)
 	if err != nil {
 		return nil, contract.NewInternalError("search metadata", err)
@@ -629,24 +679,40 @@ func (h *Handlers) SearchMessageBodies(ctx context.Context, req contract.Request
 		), nil
 	}
 
-	bodySearcher, ok := h.Engine.(query.MessageBodySearcher)
-	if !ok {
-		return contract.ErrorResult("search_message_bodies is unavailable: the query engine does not support exact body-only search"), nil
+	grouped, failure := h.conversationSearcher(args)
+	if failure != nil {
+		return failure, nil
 	}
-	result, err := bodySearcher.SearchMessageBodies(ctx, q, limit+1, offset)
+	var result *query.SearchFastResult
+	if grouped != nil {
+		result, err = grouped.SearchBodyConversations(ctx, q, limit, offset)
+	} else {
+		bodySearcher, ok := h.Engine.(query.MessageBodySearcher)
+		if !ok {
+			return contract.ErrorResult("search_message_bodies is unavailable: the query engine does not support exact body-only search"), nil
+		}
+		result, err = bodySearcher.SearchMessageBodies(ctx, q, limit+1, offset)
+	}
 	if err != nil {
 		return bodySearchError(err)
 	}
-	results := result.Messages
-
-	hasMore := len(results) > limit
-	if hasMore {
-		results = results[:limit]
+	count := len(result.Messages)
+	if grouped != nil {
+		count = len(result.Conversations)
 	}
-
-	data := make([]searchMessageItem, 0, len(results))
-	for _, r := range results {
-		item := searchMessageItem{MessageSummary: r}
+	data := make([]KeywordItem, min(count, limit))
+	for i := range data {
+		item := &data[i]
+		if grouped != nil {
+			hit := result.Conversations[i]
+			item.MessageSummary = hit.MessageSummary
+			// An undated group still has a timestamp, unlike an ungrouped row.
+			item.NewestAt = hit.NewestAt.Format(time.RFC3339Nano)
+			item.MessageCount, item.Participants = hit.MessageCount, hit.Participants
+		} else {
+			item.MessageSummary = result.Messages[i]
+		}
+		r := item.MessageSummary
 		switch {
 		case len(r.BodyContextSnippets) > 0:
 			item.Matches, item.MatchesTruncated = bodyContextSnippetsToMatches(r.BodyContextSnippets, r.BodyContextSnippetsTruncated)
@@ -658,18 +724,18 @@ func (h *Handlers) SearchMessageBodies(ctx context.Context, req contract.Request
 				"body context unavailable for message %d: search backend returned no context", r.ID,
 			)), nil
 		}
-		data = append(data, item)
 	}
 
-	return contract.JSONResult(SearchMessageBodiesResponse{
-		paginatedResponse: newPaginatedResponseNoTotal(data, offset, hasMore),
+	return contract.JSONResult(BodySearchPage[KeywordItem]{
+		paginatedResponse: newPaginatedResponseNoTotal(data, offset, result.HasMore || count > limit),
 		Mode:              SearchModeKeyword,
+		Warnings:          search.BodySearchWarnings(queryStr),
 		IndexState:        result.IndexState,
 	})
 }
 
 // SemanticSearchMessages runs vector/hybrid body search. Unlike
-// searchMessageBodies (keyword), mode defaults to hybrid and keyword is
+// SearchMessageBodies (keyword), mode defaults to hybrid and keyword is
 // rejected. Vector availability, the free-text requirement, and index
 // staleness are all enforced by the shared searchMessageBodiesHybrid path,
 // which returns vector_not_enabled when vector search is not configured.
@@ -716,8 +782,12 @@ type hybridScoreBreakdown struct {
 // SearchMessageBodiesResponse is the paginated body for search_message_bodies.
 // It is returned for all modes (keyword, vector, hybrid); Mode/PoolSaturated/Generation
 // are only meaningful for vector/hybrid.
-type SearchMessageBodiesResponse struct {
-	paginatedResponse[searchMessageItem]
+type SearchMessageBodiesResponse = BodySearchPage[searchMessageItem]
+
+type BodySearchPage[T any] struct {
+	paginatedResponse[T]
+
+	Warnings []string `json:"warnings,omitempty"`
 
 	IndexState    string                        `json:"index_state,omitempty"`
 	Mode          string                        `json:"mode"`
@@ -755,8 +825,14 @@ func (h *Handlers) searchMessageBodiesHybrid(
 	offset := contract.IntArg(args, contract.ArgOffset, 0)
 	var selection AccountSelection
 	var err error
-	if _, ok := args["collection"]; ok {
-		selection, err = h.ResolveReadSelection(ctx, account, args)
+	_, hasCollection := args["collection"]
+	_, hasSourceID := args[contract.ArgSourceID]
+	if hasCollection || hasSourceID {
+		if hasSourceID && h.HybridSearcher != nil {
+			selection, err = forwardedSourceSelection(account, args)
+		} else {
+			selection, err = h.ResolveReadSelection(ctx, account, args)
+		}
 		if err != nil {
 			if result, ok := searchDeadlineToolError(ctx, err, ToolSemanticSearchMessages, mode, true, limit, h.HybridSearcher != nil, searchPhaseDiagnostics{
 				Phase:  "filter",
@@ -773,7 +849,7 @@ func (h *Handlers) searchMessageBodiesHybrid(
 	if h.HybridSearcher != nil {
 		return h.searchMessageBodiesHybridViaSearcher(ctx, args, queryStr, mode, explain, selection, started)
 	}
-	if selection.sourceIDs == nil {
+	if selection.sourceIDs == nil && selection.SourceID == nil {
 		selection, err = h.ResolveAccount(ctx, account)
 		if err != nil {
 			if result, ok := searchDeadlineToolError(ctx, err, ToolSemanticSearchMessages, mode, account != "", limit, false, searchPhaseDiagnostics{
@@ -987,9 +1063,10 @@ func (h *Handlers) searchMessageBodiesHybridViaSearcher(
 	} else {
 		collection = contract.StringArgument(args, "collection")
 	}
-	scoped := account != "" || len(accountScopes) > 0 || collection != ""
+	scoped := selection.SourceID != nil || account != "" || len(accountScopes) > 0 || collection != ""
 	forwardStarted := time.Now()
 	result, err := h.HybridSearcher.SearchHybrid(ctx, searchapi.HybridSearchRequest{
+		SourceID:       selection.SourceID,
 		Query:          queryStr,
 		Mode:           mode,
 		Account:        account,
@@ -1279,7 +1356,14 @@ func (h *Handlers) findSimilarMessagesViaSearcher(ctx context.Context, req contr
 		limit = maxPage
 	}
 	rawAccount := contract.StringArgument(args, contract.ArgAccount)
-	account, accountScopes, err := h.resolveForwardedAccount(ctx, rawAccount)
+	var selection AccountSelection
+	var account string
+	var accountScopes []search.AccountScope
+	if _, ok := args[contract.ArgSourceID]; ok {
+		selection, err = forwardedSourceSelection(rawAccount, args)
+	} else {
+		account, accountScopes, err = h.resolveForwardedAccount(ctx, rawAccount)
+	}
 	if err != nil {
 		if result, ok := searchDeadlineToolError(ctx, err, ToolFindSimilarMessages, "similar", rawAccount != "", limit, true, searchPhaseDiagnostics{
 			Phase:  "filter",
@@ -1302,10 +1386,11 @@ func (h *Handlers) findSimilarMessagesViaSearcher(ctx context.Context, req contr
 	if v, ok := args["has_attachment"].(bool); ok {
 		hasAttachment = &v
 	}
-	scoped := account != "" || len(accountScopes) > 0 || messageType != "" || after != nil || before != nil || hasAttachment != nil
+	scoped := selection.SourceID != nil || account != "" || len(accountScopes) > 0 || messageType != "" || after != nil || before != nil || hasAttachment != nil
 
 	forwardStarted := time.Now()
 	result, err := h.SimilarSearcher.FindSimilar(ctx, searchapi.SimilarSearchRequest{
+		SourceID:      selection.SourceID,
 		AccountScopes: accountScopes,
 		MessageID:     seedID,
 		Limit:         limit,
@@ -1360,7 +1445,7 @@ func (h *Handlers) filterFromFindSimilarArgs(ctx context.Context, args map[strin
 	var f vector.Filter
 
 	account, _ := args[contract.ArgAccount].(string)
-	selection, err := h.ResolveAccount(ctx, account)
+	selection, err := h.ResolveReadSelection(ctx, account, args)
 	if err != nil {
 		return f, err
 	}

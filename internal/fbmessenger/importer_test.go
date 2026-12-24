@@ -105,6 +105,7 @@ func TestImportDYI_DirectChat(t *testing.T) {
 	).Scan(&ct)
 	require.NoError(t, err)
 	assert.Equal(t, "direct_chat", ct, "conv type")
+	assert.Equal(t, store.DirectionInbound, testutil.MessageDirection(t, st, "café time?%"))
 }
 
 func TestImportDYI_GroupChat(t *testing.T) {
@@ -1009,19 +1010,21 @@ func TestImportDYI_SelfParticipantSeeded(t *testing.T) {
 	assert.Equal(1, n, "self participant count")
 }
 
-func TestImportDYI_MeDomainValidation(t *testing.T) {
+func TestImportDYI_MeAddressValidation(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	st := testutil.NewTestStore(t)
-	_, err := ImportDYI(t.Context(), st, ImportOptions{
-		Me:             "wes@gmail.com",
-		RootDir:        "testdata/json_simple",
-		AttachmentsDir: t.TempDir(),
-	})
-	require.Error(err)
-	assert.Contains(err.Error(), "facebook.messenger", "error should mention facebook.messenger")
+	for _, me := range []string{"user@example.com", "@facebook.messenger"} {
+		_, err := ImportDYI(t.Context(), st, ImportOptions{
+			Me:             me,
+			RootDir:        "testdata/json_simple",
+			AttachmentsDir: t.TempDir(),
+		})
+		require.Error(err)
+		assert.Contains(err.Error(), "facebook.messenger", "error should mention facebook.messenger")
+	}
 	var n int
-	err = st.DB().QueryRowContext(
+	err := st.DB().QueryRowContext(
 		t.Context(),
 		"SELECT COUNT(*) FROM sources WHERE source_type='facebook_messenger'",
 	).Scan(&n)
@@ -1104,6 +1107,25 @@ func writeMultiThreadFixture(t *testing.T, n int) string {
 		require.NoError(t, os.WriteFile(filepath.Join(threadPath, "message_1.json"), []byte(body), 0644))
 	}
 	return tmp
+}
+
+func TestImportDYI_NewMessageDoesNotVersionThread(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	root := writeMultiThreadFixture(t, 1)
+	require.Equal(t, int64(1), importFixture(t, st, root).MessagesAdded)
+
+	file := filepath.Join(root, "your_activity_across_facebook/messages/inbox/thread_00_OK/message_1.json")
+	body, err := os.ReadFile(file)
+	require.NoError(t, err)
+	reply := `{"sender_name":"Test User","timestamp_ms":1600000001000,"type":"Generic","content":"hello back"}`
+	body = bytes.Replace(body, []byte(`],"title"`), []byte(`,`+reply+`],"title"`), 1)
+	require.NoError(t, os.WriteFile(file, body, 0o644))
+	importFixture(t, st, root)
+	require.Equal(t, 2, countMessages(t, st, ""))
+
+	var versions int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM message_raw_history").Scan(&versions))
+	assert.Zero(t, versions)
 }
 
 // seedInterruptedImport records a stopped import that saved the given position.

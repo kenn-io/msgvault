@@ -3,14 +3,56 @@ package messages
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"go.kenn.io/msgvault/internal/mcp/contract"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
 )
 
+func forwardedSourceSelection(account string, args map[string]any) (AccountSelection, error) {
+	_, hasCollection := args["collection"]
+	if account != "" || hasCollection {
+		return AccountSelection{}, &expectedHandlerError{message: "source_id, account, and collection are mutually exclusive; pass only one"}
+	}
+	id, err := contract.PositiveInt64Arg(args, contract.ArgSourceID)
+	if err != nil {
+		return AccountSelection{}, &expectedHandlerError{message: err.Error()}
+	}
+	return AccountSelection{SourceID: &id}, nil
+}
+
+func (h *Handlers) sourceExists(ctx context.Context, id int64) (bool, error) {
+	accounts, err := h.Engine.ListAccounts(ctx)
+	if err != nil {
+		return false, err
+	}
+	for _, source := range accounts {
+		if source.ID == id {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func (h *Handlers) ResolveReadSelection(ctx context.Context, account string, args map[string]any) (AccountSelection, error) {
-	if _, ok := args["collection"]; !ok {
+	_, hasCollection := args["collection"]
+	if _, ok := args[contract.ArgSourceID]; ok {
+		selection, err := forwardedSourceSelection(account, args)
+		if err != nil {
+			return AccountSelection{}, err
+		}
+		id := *selection.SourceID
+		found, err := h.sourceExists(ctx, id)
+		if err != nil {
+			return AccountSelection{}, contract.NewInternalError("look up source", err)
+		}
+		if !found {
+			return AccountSelection{}, &expectedHandlerError{message: fmt.Sprintf("source not found: %d", id)}
+		}
+		return selection, nil
+	}
+	if !hasCollection {
 		return h.ResolveAccount(ctx, account)
 	}
 	if account != "" {

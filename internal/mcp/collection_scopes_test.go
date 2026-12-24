@@ -58,6 +58,11 @@ func TestCollectionScopesFilterRealMessageReads(t *testing.T) {
 	require.NoError(err)
 	second := storetest.NewMessage(other.ID, convID).WithSourceMessageID("other").WithSubject("collection fixture").Create(t, f.Store)
 	e := &collectionTestEngine{Engine: query.NewEngine(f.Store.DB(), f.Store.IsPostgreSQL()), collections: []query.CollectionScope{{Name: "one", SourceIDs: []int64{f.Source.ID}}, {Name: "empty", SourceIDs: []int64{}}, {Name: "both", SourceIDs: []int64{f.Source.ID, other.ID}}}}
+	local := newTestHandlers(e.Engine)
+	_, err = local.ResolveReadSelection(t.Context(), "", map[string]any{"source_id": float64(other.ID)})
+	require.NoError(err)
+	_, err = local.ResolveReadSelection(t.Context(), "", map[string]any{"source_id": float64(99999)})
+	require.ErrorContains(err, "source not found: 99999")
 	h := newTestHandlers(e)
 	for _, tc := range []struct {
 		name string
@@ -219,6 +224,25 @@ func TestCollectionScopesThroughDaemonAndSDK(t *testing.T) {
 		require.NoError(json.Unmarshal(raw, dst), name)
 	}
 
+	for _, name := range []string{messages.ToolSearchMetadata, messages.ToolSearchMessages, messages.ToolListMessages} {
+		args := map[string]any{"source_id": second.ID}
+		if name != messages.ToolListMessages {
+			args["query"] = "subject:alpine"
+		}
+		var page mcptest.PaginatedSearchMessages
+		callJSON(name, args, &page)
+		require.Len(page.Data, 1, name)
+		assert.Equal(secondID, page.Data[0].ID, name)
+	}
+	var body messages.SearchMessageBodiesResponse
+	callJSON(messages.ToolSearchMessageBodies, map[string]any{"query": "alpine", "source_id": second.ID}, &body)
+	require.Len(body.Data, 1)
+	assert.Equal(secondID, body.Data[0].ID)
+	var counts messages.AggregateResponse
+	callJSON(messages.ToolAggregate, map[string]any{"group_by": "time", "source_id": second.ID}, &counts)
+	require.Len(counts.Data, 1)
+	assert.Equal(int64(1), counts.Data[0].Count)
+
 	var listed messageCollectionsResponse
 	callJSON(ToolListMessageCollections, map[string]any{}, &listed)
 	assert.ElementsMatch([]messageCollection{
@@ -288,6 +312,10 @@ func TestCollectionScopesThroughDaemonAndSDK(t *testing.T) {
 		return text.Text
 	}
 
+	assert.Contains(callErrorText(session, messages.ToolListMessages, map[string]any{"source_id": 99999}), "source not found: 99999")
+	for _, key := range []string{"account", "collection"} {
+		assert.Contains(callErrorText(session, messages.ToolListMessages, map[string]any{"source_id": second.ID, key: "selected"}), "mutually exclusive")
+	}
 	assert.Contains(callErrorText(session, messages.ToolSearchMessageBodies, map[string]any{"query": "alpine", "collection": "both"}), "collection contains multiple sources")
 
 	for _, tc := range []struct {
@@ -311,4 +339,44 @@ func TestCollectionScopesThroughDaemonAndSDK(t *testing.T) {
 
 	olderSession := task5ConnectClient(t, ServeOptions{Engine: engine, CollectionScopesAvailable: false}, false)
 	assert.Contains(callErrorText(olderSession, messages.ToolListMessages, map[string]any{"collection": "selected"}), "collection")
+}
+
+func TestStageDeletionSourceID(t *testing.T) {
+	f := storetest.New(t)
+	other, err := f.Store.GetOrCreateSource("msmail", f.Source.Identifier)
+	require.NoError(t, err)
+	conv, err := f.Store.EnsureConversation(t.Context(), other.ID, "other", "Other")
+	require.NoError(t, err)
+	sent := time.Date(2025, time.January, 1, 0, 0, 0, 0, time.UTC)
+	f.NewMessage().WithSourceMessageID("chosen").WithSentAt(sent).Create(t, f.Store)
+	storetest.NewMessage(other.ID, conv).WithSourceMessageID("other").WithSentAt(sent).Create(t, f.Store)
+
+	saver := &captureDeletionManifestSaver{}
+	session := task5ConnectClient(t, ServeOptions{Engine: query.NewEngine(f.Store.DB(), f.Store.IsPostgreSQL()), ManifestSaver: saver, DataDir: t.TempDir()}, true)
+	for _, tc := range []struct {
+		args    map[string]any
+		wantErr string
+	}{
+		{map[string]any{"after": "2024-01-01", "account": f.Source.Identifier}, "stage_deletion"},
+		{map[string]any{"after": "2024-01-01", "account": f.Source.Identifier, "source_id": f.Source.ID}, "mutually exclusive"},
+		{map[string]any{"after": "2024-01-01", "source_id": 99999}, "source not found"},
+		{map[string]any{"after": "2024-01-01", "source_id": f.Source.ID}, ""},
+		{map[string]any{"query": "after:2024-01-01", "source_id": f.Source.ID}, ""},
+	} {
+		saver.manifest = nil
+		res, err := session.CallTool(t.Context(), &sdkmcp.CallToolParams{Name: ToolStageDeletion, Arguments: tc.args})
+		require.NoError(t, err)
+		if tc.wantErr != "" {
+			require.True(t, res.IsError)
+			require.NotEmpty(t, res.Content)
+			text, ok := res.Content[0].(*sdkmcp.TextContent)
+			require.True(t, ok, "expected text error content")
+			assert.Contains(t, text.Text, tc.wantErr)
+			assert.Nil(t, saver.manifest)
+			continue
+		}
+		require.False(t, res.IsError, "%v", res.Content)
+		require.NotNil(t, saver.manifest)
+		assert.Equal(t, []string{"chosen"}, saver.manifest.GmailIDs)
+	}
 }

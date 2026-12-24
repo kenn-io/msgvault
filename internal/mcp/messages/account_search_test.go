@@ -200,12 +200,20 @@ func TestAccountNamedBySourceDisplayNameSelectsTheSource(t *testing.T) {
 	assert.Equal(int64(1), *selection.SourceID)
 	assert.Nil(selection.Scope, "the whole source, not the address on every source")
 
-	// Two sources sharing a display name: the daemon decides, local tools refuse.
 	engine.Accounts = append(engine.Accounts, query.AccountInfo{ID: 2, Identifier: "imaps://other@imap.example.com:993", DisplayName: "me@example.com", SourceType: "imap"})
-	name, _, err = h.resolveForwardedAccount(t.Context(), "me@example.com")
-	require.NoError(err)
-	assert.Equal("me@example.com", name)
+	_, _, err = h.resolveForwardedAccount(t.Context(), "me@example.com")
+	require.ErrorContains(err, "source_id")
 	_, err = h.ResolveAccount(t.Context(), "me@example.com")
 	require.Error(err)
 	assert.Contains(err.Error(), "matches multiple sources")
+}
+
+func TestAccountSharedByImports(t *testing.T) {
+	h := &Handlers{Engine: &querytest.MockEngine{Accounts: []query.AccountInfo{
+		{ID: 3, Identifier: "me@example.com", SourceType: "takeout"},
+		{ID: 7, Identifier: "me@example.com", SourceType: "gmail"},
+	}}}
+	r := mcptest.RunToolExpectError(t, ToolSearchMessages, h.SearchMessages, map[string]any{"query": "plan", "account": "me@example.com"})
+	assert.Contains(t, mcptest.ResultText(t, r), "takeout (ID 3)")
+	assert.Contains(t, mcptest.ResultText(t, r), "gmail (ID 7)")
 }

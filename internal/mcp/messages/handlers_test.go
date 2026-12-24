@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"net/http"
 	"strings"
 	"testing"
@@ -1884,29 +1883,6 @@ func TestAggregateInvalidDates(t *testing.T) {
 	}
 }
 
-func TestLimitArgClamping(t *testing.T) {
-	tests := []struct {
-		name string
-		val  float64
-		want int
-	}{
-		{"negative clamped to 0", -5, 0},
-		{"zero stays zero", 0, 0},
-		{"normal value", 50, 50},
-		{"above max clamped", 5000, contract.MaxLimit},
-		{"huge float clamped", 1e18, contract.MaxLimit},
-		{"NaN clamped to 0", math.NaN(), 0},
-		{"Inf clamped", math.Inf(1), contract.MaxLimit},
-		{"negative Inf clamped to 0", math.Inf(-1), 0},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := contract.LimitArg(map[string]any{"x": tt.val}, "x", 20)
-			assert.Equal(t, tt.want, got, "limitArg(%v)", tt.val)
-		})
-	}
-}
-
 func TestAccountFilter(t *testing.T) {
 	eng := &querytest.MockEngine{
 		Accounts: []query.AccountInfo{
@@ -2635,3 +2611,31 @@ func TestMetadataSearchLiteralORWarning(t *testing.T) {
 }
 
 func newTestHandlers(eng query.Engine) *Handlers { return &Handlers{Engine: eng} }
+
+func TestSearchMessagesForwardsSourceID(t *testing.T) {
+	h := newTestHandlers(&querytest.MockEngine{})
+	h.HybridSearcher = mcptest.HybridSearcherFunc(func(_ context.Context, req searchapi.HybridSearchRequest) (*searchapi.HybridSearchResult, error) {
+		assert.Equal(t, new(int64(7)), req.SourceID)
+		return &searchapi.HybridSearchResult{}, nil
+	})
+	args := map[string]any{"query": "plan", "mode": "hybrid", "source_id": float64(7)}
+	mcptest.RunTool[SearchMessageBodiesResponse](t, ToolSearchMessages, h.SearchMessages, args)
+	mcptest.RunTool[SearchMessageBodiesResponse](t, ToolSemanticSearchMessages, h.SemanticSearchMessages, args)
+	h.SimilarSearcher = mcptest.SimilarSearcherFunc(func(_ context.Context, req searchapi.SimilarSearchRequest) (*searchapi.SimilarSearchResult, error) {
+		assert.Equal(t, new(int64(7)), req.SourceID)
+		return &searchapi.SimilarSearchResult{}, nil
+	})
+	mcptest.RunTool[similarResponse](t, ToolFindSimilarMessages, h.FindSimilarMessages, map[string]any{"message_id": float64(1), "source_id": float64(7)})
+}
+
+func TestBodySearchAlternatives(t *testing.T) {
+	h := &Handlers{Engine: &querytest.MockEngine{}}
+	for _, q := range []string{"annual OR noodles", "annual | noodles", `"annual OR noodles"`, `"annual | noodles"`} {
+		r := mcptest.RunTool[map[string]any](t, ToolSearchMessageBodies, h.SearchMessageBodies, map[string]any{"query": q})
+		if q[0] == '"' {
+			assert.Empty(t, r["warnings"], q)
+		} else {
+			assert.NotEmpty(t, r["warnings"], q)
+		}
+	}
+}

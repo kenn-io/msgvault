@@ -6,8 +6,10 @@ import (
 )
 
 // SearchMetadataResponse is the output schema for search_metadata.
-type SearchMetadataResponse struct {
-	paginatedResponse[query.MessageSummary]
+type SearchMetadataResponse = MetadataPage[query.MessageSummary]
+
+type MetadataPage[T any] struct {
+	paginatedResponse[T]
 
 	IndexState string   `json:"index_state,omitempty"`
 	Warnings   []string `json:"warnings,omitempty"`

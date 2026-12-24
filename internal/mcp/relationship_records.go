@@ -33,7 +33,7 @@ func relationshipListChunks[T any]() *chunkedOperation {
 			err := json.Unmarshal(s.Data, &list)
 			return RelationshipList[T]{List: &list}, err
 		},
-		chunk: func(_ *download.Snapshot, c byteChunk) any {
+		chunk: func(_ *download.Snapshot, c download.Chunk) any {
 			return RelationshipList[T]{PersonRecordChunk: personRecordChunk(c)}
 		},
 	}

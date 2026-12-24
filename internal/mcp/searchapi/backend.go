@@ -54,6 +54,7 @@ type HybridSearcher interface {
 }
 
 type HybridSearchRequest struct {
+	SourceID       *int64
 	Query          string
 	Mode           string
 	Account        string
@@ -112,6 +113,7 @@ type SimilarSearcher interface {
 }
 
 type SimilarSearchRequest struct {
+	SourceID      *int64
 	AccountScopes []search.AccountScope
 	MessageID     int64
 	Limit         int
