@@ -118,6 +118,7 @@ type StageDeletionResponse struct {
 
 // DeletionManifestSummary is one row of GET /api/v1/deletions.
 type DeletionManifestSummary struct {
+	Succeeded    *int      `json:"succeeded,omitempty"`
 	ID           string    `json:"id"`
 	Status       string    `json:"status"`
 	CreatedAt    time.Time `json:"created_at"`
@@ -565,7 +566,7 @@ func (s *Server) handleListDeletions(w http.ResponseWriter, r *http.Request) {
 	}
 	summaries := make([]DeletionManifestSummary, 0, len(manifests))
 	for _, m := range manifests {
-		summaries = append(summaries, DeletionManifestSummary{
+		summary := DeletionManifestSummary{
 			ID:           m.ID,
 			Status:       string(m.Status),
 			CreatedAt:    m.CreatedAt,
@@ -573,7 +574,11 @@ func (s *Server) handleListDeletions(w http.ResponseWriter, r *http.Request) {
 			Description:  m.Description,
 			Account:      m.Filters.Account,
 			MessageCount: len(m.GmailIDs),
-		})
+		}
+		if m.Status == deletion.StatusFailed && m.Execution != nil {
+			summary.Succeeded = &m.Execution.Succeeded
+		}
+		summaries = append(summaries, summary)
 	}
 	sort.SliceStable(summaries, func(i, j int) bool {
 		return summaries[i].CreatedAt.After(summaries[j].CreatedAt)
@@ -631,7 +636,7 @@ func (s *Server) handleCancelDeletion(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to load deletion manifest")
 		return
 	}
-	if status != deletion.StatusPending && status != deletion.StatusInProgress {
+	if status != deletion.StatusPending && status != deletion.StatusInProgress && status != deletion.StatusFailed {
 		writeError(w, http.StatusConflict, "not_cancellable",
 			fmt.Sprintf("deletion manifest %q has status %q and cannot be cancelled", id, status))
 		return
