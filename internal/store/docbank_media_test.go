@@ -598,16 +598,6 @@ func TestBeeperMediaUnchangedReconciliationDoesNotWrite(t *testing.T) {
 	}
 }
 
-func TestBeeperMediaReactionKeepsLiveMapping(t *testing.T) {
-	f := newBeeperMediaFixture(t)
-	first := addBeeperAudio(t, f.Store, f.Source.ID, f.ConvID, "m1", strings.Repeat("d", 64))
-	retainAudio(t, f.Store, first.mapping("live", "r1", ""), "occurrence-1")
-	// A reaction-only update does not withdraw an unchanged audio occurrence.
-	require.NoError(t, f.Store.UpsertMessageRawWithFormat(first.messageID,
-		[]byte(`{"id":"m1","reactions":[{"reactionKey":"👍"}],"attachments":[{"id":"mxc://audio/m1"}]}`), "beeper_json"))
-	assert.Equal(t, []string{"m1=occurrence-1"}, liveMessageIDs(t, f.Store))
-}
-
 func TestBeeperMediaLiveMappings(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
@@ -638,6 +628,11 @@ func TestBeeperMediaLiveMappings(t *testing.T) {
 	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE attachments SET content_hash = ? WHERE id = ?`),
 		strings.Repeat("e", 64), second.attachmentID)
 	require.NoError(err)
+	assert.Equal([]string{"m1=occurrence-1"}, liveMessageIDs(t, f.Store))
+
+	// A reaction-only update does not withdraw an unchanged audio occurrence.
+	require.NoError(f.Store.UpsertMessageRawWithFormat(first.messageID,
+		[]byte(`{"id":"m1","reactions":[{"reactionKey":"👍"}],"attachments":[{"id":"mxc://audio/m1"}]}`), "beeper_json"))
 	assert.Equal([]string{"m1=occurrence-1"}, liveMessageIDs(t, f.Store))
 
 	// Hard deletion removes the last live occurrence.

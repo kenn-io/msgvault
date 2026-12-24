@@ -555,7 +555,7 @@ func getMessageByQueryShared(ctx context.Context, db store.SQLReader, rebind reb
 		&deletedAt,
 		&metadata, &originalDate, &msg.ReplyToMessageID,
 	)
-	if errors.Is(err, sql.ErrNoRows) {
+	if err == sql.ErrNoRows {
 		return nil, nil //nolint:nilnil // Engine.GetMessage/GetMessageBySourceID use (nil, nil) for not-found; callers chain fallback lookups on the nil result
 	}
 	if err != nil {
@@ -609,7 +609,7 @@ func getMessageByQueryShared(ctx context.Context, db store.SQLReader, rebind reb
 		if bodyHTML.Valid {
 			msg.BodyHTML = bodyHTML.String
 		}
-	} else if !errors.Is(err, sql.ErrNoRows) {
+	} else if err != sql.ErrNoRows {
 		return nil, fmt.Errorf("get message body: %w", err)
 	}
 

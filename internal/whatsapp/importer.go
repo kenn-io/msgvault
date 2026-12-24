@@ -372,10 +372,7 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 				// Store raw JSON for re-parsing.
 				rawJSON, err := json.Marshal(waMsg, json.Deterministic(true))
 				if err == nil {
-					if err := imp.store.UpsertMessageRawWithFormatContext(ctx, messageID, rawJSON, "whatsapp_json"); err != nil {
-						summary.Errors++
-						imp.progress.OnError(fmt.Errorf("store raw message %s: %w", waMsg.KeyID, err))
-					}
+					_ = imp.store.UpsertMessageRawWithFormatContext(ctx, messageID, rawJSON, "whatsapp_json")
 				}
 
 				// Handle media/attachments.

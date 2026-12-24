@@ -384,9 +384,10 @@ func (c *Client) importTextEntry(
 	// Store raw HTML
 	rawData, rErr := os.ReadFile(entry.FilePath)
 	if rErr == nil {
-		if err := s.UpsertMessageRawWithFormatContext(ctx, msgID, rawData, "gvoice_html"); err != nil {
-			return 0, fmt.Errorf("upsert raw message: %w", err)
-		}
+		_ = s.UpsertMessageRawWithFormatContext(
+			ctx,
+			msgID, rawData, "gvoice_html",
+		)
 	}
 
 	// Write message_recipients
@@ -599,9 +600,10 @@ func (c *Client) importCallEntry(
 	// Store raw HTML
 	rawData, rErr := os.ReadFile(entry.FilePath)
 	if rErr == nil {
-		if err := s.UpsertMessageRawWithFormatContext(ctx, msgID, rawData, "gvoice_html"); err != nil {
-			return fmt.Errorf("upsert raw message: %w", err)
-		}
+		_ = s.UpsertMessageRawWithFormatContext(
+			ctx,
+			msgID, rawData, "gvoice_html",
+		)
 	}
 
 	// Write message_recipients

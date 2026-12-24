@@ -1334,10 +1334,16 @@ func (e *Engine) groupsPreservingHistory(ctx context.Context, groups []Duplicate
 	preserved := make([]DuplicateGroup, 0, len(groups))
 	for _, group := range groups {
 		duplicates := make([]int64, 0, len(group.Messages)-1)
+		hasHistory := false
 		for i, message := range group.Messages {
 			if i != group.Survivor {
 				duplicates = append(duplicates, message.ID)
+				hasHistory = hasHistory || message.ArchiveOnly
 			}
+		}
+		if !hasHistory {
+			preserved = append(preserved, group)
+			continue
 		}
 		keep, err := e.store.DuplicateMergePreservesHistoryContext(ctx, group.Messages[group.Survivor].ID, duplicates)
 		if err != nil {

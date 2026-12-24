@@ -38,7 +38,7 @@ func NewTestStore(t *testing.T) *store.Store {
 	return NewSQLiteTestStore(t)
 }
 
-// ReorderRawRow simulates a CSV row saved before importers sorted JSON keys.
+// ReorderRawRow changes the JSON key order without changing any CSV fields.
 func ReorderRawRow(t *testing.T, st *store.Store) {
 	t.Helper()
 	ctx := t.Context()
