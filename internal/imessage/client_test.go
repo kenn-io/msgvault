@@ -1561,3 +1561,18 @@ func TestImportRetractionKeepsLaterEdits(t *testing.T) {
 	require.NoError(t, st.DB().QueryRowContext(ctx, "SELECT COUNT(*) FROM message_raw_history").Scan(&count))
 	require.Equal(t, 2, count)
 }
+
+func TestImportRetractionSwitchesParts(t *testing.T) {
+	ctx := t.Context()
+	db, st, run := revisionFixture(t)
+	addRevisionColumns(t, db)
+	parts := originalParts{"0": {"lo": 0, "le": 3}, "1": {"lo": 3, "le": 6}}
+	for _, part := range []int{0, 1} {
+		_, err := db.ExecContext(ctx, "UPDATE message SET text = 'oldmarker', message_summary_info = ?", revisionBlob(t, parts, nil, part))
+		require.NoError(t, err)
+		run()
+	}
+	var count int
+	require.NoError(t, st.DB().QueryRowContext(ctx, "SELECT COUNT(*) FROM message_raw_history").Scan(&count))
+	require.Zero(t, count)
+}

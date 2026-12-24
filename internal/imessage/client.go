@@ -866,7 +866,12 @@ func (rev revisions) hasNewRetraction(raw []byte) bool {
 		return true
 	}
 	before := parseRevisions(stored.SummaryInfo)
-	return len(rev.retracted) > len(before.retracted)
+	for part := range rev.retracted {
+		if !before.retracted[part] {
+			return true
+		}
+	}
+	return false
 }
 
 // marshalMessageRaw serializes the source message for comparison and storage.
