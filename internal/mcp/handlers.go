@@ -2269,7 +2269,7 @@ func (h *handlers) exportAttachment(ctx context.Context, req toolRequest) (*tool
 	}
 
 	// Sanitize and deduplicate filename.
-	filename := export.SanitizeFilename(filepath.Base(att.Filename))
+	filename := export.AttachmentFilename(att.Filename)
 	if filename == "" || filename == "." {
 		filename = att.ContentHash
 	}

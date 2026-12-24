@@ -174,6 +174,10 @@ type resolvingVectorBackend struct {
 	activeGeneration func(context.Context) (vector.Generation, error)
 }
 
+func (b *resolvingVectorBackend) BuildingGeneration(context.Context) (*vector.Generation, error) {
+	return nil, nil //nolint:nilnil // "no building generation" is a valid result here
+}
+
 func (b *resolvingVectorBackend) ActiveGeneration(ctx context.Context) (vector.Generation, error) {
 	if b.activeGeneration != nil {
 		return b.activeGeneration(ctx)
@@ -358,13 +362,13 @@ func TestVectorStaleAdviceRefresh(t *testing.T) {
 		{"unset", nil, false, false},
 		{"edited again", func(context.Context) (string, error) { return "model-c", nil }, false, false},
 		{"read error", func(context.Context) (string, error) { return "", errors.New("read failed") }, false, true},
-		{"rebuilt", func(context.Context) (string, error) { return "model-b", nil }, true, false},
+		{"rebuilt", func(context.Context) (string, error) { return "model-b:4", nil }, true, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				assert := assert.New(t)
 				require := require.New(t)
-				backend := &resolvingVectorBackend{fingerprint: "model-old"}
+				backend := &filteredCoverageBackend{active: vector.Generation{ID: 1, Model: "model-old", Dimension: 4, Fingerprint: "model-old:4"}}
 				srv := NewServerWithOptions(testServerOptions(t, backend))
 				defer func() { require.NoError(srv.Shutdown(t.Context())) }()
 				var logs bytes.Buffer
@@ -372,7 +376,7 @@ func TestVectorStaleAdviceRefresh(t *testing.T) {
 				srv.MarkVectorIndexStale(t.Context(), vector.ErrIndexStale)
 				_, detail := srv.VectorStatus()
 				assert.Contains(detail, "--full-rebuild")
-				backend.fingerprint = "model-b"
+				backend.active = vector.Generation{ID: 2, Model: "model-b", Dimension: 4, Fingerprint: "model-b:4"}
 				checks := 0
 				if test.resolve != nil {
 					srv.SetVectorRestartFingerprint(func(ctx context.Context) (string, error) {
@@ -1136,4 +1140,28 @@ func TestExploreSnapshotFromIncompleteIndexCannotSelectDeletions(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestNewerActiveIndexAdvice(t *testing.T) {
+	backend := &resolvingVectorBackend{fingerprint: "model:4:p1-111111:c100:e99"}
+	srv := NewServerWithOptions(testServerOptions(t, backend))
+	defer func() { require.NoError(t, srv.Shutdown(t.Context())) }()
+	srv.SetVectorRestartFingerprint(func(context.Context) (string, error) { return "model:4", nil })
+	for range 2 {
+		advice := srv.MarkVectorIndexStale(t.Context(), vector.ErrIndexStale)
+		assert.Contains(t, advice, "update msgvault to use the current search index")
+		assert.NotContains(t, advice, "--full-rebuild")
+	}
+}
+
+func TestNewerBuildingIndexAdvice(t *testing.T) {
+	backend := &filteredCoverageBackend{
+		active:   vector.Generation{ID: 1, Model: "old", Dimension: 4, Fingerprint: "old:4"},
+		building: &vector.Generation{ID: 2, Fingerprint: "model:4:p1-111111:c100:e99"},
+	}
+	srv := NewServerWithOptions(testServerOptions(t, backend))
+	defer func() { require.NoError(t, srv.Shutdown(t.Context())) }()
+
+	advice := srv.MarkVectorIndexStale(t.Context(), vector.ErrIndexStale)
+	assert.Equal(t, vectorUpdateAdvice, advice)
 }

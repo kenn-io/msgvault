@@ -632,7 +632,7 @@ func TestGetTotalStatsWithSourceID(t *testing.T) {
 
 	allStats := env.MustGetTotalStats(StatsOptions{})
 	assert.Equal(int64(6), allStats.MessageCount, "total messages")
-	assert.Equal(int64(5), allStats.LabelCount, "total labels")
+	assert.Equal(int64(4), allStats.LabelCount, "INBOX counts once across both sources")
 	assert.Equal(int64(2), allStats.AccountCount, "total accounts")
 
 	sourceID := int64(1)
@@ -2691,7 +2691,7 @@ func TestFetchLabelsForMessageListChunksIDLookups(t *testing.T) {
 	env.AddMessageLabel(messages[0].ID, firstLabel)
 	env.AddMessageLabel(messages[last].ID, lastLabel)
 
-	require.NoError(t, fetchLabelsForMessageList(env.Ctx, env.DB, SQLiteQueryDialect{}.Rebind, "", messages))
+	require.NoError(t, fetchLabelsForMessageList(env.Ctx, env.DB, SQLiteQueryDialect{}.Rebind, messages))
 	assert.Contains(t, messages[0].Labels, "first chunk")
 	assert.Contains(t, messages[last].Labels, "last chunk")
 }

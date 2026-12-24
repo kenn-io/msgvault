@@ -2,12 +2,12 @@ import type { SearchCoverageValue } from '../search/modes';
 import type { ChipTone } from '@kenn-io/kit-ui';
 
 import type { EmbeddingStatus, OperationLaneStatus, Status } from '../api/generated/models';
-import { OPERATION_SETUP, operationStateChip, type OperationSetup } from '../operations/labels';
+import { BUILD_VISUAL_CONSENT, OPERATION_SETUP, operationStateChip, type OperationSetup } from '../operations/labels';
 
 /** What the one button on a row does. */
 export type OverviewAction =
   | OperationSetup
-  | { kind: 'start'; id: 'messages' | 'visual_build' | 'visual_resume' | 'carddav_sync'; label: string; consent?: string }
+  | { kind: 'start'; id: 'messages' | 'visual_build' | 'visual_resume' | 'carddav_sync'; label: string; consent?: string; resumable?: boolean }
   | { kind: 'sources' };
 
 export interface OverviewRow {
@@ -18,7 +18,6 @@ export interface OverviewRow {
   relatedStatus?: 'getVisualAttachmentStatus';
 }
 
-const BUILD_VISUAL_CONSENT = 'Sends attachments to your search provider.';
 const COVERAGE_CHIPS: Partial<Record<SearchCoverageValue['status'], OverviewRow['chip']>> = {
   incomplete: { tone: 'warning', text: 'Incomplete' },
   stale: { tone: 'warning', text: 'Stale' },
@@ -78,7 +77,7 @@ export function overviewRows(
     name: 'Search by meaning',
     chip: chip('message_embedding', messageProgress, coverage?.status === 'unavailable' && buildAvailable ? { tone: 'muted', text: 'Unbuilt' } : coverage && COVERAGE_CHIPS[coverage.status]),
     action: buildAvailable
-      ? { kind: 'start', id: 'messages', label: 'Build index' }
+      ? { kind: 'start', id: 'messages', label: 'Build index', resumable: coverage?.status === 'unavailable' }
       : on('message_embedding')
         ? undefined
         : setup('message_embedding'),
