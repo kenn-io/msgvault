@@ -112,6 +112,16 @@ func TestSearchTableShortSenderLeavesRoomForSubject(t *testing.T) {
 	assert.Contains(t, out.String(), strings.TrimSpace(subject))
 }
 
+func TestSearchTableLongSenderLeavesRoomForExcerpt(t *testing.T) {
+	previous := searchShowSnippet
+	searchShowSnippet = true
+	t.Cleanup(func() { searchShowSnippet = previous })
+	rows := []query.MessageSummary{{ID: 1, SentAt: time.Date(2026, 9, 27, 0, 0, 0, 0, time.UTC), FromEmail: "alexandra.longname@example.com", Subject: "Quarterly report", SizeEstimate: 1024, Snippet: "Here is the quarterly report draft for your review"}}
+	var out bytes.Buffer
+	require.NoError(t, writeSearchResultsTableWidth(&out, rows, 80))
+	assert.Contains(t, out.String(), "Here is the quarterly ...")
+}
+
 func TestSearchTableEastAsianWidthSetting(t *testing.T) {
 	// ANSI reads this setting at package initialization. A child of the real
 	// test binary exercises that startup boundary and the production renderer.
