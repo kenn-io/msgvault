@@ -728,8 +728,9 @@ an older server would widen results or actions for, such as a new filter. Review
 With each bump, add the marker path the test prints under `internal/api/testdata/api-version-contracts/`,
 with a one-line summary. Replace `<summary-sha256>` with `printf '%s' 'Your summary' | sha256sum | cut -d ' ' -f 1`.
 The suffix identifies the marker; the test does not check it against the summary.
-A marker records the API at the time of the bump, so leave it alone when the API later changes under
-the same version. Keep every base marker. If another change has taken your version on the base, take
+If the API changes again before the bump lands, rename the new marker to match the digest the test prints.
+Keep every base marker, even when the API changes under the same version.
+If another change has taken your version on the base, take
 the next one of the same kind, even if the test suggests the next minor, and move feature minimums
 introduced by your change.
 

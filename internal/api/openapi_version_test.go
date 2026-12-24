@@ -120,6 +120,7 @@ func checkAPIMarkerSummary(name string, content []byte) error {
 
 func checkAPIContract(version, digest string, markers, base []string) error {
 	current := "v" + version
+	currentOnBase := false
 	greatest := ""
 	contracts := make(map[string]map[string]bool)
 	candidates := make(map[string]bool)
@@ -135,6 +136,8 @@ func checkAPIContract(version, digest string, markers, base []string) error {
 					contracts[v] = make(map[string]bool)
 				}
 				contracts[v][hash] = true
+			} else if v == current {
+				currentOnBase = true
 			}
 			if semver.Compare(v, greatest) > 0 {
 				greatest = v
@@ -166,6 +169,8 @@ func checkAPIContract(version, digest string, markers, base []string) error {
 		return nextMinor("API schema version " + version + " is older than " + strings.TrimPrefix(greatest, "v"))
 	case c > 0:
 		return fmt.Errorf("record the API contract with a marker at %s", marker)
+	case !currentOnBase && !contracts[current][digest]:
+		return fmt.Errorf("API contract changed since the version bump; rename the API contract marker to %s", marker)
 	}
 	return nil
 }
@@ -199,6 +204,7 @@ func TestCheckAPIContract(t *testing.T) {
 		{"collision repaired", "5.2.0", b, "", []string{m("5.0.0", a), m("5.1.0", a), m("5.2.0", b)}, []string{m("5.0.0", a), m("5.1.0", a)}},
 		{"rollback", "5.0.0", a, "use 5.2.0", []string{m("5.0.0", a), m("5.1.0", b)}, []string{m("5.0.0", a), m("5.1.0", b)}},
 		{"changed base contract", "5.1.0", b, "", []string{m("5.0.0", a), m("5.1.0", a)}, []string{m("5.0.0", a), m("5.1.0", a)}},
+		{"stale new version marker", "5.1.0", b, "rename the API contract marker to testdata/api-version-contracts/5.1.0_" + b + "_<summary-sha256>", []string{m("5.0.0", a), m("5.1.0", a)}, []string{m("5.0.0", a)}},
 		{"superseded", "5.2.0", b, "remove the superseded", []string{m("5.1.0", a), m("5.1.0", b), m("5.2.0", b)}, []string{m("5.1.0", a)}},
 		{"unrecorded", "5.1.0", b, "marker at testdata/api-version-contracts/5.1.0_" + b + "_<summary-sha256>", []string{m("5.0.0", a)}, []string{m("5.0.0", a)}},
 		{"malformed", "5.0.0", a, "<version>_<sha256>", []string{"bad"}, nil},
