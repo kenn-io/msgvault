@@ -902,7 +902,15 @@ func TestSearchByDomains_SmallResultUsesRecipientIndexes(t *testing.T) {
 	fixture := &dbtest.TestDB{DB: db, T: t}
 	fixture.SeedStandardDataSet()
 	addDomainSearchFiller(t, fixture)
-	for domain, count := range map[string]int{"missing.example": 0, "example.com": 5} {
+	// One group email exceeds the lookup threshold if each recipient counts.
+	_, err := db.ExecContext(t.Context(), `
+		WITH RECURSIVE copies(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM copies WHERE n < 12)
+		INSERT INTO participants (email_address, domain)
+		SELECT 'person' || n || '@group.example', 'group.example' FROM copies;
+		INSERT INTO message_recipients (message_id, participant_id, recipient_type, email_address)
+		SELECT 1, id, 'to', email_address FROM participants WHERE domain = 'group.example'`)
+	require.NoError(t, err)
+	for domain, count := range map[string]int{"missing.example": 0, "example.com": 5, "group.example": 1} {
 		t.Run(domain, func(t *testing.T) {
 			dialect := &rebindRecordingDialect{Dialect: SQLiteQueryDialect{}}
 			engine := NewEngineWithDialect(db, dialect)

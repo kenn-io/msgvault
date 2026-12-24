@@ -2140,22 +2140,22 @@ func (e *SQLiteEngine) SearchByDomains(ctx context.Context, domains []string, af
 
 	conditions, args = e.appendIncomingScope(ctx, conditions, args)
 	if !pg {
-		// A lookup pays for every recipient row, even when several belong
-		// to one message. Prefer walking short date ranges and common domains.
-		const messagesPerRow, maxRows = 8, 500
+		// Prefer walking the date range when many messages match.
+		// Count each message once, even if several recipients match.
+		const messagesPerMatch, maxMatches = 8, 500
 		dateFilter := ""
 		if len(dates) > 0 {
 			dateFilter = " WHERE " + strings.Join(dates, " AND ")
 		}
 		var inRange int
 		if err := e.queryRowContext(ctx, `SELECT COUNT(*) FROM (SELECT 1 FROM messages m`+dateFilter+` LIMIT ?)`,
-			append(dateArgs, maxRows*messagesPerRow)...).Scan(&inRange); err != nil {
+			append(dateArgs, maxMatches*messagesPerMatch)...).Scan(&inRange); err != nil {
 			return DomainSearchResult{}, fmt.Errorf("count messages in date range: %w", err)
 		}
-		bound := inRange / messagesPerRow
+		bound := inRange / messagesPerMatch
 
 		// Match the walk's participant fallback for relays without a domain.
-		relayDomain := "LOWER(" + identityindex.SenderEnvelopeDomainExpr("mr_dom.email_address") + ")"
+		relayDomain := identityindex.SenderEnvelopeDomainExpr("mr_dom.email_address")
 		people := `FROM message_recipients mr_dom
 			WHERE (NOT mr_dom.is_relayed OR ` + relayDomain + ` IS NULL)
 			AND mr_dom.participant_id IN (
@@ -2163,12 +2163,14 @@ func (e *SQLiteEngine) SearchByDomains(ctx context.Context, domains []string, af
 		relays := `FROM message_recipients mr_dom
 			WHERE mr_dom.is_relayed AND ` + relayDomain + ` IN (` + list + `)`
 		// Only check participant visibility when fetching results.
-		var rows int
-		if err := e.queryRowContext(ctx, `SELECT COUNT(*) FROM (SELECT 1 `+people+`) UNION ALL SELECT 1 `+relays+` LIMIT ?)`,
-			slices.Concat(args[:len(domains)], []any{bound + 1})...).Scan(&rows); err != nil {
+		var matches int
+		if err := e.queryRowContext(ctx, `SELECT COUNT(*) FROM (SELECT DISTINCT message_id FROM (
+			SELECT mr_dom.message_id `+people+`)
+			UNION ALL SELECT mr_dom.message_id `+relays+`) LIMIT ?)`,
+			slices.Concat(args[:len(domains)], []any{bound + 1})...).Scan(&matches); err != nil {
 			return DomainSearchResult{}, fmt.Errorf("count domain matches: %w", err)
 		}
-		if rows <= bound {
+		if matches <= bound {
 			domainFilter = `m.id IN (SELECT mr_dom.message_id ` + people + `
 				AND ` + store.FullParticipantValueWhere("p.id", "'email'", "p.email_address") + `)
 				UNION ALL SELECT mr_dom.message_id ` + relays + `)`
