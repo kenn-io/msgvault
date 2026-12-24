@@ -617,3 +617,15 @@ func TestSyncKeepsARenamedCalendarSource(t *testing.T) {
 	requirements.NoError(err)
 	assert.Equal(t, "Work calendar", sources[0].DisplayName.String)
 }
+
+func TestClosureDates(t *testing.T) {
+	ts := newTestSync(t)
+	ts.state.extra = `,{"id":"closure","type":"singleInstance","subject":"Closure","isAllDay":true,
+ "start":{"dateTime":"2027-01-11T00:00:00","timeZone":"UTC"},
+ "end":{"dateTime":"2027-01-16T00:00:00","timeZone":"UTC"}}`
+	_, err := ts.run("me@example.com")
+	require.NoError(t, err)
+	var body string
+	require.NoError(t, ts.st.DB().QueryRowContext(t.Context(), "SELECT body_text FROM message_bodies WHERE message_id=(SELECT id FROM messages WHERE source_message_id='closure')").Scan(&body))
+	assert.Contains(t, body, "2027-01-11 to 2027-01-15 (all day)")
+}

@@ -649,7 +649,9 @@ func serializeBody(g calevent.GraphEvent, start sql.NullTime, zone string) strin
 	line(g.Subject)
 	if start.Valid {
 		if g.IsAllDay {
-			line("When: " + calevent.GraphAllDayDate(g.Start, g.OriginalStartTimeZone, zone) + " (all day)")
+			first, _ := time.Parse(time.DateOnly, calevent.GraphAllDayDate(g.Start, g.OriginalStartTimeZone, zone))
+			last, _ := time.Parse(time.DateOnly, calevent.GraphAllDayDate(g.End, g.OriginalStartTimeZone, zone))
+			line(calevent.WhenLine(first, last, true))
 		} else if end, err := calevent.GraphDateTime(g.End); err == nil {
 			// Show the clock of the event's zone, as the Google body does.
 			// Only a missing or unknown zone falls back to the mailbox's.
@@ -659,7 +661,7 @@ func serializeBody(g calevent.GraphEvent, start sql.NullTime, zone string) strin
 					loc = time.UTC
 				}
 			}
-			line("When: " + start.Time.In(loc).Format("2006-01-02 15:04") + " - " + end.In(loc).Format("2006-01-02 15:04"))
+			line(calevent.WhenLine(start.Time.In(loc), end.In(loc), false))
 		}
 	}
 	if g.Location.DisplayName != "" {

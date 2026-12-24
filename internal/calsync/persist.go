@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/msgvault/internal/calevent"
 	"go.kenn.io/msgvault/internal/gcal"
 	"go.kenn.io/msgvault/internal/gcal/gcalmodel"
 	"go.kenn.io/msgvault/internal/store"
@@ -361,19 +362,11 @@ func whenLine(ev gcal.Event) string {
 	if !ok {
 		return ""
 	}
-	if ev.Start.IsAllDay() {
-		// All-day end dates are exclusive; show the last included day.
-		if end, ok := ev.End.Instant(); ok && ev.End.IsAllDay() {
-			if last := end.AddDate(0, 0, -1); last.After(start) {
-				return "When: " + start.Format("2006-01-02") + " to " + last.Format("2006-01-02") + " (all day)"
-			}
-		}
-		return "When: " + start.Format("2006-01-02") + " (all day)"
+	end, _ := ev.End.Instant()
+	if ev.Start.IsAllDay() && !ev.End.IsAllDay() {
+		end = time.Time{}
 	}
-	if end, ok := ev.End.Instant(); ok {
-		return "When: " + start.Format("2006-01-02 15:04") + " - " + end.Format("2006-01-02 15:04")
-	}
-	return "When: " + start.Format("2006-01-02 15:04")
+	return calevent.WhenLine(start, end, ev.Start.IsAllDay())
 }
 
 // Snippet returns a trimmed calendar-event preview of at most 200 bytes without splitting valid UTF-8.
