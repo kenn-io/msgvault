@@ -88,9 +88,6 @@ func discoverTools(definitions []toolDefinition, query string, limit int) (*tool
 		command := &cobra.Command{Use: definition.name, Aliases: calendarSearchTerms[definition.name], Short: definition.description, Run: func(*cobra.Command, []string) {}}
 		if booking {
 			command.Aliases = append(command.Aliases, bookingSearchTerms[definition.name]...)
-			if definition.name == "calendar_create" && bookEventQuery.MatchString(query) {
-				command.Aliases = append(command.Aliases, "book")
-			}
 		}
 		keywords := append([]string{definition.name}, command.Aliases...)
 		for name, input := range definition.inputSchema.Properties {
