@@ -115,6 +115,47 @@ func TestChatDeliveryAdmission(t *testing.T) {
 	}
 }
 
+func TestChatArchivedAfterApprovalNeedsNewApproval(t *testing.T) {
+	f := storetest.New(t)
+	person, peer := messagingPerson(t, f.Store, "chat-later")
+	setTime := func(query string, id any, ago time.Duration) {
+		t.Helper()
+		_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(query), time.Now().Add(-ago).UTC().Truncate(time.Second), id)
+		require.NoError(t, err)
+	}
+	const chatTime = `UPDATE conversations SET created_at=? WHERE id=?`
+	const approvalTime = `UPDATE delivery_policy_audit SET created_at=? WHERE person_uid=?`
+	chat := func(id string, ago time.Duration) int64 {
+		t.Helper()
+		sourceID, conversationID := messagingConversation(t, f.Store, "account", id, "direct_chat", peer)
+		setTime(chatTime, conversationID, ago)
+		return sourceID
+	}
+	send := func(sourceID int64, chat string) string {
+		t.Helper()
+		states, err := f.Store.WithChatDeliveryAdmissionContext(t.Context(), sourceID, chat, func(context.Context) error { return nil })
+		if err == nil {
+			return "sent"
+		}
+		admission, ok := errors.AsType[*store.DeliveryAdmissionError](err)
+		require.True(t, ok, "error: %v", err)
+		require.Len(t, states, 1)
+		assert.Equal(t, store.DeliveryDraftOnly, states[0].EffectivePolicy)
+		assert.Equal(t, admission.Reason, states[0].Reason)
+		return admission.Reason
+	}
+	sourceID := chat("!known:example.test", 3*time.Hour)
+	setPersonDeliveryDefault(t, f.Store, person, store.DeliverySendAllowed)
+	setDeliveryRule(t, f.Store, store.DeliveryPolicyQuery{SourceID: sourceID}, store.DeliverySendAllowed)
+	setTime(approvalTime, person.VCardUID, 2*time.Hour)
+	chat("!later:example.test", time.Hour)
+	assert.Equal(t, "sent", send(sourceID, "!known:example.test"))
+	assert.Equal(t, "approval_predates_chat", send(sourceID, "!later:example.test"))
+
+	setPersonDeliveryDefault(t, f.Store, person, store.DeliverySendAllowed)
+	assert.Equal(t, "sent", send(sourceID, "!later:example.test"), "approving the person again includes the chat")
+}
+
 func TestChatDeliveryAdmissionReportsUncertainAttempt(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
 	f := storetest.New(t)

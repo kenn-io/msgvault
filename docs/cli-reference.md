@@ -640,6 +640,8 @@ these checks, in order, and the first failure stops it:
    [delivery policy](#person-delivery-policies) must allow that person or,
    if they have no rule, the account. Account `off` always blocks sending.
    A failed route or policy check returns `draft_required` before contacting Beeper.
+   If the chat was archived after you approved the person, the reason is
+   `approval_predates_chat`. Review the chat and approve the person again.
 6. Beeper still reports a direct chat for the same account, and the archived
    `--reply-to` message is unchanged. A chat that has become a group since the
    last sync returns `draft_required` with reason `chat_not_direct`.
@@ -7116,6 +7118,11 @@ and derived-data revisions, and invalidates embeddings for rebuilding. Provider 
 original source rather than transferring resume state, destination re-anchor
 markers stay unchanged, and the retired source can no longer sync or accept
 imports.
+
+A merge ends every [agent token](#agent-token) that would gain messages from it,
+such as a token for the destination that does not also cover the original source.
+The dry run and the report list the labels of these tokens. Issue a new token if
+the agent may read the merged messages.
 
 Retrying a committed merge into the same destination returns the saved report,
 while retrying into a different destination fails. A later Beeper history

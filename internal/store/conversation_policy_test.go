@@ -288,8 +288,9 @@ func TestConversationPolicySubsetPromotesFutureActivityWhenCurrent(t *testing.T)
 }
 
 // A configured override names a room by its source. After a source merge moves
-// the room, the override no longer matches and the room must not stay Cold.
-func TestConversationPolicySourceMergeDropsStaleConfiguredOverride(t *testing.T) {
+// the room, the override no longer matches. The merge saves the choice with the
+// room, so that its text stays excluded until the user resets it.
+func TestConversationPolicySourceMergeSavesConfiguredOverride(t *testing.T) {
 	assertions, requirements := assert.New(t), require.New(t)
 	st := testutil.NewTestStore(t)
 	ctx := t.Context()
@@ -313,7 +314,13 @@ func TestConversationPolicySourceMergeDropsStaleConfiguredOverride(t *testing.T)
 	requirements.Equal(string(conversationpolicy.Cold), tier())
 	_, err = st.MergeSourcesContext(ctx, store.MergeSourcesRequest{FromSourceID: from.ID, IntoSourceID: into.ID})
 	requirements.NoError(err)
-	assertions.NotEqual(string(conversationpolicy.Cold), tier(), "the moved room no longer matches its configured override")
+	assertions.Equal(string(conversationpolicy.Cold), tier())
+	rows, err := st.ListConversationPolicies(ctx)
+	requirements.NoError(err)
+	requirements.Len(rows, 1)
+	assertions.Equal(conversationpolicy.Cold, rows[0].Override, "the user can see the choice")
+	requirements.NoError(st.SetConversationPolicyOverride(ctx, into.ID, rows[0].ProviderID, ""))
+	assertions.NotEqual(string(conversationpolicy.Cold), tier(), "and reset it")
 }
 
 // A chat room without its classification is excluded, and queue

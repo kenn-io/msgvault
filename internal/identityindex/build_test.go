@@ -1168,6 +1168,51 @@ func TestBuildDomainMembersDistinctRows(t *testing.T) {
 	}, got)
 }
 
+func TestLargeConversationsStoreEachDomainOnce(t *testing.T) {
+	previous := maxExpandedDomainRows
+	t.Cleanup(func() { maxExpandedDomainRows = previous })
+	root, db := writeRelationshipBaseFixture(t, false)
+	// Three messages of one thread, and one member that wrote none of them.
+	old := moveRelationshipDatasetAside(t, root, "messages")
+	writeRelationshipParquet(t, db, root, "messages", `SELECT * REPLACE (i AS id, 'thread-' || i AS source_message_id)
+		FROM (SELECT * FROM read_parquet('`+quoteSQLString(relationshipParquetGlob(old, "messages"))+`') WHERE id = 100) CROSS JOIN range(101, 104) t(i)`)
+	messageIDs := func(query string, args ...any) (ids []int64) {
+		rows, err := db.QueryContext(t.Context(), query, args...)
+		require.NoError(t, err)
+		defer func() { require.NoError(t, rows.Close()) }()
+		for rows.Next() {
+			var id int64
+			require.NoError(t, rows.Scan(&id))
+			ids = append(ids, id)
+		}
+		require.NoError(t, rows.Err())
+		return ids
+	}
+	build := func(limit int) (rows int, selected map[string][]int64) {
+		maxExpandedDomainRows = limit
+		output := t.TempDir()
+		_, err := Build(t.Context(), db, BuildOptions{Mode: ModeFull, StagedBaseRoot: root, OutputRoot: output})
+		require.NoError(t, err)
+		members := "read_parquet('" + quoteSQLString(relationshipParquetGlob(output, DatasetDomainMembers)) + "')"
+		messages := "read_parquet('" + quoteSQLString(relationshipParquetGlob(root, "messages")) + "', hive_partitioning = true)"
+		require.NoError(t, db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM "+members).Scan(&rows))
+		selected = make(map[string][]int64)
+		for _, domain := range []string{"community.test", "example.com", "example.net", "missing.test"} {
+			for _, query := range []DomainQuery{DomainFilter, DomainOverview} {
+				selected[fmt.Sprintf("%s %d", domain, query)] = messageIDs("SELECT DISTINCT id FROM ("+DomainMessagesSQL(query, members, messages, "?")+") ORDER BY id", domain, domain)
+			}
+		}
+		return rows, selected
+	}
+	expandedRows, expanded := build(1000)
+	compactRows, compact := build(0)
+	assert.Equal(t, expanded, compact)
+	assert.Equal(t, []int64{101, 102, 103}, compact["community.test 0"])
+	assert.Equal(t, []int64{101, 102, 103}, compact["community.test 1"])
+	assert.Empty(t, compact["missing.test 0"])
+	assert.Less(t, compactRows, expandedRows)
+}
+
 func TestBuildAppendRepairDatasetsMatchFullBuild(t *testing.T) {
 	committedRoot, db := writeRelationshipBaseFixture(t, false)
 	_, err := Build(t.Context(), db, BuildOptions{Mode: ModeFull, StagedBaseRoot: committedRoot, OutputRoot: committedRoot})

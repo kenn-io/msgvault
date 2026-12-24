@@ -181,8 +181,17 @@ func (s *Store) MergeSourcesContext(ctx context.Context, req MergeSourcesRequest
 		if err != nil {
 			return err
 		}
+		overrides, err := s.conversationOverridesTx(ctx, tx, policyState.sourceRooms)
+		if err != nil {
+			return fmt.Errorf("read conversation overrides: %w", err)
+		}
 		if err := s.applySourceMergePlan(ctx, tx, req.FromSourceID, req.IntoSourceID, plan); err != nil {
 			return fmt.Errorf("transfer source archive: %w", err)
+		}
+		for _, conversation := range plan.conversations {
+			if err := s.carryConversationOverrideTx(ctx, tx, overrides, conversation.id, conversation.destination); err != nil {
+				return err
+			}
 		}
 		if result.MessagesMoved > 0 {
 			// Moved IDs can precede a partial repair cursor or a completed pass.
