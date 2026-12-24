@@ -458,16 +458,10 @@ type Model struct {
 	accountCatalogRetries int
 
 	// Content filters
-	filters struct {
-		attachmentsOnly       bool // show only messages with attachments
-		hideDeletedFromSource bool // exclude messages deleted from source
-	}
+	filters contentFilters
 
 	// Pagination config
 	pageSize int // Rows visible per page
-
-	// Selection state
-	selection selectionState
 
 	// Modal state
 	modal            modalType
@@ -529,16 +523,6 @@ type Model struct {
 	searchHistory        []string
 	searchHistoryIndex   int
 	searchHistoryDraft   string
-
-	// Pre-search snapshot: cached message list state before search began,
-	// so Esc can restore instantly without re-querying.
-	preSearchMessages     []query.MessageSummary
-	preSearchCursor       int
-	preSearchScrollOffset int
-	preSearchContextStats *query.TotalStats
-	// preSearchSnapshotInvalid marks that the saved list belongs to a
-	// previous filter scope. Clearing search must reload the current scope.
-	preSearchSnapshotInvalid bool
 
 	// transitionBuffer holds the last rendered view during level transitions.
 	// When non-empty, View() returns this string instead of rendering fresh content.
@@ -634,6 +618,11 @@ func New(engine query.Engine, opts Options) Model {
 		sortDirection:      query.SortDesc,
 		msgSortField:       query.MessageSortByDate,
 		msgSortDirection:   query.SortDesc,
+		selection: selectionState{
+			aggregateKeys:     make(map[string]bool),
+			aggregateViewType: query.ViewSenders, // Match initial viewType
+			messageIDs:        make(map[int64]bool),
+		},
 		meetingState: meetingState{
 			searchInput:       meetingInput,
 			detailSearchInput: meetingDetailInput,
@@ -648,13 +637,8 @@ func New(engine query.Engine, opts Options) Model {
 		spinnerActive: true,
 		styles:        newStyles(false),
 		markdownCache: newMarkdownCache(false, noColorRequested()),
-		selection: selectionState{
-			aggregateKeys:     make(map[string]bool),
-			aggregateViewType: query.ViewSenders, // Match initial viewType
-			messageIDs:        make(map[int64]bool),
-		},
-		searchInput: ti,
-		searchMode:  searchModeFast,
+		searchInput:   ti,
+		searchMode:    searchModeFast,
 	}
 }
 
@@ -749,6 +733,23 @@ type AnalyticsNoticeMsg struct {
 	Notice string
 }
 
+// contentFilters are the Filter checkboxes.
+type contentFilters struct {
+	attachmentsOnly       bool // show only messages with attachments
+	hideDeletedFromSource bool // exclude messages deleted from source
+}
+
+// drillStats counts the messages a drill filter matches, for the header. It
+// returns nil when they can't be counted.
+func (m Model) drillStats(ctx context.Context, filter query.MessageFilter) *query.TotalStats {
+	stats, err := m.engine.GetTotalStats(ctx, query.StatsOptions{Filter: &filter})
+	if err != nil {
+		slog.Warn("tui drill stats failed", "scope", m.scopeLabelForLog(), "error", err.Error())
+		return nil
+	}
+	return stats
+}
+
 // loadData fetches aggregate data based on current view settings.
 func (m Model) loadData() tea.Cmd {
 	requestID := m.aggregateRequestID
@@ -807,7 +808,12 @@ func (m Model) loadData() tea.Cmd {
 			// When search is active, compute distinct message stats separately.
 			// Summing row.Count across groups overcounts for 1:N views (Recipients, Labels)
 			// where a message appears in multiple groups.
+			// A sub-group without a row's count, such as after a filter change,
+			// counts its messages here too.
 			var filteredStats *query.TotalStats
+			if err == nil && opts.SearchQuery == "" && m.level == levelDrillDown && m.contextStats == nil {
+				filteredStats = m.drillStats(ctx, aggregateFilter)
+			}
 			if err == nil && opts.SearchQuery != "" {
 				scopedQuery, noMatches := emailScopedSearchQuery(opts.SearchQuery)
 				if noMatches {
@@ -936,6 +942,7 @@ func (m Model) loadCollectionScopes() tea.Cmd {
 // messagesLoadedMsg is sent when message list is loaded.
 type messagesLoadedMsg struct {
 	messages               []query.MessageSummary
+	stats                  *query.TotalStats // Drill filter's count, when the list had none
 	err                    error
 	requestID              uint64 // To detect stale responses
 	append                 bool   // True when appending paginated results to existing list
@@ -1272,8 +1279,14 @@ func (m Model) loadMessagesWithOffset(offset int, appendMode bool) tea.Cmd {
 					"duration_ms", time.Since(start).Milliseconds(),
 				)
 			}
+			var stats *query.TotalStats
+			if err == nil && !appendMode && searchTerm == "" && m.contextStats == nil &&
+				m.level == levelMessageList && m.hasDrillFilter() {
+				stats = m.drillStats(context.Background(), m.buildMessageFilter())
+			}
 			return messagesLoadedMsg{
 				retry:    retryIfFailed(err, load),
+				stats:    stats,
 				messages: messages, err: err, requestID: requestID, append: appendMode,
 				presentationGeneration: presentationGeneration,
 			}
@@ -1303,12 +1316,13 @@ func (m Model) hasDrillFilter() bool {
 		m.drillFilter.HasEmptyTargets()
 }
 
-// drillFilterKey returns the key value from the drillFilter based on drillViewType.
-func (m Model) drillFilterKey() string {
-	if m.drillFilter.MatchesEmpty(m.drillViewType) {
+// drillFilterKey returns the value view filters the list by, "(empty)" for the
+// empty group, or "" when view is not filtering it.
+func (m Model) drillFilterKey(view query.ViewType) string {
+	if m.drillFilter.MatchesEmpty(view) {
 		return "(empty)"
 	}
-	switch m.drillViewType {
+	switch view {
 	case query.ViewSenders:
 		return m.drillFilter.Sender
 	case query.ViewSenderNames:
@@ -1676,6 +1690,8 @@ func (m Model) handleTextConversationsLoaded(msg textConversationsLoadedMsg) (te
 	if msg.requestID != m.textRequestID {
 		return m, nil
 	}
+	loadedMore := m.textState.conversationsLoadingMore
+	m.textState.conversationsLoadingMore = false
 	active := m.finishModePresentation(modeTexts, msg.presentationGeneration)
 	if !active {
 		return m, nil
@@ -1684,7 +1700,12 @@ func (m Model) handleTextConversationsLoaded(msg textConversationsLoadedMsg) (te
 		m.showLoadError(msg.err, msg.retry, nil)
 		return m, nil
 	}
-	m.textState.conversations = msg.conversations
+	m.textState.conversationsComplete = msg.complete
+	if loadedMore {
+		m.textState.replaceConversationsKeepingSelection(msg.conversations)
+	} else {
+		m.textState.conversations = msg.conversations
+	}
 	m.textState.stats = msg.stats
 	// Clamp cursor/scrollOffset to new data bounds to prevent
 	// out-of-range panics after account change or filter.
@@ -1846,7 +1867,9 @@ func (m Model) handleDataLoaded(msg dataLoadedMsg) (tea.Model, tea.Cmd) {
 	}
 	m.rows = msg.rows
 	// Only reset position on fresh loads, not when restoring from breadcrumb
-	if !m.restorePosition {
+	if m.restorePosition {
+		m.clampCursor(len(m.rows))
+	} else {
 		m.cursor = 0
 		m.scrollOffset = 0
 	}
@@ -1855,7 +1878,7 @@ func (m Model) handleDataLoaded(msg dataLoadedMsg) (tea.Model, tea.Cmd) {
 	// When search filter is active, use distinct message stats from the
 	// filtered stats query. This avoids inflated totals from 1:N views
 	// (Recipients, Labels) where summing row.Count overcounts.
-	if m.searchQuery != "" && msg.filteredStats != nil {
+	if msg.filteredStats != nil {
 		m.contextStats = msg.filteredStats
 	} else if m.searchQuery != "" {
 		// Fallback if stats query failed: sum row counts
@@ -2032,9 +2055,14 @@ func (m Model) handleMessagesLoaded(msg messagesLoadedMsg) (tea.Model, tea.Cmd) 
 			}
 		} else {
 			m.messages = msg.messages
+			if msg.stats != nil && m.level == levelMessageList {
+				m.contextStats = msg.stats
+			}
 			m.msgListComplete = false // Reset on fresh load
 			// Only reset position on fresh loads, not when restoring from breadcrumb
-			if !m.restorePosition {
+			if m.restorePosition {
+				m.clampCursor(len(m.messages))
+			} else {
 				m.cursor = 0
 				m.scrollOffset = 0
 			}
@@ -2290,12 +2318,14 @@ func (m Model) handleSearchDebounce(msg searchDebounceMsg) (tea.Model, tea.Cmd) 
 		m.invalidateInlineSearchRequests()
 		if msg.query == "" {
 			// Empty query: reload unfiltered messages
+			m.clearAllSelections()
 			return m, tea.Batch(spinCmd, m.loadMessages())
 		}
 		m.prepareSearchReplacement()
 		return m, tea.Batch(spinCmd, m.loadSearch(msg.query))
 	}
 	// Aggregate views: reload aggregates with search filter
+	m.clearAllSelections()
 	m.aggregateRequestID++
 	return m, tea.Batch(spinCmd, m.loadData())
 }
@@ -2445,18 +2475,15 @@ func (m Model) reflowMeetingReader(reader meetingState) meetingState {
 	return m.meetingState
 }
 
-// findDetailMatches finds all lines matching the detail search query.
+// findDetailMatches records the screen line where each occurrence of the detail
+// search query starts.
 func (m *Model) findDetailMatches() {
 	m.detailSearchMatches = nil
 	if m.detailSearchQuery == "" || m.messageDetail == nil {
 		return
 	}
-	lines := m.buildDetailLines()
-	query := strings.ToLower(m.detailSearchQuery)
-	for i, line := range lines {
-		if strings.Contains(strings.ToLower(line), query) {
-			m.detailSearchMatches = append(m.detailSearchMatches, i)
-		}
+	for _, spans := range m.detailFindMatches(m.detailSearchQuery) {
+		m.detailSearchMatches = append(m.detailSearchMatches, spans[0].line)
 	}
 }
 

@@ -472,3 +472,33 @@ func TestDaemonCLIArgsFromCobraForwardsLoggingButSkipsOtherRootPersistentFlags(t
 
 	require.NoError(root.Execute(), "execute")
 }
+
+func TestLocalFileImportsRejectConfiguredRemote(t *testing.T) {
+	t.Setenv(daemonCLISubprocessEnv, "")
+	server, requests := newDaemonCLIRunnerTestServer(t, nil)
+	ctx := configureRemoteDaemonForTest(t, server.URL)
+	sms := newImportSynctechSMSCmd()
+	require.NoError(t, sms.Flags().Set("owner-phone", "+12025550123"))
+
+	for _, tc := range []struct {
+		cmd  *cobra.Command
+		args []string
+	}{
+		{importMboxCmd, []string{"alice@example.com", "export.mbox"}},
+		{importPstCmd, []string{"alice@example.com", "export.pst"}},
+		{importEmlxCmd, []string{"Mail"}},
+		{importGvoiceCmd, []string{"Voice"}},
+		{importMessengerCmd, []string{"messages"}},
+		{sms, []string{"backup.xml"}},
+		{importImessageCmd, nil},
+		{importWhatsappCmd, []string{"msgstore.db"}},
+		{importCmd, []string{"msgstore.db"}},
+	} {
+		t.Run(tc.cmd.Name(), func(t *testing.T) {
+			cmd := &cobra.Command{Use: tc.cmd.Use}
+			cmd.SetContext(ctx)
+			require.ErrorContains(t, tc.cmd.RunE(cmd, tc.args), "run it on the daemon host with --local")
+		})
+	}
+	assert.Zero(t, requests.Load())
+}

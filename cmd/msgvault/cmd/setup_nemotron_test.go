@@ -15,12 +15,12 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/kenn-io/kennembed/embedserver"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/embedclient"
 	"go.kenn.io/kit/embedconfig"
 	"go.kenn.io/kit/embedlocal"
-	"go.kenn.io/kit/kennembed/embedserver"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/docbankmedia"
@@ -110,20 +110,48 @@ func TestNemotronSetup(t *testing.T) {
 	}
 }
 
-func TestNemotronSharedChoiceRequiresExplicitServer(t *testing.T) {
-	f := newLocalActivationFixture(t, "")
-	f.start(t)
-	named := embedlocal.Server{URL: f.endpoint.URL, Model: "shared-model", Dimensions: 768}
-	f.controller.serverFor = func(string) (embedlocal.Server, bool, error) { return named, true, nil }
-	start := func() error { return f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}) }
-	require.NoError(t, start())
-	old := f.handle.vf
-	named.Model, named.Dimensions = embedlocal.Nemotron35Embed8BModel, 4096
-	require.ErrorContains(t, start(), "--embedding-server")
-	assert.Same(t, old, f.handle.vf)
-	setup := &setupProvidersFixture{dir: f.cfg.HomeDir, path: f.cfg.ConfigFilePath(), store: f.store}
-	_, err := runServerSetup(t, setup.deps(t), nil, nemotronArgs(named.URL)...)
-	require.ErrorContains(t, err, "persist the active shared provider in [vector.embeddings]")
+func TestNemotronSetupSharedServer(t *testing.T) {
+	for _, tc := range []struct {
+		name, model string
+		dimensions  int
+		wantErr     string
+	}{
+		{"removed shared choice", embedlocal.Nemotron35Embed8BModel, 4096, ""},
+		{"requires persisted provider", "shared-model", 768, "persist the active shared provider in [vector.embeddings]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newLocalActivationFixture(t, "")
+			f.start(t)
+			named := embedlocal.Server{URL: f.endpoint.URL, Model: tc.model, Dimensions: tc.dimensions}
+			f.controller.serverFor = func(string) (embedlocal.Server, bool, error) { return named, true, nil }
+			require.NoError(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}))
+			setup := &setupProvidersFixture{dir: f.cfg.HomeDir, path: f.cfg.ConfigFilePath(), store: f.store}
+			if tc.wantErr == "" {
+				f.handle.CloseFeatures(f.state.logger)
+				f.cfg = setup.load(t)
+				f.state.cfg = f.cfg
+				f.controller.choice = func() (bool, error) { return false, nil }
+				f.controller.serverFor = func(string) (embedlocal.Server, bool, error) { return embedlocal.Server{}, false, nil }
+				f.start(t)
+				require.NoError(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}))
+				require.Nil(t, f.handle.vf)
+			}
+			deps := setup.deps(t)
+			steps := &serverSetupSteps{}
+			steps.install(&deps)
+			output, err := runServerSetup(t, deps, nil, nemotronArgs(named.URL)...)
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.NotContains(t, output, "Nemotron message search is already active")
+			saved := setup.load(t).Vector
+			assert.True(t, saved.Enabled)
+			assert.Equal(t, kitServerBase(named.URL), saved.Embeddings.Endpoint)
+			assert.Equal(t, []string{"restart", "text"}, steps.calls)
+		})
+	}
 }
 
 func TestNemotronSetupPreflight(t *testing.T) {

@@ -156,7 +156,7 @@ func TestMapMessage(t *testing.T) {
 	}
 
 	senderID := sql.NullInt64{Int64: 99, Valid: true}
-	result := mapMessage(msg, 10, 20, senderID)
+	result := mapMessage(msg, sql.NullString{}, 10, 20, senderID)
 
 	assert.Equal(int64(10), result.ConversationID)
 	assert.Equal(int64(20), result.SourceID)
@@ -184,7 +184,7 @@ func TestMapMessageSnippetTruncation(t *testing.T) {
 		TextData:    sql.NullString{String: longText.String(), Valid: true},
 	}
 
-	result := mapMessage(msg, 1, 1, sql.NullInt64{})
+	result := mapMessage(msg, sql.NullString{}, 1, 1, sql.NullInt64{})
 	require.True(t, result.Snippet.Valid, "Snippet should be valid")
 	assert.Len(t, []rune(result.Snippet.String), 100, "Snippet rune count")
 }
@@ -294,7 +294,7 @@ func TestMapMessageSentAtIsUTC(t *testing.T) {
 	// (e.g. NZ) a non-UTC SentAt would read back as Jan 11 and carry the
 	// local zone — wrong for Parquet year-partitioning and date display.
 	msg := waMessage{Timestamp: 1704888000000}
-	got := mapMessage(msg, 1, 1, sql.NullInt64{})
+	got := mapMessage(msg, sql.NullString{}, 1, 1, sql.NullInt64{})
 
 	require.True(t, got.SentAt.Valid, "SentAt should be set")
 	assert.Equal("UTC", got.SentAt.Time.Location().String(), "SentAt must be normalized to UTC")

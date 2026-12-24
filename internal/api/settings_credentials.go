@@ -51,7 +51,7 @@ func validateSafePublicSettingsEndpoints(cfg *config.Config) error {
 	return nil
 }
 
-func (s *Server) registerProviderCredentialSettingsRoutes(api huma.API) {
+func registerProviderCredentialSettingsRoutes(api huma.API) {
 	for _, method := range []string{http.MethodPut, http.MethodDelete} {
 		operationID := "putSettingsProviderCredential"
 		summary := "Set a write-only provider credential"
@@ -75,9 +75,9 @@ func (s *Server) registerProviderCredentialSettingsRoutes(api huma.API) {
 		}
 		addSettingsETagHeader(operation.Responses[httpStatusKey(http.StatusOK)])
 		if method == http.MethodPut {
-			registerRawHumaRoute(api, operation, s.handlePutProviderCredential)
+			registerRawHumaRoute(api, operation, withServer((*Server).handlePutProviderCredential))
 		} else {
-			registerRawHumaRoute(api, operation, s.handleDeleteProviderCredential)
+			registerRawHumaRoute(api, operation, withServer((*Server).handleDeleteProviderCredential))
 		}
 	}
 }

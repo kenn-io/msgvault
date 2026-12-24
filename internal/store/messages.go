@@ -100,6 +100,8 @@ type MessageDeliveryEvidence struct {
 // MessagePersistData bundles everything needed to atomically
 // persist a message and its related rows in a single transaction.
 type MessagePersistData struct {
+	// EmlxLedger publishes the occurrence and target only if the raw commits.
+	EmlxLedger []SourceImportItem
 	// Edited records a source edit atomically with the message.
 	Edited bool
 	// Reactions replaces the provider reaction snapshot when non-nil.
@@ -2699,6 +2701,11 @@ func (s *Store) PersistMessageContext(ctx context.Context, data *MessagePersistD
 
 func (s *Store) persistMessageSnapshotAfter(ctx context.Context, tx *loggedTx, data *MessagePersistData, id int64) error {
 	q := boundQuerier{ctx: ctx, q: tx}
+	if len(data.EmlxLedger) != 0 {
+		if err := s.putEmlxLedgerItems(q, data.Message.SourceID, data.EmlxLedger); err != nil {
+			return err
+		}
+	}
 	if data.MIMEAttachmentReplacement != nil {
 		if err := s.persistAttachmentSnapshotWith(q, id, data.MIMEAttachmentReplacement); err != nil {
 			return err
@@ -4785,18 +4792,25 @@ func (s *Store) MarkMessagesDeletedBatch(ctx context.Context, sourceID int64, so
 func (s *Store) ReconcileSourceMessageSnapshot(
 	ctx context.Context, sourceID int64, present map[string]struct{},
 ) (int64, error) {
-	return s.reconcileMessageSnapshot(ctx, sourceID, nil, present)
+	return s.reconcileMessageSnapshot(ctx, sourceID, nil, present, nil)
 }
 
 // ReconcileConversationMessageSnapshot marks missing messages in one conversation.
 func (s *Store) ReconcileConversationMessageSnapshot(
 	ctx context.Context, sourceID, conversationID int64, present map[string]struct{},
 ) (int64, error) {
-	return s.reconcileMessageSnapshot(ctx, sourceID, &conversationID, present)
+	return s.reconcileMessageSnapshot(ctx, sourceID, &conversationID, present, nil)
+}
+
+// ReconcileConversationMessageWindow marks only missing IDs covered by the read.
+func (s *Store) ReconcileConversationMessageWindow(
+	ctx context.Context, sourceID, conversationID int64, present map[string]struct{}, covered func(string) bool,
+) (int64, error) {
+	return s.reconcileMessageSnapshot(ctx, sourceID, &conversationID, present, covered)
 }
 
 func (s *Store) reconcileMessageSnapshot(
-	ctx context.Context, sourceID int64, conversationID *int64, present map[string]struct{},
+	ctx context.Context, sourceID int64, conversationID *int64, present map[string]struct{}, covered func(string) bool,
 ) (int64, error) {
 	if present == nil {
 		return 0, errors.New("reconcile source message snapshot: nil snapshot")
@@ -4833,7 +4847,7 @@ func (s *Store) reconcileMessageSnapshot(
 				_ = rows.Close()
 				return fmt.Errorf("reconcile source message snapshot: scan live message: %w", err)
 			}
-			if _, ok := present[sourceMessageID]; !ok {
+			if _, ok := present[sourceMessageID]; !ok && (covered == nil || covered(sourceMessageID)) {
 				missing = append(missing, sourceMessageID)
 			}
 		}
@@ -5400,7 +5414,7 @@ func (s *Store) backfillFTSBatchContext(
 const latestConversationPreviewSubquery = `(SELECT snippet FROM messages
 	WHERE conversation_id = conversations.id
 	  AND deleted_at IS NULL
-	ORDER BY COALESCE(sent_at, received_at, internal_date) DESC, id DESC
+	ORDER BY COALESCE(sent_at, received_at, internal_date) DESC NULLS LAST, id DESC
 	LIMIT 1)`
 
 // RecomputeConversationStats updates the denormalized stats columns on all conversations
@@ -6855,6 +6869,12 @@ func (s *Store) EnsureParticipantByIdentifier(identifierType, identifierValue, d
 
 // EnsureParticipantByIdentifierContext honors cancellation during EnsureParticipantByIdentifier.
 func (s *Store) EnsureParticipantByIdentifierContext(ctx context.Context, identifierType, identifierValue, displayName string) (int64, error) {
+	return s.EnsureParticipantByIdentifierWithFallbackContext(ctx, identifierType, identifierValue, "", displayName)
+}
+
+// EnsureParticipantByIdentifierWithFallbackContext reuses a fallback only
+// when the preferred identifier is absent. Only the preferred one is created.
+func (s *Store) EnsureParticipantByIdentifierWithFallbackContext(ctx context.Context, identifierType, identifierValue, fallback, displayName string) (int64, error) {
 	identifierType = strings.TrimSpace(identifierType)
 	identifierValue = strings.TrimSpace(identifierValue)
 	if identifierType == "" {
@@ -6867,7 +6887,7 @@ func (s *Store) EnsureParticipantByIdentifierContext(ctx context.Context, identi
 	var participantID int64
 	err := s.withAttributionTxContext(ctx, attributionLock{Exclusive: true}, func(tx *loggedTx) error {
 		var err error
-		participantID, err = s.ensureParticipantByIdentifierTx(ctx, tx, identifierType, identifierValue, displayName)
+		participantID, err = s.ensureParticipantByIdentifierTx(ctx, tx, identifierType, identifierValue, displayName, fallback)
 		return err
 	})
 	if err != nil {
@@ -6919,11 +6939,19 @@ func (s *Store) EnsureParticipantsByIdentifierContext(ctx context.Context, ident
 	return ids, nil
 }
 
-func (s *Store) ensureParticipantByIdentifierTx(ctx context.Context, tx *loggedTx, identifierType, identifierValue, displayName string) (participantID int64, err error) {
-	err = tx.QueryRowContext(ctx, `
+func (s *Store) ensureParticipantByIdentifierTx(ctx context.Context, tx *loggedTx, identifierType, identifierValue, displayName string, fallback ...string) (participantID int64, err error) {
+	query := `
 		SELECT participant_id FROM participant_identifiers
-		WHERE identifier_type = ? AND identifier_value = ?
-	`, identifierType, identifierValue).Scan(&participantID)
+		WHERE identifier_type = ? AND identifier_value = ?`
+	args := []any{identifierType, identifierValue}
+	if len(fallback) != 0 && fallback[0] != "" {
+		query = `
+			SELECT participant_id FROM participant_identifiers
+			WHERE identifier_type = ? AND identifier_value IN (?, ?)
+			ORDER BY CASE WHEN identifier_value = ? THEN 0 ELSE 1 END LIMIT 1`
+		args = append(args, fallback[0], identifierValue)
+	}
+	err = tx.QueryRowContext(ctx, query, args...).Scan(&participantID)
 	if err == nil {
 		if displayName != "" {
 			result, err := tx.ExecContext(ctx, `
@@ -7821,7 +7849,7 @@ func (s *Store) UpsertReaction(ctx context.Context, messageID, participantID int
 			return err
 		}
 		_, err := q.Exec(s.dialect.InsertOrIgnore(`INSERT OR IGNORE INTO reactions (message_id, participant_id, reaction_type, reaction_value, created_at)
-			VALUES (?, ?, ?, ?, ?)`), messageID, participantID, reactionType, reactionValue, createdAt)
+			VALUES (?, ?, ?, ?, ?)`), messageID, participantID, reactionType, reactionValue, sql.NullTime{Time: createdAt, Valid: !createdAt.IsZero()})
 		return err
 	}
 	if s.syncGeneration != nil {

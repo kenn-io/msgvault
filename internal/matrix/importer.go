@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
-	msgmime "go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/textutil"
 	"maunium.net/go/mautrix"
@@ -174,9 +173,10 @@ type ImportSummary struct {
 }
 
 type Importer struct {
-	store   *store.Store
-	runtime *Runtime
-	users   map[id.UserID]int64
+	store       *store.Store
+	runtime     *Runtime
+	users       map[id.UserID]int64
+	memberNames map[id.UserID]string
 	// added holds placeholders this run archived, so recovering one does not count it twice.
 	added                  map[int64]bool
 	mediaAttempted         map[string]bool
@@ -461,19 +461,35 @@ func (imp *Importer) importRoom(ctx context.Context, sourceID, syncID int64, roo
 	if direct {
 		roomType = "direct_chat"
 	}
-	title, titlePresent := roomTitle(room.State.Events)
-	if timelineTitle, timelineTitlePresent := roomTitle(room.Timeline.Events); timelineTitlePresent {
-		title = timelineTitle
-		titlePresent = true
+	if name, changed := syncedRoomTitle(room); changed {
+		rs.PendingTitle = &name
 	}
-	if titlePresent {
-		rs.PendingTitle = &title
-	} else if rs.PendingTitle != nil {
-		title, titlePresent = *rs.PendingTitle, true
+	var title string
+	if rs.PendingTitle != nil {
+		if *rs.PendingTitle == "" {
+			var err error
+			*rs.PendingTitle, err = imp.roomTitle(ctx, roomID)
+			if err != nil {
+				return err
+			}
+		}
+		title = *rs.PendingTitle
 	}
+	imp.memberNames = make(map[id.UserID]string)
 	members, memberNames, err := imp.members(ctx, roomID)
 	if err != nil {
 		return err
+	}
+	// Keep the newest available name. State precedes the timeline.
+	for _, evt := range slices.Backward(room.Timeline.Events) {
+		if err := imp.rememberMember(ctx, evt); err != nil {
+			return err
+		}
+	}
+	for _, evt := range slices.Backward(room.State.Events) {
+		if err := imp.rememberMember(ctx, evt); err != nil {
+			return err
+		}
 	}
 	if newRoom {
 		// Save the first boundary before checkpointing any archived events.
@@ -482,14 +498,21 @@ func (imp *Importer) importRoom(ctx context.Context, sourceID, syncID int64, roo
 	// Current membership makes a useful initial fallback title, but an
 	// incremental /sync usually omits room state. Do not replace a previously
 	// archived room name with the member list on every incremental run.
-	if title == "" && !titlePresent && (!hadRoomState || opts.Full) {
-		title = textutil.SanitizeTerminal(strings.Join(memberNames, ", "))
+	if title == "" && (rs.PendingTitle != nil || !hadRoomState || opts.Full) {
+		const maxNames = 5
+		title = textutil.SanitizeTerminal(strings.Join(memberNames[:min(len(memberNames), maxNames)], ", "))
+		if remaining := len(memberNames) - maxNames; remaining > 0 {
+			title += fmt.Sprintf(" and %d other", remaining)
+			if remaining > 1 {
+				title += "s"
+			}
+		}
 	}
 	convID, err := imp.store.EnsureConversationWithTypeContext(ctx, sourceID, roomID.String(), roomType, title)
 	if err != nil {
 		return fmt.Errorf("ensure Matrix room %s: %w", roomID, err)
 	}
-	if titlePresent && title == "" {
+	if rs.PendingTitle != nil && title == "" {
 		if err := imp.store.SetConversationTitle(ctx, sourceID, convID, ""); err != nil {
 			return fmt.Errorf("clear Matrix room %s title: %w", roomID, err)
 		}
@@ -721,6 +744,12 @@ func (imp *Importer) paginate(ctx context.Context, roomID id.RoomID, from, to st
 		if err != nil {
 			return fmt.Errorf("read Matrix room %s history: %w", roomID, roomRequestError(err))
 		}
+		// Backward pagination already returns newest events first.
+		for _, evt := range page.Chunk {
+			if err := imp.rememberMember(ctx, evt); err != nil {
+				return err
+			}
+		}
 		for _, evt := range slices.Backward(page.Chunk) {
 			if err := ingest(evt); err != nil {
 				return err
@@ -738,10 +767,63 @@ func (imp *Importer) paginate(ctx context.Context, roomID id.RoomID, from, to st
 	return nil
 }
 
-// parseContent parses evt's content once and reports whether it is usable.
-// Unsupported or malformed payloads are skipped so one bad event cannot stop
-// every later sync.
+type pollText struct {
+	event.MSC1767Message
+}
+
+func (p *pollText) message() *event.MessageEventContent {
+	return &event.MessageEventContent{MsgType: event.MsgText, Body: strings.TrimSpace(p.GetText())}
+}
+
+// Keep the rendered message unexported so mautrix won't merge its fields
+// into the original poll JSON when archiving or deferring an event.
+type parsedPoll struct {
+	message *event.MessageEventContent
+}
+
+func messageContent(evt *event.Event) *event.MessageEventContent {
+	if evt.Type != event.EventUnstablePollStart {
+		return evt.Content.AsMessage()
+	}
+	if poll, ok := evt.Content.Parsed.(*parsedPoll); ok {
+		return poll.message
+	}
+	msg := decodePoll(evt)
+	evt.Content.Parsed = &parsedPoll{message: msg}
+	return msg
+}
+
+func decodePoll(evt *event.Event) *event.MessageEventContent {
+	var poll struct {
+		pollText
+
+		RelatesTo  *event.RelatesTo `json:"m.relates_to"`
+		NewContent *pollText        `json:"m.new_content"`
+	}
+	if json.Unmarshal(evt.Content.VeryRaw, &poll) != nil {
+		return nil
+	}
+	msg := poll.message()
+	msg.RelatesTo = poll.RelatesTo
+	if msg.RelatesTo != nil && msg.RelatesTo.Type == event.RelReplace {
+		if msg.RelatesTo.EventID == "" || poll.NewContent == nil {
+			return nil
+		}
+		msg.NewContent = poll.NewContent.message()
+		if msg.NewContent.Body == "" {
+			return nil
+		}
+	} else if msg.Body == "" {
+		return nil
+	}
+	return msg
+}
+
+// Skip unsupported or malformed payloads without stopping the sync.
 func parseContent(evt *event.Event) bool {
+	if evt.Type == event.EventUnstablePollStart {
+		return messageContent(evt) != nil
+	}
 	if evt.Content.Parsed != nil {
 		return true
 	}
@@ -760,11 +842,11 @@ func shouldDeferRelation(evt *event.Event) bool {
 	switch evt.Type {
 	case event.EventReaction, event.EventRedaction:
 		return true
-	case event.EventMessage, event.EventSticker:
+	case event.EventMessage, event.EventSticker, event.EventUnstablePollStart:
 		if !parseContent(evt) {
 			return false
 		}
-		return evt.Content.AsMessage().RelatesTo.GetReplaceID() != ""
+		return messageContent(evt).RelatesTo.GetReplaceID() != ""
 	default:
 		return false
 	}
@@ -793,18 +875,46 @@ func (imp *Importer) checkpoint(syncID int64, state *SyncState, sum *ImportSumma
 	})
 }
 
-func roomTitle(events []*event.Event) (string, bool) {
-	for _, evt := range slices.Backward(events) {
-		if evt.Type == event.StateRoomName {
-			if evt.Content.Parsed == nil {
-				_ = evt.Content.ParseRaw(evt.Type)
+// A name in the timeline supersedes state. An alias alone or a cleared
+// name needs a state lookup because incremental sync omits unchanged fields.
+func syncedRoomTitle(room *mautrix.SyncJoinedRoom) (string, bool) {
+	aliasChanged := false
+	for _, events := range [][]*event.Event{room.Timeline.Events, room.State.Events} {
+		for _, evt := range slices.Backward(events) {
+			switch evt.Type {
+			case event.StateRoomName:
+				if parseContent(evt) {
+					return strings.TrimSpace(textutil.SanitizeTerminal(evt.Content.AsRoomName().Name)), true
+				}
+			case event.StateCanonicalAlias:
+				aliasChanged = true
 			}
-			// Room names are set by any member with permission and are shown in
-			// single-line TUI rows, so strip terminal control sequences here.
-			return strings.TrimSpace(textutil.SanitizeTerminal(evt.Content.AsRoomName().Name)), true
 		}
 	}
-	return "", false
+	return "", aliasChanged
+}
+
+func (imp *Importer) readRoomState(ctx context.Context, roomID id.RoomID, kind event.Type) (content map[string]any, err error) {
+	err = imp.runtime.Client.StateEvent(ctx, roomID, kind, "", &content)
+	var httpErr mautrix.HTTPError
+	if err == nil || errors.Is(err, mautrix.MNotFound) || (errors.As(err, &httpErr) && httpErr.IsStatus(http.StatusNotFound)) {
+		return content, nil
+	}
+	return nil, fmt.Errorf("read Matrix room %s %s: %w", roomID, kind, roomRequestError(err))
+}
+
+func (imp *Importer) roomTitle(ctx context.Context, roomID id.RoomID) (string, error) {
+	content, err := imp.readRoomState(ctx, roomID, event.StateRoomName)
+	if err != nil {
+		return "", err
+	}
+	name, _ := content["name"].(string)
+	if title := strings.TrimSpace(textutil.SanitizeTerminal(name)); title != "" {
+		return title, nil
+	}
+	content, err = imp.readRoomState(ctx, roomID, event.StateCanonicalAlias)
+	alias, _ := content["alias"].(string)
+	return strings.TrimSpace(textutil.SanitizeTerminal(alias)), err
 }
 
 func (imp *Importer) members(ctx context.Context, roomID id.RoomID) ([]store.ConversationParticipantRef, []string, error) {
@@ -815,6 +925,7 @@ func (imp *Importer) members(ctx context.Context, roomID id.RoomID) ([]store.Con
 	refs := make([]store.ConversationParticipantRef, 0, len(resp.Joined))
 	names := make([]string, 0, len(resp.Joined))
 	for userID, member := range resp.Joined {
+		imp.memberNames[userID] = member.DisplayName
 		pid, err := imp.participant(ctx, userID, member.DisplayName)
 		if err != nil {
 			return nil, nil, err
@@ -830,6 +941,38 @@ func (imp *Importer) members(ctx context.Context, roomID id.RoomID) ([]store.Con
 	}
 	slices.Sort(names)
 	return refs, names, nil
+}
+
+// Invites and kicks can supply a name chosen by someone else.
+func joinedName(member *event.MemberEventContent) string {
+	if member.Membership != event.MembershipJoin {
+		return ""
+	}
+	return strings.TrimSpace(textutil.SanitizeTerminal(member.Displayname))
+}
+
+func (imp *Importer) rememberMember(ctx context.Context, evt *event.Event) error {
+	if evt == nil || evt.Type != event.StateMember || evt.StateKey == nil || *evt.StateKey == "" || evt.Unsigned.RedactedBecause != nil || !parseContent(evt) {
+		return nil
+	}
+	name := joinedName(evt.Content.AsMember())
+	if prev := evt.Unsigned.PrevContent; name == "" && prev != nil {
+		if prev.Parsed != nil || prev.ParseRaw(event.StateMember) == nil {
+			name = joinedName(prev.AsMember())
+		}
+	}
+	userID := id.UserID(*evt.StateKey)
+	if _, known := imp.memberNames[userID]; name == "" || known {
+		return nil
+	}
+	imp.memberNames[userID] = name
+	// A prior sync may already have archived this sender without a name.
+	pid, _, err := imp.store.ParticipantByIdentifierContext(ctx, SourceType, userID.String())
+	if err != nil || pid == 0 {
+		return err
+	}
+	_, err = imp.store.EnsureParticipantByIdentifierContext(ctx, SourceType, userID.String(), name)
+	return err
 }
 
 func (imp *Importer) participant(ctx context.Context, userID id.UserID, displayName string) (int64, error) {
@@ -854,9 +997,7 @@ func (imp *Importer) persistEvent(ctx context.Context, sourceID, convID int64, e
 			// Redacting a redaction does not undo it; apply the original target.
 			redaction := *evt
 			redaction.Unsigned.RedactedBecause = nil
-			if redaction.Content.Parsed == nil {
-				_ = redaction.Content.ParseRaw(redaction.Type)
-			}
+			parseContent(&redaction)
 			target = redaction.Redacts
 			if target == "" {
 				target = redaction.Content.AsRedaction().Redacts
@@ -884,7 +1025,7 @@ func (imp *Importer) persistEvent(ctx context.Context, sourceID, convID int64, e
 
 func (imp *Importer) persistPlainEvent(ctx context.Context, sourceID, convID int64, evt *event.Event, raw []byte, conversation attachmentpolicy.Conversation, opts ImportOptions, sum *ImportSummary) error {
 	switch evt.Type {
-	case event.EventMessage, event.EventSticker:
+	case event.EventMessage, event.EventSticker, event.EventUnstablePollStart:
 		content := mediaContent(evt)
 		if target := content.RelatesTo.GetReplaceID(); target != "" {
 			if content.NewContent == nil {
@@ -892,7 +1033,7 @@ func (imp *Importer) persistPlainEvent(ctx context.Context, sourceID, convID int
 			}
 			return imp.persistEdit(ctx, sourceID, convID, evt, target, content.NewContent, conversation, opts, sum)
 		}
-		return imp.persistMessage(ctx, sourceID, convID, evt, raw, messageBody(evt.Content.AsMessage()), content, conversation, opts, sum)
+		return imp.persistMessage(ctx, sourceID, convID, evt, raw, messageBody(messageContent(evt)), content, conversation, opts, sum)
 	case event.EventRedaction:
 		target := evt.Redacts
 		if target == "" {
@@ -958,12 +1099,18 @@ func messageBody(content *event.MessageEventContent) string {
 	}
 	if content.MsgType.IsText() {
 		if content.Format == event.FormatHTML && content.FormattedBody != "" {
-			return textutil.SanitizeTerminalMultiline(msgmime.StripHTML(content.FormattedBody))
+			return textutil.SanitizeTerminalMultiline(formattedText(content.FormattedBody))
 		}
 		return textutil.SanitizeTerminalMultiline(content.Body)
 	}
 	var label string
 	switch content.MsgType {
+	case event.MsgLocation:
+		label = content.Body
+		if uri := strings.TrimSpace(content.GeoURI); uri != "" && !slices.Contains(strings.Fields(label), uri) {
+			label = strings.TrimSpace(label + " " + uri)
+		}
+		return textutil.SanitizeTerminalMultiline(label)
 	case event.MsgImage:
 		label = "[image]"
 	case event.MsgVideo:
@@ -1024,7 +1171,7 @@ func (imp *Importer) persistMessage(ctx context.Context, sourceID, convID int64,
 		}
 		return nil
 	}
-	senderID, err := imp.participant(ctx, evt.Sender, "")
+	senderID, err := imp.participant(ctx, evt.Sender, imp.memberNames[evt.Sender])
 	if err != nil {
 		return err
 	}
@@ -1136,7 +1283,7 @@ func (imp *Importer) persistEdit(ctx context.Context, sourceID, convID int64, ev
 	if err != nil || !current.olderThan(evt) {
 		return err
 	}
-	return imp.applyEdit(ctx, messageID, editedBody(original, evt.Content.AsMessage().NewContent), content, original.Type, appliedEdit{EventID: evt.ID.String(), TS: evt.Timestamp}, conversation, opts, sum)
+	return imp.applyEdit(ctx, messageID, editedBody(original, messageContent(evt).NewContent), content, original.Type, appliedEdit{EventID: evt.ID.String(), TS: evt.Timestamp}, conversation, opts, sum)
 }
 
 func (imp *Importer) editTarget(ctx context.Context, sourceID, convID int64, target id.EventID) (int64, *event.Event, error) {
@@ -1177,14 +1324,14 @@ func validReplacement(original, edit *event.Event) bool {
 	if original.Sender != edit.Sender || original.Type != edit.Type || original.StateKey != nil || edit.StateKey != nil {
 		return false
 	}
-	return original.Content.AsMessage().RelatesTo.GetReplaceID() == ""
+	return messageContent(original).RelatesTo.GetReplaceID() == ""
 }
 
 // editedBody renders an edit's new content with the original's relation,
 // which Matrix keeps for replacements, so a reply's quoted fallback stays out.
 func editedBody(original *event.Event, content *event.MessageEventContent) string {
 	withRelation := *content
-	withRelation.RelatesTo = original.Content.AsMessage().RelatesTo
+	withRelation.RelatesTo = messageContent(original).RelatesTo
 	return messageBody(&withRelation)
 }
 
@@ -1207,10 +1354,8 @@ func (imp *Importer) archivedEvent(ctx context.Context, messageID int64) (*event
 	if err != nil {
 		return nil, fmt.Errorf("decode archived Matrix event %d: %w", messageID, err)
 	}
-	if original.Content.Parsed == nil {
-		if err := original.Content.ParseRaw(original.Type); err != nil && !errors.Is(err, event.ErrUnsupportedContentType) {
-			return nil, fmt.Errorf("parse archived Matrix event %s: %w", original.ID, err)
-		}
+	if _, supported := event.TypeMap[original.Type]; supported && !parseContent(original) {
+		return nil, fmt.Errorf("parse archived Matrix event %s: invalid content", original.ID)
 	}
 	return original, nil
 }
@@ -1305,7 +1450,7 @@ func (imp *Importer) restoreAfterEditRedaction(ctx context.Context, sourceID int
 				ciphertext, _ = rollbackCiphertextKey(edit)
 				edit = plain
 			}
-			if edit.Content.Parsed == nil && edit.Content.ParseRaw(edit.Type) != nil {
+			if !parseContent(edit) {
 				continue
 			}
 			content := mediaContent(edit)
@@ -1353,13 +1498,13 @@ func (imp *Importer) restoreAfterEditRedaction(ctx context.Context, sourceID int
 		from = page.NextBatch
 	}
 	if newest != nil {
-		return imp.applyEdit(ctx, messageID, editedBody(original, newest.Content.AsMessage().NewContent), newestContent, original.Type, appliedEdit{EventID: newest.ID.String(), TS: newest.Timestamp}, conversation, opts, sum)
+		return imp.applyEdit(ctx, messageID, editedBody(original, messageContent(newest).NewContent), newestContent, original.Type, appliedEdit{EventID: newest.ID.String(), TS: newest.Timestamp}, conversation, opts, sum)
 	}
 	metadata, err := imp.mergedMetadata(ctx, messageID, map[string]any{editEventKey: nil, editTSKey: nil, "matrix_media_content": nil, "matrix_media_content_version": nil})
 	if err != nil {
 		return err
 	}
-	return imp.selectMediaVersion(ctx, messageID, messageBody(original.Content.AsMessage()), mediaContent(original), original.Type, metadata, false, conversation, opts, sum)
+	return imp.selectMediaVersion(ctx, messageID, messageBody(messageContent(original)), mediaContent(original), original.Type, metadata, false, conversation, opts, sum)
 }
 
 func (imp *Importer) persistReaction(ctx context.Context, sourceID, convID int64, evt *event.Event) error {
@@ -1379,7 +1524,7 @@ func (imp *Importer) persistReaction(ctx context.Context, sourceID, convID int64
 	if target.ConversationID != convID {
 		return nil
 	}
-	participantID, err := imp.participant(ctx, evt.Sender, "")
+	participantID, err := imp.participant(ctx, evt.Sender, imp.memberNames[evt.Sender])
 	if err != nil {
 		return err
 	}

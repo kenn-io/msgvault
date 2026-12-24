@@ -388,10 +388,13 @@ func TestMCPLoopRealRefusals(t *testing.T) {
 }
 
 func TestMCPLoopIncompleteScanNeedsFreshApproval(t *testing.T) {
+	// serial: changes the package global listEvidenceBudget.
+	const budget = 5
+	t.Cleanup(loops.OverrideListEvidenceBudgetForTest(budget))
 	requirements := require.New(t)
 	assertions := assert.New(t)
 	f := storetest.New(t)
-	storetest.PersistLoopOriginalReadFixture(f, loops.MaxListEvidenceComputations+1, time.Now().UTC())
+	storetest.PersistLoopOriginalReadFixture(f, budget+1, time.Now().UTC())
 	var anchor, conversation int64
 	requirements.NoError(f.Store.DB().QueryRowContext(t.Context(), "SELECT id, conversation_id FROM messages WHERE subject = 'Can you send the contract?'").Scan(&anchor, &conversation))
 	_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind("UPDATE messages SET conversation_id = ?"), conversation)
@@ -433,9 +436,12 @@ func TestMCPLoopIncompleteScanNeedsFreshApproval(t *testing.T) {
 }
 
 func TestMCPLoopListExposesIncompleteCoverage(t *testing.T) {
+	// serial: changes the package global listEvidenceBudget.
+	const budget = 5
+	t.Cleanup(loops.OverrideListEvidenceBudgetForTest(budget))
 	requirements := require.New(t)
 	f := storetest.New(t)
-	storetest.PersistLoopOriginalReadFixture(f, loops.MaxListEvidenceComputations+1, time.Now().UTC())
+	storetest.PersistLoopOriginalReadFixture(f, budget+1, time.Now().UTC())
 	backend := sourceOperationFixture(t, api.NewServerWithOptions(api.ServerOptions{Config: config.NewDefaultConfig(), Store: &storeAPIAdapter{store: f.Store}, Logger: slog.New(slog.DiscardHandler)}))
 	session := loopOperationMCPSession(t, backend, nil, &sdkmcp.ClientOptions{})
 	result, err := session.CallTool(t.Context(), &sdkmcp.CallToolParams{Name: "list_open_loops", Arguments: map[string]any{}})

@@ -55,7 +55,7 @@
     scrollAnchor?: ExploreScrollAnchor | null;
     restoring?: boolean;
     onOpen?: (row: EntryRow) => void;
-    onScrollAnchor?: (key: string, offset: number) => void;
+    onScrollAnchor?: (key: string, offset: number, row: number) => void;
     onLoadMore?: () => Promise<unknown>;
     onLoadThroughEnd?: () => Promise<void>;
     onActiveKey?: (key: string) => void;
@@ -105,6 +105,8 @@
   const CARD_HEIGHT = 88;
   const rowHeight = $derived(cards ? (geometry.height === undefined ? undefined : CARD_HEIGHT) : geometry.height);
   const OVERSCAN = 6;
+  // Ask for the next page while this many rows still lie ahead.
+  const LOAD_AHEAD_ROWS = 200;
 
   let table = $state<ReturnType<typeof VirtualTable<EntryRow>>>();
   // The element that scrolls the rows: VirtualTable's own box.
@@ -395,6 +397,7 @@
     if (target !== undefined) {
       event.preventDefault();
       await moveTo(target);
+      if (event.key === 'j' || event.key === 'PageDown') loadAhead(activeIndex);
     } else if (event.key === 'End') {
       event.preventDefault();
       if (hasMore) await onLoadThroughEnd?.();
@@ -440,13 +443,19 @@
       persistAnchor(height);
     }
     const renderedEnd = Math.min(rows.length, Math.ceil((scrollTop + viewport) / height) + OVERSCAN);
-    if (!restoring && hasMore && !loadingMore && renderedEnd >= rows.length - OVERSCAN) void onLoadMore?.();
+    loadAhead(renderedEnd, OVERSCAN);
+  }
+
+  // After a failed page, only a caller that names a retry distance asks again.
+  function loadAhead(reached: number, retryWithin = -1): void {
+    const within = pageError ? retryWithin : LOAD_AHEAD_ROWS;
+    if (!restoring && hasMore && !loadingMore && reached >= rows.length - within) void onLoadMore?.();
   }
 
   function persistAnchor(height: number): void {
     const { index, offset } = scrollPositionAnchor(scrollTop, height, rows.length);
     const row = rows[index];
-    if (row) onScrollAnchor?.(row.key, offset);
+    if (row) onScrollAnchor?.(row.key, offset, index);
   }
 
   function toggleLoadedSelection(): void {
@@ -582,7 +591,7 @@
                 <span class="match-count">{row.match.lexical_match_count} lexical matches</span>
               {/if}
             {:else if column === 'time'}
-              <time datetime={row.occurred_at} data-mono>{formatTime(row.occurred_at)}</time>
+              <time datetime={row.all_day_date || row.occurred_at} data-mono>{formatTime(row.occurred_at, row.all_day_date)}</time>
             {:else if column === 'attachments'}
               {#if row.has_attachments}
                 <span class="attachment" aria-label={`${row.attachment_count} attachments`}>⌕</span>

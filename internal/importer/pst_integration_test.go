@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 	pstreader "go.kenn.io/msgvault/internal/pst"
 	"go.kenn.io/msgvault/internal/remoteimage"
+	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -67,6 +68,14 @@ func TestImportPst_SupportPST(t *testing.T) {
 	assert.Equal(17, withBody, "all 17 messages should have persisted bodies")
 	assert.Equal(16, withHTML, "16 messages should have persisted HTML bodies")
 	assert.Equal(17, withSnippet, "all 17 messages should have non-empty snippets")
+
+	var matchingDates int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `
+		SELECT COUNT(*)
+		FROM messages
+		WHERE source_id = ? AND unixepoch(internal_date) = unixepoch(sent_at)
+	`, summary.SourceID).Scan(&matchingDates))
+	assert.Equal(17, matchingDates, "internal_date should match the Date header")
 }
 
 func TestImportPst_SearchFolderResume(t *testing.T) {
@@ -542,7 +551,7 @@ func TestImportPst_RetrySettlesAttachmentOmissionAndKeepsLabels(t *testing.T) {
 	// Without attachment storage, the missing attachments stay missing.
 	rerun, err := ImportPst(t.Context(), st, pstPath, opts)
 	require.NoError(err)
-	require.Equal([]string{"earlier: couldn't read the attachments"}, rerun.NotImported)
+	require.Equal([]string{"earlier: couldn't read some attachments"}, rerun.NotImported)
 	opts.AttachmentsDir = t.TempDir()
 	var archivedID int64
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages WHERE source_message_id = ?`, messageID).Scan(&archivedID))
@@ -1132,7 +1141,8 @@ func TestImportPst_UnrecordedPendingSaveLeavesMessageForLater(t *testing.T) {
 	pstPath := filepath.Join(pstTestdataDir, "support.pst")
 	_, err := st.DB().ExecContext(t.Context(), `CREATE TRIGGER reject_pending BEFORE INSERT ON sync_run_items WHEN NEW.source_message_id LIKE '%#saving' AND NEW.status = 'error' BEGIN SELECT RAISE(FAIL, 'ledger unavailable'); END`)
 	require.NoError(err)
-	summary, err := ImportPst(t.Context(), st, pstPath, PstImportOptions{Identifier: "support@hackingteam.com", NoResume: true, AttachmentsDir: t.TempDir()})
+	// Exercise the individual save path. Atomic batches need no pending marker.
+	summary, err := ImportPst(t.Context(), st, pstPath, PstImportOptions{IngestFunc: pstMessageIngester(nil, nil), Identifier: "support@hackingteam.com", NoResume: true, AttachmentsDir: t.TempDir()})
 	require.NoError(err)
 	require.True(summary.HardErrors)
 	require.Len(summary.NotImported, 17)
@@ -1146,7 +1156,8 @@ func TestImportPst_RecordsPendingSaveWithoutAttachments(t *testing.T) {
 	st := openIntegrationStore(t)
 	_, err := st.DB().ExecContext(t.Context(), `CREATE TRIGGER reject_pending BEFORE INSERT ON sync_run_items WHEN NEW.source_message_id LIKE '%#saving' AND NEW.status = 'error' BEGIN SELECT RAISE(FAIL, 'ledger unavailable'); END`)
 	require.NoError(t, err)
-	summary, err := ImportPst(t.Context(), st, filepath.Join(pstTestdataDir, "support.pst"), PstImportOptions{Identifier: "support@hackingteam.com", NoResume: true})
+	// Exercise the individual save path. Atomic batches need no pending marker.
+	summary, err := ImportPst(t.Context(), st, filepath.Join(pstTestdataDir, "support.pst"), PstImportOptions{IngestFunc: pstMessageIngester(nil, nil), Identifier: "support@hackingteam.com", NoResume: true})
 	require.NoError(t, err)
 	require.True(t, summary.HardErrors)
 	var saved int
@@ -1254,4 +1265,68 @@ func TestImportPst_OversizedBodyIsOmission(t *testing.T) {
 	require.Len(unresolved.Groups, 1)
 	require.Equal(store.UnresolvedCauseTooLarge, unresolved.Groups[0].Cause)
 	require.Equal(int64(16), unresolved.Groups[0].Count)
+}
+
+func TestPstNamedParticipants(t *testing.T) {
+	st := openIntegrationStore(t)
+	src, err := st.GetOrCreateSource("pst", "owner@example.test")
+	require.NoError(t, err)
+	entry := &pstreader.MessageEntry{SenderName: "Casey Park", DisplayTo: "Bob Lee", BodyText: "Hello"}
+	raw, err := pstreader.BuildRFC5322(entry, nil)
+	require.NoError(t, err)
+	ingest := pstMessageIngester(nil, nil)
+	require.NoError(t, ingest(t.Context(), st, src.ID, src.Identifier, t.TempDir(), nil, "pst-synthetic", "hash", raw, time.Time{}, slog.Default()))
+	for _, query := range []string{"from:casey", `to:"bob lee"`} {
+		results, _, err := st.SearchMessagesQuery(search.Parse(query), 0, 10)
+		require.NoError(t, err)
+		assert.Len(t, results, 1, query)
+	}
+}
+
+func TestImportPst_PartialAttachmentRead(t *testing.T) {
+	path := filepath.Join(pstTestdataDir, "support.pst")
+	partial := errors.New("another file failed")
+	run := func(t *testing.T, files []pstreader.AttachmentEntry, readErr error, opts PstImportOptions, st *store.Store) []string {
+		t.Helper()
+		readPstAttachments = func(msg *pstlib.Message, limit int64) ([]pstreader.AttachmentEntry, error) {
+			if msg.Identifier != 2097540 {
+				return pstreader.ReadAttachments(msg, limit)
+			}
+			return files, readErr
+		}
+		defer func() { readPstAttachments = pstreader.ReadAttachments }()
+		opts.Identifier = "owner@example.test"
+		summary, err := ImportPst(t.Context(), st, path, opts)
+		require.NoError(t, err)
+		require.Len(t, summary.NotImported, 1)
+		return summary.NotImported
+	}
+	t.Run("preserve first readable file on retry", func(t *testing.T) {
+		st := openIntegrationStore(t)
+		opts := PstImportOptions{NoResume: true, AttachmentsDir: t.TempDir()}
+		for _, name := range []string{"first.txt", "second.txt"} {
+			run(t, []pstreader.AttachmentEntry{{Filename: name, MIMEType: "text/plain", Content: []byte(name)}}, partial, opts, st)
+			var stored string
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT a.filename FROM attachments a JOIN messages m ON m.id = a.message_id WHERE m.source_message_id = ?`, supportImportantID).Scan(&stored))
+			assert.Equal(t, "first.txt", stored)
+		}
+	})
+	t.Run("encoded message exceeds limit", func(t *testing.T) {
+		st := openIntegrationStore(t)
+		omissions := run(t, []pstreader.AttachmentEntry{{Filename: "large.bin", Content: make([]byte, 900<<10)}}, partial, PstImportOptions{MaxMessageBytes: 1 << 20, AttachmentsDir: t.TempDir()}, st)
+		assert.Contains(t, omissions[0], "over the size limit")
+		var hasAttachments bool
+		var body string
+		require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT m.has_attachments, b.body_text FROM messages m JOIN message_bodies b ON b.message_id=m.id WHERE m.source_message_id=?`, supportImportantID).Scan(&hasAttachments, &body))
+		assert.False(t, hasAttachments)
+		assert.NotEmpty(t, body)
+	})
+	t.Run("mixed failures", func(t *testing.T) {
+		var logs bytes.Buffer
+		opts := PstImportOptions{Logger: slog.New(slog.NewTextHandler(&logs, nil))}
+		omissions := run(t, nil, errors.Join(errors.New("bad file"), pstreader.ErrAttachmentsOverLimit), opts, openIntegrationStore(t))
+		assert.Contains(t, omissions[0], "couldn't read some attachments")
+		assert.Contains(t, omissions[0], "over the size limit")
+		assert.Contains(t, logs.String(), "bad file")
+	})
 }

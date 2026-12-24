@@ -26,7 +26,7 @@ type TimelineAmbiguityResponse struct {
 	Candidates []timeline.Candidate `json:"candidates"`
 }
 
-func (s *Server) registerTimelineRoute(api huma.API) {
+func registerTimelineRoute(api huma.API) {
 	op := rawAPIV1Operation("getTimeline", http.MethodGet, "/timeline", "Read bounded activity by day, person, or anchor")
 	op.Tags = []string{"Timeline"}
 	op.Parameters = timelineParameters()
@@ -35,7 +35,7 @@ func (s *Server) registerTimelineRoute(api huma.API) {
 	op.Errors = []int{400, 401, 403, 409, 500, 503}
 	addErrorResponses(api, op.Responses, op.Errors...)
 	op.Responses["409"].Content = jsonResponsesFor[TimelineAmbiguityResponse](api)["200"].Content
-	registerRawHumaRoute(api, op, s.handleTimeline)
+	registerRawHumaRoute(api, op, withServer((*Server).handleTimeline))
 }
 
 func timelineParameters() []*huma.Param {
@@ -179,6 +179,13 @@ func (s *Server) handleTimeline(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 	// #nosec G705 -- Encoded JSON or Markdown is served as non-HTML with nosniff.
 	_, _ = w.Write(data)
+	if result.LoopsIncomplete {
+		var personID int64
+		if result.Person != nil {
+			personID = result.Person.PersonID
+		}
+		s.startLoopEvidence(src.Store, personID)
+	}
 }
 
 // ActivityProjectionJob is the scheduler job that builds the activity index.

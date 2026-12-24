@@ -823,9 +823,13 @@ SELECT
     l.name,
     COUNT(*) AS message_count,
     SUM(m.size_estimate) AS total_size
-FROM message_labels ml
-JOIN labels l ON l.id = ml.label_id
-JOIN messages m ON m.id = ml.message_id
+FROM (
+    SELECT ml.message_id, l.name
+    FROM message_labels ml
+    JOIN labels l ON l.id = ml.label_id
+    GROUP BY ml.message_id, l.name
+) l
+JOIN messages m ON m.id = l.message_id
 GROUP BY l.name
 `
 
@@ -861,6 +865,7 @@ var sqlMessageSenderJoins = sqlMessageSenderJoinsStart + sqlMessageSenderJoinsMi
 var sqlMessageSenderJoinsStart = `LEFT JOIN (
     SELECT
         mr.message_id,
+        FIRST(mr.participant_id) AS from_id,
         FIRST(` + identityindex.SenderAddressExpr("mr", "p") + `) AS from_email,
         FIRST(
             ` + recipientNameExpr("mr", "p") + `
@@ -891,7 +896,7 @@ const sqlMessageSenderJoinsEnd = `
 // sqlPageSenderLabels reuses v_messages' sender relation with bounded inputs.
 // Only the page label falls back from an unnamed direct sender to its identifier.
 func sqlPageSenderLabels(messageIDs string) string {
-	return `SELECT m.id AS sender_message_id,
+	return `SELECT m.id AS sender_message_id, COALESCE(ms.from_id, m.sender_id) AS sender_participant_id,
 		COALESCE(NULLIF(TRIM(COALESCE(ms.from_name, ds.from_name)), ''),
 			NULLIF(COALESCE(ms.from_phone, ds.from_phone), ''), ms.from_email, ds.from_email, '') AS sender_label
 	FROM messages m

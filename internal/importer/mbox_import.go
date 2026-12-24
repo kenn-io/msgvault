@@ -79,6 +79,7 @@ type MboxImportSummary struct {
 	MessagesAdded     int64
 	MessagesUpdated   int64
 	MessagesSkipped   int64
+	MessagesDeleted   int64
 	LabelsUpdated     int64
 	Errors            int64
 	HardErrors        bool
@@ -334,11 +335,6 @@ func ImportMbox(
 		Seq        int64
 	}
 
-	const (
-		existsCheckBatchSize  = 200
-		existsCheckBatchBytes = 32 << 20 // 32 MiB
-	)
-
 	var pending []pendingMboxMessage
 	var pendingBytes int64
 	headerLabelIDs := make(map[string]int64)
@@ -429,16 +425,7 @@ func ImportMbox(
 			}
 		}
 
-		for i, p := range pending {
-			if ctx.Err() != nil {
-				stopCancelled()
-				return true
-			}
-
-			cp.MessagesProcessed++
-			summary.MessagesProcessed++
-			summary.BytesProcessed += int64(len(p.Msg.Raw))
-
+		resolveLabels := func(i int) ([]int64, error) {
 			messageLabelIDs := append([]int64(nil), labelIDs...)
 			var labelErr error
 			for _, name := range batchHeaderLabels[i] {
@@ -454,6 +441,113 @@ func ImportMbox(
 					messageLabelIDs = append(messageLabelIDs, id)
 				}
 			}
+			return messageLabelIDs, labelErr
+		}
+
+		// A batch commits all completion writes together, so it needs no saving
+		// markers. Leave repairs and downloads on the resumable per-message path.
+		var saved []bool
+		if batchOK && anyOK && opts.IngestFunc == nil && opts.RemoteImages == nil {
+			var batch []*store.MessagePersistData
+			saved = make([]bool, len(pending))
+			for i, p := range pending {
+				if ctx.Err() != nil {
+					break
+				}
+				_, exists := existingAny[p.SourceMsg]
+				_, repair := savingHere[p.RawHash]
+				if exists || repair || mime.DeletedInThunderbird(p.Msg.Raw) {
+					continue
+				}
+				labels, err := resolveLabels(i)
+				if err != nil {
+					continue
+				}
+				if runErr = startRun(); runErr != nil {
+					return true
+				}
+				// Finish the current message and commit its files and thread before stopping.
+				data, err := prepareMboxMessage(ownershipCtx, st, src.ID, opts, groupFallback, labels, p.SourceMsg, p.RawHash, p.Msg, log)
+				if err != nil {
+					continue
+				}
+				batch = append(batch, data)
+				saved[i] = true
+			}
+			if len(batch) > 0 {
+				if _, err := st.PersistMessagesContext(ownershipCtx, batch); err != nil {
+					log.Warn("failed to save mbox batch; retrying individually", "error", err)
+					clear(saved)
+				} else {
+					// Account for the whole commit even if cancellation raced it.
+					n := int64(len(batch))
+					cp.MessagesProcessed += n
+					cp.MessagesAdded += n
+					summary.MessagesProcessed += n
+					summary.MessagesAdded += n
+					for _, data := range batch {
+						summary.BytesProcessed += int64(len(data.RawMIME))
+					}
+					if err := saveMboxCheckpoint(st, syncID, cpFile, ident, &cp); err != nil {
+						cp.ErrorsCount++
+						summary.Errors++
+						log.Warn("failed to save checkpoint", "error", err)
+					}
+				}
+			}
+		}
+
+		for i, p := range pending {
+			if saved != nil && saved[i] {
+				if !checkpointBlocked {
+					lastCheckpointOffset = p.NextOffset
+				}
+				continue
+			}
+			if ctx.Err() != nil {
+				stopCancelled()
+				return true
+			}
+			cp.MessagesProcessed++
+			summary.MessagesProcessed++
+			summary.BytesProcessed += int64(len(p.Msg.Raw))
+			exists, lookedUp := false, batchOK
+			if batchOK {
+				_, exists = existingWithRaw[p.SourceMsg]
+			} else {
+				one, err := st.MessageExistsWithRawBatchContext(ctx, src.ID, []string{p.SourceMsg})
+				if err != nil {
+					cp.ErrorsCount++
+					summary.Errors++
+					log.Warn("existence check failed; attempting ingest anyway", "error", err)
+				} else {
+					lookedUp = true
+					_, exists = one[p.SourceMsg]
+					// Merge into existingWithRaw so label update can find the message ID.
+					if existingWithRaw == nil {
+						existingWithRaw = make(map[string]int64)
+					}
+					maps.Copy(existingWithRaw, one)
+				}
+			}
+
+			if lookedUp && !exists && mime.DeletedInThunderbird(p.Msg.Raw) {
+				summary.MessagesDeleted++
+				if marker, ok := savingHere[p.RawHash]; ok {
+					if err := recordItem(marker.id, store.SyncRunItemStatusResolved, "", p.Seq); err != nil {
+						runErr = fmt.Errorf("resolve mbox saving item: %w", err)
+						failSync(runErr.Error())
+						return true
+					}
+					delete(savingHere, p.RawHash)
+				}
+				if !checkpointBlocked {
+					lastCheckpointOffset = p.NextOffset
+				}
+				continue
+			}
+
+			messageLabelIDs, labelErr := resolveLabels(i)
 			if labelErr != nil {
 				if errors.Is(labelErr, context.Canceled) && ctx.Err() != nil {
 					stopCancelled()
@@ -469,25 +563,6 @@ func ImportMbox(
 				}
 				checkpointBlocked, hardErrors = true, true
 				continue
-			}
-
-			exists := false
-			if batchOK {
-				_, exists = existingWithRaw[p.SourceMsg]
-			} else {
-				one, err := st.MessageExistsWithRawBatchContext(ctx, src.ID, []string{p.SourceMsg})
-				if err != nil {
-					cp.ErrorsCount++
-					summary.Errors++
-					log.Warn("existence check failed; attempting ingest anyway", "error", err)
-				} else {
-					_, exists = one[p.SourceMsg]
-					// Merge into existingWithRaw so label update can find the message ID.
-					if existingWithRaw == nil {
-						existingWithRaw = make(map[string]int64)
-					}
-					maps.Copy(existingWithRaw, one)
-				}
 			}
 
 			marker, needsRepair := savingHere[p.RawHash]
@@ -732,7 +807,7 @@ func ImportMbox(
 		})
 		pendingBytes += int64(len(msg.Raw))
 
-		if len(pending) >= existsCheckBatchSize || pendingBytes >= existsCheckBatchBytes {
+		if len(pending) >= min(mailBatchSize, opts.CheckpointInterval) || pendingBytes >= mailBatchBytes {
 			if flushPending() {
 				return summary, runErr
 			}
@@ -875,23 +950,30 @@ func ingestRawEmail(
 
 func mboxMessageIngester(images *remoteimage.Fetcher, groupFallback string, rules []mime.RelayedSenderRule) func(context.Context, *store.Store, int64, string, string, []int64, string, string, *mbox.Message, *slog.Logger) error {
 	return func(ctx context.Context, st *store.Store, sourceID int64, identifier, attachmentsDir string, labelIDs []int64, sourceMsgID, rawHash string, msg *mbox.Message, log *slog.Logger) error {
-		threadID := ""
-		if groupFallback != "" {
-			metadata := mime.ParseGoogleGroupsHeaders(msg.Raw, groupFallback)
-			if metadata.ThreadID != "" {
-				hash := sha256.Sum256([]byte(metadata.Group + "\x00" + metadata.ThreadID))
-				threadID = "google-groups:" + hex.EncodeToString(hash[:])
-			}
-			identifier = ""
-		}
-		var fallbackDate time.Time
-		if t, ok := parseFromLineDate(msg.FromLine); ok {
-			fallbackDate = t
-		}
+		identifier, threadID, fallbackDate := mboxMessageFields(msg, identifier, groupFallback)
 		return ingestRawMessageWithCompletion(
 			ctx, st, sourceID, identifier, attachmentsDir,
 			labelIDs, sourceMsgID, rawHash,
 			msg.Raw, fallbackDate, log, images, threadID, true, true, rules,
 		)
 	}
+}
+
+func mboxMessageFields(msg *mbox.Message, identifier, groupFallback string) (string, string, time.Time) {
+	threadID := ""
+	if groupFallback != "" {
+		metadata := mime.ParseGoogleGroupsHeaders(msg.Raw, groupFallback)
+		if metadata.ThreadID != "" {
+			hash := sha256.Sum256([]byte(metadata.Group + "\x00" + metadata.ThreadID))
+			threadID = "google-groups:" + hex.EncodeToString(hash[:])
+		}
+		identifier = ""
+	}
+	fallbackDate, _ := parseFromLineDate(msg.FromLine)
+	return identifier, threadID, fallbackDate
+}
+
+func prepareMboxMessage(ctx context.Context, st *store.Store, sourceID int64, opts MboxImportOptions, groupFallback string, labelIDs []int64, sourceMsgID, rawHash string, msg *mbox.Message, log *slog.Logger) (*store.MessagePersistData, error) {
+	identifier, threadID, fallbackDate := mboxMessageFields(msg, opts.Identifier, groupFallback)
+	return prepareMailSnapshot(ctx, st, sourceID, identifier, opts.AttachmentsDir, labelIDs, sourceMsgID, rawHash, msg.Raw, fallbackDate, log, threadID, opts.RelayedSenders)
 }

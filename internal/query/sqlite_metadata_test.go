@@ -39,6 +39,13 @@ func metadataSearchDB(tb testing.TB) *sql.DB {
 	return st.DB()
 }
 
+// searchResultsSQL is the SQL executeSearchQuery runs on SQLite.
+func searchResultsSQL(pageSource, whereClause string) string {
+	engine := &SQLiteEngine{dialect: SQLiteQueryDialect{}}
+	page, _ := engine.pageIDs(pageSource, whereClause, newestFirstOrder, nil, 0, 0)
+	return searchPageSQL(page)
+}
+
 func metadataPlan(t *testing.T, e *SQLiteEngine, q *search.Query) string {
 	t.Helper()
 	conditions, args, join := e.buildFilteredMetadataSearchQueryParts(t.Context(), q, MessageFilter{})

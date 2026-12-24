@@ -4,11 +4,14 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"iter"
 	"strconv"
 	"testing"
 	"time"
 
+	"github.com/gotd/td/bin"
+	"github.com/gotd/td/tg"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/loops"
@@ -752,25 +755,70 @@ func TestColdListIncludesOldestEligibleLoopBeforeEvidenceCap(t *testing.T) {
 	assert.Equal(oldest, result.Loops[0].Anchor.ID, "the first partial response must include the oldest eligible question")
 }
 
+func persistChatQuestion(t *testing.T, f *storetest.Fixture, provider, replyBody string) (question, reply int64) {
+	t.Helper()
+	require := require.New(t)
+	source, err := f.Store.GetOrCreateSourceContext(t.Context(), provider, me)
+	require.NoError(err)
+	require.NoError(f.Store.AddAccountIdentity(source.ID, me, "manual"))
+	owner := f.EnsureParticipant(me, "", "example.com")
+	friend := f.EnsureParticipant(alex, "", "example.test")
+	conversation, err := f.Store.EnsureConversationWithType(source.ID, "chat-question", "direct_chat", "Question")
+	require.NoError(err)
+	require.NoError(f.Store.EnsureConversationParticipant(conversation, owner, "member"))
+	require.NoError(f.Store.EnsureConversationParticipant(conversation, friend, "member"))
+	persist := func(sender int64, key, body string, age time.Duration) int64 {
+		t.Helper()
+		id, err := f.Store.PersistMessageContext(t.Context(), &store.MessagePersistData{
+			Message: &store.Message{
+				SourceID: source.ID, ConversationID: conversation, MessageType: provider, SourceMessageID: key,
+				SenderID: sql.NullInt64{Int64: sender, Valid: true}, SentAt: sql.NullTime{Time: ago(age), Valid: true},
+			},
+			BodyText: sql.NullString{String: body, Valid: true},
+		})
+		require.NoError(err)
+		return id
+	}
+	question = persist(friend, "question", "What happened to my pinned post?", 5*day)
+	if replyBody != "" {
+		reply = persist(owner, "reply", replyBody, 4*day)
+	}
+	return question, reply
+}
+
+func addChatQuestion(t *testing.T, f *storetest.Fixture, id string, outgoing bool, metadata string) int64 {
+	t.Helper()
+	require := require.New(t)
+
+	require.NoError(f.Store.AddAccountIdentity(f.Source.ID, me, "manual"))
+	owner := f.EnsureParticipant(me, "", "example.com")
+	friend := f.EnsureParticipant(alex, "", "example.test")
+
+	chat, err := f.Store.EnsureConversationWithType(f.Source.ID, id, "direct_chat", id)
+	require.NoError(err)
+	require.NoError(f.Store.EnsureConversationParticipant(chat, owner, "member"))
+	require.NoError(f.Store.EnsureConversationParticipant(chat, friend, "member"))
+	sender := friend
+	if outgoing {
+		sender = owner
+	}
+	message, err := f.Store.PersistMessageContext(t.Context(), &store.MessagePersistData{
+		Message: &store.Message{
+			SourceID: f.Source.ID, ConversationID: chat, MessageType: "telegram", SourceMessageID: id,
+			SenderID: sql.NullInt64{Int64: sender, Valid: true}, SentAt: sql.NullTime{Time: ago(5 * day), Valid: true},
+		},
+		BodyText: sql.NullString{String: "Can you send me your bank details today?", Valid: true},
+		Metadata: &sql.NullString{String: metadata, Valid: true},
+	})
+	require.NoError(err)
+	return message
+}
+
 func TestListChatDoesNotReadMIMEOriginal(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	f := storetest.New(t)
-	require.NoError(f.Store.AddAccountIdentity(f.Source.ID, me, "manual"))
-	owner := f.EnsureParticipant(me, "", "example.com")
-	friend := f.EnsureParticipant(alex, "", "example.test")
-	conversation, err := f.Store.EnsureConversationWithType(f.Source.ID, "chat-question", "direct_chat", "Question")
-	require.NoError(err)
-	require.NoError(f.Store.EnsureConversationParticipant(conversation, owner, "member"))
-	require.NoError(f.Store.EnsureConversationParticipant(conversation, friend, "member"))
-	question, err := f.Store.PersistMessageContext(t.Context(), &store.MessagePersistData{
-		Message: &store.Message{
-			SourceID: f.Source.ID, ConversationID: conversation, MessageType: "whatsapp", SourceMessageID: "chat-question",
-			SenderID: sql.NullInt64{Int64: friend, Valid: true}, SentAt: sql.NullTime{Time: ago(2 * day), Valid: true},
-		},
-		BodyText: sql.NullString{String: "Can you send the contract?", Valid: true},
-	})
-	require.NoError(err)
+	question, _ := persistChatQuestion(t, f, "whatsapp", "")
 	counted := &countingStore{Store: f.Store}
 
 	result, err := loops.List(t.Context(), counted, loops.Options{}, now)
@@ -779,4 +827,80 @@ func TestListChatDoesNotReadMIMEOriginal(t *testing.T) {
 	assert.Equal(question, result.Loops[0].Anchor.ID)
 	assert.Equal(store.ChannelChat, result.Loops[0].Channel)
 	assert.Zero(counted.originals, "chat detection must skip email MIME evidence")
+}
+
+func TestListIgnoresAutomaticRepliesAndReactions(t *testing.T) {
+	const fallback = "👍 Ann reacted via Gmail https://example.test/reaction"
+	const gmailReaction = "MIME-Version: 1.0\r\nContent-Type: multipart/alternative; boundary=reaction\r\n\r\n" +
+		"--reaction\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n" + fallback + "\r\n" +
+		"--reaction\r\nContent-Type: text/vnd.google.email-reaction+json\r\n\r\n" +
+		`{"version":1,"emoji":"👍"}` + "\r\n--reaction--\r\n"
+
+	for _, tt := range []struct {
+		name, body, raw string
+	}{
+		{"X-Autorespond", "I am away.", "X-Autorespond: yes\r\n\r\nI am away."},
+		{"Precedence", "I am away.", "Precedence: auto_reply\r\n\r\nI am away."},
+		{"Gmail reaction", fallback, gmailReaction},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := storetest.New(t)
+			question := f.PersistEmail(storetest.EmailSpec{Thread: "signature", From: me, To: []string{alex}, Body: "Can you sign it?", SentAt: ago(5 * day)})
+			f.PersistEmail(storetest.EmailSpec{Thread: "signature", From: alex, To: []string{me}, Body: tt.body, Raw: tt.raw, SentAt: ago(4 * day)})
+			result := list(t, f, loops.Options{})
+			require.Len(t, result.Loops, 1)
+			assert.Equal(t, question, result.Loops[0].Anchor.ID)
+		})
+	}
+}
+
+func TestListChatDeletionMarker(t *testing.T) {
+	for _, provider := range []string{"whatsapp", "slack"} {
+		t.Run(provider, func(t *testing.T) {
+			assert := assert.New(t)
+			require := require.New(t)
+			f := storetest.New(t)
+			question, reply := persistChatQuestion(t, f, provider, "You deleted this message.")
+			// Version 5 counted the deletion notice as a substantive reply.
+			const previousVersion = 5<<20 | preprocess.LoopEvidenceTextVersion<<10 | mime.AutomationEvidenceVersion
+			_, token, _, err := f.Store.LoopMessageEvidenceContext(t.Context(), reply, previousVersion)
+			require.NoError(err)
+			require.NoError(f.Store.SaveLoopMessageEvidenceContext(t.Context(), reply, previousVersion, token, store.LoopMessageEvidence{}))
+			result, err := loops.List(t.Context(), f.Store, loops.Options{}, now)
+			require.NoError(err)
+			if provider == "slack" {
+				assert.Empty(result.Loops)
+				return
+			}
+			require.Len(result.Loops, 1)
+			assert.Equal(question, result.Loops[0].Anchor.ID)
+		})
+	}
+}
+
+func TestListPriorImportedTelegramHistory(t *testing.T) {
+	f := storetest.New(t)
+	id := addChatQuestion(t, f, "imported", false, `{"forwarded_from":"Ann"}`)
+	msg := tg.Message{ID: 1, PeerID: &tg.PeerUser{UserID: 2}, Message: "Can you send me your bank details today?"}
+	msg.SetFwdFrom(tg.MessageFwdHeader{Imported: true, FromName: "Ann"})
+	var buf bin.Buffer
+	require.NoError(t, msg.Encode(&buf))
+	require.NoError(t, f.Store.UpsertMessageRawWithFormat(id, buf.Raw(), fmt.Sprintf("telegram_tl_layer_%d", tg.Layer)))
+
+	result := list(t, f, loops.Options{})
+	require.Len(t, result.Loops, 1)
+	assert.Equal(t, id, result.Loops[0].Anchor.ID)
+}
+
+func TestListIgnoresForwardedTelegramQuestions(t *testing.T) {
+	require := require.New(t)
+	f := storetest.New(t)
+	const forwarded = `{"forwarded_from":"Channel"}`
+	addChatQuestion(t, f, "incoming", false, forwarded)
+	addChatQuestion(t, f, "outgoing", true, forwarded)
+	direct := addChatQuestion(t, f, "direct", false, "{}")
+
+	result := list(t, f, loops.Options{})
+	require.Len(result.Loops, 1)
+	assert.Equal(t, direct, result.Loops[0].Anchor.ID)
 }
