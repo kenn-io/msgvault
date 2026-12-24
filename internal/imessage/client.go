@@ -6,6 +6,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
+	"go.kenn.io/msgvault/internal/identityops"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store"
@@ -243,21 +245,27 @@ func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceI
 		return nil, fmt.Errorf("ensure RCS label: %w", err)
 	}
 
-	// Resolve owner participant for sender attribution on is_from_me messages.
-	// When --me is provided, resolve that handle (phone/email).
-	// Otherwise, create a generic "Me" participant so outbound messages
-	// aren't shown as "Unknown".
+	c, err = c.withSavedOwner(ctx, s, sourceID)
+	if err != nil {
+		return nil, err
+	}
 	var ownerPID int64
 	if c.ownerHandle != "" {
+		phone, email, _ := resolveHandle(c.ownerHandle)
 		pid, err := c.resolveParticipant(
 			ctx,
-			s, c.ownerHandle,
+			s, phone, email,
 			map[string]int64{}, map[string]int64{},
 			summary,
 		)
 		if err != nil {
 			return nil, fmt.Errorf("resolve owner handle %q: %w",
 				c.ownerHandle, err)
+		}
+		if phone != "" {
+			identityops.ConfirmDefaultIdentity(ctx, io.Discard, s, sourceID, phone, phone, "phone-e164", c.logger)
+		} else if email != "" {
+			identityops.ConfirmDefaultIdentity(ctx, io.Discard, s, sourceID, email, email, "account-identifier", c.logger)
 		}
 		ownerPID = pid
 	} else {
@@ -275,11 +283,10 @@ func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceI
 	phoneCache := map[string]int64{} // normalized phone or raw iMessage handle -> participantID
 	emailCache := map[string]int64{} // email -> participantID
 	convCache := map[string]int64{}  // chatGUID -> conversationID
-	imported := 0
 	// Recompute counts even when cancellation stops the scan after messages were saved.
 	finalize := func(err error) error {
 		// A run that processed no message left every count as the last run computed it.
-		if err == nil && imported == 0 && summary.Skipped == 0 {
+		if err == nil && summary.MessagesImported == 0 && summary.Skipped == 0 {
 			return err
 		}
 		if statsErr := s.RecomputeConversationStatsContext(context.WithoutCancel(ctx), sourceID); statsErr != nil {
@@ -294,7 +301,7 @@ func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceI
 			return summary, err
 		}
 
-		if c.limit > 0 && imported >= c.limit {
+		if c.limit > 0 && summary.MessagesImported >= c.limit {
 			break
 		}
 
@@ -326,6 +333,17 @@ func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceI
 			return summary, err
 		}
 
+		lastRowID, lastGUID := summary.LastROWID, summary.LastGUID
+		var batch []pendingMessage
+		flush := func() error {
+			if len(batch) == 0 {
+				return nil
+			}
+			err := c.saveMessages(ctx, s, batch, summary)
+			clear(batch)
+			batch = batch[:0]
+			return err
+		}
 		for i, msg := range rows {
 			// Keep the highest-numbered chat even when a message spans pages.
 			if i > 0 && msg.ROWID == rows[i-1].ROWID {
@@ -334,11 +352,19 @@ func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceI
 			if err := ctx.Err(); err != nil {
 				return summary, err
 			}
-			if c.limit > 0 && imported >= c.limit {
+			if c.limit > 0 && summary.MessagesImported >= c.limit {
 				break
 			}
 
-			summary.LastROWID, summary.LastGUID = msg.ROWID, msg.GUID
+			if len(batch) == 50 || (c.limit > 0 && summary.MessagesImported+len(batch) >= c.limit) {
+				if err := flush(); err != nil {
+					return summary, err
+				}
+				if c.limit > 0 && summary.MessagesImported >= c.limit {
+					break
+				}
+			}
+			lastRowID, lastGUID = msg.ROWID, msg.GUID
 			if isTapback(msg.AssocType) {
 				target := tapbackTarget(msg.AssocGUID)
 				if target == "" || (*msg.AssocType == 2006 && (msg.AssocEmoji == nil || *msg.AssocEmoji == "")) {
@@ -356,12 +382,18 @@ func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceI
 				key := strconv.FormatInt(msg.ROWID, 10)
 				replies[guid] = append(replies[guid], key)
 			}
+			// Finish earlier writes before handling an existing row or copying files.
+			if _, exists := stored[strconv.FormatInt(msg.ROWID, 10)]; exists || msg.HasAttachments != 0 {
+				if err := flush(); err != nil {
+					return summary, err
+				}
+			}
 			undecodedBefore, attachmentsBefore := summary.BodiesUndecoded, summary.AttachmentFailures
 			if err := c.importMessage(
 				ctx, s, sourceID, &msg, stored, labels,
 				imessageLabelID, smsLabelID, rcsLabelID,
 				phoneCache, emailCache, convCache,
-				ownerPID, summary,
+				ownerPID, summary, &batch,
 			); err != nil {
 				if summary.BodiesUndecoded > undecodedBefore && (fatalImportError(ctx, err) == nil || summary.AttachmentFailures > attachmentsBefore) {
 					summary.unreadableAlsoFailed++
@@ -371,8 +403,6 @@ func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceI
 				}
 				if errors.Is(err, ErrAttachmentImport) {
 					// Keep scanning later messages and report the count once the scan ends.
-					// importMessage has already persisted this message row.
-					imported++
 					continue
 				}
 				c.logger.Warn(
@@ -383,10 +413,13 @@ func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceI
 				summary.Skipped++
 				continue
 			}
-
-			imported++
+		}
+		if err := flush(); err != nil {
+			return summary, err
 		}
 
+		// Only advance the resume point after all pending writes have committed.
+		summary.LastROWID, summary.LastGUID = lastRowID, lastGUID
 		if onProgress != nil {
 			onProgress(*summary)
 		}
@@ -509,8 +542,58 @@ func (c *Client) fetchPage(
 	return result, nil
 }
 
-// importMessage processes a single chat.db message row and writes it
-// to the msgvault store.
+type pendingMessage struct {
+	data      *store.MessagePersistData
+	row       *messageRow
+	undecoded bool
+}
+
+func (c *Client) saveMessages(ctx context.Context, s *store.Store, batch []pendingMessage, summary *ImportSummary) error {
+	writes := make([]*store.MessagePersistData, len(batch))
+	for j, item := range batch {
+		writes[j] = item.data
+	}
+	ids, batchErr := s.PersistMessagesContext(ctx, writes)
+	if batchErr != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
+	// All rows are durable even if attachment processing stops early.
+	summary.MessagesAdded += len(ids)
+	summary.MessagesImported += len(ids)
+	for j, item := range batch {
+		var id int64
+		if batchErr != nil {
+			// The transaction rolled back. Isolate the bad row and keep the rest.
+			var err error
+			id, err = s.PersistMessageContext(ctx, item.data)
+			if err != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				c.logger.Warn("failed to import message", "rowid", item.row.ROWID, "error", err)
+				summary.Skipped++
+				if item.undecoded {
+					summary.unreadableAlsoFailed++
+				}
+				continue
+			}
+			summary.MessagesAdded++
+			summary.MessagesImported++
+		} else {
+			id = ids[j]
+		}
+		if err := c.finishMessageAttachments(ctx, s, id, item.row, summary, false, false); err != nil {
+			if item.undecoded && errors.Is(err, ErrAttachmentImport) {
+				summary.unreadableAlsoFailed++
+			}
+			if fatal := fatalImportError(ctx, err); fatal != nil {
+				return fatal
+			}
+		}
+	}
+	return ctx.Err()
+}
+
 func (c *Client) importMessage(
 	ctx context.Context,
 	s *store.Store,
@@ -523,7 +606,7 @@ func (c *Client) importMessage(
 	emailCache map[string]int64,
 	convCache map[string]int64,
 	ownerPID int64,
-	summary *ImportSummary,
+	summary *ImportSummary, batch *[]pendingMessage,
 ) error {
 	// Determine conversation
 	chatGUID := "no-chat-" + strconv.FormatInt(msg.ROWID, 10)
@@ -674,6 +757,7 @@ func (c *Client) importMessage(
 			if err := s.IndexStoredMessageContext(ctx, existing.ID); err != nil {
 				c.logger.Warn("failed to index message for search", "message_id", existing.ID, "error", err)
 			}
+			summary.MessagesImported++
 			return c.finishMessageAttachments(ctx, s, existing.ID, msg, summary, true, true)
 		}
 	}
@@ -684,18 +768,24 @@ func (c *Client) importMessage(
 	if !slices.Contains(labels, labelID) {
 		labels = append(labels, labelID)
 	}
-	msgID, err := s.PersistMessageContext(ctx, &store.MessagePersistData{
-		Edited:  edited,
-		Message: message, BodyText: sql.NullString{String: bodyText, Valid: true},
+	data := &store.MessagePersistData{
+		Edited:          edited,
+		ClearRawHistory: rev.hasNewRetraction(existing.Raw),
+		Message:         message, BodyText: sql.NullString{String: bodyText, Valid: true},
 		RawMIME: raw, RawFormat: rawFormatIMessage, Recipients: recipients,
-		LabelIDs: labels,
-	})
+		LabelIDs: labels, IndexStoredFTS: true,
+		OnFTSError: func(err error) error {
+			c.logger.Warn("failed to index message for search", "rowid", msg.ROWID, "error", err)
+			return nil
+		},
+	}
+	if !exists && msg.HasAttachments == 0 {
+		*batch = append(*batch, pendingMessage{data, msg, !decoded})
+		return nil
+	}
+	msgID, err := s.PersistMessageContext(ctx, data)
 	if err != nil {
 		return fmt.Errorf("persist message: %w", err)
-	}
-	// The message is saved; index it even if the import is canceled now.
-	if err := s.IndexStoredMessageContext(context.WithoutCancel(ctx), msgID); err != nil {
-		c.logger.Warn("failed to index message for search", "message_id", msgID, "error", err)
 	}
 	if exists {
 		summary.MessagesUpdated++
@@ -705,13 +795,11 @@ func (c *Client) importMessage(
 	} else {
 		summary.MessagesAdded++
 	}
+	summary.MessagesImported++
 	return c.finishMessageAttachments(ctx, s, msgID, msg, summary, exists, false)
 }
 
 func (c *Client) finishMessageAttachments(ctx context.Context, s *store.Store, msgID int64, msg *messageRow, summary *ImportSummary, existing, countUpdate bool) error {
-	if !isTapback(msg.AssocType) {
-		summary.MessagesImported++
-	}
 	changed, err := c.importAttachments(ctx, s, msgID, msg, summary, existing)
 	if countUpdate && changed {
 		summary.MessagesUpdated++
@@ -852,6 +940,25 @@ func archivedMessageBody(raw []byte, storedText string) string {
 		return payload.Body
 	}
 	return storedText
+}
+
+func (rev revisions) hasNewRetraction(raw []byte) bool {
+	if len(rev.retracted) == 0 {
+		return false
+	}
+	var stored struct {
+		SummaryInfo []byte `json:"message_summary_info"`
+	}
+	if json.Unmarshal(raw, &stored) != nil {
+		return true
+	}
+	before := parseRevisions(stored.SummaryInfo)
+	for part := range rev.retracted {
+		if !before.retracted[part] {
+			return true
+		}
+	}
+	return false
 }
 
 // marshalMessageRaw serializes the source message for comparison and storage.
@@ -1091,18 +1198,37 @@ func (c *Client) linkChatParticipants(
 	return nil
 }
 
-// resolveParticipant resolves a handle ID to a participant ID in the
+// withSavedOwner returns the client to import with: without --me, a copy that
+// uses the source's confirmed phone or email, so a reused client keeps no
+// handle between imports. Other saved identities, such as labels, are ignored.
+func (c *Client) withSavedOwner(ctx context.Context, s *store.Store, sourceID int64) (*Client, error) {
+	if c.ownerHandle != "" {
+		return c, nil
+	}
+	ids, err := s.ListAccountIdentitiesContext(ctx, sourceID)
+	if err != nil {
+		return nil, fmt.Errorf("list Apple Messages identities: %w", err)
+	}
+	for _, id := range ids {
+		if phone, email, _ := resolveHandle(id.Address); phone != "" || email != "" {
+			client := *c
+			client.ownerHandle = id.Address
+			return &client, nil
+		}
+	}
+	return c, nil
+}
+
+// resolveParticipant resolves a phone or email to a participant ID in the
 // store, creating the participant if needed.
 func (c *Client) resolveParticipant(
 	ctx context.Context,
 	s *store.Store,
-	handleID string,
+	phone, email string,
 	phoneCache map[string]int64,
 	emailCache map[string]int64,
 	summary *ImportSummary,
 ) (int64, error) {
-	phone, email, _ := resolveHandle(handleID)
-
 	if phone != "" {
 		if pid, ok := phoneCache[phone]; ok {
 			return pid, nil
@@ -1175,7 +1301,7 @@ func (c *Client) resolveImportedParticipant(
 		return pid, nil
 	}
 	_, wasResolved := emailCache[email]
-	participantID, err := c.resolveParticipant(ctx, s, handleID, phoneCache, emailCache, summary)
+	participantID, err := c.resolveParticipant(ctx, s, phone, email, phoneCache, emailCache, summary)
 	if err != nil || participantID == 0 {
 		return participantID, err
 	}

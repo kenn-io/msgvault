@@ -17,6 +17,7 @@ func TestBoostSubjects(t *testing.T) {
 		{"Annual: plan", "annual plan", true},
 		{"Plan is annual", "annual plan", false},
 		{"CAFÉ", "café", true},
+		{"Café review", "cafe", true},
 	} {
 		t.Run(tc.subject, func(t *testing.T) {
 			hits := []FusedHit{{MessageID: 1, RRFScore: 1.5}, {MessageID: 2, RRFScore: 1}}

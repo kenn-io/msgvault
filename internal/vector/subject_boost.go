@@ -7,6 +7,7 @@ import (
 	"go.kenn.io/kit/search/lexical"
 
 	"go.kenn.io/msgvault/internal/sqldialect"
+	"go.kenn.io/msgvault/internal/textutil"
 )
 
 // BoostSubjects rewards a whole word or phrase once per message, then
@@ -14,7 +15,7 @@ import (
 func BoostSubjects(hits []FusedHit, subjects map[int64]string, terms []string, boost float64) {
 	analyzer := lexical.CharacterPhrase()
 	canonical := func(text string) string {
-		indexed, err := analyzer.IndexText(text)
+		indexed, err := analyzer.IndexText(textutil.FoldAccents(text))
 		if err != nil {
 			return ""
 		}

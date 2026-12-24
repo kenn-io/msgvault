@@ -8,10 +8,10 @@ import (
 	"go.kenn.io/msgvault/internal/store"
 )
 
-// deletableSourceTypesSQL limits interactive deletion and MCP structured staging
+// DeletableSourceTypesSQL limits interactive deletion and MCP structured staging
 // to Gmail and Graph. MCP query staging also accepts IMAP because delete-staged
 // has an IMAP client.
-const deletableSourceTypesSQL = "('gmail', 'msmail')"
+const DeletableSourceTypesSQL = "('gmail', 'msmail')"
 
 // executableDeletionSourceTypesSQL uses the same source types as delete-staged.
 var executableDeletionSourceTypesSQL = "('" + strings.Join(sourceops.ExecutableDeletionSourceTypes(), "', '") + "')"

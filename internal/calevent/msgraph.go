@@ -170,16 +170,7 @@ func decodeGraphEvent(raw, metadata []byte, calendarZone string) (Event, bool, e
 		return Event{}, false, nil
 	}
 
-	zone := ""
-	if g.Recurrence != nil {
-		zone = GraphZone(g.Recurrence.Range.RecurrenceTimeZone)
-	}
-	if zone == "" {
-		zone = GraphZone(g.OriginalStartTimeZone)
-	}
-	if zone == "" {
-		zone = calendarZone
-	}
+	zone, _ := GraphSeriesZone(g, calendarZone)
 	if g.IsAllDay {
 		// All-day bounds are floating midnights; their date part is the civil date.
 		e.StartDate = GraphAllDayDate(g.Start, g.OriginalStartTimeZone, calendarZone)
@@ -287,7 +278,7 @@ func graphRSVP(response string) string {
 // GraphAllDayDate returns the civil date of an all-day bound. Graph returns
 // all-day bounds as floating midnights, whose date part is the date. A bound
 // at any other time was converted to the requested zone, so its date is read
-// back in the event's zone, or the calendar's.
+// from the nearest midnight in the event or fallback calendar zone.
 func GraphAllDayDate(v graphDateTime, eventZone, calendarZone string) string {
 	date, clock, _ := strings.Cut(v.DateTime, "T")
 	if strings.TrimRight(strings.ReplaceAll(clock, ":", ""), "0.") == "" {
@@ -301,7 +292,7 @@ func GraphAllDayDate(v graphDateTime, eventZone, calendarZone string) string {
 	if err != nil {
 		return date
 	}
-	return instant.In(loc).Format(time.DateOnly)
+	return instant.In(loc).Add(12 * time.Hour).Format(time.DateOnly)
 }
 
 // GraphOriginalDate returns the date of an occurrence's original start in its
@@ -546,4 +537,21 @@ func graphRecurrence(g GraphEvent, e Event) []string {
 			wall.Hour(), wall.Minute(), wall.Second(), 0, time.UTC).Format("20060102T150405"))
 	}
 	return lines
+}
+
+// GraphSeriesZone returns the repeat clock and whether a custom zone was lost.
+func GraphSeriesZone(g GraphEvent, calendarZone string) (string, bool) {
+	zone := GraphZone(g.OriginalStartTimeZone)
+	if !g.IsAllDay && g.Recurrence != nil && g.Recurrence.Range.RecurrenceTimeZone != "" {
+		zone = GraphZone(g.Recurrence.Range.RecurrenceTimeZone)
+	}
+	if zone == "" {
+		return calendarZone, false
+	}
+	if !g.IsAllDay && g.Type == "seriesMaster" {
+		if _, err := LoadZone(zone); err != nil {
+			return calendarZone, true
+		}
+	}
+	return zone, false
 }

@@ -454,6 +454,9 @@ func (s *Store) removeSourceSerialized(
 	if err := s.preservePurgedMeetingDecisionsWith(ctx, conn, `source_id = ?`, sourceID); err != nil {
 		return hadActiveSync, 0, fmt.Errorf("preserve meeting decisions: %w", err)
 	}
+	if err := endSourceDeliveryPolicyTx(ctx, tx, sourceID); err != nil {
+		return hadActiveSync, 0, err
+	}
 	res, err := conn.ExecContext(
 		ctx, s.dialect.Rebind(`DELETE FROM sources WHERE id = ?`), sourceID,
 	)
@@ -579,6 +582,9 @@ func (s *Store) removeSourceExec(
 	if err := s.preservePurgedMeetingDecisions(ctx, tx, `source_id = ?`, sourceID); err != nil {
 		return fmt.Errorf("preserve meeting decisions: %w", err)
 	}
+	if err := endSourceDeliveryPolicyTx(ctx, tx, sourceID); err != nil {
+		return err
+	}
 	res, err := tx.ExecContext(ctx, `DELETE FROM sources WHERE id = ?`, sourceID)
 	if err != nil {
 		return fmt.Errorf("delete source: %w", err)
@@ -612,7 +618,7 @@ func (s *Store) removeSourceExec(
 type sourceIdentityQuery func(context.Context, string, ...any) (rowsScanner, error)
 type sourceIdentityExec func(context.Context, string, ...any) (sql.Result, error)
 
-// Source IDs can be reused after removal. Clear repair completion and progress
+// Clear repair completion and progress
 // in the removal transaction so a recreated source cannot inherit either.
 func (s *Store) deleteSourceRepairMigrationsContext(ctx context.Context, exec sourceIdentityExec, sourceID int64) error {
 	_, err := exec(ctx, s.Rebind(`DELETE FROM applied_migrations WHERE EXISTS (

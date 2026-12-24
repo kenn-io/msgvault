@@ -23,6 +23,8 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/explorecatalog"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/analytics"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -1547,46 +1549,46 @@ func TestExploreMapsEveryCommittedCacheFailureToStructuredUnavailable(t *testing
 	t.Parallel()
 	tests := []struct {
 		name      string
-		readiness query.CacheReadiness
+		readiness cachepub.CacheReadiness
 		mutate    func(*testing.T, string)
 	}{
 		{
-			name: "missing root", readiness: query.CacheAbsent,
+			name: "missing root", readiness: cachepub.CacheAbsent,
 			mutate: func(t *testing.T, dir string) {
 				t.Helper()
 				require.NoError(t, os.Rename(dir, dir+".missing"))
 			},
 		},
 		{
-			name: "missing state", readiness: query.CacheInterrupted,
+			name: "missing state", readiness: cachepub.CacheInterrupted,
 			mutate: func(t *testing.T, dir string) {
 				t.Helper()
-				require.NoError(t, os.Remove(query.CacheStatePath(dir)))
+				require.NoError(t, os.Remove(cachepub.CacheStatePath(dir)))
 			},
 		},
 		{
-			name: "malformed state", readiness: query.CacheInterrupted,
+			name: "malformed state", readiness: cachepub.CacheInterrupted,
 			mutate: func(t *testing.T, dir string) {
 				t.Helper()
-				require.NoError(t, os.WriteFile(query.CacheStatePath(dir), []byte("{"), 0o600))
+				require.NoError(t, os.WriteFile(cachepub.CacheStatePath(dir), []byte("{"), 0o600))
 			},
 		},
 		{
-			name: "interrupted state", readiness: query.CacheInterrupted,
+			name: "interrupted state", readiness: cachepub.CacheInterrupted,
 			mutate: func(t *testing.T, dir string) {
 				t.Helper()
-				updateExploreCacheState(t, dir, func(state *query.CacheSyncState) { state.LastSyncAt = time.Time{} })
+				updateExploreCacheState(t, dir, func(state *cachepub.CacheSyncState) { state.LastSyncAt = time.Time{} })
 			},
 		},
 		{
-			name: "stale state", readiness: query.CacheStaleSchema,
+			name: "stale state", readiness: cachepub.CacheStaleSchema,
 			mutate: func(t *testing.T, dir string) {
 				t.Helper()
-				updateExploreCacheState(t, dir, func(state *query.CacheSyncState) { state.SchemaVersion-- })
+				updateExploreCacheState(t, dir, func(state *cachepub.CacheSyncState) { state.SchemaVersion-- })
 			},
 		},
 		{
-			name: "drifted state", readiness: query.CacheDrifted,
+			name: "drifted state", readiness: cachepub.CacheDrifted,
 			mutate: func(t *testing.T, dir string) {
 				t.Helper()
 				path := filepath.Join(dir, "messages", "year=2026", "messages.parquet")
@@ -1607,9 +1609,9 @@ func TestExploreMapsEveryCommittedCacheFailureToStructuredUnavailable(t *testing
 			response := postExploreJSON(t, srv, "/api/v1/explore", `{}`)
 			requirements.Equal(http.StatusServiceUnavailable, response.Code, response.Body.String())
 			var body struct {
-				Error          string               `json:"error"`
-				Readiness      query.CacheReadiness `json:"readiness"`
-				RecoveryAction string               `json:"recovery_action"`
+				Error          string                  `json:"error"`
+				Readiness      cachepub.CacheReadiness `json:"readiness"`
+				RecoveryAction string                  `json:"recovery_action"`
 			}
 			requirements.NoError(json.Unmarshal(response.Body.Bytes(), &body))
 			assertions.Equal("analytical_cache_unavailable", body.Error)
@@ -1764,19 +1766,19 @@ func TestExploreFullTextUsesRealSQLiteFTS5Candidates(t *testing.T) {
 	assertions.NotEmpty(body.SearchProvenance.LexicalIndexRevision)
 }
 
-func updateExploreCacheState(t *testing.T, analyticsDir string, update func(*query.CacheSyncState)) {
+func updateExploreCacheState(t *testing.T, analyticsDir string, update func(*cachepub.CacheSyncState)) {
 	t.Helper()
-	data, err := os.ReadFile(query.CacheStatePath(analyticsDir))
+	data, err := os.ReadFile(cachepub.CacheStatePath(analyticsDir))
 	require.NoError(t, err)
-	var state query.CacheSyncState
+	var state cachepub.CacheSyncState
 	require.NoError(t, json.Unmarshal(data, &state))
 	update(&state)
 	data, err = json.Marshal(state)
 	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(query.CacheStatePath(analyticsDir), data, 0o600))
+	require.NoError(t, os.WriteFile(cachepub.CacheStatePath(analyticsDir), data, 0o600))
 }
 
-func newExploreSemanticChatDuckDBFixture(t *testing.T) *query.DuckDBEngine {
+func newExploreSemanticChatDuckDBFixture(t *testing.T) *analytics.Engine {
 	t.Helper()
 	analyticsDir := t.TempDir()
 	db, err := sql.Open("duckdb", "")
@@ -1821,16 +1823,16 @@ func newExploreSemanticChatDuckDBFixture(t *testing.T) *query.DuckDBEngine {
 		require.NoError(t, err, "write %s", table.dir)
 	}
 	ensureIdentityCacheFixtureDatasets(t, db, analyticsDir, identityCacheFixtureOptions{})
-	fingerprint, err := query.CacheDatasetFingerprint(analyticsDir)
+	fingerprint, err := cachepub.CacheDatasetFingerprint(analyticsDir)
 	require.NoError(t, err)
-	state, err := json.Marshal(query.CacheSyncState{
+	state, err := json.Marshal(cachepub.CacheSyncState{
 		LastMessageID: 3, LastSyncAt: time.Date(2026, 7, 18, 12, 0, 0, 0, time.UTC),
-		SchemaVersion: query.CacheSchemaVersion, PublishedAt: time.Date(2026, 7, 18, 12, 1, 0, 0, time.UTC),
+		SchemaVersion: cachepub.CacheSchemaVersion, PublishedAt: time.Date(2026, 7, 18, 12, 1, 0, 0, time.UTC),
 		DatasetFingerprint: fingerprint,
 	})
 	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(query.CacheStatePath(analyticsDir), state, 0o600))
-	engine, err := query.NewDuckDBEngine(t.Context(), analyticsDir, "", nil)
+	require.NoError(t, os.WriteFile(cachepub.CacheStatePath(analyticsDir), state, 0o600))
+	engine, err := analytics.Open(t.Context(), analyticsDir, "", nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, engine.Close()) })
 	return engine
@@ -1910,7 +1912,7 @@ func TestExplorePipeORPlainHashUnchanged(t *testing.T) {
 	assert.Equal(t, hashCanonicalValue(q, false), canonicalParsedExploreQuery(search.ParseOR("alpha from:a@example.org")))
 }
 
-func newExploreSearchFixture(t *testing.T, subjects []string) (*store.Store, *query.DuckDBEngine) {
+func newExploreSearchFixture(t *testing.T, subjects []string) (*store.Store, *analytics.Engine) {
 	t.Helper()
 	require := require.New(t)
 	st := testutil.NewSQLiteTestStore(t)

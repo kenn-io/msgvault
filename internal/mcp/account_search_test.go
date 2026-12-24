@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/querydialect"
 	"go.kenn.io/msgvault/internal/query/querytest"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
@@ -26,7 +27,7 @@ func TestSearchMetadataFindsMailByReceivingAccount(t *testing.T) {
 
 	engine := query.NewSQLiteEngine(f.Store.DB())
 	if f.Store.IsPostgreSQL() {
-		engine = query.NewEngineWithDialect(f.Store.DB(), query.PostgreSQLQueryDialect{})
+		engine = query.NewEngineWithDialect(f.Store.DB(), querydialect.PostgreSQL{})
 	}
 	resp := runTool[paginatedSearchMessages](t, "search_metadata", newTestHandlers(engine).searchMetadata,
 		map[string]any{"query": "received:work@example.org"})
@@ -47,7 +48,7 @@ func TestAccountArgumentSelectsVirtualAccounts(t *testing.T) {
 
 	engine := query.NewSQLiteEngine(f.Store.DB())
 	if f.Store.IsPostgreSQL() {
-		engine = query.NewEngineWithDialect(f.Store.DB(), query.PostgreSQLQueryDialect{})
+		engine = query.NewEngineWithDialect(f.Store.DB(), querydialect.PostgreSQL{})
 	}
 	h := newTestHandlers(engine)
 	ids := func(account string) []int64 {
@@ -231,12 +232,20 @@ func TestAccountNamedBySourceDisplayNameSelectsTheSource(t *testing.T) {
 	assert.Equal(int64(1), *selection.sourceID)
 	assert.Nil(selection.scope, "the whole source, not the address on every source")
 
-	// Two sources sharing a display name: the daemon decides, local tools refuse.
 	engine.Accounts = append(engine.Accounts, query.AccountInfo{ID: 2, Identifier: "imaps://other@imap.example.com:993", DisplayName: "me@example.com", SourceType: "imap"})
-	name, _, err = h.resolveForwardedAccount(t.Context(), "me@example.com")
-	require.NoError(err)
-	assert.Equal("me@example.com", name)
+	_, _, err = h.resolveForwardedAccount(t.Context(), "me@example.com")
+	require.ErrorContains(err, "source_id")
 	_, err = h.resolveAccount(t.Context(), "me@example.com")
 	require.Error(err)
 	assert.Contains(err.Error(), "matches multiple sources")
+}
+
+func TestAccountSharedByImports(t *testing.T) {
+	h := &handlers{engine: &querytest.MockEngine{Accounts: []query.AccountInfo{
+		{ID: 3, Identifier: "me@example.com", SourceType: "takeout"},
+		{ID: 7, Identifier: "me@example.com", SourceType: "gmail"},
+	}}}
+	r := runToolExpectError(t, ToolSearchMessages, h.searchMessages, map[string]any{"query": "plan", "account": "me@example.com"})
+	assert.Contains(t, resultText(t, r), "takeout (ID 3)")
+	assert.Contains(t, resultText(t, r), "gmail (ID 7)")
 }

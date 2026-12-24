@@ -1173,7 +1173,7 @@ func publishCardDAVResource(t *testing.T, st *store.Store, book store.CardDAVAdd
 	require := require.New(t)
 	mapping, err := st.GetCardDAVResourceContext(t.Context(), book.ID, input.Href)
 	require.NoError(err)
-	snapshot, err := st.LoadPersonVCardSnapshotContext(t.Context(), *mapping.PersonID)
+	snapshot, err := st.LoadCardDAVPersonSnapshotContext(t.Context(), *mapping.PersonID, book.ID, "")
 	require.NoError(err)
 	sourceRef := fmt.Sprintf("carddav:%d", book.ID)
 	envelope, err := st.GetVCardResourceEnvelopeContext(t.Context(), sourceRef, input.Href)
@@ -1783,7 +1783,7 @@ func TestCardDAVDisplayNameOwnershipUpgrade(t *testing.T) {
 }
 
 func TestCardDAVMergedCardBaselines(t *testing.T) {
-	for _, action := range []string{"remote update", "move", "split", "published split", "local edit", "unresolved conflict", "pending publication"} {
+	for _, action := range []string{"chat handles", "remote update", "move", "split", "published split", "local edit", "unresolved conflict", "pending publication"} {
 		t.Run(action, func(t *testing.T) {
 			ctx := t.Context()
 			st := testutil.NewTestStore(t)
@@ -1792,11 +1792,14 @@ func TestCardDAVMergedCardBaselines(t *testing.T) {
 			account, err := st.GetCardDAVAccountByIDContext(ctx, book.AccountID)
 			require.NoError(t, err)
 			require.NoError(t, st.SetCardDAVBookRolesContext(ctx, other.ID, store.CardDAVBookRoles{IsSubscribed: true}, nil))
-			require.NoError(t, st.SetCardDAVBookRolesContext(ctx, book.ID, store.CardDAVBookRoles{IsSubscribed: true, IsWriteTarget: true}, nil))
+			require.NoError(t, st.SetCardDAVBookRolesContext(ctx, book.ID, store.CardDAVBookRoles{IsSubscribed: true, IsWriteTarget: true, ChatHandles: new(action == "chat handles")}, nil))
 			work := remoteResource(book.CanonicalURL+"work.vcf", "work", "Zoe Ng", "work@example.test", "one")
 			home := remoteResource(other.CanonicalURL+"home.vcf", "home", "Zoe Ng", "home@example.test", "one")
-			_, err = st.EnsureParticipant("home@example.test", "Zoe Ng", "example.test")
+			pid, err := st.EnsureParticipant("home@example.test", "Zoe Ng", "example.test")
 			require.NoError(t, err)
+			if action == "chat handles" {
+				observedChatUsername(t, st, pid, "telegram", "zoeng")
+			}
 			applyParticipantBindingCards(t, st, *account, book, work)
 			applyParticipantBindingCards(t, st, *account, other, home)
 			left := bindingCardPerson(t, st, book, work.Href)
@@ -1820,7 +1823,7 @@ func TestCardDAVMergedCardBaselines(t *testing.T) {
 			check(book, work, false)
 			check(other, home, action == "local edit")
 			switch action {
-			case "remote update":
+			case "remote update", "chat handles":
 				work = publishCardDAVResource(t, st, book, work)
 				work.RemoteBody = bytes.ReplaceAll(work.RemoteBody, []byte("work@example.test"), []byte("new@example.test"))
 				work.Emails, work.SemanticHash, work.RemoteETag = []string{"new@example.test"}, "changed", "two"
@@ -1831,6 +1834,18 @@ func TestCardDAVMergedCardBaselines(t *testing.T) {
 				require.NoError(t, err)
 				require.NotEqual(t, before.Fingerprint, after.Fingerprint)
 				check(other, home, false)
+				if action == "chat handles" {
+					require.Contains(t, string(work.RemoteBody), "zoeng")
+					check(book, work, false)
+					home.RemoteBody = bytes.ReplaceAll(home.RemoteBody, []byte("home@example.test"), []byte("other@example.test"))
+					home.Emails, home.SemanticHash, home.RemoteETag = []string{"other@example.test"}, "changed", "two"
+					applyParticipantBindingCards(t, st, *account, other, home)
+					check(book, work, false)
+					person := bindingCardPerson(t, st, book, work.Href)
+					_, err = st.UpdatePersonDisplayNameContext(ctx, person.ID, person.Revision, new("Local name"))
+					require.NoError(t, err)
+					check(book, work, true)
+				}
 			case "move", "unresolved conflict", "pending publication":
 				beforeMove, err := st.GetCardDAVResourceContext(ctx, book.ID, work.Href)
 				require.NoError(t, err)

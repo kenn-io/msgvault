@@ -47,6 +47,37 @@ msgvault search <query>
 !!! note
     Sync populates the full-text search index (FTS5) automatically. If an older archive needs an index backfill, msgvault fills missing entries in the background and preserves completed work across restarts while keeping indexed messages searchable. Automatic backfill does not refresh stale content in entries it considers complete or repair malformed SQLite search tables. To fix those problems, run `msgvault rebuild-fts`, which discards and rebuilds the full index. Search queries the current index and warns about incomplete results only for a known gap or rebuild, including a queued rebuild; a completeness check alone stays quiet. See the [CLI reference](../cli-reference.md#search) for details.
 
+## Find conversations
+
+On newer `main` builds, group keyword results to see which conversations
+mention a topic, even when one thread has many replies.
+
+```bash
+msgvault search "quarterly report" --group-by conversation --limit 10
+msgvault search "quarterly report" --group-by conversation --offset 10 --json
+```
+
+Search still returns individual messages by default. With grouping, each
+conversation appears once, ordered by its newest matching message, undated
+last. The ID, subject and excerpt come from the best-ranked match, which can
+be older. When an excerpt is unavailable, the row shows that message’s
+stored preview. Pass the ID to `msgvault show-thread <id>`.
+
+Full-text ranking uses [the archive backend’s scoring rules](../architecture/search-ranking.md).
+Ties, filter-only searches, OR queries and searches without a full-text
+index use the newest match, breaking date ties by higher message ID.
+JSON keeps the representative’s `sent_at` and adds `newest_at`, the `DATE` value.
+
+`DATE`, `MESSAGES` and `WITH` cover every message in the conversation that
+search can show, matching or not. `DATE` is the newest message’s date, so it can
+be out of order. `WITH` lists senders and To/Cc recipients, with you last if
+you sent a message.
+Two people with the same display name can appear separately.
+Each page groups all matches, so broad queries can take longer even with a
+small limit. A large thread can also return a long list of participants.
+Vector and hybrid searches do not support grouping. If nothing matches,
+remove `--group-by conversation` before trying `--mode hybrid`.
+
 ## Search metadata
 
 The TUI's Fast search, MCP `search_metadata`, and HTTP `/api/v1/search/fast` search subjects, snippets, participant addresses, names, phone numbers, and names captured on individual recipient occurrences. They exclude message bodies. Each free-text term is a literal substring, and multiple terms use AND semantics and may match different fields or participants. Matching ignores letter case using Unicode lowercasing, keeps accents significant, and treats `%`, `_`, and `\` as literal characters.
@@ -60,6 +91,9 @@ Terms shorter than three Unicode characters, terms containing NUL or invalid UTF
 ## Search operators
 
 msgvault supports a local subset of Gmail-like search syntax.
+
+Sender names, subjects, attachment filenames, and labels match without Latin accents, including in exclusions.
+For example, `from:zoe` finds Zoë, and `subject:cafe` finds Café.
 
 | Operator | Description | Example |
 |---|---|---|
@@ -113,7 +147,7 @@ Several confirmed addresses can deliver into one archive source, for example wor
 - Confirming or removing an address updates the messages it affects before the command returns. If that update is interrupted, the running daemon or the next sync finishes it, and Explore lists each source with waiting messages alongside a Retry option.
 - Both operators work in full-text, vector, and hybrid search.
 
-In the TUI account picker and the Web UI's Explore account filter, a source whose confirmed addresses split its mail lists each address under it, plus an **Unattributed** entry for mail that no confirmed address claims. The **Unattributed** entry also appears while older mail is still waiting for repair. MCP tools accept the same entries as their `account` argument: the keys that `get_stats` lists (`identity:...` or `unattributed:...`). A source's own address or display name, in any letter case, still selects that whole source, while any other confirmed address selects the mail attributed to it on every source.
+In the TUI account picker and the Web UI's Explore account filter, a source whose confirmed addresses split its mail lists each address under it, plus an **Unattributed** entry for mail that no confirmed address claims. The **Unattributed** entry also appears while older mail is still waiting for repair. MCP tools accept the same entries as their `account` argument: the keys that `get_stats` lists (`identity:...` or `unattributed:...`). A source's own address or display name, in any letter case, still selects that whole source, while any other confirmed address selects the mail attributed to it on every source. If several sources share an address, [pass `source_id`](chat.md#accounts-that-share-an-address) to pick one.
 
 Delivery headers are routing hints rather than proof that you own an address, and attribution never lets msgvault send from it. The [design record](https://github.com/kenn-io/msgvault/blob/main/docs/internal/received-as-identity-design.md) lists the headers and the order msgvault trusts them in.
 
