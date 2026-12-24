@@ -30,7 +30,7 @@ func TestTextImportOmittedMedia(t *testing.T) {
 		t.Run(tc.body, func(t *testing.T) {
 			assert, require := assert.New(t), require.New(t)
 			var summary TextSummary
-			err := importTextMedia(t.Context(), nil, nil, 0, tc.body, TextOptions{}, &summary)
+			err := importTextMedia(t.Context(), nil, nil, nil, 0, tc.body, TextOptions{}, &summary)
 			require.NoError(err)
 			assert.Equal(tc.omitted, summary.MediaOmitted)
 			assert.Zero(summary.MediaSkipped)

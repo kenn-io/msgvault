@@ -16,7 +16,6 @@ import (
 	"go.kenn.io/msgvault/internal/attachmentstore"
 	"go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/store/packcatalog"
 )
 
 const textMediaLimit = 100 << 20
@@ -24,7 +23,9 @@ const textMediaLimit = 100 << 20
 var textAttached = regexp.MustCompile(`^<\s*attached:\s*(.+?)\s*>$`)
 var textOmitted = regexp.MustCompile(`\x{200e}[\p{L} ]{2,40} omitted(?: \x{200e}<This message was edited>)?$`)
 
-func importTextMedia(ctx context.Context, st *store.Store, root *os.Root, messageID int64, body string, opts TextOptions, summary *TextSummary) error {
+// importTextMedia archives the files one message refers to. blobs is nil if the
+// import has no attachment directory, and then no recorded file can be found.
+func importTextMedia(ctx context.Context, st *store.Store, blobs *attachmentstore.Store, root *os.Root, messageID int64, body string, opts TextOptions, summary *TextSummary) error {
 	var existing map[string]string // Content hashes by source part key.
 	for line := range strings.SplitSeq(body, "\n") {
 		marker := strings.TrimSpace(strings.TrimLeft(line, "\u200e\u200f"))
@@ -68,8 +69,8 @@ func importTextMedia(ctx context.Context, st *store.Store, root *os.Root, messag
 		}
 		key := "whatsapp_txt:" + textHash(ref)
 		recorded := existing[key]
-		if recorded != "" {
-			readable, err := textMediaReadable(ctx, st, opts.AttachmentsDir, recorded)
+		if recorded != "" && blobs != nil {
+			readable, err := textMediaReadable(ctx, blobs, recorded)
 			if err != nil {
 				return err
 			}
@@ -151,12 +152,7 @@ func importTextMedia(ctx context.Context, st *store.Store, root *os.Root, messag
 }
 
 // textMediaReadable reports whether the archive holds a loose or packed file for hash.
-func textMediaReadable(ctx context.Context, st *store.Store, dir, hash string) (bool, error) {
-	blobs, err := attachmentstore.New(packcatalog.New(st), dir)
-	if err != nil {
-		return false, err
-	}
-	defer func() { _ = blobs.Close() }()
+func textMediaReadable(ctx context.Context, blobs *attachmentstore.Store, hash string) (bool, error) {
 	reader, _, err := blobs.OpenStream(ctx, hash)
 	if errors.Is(err, fs.ErrNotExist) {
 		return false, nil
