@@ -242,6 +242,7 @@ func (e ResourceEnvelope) MergeProperties(edits []PropertyEdit) (ResourceEnvelop
 		})
 		merged.NextOccurrenceOrdinal++
 	}
+	properties = followFullName(merged.PropertyTree, properties, merged.NativeMappings)
 	merged.PropertyTree = properties
 	if len(merged.NativeMappings) > 0 {
 		merged.NativeMappings = mappingsForTree(merged.NativeMappings, properties)
@@ -428,7 +429,7 @@ func validatePropertyEncoding(property Property, version Version) error {
 
 func (e ResourceEnvelope) cardForRender(version Version) (Card, error) {
 	sourceVersion := e.RenderMetadata.StoredVersion
-	properties := make([]Property, 0, len(e.PropertyTree)+1)
+	properties := make([]Property, 0, len(e.PropertyTree)+2)
 	for _, occurrence := range e.PropertyTree {
 		if occurrence.GeneratedFullName {
 			continue
@@ -449,11 +450,79 @@ func (e ResourceEnvelope) cardForRender(version Version) (Card, error) {
 	if err != nil {
 		return Card{}, err
 	}
+	if version == Version30 && !slices.ContainsFunc(properties, isStructuredName) {
+		// RFC 2426 §3.1.2 requires N, and iCloud refuses a card without it.
+		name, err := NewProperty("", "N", givenNameOnly(ownFullName(e.PropertyTree)))
+		if err != nil {
+			return Card{}, err
+		}
+		properties = append(properties, name)
+	}
 	properties, err = placeVersionProperty(properties, version)
 	if err != nil {
 		return Card{}, err
 	}
 	return Card{Properties: properties}, nil
+}
+
+func isStructuredName(property Property) bool {
+	return strings.EqualFold(property.Name, "N")
+}
+
+// ownFullName returns the first non-empty FN that the card carries itself,
+// rather than one the renderer derived.
+func ownFullName(tree []PropertyOccurrence) string {
+	for _, occurrence := range tree {
+		if occurrence.GeneratedFullName || !strings.EqualFold(occurrence.Property.Name, "FN") {
+			continue
+		}
+		if value, err := UnescapeText(occurrence.Property.RawValue); err == nil && strings.TrimSpace(value) != "" {
+			return strings.TrimSpace(value)
+		}
+	}
+	return ""
+}
+
+// givenNameOnly is the N value for a card with only a full name. All of it
+// goes in the given name, since nothing says how to split it.
+func givenNameOnly(fullName string) string {
+	return JoinStructuredText([]string{"", fullName, "", "", ""})
+}
+
+// followFullName keeps an N that only repeated the old FN in step with an
+// edit. It takes the new FN, or gives way to a structured name the edit added.
+func followFullName(before, after []PropertyOccurrence, mappings []NativeMapping) []PropertyOccurrence {
+	old := ownFullName(before)
+	repeats := func(occurrence PropertyOccurrence) bool {
+		components, err := SplitStructuredText(occurrence.Property.RawValue)
+		return err == nil && isStructuredName(occurrence.Property) && len(occurrence.Property.Parameters) == 0 &&
+			structuredNameText(components) == old && (old == "" || len(components) > 1 && strings.TrimSpace(components[1]) == old) &&
+			!slices.ContainsFunc(mappings, func(mapping NativeMapping) bool {
+				return mapping.Identity.Equal(occurrence.Identity)
+			})
+	}
+	index := slices.IndexFunc(before, repeats)
+	if index < 0 {
+		return after
+	}
+	index = slices.IndexFunc(after, func(occurrence PropertyOccurrence) bool {
+		return occurrence.Identity.Equal(before[index].Identity) && repeats(occurrence)
+	})
+	if index < 0 {
+		return after
+	}
+	added := slices.ContainsFunc(after, func(occurrence PropertyOccurrence) bool {
+		return isStructuredName(occurrence.Property) && !slices.ContainsFunc(before, func(existing PropertyOccurrence) bool {
+			return existing.Identity.Equal(occurrence.Identity)
+		})
+	})
+	if added {
+		return slices.Delete(after, index, index+1)
+	}
+	if fullName := ownFullName(after); fullName != old {
+		after[index].Property.RawValue = givenNameOnly(fullName)
+	}
+	return after
 }
 
 // placeVersionProperty adds a missing VERSION and, for vCard 4.0, moves it to
