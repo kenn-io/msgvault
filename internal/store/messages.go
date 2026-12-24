@@ -574,16 +574,7 @@ func (s *Store) MessageExistsBatchContext(ctx context.Context, sourceID int64, s
 	if err != nil {
 		return nil, err
 	}
-	if s.IsPostgreSQL() {
-		// Callers look a message up by the ID they asked for.
-		for _, requested := range sourceMessageIDs {
-			if stored := cleanPostgresText(requested); stored != requested {
-				if id, ok := result[stored]; ok {
-					result[requested] = id
-				}
-			}
-		}
-	}
+	keyByRequestedID(s, result, sourceMessageIDs)
 	return result, nil
 }
 
@@ -680,6 +671,7 @@ func (s *Store) StoredMessagesContext(
 	if err != nil {
 		return nil, fmt.Errorf("load stored messages: %w", err)
 	}
+	keyByRequestedID(s, result, sourceMessageIDs)
 	return result, nil
 }
 
@@ -1063,6 +1055,7 @@ func (s *Store) MessageMetadataBatch(
 	if err != nil {
 		return nil, err
 	}
+	keyByRequestedID(s, result, sourceMessageIDs)
 	return result, nil
 }
 
@@ -1601,6 +1594,7 @@ func (s *Store) MessageExistsWithRawBatchContext(ctx context.Context, sourceID i
 	if err != nil {
 		return nil, err
 	}
+	keyByRequestedID(s, result, sourceMessageIDs)
 	return result, nil
 }
 
@@ -1641,6 +1635,7 @@ func (s *Store) MessageMetadataWithRawBatch(
 	if err != nil {
 		return nil, err
 	}
+	keyByRequestedID(s, result, sourceMessageIDs)
 	return result, nil
 }
 
@@ -1670,6 +1665,7 @@ func (s *Store) MarkedSourceMessageIDsBatchContext(
 	if err != nil {
 		return nil, err
 	}
+	keyByRequestedID(s, result, sourceMessageIDs)
 	return result, nil
 }
 
@@ -7716,6 +7712,7 @@ func (s *Store) BeeperRosterOwnersContext(ctx context.Context, identifiers []str
 		owners[key] = id
 		return nil
 	})
+	keyByRequestedID(s, owners, identifiers)
 	return owners, err
 }
 
@@ -9227,6 +9224,7 @@ func (s *Store) ArchivedSourceMessageIDs(ctx context.Context, sourceID int64, so
 		}
 		out[id] = struct{}{}
 	}
+	keyByRequestedID(s, out, sourceMessageIDs)
 	return out, rows.Err()
 }
 

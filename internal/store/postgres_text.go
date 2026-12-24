@@ -75,6 +75,29 @@ func cleanPostgresText(value string) string {
 	return textutil.ReplaceNUL(value)
 }
 
+// keyByRequestedID keys found rows by the IDs the caller asked for, and by
+// nothing else because callers count the entries. PostgreSQL returns the
+// cleaned ID, which a caller holding the original cannot look up.
+func keyByRequestedID[V any](s *Store, found map[string]V, requested []string) {
+	if !s.IsPostgreSQL() {
+		return
+	}
+	var cleaned []string
+	for _, id := range requested {
+		if stored := cleanPostgresText(id); stored != id {
+			if value, ok := found[stored]; ok {
+				found[id] = value
+				cleaned = append(cleaned, stored)
+			}
+		}
+	}
+	for _, stored := range cleaned {
+		if !slices.Contains(requested, stored) {
+			delete(found, stored)
+		}
+	}
+}
+
 // replaceEscapedNUL replaces the JSON escape for NUL. A backslash that is
 // itself escaped starts no escape, so `\\u0000` is ordinary text and stays.
 func replaceEscapedNUL(encoded string) string {

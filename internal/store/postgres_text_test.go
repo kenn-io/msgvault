@@ -157,3 +157,47 @@ func TestRepeatedBodyWithUnstorableTextIsNoChange(t *testing.T) {
 	require.NoError(t, f.Store.UpsertMessageBodyContext(t.Context(), id, text, html))
 	assert.Greater(t, revision(), first)
 }
+
+func TestLookupsReturnTheRequestedID(t *testing.T) {
+	check, req := assert.New(t), require.New(t)
+	ctx := t.Context()
+	f := storetest.New(t)
+	const messageID, chatID = "message\x00one", "chat\x00one"
+	chat, err := f.Store.EnsureConversation(ctx, f.Source.ID, chatID, "Lunch")
+	req.NoError(err)
+	id, err := f.Store.PersistMessageContext(ctx, &store.MessagePersistData{
+		Message: &store.Message{
+			SourceID: f.Source.ID, ConversationID: chat, SourceMessageID: messageID, MessageType: "beeper",
+		},
+		RawMIME: []byte("raw"), RawFormat: "test",
+	})
+	req.NoError(err)
+
+	stored, err := f.Store.StoredMessagesContext(ctx, f.Source.ID, "test", []string{messageID})
+	req.NoError(err)
+	check.Len(stored, 1, "a caller that counts the entries sees one message")
+	check.Equal(id, stored[messageID].ID)
+	withRaw, err := f.Store.MessageExistsWithRawBatch(f.Source.ID, []string{messageID})
+	req.NoError(err)
+	check.Equal(id, withRaw[messageID])
+	rawMetadata, err := f.Store.MessageMetadataWithRawBatch(ctx, f.Source.ID, []string{messageID})
+	req.NoError(err)
+	check.Equal(id, rawMetadata[messageID].ID)
+	metadata, err := f.Store.MessageMetadataBatch(ctx, f.Source.ID, []string{messageID})
+	req.NoError(err)
+	check.Equal(id, metadata[messageID].ID)
+	archived, err := f.Store.ArchivedSourceMessageIDs(ctx, f.Source.ID, []string{messageID})
+	req.NoError(err)
+	check.Contains(archived, messageID)
+	titles, err := f.Store.ConversationTitlesBatchContext(ctx, f.Source.ID, []string{chatID})
+	req.NoError(err)
+	check.Equal("Lunch", titles[chatID])
+	chats, err := f.Store.ConversationMetadataBatch(f.Source.ID, []string{chatID})
+	req.NoError(err)
+	check.Contains(chats, chatID)
+
+	req.NoError(f.Store.MarkMessageDeleted(f.Source.ID, messageID))
+	marked, err := f.Store.MarkedSourceMessageIDsBatchContext(ctx, f.Source.ID, []string{messageID})
+	req.NoError(err)
+	check.Contains(marked, messageID)
+}
