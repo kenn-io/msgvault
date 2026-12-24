@@ -833,7 +833,7 @@ func (imp *Importer) importContainer(
 		imp.owners = map[string]bool{}
 		for identity := range identities {
 			if id, err := ParseSnowflake(identity); err == nil && id != 0 {
-				imp.owners[identity] = true
+				imp.owners[strconv.FormatUint(id, 10)] = true
 			}
 		}
 	}
