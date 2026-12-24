@@ -438,6 +438,11 @@ func (s *Syncer) persistOne(ctx context.Context, sourceID int64, cal gcal.Calend
 	if err != nil {
 		return false, false, err
 	}
+	// An event that returns after a complete full sync marked it deleted is
+	// current again.
+	if err := s.store.ClearMessageDeletedFromSourceContext(ctx, sourceID, deriveSourceMessageID(ev)); err != nil {
+		return false, false, err
+	}
 	result.InsertedIDs = append(result.InsertedIDs, id)
 	old, exists := stored[key]
 	changed := exists && !meetingarchive.JSONEvidenceEqual(old.Raw, ev.Raw)
