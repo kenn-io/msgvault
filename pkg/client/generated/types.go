@@ -3292,6 +3292,7 @@ func (c CliRunStopResponse) Validate() error {
 }
 
 type CliSearchResponse struct {
+	Conversations    []ConversationHit        `json:"conversations,omitempty"`
 	HasMore          *bool                    `json:"has_more,omitempty"`
 	Hints            []SearchHint             `json:"hints,omitempty"`
 	HybridAvailable  *bool                    `json:"hybrid_available,omitempty"`
@@ -3305,6 +3306,13 @@ type CliSearchResponse struct {
 
 func (c CliSearchResponse) Validate() error {
 	var errors runtime.ValidationErrors
+	for i, item := range c.Conversations {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("Conversations[%d]", i), err)
+			}
+		}
+	}
 	for i, item := range c.Hints {
 		if v, ok := any(item).(runtime.Validator); ok {
 			if err := v.Validate(); err != nil {
@@ -3590,6 +3598,32 @@ func (c ContextPassage) Validate() error {
 	}
 	if err := typesValidator.Var(c.State, "required"); err != nil {
 		errors = errors.Append("State", err)
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+type ConversationHit struct {
+	Message      CLIQueryMessageSummary `json:"message"`
+	MessageCount int64                  `json:"message_count"`
+	NewestAt     time.Time              `json:"newest_at" validate:"required"`
+	Participants []string               `json:"participants" validate:"required"`
+}
+
+func (c ConversationHit) Validate() error {
+	var errors runtime.ValidationErrors
+	if v, ok := any(c.Message).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("Message", err)
+		}
+	}
+	if err := typesValidator.Var(c.NewestAt, "required"); err != nil {
+		errors = errors.Append("NewestAt", err)
+	}
+	if err := typesValidator.Var(c.Participants, "required"); err != nil {
+		errors = errors.Append("Participants", err)
 	}
 	if len(errors) == 0 {
 		return nil
@@ -3951,18 +3985,19 @@ func (d DecidePersonMergeCandidateRequest) Validate() error {
 }
 
 type DeepSearchResponse struct {
-	BodyContexts []BodySearchContext `json:"body_contexts,omitempty"`
-	Count        int64               `json:"count"`
-	HasMore      bool                `json:"has_more"`
-	IndexState   *string             `json:"index_state,omitzero"`
-	Limit        int64               `json:"limit"`
-	Messages     []MessageSummary    `json:"messages" validate:"required"`
-	Offset       int64               `json:"offset"`
-	Query        string              `json:"query" validate:"required"`
-	Scope        *string             `json:"scope,omitzero"`
-	Stats        *TotalStatsResponse `json:"stats,omitempty"`
-	TotalCount   int64               `json:"total_count"`
-	Warnings     []string            `json:"warnings,omitempty"`
+	BodyContexts  []BodySearchContext `json:"body_contexts,omitempty"`
+	Conversations []ConversationHit   `json:"conversations,omitempty"`
+	Count         int64               `json:"count"`
+	HasMore       bool                `json:"has_more"`
+	IndexState    *string             `json:"index_state,omitzero"`
+	Limit         int64               `json:"limit"`
+	Messages      []MessageSummary    `json:"messages" validate:"required"`
+	Offset        int64               `json:"offset"`
+	Query         string              `json:"query" validate:"required"`
+	Scope         *string             `json:"scope,omitzero"`
+	Stats         *TotalStatsResponse `json:"stats,omitempty"`
+	TotalCount    int64               `json:"total_count"`
+	Warnings      []string            `json:"warnings,omitempty"`
 }
 
 func (d DeepSearchResponse) Validate() error {
@@ -3971,6 +4006,13 @@ func (d DeepSearchResponse) Validate() error {
 		if v, ok := any(item).(runtime.Validator); ok {
 			if err := v.Validate(); err != nil {
 				errors = errors.Append(fmt.Sprintf("BodyContexts[%d]", i), err)
+			}
+		}
+	}
+	for i, item := range d.Conversations {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("Conversations[%d]", i), err)
 			}
 		}
 	}
@@ -17188,6 +17230,8 @@ func (s SearchErrorResponse) Error() string {
 
 type SearchFastResponse struct {
 	AppliedSourceIds []int64             `json:"applied_source_ids,omitempty"`
+	Conversations    []ConversationHit   `json:"conversations,omitempty"`
+	HasMore          *bool               `json:"has_more,omitempty"`
 	Hints            []SearchHint        `json:"hints,omitempty"`
 	IndexState       *string             `json:"index_state,omitzero"`
 	Messages         []MessageSummary    `json:"messages" validate:"required"`
@@ -17199,6 +17243,13 @@ type SearchFastResponse struct {
 
 func (s SearchFastResponse) Validate() error {
 	var errors runtime.ValidationErrors
+	for i, item := range s.Conversations {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("Conversations[%d]", i), err)
+			}
+		}
+	}
 	for i, item := range s.Hints {
 		if v, ok := any(item).(runtime.Validator); ok {
 			if err := v.Validate(); err != nil {

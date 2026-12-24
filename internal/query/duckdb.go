@@ -2478,6 +2478,30 @@ func (e *DuckDBEngine) SearchDeepWithStats(
 	return e.sqliteEngine.SearchDeepWithStats(ctx, q, filter, limit, offset)
 }
 
+func (e *DuckDBEngine) SearchBodyConversations(ctx context.Context, q *search.Query, limit, offset int) (*SearchFastResult, error) {
+	searcher := e.sqliteEngine
+	if searcher == nil {
+		return nil, ErrConversationSearchUnavailable
+	}
+	return searcher.SearchBodyConversations(ctx, q, limit, offset)
+}
+
+func (e *DuckDBEngine) SearchFastConversations(ctx context.Context, q *search.Query, filter MessageFilter, limit, offset int) (*SearchFastResult, error) {
+	searcher := e.sqliteEngine
+	if searcher == nil {
+		return nil, ErrConversationSearchUnavailable
+	}
+	return searcher.SearchFastConversations(ctx, q, filter, limit, offset)
+}
+
+func (e *DuckDBEngine) SearchConversations(ctx context.Context, q *search.Query, limit, offset int) (*SearchFastResult, error) {
+	searcher := e.sqliteEngine
+	if searcher == nil {
+		return nil, ErrConversationSearchUnavailable
+	}
+	return searcher.SearchConversations(ctx, q, limit, offset)
+}
+
 // SearchMessageBodies delegates to the direct SQLite engine so FTS5 can scope
 // MATCH to the indexed body column. It never scans message_bodies.
 func (e *DuckDBEngine) SearchMessageBodies(ctx context.Context, q *search.Query, limit, offset int) (*SearchFastResult, error) {
