@@ -1,4 +1,4 @@
-package beeper
+package mediasubmit
 
 import (
 	"context"
@@ -16,6 +16,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/attachmentstore"
+	"go.kenn.io/msgvault/internal/beeper"
 	"go.kenn.io/msgvault/internal/docbankmedia"
 	"go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/mime"
@@ -866,7 +867,7 @@ func TestMediaRevisionMatchesWorker(t *testing.T) {
 			{"id": "mxc://beeper.local/revision-plain", "type": "audio", "isVoiceNote": true, "mimeType": "audio/wav", "fileName": "plain.wav", "fileSize": len(wav)},
 		},
 	})
-	_, err := world.imp.Import(t.Context(), ImportOptions{AccountID: "signal", AttachmentsDir: world.dir})
+	_, err := world.imp.Import(t.Context(), beeper.ImportOptions{AccountID: "signal", AttachmentsDir: world.dir})
 	requireParent.NoError(err)
 	docbank := newFakeDocbank(t)
 	server := httptest.NewServer(docbank)
@@ -981,10 +982,12 @@ func TestBeeperMediaSurvivesReanchorForRetainedAndUnprocessedAudio(t *testing.T)
 		LastActivity: base.Add(2 * time.Minute),
 	})
 
-	imp, st, done := newTestImporter(t, f)
-	defer done()
+	desktop := f.HTTPServer()
+	st := testutil.NewTestStore(t)
+	imp := beeper.NewImporter(st, beeper.NewClient(desktop.URL, beepertest.Token, 10000))
+	defer desktop.Close()
 	attDir := t.TempDir()
-	_, err := imp.Import(ctx, ImportOptions{AccountID: "signal", AttachmentsDir: attDir})
+	_, err := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", AttachmentsDir: attDir})
 	require.NoError(err)
 
 	blobs, err := attachmentstore.New(packcatalog.New(st), attDir)
@@ -1037,7 +1040,7 @@ func TestBeeperMediaSurvivesReanchorForRetainedAndUnprocessedAudio(t *testing.T)
 			Text: "anchor", SenderID: "@signal_peer:beeper.local", SenderName: "Peer",
 		},
 	}
-	applied, err := imp.Reanchor(ctx, ReanchorOptions{AccountID: "signal", Apply: true, ArchivedWindowLimit: 2})
+	applied, err := imp.Reanchor(ctx, beeper.ReanchorOptions{AccountID: "signal", Apply: true, ArchivedWindowLimit: 2})
 	require.NoError(err)
 	assert.True(applied.Applied)
 
@@ -1103,7 +1106,7 @@ func TestBeeperMediaSurvivesReanchorForRetainedAndUnprocessedAudio(t *testing.T)
 	// 3. Repeated recovery after a --full sync refreshes beeper_json to ID B,
 	// then a second reinstall moves IDs B -> C: retained audio must remain
 	// valid and searchable without source_changed errors.
-	_, err = imp.Import(ctx, ImportOptions{AccountID: "signal", Full: true, AttachmentsDir: attDir})
+	_, err = imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", Full: true, AttachmentsDir: attDir})
 	require.NoError(err)
 	ch.Msgs = []beepertest.Message{
 		{
@@ -1129,7 +1132,7 @@ func TestBeeperMediaSurvivesReanchorForRetainedAndUnprocessedAudio(t *testing.T)
 			Text: "anchor", SenderID: "@signal_peer:beeper.local", SenderName: "Peer",
 		},
 	}
-	applied2, err := imp.Reanchor(ctx, ReanchorOptions{AccountID: "signal", Apply: true, ArchivedWindowLimit: 2})
+	applied2, err := imp.Reanchor(ctx, beeper.ReanchorOptions{AccountID: "signal", Apply: true, ArchivedWindowLimit: 2})
 	require.NoError(err)
 	assert.True(applied2.Applied)
 
@@ -1180,7 +1183,7 @@ func TestBeeperMediaSurvivesReanchorForRetainedAndUnprocessedAudio(t *testing.T)
 			Text: "anchor", SenderID: "@signal_peer:beeper.local", SenderName: "Peer",
 		},
 	}
-	applied3, err := imp.Reanchor(ctx, ReanchorOptions{AccountID: "signal", Apply: true, ArchivedWindowLimit: 2})
+	applied3, err := imp.Reanchor(ctx, beeper.ReanchorOptions{AccountID: "signal", Apply: true, ArchivedWindowLimit: 2})
 	require.NoError(err)
 	assert.True(applied3.Applied)
 

@@ -1,4 +1,4 @@
-package beeper
+package mediasubmit
 
 import (
 	"context"

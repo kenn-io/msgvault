@@ -1,4 +1,4 @@
-package beeper
+package mediasubmit
 
 import (
 	"context"
@@ -30,9 +30,11 @@ import (
 
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/attachmentstore"
+	"go.kenn.io/msgvault/internal/beeper"
 	"go.kenn.io/msgvault/internal/docbankmedia"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/store/packcatalog"
+	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/beepertest"
 )
 
@@ -49,7 +51,7 @@ type mediaWorld struct {
 	st     *store.Store
 	blobs  *attachmentstore.Store
 	dir    string
-	imp    *Importer
+	imp    *beeper.Importer
 	beeper *beepertest.Server
 }
 
@@ -87,10 +89,12 @@ func importVoiceChat(t *testing.T, specs ...voiceSpec) *mediaWorld {
 		ch.LastActivity = ch.Msgs[len(ch.Msgs)-1].Timestamp
 	}
 	f.AddChat(ch)
-	imp, st, done := newTestImporter(t, f)
-	t.Cleanup(done)
+	desktop := f.HTTPServer()
+	st := testutil.NewTestStore(t)
+	imp := beeper.NewImporter(st, beeper.NewClient(desktop.URL, beepertest.Token, 10000))
+	t.Cleanup(desktop.Close)
 	dir := t.TempDir()
-	_, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal", AttachmentsDir: dir})
+	_, err := imp.Import(t.Context(), beeper.ImportOptions{AccountID: "signal", AttachmentsDir: dir})
 	require.NoError(t, err)
 	blobs, err := attachmentstore.New(packcatalog.New(st), dir)
 	require.NoError(t, err)
@@ -345,7 +349,7 @@ func TestBeeperMediaSyncIsolation(t *testing.T) {
 				ID: "text-after-fault", SortKey: 99, Timestamp: time.Now().Add(-29 * 24 * time.Hour).UTC(),
 				Text: "later text", SenderID: "@signal_ann:beeper.local", SenderName: "Ann",
 			})
-			summary, err := world.imp.Import(t.Context(), ImportOptions{AccountID: "signal", AttachmentsDir: world.dir})
+			summary, err := world.imp.Import(t.Context(), beeper.ImportOptions{AccountID: "signal", AttachmentsDir: world.dir})
 			require.NoError(err)
 			assert.EqualValues(0, summary.Errors)
 			var added int
