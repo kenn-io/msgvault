@@ -128,7 +128,9 @@ contacting upstream providers. Accepts required RFC3339 `from` and `to` bounds
 or exceptions overlapping the window) return `400 query_too_broad`. When
 recurrence expansion hits its per-series or request step limits, the endpoint
 returns HTTP `200` with completed occurrences and lists incomplete series under
-`unexpandable`; inspect `unexpandable` to confirm completeness. Requires owner
+`unexpandable`; inspect `unexpandable` to confirm completeness. It also
+names events whose attendees or emailed series were left out of a very large
+listing. Requires owner
 authentication or a delegated agent token with `calendar.event.read`, which
 limits results to the grant's calendar sources (with optional delegated
 `account`, `collection`, `source_id`, or `source_ids` narrowing) and masks
@@ -233,9 +235,9 @@ limits, notification behavior, and reconciliation instructions.
 The API publishes its generated OpenAPI contract at `/openapi.json`.
 `msgvault openapi` prints the checked-in contract without starting a daemon or
 opening an archive. OpenAPI `info.version` is the **API schema version**;
-it is separate from the binary release version. The current schema is **5.139.0**.
+it is separate from the binary release version. The current schema is **5.140.0**.
 
-Schema 5.139.0 adds preview, apply, and undo for Beeper bridge links.
+Schema 5.140.0 adds preview, apply, and undo for Beeper bridge links.
 
 Schema 5.138.0 returns `carddav_resource_ambiguous` with HTTP 409 when a person has more than one card in the address book you publish to.
 
@@ -817,7 +819,7 @@ HTTP 400, and an unknown batch returns HTTP 404.
 When an apply or undo changes links, the response includes `identity_revision`
 and `cache_state` (`ready` or `stale`). The change is saved even when the cache
 is stale. An undo can return a new revision with zero counts when another match
-still supports the link.
+still supports the link, or when it removes only CardDAV memberships.
 
 Identity scoring runs only when you request it. Call
 `GET /api/v1/identity/scoring/status` to check `ready`, `blocker`, credential
@@ -4427,8 +4429,11 @@ exists only in its original MIME using subject, snippet, title, and filenames.
 
 Search rows are masked in place without changing membership or counts.
 
-Search can still confirm a withheld value through exact or prefix queries, and
-draft output can include verification content; these known limits are covered
-by later slices for search confirmation and draft quotes. Grant
-`verification.read` only when the delegated reader should receive verification
-content.
+Without `verification.read`, `draft-reply` refuses a parent that contains
+verification content with `not_permitted`, draft reads return only the metadata
+of a draft that contains it in its text or in a text attachment, and
+`draft-edit` refuses to change such a mail draft.
+
+Search can still confirm a withheld value through exact or prefix queries; a
+later slice covers this known limit. Grant `verification.read` only when the
+delegated reader should receive verification content.
