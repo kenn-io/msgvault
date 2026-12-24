@@ -83,16 +83,16 @@ func TestMessageExportEndsWhenTheClientStopsReading(t *testing.T) {
 	}
 }
 
-// slowRecorder is a client that needs a while to take each write, and it cuts
+// slowRecorder is a client that takes a while for each write, and it cuts
 // the connection when a deadline has passed.
 type slowRecorder struct {
 	deadlineClearingRecorder
 
-	perWrite time.Duration
+	wait func()
 }
 
 func (w *slowRecorder) Write(data []byte) (int, error) {
-	time.Sleep(w.perWrite)
+	w.wait()
 	if deadline := w.writeDeadlines[len(w.writeDeadlines)-1]; !time.Now().Before(deadline) {
 		return 0, os.ErrDeadlineExceeded
 	}
@@ -102,14 +102,15 @@ func (w *slowRecorder) Write(data []byte) (int, error) {
 
 func TestExportLimitAppliesToEachWrite(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		w := &slowRecorder{ResponseRecorder: httptest.NewRecorder(), perWrite: exportStallLimit - time.Second}
+		perWrite := exportStallLimit - time.Second
+		w := &slowRecorder{ResponseRecorder: httptest.NewRecorder(), wait: func() { time.Sleep(perWrite) }}
 		stream := &progressWriter{w: w, controller: http.NewResponseController(w)}
 		for range 5 {
 			_, err := stream.Write([]byte("x"))
 			require.NoError(t, err, "a slow client that keeps reading must get the whole export")
 		}
 		assert.Equal(t, "xxxxx", w.Body.String())
-		w.perWrite = exportStallLimit
+		perWrite = exportStallLimit
 		_, err := stream.Write([]byte("x"))
 		require.ErrorIs(t, err, os.ErrDeadlineExceeded)
 	})
