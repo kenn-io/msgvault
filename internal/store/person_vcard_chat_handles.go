@@ -13,9 +13,6 @@ import (
 	"go.kenn.io/msgvault/internal/vcard"
 )
 
-const chatHandlesEnabledSQL = `EXISTS (SELECT 1 FROM carddav_address_books
-		WHERE is_write_target = TRUE AND chat_handles = TRUE)`
-
 // PersonVCardChatHandle keeps only the value to render and its local owner.
 // Neither provider keys nor room provenance belong on a published card.
 type PersonVCardChatHandle struct {
@@ -118,7 +115,9 @@ func (s *Store) loadPersonVCardChatHandlesTx(
 	var version vcard.Version
 	for _, point := range points {
 		key := point.IdentityKey
-		if point.Normalization == NormalizationPhoneE164 && point.AddressKind == ContactAddressSocial {
+		if value := point.VCardValue(); value != strings.TrimSpace(point.OriginalValue) {
+			key = contactPointIdentityKey(point.AddressKind, point.ServiceSlug, point.ScopeKind, point.ScopeValue, value)
+		} else if point.Normalization == NormalizationPhoneE164 && point.AddressKind == ContactAddressSocial {
 			key = contactPointIdentityKey(point.AddressKind, point.ServiceSlug, point.ScopeKind, point.ScopeValue, strings.ToLower(point.OriginalValue))
 		}
 		if !seen[key] {

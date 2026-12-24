@@ -102,6 +102,16 @@ func SameChatProfile(a, b Property) bool {
 func chatProfileIdentity(property Property) SemanticProperty {
 	p := NormalizeSemanticProperty(Version40, property)
 	p.Group = ""
+	// A preferred profile still identifies the same account.
+	for i := range p.Parameters {
+		param := &p.Parameters[i]
+		if param.Name == "TYPE" {
+			param.Values = slices.DeleteFunc(param.Values, func(value string) bool { return value == "pref" })
+		}
+	}
+	p.Parameters = slices.DeleteFunc(p.Parameters, func(param SemanticParameter) bool {
+		return param.Name == "TYPE" && len(param.Values) == 0
+	})
 	if p.Name == "SOCIALPROFILE" {
 		if p.ValueType == "" {
 			p.ValueType = valueTypeURI

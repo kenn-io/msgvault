@@ -21,11 +21,6 @@ func (s *Store) applySourceMergePlan(ctx context.Context, tx *loggedTx, from, in
 	)`, from, into).Scan(&hasParticipantObservations); err != nil {
 		return fmt.Errorf("check source merge participant observations: %w", err)
 	}
-	if hasParticipantObservations {
-		if err := s.bumpChatHandleOwnersTx(ctx, tx, "SELECT participant_id FROM participant_contact_observations WHERE source_id IN (?, ?)", from, into); err != nil {
-			return err
-		}
-	}
 	if _, err := s.clearIneligibleProviderBindingsForSourceMergeTx(ctx, tx, from, into); err != nil {
 		return err
 	}

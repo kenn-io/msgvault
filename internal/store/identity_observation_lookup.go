@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -110,8 +109,8 @@ func (s *Store) FindObservationsByServiceValueContext(
 // transactions that do both, so this one simply queues on the table lock and
 // cannot deadlock against a serialized source removal. Do not add
 // lockIdentityMutationTx here. Classification is people-layer metadata: it
-// changes no cluster, owner evidence or analytics dataset. Beeper labels
-// can still change an opted-in vCard projection.
+// changes no cluster, no owner evidence, and no analytics dataset, so it also
+// bumps no revision.
 func (s *Store) ClassifyParticipantIdentifierServiceContext(
 	ctx context.Context,
 	identifierType, identifierValue string,
@@ -124,40 +123,21 @@ func (s *Store) ClassifyParticipantIdentifierServiceContext(
 		return errors.New("classify participant identifier: type and value are required")
 	}
 	return s.withTxContext(ctx, func(tx *loggedTx) error {
-		const classify = `
+		result, err := tx.ExecContext(ctx, `
 			UPDATE participant_identifiers
 			SET service_id = ?, scope_kind = ?, scope_value = ?
 			WHERE identifier_type = ? AND identifier_value = ?
-		`
-		var participantID int64
-		if identifierType == sourceTypeBeeper {
-			// Repeat syncs still write the anchor, but an identical classification
-			// needs no projection bump. Match it in the write to avoid a stale read.
-			err := tx.QueryRowContext(ctx, classify+`
-				AND service_id IS NOT DISTINCT FROM ?
-				AND scope_kind IS NOT DISTINCT FROM ?
-				AND scope_value IS NOT DISTINCT FROM ?
-				RETURNING participant_id
-			`, serviceID, scopeKind, scopeValue, identifierType, identifierValue,
-				serviceID, scopeKind, scopeValue).Scan(&participantID)
-			if err == nil {
-				return nil
-			}
-			if !errors.Is(err, sql.ErrNoRows) {
-				return fmt.Errorf("classify participant identifier: %w", err)
-			}
-		}
-		err := tx.QueryRowContext(ctx, classify+` RETURNING participant_id`,
-			serviceID, scopeKind, scopeValue, identifierType, identifierValue).Scan(&participantID)
-		if errors.Is(err, sql.ErrNoRows) {
-			return fmt.Errorf("%s %q: %w",
-				identifierType, identifierValue, ErrParticipantIdentifierNotFound)
-		}
+		`, serviceID, scopeKind, scopeValue, identifierType, identifierValue)
 		if err != nil {
 			return fmt.Errorf("classify participant identifier: %w", err)
 		}
-		if identifierType == sourceTypeBeeper {
-			return s.bumpParticipantPersonsVCardProjectionsTx(ctx, tx, participantID)
+		affected, err := result.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("classify participant identifier rows affected: %w", err)
+		}
+		if affected == 0 {
+			return fmt.Errorf("%s %q: %w",
+				identifierType, identifierValue, ErrParticipantIdentifierNotFound)
 		}
 		return nil
 	})

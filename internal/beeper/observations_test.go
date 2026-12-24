@@ -1382,15 +1382,18 @@ func TestChatHandleSignalCapture(t *testing.T) {
 		cc := captureContext{AccountID: "signal", Network: "Signal", SourceID: newBeeperTestSource(t, st, "signal")}
 		pid, err := st.EnsureParticipantByIdentifierContext(ctx, participantIdentifierType, beeperidentity.Fallback(cc.AccountID, u.ID), u.Username)
 		require.NoError(t, err)
-		_, err = captureFullTestObservations(ctx, t, newObservationRecorder(st), pid, &u, cc)
-		require.NoError(t, err)
 		person, _, err := st.CreatePersonFromParticipantContext(ctx, pid)
 		require.NoError(t, err)
-		card, err := st.LoadCardDAVPersonSnapshotContext(ctx, person.ID, books[0].ID, "")
-		require.NoError(t, err)
-		if assert.Len(t, card.ChatHandles, 1, u.Username) {
-			assert.Equal(t, "signal", card.ChatHandles[0].Service)
-			assert.Equal(t, u.Username, card.ChatHandles[0].Value)
+		for _, name := range []string{u.Username, "alice12345.67", "bobby12345.67"} {
+			u.Username = name
+			_, err = captureFullTestObservations(ctx, t, newObservationRecorder(st), pid, &u, cc)
+			require.NoError(t, err)
+			card, err := st.LoadCardDAVPersonSnapshotContext(ctx, person.ID, books[0].ID, "")
+			require.NoError(t, err)
+			if assert.Len(t, card.ChatHandles, 1, u.Username) {
+				assert.Equal(t, "signal", card.ChatHandles[0].Service)
+				assert.Equal(t, u.Username, card.ChatHandles[0].Value)
+			}
 		}
 	}
 }

@@ -58,8 +58,7 @@ func (s *Server) classifyVerification(ctx context.Context, ids []int64) (map[int
 		var wg sync.WaitGroup
 		for i, msg := range messages {
 			wg.Go(func() {
-				content := messageVerificationContent(msg.Subject, msg.Snippet, msg.ConversationTitle, msg.BodyText, msg.BodyHTML, len(msg.Attachments), func(i int) string { return msg.Attachments[i].Filename })
-				results[i] = verification.Is(content) || mailrecords.WithholdsImported(content, msg.ImportedRecords)
+				results[i] = HasVerificationContent(msg)
 			})
 		}
 		wg.Wait()
@@ -68,6 +67,13 @@ func (s *Server) classifyVerification(ctx context.Context, ids []int64) (map[int
 		}
 	}
 	return withheld, nil
+}
+
+// HasVerificationContent classifies a message that PopulateMessageBodiesContext
+// completed.
+func HasVerificationContent(msg store.APIMessage) bool {
+	content := messageVerificationContent(msg.Subject, msg.Snippet, msg.ConversationTitle, msg.BodyText, msg.BodyHTML, len(msg.Attachments), func(i int) string { return msg.Attachments[i].Filename })
+	return verification.Is(content) || mailrecords.WithholdsImported(content, msg.ImportedRecords)
 }
 
 func (s *Server) analyzeVerificationFields(ctx context.Context, ids []int64) (map[int64]verification.FieldChecker, error) {
@@ -313,14 +319,40 @@ func (s *Server) textAttachmentReader(w http.ResponseWriter, r *http.Request, co
 	if err != nil {
 		return nil, false, newAPIHTTPError(500, "internal_error", "Failed to read attachment")
 	}
-	body := string(data)
-	c := verification.Content{Filenames: names}
-	c.Text = body
-	if html || strings.HasPrefix(sniffed, "text/html") {
-		c.HTML = body
-	}
-	if bytes.ContainsRune(data, 0) || !utf8.Valid(data) || nestedEncoding.MatchString(body) || verification.Is(c) {
+	if withholdsAttachmentText(names, html || strings.HasPrefix(sniffed, "text/html"), data) {
 		return nil, false, denied
 	}
 	return bytes.NewReader(data), false, nil
+}
+
+func withholdsAttachmentText(names []string, html bool, data []byte) bool {
+	body := string(data)
+	c := verification.Content{Filenames: names, Text: body}
+	if html {
+		c.HTML = body
+	}
+	return bytes.ContainsRune(data, 0) || !utf8.Valid(data) || nestedEncoding.MatchString(body) || verification.Is(c)
+}
+
+// CheckAttachmentVerification applies the rules of attachment downloads to a file
+// whose content is at hand. It adds the text of a file that passes to content, so
+// that the caller can check it together with the message.
+func CheckAttachmentVerification(content *verification.Content, filename, mimeType string, data []byte) (withheld bool) {
+	declared, sniffed := strings.ToLower(mimeType), http.DetectContentType(data)
+	if strings.HasPrefix(declared, "message/") || strings.EqualFold(filepath.Ext(filename), ".eml") {
+		return true
+	}
+	if !strings.HasPrefix(declared, "text/") && !strings.HasPrefix(sniffed, "text/") {
+		return false
+	}
+	html := strings.HasPrefix(declared, "text/html") || strings.HasPrefix(sniffed, "text/html")
+	if withholdsAttachmentText([]string{filename}, html, data) {
+		return true
+	}
+	if html {
+		content.HTMLFiles = append(content.HTMLFiles, string(data))
+	} else {
+		content.Files = append(content.Files, string(data))
+	}
+	return false
 }

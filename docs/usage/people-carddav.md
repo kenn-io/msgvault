@@ -344,7 +344,7 @@ When a Signal username lacks a service, msgvault uses the service recorded
 for the exact Beeper account and user that supplied it. This works with or
 without a native provider ID.
 
-Discord and Instagram accounts need a recorded public handle and service.
+Native Discord and Meta imports don’t record public handles. Linked accounts can still supply them through Beeper.
 A display name or provider ID alone does not qualify. If a pending create
 has no remote card and a handle loses its last Full room, msgvault discards
 the stale request. The next reconciliation uses current evidence.

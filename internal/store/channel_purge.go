@@ -176,9 +176,6 @@ func (s *Store) purgeChannelExec(ctx context.Context, q purgeQuerier, purge chan
 	if err := s.preservePurgedMeetingDecisionsWith(ctx, q, "conversation_id IN ("+purge.targets()+")", purge.args...); err != nil {
 		return fmt.Errorf("preserve meeting decisions: %w", err)
 	}
-	if err := s.bumpChatHandleOwnersTx(ctx, q, chatHandleRoomParticipantsSQL+purge.targets()+")", purge.args...); err != nil {
-		return err
-	}
 	if _, err := q.ExecContext(ctx, s.dialect.Rebind(
 		"DELETE FROM conversations WHERE id IN ("+purge.targets()+")"), purge.args...); err != nil {
 		return fmt.Errorf("purge channel conversations: %w", err)

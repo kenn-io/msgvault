@@ -324,29 +324,3 @@ func sortedIDPlaceholders(ids []int64) (string, []any) {
 	}
 	return placeholders(len(ids)), args
 }
-
-// A change to a room's tier or removal of the room changes the eligibility
-// of the observations supported by that room.
-const chatHandleRoomParticipantsSQL = `SELECT o.participant_id
-	FROM participant_contact_observations o
-	JOIN participant_contact_observation_conversations c ON c.observation_id = o.id
-	WHERE o.address_kind IN ('username', 'url') AND c.conversation_id IN (`
-
-func (s *Store) bumpParticipantPersonsVCardProjectionsTx(ctx context.Context, tx *loggedTx, participantID int64) error {
-	return s.bumpChatHandleOwnersTx(ctx, tx, "?", participantID)
-}
-
-// The participant selector is internal SQL. Keep the opt-in check in the
-// UPDATE so ordinary chat sync never locks person rows when sharing is off.
-// Binding changes already bump both revisions through bumpPersonRevisionsTx.
-func (s *Store) bumpChatHandleOwnersTx(ctx context.Context, tx contextQuerier, participants string, args ...any) error {
-	_, err := tx.ExecContext(ctx, s.Rebind(`
-		UPDATE persons SET vcard_projection_revision = vcard_projection_revision + 1
-		WHERE `+chatHandlesEnabledSQL+` AND id IN (
-			SELECT person_id FROM person_participants WHERE participant_id IN (`+participants+`)
-		)`), args...)
-	if err != nil {
-		return fmt.Errorf("bump chat handle vCard projection revisions: %w", err)
-	}
-	return nil
-}

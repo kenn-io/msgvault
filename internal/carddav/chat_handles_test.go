@@ -126,6 +126,7 @@ func TestPublishChatHandles(t *testing.T) {
 	assert.Contains(t, string(fixture.body), ";x-user=renamed:x-apple:renamed")
 	syncCard()
 	stripped := strings.Replace(string(fixture.body), ";x-user=renamed", "", 1)
+	stripped = strings.Replace(stripped, ";type=telegram", ";type=telegram;TYPE=pref", 1)
 	fixture.setRemote([]byte(stripped), `"stripped"`)
 	syncCard()
 	require.NoError(t, service.PublishPerson(ctx, personID))
@@ -155,6 +156,29 @@ func linkSignalHandle(t *testing.T, st *store.Store, personID int64) int64 {
 	})
 	require.NoError(t, err)
 	return source.ID
+}
+
+func TestChatHandleDifferentCuratedURI(t *testing.T) {
+	ctx := t.Context()
+	service, st, personID, book := seededMutationService(t, &mutationFixture{exactGet: true})
+	linkTelegramHandle(t, st, personID)
+	require.NoError(t, service.SetBookRoles(ctx, book.ID, BookRoles{WriteTarget: true, Subscribed: true, ChatHandles: new(true)}))
+	for _, kind := range []store.ContactAddressKind{store.ContactAddressUsername, store.ContactAddressSocial} {
+		_, err := st.AddPersonContactPointContext(ctx, personID, store.PersonContactPointInput{
+			AddressKind: kind, ServiceSlug: new("telegram"), OriginalValue: "alice", URI: new("https://t.me/bob"),
+			Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+		})
+		require.NoError(t, err)
+	}
+	preview, err := service.PreviewPublication(ctx, personID)
+	require.NoError(t, err)
+	assert.Contains(t, preview.VCard, "IMPP:https://t.me/bob")
+	assert.Contains(t, preview.VCard, "type=telegram;x-user=alice:x-apple:alice")
+	rediscoverChatBook(t, st, book, store.CardDAVDiscoveredBook{SupportedVCardVersions: []string{"4.0"}})
+	preview, err = service.PreviewPublication(ctx, personID)
+	require.NoError(t, err)
+	assert.Contains(t, preview.VCard, "SOCIALPROFILE;SERVICE-TYPE=telegram:https://t.me/bob")
+	assert.Contains(t, preview.VCard, "SOCIALPROFILE;SERVICE-TYPE=telegram;VALUE=text:alice")
 }
 
 func TestChatHandlesSignalAndVersion(t *testing.T) {
