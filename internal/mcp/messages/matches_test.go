@@ -1,4 +1,4 @@
-package mcp
+package messages
 
 import (
 	"testing"

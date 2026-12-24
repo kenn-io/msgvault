@@ -43,7 +43,7 @@ func TestGetMessageCalendarProjection(t *testing.T) {
 			id, err := f.Store.PersistMessage(&store.MessagePersistData{Message: message, Metadata: &metadata, BodyText: sql.NullString{String: "Synthetic body", Valid: true}})
 			require.NoError(err)
 			h := newTestHandlers(query.NewEngine(f.Store.DB(), f.Store.IsPostgreSQL()))
-			raw := mcptest.RunTool[json.RawMessage](t, "get_message", h.getMessage, map[string]any{"id": float64(id)})
+			raw := mcptest.RunTool[json.RawMessage](t, "get_message", h.GetMessage, map[string]any{"id": float64(id)})
 			decoder := json.NewDecoder(bytes.NewReader(raw))
 			decoder.UseNumber()
 			var response map[string]any

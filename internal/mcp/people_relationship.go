@@ -41,12 +41,12 @@ func getPersonRelationshipDefinition(_ *handlers) toolDefinition {
 		ToolGetPersonRelationship,
 		"Read graph-relative relationship temperature and optional daily activity for any observed contact. Temperature is inferred from archived interaction patterns; it is not emotional truth, consent, or authorization to contact the person.",
 		closedObject(map[string]*jsonschema.Schema{
-			toolArgParticipantID: safeIDSchema("Observed participant ID or canonical contact ID"),
+			contract.ArgParticipantID: safeIDSchema("Observed participant ID or canonical contact ID"),
 			"year": boundedIntegerSchema(
-				"Optional local calendar year; when omitted, daily rows are not returned", 1970, maxJSONSafeInteger,
+				"Optional local calendar year; when omitted, daily rows are not returned", 1970, contract.MaxJSONSafeInteger,
 			),
 			"timezone": stringSchema("IANA timezone for calendar-day boundaries; defaults to UTC"),
-		}, toolArgParticipantID),
+		}, contract.ArgParticipantID),
 		outputSchemaFor[getPersonRelationshipResponse](),
 		func(h *handlers, ctx context.Context, req contract.Request) (*contract.Result, error) {
 			return h.getPersonRelationship(ctx, req)
@@ -60,7 +60,7 @@ func (h *handlers) getPersonRelationship(
 	ctx context.Context, req contract.Request,
 ) (*contract.Result, error) {
 	args := req.GetArguments()
-	participantID, err := requiredPeopleID(args, toolArgParticipantID)
+	participantID, err := requiredPeopleID(args, contract.ArgParticipantID)
 	if err != nil {
 		return contract.ErrorResult(err.Error()), nil
 	}

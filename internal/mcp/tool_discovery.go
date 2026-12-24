@@ -69,7 +69,7 @@ func (h *handlers) searchTools(ctx context.Context, req contract.Request) (*cont
 	if len(query) > maxToolDiscoveryQueryBytes || strings.TrimSpace(query) == "" {
 		return contract.ErrorResult("query must contain 1-512 UTF-8 bytes of non-whitespace text"), nil
 	}
-	limit := limitArg(args, "limit", 5)
+	limit := contract.LimitArg(args, "limit", 5)
 	var families *ArchiveFamilies
 	if h.toolDiscovery.discoverFamilies != nil {
 		families = h.toolDiscovery.discoverFamilies(ctx)

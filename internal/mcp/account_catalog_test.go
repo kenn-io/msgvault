@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"errors"
+	"go.kenn.io/msgvault/internal/mcp/messages"
 	"log/slog"
 	"net/http/httptest"
 	"sync/atomic"
@@ -71,9 +72,9 @@ func TestStaleAccountCatalogNeverRejectsConfirmedAlias(t *testing.T) {
 	require.NoError(err)
 	t.Cleanup(func() { _ = client.Close() })
 	adapter := daemonclient.NewEngineAdapter(client)
-	h := &handlers{engine: adapter}
+	h := &handlers{Handlers: messages.Handlers{Engine: adapter}}
 
-	_, err = h.resolveAccount(t.Context(), "work@example.org")
+	_, err = h.ResolveAccount(t.Context(), "work@example.org")
 	require.NoError(err, "the warm catalog knows work@")
 	require.NoError(st.AddAccountIdentity(src.ID, "alias@example.org", "manual"))
 
@@ -94,13 +95,13 @@ func TestStaleAccountCatalogNeverRejectsConfirmedAlias(t *testing.T) {
 	_, err = adapter.ListVirtualAccounts(t.Context())
 	require.Error(err, "the stale catalog is flagged unavailable")
 	assert.True(workChild(), "the last known children stay on the accounts")
-	_, err = h.resolveAccount(t.Context(), "alias@example.org")
+	_, err = h.ResolveAccount(t.Context(), "alias@example.org")
 	require.Error(err)
 	assert.NotContains(err.Error(), "account not found", "a stale catalog never claims the alias is unknown")
 
 	catalog.fail.Store(false)
 	require.Eventually(func() bool {
-		selection, err := h.resolveAccount(t.Context(), "alias@example.org")
-		return err == nil && selection.scope != nil
+		selection, err := h.ResolveAccount(t.Context(), "alias@example.org")
+		return err == nil && selection.Scope != nil
 	}, 10*time.Second, 100*time.Millisecond, "the refreshed catalog resolves the alias")
 }

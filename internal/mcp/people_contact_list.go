@@ -14,8 +14,8 @@ import (
 
 func setPersonContactListDefinition(_ *handlers) toolDefinition {
 	d := profileWriteDefinition(ToolSetPersonContactList, "Set a durable person's Sivers-style contact list using the existing audited contact_frequency attribute. Requires confirmation; never assigns a list from signal tiers.", closedObject(map[string]*jsonschema.Schema{
-		toolArgPersonID: safeIDSchema("Durable person ID"), "list": stringSchema("Contact list preset", "A", "B", "C", "D"), "expected_value_id": safeIDSchema("Required when replacing a current frequency; omit for first creation"),
-	}, toolArgPersonID, "list"), outputSchemaFor[store.PersonAttributeWrite](), func(h *handlers, ctx context.Context, req contract.Request) (*contract.Result, error) {
+		contract.ArgPersonID: safeIDSchema("Durable person ID"), "list": stringSchema("Contact list preset", "A", "B", "C", "D"), "expected_value_id": safeIDSchema("Required when replacing a current frequency; omit for first creation"),
+	}, contract.ArgPersonID, "list"), outputSchemaFor[store.PersonAttributeWrite](), func(h *handlers, ctx context.Context, req contract.Request) (*contract.Result, error) {
 		return h.setPersonContactList(ctx, req)
 	})
 	d.availability = peopleAvailable
@@ -23,11 +23,11 @@ func setPersonContactListDefinition(_ *handlers) toolDefinition {
 }
 func (h *handlers) setPersonContactList(ctx context.Context, req contract.Request) (*contract.Result, error) {
 	args := req.GetArguments()
-	id, err := requiredPeopleID(args, toolArgPersonID)
+	id, err := requiredPeopleID(args, contract.ArgPersonID)
 	if err != nil {
 		return contract.ErrorResult(err.Error()), nil
 	}
-	days, ok := contactcadence.DaysForList(stringArgument(args, "list"))
+	days, ok := contactcadence.DaysForList(contract.StringArgument(args, "list"))
 	if !ok {
 		return contract.ErrorResult("list must be A, B, C, or D"), nil
 	}

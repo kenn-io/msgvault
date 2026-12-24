@@ -33,7 +33,7 @@ type attachmentService struct {
 
 func (h *handlers) attachmentService() attachmentService {
 	return attachmentService{
-		engine:         h.engine,
+		engine:         h.Engine,
 		attachmentsDir: h.attachmentsDir,
 		reader:         h.attachmentReader,
 	}
@@ -57,7 +57,7 @@ func parseAttachmentResourceURI(rawURI string) (int64, error) {
 		return 0, errors.New("invalid attachment resource ID")
 	}
 	id, err := strconv.ParseInt(segment, 10, 64)
-	if err != nil || id < 1 || id > int64(maxJSONSafeInteger) {
+	if err != nil || id < 1 || id > int64(contract.MaxJSONSafeInteger) {
 		return 0, errors.New("invalid attachment resource ID")
 	}
 	if rawURI != attachmentResourceURI(id) {

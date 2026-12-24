@@ -24,6 +24,7 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	mcpserver "go.kenn.io/msgvault/internal/mcp"
+	"go.kenn.io/msgvault/internal/mcp/messages"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -239,7 +240,7 @@ func TestDaemonVsMCPChatSourceWith30sCallerDeadline(t *testing.T) {
 				messageDetailRequests.Store(0)
 				rejectMessageDetails.Store(true)
 				mcpRes, err := session.CallTool(callCtx, &sdkmcp.CallToolParams{
-					Name:      mcpserver.ToolSemanticSearchMessages,
+					Name:      messages.ToolSemanticSearchMessages,
 					Arguments: mcpArgs,
 				})
 				rejectMessageDetails.Store(false)
@@ -268,7 +269,7 @@ func TestDaemonVsMCPChatSourceWith30sCallerDeadline(t *testing.T) {
 					simArgs["account"] = account
 				}
 				mcpSim, err := session.CallTool(callCtx, &sdkmcp.CallToolParams{
-					Name:      mcpserver.ToolFindSimilarMessages,
+					Name:      messages.ToolFindSimilarMessages,
 					Arguments: simArgs,
 				})
 				require.NoError(t, err)

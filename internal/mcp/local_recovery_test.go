@@ -13,6 +13,7 @@ import (
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/mcp/contract"
 	"go.kenn.io/msgvault/internal/mcp/mcptest"
+	"go.kenn.io/msgvault/internal/mcp/messages"
 	"go.kenn.io/msgvault/internal/mcp/searchapi"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
@@ -74,13 +75,13 @@ func TestRemoteDaemonUnavailableCodeKeepsExistingClassification(t *testing.T) {
 	assertions := assert.New(t)
 	requirements := require.New(t)
 	remote := &daemonclient.APIError{Status: 503, Code: "daemon_unavailable", Message: "remote diagnostic"}
-	assertions.Nil(translateDaemonRequestError(remote))
+	assertions.Nil(messages.TranslateDaemonRequestError(remote))
 	_, _, err := officialToolHandler(func(context.Context, contract.Request) (*contract.Result, error) {
 		return nil, contract.NewInternalError("remote", remote)
 	})(t.Context(), &sdkmcp.CallToolRequest{}, nil)
 	requirements.Error(err)
 	assertions.Contains(err.Error(), "internal server error")
-	h := &handlers{personFileSearcher: unavailablePersonFiles{remote}}
-	result := mcptest.RunToolExpectError(t, ToolSearchPersonFiles, h.searchPersonFiles, map[string]any{"person_id": float64(7)})
+	h := &handlers{Handlers: messages.Handlers{PersonFileSearcher: unavailablePersonFiles{remote}}}
+	result := mcptest.RunToolExpectError(t, messages.ToolSearchPersonFiles, h.SearchPersonFiles, map[string]any{"person_id": float64(7)})
 	assertions.Equal("person file search failed: "+remote.Error(), mcptest.ResultText(t, result))
 }

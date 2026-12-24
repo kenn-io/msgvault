@@ -11,6 +11,7 @@ import (
 	"github.com/google/jsonschema-go/jsonschema"
 	"go.kenn.io/msgvault/internal/explorecatalog"
 	"go.kenn.io/msgvault/internal/mcp/contract"
+	"go.kenn.io/msgvault/internal/mcp/messages"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/savedview"
 	"go.kenn.io/msgvault/internal/store"
@@ -156,7 +157,7 @@ func (h *handlers) listSavedViews(ctx context.Context, _ contract.Request) (*con
 }
 
 func (h *handlers) getSavedView(ctx context.Context, req contract.Request) (*contract.Result, error) {
-	id, err := getIDArg(req.GetArguments(), "id")
+	id, err := contract.GetIDArg(req.GetArguments(), "id")
 	if err != nil {
 		return contract.ErrorResult(err.Error()), nil
 	}
@@ -170,13 +171,13 @@ func (h *handlers) getSavedView(ctx context.Context, req contract.Request) (*con
 
 func (h *handlers) runSavedView(ctx context.Context, req contract.Request) (*contract.Result, error) {
 	args := req.GetArguments()
-	id, err := getIDArg(args, "id")
+	id, err := contract.GetIDArg(args, "id")
 	if err != nil {
 		return contract.ErrorResult(err.Error()), nil
 	}
 	cursor, _ := args["cursor"].(string)
 	timezone, _ := args["timezone"].(string)
-	page, err := h.savedViews.RunSavedView(ctx, id, searchLimitArg(args), cursor, timezone)
+	page, err := h.savedViews.RunSavedView(ctx, id, messages.SearchLimitArg(args), cursor, timezone)
 	if err != nil {
 		return savedViewHandlerError("run Saved View", err)
 	}
@@ -203,7 +204,7 @@ func (h *handlers) createSavedView(ctx context.Context, req contract.Request) (*
 	if err != nil {
 		return contract.ErrorResult(err.Error()), nil
 	}
-	version, err := getIDArg(args, "schema_version")
+	version, err := contract.GetIDArg(args, "schema_version")
 	if err != nil {
 		return contract.ErrorResult(err.Error()), nil
 	}
@@ -223,11 +224,11 @@ func (h *handlers) createSavedView(ctx context.Context, req contract.Request) (*
 
 func (h *handlers) updateSavedView(ctx context.Context, req contract.Request) (*contract.Result, error) {
 	args := req.GetArguments()
-	id, err := getIDArg(args, "id")
+	id, err := contract.GetIDArg(args, "id")
 	if err != nil {
 		return contract.ErrorResult(err.Error()), nil
 	}
-	revision, err := getIDArg(args, "revision")
+	revision, err := contract.GetIDArg(args, "revision")
 	if err != nil {
 		return contract.ErrorResult(err.Error()), nil
 	}
@@ -246,7 +247,7 @@ func (h *handlers) updateSavedView(ctx context.Context, req contract.Request) (*
 		patch.CanonicalState = &state
 	}
 	if _, present := args["schema_version"]; present {
-		version, err := getIDArg(args, "schema_version")
+		version, err := contract.GetIDArg(args, "schema_version")
 		if err != nil {
 			return contract.ErrorResult(err.Error()), nil
 		}
@@ -266,11 +267,11 @@ func (h *handlers) updateSavedView(ctx context.Context, req contract.Request) (*
 
 func (h *handlers) deleteSavedView(ctx context.Context, req contract.Request) (*contract.Result, error) {
 	args := req.GetArguments()
-	id, err := getIDArg(args, "id")
+	id, err := contract.GetIDArg(args, "id")
 	if err != nil {
 		return contract.ErrorResult(err.Error()), nil
 	}
-	revision, err := getIDArg(args, "revision")
+	revision, err := contract.GetIDArg(args, "revision")
 	if err != nil {
 		return contract.ErrorResult(err.Error()), nil
 	}
@@ -301,7 +302,7 @@ func savedViewHandlerError(operation string, err error) (*contract.Result, error
 	case errors.Is(err, store.ErrSavedViewRevisionConflict):
 		return contract.ErrorResult("saved_view_revision_conflict: Saved View changed; read the latest revision and retry"), nil
 	}
-	if result := translateVectorErr(err); result != nil {
+	if result := messages.TranslateVectorErr(err); result != nil {
 		return result, nil
 	}
 	if result := translateSavedViewRunError(err); result != nil {
@@ -315,7 +316,7 @@ func savedViewHandlerError(operation string, err error) (*contract.Result, error
 // restart pagination, wait for an index, or fix the definition. Anything
 // else stays an internal error.
 func translateSavedViewRunError(err error) *contract.Result {
-	var coded daemonAPIErrorCoder
+	var coded messages.DaemonAPIErrorCoder
 	if !errors.As(err, &coded) {
 		return nil
 	}

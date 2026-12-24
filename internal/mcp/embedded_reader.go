@@ -7,6 +7,7 @@ import (
 
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 	"go.kenn.io/msgvault/internal/mcp/download"
+	"go.kenn.io/msgvault/internal/mcp/messages"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/store"
@@ -22,11 +23,15 @@ type EmbeddedReader struct {
 
 func NewEmbeddedReader(st *store.Store, attachmentsDir string) *EmbeddedReader {
 	downloads := &download.Cache{}
-	h := &handlers{engine: query.NewEngine(st.DB(), st.IsPostgreSQL()), attachmentsDir: attachmentsDir, downloads: downloads, delegatedOnly: true}
+	h := &handlers{
+		Handlers:       messages.Handlers{Engine: query.NewEngine(st.DB(), st.IsPostgreSQL()), DelegatedOnly: true},
+		attachmentsDir: attachmentsDir,
+		downloads:      downloads,
+	}
 	r := &EmbeddedReader{store: st, downloads: downloads, handlers: make(map[string]sdkmcp.ToolHandlerFor[map[string]any, any])}
 	for _, d := range stableOperationCatalogs.get(catalogCapabilities{}) {
 		switch d.name {
-		case ToolGetMessage, ToolGetMessageRecords, ToolListMessages, ToolListThread, ToolSearchMetadata, ToolSearchMessageBodies, ToolGetStats, ToolGetAttachment:
+		case messages.ToolGetMessage, ToolGetMessageRecords, messages.ToolListMessages, ToolListThread, messages.ToolSearchMetadata, messages.ToolSearchMessageBodies, messages.ToolGetStats, ToolGetAttachment:
 			r.handlers[d.name] = officialToolHandler(d.bind(h))
 		}
 	}

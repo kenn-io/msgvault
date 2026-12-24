@@ -12,6 +12,7 @@ import (
 	"go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/mcp/contract"
 	"go.kenn.io/msgvault/internal/mcp/download"
+	"go.kenn.io/msgvault/internal/mcp/messages"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -41,15 +42,15 @@ type byteChunk struct {
 // present reports whether the caller supplied any of them.
 func chunkArgs(args map[string]any) (req download.Request, present bool, err error) {
 	req.Length = defaultChunkBytes
-	if raw, ok := args[toolArgOffset]; ok {
+	if raw, ok := args[contract.ArgOffset]; ok {
 		present = true
 		v, isNumber := raw.(float64)
-		if !isNumber || v != math.Trunc(v) || v < 0 || v > maxJSONSafeInteger {
+		if !isNumber || v != math.Trunc(v) || v < 0 || v > contract.MaxJSONSafeInteger {
 			return req, present, errors.New("offset must be a non-negative integer")
 		}
 		req.Offset = int64(v)
 	}
-	if raw, ok := args[toolArgLength]; ok {
+	if raw, ok := args[contract.ArgLength]; ok {
 		present = true
 		v, isNumber := raw.(float64)
 		if !isNumber || v != math.Trunc(v) || v < 1 || v > maxChunkBytes {
@@ -105,7 +106,7 @@ type exportEMLResponse struct {
 }
 
 func (h *handlers) originalMessageReader() (query.OriginalMessageReader, *contract.Result) {
-	reader, ok := h.engine.(query.OriginalMessageReader)
+	reader, ok := h.Engine.(query.OriginalMessageReader)
 	if !ok {
 		return nil, contract.ErrorResult(query.ErrOriginalExportUnsupported.Error())
 	}
@@ -115,10 +116,10 @@ func (h *handlers) originalMessageReader() (query.OriginalMessageReader, *contra
 // messageRefArgs reads exactly one of id or source_message_id, plus account.
 func messageRefArgs(args map[string]any) (query.MessageRef, error) {
 	var ref query.MessageRef
-	ref.Account, _ = args[toolArgAccount].(string)
-	ref.SourceMessageID, _ = args[toolArgSourceMsgID].(string)
+	ref.Account, _ = args[contract.ArgAccount].(string)
+	ref.SourceMessageID, _ = args[contract.ArgSourceMsgID].(string)
 	if _, ok := args["id"]; ok {
-		id, err := getIDArg(args, "id")
+		id, err := contract.GetIDArg(args, "id")
 		if err != nil {
 			return ref, err
 		}
@@ -197,7 +198,7 @@ func originalExportError(operation string, err error) (*contract.Result, error) 
 	case errors.Is(err, query.ErrOriginalExportUnsupported):
 		return contract.ErrorResult(query.ErrOriginalExportUnsupported.Error()), nil
 	}
-	return dependencyError(operation, err)
+	return messages.DependencyError(operation, err)
 }
 
 func (h *handlers) listThread(ctx context.Context, req contract.Request) (*contract.Result, error) {
@@ -211,7 +212,7 @@ func (h *handlers) listThread(ctx context.Context, req contract.Request) (*contr
 		return contract.ErrorResult(err.Error()), nil
 	}
 	q := query.ThreadQuery{MessageRef: ref, Limit: query.ThreadDefaultLimit}
-	q.ThreadID, _ = args[toolArgThreadID].(string)
+	q.ThreadID, _ = args[contract.ArgThreadID].(string)
 	anchors := 0
 	for _, set := range []bool{ref.ID != 0, ref.SourceMessageID != "", q.ThreadID != ""} {
 		if set {
@@ -221,14 +222,14 @@ func (h *handlers) listThread(ctx context.Context, req contract.Request) (*contr
 	if anchors != 1 {
 		return contract.ErrorResult("provide exactly one of id, source_message_id, or thread_id"), nil
 	}
-	if raw, ok := args[toolArgLimit]; ok {
+	if raw, ok := args[contract.ArgLimit]; ok {
 		v, isNumber := raw.(float64)
 		if !isNumber || v != math.Trunc(v) || v < 1 || v > query.ThreadMaxLimit {
 			return contract.ErrorResult(fmt.Sprintf("limit must be between 1 and %d", query.ThreadMaxLimit)), nil
 		}
 		q.Limit = int(v)
 	}
-	if raw, ok := args[toolArgOffset]; ok {
+	if raw, ok := args[contract.ArgOffset]; ok {
 		v, isNumber := raw.(float64)
 		if !isNumber || v != math.Trunc(v) || v < 0 || v > math.MaxInt32 {
 			return contract.ErrorResult("offset must be a non-negative integer"), nil

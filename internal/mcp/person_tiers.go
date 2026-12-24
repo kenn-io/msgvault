@@ -6,6 +6,7 @@ import (
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"go.kenn.io/msgvault/internal/mcp/contract"
+	"go.kenn.io/msgvault/internal/mcp/messages"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
 
@@ -39,7 +40,7 @@ func explainPersonTierDefinition() toolDefinition {
 	d := readDefinition(ToolExplainPersonTier,
 		"Show every count behind one durable person's tier against its configured threshold, including people in tier 3 and the exclusion that "+
 			"forced tier 3, if any. "+personTierHandling,
-		closedObject(map[string]*jsonschema.Schema{toolArgPersonID: safeIDSchema("Durable person ID")}, toolArgPersonID),
+		closedObject(map[string]*jsonschema.Schema{contract.ArgPersonID: safeIDSchema("Durable person ID")}, contract.ArgPersonID),
 		outputSchemaFor[generated.PersonTierExplanation](),
 		(*handlers).explainPersonTier,
 	)
@@ -59,7 +60,7 @@ func (h *handlers) previewPersonTiers(ctx context.Context, _ contract.Request) (
 }
 
 func (h *handlers) explainPersonTier(ctx context.Context, req contract.Request) (*contract.Result, error) {
-	personID, err := requiredPeopleID(req.GetArguments(), toolArgPersonID)
+	personID, err := requiredPeopleID(req.GetArguments(), contract.ArgPersonID)
 	if err != nil {
 		return contract.ErrorResult(err.Error()), nil
 	}
@@ -76,7 +77,7 @@ func (h *handlers) explainPersonTier(ctx context.Context, req contract.Request) 
 // personTierDaemonError turns the daemon errors a caller can act on into tool
 // errors; anything else stays an internal error.
 func personTierDaemonError(err error) *contract.Result {
-	var coded daemonAPIErrorCoder
+	var coded messages.DaemonAPIErrorCoder
 	if !errors.As(err, &coded) {
 		return nil
 	}

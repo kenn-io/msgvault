@@ -13,6 +13,7 @@ import (
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/mcp/messages"
 	"go.kenn.io/msgvault/internal/query/querytest"
 )
 
@@ -43,7 +44,7 @@ func TestToolDiscoveryColdStart(t *testing.T) {
 	assertions.Equal(true, annotations["readOnlyHint"])
 	response := searchToolsResponse(t, ServeOptions{}, false, "read one message", 3)
 	must.NotEmpty(response.Results)
-	assertions.Equal(ToolGetMessage, response.Results[0].Name)
+	assertions.Equal(messages.ToolGetMessage, response.Results[0].Name)
 	var id *toolDiscoveryInput
 	for i := range response.Results[0].Inputs {
 		if response.Results[0].Inputs[i].Name == "id" {
@@ -58,10 +59,10 @@ func TestToolDiscoveryColdStart(t *testing.T) {
 func TestToolDiscoveryUsefulQueriesAndMetadataParity(t *testing.T) {
 	opts := ServeOptions{Engine: &querytest.MockEngine{}, SavedViews: &savedViewServiceFixture{}, ArchiveSQLQuerier: &sqlToolEngine{}}
 	cases := []struct{ query, want string }{
-		{"read one message", ToolGetMessage},
+		{"read one message", messages.ToolGetMessage},
 		{"list conversation thread", ToolListThread},
-		{"attachment filename mime_families", ToolSearchPersonFiles},
-		{"group statistics top senders", ToolAggregate},
+		{"attachment filename mime_families", messages.ToolSearchPersonFiles},
+		{"group statistics top senders", messages.ToolAggregate},
 		{"run saved view", ToolRunSavedView},
 		{"query sql", ToolQuerySQL},
 	}

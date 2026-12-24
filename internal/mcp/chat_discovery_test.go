@@ -13,6 +13,7 @@ import (
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
+	"go.kenn.io/msgvault/internal/mcp/messages"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -53,7 +54,7 @@ func TestMCPFindChatRealArchiveAndCapability(t *testing.T) {
 		delegated.GrantPermissions = append(delegated.GrantPermissions, string(permission))
 	}
 	delegatedTools := toolsByName(t, rawListTools(t, delegated, true))
-	requirements.Contains(delegatedTools, ToolSearchMessages, "the delegated session must list granted read tools")
+	requirements.Contains(delegatedTools, messages.ToolSearchMessages, "the delegated session must list granted read tools")
 	assertions.NotContains(delegatedTools, ToolFindChat)
 	for _, tc := range []struct{ sourceType, account, provider string }{{"beeper", "", ""}, {"apple_messages", "fixture-account", "provider-chat"}} {
 		other, err := st.GetOrCreateSource(tc.sourceType, tc.account)

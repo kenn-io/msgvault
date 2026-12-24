@@ -18,7 +18,7 @@ func (h *handlers) getEmbeddingStatus(ctx context.Context, req contract.Request)
 	if h.embeddingStatus == nil {
 		return contract.ErrorResult("embeddings_status_unavailable: embedding status is unavailable"), nil
 	}
-	sourceID, err := positiveInt64Arg(req.GetArguments(), "source_id")
+	sourceID, err := contract.PositiveInt64Arg(req.GetArguments(), "source_id")
 	if err != nil {
 		return contract.ErrorResult("invalid_source_id: " + err.Error()), nil //nolint:nilerr // MCP tool errors are successful protocol responses.
 	}

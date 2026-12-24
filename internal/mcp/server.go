@@ -29,6 +29,7 @@ import (
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 	"go.kenn.io/msgvault/internal/mcp/contract"
 	"go.kenn.io/msgvault/internal/mcp/download"
+	"go.kenn.io/msgvault/internal/mcp/messages"
 	"go.kenn.io/msgvault/internal/mcp/searchapi"
 	"go.kenn.io/msgvault/internal/peoplebrowser"
 	"go.kenn.io/msgvault/internal/query"
@@ -49,27 +50,14 @@ const (
 	ToolDraftDelete               = "draft_delete"
 	ToolDraftRecover              = "draft_recover"
 	ToolDraftSendAs               = "draft_send_as"
-	ToolSearchMessages            = "search_messages"
 	ToolQuerySQL                  = "query_sql"
-	ToolSearchMetadata            = "search_metadata"
-	ToolSearchMessageBodies       = "search_message_bodies"
-	ToolSemanticSearchMessages    = "semantic_search_messages"
-	ToolGetMessage                = "get_message"
 	ToolGetMessageRecords         = "get_message_records"
 	ToolGetAttachment             = "get_attachment"
 	ToolExportAttachment          = "export_attachment"
 	ToolExportEML                 = "export_eml"
 	ToolListThread                = "list_thread"
-	ToolListMessages              = "list_messages"
 	ToolListChanges               = "list_changes"
-	ToolGetStats                  = "get_stats"
-	ToolAggregate                 = "aggregate"
 	ToolStageDeletion             = "stage_deletion"
-	ToolSearchByDomains           = "search_by_domains"
-	ToolFindSimilarMessages       = "find_similar_messages"
-	ToolSearchVisualAttachments   = "search_visual_attachments"
-	ToolSearchInMessage           = "search_in_message"
-	ToolSearchPersonFiles         = "search_person_files"
 	ToolSearchPeople              = "search_people"
 	ToolListDirectoryPeople       = "list_directory_people"
 	ToolSearchSemanticPeople      = "search_semantic_people"
@@ -115,13 +103,6 @@ const (
 	ToolGetIdentityScoringStatus  = "get_identity_scoring_status"
 	ToolScoreIdentityMatches      = "score_identity_matches"
 	ToolListIdentityJudgments     = "list_identity_judgments"
-)
-
-// search_message_bodies/search_in_message mode values (wire format).
-const (
-	searchModeKeyword = "keyword"
-	searchModeVector  = "vector"
-	searchModeHybrid  = "hybrid"
 )
 
 // ToolGetEmbeddingStatus names the message embedding diagnostics tool.
@@ -299,7 +280,7 @@ func officialToolHandler(
 					RequestState:  state,
 				}, nil, nil
 			}
-			result = translateDaemonRequestError(err)
+			result = messages.TranslateDaemonRequestError(err)
 			if result == nil {
 				if toolName == ToolQuerySQL {
 					if sqlErr := mapArchiveSQLFailure(err); sqlErr != nil {
@@ -559,28 +540,30 @@ func newMCPServerWithPolicy(
 		opts.downloads = &download.Cache{}
 	}
 	h := &handlers{
+		Handlers: messages.Handlers{
+			DelegatedOnly:      opts.DelegatedOnly,
+			Engine:             opts.Engine,
+			HybridSearcher:     opts.HybridSearcher,
+			SimilarSearcher:    opts.SimilarSearcher,
+			PersonFileSearcher: opts.PersonFileSearcher,
+			HybridEngine:       opts.HybridEngine,
+			VectorCfg:          opts.VectorCfg,
+			Backend:            opts.Backend,
+			VisualSearcher:     opts.VisualSearcher,
+		},
 		embeddingStatus:      opts.EmbeddingStatus,
-		delegatedOnly:        opts.DelegatedOnly,
 		sensitiveConfirm:     opts.ConfirmSensitiveDrafts,
 		downloads:            opts.downloads,
-		engine:               opts.Engine,
 		archiveSQLQuerier:    opts.ArchiveSQLQuerier,
 		attachmentsDir:       opts.AttachmentsDir,
 		attachmentReader:     opts.AttachmentReader,
 		manifestSaver:        opts.ManifestSaver,
-		hybridSearcher:       opts.HybridSearcher,
-		similarSearcher:      opts.SimilarSearcher,
 		dataDir:              opts.DataDir,
 		mediaSearcher:        opts.MediaSearcher,
-		personFileSearcher:   opts.PersonFileSearcher,
 		peopleBackend:        opts.PeopleBackend,
 		directoryBackend:     opts.DirectoryBackend,
 		semanticPeople:       opts.SemanticPeopleBackend,
 		organizationBackend:  opts.OrganizationBackend,
-		hybridEngine:         opts.HybridEngine,
-		vectorCfg:            opts.VectorCfg,
-		backend:              opts.Backend,
-		visualSearcher:       opts.VisualSearcher,
 		savedViews:           opts.SavedViews,
 		meetings:             opts.Meetings,
 		calendar:             opts.Calendar,
@@ -828,13 +811,13 @@ func bearerAuthHandler(apiKey string, next http.Handler) http.Handler {
 // agentToolPermission names the grant permission the daemon requires for a tool.
 func agentToolPermission(name string) (agentgrant.Permission, bool) {
 	switch name {
-	case ToolSearchMessages, ToolSearchMetadata, ToolSearchMessageBodies, ToolListMessages, ToolAggregate, ToolSearchByDomains, ToolListChanges:
+	case messages.ToolSearchMessages, messages.ToolSearchMetadata, messages.ToolSearchMessageBodies, messages.ToolListMessages, messages.ToolAggregate, messages.ToolSearchByDomains, ToolListChanges:
 		return agentgrant.PermissionSearchRead, true
-	case ToolGetMessage, ToolGetMessageRecords, ToolListThread, ToolSearchInMessage, ToolGetMeetingRecord, ToolSuggestMeetingLinks, ToolTimeline:
+	case messages.ToolGetMessage, ToolGetMessageRecords, ToolListThread, messages.ToolSearchInMessage, ToolGetMeetingRecord, ToolSuggestMeetingLinks, ToolTimeline:
 		return agentgrant.PermissionMessageRead, true
 	case ToolGetAttachment:
 		return agentgrant.PermissionAttachmentRead, true
-	case ToolGetStats:
+	case messages.ToolGetStats:
 		return agentgrant.PermissionStatsRead, true
 	case ToolArchiveMessage:
 		return agentgrant.PermissionMessageArchive, true

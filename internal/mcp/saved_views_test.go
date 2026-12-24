@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/daemonclient"
+	"go.kenn.io/msgvault/internal/mcp/messages"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/querytest"
 	"go.kenn.io/msgvault/internal/savedview"
@@ -231,7 +232,7 @@ func TestRunSavedViewReturnsTypedExplorePage(t *testing.T) {
 	assertions.Len(structured["rows"], 1)
 	assertions.Equal([]any{map[string]any{"value": "conversation:812", "count": float64(0)}}, structured["scope_counts"])
 	assertions.Equal(int64(7), reader.runID)
-	assertions.Equal(maxSearchMessagesLimit, reader.runLimit)
+	assertions.Equal(messages.MaxSearchMessagesLimit, reader.runLimit)
 	assertions.Equal("current-page", reader.runCursor)
 	assertions.Equal("America/New_York", reader.runTimezone)
 }

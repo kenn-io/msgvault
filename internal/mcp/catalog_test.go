@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/mcp/mcptest"
+	"go.kenn.io/msgvault/internal/mcp/messages"
 	"go.kenn.io/msgvault/internal/mcp/searchapi"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/querytest"
@@ -361,7 +362,7 @@ func TestCatalogSchemas(t *testing.T) {
 					"search_message_bodies",
 					"search_messages",
 					"search_metadata",
-					ToolSearchPersonFiles,
+					messages.ToolSearchPersonFiles,
 					ToolSearchTools,
 					ToolSkills,
 					"semantic_search_messages",
@@ -396,11 +397,11 @@ func TestCatalogSchemas(t *testing.T) {
 					semanticProperties = []string{"account", "explain", "limit", "min_score", "mode", "offset", "query"}
 				}
 				sort.Strings(searchMessagesProperties)
-				checks.Equal(searchMessagesProperties, toolPropertyNames(t, byName[ToolSearchMessages]))
-				checks.Equal(semanticProperties, toolPropertyNames(t, byName[ToolSemanticSearchMessages]))
+				checks.Equal(searchMessagesProperties, toolPropertyNames(t, byName[messages.ToolSearchMessages]))
+				checks.Equal(semanticProperties, toolPropertyNames(t, byName[messages.ToolSemanticSearchMessages]))
 				checks.Equal(
 					[]string{"after", "before", "cursor", "directions", "filename", "limit", "mime_families", "person_id"},
-					toolPropertyNames(t, byName[ToolSearchPersonFiles]),
+					toolPropertyNames(t, byName[messages.ToolSearchPersonFiles]),
 				)
 
 				searchInMessageProperties := []string{"id", "limit", "offset", "query"}
@@ -408,11 +409,11 @@ func TestCatalogSchemas(t *testing.T) {
 					searchInMessageProperties = append(searchInMessageProperties, "min_score", "mode")
 				}
 				sort.Strings(searchInMessageProperties)
-				checks.Equal(searchInMessageProperties, toolPropertyNames(t, byName[ToolSearchInMessage]))
+				checks.Equal(searchInMessageProperties, toolPropertyNames(t, byName[messages.ToolSearchInMessage]))
 				if shape.similar {
 					checks.Equal(
 						[]string{"account", "after", "before", "has_attachment", "limit", "message_id", "message_type"},
-						toolPropertyNames(t, byName[ToolFindSimilarMessages]),
+						toolPropertyNames(t, byName[messages.ToolFindSimilarMessages]),
 					)
 				}
 
@@ -458,16 +459,16 @@ func TestCatalogSchemas(t *testing.T) {
 		tool string
 		name string
 	}{
-		{ToolGetMessage, "id"},
+		{messages.ToolGetMessage, "id"},
 		{ToolGetSavedView, "id"},
 		{ToolRunSavedView, "id"},
 		{ToolDeleteSavedView, "id"},
 		{ToolUpdateSavedView, "id"},
 		{ToolGetAttachment, "attachment_id"},
 		{ToolExportAttachment, "attachment_id"},
-		{ToolFindSimilarMessages, "message_id"},
-		{ToolListMessages, "conversation_id"},
-		{ToolSearchInMessage, "id"},
+		{messages.ToolFindSimilarMessages, "message_id"},
+		{messages.ToolListMessages, "conversation_id"},
+		{messages.ToolSearchInMessage, "id"},
 	} {
 		property := toolInputProperty(t, tools[field.tool], field.name)
 		checks.Equal("integer", property["type"], "%s.%s type", field.tool, field.name)
@@ -493,11 +494,11 @@ func TestCatalogSchemas(t *testing.T) {
 	checks.Equal([]string{"id"}, toolRequiredPropertyNames(t, tools[ToolRunSavedView]))
 
 	for _, toolName := range []string{
-		ToolSearchMessages,
-		ToolSearchMetadata,
-		ToolSearchMessageBodies,
-		ToolSemanticSearchMessages,
-		ToolListMessages,
+		messages.ToolSearchMessages,
+		messages.ToolSearchMetadata,
+		messages.ToolSearchMessageBodies,
+		messages.ToolSemanticSearchMessages,
+		messages.ToolListMessages,
 		ToolRunSavedView,
 	} {
 		limit := toolInputProperty(t, tools[toolName], "limit")
@@ -507,10 +508,10 @@ func TestCatalogSchemas(t *testing.T) {
 		checks.InDelta(20, limit["default"], 0, "%s.limit default", toolName)
 	}
 	for toolName, defaultLimit := range map[string]float64{
-		ToolFindSimilarMessages: 20,
-		ToolSearchInMessage:     10,
-		ToolAggregate:           50,
-		ToolSearchByDomains:     100,
+		messages.ToolFindSimilarMessages: 20,
+		messages.ToolSearchInMessage:     10,
+		messages.ToolAggregate:           50,
+		messages.ToolSearchByDomains:     100,
 	} {
 		limit := toolInputProperty(t, tools[toolName], "limit")
 		checks.Equal("integer", limit["type"], "%s.limit type", toolName)
@@ -522,14 +523,14 @@ func TestCatalogSchemas(t *testing.T) {
 		tool string
 		name string
 	}{
-		{ToolSearchMessages, "offset"},
-		{ToolSearchMetadata, "offset"},
-		{ToolSearchMessageBodies, "offset"},
-		{ToolSemanticSearchMessages, "offset"},
-		{ToolListMessages, "offset"},
-		{ToolSearchByDomains, "offset"},
-		{ToolSearchInMessage, "offset"},
-		{ToolGetMessage, "offset"},
+		{messages.ToolSearchMessages, "offset"},
+		{messages.ToolSearchMetadata, "offset"},
+		{messages.ToolSearchMessageBodies, "offset"},
+		{messages.ToolSemanticSearchMessages, "offset"},
+		{messages.ToolListMessages, "offset"},
+		{messages.ToolSearchByDomains, "offset"},
+		{messages.ToolSearchInMessage, "offset"},
+		{messages.ToolGetMessage, "offset"},
 	} {
 		property := toolInputProperty(t, tools[field.tool], field.name)
 		checks.Equal("integer", property["type"], "%s.%s type", field.tool, field.name)
@@ -538,21 +539,21 @@ func TestCatalogSchemas(t *testing.T) {
 		checks.InDelta(0, property["default"], 0, "%s.%s default", field.tool, field.name)
 	}
 	for _, name := range []string{"center_at", "max_chars"} {
-		property := toolInputProperty(t, tools[ToolGetMessage], name)
+		property := toolInputProperty(t, tools[messages.ToolGetMessage], name)
 		checks.Equal("integer", property["type"], name)
 		checks.InDelta(-jsonSafeIntegerMax, property["minimum"], 0, name)
 		checks.InDelta(jsonSafeIntegerMax, property["maximum"], 0, name)
 	}
-	checks.InDelta(-1, toolInputProperty(t, tools[ToolGetMessage], "center_at")["default"], 0)
-	checks.InDelta(2000, toolInputProperty(t, tools[ToolGetMessage], "max_chars")["default"], 0)
+	checks.InDelta(-1, toolInputProperty(t, tools[messages.ToolGetMessage], "center_at")["default"], 0)
+	checks.InDelta(2000, toolInputProperty(t, tools[messages.ToolGetMessage], "max_chars")["default"], 0)
 
 	for _, field := range []struct {
 		tool string
 		name string
 	}{
-		{ToolSearchMessages, "min_score"},
-		{ToolSemanticSearchMessages, "min_score"},
-		{ToolSearchInMessage, "min_score"},
+		{messages.ToolSearchMessages, "min_score"},
+		{messages.ToolSemanticSearchMessages, "min_score"},
+		{messages.ToolSearchInMessage, "min_score"},
 	} {
 		property := toolInputProperty(t, tools[field.tool], field.name)
 		checks.Equal("number", property["type"], "%s.%s type", field.tool, field.name)
@@ -560,11 +561,11 @@ func TestCatalogSchemas(t *testing.T) {
 		checks.InDelta(1, property["maximum"], 0, "%s.%s maximum", field.tool, field.name)
 		checks.InDelta(0, property["default"], 0, "%s.%s default", field.tool, field.name)
 	}
-	checks.Equal([]any{"vector", "hybrid"}, toolInputProperty(t, tools[ToolSearchMessages], "mode")["enum"])
-	checks.Equal([]any{"vector", "hybrid"}, toolInputProperty(t, tools[ToolSemanticSearchMessages], "mode")["enum"])
-	checks.Equal([]any{"keyword", "vector"}, toolInputProperty(t, tools[ToolSearchInMessage], "mode")["enum"])
-	checks.Equal([]any{"auto", "text", "html"}, toolInputProperty(t, tools[ToolGetMessage], "body_format")["enum"])
-	checks.Equal([]any{"sender", "recipient", "domain", "label", "list", "time"}, toolInputProperty(t, tools[ToolAggregate], "group_by")["enum"])
+	checks.Equal([]any{"vector", "hybrid"}, toolInputProperty(t, tools[messages.ToolSearchMessages], "mode")["enum"])
+	checks.Equal([]any{"vector", "hybrid"}, toolInputProperty(t, tools[messages.ToolSemanticSearchMessages], "mode")["enum"])
+	checks.Equal([]any{"keyword", "vector"}, toolInputProperty(t, tools[messages.ToolSearchInMessage], "mode")["enum"])
+	checks.Equal([]any{"auto", "text", "html"}, toolInputProperty(t, tools[messages.ToolGetMessage], "body_format")["enum"])
+	checks.Equal([]any{"sender", "recipient", "domain", "label", "list", "time"}, toolInputProperty(t, tools[messages.ToolAggregate], "group_by")["enum"])
 
 	t.Run("invalid arguments do not invoke handlers", func(t *testing.T) {
 		var calls atomic.Int64
@@ -587,17 +588,17 @@ func TestCatalogSchemas(t *testing.T) {
 			tool string
 			args map[string]any
 		}{
-			{name: "fractional integer", tool: ToolGetMessage, args: map[string]any{"id": 1.5}},
-			{name: "unsafe ID", tool: ToolGetMessage, args: map[string]any{"id": 9007199254740992.0}},
-			{name: "negative offset", tool: ToolListMessages, args: map[string]any{"offset": -1}},
-			{name: "search messages score below zero", tool: ToolSearchMessages, args: map[string]any{"query": "test", "mode": "hybrid", "min_score": -0.1}},
-			{name: "search messages score above one", tool: ToolSearchMessages, args: map[string]any{"query": "test", "mode": "hybrid", "min_score": 1.1}},
-			{name: "semantic score below zero", tool: ToolSemanticSearchMessages, args: map[string]any{"query": "test", "min_score": -0.1}},
-			{name: "semantic score above one", tool: ToolSemanticSearchMessages, args: map[string]any{"query": "test", "min_score": 1.1}},
-			{name: "in-message score below zero", tool: ToolSearchInMessage, args: map[string]any{"id": 1, "query": "test", "mode": "vector", "min_score": -0.1}},
-			{name: "in-message score above one", tool: ToolSearchInMessage, args: map[string]any{"id": 1, "query": "test", "mode": "vector", "min_score": 1.1}},
-			{name: "unknown property", tool: ToolGetStats, args: map[string]any{"unexpected": true}},
-			{name: "invalid enum", tool: ToolGetMessage, args: map[string]any{"id": 1, "body_format": "markdown"}},
+			{name: "fractional integer", tool: messages.ToolGetMessage, args: map[string]any{"id": 1.5}},
+			{name: "unsafe ID", tool: messages.ToolGetMessage, args: map[string]any{"id": 9007199254740992.0}},
+			{name: "negative offset", tool: messages.ToolListMessages, args: map[string]any{"offset": -1}},
+			{name: "search messages score below zero", tool: messages.ToolSearchMessages, args: map[string]any{"query": "test", "mode": "hybrid", "min_score": -0.1}},
+			{name: "search messages score above one", tool: messages.ToolSearchMessages, args: map[string]any{"query": "test", "mode": "hybrid", "min_score": 1.1}},
+			{name: "semantic score below zero", tool: messages.ToolSemanticSearchMessages, args: map[string]any{"query": "test", "min_score": -0.1}},
+			{name: "semantic score above one", tool: messages.ToolSemanticSearchMessages, args: map[string]any{"query": "test", "min_score": 1.1}},
+			{name: "in-message score below zero", tool: messages.ToolSearchInMessage, args: map[string]any{"id": 1, "query": "test", "mode": "vector", "min_score": -0.1}},
+			{name: "in-message score above one", tool: messages.ToolSearchInMessage, args: map[string]any{"id": 1, "query": "test", "mode": "vector", "min_score": 1.1}},
+			{name: "unknown property", tool: messages.ToolGetStats, args: map[string]any{"unexpected": true}},
+			{name: "invalid enum", tool: messages.ToolGetMessage, args: map[string]any{"id": 1, "body_format": "markdown"}},
 		}
 		for _, test := range cases {
 			t.Run(test.name, func(t *testing.T) {
@@ -709,11 +710,11 @@ func testNumericCompatibility(t *testing.T) {
 	}
 
 	searchTools := []string{
-		ToolSearchMessages,
-		ToolSearchMetadata,
-		ToolSearchMessageBodies,
-		ToolSemanticSearchMessages,
-		ToolListMessages,
+		messages.ToolSearchMessages,
+		messages.ToolSearchMetadata,
+		messages.ToolSearchMessageBodies,
+		messages.ToolSemanticSearchMessages,
+		messages.ToolListMessages,
 	}
 	variants := []struct {
 		name       string
@@ -732,13 +733,13 @@ func testNumericCompatibility(t *testing.T) {
 				hybridRequest = searchapi.HybridSearchRequest{Limit: -1, Offset: -1}
 				args := map[string]any{}
 				maps.Copy(args, variant.arguments)
-				if toolName != ToolListMessages {
+				if toolName != messages.ToolListMessages {
 					args["query"] = "match"
 				}
 				result := rawCallTool(t, opts, toolName, args)
 				assert.NotEqual(t, true, result["isError"], "result: %#v", result)
 				gotLimit, gotOffset := engine.limit, engine.offset
-				if toolName == ToolSemanticSearchMessages {
+				if toolName == messages.ToolSemanticSearchMessages {
 					gotLimit, gotOffset = hybridRequest.Limit, hybridRequest.Offset
 				}
 				assert.Equal(t, variant.wantLimit, gotLimit)
@@ -756,16 +757,16 @@ func testNumericCompatibility(t *testing.T) {
 		{name: "zero", arguments: map[string]any{"message_id": 1, "limit": 0}, want: 7},
 		{name: "clamped", arguments: map[string]any{"message_id": 1, "limit": 5000}, want: 7},
 	} {
-		t.Run(ToolFindSimilarMessages+"/"+test.name, func(t *testing.T) {
-			result := rawCallTool(t, opts, ToolFindSimilarMessages, test.arguments)
+		t.Run(messages.ToolFindSimilarMessages+"/"+test.name, func(t *testing.T) {
+			result := rawCallTool(t, opts, messages.ToolFindSimilarMessages, test.arguments)
 			assert.NotEqual(t, true, result["isError"], "result: %#v", result)
 			assert.Equal(t, test.want, similarRequest.Limit)
 		})
 	}
-	t.Run(ToolFindSimilarMessages+"/global clamp without configured cap", func(t *testing.T) {
+	t.Run(messages.ToolFindSimilarMessages+"/global clamp without configured cap", func(t *testing.T) {
 		noConfiguredCap := opts
 		noConfiguredCap.VectorCfg = vector.Config{}
-		result := rawCallTool(t, noConfiguredCap, ToolFindSimilarMessages, map[string]any{
+		result := rawCallTool(t, noConfiguredCap, messages.ToolFindSimilarMessages, map[string]any{
 			"message_id": 1,
 			"limit":      5000,
 		})
@@ -784,10 +785,10 @@ func testNumericCompatibility(t *testing.T) {
 		{name: "clamped", arguments: map[string]any{"limit": 5000}, wantReturn: 1000},
 		{name: "past matches", arguments: map[string]any{"offset": 5000}, wantReturn: 0, wantOffset: 5000},
 	} {
-		t.Run(ToolSearchInMessage+"/"+test.name, func(t *testing.T) {
+		t.Run(messages.ToolSearchInMessage+"/"+test.name, func(t *testing.T) {
 			args := map[string]any{"id": 1, "query": "match"}
 			maps.Copy(args, test.arguments)
-			result := rawCallTool(t, opts, ToolSearchInMessage, args)
+			result := rawCallTool(t, opts, messages.ToolSearchInMessage, args)
 			structured, ok := result["structuredContent"].(map[string]any)
 			require.True(t, ok, "result: %#v", result)
 			assert.InDelta(t, test.wantReturn, structured["returned"], 0)
@@ -801,11 +802,11 @@ func testNumericCompatibility(t *testing.T) {
 		args map[string]any
 		want int
 	}{
-		{name: "aggregate omitted", tool: ToolAggregate, args: map[string]any{"group_by": "sender"}, want: 50},
-		{name: "aggregate zero", tool: ToolAggregate, args: map[string]any{"group_by": "sender", "limit": 0}, want: 0},
-		{name: "aggregate clamped", tool: ToolAggregate, args: map[string]any{"group_by": "sender", "limit": 5000}, want: 1000},
-		{name: "domains omitted", tool: ToolSearchByDomains, args: map[string]any{"domains": "example.com"}, want: 100},
-		{name: "domains zero", tool: ToolSearchByDomains, args: map[string]any{"domains": "example.com", "limit": 0}, want: 100},
+		{name: "aggregate omitted", tool: messages.ToolAggregate, args: map[string]any{"group_by": "sender"}, want: 50},
+		{name: "aggregate zero", tool: messages.ToolAggregate, args: map[string]any{"group_by": "sender", "limit": 0}, want: 0},
+		{name: "aggregate clamped", tool: messages.ToolAggregate, args: map[string]any{"group_by": "sender", "limit": 5000}, want: 1000},
+		{name: "domains omitted", tool: messages.ToolSearchByDomains, args: map[string]any{"domains": "example.com"}, want: 100},
+		{name: "domains zero", tool: messages.ToolSearchByDomains, args: map[string]any{"domains": "example.com", "limit": 0}, want: 100},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			engine.limit = -1
@@ -814,9 +815,9 @@ func testNumericCompatibility(t *testing.T) {
 			assert.Equal(t, test.want, engine.limit)
 		})
 	}
-	t.Run(ToolSearchByDomains+"/offset past 1000", func(t *testing.T) {
+	t.Run(messages.ToolSearchByDomains+"/offset past 1000", func(t *testing.T) {
 		engine.offset = -1
-		result := rawCallTool(t, opts, ToolSearchByDomains, map[string]any{"domains": "example.com", "offset": 5000})
+		result := rawCallTool(t, opts, messages.ToolSearchByDomains, map[string]any{"domains": "example.com", "offset": 5000})
 		assert.NotEqual(t, true, result["isError"], "result: %#v", result)
 		assert.Equal(t, 5000, engine.offset)
 	})
@@ -833,10 +834,10 @@ func testNumericCompatibility(t *testing.T) {
 		{name: "offset clamped to body", arguments: map[string]any{"offset": 9000}, wantOffset: 7200},
 		{name: "negative center disables centering and uses offset", arguments: map[string]any{"center_at": -10, "offset": 123}, wantReturn: 2000, wantOffset: 123},
 	} {
-		t.Run(ToolGetMessage+"/"+test.name, func(t *testing.T) {
+		t.Run(messages.ToolGetMessage+"/"+test.name, func(t *testing.T) {
 			args := map[string]any{"id": 1}
 			maps.Copy(args, test.arguments)
-			result := rawCallTool(t, opts, ToolGetMessage, args)
+			result := rawCallTool(t, opts, messages.ToolGetMessage, args)
 			structured, ok := result["structuredContent"].(map[string]any)
 			require.True(t, ok, "result: %#v", result)
 			assert.InDelta(t, test.wantReturn, structured["body_returned"], 0)
@@ -844,7 +845,7 @@ func testNumericCompatibility(t *testing.T) {
 		})
 	}
 
-	for _, toolName := range []string{ToolSearchMessages, ToolSemanticSearchMessages} {
+	for _, toolName := range []string{messages.ToolSearchMessages, messages.ToolSemanticSearchMessages} {
 		for _, test := range []struct {
 			name  string
 			value any
@@ -898,14 +899,14 @@ func testNumericCompatibility(t *testing.T) {
 		{name: "default", want: 2},
 		{name: "provided", value: 0.75, want: 1},
 	} {
-		t.Run(ToolSearchInMessage+"/min_score/"+test.name, func(t *testing.T) {
+		t.Run(messages.ToolSearchInMessage+"/min_score/"+test.name, func(t *testing.T) {
 			checks := assert.New(t)
 			must := require.New(t)
 			args := map[string]any{"id": 1, "query": "semantic", "mode": "vector"}
 			if test.value != nil {
 				args["min_score"] = test.value
 			}
-			result := rawCallTool(t, vectorOpts, ToolSearchInMessage, args)
+			result := rawCallTool(t, vectorOpts, messages.ToolSearchInMessage, args)
 			checks.NotEqual(true, result["isError"], "result: %#v", result)
 			structured, ok := result["structuredContent"].(map[string]any)
 			must.True(ok, "result: %#v", result)
@@ -952,7 +953,7 @@ func TestStructuredToolResult(t *testing.T) {
 				{ID: 1, SourceType: "gmail", Identifier: "alice@example.com", DisplayName: "Test User"},
 			},
 		},
-	}, ToolGetStats, map[string]any{})
+	}, messages.ToolGetStats, map[string]any{})
 
 	checks.Equal("complete", response["resultType"])
 	structured, ok := response["structuredContent"].(map[string]any)
@@ -991,8 +992,8 @@ func TestArrayToolResultsUseObjectEnvelope(t *testing.T) {
 		tool string
 		args map[string]any
 	}{
-		{name: "aggregate", tool: ToolAggregate, args: map[string]any{"group_by": "domain"}},
-		{name: "search by domains", tool: ToolSearchByDomains, args: map[string]any{"domains": "example.com"}},
+		{name: "aggregate", tool: messages.ToolAggregate, args: map[string]any{"group_by": "domain"}},
+		{name: "search by domains", tool: messages.ToolSearchByDomains, args: map[string]any{"domains": "example.com"}},
 	}
 
 	for _, test := range tests {
@@ -1015,8 +1016,8 @@ func TestArrayToolEmptyResultsUseEmptyDataArray(t *testing.T) {
 		args map[string]any
 		want map[string]any
 	}{
-		{name: "aggregate", tool: ToolAggregate, args: map[string]any{"group_by": "domain"}, want: map[string]any{"data": []any{}}},
-		{name: "search by domains", tool: ToolSearchByDomains, args: map[string]any{"domains": "example.com"}, want: map[string]any{
+		{name: "aggregate", tool: messages.ToolAggregate, args: map[string]any{"group_by": "domain"}, want: map[string]any{"data": []any{}}},
+		{name: "search by domains", tool: messages.ToolSearchByDomains, args: map[string]any{"domains": "example.com"}, want: map[string]any{
 			"data": []any{}, "total": float64(-1), "returned": float64(0), "offset": float64(0), "has_more": false,
 		}},
 	}
@@ -1059,11 +1060,11 @@ func TestOfficialSDKInMemoryRoundTrip(t *testing.T) {
 	for i, tool := range listed.Tools {
 		names[i] = tool.Name
 	}
-	checks.Contains(names, ToolGetStats)
+	checks.Contains(names, messages.ToolGetStats)
 	checks.Contains(names, ToolExportAttachment)
 
 	result, err := clientSession.CallTool(ctx, &sdkmcp.CallToolParams{
-		Name:      ToolGetStats,
+		Name:      messages.ToolGetStats,
 		Arguments: map[string]any{},
 	})
 	must.NoError(err)
@@ -1087,7 +1088,7 @@ func TestGetMessageSegmentsSchema(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	tools := rawListTools(t, ServeOptions{Engine: &querytest.MockEngine{}}, false)
-	tool := toolsByName(t, tools)[ToolGetMessage]
+	tool := toolsByName(t, tools)[messages.ToolGetMessage]
 	require.NotNil(tool)
 	schema, ok := tool["outputSchema"].(map[string]any)
 	require.True(ok, "outputSchema: %#v", tool["outputSchema"])

@@ -17,6 +17,7 @@ import (
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
+	"go.kenn.io/msgvault/internal/mcp/contract"
 	"go.kenn.io/msgvault/internal/meetingarchive"
 	"go.kenn.io/msgvault/internal/meetingcontent"
 	"go.kenn.io/msgvault/internal/meetingimport"
@@ -295,7 +296,7 @@ func TestMeetingCatalogUsesClosedTypedSchemasAndStablePointers(t *testing.T) {
 		assertions.True(definition.annotations.ReadOnlyHint)
 	}
 	for _, name := range []string{ToolListMeetingActionItems, ToolGetMeetingMetrics} {
-		for _, argument := range []string{toolArgAfter, toolArgBefore} {
+		for _, argument := range []string{contract.ArgAfter, contract.ArgBefore} {
 			assertions.Equal("date-time", byName[name].inputSchema.Properties[argument].Format)
 		}
 	}

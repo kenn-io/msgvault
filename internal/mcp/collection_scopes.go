@@ -2,12 +2,10 @@ package mcp
 
 import (
 	"context"
-	"errors"
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"go.kenn.io/msgvault/internal/mcp/contract"
 	"go.kenn.io/msgvault/internal/query"
-	"go.kenn.io/msgvault/internal/store"
 )
 
 const ToolListMessageCollections = "list_message_collections"
@@ -31,7 +29,7 @@ func listMessageCollectionsDefinition() toolDefinition {
 }
 
 func (h *handlers) listMessageCollections(ctx context.Context, _ contract.Request) (*contract.Result, error) {
-	lister, ok := h.engine.(query.CollectionScopeLister)
+	lister, ok := h.Engine.(query.CollectionScopeLister)
 	if !ok {
 		return contract.ErrorResult("message collections are unavailable"), nil
 	}
@@ -44,37 +42,4 @@ func (h *handlers) listMessageCollections(ctx context.Context, _ contract.Reques
 		out.Collections = append(out.Collections, messageCollection{Name: scope.Name, SourceIDs: append([]int64{}, scope.SourceIDs...)})
 	}
 	return contract.JSONResult(out)
-}
-
-func (h *handlers) resolveReadSelection(ctx context.Context, account string, args map[string]any) (accountSelection, error) {
-	if _, ok := args["collection"]; !ok {
-		return h.resolveAccount(ctx, account)
-	}
-	if account != "" {
-		return accountSelection{}, &expectedHandlerError{message: "account and collection are mutually exclusive"}
-	}
-	collection := stringArgument(args, "collection")
-	if collection == "" {
-		return accountSelection{}, &expectedHandlerError{message: "collection name is required"}
-	}
-	getter, ok := h.engine.(query.CollectionScopeGetter)
-	if !ok {
-		return accountSelection{}, &expectedHandlerError{message: "message collections are unavailable"}
-	}
-	scope, err := getter.GetCollectionScope(ctx, collection)
-	if errors.Is(err, store.ErrCollectionNotFound) {
-		return accountSelection{}, &expectedHandlerError{message: "collection not found: " + collection}
-	}
-	if err != nil {
-		return accountSelection{}, contract.NewInternalError("get message collection", err)
-	}
-	return accountSelection{sourceIDs: append([]int64{}, scope.SourceIDs...)}, nil
-}
-
-// singleSourceCollection limits native paths whose wire contract has one source.
-func (a accountSelection) singleSourceCollection() error {
-	if len(a.sourceIDs) > 1 {
-		return &expectedHandlerError{message: "collection contains multiple sources; this operation requires one source"}
-	}
-	return nil
 }

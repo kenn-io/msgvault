@@ -6,6 +6,7 @@ import (
 	"github.com/google/jsonschema-go/jsonschema"
 	"go.kenn.io/msgvault/internal/mailrecords"
 	"go.kenn.io/msgvault/internal/mcp/contract"
+	"go.kenn.io/msgvault/internal/mcp/messages"
 	"go.kenn.io/msgvault/internal/senderauth"
 	"go.kenn.io/msgvault/internal/verification"
 )
@@ -25,13 +26,13 @@ func getMessageRecordsDefinition() toolDefinition {
 }
 
 func (h *handlers) getMessageRecords(ctx context.Context, req contract.Request) (*contract.Result, error) {
-	id, err := getIDArg(req.GetArguments(), "message_id")
+	id, err := contract.GetIDArg(req.GetArguments(), "message_id")
 	if err != nil {
 		return contract.ErrorResult(err.Error()), nil
 	}
-	msg, err := h.engine.GetMessage(ctx, id)
+	msg, err := h.Engine.GetMessage(ctx, id)
 	if err != nil {
-		return messageLookupError("load message", err)
+		return messages.MessageLookupError("load message", err)
 	}
 	if msg == nil {
 		return contract.ErrorResult("message not found"), nil

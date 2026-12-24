@@ -16,6 +16,7 @@ import (
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"go.kenn.io/msgvault/internal/mcp/contract"
+	"go.kenn.io/msgvault/internal/mcp/messages"
 	"go.kenn.io/msgvault/internal/peoplebrowser"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
@@ -32,9 +33,9 @@ var namedPromotionDefinition = sync.OnceValue(func() toolDefinition {
 	definition.outputSchema = operationalOutputSchema(definition.outputSchema)
 	definition.description += " Optional display_name seeds a new profile; omitted or null uses observed names, empty leaves the name unset, and re-promotion preserves the existing name. A string name, including empty, requires confirmation."
 	definition.inputSchema = closedObject(map[string]*jsonschema.Schema{
-		toolArgParticipantID: safeIDSchema("Observed participant ID to promote"),
-		"display_name":       {Types: []string{"string", "null"}, Description: "Optional initial name; null uses the observed name, empty leaves it unset"},
-	}, toolArgParticipantID)
+		contract.ArgParticipantID: safeIDSchema("Observed participant ID to promote"),
+		"display_name":            {Types: []string{"string", "null"}, Description: "Optional initial name; null uses the observed name, empty leaves it unset"},
+	}, contract.ArgParticipantID)
 	return definition
 })
 
@@ -86,9 +87,9 @@ func searchPeopleDefinition(_ *handlers) toolDefinition {
 		ToolSearchPeople,
 		"Search observed contacts and durable people profiles without returning private profile attributes.",
 		closedObject(map[string]*jsonschema.Schema{
-			toolArgQuery:  stringSchema("Optional identity or display-name query"),
-			toolArgLimit:  nonNegativeIntegerSchema("Maximum results to return (default 20)", 20),
-			toolArgCursor: stringSchema("Opaque cursor from a previous search_people response"),
+			contract.ArgQuery:  stringSchema("Optional identity or display-name query"),
+			contract.ArgLimit:  nonNegativeIntegerSchema("Maximum results to return (default 20)", 20),
+			contract.ArgCursor: stringSchema("Opaque cursor from a previous search_people response"),
 		}),
 		outputSchemaFor[searchPeopleResponse](),
 		func(h *handlers, ctx context.Context, req contract.Request) (*contract.Result, error) {
@@ -104,8 +105,8 @@ func getPersonNotesDefinition(_ *handlers) toolDefinition {
 		ToolGetPersonNotes,
 		"Read the private Notes value and its provenance for a durable person profile.",
 		closedObject(map[string]*jsonschema.Schema{
-			toolArgPersonID: safeIDSchema("Durable person profile ID"),
-		}, toolArgPersonID),
+			contract.ArgPersonID: safeIDSchema("Durable person profile ID"),
+		}, contract.ArgPersonID),
 		outputSchemaFor[getPersonNotesResponse](),
 		func(h *handlers, ctx context.Context, req contract.Request) (*contract.Result, error) {
 			return h.getPersonNotes(ctx, req)
@@ -120,8 +121,8 @@ func promotePersonDefinition(_ *handlers) toolDefinition {
 		ToolPromotePerson,
 		"Explicitly promote an observed participant identity cluster to a durable person profile.",
 		closedObject(map[string]*jsonschema.Schema{
-			toolArgParticipantID: safeIDSchema("Observed participant ID to promote"),
-		}, toolArgParticipantID),
+			contract.ArgParticipantID: safeIDSchema("Observed participant ID to promote"),
+		}, contract.ArgParticipantID),
 		outputSchemaFor[store.Person](),
 		func(h *handlers, ctx context.Context, req contract.Request) (*contract.Result, error) {
 			return h.promotePerson(ctx, req)
@@ -138,12 +139,12 @@ func updatePersonNotesDefinition(_ *handlers) toolDefinition {
 		ToolUpdatePersonNotes,
 		"Update private Notes for a durable person. MCP writes use enrichment provenance. Observed contacts must be promoted explicitly first.",
 		closedObject(map[string]*jsonschema.Schema{
-			toolArgPersonID: safeIDSchema("Durable person profile ID"),
-			bodyFormatText:  stringSchema("Non-blank note text; multiline UTF-8 is preserved"),
-			toolArgMode:     mode,
+			contract.ArgPersonID:    safeIDSchema("Durable person profile ID"),
+			messages.BodyFormatText: stringSchema("Non-blank note text; multiline UTF-8 is preserved"),
+			contract.ArgMode:        mode,
 			"expected_value_id": safeIDSchema(
 				"Required for replace when Notes exist; forbidden for append or first-value creation"),
-		}, toolArgPersonID, bodyFormatText),
+		}, contract.ArgPersonID, messages.BodyFormatText),
 		outputSchemaFor[updatePersonNotesResponse](),
 		func(h *handlers, ctx context.Context, req contract.Request) (*contract.Result, error) {
 			return h.updatePersonNotes(ctx, req)
@@ -155,12 +156,12 @@ func updatePersonNotesDefinition(_ *handlers) toolDefinition {
 
 func (h *handlers) searchPeople(ctx context.Context, req contract.Request) (*contract.Result, error) {
 	args := req.GetArguments()
-	queryText, _ := args[toolArgQuery].(string)
+	queryText, _ := args[contract.ArgQuery].(string)
 	queryText = strings.TrimSpace(queryText)
-	rawCursor, _ := args[toolArgCursor].(string)
-	limit := limitArg(args, toolArgLimit, defaultSearchLimit)
+	rawCursor, _ := args[contract.ArgCursor].(string)
+	limit := contract.LimitArg(args, contract.ArgLimit, messages.DefaultSearchLimit)
 	if limit <= 0 {
-		limit = defaultSearchLimit
+		limit = messages.DefaultSearchLimit
 	}
 	lister, ok := h.peopleBackend.(peoplebrowser.ProfileLister)
 	if !ok {
@@ -477,7 +478,7 @@ func mergedPeopleTotal(observedTotal int64, prepared curatedPeopleSearch) int64 
 }
 
 func (h *handlers) getPersonNotes(ctx context.Context, req contract.Request) (*contract.Result, error) {
-	personID, err := requiredPeopleID(req.GetArguments(), toolArgPersonID)
+	personID, err := requiredPeopleID(req.GetArguments(), contract.ArgPersonID)
 	if err != nil {
 		return contract.ErrorResult(err.Error()), nil
 	}
@@ -505,7 +506,7 @@ func (h *handlers) getPersonNotes(ctx context.Context, req contract.Request) (*c
 }
 
 func (h *handlers) promotePerson(ctx context.Context, req contract.Request) (*contract.Result, error) {
-	participantID, err := requiredPeopleID(req.GetArguments(), toolArgParticipantID)
+	participantID, err := requiredPeopleID(req.GetArguments(), contract.ArgParticipantID)
 	if err != nil {
 		return contract.ErrorResult(err.Error()), nil
 	}
@@ -540,15 +541,15 @@ func (h *handlers) promotePerson(ctx context.Context, req contract.Request) (*co
 
 func (h *handlers) updatePersonNotes(ctx context.Context, req contract.Request) (*contract.Result, error) {
 	args := req.GetArguments()
-	personID, err := requiredPeopleID(args, toolArgPersonID)
+	personID, err := requiredPeopleID(args, contract.ArgPersonID)
 	if err != nil {
 		return contract.ErrorResult(err.Error()), nil
 	}
-	text, _ := args[bodyFormatText].(string)
+	text, _ := args[messages.BodyFormatText].(string)
 	if strings.TrimSpace(text) == "" {
 		return contract.ErrorResult("text must not be blank"), nil
 	}
-	mode, _ := args[toolArgMode].(string)
+	mode, _ := args[contract.ArgMode].(string)
 	if mode == "" {
 		mode = "append"
 	}
@@ -628,7 +629,7 @@ func (h *handlers) updatePersonNotes(ctx context.Context, req contract.Request) 
 }
 
 func requiredPeopleID(args map[string]any, key string) (int64, error) {
-	value, err := positiveInt64Arg(args, key)
+	value, err := contract.PositiveInt64Arg(args, key)
 	if err != nil {
 		return 0, err
 	}
@@ -642,7 +643,7 @@ func optionalPeopleID(args map[string]any, key string) (int64, bool, error) {
 	if _, ok := args[key]; !ok {
 		return 0, false, nil
 	}
-	value, err := positiveInt64Arg(args, key)
+	value, err := contract.PositiveInt64Arg(args, key)
 	return value, true, err
 }
 
@@ -668,6 +669,6 @@ func notesAttribute(attributes *peoplebrowser.Attributes) (
 const explicitPromotionMessage = "person profile not found; invoke promote_person with the observed participant_id before updating notes"
 
 func personProfileMissing(err error) bool {
-	var coded daemonAPIErrorCoder
+	var coded messages.DaemonAPIErrorCoder
 	return errors.As(err, &coded) && coded.APIErrorCode() == "person_profile_not_found"
 }

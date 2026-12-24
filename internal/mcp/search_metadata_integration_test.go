@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/mcp/mcptest"
+	"go.kenn.io/msgvault/internal/mcp/messages"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
@@ -103,7 +104,7 @@ func TestSearchMetadataSingleRequestSQLiteStatements(t *testing.T) {
 			var requests atomic.Int32
 			adapter := metadataDaemon(t, query.NewSQLiteEngine(db), &requests)
 			observer.Reset()
-			result := mcptest.RunTool[mcptest.PaginatedSearchMessages](t, ToolSearchMetadata, newTestHandlers(adapter).searchMetadata, map[string]any{"query": tc.query, "limit": float64(2), "offset": float64(tc.offset)})
+			result := mcptest.RunTool[mcptest.PaginatedSearchMessages](t, messages.ToolSearchMetadata, newTestHandlers(adapter).SearchMetadata, map[string]any{"query": tc.query, "limit": float64(2), "offset": float64(tc.offset)})
 			ids := make([]int64, 0, len(result.Data))
 			for _, message := range result.Data {
 				ids = append(ids, message.ID)
@@ -123,9 +124,9 @@ func TestRemoteSearchFastZeroLimitKeepsDefaultPage(t *testing.T) {
 	var requests atomic.Int32
 	adapter := metadataDaemon(t, query.NewSQLiteEngine(db), &requests)
 	observer.Reset()
-	messages, err := adapter.SearchFast(t.Context(), search.Parse("after:2023-01-01"), query.MessageFilter{}, 0, 0)
+	results, err := adapter.SearchFast(t.Context(), search.Parse("after:2023-01-01"), query.MessageFilter{}, 0, 0)
 	require.NoError(t, err)
-	assert.Len(messages, 3, "SearchFast keeps its default page; only the combined API uses zero for count-only")
+	assert.Len(results, 3, "SearchFast keeps its default page; only the combined API uses zero for count-only")
 	assert.Equal(int32(1), requests.Load())
 	assert.Len(observer.Statements(), 3)
 }
@@ -153,7 +154,7 @@ func TestSearchByDomainsPagesThroughDaemon(t *testing.T) {
 	var got []int64
 	offset := 1000
 	for range 3 {
-		resp := mcptest.RunTool[searchByDomainsResponse](t, "search_by_domains", h.searchByDomains, map[string]any{
+		resp := mcptest.RunTool[messages.SearchByDomainsResponse](t, "search_by_domains", h.SearchByDomains, map[string]any{
 			"domains": "example.com",
 			"limit":   float64(5000),
 			"offset":  float64(offset),
@@ -215,7 +216,10 @@ func TestStageDeletionThroughRemoteDaemonStagesEveryMatchWithOneBoundedSearchReq
 	stage := func(t *testing.T, args map[string]any) (*captureDeletionManifestSaver, stageDeletionResponse) {
 		t.Helper()
 		saver := &captureDeletionManifestSaver{}
-		h := &handlers{engine: daemon, manifestSaver: saver}
+		h := &handlers{
+			Handlers:      messages.Handlers{Engine: daemon},
+			manifestSaver: saver,
+		}
 		result := mcptest.RunTool[stageDeletionResponse](t, "stage_deletion", h.stageDeletion, args)
 		require.NotNil(t, saver.manifest)
 		return saver, result
@@ -233,7 +237,10 @@ func TestStageDeletionThroughRemoteDaemonStagesEveryMatchWithOneBoundedSearchReq
 	t.Run("full-text fallback stages with a second bounded request", func(t *testing.T) {
 		assert := assert.New(t)
 		// The daemon refuses to stage by text until its first index check finishes.
-		probe := &handlers{engine: daemon, manifestSaver: &captureDeletionManifestSaver{}}
+		probe := &handlers{
+			Handlers:      messages.Handlers{Engine: daemon},
+			manifestSaver: &captureDeletionManifestSaver{},
+		}
 		for {
 			result := mcptest.CallToolDirect(t, "stage_deletion", probe.stageDeletion, map[string]any{"query": "bodyneedle"})
 			if !result.IsError {
@@ -262,8 +269,8 @@ func TestSearchMetadataSenderSearchRoundTrip(t *testing.T) {
 		name    string
 		handler mcptest.ToolHandler
 	}{
-		{ToolSearchMetadata, h.searchMetadata},
-		{ToolSearchMessages, h.searchMessages},
+		{messages.ToolSearchMetadata, h.SearchMetadata},
+		{messages.ToolSearchMessages, h.SearchMessages},
 	} {
 		t.Run(tool.name, func(t *testing.T) {
 			response := mcptest.RunTool[mcptest.PaginatedSearchMessages](t, tool.name, tool.handler, map[string]any{"query": "from:alex"})
@@ -292,8 +299,8 @@ func TestKeywordSearchAttachmentCountsThroughDaemon(t *testing.T) {
 		name    string
 		handler mcptest.ToolHandler
 	}{
-		{ToolSearchMetadata, h.searchMetadata},
-		{ToolSearchMessageBodies, h.searchMessageBodies},
+		{messages.ToolSearchMetadata, h.SearchMetadata},
+		{messages.ToolSearchMessageBodies, h.SearchMessageBodies},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			result := mcptest.RunTool[mcptest.PaginatedSearchMessages](t, tc.name, tc.handler, map[string]any{"query": "seaglass"})

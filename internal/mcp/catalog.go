@@ -13,7 +13,7 @@ import (
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/mcp/contract"
-	"go.kenn.io/msgvault/internal/mcp/searchapi"
+	"go.kenn.io/msgvault/internal/mcp/messages"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/vector/visual"
@@ -21,10 +21,9 @@ import (
 )
 
 const (
-	schemaTypeArray    = "array"
-	schema202012       = "https://json-schema.org/draft/2020-12/schema"
-	maxJSONSafeInteger = float64(9007199254740991)
-	hiddenTextFlagDoc  = "hidden_text_present is a best-effort flag. True means the stored HTML likely hides readable text, which includes newsletter preheaders, so it marks hidden text rather than malicious intent. False does not guarantee that text is visible. "
+	schemaTypeArray   = "array"
+	schema202012      = "https://json-schema.org/draft/2020-12/schema"
+	hiddenTextFlagDoc = "hidden_text_present is a best-effort flag. True means the stored HTML likely hides readable text, which includes newsletter preheaders, so it marks hidden text rather than malicious intent. False does not guarantee that text is visible. "
 )
 
 type toolSecurityClass uint8
@@ -88,29 +87,29 @@ func searchVisualAttachmentsDefinition() toolDefinition {
 	direction := stringSchema("How the owning message relates to the person",
 		"from_person", "to_person", "group")
 	definition := readDefinition(
-		ToolSearchVisualAttachments,
+		messages.ToolSearchVisualAttachments,
 		"Search the visual content of authoritative standalone attachments by text or a bounded base64 query image. Results preserve exact attachment and owning-message provenance.",
 		closedObject(map[string]*jsonschema.Schema{
-			bodyFormatText:       stringSchema("Natural-language visual query"),
-			"image_base64":       stringSchema("Base64 JPEG, PNG, or WebP query image; not persisted"),
-			toolArgLimit:         nonNegativeIntegerSchema("Maximum results (1-100, default 20)", 20),
-			"sender_person_id":   safeIDSchema("Legacy alias for person_id with from_person direction"),
-			toolArgPersonID:      safeIDSchema("Only attachments related to this durable person ID"),
-			toolArgParticipantID: safeIDSchema("Only attachments related to this observed participant, translated through its durable person when bound"),
+			messages.BodyFormatText:   stringSchema("Natural-language visual query"),
+			"image_base64":            stringSchema("Base64 JPEG, PNG, or WebP query image; not persisted"),
+			contract.ArgLimit:         nonNegativeIntegerSchema("Maximum results (1-100, default 20)", 20),
+			"sender_person_id":        safeIDSchema("Legacy alias for person_id with from_person direction"),
+			contract.ArgPersonID:      safeIDSchema("Only attachments related to this durable person ID"),
+			contract.ArgParticipantID: safeIDSchema("Only attachments related to this observed participant, translated through its durable person when bound"),
 			"directions": {
 				Type: schemaTypeArray, Description: "Optional union of from_person, to_person, and group; requires a person reference",
 				Items: direction,
 			},
-			"source_id":      safeIDSchema("Only attachments from this source ID"),
-			toolArgMessageID: safeIDSchema("Only attachments owned by this message ID"),
-			"filename":       stringSchema("Case-insensitive filename substring filter"),
-			"mime_prefix":    stringSchema("Case-insensitive MIME prefix filter, such as image/"),
-			toolArgCursor:    stringSchema("Opaque next_cursor from the previous response"),
-			toolArgAfter:     stringSchema("Only messages on or after YYYY-MM-DD"),
-			toolArgBefore:    stringSchema("Only messages before YYYY-MM-DD"),
+			"source_id":           safeIDSchema("Only attachments from this source ID"),
+			contract.ArgMessageID: safeIDSchema("Only attachments owned by this message ID"),
+			"filename":            stringSchema("Case-insensitive filename substring filter"),
+			"mime_prefix":         stringSchema("Case-insensitive MIME prefix filter, such as image/"),
+			contract.ArgCursor:    stringSchema("Opaque next_cursor from the previous response"),
+			contract.ArgAfter:     stringSchema("Only messages on or after YYYY-MM-DD"),
+			contract.ArgBefore:    stringSchema("Only messages before YYYY-MM-DD"),
 		}),
 		outputSchemaFor[visual.SearchResponse](),
-		(*handlers).searchVisualAttachments,
+		(*handlers).SearchVisualAttachments,
 	)
 	definition.availability = visualSearchAvailable
 	return definition
@@ -495,17 +494,17 @@ func booleanSchema(description string) *jsonschema.Schema {
 }
 
 func safeIDSchema(description string) *jsonschema.Schema {
-	return boundedIntegerSchema(description, 1, maxJSONSafeInteger)
+	return boundedIntegerSchema(description, 1, contract.MaxJSONSafeInteger)
 }
 
 func nonNegativeIntegerSchema(description string, defaultValue int) *jsonschema.Schema {
-	schema := boundedIntegerSchema(description, 0, maxJSONSafeInteger)
+	schema := boundedIntegerSchema(description, 0, contract.MaxJSONSafeInteger)
 	schema.Default = jsontext.Value([]byte(jsontext.Value(defaultValueString(defaultValue))))
 	return schema
 }
 
 func signedSafeIntegerSchema(description string, defaultValue int) *jsonschema.Schema {
-	schema := boundedIntegerSchema(description, -maxJSONSafeInteger, maxJSONSafeInteger)
+	schema := boundedIntegerSchema(description, -contract.MaxJSONSafeInteger, contract.MaxJSONSafeInteger)
 	schema.Default = jsontext.Value([]byte(jsontext.Value(defaultValueString(defaultValue))))
 	return schema
 }
@@ -566,9 +565,9 @@ func successOrFailureOutputSchema(output, failure *jsonschema.Schema) *jsonschem
 }
 
 func searchMessagesOutputSchema() *jsonschema.Schema {
-	metadata := outputSchemaFor[searchMetadataResponse]()
+	metadata := outputSchemaFor[messages.SearchMetadataResponse]()
 	metadata.Schema = ""
-	semantic := outputSchemaFor[searchMessageBodiesResponse]()
+	semantic := outputSchemaFor[messages.SearchMessageBodiesResponse]()
 	semantic.Schema = ""
 	return &jsonschema.Schema{
 		Schema: schema202012,
@@ -622,18 +621,18 @@ func searchMetadataDefinition(_ *handlers) toolDefinition {
 	queryDesc := "Search query (e.g. 'from:alice subject:meeting after:2024-01-01'). " +
 		"See tool description for supported operators and limitations."
 	return readDefinition(
-		ToolSearchMetadata,
+		messages.ToolSearchMetadata,
 		searchIntro+searchMetadataPaginationDoc+
 			"For body keywords use search_message_bodies; for vector/hybrid search use semantic_search_messages. "+searchMirroredFilesDoc,
 		closedObject(map[string]*jsonschema.Schema{
-			toolArgQuery:   stringSchema(queryDesc),
-			toolArgAccount: accountProperty(),
-			"collection":   collectionProperty(),
-			toolArgLimit:   searchLimitProperty(),
-			toolArgOffset:  offsetProperty(),
-		}, toolArgQuery),
-		outputSchemaFor[searchMetadataResponse](),
-		(*handlers).searchMetadata,
+			contract.ArgQuery:   stringSchema(queryDesc),
+			contract.ArgAccount: accountProperty(),
+			"collection":        collectionProperty(),
+			contract.ArgLimit:   searchLimitProperty(),
+			contract.ArgOffset:  offsetProperty(),
+		}, contract.ArgQuery),
+		outputSchemaFor[messages.SearchMetadataResponse](),
+		(*handlers).SearchMetadata,
 	)
 }
 
@@ -641,25 +640,25 @@ func searchMessagesDefinition(_ *handlers, vectorAvailable bool) toolDefinition 
 	description := "Deprecated compatibility tool; use search_metadata when mode is omitted and semantic_search_messages for mode=vector or mode=hybrid. " + searchMirroredFilesDoc + " " +
 		searchMetadataOperatorDoc + " " + searchMetadataFreeTextDoc + " " + searchMetadataPaginationDoc
 	properties := map[string]*jsonschema.Schema{
-		toolArgQuery: stringSchema(
+		contract.ArgQuery: stringSchema(
 			"Search query; omit mode for metadata search or set mode=vector|hybrid for semantic search",
 		),
-		toolArgAccount: accountProperty(),
-		"collection":   collectionProperty(),
-		toolArgLimit:   searchLimitProperty(),
-		toolArgOffset:  offsetProperty(),
+		contract.ArgAccount: accountProperty(),
+		"collection":        collectionProperty(),
+		contract.ArgLimit:   searchLimitProperty(),
+		contract.ArgOffset:  offsetProperty(),
 	}
 	if vectorAvailable {
-		properties[toolArgMode] = stringSchema("Search mode: vector or hybrid. Omit for metadata search.", searchModeVector, searchModeHybrid)
+		properties[contract.ArgMode] = stringSchema("Search mode: vector or hybrid. Omit for metadata search.", messages.SearchModeVector, messages.SearchModeHybrid)
 		properties["explain"] = booleanSchema("Include per-signal scores for vector/hybrid results")
-		properties[toolArgMinScore] = scoreSchema("Minimum semantic score for returned chunk excerpts; does not filter ranked messages")
+		properties[contract.ArgMinScore] = scoreSchema("Minimum semantic score for returned chunk excerpts; does not filter ranked messages")
 	}
 	return readDefinition(
-		ToolSearchMessages,
+		messages.ToolSearchMessages,
 		description,
-		closedObject(properties, toolArgQuery),
+		closedObject(properties, contract.ArgQuery),
 		searchMessagesOutputSchema(),
-		(*handlers).searchMessages,
+		(*handlers).SearchMessages,
 	)
 }
 
@@ -682,34 +681,34 @@ func searchMessageBodiesDefinition(_ *handlers) toolDefinition {
 		"Unrecognized word:value tokens (RXD2:V2) are literal text. " +
 		"Space-separated words are ANDed; double quotes match an exact phrase; pipe OR/NOT unsupported in body-only search."
 	return readDefinition(
-		ToolSearchMessageBodies,
+		messages.ToolSearchMessageBodies,
 		searchIntro+
 			"Results are ordered newest-first (by sent date). "+
 			"Paginate with offset/limit (default limit 20, max 50). Response: data, returned, offset, has_more. "+
 			"Body search does not return a total; use has_more to detect more pages. "+
 			"Delegated body search requires one selected account; pass account when the grant covers several accounts.",
 		closedObject(map[string]*jsonschema.Schema{
-			toolArgQuery:   stringSchema(queryDesc),
-			toolArgAccount: accountProperty(),
-			"collection":   collectionProperty(),
-			toolArgLimit:   searchLimitProperty(),
-			toolArgOffset:  offsetProperty(),
-		}, toolArgQuery),
-		outputSchemaFor[searchMessageBodiesResponse](),
-		(*handlers).searchMessageBodies,
+			contract.ArgQuery:   stringSchema(queryDesc),
+			contract.ArgAccount: accountProperty(),
+			"collection":        collectionProperty(),
+			contract.ArgLimit:   searchLimitProperty(),
+			contract.ArgOffset:  offsetProperty(),
+		}, contract.ArgQuery),
+		outputSchemaFor[messages.SearchMessageBodiesResponse](),
+		(*handlers).SearchMessageBodies,
 	)
 }
 
 func semanticSearchMessagesDefinition(_ *handlers, vectorAvailable bool) toolDefinition {
 	if !vectorAvailable {
 		return readDefinition(
-			ToolSemanticSearchMessages,
+			messages.ToolSemanticSearchMessages,
 			"Semantic (embedding) search over message bodies is unavailable: vector search is not configured on this server. "+searchMirroredFilesDoc,
 			closedObject(map[string]*jsonschema.Schema{
-				toolArgQuery: stringSchema("Free-text query to embed (requires at least one free-text term)"),
-			}, toolArgQuery),
-			outputSchemaFor[searchMessageBodiesResponse](),
-			(*handlers).semanticSearchMessages,
+				contract.ArgQuery: stringSchema("Free-text query to embed (requires at least one free-text term)"),
+			}, contract.ArgQuery),
+			outputSchemaFor[messages.SearchMessageBodiesResponse](),
+			(*handlers).SemanticSearchMessages,
 		)
 	}
 	searchIntro := "Semantic (embedding) search over each preprocessed message subject and body. " +
@@ -723,34 +722,34 @@ func semanticSearchMessagesDefinition(_ *handlers, vectorAvailable bool) toolDef
 		searchOperatorDoc + " "
 	queryDesc := "Free-text query to embed (requires at least one free-text term). Vector and hybrid modes read pipes as text. " +
 		"Gmail operators are metadata filters, not body search; combine with body terms or use search_metadata for filter-only queries."
-	mode := stringSchema("Search mode: vector (semantic only) or hybrid (BM25 + vector fused via RRF). Defaults to hybrid when omitted.", searchModeVector, searchModeHybrid)
+	mode := stringSchema("Search mode: vector (semantic only) or hybrid (BM25 + vector fused via RRF). Defaults to hybrid when omitted.", messages.SearchModeVector, messages.SearchModeHybrid)
 	mode.Default = jsontext.Value(`"hybrid"`)
 	return readDefinition(
-		ToolSemanticSearchMessages,
+		messages.ToolSemanticSearchMessages,
 		searchIntro+
 			"mode=vector for pure semantic search or mode=hybrid to fuse BM25 and vector ranking via RRF. "+
 			"Paginate with offset/limit (default limit 20, max 50). Response: data, returned, offset, has_more, mode, pool_saturated, generation. "+
 			"total is not available; use has_more to page. "+searchMirroredFilesDoc,
 		closedObject(map[string]*jsonschema.Schema{
-			toolArgQuery:    stringSchema(queryDesc),
-			toolArgAccount:  accountProperty(),
-			"collection":    collectionProperty(),
-			toolArgLimit:    searchLimitProperty(),
-			toolArgOffset:   offsetProperty(),
-			toolArgMode:     mode,
-			"explain":       booleanSchema("Include per-signal scores in the response (for debugging or ranking inspection)"),
-			toolArgMinScore: scoreSchema("Minimum chunk similarity score for included match excerpts (default 0); does not filter ranked messages"),
-		}, toolArgQuery),
-		outputSchemaFor[searchMessageBodiesResponse](),
-		(*handlers).semanticSearchMessages,
+			contract.ArgQuery:    stringSchema(queryDesc),
+			contract.ArgAccount:  accountProperty(),
+			"collection":         collectionProperty(),
+			contract.ArgLimit:    searchLimitProperty(),
+			contract.ArgOffset:   offsetProperty(),
+			contract.ArgMode:     mode,
+			"explain":            booleanSchema("Include per-signal scores in the response (for debugging or ranking inspection)"),
+			contract.ArgMinScore: scoreSchema("Minimum chunk similarity score for included match excerpts (default 0); does not filter ranked messages"),
+		}, contract.ArgQuery),
+		outputSchemaFor[messages.SearchMessageBodiesResponse](),
+		(*handlers).SemanticSearchMessages,
 	)
 }
 
 func getMessageDefinition(_ *handlers) toolDefinition {
-	bodyFormat := stringSchema("Which body representation to page: auto (default, plain text when available, HTML fallback), text, or html.", bodyFormatAuto, bodyFormatText, bodyFormatHTML)
+	bodyFormat := stringSchema("Which body representation to page: auto (default, plain text when available, HTML fallback), text, or html.", messages.BodyFormatAuto, messages.BodyFormatText, messages.BodyFormatHTML)
 	bodyFormat.Default = jsontext.Value(`"auto"`)
 	return readDefinition(
-		ToolGetMessage,
+		messages.ToolGetMessage,
 		"Get message details including recipients, labels, attachments, and a slice of the message body. "+
 			"sender_auth.verified covers only the sender domain; empty results mean the pinned receiver reported nothing. "+
 			"Returns plain text when available; HTML-only messages return a body_html slice with body_format=html. "+
@@ -764,17 +763,17 @@ func getMessageDefinition(_ *handlers) toolDefinition {
 			"To jump to a known match location: use center_at=<byte offset> to center the window on that location. "+
 			"Note: snippet is pre-stored source metadata (may be empty for non-Gmail sources).",
 		closedObject(map[string]*jsonschema.Schema{
-			"id":               safeIDSchema("Message ID"),
-			"collection":       collectionProperty(),
-			toolArgOffset:      nonNegativeIntegerSchema("Byte offset from the start of the selected body to begin reading (default 0). Ignored when center_at is provided.", 0),
-			"center_at":        signedSafeIntegerSchema("Byte offset from the start of the selected body to center the window on. Takes precedence over offset.", -1),
-			toolArgMaxChars:    signedSafeIntegerSchema("Maximum selected-body bytes to return (default 2000, max 4000). Values above 4000 are clamped to 4000; zero or negative values use the default.", 2000),
-			"body_format":      bodyFormat,
-			"full_body":        booleanSchema("Return the complete selected body in one response, ignoring offset, center_at, and max_chars. Use only when the full content is explicitly needed."),
-			"include_segments": booleanSchema("Include body ranges; body_format=html returns segments_unavailable=unsupported_format."),
+			"id":                 safeIDSchema("Message ID"),
+			"collection":         collectionProperty(),
+			contract.ArgOffset:   nonNegativeIntegerSchema("Byte offset from the start of the selected body to begin reading (default 0). Ignored when center_at is provided.", 0),
+			"center_at":          signedSafeIntegerSchema("Byte offset from the start of the selected body to center the window on. Takes precedence over offset.", -1),
+			contract.ArgMaxChars: signedSafeIntegerSchema("Maximum selected-body bytes to return (default 2000, max 4000). Values above 4000 are clamped to 4000; zero or negative values use the default.", 2000),
+			"body_format":        bodyFormat,
+			"full_body":          booleanSchema("Return the complete selected body in one response, ignoring offset, center_at, and max_chars. Use only when the full content is explicitly needed."),
+			"include_segments":   booleanSchema("Include body ranges; body_format=html returns segments_unavailable=unsupported_format."),
 		}, "id"),
-		outputSchemaFor[getMessageResponse](),
-		(*handlers).getMessage,
+		outputSchemaFor[messages.GetMessageResponse](),
+		(*handlers).GetMessage,
 	)
 }
 
@@ -802,12 +801,12 @@ func exportEMLDefinition() toolDefinition {
 			"Gmail, IMAP (including Outlook over IMAP), and mbox/eml/emlx/maildir imports hold the bytes msgvault received; "+
 			"PST imports hold MIME rebuilt from Outlook data (source_type pst)."+chunkDownloadDescription,
 		closedObject(map[string]*jsonschema.Schema{
-			"id":               safeIDSchema("msgvault message ID"),
-			toolArgSourceMsgID: stringSchema("Provider message ID"),
-			toolArgAccount:     stringSchema("Account identifier (email address) that narrows a source_message_id lookup"),
-			toolArgOffset:      offset,
-			toolArgLength:      length,
-			"sha256":           stringSchema("Whole-object sha256 returned by the first chunk; required for offset greater than zero"),
+			"id":                    safeIDSchema("msgvault message ID"),
+			contract.ArgSourceMsgID: stringSchema("Provider message ID"),
+			contract.ArgAccount:     stringSchema("Account identifier (email address) that narrows a source_message_id lookup"),
+			contract.ArgOffset:      offset,
+			contract.ArgLength:      length,
+			"sha256":                stringSchema("Whole-object sha256 returned by the first chunk; required for offset greater than zero"),
 		}),
 		outputSchemaFor[exportEMLResponse](),
 		(*handlers).exportEML,
@@ -829,12 +828,12 @@ func listThreadDefinition() toolDefinition {
 			"last_sync_at is the account's latest sync activity: newer replies may not be archived yet. "+
 			"Hidden duplicates are excluded; last_sync_at does not establish conversation completeness.",
 		closedObject(map[string]*jsonschema.Schema{
-			"id":               safeIDSchema("msgvault ID of any message in the conversation"),
-			toolArgSourceMsgID: stringSchema("Provider ID of any message in the conversation"),
-			toolArgThreadID:    stringSchema("Provider conversation ID"),
-			toolArgAccount:     stringSchema("Account identifier (email address) that narrows a provider-ID lookup"),
-			toolArgOffset:      nonNegativeIntegerSchema("Messages to skip (default 0)", 0),
-			toolArgLimit:       limit,
+			"id":                    safeIDSchema("msgvault ID of any message in the conversation"),
+			contract.ArgSourceMsgID: stringSchema("Provider ID of any message in the conversation"),
+			contract.ArgThreadID:    stringSchema("Provider conversation ID"),
+			contract.ArgAccount:     stringSchema("Account identifier (email address) that narrows a provider-ID lookup"),
+			contract.ArgOffset:      nonNegativeIntegerSchema("Messages to skip (default 0)", 0),
+			contract.ArgLimit:       limit,
 		}),
 		outputSchemaFor[query.ThreadPage](),
 		(*handlers).listThread,
@@ -852,11 +851,11 @@ func getAttachmentDefinition(_ *handlers) toolDefinition {
 			"Pass offset or length to download in base64 chunks instead (no embedded resource): call from offset 0, then offset += length until complete is true, "+
 			"and verify the decoded concatenation against size and sha256. Full embedded responses are limited to 50 MiB."+chunkDownloadDescription,
 		closedObject(map[string]*jsonschema.Schema{
-			toolArgAttachmentID: safeIDSchema("Attachment ID (from get_message response)"),
-			toolArgOffset:       offset,
-			toolArgLength:       length,
-			"sha256":            stringSchema("Whole-object sha256 returned by the first chunk; required for offset greater than zero"),
-		}, toolArgAttachmentID),
+			contract.ArgAttachmentID: safeIDSchema("Attachment ID (from get_message response)"),
+			contract.ArgOffset:       offset,
+			contract.ArgLength:       length,
+			"sha256":                 stringSchema("Whole-object sha256 returned by the first chunk; required for offset greater than zero"),
+		}, contract.ArgAttachmentID),
 		outputSchemaFor[getAttachmentResponse](),
 		(*handlers).getAttachment,
 	)
@@ -867,9 +866,9 @@ func exportAttachmentDefinition(_ *handlers) toolDefinition {
 		ToolExportAttachment,
 		"Save an attachment to the local filesystem. Use this for file types that cannot be displayed inline (e.g. PDFs, documents). Returns the saved file path.",
 		closedObject(map[string]*jsonschema.Schema{
-			toolArgAttachmentID: safeIDSchema("Attachment ID (from get_message response)"),
-			toolArgDestination:  stringSchema("Directory to save the file to (default: ~/Downloads)"),
-		}, toolArgAttachmentID),
+			contract.ArgAttachmentID: safeIDSchema("Attachment ID (from get_message response)"),
+			contract.ArgDestination:  stringSchema("Directory to save the file to (default: ~/Downloads)"),
+		}, contract.ArgAttachmentID),
 		outputSchemaFor[exportAttachmentResponse](),
 		(*handlers).exportAttachment,
 	)
@@ -881,111 +880,111 @@ func searchInMessageDefinition(_ *handlers, vectorAvailable bool) toolDefinition
 		"This is the same body get_message returns with the automatic body format. " +
 		"Use char_offset with get_message center_at to read a larger window around any match."
 	properties := map[string]*jsonschema.Schema{
-		"id":          safeIDSchema("Message ID"),
-		toolArgQuery:  stringSchema("Search query (keyword term, or semantic query when mode=vector)"),
-		toolArgLimit:  nonNegativeIntegerSchema("Maximum matches to return (default 10)", 10),
-		toolArgOffset: offsetProperty(),
+		"id":               safeIDSchema("Message ID"),
+		contract.ArgQuery:  stringSchema("Search query (keyword term, or semantic query when mode=vector)"),
+		contract.ArgLimit:  nonNegativeIntegerSchema("Maximum matches to return (default 10)", 10),
+		contract.ArgOffset: offsetProperty(),
 	}
 	if vectorAvailable {
 		description = "Find matches within one message body. Default mode=keyword finds literal term occurrences. " +
 			"mode=vector scores each embedded chunk by semantic similarity to the query (best first, with score on each match). " +
 			"Keyword matches include raw-body char_offset and line. Vector matches always include snippet and score; char_offset and line may be omitted after preprocessing. " +
 			"Use a present char_offset with get_message center_at to read a larger window around the match."
-		mode := stringSchema("Search mode: keyword (default, literal term) or vector (semantic chunk scoring)", searchModeKeyword, searchModeVector)
+		mode := stringSchema("Search mode: keyword (default, literal term) or vector (semantic chunk scoring)", messages.SearchModeKeyword, messages.SearchModeVector)
 		mode.Default = jsontext.Value(`"keyword"`)
-		properties[toolArgMode] = mode
-		properties[toolArgMinScore] = scoreSchema("Minimum chunk similarity score (0–1) when mode=vector (default 0)")
+		properties[contract.ArgMode] = mode
+		properties[contract.ArgMinScore] = scoreSchema("Minimum chunk similarity score (0–1) when mode=vector (default 0)")
 	}
 	return readDefinition(
-		ToolSearchInMessage,
+		messages.ToolSearchInMessage,
 		description+" "+hiddenTextFlagDoc,
-		closedObject(properties, "id", toolArgQuery),
-		outputSchemaFor[searchInMessageResponse](),
-		(*handlers).searchInMessage,
+		closedObject(properties, "id", contract.ArgQuery),
+		outputSchemaFor[messages.SearchInMessageResponse](),
+		(*handlers).SearchInMessage,
 	)
 }
 
 func listMessagesDefinition(_ *handlers) toolDefinition {
 	return readDefinition(
-		ToolListMessages,
+		messages.ToolListMessages,
 		"List messages with optional filters, newest-first. "+
 			"Pass conversation_id to enumerate a thread's messages, then call get_message(id) per message to read bodies — "+
 			"there is deliberately no bulk body fetch, to avoid loading huge threads into the context window. "+
 			"Paginate with offset/limit (default limit 20, max 50). Response: data, total, returned, offset, has_more. "+
 			"total=-1 because the full count is not computed; use has_more for paging.",
 		closedObject(map[string]*jsonschema.Schema{
-			toolArgAccount:    accountProperty(),
-			"collection":      collectionProperty(),
-			toolArgFrom:       stringSchema("Filter by sender email address"),
-			"to":              stringSchema("Filter by recipient email address"),
-			"label":           stringSchema("Filter by Gmail label"),
-			toolArgAfter:      afterProperty(),
-			toolArgBefore:     beforeProperty(),
-			"has_attachment":  booleanSchema("Only messages with attachments"),
-			"conversation_id": safeIDSchema("Filter by conversation/thread ID"),
-			toolArgLimit:      searchLimitProperty(),
-			toolArgOffset:     offsetProperty(),
+			contract.ArgAccount: accountProperty(),
+			"collection":        collectionProperty(),
+			contract.ArgFrom:    stringSchema("Filter by sender email address"),
+			"to":                stringSchema("Filter by recipient email address"),
+			"label":             stringSchema("Filter by Gmail label"),
+			contract.ArgAfter:   afterProperty(),
+			contract.ArgBefore:  beforeProperty(),
+			"has_attachment":    booleanSchema("Only messages with attachments"),
+			"conversation_id":   safeIDSchema("Filter by conversation/thread ID"),
+			contract.ArgLimit:   searchLimitProperty(),
+			contract.ArgOffset:  offsetProperty(),
 		}),
-		outputSchemaFor[listMessagesResponse](),
-		(*handlers).listMessages,
+		outputSchemaFor[messages.ListMessagesResponse](),
+		(*handlers).ListMessages,
 	)
 }
 
 func getStatsDefinition(_ *handlers) toolDefinition {
 	return readDefinition(
-		ToolGetStats,
+		messages.ToolGetStats,
 		"Get archive overview: total messages, size, attachment count, and accounts.",
 		closedObject(map[string]*jsonschema.Schema{}),
-		outputSchemaFor[getStatsResponse](),
-		(*handlers).getStats,
+		outputSchemaFor[messages.GetStatsResponse](),
+		(*handlers).GetStats,
 	)
 }
 
 func aggregateDefinition(_ *handlers) toolDefinition {
 	return readDefinition(
-		ToolAggregate,
+		messages.ToolAggregate,
 		"Get grouped statistics (top senders, recipients, domains, labels, mailing lists, or message volume by calendar year). "+
 			"Returns an object with a data array containing objects with fields Key, Count, TotalSize, AttachmentSize, AttachmentCount, and TotalUnique.",
 		closedObject(map[string]*jsonschema.Schema{
-			toolArgGroupBy: stringSchema("Dimension to group by. When 'time', buckets are by calendar year only (Key is a year string like \"2024\").", toolArgSender, "recipient", "domain", "label", toolArgList, "time"),
-			toolArgAccount: accountProperty(),
-			"collection":   collectionProperty(),
-			toolArgLimit:   nonNegativeIntegerSchema("Maximum results to return (default 50)", 50),
-			toolArgAfter:   afterProperty(),
-			toolArgBefore:  beforeProperty(),
-		}, toolArgGroupBy),
-		outputSchemaFor[aggregateResponse](),
-		(*handlers).aggregate,
+			contract.ArgGroupBy: stringSchema("Dimension to group by. When 'time', buckets are by calendar year only (Key is a year string like \"2024\").", contract.ArgSender, "recipient", "domain", "label", contract.ArgList, "time"),
+			contract.ArgAccount: accountProperty(),
+			"collection":        collectionProperty(),
+			contract.ArgLimit:   nonNegativeIntegerSchema("Maximum results to return (default 50)", 50),
+			contract.ArgAfter:   afterProperty(),
+			contract.ArgBefore:  beforeProperty(),
+		}, contract.ArgGroupBy),
+		outputSchemaFor[messages.AggregateResponse](),
+		(*handlers).Aggregate,
 	)
 }
 
 func searchByDomainsDefinition(_ *handlers) toolDefinition {
 	return readDefinition(
-		ToolSearchByDomains,
+		messages.ToolSearchByDomains,
 		"Find messages where any participant (from, to, or cc) belongs to one of the given domains. Searches all accounts available to this session. "+
 			"Useful for finding all communication with a company regardless of direction. Returns data, returned, offset, has_more, and total (always -1); page with offset while has_more is true.",
 		closedObject(map[string]*jsonschema.Schema{
-			toolArgDomains: stringSchema("Comma-separated domain names (e.g. 'gobright.com,ascentae.com')"),
-			toolArgLimit:   nonNegativeIntegerSchema("Maximum results to return (default 100, max 500)", 100),
-			toolArgOffset:  offsetProperty(),
-			toolArgAfter:   afterProperty(),
-			toolArgBefore:  beforeProperty(),
-		}, toolArgDomains),
-		outputSchemaFor[searchByDomainsResponse](),
-		(*handlers).searchByDomains,
+			contract.ArgDomains: stringSchema("Comma-separated domain names (e.g. 'gobright.com,ascentae.com')"),
+			contract.ArgLimit:   nonNegativeIntegerSchema("Maximum results to return (default 100, max 500)", 100),
+			contract.ArgOffset:  offsetProperty(),
+			contract.ArgAfter:   afterProperty(),
+			contract.ArgBefore:  beforeProperty(),
+		}, contract.ArgDomains),
+		outputSchemaFor[messages.SearchByDomainsResponse](),
+		(*handlers).SearchByDomains,
 	)
 }
 
 func stageDeletionDefinition(selection bool) toolDefinition {
 	input := closedObject(map[string]*jsonschema.Schema{
-		toolArgAccount:   accountProperty(),
-		toolArgQuery:     stringSchema("Gmail-style search query (e.g. 'from:linkedin subject:job alert'). Cannot be combined with structured filters."),
-		toolArgFrom:      stringSchema("Filter by sender email address"),
-		"domain":         stringSchema("Filter by sender domain (e.g. 'linkedin.com')"),
-		"label":          stringSchema("Filter by Gmail label (e.g. 'CATEGORY_PROMOTIONS')"),
-		toolArgAfter:     afterProperty(),
-		toolArgBefore:    beforeProperty(),
-		"has_attachment": booleanSchema("Only messages with attachments"),
+		contract.ArgAccount: accountProperty(),
+		contract.ArgQuery:   stringSchema("Gmail-style search query (e.g. 'from:linkedin subject:job alert'). Cannot be combined with structured filters."),
+		contract.ArgFrom:    stringSchema("Filter by sender email address"),
+		"domain":            stringSchema("Filter by sender domain (e.g. 'linkedin.com')"),
+		"label":             stringSchema("Filter by Gmail label (e.g. 'CATEGORY_PROMOTIONS')"),
+		contract.ArgAfter:   afterProperty(),
+		contract.ArgBefore:  beforeProperty(),
+		"has_attachment":    booleanSchema("Only messages with attachments"),
 	})
 	description := fmt.Sprintf("Stage deletion without deleting immediately. Queries select Gmail, Microsoft Graph, and IMAP mail, report undeletable matches in skipped_count, and refuse above %d matches or when none are deletable. Structured filters select eligible Gmail and Microsoft Graph mail. ", maxStageDeletionResults) +
 		"Use EITHER 'query' (Gmail-style search) OR structured filters (from, domain, label, etc.), not both. "
@@ -1001,19 +1000,19 @@ func stageDeletionDefinition(selection bool) toolDefinition {
 
 func findSimilarMessagesDefinition(_ *handlers) toolDefinition {
 	definition := readDefinition(
-		ToolFindSimilarMessages,
+		messages.ToolFindSimilarMessages,
 		"Find messages whose embeddings are closest to the given message. Requires vector search to be configured and an active index generation.",
 		closedObject(map[string]*jsonschema.Schema{
-			toolArgMessageID: safeIDSchema("Seed message ID; its embedding is used as the query vector"),
-			toolArgLimit:     nonNegativeIntegerSchema("Maximum results to return (default 20)", 20),
-			toolArgAccount:   accountProperty(),
-			"message_type":   stringSchema("Restrict results to one message type, such as email, sms, mms, fbmessenger, or calendar_event"),
-			toolArgAfter:     afterProperty(),
-			toolArgBefore:    beforeProperty(),
-			"has_attachment": booleanSchema("Only messages with attachments"),
-		}, toolArgMessageID),
-		outputSchemaFor[similarMessagesResponse](),
-		(*handlers).findSimilarMessages,
+			contract.ArgMessageID: safeIDSchema("Seed message ID; its embedding is used as the query vector"),
+			contract.ArgLimit:     nonNegativeIntegerSchema("Maximum results to return (default 20)", 20),
+			contract.ArgAccount:   accountProperty(),
+			"message_type":        stringSchema("Restrict results to one message type, such as email, sms, mms, fbmessenger, or calendar_event"),
+			contract.ArgAfter:     afterProperty(),
+			contract.ArgBefore:    beforeProperty(),
+			"has_attachment":      booleanSchema("Only messages with attachments"),
+		}, contract.ArgMessageID),
+		outputSchemaFor[messages.SimilarMessagesResponse](),
+		(*handlers).FindSimilarMessages,
 	)
 	definition.availability = similarMessagesAvailable
 	return definition
@@ -1025,51 +1024,30 @@ func searchPersonFilesDefinition(_ *handlers) toolDefinition {
 	direction := stringSchema("How the owning message relates to the person",
 		"from_person", "to_person", "group")
 	mimeFamily := stringSchema("Stable MIME family",
-		"image", "pdf", "audio", "video", bodyFormatText, "document", "archive", "other")
+		"image", "pdf", "audio", "video", messages.BodyFormatText, "document", "archive", "other")
 	return readDefinition(
-		ToolSearchPersonFiles,
+		messages.ToolSearchPersonFiles,
 		"Search authoritative attachment metadata for one durable person. Results preserve exact attachment occurrence, owning message, conversation, source, matched participant, role, and direction provenance.",
 		closedObject(map[string]*jsonschema.Schema{
-			toolArgPersonID: safeIDSchema("Durable person ID"),
+			contract.ArgPersonID: safeIDSchema("Durable person ID"),
 			"directions": {
 				Type: schemaTypeArray, Description: "Optional union of from_person, to_person, and group",
 				Items: direction,
 			},
-			toolArgAfter:  stringSchema("Only messages on or after YYYY-MM-DD"),
-			toolArgBefore: stringSchema("Only messages before YYYY-MM-DD"),
-			"filename":    stringSchema("Case-insensitive filename substring filter"),
+			contract.ArgAfter:  stringSchema("Only messages on or after YYYY-MM-DD"),
+			contract.ArgBefore: stringSchema("Only messages before YYYY-MM-DD"),
+			"filename":         stringSchema("Case-insensitive filename substring filter"),
 			"mime_families": {
 				Type: schemaTypeArray, Description: "Optional stable MIME-family filter",
 				Items: mimeFamily,
 			},
-			toolArgLimit:  limit,
-			toolArgCursor: stringSchema("Opaque cursor from the previous metadata page"),
-		}, toolArgPersonID),
+			contract.ArgLimit:  limit,
+			contract.ArgCursor: stringSchema("Opaque cursor from the previous metadata page"),
+		}, contract.ArgPersonID),
 		outputSchemaFor[generated.PersonFileSearchHTTPResponse](),
-		(*handlers).searchPersonFiles,
+		(*handlers).SearchPersonFiles,
 	)
 }
-
-// The following named response types make every catalog output schema visible
-// without changing existing JSON field names.
-type searchMetadataResponse struct {
-	paginatedResponse[query.MessageSummary]
-
-	IndexState string   `json:"index_state,omitempty"`
-	Warnings   []string `json:"warnings,omitempty"`
-
-	Hints []query.SearchHint `json:"hints,omitempty"`
-}
-type searchInMessageResponse struct {
-	paginatedResponse[searchapi.MessageMatch]
-
-	HiddenTextPresent bool `json:"hidden_text_present"`
-}
-type listMessagesResponse paginatedResponse[query.MessageSummary]
-type aggregateResponse struct {
-	Data []query.AggregateRow `json:"data"`
-}
-type searchByDomainsResponse paginatedResponse[query.MessageSummary]
 
 type getAttachmentResponse struct {
 	Docbank  []store.DocbankAttachmentRef `json:"docbank,omitempty"`

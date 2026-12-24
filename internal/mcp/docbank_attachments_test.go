@@ -13,6 +13,7 @@ import (
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
+	"go.kenn.io/msgvault/internal/mcp/messages"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
@@ -60,7 +61,7 @@ func TestAttachmentDocbankViewsThroughDaemon(t *testing.T) {
 	for _, call := range []struct {
 		name string
 		args map[string]any
-	}{{ToolGetAttachment, map[string]any{"attachment_id": id, "offset": 0, "length": 18}}, {ToolGetMessage, map[string]any{"id": mid}}} {
+	}{{ToolGetAttachment, map[string]any{"attachment_id": id, "offset": 0, "length": 18}}, {messages.ToolGetMessage, map[string]any{"id": mid}}} {
 		response, raw := task4RawRequest(t, server.Handler, "tools/call", map[string]any{"name": call.name, "arguments": call.args}, nil)
 		require.Empty(response.Error, raw)
 		assert.NotEqual(true, response.Result["isError"], raw)
@@ -69,7 +70,7 @@ func TestAttachmentDocbankViewsThroughDaemon(t *testing.T) {
 		var body view
 		require.NoError(json.Unmarshal(encoded, &body))
 		refs := body.Docbank
-		if call.name == ToolGetMessage {
+		if call.name == messages.ToolGetMessage {
 			require.Len(body.Attachments, 1)
 			refs = body.Attachments[0].Docbank
 		}

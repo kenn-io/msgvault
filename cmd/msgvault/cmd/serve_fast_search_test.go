@@ -13,6 +13,7 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	mcpserver "go.kenn.io/msgvault/internal/mcp"
+	"go.kenn.io/msgvault/internal/mcp/messages"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/search"
 )
@@ -72,7 +73,7 @@ func TestDaemonFastSearchDedupVisibility(t *testing.T) {
 	check := func(t *testing.T, want ...int64) {
 		t.Helper()
 		{
-			tool := mcpserver.ToolSearchMetadata
+			tool := messages.ToolSearchMetadata
 			result, err := session.CallTool(ctx, &sdkmcp.CallToolParams{Name: tool, Arguments: map[string]any{"query": "cedar"}})
 			require.NoError(t, err)
 			require.False(t, result.IsError, mcpToolResultText(t, result))
@@ -88,7 +89,7 @@ func TestDaemonFastSearchDedupVisibility(t *testing.T) {
 				ids = append(ids, row.ID)
 			}
 			assert.ElementsMatch(t, want, ids)
-			if tool == mcpserver.ToolSearchMetadata {
+			if tool == messages.ToolSearchMetadata {
 				assert.EqualValues(t, len(want), decoded.Total)
 			}
 		}

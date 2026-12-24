@@ -16,6 +16,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"go.kenn.io/msgvault/internal/mcp/contract"
 	"go.kenn.io/msgvault/internal/mcpevents"
 )
 
@@ -183,7 +184,7 @@ func rpcEventError(err error, mode string, isSubscribe bool) error {
 		payload = map[string]any{"kind": eventErr.Reason}
 	case http.StatusTooManyRequests:
 		code = codeResourceExhausted
-		payload = map[string]any{toolArgLimit: eventErr.Reason}
+		payload = map[string]any{contract.ArgLimit: eventErr.Reason}
 	case http.StatusBadGateway:
 		code = codeCallbackEndpoint
 	}

@@ -6,6 +6,7 @@ import (
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/mcp/messages"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -17,7 +18,7 @@ func TestGetMessageReportsSenderOwnershipAfterAliasConfirmation(t *testing.T) {
 	t.Cleanup(reader.Close)
 	readOwnership := func(t *testing.T) any {
 		t.Helper()
-		result, structured, err := reader.Call(t.Context(), []int64{f.Source.ID}, &sdkmcp.CallToolRequest{Params: &sdkmcp.CallToolParamsRaw{Name: ToolGetMessage}}, map[string]any{"id": float64(id)})
+		result, structured, err := reader.Call(t.Context(), []int64{f.Source.ID}, &sdkmcp.CallToolRequest{Params: &sdkmcp.CallToolParamsRaw{Name: messages.ToolGetMessage}}, map[string]any{"id": float64(id)})
 		require.NoError(t, err)
 		result.StructuredContent = structured
 		require.False(t, result.IsError, task5SDKResultText(result))

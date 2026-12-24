@@ -39,7 +39,7 @@ type MeetingBackend interface {
 
 func (h *handlers) getMeetingContext(ctx context.Context, req contract.Request) (*contract.Result, error) {
 	args := req.GetArguments()
-	messageIDs, err := positiveInt64ArrayArg(args, "message_ids")
+	messageIDs, err := contract.PositiveInt64ArrayArg(args, "message_ids")
 	if err != nil {
 		return contract.ErrorResult(err.Error()), nil
 	}
@@ -83,13 +83,13 @@ func (h *handlers) listMeetingActionItems(ctx context.Context, req contract.Requ
 		status := generated.MeetingActionsRequestStatus(value)
 		body.Status = &status
 	}
-	if value, ok := args[toolArgQuery].(string); ok && value != "" {
+	if value, ok := args[contract.ArgQuery].(string); ok && value != "" {
 		if !validateMeetingTextArg(value, 256) {
 			return contract.ErrorResult("query must be at most 256 characters"), nil
 		}
 		body.Query = &value
 	}
-	if raw, found := args[toolArgLimit]; found {
+	if raw, found := args[contract.ArgLimit]; found {
 		value, ok := raw.(float64)
 		if !ok || value != math.Trunc(value) || value < 1 || value > meetingMaxActionLimit {
 			return contract.ErrorResult("limit must be an integer between 1 and 200"), nil
@@ -97,7 +97,7 @@ func (h *handlers) listMeetingActionItems(ctx context.Context, req contract.Requ
 		limit := int64(value)
 		body.Limit = &limit
 	}
-	if value, ok := args[toolArgCursor].(string); ok && value != "" {
+	if value, ok := args[contract.ArgCursor].(string); ok && value != "" {
 		body.Cursor = &value
 	}
 	result, err := h.meetings.ListMeetingActionItems(ctx, body)
@@ -123,7 +123,7 @@ func meetingScopeFromArgs(args map[string]any) (*generated.MeetingScopeRequest, 
 	scope := &generated.MeetingScopeRequest{}
 	present := false
 	if _, found := args["message_ids"]; found {
-		ids, err := positiveInt64ArrayArg(args, "message_ids")
+		ids, err := contract.PositiveInt64ArrayArg(args, "message_ids")
 		if err != nil {
 			return nil, err
 		}
@@ -136,7 +136,7 @@ func meetingScopeFromArgs(args map[string]any) (*generated.MeetingScopeRequest, 
 		if _, found := args[key]; !found {
 			continue
 		}
-		ids, err := positiveInt64ArrayArg(args, key)
+		ids, err := contract.PositiveInt64ArrayArg(args, key)
 		if err != nil {
 			return nil, err
 		}
@@ -147,7 +147,7 @@ func meetingScopeFromArgs(args map[string]any) (*generated.MeetingScopeRequest, 
 		present = true
 	}
 	if _, found := args["domains"]; found {
-		domains, err := stringArrayArg(args, "domains")
+		domains, err := contract.StringArrayArg(args, "domains")
 		if err != nil {
 			return nil, err
 		}
@@ -157,11 +157,11 @@ func meetingScopeFromArgs(args map[string]any) (*generated.MeetingScopeRequest, 
 		scope.Domains = domains
 		present = true
 	}
-	personID, err := positiveInt64Arg(args, toolArgPersonID)
+	personID, err := contract.PositiveInt64Arg(args, contract.ArgPersonID)
 	if err != nil {
 		return nil, err
 	}
-	participantID, err := positiveInt64Arg(args, toolArgParticipantID)
+	participantID, err := contract.PositiveInt64Arg(args, contract.ArgParticipantID)
 	if err != nil {
 		return nil, err
 	}
@@ -179,11 +179,11 @@ func meetingScopeFromArgs(args map[string]any) (*generated.MeetingScopeRequest, 
 	if scope.PersonID != nil && scope.ParticipantID != nil {
 		return nil, errors.New("person_id and participant_id are mutually exclusive")
 	}
-	after, err := meetingTimestampArg(args, toolArgAfter)
+	after, err := meetingTimestampArg(args, contract.ArgAfter)
 	if err != nil {
 		return nil, err
 	}
-	before, err := meetingTimestampArg(args, toolArgBefore)
+	before, err := meetingTimestampArg(args, contract.ArgBefore)
 	if err != nil {
 		return nil, err
 	}
@@ -229,9 +229,9 @@ func listMeetingActionItemsDefinition(_ *handlers) toolDefinition {
 	query := stringSchema("Literal case-insensitive title or description substring")
 	maxQuery := 256
 	query.MaxLength = &maxQuery
-	properties[toolArgQuery] = query
-	properties[toolArgLimit] = boundedIntegerWithDefault("Maximum action rows", 1, meetingMaxActionLimit, meetingDefaultActionLimit)
-	properties[toolArgCursor] = stringSchema("Opaque continuation cursor")
+	properties[contract.ArgQuery] = query
+	properties[contract.ArgLimit] = boundedIntegerWithDefault("Maximum action rows", 1, meetingMaxActionLimit, meetingDefaultActionLimit)
+	properties[contract.ArgCursor] = stringSchema("Opaque continuation cursor")
 	definition := readDefinition(
 		ToolListMeetingActionItems,
 		"List archived source-reported meeting action evidence with provenance and scope coverage.",
@@ -257,17 +257,17 @@ func getMeetingMetricsDefinition(_ *handlers) toolDefinition {
 
 func meetingScopeSchemaProperties() map[string]*jsonschema.Schema {
 	return map[string]*jsonschema.Schema{
-		"message_ids":     meetingIDArraySchema("Exact meeting message IDs; an explicit empty array matches none", false),
-		"source_ids":      meetingNonEmptyIDArraySchema("Exact source IDs"),
-		"participant_ids": meetingNonEmptyIDArraySchema("Exact observed participant IDs"),
-		toolArgPersonID:   safeIDSchema("Durable person ID; mutually exclusive with participant IDs"),
-		toolArgParticipantID: safeIDSchema(
+		"message_ids":        meetingIDArraySchema("Exact meeting message IDs; an explicit empty array matches none", false),
+		"source_ids":         meetingNonEmptyIDArraySchema("Exact source IDs"),
+		"participant_ids":    meetingNonEmptyIDArraySchema("Exact observed participant IDs"),
+		contract.ArgPersonID: safeIDSchema("Durable person ID; mutually exclusive with participant IDs"),
+		contract.ArgParticipantID: safeIDSchema(
 			"Observed participant reference resolved through its durable person when bound; mutually exclusive with participant_ids",
 		),
-		"domains":     meetingStringArraySchema("Exact case-insensitive participant domains"),
-		toolArgAfter:  meetingTimestampSchema("Meetings on or after this RFC3339 timestamp"),
-		toolArgBefore: meetingTimestampSchema("Meetings before this RFC3339 timestamp"),
-		"deletion":    stringSchema("Archived source deletion state", "any", "active", "deleted"),
+		"domains":          meetingStringArraySchema("Exact case-insensitive participant domains"),
+		contract.ArgAfter:  meetingTimestampSchema("Meetings on or after this RFC3339 timestamp"),
+		contract.ArgBefore: meetingTimestampSchema("Meetings before this RFC3339 timestamp"),
+		"deletion":         stringSchema("Archived source deletion state", "any", "active", "deleted"),
 	}
 }
 

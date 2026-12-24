@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/mcp/contract"
+	"go.kenn.io/msgvault/internal/mcp/messages"
 	"go.kenn.io/msgvault/internal/personcard"
 	"go.kenn.io/msgvault/internal/query/querytest"
 )
@@ -69,7 +70,10 @@ func TestGetPersonCardMCPToolOwnerOnlyAndArgs(t *testing.T) {
 	assert.NotContains(t, toolsByName(t, rawListTools(t, delegatedOpts, false)), ToolGetPersonCard)
 
 	// Direct handler call under delegatedOnly rejects fail-closed.
-	h := &handlers{delegatedOnly: true, personCards: backend}
+	h := &handlers{
+		Handlers:    messages.Handlers{DelegatedOnly: true},
+		personCards: backend,
+	}
 	denied, err := h.getPersonCard(t.Context(), contract.Request{Arguments: map[string]any{"ref": "person:42"}})
 	require.NoError(t, err)
 	assert.True(t, denied.IsError)

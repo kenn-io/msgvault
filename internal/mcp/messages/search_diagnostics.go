@@ -1,4 +1,4 @@
-package mcp
+package messages
 
 import (
 	"context"
@@ -14,9 +14,9 @@ import (
 )
 
 const (
-	mcpCancelOriginCallerDeadline   = "caller_deadline"
-	mcpCancelOriginClientDisconnect = "client_disconnect"
-	mcpCancelOriginMCPCancel        = "mcp_cancel"
+	CancelOriginCallerDeadline      = "caller_deadline"
+	CancelOriginClientDisconnect    = "client_disconnect"
+	CancelOriginMCPCancel           = "mcp_cancel"
 	mcpCancelOriginEmbeddingTimeout = "embedding_timeout"
 	mcpCancelOriginDaemonTimeout    = "daemon_timeout"
 )
@@ -41,7 +41,7 @@ func isNetTimeout(err error) bool {
 }
 
 func classifyMCPSearchDeadlineError(ctx context.Context, err error) (code string, ok bool) {
-	var coded daemonAPIErrorCoder
+	var coded DaemonAPIErrorCoder
 	if errors.As(err, &coded) {
 		switch coded.APIErrorCode() {
 		case "embedding_timeout", "query_timeout", "query_canceled":
@@ -82,16 +82,16 @@ func mcpSearchDeadlineSummary(code, origin string) string {
 	}
 }
 
-func mcpCancellationOrigin(ctx context.Context, err error, daemonOrigin string, forwarded bool) string {
+func CancellationOrigin(ctx context.Context, err error, daemonOrigin string, forwarded bool) string {
 	switch {
-	case errors.Is(context.Cause(ctx), errHTTPRequestDeadline):
-		return mcpCancelOriginCallerDeadline
-	case errors.Is(context.Cause(ctx), errHTTPRequestCanceled):
-		return mcpCancelOriginClientDisconnect
+	case errors.Is(context.Cause(ctx), contract.ErrHTTPRequestDeadline):
+		return CancelOriginCallerDeadline
+	case errors.Is(context.Cause(ctx), contract.ErrHTTPRequestCanceled):
+		return CancelOriginClientDisconnect
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
-		return mcpCancelOriginCallerDeadline
+		return CancelOriginCallerDeadline
 	case errors.Is(ctx.Err(), context.Canceled):
-		return mcpCancelOriginMCPCancel
+		return CancelOriginMCPCancel
 	case daemonOrigin != "":
 		return daemonOrigin
 	case errors.Is(err, vector.ErrEmbeddingTimeout):
@@ -99,9 +99,9 @@ func mcpCancellationOrigin(ctx context.Context, err error, daemonOrigin string, 
 	case forwarded && (errors.Is(err, context.DeadlineExceeded) || isNetTimeout(err)):
 		return mcpCancelOriginDaemonTimeout
 	case errors.Is(err, context.DeadlineExceeded), isNetTimeout(err):
-		return mcpCancelOriginCallerDeadline
+		return CancelOriginCallerDeadline
 	case errors.Is(err, context.Canceled):
-		return mcpCancelOriginClientDisconnect
+		return CancelOriginClientDisconnect
 	default:
 		return ""
 	}
@@ -142,7 +142,7 @@ func searchDeadlineToolError(
 			diag.HydrationMS = daemonDiag.HydrationMS
 		}
 	}
-	diag.CancellationOrigin = mcpCancellationOrigin(ctx, err, daemonOrigin, forwarded)
+	diag.CancellationOrigin = CancellationOrigin(ctx, err, daemonOrigin, forwarded)
 	summary := mcpSearchDeadlineSummary(code, diag.CancellationOrigin)
 
 	slog.Warn("MCP vector search interrupted",

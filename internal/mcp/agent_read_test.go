@@ -23,6 +23,7 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	msgexport "go.kenn.io/msgvault/internal/export"
+	"go.kenn.io/msgvault/internal/mcp/messages"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -76,20 +77,20 @@ func TestAgentReadsThroughMCPSDK(t *testing.T) {
 	assertions.NotContains(names, ToolExportEML)
 	assertions.NotContains(names, ToolExportAttachment)
 	assertions.NotContains(names, ToolQuerySQL)
-	assertions.Contains(names, ToolGetMessage)
-	assertions.Contains(names, ToolGetStats)
+	assertions.Contains(names, messages.ToolGetMessage)
+	assertions.Contains(names, messages.ToolGetStats)
 	assertions.NotContains(names, ToolGetAttachment, "the grant lacks attachment.read")
 	for _, tc := range []struct {
 		name   string
 		args   map[string]any
 		denied bool
 	}{
-		{ToolGetMessage, map[string]any{"id": ids[0]}, false},
-		{ToolGetMessage, map[string]any{"id": ids[1]}, true},
-		{ToolGetStats, map[string]any{}, false},
-		{ToolListMessages, map[string]any{}, false},
-		{ToolSearchByDomains, map[string]any{"domains": "example.test"}, false},
-		{ToolSearchMessageBodies, map[string]any{"query": "glacier"}, st.IsPostgreSQL()},
+		{messages.ToolGetMessage, map[string]any{"id": ids[0]}, false},
+		{messages.ToolGetMessage, map[string]any{"id": ids[1]}, true},
+		{messages.ToolGetStats, map[string]any{}, false},
+		{messages.ToolListMessages, map[string]any{}, false},
+		{messages.ToolSearchByDomains, map[string]any{"domains": "example.test"}, false},
+		{messages.ToolSearchMessageBodies, map[string]any{"query": "glacier"}, st.IsPostgreSQL()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assertions := assert.New(t)
@@ -102,14 +103,14 @@ func TestAgentReadsThroughMCPSDK(t *testing.T) {
 			if !tc.denied {
 				assertions.NotContains(task5SDKResultText(result), other.Identifier)
 			}
-			if tc.name == ToolSearchMessageBodies {
+			if tc.name == messages.ToolSearchMessageBodies {
 				if st.IsPostgreSQL() {
 					assertions.Contains(task5SDKResultText(result), "rebuild-fts")
 				} else {
 					assertions.Contains(task5SDKResultText(result), `"index_state":"checking"`)
 				}
 				requirements.Eventually(func() bool {
-					result, err = session.CallTool(t.Context(), &sdkmcp.CallToolParams{Name: ToolSearchMetadata, Arguments: map[string]any{"query": "glacier"}})
+					result, err = session.CallTool(t.Context(), &sdkmcp.CallToolParams{Name: messages.ToolSearchMetadata, Arguments: map[string]any{"query": "glacier"}})
 					return err == nil && strings.Contains(task5SDKResultText(result), "awaiting_owner")
 				}, 10*time.Second, time.Millisecond)
 				assertions.False(result.IsError, task5SDKResultText(result))
@@ -130,11 +131,11 @@ func TestAgentReadsThroughMCPSDK(t *testing.T) {
 	requirements.NoError(err)
 	t.Cleanup(func() { _ = multiAgent.Close() })
 	multiSession := task5ConnectClient(t, agentServeOptions(t, multiAgent), true)
-	result, err := multiSession.CallTool(t.Context(), &sdkmcp.CallToolParams{Name: ToolSearchMessageBodies, Arguments: map[string]any{"query": "glacier"}})
+	result, err := multiSession.CallTool(t.Context(), &sdkmcp.CallToolParams{Name: messages.ToolSearchMessageBodies, Arguments: map[string]any{"query": "glacier"}})
 	requirements.NoError(err)
 	assertions.True(result.IsError, task5SDKResultText(result))
 	for _, source := range []*store.Source{src, other} {
-		result, err = multiSession.CallTool(t.Context(), &sdkmcp.CallToolParams{Name: ToolSearchMessageBodies, Arguments: map[string]any{"query": "glacier", "account": source.Identifier}})
+		result, err = multiSession.CallTool(t.Context(), &sdkmcp.CallToolParams{Name: messages.ToolSearchMessageBodies, Arguments: map[string]any{"query": "glacier", "account": source.Identifier}})
 		requirements.NoError(err)
 		assertions.False(result.IsError, task5SDKResultText(result))
 		assertions.Contains(task5SDKResultText(result), "glacier")
@@ -161,16 +162,16 @@ func TestAgentToolsFollowGrantPermissions(t *testing.T) {
 	owner, err := daemonclient.New(daemonclient.Config{URL: server.URL, APIKey: "owner", AllowInsecure: true})
 	requirements.NoError(err)
 	t.Cleanup(func() { _ = owner.Close() })
-	readTools := []string{ToolSearchMessages, ToolSearchMetadata, ToolSearchMessageBodies, ToolListMessages, ToolAggregate, ToolSearchByDomains, ToolGetMessage, ToolGetMessageRecords, ToolListThread, ToolSearchInMessage, ToolGetAttachment, ToolGetStats}
+	readTools := []string{messages.ToolSearchMessages, messages.ToolSearchMetadata, messages.ToolSearchMessageBodies, messages.ToolListMessages, messages.ToolAggregate, messages.ToolSearchByDomains, messages.ToolGetMessage, ToolGetMessageRecords, ToolListThread, messages.ToolSearchInMessage, ToolGetAttachment, messages.ToolGetStats}
 	for _, tc := range []struct {
 		permission string
 		want       []string
 	}{
 		{"draft.create", nil},
-		{"search.read", []string{ToolSearchMessages, ToolSearchMetadata, ToolSearchMessageBodies, ToolListMessages, ToolAggregate, ToolSearchByDomains}},
-		{"message.read", []string{ToolGetMessage, ToolGetMessageRecords, ToolListThread, ToolSearchInMessage}},
+		{"search.read", []string{messages.ToolSearchMessages, messages.ToolSearchMetadata, messages.ToolSearchMessageBodies, messages.ToolListMessages, messages.ToolAggregate, messages.ToolSearchByDomains}},
+		{"message.read", []string{messages.ToolGetMessage, ToolGetMessageRecords, ToolListThread, messages.ToolSearchInMessage}},
 		{"attachment.read", []string{ToolGetAttachment}},
-		{"stats.read", []string{ToolGetStats}},
+		{"stats.read", []string{messages.ToolGetStats}},
 	} {
 		t.Run(tc.permission, func(t *testing.T) {
 			assertions := assert.New(t)
