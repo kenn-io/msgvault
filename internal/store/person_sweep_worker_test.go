@@ -149,8 +149,8 @@ func TestPersonSweepWorkerFilteredNoTextAdvancesCursorAndClearsWork(t *testing.T
 }
 
 func TestPersonSweepRecheckExclusions(t *testing.T) {
-	for _, name := range []string{"hidden", "idle", "unsent", "cold", "edited", "reimported"} {
-		hidden := name != "unsent" && name != "reimported"
+	for _, name := range []string{"hidden", "idle", "unsent", "cold", "edited"} {
+		hidden := name != "unsent"
 		t.Run(name, func(t *testing.T) {
 			f, w, _ := newProjectionFreshnessSweep(t)
 			st, person := f.store, f.alicePersonID
@@ -179,19 +179,13 @@ func TestPersonSweepRecheckExclusions(t *testing.T) {
 				require.NoError(t, err)
 				runFreshnessSweep(t, w, person)
 				require.Empty(t, currentLocations(t, f))
-			case "reimported":
-				require.NoError(t, st.MarkMessageDeletedBySourceMessageID(t.Context(), f.sourceID, false, "M1"))
-				runFreshnessSweep(t, w, person)
-				require.Empty(t, currentLocations(t, f))
-				_, err = st.DB().ExecContext(t.Context(), `UPDATE messages SET deleted_from_source_at=NULL WHERE source_message_id='M1'`)
-				require.NoError(t, err)
 			}
 			high := latestPersonSweepSequence(t, st)
 			_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET hidden_text_present=?,is_sent=? WHERE source_message_id='M1'`), hidden, hidden)
 			require.NoError(t, err)
 			require.Equal(t, high, latestPersonSweepSequence(t, st))
 			var result peoplesweep.RunResult
-			if name == "idle" || name == "reimported" {
+			if name == "idle" {
 				_, err = st.EnsurePersonSweepWork(t.Context(), person, true)
 				require.NoError(t, err)
 				result, err = w.Run(t.Context(), peoplesweep.RunRequest{Kind: peoplesweep.RunManual, Mode: peoplesweep.RunIncremental, PersonID: person, Limit: 1, Brief: peoplesweep.BriefModeSkip})
@@ -200,7 +194,7 @@ func TestPersonSweepRecheckExclusions(t *testing.T) {
 			} else {
 				result = run(peoplesweep.BriefModeSkip)
 			}
-			if name == "hidden" || name == "idle" {
+			if name == "hidden" {
 				assert.Equal(t, 1, result.ProjectedWrites)
 				assertFreshnessAttemptCounts(t, f, result.People[0].AttemptID, 1, 1)
 			}
@@ -224,7 +218,7 @@ func TestPersonSweepRecheckExclusions(t *testing.T) {
 				assert.Empty(t, currentLocations(t, f))
 				return
 			}
-			if name == "reimported" {
+			if name == "idle" {
 				// Compare two backstops with the same cursor envelope.
 				run(peoplesweep.BriefModeAuto)
 			}

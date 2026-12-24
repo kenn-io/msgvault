@@ -690,11 +690,11 @@ func (w *Worker) runPerson(
 	// fallback, so the batch-narrowing loop rebuilds it the same way.
 	forcedBackstop := false
 	discoveryLimit := 0
-	if len(progress.CursorEnvelope) == 0 && (plan.run || recheck.DecisionRowsInserted > 0 || recheck.ProjectionRowsWritten > 0) {
+	if len(progress.CursorEnvelope) == 0 && plan.run {
 		// A person whose sweep is fully caught up has no cursor progress to
 		// bind a generation to, and every generation must name a source range.
 		// Re-reading one bounded backstop page gives the attempt a real range
-		// for a brief or committed recheck writes. The store bounds an
+		// for a brief. The store bounds an
 		// empty archive with its zero source key, so that attempt can still
 		// succeed without a provider call or a new brief version.
 		if forced, forcedErr := discoverAssembly(cursors, 1, true); forcedErr == nil &&

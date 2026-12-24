@@ -95,22 +95,10 @@ func (s *Store) RecheckPersonSweepEvidence(ctx context.Context, lease peopleswee
 			}
 			reason := personfacts.EvidenceStatusScopeUnlinked
 			if !skip {
-				switch status.Reason {
-				case personfacts.EvidenceStatusScopeUnlinked:
-					reason = personfacts.EvidenceStatusScopeRelinked
-				case personfacts.EvidenceStatusSourceDeleted:
-					// Leave a journaled reimport to its own generation.
-					pending, err := s.personSweepReimportPending(ctx, g, id)
-					if err != nil {
-						return counts, err
-					}
-					if pending {
-						continue
-					}
-					reason = personfacts.EvidenceStatusSourceReimported
-				default:
+				if status.Reason != personfacts.EvidenceStatusScopeUnlinked {
 					continue
 				}
+				reason = personfacts.EvidenceStatusScopeRelinked
 				alignment, err := (PersonSweepEvidenceAligner{Store: s}).Align(ctx, e.Input)
 				if errors.Is(err, peoplesweep.ErrSourceTextUnavailable) {
 					continue
@@ -131,18 +119,6 @@ func (s *Store) RecheckPersonSweepEvidence(ctx context.Context, lease peopleswee
 		return counts, nil
 	}
 	return s.applySweepExclusions(ctx, lease, g, withdrawn)
-}
-
-func (s *Store) personSweepReimportPending(ctx context.Context, g personfacts.GenerationInput, messageID int64) (bool, error) {
-	var pending bool
-	err := s.db.QueryRowContext(ctx, s.Rebind(`SELECT EXISTS (
-		SELECT 1 FROM person_sweep_changes ch JOIN person_sweep_cursors c
-		  ON c.person_id = ch.person_id AND c.source_lane = ch.source_lane
-		WHERE ch.person_id = ? AND ch.message_id = ? AND ch.evidence_effect = ?
-		  AND c.program_fingerprint = ? AND c.catalog_fingerprint = ?
-		  AND ch.sequence > c.optimistic_sequence)`), g.PersonID, messageID,
-		peoplesweep.EvidenceEffectSourceReimported, g.ProgramFingerprint, g.CatalogFingerprint).Scan(&pending)
-	return pending, err
 }
 
 func (s *Store) applySweepExclusions(ctx context.Context, lease peoplesweep.Lease, g personfacts.GenerationInput, withdrawn []int64) (peoplesweep.ApplyMutationMetadata, error) {
