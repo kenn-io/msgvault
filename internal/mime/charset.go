@@ -26,31 +26,30 @@ var declaredCharsetParser = enmime.NewParser(
 )
 
 // restoreDeclaredCharset recovers declarations enmime missed or replaced with a guess.
-func restoreDeclaredCharset(raw []byte, root *enmime.Part) map[*enmime.Part][]byte {
+func restoreDeclaredCharset(raw []byte, root *enmime.Part) {
 	candidates := root.BreadthMatchAll(func(part *enmime.Part) bool {
 		if isUTF8Charset(part.OrigCharset) && !isUTF8Charset(part.Charset) {
 			return true
 		}
-		if !isBodyPart(part) && !isCalendarPart(part) || isUTF8Charset(part.Charset) && utf8.Valid(part.Content) {
+		if !isBodyPart(part) || isUTF8Charset(part.Charset) && utf8.Valid(part.Content) {
 			return false
 		}
 		return bytes.ContainsFunc(part.Content, func(r rune) bool { return r >= utf8.RuneSelf || r == '\x1b' })
 	})
 	if len(candidates) == 0 {
-		return nil
+		return
 	}
 
 	// Reparse only candidates, retaining enmime's transport decoding. Reverse
 	// transcoding could not recover original bytes lost by a legacy charset decoder.
 	declared, err := declaredCharsetParser.ReadParts(bytes.NewReader(raw))
 	if err != nil {
-		return nil
+		return
 	}
 	byID := make(map[string]*enmime.Part)
 	for _, part := range declared.BreadthMatchAll(func(*enmime.Part) bool { return true }) {
 		byID[part.PartID] = part
 	}
-	calendars := make(map[*enmime.Part][]byte)
 	for _, part := range candidates {
 		source := byID[part.PartID]
 		if source == nil {
@@ -61,7 +60,7 @@ func restoreDeclaredCharset(raw []byte, root *enmime.Part) map[*enmime.Part][]by
 			part.Content, part.Charset = data, "utf-8"
 			continue
 		}
-		if !isBodyPart(part) && !isCalendarPart(part) {
+		if !isBodyPart(part) {
 			continue
 		}
 		_, params, _, _ := parseMediaTypeLenient(part.Header.Get("Content-Type"))
@@ -76,14 +75,8 @@ func restoreDeclaredCharset(raw []byte, root *enmime.Part) map[*enmime.Part][]by
 				continue
 			}
 		}
-		if isCalendarPart(part) {
-			// Keep attachment bytes and hashes independent of invite parsing.
-			calendars[part] = []byte(decoded)
-		} else {
-			part.Content, part.Charset = []byte(decoded), name
-		}
+		part.Content, part.Charset = []byte(decoded), name
 	}
-	return calendars
 }
 
 func isUTF8Charset(charset string) bool {

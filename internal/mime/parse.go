@@ -113,7 +113,7 @@ func parse(raw []byte, inspect func(*enmime.Part)) (*Message, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read MIME envelope: Failed to ReadParts: %w", err)
 	}
-	calendars := restoreDeclaredCharset(raw, root)
+	restoreDeclaredCharset(raw, root)
 	normalizeMalformedContentTypes(root)
 
 	env, err := envelopeFromPart(root)
@@ -167,7 +167,7 @@ func parse(raw []byte, inspect func(*enmime.Part)) (*Message, error) {
 	}
 
 	msg.Attachments = collectAttachments(env)
-	msg.CalendarParts = calendarParts(root, calendars)
+	msg.CalendarParts = calendarParts(root)
 
 	// Collect any parsing errors
 	for _, e := range env.Errors {
@@ -925,25 +925,17 @@ func (m *Message) GetFirstFrom() Address {
 	return Address{}
 }
 
-func isCalendarPart(part *enmime.Part) bool {
-	return strings.EqualFold(part.ContentType, "text/calendar") || strings.EqualFold(part.ContentType, "application/ics") || (strings.EqualFold(part.ContentType, "application/octet-stream") && strings.HasSuffix(strings.ToLower(part.FileName), ".ics"))
-}
-
 // calendarParts visits physical parts, excluding attached forwarded messages.
-func calendarParts(root *enmime.Part, calendars map[*enmime.Part][]byte) []CalendarPart {
+func calendarParts(root *enmime.Part) []CalendarPart {
 	var out []CalendarPart
 	var walk func(*enmime.Part)
 	walk = func(part *enmime.Part) {
 		if strings.EqualFold(part.ContentType, "message/rfc822") {
 			return
 		}
-		if isCalendarPart(part) {
+		if strings.EqualFold(part.ContentType, "text/calendar") || strings.EqualFold(part.ContentType, "application/ics") || (strings.EqualFold(part.ContentType, "application/octet-stream") && strings.HasSuffix(strings.ToLower(part.FileName), ".ics")) {
 			_, params, _, _ := parseMediaTypeLenient(part.Header.Get("Content-Type"))
-			content := calendars[part]
-			if content == nil {
-				content = part.Content
-			}
-			out = append(out, CalendarPart{Content: content, Method: strings.ToUpper(params["method"])})
+			out = append(out, CalendarPart{Content: part.Content, Method: strings.ToUpper(params["method"])})
 		}
 		for child := part.FirstChild; child != nil; child = child.NextSibling {
 			walk(child)
