@@ -1708,6 +1708,10 @@ func (s *Server) handleCLICreateDeletionManifest(w http.ResponseWriter, r *http.
 		return
 	}
 	if err := saver.SaveCLIDeletionManifest(r.Context(), &manifest); err != nil {
+		if errors.Is(err, store.ErrIMAPMembershipNotCurrent) {
+			writeError(w, http.StatusConflict, "mailbox_not_synced", err.Error())
+			return
+		}
 		s.logger.Error("failed to save CLI deletion manifest", "id", manifest.ID, "error", err)
 		writeError(w, http.StatusInternalServerError, "save_deletion_manifest_failed", "Failed to save deletion manifest")
 		return

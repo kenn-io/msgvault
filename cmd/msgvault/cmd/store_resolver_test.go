@@ -799,6 +799,7 @@ func TestOpenHTTPStoreUsesServerAPIKeyForLocalDaemon(t *testing.T) {
 			runtimeAPISchemaVersion: api.APISchemaVersion,
 			runtimeAuthFingerprint:  daemonAPIKeyFingerprint(localCfg.Server.APIKey),
 			runtimeCreateTime:       matchingProcessCreateTime(t),
+			runtimeShutdownToken:    proveTestDaemon(t, server, os.Getpid()),
 		},
 	})
 	require.NoError(
@@ -950,6 +951,7 @@ func TestOpenHTTPStoreRejectsLocalDaemonWithStaleServerAPIKey(t *testing.T) {
 			runtimeAPISchemaVersion: api.APISchemaVersion,
 			runtimeAuthFingerprint:  daemonAPIKeyFingerprint(localCfg.Server.APIKey),
 			runtimeCreateTime:       matchingProcessCreateTime(t),
+			runtimeShutdownToken:    proveTestDaemon(t, server, os.Getpid()),
 		},
 	})
 	require.NoError(err, "write runtime")
@@ -1060,6 +1062,7 @@ func TestOpenHTTPStoreRejectsLegacyLocalDaemonAfterServerAPIKeyRemoved(t *testin
 			runtimeAPIVersion:       strconv.Itoa(daemonAPIVersion),
 			runtimeAPISchemaVersion: api.APISchemaVersion,
 			runtimeCreateTime:       matchingProcessCreateTime(t),
+			runtimeShutdownToken:    proveTestDaemon(t, server, os.Getpid()),
 		},
 	})
 	require.NoError(err, "write runtime")
@@ -1108,6 +1111,7 @@ func TestProbeLocalDaemonAuthDoesNotSendAPIKeyToUnprovenEndpoint(t *testing.T) {
 	}{
 		{name: "unknown create time", createTime: "unreadable"},
 		{name: "mismatched create time", createTime: "1"},
+		{name: "daemon still draining after it closed its port", createTime: matchingProcessCreateTime(t)},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			var gotAPIKey atomic.Value
@@ -1127,6 +1131,7 @@ func TestProbeLocalDaemonAuthDoesNotSendAPIKeyToUnprovenEndpoint(t *testing.T) {
 			t.Cleanup(server.Close)
 
 			rt := daemonRuntimeForHTTPServer(t, server, daemonAPIKeyFingerprint("configured-api-key"))
+			server.Config.Handler = mux // without the proof that the helper adds
 			rt.Record.Metadata[runtimeCreateTime] = tt.createTime
 			rt.Record.Metadata[runtimeShutdownToken] = "private-runtime-secret"
 			c := lifecycleTestConfig(t.TempDir())
@@ -1134,7 +1139,7 @@ func TestProbeLocalDaemonAuthDoesNotSendAPIKeyToUnprovenEndpoint(t *testing.T) {
 
 			err := probeLocalDaemonAuth(t.Context(), rt, c)
 
-			require.Error(t, err, "unconfirmed process identity requires endpoint proof")
+			require.Error(t, err, "a key needs endpoint proof")
 			assert.Positive(t, proofRequests.Load(), "unconfirmed endpoint is challenged")
 			if got := gotAPIKey.Load(); got != nil {
 				assert.Empty(t, got, "API key must not be transmitted before endpoint possession is proved")
@@ -1187,6 +1192,7 @@ func daemonRuntimeForHTTPServer(t *testing.T, server *httptest.Server, authFinge
 				runtimeAPISchemaVersion: api.APISchemaVersion,
 				runtimeAuthFingerprint:  authFingerprint,
 				runtimeCreateTime:       matchingProcessCreateTime(t),
+				runtimeShutdownToken:    proveTestDaemon(t, server, os.Getpid()),
 			},
 		},
 		Host: host,
@@ -1287,6 +1293,7 @@ func testOpenHTTPStoreDaemonVersionPolicy(t *testing.T, tt openHTTPStoreDaemonVe
 			runtimeAPIVersion:       strconv.Itoa(apiVersion),
 			runtimeAPISchemaVersion: schemaVersion,
 			runtimeCreateTime:       matchingProcessCreateTime(t),
+			runtimeShutdownToken:    proveTestDaemon(t, server, os.Getpid()),
 		},
 	})
 	require.NoError(
