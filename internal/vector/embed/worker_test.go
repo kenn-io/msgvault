@@ -1225,3 +1225,16 @@ func TestWorker_WholeBatchesKeepFailingWithoutARejection(t *testing.T) {
 	assert.Equal(2, res.Succeeded)
 	assert.Equal(8, countMissing(t, f.MainDB, int64(f.BuildingGen)), "failed messages can be tried again")
 }
+
+func TestWorker_EmptyMessagesDoNotHideAFailingEndpoint(t *testing.T) {
+	f := newWorkerFixture(t, 10)
+	for id := 1; id <= 9; id += 2 {
+		_, err := f.MainDB.ExecContext(t.Context(), `UPDATE messages SET subject = '' WHERE id = ?`, id)
+		require.NoError(t, err)
+		_, err = f.MainDB.ExecContext(t.Context(), `UPDATE message_bodies SET body_text = '' WHERE message_id = ?`, id)
+		require.NoError(t, err)
+	}
+	f.FakeClient.OnEmbed = failingOn("body ", errors.New("embed: HTTP 500"))
+	_, err := newTestWorker(f, 2).RunOnce(t.Context(), f.BuildingGen, testEmbeddingPassScope())
+	require.ErrorContains(t, err, "HTTP 500", "each batch holds a message without text, which proves nothing about the endpoint")
+}

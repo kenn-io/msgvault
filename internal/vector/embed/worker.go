@@ -1494,7 +1494,8 @@ func (w *Worker) endpointAcceptsText(ctx context.Context) bool {
 // repeatedly without a rejection, such as with a server error. A message that
 // fails alone stays unstamped, so a later backstop pass tries it again. It does
 // nothing and reports false when the endpoint fails for the probe text too.
-// someWorked is whether any message of the batch was embedded.
+// someWorked is whether any message of the batch was embedded. One without text
+// never reaches the endpoint, and a rejected one says nothing about its health.
 func (w *Worker) isolateFailingMessages(
 	ctx context.Context, gen vector.GenerationID, ids []int64,
 	res *RunResult, completedRows *int, outcomes *messagePassOutcomes,
@@ -1502,11 +1503,12 @@ func (w *Worker) isolateFailingMessages(
 	if !w.endpointAcceptsText(ctx) {
 		return false, false, nil
 	}
+	const probed = 1
 	for _, id := range ids {
-		// The accepted probe counts as fresh evidence that the endpoint works.
-		embedded, _, stamped, _, err := w.downshiftDrain(ctx, gen, []int64{id}, 1, res, completedRows, outcomes)
+		// The accepted probe counts as one fresh success of the endpoint.
+		embedded, embeddedOK, _, _, err := w.downshiftDrain(ctx, gen, []int64{id}, probed, res, completedRows, outcomes)
 		res.Succeeded += embedded
-		someWorked = someWorked || stamped > 0
+		someWorked = someWorked || embeddedOK > probed
 		if jobctx.StopRequested(ctx) {
 			return false, someWorked, err
 		}
