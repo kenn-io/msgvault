@@ -960,7 +960,7 @@ func (a *storeAPIAdapter) runCLIGmailDraftLifecycle(
 			return draftReplyError("draft_read_failed", err)
 		}
 		if grant != nil {
-			if err := a.authorizeDelegatedDraftOutput(ctx, &intent, grant, draft.SourceID, draft.CurrentMessageID, output.RawMIME, output.CandidateContent); err != nil {
+			if err := a.authorizeDelegatedDraftOutput(ctx, intent, grant, draft.SourceID, output.RawMIME, output.CandidateContent); err != nil {
 				return err
 			}
 		}
@@ -976,7 +976,7 @@ func (a *storeAPIAdapter) runCLIGmailDraftLifecycle(
 				return draftReplyError("draft_read_failed", err)
 			}
 			if grant != nil {
-				if err := a.authorizeDelegatedDraftOutput(ctx, &intent, grant, draft.SourceID, draft.CurrentMessageID, output.RawMIME, output.CandidateContent); err != nil {
+				if err := a.authorizeDelegatedDraftOutput(ctx, intent, grant, draft.SourceID, output.RawMIME, output.CandidateContent); err != nil {
 					return err
 				}
 			}
@@ -1009,7 +1009,7 @@ func (a *storeAPIAdapter) runCLIGmailDraftLifecycle(
 			return draftReplyError("draft_read_failed", readErr)
 		}
 		if grant != nil {
-			if _, err := a.authorizeDelegatedDraftContent(ctx, intent, grant, source.ID, draft.CurrentMessageID, currentRaw); err != nil {
+			if _, err := a.authorizeDelegatedDraftContent(ctx, intent, grant, source.ID, currentRaw); err != nil {
 				return err
 			}
 		}
@@ -1163,7 +1163,7 @@ func (a *storeAPIAdapter) runCLIGmailDraftLifecycle(
 		}
 		// A provider edit can change From. Check the exact snapshot returned.
 		if grant != nil {
-			if err := a.authorizeDelegatedDraftOutput(evidenceCtx, &intent, grant, adopted.SourceID, adopted.CurrentMessageID, output.RawMIME, output.CandidateContent); err != nil {
+			if err := a.authorizeDelegatedDraftOutput(evidenceCtx, intent, grant, adopted.SourceID, output.RawMIME, output.CandidateContent); err != nil {
 				return err
 			}
 		}

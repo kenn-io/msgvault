@@ -571,44 +571,27 @@ func (a *storeAPIAdapter) authorizeDelegatedDraftParent(ctx context.Context, gra
 	if grant.HasPermission(agentgrant.PermissionVerificationRead) {
 		return nil
 	}
-	hasCode, err := a.messageHasVerificationContent(ctx, parentID)
-	if err != nil {
+	parent := []store.APIMessage{{ID: parentID}}
+	if err := a.store.PopulateMessageBodiesContext(ctx, parent); err != nil {
 		return draftReplyNotPermitted(errors.New("parent content classification is unavailable"))
 	}
-	if hasCode {
+	if parent[0].BodyText == "" && parent[0].BodyHTML == "" {
+		// Reading the message would take the body from the original email.
+		raw, err := a.store.GetMessageRawContext(ctx, parentID)
+		if err == nil {
+			var parsed *mime.Message
+			if parsed, err = mime.Parse(raw); err == nil {
+				parent[0].BodyText, parent[0].BodyHTML = parsed.BodyText, parsed.BodyHTML
+			}
+		}
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return draftReplyNotPermitted(errors.New("parent content classification is unavailable"))
+		}
+	}
+	if api.HasVerificationContent(parent[0]) {
 		return draftReplyNotPermitted(errors.New("the message has verification content, which needs verification.read"))
 	}
 	return nil
-}
-
-func (a *storeAPIAdapter) messageHasVerificationContent(ctx context.Context, messageID int64) (bool, error) {
-	message := []store.APIMessage{{ID: messageID}}
-	if err := a.store.PopulateMessageBodiesContext(ctx, message); err != nil {
-		return false, err
-	}
-	return api.HasVerificationContent(message[0]), nil
-}
-
-// answersVerificationMessage reports whether a mail draft replies to an archived
-// message with a sign-in code. The draft has the subject of that message, but
-// maybe not the words that show what a number in it means. messageID is the
-// archived draft, whose link also finds a message of another account.
-func (a *storeAPIAdapter) answersVerificationMessage(ctx context.Context, sourceID, messageID int64, raw []byte) (bool, error) {
-	replyTo, err := a.store.GetMessageReplyToMessageIDContext(ctx, messageID)
-	if err != nil {
-		return false, err
-	}
-	parentID := replyTo.Int64
-	if !replyTo.Valid {
-		_, inReplyTo := mime.ParseMessageIDs(raw)
-		if inReplyTo == "" {
-			return false, nil
-		}
-		if parentID, err = a.store.GetMessageIDByRFC822ID(ctx, sourceID, inReplyTo); err != nil || parentID == 0 {
-			return false, err
-		}
-	}
-	return a.messageHasVerificationContent(ctx, parentID)
 }
 
 func validateComposedDraftMetadata(draft imaplib.ReplyDraft) (string, error) {
