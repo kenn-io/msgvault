@@ -510,10 +510,17 @@ func (s *Store) loadTimelineCounterpartsTx(ctx context.Context, tx *loggedTx, id
 		return nil, err
 	}
 	for pid, contact := range foreign {
-		if c, ok := partByID[pid]; ok && contact.name != "" {
-			c.DisplayName = ""
-			partByID[pid] = c
+		c, ok := partByID[pid]
+		if !ok {
+			continue
 		}
+		if contact.name != "" || contact.phone != "" && c.DisplayName == contact.phone {
+			c.DisplayName = ""
+		}
+		if contact.phone != "" && c.Address == contact.phone {
+			c.Address = ""
+		}
+		partByID[pid] = c
 	}
 
 	for _, id := range ids {

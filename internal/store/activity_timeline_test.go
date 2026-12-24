@@ -671,3 +671,60 @@ func TestTimelineStoreBurstsScopeAndResolution(t *testing.T) {
 	require.NotNil(cutoffPage.Meetings[0].Occurrence)
 	assert.Equal(allDayStart, cutoffPage.Meetings[0].Occurrence.Start.UTC())
 }
+
+func TestTimelineShowsPhoneNumbersOnlyFromGrantedAccounts(t *testing.T) {
+	const phone = "+15550100"
+	day := time.Date(2026, 10, 22, 14, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name string
+		// identifier is the service that knows the number.
+		identifier string
+		scoped     bool
+		// The stored name is the number itself, and no message has it.
+		wantName, wantAddress string
+	}{
+		{"another account has the number", "signal", true, "", ""},
+		{"the granted account has the number", "whatsapp", true, "", phone},
+		{"the owner reads the profile", "signal", false, phone, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := storetest.New(t)
+			contact, err := f.Store.EnsureParticipantByPhone(t.Context(), phone, phone, tc.identifier)
+			require.NoError(t, err)
+			_, _, err = f.Store.CreatePersonFromParticipant(contact)
+			require.NoError(t, err)
+			var granted int64
+			for i, kind := range []string{"whatsapp", "signal_export"} {
+				source, err := f.Store.GetOrCreateSource(kind, "owner-"+kind)
+				require.NoError(t, err)
+				if i == 0 {
+					granted = source.ID
+				}
+				_, err = f.Store.PersistMessage(&store.MessagePersistData{
+					Message: &store.Message{
+						SourceID: source.ID, SourceMessageID: kind, MessageType: "whatsapp",
+						SenderID: sql.NullInt64{Int64: contact, Valid: true}, SentAt: sql.NullTime{Time: day, Valid: true},
+					},
+					Conversation: &store.ConversationPersistData{SourceConversationID: kind},
+				})
+				require.NoError(t, err)
+			}
+			projector, err := activity.NewProjector(f.Store, activity.Options{Timezone: "UTC"})
+			require.NoError(t, err)
+			_, err = projector.RunOnce(t.Context())
+			require.NoError(t, err)
+
+			ctx := t.Context()
+			if tc.scoped {
+				ctx = sourcescope.WithSourceIDs(ctx, []int64{granted})
+			}
+			page, err := f.Store.ListTimelineBurstsContext(ctx, store.TimelineBurstQuery{FromDate: "2026-10-22", ToDate: "2026-10-22", Limit: 20})
+			require.NoError(t, err)
+			require.NotEmpty(t, page.Bursts)
+			require.Len(t, page.Bursts[0].Counterparts, 1)
+			got := page.Bursts[0].Counterparts[0]
+			assert.Equal(t, tc.wantAddress, got.Address)
+			assert.Equal(t, tc.wantName, got.DisplayName)
+		})
+	}
+}
