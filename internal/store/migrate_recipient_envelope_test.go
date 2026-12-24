@@ -594,3 +594,31 @@ func TestIdentityRefreshSelectionsUseIndexes(t *testing.T) {
 		}
 	}
 }
+
+func TestSenderContactSkipsUnrelatedHistory(t *testing.T) {
+	skipUnlessPostgresInternal(t)
+	st := newPGStoreInternal(t)
+	ctx := t.Context()
+	_, err := st.db.ExecContext(ctx, `INSERT INTO participants(email_address) VALUES ('unrelated@example.test')`)
+	require.NoError(t, err)
+
+	// The fallback must filter participants by address before probing their history.
+	query, args := st.senderContactQuery([]string{"absent@example.test"}, nil, false, 0)
+	rows, err := st.db.QueryContext(ctx, "EXPLAIN (ANALYZE, TIMING OFF) "+query, args...)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, rows.Close()) }()
+	var fallback, found bool
+	for rows.Next() {
+		var step string
+		require.NoError(t, rows.Scan(&step))
+		if strings.HasPrefix(step, "  CTE ") {
+			fallback = strings.TrimSpace(step) == "CTE participant_uses"
+		}
+		if fallback && strings.Contains(step, " on messages ") {
+			found = true
+			assert.Contains(t, step, "never executed")
+		}
+	}
+	require.NoError(t, rows.Err())
+	assert.True(t, found, "expected a participant history probe in the plan")
+}

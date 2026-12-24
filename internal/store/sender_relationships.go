@@ -187,15 +187,19 @@ func (s *Store) senderContactQuery(keys []string, sources []int64, scoped bool, 
 				)=1
 			),
 			participant_uses(address) AS MATERIALIZED (
-				SELECT requested.address
-				FROM requested
-				JOIN participants p ON LOWER(TRIM(p.email_address))=requested.address
-				WHERE EXISTS (SELECT 1 FROM messages m WHERE m.sender_id=p.id` + scope + `)
-				OR EXISTS (SELECT 1 FROM message_recipients mr WHERE mr.participant_id=p.id
-					AND EXISTS (SELECT 1 FROM messages m WHERE m.id=mr.message_id` + scope + `))
-				OR EXISTS (SELECT 1 FROM conversation_participants cp WHERE cp.participant_id=p.id
-					AND EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id=cp.conversation_id` + scope + `))
-				GROUP BY requested.address
+				SELECT requested.address FROM requested
+				WHERE (
+					SELECT 1 FROM participants p
+					WHERE LOWER(TRIM(p.email_address))=requested.address
+					AND (
+						EXISTS (SELECT 1 FROM messages m WHERE m.sender_id=p.id` + scope + `)
+						OR EXISTS (SELECT 1 FROM message_recipients mr WHERE mr.participant_id=p.id
+							AND EXISTS (SELECT 1 FROM messages m WHERE m.id=mr.message_id` + scope + `))
+						OR EXISTS (SELECT 1 FROM conversation_participants cp WHERE cp.participant_id=p.id
+							AND EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id=cp.conversation_id` + scope + `))
+					)
+					LIMIT 1
+				)=1
 			)`
 		args = append(args, sourceArgs...)
 		args = append(args, sourceArgs...)
