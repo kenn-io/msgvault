@@ -267,17 +267,8 @@ func TestCardDAVRoleApprovalRefusesChangedRoles(t *testing.T) {
 		return result
 	}
 
-	result := update(true, true, true, func() {
-		require.NoError(st.SetCardDAVBookRolesContext(t.Context(), defaultBook, store.CardDAVBookRoles{
-			IsWriteTarget: true, IsSubscribed: true, IsLookupSource: true, PublishPolicy: "all",
-		}, nil))
-	})
-	assertLoopRefusal(t, result, "carddav_roles_changed", false)
-	assert.True(book(defaultBook).IsWriteTarget)
-	assert.Equal("all", book(defaultBook).PublishPolicy)
-
 	// Work stays off the target, but the target it was shown is released first.
-	result = update(false, false, true, func() {
+	result := update(false, false, true, func() {
 		require.NoError(st.SetCardDAVBookRolesContext(t.Context(), defaultBook, store.CardDAVBookRoles{IsSubscribed: true, IsLookupSource: true}, nil))
 	})
 	assertLoopRefusal(t, result, "carddav_roles_changed", false)
@@ -296,46 +287,6 @@ func TestCardDAVRoleApprovalRefusesChangedRoles(t *testing.T) {
 	assert.Contains(prompt, `"current_write_target":"none"`)
 	assert.Contains(prompt, "removing subscription can delete untouched imported local people")
 	assert.True(book(workBook).IsWriteTarget)
-}
-
-// The assistant cannot send a policy, so a role change on a target set to all
-// must tell the owner whether sync goes on publishing everyone.
-func TestCardDAVRoleApprovalExplainsAllPolicy(t *testing.T) {
-	backend, workBook, st := cardDAVOperationFixture(t)
-	require.NoError(t, st.SetCardDAVBookRolesContext(t.Context(), workBook, store.CardDAVBookRoles{
-		IsWriteTarget: true, IsSubscribed: true, PublishPolicy: "all",
-	}, nil))
-	for _, tc := range []struct {
-		name   string
-		target bool
-		effect string
-		policy string
-	}{
-		{"keeps the target", true, "this book keeps its all policy, so each sync publishes every eligible saved person to it, including Private Notes", "all"},
-		{"releases the target", false, "this book's policy resets to manual", "manual"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			args := map[string]any{"book_id": workBook, "write_target": tc.target, "subscribed": true, "lookup_source": true}
-			shown, err := backend.OperationDisclosure(t.Context(), "update_carddav_book_roles", args)
-			require.NoError(t, err)
-			var disclosure struct {
-				Effect string `json:"effect"`
-			}
-			require.NoError(t, json.Unmarshal([]byte(shown), &disclosure))
-			assert.Contains(t, disclosure.Effect, tc.effect)
-
-			result, err := backend.ExecuteOperation(t.Context(), "update_carddav_book_roles", args)
-			require.NoError(t, err)
-			require.False(t, result.IsError)
-			books, err := st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
-			require.NoError(t, err)
-			for _, book := range books {
-				if book.ID == workBook {
-					assert.Equal(t, tc.policy, book.PublishPolicy)
-				}
-			}
-		})
-	}
 }
 
 func TestCardDAVSelectorProofUsesNativeDiscovery(t *testing.T) {

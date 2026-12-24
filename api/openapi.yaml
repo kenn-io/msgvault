@@ -1926,12 +1926,6 @@ components:
           format: int64
           minimum: 0
           type: integer
-        write_target_publish_policy:
-          description: Current write target’s publish policy. Omitting it assumes manual.
-          enum:
-            - manual
-            - all
-          type: string
       required:
         - subscribed
         - lookup_source
@@ -18409,10 +18403,6 @@ components:
             $ref: "#/components/schemas/ConnectionSyncOutcome"
           type: array
         created:
-          format: int64
-          type: integer
-        publication_held:
-          description: People held back under the all policy for review, conflicts, contact groups, or ambiguous card matches.
           format: int64
           type: integer
         removed:

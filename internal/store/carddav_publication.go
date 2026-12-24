@@ -1052,27 +1052,22 @@ const cardDAVPublicationHeld = `EXISTS (
     AND state IN ('candidate', 'conflict') AND decided_at IS NULL
 )`
 
-func (s *Store) ListCardDAVAutoPublishPersonIDsContext(ctx context.Context, accountID int64) ([]int64, int, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT p.id, (`+cardDAVPublicationHeld+`)`+cardDAVAutoPublishCandidates+` AND b.account_id = ? ORDER BY p.id`, accountID)
+func (s *Store) ListCardDAVAutoPublishPersonIDsContext(ctx context.Context, accountID int64) ([]int64, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT p.id`+cardDAVAutoPublishCandidates+`
+		AND b.account_id = ? AND NOT (`+cardDAVPublicationHeld+`) ORDER BY p.id`, accountID)
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
 	var ids []int64
-	held := 0
 	for rows.Next() {
 		var id int64
-		var blocked bool
-		if err := rows.Scan(&id, &blocked); err != nil {
-			return nil, 0, err
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
 		}
-		if blocked {
-			held++
-		} else {
-			ids = append(ids, id)
-		}
+		ids = append(ids, id)
 	}
-	return ids, held, rows.Err()
+	return ids, rows.Err()
 }
 
 func cardDAVAutoPublishEligible(ctx context.Context, q contextRowQuerier, bookID, personID int64) (bool, error) {
@@ -1082,19 +1077,16 @@ func cardDAVAutoPublishEligible(ctx context.Context, q contextRowQuerier, bookID
 	return eligible, err
 }
 
-func (s *Store) ListCardDAVPublicationPersonIDsContext(ctx context.Context, accountID int64, pendingOnly bool) ([]int64, error) {
-	query := `SELECT person_id FROM carddav_publications WHERE TRUE`
-	if pendingOnly {
-		query += ` AND pending_operation IS NOT NULL`
-	}
+func (s *Store) ListCardDAVPublicationPersonIDsContext(ctx context.Context, accountID int64) ([]int64, error) {
+	query := `SELECT person_id FROM carddav_publications`
 	var args []any
 	if accountID != AllCardDAVAccounts {
 		// Unbound intents can only be reconciled by the current global write
 		// target. This also keeps abandoned rows away from accounts that cannot
 		// clean them.
-		query += ` AND (address_book_id IN (SELECT id FROM carddav_address_books WHERE account_id = ?)
+		query += ` WHERE address_book_id IN (SELECT id FROM carddav_address_books WHERE account_id = ?)
    OR (address_book_id IS NULL AND EXISTS (
-    SELECT 1 FROM carddav_address_books WHERE account_id = ? AND is_write_target = TRUE AND is_subscribed = TRUE)))`
+    SELECT 1 FROM carddav_address_books WHERE account_id = ? AND is_write_target = TRUE AND is_subscribed = TRUE))`
 		args = append(args, accountID, accountID)
 	}
 	rows, err := s.db.QueryContext(ctx, query+` ORDER BY person_id`, args...)

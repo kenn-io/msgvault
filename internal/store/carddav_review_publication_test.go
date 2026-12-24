@@ -289,7 +289,7 @@ func TestCurrentPublicationPreparationRechecksRenderedPlan(t *testing.T) {
 			if change == "identity candidate" {
 				id = inferenceReviewPerson(t, st)
 			}
-			ids, _, err := st.ListCardDAVAutoPublishPersonIDsContext(ctx, account.ID)
+			ids, err := st.ListCardDAVAutoPublishPersonIDsContext(ctx, account.ID)
 			require.NoError(t, err)
 			require.Contains(t, ids, id)
 
@@ -357,7 +357,7 @@ func TestCurrentPublicationPreparationRechecksRenderedPlan(t *testing.T) {
 				assert.False(t, prepared.Desired)
 			}
 			if change == "unpublish" || change == "before first publish" {
-				ids, _, err := st.ListCardDAVAutoPublishPersonIDsContext(ctx, account.ID)
+				ids, err := st.ListCardDAVAutoPublishPersonIDsContext(ctx, account.ID)
 				require.NoError(t, err)
 				assert.NotContains(t, ids, id)
 				publish()

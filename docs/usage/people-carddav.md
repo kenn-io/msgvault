@@ -307,11 +307,9 @@ rejects incompatible role changes until you resolve those dependencies.
 An API client can send `expected` with
 `PATCH /api/v1/carddav/books/{id}`: the book's current `subscribed` and
 `lookup_source` roles and the current `write_target_book_id` (`0` when there
-is none). From API schema 5.139.0, also send the current target's
-`write_target_publish_policy`; the daemon assumes `manual` if you omit it. If
-the roles, target, or policy changed since the client read them, the daemon
-makes no change and returns `409 carddav_roles_changed`. `expected` needs API
-schema 5.59.0 or newer.
+is none). If any of them changed since the client read them, the daemon makes
+no change and returns `409 carddav_roles_changed`. This needs API schema
+5.59.0 or newer.
 
 ### Publish everyone on sync
 
@@ -330,8 +328,7 @@ unpublishing them later deletes that card. If your contacts app also shows
 another book you import from, people from that book can appear twice.
 
 Each sync first imports changes from the write target, then publishes eligible
-people, including anyone saved since the last run. If it runs out of time, the
-run reports `partial` with `safety_limit`, and the next sync continues.
+people, including anyone saved since the last run. The next sync picks up anyone still waiting.
 
 Sync holds back a person when:
 
@@ -341,9 +338,6 @@ Sync holds back a person when:
 - an imported card might belong to them and still needs
   [identity match review](people.md#review-identity-matches);
 - they are linked to a contact group or to several cards in this book.
-
-`msgvault sync-carddav` and **Sync now** report how many people were held back.
-Run history does not record that count.
 
 If you unpublish someone, or delete their card on your phone, later syncs keep
 them off that book until you publish them again. This applies to removals made
@@ -355,8 +349,7 @@ accept it.
 
 Returning to `manual` stops new publications. People already published keep
 syncing until you run `msgvault person unpublish <person-id>`. Moving the write
-target resets the old book to `manual`. In the Web UI, turn on **Publish here**
-for a book to show **Publish everyone on sync**.
+target resets the old book to `manual`.
 
 ## Connect cards to archived identities
 

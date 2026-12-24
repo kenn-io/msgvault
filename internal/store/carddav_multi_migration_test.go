@@ -354,13 +354,13 @@ func TestCardDAVPublishPolicyUpgrade(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, before, books)
 			assert.Equal(t, "manual", books[0].PublishPolicy)
-			ids, _, err := st.ListCardDAVAutoPublishPersonIDsContext(ctx, books[0].AccountID)
+			ids, err := st.ListCardDAVAutoPublishPersonIDsContext(ctx, books[0].AccountID)
 			require.NoError(t, err)
 			assert.Empty(t, ids)
 			require.NoError(t, st.SetCardDAVBookRolesContext(ctx, books[0].ID, store.CardDAVBookRoles{
 				IsWriteTarget: true, IsSubscribed: true, IsLookupSource: true, PublishPolicy: "all",
 			}, nil))
-			ids, _, err = st.ListCardDAVAutoPublishPersonIDsContext(ctx, books[0].AccountID)
+			ids, err = st.ListCardDAVAutoPublishPersonIDsContext(ctx, books[0].AccountID)
 			require.NoError(t, err)
 			assert.Equal(t, []int64{person.ID}, ids)
 		})

@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -262,7 +263,7 @@ func TestSyncCardDAVUsesTheDaemonServiceRoute(t *testing.T) {
 	assertions := assert.New(t)
 
 	var full bool
-	response := `{"books":1,"created":2,"updated":3,"removed":4,"binding_conflicts":2,"publication_held":1}`
+	conflicts := 2
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assertions.Equal(http.MethodPost, r.Method)
 		assertions.Equal("/api/v1/carddav/sync", r.URL.Path)
@@ -272,7 +273,7 @@ func TestSyncCardDAVUsesTheDaemonServiceRoute(t *testing.T) {
 		assertions.NoError(json.NewDecoder(r.Body).Decode(&body))
 		full = body.Full
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(response))
+		_, _ = fmt.Fprintf(w, `{"books":1,"created":2,"updated":3,"removed":4,"binding_conflicts":%d}`, conflicts)
 	}))
 	t.Cleanup(server.Close)
 
@@ -289,8 +290,8 @@ func TestSyncCardDAVUsesTheDaemonServiceRoute(t *testing.T) {
 	cmd.SetArgs([]string{"--full"})
 	require.NoError(t, cmd.Execute())
 	assertions.True(full)
-	assertions.Equal("CardDAV sync: 1 books, 2 created, 3 updated, 4 removed\nAutomatic publication: 1 held\n2 CardDAV binding conflicts archive-wide at this run. Run msgvault carddav bind-participants --dry-run for details.\n", stdout.String())
-	response = `{"books":1,"created":2,"updated":3,"removed":4,"binding_conflicts":0}`
+	assertions.Equal("CardDAV sync: 1 books, 2 created, 3 updated, 4 removed\n2 CardDAV binding conflicts archive-wide at this run. Run msgvault carddav bind-participants --dry-run for details.\n", stdout.String())
+	conflicts = 0
 	stdout.Reset()
 	cmd = newSyncCardDAVCmd()
 	cmd.SetContext(testCtx)
@@ -326,7 +327,7 @@ func TestCardDAVCLISelectsConnectionsAndReportsAggregateFailures(t *testing.T) {
 						_, _ = w.Write([]byte(`{"books":1,"created":0,"updated":0,"removed":0}`))
 						return
 					}
-					_, _ = w.Write([]byte(`{"books":1,"created":0,"updated":0,"removed":0,"status":"` + state + `","connections":[{"connection":"work","status":"` + state + `","error_code":"publication_failed","error_message":"CardDAV publication failed for Alice.","books":0,"created":0,"updated":0,"removed":0}]}`))
+					_, _ = w.Write([]byte(`{"books":1,"created":0,"updated":0,"removed":0,"status":"` + state + `","connections":[{"connection":"work","status":"` + state + `","error_code":"connection_unavailable","error_message":"Connection unavailable","books":0,"created":0,"updated":0,"removed":0}]}`))
 				case "/api/v1/carddav/account":
 					var body map[string]any
 					if !assertions.NoError(json.NewDecoder(r.Body).Decode(&body)) {
@@ -366,8 +367,7 @@ func TestCardDAVCLISelectsConnectionsAndReportsAggregateFailures(t *testing.T) {
 				if invocation.failure {
 					require.Error(err)
 					assertions.Contains(stderr.String(), "work")
-					assertions.Contains(stderr.String(), "publication_failed")
-					assertions.Contains(stderr.String(), "Alice")
+					assertions.Contains(stderr.String(), "connection_unavailable")
 				} else {
 					require.NoError(err)
 				}

@@ -190,13 +190,6 @@ func (s *Service) publishCurrentFromSourceUnlocked(ctx context.Context, mutation
 		}
 		plan.AutoPublish = true
 	}
-	// Check the fenced remote body before a semantic no-op can adopt a
-	// legacy group or an update can leave a pending intent.
-	if r := source.Resource; r != nil {
-		if _, err := parseRemotePersonCard(r.RemoteBody); errors.Is(err, ErrGroupCard) {
-			return err
-		}
-	}
 	var prepared *store.CardDAVPublication
 	if token == "" {
 		prepared, err = s.store.PrepareCardDAVPublicationContext(ctx, plan)

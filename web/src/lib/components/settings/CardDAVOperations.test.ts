@@ -115,57 +115,12 @@ describe('CardDAVOperations', () => {
     expect(screen.getByText(/one write target across all CardDAV connections/)).toBeDefined();
     expect(screen.getByText(/clears the previous write target, including a book on another connection/)).toBeDefined();
     await fireEvent.click(screen.getByRole('checkbox', { name: 'Publish here for Personal' }));
-    await fireEvent.click(screen.getByRole('checkbox', { name: 'Publish everyone on sync to Personal' }));
-    expect(screen.getByText(/including Private Notes/)).toBeDefined();
     expect(screen.getByText('Publishing here also enables contact sync for this book.')).toBeDefined();
     expect((screen.getByRole('checkbox', { name: 'Sync contacts for Personal' }) as HTMLInputElement).checked).toBe(true);
     await fireEvent.click(screen.getByRole('button', { name: 'Apply roles for Personal' }));
     await waitFor(() => expect(requests.some((request) => request.method === 'PATCH')).toBe(true));
     const patch = requests.find((request) => request.method === 'PATCH')!;
-    await expect(patch.clone().json()).resolves.toEqual({ subscribed: true, lookup_source: false, write_target: true, publish_policy: 'all' });
-    controller.destroy();
-  });
-
-  it('shows the saved publish policy again after Publish here is switched off and on', async () => {
-    const fetchFn = vi.fn<typeof fetch>(async (input) => {
-      const path = new URL((input instanceof Request ? input : new Request(input)).url).pathname;
-      if (path.endsWith('/status')) return Response.json({ configured: true, available: true, credential_configured: true, enabled: false, scheduled: false, schedule: '' });
-      if (path.endsWith('/books')) return Response.json({ books: [{ id: 7, name: 'Personal', url: 'https://forbidden.example.test', subscribed: true, lookup_source: false, write_target: true, publish_policy: 'all', needs_full_reconcile: false }] });
-      return Response.json({ runs: [] });
-    });
-    const controller = new CardDAVController(createAPIClient(fetchFn));
-    await controller.load();
-    render(CardDAVOperations, { controller });
-
-    await fireEvent.click(screen.getByRole('checkbox', { name: 'Publish here for Personal' }));
-    await fireEvent.click(screen.getByRole('checkbox', { name: 'Publish here for Personal' }));
-
-    expect((screen.getByRole('checkbox', { name: 'Publish everyone on sync to Personal' }) as HTMLInputElement).checked).toBe(true);
-    controller.destroy();
-  });
-
-  it('leaves an untouched publish policy out when another role is changed', async () => {
-    const requests: Request[] = [];
-    const personal = { id: 7, name: 'Personal', url: 'https://forbidden.example.test', subscribed: true, lookup_source: false, write_target: true, publish_policy: 'all', needs_full_reconcile: false };
-    const fetchFn = vi.fn<typeof fetch>(async (input) => {
-      const request = input instanceof Request ? input : new Request(input);
-      requests.push(request);
-      const path = new URL(request.url).pathname;
-      if (path.endsWith('/status')) return Response.json({ configured: true, available: true, credential_configured: true, enabled: false, scheduled: false, schedule: '' });
-      if (request.method === 'GET' && path.endsWith('/books')) return Response.json({ books: [personal] });
-      if (request.method === 'PATCH') return Response.json({ ...personal, lookup_source: true, publish_policy: 'manual' });
-      return Response.json({ runs: [] });
-    });
-    const controller = new CardDAVController(createAPIClient(fetchFn));
-    await controller.load();
-    render(CardDAVOperations, { controller });
-
-    await fireEvent.click(screen.getByRole('checkbox', { name: 'Use for lookup for Personal' }));
-    expect((screen.getByRole('checkbox', { name: 'Publish everyone on sync to Personal' }) as HTMLInputElement).checked).toBe(true);
-    await fireEvent.click(screen.getByRole('button', { name: 'Apply roles for Personal' }));
-    await waitFor(() => expect(requests.some((request) => request.method === 'PATCH')).toBe(true));
-    const patch = requests.find((request) => request.method === 'PATCH')!;
-    await expect(patch.clone().json()).resolves.toEqual({ subscribed: true, lookup_source: true, write_target: true });
+    await expect(patch.clone().json()).resolves.toEqual({ subscribed: true, lookup_source: false, write_target: true });
     controller.destroy();
   });
 

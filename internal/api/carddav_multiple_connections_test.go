@@ -577,34 +577,3 @@ func TestCardDAVMultipleConnectionsTransactionalRetryHeader(t *testing.T) {
 	assertions.GreaterOrEqual(seconds, int64(1))
 	assertions.LessOrEqual(seconds, int64(90), "the transaction's owning connection must supply the retry delay")
 }
-
-// The web UI always syncs one named connection, which answers with an error
-// instead of per-connection outcomes.
-func TestCardDAVMultipleConnectionsSelectedSyncNamesRejectedPerson(t *testing.T) {
-	require := require.New(t)
-
-	controller, baseURL := multipleCardDAVController(t)
-	_, err := controller.Save(t.Context(), CardDAVAccountRequest{Connection: "work", BaseURL: baseURL,
-		Username: "work", Password: "work-synthetic-secret", Enabled: new(true)})
-	require.NoError(err)
-	service := controller.globalOperations()
-	books, err := service.ListBooks(t.Context())
-	require.NoError(err)
-	require.Len(books, 1)
-	require.NoError(service.SetBookRoles(t.Context(), books[0].ID, carddav.BookRoles{
-		WriteTarget: true, Subscribed: true, PublishPolicy: new("all"),
-	}))
-	_, err = controller.store.CreateStandalonePersonContext(t.Context(), store.PersonCreateInput{Name: "Synthetic Person", Source: store.ProvenanceUser})
-	require.NoError(err)
-
-	server := cardDAVReadServer(t, controller.cfg, controller, nil)
-	request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/carddav/sync", strings.NewReader(`{"connection":"work"}`))
-	request.Header.Set("Content-Type", "application/json")
-	response := httptest.NewRecorder()
-	server.Router().ServeHTTP(response, request)
-
-	// The fixture server answers the card upload with 404.
-	require.Equal(http.StatusBadGateway, response.Code, response.Body.String())
-	assert.Contains(t, response.Body.String(), "carddav_publication_failed")
-	assert.Contains(t, response.Body.String(), "Synthetic Person")
-}

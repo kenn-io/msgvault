@@ -274,16 +274,7 @@ func (b *daemonMCPOperations) cardDAVOperationDisclosure(ctx context.Context, na
 			if a.Choice == "keep_remote" {
 				resolveEffect = "resolve the conflict by keeping the remote version; this can change the local person"
 			}
-			rolesEffect := "replace all three address book roles; setting the write target releases any other target and resets its policy to manual; removing subscription or lookup can demote or remove local CardDAV resource mappings; removing subscription can delete untouched imported local people"
-			// The request cannot carry a policy, so name what happens to an existing one.
-			if book.PublishPolicy == generated.CardDAVBookResponsePublishPolicyAll {
-				if a.WriteTarget {
-					rolesEffect += "; this book keeps its all policy, so each sync publishes every eligible saved person to it, including Private Notes"
-				} else {
-					rolesEffect += "; this book's policy resets to manual"
-				}
-			}
-			effect := map[string]string{"update_carddav_book_roles": rolesEffect, "resolve_carddav_conflict": resolveEffect, "unpublish_carddav_person": "unpublish the person; this can remove a remote contact while retaining the local person"}[name]
+			effect := map[string]string{"update_carddav_book_roles": "replace all three address book roles; setting the write target releases the previous target; removing subscription or lookup can demote or remove local CardDAV resource mappings; removing subscription can delete untouched imported local people", "resolve_carddav_conflict": resolveEffect, "unpublish_carddav_person": "unpublish the person; this can remove a remote contact while retaining the local person"}[name]
 			data, e := json.Marshal(struct {
 				Operation     string         `json:"operation"`
 				Connection    string         `json:"connection"`
@@ -297,7 +288,6 @@ func (b *daemonMCPOperations) cardDAVOperationDisclosure(ctx context.Context, na
 				expected := generated.CardDAVBookRolesExpectation{Subscribed: book.Subscribed, LookupSource: book.LookupSource}
 				if target != nil {
 					expected.WriteTargetBookID = target.ID
-					expected.WriteTargetPublishPolicy = new(generated.CardDAVBookRolesExpectationWriteTargetPublishPolicy(target.PublishPolicy))
 				}
 				// ExecuteOperation receives this same map after approval.
 				args["expected"] = expected

@@ -117,41 +117,6 @@ describe('CardDAVController', () => {
     controller.destroy();
   });
 
-  it('says how many people a sync held back', async () => {
-    const fetchFn = vi.fn<typeof fetch>(async (input) => {
-      const path = new URL(requestOf(input).url).pathname;
-      if (path.endsWith('/status')) return Response.json(idleStatus);
-      if (path.endsWith('/books')) return Response.json({ books: [] });
-      if (path.endsWith('/runs')) return Response.json({ runs: [] });
-      return Response.json({ books: 1, created: 0, updated: 0, removed: 0, publication_held: 1 });
-    });
-    const controller = new CardDAVController(createAPIClient(fetchFn));
-    await controller.load();
-
-    await controller.sync();
-
-    expect(controller.syncStatus).toBe('CardDAV sync completed. Held back 1 person.');
-    controller.destroy();
-  });
-
-  it('names the rejected person when a one-connection sync fails', async () => {
-    const message = 'CardDAV publication failed for "Synthetic Person" (person 1).';
-    const fetchFn = vi.fn<typeof fetch>(async (input) => {
-      const path = new URL(requestOf(input).url).pathname;
-      if (path.endsWith('/status')) return Response.json(idleStatus);
-      if (path.endsWith('/books')) return Response.json({ books: [] });
-      if (path.endsWith('/runs')) return Response.json({ runs: [] });
-      return Response.json({ error: 'carddav_publication_failed', message }, { status: 502 });
-    });
-    const controller = new CardDAVController(createAPIClient(fetchFn));
-    await controller.load();
-
-    await controller.sync('work');
-
-    expect(controller.syncError).toBe(message);
-    controller.destroy();
-  });
-
   it('restores sync after an idle Connections summary replaces a failed status read', async () => {
     const fetchFn = vi.fn<typeof fetch>(async (input) => {
       const request = requestOf(input);
@@ -692,7 +657,7 @@ describe('CardDAVController', () => {
       if (path.endsWith('/runs')) return Response.json({ runs: [] });
       if (request.method === 'GET' && path.endsWith('/books')) {
         booksRead += 1;
-        return Response.json({ books: [book(1, { write_target: booksRead > 1, subscribed: booksRead > 1, publish_policy: booksRead > 1 ? "all" : "manual" }), book(2)] });
+        return Response.json({ books: [book(1, { write_target: booksRead > 1, subscribed: booksRead > 1 }), book(2)] });
       }
       if (request.method === 'PATCH') return Response.json(book(1, { write_target: true, subscribed: true }));
       throw new Error(`Unexpected ${request.method} ${path}`);
@@ -700,13 +665,12 @@ describe('CardDAVController', () => {
     const controller = new CardDAVController(createAPIClient(fetchFn));
     await controller.load();
 
-    await controller.setBookRoles(1, { subscribed: false, lookup_source: true, write_target: true, publish_policy: 'all' });
+    await controller.setBookRoles(1, { subscribed: false, lookup_source: true, write_target: true });
 
     const patch = requests.find((request) => request.method === 'PATCH')!;
     expect(new URL(patch.url).pathname).toBe('/api/v1/carddav/books/1');
-    await expect(patch.clone().json()).resolves.toEqual({ subscribed: true, lookup_source: true, write_target: true, publish_policy: 'all' });
+    await expect(patch.clone().json()).resolves.toEqual({ subscribed: true, lookup_source: true, write_target: true });
     expect(booksRead).toBe(2);
-    expect(controller.rolesFor(controller.books[0]!).publish_policy).toBe('all');
     expect(controller.books.find((candidate) => candidate.id === 1)?.write_target).toBe(true);
     expect(controller.bookDraft(1)).toBeUndefined();
     controller.destroy();
@@ -938,16 +902,6 @@ it.each(['partial', 'failed'] as const)('names a connection whose sync is %s', a
             created: 1,
             updated: 0,
             removed: 0
-          },
-          {
-            connection: 'personal',
-            status,
-            error_code: 'publication_failed',
-            error_message: 'CardDAV publication failed for Alice.',
-            books: 1,
-            created: 1,
-            updated: 0,
-            removed: 0
           }
         ]
       });
@@ -960,7 +914,6 @@ it.each(['partial', 'failed'] as const)('names a connection whose sync is %s', a
   await controller.load();
   await controller.sync();
   expect(controller.syncError).toContain('work');
-  expect(controller.syncError).toContain('Alice');
   expect(controller.syncError).not.toContain('private upstream');
   expect(controller.syncStatus).toBeNull();
   expect(bookReads).toBe(status === 'partial' ? 2 : 1);

@@ -1709,27 +1709,10 @@ type CardDAVBookRolesExpectation struct {
 
 	// WriteTargetBookID Current write-target book ID, or 0 when there is none
 	WriteTargetBookID int64 `json:"write_target_book_id" validate:"gte=0"`
-
-	// WriteTargetPublishPolicy Current write target’s publish policy. Omitting it assumes manual.
-	WriteTargetPublishPolicy *CardDAVBookRolesExpectationWriteTargetPublishPolicy `json:"write_target_publish_policy,omitempty"`
 }
 
 func (c CardDAVBookRolesExpectation) Validate() error {
-	var errors runtime.ValidationErrors
-	if err := typesValidator.Var(c.WriteTargetBookID, "gte=0"); err != nil {
-		errors = errors.Append("WriteTargetBookID", err)
-	}
-	if c.WriteTargetPublishPolicy != nil {
-		if v, ok := any(c.WriteTargetPublishPolicy).(runtime.Validator); ok {
-			if err := v.Validate(); err != nil {
-				errors = errors.Append("WriteTargetPublishPolicy", err)
-			}
-		}
-	}
-	if len(errors) == 0 {
-		return nil
-	}
-	return errors
+	return runtime.ConvertValidatorError(typesValidator.Struct(c))
 }
 
 type CardDAVBookRolesRequest struct {
@@ -18305,12 +18288,9 @@ type SyncResult struct {
 	Books            int64                   `json:"books"`
 	Connections      []ConnectionSyncOutcome `json:"connections,omitempty"`
 	Created          int64                   `json:"created"`
-
-	// PublicationHeld People held back under the all policy for review, conflicts, contact groups, or ambiguous card matches.
-	PublicationHeld *int64            `json:"publication_held,omitempty"`
-	Removed         int64             `json:"removed"`
-	Status          *SyncResultStatus `json:"status,omitempty"`
-	Updated         int64             `json:"updated"`
+	Removed          int64                   `json:"removed"`
+	Status           *SyncResultStatus       `json:"status,omitempty"`
+	Updated          int64                   `json:"updated"`
 }
 
 func (s SyncResult) Validate() error {

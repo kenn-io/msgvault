@@ -207,9 +207,6 @@ func newSyncCardDAVCmd() *cobra.Command {
 			return err
 		}
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "CardDAV sync: %d books, %d created, %d updated, %d removed\n", resp.JSON200.Books, resp.JSON200.Created, resp.JSON200.Updated, resp.JSON200.Removed)
-		if held := resp.JSON200.PublicationHeld; held != nil {
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Automatic publication: %d held\n", *held)
-		}
 		if resp.JSON200.BindingConflicts != nil && *resp.JSON200.BindingConflicts > 0 {
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%d CardDAV binding conflicts archive-wide at this run. Run msgvault carddav bind-participants --dry-run for details.\n", *resp.JSON200.BindingConflicts)
 		}
@@ -219,9 +216,6 @@ func newSyncCardDAVCmd() *cobra.Command {
 					code := "sync_failed"
 					if outcome.ErrorCode != nil {
 						code = *outcome.ErrorCode
-					}
-					if code == "publication_failed" && outcome.ErrorMessage != nil {
-						code += ": " + *outcome.ErrorMessage
 					}
 					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "CardDAV %s: %s\n", textutil.SanitizeTerminal(outcome.Connection), textutil.SanitizeTerminal(code))
 				}

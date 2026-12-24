@@ -21,7 +21,7 @@ type GeneratedBook = GeneratedCardDAVBookResponse;
 export type CardDAVBookRoles = GeneratedCardDAVBookRolesRequest;
 export type CardDAVBook = Pick<
   GeneratedBook,
-  'id' | 'name' | 'connection' | 'account_id' | 'subscribed' | 'lookup_source' | 'write_target' | 'publish_policy' | 'needs_full_reconcile'
+  'id' | 'name' | 'connection' | 'account_id' | 'subscribed' | 'lookup_source' | 'write_target' | 'needs_full_reconcile'
 >;
 interface VisibilityDocument {
   readonly hidden: boolean;
@@ -191,12 +191,8 @@ export class CardDAVController {
     const draft = this.drafts.get(id);
     return draft ? { ...draft } : undefined;
   }
-  // A draft holds a publish policy only when the user chose one, so applying
-  // another role leaves a newer policy on the server alone.
   rolesFor(book: CardDAVBook): CardDAVBookRoles {
-    const draft = this.bookDraft(book.id);
-    if (!draft) return rolesFromBook(book);
-    return { ...draft, publish_policy: draft.write_target ? (draft.publish_policy ?? book.publish_policy) : undefined };
+    return this.bookDraft(book.id) ?? rolesFromBook(book);
   }
   async setBookRoles(id: number, roles: CardDAVBookRoles): Promise<void> {
     const intended = normalizedRoles(roles);
@@ -288,24 +284,17 @@ export class CardDAVController {
         refreshBooks = succeeded || data.status === 'partial';
         reconcile = true;
         this.bindingConflicts = data.binding_conflicts;
-        const publication = publicationSummary(data.publication_held);
         if (!succeeded) {
-          const failed = (data.connections ?? []).filter((outcome) => outcome.status !== 'succeeded');
-          const names = failed.map((outcome) => outcome.connection);
-          const details = failed
-            .filter((outcome) => outcome.error_code === 'publication_failed' && outcome.error_message)
-            .map((outcome) => ` ${outcome.error_message}`)
-            .join('');
-          this.syncError = `CardDAV sync ${data.status}. Connections needing attention: ${names.join(', ')}.${details}${publication}`;
+          const names = (data.connections ?? [])
+            .filter((outcome) => outcome.status !== 'succeeded')
+            .map((outcome) => outcome.connection);
+          this.syncError = `CardDAV sync ${data.status}. Connections needing attention: ${names.join(', ')}.`;
         }
         if (succeeded) {
-          this.syncStatus = `CardDAV sync completed.${publication}`;
+          this.syncStatus = 'CardDAV sync completed.';
         }
       } else if (isCardDAVPausedForUpgrade(response.status, error?.error)) {
         this.syncError = CARDDAV_PAUSED_FOR_UPGRADE_MESSAGE;
-      } else if (error?.error === 'carddav_publication_failed' && error.message) {
-        reconcile = true;
-        this.syncError = error.message;
       } else if (response.status === 409 || response.status >= 500) {
         reconcile = true;
         this.syncError = 'Unable to complete CardDAV sync. Current state was refreshed.';
@@ -617,7 +606,6 @@ function safeBook(book: GeneratedBook): CardDAVBook {
     subscribed: book.subscribed,
     lookup_source: book.lookup_source,
     write_target: book.write_target,
-    publish_policy: book.publish_policy,
     needs_full_reconcile: book.needs_full_reconcile,
   };
 }
@@ -626,7 +614,6 @@ function rolesFromBook(book: CardDAVBook): CardDAVBookRoles {
     subscribed: book.subscribed,
     lookup_source: book.lookup_source,
     write_target: book.write_target,
-    publish_policy: book.publish_policy,
   };
 }
 function normalizedRoles(roles: CardDAVBookRoles): CardDAVBookRoles {
@@ -634,11 +621,7 @@ function normalizedRoles(roles: CardDAVBookRoles): CardDAVBookRoles {
     subscribed: roles.subscribed || roles.write_target,
     lookup_source: roles.lookup_source,
     write_target: roles.write_target,
-    publish_policy: roles.write_target ? roles.publish_policy : undefined,
   };
-}
-function publicationSummary(held = 0): string {
-  return held ? ` Held back ${held.toLocaleString()} ${held === 1 ? 'person' : 'people'}.` : '';
 }
 function uniqueRuns(runs: CardDAVRun[]): CardDAVRun[] {
   const seen = new Set<number>();

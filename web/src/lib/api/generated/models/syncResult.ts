@@ -10,8 +10,6 @@ export interface SyncResult {
   books: number;
   connections?: ConnectionSyncOutcome[];
   created: number;
-  /** People held back under the all policy for review, conflicts, contact groups, or ambiguous card matches. */
-  publication_held?: number;
   removed: number;
   status?: SyncResultStatus;
   updated: number;

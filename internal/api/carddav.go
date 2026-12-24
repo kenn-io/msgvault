@@ -772,23 +772,10 @@ type CardDAVBookRolesRequest struct {
 	// book's roles and the write target still match what the caller read.
 	Expected *CardDAVBookRolesExpectation `json:"expected,omitempty" nullable:"false"`
 }
-
-func (req *CardDAVBookRolesRequest) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
-	type roles CardDAVBookRolesRequest
-	policy := json.UnmarshalFromFunc(func(d *jsontext.Decoder, _ **string) error {
-		if d.PeekKind() == 'n' {
-			return store.ErrCardDAVInvalidPublishPolicy
-		}
-		return errors.ErrUnsupported
-	})
-	return json.UnmarshalDecode(dec, (*roles)(req), json.WithUnmarshalers(policy))
-}
-
 type CardDAVBookRolesExpectation struct {
-	Subscribed               *bool   `json:"subscribed" nullable:"false"`
-	LookupSource             *bool   `json:"lookup_source" nullable:"false"`
-	WriteTargetPublishPolicy *string `json:"write_target_publish_policy,omitempty" nullable:"false" enum:"manual,all" doc:"Current write target’s publish policy. Omitting it assumes manual."`
-	WriteTargetBookID        *int64  `json:"write_target_book_id" nullable:"false" minimum:"0" doc:"Current write-target book ID, or 0 when there is none"`
+	Subscribed        *bool  `json:"subscribed" nullable:"false"`
+	LookupSource      *bool  `json:"lookup_source" nullable:"false"`
+	WriteTargetBookID *int64 `json:"write_target_book_id" nullable:"false" minimum:"0" doc:"Current write-target book ID, or 0 when there is none"`
 }
 type CardDAVPublicationResponse struct {
 	PersonID         int64                               `json:"person_id" minimum:"1"`
@@ -1644,20 +1631,13 @@ func (s *Server) handleCardDAVBookRoles(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusBadRequest, "bad_request", "write_target, subscribed, and lookup_source are required")
 		return
 	}
-	if req.PublishPolicy != nil && *req.PublishPolicy == "" {
-		writeError(w, http.StatusBadRequest, "bad_request", store.ErrCardDAVInvalidPublishPolicy.Error())
-		return
-	}
 	roles := carddav.BookRoles{WriteTarget: *req.WriteTarget, Subscribed: *req.Subscribed, LookupSource: *req.LookupSource, PublishPolicy: req.PublishPolicy}
 	if e := req.Expected; e != nil {
 		if e.Subscribed == nil || e.LookupSource == nil || e.WriteTargetBookID == nil || *e.WriteTargetBookID < 0 {
 			writeError(w, http.StatusBadRequest, "bad_request", "expected needs subscribed, lookup_source, and a write_target_book_id of 0 or more")
 			return
 		}
-		roles.Expected = &store.CardDAVBookRoleExpectation{
-			IsSubscribed: *e.Subscribed, IsLookupSource: *e.LookupSource,
-			WriteTargetBookID: *e.WriteTargetBookID, WriteTargetPublishPolicy: e.WriteTargetPublishPolicy,
-		}
+		roles.Expected = &store.CardDAVBookRoleExpectation{IsSubscribed: *e.Subscribed, IsLookupSource: *e.LookupSource, WriteTargetBookID: *e.WriteTargetBookID}
 	}
 	defer s.refreshCardDAVIdentityChanges(r.Context())()
 	if err = svc.SetBookRoles(r.Context(), id, roles); err != nil {
@@ -1889,12 +1869,6 @@ func (s *Server) handleCardDAVSync(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		// A sync of one connection has no per-connection outcome, so the
-		// error itself names the rejected person.
-		if code, message := carddav.SyncFailure(err); code == "publication_failed" {
-			writeError(w, http.StatusBadGateway, "carddav_publication_failed", message)
-			return
-		}
 		s.writeCardDAVOperationError(w, err, "CardDAV synchronization failed")
 		return
 	}

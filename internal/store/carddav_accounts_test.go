@@ -1933,9 +1933,6 @@ func TestCardDAVPublishPolicyFollowsBookRoles(t *testing.T) {
 	invalid := target
 	invalid.PublishPolicy = "curated"
 	require.ErrorIs(t, st.SetCardDAVBookRolesContext(ctx, first, invalid, nil), store.ErrCardDAVInvalidPublishPolicy)
-	require.ErrorIs(t, st.SetCardDAVBookRolesContext(ctx, first, target, &store.CardDAVBookRoleExpectation{
-		WriteTargetPublishPolicy: new(""),
-	}), store.ErrCardDAVInvalidPublishPolicy)
 	require.ErrorIs(t, st.SetCardDAVBookRolesContext(ctx, second, store.CardDAVBookRoles{
 		IsSubscribed: true, PublishPolicy: "all",
 	}, nil), store.ErrCardDAVPublishPolicyNeedsWriteTarget)
@@ -1954,12 +1951,12 @@ func TestCardDAVPublishPolicyFollowsBookRoles(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, books, 2)
 	assert.Equal(t, first, books[0].ID)
-	ids, _, err := st.ListCardDAVAutoPublishPersonIDsContext(ctx, account.ID)
+	ids, err := st.ListCardDAVAutoPublishPersonIDsContext(ctx, account.ID)
 	require.NoError(t, err)
 	assert.Empty(t, ids)
 
 	require.NoError(t, st.SetCardDAVBookRolesContext(ctx, second, all, nil))
-	ids, _, err = st.ListCardDAVAutoPublishPersonIDsContext(ctx, account.ID)
+	ids, err = st.ListCardDAVAutoPublishPersonIDsContext(ctx, account.ID)
 	require.NoError(t, err)
 	assert.Equal(t, []int64{person.ID}, ids, "opt-outs apply only to the original book")
 	require.NoError(t, st.SetCardDAVBookRolesContext(ctx, second, store.CardDAVBookRoles{IsSubscribed: true}, nil))

@@ -113,12 +113,12 @@ func (s *Service) setRetry(ctx context.Context, gate time.Time) error {
 	return s.store.SetCardDAVRetryAfterContext(ctx, gate, id)
 }
 
-func (s *Service) scopedPublicationIDs(ctx context.Context, pendingOnly bool) ([]int64, error) {
+func (s *Service) scopedPublicationIDs(ctx context.Context) ([]int64, error) {
 	id, err := s.scopedAccountID(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return s.store.ListCardDAVPublicationPersonIDsContext(ctx, id, pendingOnly)
+	return s.store.ListCardDAVPublicationPersonIDsContext(ctx, id)
 }
 
 func (s *Service) scopedConflicts(ctx context.Context) ([]store.CardDAVConflict, error) {
@@ -129,34 +129,5 @@ func (s *Service) scopedConflicts(ctx context.Context) ([]store.CardDAVConflict,
 	return s.store.ListCardDAVConflictsContext(ctx, true, id)
 }
 
-// SyncFailure identifies rejected contacts in the live result only.
-// Run history keeps fixed messages without contact details.
-func SyncFailure(err error) (string, string) {
-	code, message := cardDAVSyncPublicFailure(err)
-	if code == "upstream_failed" {
-		if failure := rejectedPublication(err); failure != nil {
-			return "publication_failed", failure.Error()
-		}
-	}
-	return code, message
-}
-
-// rejectedPublication finds the person whose card the server refused. Another
-// person's local failure can be joined ahead of it.
-func rejectedPublication(err error) *publicationError {
-	switch wrapped := err.(type) { //nolint:errorlint // walks every branch of a joined error
-	case *publicationError:
-		if _, ok := errors.AsType[*StatusError](wrapped.cause); ok {
-			return wrapped
-		}
-	case interface{ Unwrap() []error }:
-		for _, child := range wrapped.Unwrap() {
-			if failure := rejectedPublication(child); failure != nil {
-				return failure
-			}
-		}
-	case interface{ Unwrap() error }:
-		return rejectedPublication(wrapped.Unwrap())
-	}
-	return nil
-}
+// SyncFailure exposes the same safe fixed messages recorded in run history.
+func SyncFailure(err error) (string, string) { return cardDAVSyncPublicFailure(err) }
