@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -1991,7 +1992,7 @@ func TestExploreFullTextIdentityBeforeCap(t *testing.T) {
 	require.NoError(t, err)
 	srv := NewServerWithOptions(ServerOptions{Config: &config.Config{}, Store: f.Store, Logger: testLogger()})
 	srv.lexicalCandidateCap = 1
-	for _, filter := range []ExploreFilter{{Dimension: "participant", Values: []string{fmt.Sprint(alias)}}, {Dimension: "domain", Values: []string{"example.com"}}} {
+	for _, filter := range []ExploreFilter{{Dimension: "participant", Values: []string{strconv.FormatInt(alias, 10)}}, {Dimension: "domain", Values: []string{"example.com"}}} {
 		w := httptest.NewRecorder()
 		spec, _, ok := srv.resolveExploreSearch(t.Context(), w, ExploreHTTPRequest{Query: "alpha", SearchMode: exploreSearchModeFullText, Filters: []ExploreFilter{filter}})
 		require.True(t, ok, w.Body.String())

@@ -383,5 +383,4 @@ func TestParity_HybridFTSTermsMatchAcrossBackends(t *testing.T) {
 				"hybrid id-set mismatch: sqlitevec=%v pgvector=%v", idSeq(sHits), idSeq(pHits))
 		})
 	}
-
 }

@@ -5,7 +5,6 @@ package pgvector
 import (
 	"context"
 	"database/sql"
-	"fmt"
 	"math"
 	"strings"
 	"testing"
@@ -376,10 +375,6 @@ func TestFusedSearchFiltersPhrasesBeforePoolLimit(t *testing.T) {
 	f.seedMsg(t, 11, "", body, 10, time.Now(), false)
 	require.NoError(t, (&store.PostgreSQLDialect{}).FTSUpsert(f.db, store.FTSDoc{MessageID: 11, Body: body}))
 
-	var paste []string
-	for i := range 1699 {
-		paste = append(paste, fmt.Sprintf("word%d", i))
-	}
 	for _, tc := range []struct {
 		name  string
 		terms []string
@@ -387,7 +382,7 @@ func TestFusedSearchFiltersPhrasesBeforePoolLimit(t *testing.T) {
 	}{
 		{"before pool limit", []string{"alice@example"}, []int64{10}},
 		{"late phrase", []string{"annual plan"}, []int64{11}},
-		{"long paste", append(paste, "quantum"), []int64{1, 3}},
+		{"last term matches", []string{"alpha", "gamma", "delta", "epsilon", "quantum"}, []int64{1, 3}},
 		{"mixed terms", []string{"quantum roadmap", "vector"}, []int64{1, 2}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

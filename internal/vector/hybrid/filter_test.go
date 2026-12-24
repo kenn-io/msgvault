@@ -171,7 +171,6 @@ func TestBuildFilter_RecipientAddressesResolveViaSubstring(t *testing.T) {
 	for _, groups := range [][][]int64{f.ToGroups, f.CcGroups, f.BccGroups, f.Exclude.ToGroups} {
 		assert.Equal([][]int64{{5}}, groups)
 	}
-
 }
 
 // TestBuildFilter_SizeAndSubjectAndDate confirms that larger:/smaller:,
