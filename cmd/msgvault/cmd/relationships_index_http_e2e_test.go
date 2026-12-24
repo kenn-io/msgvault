@@ -124,7 +124,6 @@ func (f relationshipIndexHTTPFixture) newServer(t *testing.T, disableLegacyViews
 		f.dbPath,
 		f.store.DB(),
 		query.DuckDBOptions{
-			DisableSQLiteScanner:         true,
 			DisableLegacyAnalyticalViews: disableLegacyViews,
 		},
 	)

@@ -35,7 +35,7 @@ func policyRuntimeFixture(t *testing.T) (*store.Store, *config.Config, context.C
 	require.NoError(t, os.WriteFile(path, []byte("[conversation_policy]\nactivity_window_days = 1\n[beeper]\nmax_participants = 7\n"), 0600))
 	cfg, err := config.Load(path, dir)
 	require.NoError(t, err)
-	cfg.Server.APIPort = freeTCPPort(t)
+	cfg.Server.APIPort = 0
 	cfg.Analytics.Engine = config.AnalyticsEngineSQL
 	cfg.Analytics.AutoBuildCache = false
 	cfg.Vector.Enabled = false
@@ -75,7 +75,7 @@ func TestServeConversationPolicyBeforeConsumers(t *testing.T) {
 	cmd.SetContext(ctx)
 	done := make(chan error, 1)
 	go func() { done <- runServe(cmd, nil) }()
-	waitForServeHealth(t, cfg.Server.APIPort, done)
+	waitForServeHealth(t, cfg.Data.DataDir, done)
 	select {
 	case tier := <-starts:
 		assertions.Equal(conversationpolicy.Cold, tier, "policy-gated consumer must observe refreshed Cold policy")
@@ -278,7 +278,7 @@ func TestServeConversationPolicyBootstrapFailureBlocksConsumers(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- runServe(cmd, nil) }()
 	// HTTP readiness must still answer while background policy initialization fails.
-	waitForServeHealth(t, cfg.Server.APIPort, done)
+	waitForServeHealth(t, cfg.Data.DataDir, done)
 	select {
 	case <-attempted:
 	case <-time.After(20 * time.Second):

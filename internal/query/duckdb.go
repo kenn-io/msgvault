@@ -10,7 +10,6 @@ import (
 	"log"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -40,12 +39,7 @@ func duckDBDateParam(value time.Time) string {
 // DuckDBEngine implements Engine using DuckDB for fast Parquet queries.
 // It uses a hybrid approach:
 //   - DuckDB with Parquet for fast aggregate queries
-//   - DuckDB's sqlite_scan for list queries (ListMessages, ListAccounts) — non-Windows only
-//   - Direct SQLite for FTS search and message body retrieval (sqlite_scan can't use FTS5)
-//
-// On Windows, the sqlite_scanner extension is not available (DuckDB's extension
-// repository does not publish MinGW builds). All SQLite queries route through
-// sqliteEngine instead.
+//   - Direct SQLite for account lists, search, and message details
 //
 // Deletion handling: The Python ETL excludes deleted messages (deleted_from_source_at IS NOT NULL)
 // when building Parquet files. However, messages deleted AFTER the Parquet build will still
@@ -54,10 +48,8 @@ func duckDBDateParam(value time.Time) string {
 type DuckDBEngine struct {
 	db               *sql.DB
 	analyticsDir     string
-	sqlitePath       string        // Path to SQLite database for sqlite_scan queries
 	sqliteDB         *sql.DB       // Direct SQLite connection for FTS and body retrieval
 	sqliteEngine     *SQLiteEngine // Reusable engine for FTS cache, created once if sqliteDB is set
-	hasSQLiteScanner bool          // true if DuckDB's sqlite extension is loaded
 	tempDirectory    string
 	ownTempDirectory bool
 	tempTableSeq     atomic.Uint64 // Unique suffix for temp tables to avoid concurrent collisions
@@ -135,11 +127,6 @@ type DuckDBOptions struct {
 	PolicyStore *store.Store
 	// ConversationPolicyRevision reads live authority on every analytical query.
 	ConversationPolicyRevision func(context.Context) (int64, error)
-	// DisableSQLiteScanner prevents loading the sqlite_scanner extension even
-	// on platforms where it would normally be available. This forces all SQLite
-	// queries to route through sqliteEngine, matching the Windows code path.
-	// Useful for testing the non-scanner code path on Linux/macOS.
-	DisableSQLiteScanner bool
 	// TempDirectory is the absolute path DuckDB may use for bounded spill.
 	// When empty, the engine creates and owns a process-temp directory.
 	TempDirectory string
@@ -172,7 +159,7 @@ func NewArchiveDuckDBEngine(ctx context.Context, analyticsDir string, opts ...Du
 	if err != nil {
 		return nil, fmt.Errorf("resolve analytics directory: %w", err)
 	}
-	engine, err := newDuckDBEngine(ctx, analyticsDir, "", nil, true, opts...)
+	engine, err := newDuckDBEngine(ctx, analyticsDir, nil, true, opts...)
 	if err != nil {
 		return nil, err
 	}
@@ -193,21 +180,15 @@ func NewArchiveDuckDBEngine(ctx context.Context, analyticsDir string, opts ...Du
 
 // NewDuckDBEngine creates a new DuckDB-backed query engine.
 // analyticsDir should point to ~/.msgvault/analytics/
-// sqlitePath should point to ~/.msgvault/msgvault.db
-// sqliteDB is a direct SQLite connection for FTS search and body retrieval
+// sqliteDB is a direct SQLite connection for search and message details
 //
-// The engine uses a hybrid approach:
-//   - DuckDB's sqlite_scan for list queries (ListMessages, ListAccounts, etc.)
-//   - Direct SQLite (sqliteDB) for FTS search and message body retrieval
-//
-// If sqlitePath is empty, only aggregate queries and GetTotalStats will work.
-// If sqliteDB is nil, Search will fall back to LIKE queries and body extraction
-// from raw MIME may be slower.
-func NewDuckDBEngine(ctx context.Context, analyticsDir string, sqlitePath string, sqliteDB *sql.DB, opts ...DuckDBOptions) (*DuckDBEngine, error) {
-	return newDuckDBEngine(ctx, analyticsDir, sqlitePath, sqliteDB, false, opts...)
+// The third argument is not used. Without sqliteDB, only queries that the
+// Parquet cache can answer will work.
+func NewDuckDBEngine(ctx context.Context, analyticsDir string, _ string, sqliteDB *sql.DB, opts ...DuckDBOptions) (*DuckDBEngine, error) {
+	return newDuckDBEngine(ctx, analyticsDir, sqliteDB, false, opts...)
 }
 
-func newDuckDBEngine(ctx context.Context, analyticsDir string, sqlitePath string, sqliteDB *sql.DB, archiveOnly bool, opts ...DuckDBOptions) (*DuckDBEngine, error) {
+func newDuckDBEngine(ctx context.Context, analyticsDir string, sqliteDB *sql.DB, archiveOnly bool, opts ...DuckDBOptions) (*DuckDBEngine, error) {
 	var opt DuckDBOptions
 	if len(opts) > 0 {
 		opt = opts[0]
@@ -249,29 +230,6 @@ func newDuckDBEngine(ctx context.Context, analyticsDir string, sqlitePath string
 		return nil, err
 	}
 
-	// Install and load SQLite extension if we have a SQLite path.
-	// On Windows, the sqlite_scanner extension is not available for MinGW
-	// builds — all detail queries route through sqliteEngine instead.
-	// DisableSQLiteScanner forces the same fallback on any platform (for testing).
-	// CPUs that cannot run the downloaded extension use the fallback too.
-	// On other platforms, try to load but fall back gracefully (e.g. no internet).
-	var hasSQLiteScanner bool
-	if sqlitePath != "" && runtime.GOOS != "windows" && !opt.DisableSQLiteScanner &&
-		duckdbutil.DownloadedExtensionsSupported() {
-		if _, err := db.ExecContext(ctx, "INSTALL sqlite; LOAD sqlite;"); err != nil {
-			log.Printf("[warn] sqlite_scanner extension unavailable, falling back to direct SQLite: %v", err)
-		} else {
-			// Attach SQLite database as read-only
-			escapedPath := strings.ReplaceAll(sqlitePath, "'", "''")
-			attachSQL := fmt.Sprintf("ATTACH '%s' AS sqlite_db (TYPE sqlite, READ_ONLY)", escapedPath)
-			if _, err := db.ExecContext(ctx, attachSQL); err != nil {
-				log.Printf("[warn] failed to attach SQLite via sqlite_scanner, falling back to direct SQLite: %v", err)
-			} else {
-				hasSQLiteScanner = true
-			}
-		}
-	}
-
 	// Create reusable SQLiteEngine if we have a direct connection
 	// This preserves FTS cache across calls
 	var sqliteEngine *SQLiteEngine
@@ -287,11 +245,9 @@ func newDuckDBEngine(ctx context.Context, analyticsDir string, sqlitePath string
 		conversationPolicyRevision:   opt.ConversationPolicyRevision,
 		db:                           db,
 		analyticsDir:                 analyticsDir,
-		sqlitePath:                   sqlitePath,
 		sqliteDB:                     sqliteDB,
 		sqliteEngine:                 sqliteEngine,
 		liveSQLWhenCacheUnavailable:  opt.LiveSQLWhenCacheUnavailable,
-		hasSQLiteScanner:             hasSQLiteScanner,
 		tempDirectory:                tempDirectory,
 		ownTempDirectory:             ownTempDirectory,
 		querySem:                     semaphore.NewWeighted(duckDBQueryConcurrency),
@@ -619,12 +575,6 @@ func (e *DuckDBEngine) cacheValidationHitLocked(marker []byte, statSig string) b
 		statSig == e.validatedStatSig
 }
 
-// hasSQLite returns true if DuckDB's sqlite_scanner extension is loaded,
-// allowing sqlite_db.* queries. On Windows this is always false.
-func (e *DuckDBEngine) hasSQLite() bool {
-	return e.hasSQLiteScanner
-}
-
 // parquetGlob returns the glob pattern for reading message Parquet files.
 func (e *DuckDBEngine) parquetGlob() string {
 	return filepath.Join(e.analyticsDir, datasetMessages, "**", "*.parquet")
@@ -639,7 +589,7 @@ func (e *DuckDBEngine) parquetPath(table string) string {
 }
 
 // filenameCondition matches msg rows with an attachment name ILIKE the bound pattern.
-// It reads the cached Parquet because the daemon never attaches sqlite_db.
+// It reads the cached Parquet.
 func (e *DuckDBEngine) filenameCondition() string {
 	return fmt.Sprintf(`EXISTS (SELECT 1 FROM read_parquet('%s') fa WHERE CAST(fa.message_id AS BIGINT) = msg.id AND CAST(fa.filename AS VARCHAR) ILIKE ? ESCAPE '\')`, e.parquetPath("attachments"))
 }
@@ -2168,41 +2118,12 @@ func (e *DuckDBEngine) ListVirtualAccounts(ctx context.Context) (map[int64][]sto
 	return map[int64][]store.VirtualAccount{}, nil
 }
 
-// ListAccounts returns accounts from SQLite via DuckDB's sqlite_scan,
-// or via direct SQLite connection on platforms without sqlite_scanner.
+// ListAccounts returns accounts from the direct SQLite connection.
 func (e *DuckDBEngine) ListAccounts(ctx context.Context) ([]AccountInfo, error) {
-	if e.sqliteEngine != nil {
-		return e.sqliteEngine.ListAccounts(ctx)
+	if e.sqliteEngine == nil {
+		return nil, errors.New("ListAccounts requires SQLite: pass sqliteDB to NewDuckDBEngine")
 	}
-	if !e.hasSQLite() {
-		return nil, errors.New("ListAccounts requires SQLite: pass sqlitePath to NewDuckDBEngine")
-	}
-
-	rows, err := e.db.QueryContext(ctx, `
-		SELECT id, source_type, identifier, COALESCE(display_name, ''), last_sync_at
-		FROM sqlite_db.sources
-		ORDER BY identifier
-	`)
-	if err != nil {
-		return nil, fmt.Errorf("list accounts: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-
-	var accounts []AccountInfo
-	for rows.Next() {
-		var acc AccountInfo
-		var lastSyncAt sql.NullTime
-		if err := rows.Scan(&acc.ID, &acc.SourceType, &acc.Identifier, &acc.DisplayName, &lastSyncAt); err != nil {
-			return nil, fmt.Errorf("scan account: %w", err)
-		}
-		if lastSyncAt.Valid {
-			syncedAt := lastSyncAt.Time.UTC()
-			acc.LastSyncAt = &syncedAt
-		}
-		accounts = append(accounts, acc)
-	}
-
-	return accounts, rows.Err()
+	return e.sqliteEngine.ListAccounts(ctx)
 }
 
 // ListMessages retrieves messages from Parquet files for fast filtered queries.
@@ -2354,7 +2275,7 @@ func (e *DuckDBEngine) fetchParticipantsForMessages(ctx context.Context, message
 		return nil
 	}
 	if e.sqliteEngine != nil {
-		return fetchParticipantsForMessageList(ctx, e.sqliteEngine.db, noopRebind, "", messages)
+		return fetchParticipantsForMessageList(ctx, e.sqliteEngine.db, noopRebind, messages)
 	}
 
 	ids := make([]any, len(messages))
@@ -2415,23 +2336,16 @@ func parseLabelsJSON(s string) []string {
 }
 
 // fetchLabelsForMessages adds labels to message summaries.
-// Uses DuckDB's sqlite_scanner when available, otherwise direct SQLite.
+// Labels come from the direct SQLite connection.
 func (e *DuckDBEngine) fetchLabelsForMessages(ctx context.Context, messages []MessageSummary) error {
 	if len(messages) == 0 {
 		return nil
 	}
-
-	// Prefer direct SQLite (works on all platforms including Windows)
-	if e.sqliteEngine != nil {
-		return e.sqliteEngine.fetchLabelsForMessages(ctx, messages)
-	}
-
-	if !e.hasSQLite() {
-		log.Printf("[warn] fetchLabelsForMessages: no label source available (sqliteEngine=nil, hasSQLiteScanner=false); labels will be empty")
+	if e.sqliteEngine == nil {
+		log.Printf("[warn] fetchLabelsForMessages: no direct SQLite connection; labels will be empty")
 		return nil
 	}
-
-	return fetchLabelsForMessageList(ctx, e.db, noopRebind, "sqlite_db.", messages)
+	return e.sqliteEngine.fetchLabelsForMessages(ctx, messages)
 }
 
 // GetMessageSummariesByIDs delegates to the SQLite engine — the
@@ -2440,42 +2354,25 @@ func (e *DuckDBEngine) fetchLabelsForMessages(ctx context.Context, messages []Me
 // caller-supplied id order intact.
 func (e *DuckDBEngine) GetMessageSummariesByIDs(ctx context.Context, ids []int64) ([]MessageSummary, error) {
 	if e.sqliteEngine == nil {
-		return nil, errors.New("GetMessageSummariesByIDs requires SQLite: pass sqlitePath to NewDuckDBEngine")
+		return nil, errors.New("GetMessageSummariesByIDs requires SQLite: pass sqliteDB to NewDuckDBEngine")
 	}
 	return e.sqliteEngine.GetMessageSummariesByIDs(ctx, ids)
 }
 
 // GetMessage retrieves a full message from SQLite.
-// Uses direct SQLite connection when available for better BLOB handling.
 func (e *DuckDBEngine) GetMessage(ctx context.Context, id int64) (*MessageDetail, error) {
-	// Prefer direct SQLite for body/BLOB retrieval
-	if e.sqliteEngine != nil {
-		return e.sqliteEngine.GetMessage(ctx, id)
+	if e.sqliteEngine == nil {
+		return nil, errors.New("GetMessage requires SQLite: pass sqliteDB to NewDuckDBEngine")
 	}
-
-	// Fall back to sqlite_scan
-	if !e.hasSQLite() {
-		return nil, errors.New("GetMessage requires SQLite: pass sqlitePath to NewDuckDBEngine")
-	}
-
-	return e.getMessageByQuery(ctx, "m.id = ?", id)
+	return e.sqliteEngine.GetMessage(ctx, id)
 }
 
 // GetMessageBySourceID retrieves a message by source ID from SQLite.
-// Uses direct SQLite connection when available for better BLOB handling.
 func (e *DuckDBEngine) GetMessageBySourceID(ctx context.Context, sourceMessageID string, sourceIDs []int64) (*MessageDetail, error) {
-	// Prefer direct SQLite for body/BLOB retrieval
-	if e.sqliteEngine != nil {
-		return e.sqliteEngine.GetMessageBySourceID(ctx, sourceMessageID, sourceIDs)
+	if e.sqliteEngine == nil {
+		return nil, errors.New("GetMessageBySourceID requires SQLite: pass sqliteDB to NewDuckDBEngine")
 	}
-
-	// Fall back to sqlite_scan
-	if !e.hasSQLite() {
-		return nil, errors.New("GetMessageBySourceID requires SQLite: pass sqlitePath to NewDuckDBEngine")
-	}
-
-	conditions, args := appendSourceFilter([]string{"m.source_message_id = ?"}, []any{sourceMessageID}, "m.", nil, sourceIDs)
-	return e.getMessageByQuery(ctx, strings.Join(conditions, " AND "), args...)
+	return e.sqliteEngine.GetMessageBySourceID(ctx, sourceMessageID, sourceIDs)
 }
 
 // GetAttachment retrieves attachment metadata by ID.
@@ -2499,380 +2396,18 @@ func (e *DuckDBEngine) GetAttachmentsByHash(ctx context.Context, contentHash str
 // GetMessageRaw returns the decompressed raw MIME data for a message.
 func (e *DuckDBEngine) GetMessageRaw(ctx context.Context, id int64) ([]byte, error) {
 	if e.sqliteDB != nil {
-		return getMessageRawShared(ctx, e.sqliteDB, noopRebind, "", id)
+		return getMessageRawShared(ctx, e.sqliteDB, noopRebind, id)
 	}
 	return nil, errors.New("GetMessageRaw requires SQLite: pass sqliteDB to NewDuckDBEngine")
 }
 
-func (e *DuckDBEngine) getMessageByQuery(ctx context.Context, whereClause string, args ...any) (*MessageDetail, error) {
-	return getMessageByQueryShared(ctx, e.db, noopRebind, func(expr string) string { return "LOWER(" + expr + ")" }, "sqlite_db.", whereClause, args...)
-}
-
-// scannerPolicySQL qualifies the canonical archive predicates for DuckDB's
-// SQLite attachment. Keep predicates direct: sqlite_scanner cannot reliably
-// inline repeated policy CTEs when a source table is empty.
-func scannerPolicySQL(expression string) string {
-	tables := []string{
-		"conversations", "conversation_policy", "sources", "conversation_participants",
-		"participant_identifiers", "participant_contact_observations", "messages",
-		"message_recipients", "person_participants", "person_contact_points",
-		"participant_contact_observation_conversations", "communication_services",
-	}
-	replacements := make([]string, 0, len(tables)*4)
-	for _, table := range tables {
-		replacements = append(replacements, "FROM "+table+" ", "FROM sqlite_db."+table+" ",
-			"JOIN "+table+" ", "JOIN sqlite_db."+table+" ")
-	}
-	return strings.NewReplacer(replacements...).Replace(expression)
-}
-
 // Search performs a Gmail-style search query.
-// Uses direct SQLite connection for FTS5 support when available,
-// falls back to LIKE queries via sqlite_scan otherwise.
+// It delegates to SQLite for FTS5 support.
 func (e *DuckDBEngine) Search(ctx context.Context, q *search.Query, limit, offset int) ([]MessageSummary, error) {
-	// Prefer direct SQLite for FTS5 support
-	if e.sqliteEngine != nil {
-		return e.sqliteEngine.Search(ctx, q, limit, offset)
+	if e.sqliteEngine == nil {
+		return nil, errors.New("Search requires SQLite: pass sqliteDB to NewDuckDBEngine")
 	}
-
-	if q.HasOR() {
-		return nil, errors.New("pipe OR requires a direct SQLite engine")
-	}
-
-	// Fall back to sqlite_scan with LIKE queries (no FTS)
-	if !e.hasSQLite() {
-		return nil, errors.New("Search requires SQLite: pass sqlitePath to NewDuckDBEngine")
-	}
-	// This fallback fetches labels from Parquet for its results.
-	release, err := e.acquireCacheRead(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer release()
-
-	var conditions []string
-	var args []any
-	var joins []string
-
-	policyWhere := scannerPolicySQL(store.LexicalMessageWhere("m", q.IncludeCold))
-	conditions = append(conditions, searchMessageVisibilityWhere("m", q), policyWhere)
-
-	// Live scanner reads apply the same value eligibility as the SQLite store.
-	scannerEligibility := func(participant, value, kind string) string {
-		return scannerPolicySQL(store.SenderEligibility(participant, value, kind))
-	}
-	for _, address := range q.FromAddrs {
-		condition, _, senderArgs := search.SenderLookup(address, func(column string) string { return "LOWER(" + column + ")" }, "sqlite_db.messages", "sqlite_db.message_recipients", "sqlite_db.participants", "m", scannerEligibility)
-		conditions = append(conditions, condition)
-		args = append(args, senderArgs...)
-	}
-
-	// To filter
-	if len(q.ToAddrs) > 0 {
-		joins = append(joins, `
-			JOIN sqlite_db.message_recipients mr_to ON mr_to.message_id = m.id AND mr_to.recipient_type = 'to'
-			JOIN sqlite_db.participants p_to ON p_to.id = mr_to.participant_id
-		`)
-		placeholders := make([]string, len(q.ToAddrs))
-		for i, addr := range q.ToAddrs {
-			placeholders[i] = "?"
-			args = append(args, addr)
-		}
-		conditions = append(conditions, fmt.Sprintf("LOWER(p_to.email_address) IN (%s)", strings.Join(placeholders, ",")),
-			scannerPolicySQL(store.FullParticipantValueWhere("p_to.id", "'email'", "p_to.email_address")))
-	}
-
-	// Label filter
-	if len(q.Labels) > 0 {
-		joins = append(joins, `
-			JOIN sqlite_db.message_labels ml ON ml.message_id = m.id
-			JOIN sqlite_db.labels l ON l.id = ml.label_id
-		`)
-		placeholders := make([]string, len(q.Labels))
-		for i, label := range q.Labels {
-			placeholders[i] = "?"
-			args = append(args, label)
-		}
-		conditions = append(conditions, fmt.Sprintf("l.name IN (%s)", strings.Join(placeholders, ",")))
-	}
-	for _, label := range q.ExactLabels {
-		conditions = append(conditions, `EXISTS (
-			SELECT 1 FROM sqlite_db.message_labels ml_exact
-			JOIN sqlite_db.labels l_exact ON l_exact.id = ml_exact.label_id
-			WHERE ml_exact.message_id = m.id AND LOWER(l_exact.name) = LOWER(?)
-		)`)
-		args = append(args, label)
-	}
-
-	// Subject filter (case-insensitive with ILIKE)
-	if len(q.SubjectTerms) > 0 {
-		for _, term := range q.SubjectTerms {
-			conditions = append(conditions, "m.subject ILIKE ?")
-			args = append(args, "%"+term+"%")
-		}
-	}
-
-	// List-Id filters use literal, case-insensitive substring matching.
-	// Keep one predicate per term so repeated list: operators are ANDed.
-	for _, listID := range q.ListIDs {
-		if strings.TrimSpace(listID) == "" {
-			continue
-		}
-		conditions = append(conditions, "m.list_id ILIKE ? ESCAPE '\\'")
-		args = append(args, "%"+escapeSQLiteLike(listID)+"%")
-	}
-	// account: and received: match the derived account projection.
-	if accountConditions, accountArgs := search.AccountConditions(q, "m"); len(accountConditions) > 0 {
-		conditions = append(conditions, accountConditions...)
-		args = append(args, accountArgs...)
-	}
-	conditions, args = appendAccountScopeConditions(conditions, args, q.AccountScopes, "m")
-	for _, filename := range q.Filenames {
-		conditions = append(conditions, `EXISTS (SELECT 1 FROM sqlite_db.attachments fa WHERE fa.message_id = m.id AND fa.filename ILIKE ? ESCAPE '\')`)
-		args = append(args, "%"+escapeILIKE(filename)+"%")
-	}
-
-	if len(q.MessageTypes) > 0 {
-		condition, conditionArgs := duckDBMessageTypeCondition("m", q.MessageTypes)
-		if condition != "" {
-			conditions = append(conditions, condition)
-			args = append(args, conditionArgs...)
-		}
-	}
-
-	// Has attachment filter
-	if q.HasAttachment != nil && *q.HasAttachment {
-		conditions = append(conditions, "m.has_attachments = 1")
-	}
-
-	// Date range filters
-	if q.AfterDate != nil {
-		conditions = append(conditions, "m.sent_at >= CAST(? AS TIMESTAMP)")
-		args = append(args, duckDBDateParam(*q.AfterDate))
-	}
-	if q.BeforeDate != nil {
-		conditions = append(conditions, "m.sent_at < CAST(? AS TIMESTAMP)")
-		args = append(args, duckDBDateParam(*q.BeforeDate))
-	}
-
-	// Size filters
-	if q.LargerThan != nil {
-		conditions = append(conditions, "m.size_estimate > ?")
-		args = append(args, *q.LargerThan)
-	}
-	if q.SmallerThan != nil {
-		conditions = append(conditions, "m.size_estimate < ?")
-		args = append(args, *q.SmallerThan)
-	}
-
-	// Full-text search: use ILIKE fallback (FTS5 not available via sqlite_scan)
-	// Only search subject/snippet; body is in separate table, use FTS for body search
-	if len(q.TextTerms) > 0 {
-		for _, term := range q.TextTerms {
-			likeTerm := "%" + term + "%"
-			conditions = append(conditions, "(m.subject ILIKE ? OR m.snippet ILIKE ?)")
-			args = append(args, likeTerm, likeTerm)
-		}
-	}
-
-	// Account filter
-	conditions, args = appendSourceFilter(conditions, args, "m.", nil, q.AccountIDs)
-	conditions, args = appendConversationFilter(
-		conditions, args, "m.conversation_id", q.ConversationIDs,
-	)
-
-	// Excluded criteria (-word, -op:value) for sqlite_scan fallback.
-	if !q.Exclude.IsEmpty() {
-		excl := q.Exclude
-		for _, address := range excl.FromAddrs {
-			condition, _, senderArgs := search.SenderLookup(address, func(column string) string { return "LOWER(" + column + ")" }, "sqlite_db.messages", "sqlite_db.message_recipients", "sqlite_db.participants", "m", scannerEligibility)
-			conditions = append(conditions, "NOT ("+condition+")")
-			args = append(args, senderArgs...)
-		}
-		for _, group := range []struct {
-			role  string
-			addrs []string
-		}{{"to", excl.ToAddrs}, {"cc", excl.CcAddrs}, {"bcc", excl.BccAddrs}} {
-			for _, addr := range group.addrs {
-				lower := strings.ToLower(addr)
-				if strings.HasPrefix(lower, "@") {
-					conditions = append(conditions, fmt.Sprintf(`NOT EXISTS (
-						SELECT 1 FROM sqlite_db.message_recipients mr_ex
-						JOIN sqlite_db.participants p_ex ON p_ex.id = mr_ex.participant_id
-						WHERE mr_ex.message_id = m.id
-						  AND mr_ex.recipient_type = '%s'
-						  AND LOWER(p_ex.email_address) LIKE ? ESCAPE '\'
-						  AND %s
-					)`, group.role, scannerPolicySQL(store.FullParticipantValueWhere("p_ex.id", "'email'", "p_ex.email_address"))))
-					args = append(args, "%"+escapeILIKE(lower))
-				} else {
-					conditions = append(conditions, fmt.Sprintf(`NOT EXISTS (
-						SELECT 1 FROM sqlite_db.message_recipients mr_ex
-						JOIN sqlite_db.participants p_ex ON p_ex.id = mr_ex.participant_id
-						WHERE mr_ex.message_id = m.id
-						  AND mr_ex.recipient_type = '%s'
-						  AND ((LOWER(p_ex.email_address) = ? AND %s) OR (p_ex.phone_number = ? AND %s))
-					)`, group.role, scannerPolicySQL(store.FullParticipantValueWhere("p_ex.id", "'email'", "p_ex.email_address")), scannerPolicySQL(store.FullParticipantValueWhere("p_ex.id", "'phone'", "p_ex.phone_number"))))
-					args = append(args, lower, lower)
-				}
-			}
-		}
-		for _, label := range excl.Labels {
-			conditions = append(conditions, `NOT EXISTS (
-				SELECT 1 FROM sqlite_db.message_labels ml_ex
-				JOIN sqlite_db.labels l_ex ON l_ex.id = ml_ex.label_id
-				WHERE ml_ex.message_id = m.id AND l_ex.name ILIKE ? ESCAPE '\'
-			)`)
-			args = append(args, "%"+escapeILIKE(label)+"%")
-		}
-		for _, term := range excl.SubjectTerms {
-			conditions = append(conditions, `NOT (COALESCE(m.subject, '') ILIKE ? ESCAPE '\')`)
-			args = append(args, "%"+escapeILIKE(term)+"%")
-		}
-		for _, listID := range excl.ListIDs {
-			if strings.TrimSpace(listID) == "" {
-				continue
-			}
-			conditions = append(conditions, `NOT (COALESCE(m.list_id, '') ILIKE ? ESCAPE '\')`)
-			args = append(args, "%"+escapeILIKE(listID)+"%")
-		}
-		if exclAccountConds, exclAccountArgs := search.ExcludedAccountConditions(q, "m"); len(exclAccountConds) > 0 {
-			conditions = append(conditions, exclAccountConds...)
-			args = append(args, exclAccountArgs...)
-		}
-		for _, filename := range excl.Filenames {
-			conditions = append(conditions, `NOT EXISTS (SELECT 1 FROM sqlite_db.attachments fa WHERE fa.message_id = m.id AND fa.filename ILIKE ? ESCAPE '\')`)
-			args = append(args, "%"+escapeILIKE(filename)+"%")
-		}
-		if len(excl.MessageTypes) > 0 {
-			condition, conditionArgs := duckDBMessageTypeCondition("m", excl.MessageTypes)
-			if condition != "" {
-				conditions = append(conditions, "NOT COALESCE("+condition+", FALSE)")
-				args = append(args, conditionArgs...)
-			}
-		}
-		if excl.HasAttachment != nil && *excl.HasAttachment {
-			conditions = append(conditions, "COALESCE(TRY_CAST(m.has_attachments AS BOOLEAN), false) = false")
-		}
-		if excl.AfterDate != nil {
-			conditions = append(conditions, "(m.sent_at IS NULL OR m.sent_at < CAST(? AS TIMESTAMP))")
-			args = append(args, duckDBDateParam(*excl.AfterDate))
-		}
-		if excl.BeforeDate != nil {
-			conditions = append(conditions, "(m.sent_at IS NULL OR m.sent_at >= CAST(? AS TIMESTAMP))")
-			args = append(args, duckDBDateParam(*excl.BeforeDate))
-		}
-		if excl.LargerThan != nil {
-			conditions = append(conditions, "(m.size_estimate IS NULL OR m.size_estimate <= ?)")
-			args = append(args, *excl.LargerThan)
-		}
-		if excl.SmallerThan != nil {
-			conditions = append(conditions, "(m.size_estimate IS NULL OR m.size_estimate >= ?)")
-			args = append(args, *excl.SmallerThan)
-		}
-		if len(excl.ConversationIDs) > 0 {
-			placeholders := make([]string, len(excl.ConversationIDs))
-			for i, id := range excl.ConversationIDs {
-				placeholders[i] = "?"
-				args = append(args, id)
-			}
-			conditions = append(conditions, "(m.conversation_id IS NULL OR m.conversation_id NOT IN ("+strings.Join(placeholders, ",")+"))")
-		}
-		for _, term := range excl.TextTerms {
-			likeTerm := "%" + escapeILIKE(term) + "%"
-			conditions = append(conditions, `NOT (COALESCE(m.subject, '') ILIKE ? ESCAPE '\' OR COALESCE(m.snippet, '') ILIKE ? ESCAPE '\')`)
-			args = append(args, likeTerm, likeTerm)
-		}
-	}
-
-	if limit == 0 {
-		limit = 100
-	}
-
-	query := fmt.Sprintf(`
-		SELECT DISTINCT
-			m.id,
-			CAST(m.source_id AS BIGINT) as source_id,
-			m.source_message_id,
-			m.conversation_id,
-			COALESCE(conv.source_conversation_id, ''),
-			COALESCE(m.subject, ''),
-			COALESCE(m.snippet, ''),
-			%s,
-			%s,
-			m.sent_at,
-			COALESCE(m.size_estimate, 0),
-			m.has_attachments,
-			m.hidden_text_present,
-			m.attachment_count,
-			m.deleted_from_source_at,
-			COALESCE(m.message_type, '')
-		FROM sqlite_db.messages m
-		LEFT JOIN sqlite_db.message_recipients mr_sender ON mr_sender.message_id = m.id AND mr_sender.recipient_type = 'from'
-		LEFT JOIN sqlite_db.participants p_sender ON p_sender.id = mr_sender.participant_id
-		LEFT JOIN sqlite_db.conversations conv ON conv.id = m.conversation_id
-		%s
-		WHERE %s
-		ORDER BY m.sent_at DESC
-		LIMIT ? OFFSET ?
-	`, "COALESCE(CASE WHEN mr_sender.is_relayed THEN NULLIF(mr_sender.email_address, '') END, NULLIF("+scannerPolicySQL(eligibleParticipantEmailExpr("p_sender"))+", ''), '')",
-		scannerPolicySQL(eligibleRecipientNameExpr("mr_sender", "p_sender")),
-		strings.Join(joins, "\n"), strings.Join(conditions, " AND "))
-
-	args = append(args, limit, offset)
-
-	rows, err := e.db.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, fmt.Errorf("search messages: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-
-	var results []MessageSummary
-	for rows.Next() {
-		var msg MessageSummary
-		var sentAt sql.NullTime
-		var deletedAt sql.NullTime
-		if err := rows.Scan(
-			&msg.ID,
-			&msg.SourceID,
-			&msg.SourceMessageID,
-			&msg.ConversationID,
-			&msg.SourceConversationID,
-			&msg.Subject,
-			&msg.Snippet,
-			&msg.FromEmail,
-			&msg.FromName,
-			&sentAt,
-			&msg.SizeEstimate,
-			&msg.HasAttachments,
-			&msg.HiddenTextPresent,
-			&msg.AttachmentCount,
-			&deletedAt,
-			&msg.MessageType,
-		); err != nil {
-			return nil, fmt.Errorf("scan message: %w", err)
-		}
-		if sentAt.Valid {
-			msg.SentAt = sentAt.Time
-		}
-		if deletedAt.Valid {
-			msg.DeletedAt = &deletedAt.Time
-		}
-		results = append(results, msg)
-	}
-
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate messages: %w", err)
-	}
-
-	// Fetch labels for results
-	if len(results) > 0 {
-		if err := e.fetchLabelsForMessages(ctx, results); err != nil {
-			return nil, fmt.Errorf("fetch labels: %w", err)
-		}
-	}
-
-	return results, nil
+	return e.sqliteEngine.Search(ctx, q, limit, offset)
 }
 
 // SearchDeep delegates complete filtered full-text search to the direct
@@ -2898,8 +2433,7 @@ func (e *DuckDBEngine) SearchDeepWithStats(
 }
 
 // SearchMessageBodies delegates to the direct SQLite engine so FTS5 can scope
-// MATCH to the indexed body column. The sqlite_scanner fallback is
-// intentionally unsupported: exact body search must never scan message_bodies.
+// MATCH to the indexed body column. It never scans message_bodies.
 func (e *DuckDBEngine) SearchMessageBodies(ctx context.Context, q *search.Query, limit, offset int) (*SearchFastResult, error) {
 	if e.sqliteEngine == nil {
 		return nil, fmt.Errorf("%w: a direct SQLite engine is required; reopen the query engine with a SQLite connection", ErrMessageBodySearchUnavailable)
