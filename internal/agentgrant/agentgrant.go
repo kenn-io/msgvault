@@ -157,6 +157,7 @@ type Registry struct {
 	entries map[string]entry // keyed by grant ID
 	// suspensions select grants that cannot be used at the moment.
 	suspensions []*func(Grant) bool
+	endings     uint64
 }
 
 func NewRegistry() *Registry {
@@ -285,6 +286,7 @@ func (r *Registry) Suspend(match func(Grant) bool) (finish func(end bool) []stri
 		if !end {
 			return nil
 		}
+		r.endings++
 		var labels []string
 		for id, e := range r.entries {
 			if match(e.grant) {
@@ -295,6 +297,15 @@ func (r *Registry) Suspend(match func(Grant) bool) (finish func(end bool) []stri
 		slices.Sort(labels)
 		return labels
 	}
+}
+
+// Endings counts the suspensions that ended their grants. A caller that looks up
+// accounts for a new grant compares it before and after, because the accounts
+// can have changed in between.
+func (r *Registry) Endings() uint64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.endings
 }
 
 // Active reports whether a grant can still be used. A request that looked the

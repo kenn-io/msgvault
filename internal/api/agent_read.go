@@ -17,6 +17,22 @@ func agentReadDenied(permission agentgrant.Permission) *apiHTTPError {
 	return newAPIHTTPError(http.StatusForbidden, "permission_denied", "Agent grant requires "+string(permission)+" on the requested sources")
 }
 
+// endedAgentTokenMiddleware refuses a request whose token ended while it waited
+// for its body or behind another operation, such as an account merge.
+func (s *Server) endedAgentTokenMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if grant := s.requestAuthentication(r).Grant; grant != nil && s.agentGrants != nil && !s.agentGrants.Active(grant.ID) {
+			writeAPIHTTPError(w, errAgentTokenEnded())
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func errAgentTokenEnded() *apiHTTPError {
+	return newAPIHTTPError(http.StatusUnauthorized, "unauthorized", "The agent token is no longer valid")
+}
+
 func (s *Server) agentObjectSourceAllowed(r *http.Request, sourceID int64) bool {
 	if ids := sourcescope.IDs(r.Context()); ids != nil && !slices.Contains(ids, sourceID) {
 		return false
@@ -140,7 +156,7 @@ func (s *Server) beginAgentRead(req *http.Request, operation string, grant *agen
 	// that still works now cannot see messages of a later merge.
 	if grant != nil && s.agentGrants != nil && !s.agentGrants.Active(grant.ID) {
 		release()
-		return nil, newAPIHTTPError(http.StatusUnauthorized, "unauthorized", "The agent token is no longer valid")
+		return nil, errAgentTokenEnded()
 	}
 	return release, nil
 }
