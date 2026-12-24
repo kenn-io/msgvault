@@ -170,7 +170,7 @@ multiple JSON objects, and caps the request body at 1 MiB.
 | `event_id` | Required for update/delete/move/respond |
 | `event` | Partial writable event fields: `summary`, `description`, `location`, `start`, `end`, `recurrence`, `attendees`, `reminders`; omitted update fields are preserved, explicit empty values clear |
 | `add_attendees` | Guest email array for update, preserving existing attendees; excludes `event.attendees` replacement |
-| `send_updates` | `none` by default, `all`, or `externalOnly` |
+| `send_updates` | `none` by default, `all`, or `externalOnly`. Writes with `all` or `externalOnly` fail with `calendar_denied` if the account’s Gmail source or any affected calendar source has an explicit `off` or `draft_only` policy. An IMAP source for the same address doesn’t control Google Calendar. |
 | `scope`, `original_start` | Recurring scope `single` (default), `all`, or `future` for update/delete; original occurrence start is RFC3339 or an all-day date |
 | `destination` | Required calendar ID or alias for move |
 | `response` | Required self RSVP: `accepted`, `declined`, or `tentative` |
@@ -235,7 +235,7 @@ limits, notification behavior, and reconciliation instructions.
 The API publishes its generated OpenAPI contract at `/openapi.json`.
 `msgvault openapi` prints the checked-in contract without starting a daemon or
 opening an archive. OpenAPI `info.version` is the **API schema version**;
-it is separate from the binary release version. The current schema is **5.148.0**.
+it is separate from the binary release version. The current schema is **5.150.0**.
 
 Schema 5.148.0 adds optional `source_conversation_id` to `GET /api/v1/messages/{id}` and lets you filter `GET /api/v1/search/similar` by `source_id`.
 
