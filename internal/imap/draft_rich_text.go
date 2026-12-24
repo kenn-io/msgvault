@@ -420,9 +420,9 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 			if hidden == "" && (tag == "b" || tag == "strong") {
 				boldGap = true
 			}
-			if hidden == "" && tag == "li" && kind == xhtml.StartTagToken {
+			listGap = listGap || (hidden == "" && tag == "li" && kind == xhtml.StartTagToken)
+			if hidden == "" && (tag == "ul" || tag == "ol") && kind == xhtml.StartTagToken {
 				listDepth++
-				listGap = true
 			}
 			if tag == "body" {
 				afterBodyClose = false
@@ -460,7 +460,7 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 			if hidden == "" && (tag == "b" || tag == "strong") {
 				boldGap = true
 			}
-			if hidden == "" && tag == "li" && listDepth > 0 {
+			if hidden == "" && (tag == "ul" || tag == "ol") && listDepth > 0 {
 				listDepth--
 			}
 			if tag == "body" {

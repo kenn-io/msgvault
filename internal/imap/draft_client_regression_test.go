@@ -493,6 +493,7 @@ func TestDraftHTMLLineBoundaries(t *testing.T) {
 		{"last line", "A<br>B<br>C", "A\nB\nC", "A\nB", "A<br>B"},
 		{"numeric items", "<p>Hello</p><ol><li>1</li><li>2</li></ol>", "Hello\n1. 1\n2. 2", "Hi\n1. 1\n2. 2", "<p>Hi</p><ol><li>1</li><li>2</li></ol>"},
 		{"implicit item ends", "<ul><li>A<li>B<li>C</ul>", "- A\n- B\n- C", "- A\n- C", "<ul><li>A<li>C</ul>"},
+		{"paragraph after implicit item end", "<ul><li>A</ul><p>B</p>", "- A\nB", "- A\nB\nC", "<ul><li>A</ul><p>B<br>C</p>"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := editDraftHTML(tc.markup, tc.plain, tc.edited)
