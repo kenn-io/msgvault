@@ -722,7 +722,7 @@
       {localSearch}
       localLabels={localStatus ? localSearchLabels(localStatus) : undefined}
       followedServer={localStatus?.provider === 'server'}
-      {localError} onLocalSearch={() => void turnOnLocalSearch()} onRetry={refreshFeatureStatus} onRetryBuild={retryLocalBuild} failedBuild={buildFailedID}
+      {localError} onLocalSearch={() => void turnOnLocalSearch()} onRetry={refreshFeatureStatus} onRetryBuild={retryLocalBuild} failedBuild={buildFailedID === 'messages' && coverage?.status === 'initializing' ? '' : buildFailedID}
       onDetails={onOpenStatus} {onSources} {rows} working={building} onSetUp={(action) => void setUp(action)} onStart={startFeature} />
   {/if}
 {/snippet}

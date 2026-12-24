@@ -16,7 +16,7 @@
 
 <span class="build-index-action">
   {#if confirming}
-    <span>{resumable ? "Build the semantic index? Finished work is kept if your settings and account scope still match." : 'Start a full rebuild of the semantic index?'}</span>
+    <span>{resumable ? "Build the semantic index? Any finished work is kept if your settings and account scope still match." : 'Start a full rebuild of the semantic index?'}</span>
     <Button label="Cancel" {size} {disabled} tone="neutral" surface="outline" onclick={() => (confirming = false)} />
     <Button label={resumable ? 'Confirm build' : 'Confirm full rebuild'} {size} {disabled} tone="info" surface="solid" onclick={() => { confirming = false; onconfirm(); }} />
   {:else}

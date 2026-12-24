@@ -8,11 +8,20 @@
   interface Props {
     requestedMode?: ExploreSearchMode;
     coverage: SearchCoverageValue;
-    onaction?: (action: SearchCoverageAction) => void;
+    onaction?: (action: SearchCoverageAction) => void | Promise<void>;
   }
 
   let { requestedMode = 'full_text', coverage, onaction = undefined }: Props = $props();
+  let building = $state(false);
 
+  async function build(): Promise<void> {
+    building = true;
+    try {
+      await onaction?.('build_index');
+    } finally {
+      building = false;
+    }
+  }
 
   const count = $derived(coverage.eligible_count.toLocaleString());
   const percentage = $derived(Math.round(coverage.percentage).toLocaleString());
@@ -40,7 +49,7 @@
     <Button label="Retry" tone="info" surface="outline" onclick={() => onaction?.('retry')} />
   {/if}
   {#if actions.includes('build_index')}
-    <BuildIndexAction resumable={coverage.status === 'unavailable'} onconfirm={() => onaction?.('build_index')} />
+    <BuildIndexAction resumable={coverage.status === 'unavailable'} disabled={building} onconfirm={() => void build()} />
   {/if}
 </div>
 

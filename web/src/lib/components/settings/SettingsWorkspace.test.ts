@@ -1517,8 +1517,8 @@ it.each([
   const { client, operationsController, seen } = fixture(settingsDoc(), request => {
     const path = new URL(request.url).pathname;
     if (path === '/api/v1/operations/status') return Response.json({ lanes: lanes(lane('message_embedding')) });
-    // The failed build left an unfinished index, so the server offers no build action.
-    if (path === '/api/v1/search/coverage') return Response.json(runs ? { eligible_count: 10, embedded_count: 0, percentage: 0, cache_revision: 'cache-1', status: 'initializing', actions: [] } : { eligible_count: 10, embedded_count: 0, percentage: 0, cache_revision: 'cache-1', status: 'unavailable', actions: ['build_index'] });
+    // The failed build left a partial index and nothing running, so the server offers no build action.
+    if (path === '/api/v1/search/coverage') return Response.json(runs ? { eligible_count: 10, embedded_count: 2, percentage: 20, cache_revision: 'cache-1', status: 'incomplete', actions: [] } : { eligible_count: 10, embedded_count: 0, percentage: 0, cache_revision: 'cache-1', status: 'unavailable', actions: ['build_index'] });
     if (path === '/api/v1/cli/run') return ++runs === 1 ? Response.json({ error: 'internal', message: 'embedding endpoint failed' }, { status: 500 }) : pending;
     if (path === '/api/v1/embeddings/local') return Response.json(localStatus(local));
   });
@@ -1540,6 +1540,23 @@ it.each([
   } finally {
     finish(new Response('{"type":"complete"}\n'));
   }
+});
+
+it('offers no Retry when the build is rejected because another one is already running', async () => {
+  let runs = 0;
+  const { client, operationsController, onStatusChange } = fixture(settingsDoc(), request => {
+    const path = new URL(request.url).pathname;
+    if (path === '/api/v1/operations/status') return Response.json({ lanes: lanes(lane('message_embedding')) });
+    if (path === '/api/v1/search/coverage') return Response.json(runs ? { eligible_count: 10, embedded_count: 0, percentage: 0, cache_revision: 'cache-1', status: 'initializing', actions: [] } : { eligible_count: 10, embedded_count: 0, percentage: 0, cache_revision: 'cache-1', status: 'unavailable', actions: ['build_index'] });
+    if (path === '/api/v1/cli/run') { runs += 1; return Response.json({ error: 'conflict', message: 'a build is already running' }, { status: 409 }); }
+  });
+  render(SettingsWorkspace, { client, operationsController, onStatusChange });
+  await fireEvent.click(await screen.findByRole('button', { name: 'Build index, Search by meaning' }));
+  await fireEvent.click(screen.getByRole('button', { name: 'Confirm build' }));
+  const row = document.querySelector<HTMLElement>('[data-feature="message_embedding"]')!;
+  await within(row).findByText('Initializing');
+  await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('already running'));
+  expect(within(row).queryByRole('button', { name: 'Retry, Search by meaning' })).toBeNull();
 });
 
 it('offers Retry after a manual index build fails and drops it once a build succeeds', async () => {
