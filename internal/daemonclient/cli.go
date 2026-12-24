@@ -1141,7 +1141,7 @@ func (c *Client) GetCLICollection(ctx context.Context, name string) (*CLICollect
 			})
 		},
 		func(*generated.GetCLICollectionResp) error {
-			return opserr.NotFound(store.ErrCollectionNotFound)
+			return store.ErrCollectionNotFound
 		},
 	)
 	if err != nil {

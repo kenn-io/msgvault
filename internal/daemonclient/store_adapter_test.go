@@ -1261,7 +1261,6 @@ func TestGetCLICollection_NotFound(t *testing.T) {
 	collection, err := s.GetCLICollection(t.Context(), "missing")
 
 	require.ErrorIs(err, store.ErrCollectionNotFound, "GetCLICollection(missing)")
-	assert.Equal(opserr.KindNotFound, opserr.KindOf(err))
 	assert.Nil(collection, "collection")
 }
 

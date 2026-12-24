@@ -131,8 +131,6 @@ func TestRenameErrors(t *testing.T) {
 	} {
 		_, err := Rename(t.Context(), f.Store, RenameRequest{Name: tc.name, NewName: tc.newName})
 		assert.Equal(t, tc.kind, opserr.KindOf(err), "%q to %q", tc.name, tc.newName)
-		if tc.cause != nil {
-			require.ErrorIs(t, err, tc.cause)
-		}
+		require.ErrorIs(t, err, tc.cause)
 	}
 }
