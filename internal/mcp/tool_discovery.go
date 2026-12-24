@@ -87,12 +87,7 @@ func discoverTools(definitions []toolDefinition, query string, limit int) (*tool
 		// are never executed and have no links to the CLI or its lifecycle hooks.
 		command := &cobra.Command{Use: definition.name, Aliases: calendarSearchTerms[definition.name], Short: definition.description, Run: func(*cobra.Command, []string) {}}
 		if booking {
-			switch definition.name {
-			case "calendar_freebusy":
-				command.Aliases = append(command.Aliases, "double")
-			case "calendar_create":
-				command.Aliases = append(command.Aliases, "schedule a meeting", "set up a meeting")
-			}
+			command.Aliases = append(command.Aliases, bookingSearchTerms[definition.name]...)
 		}
 		keywords := append([]string{definition.name}, command.Aliases...)
 		for name, input := range definition.inputSchema.Properties {

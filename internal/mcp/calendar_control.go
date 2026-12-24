@@ -27,12 +27,17 @@ const untrustedCalendarContent = "Archived calendar event text and attendee-prov
 
 const calendarWriteGuide = " If the full tool list has no calendar write tool, this session can't set up, schedule, reschedule, or cancel appointments or meetings; see https://msgvault.io/docs/usage/chat/#calendar-control."
 
-var bookingQuery = regexp.MustCompile(`(?i)\b(meetings?|appointments?|book|booking|booked)\b`)
+var bookingQuery = regexp.MustCompile(`(?i)\b(meetings?|appointments?|book|booking|booked|schedule)\b`)
 
 var calendarSearchTerms = map[string][]string{
 	"calendar_freebusy": {"meeting availability", "free meeting slot"},
 	"calendar_create":   {"appointment"},
 	"calendar_update":   {"reschedule"},
+}
+
+var bookingSearchTerms = map[string][]string{
+	"calendar_freebusy": {"double"},
+	"calendar_create":   {"schedule a meeting", "set up a meeting"},
 	"calendar_delete":   {"cancel"},
 }
 
@@ -40,13 +45,13 @@ var stableCalendarTools = sync.OnceValue(func() []toolDefinition {
 	definitions := []toolDefinition{}
 	var pendingApprovals calendarApprovalStore
 	for _, tool := range []struct{ action, purpose string }{
-		{"create", "Book a meeting or appointment on Google Calendar. Set meeting details and guests in the event."},
+		{"create", "Add a calendar event: book a meeting or appointment on Google Calendar. Set meeting details and guests in the event."},
 		{"update", "Update or reschedule a live Google Calendar event, or change its guests."},
 		{"delete", "Delete or cancel a live Google Calendar event."},
 		{"move", "Move a live Google Calendar event to another calendar."},
 		{"respond", "RSVP to a live Google Calendar invitation."},
 		{"freebusy", "Check live Google Calendar free/busy availability before booking."},
-		{"conflicts", "Find meeting conflicts: live busy periods that overlap between Google Calendars."},
+		{"conflicts", "Find meeting conflicts in live availability: busy periods that overlap between Google Calendars."},
 	} {
 		action := tool.action
 		properties := map[string]*jsonschema.Schema{

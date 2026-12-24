@@ -109,7 +109,9 @@ func TestToolDiscoveryCalendarGuide(t *testing.T) {
 		assert.Contains(t, listed[ToolSearchTools]["description"], "Live calendar tools")
 		assert.Contains(t, listed[ToolSearchTools]["description"], "archived events")
 		assert.Contains(t, listed[ToolSearchTools]["description"], calendarWriteGuide)
+		results := searchToolsResponse(t, opts, writes, "availability", 8).Results
 		for _, name := range []string{"calendar_freebusy", "calendar_conflicts"} {
+			assert.True(t, slices.ContainsFunc(results, func(result toolDiscoveryResult) bool { return result.Name == name }), name)
 			description, ok := listed[name]["description"].(string)
 			require.True(t, ok, name)
 			_, rest, _ := strings.Cut(description, ".")
@@ -133,6 +135,19 @@ func TestToolDiscoveryArchivedCalendarGuide(t *testing.T) {
 			require.NotEqual(t, -1, i, query)
 			assert.Contains(t, results[i].Description, calendarWriteGuide, query)
 		}
+	}
+}
+
+func TestToolDiscoveryCalendarWrites(t *testing.T) {
+	opts := daemonProxyMemoryOptions()
+	opts.AllowCalendarWrites = true
+	for _, query := range []string{"add an event to my calendar", "schedule lunch tomorrow", "schedule a call with Sam", "schedule an event"} {
+		results := searchToolsResponse(t, opts, true, query, 1).Results
+		require.Len(t, results, 1, query)
+		assert.Equal(t, "calendar_create", results[0].Name, query)
+	}
+	for _, result := range searchToolsResponse(t, opts, true, "cancel my subscription", 1).Results {
+		assert.NotEqual(t, "calendar_delete", result.Name)
 	}
 }
 
@@ -162,6 +177,7 @@ func TestToolDiscoveryCalendar(t *testing.T) {
 			{"book an appointment", "calendar_create"},
 			{"book a meeting with Sam", "calendar_create"},
 			{"schedule a meeting", "calendar_create"},
+			{"cancel my meeting", "calendar_delete"},
 			{"reschedule my appointment", "calendar_update"},
 			{"cancel my appointment", "calendar_delete"},
 			{"set up a meeting", "calendar_create"},
