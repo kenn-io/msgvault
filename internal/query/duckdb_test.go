@@ -4909,3 +4909,15 @@ func TestDuckDBAccentFilters(t *testing.T) {
 		assert.Empty(t, rows, term)
 	}
 }
+
+func TestDuckFoldSkipsASCIISenderNames(t *testing.T) {
+	db, err := sql.Open("duckdb", "")
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, db.Close()) })
+	_, err = db.ExecContext(t.Context(), "CREATE MACRO msgvault_fold(x) AS CASE WHEN x = 'Alice' THEN error('folded ASCII sender') ELSE lower(strip_accents(x)) END")
+	require.NoError(t, err)
+	var matches int
+	err = db.QueryRowContext(t.Context(), "SELECT count(*) FROM (VALUES ('Alice'), ('Zoë')) p(display_name) WHERE "+duckFold("p.display_name")+" LIKE "+duckFold("?"), "%e").Scan(&matches)
+	require.NoError(t, err)
+	assert.Equal(t, 2, matches)
+}
