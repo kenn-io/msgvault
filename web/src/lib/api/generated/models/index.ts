@@ -4,6 +4,7 @@
 
 export * from "./accountInfo";
 export * from "./accountListResponse";
+export * from "./accountMergeResult";
 export * from "./accountScope";
 export * from "./accountStatus";
 export * from "./action";
@@ -1030,6 +1031,7 @@ export * from "./savedView";
 export * from "./savedViewFilter";
 export * from "./savedViewFilterField";
 export * from "./savedViewFilterOperator";
+export * from "./savedViewScopeCount";
 export * from "./savedViewSort";
 export * from "./savedViewSortDirection";
 export * from "./savedViewSortField";
@@ -1112,7 +1114,6 @@ export * from "./source";
 export * from "./sourceCount";
 export * from "./sourceIdentitiesResponse";
 export * from "./sourceIdentityResponse";
-export * from "./sourceMergeResult";
 export * from "./sourceReference";
 export * from "./sourcesRequest";
 export * from "./sourceStatus";
