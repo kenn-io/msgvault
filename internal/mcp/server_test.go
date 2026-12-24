@@ -35,7 +35,6 @@ import (
 	"go.kenn.io/msgvault/internal/query/querytest"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/senderauth"
-	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 	"go.kenn.io/msgvault/internal/vector"
 	"go.kenn.io/msgvault/internal/vector/hybrid"
@@ -255,7 +254,7 @@ func TestErrorIsolationMiddlewarePreservesWrappedJSONRPCErrors(t *testing.T) {
 func TestSearchMetadata(t *testing.T) {
 	eng := &querytest.MockEngine{
 		SearchFastResults: []query.MessageSummary{
-			testutil.NewMessageSummary(1).WithSubject("Hello").WithFromEmail("alice@example.com").WithSourceConversationID("thread-abc").WithConversationID(99).Build(),
+			NewMessageSummary(1).WithSubject("Hello").WithFromEmail("alice@example.com").WithSourceConversationID("thread-abc").WithConversationID(99).Build(),
 		},
 	}
 	h := newTestHandlers(eng)
@@ -332,7 +331,7 @@ func TestSearchMetadata(t *testing.T) {
 				SearchFastWithStatsFunc: func(_ context.Context, q *search.Query, _ string, _ query.MessageFilter, group query.ViewType, _, _ int) (*query.SearchFastResult, error) {
 					assert.Equal(query.ViewNoStats, group)
 					got = q
-					return &query.SearchFastResult{Messages: []query.MessageSummary{testutil.NewMessageSummary(1).Build()}, TotalCount: 1}, nil
+					return &query.SearchFastResult{Messages: []query.MessageSummary{NewMessageSummary(1).Build()}, TotalCount: 1}, nil
 				},
 			}
 
@@ -510,12 +509,12 @@ func TestSearchMetadata_MetadataOnly(t *testing.T) {
 
 	eng := &querytest.MockEngine{
 		SearchFastResults: []query.MessageSummary{
-			testutil.NewMessageSummary(3).WithSubject("Fast only").Build(),
+			NewMessageSummary(3).WithSubject("Fast only").Build(),
 		},
 		// SearchResults would be returned by FTS body search — we set it to
 		// confirm search_metadata never touches it.
 		SearchResults: []query.MessageSummary{
-			testutil.NewMessageSummary(2).WithSubject("Body match").WithFromEmail("bob@example.com").Build(),
+			NewMessageSummary(2).WithSubject("Body match").WithFromEmail("bob@example.com").Build(),
 		},
 	}
 	h := newTestHandlers(eng)
@@ -541,7 +540,7 @@ func TestSearchMetadata_NonPositiveLimitUsesDefault(t *testing.T) {
 					assert.Equal(query.ViewNoStats, group)
 					assert.Equal(defaultSearchLimit+1, gotLimit, "limit")
 					assert.Equal(0, offset, "offset")
-					return &query.SearchFastResult{Messages: []query.MessageSummary{testutil.NewMessageSummary(1).WithSubject("Hello").Build()}, TotalCount: 1}, nil
+					return &query.SearchFastResult{Messages: []query.MessageSummary{NewMessageSummary(1).WithSubject("Hello").Build()}, TotalCount: 1}, nil
 				},
 			}
 			h := newTestHandlers(eng)
@@ -559,7 +558,7 @@ func TestSearchMetadata_NonPositiveLimitUsesDefault(t *testing.T) {
 func TestSearchMessagesCompatibilityDispatchesMetadata(t *testing.T) {
 	eng := &querytest.MockEngine{
 		SearchFastResults: []query.MessageSummary{
-			testutil.NewMessageSummary(3).WithSubject("legacy metadata result").Build(),
+			NewMessageSummary(3).WithSubject("legacy metadata result").Build(),
 		},
 	}
 	h := newTestHandlers(eng)
@@ -596,19 +595,19 @@ func TestSearchMessageBodies(t *testing.T) {
 		SearchFunc: func(context.Context, *search.Query, int, int) ([]query.MessageSummary, error) {
 			genericCalled = true
 			return []query.MessageSummary{
-				testutil.NewMessageSummary(99).WithSubject("Generic false positive").Build(),
+				NewMessageSummary(99).WithSubject("Generic false positive").Build(),
 			}, nil
 		},
 		SearchMessageBodiesFunc: func(context.Context, *search.Query, int, int) ([]query.MessageSummary, error) {
 			return []query.MessageSummary{
 				withBodySearchContext(
-					testutil.NewMessageSummary(2).WithSubject("Body match").WithFromEmail("bob@example.com").Build(),
+					NewMessageSummary(2).WithSubject("Body match").WithFromEmail("bob@example.com").Build(),
 					[]string{"The resistor value should be 5.1k ohms."}, false,
 				),
 			}, nil
 		},
 		Messages: map[int64]*query.MessageDetail{
-			2: testutil.NewMessageDetail(2).WithBodyText("The resistor value should be 5.1k ohms.").BuildPtr(),
+			2: NewMessageDetail(2).WithBodyText("The resistor value should be 5.1k ohms.").BuildPtr(),
 		},
 	}
 	h := newTestHandlers(eng)
@@ -635,7 +634,7 @@ func TestSearchMessageBodies(t *testing.T) {
 		eng := &querytest.MockEngine{
 			SearchMessageBodiesFunc: func(context.Context, *search.Query, int, int) ([]query.MessageSummary, error) {
 				return []query.MessageSummary{withBodySearchContext(
-					testutil.NewMessageSummary(3).WithSubject("Many hits").Build(),
+					NewMessageSummary(3).WithSubject("Many hits").Build(),
 					snippets, false,
 				)}, nil
 			},
@@ -1214,7 +1213,7 @@ func TestSearchMessageBodies_HybridUsesDaemonSearcher(t *testing.T) {
 			GetMessageSummariesByIDsFunc: func(_ context.Context, ids []int64) ([]query.MessageSummary, error) {
 				assert.Equal([]int64{102}, ids, "hydrated ids")
 				return []query.MessageSummary{
-					testutil.NewMessageSummary(102).WithSubject("Second").Build(),
+					NewMessageSummary(102).WithSubject("Second").Build(),
 				}, nil
 			},
 		}
@@ -1296,7 +1295,7 @@ func TestSearchMessageBodies_HybridViaSearcherAccumulatesLocalTimings(t *testing
 				GetMessageSummariesByIDsFunc: func(_ context.Context, ids []int64) ([]query.MessageSummary, error) {
 					synctest.Sleep(9 * time.Millisecond)
 					return []query.MessageSummary{
-						testutil.NewMessageSummary(ids[0]).WithSubject("Hydrated").Build(),
+						NewMessageSummary(ids[0]).WithSubject("Hydrated").Build(),
 					}, nil
 				},
 			},
@@ -1398,7 +1397,7 @@ func TestAttachVectorChunkMatches_HTMLOnlyUsesEmbeddingCorpus(t *testing.T) {
 	}}
 	h := &handlers{
 		engine: &querytest.MockEngine{Messages: map[int64]*query.MessageDetail{
-			messageID: testutil.NewMessageDetail(messageID).
+			messageID: NewMessageDetail(messageID).
 				WithSubject("").
 				WithBodyText("").
 				WithBodyHTML("<p>semantic <strong>needle</strong></p>").BuildPtr(),
@@ -1605,9 +1604,9 @@ func TestSearchMessageBodies_HybridModePagination(t *testing.T) {
 	})
 	mockEng := &querytest.MockEngine{
 		Messages: map[int64]*query.MessageDetail{
-			10: testutil.NewMessageDetail(10).WithBodyText("first hit").BuildPtr(),
-			20: testutil.NewMessageDetail(20).WithBodyText("second hit").BuildPtr(),
-			77: testutil.NewMessageDetail(msgID).WithBodyText("third hit").BuildPtr(),
+			10: NewMessageDetail(10).WithBodyText("first hit").BuildPtr(),
+			20: NewMessageDetail(20).WithBodyText("second hit").BuildPtr(),
+			77: NewMessageDetail(msgID).WithBodyText("third hit").BuildPtr(),
 		},
 	}
 	h := &handlers{
@@ -1652,7 +1651,7 @@ func TestSearchMessageBodies_HybridPagination_NoUnreachableHasMore(t *testing.T)
 	for i := range maxPage {
 		id := int64(i + 1)
 		hits[i] = vector.Hit{MessageID: id, Score: 1.0 - float64(i)*0.01}
-		msgs[id] = testutil.NewMessageDetail(id).WithBodyText("hit").BuildPtr()
+		msgs[id] = NewMessageDetail(id).WithBodyText("hit").BuildPtr()
 	}
 	backend := &fakeBackend{
 		active: vector.Generation{
@@ -1710,7 +1709,7 @@ func TestSearchMessageBodies_HybridPagination_NoHasMoreAtMaxPageBoundary(t *test
 	for i := range hitCount {
 		id := int64(i + 1)
 		hits[i] = vector.Hit{MessageID: id, Score: 1.0 - float64(i)*0.01}
-		msgs[id] = testutil.NewMessageDetail(id).WithBodyText("hit").BuildPtr()
+		msgs[id] = NewMessageDetail(id).WithBodyText("hit").BuildPtr()
 	}
 	backend := &fakeBackend{
 		active: vector.Generation{
@@ -1767,7 +1766,7 @@ func TestSearchMessageBodies_HybridPagination_ProbeRowDetectsMore(t *testing.T) 
 	for i := range hitCount {
 		id := int64(i + 1)
 		hits[i] = vector.Hit{MessageID: id, Score: 1.0 - float64(i)*0.01}
-		msgs[id] = testutil.NewMessageDetail(id).WithBodyText("hit").BuildPtr()
+		msgs[id] = NewMessageDetail(id).WithBodyText("hit").BuildPtr()
 	}
 	backend := &fakeBackend{
 		active: vector.Generation{
@@ -1890,7 +1889,7 @@ func TestGetMessage(t *testing.T) {
 			{"scan limit", strings.Repeat("a", msgsegment.MaxBodyBytes+1), "email", "", nil, []msgsegment.Segment{{Kind: msgsegment.Authored, Start: 0, End: msgsegment.MaxBodyBytes + 1}}, true},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				message := testutil.NewMessageDetail(42).WithBodyText(tc.body).WithBodyHTML(tc.html).BuildPtr()
+				message := NewMessageDetail(42).WithBodyText(tc.body).WithBodyHTML(tc.html).BuildPtr()
 				message.MessageType = tc.messageType
 				h := newTestHandlers(&querytest.MockEngine{Messages: map[int64]*query.MessageDetail{42: message}})
 				args := map[string]any{"id": float64(42), "include_segments": true}
@@ -1925,7 +1924,7 @@ func TestGetMessage(t *testing.T) {
 		t.Run("stored text", func(t *testing.T) {
 			assert := assert.New(t)
 			h := newTestHandlers(&querytest.MockEngine{Messages: map[int64]*query.MessageDetail{
-				42: testutil.NewMessageDetail(42).WithBodyText(text).WithBodyHTML(parsed.BodyHTML).BuildPtr(),
+				42: NewMessageDetail(42).WithBodyText(text).WithBodyHTML(parsed.BodyHTML).BuildPtr(),
 			}})
 			got := runTool[getMessageResponse](t, ToolGetMessage, h.getMessage, map[string]any{"id": float64(42), "include_segments": true, "full_body": true})
 			assert.Equal(bodyFormatText, got.BodyFormat)
@@ -1936,7 +1935,7 @@ func TestGetMessage(t *testing.T) {
 		t.Run("no stored text", func(t *testing.T) {
 			assert := assert.New(t)
 			h := newTestHandlers(&querytest.MockEngine{Messages: map[int64]*query.MessageDetail{
-				42: testutil.NewMessageDetail(42).WithBodyText("").WithBodyHTML(parsed.BodyHTML).BuildPtr(),
+				42: NewMessageDetail(42).WithBodyText("").WithBodyHTML(parsed.BodyHTML).BuildPtr(),
 			}})
 			got := runTool[getMessageResponse](t, ToolGetMessage, h.getMessage, map[string]any{"id": float64(42), "include_segments": true, "full_body": true})
 			assert.Equal(bodyFormatHTMLText, got.BodyFormat)
@@ -1960,7 +1959,7 @@ func TestGetMessage(t *testing.T) {
 		assert := assert.New(t)
 		body := strings.Repeat("a\n> b\n", 70000)
 		h := newTestHandlers(&querytest.MockEngine{Messages: map[int64]*query.MessageDetail{
-			42: testutil.NewMessageDetail(42).WithBodyText(body).BuildPtr(),
+			42: NewMessageDetail(42).WithBodyText(body).BuildPtr(),
 		}})
 		page := runTool[getMessageResponse](t, ToolGetMessage, h.getMessage, map[string]any{"id": float64(42), "include_segments": true, "max_chars": float64(4)})
 		assert.Equal([]msgsegment.Segment{{Kind: msgsegment.Authored, Start: 0, End: 2}, {Kind: msgsegment.Quoted, Start: 2, End: 6, Depth: 1}}, page.Segments)
@@ -1972,7 +1971,7 @@ func TestGetMessage(t *testing.T) {
 
 	t.Run("segment flag off", func(t *testing.T) {
 		h := newTestHandlers(&querytest.MockEngine{Messages: map[int64]*query.MessageDetail{
-			42: testutil.NewMessageDetail(42).WithBodyText("New\n> Old\n").BuildPtr(),
+			42: NewMessageDetail(42).WithBodyText("New\n> Old\n").BuildPtr(),
 		}})
 		for _, args := range []map[string]any{{"id": float64(42)}, {"id": float64(42), "include_segments": false}} {
 			got := runTool[map[string]any](t, ToolGetMessage, h.getMessage, args)
@@ -1986,8 +1985,8 @@ func TestGetMessage(t *testing.T) {
 		assert := assert.New(t)
 		require := require.New(t)
 		eng := &querytest.MockEngine{Messages: map[int64]*query.MessageDetail{
-			42: testutil.NewMessageDetail(42).WithBodyText("New\n> Old\n").BuildPtr(),
-			43: testutil.NewMessageDetail(43).WithBodyText("New\n> Old\n>> Older\n-- \nSender\nBegin forwarded message:\nOld").BuildPtr(),
+			42: NewMessageDetail(42).WithBodyText("New\n> Old\n").BuildPtr(),
+			43: NewMessageDetail(43).WithBodyText("New\n> Old\n>> Older\n-- \nSender\nBegin forwarded message:\nOld").BuildPtr(),
 		}}
 		ctx := t.Context()
 		session := task5ConnectClient(t, ServeOptions{Engine: eng}, false)
@@ -2015,7 +2014,7 @@ func TestGetMessage(t *testing.T) {
 
 	eng := &querytest.MockEngine{
 		Messages: map[int64]*query.MessageDetail{
-			42: testutil.NewMessageDetail(42).WithSubject("Test Message").WithBodyText("Hello world").WithSourceConversationID("thread-xyz").BuildPtr(),
+			42: NewMessageDetail(42).WithSubject("Test Message").WithBodyText("Hello world").WithSourceConversationID("thread-xyz").BuildPtr(),
 		},
 	}
 	h := newTestHandlers(eng)
@@ -2086,7 +2085,7 @@ func TestGetMessage(t *testing.T) {
 		htmlBody := "<p>Hello <strong>world</strong></p>"
 		eng2 := &querytest.MockEngine{
 			Messages: map[int64]*query.MessageDetail{
-				57: testutil.NewMessageDetail(57).WithBodyText("").WithBodyHTML(htmlBody).BuildPtr(),
+				57: NewMessageDetail(57).WithBodyText("").WithBodyHTML(htmlBody).BuildPtr(),
 			},
 		}
 		h2 := newTestHandlers(eng2)
@@ -2104,7 +2103,7 @@ func TestGetMessage(t *testing.T) {
 		htmlBody := "<p>Hello <strong>HTML</strong></p>"
 		eng2 := &querytest.MockEngine{
 			Messages: map[int64]*query.MessageDetail{
-				58: testutil.NewMessageDetail(58).
+				58: NewMessageDetail(58).
 					WithBodyText("Hello text").
 					WithBodyHTML(htmlBody).
 					BuildPtr(),
@@ -2128,7 +2127,7 @@ func TestGetMessage(t *testing.T) {
 		longBody := strings.Repeat("x", 5000)
 		eng2 := &querytest.MockEngine{
 			Messages: map[int64]*query.MessageDetail{
-				50: testutil.NewMessageDetail(50).WithBodyText(longBody).BuildPtr(),
+				50: NewMessageDetail(50).WithBodyText(longBody).BuildPtr(),
 			},
 		}
 		h2 := newTestHandlers(eng2)
@@ -2144,7 +2143,7 @@ func TestGetMessage(t *testing.T) {
 		longBody := strings.Repeat("x", 5000)
 		eng2 := &querytest.MockEngine{
 			Messages: map[int64]*query.MessageDetail{
-				59: testutil.NewMessageDetail(59).WithBodyText(longBody).BuildPtr(),
+				59: NewMessageDetail(59).WithBodyText(longBody).BuildPtr(),
 			},
 		}
 		h2 := newTestHandlers(eng2)
@@ -2168,7 +2167,7 @@ func TestGetMessage(t *testing.T) {
 		body := strings.Repeat("a", 3000)
 		eng2 := &querytest.MockEngine{
 			Messages: map[int64]*query.MessageDetail{
-				51: testutil.NewMessageDetail(51).WithBodyText(body).BuildPtr(),
+				51: NewMessageDetail(51).WithBodyText(body).BuildPtr(),
 			},
 		}
 		h2 := newTestHandlers(eng2)
@@ -2188,7 +2187,7 @@ func TestGetMessage(t *testing.T) {
 		matchOffset := 1000
 		eng2 := &querytest.MockEngine{
 			Messages: map[int64]*query.MessageDetail{
-				52: testutil.NewMessageDetail(52).WithBodyText(body).BuildPtr(),
+				52: NewMessageDetail(52).WithBodyText(body).BuildPtr(),
 			},
 		}
 		h2 := newTestHandlers(eng2)
@@ -2207,7 +2206,7 @@ func TestGetMessage(t *testing.T) {
 		body := "KEYWORD" + strings.Repeat("z", 1000)
 		eng2 := &querytest.MockEngine{
 			Messages: map[int64]*query.MessageDetail{
-				53: testutil.NewMessageDetail(53).WithBodyText(body).BuildPtr(),
+				53: NewMessageDetail(53).WithBodyText(body).BuildPtr(),
 			},
 		}
 		h2 := newTestHandlers(eng2)
@@ -2225,7 +2224,7 @@ func TestGetMessage(t *testing.T) {
 		longBody := strings.Repeat("x", 5000)
 		eng2 := &querytest.MockEngine{
 			Messages: map[int64]*query.MessageDetail{
-				54: testutil.NewMessageDetail(54).WithBodyText(longBody).BuildPtr(),
+				54: NewMessageDetail(54).WithBodyText(longBody).BuildPtr(),
 			},
 		}
 		h2 := newTestHandlers(eng2)
@@ -2243,7 +2242,7 @@ func TestGetMessage(t *testing.T) {
 		longBody := strings.Repeat("x", 5000)
 		eng2 := &querytest.MockEngine{
 			Messages: map[int64]*query.MessageDetail{
-				55: testutil.NewMessageDetail(55).WithBodyText(longBody).BuildPtr(),
+				55: NewMessageDetail(55).WithBodyText(longBody).BuildPtr(),
 			},
 		}
 		h2 := newTestHandlers(eng2)
@@ -2267,7 +2266,7 @@ func TestGetMessage(t *testing.T) {
 		body := strings.Repeat("a", 10) + "😀" + strings.Repeat("b", 10)
 		eng2 := &querytest.MockEngine{
 			Messages: map[int64]*query.MessageDetail{
-				56: testutil.NewMessageDetail(56).WithBodyText(body).BuildPtr(),
+				56: NewMessageDetail(56).WithBodyText(body).BuildPtr(),
 			},
 		}
 		h2 := newTestHandlers(eng2)
@@ -2465,7 +2464,7 @@ func TestAggregate(t *testing.T) {
 func TestListMessages(t *testing.T) {
 	eng := &querytest.MockEngine{
 		ListResults: []query.MessageSummary{
-			testutil.NewMessageSummary(1).WithSubject("Test").WithFromEmail("alice@example.com").WithSourceConversationID("thread-list").Build(),
+			NewMessageSummary(1).WithSubject("Test").WithFromEmail("alice@example.com").WithSourceConversationID("thread-list").Build(),
 		},
 	}
 	h := newTestHandlers(eng)
@@ -2967,10 +2966,10 @@ func TestAccountFilter(t *testing.T) {
 			{ID: 2, Identifier: "bob@gmail.com"},
 		},
 		SearchFastResults: []query.MessageSummary{
-			testutil.NewMessageSummary(1).WithSubject("Test").WithFromEmail("alice@gmail.com").Build(),
+			NewMessageSummary(1).WithSubject("Test").WithFromEmail("alice@gmail.com").Build(),
 		},
 		ListResults: []query.MessageSummary{
-			testutil.NewMessageSummary(2).WithSubject("List Test").WithFromEmail("bob@gmail.com").Build(),
+			NewMessageSummary(2).WithSubject("List Test").WithFromEmail("bob@gmail.com").Build(),
 		},
 		AggregateRows: []query.AggregateRow{
 			{Key: "alice@gmail.com", Count: 100},
@@ -3094,7 +3093,7 @@ func TestSearchInMessage(t *testing.T) {
 		body := "line one\nline two has the resistor value should be 5.1k ohms\nline three"
 		eng := &querytest.MockEngine{
 			Messages: map[int64]*query.MessageDetail{
-				10: testutil.NewMessageDetail(10).WithBodyText(body).BuildPtr(),
+				10: NewMessageDetail(10).WithBodyText(body).BuildPtr(),
 			},
 		}
 		h := newTestHandlers(eng)
@@ -3116,7 +3115,7 @@ func TestSearchInMessage(t *testing.T) {
 		body := "See below:\n" + quoted + "\nThe actual answer is 5.1k ohms."
 		eng := &querytest.MockEngine{
 			Messages: map[int64]*query.MessageDetail{
-				11: testutil.NewMessageDetail(11).WithBodyText(body).BuildPtr(),
+				11: NewMessageDetail(11).WithBodyText(body).BuildPtr(),
 			},
 		}
 		h := newTestHandlers(eng)
@@ -3200,7 +3199,7 @@ func TestSearchInMessage_VectorScoresResolvedGeneration(t *testing.T) {
 	})
 	h := &handlers{
 		engine: &querytest.MockEngine{Messages: map[int64]*query.MessageDetail{
-			42: testutil.NewMessageDetail(42).WithBodyText("semantic body").BuildPtr(),
+			42: NewMessageDetail(42).WithBodyText("semantic body").BuildPtr(),
 		}},
 		hybridEngine: engine,
 		backend:      backend,
@@ -3712,7 +3711,7 @@ func TestFindSimilarMessages_UsesDaemonSearcher(t *testing.T) {
 					State:       "active",
 				},
 				Messages: []query.MessageSummary{
-					testutil.NewMessageSummary(102).WithSubject("Similar").Build(),
+					NewMessageSummary(102).WithSubject("Similar").Build(),
 				},
 			}, nil
 		}),
@@ -3846,8 +3845,8 @@ func TestFindSimilarMessages_HappyPath(t *testing.T) {
 
 	eng := &querytest.MockEngine{
 		Messages: map[int64]*query.MessageDetail{
-			200: testutil.NewMessageDetail(200).WithSubject("related one").BuildPtr(),
-			300: testutil.NewMessageDetail(300).WithSubject("related two").BuildPtr(),
+			200: NewMessageDetail(200).WithSubject("related one").BuildPtr(),
+			300: NewMessageDetail(300).WithSubject("related two").BuildPtr(),
 		},
 	}
 
@@ -4001,8 +4000,8 @@ func TestFindSimilarMessages_NoGenerations(t *testing.T) {
 func TestSearchByDomains(t *testing.T) {
 	eng := &querytest.MockEngine{
 		SearchResults: []query.MessageSummary{
-			testutil.NewMessageSummary(1).WithSubject("From Acme").WithFromEmail("alice@acme.com").Build(),
-			testutil.NewMessageSummary(2).WithSubject("To Acme").WithFromEmail("bob@example.com").Build(),
+			NewMessageSummary(1).WithSubject("From Acme").WithFromEmail("alice@acme.com").Build(),
+			NewMessageSummary(2).WithSubject("To Acme").WithFromEmail("bob@example.com").Build(),
 		},
 	}
 	h := newTestHandlers(eng)
@@ -4046,7 +4045,7 @@ func TestSearchByDomains(t *testing.T) {
 				assert.NotNil(before, "expected before to be set")
 				return query.DomainSearchResult{
 					Messages: []query.MessageSummary{
-						testutil.NewMessageSummary(1).WithSubject("Match").Build(),
+						NewMessageSummary(1).WithSubject("Match").Build(),
 					},
 					HasMore: true,
 				}, nil
