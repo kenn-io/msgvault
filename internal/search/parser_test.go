@@ -176,6 +176,16 @@ func TestParse(t *testing.T) {
 					want:  Query{TextTerms: []string{"hello world"}},
 				},
 				{
+					name:  "quoted phrase with nonbreaking space",
+					query: "\"annual\u00a0plan\"",
+					want:  Query{TextTerms: []string{"annual plan"}},
+				},
+				{
+					name:  "quoted phrase with newline",
+					query: "\"annual\nplan\"",
+					want:  Query{TextTerms: []string{"annual plan"}},
+				},
+				{
 					name:  "mixed operators and text",
 					query: "from:alice@example.com meeting notes",
 					want: Query{

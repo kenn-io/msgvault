@@ -492,6 +492,7 @@ func TestEngineHybridSentences(t *testing.T) {
 		wordMatches []int64
 	}{
 		{`"annual plan"`, []int64{1}},
+		{"\"annual\u00a0plan\"", []int64{1}},
 		{"is there a zebra?", []int64{1}},
 		{"annual\tplan budget", []int64{1, 2}},
 	} {
