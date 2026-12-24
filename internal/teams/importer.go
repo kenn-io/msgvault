@@ -366,8 +366,8 @@ func (imp *Importer) syncChats(ctx context.Context, sourceID, syncID int64, opts
 		// Resolve direct replies after every fetched parent has been persisted;
 		// Graph may return the child first.
 		for i := range msgs {
-			if msgs[i].ReplyToID != "" {
-				if err := imp.store.SetReplyToContext(ctx, sourceID, chatSourceMessageID(ch.ID, msgs[i].ID), chatSourceMessageID(ch.ID, msgs[i].ReplyToID)); err != nil {
+			if parent := chatReplyToID(&msgs[i]); parent != "" {
+				if err := imp.store.SetReplyToContext(ctx, sourceID, chatSourceMessageID(ch.ID, msgs[i].ID), chatSourceMessageID(ch.ID, parent)); err != nil {
 					return err
 				}
 			}

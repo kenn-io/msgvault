@@ -318,6 +318,18 @@ func mapMessage(gm *ChatMessage, conversationID, sourceID int64, sourceMessageID
 	return msg, text, markup
 }
 
+func chatReplyToID(msg *ChatMessage) string {
+	if msg.ReplyToID != "" {
+		return msg.ReplyToID
+	}
+	for _, att := range msg.Attachments {
+		if att.ContentType == "messageReference" && att.ID != "" {
+			return att.ID
+		}
+	}
+	return ""
+}
+
 func chatSourceMessageID(chatID, messageID string) string {
 	return "chat:" + escapeSourceIDPart(chatID) + ":" + escapeSourceIDPart(messageID)
 }
