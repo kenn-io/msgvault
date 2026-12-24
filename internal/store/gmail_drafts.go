@@ -381,7 +381,7 @@ func (s *Store) PublishGmailDraftReplacementContext(
 			}
 			return prepareGmailDraftMessage(ctx, tx, draft.SourceID, data)
 		}
-		messageID, err := s.persistMessageWithParticipantsTx(ctx, tx, nil, participants, build, prepare, s.persistGmailDraftAttachments)
+		messageID, err := s.persistMessageWithParticipantsTx(ctx, tx, nil, nil, participants, build, prepare, s.persistGmailDraftAttachments)
 		if err != nil {
 			return err
 		}
@@ -465,7 +465,7 @@ func (s *Store) AdoptGmailDraftObservationContext(
 				}
 				return prepareGmailDraftMessage(ctx, tx, draft.SourceID, data)
 			}
-			messageID, err = s.persistMessageWithParticipantsTx(ctx, tx, nil, participants, build, prepare, s.persistGmailDraftAttachments)
+			messageID, err = s.persistMessageWithParticipantsTx(ctx, tx, nil, nil, participants, build, prepare, s.persistGmailDraftAttachments)
 		} else if err != nil {
 			return fmt.Errorf("find observed Gmail message: %w", err)
 		} else {

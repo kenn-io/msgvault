@@ -360,7 +360,7 @@ func (s *Store) persistICSDetailsWith(ctx context.Context, tx *loggedTx, sourceI
 	if e.Kind == calendarExceptionKind {
 		title = ""
 	}
-	id, err := s.persistMessageWithParticipantsTx(ctx, tx, nil, participants, func(ids []int64) *MessagePersistData {
+	id, err := s.persistMessageWithParticipantsTx(ctx, tx, nil, nil, participants, func(ids []int64) *MessagePersistData {
 		from, to := RecipientSet{Type: meetingSenderRole}, RecipientSet{Type: "to"}
 		var sender sql.NullInt64
 		var emails []string

@@ -380,7 +380,7 @@ func (s *Store) PublishIMAPDraftReplacementContext(
 			}
 			return nil
 		}
-		_, err := s.persistMessageWithParticipantsTx(ctx, tx, nil, participants, build, prepare, after)
+		_, err := s.persistMessageWithParticipantsTx(ctx, tx, nil, nil, participants, build, prepare, after)
 		return err
 	})
 	if err != nil {

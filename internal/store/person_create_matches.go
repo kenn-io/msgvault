@@ -2,7 +2,10 @@ package store
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
 	"strconv"
@@ -93,6 +96,110 @@ func (e *PersonMatchesParticipantError) Error() string {
 func personCreateCuratedMatch(kind ContactAddressKind, value string) (string, []any) {
 	return `c.address_kind = ? AND c.normalized_value = ?
 		AND c.active_until IS NULL AND c.superseded_at IS NULL`, []any{kind, value}
+}
+
+// savedContactOwner returns a single owner across the whole component.
+// Imported points can rule out a match but cannot establish one on their own.
+func savedContactOwner(ctx context.Context, q contextRowQuerier, members []int64, standalone bool) (int64, error) {
+	var owner int64
+	var eligible bool
+	for _, id := range members {
+		query := `SELECT COALESCE(email_address,''), COALESCE(phone_number,'') FROM participants p WHERE p.id = ?`
+		if standalone {
+			query += ` AND NOT EXISTS (SELECT 1 FROM person_participants WHERE participant_id = p.id)
+				AND NOT EXISTS (SELECT 1 FROM participant_links WHERE participant_a = p.id OR participant_b = p.id)`
+		}
+		var email, phone string
+		err := q.QueryRowContext(ctx, query, id).Scan(&email, &phone)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return 0, err
+		}
+		for kind, raw := range map[ContactAddressKind]string{ContactAddressEmail: email, ContactAddressPhone: phone} {
+			if raw == "" {
+				continue
+			}
+			value, err := NormalizeServiceValue(nil, kind, raw)
+			if errors.Is(err, ErrNormalizationRejected) {
+				continue
+			}
+			if err != nil {
+				return 0, err
+			}
+			match, args := personCreateCuratedMatch(kind, value)
+			var first, last sql.NullInt64
+			var saved sql.NullInt64
+			err = q.QueryRowContext(ctx, `SELECT MIN(c.person_id), MAX(c.person_id),
+				MAX(CASE WHEN c.source = 'user' OR (c.source = 'enrichment' AND c.source_ref IS NULL) THEN 1 ELSE 0 END)
+				FROM person_contact_points c WHERE `+match+`
+				AND c.service_id IS NULL AND c.scope_kind IS NULL AND c.scope_value IS NULL`, args...).Scan(&first, &last, &saved)
+			if err != nil {
+				return 0, err
+			}
+			if !first.Valid {
+				continue
+			}
+			if first.Int64 != last.Int64 || owner != 0 && owner != first.Int64 {
+				return 0, nil
+			}
+			owner = first.Int64
+			eligible = eligible || saved.Int64 == 1
+		}
+	}
+	if !eligible {
+		return 0, nil
+	}
+	return owner, nil
+}
+
+// Match after commit so concurrent imports never upgrade their attribution locks.
+func (s *Store) bindSavedContactsAfterCommit(ctx context.Context, ids []int64) {
+	if len(ids) == 0 || writableSnapshot(ctx, s.db.DB) != nil {
+		return
+	}
+	var candidates []int64
+	for _, id := range ids {
+		owner, err := savedContactOwner(ctx, s.db, []int64{id}, true)
+		if err != nil {
+			slog.WarnContext(ctx, "Could not check saved contact", "participant_id", id)
+			continue
+		}
+		if owner != 0 {
+			candidates = append(candidates, id)
+		}
+	}
+	if len(candidates) == 0 {
+		return
+	}
+	err := s.withTxContext(ctx, func(tx *loggedTx) error {
+		if err := s.lockIdentityMutationTxContext(ctx, tx); err != nil {
+			return err
+		}
+		if err := s.lockParticipantDirectoryMutationTxContext(ctx, tx); err != nil {
+			return err
+		}
+		changed := make(cardDAVPersonSet)
+		for _, id := range candidates {
+			members := []int64{id}
+			owner, err := savedContactOwner(ctx, tx, members, true)
+			if err != nil {
+				return err
+			}
+			if owner == 0 {
+				continue
+			}
+			if _, err := s.bindPersonParticipantsOwnedTx(ctx, tx, owner, members, personMemberOwner{}); err != nil {
+				return err
+			}
+			changed[owner] = struct{}{}
+		}
+		return s.finishAutomaticMemberChangesTx(ctx, tx, changed)
+	})
+	if err != nil {
+		slog.WarnContext(ctx, "Could not attach participants to saved contacts", "count", len(candidates))
+	}
 }
 
 // personCreateObservedMatches selects each participant that holds value as its

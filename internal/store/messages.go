@@ -2950,7 +2950,7 @@ func (s *Store) PersistMessagesContext(ctx context.Context, batch []*MessagePers
 		}
 		for i, data := range batch {
 			id, err := s.persistMessageWithParticipantsTx(
-				ctx, tx, nil, nil, func([]int64) *MessagePersistData { return data }, nil, s.persistMessageSnapshotAfter,
+				ctx, tx, nil, nil, nil, func([]int64) *MessagePersistData { return data }, nil, s.persistMessageSnapshotAfter,
 			)
 			if err != nil {
 				return fmt.Errorf("persist message %s: %w", data.Message.SourceMessageID, err)
@@ -3122,6 +3122,7 @@ func (s *Store) persistMessageWithParticipantsTransaction(
 	}
 	var messageID int64
 	var calendarRaw []byte
+	var insertedIDs []int64
 	wrappedAfterPersist := func(ctx context.Context, tx *loggedTx, data *MessagePersistData, id int64) error {
 		if afterPersist != nil {
 			if err := afterPersist(ctx, tx, data, id); err != nil {
@@ -3134,10 +3135,13 @@ func (s *Store) persistMessageWithParticipantsTransaction(
 	err := s.withAttributionTxContext(ctx, lock, func(tx *loggedTx) error {
 		var err error
 		messageID, err = s.persistMessageWithParticipantsTx(
-			ctx, tx, beforeParticipants, participants, build, prepare, wrappedAfterPersist,
+			ctx, tx, func(id int64) { insertedIDs = append(insertedIDs, id) }, beforeParticipants, participants, build, prepare, wrappedAfterPersist,
 		)
 		return err
 	})
+	if err == nil {
+		s.bindSavedContactsAfterCommit(ctx, insertedIDs)
+	}
 	if err == nil && calendarRaw != nil {
 		s.deriveEmailCalendarAfterCommit(ctx, messageID, calendarRaw)
 	}
@@ -3150,6 +3154,7 @@ func (s *Store) persistMessageWithParticipantsTransaction(
 func (s *Store) persistMessageWithParticipantsTx(
 	ctx context.Context,
 	tx *loggedTx,
+	onInsert func(int64),
 	beforeParticipants messagePersistBeforeParticipants,
 	participants []ParticipantPersistData,
 	build func([]int64) *MessagePersistData,
@@ -3207,9 +3212,13 @@ func (s *Store) persistMessageWithParticipantsTx(
 		if participant.IdentifierType != "" {
 			participantID, err = s.ensureParticipantByIdentifierTx(ctx, tx, participant.IdentifierType, participant.IdentifierValue, participant.DisplayName)
 		} else if participant.EmailAddress == "" {
-			participantID, err = s.ensureParticipantByPhoneTx(
+			var inserted bool
+			participantID, inserted, err = s.ensureParticipantByPhoneTx(
 				ctx, tx, participant.PhoneNumber, participant.DisplayName, PhoneIdentifierType,
 			)
+			if inserted && onInsert != nil {
+				onInsert(participantID)
+			}
 		} else {
 			participantID, err = ensureParticipantWith(
 				q,
@@ -3217,7 +3226,10 @@ func (s *Store) persistMessageWithParticipantsTx(
 				participant.EmailAddress,
 				participant.DisplayName,
 				participant.Domain,
-				func() error {
+				func(id int64) error {
+					if onInsert != nil {
+						onInsert(id)
+					}
 					participantInserted = true
 					return nil
 				},
@@ -3499,6 +3511,7 @@ func (s *Store) EnsureParticipantContext(
 	domain string,
 ) (int64, error) {
 	var id int64
+	var insertedIDs []int64
 	err := s.withTxContext(ctx, func(tx *loggedTx) error {
 		var err error
 		id, err = ensureParticipantWith(
@@ -3507,7 +3520,8 @@ func (s *Store) EnsureParticipantContext(
 			email,
 			displayName,
 			domain,
-			func() error {
+			func(id int64) error {
+				insertedIDs = append(insertedIDs, id)
 				return s.bumpParticipantDisplayNameRevisionContext(ctx, tx)
 			},
 		)
@@ -3516,6 +3530,7 @@ func (s *Store) EnsureParticipantContext(
 	if err != nil {
 		return 0, err
 	}
+	s.bindSavedContactsAfterCommit(ctx, insertedIDs)
 	return id, nil
 }
 
@@ -3525,7 +3540,7 @@ func ensureParticipantWith(
 	email,
 	displayName,
 	domain string,
-	onInsert func() error,
+	onInsert func(int64) error,
 ) (int64, error) {
 	// Keep the resolved parent alive until message persistence commits,
 	// without blocking the foreign-key checks of a concurrent chat refresh.
@@ -3552,17 +3567,17 @@ func ensureParticipantWith(
 		if err != nil {
 			return 0, fmt.Errorf("check participant insert: %w", err)
 		}
-		if inserted > 0 && onInsert != nil {
-			if err := onInsert(); err != nil {
-				return 0, err
-			}
-		}
 		var id int64
 		err = q.QueryRow(
 			`SELECT id FROM participants WHERE email_address = ?`+lockClause,
 			email,
 		).Scan(&id)
 		if err == nil {
+			if inserted > 0 && onInsert != nil {
+				if err := onInsert(id); err != nil {
+					return 0, err
+				}
+			}
 			return id, nil
 		}
 		if !errors.Is(err, sql.ErrNoRows) {
@@ -3602,19 +3617,19 @@ func (s *Store) EnsureParticipantsBatch(ctx context.Context, addresses []mime.Ad
 	}
 	sort.Strings(emails)
 
+	var insertedIDs []int64
 	err := s.withTxContext(ctx, func(tx *loggedTx) error {
 		if err := s.lockParticipantDirectoryMutationTxContext(
 			ctx, tx,
 		); err != nil {
 			return err
 		}
-		inserted := false
 		for _, email := range emails {
 			addr := unique[email]
 			id, err := ensureParticipantWith(
 				boundQuerier{ctx: ctx, q: tx}, s.dialect, addr.Email, addr.Name, addr.Domain,
-				func() error {
-					inserted = true
+				func(id int64) error {
+					insertedIDs = append(insertedIDs, id)
 					return nil
 				},
 			)
@@ -3623,7 +3638,7 @@ func (s *Store) EnsureParticipantsBatch(ctx context.Context, addresses []mime.Ad
 			}
 			result[email] = id
 		}
-		if inserted {
+		if len(insertedIDs) > 0 {
 			return s.bumpParticipantDisplayNameRevisionContext(ctx, tx)
 		}
 		return nil
@@ -3631,6 +3646,7 @@ func (s *Store) EnsureParticipantsBatch(ctx context.Context, addresses []mime.Ad
 	if err != nil {
 		return nil, err
 	}
+	s.bindSavedContactsAfterCommit(ctx, insertedIDs)
 	return result, nil
 }
 
@@ -6143,13 +6159,17 @@ func ensureConversationWithTypePolicy(
 // (e.g., "whatsapp", "imessage", "google_voice").
 func (s *Store) EnsureParticipantByPhone(ctx context.Context, phone, displayName, identifierType string) (int64, error) {
 	var id int64
+	var inserted bool
 	err := s.withAttributionTxContext(ctx, attributionLock{Exclusive: true}, func(tx *loggedTx) error {
 		var err error
-		id, err = s.ensureParticipantByPhoneTx(ctx, tx, phone, displayName, identifierType)
+		id, inserted, err = s.ensureParticipantByPhoneTx(ctx, tx, phone, displayName, identifierType)
 		return err
 	})
 	if err != nil {
 		return 0, err
+	}
+	if inserted {
+		s.bindSavedContactsAfterCommit(ctx, []int64{id})
 	}
 	return id, nil
 }
@@ -6157,16 +6177,7 @@ func (s *Store) EnsureParticipantByPhone(ctx context.Context, phone, displayName
 // EnsurePhoneParticipantContext gets or creates a participant for an E.164
 // phone observed without a messaging service, such as a meeting attendee.
 func (s *Store) EnsurePhoneParticipantContext(ctx context.Context, phone, displayName string) (int64, error) {
-	var id int64
-	err := s.withAttributionTxContext(ctx, attributionLock{Exclusive: true}, func(tx *loggedTx) error {
-		var err error
-		id, err = s.ensureParticipantByPhoneTx(ctx, tx, phone, displayName, PhoneIdentifierType)
-		return err
-	})
-	if err != nil {
-		return 0, err
-	}
-	return id, nil
+	return s.EnsureParticipantByPhone(ctx, phone, displayName, PhoneIdentifierType)
 }
 
 // EnsurePhoneParticipantFromSourceContext is EnsurePhoneParticipantContext
@@ -6192,13 +6203,13 @@ func (s *Store) EnsurePhoneParticipantFromSourceContext(ctx context.Context, sou
 // transaction. The caller holds the identity-mutation lock.
 func (s *Store) ensureParticipantByPhoneTx(
 	ctx context.Context, tx *loggedTx, phone, displayName, identifierType string,
-) (int64, error) {
+) (int64, bool, error) {
 	if phone == "" {
-		return 0, errors.New("phone number is required")
+		return 0, false, errors.New("phone number is required")
 	}
 	if !strings.HasPrefix(phone, "+") {
 		// Name the rule, not the number: errors reach logs and API responses.
-		return 0, errors.New("phone number must be in E.164 format (starting with +)")
+		return 0, false, errors.New("phone number must be in E.164 format (starting with +)")
 	}
 
 	// The conflict target mirrors the partial unique index on
@@ -6208,6 +6219,7 @@ func (s *Store) ensureParticipantByPhoneTx(
 	// from an existing participant; a guarded UPDATE then reports whether an
 	// existing blank display name was really filled.
 	var id int64
+	var created bool
 	err := func() error {
 		displayNameChanged := false
 		now := s.dialect.Now()
@@ -6251,6 +6263,7 @@ func (s *Store) ensureParticipantByPhoneTx(
 				phone,
 			).Scan(&id)
 			if lookupErr == nil {
+				created = inserted > 0
 				break
 			}
 			if !errors.Is(lookupErr, sql.ErrNoRows) {
@@ -6358,10 +6371,9 @@ func (s *Store) ensureParticipantByPhoneTx(
 		return finish(result)
 	}()
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
-
-	return id, nil
+	return id, created, nil
 }
 
 // MergeParticipants repoints every reference from the old participant to the

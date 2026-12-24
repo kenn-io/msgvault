@@ -116,6 +116,15 @@ func (s *Store) CreatePersonFromParticipantWithDisplayNameContext(
 		if err != nil {
 			return err
 		}
+		if len(personIDs) == 0 {
+			owner, err := savedContactOwner(ctx, tx, members, false)
+			if err != nil {
+				return err
+			}
+			if owner != 0 {
+				personIDs = []int64{owner}
+			}
+		}
 		person, created, err = s.createPersonFromComponentTx(ctx, tx, members, personIDs, displayName)
 		return err
 	})

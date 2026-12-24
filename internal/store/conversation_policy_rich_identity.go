@@ -198,6 +198,7 @@ func (s *Store) ResolveConversationParticipantContext(ctx context.Context, room 
 		}
 	}
 	var result ConversationParticipantResolution
+	var inserted bool
 	err = s.withPolicyAttributionTxContext(ctx, func(tx *loggedTx) error {
 		if err := s.CheckConversationPolicyPublicationTx(ctx, tx.callerTransaction(), nil); err != nil {
 			return err
@@ -328,11 +329,14 @@ func (s *Store) ResolveConversationParticipantContext(ctx context.Context, room 
 		}
 		switch {
 		case input.Phone != "":
-			result.ParticipantID, err = s.ensureParticipantByPhoneTx(ctx, tx, input.Phone, input.DisplayName, input.IdentifierType)
+			result.ParticipantID, inserted, err = s.ensureParticipantByPhoneTx(ctx, tx, input.Phone, input.DisplayName, input.IdentifierType)
 			result.ByPhone = true
 		case input.Email != "":
 			_, domain, _ := strings.Cut(input.Email, "@")
-			result.ParticipantID, err = ensureParticipantWith(boundQuerier{ctx: ctx, q: tx}, s.dialect, input.Email, input.DisplayName, domain, func() error { return s.bumpParticipantDisplayNameRevisionContext(ctx, tx) })
+			result.ParticipantID, err = ensureParticipantWith(boundQuerier{ctx: ctx, q: tx}, s.dialect, input.Email, input.DisplayName, domain, func(int64) error {
+				inserted = true
+				return s.bumpParticipantDisplayNameRevisionContext(ctx, tx)
+			})
 		default:
 			result.ParticipantID, err = s.ensureParticipantByIdentifierTx(ctx, tx, input.IdentifierType, input.IdentifierValue, input.DisplayName)
 		}
@@ -357,6 +361,9 @@ func (s *Store) ResolveConversationParticipantContext(ctx context.Context, room 
 	})
 	if err != nil {
 		return ConversationParticipantResolution{}, err
+	}
+	if inserted {
+		s.bindSavedContactsAfterCommit(ctx, []int64{result.ParticipantID})
 	}
 	return result, nil
 }

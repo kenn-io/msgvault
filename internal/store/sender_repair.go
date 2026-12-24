@@ -277,7 +277,7 @@ func (s *Store) ApplySenderRepairContext(
 				addr.email,
 				addr.displayName,
 				addr.domain,
-				func() error {
+				func(int64) error {
 					participantInserted = true
 					return nil
 				},
