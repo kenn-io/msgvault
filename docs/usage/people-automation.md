@@ -321,7 +321,8 @@ It shows the row as `still ended` or `still removed` instead of `current`, and
 leaves out a `replaced` line that would only repeat that value. JSON keeps
 `current` and `replaced`. If more than one row could be the match, `show`
 reports none of them.
-For a job’s first edit, `show` can report the previous value if a saved decision records it.
+Only a job’s first edit can show the previous value, and only if a saved decision records it.
+For every later edit, `replaced` reads as unknown even if the job hasn’t changed since.
 `replaced` is left out when a
 sweep didn't replace anything, and reads as unknown when the earlier value can't
 be traced. A job can also read as unknown after it changes later, such as by a

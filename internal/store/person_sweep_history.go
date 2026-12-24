@@ -539,13 +539,13 @@ func (s *Store) readPersonSweepProjectionTx(ctx context.Context, tx *loggedTx, p
 			return nil
 		}
 		p.State = "current"
-		if row.SupersededAt != nil {
+		if row.SupersededAt != nil && !retired {
 			p.State = "superseded"
 			next, ambiguous, err := s.sweepNeighborTx(ctx, tx, row, true)
 			if err != nil {
 				return err
 			}
-			if next == nil && !ambiguous && !retired {
+			if next == nil && !ambiguous {
 				if err := s.sweepDecisionAttemptTx(ctx, tx, personID, p, `d.projection_kind = 'person_attribute' AND d.projection_row_id = ? AND d.outcome = ?
 					AND r.generation_id <> ?`, p.RowID, personfacts.OutcomeValueRetired, generationID); err != nil {
 					return err
