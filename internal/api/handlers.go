@@ -3644,8 +3644,8 @@ func parseTextAggregateOptions(r *http.Request) (query.TextAggregateOptions, err
 		opts.TimeGranularity = gran
 		opts.TimeGranularitySet = true
 	}
-	if v := r.URL.Query().Get("search_query"); v != "" {
-		opts.SearchQuery = v
+	if opts.SearchQuery = r.URL.Query().Get("search_query"); search.Parse(opts.SearchQuery).Err() != nil {
+		return opts, newParamError("search_query", "search_query: "+search.Parse(opts.SearchQuery).Err().Error())
 	}
 	if after, ok, err := queryDate(r, "after"); err != nil {
 		return opts, err

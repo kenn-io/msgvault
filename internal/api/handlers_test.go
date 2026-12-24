@@ -157,6 +157,12 @@ func decodeNDJSONEvents[T any](t *testing.T, body io.Reader) []T {
 	return events
 }
 
+func TestTextAggregateInvalidDate(t *testing.T) {
+	r := httptest.NewRequest("GET", "/api/v1/text/aggregates?search_query=after:02/05/2026", nil)
+	_, err := parseTextAggregateOptions(r)
+	require.ErrorContains(t, err, "search_query")
+}
+
 func TestHandleStats(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
