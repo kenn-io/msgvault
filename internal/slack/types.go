@@ -131,26 +131,29 @@ type Edited struct {
 // attachment"). Bots and integrations often carry their entire content here
 // with an empty message text; user messages get them as link unfurls.
 type LegacyAttachment struct {
-	Fallback string `json:"fallback"` // required plain-text summary
-	Pretext  string `json:"pretext"`
-	Title    string `json:"title"`
-	Text     string `json:"text"`
+	Blocks   []Block `json:"blocks"`
+	Fallback string  `json:"fallback"` // required plain-text summary
+	Pretext  string  `json:"pretext"`
+	Title    string  `json:"title"`
+	Text     string  `json:"text"`
 	Fields   []struct {
 		Title string `json:"title"`
 		Value string `json:"value"`
 	} `json:"fields"`
 	Footer string `json:"footer"`
+	// MrkdwnIn names the parts Slack formats as mrkdwn, such as "fields".
+	MrkdwnIn []string `json:"mrkdwn_in"`
 }
 
-// Block is a Block Kit layout block, modelled only deeply enough to extract
-// searchable text: section/header text, section fields, and context
-// elements. rich_text blocks are deliberately not extracted — they duplicate
-// the message's own text field.
+// Block holds the searchable parts of a Block Kit layout block.
 type Block struct {
 	Type     string         `json:"type"`
 	Text     *BlockText     `json:"text"`
+	Title    *BlockText     `json:"title"` // image
 	Fields   []BlockText    `json:"fields"`
 	Elements []BlockElement `json:"elements"`
+
+	Rows [][]BlockElement `json:"rows"` // table
 }
 
 // BlockText is a Block Kit text object (plain_text or mrkdwn).
@@ -159,36 +162,46 @@ type BlockText struct {
 	Text string `json:"text"`
 }
 
-// BlockElement is one entry of a block's elements array. Its text field is
-// shape-shifting across block kinds (observed live): a plain string on
-// context mrkdwn/plain_text elements, a nested text object on actions-block
-// buttons, and absent on rich_text/image elements. All shapes must decode —
-// a strict model here made conversations.history undecodable.
-type BlockElement struct {
-	Type string
-	Text string
+// UnmarshalJSON also accepts the string used by markdown blocks.
+func (t *BlockText) UnmarshalJSON(b []byte) error {
+	if jsontext.Value(b).Kind() == '"' {
+		t.Type = "plain_text"
+		return json.Unmarshal(b, &t.Text)
+	}
+	type object BlockText
+	return json.Unmarshal(b, (*object)(t))
 }
 
-// UnmarshalJSON decodes a BlockElement tolerantly (see type comment).
+// BlockElement holds inline rich text (text, links, mentions, emoji, dates) or
+// nested elements.
+type BlockElement struct {
+	Type        string         `json:"type"`
+	Text        string         `json:"-"`
+	URL         string         `json:"url"`
+	Elements    []BlockElement `json:"elements"`
+	UserID      string         `json:"user_id"`
+	ChannelID   string         `json:"channel_id"`
+	UsergroupID string         `json:"usergroup_id"`
+	Range       string         `json:"range"`     // broadcast
+	Name        string         `json:"name"`      // emoji
+	Fallback    string         `json:"fallback"`  // date
+	Timestamp   int64          `json:"timestamp"` // date
+}
+
+// UnmarshalJSON accepts strings, button text objects, and elements without text.
 func (e *BlockElement) UnmarshalJSON(b []byte) error {
+	type alias BlockElement // avoid recursion into this method
 	var probe struct {
-		Type string         `json:"type"`
+		alias
+
 		Text jsontext.Value `json:"text"`
 	}
 	if err := json.Unmarshal(b, &probe); err != nil {
 		return err
 	}
-	e.Type = probe.Type
-	if len(probe.Text) == 0 {
-		return nil
-	}
-	var s string
-	if json.Unmarshal(probe.Text, &s) == nil {
-		e.Text = s
-		return nil
-	}
+	*e = BlockElement(probe.alias)
 	var bt BlockText
-	if json.Unmarshal(probe.Text, &bt) == nil {
+	if len(probe.Text) != 0 && json.Unmarshal(probe.Text, &bt) == nil {
 		e.Text = bt.Text
 	}
 	return nil

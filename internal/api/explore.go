@@ -33,6 +33,7 @@ const apiSortDirectionDesc = "desc"
 const (
 	exploreDefaultLimit       = 100
 	exploreMaxLimit           = 500
+	exploreEntryMaxLimit      = 5000
 	exploreSearchModeFullText = "full_text"
 	exploreSearchModeSemantic = "semantic"
 	exploreSearchModeHybrid   = "hybrid"
@@ -122,7 +123,7 @@ type ExploreHTTPRequest struct {
 	Presentation        string                  `json:"presentation,omitempty" enum:"table,timeline,files,conversations"`
 	Sort                []ExploreSort           `json:"sort,omitempty"`
 	Cursor              string                  `json:"cursor,omitempty"`
-	Limit               int                     `json:"limit,omitzero" minimum:"0" maximum:"500"`
+	Limit               int                     `json:"limit,omitzero" minimum:"0" maximum:"5000"`
 	CandidateSnapshotID string                  `json:"candidate_snapshot_id,omitempty"`
 }
 
@@ -270,12 +271,12 @@ type explorePrepared struct {
 	searchDeletionScope string
 }
 
-func (s *Server) registerExploreRoutes(api huma.API) {
-	registerExploreRoute[ExploreHTTPRequest, ExploreHTTPResponse](api, "explore", "/explore", "Explore canonical archive entries", s.handleExplore)
-	registerExploreRoute[ExploreGroupsHTTPRequest, ExploreGroupsHTTPResponse](api, "exploreGroups", "/explore/groups", "Group canonical archive entries", s.handleExploreGroups)
-	registerExploreRoute[ExplorePreflightRequest, ExplorePreflightResponse](api, "preflightExploreSelection", "/explore/preflight", "Preflight a revision-pinned analytical selection", s.handleExplorePreflight)
-	registerExploreRoute[ExploreMatchCountsRequest, ExploreMatchCountsResponse](api, "countExploreMatches", "/explore/match-counts", "Count exact lexical matches in visible rows", s.handleExploreMatchCounts)
-	s.registerExploreFilesRoute(api)
+func registerExploreRoutes(api huma.API) {
+	registerExploreRoute[ExploreHTTPRequest, ExploreHTTPResponse](api, "explore", "/explore", "Explore canonical archive entries", withServer((*Server).handleExplore))
+	registerExploreRoute[ExploreGroupsHTTPRequest, ExploreGroupsHTTPResponse](api, "exploreGroups", "/explore/groups", "Group canonical archive entries", withServer((*Server).handleExploreGroups))
+	registerExploreRoute[ExplorePreflightRequest, ExplorePreflightResponse](api, "preflightExploreSelection", "/explore/preflight", "Preflight a revision-pinned analytical selection", withServer((*Server).handleExplorePreflight))
+	registerExploreRoute[ExploreMatchCountsRequest, ExploreMatchCountsResponse](api, "countExploreMatches", "/explore/match-counts", "Count exact lexical matches in visible rows", withServer((*Server).handleExploreMatchCounts))
+	registerExploreFilesRoute(api)
 }
 
 func registerExploreRoute[Req any, Resp any](api huma.API, operationID, path, summary string, handler http.HandlerFunc) {
@@ -425,6 +426,10 @@ func (s *Server) handleExploreWithScope(w http.ResponseWriter, r *http.Request, 
 			return
 		}
 	}
+	if err := s.hydrateExploreAllDayDates(r.Context(), result.Rows); err != nil {
+		s.writeExploreError(r.Context(), w, err)
+		return
+	}
 	identitiesStarted := time.Now()
 	err = s.hydrateExploreIdentityMatches(r.Context(), result.Rows)
 	addExploreTiming(w, "identities", time.Since(identitiesStarted))
@@ -491,6 +496,34 @@ func (s *Server) handleExploreWithScope(w http.ResponseWriter, r *http.Request, 
 		})
 	}
 	writeJSON(w, http.StatusOK, response)
+}
+
+func (s *Server) hydrateExploreAllDayDates(ctx context.Context, rows []query.EntryRow) error {
+	reader, ok := s.store.(interface {
+		AllDayDates(ctx context.Context, ids []int64) (map[int64]string, error)
+	})
+	if !ok {
+		return nil
+	}
+	var ids []int64
+	for _, row := range rows {
+		if row.MessageType == "calendar_event" && row.AnchorMessageID != nil {
+			ids = append(ids, *row.AnchorMessageID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	dates, err := reader.AllDayDates(ctx, ids)
+	if err != nil {
+		return err
+	}
+	for i := range rows {
+		if id := rows[i].AnchorMessageID; id != nil {
+			rows[i].AllDayDate = dates[*id]
+		}
+	}
+	return nil
 }
 
 // addExploreTiming reports milliseconds in the browser's request timing panel.
@@ -719,11 +752,15 @@ func (s *Server) handleExplorePreflight(w http.ResponseWriter, r *http.Request) 
 	token := state.issueOperation(selectionHash, stats.Count, stats.CacheRevision)
 	unavailableActions := make([]ExploreUnavailableAction, 0, 4)
 	actionTargets := make([]ExploreActionTarget, 0, 1)
-	// Staging takes the deletable subset of a mixed selection, so only a
-	// selection with nothing deletable makes the action unavailable.
+	// Staging skips items it can't delete, so only the deletable ones must
+	// belong to one account.
 	if stats.DeletableCount == 0 {
 		unavailableActions = append(unavailableActions, ExploreUnavailableAction{
 			Action: "stage_deletion", Reason: "selection_contains_items_that_cannot_be_deleted_from_source",
+		})
+	} else if stats.MixedDeletionAccounts != "" {
+		unavailableActions = append(unavailableActions, ExploreUnavailableAction{
+			Action: "stage_deletion", Reason: "multi_account_selection:" + stats.MixedDeletionAccounts,
 		})
 	}
 	if stats.FileCount == 0 {
@@ -878,8 +915,8 @@ func (s *Server) prepareExploreRequest(w http.ResponseWriter, r *http.Request, r
 	if request.Limit == 0 {
 		request.Limit = exploreDefaultLimit
 	}
-	if request.Limit < 1 || request.Limit > exploreMaxLimit {
-		writeError(w, http.StatusBadRequest, "invalid_limit", fmt.Sprintf("limit must be between 1 and %d", exploreMaxLimit))
+	if request.Limit < 1 || request.Limit > exploreEntryMaxLimit {
+		writeError(w, http.StatusBadRequest, "invalid_limit", fmt.Sprintf("limit must be between 1 and %d", exploreEntryMaxLimit))
 		return explorePrepared{}, false
 	}
 	if err := validateExploreSearchPair(request.Query, request.SearchMode); err != nil {
@@ -995,6 +1032,7 @@ func (s *Server) writeExploreFilterError(w http.ResponseWriter, err error, fallb
 }
 
 func canonicalScopedExploreHash(request ExploreHTTPRequest, scope *ExploreFilter) string {
+	request.Limit = 0
 	if scope == nil {
 		return canonicalExploreHash(request)
 	}
@@ -1586,12 +1624,19 @@ func (s *Server) resolveExploreSearch(ctx context.Context, w http.ResponseWriter
 // the analytical query. An empty intersection lets us skip the index.
 func applyLexicalFilterPushdown(parsed *search.Query, filters query.Context) bool {
 	parsed.AccountScopes = append(parsed.AccountScopes, search.CloneAccountScopes(filters.AccountScopes)...)
-	if len(filters.SourceIDs) > 0 && !intersectExploreIDs(&parsed.AccountIDs, filters.SourceIDs) {
-		return false
+	if len(filters.SourceIDs) > 0 {
+		if len(parsed.AccountIDs) == 0 {
+			parsed.AccountIDs = slices.Clone(filters.SourceIDs)
+		} else {
+			parsed.AccountIDs = slices.DeleteFunc(slices.Clone(parsed.AccountIDs), func(id int64) bool {
+				return !slices.Contains(filters.SourceIDs, id)
+			})
+			if len(parsed.AccountIDs) == 0 {
+				return false
+			}
+		}
 	}
-	if !pushConversationScope(parsed, filters.ConversationScope) {
-		return false
-	}
+	parsed.ConversationScope = filters.ConversationScope
 	if len(filters.MessageTypes) > 0 {
 		// The parser lowercases message_type: values and stored types are
 		// lowercase, so lowercased filter values intersect exactly.
@@ -1623,40 +1668,6 @@ func applyLexicalFilterPushdown(parsed *search.Query, filters query.Context) boo
 		parsed.BeforeDate = &bound
 	}
 	return true
-}
-
-func pushConversationScope(parsed *search.Query, scope []explorecatalog.ScopeValue) bool {
-	if len(scope) == 0 {
-		return true
-	}
-	ids := make([]int64, len(scope))
-	for i, item := range scope {
-		// Search ANDs source and conversation IDs. Only the analytical
-		// predicate can express the union in a mixed scope.
-		if item.IsSource != scope[0].IsSource {
-			return true
-		}
-		ids[i] = item.ID
-	}
-	if scope[0].IsSource {
-		return intersectExploreIDs(&parsed.AccountIDs, ids)
-	}
-	return intersectExploreIDs(&parsed.ConversationIDs, ids)
-}
-
-func intersectExploreIDs(parsed *[]int64, allowed []int64) bool {
-	// Only nil is unrestricted. An explicit empty conversation_id set
-	// already matches nothing and must stay empty.
-	if *parsed == nil {
-		*parsed = slices.Clone(allowed)
-	} else {
-		set := make(map[int64]bool, len(allowed))
-		for _, id := range allowed {
-			set[id] = true
-		}
-		*parsed = slices.DeleteFunc(slices.Clone(*parsed), func(id int64) bool { return !set[id] })
-	}
-	return len(*parsed) > 0
 }
 
 func requireCompleteCandidatePool(w http.ResponseWriter, spec query.SearchSpec) bool {

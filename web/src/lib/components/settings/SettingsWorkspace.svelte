@@ -287,9 +287,14 @@
 
   // Refresh index counts when a build starts or ends.
   let statusRevision = $state(0);
+  // Changes when a build starts or ends elsewhere, such as in another tab.
+  const messageRun = $derived.by(() => {
+    const found = lanes.find(lane => lane.kind === 'message_embedding');
+    return [found?.active?.id, found?.latest?.id, found?.latest?.state].join();
+  });
   $effect(() => {
     if (activeCategory !== 'overview' && !(activeCategory === 'search' && searchTabRow)) return;
-    void [statusRevision, Object.keys(building)];
+    void [statusRevision, messageRun, Object.keys(building)];
     const controller = new AbortController();
     void createExploreAPI(client).coverage([], controller.signal)
       .catch(() => ({ status: 'unavailable' as const, actions: [] }))
@@ -351,8 +356,8 @@
   }
   function startFeature(action: Extract<OverviewAction, { kind: 'start' }>): void {
     void build(action.id, async () => {
-      if (action.id === 'messages') return createExploreAPI(client).runCoverageAction('build_index', 'initializing');
-      const result = await runOperationAction(action.id, client);
+      if (action.id === 'messages') return createExploreAPI(client).runCoverageAction('build_index', coverage?.status ?? 'unavailable');
+      const result = await runOperationAction(action.id, client, Boolean(action.consent));
       if (result.outcome !== 'succeeded') throw new Error(result.message);
     });
   }
@@ -722,7 +727,7 @@
       {localSearch}
       localLabels={localStatus ? localSearchLabels(localStatus) : undefined}
       followedServer={localStatus?.provider === 'server'}
-      {localError} onLocalSearch={() => void turnOnLocalSearch()} onRetry={refreshFeatureStatus} onRetryBuild={retryLocalBuild} failedBuild={buildFailedID}
+      {localError} onLocalSearch={() => void turnOnLocalSearch()} onRetry={refreshFeatureStatus} onRetryBuild={retryLocalBuild} failedBuild={buildFailedID === 'messages' && coverage?.status === 'initializing' ? '' : buildFailedID}
       onDetails={onOpenStatus} {onSources} {rows} working={building} onSetUp={(action) => void setUp(action)} onStart={startFeature} />
   {/if}
 {/snippet}

@@ -24,6 +24,7 @@ import (
 	"go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/packcatalog"
 	"go.kenn.io/msgvault/internal/textimport"
 )
 
@@ -239,10 +240,26 @@ func (i *Importer) importMMS(ctx context.Context, sourceID int64, mms MMS) (int6
 		srcIDPart = mmsPartsText(mms, true)
 	}
 	msgID := stableID("mms", srcIDPart, mms.Timestamp.String(), sortedKey(participantIDs))
+	var preloaded *store.StoredMessage
+	if mms.MessageID.String == "" {
+		// The sender keeps identical replies from different people apart.
+		// Earlier imports left it out of the key, so a row archived under
+		// that key keeps it for its own sender.
+		senderMsgID := stableID("mms", srcIDPart, mms.Timestamp.String(), sortedKey(participantIDs), strconv.FormatInt(senderID, 10))
+		rows, err := i.store.StoredMessagesContext(ctx, sourceID, RawFormat, []string{msgID, senderMsgID})
+		if err != nil {
+			return 0, 0, false, err
+		}
+		if rows[msgID].SenderID.Int64 != senderID {
+			msgID = senderMsgID
+		}
+		row := rows[msgID]
+		preloaded = &row
+	}
 	attachmentCount := countImportableAttachments(mms, i.opts.IncludeAttachments)
 	// Unsent messages belong to the owner, as in importSMS.
 	expected := textMessage(sourceID, msgID, "mms", senderID, MMSFromOwner(mms.MessageBox), !MMSUnsent(mms.MessageBox), mms.Timestamp, body, mms.Subject.String, attachmentCount)
-	unchanged, isNew, err := i.unchangedRecord(ctx, expected, mms, recipients, &mms, nil, nil)
+	unchanged, isNew, err := i.unchangedRecord(ctx, expected, mms, recipients, &mms, nil, preloaded)
 	if err != nil || unchanged {
 		return 0, 0, isNew, err
 	}
@@ -465,7 +482,7 @@ func (i *Importer) completeRecord(ctx context.Context, stored store.StoredMessag
 		if err != nil {
 			return false, err
 		}
-		blobs, err := attachmentstore.New(store.NewPackCatalog(i.store), i.opts.AttachmentsDir)
+		blobs, err := attachmentstore.New(packcatalog.New(i.store), i.opts.AttachmentsDir)
 		if err != nil {
 			return false, err
 		}
@@ -729,7 +746,7 @@ func (i *Importer) importMMSAttachments(ctx context.Context, sourceID int64, sou
 			return count, err
 		}
 		if entry != nil {
-			blobs, err := attachmentstore.New(store.NewPackCatalog(i.store), i.opts.AttachmentsDir)
+			blobs, err := attachmentstore.New(packcatalog.New(i.store), i.opts.AttachmentsDir)
 			if err != nil {
 				return count, err
 			}

@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-21"
+last_edited: "2026-12-23"
 title: Importing Local Email
 description: Bring local email archives into msgvault, or backfill older Gmail and IMAP messages.
 ---
@@ -149,6 +149,28 @@ Most email providers let you export your mail as MBOX files:
 - **HEY.com.** Export from Settings to download a `.zip` archive of MBOX files.
 - **Thunderbird.** Use the ImportExportTools NG add-on to export folders as MBOX.
 - **Fastmail, ProtonMail, Yahoo.** Check your provider's export or download settings.
+
+### Mail deleted in Thunderbird
+
+Thunderbird keeps deleted mail in the folder's MBOX file, marked as deleted,
+until you compact the folder. `import-mbox` does not import those messages. When
+it finds any, the completion summary counts them:
+
+```
+  Deleted or moved in Thunderbird: 3 messages (not imported)
+```
+
+`import-mbox` checks only the two status lines Thunderbird writes at the top of
+a message. Thunderbird puts other lines above them in mail downloaded over POP,
+so deleted POP mail is still imported. To leave that mail out, compact the
+folder before importing.
+
+Thunderbird also marks the old copy as deleted when you move a message to
+another folder. To archive moved mail, import the folder you moved it to.
+Deleting a message usually moves it to Trash, and that copy is not marked. Leave
+the Trash file out if you don't want deleted mail archived.
+
+Copies archived by an earlier import stay in the archive.
 
 ### Google Groups
 
@@ -426,7 +448,7 @@ map V10 directory GUIDs to email addresses. You can also point the importer at
 a Time Machine backup or a copy of the Mail directory from another machine.
 
 !!! note
-    Apple Mail stores IMAP and Gmail messages with larger attachments as `.partial.emlx` files, where the message body is complete and the attachments live in a sibling `Attachments/` directory. The importer restores cached top-level attachments, though nested attachments are not restored. Re-import to add newly downloaded attachments to existing messages; messages that already have every cached attachment are skipped rather than rewritten. See [import-emlx](../cli-reference.md#import-emlx) for limits and warnings. When both `N.emlx` and `N.partial.emlx` exist for the same message, msgvault uses the full copy. The import summary reports how many partial files it read and how many attachments the run added to the archive.
+    Apple Mail stores IMAP and Gmail messages with larger attachments as `.partial.emlx` files, where the message body is complete and the attachments live in a sibling `Attachments/` directory. The importer restores cached attachments at any depth in multipart messages. Files inside an email attached to a message are restored into the archived message, but they aren't listed or searchable on their own. Re-import to add newly downloaded attachments to existing messages; messages that already have every cached attachment are skipped rather than rewritten. See [import-emlx](../cli-reference.md#import-emlx) for limits and warnings. When both `N.emlx` and `N.partial.emlx` exist for the same message, msgvault uses the full copy. The import summary reports how many partial files it read and how many attachments the run added to the archive.
 
 ## Deduplication
 
@@ -458,6 +480,23 @@ matches the archive, run with `--full-reconcile` and the same source
 identifier. If that run is interrupted, the next ordinary import finishes the
 remaining files. Passing `--no-resume` only resets the run's reported totals
 and still skips unchanged files.
+
+Earlier versions misread a partial message (`.partial.emlx`) when a separator
+line (MIME delimiter) between its parts ended in extra spaces or tabs. If you
+already imported one, what `--full-reconcile` does depends on where that line
+is:
+
+- **After an attachment that was restored:** the old import dropped the
+  attachment that follows the line. Reconciling leaves the archived message
+  unchanged, still without that attachment, and reports
+  `incompatible EMLX attachment layout`.
+- **Before the first attachment:** the old import left the first attachment
+  empty. If it's the only one, reconciling fills it from Apple Mail's cache. If
+  there are more, the old import could save the first attachment's contents
+  under the second one's name. Reconciling then fixes only one of the two and
+  reports no error. If the message was first imported with v0.21 or earlier,
+  the first is filled and the second keeps the wrong contents. With v0.22 or
+  later, the second is corrected and the first stays empty.
 
 ## Resumable imports
 

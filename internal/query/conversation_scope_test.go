@@ -47,7 +47,7 @@ func TestConversationScopeCountsAgreeAcrossEngines(t *testing.T) {
 
 func TestConversationScopeNarrowsIdentityActivity(t *testing.T) {
 	t.Parallel()
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	source := b.AddSource("owner@example.com")
 	owner := b.AddParticipant("owner@example.com", "example.com", "Owner")
 	person := b.AddParticipant("person@example.com", "example.com", "Person")

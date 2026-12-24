@@ -687,12 +687,17 @@ SELECT COUNT(*)::BIGINT, COALESCE(SUM(estimated_bytes), 0)::BIGINT,
 	COALESCE(SUM(CASE WHEN attachment_count > 0 THEN 1 ELSE 0 END), 0)::BIGINT,
 	COALESCE(SUM(CASE WHEN deletable THEN 1 ELSE 0 END), 0)::BIGINT,
 	CASE WHEN COUNT(*) = 1 AND MIN(entry_kind) <> 'conversation'
-		THEN MIN(anchor_message_id) ELSE NULL END
+		THEN MIN(anchor_message_id) ELSE NULL END,
+	CASE WHEN COUNT(DISTINCT source_id) FILTER (WHERE deletable) > 1
+		THEN string_agg(DISTINCT source_identifier || ' (' || source_type || ')', ', '
+			ORDER BY source_identifier || ' (' || source_type || ')') FILTER (WHERE deletable)
+		ELSE '' END
 FROM logical_entries` + selection
 	response := &ExploreSelectionStats{CacheRevision: state.Revision(), SearchProvenance: provenance}
 	if err := e.db.QueryRowContext(ctx, queryText, args...).Scan(
 		&response.Count, &response.EstimatedBytes, &response.DeletableCount, &response.FileCount,
 		&response.ExportableCount, &response.OpenableCount, &response.RawExportMessageID,
+		&response.MixedDeletionAccounts,
 	); err != nil {
 		return nil, fmt.Errorf("preflight analytical selection: %w", err)
 	}

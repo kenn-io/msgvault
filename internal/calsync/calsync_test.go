@@ -1227,3 +1227,23 @@ func TestEventSentAtNormalizesToUTC(t *testing.T) {
 		})
 	}
 }
+
+func TestFull_CancelledAllDayOccurrence(t *testing.T) {
+	m := gcal.NewMockAPI()
+	m.Calendars = []gcal.Calendar{{ID: "primary", AccessRole: "owner"}}
+	m.FullEvents["primary"] = [][]gcal.Event{{{
+		ID:                "r1_20261031",
+		Status:            gcal.StatusCancelled,
+		RecurringEventID:  "r1",
+		OriginalStartTime: gcal.EventDateTime{Date: "2026-10-31"},
+	}}}
+	m.FullSyncToken["primary"] = "T1"
+	s, st := newSyncer(t, m, Options{})
+	_, err := s.Full(t.Context())
+	require.NoError(t, err)
+	row, ok := getMsg(t, st, primarySource(t, st).ID, "r1|2026-10-31")
+	require.True(t, ok)
+	dates, err := st.AllDayDates(t.Context(), []int64{row.id})
+	require.NoError(t, err)
+	assert.Equal(t, "2026-10-31", dates[row.id])
+}

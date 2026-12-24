@@ -519,7 +519,7 @@ func messageSummariesFromGenerated(msgs []generated.MessageSummary) []query.Mess
 	}
 	result := make([]query.MessageSummary, len(msgs))
 	for i, message := range msgs {
-		result[i] = querySummaryFromAPIMessage(generatedMessageToAPIMessage(message))
+		result[i] = querySummaryFromAPIMessage(generatedMessageToAPIMessage(message), message.Recipients)
 	}
 	return result
 }
@@ -579,7 +579,8 @@ func queryAttachmentFromGenerated(att *generated.AttachmentInfo) *query.Attachme
 	}
 }
 
-func querySummaryFromAPIMessage(msg store.APIMessage) query.MessageSummary {
+func querySummaryFromAPIMessage(msg store.APIMessage, recipients *generated.MessageRecipients) query.MessageSummary {
+	to, cc, bcc := messageRecipients(&msg, recipients)
 	fromEmail := msg.FromEmail
 	if fromEmail == "" {
 		fromEmail = msg.From
@@ -595,9 +596,9 @@ func querySummaryFromAPIMessage(msg store.APIMessage) query.MessageSummary {
 		FromEmail:            fromEmail,
 		FromName:             msg.FromName,
 		FromPhone:            msg.FromPhone,
-		To:                   apiMessageAddresses(msg.To),
-		Cc:                   apiMessageAddresses(msg.Cc),
-		Bcc:                  apiMessageAddresses(msg.Bcc),
+		To:                   to,
+		Cc:                   cc,
+		Bcc:                  bcc,
 		SentAt:               msg.SentAt,
 		DeletedAt:            msg.DeletedAt,
 		Snippet:              msg.Snippet,
@@ -780,7 +781,7 @@ func (e *Engine) ListMessages(ctx context.Context, filter query.MessageFilter) (
 
 // GetMessage returns a single message by ID.
 func (e *Engine) GetMessage(ctx context.Context, id int64) (*query.MessageDetail, error) {
-	msg, err := e.store.GetMessageContext(ctx, id)
+	msg, err := e.store.getMessageDetail(ctx, id)
 	if errors.Is(err, store.ErrMessageNotFound) {
 		return nil, nil //nolint:nilnil // engine API uses (nil, nil) for not-found
 	}
@@ -788,20 +789,17 @@ func (e *Engine) GetMessage(ctx context.Context, id int64) (*query.MessageDetail
 		return nil, err
 	}
 
-	detail := queryDetailFromAPIMessage(msg)
-	if detail != nil {
-		detail.WebURL = e.store.messageWebURL(ctx, detail.ID)
-	}
+	detail := queryDetailFromAPIMessage(generatedDetailToAPIMessage(msg), msg.Recipients)
+	detail.WebURL = e.store.messageWebURL(ctx, detail.ID)
 	return detail, nil
 }
 
-func queryDetailFromAPIMessage(msg *store.APIMessage) *query.MessageDetail {
-	if msg == nil {
-		return nil
-	}
+func queryDetailFromAPIMessage(msg *store.APIMessage, recipients *generated.MessageRecipients) *query.MessageDetail {
+	to, cc, bcc := messageRecipients(msg, recipients)
 	detail := &query.MessageDetail{
 		ImportedRecords:      msg.ImportedRecords,
 		LinkedMessageIDs:     msg.LinkedMessageIDs,
+		ReplyToMessageID:     msg.ReplyToMessageID,
 		RelatedMessageID:     msg.RelatedMessageID,
 		ID:                   msg.ID,
 		IsFromMe:             msg.IsFromMe,
@@ -826,9 +824,9 @@ func queryDetailFromAPIMessage(msg *store.APIMessage) *query.MessageDetail {
 		BodyText:             msg.BodyText,
 		BodyHTML:             msg.BodyHTML,
 		From:                 apiMessageFromAddress(msg),
-		To:                   apiMessageAddresses(msg.To),
-		Cc:                   apiMessageAddresses(msg.Cc),
-		Bcc:                  apiMessageAddresses(msg.Bcc),
+		To:                   to,
+		Cc:                   cc,
+		Bcc:                  bcc,
 	}
 	for _, att := range msg.Attachments {
 		detail.Attachments = append(detail.Attachments, query.AttachmentInfo{
@@ -861,15 +859,11 @@ func apiMessageFromAddress(msg *store.APIMessage) []query.Address {
 	return []query.Address{{Email: identifier, Name: msg.FromName}}
 }
 
-func apiMessageAddresses(values []string) []query.Address {
-	if values == nil {
-		return nil
+func messageRecipients(msg *store.APIMessage, recipients *generated.MessageRecipients) (to, cc, bcc []query.Address) {
+	if recipients == nil {
+		return queryAddressesFromStrings(msg.To), queryAddressesFromStrings(msg.Cc), queryAddressesFromStrings(msg.Bcc)
 	}
-	out := make([]query.Address, len(values))
-	for i, value := range values {
-		out[i] = query.Address{Email: value}
-	}
-	return out
+	return queryAddressesFromGenerated(recipients.To), queryAddressesFromGenerated(recipients.Cc), queryAddressesFromGenerated(recipients.Bcc)
 }
 
 // GetMessageBySourceID returns a message by its source message ID.
@@ -973,7 +967,10 @@ func (e *Engine) Search(ctx context.Context, q *search.Query, limit, offset int)
 	if err := validateParsedSearchQuery(q); err != nil {
 		return nil, err
 	}
-	q, scoped := hoistQueryScopes(q, query.MessageFilter{})
+	q, scoped, err := hoistQueryScopes(q, query.MessageFilter{})
+	if err != nil {
+		return nil, err
+	}
 	if err := rejectQueryAccountScopes(q); err != nil {
 		return nil, err
 	}
@@ -990,6 +987,7 @@ func (e *Engine) Search(ctx context.Context, q *search.Query, limit, offset int)
 		return nil, err
 	}
 	queryParams.AccountScopes = encodedAccountScopes(scoped.AccountScopes)
+	queryParams.Label = optionalString(scoped.Label)
 
 	resp, err := APIResponse(e.store, func(client *apiclient.Client) (*generated.DeepSearchResp, error) {
 		return client.DeepSearchWithResponse(ctx, &generated.DeepSearchRequestOptions{
@@ -1023,6 +1021,10 @@ func (e *Engine) SearchDeepWithStats(
 		return nil, err
 	}
 	if err := validateParsedSearchQuery(q); err != nil {
+		return nil, err
+	}
+	q, filter, err := hoistQueryScopes(q, filter)
+	if err != nil {
 		return nil, err
 	}
 	if filter.SourceIDs != nil {
@@ -1088,7 +1090,10 @@ func (e *Engine) SearchMessageBodies(ctx context.Context, q *search.Query, limit
 	if err := validateParsedSearchQuery(q); err != nil {
 		return nil, err
 	}
-	q, scoped := hoistQueryScopes(q, query.MessageFilter{})
+	q, scoped, err := hoistQueryScopes(q, query.MessageFilter{})
+	if err != nil {
+		return nil, err
+	}
 	if err := rejectQueryAccountScopes(q); err != nil {
 		return nil, err
 	}
@@ -1105,6 +1110,7 @@ func (e *Engine) SearchMessageBodies(ctx context.Context, q *search.Query, limit
 	}
 	queryParams.Scope = optionalString("body")
 	queryParams.AccountScopes = encodedAccountScopes(scoped.AccountScopes)
+	queryParams.Label = optionalString(scoped.Label)
 
 	resp, err := APIResponse(e.store, func(client *apiclient.Client) (*generated.DeepSearchResp, error) {
 		return client.DeepSearchWithResponse(ctx, &generated.DeepSearchRequestOptions{Query: queryParams})
@@ -1159,7 +1165,10 @@ func emptyMetadataSearchResult(statsGroupBy query.ViewType) *query.SearchFastRes
 // total count, and aggregate stats in a single operation.
 func (e *Engine) SearchFastWithStats(ctx context.Context, q *search.Query, queryStr string,
 	filter query.MessageFilter, statsGroupBy query.ViewType, limit, offset int) (*query.SearchFastResult, error) {
-	q, filter = hoistQueryScopes(q, filter)
+	q, filter, err := hoistQueryScopes(q, filter)
+	if err != nil {
+		return nil, err
+	}
 	if err := rejectQueryAccountScopes(q); err != nil {
 		return nil, err
 	}
@@ -1224,12 +1233,16 @@ func (e *Engine) GetDeletionTargetsBySearch(
 	if err := validateParsedSearchQuery(searchQuery); err != nil {
 		return nil, err
 	}
+	if err := rejectQueryAccountScopes(searchQuery); err != nil {
+		return nil, err
+	}
+	searchQuery, filter, err := hoistQueryScopes(searchQuery, filter)
+	if err != nil {
+		return nil, err
+	}
 	queryString := search.Format(searchQuery)
 	if queryString == "" {
 		return e.GetDeletionTargetsByFilter(ctx, filter)
-	}
-	if err := rejectQueryAccountScopes(searchQuery); err != nil {
-		return nil, err
 	}
 	modeString := string(mode)
 	params := gmailIDsFilterQuery(filter)
@@ -1266,7 +1279,10 @@ func (e *Engine) GetDeletionTargetsBySearchBounded(
 	if err := validateParsedSearchQuery(searchQuery); err != nil {
 		return nil, 0, err
 	}
-	searchQuery, filter = hoistQueryScopes(searchQuery, filter)
+	searchQuery, filter, err := hoistQueryScopes(searchQuery, filter)
+	if err != nil {
+		return nil, 0, err
+	}
 	queryString := search.Format(searchQuery)
 	if queryString == "" {
 		return nil, 0, errors.New("bounded deletion search requires a nonempty query")
@@ -1624,16 +1640,28 @@ func requireAppliedSourceIDs(requested, applied []int64, surface string) error {
 	return nil
 }
 
-// hoistQueryScopes moves a query's account scopes into the filter, which
-// the daemon transport carries as account_scopes; query text can't.
-func hoistQueryScopes(q *search.Query, filter query.MessageFilter) (*search.Query, query.MessageFilter) {
-	if q == nil || len(q.AccountScopes) == 0 {
-		return q, filter
+// hoistQueryScopes moves a query's account scopes and exact label into the
+// filter, which the daemon transport carries as account_scopes and label;
+// query text can't. The transport holds one exact label, so more are an error
+// rather than a silently wider match.
+func hoistQueryScopes(q *search.Query, filter query.MessageFilter) (*search.Query, query.MessageFilter, error) {
+	if q == nil || len(q.AccountScopes) == 0 && len(q.ExactLabels) == 0 {
+		return q, filter, nil
 	}
 	stripped := *q
 	stripped.AccountScopes = nil
 	filter.AccountScopes = append(search.CloneAccountScopes(filter.AccountScopes), search.CloneAccountScopes(q.AccountScopes)...)
-	return &stripped, filter
+	stripped.ExactLabels = nil
+	for _, label := range q.ExactLabels {
+		if filter.Label != "" && !strings.EqualFold(filter.Label, label) {
+			return nil, filter, fmt.Errorf("daemon search supports one exact label; got %q and %q", filter.Label, label)
+		}
+		filter.Label = label
+		// The daemon needs query text. An exact label also matches as typed
+		// text, so repeating it there narrows nothing.
+		stripped.Labels = append(slices.Clone(stripped.Labels), label)
+	}
+	return &stripped, filter, nil
 }
 
 func hasExplicitEmptyAccountScope(q *search.Query) bool {

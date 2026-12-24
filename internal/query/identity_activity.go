@@ -325,7 +325,7 @@ func buildIdentityFactConditions(request ExploreRequest) (string, []any) {
 		conditions = append(conditions, "("+strings.Join(parts, " OR ")+")")
 	}
 	appendIntGroup(request.Context.SourceIDs, "f.source_id = ?")
-	if scope := conversationScopeCondition(request.Context.ConversationScope, "f."); scope != "" {
+	if scope := request.Context.ConversationScope.Condition("f."); scope != "" {
 		conditions = append(conditions, scope)
 	}
 	mailboxConditions, mailboxArgs := mailboxStateConditions(request.Context, "f.message_id")
@@ -717,18 +717,7 @@ SELECT p.person_id,
 	       WHERE try_cast(raw.id AS BIGINT) = p.person_id
        ), '') AS display_name,
        p.partial_label,
-       coalesce(CAST((
-	       SELECT to_json(list(struct_pack(
-		       type := pi.identifier_type,
-		       value := pi.identifier_value,
-		       display_value := pi.display_value,
-		       is_primary := pi.is_primary,
-		       provenance := 'participant_identifiers',
-		       participant_id := try_cast(pi.participant_id AS BIGINT)
-	       ) ORDER BY pi.is_primary DESC, pi.identifier_type, pi.identifier_value))
-	       FROM read_parquet('` + identifiers + `') pi
-	       WHERE list_contains(p.member_ids, try_cast(pi.participant_id AS BIGINT))
-       ) AS VARCHAR), '[]') AS identifiers,
+       ` + observedIdentifiersJSONSQL("read_parquet('"+participants+"')", "read_parquet('"+identifiers+"')", "list_contains(p.member_ids, obs.participant_id)") + ` AS identifiers,
 	       p.activity_count,
 	       p.meeting_count,
 	       p.file_count,
@@ -922,4 +911,40 @@ ORDER BY ` + order + ` LIMIT ? OFFSET ?`
 
 func quoteIdentitySQLPath(value string) string {
 	return strings.ReplaceAll(value, "'", "''")
+}
+
+// SharedProfileRows checks peers against the full list before search or paging.
+// An alias can represent a row even when it isn't the canonical participant.
+func (e *DuckDBEngine) SharedProfileRows(ctx context.Context, peers map[int64][]int64, ranked bool) (map[int64]bool, error) {
+	release, err := e.acquireQuerySlot(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	candidates, args := e.identityPeopleCandidatesSQL("")
+	if ranked {
+		candidates = "SELECT p.canonical_id, p.member_ids " + e.relationshipPeopleFromSQL("SEMI JOIN", e.relationshipDailySQL())
+	}
+	data, err := json.Marshal(peers)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := e.db.QueryContext(ctx, `WITH candidates AS (`+candidates+`),
+		members AS (SELECT canonical_id, unnest(member_ids::BIGINT[]) AS participant_id FROM candidates),
+		peers AS (SELECT key::BIGINT AS root, unnest(value::BIGINT[]) AS participant_id FROM json_each(?))
+		SELECT root FROM peers JOIN members USING (participant_id)
+		WHERE canonical_id <> root GROUP BY root`, append(args, string(data))...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	shared := make(map[int64]bool)
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		shared[id] = true
+	}
+	return shared, rows.Err()
 }

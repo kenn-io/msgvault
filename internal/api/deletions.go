@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -101,8 +102,7 @@ type StageDeletionRequest struct {
 
 // StageDeletionResponse covers both dry-run (200) and create (201).
 // MessageCount is the staged subset. MatchedCount and SkippedCount are
-// reported for reviewed selections, where the match set may contain items
-// no source supports deleting.
+// reported for reviewed selections and explicit ID lists.
 type StageDeletionResponse struct {
 	DryRun         bool                      `json:"dry_run"`
 	MessageCount   int                       `json:"message_count"`
@@ -208,8 +208,17 @@ func (s *Server) handleStageDeletion(w http.ResponseWriter, r *http.Request) {
 			writeAPIHTTPError(w, httpErr)
 			return
 		}
+		if req.Filter.isEmpty() {
+			// The resolver returns each message once, even for repeated IDs.
+			matched = len(slices.Compact(slices.Sorted(slices.Values(req.MessageIDs))))
+		}
 	}
 	if len(targets) == 0 {
+		if matched > 0 {
+			writeError(w, http.StatusBadRequest, "no_messages_matched",
+				fmt.Sprintf("Skipped %d: not found, already deleted, or not deletable from their source (such as chats, meetings, or mail from other sources)", matched))
+			return
+		}
 		writeError(w, http.StatusBadRequest, "no_messages_matched", "No messages matched the given criteria")
 		return
 	}

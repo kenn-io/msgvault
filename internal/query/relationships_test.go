@@ -24,7 +24,7 @@ func TestRelationshipsCountLinkedTranscriptsOnce(t *testing.T) {
 		{name: "owner evidence outside selected copy", ownerOnFirstCopy: true, filter: "selected copy"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			b := NewTestDataBuilder(t)
+			b := NewTestDataBuilder(t).WithRelationshipIndex()
 			firstSource := b.AddSourceWithType("first@example.test", "granola")
 			secondSource := b.AddSourceWithType("second@example.test", "zoom")
 			owner := b.AddParticipant("owner@example.test", "example.test", "Owner")
@@ -70,7 +70,7 @@ func TestRelationshipsCountLinkedTranscriptsOnce(t *testing.T) {
 
 func TestRelationshipsCountsStandaloneCalendarEvents(t *testing.T) {
 	t.Parallel()
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	sourceID := b.AddSourceWithType("owner@example.test", "google_calendar")
 	owner := b.AddParticipant("owner@example.test", "example.test", "Owner")
 	person := b.AddParticipant("alice@example.test", "example.test", "Alice")
@@ -110,7 +110,7 @@ func TestRelationshipsCountsStandaloneCalendarEvents(t *testing.T) {
 // gate; and the result is deterministic given an injected Now.
 func TestRelationshipsRanksByReciprocityAndGatesNewsletters(t *testing.T) {
 	t.Parallel()
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	srcID := b.AddSource("owner@example.com")
 	ownerID := b.AddParticipant("owner@example.com", "example.com", "Owner")
 	b.AddOwnerParticipant(srcID, ownerID)
@@ -226,7 +226,7 @@ func TestRelationshipsRepeatedRequestsAreIndependentAndRevisioned(t *testing.T) 
 	assert := assert.New(t)
 	require := require.New(t)
 
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	srcID := b.AddSource("owner@example.com")
 	ownerID := b.AddParticipant("owner@example.com", "example.com", "Owner")
 	b.AddOwnerParticipant(srcID, ownerID)
@@ -277,7 +277,7 @@ func TestRelationshipsRepeatedRequestsAreIndependentAndRevisioned(t *testing.T) 
 func TestRelationshipsCanceledWaiterUsesItsOwnContext(t *testing.T) {
 	t.Parallel()
 	requirementsForTest := require.New(t)
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	sourceID := b.AddSource("owner@example.com")
 	ownerID := b.AddParticipant("owner@example.com", "example.com", "Owner")
 	personID := b.AddParticipant("person@example.com", "example.com", "Person")
@@ -312,7 +312,7 @@ func TestDateWindowRelationshipsUseExactActivityReduction(t *testing.T) {
 	t.Parallel()
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	builder := NewTestDataBuilder(t)
+	builder := NewTestDataBuilder(t).WithRelationshipIndex()
 	sourceID := builder.AddSource("owner@example.com")
 	ownerID := builder.AddParticipant("owner@example.com", "example.com", "Owner")
 	personID := builder.AddParticipant("person@example.com", "example.com", "Person")
@@ -358,7 +358,7 @@ func TestRelationshipsExcludesClusteredOwners(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	srcID := b.AddSource("owner@example.com")
 	ownerID := b.AddParticipant("owner@example.com", "example.com", "Owner")
 	ownerAliasID := b.AddParticipant("owner@alias.example", "alias.example", "Owner Alias")
@@ -395,7 +395,7 @@ func TestRelationshipsDoesNotDoubleCountClusteredRecipientsInOneEntry(t *testing
 	now := time.Date(2026, 1, 10, 0, 0, 0, 0, time.UTC)
 	sentAt := now.AddDate(0, 0, -1)
 
-	control := NewTestDataBuilder(t)
+	control := NewTestDataBuilder(t).WithRelationshipIndex()
 	controlSrcID := control.AddSource("owner@example.com")
 	controlOwnerID := control.AddParticipant("owner@example.com", "example.com", "Owner")
 	control.AddOwnerParticipant(controlSrcID, controlOwnerID)
@@ -410,7 +410,7 @@ func TestRelationshipsDoesNotDoubleCountClusteredRecipientsInOneEntry(t *testing
 	require.Len(controlResult.Rows, 1)
 	require.Equal(int64(1), controlResult.Rows[0].Signals.SentCount)
 
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	srcID := b.AddSource("owner@example.com")
 	ownerID := b.AddParticipant("owner@example.com", "example.com", "Owner")
 	b.AddOwnerParticipant(srcID, ownerID)
@@ -446,7 +446,7 @@ func TestRelationshipsWithOwnerResolvesAlias(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	srcID := b.AddSource("owner@example.com")
 	ownerID := b.AddParticipant("owner@example.com", "example.com", "Owner")
 	ownerAliasID := b.AddParticipant("owner@alias.example", "alias.example", "Owner Alias")
@@ -481,7 +481,7 @@ func TestRelationshipsWithOwnerResolvesAlias(t *testing.T) {
 // identity on source B).
 func TestRelationshipsOwnerIdentitiesAreGlobalAcrossSources(t *testing.T) {
 	t.Parallel()
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	srcA := b.AddSource("owner@personal.example")
 	srcB := b.AddSource("owner@work.example")
 	personalID := b.AddParticipant("owner@personal.example", "personal.example", "Owner Personal")
@@ -581,7 +581,7 @@ func TestRelationshipsClusterLabelPrefersNamedMember(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	srcID := b.AddSource("owner@example.com")
 	ownerID := b.AddParticipant("owner@example.com", "example.com", "Owner")
 	b.AddOwnerParticipant(srcID, ownerID)
@@ -642,7 +642,7 @@ func TestRelationshipsPaginationStableAcrossFullyTiedRows(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	srcID := b.AddSource("owner@example.com")
 	ownerID := b.AddParticipant("owner@example.com", "example.com", "Owner")
 	b.AddOwnerParticipant(srcID, ownerID)
@@ -718,7 +718,7 @@ func TestRelationshipsOwnerAbsentMeetingContributesNoModality(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	srcID := b.AddSource("owner@example.com")
 	ownerID := b.AddParticipant("owner@example.com", "example.com", "Owner")
 	b.AddOwnerParticipant(srcID, ownerID)
@@ -754,7 +754,7 @@ func TestRelationshipsClampsFutureEntryDecayAtOne(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	srcID := b.AddSource("owner@example.com")
 	ownerID := b.AddParticipant("owner@example.com", "example.com", "Owner")
 	b.AddOwnerParticipant(srcID, ownerID)
@@ -780,7 +780,7 @@ func TestRelationshipsFutureRowsPreserveGateModalitiesAndLastTimestamp(t *testin
 	t.Parallel()
 	requirementsForTest := require.New(t)
 	assertionsForTest := assert.New(t)
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	sourceID := b.AddSource("owner@example.com")
 	ownerID := b.AddParticipant("owner@example.com", "example.com", "Owner")
 	personID := b.AddParticipant("person@example.com", "example.com", "Person")
@@ -862,7 +862,7 @@ func TestRelationshipsParticipantFilterExpandsClusters(t *testing.T) {
 	assertions := assert.New(t)
 	requirements := require.New(t)
 
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	srcID := b.AddSource("owner@example.com")
 	ownerID := b.AddParticipant("owner@example.com", "example.com", "Owner")
 	b.AddOwnerParticipant(srcID, ownerID)

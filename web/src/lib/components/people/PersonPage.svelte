@@ -169,7 +169,7 @@
     {/if}
     {#if detail && !controller.detailMissing}
       {#if profileID === null || !directory.detailLoading}
-        <PersonAddresses {detail} {onAnnounce} listedInDetails={savedProfile?.structuredProfile?.contact_points ?? []} onUnlinkParticipants={(a, b) => controller.unlinkParticipants(a, b).then(refreshSaved)} />
+        <PersonAddresses {detail} profileParticipants={savedProfile?.person?.participant_ids} {onAnnounce} listedInDetails={savedProfile?.structuredProfile?.contact_points ?? []} onUnlinkParticipants={(a, b) => controller.unlinkParticipants(a, b).then(refreshSaved)} />
       {/if}
       {#if controller.headerState === 'no-mail'}
         <EmptyLine message={`No messages with ${savedProfile?.person?.display_name ?? person?.display_label ?? 'this person'} yet`} />

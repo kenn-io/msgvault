@@ -165,14 +165,14 @@ describe('application foundation', () => {
       },
     );
     const close = vi.spyOn(window, 'close').mockImplementation(() => undefined);
-    window.history.replaceState(null, '', '/?state=msgvault-carddav-synthetic&code=synthetic');
+    window.history.replaceState(null, '', '/?state=msgvault-oauth-synthetic&code=synthetic');
     try {
       render(App, { session: createSessionController(vi.fn<typeof fetch>()) });
       const main = screen.getByRole('main');
       expect(main.className).toContain('boot-screen');
       expect(within(main).getByText('msgvault').className).toContain('boot-screen__brand');
       expect(
-        within(main).getByText('Return to CardDAV settings to finish connecting. You can close this window.'),
+        within(main).getByText('Return to msgvault to finish. You can close this window.'),
       ).toBeDefined();
     } finally {
       close.mockRestore();

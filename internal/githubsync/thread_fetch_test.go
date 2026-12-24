@@ -20,9 +20,11 @@ func TestPullRequestReviewAndMerge(t *testing.T) {
 	})
 	_, messages, err := client.thread(t.Context(), &threadState{RepoID: 123, Number: 8})
 	require.NoError(t, err)
-	require.Len(t, messages, 4)
-	assert.Contains(t, messages[1].body, "approved")
-	assert.Equal(t, []string{"issue:20", "review:21", "event:22", "review_comment:23"}, []string{messages[0].key, messages[1].key, messages[2].key, messages[3].key})
+	require.Len(t, messages, 5)
+	assert.True(t, messages[1].updateOnly, "an empty comment review only updates an archived one")
+	assert.False(t, messages[2].updateOnly, "an approval is archived without a summary")
+	assert.Contains(t, messages[2].body, "approved")
+	assert.Equal(t, []string{"issue:20", "review:24", "review:21", "event:22", "review_comment:23"}, []string{messages[0].key, messages[1].key, messages[2].key, messages[3].key, messages[4].key})
 }
 
 func TestUnchangedIssueUsesOneConditionalRequest(t *testing.T) {

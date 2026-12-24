@@ -762,25 +762,11 @@ func TestApplyLexicalFilterPushdown(t *testing.T) {
 			want:      search.Query{AccountIDs: []int64{}},
 		},
 		{
-			name:      "source scope intersects drilldown and query",
-			parsed:    search.Query{AccountIDs: []int64{1, 2, 3}},
-			filters:   query.Context{SourceIDs: []int64{2, 3}, ConversationScope: sources},
+			name:      "scope preserves both query restrictions",
+			parsed:    search.Query{AccountIDs: []int64{1, 2, 3}, ConversationIDs: []int64{103}},
+			filters:   query.Context{SourceIDs: []int64{2, 3}, ConversationScope: append(sources, rooms...)},
 			matchable: true,
-			want:      search.Query{AccountIDs: []int64{2}},
-		},
-		{
-			name:    "source scope disjoint from drilldown",
-			filters: query.Context{SourceIDs: []int64{3}, ConversationScope: sources},
-		},
-		{
-			name:    "disjoint conversation operator",
-			parsed:  search.Query{ConversationIDs: []int64{103}},
-			filters: query.Context{ConversationScope: rooms},
-		},
-		{
-			name:    "explicit match-none conversation operator",
-			parsed:  search.Query{ConversationIDs: []int64{}},
-			filters: query.Context{ConversationScope: rooms},
+			want:      search.Query{AccountIDs: []int64{2, 3}, ConversationIDs: []int64{103}, ConversationScope: append(sources, rooms...)},
 		},
 		{
 			name:      "message type filter lowercases and intersects",

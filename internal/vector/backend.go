@@ -237,8 +237,7 @@ type Chunk struct {
 //     message_recipients; messages.sender_id is intentionally NOT
 //     consulted, mirroring the canonical FTS filter in
 //     internal/store/api.go so the vector and SQLite paths agree.
-//   - SubjectSubstrings each add one `m.subject LIKE ? ESCAPE '\'`
-//     condition, ANDed together (all substrings must match).
+//   - SubjectSubstrings match case-insensitively. All substrings must match.
 //   - ListIDSubstrings each add one case-insensitive `m.list_id LIKE ?`
 //     condition, ANDed together (all substrings must match).
 //   - ListIDExactGroups are AND-of-OR case-insensitive exact membership groups.
@@ -249,7 +248,8 @@ type Chunk struct {
 //   - LargerThan/SmallerThan compare against m.size_estimate.
 type Filter struct {
 	// AccountScopes intersect; each matches its addresses or unattributed rows.
-	AccountScopes []search.AccountScope
+	AccountScopes     []search.AccountScope
+	ConversationScope search.ConversationScope
 
 	MessageIDs         []int64   // exact bounded candidate population; empty = unrestricted
 	SourceIDs          []int64   // from [server/sources].identifier; empty = no source filter
@@ -326,7 +326,7 @@ func (e FilterExclusions) IsEmpty() bool {
 // IsEmpty reports whether the filter has no restrictions. A zero-value
 // Filter is empty and backends should skip filter resolution entirely.
 func (f Filter) IsEmpty() bool {
-	return len(f.AccountScopes) == 0 && len(f.MessageIDs) == 0 &&
+	return len(f.ConversationScope) == 0 && len(f.AccountScopes) == 0 && len(f.MessageIDs) == 0 &&
 		len(f.SourceIDs) == 0 &&
 		len(f.ConversationIDs) == 0 &&
 		len(f.SenderTerms) == 0 &&

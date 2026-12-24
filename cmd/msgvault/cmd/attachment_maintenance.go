@@ -16,6 +16,7 @@ import (
 	"go.kenn.io/msgvault/internal/jobctx"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/packcatalog"
 )
 
 const (
@@ -67,7 +68,7 @@ func newAttachmentMaintenance(
 		return nil, fmt.Errorf("create attachment maintenance layout: %w", err)
 	}
 	coordinator := packstore.NewCoordinator()
-	maintainer, err := packstore.NewMaintainer(store.NewMaintenancePackCatalog(s, layout.Root()), layout, packstore.MaintainerOptions{
+	maintainer, err := packstore.NewMaintainer(packcatalog.NewMaintenance(s, layout.Root()), layout, packstore.MaintainerOptions{
 		Coordinator: coordinator,
 	})
 	if err != nil {
@@ -484,7 +485,7 @@ func attachmentProducingCommand(args []string) bool {
 		"import-whatsapp":
 		return true
 	case "sync-beeper":
-		return len(args) < 2 || args[1] != "reanchor"
+		return len(args) < 2 || (args[1] != "reanchor" && args[1] != "repair-merged")
 	case "sync-chatwoot",
 		"sync-discord",
 		"sync-inline",
@@ -492,6 +493,7 @@ func attachmentProducingCommand(args []string) bool {
 		"sync-slack",
 		"sync-synctech-sms",
 		"sync-teams",
+		"sync-telegram",
 		"sync-twilio",
 		"sync-bland":
 		return true

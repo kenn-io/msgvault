@@ -19,7 +19,8 @@ type Query struct {
 	// engines. Only MergeFilterIntoQuery and engine code set it; the query
 	// syntax never parses or formats it, so a client must send scopes in
 	// its filter rather than in the query text.
-	AccountScopes []AccountScope
+	AccountScopes     []AccountScope
+	ConversationScope ConversationScope
 
 	TextTerms       []string   // Full-text search terms
 	FromAddrs       []string   // from: filters
@@ -53,6 +54,12 @@ type Query struct {
 	// ListIDExactGroups carries structured exact List-Id filters. Values in
 	// each group are OR'd; groups are AND'd. The parser never populates it.
 	ListIDExactGroups [][]string
+
+	// ExactLabels carries structured label selections that each require a
+	// case-insensitive exact label name. Only MergeFilterIntoQuery sets it;
+	// the parser never populates it and typed label: operators stay
+	// substring filters in Labels.
+	ExactLabels []string
 
 	// DeletionScope selects which messages the Store and query-engine
 	// lexical search paths cover relative to source deletion
@@ -232,7 +239,7 @@ func (q *Query) IsEmpty() bool {
 			}
 		}
 	}
-	return len(q.AccountScopes) == 0 && len(q.TextTerms) == 0 &&
+	return len(q.ConversationScope) == 0 && len(q.AccountScopes) == 0 && len(q.TextTerms) == 0 &&
 		len(q.FromAddrs) == 0 &&
 		len(q.ToAddrs) == 0 &&
 		len(q.CcAddrs) == 0 &&
@@ -244,6 +251,7 @@ func (q *Query) IsEmpty() bool {
 		len(q.AccountAddrs) == 0 &&
 		len(q.ReceivedAddrs) == 0 &&
 		len(q.ListIDExactGroups) == 0 &&
+		len(q.ExactLabels) == 0 &&
 		q.HasAttachment == nil &&
 		q.BeforeDate == nil &&
 		q.AfterDate == nil &&
@@ -1011,12 +1019,13 @@ func subtractMonths(now time.Time, months int) time.Time {
 // HasOperators returns true if the query contains any structured
 // operators beyond plain text terms.
 func (q *Query) HasOperators() bool {
-	return q.IncludeCold || len(q.AccountScopes) > 0 || len(q.FromAddrs) > 0 ||
+	return q.IncludeCold || len(q.ConversationScope) > 0 || len(q.AccountScopes) > 0 || len(q.FromAddrs) > 0 ||
 		len(q.ToAddrs) > 0 ||
 		len(q.CcAddrs) > 0 ||
 		len(q.BccAddrs) > 0 ||
 		len(q.SubjectTerms) > 0 ||
 		len(q.Labels) > 0 ||
+		len(q.ExactLabels) > 0 ||
 		len(q.Filenames) > 0 ||
 		len(q.ListIDs) > 0 ||
 		len(q.AccountAddrs) > 0 ||

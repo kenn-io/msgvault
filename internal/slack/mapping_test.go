@@ -33,7 +33,7 @@ func TestMapMessageSizeEstimate(t *testing.T) {
 
 func TestRenderText(t *testing.T) {
 	t.Parallel()
-	names := map[string]string{"UALICE": "Alice"}
+	names := map[string]string{"@UALICE": "Alice"}
 	lookup := func(id string) string { return names[id] }
 	tests := []struct {
 		name, in, want string
@@ -60,6 +60,11 @@ func TestMentionedUserIDs(t *testing.T) {
 	section := func(text string) []Block {
 		return []Block{{Type: "section", Text: &BlockText{Type: "mrkdwn", Text: text}}}
 	}
+	decode := func(blob string) Message {
+		var m Message
+		require.NoError(t, json.Unmarshal([]byte(blob), &m))
+		return m
+	}
 	tests := []struct {
 		name string
 		msg  Message
@@ -78,6 +83,26 @@ func TestMentionedUserIDs(t *testing.T) {
 		{
 			name: "section mention repeated in fallback text",
 			msg:  Message{BotID: "B1", Text: "Review <@U123>", Blocks: section("Review <@U123>")},
+			want: []string{"U123"},
+		},
+		{
+			name: "attachment field values mention only when mrkdwn_in lists fields",
+			msg: decode(`{"bot_id":"B1","attachments":[
+				{"fallback":"Outage reported","mrkdwn_in":["fields"],"fields":[{"title":"Owner","value":"<@U123>"}]},
+				{"fallback":"Outage reported","fields":[{"title":"Owner","value":"<@U998>"}]},
+				{"fallback":"Outage reported","mrkdwn_in":["text"],"fields":[{"title":"Owner","value":"<@U999>"}]}]}`),
+			want: []string{"U123"},
+		},
+		{
+			name: "attachment fallbacks and field titles mention no one",
+			msg: decode(`{"bot_id":"B1","attachments":[
+				{"fallback":"Ask <@U998>","mrkdwn_in":["fields"],"fields":[{"title":"<@U999>","value":"<@U123>"}]}]}`),
+			want: []string{"U123"},
+		},
+		{
+			name: "attachment field whose text the fallback already shows",
+			msg: decode(`{"bot_id":"B1","attachments":[
+				{"fallback":"Owner: @Bob","mrkdwn_in":["fields"],"fields":[{"title":"Owner","value":"<@U123>"}]}]}`),
 			want: []string{"U123"},
 		},
 		{
@@ -142,12 +167,128 @@ func TestThreadPredicates(t *testing.T) {
 func TestPayloadTextExtraction(t *testing.T) {
 	t.Parallel()
 	lookup := func(string) string { return "" }
+	bob := func(id string) string { return map[string]string{"@U123": "Bob"}[id] }
 
-	t.Run("fallback wins per attachment", func(t *testing.T) {
+	t.Run("attachment blocks replace the preview fallback", func(t *testing.T) {
+		const blob = `{"attachments":[{"fallback":"[no preview available]","blocks":[
+			{"type":"header","text":{"type":"plain_text","text":"Deploy failed"}},
+			{"type":"section","text":{"type":"mrkdwn","text":"Rollback started by <@U123>"}}
+		]}]}`
+		var m Message
+		require.NoError(t, json.Unmarshal([]byte(blob), &m))
+		assert.Equal(t, "Deploy failed\nRollback started by @U123", payloadText(&m, lookup))
+	})
+
+	t.Run("card summary supplements markdown and covers repeated fields", func(t *testing.T) {
+		const blob = `{"attachments":[{"fallback":"Service: payments","fields":[{"title":"Service","value":"payments"}],
+			"blocks":[{"type":"markdown","text":"**Alert**"}]}]}`
+		var m Message
+		require.NoError(t, json.Unmarshal([]byte(blob), &m))
+		assert.Equal(t, "**Alert**\nService: payments", payloadText(&m, lookup))
+	})
+
+	t.Run("only attachment rich text contributes literal lines", func(t *testing.T) {
+		const blob = `{"blocks":[{"type":"rich_text","elements":[{"type":"text","text":"duplicate"}]}],
+			"attachments":[{"blocks":[{"type":"rich_text","elements":[
+				{"type":"rich_text_section","elements":[{"type":"text","text":"See <@U123> "},{"type":"link","text":"report","url":"https://example.org"}]},
+				{"type":"rich_text_list","elements":[
+					{"type":"rich_text_section","elements":[{"type":"text","text":"Rollback"}]},
+					{"type":"rich_text_section","elements":[{"type":"link","url":"https://example.org/status"}]}
+				]}
+			]}]}]}`
+		var m Message
+		require.NoError(t, json.Unmarshal([]byte(blob), &m))
+		assert.Equal(t, "See <@U123> report (https://example.org)\nRollback\nhttps://example.org/status", payloadText(&m, lookup))
+	})
+
+	t.Run("attachment rich text keeps mentions, emoji, and dates", func(t *testing.T) {
+		const blob = `{"bot_id":"B1","attachments":[{"blocks":[{"type":"rich_text","elements":[{"type":"rich_text_section","elements":[
+			{"type":"user","user_id":"U123"},{"type":"text","text":" in "},{"type":"channel","channel_id":"C1"},
+			{"type":"text","text":" "},{"type":"broadcast","range":"here"},
+			{"type":"text","text":" "},{"type":"usergroup","usergroup_id":"S1"},
+			{"type":"text","text":" "},{"type":"emoji","name":"fire"},
+			{"type":"text","text":" "},{"type":"date","timestamp":1720710212,"format":"{date}","fallback":"July 11 <UTC>"},
+			{"type":"text","text":" <@U999> &amp; "},{"type":"link","text":"<@U998>","url":"https://example.org/?a=1&b=2"}
+		]}]}]}]}`
+		var m Message
+		require.NoError(t, json.Unmarshal([]byte(blob), &m))
+		assert.Equal(t, "@Bob in #C1 @here @subteam^S1 :fire: July 11 <UTC> <@U999> &amp; <@U998> (https://example.org/?a=1&b=2)",
+			payloadText(&m, bob))
+		assert.Equal(t, []string{"U123"}, m.MentionedUserIDs())
+	})
+
+	t.Run("date without fallback keeps its timestamp", func(t *testing.T) {
+		const blob = `{"attachments":[{"blocks":[{"type":"rich_text","elements":[{"type":"rich_text_section","elements":[
+			{"type":"text","text":"Rollback scheduled for "},{"type":"date","timestamp":1720710212,"format":"{date_long}"}
+		]}]}]}]}`
+		var m Message
+		require.NoError(t, json.Unmarshal([]byte(blob), &m))
+		assert.Equal(t, "Rollback scheduled for 2024-07-11 15:03 UTC", payloadText(&m, lookup))
+	})
+
+	t.Run("card image title replaces the placeholder fallback", func(t *testing.T) {
+		const blob = `{"attachments":[{"fallback":"[no preview available]","blocks":[
+			{"type":"image","image_url":"https://example.org/graph.png","alt_text":"graph",
+				"title":{"type":"plain_text","text":"Error rate for payments"}}
+		]}]}`
+		var m Message
+		require.NoError(t, json.Unmarshal([]byte(blob), &m))
+		assert.Equal(t, "Error rate for payments", payloadText(&m, lookup))
+	})
+
+	t.Run("card table keeps its cells by row", func(t *testing.T) {
+		const blob = `{"attachments":[{"fallback":"[no preview available]","blocks":[
+			{"type":"header","text":{"type":"plain_text","text":"Failed checks"}},
+			{"type":"table","rows":[
+				[{"type":"raw_text","text":"Check"},{"type":"raw_text","text":"Owner"}],
+				[{"type":"raw_text","text":"<@U999> latency"},
+					{"type":"rich_text","elements":[{"type":"rich_text_section","elements":[{"type":"user","user_id":"U123"}]}]}],
+				[{"type":"raw_text","text":""},{"type":"raw_text","text":"payments"}],
+				[{"type":"raw_text","text":""},{"type":"raw_text","text":""}]
+			]}
+		]}]}`
+		var m Message
+		require.NoError(t, json.Unmarshal([]byte(blob), &m))
+		assert.Equal(t, "Failed checks\nCheck | Owner\n<@U999> latency | @U123\n| payments", payloadText(&m, lookup))
+	})
+
+	t.Run("fallback covers the block text it states", func(t *testing.T) {
+		const blob = `{"attachments":[{"fallback":"Deploy failed. Migration timed out","blocks":[
+			{"type":"header","text":{"type":"plain_text","text":"Deploy failed"}},
+			{"type":"section","text":{"type":"mrkdwn","text":"Migration timed out"}},
+			{"type":"context","elements":[{"type":"mrkdwn","text":"Rollback started"}]}
+		]}]}`
+		var m Message
+		require.NoError(t, json.Unmarshal([]byte(blob), &m))
+		assert.Equal(t, "Rollback started\nDeploy failed. Migration timed out", payloadText(&m, lookup))
+	})
+
+	t.Run("empty fields leave the placeholder", func(t *testing.T) {
+		const blob = `{"attachments":[{"fallback":"[no preview available]","fields":[{"title":"","value":""}]}]}`
+		var m Message
+		require.NoError(t, json.Unmarshal([]byte(blob), &m))
+		assert.Equal(t, "[no preview available]", payloadText(&m, lookup))
+	})
+
+	t.Run("fallback keeps distinct title and text per attachment", func(t *testing.T) {
 		m := Message{Attachments: []LegacyAttachment{
-			{Fallback: "Build #42 failed", Title: "ignored", Text: "ignored too"},
+			{Fallback: "Deploy failed", Title: "Deploy to payments", Text: "Migration 0042 timed out"},
+			{Fallback: "Build failed. tests timed out", Title: "Build failed", Text: "tests timed out"},
 		}}
-		assert.Equal(t, "Build #42 failed", payloadText(&m, lookup))
+		assert.Equal(t, "Deploy failed\nDeploy to payments\nMigration 0042 timed out\nBuild failed. tests timed out", payloadText(&m, lookup))
+	})
+
+	t.Run("fallback card formats only opted-in text", func(t *testing.T) {
+		bob := func(string) string { return "Bob" }
+		m := Message{Attachments: []LegacyAttachment{{
+			Fallback: "Alert", Title: "Limits < 16 C or > 26 C", Text: "Ask <@U123>",
+		}}}
+		assert.Equal(t, "Alert\nLimits < 16 C or > 26 C\nAsk <@U123>", payloadText(&m, bob))
+		assert.Empty(t, m.MentionedUserIDs())
+
+		m.Attachments[0].MrkdwnIn = []string{"text"}
+		assert.Equal(t, "Alert\nLimits < 16 C or > 26 C\nAsk @Bob", payloadText(&m, bob))
+		assert.Equal(t, []string{"U123"}, m.MentionedUserIDs())
 	})
 
 	t.Run("composed parts when no fallback", func(t *testing.T) {
@@ -162,6 +303,60 @@ func TestPayloadTextExtraction(t *testing.T) {
 			Footer: "deploybot",
 		}}}
 		assert.Equal(t, "Deploy finished\napi-server v1.2.3\nall checks green\nEnv: prod\ndeploybot",
+			payloadText(&m, lookup))
+	})
+
+	t.Run("fields the fallback does not state are kept", func(t *testing.T) {
+		tests := []struct {
+			name, attachment, want string
+		}{
+			{"distinct field", `{"fallback":"Outage reported","fields":[{"title":"Service","value":"Oakbridge"}]}`,
+				"Outage reported\nService: Oakbridge"},
+			{"field already in fallback",
+				`{"fallback":"Outage reported (Service: Oakbridge)","fields":[{"title":"Service","value":"Oakbridge"},{"title":"Region","value":"west"}]}`,
+				"Outage reported (Service: Oakbridge)\nRegion: west"},
+			{"value that only starts a longer one", `{"fallback":"Severity: 10","fields":[{"title":"Severity","value":"1"}]}`,
+				"Severity: 10\nSeverity: 1"},
+			{"untitled and empty fields", `{"fallback":"Outage reported","fields":[{"value":"Oakbridge"},{}]}`,
+				"Outage reported\nOakbridge"},
+			{"value differing only in punctuation", `{"fallback":"Range: [1, 5)","fields":[{"title":"Range","value":"[1, 5]"}]}`,
+				"Range: [1, 5)\nRange: [1, 5]"},
+			{"punctuated value inside a sentence", `{"fallback":"Outage (Range: [1, 5)).","fields":[{"title":"Range","value":"[1, 5)"}]}`,
+				"Outage (Range: [1, 5))."},
+			{"value stated after a longer one", `{"fallback":"Severity: 10, Severity: 1","fields":[{"title":"Severity","value":"1"}]}`,
+				"Severity: 10, Severity: 1"},
+			{"mention the fallback shows by name",
+				`{"fallback":"Owner: @Bob","mrkdwn_in":["fields"],"fields":[{"title":"Owner","value":"<@U123>"}]}`,
+				"Owner: @Bob"},
+			{"values are literal without mrkdwn_in",
+				`{"fallback":"Alert","fields":[{"title":"Limits","value":"< 16 C or > 26 C"},{"title":"Owner","value":"<@U123> &amp; co"}]}`,
+				"Alert\nLimits: < 16 C or > 26 C\nOwner: <@U123> & co"},
+			{"values are rendered with mrkdwn_in",
+				`{"fallback":"Alert","mrkdwn_in":["fields"],"fields":[{"title":"Limits","value":"&lt; 16 C or &gt; 26 C"},{"title":"Owner","value":"<@U123>"}]}`,
+				"Alert\nLimits: < 16 C or > 26 C\nOwner: @Bob"},
+			{"titles and fallback are always literal",
+				`{"fallback":"Notify if < 16 C or > 26 C","mrkdwn_in":["fields"],"fields":[{"title":"If < 16 C or > 26 C","value":"ask <@U123>"}]}`,
+				"Notify if < 16 C or > 26 C\nIf < 16 C or > 26 C: ask @Bob"},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				var m Message
+				require.NoError(t, json.Unmarshal([]byte(`{"bot_id":"B1","attachments":[`+tt.attachment+`]}`), &m))
+				assert.Equal(t, tt.want, payloadText(&m, bob))
+			})
+		}
+	})
+
+	t.Run("plain_text is literal and mrkdwn is rendered", func(t *testing.T) {
+		const limits = "Notify if temperature < 16 C or > 26 C"
+		m := Message{Blocks: []Block{
+			{Type: "header", Text: &BlockText{Type: "plain_text", Text: limits}},
+			{Type: "section", Text: &BlockText{Type: "plain_text", Text: "Ask <@U123> &amp; wait"},
+				Fields: []BlockText{{Type: "plain_text", Text: limits}, {Type: "mrkdwn", Text: "Ask <@U123>"}}},
+			{Type: "section", Text: &BlockText{Type: "mrkdwn", Text: "Notify if temperature &lt; 16 C or &gt; 26 C"}},
+			{Type: "context", Elements: []BlockElement{{Type: "plain_text", Text: limits}}},
+		}}
+		assert.Equal(t, limits+"\nAsk <@U123> & wait\n"+limits+"\nAsk @U123\n"+limits+"\n"+limits,
 			payloadText(&m, lookup))
 	})
 
@@ -214,6 +409,36 @@ func TestMapMessagePayloadRules(t *testing.T) {
 		m := Message{TS: "1.000001", User: "U1", Text: "check https://example.com", Attachments: unfurl}
 		_, text := mapMessage(&m, "C1", 1, 1, false, lookup)
 		assert.Equal(t, "check https://example.com", text)
+	})
+
+	t.Run("notification text appears once when blocks repeat it", func(t *testing.T) {
+		section := func(textType, text string) Block {
+			return Block{Type: "section", Text: &BlockText{Type: textType, Text: text}}
+		}
+		tests := []struct {
+			name   string
+			text   string
+			blocks []Block
+			want   string
+		}{
+			{"only section", "Build approved", []Block{section("mrkdwn", "Build approved")}, "Build approved"},
+			{"one of several sections", "Build approved",
+				[]Block{section("mrkdwn", "Build approved"), section("mrkdwn", "Ready to ship")},
+				"Build approved\nReady to ship"},
+			{"escaped text matches literal section", "Load &gt; 90%",
+				[]Block{section("plain_text", "Load > 90%")}, "Load > 90%"},
+			{"distinct introduction", "Deployment", []Block{section("mrkdwn", "Build approved")}, "Deployment\nBuild approved"},
+			{"introduction starting the section line", "Build", []Block{section("mrkdwn", "Build approved")}, "Build\nBuild approved"},
+			{"repetition within a section", "Retrying", []Block{section("mrkdwn", "Retrying\nRetrying")}, "Retrying\nRetrying"},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				m := Message{TS: "1.000001", BotID: "B1", Text: tt.text, Blocks: tt.blocks}
+				msg, text := mapMessage(&m, "C1", 1, 1, false, lookup)
+				assert.Equal(t, tt.want, text)
+				assert.Equal(t, tt.want, msg.Snippet.String)
+			})
+		}
 	})
 
 	t.Run("files placeholder still applies when no payload", func(t *testing.T) {

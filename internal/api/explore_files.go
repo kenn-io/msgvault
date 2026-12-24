@@ -29,9 +29,9 @@ type ExploreFilesHTTPResponse struct {
 	SearchDeletionScope string `json:"search_deletion_scope,omitempty"`
 }
 
-func (s *Server) registerExploreFilesRoute(api huma.API) {
+func registerExploreFilesRoute(api huma.API) {
 	registerExploreRoute[ExploreFilesHTTPRequest, ExploreFilesHTTPResponse](
-		api, "listExploreFiles", "/explore/files", "List bounded chronological attachment facts", s.handleExploreFiles,
+		api, "listExploreFiles", "/explore/files", "List bounded chronological attachment facts", withServer((*Server).handleExploreFiles),
 	)
 }
 

@@ -140,6 +140,14 @@ func TestRunSavedViewConversationScopeFullText(t *testing.T) {
 	assert.Nil(t, page.TotalCount)
 	assert.Empty(t, page.ScopeCounts)
 
+	mixed := createRunTestView(t, st, "Mixed scope", `{"query":"alpha","search_mode":"full_text",
+ "filters":[{"field":"conversation_scope","operator":"in","values":["source:2","conversation:103"]}]}`)
+	response, page = runSavedView(t, srv, mixed.ID, `{}`)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	assert.False(t, page.CandidatePoolSaturated)
+	require.Len(t, page.Rows, 1)
+	assert.Equal(t, []query.SavedViewScopeCount{{Value: "conversation:103", Count: 1}, {Value: "source:2", Count: 1}}, page.ScopeCounts)
+
 	// The oldest match is outside the unfiltered pool. Either pure scope
 	// must find it before the cap, with an exact count.
 	for _, selector := range []string{"source:2", "conversation:103"} {
@@ -485,6 +493,17 @@ func TestRunSavedViewConversationScopeHidesColdAndDeletedRooms(t *testing.T) {
 	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
 	assert.Empty(t, page.Rows)
 	assert.Equal(t, []query.SavedViewScopeCount{{Value: "conversation:2"}, {Value: "conversation:3"}}, page.ScopeCounts)
+	_, err = st.DB().ExecContext(t.Context(), `DELETE FROM messages WHERE conversation_id=3;
+ DELETE FROM conversations WHERE id=3;
+ INSERT INTO conversations(source_id,source_conversation_id,conversation_type) VALUES(1,'replacement','group_chat');
+ INSERT INTO messages(source_id,source_message_id,conversation_id,message_type,snippet,sent_at)
+ VALUES(1,'new',last_insert_rowid(),'slack','Unrelated content','2026-07-06')`)
+	require.NoError(t, err)
+	resp, page = runSavedView(t, srv, view.ID, `{}`)
+	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
+	assert.Empty(t, page.Rows)
+	assert.Equal(t, []query.SavedViewScopeCount{{Value: "conversation:2"}, {Value: "conversation:3"}}, page.ScopeCounts)
+
 }
 
 func TestConversationScopeFilterValidation(t *testing.T) {

@@ -218,7 +218,7 @@ func (s *Syncer) Sync(ctx context.Context) (summary Summary, retErr error) {
 			_ = st.RecordSyncRunItemContext(ctx, store.SyncRunItem{SyncRunID: run, SourceMessageID: thread.key(), Phase: "fetch", Status: store.SyncRunItemStatusError, ErrorKind: "fetch_error", ErrorMessage: err.Error()})
 			continue
 		}
-		n, err := archiveMessages(ctx, writer, thread, title, messages)
+		n, err := archiveMessages(ctx, st, source.ID, writer, thread, title, messages)
 		summary.Added += n
 		if err != nil {
 			if classify(err) == stop {

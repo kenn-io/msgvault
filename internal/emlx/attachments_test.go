@@ -250,6 +250,57 @@ func TestParseFile_RestoresTwoAttachments(t *testing.T) {
 	assert.NotContains(raw, "X-Apple-Content-Length")
 }
 
+func TestParseFile_RestoresAfterPaddedOpeningDelimiter(t *testing.T) {
+	part := func(delimiter, name string) []string {
+		return []string{
+			delimiter,
+			"Content-Disposition: attachment; filename=\"" + name + "\"",
+			"Content-Type: application/pdf",
+			"X-Apple-Content-Length: 10",
+			"",
+			"",
+		}
+	}
+	invoice, credit := []byte("%PDF-invoice"), []byte("%PDF-credit")
+	for _, tc := range []struct{ name, nl, padding string }{
+		{"space", "\n", " "},
+		{"tab CRLF", "\r\n", "\t "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require := require.New(t)
+			assert := assert.New(t)
+			padded := "--pair" + tc.padding
+			lines := []string{
+				"From: a@example.com",
+				`Content-Type: multipart/mixed; boundary="pair"`,
+				"",
+				"--pair" + tc.padding,
+				"Content-Type: text/plain",
+				"",
+				"two documents",
+			}
+			lines = append(lines, part("--pair", "invoice.pdf")...)
+			lines = append(lines, part(padded, "credit.pdf")...)
+			lines = append(lines, "--pair--", "")
+			path := writePartial(t, t.TempDir(), 12, strings.Join(lines, tc.nl), map[string][]byte{
+				"2/invoice.pdf": invoice,
+				"3/credit.pdf":  credit,
+			})
+
+			msg, err := ParseFile(path, 1<<20)
+			require.NoError(err)
+			assert.Equal(2, msg.RestoredAttachments)
+			assert.Contains(string(msg.Raw), base64.StdEncoding.EncodeToString(invoice))
+			assert.Contains(string(msg.Raw), tc.nl+padded+tc.nl+"Content-Disposition")
+			assert.Contains(string(msg.Raw), base64.StdEncoding.EncodeToString(credit))
+
+			parts, err := splitParts(msg.Raw)
+			require.NoError(err)
+			assert.Len(parts, 5, "preamble, three parts and the closing delimiter")
+		})
+	}
+}
+
 func TestParseFile_PreservesCRLF(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
@@ -317,6 +368,46 @@ func TestParseFile_PicksSingleFileWhenNameDiffers(t *testing.T) {
 			require.NoError(err)
 			require.Len(parsed.Attachments, 1)
 			assert.Equal(pdf, parsed.Attachments[0].Content)
+		})
+	}
+}
+
+func TestParseFile_IgnoresFinderMetadataInPartDirectory(t *testing.T) {
+	pdf := []byte("%PDF-1.6\n%fake pdf content\n")
+	finder := []byte("synthetic Finder metadata")
+	tests := []struct {
+		name        string
+		attachments map[string][]byte
+		want        []byte // nil: the placeholder must stay
+	}{
+		{"only .DS_Store", map[string][]byte{"2/.DS_Store": finder}, nil},
+		{"only AppleDouble", map[string][]byte{"2/._invoice.pdf": finder}, nil},
+		{"exact name", map[string][]byte{
+			"2/.DS_Store": finder, "2/._invoice.pdf": finder, "2/invoice.pdf": pdf,
+		}, pdf},
+		{"different name", map[string][]byte{
+			"2/.DS_Store": finder, "2/._Invoice 7.pdf": finder, "2/Invoice 7.pdf": pdf,
+		}, pdf},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require := require.New(t)
+			assert := assert.New(t)
+			raw := placeholderMIME("\n", "=-b", "invoice.pdf", 60)
+			path := writePartial(t, t.TempDir(), 7, raw, tt.attachments)
+
+			msg, err := ParseFile(path, 1<<20)
+			require.NoError(err)
+			if tt.want == nil {
+				assert.Equal(0, msg.RestoredAttachments)
+				assert.Equal(raw, string(msg.Raw), "part must stay a placeholder")
+				return
+			}
+			assert.Equal(1, msg.RestoredAttachments)
+			parsed, err := mime.Parse(msg.Raw)
+			require.NoError(err)
+			require.Len(parsed.Attachments, 1)
+			assert.Equal(tt.want, parsed.Attachments[0].Content)
 		})
 	}
 }
@@ -468,6 +559,7 @@ func TestFindBoundary_ToleratesWhitespaceAroundEquals(t *testing.T) {
 	assert := assert.New(t)
 	for _, tc := range []struct{ header, want string }{
 		{`Content-Type: multipart/mixed; boundary="=-b"`, "=-b"},
+		{`Content-Type: multipart/mixed; name="boundary=wrong"; boundary="=-b"`, "=-b"},
 		{`Content-Type: multipart/mixed; boundary=plain`, "plain"},
 		{`Content-Type: multipart/mixed; boundary = "spaced"`, "spaced"},
 		{`Content-Type: multipart/mixed; boundary= tab`, "tab"},
@@ -475,4 +567,72 @@ func TestFindBoundary_ToleratesWhitespaceAroundEquals(t *testing.T) {
 	} {
 		assert.Equal(tc.want, findBoundary([]string{tc.header}), tc.header)
 	}
+}
+
+func TestParseFile_NestedCachedAttachment(t *testing.T) {
+	raw := "Content-Type: multipart/alternative; boundary=a\r\n\r\n--a\r\nContent-Type: text/plain\r\n\r\nplain\r\n--a\r\n" +
+		placeholderMIME("\n", "inner", "invoice.pdf", 7) + "\r\n--a--\r\n"
+	path := writePartial(t, t.TempDir(), 1, raw, map[string][]byte{"2.2/invoice.pdf": []byte("invoice")})
+	msg, err := ParseFile(path, 1<<20)
+	require.NoError(t, err)
+	require.Equal(t, 1, msg.RestoredAttachments)
+	assert.Equal(t, "2.2", msg.RestorationParts[0].Key)
+	assert.Contains(t, string(msg.Raw), "aW52b2ljZQ==\n--inner--")
+	assert.True(t, bytes.HasSuffix(msg.Raw, []byte("\r\n--a--\r\n")))
+}
+
+func TestParseFile_AttachedMessageAndQuotedBoundary(t *testing.T) {
+	const wrapper = "Content-Type: message/rfc822\r\n\r\n"
+	for _, tc := range []struct{ name, wrapper, boundary, key string }{
+		{"quoted space", "", "inner boundary", "1.2"},
+		{"attached email", wrapper, "inner", "1.2"},
+		{"email inside attached email", wrapper + wrapper, "inner", "1.1.2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := "Content-Type: multipart/mixed; boundary=outer\r\n\r\n--outer\r\n" + tc.wrapper +
+				placeholderMIME("\r\n", tc.boundary, "invoice.pdf", 7) + "\r\n--outer--\r\n"
+			path := writePartial(t, t.TempDir(), 1, raw, map[string][]byte{tc.key + "/invoice.pdf": []byte("invoice")})
+			msg, err := ParseFile(path, 1<<20)
+			require.NoError(t, err)
+			require.Equal(t, 1, msg.RestoredAttachments)
+			assert.Equal(t, tc.key, msg.RestorationParts[0].Key)
+			assert.Contains(t, string(msg.Raw), tc.wrapper+"From: alice@example.com")
+			assert.Contains(t, string(msg.Raw), "aW52b2ljZQ==")
+		})
+	}
+}
+
+func TestCountPlaceholdersIgnoresMessageText(t *testing.T) {
+	const text = "Content-Type: text/plain\n\nX-Apple-Content-Length: 42\n"
+	assert.Zero(t, CountPlaceholders([]byte(text)))
+	assert.Zero(t, CountPlaceholders([]byte("Content-Type: multipart/mixed; boundary=b\n\n--b\n"+text+"--b--\nX-Apple-Content-Length: 9\n")))
+}
+
+func TestAttachedMessageSingleAttachment(t *testing.T) {
+	const raw = "Content-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\nContent-Type: message/rfc822\r\n\r\nFrom: alice@example.com\r\nContent-Type: application/pdf\r\nX-Apple-Content-Length: 7\r\n\r\n--b--\r\n"
+	path := writePartial(t, t.TempDir(), 1, raw, map[string][]byte{"1.1/invoice.pdf": []byte("invoice")})
+	msg, err := ParseFile(path, 1<<20)
+	require.NoError(t, err)
+	require.Equal(t, 1, msg.RestoredAttachments)
+	assert.Equal(t, "1.1", msg.RestorationParts[0].Key)
+	assert.Equal(t, strings.Replace(raw, "X-Apple-Content-Length: 7\r\n\r\n", "Content-Transfer-Encoding: base64\r\n\r\naW52b2ljZQ==\r\n", 1), string(msg.Raw))
+	other := strings.Replace(raw, "application/pdf", "image/png", 1)
+	_, err = MergeAttachments([]byte(raw), msg.Raw, []byte(other), msg.RestorationParts, 1<<20, nil, nil)
+	require.ErrorContains(t, err, "incompatible EMLX part")
+}
+
+func TestEmptyCacheKeepsPlaceholder(t *testing.T) {
+	raw := placeholderMIME("\n", "inner", "invoice.pdf", 7)
+	path := writePartial(t, t.TempDir(), 1, raw, map[string][]byte{"2/invoice.pdf": {}})
+	msg, err := ParseFile(path, 1<<20)
+	require.NoError(t, err)
+	assert.Zero(t, msg.RestoredAttachments)
+	assert.Equal(t, []RestorationPart{{Key: "2", State: RestorationMissing}}, msg.RestorationParts)
+	assert.Equal(t, raw, string(msg.Raw))
+}
+
+func TestNestedMessageBoundaryAfterHeaders(t *testing.T) {
+	const wrapper = "Content-Type: message/rfc822\n\n"
+	raw := strings.Repeat(wrapper, 128) + "Content-Type: multipart/mixed; boundary=b\n--b--\n\n--b\nX-Apple-Content-Length: 7\n\n--b--\n"
+	assert.Equal(t, int64(1), CountPlaceholders([]byte(raw)))
 }

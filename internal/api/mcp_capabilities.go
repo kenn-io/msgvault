@@ -11,13 +11,13 @@ import (
 
 type MCPCapabilitiesResponse = apiprotocol.MCPCapabilities
 
-func (s *Server) registerMCPCapabilitiesRoute(root, apiV1 huma.API) {
+func registerMCPCapabilitiesRoute(root, apiV1 huma.API) {
 	registerAPIV1RawHumaJSONRoute[MCPCapabilitiesResponse](apiV1,
 		"getMCPCapabilities", http.MethodGet, "/mcp/capabilities",
-		"Describe supported MCP daemon operations", func(w http.ResponseWriter, _ *http.Request) {
+		"Describe supported MCP daemon operations", func(w http.ResponseWriter, r *http.Request) {
 			response := MCPCapabilitiesResponse{
 				Version:      1,
-				Routes:       mcpRouteDescriptors(root.OpenAPI(), s.mcpEventsEnabled()),
+				Routes:       mcpRouteDescriptors(root.OpenAPI(), servingServer(r.Context()).mcpEventsEnabled()),
 				CLIContracts: []string{apiprotocol.MCPCLIContractPeopleSweep},
 			}
 			writeJSON(w, http.StatusOK, response)

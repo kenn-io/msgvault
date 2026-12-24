@@ -4,46 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"strconv"
-	"strings"
-
-	"go.kenn.io/msgvault/internal/explorecatalog"
 )
 
 // SavedViewScopeCount counts visible logical entries for one explicit selector.
 type SavedViewScopeCount struct {
 	Value string `json:"value"`
 	Count int64  `json:"count"`
-}
-
-// Render only parsed integers, as for lexical candidate IDs. IN lists avoid
-// SQLite's expression depth and bind limits on large selections.
-func scopeIDList(scope []explorecatalog.ScopeValue, sources bool) string {
-	var ids []byte
-	for _, item := range scope {
-		if item.IsSource != sources {
-			continue
-		}
-		if len(ids) > 0 {
-			ids = append(ids, ',')
-		}
-		ids = strconv.AppendInt(ids, item.ID, 10)
-	}
-	return string(ids)
-}
-
-func conversationScopeCondition(scope []explorecatalog.ScopeValue, prefix string) string {
-	var parts []string
-	if ids := scopeIDList(scope, true); ids != "" {
-		parts = append(parts, prefix+"source_id IN ("+ids+")")
-	}
-	if ids := scopeIDList(scope, false); ids != "" {
-		parts = append(parts, prefix+"conversation_id IN ("+ids+")")
-	}
-	if len(parts) == 0 {
-		return ""
-	}
-	return "(" + strings.Join(parts, " OR ") + ")"
 }
 
 func (e *DuckDBEngine) collectScopeCounts(ctx context.Context, request ExploreRequest, conditions string, args []any) error {
@@ -62,7 +28,7 @@ func (r ExploreRequest) collectScopeCounts(ctx context.Context,
 ) error {
 	scope := r.Context.ConversationScope
 	room := "NULL"
-	if ids := scopeIDList(scope, false); ids != "" {
+	if ids := scope.IDList(false); ids != "" {
 		room = "CASE WHEN conversation_id IN (" + ids + ") THEN conversation_id END"
 	}
 	rows, err := query(ctx, keys+" SELECT source_id, "+room+", COUNT(*) FROM "+table+" GROUP BY 1, 2", args...)
