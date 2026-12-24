@@ -24,35 +24,30 @@ type cliAccountMergeOutput struct{ Body accountops.AccountMergeResult }
 
 // endWidenedGrants stops the agent tokens that a merge would widen, before the
 // merge starts, so that no request reads the moved messages with them. finish
-// puts them back unless the merge happened. A dry run only names them.
-func (s *Server) endWidenedGrants(from, into *store.Source, dryRun bool) (labels []string, finish func(merged bool)) {
+// ends them for good if the merge happened, and returns their labels. A dry run
+// only names them.
+func (s *Server) endWidenedGrants(from, into *store.Source, dryRun bool) (finish func(merged bool) []string) {
+	if s.agentGrants == nil { // agent access is turned off
+		return func(bool) []string { return nil }
+	}
 	widened := func(grant agentgrant.Grant) bool {
 		return grant.WidenedByMerge(
 			agentgrant.SourceRef{Type: from.SourceType, Identifier: from.Identifier},
 			agentgrant.SourceRef{Type: into.SourceType, Identifier: into.Identifier},
 		)
 	}
-	if s.agentGrants == nil { // agent access is turned off
-		return nil, func(bool) {}
+	if !dryRun {
+		return s.agentGrants.Suspend(widened)
 	}
-	restore := func() {}
-	var grants []agentgrant.Grant
-	if dryRun {
-		grants = s.agentGrants.List()
-	} else {
-		grants, restore = s.agentGrants.Suspend(widened)
-	}
-	for _, grant := range grants {
-		if !widened(grant) {
-			continue
+	return func(bool) []string {
+		var labels []string
+		for _, grant := range s.agentGrants.List() {
+			if widened(grant) {
+				labels = append(labels, grant.Label)
+			}
 		}
-		labels = append(labels, grant.Label)
-	}
-	slices.Sort(labels)
-	return labels, func(merged bool) {
-		if !merged {
-			restore()
-		}
+		slices.Sort(labels)
+		return labels
 	}
 }
 

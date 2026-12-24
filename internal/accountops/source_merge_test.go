@@ -1,0 +1,73 @@
+package accountops
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/sourceops"
+	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil"
+)
+
+// failingMerge returns an error, with or without a merge before it.
+type failingMerge struct {
+	*store.Store
+
+	commits   bool
+	lost      bool
+	mergeFail error
+}
+
+var _ sourceops.Store = (*failingMerge)(nil)
+
+func (s *failingMerge) MergeSourcesContext(ctx context.Context, req store.MergeSourcesRequest) (store.SourceMergeResult, error) {
+	if req.DryRun {
+		if s.lost {
+			return store.SourceMergeResult{}, s.mergeFail
+		}
+		return s.Store.MergeSourcesContext(ctx, req) //nolint:wrapcheck // A test double passes the error on.
+	}
+	if s.commits {
+		if _, err := s.Store.MergeSourcesContext(ctx, req); err != nil {
+			return store.SourceMergeResult{}, err //nolint:wrapcheck // A test double passes the error on.
+		}
+	}
+	return store.SourceMergeResult{}, s.mergeFail
+}
+
+func TestFailedMergeKeepsTokensOnlyWhenNothingMoved(t *testing.T) {
+	connection := errors.New("connection lost")
+	for _, tc := range []struct {
+		name          string
+		commits, lost bool
+		fail          error
+		wantEnded     bool
+	}{
+		{"nothing moved", false, false, connection, false},
+		{"failed after the merge", true, false, connection, true},
+		{"unknown", false, true, connection, true},
+		{"refused", false, true, store.ErrSyncAlreadyActive, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := testutil.NewTestStore(t)
+			from, err := st.GetOrCreateSource("beeper", "history-example")
+			require.NoError(t, err)
+			into, err := st.GetOrCreateSource("beeper", "live-example")
+			require.NoError(t, err)
+			var ended []bool
+			_, err = MergeAccounts(t.Context(), &failingMerge{Store: st, commits: tc.commits, lost: tc.lost, mergeFail: tc.fail},
+				MergeRequest{FromSourceID: from.ID, FromSourceIDSet: true, IntoSourceID: into.ID, IntoSourceIDSet: true, DryRunSet: true},
+				func(_, _ *store.Source, _ bool) func(bool) []string {
+					return func(merged bool) []string {
+						ended = append(ended, merged)
+						return nil
+					}
+				})
+			require.ErrorIs(t, err, tc.fail)
+			assert.Equal(t, []bool{tc.wantEnded}, ended)
+		})
+	}
+}

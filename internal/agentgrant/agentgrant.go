@@ -7,7 +7,6 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -156,6 +155,8 @@ type entry struct {
 type Registry struct {
 	mu      sync.Mutex
 	entries map[string]entry // keyed by grant ID
+	// suspensions select grants that cannot be used at the moment.
+	suspensions []*func(Grant) bool
 }
 
 func NewRegistry() *Registry {
@@ -243,7 +244,7 @@ func (r *Registry) Lookup(secret string) (Grant, bool) {
 	defer r.mu.Unlock()
 
 	for _, e := range r.entries {
-		if subtle.ConstantTimeCompare(digest[:], e.digest[:]) == 1 && (e.grant.ExpiresAt.IsZero() || time.Now().Before(e.grant.ExpiresAt)) {
+		if subtle.ConstantTimeCompare(digest[:], e.digest[:]) == 1 && r.usable(e.grant) {
 			return cloneGrant(e.grant), true
 		}
 	}
@@ -269,24 +270,49 @@ func (r *Registry) Revoke(id string) bool {
 	return ok
 }
 
-// Suspend stops the grants that match selects. It returns them, and a function
-// that puts them back.
-func (r *Registry) Suspend(match func(Grant) bool) (stopped []Grant, restore func()) {
+// Suspend stops the grants that match selects, also ones issued from now on,
+// until finish is called. finish either ends them for good and returns their
+// labels, or lets them work again. A grant that is revoked meanwhile stays revoked.
+func (r *Registry) Suspend(match func(Grant) bool) (finish func(end bool) []string) {
+	suspension := &match
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	entries := make(map[string]entry)
-	for id, e := range r.entries {
-		if match(cloneGrant(e.grant)) {
-			entries[id] = e
-			stopped = append(stopped, cloneGrant(e.grant))
-			delete(r.entries, id)
-		}
-	}
-	return stopped, func() {
+	r.suspensions = append(r.suspensions, suspension)
+	return func(end bool) []string {
 		r.mu.Lock()
 		defer r.mu.Unlock()
-		maps.Copy(r.entries, entries)
+		r.suspensions = slices.DeleteFunc(r.suspensions, func(s *func(Grant) bool) bool { return s == suspension })
+		if !end {
+			return nil
+		}
+		var labels []string
+		for id, e := range r.entries {
+			if match(e.grant) {
+				labels = append(labels, e.grant.Label)
+				delete(r.entries, id)
+			}
+		}
+		slices.Sort(labels)
+		return labels
 	}
+}
+
+// Active reports whether a grant can still be used. A request that looked the
+// grant up earlier must ask again after it has fixed its view of the archive.
+func (r *Registry) Active(id string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	e, ok := r.entries[id]
+	return ok && r.usable(e.grant)
+}
+
+// usable reports whether a grant is neither expired nor suspended. Call it with
+// r.mu held.
+func (r *Registry) usable(g Grant) bool {
+	if !g.ExpiresAt.IsZero() && !time.Now().Before(g.ExpiresAt) {
+		return false
+	}
+	return !slices.ContainsFunc(r.suspensions, func(match *func(Grant) bool) bool { return (*match)(g) })
 }
 
 func (r *Registry) Close() {

@@ -1330,3 +1330,29 @@ func TestAgentCLISourceOnly(t *testing.T) {
 	w = get("q=Project&source_id=")
 	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
 }
+
+func TestAgentReadRefusesTokenThatEndedWhileItWaited(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	source, id, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "reader@example.com", "message", "subject", "body")
+	require.NoError(t, err)
+	protected := newAgentReadGateStore(st)
+	srv := NewServerWithOptions(ServerOptions{Config: &config.Config{Server: config.ServerConfig{APIKey: "owner", AgentAccess: true}}, Store: protected, Engine: query.NewEngine(st.DB(), st.IsPostgreSQL()), Logger: testLogger()})
+	t.Cleanup(srv.agentGrants.Close)
+	_, token, _, err := srv.agentGrants.Issue("reader", []agentgrant.Permission{agentgrant.PermissionMessageRead}, []agentgrant.SourceRef{{ID: source.ID, Type: source.SourceType, Identifier: source.Identifier}}, time.Time{})
+	require.NoError(t, err)
+	get := func() int {
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf("/api/v1/messages/%d", id), nil)
+		r.Header.Set(apiprotocol.AgentTokenHeader, token)
+		w := httptest.NewRecorder()
+		srv.Router().ServeHTTP(w, r)
+		return w.Code
+	}
+	require.Equal(t, http.StatusOK, get())
+	finish := func(bool) []string { return nil }
+	protected.onSources = func() { finish = srv.agentGrants.Suspend(func(agentgrant.Grant) bool { return true }) }
+	assert.Equal(t, http.StatusUnauthorized, get(), "a merge stopped the token after the request was let in")
+	assert.Empty(t, srv.readSnapshotSlots)
+	protected.onSources = nil
+	finish(false)
+	assert.Equal(t, http.StatusOK, get())
+}

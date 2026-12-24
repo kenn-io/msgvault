@@ -316,3 +316,39 @@ func TestGrantWidenedByMerge(t *testing.T) {
 		assert.Equal(t, tc.want, Grant{Sources: tc.sources}.WidenedByMerge(from, into), name)
 	}
 }
+
+func TestSuspendedGrants(t *testing.T) {
+	r := NewRegistry()
+	source := []SourceRef{{ID: 1, Type: "imap", Identifier: "live"}}
+	issue := func(label string) (id, secret string) {
+		id, secret, _, err := r.Issue(label, []Permission{PermissionMessageRead}, source, time.Time{})
+		require.NoError(t, err)
+		return id, secret
+	}
+	works := func(secret string) bool {
+		_, ok := r.Lookup(secret)
+		return ok
+	}
+	all := func(Grant) bool { return true }
+	keptID, kept := issue("kept")
+	revokedID, revoked := issue("revoked")
+
+	finish := r.Suspend(all)
+	assert.False(t, works(kept))
+	assert.False(t, r.Active(keptID))
+	assert.Len(t, r.List(), 2, "the owner still sees suspended grants")
+	assert.True(t, r.Revoke(revokedID))
+	assert.Empty(t, finish(false))
+	assert.True(t, works(kept))
+	assert.True(t, r.Active(keptID))
+	assert.False(t, works(revoked), "a grant revoked meanwhile must not come back")
+
+	finish = r.Suspend(all)
+	_, late := issue("issued meanwhile")
+	assert.False(t, works(late))
+	assert.Equal(t, []string{"issued meanwhile", "kept"}, finish(true))
+	assert.False(t, works(kept))
+	assert.False(t, works(late))
+	_, after := issue("after")
+	assert.True(t, works(after))
+}

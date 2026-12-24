@@ -135,6 +135,13 @@ func (s *Server) beginAgentRead(req *http.Request, operation string, grant *agen
 		release()
 		return nil, apiErr
 	}
+	// The wait for a slot can be long, and an account merge may have ended the
+	// token since. Reading the sources above has fixed the snapshot, so a token
+	// that still works now cannot see messages of a later merge.
+	if grant != nil && s.agentGrants != nil && !s.agentGrants.Active(grant.ID) {
+		release()
+		return nil, newAPIHTTPError(http.StatusUnauthorized, "unauthorized", "The agent token is no longer valid")
+	}
 	return release, nil
 }
 
