@@ -4089,6 +4089,13 @@ The API uses two separate general rate limiters, configurable under
   Keying by credential isolates distinct agents and prevents a reverse proxy
   from collapsing all authenticated callers into one IP bucket.
 
+If the API key has fewer than 20 characters, requests with the correct key also
+get `429` while failed attempts from the same address have used up its limit.
+Otherwise a guessed key would work at once, however many guesses were refused.
+Behind a proxy on the same computer all callers share one address, so use a
+longer random key there, for example from `openssl rand -hex 32`. Commands on the
+daemon's own computer are not held back.
+
 When a request exceeds a limit, the server responds with HTTP `429` and a
 `Retry-After` header telling you how long to wait before retrying. The
 `msgvault` daemon client honors `Retry-After` on `429` responses automatically

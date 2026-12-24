@@ -27,15 +27,15 @@ func TestGeneralRateLimiterKeysAuthenticatedCredentialsSeparatelyFromIP(t *testi
 	authBurst := 2
 	srv := NewServer(&config.Config{
 		Server: config.ServerConfig{
-			APIKey:             "owner-key",
+			APIKey:             "owner-key-of-20-chars",
 			AgentAccess:        true,
 			RateLimitRPS:       1,
 			RateLimitBurst:     1,
 			AuthRateLimitRPS:   &authRPS,
 			AuthRateLimitBurst: &authBurst,
 			RemoteClients: []config.RemoteClientConfig{
-				{ClientID: "cli-a", APIKey: "remote-key-a"},
-				{ClientID: "cli-b", APIKey: "remote-key-b"},
+				{ClientID: "cli-a", APIKey: "remote-key-a-20-chars"},
+				{ClientID: "cli-b", APIKey: "remote-key-b-20-chars"},
 			},
 		},
 	}, &mockStore{}, nil, testLogger())
@@ -69,9 +69,9 @@ func TestGeneralRateLimiterKeysAuthenticatedCredentialsSeparatelyFromIP(t *testi
 
 	// Distinct authenticated credentials behind the same proxy IP each get their own burst of 2.
 	for _, cred := range [][2]string{
-		{"X-Api-Key", "owner-key"},
-		{"X-Api-Key", "remote-key-a"},
-		{"X-Api-Key", "remote-key-b"},
+		{"X-Api-Key", "owner-key-of-20-chars"},
+		{"X-Api-Key", "remote-key-a-20-chars"},
+		{"X-Api-Key", "remote-key-b-20-chars"},
 		{apiprotocol.AgentTokenHeader, grantA},
 		{apiprotocol.AgentTokenHeader, grantB},
 		{"Cookie", sessionCookieName + "=" + sessionID},
@@ -205,4 +205,47 @@ func TestRouteGuardsKeyByCredentialAndQueueOnConcurrencyCap(t *testing.T) {
 		require.Equal(http.StatusTooManyRequests, w.Code)
 		assert.Equal("1", w.Header().Get("Retry-After"))
 	})
+}
+
+func TestShortKeysMeetTheLimitOfFailedGuesses(t *testing.T) {
+	t.Parallel()
+	const short, long, remote = "hunter2", "0123456789abcdef0123", "remote-pw"
+	for _, tc := range []struct {
+		name, serverKey, key, token, address string
+		want                                 int
+	}{
+		{"short key behind a local proxy", short, short, "", "127.0.0.1:4242", http.StatusTooManyRequests},
+		{"short key from another computer", short, short, "", "198.51.100.10:4242", http.StatusTooManyRequests},
+		{"short remote client key", long, remote, "", "127.0.0.1:4242", http.StatusTooManyRequests},
+		{"command on this computer", short, short, "runtime-token", "127.0.0.1:4242", http.StatusOK},
+		{"wrong runtime token", short, short, "guess", "127.0.0.1:4242", http.StatusTooManyRequests},
+		{"long key", long, long, "", "127.0.0.1:4242", http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			srv := NewServerWithOptions(ServerOptions{Config: &config.Config{Server: config.ServerConfig{
+				APIKey: tc.serverKey, RateLimitRPS: 1, RateLimitBurst: 2,
+				RemoteClients: []config.RemoteClientConfig{{ClientID: "reader", APIKey: remote}},
+			}}, Store: &mockStore{}, Logger: testLogger(), ShutdownToken: "runtime-token"})
+			t.Cleanup(func() { require.NoError(t, srv.Shutdown(context.WithoutCancel(t.Context()))) })
+			srv.rateLimiter.rate = 0
+			get := func(key, token string) int {
+				req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/health", nil)
+				req.RemoteAddr = tc.address
+				req.Header.Set("X-Api-Key", key)
+				if token != "" {
+					req.Header.Set(apiprotocol.DaemonRuntimeTokenHeader, token)
+				}
+				w := httptest.NewRecorder()
+				srv.Router().ServeHTTP(w, req)
+				return w.Code
+			}
+			require.Equal(t, http.StatusOK, get(tc.key, tc.token), "nobody guessed yet")
+			for range 2 {
+				require.Equal(t, http.StatusUnauthorized, get("wrong", ""))
+			}
+			require.Equal(t, http.StatusTooManyRequests, get("wrong", ""))
+			assert.Equal(t, tc.want, get(tc.key, tc.token))
+		})
+	}
 }
