@@ -434,6 +434,8 @@ type MessageDetail struct {
 	MessageSummary
 	senderclass.Readout
 
+	SourceConversationID string `json:"source_conversation_id,omitempty"`
+
 	ImportedRecords  []mailrecords.ImportedRecord `json:"imported_records,omitempty" doc:"Explicit transactional claims supplied with an imported message"`
 	LinkedMessageIDs []int64                      `json:"linked_message_ids,omitempty" doc:"Visible messages explicitly linked from either side of an import"`
 	RawVersions      []store.MessageRawVersion    `json:"raw_versions,omitempty" doc:"Earlier raw payloads replaced by later writes, oldest first"`
@@ -719,13 +721,14 @@ func messageDetailFromQuery(qMsg *query.MessageDetail) MessageDetail {
 	}
 
 	return MessageDetail{
-		ImportedRecords:   qMsg.ImportedRecords,
-		LinkedMessageIDs:  qMsg.LinkedMessageIDs,
-		ReplyToMessageID:  qMsg.ReplyToMessageID,
-		RawVersions:       qMsg.RawVersions,
-		RelatedMessageID:  qMsg.RelatedMessageID,
-		ConversationTitle: qMsg.ConversationTitle,
-		TabTitle:          messageTabTitle(qMsg.ConversationType, qMsg.MessageType, messageVerificationContent(qMsg.Subject, qMsg.Snippet, qMsg.ConversationTitle, qMsg.BodyText, qMsg.BodyHTML, len(qMsg.Attachments), func(i int) string { return qMsg.Attachments[i].Filename })),
+		ImportedRecords:      qMsg.ImportedRecords,
+		LinkedMessageIDs:     qMsg.LinkedMessageIDs,
+		ReplyToMessageID:     qMsg.ReplyToMessageID,
+		RelatedMessageID:     qMsg.RelatedMessageID,
+		RawVersions:          qMsg.RawVersions,
+		SourceConversationID: qMsg.SourceConversationID,
+		ConversationTitle:    qMsg.ConversationTitle,
+		TabTitle:             messageTabTitle(qMsg.ConversationType, qMsg.MessageType, messageVerificationContent(qMsg.Subject, qMsg.Snippet, qMsg.ConversationTitle, qMsg.BodyText, qMsg.BodyHTML, len(qMsg.Attachments), func(i int) string { return qMsg.Attachments[i].Filename })),
 
 		ID:                qMsg.ID,
 		SourceID:          qMsg.SourceID,
@@ -997,19 +1000,20 @@ func (s *Server) handleGetMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	detail := MessageDetail{
-		ImportedRecords:   msg.ImportedRecords,
-		LinkedMessageIDs:  msg.LinkedMessageIDs,
-		ReplyToMessageID:  msg.ReplyToMessageID,
-		RawVersions:       msg.RawVersions,
-		RelatedMessageID:  msg.RelatedMessageID,
-		MessageSummary:    toMessageSummary(*msg),
-		ConversationTitle: msg.ConversationTitle,
-		TabTitle:          messageTabTitle(msg.ConversationType, msg.MessageType, messageVerificationContent(msg.Subject, msg.Snippet, msg.ConversationTitle, msg.BodyText, msg.BodyHTML, len(msg.Attachments), func(i int) string { return msg.Attachments[i].Filename })),
-		Body:              msg.Body,
-		BodyText:          new(msg.BodyText),
-		BodyHTML:          msg.BodyHTML,
-		IsFromMe:          msg.IsFromMe,
-		Calendar:          msg.Calendar,
+		ImportedRecords:      msg.ImportedRecords,
+		LinkedMessageIDs:     msg.LinkedMessageIDs,
+		ReplyToMessageID:     msg.ReplyToMessageID,
+		RelatedMessageID:     msg.RelatedMessageID,
+		MessageSummary:       toMessageSummary(*msg),
+		RawVersions:          msg.RawVersions,
+		SourceConversationID: msg.SourceConversationID,
+		ConversationTitle:    msg.ConversationTitle,
+		TabTitle:             messageTabTitle(msg.ConversationType, msg.MessageType, messageVerificationContent(msg.Subject, msg.Snippet, msg.ConversationTitle, msg.BodyText, msg.BodyHTML, len(msg.Attachments), func(i int) string { return msg.Attachments[i].Filename })),
+		Body:                 msg.Body,
+		BodyText:             new(msg.BodyText),
+		BodyHTML:             msg.BodyHTML,
+		IsFromMe:             msg.IsFromMe,
+		Calendar:             msg.Calendar,
 	}
 
 	attachments := make([]AttachmentInfo, 0, len(msg.Attachments))
@@ -2119,12 +2123,12 @@ func (s *Server) similarSearchFilter(r *http.Request) (vector.Filter, *apiHTTPEr
 		return filter, apiHTTPErrorFromParam(err)
 	}
 	filter.AccountScopes = scopes
-	if account := r.URL.Query().Get("account"); account != "" {
+	if account := r.URL.Query().Get("account"); account != "" || r.URL.Query().Has("source_id") {
 		cliStore, apiErr := s.cliStore()
 		if apiErr != nil {
 			return filter, apiErr
 		}
-		scope, err := resolveCLIStatsScope(r.Context(), cliStore, account, "")
+		scope, err := resolveCLIReadScope(r, cliStore, account, "")
 		if err != nil {
 			return filter, s.cliScopeError(err)
 		}
@@ -3453,13 +3457,11 @@ func parseMessageFilter(r *http.Request) (query.MessageFilter, error) {
 	filter.ListID = r.URL.Query().Get("list_id")
 	filter.MessageType = r.URL.Query().Get("message_type")
 
-	if v := r.URL.Query().Get("time_period"); v != "" {
-		if _, _, ok := query.ParseTimePeriodBounds(v); !ok {
-			return filter, newParamError("time_period",
-				fmt.Sprintf("query parameter %q must be YYYY, YYYY-MM, or YYYY-MM-DD, got %q", "time_period", v))
-		}
-		filter.TimeRange.Period = v
+	period, err := queryTimePeriod(r)
+	if err != nil {
+		return filter, err
 	}
+	filter.TimeRange.Period = period
 	if v := r.URL.Query().Get("time_granularity"); v != "" {
 		gran, ok := parseTimeGranularity(v)
 		if !ok {
@@ -3554,11 +3556,11 @@ func parseMessageFilter(r *http.Request) (query.MessageFilter, error) {
 }
 
 func parseTextFilter(r *http.Request) (query.TextFilter, error) {
-	var filter query.TextFilter
-	filter.ContactPhone = r.URL.Query().Get("contact_phone")
-	filter.ContactName = r.URL.Query().Get("contact_name")
-	filter.SourceType = r.URL.Query().Get("source_type")
-	filter.Label = r.URL.Query().Get("label")
+	drill, err := parseTextDrill(r)
+	if err != nil {
+		return query.TextFilter{}, err
+	}
+	filter := drill.Filter()
 
 	if id, ok, err := queryInt64(r, "source_id"); err != nil {
 		return filter, err
@@ -3574,9 +3576,6 @@ func parseTextFilter(r *http.Request) (query.TextFilter, error) {
 			}
 		}
 		filter.ParticipantIDs = ids
-	}
-	if v := r.URL.Query().Get("time_period"); v != "" {
-		filter.TimeRange.Period = v
 	}
 	if v := r.URL.Query().Get("time_granularity"); v != "" {
 		gran, ok := parseTimeGranularity(v)
@@ -3676,8 +3675,35 @@ func parseTextAggregateOptions(r *http.Request) (query.TextAggregateOptions, err
 	} else if ok {
 		opts.Before = &before
 	}
+	var err error
+	opts.Drill, err = parseTextDrill(r)
+	return opts, err
+}
 
-	return opts, nil
+func queryTimePeriod(r *http.Request) (string, error) {
+	if v := r.URL.Query().Get("time_period"); v != "" {
+		if _, _, ok := query.ParseTimePeriodBounds(v); !ok {
+			return "", newParamError("time_period",
+				fmt.Sprintf("query parameter %q must be YYYY, YYYY-MM, or YYYY-MM-DD, got %q", "time_period", v))
+		}
+		return v, nil
+	}
+	return "", nil
+}
+
+func parseTextDrill(r *http.Request) (query.TextDrill, error) {
+	period, err := queryTimePeriod(r)
+	if err != nil {
+		return query.TextDrill{}, err
+	}
+	q := r.URL.Query()
+	return query.TextDrill{
+		ContactPhone: q.Get("contact_phone"),
+		ContactName:  q.Get("contact_name"),
+		SourceType:   q.Get("source_type"),
+		Label:        q.Get("label"),
+		TimePeriod:   period,
+	}, nil
 }
 
 // toAggregateRowJSON converts query.AggregateRow to JSON format.
@@ -5466,6 +5492,12 @@ func (s *Server) handleTextStats(w http.ResponseWriter, r *http.Request) {
 		opts.SourceID = &id
 	}
 	opts.SearchQuery = r.URL.Query().Get("search_query")
+	var err error
+	opts.Drill, err = parseTextDrill(r)
+	if err != nil {
+		s.rejectBadParam(w, err)
+		return
+	}
 
 	stats, err := textEngine.GetTextStats(r.Context(), opts)
 	if err != nil {
