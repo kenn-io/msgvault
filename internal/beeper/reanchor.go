@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/msgvault/internal/beeper/wire"
 	"go.kenn.io/msgvault/internal/beeperidentity"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/textutil"
@@ -205,8 +206,8 @@ func (imp *Importer) Reanchor(ctx context.Context, opts ReanchorOptions) (*Reanc
 		}
 	}
 
-	liveChats := make(map[string]Chat)
-	if err := imp.client.AllChats(ctx, SearchChatsParams{AccountID: opts.AccountID}, func(ch Chat) error {
+	liveChats := make(map[string]wire.Chat)
+	if err := imp.client.AllChats(ctx, SearchChatsParams{AccountID: opts.AccountID}, func(ch wire.Chat) error {
 		if ch.ID != "" {
 			liveChats[ch.ID] = ch
 		}
@@ -323,7 +324,7 @@ func (imp *Importer) planChatReanchor(
 	conv store.BeeperReanchorConversation,
 	prevCS *ChatState,
 	prevStateUnreadable bool,
-	liveChats map[string]Chat,
+	liveChats map[string]wire.Chat,
 	resolution AnchorResolution,
 	hasResolution bool,
 	maxPages int,
@@ -694,7 +695,7 @@ func (imp *Importer) applyOperatorResolution(
 		return report, nil
 
 	case AnchorResolutionMessage:
-		var liveMsg *Message
+		var liveMsg *wire.Message
 		liveIdx := -1
 		for i := range scan.messages {
 			if scan.messages[i].ID == res.LiveMessageID {
@@ -808,7 +809,7 @@ func (imp *Importer) keepHistoryNoArchiveReport(ctx context.Context, chatID stri
 	seen := make(map[string]struct{})
 	var headCursor string
 	var headTimestamp time.Time
-	var headMsg *Message
+	var headMsg *wire.Message
 	reachedEnd := false
 	for range maxPages {
 		page, err := imp.client.ListMessagesPage(ctx, chatID, cursor, direction)
@@ -862,7 +863,7 @@ func (imp *Importer) backfillNoTimestampReport(ctx context.Context, chatID strin
 	if err != nil {
 		return report, fmt.Errorf("scan live head for chat %q: %w", chatID, err)
 	}
-	var headMsg *Message
+	var headMsg *wire.Message
 	for i := range page.Items {
 		m := &page.Items[i]
 		if !messageBelongsToAccount(merged, accountID, m) || !persistsMessageRow(m) {
@@ -889,7 +890,7 @@ func (imp *Importer) backfillNoTimestampReport(ctx context.Context, chatID strin
 	return report, nil
 }
 
-func keepHistoryChatReport(chatID string, report ReanchorChatReport, headCursor string, headTimestamp time.Time, headMsg *Message, reachedEnd bool) ReanchorChatReport {
+func keepHistoryChatReport(chatID string, report ReanchorChatReport, headCursor string, headTimestamp time.Time, headMsg *wire.Message, reachedEnd bool) ReanchorChatReport {
 	report.Status = ReanchorChatResolved
 	report.Action = "keep-history"
 	report.Reason = "operator anchored at current live head while preserving archived history (existing unarchived live messages will be skipped by normal syncs)"
@@ -923,10 +924,10 @@ func keepHistoryChatReport(chatID string, report ReanchorChatReport, headCursor 
 }
 
 type liveOverlapScan struct {
-	messages            []Message
+	messages            []wire.Message
 	headCursor          string
 	headTimestamp       time.Time
-	headMessage         *Message
+	headMessage         *wire.Message
 	reachedEnd          bool
 	reachedArchiveRange bool
 	completedOverlap    bool
@@ -1044,7 +1045,7 @@ func buildArchivedEvidence(accountID, chatID string, row *store.BeeperArchivedMe
 		bodyText:                strings.TrimSpace(row.BodyText),
 	}
 	if len(row.Raw) > 0 {
-		var rawMsg Message
+		var rawMsg wire.Message
 		if err := json.Unmarshal(row.Raw, &rawMsg); err == nil {
 			ev.hasRaw = true
 			if cid := strings.TrimSpace(rawMsg.ChatID); cid != "" {
@@ -1092,7 +1093,7 @@ func normalizeBeeperMessageType(t string) string {
 	return t
 }
 
-func stableAttachmentSignature(atts []Attachment) string {
+func stableAttachmentSignature(atts []wire.Attachment) string {
 	if len(atts) == 0 {
 		return ""
 	}
@@ -1105,7 +1106,7 @@ func stableAttachmentSignature(atts []Attachment) string {
 			height = int64(a.Size.Height)
 		}
 		parts[i] = fmt.Sprintf("%s|%s|%s|%s|%d|%dx%d|%d|%t|%t|%t",
-			strings.TrimSpace(assetRef(a)),
+			strings.TrimSpace(wire.AssetRef(a)),
 			strings.ToLower(strings.TrimSpace(a.Type)),
 			strings.ToLower(strings.TrimSpace(a.MimeType)),
 			strings.TrimSpace(a.FileName),
@@ -1131,7 +1132,7 @@ type overlapMatchGraph struct {
 // archived and live messages using ONLY stable provider identifiers,
 // timestamps, message types, body text, and attachment metadata. Display names
 // (SenderName, FullName, chat Title) are never consulted.
-func matchOverlapWindows(archived []archivedEvidence, live []Message) overlapMatchGraph {
+func matchOverlapWindows(archived []archivedEvidence, live []wire.Message) overlapMatchGraph {
 	g := overlapMatchGraph{
 		archToLive: make([][]int, len(archived)),
 		liveToArch: make([][]int, len(live)),
@@ -1204,7 +1205,7 @@ func matchOverlapWindows(archived []archivedEvidence, live []Message) overlapMat
 
 func collectUnambiguousRekeys(
 	archived []archivedEvidence,
-	live []Message,
+	live []wire.Message,
 	matches overlapMatchGraph,
 ) ([]store.BeeperMessageRekey, map[string]bool) {
 	var rekeys []store.BeeperMessageRekey
@@ -1229,7 +1230,7 @@ func collectUnambiguousRekeys(
 
 func collectAmbiguousCandidates(
 	archived []archivedEvidence,
-	live []Message,
+	live []wire.Message,
 	matches overlapMatchGraph,
 	anchorArchIdx int,
 ) []CandidateAnchor {
@@ -1252,7 +1253,7 @@ func collectAmbiguousCandidates(
 	return out
 }
 
-func candidateFromPair(arch *archivedEvidence, live *Message) *CandidateAnchor {
+func candidateFromPair(arch *archivedEvidence, live *wire.Message) *CandidateAnchor {
 	senderID := strings.TrimSpace(live.SenderID)
 	if senderID == "" {
 		senderID = arch.senderID
@@ -1268,11 +1269,11 @@ func candidateFromPair(arch *archivedEvidence, live *Message) *CandidateAnchor {
 	}
 }
 
-func findOldestMatchedLive(scannedLive []Message, remappedLive map[string]bool) *Message {
+func findOldestMatchedLive(scannedLive []wire.Message, remappedLive map[string]bool) *wire.Message {
 	// scannedLive is in provider pagination order (newest-first, oldest-last),
 	// so the last matched message with a cursor is the true oldest boundary
 	// even when timestamps tie across numeric ID length boundaries.
-	var oldest *Message
+	var oldest *wire.Message
 	for i := range scannedLive {
 		m := &scannedLive[i]
 		if !remappedLive[m.ID] || m.SortKey == "" {
@@ -1284,12 +1285,12 @@ func findOldestMatchedLive(scannedLive []Message, remappedLive map[string]bool) 
 }
 
 func anchoredChatState(
-	anchor *Message,
-	scannedLive []Message,
+	anchor *wire.Message,
+	scannedLive []wire.Message,
 	remappedLive map[string]bool,
 	wasUnfinished bool,
 	preservePendingReplies bool,
-	oldestMatchedLive *Message,
+	oldestMatchedLive *wire.Message,
 	oldestUncertain bool,
 ) *ChatState {
 	reconcileAfter := anchor.Timestamp.UTC()
@@ -1316,7 +1317,7 @@ func anchoredChatState(
 	}
 	if preservePendingReplies {
 		seenChild := make(map[string]struct{})
-		addReply := func(m *Message) {
+		addReply := func(m *wire.Message) {
 			if m == nil || !remappedLive[m.ID] || m.LinkedMessageID == "" {
 				return
 			}

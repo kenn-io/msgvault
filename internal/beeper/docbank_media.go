@@ -22,6 +22,7 @@ import (
 	"go.kenn.io/kit/pack"
 
 	"go.kenn.io/msgvault/internal/attachmentstore"
+	"go.kenn.io/msgvault/internal/beeper/wire"
 	"go.kenn.io/msgvault/internal/docbankmedia"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/textutil"
@@ -1309,9 +1310,9 @@ func mappingCandidate(mapping store.BeeperMediaMapping) store.BeeperMediaCandida
 }
 
 type mediaEnvelope struct {
-	ID          string         `json:"id"`
-	Timestamp   jsontext.Value `json:"timestamp"`
-	Attachments []Attachment   `json:"attachments"`
+	ID          string            `json:"id"`
+	Timestamp   jsontext.Value    `json:"timestamp"`
+	Attachments []wire.Attachment `json:"attachments"`
 }
 
 func parseMediaEnvelope(raw []byte) (mediaEnvelope, error) {
@@ -1348,10 +1349,10 @@ func describeMediaEnvelope(envelope mediaEnvelope, candidate store.BeeperMediaCa
 	if part == "" {
 		return MediaDescriptor{}, "", errBeeperMediaPartMissing
 	}
-	var attachment *Attachment
+	var attachment *wire.Attachment
 	for i := range envelope.Attachments {
 		value := &envelope.Attachments[i]
-		ref := beeperAttachmentID(assetRef(value))
+		ref := wire.AttachmentID(wire.AssetRef(value))
 		if ref != part && ref != candidate.SourceAttachmentID {
 			continue
 		}
@@ -1363,11 +1364,11 @@ func describeMediaEnvelope(envelope mediaEnvelope, candidate store.BeeperMediaCa
 	if attachment == nil {
 		return MediaDescriptor{}, "", errBeeperMediaPartMissing
 	}
-	mediaType := mediaTypeOf(attachment)
+	mediaType := wire.MediaTypeOf(attachment)
 	if (mediaType != "audio" && mediaType != "voice_note") || attachment.IsSticker || attachment.IsGif {
 		return MediaDescriptor{}, "", errBeeperMediaUnsupported
 	}
-	transcript := sourceTranscript(attachment)
+	transcript := wire.SourceTranscript(attachment)
 	if !utf8.ValidString(transcript) {
 		return MediaDescriptor{}, "", errBeeperMediaTranscriptInvalid
 	}

@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
+	"go.kenn.io/msgvault/internal/beeper/wire"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -80,7 +81,7 @@ func TestRepairAfterMergePreservesCopiedAttachmentClassification(t *testing.T) {
 		liveSource.ID, "message-1").Scan(&liveMessageID))
 	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
 			SELECT id FROM attachments WHERE message_id = ? AND source_attachment_id = ?`),
-		liveMessageID, beeperAttachmentID(liveMediaRef)).Scan(&liveAttachmentID))
+		liveMessageID, wire.AttachmentID(liveMediaRef)).Scan(&liveAttachmentID))
 	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
 			SELECT a.id FROM attachments a
 			JOIN source_merge_preserved_attachments spa ON spa.attachment_id = a.id
@@ -90,7 +91,7 @@ func TestRepairAfterMergePreservesCopiedAttachmentClassification(t *testing.T) {
 			SELECT source_attachment_id, attachment_role, role_source
 			FROM attachments WHERE id = ?`), preservedAttachmentID).
 		Scan(&preservedSourceAttachmentID, &preservedRoleBefore, &preservedRoleSourceBefore))
-	assert.Equal(beeperAttachmentID(historyMediaRef), preservedSourceAttachmentID)
+	assert.Equal(wire.AttachmentID(historyMediaRef), preservedSourceAttachmentID)
 	assert.Equal("standalone", preservedRoleBefore)
 	assert.Equal("importer_semantics", preservedRoleSourceBefore)
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`
@@ -114,7 +115,7 @@ func TestRepairAfterMergePreservesCopiedAttachmentClassification(t *testing.T) {
 	var liveRole string
 	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
 			SELECT attachment_role FROM attachments WHERE message_id = ? AND source_attachment_id = ?`),
-		liveMessageID, beeperAttachmentID(liveMediaRef)).Scan(&liveRole))
+		liveMessageID, wire.AttachmentID(liveMediaRef)).Scan(&liveRole))
 	assert.Equal("standalone", liveRole)
 }
 
@@ -134,7 +135,7 @@ func TestRepairArchiveRewritesStaleDerivedRows(t *testing.T) {
 	f.setAsset("mxc://x/photo1", []byte("photo-bytes"))
 	f.setAsset("mxc://x/sticker1", []byte("sticker-bytes"))
 	ch.Msgs[0].Attachments = []map[string]any{{
-		"id": "mxc://x/sticker1", "type": beeperAttachmentTypeImage, "isSticker": true,
+		"id": "mxc://x/sticker1", "type": wire.AttachmentTypeImage, "isSticker": true,
 		"mimeType": "image/webp", "fileName": "sticker.webp", "fileSize": 13,
 	}}
 	voice := mediaTranscriptChat().Msgs[0].Attachments[0]
@@ -465,12 +466,12 @@ func shareAndHTMLChat() *fakeChat {
 				ID: "share1", SortKey: 2, Timestamp: base.Add(time.Minute), Type: typeImage,
 				Text:     `<a href="https://www.instagram.com/p/ABC/" rel="noopener noreferrer">https://www.instagram.com/p/ABC/</a>`,
 				SenderID: "@signal_ann:beeper.local", SenderName: "Ann",
-				Attachments: []map[string]any{{"id": "mxc://x/share1", "type": beeperAttachmentTypeImage, "mimeType": "image/jpeg"}},
+				Attachments: []map[string]any{{"id": "mxc://x/share1", "type": wire.AttachmentTypeImage, "mimeType": "image/jpeg"}},
 			},
 			{
 				ID: "photo1", SortKey: 3, Timestamp: base.Add(2 * time.Minute), Type: typeImage,
 				SenderID: "@signal_ann:beeper.local", SenderName: "Ann",
-				Attachments: []map[string]any{{"id": "mxc://x/photo1", "type": beeperAttachmentTypeImage, "mimeType": "image/jpeg"}},
+				Attachments: []map[string]any{{"id": "mxc://x/photo1", "type": wire.AttachmentTypeImage, "mimeType": "image/jpeg"}},
 			},
 		},
 	}
@@ -595,7 +596,7 @@ func seedArchivedBeeperMessages(t *testing.T, st *store.Store, sourceID, convers
 		require.NoError(t, tx.QueryRowContext(t.Context(), st.Rebind(`
 			INSERT INTO messages (conversation_id, source_id, source_message_id, message_type)
 			VALUES (?, ?, ?, 'beeper') RETURNING id`), conversationID, sourceID, providerID).Scan(&id))
-		raw, err := json.Marshal(Message{ID: providerID, Text: "current body", SenderName: "Example Sender", Timestamp: timestamp})
+		raw, err := json.Marshal(wire.Message{ID: providerID, Text: "current body", SenderName: "Example Sender", Timestamp: timestamp})
 		require.NoError(t, err)
 		_, err = tx.ExecContext(t.Context(), st.Rebind(`
 			INSERT INTO message_raw (message_id, raw_data, raw_format, compression)

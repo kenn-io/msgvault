@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"strings"
 
+	"go.kenn.io/msgvault/internal/beeper/wire"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -204,7 +205,7 @@ func (r *bridgeServiceResolver) register(
 // shared qualified prefix prevents an opaque account fallback from being
 // registered for the whole chat; disagreement is ambiguous and returns no
 // hint, so each qualified participant still uses its own prefix.
-func participantBridgePrefix(participants []Participant) string {
+func participantBridgePrefix(participants []wire.Participant) string {
 	var shared string
 	for i := range participants {
 		prefix := bridgeServicePrefixFromUserID(participants[i].ID)

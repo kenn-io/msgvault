@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
+	"go.kenn.io/msgvault/internal/beeper/wire"
 	"go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store"
@@ -19,51 +20,11 @@ import (
 
 // defaultMaxMediaBytes caps individual attachment downloads (config
 // max_media_mb overrides). It mirrors the config-layer default exactly.
-const (
-	defaultMaxMediaBytes      = attachmentpolicy.DefaultChatMaxBytes
-	beeperAttachmentTypeImage = "img"
-)
-
-// beeperAttachmentID namespaces Beeper-managed attachment rows in
-// attachments.source_attachment_id.
-func beeperAttachmentID(assetURL string) string {
-	return "beeper:" + assetURL
-}
-
-// mediaTypeOf maps a Beeper attachment to msgvault's attachments.media_type.
-func mediaTypeOf(att *Attachment) string {
-	switch {
-	case att.IsSticker:
-		return "sticker"
-	case att.IsGif:
-		return "gif"
-	case att.IsVoiceNote:
-		return "voice_note"
-	}
-	switch att.Type {
-	case beeperAttachmentTypeImage:
-		return "image"
-	case "video":
-		return "video"
-	case "audio":
-		return "audio"
-	default:
-		return "document"
-	}
-}
-
-// assetRef returns the fetchable reference of an attachment (the mxc:// style
-// asset ID, falling back to srcURL), or "" when there is nothing to fetch.
-func assetRef(att *Attachment) string {
-	if att.ID != "" {
-		return att.ID
-	}
-	return att.SrcURL
-}
+const defaultMaxMediaBytes = attachmentpolicy.DefaultChatMaxBytes
 
 // declaredSize returns the API-reported attachment size clamped to a sane
 // non-negative int (the field arrives as float64).
-func declaredSize(att *Attachment) int {
+func declaredSize(att *wire.Attachment) int {
 	if att.FileSize <= 0 || att.FileSize > float64(1<<62) {
 		return 0
 	}
@@ -108,9 +69,9 @@ func truncateUTF8(s string, maxBytes int) (string, bool) {
 	return prefix, len(prefix) < len(s)
 }
 
-func attachmentMetadataJSON(m *Message, att *Attachment) string {
+func attachmentMetadataJSON(m *wire.Message, att *wire.Attachment) string {
 	metadata := attachmentMetadata{SharedURL: sharedLink(m)}
-	if transcript := sourceTranscript(att); transcript != "" {
+	if transcript := wire.SourceTranscript(att); transcript != "" {
 		text, truncated := truncateUTF8(transcript, maxSourceTranscriptMetadataBytes)
 		metadata.SourceTranscript = &sourceTranscriptMetadata{
 			Provider:  sourceTypeBeeper,
@@ -180,7 +141,7 @@ func effectiveMediaPolicy(opts ImportOptions) attachmentpolicy.Policy {
 // isConfirmedAssetNotFound). The message itself is always archived
 // regardless. It reports false when a store read or write failed, which
 // leaves no marker to drive a retry.
-func (imp *Importer) persistAttachments(ctx context.Context, syncID, messageID int64, chatID string, m *Message, opts ImportOptions, sum *ImportSummary) bool {
+func (imp *Importer) persistAttachments(ctx context.Context, syncID, messageID int64, chatID string, m *wire.Message, opts ImportOptions, sum *ImportSummary) bool {
 	if imp.mediaFailures == nil {
 		imp.mediaFailures = make(map[mediaAttemptKey]store.AttachmentRef)
 	}
@@ -201,11 +162,11 @@ func (imp *Importer) persistAttachments(ctx context.Context, syncID, messageID i
 	refs := make([]store.AttachmentRef, 0, len(m.Attachments))
 	for i := range m.Attachments {
 		att := &m.Attachments[i]
-		ref := assetRef(att)
+		ref := wire.AssetRef(att)
 		if ref == "" {
 			continue
 		}
-		sourceAttID := beeperAttachmentID(ref)
+		sourceAttID := wire.AttachmentID(ref)
 		attemptKey := mediaAttemptKey{messageID: messageID, sourceID: sourceAttID}
 		previous, hadPrevious := existing[sourceAttID]
 		if hadPrevious && previous.ContentHash != "" {
@@ -363,7 +324,7 @@ func (imp *Importer) persistAttachments(ctx context.Context, syncID, messageID i
 			ContentHash:        ma.ContentHash,
 			Size:               len(data),
 			SourceAttachmentID: sourceAttID,
-			MediaType:          mediaTypeOf(att),
+			MediaType:          wire.MediaTypeOf(att),
 			DurationMS:         int64(att.Duration * 1000),
 			Metadata:           attachmentMetadataJSON(m, att),
 			State:              attachmentpolicy.StateStored,
@@ -389,7 +350,7 @@ func (imp *Importer) persistAttachments(ctx context.Context, syncID, messageID i
 	return true
 }
 
-func setBeeperAttachmentRole(ref *store.AttachmentRef, att *Attachment, isPreview bool) {
+func setBeeperAttachmentRole(ref *store.AttachmentRef, att *wire.Attachment, isPreview bool) {
 	if att.IsSticker {
 		ref.Role = store.AttachmentRoleSticker
 		ref.RoleSource = store.AttachmentRoleSourceProviderExplicit
@@ -616,7 +577,7 @@ func (imp *Importer) BackfillMedia(ctx context.Context, opts ImportOptions) (*Im
 				err = aerr
 				return sum, err
 			}
-			var rawMsg Message
+			var rawMsg wire.Message
 			if archived != nil && len(archived.Raw) > 0 && json.Unmarshal(archived.Raw, &rawMsg) == nil && len(rawMsg.Attachments) > 0 {
 				rawMsg.ID = item.SourceMessageID
 				itemOpts := opts

@@ -15,6 +15,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/msgvault/internal/beeper/wire"
 )
 
 func TestSendMessageAndUploadAsset(t *testing.T) {
@@ -203,7 +205,7 @@ func TestVerifyArchivedMessage(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				_ = json.NewEncoder(w).Encode(Message{ID: tc.id, ChatID: tc.chat, Timestamp: sentAt.Add(tc.delta)})
+				_ = json.NewEncoder(w).Encode(wire.Message{ID: tc.id, ChatID: tc.chat, Timestamp: sentAt.Add(tc.delta)})
 			}))
 			defer server.Close()
 			err := NewClient(server.URL, testToken, 1000).VerifyArchivedMessage(t.Context(), "chat", "message", sentAt)

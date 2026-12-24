@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"go.kenn.io/msgvault/internal/beeper/wire"
 	"go.kenn.io/msgvault/internal/beeperidentity"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -50,7 +51,7 @@ type participantResolver struct {
 	rich         map[string]richEntry // phone/email-based resolutions
 	fallback     map[string]int64     // bare-ID fallbacks; upgraded when metadata appears
 	mergedAway   map[int64]bool       // participants merged away this run; made on first merge
-	messageUsers map[string]User
+	messageUsers map[string]wire.User
 	roomOwners   map[string]bool
 }
 
@@ -80,7 +81,7 @@ func (r *participantResolver) identifierForUser(userID string) string {
 	return beeperidentity.Fallback(r.accountID, userID)
 }
 
-func (r *participantResolver) resolveUserForPolicy(ctx context.Context, u *User, room int64) (int64, error) {
+func (r *participantResolver) resolveUserForPolicy(ctx context.Context, u *wire.User, room int64) (int64, error) {
 	if u == nil || u.ID == "" {
 		return 0, nil
 	}
@@ -118,7 +119,7 @@ func (r *participantResolver) resolveUserForPolicy(ctx context.Context, u *User,
 	return result.ParticipantID, nil
 }
 
-func (r *participantResolver) resolveUser(ctx context.Context, u *User) (int64, error) {
+func (r *participantResolver) resolveUser(ctx context.Context, u *wire.User) (int64, error) {
 	if u == nil || u.ID == "" {
 		return 0, nil
 	}
@@ -242,7 +243,7 @@ func (r *participantResolver) resolveIDForPolicy(ctx context.Context, userID, di
 	_, rich := r.rich[identifier]
 	_, cached := r.fallback[identifier]
 	if userID != "" && !rich && !cached {
-		return r.resolveUserForPolicy(ctx, &User{ID: userID, FullName: displayName}, room)
+		return r.resolveUserForPolicy(ctx, &wire.User{ID: userID, FullName: displayName}, room)
 	}
 	return r.resolveIDFallback(ctx, userID, displayName)
 }
@@ -306,7 +307,7 @@ func (r *participantResolver) resolveIDFallback(ctx context.Context, userID, dis
 	return pid, nil
 }
 
-func (r *participantResolver) useMessageRoster(ctx context.Context, sourceID int64, ch *Chat, enabled, cold bool) error {
+func (r *participantResolver) useMessageRoster(ctx context.Context, sourceID int64, ch *wire.Chat, enabled, cold bool) error {
 	r.messageUsers = nil
 	for key := range r.roomOwners {
 		delete(r.fallback, key)
@@ -343,7 +344,7 @@ func (r *participantResolver) useMessageRoster(ctx context.Context, sourceID int
 			}
 		}
 		if r.messageUsers == nil {
-			r.messageUsers = make(map[string]User)
+			r.messageUsers = make(map[string]wire.User)
 		}
 		r.messageUsers[item.ID] = item.User
 	}

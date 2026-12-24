@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
+	"go.kenn.io/msgvault/internal/beeper/wire"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -24,9 +25,9 @@ func TestAttachmentMetadataPreservesSharedURLAndBoundsSourceTranscript(t *testin
 	t.Parallel()
 	assert := assert.New(t)
 	longTranscript := strings.Repeat("あ", 11_000) + "x"
-	m := &Message{
-		Type: typeImage, Text: "https://example.com/shared", Attachments: []Attachment{{
-			IsVoiceNote: true, Transcription: &Transcription{Transcription: longTranscript},
+	m := &wire.Message{
+		Type: typeImage, Text: "https://example.com/shared", Attachments: []wire.Attachment{{
+			IsVoiceNote: true, Transcription: &wire.Transcription{Transcription: longTranscript},
 		}},
 	}
 	var metadata struct {
@@ -46,14 +47,14 @@ func TestAttachmentMetadataPreservesSharedURLAndBoundsSourceTranscript(t *testin
 	assert.Equal(0, len([]byte(metadata.SourceTranscript.Text))%3)
 	assert.Contains(bodyText(m), longTranscript)
 
-	exact := &Attachment{Transcription: &Transcription{Transcription: strings.Repeat("é", 16_384)}}
+	exact := &wire.Attachment{Transcription: &wire.Transcription{Transcription: strings.Repeat("é", 16_384)}}
 	var exactMetadata struct {
 		SourceTranscript struct {
 			Text      string `json:"text"`
 			Truncated bool   `json:"truncated"`
 		} `json:"source_transcript"`
 	}
-	exactMetadataJSON := attachmentMetadataJSON(&Message{Attachments: []Attachment{{}}}, exact)
+	exactMetadataJSON := attachmentMetadataJSON(&wire.Message{Attachments: []wire.Attachment{{}}}, exact)
 	require.NoError(t, json.Unmarshal([]byte(exactMetadataJSON), &exactMetadata))
 	assert.Len([]byte(exactMetadata.SourceTranscript.Text), maxSourceTranscriptMetadataBytes)
 	assert.False(exactMetadata.SourceTranscript.Truncated)
@@ -63,9 +64,9 @@ func TestAttachmentMetadataPreservesSharedURLAndBoundsSourceTranscript(t *testin
 
 func TestAttachmentMetadataEmptyAndTranscriptAbsentStayNull(t *testing.T) {
 	t.Parallel()
-	assert.Empty(t, attachmentMetadataJSON(&Message{Type: typeImage, Attachments: []Attachment{{}}}, &Attachment{}))
+	assert.Empty(t, attachmentMetadataJSON(&wire.Message{Type: typeImage, Attachments: []wire.Attachment{{}}}, &wire.Attachment{}))
 	assert.JSONEq(t, `{"shared_url":"https://example.com"}`, attachmentMetadataJSON(
-		&Message{Text: "https://example.com", Attachments: []Attachment{{}}}, &Attachment{}))
+		&wire.Message{Text: "https://example.com", Attachments: []wire.Attachment{{}}}, &wire.Attachment{}))
 }
 
 func TestImportAndRepairPreserveAttachmentTranscriptMetadata(t *testing.T) {
@@ -245,25 +246,25 @@ func TestSetBeeperAttachmentRoleUsesSourceSemantics(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		name       string
-		attachment Attachment
+		attachment wire.Attachment
 		isPreview  bool
 		wantRole   store.AttachmentRole
 		wantSource store.AttachmentRoleSource
 	}{
 		{
-			name: "shared media", attachment: Attachment{Type: beeperAttachmentTypeImage},
+			name: "shared media", attachment: wire.Attachment{Type: wire.AttachmentTypeImage},
 			wantRole: store.AttachmentRoleStandalone, wantSource: store.AttachmentRoleSourceImporterSemantics,
 		},
 		{
-			name: "sticker", attachment: Attachment{Type: beeperAttachmentTypeImage, IsSticker: true},
+			name: "sticker", attachment: wire.Attachment{Type: wire.AttachmentTypeImage, IsSticker: true},
 			wantRole: store.AttachmentRoleSticker, wantSource: store.AttachmentRoleSourceProviderExplicit,
 		},
 		{
-			name: "link preview", attachment: Attachment{Type: beeperAttachmentTypeImage}, isPreview: true,
+			name: "link preview", attachment: wire.Attachment{Type: wire.AttachmentTypeImage}, isPreview: true,
 			wantRole: store.AttachmentRolePreview, wantSource: store.AttachmentRoleSourceImporterSemantics,
 		},
 		{
-			name: "sticker wins over preview", attachment: Attachment{Type: beeperAttachmentTypeImage, IsSticker: true}, isPreview: true,
+			name: "sticker wins over preview", attachment: wire.Attachment{Type: wire.AttachmentTypeImage, IsSticker: true}, isPreview: true,
 			wantRole: store.AttachmentRoleSticker, wantSource: store.AttachmentRoleSourceProviderExplicit,
 		},
 	}
@@ -304,11 +305,11 @@ func TestPersistAttachmentsPreservesReusedMediaFields(t *testing.T) {
 	// the current payload does not authoritatively replace.
 	require.NoError(err)
 
-	imp.persistAttachments(t.Context(), 0, messageID, "chat", &Message{
-		Attachments: []Attachment{{
+	imp.persistAttachments(t.Context(), 0, messageID, "chat", &wire.Message{
+		Attachments: []wire.Attachment{{
 			ID: "mxc://beeper.local/photo1", Type: "audio", MimeType: "audio/ogg",
 			FileName: "voice.ogg", FileSize: 11,
-			Transcription: &Transcription{Transcription: "new words"},
+			Transcription: &wire.Transcription{Transcription: "new words"},
 		}},
 	}, opts, &ImportSummary{})
 	var filename, mimeType, mediaType, role, roleSource, metadata string
@@ -1577,32 +1578,6 @@ func TestBackfillMediaRearmsLostAnchor(t *testing.T) {
 	require.NoError(err)
 	require.NotEmpty(state.Anchors, "media runs must not persist a disarmed reinstall guard")
 	require.Equal("p0", state.Anchors[0].MessageID)
-}
-
-func TestMediaTypeOf(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	cases := []struct {
-		name string
-		att  Attachment
-		want string
-	}{
-		{"image", Attachment{Type: beeperAttachmentTypeImage}, "image"},
-		{"video", Attachment{Type: "video"}, "video"},
-		{"audio", Attachment{Type: "audio"}, "audio"},
-		{"unknown type", Attachment{Type: "something"}, "document"},
-		// Flags outrank the base type: a sticker served as img is a sticker.
-		{"sticker wins over img", Attachment{Type: beeperAttachmentTypeImage, IsSticker: true}, "sticker"},
-		{"gif wins over video", Attachment{Type: "video", IsGif: true}, "gif"},
-		{"voice note wins over audio", Attachment{Type: "audio", IsVoiceNote: true}, "voice_note"},
-	}
-	for _, tc := range cases {
-		assert.Equal(tc.want, mediaTypeOf(&tc.att), tc.name)
-	}
-
-	assert.Equal("mxc://x/1", assetRef(&Attachment{ID: "mxc://x/1", SrcURL: "http://y"}))
-	assert.Equal("http://y", assetRef(&Attachment{SrcURL: "http://y"}), "srcURL is the fallback when the asset ID is empty")
-	assert.Empty(assetRef(&Attachment{}))
 }
 
 // TestAssetNotFoundBecomesTerminalOnlyOnConfirmedRepeat runs the not-found

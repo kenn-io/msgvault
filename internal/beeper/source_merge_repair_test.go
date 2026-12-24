@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/beeper/wire"
 	"go.kenn.io/msgvault/internal/rederive"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -99,6 +100,7 @@ func TestMergeSourcesRepairsLiveRoster(t *testing.T) {
 
 func TestMergeSourcesRestartsBeeperRepairForMovedHistory(t *testing.T) {
 	t.Parallel()
+	const batchSize = 2
 	for _, mode := range []string{"completed destination", "partial destination", "fresh destination"} {
 		t.Run(mode, func(t *testing.T) {
 			require := require.New(t)
@@ -133,7 +135,7 @@ func TestMergeSourcesRestartsBeeperRepairForMovedHistory(t *testing.T) {
 			// Older Beeper repair versions retained plain text without HTML link targets.
 			historicalID, err := st.UpsertMessage(&store.Message{SourceID: history.ID, ConversationID: historyConv, SourceMessageID: "history-message", MessageType: "beeper", SentAt: sql.NullTime{Time: timestamp, Valid: true}})
 			require.NoError(err)
-			raw, err := json.Marshal(Message{ID: "history-message", Text: historicalHTML, SenderName: "Example Sender", Timestamp: timestamp})
+			raw, err := json.Marshal(wire.Message{ID: "history-message", Text: historicalHTML, SenderName: "Example Sender", Timestamp: timestamp})
 			require.NoError(err)
 			require.NoError(st.UpsertMessageRawWithFormat(historicalID, raw, rawArchiveFormat))
 			require.NoError(st.UpsertMessageBody(historicalID, sql.NullString{String: "visit link", Valid: true}, sql.NullString{}))
@@ -144,13 +146,13 @@ func TestMergeSourcesRestartsBeeperRepairForMovedHistory(t *testing.T) {
 				require.True(ran)
 				require.Zero(sum.MessagesScanned)
 			case "partial destination":
-				seedArchivedBeeperMessages(t, st, live.ID, liveConv, repairBatchSize+1)
-				ctx, cancel := context.WithCancel(t.Context())
+				seedArchivedBeeperMessages(t, st, live.ID, liveConv, batchSize+1)
+				ctx, cancel := context.WithCancel(context.WithValue(t.Context(), repairBatchSizeKey{}, batchSize))
 				defer cancel()
 				sum, ran, err := rederive.RunIfStale(ctx, st, "beeper", live.Identifier, live.ID, func(string) { cancel() })
 				require.ErrorIs(err, context.Canceled)
 				require.True(ran)
-				require.EqualValues(repairBatchSize, sum.MessagesScanned)
+				require.EqualValues(batchSize, sum.MessagesScanned)
 				before, err := st.GetSourceByID(live.ID)
 				require.NoError(err)
 				var state struct {
@@ -202,7 +204,7 @@ func TestMergeSourcesRestartsBeeperRepairForMovedHistory(t *testing.T) {
 			require.True(ran, "moved history must receive the current repair")
 			wantScanned := int64(1)
 			if mode == "partial destination" {
-				wantScanned = repairBatchSize + 2
+				wantScanned = batchSize + 2
 			}
 			assert.Equal(wantScanned, sum.MessagesScanned)
 			var html sql.NullString

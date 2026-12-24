@@ -3,6 +3,8 @@ package beeper
 import (
 	"context"
 	"log/slog"
+
+	"go.kenn.io/msgvault/internal/beeper/wire"
 )
 
 const (
@@ -41,7 +43,7 @@ type candidateAccount struct {
 //
 // The sweep is best-effort: if it stops early, discovery keeps whatever it had
 // already found and still returns everything the accounts endpoint reported.
-func (c *Client) DiscoverAccounts(ctx context.Context) ([]Account, error) {
+func (c *Client) DiscoverAccounts(ctx context.Context) ([]wire.Account, error) {
 	listed, err := c.ListAccounts(ctx)
 	if err != nil {
 		return nil, err
@@ -131,13 +133,13 @@ func (c *Client) sweepChatAccounts(ctx context.Context, known map[string]bool) [
 // failure that is not tolerated is a cancelled context, which would otherwise
 // look like a run of unreadable chats and yield an account with no identity at
 // all.
-func (c *Client) resolveCandidate(ctx context.Context, cand candidateAccount) (Account, error) {
-	acct := Account{AccountID: cand.accountID, Network: cand.network, Discovered: true}
+func (c *Client) resolveCandidate(ctx context.Context, cand candidateAccount) (wire.Account, error) {
+	acct := wire.Account{AccountID: cand.accountID, Network: cand.network, Discovered: true}
 	for _, chatID := range cand.chatIDs {
 		chat, err := c.GetChat(ctx, chatID)
 		if err != nil {
 			if ctxErr := ctx.Err(); ctxErr != nil {
-				return Account{}, ctxErr
+				return wire.Account{}, ctxErr
 			}
 			continue
 		}
@@ -157,18 +159,18 @@ func (c *Client) resolveCandidate(ctx context.Context, cand candidateAccount) (A
 }
 
 // selfParticipant returns the chat member Beeper marks as the logged-in user.
-func selfParticipant(chat *Chat) (User, bool) {
+func selfParticipant(chat *wire.Chat) (wire.User, bool) {
 	for _, p := range chat.Participants.Items {
 		if p.IsSelf {
 			return p.User, true
 		}
 	}
-	return User{}, false
+	return wire.User{}, false
 }
 
 // mergeIdentity fills empty identity fields on dst from src. Both describe the
 // same account owner, so a field only ever moves from unknown to known.
-func mergeIdentity(dst *User, src User) {
+func mergeIdentity(dst *wire.User, src wire.User) {
 	if dst.ID == "" {
 		dst.ID = src.ID
 	}

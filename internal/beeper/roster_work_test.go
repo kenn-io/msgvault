@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/beeper/wire"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -135,7 +136,7 @@ func TestTruncatedChangedListingDefersRoster(t *testing.T) {
 			listing, err := imp.client.SearchChats(t.Context(), SearchChatsParams{AccountID: "signal"})
 			require.NoError(err)
 			require.Len(listing.Items, 1)
-			_, complete, _, err := imp.ensureConversation(t.Context(), 0, sum.SourceID, &listing.Items[0], ImportOptions{AccountID: "signal", skipRoster: true, rosterState: state.RosterWork, routeAccount: &Account{AccountID: "signal", Bridge: &AccountBridge{Type: "signal"}, Status: "connected"}}, &ImportSummary{})
+			_, complete, _, err := imp.ensureConversation(t.Context(), 0, sum.SourceID, &listing.Items[0], ImportOptions{AccountID: "signal", skipRoster: true, rosterState: state.RosterWork, routeAccount: &wire.Account{AccountID: "signal", Bridge: &wire.AccountBridge{Type: "signal"}, Status: "connected"}}, &ImportSummary{})
 			require.NoError(err)
 			assert.False(complete)
 			unresolved, err := st.ListUnresolvedConversationIDs(t.Context(), sum.SourceID)
@@ -208,7 +209,7 @@ func TestImportVerifiesSmallRosterBeforeReplacement(t *testing.T) {
 
 func TestRosterSignatureIgnoresOrder(t *testing.T) {
 	assert := assert.New(t)
-	ch := &Chat{ID: "room", AccountID: "account", Type: "group", Network: "signal", Participants: ChatParticipants{Total: 2, Items: []Participant{{User{ID: "a"}, false}, {User{ID: "b"}, true}}}}
+	ch := &wire.Chat{ID: "room", AccountID: "account", Type: "group", Network: "signal", Participants: wire.ChatParticipants{Total: 2, Items: []wire.Participant{{ID: "a", IsAdmin: false}, {ID: "b", IsAdmin: true}}}}
 	signature := rosterSignature(ch, "account")
 	ch.Participants.Items[0], ch.Participants.Items[1] = ch.Participants.Items[1], ch.Participants.Items[0]
 	assert.Equal(signature, rosterSignature(ch, "account"))

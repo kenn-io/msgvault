@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/beeper/wire"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -23,7 +24,7 @@ func TestRosterMatchingRetriesFailedMember(t *testing.T) {
 			t.Cleanup(func() { require.NoError(st.Close()) })
 			sourceID := newBeeperTestSource(t, st, "telegram")
 			imp.res.accountID = "telegram"
-			first, err := imp.res.resolveUser(t.Context(), &User{ID: "@telegram_first:example.test"})
+			first, err := imp.res.resolveUser(t.Context(), &wire.User{ID: "@telegram_first:example.test"})
 			require.NoError(err)
 			if st.IsPostgreSQL() {
 				_, err = st.DB().ExecContext(t.Context(), `CREATE FUNCTION fail_roster_observation() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected failure'; END; $$`)
@@ -173,11 +174,11 @@ func TestRosterMatchingFailureRetriesAcrossChats(t *testing.T) {
 	checkpoint, err := completed.Marshal()
 	require.NoError(err)
 	otherSource := newBeeperTestSource(t, st, "slack2")
-	other, err := newParticipantResolver(st, "slack2").resolveUser(t.Context(), &User{ID: "@slack_other:beeper.local"})
+	other, err := newParticipantResolver(st, "slack2").resolveUser(t.Context(), &wire.User{ID: "@slack_other:beeper.local"})
 	require.NoError(err)
 	// Chat evidence supports matches only from a Full room.
 	otherRoom := fullBeeperObservationRoom(t, st, otherSource)
-	_, err = newObservationRecorder(st).capture(t.Context(), other, &User{ID: "@slack_other:beeper.local", Username: "alice"}, captureContext{SourceID: otherSource, ConversationID: otherRoom, AccountID: "slack2", Network: "Slack"})
+	_, err = newObservationRecorder(st).capture(t.Context(), other, &wire.User{ID: "@slack_other:beeper.local", Username: "alice"}, captureContext{SourceID: otherSource, ConversationID: otherRoom, AccountID: "slack2", Network: "Slack"})
 	require.NoError(err)
 	if st.IsPostgreSQL() {
 		_, err = st.DB().ExecContext(t.Context(), `CREATE FUNCTION fail_roster_match() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected failure'; END; $$`)
@@ -238,10 +239,10 @@ func TestRosterJoinRefreshesSettledMatchAfterStop(t *testing.T) {
 			imp, st := newHandlerTestImporter(t, f)
 			t.Cleanup(func() { require.NoError(st.Close()) })
 			imp.res.accountID = "slack"
-			other, err := imp.res.resolveUser(t.Context(), &User{ID: "@slack_other:beeper.local"})
+			other, err := imp.res.resolveUser(t.Context(), &wire.User{ID: "@slack_other:beeper.local"})
 			require.NoError(err)
 			otherSource := newBeeperTestSource(t, st, "slack2")
-			captureAndMatch(t, newObservationRecorder(st), newIdentityMatcher(st), other, &User{ID: "@slack_other:beeper.local", Username: "alice"}, captureContext{SourceID: otherSource, AccountID: "slack2", Network: "Slack"})
+			captureAndMatch(t, newObservationRecorder(st), newIdentityMatcher(st), other, &wire.User{ID: "@slack_other:beeper.local", Username: "alice"}, captureContext{SourceID: otherSource, AccountID: "slack2", Network: "Slack"})
 			sourceID := newBeeperTestSource(t, st, "slack")
 			detail, err := imp.client.GetChat(t.Context(), chat.ID)
 			require.NoError(err)
@@ -479,7 +480,7 @@ func TestQuietRosterBudgetStopKeepsVerifiedMembershipResolved(t *testing.T) {
 	require.NoError(err)
 	cs := &ChatState{Done: true}
 	stopped, err := imp.repairQuietRoster(t.Context(), runID, sum.SourceID, chat.ID, ImportOptions{
-		AccountID: "signal", NoMedia: true, routeAccount: &Account{AccountID: "signal", Bridge: &AccountBridge{Type: "signal"}, Status: "connected"},
+		AccountID: "signal", NoMedia: true, routeAccount: &wire.Account{AccountID: "signal", Bridge: &wire.AccountBridge{Type: "signal"}, Status: "connected"},
 		ShouldStop: func() bool {
 			return cs.RosterWork != nil && cs.RosterWork.Phase == "matching" && cs.RosterWork.Next >= 1
 		},
@@ -530,7 +531,7 @@ func TestQuietRosterBudgetStopKeepsVerifiedMembershipResolved(t *testing.T) {
 	imp = NewImporter(st, imp.client)
 	state := NewSyncState()
 	state.Chats[chat.ID] = cs
-	_, err = imp.repairQuietRosters(t.Context(), runID, sum.SourceID, ImportOptions{AccountID: "signal", NoMedia: true, routeAccount: &Account{AccountID: "signal", Bridge: &AccountBridge{Type: "signal"}, Status: "connected"}}, state, nil, &ImportSummary{})
+	_, err = imp.repairQuietRosters(t.Context(), runID, sum.SourceID, ImportOptions{AccountID: "signal", NoMedia: true, routeAccount: &wire.Account{AccountID: "signal", Bridge: &wire.AccountBridge{Type: "signal"}, Status: "connected"}}, state, nil, &ImportSummary{})
 	require.NoError(err)
 	assert.Equal("done", cs.RosterWork.Phase, "the next quiet repair must resume matching")
 	require.NoError(st.CompleteSync(runID, ""))
@@ -600,7 +601,7 @@ func TestRosterResumeTracksOwner(t *testing.T) {
 			require.NoError(err)
 			if mode == "bare identifier" || mode == "identifier missing" {
 				if mode == "bare identifier" {
-					_, err = newParticipantResolver(st, "signal").resolveUser(t.Context(), &User{ID: "@signal_a:example.test", PhoneNumber: "+12025550123"})
+					_, err = newParticipantResolver(st, "signal").resolveUser(t.Context(), &wire.User{ID: "@signal_a:example.test", PhoneNumber: "+12025550123"})
 					require.NoError(err)
 				}
 				_, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal", NoMedia: true})
@@ -631,7 +632,7 @@ func TestRosterResumeTracksOwner(t *testing.T) {
 					detail, err = imp.client.GetChat(t.Context(), chat.ID)
 					require.NoError(err)
 				} else {
-					_, err = newParticipantResolver(st, "signal").resolveUser(t.Context(), &User{ID: "@signal_a:example.test", PhoneNumber: "+12025550124"})
+					_, err = newParticipantResolver(st, "signal").resolveUser(t.Context(), &wire.User{ID: "@signal_a:example.test", PhoneNumber: "+12025550124"})
 					require.NoError(err)
 				}
 				imp = NewImporter(st, imp.client)
@@ -661,7 +662,7 @@ func TestRosterResumeTracksOwner(t *testing.T) {
 			}
 			newOwner, err := st.EnsureParticipantByPhone(t.Context(), "+12025550124", "", "signal")
 			require.NoError(err)
-			_, err = newParticipantResolver(st, "signal").resolveUser(t.Context(), &User{ID: "@signal_a:example.test", PhoneNumber: "+12025550124"})
+			_, err = newParticipantResolver(st, "signal").resolveUser(t.Context(), &wire.User{ID: "@signal_a:example.test", PhoneNumber: "+12025550124"})
 			require.NoError(err)
 			imp = NewImporter(st, imp.client)
 			_, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal", NoMedia: true})

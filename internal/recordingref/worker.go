@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/beeper"
+	"go.kenn.io/msgvault/internal/beeper/wire"
 	"go.kenn.io/msgvault/internal/docbankmedia"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store"
@@ -99,7 +100,7 @@ func (w *Worker) readMessage(ctx context.Context, id int64) (store.RecordingMess
 	if err != nil {
 		return m, exists, err
 	}
-	var message beeper.Message
+	var message wire.Message
 	if json.Unmarshal(raw, &message) == nil {
 		m.BodyHTML = beeper.MessageHTML(&message)
 	}

@@ -5,6 +5,7 @@ import (
 	"encoding/json/v2"
 	"strings"
 
+	"go.kenn.io/msgvault/internal/beeper/wire"
 	"go.kenn.io/msgvault/internal/beeperidentity"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -33,7 +34,7 @@ const providerNativeKey = "providerID"
 
 // telegramSharedKey has no account scope: Telegram user IDs are global,
 // so export users can link to Beeper users across logins.
-func telegramSharedKey(serviceSlug string, u *User) string {
+func telegramSharedKey(serviceSlug string, u *wire.User) string {
 	if serviceSlug != "telegram" {
 		return ""
 	}
@@ -70,7 +71,7 @@ func telegramUserKey(digits string) string {
 // scope is observed, the Beeper account supplies the namespace. Beeper's own
 // fallback IDs are always account-scoped when an account is available.
 func providerUserIDScoped(
-	serviceSlug, accountID string, scopeKind, scopeValue *string, u *User,
+	serviceSlug, accountID string, scopeKind, scopeValue *string, u *wire.User,
 ) string {
 	if u == nil || strings.TrimSpace(u.ID) == "" {
 		return ""

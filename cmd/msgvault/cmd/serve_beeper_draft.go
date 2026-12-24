@@ -10,6 +10,7 @@ import (
 	"go.kenn.io/msgvault/internal/agentgrant"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/beeper"
+	"go.kenn.io/msgvault/internal/beeper/wire"
 	"go.kenn.io/msgvault/internal/draftlint"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/textutil"
@@ -112,26 +113,26 @@ func (a *storeAPIAdapter) beeperDraftClient() (*beeper.Client, error) {
 
 // readBeeperDraft reads the chat's composer from Beeper and checks that the
 // chat belongs to the source's account.
-func readBeeperDraft(ctx context.Context, client *beeper.Client, source *store.Source, chatID string) (beeper.DraftState, error) {
+func readBeeperDraft(ctx context.Context, client *beeper.Client, source *store.Source, chatID string) (wire.DraftState, error) {
 	chat, err := client.GetChat(ctx, chatID)
 	if errors.Is(err, beeper.ErrNotFound) {
-		return beeper.DraftState{}, draftReplyError("chat_not_found", err)
+		return wire.DraftState{}, draftReplyError("chat_not_found", err)
 	}
 	if err != nil {
-		return beeper.DraftState{}, draftReplyError("provider_unavailable", err)
+		return wire.DraftState{}, draftReplyError("provider_unavailable", err)
 	}
 	if chat.ID != chatID || chat.AccountID != source.Identifier {
-		return beeper.DraftState{}, draftReplyError("provider_identity_mismatch", errors.New("beeper returned another chat"))
+		return wire.DraftState{}, draftReplyError("provider_identity_mismatch", errors.New("beeper returned another chat"))
 	}
 	state, err := chat.DraftState()
 	if err != nil {
-		return beeper.DraftState{}, draftReplyError("not_supported", err)
+		return wire.DraftState{}, draftReplyError("not_supported", err)
 	}
 	return state, nil
 }
 
 // beeperDraftMatches reports whether Beeper still shows the committed draft.
-func beeperDraftMatches(state beeper.DraftState, text *string) bool {
+func beeperDraftMatches(state wire.DraftState, text *string) bool {
 	if state.Other {
 		return false
 	}
@@ -355,7 +356,7 @@ func (a *storeAPIAdapter) runBeeperDraftLifecycle(ctx context.Context, intent dr
 // writeBeeperDraft sends a claimed write and commits what Beeper reports. A
 // write Beeper refused before anything changed drops the claim; any other
 // failure keeps it for the next command to settle.
-func (a *storeAPIAdapter) writeBeeperDraft(ctx context.Context, client *beeper.Client, source *store.Source, claimed store.BeeperDraft, state beeper.DraftState, intent draftLifecycleIntent, status string, emit func(api.CLIRunEvent) error) error {
+func (a *storeAPIAdapter) writeBeeperDraft(ctx context.Context, client *beeper.Client, source *store.Source, claimed store.BeeperDraft, state wire.DraftState, intent draftLifecycleIntent, status string, emit func(api.CLIRunEvent) error) error {
 	changed := false
 	fail := func(err error) error {
 		evidenceCtx, cancel := localDraftEvidenceContext(ctx)

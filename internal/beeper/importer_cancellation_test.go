@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
+	"go.kenn.io/msgvault/internal/beeper/wire"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -209,10 +210,10 @@ func TestEnsureConversationCancellationDuringMembership(t *testing.T) {
 			sourceID := newBeeperTestSource(t, st, "telegram")
 			imp := NewImporter(st, nil)
 			imp.res.accountID = "telegram"
-			oldID, err := imp.res.resolveUser(t.Context(), &User{ID: "@telegram_old:beeper.local"})
+			oldID, err := imp.res.resolveUser(t.Context(), &wire.User{ID: "@telegram_old:beeper.local"})
 			require.NoError(err)
-			newUsers := []User{{ID: "@telegram_new1:beeper.local"}, {ID: "@telegram_new2:beeper.local"}}
-			participants := make([]Participant, 0, len(newUsers))
+			newUsers := []wire.User{{ID: "@telegram_new1:beeper.local"}, {ID: "@telegram_new2:beeper.local"}}
+			participants := make([]wire.Participant, 0, len(newUsers))
 			var firstID int64
 			for i := range newUsers {
 				id, err := imp.res.resolveUser(t.Context(), &newUsers[i])
@@ -220,7 +221,7 @@ func TestEnsureConversationCancellationDuringMembership(t *testing.T) {
 				if i == 0 {
 					firstID = id
 				}
-				participants = append(participants, Participant{User: newUsers[i]})
+				participants = append(participants, wire.Participant{User: newUsers[i]})
 			}
 			convID, err := st.EnsureConversationWithType(sourceID, "!cancel:example.com", "group", "Members")
 			require.NoError(err)
@@ -228,9 +229,9 @@ func TestEnsureConversationCancellationDuringMembership(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			handler := installCancelOnLog(t, cancel, at, logMessage("sql tx begin"))
-			_, complete, _, err := imp.ensureConversation(ctx, 0, sourceID, &Chat{
+			_, complete, _, err := imp.ensureConversation(ctx, 0, sourceID, &wire.Chat{
 				ID: "!cancel:example.com", Type: "group", Title: "Members", Network: "Telegram",
-				Participants: ChatParticipants{Items: participants},
+				Participants: wire.ChatParticipants{Items: participants},
 			}, ImportOptions{AccountID: "telegram"}, &ImportSummary{})
 			require.ErrorIs(err, context.Canceled)
 			assert.False(complete)
@@ -259,10 +260,10 @@ func TestEnsureConversationCancellationDuringPartialRoster(t *testing.T) {
 	sourceID := newBeeperTestSource(t, st, "telegram")
 	syncID, err := st.StartSync(sourceID, sourceTypeBeeper)
 	require.NoError(err)
-	participants := make([]Participant, 0, 3)
+	participants := make([]wire.Participant, 0, 3)
 	for i := range 3 {
-		user := User{ID: fmt.Sprintf("@telegram_listed%d:beeper.local", i)}
-		participants = append(participants, Participant{User: user})
+		user := wire.User{ID: fmt.Sprintf("@telegram_listed%d:beeper.local", i)}
+		participants = append(participants, wire.Participant{User: user})
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -271,9 +272,9 @@ func TestEnsureConversationCancellationDuringPartialRoster(t *testing.T) {
 	// resolution commit first.
 	handler := installCancelOnLog(t, cancel, 9, logMessage("sql tx commit"))
 	sum := &ImportSummary{}
-	_, complete, _, err := imp.ensureConversation(ctx, syncID, sourceID, &Chat{
+	_, complete, _, err := imp.ensureConversation(ctx, syncID, sourceID, &wire.Chat{
 		ID: chatID, Type: "group", Title: "Partial", Network: "Telegram",
-		Participants: ChatParticipants{Items: participants, HasMore: true},
+		Participants: wire.ChatParticipants{Items: participants, HasMore: true},
 	}, ImportOptions{AccountID: "telegram"}, sum)
 	require.ErrorIs(err, context.Canceled)
 	require.True(handler.canceled, "the selected commit must cancel the import")
@@ -296,9 +297,9 @@ func TestEnsureConversationCancellationAtEntry(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	handler := installCancelOnLog(t, cancel, 0, logMessage(""))
-	_, complete, _, err := imp.ensureConversation(ctx, 0, sourceID, &Chat{
+	_, complete, _, err := imp.ensureConversation(ctx, 0, sourceID, &wire.Chat{
 		ID: "!cancel:example.com", Type: "group", Title: "Members",
-		Participants: ChatParticipants{HasMore: true},
+		Participants: wire.ChatParticipants{HasMore: true},
 	}, ImportOptions{AccountID: "telegram"}, &ImportSummary{})
 	require.ErrorIs(err, context.Canceled)
 	assert.False(complete)
@@ -326,7 +327,7 @@ func TestProcessMessageCancellation(t *testing.T) {
 				MessageType: "beeper", Snippet: sql.NullString{String: "original", Valid: true},
 			})
 			require.NoError(err)
-			message := &Message{ID: "message-1", Text: "changed", Type: "TEXT"}
+			message := &wire.Message{ID: "message-1", Text: "changed", Type: "TEXT"}
 			switch event {
 			case "deleted":
 				message.IsDeleted = true
@@ -576,7 +577,7 @@ func TestClearPendingMarkersRefreshesFlagsAfterCancel(t *testing.T) {
 	const assetURL = "mxc://example.com/photo"
 	require.NoError(st.ReplaceMessageBeeperAttachments(messageID, []store.AttachmentRef{{
 		Filename: "photo.jpg", MimeType: "image/jpeg", StoragePath: assetURL,
-		SourceAttachmentID: beeperAttachmentID(assetURL), State: attachmentpolicy.StatePending,
+		SourceAttachmentID: wire.AttachmentID(assetURL), State: attachmentpolicy.StatePending,
 	}}))
 	require.NoError(st.RecomputeMessageAttachmentStatsContext(t.Context(), messageID))
 	attachmentFlags := func() (bool, int) {

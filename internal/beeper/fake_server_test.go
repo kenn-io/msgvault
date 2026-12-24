@@ -15,6 +15,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/msgvault/internal/beeper/wire"
 )
 
 // fakeMsg is one message held by the fake Beeper server. Messages live in a
@@ -41,7 +43,7 @@ type fakeMsg struct {
 }
 
 type fakeChat struct {
-	Merge            *ChatMerge
+	Merge            *wire.ChatMerge
 	MergedIntoChatID string
 	DetailTruncated  bool
 	ID               string

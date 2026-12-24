@@ -12,6 +12,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/beeper/wire"
 	"go.kenn.io/msgvault/internal/docbankmedia"
 )
 
@@ -29,11 +30,11 @@ func TestVoiceTranscriptSearchReadsReadyEvidence(t *testing.T) {
 				if !assert.NoError(err) {
 					return
 				}
-				var message Message
+				var message wire.Message
 				if !assert.NoError(json.Unmarshal(raw, &message)) || !assert.Len(message.Attachments, 1) {
 					return
 				}
-				message.Attachments[0].Transcription = &Transcription{Transcription: "provider words"}
+				message.Attachments[0].Transcription = &wire.Transcription{Transcription: "provider words"}
 				raw, err = json.Marshal(message)
 				if assert.NoError(err) {
 					assert.NoError(world.st.UpsertMessageRawWithFormat(messageID, raw, "beeper_json"))
