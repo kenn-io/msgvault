@@ -254,18 +254,19 @@ func TestLogicalChatReductionKeepsParticipantlessNewestMessage(t *testing.T) {
 	requirements.NoError(err)
 
 	var anchorMessageID int64
-	var isFromMe bool
+	var hasSent, hasReceived bool
 	var attachmentCount int64
 	query := logicalActivitySQL(
 		testExpandedActivity(root, root),
 		"true",
 	) + `
-		SELECT anchor_message_id, is_from_me, attachment_count
+		SELECT anchor_message_id, has_sent, has_received, attachment_count
 		FROM logical_units`
 	requirements.NoError(db.QueryRowContext(t.Context(), query).
-		Scan(&anchorMessageID, &isFromMe, &attachmentCount))
+		Scan(&anchorMessageID, &hasSent, &hasReceived, &attachmentCount))
 	assertions.Equal(int64(101), anchorMessageID)
-	assertions.True(isFromMe)
+	assertions.True(hasSent)
+	assertions.True(hasReceived)
 	assertions.Equal(int64(3), attachmentCount)
 
 	var sentinelRows int64
@@ -453,6 +454,11 @@ func TestBuildIncrementalChatContributionsMatchFullReductionAcrossYears(t *testi
 			stagedRoot, stagedDB := writeRelationshipBaseFixture(t, false)
 			rewriteRelationshipFixtureIDs(t, stagedDB, stagedRoot, 200, 10)
 			setChatRelationshipFixture(t, stagedDB, stagedRoot, 200, tc.stagedYear)
+			_, err = stagedDB.ExecContext(t.Context(), `CREATE TEMP TABLE outgoing AS
+				SELECT * EXCLUDE (archive_only) REPLACE (true AS is_from_me, 1::BIGINT AS sender_id)
+				FROM read_parquet(?)`, parquetDatasetGlob(stagedRoot, "messages"))
+			require.NoError(t, err)
+			replaceRelationshipParquet(t, stagedDB, stagedRoot, "messages", "SELECT * FROM outgoing")
 			_, err = Build(t.Context(), db, BuildOptions{
 				Mode: ModeIncremental, CommittedRoot: committedRoot,
 				StagedBaseRoot: stagedRoot, OutputRoot: stagedRoot,

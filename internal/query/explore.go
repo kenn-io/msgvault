@@ -1020,6 +1020,7 @@ func exploreLogicalEntriesCTE(withParticipantLists bool) string {
 			AND COALESCE(source_message_id, '') <> '') AS deletable,
 		has_attachments,
 		is_from_me,
+		is_from_me AS has_sent, NOT is_from_me AS has_received,
         attachment_count::BIGINT AS attachment_count,
         attachment_size::BIGINT AS attachment_size,
         deleted_from_source
@@ -1049,6 +1050,7 @@ func exploreLogicalEntriesCTE(withParticipantLists bool) string {
 		false AS deletable,
 		bool_or(has_attachments) AS has_attachments,
 		arg_max(is_from_me, struct_pack(occurred_at := occurred_at, message_id := message_id)) AS is_from_me,
+		bool_or(is_from_me) AS has_sent, bool_or(NOT is_from_me) AS has_received,
         SUM(attachment_count)::BIGINT AS attachment_count,
         SUM(attachment_size)::BIGINT AS attachment_size,
         bool_or(deleted_from_source) AS deleted_from_source

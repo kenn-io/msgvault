@@ -54,7 +54,7 @@ func buildLegacyRelationshipsSQLForEquivalence(
         cn.canonical_id,
         le.entry_kind,
         le.occurred_at,
-        le.is_from_me,
+        le.has_sent, le.has_received,
         le.with_owner,
         EXISTS (SELECT 1 FROM author_links al
                 WHERE al.message_id = le.anchor_message_id
@@ -68,9 +68,9 @@ func buildLegacyRelationshipsSQLForEquivalence(
 ), aggregated AS (
     SELECT
         canonical_id,
-        SUM(CASE WHEN is_from_me AND entry_kind IN ('email','conversation','item') THEN decay ELSE 0 END) AS sent_decayed,
-        COUNT(CASE WHEN is_from_me AND entry_kind IN ('email','conversation','item') THEN 1 END) AS sent_count,
-        SUM(CASE WHEN NOT is_from_me
+        SUM(CASE WHEN has_sent AND entry_kind IN ('email','conversation','item') THEN decay ELSE 0 END) AS sent_decayed,
+        COUNT(CASE WHEN has_sent AND entry_kind IN ('email','conversation','item') THEN 1 END) AS sent_count,
+        SUM(CASE WHEN has_received
                   AND (entry_kind = 'conversation' OR (entry_kind IN ('email','item') AND is_author))
                  THEN decay ELSE 0 END) AS received_decayed,
         SUM(CASE WHEN entry_kind IN ('event','meeting') AND with_owner THEN decay ELSE 0 END) AS meetings_decayed,
@@ -286,6 +286,12 @@ func TestRelationshipIndexMatchesLegacyAcrossAdversarialSemantics(t *testing.T) 
 	})
 	builder.AddFrom(outgoingChatID, ownerID, "Owner")
 	builder.AddTo(outgoingChatID, contactAliasID, "Contact Chat")
+	replyID := builder.AddMessage(MessageOpt{
+		SourceID: sourceID, ConversationID: chatConversationID,
+		MessageType: "imessage", SentAt: chatAt.Add(time.Minute),
+	})
+	builder.AddFrom(replyID, contactAliasID, "Contact Chat")
+	builder.AddTo(replyID, ownerID, "Owner")
 
 	meetingID := builder.AddMessage(MessageOpt{
 		SourceID: sourceID, MessageType: "meeting_transcript",
@@ -350,12 +356,11 @@ func TestRelationshipIndexMatchesLegacyAcrossAdversarialSemantics(t *testing.T) 
 
 	chatFiltered := compareRelationshipIndexWithLegacy(t, engine, RelationshipsRequest{
 		Context: Context{MessageTypes: []string{"imessage"}},
-		Now:     now, Limit: 25, ShowAll: true,
+		Now:     now, Limit: 25,
 	})
 	requirementsForTest.Len(chatFiltered, 1)
-	assertionsForTest.Equal(int64(1), chatFiltered[0].Signals.SentCount,
-		"the higher message ID wins an equal-timestamp chat direction tie")
-	assertionsForTest.InDelta(float64(0), chatFiltered[0].Signals.ReceivedFromThem, 1e-12)
+	assertionsForTest.Equal(int64(1), chatFiltered[0].Signals.SentCount)
+	assertionsForTest.Positive(chatFiltered[0].Signals.ReceivedFromThem)
 	assertionsForTest.Equal(1, chatFiltered[0].Signals.Modalities)
 }
 
