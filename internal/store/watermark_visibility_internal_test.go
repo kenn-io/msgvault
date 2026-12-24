@@ -30,7 +30,7 @@ func TestSQLiteQuiescentProofsAreStoredInTheOrderTheyAreProved(t *testing.T) {
 
 	// The first prover holds the write lock for a while and comes back with the
 	// OLDER instant, because it read the clock before the second one did.
-	first, err := d.proveQuiescentInstant(
+	first, err := d.proveQuiescentInstant(false,
 		func() (time.Time, bool, time.Time, error) {
 			go func() {
 				defer close(secondDone)
@@ -40,7 +40,7 @@ func TestSQLiteQuiescentProofsAreStoredInTheOrderTheyAreProved(t *testing.T) {
 				// machine without exercising anything -- it passes even with
 				// the serialisation removed outright.
 				close(secondCalling)
-				_, _ = d.proveQuiescentInstant(
+				_, _ = d.proveQuiescentInstant(false,
 					func() (time.Time, bool, time.Time, error) {
 						return newer, true, newer, nil
 					})
@@ -63,7 +63,7 @@ func TestSQLiteQuiescentProofsAreStoredInTheOrderTheyAreProved(t *testing.T) {
 
 	// A probe that timed out proves nothing and falls back to the remembered
 	// instant, which must be the one proved last.
-	fallback, err := d.proveQuiescentInstant(
+	fallback, err := d.proveQuiescentInstant(false,
 		func() (time.Time, bool, time.Time, error) {
 			return time.Time{}, false, newer.Add(time.Second), nil
 		})
@@ -161,9 +161,7 @@ func TestPostgreSQLVisibilityFloor(t *testing.T) {
 	})
 }
 
-// Split the probe at the lock wait so the writer commits between the
-// version read and lock acquisition without relying on scheduler timing.
-func TestSQLiteStartBoundKeepsCommitsDuringLockWait(t *testing.T) {
+func TestSQLiteStartBoundWithBusyWriterOrProbe(t *testing.T) {
 	ctx := t.Context()
 	st, err := OpenForTest(ctx, filepath.Join(t.TempDir(), "feed.db"))
 	require.NoError(t, err)
@@ -181,11 +179,14 @@ func TestSQLiteStartBoundKeepsCommitsDuringLockWait(t *testing.T) {
 	}
 	d, ok := st.dialect.(*SQLiteDialect)
 	require.True(t, ok)
-	conn, err := st.DB().Conn(ctx)
+	startCtx := WithChangeFeedStart(ctx)
+	d.quiescentMu.Lock()
+	busy, err := d.ReadWatermarkBounds(startCtx, st.DB())
+	d.quiescentMu.Unlock()
 	require.NoError(t, err)
-	defer func() { _ = conn.Close() }()
+	assert.True(t, busy.CommitBound.IsZero())
+
 	prior := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
-	d.quiescentAt = prior
 	// The first batch shares the newest committed stamp.
 	_, err = st.DB().ExecContext(ctx, "UPDATE messages SET content_changed_at = '2019-01-01 00:00:00.000'")
 	require.NoError(t, err)
@@ -197,14 +198,16 @@ func TestSQLiteStartBoundKeepsCommitsDuringLockWait(t *testing.T) {
 	defer func() { _ = tx.Rollback() }()
 	_, err = tx.ExecContext(ctx, update, "2020-01-01 00:00:00.000", ids[1])
 	require.NoError(t, err)
-	version, err := sqliteDataVersion(ctx, conn)
+	cold, err := d.ReadWatermarkBounds(startCtx, st.DB())
 	require.NoError(t, err)
+	assert.True(t, cold.CommitBound.IsZero())
+	d.quiescentAt = prior
+	start, err := d.ReadWatermarkBounds(startCtx, st.DB())
+	require.NoError(t, err)
+	require.Equal(t, prior, start.CommitBound)
 	require.NoError(t, tx.Commit())
 	_, err = st.DB().ExecContext(ctx, update, "2020-01-01 00:00:01.000", ids[2])
 	require.NoError(t, err)
-	start, err := d.readStartBounds(ctx, conn, prior, version)
-	require.NoError(t, err)
-	require.Equal(t, prior, start.CommitBound)
 	page, err := st.ListChangedMessages(ctx, ChangedMessagesFrom(start.CommitBound), 10)
 	require.NoError(t, err)
 	var got []int64
@@ -213,8 +216,4 @@ func TestSQLiteStartBoundKeepsCommitsDuringLockWait(t *testing.T) {
 	}
 	assert.ElementsMatch(t, ids, got)
 	assert.True(t, page.CompleteThrough.After(start.CommitBound))
-
-	cold, err := d.readStartBounds(ctx, conn, time.Time{}, version)
-	require.NoError(t, err)
-	assert.True(t, cold.CommitBound.IsZero())
 }

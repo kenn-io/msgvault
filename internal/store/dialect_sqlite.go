@@ -155,54 +155,14 @@ func (d *SQLiteDialect) ReadWatermarkBounds(
 	}
 	defer func() { _ = conn.Close() }()
 
-	if ctx.Value(changeFeedStartKey{}) != true {
-		return d.readPollBounds(ctx, conn)
+	start := ctx.Value(changeFeedStartKey{}) == true
+	timeout := sqliteQuiescentProbeTimeout
+	if start {
+		// Waiting for a writer would put its changes behind the new cursor.
+		timeout = 0
 	}
-
-	// Capture the proof first: another poll could advance it after a writer
-	// commits. Compare data_version on this same connection across the probe.
-	// Don't wait behind a probe that might itself be waiting for the writer.
-	// If it holds the mutex, we have no earlier proof to fall back on.
-	var prior time.Time
-	if d.quiescentMu.TryLock() {
-		prior = d.quiescentAt
-		d.quiescentMu.Unlock()
-	}
-	version, err := sqliteDataVersion(ctx, conn)
-	if err != nil {
-		return WatermarkBounds{}, err
-	}
-	return d.readStartBounds(ctx, conn, prior, version)
-}
-
-func sqliteDataVersion(ctx context.Context, conn *sql.Conn) (int64, error) {
-	var version int64
-	if err := conn.QueryRowContext(ctx, "PRAGMA data_version").Scan(&version); err != nil {
-		return 0, fmt.Errorf("read change-feed database version: %w", err)
-	}
-	return version, nil
-}
-
-func (d *SQLiteDialect) readStartBounds(ctx context.Context, conn *sql.Conn, prior time.Time, version int64) (WatermarkBounds, error) {
-	bounds, err := d.readPollBounds(ctx, conn)
-	if err != nil {
-		return WatermarkBounds{}, err
-	}
-	after, err := sqliteDataVersion(ctx, conn)
-	if err != nil {
-		return WatermarkBounds{}, err
-	}
-	// A new proof can cover commits made during the wait. Keep it for
-	// later polls, but start this consumer at the earlier proof, if any.
-	if after != version && prior.Before(bounds.CommitBound) {
-		bounds.CommitBound = prior
-	}
-	return bounds, nil
-}
-
-func (d *SQLiteDialect) readPollBounds(ctx context.Context, conn *sql.Conn) (WatermarkBounds, error) {
-	return d.proveQuiescentInstant(func() (time.Time, bool, time.Time, error) {
-		quiescent, proved, err := d.probeQuiescentInstant(ctx, conn)
+	return d.proveQuiescentInstant(start, func() (time.Time, bool, time.Time, error) {
+		quiescent, proved, err := d.probeQuiescentInstant(ctx, conn, timeout)
 		if err != nil {
 			return time.Time{}, false, time.Time{}, err
 		}
@@ -238,9 +198,17 @@ func (d *SQLiteDialect) readPollBounds(ctx context.Context, conn *sql.Conn) (Wat
 // have waited on the database instead — and waiting here does not hold a
 // database lock while it does.
 func (d *SQLiteDialect) proveQuiescentInstant(
-	probe func() (quiescent time.Time, proved bool, now time.Time, err error),
+	start bool, probe func() (quiescent time.Time, proved bool, now time.Time, err error),
 ) (WatermarkBounds, error) {
-	d.quiescentMu.Lock()
+	if start {
+		// A concurrent poll may itself be waiting for a writer. Without
+		// access to the previous proof the caller must retry.
+		if !d.quiescentMu.TryLock() {
+			return WatermarkBounds{}, nil
+		}
+	} else {
+		d.quiescentMu.Lock()
+	}
 	defer d.quiescentMu.Unlock()
 
 	quiescent, proved, now, err := probe()
@@ -271,9 +239,9 @@ func (d *SQLiteDialect) proveQuiescentInstant(
 // longer than the probe was willing to wait — not an error, just no new
 // evidence.
 func (d *SQLiteDialect) probeQuiescentInstant(
-	ctx context.Context, conn *sql.Conn,
+	ctx context.Context, conn *sql.Conn, timeout time.Duration,
 ) (time.Time, bool, error) {
-	restore, err := d.narrowBusyTimeout(ctx, conn, sqliteQuiescentProbeTimeout, "change-feed watermark probe")
+	restore, err := d.narrowBusyTimeout(ctx, conn, timeout, "change-feed watermark probe")
 	if err != nil {
 		return time.Time{}, false, err
 	}

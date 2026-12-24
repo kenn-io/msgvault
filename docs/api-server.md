@@ -233,9 +233,9 @@ limits, notification behavior, and reconciliation instructions.
 The API publishes its generated OpenAPI contract at `/openapi.json`.
 `msgvault openapi` prints the checked-in contract without starting a daemon or
 opening an archive. OpenAPI `info.version` is the **API schema version**;
-it is separate from the binary release version. The current schema is **5.138.0**.
+it is separate from the binary release version. The current schema is **5.139.0**.
 
-Schema 5.138.0 adds `start=now` to the [message change feed](#get-apiv1messageschanges).
+Schema 5.139.0 adds `start=now` to the [message change feed](#get-apiv1messageschanges).
 
 Schema 5.138.0 returns `carddav_resource_ambiguous` with HTTP 409 when a person has more than one card in the address book you publish to.
 
@@ -1664,7 +1664,7 @@ page.
 
 To follow new changes without walking the archive, start with
 `GET /api/v1/messages/changes?start=now` (unreleased `main`). First check that
-authenticated `GET /api/v1/health` reports `api_schema_version` 5.138.0 or a
+authenticated `GET /api/v1/health` reports `api_schema_version` 5.139.0 or a
 later 5.x version.
 Older daemons ignore `start` and return archive history. MCP `list_changes`
 detects that response and returns `operation_not_supported`.
@@ -1676,9 +1676,8 @@ a safe commit bound. It never skips a change that commits after the server
 takes this position. If a SQLite writer keeps the server from getting the write lock,
 the server starts at the last position it could verify. That position can be as old
 as the last time anyone read the feed, so your first poll can repeat earlier changes.
-If a write commits while SQLite waits for the lock, the server also uses the
-previous position so your next poll includes those changes. Without a previous
-position, the server returns 503 and asks you to retry.
+SQLite doesn’t wait for the write lock on `start=now`. If a writer holds it and there’s no previous
+position or another request is checking the bound, the server returns 503 and asks you to retry.
 Changes stamped at `complete_through` arrive once the feed's commit bound moves
 past that instant.
 The usual grant, filter, and [restore rules](#delivery-contract) apply.

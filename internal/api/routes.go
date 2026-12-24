@@ -1353,7 +1353,7 @@ func semanticMessageFilterParams() []*huma.Param {
 // outside this server is allowed to depend on its contents.
 func changesParams() []*huma.Param {
 	start := queryStringParam("start",
-		"Initial position without a cursor. Use now on API 5.138.0 or later for an empty page and cursor at the safe commit bound. Returns 503 with Retry-After if no bound exists yet", false)
+		"Initial position without a cursor. Use now on API 5.139.0 or later for an empty page and cursor at the safe commit bound. Returns 503 with Retry-After if no bound exists yet", false)
 	start.Schema.Enum = []any{"beginning", "now"}
 	start.Schema.Default = "beginning"
 	return []*huma.Param{
