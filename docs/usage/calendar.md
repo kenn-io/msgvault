@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-16"
+last_edited: "2026-12-24"
 title: Calendars
 description: Archive Google Calendar, Microsoft 365, and CalDAV calendar events alongside your email, with full-text and semantic search over meetings, organizers, and attendees.
 ---
@@ -428,10 +428,19 @@ You can search calendar events like any other message. Pass
 ```bash
 # Keyword search across event summaries, locations, descriptions, and attendees
 msgvault search "standup" --message-type calendar_event
-
-# Everything on a calendar within a date range
-msgvault search "after:2024-01-01 before:2024-04-01" --message-type calendar_event
 ```
+
+To see everything that takes place in a date range, list the events instead:
+
+```bash
+msgvault calendar events --from 2027-03-01 --to 2027-04-01
+```
+
+`after:` and `before:` in a search match only the date an event starts, and a
+repeating event only by its first date. A search for March misses a weekly class
+that began in January, and a search for March 3 misses a trip from March 2 to
+March 5. `calendar events` lists both. See
+[List archived events](#list-archived-events).
 
 When [vector search](/docs/usage/vector-search/) is enabled, synced events
 become eligible for embedding and show up in semantic searches with
