@@ -707,13 +707,27 @@ ignored.
 
 ## API schema version maintenance
 
-When the HTTP API contract changes, bump `APISchemaVersion` in `internal/api/openapi.go`.
-Handler changes absent from the generated documents also need a bump.
-Add the marker path the test prints under `internal/api/testdata/api-version-contracts/`, with a
-one-line summary. Replace `<summary-sha256>` with `printf '%s' 'Your summary' | sha256sum | cut -d ' ' -f 1`.
+Leave `APISchemaVersion` in `internal/api/openapi.go` alone for an additive change: a new route,
+optional parameter, or response field, or a behavior change that leaves the schema as it was.
+A newer CLI can then connect to an older remote server that reports the same version but lacks
+the addition, so a new command fails there and a new parameter is ignored.
+
+Bump the version only when:
+
+- **The change breaks existing clients: take the next major.** Examples are a removed or renamed
+  route or field, a new required input, or a changed type. Only a major bump makes an older CLI
+  refuse the newer server. CI does not detect a breaking change that lacks a bump.
+- **A client must require the new behavior: take the next minor.** The CLI then refuses servers
+  that report an older version.
+
+With each bump, add the marker path the test prints under `internal/api/testdata/api-version-contracts/`,
+with a one-line summary. Replace `<summary-sha256>` with `printf '%s' 'Your summary' | sha256sum | cut -d ' ' -f 1`.
 The suffix identifies the marker; the test does not check it against the summary.
-Keep every base marker. Replace a branch-only marker after changing its contract; if the version
-is used on the base, take the next minor and move feature minimums introduced by your change.
+A marker records the API at the time of the bump, so leave it alone when the API later changes under
+the same version. Keep every base marker. If another change has taken your version on the base, take
+the next one of the same kind, even if the test suggests the next minor, and move feature minimums
+introduced by your change.
+
 The contract test skips locally when the base is unavailable and fails in CI.
 If the main branch is on `upstream`, fetch it and set the base before testing:
 
