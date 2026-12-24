@@ -328,14 +328,20 @@ type operatorFn func(q *Query, value string, now time.Time) error
 
 const conversationIDMatchNone = "__none__"
 
-func cleanAddress(value string) string {
+func cleanAddress(op, value string) (string, error) {
 	value = strings.TrimSpace(strings.TrimRight(strings.TrimSpace(value), ",;"))
-	if start := strings.LastIndexByte(value, '<'); start >= 0 && strings.HasSuffix(value, ">") {
+	if value == "" {
+		return "", operatorValueError(op, value, "expected a non-empty address filter")
+	}
+	if strings.Count(value, "@") > 1 || strings.Count(value, "<") > 1 {
+		return "", operatorValueError(op, value, "repeat "+op+": for each address")
+	}
+	if start := strings.IndexByte(value, '<'); start >= 0 && strings.HasSuffix(value, ">") {
 		if address, err := ParseAccountAddress(value[start+1 : len(value)-1]); err == nil {
-			return address
+			return address, nil
 		}
 	}
-	return value
+	return value, nil
 }
 
 func normalizeAddr(v string) string { return strings.ToLower(v) }
@@ -661,9 +667,10 @@ func parseConjunction(tokens []string, now time.Time) *Query {
 			// Reject the query instead of silently widening its match set.
 			switch op {
 			case "from", "to", "cc", "bcc":
-				value = cleanAddress(value)
-				if strings.TrimSpace(value) == "" {
-					q.parseErrs = append(q.parseErrs, operatorValueError(op, value, "expected a non-empty address filter"))
+				var err error
+				value, err = cleanAddress(op, value)
+				if err != nil {
+					q.parseErrs = append(q.parseErrs, err)
 					continue
 				}
 			}
@@ -697,9 +704,10 @@ func parseNegatedToken(q *Query, body string, now time.Time) {
 		}
 		switch op {
 		case "from", "to", "cc", "bcc":
-			value = cleanAddress(value)
-			if strings.TrimSpace(value) == "" {
-				q.parseErrs = append(q.parseErrs, operatorValueError(op, value, "expected a non-empty address filter"))
+			var err error
+			value, err = cleanAddress("-"+op, value)
+			if err != nil {
+				q.parseErrs = append(q.parseErrs, err)
 				return
 			}
 		case "conversation_id":
@@ -796,7 +804,7 @@ func LiteralORWarnings(query string) []string {
 	if found {
 		warnings = append(warnings, `OR was matched as a literal word; use " | " between alternatives.`)
 	}
-	for _, token := range tokens {
+	for i, token := range tokens {
 		var warning string
 		switch token {
 		case "AND":
@@ -811,7 +819,7 @@ func LiteralORWarnings(query string) []string {
 			if !strings.HasPrefix(value, "(") && !strings.HasPrefix(value, "{") {
 				continue
 			}
-			if !strings.ContainsFunc(value, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }) {
+			if !groupHasWords(value, tokens[i+1:]) {
 				continue
 			}
 			switch value[0] {
@@ -826,6 +834,27 @@ func LiteralORWarnings(query string) []string {
 		}
 	}
 	return warnings
+}
+
+func groupHasWords(value string, rest []string) bool {
+	closeChar := ')'
+	if value[0] == '{' {
+		closeChar = '}'
+	}
+	for {
+		for _, r := range value {
+			if r == closeChar {
+				return false
+			}
+			if unicode.IsLetter(r) || unicode.IsDigit(r) {
+				return true
+			}
+		}
+		if len(rest) == 0 {
+			return false
+		}
+		value, rest = rest[0], rest[1:]
+	}
 }
 
 // splitOperatorToken recognizes Gmail-style operator:value tokens and the
@@ -886,10 +915,6 @@ func IsStandalonePipe(query string, i int) bool {
 }
 
 func singleQuoteEnd(s string, closeQuote rune) int {
-	first, _ := utf8.DecodeRuneInString(s)
-	if unicode.IsDigit(first) {
-		return -1
-	}
 	escaped := false
 	for i, r := range s {
 		if !escaped && r == closeQuote {

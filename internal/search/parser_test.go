@@ -1119,9 +1119,14 @@ func TestLiteralQuoteRoundTrip(t *testing.T) {
 }
 
 func TestSingleQuoteBoundaries(t *testing.T) {
+	for _, input := range []string{"subject:'2026 | budget'", "subject:‘2026 | budget’"} {
+		q := ParseOR(input)
+		assert.Empty(t, q.Alternatives)
+		assert.Equal(t, []string{"2026 | budget"}, q.SubjectTerms)
+	}
 	assert.Equal(t, []string{"annual plan"}, Parse("'26 subject:'annual plan'").SubjectTerms)
 	assert.Equal(t, []string{"annual plan"}, Parse("'tis subject:'annual plan'").SubjectTerms)
-	assert.Equal(t, []string{"the", "'26", "plan", "for", "the", "boys'", "trip"}, Parse("the '26 plan for the boys' trip").TextTerms)
+	assert.Equal(t, []string{"the", "26 plan for the boys", "trip"}, Parse("the '26 plan for the boys' trip").TextTerms)
 	assert.Equal(t, []string{"o’neil smith"}, Parse("-from:‘O’Neil Smith’").Exclude.FromAddrs)
 	assert.Equal(t, []string{"the", "'26", "plan"}, Parse("the '26 plan").TextTerms)
 	assert.Equal(t, []string{"rock", "n", "roll"}, Parse("rock 'n' roll").TextTerms)
@@ -1137,6 +1142,8 @@ func TestSlashDateReadings(t *testing.T) {
 }
 
 func TestPastedAddresses(t *testing.T) {
+	require.ErrorContains(t, Parse(`-from:"Alice <alice@example.com>, Bob <bob@example.com>"`).Err(), "repeat -from:")
+	require.ErrorContains(t, Parse(`to:"alice@example.com; bob@example.com"`).Err(), "repeat to:")
 	q := Parse(`from:"Example, Alice <Alice@example.com>", to:<alice@example.com> cc:alice@example.com, -bcc:"alice@example.com";`)
 	assert.Empty(t, q.TextTerms)
 	for _, a := range [][]string{q.FromAddrs, q.ToAddrs, q.CcAddrs, q.Exclude.BccAddrs} {
@@ -1148,6 +1155,8 @@ func TestPastedAddresses(t *testing.T) {
 }
 
 func TestLiteralSyntaxWarnings(t *testing.T) {
+	assert.Equal(t, LiteralORWarnings("subject:(annual plan) {annual plan}"), LiteralORWarnings("subject:( annual plan ) { annual plan }"))
+	assert.Empty(t, LiteralORWarnings("( ) { } annual"))
 	assert.Empty(t, LiteralORWarnings(`"subject:(budget)" -"from:{alice}" :( (: () {…} (`))
 	assert.Len(t, LiteralORWarnings("annual NOT plan AND AND subject:(annual plan) {{annual noodles}}"), 4)
 	assert.Empty(t, LiteralORWarnings(`"NOT" 'AND' subject:"(annual)" “{plan}”`))
