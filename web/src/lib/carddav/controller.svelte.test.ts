@@ -134,6 +134,24 @@ describe('CardDAVController', () => {
     controller.destroy();
   });
 
+  it('names the rejected person when a one-connection sync fails', async () => {
+    const message = 'CardDAV publication failed for "Synthetic Person" (person 1).';
+    const fetchFn = vi.fn<typeof fetch>(async (input) => {
+      const path = new URL(requestOf(input).url).pathname;
+      if (path.endsWith('/status')) return Response.json(idleStatus);
+      if (path.endsWith('/books')) return Response.json({ books: [] });
+      if (path.endsWith('/runs')) return Response.json({ runs: [] });
+      return Response.json({ error: 'carddav_publication_failed', message }, { status: 502 });
+    });
+    const controller = new CardDAVController(createAPIClient(fetchFn));
+    await controller.load();
+
+    await controller.sync('work');
+
+    expect(controller.syncError).toBe(message);
+    controller.destroy();
+  });
+
   it('restores sync after an idle Connections summary replaces a failed status read', async () => {
     const fetchFn = vi.fn<typeof fetch>(async (input) => {
       const request = requestOf(input);

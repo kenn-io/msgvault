@@ -340,7 +340,7 @@ func TestPublishPolicyRejectedCardDoesNotBlockImport(t *testing.T) {
 	remote.writeErr = &StatusError{StatusCode: http.StatusBadRequest}
 	_, err := svc.Sync(ctx, SyncOptions{})
 	require.ErrorIs(t, err, remote.writeErr)
-	assert.ErrorContains(t, err, "Alice")
+	require.ErrorContains(t, err, "Alice")
 	runs, err := svc.store.ListCardDAVSyncRunsContext(ctx, 1, nil, store.AllCardDAVAccounts)
 	require.NoError(t, err)
 	require.Len(t, runs, 1)
@@ -354,6 +354,19 @@ func TestPublishPolicyRejectedCardDoesNotBlockImport(t *testing.T) {
 	assert.Equal(t, "publication_failed", code)
 	assert.Contains(t, message, "Alice")
 	assert.Equal(t, 1, result.Created)
+}
+
+func TestSyncFailureNamesTheRejectedPerson(t *testing.T) {
+	svc, _, _ := newPolicyService(t)
+	local := policyPerson(t, svc.store, "Local Failure")
+	rejected := policyPerson(t, svc.store, "Rejected Card")
+	code, message := SyncFailure(errors.Join(
+		svc.publicationFailure(t.Context(), local.ID, errors.New("database is locked")),
+		svc.publicationFailure(t.Context(), rejected.ID, &StatusError{StatusCode: http.StatusBadRequest}),
+	))
+	assert.Equal(t, "publication_failed", code)
+	assert.Contains(t, message, "Rejected Card")
+	assert.NotContains(t, message, "Local Failure")
 }
 
 func TestPublishPolicyRetryHoldsConflictInAnotherBook(t *testing.T) {

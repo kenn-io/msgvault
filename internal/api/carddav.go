@@ -1877,6 +1877,12 @@ func (s *Server) handleCardDAVSync(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
+		// A sync of one connection has no per-connection outcome, so the
+		// error itself names the rejected person.
+		if code, message := carddav.SyncFailure(err); code == "publication_failed" {
+			writeError(w, http.StatusBadGateway, "carddav_publication_failed", message)
+			return
+		}
 		s.writeCardDAVOperationError(w, err, "CardDAV synchronization failed")
 		return
 	}

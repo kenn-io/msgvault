@@ -134,9 +134,29 @@ func (s *Service) scopedConflicts(ctx context.Context) ([]store.CardDAVConflict,
 func SyncFailure(err error) (string, string) {
 	code, message := cardDAVSyncPublicFailure(err)
 	if code == "upstream_failed" {
-		if failure, ok := errors.AsType[*publicationFailure](err); ok {
+		if failure := rejectedPublication(err); failure != nil {
 			return "publication_failed", failure.Error()
 		}
 	}
 	return code, message
+}
+
+// rejectedPublication finds the person whose card the server refused. Another
+// person's local failure can be joined ahead of it.
+func rejectedPublication(err error) *publicationError {
+	switch wrapped := err.(type) { //nolint:errorlint // walks every branch of a joined error
+	case *publicationError:
+		if _, ok := errors.AsType[*StatusError](wrapped.cause); ok {
+			return wrapped
+		}
+	case interface{ Unwrap() []error }:
+		for _, child := range wrapped.Unwrap() {
+			if failure := rejectedPublication(child); failure != nil {
+				return failure
+			}
+		}
+	case interface{ Unwrap() error }:
+		return rejectedPublication(wrapped.Unwrap())
+	}
+	return nil
 }

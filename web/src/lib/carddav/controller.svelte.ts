@@ -299,6 +299,9 @@ export class CardDAVController {
         }
       } else if (isCardDAVPausedForUpgrade(response.status, error?.error)) {
         this.syncError = CARDDAV_PAUSED_FOR_UPGRADE_MESSAGE;
+      } else if (error?.error === 'carddav_publication_failed' && error.message) {
+        reconcile = true;
+        this.syncError = error.message;
       } else if (response.status === 409 || response.status >= 500) {
         reconcile = true;
         this.syncError = 'Unable to complete CardDAV sync. Current state was refreshed.';

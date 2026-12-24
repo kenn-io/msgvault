@@ -134,23 +134,23 @@ func (s *Service) publishByPolicy(ctx context.Context, book store.CardDAVAddress
 	return errors.Join(failures...)
 }
 
-type publicationFailure struct {
+type publicationError struct {
 	person string
 	cause  error
 }
 
-func (e *publicationFailure) Error() string {
+func (e *publicationError) Error() string {
 	return fmt.Sprintf("CardDAV publication failed for %s.", e.person)
 }
 
-func (e *publicationFailure) Unwrap() error { return e.cause }
+func (e *publicationError) Unwrap() error { return e.cause }
 
 func (s *Service) publicationFailure(ctx context.Context, id int64, err error) error {
 	label := fmt.Sprintf("person %d", id)
 	if person, lookupErr := s.store.GetPersonContext(ctx, id); lookupErr == nil && person.DisplayName != nil {
 		label = fmt.Sprintf("%q (person %d)", *person.DisplayName, id)
 	}
-	return &publicationFailure{person: label, cause: err}
+	return &publicationError{person: label, cause: err}
 }
 
 func publicationNeedsReview(err error) bool {
