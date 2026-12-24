@@ -63,6 +63,11 @@ type MessageStore interface {
 	SearchMessageIDsQueryContext(
 		ctx context.Context, q *search.Query, limit int,
 	) ([]int64, int64, error)
+	// SearchMessageIDsFTSContext fails instead of falling back to a partial
+	// search when the full-text index is unavailable.
+	SearchMessageIDsFTSContext(
+		ctx context.Context, q *search.Query, limit int,
+	) ([]int64, int64, error)
 }
 
 // MessageIdentityStore is the optional source-identity extension used by

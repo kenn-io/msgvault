@@ -48,7 +48,7 @@ func Discover(path string) (Layout, error) {
 	}
 	files := make([]string, 0, len(entries))
 	for _, entry := range entries {
-		if entry.IsDir() || !strings.EqualFold(filepath.Ext(entry.Name()), ".csv") {
+		if entry.IsDir() || strings.HasPrefix(entry.Name(), "._") || !strings.EqualFold(filepath.Ext(entry.Name()), ".csv") {
 			continue
 		}
 		files = append(files, filepath.Join(csvDir, entry.Name()))

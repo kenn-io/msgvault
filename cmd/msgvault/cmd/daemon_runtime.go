@@ -486,7 +486,7 @@ func probeDaemonRuntimeIdentity(ctx context.Context, rec daemon.RuntimeRecord) (
 	}
 	proofCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
 	defer cancel()
-	client, err := localDaemonAPIClient(url, "", "")
+	client, err := localDaemonAPIClient(localDaemonHTTPClient, url, "", "")
 	if err != nil {
 		return daemonIdentityUnverified, fmt.Errorf("create daemon identity client: %w", err)
 	}
@@ -781,11 +781,13 @@ func shouldUpgradeIncompatibleDaemonRuntimeWithPolicy(rt *DaemonRuntime, current
 	return shouldUpgradeDaemonRuntimeWithPolicy(rt, currentVersion, policy)
 }
 
-// localDaemonAPIClient creates a client for one local daemon. runtimeToken is the
-// private token from its runtime record, or empty if it is not needed.
-func localDaemonAPIClient(baseURL, apiKey, runtimeToken string) (*apiclient.Client, error) {
+// localDaemonAPIClient returns a client for the daemon at baseURL. Requests with a
+// key or a token need an httpClient from provedDaemonHTTPClient. runtimeToken is
+// the private token from the runtime record of the daemon, or empty if it is not
+// needed.
+func localDaemonAPIClient(httpClient *http.Client, baseURL, apiKey, runtimeToken string) (*apiclient.Client, error) {
 	client, err := daemonclient.New(daemonclient.Config{
-		URL: baseURL, APIKey: apiKey, LocalDaemonToken: runtimeToken, AllowInsecure: true, HTTPClient: localDaemonHTTPClient,
+		URL: baseURL, APIKey: apiKey, LocalDaemonToken: runtimeToken, AllowInsecure: true, HTTPClient: httpClient,
 	})
 	if err != nil {
 		return nil, err

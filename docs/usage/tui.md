@@ -90,7 +90,7 @@ Email has eight aggregate views. Press `g` or `Tab` to cycle through them:
 
 ### Time view
 
-Press `t` from any view to jump straight to the Time view, which groups messages by time period. Once you are in Time view, pressing `t` again cycles through monthly, daily, and yearly granularity:
+Press `t` to group messages by time period. If a year, month, or day already filters the list, `t` does nothing. Once you are in Time view, pressing `t` again cycles through monthly, daily, and yearly granularity:
 
 <div style="display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 0.5rem;">
   <figure style="margin: 0; text-align: center;" data-lightbox>
@@ -171,7 +171,7 @@ Press `Enter` on any row to drill into it. For example, selecting a sender lists
 <figure class="screenshot" data-lightbox>
   <img src="/docs/assets/generated/tui-drilldown.svg" alt="msgvault TUI drill-down showing messages from a specific sender" loading="lazy">
 </figure>
-From a drill-down message list, press `g` to group those filtered messages by another dimension, much like an interactive pivot table. When you drill in from Senders or Recipients, that first grouping skips the matching name view; drilling into a sender opens Recipients rather than Sender Names. After that, each `g` press cycles through every view except the one you drilled into. For example, if you drill into a sender and press `g`, the TUI opens Recipients, and each further `g` press cycles through Recipient Names, Domains, Labels, Lists, Time, and Sender Names.
+From a drill-down message list, press `g` to group those filtered messages by another dimension, much like an interactive pivot table. When you drill in from Senders or Recipients, that first grouping skips the matching name view; drilling into a sender opens Recipients rather than Sender Names. After that, each `g` press cycles through the views you haven't used yet. For example, if you drill into a sender and press `g`, the TUI opens Recipients, and each further `g` press cycles through Recipient Names, Domains, Labels, Lists, Time, and Sender Names. If you then open a label, `g` skips both Senders and Labels.
 
 <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem;">
   <figure style="margin: 0; text-align: center;" data-lightbox>

@@ -242,6 +242,7 @@ func newLocalDaemonClient(ctx context.Context, cfg *config.Config, rt *DaemonRun
 		APIKey:           cfg.Server.AuthenticationKey(),
 		LocalDaemonToken: rt.Record.Metadata[runtimeShutdownToken],
 		AllowInsecure:    true,
+		HTTPClient:       provedDaemonHTTPClient(currentDaemonRecords(cfg.Data.DataDir, rt.Record)),
 	})
 	if err != nil {
 		return nil, err
@@ -1058,7 +1059,7 @@ func probeLocalDaemonAuth(ctx context.Context, rt *DaemonRuntime, c *config.Conf
 	probeCtx, cancel := context.WithTimeout(ctx, localDaemonAuthProbeTimeout)
 	defer cancel()
 
-	client, err := localDaemonAPIClient(url, c.Server.AuthenticationKey(), rt.Record.Metadata[runtimeShutdownToken])
+	client, err := localDaemonAPIClient(provedDaemonHTTPClient(onlyDaemonRecord(rt.Record)), url, c.Server.AuthenticationKey(), rt.Record.Metadata[runtimeShutdownToken])
 	if err != nil {
 		return fmt.Errorf("create local daemon auth probe: %w", err)
 	}
