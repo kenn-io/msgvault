@@ -35,12 +35,19 @@ func TestCompletePersonProfilesReturnsOnlyCurrentCuratedPrimitives(t *testing.T)
 		{AddressKind: store.ContactAddressEmail, OriginalValue: "Alice@Example.test", Envelope: completionEnvelope()},
 		{AddressKind: store.ContactAddressPhone, OriginalValue: "+1 (202) 555-0147", Envelope: completionEnvelope()},
 		{AddressKind: store.ContactAddressUsername, ServiceSlug: new("telegram"), OriginalValue: "@alice", Envelope: completionEnvelope()},
+		{AddressKind: store.ContactAddressUsername, ServiceSlug: new("telegram"), OriginalValue: "@jose", Envelope: completionEnvelope()},
+		{AddressKind: store.ContactAddressUsername, ServiceSlug: new("telegram"), OriginalValue: "@josé", Envelope: completionEnvelope()},
 		{AddressKind: store.ContactAddressIMPP, OriginalValue: "xmpp:alice@example.test", Envelope: completionEnvelope()},
 		{AddressKind: store.ContactAddressURL, OriginalValue: "https://example.test/alice", Envelope: completionEnvelope()},
 	} {
 		_, err = st.AddPersonContactPointContext(ctx, person.ID, input)
 		require.NoError(err)
 	}
+
+	usernames, err := st.CompletePersonProfilesContext(ctx, store.PersonCompletionQuery{Query: "jos", Limit: 8})
+	require.NoError(err)
+	require.Len(usernames, 2)
+	assert.ElementsMatch(t, []string{"jose", "josé"}, []string{usernames[0].MatchValue, usernames[1].MatchValue})
 
 	currentOrg, err := st.CreateOrganizationContext(ctx, store.OrganizationInput{
 		Name: "Example Industries", Kind: store.OrganizationKindCompany,
@@ -67,7 +74,7 @@ func TestCompletePersonProfilesReturnsOnlyCurrentCuratedPrimitives(t *testing.T)
 		query string
 		want  []store.PersonCompletion
 	}{
-		{"álly", []store.PersonCompletion{{ParticipantID: participantID, DisplayLabel: "Alice Profile", Kind: "name", Value: "Allý", MatchValue: "ally", Source: "nickname"}}},
+		{"álly", []store.PersonCompletion{{ParticipantID: participantID, DisplayLabel: "Alice Profile", Kind: "name", Value: "Allý", MatchValue: "allý", Source: "nickname"}}},
 		{"arisu", []store.PersonCompletion{{ParticipantID: participantID, DisplayLabel: "Alice Profile", Kind: "name", Value: "Arisu", MatchValue: "arisu", Source: "phonetic"}}},
 		{"%", []store.PersonCompletion{{ParticipantID: participantID, DisplayLabel: "Alice Profile", Kind: "name", Value: "Percent% Name", MatchValue: "percent% name", Source: "nickname"}}},
 		{"_", []store.PersonCompletion{{ParticipantID: participantID, DisplayLabel: "Alice Profile", Kind: "name", Value: "Under_score", MatchValue: "under_score", Source: "nickname"}}},

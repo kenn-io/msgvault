@@ -103,7 +103,7 @@ func (s *Store) CompletePersonProfilesContext(
 			  AND TRIM(e.role) != ''
 			  AND o.merged_into_id IS NULL AND o.retired_at IS NULL
 		), primitives AS (
-			SELECT participant_id, profile_label, kind, value, `+s.dialect.FoldExpression("match_value")+` AS match_value, source
+			SELECT raw_primitives.*, `+s.dialect.FoldExpression("match_value")+` AS folded
 			FROM raw_primitives
 		), params AS (
 			SELECT `+s.dialect.FoldExpression("?")+` AS query_text, `+s.dialect.FoldExpression("?")+` AS query_text_like,
@@ -120,11 +120,11 @@ func (s *Store) CompletePersonProfilesContext(
 			                    WHEN REPLACE(match_value, '+', '') LIKE query_digits || '%' THEN 1
 			                    ELSE 2 END
 			           WHEN kind = 'username' THEN
-			               CASE WHEN match_value = query_username THEN 0
-			                    WHEN match_value LIKE query_username_like || '%' ESCAPE '\' THEN 1
+			               CASE WHEN folded = query_username THEN 0
+			                    WHEN folded LIKE query_username_like || '%' ESCAPE '\' THEN 1
 			                    ELSE 2 END
-			           ELSE CASE WHEN match_value = query_text THEN 0
-			                     WHEN match_value LIKE query_text_like || '%' ESCAPE '\' THEN 1
+			           ELSE CASE WHEN folded = query_text THEN 0
+			                     WHEN folded LIKE query_text_like || '%' ESCAPE '\' THEN 1
 			                     ELSE 2 END
 			       END AS match_rank,
 			       CASE kind WHEN 'name' THEN 0
@@ -134,11 +134,11 @@ func (s *Store) CompletePersonProfilesContext(
 			FROM primitives, params
 			WHERE value IS NOT NULL AND TRIM(value) != '' AND (
 				(kind = 'phone' AND query_digits != ''
-				 AND REPLACE(match_value, '+', '') LIKE '%' || query_digits || '%')
+				 AND REPLACE(folded, '+', '') LIKE '%' || query_digits || '%')
 				OR (kind = 'username' AND query_username != ''
-				 AND match_value LIKE '%' || query_username_like || '%' ESCAPE '\')
+				 AND folded LIKE '%' || query_username_like || '%' ESCAPE '\')
 				OR (kind NOT IN ('phone', 'username')
-				 AND match_value LIKE '%' || query_text_like || '%' ESCAPE '\')
+				 AND folded LIKE '%' || query_text_like || '%' ESCAPE '\')
 			)
 		), deduplicated AS (
 			SELECT *, ROW_NUMBER() OVER (

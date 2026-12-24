@@ -179,10 +179,21 @@ func TestPeopleCompletionFoldsAccents(t *testing.T) {
 	source := b.AddSourceWithType("archive@example.test", "gmail")
 	person := b.AddParticipant("person@example.test", "example.test", "Zoë")
 	b.AddFrom(b.AddMessage(MessageOpt{SourceID: source, SentAt: time.Now()}), person, "Zoë")
+	b.AddParticipantIdentifier(person, "slack", "jose", "@jose", true)
+	b.AddParticipantIdentifier(person, "telegram", "josé", "@josé", true)
 	engine := b.BuildEngine()
 	response, err := engine.CompletePeople(t.Context(), PeopleCompletionRequest{Query: "zóe"})
 	require.NoError(t, err)
 	require.Len(t, response.Rows, 1)
 	assert.Equal(t, "Zoë", response.Rows[0].Value)
-	assert.Equal(t, "zoe", response.Rows[0].MatchValue)
+	row := response.Rows[0]
+	for _, term := range []string{"Zoë", "zoe"} {
+		rank, matches := PeopleCompletionMatchRank(row.Kind, term, row.MatchValue)
+		assert.True(t, matches)
+		assert.Zero(t, rank)
+	}
+	response, err = engine.CompletePeople(t.Context(), PeopleCompletionRequest{Query: "jos"})
+	require.NoError(t, err)
+	require.Len(t, response.Rows, 2)
+	assert.ElementsMatch(t, []string{"jose", "josé"}, []string{response.Rows[0].MatchValue, response.Rows[1].MatchValue})
 }

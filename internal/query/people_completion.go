@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"go.kenn.io/msgvault/internal/identityindex"
+	"go.kenn.io/msgvault/internal/textutil"
 )
 
 const (
@@ -101,14 +102,14 @@ func (e *DuckDBEngine) CompletePeople(
 			SELECT d.canonical_id, d.display_label, d.current_temperature, d.last_at,
 			       params.*,
 			       unnest(list_filter(list_transform(d.search_primitives, lambda item:
-			           struct_update(item, match_value := `+duckFold("item.match_value")+`)), lambda primitive:
+			           struct_insert(item, folded := `+duckFold("item.match_value")+`)), lambda primitive:
 			           -- CASE keeps regexp_replace off non-phone primitives.
 			           CASE
 			               WHEN primitive.kind = 'username' THEN
-			                   params.query_username != '' AND contains(primitive.match_value, params.query_username)
-			               WHEN contains(primitive.match_value, params.query_text) THEN true
+			                   params.query_username != '' AND contains(primitive.folded, params.query_username)
+			               WHEN contains(primitive.folded, params.query_text) THEN true
 			               WHEN primitive.kind = 'phone' AND params.query_digits != '' THEN
-			                   contains(regexp_replace(primitive.match_value, '[^0-9]', '', 'g'), params.query_digits)
+			                   contains(regexp_replace(primitive.folded, '[^0-9]', '', 'g'), params.query_digits)
 			               ELSE false
 			           END
 			       )) AS primitive
@@ -125,18 +126,18 @@ func (e *DuckDBEngine) CompletePeople(
 			       CASE
 			           WHEN primitive.kind = 'phone' AND d.query_digits != '' THEN
 			               CASE
-			                   WHEN regexp_replace(primitive.match_value, '[^0-9]', '', 'g') = d.query_digits THEN 0
-			                   WHEN starts_with(regexp_replace(primitive.match_value, '[^0-9]', '', 'g'), d.query_digits) THEN 1
+			                   WHEN regexp_replace(primitive.folded, '[^0-9]', '', 'g') = d.query_digits THEN 0
+			                   WHEN starts_with(regexp_replace(primitive.folded, '[^0-9]', '', 'g'), d.query_digits) THEN 1
 			                   ELSE 2
 			               END
 			           WHEN primitive.kind = 'username' AND d.query_username != '' THEN
 			               CASE
-			                   WHEN primitive.match_value = d.query_username THEN 0
-			                   WHEN starts_with(primitive.match_value, d.query_username) THEN 1
+			                   WHEN primitive.folded = d.query_username THEN 0
+			                   WHEN starts_with(primitive.folded, d.query_username) THEN 1
 			                   ELSE 2
 			               END
-			           WHEN primitive.match_value = d.query_text THEN 0
-			           WHEN starts_with(primitive.match_value, d.query_text) THEN 1
+			           WHEN primitive.folded = d.query_text THEN 0
+			           WHEN starts_with(primitive.folded, d.query_text) THEN 1
 			           ELSE 2
 			       END AS match_rank,
 			       CASE primitive.kind
@@ -223,8 +224,8 @@ func normalizePeopleCompletionUsernameText(value string) string {
 func PeopleCompletionMatchRank(
 	kind PeopleCompletionKind, queryText, value string,
 ) (int, bool) {
-	queryText = NormalizePeopleCompletionText(queryText)
-	value = NormalizePeopleCompletionText(value)
+	queryText = textutil.FoldAccents(NormalizePeopleCompletionText(queryText))
+	value = textutil.FoldAccents(NormalizePeopleCompletionText(value))
 	if kind == PeopleCompletionUsername {
 		queryText = strings.TrimLeft(queryText, "@")
 		value = strings.TrimLeft(value, "@")
