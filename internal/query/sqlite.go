@@ -2118,14 +2118,18 @@ func (e *SQLiteEngine) SearchByDomains(ctx context.Context, domains []string, af
 
 	conditions := []string{emailOnlyFilterM, store.LiveMessagesWhere("m", true), store.FullMessageWhere("m")}
 	conditions, args = appendSourceFilter(conditions, args, "m.", nil, sourceIDs)
+	var dates []string
+	var dateArgs []any
 	if after != nil {
-		conditions = append(conditions, e.dialect.DateComparison("m.sent_at", ">="))
-		args = append(args, e.dialect.DateParam(*after))
+		dates = append(dates, e.dialect.DateComparison("m.sent_at", ">="))
+		dateArgs = append(dateArgs, e.dialect.DateParam(*after))
 	}
 	if before != nil {
-		conditions = append(conditions, e.dialect.DateComparison("m.sent_at", "<"))
-		args = append(args, e.dialect.DateParam(*before))
+		dates = append(dates, e.dialect.DateComparison("m.sent_at", "<"))
+		dateArgs = append(dateArgs, e.dialect.DateParam(*before))
 	}
+	conditions = append(conditions, dates...)
+	args = append(args, dateArgs...)
 
 	if limit <= 0 {
 		limit = 100
@@ -2136,27 +2140,38 @@ func (e *SQLiteEngine) SearchByDomains(ctx context.Context, domains []string, af
 
 	conditions, args = e.appendIncomingScope(ctx, conditions, args)
 	if !pg {
-		// Ordinary addresses belong to participants, but relayed addresses
-		// can have a different envelope domain on each message.
-		candidates := `SELECT mr_dom.message_id FROM message_recipients mr_dom
-			WHERE NOT mr_dom.is_relayed AND mr_dom.participant_id IN (
-				SELECT p.id FROM participants p WHERE LOWER(p.domain) IN (` + list + `)
-				AND ` + store.FullParticipantValueWhere("p.id", "'email'", "p.email_address") + `
-			)
-			UNION ALL
-			SELECT mr_dom.message_id` + recipients + ` WHERE mr_dom.is_relayed AND ` + match
-		// Count distinct messages from recipients alone so a narrow date
-		// range cannot force a lookup for every message from a large provider.
-		window := e.searchWalkWindowSize() * (limit + offset)
-		var common bool
-		err := e.queryRowContext(ctx, `SELECT EXISTS (
-			SELECT 1 FROM (SELECT DISTINCT message_id FROM (`+candidates+`))
-			LIMIT 1 OFFSET ?)`, slices.Concat(args[:len(domains)], []any{window})...).Scan(&common)
-		if err != nil {
+		// A lookup pays for every recipient row, even when several belong
+		// to one message. Prefer walking short date ranges and common domains.
+		const messagesPerRow, maxRows = 8, 500
+		dateFilter := ""
+		if len(dates) > 0 {
+			dateFilter = " WHERE " + strings.Join(dates, " AND ")
+		}
+		var inRange int
+		if err := e.queryRowContext(ctx, `SELECT COUNT(*) FROM (SELECT 1 FROM messages m`+dateFilter+` LIMIT ?)`,
+			append(dateArgs, maxRows*messagesPerRow)...).Scan(&inRange); err != nil {
+			return DomainSearchResult{}, fmt.Errorf("count messages in date range: %w", err)
+		}
+		bound := inRange / messagesPerRow
+
+		// Match the walk's participant fallback for relays without a domain.
+		relayDomain := "LOWER(" + identityindex.SenderEnvelopeDomainExpr("mr_dom.email_address") + ")"
+		people := `FROM message_recipients mr_dom
+			WHERE (NOT mr_dom.is_relayed OR ` + relayDomain + ` IS NULL)
+			AND mr_dom.participant_id IN (
+				SELECT p.id FROM participants p WHERE LOWER(p.domain) IN (` + list + `)`
+		relays := `FROM message_recipients mr_dom
+			WHERE mr_dom.is_relayed AND ` + relayDomain + ` IN (` + list + `)`
+		// Only check participant visibility when fetching results.
+		var rows int
+		if err := e.queryRowContext(ctx, `SELECT COUNT(*) FROM (SELECT 1 `+people+`) UNION ALL SELECT 1 `+relays+` LIMIT ?)`,
+			slices.Concat(args[:len(domains)], []any{bound + 1})...).Scan(&rows); err != nil {
 			return DomainSearchResult{}, fmt.Errorf("count domain matches: %w", err)
 		}
-		if !common {
-			domainFilter = "m.id IN (" + candidates + ")"
+		if rows <= bound {
+			domainFilter = `m.id IN (SELECT mr_dom.message_id ` + people + `
+				AND ` + store.FullParticipantValueWhere("p.id", "'email'", "p.email_address") + `)
+				UNION ALL SELECT mr_dom.message_id ` + relays + `)`
 		}
 	}
 	conditions = append([]string{domainFilter}, conditions...)

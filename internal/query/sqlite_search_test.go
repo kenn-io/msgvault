@@ -886,22 +886,34 @@ func TestSearchFilenameLiteralFilters(t *testing.T) {
 	assert.Equal(t, id, rows[0].ID)
 }
 
+func addDomainSearchFiller(t *testing.T, db *dbtest.TestDB) {
+	t.Helper()
+	// Leave at least eight messages per recipient in the standard fixture.
+	_, err := db.DB.ExecContext(t.Context(), `
+		WITH RECURSIVE filler(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM filler WHERE n < 88)
+		INSERT INTO messages (conversation_id, source_id, source_message_id, message_type, sent_at)
+		SELECT 1, 1, 'filler-' || n, 'email', '2023-01-01 00:00:00' FROM filler`)
+	require.NoError(t, err)
+}
+
 func TestSearchByDomains_SmallResultUsesRecipientIndexes(t *testing.T) {
 	t.Parallel()
 	db := testutil.NewSQLiteTestStore(t).DB()
-	(&dbtest.TestDB{DB: db, T: t}).SeedStandardDataSet()
+	fixture := &dbtest.TestDB{DB: db, T: t}
+	fixture.SeedStandardDataSet()
+	addDomainSearchFiller(t, fixture)
 	for domain, count := range map[string]int{"missing.example": 0, "example.com": 5} {
 		t.Run(domain, func(t *testing.T) {
 			dialect := &rebindRecordingDialect{Dialect: SQLiteQueryDialect{}}
 			engine := NewEngineWithDialect(db, dialect)
-			engine.searchWalkWindowOverride = 1
 			got, err := engine.SearchByDomains(t.Context(), []string{domain}, nil, nil, 5, 0, nil)
 			require.NoError(t, err)
 			assert.Len(t, got.Messages, count)
-			require.GreaterOrEqual(t, len(dialect.queries), 2)
-			plan := dbtest.ExplainQueryPlan(t, db, dialect.queries[1], domain, 6, 0)
+			require.GreaterOrEqual(t, len(dialect.queries), 3)
+			plan := dbtest.ExplainQueryPlan(t, db, dialect.queries[2], domain, 6, 0)
 			assert.Contains(t, plan, "SEARCH mr_dom USING INDEX idx_message_recipients_participant")
-			assert.Contains(t, plan, "idx_message_recipients_relayed")
+			assert.Contains(t, plan, "idx_participants_domain_lower")
+			assert.Contains(t, plan, "idx_message_recipients_relayed_domain")
 		})
 	}
 }
@@ -912,14 +924,13 @@ func TestSearchByDomains_CommonDomainWithDateFilter(t *testing.T) {
 	(&dbtest.TestDB{DB: db, T: t}).SeedStandardDataSet()
 	dialect := &rebindRecordingDialect{Dialect: SQLiteQueryDialect{}}
 	engine := NewEngineWithDialect(db, dialect)
-	engine.searchWalkWindowOverride = 1
 	after := time.Date(2024, 3, 1, 0, 0, 0, 0, time.UTC)
 
 	got, err := engine.SearchByDomains(t.Context(), []string{"example.com"}, &after, nil, 2, 0, nil)
 	require.NoError(t, err)
 	assertMessageIDs(t, got.Messages, []int64{5})
-	require.GreaterOrEqual(t, len(dialect.queries), 2)
-	plan := dbtest.ExplainQueryPlan(t, db, dialect.queries[1], "example.com", dialect.DateParam(after), 3, 0)
+	require.GreaterOrEqual(t, len(dialect.queries), 3)
+	plan := dbtest.ExplainQueryPlan(t, db, dialect.queries[2], "example.com", dialect.DateParam(after), 3, 0)
 	assert.Contains(t, plan, "SEARCH mr_dom USING INDEX idx_message_recipients_message")
 }
 
@@ -939,6 +950,7 @@ func TestSearchByDomains_LargeList(t *testing.T) {
 func TestSearchByDomains_RelayAndParticipantMatches(t *testing.T) {
 	t.Parallel()
 	env := newTestEnv(t)
+	addDomainSearchFiller(t, env.TestDB)
 	_, err := env.DB.ExecContext(t.Context(), `
 		UPDATE message_recipients SET is_relayed = TRUE, email_address = 'sender@Relay.example'
 		WHERE recipient_type = 'from' AND message_id = 2;

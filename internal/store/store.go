@@ -22,6 +22,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
 	"go.kenn.io/kit/atomicfile"
+	"go.kenn.io/msgvault/internal/identityindex"
 	"go.kenn.io/msgvault/internal/sqliteutil"
 )
 
@@ -2272,9 +2273,10 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 		}
 		// Legacy archives gain is_relayed before the envelope table rebuild.
 		if !s.IsPostgreSQL() {
-			if _, err := s.db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_message_recipients_relayed
-				ON message_recipients(message_id) WHERE is_relayed`); err != nil {
-				return fmt.Errorf("index relayed recipients: %w", err)
+			if _, err := s.db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_message_recipients_relayed_domain
+				ON message_recipients(LOWER(`+identityindex.SenderEnvelopeDomainExpr("email_address")+`), message_id) WHERE is_relayed;
+				CREATE INDEX IF NOT EXISTS idx_participants_domain_lower ON participants(LOWER(domain))`); err != nil {
+				return fmt.Errorf("index recipient domains: %w", err)
 			}
 		}
 		return nil
