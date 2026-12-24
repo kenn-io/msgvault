@@ -219,3 +219,17 @@ func TestReplyAllDamagedHeaders(t *testing.T) {
 		}
 	}
 }
+
+func TestReplyToSentMessage(t *testing.T) {
+	for _, tc := range []struct{ to, replyTo, want string }{
+		{"me@example.org; friend@example.org", "", "friend@example.org"},
+		{"me@example.org", "", "me@example.org"},
+		{"friend@example.org", "Reply-To: team@example.org\r\n", "team@example.org"},
+	} {
+		raw := "From: me@example.org\r\nTo: " + tc.to + "\r\n" + tc.replyTo + "\r\nbody"
+		d, err := BuildReply([]byte(raw), "me@example.org", "reply", time.Now(), "reply@example.org")
+		require.NoError(t, err)
+		require.Len(t, d.Parsed.To, 1)
+		assert.Equal(t, tc.want, d.Parsed.To[0].Email)
+	}
+}

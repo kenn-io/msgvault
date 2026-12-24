@@ -207,18 +207,6 @@ func replyRecipients(parentRaw []byte, header mail.Header, from *mail.Address, o
 			return nil, nil, fmt.Errorf("parent has invalid reply address: %w", err)
 		}
 	}
-	if !options.ReplyAll {
-		return primary, nil, nil
-	}
-
-	parentTo, err := HeaderAddresses(header, "To")
-	if err != nil {
-		return nil, nil, err
-	}
-	parentCc, err := HeaderAddresses(header, "Cc")
-	if err != nil {
-		return nil, nil, err
-	}
 	excluded := make(map[string]struct{}, len(options.SelfAddresses)+1)
 	excluded[store.NormalizeIdentifierForCompare(from.Address)] = struct{}{}
 	for _, address := range options.SelfAddresses {
@@ -232,6 +220,32 @@ func replyRecipients(parentRaw []byte, header mail.Header, from *mail.Address, o
 		}
 	}
 
+	if !options.ReplyAll {
+		self := func(address *mail.Address) bool {
+			_, ok := excluded[store.NormalizeIdentifierForCompare(address.Address)]
+			return ok
+		}
+		if len(primary) != 1 || !self(primary[0]) {
+			return primary, nil, nil
+		}
+		if !absent {
+			sender, err := parentAddressParser.Parse(header.Get("From"))
+			if err != nil || !self(sender) {
+				return primary, nil, nil
+			}
+		}
+	}
+	parentTo, err := HeaderAddresses(header, "To")
+	if err != nil {
+		return nil, nil, err
+	}
+	var parentCc []*mail.Address
+	if options.ReplyAll {
+		parentCc, err = HeaderAddresses(header, "Cc")
+		if err != nil {
+			return nil, nil, err
+		}
+	}
 	seen := make(map[string]struct{}, len(primary)+len(parentTo)+len(parentCc))
 	appendVisible := func(dst []*mail.Address, addresses []*mail.Address) []*mail.Address {
 		for _, address := range addresses {
