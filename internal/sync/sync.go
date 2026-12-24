@@ -126,6 +126,8 @@ type Syncer struct {
 	pendingAcquisitions       map[string]struct{}
 	pendingAttachmentRepairs  map[string]materializationWork
 	deferredAttachmentRepairs map[string]int
+	// imageReplayTime is what this run has spent on images of earlier runs.
+	imageReplayTime time.Duration
 
 	// failedRelocationGuards holds run-scoped protection for forced
 	// relocation targets that failed this run. It is set only on the scoped
@@ -2130,10 +2132,8 @@ func (s *Syncer) prepareMessage(
 
 	// Build message record
 	rfc822ID := sql.NullString{}
-	if parsed.MessageID != "" {
-		rfc822ID = sql.NullString{
-			String: parsed.MessageID, Valid: true,
-		}
+	if id := mime.StorableMessageID(parsed.MessageID); id != "" {
+		rfc822ID = sql.NullString{String: id, Valid: true}
 	}
 	listID := sql.NullString{}
 	if parsed.ListID != "" {
@@ -2350,6 +2350,9 @@ func (s *Syncer) persistMessage(ctx context.Context, data *messageData, labelMap
 	if work&archiveRemoteImages != 0 {
 		imageErr := s.archiveMessageRemoteImages(ctx, messageID, data.bodyHTML, mimeIncomplete || attachmentErr != nil)
 		if gmailMaterialization {
+			if imageErr == nil && attachmentErr != nil {
+				s.finishImageWork(data.message.SourceMessageID)
+			}
 			attachmentErr = errors.Join(attachmentErr, imageErr)
 		}
 	}

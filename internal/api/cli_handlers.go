@@ -3632,6 +3632,9 @@ func (s *Server) handleCLIMessage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, cliErrorMessageNotFound, "Message not found")
 		return
 	}
+	if s.refuseCalendarEvent(w, r, msg.MessageType) {
+		return
+	}
 
 	from := ""
 	if len(msg.From) == 1 {
