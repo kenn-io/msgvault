@@ -1987,14 +1987,7 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 	// archive that predates it gets every person marked dirty and refreshed
 	// once. Later opens find the ledger entry and skip the backfill; triggers
 	// keep the projection current from then on.
-	if err := runOrDefer(func(ctx context.Context) error {
-		return s.runOnceMigration(
-			ctx, migrationDirectoryProjectionV1, 1, false,
-			func(ctx context.Context) error {
-				return s.backfillDirectoryProjectionContext(ctx)
-			},
-		)
-	}); err != nil {
+	if err := s.runOnceMigration(ctx, migrationDirectoryProjectionV1, 2, false, s.backfillDirectoryProjectionContext); err != nil {
 		return err
 	}
 	// Legacy databases may hold duplicate (message_id, content_hash)
