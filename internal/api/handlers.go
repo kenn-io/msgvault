@@ -938,6 +938,9 @@ func (s *Server) handleGetMessage(w http.ResponseWriter, r *http.Request) {
 				writeError(w, http.StatusNotFound, "not_found", "Message not found")
 				return
 			}
+			if s.refuseCalendarEvent(w, r, qMsg.MessageType) {
+				return
+			}
 			s.maskMessageDetail(r, qMsg)
 			detail := messageDetailFromQuery(qMsg)
 			detail.SenderAuth = s.senderAuth(r.Context(), id, qMsg.SourceID, qMsg.MessageType, detail.FromEmail)
@@ -972,6 +975,9 @@ func (s *Server) handleGetMessage(w http.ResponseWriter, r *http.Request) {
 
 	if !s.agentObjectSourceAllowed(r, msg.SourceID) {
 		writeError(w, http.StatusNotFound, "not_found", "Message not found")
+		return
+	}
+	if s.refuseCalendarEvent(w, r, msg.MessageType) {
 		return
 	}
 	s.maskStoreMessage(r, msg)
@@ -3010,6 +3016,10 @@ func (s *Server) handleSQLQuery(w http.ResponseWriter, r *http.Request, archiveO
 			writeError(w, http.StatusBadRequest, "not_read_only", err.Error())
 			return
 		}
+		if errors.Is(err, query.ErrSQLResultTooLarge) {
+			writeError(w, http.StatusBadRequest, "result_too_large", query.ErrSQLResultTooLarge.Error())
+			return
+		}
 		writeError(w, http.StatusBadRequest, "query_error", err.Error())
 		return
 	}
@@ -4413,6 +4423,7 @@ func (s *Server) handleGmailIDsByFilter(w http.ResponseWriter, r *http.Request) 
 	}
 	var targets []query.DeletionTarget
 	var matched int
+	indexIntact := func() bool { return true }
 	if searchQuery == "" {
 		if searchMode != "" {
 			writeError(w, http.StatusBadRequest, "invalid_search", "search_mode requires q")
@@ -4428,6 +4439,13 @@ func (s *Server) handleGmailIDsByFilter(w http.ResponseWriter, r *http.Request) 
 		if parsed.IncludeCold {
 			writeError(w, http.StatusBadRequest, "include_cold_lexical_only", "include:cold is for lexical search only; remove it before selecting provider deletion targets")
 			return
+		}
+		// A fast search matches subjects and senders without the index.
+		if searchMode != string(query.DeletionSearchFast) && parsed.HasAnyTextTerms() {
+			if !s.requireCompleteSearchIndex(w, r) {
+				return
+			}
+			indexIntact = s.watchSearchIndex()
 		}
 		switch searchMode {
 		case string(query.DeletionSearchFast), string(query.DeletionSearchDeep):
@@ -4479,6 +4497,10 @@ func (s *Server) handleGmailIDsByFilter(w http.ResponseWriter, r *http.Request) 
 		}
 		s.logger.Error("gmail id filter query failed", "error", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "Gmail ID query failed")
+		return
+	}
+	if !indexIntact() {
+		writeIncompleteSearchIndex(w)
 		return
 	}
 	if targets == nil {

@@ -22,6 +22,7 @@ import (
 	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/config"
 	msgexport "go.kenn.io/msgvault/internal/export"
+	"go.kenn.io/msgvault/internal/gcal"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -1374,4 +1375,54 @@ func TestAgentCLISourceOnly(t *testing.T) {
 	require.Contains(t, w.Body.String(), "Project plan")
 	w = get("q=Project&source_id=")
 	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+}
+
+func TestAgentCalendarEventReadsNeedTheirOwnPermission(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	calendar, err := st.GetOrCreateSource("gcal", "owner@example.com/team@example.com")
+	require.NoError(t, err)
+	id, err := st.PersistMessage(&store.MessagePersistData{
+		Message: &store.Message{SourceID: calendar.ID, SourceMessageID: "event", MessageType: gcal.MessageTypeCalendarEvent,
+			Subject: sql.NullString{String: "Board meeting", Valid: true}},
+		Conversation: &store.ConversationPersistData{SourceConversationID: "event", ConversationType: "calendar"},
+		BodyText:     sql.NullString{String: "Agenda", Valid: true},
+	})
+	require.NoError(t, err)
+	cfg := &config.Config{HomeDir: t.TempDir(), Data: config.DataConfig{DataDir: t.TempDir()}, Server: config.ServerConfig{APIKey: "owner", AgentAccess: true}}
+	engine := query.NewEngine(st.DB(), st.IsPostgreSQL())
+	for name, options := range map[string]ServerOptions{
+		"engine": {Config: cfg, Store: st, Engine: engine, Logger: testLogger()},
+		"store":  {Config: cfg, Store: st, Logger: testLogger()},
+	} {
+		srv := NewServerWithOptions(options)
+		t.Cleanup(srv.agentGrants.Close)
+		paths := []string{fmt.Sprintf("/api/v1/messages/%d", id)}
+		if name == "engine" {
+			paths = append(paths, fmt.Sprintf("/api/v1/cli/message?id=%d", id), fmt.Sprintf("/api/v1/cli/message/thread?id=%d", id))
+		}
+		for _, path := range paths {
+			t.Run(name+path, func(t *testing.T) {
+				for _, allowed := range []bool{false, true} {
+					permissions := []agentgrant.Permission{agentgrant.PermissionMessageRead}
+					if allowed {
+						permissions = append(permissions, agentgrant.PermissionCalendarEventRead)
+					}
+					_, token, _, err := srv.agentGrants.Issue("reader", permissions, []agentgrant.SourceRef{{ID: calendar.ID, Type: calendar.SourceType, Identifier: calendar.Identifier}}, time.Time{})
+					require.NoError(t, err)
+					r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil)
+					r.Header.Set(apiprotocol.AgentTokenHeader, token)
+					w := httptest.NewRecorder()
+					srv.Router().ServeHTTP(w, r)
+					if allowed {
+						assert.Equal(t, http.StatusOK, w.Code, w.Body.String())
+						assert.Contains(t, w.Body.String(), "Board meeting")
+						continue
+					}
+					assert.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
+					assert.Contains(t, w.Body.String(), "calendar.event.read")
+					assert.NotContains(t, w.Body.String(), "Board meeting")
+				}
+			})
+		}
+	}
 }

@@ -286,7 +286,7 @@ func (s *Server) humaAuthMiddleware(ctx huma.Context, next func(huma.Context)) {
 		return
 	case AuthModeRemoteClient:
 		if op := ctx.Operation(); op == nil || !remoteClientOperationAllowed(op.OperationID, auth.RemoteClient.CollectionsWrite) {
-			s.logger.Warn("remote client operation denied", pathKey, req.URL.Path, "client_id", auth.RemoteClient.ClientID)
+			s.logger.Warn("remote client operation denied", pathKey, loggedPath(req), "client_id", auth.RemoteClient.ClientID)
 			writeHumaError(ctx, http.StatusForbidden, "forbidden", "Operation is not available to remote clients")
 			return
 		}
@@ -1353,7 +1353,7 @@ func semanticMessageFilterParams() []*huma.Param {
 // outside this server is allowed to depend on its contents.
 func changesParams() []*huma.Param {
 	start := queryStringParam("start",
-		"Initial position without a cursor. Use now on API 5.139.0 or later for an empty page and cursor at the safe commit bound. Returns 503 with Retry-After if no bound exists yet", false)
+		"Initial position without a cursor. Use now on API 5.141.0 or later for an empty page and cursor at the safe commit bound. Returns 503 with Retry-After if no bound exists yet", false)
 	start.Schema.Enum = []any{"beginning", "now"}
 	start.Schema.Default = "beginning"
 	return []*huma.Param{

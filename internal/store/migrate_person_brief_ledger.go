@@ -93,7 +93,7 @@ func (s *Store) migratePersonFactClaimOriginBriefSQLite(ctx context.Context) (er
 			_ = tx.Rollback()
 		}
 	}()
-	if err := validatePersonFactClaimOriginRows(ctx, &loggedTx{Tx: tx, rebind: s.Rebind}); err != nil {
+	if err := validatePersonFactClaimOriginRows(ctx, &loggedTx{Tx: tx, rebind: s.Rebind, postgres: s.IsPostgreSQL()}); err != nil {
 		return err
 	}
 	for _, statement := range personFactClaimOriginRebuildStatements() {
