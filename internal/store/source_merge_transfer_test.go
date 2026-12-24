@@ -788,11 +788,17 @@ func TestMergeSourcesBeeperObservationFamilies(t *testing.T) {
 		mergeLegacyFirst         bool
 	}{
 		{name: "Messenger", from: "facebookgo local-facebook-example opaque", into: "sh-meta", intoRoutes: "facebookgo"},
+		{name: "route only Instagram", fromRoutes: "instagramgo", into: "facebookgo", refusal: "conflicting bridge type"},
+		{name: "route only Meta", fromRoutes: "meta", into: "facebookgo", refusal: "no recorded Messenger network"},
+		{name: "unclassified source", into: "facebookgo", refusal: "no recorded Messenger network"},
+		{name: "unverified after Messenger merge", from: "sh-meta", into: "sh-meta", fromRoutes: "meta", intoRoutes: "facebookgo", mergeLegacyFirst: true, refusal: "no recorded facebookgo"},
+		{name: "different Meta networks", from: "sh-meta", into: "sh-meta", fromRoutes: "facebookgo", intoRoutes: "instagramgo", refusal: "conflicting bridge type"},
+		{name: "both Instagram", from: "sh-meta", into: "sh-meta", fromRoutes: "instagramgo", intoRoutes: "instagramgo"},
 		{name: "Instagram after Messenger merge", from: "sh-meta", into: "sh-meta", fromRoutes: "instagramgo", intoRoutes: "facebookgo", mergeLegacyFirst: true, refusal: "conflicting bridge type"},
 		{name: "Messenger after ambiguous route", from: "facebookgo", into: "sh-meta", intoRoutes: "meta facebookgo"},
 		{name: "shared opaque slug", from: "facebookgo opaque", into: "sh-meta opaque", intoRoutes: "instagramgo", refusal: "conflicting bridge type"},
 		{name: "reverse Messenger", from: "sh-meta", into: "facebookgo", fromRoutes: "facebookgo"},
-		{name: "legacy route only", from: "facebookgo", into: "sh-meta", refusal: "no recorded facebookgo bridge type on sh-meta; run msgvault sync-beeper --full --account <accountID>", fromRoutes: "facebookgo"},
+		{name: "legacy route only", from: "facebookgo", into: "sh-meta", refusal: "no recorded facebookgo bridge type on sh-meta", fromRoutes: "facebookgo"},
 		{name: "ambiguous route", from: "facebookgo", into: "sh-meta", refusal: "no recorded facebookgo bridge type on sh-meta", intoRoutes: "meta"},
 		{name: "legacy conflict", from: "facebookgo", into: "sh-meta", fromRoutes: "instagramgo", intoRoutes: "facebookgo", refusal: "conflicting bridge type"},
 		{name: "mixed routes", from: "facebookgo", into: "sh-meta", refusal: "conflicting bridge type", intoRoutes: "instagramgo facebookgo"},
@@ -868,13 +874,21 @@ func TestMergeSourcesBeeperObservationFamilies(t *testing.T) {
 				require.NoError(err)
 			}
 			req := store.MergeSourcesRequest{FromSourceID: from.ID, IntoSourceID: into.ID, DryRun: true}
-			preview, err := st.MergeSourcesContext(t.Context(), req)
 			if tt.refusal != "" {
-				require.ErrorIs(err, store.ErrSourceMergeInvalid)
-				require.ErrorContains(err, tt.refusal)
-				assert.NotContains(t, err.Error(), "example")
+				for _, dryRun := range []bool{true, false} {
+					req.DryRun = dryRun
+					_, err := st.MergeSourcesContext(t.Context(), req)
+					require.ErrorIs(err, store.ErrSourceMergeInvalid)
+					require.ErrorContains(err, tt.refusal)
+					assert.NotContains(t, err.Error(), "example")
+					assert.NotContains(t, err.Error(), "sync-beeper")
+					var active int
+					require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM sources s LEFT JOIN source_settings ss ON ss.source_id = s.id WHERE s.id IN (?, ?) AND ss.retired_at IS NULL AND EXISTS (SELECT 1 FROM messages m WHERE m.source_id = s.id)`), from.ID, into.ID).Scan(&active))
+					require.Equal(2, active)
+				}
 				return
 			}
+			preview, err := st.MergeSourcesContext(t.Context(), req)
 			require.NoError(err)
 			assert.Equal(t, int64(1), preview.MessagesMoved)
 			assert.Zero(t, preview.DuplicatesHidden)

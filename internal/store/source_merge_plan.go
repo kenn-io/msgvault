@@ -586,12 +586,12 @@ func buildSourceMergePlan(ctx context.Context, tx *loggedTx, from, into int64, r
 
 // Provider-recorded families are stronger evidence than mutable display names.
 func validateMergeBeeperFamilies(ctx context.Context, tx *loggedTx, from, into int64) error {
-	var missingMessenger, conflictingRoute bool
-	recorded := map[string]bool{} // Observed slugs on either side.
+	type bridgeEvidence struct {
+		messenger, other bool
+	}
 	// A true value marks an observation consistent with conversation metadata.
-	read := func(sourceID int64) (map[string]bool, error) {
+	read := func(sourceID int64, evidence *bridgeEvidence) (map[string]bool, error) {
 		families := map[string]bool{}
-		var messenger bool
 		rows, err := tx.QueryContext(ctx, `SELECT CAST(metadata AS TEXT) FROM conversations WHERE source_id = ? AND metadata IS NOT NULL`, sourceID)
 		if err != nil {
 			return nil, err
@@ -602,20 +602,26 @@ func validateMergeBeeperFamilies(ctx context.Context, tx *loggedTx, from, into i
 				_ = rows.Close()
 				return nil, err
 			}
-			var metadata map[string]any
-			if json.Unmarshal([]byte(raw), &metadata) == nil {
-				route, _ := metadata["messaging_route"].(map[string]any)
-				switch route["network"] {
+			var metadata struct {
+				routeMetadata
+				Network any `json:"network"`
+				Service any `json:"service"`
+			}
+			if json.Unmarshal([]byte(raw), &metadata) != nil {
+				continue
+			}
+			if metadata.Route != nil {
+				switch metadata.Route.Network {
 				case "facebookgo":
-					messenger = true
-				case nil, "", "meta":
+					evidence.messenger = true
+				case "", "meta":
 				default:
-					conflictingRoute = true
+					evidence.other = true
 				}
-				for _, key := range []string{"network", "service"} {
-					if value, ok := metadata[key].(string); ok && strings.TrimSpace(value) != "" {
-						families[strings.ToLower(strings.TrimSpace(value))] = false
-					}
+			}
+			for _, field := range []any{metadata.Network, metadata.Service} {
+				if value, ok := field.(string); ok && strings.TrimSpace(value) != "" {
+					families[strings.ToLower(strings.TrimSpace(value))] = false
 				}
 			}
 		}
@@ -635,22 +641,38 @@ func validateMergeBeeperFamilies(ctx context.Context, tx *loggedTx, from, into i
 			}
 			_, matches := metadata[slug]
 			consistent := len(metadata) == 0 || (len(metadata) == 1 && matches)
-			if slug == "sh-meta" {
-				missingMessenger = !messenger
-			}
-			families[slug], recorded[slug] = consistent, true
+			families[slug] = consistent
 		}
 		return families, errors.Join(rows.Err(), rows.Close())
 	}
-	left, err := read(from)
+	var fromBridge, intoBridge bridgeEvidence
+	left, err := read(from, &fromBridge)
 	if err != nil {
 		return err
 	}
-	right, err := read(into)
+	right, err := read(into, &intoBridge)
 	if err != nil {
 		return err
 	}
-	if len(left) == 0 || len(right) == 0 {
+	// Check each Meta source before accepting empty or shared service names.
+	_, leftLegacy := left["facebookgo"]
+	_, rightLegacy := right["facebookgo"]
+	reason := ""
+	leftMessenger := leftLegacy || fromBridge.messenger
+	rightMessenger := rightLegacy || intoBridge.messenger
+	if leftMessenger || rightMessenger {
+		_, leftMeta := left["sh-meta"]
+		_, rightMeta := right["sh-meta"]
+		switch {
+		case fromBridge.other || intoBridge.other:
+			reason = ": conflicting bridge type recorded for Messenger"
+		case leftMeta && !fromBridge.messenger || rightMeta && !intoBridge.messenger:
+			reason = ": no recorded facebookgo bridge type on sh-meta"
+		case !leftMessenger || !rightMessenger:
+			reason = ": no recorded Messenger network on one source"
+		}
+	}
+	if reason == "" && (len(left) == 0 || len(right) == 0) {
 		return nil
 	}
 	// Only these recorded bridge names establish cross-generation compatibility.
@@ -670,20 +692,18 @@ func validateMergeBeeperFamilies(ctx context.Context, tx *loggedTx, from, into i
 	for name := range bridges {
 		known[name] = true
 	}
-	// Meta also hosts Instagram: no shared name may add it to Messenger history.
-	mixedMeta := conflictingRoute && recorded["sh-meta"] && recorded["facebookgo"]
 	var leftKnown, rightKnown bool
 	for name := range known {
 		_, l := left[name]
 		_, r := right[name]
-		if l && r && !mixedMeta {
+		if l && r && reason == "" {
 			return nil
 		}
 		leftKnown = leftKnown || l
 		rightKnown = rightKnown || r
 	}
 	// A shared opaque slug cannot override two recognized networks.
-	if !mixedMeta && (!leftKnown || !rightKnown) {
+	if reason == "" && (!leftKnown || !rightKnown) {
 		for name := range left {
 			if _, ok := right[name]; ok {
 				return nil
@@ -711,13 +731,6 @@ func validateMergeBeeperFamilies(ctx context.Context, tx *loggedTx, from, into i
 	fromNames, a := describe(left)
 	intoNames, b := describe(right)
 	aliases := a != "" && b != "" && (bridges[a] == b || bridges[b] == a)
-	reason := ""
-	switch {
-	case mixedMeta:
-		reason = ": conflicting bridge type recorded for Messenger"
-	case aliases && missingMessenger && (a == "sh-meta" || b == "sh-meta"): // Require positive evidence.
-		reason = ": no recorded facebookgo bridge type on sh-meta; run msgvault sync-beeper --full --account <accountID>"
-	}
 	if aliases && left[a] && right[b] && reason == "" {
 		return nil
 	}
