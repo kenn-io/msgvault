@@ -2,6 +2,7 @@ package googlechat
 
 import (
 	"context"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -72,6 +73,25 @@ func (r *exportReader) openMedia(ctx context.Context, group, name string) (file 
 	return file, nil
 }
 
+// claimExportNames adds every name that record uses to names. It reads each
+// reference separately, since a record that cannot be imported still owns its files.
+func claimExportNames(names map[string]bool, record jsontext.Value) {
+	var m struct {
+		Files []jsontext.Value `json:"attached_files"`
+	}
+	if json.Unmarshal(record, &m) != nil {
+		return
+	}
+	for _, raw := range m.Files {
+		var file struct {
+			Export string `json:"export_name"`
+		}
+		if json.Unmarshal(raw, &file) == nil {
+			names[file.Export] = true
+		}
+	}
+}
+
 // repairName returns the name that holds an archived slot's file in the current
 // export, or false when no match is certain. Takeout numbers colliding names per
 // export, so a name archived for one message can later belong to another.
@@ -80,6 +100,9 @@ func repairName(archived, current []attachedFile, index int, exportNames map[str
 	att := archived[index]
 	if !exportNames[att.Export] || slices.Equal(archived, current) {
 		return att.Export, true
+	}
+	if att.Original == "" {
+		return "", false // Two absent names do not identify the same file.
 	}
 	sameOriginal := func(files []attachedFile) []attachedFile {
 		return slices.DeleteFunc(slices.Clone(files), func(file attachedFile) bool { return file.Original != att.Original })

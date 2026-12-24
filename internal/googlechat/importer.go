@@ -146,14 +146,9 @@ func importGroup(ctx context.Context, st *store.Store, reader *exportReader, gro
 		}
 		// Batch lookup stays bounded by one JSON file, without archive-wide ID maps.
 		for _, record := range envelope.Messages {
+			claimExportNames(exportNames, record)
 			var m message
-			if json.Unmarshal(record, &m) != nil {
-				continue
-			}
-			for _, file := range m.Files {
-				exportNames[file.Export] = true
-			}
-			if m.ID != "" {
+			if json.Unmarshal(record, &m) == nil && m.ID != "" {
 				ids = append(ids, m.ID)
 			}
 		}

@@ -304,6 +304,9 @@ func TestImportGoogleChatRepairIgnoresReassignedExportName(t *testing.T) {
 		first  = `{"original_name":"budget.txt","export_name":"File-budget.txt"}`
 		second = `{"original_name":"budget.txt","export_name":"File-budget(1).txt"}`
 		third  = `{"original_name":"budget.txt","export_name":"File-budget(2).txt"}`
+		// Neither message can be imported, but both still name their files.
+		badText = `{"message_id":"final","text":5,"attached_files":[{"original_name":"budget.txt","export_name":"File-budget.txt"}]}`
+		badFile = `{"message_id":"final","attached_files":[5,{"original_name":5,"export_name":"File-budget.txt"}]}`
 	)
 	export := func(draftFiles string, others ...string) string {
 		return `{"messages":[` + strings.Join(append(others, strings.Replace(draft, "%s", draftFiles, 1)), ",") + `]}`
@@ -359,6 +362,31 @@ func TestImportGoogleChatRepairIgnoresReassignedExportName(t *testing.T) {
 			later:    export("", strings.Replace(final, `"message_id":"final",`, "", 1)),
 			want:     map[string]string{"draft/file:0": ""},
 			missing:  1,
+		},
+		{
+			name:     "name claimed by a record with an unreadable field",
+			archived: export(first),
+			later:    export(second, badText),
+			want:     map[string]string{"draft/file:0": "Draft 500"},
+		},
+		{
+			name:     "name claimed by an unreadable attachment reference",
+			archived: export(first),
+			later:    export(second, badFile),
+			want:     map[string]string{"draft/file:0": "Draft 500"},
+		},
+		{
+			name:     "different attachment without an original name",
+			archived: export(`{"export_name":"File-budget.txt"}`),
+			later:    export(`{"export_name":"File-budget(2).txt"}`, final),
+			want:     map[string]string{"draft/file:0": "", "final/file:0": "Approved 800"},
+			missing:  1,
+		},
+		{
+			name:     "unchanged attachment without an original name",
+			archived: export(`{"export_name":"File-budget.txt"}`),
+			later:    export(`{"export_name":"File-budget.txt"}`),
+			want:     map[string]string{"draft/file:0": "Approved 800"},
 		},
 		{
 			name:     "unchanged repeated names",

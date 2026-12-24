@@ -949,8 +949,8 @@ repair the missing media slot.
 
 Takeout can give the same attachment a different `export_name` in a later export,
 and give its old name to another message's file. Replay then follows the original
-message's own `original_name` in the later export. If that name is absent or
-repeated within the message, the attachment stays missing.
+message's own `original_name` in the later export. If either export omits that
+name or repeats it within the message, the attachment stays missing.
 
 Output reports supplied conversations and messages, additions, duplicates,
 unsupported records, unknown senders, unparsed dates, unsupported roster members,
