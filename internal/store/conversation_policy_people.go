@@ -144,27 +144,26 @@ func (s *Store) refreshConversationPolicyMovedMessagePeople(ctx context.Context)
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return fmt.Errorf("read moved message people refresh queue: %w", err)
 	}
+	type refresh struct{ person, room, revision int64 }
+	refreshed := make(map[refresh]bool)
 	for _, item := range pending {
-		var people []int64
 		rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT person_id FROM person_fact_evidence WHERE cited_message_id = ?`, item.message)
 		if err != nil {
 			return fmt.Errorf("find people citing moved message: %w", err)
 		}
-		for rows.Next() {
-			var person int64
-			if err := rows.Scan(&person); err != nil {
-				_ = rows.Close()
-				return err
-			}
-			people = append(people, person)
-		}
-		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		people, err := scanInt64Rows(rows)
+		if err := errors.Join(err, rows.Close()); err != nil {
 			return fmt.Errorf("read people citing moved message: %w", err)
 		}
 		for _, person := range people {
+			key := refresh{person, item.room, item.revision}
+			if refreshed[key] {
+				continue
+			}
 			if err := s.refreshConversationPolicyPersonContext(ctx, person, item.room, item.revision); err != nil {
 				return err
 			}
+			refreshed[key] = true
 		}
 		// Leave a message that moved again meanwhile: this pass rebuilt its
 		// people against the room it left, and the move woke the next pass.
