@@ -318,7 +318,7 @@ func (s *Store) GetPersonSweepAttemptChangesContext(ctx context.Context, attempt
 			&out.FailureClass, &out.BriefFailureClass, &started, &completed,
 			&out.ProjectedWriteCount, &out.Generation.ID)
 		if errors.Is(err, sql.ErrNoRows) {
-			return fmt.Errorf("person sweep attempt not found: %w", err)
+			return fmt.Errorf("no person sweep attempt has that ID; run person sweep history to find one: %w", err)
 		}
 		if err != nil {
 			return fmt.Errorf("read person sweep attempt: %w", err)

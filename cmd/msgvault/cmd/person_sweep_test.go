@@ -409,9 +409,9 @@ func TestPersonSweepShow(t *testing.T) {
 	must.NoError(err)
 	checks.Contains(output, "Attempt attempt-1  Run run-1")
 	checks.Contains(output, "attribute:"+target.Key)
-	checks.Contains(output, `recorded applied "chat"  submitted: "  chat  "`)
-	checks.Contains(output, "supported now=true")
-	checks.Contains(output, "replaced: unavailable")
+	checks.Contains(output, `decision: applied "chat"  submitted: "  chat  "`)
+	checks.Contains(output, "supported now: true")
+	checks.Contains(output, "replaced: unknown")
 	checks.NotContains(output, "superseded by:")
 	checks.NotContains(output, "Status-only phase:")
 	checks.Contains(output, "Use chat please")
@@ -444,6 +444,6 @@ func TestPersonSweepShow(t *testing.T) {
 
 	output, err = executePersonSweepCommand(t, deps, "show", "attempt-2")
 	must.NoError(err)
-	checks.Contains(output, "Generation: unavailable (no generation bound)")
+	checks.Contains(output, "Generation: none (no generation bound)")
 	checks.Contains(output, "Failure: invalid_output")
 }

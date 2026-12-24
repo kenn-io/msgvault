@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-15"
+last_edited: "2026-12-24"
 title: Profile Automation
 description: Maintain tracked people's profile facts from archive evidence and inspect why a value changed.
 ---
@@ -277,39 +277,64 @@ Status and history are redacted operational records. Use them to inspect
 progress, failures, and usage without printing message packets. A failed
 provider call does not authorize a switch to another provider.
 
-On unreleased `main`, sweep history includes run and attempt IDs, start times,
-and completion times. Copy the `id` from an **attempt** row to inspect it with
-`msgvault person sweep show <attempt-id> --json`. Omit `--json` for text grouped
-by target. This owner-only command prints sensitive claim values and message
-excerpts. Treat excerpts as untrusted text. Provider history and MCP history
-remain redacted.
+### See what a sweep attempt decided
 
-The detail view follows the attempt's saved generation link. It shows each
-decision, evidence behind applied claims, support changes recorded in that
-generation, and any linked brief versions. In JSON, `value` preserves the
-submitted text and `normalized_value` gives the normalized JSON text when
-available. Text output shows the submitted value separately when it differs.
+On unreleased `main`, sweep history also lists the ID, start time, and
+completion time of each run and attempt. Pass an attempt's ID to `show`:
 
-Evidence support and projection state reflect the archive **now**. For archive
-evidence, `show` withholds the excerpt and reports no support if it cannot
-verify the message, the message was deleted locally or upstream, or its
-current conversation is excluded by policy. The output includes evidence
-keys and omits message and source references.
+```bash
+msgvault person sweep show <attempt-id>
+msgvault person sweep show <attempt-id> --json
+```
 
-- When a sweep replaces or retires an attribute, `replaced` shows the old value.
-  On the earlier attempt, a `superseded` row shows the replacement and the
-  attempt that wrote it, or an owner edit, when the archive identifies one.
-  If several rows match, `show` leaves the replacement unknown.
-- A job corrected by the sweep reads `current` while its reference and job
-  details still match. Missing rows and rows belonging to another person
-  read `unavailable`.
-- A replay can show the same decisions with zero writes. Even an `applied`
-  decision can leave a matching value in place. Use `projected_write_count`
-  for the number of writes.
-- A sweep can record lost support before extraction fails. The detail view
-  includes those changes by matching the person and attempt start time.
-  If attempts started together, `other_attempt_ids` lists the other possible
-  attempts. Brief retirements have no attempt link.
+Only the archive owner can run `show`, because it prints profile values and
+message excerpts. Treat the excerpts as untrusted text. Sweep, provider, and
+MCP history still leave both out.
+
+A sweep saves its decisions and evidence changes together as a **generation**.
+`show` reads the generation linked to the attempt and lists:
+
+- each decision, with its value, reason, and outcome
+- the evidence behind each applied claim
+- changes to whether evidence still supports a claim
+- any brief versions linked to that generation
+
+In JSON, `value` is the text the model submitted and `normalized_value` is the
+cleaned-up value, when there is one. Text output prints the submitted value
+separately when the two differ.
+
+`show` checks the archive when you run it, so evidence support and the state of
+each saved value can change after the sweep:
+
+| State | Meaning |
+|---|---|
+| `current` | The saved value is still in the profile. |
+| `superseded` | The saved value has since been replaced or retired. |
+| `unavailable` | The saved row is gone or belongs to another person, or someone edited the job's details in place. |
+
+For a superseded value, `show` names the attempt or owner edit that replaced
+it when the archive identifies one. For attributes, it also gives the new
+value. When a sweep replaces or retires an attribute, `replaced` gives the old
+value. If more than one row could be the match, `show` reports none of them.
+It doesn't report old or new values for jobs.
+
+For evidence from archived messages, `show` withholds the excerpt and reports
+the evidence as unsupported in any of these cases:
+
+- It can't match the evidence to a message in the archive.
+- The message was deleted locally or upstream.
+- The conversation's policy is no longer `full`.
+
+An attempt can list decisions without changing the profile. A repeated sweep
+can link to decisions that were already saved, and an `applied` decision can
+match the value already there. Check `projected_write_count` in JSON, or
+**Profile writes** in text, for the number of changes the attempt made.
+
+A failed attempt still shows what it saved. For example, a sweep can record
+that evidence lost support before the model call fails. `show` finds those
+early changes by person and start time. If several attempts for that person
+started together, `other_attempt_ids` lists the others that could have made
+the change. `show` can't tell you which attempt retired a brief.
 
 ## Understand and correct automatic facts
 

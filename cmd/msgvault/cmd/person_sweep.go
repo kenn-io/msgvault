@@ -457,13 +457,15 @@ func writePersonSweepTimeline(w io.Writer, runs []peoplesweep.RunSummary, attemp
 func newPersonSweepShowCommand(deps personSweepCommandDeps) *cobra.Command {
 	var jsonOutput bool
 	command := &cobra.Command{
-		Use: "show <attempt-id>", Short: "Inspect a sweep attempt and its linked decisions (owner only)",
-		Long: "Inspect the generation linked to a sweep attempt. Prints unredacted claim values and message excerpts. Owner only. Use history for redacted output.",
+		Use: "show <attempt-id>", Short: "Show what a sweep attempt decided and why (owner only)",
+		Long: "Show the decisions, supporting evidence, evidence support changes, and brief versions linked to one sweep attempt. " +
+			"Get attempt IDs from person sweep history. The output includes profile values and message excerpts, so only the archive owner can run this command. " +
+			"person sweep history leaves them out.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(command *cobra.Command, args []string) error {
 			id := strings.TrimSpace(args[0])
 			if id == "" {
-				return usageErr(command, errors.New("attempt ID is required"))
+				return usageErr(command, errors.New("attempt ID is required; run person sweep history to find one"))
 			}
 			ctx := command.Context()
 			if invocationFromContext(ctx) != nil && deps.bind != nil {
@@ -503,7 +505,7 @@ func writePersonSweepChanges(w io.Writer, a *peoplesweep.AttemptChanges) error {
 	if a.BriefFailureClass != "" {
 		fmt.Fprintf(&b, "Brief failure: %s\n", a.BriefFailureClass)
 	}
-	fmt.Fprintf(&b, "Writes: projected_write_count=%d\n", a.ProjectedWriteCount)
+	fmt.Fprintf(&b, "Profile writes: %d\n", a.ProjectedWriteCount)
 	attribution := func(ids []string) string {
 		if len(ids) == 0 {
 			return ""
@@ -511,9 +513,9 @@ func writePersonSweepChanges(w io.Writer, a *peoplesweep.AttemptChanges) error {
 		return " (recorded by this attempt or " + clean(strings.Join(ids, " or ")) + ")"
 	}
 	if a.Generation.ID == nil {
-		fmt.Fprintf(&b, "Generation: unavailable (%s)\n", strings.ReplaceAll(a.Generation.Reason, "_", " "))
+		fmt.Fprintf(&b, "Generation: none (%s)\n", strings.ReplaceAll(a.Generation.Reason, "_", " "))
 	} else {
-		fmt.Fprintf(&b, "Generation: %d\nBriefs recorded against this generation:", *a.Generation.ID)
+		fmt.Fprintf(&b, "Generation: %d\nBriefs linked to this generation:", *a.Generation.ID)
 		if len(a.Briefs) == 0 {
 			b.WriteString(" none")
 		}
@@ -525,18 +527,18 @@ func writePersonSweepChanges(w io.Writer, a *peoplesweep.AttemptChanges) error {
 	for _, target := range a.Targets {
 		fmt.Fprintf(&b, "\n%s:%s%s\n", clean(string(target.Kind)), clean(target.Key), attribution(target.OtherAttemptIDs))
 		for _, d := range target.Decisions {
-			outcome := "unavailable"
+			outcome := "not recorded"
 			if d.Outcome != nil {
 				outcome = string(*d.Outcome)
 			}
-			fmt.Fprintf(&b, "  recorded %s", d.Action)
+			fmt.Fprintf(&b, "  decision: %s", d.Action)
 			if d.NormalizedValue != "" {
 				fmt.Fprintf(&b, " %s", clean(d.NormalizedValue))
 			}
 			if d.Value != d.NormalizedValue {
 				fmt.Fprintf(&b, "  submitted: %s", clean(d.Value))
 			}
-			fmt.Fprintf(&b, "  reason: %s  outcome: %s\n    claim: %s  competing: %s\n",
+			fmt.Fprintf(&b, "  reason: %s  outcome: %s\n    claim: %s  competing claim: %s\n",
 				d.Reason, outcome, clean(d.ClaimKey), dashIfEmpty(clean(d.CompetingClaimKey)))
 			if p := d.Projection; p != nil {
 				fmt.Fprintf(&b, "    %s row %d: %s", clean(p.Kind), p.RowID, p.State)
@@ -546,31 +548,31 @@ func writePersonSweepChanges(w io.Writer, a *peoplesweep.AttemptChanges) error {
 					}
 					switch {
 					case p.SupersededByAttemptID != "":
-						fmt.Fprintf(&b, "  superseded by: %s", clean(p.SupersededByAttemptID))
+						fmt.Fprintf(&b, "  superseded by: attempt %s", clean(p.SupersededByAttemptID))
 					case p.SupersededByOwner:
-						b.WriteString("  superseded by: owner edit")
+						b.WriteString("  superseded by: an owner edit")
 					}
 				}
 				b.WriteByte('\n')
 			}
 			if d.ReplacedReason != "" {
-				fmt.Fprintf(&b, "    replaced: unavailable (%s)\n", strings.ReplaceAll(d.ReplacedReason, "_", " "))
+				fmt.Fprintf(&b, "    replaced: unknown (%s)\n", strings.ReplaceAll(d.ReplacedReason, "_", " "))
 			} else {
 				fmt.Fprintf(&b, "    replaced: %s\n", clean(d.Replaced))
 			}
 			for _, e := range d.Evidence {
 				excerpt := strconv.Quote(clean(e.Excerpt))
 				if e.ExcerptRemoved {
-					excerpt = "(excerpt removed)"
+					excerpt = "(excerpt unavailable)"
 				}
-				fmt.Fprintf(&b, "    evidence %s %s  supported now=%t  %s\n", clean(e.Key), e.EventTime.Format(time.RFC3339), e.Supported, excerpt)
+				fmt.Fprintf(&b, "    evidence %s %s  supported now: %t  %s\n", clean(e.Key), e.EventTime.Format(time.RFC3339), e.Supported, excerpt)
 			}
 		}
 	}
 	if len(a.EvidenceStatusEvents) > 0 {
-		b.WriteString("\nEvidence status\n")
+		b.WriteString("\nEvidence support changes\n")
 		for _, e := range a.EvidenceStatusEvents {
-			fmt.Fprintf(&b, "  %s  %s  supported=%t  %s%s\n", clean(e.EvidenceKey), clean(e.SourceVersion), e.Supported, e.Reason, attribution(e.OtherAttemptIDs))
+			fmt.Fprintf(&b, "  %s  %s  supported: %t  reason: %s%s\n", clean(e.EvidenceKey), clean(e.SourceVersion), e.Supported, e.Reason, attribution(e.OtherAttemptIDs))
 		}
 	}
 	if _, err := io.WriteString(w, b.String()); err != nil {
