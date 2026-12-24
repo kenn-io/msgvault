@@ -37,7 +37,7 @@ func TestPersonDeliveryPolicyCommands(t *testing.T) {
 			name: "clear account", op: "clear", args: []string{"--source-id", "042", "--expected-revision", "2", "--reason", "restore"},
 			wantPath:   "/api/v1/people/delivery-policy/write",
 			response:   store.DeliveryPolicyReceipt{After: store.DeliveryPolicyState{SourceID: 42, Revision: 3, EffectivePolicy: store.DeliveryDraftOnly, InheritanceSource: "system_default", Reason: "draft_required"}},
-			wantSubstr: []string{"SOURCE  REVISION", "42", "Default"},
+			wantSubstr: []string{"SOURCE  REVISION", "42", "Default", "comment replies and calendar guest notifications aren't blocked here"},
 		},
 		{
 			name: "read human with lapsed reason", op: "read",
@@ -113,7 +113,9 @@ func TestPersonDeliveryPolicyCommands(t *testing.T) {
 			case "--source-id", "--domain":
 				assert.NotContains(gotBody, "person_uid")
 				assert.NotContains(gotBody, "scope_acknowledgement")
-				assert.NotContains(out.String(), "REASON")
+				if tc.op != "clear" {
+					assert.NotContains(out.String(), "REASON")
+				}
 				if tc.args[0] == "--domain" {
 					assert.Equal("example.test", gotBody["domain"])
 					assert.Equal("send_allowed", gotBody["policy"])

@@ -129,6 +129,9 @@ func newPersonDeliveryPolicyCommand(operation string) *cobra.Command {
 				state.Reason != "explicit_domain_default" && state.Reason != "explicit_source_default" {
 				reasonText = state.Reason
 			}
+			if reasonText == "" && state.SourceID != 0 && state.StoredPolicy == nil {
+				reasonText = "No account rule, so comment replies and calendar guest notifications aren't blocked here"
+			}
 			if reasonText != "" {
 				header += "\tREASON"
 				row += "\t" + textutil.SanitizeTerminal(reasonText)
