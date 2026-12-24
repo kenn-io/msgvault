@@ -22,6 +22,12 @@ import (
 	"go.kenn.io/msgvault/internal/store"
 )
 
+func TestOutputMessageTextMissingDate(t *testing.T) {
+	var out bytes.Buffer
+	require.NoError(t, outputMessageText(&out, &query.MessageDetail{ID: 42}))
+	assert.Contains(t, out.String(), "Date:    unknown\n")
+}
+
 func TestOutputMessageTextSanitizesMultilineBody(t *testing.T) {
 	assert := assert.New(t)
 	done := captureStdout(t)
@@ -312,13 +318,14 @@ func TestResolveMessageIDArg(t *testing.T) {
 func TestOutputMessageSanitizesTextLabelsAndPreservesRelatedID(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
 	label := "Résolu\x1b[2J\x1b]52;c;eA==\x07\x1b]8;;https://example.com\x1b\\link\x1b]8;;\x1b\\"
-	msg := &query.MessageDetail{RelatedMessageID: new(int64(43)), Labels: []string{label, "ordinary"}}
+	msg := &query.MessageDetail{ReplyToMessageID: new(int64(41)), RelatedMessageID: new(int64(43)), Labels: []string{label, "ordinary"}}
 	done := captureStdout(t)
 	err := outputMessageText(os.Stdout, msg)
 	out := done()
 	require.NoError(err)
 	assert.Contains(out, "Labels:  Résolulink, ordinary\n")
 	assert.NotContains(out, "\x1b")
+	assert.Contains(out, "show-message 41")
 	assert.Contains(out, "show-message 43")
 
 	done = captureStdout(t)
@@ -327,10 +334,12 @@ func TestOutputMessageSanitizesTextLabelsAndPreservesRelatedID(t *testing.T) {
 	require.NoError(err)
 	var got struct {
 		Labels           []string `json:"labels"`
+		ReplyToMessageID *int64   `json:"reply_to_message_id"`
 		RelatedMessageID *int64   `json:"related_message_id"`
 	}
 	require.NoError(json.Unmarshal([]byte(out), &got))
 	assert.Equal([]string{label, "ordinary"}, got.Labels)
+	assert.Equal(msg.ReplyToMessageID, got.ReplyToMessageID)
 	assert.Equal(msg.RelatedMessageID, got.RelatedMessageID)
 }
 

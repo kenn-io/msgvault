@@ -25,6 +25,7 @@ func TestBuildActivityPreservesFullExpansionContributions(t *testing.T) {
 		{name: "mixed modalities", messageType: "beeper", conversationType: "group_chat", members: 20, mixed: true, unknown: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			requirements := require.New(t)
 			root, db := writeRelationshipBaseFixture(t, true)
 			writeSyntheticRelationshipFanOut(t, db, root, syntheticRelationshipFanOutOptions{

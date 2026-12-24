@@ -55,11 +55,8 @@ func expandEmoji(content string) string {
 	}
 }
 
-// htmlToText converts an HTML string to plain text by delegating to
-// mime.StripHTML, which strips tags, decodes entities, and normalises
-// whitespace. It is a thin wrapper so tests can target it directly.
 func htmlToText(html string) string {
-	return mime.StripHTML(html)
+	return mime.HTMLBodyText(html)
 }
 
 // recordingLine renders a call-recording pointer for inclusion in the message
@@ -191,10 +188,11 @@ func attachmentText(att Attachment) string {
 		}
 	}
 	if att.ContentType != adaptiveCardContentType {
-		toText := htmlToText
+		convert := htmlToText
 		if att.ContentType == connector {
-			toText = connectorText
+			convert = connectorText
 		}
+		toText := func(s string) string { return convert(mime.PreserveTextLines(s)) }
 		add(card.Title, card.Subtitle, toText(card.Text))
 		if att.ContentType == connector {
 			for _, section := range card.Sections {
@@ -275,7 +273,7 @@ func mapMessage(gm *ChatMessage, conversationID, sourceID int64, sourceMessageID
 	lines := attachmentLines(gm.Attachments)
 	attCount := 0
 	for _, att := range gm.Attachments {
-		if att.ContentURL != "" {
+		if store.IsURLStoragePath(att.ContentURL) {
 			attCount++
 		}
 	}

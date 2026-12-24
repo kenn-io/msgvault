@@ -37,6 +37,42 @@ func TestTimelinePersonExactUnicodeName(t *testing.T) {
 	}
 }
 
+func TestTimelineUnsavedLinkedNames(t *testing.T) {
+	f := storetest.New(t)
+	home := f.EnsureParticipant("home@example.test", "Ana Silva", "example.test")
+	work := f.EnsureParticipant("work@example.test", "Ana Silva", "example.test")
+	_, err := f.Store.LinkParticipants(home, work)
+	require.NoError(t, err)
+
+	matches, err := f.Store.ResolveTimelinePersonContext(t.Context(), "name", "Ana Silva", 2)
+	require.NoError(t, err)
+	require.Len(t, matches, 1)
+
+	other := f.EnsureParticipant("other@example.test", "Ana Silva", "example.test")
+	matches, err = f.Store.ResolveTimelinePersonContext(t.Context(), "name", "Silva", 2)
+	require.NoError(t, err)
+	require.Len(t, matches, 2)
+	assert.Equal(t, other, matches[1].ParticipantID)
+}
+
+func TestTimelinePersonLinkedName(t *testing.T) {
+	f := storetest.New(t)
+	work := f.EnsureParticipant("work@example.test", "Robert Smith", "example.test")
+	home := f.EnsureParticipant("home@example.test", "Bobby Smith", "example.test")
+	person, _, err := f.Store.CreatePersonFromParticipant(work)
+	require.NoError(t, err)
+	_, err = f.Store.LinkParticipants(work, home)
+	require.NoError(t, err)
+
+	for _, name := range []string{"Bobby", "Smith", "bobby smith"} {
+		matches, err := f.Store.ResolveTimelinePersonContext(t.Context(), "name", name, 10)
+		require.NoError(t, err)
+		require.Len(t, matches, 1, name)
+		assert.Equal(t, person.ID, matches[0].PersonID)
+		assert.Equal(t, "Robert Smith", matches[0].DisplayName)
+	}
+}
+
 func TestTimelineStoreBurstsScopeAndResolution(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
@@ -107,6 +143,8 @@ func TestTimelineStoreBurstsScopeAndResolution(t *testing.T) {
 	require.NoError(err)
 	require.Len(scoped.Bursts, 1)
 	assert.Equal(f.Source.ID, scoped.Bursts[0].SourceID)
+	assert.Equal([]store.TimelineCounterpart{{ParticipantID: alice, DisplayName: "Alice", Address: "alice@example.test"}}, scoped.Bursts[0].Counterparts,
+		"a scoped caller sees who wrote the message, not the owner's profile")
 
 	// Person filter hits activity_event_persons directly.
 	byPerson, err := f.Store.ListTimelineBurstsContext(t.Context(), store.TimelineBurstQuery{
@@ -147,6 +185,9 @@ func TestTimelineStoreBurstsScopeAndResolution(t *testing.T) {
 	convC, err := f.Store.EnsureConversation(t.Context(), second.ID, "thread-c", "Private Alice")
 	require.NoError(err)
 	_ = insertEmail(second.ID, convC, "m-4", "Private Alice", "Hidden", alicePrivate, otherOwner, false, day.Add(2*time.Hour))
+	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE participants SET display_name = 'Alice Private' WHERE id = ?`), alice)
+	require.NoError(err)
+	_ = insertEmail(second.ID, convC, "m-5", "Private Alice", "Hidden", alice, otherOwner, false, day.Add(3*time.Hour))
 	_, err = projector.RunOnce(t.Context())
 	require.NoError(err)
 
@@ -157,8 +198,9 @@ func TestTimelineStoreBurstsScopeAndResolution(t *testing.T) {
 	require.NoError(err)
 	require.Len(scopedAfter.Bursts, 1)
 	require.Len(scopedAfter.Bursts[0].Counterparts, 1)
+	assert.Zero(scopedAfter.Bursts[0].Counterparts[0].PersonID)
 	assert.Equal("alice@example.test", scopedAfter.Bursts[0].Counterparts[0].Address)
-	assert.NotEqual("aaa.private@example.test", scopedAfter.Bursts[0].Counterparts[0].Address)
+	assert.Empty(scopedAfter.Bursts[0].Counterparts[0].DisplayName, "another account may have provided the name")
 
 	// Out-of-order ingestion: an older message backfilled AFTER a newer one gets
 	// a larger message_id, but the burst anchor must still be the newest occurred_at.
@@ -239,8 +281,11 @@ func TestTimelineStoreBurstsScopeAndResolution(t *testing.T) {
 	_, err = projector.RunOnce(t.Context())
 	require.NoError(err)
 
+	carolHome := f.EnsureParticipant("carol.home@example.test", "Carol", "example.test")
+	_, err = f.Store.LinkParticipants(carol, carolHome)
+	require.NoError(err)
 	carolPage, err := f.Store.ListTimelineBurstsContext(t.Context(), store.TimelineBurstQuery{
-		ParticipantID: carol, Descending: true, Limit: 10,
+		ParticipantID: carolHome, Descending: true, Limit: 10,
 	})
 	require.NoError(err)
 	require.Len(carolPage.Bursts, 1)
@@ -449,7 +494,10 @@ func TestTimelineStoreBurstsScopeAndResolution(t *testing.T) {
 		RawFormat: "granola_json",
 	})
 	require.NoError(err)
-	require.NoError(f.Store.ReplaceMessageRecipients(frankTrID, "to", []int64{frank}, []string{"Frank"}))
+	frankWork := f.EnsureParticipant("frank.work@example.test", "Frank", "example.test")
+	_, err = f.Store.LinkParticipants(frank, frankWork)
+	require.NoError(err)
+	require.NoError(f.Store.ReplaceMessageRecipients(frankTrID, "to", []int64{frankWork}, []string{"Frank"}))
 	_, err = projector.RunOnce(t.Context())
 	require.NoError(err)
 
@@ -622,4 +670,74 @@ func TestTimelineStoreBurstsScopeAndResolution(t *testing.T) {
 	assert.Equal(allDayStart, cutoffPage.Meetings[0].OccurredAt)
 	require.NotNil(cutoffPage.Meetings[0].Occurrence)
 	assert.Equal(allDayStart, cutoffPage.Meetings[0].Occurrence.Start.UTC())
+}
+
+func TestTimelineShowsAddressesOnlyFromGrantedAccounts(t *testing.T) {
+	const phone, email = "+15550100", "alex@example.test"
+	day := time.Date(2026, 10, 22, 14, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name string
+		// identifier is the service that knows the number.
+		identifier string
+		scoped     bool
+		// merged adds an email address that only the other account knows.
+		merged bool
+		// recorded is the address on the messages, if they have one.
+		recorded string
+		// The stored name is the number itself, and no message has it.
+		wantName, wantAddress string
+	}{
+		{"another account has the number", "signal", true, false, "", "", ""},
+		{"the granted account has the number", "whatsapp", true, false, "", "", phone},
+		{"another account has the email address", "whatsapp", true, true, "", "", phone},
+		{"another account has all addresses", "signal", true, true, "", "", ""},
+		{"the message has another address", "signal", true, true, "old@example.test", "", "old@example.test"},
+		{"the owner reads the profile", "signal", false, false, "", phone, ""},
+		{"the owner reads the profile with an email address", "whatsapp", false, true, "", phone, email},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := storetest.New(t)
+			contact, err := f.Store.EnsureParticipantByPhone(t.Context(), phone, phone, tc.identifier)
+			require.NoError(t, err)
+			if tc.merged {
+				_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE participants SET email_address = ? WHERE id = ?`), email, contact)
+				require.NoError(t, err)
+			}
+			_, _, err = f.Store.CreatePersonFromParticipant(contact)
+			require.NoError(t, err)
+			var granted int64
+			for i, kind := range []string{"whatsapp", "signal_export"} {
+				source, err := f.Store.GetOrCreateSource(kind, "owner-"+kind)
+				require.NoError(t, err)
+				if i == 0 {
+					granted = source.ID
+				}
+				_, err = f.Store.PersistMessage(&store.MessagePersistData{
+					Message: &store.Message{
+						SourceID: source.ID, SourceMessageID: kind, MessageType: "whatsapp",
+						SenderID: sql.NullInt64{Int64: contact, Valid: true}, SentAt: sql.NullTime{Time: day, Valid: true},
+					},
+					Conversation: &store.ConversationPersistData{SourceConversationID: kind},
+					Recipients:   []store.RecipientSet{{Type: "from", ParticipantIDs: []int64{contact}, DisplayNames: []string{""}, EmailAddresses: []string{tc.recorded}}},
+				})
+				require.NoError(t, err)
+			}
+			projector, err := activity.NewProjector(f.Store, activity.Options{Timezone: "UTC"})
+			require.NoError(t, err)
+			_, err = projector.RunOnce(t.Context())
+			require.NoError(t, err)
+
+			ctx := t.Context()
+			if tc.scoped {
+				ctx = sourcescope.WithSourceIDs(ctx, []int64{granted})
+			}
+			page, err := f.Store.ListTimelineBurstsContext(ctx, store.TimelineBurstQuery{FromDate: "2026-10-22", ToDate: "2026-10-22", Limit: 20})
+			require.NoError(t, err)
+			require.NotEmpty(t, page.Bursts)
+			require.Len(t, page.Bursts[0].Counterparts, 1)
+			got := page.Bursts[0].Counterparts[0]
+			assert.Equal(t, tc.wantAddress, got.Address)
+			assert.Equal(t, tc.wantName, got.DisplayName)
+		})
+	}
 }

@@ -24,6 +24,7 @@ func TestDiscoverExportRootAndCSVDirectory(t *testing.T) {
 		require.NoError(os.Mkdir(csvDir, 0o700))
 		writeTestFile(t, filepath.Join(csvDir, "B.CSV"), testHeader+"\n")
 		writeTestFile(t, filepath.Join(csvDir, "a.csv"), testHeader+"\n")
+		writeTestFile(t, filepath.Join(csvDir, "._a.csv"), "\xff")
 		writeTestFile(t, filepath.Join(csvDir, "ignore.txt"), "ignored")
 		require.NoError(os.Symlink(filepath.Join(csvDir, "ignore.txt"), filepath.Join(csvDir, "link.jpg")))
 

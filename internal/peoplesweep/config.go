@@ -126,6 +126,7 @@ type Config struct {
 // Enabled is a pointer so a nil value still means "default"; an explicit
 // enabled = false in the file survives ApplyDefaults.
 type BriefConfig struct {
+	VerifiedEmail    bool          `toml:"verified_email"`
 	Enabled          *bool         `toml:"enabled"`
 	MinInterval      time.Duration `toml:"min_interval"`
 	PreCallWindow    time.Duration `toml:"pre_call_window"`

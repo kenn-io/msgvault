@@ -6,6 +6,7 @@ import (
 	"encoding/json/v2"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -319,6 +320,7 @@ func TestImportContractEmailSubjectAndHTMLBody(t *testing.T) {
 		name, content, body string
 		email               map[string]any
 	}{
+		{"link", `<a href="https://example.org">guide</a>`, "guide (https://example.org)", map[string]any{"html_content": map[string]any{"reply": `<a href="https://example.org">guide</a>`}}},
 		{"html", "<div>Hello &amp; goodbye</div>", "Hello & goodbye", map[string]any{"html_content": map[string]any{"reply": "<div>Hello &amp; goodbye</div>"}}},
 		{"plain_text_address", "Contact <support@example.com> for help.", "Contact <support@example.com> for help.", map[string]any{"text_content": map[string]any{"full": "Contact <support@example.com> for help."}, "html_content": map[string]any{"full": "<p>Contact support for help.</p>"}}},
 		{"empty_plain_reply", "<div>Review &amp; confirm</div>", "Review & confirm", map[string]any{"text_content": map[string]any{"reply": ""}, "html_content": map[string]any{"reply": "<div>Review &amp; confirm</div>"}}},
@@ -375,6 +377,7 @@ func TestImportContractCallFallbackAndLifecycleKeepsOneLinkedMeeting(t *testing.
 		"accepted_by": map[string]any{"id": 7, "name": "Example Agent"},
 	}}
 	api := newContractAPI(t, 3, []map[string]any{message})
+	api.Channel = "Channel::Voice"
 	st := testutil.NewTestStore(t)
 	importer, source := contractRegister(t, st, api)
 	_, err := importer.Import(t.Context(), ImportOptions{InboxID: 7, IncludePrivate: true})
@@ -798,6 +801,42 @@ func TestImportContractShortPhone(t *testing.T) {
 				require.Equal(t, sender.Int64, id)
 				assert.False(t, hasPhone)
 			}
+		})
+	}
+}
+
+func TestImportContractJoinsContactsOnlyByProvenAddress(t *testing.T) {
+	const email, phone = "alice@example.com", "+12025550101"
+	for channel, joined := range map[string]string{
+		"Channel::WebWidget": "", "Channel::Api": "", "": "",
+		"Channel::Email": email, "Channel::Whatsapp": phone, "Channel::TwilioSms": phone,
+	} {
+		t.Run(channel, func(t *testing.T) {
+			st := testutil.NewTestStore(t)
+			known := map[string]int64{}
+			var err error
+			known[email], err = st.EnsureParticipantContext(t.Context(), email, "Alice", "example.com")
+			require.NoError(t, err)
+			known[phone], err = st.EnsureParticipantByPhone(t.Context(), phone, "Bob", "whatsapp")
+			require.NoError(t, err)
+			contact := map[string]any{"id": int64(9), "type": "contact", "name": "Visitor", "email": email, "phone_number": phone}
+			api := newContractAPI(t, 3, []map[string]any{chatwootapi.Message(101, 1767225601, contact)})
+			api.Contact, api.Channel = contact, channel
+			importer, _ := contractRegister(t, st, api)
+			_, err = importer.Import(t.Context(), ImportOptions{InboxID: 7})
+			require.NoError(t, err)
+
+			id := contractArchivedMessageID(t, st, "101")
+			sender := contractSender(t, st, id).Int64
+			from := contractRecipients(t, st, id, "from")
+			require.Len(t, from, 1)
+			for address, participant := range known {
+				assert.Equal(t, address == joined, participant == sender, address)
+			}
+			assert.Equal(t, joined == email, from[0].EmailAddress == email, "only a proven address is shown as the sender")
+			observed, err := st.ListParticipantObservationsContext(t.Context(), sender, true)
+			require.NoError(t, err)
+			assert.True(t, slices.ContainsFunc(observed, func(o store.ParticipantContactObservation) bool { return o.NormalizedValue == email }), "the contact keeps the address that the visitor entered")
 		})
 	}
 }

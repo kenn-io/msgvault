@@ -54,6 +54,7 @@ import (
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/packcatalog"
 	"go.kenn.io/msgvault/internal/synctechsms"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/dbtest"
@@ -3610,7 +3611,7 @@ func TestCLIAttachmentServesPackedBlob(t *testing.T) {
 		CreatedAt:   time.Now(),
 	}, []store.PackIndexEntry{entry}), "RecordPackedBlobs")
 
-	bs, err := attachmentstore.New(store.NewPackCatalog(st), attachmentsDir)
+	bs, err := attachmentstore.New(packcatalog.New(st), attachmentsDir)
 	require.NoError(t, err)
 	// Close cached pack readers before t.TempDir cleanup; Windows cannot
 	// delete the .mvpack file while a reader holds it open.
@@ -4759,6 +4760,7 @@ func TestHandleGetMessage(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	srv, mock := newTestServerWithMockStore(t)
+	mock.messages[0].ReplyToMessageID = new(int64(41))
 	mock.messages[0].RelatedMessageID = new(int64(43))
 	mock.messages[0].ConversationTitle = "Team chat"
 	mock.messages[0].HiddenTextPresent = true
@@ -4774,6 +4776,7 @@ func TestHandleGetMessage(t *testing.T) {
 	require.NoError(t, json.NewDecoder(w.Body).Decode(&resp), "failed to decode response")
 
 	assert.Equal(int64(1), resp.ID, "id")
+	assert.Equal(new(int64(41)), resp.ReplyToMessageID)
 	assert.Equal(new(int64(43)), resp.RelatedMessageID)
 	assert.Equal("Test Subject", resp.Subject, "subject")
 	assert.Equal("Team chat", resp.ConversationTitle, "conversation title")
@@ -4813,6 +4816,7 @@ func TestHandleGetMessage_EngineBodyHTMLAndRelatedID(t *testing.T) {
 		Messages: map[int64]*query.MessageDetail{
 			42: {
 				ID:                42,
+				ReplyToMessageID:  new(int64(41)),
 				RelatedMessageID:  new(int64(43)),
 				SourceMessageID:   "source-42",
 				Subject:           "HTML Email",
@@ -4844,6 +4848,7 @@ func TestHandleGetMessage_EngineBodyHTMLAndRelatedID(t *testing.T) {
 	assert.Equal("HTML Email", resp["subject"], "subject")
 	assert.Equal("Sender <sender@example.com>", resp["from"], "from")
 	assert.Equal(true, resp["is_from_me"], "is_from_me")
+	assert.InDelta(41, resp["reply_to_message_id"], 0)
 	assert.InDelta(43, resp["related_message_id"], 0)
 	assert.NotContains(resp, "deleted_at", "deleted_at should be omitted for live message")
 }
@@ -5904,6 +5909,7 @@ func TestHandleGmailIDsByFilterResolvesSearchAndFilterTogether(t *testing.T) {
 		},
 	}
 	srv := newTestServerWithEngine(t, engine)
+	srv.ftsIndexComplete.Store(true)
 
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/messages/gmail-ids?sender=alice@example.com&q=invoice&search_mode=deep", nil)
 	w := httptest.NewRecorder()
@@ -5999,6 +6005,7 @@ func TestHandleGmailIDsByFilterResolvesDisplayedAggregateSearch(t *testing.T) {
 		},
 	}
 	srv := newTestServerWithEngine(t, engine)
+	srv.ftsIndexComplete.Store(true)
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet,
 		"/api/v1/messages/gmail-ids?sender=alice@example.com&q=invoice&search_mode=aggregate&view_type=senders&aggregate_key=alice@example.com", nil)
 	w := httptest.NewRecorder()
@@ -7879,7 +7886,7 @@ func TestHandleSearch_HybridResponseItemShape(t *testing.T) {
 			FromName:       "Alice",
 			To:             []string{"bob@example.com"},
 			Cc:             []string{"carol@example.com"},
-			SentAt:         time.Date(2024, 1, 15, 10, 30, 0, 0, time.UTC),
+			SentAt:         time.Date(2024, 1, 15, 10, 30, 0, 123456789, time.UTC),
 			DeletedAt:      &deletedAt,
 			Snippet:        "discussion of Q1 priorities",
 			Labels:         []string{"INBOX", "Work"},
@@ -7930,6 +7937,7 @@ func TestHandleSearch_HybridResponseItemShape(t *testing.T) {
 	for _, k := range wantKeys {
 		assert.Contains(got, k, "missing key %q in hybrid result item, got keys: %v", k, mapKeys(got))
 	}
+	assert.Equal("2024-01-15T10:30:00.123456789Z", got["sent_at"])
 	assert.NotContains(got, "score", "'score' key present without explain=1, got %v", got["score"])
 	// Spot-check a couple of values to make sure it's the same message.
 	id, _ := got["id"].(float64)
@@ -8478,31 +8486,41 @@ func TestHandleSearch_UnknownMode(t *testing.T) {
 	assert.Equal(t, "invalid_mode", errResp.Error, "error")
 }
 
-func TestHandleQuery_SQLiteEngine503(t *testing.T) {
+func TestHandleQuery_EngineUnavailable503(t *testing.T) {
 	t.Parallel()
-	engine := query.NewSQLiteEngine(nil)
+	for _, tc := range []struct {
+		name    string
+		engine  query.Engine
+		mode    string
+		message string
+	}{
+		{
+			name:    "PostgreSQL",
+			engine:  query.NewPostgreSQLEngine(nil),
+			mode:    AnalyticsModePostgres,
+			message: "SQL queries require a SQLite archive; this archive uses PostgreSQL",
+		},
+		{
+			name:    "SQLite",
+			engine:  query.NewSQLiteEngine(nil),
+			message: ErrSQLQueryEngineUnavailable.Error(),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := NewServerWithOptions(ServerOptions{
+				Config:        &config.Config{},
+				Engine:        tc.engine,
+				AnalyticsMode: tc.mode,
+				Logger:        testLogger(),
+			})
 
-	cfg := &config.Config{
-		Server: config.ServerConfig{APIPort: 8080},
+			w := postExploreJSON(t, srv, "/api/v1/query", `{"sql":"SELECT 1"}`)
+			require.Equal(t, http.StatusServiceUnavailable, w.Code, w.Body.String())
+			resp := decodeErrorEnvelope(t, w)
+			assert.Equal(t, "engine_unavailable", resp.Error)
+			assert.Equal(t, tc.message, resp.Message)
+		})
 	}
-	srv := NewServerWithOptions(ServerOptions{
-		Config: cfg,
-		Engine: engine,
-		Logger: testLogger(),
-	})
-
-	body := `{"sql": "SELECT 1"}`
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/query", strings.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	w := httptest.NewRecorder()
-
-	srv.Router().ServeHTTP(w, req)
-
-	assert.Equal(t, http.StatusServiceUnavailable, w.Code, "status (body: %s)", w.Body.String())
-
-	var errResp ErrorResponse
-	require.NoError(t, json.NewDecoder(w.Body).Decode(&errResp), "failed to decode error response")
-	assert.Equal(t, "engine_unavailable", errResp.Error, "error")
 }
 
 func TestHandleQuery_DuckDBInitializing503(t *testing.T) {
@@ -8538,6 +8556,7 @@ func TestHandleQuery_DuckDBInitializing503(t *testing.T) {
 			var errResp ErrorResponse
 			require.NoError(json.NewDecoder(w.Body).Decode(&errResp), "failed to decode error response")
 			assert.Equal("engine_unavailable", errResp.Error, "error")
+			assert.Equal(AnalyticsInitializingMessage, errResp.Message)
 			assert.False(runnerCalled, "initializing DuckDB must not fall through to the SQLite query runner")
 		})
 	}
@@ -9230,7 +9249,7 @@ func TestHandleGetAttachmentContent_HashlessAliasFallback(t *testing.T) {
 			seedAttachmentFile(t, cfg, hash, content)
 			_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`DELETE FROM messages WHERE id=?`), donor)
 			require.NoError(err)
-			bs, err := attachmentstore.New(store.NewPackCatalog(f.Store), cfg.AttachmentsDir())
+			bs, err := attachmentstore.New(packcatalog.New(f.Store), cfg.AttachmentsDir())
 			require.NoError(err)
 			t.Cleanup(func() { assert.NoError(bs.Close()) })
 			_, _, err = bs.OpenStream(t.Context(), hash)
@@ -10060,6 +10079,13 @@ func TestHandleSourceStatusIncludesPersistedDiscordSkips(t *testing.T) {
 	}, got.Unresolved.Groups[0].Examples)
 }
 
+func TestQueryMessageSentAt(t *testing.T) {
+	sentAt := time.Date(2026, 1, 1, 12, 0, 0, 123456789, time.UTC)
+	const want = "2026-01-01T12:00:00.123456789Z"
+	assert.Equal(t, want, messageDetailFromQuery(&query.MessageDetail{SentAt: sentAt}).SentAt)
+	assert.Equal(t, want, toMessageSummaryFromQuery(query.MessageSummary{SentAt: sentAt}).SentAt)
+}
+
 func TestHandleCLIExactSource(t *testing.T) {
 	t.Parallel()
 	st := testutil.NewTestStore(t)
@@ -10127,5 +10153,33 @@ func TestHandleCLIExactSource(t *testing.T) {
 		}
 		assert.Equal(t, http.StatusBadRequest, get("source_id=0").Code)
 		assert.Equal(t, http.StatusBadRequest, get("source_id=1&account=alice").Code)
+	}
+}
+
+func TestHandleGmailIDsByFilterRefusesIndexRebuiltDuringSearch(t *testing.T) {
+	t.Parallel()
+	var srv *Server
+	targets := []query.DeletionTarget{{MessageID: 1, SourceID: 1, SourceType: "gmail", SourceIdentifier: "user@example.com", SourceMessageID: "gm-1"}}
+	engine := &querytest.MockEngine{
+		GetDeletionTargetsBySearchFunc: func(context.Context, *search.Query, query.MessageFilter, query.DeletionSearchMode) ([]query.DeletionTarget, error) {
+			srv.ftsRebuildGen.Add(2) // a whole rebuild ran while the search did
+			return targets, nil
+		},
+		GetDeletionTargetsByAggregateSearchFunc: func(context.Context, string, query.MessageFilter, query.ViewType, string) ([]query.DeletionTarget, error) {
+			srv.ftsRebuildGen.Add(2)
+			return targets, nil
+		},
+	}
+	srv = newTestServerWithEngine(t, engine)
+	srv.ftsIndexComplete.Store(true)
+	for mode, want := range map[string]int{
+		"deep": http.StatusConflict, "aggregate&view_type=senders&aggregate_key=a%40example.com": http.StatusConflict, "fast": http.StatusOK,
+	} {
+		w := httptest.NewRecorder()
+		srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/messages/gmail-ids?q=-invoice&search_mode="+mode, nil))
+		assert.Equal(t, want, w.Code, "%s: %s", mode, w.Body.String())
+		if want == http.StatusConflict {
+			assert.Contains(t, w.Body.String(), "search_index_incomplete")
+		}
 	}
 }

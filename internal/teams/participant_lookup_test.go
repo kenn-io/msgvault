@@ -14,6 +14,7 @@ import (
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/msginspect"
 )
 
 func lookupMessage(id string) *ChatMessage {
@@ -47,7 +48,7 @@ func TestTeamsColdLookupMemoPreservesAdmission(t *testing.T) {
 	work, err := st.CaptureConversationPolicyWork(t.Context())
 	requirements.NoError(err)
 	var calls atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		if err := st.SetConversationPolicyOverride(r.Context(), source, "lookup-room", conversationpolicy.Cold); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -62,7 +63,7 @@ func TestTeamsColdLookupMemoPreservesAdmission(t *testing.T) {
 		_, persisted, err := imp.persistMessage(t.Context(), room, source, id, lookupMessage(id), ImportOptions{}, &ImportSummary{}, nil)
 		requirements.NoError(err)
 		requirements.True(persisted)
-		archived, err := st.InspectMessage(id)
+		archived, err := msginspect.Message(st, id)
 		requirements.NoError(err)
 		assertions.Equal("Retained lookup text", archived.BodyText)
 		assertions.Equal(1, archived.RecipientCounts["mention"])
@@ -100,7 +101,7 @@ func TestTeamsColdRosterSeedsRawLookup(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	source, room := lookupRoom(t, st)
 	var calls atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.URL.Path == "/teams/synthetic/members" {
 			_, _ = w.Write([]byte(`{"value":[{"id":"member","userId":"lookup-object","email":"roster@example.test","displayName":"Roster name"}]}`))
@@ -151,7 +152,7 @@ func TestTeamsNegativeLookupMemoExpiresWithResolver(t *testing.T) {
 			st := testutil.NewTestStore(t)
 			source, room := lookupRoom(t, st)
 			var calls atomic.Int32
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			srv := httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
 				calls.Add(1)
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(status)

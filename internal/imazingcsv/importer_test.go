@@ -2322,6 +2322,42 @@ func messageLabelCount(t *testing.T, st *store.Store, messageID, labelID int64) 
 	return count
 }
 
+// Earlier versions read the sender name X5550000002 as the number +15550000002.
+func TestImporterMovesMessageFromNumberToSenderName(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	row := []string{"Shop", "2024-06-01 12:01:00", "", "", "SMS", "Incoming", "+15550000002", "Shop", "", "", "", "hello", "", ""}
+	exportDir := newTestExport(t, [][]string{row})
+	importer := NewImporter(st, Options{Owner: "+15550000001", Timezone: "UTC"})
+	_, err := importer.ImportPath(t.Context(), exportDir)
+	require.NoError(t, err)
+	source, err := st.GetSourceByTypeAndIdentifier(t.Context(), SourceType, "+15550000001")
+	require.NoError(t, err)
+	before := sourceMessageIDs(t, st, source.ID)
+
+	row[6] = "X5550000002"
+	writeTestCSV(t, filepath.Join(exportDir, "csv", "messages.csv"), [][]string{row})
+	_, err = importer.ImportPath(t.Context(), exportDir)
+	require.NoError(t, err)
+	assert.Equal(t, before, sourceMessageIDs(t, st, source.ID), "the message is updated, not added again")
+	name, _, err := st.ParticipantByIdentifierContext(t.Context(), SourceType, "X5550000002")
+	require.NoError(t, err)
+	var sender int64
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT sender_id FROM messages`).Scan(&sender))
+	assert.Equal(t, name, sender)
+}
+
+func TestMessageIDSenderKeyIgnoresLettersOfSenderNames(t *testing.T) {
+	for value, want := range map[string]string{
+		"X5550000002":   "phone:+15550000002",
+		"X+15550000002": "opaque:X+15550000002",
+		"Shop":          "opaque:Shop",
+	} {
+		sender, err := normalizeIdentity(value, "")
+		require.NoError(t, err)
+		assert.Equal(t, want, messageIDSenderKey(sender), value)
+	}
+}
+
 func TestImporterStoresAttachmentsBesideCSV(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	const ref = "IMG_0001.heic"

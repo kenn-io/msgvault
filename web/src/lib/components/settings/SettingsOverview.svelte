@@ -44,6 +44,7 @@
     onStart: (action: Extract<OverviewAction, { kind: 'start' }>) => void;
   } = $props();
 
+  const consentID = $props.id();
 </script>
 
 {#snippet rowActions(action: OverviewAction | undefined, authority: OverviewRow['relatedStatus'], name: string, failed: boolean, buildFailed = false, setupFailed = false)}
@@ -60,7 +61,7 @@
           {#if working[action.id]}
             <Button size="sm" surface="soft" tone="info" ariaLabel={`Build index, ${name}`} label="Working…" disabled />
           {:else}
-            <BuildIndexAction size="sm" surface="soft" label={retries ? 'Retry' : 'Build index'} ariaLabel={`${retries ? 'Retry' : 'Build index'}, ${name}`} onconfirm={() => onStart(action)} />
+            <BuildIndexAction resumable={action.resumable} size="sm" surface="soft" label={retries ? 'Retry' : 'Build index'} ariaLabel={`${retries ? 'Retry' : 'Build index'}, ${name}`} onconfirm={() => onStart(action)} />
           {/if}
         {:else if action?.kind === 'start'}
           <Button
@@ -69,6 +70,7 @@
             surface="soft"
             label={working[action.id] ? 'Working…' : retries ? 'Retry' : action.label}
             ariaLabel={`${retries ? 'Retry' : action.label}, ${name}`}
+            ariaDescribedby={action.consent ? consentID : undefined}
             disabled={Boolean(working[action.id])}
             onclick={() => onStart(action)}
           />
@@ -114,7 +116,7 @@
       <span class="row__chip"><Chip size="xs" tone={row.chip.tone} uppercase={false}>{row.chip.text}</Chip></span>
       {@render rowActions(action, authority, row.name, Boolean(error) || buildRetry, buildRetry)}
       {#if action?.kind === 'host'}<span class="row__consent">{action.text}</span>{/if}
-      {#if action?.kind === 'start' && action.consent}<span class="row__consent">{action.consent}</span>{/if}
+      {#if action?.kind === 'start' && action.consent}<span id={consentID} class="row__consent">{action.consent}</span>{/if}
       {/if}
       {#if error && !recovery}<p class="row__error" role="alert">{error}</p>{/if}
     </li>

@@ -159,7 +159,7 @@ func writeHybridResultsTableWidth(out io.Writer, results []daemonclient.CLIHybri
 		}
 		row := []searchTableCell{
 			{text: strconv.FormatInt(r.ID, 10)},
-			{text: r.SentAt.Format("2006-01-02")},
+			{text: formatSummaryDate(r.SentAt)},
 			{text: normalizeSearchTableText(from)},
 			subject,
 		}
@@ -199,11 +199,14 @@ func outputHybridResultsJSON(resp *daemonclient.CLIHybridSearch, explain bool) e
 			"id":                  r.ID,
 			"subject":             r.Subject,
 			"from_email":          r.FromEmail,
-			"sent_at":             r.SentAt.Format(time.RFC3339),
+			"sent_at":             r.SentAt.Format(time.RFC3339Nano),
 			"boosted":             r.SubjectBoosted,
 			"conversation_id":     r.Message.ConversationID,
 			"snippet":             r.Message.Snippet,
 			"hidden_text_present": r.Message.HiddenTextPresent,
+		}
+		if r.Message.MessageType != "" {
+			row["message_type"] = r.Message.MessageType
 		}
 		if r.AttachmentCount != nil {
 			row["attachment_count"] = *r.AttachmentCount

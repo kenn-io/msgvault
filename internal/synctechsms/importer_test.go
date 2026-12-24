@@ -16,6 +16,7 @@ import (
 	"go.kenn.io/msgvault/internal/attachmentstore"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/packcatalog"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
@@ -717,7 +718,7 @@ func TestImporterRestoresAttachments(t *testing.T) {
 		require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), `SELECT content_hash FROM attachments`).Scan(&hash))
 		layout, err := packstore.NewLayout(attachmentsDir, packstore.LayoutOptions{Staging: packstore.StagingSameDirectory})
 		require.NoError(t, err)
-		maintainer, err := packstore.NewMaintainer(store.NewPackCatalog(f.Store), layout, packstore.MaintainerOptions{})
+		maintainer, err := packstore.NewMaintainer(packcatalog.New(f.Store), layout, packstore.MaintainerOptions{})
 		require.NoError(t, err)
 		t.Cleanup(func() { assert.NoError(t, maintainer.Close()) })
 		_, err = maintainer.Pack(t.Context(), packstore.PackOptions{})
@@ -738,7 +739,7 @@ func TestImporterRestoresAttachments(t *testing.T) {
 		summary, err = imp.ImportPath(t.Context(), dir)
 		require.NoError(t, err)
 		assert.Empty(t, summary.MessageIDs)
-		blobs, err := attachmentstore.New(store.NewPackCatalog(f.Store), attachmentsDir)
+		blobs, err := attachmentstore.New(packcatalog.New(f.Store), attachmentsDir)
 		require.NoError(t, err)
 		t.Cleanup(func() { assert.NoError(t, blobs.Close()) })
 		reader, _, err := blobs.Open(t.Context(), hash)
@@ -748,4 +749,23 @@ func TestImporterRestoresAttachments(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "hello", string(data))
 	})
+}
+
+func TestImporterKeepsSenderNameApartFromPhoneNumber(t *testing.T) {
+	f := storetest.New(t)
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "messages.xml"), `<smses count="2">
+  <sms address="+15551234567" date="1717214400000" type="1" body="from the contact" contact_name="Alice" />
+  <sms address="X5551234567" date="1717214500000" type="1" body="from a name" contact_name="null" />
+</smses>`)
+	imp := NewImporter(f.Store, ImportOptions{OwnerPhone: "+15550000001", IncludeSMS: true})
+	_, err := imp.ImportPath(t.Context(), dir)
+	require.NoError(t, err)
+	assertMessageCount(t, f.Store, 2)
+	assertConversationCount(t, f.Store, 2)
+	sender, _, err := f.Store.ParticipantByIdentifierContext(t.Context(), ParticipantIdentifierType, "X5551234567")
+	require.NoError(t, err)
+	var got int64
+	require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), `SELECT sender_id FROM messages WHERE snippet = 'from a name'`).Scan(&got))
+	assert.Equal(t, sender, got)
 }

@@ -33,6 +33,58 @@ components:
       required:
         - accounts
       type: object
+    AccountMergeResult:
+      additionalProperties: true
+      properties:
+        agent_tokens_ended:
+          description: Labels of agent tokens that the merge ends, or would end in a dry run, because it adds messages they were not issued for.
+          items:
+            type: string
+          type: array
+        already_merged:
+          type: boolean
+        ambiguous_matches:
+          format: int64
+          type: integer
+        attachments_copied:
+          format: int64
+          type: integer
+        checkpoint_conflicts:
+          format: int64
+          type: integer
+        conversations_moved:
+          format: int64
+          type: integer
+        dry_run:
+          type: boolean
+        duplicates_hidden:
+          format: int64
+          type: integer
+        from_source_id:
+          format: int64
+          type: integer
+        identities_merged:
+          format: int64
+          type: integer
+        into_source_id:
+          format: int64
+          type: integer
+        messages_moved:
+          format: int64
+          type: integer
+      required:
+        - from_source_id
+        - into_source_id
+        - messages_moved
+        - duplicates_hidden
+        - ambiguous_matches
+        - conversations_moved
+        - attachments_copied
+        - identities_merged
+        - checkpoint_conflicts
+        - already_merged
+        - dry_run
+      type: object
     AccountScope:
       additionalProperties: false
       properties:
@@ -3227,6 +3279,9 @@ components:
         related_message_id:
           format: int64
           type: integer
+        reply_to_message_id:
+          format: int64
+          type: integer
         rfc822_message_id:
           type: string
         sender_auth:
@@ -5423,6 +5478,10 @@ components:
           type: string
         sender_label:
           type: string
+        sender_participant_id:
+          description: Participant who sent the anchor message, when known.
+          format: int64
+          type: integer
         source_id:
           format: int64
           type: integer
@@ -9419,6 +9478,9 @@ components:
           $ref: "#/components/schemas/MessageRecipients"
           description: Recipient names and addresses from query engine responses for GET /messages/filter, /messages/{id}, /search/domains, /search/fast, and /search/deep.
         related_message_id:
+          format: int64
+          type: integer
+        reply_to_message_id:
           format: int64
           type: integer
         sender_auth:
@@ -15780,6 +15842,8 @@ components:
             - owner_sent_to
             - no_relationship
           type: string
+        shared_profile:
+          type: boolean
         source_counts:
           items:
             $ref: "#/components/schemas/SourceCount"
@@ -16517,6 +16581,8 @@ components:
         score:
           format: double
           type: number
+        shared_profile:
+          type: boolean
         signals:
           $ref: "#/components/schemas/RelationshipSignals"
       required:
@@ -17871,53 +17937,6 @@ components:
         - signals
         - confirmed_at
       type: object
-    SourceMergeResult:
-      additionalProperties: true
-      properties:
-        already_merged:
-          type: boolean
-        ambiguous_matches:
-          format: int64
-          type: integer
-        attachments_copied:
-          format: int64
-          type: integer
-        checkpoint_conflicts:
-          format: int64
-          type: integer
-        conversations_moved:
-          format: int64
-          type: integer
-        dry_run:
-          type: boolean
-        duplicates_hidden:
-          format: int64
-          type: integer
-        from_source_id:
-          format: int64
-          type: integer
-        identities_merged:
-          format: int64
-          type: integer
-        into_source_id:
-          format: int64
-          type: integer
-        messages_moved:
-          format: int64
-          type: integer
-      required:
-        - from_source_id
-        - into_source_id
-        - messages_moved
-        - duplicates_hidden
-        - ambiguous_matches
-        - conversations_moved
-        - attachments_copied
-        - identities_merged
-        - checkpoint_conflicts
-        - already_merged
-        - dry_run
-      type: object
     SourceReference:
       additionalProperties: false
       properties:
@@ -18235,6 +18254,9 @@ components:
         journal_lag:
           format: int64
           type: integer
+        local:
+          description: The built-in model indexes attachments on the daemon's computer
+          type: boolean
         reconciliation_complete:
           type: boolean
         retryable:
@@ -18259,6 +18281,7 @@ components:
           $ref: "#/components/schemas/ProviderUsage"
       required:
         - generation
+        - local
         - eligible
         - current
         - stale
@@ -19919,7 +19942,7 @@ components:
       type: apiKey
 info:
   title: msgvault API
-  version: 5.127.0
+  version: 5.141.0
 openapi: 3.1.0
 paths:
   /api/ping:
@@ -22416,7 +22439,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/SourceMergeResult"
+                $ref: "#/components/schemas/AccountMergeResult"
           description: OK
         "400":
           content:

@@ -20,27 +20,15 @@ func TestDocbankAttachmentQueryReceipts(t *testing.T) {
 	mid := f.CreateMessage("stored")
 	require.NoError(t, f.Store.UpsertAttachmentRecord(t.Context(), mid, store.AttachmentWrite{ContentHash: hash, Size: 20, StoragePath: "aa/" + hash}))
 	require.NoError(t, f.Store.RecordDocbankAttachment(t.Context(), "dest", store.DocbankAttachmentDelivery{ContentHash: hash}, store.DocbankAttachmentRef{Endpoint: "https://docbank.example.com", Folder: "/msgvault", NodeID: 8, VersionID: "v1"}, ""))
-	t.Run("DuckDB scanner", func(t *testing.T) {
-		require := require.New(t)
-		assert := assert.New(t)
-		if f.Store.IsPostgreSQL() {
-			t.Skip("DuckDB scanner reads SQLite")
-		}
-		var sequence int
-		var name, path string
-		require.NoError(f.Store.DB().QueryRowContext(t.Context(), `PRAGMA database_list`).Scan(&sequence, &name, &path))
-		engine, err := query.NewDuckDBEngine(t.Context(), "", path, nil)
-		require.NoError(err)
-		t.Cleanup(func() { _ = engine.Close() })
-		if !query.HasSQLiteScanner(engine) {
-			t.Skip("DuckDB sqlite_scanner extension unavailable")
-		}
-		msg, err := engine.GetMessage(t.Context(), mid)
-		require.NoError(err)
-		require.Len(msg.Attachments, 1)
-		assert.Equal(hash, msg.Attachments[0].ContentHash)
-		assert.Equal([]store.DocbankAttachmentRef{{Endpoint: "https://docbank.example.com", Folder: "/msgvault", NodeID: 8, VersionID: "v1", BlobHash: hash}}, msg.Attachments[0].Docbank)
-	})
+	engine := query.NewSQLiteEngine(f.Store.DB())
+	if f.Store.IsPostgreSQL() {
+		engine = query.NewEngineWithDialect(f.Store.DB(), query.PostgreSQLQueryDialect{})
+	}
+	msg, err := engine.GetMessage(t.Context(), mid)
+	require.NoError(t, err)
+	require.Len(t, msg.Attachments, 1)
+	assert.Equal(t, hash, msg.Attachments[0].ContentHash)
+	assert.Equal(t, []store.DocbankAttachmentRef{{Endpoint: "https://docbank.example.com", Folder: "/msgvault", NodeID: 8, VersionID: "v1", BlobHash: hash}}, msg.Attachments[0].Docbank)
 }
 
 func TestDocbankAttachmentQueryAliasReceipts(t *testing.T) {

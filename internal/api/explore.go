@@ -748,11 +748,15 @@ func (s *Server) handleExplorePreflight(w http.ResponseWriter, r *http.Request) 
 	token := state.issueOperation(selectionHash, stats.Count, stats.CacheRevision)
 	unavailableActions := make([]ExploreUnavailableAction, 0, 4)
 	actionTargets := make([]ExploreActionTarget, 0, 1)
-	// Staging takes the deletable subset of a mixed selection, so only a
-	// selection with nothing deletable makes the action unavailable.
+	// Staging skips items it can't delete, so only the deletable ones must
+	// belong to one account.
 	if stats.DeletableCount == 0 {
 		unavailableActions = append(unavailableActions, ExploreUnavailableAction{
 			Action: "stage_deletion", Reason: "selection_contains_items_that_cannot_be_deleted_from_source",
+		})
+	} else if stats.MixedDeletionAccounts != "" {
+		unavailableActions = append(unavailableActions, ExploreUnavailableAction{
+			Action: "stage_deletion", Reason: "multi_account_selection:" + stats.MixedDeletionAccounts,
 		})
 	}
 	if stats.FileCount == 0 {
@@ -1538,6 +1542,15 @@ func (s *Server) resolvePagedExploreSearch(
 }
 
 func (s *Server) resolveExploreSearch(ctx context.Context, w http.ResponseWriter, request ExploreHTTPRequest) (query.SearchSpec, string, bool) {
+	return s.resolveExploreSearchWith(ctx, w, request, false)
+}
+
+// resolveExploreSearchWith resolves a request's search. With requireIndex, a
+// text search fails when the full-text index cannot answer it, instead of
+// matching subjects and snippets only.
+func (s *Server) resolveExploreSearchWith(
+	ctx context.Context, w http.ResponseWriter, request ExploreHTTPRequest, requireIndex bool,
+) (query.SearchSpec, string, bool) {
 	if request.SearchMode == "" {
 		return query.SearchSpec{}, "", true
 	}
@@ -1547,7 +1560,7 @@ func (s *Server) resolveExploreSearch(ctx context.Context, w http.ResponseWriter
 		return query.SearchSpec{}, "", false
 	}
 	if request.SearchMode == exploreSearchModeSemantic || request.SearchMode == exploreSearchModeHybrid {
-		return s.resolveExploreVectorSearch(ctx, w, request)
+		return s.resolveExploreVectorSearch(ctx, w, request, requireIndex)
 	}
 	if request.SearchMode != exploreSearchModeFullText {
 		writeError(w, http.StatusBadRequest, "invalid_search_mode", "search_mode must be full_text, semantic, or hybrid")
@@ -1582,7 +1595,11 @@ func (s *Server) resolveExploreSearch(ctx context.Context, w http.ResponseWriter
 	var reportedTotal int64
 	if matchable {
 		started := time.Now()
-		ids, reportedTotal, err = s.store.SearchMessageIDsQueryContext(ctx, parsed, candidateCap)
+		searchIDs := s.store.SearchMessageIDsQueryContext
+		if requireIndex && parsed.HasAnyTextTerms() {
+			searchIDs = s.store.SearchMessageIDsFTSContext
+		}
+		ids, reportedTotal, err = searchIDs(ctx, parsed, candidateCap)
 		addExploreTiming(w, "lexical", time.Since(started))
 		if err != nil {
 			if s.writeIfContextError(w, err) {
@@ -1681,7 +1698,10 @@ func requireCompleteCandidatePool(w http.ResponseWriter, spec query.SearchSpec) 
 	return false
 }
 
-func (s *Server) resolveExploreVectorSearch(ctx context.Context, w http.ResponseWriter, request ExploreHTTPRequest) (query.SearchSpec, string, bool) {
+func (s *Server) resolveExploreVectorSearch(
+	ctx context.Context, w http.ResponseWriter, request ExploreHTTPRequest, requireIndex bool,
+) (query.SearchSpec, string, bool) {
+	indexIntact := s.watchSearchIndex()
 	// Gate BEFORE the snapshot branch: a cached candidate snapshot would
 	// otherwise keep serving a wrongly-scoped index after scope drift
 	// without touching any fingerprint check at all.
@@ -1698,6 +1718,10 @@ func (s *Server) resolveExploreVectorSearch(ctx context.Context, w http.Response
 		snapshot, ok := state.snapshot(request.CandidateSnapshotID, requestHash)
 		if !ok {
 			writeError(w, http.StatusConflict, "candidate_snapshot_expired", "The semantic candidate snapshot is missing, expired, or belongs to another predicate")
+			return query.SearchSpec{}, "", false
+		}
+		if requireIndex && !snapshot.IndexComplete {
+			writeError(w, http.StatusConflict, "candidate_snapshot_expired", "The search ran before the full-text index was complete, so excluded words may have been missed; run the search again")
 			return query.SearchSpec{}, "", false
 		}
 		// A snapshot pins the generation its candidates were drawn from, so
@@ -1855,6 +1879,7 @@ func (s *Server) resolveExploreVectorSearch(ctx context.Context, w http.Response
 	snapshotID := state.issueSnapshot(exploreCandidateSnapshot{
 		RequestHash: requestHash, IDs: ids, LexicalIDs: lexicalSpec.CandidateMessageIDs, Hits: snapshotHits,
 		Generation: int64(meta.Generation.ID), LexicalRevision: lexicalRevision, PoolSaturated: poolSaturated,
+		IndexComplete: indexIntact(),
 	})
 	generation := int64(meta.Generation.ID)
 	spec := query.SearchSpec{Mode: query.SearchSemantic, Query: request.Query, CandidateMessageIDs: ids, VectorGeneration: &generation, CandidatePoolSaturated: poolSaturated}
@@ -1905,6 +1930,8 @@ func (s *Server) resolveEmptyVectorCandidates(
 		RequestHash: requestHash, IDs: ids, LexicalIDs: lexicalSpec.CandidateMessageIDs,
 		Hits: make([]exploreCandidateHit, 0), Generation: generation,
 		LexicalRevision: lexicalRevision, PoolSaturated: lexicalSpec.CandidatePoolSaturated,
+		// No message matches these filters, so the index left nothing out.
+		IndexComplete: true,
 	})
 	spec := query.SearchSpec{
 		Mode: query.SearchSemantic, Query: request.Query, CandidateMessageIDs: ids,

@@ -640,7 +640,9 @@ these checks, in order, and the first failure stops it:
    an archive-verified direct route to exactly one person, and that person's
    person-wide policy must be `send_allowed`. Group chats, chats with unbound
    members, stale route evidence, and `draft_only` people return
-   `draft_required` before Beeper is contacted.
+   `draft_required` before Beeper is contacted. So does a chat that was archived
+   after you approved the person, with reason `approval_predates_chat`: check
+   the chat, then approve the person again.
 6. Beeper still reports a direct chat for the same account, and the archived
    `--reply-to` message is unchanged. A chat that has become a group since the
    last sync returns `draft_required` with reason `chat_not_direct`.
@@ -682,7 +684,8 @@ msgvault draft-reply <message-id> --source-id 42 --body= --json
 
 Pass `--all` to include the parent sender along with the To and Cc recipients.
 msgvault deduplicates them in order, strips the destination account's confirmed
-identities, and never copies the parent's Bcc recipients. Pass `--account` or
+identities, and never copies the parent's Bcc recipients. If that leaves no
+recipients, msgvault uses the same recipients as a direct reply. Pass `--account` or
 `--source-id` to choose a destination. An offline parent requires one of those selectors, and msgvault never treats
 imported provenance as provider credentials.
 
@@ -709,7 +712,8 @@ never grant draft access or change the mailbox. The host policy applies per
 source. Any owner caller that can reach the daemon (using an API key, browser
 session, or keyless loopback) can create drafts on a granted source. A delegated
 caller using a restricted agent token also needs the target source and selected
-sender in the token's frozen grant; see [agent-token](#agent-token). Choosing a
+sender in the token's frozen grant, and `message.read`, because a reply shows the
+recipients and subject of its parent; see [agent-token](#agent-token). Choosing a
 `From` address only sets the local header and does not prove provider send-as
 permission. Draft creation never sends mail and never moves an IMAP cursor. A
 later sync reconciles the saved membership if the mailbox's UIDVALIDITY changes.
@@ -971,7 +975,8 @@ with `not_supported` for the owner and `not_permitted` for delegated tokens.
 The delegated refusal does not reveal whether the draft exists. Gmail reconciliation works through
 edit and delete retries instead.
 
-Delegated tokens with `draft.create` can create Gmail reply and compose drafts. For a Gmail
+Delegated tokens with `draft.create` can create Gmail compose drafts, and Gmail
+reply drafts when they also have `message.read`. For a Gmail
 or IMAP draft, delegated `draft-get` accepts `draft.create`, `draft.edit`, or
 `draft.delete`, while `draft-edit` requires `draft.edit` and `draft-delete`
 requires `draft.delete`. Every command requires the source's exact type and
@@ -984,8 +989,10 @@ A grant with only `draft.delete` receives lifecycle metadata, including the
 revision, from get and delete responses. Those responses omit `content`,
 `raw_mime`, and `candidate_content` in both JSON and human-readable output,
 including for pending and refused deletes. A matching `draft.create` or
-`draft.edit` grant permits content reads, while delegated recovery still returns
-metadata only.
+`draft.edit` grant permits content reads, except that a draft with verification
+content returns only metadata without `verification.read` and cannot be edited.
+Delegated recovery
+always returns metadata only.
 
 A missing command permission returns HTTP 400 `command_not_allowed`. If a
 permitted command targets another source or an unknown draft ID, it returns
@@ -3043,6 +3050,9 @@ Import a local MBOX archive into msgvault.
 msgvault import-mbox <identifier> <export-file>
 ```
 
+The export file must sit on the daemon host; if you use a remote daemon,
+run the import on that host with `--local`.
+
 The export file can be a plain mbox file with any extension, or a `.zip` archive
 containing one or more `.mbox` or `.mbx` files.
 
@@ -3126,6 +3136,9 @@ msgvault import-emlx <mail-dir>
 msgvault import-emlx <identifier> <mail-dir>
 ```
 
+The mail directory must sit on the daemon host; if you use a remote daemon,
+run the import on that host with `--local`.
+
 Pass an Apple Mail mailbox tree containing `.mbox` or `.imapmbox` directories
 with `Messages/` subdirectories of `.emlx` files, or point directly at one
 `.mbox` directory. Labels come from directory names.
@@ -3138,9 +3151,12 @@ error that the import succeeded. Follow the cache error's
 
 The importer also handles Apple Mail's `N.partial.emlx` files, whose attachments
 live outside the MIME payload in a sibling `Attachments/N/` directory. It
-restores cached attachments directly inside the message's outer multipart, up to
-the message size limit. Attachments inside nested parts, such as some forwarded
-messages, are not restored, and attachments without a cached file stay absent.
+restores cached attachments at any depth in multipart messages, up to the
+message size limit. Files inside an email attached to a message are restored into
+the archived message, but they aren't listed or searchable on their own. The
+summary counts empty placeholders as the importer processes each file it reads
+this run. It excludes skipped files. Another copy of the same message may fill a
+placeholder later in the run.
 An unreadable cached file or directory counts as an error and leaves the `.emlx`
 file to retry on the next import. Re-importing a partial message adds newly
 cached attachments to the existing message without creating a duplicate, and
@@ -3208,6 +3224,9 @@ Import a Microsoft Outlook PST archive into msgvault.
 msgvault import-pst <identifier> <pst-file>
 ```
 
+The PST file must sit on the daemon host; if you use a remote daemon,
+run the import on that host with `--local`.
+
 The importer preserves PST folder structure as labels, imports email messages,
 and skips non-email items such as calendar entries, contacts, tasks, and notes.
 
@@ -3237,6 +3256,9 @@ are skipped.
 msgvault import-whatsapp <msgstore.db> --phone <your-number>
 msgvault import-whatsapp <msgstore.db.crypt15> --key-file <key.txt> --phone <your-number>
 ```
+
+The database or export must sit on the daemon host; if you use a remote daemon,
+run the import on that host with `--local`.
 
 You must pass `--phone` in E.164 format, for example `+447700900000`.
 
@@ -3316,6 +3338,9 @@ Access enabled in **System Settings**.
 msgvault import-imessage
 ```
 
+The Messages database must sit on the daemon host; if you use a remote daemon,
+run the import on that host with `--local`.
+
 By default, the command reads `~/Library/Messages/chat.db` in read-only mode.
 Eligible attachments referenced by `chat.db` are copied into the archive. See
 [Text Messages](/docs/usage/text-messages/#import-imessage) for limits, copied
@@ -3382,6 +3407,9 @@ Import texts, calls, and voicemails from a Google Voice Takeout export.
 ```bash
 msgvault import-gvoice <takeout-voice-dir>
 ```
+
+The export directory must sit on the daemon host; if you use a remote daemon,
+run the import on that host with `--local`.
 
 Pass the `Voice` folder from a Google Takeout export; that folder contains
 `Calls/` and `Phones.vcf`.
@@ -3665,6 +3693,9 @@ Import Facebook Messenger conversations from a Download Your Information export.
 msgvault import-messenger --me <you@facebook.messenger> <dyi-export-dir>
 ```
 
+The export directory must sit on the daemon host; if you use a remote daemon,
+run the import on that host with `--local`.
+
 | Flag | Default | Description |
 |---|---|---|
 | `--me` | (required) | Your synthetic Messenger identifier, e.g. `test.user@facebook.messenger` |
@@ -3684,6 +3715,9 @@ Import SMS Backup & Restore XML or ZIP backups.
 ```bash
 msgvault import-synctech-sms <path> --owner-phone <your-number>
 ```
+
+The backup must sit on the daemon host; if you use a remote daemon,
+run the import on that host with `--local`.
 
 | Flag | Default | Description |
 |---|---|---|
@@ -6176,7 +6210,7 @@ requires a probed capability manifest. See
 | Subcommand | Purpose |
 |---|---|
 | `probe --seeds <dir> --output <file> --yes` | Send synthetic fixtures to Voyage and write a capability manifest. `--output` (alias `--out`) requires a new file path. `--fixtures` keeps the generated fixtures instead of using a temporary directory. |
-| `build --yes` | Record consent for the configured generation and build the visual index. |
+| `build [--yes]` | Build the visual index. Hosted providers require `--yes`, which records consent for the configured generation. |
 | `resume` | Continue a consented build. |
 | `status [--json]` | Report generation state and coverage. |
 | `retry --message <id> --hash <sha256>` | Retry one attachment occurrence. |
@@ -6817,6 +6851,11 @@ On newer `main` builds, text output (including `--body-only`) shows
 For iMessage, SMS, or MMS imports with attachments but no text, it shows `[attachment]` once.
 JSON keeps the stored body.
 
+For a reply, text output shows an `In reply to` line with the parent message's
+ID, and JSON output includes it as `reply_to_message_id`. Both are left out when
+no parent is linked or the parent is not visible; see
+[message details](api-server.md#get-apiv1messagesid).
+
 JSON output includes `web_url` when the selected daemon can provide a browser
 link. JSON output also includes the best-effort `hidden_text_present` flag. A
 `true` value means stored HTML likely hides readable text. The check uses
@@ -7028,6 +7067,11 @@ and derived-data revisions, and invalidates embeddings for rebuilding. Provider 
 original source rather than transferring resume state, destination re-anchor
 markers stay unchanged, and the retired source can no longer sync or accept
 imports.
+
+A merge ends every [agent token](#agent-token) that would gain messages from it,
+such as a token for the destination that does not also cover the original source.
+The dry run and the report list the labels of these tokens. Issue a new token if
+the agent may read the merged messages.
 
 Retrying a committed merge into the same destination returns the saved report,
 while retrying into a different destination fails. A later Beeper history
@@ -7279,6 +7323,11 @@ recalculated value, whereas a nonempty recalculated value makes `NULL`
 directly. Missing legacy recipient addresses or attachment part keys can also
 produce `inconclusive` results without identifying why evidence is missing.
 
+HTML-only mail archived before msgvault changed how it turns HTML into text can
+report `body_text=mismatch` without being damaged. Run
+[`msgvault repair-derived`](#repair-derived) to refresh the stored text before
+you audit.
+
 Both human-readable and `--json` output follow these rules. JSON fields and
 status values stay the same, though consumers can receive additional
 `inconclusive` rows. Count `mismatch` and `inconclusive` separately instead of
@@ -7437,8 +7486,9 @@ and (if embeddings are enabled) `msgvault embeddings build --full-rebuild`.
 ## deletion mark
 
 Mark messages deleted at the source by internal message ID, without purging
-them. Marked messages leave search at once, and `msgvault gc` purges them
-later, so removals made over time share one database compaction. `--undo`
+them. Fast search and sender totals update after the next cache refresh.
+`msgvault gc` purges marked messages later, so removals made over time
+share one database compaction. `--undo`
 clears the mark. The command changes nothing unless every ID names an archived
 message, and it never contacts message providers. Re-syncing live sources whose
 importers restore reappearing messages (such as Slack, Discord, Signal, msmail,
@@ -7810,7 +7860,7 @@ msgvault --agent-url https://archive.example.test \
 | Permission | Granted reads |
 |---|---|
 | `search.read` | Keyword search with snippets and body-match excerpts, metadata lists, fast search, aggregate counts, domain search, and the message change feed (`GET /api/v1/messages/changes` / MCP `list_changes`) |
-| `message.read` | Message bodies and metadata, containing threads, transactional email records (`get_message_records`), meeting records (`get_meeting_record`), and meeting link suggestions (`suggest_meeting_links`) |
+| `message.read` | Message bodies and metadata, containing threads, transactional email records (`get_message_records`), meeting records (`get_meeting_record`), and meeting link suggestions (`suggest_meeting_links`). Reading a calendar event as a message, or a thread that holds one, also needs `calendar.event.read` |
 | `attachment.read` | Attachment metadata and stored bytes; message access alone does not grant bytes |
 | `stats.read` | Statistics within the granted sources; global database size is omitted |
 | `calendar.event.read` | Archived calendar events within granted calendar sources (`GET /api/v1/calendar/events` / MCP `list_calendar_events`), plus provider-derived event details in delegated calendar plans and write receipts |
@@ -7882,7 +7932,7 @@ msgvault agent-token issue --label <name> \
 | Flag | Description |
 |---|---|
 | `--label <name>` | (required) Human-readable name for the grant |
-| `--permissions <perms>` | Comma-separated permissions: `search.read`, `message.read`, `attachment.read`, `stats.read`, `message.archive` for [archive and unarchive](#archive-and-unarchive), and the `verification.read` reveal modifier (see [scoped archive reads](#scoped-archive-reads)); `calendar.read` for availability, `calendar.event.read` for archived calendar events (`GET /api/v1/calendar/events` and MCP `list_calendar_events`) and provider-derived event details in delegated plans and write receipts, `calendar.write` for calendar mutations, and additional `calendar.invite` for guest changes; `draft.create` for `draft-reply`, `draft-compose`, and `draft-get`; `draft.edit` for `draft-get`, `draft-edit`, and `draft-recover`; `draft.delete` for `draft-get`, `draft-delete`, and `draft-recover` (see [managed drafts](#draft-get-draft-edit-draft-delete-and-draft-recover)) |
+| `--permissions <perms>` | Comma-separated permissions: `search.read`, `message.read`, `attachment.read`, `stats.read`, `message.archive` for [archive and unarchive](#archive-and-unarchive), and the `verification.read` reveal modifier (see [scoped archive reads](#scoped-archive-reads)); `calendar.read` for availability, `calendar.event.read` for archived calendar events (`GET /api/v1/calendar/events` and MCP `list_calendar_events`) and provider-derived event details in delegated plans and write receipts, `calendar.write` for calendar mutations, and additional `calendar.invite` for guest changes; `draft.create` for `draft-compose` and `draft-get`, and together with `message.read` for `draft-reply`; `draft.edit` for `draft-get`, `draft-edit`, and `draft-recover`; `draft.delete` for `draft-get`, `draft-delete`, and `draft-recover` (see [managed drafts](#draft-get-draft-edit-draft-delete-and-draft-recover)) |
 | `--source-ids <ids>` | Comma-separated source IDs that the permissions apply to |
 | `--expires <expiry>` | Optional future RFC3339 timestamp or positive duration such as `24h`; the CLI clock converts a duration to absolute expiry |
 | `--sender <source-id>=<address>` | Restrict a source to one confirmed sender identity; repeat for multiple choices |

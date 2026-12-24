@@ -283,6 +283,7 @@ func TestServeStatusCommandUsesAuthenticatedHealthForOperationDetails(t *testing
 			runtimeAPISchemaVersion: api.APISchemaVersion,
 			runtimeAuthFingerprint:  daemonAPIKeyFingerprint("secret-key"),
 			runtimeCreateTime:       matchingProcessCreateTime(t),
+			runtimeShutdownToken:    proveTestDaemon(t, server, os.Getpid()),
 		},
 	})
 	require.NoError(err, "write runtime record")
@@ -392,8 +393,9 @@ func TestFetchDaemonOperationUsesAuthenticatedHealth(t *testing.T) {
 		Address: net.JoinHostPort(host, portText),
 		Service: daemonService,
 		Metadata: map[string]string{
-			runtimeHost: host,
-			runtimePort: portText,
+			runtimeHost:          host,
+			runtimePort:          portText,
+			runtimeShutdownToken: proveTestDaemon(t, server, os.Getpid()),
 		},
 	}, "secret-key")
 
@@ -674,12 +676,16 @@ func testStopLiveDaemons(
 		metadata[runtimeCreateTime] = recordedCreateTime
 	}
 
+	version := Version
+	if !identityEndpointSupported {
+		version = "0.18.0" // the last release without the identity endpoint
+	}
 	_, err = daemonRuntimeStore(dataDir).Write(daemon.RuntimeRecord{
 		PID:      os.Getpid(),
 		Network:  daemon.NetworkTCP,
 		Address:  net.JoinHostPort(host, portText),
 		Service:  daemonService,
-		Version:  Version,
+		Version:  version,
 		Metadata: metadata,
 	})
 	require.NoError(err, "write runtime record")
@@ -821,7 +827,7 @@ func TestRunServeAutomaticDaemonExitsWhenIdle(t *testing.T) {
 	t.Setenv(servePersistentChildEnv, "false")
 	t.Setenv(daemonIdleTimeoutEnv, "1ms")
 	c := lifecycleTestConfig(t.TempDir())
-	c.Server.APIPort = freeTCPPort(t)
+	c.Server.APIPort = 0
 	c.Vector.Enabled = false
 	c.Analytics.Engine = config.AnalyticsEngineSQL
 	ctx, cancel := context.WithCancel(t.Context())
@@ -1771,14 +1777,14 @@ func TestRequestDaemonShutdownUsesRuntimeToken(t *testing.T) {
 			runtimePort:             portText,
 			runtimeAPIVersion:       strconv.Itoa(daemonAPIVersion),
 			runtimeAPISchemaVersion: api.APISchemaVersion,
-			runtimeShutdownToken:    "test-runtime-token",
+			runtimeShutdownToken:    proveTestDaemon(t, server, os.Getpid()),
 		},
 	})
 	require.NoError(
 		err, "request shutdown")
 
 	assert.True(requested, "shutdown requested")
-	assert.Equal("test-runtime-token", gotToken, "shutdown token")
+	assert.Equal(testDaemonSecret, gotToken, "shutdown token")
 }
 
 func TestNewDaemonIdleTrackerDisabled(t *testing.T) {

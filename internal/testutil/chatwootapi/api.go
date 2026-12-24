@@ -25,6 +25,7 @@ type API struct {
 	Cap                   int
 	IgnoreBounds          bool
 	Contact               map[string]any
+	Channel               string // such as Channel::WebWidget
 	Assignee              map[string]any
 	requests              []string
 	UpdatedAt             map[int64]float64
@@ -191,7 +192,7 @@ func (api *API) conversation(id int64) map[string]any {
 	}
 	result := map[string]any{
 		"id": id, "account_id": accountID, "inbox_id": inboxID, "status": "resolved", "created_at": int64(1767225500), "updated_at": api.UpdatedAt[id], "last_activity_at": api.activity(id),
-		"meta":     map[string]any{"sender": api.Contact, "assignee": api.Assignee},
+		"meta":     map[string]any{"sender": api.Contact, "assignee": api.Assignee, "channel": api.Channel},
 		"messages": []any{private}, "last_non_activity_message": private,
 	}
 	if _, ok := api.UpdatedAt[id]; !ok {

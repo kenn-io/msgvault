@@ -49,6 +49,22 @@ func (a AccountListResponse) Validate() error {
 	return errors
 }
 
+type AccountMergeResult struct {
+	// AgentTokensEnded Labels of agent tokens that the merge ends, or would end in a dry run, because it adds messages they were not issued for.
+	AgentTokensEnded    []string `json:"agent_tokens_ended,omitempty"`
+	AlreadyMerged       bool     `json:"already_merged"`
+	AmbiguousMatches    int64    `json:"ambiguous_matches"`
+	AttachmentsCopied   int64    `json:"attachments_copied"`
+	CheckpointConflicts int64    `json:"checkpoint_conflicts"`
+	ConversationsMoved  int64    `json:"conversations_moved"`
+	DryRun              bool     `json:"dry_run"`
+	DuplicatesHidden    int64    `json:"duplicates_hidden"`
+	FromSourceID        int64    `json:"from_source_id"`
+	IdentitiesMerged    int64    `json:"identities_merged"`
+	IntoSourceID        int64    `json:"into_source_id"`
+	MessagesMoved       int64    `json:"messages_moved"`
+}
+
 type AccountScope struct {
 	Addresses    []string `json:"addresses,omitempty"`
 	Inbound      *bool    `json:"inbound,omitempty"`
@@ -2965,6 +2981,7 @@ type CliMessageResponse struct {
 	MessageType       *string                `json:"message_type,omitzero"`
 	ReceivedAt        *time.Time             `json:"received_at" validate:"required"`
 	RelatedMessageID  *int64                 `json:"related_message_id,omitempty"`
+	ReplyToMessageID  *int64                 `json:"reply_to_message_id,omitempty"`
 	Rfc822MessageID   *string                `json:"rfc822_message_id,omitzero"`
 	SenderAuth        *SenderAuthVerdict     `json:"sender_auth,omitempty"`
 
@@ -4963,12 +4980,15 @@ type EntryRow struct {
 	Preview                    string              `json:"preview" validate:"required"`
 
 	// ReadState Provider read status last observed by sync; separate from msgvault local read state.
-	ReadState        *EntryRowReadState `json:"read_state,omitempty"`
-	SenderLabel      *string            `json:"sender_label,omitzero"`
-	SourceID         int64              `json:"source_id"`
-	SourceIdentifier string             `json:"source_identifier" validate:"required"`
-	SourceType       string             `json:"source_type" validate:"required"`
-	Title            string             `json:"title" validate:"required"`
+	ReadState   *EntryRowReadState `json:"read_state,omitempty"`
+	SenderLabel *string            `json:"sender_label,omitzero"`
+
+	// SenderParticipantID Participant who sent the anchor message, when known.
+	SenderParticipantID *int64 `json:"sender_participant_id,omitempty"`
+	SourceID            int64  `json:"source_id"`
+	SourceIdentifier    string `json:"source_identifier" validate:"required"`
+	SourceType          string `json:"source_type" validate:"required"`
+	Title               string `json:"title" validate:"required"`
 }
 
 func (e EntryRow) Validate() error {
@@ -9145,6 +9165,7 @@ type MessageDetail struct {
 	MessageType      *string            `json:"message_type,omitzero"`
 	Recipients       *MessageRecipients `json:"recipients,omitempty"`
 	RelatedMessageID *int64             `json:"related_message_id,omitempty"`
+	ReplyToMessageID *int64             `json:"reply_to_message_id,omitempty"`
 	SenderAuth       *SenderAuthVerdict `json:"sender_auth,omitempty"`
 
 	// SenderClass Authentication-gated sender identity class, derived at read time.
@@ -15631,6 +15652,7 @@ type PersonSummary struct {
 	Profile                        *PersonProfile                        `json:"profile,omitempty"`
 	SenderClassCeiling             *PersonSummarySenderClassCeiling      `json:"sender_class_ceiling,omitempty"`
 	SenderClassCeilingBasis        *PersonSummarySenderClassCeilingBasis `json:"sender_class_ceiling_basis,omitempty"`
+	SharedProfile                  *bool                                 `json:"shared_profile,omitempty"`
 	SourceCounts                   []SourceCount                         `json:"source_counts" validate:"required"`
 }
 
@@ -16335,6 +16357,7 @@ type RelationshipRow struct {
 	MemberIds          []int64              `json:"member_ids" validate:"required"`
 	PersonID           *int64               `json:"person_id,omitempty"`
 	Score              float64              `json:"score"`
+	SharedProfile      *bool                `json:"shared_profile,omitempty"`
 	Signals            RelationshipSignals  `json:"signals"`
 }
 
@@ -17777,20 +17800,6 @@ func (s SourceIdentityResponse) Validate() error {
 	return runtime.ConvertValidatorError(typesValidator.Struct(s))
 }
 
-type SourceMergeResult struct {
-	AlreadyMerged       bool  `json:"already_merged"`
-	AmbiguousMatches    int64 `json:"ambiguous_matches"`
-	AttachmentsCopied   int64 `json:"attachments_copied"`
-	CheckpointConflicts int64 `json:"checkpoint_conflicts"`
-	ConversationsMoved  int64 `json:"conversations_moved"`
-	DryRun              bool  `json:"dry_run"`
-	DuplicatesHidden    int64 `json:"duplicates_hidden"`
-	FromSourceID        int64 `json:"from_source_id"`
-	IdentitiesMerged    int64 `json:"identities_merged"`
-	IntoSourceID        int64 `json:"into_source_id"`
-	MessagesMoved       int64 `json:"messages_moved"`
-}
-
 type SourceReference struct {
 	ID         int64  `json:"id"`
 	Identifier string `json:"identifier" validate:"required"`
@@ -18061,26 +18070,29 @@ func (s StatsView) Validate() error {
 }
 
 type Status struct {
-	ActiveLeases           int64             `json:"active_leases"`
-	Converged              int64             `json:"converged"`
-	ConvergenceRatio       float64           `json:"convergence_ratio"`
-	ConvergenceTotal       int64             `json:"convergence_total"`
-	Current                int64             `json:"current"`
-	DuplicateCost          DuplicateCostRisk `json:"duplicate_cost"`
-	Eligible               int64             `json:"eligible"`
-	Formats                []FormatCoverage  `json:"formats" validate:"required"`
-	Generation             VisualGeneration  `json:"generation"`
-	JournalCursor          int64             `json:"journal_cursor"`
-	JournalHighWater       int64             `json:"journal_high_water"`
-	JournalLag             int64             `json:"journal_lag"`
-	ReconciliationComplete bool              `json:"reconciliation_complete"`
-	Retryable              int64             `json:"retryable"`
-	Stale                  int64             `json:"stale"`
-	Terminal               int64             `json:"terminal"`
-	Tombstoned             int64             `json:"tombstoned"`
-	Unavailable            int64             `json:"unavailable"`
-	UnknownRole            int64             `json:"unknown_role"`
-	Usage                  ProviderUsage     `json:"usage"`
+	ActiveLeases     int64             `json:"active_leases"`
+	Converged        int64             `json:"converged"`
+	ConvergenceRatio float64           `json:"convergence_ratio"`
+	ConvergenceTotal int64             `json:"convergence_total"`
+	Current          int64             `json:"current"`
+	DuplicateCost    DuplicateCostRisk `json:"duplicate_cost"`
+	Eligible         int64             `json:"eligible"`
+	Formats          []FormatCoverage  `json:"formats" validate:"required"`
+	Generation       VisualGeneration  `json:"generation"`
+	JournalCursor    int64             `json:"journal_cursor"`
+	JournalHighWater int64             `json:"journal_high_water"`
+	JournalLag       int64             `json:"journal_lag"`
+
+	// Local The built-in model indexes attachments on the daemon's computer
+	Local                  bool          `json:"local"`
+	ReconciliationComplete bool          `json:"reconciliation_complete"`
+	Retryable              int64         `json:"retryable"`
+	Stale                  int64         `json:"stale"`
+	Terminal               int64         `json:"terminal"`
+	Tombstoned             int64         `json:"tombstoned"`
+	Unavailable            int64         `json:"unavailable"`
+	UnknownRole            int64         `json:"unknown_role"`
+	Usage                  ProviderUsage `json:"usage"`
 }
 
 func (s Status) Validate() error {

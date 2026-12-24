@@ -945,3 +945,126 @@ func TestRedirectValidatorsFollowDocument(t *testing.T) {
 	assert.False(t, summary.Feeds[0].NotModified)
 	assert.Len(t, archivedItems(t, st), 2)
 }
+
+const (
+	closure   = `<item><title>Bridge closed</title><link>https://example.org/status</link><pubDate>Sat, 07 Nov 2026 10:00:00 GMT</pubDate></item>`
+	reopening = `<item><title>Bridge reopened</title><link>https://example.org/status</link><pubDate>Sat, 07 Nov 2026 14:00:00 GMT</pubDate></item>`
+)
+
+func statusFeed(items string) string {
+	return `<rss version="2.0"><channel><title>Status</title>` + items + `</channel></rss>`
+}
+
+func TestSyncSharedLinkCountsAndTimestamps(t *testing.T) {
+	for name, body := range map[string]string{"oldest first": closure + reopening, "newest first": reopening + closure} {
+		t.Run(name, func(t *testing.T) {
+			st := testutil.NewTestStore(t)
+			server := newFeedServer(t, map[string]string{"/feed": statusFeed(body)})
+			_, _, err := NewRegistry(st).Add(t.Context(), server.url("/feed"), "")
+			require.NoError(t, err)
+			syncer := newTestSyncer(st, time.Now())
+			summary, err := syncer.Sync(t.Context(), SyncOptions{})
+			require.NoError(t, err)
+			require.Len(t, summary.Feeds, 1)
+			assert.Equal(t, 2, summary.Added())
+			assert.Equal(t, 2, summary.Feeds[0].Items)
+			assert.Zero(t, summary.Feeds[0].Skipped)
+			items := archivedItemList(t, st)
+			require.Len(t, items, 2)
+			times := map[string]time.Time{}
+			for _, item := range items {
+				times[item.Subject] = item.SentAt.UTC()
+			}
+			assert.Equal(t, map[string]time.Time{
+				"Bridge closed":   time.Date(2026, 11, 7, 10, 0, 0, 0, time.UTC),
+				"Bridge reopened": time.Date(2026, 11, 7, 14, 0, 0, 0, time.UTC),
+			}, times)
+		})
+	}
+}
+
+func TestSyncSharedLinkBulletins(t *testing.T) {
+	const notice = `<item><title>Notice</title><link>https://example.org/status</link></item>`
+	const date = "Sat, 07 Nov 2026 10:00:00 GMT"
+	yearOne := strings.Replace(closure, date, "0001-01-01T00:00:00Z", 1)
+	first := strings.Replace(closure, date, "2026-11-07T10:00:00.000000900Z", 1)
+	same := strings.Replace(reopening, "Sat, 07 Nov 2026 14:00:00 GMT", "2026-11-07T10:00:00.000000950Z", 1)
+	next := strings.Replace(same, ".000000950", ".000001000", 1)
+	third := strings.NewReplacer("Bridge closed", "Inspection complete", "10:00", "16:00").Replace(closure)
+	for _, tc := range []struct {
+		name            string
+		downloads, want []string
+	}{
+		{"rolling feed", []string{closure, reopening + closure, reopening + third}, []string{"Bridge closed", "Bridge reopened", "Inspection complete"}},
+		{"duplicate reopening", []string{closure, reopening + reopening}, []string{"Bridge closed", "Bridge reopened"}},
+		{"replacement", []string{closure, reopening}, []string{"Bridge closed"}},
+		// A year-one holder has a zero timestamp but still owns the link.
+		{"year one first", []string{yearOne + reopening}, []string{"Bridge closed", "Bridge reopened"}},
+		{"year one last", []string{reopening + yearOne}, []string{"Bridge closed", "Bridge reopened"}},
+		{"year one after undated", []string{notice + yearOne + reopening}, []string{"Notice", "Bridge closed", "Bridge reopened"}},
+		{"same microsecond", []string{first + same}, []string{"Bridge closed"}},
+		{"next microsecond", []string{first, next + first}, []string{"Bridge closed", "Bridge reopened"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := testutil.NewTestStore(t)
+			server := newFeedServer(t, map[string]string{})
+			_, _, err := NewRegistry(st).Add(t.Context(), server.url("/feed"), "")
+			require.NoError(t, err)
+			syncer := newTestSyncer(st, time.Now())
+			for _, body := range tc.downloads {
+				server.set("/feed", statusFeed(body))
+				_, err := syncer.Sync(t.Context(), SyncOptions{Full: true})
+				require.NoError(t, err)
+			}
+			summary, err := syncer.Sync(t.Context(), SyncOptions{Full: true})
+			require.NoError(t, err)
+			assert.Zero(t, summary.Added())
+			var subjects []string
+			for _, item := range archivedItemList(t, st) {
+				subjects = append(subjects, item.Subject)
+			}
+			assert.ElementsMatch(t, tc.want, subjects)
+		})
+	}
+}
+
+func TestSyncFinishesALargeFeedOverSeveralSyncs(t *testing.T) {
+	previous := maxFeedLinkBytes
+	t.Cleanup(func() { maxFeedLinkBytes = previous })
+	st := testutil.NewTestStore(t)
+	server := newFeedServer(t, map[string]string{"/feed": statusFeed(
+		`<item><title>One</title><link>/1</link><description>&lt;a href="/x"&gt;x&lt;/a&gt;</description></item>` +
+			`<item><title>Two</title><link>/2</link></item><item><title>Three</title><link>/3</link></item>`)})
+	_, _, err := NewRegistry(st).Add(t.Context(), server.url("/feed"), "")
+	require.NoError(t, err)
+	syncer := newTestSyncer(st, time.Now())
+	// Each item saves its own address and the address of the feed.
+	maxFeedLinkBytes = len(server.url("/1")) + len(server.url("/feed"))
+
+	// The server answers "not modified" once a copy was fully archived.
+	for _, want := range []FeedResult{{Added: 1, Skipped: 2}, {Added: 1, Skipped: 1}, {Added: 1}, {NotModified: true}} {
+		summary, err := syncer.Sync(t.Context(), SyncOptions{})
+		require.NoError(t, err)
+		got := summary.Feeds[0]
+		assert.Equal(t, want, FeedResult{Added: got.Added, Skipped: got.Skipped, NotModified: got.NotModified})
+	}
+}
+
+func TestSyncInvalidItemsDoNotUseUpTheRoom(t *testing.T) {
+	previous := maxFeedLinkBytes
+	t.Cleanup(func() { maxFeedLinkBytes = previous })
+	st := testutil.NewTestStore(t)
+	// An item with no title, text or usable address cannot be archived. It
+	// still names the feed as its sender.
+	server := newFeedServer(t, map[string]string{"/feed": statusFeed(
+		`<item><guid isPermaLink="false">a</guid></item><item><guid isPermaLink="false">b</guid></item>` +
+			`<item><title>Valid</title><link>/valid</link></item>`)})
+	_, _, err := NewRegistry(st).Add(t.Context(), server.url("/feed"), "")
+	require.NoError(t, err)
+	maxFeedLinkBytes = len(server.url("/valid")) + len(server.url("/feed"))
+
+	summary, err := newTestSyncer(st, time.Now()).Sync(t.Context(), SyncOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, 1, summary.Added())
+	assert.Equal(t, 2, summary.Feeds[0].Skipped)
+}
