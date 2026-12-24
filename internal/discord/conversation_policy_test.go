@@ -347,11 +347,36 @@ func TestSkipRetentionRecovery(t *testing.T) {
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM messages").Scan(&messages))
 	assert.Equal(t, 1, messages)
 
+	opts.Full = false
+	opts.EditRescanWindow = 7 * 24 * time.Hour
+	api.messageHook = func(string, MessageQuery) ([]Message, error, bool) {
+		return nil, &APIError{Operation: "list channel messages", StatusCode: 403, Code: 50001}, true
+	}
+	failed, err := imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	require.Len(t, failed.ContainerIssues, 1)
+	api.messageHook = nil
+	room, err := st.EnsureConversationWithType(sum.SourceID, "300", "channel", "room")
+	require.NoError(t, err)
+	metadata, err := st.GetConversationMetadata(room)
+	require.NoError(t, err)
+	require.True(t, metadataHasAccessMarkers(metadata))
+
 	require.NoError(t, st.SetConversationPolicyOverride(t.Context(), sum.SourceID, "300", conversationpolicy.Skip))
 	requests := len(api.channelQueries("300"))
 	api.messages["300"] = []Message{importerTestMessage("1002", "300", "replacement")}
 	_, err = imp.Import(t.Context(), opts)
 	require.NoError(t, err)
 	assert.Len(t, api.channelQueries("300"), requests)
+	metadata, err = st.GetConversationMetadata(room)
+	require.NoError(t, err)
+	assert.False(t, metadataHasAccessMarkers(metadata))
+	last, err := st.GetLastSuccessfulSync(sum.SourceID)
+	require.NoError(t, err)
+	state, err := LoadSyncState(last.CursorAfter.String)
+	require.NoError(t, err)
+	require.Contains(t, state.Containers, "300")
+	assert.False(t, state.Containers["300"].RetryRequired)
+	assert.Empty(t, state.Containers["300"].RepairLower)
 	assertMessageDeletionState(t, st, sum.SourceID, "1001", false)
 }

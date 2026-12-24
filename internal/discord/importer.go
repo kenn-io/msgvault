@@ -805,10 +805,21 @@ func (imp *Importer) importContainer(
 	if err != nil {
 		return err
 	}
-	if summary.retention == conversationpolicy.Skip {
+	containerState := state.Containers[container.Channel.ID]
+	finish := func() error {
+		if staged.hasAccessMarkers {
+			if err := imp.clearContainerAccessMarkers(ctx, conversationID); err != nil {
+				return err
+			}
+		}
+		containerState.RetryRequired = false
+		containerState.RepairLower = ""
+		state.Containers[container.Channel.ID] = containerState
 		return nil
 	}
-	containerState := state.Containers[container.Channel.ID]
+	if summary.retention == conversationpolicy.Skip {
+		return finish()
+	}
 	// Publish the retry bit before the first remote probe. It survives process
 	// interruption and unclassified transient errors, then clears only after
 	// forward and repair both complete.
@@ -876,15 +887,7 @@ func (imp *Importer) importContainer(
 			syncID, conversationID, container.Channel.ID, container.Channel.Name, err, state, summary,
 		)
 	}
-	if staged.hasAccessMarkers {
-		if err := imp.clearContainerAccessMarkers(ctx, conversationID); err != nil {
-			return err
-		}
-	}
-	containerState.RetryRequired = false
-	containerState.RepairLower = ""
-	state.Containers[container.Channel.ID] = containerState
-	return nil
+	return finish()
 }
 
 func (imp *Importer) backfill(
