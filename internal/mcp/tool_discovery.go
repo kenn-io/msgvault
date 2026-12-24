@@ -37,11 +37,9 @@ type toolDiscoveryResponse struct {
 	Truncated bool                  `json:"truncated"`
 }
 
-const discoveryPurpose = "Find available MCP tools for a task using tool names, descriptions, and input metadata. Does not search archive content or run the matched tools. Use tools/list for complete input schemas."
-
 var stableToolDiscoveryDefinition = readDefinition(
 	ToolSearchTools,
-	discoveryPurpose,
+	"Find available MCP tools for a task using tool names, descriptions, and input metadata. Does not search archive content or run the matched tools. Use tools/list for complete input schemas. Live calendar tools are separate from archived events."+calendarWriteGuide,
 	closedObject(map[string]*jsonschema.Schema{
 		"query": {Type: "string", MinLength: new(1), Description: "Task description or tool/input name; 1-512 UTF-8 bytes, with non-whitespace text"},
 		"limit": boundedIntegerSchema("Maximum results (default 5, max 20)", 1, maxToolDiscoveryResults),
@@ -49,14 +47,6 @@ var stableToolDiscoveryDefinition = readDefinition(
 	outputSchemaFor[toolDiscoveryResponse](),
 	(*handlers).searchTools,
 )
-
-func discoveryDefinition(definitions []toolDefinition) toolDefinition {
-	d := stableToolDiscoveryDefinition
-	if slices.ContainsFunc(definitions, func(tool toolDefinition) bool { return strings.HasPrefix(tool.name, "calendar_") }) {
-		d.description += " Live calendar tools are separate from archived events." + calendarWriteGuide
-	}
-	return d
-}
 
 // Capture only the catalog this server registers. Dynamic family discovery is
 // applied again per search, just as HTTP tools/list does before pagination.
@@ -82,21 +72,10 @@ func (h *handlers) searchTools(ctx context.Context, req toolRequest) (*toolResul
 	if h.toolDiscovery.discoverFamilies != nil {
 		families = h.toolDiscovery.discoverFamilies(ctx)
 	}
-	return discoverTools(visibleDefinitions(h.toolDiscovery.definitions, families), query, limit)
-}
-
-func visibleDefinitions(catalog []toolDefinition, families *ArchiveFamilies) []toolDefinition {
-	definitions := slices.DeleteFunc(slices.Clone(catalog), func(d toolDefinition) bool {
+	definitions := slices.DeleteFunc(slices.Clone(h.toolDiscovery.definitions), func(d toolDefinition) bool {
 		return !families.allows(d.name)
 	})
-	if !families.allows("calendar_freebusy") {
-		for i := range definitions {
-			if definitions[i].name == ToolSearchTools {
-				definitions[i].description = discoveryPurpose
-			}
-		}
-	}
-	return definitions
+	return discoverTools(definitions, query, limit)
 }
 
 func discoverTools(definitions []toolDefinition, query string, limit int) (*toolResult, error) {

@@ -116,9 +116,24 @@ func TestToolDiscoveryCalendarGuide(t *testing.T) {
 			assert.True(t, strings.HasPrefix(rest, calendarWriteGuide), name)
 		}
 	}
-	opts.DiscoverFamilies = func(context.Context) *ArchiveFamilies { return &ArchiveFamilies{} }
-	listed := toolsByName(t, rawListTools(t, opts, false))
-	assert.NotContains(t, listed[ToolSearchTools]["description"], calendarWriteGuide)
+}
+
+func TestToolDiscoveryArchivedCalendarGuide(t *testing.T) {
+	opts := daemonProxyMemoryOptions()
+	opts.Families = &ArchiveFamilies{CalendarRecords: true}
+	for _, delegated := range []bool{false, true} {
+		opts.DelegatedOnly = delegated
+		opts.GrantPermissions = []string{"calendar.event.read"}
+		listed := toolsByName(t, rawListTools(t, opts, false))
+		require.Contains(t, listed, ToolListCalendarEvents)
+		require.NotContains(t, listed, "calendar_freebusy")
+		for _, query := range []string{"book an appointment", "reschedule my appointment", "cancel my appointment"} {
+			results := searchToolsResponse(t, opts, false, query, 0).Results
+			i := slices.IndexFunc(results, func(result toolDiscoveryResult) bool { return result.Name == ToolSearchTools })
+			require.NotEqual(t, -1, i, query)
+			assert.Contains(t, results[i].Description, calendarWriteGuide, query)
+		}
+	}
 }
 
 func TestToolDiscoveryCalendar(t *testing.T) {

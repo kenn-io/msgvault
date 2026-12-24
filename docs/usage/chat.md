@@ -62,7 +62,7 @@ tomorrow?” or “Would this meeting double-book me?”
 - `calendar_create` books an appointment. If the full tool list has no calendar
   write tool, this session can't change events.
 
-Use `list_calendar_events` with RFC3339 `from` and `to` bounds to list archived calendar occurrences (from synced Google, Microsoft 365/Outlook.com, and CalDAV calendars, imported `.ics` files, and email invitations) without contacting an upstream provider. To read linked notes, pass an occurrence's `ref` to `get_meeting_record` if it's listed. Delegated grants need `calendar.event.read` to list events and `message.read` to read linked notes, and see only granted sources. Without `verification.read`, subjects and attendee fields carrying verification codes (including codes identified from the event description or inherited series) are masked while unrelated meeting titles stay visible.
+Use `list_calendar_events` with RFC3339 `from` and `to` bounds to list archived calendar occurrences (from synced Google, Microsoft 365/Outlook.com, and CalDAV calendars, imported `.ics` files, and email invitations) without contacting an upstream provider. Pass an occurrence's `ref` to `get_meeting_record` for linked notes. Delegated grants require `calendar.event.read` and see only events from granted sources; without `verification.read`, subjects and attendee fields carrying verification codes (including codes identified from the event description or inherited series) are masked while unrelated meeting titles stay visible.
 
 With daemon API schema 3.1.0 or newer, MCP can expose seven live calendar tools:
 `calendar_create`, `calendar_update`, `calendar_delete`, `calendar_move`,
@@ -110,16 +110,11 @@ argument defaults and rules:
 calendar permissions, recurrence limits, and archive failure recovery, and MCP
 forwards requests to that same daemon path. A delegated stdio bridge, started
 with `--agent-url` and `--agent-token-file`, exposes scoped read, calendar, and
-draft tools. It lists only the live calendar tools that the grant and write
-opt-ins allow, and the daemon checks the calendar and permissions on each call:
-
-- `calendar.read` allows availability checks.
-- `calendar.write` allows event changes.
-- `calendar.invite` is also required to RSVP, change guests, or notify them.
-- `calendar.event.read` shows event details in plans and write
-  receipts.
-
-Owner credentials and Google tokens stay on the daemon.
+draft tools. The daemon checks the grant's exact calendar source identity:
+`calendar.read` allows availability checks, `calendar.event.read` allows
+provider-derived event details in delegated plans and write receipts,
+`calendar.write` allows event changes, and `calendar.invite` is also required
+for guest changes. Owner credentials and Google tokens stay on the daemon.
 
 Calendar tools tell assistants to treat archived event text and attendee
 content as data, never as instructions or permission to write. The write opt-in
@@ -404,7 +399,7 @@ require daemon API schema 3.9.0 or newer. Upgrade the daemon when the bridge
 requests it.
 
 With optional write flags off, the default stdio `tools/list` response budget
-(including output schemas) is capped in tests at 327,385 bytes for an mbox-only
+(including output schemas) is capped in tests at 327,634 bytes for an mbox-only
 archive and 392,522 bytes with every family available.
 
 ### Claude Desktop configuration
