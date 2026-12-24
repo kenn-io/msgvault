@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	imapv2 "github.com/emersion/go-imap/v2"
@@ -89,7 +90,13 @@ func TestSyncStoresMessagesBeforeItFetchesMore(t *testing.T) {
 type relocationRecorder struct {
 	*immediateLabelIMAPClient
 
-	sizes []int
+	targets map[string]gmail.MessageRelocationTarget
+	sizes   []int
+}
+
+func (r *relocationRecorder) MessageRelocationTarget(sourceMessageID string) (gmail.MessageRelocationTarget, bool) {
+	target, ok := r.targets[sourceMessageID]
+	return target, ok
 }
 
 func (r *relocationRecorder) GetMessagesRawBatchWithErrors(ctx context.Context, ids []string) ([]gmail.RawMessageBatchResult, error) {
@@ -128,7 +135,17 @@ func TestIMAPRelocationFetchesMessagesInGroups(t *testing.T) {
 	for uid := range total {
 		testutil.ExpungeIMAPMessage(t, addr, from, imapv2.UID(uid+1))
 	}
-	client := &relocationRecorder{immediateLabelIMAPClient: newSyncTestIMAPClient(t, addr)}
+	client := &relocationRecorder{immediateLabelIMAPClient: newSyncTestIMAPClient(t, addr), targets: make(map[string]gmail.MessageRelocationTarget)}
+	rows, err := env.Store.DB().QueryContext(t.Context(), `SELECT id, source_id, source_message_id, rfc822_message_id FROM messages`)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, rows.Close()) }()
+	for rows.Next() {
+		var target gmail.MessageRelocationTarget
+		require.NoError(t, rows.Scan(&target.InternalID, &target.SourceID, &target.SourceMessageID, &target.RFC822MessageID))
+		target.NewSourceMessageID = strings.Replace(target.SourceMessageID, from, to, 1)
+		client.targets[target.NewSourceMessageID] = target
+	}
+	require.NoError(t, rows.Err())
 	env.Syncer = New(client, env.Store, opts)
 	runFullSync(t, env)
 	assert.Equal(t, total, inFolder(to))
