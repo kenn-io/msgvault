@@ -155,8 +155,10 @@ date order or timezone.
   after an iPhone document's name and page count. Only the edited-message note
   may come after it.
   Missing files can be supplied on a later import of the same TXT; once
-  archived, the first stored file is kept. `<Media omitted>` and marked English
-  iPhone `… omitted` placeholders count omitted media.
+  archived, the first stored file is kept. If that archived file is later lost,
+  importing again restores it from an identical copy in `--media-dir`, or counts
+  it as missing. `<Media omitted>` and marked English iPhone `… omitted`
+  placeholders count omitted media.
 
 ### Apple WhatsApp on macOS
 
