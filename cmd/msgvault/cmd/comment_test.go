@@ -91,3 +91,17 @@ func TestCommentModerateOptInAndConfirmation(t *testing.T) {
 	_, err = meta.ResolveCommentTarget(t.Context(), st, messageID)
 	require.ErrorIs(err, store.ErrMessageNotFound)
 }
+
+func TestCommentReplyPreviewRespectsAccountRule(t *testing.T) {
+	cfg, st, messageID, run := commentCommandFixture(t)
+	cfg.FacebookComments[0].Actions = []string{"reply"}
+	target, err := meta.ResolveCommentTarget(t.Context(), st, messageID)
+	require.NoError(t, err)
+	for i, policy := range []store.DeliveryPolicy{store.DeliveryOff, store.DeliveryDraftOnly} {
+		_, err = st.SetDeliveryPolicyContext(t.Context(), store.DeliveryPolicyWrite{SourceID: target.SourceID, ExpectedRevision: int64(i + 1), Policy: policy, Actor: "owner", Reason: "pause"})
+		require.NoError(t, err)
+		out, err := run(newCommentReplyCmd(), strconv.FormatInt(messageID, 10), "--body", "Thanks", "--dry-run")
+		require.ErrorContains(t, err, "set send_allowed or remove the account rule")
+		assert.NotContains(t, out, "Would reply")
+	}
+}

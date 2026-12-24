@@ -319,8 +319,16 @@ msgvault calendar delete team EVENT_ID --account person@example.com
 
 Guest notifications default to `sendUpdates=none`, which suppresses
 notifications without preventing guest or invitation state from changing. Pass
-`--send-updates all` or `externalOnly` to send notifications. Guest changes,
-RSVPs, and edits, deletes, or moves of events with guests require
+`--send-updates all` or `externalOnly` to send notifications. If you set the
+[delivery policy](../cli-reference.md#person-delivery-policies) to `off` or
+`draft_only`, msgvault refuses the entire write, including a dry run.
+The default `draft_only` doesn't block notifications. You can still write
+without notifying guests with `--send-updates none`.
+Set either rule on the Gmail source to block guest notifications from every
+calendar on that Google account, even before the first calendar sync.
+Set it on a calendar source to block notifications from just that calendar.
+
+Guest changes, RSVPs, and edits, deletes, or moves of events with guests require
 `invite_calendars` as well as `write_calendars`. For `--scope all`, guests that
 only single occurrences have count as well. Moving an event also checks
 roles and permissions on both calendars. The `respond` command changes only the
