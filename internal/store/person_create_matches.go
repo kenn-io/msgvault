@@ -164,7 +164,7 @@ func (s *Store) savedContactObservations(kind ContactAddressKind, value string, 
 	return observed, args
 }
 
-func (owners *serviceFormattedContactOwners) loadSaved(ctx context.Context, tx *loggedTx) error {
+func loadSaved(ctx context.Context, tx *loggedTx, owners *serviceFormattedContactOwners) error {
 	owners.persons = make(map[string][]contactOwner)
 	owners.participants = make(map[string][]contactOwner)
 	return owners.loadWhere(ctx, tx, []personCreateContactPoint{{kind: ContactAddressPhone}, {kind: ContactAddressEmail}}, savedObservationWhere())
@@ -182,7 +182,7 @@ func (s *Store) savedContactOwner(ctx context.Context, q *loggedTx, members []in
 	for _, point := range points {
 		kind, value := point.kind, point.normalized
 		if formatted.persons == nil {
-			if err := formatted.loadSaved(ctx, q); err != nil {
+			if err := loadSaved(ctx, q, formatted); err != nil {
 				return 0, err
 			}
 		}
@@ -231,11 +231,12 @@ func (s *Store) AttachSavedContacts(ctx context.Context) {
 	}
 }
 
-func (s *Store) savedContactCandidates() string {
-	return `WITH saved AS (
+const savedContactPoints = `
         SELECT c.address_kind, c.normalized_value FROM person_contact_points c
-        WHERE c.active_until IS NULL AND c.superseded_at IS NULL AND ` + savedPoint + `
-    )
+        WHERE c.active_until IS NULL AND c.superseded_at IS NULL AND ` + savedPoint
+
+func (s *Store) savedContactCandidates() string {
+	return `WITH saved AS (` + savedContactPoints + `)
     SELECT o.participant_id FROM (` + s.observedContacts() + `) o
     JOIN saved c ON c.address_kind = o.kind AND c.normalized_value = o.value
     WHERE NOT EXISTS (SELECT 1 FROM person_participants WHERE participant_id = o.participant_id)
@@ -243,7 +244,7 @@ func (s *Store) savedContactCandidates() string {
 }
 
 func (s *Store) savedContactCandidateIDs(ctx context.Context, tx *loggedTx, formatted *serviceFormattedContactOwners) ([]int64, error) {
-	if err := formatted.loadSaved(ctx, tx); err != nil {
+	if err := loadSaved(ctx, tx, formatted); err != nil {
 		return nil, err
 	}
 	rows, err := tx.QueryContext(ctx, s.savedContactCandidates())
@@ -255,10 +256,43 @@ func (s *Store) savedContactCandidateIDs(ctx context.Context, tx *loggedTx, form
 	if err != nil {
 		return nil, err
 	}
-	for _, participants := range formatted.participants {
-		for _, participant := range participants {
-			ids = append(ids, participant.id)
+	if len(formatted.participants) == 0 {
+		slices.Sort(ids)
+		return ids, nil
+	}
+	saved, err := tx.QueryContext(ctx, savedContactPoints)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = saved.Close() }()
+	var matches []int64
+	for saved.Next() {
+		var kind ContactAddressKind
+		var value string
+		if err := saved.Scan(&kind, &value); err != nil {
+			return nil, err
 		}
+		for _, participant := range formatted.participants[serviceFormattedContactKey(kind, value)] {
+			matches = append(matches, participant.id)
+		}
+	}
+	if err := saved.Err(); err != nil {
+		return nil, err
+	}
+	// Keep attached owners in formatted for ambiguity checks.
+	for batch := range slices.Chunk(matches, 500) {
+		placeholders, args := sortedIDPlaceholders(batch)
+		unbound, err := tx.QueryContext(ctx, `SELECT p.id FROM participants p WHERE p.id IN (`+placeholders+`)
+			AND NOT EXISTS (SELECT 1 FROM person_participants pp WHERE pp.participant_id = p.id)`, args...)
+		if err != nil {
+			return nil, err
+		}
+		extra, err := scanInt64Rows(unbound)
+		_ = unbound.Close()
+		if err != nil {
+			return nil, err
+		}
+		ids = append(ids, extra...)
 	}
 	slices.Sort(ids)
 	return slices.Compact(ids), nil
