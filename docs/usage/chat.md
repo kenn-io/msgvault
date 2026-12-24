@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-22"
+last_edited: "2026-12-24"
 title: MCP Server
 description: Expose your email, chat, calendar, and meeting archive to AI assistants over MCP.
 ---
@@ -125,8 +125,8 @@ cannot delete or recover them.
 
 | Tool | Command | Parameters |
 |---|---|---|
-| `draft_reply` | `draft-reply` | Required `message_id`, `body`; optional `from`, `all`, `account`, `source_id` |
-| `draft_compose` | `draft-compose` | `account`, `source_id`, `from`, `to`, `cc`, `bcc`, `subject`, `body`, `conversation`, `reply_to` |
+| `draft_reply` | `draft-reply` | Required `message_id`, `body`; optional `from`, `all`, `account`, `source_id`, `override_reply_gates` |
+| `draft_compose` | `draft-compose` | `account`, `source_id`, `from`, `to`, `cc`, `bcc`, `subject`, `body`, `conversation`, `reply_to`, `override_reply_gates` (requires `reply_to`) |
 | `draft_forward` | `draft-forward` | Required `message_id`; optional `from`, `to`, `cc`, `bcc`, `account`, `source_id`, `body` |
 | `draft_get` | `draft-get` | `draft_id` or `conversation` |
 | `draft_edit` | `draft-edit` | Required `draft_id`, `revision`, `body` |
@@ -210,9 +210,65 @@ Draft creation and edits check the submitted body and the computed envelope. Fin
 | `empty_body` | error | All; forwards may have an empty note |
 | `unresolved_placeholder` | error; `<UPPER>` and `{name}` are warnings | All |
 | `recipient_provenance` | warn | Email creation |
+| `latest_message_is_mine` | error | The newest visible message in the thread is yours, including an alias or source handle |
+| `cc_only` | error | Email lists you or an alias on Cc and none of your addresses on To |
+| `not_addressed` | error | A group or channel message neither mentions you nor replies to you in the visible history |
+| `thread_check_partial` | warn, or error with `strict` alone | The daemon could not verify the whole reply thread |
 
 Set `strict: true` (CLI `--strict`) to refuse writes when lint reports an error. Technical text such as `see <URL>` and `use {id}` stays advisory.
 Quoted email history does not trigger placeholder findings.
+
+The four thread checks apply to `draft_reply` and local chat `draft_compose`
+with `reply_to`. Ordinary compose, Beeper, forwards and edits keep their
+existing checks.
+
+The daemon skips unsent drafts and messages deleted from the archive. A
+message deleted at the provider still counts if the archive retains it.
+For example, a Teams reply you deleted upstream can still be your newest
+reply. The daemon follows reply links in Slack channels, Teams channels,
+and ordinary Discord channels. In Slack DMs and group DMs, it checks the
+thread if the message starts or belongs to one. Otherwise, it checks only
+top-level messages in the DM. Teams system notices without a sender don’t count.
+
+Group pings such as `@channel`, `@here`, `@everyone`, `@room`, and Teams channel
+mentions don’t count as personal mentions. In Slack and Teams threads, a
+reply counts as a reply to you only if you started the thread. If someone
+answers your question in another person’s thread without mentioning you,
+use `--override-reply-gates` to draft a reply despite `not_addressed`.
+
+Discord system notices such as pins do not count. A Discord thread or forum
+post is its own conversation, so even posts without a reply link count.
+
+Email and other chats use the archived conversation on the parent source.
+For IMAP, a reply without a `References` header can land in a different
+conversation and fall outside the check, even with `--strict`.
+
+For email, the daemon checks Sent evidence and confirmed aliases. A grant
+can use aliases on the parent and sending accounts and on other accounts
+it can read without an incoming-sender limit. If the daemon cannot match
+your chat identity to a participant on the source, it reports a partial
+check and omits `not_addressed`. For Teams, the daemon needs a Teams ID
+linked to your account.
+
+Messages are ordered by sent time, falling back to received time and then
+the provider's internal date.
+
+For an intentional follow-up, set `override_reply_gates: true` (CLI
+`--override-reply-gates`). All four thread findings remain visible as
+warnings, even in strict mode. The override requires a reply parent and
+leaves body errors unchanged.
+
+A grant with `message.read` or `search.read` checks the thread on the parent
+source. If the grant limits incoming senders there, the daemon checks only the
+message being answered and, in chats, the message it replies to if the grant
+can see it. It doesn't look for the newest message, so it never reports
+`latest_message_is_mine`, and the check is always partial. Without either read
+permission, the daemon skips the thread lookup and reports a partial check.
+A missing thread also prevents a complete check. By default the daemon saves
+the draft and warns that the check was partial. With `strict: true` and no override, it refuses
+the write with `draft_lint_failed` and names what it could not verify, such
+as the newest message in the thread. The notice neither exposes message
+content nor indicates whether any messages were hidden.
 
 Set `validate_only: true` (`--validate-only`) to compute the envelope and lint without a provider call or write. The result includes `status: "validated"`, `valid`, `warnings`, and `recipients`. Email recipients contain `to`, `cc`, and `bcc` arrays; chat and Beeper return `recipients: null`. Beeper compose previews require the chat to be archived under the selected source. A blank Beeper body returns `valid: false` with `empty_body`. Beeper previews don't inspect the live composer, so a valid preview doesn't guarantee creation will succeed. Validation succeeds even when `valid` is false, and uses the command's existing permissions and destination checks. Recipient provenance is computed after creation and is absent from previews and refusals.
 

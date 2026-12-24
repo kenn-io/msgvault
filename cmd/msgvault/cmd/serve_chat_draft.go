@@ -102,30 +102,38 @@ func (a *storeAPIAdapter) runCLIChatDraftCreate(
 	if err := invalidChatDraftBody(intent.Body); err != nil {
 		return err
 	}
-	authorized := false
-	restricted := false
+	sourceFullyAuthorized := false
+	var incoming []string
 	checkSource := chatDraftAuthorizer(grant, agentgrant.PermissionDraftCreate)
 	authorize := func(sourceType, identifier string) ([]string, error) {
 		senders, err := checkSource(sourceType, identifier)
-		authorized = err == nil
-		restricted = len(senders) > 0 && intent.ReplyTo != 0
+		sourceFullyAuthorized = err == nil && (len(senders) == 0 || intent.ReplyTo == 0)
+		incoming = senders
 		return senders, err
 	}
-	if intent.ValidateOnly {
-		if _, err := a.store.ResolveChatDraftContext(ctx, intent.ConversationID, intent.ReplyTo, authorize); err != nil {
-			if authorized && !restricted {
+	in := draftlint.Input{Kind: "compose", Channel: "chat", Body: intent.Body}
+	if intent.ValidateOnly || intent.ReplyTo != 0 {
+		dest, err := a.store.ResolveChatDraftContext(ctx, intent.ConversationID, intent.ReplyTo, authorize)
+		if err != nil {
+			if sourceFullyAuthorized {
 				grant = nil
 			}
 			return chatDraftStoreError(err, grant)
 		}
+		if intent.ReplyTo != 0 {
+			in.Thread, err = a.replyThreadLint(ctx, grant, incoming, dest.SourceID, intent.ConversationID, intent.ReplyTo, nil)
+			if err != nil {
+				return err
+			}
+		}
 	}
-	lint, done, err := a.gateDraftLint(draftlint.Input{Kind: "compose", Channel: "chat", Body: intent.Body}, intent.draftLintOptions, intent.JSON, emit)
+	lint, done, err := a.gateDraftLint(in, intent.draftLintOptions, intent.JSON, emit)
 	if done || err != nil {
 		return err
 	}
 	draft, err := a.store.CreateChatDraftContext(ctx, intent.ConversationID, intent.ReplyTo, intent.Body, authorize)
 	if err != nil {
-		if authorized && !restricted {
+		if sourceFullyAuthorized {
 			grant = nil // the grant covers this source, so later errors reveal nothing to hide
 		}
 		return chatDraftStoreError(err, grant)

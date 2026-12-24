@@ -771,6 +771,21 @@ func TestParse_MinimalMessage(t *testing.T) {
 	assert.Equal(t, "Body text", msg.BodyText)
 }
 
+func TestParse_AddressListRepeatedHeaders(t *testing.T) {
+	raw := []byte("From: sender@example.com\r\n" +
+		"To: first@example.com\r\n" +
+		"To: Second <second@example.com>\r\n" +
+		"Cc: bad..address@example.com\r\n" +
+		"Cc: later@example.com\r\n\r\nBody")
+
+	msg := mustParse(t, raw)
+	require.Len(t, msg.To, 2)
+	assert.Equal(t, "Second", msg.To[1].Name)
+	assert.Equal(t, "second@example.com", msg.To[1].Email)
+	require.Len(t, msg.Cc, 2)
+	assert.Equal(t, "later@example.com", msg.Cc[1].Email)
+}
+
 func TestParse_AddressListKeepsValidAndMalformedTokens(t *testing.T) {
 	raw := []byte("From: sender@example.com\r\n" +
 		"To: valid-a@example.com, v..porter@enron.com,\r\n" +

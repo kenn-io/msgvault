@@ -31,6 +31,14 @@ func coldPolicyTier(t *testing.T, st *store.Store, providerID string) conversati
 	return ""
 }
 
+func setReplyReference(msg map[string]any, signal string) {
+	if signal == "reply" {
+		msg["replyToId"] = "parent"
+	} else {
+		msg["attachments"] = []any{map[string]any{"id": "parent", "contentType": "messageReference", "content": `{"messageId":"parent"}`}}
+	}
+}
+
 func coldPolicyGraph(t *testing.T, count int, signal string) *httptest.Server {
 	t.Helper()
 	// Fixed per server so a repeat sync sees unchanged messages, as it would
@@ -64,8 +72,8 @@ func coldPolicyGraph(t *testing.T, count int, signal string) *httptest.Server {
 				msg["mentions"] = []any{map[string]any{"id": 0, "mentionText": "self", "mentioned": map[string]any{"user": map[string]any{"id": "user-0", "userIdentityType": "aadUser"}}}}
 			}
 			msgs := []any{msg}
-			if signal == "reply" {
-				msg["replyToId"] = "parent"
+			if signal == "reply" || signal == "quote" {
+				setReplyReference(msg, signal)
 				msgs = append(msgs, map[string]any{"id": "parent", "createdDateTime": now.Add(-181 * 24 * time.Hour).Format(time.RFC3339), "lastModifiedDateTime": now.Add(-181 * 24 * time.Hour).Format(time.RFC3339), "from": map[string]any{"user": map[string]any{"id": "user-0@example.test", "userIdentityType": "emailUser"}}, "body": map[string]any{"contentType": "text", "content": "old own"}})
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"value": msgs})
@@ -125,7 +133,7 @@ func TestImporterColdPolicyRetainsTextAndMediaPolicy(t *testing.T) {
 	}
 }
 func TestImporterColdPolicySameSyncActivityPromotion(t *testing.T) {
-	for _, signal := range []string{"own", "mention", "reply"} {
+	for _, signal := range []string{"own", "mention", "reply", "quote"} {
 		t.Run(signal, func(t *testing.T) {
 			requirements := require.New(t)
 			assertions := assert.New(t)
@@ -141,7 +149,7 @@ func TestImporterColdPolicySameSyncActivityPromotion(t *testing.T) {
 			sum, importErr := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited)).Import(t.Context(), ImportOptions{Email: "user-0@example.test"})
 			requirements.NoError(importErr)
 			wantMessages := 1
-			if signal == "reply" {
+			if signal == "reply" || signal == "quote" {
 				wantMessages = 2
 			}
 			assertions.EqualValues(wantMessages, sum.MessagesProcessed)

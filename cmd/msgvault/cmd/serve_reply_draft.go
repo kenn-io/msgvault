@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json/v2"
@@ -13,7 +12,6 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/jhillyerd/enmime/v2"
 	"go.kenn.io/msgvault/internal/agentgrant"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
@@ -51,9 +49,11 @@ type draftReplyIntent struct {
 // draftReplyTarget is the archived parent message and the granted source
 // mailbox that will hold the reply.
 type draftReplyTarget struct {
+	email            store.DraftEmailAddresses
 	lint             draftlint.Result
 	parent           *store.APIMessage
 	parentSource     *store.Source
+	incomingSenders  []string
 	source           *store.Source
 	mailbox          string
 	raw              []byte
@@ -146,7 +146,7 @@ func parseDraftReplyArgs(args []string) (draftReplyIntent, error) {
 				return invalidDraftReplyArgs("--all accepts one flag without a value")
 			}
 			intent.ReplyAll, allSet = true, true
-		case "strict", "validate-only":
+		case "strict", "validate-only", overrideReplyGatesFlag:
 			if err := setDraftLintFlag(&intent.draftLintOptions, lintSeen, name, value, hasValue); err != nil {
 				return draftReplyIntent{}, err
 			}
@@ -353,6 +353,7 @@ func (a *storeAPIAdapter) resolveDraftTarget(
 		defer release()
 	}
 	var parentSource *store.Source
+	var incomingSenders []string
 	if parentID != nil {
 		var err error
 		parentSource, err = a.store.GetMessageSourceContext(ctx, *parentID)
@@ -367,6 +368,7 @@ func (a *storeAPIAdapter) resolveDraftTarget(
 			return draftReplyTarget{}, "", nil, err
 		}
 		if grant != nil {
+			incomingSenders = selected.IncomingSenderKeys
 			ctx = sourcescope.WithIncomingSenders(ctx, map[int64][]string{parentSource.ID: selected.IncomingSenderKeys})
 			allowed, err := a.store.IncomingMessageAllowed(ctx, *parentID)
 			if err != nil || !allowed {
@@ -407,6 +409,7 @@ func (a *storeAPIAdapter) resolveDraftTarget(
 	}
 	var parentRecipients []store.MessageRecipient
 	var raw []byte
+	var email store.DraftEmailAddresses
 	if isReply && parentID != nil && requestedFrom == "" {
 		for _, role := range []string{"to", "cc", "bcc"} {
 			recipients, err := a.store.GetMessageRecipientsContext(ctx, *parentID, role)
@@ -415,23 +418,13 @@ func (a *storeAPIAdapter) resolveDraftTarget(
 			}
 			parentRecipients = append(parentRecipients, recipients...)
 		}
+	}
+	if isReply && parentID != nil {
 		raw, err = a.store.GetMessageRawContext(ctx, *parentID)
 		if err != nil {
 			return draftReplyTarget{}, "", nil, draftReplyError("invalid_parent", fmt.Errorf("load raw MIME for message %d: %w", *parentID, err))
 		}
-		message, err := mail.ReadMessage(bytes.NewReader(raw))
-		if err != nil {
-			return draftReplyTarget{}, "", nil, draftReplyError("invalid_parent", fmt.Errorf("read parent headers: %w", err))
-		}
-		for _, role := range []string{"To", "Cc"} {
-			addresses, err := enmime.ParseAddressList(strings.Join(message.Header[role], ", "))
-			if err != nil {
-				continue
-			}
-			for _, address := range addresses {
-				parentRecipients = append(parentRecipients, store.MessageRecipient{EnvelopeAddress: address.Address})
-			}
-		}
+		parentRecipients = draftHeaderRecipients(raw, parentRecipients, &email)
 	}
 	from, selfAddresses, err := a.selectDraftSender(identities, parentRecipients, requestedFrom, grant, source)
 	if err != nil {
@@ -472,7 +465,8 @@ func (a *storeAPIAdapter) resolveDraftTarget(
 		return draftReplyTarget{}, "", nil, draftReplyError("draft_disabled", fmt.Errorf("source %d is a %q source", source.ID, source.SourceType))
 	}
 
-	target := draftReplyTarget{parentSource: parentSource, source: source, mailbox: mailbox, grant: grant}
+	email.Self = selfAddresses
+	target := draftReplyTarget{email: email, parentSource: parentSource, incomingSenders: incomingSenders, source: source, mailbox: mailbox, grant: grant}
 	if parentID != nil {
 		parent, err := a.store.GetMessageContext(ctx, *parentID)
 		if err != nil {
@@ -490,6 +484,21 @@ func (a *storeAPIAdapter) resolveDraftTarget(
 		target.parent, target.raw = parent, raw
 	}
 	return target, from, selfAddresses, nil
+}
+
+func draftHeaderRecipients(raw []byte, recipients []store.MessageRecipient, email *store.DraftEmailAddresses) []store.MessageRecipient {
+	// A malformed body still yields its headers. BuildReplyWithOptions rejects
+	// a parent whose headers can't be read.
+	message, _ := mime.ParseWithRecovery(raw, "")
+	for _, address := range message.To {
+		recipients = append(recipients, store.MessageRecipient{EnvelopeAddress: address.Email})
+		email.To = append(email.To, address.Email)
+	}
+	for _, address := range message.Cc {
+		recipients = append(recipients, store.MessageRecipient{EnvelopeAddress: address.Email})
+		email.Cc = append(email.Cc, address.Email)
+	}
+	return recipients
 }
 
 func (a *storeAPIAdapter) runCLIReplyDraft(
@@ -521,7 +530,12 @@ func (a *storeAPIAdapter) runCLIReplyDraft(
 	if err != nil {
 		return err
 	}
-	lint, done, err := a.gateDraftLint(emailDraftLintInput("reply", intent.Body, reply), intent.draftLintOptions, intent.JSON, emit)
+	in := emailDraftLintInput("reply", intent.Body, reply)
+	in.Thread, err = a.replyThreadLint(ctx, req.Grant, target.incomingSenders, target.parentSource.ID, target.parent.ConversationID, intent.MessageID, &target.email)
+	if err != nil {
+		return err
+	}
+	lint, done, err := a.gateDraftLint(in, intent.draftLintOptions, intent.JSON, emit)
 	if done || err != nil {
 		return err
 	}

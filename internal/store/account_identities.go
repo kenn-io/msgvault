@@ -650,20 +650,16 @@ func (s *Store) persistDefaultIdentityOptOutAfterLastRemovalContext(
 // Identifiers are returned with the case the user stored. Callers comparing
 // against email-shaped strings should lowercase both sides at compare time.
 func (s *Store) GetIdentitiesForScope(ctx context.Context, sourceIDs []int64) (map[string]struct{}, error) {
-	out := make(map[string]struct{})
 	if len(sourceIDs) == 0 {
-		return out, nil
+		return map[string]struct{}{}, nil
 	}
+	predicate, args := messageExportInClause("source_id", sourceIDs)
+	return s.identityAddressesContext(ctx, " WHERE "+predicate, args...)
+}
 
-	placeholders := make([]string, len(sourceIDs))
-	args := make([]any, len(sourceIDs))
-	for i, id := range sourceIDs {
-		placeholders[i] = "?"
-		args[i] = id
-	}
-	query := `SELECT address FROM account_identities WHERE source_id IN (` +
-		strings.Join(placeholders, ",") + `)`
-
+func (s *Store) identityAddressesContext(ctx context.Context, where string, args ...any) (map[string]struct{}, error) {
+	out := make(map[string]struct{})
+	query := "SELECT address FROM account_identities" + where
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("get identities for scope: %w", err)

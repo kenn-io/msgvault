@@ -218,7 +218,7 @@ func renderMessageBody(message *Message, channelNames map[string]string) string 
 	}
 	content := resolveDiscordMarkup(message.Content, message, channelNames)
 	var parts []string
-	if isAuthoredMessageType(message.Type) {
+	if store.IsDiscordAuthoredMessageType(message.Type) {
 		if content != "" {
 			parts = append(parts, content)
 		}
@@ -274,15 +274,6 @@ func appendComponentText(parts []string, components []messageComponent, message 
 		parts = appendComponentText(parts, c.Components, message, channelNames)
 	}
 	return parts
-}
-
-func isAuthoredMessageType(messageType int) bool {
-	switch messageType {
-	case 0, 19, 20, 23:
-		return true
-	default:
-		return false
-	}
 }
 
 // resolveDiscordMarkup resolves mentions and custom emoji outside Markdown

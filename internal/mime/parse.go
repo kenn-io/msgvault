@@ -489,11 +489,12 @@ func NormalizeListID(value string) string {
 	return value[start : start+2+end]
 }
 
-// parseAddressList parses an address header using enmime's AddressList method.
+// parseAddressList parses an address header across all occurrences of the header.
 func parseAddressList(env *enmime.Envelope, header string) []Address {
-	list, err := env.AddressList(header)
+	value := strings.Join(env.Root.Header.Values(header), ", ")
+	list, err := enmime.ParseAddressList(value)
 	if err != nil || list == nil {
-		return fallbackAddressList(env.GetHeader(header))
+		return fallbackAddressList(value)
 	}
 
 	addresses := make([]Address, 0, len(list))
