@@ -149,7 +149,7 @@ func checkAPIContract(version, digest string, markers, base []string) error {
 	n, _ := strconv.Atoi(minor)
 	next := fmt.Sprintf("%s.%d.0", major, n+1)
 	nextMinor := func(problem string) error {
-		return fmt.Errorf("%s; use %s and move feature minimum constants introduced by your change", problem, next)
+		return fmt.Errorf("%s; use the next version of the same kind (%s for a minor) and move feature minimum constants introduced by your change", problem, next)
 	}
 	if len(contracts[current]) > 1 {
 		return nextMinor("API contract has multiple markers for " + version)
@@ -200,9 +200,9 @@ func TestCheckAPIContract(t *testing.T) {
 	}{
 		{"matching contracts with different summaries", "5.1.0", a, "", []string{"5.1.0_" + a + "_" + strings.Repeat("c", 64), "5.1.0_" + a + "_" + strings.Repeat("d", 64)}, []string{"5.1.0_" + a + "_" + strings.Repeat("c", 64)}},
 		{"replaced base summary path", "5.1.0", a, "restore removed API contract marker", []string{"5.1.0_" + a + "_" + strings.Repeat("d", 64)}, []string{"5.1.0_" + a + "_" + strings.Repeat("c", 64)}},
-		{"collision with next minor taken", "5.1.0", b, "use 5.3.0", []string{m("5.0.0", a), m("5.1.0", a), m("5.1.0", b), m("5.2.0", a)}, []string{m("5.0.0", a), m("5.1.0", a), m("5.2.0", a)}},
+		{"collision with next minor taken", "5.1.0", b, "use the next version of the same kind (5.3.0 for a minor)", []string{m("5.0.0", a), m("5.1.0", a), m("5.1.0", b), m("5.2.0", a)}, []string{m("5.0.0", a), m("5.1.0", a), m("5.2.0", a)}},
 		{"collision repaired", "5.2.0", b, "", []string{m("5.0.0", a), m("5.1.0", a), m("5.2.0", b)}, []string{m("5.0.0", a), m("5.1.0", a)}},
-		{"rollback", "5.0.0", a, "use 5.2.0", []string{m("5.0.0", a), m("5.1.0", b)}, []string{m("5.0.0", a), m("5.1.0", b)}},
+		{"rollback", "5.0.0", a, "use the next version of the same kind (5.2.0 for a minor)", []string{m("5.0.0", a), m("5.1.0", b)}, []string{m("5.0.0", a), m("5.1.0", b)}},
 		{"changed base contract", "5.1.0", b, "", []string{m("5.0.0", a), m("5.1.0", a)}, []string{m("5.0.0", a), m("5.1.0", a)}},
 		{"stale new version marker", "5.1.0", b, "rename the API contract marker to testdata/api-version-contracts/5.1.0_" + b + "_<summary-sha256>", []string{m("5.0.0", a), m("5.1.0", a)}, []string{m("5.0.0", a)}},
 		{"superseded", "5.2.0", b, "remove the superseded", []string{m("5.1.0", a), m("5.1.0", b), m("5.2.0", b)}, []string{m("5.1.0", a)}},

@@ -79,9 +79,7 @@ in what an existing route or field means is breaking and takes the next
 major. Do not flag a removed or changed response field, header, or route
 because an older daemon would still send or expect it. Do not ask for
 version checks, fallbacks, or upgrade errors for older daemons unless an
-older server would widen results or actions. Do not ask for a version
-bump for an additive change unless an older server would widen results
-or actions.
+older server would widen results or actions.
 
 The hidden-text flag (internal/mime/hidden_html.go) is a best-effort
 heuristic, not a security boundary. It reads only inline styles and
