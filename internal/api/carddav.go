@@ -1283,7 +1283,7 @@ func registerCardDAVIDJSONRoute[Resp any](api huma.API, operationID, method, pat
 	if operationID == "unpublishCardDAVPerson" {
 		minimum := float64(1)
 		op.Parameters = append(op.Parameters, &huma.Param{Name: "expected_address_book_id", In: queryParamLocation,
-			Description: "Refuse with carddav_publication_changed unless the person is published in this book and it is the write target",
+			Description: "Require the current write target and any existing publication to match this book or return carddav_publication_changed. For an unpublished person, record an exclusion from automatic publication.",
 			Schema:      &huma.Schema{Type: huma.TypeInteger, Format: formatInt64, Minimum: &minimum}})
 	}
 	op.Responses = jsonResponsesFor[Resp](api)

@@ -21,9 +21,9 @@ type Mutation struct {
 	explicitPublish   bool
 	PersonID          int64
 	Desired           bool
-	// ExpectedAddressBookID, when nonzero, refuses an unpublication with
-	// ErrCardDAVPublicationChanged unless the publication and the book it
-	// would delete from are both that book.
+	// A nonzero ExpectedAddressBookID must match the write target and any
+	// existing publication. For an unpublished person, record an exclusion
+	// from automatic publication.
 	ExpectedAddressBookID int64
 }
 
@@ -73,7 +73,7 @@ func (s *Service) reconcilePublications(ctx context.Context, recovered map[int64
 		if recovered[personID] {
 			continue
 		}
-		attempted, err := s.reconcilePersonPublication(ctx, personID, pendingOnly)
+		operation, err := s.reconcilePersonPublication(ctx, personID, pendingOnly)
 		if isGlobalSyncFailure(ctx, err) {
 			return err
 		}
@@ -84,10 +84,16 @@ func (s *Service) reconcilePublications(ctx context.Context, recovered map[int64
 			}
 			continue
 		}
-		if pendingOnly && attempted {
+		if pendingOnly && operation != "" {
 			recovered[personID] = true
 		}
 		if err != nil {
+			// Only a rejected create has no existing mapping that pull could advance.
+			if pendingOnly {
+				if _, rejected := errors.AsType[*StatusError](err); !rejected || operation != store.CardDAVMutationCreate {
+					return err
+				}
+			}
 			failures = append(failures, s.publicationFailure(ctx, personID, err))
 		}
 	}
@@ -162,23 +168,23 @@ func publicationMappingBlocked(err error) bool {
 	return errors.Is(err, ErrGroupCard) || errors.Is(err, store.ErrCardDAVResourceAmbiguous)
 }
 
-func (s *Service) reconcilePersonPublication(ctx context.Context, personID int64, pendingOnly bool) (bool, error) {
+func (s *Service) reconcilePersonPublication(ctx context.Context, personID int64, pendingOnly bool) (store.CardDAVMutationOperation, error) {
 	release, err := s.store.AcquireCardDAVPersonOperation(ctx, personID)
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	defer release()
 	publication, err := s.store.GetCardDAVPublicationContext(ctx, personID)
 	if errors.Is(err, store.ErrCardDAVPublicationNotFound) {
-		return false, nil
+		return "", nil
 	}
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	if pendingOnly && publication.PendingOperation == "" {
-		return false, nil
+		return "", nil
 	}
-	return true, s.mutateUnlocked(ctx, Mutation{PersonID: personID, Desired: publication.Desired})
+	return publication.PendingOperation, s.mutateUnlocked(ctx, Mutation{PersonID: personID, Desired: publication.Desired})
 }
 
 func (s *Service) mutate(ctx context.Context, mutation Mutation) error {

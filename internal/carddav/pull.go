@@ -141,7 +141,7 @@ func (s *Service) sync(ctx context.Context, options SyncOptions) (SyncResult, er
 	var failures []error
 	recovered, err := s.recoverPendingPublications(operationCtx)
 	if err != nil {
-		if isGlobalSyncFailure(operationCtx, err) {
+		if rejectedPublication(err) == nil || isGlobalSyncFailure(operationCtx, err) {
 			return SyncResult{}, err
 		}
 		failures = append(failures, err)
