@@ -479,9 +479,6 @@ func hybridFTS(terms []string, bind func(any) string) (predicate, rank, columns,
 	var queries, matches, weights []string
 	for _, term := range terms {
 		q := sqldialect.TSQuery([]string{term}, "", " & ")
-		if q == "" {
-			continue
-		}
 		queries = append(queries, q)
 		match := "(" + sqldialect.PostgreSQLSearchPredicate(bind(q), []string{term}) + ")"
 		matches = append(matches, match)
@@ -489,9 +486,6 @@ func hybridFTS(terms []string, bind func(any) string) (predicate, rank, columns,
 		// target list limit. OFFSET 0 lets both score calculations reuse it.
 		column := fmt.Sprintf("term_matches[%d]", len(matches))
 		weights = append(weights, fmt.Sprintf("CASE WHEN %[1]s THEN ln(1 + count(*) OVER ()::float8 / NULLIF(count(*) FILTER (WHERE %[1]s) OVER (), 0)) ELSE 0 END", column))
-	}
-	if len(matches) == 0 {
-		return "FALSE", "0::real", "", "0::float8"
 	}
 	predicate = "(" + strings.Join(matches, " OR ") + ")"
 	rank = postgresFTSRankExpression("m.search_fts", bind(strings.Join(queries, " | ")))

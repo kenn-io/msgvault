@@ -362,10 +362,6 @@ Hybrid search assigns keyword scores as follows:
 
 Hybrid search can still return a message without your words or phrase when its meaning is close. To require them, use `--mode fts`.
 
-```bash
-msgvault search '"annual plan" budget' --mode hybrid
-```
-
 `after:` and `newer_than:` narrow candidates before semantic ranking. Passing `--sort date` displays the retrieved vector or hybrid page newest first; it does not select the newest messages from the entire archive. Increase `--limit` to consider more ranked hits. Leave `--sort` unset to preserve ranking.
 
 When a first-page FTS query with free text finds nothing and hybrid is usable, search suggests `--mode hybrid` on stderr while keeping JSON stdout parseable.

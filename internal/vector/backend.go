@@ -612,8 +612,8 @@ type FusingBackend interface {
 
 // FusedRequest is the parameter bundle for a single-query fused hybrid search.
 type FusedRequest struct {
-	// FTSTerms holds prefix terms for lexical ranking. Require every phrase
-	// and let other words contribute independently. An empty slice skips FTS.
+	// FTSTerms holds prefix words and phrases; any one can match. Each must
+	// contain a letter or digit. An empty slice skips FTS.
 	FTSTerms     []string
 	QueryVec     []float32 // query embedding; nil skips ANN
 	Generation   GenerationID
