@@ -330,7 +330,7 @@ another book you import from, people from that book can appear twice.
 Each sync first imports changes from the write target, then publishes eligible
 people, including anyone saved since the last run. The next sync picks up anyone still waiting.
 
-Sync holds back a person when:
+Sync doesn't add a person when:
 
 - [inferred changes](#review-inferred-changes-before-they-are-exported) on
   their card need review;

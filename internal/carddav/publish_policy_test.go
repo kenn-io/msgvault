@@ -324,10 +324,9 @@ func TestPublishPolicyOnlyRunsForTargetConnection(t *testing.T) {
 	assert.Zero(t, remote.puts)
 }
 
-func TestPublishPolicyHoldsAmbiguousIdentity(t *testing.T) {
+func syncAmbiguousIdentity(t *testing.T, svc *Service, remote *memoryRemote, book store.CardDAVAddressBook) *store.Person {
+	t.Helper()
 	ctx := t.Context()
-	svc, remote, book := newPolicyService(t)
-	setPublishPolicy(t, svc, book.ID, "all")
 	first := policyPerson(t, svc.store, "First")
 	second := policyPerson(t, svc.store, "Second")
 	addProjectedEmail(t, svc.store, first.ID)
@@ -335,6 +334,38 @@ func TestPublishPolicyHoldsAmbiguousIdentity(t *testing.T) {
 	remote.set(book.CanonicalURL+"shared", conflictCardWithEmail("shared", "Shared", "alice.updated@example.test"))
 	_, err := svc.Sync(ctx, SyncOptions{})
 	require.NoError(t, err)
+	return first
+}
+
+func TestManualPublicationDuringIdentityReview(t *testing.T) {
+	t.Run("sync edit", func(t *testing.T) {
+		ctx := t.Context()
+		svc, remote, book := newPolicyService(t)
+		first := syncAmbiguousIdentity(t, svc, remote, book)
+		require.NoError(t, svc.PublishPerson(ctx, first.ID))
+		person, err := svc.store.GetPersonContext(ctx, first.ID)
+		require.NoError(t, err)
+		_, err = svc.store.UpdatePersonDisplayNameContext(ctx, first.ID, person.Revision, new("Renamed"))
+		require.NoError(t, err)
+		_, err = svc.Sync(ctx, SyncOptions{})
+		require.NoError(t, err)
+		assert.Contains(t, string(remote.cards[book.CanonicalURL+first.VCardUID]), "FN:Renamed\r\n")
+	})
+	t.Run("retry failed upload", func(t *testing.T) {
+		svc, remote, book := newPolicyService(t)
+		first := syncAmbiguousIdentity(t, svc, remote, book)
+		remote.writeErr = &StatusError{StatusCode: http.StatusInternalServerError}
+		require.ErrorIs(t, svc.PublishPerson(t.Context(), first.ID), remote.writeErr)
+		remote.writeErr = nil
+		require.NoError(t, svc.PublishPerson(t.Context(), first.ID))
+		assert.Contains(t, remote.cards, book.CanonicalURL+first.VCardUID)
+	})
+}
+
+func TestPublishPolicyHoldsAmbiguousIdentity(t *testing.T) {
+	svc, remote, book := newPolicyService(t)
+	setPublishPolicy(t, svc, book.ID, "all")
+	syncAmbiguousIdentity(t, svc, remote, book)
 	assert.Zero(t, remote.puts)
 }
 
@@ -356,38 +387,6 @@ func TestPublishPolicyRejectedCardDoesNotBlockImport(t *testing.T) {
 	result, err := svc.Sync(ctx, SyncOptions{})
 	require.ErrorIs(t, err, remote.writeErr)
 	assert.Equal(t, 1, result.Created)
-}
-
-func TestPublishPolicyRetryHoldsConflictInAnotherBook(t *testing.T) {
-	for _, policy := range []string{"manual", "all"} {
-		t.Run(policy, func(t *testing.T) {
-			ctx := t.Context()
-			svc, remote, book := newPolicyService(t)
-			setPublishPolicy(t, svc, book.ID, policy)
-			source, other, work := policySource(t, svc)
-			href := work.CanonicalURL + "alice"
-			other.set(href, conflictCard("alice", "Alice"))
-			_, err := source.Sync(ctx, SyncOptions{})
-			require.NoError(t, err)
-			resource, err := svc.store.GetCardDAVResourceContext(ctx, work.ID, href)
-			require.NoError(t, err)
-			require.NotNil(t, resource.PersonID)
-			addProjectedEmail(t, svc.store, *resource.PersonID)
-			remote.writeErr = &StatusError{StatusCode: http.StatusInternalServerError}
-			err = svc.PublishPerson(ctx, *resource.PersonID)
-			require.ErrorIs(t, err, remote.writeErr)
-			remote.writeErr = nil
-			require.NoError(t, other.Delete(ctx, href, other.etags[href]))
-			_, err = source.Sync(ctx, SyncOptions{})
-			require.NoError(t, err)
-			conflicts, err := source.ListConflicts(ctx)
-			require.NoError(t, err)
-			require.Len(t, conflicts, 1)
-			_, err = svc.Sync(ctx, SyncOptions{})
-			require.NoError(t, err)
-			assert.Empty(t, remote.cards)
-		})
-	}
 }
 
 func TestPublishPolicyHoldsConflictInAnotherBook(t *testing.T) {
@@ -420,7 +419,7 @@ func TestPublishPolicyHoldsConflictInAnotherBook(t *testing.T) {
 	assert.Equal(t, 1, remote.puts, "accepting deletion opts out only in the source book")
 }
 
-func TestPublishPolicyReconcilesSourceChangesUntilConflict(t *testing.T) {
+func TestPublishPolicyReconcilesSourceChanges(t *testing.T) {
 	ctx := t.Context()
 	svc, remote, book := newPolicyService(t)
 	setPublishPolicy(t, svc, book.ID, "all")
@@ -437,29 +436,6 @@ func TestPublishPolicyReconcilesSourceChangesUntilConflict(t *testing.T) {
 			assert.Contains(t, string(body), "FN:"+name+"\r\n")
 		}
 	}
-	resource, err := svc.store.GetCardDAVResourceContext(ctx, work.ID, href)
-	require.NoError(t, err)
-	require.NotNil(t, resource.PersonID)
-	id := *resource.PersonID
-	addProjectedEmail(t, svc.store, id)
-	other.set(href, conflictCard("alice", "Contested"))
-	_, err = source.Sync(ctx, SyncOptions{})
-	require.NoError(t, err)
-	conflicts, err := source.ListConflicts(ctx)
-	require.NoError(t, err)
-	require.Len(t, conflicts, 1)
-	puts := remote.puts
-	_, err = svc.Sync(ctx, SyncOptions{})
-	require.NoError(t, err)
-	assert.Equal(t, puts, remote.puts)
-	setPublishPolicy(t, svc, book.ID, "manual")
-	_, err = svc.Sync(ctx, SyncOptions{})
-	require.NoError(t, err)
-	assert.Equal(t, puts, remote.puts)
-	require.NoError(t, source.ResolveConflict(ctx, conflicts[0].ID, ResolutionKeepRemote))
-	_, err = svc.Sync(ctx, SyncOptions{})
-	require.NoError(t, err)
-	assert.Equal(t, puts+1, remote.puts)
 }
 
 func TestPublishPolicyOptOutAllowsSourceChanges(t *testing.T) {

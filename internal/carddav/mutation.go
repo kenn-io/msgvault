@@ -110,8 +110,7 @@ func (s *Service) reconcilePublications(ctx context.Context, skip map[int64]bool
 }
 
 func publicationNeedsReview(err error) bool {
-	return errors.Is(err, ErrCardDAVConflictPending) || errors.Is(err, store.ErrCardDAVInferenceReviewRequired) ||
-		errors.Is(err, store.ErrCardDAVPublicationHeld)
+	return errors.Is(err, ErrCardDAVConflictPending) || errors.Is(err, store.ErrCardDAVInferenceReviewRequired)
 }
 
 func (s *Service) publishByPolicy(ctx context.Context, book store.CardDAVAddressBook) error {

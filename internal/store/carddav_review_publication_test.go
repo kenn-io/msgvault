@@ -276,7 +276,7 @@ func TestCurrentPublicationPreparationRechecksRenderedPlan(t *testing.T) {
 	all := store.CardDAVBookRoles{IsWriteTarget: true, IsSubscribed: true, IsLookupSource: true, PublishPolicy: "all"}
 	for _, change := range []string{
 		"before first publish", "unpublish", "manual", "transfer", "new publication",
-		"identity candidate", "decided identity conflict", "source conflict", "source conflict during reconciliation",
+		"identity candidate", "decided identity conflict", "source conflict",
 	} {
 		t.Run(change, func(t *testing.T) {
 			ctx := t.Context()
@@ -305,14 +305,10 @@ func TestCurrentPublicationPreparationRechecksRenderedPlan(t *testing.T) {
 					},
 				}))
 			}
-			enrolled := change == "source conflict during reconciliation"
-			if enrolled {
-				publish()
-			}
 			reviewed := reviewedCurrentPlan(t, st, id)
 			plan := reviewed.Publication
 			plan.SourceFence = &reviewed.Fence
-			plan.AutoPublish = !enrolled
+			plan.AutoPublish = true
 
 			switch change {
 			case "before first publish":
@@ -343,7 +339,7 @@ func TestCurrentPublicationPreparationRechecksRenderedPlan(t *testing.T) {
 					_, err = st.DecideIdentityMatchCandidateContext(ctx, candidate.ID, store.IdentityMatchStateConflict, string(store.ProvenanceUser), nil)
 					require.NoError(t, err)
 				}
-			case "source conflict", "source conflict during reconciliation":
+			case "source conflict":
 				// The source changes without invalidating the target book's fence.
 				_, err = st.RecordCardDAVConflictContext(ctx, conflictCapture(mapping))
 				require.NoError(t, err)
@@ -353,8 +349,6 @@ func TestCurrentPublicationPreparationRechecksRenderedPlan(t *testing.T) {
 			switch change {
 			case "transfer":
 				require.ErrorIs(t, err, store.ErrCardDAVNoWriteTarget)
-			case "source conflict during reconciliation":
-				require.ErrorIs(t, err, store.ErrCardDAVPublicationHeld)
 			default:
 				require.NoError(t, err)
 				assert.True(t, prepared.Noop)

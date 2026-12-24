@@ -74,9 +74,6 @@ func (s *Store) ValidateCardDAVPendingCreateRetryContext(ctx context.Context, pe
 		if err != nil {
 			return err
 		}
-		if err := checkCardDAVPublicationHold(ctx, tx, current.PersonID); err != nil {
-			return err
-		}
 		if !current.HasExactBodyApproval() {
 			return ErrCardDAVInferenceReviewRequired
 		}
