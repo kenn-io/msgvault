@@ -207,8 +207,7 @@ func dateText(e *BlockElement) string {
 // payloadSources includes the full payload for bots and messages without
 // rendered text. With a user comment, keep only forwards so link previews
 // and top-level blocks stay out of the body and mention list.
-// Each nonempty forward starts with a plain-text separator, with or
-// without a comment.
+// A plain-text separator starts each nonempty forward under a user's comment.
 func payloadSources(m *Message, text string) []payloadSource {
 	full := m.BotID != "" || text == ""
 	var src []payloadSource
@@ -216,7 +215,7 @@ func payloadSources(m *Message, text string) []payloadSource {
 		a := &m.Attachments[i]
 		if full || a.IsShare {
 			parts := attachmentSources(a)
-			if a.IsShare && len(parts) > 0 {
+			if !full && len(parts) > 0 {
 				src = appendSource(src, "plain_text", msgsegment.ForwardedSeparator)
 			}
 			src = append(src, parts...)

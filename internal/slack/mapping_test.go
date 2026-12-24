@@ -415,12 +415,12 @@ func TestMapMessagePayloadRules(t *testing.T) {
 		const blob = `{"ts":"1.000001","user":"U1","text":"please look <@U123>","attachments":[
 			{"is_share":true,"text":"ask <@U456>"},
 			{"text":"preview <@U789>"},
-			{"is_share":true,"text":"deploy tomorrow"}
+			{"is_share":true,"fallback":"bob: deploy tomorrow","text":"deploy tomorrow"}
 		],"blocks":[{"type":"section","text":{"type":"mrkdwn","text":"extra <@U999>"}}]}`
 		var m Message
 		require.NoError(t, json.Unmarshal([]byte(blob), &m))
 		_, text := mapMessage(&m, "C1", 1, 1, false, lookup)
-		assert.Equal(t, "please look @U123\n---------- Forwarded message ----------\nask @U456\n---------- Forwarded message ----------\ndeploy tomorrow", text)
+		assert.Equal(t, "please look @U123\n---------- Forwarded message ----------\nask @U456\n---------- Forwarded message ----------\nbob: deploy tomorrow", text)
 		assert.Equal(t, []string{"U123", "U456"}, m.MentionedUserIDs())
 
 		m.Text = "done"
@@ -432,7 +432,15 @@ func TestMapMessagePayloadRules(t *testing.T) {
 		m.Text = ""
 		m.Blocks = nil
 		_, text = mapMessage(&m, "C1", 1, 1, false, lookup)
-		assert.Equal(t, "---------- Forwarded message ----------\nmigration steps\ndone\nrollback pending", text)
+		assert.Equal(t, "migration steps\ndone\nrollback pending", text)
+
+		const botBlob = `{"ts":"1.000001","bot_id":"B1","text":"Can you confirm?",
+			"attachments":[{"is_share":true,"fallback":"bob: deploy tomorrow","text":"deploy tomorrow"}],
+			"blocks":[{"type":"section","text":{"type":"mrkdwn","text":"Can you confirm?"}}]}`
+		var bot Message
+		require.NoError(t, json.Unmarshal([]byte(botBlob), &bot))
+		_, text = mapMessage(&bot, "C1", 1, 1, false, lookup)
+		assert.Equal(t, "bob: deploy tomorrow\nCan you confirm?", text)
 	})
 
 	t.Run("notification text appears once when blocks repeat it", func(t *testing.T) {
