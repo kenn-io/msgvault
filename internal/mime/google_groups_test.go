@@ -35,3 +35,23 @@ func TestParseGoogleGroupsHeaders(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) { assert.Equal(t, tt.want, ParseGoogleGroupsHeaders([]byte(tt.raw), tt.fallback)) })
 	}
 }
+
+func TestParseGmailLabelsIgnoresLabelsOfTheSender(t *testing.T) {
+	const takeout = "X-GM-THRID: 123\r\nX-Gmail-Labels: Inbox,\r\n Blue\r\n"
+	const delivery = "Delivered-To: me@example.com\r\nReceived: by mx.example.com\r\n"
+	const sender = "From: sender@example.net\r\nX-Gmail-Labels: Sent\r\nSubject: One\r\n\r\nReceived: in the body\r\n"
+	for _, tc := range []struct {
+		name, raw string
+		want      []string
+	}{
+		{"takeout", takeout + delivery + sender, []string{"Inbox", "Blue"}},
+		{"takeout of sent mail", takeout + sender, []string{"Inbox", "Blue"}},
+		{"other export", delivery + sender, nil},
+		{"delivery headers in lower case", "return-path: <a@example.net>\n" + sender, nil},
+		{"no delivery headers", sender, []string{"Sent"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, ParseGmailLabels([]byte(tc.raw)))
+		})
+	}
+}

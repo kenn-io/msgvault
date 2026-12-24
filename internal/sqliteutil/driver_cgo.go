@@ -71,6 +71,25 @@ func DriverName() string {
 	return driverName
 }
 
+var registerImportDriverOnce sync.Once
+
+// ImportDriverName returns a go-sqlite3 driver for files that another program
+// wrote. The views of such a file cannot use the functions and virtual tables
+// that msgvault adds to every connection in the process, such as vector search.
+func ImportDriverName() string {
+	registerImportDriverOnce.Do(func() {
+		sql.Register(importDriverName, &sqlite3.SQLiteDriver{
+			ConnectHook: func(conn *sqlite3.SQLiteConn) error {
+				if _, err := conn.Exec("PRAGMA trusted_schema = OFF", nil); err != nil {
+					return fmt.Errorf("set trusted_schema: %w", err)
+				}
+				return nil
+			},
+		})
+	})
+	return importDriverName
+}
+
 func setJournalSizeLimit(conn *sqlite3.SQLiteConn, limitBytes int64) error {
 	rows, err := conn.Query(fmt.Sprintf("PRAGMA journal_size_limit = %d", limitBytes), nil)
 	if err != nil {

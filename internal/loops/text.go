@@ -52,9 +52,16 @@ func isAcknowledgementOnly(text string) bool {
 
 // classify reduces a message's body and stored-original facts to the evidence
 // Detect reads.
-func classify(body string, signals mime.AutomationSignals, attachment, unreadable, chat bool) store.LoopMessageEvidence {
+func classify(body string, signals mime.AutomationSignals, attachment, unreadable, chat, whatsapp bool) store.LoopMessageEvidence {
 	reaction := signals.ReactionPart || chat && chatReaction.MatchString(strings.Join(strings.Fields(body), " "))
 	text := ownText(body)
+	if whatsapp {
+		// WhatsApp exports can prefix a deletion notice with a left-to-right mark.
+		switch strings.TrimSuffix(strings.TrimPrefix(text, "\u200e"), ".") {
+		case "You deleted this message", "This message was deleted":
+			text = ""
+		}
+	}
 	return store.LoopMessageEvidence{
 		Empty:           text == "",
 		Acknowledgement: reaction || isAcknowledgementOnly(text),

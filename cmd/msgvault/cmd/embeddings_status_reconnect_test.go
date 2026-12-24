@@ -33,6 +33,7 @@ func TestReconnectLocalDaemonFollowsKeyRotationAndPortChange(t *testing.T) {
 			runtimeAPIVersion:       strconv.Itoa(daemonAPIVersion),
 			runtimeAPISchemaVersion: api.APISchemaVersion,
 			runtimeCreateTime:       matchingProcessCreateTime(t),
+			runtimeShutdownToken:    "token-one",
 		},
 	})
 	require.NoError(err)
@@ -46,7 +47,7 @@ func TestReconnectLocalDaemonFollowsKeyRotationAndPortChange(t *testing.T) {
 	ctx := withInvocation(t.Context(), &invocation{cfg: cfg})
 	rt := findDaemonRuntime(t.Context(), dataDir)
 	require.NotNil(rt)
-	current := daemonclient.LocalDaemonEndpoint{URL: urlFromDaemonRuntime(rt), APIKey: "key-one"}
+	current := daemonclient.LocalDaemonEndpoint{URL: urlFromDaemonRuntime(rt), APIKey: "key-one", RuntimeToken: "token-one"}
 
 	client, endpoint, err := reconnectLocalDaemon(ctx, current)
 	require.NoError(err)
@@ -58,7 +59,12 @@ func TestReconnectLocalDaemonFollowsKeyRotationAndPortChange(t *testing.T) {
 	require.NoError(err)
 	require.NotNil(client, "a rotated key rebuilds the client on the same port")
 	t.Cleanup(func() { _ = client.Close() })
-	assert.Equal(daemonclient.LocalDaemonEndpoint{URL: current.URL, APIKey: "key-two"}, endpoint)
+	assert.Equal(daemonclient.LocalDaemonEndpoint{URL: current.URL, APIKey: "key-two", RuntimeToken: "token-one"}, endpoint)
+
+	restarted, _, err := reconnectLocalDaemon(ctx, daemonclient.LocalDaemonEndpoint{URL: current.URL, APIKey: "key-two", RuntimeToken: "token-zero"})
+	require.NoError(err)
+	require.NotNil(restarted, "a daemon that restarted on the same port gets a new client")
+	t.Cleanup(func() { _ = restarted.Close() })
 
 	moved, movedEndpoint, err := reconnectLocalDaemon(ctx, daemonclient.LocalDaemonEndpoint{URL: "http://127.0.0.1:1", APIKey: "key-two"})
 	require.NoError(err)
