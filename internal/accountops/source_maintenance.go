@@ -115,8 +115,14 @@ func MergeAccounts(
 	}
 	result, err := st.MergeSourcesContext(ctx, merge)
 	if err != nil {
-		finish(!req.DryRun && mergeMayHaveHappened(ctx, st, merge, err))
-		return AccountMergeResult{SourceMergeResult: result}, maintenanceError(err)
+		// The owner must learn which tokens ended, also when the merge failed.
+		var ended []string
+		if maybe := !req.DryRun && mergeMayHaveHappened(ctx, st, merge, err); maybe {
+			ended = finish(true)
+		} else {
+			finish(false)
+		}
+		return AccountMergeResult{SourceMergeResult: result, AgentTokensEnded: ended}, maintenanceError(err)
 	}
 	if result.AlreadyMerged {
 		finish(false)

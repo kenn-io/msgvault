@@ -3,6 +3,7 @@ package accountops
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -58,16 +59,17 @@ func TestFailedMergeKeepsTokensOnlyWhenNothingMoved(t *testing.T) {
 			into, err := st.GetOrCreateSource("beeper", "live-example")
 			require.NoError(t, err)
 			var ended []bool
-			_, err = MergeAccounts(t.Context(), &failingMerge{Store: st, commits: tc.commits, lost: tc.lost, mergeFail: tc.fail},
+			result, err := MergeAccounts(t.Context(), &failingMerge{Store: st, commits: tc.commits, lost: tc.lost, mergeFail: tc.fail},
 				MergeRequest{FromSourceID: from.ID, FromSourceIDSet: true, IntoSourceID: into.ID, IntoSourceIDSet: true, DryRunSet: true},
 				func(context.Context, *store.Source, *store.Source, bool) (func(bool) []string, error) {
 					return func(merged bool) []string {
 						ended = append(ended, merged)
-						return nil
+						return []string{"reader"}
 					}, nil
 				})
 			require.ErrorIs(t, err, tc.fail)
 			assert.Equal(t, []bool{tc.wantEnded}, ended)
+			assert.Equal(t, tc.wantEnded, slices.Contains(result.AgentTokensEnded, "reader"), "the owner learns which tokens ended")
 		})
 	}
 }
