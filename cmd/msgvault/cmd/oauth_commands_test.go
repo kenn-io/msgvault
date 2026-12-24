@@ -547,6 +547,7 @@ func TestHeadlessCommandsPreserveNativeArguments(t *testing.T) {
 				want = append(want, "--force")
 			}
 			add(app+"/"+flow, want, []string{"cmd", "sh", "pwsh"}, func(t *testing.T, got []string) {
+				t.Helper()
 				require := require.New(t)
 				require.Equal(want[1:], got)
 				cmd := newAddAccountCmd()
@@ -564,6 +565,7 @@ func TestHeadlessCommandsPreserveNativeArguments(t *testing.T) {
 	}
 	for _, identifier := range []string{"reader@example.com", "imap://reader$tag@host.example:143", "-reader@example.org"} {
 		add("sync/"+identifier, oauth.HeadlessSyncArgs("sync-full", identifier), []string{"sh", "pwsh"}, func(t *testing.T, got []string) {
+			t.Helper()
 			// Users extend the suggested command with flags such as --limit.
 			// After "--" only positional arguments follow, so the flag goes
 			// before it for an identifier that needs one.
