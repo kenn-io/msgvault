@@ -36,10 +36,27 @@ func testInvocationWithConfig(cfg *config.Config) *invocation {
 func testLoggerValue() *slog.Logger { return slog.New(slog.DiscardHandler) }
 
 func testInvocationContext(ctx context.Context, cfg *config.Config, options invocationOptions) context.Context {
-	state := newInvocation()
-	state.cfg = cfg
+	// A stalled CI output pipe must not block daemon requests through logging.
+	state := testInvocationWithConfig(cfg)
 	state.options = options
 	return withInvocation(ctx, state)
+}
+
+func TestInvocationContextKeepsLogsOffProcessStderr(t *testing.T) {
+	reader, writer, err := os.Pipe()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = reader.Close() })
+	t.Cleanup(func() { _ = writer.Close() })
+	previous := os.Stderr
+	os.Stderr = writer
+	t.Cleanup(func() { os.Stderr = previous })
+
+	ctx := testInvocationContext(t.Context(), testConfigValue(), invocationOptions{})
+	invocationFromContext(ctx).logger.Info("daemon request completed")
+	require.NoError(t, writer.Close())
+	output, err := io.ReadAll(reader)
+	require.NoError(t, err)
+	assert.Empty(t, string(output), "test daemon logs must not depend on the process output consumer")
 }
 
 func TestInvocationBoundJobRun(t *testing.T) {
