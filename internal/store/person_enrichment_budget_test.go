@@ -296,6 +296,24 @@ func installTwoPartyPersonEnrichmentBudgetBarrier(st *store.Store) {
 	})
 }
 
+func TestPersonEnrichmentUncappedEstimatedCost(t *testing.T) {
+	ctx := t.Context()
+	st, claims := newBudgetClaims(t, enrichmentBudgetProfile(t, 10, 0, 0, 0))
+	attempt, _, err := st.BeginAttempt(ctx, claims[0].token, claims[0].start)
+	require.NoError(t, err)
+	require.NoError(t, store.CompletePersonEnrichmentAttemptForTest(ctx, st, attempt.Token, store.PersonEnrichmentAttemptCompletion{
+		State: "succeeded", ActualCost: personenrichment.Cost{Currency: "USD", AmountMicros: 400, Estimated: true},
+	}))
+
+	diagnostic, err := st.GetPersonEnrichmentAttemptContext(ctx, attempt.ID)
+	require.NoError(t, err)
+	require.NotNil(t, diagnostic.ActualCostUSDMicros)
+	assert.Equal(t, int64(400), *diagnostic.ActualCostUSDMicros)
+	counters, err := st.GetPersonEnrichmentRunCountersContext(ctx, attempt.RunID)
+	require.NoError(t, err)
+	assert.Equal(t, int64(400), counters.CostChargedUSDMicros)
+}
+
 func TestPersonEnrichmentBudgetRejectsUnsafeGuaranteesAndOnlyReconcilesDown(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)

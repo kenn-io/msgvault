@@ -2076,7 +2076,7 @@ func reconcilePersonEnrichmentCostTx(
 				}
 			}
 		}
-	} else if !missing && actual.Currency == "USD" && !actual.Estimated {
+	} else if !missing && actual.Currency == "USD" {
 		charged = actual.AmountMicros
 		actualValue = actual.AmountMicros
 	}
