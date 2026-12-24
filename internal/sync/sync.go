@@ -606,6 +606,10 @@ func (s *Syncer) initSyncState(
 		}
 	}
 
+	return s.startFullSync(ctx, execution, state, requestFingerprint)
+}
+
+func (s *Syncer) startFullSync(ctx context.Context, execution *store.SyncExecution, state *syncState, requestFingerprint string) (*syncState, error) {
 	// A rescan sees earlier commits as existing messages. Carry their
 	// additions and updates forward without using up the new scan’s page limit.
 	if !state.wasResumed && s.opts.OperationID != "" {
@@ -615,17 +619,22 @@ func (s *Syncer) initSyncState(
 		}
 		for i := len(op.Runs) - 1; i >= 0 && op.Runs[i].PausedForChange(); i-- {
 			run := op.Runs[i]
+			if run.SyncType == "incremental" {
+				continue
+			}
+			if state.recoveryPhase == "" && run.CursorAfter.String != "" {
+				state.handoffCursor = run.CursorAfter.String
+			}
 			state.checkpoint.MessagesUpdated = max(state.checkpoint.MessagesUpdated, run.MessagesUpdated)
 			state.checkpoint.MessagesAdded = max(state.checkpoint.MessagesAdded, run.MessagesAdded)
 		}
 	}
 
-	// Start new sync
-	syncID, err := s.startSync(ctx, execution, "full", requestFingerprint)
+	id, err := s.startSync(ctx, execution, "full", requestFingerprint)
 	if err != nil {
-		return nil, fmt.Errorf("start sync: %w", err)
+		return nil, fmt.Errorf("start full sync: %w", err)
 	}
-	state.syncID = syncID
+	state.syncID = id
 	return state, nil
 }
 
@@ -654,11 +663,7 @@ func (s *Syncer) initHistoryRecoveryState(
 			}
 		}
 	}
-	state.syncID, err = s.startSync(ctx, execution, "full", s.historyRecoveryFingerprint())
-	if err != nil {
-		return nil, fmt.Errorf("start history recovery: %w", err)
-	}
-	return state, nil
+	return s.startFullSync(ctx, execution, state, s.historyRecoveryFingerprint())
 }
 
 // batchResult holds the result of processing a batch.
