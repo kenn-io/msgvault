@@ -138,7 +138,7 @@ func ImportDYI(ctx context.Context, st *store.Store, opts ImportOptions) (*Impor
 	if opts.Me == "" {
 		return nil, errors.New("fbmessenger: --me is required")
 	}
-	if !strings.HasSuffix(opts.Me, "@"+Domain) {
+	if slug, ok := strings.CutSuffix(opts.Me, "@"+Domain); !ok || strings.TrimSpace(slug) == "" {
 		return nil, fmt.Errorf("fbmessenger: --me must be a <slug>@%s address, got %q", Domain, opts.Me)
 	}
 
