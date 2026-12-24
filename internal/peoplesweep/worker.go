@@ -866,7 +866,7 @@ func (w *Worker) runPerson(
 			if err := w.Store.CompleteIdlePersonSweep(ctx, lease, ProgramFingerprint(), catalog.Fingerprint); err != nil {
 				return PersonRunResult{}, failAttemptOrClaim(err)
 			}
-			return PersonRunResult{PersonID: lease.PersonID}, nil
+			return PersonRunResult{PersonID: lease.PersonID, ProjectedWrites: recheck.ProjectionRowsWritten}, nil
 		}
 		return PersonRunResult{}, failAttemptOrClaim(
 			errors.New("person sweep assembly has no cursor progress"))

@@ -131,10 +131,10 @@ func (s *Store) applySweepExclusions(ctx context.Context, lease peoplesweep.Leas
 		if !current {
 			return peoplesweep.ErrLeaseLost
 		}
-		if err := s.supersedeBriefsCitingEvidenceTx(ctx, tx, g.PersonID, withdrawn); err != nil || len(g.EvidenceStatusChanges) == 0 {
+		if err := s.lockProfileIdentityKeyTxContext(ctx, tx, "person-fact-generation", g.PersonID); err != nil {
 			return err
 		}
-		if err := s.lockProfileIdentityKeyTxContext(ctx, tx, "person-fact-generation", g.PersonID); err != nil {
+		if err := s.supersedeBriefsCitingEvidenceTx(ctx, tx, g.PersonID, withdrawn); err != nil || len(g.EvidenceStatusChanges) == 0 {
 			return err
 		}
 		// A later send and withdrawal can repeat an identical set of changes.

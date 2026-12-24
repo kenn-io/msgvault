@@ -191,6 +191,7 @@ func TestPersonSweepRecheckExclusions(t *testing.T) {
 				result, err = w.Run(t.Context(), peoplesweep.RunRequest{Kind: peoplesweep.RunManual, Mode: peoplesweep.RunIncremental, PersonID: person, Limit: 1, Brief: peoplesweep.BriefModeSkip})
 				require.NoError(t, err)
 				require.Equal(t, 1, result.PeopleSucceeded)
+				assert.Equal(t, 1, result.ProjectedWrites)
 			} else {
 				result = run(peoplesweep.BriefModeSkip)
 			}
