@@ -499,6 +499,10 @@ func (m *mockStore) SearchMessageIDsQueryContext(_ context.Context, q *search.Qu
 	return ids, total, err
 }
 
+func (m *mockStore) SearchMessageIDsFTSContext(ctx context.Context, q *search.Query, limit int) ([]int64, int64, error) {
+	return m.SearchMessageIDsQueryContext(ctx, q, limit)
+}
+
 func (m *mockStore) SearchMessagesQuery(q *search.Query, offset, limit int) ([]APIMessage, int64, error) {
 	m.searchMessagesQueryCalls.Add(1)
 	m.searchMessagesQueryLimits = append(m.searchMessagesQueryLimits, limit)
@@ -588,6 +592,10 @@ func (m *mockStore) AddSourcesToCollection(string, []int64) error {
 }
 
 func (m *mockStore) RemoveSourcesFromCollection(string, []int64) error {
+	return nil
+}
+
+func (m *mockStore) RenameCollectionContext(context.Context, string, string) error {
 	return nil
 }
 

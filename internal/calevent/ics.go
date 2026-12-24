@@ -35,6 +35,10 @@ func EmailInviteSQL(messageType, sourceType, archiveOnly string) string {
 // tasks or journal entries.
 var ErrNoEvent = errors.New("calendar has no VEVENT")
 
+// maxRetainedICSBytes bounds what one calendar's events retain together. Each
+// event of a larger file repeats the shared calendar lines.
+var maxRetainedICSBytes = 256 << 20
+
 // ICSMetadata records the accepted revision independently of the retained raw.
 type ICSMetadata struct {
 	Status   string    `json:"status,omitempty"`
@@ -46,7 +50,8 @@ type ICSMetadata struct {
 	ICalUID  string    `json:"ical_uid,omitempty"`
 	Stamp    time.Time `json:"ics_stamp"`
 	// Superseded marks an occurrence edit that a calendar server undid while
-	// keeping its series. It stays archived but overrides nothing.
+	// keeping its series, or that a later emailed series update left without
+	// its occurrence. It stays archived but overrides nothing.
 	Superseded bool `json:"superseded,omitzero"`
 }
 
@@ -134,7 +139,9 @@ func parseICS(raw []byte, method, calendarZone string, retainedCancellation bool
 	// retains the original bytes.
 	text := raw
 	if !utf8.Valid(raw) {
-		text = []byte(textutil.EnsureUTF8(string(raw)))
+		// A fold can split a UTF-8 character (RFC 5545 §3.1). Rejoin
+		// the bytes before EnsureUTF8 decides whether to convert them.
+		text = []byte(textutil.EnsureUTF8(textutil.UnfoldICS(string(raw))))
 	}
 	decoder := ical.NewDecoder(bytes.NewReader(bytes.TrimPrefix(text, []byte{0xef, 0xbb, 0xbf})))
 	cal, err := decoder.Decode()
@@ -167,6 +174,7 @@ func parseICS(raw []byte, method, calendarZone string, retainedCancellation bool
 			zoneComponents = append(zoneComponents, comp)
 		}
 	}
+	retainedBytes := 0
 	for index, event := range events {
 		comp := event.Component
 		loc, err := LoadZone(calendarZone)
@@ -178,6 +186,9 @@ func parseICS(raw []byte, method, calendarZone string, retainedCancellation bool
 			retained, err = encodeICSEvent(cal, icsEventZoneComponents(zoneComponents, comp, calendarZone), comp, calendarZone)
 			if err != nil {
 				return nil, fmt.Errorf("retain VEVENT %d: %w", index+1, err)
+			}
+			if retainedBytes += len(retained); retainedBytes > maxRetainedICSBytes {
+				return nil, fmt.Errorf("calendar is too large: its events retain more than %d bytes", maxRetainedICSBytes)
 			}
 		}
 		if err := normalizeICSParams(comp.Props); err != nil {
@@ -507,6 +518,7 @@ func parseICSEvent(comp *ical.Component, method string, loc *time.Location, reta
 	organizerSeen := false
 	for _, a := range p.Values("ATTENDEE") {
 		email := icsAttendeeEmail(&a)
+		name := a.Params.Get("CN")
 		role := "required"
 		switch {
 		case IsRoomAttendee(email, strings.EqualFold(a.Params.Get("CUTYPE"), "RESOURCE") || strings.EqualFold(a.Params.Get("CUTYPE"), "ROOM")):
@@ -516,6 +528,9 @@ func parseICSEvent(comp *ical.Component, method string, loc *time.Location, reta
 		}
 		if (email != "" && email == organizerAttendeeEmail) || (organizer != nil && strings.TrimSpace(organizer.Value) != "" && strings.TrimSpace(a.Value) == strings.TrimSpace(organizer.Value)) {
 			organizerSeen = true
+			if strings.TrimSpace(name) == "" {
+				name = organizer.Params.Get("CN")
+			}
 			role = "organizer"
 		}
 		rsvp := "unknown"
@@ -529,7 +544,7 @@ func parseICSEvent(comp *ical.Component, method string, loc *time.Location, reta
 		case "", "NEEDS-ACTION":
 			rsvp = "needs_action"
 		}
-		e.Attendees = append(e.Attendees, Attendee{Email: email, DisplayName: textutil.ReplaceNUL(a.Params.Get("CN")), Role: role, RSVP: rsvp})
+		e.Attendees = append(e.Attendees, Attendee{Email: email, DisplayName: textutil.ReplaceNUL(name), Role: role, RSVP: rsvp})
 	}
 	if organizer := p.Get("ORGANIZER"); c.OrganizerEmail != "" && !organizerSeen {
 		e.Attendees = append(e.Attendees, Attendee{Email: c.OrganizerEmail, DisplayName: textutil.ReplaceNUL(organizer.Params.Get("CN")), Role: "organizer", RSVP: "unknown"})
@@ -538,7 +553,8 @@ func parseICSEvent(comp *ical.Component, method string, loc *time.Location, reta
 	if err != nil {
 		return ICSComponent{}, fmt.Errorf("DTSTAMP: %w", err)
 	}
-	// Stored projections encode instants as JSON, which allows years 0 to 9999.
+	// Stored projections encode instants as JSON, which allows years up to 9999,
+	// and PostgreSQL dates have no year 0.
 	instants := []time.Time{stamp}
 	if e.Start != nil {
 		instants = append(instants, *e.Start)
@@ -547,11 +563,17 @@ func parseICSEvent(comp *ical.Component, method string, loc *time.Location, reta
 		instants = append(instants, *e.End)
 	}
 	if e.Original != nil {
-		instants = append(instants, e.Original.Instant)
+		original := e.Original.Instant
+		if e.Original.AllDay {
+			if original, err = time.Parse(time.DateOnly, e.Original.Date); err != nil {
+				return ICSComponent{}, fmt.Errorf("RECURRENCE-ID: %w", err)
+			}
+		}
+		instants = append(instants, original)
 	}
 	for _, instant := range instants {
-		if year := instant.UTC().Year(); year < 0 || year > 9999 {
-			return ICSComponent{}, errors.New("event time is outside years 0 to 9999")
+		if year := instant.UTC().Year(); year < 1 || year > 9999 {
+			return ICSComponent{}, errors.New("event time is outside years 1 to 9999")
 		}
 	}
 	c.Event, c.Stamp = e, stamp

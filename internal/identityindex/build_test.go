@@ -254,18 +254,19 @@ func TestLogicalChatReductionKeepsParticipantlessNewestMessage(t *testing.T) {
 	requirements.NoError(err)
 
 	var anchorMessageID int64
-	var isFromMe bool
+	var sentAt, receivedAt time.Time
 	var attachmentCount int64
 	query := logicalActivitySQL(
 		testExpandedActivity(root, root),
 		"true",
 	) + `
-		SELECT anchor_message_id, is_from_me, attachment_count
+		SELECT anchor_message_id, sent_at, received_at, attachment_count
 		FROM logical_units`
 	requirements.NoError(db.QueryRowContext(t.Context(), query).
-		Scan(&anchorMessageID, &isFromMe, &attachmentCount))
+		Scan(&anchorMessageID, &sentAt, &receivedAt, &attachmentCount))
 	assertions.Equal(int64(101), anchorMessageID)
-	assertions.True(isFromMe)
+	assertions.Equal(time.Date(2026, 7, 21, 10, 30, 0, 0, time.UTC), sentAt.UTC())
+	assertions.Equal(time.Date(2026, 7, 20, 10, 30, 0, 0, time.UTC), receivedAt.UTC())
 	assertions.Equal(int64(3), attachmentCount)
 
 	var sentinelRows int64
@@ -442,7 +443,7 @@ func TestBuildIncrementalChatContributionsMatchFullReductionAcrossYears(t *testi
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			committedRoot, db := writeRelationshipBaseFixture(t, false)
-			setChatRelationshipFixture(t, db, committedRoot, 100, tc.committedYear)
+			setChatRelationshipFixture(t, db, committedRoot, 100, tc.committedYear, false)
 			effectiveAt := time.Date(2027, 7, 21, 10, 30, 0, 0, time.UTC)
 			_, err := Build(t.Context(), db, BuildOptions{
 				Mode: ModeFull, StagedBaseRoot: committedRoot, OutputRoot: committedRoot,
@@ -452,7 +453,7 @@ func TestBuildIncrementalChatContributionsMatchFullReductionAcrossYears(t *testi
 
 			stagedRoot, stagedDB := writeRelationshipBaseFixture(t, false)
 			rewriteRelationshipFixtureIDs(t, stagedDB, stagedRoot, 200, 10)
-			setChatRelationshipFixture(t, stagedDB, stagedRoot, 200, tc.stagedYear)
+			setChatRelationshipFixture(t, stagedDB, stagedRoot, 200, tc.stagedYear, true)
 			_, err = Build(t.Context(), db, BuildOptions{
 				Mode: ModeIncremental, CommittedRoot: committedRoot,
 				StagedBaseRoot: stagedRoot, OutputRoot: stagedRoot,
@@ -467,7 +468,7 @@ func TestBuildIncrementalChatContributionsMatchFullReductionAcrossYears(t *testi
 
 func TestBuildIncrementalRecomputesNewlyEligibleOldTemperatureFacts(t *testing.T) {
 	committedRoot, db := writeRelationshipBaseFixture(t, false)
-	setChatRelationshipFixture(t, db, committedRoot, 100, 2026)
+	setChatRelationshipFixture(t, db, committedRoot, 100, 2026, false)
 	_, err := Build(t.Context(), db, BuildOptions{
 		Mode: ModeFull, StagedBaseRoot: committedRoot, OutputRoot: committedRoot,
 		EffectiveAt: time.Date(2025, 7, 21, 10, 30, 0, 0, time.UTC),
@@ -476,7 +477,7 @@ func TestBuildIncrementalRecomputesNewlyEligibleOldTemperatureFacts(t *testing.T
 
 	stagedRoot, stagedDB := writeRelationshipBaseFixture(t, false)
 	rewriteRelationshipFixtureIDs(t, stagedDB, stagedRoot, 201, 10)
-	setChatRelationshipFixture(t, stagedDB, stagedRoot, 201, 2027)
+	setChatRelationshipFixture(t, stagedDB, stagedRoot, 201, 2027, false)
 	effectiveAt := time.Date(2027, 7, 21, 10, 30, 0, 0, time.UTC)
 	_, err = Build(t.Context(), db, BuildOptions{
 		Mode: ModeIncremental, CommittedRoot: committedRoot,
@@ -489,7 +490,7 @@ func TestBuildIncrementalRecomputesNewlyEligibleOldTemperatureFacts(t *testing.T
 
 func TestBuildIncrementalChatInheritsParticipantlessHistory(t *testing.T) {
 	committedRoot, db := writeRelationshipBaseFixture(t, false)
-	setChatRelationshipFixture(t, db, committedRoot, 100, 2026)
+	setChatRelationshipFixture(t, db, committedRoot, 100, 2026, false)
 	replaceRelationshipParquet(t, db, committedRoot, "message_recipients", `
 		SELECT 0::BIGINT AS message_id, 0::BIGINT AS participant_id,
 		       ''::VARCHAR AS recipient_type, ''::VARCHAR AS display_name WHERE false`)
@@ -513,7 +514,7 @@ func TestBuildIncrementalChatInheritsParticipantlessHistory(t *testing.T) {
 
 	stagedRoot, stagedDB := writeRelationshipBaseFixture(t, false)
 	rewriteRelationshipFixtureIDs(t, stagedDB, stagedRoot, 200, 10)
-	setChatRelationshipFixture(t, stagedDB, stagedRoot, 200, 2027)
+	setChatRelationshipFixture(t, stagedDB, stagedRoot, 200, 2027, false)
 	replaceRelationshipParquet(t, stagedDB, stagedRoot, "conversation_participants", `
 		SELECT 0::BIGINT AS conversation_id, 0::BIGINT AS participant_id WHERE false`)
 	_, err = Build(t.Context(), db, BuildOptions{
@@ -525,8 +526,12 @@ func TestBuildIncrementalChatInheritsParticipantlessHistory(t *testing.T) {
 	assertIncrementalContributionsMatchFullReduction(t, db, committedRoot, stagedRoot, effectiveAt)
 }
 
-func setChatRelationshipFixture(t *testing.T, db *sql.DB, root string, messageID int64, year int) {
+func setChatRelationshipFixture(t *testing.T, db *sql.DB, root string, messageID int64, year int, fromMe bool) {
 	t.Helper()
+	senderID, aliceRole, bobRole := 2, "to", "from"
+	if fromMe {
+		senderID, aliceRole, bobRole = 1, "from", "to"
+	}
 	replaceRelationshipParquet(t, db, root, "conversations", `
 		SELECT 10::BIGINT AS id, 'thread-10'::VARCHAR AS source_conversation_id,
 		       'Thread'::VARCHAR AS title, 'group_chat'::VARCHAR AS conversation_type`)
@@ -536,14 +541,14 @@ func setChatRelationshipFixture(t *testing.T, db *sql.DB, root string, messageID
 		       'Preview'::VARCHAR AS snippet, TIMESTAMP '%d-07-21 10:30:00' AS sent_at,
 		       50::BIGINT AS size_estimate, true AS has_attachments,
 		       1::INTEGER AS attachment_count, NULL::TIMESTAMP AS deleted_from_source_at,
-		       2::BIGINT AS sender_id, 1::BIGINT AS owner_participant_id,
-		       'chat'::VARCHAR AS message_type, false AS is_from_me,
-		       %d::INTEGER AS year, 7::INTEGER AS month`, messageID, messageID, year, year))
+		       %d::BIGINT AS sender_id, 1::BIGINT AS owner_participant_id,
+		       'chat'::VARCHAR AS message_type, %t AS is_from_me,
+		       %d::INTEGER AS year, 7::INTEGER AS month`, messageID, messageID, year, senderID, fromMe, year))
 	replaceRelationshipParquet(t, db, root, "message_recipients", fmt.Sprintf(`
 		SELECT * FROM (VALUES
-			(%d::BIGINT, 2::BIGINT, 'from'::VARCHAR, 'Bob'::VARCHAR),
-			(%d::BIGINT, 1::BIGINT, 'to'::VARCHAR, 'Alice'::VARCHAR)
-		) AS t(message_id, participant_id, recipient_type, display_name)`, messageID, messageID))
+			(%d::BIGINT, 2::BIGINT, '%s'::VARCHAR, 'Bob'::VARCHAR),
+			(%d::BIGINT, 1::BIGINT, '%s'::VARCHAR, 'Alice'::VARCHAR)
+		) AS t(message_id, participant_id, recipient_type, display_name)`, messageID, bobRole, messageID, aliceRole))
 }
 
 func setMeetingRelationshipFixture(t *testing.T, db *sql.DB, root string, messageID int64) {
@@ -1168,6 +1173,51 @@ func TestBuildDomainMembersDistinctRows(t *testing.T) {
 	}, got)
 }
 
+func TestLargeConversationsStoreEachDomainOnce(t *testing.T) {
+	previous := maxExpandedDomainRows
+	t.Cleanup(func() { maxExpandedDomainRows = previous })
+	root, db := writeRelationshipBaseFixture(t, false)
+	// Three messages of one thread, and one member that wrote none of them.
+	old := moveRelationshipDatasetAside(t, root, "messages")
+	writeRelationshipParquet(t, db, root, "messages", `SELECT * REPLACE (i AS id, 'thread-' || i AS source_message_id)
+		FROM (SELECT * FROM read_parquet('`+quoteSQLString(relationshipParquetGlob(old, "messages"))+`') WHERE id = 100) CROSS JOIN range(101, 104) t(i)`)
+	messageIDs := func(query string, args ...any) (ids []int64) {
+		rows, err := db.QueryContext(t.Context(), query, args...)
+		require.NoError(t, err)
+		defer func() { require.NoError(t, rows.Close()) }()
+		for rows.Next() {
+			var id int64
+			require.NoError(t, rows.Scan(&id))
+			ids = append(ids, id)
+		}
+		require.NoError(t, rows.Err())
+		return ids
+	}
+	build := func(limit int) (rows int, selected map[string][]int64) {
+		maxExpandedDomainRows = limit
+		output := t.TempDir()
+		_, err := Build(t.Context(), db, BuildOptions{Mode: ModeFull, StagedBaseRoot: root, OutputRoot: output})
+		require.NoError(t, err)
+		members := "read_parquet('" + quoteSQLString(relationshipParquetGlob(output, DatasetDomainMembers)) + "')"
+		messages := "read_parquet('" + quoteSQLString(relationshipParquetGlob(root, "messages")) + "', hive_partitioning = true)"
+		require.NoError(t, db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM "+members).Scan(&rows))
+		selected = make(map[string][]int64)
+		for _, domain := range []string{"community.test", "example.com", "example.net", "missing.test"} {
+			for _, query := range []DomainQuery{DomainFilter, DomainOverview} {
+				selected[fmt.Sprintf("%s %d", domain, query)] = messageIDs("SELECT DISTINCT id FROM ("+DomainMessagesSQL(query, members, messages, "?")+") ORDER BY id", domain, domain)
+			}
+		}
+		return rows, selected
+	}
+	expandedRows, expanded := build(1000)
+	compactRows, compact := build(0)
+	assert.Equal(t, expanded, compact)
+	assert.Equal(t, []int64{101, 102, 103}, compact["community.test 0"])
+	assert.Equal(t, []int64{101, 102, 103}, compact["community.test 1"])
+	assert.Empty(t, compact["missing.test 0"])
+	assert.Less(t, compactRows, expandedRows)
+}
+
 func TestBuildAppendRepairDatasetsMatchFullBuild(t *testing.T) {
 	committedRoot, db := writeRelationshipBaseFixture(t, false)
 	_, err := Build(t.Context(), db, BuildOptions{Mode: ModeFull, StagedBaseRoot: committedRoot, OutputRoot: committedRoot})
@@ -1180,4 +1230,30 @@ func TestBuildAppendRepairDatasetsMatchFullBuild(t *testing.T) {
 	_, err = Build(t.Context(), db, BuildOptions{Mode: ModeAppendRepair, CommittedRoot: committedRoot, StagedBaseRoot: stagedRoot, OutputRoot: stagedRoot})
 	require.NoError(t, err)
 	assertIncrementalDatasetsMatchFullBuild(t, db, committedRoot, stagedRoot, time.Date(2027, 7, 21, 10, 30, 0, 0, time.UTC))
+}
+
+func TestBuildAcceptsValuesFarOutsideTheOrdinaryRange(t *testing.T) {
+	for _, messageType := range []string{"email", "matrix"} {
+		t.Run(messageType, func(t *testing.T) {
+			requirements := require.New(t)
+			root, db := writeRelationshipBaseFixture(t, false)
+			_, err := db.ExecContext(t.Context(), `CREATE TEMP TABLE far_messages AS
+				SELECT * FROM read_parquet(?) UNION ALL
+				SELECT * REPLACE (101::BIGINT AS id, 'far' AS source_message_id, ? AS message_type,
+					TIMESTAMP '40000-01-01 00:00:00' AS sent_at, 40000::INTEGER AS year) FROM read_parquet(?)`,
+				parquetDatasetGlob(root, "messages"), messageType, parquetDatasetGlob(root, "messages"))
+			requirements.NoError(err)
+			replaceRelationshipParquet(t, db, root, "messages", "SELECT * FROM far_messages")
+			replaceRelationshipParquet(t, db, root, "attachments", `
+				SELECT * FROM (VALUES
+					(1::BIGINT, 101::BIGINT, 9223372036854775807::BIGINT, 'a'::VARCHAR, ''::VARCHAR),
+					(2::BIGINT, 101::BIGINT, 9223372036854775807::BIGINT, 'b'::VARCHAR, ''::VARCHAR)
+				) AS t(attachment_id, message_id, size, filename, mime_type)`)
+
+			result, err := Build(t.Context(), db, BuildOptions{Mode: ModeFull, StagedBaseRoot: root, OutputRoot: root})
+			requirements.NoError(err)
+			assert.Equal(t, int64(math.MaxInt64), result.Stats.AttachmentSizeBytes)
+			assert.FileExists(t, filepath.Join(root, DatasetActivity, "occurred_year=40000", "data_0.parquet"))
+		})
+	}
 }

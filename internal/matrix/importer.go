@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
+	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/textutil"
 	"maunium.net/go/mautrix"
@@ -500,7 +501,7 @@ func (imp *Importer) importRoom(ctx context.Context, sourceID, syncID int64, roo
 	// archived room name with the member list on every incremental run.
 	if title == "" && (rs.PendingTitle != nil || !hadRoomState || opts.Full) {
 		const maxNames = 5
-		title = textutil.SanitizeTerminal(strings.Join(memberNames[:min(len(memberNames), maxNames)], ", "))
+		title = textutil.StripImportControlsLine(strings.Join(memberNames[:min(len(memberNames), maxNames)], ", "))
 		if remaining := len(memberNames) - maxNames; remaining > 0 {
 			title += fmt.Sprintf(" and %d other", remaining)
 			if remaining > 1 {
@@ -884,7 +885,7 @@ func syncedRoomTitle(room *mautrix.SyncJoinedRoom) (string, bool) {
 			switch evt.Type {
 			case event.StateRoomName:
 				if parseContent(evt) {
-					return strings.TrimSpace(textutil.SanitizeTerminal(evt.Content.AsRoomName().Name)), true
+					return strings.TrimSpace(textutil.StripImportControlsLine(evt.Content.AsRoomName().Name)), true
 				}
 			case event.StateCanonicalAlias:
 				aliasChanged = true
@@ -909,12 +910,12 @@ func (imp *Importer) roomTitle(ctx context.Context, roomID id.RoomID) (string, e
 		return "", err
 	}
 	name, _ := content["name"].(string)
-	if title := strings.TrimSpace(textutil.SanitizeTerminal(name)); title != "" {
+	if title := strings.TrimSpace(textutil.StripImportControlsLine(name)); title != "" {
 		return title, nil
 	}
 	content, err = imp.readRoomState(ctx, roomID, event.StateCanonicalAlias)
 	alias, _ := content["alias"].(string)
-	return strings.TrimSpace(textutil.SanitizeTerminal(alias)), err
+	return strings.TrimSpace(textutil.StripImportControlsLine(alias)), err
 }
 
 func (imp *Importer) members(ctx context.Context, roomID id.RoomID) ([]store.ConversationParticipantRef, []string, error) {
@@ -948,7 +949,7 @@ func joinedName(member *event.MemberEventContent) string {
 	if member.Membership != event.MembershipJoin {
 		return ""
 	}
-	return strings.TrimSpace(textutil.SanitizeTerminal(member.Displayname))
+	return strings.TrimSpace(textutil.StripImportControlsLine(member.Displayname))
 }
 
 func (imp *Importer) rememberMember(ctx context.Context, evt *event.Event) error {
@@ -1099,9 +1100,9 @@ func messageBody(content *event.MessageEventContent) string {
 	}
 	if content.MsgType.IsText() {
 		if content.Format == event.FormatHTML && content.FormattedBody != "" {
-			return textutil.SanitizeTerminalMultiline(formattedText(content.FormattedBody))
+			return textutil.StripImportControls(formattedText(content.FormattedBody))
 		}
-		return textutil.SanitizeTerminalMultiline(content.Body)
+		return textutil.StripImportControls(content.Body)
 	}
 	var label string
 	switch content.MsgType {
@@ -1110,7 +1111,7 @@ func messageBody(content *event.MessageEventContent) string {
 		if uri := strings.TrimSpace(content.GeoURI); uri != "" && !slices.Contains(strings.Fields(label), uri) {
 			label = strings.TrimSpace(label + " " + uri)
 		}
-		return textutil.SanitizeTerminalMultiline(label)
+		return textutil.StripImportControls(label)
 	case event.MsgImage:
 		label = "[image]"
 	case event.MsgVideo:
@@ -1120,12 +1121,12 @@ func messageBody(content *event.MessageEventContent) string {
 	case event.MsgFile:
 		label = "[file: " + content.GetFileName() + "]"
 	default:
-		return textutil.SanitizeTerminalMultiline(content.Body)
+		return textutil.StripImportControls(content.Body)
 	}
 	if caption := content.GetCaption(); caption != "" {
 		label += " " + caption
 	}
-	return textutil.SanitizeTerminalMultiline(label)
+	return textutil.StripImportControls(label)
 }
 
 func (imp *Importer) persistMessage(ctx context.Context, sourceID, convID int64, evt *event.Event, raw []byte, body string, content *event.MessageEventContent, conversation attachmentpolicy.Conversation, opts ImportOptions, sum *ImportSummary) error {
@@ -1175,10 +1176,10 @@ func (imp *Importer) persistMessage(ctx context.Context, sourceID, convID int64,
 	if err != nil {
 		return err
 	}
-	when := time.UnixMilli(evt.Timestamp).UTC()
+	when, dated := eventTime(evt)
 	msg := &store.Message{
 		ConversationID: convID, SourceID: sourceID, SourceMessageID: evt.ID.String(), MessageType: SourceType,
-		SentAt: sql.NullTime{Time: when, Valid: evt.Timestamp > 0}, ReceivedAt: sql.NullTime{Time: when, Valid: evt.Timestamp > 0},
+		SentAt: sql.NullTime{Time: when, Valid: dated}, ReceivedAt: sql.NullTime{Time: when, Valid: dated},
 		SenderID: sql.NullInt64{Int64: senderID, Valid: senderID != 0}, IsFromMe: evt.Sender == imp.runtime.Client.UserID,
 		Snippet: sql.NullString{String: snippet(body), Valid: body != ""}, SizeEstimate: int64(len(body)),
 	}
@@ -1528,10 +1529,35 @@ func (imp *Importer) persistReaction(ctx context.Context, sourceID, convID int64
 	if err != nil {
 		return err
 	}
+	when, dated := eventTime(evt)
+	if !dated {
+		when = time.Now().UTC()
+	}
 	return imp.store.UpsertReactionWithSourceID(
 		ctx,
-		messageID, participantID, "emoji", relation.Key, evt.ID.String(), time.UnixMilli(evt.Timestamp).UTC(),
+		messageID, participantID, "emoji", reactionValue(relation.Key), evt.ID.String(), when,
 	)
+}
+
+// maxReactionRunes is far above any emoji or bridge shortcode. Reactions are
+// indexed by value, and PostgreSQL refuses an index entry of several kilobytes.
+const maxReactionRunes = 256
+
+func reactionValue(key string) string {
+	runes := []rune(key)
+	if len(runes) > maxReactionRunes {
+		return string(runes[:maxReactionRunes])
+	}
+	return key
+}
+
+// eventTime returns the time an event claims, and whether to believe it. The
+// sender's server sets it, and a year no calendar can hold would fail every
+// later cache build.
+func eventTime(evt *event.Event) (time.Time, bool) {
+	when := time.UnixMilli(evt.Timestamp).UTC()
+	_, latest := mime.PlausibleDateBounds(time.Now())
+	return when, evt.Timestamp > 0 && !when.After(latest)
 }
 
 func snippet(body string) string {

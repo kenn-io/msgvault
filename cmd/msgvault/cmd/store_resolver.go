@@ -200,6 +200,9 @@ type HTTPStoreInfo struct {
 	StartedLocalDaemon       bool
 	DaemonLogPath            string
 	StartupCacheBuildOutcome startupCacheBuildOutcome
+
+	// localToken is the private runtime token of the local daemon.
+	localToken string
 }
 
 // IsRemoteMode returns true when CLI requests should target the configured
@@ -239,6 +242,7 @@ func newLocalDaemonClient(ctx context.Context, cfg *config.Config, rt *DaemonRun
 		APIKey:           cfg.Server.AuthenticationKey(),
 		LocalDaemonToken: rt.Record.Metadata[runtimeShutdownToken],
 		AllowInsecure:    true,
+		HTTPClient:       provedDaemonHTTPClient(currentDaemonRecords(cfg.Data.DataDir, rt.Record)),
 	})
 	if err != nil {
 		return nil, err
@@ -293,6 +297,7 @@ func openHTTPStoreWithStartupCacheIntent(
 		StartedLocalDaemon:       startup.Started,
 		DaemonLogPath:            startup.LogPath,
 		StartupCacheBuildOutcome: startup.Outcome,
+		localToken:               rt.Record.Metadata[runtimeShutdownToken],
 	}, nil
 }
 
@@ -390,6 +395,15 @@ type localDaemonStartupInfo struct {
 	Outcome startupCacheBuildOutcome
 }
 
+// A supervisor owns the lifecycle when auto-start is off. Never replace
+// a daemon with one this configuration cannot start.
+func localDaemonRestartPolicy(c *config.Config, configErr error) string {
+	if !c.Server.DaemonAutoStartEnabled() || configErr != nil {
+		return config.DaemonAutoRestartNever
+	}
+	return c.Server.DaemonAutoRestart
+}
+
 func ensureLocalDaemonRuntimeWithStartupCacheIntent(
 	ctx context.Context,
 	c *config.Config,
@@ -401,16 +415,9 @@ func ensureLocalDaemonRuntimeWithStartupCacheIntent(
 	if err := c.ResolveServerKey(); err != nil {
 		return nil, localDaemonStartupInfo{}, err
 	}
-	// With auto-start disabled a supervisor owns the daemon lifecycle, and
-	// replacing a daemon means starting its successor, so reuse any compatible
-	// daemon that is running instead of restarting it.
 	autoStart := c.Server.DaemonAutoStartEnabled()
-	restartPolicy := c.Server.DaemonAutoRestart
-	// A daemon must not be replaced by one this config cannot start.
 	configErr := c.DaemonConfigError()
-	if !autoStart || configErr != nil {
-		restartPolicy = config.DaemonAutoRestartNever
-	}
+	restartPolicy := localDaemonRestartPolicy(c, configErr)
 	if err := os.MkdirAll(c.Data.DataDir, 0o700); err != nil {
 		return nil, localDaemonStartupInfo{}, fmt.Errorf("create data directory: %w", err)
 	}
@@ -1054,7 +1061,7 @@ func probeLocalDaemonAuth(ctx context.Context, rt *DaemonRuntime, c *config.Conf
 	probeCtx, cancel := context.WithTimeout(ctx, localDaemonAuthProbeTimeout)
 	defer cancel()
 
-	client, err := localDaemonAPIClient(url, c.Server.AuthenticationKey())
+	client, err := localDaemonAPIClient(provedDaemonHTTPClient(onlyDaemonRecord(rt.Record)), url, c.Server.AuthenticationKey(), rt.Record.Metadata[runtimeShutdownToken])
 	if err != nil {
 		return fmt.Errorf("create local daemon auth probe: %w", err)
 	}

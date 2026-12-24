@@ -18,6 +18,7 @@ import (
 	"strings"
 
 	"go.kenn.io/msgvault/internal/gcal"
+	"go.kenn.io/msgvault/internal/meetingarchive"
 	"go.kenn.io/msgvault/internal/rederive"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -67,6 +68,7 @@ type Options struct {
 type Result struct {
 	CalendarsSynced int
 	EventsAdded     int
+	EventsUpdated   int
 	EventsCancelled int
 	InsertedIDs     []int64
 }
@@ -293,7 +295,7 @@ func (s *Syncer) syncCalendarFull(
 				break
 			}
 			ev := page.Items[i]
-			added, cancelled, err := s.persistOne(ctx, src.ID, cal, ev, result)
+			added, updated, err := s.persistOne(ctx, src.ID, cal, ev, result)
 			if err != nil {
 				return fail(fmt.Errorf("persist event %s: %w", ev.ID, err))
 			}
@@ -302,7 +304,7 @@ func (s *Syncer) syncCalendarFull(
 			if added {
 				cp.MessagesAdded++
 			}
-			if cancelled {
+			if updated {
 				cp.MessagesUpdated++
 			}
 		}
@@ -356,7 +358,7 @@ func (s *Syncer) syncCalendarFull(
 	_ = s.store.CheckpointWALPassive(ctx)
 	s.logger.Info("calendar full sync complete",
 		"calendar", cal.ID, "events_processed", cp.MessagesProcessed,
-		"events_added", cp.MessagesAdded, "events_cancelled", cp.MessagesUpdated)
+		"events_added", cp.MessagesAdded, "events_updated_or_cancelled", cp.MessagesUpdated)
 	return nil
 }
 
@@ -398,26 +400,41 @@ func decodeCalendarFullCheckpoint(raw sql.NullString) (string, bool) {
 }
 
 // persistOne routes an event to ingest or cancellation handling and updates the
-// run result. Returns (added, cancelled).
+// run result. Returns (added, updated or cancelled).
 func (s *Syncer) persistOne(ctx context.Context, sourceID int64, cal gcal.Calendar, ev gcal.Event, result *Result) (bool, bool, error) {
 	if ev.IsCancelled() {
-		id, inserted, err := s.flagCancelled(ctx, sourceID, cal, ev)
+		id, changed, err := s.flagCancelled(ctx, sourceID, cal, ev)
 		if err != nil {
 			return false, false, err
 		}
-		result.EventsCancelled++
-		if id != 0 {
+		if changed {
+			result.EventsCancelled++
 			result.InsertedIDs = append(result.InsertedIDs, id)
 		}
-		return inserted, true, nil
+		return false, changed, nil
+	}
+	key := deriveSourceMessageID(ev)
+	stored, err := s.store.StoredMessagesContext(ctx, sourceID, gcal.RawFormat, []string{key})
+	if err != nil {
+		return false, false, err
+	}
+	ev.Raw, err = eventRaw(ev)
+	if err != nil {
+		return false, false, err
 	}
 	id, err := s.ingestEvent(ctx, sourceID, cal, ev)
 	if err != nil {
 		return false, false, err
 	}
-	result.EventsAdded++
 	result.InsertedIDs = append(result.InsertedIDs, id)
-	return true, false, nil
+	old, exists := stored[key]
+	changed := exists && !meetingarchive.JSONEvidenceEqual(old.Raw, ev.Raw)
+	if !exists {
+		result.EventsAdded++
+	} else if changed {
+		result.EventsUpdated++
+	}
+	return !exists, changed, nil
 }
 
 // enqueue forwards ingested ids to the embed worker if vector search is enabled.
@@ -548,9 +565,19 @@ func (s *Syncer) getOrCreateCalendarSource(
 }
 
 // ValidateWritableCalendars refuses archive writes to calendars whose only
-// matching source has been retired. It performs no source migration or other
+// matching source has been retired. With notify set it also refuses calendars
+// whose account or live source has sending off. It performs no source migration or other
 // archive mutation, so callers can run it before changing the provider.
-func (s *Syncer) ValidateWritableCalendars(ctx context.Context, calendarIDs []string) error {
+func (s *Syncer) ValidateWritableCalendars(ctx context.Context, calendarIDs []string, notify bool) error {
+	if notify {
+		off, err := s.store.GmailSendingBlockedContext(ctx, s.opts.AccountEmail)
+		if err != nil {
+			return fmt.Errorf("read Google account delivery policy: %w", err)
+		}
+		if off {
+			return store.ErrAccountSendingBlocked
+		}
+	}
 	sources, err := s.store.GetSourcesByTypeAndAccountContext(ctx, gcal.SourceType, s.opts.AccountEmail)
 	if err != nil {
 		return fmt.Errorf("find existing calendar sources: %w", err)
@@ -559,22 +586,52 @@ func (s *Syncer) ValidateWritableCalendars(ctx context.Context, calendarIDs []st
 		if calendarID == "" {
 			continue
 		}
-		retiredMatch := false
-		liveMatch := false
-		for _, src := range sources {
-			if parseSourceConfig(src.SyncConfig).CalendarID != calendarID {
-				continue
-			}
-			if src.MergedIntoSourceID != 0 {
-				retiredMatch = true
-				continue
-			}
-			liveMatch = true
-			break
-		}
-		if !liveMatch && retiredMatch {
+		live, retiredMatch := calendarSourceMatches(sources, calendarID)
+		if len(live) == 0 && retiredMatch {
 			identifier := s.opts.AccountEmail + "/" + calendarID
 			return fmt.Errorf("calendar source %q is retired: %w", identifier, store.ErrSourceRetired)
+		}
+		if notify {
+			identifier := s.sourceIdentifier(gcal.Calendar{ID: calendarID})
+			source, err := s.store.GetSourceByTypeAndIdentifier(ctx, gcal.SourceType, identifier)
+			if err != nil && !errors.Is(err, store.ErrSourceNotFound) {
+				return fmt.Errorf("find calendar source by identifier: %w", err)
+			}
+			if err == nil && source.MergedIntoSourceID == 0 && !slices.ContainsFunc(live, func(src *store.Source) bool { return src.ID == source.ID }) {
+				live = append(live, source)
+			}
+			if err := s.validateSourcesMaySend(ctx, live); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// calendarSourceMatches returns the live sources for calendarID and whether a
+// retired source also matches it.
+func calendarSourceMatches(sources []*store.Source, calendarID string) (live []*store.Source, retired bool) {
+	for _, src := range sources {
+		if parseSourceConfig(src.SyncConfig).CalendarID != calendarID {
+			continue
+		}
+		if src.MergedIntoSourceID != 0 {
+			retired = true
+			continue
+		}
+		live = append(live, src)
+	}
+	return live, retired
+}
+
+func (s *Syncer) validateSourcesMaySend(ctx context.Context, sources []*store.Source) error {
+	for _, src := range sources {
+		policy, err := s.store.GetDeliveryPolicyContext(ctx, store.DeliveryPolicyQuery{SourceID: src.ID})
+		if err != nil {
+			return fmt.Errorf("read calendar delivery policy: %w", err)
+		}
+		if policy.BlocksPublicDelivery() {
+			return store.ErrAccountSendingBlocked
 		}
 	}
 	return nil

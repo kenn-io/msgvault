@@ -216,9 +216,20 @@ reject `--after` and `--before`.
 | Apple `ChatStorage.sqlite`                     | Text and URL messages from direct and group chats, reply links to archived quotes, sender attribution, and available contact, participant, and push names | Media downloads and reactions                   |
 
 When you use `--contacts` for name matching, vCard phone numbers must include a
-country code. msgvault does not guess a country for local numbers. Apple
-imports can also fall back to the sender names stored by WhatsApp when no
-stronger name is available. Exports without the optional group-participant
+country code. msgvault does not guess a country for local numbers.
+For Mexican numbers with or without a 1 after +52, and Brazilian mobile
+numbers with or without the 9 after the area code, WhatsApp and your contact
+card can use different spellings. A single card can list either spelling or
+both. Separate cards for the two spellings stop msgvault from linking them,
+but a link or name from an earlier import stays (the link until you unlink
+it). When both spellings already belong to separate saved people, msgvault
+does not link them, and a chat whose spelling your card does not list stays
+unnamed. Rerun `import-whatsapp --contacts` with your vCard after importing
+iMessage, Signal, or other sources to link their entries to earlier WhatsApp
+chats.
+
+Apple imports can also fall back to the sender names stored by WhatsApp when
+no stronger name is available. Exports without the optional group-participant
 table can still be imported.
 
 Pass your own phone number with `--phone` for either format. msgvault records
@@ -402,6 +413,8 @@ msgvault imported them as iMessage, the next full read corrects both.
 
 Each full read updates archived messages to match `chat.db`.
 msgvault marks edited messages and removes any parts the sender unsent.
+The first import to see a newly unsent part also erases that message's saved
+earlier versions; later edits keep history as usual.
 Edited text replaces the archived text. When a message no longer has text in
 `chat.db` (such as when someone unsends a message on iOS 16, macOS 13, or
 later), the next full read clears its archived text and snippet, and keyword
@@ -660,7 +673,7 @@ msgvault import-messenger --me test.user@facebook.messenger --format both ./dyi
 ```
 
 !!! note
-    Facebook DYI exports do not contain stable participant IDs. msgvault synthesizes participant identifiers from names as `<slug>@facebook.messenger`, and treats identical slugs as the same participant.
+    Facebook DYI exports do not contain stable participant IDs. msgvault synthesizes participant identifiers from names as `<slug>@facebook.messenger`, and treats identical slugs as the same participant. Message requests and filtered messages are the exception: anybody can write one under any name, so their senders stay separate contacts.
 
 ## import-synctech-sms
 

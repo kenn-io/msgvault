@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -28,12 +29,22 @@ type Field struct{ Object, Name string }
 
 // FieldHandler applies one change for its field. An error that wraps
 // ErrUnrecoverable is logged and the change skipped, and later changes still
-// apply. Any other error retries the whole delivery with backoff; changes it
+// apply. ErrMissing is retried for a short time first. Any other error retries the whole delivery with backoff; changes it
 // already applied are applied again, which the archive's upserts allow.
 type FieldHandler func(ctx context.Context, change Change) error
 
 // ErrUnrecoverable marks a change that retrying cannot apply.
 var ErrUnrecoverable = errors.New("change cannot be applied")
+
+// ErrMissing marks a change that names an object the provider does not have.
+// Right after a delivery the provider may only not have it yet, so the change
+// is retried until missingRetryTime after the delivery arrived, then skipped.
+var ErrMissing = errors.New("object is missing at the provider")
+
+// missingRetryTime counts from arrival, not from the first attempt. Anyone can
+// publish an object and delete it, so deliveries that waited in the queue must
+// not each wait again.
+const missingRetryTime = 2 * time.Minute
 
 // maxRetryTime bounds how long one failing delivery blocks the deliveries
 // after it. Polling sync still archives the comments it carried.
@@ -96,7 +107,11 @@ func (w *Worker) process(ctx context.Context, name string) error {
 	if err != nil {
 		return fmt.Errorf("read Meta webhook delivery: %w", err)
 	}
-	_, rest, _ := strings.Cut(name, "-")
+	stamp, rest, _ := strings.Cut(name, "-")
+	var arrived time.Time
+	if nanos, err := strconv.ParseInt(stamp, 10, 64); err == nil {
+		arrived = time.Unix(0, nanos)
+	}
 	app, _, _ := strings.Cut(rest, "-")
 	var envelope envelope
 	if err := json.Unmarshal(body, &envelope); err != nil {
@@ -106,7 +121,7 @@ func (w *Worker) process(ctx context.Context, name string) error {
 	retry := backoff.NewExponentialBackOff()
 	retry.InitialInterval, retry.MaxInterval = time.Second, 5*time.Minute
 	_, err = backoff.Retry(ctx, func() (struct{}, error) {
-		return struct{}{}, w.apply(ctx, app, envelope)
+		return struct{}{}, w.apply(ctx, app, envelope, time.Since(arrived) >= missingRetryTime)
 	}, backoff.WithBackOff(retry), backoff.WithMaxElapsedTime(maxRetryTime), backoff.WithNotify(func(err error, wait time.Duration) {
 		slog.Warn("Meta webhook delivery failed; retrying", "delivery", name, "retry_in", wait, "error", err)
 	}))
@@ -142,8 +157,9 @@ type envelope struct {
 
 // apply applies every change with a handler, in delivery order: an entry's
 // changes, then its messaging events as the "messages" field. Fields without
-// a handler are logged and skipped.
-func (w *Worker) apply(ctx context.Context, app string, envelope envelope) error {
+// a handler are logged and skipped, and so are changes to missing objects when
+// skipMissing is set.
+func (w *Worker) apply(ctx context.Context, app string, envelope envelope, skipMissing bool) error {
 	type item struct {
 		field string
 		value jsontext.Value
@@ -163,7 +179,7 @@ func (w *Worker) apply(ctx context.Context, app string, envelope envelope) error
 				continue
 			}
 			err := handler(ctx, Change{App: app, EntryID: entry.ID, Values: []jsontext.Value{it.value}})
-			if errors.Is(err, ErrUnrecoverable) {
+			if errors.Is(err, ErrUnrecoverable) || skipMissing && errors.Is(err, ErrMissing) {
 				slog.Warn("Meta webhook change skipped", "object", envelope.Object, "field", it.field, "entry", entry.ID, "error", err)
 			} else if err != nil {
 				return err

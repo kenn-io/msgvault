@@ -159,7 +159,7 @@ func (s *Store) createPersonFromComponentTx(
 	} else {
 		personID = personIDs[0]
 	}
-	if err := confirmCardDAVParticipantBindingsTx(ctx, tx, personID, members); err != nil {
+	if err := confirmPersonMembersTx(ctx, tx, personID, members); err != nil {
 		return nil, false, err
 	}
 	bindingsChanged, err := s.bindPersonParticipantsTx(ctx, tx, personID, members)
@@ -233,7 +233,7 @@ func (s *Store) bindPersonParticipantsTx(
 	if err != nil {
 		return false, err
 	}
-	changed, err := s.bindPersonParticipantsOwnedTx(ctx, tx, personID, members, owned)
+	changed, err := s.bindPersonParticipantsOwnedTx(ctx, tx, personID, members, personMemberOwner{cardDAV: owned})
 	if err != nil {
 		return false, err
 	}
@@ -245,15 +245,19 @@ func (s *Store) bindPersonParticipantsTx(
 	return changed, nil
 }
 
+// personMemberOwner names what added a member automatically. The zero value is a
+// confirmed member.
+type personMemberOwner struct{ cardDAV, match bool }
+
 // bindPersonParticipantsOwnedTx preserves existing ownership; only newly inserted
 // membership receives the supplied policy.
-func (s *Store) bindPersonParticipantsOwnedTx(ctx context.Context, tx *loggedTx, personID int64, members []int64, owned bool) (bool, error) {
+func (s *Store) bindPersonParticipantsOwnedTx(ctx context.Context, tx *loggedTx, personID int64, members []int64, owner personMemberOwner) (bool, error) {
 	insert := s.dialect.InsertOrIgnore(
-		`INSERT OR IGNORE INTO person_participants (person_id, participant_id, carddav_owned) VALUES (?, ?, ?)`,
+		`INSERT OR IGNORE INTO person_participants (person_id, participant_id, carddav_owned, match_owned) VALUES (?, ?, ?, ?)`,
 	)
 	bindingsChanged := false
 	for _, memberID := range members {
-		result, err := tx.ExecContext(ctx, insert, personID, memberID, owned)
+		result, err := tx.ExecContext(ctx, insert, personID, memberID, owner.cardDAV, owner.match)
 		if err != nil {
 			return false, fmt.Errorf("bind person %d to participant %d: %w", personID, memberID, err)
 		}
@@ -1010,11 +1014,27 @@ func (s *Store) PersonForParticipantsContext(
 // must have resolved personID via personForClusterUnionTx, which rejects
 // merges that would combine two different persons.
 func (s *Store) mergePersonBindingsTx(
-	ctx context.Context, tx *loggedTx, personID, absorbed int64, members []int64,
+	ctx context.Context, tx *loggedTx, personID, absorbed, survivor int64, members []int64,
 ) (bool, error) {
 	owned, err := cardDAVBindingOwnershipTx(ctx, tx, personID, members)
 	if err != nil {
 		return false, err
+	}
+	// The survivor takes the place of the absorbed member. Other members keep
+	// what they have.
+	var matched bool
+	err = tx.QueryRowContext(ctx, `SELECT match_owned FROM person_participants WHERE participant_id = ?`, absorbed).Scan(&matched)
+	bound := err == nil
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return false, fmt.Errorf("check absorbed person member %d: %w", absorbed, err)
+	}
+	added := matched
+	if !bound {
+		// Contacts linked to the absorbed one join because of the survivor.
+		err = tx.QueryRowContext(ctx, `SELECT match_owned FROM person_participants WHERE participant_id = ?`, survivor).Scan(&added)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return false, fmt.Errorf("check surviving person member %d: %w", survivor, err)
+		}
 	}
 	result, err := tx.ExecContext(ctx,
 		`DELETE FROM person_participants WHERE participant_id = ?`, absorbed)
@@ -1031,9 +1051,12 @@ func (s *Store) mergePersonBindingsTx(
 			survivors = append(survivors, memberID)
 		}
 	}
-	filled, err := s.bindPersonParticipantsOwnedTx(ctx, tx, personID, survivors, owned)
+	filled, err := s.bindPersonParticipantsOwnedTx(ctx, tx, personID, survivors, personMemberOwner{cardDAV: owned, match: added})
 	if err == nil && !owned {
 		err = confirmCardDAVParticipantBindingsTx(ctx, tx, personID, survivors)
+	}
+	if err == nil && bound && !matched {
+		err = confirmMatchedMembersTx(ctx, tx, []int64{survivor})
 	}
 	if err != nil {
 		return false, err

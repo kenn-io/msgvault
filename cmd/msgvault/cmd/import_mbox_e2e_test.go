@@ -464,6 +464,26 @@ func TestImportMboxCmd_TildeZip(t *testing.T) {
 	assert.Contains(t, out.String(), "added=1")
 }
 
+func TestImportMboxCmd_CancelDuringCacheRefresh(t *testing.T) {
+	useRealCacheRebuild(t)
+	markDaemonCLISubprocessForTest(t)
+	t.Cleanup(saveImportMboxState(t))
+	tmp := t.TempDir()
+	ctx, cancel := context.WithCancel(withStoreResolverConfig(t, lifecycleTestConfig(tmp)))
+	defer cancel()
+	invocationFromContext(ctx).logger = slog.New(&cancelOnLogMessageHandler{Handler: slog.DiscardHandler, message: "cache rebuilt", cancel: cancel})
+	path := filepath.Join(tmp, "export.mbox")
+	require.NoError(t, os.WriteFile(path, []byte("From alice@example.com Mon Jan 1 12:00:00 2024\nFrom: alice@example.com\nSubject: Hello\n\nHello.\n"), 0600))
+	cmd := &cobra.Command{Use: "import-mbox"}
+	cmd.SetContext(ctx)
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	err := importMboxCmd.RunE(cmd, []string{"archive@example.com", path})
+	require.ErrorIs(t, ctx.Err(), context.Canceled)
+	assert.Contains(t, out.String(), "Import complete.")
+	assert.NoError(t, err)
+}
+
 func TestImportMboxCmd_DeletedInThunderbird(t *testing.T) {
 	markDaemonCLISubprocessForTest(t)
 	t.Cleanup(saveImportMboxState(t))

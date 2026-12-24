@@ -26,6 +26,8 @@ func TestFutureRecurrenceMustMatchReplacementStart(t *testing.T) {
 		{name: "explicit compatible all-day UNTIL", oldRule: "RRULE:FREQ=DAILY;UNTIL=20261020T090000Z", replacement: "RRULE:FREQ=DAILY;UNTIL=20261020", newAllDay: true},
 		{name: "weekly Monday moved Tuesday", oldRule: "RRULE:FREQ=WEEKLY;BYDAY=MO;COUNT=4", wantError: true},
 		{name: "explicit Monday still mismatches Tuesday", oldRule: "RRULE:FREQ=WEEKLY;BYDAY=MO;COUNT=4", replacement: "RRULE:FREQ=WEEKLY;BYDAY=MO;COUNT=3", wantError: true},
+		{name: "rule with no matching second", oldRule: "RRULE:FREQ=WEEKLY;BYDAY=MO;COUNT=4", replacement: "RRULE:FREQ=SECONDLY;INTERVAL=60;BYSECOND=1", wantError: true},
+		{name: "interval that overflows", oldRule: "RRULE:FREQ=WEEKLY;BYDAY=MO;COUNT=4", replacement: "RRULE:FREQ=MONTHLY;INTERVAL=9223372036854775807", wantError: true},
 		{name: "explicit Tuesday matches", oldRule: "RRULE:FREQ=WEEKLY;BYDAY=MO;COUNT=4", replacement: "RRULE:FREQ=WEEKLY;BYDAY=TU;COUNT=3"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

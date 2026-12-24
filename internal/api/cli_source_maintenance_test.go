@@ -8,9 +8,12 @@ import (
 	"strings"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/accountops"
+	"go.kenn.io/msgvault/internal/agentgrant"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -113,4 +116,59 @@ func TestCLISourceMergeSchedulesCacheRebuildOnlyAfterNewCommit(t *testing.T) {
 		synctest.Wait()
 		assertNoPendingCacheBuild(t, wrapped)
 	})
+}
+
+func TestCLISourceMergeEndsAgentTokensItWouldWiden(t *testing.T) {
+	require, assert := require.New(t), assert.New(t)
+	st := testutil.NewTestStore(t)
+	from, err := st.GetOrCreateSource("beeper", "history-example")
+	require.NoError(err)
+	into, err := st.GetOrCreateSource("beeper", "live-example")
+	require.NoError(err)
+	other, err := st.GetOrCreateSource("beeper", "other-example")
+	require.NoError(err)
+	srv := NewServer(&config.Config{Server: config.ServerConfig{APIKey: "owner", AgentAccess: true}}, &cliIdentityDiscoveryTestStore{cliIdentityDiscoveryStoreBackend: st, Store: st}, nil, testLogger())
+	t.Cleanup(srv.agentGrants.Close)
+	tokens := map[string]string{}
+	for label, sources := range map[string][]*store.Source{"live": {into}, "both": {from, into}, "history": {from}, "other": {other}} {
+		var refs []agentgrant.SourceRef
+		for _, source := range sources {
+			refs = append(refs, agentgrant.SourceRef{ID: source.ID, Type: source.SourceType, Identifier: source.Identifier})
+		}
+		_, secret, _, err := srv.agentGrants.Issue(label, []agentgrant.Permission{agentgrant.PermissionMessageRead}, refs, time.Time{})
+		require.NoError(err)
+		tokens[label] = secret
+	}
+	works := func(label string) bool {
+		_, ok := srv.agentGrants.Lookup(tokens[label])
+		return ok
+	}
+	merge := func(into int64, dryRun bool) (int, accountops.AccountMergeResult) {
+		request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/cli/account/merge",
+			strings.NewReader(fmt.Sprintf(`{"from_source_id":%d,"into_source_id":%d,"dry_run":%t}`, from.ID, into, dryRun)))
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("X-Api-Key", "owner")
+		response := httptest.NewRecorder()
+		srv.Router().ServeHTTP(response, request)
+		var result accountops.AccountMergeResult
+		require.NoError(json.Unmarshal(response.Body.Bytes(), &result))
+		return response.Code, result
+	}
+
+	code, preview := merge(into.ID, true)
+	require.Equal(http.StatusOK, code)
+	assert.Equal([]string{"live"}, preview.AgentTokensEnded)
+	assert.True(works("live"), "a dry run ends nothing")
+
+	code, result := merge(into.ID, false)
+	require.Equal(http.StatusOK, code)
+	assert.Equal([]string{"live"}, result.AgentTokensEnded)
+	assert.False(works("live"))
+	for _, label := range []string{"both", "history", "other"} {
+		assert.True(works(label), label)
+	}
+
+	code, _ = merge(other.ID, false)
+	require.Equal(http.StatusBadRequest, code, "the source is already merged elsewhere")
+	assert.True(works("other"), "a failed merge must leave tokens as they were")
 }

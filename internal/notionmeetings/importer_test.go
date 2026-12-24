@@ -1462,8 +1462,8 @@ func TestImporterHandlesPendingLoadFailure(t *testing.T) {
 		{name: "service unavailable", err: &APIError{Kind: ErrRateLimited, Status: 503, Code: "service_unavailable"}},
 		{name: "not found", err: &APIError{Kind: ErrProvider, Status: 404, Code: "object_not_found"}, wantErr: true},
 		{name: "unauthorized", err: &APIError{Kind: ErrUnauthorized, Status: 401, Code: "unauthorized"}, permanent: true},
-		{name: "content access", err: &APIError{Kind: ErrReadContent, Status: 403, Code: "restricted_resource"}, permanent: true},
-		{name: "malformed response", err: fmt.Errorf("%w: invalid block", ErrMalformedResponse), permanent: true},
+		{name: "content access", err: &APIError{Kind: ErrReadContent, Status: 403, Code: "restricted_resource"}, wantErr: true},
+		{name: "malformed response", err: fmt.Errorf("%w: invalid block", ErrMalformedResponse), wantErr: true},
 		{name: "context canceled", err: context.Canceled, permanent: true, cancel: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

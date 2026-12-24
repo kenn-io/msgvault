@@ -17,7 +17,7 @@ import (
 )
 
 func TestRemoveSourceErasesSweptEvidenceExcerpt(t *testing.T) {
-	f, worker, catalog := newProjectionFreshnessSweep(t)
+	f, worker, _ := newProjectionFreshnessSweep(t)
 	ctx := t.Context()
 	before, err := f.store.ListPersonFactEvidenceContext(ctx, f.alicePersonID,
 		personfacts.EvidenceFilter{Limit: 50})
@@ -50,9 +50,7 @@ func TestRemoveSourceErasesSweptEvidenceExcerpt(t *testing.T) {
 	require.NotNil(t, healed[0].LatestStatus)
 	assert.Equal(t, personfacts.EvidenceStatusSourceDeleted, healed[0].LatestStatus.Reason)
 	assert.Empty(t, healed[0].Input.Excerpt)
-	state, err := f.store.LoadPersonFactState(ctx, f.alicePersonID, catalog)
-	require.NoError(t, err)
-	assert.NotContains(t, projectedValues(t, state.Current), "Lisbon")
+	assert.NotContains(t, currentLocations(t, f), "Lisbon")
 }
 
 type evidenceEraseFixture struct {

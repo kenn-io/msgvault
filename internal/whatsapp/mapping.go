@@ -57,65 +57,54 @@ func mapMessage(msg waMessage, caption sql.NullString, conversationID, sourceID 
 	snippet := sql.NullString{String: textutil.PrefixRunes(text, 100), Valid: text != ""}
 
 	return store.Message{
-		ConversationID:  conversationID,
-		SourceID:        sourceID,
-		SourceMessageID: msg.KeyID,
-		MessageType:     "whatsapp",
-		SentAt:          sentAt,
-		SenderID:        senderID,
-		IsFromMe:        msg.FromMe == 1,
-		Snippet:         snippet,
-		HasAttachments:  isMediaType(msg.MessageType),
-		AttachmentCount: boolToInt(isMediaType(msg.MessageType)),
-		ArchivedAt:      time.Now(),
+		ConversationID:          conversationID,
+		SourceID:                sourceID,
+		SourceMessageID:         msg.KeyID,
+		MessageType:             "whatsapp",
+		SentAt:                  sentAt,
+		SenderID:                senderID,
+		IsFromMe:                msg.FromMe == 1,
+		Snippet:                 snippet,
+		PreserveAttachmentStats: true,
+		ArchivedAt:              time.Now(),
 	}
 }
 
-// mapMediaType maps a WhatsApp message_type integer to a media type string.
+// mapMediaType maps an Android WhatsApp message_type integer to a media type string.
 // Returns empty string for non-media types.
 func mapMediaType(waMessageType int) string {
 	switch waMessageType {
 	case 1:
 		return "image"
-	case 2:
-		return "video"
-	case 3:
+	case 2: // includes voice notes
 		return "audio"
-	case 4:
-		return "gif"
-	case 5:
-		return "voice_note"
-	case 13:
+	case 3:
+		return "video"
+	case 9:
 		return "document"
-	case 90:
+	case 13:
+		return "gif"
+	case 20:
 		return "sticker"
 	default:
 		return ""
 	}
 }
 
-// isMediaType returns true if the WhatsApp message_type represents media.
-func isMediaType(waMessageType int) bool {
-	return mapMediaType(waMessageType) != ""
-}
-
 // isSkippedType returns true if the message type should be skipped during import.
-// System messages, calls, locations, contacts, and polls are not imported.
 func isSkippedType(waMessageType int) bool {
 	switch waMessageType {
 	case 7: // system message
 		return true
-	case 9: // location share
+	case 10: // missed call
 		return true
-	case 10: // contact card
+	case 15: // deleted message
 		return true
-	case 15: // voice/video call
+	case 64: // deleted message
 		return true
-	case 64: // call (missed)
+	case 66: // poll
 		return true
-	case 66: // call (group)
-		return true
-	case 99: // poll
+	case 99: // album
 		return true
 	case 11: // status/story
 		return true
@@ -207,11 +196,4 @@ func chatTitle(chat waChat) string {
 		return NormalizePhone(chat.User, chat.Server)
 	}
 	return chat.RawString
-}
-
-func boolToInt(b bool) int {
-	if b {
-		return 1
-	}
-	return 0
 }

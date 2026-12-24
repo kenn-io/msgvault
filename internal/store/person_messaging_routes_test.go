@@ -34,6 +34,9 @@ func messagingConversation(t *testing.T, st *store.Store, account, chat, kind st
 	require.NoError(t, st.EnsureConversationParticipant(id, peer, "member"))
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE sources SET last_sync_at=? WHERE id=?`), time.Now().UTC(), src.ID)
 	require.NoError(t, err)
+	// An approval covers only the chats that were archived before it.
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE conversations SET created_at=? WHERE id=?`), time.Now().Add(-time.Hour).UTC(), id)
+	require.NoError(t, err)
 	route := store.MessagingRouteEvidence{ChatID: chat, AccountID: account, Network: "whatsapp", ProviderType: "single", ObservedAt: time.Now().UTC(), MembershipComplete: true, ParticipantIDs: []int64{peer}, SelfParticipantIDs: []int64{}, MemberChatIDs: []string{}}
 	writeMessagingEvidence(t, st, id, route)
 	return src.ID, id

@@ -8,9 +8,11 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"go.kenn.io/msgvault/internal/calevent"
 	"go.kenn.io/msgvault/internal/calrecur"
+	"go.kenn.io/msgvault/internal/textutil"
 )
 
 const (
@@ -60,12 +62,16 @@ func (s *Store) listCalendarOccurrences(ctx context.Context, from, to time.Time,
 		return page, err
 	}
 	defer release()
-	rows, err := calendarEventRowsInWindow(ctx, s.meetingSQLReader(ctx), s.dialect, from, to)
+	rows, omitted, err := calendarEventRowsInWindow(ctx, s.meetingSQLReader(ctx), s.dialect, from, to)
 	if err != nil {
 		return page, err
 	}
 	remaining := calrecur.RequestReadBudget - len(rows)
-	return s.expandCalendarRows(ctx, rows, from, to, filterOverlap, &remaining)
+	page, err = s.expandCalendarRows(ctx, rows, from, to, filterOverlap, &remaining)
+	if omitted != 0 {
+		page.Unexpandable = append(page.Unexpandable, CalendarUnexpandable{MessageID: omitted, Reason: fmt.Sprintf("this and older emailed series are not shown; more than %d recurring series overlap the window", maxCalendarSeries)})
+	}
+	return page, err
 }
 
 // expandCalendarRows supplies the same effective occurrences to listing and record reads.
@@ -96,6 +102,14 @@ func (s *Store) expandCalendarRows(ctx context.Context, rows []CalendarEventRow,
 	if remaining < 0 {
 		return page, calendarRecurrenceBudgetError()
 	}
+	reported := map[int64]bool{}
+	report := func(id int64, reason string) {
+		if !reported[id] {
+			page.Unexpandable = append(page.Unexpandable, CalendarUnexpandable{MessageID: id, Reason: reason})
+			reported[id] = true
+		}
+	}
+	detailBytes := 0
 	add := func(row CalendarEventRow, seriesID int64, o calrecur.Occurrence, originalStart time.Time) {
 		e := row.Event
 		if filterOverlap && (o.Start.IsZero() || o.End.IsZero() || !calendarOccurrenceOverlaps(o, from, to)) {
@@ -109,6 +123,13 @@ func (s *Store) expandCalendarRows(ctx context.Context, rows []CalendarEventRow,
 		if attendees == nil {
 			attendees = []calevent.Attendee{}
 		}
+		subject := row.Subject
+		if detail := calendarDetailBytes(row); detailBytes+detail > maxCalendarPageDetailBytes {
+			attendees, subject = []calevent.Attendee{}, shortCalendarSubject(subject)
+			report(row.MessageID, "some occurrences omit attendees; the window repeats too much event detail")
+		} else {
+			detailBytes += detail
+		}
 		original := o.Original
 		if original == (calrecur.Identity{}) && e.Kind == calendarExceptionKind && e.Original != nil {
 			original = *e.Original
@@ -117,7 +138,7 @@ func (s *Store) expandCalendarRows(ctx context.Context, rows []CalendarEventRow,
 		if seriesID != 0 && original != (calrecur.Identity{}) && (original.AllDay || original.Instant.Nanosecond() == 0) {
 			ref = OccurrenceRef{MessageID: seriesID, Identity: original}
 		}
-		page.Occurrences = append(page.Occurrences, CalendarOccurrence{row: row, original: original, originalStart: originalStart, SubjectOriginID: row.SubjectOriginID, Ref: formatMeetingOccurrence(ref), MessageID: row.MessageID, SeriesMessageID: seriesID, SourceID: row.SourceID, Subject: row.Subject, Start: o.Start, End: o.End, AllDay: o.AllDay, StartDate: o.StartDate, EndDate: o.EndDate, Status: status, DeletedFromSource: row.DeletedFromSource, Attendees: attendees})
+		page.Occurrences = append(page.Occurrences, CalendarOccurrence{row: row, original: original, originalStart: originalStart, SubjectOriginID: row.SubjectOriginID, Ref: formatMeetingOccurrence(ref), MessageID: row.MessageID, SeriesMessageID: seriesID, SourceID: row.SourceID, Subject: subject, Start: o.Start, End: o.End, AllDay: o.AllDay, StartDate: o.StartDate, EndDate: o.EndDate, Status: status, DeletedFromSource: row.DeletedFromSource, Attendees: attendees})
 	}
 	addSeriesOccurrence := func(row CalendarEventRow, o calrecur.Occurrence) (err error) {
 		effective := row
@@ -147,14 +168,19 @@ func (s *Store) expandCalendarRows(ctx context.Context, rows []CalendarEventRow,
 		add(effective, row.MessageID, o, originalStart)
 		return nil
 	}
-	reported := map[int64]bool{}
-	report := func(id int64, reason string) {
-		if !reported[id] {
-			page.Unexpandable = append(page.Unexpandable, CalendarUnexpandable{MessageID: id, Reason: reason})
-			reported[id] = true
+	// Emailed series use the work budget last, so they cannot starve synced ones.
+	ordered := slices.Clone(rows)
+	slices.SortStableFunc(ordered, func(a, b CalendarEventRow) int {
+		switch {
+		case a.EmailInvite == b.EmailInvite:
+			return 0
+		case a.EmailInvite:
+			return 1
+		default:
+			return -1
 		}
-	}
-	for _, row := range rows {
+	})
+	for _, row := range ordered {
 		if err := ctx.Err(); err != nil {
 			return page, err
 		}
@@ -224,6 +250,26 @@ func (s *Store) expandCalendarRows(ctx context.Context, rows []CalendarEventRow,
 	})
 	*budget = remaining
 	return page, nil
+}
+
+// maxCalendarPageDetailBytes bounds the titles and attendees that one listing
+// repeats for each occurrence.
+var maxCalendarPageDetailBytes = 64 << 20
+
+// shortCalendarSubject cuts a title to 200 characters. It reads only the start
+// of the title, because this runs again for every repeat of the event.
+func shortCalendarSubject(subject string) string {
+	const maxRunes = 200
+	return textutil.TruncateRunes(textutil.PrefixBytes(subject, utf8.UTFMax*(maxRunes+1)), maxRunes)
+}
+
+func calendarDetailBytes(row CalendarEventRow) int {
+	const attendeeOverhead = 80 // JSON keys, role, and response
+	size := len(row.Subject)
+	for _, attendee := range row.Event.Attendees {
+		size += attendeeOverhead + len(attendee.Email) + len(attendee.DisplayName)
+	}
+	return size
 }
 
 func calendarRangeException(event calevent.Event) bool {

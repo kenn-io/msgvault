@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -720,4 +721,33 @@ func TestMeetingAccessors_AssigneeShapesPreserveFallbackJSON(t *testing.T) {
 			assert.JSONEq(tc.raw, string(encoded))
 		})
 	}
+}
+
+func TestUnreadableItemsDoNotHideTheOthers(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	s := newFakeMCPSession(t, map[string]string{
+		toolSearchMeetings: `{"meetings":[{"id":"bad","name":{"first":"x"}},{"id":"good","name":"cut \ud83d","durationSeconds":1.50}]}`,
+		toolGetTranscripts: `[{"transcript":"no id"},{"id":"good","text":"hello"}]`,
+	})
+
+	meetings, err := s.SearchMeetings(t.Context(), "", "", 0)
+	unreadable, callErr := splitUnreadable(err)
+	require.NoError(callErr)
+	assert.Len(unreadable, 1)
+	require.Len(meetings, 1)
+	assert.Equal("cut \uFFFD", meetings[0].Name)
+	assert.JSONEq(`{"id":"good","name":"cut \ufffd","durationSeconds":1.50}`, string(meetings[0].Raw))
+	_, err = composeRaw(&meetings[0], nil)
+	require.NoError(err, "the payload must be archivable")
+
+	transcripts, err := s.GetTranscripts(t.Context(), []string{"good", "bad"})
+	unreadable, callErr = splitUnreadable(err)
+	require.NoError(callErr)
+	require.ErrorIs(errors.Join(unreadable...), ErrContract)
+	assert.Contains(transcripts, "good")
+
+	broken := newFakeMCPSession(t, map[string]string{toolSearchMeetings: `[{"id":`})
+	_, err = broken.SearchMeetings(t.Context(), "", "", 0)
+	_, callErr = splitUnreadable(err)
+	require.Error(callErr)
 }

@@ -159,7 +159,7 @@ func coalesceLatestMessageChanges(q querier, dialect Dialect, messageID int64) e
 		SELECT sequence, kind, message_id, old_message_type, new_message_type, old_conversation_id,
 		       new_conversation_id, old_sent_at, new_sent_at, participant_id
 		  FROM embedding_changes
-		 WHERE message_id = ?
+		 WHERE message_id = ` + bigintParam + `
 		 ORDER BY sequence DESC
 		 LIMIT 1 OFFSET ?`)
 	changes := make([]EmbeddingChange, 0, 2)

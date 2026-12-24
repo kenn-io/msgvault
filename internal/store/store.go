@@ -22,6 +22,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
 	"go.kenn.io/kit/atomicfile"
+	"go.kenn.io/msgvault/internal/identityindex"
 	"go.kenn.io/msgvault/internal/sqliteutil"
 )
 
@@ -170,6 +171,21 @@ type Store struct {
 // Cache statements per connection; reset entries hold no transactions or locks.
 // 128 fits ~33-64 statements plus recipient variants; larger caches were no faster and use more memory.
 const sqliteStmtCacheParams = "&_stmt_cache_size=128"
+
+// Placeholders for SQL that runs for every saved message. SQLite lets the value
+// bound to a bare "column = ?" influence the plan when the query has a join or
+// ORDER BY, or when a partial index compares that column to a constant. The
+// driver clears bindings before each reuse, which expires such a statement and
+// recompiles it, with all its triggers, on every call. The planner does not look
+// inside a cast, so these keep the cached statement usable.
+//
+// The cast also hides the value when it could pick a better plan. Go back to a
+// bare "?" in a query that should use a partial index on the compared column,
+// and review every use before building SQLite with STAT4 statistics.
+const (
+	bigintParam = "CAST(? AS BIGINT)"
+	textParam   = "CAST(? AS TEXT)"
+)
 
 // synchronous=FULL + fullfsync=true protects WAL writes against OS/power crashes
 // (NORMAL only protects against process crashes). msgvault is commonly run as a
@@ -374,7 +390,7 @@ func OpenPostgresContext(ctx context.Context, dbURL string) (*Store, error) {
 	}
 
 	s := &Store{
-		db:                 newLoggedDB(db, dialect.Rebind),
+		db:                 newPostgresLoggedDB(db, dialect.Rebind),
 		dbPath:             dbURL,
 		dialect:            dialect,
 		closeCleanup:       cleanup,
@@ -524,7 +540,7 @@ func openPostgresReadOnly(ctx context.Context, dbURL string) (*Store, error) {
 	}
 
 	s := &Store{
-		db:                 newLoggedDB(db, dialect.Rebind),
+		db:                 newPostgresLoggedDB(db, dialect.Rebind),
 		dbPath:             dbURL,
 		dialect:            dialect,
 		readOnly:           true,
@@ -1145,7 +1161,7 @@ func (s *Store) withTxLockedContext(
 		if joined {
 			return err
 		}
-		if rbErr := tx.Rollback(); rbErr != nil {
+		if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) && !errors.Is(rbErr, context.Canceled) {
 			slog.Warn("sql tx rollback failed",
 				"error", rbErr.Error(),
 				"fn_error", err.Error(),
@@ -1825,6 +1841,11 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 		freshPostgreSQLSchema = !messagesTableExists
 	}
 
+	if !s.IsPostgreSQL() && writableSnapshot(ctx, s.db.DB) == nil {
+		if err := s.migrateConversationIDs(ctx); err != nil {
+			return fmt.Errorf("preserve conversation IDs: %w", err)
+		}
+	}
 	if err := s.prepareCardDAVSyncRunAccountColumn(ctx); err != nil {
 		return err
 	}
@@ -1966,14 +1987,7 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 	// archive that predates it gets every person marked dirty and refreshed
 	// once. Later opens find the ledger entry and skip the backfill; triggers
 	// keep the projection current from then on.
-	if err := runOrDefer(func(ctx context.Context) error {
-		return s.runOnceMigration(
-			ctx, migrationDirectoryProjectionV1, 1, false,
-			func(ctx context.Context) error {
-				return s.backfillDirectoryProjectionContext(ctx)
-			},
-		)
-	}); err != nil {
+	if err := s.runOnceMigration(ctx, migrationDirectoryProjectionV1, 2, false, s.backfillDirectoryProjectionContext); err != nil {
 		return err
 	}
 	// Legacy databases may hold duplicate (message_id, content_hash)
@@ -2123,6 +2137,11 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 			return err
 		}
 	}
+	if !s.IsPostgreSQL() {
+		if err := s.runOnceMigration(ctx, "source_ids", 1, false, s.migrateSourceIDs); err != nil {
+			return fmt.Errorf("migrate source IDs: %w", err)
+		}
+	}
 	if err := s.runOnceMigration(ctx, "attribute_value_json", 1, false, s.migrateAttributeValueJSON); err != nil {
 		return err
 	}
@@ -2270,6 +2289,14 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 		if err := s.ensureRecipientEnvelopeUniqueIndex(ctx); err != nil {
 			return fmt.Errorf("ensure idx_message_recipients_envelope unique: %w", err)
 		}
+		// Legacy archives gain is_relayed before the envelope table rebuild.
+		if !s.IsPostgreSQL() {
+			if _, err := s.db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_message_recipients_relayed_domain
+				ON message_recipients(`+identityindex.SenderEnvelopeDomainExpr("email_address")+`, message_id) WHERE is_relayed;
+				CREATE INDEX IF NOT EXISTS idx_participants_domain_lower ON participants(LOWER(domain))`); err != nil {
+				return fmt.Errorf("index recipient domains: %w", err)
+			}
+		}
 		return nil
 	}); err != nil {
 		return err
@@ -2415,6 +2442,25 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 		return nil
 	}); err != nil {
 		return err
+	}
+
+	// A repeat import can skip unchanged messages, so repair previously
+	// observed direct messages even when the owner hasn't supplied a handle.
+	if err := runOrDefer(func(ctx context.Context) error {
+		return s.runOnceMigration(ctx, migrationAppleDirectActivity, 1, false, func(ctx context.Context) error {
+			return s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
+				_, err := tx.ExecContext(ctx, requeueActivityProjectionSQL(`
+					SELECT ae.message_id, 1, CURRENT_TIMESTAMP
+					FROM activity_events ae
+					JOIN sources src ON src.id = ae.source_id
+					JOIN conversations c ON c.id = ae.conversation_id
+					WHERE src.source_type = 'apple_messages' AND c.conversation_type = 'direct_chat'
+					  AND ae.direction = 'observed'`))
+				return err
+			})
+		})
+	}); err != nil {
+		return fmt.Errorf("requeue received Apple Messages: %w", err)
 	}
 
 	if err := runOrDefer(func(ctx context.Context) error {

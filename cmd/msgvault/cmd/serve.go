@@ -65,6 +65,9 @@ import (
 	"go.kenn.io/msgvault/internal/pocket"
 	"go.kenn.io/msgvault/internal/provideridentity"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/analytics"
+	"go.kenn.io/msgvault/internal/query/cachepub"
+	"go.kenn.io/msgvault/internal/query/readonly"
 	"go.kenn.io/msgvault/internal/rederive"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/search"
@@ -141,8 +144,8 @@ var runDerivedCacheSubprocess = func(ctx context.Context, analyticsDir string) e
 		// never create a cache that configuration (engine="sql",
 		// auto_build_cache=false, PostgreSQL) deliberately leaves absent;
 		// the caller reports the cache stale instead.
-		readiness, inspectErr := query.InspectCacheReadiness(analyticsDir)
-		if inspectErr == nil && readiness == query.CacheAbsent {
+		readiness, inspectErr := cachepub.InspectCacheReadiness(analyticsDir)
+		if inspectErr == nil && readiness == cachepub.CacheAbsent {
 			return api.ErrIdentityCacheBuildRequired
 		}
 		if inspectErr != nil {
@@ -324,7 +327,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 	// Open database
 	dbPath := cfg.DatabaseDSN()
 	setStartupPhase("opening archive database")
-	logger.Info("daemon startup step", "step", "open_archive_database", "database", daemonStartupDatabaseLabel(dbPath))
+	logger.Info("daemon startup step", "step", "open_archive_database", "database", cfg.DatabaseLabel())
 	s, err := store.Open(dbPath)
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)
@@ -1200,7 +1203,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 
 	// Start the schedulers
 	sched.Start()
-	beeperEvents := startBeeperEvents(ctx, cfg, sched, beeperJobRegistered, logger)
+	beeperEvents := startBeeperEvents(ctx, cfg, sched, beeperJobRegistered, beeperWakeupWindow, logger)
 	defer beeperEvents.Stop()
 	startSQLiteMaintenanceJob(sched, s, logger)
 	mediaSched.Start()
@@ -1882,13 +1885,6 @@ func listenerPort(ln net.Listener) (int, error) {
 	return port, nil
 }
 
-func daemonStartupDatabaseLabel(dsn string) string {
-	if store.IsPostgresURL(dsn) {
-		return "postgres://<redacted>"
-	}
-	return dsn
-}
-
 // withStopCause adds why ctx was canceled to err and keeps err.
 func withStopCause(ctx context.Context, err error) error {
 	if cause := context.Cause(ctx); err != nil && !errors.Is(err, cause) {
@@ -1997,7 +1993,7 @@ func runDaemonSQLQueryWithJobs(
 	if jobs == nil || c == nil || s == nil {
 		return nil, nil, errors.New("daemon cache refresh unavailable")
 	}
-	if err := query.EnsureReadOnly(sqlStr); err != nil {
+	if err := readonly.EnsureReadOnly(sqlStr); err != nil {
 		return nil, nil, err
 	}
 	if s.IsPostgreSQL() {
@@ -2051,7 +2047,8 @@ func runDaemonSQLQueryWithJobs(
 	}
 	// Raw SQL over a SQLite archive must use the committed Parquet views,
 	// even if the aggregate engine is a SQL-capable fallback.
-	querier, ok := engine.(*query.DuckDBEngine)
+	current, ok := engine.(*analytics.Engine)
+	var querier query.SQLQuerier = current
 	if options.archiveOnly {
 		duckOptions, err := cachebuild.RequestDuckDBOptions(c)
 		if err != nil {
@@ -2061,7 +2058,7 @@ func runDaemonSQLQueryWithJobs(
 		duckOptions.ConversationPolicyRevision = s.ConversationPolicyRevision
 		duckEngine, err := query.NewArchiveDuckDBEngine(ctx, c.AnalyticsDir(), duckOptions)
 		if err != nil {
-			if errors.Is(err, query.ErrCacheUnavailable) {
+			if errors.Is(err, cachepub.ErrCacheUnavailable) {
 				return acceptUnavailableCacheQuery(c, jobs, options.fresh)
 			}
 			return nil, nil, fmt.Errorf("open archive SQL engine: %w", err)
@@ -2071,7 +2068,7 @@ func runDaemonSQLQueryWithJobs(
 	} else if !ok {
 		duckEngine, err := cachebuild.OpenRequestDuckDBEngine(ctx, c, s)
 		if err != nil {
-			if errors.Is(err, query.ErrCacheUnavailable) {
+			if errors.Is(err, cachepub.ErrCacheUnavailable) {
 				return acceptUnavailableCacheQuery(c, jobs, options.fresh)
 			}
 			return nil, nil, fmt.Errorf("open DuckDB query engine: %w", err)
@@ -2081,7 +2078,7 @@ func runDaemonSQLQueryWithJobs(
 	}
 	result, err := queryCommittedSQL(ctx, querier, sqlStr, staleness)
 	if err != nil {
-		if errors.Is(err, query.ErrCacheUnavailable) {
+		if errors.Is(err, cachepub.ErrCacheUnavailable) {
 			return acceptUnavailableCacheQuery(c, jobs, options.fresh)
 		}
 		return nil, nil, err
@@ -2882,6 +2879,10 @@ func (a *storeAPIAdapter) ListMessagesContext(
 
 var _ api.MessageBodyLoader = (*storeAPIAdapter)(nil)
 
+func (a *storeAPIAdapter) ForeignContactValuesContext(ctx context.Context, messageIDs []int64) (map[int64]store.ForeignContactValues, error) {
+	return a.store.ForeignContactValuesContext(ctx, messageIDs)
+}
+
 func (a *storeAPIAdapter) PopulateMessageBodiesContext(ctx context.Context, messages []store.APIMessage) error {
 	return a.store.PopulateMessageBodiesContext(ctx, messages)
 }
@@ -2970,6 +2971,12 @@ func (a *storeAPIAdapter) SearchMessageIDsQueryContext(
 	ctx context.Context, q *search.Query, limit int,
 ) ([]int64, int64, error) {
 	return a.store.SearchMessageIDsQueryContext(ctx, q, limit)
+}
+
+func (a *storeAPIAdapter) SearchMessageIDsFTSContext(
+	ctx context.Context, q *search.Query, limit int,
+) ([]int64, int64, error) {
+	return a.store.SearchMessageIDsFTSContext(ctx, q, limit)
 }
 
 func (a *storeAPIAdapter) NeedsFTSBackfillContext(ctx context.Context) (bool, error) {
@@ -3185,8 +3192,8 @@ func cliVerifySubprocessArgs(req api.CLIVerifyRequest) []string {
 	if req.JSON {
 		args = append(args, "--json")
 	}
-	args = append(args, req.Email)
-	return args
+	// The address is user data and must not be read as a flag.
+	return append(args, "--", req.Email)
 }
 
 func (a *storeAPIAdapter) RunCLIRepairEncoding(
@@ -3267,6 +3274,27 @@ func (a *storeAPIAdapter) runChild(ctx context.Context, args []string, env map[s
 	return runDaemonCLISubprocessStreamWithEnv(ctx, args, env, cwd, emit)
 }
 
+// cliChildEnv adds what a command needs to know about the running daemon. The
+// daemon keeps the people provider it started with, while the command reads the
+// saved configuration, so revoking consent has to cover both.
+func (a *storeAPIAdapter) cliChildEnv(req api.CLIRunRequest) map[string]string {
+	env := maps.Clone(req.Env)
+	delete(env, runningPeopleProviderEnv)
+	if a.config == nil || !a.config.People.Sweep.Enabled ||
+		len(req.Args) < 3 || req.Args[0] != "person" || req.Args[1] != "provider" || req.Args[2] != "revoke" {
+		return env
+	}
+	profile, err := a.config.People.Sweep.Profile()
+	if err != nil {
+		return env // an invalid profile cannot run, so there is nothing to revoke
+	}
+	if env == nil {
+		env = make(map[string]string, 1)
+	}
+	env[runningPeopleProviderEnv] = profile.Fingerprint + " " + a.config.People.Sweep.Provider.Name
+	return env
+}
+
 type cliCommandSubprocessRunner func(
 	context.Context,
 	[]string,
@@ -3338,7 +3366,7 @@ func (a *storeAPIAdapter) runCLICommandWithRunner(
 		if req.GrantDecided {
 			args = append([]string{args[0], "--" + addAccountGrantDecidedFlag + "=true"}, args[1:]...)
 		}
-		return run(ctx, args, req.Env, req.Cwd, emitSubprocess)
+		return run(ctx, args, a.cliChildEnv(req), req.Cwd, emitSubprocess)
 	}
 	if len(req.Args) > 0 && req.Args[0] == "repack-attachments" {
 		if !repackAttachmentsParentArgsAllowed(req.Args[1:]) {
@@ -3458,9 +3486,12 @@ func (a *storeAPIAdapter) deletionManager() (*deletion.Manager, error) {
 	return mgr, nil
 }
 
-func (a *storeAPIAdapter) SaveCLIDeletionManifest(_ context.Context, manifest *deletion.Manifest) error {
+func (a *storeAPIAdapter) SaveCLIDeletionManifest(ctx context.Context, manifest *deletion.Manifest) error {
 	mgr, err := a.deletionManager()
 	if err != nil {
+		return err
+	}
+	if err := manifest.BindMailboxes(ctx, a.store); err != nil {
 		return err
 	}
 	return mgr.SaveManifest(manifest)
@@ -3739,6 +3770,10 @@ func (a *storeAPIAdapter) RemoveSourcesFromCollectionContext(
 	sourceIDs []int64,
 ) error {
 	return a.store.RemoveSourcesFromCollectionContext(ctx, name, sourceIDs)
+}
+
+func (a *storeAPIAdapter) RenameCollectionContext(ctx context.Context, name, newName string) error {
+	return a.store.RenameCollectionContext(ctx, name, newName)
 }
 
 func (a *storeAPIAdapter) DeleteCollection(name string) error {
@@ -4256,6 +4291,12 @@ func (a *storeAPIAdapter) personEnrichmentDeletionDigests(
 				}
 			}
 		}
+		for _, uid := range input.PersonUIDs {
+			if err := appendDigest(namespace, personenrichment.SuppressionProviderPersonID,
+				personenrichment.LocalPersonIdentifier(uid)); err != nil {
+				return nil, 0, fmt.Errorf("normalize person ID for deletion: %w", err)
+			}
+		}
 		providerIDs, loadErr := a.store.LoadProviderPersonIDs(ctx, personID, namespace)
 		if loadErr != nil {
 			return nil, 0, loadErr
@@ -4651,7 +4692,7 @@ func (a *storeAPIAdapter) RefreshIdentityDatasets(ctx context.Context) (int64, e
 		}
 		return 0, err
 	}
-	state, err := query.ReadCacheSyncState(a.analyticsDir)
+	state, err := cachepub.ReadCacheSyncState(a.analyticsDir)
 	if err != nil {
 		if ctx.Err() == nil {
 			a.QueueCardDAVIdentityCacheRefresh(ctx)

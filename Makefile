@@ -63,12 +63,12 @@ SHARDED_TEST_PKGS := ./cmd/msgvault/cmd ./internal/cachebuild ./internal/store .
 TEST_SHARDS ?= 4
 TEST_PROFILE ?= auto
 # Only the automatic SQLite profile adds query and overlaps package jobs.
-SQLITE_SHARDED_TEST_PKGS := $(sort $(SHARDED_TEST_PKGS) ./internal/query)
+SQLITE_SHARDED_TEST_PKGS := $(sort $(SHARDED_TEST_PKGS) ./internal/query ./internal/query/analytics)
 SQLITE_SHARD_TARGETS := $(addprefix test-sqlite-shard/,$(SQLITE_SHARDED_TEST_PKGS))
 # fastgcl builds custom-gcl: golangci-lint with Kit's plugin and a faster engine.
 # .custom-gcl.yml pins the golangci-lint version, and each fastgcl release
 # supports exactly one, so update both together.
-FASTGCL_VERSION := v0.0.3
+FASTGCL_VERSION := v0.0.4
 GOVULNCHECK_VERSION ?= v1.7.0
 HUMA_CHECK_VERSION := v0.48.4
 CI_TOOLS_BIN := $(shell git rev-parse --path-format=absolute --git-path ci-tools/bin)
@@ -115,6 +115,8 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/activity \
 	./internal/agentguide/gen \
 	./internal/api \
+	./internal/api/readgate \
+	./internal/api/taskbackend \
 	./internal/apiimport \
 	./internal/attachmentstore \
 	./internal/attachmentverify \
@@ -122,7 +124,6 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/beeper \
 	./internal/bland \
 	./internal/cachebuild \
-	./internal/cacheops \
 	./internal/calcontrol \
 	./internal/caldav \
 	./internal/callsync \
@@ -190,7 +191,10 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/postgresprofile \
 	./internal/provideridentity \
 	./internal/query \
+	./internal/query/analytics \
+	./internal/query/bodycontext \
 	./internal/query/querytest \
+	./internal/query/querydialect \
 	./internal/recordingref \
 	./internal/reddit \
 	./internal/rederive \
@@ -666,7 +670,7 @@ tidy:
 
 # Run benchmarks (query engine smoke test)
 bench:
-	go test -tags "$(BUILD_TAGS)" -run=^$$ -bench=. -benchtime=1s -count=1 ./internal/query/
+	go test -tags "$(BUILD_TAGS)" -run=^$$ -bench=. -benchtime=1s -count=1 ./internal/query/ ./internal/query/analytics
 
 # Install docs dependencies
 docs-install:
