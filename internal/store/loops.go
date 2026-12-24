@@ -37,7 +37,7 @@ const (
 
 // LoopQuery selects the conversations a loop request reads.
 type LoopQuery struct {
-	EvidenceVersion int // Zero includes threads regardless of saved evidence.
+	EvidenceVersion int
 	PersonID        int64
 	ConversationID  int64
 }
@@ -199,18 +199,13 @@ func (s *Store) loopConversationHeads(ctx context.Context, q LoopQuery) ([]LoopC
 }
 
 func (s *Store) loopConversationQuery(q LoopQuery) (string, []any) {
-	var args []any
-	join, unchecked := "", "FALSE"
-	if q.EvidenceVersion != 0 {
-		join = "LEFT JOIN loop_message_evidence e ON e.message_id = m.id AND e.rule_version = ?"
-		args = append(args, q.EvidenceVersion)
-		unchecked = "c.conversation_type = 'email_thread' AND COUNT(e.facts) < COUNT(*)"
-	}
-	query := `SELECT m.conversation_id, c.source_id, src.source_type, c.conversation_type, ` + unchecked + `
+	args := []any{q.EvidenceVersion}
+	query := `SELECT m.conversation_id, c.source_id, src.source_type, c.conversation_type,
+			c.conversation_type = 'email_thread' AND COUNT(e.facts) < COUNT(*)
 		FROM messages m
 		JOIN conversations c ON c.id = m.conversation_id
 		JOIN sources src ON src.id = m.source_id
-		` + join + `
+		LEFT JOIN loop_message_evidence e ON e.message_id = m.id AND e.rule_version = ?
 		WHERE c.conversation_type IN ('email_thread', 'direct_chat')
 			AND (m.list_id IS NULL OR m.list_id = '') AND ` + s.loopLiveMessageSQL("m", "src")
 
@@ -229,15 +224,13 @@ func (s *Store) loopConversationQuery(q LoopQuery) (string, []any) {
 		args = append(args, q.PersonID)
 	}
 	query += ` GROUP BY m.conversation_id, c.source_id, src.source_type, c.conversation_type`
-	if q.EvidenceVersion != 0 {
-		// Keep the entire group for activity ordering, including replies that don't ask.
-		candidate := `e.facts ->> 'unreadable' OR (e.facts ->> 'asks' AND NOT e.facts ->> 'automated')`
-		if s.IsPostgreSQL() {
-			candidate = `e.facts::jsonb ->> 'unreadable' = 'true' OR (e.facts::jsonb ->> 'asks' = 'true' AND e.facts::jsonb ->> 'automated' = 'false')`
-		}
-		query += ` HAVING c.conversation_type = 'direct_chat' OR COUNT(e.facts) < COUNT(*)
-			OR MAX(CASE WHEN ` + candidate + ` THEN 1 ELSE 0 END) = 1`
+	// Keep the entire group for activity ordering, including replies that don't ask.
+	candidate := `e.facts ->> 'unreadable' OR (e.facts ->> 'asks' AND NOT e.facts ->> 'automated')`
+	if s.IsPostgreSQL() {
+		candidate = `e.facts::jsonb ->> 'unreadable' = 'true' OR (e.facts::jsonb ->> 'asks' = 'true' AND e.facts::jsonb ->> 'automated' = 'false')`
 	}
+	query += ` HAVING c.conversation_type = 'direct_chat' OR COUNT(e.facts) < COUNT(*)
+			OR MAX(CASE WHEN ` + candidate + ` THEN 1 ELSE 0 END) = 1`
 	return query, args
 }
 
