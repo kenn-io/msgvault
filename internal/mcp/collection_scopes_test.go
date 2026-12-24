@@ -171,6 +171,15 @@ func TestSemanticCollectionForwardedToHybridSearcher(t *testing.T) {
 	assert.Equal(3, calls)
 }
 
+func TestSearchMessagesForwardsSourceID(t *testing.T) {
+	h := newTestHandlers(&querytest.MockEngine{})
+	h.hybridSearcher = hybridSearcherFunc(func(_ context.Context, req HybridSearchRequest) (*HybridSearchResult, error) {
+		assert.Equal(t, new(int64(7)), req.SourceID)
+		return &HybridSearchResult{}, nil
+	})
+	runTool[searchMessageBodiesResponse](t, ToolSearchMessages, h.searchMessages, map[string]any{"query": "plan", "mode": "hybrid", "source_id": float64(7)})
+}
+
 func TestCollectionScopesThroughDaemonAndSDK(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
@@ -214,6 +223,21 @@ func TestCollectionScopesThroughDaemonAndSDK(t *testing.T) {
 		require.NoError(marshalErr, name)
 		require.NoError(json.Unmarshal(raw, dst), name)
 	}
+
+	for _, name := range []string{ToolSearchMetadata, ToolSearchMessages, ToolListMessages} {
+		args := map[string]any{"source_id": second.ID}
+		if name != ToolListMessages {
+			args["query"] = "subject:alpine"
+		}
+		var page paginatedSearchMessages
+		callJSON(name, args, &page)
+		require.Len(page.Data, 1, name)
+		assert.Equal(secondID, page.Data[0].ID, name)
+	}
+	var counts aggregateResponse
+	callJSON(ToolAggregate, map[string]any{"group_by": "time", "source_id": second.ID}, &counts)
+	require.Len(counts.Data, 1)
+	assert.Equal(int64(1), counts.Data[0].Count)
 
 	var listed messageCollectionsResponse
 	callJSON(ToolListMessageCollections, map[string]any{}, &listed)
@@ -284,6 +308,9 @@ func TestCollectionScopesThroughDaemonAndSDK(t *testing.T) {
 		return text.Text
 	}
 
+	for _, key := range []string{"account", "collection"} {
+		assert.Contains(callErrorText(session, ToolListMessages, map[string]any{"source_id": second.ID, key: "selected"}), "mutually exclusive")
+	}
 	assert.Contains(callErrorText(session, ToolSearchMessageBodies, map[string]any{"query": "alpine", "collection": "both"}), "collection contains multiple sources")
 
 	for _, tc := range []struct {

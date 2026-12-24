@@ -459,6 +459,7 @@ type HybridSearcher interface {
 }
 
 type HybridSearchRequest struct {
+	SourceID       *int64
 	Query          string
 	Mode           string
 	Account        string
@@ -1024,7 +1025,9 @@ func (h *handlers) searchMessageBodiesHybrid(
 	offset := intArg(args, toolArgOffset, 0)
 	var selection accountSelection
 	var err error
-	if _, ok := args["collection"]; ok {
+	_, hasCollection := args["collection"]
+	_, hasSourceID := args[toolArgSourceID]
+	if hasCollection || hasSourceID {
 		selection, err = h.resolveReadSelection(ctx, account, args)
 		if err != nil {
 			if result, ok := searchDeadlineToolError(ctx, err, ToolSemanticSearchMessages, mode, true, limit, h.hybridSearcher != nil, searchPhaseDiagnostics{
@@ -1042,7 +1045,7 @@ func (h *handlers) searchMessageBodiesHybrid(
 	if h.hybridSearcher != nil {
 		return h.searchMessageBodiesHybridViaSearcher(ctx, args, queryStr, mode, explain, selection, started)
 	}
-	if selection.sourceIDs == nil {
+	if selection.sourceIDs == nil && selection.sourceID == nil {
 		selection, err = h.resolveAccount(ctx, account)
 		if err != nil {
 			if result, ok := searchDeadlineToolError(ctx, err, ToolSemanticSearchMessages, mode, account != "", limit, false, searchPhaseDiagnostics{
@@ -1256,9 +1259,10 @@ func (h *handlers) searchMessageBodiesHybridViaSearcher(
 	} else {
 		collection = stringArgument(args, "collection")
 	}
-	scoped := account != "" || len(accountScopes) > 0 || collection != ""
+	scoped := selection.sourceID != nil || account != "" || len(accountScopes) > 0 || collection != ""
 	forwardStarted := time.Now()
 	result, err := h.hybridSearcher.SearchHybrid(ctx, HybridSearchRequest{
+		SourceID:       selection.sourceID,
 		Query:          queryStr,
 		Mode:           mode,
 		Account:        account,

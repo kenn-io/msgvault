@@ -46,7 +46,18 @@ func (h *handlers) listMessageCollections(ctx context.Context, _ toolRequest) (*
 }
 
 func (h *handlers) resolveReadSelection(ctx context.Context, account string, args map[string]any) (accountSelection, error) {
-	if _, ok := args["collection"]; !ok {
+	_, hasCollection := args["collection"]
+	if _, ok := args[toolArgSourceID]; ok {
+		if account != "" || hasCollection {
+			return accountSelection{}, &expectedHandlerError{message: "source_id, account, and collection are mutually exclusive"}
+		}
+		id, err := positiveInt64Arg(args, toolArgSourceID)
+		if err != nil {
+			return accountSelection{}, &expectedHandlerError{message: err.Error()}
+		}
+		return accountSelection{sourceID: &id}, nil
+	}
+	if !hasCollection {
 		return h.resolveAccount(ctx, account)
 	}
 	if account != "" {

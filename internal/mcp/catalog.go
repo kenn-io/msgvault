@@ -575,6 +575,10 @@ func searchMessagesOutputSchema() *jsonschema.Schema {
 	}
 }
 
+func sourceIDProperty() *jsonschema.Schema {
+	return safeIDSchema("Use a source ID from get_stats instead of account or collection to search one source.")
+}
+
 func accountProperty() *jsonschema.Schema {
 	return stringSchema("Filter by account: a source email or display name in any letter case (the whole source), a virtual account key from get_stats (identity:... or unattributed:...), or another confirmed address (mail attributed to it on every source)")
 }
@@ -624,11 +628,12 @@ func searchMetadataDefinition(_ *handlers) toolDefinition {
 		searchIntro+searchMetadataPaginationDoc+
 			"For body keywords use search_message_bodies; for vector/hybrid search use semantic_search_messages. "+searchMirroredFilesDoc,
 		closedObject(map[string]*jsonschema.Schema{
-			toolArgQuery:   stringSchema(queryDesc),
-			toolArgAccount: accountProperty(),
-			"collection":   collectionProperty(),
-			toolArgLimit:   searchLimitProperty(),
-			toolArgOffset:  offsetProperty(),
+			toolArgQuery:    stringSchema(queryDesc),
+			toolArgSourceID: sourceIDProperty(),
+			toolArgAccount:  accountProperty(),
+			"collection":    collectionProperty(),
+			toolArgLimit:    searchLimitProperty(),
+			toolArgOffset:   offsetProperty(),
 		}, toolArgQuery),
 		outputSchemaFor[searchMetadataResponse](),
 		(*handlers).searchMetadata,
@@ -642,10 +647,11 @@ func searchMessagesDefinition(_ *handlers, vectorAvailable bool) toolDefinition 
 		toolArgQuery: stringSchema(
 			"Search query; omit mode for metadata search or set mode=vector|hybrid for semantic search",
 		),
-		toolArgAccount: accountProperty(),
-		"collection":   collectionProperty(),
-		toolArgLimit:   searchLimitProperty(),
-		toolArgOffset:  offsetProperty(),
+		toolArgSourceID: sourceIDProperty(),
+		toolArgAccount:  accountProperty(),
+		"collection":    collectionProperty(),
+		toolArgLimit:    searchLimitProperty(),
+		toolArgOffset:   offsetProperty(),
 	}
 	if vectorAvailable {
 		properties[toolArgMode] = stringSchema("Search mode: vector or hybrid. Omit for metadata search.", searchModeVector, searchModeHybrid)
@@ -912,6 +918,7 @@ func listMessagesDefinition(_ *handlers) toolDefinition {
 			"Paginate with offset/limit (default limit 20, max 50). Response: data, total, returned, offset, has_more. "+
 			"total=-1 because the full count is not computed; use has_more for paging.",
 		closedObject(map[string]*jsonschema.Schema{
+			toolArgSourceID:   sourceIDProperty(),
 			toolArgAccount:    accountProperty(),
 			"collection":      collectionProperty(),
 			toolArgFrom:       stringSchema("Filter by sender email address"),
@@ -945,12 +952,13 @@ func aggregateDefinition(_ *handlers) toolDefinition {
 		"Get grouped statistics (top senders, recipients, domains, labels, mailing lists, or message volume by calendar year). "+
 			"Returns an object with a data array containing objects with fields Key, Count, TotalSize, AttachmentSize, AttachmentCount, and TotalUnique.",
 		closedObject(map[string]*jsonschema.Schema{
-			toolArgGroupBy: stringSchema("Dimension to group by. When 'time', buckets are by calendar year only (Key is a year string like \"2024\").", toolArgSender, "recipient", "domain", "label", toolArgList, "time"),
-			toolArgAccount: accountProperty(),
-			"collection":   collectionProperty(),
-			toolArgLimit:   nonNegativeIntegerSchema("Maximum results to return (default 50)", 50),
-			toolArgAfter:   afterProperty(),
-			toolArgBefore:  beforeProperty(),
+			toolArgGroupBy:  stringSchema("Dimension to group by. When 'time', buckets are by calendar year only (Key is a year string like \"2024\").", toolArgSender, "recipient", "domain", "label", toolArgList, "time"),
+			toolArgSourceID: sourceIDProperty(),
+			toolArgAccount:  accountProperty(),
+			"collection":    collectionProperty(),
+			toolArgLimit:    nonNegativeIntegerSchema("Maximum results to return (default 50)", 50),
+			toolArgAfter:    afterProperty(),
+			toolArgBefore:   beforeProperty(),
 		}, toolArgGroupBy),
 		outputSchemaFor[aggregateResponse](),
 		(*handlers).aggregate,
