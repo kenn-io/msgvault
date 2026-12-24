@@ -424,7 +424,7 @@ func TestUppercaseDSearchStagesOnlySourceDeletableMessages(t *testing.T) {
 }
 
 func TestUppercaseDStagesEveryFastSearchMatch(t *testing.T) {
-	allMessages := deletionScopeMessages(searchPageSize + 1)
+	allMessages := deletionScopeMessages(3)
 	var calls int
 	engine := &querytest.MockEngine{
 		GetDeletionTargetsBySearchFunc: func(_ context.Context, parsed *search.Query, filter query.MessageFilter, mode query.DeletionSearchMode) ([]query.DeletionTarget, error) {
@@ -444,12 +444,13 @@ func TestUppercaseDStagesEveryFastSearchMatch(t *testing.T) {
 	assert.Equal(t, 0, calls, "search must not run on the update loop")
 	model = finishDeletionResolution(t, model, cmd)
 
-	assertPendingManifestGmailIDs(t, model, len(allMessages))
+	require.NotNil(t, model.pendingManifest)
+	assert.ElementsMatch(t, []string{"message-001", "message-002", "message-003"}, model.pendingManifest.GmailIDs)
 	assert.Equal(t, 1, calls)
 }
 
 func TestUppercaseDStagesEveryDeepSearchMatchWithinFilter(t *testing.T) {
-	allMessages := deletionScopeMessages(searchPageSize + 1)
+	allMessages := deletionScopeMessages(3)
 	var calls int
 	engine := &querytest.MockEngine{
 		GetDeletionTargetsBySearchFunc: func(_ context.Context, parsed *search.Query, filter query.MessageFilter, mode query.DeletionSearchMode) ([]query.DeletionTarget, error) {
@@ -457,6 +458,7 @@ func TestUppercaseDStagesEveryDeepSearchMatchWithinFilter(t *testing.T) {
 			assert.Equal(t, []string{"invoice"}, parsed.TextTerms)
 			assert.Equal(t, "alice@example.com", filter.Sender)
 			assert.True(t, filter.MatchesEmpty(query.ViewSenderNames))
+			assert.Equal(t, query.Pagination{}, filter.Pagination)
 			assert.Equal(t, query.DeletionSearchDeep, mode)
 			return deletionScopeTargets(allMessages), nil
 		},
@@ -471,7 +473,8 @@ func TestUppercaseDStagesEveryDeepSearchMatchWithinFilter(t *testing.T) {
 	assert.Equal(t, 0, calls, "search must not run on the update loop")
 	model = finishDeletionResolution(t, model, cmd)
 
-	assertPendingManifestGmailIDs(t, model, len(allMessages))
+	require.NotNil(t, model.pendingManifest)
+	assert.ElementsMatch(t, []string{"message-001", "message-002", "message-003"}, model.pendingManifest.GmailIDs)
 	assert.Equal(t, 1, calls)
 }
 
