@@ -452,9 +452,10 @@ func TestTextImportReusedName(t *testing.T) {
 	assert.Equal(t, 2, textCount(t, st, "participants"))
 }
 
-func TestTextImportUnchangedNoticesAfterContactSave(t *testing.T) {
+func TestTextImportNoticesAfterContactSave(t *testing.T) {
 	imp := NewImporter(testutil.NewTestStore(t), nil)
 	old := "13/6/26, 10:00 - +44 7700 900123: drive\n13/6/26, 10:01 - +44 7700 900123: station\n13/6/26, 10:02 - Ann Smith added Sam\n13/6/26, 10:03 - Sam changed the subject to Ann\n"
+	old += "13/6/26, 10:04 - Ann Smith: welcome\n13/6/26, 10:05 - Ann Smith added +44 7700 900123\n"
 	_, err := importTextForTest(t.Context(), imp, textFile(t, old), textOptions())
 	require.NoError(t, err)
 	saved := strings.ReplaceAll(old, "+44 7700 900123", "Ann")

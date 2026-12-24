@@ -57,10 +57,8 @@ func textMessageIDs(ctx context.Context, st *store.Store, sourceID int64, opts T
 	ids := make([]string, len(rows))
 	occurrences := make([]int, len(rows))
 	var names, literalIDs []string
-	for name, original := range senders {
-		if name != original {
-			names = append(names, name)
-		}
+	for name := range senders {
+		names = append(names, name)
 	}
 	slices.SortFunc(names, func(a, b string) int { return len(b) - len(a) })
 	if len(names) > 0 {
