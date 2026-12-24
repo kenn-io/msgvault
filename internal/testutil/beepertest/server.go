@@ -3,7 +3,8 @@ package beepertest
 
 import (
 	"context"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -678,7 +679,9 @@ func (f *Server) messageJSON(ch *Chat, m *Message) map[string]any {
 
 func writeJSON(t *testing.T, w http.ResponseWriter, v any) {
 	t.Helper()
-	assert.NoError(t, json.NewEncoder(w).Encode(v), "encode fake response")
+	// Keep the Desktop fixture's sorted keys, null collections and trailing newline.
+	enc := jsontext.NewEncoder(w, jsontext.EscapeForHTML(true), jsontext.EscapeForJS(true), jsontext.AllowInvalidUTF8(true))
+	assert.NoError(t, json.MarshalEncode(enc, v, json.Deterministic(true), json.FormatNilSliceAsNull(true), json.FormatNilMapAsNull(true)), "encode fake response")
 }
 
 func Token(context.Context) (string, error) { return "test-token", nil }
