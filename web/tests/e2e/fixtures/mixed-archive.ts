@@ -20,7 +20,6 @@ import type {
 } from '../../../src/lib/api/generated/models';
 
 export const CHAT_CONVERSATION_COUNT = 100;
-export const RAW_CHAT_MESSAGE_COUNT = 100_000;
 const FIXTURE_TIME = '2026-01-03T12:00:00Z';
 
 const archivePerson = {
@@ -64,10 +63,11 @@ type MixedArchiveFixture = {
   firstPage: ExploreHTTPResponse;
 };
 
-let fixturePromise: Promise<MixedArchiveFixture> | undefined;
+type ArchiveSize = 'small' | '100k';
+const fixtures: Partial<Record<ArchiveSize, Promise<MixedArchiveFixture>>> = {};
 
-export function loadMixedArchive(): Promise<MixedArchiveFixture> {
-  fixturePromise ??= Promise.resolve().then(() => {
+export function loadMixedArchive(size: ArchiveSize = 'small'): Promise<MixedArchiveFixture> {
+  fixtures[size] ??= Promise.resolve().then(() => {
     const fixturePath = join(tmpdir(), `msgvault-mixed-archive-${process.pid}.json`);
     const repositoryRoot = dirname(fileURLToPath(new URL('../../../../package.json', import.meta.url)));
     execFileSync(
@@ -83,7 +83,7 @@ export function loadMixedArchive(): Promise<MixedArchiveFixture> {
       ],
       {
         cwd: repositoryRoot,
-        env: { ...process.env, MSGVAULT_MIXED_ARCHIVE_FIXTURE: fixturePath },
+        env: { ...process.env, MSGVAULT_MIXED_ARCHIVE_FIXTURE: fixturePath, MSGVAULT_MIXED_ARCHIVE_SIZE: size },
         stdio: ['ignore', 'pipe', 'pipe'],
       },
     );
@@ -91,11 +91,11 @@ export function loadMixedArchive(): Promise<MixedArchiveFixture> {
     unlinkSync(fixturePath);
     return fixture;
   });
-  return fixturePromise;
+  return fixtures[size];
 }
 
-export async function installMixedArchive(page: Page): Promise<MixedArchiveFixture> {
-  const fixture = await loadMixedArchive();
+export async function installMixedArchive(page: Page, size: ArchiveSize = 'small'): Promise<MixedArchiveFixture> {
+  const fixture = await loadMixedArchive(size);
   let tracked = false;
   let trackedAt: string | null = null;
   await page.route('**/api/session', sessionRoute);
@@ -125,7 +125,7 @@ export async function installMixedArchive(page: Page): Promise<MixedArchiveFixtu
             key: 'synthetic_chat',
             label: 'Synthetic chat',
             count: CHAT_CONVERSATION_COUNT,
-            estimated_bytes: RAW_CHAT_MESSAGE_COUNT * 64,
+            estimated_bytes: fixture.rawChatMessageCount * 64,
             latest_at: '2026-01-02T12:00:00Z',
           },
         ],
