@@ -158,7 +158,7 @@ Add to Claude Desktop config:
 			// A disconnect must not abandon the archive after stopping its owner.
 			waitForUpgrade()
 			if cause := context.Cause(ctx); cause != nil {
-				return cause
+				return fmt.Errorf("MCP daemon upgrade: %w", cause)
 			}
 		}
 		return err
