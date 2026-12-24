@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
+	"net/url"
 	"os"
 	"path/filepath"
 	"testing"
@@ -80,26 +82,37 @@ func TestMailImportMixedCancellationAndFailureExit(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
 		err         error
+		cancelRoot  bool
 		interrupted bool
+		wantStderr  string
 	}{
-		{"mixed", errors.Join(context.Canceled, errors.New("disk full")), false},
-		{"interrupted", &mailImportInterruptedError{}, true},
+		{"request", fmt.Errorf("request failed: %w", &url.Error{Op: "Post", URL: "http://127.0.0.1/api/v1/cli/run", Err: context.Canceled}), true, true, "Error: Interrupted\n"},
+		{"stream", fmt.Errorf("decode CLI run stream: %w", context.Canceled), true, true, "Error: Interrupted\n"},
+		{"mixed", errors.Join(context.Canceled, errors.New("disk full")), true, false, "disk full"},
+		{"interrupted", &mailImportInterruptedError{}, false, true, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			root := &cobra.Command{Use: "msgvault", SilenceUsage: true}
+			root := newTestRootCmd()
+			root.SilenceUsage = true
 			var stderr bytes.Buffer
 			root.SetErr(&stderr)
 			root.SetOut(io.Discard)
 			root.AddCommand(&cobra.Command{Use: "import-mbox", RunE: func(*cobra.Command, []string) error { return tc.err }})
 			root.SetArgs([]string{"import-mbox"})
-			ctx, cancel := context.WithCancel(t.Context())
-			cancel()
+			ctx := t.Context()
+			if tc.cancelRoot {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithCancel(ctx)
+				cancel()
+			}
 			err := executeRootContext(ctx, root)
 			require.Error(t, err)
 			if tc.interrupted {
+				require.Equal(t, tc.wantStderr, stderr.String())
+				require.ErrorIs(t, err, context.Canceled)
 				require.Equal(t, ExitCodeInterrupted, ExitCode(err))
-				require.Empty(t, stderr.String())
 			} else {
+				require.Contains(t, stderr.String(), tc.wantStderr)
 				require.NotEqual(t, ExitCodeInterrupted, ExitCode(err))
 			}
 		})

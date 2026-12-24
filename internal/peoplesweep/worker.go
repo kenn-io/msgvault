@@ -604,7 +604,7 @@ func (w *Worker) runPerson(
 			window, windowErr := BuildBriefWindow(ctx, w.Archive,
 				w.briefWindowRequest(lease.PersonID, catalog, profile, plan, 0))
 			if windowErr != nil && !errors.Is(windowErr, ErrNoBriefEvidence) {
-				if fatal := briefFatalError(ctx, windowErr); fatal != nil {
+				if fatal := plan.fatalError(ctx, windowErr); fatal != nil {
 					return PersonRunResult{}, w.failClaim(ctx, lease, "", fatal)
 				}
 				plan.preflightFailure, plan.run = windowErr, true
@@ -619,7 +619,7 @@ func (w *Worker) runPerson(
 		}
 		if retire {
 			if err := w.Brief.ApplyPersonSweepBriefWithdrawal(ctx, lease, plan.retireVersion, resolvedAt, plan.emailCheck.Withdrawn); err != nil {
-				if fatal := briefFatalError(ctx, err); fatal != nil {
+				if fatal := plan.fatalError(ctx, err); fatal != nil {
 					return PersonRunResult{}, w.failClaim(ctx, lease, "", fatal)
 				}
 				plan.preflightFailure, plan.run = err, true

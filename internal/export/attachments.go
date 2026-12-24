@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"unicode/utf8"
 
 	"golang.org/x/text/cases"
 
@@ -197,7 +198,7 @@ func addAttachmentToZip(zw *zip.Writer, open AttachmentOpener, att query.Attachm
 }
 
 func resolveUniqueFilename(original, contentHash string, usedNames map[string]int) string {
-	filename := SanitizeFilename(filepath.Base(original))
+	filename := AttachmentFilename(original)
 	if filename == "" || filename == "." || filename == ".." || !filepath.IsLocal(filename) {
 		filename = contentHash
 	}
@@ -237,6 +238,29 @@ func SanitizeFilename(s string) string {
 		}
 	}
 	return string(result)
+}
+
+// maxAttachmentNameBytes leaves room below the usual 255-byte limit for the
+// numeric suffix that resolves a conflict.
+const maxAttachmentNameBytes = 240
+
+// AttachmentFilename returns a name for writing an attachment: sanitized, and
+// shortened if it is too long for most file systems, keeping its extension.
+// Different names can become the same, so the caller must resolve conflicts.
+func AttachmentFilename(original string) string {
+	name := SanitizeFilename(filepath.Base(original))
+	if len(name) <= maxAttachmentNameBytes {
+		return name
+	}
+	ext := filepath.Ext(name)
+	if len(ext) > 20 {
+		ext = "" // a dot inside the text, not a file type
+	}
+	end := maxAttachmentNameBytes - len(ext)
+	for !utf8.RuneStart(name[end]) {
+		end--
+	}
+	return name[:end] + ext
 }
 
 // StoragePath returns the content-addressed file path for an attachment:

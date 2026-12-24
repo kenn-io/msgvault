@@ -143,7 +143,7 @@ func validateEmbeddingBuildConfig(state *invocation) error {
 
 func runEmbeddingsBuildHTTP(cmd *cobra.Command, args []string) error {
 	if embedFullRebuild && !embedYes {
-		if !confirmEmbed(cmd, "Start a full rebuild? This builds a new generation and atomically swaps it in when complete. ") {
+		if !confirmEmbed(cmd, "Start a full rebuild? This builds a new generation and atomically swaps it in when complete. Any unfinished index built with different settings will be discarded. ") {
 			return errors.New("aborted")
 		}
 		if err := cmd.Flags().Set("yes", "true"); err != nil {

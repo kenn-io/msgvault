@@ -233,7 +233,13 @@ limits, notification behavior, and reconciliation instructions.
 The API publishes its generated OpenAPI contract at `/openapi.json`.
 `msgvault openapi` prints the checked-in contract without starting a daemon or
 opening an archive. OpenAPI `info.version` is the **API schema version**;
-it is separate from the binary release version. The current schema is **5.131.0**.
+it is separate from the binary release version. The current schema is **5.137.0**.
+
+Schema 5.137.0 adds optional `reply_to_message_id` to [message details](#get-apiv1messagesid) and `GET /api/v1/cli/message`.
+
+Schema 5.136.0 accepts `{"consent":false}` on `POST /api/v1/multimodal/build` only when the daemon uses the built-in model.
+For a hosted provider, the daemon returns 400 `visual_consent_required` before starting a build.
+Send `{"consent":true}` only after the user confirms that attachments, and for Voyage part of the message text, may be sent to the provider.
 
 Schema 5.131.0 adds `local` to visual attachment status, which is true when the built-in model indexes attachments on the daemon's computer.
 
@@ -1372,6 +1378,7 @@ Before running, generation checks for these conditions:
 
 | Status | Code | Meaning |
 |---|---|---|
+| `409` | `person_brief_consent_required` | Run `msgvault person provider consent` to review the provider disclosure, then rerun it with `--yes` to grant consent; if you changed the provider since the daemon started, also run `msgvault daemon restart` |
 | `409` | `person_brief_not_enrolled` | Enroll the person first |
 | `409` | `person_brief_lane_disabled` | `[people.sweep.brief] enabled` is `false` |
 | `409` | `person_brief_policy_refused` | The provider profile does not allow sensitive content |
@@ -2272,6 +2279,20 @@ Schema 3.42.0 adds an optional `sender_auth` object to message details and
 always present and empty results setting `verified: false`. Verification covers
 the `From` domain as reported by the pinned receiving server. List and search
 responses omit this field.
+
+For a reply, message details and `GET /api/v1/cli/message` include
+`reply_to_message_id`, the archive ID of its parent message. Some sources,
+including Slack, record the thread's first message as the parent rather than
+the message answered. The field is left out when:
+
+- The archive has no parent linked to the message.
+- The parent is hidden as a duplicate.
+- The caller's access does not cover the parent.
+
+An omitted field therefore does not prove that a message is not a reply.
+A parent that was deleted from its source, or that belongs to another source the
+caller can read, is still included. Conversation windows, lists, and search
+results never include the field.
 
 ---
 
