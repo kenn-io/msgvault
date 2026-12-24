@@ -12,7 +12,7 @@ import (
 // rejects malformed bracket structure, and replaces invalid UTF-8 bytes.
 // It intentionally validates only bracket structure: historical archives
 // contain useful bare IDs that do not satisfy the full RFC grammar. Legacy
-// SQLite comparison keys can include NUL; new writes use OmitUnusableIdentities
+// SQLite comparison keys can include NUL; new writes use OmitNULIdentities
 // instead of changing their historical extraction and comparison forms.
 func NormalizeMessageID(id string) string {
 	id = strings.TrimSpace(id)
@@ -29,6 +29,19 @@ func NormalizeMessageID(id string) string {
 		}
 	}
 	return textutil.SanitizeUTF8(id)
+}
+
+// maxMessageIDBytes is the longest header line RFC 5322 allows. PostgreSQL
+// indexes the Message-ID and refuses a row whose entry is a few times longer.
+const maxMessageIDBytes = 998
+
+// StorableMessageID returns the ID to save with a message, or "" if it is too
+// long to be one. Threading still uses the full ID, as replies refer to it.
+func StorableMessageID(id string) string {
+	if len(id) > maxMessageIDBytes {
+		return ""
+	}
+	return id
 }
 
 // NormalizeLegacyMessageID recovers an ID from historical header values with

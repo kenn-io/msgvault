@@ -7,10 +7,6 @@ import (
 	"go.kenn.io/msgvault/internal/textutil"
 )
 
-// maxMessageIDBytes is the longest header line RFC 5322 allows. PostgreSQL
-// indexes the Message-ID and refuses a row whose entry is a few times longer.
-const maxMessageIDBytes = 998
-
 // normalizeText applies the archive's textual projection policy after MIME
 // decoding, including header-only recovery. Original MIME, attachment content
 // and the parsed part tree used for fingerprints never pass through it.
@@ -37,14 +33,11 @@ func (m *Message) normalizeText() {
 	}
 }
 
-// OmitUnusableIdentities prepares a newly ingested or repaired snapshot for storage
+// OmitNULIdentities prepares a newly ingested or repaired snapshot for storage
 // without inventing identity matches by replacing characters in a key. Parse
 // retains original identity evidence for historical comparisons and backfill.
-func (m *Message) OmitUnusableIdentities() {
+func (m *Message) OmitNULIdentities() {
 	m.MessageID = withoutNUL(m.MessageID)
-	if len(m.MessageID) > maxMessageIDBytes {
-		m.MessageID = ""
-	}
 	m.InReplyTo = withoutNUL(m.InReplyTo)
 	m.ListID = withoutNUL(m.ListID)
 	m.References = slices.DeleteFunc(m.References, func(ref string) bool {

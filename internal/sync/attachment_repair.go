@@ -193,7 +193,7 @@ func parseAttachmentRepairMIME(raw []byte) (*mime.Message, error) {
 }
 
 func (s *Syncer) restoreMIMEAttachments(ctx context.Context, target store.MessageIdentityGuard, parsed *mime.Message) (repairErr error) {
-	parsed.OmitUnusableIdentities()
+	parsed.OmitNULIdentities()
 	existing, err := s.store.MessageMIMEAttachmentsContext(ctx, target.ID)
 	if err != nil {
 		return err

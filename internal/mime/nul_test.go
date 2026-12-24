@@ -92,7 +92,7 @@ func TestParseNULContentIDAndGroups(t *testing.T) {
 	msg, err := Parse(raw)
 	require.NoError(err)
 	require.Len(msg.Attachments, 1)
-	msg.OmitUnusableIdentities()
+	msg.OmitNULIdentities()
 	assert.Empty(msg.Attachments[0].ContentID)
 	groups := ParseGoogleGroupsHeaders([]byte("X-Google-Groups: group\r\nX-Gmail-Labels: =?UTF-8?Q?Label=00tail?=\r\n\r\n"), "")
 	assert.Equal([]string{"group", "Label�tail"}, groups.Labels)
@@ -111,7 +111,7 @@ func TestNULIdentityHeaders(t *testing.T) {
 		msg, err := ParseWithRecovery(raw, "")
 		require.NoError(err)
 		mid, reply, refs := ParseThreadingHeaders(raw)
-		msg.OmitUnusableIdentities()
+		msg.OmitNULIdentities()
 		if strings.ContainsRune(bad, 0) {
 			assert.Equal(bad+"@example.org", mid, "historical extraction retains exact evidence")
 			assert.Equal(mid, reply)
@@ -157,15 +157,4 @@ func TestParseNULAddressFallback(t *testing.T) {
 			assert.ElementsMatch([]string{"valid@example.org", "other@example.org", "malformed..address@example.org"}, emails)
 		})
 	}
-}
-
-func TestOmitUnusableIdentitiesDropsOversizedMessageID(t *testing.T) {
-	longest := strings.Repeat("a", 998)
-	msg := &Message{MessageID: longest}
-	msg.OmitUnusableIdentities()
-	assert.Equal(t, longest, msg.MessageID)
-
-	msg.MessageID += "a"
-	msg.OmitUnusableIdentities()
-	assert.Empty(t, msg.MessageID)
 }

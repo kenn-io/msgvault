@@ -51,7 +51,8 @@ func recordPstMessageHeaders(ctx context.Context, st *store.Store, sourceID int6
 
 func recordPstMessageHeadersByID(ctx context.Context, st *store.Store, sourceID, messageID int64, raw []byte) error {
 	parsed, key := pstThreadHeaders(raw)
-	if err := st.RecordPstEmailHeadersContext(ctx, sourceID, messageID, parsed.MessageID, parsed.InReplyTo, key); err != nil {
+	if err := st.RecordPstEmailHeadersContext(ctx, sourceID, messageID,
+		mime.StorableMessageID(parsed.MessageID), parsed.InReplyTo, key); err != nil {
 		return fmt.Errorf("record PST headers for message %d: %w", messageID, err)
 	}
 	return nil
@@ -62,7 +63,7 @@ func pstThreadHeaders(raw []byte) (mime.Message, string) {
 	// This is another write boundary, including repair of existing rows.
 	// Keep historical extraction exact, then omit unusable new header facts.
 	parsed := mime.Message{MessageID: rfcID, InReplyTo: parent, References: refs}
-	parsed.OmitUnusableIdentities()
+	parsed.OmitNULIdentities()
 	key := parsed.MessageID
 	if parsed.InReplyTo != "" {
 		key = parsed.InReplyTo
