@@ -291,7 +291,7 @@ func TestRelationshipIndexMatchesLegacyAcrossAdversarialSemantics(t *testing.T) 
 	})
 	builder.AddFrom(outgoingChatID, ownerID, "Owner")
 	builder.AddTo(outgoingChatID, contactAliasID, "Contact Chat")
-	replyID := builder.AddMessage(MessageOpt{
+	replyID := builder.AddMessage(parquettest.MessageOpt{
 		SourceID: sourceID, ConversationID: chatConversationID,
 		MessageType: "imessage", SentAt: chatAt.Add(time.Minute),
 	})
