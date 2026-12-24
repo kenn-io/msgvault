@@ -133,3 +133,57 @@ func TestBuildReplyRejectsMalformedParentSender(t *testing.T) {
 		require.ErrorContains(t, err, "parent has invalid From or Reply-To")
 	}
 }
+
+func TestBuildReplyMalformedDisplayName(t *testing.T) {
+	for from, want := range map[string]string{
+		"Smith, Ann <ann@x.example>":                   "ann@x.example",
+		"=?utf-8?q?M=C3=BCller,_Ann?= <ann@x.example>": "ann@x.example",
+		"other@x.example <ann@x.example>":              "ann@x.example",
+		"billing@bank.example <ann@evil.example>":      "ann@evil.example",
+	} {
+		t.Run(from, func(t *testing.T) {
+			draft, err := BuildReply([]byte("From: "+from+"\r\n\r\nbody"), "me@x.example", "reply", time.Now(), "reply@x.example")
+			require.NoError(t, err)
+			require.Len(t, draft.Parsed.To, 1)
+			assert.Equal(t, want, draft.Parsed.To[0].Email)
+		})
+	}
+}
+
+func TestBuildReplyDoesNotOverrideBrokenReplyTo(t *testing.T) {
+	parent := []byte("From: ann@x.example\r\nReply-To: invalid\r\n\r\nbody")
+	_, err := BuildReply(parent, "me@x.example", "reply", time.Now(), "reply@x.example")
+	require.ErrorContains(t, err, "parent has invalid From or Reply-To")
+}
+
+func TestBuildReplyBlankReplyToFallsBackToFrom(t *testing.T) {
+	for _, replyTo := range []string{"", "   ", " \r\n\t "} {
+		parent := []byte("From: Ann <ann@x.example>\r\nReply-To:" + replyTo + "\r\n\r\nbody")
+		draft, err := BuildReply(parent, "user@example.com", "body", time.Time{}, "reply@example.com")
+		require.NoError(t, err, "Reply-To:%q", replyTo)
+		require.Len(t, draft.Parsed.To, 1)
+		assert.Equal(t, "ann@x.example", draft.Parsed.To[0].Email)
+	}
+}
+
+// The archive's parser reads only ann@x.example from these, so the address in
+// an unclosed comment or quote must not receive the reply.
+func TestBuildReplyTreatsBlankReplyToAsPresent(t *testing.T) {
+	for _, replyTo := range []string{"", "   ", " \r\n\t "} {
+		parent := []byte("From: Smith, Ann <ann@x.example>\r\nReply-To:" + replyTo + "\r\n\r\nbody")
+		_, err := BuildReply(parent, "user@example.com", "body", time.Time{}, "reply@example.com")
+		require.ErrorContains(t, err, "parent has invalid From or Reply-To", "Reply-To:%q", replyTo)
+	}
+}
+
+func TestBuildReplyRefusesAddressTheArchiveDoesNotRead(t *testing.T) {
+	for _, from := range []string{
+		"Smith, Ann <ann@x.example> (mailto <old@y.example>",
+		`Ann <ann@x.example> "<other@y.example>`,
+	} {
+		t.Run(from, func(t *testing.T) {
+			_, err := BuildReply([]byte("From: "+from+"\r\n\r\nbody"), "me@x.example", "reply", time.Now(), "reply@x.example")
+			require.ErrorContains(t, err, "parent has invalid From or Reply-To")
+		})
+	}
+}

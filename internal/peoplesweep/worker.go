@@ -402,11 +402,12 @@ type Worker struct {
 	Catalog CatalogSource
 	// Brief and Archive carry the person brief step. Both nil turns the step
 	// off entirely, which is what a caller that predates the brief gets.
-	Brief    BriefStore
-	Archive  BriefArchive
-	Clock    func() time.Time
-	NewID    func() string
-	WorkerID string
+	Brief          BriefStore
+	Archive        BriefArchive
+	SenderAuthPins map[int64][]string
+	Clock          func() time.Time
+	NewID          func() string
+	WorkerID       string
 }
 
 func personSweepAttemptEnvelopeHash(cursors []GenerationCursor) (string, error) {
@@ -598,12 +599,12 @@ func (w *Worker) runPerson(
 		return PersonRunResult{}, w.failClaim(ctx, lease, "", err)
 	}
 	if plan.retireVersion > 0 {
-		retire := plan.retireOnly
+		retire := plan.retireOnly || len(plan.emailCheck.Withdrawn) > 0
 		if !retire {
 			window, windowErr := BuildBriefWindow(ctx, w.Archive,
 				w.briefWindowRequest(lease.PersonID, catalog, profile, plan, 0))
 			if windowErr != nil && !errors.Is(windowErr, ErrNoBriefEvidence) {
-				if fatal := briefFatalError(ctx, windowErr); fatal != nil {
+				if fatal := plan.fatalError(ctx, windowErr); fatal != nil {
 					return PersonRunResult{}, w.failClaim(ctx, lease, "", fatal)
 				}
 				plan.preflightFailure, plan.run = windowErr, true
@@ -617,13 +618,14 @@ func (w *Worker) runPerson(
 			}
 		}
 		if retire {
-			if err := w.Brief.RetirePersonSweepBrief(ctx, lease, plan.retireVersion, resolvedAt); err != nil {
-				if fatal := briefFatalError(ctx, err); fatal != nil {
+			if err := w.Brief.ApplyPersonSweepBriefWithdrawal(ctx, lease, plan.retireVersion, resolvedAt, plan.emailCheck.Withdrawn); err != nil {
+				if fatal := plan.fatalError(ctx, err); fatal != nil {
 					return PersonRunResult{}, w.failClaim(ctx, lease, "", fatal)
 				}
 				plan.preflightFailure, plan.run = err, true
 			} else {
-				plan.run = false
+				plan.retireVersion = 0
+				plan.run = !plan.retireOnly && len(plan.emailCheck.Withdrawn) > 0
 			}
 		}
 	}
@@ -645,8 +647,9 @@ func (w *Worker) runPerson(
 		Profile: profile, Now: resolvedAt, BackstopInterval: w.Config.BackstopInterval,
 		ForceBackstop: mode == RunBackstop}
 	assembler := Assembler{Source: w.Source, Context: w.Context,
-		MaxBytes: w.Config.EvidenceMaxBytes,
-		MaxItems: w.Config.EvidenceMaxItems, WindowLimit: w.Config.ChangeBatchSize,
+		briefEmailPins: w.briefEmailPins(),
+		MaxBytes:       w.Config.EvidenceMaxBytes,
+		MaxItems:       w.Config.EvidenceMaxItems, WindowLimit: w.Config.ChangeBatchSize,
 		MaxBatches: maxBatches, ContextPerTarget: w.Config.ContextPerTarget,
 		HistoricalMessageCap: w.Config.HistoricalMessageCap,
 		MaxOutputTokens:      w.Config.ExtractionMaxOutputTokens}
@@ -1327,20 +1330,21 @@ func (w *Worker) reconcile(ctx context.Context, profile ProviderProfile,
 				if err != nil {
 					return fmt.Errorf("plan person %d brief work: %w", personID, err)
 				}
+				withdraw := plan.retireOnly || len(plan.emailCheck.Withdrawn) > 0
 				if plan.run || plan.retireVersion > 0 {
 					// An enrolled person with no admissible text never produces a
 					// version. Check the bounded window before publishing work so
 					// such a person does not repeat backstop extraction every tick.
 					var window BriefWindow
 					err := plan.preflightFailure
-					if err == nil && !plan.retireOnly {
+					if err == nil && !withdraw {
 						window, err = BuildBriefWindow(ctx, w.Archive,
 							w.briefWindowRequest(personID, catalog, profile, plan, 0))
 					}
 					if errors.Is(err, ErrNoBriefEvidence) && plan.retireVersion == 0 {
 						continue
 					}
-					if err == nil && !plan.run && !plan.retireOnly && !briefEventMemoryChanged(plan, window) {
+					if err == nil && !plan.run && !withdraw && !briefEventMemoryChanged(plan, window) {
 						continue
 					}
 					if ctx.Err() != nil {

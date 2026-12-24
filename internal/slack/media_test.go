@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
@@ -1057,6 +1058,7 @@ func TestInterruptedMediaPageProgressesAcrossRuns(t *testing.T) {
 		rt := &cancelSecondMediaTransport{recording: recordingTransport{body: "bytes"}, cancel: cancel}
 		client.mediaTransport = rt
 		imp := NewImporter(st, client, "T01")
+		imp.now = func() time.Time { return tsBase }
 		sum := &ImportSummary{}
 		err := imp.processPage(ctx, cc, msgs, sum)
 		cancel()

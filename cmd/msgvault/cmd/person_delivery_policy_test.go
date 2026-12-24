@@ -22,7 +22,7 @@ func TestPersonDeliveryPolicyCommands(t *testing.T) {
 		wantSubstr []string
 	}{
 		{
-			name: "read account", op: "read", args: []string{"--source-id", "42"},
+			name: "read account", op: "read", args: []string{"--source-id", "042"},
 			wantPath:   "/api/v1/people/delivery-policy/read",
 			response:   store.DeliveryPolicyState{SourceID: 42, Revision: 2, StoredPolicy: new(store.DeliverySendAllowed), EffectivePolicy: store.DeliverySendAllowed, InheritanceSource: "source", Reason: "explicit_source_default"},
 			wantSubstr: []string{"SOURCE  REVISION", "42", "Account", "send_allowed"},
@@ -34,7 +34,7 @@ func TestPersonDeliveryPolicyCommands(t *testing.T) {
 			wantSubstr: []string{"DOMAIN", "example.test", "Domain", "send_allowed"},
 		},
 		{
-			name: "clear account", op: "clear", args: []string{"--source-id", "42", "--expected-revision", "2", "--reason", "restore"},
+			name: "clear account", op: "clear", args: []string{"--source-id", "042", "--expected-revision", "2", "--reason", "restore"},
 			wantPath:   "/api/v1/people/delivery-policy/write",
 			response:   store.DeliveryPolicyReceipt{After: store.DeliveryPolicyState{SourceID: 42, Revision: 3, EffectivePolicy: store.DeliveryDraftOnly, InheritanceSource: "system_default", Reason: "draft_required"}},
 			wantSubstr: []string{"SOURCE  REVISION", "42", "Default"},
@@ -141,7 +141,10 @@ func TestPersonDeliveryPolicyRejectsMixedTargets(t *testing.T) {
 		{"--source-id", "41", "--source-id", "42"}, {"--source-id", "41,42"},
 	} {
 		command := newPersonDeliveryPolicyCommand("set")
-		require.NoError(t, command.ParseFlags(append(args, "send_allowed")))
-		require.Error(t, command.ValidateArgs(command.Flags().Args()), args)
+		err := command.ParseFlags(append(args, "send_allowed"))
+		if err == nil {
+			err = command.ValidateArgs(command.Flags().Args())
+		}
+		require.Error(t, err, args)
 	}
 }

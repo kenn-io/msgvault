@@ -107,6 +107,8 @@ type Importer struct {
 	api      API
 	pageSize int
 	now      func() time.Time
+	// channelNames holds the current run's guild channel names by ID.
+	channelNames map[string]string
 	// resumeLoaded is a test hook run after resume state loads and before
 	// the run starts, where a concurrent purge must not interleave.
 	resumeLoaded func(sourceID int64)
@@ -279,6 +281,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (summary *I
 	if catalogErr != nil {
 		return summary, fmt.Errorf("discover Discord catalog: %w", catalogErr)
 	}
+	imp.channelNames = catalog.channelNames
 
 	var media *MediaArchiver
 	if opts.AttachmentsDir != "" {
@@ -660,7 +663,7 @@ func (imp *Importer) importerContainers(ctx context.Context,
 	// malformed or absent metadata is included only when filters cannot depend
 	// on the unknown parent or explicitly name the container itself.
 	for _, containerID := range storedIDs {
-		if !storedContainerIncluded(guildConfig, containerID, storedMetadata[containerID]) {
+		if !StoredContainerIncluded(guildConfig, containerID, storedMetadata[containerID]) {
 			continue
 		}
 		needsImport, err := storedContainerNeedsImport(
@@ -723,7 +726,10 @@ func storedContainerNeedsImport(
 	return snowflakeAfter(state.HighWater, repairLower)
 }
 
-func storedContainerIncluded(
+// StoredContainerIncluded reports whether an archived channel, thread, or forum
+// post passes a guild's filters. A thread's parent comes from its archived
+// metadata; when filters depend on a parent that is unknown, it is left out.
+func StoredContainerIncluded(
 	guildConfig config.DiscordGuildConfig, containerID string, metadata sql.NullString,
 ) bool {
 	if slices.Contains(guildConfig.Exclude, containerID) {
@@ -1472,8 +1478,9 @@ func mergeCatalogMetadata(
 
 // filterChangedReconcileMessages skips messages that are already archived with
 // the exact same raw payload, no attachments on either side, no source
-// tombstone, and no unlinked reply reference. Callers still stage every remote
-// ID so unchanged messages are never tombstoned.
+// tombstone, no unlinked reply reference, and no pin notice linked as a reply
+// by an earlier version. Callers still stage every remote ID so unchanged
+// messages are never tombstoned.
 func (imp *Importer) filterChangedReconcileMessages(
 	ctx context.Context, sourceID, conversationID int64, eligible []Message,
 ) ([]Message, error) {
@@ -1497,7 +1504,8 @@ func (imp *Importer) filterChangedReconcileMessages(
 			prior.DeletedFromSourceAt.Valid ||
 			len(message.Attachments) > 0 ||
 			prior.HasAttachments ||
-			(message.MessageReference != nil && message.MessageReference.MessageID != "" && !prior.ReplyToMessageID.Valid) {
+			(message.MessageReference != nil && message.MessageReference.MessageID != "" &&
+				prior.ReplyToMessageID.Valid == (message.Type == store.DiscordPinNoticeType)) {
 			changed = append(changed, *message)
 			continue
 		}
@@ -1762,7 +1770,7 @@ func (imp *Importer) persistPage(
 	for i := range page {
 		ids = append(ids, page[i].ID)
 		var err error
-		mapped[i], err = mapMessage(&page[i], conversationID, sourceID)
+		mapped[i], err = mapMessage(&page[i], conversationID, sourceID, imp.channelNames)
 		if err != nil {
 			return err
 		}
@@ -1901,7 +1909,13 @@ func (imp *Importer) persistPage(
 				}
 			}
 
-			if reference := message.MessageReference; reference != nil && reference.MessageID != "" {
+			if message.Type == store.DiscordPinNoticeType {
+				// The pinned message stays in metadata. Drop the reply link that
+				// earlier versions stored for it.
+				if err := imp.store.ClearMessageRepliesContext(ctx, sourceID, []int64{messageID}); err != nil {
+					return fmt.Errorf("clear Discord pin notice %s reply link: %w", message.ID, err)
+				}
+			} else if reference := message.MessageReference; reference != nil && reference.MessageID != "" {
 				if err := imp.store.SetReplyToContext(ctx, sourceID, message.ID, reference.MessageID); err != nil {
 					return fmt.Errorf("link Discord reply %s: %w", message.ID, err)
 				}

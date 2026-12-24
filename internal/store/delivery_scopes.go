@@ -71,9 +71,6 @@ func (state *DeliveryPolicyState) inheritScope(scope *DeliveryPolicyState) {
 // inheritPolicyTx applies the account fallback first, then replaces it
 // only for email recipients with an explicit rule on the exact host.
 func (cache *deliveryHolderCache) inheritPolicyTx(ctx context.Context, tx *loggedTx, state *DeliveryPolicyState) error {
-	if cache.source == nil {
-		return nil // Person reads and write receipts exclude account and domain rules.
-	}
 	state.inheritScope(cache.source)
 	if state.Endpoint == "" {
 		return nil

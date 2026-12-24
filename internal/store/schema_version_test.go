@@ -112,7 +112,7 @@ func TestDeliveryPolicyScopeUpgrade(t *testing.T) {
 	for _, stmt := range []string{
 		"DROP TABLE delivery_source_policies",
 		"DROP TABLE delivery_domain_policies",
-		"UPDATE archive_metadata SET value='71' WHERE key='schema_version'",
+		"UPDATE archive_metadata SET value='74' WHERE key='schema_version'",
 	} {
 		_, err := f.Store.DB().ExecContext(ctx, stmt)
 		require.NoError(t, err)
@@ -505,7 +505,9 @@ var (
 		70: "106553e11ee971c278f86b252ae206fce2e9d7975035c22d085440e1e0f9909f",
 		71: "242e5d4e81c28817dc8c9f0c28c7ee0027e1e2c0570e0eac6f9001e5c4f882b7",
 		72: "9b397505ea26ce913d31453517483f503c889256d6e044577a6138cfb6a73818",
-		79: "35ee837674c16347b81140892cb41ff6cc315b678a0855ea5ec5244dbe08f369",
+		73: "1e55bbe4b7be2b8174be62f438533f7fe30e336a4d819e780bf5c397f329b47d",
+		74: "20f258d46063cafa6e738585ac67f0113cf62030b46ca6299c76a1f555baddda",
+		75: "07d54f86bc15836e7b9cf27c728307b99900e0ec66cb5aba6f255d3ba70432b1",
 	}
 	schemaContractPostgresDigests = []string{
 		1:  "7c554ff06468af9bf30950e6e4f2954b52f84d7dd0e6708f4fdd932fda007ed3",
@@ -575,7 +577,9 @@ var (
 		70: "d9275e421295fba8fb4f42b456ce211701676f9371e0fa3decd75d41a6d4b48b",
 		71: "5a4958373bb801d36a26dc922316520f2f29499765c37103bd55ecc5e082eedc",
 		72: "5a4958373bb801d36a26dc922316520f2f29499765c37103bd55ecc5e082eedc",
-		79: "3863ebff271df6b0317f83eaca60857682560457b847580864a88f61aba158e5",
+		73: "612ccc9f1ccb6c031dd8e988825ff6204d19463ca6c56f1a314dc561e8bf60fa",
+		74: "492a025387314bdf12e366b20c104c7d0d1e47ad93ce53a3c339f30af63f75a5",
+		75: "fe169184bfade9b44f6ba446f40febd61fcb8dfe3a9c03a13d52e78d430b21de",
 	}
 )
 

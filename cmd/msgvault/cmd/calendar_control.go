@@ -6,6 +6,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -39,7 +40,7 @@ func newCalendarControlCmd(run calendarRunner) *cobra.Command {
 		{"move", `Move an event to another calendar`, `  msgvault calendar move primary EVENT_ID team --account you@example.com`},
 		{"respond", `Set your RSVP for an event`, `  msgvault calendar respond primary EVENT_ID --account you@example.com --status accepted`},
 		{"freebusy", `Show busy time ranges for calendars`, `  msgvault calendar freebusy primary --account you@example.com --from 2026-10-10T09:00 --to 2026-10-10T18:00 --tz Europe/London --json`},
-		{"conflicts", `Find overlapping events in a time range`, `  msgvault calendar conflicts primary --account you@example.com --from 2026-10-10T00:00 --to 2026-10-17T00:00 --tz Europe/London --json`},
+		{"conflicts", `Find overlapping busy times between two or more calendars`, `  msgvault calendar conflicts primary --calendars team@example.com --account you@example.com --from 2026-10-10T00:00 --to 2026-10-17T00:00 --tz Europe/London --json`},
 	}
 	for _, help := range commands {
 		action := help.action
@@ -79,6 +80,9 @@ func newCalendarControlCmd(run calendarRunner) *cobra.Command {
 					return usageErr(cmd, errors.New("--send-updates is only valid for event changes"))
 				}
 				request.CalendarIDs = calendars
+				if action == "conflicts" && len(calendars) > 0 && !slices.Contains(calendars, args[0]) {
+					request.CalendarIDs = append([]string{args[0]}, calendars...)
+				}
 				request.TimeZone = tz
 			}
 			if cmd.Flags().Changed("summary") {
@@ -227,7 +231,11 @@ func newCalendarControlCmd(run calendarRunner) *cobra.Command {
 			command.Flags().StringVar(&response, "status", "", "self RSVP: accepted, declined, or tentative")
 		}
 		if calcontrol.IsRead(action) {
-			command.Flags().StringSliceVar(&calendars, "calendars", nil, "calendar IDs or aliases to include (default: positional calendar)")
+			calendarsHelp := "calendar IDs or aliases to include (default: positional calendar)"
+			if action == "conflicts" {
+				calendarsHelp = "calendar IDs or aliases to compare with the positional calendar (at least one other calendar is required)"
+			}
+			command.Flags().StringSliceVar(&calendars, "calendars", nil, calendarsHelp)
 		}
 		root.AddCommand(command)
 	}

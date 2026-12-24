@@ -314,6 +314,9 @@ notifications without preventing guest or invitation state from changing. Pass
 `--send-updates all` or `externalOnly` to send notifications. If an affected
 calendar's [delivery policy](../cli-reference.md#person-delivery-policies) is
 `off`, msgvault refuses the entire write for either notification mode.
+Set `off` separately on each calendar source after syncing it. The Gmail
+source's policy doesn't apply to calendars, and an unsynced calendar has
+no source policy yet.
 
 Guest changes, RSVPs, and edits, deletes, or moves of events with guests require
 `invite_calendars` as well as `write_calendars`. Moving an event also checks
@@ -326,8 +329,8 @@ without changing Google or your archive. Pass `--read-only` to reject every
 event write, including a dry run. For all-day events, use `--all-day` with
 date-only bounds; `--to` is exclusive. For timed events, pass RFC3339
 timestamps with an offset, or local `YYYY-MM-DDTHH:MM` with an IANA `--tz`.
-Timed recurrences use the target calendar's time zone when the event has no
-explicit zone. See the [CLI contract](../cli-reference.md#calendar) for field
+A repeating timed event uses `--tz` if you pass it, otherwise the event's
+existing time zone, otherwise the calendar's. See the [CLI contract](../cli-reference.md#calendar) for field
 and reminder flags.
 
 Recurring edits default to `--scope single`. Pass `--original-start` when
@@ -384,12 +387,14 @@ You can query availability without event-write consent:
 msgvault calendar freebusy team --account person@example.com \
   --from 2026-10-02T00:00:00Z --to 2026-10-03T00:00:00Z --json
 msgvault calendar conflicts team --account person@example.com \
-  --calendars team,other@example.com \
+  --calendars other@example.com \
   --from 2026-10-02T00:00:00Z --to 2026-10-03T00:00:00Z --json
 ```
 
-Conflicts are overlapping busy periods across the selected calendars. If a
-provider returns an error, msgvault reports it instead of treating an
+Conflicts are overlapping busy periods between the first calendar and those in
+`--calendars`, or between any two of them. Name at least two different
+calendars: Google merges overlapping events in one calendar into a single busy
+period, so msgvault refuses to check one calendar alone. If a provider returns an error, msgvault reports it instead of treating an
 unavailable calendar as free time.
 
 The [HTTP API](../api-server.md#calendar-control) and

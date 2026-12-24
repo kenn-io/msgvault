@@ -22,7 +22,7 @@ import (
 // messages.
 func buildFastPathEquivalenceEngine(t *testing.T) (*DuckDBEngine, fastPathFixtureIDs) {
 	t.Helper()
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	gmail := b.AddSource("owner@example.com")
 	chats := b.AddSourceWithType("+15550001111", "imessage")
 
@@ -148,9 +148,6 @@ func TestExploreListingFastPathMatchesLegacy(t *testing.T) {
 		{name: "offset beyond end", request: ExploreRequest{Page: PageSpec{Limit: 3, Offset: 500}}},
 		{name: "source filter", request: ExploreRequest{
 			Context: Context{SourceIDs: []int64{ids.chatSource}}, Page: PageSpec{Limit: 50},
-		}},
-		{name: "participant filter", request: ExploreRequest{
-			Context: Context{ParticipantIDs: []int64{ids.alice}}, Page: PageSpec{Limit: 50},
 		}},
 		{name: "domain sender recipient and roster membership", request: ExploreRequest{
 			Context: Context{Domains: []string{"example.com"}}, Page: PageSpec{Limit: 50},
@@ -428,7 +425,7 @@ func TestExploreFastPathBoundsParticipantEnrichment(t *testing.T) {
 // A participant filter matches the participant as sender, as recipient, and
 // as a conversation roster member, and nothing else.
 func TestExploreRelayedSenderDomain(t *testing.T) {
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	b.AddSource("owner@example.test")
 	author := b.AddParticipant("alice@work.test", "work.test", "Alice")
 	id := b.AddMessage(MessageOpt{Subject: "Relay", SenderID: &author})

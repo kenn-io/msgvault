@@ -56,6 +56,9 @@ func initializeConversationPolicySettings(ctx context.Context, st *store.Store, 
 		if _, err := st.ExpireConversationPolicy(ctx, now); err != nil {
 			return fmt.Errorf("expire conversation policy: %w", err)
 		}
+		if _, err := st.ReconfigureConversationPolicy(ctx, now); err != nil {
+			return fmt.Errorf("reconfigure conversation policy: %w", err)
+		}
 	}
 	if err := cleanupConversationPolicyRuntime(ctx, st); err != nil {
 		loggerFromContext(ctx).Warn("conversation policy derived cleanup pending", "error", err)
@@ -66,7 +69,11 @@ func initializeConversationPolicySettings(ctx context.Context, st *store.Store, 
 func refreshConversationPolicyRuntime(ctx context.Context, st *store.Store, settings conversationpolicy.Settings, now time.Time) error {
 	_, configureErr := st.ConfigureConversationPolicy(ctx, settings, now)
 	_, expireErr := st.ExpireConversationPolicy(ctx, now)
-	return errors.Join(configureErr, expireErr, cleanupConversationPolicyRuntime(ctx, st))
+	var reconfigureErr error
+	if expireErr == nil {
+		_, reconfigureErr = st.ReconfigureConversationPolicy(ctx, now)
+	}
+	return errors.Join(configureErr, expireErr, reconfigureErr, cleanupConversationPolicyRuntime(ctx, st))
 }
 
 func cleanupConversationPolicyRuntime(ctx context.Context, st *store.Store) error {
@@ -90,7 +97,11 @@ func refreshConversationPolicyFromSource(ctx context.Context, st *store.Store, s
 		stored, readErr := st.ConversationPolicySettingsContext(ctx)
 		if readErr != nil {
 			_, expiryErr := st.ExpireConversationPolicy(ctx, now)
-			return errors.Join(reloadErr, readErr, expiryErr, cleanupConversationPolicyRuntime(ctx, st))
+			var reconfigureErr error
+			if expiryErr == nil {
+				_, reconfigureErr = st.ReconfigureConversationPolicy(ctx, now)
+			}
+			return errors.Join(reloadErr, readErr, expiryErr, reconfigureErr, cleanupConversationPolicyRuntime(ctx, st))
 		}
 		if !conversationPolicyRefreshDue(ctx, st, stored, now) {
 			return errors.Join(reloadErr, cleanupConversationPolicyRuntime(ctx, st))

@@ -1025,3 +1025,20 @@ func TestModel_Update_SearchResults_AppendWithNilContextStats(t *testing.T) {
 	// (the code only updates MessageCount when contextStats != nil)
 	assert.Nil(t, m.contextStats, "expected contextStats to remain nil when not pre-existing")
 }
+
+func TestThreadViewHomeAndEndKeys(t *testing.T) {
+	assert := assert.New(t)
+	model := NewBuilder().WithLevel(levelThreadView).WithPageSize(10).Build()
+	model.threadMessages = makeMessages(30)
+	last := len(model.threadMessages) - 1
+
+	for _, end := range []tea.KeyPressMsg{{Code: tea.KeyEnd}, key('G')} {
+		model, _ = sendKey(t, model, end)
+		assert.Equal(last, model.threadCursor, end.String())
+		assert.Equal(len(model.threadMessages)-model.visibleRows(), model.threadScrollOffset, end.String())
+
+		model, _ = sendKey(t, model, keyHome())
+		assert.Zero(model.threadCursor)
+		assert.Zero(model.threadScrollOffset)
+	}
+}

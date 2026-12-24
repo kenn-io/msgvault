@@ -32,27 +32,31 @@ type archiveEvidenceCitation struct {
 //
 // Evidence rows are otherwise immutable. Erasing is the one exception: excerpt
 // and source_url become empty, and everything else stays, so the ledger still
-// explains why a value lost support. The next people sweep of the person
-// records the source-deleted status and retires values from the person sweep
-// change journal, as it does for any deleted message.
+// explains why a value lost support. Source removal and purge refresh affected facts; other delete paths are
+// reflected at the next resolution or people sweep.
 //
 // Running after the DELETE closes the race with a concurrent sweep commit; see
 // checkCitedMessageTx.
 func (s *Store) eraseDeletedMessageEvidence(ctx context.Context, q ConversationPolicyTx) error {
+	_, err := s.eraseAndFindDeletedMessageEvidence(ctx, q, 0)
+	return err
+}
+
+func (s *Store) eraseAndFindDeletedMessageEvidence(ctx context.Context, q ConversationPolicyTx, sourceID int64) ([]int64, error) {
 	citations, err := s.archiveEvidenceCitations(ctx, q)
 	if err != nil || len(citations) == 0 {
-		return err
+		return nil, err
 	}
 	messageIDs := make([]int64, 0, len(citations))
 	for id := range citations {
 		messageIDs = append(messageIDs, id)
 	}
 	slices.Sort(messageIDs)
-	var erase []int64
+	var erase, affected []int64
 	for chunk := range slices.Chunk(messageIDs, personFactEvidenceEraseChunk) {
 		live, err := s.liveCitedMessages(ctx, q, chunk)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		for _, messageID := range chunk {
 			for _, citation := range citations[messageID] {
@@ -60,6 +64,9 @@ func (s *Store) eraseDeletedMessageEvidence(ctx context.Context, q ConversationP
 				// row ID after it is deleted, so a later import can hold it.
 				if !slices.Contains(live[messageID], citation.cited) {
 					erase = append(erase, citation.evidenceID)
+					if sourceID == 0 || citation.cited.sourceID == sourceID {
+						affected = append(affected, citation.evidenceID)
+					}
 				}
 			}
 		}
@@ -67,22 +74,22 @@ func (s *Store) eraseDeletedMessageEvidence(ctx context.Context, q ConversationP
 	for chunk := range slices.Chunk(erase, personFactEvidenceEraseChunk) {
 		if _, err := q.ExecContext(ctx, s.dialect.Rebind(
 			`UPDATE person_fact_evidence SET excerpt = '', source_url = ''
-			 WHERE id IN (`+placeholders(len(chunk))+`)`), int64sToAny(chunk)...); err != nil {
-			return fmt.Errorf("erase person fact evidence text: %w", err)
+			 WHERE (excerpt <> '' OR source_url <> '') AND id IN (`+placeholders(len(chunk))+`)`), int64sToAny(chunk)...); err != nil {
+			return nil, fmt.Errorf("erase person fact evidence text: %w", err)
 		}
 	}
-	return nil
+	return affected, nil
 }
 
 // archiveEvidenceCitations maps cited message IDs to the archive evidence rows
-// that still quote them. The message is encoded in source_ref, so rows are
+// that cite them. The message is encoded in source_ref, so rows are
 // decoded here; a ref that does not decode names no message to check.
 func (s *Store) archiveEvidenceCitations(
 	ctx context.Context, q ConversationPolicyTx,
 ) (map[int64][]archiveEvidenceCitation, error) {
 	rows, err := q.QueryContext(ctx, `
 		SELECT id, source_ref FROM person_fact_evidence
-		WHERE source_class = 'archive' AND (excerpt <> '' OR source_url <> '')`)
+		WHERE source_class = 'archive'`)
 	if err != nil {
 		return nil, fmt.Errorf("list archive person fact evidence: %w", err)
 	}

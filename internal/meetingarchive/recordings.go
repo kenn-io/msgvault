@@ -157,8 +157,14 @@ func (r *contextReader) Read(p []byte) (int, error) {
 // ISO base media files. A missing moov or a short atom defers a partial M4A.
 func recordingMediaType(file *os.File, size int64) (string, error) {
 	mediaType, err := recordingSignature(bufio.NewReader(io.NewSectionReader(file, 0, size)), size)
-	if err != nil || mediaType == "audio/wav" {
-		return mediaType, err
+	if err != nil {
+		return "", err
+	}
+	if mediaType == "audio/wav" {
+		if !wavHasSamples(file, size) {
+			return "", ErrRecordingChanged
+		}
+		return mediaType, nil
 	}
 	moov, mdat := false, false
 	for pos, count := int64(0), 0; pos < size; count++ {
@@ -191,6 +197,26 @@ func recordingMediaType(file *os.File, size int64) (string, error) {
 		return "", ErrRecordingChanged
 	}
 	return "audio/mp4", nil
+}
+
+// wavHasSamples reports whether a WAV holds audio. Recorders create valid empty
+// WAVs for tracks that never opened; these must not replace archived audio.
+func wavHasSamples(file *os.File, size int64) bool {
+	for pos, count := int64(12), 0; pos <= size-8 && count < 10000; count++ {
+		var header [8]byte
+		if _, err := file.ReadAt(header[:], pos); err != nil {
+			return false
+		}
+		length := int64(binary.LittleEndian.Uint32(header[4:]))
+		if length > size-pos-8 {
+			return false
+		}
+		if string(header[:4]) == "data" {
+			return length > 0
+		}
+		pos += 8 + length + length%2
+	}
+	return false
 }
 
 // recordingSignature accepts an M4A major or compatible brand. Other BMFF

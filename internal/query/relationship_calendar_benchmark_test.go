@@ -8,7 +8,7 @@ import (
 )
 
 func BenchmarkRelationshipCalendarWarm(b *testing.B) {
-	fixture := NewTestDataBuilder(b)
+	fixture := NewTestDataBuilder(b).WithRelationshipIndex()
 	sourceID := fixture.AddSourceWithType("owner@example.test", "imessage")
 	ownerID := fixture.AddParticipant("owner@example.test", "example.test", "Owner")
 	personID := fixture.AddParticipant("person@example.test", "example.test", "Person")

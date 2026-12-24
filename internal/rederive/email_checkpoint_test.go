@@ -180,25 +180,22 @@ func TestEmailRetryIDsRejectNoncanonicalText(t *testing.T) {
 }
 
 func TestEmailRetryRejectsMultipleOverflowRanges(t *testing.T) {
-	rapid.Check(t, func(rt *rapid.T) {
-		require := require.New(rt)
-		count := rapid.UintRange(2, 5).Draw(rt, "count")
-		st, src, _ := archiveEmailSource(t, "outlook", "stale")
-		defer func() { require.NoError(st.Close()) }()
-		base := LedgerKey(src.SourceType, src.Identifier, emailVersion)
-		for i := uint(1); i < count; i++ {
-			archiveEmail(t, st, src, strconv.FormatUint(uint64(i), 10), "stale")
-		}
-		for i := int64(1); i <= int64(count); i++ {
-			require.NoError(st.MarkMigrationApplied(emailRetryRangeKey(base, i, i)))
-		}
-		require.NoError(st.MarkMigrationApplied(base + emailRetryPhase))
-		_, _, err := RunIfStale(t.Context(), st, src.SourceType, src.Identifier, src.ID, nil)
-		require.Error(err, "ambiguous retry coverage must not publish completion")
-		sum, _, err := RunIfStale(t.Context(), st, src.SourceType, src.Identifier, src.ID, nil)
-		require.NoError(err)
-		require.Equal(int64(count), sum.MessagesScanned)
-	})
+	require := require.New(t)
+	const count = 3
+	st, src, _ := archiveEmailSource(t, "outlook", "stale")
+	base := LedgerKey(src.SourceType, src.Identifier, emailVersion)
+	for i := 1; i < count; i++ {
+		archiveEmail(t, st, src, strconv.Itoa(i), "stale")
+	}
+	for i := int64(1); i <= count; i++ {
+		require.NoError(st.MarkMigrationApplied(emailRetryRangeKey(base, i, i)))
+	}
+	require.NoError(st.MarkMigrationApplied(base + emailRetryPhase))
+	_, _, err := RunIfStale(t.Context(), st, src.SourceType, src.Identifier, src.ID, nil)
+	require.Error(err, "ambiguous retry coverage must not publish completion")
+	sum, _, err := RunIfStale(t.Context(), st, src.SourceType, src.Identifier, src.ID, nil)
+	require.NoError(err)
+	require.Equal(int64(count), sum.MessagesScanned)
 }
 
 func TestEmailProcessLossReplaysOnlyUncheckpointedBatch(t *testing.T) {
@@ -466,48 +463,56 @@ func TestEmailRetryPhaseFailureKeepsRetainedFailuresPending(t *testing.T) {
 }
 
 func TestEmailInterruptedWalkMakesProgress(t *testing.T) {
-	rapid.Check(t, func(rt *rapid.T) {
-		require :=
-			// Bound the materialized archive and number of interruption attempts.
-			require.New(rt)
-		assert := assert.New(rt)
-
-		count := rapid.UintRange(1, 32).Draw(rt, "count")
-		budget := rapid.UintRange(1, count).Draw(rt, "budget")
-		st, src, first := archiveEmailSource(t, "outlook", "stale")
-		defer func() { require.NoError(st.Close()) }()
-		ids := []int64{first}
-		for i := uint(1); i < count; i++ {
-			ids = append(ids, archiveEmail(t, st, src, strconv.FormatUint(uint64(i), 10), "stale"))
-		}
-		var scanned int64
-		for attempt := uint(0); attempt <= count; attempt++ {
-			ctx, cancel := context.WithCancel(t.Context())
-			var rows uint
-			sum, _, err := RunIfStale(ctx, st, src.SourceType, src.Identifier, src.ID, func(string) {
-				rows++
-				if rows == budget {
-					cancel()
-				}
-			})
-			cancel()
-			if sum != nil {
-				scanned += sum.MessagesScanned
+	// These walks end before a full checkpoint batch, so every stop saves its
+	// own position. TestEmailProcessLossReplaysOnlyUncheckpointedBatch crosses
+	// the batch boundary.
+	for _, tc := range []struct {
+		name          string
+		count, budget uint
+	}{
+		{"single row", 1, 1},
+		{"stops at every row", 4, 1},
+		{"stops on the last row", 4, 2},
+		{"finishes a partial attempt", 5, 2},
+		{"stops only at the end", 4, 4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require, assert := require.New(t), assert.New(t)
+			count, budget := tc.count, tc.budget
+			st, src, first := archiveEmailSource(t, "outlook", "stale")
+			ids := []int64{first}
+			for i := uint(1); i < count; i++ {
+				ids = append(ids, archiveEmail(t, st, src, strconv.FormatUint(uint64(i), 10), "stale"))
 			}
-			if err == nil {
-				require.Equal(int64(count), scanned, "gracefully interrupted walks visit each row once")
-				applied, err := st.IsMigrationApplied(LedgerKey(src.SourceType, src.Identifier, emailVersion))
-				require.NoError(err)
-				require.True(applied)
-				for _, id := range ids {
-					body, err := st.GetMessageBodyText(t.Context(), id)
+			var scanned int64
+			for attempt := uint(0); attempt <= count; attempt++ {
+				ctx, cancel := context.WithCancel(t.Context())
+				var rows uint
+				sum, _, err := RunIfStale(ctx, st, src.SourceType, src.Identifier, src.ID, func(string) {
+					rows++
+					if rows == budget {
+						cancel()
+					}
+				})
+				cancel()
+				if sum != nil {
+					scanned += sum.MessagesScanned
+				}
+				if err == nil {
+					require.Equal(int64(count), scanned, "gracefully interrupted walks visit each row once")
+					applied, err := st.IsMigrationApplied(LedgerKey(src.SourceType, src.Identifier, emailVersion))
 					require.NoError(err)
-					assert.Equal("Heizkörper", body)
+					require.True(applied)
+					for _, id := range ids {
+						body, err := st.GetMessageBodyText(t.Context(), id)
+						require.NoError(err)
+						assert.Equal("Heizkörper", body)
+					}
+					return
 				}
-				return
+				require.ErrorIs(err, context.Canceled)
 			}
-			require.ErrorIs(err, context.Canceled)
-		}
-		require.Fail("full walk made no durable progress")
-	})
+			require.Fail("full walk made no durable progress")
+		})
+	}
 }

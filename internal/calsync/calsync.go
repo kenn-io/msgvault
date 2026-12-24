@@ -575,17 +575,8 @@ func (s *Syncer) ValidateWritableCalendars(ctx context.Context, calendarIDs []st
 			if err != nil && !errors.Is(err, store.ErrSourceNotFound) {
 				return fmt.Errorf("find calendar source by identifier: %w", err)
 			}
-			if err == nil && source.MergedIntoSourceID == 0 {
-				found := false
-				for _, src := range live {
-					if src.ID == source.ID {
-						found = true
-						break
-					}
-				}
-				if !found {
-					live = append(live, source)
-				}
+			if err == nil && source.MergedIntoSourceID == 0 && !slices.ContainsFunc(live, func(src *store.Source) bool { return src.ID == source.ID }) {
+				live = append(live, source)
 			}
 			if err := s.validateSourcesMaySend(ctx, live); err != nil {
 				return err

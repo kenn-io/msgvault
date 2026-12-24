@@ -17,20 +17,20 @@ type deliveryPolicyStore interface {
 	ClearDeliveryPolicyContext(ctx context.Context, write store.DeliveryPolicyWrite) (*store.DeliveryPolicyReceipt, error)
 }
 
-func (s *Server) registerDeliveryPolicyRoutes(api huma.API) {
+func registerDeliveryPolicyRoutes(api huma.API) {
 	read := rawAPIV1Operation("getDeliveryPolicy", http.MethodPost, "/people/delivery-policy/read", "Inspect a delivery policy")
-	read.Description = "Choose exactly one of person_uid (optionally with a saved email endpoint), source_id or an exact lowercase ASCII domain. Returns stored and effective policy, inheritance source, reason and revision. Person and address reads exclude domain and account rules. Pass that revision as expected_revision on a write."
+	read.Description = "Choose exactly one of person_uid (optionally with a saved email endpoint), source_id or an exact lowercase ASCII domain. Returns stored and effective policy, inheritance source, reason and revision. Person and address reads exclude account rules. Pass that revision as expected_revision on a write."
 	read.RequestBody = jsonRequestBodyFor[store.DeliveryPolicyQuery](api)
 	read.Responses = jsonResponsesFor[store.DeliveryPolicyState](api)
 	addErrorResponses(api, read.Responses, http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, read, s.handleDeliveryPolicyRead)
+	registerRawHumaRoute(api, read, withServer((*Server).handleDeliveryPolicyRead))
 
 	write := rawAPIV1Operation("writeDeliveryPolicy", http.MethodPost, "/people/delivery-policy/write", "Set or clear a delivery policy")
-	write.Description = "Owner only. Use the same single target as getDeliveryPolicy. Set draft_only or send_allowed, or clear an override with clear=true. Only source_id accepts off, which blocks all sending on that account. Requires expected_revision from getDeliveryPolicy and a reason. Person and address receipts exclude domain and account rules. Approving the person-wide default requires scope_acknowledgement person_all_routes."
+	write.Description = "Owner only. Use the same single target as getDeliveryPolicy. Set draft_only or send_allowed, or clear an override with clear=true. Only source_id accepts off, which blocks all sending on that account. Requires expected_revision from getDeliveryPolicy and a reason. Person and address receipts exclude account rules. Approving the person-wide default requires scope_acknowledgement person_all_routes."
 	write.RequestBody = jsonRequestBodyFor[store.DeliveryPolicyWrite](api)
 	write.Responses = jsonResponsesFor[store.DeliveryPolicyReceipt](api)
 	addErrorResponses(api, write.Responses, http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, write, s.handleDeliveryPolicyWrite)
+	registerRawHumaRoute(api, write, withServer((*Server).handleDeliveryPolicyWrite))
 }
 
 func decodeDeliveryPolicyRequest(w http.ResponseWriter, r *http.Request, target any) bool {
@@ -38,13 +38,7 @@ func decodeDeliveryPolicyRequest(w http.ResponseWriter, r *http.Request, target 
 	if !ok {
 		return false
 	}
-	count := 0
-	for _, key := range []string{"person_uid", sourceSyncSettingsIDParam, "domain"} {
-		if _, present := fields[key]; present {
-			count++
-		}
-	}
-	if count != 1 {
+	if !store.HasOneDeliveryTarget(fields) {
 		writeError(w, http.StatusBadRequest, "invalid_policy", "Choose exactly one delivery policy target")
 		return false
 	}

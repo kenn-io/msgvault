@@ -1000,7 +1000,7 @@ func TestMCPInternalErrorIsolationCoversEveryDependencyClass(t *testing.T) {
 			args:     map[string]any{"attachment_id": 1, "destination": exportDir},
 			httpOpts: HTTPOptions{AllowWrites: true},
 			opts: func(failure error) ServeOptions {
-				failureName := strings.Repeat("x", 300) + failure.Error()
+				failureName := "\x00" + failure.Error() // no file system allows NUL in a name
 				return ServeOptions{
 					Engine: &querytest.MockEngine{Attachments: map[int64]*query.AttachmentInfo{
 						1: {ID: 1, Filename: failureName, Size: 1, ContentHash: contentHash},

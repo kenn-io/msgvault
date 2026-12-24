@@ -3,9 +3,10 @@ package main
 import (
 	"encoding/base64"
 	"fmt"
+	"io"
+	"net"
 	"os"
 	"os/exec"
-	"time"
 )
 
 var (
@@ -13,14 +14,16 @@ var (
 	versionBase64 string
 	mode          string
 	markerBase64  string
+	address       string
 	secret        string
 )
 
 func main() {
 	marker, _ := base64.StdEncoding.DecodeString(markerBase64)
 	if len(os.Args) > 1 && os.Args[1] == "fixture-descendant" {
-		time.Sleep(time.Second)
-		_ = os.WriteFile(string(marker), []byte("late"), 0o600)
+		lifeline := connect()
+		_, _ = fmt.Println("connected")
+		waitForTestEnd(lifeline)
 		return
 	}
 	if len(os.Args) > 1 && os.Args[1] == "--version" {
@@ -30,11 +33,7 @@ func main() {
 	if mode == "app-server-descendant" {
 		command := exec.Command(os.Args[0], "fixture-descendant")
 		command.Stderr = os.Stderr
-		if err := command.Start(); err != nil {
-			os.Exit(1)
-		}
-		_ = os.WriteFile(string(marker)+".ready", []byte("ready"), 0o600)
-		time.Sleep(10 * time.Second)
+		_ = command.Run()
 		return
 	}
 	if len(marker) > 0 {
@@ -51,12 +50,31 @@ func runVersion(marker []byte) {
 		_ = os.WriteFile(string(marker), []byte("version"), 0o600)
 	case "hang":
 		fmt.Println(secret)
-		time.Sleep(time.Second)
-		_ = os.WriteFile(string(marker), []byte("late"), 0o600)
+		waitForTestEnd(connect())
 	case "descendant":
+		// The descendant inherits this process's stdout as its stderr, and
+		// reports on its own stdout once it is connected.
 		command := exec.Command(os.Args[0], "fixture-descendant")
-		command.Stdout = os.Stdout
-		_ = command.Start()
+		command.Stderr = os.Stdout
+		connected, err := command.StdoutPipe()
+		if err != nil || command.Start() != nil {
+			os.Exit(1)
+		}
+		_, _ = connected.Read(make([]byte, 1))
 	}
 	fmt.Println(version)
+}
+
+// connect opens the connection that shows the test this process is alive.
+func connect() net.Conn {
+	connection, err := net.Dial("tcp", address)
+	if err != nil {
+		os.Exit(1)
+	}
+	return connection
+}
+
+// waitForTestEnd blocks until the test closes its end of the connection.
+func waitForTestEnd(connection net.Conn) {
+	_, _ = io.Copy(io.Discard, connection)
 }

@@ -77,5 +77,5 @@ export function linkify(text: string): TextPart[] {
 
 /** iMessage marks each attachment's place in the text with U+FFFC; all text is otherwise shown as written. */
 export function bubbleText(raw: string, message: Pick<ArchiveMessageDetail, 'messageType' | 'attachments'>): string {
-  return message.messageType === 'imessage' && message.attachments.length > 0 ? raw.replace(/\ufffc/g, '') : raw;
+  return (message.messageType === 'imessage' || message.messageType === 'rcs') && message.attachments.length > 0 ? raw.replace(/\ufffc/g, '') : raw;
 }

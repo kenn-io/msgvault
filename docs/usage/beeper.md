@@ -164,8 +164,9 @@ failures, pass the same global options, such as `--local`.
   Beeper account's own container row stays empty unless a member is a native
   Beeper chat, and messages from accounts skipped by `accounts` or
   `exclude_accounts` are not archived through other member accounts. Duplicate
-  copies imported by earlier versions stay in the archive until a separate
-  repair cleans them up.
+  copies imported by earlier versions can be previewed and hidden with
+  [`source beeper sync repair-merged`](../cli-reference.md#source-beeper-sync-repair-merged).
+  Copies without sufficient matching evidence remain visible.
 
 ### Media downloads and retries
 

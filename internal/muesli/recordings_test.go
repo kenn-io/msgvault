@@ -74,6 +74,32 @@ func TestImportRecordingOptInLateArrivalAndReplacement(t *testing.T) {
 	assert.Equal(candidates, after, "deleting source audio preserves archived bytes")
 }
 
+func TestImportRecordingKeepsAudioWhenReplacementHasNoSamples(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	f := newImporterFixture(t)
+	path := filepath.Join(filepath.Dir(f.path), "meeting-recordings", "review.wav")
+	insertRow(t, f.muesli, "meetings", completedMeeting(map[string]any{"saved_recording_path": path}))
+	writeRecording(t, f.path, "review.wav", testutil.RecordingWAV())
+	opts := ImportOptions{Recordings: true, AttachmentsDir: t.TempDir()}
+	_, err := f.run(t, opts)
+	require.NoError(err)
+	before, err := f.st.ListBeeperMediaCandidates(t.Context(), 0, 10)
+	require.NoError(err)
+	require.Len(before, 1)
+	require.NoError(os.Remove(path))
+	_, err = f.run(t, opts)
+	require.NoError(err)
+
+	writeRecording(t, f.path, "review.wav", testutil.EmptyRecordingWAV())
+	summary, err := f.run(t, opts)
+	require.NoError(err)
+	assert.Equal(int64(0), summary.RecordingsStored)
+	after, err := f.st.ListBeeperMediaCandidates(t.Context(), 0, 10)
+	require.NoError(err)
+	assert.Equal(before, after)
+}
+
 func TestImportRecordingThroughDatabaseSymlink(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
@@ -468,6 +494,10 @@ func TestStageRecordingUploadValidatesAndSnapshotsBytes(t *testing.T) {
 	wrongHash.Hash = strings.Repeat("0", 64)
 	wrongMediaType := upload
 	wrongMediaType.MIMEType = "audio/mp4"
+	empty := testutil.EmptyRecordingWAV()
+	emptyDigest := sha256.Sum256(empty)
+	emptyUpload := upload
+	emptyUpload.Hash, emptyUpload.Size = hex.EncodeToString(emptyDigest[:]), int64(len(empty))
 	for _, tt := range []struct {
 		name    string
 		upload  RecordingUpload
@@ -479,6 +509,7 @@ func TestStageRecordingUploadValidatesAndSnapshotsBytes(t *testing.T) {
 		{name: "hash mismatch", upload: wrongHash, body: data, wantErr: ErrRecordingChanged},
 		{name: "short body", upload: upload, body: data[:len(data)-1], wantErr: ErrRecordingChanged},
 		{name: "wrong media type", upload: wrongMediaType, body: data, wantErr: ErrRemoteValidation},
+		{name: "empty WAV", upload: emptyUpload, body: empty, wantErr: ErrRecordingChanged},
 		{name: "over cap", upload: upload, body: data, maxSize: int64(len(data) - 1), wantErr: ErrRecordingTooLarge},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

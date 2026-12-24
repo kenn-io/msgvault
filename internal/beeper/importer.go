@@ -743,6 +743,14 @@ func orderTailsFirst(chats []chatVisit, state *SyncState) {
 	})
 }
 
+func (imp *Importer) markChatGone(ctx context.Context, sourceID int64, chatID string, cs *ChatState) error {
+	if err := imp.store.MarkSourceConversationMessagingRouteGoneContext(ctx, sourceID, chatID); err != nil {
+		return fmt.Errorf("mark missing Beeper chat %q: %w", chatID, err)
+	}
+	cs.Gone = true
+	return nil
+}
+
 // enumerateChats lists the chats this run must visit: every chat active in
 // the discovery overlap or reconciliation window (all chats on first/full
 // runs), plus any chat whose backfill is unfinished even without new activity.
@@ -753,17 +761,27 @@ func (imp *Importer) enumerateChats(ctx context.Context, syncID, sourceID int64,
 	if !tailScan {
 		params.LastActivityAfter = activityCutoff
 	}
+	retired, err := imp.store.RetiredSourceConversationIDs(ctx, sourceID)
+	if err != nil {
+		return nil, fmt.Errorf("read retired Beeper chats: %w", err)
+	}
 	var chats []chatVisit
 	probeTimedOut := false
 	seen := map[string]bool{}
 	requestCtx, cancel := opts.requestContext(ctx)
 	defer cancel()
-	err := imp.client.AllChats(requestCtx, params, func(ch Chat) error {
+	err = imp.client.AllChats(requestCtx, params, func(ch Chat) error {
 		if opts.stopRequested() {
 			sum.Stopped = true
 			return errBeeperEnumerationStopped
 		}
 		seen[ch.ID] = true
+		// Media backfill can observe a 404 independently of the checkpoint.
+		if retired[ch.ID] {
+			if err := imp.store.ClearSourceConversationMessagingRouteGoneContext(ctx, sourceID, ch.ID); err != nil {
+				return fmt.Errorf("clear retirement for relisted Beeper chat %q: %w", ch.ID, err)
+			}
+		}
 		if cs := state.Chats[ch.ID]; cs != nil {
 			cs.Gone = false
 		}
@@ -813,6 +831,9 @@ func (imp *Importer) enumerateChats(ctx context.Context, syncID, sourceID int64,
 		// A resumed scan must not spend its budget re-probing chats whose
 		// disappearance is already confirmed or checked in this tail scan.
 		if cs.Done && cs.Gone {
+			if err := imp.markChatGone(ctx, sourceID, chatID, cs); err != nil {
+				return nil, err
+			}
 			continue
 		}
 		if cs.Done && state.TailScanStarted != "" && cs.TailProbed == state.TailScanStarted {
@@ -861,11 +882,10 @@ func (imp *Importer) enumerateChats(ctx context.Context, syncID, sourceID int64,
 			// The chat no longer exists in Beeper (left/deleted); there is
 			// nothing more to fetch. Mark it complete so it stops pinning the
 			// discovery watermark; the archived messages are kept.
-			if err := imp.store.InvalidateSourceConversationMessagingRouteEvidenceContext(ctx, sourceID, chatID); err != nil {
-				return nil, fmt.Errorf("invalidate route evidence for missing Beeper chat %q: %w", chatID, err)
+			if err := imp.markChatGone(ctx, sourceID, chatID, cs); err != nil {
+				return nil, err
 			}
 			cs.Done = true
-			cs.Gone = true
 			cs.OldestUncertain = false
 			cs.UnverifiedBackfillCursor = ""
 			imp.recordItem(syncID, chatID, "fetch", store.SyncRunItemStatusSkipped, "beeper_chat_gone", gerr)

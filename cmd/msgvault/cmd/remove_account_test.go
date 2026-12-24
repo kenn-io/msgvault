@@ -26,6 +26,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/daemon"
 	"go.kenn.io/msgvault/internal/attachmentstore"
+	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/circleback"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/discord"
@@ -36,8 +37,10 @@ import (
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/slack"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/packcatalog"
 	"go.kenn.io/msgvault/internal/telegramsync"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/cachetest"
 )
 
 func TestRevokeMatrixCredentialsPreservesCredentialsUntilLogoutSucceeds(t *testing.T) {
@@ -699,7 +702,7 @@ func TestRemoveAccountCmd_DeletesUniquePackedMappings(t *testing.T) {
 	defer func() { require.NoError(removed.Close()) }()
 	_, err = removed.GetSourceByIdentifier(t.Context(), "alice@example.com")
 	require.ErrorIs(err, store.ErrSourceNotFound)
-	bs, err := attachmentstore.New(store.NewPackCatalog(removed), attachmentsDir)
+	bs, err := attachmentstore.New(packcatalog.New(removed), attachmentsDir)
 	require.NoError(err)
 	defer func() { require.NoError(bs.Close()) }()
 	_, _, err = bs.Open(t.Context(), hash)
@@ -1011,12 +1014,12 @@ func TestRemoveAccountCmd_LiveSQLWhileRemovalPausedAfterCascade(t *testing.T) {
 	t.Cleanup(func() { cfg = savedCfg })
 	cfg = &config.Config{HomeDir: tmpDir, Data: config.DataConfig{DataDir: tmpDir}}
 	testCtx := testInvocationContext(t.Context(), cfg, invocationOptions{})
-	_, err = buildCache(t.Context(), dbPath, cfg.AnalyticsDir(), true)
+	_, err = cachebuild.Build(t.Context(), dbPath, cfg.AnalyticsDir(), true)
 	require.NoError(err)
-	engine, err := query.NewDuckDBEngine(t.Context(), cfg.AnalyticsDir(), "", s.DB(), query.DuckDBOptions{DisableSQLiteScanner: true, LiveSQLWhenCacheUnavailable: true})
+	engine, err := query.NewDuckDBEngine(t.Context(), cfg.AnalyticsDir(), "", s.DB(), query.DuckDBOptions{LiveSQLWhenCacheUnavailable: true})
 	require.NoError(err)
 	t.Cleanup(func() { require.NoError(engine.Close()) })
-	strict, err := query.NewDuckDBEngine(t.Context(), cfg.AnalyticsDir(), "", s.DB(), query.DuckDBOptions{DisableSQLiteScanner: true})
+	strict, err := query.NewDuckDBEngine(t.Context(), cfg.AnalyticsDir(), "", s.DB())
 	require.NoError(err)
 	t.Cleanup(func() { require.NoError(strict.Close()) })
 	cascadePaused := make(chan struct{})
@@ -1089,16 +1092,16 @@ func TestRemoveAccountCmd_FailedCacheRebuildInvalidatesSyncState(t *testing.T) {
 	testCtx := testInvocationContext(t.Context(), cfg, invocationOptions{})
 	_ = testCtx
 
-	_, err := buildCache(t.Context(), dbPath, cfg.AnalyticsDir(), true)
+	_, err := cachebuild.Build(t.Context(), dbPath, cfg.AnalyticsDir(), true)
 	require.NoError(err, "initial cache build")
 	stateFile := filepath.Join(cfg.AnalyticsDir(), "_last_sync.json")
 	_, err = os.Stat(stateFile)
 	require.NoError(err, "sync state exists after initial build")
 
-	buildCacheWriteStateFile = func(string, []byte, os.FileMode) error {
+	cachebuild.BuildCacheWriteStateFile = func(string, []byte, os.FileMode) error {
 		return errors.New("simulated rebuild failure")
 	}
-	defer func() { buildCacheWriteStateFile = writeCacheStateFile }()
+	defer func() { cachebuild.BuildCacheWriteStateFile = cachebuild.WriteCacheStateFile }()
 
 	err = executeRemoveAccount(t, testCtx)
 	require.Error(err, "mandatory cache rebuild failure must reach the command")
@@ -1109,7 +1112,7 @@ func TestRemoveAccountCmd_FailedCacheRebuildInvalidatesSyncState(t *testing.T) {
 	_, err = os.Stat(stateFile)
 	assert.True(os.IsNotExist(err),
 		"a failed rebuild must not leave the pre-removal sync state behind")
-	staleness := cacheNeedsBuild(dbPath, cfg.AnalyticsDir())
+	staleness := cachebuild.NeedsBuild(dbPath, cfg.AnalyticsDir())
 	assert.True(staleness.NeedsBuild && staleness.FullRebuild,
 		"the pre-removal cache must never look fresh after a failed rebuild")
 	readiness, inspectErr := query.InspectCacheReadiness(cfg.AnalyticsDir())
@@ -1154,7 +1157,7 @@ func TestRemoveAccountCmd_CascadeFailureRestoresCache(t *testing.T) {
 	tokenPath := oauth.TokenFilePath(cfg.TokensDir(), "test@example.com")
 	require.NoError(os.MkdirAll(filepath.Dir(tokenPath), 0o755))
 	require.NoError(os.WriteFile(tokenPath, []byte("token"), 0o600))
-	_, err = buildCache(t.Context(), dbPath, cfg.AnalyticsDir(), true)
+	_, err = cachebuild.Build(t.Context(), dbPath, cfg.AnalyticsDir(), true)
 	require.NoError(err, "initial cache build")
 
 	err = executeRemoveAccount(t, testCtx)
@@ -1164,7 +1167,7 @@ func TestRemoveAccountCmd_CascadeFailureRestoresCache(t *testing.T) {
 	readiness, inspectErr := query.InspectCacheReadiness(cfg.AnalyticsDir())
 	require.NoError(inspectErr)
 	assert.Equal(query.CacheReady, readiness, "failed removal must restore the unchanged cache")
-	assert.Equal(1, countCachedMessages(t, cfg.AnalyticsDir(), 0))
+	assert.Equal(1, cachetest.CountCachedMessages(t, cfg.AnalyticsDir(), 0))
 
 	s, err = store.Open(dbPath)
 	require.NoError(err)
@@ -1201,13 +1204,13 @@ func TestRemoveAccountCmd_CascadeFailureJoinsRecoveryFailure(t *testing.T) {
 	cfg = &config.Config{HomeDir: tmpDir, Data: config.DataConfig{DataDir: tmpDir}}
 	testCtx := testInvocationContext(t.Context(), cfg, invocationOptions{})
 	_ = testCtx
-	_, err = buildCache(t.Context(), dbPath, cfg.AnalyticsDir(), true)
+	_, err = cachebuild.Build(t.Context(), dbPath, cfg.AnalyticsDir(), true)
 	require.NoError(err, "initial cache build")
 
-	buildCacheWriteStateFile = func(string, []byte, os.FileMode) error {
+	cachebuild.BuildCacheWriteStateFile = func(string, []byte, os.FileMode) error {
 		return errors.New("simulated recovery failure")
 	}
-	t.Cleanup(func() { buildCacheWriteStateFile = writeCacheStateFile })
+	t.Cleanup(func() { cachebuild.BuildCacheWriteStateFile = cachebuild.WriteCacheStateFile })
 
 	err = executeRemoveAccount(t, testCtx)
 	require.Error(err)
@@ -1234,7 +1237,7 @@ func TestRemoveAccountCmd_LockFailureLeavesSourceUntouched(t *testing.T) {
 	cfg = &config.Config{HomeDir: tmpDir, Data: config.DataConfig{DataDir: tmpDir}}
 	testCtx := testInvocationContext(t.Context(), cfg, invocationOptions{})
 	_ = testCtx
-	_, err := buildCache(t.Context(), dbPath, cfg.AnalyticsDir(), true)
+	_, err := cachebuild.Build(t.Context(), dbPath, cfg.AnalyticsDir(), true)
 	require.NoError(err, "initial cache build")
 
 	statePath := query.CacheStatePath(cfg.AnalyticsDir())
@@ -1278,7 +1281,7 @@ func TestRemoveAccountCmd_LastAccountLeavesReadableEmptyCache(t *testing.T) {
 	testCtx := testInvocationContext(t.Context(), cfg, invocationOptions{})
 	_ = testCtx
 
-	_, err := buildCache(t.Context(), dbPath, cfg.AnalyticsDir(), true)
+	_, err := cachebuild.Build(t.Context(), dbPath, cfg.AnalyticsDir(), true)
 	require.NoError(err, "initial cache build")
 
 	root := newTestRootCmd()
@@ -1287,7 +1290,7 @@ func TestRemoveAccountCmd_LastAccountLeavesReadableEmptyCache(t *testing.T) {
 	root.SetArgs([]string{"remove-account", "test@example.com", "--yes"})
 	require.NoError(root.Execute(), "remove last account")
 
-	require.Equal(0, countCachedMessages(t, cfg.AnalyticsDir(), 0),
+	require.Equal(0, cachetest.CountCachedMessages(t, cfg.AnalyticsDir(), 0),
 		"the messages glob must stay readable and empty after removing the last account")
 }
 

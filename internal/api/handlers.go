@@ -34,6 +34,7 @@ import (
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/senderauth"
 	"go.kenn.io/msgvault/internal/senderclass"
+	"go.kenn.io/msgvault/internal/sourceops"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/syncalert"
 	"go.kenn.io/msgvault/internal/vector"
@@ -154,6 +155,9 @@ type SourceStatus struct {
 	// failing, which takes several failures in a row.
 	ConsecutiveFailures int     `json:"consecutive_failures,omitzero"`
 	FailingSince        *string `json:"failing_since,omitempty"`
+	// NeedsSignIn reports a Gmail source whose latest sync failed because its
+	// Google sign-in expired, was revoked, or is missing.
+	NeedsSignIn bool `json:"needs_sign_in,omitzero"`
 	// Unresolved summarizes the messages a source's syncs or imports
 	// left out until a later run brings them in.
 	Unresolved *UnresolvedSummary `json:"unresolved,omitempty"`
@@ -382,8 +386,17 @@ type BodySearchContext struct {
 	ContextSnippetsTruncated bool `json:"context_snippets_truncated,omitzero"`
 }
 
+// MessageRecipients keeps display names separate from addresses.
+type MessageRecipients struct {
+	To  []query.Address `json:"to,omitempty"`
+	Cc  []query.Address `json:"cc,omitempty"`
+	Bcc []query.Address `json:"bcc,omitempty"`
+}
+
 // MessageSummary represents a message in list responses.
 type MessageSummary struct {
+	Recipients *MessageRecipients `json:"recipients,omitempty" doc:"Recipient names and addresses from query engine responses for GET /messages/filter, /messages/{id}, /search/domains, /search/fast, and /search/deep."`
+
 	ID                int64    `json:"id"`
 	SourceID          int64    `json:"source_id,omitzero"`
 	SourceMessageID   string   `json:"source_message_id,omitempty"`
@@ -418,6 +431,7 @@ type MessageDetail struct {
 	FromParticipantID int64                     `json:"from_participant_id,omitzero" doc:"Sender participant ID, populated for conversation windows."`
 	ToParticipants    []ConversationParticipant `json:"to_participants,omitempty" doc:"Recipient participants, populated for conversation windows."`
 
+	ReplyToMessageID  *int64                    `json:"reply_to_message_id,omitempty"`
 	RelatedMessageID  *int64                    `json:"related_message_id,omitempty"`
 	ConversationTitle string                    `json:"conversation_title,omitempty" doc:"Conversation title, when available."`
 	TabTitle          string                    `json:"tab_title" doc:"Title suitable for a browser tab; empty when unavailable."`
@@ -697,6 +711,7 @@ func messageDetailFromQuery(qMsg *query.MessageDetail) MessageDetail {
 	return MessageDetail{
 		ImportedRecords:   qMsg.ImportedRecords,
 		LinkedMessageIDs:  qMsg.LinkedMessageIDs,
+		ReplyToMessageID:  qMsg.ReplyToMessageID,
 		RelatedMessageID:  qMsg.RelatedMessageID,
 		ConversationTitle: qMsg.ConversationTitle,
 		TabTitle:          messageTabTitle(qMsg.ConversationType, qMsg.MessageType, messageVerificationContent(qMsg.Subject, qMsg.Snippet, qMsg.ConversationTitle, qMsg.BodyText, qMsg.BodyHTML, len(qMsg.Attachments), func(i int) string { return qMsg.Attachments[i].Filename })),
@@ -710,10 +725,11 @@ func messageDetailFromQuery(qMsg *query.MessageDetail) MessageDetail {
 		From:              from,
 		FromEmail:         fromEmail,
 		FromName:          fromName,
+		Recipients:        &MessageRecipients{To: qMsg.To, Cc: qMsg.Cc, Bcc: qMsg.Bcc},
 		To:                toAddrs,
 		Cc:                ccAddrs,
 		Bcc:               bccAddrs,
-		SentAt:            qMsg.SentAt.UTC().Format(time.RFC3339),
+		SentAt:            qMsg.SentAt.UTC().Format(time.RFC3339Nano),
 		DeletedAt:         formatDeletedAt(qMsg.DeletedAt),
 		Snippet:           qMsg.Snippet,
 		Labels:            labels,
@@ -753,7 +769,7 @@ func toMessageSummary(m APIMessage) MessageSummary {
 		To:                to,
 		Cc:                m.Cc,
 		Bcc:               m.Bcc,
-		SentAt:            m.SentAt.UTC().Format(time.RFC3339),
+		SentAt:            m.SentAt.UTC().Format(time.RFC3339Nano),
 		DeletedAt:         formatDeletedAt(m.DeletedAt),
 		Snippet:           m.Snippet,
 		Labels:            labels,
@@ -962,6 +978,7 @@ func (s *Server) handleGetMessage(w http.ResponseWriter, r *http.Request) {
 	detail := MessageDetail{
 		ImportedRecords:   msg.ImportedRecords,
 		LinkedMessageIDs:  msg.LinkedMessageIDs,
+		ReplyToMessageID:  msg.ReplyToMessageID,
 		RelatedMessageID:  msg.RelatedMessageID,
 		MessageSummary:    toMessageSummary(*msg),
 		ConversationTitle: msg.ConversationTitle,
@@ -1064,6 +1081,17 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			s.rejectBadParam(w, err)
 			return
+		}
+		if id := structuredFilter.SourceID; id != nil {
+			st, apiErr := s.cliStore()
+			if apiErr != nil {
+				writeAPIHTTPError(w, apiErr)
+				return
+			}
+			if _, err := sourceops.ResolveExactOneContext(r.Context(), st, sourceops.Selector{SourceID: *id, SourceIDSet: true}); err != nil {
+				writeAPIHTTPError(w, s.cliScopeError(err))
+				return
+			}
 		}
 		page, _, err := queryInt(r, "page")
 		if err != nil {
@@ -2376,6 +2404,7 @@ func (s *Server) sourceStatus(ctx context.Context, statusStore SourceStatusStore
 		return SourceStatus{}, fmt.Errorf("get latest sync: %w", err)
 	}
 	status.LatestSync = syncRunStatus(latest)
+	status.NeedsSignIn = s.gmailNeedsSignIn(source, latest)
 	if err := s.hydrateSyncRunStatus(ctx, statusStore, status.LatestSync); err != nil {
 		return SourceStatus{}, err
 	}
@@ -2886,6 +2915,9 @@ type QueryRequest struct {
 var ErrSQLQueryEngineUnavailable = errors.New("SQL query requires DuckDB engine (analytics cache may not be built)")
 var ErrCacheBuildUnavailable = errors.New("analytics cache build unavailable")
 
+// AnalyticsInitializingMessage identifies a temporary startup failure.
+const AnalyticsInitializingMessage = "Analytics engine is initializing"
+
 // handleQuery executes a raw SQL query against DuckDB views.
 // POST /api/v1/query.
 func (s *Server) handleQuery(w http.ResponseWriter, r *http.Request) {
@@ -2939,7 +2971,7 @@ func (s *Server) handleSQLQuery(w http.ResponseWriter, r *http.Request, archiveO
 	// engine, but do not start a duplicate build while it is unavailable.
 	if s.analyticsCacheInitializingForContext(r.Context()) {
 		if _, usable := s.queryEngineForContext(r.Context()).(query.SQLQuerier); !usable {
-			writeError(w, http.StatusServiceUnavailable, "engine_unavailable", "Analytics engine is initializing")
+			writeError(w, http.StatusServiceUnavailable, "engine_unavailable", AnalyticsInitializingMessage)
 			return
 		}
 	}
@@ -2964,9 +2996,11 @@ func (s *Server) handleSQLQuery(w http.ResponseWriter, r *http.Request, archiveO
 			return
 		}
 		if errors.Is(err, ErrSQLQueryEngineUnavailable) {
-			writeError(w, http.StatusServiceUnavailable,
-				"engine_unavailable",
-				ErrSQLQueryEngineUnavailable.Error())
+			message := ErrSQLQueryEngineUnavailable.Error()
+			if s.analyticsModeForContext(r.Context()) == AnalyticsModePostgres {
+				message = "SQL queries require a SQLite archive; this archive uses PostgreSQL"
+			}
+			writeError(w, http.StatusServiceUnavailable, "engine_unavailable", message)
 			return
 		}
 		if s.writeIfContextError(w, err) {
@@ -3015,7 +3049,7 @@ func (s *Server) writeIfAnalyticsInitializing(ctx context.Context, w http.Respon
 	if !s.analyticsInitializingForContext(ctx) {
 		return false
 	}
-	writeError(w, http.StatusServiceUnavailable, "engine_unavailable", "Analytics engine is initializing")
+	writeError(w, http.StatusServiceUnavailable, "engine_unavailable", AnalyticsInitializingMessage)
 	return true
 }
 
@@ -3325,11 +3359,11 @@ func parseAggregateOptions(r *http.Request) (query.AggregateOptions, error) {
 	} else if ok {
 		opts.SourceIDs = normalizeSourceIDs(sourceIDs)
 	}
-	if r.URL.Query().Get("attachments_only") == "true" {
-		opts.WithAttachmentsOnly = true
+	if opts.WithAttachmentsOnly, _, err = queryBool(r, "attachments_only"); err != nil {
+		return opts, err
 	}
-	if r.URL.Query().Get("hide_deleted") == "true" {
-		opts.HideDeletedFromSource = true
+	if opts.HideDeletedFromSource, _, err = queryBool(r, "hide_deleted"); err != nil {
+		return opts, err
 	}
 	if v := r.URL.Query().Get("search_query"); v != "" {
 		if parsed := search.ParseOR(v); parsed.HasOR() && parsed.Err() != nil {
@@ -3417,11 +3451,11 @@ func parseMessageFilter(r *http.Request) (query.MessageFilter, error) {
 	} else if ok {
 		filter.SourceIDs = normalizeSourceIDs(ids)
 	}
-	if r.URL.Query().Get("attachments_only") == "true" {
-		filter.WithAttachmentsOnly = true
+	if filter.WithAttachmentsOnly, _, err = queryBool(r, "attachments_only"); err != nil {
+		return filter, err
 	}
-	if r.URL.Query().Get("hide_deleted") == "true" {
-		filter.HideDeletedFromSource = true
+	if filter.HideDeletedFromSource, _, err = queryBool(r, "hide_deleted"); err != nil {
+		return filter, err
 	}
 
 	if after, ok, err := queryDate(r, "after"); err != nil {
@@ -3712,10 +3746,11 @@ func toMessageSummaryFromQuery(m query.MessageSummary) MessageSummary {
 		FromEmail:         m.FromEmail,
 		FromName:          m.FromName,
 		FromPhone:         m.FromPhone,
+		Recipients:        &MessageRecipients{To: m.To, Cc: m.Cc, Bcc: m.Bcc},
 		To:                formatQueryAddresses(m.To),
 		Cc:                formatQueryAddresses(m.Cc),
 		Bcc:               formatQueryAddresses(m.Bcc),
-		SentAt:            m.SentAt.UTC().Format(time.RFC3339),
+		SentAt:            m.SentAt.UTC().Format(time.RFC3339Nano),
 		DeletedAt:         formatDeletedAt(m.DeletedAt),
 		Snippet:           m.Snippet,
 		Labels:            labels,
@@ -4729,18 +4764,8 @@ func (s *Server) handleTotalStats(w http.ResponseWriter, r *http.Request) {
 	} else if ok {
 		opts.SourceIDs = normalizeSourceIDs(ids)
 	}
-	if enabled, ok, err := queryBool(r, "attachments_only"); err != nil {
-		s.rejectBadParam(w, err)
-		return
-	} else if ok {
-		opts.WithAttachmentsOnly = enabled
-	}
-	if enabled, ok, err := queryBool(r, "hide_deleted"); err != nil {
-		s.rejectBadParam(w, err)
-		return
-	} else if ok {
-		opts.HideDeletedFromSource = enabled
-	}
+	opts.WithAttachmentsOnly = filter.WithAttachmentsOnly
+	opts.HideDeletedFromSource = filter.HideDeletedFromSource
 	if v := r.URL.Query().Get("search_query"); v != "" {
 		q := search.ParseOR(v)
 		if err := q.Err(); err != nil {

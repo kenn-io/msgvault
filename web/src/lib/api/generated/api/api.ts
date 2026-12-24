@@ -228,6 +228,7 @@ import type {
   GetTextStatsParams,
   GetTotalStatsParams,
   GmailIDsResponse,
+  GmailReconnectRequest,
   HealthResponse,
   HexRemoteRequest,
   HexRemoteResult,
@@ -314,6 +315,7 @@ import type {
   MCPEventsUnsubscribeRequest,
   MCPEventsUnsubscribeResult,
   MailFilesResponse,
+  MailSignInCallbackRequest,
   MailSignInEvent,
   MailSignInRequest,
   MailSignInStatus,
@@ -2559,6 +2561,40 @@ export const startMailSignIn = (
   );
 };
 /**
+ * @summary Return Google's code to a waiting sign-in
+ */
+export const completeMailSignIn = (
+  mailSignInCallbackRequest: MailSignInCallbackRequest,
+  options?: SecondParameter<typeof orvalFetch<StatusMessageResponse>>,
+) => {
+  return orvalFetch<StatusMessageResponse>(
+    {
+      url: `/api/v1/mail-sign-in/callback`,
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      data: mailSignInCallbackRequest,
+    },
+    options,
+  );
+};
+/**
+ * @summary Sign in again to a Gmail source
+ */
+export const reconnectGmailSource = (
+  gmailReconnectRequest: GmailReconnectRequest,
+  options?: SecondParameter<typeof orvalStream<MailSignInEvent>>,
+) => {
+  return orvalStream<MailSignInEvent>(
+    {
+      url: `/api/v1/mail-sign-in/reconnect`,
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      data: gmailReconnectRequest,
+    },
+    options,
+  );
+};
+/**
  * @summary Subscribe to native MCP Events
  */
 export const mcpEventsSubscribe = (
@@ -3273,7 +3309,7 @@ export const createStandalonePerson = (
   );
 };
 /**
- * Choose exactly one of person_uid (optionally with a saved email endpoint), source_id or an exact lowercase ASCII domain. Returns stored and effective policy, inheritance source, reason and revision. Person and address reads exclude domain and account rules. Pass that revision as expected_revision on a write.
+ * Choose exactly one of person_uid (optionally with a saved email endpoint), source_id or an exact lowercase ASCII domain. Returns stored and effective policy, inheritance source, reason and revision. Person and address reads exclude account rules. Pass that revision as expected_revision on a write.
  * @summary Inspect a delivery policy
  */
 export const getDeliveryPolicy = (
@@ -3291,7 +3327,7 @@ export const getDeliveryPolicy = (
   );
 };
 /**
- * Owner only. Use the same single target as getDeliveryPolicy. Set draft_only or send_allowed, or clear an override with clear=true. Only source_id accepts off, which blocks all sending on that account. Requires expected_revision from getDeliveryPolicy and a reason. Person and address receipts exclude domain and account rules. Approving the person-wide default requires scope_acknowledgement person_all_routes.
+ * Owner only. Use the same single target as getDeliveryPolicy. Set draft_only or send_allowed, or clear an override with clear=true. Only source_id accepts off, which blocks all sending on that account. Requires expected_revision from getDeliveryPolicy and a reason. Person and address receipts exclude account rules. Approving the person-wide default requires scope_acknowledgement person_all_routes.
  * @summary Set or clear a delivery policy
  */
 export const writeDeliveryPolicy = (

@@ -143,6 +143,13 @@ func (s *Store) MergeSourcesContext(ctx context.Context, req MergeSourcesRequest
 		if from.MergedIntoSourceID != 0 || into.MergedIntoSourceID != 0 {
 			return ErrSourceRetired
 		}
+		policy, err := deliveryScopePolicyTx(ctx, tx, DeliveryPolicyQuery{SourceID: from.ID})
+		if err != nil {
+			return err
+		}
+		if policy == DeliveryOff {
+			return invalidSourceMerge("sending is off on the source being merged; change its delivery policy first")
+		}
 		// Active provider receipts and local chat drafts remain bound to their
 		// source. Discarded provider receipts are retained as audit evidence and
 		// do not block retirement unless an operation is still unresolved.

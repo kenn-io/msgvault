@@ -18,14 +18,14 @@ concurrency:
 
 jobs:
   windows-shell:
-    runs-on: windows-2025
+    runs-on: windows-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: step-security/setup-bun@v2.1.3
         with:
           bun-version-file: web/package.json
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.71.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.72.0
       - name: Install frontend dependencies
         working-directory: web
         shell: bash

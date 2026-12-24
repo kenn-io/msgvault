@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 
 	"go.kenn.io/msgvault/internal/textimport"
 	"go.kenn.io/msgvault/internal/textutil"
@@ -228,6 +229,7 @@ func parseMessageDiv(div *html.Node) (msg textMessage, rawTimestamp string) {
 		case n.Data == "q":
 			// Message body
 			msg.Body = extractQBody(n)
+			msg.idBody = messageIDBody(n)
 			return true // don't recurse further
 
 		case n.Data == "a" && hasClass(n, "video"):
@@ -254,20 +256,42 @@ func parseMessageDiv(div *html.Node) (msg textMessage, rawTimestamp string) {
 	return msg, rawTimestamp
 }
 
-// extractQBody extracts text content from a <q> element, converting <br> to newlines.
+// extractQBody extracts text content from a <q> element, converting <br> to
+// newlines, including those nested in inline elements.
 func extractQBody(q *html.Node) string {
+	var b strings.Builder
+	walkNodes(q, func(n *html.Node) bool {
+		switch {
+		case n.Type == html.TextNode:
+			b.WriteString(n.Data)
+		case n.Type == html.ElementNode && n.Data == "br":
+			b.WriteString("\n")
+		}
+		return false
+	})
+	// Drop trailing whitespace only when it holds the trailing <br> of GV HTML.
+	body := b.String()
+	trimmed := strings.TrimRightFunc(body, unicode.IsSpace)
+	if strings.Contains(body[len(trimmed):], "\n") {
+		return trimmed
+	}
+	return body
+}
+
+// messageIDBody is the body text hashed into message IDs. It trims inline
+// elements and drops their line breaks; changing its output would duplicate
+// already-imported messages on re-import.
+func messageIDBody(q *html.Node) string {
 	var b strings.Builder
 	for c := q.FirstChild; c != nil; c = c.NextSibling {
 		switch {
 		case c.Type == html.TextNode:
 			b.WriteString(c.Data)
 		case c.Type == html.ElementNode && c.Data == "br":
-			// Trailing <br> in GV HTML — only add newline if there's more content after
 			if c.NextSibling != nil && (c.NextSibling.Type != html.TextNode || strings.TrimSpace(c.NextSibling.Data) != "") {
 				b.WriteString("\n")
 			}
 		case c.Type == html.ElementNode:
-			// Recurse for inline elements like <a>
 			b.WriteString(textContent(c))
 		}
 	}

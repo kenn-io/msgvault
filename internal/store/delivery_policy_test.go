@@ -535,12 +535,12 @@ func TestDeliveryPolicyExactDomains(t *testing.T) {
 		q := store.DeliveryPolicyQuery{PersonUID: p.VCardUID, Endpoint: tc.email}
 		state, err := st.GetDeliveryPolicyContext(t.Context(), q)
 		require.NoError(t, err, tc.email)
-		assert.Empty(t, state.Domain)
-		assert.Equal(t, "system_default", state.InheritanceSource)
+		assert.Equal(t, tc.domain, state.Domain)
 		states, err := st.WithDeliveryAdmissionContext(ctx, source.ID, []store.DeliveryPolicyQuery{q}, func(context.Context) error { return nil })
 		assert.Equal(t, tc.domain != "", err == nil, tc.email)
 		require.Len(t, states, 1)
-		assert.Equal(t, tc.domain, states[0].Domain)
+		assert.Equal(t, state.InheritanceSource, states[0].InheritanceSource)
+		assert.Equal(t, state.EffectivePolicy, states[0].EffectivePolicy)
 		assert.Equal(t, tc.domain != "", states[0].EffectivePolicy == store.DeliverySendAllowed, tc.email)
 	}
 	for _, host := range []string{"https://example.test", "a@example.test", "example.test:443", "*.example.test", "127.0.0.1", "localhost", "Example.test", "bücher.test", "example.test."} {
@@ -796,18 +796,22 @@ func TestDeliveryPolicyScopeRevisions(t *testing.T) {
 		assert.Equal(t, int64(4), again.After.Revision)
 	}
 
-	// Person and address write receipts exclude both broader grants.
+	// Only saved addresses inherit the domain grant. Neither target has an account.
 	p, _ := addDeliveryTestPerson(t, st, "Peer", "peer@example.test")
 	for _, endpoint := range []string{"", "peer@example.test"} {
 		q := store.DeliveryPolicyQuery{PersonUID: p.VCardUID, Endpoint: endpoint}
 		restricted := setDeliveryRule(t, st, q, store.DeliveryDraftOnly)
-		assert.Equal(t, "system_default", restricted.Before.InheritanceSource)
+		wantSource, wantPolicy := "system_default", store.DeliveryDraftOnly
+		if endpoint != "" {
+			wantSource, wantPolicy = "domain", store.DeliverySendAllowed
+		}
+		assert.Equal(t, wantSource, restricted.Before.InheritanceSource)
 		cleared, err := st.ClearDeliveryPolicyContext(ctx, store.DeliveryPolicyWrite{
 			PersonUID: p.VCardUID, Endpoint: endpoint, ExpectedRevision: restricted.After.Revision, Actor: "owner", Reason: "restore",
 		})
 		require.NoError(t, err)
-		assert.Equal(t, "system_default", cleared.After.InheritanceSource)
-		assert.Equal(t, store.DeliveryDraftOnly, cleared.After.EffectivePolicy)
+		assert.Equal(t, wantSource, cleared.After.InheritanceSource)
+		assert.Equal(t, wantPolicy, cleared.After.EffectivePolicy)
 	}
 }
 
@@ -862,8 +866,12 @@ func TestDeliveryPolicySourceMerge(t *testing.T) {
 	into, err := st.GetOrCreateSourceContext(ctx, "beeper", "live-example")
 	require.NoError(t, err)
 	q := store.DeliveryPolicyQuery{SourceID: from.ID}
+	req := store.MergeSourcesRequest{FromSourceID: from.ID, IntoSourceID: into.ID}
+	setDeliveryRule(t, st, q, store.DeliveryOff)
+	_, err = st.MergeSourcesContext(ctx, req)
+	require.ErrorContains(t, err, "sending is off")
 	setDeliveryRule(t, st, q, store.DeliverySendAllowed)
-	_, err = st.MergeSourcesContext(ctx, store.MergeSourcesRequest{FromSourceID: from.ID, IntoSourceID: into.ID})
+	_, err = st.MergeSourcesContext(ctx, req)
 	require.NoError(t, err)
 	state, err := st.GetDeliveryPolicyContext(ctx, q)
 	require.NoError(t, err)

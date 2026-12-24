@@ -588,8 +588,26 @@ func (s *Store) deliveryHoldersTx(ctx context.Context, tx *loggedTx, query strin
 	return byMailbox, rows.Err()
 }
 
+// HasOneDeliveryTarget counts explicit selectors before decoding drops zero values.
+func HasOneDeliveryTarget[T any](fields map[string]T) bool {
+	count := 0
+	for _, key := range []string{"person_uid", "source_id", "domain"} {
+		if _, present := fields[key]; present {
+			count++
+		}
+	}
+	return count == 1
+}
+
+// Validate checks the selector before asking the owner to confirm a write.
+func (w DeliveryPolicyWrite) Validate() error { return w.target().Validate() }
+
+func (w DeliveryPolicyWrite) target() DeliveryPolicyQuery {
+	return DeliveryPolicyQuery{PersonUID: w.PersonUID, Endpoint: w.Endpoint, SourceID: w.SourceID, Domain: w.Domain}
+}
+
 func (s *Store) writeDeliveryPolicy(ctx context.Context, w DeliveryPolicyWrite, reset bool) (*DeliveryPolicyReceipt, error) {
-	q, err := resolveDeliveryQuery(DeliveryPolicyQuery{PersonUID: w.PersonUID, Endpoint: w.Endpoint, SourceID: w.SourceID, Domain: w.Domain})
+	q, err := resolveDeliveryQuery(w.target())
 	if err != nil {
 		return nil, err
 	}
