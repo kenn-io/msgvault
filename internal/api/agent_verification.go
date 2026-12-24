@@ -198,7 +198,75 @@ func withholdRows[T any](s *Server, w http.ResponseWriter, r *http.Request, rows
 	return withheld, ok
 }
 
+// foreignContactReader finds contact details that a source scope does not cover.
+type foreignContactReader interface {
+	ForeignContactValuesContext(ctx context.Context, messageIDs []int64) (map[int64]store.ForeignContactValues, error)
+}
+
+// foreignContacts returns the names and phone numbers to leave out of each
+// message, because only accounts outside the caller's sources provide them.
+func (s *Server) foreignContacts(ctx context.Context, ids ...int64) (map[int64]store.ForeignContactValues, error) {
+	if !sourcescope.Restricted(ctx) {
+		return map[int64]store.ForeignContactValues{}, nil
+	}
+	reader, ok := s.store.(foreignContactReader)
+	if !ok {
+		return nil, errVerificationUnavailable
+	}
+	values, err := reader.ForeignContactValuesContext(ctx, ids)
+	if err != nil {
+		s.logger.Error("check contact details against source scope", "error", err)
+		return nil, errVerificationUnavailable
+	}
+	return values, nil
+}
+
+func cleanContactAddresses(addresses []query.Address, foreign store.ForeignContactValues) {
+	for i := range addresses {
+		addresses[i].Name, addresses[i].Email = foreign.Clean(addresses[i].Name, addresses[i].Email)
+	}
+}
+
+func cleanContactLabels(labels []string, foreign store.ForeignContactValues) {
+	for i := range labels {
+		labels[i] = foreign.CleanLabel(labels[i])
+	}
+}
+
+// cleanSender applies foreign to the separate fields of a sender.
+func cleanSender(name, email, phone *string, foreign store.ForeignContactValues) {
+	address := *email
+	if address == "" {
+		address = *phone
+	}
+	*name, _ = foreign.Clean(*name, address)
+	_, *email = foreign.Clean("", *email)
+	_, *phone = foreign.Clean("", *phone)
+}
+
+// maskForeignContacts applies foreignContacts to each row.
+func maskForeignContacts[T any](s *Server, w http.ResponseWriter, r *http.Request, rows []T, id func(*T) int64, mask func(*T, store.ForeignContactValues)) bool {
+	ids := make([]int64, len(rows))
+	for i := range rows {
+		ids[i] = id(&rows[i])
+	}
+	foreign, err := s.foreignContacts(r.Context(), ids...)
+	if err != nil {
+		writeAPIHTTPError(w, newAPIHTTPError(http.StatusServiceUnavailable, "source_scope_unavailable", "Contact details could not be checked against the granted sources"))
+		return false
+	}
+	for i := range rows {
+		if values, ok := foreign[id(&rows[i])]; ok {
+			mask(&rows[i], values)
+		}
+	}
+	return true
+}
+
 func (s *Server) maskMessageSummaries(w http.ResponseWriter, r *http.Request, rows []MessageSummary, contexts []BodySearchContext) bool {
+	if !maskForeignContacts(s, w, r, rows, func(row *MessageSummary) int64 { return row.ID }, removeForeignFromSummary) {
+		return false
+	}
 	withheld, ok := withholdRows(s, w, r, rows, func(row *MessageSummary) int64 { return row.ID }, func(row *MessageSummary) {
 		row.Subject, row.Snippet = verification.Masked, verification.Masked
 	})
@@ -212,7 +280,46 @@ func (s *Server) maskMessageSummaries(w http.ResponseWriter, r *http.Request, ro
 	return ok
 }
 
+func maskForeignStoreMessages(s *Server, w http.ResponseWriter, r *http.Request, messages []store.APIMessage) bool {
+	return maskForeignContacts(s, w, r, messages, func(message *store.APIMessage) int64 { return message.ID }, func(message *store.APIMessage, foreign store.ForeignContactValues) {
+		removeForeignFromStoreMessage(&message, foreign)
+	})
+}
+
+func removeForeignFromStoreMessage(row **store.APIMessage, foreign store.ForeignContactValues) {
+	msg := *row
+	msg.From = foreign.CleanLabel(msg.From)
+	cleanSender(&msg.FromName, &msg.FromEmail, &msg.FromPhone, foreign)
+	for _, labels := range [][]string{msg.To, msg.Cc, msg.Bcc} {
+		cleanContactLabels(labels, foreign)
+	}
+	for i := range msg.ToParticipants {
+		msg.ToParticipants[i].Display = foreign.CleanLabel(msg.ToParticipants[i].Display)
+	}
+}
+
+func removeForeignFromSummary(row *MessageSummary, foreign store.ForeignContactValues) {
+	row.From = foreign.CleanLabel(row.From)
+	cleanSender(&row.FromName, &row.FromEmail, &row.FromPhone, foreign)
+	for _, labels := range [][]string{row.To, row.Cc, row.Bcc} {
+		cleanContactLabels(labels, foreign)
+	}
+	if row.Recipients != nil {
+		for _, addresses := range [][]query.Address{row.Recipients.To, row.Recipients.Cc, row.Recipients.Bcc} {
+			cleanContactAddresses(addresses, foreign)
+		}
+	}
+}
+
 func (s *Server) maskQuerySummaries(w http.ResponseWriter, r *http.Request, rows []query.MessageSummary) bool {
+	if !maskForeignContacts(s, w, r, rows, func(row *query.MessageSummary) int64 { return row.ID }, func(row *query.MessageSummary, foreign store.ForeignContactValues) {
+		cleanSender(&row.FromName, &row.FromEmail, &row.FromPhone, foreign)
+		for _, addresses := range [][]query.Address{row.To, row.Cc, row.Bcc} {
+			cleanContactAddresses(addresses, foreign)
+		}
+	}) {
+		return false
+	}
 	_, ok := withholdRows(s, w, r, rows, func(row *query.MessageSummary) int64 { return row.ID }, func(row *query.MessageSummary) {
 		row.Subject, row.Snippet, row.MatchSnippet, row.ConversationTitle = verification.Masked, verification.Masked, verification.Masked, verification.Masked
 		for j := range row.AttachmentNames {
@@ -228,11 +335,25 @@ func (s *Server) maskQuerySummaries(w http.ResponseWriter, r *http.Request, rows
 }
 
 func (s *Server) maskThread(w http.ResponseWriter, r *http.Request, rows []query.ThreadMessage) bool {
+	if !maskForeignContacts(s, w, r, rows, func(row *query.ThreadMessage) int64 { return row.ID }, func(row *query.ThreadMessage, foreign store.ForeignContactValues) {
+		for _, addresses := range [][]query.Address{row.From, row.To, row.Cc} {
+			cleanContactAddresses(addresses, foreign)
+		}
+	}) {
+		return false
+	}
 	_, ok := withholdRows(s, w, r, rows, func(row *query.ThreadMessage) int64 { return row.ID }, func(row *query.ThreadMessage) { row.Subject = verification.Masked })
 	return ok
 }
 
-func (s *Server) maskMessageDetail(r *http.Request, msg *query.MessageDetail) {
+func (s *Server) maskMessageDetail(w http.ResponseWriter, r *http.Request, msg *query.MessageDetail) bool {
+	if !maskForeignContacts(s, w, r, []*query.MessageDetail{msg}, func(msg **query.MessageDetail) int64 { return (*msg).ID }, func(msg **query.MessageDetail, foreign store.ForeignContactValues) {
+		for _, addresses := range [][]query.Address{(*msg).From, (*msg).To, (*msg).Cc, (*msg).Bcc} {
+			cleanContactAddresses(addresses, foreign)
+		}
+	}) {
+		return false
+	}
 	if s.withholdsVerification(r) {
 		content := messageVerificationContent(msg.Subject, msg.Snippet, msg.ConversationTitle, msg.BodyText, msg.BodyHTML, len(msg.Attachments), func(i int) string { return msg.Attachments[i].Filename })
 		if verification.Is(content) || mailrecords.WithholdsImported(content, msg.ImportedRecords) {
@@ -245,9 +366,13 @@ func (s *Server) maskMessageDetail(r *http.Request, msg *query.MessageDetail) {
 		}
 	}
 	msg.ConversationTitle = sourcescope.ConversationTitle(r.Context(), msg.SourceID, msg.ConversationTitle)
+	return true
 }
 
-func (s *Server) maskStoreMessage(r *http.Request, msg *store.APIMessage) {
+func (s *Server) maskStoreMessage(w http.ResponseWriter, r *http.Request, msg *store.APIMessage) bool {
+	if !maskForeignContacts(s, w, r, []*store.APIMessage{msg}, func(msg **store.APIMessage) int64 { return (*msg).ID }, removeForeignFromStoreMessage) {
+		return false
+	}
 	if s.withholdsVerification(r) {
 		content := messageVerificationContent(msg.Subject, msg.Snippet, msg.ConversationTitle, msg.BodyText, msg.BodyHTML, len(msg.Attachments), func(i int) string { return msg.Attachments[i].Filename })
 		if verification.Is(content) || mailrecords.WithholdsImported(content, msg.ImportedRecords) {
@@ -260,6 +385,7 @@ func (s *Server) maskStoreMessage(r *http.Request, msg *store.APIMessage) {
 		}
 	}
 	msg.ConversationTitle = sourcescope.ConversationTitle(r.Context(), msg.SourceID, msg.ConversationTitle)
+	return true
 }
 
 func (s *Server) attachmentWithheld(w http.ResponseWriter, r *http.Request, candidates []query.AttachmentInfo) (withheld, ok bool) {
