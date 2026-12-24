@@ -538,7 +538,8 @@ var (
 		78: "0622501cbf1a84f880d285007bf344ff9f5e19df41fd00eb78ef0d6240fe3e46",
 		79: "17e14896086a4194e0fd63a59b1a07716ad85e85625adf49ecfd3279ca765c0d",
 		80: "fe54d83857d4d42acdc696ca09ef84d7b34bda38ae178490847d34aa17de4fc2",
-		81: "ec2d13dc3d4dca4327b6990662d914e7c1dbd18f1dcde38b8f0d77333d2dae65",
+		81: "efb375fa4374aa3a11c4c156a8993c4a09c412ca961d7402cd4f1b6cb1e9f41e",
+		82: "1842162f6f624a536d2239cde1942202aef4d01a63e44e9efa9e5f6a7a831a29",
 	}
 	schemaContractPostgresDigests = []string{
 		1:  "7c554ff06468af9bf30950e6e4f2954b52f84d7dd0e6708f4fdd932fda007ed3",
@@ -616,7 +617,8 @@ var (
 		78: "a973af1a716c35c4a8ab0396981d8b51e345ae73c3250d6287784e217d2e217b",
 		79: "a973af1a716c35c4a8ab0396981d8b51e345ae73c3250d6287784e217d2e217b",
 		80: "539743614049cee4d8d7d3bdf599ce24948f98df62c84c5f2c5251b5113a22aa",
-		81: "c892340bca10a89cda712edc0ef660311b9304b1de15cbb88d5077e7c16199cd",
+		81: "3ff3c357042837bbc274e811fd13a2fd3d9b69e201f2d98561961a9526ae5203",
+		82: "8c0573bea91dd2c96d9d5ecae698f9fa84704ebca5f6ca013cadbc98e72c33b8",
 	}
 )
 
@@ -1160,7 +1162,7 @@ func TestSQLiteCurrentVersionFTSCapabilityReconciliation(t *testing.T) {
 
 		var metaVersion string
 		require.NoError(reopened.DB().QueryRowContext(ctx, `SELECT value FROM archive_metadata WHERE key='metadata_fts_version'`).Scan(&metaVersion))
-		assert.Equal("2", metaVersion)
+		assert.Equal("3", metaVersion)
 	})
 
 	t.Run("PrepareSchemaForDaemonContext keeps fallback until finish backfills messages_fts", func(t *testing.T) {
@@ -1218,7 +1220,7 @@ func TestSQLiteCurrentVersionFTSCapabilityReconciliation(t *testing.T) {
 
 		var metaVersion string
 		require.NoError(reopened.DB().QueryRowContext(ctx, `SELECT value FROM archive_metadata WHERE key='metadata_fts_version'`).Scan(&metaVersion))
-		assert.Equal("2", metaVersion)
+		assert.Equal("3", metaVersion)
 
 		// Steady-state restart once reconciled returns no deferred work.
 		finishAgain, err := reopened.PrepareSchemaForDaemonContext(ctx)

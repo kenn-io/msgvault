@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/jackc/pgx/v5/pgconn"
 	_ "github.com/jackc/pgx/v5/stdlib" // Register pgx driver for database/sql
@@ -42,6 +43,32 @@ func (d *PostgreSQLDialect) Rebind(query string) string {
 
 func (d *PostgreSQLDialect) UnicodeLowerExpression(expr string) string {
 	return "LOWER(" + expr + ")"
+}
+
+// Translate only accented Latin letters. Normalizing the whole string
+// would also split voiced kana and Hangul syllables into searchable parts.
+var pgAccentTranslation = sync.OnceValue(func() string {
+	var from, to strings.Builder
+	for _, span := range unicode.Latin.R16 {
+		for r := rune(span.Lo); r <= rune(span.Hi); r += rune(span.Stride) {
+			if unicode.ToLower(r) != r {
+				continue
+			}
+			if folded := textutil.FoldAccents(string(r)); folded != string(r) {
+				from.WriteRune(r)
+				to.WriteString(folded)
+			}
+		}
+	}
+	return "'" + from.String() + "', '" + to.String() + "'"
+})
+
+func (d *PostgreSQLDialect) FoldExpression(expr string) string {
+	folded := "regexp_replace(translate(LOWER(" + expr + "), " + pgAccentTranslation() + "), '([a-zß-ɏ])[\u0300-\u036f]+', '\\1', 'g')"
+	if expr == "?" || strings.HasPrefix(expr, "$") {
+		return folded
+	}
+	return "CASE WHEN octet_length(" + expr + ") = char_length(" + expr + ") THEN LOWER(" + expr + ") ELSE " + folded + " END"
 }
 
 func (d *PostgreSQLDialect) BlobPrefixSQL(column string) string {
