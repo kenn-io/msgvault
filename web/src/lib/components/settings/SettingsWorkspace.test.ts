@@ -1105,7 +1105,7 @@ it('requests a built-in visual build without consent and warns if the provider b
   expect(button.getAttribute('aria-describedby')).toBeNull();
   await fireEvent.click(button);
   await waitFor(() => expect(body).toEqual({ consent: false }));
-  await screen.findByText('This build now sends attachments, and with Voyage part of the message text, to your search provider. To confirm, start it again.');
+  await screen.findByText('Your search provider changed. Start again to confirm the upload.');
   await screen.findByText('Sends attachments to your search provider. With Voyage, also sends part of the message text.');
 });
 
