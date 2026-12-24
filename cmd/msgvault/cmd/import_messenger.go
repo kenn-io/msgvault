@@ -50,7 +50,7 @@ Examples:
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if !isDaemonCLISubprocess() {
-			return runDaemonCLICommandHTTPFromCobra(cmd, args)
+			return runDaemonCLICommandHTTPFromCobraWithLocalFiles(cmd, args)
 		}
 		return runImportMessenger(cmd, args[0])
 	},

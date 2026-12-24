@@ -909,3 +909,39 @@ ORDER BY ` + order + ` LIMIT ? OFFSET ?`
 func quoteIdentitySQLPath(value string) string {
 	return strings.ReplaceAll(value, "'", "''")
 }
+
+// SharedProfileRows checks peers against the full list before search or paging.
+// An alias can represent a row even when it isn't the canonical participant.
+func (e *DuckDBEngine) SharedProfileRows(ctx context.Context, peers map[int64][]int64, ranked bool) (map[int64]bool, error) {
+	release, err := e.acquireQuerySlot(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	candidates, args := e.identityPeopleCandidatesSQL("")
+	if ranked {
+		candidates = "SELECT p.canonical_id, p.member_ids " + e.relationshipPeopleFromSQL("SEMI JOIN", e.relationshipDailySQL())
+	}
+	data, err := json.Marshal(peers)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := e.db.QueryContext(ctx, `WITH candidates AS (`+candidates+`),
+		members AS (SELECT canonical_id, unnest(member_ids::BIGINT[]) AS participant_id FROM candidates),
+		peers AS (SELECT key::BIGINT AS root, unnest(value::BIGINT[]) AS participant_id FROM json_each(?))
+		SELECT root FROM peers JOIN members USING (participant_id)
+		WHERE canonical_id <> root GROUP BY root`, append(args, string(data))...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	shared := make(map[int64]bool)
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		shared[id] = true
+	}
+	return shared, rows.Err()
+}

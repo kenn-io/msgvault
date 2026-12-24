@@ -5,7 +5,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -638,7 +637,7 @@ func TestConversationPolicyLexicalWorksWhileCacheRebuilds(t *testing.T) {
 	c, s := cachetest.PolicyFixture(t)
 	_, err := Build(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
 	requirements.NoError(err)
-	e, err := query.NewDuckDBEngine(t.Context(), c.AnalyticsDir(), "", s.DB(), query.DuckDBOptions{DisableSQLiteScanner: true, PolicyStore: s})
+	e, err := query.NewDuckDBEngine(t.Context(), c.AnalyticsDir(), "", s.DB(), query.DuckDBOptions{PolicyStore: s})
 	requirements.NoError(err)
 	t.Cleanup(func() { require.NoError(t, e.Close()) })
 	called := false
@@ -774,16 +773,14 @@ func TestBuildCachePolicyExplicitDeletionRetainsCold(t *testing.T) {
 	assertions.Equal(int64(2), explicit[0].MessageID)
 }
 
-func TestDuckDBPolicyScannerRetainsExplicitColdScope(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("DuckDB sqlite_scanner is unavailable in Windows CI")
-	}
+func TestDuckDBSearchRetainsExplicitColdScope(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
 
-	c, s := cachetest.PolicyFixture(t)
-	// A nil direct SQLite connection forces Search through the real scanner.
-	e, err := query.NewDuckDBEngine(t.Context(), "", c.DatabaseDSN(), nil)
+	_, s := cachetest.PolicyFixture(t)
+	_, err := s.RebuildFTS(nil)
+	requirements.NoError(err)
+	e, err := query.NewDuckDBEngine(t.Context(), "", "", s.DB())
 	requirements.NoError(err)
 	t.Cleanup(func() { require.NoError(t, e.Close()) })
 	rows, err := e.Search(t.Context(), search.Parse("needle"), 10, 0)
