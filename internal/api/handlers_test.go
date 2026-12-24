@@ -658,7 +658,33 @@ func TestHandleCLICollectionMutations(t *testing.T) {
 	require.NoError(err, "GetCollectionByName after remove")
 	assert.Equal([]int64{bob.ID}, coll.SourceIDs, "sources after remove")
 
-	deleteHTTPReq := httptest.NewRequestWithContext(t.Context(), http.MethodDelete, "/api/v1/cli/collections/Team", nil)
+	rename := func(body string, status int) {
+		t.Helper()
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPatch, "/api/v1/cli/collections", strings.NewReader(body))
+		resp := httptest.NewRecorder()
+		srv.Router().ServeHTTP(resp, req)
+		require.Equal(status, resp.Code, "%s: %s", body, resp.Body.String())
+		if status == http.StatusOK {
+			assert.JSONEq(`{"name":"Archive"}`, resp.Body.String())
+		}
+	}
+	rename(`{"name":"Team","new_name":"Archive","dry_run":true}`, http.StatusUnprocessableEntity)
+	unchanged, err := st.GetCollectionByName("Team")
+	require.NoError(err)
+	assert.Equal(coll, unchanged)
+
+	rename(`{"name":"Team","new_name":" Archive "}`, http.StatusOK)
+	renamed, err := st.GetCollectionByName("Archive")
+	require.NoError(err)
+	assert.Equal(coll.ID, renamed.ID)
+	assert.Equal(coll.SourceIDs, renamed.SourceIDs)
+
+	_, err = st.CreateCollection("Work", "", []int64{alice.ID})
+	require.NoError(err)
+	rename(`{"name":"Archive","new_name":"Work"}`, http.StatusBadRequest)
+	rename(`{"name":"Team","new_name":"Team"}`, http.StatusNotFound)
+
+	deleteHTTPReq := httptest.NewRequestWithContext(t.Context(), http.MethodDelete, "/api/v1/cli/collections/Archive", nil)
 	deleteResp := httptest.NewRecorder()
 
 	srv.Router().ServeHTTP(deleteResp, deleteHTTPReq)
@@ -668,9 +694,9 @@ func TestHandleCLICollectionMutations(t *testing.T) {
 		Name string `json:"name"`
 	}
 	require.NoError(json.NewDecoder(deleteResp.Body).Decode(&deleteOut), "decode delete response")
-	assert.Equal("Team", deleteOut.Name, "delete name")
+	assert.Equal("Archive", deleteOut.Name, "delete name")
 
-	_, err = st.GetCollectionByName("Team")
+	_, err = st.GetCollectionByName("Archive")
 	require.ErrorIs(err, store.ErrCollectionNotFound, "collection deleted")
 }
 
@@ -731,7 +757,7 @@ func TestOpenAPIExportsServerRouteTable(t *testing.T) {
 		"/api/v1/cli/message/original":           {"get"},
 		"/api/v1/cli/message/thread":             {"get"},
 		"/api/v1/cli/attachment":                 {"get"},
-		"/api/v1/cli/collections":                {"get", "post"},
+		"/api/v1/cli/collections":                {"get", "post", "patch"},
 		"/api/v1/cli/collections/{name}":         {"delete"},
 		"/api/v1/cli/collections/{name}/sources": {"patch", "delete"},
 		"/api/v1/cli/collection":                 {"get"},

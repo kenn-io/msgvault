@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-22"
+last_edited: "2026-12-24"
 title: CLI Reference
 description: Complete command reference for all msgvault commands.
 ---
@@ -5679,12 +5679,20 @@ daemon even when a remote is configured.
 
 ```bash
 msgvault collection create <name> --accounts <account1,account2,...>
-msgvault collection list
-msgvault collection show <name>
+msgvault collection list [--json]
+msgvault collection show <name> [--json]
+msgvault collection rename <name> <new-name>
 msgvault collection add <name> --accounts <account1,account2,...>
 msgvault collection remove <name> --accounts <account1,account2,...>
 msgvault collection delete <name>
 ```
+
+Renaming keeps the collection's ID, description, members, and creation time.
+Choose an unused name. You can't rename the automatic `All` collection or use
+`All` as the new name. Update scripts that refer to the old name.
+
+With `--json`, `list` returns an array and `show` returns a single object.
+Both include source IDs, member details, and message counts.
 
 Deleting a collection leaves its sources and messages intact.
 
@@ -7228,7 +7236,8 @@ Review the staged batch with `msgvault show-deletion <batch-id>`, then run
 
 ## list-deletions
 
-List pending and recent deletion batches.
+List pending and recent deletion batches. A batch with failed messages shows as
+`partly failed` or `failed`, with the number deleted and failed.
 
 ```bash
 msgvault list-deletions
@@ -7248,8 +7257,8 @@ msgvault show-deletion <batch-id>
 
 ## cancel-deletion
 
-Cancel pending or in-progress deletion batches. Run it without a batch ID to
-list available batches.
+Cancel pending, in-progress, or failed deletion batches. Messages already deleted
+at the source stay deleted. Run it without a batch ID to list available batches.
 
 ```bash
 msgvault cancel-deletion [batch-id]
@@ -7258,7 +7267,7 @@ msgvault cancel-deletion --all
 
 | Flag | Description |
 |---|---|
-| `--all` | Cancel all pending and in-progress batches |
+| `--all` | Cancel all pending, in-progress, and failed batches |
 
 ---
 
@@ -7274,6 +7283,12 @@ on the provider; see [deletion behavior](usage/deletion.md).
 ```bash
 msgvault delete-staged [batch-id] [flags]
 ```
+
+Without a batch ID, the command runs pending and in-progress batches. If there
+are none, it retries batches with failed messages. Pass a batch ID to retry that
+batch at any time. A retry covers only the failed messages and must use the same
+mode, so add `--permanent` if the first run used it. The command exits non-zero
+and prints the retry command if any message could not be deleted.
 
 | Flag | Description |
 |---|---|

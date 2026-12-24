@@ -365,10 +365,11 @@ func TestLoggedRows_IterationErrorSurfacedOnClose(t *testing.T) {
 	}
 	_ = rows.Close()
 
-	rec := findLogLineByMsg(t, buf, "sql error")
-	require.NotNil(rec, "expected sql error line for cancelled scan; buf=%s", buf.String())
-	errStr, _ := rec["error"].(string)
-	assert.NotEmpty(t, errStr, "error attr missing or empty: %v", rec)
+	records := decodeAll(t, buf)
+	require.Len(records, 1)
+	assert.Equal(t, "DEBUG", records[0]["level"])
+	assert.Equal(t, "sql benign error", records[0]["msg"])
+	assert.Equal(t, context.Canceled.Error(), records[0]["error"])
 }
 
 // TestLogStmt_SlowQueryIncludesArgsShape verifies that a slow
@@ -554,4 +555,26 @@ func decodeAll(t *testing.T, buf *bytes.Buffer) []map[string]any {
 		out = append(out, rec)
 	}
 	return out
+}
+
+func TestCanceledStatementLogsAtDebug(t *testing.T) {
+	buf := captureSlog(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err := openLoggedMem(t).ExecContext(ctx, "DELETE FROM t")
+	require.ErrorIs(t, err, context.Canceled)
+	records := decodeAll(t, buf)
+	require.Len(t, records, 1)
+	require.Equal(t, "DEBUG", records[0]["level"])
+}
+
+func TestFinishedRollbackDoesNotWarn(t *testing.T) {
+	st := openTestStore(t)
+	buf := captureSlog(t)
+	err := st.withTxContext(t.Context(), func(tx *loggedTx) error {
+		require.NoError(t, tx.Rollback())
+		return context.Canceled
+	})
+	require.ErrorIs(t, err, context.Canceled)
+	require.NotContains(t, buf.String(), "sql tx rollback failed")
 }

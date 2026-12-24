@@ -4065,6 +4065,7 @@ type DeletionManifestSummary struct {
 	ID           string    `json:"id" validate:"required"`
 	MessageCount int64     `json:"message_count"`
 	Status       string    `json:"status" validate:"required"`
+	Succeeded    *int64    `json:"succeeded,omitempty"`
 }
 
 func (d DeletionManifestSummary) Validate() error {
@@ -16756,6 +16757,15 @@ func (r RemoveResult) Validate() error {
 		return nil
 	}
 	return errors
+}
+
+type RenameRequest struct {
+	Name    string `json:"name" validate:"required"`
+	NewName string `json:"new_name" validate:"required"`
+}
+
+func (r RenameRequest) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(r))
 }
 
 type Result struct {

@@ -2,7 +2,11 @@ package store
 
 import (
 	"context"
+	"database/sql"
+	"database/sql/driver"
+	"fmt"
 	"log/slog"
+	"sync"
 	"testing"
 	"time"
 
@@ -68,6 +72,33 @@ func TestTransactionBeginFailureLogLevel(t *testing.T) {
 					}
 				})
 			}
+		})
+	}
+}
+
+func TestTransactionRollbackFailureWarning(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		rollbackErr error
+		warn        bool
+	}{
+		{"canceled", fmt.Errorf("rollback: %w", context.Canceled), false},
+		{"deadline", context.DeadlineExceeded, true},
+		{"bad connection", driver.ErrBadConn, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := sql.OpenDB(&rollbackSignalConnector{
+				rolledBack:  make(chan struct{}),
+				once:        &sync.Once{},
+				rollbackErr: tc.rollbackErr,
+			})
+			t.Cleanup(func() { require.NoError(t, db.Close()) })
+			st := &Store{db: newLoggedDB(db, identityRebind), dialect: &SQLiteDialect{}}
+			logs := captureSlog(t)
+			err := st.withTxContext(t.Context(), func(*loggedTx) error { return context.Canceled })
+			require.ErrorIs(t, err, context.Canceled)
+			record := findLogLineByMsg(t, logs, "sql tx rollback failed")
+			assert.Equal(t, tc.warn, record["level"] == slog.LevelWarn.String())
 		})
 	}
 }

@@ -1019,6 +1019,7 @@ export * from "./removeCLICollectionSourcesPathParameters";
 export * from "./removeRequest";
 export * from "./removeResult";
 export * from "./removeResultCacheState";
+export * from "./renameRequest";
 export * from "./reopenLoopPathParameters";
 export * from "./repairAccountAttributionPathParameters";
 export * from "./resolveCardDAVConflictPathParameters";
