@@ -944,7 +944,9 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 			if postgres || !rowIDs {
 				matching := recipientLookup(group.role, match, eligible, storedMatch, exact, postgres)
 				if postgres {
-					conditions = append(conditions, "m.id IN ("+matching+")")
+					// Compute recipient IDs once. Without statistics, IN can
+					// choose a nested loop that rescans them for each message.
+					conditions = append(conditions, "m.id = ANY(ARRAY("+matching+"))")
 					continue
 				}
 				operators = append(operators, searchOperator{condition: len(conditions), matching: matching, args: []any{arg, arg}})
@@ -1353,8 +1355,8 @@ func (s *Store) searchMessagesQueryNoFTS(
 	return s.searchMessagesQueryImpl(ctx, q, offset, limit, false)
 }
 
-// PostgreSQL can drive the search from matching recipients when both address
-// sources appear in a single IN. SQLite probes the same lookup for selectivity.
+// recipientLookup combines message IDs from both address sources.
+// PostgreSQL collects them in an array. SQLite probes for selectivity.
 func recipientLookup(role, match, eligible, storedMatch string, exact, postgres bool) string {
 	const rows = "SELECT mr2.message_id FROM message_recipients mr2"
 	main, stored := rows, rows

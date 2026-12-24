@@ -133,21 +133,25 @@ func TestSearchOperatorsRecipientPlan(t *testing.T) {
 	exec(`INSERT INTO sources (source_type, identifier) VALUES ('gmail','owner@example.org')`)
 	exec(`INSERT INTO conversations (source_id, source_conversation_id, conversation_type) SELECT id,'c','email_thread' FROM sources LIMIT 1`)
 	exec(`INSERT INTO participants (email_address) SELECT 'p'||i||'@example.org' FROM generate_series(1,200) i`)
-	exec(`INSERT INTO messages (source_id, conversation_id, source_message_id, message_type, sent_at) SELECT c.source_id, c.id, 'm'||i, 'email', now() FROM conversations c, generate_series(1,800) i`)
+	exec(`INSERT INTO messages (source_id, conversation_id, source_message_id, message_type, sent_at) SELECT c.source_id, c.id, 'm'||i, 'email', now() FROM conversations c, generate_series(1,799) i`)
 	exec(`INSERT INTO message_recipients (message_id, participant_id, recipient_type, email_address) SELECT m.id, p.id, 'to', p.email_address FROM messages m JOIN participants p ON p.email_address='p'||(1+m.id%200)||'@example.org'`)
-	exec(`ANALYZE messages, participants, message_recipients`)
-	plan := s.buildMessageSearchSQL(t.Context(), search.Parse("to:p7@example.org"), true)
-	rows, err := s.db.QueryContext(t.Context(), s.Rebind("EXPLAIN SELECT COUNT(*) FROM messages m WHERE "+plan.where), plan.args...)
-	r.NoError(err)
-	defer func() { r.NoError(rows.Close()) }()
-	var lines []string
-	for rows.Next() {
-		var line string
-		r.NoError(rows.Scan(&line))
-		lines = append(lines, line)
+	explain := func() string {
+		plan := s.buildMessageSearchSQL(t.Context(), search.Parse("to:p7@example.org"), true)
+		rows, err := s.db.QueryContext(t.Context(), s.Rebind("EXPLAIN SELECT COUNT(*) FROM messages m WHERE "+plan.where), plan.args...)
+		r.NoError(err)
+		defer func() { r.NoError(rows.Close()) }()
+		var lines []string
+		for rows.Next() {
+			var line string
+			r.NoError(rows.Scan(&line))
+			lines = append(lines, line)
+		}
+		r.NoError(rows.Err())
+		return strings.Join(lines, "\n")
 	}
-	r.NoError(rows.Err())
-	got := strings.Join(lines, "\n")
 
-	assert.NotContains(t, got, "Seq Scan on messages m")
+	// Without statistics, a semi-join can choose a costly nested loop.
+	assert.NotContains(t, explain(), "Nested Loop Semi Join")
+	exec(`ANALYZE messages, participants, message_recipients`)
+	assert.NotContains(t, explain(), "Seq Scan on messages m")
 }
