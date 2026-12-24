@@ -973,16 +973,16 @@ func (d *PostgreSQLDialect) EnsureTriggers(q querier) error {
 		`CREATE OR REPLACE FUNCTION recheck_message_codes() RETURNS trigger AS $$
 		 BEGIN
 		     IF TG_TABLE_NAME = 'conversations' THEN
-		         UPDATE message_code_checks SET revision = revision + 1, content_changed_at = NULL
+		         UPDATE message_code_checks SET content_changed_at = NULL
 		          WHERE message_id IN (SELECT id FROM messages WHERE conversation_id = NEW.id);
 		         RETURN NULL;
 		     END IF;
 		     IF TG_OP <> 'INSERT' THEN
-		         UPDATE message_code_checks SET revision = revision + 1, content_changed_at = NULL
+		         UPDATE message_code_checks SET content_changed_at = NULL
 		          WHERE message_id = OLD.message_id;
 		     END IF;
 		     IF TG_OP <> 'DELETE' THEN
-		         UPDATE message_code_checks SET revision = revision + 1, content_changed_at = NULL
+		         UPDATE message_code_checks SET content_changed_at = NULL
 		          WHERE message_id = NEW.message_id;
 		     END IF;
 		     RETURN NULL;

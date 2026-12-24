@@ -4175,11 +4175,10 @@ CREATE INDEX IF NOT EXISTS idx_delivery_policy_audit_latest
 -- Whether a message contains a sign-in code, for searches by agents that may not
 -- see codes. A result counts only while content_changed_at is that of the
 -- message. NULL marks a message to check again after a change that does not move
--- that stamp; revision then keeps a running check from saving an old result.
+-- that stamp.
 CREATE TABLE IF NOT EXISTS message_code_checks (
     message_id BIGINT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
     has_code BOOLEAN NOT NULL DEFAULT TRUE,
-    revision INTEGER NOT NULL DEFAULT 0,
     content_changed_at TIMESTAMPTZ
 );
 CREATE INDEX IF NOT EXISTS idx_message_code_checks_pending ON message_code_checks(message_id) WHERE content_changed_at IS NULL;
