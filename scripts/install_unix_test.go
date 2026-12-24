@@ -173,6 +173,9 @@ exit 1
 				require.NoError(err, string(output))
 				assert.Contains(string(output), "msgvault database init")
 				assert.Contains(string(output), "msgvault source gmail add you@gmail.com")
+				if tc.optOut != "" {
+					assert.Contains(string(output), "add that line to your shell's startup file")
+				}
 				if tc.shell == "sh" {
 					assert.Contains(string(output), "For POSIX shells, add:")
 					assert.Contains(string(output), manual)
