@@ -9,7 +9,7 @@ env:
   GOTRACEBACK: all
   # Compile without absolute source paths, like the Makefile does.
   GOFLAGS: -trimpath
-  PG_MOVED_PKGS: ./internal/matrix ./internal/beeper ./internal/rederive ./internal/chatwoot
+  PG_MOVED_PKGS: ./internal/matrix ./internal/beeper ./internal/mediasubmit ./internal/rederive ./internal/chatwoot
   API_CONTRACT_BASE_REF: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.before) || '' }}
   API_CONTRACT_MERGE_MAIN: ${{ github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/') && github.ref != 'refs/heads/main' }}
 
@@ -941,6 +941,7 @@ jobs:
             "go.kenn.io/msgvault/internal/importer"
             "go.kenn.io/msgvault/internal/matrix"
             "go.kenn.io/msgvault/internal/mcp"
+            "go.kenn.io/msgvault/internal/mediasubmit"
             "go.kenn.io/msgvault/internal/muesli"
             "go.kenn.io/msgvault/internal/omi"
             "go.kenn.io/msgvault/internal/peoplesweep"
@@ -1129,7 +1130,7 @@ jobs:
           # A 4-core runner is already saturated by one package's shards, so the
           # two slowest packages each split across 3 runners.
           - { name: cli-1, package: ./cmd/msgvault/cmd, package2: ./internal/cachebuild, part: 1, parts: 3, timeout: 36m, job_timeout: 64, extra_packages: ./internal/peoplesweep ./internal/mcp ./internal/matrix ./internal/discord ./internal/omi ./internal/teams ./internal/imazingcsv ./internal/backupapp ./internal/muesli ./internal/rederive ./internal/circleback ./internal/carddav }
-          - { name: cli-2, package: ./cmd/msgvault/cmd, package2: ./internal/cachebuild, part: 2, parts: 3, timeout: 36m, job_timeout: 64, extra_packages: ./internal/deletion ./internal/beeper ./scripts/contextual-retrieval-eval ./internal/chatwoot ./internal/slack }
+          - { name: cli-2, package: ./cmd/msgvault/cmd, package2: ./internal/cachebuild, part: 2, parts: 3, timeout: 36m, job_timeout: 64, extra_packages: ./internal/deletion ./internal/beeper ./internal/mediasubmit ./scripts/contextual-retrieval-eval ./internal/chatwoot ./internal/slack }
           - { name: cli-3, package: ./cmd/msgvault/cmd, package2: ./internal/cachebuild, part: 3, parts: 3, timeout: 36m, job_timeout: 64 }
           - { name: store-1, package: ./internal/store, part: 1, parts: 3, timeout: 30m, job_timeout: 38 }
           - { name: store-2, package: ./internal/store, part: 2, parts: 3, timeout: 30m, job_timeout: 38 }

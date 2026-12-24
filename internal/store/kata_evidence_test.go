@@ -8,8 +8,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/msgvault/internal/beeper"
 	"go.kenn.io/msgvault/internal/kataevidence"
+	"go.kenn.io/msgvault/internal/mediasubmit"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
@@ -26,7 +26,9 @@ func TestKataDocbankSourceEditBeforeReconciliation(t *testing.T) {
 				require.NoError(f.Store.UpsertMessageRawWithFormat(audio.messageID, raw, "beeper_json"))
 			}
 			writeRaw("original transcript")
-			revision := func(ctx context.Context, id int64) (string, error) { return beeper.MediaRevision(ctx, f.Store, id) }
+			revision := func(ctx context.Context, id int64) (string, error) {
+				return mediasubmit.MediaRevision(ctx, f.Store, id)
+			}
 			original, err := revision(t.Context(), audio.attachmentID)
 			require.NoError(err)
 			mapping := audio.mapping("destination", original, "processing")

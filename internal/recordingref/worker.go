@@ -14,6 +14,7 @@ import (
 	"go.kenn.io/msgvault/internal/beeper"
 	"go.kenn.io/msgvault/internal/beeper/wire"
 	"go.kenn.io/msgvault/internal/docbankmedia"
+	"go.kenn.io/msgvault/internal/mediasubmit"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -115,7 +116,7 @@ func referenceInputs(m store.RecordingMessage, refs []Ref) ([]store.RecordingRef
 		if m.SentAt != nil {
 			sent = m.SentAt.UTC().Format(time.RFC3339Nano)
 			raw, _ := json.Marshal(sent)
-			occ.Message = beeper.MediaTimestamp(raw)
+			occ.Message = mediasubmit.MediaTimestamp(raw)
 		}
 		occ.Revision = digest(r.ReferenceSHA256() + "\x00" + sent)
 		encoded, err := json.Marshal(occ)

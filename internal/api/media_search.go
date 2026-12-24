@@ -10,8 +10,8 @@ import (
 	"sync"
 	"time"
 
-	"go.kenn.io/msgvault/internal/beeper"
 	"go.kenn.io/msgvault/internal/docbankmedia"
+	"go.kenn.io/msgvault/internal/mediasubmit"
 	"go.kenn.io/msgvault/internal/personscope"
 	"go.kenn.io/msgvault/internal/personscope/resolver"
 	"go.kenn.io/msgvault/internal/store"
@@ -266,7 +266,7 @@ func (reader *MessageRecordingReader) searchRevisions(ctx context.Context, occur
 			ids = append(ids, o.AttachmentID)
 		}
 	}
-	return beeper.MediaRevisions(ctx, reader.Store, ids)
+	return mediasubmit.MediaRevisions(ctx, reader.Store, ids)
 }
 
 func mediaSearchSource(o store.MessageMediaOccurrence) docbankmedia.SearchMediaSource {

@@ -10,8 +10,8 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
-	"go.kenn.io/msgvault/internal/beeper"
 	"go.kenn.io/msgvault/internal/docbankmedia"
+	"go.kenn.io/msgvault/internal/mediasubmit"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -125,7 +125,7 @@ func (reader *MessageRecordingReader) list(
 func (reader *MessageRecordingReader) recheckRevision(
 	ctx context.Context, recording MessageRecording, o store.MessageMediaOccurrence,
 ) MessageRecording {
-	revision, err := beeper.MediaRevision(ctx, reader.Store, o.AttachmentID)
+	revision, err := mediasubmit.MediaRevision(ctx, reader.Store, o.AttachmentID)
 	if err != nil || !transcriptRevisionMatches(o, "supplied", revision) {
 		recording.State, recording.Transcript = recordingUnavailable, nil
 	}

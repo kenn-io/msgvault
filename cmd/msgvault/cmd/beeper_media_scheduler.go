@@ -11,9 +11,9 @@ import (
 
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/attachmentstore"
-	"go.kenn.io/msgvault/internal/beeper"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/docbankmedia"
+	"go.kenn.io/msgvault/internal/mediasubmit"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -112,8 +112,8 @@ func configureDocbankAttachmentJob(
 		if err != nil {
 			return err
 		}
-		options := beeper.AttachmentMirrorOptions{URL: cfg.URL, Folder: cfg.MirrorFolder(), AttachmentsDir: attachmentsDir, DocumentProfile: cfg.DocumentProfile}
-		mirror := beeper.NewAttachmentMirror(st, blobs, client, destination, options).
+		options := mediasubmit.AttachmentMirrorOptions{URL: cfg.URL, Folder: cfg.MirrorFolder(), AttachmentsDir: attachmentsDir, DocumentProfile: cfg.DocumentProfile}
+		mirror := mediasubmit.NewAttachmentMirror(st, blobs, client, destination, options).
 			WithOperationGate(beeperMediaGate(gate, docbankAttachmentGateLabel))
 		return sched.AddJob(scheduler.Job{
 			Name: api.DocbankAttachmentMirrorJob, Schedule: beeperMediaSubmitCron,
@@ -176,7 +176,7 @@ func addBeeperMediaRoute(
 			return err
 		}
 	}
-	submitter := beeper.NewMediaSubmitter(st, blobs, submitClient, destination, spoolDir).
+	submitter := mediasubmit.NewMediaSubmitter(st, blobs, submitClient, destination, spoolDir).
 		WithASRProfile(cfg.ASRProfile).WithOperationGate(beeperMediaGate(gate, beeperMediaGateLabel))
 	if cfg.VoiceTranscriptSearch {
 		submitter.WithVoiceTranscriptSearch(client)

@@ -1,4 +1,5 @@
-package beeper
+// Package mediasubmit delivers archived media and attachments to Docbank.
+package mediasubmit
 
 import (
 	"context"
