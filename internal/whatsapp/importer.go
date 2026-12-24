@@ -333,7 +333,7 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 				if reused {
 					msg.SourceMessageID = ReusedMessageID(waMsg.KeyID, msg.SentAt.Time)
 				}
-				messageID, err := imp.store.UpsertMessageContext(ctx, &msg)
+				messageID, inserted, err := imp.store.UpsertMessageWithInsertStatusContext(ctx, &msg)
 				if err != nil {
 					summary.Errors++
 					imp.progress.OnError(fmt.Errorf("upsert message %s: %w", waMsg.KeyID, err))
@@ -395,75 +395,40 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 				}
 
 				// Handle media/attachments.
+				recount := !inserted
 				if media, ok := mediaMap[waMsg.RowID]; ok {
 					summary.AttachmentsFound++
-					mediaType := mapMediaType(waMsg.MessageType)
-
-					storagePath, contentHash, storedSize := imp.handleMediaFile(ctx, media, opts, summary)
-					if storagePath != "" {
+					write := mediaMetadata(waMsg.MessageType, media)
+					write.StoragePath, write.ContentHash, write.Size = imp.handleMediaFile(ctx, media, opts, summary)
+					if write.StoragePath != "" {
 						summary.MediaCopied++
 					}
-
-					mimeType := ""
-					if media.MimeType.Valid {
-						mimeType = media.MimeType.String
-					}
-
-					filename := ""
-					if media.FilePath.Valid {
-						filename = filepath.Base(media.FilePath.String)
-					}
-
-					size := int64(0)
-					if storagePath != "" {
-						size = storedSize
-					} else if media.FileSize.Valid {
-						size = media.FileSize.Int64
-					}
-
-					// Only insert attachment row when we have actual content.
-					// Without --media-dir, storagePath and contentHash are both
-					// empty; inserting would create broken records.
-					if storagePath != "" || contentHash != "" {
-						role := store.AttachmentRoleStandalone
-						roleSource := store.AttachmentRoleSourceImporterSemantics
-						if mediaType == "sticker" {
-							role = store.AttachmentRoleSticker
-							roleSource = store.AttachmentRoleSourceProviderExplicit
+					if write.ContentHash != "" {
+						if write.StoragePath == "" && media.FileSize.Valid {
+							write.Size = media.FileSize.Int64
 						}
-						err := imp.store.UpsertAttachmentRecord(ctx, messageID, store.AttachmentWrite{
-							Filename: filename, MIMEType: mimeType, StoragePath: storagePath,
-							ContentHash: contentHash, Size: size, MediaType: mediaType,
-							Role: role, RoleSource: roleSource, SourcePartKey: "whatsapp:media",
-						})
+						if media.MimeType.Valid {
+							write.MIMEType = media.MimeType.String
+						}
+						if media.FilePath.Valid {
+							write.Filename = filepath.Base(media.FilePath.String)
+						}
+						updated, err := imp.storeMedia(ctx, messageID, write, inserted)
 						if err != nil {
 							summary.Errors++
 							imp.progress.OnError(fmt.Errorf("upsert attachment for message %s: %w", waMsg.KeyID, err))
 						}
-					} else {
-						// No media stored — clear attachment flags set by mapMessage
-						// so Parquet/TUI queries don't show phantom attachments.
-						// Only clear if the message has no pre-existing attachment rows
-						// (a previous import with --media-dir may have created them).
-						var existingCount int
-						_ = imp.store.DB().QueryRowContext(
-							ctx,
-							imp.store.Rebind("SELECT COUNT(*) FROM attachments WHERE message_id = ?"),
-							messageID,
-						).Scan(&existingCount)
-						if existingCount == 0 {
-							_ = imp.store.RecomputeMessageAttachmentStatsContext(ctx, messageID)
-						}
+						recount = !inserted && !updated
+					} else if err := imp.store.UpdateAttachmentMediaMetadataContext(ctx, messageID, write); err != nil {
+						summary.Errors++
+						imp.progress.OnError(fmt.Errorf("update attachment metadata for message %s: %w", waMsg.KeyID, err))
 					}
+				}
 
-					// Store media metadata in the attachments table is done above.
-					// For extra metadata (width, height, duration, media_type),
-					// update via a direct SQL call for provider dimensions and duration.
-					if mediaType != "" || (media.Width.Valid && media.Width.Int64 > 0) {
-						if err := imp.updateAttachmentMetadata(ctx, messageID, contentHash, mediaType, media); err != nil {
-							syncErr = err
-							return nil, fmt.Errorf("update attachment metadata: %w", err)
-						}
+				if recount {
+					if err := imp.store.RepairMessageAttachmentStatsContext(ctx, messageID); err != nil {
+						summary.Errors++
+						imp.progress.OnError(fmt.Errorf("recompute attachment stats for message %s: %w", waMsg.KeyID, err))
 					}
 				}
 
@@ -653,24 +618,46 @@ func (imp *Importer) handleMediaFile(ctx context.Context, media waMedia, opts Im
 	return relStoragePath, contentHash, storedSize
 }
 
-// updateAttachmentMetadata updates media-specific metadata on an attachment record.
-func (imp *Importer) updateAttachmentMetadata(
-	ctx context.Context, messageID int64, contentHash, mediaType string, media waMedia,
-) error {
-	var width, height, durationMS sql.NullInt64
+// storeMedia reports whether the file and its message counts were written together.
+func (imp *Importer) storeMedia(ctx context.Context, messageID int64, write store.AttachmentWrite, inserted bool) (bool, error) {
+	if !inserted {
+		previous, err := imp.store.MessageAttachmentsByPartKeyContext(ctx, messageID, write.SourcePartKey)
+		if err != nil {
+			return false, err
+		}
+		if len(previous) == 1 && matchesMedia(previous[0], write) {
+			return false, nil
+		}
+	}
+	err := imp.store.UpsertAttachmentRecordWithStats(ctx, messageID, write, !inserted)
+	return err == nil, err
+}
+
+func matchesMedia(ref store.AttachmentRef, write store.AttachmentWrite) bool {
+	return ref.Filename == write.Filename && ref.MimeType == write.MIMEType &&
+		ref.StoragePath == write.StoragePath && ref.ContentHash == write.ContentHash && int64(ref.Size) == write.Size &&
+		ref.MediaType == write.MediaType && ref.Width == write.Width && ref.Height == write.Height &&
+		ref.DurationMS == write.DurationMS && ref.Role == write.Role && ref.RoleSource == write.RoleSource
+}
+
+func mediaMetadata(messageType int, media waMedia) store.AttachmentWrite {
+	write := store.AttachmentWrite{SourcePartKey: "whatsapp:media", MediaType: mapMediaType(messageType)}
+	write.Role = store.AttachmentRoleStandalone
+	write.RoleSource = store.AttachmentRoleSourceImporterSemantics
+	if write.MediaType == "sticker" {
+		write.Role = store.AttachmentRoleSticker
+		write.RoleSource = store.AttachmentRoleSourceProviderExplicit
+	}
 	if media.Width.Valid && media.Width.Int64 > 0 {
-		width = media.Width
+		write.Width = media.Width.Int64
 	}
 	if media.Height.Valid && media.Height.Int64 > 0 {
-		height = media.Height
+		write.Height = media.Height.Int64
 	}
 	if media.MediaDuration.Valid && media.MediaDuration.Int64 > 0 {
-		// WhatsApp stores duration in seconds; msgvault uses milliseconds.
-		durationMS = sql.NullInt64{Int64: media.MediaDuration.Int64 * 1000, Valid: true}
+		write.DurationMS = media.MediaDuration.Int64 * 1000
 	}
-
-	return imp.store.UpdateAttachmentMediaMetadataContext(
-		ctx, messageID, contentHash, mediaType, width, height, durationMS)
+	return write.Normalized()
 }
 
 // lookupMessageByKeyID looks up a previously imported message by its WhatsApp key_id.

@@ -3383,6 +3383,11 @@ components:
           type: array
         message_type:
           type: string
+        raw_versions:
+          description: Earlier raw payloads replaced by later writes, oldest first
+          items:
+            $ref: "#/components/schemas/MessageRawVersion"
+          type: array
         received_at:
           format: date-time
           type:
@@ -9587,6 +9592,11 @@ components:
           type: array
         message_type:
           type: string
+        raw_versions:
+          description: Earlier raw payloads replaced by later writes, oldest first
+          items:
+            $ref: "#/components/schemas/MessageRawVersion"
+          type: array
         recipients:
           $ref: "#/components/schemas/MessageRecipients"
           description: Recipient names and addresses from query engine responses for GET /messages/filter, /messages/{id}, /search/domains, /search/fast, and /search/deep.
@@ -9866,6 +9876,18 @@ components:
         - page
         - page_size
         - messages
+      type: object
+    MessageRawVersion:
+      additionalProperties: true
+      properties:
+        raw_format:
+          type: string
+        replaced_at:
+          format: date-time
+          type: string
+      required:
+        - replaced_at
+        - raw_format
       type: object
     MessageRecipients:
       additionalProperties: true
@@ -20072,7 +20094,7 @@ components:
       type: apiKey
 info:
   title: msgvault API
-  version: 5.143.0
+  version: 5.144.0
 openapi: 3.1.0
 paths:
   /api/ping:
