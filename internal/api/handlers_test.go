@@ -10183,3 +10183,31 @@ func TestHandleGmailIDsByFilterRefusesIndexRebuiltDuringSearch(t *testing.T) {
 		}
 	}
 }
+
+func TestHandleSearchQuotedPhrase(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource("gmail", "phrase@example.test")
+	require.NoError(t, err)
+	conv, err := st.EnsureConversation(t.Context(), src.ID, "phrase", "Plans")
+	require.NoError(t, err)
+	for _, subject := range []string{"the annual plan", "the plan is annual"} {
+		id, err := st.UpsertMessage(&store.Message{SourceID: src.ID, ConversationID: conv, SourceMessageID: subject, MessageType: store.MessageTypeEmail, Subject: sql.NullString{String: subject, Valid: true}})
+		require.NoError(t, err)
+		require.NoError(t, st.UpsertFTS(id, subject, "", "", "", ""))
+	}
+	srv := NewServer(&config.Config{Server: config.ServerConfig{APIPort: 8080}}, st, nil, testLogger())
+	for _, tc := range []struct {
+		q    string
+		want int
+	}{{`"annual plan"`, 1}, {`""`, 0}} {
+		resp := httptest.NewRecorder()
+		srv.Router().ServeHTTP(resp, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/search?q="+url.QueryEscape(tc.q), nil))
+		require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
+		var body SearchResult
+		require.NoError(t, json.NewDecoder(resp.Body).Decode(&body))
+		require.Len(t, body.Messages, tc.want)
+		if tc.want > 0 {
+			assert.Equal(t, "the annual plan", body.Messages[0].Subject)
+		}
+	}
+}

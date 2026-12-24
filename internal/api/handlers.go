@@ -1414,17 +1414,12 @@ func (s *Server) executeFTSSearch(
 		total    int64
 		err      error
 	)
-	useQuery := parsedQuery.HasOR() || parsedQuery.HasOperators() || parsedQuery.HasExclusions() || len(parsedQuery.AccountIDs) > 0
-	if searcher, ok := s.store.(ctxMessageSearcher); ok {
-		if useQuery {
+	if !parsedQuery.IsEmpty() {
+		if searcher, ok := s.store.(ctxMessageSearcher); ok {
 			messages, total, err = searcher.SearchMessagesQueryContext(r.Context(), parsedQuery, offset, pageSize)
 		} else {
-			messages, total, err = searcher.SearchMessagesContext(r.Context(), searchText, offset, pageSize)
+			messages, total, err = s.store.SearchMessagesQuery(parsedQuery, offset, pageSize)
 		}
-	} else if useQuery {
-		messages, total, err = s.store.SearchMessagesQuery(parsedQuery, offset, pageSize)
-	} else {
-		messages, total, err = s.store.SearchMessages(searchText, offset, pageSize)
 	}
 	if err != nil {
 		if s.writeIfContextError(w, err) {
