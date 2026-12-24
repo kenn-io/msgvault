@@ -889,7 +889,7 @@ func personCalendarExpansionWindow(fromDate, toDate string, loc *time.Location, 
 }
 
 func (s *Store) seriesOutsideWindow(ctx context.Context, row CalendarEventRow, from, to, end time.Time, budget *int) (bool, error) {
-	set, _, _, err := prepareCalendarRecurrence(row.Event)
+	set, duration, _, err := prepareCalendarRecurrence(row.Event)
 	if err != nil {
 		return false, nil //nolint:nilerr // Expansion reports unsupported series separately from window truncation.
 	}
@@ -906,7 +906,7 @@ func (s *Store) seriesOutsideWindow(ctx context.Context, row CalendarEventRow, f
 			}
 		}
 	}
-	found, used, err := calrecur.HasStartOutside(ctx, set, from, to, end, min(*budget, calrecur.SeriesReadBudget))
+	found, used, err := calrecur.HasStartOutside(ctx, set, from.Add(-duration), to, end, min(*budget, calrecur.SeriesReadBudget))
 	*budget -= used
 	return found || err != nil, nil
 }

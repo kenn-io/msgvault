@@ -1463,6 +1463,11 @@ func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 		require.Len(t, tl.History, 1)
 		assert.False(t, tl.Truncated)
 	})
+	t.Run("a meeting underway when history begins is not omitted", func(t *testing.T) {
+		tl := testSeries(t, "FREQ=YEARLY;COUNT=4\nEXDATE:20230301T150000Z,20240301T150000Z,20250301T150000Z\nRDATE:20251022T174500Z", false, nil)
+		require.Len(t, tl.History, 2)
+		assert.False(t, tl.Truncated)
+	})
 	t.Run("a meeting moved into the window is not omitted", func(t *testing.T) {
 		tl := testSeries(t, "FREQ=YEARLY;COUNT=5", false, map[int]string{
 			2023: cancelled, 2024: cancelled, 2025: cancelled,
