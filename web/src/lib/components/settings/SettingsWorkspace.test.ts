@@ -1083,6 +1083,42 @@ it('starts the visual index from Overview and refreshes its row', async () => {
   await waitFor(() => expect(screen.queryByRole('button', { name })).toBeNull());
 });
 
+it.each([
+  { provider: 'hosted', local: false },
+  { provider: 'built-in', local: true },
+])('confirms a $provider visual build only when its row showed the warning', async ({ local }) => {
+  let body: unknown;
+  const { client, operationsController, onStatusChange } = fixture(settingsDoc(), async request => {
+    if (request.url.endsWith('/operations/status')) return Response.json({ lanes: lanes(lane('visual_embedding', { supported_actions: ['visual_build'] })) });
+    if (request.url.endsWith('/multimodal/status')) return Response.json({ ...visualStatus, local });
+    if (request.url.endsWith('/multimodal/build')) {
+      body = await request.json();
+      return Response.json({});
+    }
+  });
+  render(SettingsWorkspace, { client, operationsController, onStatusChange });
+  const button = await screen.findByRole('button', { name: 'Build visual index, Visual search' });
+  expect(screen.queryByText('Sends attachments to your search provider.') === null).toBe(local);
+  await fireEvent.click(button);
+  await waitFor(() => expect(body).toEqual({ consent: !local }));
+});
+
+it('shows the upload warning after a build is refused because the provider became hosted', async () => {
+  let local = true;
+  const { client, operationsController, onStatusChange } = fixture(settingsDoc(), request => {
+    if (request.url.endsWith('/operations/status')) return Response.json({ lanes: lanes(lane('visual_embedding', { supported_actions: ['visual_build'] })) });
+    if (request.url.endsWith('/multimodal/status')) return Response.json({ ...visualStatus, local });
+    if (request.url.endsWith('/multimodal/build')) {
+      local = false;
+      return Response.json({ error: 'visual_consent_required', message: 'Confirm the upload.' }, { status: 400 });
+    }
+  });
+  render(SettingsWorkspace, { client, operationsController, onStatusChange });
+  await fireEvent.click(await screen.findByRole('button', { name: 'Build visual index, Visual search' }));
+  await screen.findByText('Your search provider changed. Read the note by the build button, then try again.');
+  await screen.findByText('Sends attachments to your search provider.');
+});
+
 it('keeps feature rows during refresh and recovers from a later status failure', async () => {
   let finish!: (response: Response) => void;
   let reads = 0;

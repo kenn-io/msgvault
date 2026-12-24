@@ -2,6 +2,7 @@
   import { Button, Chip } from '@kenn-io/kit-ui';
 
   import {
+    BUILD_VISUAL_CONSENT,
     OPERATION_ACTION_LABELS,
     OPERATION_KIND_LABELS,
     RELATED_STATUS_LABELS,
@@ -12,22 +13,28 @@
     triggerLabel,
     type RelatedStatus
   } from '../../operations/labels';
+  import type { Status as VisualStatus } from '../../api/generated/models';
   import type { OperationAction, OperationRunDetail } from '../../operations/models';
   import { formatDateTime } from '../../util/format';
 
   let {
     detail,
     actionPending = null,
+    visualStatus = undefined,
     onNavigate = () => undefined,
     onAction = () => undefined
   }: {
     detail: OperationRunDetail;
     actionPending?: OperationAction | null;
+    visualStatus?: VisualStatus;
     onNavigate?: (target: RelatedStatus, button: HTMLButtonElement) => void;
-    onAction?: (action: OperationAction) => void;
+    onAction?: (action: OperationAction, confirmed: boolean) => void;
   } = $props();
 
   const stateChip = $derived(operationStateChip(detail.state));
+  // As in Settings, no build button until the status says where attachments go.
+  const actions = $derived(detail.supported_actions.filter((action) => action !== 'visual_build' || visualStatus));
+  const warned = $derived(actions.includes('visual_build') && !visualStatus?.local);
 </script>
 
 <section class="detail" aria-label="Operation run detail">
@@ -72,15 +79,16 @@
           onclick={(event) => onNavigate(detail.related_status!, event.currentTarget as HTMLButtonElement)}
         />
       {/if}
-      {#each detail.supported_actions as action (action)}
+      {#each actions as action (action)}
         <Button
           size="sm"
           tone="info"
           label={actionPending === action ? `${OPERATION_ACTION_LABELS[action]}…` : OPERATION_ACTION_LABELS[action]}
           disabled={actionPending !== null}
-          onclick={() => onAction(action)}
+          onclick={() => onAction(action, action === 'visual_build' && warned)}
         />
       {/each}
+      {#if warned}<p class="muted consent">{BUILD_VISUAL_CONSENT}</p>{/if}
     </div>
   {/if}
 </section>
@@ -95,5 +103,6 @@
   dd { display: flex; align-items: center; gap: var(--space-2); font-size: var(--font-size-sm); }
   .error { display: grid; gap: var(--space-1); padding: var(--space-3); border: 1px solid var(--status-error-ink); border-radius: var(--radius-md); background: var(--status-error-bg); color: var(--status-error-ink); }
   .actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+  .consent { flex-basis: 100%; }
   .muted { color: var(--text-muted); font-size: var(--font-size-sm); }
 </style>
