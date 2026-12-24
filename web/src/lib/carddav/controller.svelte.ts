@@ -284,12 +284,15 @@ export class CardDAVController {
         refreshBooks = succeeded || data.status === 'partial';
         reconcile = true;
         this.bindingConflicts = data.binding_conflicts;
-        const publication = publicationSummary(data.auto_published, data.publication_held);
+        const publication = publicationSummary(data.publication_held);
         if (!succeeded) {
-          const names = (data.connections ?? [])
-            .filter((outcome) => outcome.status !== 'succeeded')
-            .map((outcome) => outcome.connection);
-          this.syncError = `CardDAV sync ${data.status}. Connections needing attention: ${names.join(', ')}.${publication}`;
+          const failed = (data.connections ?? []).filter((outcome) => outcome.status !== 'succeeded');
+          const names = failed.map((outcome) => outcome.connection);
+          const details = failed
+            .filter((outcome) => outcome.error_code === 'publication_failed' && outcome.error_message)
+            .map((outcome) => ` ${outcome.error_message}`)
+            .join('');
+          this.syncError = `CardDAV sync ${data.status}. Connections needing attention: ${names.join(', ')}.${details}${publication}`;
         }
         if (succeeded) {
           this.syncStatus = `CardDAV sync completed.${publication}`;
@@ -624,9 +627,8 @@ function normalizedRoles(roles: CardDAVBookRoles): CardDAVBookRoles {
     write_target: roles.write_target,
   };
 }
-function publicationSummary(published = 0, held = 0): string {
-  const people = (count: number) => `${count.toLocaleString()} ${count === 1 ? 'person' : 'people'}`;
-  return (published ? ` Published ${people(published)}.` : '') + (held ? ` Held back ${people(held)}.` : '');
+function publicationSummary(held = 0): string {
+  return held ? ` Held back ${held.toLocaleString()} ${held === 1 ? 'person' : 'people'}.` : '';
 }
 function uniqueRuns(runs: CardDAVRun[]): CardDAVRun[] {
   const seen = new Set<number>();

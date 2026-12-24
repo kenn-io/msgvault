@@ -18300,9 +18300,6 @@ func (s Summary) Validate() error {
 }
 
 type SyncResult struct {
-	// AutoPublished People this sync published under the all policy, including any already in the book.
-	AutoPublished *int64 `json:"auto_published,omitempty"`
-
 	// BindingConflicts CardDAV binding conflicts archive-wide at this run.
 	BindingConflicts *int64                  `json:"binding_conflicts,omitempty"`
 	Books            int64                   `json:"books"`

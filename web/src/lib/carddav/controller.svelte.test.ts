@@ -117,20 +117,20 @@ describe('CardDAVController', () => {
     controller.destroy();
   });
 
-  it('says how many people a sync published and held back', async () => {
+  it('says how many people a sync held back', async () => {
     const fetchFn = vi.fn<typeof fetch>(async (input) => {
       const path = new URL(requestOf(input).url).pathname;
       if (path.endsWith('/status')) return Response.json(idleStatus);
       if (path.endsWith('/books')) return Response.json({ books: [] });
       if (path.endsWith('/runs')) return Response.json({ runs: [] });
-      return Response.json({ books: 1, created: 0, updated: 0, removed: 0, auto_published: 4, publication_held: 1 });
+      return Response.json({ books: 1, created: 0, updated: 0, removed: 0, publication_held: 1 });
     });
     const controller = new CardDAVController(createAPIClient(fetchFn));
     await controller.load();
 
     await controller.sync();
 
-    expect(controller.syncStatus).toBe('CardDAV sync completed. Published 4 people. Held back 1 person.');
+    expect(controller.syncStatus).toBe('CardDAV sync completed. Held back 1 person.');
     controller.destroy();
   });
 
@@ -919,6 +919,16 @@ it.each(['partial', 'failed'] as const)('names a connection whose sync is %s', a
             created: 1,
             updated: 0,
             removed: 0
+          },
+          {
+            connection: 'personal',
+            status,
+            error_code: 'publication_failed',
+            error_message: 'CardDAV publication failed for Alice.',
+            books: 1,
+            created: 1,
+            updated: 0,
+            removed: 0
           }
         ]
       });
@@ -931,6 +941,7 @@ it.each(['partial', 'failed'] as const)('names a connection whose sync is %s', a
   await controller.load();
   await controller.sync();
   expect(controller.syncError).toContain('work');
+  expect(controller.syncError).toContain('Alice');
   expect(controller.syncError).not.toContain('private upstream');
   expect(controller.syncStatus).toBeNull();
   expect(bookReads).toBe(status === 'partial' ? 2 : 1);

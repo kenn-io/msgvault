@@ -57,7 +57,6 @@ type SyncResult struct {
 	Created          int                     `json:"created"`
 	Updated          int                     `json:"updated"`
 	Removed          int                     `json:"removed"`
-	AutoPublished    int                     `json:"auto_published,omitzero" doc:"People this sync published under the all policy, including any already in the book."`
 	PublicationHeld  int                     `json:"publication_held,omitzero" doc:"People held back under the all policy for review, conflicts, contact groups, or ambiguous card matches."`
 	BindingConflicts *int                    `json:"binding_conflicts,omitempty" doc:"CardDAV binding conflicts archive-wide at this run."`
 	Status           string                  `json:"status,omitempty" enum:"succeeded,partial,failed"`
@@ -139,11 +138,14 @@ func (s *Service) sync(ctx context.Context, options SyncOptions) (SyncResult, er
 	// Resolve ambiguous publication outcomes before interpreting remote changes.
 	// Otherwise a successful write whose response timed out can be misclassified
 	// as an edit/edit conflict by the pull that follows.
+	var failures []error
 	recovered, err := s.recoverPendingPublications(operationCtx)
 	if err != nil {
-		return SyncResult{}, err
+		if isGlobalSyncFailure(operationCtx, err) {
+			return SyncResult{}, err
+		}
+		failures = append(failures, err)
 	}
-	var failures []error
 	_, budgetBytes := s.remote.Limits()
 	budget := &Budget{remaining: budgetBytes}
 	var total SyncResult
@@ -212,7 +214,7 @@ func publicCardDAVSyncError(err error) error {
 	if err == nil {
 		return nil
 	}
-	_, message := cardDAVSyncPublicFailure(err)
+	_, message := SyncFailure(err)
 	return &cardDAVSyncError{cause: err, message: message}
 }
 

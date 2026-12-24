@@ -55,7 +55,6 @@ func TestPublishPolicySyncNewPeople(t *testing.T) {
 	bob := policyPerson(t, svc.store, "Bob")
 	result, err := svc.Sync(ctx, SyncOptions{})
 	require.NoError(t, err)
-	assert.Equal(t, 1, result.AutoPublished)
 	assert.Equal(t, 1, result.PublicationHeld)
 	assert.Equal(t, 2, remote.puts)
 	assert.Contains(t, remote.cards, book.CanonicalURL+bob.VCardUID)
@@ -200,7 +199,6 @@ func TestPublishPolicyProgressUnderRepeatedShortDeadlines(t *testing.T) {
 			} else {
 				require.NoError(t, err)
 				assert.Contains(t, remote.cards, book.CanonicalURL+eligible.VCardUID)
-				assert.Equal(t, 1, result.AutoPublished)
 			}
 			assert.Equal(t, 1, result.PublicationHeld)
 		}
@@ -332,6 +330,58 @@ func TestPublishPolicyHoldsAmbiguousIdentity(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 2, result.PublicationHeld)
 	assert.Zero(t, remote.puts)
+}
+
+func TestPublishPolicyRejectedCardDoesNotBlockImport(t *testing.T) {
+	ctx := t.Context()
+	svc, remote, book := newPolicyService(t)
+	setPublishPolicy(t, svc, book.ID, "all")
+	policyPerson(t, svc.store, "Alice")
+	remote.writeErr = &StatusError{StatusCode: http.StatusBadRequest}
+	_, err := svc.Sync(ctx, SyncOptions{})
+	require.ErrorIs(t, err, remote.writeErr)
+	assert.ErrorContains(t, err, "Alice")
+	runs, err := svc.store.ListCardDAVSyncRunsContext(ctx, 1, nil, store.AllCardDAVAccounts)
+	require.NoError(t, err)
+	require.Len(t, runs, 1)
+	assert.Equal(t, "upstream_failed", runs[0].ErrorCode)
+	assert.NotContains(t, runs[0].ErrorMessage, "Alice")
+
+	remote.set(book.CanonicalURL+"bob", conflictCard("bob", "Bob"))
+	result, err := svc.Sync(ctx, SyncOptions{})
+	require.ErrorIs(t, err, remote.writeErr)
+	code, message := SyncFailure(err)
+	assert.Equal(t, "publication_failed", code)
+	assert.Contains(t, message, "Alice")
+	assert.Equal(t, 1, result.Created)
+}
+
+func TestPublishPolicyRetryHoldsConflictInAnotherBook(t *testing.T) {
+	ctx := t.Context()
+	svc, remote, book := newPolicyService(t)
+	setPublishPolicy(t, svc, book.ID, "all")
+	source, other, work := policySource(t, svc)
+	href := work.CanonicalURL + "alice"
+	other.set(href, conflictCard("alice", "Alice"))
+	_, err := source.Sync(ctx, SyncOptions{})
+	require.NoError(t, err)
+	resource, err := svc.store.GetCardDAVResourceContext(ctx, work.ID, href)
+	require.NoError(t, err)
+	require.NotNil(t, resource.PersonID)
+	addProjectedEmail(t, svc.store, *resource.PersonID)
+	remote.writeErr = &StatusError{StatusCode: http.StatusInternalServerError}
+	_, err = svc.Sync(ctx, SyncOptions{})
+	require.ErrorIs(t, err, remote.writeErr)
+	remote.writeErr = nil
+	require.NoError(t, other.Delete(ctx, href, other.etags[href]))
+	_, err = source.Sync(ctx, SyncOptions{})
+	require.NoError(t, err)
+	conflicts, err := source.ListConflicts(ctx)
+	require.NoError(t, err)
+	require.Len(t, conflicts, 1)
+	_, err = svc.Sync(ctx, SyncOptions{})
+	require.NoError(t, err)
+	assert.Empty(t, remote.cards)
 }
 
 func TestPublishPolicyHoldsConflictInAnotherBook(t *testing.T) {

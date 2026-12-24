@@ -88,7 +88,7 @@ func (s *Service) reconcilePublications(ctx context.Context, recovered map[int64
 			continue
 		}
 		if err != nil {
-			failures = append(failures, fmt.Errorf("reconcile CardDAV publication for person %d: %w", personID, err))
+			failures = append(failures, s.publicationFailure(ctx, personID, err))
 		}
 	}
 	return errors.Join(failures...)
@@ -119,7 +119,7 @@ func (s *Service) publishByPolicy(ctx context.Context, book store.CardDAVAddress
 		err := s.mutate(ctx, Mutation{PersonID: id, Desired: true, autoPublishBookID: book.ID})
 		switch {
 		case err == nil:
-			result.AutoPublished++
+			continue
 		case isGlobalSyncFailure(ctx, err):
 			return err
 		case publicationNeedsReview(err), publicationMappingBlocked(err):
@@ -128,10 +128,29 @@ func (s *Service) publishByPolicy(ctx context.Context, book store.CardDAVAddress
 			errors.Is(err, store.ErrCardDAVPublicationChanged), errors.Is(err, store.ErrCardDAVPublicationPending):
 			continue
 		default:
-			failures = append(failures, fmt.Errorf("publish CardDAV person %d: %w", id, err))
+			failures = append(failures, s.publicationFailure(ctx, id, err))
 		}
 	}
 	return errors.Join(failures...)
+}
+
+type publicationFailure struct {
+	person string
+	cause  error
+}
+
+func (e *publicationFailure) Error() string {
+	return fmt.Sprintf("CardDAV publication failed for %s.", e.person)
+}
+
+func (e *publicationFailure) Unwrap() error { return e.cause }
+
+func (s *Service) publicationFailure(ctx context.Context, id int64, err error) error {
+	label := fmt.Sprintf("person %d", id)
+	if person, lookupErr := s.store.GetPersonContext(ctx, id); lookupErr == nil && person.DisplayName != nil {
+		label = fmt.Sprintf("%q (person %d)", *person.DisplayName, id)
+	}
+	return &publicationFailure{person: label, cause: err}
 }
 
 func publicationNeedsReview(err error) bool {

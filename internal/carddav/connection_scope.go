@@ -129,5 +129,14 @@ func (s *Service) scopedConflicts(ctx context.Context) ([]store.CardDAVConflict,
 	return s.store.ListCardDAVConflictsContext(ctx, true, id)
 }
 
-// SyncFailure exposes the same safe fixed messages recorded in run history.
-func SyncFailure(err error) (string, string) { return cardDAVSyncPublicFailure(err) }
+// SyncFailure identifies rejected contacts in the live result only.
+// Run history keeps fixed messages without contact details.
+func SyncFailure(err error) (string, string) {
+	code, message := cardDAVSyncPublicFailure(err)
+	if code == "upstream_failed" {
+		if failure, ok := errors.AsType[*publicationFailure](err); ok {
+			return "publication_failed", failure.Error()
+		}
+	}
+	return code, message
+}

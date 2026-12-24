@@ -57,9 +57,6 @@ func (roles BookRoles) Apply(ctx context.Context, st *store.Store, bookID int64)
 	var policy string
 	if roles.PublishPolicy != nil {
 		policy = *roles.PublishPolicy
-		if policy == "" {
-			return store.ErrCardDAVInvalidPublishPolicy
-		}
 	}
 	return st.SetCardDAVBookRolesContext(ctx, bookID, store.CardDAVBookRoles{
 		PublishPolicy:  policy,

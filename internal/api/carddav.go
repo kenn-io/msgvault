@@ -1632,6 +1632,10 @@ func (s *Server) handleCardDAVBookRoles(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusBadRequest, "bad_request", "write_target, subscribed, and lookup_source are required")
 		return
 	}
+	if req.PublishPolicy != nil && *req.PublishPolicy == "" {
+		writeError(w, http.StatusBadRequest, "bad_request", store.ErrCardDAVInvalidPublishPolicy.Error())
+		return
+	}
 	roles := carddav.BookRoles{WriteTarget: *req.WriteTarget, Subscribed: *req.Subscribed, LookupSource: *req.LookupSource, PublishPolicy: req.PublishPolicy}
 	if e := req.Expected; e != nil {
 		if e.Subscribed == nil || e.LookupSource == nil || e.WriteTargetBookID == nil || *e.WriteTargetBookID < 0 {

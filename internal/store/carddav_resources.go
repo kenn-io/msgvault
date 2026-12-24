@@ -609,8 +609,7 @@ func (s *Store) CardDAVRemoteUpdateNeedsConflictContext(ctx context.Context, boo
 	return needed, err
 }
 
-const cardDAVImportProvenance = `source = ? AND source_ref = ? AND source_resource_uid = ?`
-const cardDAVImportedSourceFilter = `person_id = ? AND ` + cardDAVImportProvenance
+const cardDAVImportedSourceFilter = `person_id = ? AND source = ? AND source_ref = ? AND source_resource_uid = ?`
 
 const cardDAVImportedRowFilter = cardDAVImportedSourceFilter + ` AND active_until IS NULL AND superseded_at IS NULL`
 
@@ -1543,20 +1542,6 @@ func (s *Store) createCardDAVImportedPersonTx(
 	if err := s.addCardDAVImportedProjectionTx(ctx, tx, bookID, personID, input, &incoming, nil); err != nil {
 		return nil, nil, nil, err
 	}
-	// A reimport can mint a different person UID after unsubscribe drops
-	// the ledger. Carry forward exclusions from this exact source resource
-	// without treating its name, href or remote UID as a person match.
-	if _, err := tx.ExecContext(ctx, `INSERT INTO carddav_publication_optouts (address_book_id, person_id)
-		SELECT o.address_book_id, ? FROM carddav_publication_optouts o
-		WHERE EXISTS (
-			SELECT 1 FROM person_names WHERE person_id = o.person_id AND `+cardDAVImportProvenance+`
-			UNION ALL
-			SELECT 1 FROM person_contact_points WHERE person_id = o.person_id AND `+cardDAVImportProvenance+`
-		) ON CONFLICT DO NOTHING`, personID,
-		ProvenanceCardDAVImport, incoming.SourceRef, input.Href,
-		ProvenanceCardDAVImport, incoming.SourceRef, input.Href); err != nil {
-		return nil, nil, nil, fmt.Errorf("restore CardDAV publication opt-outs: %w", err)
-	}
 	revision := int64(1)
 	return &personID, &revision, &incoming, nil
 }
@@ -2296,6 +2281,17 @@ func (s *Store) removeCardDAVResourceWithModeTx(
 	// A publication protects an imported person from deletion during cleanup above.
 	if mode != cardDAVRemovalRemoteDelete || resource.PersonID == nil {
 		return true, nil
+	}
+	var removedLastTargetCard bool
+	if err := tx.QueryRowContext(ctx, `SELECT b.is_write_target AND NOT EXISTS (
+		SELECT 1 FROM carddav_resources WHERE address_book_id = b.id AND person_id = ?
+	) FROM carddav_address_books b WHERE b.id = ?`, *resource.PersonID, bookID).Scan(&removedLastTargetCard); err != nil {
+		return false, err
+	}
+	if removedLastTargetCard {
+		if err := recordCardDAVPublishOptOutTx(ctx, tx, bookID, *resource.PersonID); err != nil {
+			return false, err
+		}
 	}
 	result, err := tx.ExecContext(ctx, `DELETE FROM carddav_publications
 		WHERE person_id = ? AND address_book_id = ? AND href = ?`, *resource.PersonID, bookID, href)

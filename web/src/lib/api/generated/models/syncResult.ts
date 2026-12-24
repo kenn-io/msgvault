@@ -5,8 +5,6 @@ import type { ConnectionSyncOutcome } from "./connectionSyncOutcome";
 import type { SyncResultStatus } from "./syncResultStatus";
 
 export interface SyncResult {
-  /** People this sync published under the all policy, including any already in the book. */
-  auto_published?: number;
   /** CardDAV binding conflicts archive-wide at this run. */
   binding_conflicts?: number;
   books: number;

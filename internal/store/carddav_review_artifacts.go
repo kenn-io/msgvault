@@ -74,6 +74,15 @@ func (s *Store) ValidateCardDAVPendingCreateRetryContext(ctx context.Context, pe
 		if err != nil {
 			return err
 		}
+		var held bool
+		if err := tx.QueryRowContext(ctx, `SELECT b.publish_policy = 'all' AND (`+cardDAVPublicationHeld+`)
+			FROM persons p CROSS JOIN carddav_address_books b WHERE p.id = ? AND b.id = ?`,
+			current.PersonID, current.AddressBookID).Scan(&held); err != nil {
+			return err
+		}
+		if held {
+			return ErrCardDAVPublicationHeld
+		}
 		if !current.HasExactBodyApproval() {
 			return ErrCardDAVInferenceReviewRequired
 		}
