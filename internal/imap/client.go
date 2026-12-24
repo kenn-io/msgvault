@@ -1087,7 +1087,10 @@ func (c *Client) enumerateMailbox(
 	if !ok {
 		return nil, nil
 	}
-	uids, _ := uidSet.Nums()
+	uids, err := expandUIDs(uidSet, maxMailboxUIDs)
+	if err != nil {
+		return nil, fmt.Errorf("UID SEARCH in mailbox %q: %w", mailbox, err)
+	}
 	return uids, nil
 }
 
