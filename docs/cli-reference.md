@@ -969,14 +969,15 @@ the markers as they are and change the words around them. New markers don't
 create formatting: `*word*` stays literal text.
 
 To delete a paragraph, list item, or other whole line, leave it out of `--body`.
-Its links go with it. If the draft has formatting, delete lines in one edit and
+Its links go with it, and the blank line after it stays unless you leave that
+out too. If the draft has formatting, delete lines in one edit and
 change words in another, and don't renumber a list you delete from.
 
 These edits are refused when the draft has formatting:
 
 - Adding text directly after a bold word that ends a line, including a new
   paragraph there. You can change the bold word itself.
-- Adding a list item that starts with `- ` or a number.
+- Adding lines in or directly after a list item, including a new list item.
 - Deleting a line whose plain text shows an `[image: ...]` marker.
 
 Make those changes in your mail client.

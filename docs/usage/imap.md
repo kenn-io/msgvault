@@ -438,8 +438,9 @@ Editing supports plain-text drafts, supported matching text and HTML alternative
 with attachments, and forwarded drafts created with `draft forward` (where
 `--body` replaces only your note and keeps the quoted message and attachments).
 In a formatted draft, you can change words, including bold text and list items,
-and delete whole paragraphs or list items. To add a list item, or text directly
-after a bold word that ends a line, use your mail client.
+and delete whole paragraphs or list items. To add lines in or directly after a
+list item, or text directly after a bold word that ends a line, use your mail
+client.
 See the [draft editing reference](../cli-reference.md#draft-get-draft-edit-draft-delete-and-draft-recover)
 for other limits, formatting markers, and supported MIME structures. Unsupported structures and edits that cannot be
 mapped safely are rejected. `--body=` sets an empty body. An edit keeps the From,
