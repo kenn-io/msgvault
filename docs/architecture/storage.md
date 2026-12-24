@@ -154,11 +154,13 @@ part of the envelope.
 
 **message_raw_history** keeps the previous payload, its format and compression,
 and the replacement time whenever a write changes the decoded raw bytes.
-Changing only the format or compression adds no history. Neither does a Discord
-sync that only refreshes the expiring signatures on attachment links; the
-current payload keeps the newest links. Each other replacement
-keeps a copy, even if the message reverts to an earlier version. There is no
-retention cap. A bulk format conversion that changes the bytes keeps one
+Changing only the format or compression adds no history. Neither does a
+LinkedIn or iMazing CSV import that only reorders a row's stored fields, or a
+Discord sync that only reformats the JSON or refreshes the expiring signatures
+on attachment links; the current payload keeps the newest links. Each other
+replacement keeps a copy, even if the message reverts to an earlier version.
+A sync where only provider data such as reactions, reply counts, or view counts
+changed also lists an earlier version. There is no retention cap. A bulk format conversion that changes the bytes keeps one
 copy per converted message. `create-subset` copies only the current raw
 payload for each selected message. Purging a message removes its history.
 
