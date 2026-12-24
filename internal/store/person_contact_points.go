@@ -256,7 +256,6 @@ func (s *Store) SupersedePersonContactPointContext(
 		}); err != nil {
 			return err
 		}
-
 		if err := s.releaseMatchedMembersTx(ctx, tx, personID); err != nil {
 			return err
 		}
@@ -325,7 +324,10 @@ func (s *Store) addPersonContactPointTx(
 		?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
 		`+s.dialect.Now()+`, `+s.dialect.Now()+`
 	) RETURNING id`, args...).Scan(&id); err != nil {
-		return nil, fmt.Errorf("add person contact point property=%q prop_id=%v: %w", env.VCard.Property, env.VCard.PropID, err)
+		return nil, fmt.Errorf(
+			"add person contact point property=%q prop_id=%v: %w",
+			env.VCard.Property, env.VCard.PropID, err,
+		)
 	}
 	return getPersonContactPointTx(ctx, tx, personID, id)
 }

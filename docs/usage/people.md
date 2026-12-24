@@ -84,9 +84,10 @@ profile. This includes contacts already in your archive. A value on two or more
 people stays unmatched. Linked addresses attach together only when all their
 saved matches point to the same person.
 
-Removing or correcting the email or phone detaches the contacts it matched
-automatically. Contacts you promoted or linked yourself stay, as do those an
-address-book card matches.
+Adding the same email or phone to a second person later leaves attached contacts
+on the first. Removing or correcting it on the first person detaches the contacts
+it matched automatically. Contacts you promoted or linked yourself stay, as do
+those an address-book card matches.
 
 Creation refuses any email or phone already on a current person profile or an
 observed participant cluster, and the error identifies the match. Use that saved
