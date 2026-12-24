@@ -199,11 +199,15 @@ function Install-msgvault {
         }
         $staged = $null
         # Delete old copies. Windows locks one that is still running, so a later install deletes it.
-        Get-ChildItem -LiteralPath $installDirectory -Filter '.msgvault-*.old' -File -Force -ErrorAction SilentlyContinue |
-            Where-Object { $_.Name -cmatch '^\.msgvault-(?:install-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\.exe)\.old$' } |
-            Remove-Item -Force -ErrorAction SilentlyContinue
+        $backups = Get-ChildItem -LiteralPath $installDirectory -Filter '.msgvault-*.old' -File -Force -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -cmatch '^\.msgvault-(?:install-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\.exe)\.old$' }
+        $restart = $false
+        foreach ($backup in $backups) {
+            Remove-Item -LiteralPath $backup.FullName -Force -ErrorAction SilentlyContinue
+            if ([IO.File]::Exists($backup.FullName)) { $restart = $true }
+        }
 
-        if ($previous -and [IO.File]::Exists($previous)) {
+        if ($restart) {
             Write-WarningMessage 'Close and reopen any running msgvault programs. If you run the daemon, also run: msgvault daemon restart'
             Write-WarningMessage 'The web UI''s address can change on restart. Close its open tabs and open the address shown by: msgvault daemon status'
             Write-WarningMessage 'If msgvault isn''t found, or runs an older copy, use the full path shown after "Installed" below in those commands.'
