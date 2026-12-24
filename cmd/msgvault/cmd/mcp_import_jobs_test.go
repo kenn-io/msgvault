@@ -252,10 +252,14 @@ func (c *pausingImportClient) ListMessages(ctx context.Context, query, token str
 }
 
 func TestImportJobYieldsToWriteAndResumes(t *testing.T) {
+	t.Run("resume", func(t *testing.T) { testImportYield(t, false) })
+	t.Run("rescan", func(t *testing.T) { testImportYield(t, true) })
+}
+
+func testImportYield(t *testing.T, noResume bool) {
 	gate := api.NewSerialOperationGate()
 	logger := slog.New(slog.DiscardHandler)
 	sched, media := newServeSchedulers(nil, logger, noopWorkTracker{}, gate, nil)
-	sched.WithYieldPollInterval(time.Millisecond)
 	t.Cleanup(func() { <-sched.Stop().Done(); <-media.Stop().Done() })
 	st := &importMCPStore{storeAPIAdapter: &storeAPIAdapter{store: testutil.NewSQLiteTestStore(t), embeddingsScheduler: sched, operationGate: gate, logger: logger}}
 	source, err := st.store.GetOrCreateSource("gmail", "archive@example.com")
@@ -272,13 +276,14 @@ func TestImportJobYieldsToWriteAndResumes(t *testing.T) {
 	st.runner = func(ctx context.Context, req api.CLISyncRequest) error {
 		opts := msgsync.DefaultOptions()
 		opts.OperationID = req.OperationID
+		opts.NoResume = req.NoResume
 		_, err := newMessageSyncer(client, st.store, opts, testInvocationWithConfig(cfg)).WithLogger(logger).FullWithFinalizer(ctx, source, nil)
 		return err
 	}
 	srv := api.NewServerWithOptions(api.ServerOptions{Config: cfg, Store: st, Logger: logger, OperationGate: gate})
 	t.Cleanup(func() { assert.NoError(t, srv.Shutdown(context.Background())) })
 	backend := sourceOperationFixture(t, srv)
-	result, err := backend.ExecuteOperation(t.Context(), "create_import_job", map[string]any{"account": source.Identifier})
+	result, err := backend.ExecuteOperation(t.Context(), "create_import_job", map[string]any{"account": source.Identifier, "noresume": noResume})
 	require.NoError(t, err)
 	job := operationOutput[generated.ImportJobResponse](t, result)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)

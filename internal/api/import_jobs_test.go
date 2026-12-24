@@ -264,9 +264,16 @@ func TestImportJobUsesDurableSyncOperationForProgressAndSummary(t *testing.T) {
 		assert.Equal(ImportJobSummary{Processed: 17, Added: 9, Updated: 3, Skipped: 5, Errors: 1}, *result.Summary)
 
 		st.sources[42].SourceType = "imap"
-		op.Runs[1].MessagesAdded = 2
+		op.Runs[0].MessagesProcessed = 100
+		op.Runs[0].MessagesAdded = 124
+		op.Runs[0].MessagesUpdated = 0
+		op.Runs[1].MessagesProcessed = 100
+		op.Runs[1].MessagesAdded = 159
+		op.Runs[1].MessagesUpdated = 0
 		_, rescanned, _ := getImportJob(t, srv, created.JobID)
-		assert.Equal(result.Summary, rescanned.Summary)
+		assert.EqualValues(159, rescanned.Processed)
+		assert.EqualValues(159, rescanned.Added)
+		assert.Zero(rescanned.Skipped)
 	})
 }
 

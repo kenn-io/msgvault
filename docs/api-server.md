@@ -998,8 +998,9 @@ diagnostics rather than the job's generic `error` field.
 A running import pauses when another change, such as saving a view, is waiting
 to write to the archive. It then resumes under the same `job_id`, and `status`
 stays `running` throughout. Gmail jobs continue from saved progress. IMAP jobs,
-and Gmail jobs with `noresume` set to `true`, scan again from the start and skip
-messages already saved, so `processed` can drop after a pause.
+and Gmail jobs with `noresume` set to `true`, scan again from the start.
+Messages saved before the pause still count as added, and rescanning them
+doesn’t increase `processed` or `skipped`.
 
 ### Disconnects, failures, and restarts
 

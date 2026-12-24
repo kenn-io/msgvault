@@ -606,6 +606,20 @@ func (s *Syncer) initSyncState(
 		}
 	}
 
+	// A rescan sees earlier commits as existing messages. Carry their
+	// additions forward without using up the new scan’s page limit.
+	if !state.wasResumed && s.opts.OperationID != "" {
+		op, err := s.store.GetSyncOperation(s.opts.OperationID)
+		if err != nil {
+			return nil, fmt.Errorf("load sync operation: %w", err)
+		}
+		for _, run := range op.Runs {
+			if run.Status == store.SyncStatusPaused {
+				state.checkpoint.MessagesAdded = max(state.checkpoint.MessagesAdded, run.MessagesAdded)
+			}
+		}
+	}
+
 	// Start new sync
 	syncID, err := s.startSync(ctx, execution, "full", requestFingerprint)
 	if err != nil {
@@ -1072,6 +1086,12 @@ func (s *Syncer) processBatchWithArchivedRows(
 		})
 		groups := rawMessageGroups{syncer: s, messageIDs: fetchIDs, validationIDs: inconclusiveRefreshes}
 		for i, fetch := range groups.all(ctx) {
+			// A canceled page will be retried. Don't write a failure for
+			// every message still buffered or waiting to be fetched.
+			if err := ctx.Err(); err != nil {
+				checkpoint.MessagesUpdated += result.updated
+				return nil, err
+			}
 			sourceMessageID := fetchIDs[i]
 			existing, alreadyExists := existingMap[sourceMessageID]
 			pendingRefresh, needsRawComparison :=
@@ -1307,7 +1327,9 @@ func (s *Syncer) processBatchWithArchivedRows(
 			summary.BytesDownloaded += int64(len(raw.Raw))
 		}
 		if groups.err != nil {
-			s.recordMissingGroups(syncID, &groups, checkpoint)
+			if ctx.Err() == nil {
+				s.recordMissingGroups(syncID, &groups, checkpoint)
+			}
 			checkpoint.MessagesUpdated += result.updated
 			return nil, fmt.Errorf("fetch messages: %w", groups.err)
 		}

@@ -276,16 +276,16 @@ func importJobResponse(jobStore importJobStore, op *store.SyncOperation) (Import
 	var summary ImportJobSummary
 	if len(op.Runs) > 0 {
 		latest := op.Runs[len(op.Runs)-1]
-		summary.Processed = latest.MessagesProcessed
-		summary.Updated = latest.MessagesUpdated
 		summary.Errors = latest.ErrorsCount
-		summary.Added = latest.MessagesAdded
-		// Gmail carries totals forward. IMAP rescans the mailbox on each attempt.
-		if source.SourceType == "imap" {
-			for _, run := range op.Runs[:len(op.Runs)-1] {
-				summary.Added += run.MessagesAdded
-			}
+		// Each attempt includes prior additions. A new run starts with
+		// empty counters until its first checkpoint, and a partial page
+		// can commit messages before its cursor advances.
+		for _, run := range op.Runs {
+			summary.Processed = max(summary.Processed, run.MessagesProcessed)
+			summary.Added = max(summary.Added, run.MessagesAdded)
+			summary.Updated = max(summary.Updated, run.MessagesUpdated)
 		}
+		summary.Processed = max(summary.Processed, summary.Added+summary.Updated)
 		summary.Skipped = max(0, summary.Processed-summary.Added-summary.Updated)
 	}
 	response.Processed = summary.Processed
