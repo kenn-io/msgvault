@@ -105,6 +105,7 @@ func TestImportDYI_DirectChat(t *testing.T) {
 	).Scan(&ct)
 	require.NoError(t, err)
 	assert.Equal(t, "direct_chat", ct, "conv type")
+	assert.Equal(t, store.DirectionInbound, testutil.MessageDirection(t, st, "café time?%"))
 }
 
 func TestImportDYI_GroupChat(t *testing.T) {
@@ -1009,19 +1010,21 @@ func TestImportDYI_SelfParticipantSeeded(t *testing.T) {
 	assert.Equal(1, n, "self participant count")
 }
 
-func TestImportDYI_MeDomainValidation(t *testing.T) {
+func TestImportDYI_MeAddressValidation(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	st := testutil.NewTestStore(t)
-	_, err := ImportDYI(t.Context(), st, ImportOptions{
-		Me:             "wes@gmail.com",
-		RootDir:        "testdata/json_simple",
-		AttachmentsDir: t.TempDir(),
-	})
-	require.Error(err)
-	assert.Contains(err.Error(), "facebook.messenger", "error should mention facebook.messenger")
+	for _, me := range []string{"user@example.com", "@facebook.messenger"} {
+		_, err := ImportDYI(t.Context(), st, ImportOptions{
+			Me:             me,
+			RootDir:        "testdata/json_simple",
+			AttachmentsDir: t.TempDir(),
+		})
+		require.Error(err)
+		assert.Contains(err.Error(), "facebook.messenger", "error should mention facebook.messenger")
+	}
 	var n int
-	err = st.DB().QueryRowContext(
+	err := st.DB().QueryRowContext(
 		t.Context(),
 		"SELECT COUNT(*) FROM sources WHERE source_type='facebook_messenger'",
 	).Scan(&n)

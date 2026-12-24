@@ -175,6 +175,7 @@ type CLIInitDB struct {
 
 type CLISearchRequest struct {
 	SourceID       int64
+	GroupBy        string
 	IncludeSnippet bool
 	Query          string
 	Account        string
@@ -186,12 +187,13 @@ type CLISearchRequest struct {
 }
 
 type CLISearch struct {
-	HasMore          bool                   `json:"has_more,omitzero"`
-	Hints            []query.SearchHint     `json:"hints,omitempty"`
-	HybridAvailable  bool                   `json:"hybrid_available,omitzero"`
-	Results          []query.MessageSummary `json:"results"`
-	ScopeLabel       string                 `json:"scope_label,omitempty"`
-	ScopeSourceCount int                    `json:"scope_source_count,omitzero"`
+	Conversations    []query.ConversationHit `json:"conversations,omitzero"`
+	HasMore          bool                    `json:"has_more,omitzero"`
+	Hints            []query.SearchHint      `json:"hints,omitempty"`
+	HybridAvailable  bool                    `json:"hybrid_available,omitzero"`
+	Results          []query.MessageSummary  `json:"results"`
+	ScopeLabel       string                  `json:"scope_label,omitempty"`
+	ScopeSourceCount int                     `json:"scope_source_count,omitzero"`
 	// IndexBuilt/IndexedMessages come from pre-0.18 daemons that built the
 	// FTS index synchronously inside the search request. Current daemons
 	// build in the background and report IndexState ("checking" or
@@ -266,6 +268,7 @@ type CLIHybridSearchMatch struct {
 }
 
 type SimilarSearchRequest struct {
+	SourceID      *int64
 	AccountScopes []search.AccountScope
 	MessageID     int64
 	Limit         int
@@ -333,6 +336,7 @@ type CLICollectionSource struct {
 
 // CLICollectionCreateRequest creates a collection through the CLI API.
 type CLICollectionCreateRequest = collectionops.CreateRequest
+type CLICollectionRenameRequest = collectionops.RenameRequest
 
 // CLICollectionSourcesRequest adds or removes accounts from a CLI collection.
 type CLICollectionSourcesRequest = collectionops.SourcesRequest
@@ -948,6 +952,7 @@ func (c *Client) GetCLISearch(ctx context.Context, req CLISearchRequest) (*CLISe
 				SourceID:       optionalPositiveInt64Value(req.SourceID),
 				Q:              req.Query,
 				IncludeSnippet: optionalBool(req.IncludeSnippet),
+				GroupBy:        optionalString(req.GroupBy),
 				Account:        optionalString(req.Account),
 				Collection:     optionalString(req.Collection),
 				DeletionScope:  optionalString(req.DeletionScope),
@@ -961,6 +966,12 @@ func (c *Client) GetCLISearch(ctx context.Context, req CLISearchRequest) (*CLISe
 		return nil, err
 	}
 	result := cliSearchFromGenerated(resp.JSON200)
+	if req.GroupBy != "" {
+		result.Conversations, err = c.conversationsFromGenerated(ctx, resp.JSON200.Conversations)
+		if err != nil {
+			return nil, err
+		}
+	}
 	for i := range result.Results {
 		result.Results[i].WebURL = c.messageWebURL(ctx, result.Results[i].ID)
 	}
@@ -1034,6 +1045,7 @@ func (c *Client) FindSimilarMessages(
 	resp, err := APIResponse(c, func(client *apiclient.Client) (*generated.FindSimilarMessagesResp, error) {
 		return client.FindSimilarMessagesWithResponse(ctx, &generated.FindSimilarMessagesRequestOptions{
 			Query: &generated.FindSimilarMessagesQuery{
+				SourceID:      req.SourceID,
 				MessageID:     req.MessageID,
 				AccountScopes: encodedAccountScopes(req.AccountScopes),
 				Limit:         optionalPositiveInt64(req.Limit),
@@ -1209,14 +1221,47 @@ func (c *Client) CreateCLICollection(
 	return cliCollectionMutationResultFromGenerated(resp.JSON200), nil
 }
 
+func (c *Client) RenameCLICollection(
+	ctx context.Context,
+	req CLICollectionRenameRequest,
+) (*CLICollectionMutationResult, error) {
+	resp, err := CLIResponse(c, func(client *apiclient.Client) (*generated.RenameCLICollectionResp, error) {
+		return client.RenameCLICollectionWithResponse(ctx, &generated.RenameCLICollectionRequestOptions{
+			Body: &generated.RenameCLICollectionBody{Name: req.Name, NewName: req.NewName},
+		})
+	})
+	if err != nil {
+		return nil, err
+	}
+	return cliCollectionMutationResultFromGenerated(resp.JSON200), nil
+}
+
+// ServeMux redirects empty and dot segments, which can target a different collection.
+func collectionPathSegment(name string) (string, error) {
+	switch name {
+	case "":
+		return "", opserr.Invalid(collectionops.ErrNameRequired)
+	case ".":
+		return "%2E", nil
+	case "..":
+		return "%2E%2E", nil
+	default:
+		return url.PathEscape(name), nil
+	}
+}
+
 func (c *Client) AddCLICollectionSources(
 	ctx context.Context,
 	name string,
 	req CLICollectionSourcesRequest,
 ) (*CLICollectionMutationResult, error) {
+	segment, err := collectionPathSegment(name)
+	if err != nil {
+		return nil, err
+	}
 	resp, err := CLIResponse(c, func(client *apiclient.Client) (*generated.AddCLICollectionSourcesResp, error) {
 		return client.AddCLICollectionSourcesWithResponse(ctx, &generated.AddCLICollectionSourcesRequestOptions{
-			PathParams: &generated.AddCLICollectionSourcesPath{Name: url.PathEscape(name)},
+			PathParams: &generated.AddCLICollectionSourcesPath{Name: segment},
 			Body:       &generated.AddCLICollectionSourcesBody{Accounts: req.Accounts},
 		})
 	})
@@ -1231,9 +1276,13 @@ func (c *Client) RemoveCLICollectionSources(
 	name string,
 	req CLICollectionSourcesRequest,
 ) (*CLICollectionMutationResult, error) {
+	segment, err := collectionPathSegment(name)
+	if err != nil {
+		return nil, err
+	}
 	resp, err := CLIResponse(c, func(client *apiclient.Client) (*generated.RemoveCLICollectionSourcesResp, error) {
 		return client.RemoveCLICollectionSourcesWithResponse(ctx, &generated.RemoveCLICollectionSourcesRequestOptions{
-			PathParams: &generated.RemoveCLICollectionSourcesPath{Name: url.PathEscape(name)},
+			PathParams: &generated.RemoveCLICollectionSourcesPath{Name: segment},
 			Body:       &generated.RemoveCLICollectionSourcesBody{Accounts: req.Accounts},
 		})
 	})
@@ -1247,9 +1296,13 @@ func (c *Client) DeleteCLICollection(
 	ctx context.Context,
 	name string,
 ) (*CLICollectionMutationResult, error) {
+	segment, err := collectionPathSegment(name)
+	if err != nil {
+		return nil, err
+	}
 	resp, err := CLIResponse(c, func(client *apiclient.Client) (*generated.DeleteCLICollectionResp, error) {
 		return client.DeleteCLICollectionWithResponse(ctx, &generated.DeleteCLICollectionRequestOptions{
-			PathParams: &generated.DeleteCLICollectionPath{Name: url.PathEscape(name)},
+			PathParams: &generated.DeleteCLICollectionPath{Name: segment},
 		})
 	})
 	if err != nil {

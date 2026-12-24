@@ -398,9 +398,20 @@ func (s *Store) linkParticipantsContextGuardedOwned(
 		return 0, false, fmt.Errorf("link participants: ids must be distinct positive IDs (got %d, %d): %w",
 			a, b, ErrInvalidParticipantID)
 	}
-	lo, hi := normalizeEdge(a, b)
-
 	err = s.withTxContext(ctx, func(tx *loggedTx) error {
+		var linkErr error
+		revision, linked, linkErr = s.linkParticipantsTx(ctx, tx, a, b, ownerCandidateID, false, guard, afterLink)
+		return linkErr
+	})
+	return revision, linked, err
+}
+
+func (s *Store) linkParticipantsTx(
+	ctx context.Context, tx *loggedTx, a, b, ownerCandidateID int64, automatic bool,
+	guard, afterLink func(context.Context, *loggedTx) error,
+) (revision int64, linked bool, err error) {
+	lo, hi := normalizeEdge(a, b)
+	err = func() error {
 		if err := s.lockIdentityMutationTxContext(ctx, tx); err != nil {
 			return err
 		}
@@ -409,7 +420,7 @@ func (s *Store) linkParticipantsContextGuardedOwned(
 				return err
 			}
 		}
-		confirmMembership := ownerCandidateID == 0
+		confirmMembership := !automatic
 		if ownerCandidateID != 0 {
 			var decidedBy string
 			if err := tx.QueryRowContext(ctx, `SELECT COALESCE(decided_by, 'system') FROM identity_match_candidates WHERE id = ?`, ownerCandidateID).Scan(&decidedBy); err != nil {
@@ -424,7 +435,9 @@ func (s *Store) linkParticipantsContextGuardedOwned(
 		if err != nil {
 			return err
 		}
-		personID, unionMembers, err := s.personForClusterUnionTx(ctx, tx, lo, hi, edges)
+		personID, unionMembers, err := s.personForClusterUnionTx(
+			ctx, tx, lo, hi, edges,
+		)
 		if err != nil {
 			return err
 		}
@@ -570,7 +583,7 @@ func (s *Store) linkParticipantsContextGuardedOwned(
 			err = afterLink(ctx, tx)
 		}
 		return err
-	})
+	}()
 	return revision, linked, err
 }
 

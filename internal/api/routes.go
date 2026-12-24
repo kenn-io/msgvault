@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -974,6 +975,7 @@ func rawRouteParameters(operationID string) []*huma.Param {
 	case "searchCLI":
 		return append([]*huma.Param{
 			queryBooleanParam("include_snippet", "Include attachment names and bounded FTS match context"),
+			queryStringParam("group_by", "Group results by conversation", false),
 			queryStringParam("q", "Search query; full text accepts standalone pipe-separated OR alternatives", true),
 			queryIntegerParam(limitParam, "Maximum number of rows to return"),
 			queryIntegerParam("offset", "Zero-based row offset"),
@@ -1169,6 +1171,7 @@ func rawRouteParameters(operationID string) []*huma.Param {
 		return []*huma.Param{
 			queryRequiredIntegerParam("message_id", "Seed message ID"),
 			queryIntegerParam(limitParam, "Maximum number of rows to return"),
+			queryIntegerParam("source_id", "Restrict to one archived source"),
 			queryStringParam("account", "Account email or configured source identifier", false),
 			queryStringParam("account_scopes", "JSON list of account scopes that intersect, for structured clients", false),
 			queryStringParam("message_type", "Message type filter", false),
@@ -1185,6 +1188,7 @@ func rawRouteParameters(operationID string) []*huma.Param {
 		}, messageFilterScopeParams())
 	case "fastSearch":
 		params := append([]*huma.Param{
+			queryStringParam("group_by", "Group results by conversation", false),
 			queryStringParam("q", "Search query; full text accepts standalone pipe-separated OR alternatives", true),
 			queryStringParam("view_type", "Request aggregate stats grouped by this view; omit to skip stats", false),
 		}, messageFilterParams()...)
@@ -1202,13 +1206,14 @@ func rawRouteParameters(operationID string) []*huma.Param {
 			}
 		}
 		return append([]*huma.Param{
+			queryStringParam("group_by", "Group results by conversation (requires scope=body)", false),
 			queryStringParam("q", "Search query; full text accepts standalone pipe-separated OR alternatives", true),
 			queryStringParam("scope", "Exact search scope: body; omit for composite full-text search", false),
 		}, filterParams...)
 	case "listTextConversations":
 		return textFilterParams()
 	case "getTextAggregates":
-		return []*huma.Param{
+		return append([]*huma.Param{
 			queryStringParam("view_type", "Text aggregate view type", false),
 			queryStringParam("sort", "Sort field: count or name", false),
 			queryStringParam("direction", "Sort direction: asc or desc", false),
@@ -1218,7 +1223,7 @@ func rawRouteParameters(operationID string) []*huma.Param {
 			queryStringParam("search_query", "Search query", false),
 			queryStringParam("after", "Lower date/time bound (RFC3339 or YYYY-MM-DD)", false),
 			queryStringParam("before", "Upper date/time bound (RFC3339 or YYYY-MM-DD)", false),
-		}
+		}, textDrillParams()...)
 	case "listTextConversationMessages":
 		return append([]*huma.Param{
 			pathIntegerParam("Conversation ID"),
@@ -1232,10 +1237,10 @@ func rawRouteParameters(operationID string) []*huma.Param {
 			queryIntegerParam(limitParam, "Maximum number of rows to return"),
 		}
 	case "getTextStats":
-		return []*huma.Param{
+		return append([]*huma.Param{
 			queryIntegerParam("source_id", "Source ID"),
 			queryStringParam("search_query", "Search query", false),
-		}
+		}, textDrillParams()...)
 	case "listSourceStatus":
 		return []*huma.Param{queryStringParam("source_type", "Restrict to one source type", false)}
 	case "listSourceIdentities", "repairAccountAttribution":
@@ -1377,15 +1382,21 @@ func changesParams() []*huma.Param {
 	}
 }
 
-func textFilterParams() []*huma.Param {
+func textDrillParams() []*huma.Param {
 	return []*huma.Param{
-		queryIntegerParam("source_id", "Source ID"),
-		queryIntegerArrayParam("participant_id", "Exact participant cluster member IDs"),
 		queryStringParam("contact_phone", "Sender phone/address filter", false),
 		queryStringParam("contact_name", "Sender display-name filter", false),
 		queryStringParam("source_type", "Source type filter", false),
 		queryStringParam("label", "Label filter", false),
 		queryStringParam("time_period", "Named time period", false),
+	}
+}
+
+func textFilterParams() []*huma.Param {
+	return slices.Concat([]*huma.Param{
+		queryIntegerParam("source_id", "Source ID"),
+		queryIntegerArrayParam("participant_id", "Exact participant cluster member IDs"),
+	}, textDrillParams(), []*huma.Param{
 		queryStringParam("time_granularity", "Time bucket granularity", false),
 		queryStringParam("after", "Lower date/time bound (RFC3339 or YYYY-MM-DD)", false),
 		queryStringParam("before", "Upper date/time bound (RFC3339 or YYYY-MM-DD)", false),
@@ -1393,7 +1404,7 @@ func textFilterParams() []*huma.Param {
 		queryIntegerParam(limitParam, "Maximum number of rows to return"),
 		queryStringParam("sort", "Sort field: last_message, count, or name", false),
 		queryStringParam("direction", "Sort direction: asc or desc", false),
-	}
+	})
 }
 
 func mergeParams(groups ...[]*huma.Param) []*huma.Param {

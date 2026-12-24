@@ -582,6 +582,14 @@ func TestDoneAcceptsWhatListShows(t *testing.T) {
 	}
 }
 
+func TestWarmChecksNoReplyMail(t *testing.T) {
+	f := storetest.New(t)
+	f.PersistEmail(storetest.EmailSpec{From: "no-reply@example.test", To: []string{me}, Body: "Receipt.", SentAt: ago(5 * day)})
+	assert.True(t, list(t, f, loops.Options{}).Unchecked)
+	require.NoError(t, loops.Warm(t.Context(), f.Store, 0))
+	assert.False(t, list(t, f, loops.Options{}).Unchecked)
+}
+
 func TestListCountsUnreadableOriginals(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
