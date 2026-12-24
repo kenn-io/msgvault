@@ -231,11 +231,9 @@ func TestAccountNamedBySourceDisplayNameSelectsTheSource(t *testing.T) {
 	assert.Equal(int64(1), *selection.sourceID)
 	assert.Nil(selection.scope, "the whole source, not the address on every source")
 
-	// Two sources sharing a display name: the daemon decides, local tools refuse.
 	engine.Accounts = append(engine.Accounts, query.AccountInfo{ID: 2, Identifier: "imaps://other@imap.example.com:993", DisplayName: "me@example.com", SourceType: "imap"})
-	name, _, err = h.resolveForwardedAccount(t.Context(), "me@example.com")
-	require.NoError(err)
-	assert.Equal("me@example.com", name)
+	_, _, err = h.resolveForwardedAccount(t.Context(), "me@example.com")
+	require.ErrorContains(err, "source_id")
 	_, err = h.resolveAccount(t.Context(), "me@example.com")
 	require.Error(err)
 	assert.Contains(err.Error(), "matches multiple sources")

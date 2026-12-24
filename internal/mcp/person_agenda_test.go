@@ -94,12 +94,19 @@ func TestPersonAgendaErrors(t *testing.T) {
 	require.ErrorAs(t, err, new(*internalError))
 	assert.ErrorIs(t, err, context.DeadlineExceeded)
 
-	for _, e := range []*daemonclient.APIError{{Status: 503, Code: "kata_unavailable"}, {Status: 404, Code: "person_profile_not_found"}} {
-		t.Run(e.Code, func(t *testing.T) {
-			e.Message = "private detail"
+	for _, tc := range []struct {
+		status int
+		code   string
+		want   string
+	}{
+		{503, "task_integration_unavailable", "kata_unavailable"},
+		{404, "person_profile_not_found", "person_profile_not_found"},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			e := &daemonclient.APIError{Status: tc.status, Code: tc.code, Message: "private detail"}
 			h := &handlers{personAgendaBackend: &recordingPersonAgendaBackend{err: e}}
 			r := runToolExpectError(t, ToolGetPersonAgenda, h.getPersonAgenda, map[string]any{"person_id": float64(7)})
-			assert.Contains(t, resultText(t, r), e.Code)
+			assert.Contains(t, resultText(t, r), tc.want)
 			assert.NotContains(t, resultText(t, r), e.Message)
 		})
 	}

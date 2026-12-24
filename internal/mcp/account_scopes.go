@@ -142,24 +142,11 @@ func (a accountSelection) applyToQuery(q *search.Query) error {
 	return nil
 }
 
-// resolveForwardedAccount resolves the account argument for requests the
-// daemon answers: a value naming a source by identifier or display name goes
-// to the daemon unchanged, which resolves names, account families and
-// ambiguity itself; anything else becomes a scope. A name MCP cannot place
-// also goes through unchanged, but an unknown virtual account key is still
-// rejected here.
+// resolveForwardedAccount rejects ambiguous source names before forwarding the request.
+// The daemon resolves names MCP doesn't recognize, except unknown virtual account keys.
 func (h *handlers) resolveForwardedAccount(ctx context.Context, account string) (string, []search.AccountScope, error) {
 	if account == "" || h.engine == nil {
 		return virtualAccountScopes(account)
-	}
-	accounts, err := h.engine.ListAccounts(ctx)
-	if err != nil {
-		return "", nil, newInternalError("list accounts", err)
-	}
-	if slices.ContainsFunc(accounts, func(a query.AccountInfo) bool {
-		return strings.EqualFold(a.Identifier, account) || (a.DisplayName != "" && strings.EqualFold(a.DisplayName, account))
-	}) {
-		return account, nil, nil
 	}
 	selection, err := h.resolveAccount(ctx, account)
 	if err != nil {

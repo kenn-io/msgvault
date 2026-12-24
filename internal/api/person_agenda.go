@@ -216,7 +216,7 @@ func (s *Server) requirePersonAgenda(w http.ResponseWriter) bool {
 	if s.personAgendaOperations != nil {
 		return true
 	}
-	writeError(w, http.StatusServiceUnavailable, "kata_unavailable", "Task integration is unavailable")
+	writeError(w, http.StatusServiceUnavailable, "task_integration_unavailable", "Task integration is unavailable")
 	return false
 }
 
@@ -272,7 +272,7 @@ func writePersonAgendaError(w http.ResponseWriter, err error) {
 	case errors.Is(err, taskclient.ErrResponseTooLarge):
 		writeError(w, http.StatusServiceUnavailable, "task_response_too_large", "Kata's response exceeds the agenda size limit; view these tasks in Kata")
 	default:
-		writeError(w, http.StatusServiceUnavailable, "kata_unavailable", "Task service is unavailable")
+		writeError(w, http.StatusServiceUnavailable, "task_integration_unavailable", "Task service is unavailable")
 	}
 }
 

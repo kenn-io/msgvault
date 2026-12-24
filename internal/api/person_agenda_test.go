@@ -104,7 +104,7 @@ func TestDisabledPersonAgendaIsUnavailable(t *testing.T) {
 	response := httptest.NewRecorder()
 	writePersonAgendaError(response, err)
 	assert.Equal(t, http.StatusServiceUnavailable, response.Code, response.Body.String())
-	assert.Contains(t, response.Body.String(), "kata_unavailable")
+	assert.Contains(t, response.Body.String(), "task_integration_unavailable")
 }
 
 func TestPersonAgendaUpdateAcceptsOnlyListPlacement(t *testing.T) {
@@ -131,7 +131,7 @@ func TestPersonAgendaErrorResponses(t *testing.T) {
 		status int
 		code   string
 	}{
-		{"Kata unavailable", context.DeadlineExceeded, http.StatusServiceUnavailable, "kata_unavailable"},
+		{"Kata unavailable", context.DeadlineExceeded, http.StatusServiceUnavailable, "task_integration_unavailable"},
 		{"missing UID", personagenda.ErrPersonIdentity, http.StatusConflict, "person_identity_required"},
 		{"lookup failure", personagenda.ErrIdentityLookup, http.StatusServiceUnavailable, "person_identity_unavailable"},
 		{"oversized Kata response", taskclient.ErrResponseTooLarge, http.StatusServiceUnavailable, "task_response_too_large"},

@@ -129,6 +129,9 @@ func (h *handlers) getPersonAgenda(ctx context.Context, req toolRequest) (*toolR
 	if err != nil {
 		var coded daemonAPIErrorCoder
 		if errors.As(err, &coded) {
+			if coded.APIErrorCode() == "task_integration_unavailable" {
+				return toolErrorResult("kata_unavailable"), nil
+			}
 			return toolErrorResult(daemonclient.SafeMCPError(err).Error()), nil
 		}
 		return nil, newInternalError("list person agenda", err)
