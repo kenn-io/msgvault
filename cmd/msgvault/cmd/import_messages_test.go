@@ -75,7 +75,7 @@ func TestImportMessagesCommandFirstInvocationWhileDaemonBuildsCache(t *testing.T
 	assert := assert.New(t)
 
 	cfg := lifecycleTestConfig(t.TempDir())
-	cfg.Server.APIPort = freeTCPPort(t)
+	cfg.Server.APIPort = 0
 	cfg.Vector.Enabled = false
 	t.Setenv(daemonStartupCacheBuildEnv, "")
 	buildStarted := make(chan struct{})
@@ -121,7 +121,7 @@ func TestImportMessagesCommandFirstInvocationWhileDaemonBuildsCache(t *testing.T
 	case <-time.After(serveLifecycleTestTimeout):
 		require.FailNow("analytics cache build did not start")
 	}
-	waitForServeHealthBounded(t, cfg.Server.APIPort, serveErr)
+	waitForServeHealth(t, cfg.Data.DataDir, serveErr)
 
 	path := filepath.Join(t.TempDir(), "one.jsonl")
 	require.NoError(os.WriteFile(path, []byte(

@@ -33,7 +33,7 @@ func TestRunServeServesHealthWhileVectorInitBlocked(t *testing.T) {
 	oldCfg := cfg
 	dataDir := t.TempDir()
 	c := lifecycleTestConfig(dataDir)
-	c.Server.APIPort = freeTCPPort(t)
+	c.Server.APIPort = 0
 	c.Analytics.AutoBuildCache = false
 	c.Vector = semanticPersonProviderTestConfig()
 	c.Vector.Embeddings = vector.EmbeddingsConfig{LocalOnly: true, Model: "nomic-embed-text", Dimension: 768}
@@ -100,9 +100,9 @@ func TestRunServeServesHealthWhileVectorInitBlocked(t *testing.T) {
 	})
 
 	// Health must answer 200 while the vector init seam is still blocked.
-	waitForServeHealth(t, cfg.Server.APIPort, errCh)
+	port := waitForServeHealth(t, cfg.Data.DataDir, errCh)
 
-	healthURL := fmt.Sprintf("http://127.0.0.1:%d/health", cfg.Server.APIPort)
+	healthURL := fmt.Sprintf("http://127.0.0.1:%d/health", port)
 	var health struct {
 		Status string `json:"status"`
 		Vector *struct {
@@ -150,7 +150,7 @@ func TestRunServeStartsVectorWhileAnalyticsInitializationBlocked(t *testing.T) {
 	oldCfg := cfg
 	dataDir := t.TempDir()
 	c := lifecycleTestConfig(dataDir)
-	c.Server.APIPort = freeTCPPort(t)
+	c.Server.APIPort = 0
 	c.Analytics.Engine = config.AnalyticsEngineAuto
 	c.Analytics.AutoBuildCache = true
 	c.Vector.ApplyDefaults()
@@ -189,7 +189,7 @@ func TestRunServeStartsVectorWhileAnalyticsInitializationBlocked(t *testing.T) {
 	case <-time.After(serveLifecycleTestTimeout):
 		require.FailNow("analytics initialization did not start")
 	}
-	waitForServeHealth(t, c.Server.APIPort, errCh)
+	waitForServeHealth(t, c.Data.DataDir, errCh)
 	select {
 	case <-vectorStarted:
 	case err := <-errCh:
