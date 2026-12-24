@@ -51,12 +51,15 @@ Mail accounts come with the command to run. For the others, open
 [Sources](../web-ui.md#sources-and-sync-status) in the Web UI. The note covers
 all your accounts, even when you list one person's loops.
 
-Only a successful message sync counts. Attachment downloads and Gmail label
+Only a successful message sync counts, even a partial one such as
+`sync-full --before` or `--limit`, which can leave an account that is missing
+newer messages unnamed for up to 24 hours. Attachment downloads and Gmail label
 refreshes don't, so Sources may show a later time.
 
 These are never named:
 
-- File imports, such as mbox files and WhatsApp or SMS exports.
+- File imports, such as mbox files and WhatsApp or SMS exports, unless the
+  WhatsApp or SMS account is enabled in the config.
 - Accounts kept for history only or merged into another account.
 - Calendars, meeting sources, and Discord, which don't feed loops.
 
