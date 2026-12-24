@@ -160,7 +160,7 @@ describe('CardDAVPublicationController', () => {
 
   it.each([
     { status: 413, error: 'microsoft_contact_too_large', message: 'This contact is too large for Outlook, which accepts up to 4 MB. Remove a photo or other large data, then publish again.' },
-    { status: 409, error: 'carddav_resource_ambiguous', message: "This person is linked to more than one address book card. If you merged people, split every merge: on the web, open the ⋯ menu, then History; on the command line, start with `msgvault person merge-history`. If you didn't, delete the extra card in your address book and sync. Then try again." },
+    { status: 409, error: 'carddav_resource_ambiguous', message: 'Multiple cards found.' },
   ])('shows the reason for $error and sends nothing else', async ({ status, error, message }) => {
     const fetchFn = vi.fn<typeof fetch>(async (input) => requestOf(input).method === 'POST'
       ? Response.json({ error, message }, { status })
