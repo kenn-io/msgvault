@@ -138,8 +138,9 @@ func TestLoopConversationEvidence(t *testing.T) {
 	newID := f.PersistEmail(storetest.EmailSpec{Thread: "news", From: loopAlex, To: []string{loopOwner}, Body: "Can you help?", SentAt: loopAgo(2 * loopDay)})
 	want[conversationOf(t, f, plain)] = true
 	assert.Equal(t, want, heads(q))
-	_, _, _, err := f.Store.LoopMessageEvidenceContext(ctx, newID, version)
+	_, _, hit, err := f.Store.LoopMessageEvidenceContext(ctx, newID, version)
 	require.NoError(t, err)
+	require.False(t, hit)
 	assert.Equal(t, want, heads(q), "an unfinished reservation still needs classification")
 	q.UncheckedEmailOnly = true
 	assert.Equal(t, map[int64]bool{conversationOf(t, f, chat): false, conversationOf(t, f, plain): true}, heads(q))
