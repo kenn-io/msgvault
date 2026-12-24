@@ -1750,7 +1750,7 @@ func upsertMessageSQL(now string) string {
 			CAST(? AS BOOLEAN) AS source_is_from_me,
 			(
 				CAST(? AS BOOLEAN)
-				OR `+senderOwnerFallback("?", "?")+`
+				OR `+senderOwnerFallback(bigintParam, bigintParam)+`
 			) AS identity_is_from_me
 	)
 	INSERT INTO messages (
@@ -3568,7 +3568,7 @@ func (s *Store) replaceMessageRecipientsTx(ctx context.Context, tx *loggedTx, me
 			return recipientActivityUnchanged, nil
 		}
 		if _, err := q.Exec(`
-		DELETE FROM message_recipients WHERE message_id = ? AND recipient_type = ?
+		DELETE FROM message_recipients WHERE message_id = ? AND recipient_type = `+textParam+`
 	`, messageID, rs.Type); err != nil {
 			return recipientActivityUnchanged, err
 		}
@@ -3647,7 +3647,7 @@ func (s *Store) invalidateRecipientEvidenceTx(ctx context.Context, tx *loggedTx,
 			var unsupported bool
 			if err := tx.QueryRowContext(ctx, `SELECT NOT EXISTS (
 				SELECT 1 FROM message_recipients r JOIN messages m ON m.id = r.message_id
-				WHERE r.participant_id = ? AND `+support.column+` = ?
+				WHERE r.participant_id = `+bigintParam+` AND `+support.column+` = `+textParam+`
 				  AND `+FullMessageWhere("m")+` AND `+LiveMessagesWhere("m", true)+`)`,
 				row.participantID, support.value).Scan(&unsupported); err != nil {
 				return err
@@ -3704,7 +3704,7 @@ func loadMessageRecipientRowsTx(ctx context.Context, tx *loggedTx, messageID int
 	rows, err := tx.QueryContext(ctx, `
 		SELECT participant_id, COALESCE(display_name, ''), COALESCE(email_address, ''), COALESCE(is_relayed, FALSE)
 		FROM message_recipients
-		WHERE message_id = ? AND recipient_type = ?
+		WHERE message_id = ? AND recipient_type = `+textParam+`
 	`, messageID, recipientType)
 	if err != nil {
 		return nil, err
@@ -9047,7 +9047,7 @@ func (row *derivedEmailText) scanDest() []any {
 func (s *Store) loadDerivedEmailText(q querier, messageID int64) (derivedEmailText, error) {
 	row := derivedEmailText{fts: FTSDoc{MessageID: messageID}}
 	err := q.QueryRow(`SELECT `+s.derivedEmailTextColumns()+`
-		FROM messages m LEFT JOIN message_bodies b ON b.message_id = m.id WHERE m.id = ?`, messageID).
+		FROM messages m LEFT JOIN message_bodies b ON b.message_id = m.id WHERE m.id = `+bigintParam, messageID).
 		Scan(row.scanDest()...)
 	row.fts.voiceLoaded = err == nil
 	return row, err

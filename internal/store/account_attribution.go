@@ -518,7 +518,7 @@ func (s *Store) refreshAccountAttributionTx(
 		SELECT m.source_id, COALESCE(m.message_type, ''), m.account_address, m.account_path,
 		       src.source_type, COALESCE(src.identifier, ''), src.sync_config
 		FROM messages m JOIN sources src ON src.id = m.source_id
-		WHERE m.id = ?`, id,
+		WHERE m.id = `+bigintParam, id,
 	).Scan(&sourceID, &messageType, &oldAddress, &oldPath, &sourceType, &identifier, &syncConfig)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
@@ -590,7 +590,7 @@ func (s *Store) refreshAccountAttributionTx(
 		SELECT `+outboundEvidenceExistsSQL("m", "src")+`, `+draftEvidenceSQL("m", "src")+`, m.draft_authored,
 		       `+sourceHasSentFolderSQL("src")+`
 		FROM messages m JOIN sources src ON src.id = m.source_id
-		WHERE m.id = ?`, id,
+		WHERE m.id = `+bigintParam, id,
 	).Scan(&sent, &draft, &authored, &hasSentFolder); err != nil {
 		return malformed, fmt.Errorf("read outbound evidence for message %d: %w", id, err)
 	}
@@ -806,7 +806,7 @@ func deliveryAddressSet(headers emailattribution.Headers) []deliveryAddress {
 
 func loadDeliveryAddressRowsTx(ctx context.Context, tx *loggedTx, id int64) ([]deliveryAddress, error) {
 	rows, err := tx.QueryContext(ctx,
-		`SELECT kind, address FROM message_delivery_addresses WHERE message_id = ? ORDER BY kind, address`, id)
+		`SELECT kind, address FROM message_delivery_addresses WHERE message_id = `+bigintParam+` ORDER BY kind, address`, id)
 	if err != nil {
 		return nil, fmt.Errorf("read delivery addresses for message %d: %w", id, err)
 	}
@@ -926,7 +926,7 @@ func (s *Store) refreshAccountAttributionIfOutboundChangedTx(
 	err := tx.QueryRowContext(ctx, `
 		SELECT m.account_path, `+outboundEvidenceExistsSQL("m", "src")+`, m.draft_authored
 		FROM messages m JOIN sources src ON src.id = m.source_id
-		WHERE m.id = ?`, messageID).Scan(&path, &outbound, &authored)
+		WHERE m.id = `+bigintParam, messageID).Scan(&path, &outbound, &authored)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
