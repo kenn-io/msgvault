@@ -167,9 +167,10 @@ func repairDerivedSource(ctx context.Context, out io.Writer, s *store.Store, src
 
 func formatRepairDerivedSummary(label string, sum *rederive.Summary) string {
 	return fmt.Sprintf(
-		"%s: %d messages scanned, %d message metadata rewritten, %d bodies rewritten, %d attachments tagged (%s)\n",
-		label, sum.MessagesScanned, sum.MessageMetadataRewritten, sum.BodiesRewritten,
-		sum.AttachmentsTagged, sum.Duration.Round(time.Second),
+		"%s: %d %s scanned, %d message metadata rewritten, %d %s rewritten, %d %s tagged (%s)\n",
+		label, sum.MessagesScanned, plural(sum.MessagesScanned, "message", "messages"), sum.MessageMetadataRewritten,
+		sum.BodiesRewritten, plural(sum.BodiesRewritten, "body", "bodies"),
+		sum.AttachmentsTagged, plural(sum.AttachmentsTagged, "attachment", "attachments"), sum.Duration.Round(time.Second),
 	)
 }
 
