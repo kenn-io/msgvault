@@ -5,18 +5,20 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/msgvault/internal/testutil/beepertest"
 )
 
 func TestRosterMatchingResumesAfterOwnerChangeAndLostCheckpoint(t *testing.T) {
 	for _, phase := range []string{"done", "matching", "matching_retry"} {
 		t.Run("phase="+phase, func(t *testing.T) {
 			require, assert := require.New(t), assert.New(t)
-			f := newFakeBeeper(t)
+			f := beepertest.New(t)
 			chat := observationChat("telegram", "Telegram", "@telegram_alice:example.test", map[string]any{"id": "@telegram_alice:example.test", "username": "alice"}, map[string]any{"id": "@telegram_zed:example.test", "username": "zed"})
-			f.addChat(chat)
+			f.AddChat(chat)
 			phoneChat := observationChat("telegram", "Telegram", "@telegram_alice:example.test", map[string]any{"id": "@telegram_alice:example.test", "phoneNumber": "+12025550176"})
 			phoneChat.ID = "!phone:example.test"
-			f.addChat(phoneChat)
+			f.AddChat(phoneChat)
 			imp, st := newHandlerTestImporter(t, f)
 			t.Cleanup(func() { require.NoError(st.Close()) })
 			sourceID := newBeeperTestSource(t, st, "telegram")

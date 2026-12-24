@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/beepertest"
 )
 
 // TestImportIndexesFTS verifies imported messages (including voice-note
@@ -20,8 +21,8 @@ func TestImportIndexesFTS(t *testing.T) {
 	assert := assert.New(t)
 	testutil.SkipIfPostgres(t, "directly MATCH-queries the SQLite FTS5 vtable")
 
-	f := newFakeBeeper(t)
-	f.addChat(e2eChat())
+	f := beepertest.New(t)
+	f.AddChat(e2eChat())
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 

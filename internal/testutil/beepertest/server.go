@@ -1,4 +1,5 @@
-package beeper
+// Package beepertest serves the Beeper Desktop API for importer and media tests.
+package beepertest
 
 import (
 	"context"
@@ -19,9 +20,9 @@ import (
 	"go.kenn.io/msgvault/internal/beeper/wire"
 )
 
-// fakeMsg is one message held by the fake Beeper server. Messages live in a
+// Message is one message held by the fake Beeper server. Messages live in a
 // per-chat slice ordered oldest→newest; SortKey doubles as the cursor value.
-type fakeMsg struct {
+type Message struct {
 	ID              string
 	ChatID          string // overrides ch.ID when set (e.g. member chat in a merge container)
 	AccountID       string // overrides ch.AccountID when set (e.g. member account in a merge container)
@@ -42,7 +43,7 @@ type fakeMsg struct {
 	Attachments     []map[string]any
 }
 
-type fakeChat struct {
+type Chat struct {
 	Merge            *wire.ChatMerge
 	MergedIntoChatID string
 	DetailTruncated  bool
@@ -79,35 +80,35 @@ type fakeChat struct {
 	// the oldest messages under a synthetic decrementing cursor instead of
 	// coming back empty.
 	TailCountdown bool
-	Msgs          []fakeMsg // oldest → newest
+	Msgs          []Message // oldest → newest
 }
 
-// fakeBeeper simulates the Beeper Desktop API surface the importer uses,
+// Server simulates the Beeper Desktop API surface the importer uses,
 // with sortKey-cursor pagination semantics matching the real API.
-type fakeBeeper struct {
+type Server struct {
 	t        *testing.T
-	pageSize int
-	// chatPageSize paginates GET /v1/chats/search (0 = one page with
+	PageSize int
+	// ChatPageSize paginates GET /v1/chats/search (0 = one page with
 	// everything, which is what most tests want). When set, chats are served
 	// newest-activity-first like the live API.
-	chatPageSize int
+	ChatPageSize int
 
-	mu sync.Mutex
+	Mu sync.Mutex
 	// accounts is what GET /v1/accounts reports. Beeper omits its native
 	// platform-sdk accounts here even though their chats are served normally,
 	// so tests can register a chat without registering its account.
-	accounts []map[string]any
+	Accounts []map[string]any
 	// failAccounts makes GET /v1/accounts answer 401, the way a stale token
 	// is rejected.
 	failAccounts bool
 	// failChatSearch makes GET /v1/chats/search answer 400.
 	failChatSearch bool
-	// failChatGets makes GET /v1/chats/{id} answer 400 for the listed chats.
-	// goneChatGets makes the same request answer 404 while the chat's messages
+	// FailChatGets makes GET /v1/chats/{id} answer 400 for the listed chats.
+	// GoneChatGets makes the same request answer 404 while the chat's messages
 	// stay readable, as when Beeper drops a chat from its index.
-	goneChatGets map[string]bool
-	failChatGets map[string]bool
-	chats        []*fakeChat
+	GoneChatGets map[string]bool
+	FailChatGets map[string]bool
+	Chats        []*Chat
 	assets       map[string][]byte // asset URL (mxc://...) -> bytes served by /v1/assets/serve
 	// assetErrors makes /v1/assets/serve answer with the given status and
 	// body for the listed asset URLs.
@@ -119,49 +120,49 @@ type fakeBeeper struct {
 	failMessageLists map[string]bool
 	// failMessageListsTimes fails the next N message-list fetches of a chat.
 	failMessageListsTimes map[string]int
-	// failMessageListCursor fails message-list fetches for chatID when the
+	// FailMessageListCursor fails message-list fetches for chatID when the
 	// requested cursor equals the stored value.
-	failMessageListCursor map[string]string
-	// cancelAfterPages invokes cancelFn once after that many message-list
+	FailMessageListCursor map[string]string
+	// CancelAfterPages invokes cancelFn once after that many message-list
 	// pages have been fully served (0 = disabled), emulating a mid-walk
 	// interrupt between pages.
-	cancelAfterPages int
-	cancelFn         func()
-	pagesServed      int
+	CancelAfterPages int
+	CancelFn         func()
+	PagesServed      int
 	// cancelOnMessageListChatID invokes cancelFn once after serving a
 	// message-list response for the named chat.
 	cancelOnMessageListChatID string
-	blockMessageListChatID    string
-	messageListStarted        chan struct{}
-	blockChatGetID            string
+	BlockMessageListChatID    string
+	MessageListStarted        chan struct{}
+	BlockChatGetID            string
 	chatGetStarted            chan struct{}
-	reqs                      []string // "PATH?QUERY" per request, in order
+	Reqs                      []string // "PATH?QUERY" per request, in order
 }
 
-func newFakeBeeper(t *testing.T) *fakeBeeper {
+func New(t *testing.T) *Server {
 	t.Helper()
-	return &fakeBeeper{t: t, pageSize: 20, assets: map[string][]byte{}, failMessageGets: map[string]bool{},
-		failMessageLists: map[string]bool{}, failMessageListsTimes: map[string]int{}, failMessageListCursor: map[string]string{}, failChatGets: map[string]bool{}}
+	return &Server{t: t, PageSize: 20, assets: map[string][]byte{}, failMessageGets: map[string]bool{},
+		failMessageLists: map[string]bool{}, failMessageListsTimes: map[string]int{}, FailMessageListCursor: map[string]string{}, FailChatGets: map[string]bool{}}
 }
 
-// setMessageListFailure toggles a 400 response for message-list fetches of a chat.
-func (f *fakeBeeper) setMessageListFailure(chatID string, fail bool) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
+// SetMessageListFailure toggles a 400 response for message-list fetches of a chat.
+func (f *Server) SetMessageListFailure(chatID string, fail bool) {
+	f.Mu.Lock()
+	defer f.Mu.Unlock()
 	f.failMessageLists[chatID] = fail
 }
 
-// failMessageListTimes makes the next n message-list fetches of a chat fail.
-func (f *fakeBeeper) failMessageListTimes(chatID string, n int) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
+// FailMessageListTimes makes the next n message-list fetches of a chat fail.
+func (f *Server) FailMessageListTimes(chatID string, n int) {
+	f.Mu.Lock()
+	defer f.Mu.Unlock()
 	f.failMessageListsTimes[chatID] = n
 }
 
-// setMessageGetFailure toggles a 400 response for single-message fetches of id.
-func (f *fakeBeeper) setMessageGetFailure(id string, fail bool) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
+// SetMessageGetFailure toggles a 400 response for single-message fetches of id.
+func (f *Server) SetMessageGetFailure(id string, fail bool) {
+	f.Mu.Lock()
+	defer f.Mu.Unlock()
 	f.failMessageGets[id] = fail
 }
 
@@ -170,63 +171,63 @@ type fakeAssetError struct {
 	body   string
 }
 
-// setAssetError makes /v1/assets/serve fail for url with status and body.
-func (f *fakeBeeper) setAssetError(url string, status int, body string) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
+// SetAssetError makes /v1/assets/serve fail for url with status and body.
+func (f *Server) SetAssetError(url string, status int, body string) {
+	f.Mu.Lock()
+	defer f.Mu.Unlock()
 	if f.assetErrors == nil {
 		f.assetErrors = map[string]fakeAssetError{}
 	}
 	f.assetErrors[url] = fakeAssetError{status: status, body: body}
 }
 
-// setAsset makes an asset URL downloadable via /v1/assets/serve, replacing
+// SetAsset makes an asset URL downloadable via /v1/assets/serve, replacing
 // any failure set by setAssetError.
-func (f *fakeBeeper) setAsset(url string, data []byte) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
+func (f *Server) SetAsset(url string, data []byte) {
+	f.Mu.Lock()
+	defer f.Mu.Unlock()
 	f.assets[url] = data
 	delete(f.assetErrors, url)
 }
 
-// addAccount makes an account visible to GET /v1/accounts.
-func (f *fakeBeeper) addAccount(acct map[string]any) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.accounts = append(f.accounts, acct)
+// AddAccount makes an account visible to GET /v1/accounts.
+func (f *Server) AddAccount(acct map[string]any) {
+	f.Mu.Lock()
+	defer f.Mu.Unlock()
+	f.Accounts = append(f.Accounts, acct)
 }
 
-// setAccountsFailure toggles a 401 response for the accounts endpoint.
-func (f *fakeBeeper) setAccountsFailure(fail bool) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
+// SetAccountsFailure toggles a 401 response for the accounts endpoint.
+func (f *Server) SetAccountsFailure(fail bool) {
+	f.Mu.Lock()
+	defer f.Mu.Unlock()
 	f.failAccounts = fail
 }
 
-// setChatSearchFailure toggles a 400 response for chat searches.
-func (f *fakeBeeper) setChatSearchFailure(fail bool) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
+// SetChatSearchFailure toggles a 400 response for chat searches.
+func (f *Server) SetChatSearchFailure(fail bool) {
+	f.Mu.Lock()
+	defer f.Mu.Unlock()
 	f.failChatSearch = fail
 }
 
-// setChatGetFailure toggles a 400 response for chat-detail fetches of a chat.
-func (f *fakeBeeper) setChatGetFailure(chatID string, fail bool) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.failChatGets[chatID] = fail
+// SetChatGetFailure toggles a 400 response for chat-detail fetches of a chat.
+func (f *Server) SetChatGetFailure(chatID string, fail bool) {
+	f.Mu.Lock()
+	defer f.Mu.Unlock()
+	f.FailChatGets[chatID] = fail
 }
 
-func (f *fakeBeeper) addChat(ch *fakeChat) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.chats = append(f.chats, ch)
+func (f *Server) AddChat(ch *Chat) {
+	f.Mu.Lock()
+	defer f.Mu.Unlock()
+	f.Chats = append(f.Chats, ch)
 }
 
-func (f *fakeBeeper) chat(id string) *fakeChat {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	for _, ch := range f.chats {
+func (f *Server) Chat(id string) *Chat {
+	f.Mu.Lock()
+	defer f.Mu.Unlock()
+	for _, ch := range f.Chats {
 		if ch.ID == id {
 			return ch
 		}
@@ -234,11 +235,11 @@ func (f *fakeBeeper) chat(id string) *fakeChat {
 	return nil
 }
 
-// appendMsg adds a message to a chat and advances its LastActivity.
-func (f *fakeBeeper) appendMsg(chatID string, m fakeMsg) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	for _, ch := range f.chats {
+// AppendMsg adds a message to a chat and advances its LastActivity.
+func (f *Server) AppendMsg(chatID string, m Message) {
+	f.Mu.Lock()
+	defer f.Mu.Unlock()
+	for _, ch := range f.Chats {
 		if ch.ID == chatID {
 			ch.Msgs = append(ch.Msgs, m)
 			if m.Timestamp.After(ch.LastActivity) {
@@ -250,63 +251,63 @@ func (f *fakeBeeper) appendMsg(chatID string, m fakeMsg) {
 	require.Failf(f.t, "appendMsg failed", "unknown chat %s", chatID)
 }
 
-// prependMsgs adds messages behind a chat's existing oldest message, as Beeper
+// PrependMsgs adds messages behind a chat's existing oldest message, as Beeper
 // Desktop does when it finishes backfilling a network's older history. The
 // chat's lastActivity deliberately does not move: that is what makes the new
 // history invisible to activity-filtered enumeration and head reconciliation.
-func (f *fakeBeeper) prependMsgs(chatID string, msgs ...fakeMsg) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	for _, ch := range f.chats {
+func (f *Server) PrependMsgs(chatID string, msgs ...Message) {
+	f.Mu.Lock()
+	defer f.Mu.Unlock()
+	for _, ch := range f.Chats {
 		if ch.ID == chatID {
-			ch.Msgs = append(append([]fakeMsg{}, msgs...), ch.Msgs...)
+			ch.Msgs = append(append([]Message{}, msgs...), ch.Msgs...)
 			return
 		}
 	}
 	require.Failf(f.t, "prependMsgs failed", "unknown chat %s", chatID)
 }
 
-// requests returns the request log ("PATH?QUERY" entries).
-func (f *fakeBeeper) requests() []string {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return append([]string(nil), f.reqs...)
+// Requests returns the request log ("PATH?QUERY" entries).
+func (f *Server) Requests() []string {
+	f.Mu.Lock()
+	defer f.Mu.Unlock()
+	return append([]string(nil), f.Reqs...)
 }
 
-func (f *fakeBeeper) resetRequests() {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.reqs = nil
+func (f *Server) ResetRequests() {
+	f.Mu.Lock()
+	defer f.Mu.Unlock()
+	f.Reqs = nil
 }
 
-func (f *fakeBeeper) cancelMessageListFor(chatID string, cancelFn func()) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
+func (f *Server) CancelMessageListFor(chatID string, cancelFn func()) {
+	f.Mu.Lock()
+	defer f.Mu.Unlock()
 	f.cancelOnMessageListChatID = chatID
-	f.cancelFn = cancelFn
+	f.CancelFn = cancelFn
 }
 
-func (f *fakeBeeper) blockChatGetFor(chatID string) <-chan struct{} {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.blockChatGetID = chatID
+func (f *Server) BlockChatGetFor(chatID string) <-chan struct{} {
+	f.Mu.Lock()
+	defer f.Mu.Unlock()
+	f.BlockChatGetID = chatID
 	f.chatGetStarted = make(chan struct{})
 	return f.chatGetStarted
 }
 
-func (f *fakeBeeper) server() *httptest.Server {
-	return httptest.NewServer(f.handler())
+func (f *Server) HTTPServer() *httptest.Server {
+	return httptest.NewServer(f.Handler())
 }
 
-func (f *fakeBeeper) handler() http.HandlerFunc {
+func (f *Server) Handler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		f.mu.Lock()
+		f.Mu.Lock()
 		entry := r.URL.Path
 		if r.URL.RawQuery != "" {
 			entry += "?" + r.URL.RawQuery
 		}
-		f.reqs = append(f.reqs, entry)
-		f.mu.Unlock()
+		f.Reqs = append(f.Reqs, entry)
+		f.Mu.Unlock()
 
 		w.Header().Set("Content-Type", "application/json")
 		path := r.URL.Path
@@ -321,13 +322,13 @@ func (f *fakeBeeper) handler() http.HandlerFunc {
 			rest := strings.TrimPrefix(path, "/v1/chats/")
 			switch parts := strings.SplitN(rest, "/", 3); {
 			case len(parts) == 1:
-				f.mu.Lock()
-				blocked := f.blockChatGetID == parts[0]
+				f.Mu.Lock()
+				blocked := f.BlockChatGetID == parts[0]
 				started := f.chatGetStarted
 				if blocked {
-					f.blockChatGetID = ""
+					f.BlockChatGetID = ""
 				}
-				f.mu.Unlock()
+				f.Mu.Unlock()
 				if blocked {
 					close(started)
 					<-r.Context().Done()
@@ -335,13 +336,13 @@ func (f *fakeBeeper) handler() http.HandlerFunc {
 				}
 				f.writeChat(w, parts[0])
 			case len(parts) == 2 && parts[1] == "messages":
-				f.mu.Lock()
-				blocked := f.blockMessageListChatID == parts[0]
-				started := f.messageListStarted
+				f.Mu.Lock()
+				blocked := f.BlockMessageListChatID == parts[0]
+				started := f.MessageListStarted
 				if blocked {
-					f.blockMessageListChatID = ""
+					f.BlockMessageListChatID = ""
 				}
-				f.mu.Unlock()
+				f.Mu.Unlock()
 				if blocked {
 					close(started)
 					<-r.Context().Done()
@@ -359,9 +360,9 @@ func (f *fakeBeeper) handler() http.HandlerFunc {
 	}
 }
 
-func (f *fakeBeeper) writeAsset(w http.ResponseWriter, r *http.Request) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
+func (f *Server) writeAsset(w http.ResponseWriter, r *http.Request) {
+	f.Mu.Lock()
+	defer f.Mu.Unlock()
 	if failure, failing := f.assetErrors[r.URL.Query().Get("url")]; failing {
 		http.Error(w, failure.body, failure.status)
 		return
@@ -375,23 +376,23 @@ func (f *fakeBeeper) writeAsset(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(data)
 }
 
-func (f *fakeBeeper) writeAccounts(w http.ResponseWriter) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
+func (f *Server) writeAccounts(w http.ResponseWriter) {
+	f.Mu.Lock()
+	defer f.Mu.Unlock()
 	if f.failAccounts {
 		http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
 		return
 	}
-	accounts := f.accounts
+	accounts := f.Accounts
 	if accounts == nil {
 		accounts = []map[string]any{}
 	}
 	writeJSON(f.t, w, accounts)
 }
 
-func (f *fakeBeeper) writeChatSearch(w http.ResponseWriter, r *http.Request) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
+func (f *Server) writeChatSearch(w http.ResponseWriter, r *http.Request) {
+	f.Mu.Lock()
+	defer f.Mu.Unlock()
 	if f.failChatSearch {
 		http.Error(w, `{"error":"transient"}`, http.StatusBadRequest)
 		return
@@ -407,8 +408,8 @@ func (f *fakeBeeper) writeChatSearch(w http.ResponseWriter, r *http.Request) {
 		}
 		after = t
 	}
-	var matched []*fakeChat
-	for _, ch := range f.chats {
+	var matched []*Chat
+	for _, ch := range f.Chats {
 		filterAccountID := ch.AccountID
 		if ch.SearchAccountID != "" {
 			filterAccountID = ch.SearchAccountID
@@ -426,13 +427,13 @@ func (f *fakeBeeper) writeChatSearch(w http.ResponseWriter, r *http.Request) {
 	// With chatPageSize set, mirror the live API's newest-activity-first order
 	// and hand out an opaque cursor (here: the offset of the next page).
 	window, oldestCursor, hasMore := matched, any(nil), false
-	if f.chatPageSize > 0 {
+	if f.ChatPageSize > 0 {
 		sort.SliceStable(matched, func(i, j int) bool {
 			return matched[i].LastActivity.After(matched[j].LastActivity)
 		})
 		start, _ := strconv.Atoi(q.Get("cursor"))
 		start = min(max(start, 0), len(matched))
-		end := min(start+f.chatPageSize, len(matched))
+		end := min(start+f.ChatPageSize, len(matched))
 		window = matched[start:end]
 		if end < len(matched) {
 			oldestCursor, hasMore = strconv.Itoa(end), true
@@ -448,18 +449,18 @@ func (f *fakeBeeper) writeChatSearch(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (f *fakeBeeper) writeChat(w http.ResponseWriter, chatID string) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.failChatGets[chatID] {
+func (f *Server) writeChat(w http.ResponseWriter, chatID string) {
+	f.Mu.Lock()
+	defer f.Mu.Unlock()
+	if f.FailChatGets[chatID] {
 		http.Error(w, `{"error":"transient"}`, http.StatusBadRequest)
 		return
 	}
-	if f.goneChatGets[chatID] {
+	if f.GoneChatGets[chatID] {
 		http.Error(w, `{"error":"chat not found"}`, http.StatusNotFound)
 		return
 	}
-	for _, ch := range f.chats {
+	for _, ch := range f.Chats {
 		if ch.ID == chatID {
 			writeJSON(f.t, w, f.chatJSON(ch, false))
 			return
@@ -471,7 +472,7 @@ func (f *fakeBeeper) writeChat(w http.ResponseWriter, chatID string) {
 // chatJSON renders a chat. Listing entries truncate the participant list when
 // ParticipantsTruncated is set (mirroring the API's 20-participant cap on
 // search results); the detail endpoint always returns everyone.
-func (f *fakeBeeper) chatJSON(ch *fakeChat, listing bool) map[string]any {
+func (f *Server) chatJSON(ch *Chat, listing bool) map[string]any {
 	parts := ch.Participants
 	hasMore := false
 	if (listing && ch.ParticipantsTruncated) || (!listing && ch.DetailTruncated) {
@@ -503,19 +504,19 @@ func (f *fakeBeeper) chatJSON(ch *fakeChat, listing bool) map[string]any {
 	}
 }
 
-func (f *fakeBeeper) writeMessages(w http.ResponseWriter, r *http.Request, chatID string) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.pagesServed++
-	if f.cancelAfterPages > 0 && f.pagesServed == f.cancelAfterPages && f.cancelFn != nil {
-		defer f.cancelFn() // after the response is written
+func (f *Server) writeMessages(w http.ResponseWriter, r *http.Request, chatID string) {
+	f.Mu.Lock()
+	defer f.Mu.Unlock()
+	f.PagesServed++
+	if f.CancelAfterPages > 0 && f.PagesServed == f.CancelAfterPages && f.CancelFn != nil {
+		defer f.CancelFn() // after the response is written
 	}
-	if f.cancelOnMessageListChatID == chatID && f.cancelFn != nil {
-		defer f.cancelFn() // after the response is written
+	if f.cancelOnMessageListChatID == chatID && f.CancelFn != nil {
+		defer f.CancelFn() // after the response is written
 		f.cancelOnMessageListChatID = ""
 	}
-	var ch *fakeChat
-	for _, c := range f.chats {
+	var ch *Chat
+	for _, c := range f.Chats {
 		if c.ID == chatID {
 			ch = c
 			break
@@ -536,7 +537,7 @@ func (f *fakeBeeper) writeMessages(w http.ResponseWriter, r *http.Request, chatI
 	}
 	q := r.URL.Query()
 	cursor := q.Get("cursor")
-	if failCursor, ok := f.failMessageListCursor[chatID]; ok && cursor == failCursor {
+	if failCursor, ok := f.FailMessageListCursor[chatID]; ok && cursor == failCursor {
 		http.Error(w, `{"error":"cursor fetch failed"}`, http.StatusBadRequest)
 		return
 	}
@@ -546,27 +547,27 @@ func (f *fakeBeeper) writeMessages(w http.ResponseWriter, r *http.Request, chatI
 	}
 
 	msgs := ch.Msgs // oldest → newest
-	var window []fakeMsg
+	var window []Message
 	switch {
 	case cursor == "":
-		start := max(0, len(msgs)-f.pageSize)
+		start := max(0, len(msgs)-f.PageSize)
 		window = msgs[start:]
 	case direction == "before":
 		cur, _ := strconv.Atoi(cursor)
 		end := sort.Search(len(msgs), func(i int) bool { return msgs[i].SortKey >= cur })
-		start := max(0, end-f.pageSize)
+		start := max(0, end-f.PageSize)
 		window = msgs[start:end]
 	default: // "after"
 		cur, _ := strconv.Atoi(cursor)
 		start := sort.Search(len(msgs), func(i int) bool { return msgs[i].SortKey > cur })
-		end := min(len(msgs), start+f.pageSize)
+		end := min(len(msgs), start+f.PageSize)
 		window = msgs[start:end]
 	}
 
 	// Non-advancing head emulation: direction=after re-serves the head page
 	// under the caller's own cursor.
 	if ch.StuckHead && direction == "after" && cursor != "" {
-		start := max(0, len(msgs)-f.pageSize)
+		start := max(0, len(msgs)-f.PageSize)
 		window = msgs[start:]
 	}
 
@@ -603,14 +604,14 @@ func (f *fakeBeeper) writeMessages(w http.ResponseWriter, r *http.Request, chatI
 	writeJSON(f.t, w, out)
 }
 
-func (f *fakeBeeper) writeMessage(w http.ResponseWriter, chatID, messageID string) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
+func (f *Server) writeMessage(w http.ResponseWriter, chatID, messageID string) {
+	f.Mu.Lock()
+	defer f.Mu.Unlock()
 	if f.failMessageGets[messageID] {
 		http.Error(w, `{"error":"transient"}`, http.StatusBadRequest)
 		return
 	}
-	for _, ch := range f.chats {
+	for _, ch := range f.Chats {
 		if ch.ID != chatID {
 			continue
 		}
@@ -624,7 +625,7 @@ func (f *fakeBeeper) writeMessage(w http.ResponseWriter, chatID, messageID strin
 	http.Error(w, `{"error":"message not found"}`, http.StatusNotFound)
 }
 
-func (f *fakeBeeper) messageJSON(ch *fakeChat, m *fakeMsg) map[string]any {
+func (f *Server) messageJSON(ch *Chat, m *Message) map[string]any {
 	typ := m.Type
 	if typ == "" {
 		typ = "TEXT"
@@ -680,4 +681,17 @@ func writeJSON(t *testing.T, w http.ResponseWriter, v any) {
 	assert.NoError(t, json.NewEncoder(w).Encode(v), "encode fake response")
 }
 
-func testToken(context.Context) (string, error) { return "test-token", nil }
+func Token(context.Context) (string, error) { return "test-token", nil }
+
+// HandlerTransport serves requests in process, so a synctest bubble sees a
+// blocked provider request as durably blocked and advances its fake clock.
+type HandlerTransport http.HandlerFunc
+
+func (h HandlerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	rec := httptest.NewRecorder()
+	h(rec, r)
+	if err := r.Context().Err(); err != nil {
+		return nil, err
+	}
+	return rec.Result(), nil
+}

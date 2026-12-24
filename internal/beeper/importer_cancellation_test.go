@@ -16,6 +16,7 @@ import (
 	"go.kenn.io/msgvault/internal/beeper/wire"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/beepertest"
 )
 
 // cancelOnLogHandler cancels synchronously when the store logs a chosen event,
@@ -112,7 +113,7 @@ func TestEnsureConversationCancellation(t *testing.T) {
 		count := tc.count
 		t.Run(fmt.Sprintf("%d members afterCapture=%t", count, tc.afterCapture), func(t *testing.T) {
 			assert, require := assert.New(t), require.New(t)
-			f := newFakeBeeper(t)
+			f := beepertest.New(t)
 			participants := make([]map[string]any, 0, count)
 			for i := range count {
 				participants = append(participants, map[string]any{
@@ -124,7 +125,7 @@ func TestEnsureConversationCancellation(t *testing.T) {
 			chat := observationChat(
 				"telegram", "Telegram", "@telegram_member0:beeper.local", participants...,
 			)
-			f.addChat(chat)
+			f.AddChat(chat)
 			imp, st, closeServer := newTestImporter(t, f)
 			defer closeServer()
 			sourceID := newBeeperTestSource(t, st, "telegram")
@@ -253,8 +254,8 @@ func TestEnsureConversationCancellationDuringMembership(t *testing.T) {
 func TestEnsureConversationCancellationDuringPartialRoster(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
 	const chatID = "!partial:example.com"
-	f := newFakeBeeper(t)
-	f.setChatGetFailure(chatID, true)
+	f := beepertest.New(t)
+	f.SetChatGetFailure(chatID, true)
 	imp, st, closeServer := newTestImporter(t, f)
 	defer closeServer()
 	sourceID := newBeeperTestSource(t, st, "telegram")
@@ -290,7 +291,7 @@ func TestEnsureConversationCancellationDuringPartialRoster(t *testing.T) {
 // serial: changes slog.Default and SQL logging.
 func TestEnsureConversationCancellationAtEntry(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	imp, st, closeServer := newTestImporter(t, f)
 	defer closeServer()
 	sourceID := newBeeperTestSource(t, st, "telegram")
@@ -303,7 +304,7 @@ func TestEnsureConversationCancellationAtEntry(t *testing.T) {
 	}, ImportOptions{AccountID: "telegram"}, &ImportSummary{})
 	require.ErrorIs(err, context.Canceled)
 	assert.False(complete)
-	assert.Empty(f.requests(), "an already-canceled import must not fetch the roster")
+	assert.Empty(f.Requests(), "an already-canceled import must not fetch the roster")
 	assert.Empty(handler.warnings, "an already-canceled import must not attempt archive writes")
 	var count int
 	require.NoError(st.DB().QueryRowContext(
@@ -362,9 +363,9 @@ func TestProcessMessageCancellation(t *testing.T) {
 func TestFlushRepliesCancellationKeepsPendingReplies(t *testing.T) {
 	require := require.New(t)
 
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	base := time.Now().Add(-90 * 24 * time.Hour).UTC().Truncate(time.Second)
-	ch := &fakeChat{
+	ch := &beepertest.Chat{
 		ID: "!flush:beeper.local", AccountID: "signal", Network: "Signal", Title: "Flush", Type: "single",
 		Participants: []map[string]any{
 			{"id": "@me:beeper.local", "fullName": "Test User", "isSelf": true},
@@ -372,7 +373,7 @@ func TestFlushRepliesCancellationKeepsPendingReplies(t *testing.T) {
 		},
 	}
 	for i := range 3 {
-		ch.Msgs = append(ch.Msgs, fakeMsg{
+		ch.Msgs = append(ch.Msgs, beepertest.Message{
 			ID: fmt.Sprintf("f%d", i), SortKey: i,
 			Timestamp: base.Add(time.Duration(i) * time.Minute),
 			Text:      fmt.Sprintf("flush %d", i),
@@ -381,7 +382,7 @@ func TestFlushRepliesCancellationKeepsPendingReplies(t *testing.T) {
 	}
 	ch.Msgs[2].LinkedMessageID = "f0"
 	ch.LastActivity = ch.Msgs[2].Timestamp
-	f.addChat(ch)
+	f.AddChat(ch)
 
 	imp, st, done := newTestImporter(t, f)
 	defer done()
@@ -392,8 +393,8 @@ func TestFlushRepliesCancellationKeepsPendingReplies(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	var walked atomic.Bool
-	f.cancelAfterPages = 2
-	f.cancelFn = func() { walked.Store(true) }
+	f.CancelAfterPages = 2
+	f.CancelFn = func() { walked.Store(true) }
 	installCancelOnLog(t, cancel, 1, func(record slog.Record) bool {
 		return record.Message == "sql tx begin" && walked.Load()
 	})
@@ -420,14 +421,14 @@ func TestFlushRepliesCancellationKeepsPendingReplies(t *testing.T) {
 }
 
 func TestFailedReplyPairsKeepTheirOrder(t *testing.T) {
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	chat := budgetTestChat("!retry:example.test", 4, time.Now().Add(-90*24*time.Hour))
 	for i := range chat.Msgs {
 		chat.Msgs[i].ID = fmt.Sprintf("f%d", i)
 	}
 	chat.Msgs[2].LinkedMessageID = "f0"
 	chat.Msgs[3].LinkedMessageID = "f1"
-	f.addChat(chat)
+	f.AddChat(chat)
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 	failWritesWhen(t, st, "messages", "UPDATE", "NEW.reply_to_message_id IS NOT NULL")
@@ -443,21 +444,21 @@ func TestFailedReplyPairsKeepTheirOrder(t *testing.T) {
 func TestBackfillAuxiliaryWriteCancellationRetriesPage(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
 
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	base := time.Now().Add(-90 * 24 * time.Hour).UTC().Truncate(time.Second)
-	ch := &fakeChat{
+	ch := &beepertest.Chat{
 		ID: "!tombstone:beeper.local", AccountID: "signal", Network: "Signal", Title: "Tombstone", Type: "single",
 		Participants: []map[string]any{
 			{"id": "@me:beeper.local", "fullName": "Test User", "isSelf": true},
 			{"id": "@signal_ann:beeper.local", "fullName": "Ann"},
 		},
-		Msgs: []fakeMsg{{
+		Msgs: []beepertest.Message{{
 			ID: "d0", Timestamp: base, IsDeleted: true,
 			SenderID: "@signal_ann:beeper.local", SenderName: "Ann",
 		}},
 		LastActivity: base,
 	}
-	f.addChat(ch)
+	f.AddChat(ch)
 
 	imp, st, done := newTestImporter(t, f)
 	defer done()
@@ -477,8 +478,8 @@ func TestBackfillAuxiliaryWriteCancellationRetriesPage(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	var walked atomic.Bool
-	f.cancelAfterPages = 1
-	f.cancelFn = func() { walked.Store(true) }
+	f.CancelAfterPages = 1
+	f.CancelFn = func() { walked.Store(true) }
 	handler := installCancelOnLog(t, cancel, 1, func(record slog.Record) bool {
 		return record.Message == "sql tx begin" && walked.Load()
 	})
@@ -503,21 +504,21 @@ func TestBackfillAuxiliaryWriteCancellationRetriesPage(t *testing.T) {
 func TestIncrementalAuxiliaryWriteCancellationRetriesPage(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
 
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	base := time.Now().Add(-90 * 24 * time.Hour).UTC().Truncate(time.Second)
-	ch := &fakeChat{
+	ch := &beepertest.Chat{
 		ID: "!headtombstone:beeper.local", AccountID: "signal", Network: "Signal", Title: "Head", Type: "single",
 		Participants: []map[string]any{
 			{"id": "@me:beeper.local", "fullName": "Test User", "isSelf": true},
 			{"id": "@signal_ann:beeper.local", "fullName": "Ann"},
 		},
-		Msgs: []fakeMsg{{
+		Msgs: []beepertest.Message{{
 			ID: "h0", Timestamp: base, Text: "soon deleted",
 			SenderID: "@signal_ann:beeper.local", SenderName: "Ann",
 		}},
 		LastActivity: base,
 	}
-	f.addChat(ch)
+	f.AddChat(ch)
 
 	imp, st, done := newTestImporter(t, f)
 	defer done()
@@ -527,13 +528,13 @@ func TestIncrementalAuxiliaryWriteCancellationRetriesPage(t *testing.T) {
 
 	// Beeper now reports the archived message deleted at the head of the
 	// chat, outside the reconciliation window.
-	f.mu.Lock()
-	ch.Msgs = append(ch.Msgs, fakeMsg{
+	f.Mu.Lock()
+	ch.Msgs = append(ch.Msgs, beepertest.Message{
 		ID: "h0", SortKey: 1, Timestamp: base, IsDeleted: true,
 		SenderID: "@signal_ann:beeper.local", SenderName: "Ann",
 	})
 	ch.LastActivity = time.Now().UTC()
-	f.mu.Unlock()
+	f.Mu.Unlock()
 
 	// The head page's only item is the tombstone, so the first transaction
 	// after the page is served is its write. A stop request cancels the run
@@ -541,7 +542,7 @@ func TestIncrementalAuxiliaryWriteCancellationRetriesPage(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	var walked atomic.Bool
-	f.cancelMessageListFor(ch.ID, func() { walked.Store(true) })
+	f.CancelMessageListFor(ch.ID, func() { walked.Store(true) })
 	handler := installCancelOnLog(t, cancel, 1, func(record slog.Record) bool {
 		return record.Message == "sql tx begin" && walked.Load()
 	})

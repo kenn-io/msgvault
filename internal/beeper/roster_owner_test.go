@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/msgvault/internal/beeper/wire"
+	"go.kenn.io/msgvault/internal/testutil/beepertest"
 )
 
 func TestImportDefersRosterAndContinues(t *testing.T) {
@@ -27,10 +28,10 @@ func TestImportDefersRosterAndContinues(t *testing.T) {
 func testImportDefersTruncatedRoster(t *testing.T, incomplete, omitted, bare bool) {
 	t.Helper()
 	require := require.New(t)
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	old := budgetTestChat("!old:example.test", 1, time.Now().Add(-time.Hour))
 	healthy := budgetTestChat("!healthy:example.test", 1, time.Now().Add(-time.Hour))
-	for _, chat := range []*fakeChat{old, healthy} {
+	for _, chat := range []*beepertest.Chat{old, healthy} {
 		chat.Participants[0]["id"] = "@signal_user:example.test"
 		chat.Msgs[0].SenderID = "@signal_user:example.test"
 	}
@@ -42,9 +43,9 @@ func testImportDefersTruncatedRoster(t *testing.T, incomplete, omitted, bare boo
 		old.Participants[0], old.Participants[1] = old.Participants[1], old.Participants[0]
 	}
 	old.ParticipantsTruncated = true
-	f.addChat(old)
+	f.AddChat(old)
 	if !bare {
-		f.addChat(healthy)
+		f.AddChat(healthy)
 	}
 	imp, st := newHandlerTestImporter(t, f)
 	t.Cleanup(func() { require.NoError(st.Close()) })
@@ -56,7 +57,7 @@ func testImportDefersTruncatedRoster(t *testing.T, incomplete, omitted, bare boo
 	sum, err := imp.Import(t.Context(), opts)
 	require.NoError(err)
 	if bare {
-		f.addChat(healthy)
+		f.AddChat(healthy)
 		imp = NewImporter(st, imp.client)
 		_, err = imp.Import(t.Context(), opts)
 		require.NoError(err)
@@ -82,7 +83,7 @@ func testImportDefersTruncatedRoster(t *testing.T, incomplete, omitted, bare boo
 	require.NoError(err)
 	now := time.Now()
 	if bare {
-		f.appendMsg(old.ID, fakeMsg{ID: "bare-new", SortKey: 100, Timestamp: now, SenderID: "@signal_user:example.test", Text: "new"})
+		f.AppendMsg(old.ID, beepertest.Message{ID: "bare-new", SortKey: 100, Timestamp: now, SenderID: "@signal_user:example.test", Text: "new"})
 		imp = NewImporter(st, imp.client)
 		_, err = imp.Import(t.Context(), opts)
 		require.NoError(err)
@@ -93,21 +94,21 @@ func testImportDefersTruncatedRoster(t *testing.T, incomplete, omitted, bare boo
 		require.Equal(oldOwner, sender)
 		return
 	}
-	f.appendMsg(healthy.ID, fakeMsg{ID: "healthy-new", SortKey: 100, Timestamp: now, SenderID: "@signal_user:example.test", Text: "healthy"})
+	f.AppendMsg(healthy.ID, beepertest.Message{ID: "healthy-new", SortKey: 100, Timestamp: now, SenderID: "@signal_user:example.test", Text: "healthy"})
 	if incomplete {
-		f.mu.Lock()
+		f.Mu.Lock()
 		old.DetailTruncated = true
-		f.mu.Unlock()
+		f.Mu.Unlock()
 	} else {
-		f.setChatGetFailure(old.ID, true)
+		f.SetChatGetFailure(old.ID, true)
 	}
 	for attempt := range 2 {
 		oldMessage := fmt.Sprintf("old-new-%d", attempt)
-		f.appendMsg(old.ID, fakeMsg{ID: oldMessage, SortKey: 100 + attempt, Timestamp: now.Add(time.Duration(attempt+1) * time.Second), SenderID: "@signal_user:example.test", Text: "old"})
+		f.AppendMsg(old.ID, beepertest.Message{ID: oldMessage, SortKey: 100 + attempt, Timestamp: now.Add(time.Duration(attempt+1) * time.Second), SenderID: "@signal_user:example.test", Text: "old"})
 		messageID := "healthy-new"
 		if attempt > 0 {
 			messageID = fmt.Sprintf("healthy-retry-%d", attempt)
-			f.appendMsg(healthy.ID, fakeMsg{ID: messageID, SortKey: 100 + attempt, Timestamp: now.Add(time.Duration(attempt+2) * time.Second), SenderID: "@signal_user:example.test", Text: "healthy"})
+			f.AppendMsg(healthy.ID, beepertest.Message{ID: messageID, SortKey: 100 + attempt, Timestamp: now.Add(time.Duration(attempt+2) * time.Second), SenderID: "@signal_user:example.test", Text: "healthy"})
 		}
 		imp = NewImporter(st, imp.client)
 		sum, err = imp.Import(t.Context(), opts)
@@ -138,10 +139,10 @@ func testImportDefersTruncatedRoster(t *testing.T, incomplete, omitted, bare boo
 		}
 	}
 	if !omitted {
-		f.mu.Lock()
+		f.Mu.Lock()
 		old.Participants[0]["phoneNumber"] = "+12025550125"
-		f.mu.Unlock()
-		f.appendMsg(old.ID, fakeMsg{ID: "old-changed-phone", SortKey: 102, Timestamp: now.Add(5 * time.Second), SenderID: "@signal_user:example.test", Text: "changed"})
+		f.Mu.Unlock()
+		f.AppendMsg(old.ID, beepertest.Message{ID: "old-changed-phone", SortKey: 102, Timestamp: now.Add(5 * time.Second), SenderID: "@signal_user:example.test", Text: "changed"})
 		imp = NewImporter(st, imp.client)
 		_, err = imp.Import(t.Context(), opts)
 		require.NoError(err)
@@ -151,10 +152,10 @@ func testImportDefersTruncatedRoster(t *testing.T, incomplete, omitted, bare boo
 		require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT sender_id FROM messages WHERE source_id = ? AND source_message_id = ?`), sum.SourceID, "old-changed-phone").Scan(&sender))
 		require.Equal(changedOwner, sender)
 	}
-	f.setChatGetFailure(old.ID, false)
-	f.mu.Lock()
+	f.SetChatGetFailure(old.ID, false)
+	f.Mu.Lock()
 	old.DetailTruncated = false
-	f.mu.Unlock()
+	f.Mu.Unlock()
 	imp = NewImporter(st, imp.client)
 	_, err = imp.Import(t.Context(), opts)
 	require.NoError(err)
@@ -188,13 +189,13 @@ func TestRosterEachChatKeepsItsOwnPhone(t *testing.T) {
 func testRosterEachChatKeepsItsOwnPhone(t *testing.T, messageFirst, sameRun, verified bool) {
 	t.Helper()
 	require := require.New(t)
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	old := budgetTestChat("!old-phone:example.test", 1, time.Now().Add(-time.Hour))
 	newer := budgetTestChat("!new-phone:example.test", 1, time.Now().Add(-time.Hour))
-	for _, chat := range []*fakeChat{old, newer} {
+	for _, chat := range []*beepertest.Chat{old, newer} {
 		chat.Participants[0]["id"] = "@signal_user:example.test"
 		chat.Msgs[0].SenderID = "@signal_user:example.test"
-		f.addChat(chat)
+		f.AddChat(chat)
 	}
 	old.Participants[0]["phoneNumber"] = "+12025550123"
 	newer.Participants[0]["phoneNumber"] = "+12025550124"
@@ -207,7 +208,7 @@ func testRosterEachChatKeepsItsOwnPhone(t *testing.T, messageFirst, sameRun, ver
 	require.NoError(err)
 	state := NewSyncState()
 	opts := ImportOptions{AccountID: "signal", NoMedia: true, ShouldStop: func() bool { return false }}
-	for _, chat := range []*fakeChat{old, newer} {
+	for _, chat := range []*beepertest.Chat{old, newer} {
 		if !sameRun {
 			imp = NewImporter(st, imp.client)
 		}
@@ -220,7 +221,7 @@ func testRosterEachChatKeepsItsOwnPhone(t *testing.T, messageFirst, sameRun, ver
 	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT sender_id FROM messages WHERE source_id = ? AND source_message_id = ?`), sourceID, newer.Msgs[0].ID).Scan(&newerSender))
 	require.Equal(newOwner, newerSender)
 	require.NotEqual(oldOwner, newOwner)
-	f.appendMsg(old.ID, fakeMsg{ID: "new-old-phone-message", SortKey: 100, Timestamp: time.Now(), SenderID: "@signal_user:example.test", Text: "Hello"})
+	f.AppendMsg(old.ID, beepertest.Message{ID: "new-old-phone-message", SortKey: 100, Timestamp: time.Now(), SenderID: "@signal_user:example.test", Text: "Hello"})
 	if !sameRun {
 		imp = NewImporter(st, imp.client)
 	}
@@ -251,24 +252,24 @@ func testRosterEachChatKeepsItsOwnPhone(t *testing.T, messageFirst, sameRun, ver
 
 func testCompleteListingVerificationFailure(t *testing.T) {
 	require := require.New(t)
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	first := budgetTestChat("!verify-deferred:example.test", 2, time.Now().Add(-48*time.Hour))
 	first.Participants = append(first.Participants, map[string]any{"id": "@signal_departed:example.test"})
 	later := budgetTestChat("!verify-later:example.test", 2, time.Now().Add(-72*time.Hour))
-	f.addChat(first)
-	f.addChat(later)
+	f.AddChat(first)
+	f.AddChat(later)
 	imp, st := newHandlerTestImporter(t, f)
 	t.Cleanup(func() { require.NoError(st.Close()) })
 	_, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
-	f.mu.Lock()
+	f.Mu.Lock()
 	first.Participants = first.Participants[:2]
-	for _, chat := range []*fakeChat{first, later} {
+	for _, chat := range []*beepertest.Chat{first, later} {
 		chat.LastActivity = time.Now()
-		chat.Msgs = append(chat.Msgs, fakeMsg{ID: chat.ID + "-new", SortKey: 99, Timestamp: chat.LastActivity, Text: "new", SenderID: "@signal_ann:beeper.local"})
+		chat.Msgs = append(chat.Msgs, beepertest.Message{ID: chat.ID + "-new", SortKey: 99, Timestamp: chat.LastActivity, Text: "new", SenderID: "@signal_ann:beeper.local"})
 	}
-	f.mu.Unlock()
-	f.setChatGetFailure(first.ID, true)
+	f.Mu.Unlock()
+	f.SetChatGetFailure(first.ID, true)
 	sum, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
 	require.NotNil(sum)

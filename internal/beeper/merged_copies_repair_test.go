@@ -8,16 +8,17 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/msgvault/internal/beeper/wire"
+	"go.kenn.io/msgvault/internal/testutil/beepertest"
 )
 
 func TestMergedCopiesRepairImportedFixture(t *testing.T) {
-	f := newFakeBeeper(t)
-	f.addChat(&fakeChat{
+	f := beepertest.New(t)
+	f.AddChat(&beepertest.Chat{
 		ID: "!container:example.test", AccountID: "beeper", MemberAccountIDs: []string{"signal"},
 		Merge:   &wire.ChatMerge{ChatIDs: []string{"!member:example.test"}, DefaultChatID: "!member:example.test"},
 		Network: "Beeper", Title: "Example", Type: "single", LastActivity: time.Now(),
 		Participants: []map[string]any{{"id": "@peer:example.test", "fullName": "Peer"}},
-		Msgs:         []fakeMsg{{ID: "101", ChatID: "!member:example.test", AccountID: "signal", SortKey: 101, Timestamp: time.Now().UTC().Truncate(time.Second), Text: "Synthetic message", SenderID: "@peer:example.test", SenderName: "Peer"}},
+		Msgs:         []beepertest.Message{{ID: "101", ChatID: "!member:example.test", AccountID: "signal", SortKey: 101, Timestamp: time.Now().UTC().Truncate(time.Second), Text: "Synthetic message", SenderID: "@peer:example.test", SenderName: "Peer"}},
 	})
 	imp, st, closeServer := newTestImporter(t, f)
 	defer closeServer()

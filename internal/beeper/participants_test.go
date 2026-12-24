@@ -12,6 +12,7 @@ import (
 	"go.kenn.io/msgvault/internal/beeperidentity"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/beepertest"
 )
 
 func TestResolveUserPhoneRungDedupesAcrossSources(t *testing.T) {
@@ -590,13 +591,13 @@ func TestSharedEmailMergeKeepsSenderCacheCurrent(t *testing.T) {
 	t.Parallel()
 	const upgraded, other = "@signal_c1:beeper.local", "@signal_c2:beeper.local"
 	assert, require := assert.New(t), require.New(t)
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	chat := budgetTestChat("!shared-email:example.test", 1, time.Now().Add(-48*time.Hour))
 	chat.Type = "group"
 	chat.Participants = append(chat.Participants,
 		map[string]any{"id": upgraded, "fullName": "Alex Upgraded", "email": "shared@example.test"},
 		map[string]any{"id": other, "fullName": "Alex Other", "email": "shared@example.test"})
-	f.addChat(chat)
+	f.AddChat(chat)
 	imp, st := newHandlerTestImporter(t, f)
 	t.Cleanup(func() { require.NoError(st.Close()) })
 	_, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal", NoMedia: true})
@@ -604,20 +605,20 @@ func TestSharedEmailMergeKeepsSenderCacheCurrent(t *testing.T) {
 	require.Equal(participantForBeeperUser(t, st, upgraded), participantForBeeperUser(t, st, other),
 		"both IDs share the email participant")
 
-	f.mu.Lock()
+	f.Mu.Lock()
 	for _, member := range chat.Participants {
 		if member["id"] == upgraded {
 			member["phoneNumber"] = "+12025550177"
 		}
 	}
-	f.mu.Unlock()
-	f.appendMsg(chat.ID, fakeMsg{
+	f.Mu.Unlock()
+	f.AppendMsg(chat.ID, beepertest.Message{
 		ID: chat.ID + "-other", SortKey: 1, Timestamp: time.Now(), Text: "after merge",
 		SenderID: other, SenderName: "Alex Other",
 	})
-	f.mu.Lock()
+	f.Mu.Lock()
 	chat.DetailTruncated = true
-	f.mu.Unlock()
+	f.Mu.Unlock()
 	_, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err, "the other ID's message must not use the merged-away participant")
 
@@ -632,9 +633,9 @@ func TestSharedEmailMergeKeepsSenderCacheCurrent(t *testing.T) {
 	receipts, err := st.BeeperRosterReceiptsContext(t.Context(), source.ID, rosterProvider(chat.ID))
 	require.NoError(err)
 	assert.Equal(strconv.FormatInt(phone, 10), receipts[imp.res.identifierForUser(other)].Name)
-	f.mu.Lock()
+	f.Mu.Lock()
 	chat.DetailTruncated = false
-	f.mu.Unlock()
+	f.Mu.Unlock()
 	imp = NewImporter(st, imp.client)
 	_, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
@@ -642,11 +643,11 @@ func TestSharedEmailMergeKeepsSenderCacheCurrent(t *testing.T) {
 	receipts, err = st.BeeperRosterReceiptsContext(t.Context(), source.ID, rosterProvider(chat.ID))
 	require.NoError(err)
 	assert.Equal(strconv.FormatInt(phone, 10), receipts[imp.res.identifierForUser(other)].Name)
-	f.mu.Lock()
+	f.Mu.Lock()
 	chat.ParticipantsTruncated = true
-	f.mu.Unlock()
-	f.setChatGetFailure(chat.ID, true)
-	f.appendMsg(chat.ID, fakeMsg{ID: chat.ID + "-after-restart", SortKey: 100, Timestamp: time.Now().Add(time.Second), Text: "after restart", SenderID: other})
+	f.Mu.Unlock()
+	f.SetChatGetFailure(chat.ID, true)
+	f.AppendMsg(chat.ID, beepertest.Message{ID: chat.ID + "-after-restart", SortKey: 100, Timestamp: time.Now().Add(time.Second), Text: "after restart", SenderID: other})
 	imp = NewImporter(st, imp.client)
 	_, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal", NoMedia: true, Scheduled: true})
 	var partial *PartialSyncError

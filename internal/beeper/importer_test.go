@@ -19,6 +19,7 @@ import (
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/beepertest"
 )
 
 func TestImporterScopesEveryStoreOwningHelper(t *testing.T) {
@@ -51,9 +52,9 @@ func TestImporterScopesEveryStoreOwningHelper(t *testing.T) {
 // e2eChat builds a chat exercising every persist path: replies, reactions,
 // deletions, hidden events, edits, transcriptions, and mentions. Timestamps
 // are older than the reconcile window so head re-walks terminate immediately.
-func e2eChat() *fakeChat {
+func e2eChat() *beepertest.Chat {
 	base := time.Now().Add(-30 * 24 * time.Hour).UTC().Truncate(time.Second)
-	ch := &fakeChat{
+	ch := &beepertest.Chat{
 		ID: "!e2e:beeper.local", AccountID: "signal", Network: "Signal",
 		Title: "E2E", Type: "group",
 		Participants: []map[string]any{
@@ -63,7 +64,7 @@ func e2eChat() *fakeChat {
 		},
 	}
 	for i := range 45 {
-		m := fakeMsg{
+		m := beepertest.Message{
 			ID: "m" + strconv.Itoa(i), SortKey: i,
 			Timestamp: base.Add(time.Duration(i) * time.Minute),
 			Text:      "hello " + strconv.Itoa(i),
@@ -99,11 +100,11 @@ func e2eChat() *fakeChat {
 	return ch
 }
 
-func newTestImporter(t *testing.T, f *fakeBeeper) (*Importer, *store.Store, func()) {
+func newTestImporter(t *testing.T, f *beepertest.Server) (*Importer, *store.Store, func()) {
 	t.Helper()
-	srv := f.server()
+	srv := f.HTTPServer()
 	st := testutil.NewTestStore(t)
-	imp := NewImporter(st, NewClient(srv.URL, testToken, 10000))
+	imp := NewImporter(st, NewClient(srv.URL, beepertest.Token, 10000))
 	return imp, st, srv.Close
 }
 
@@ -118,14 +119,14 @@ func TestFailedReplyLinkIsRetried(t *testing.T) {
 		full bool
 	}{"old": {age: 90 * 24 * time.Hour}, "recent": {age: time.Hour}, "full without reply": {age: 90 * 24 * time.Hour, full: true}} {
 		t.Run(name, func(t *testing.T) {
-			f := newFakeBeeper(t)
+			f := beepertest.New(t)
 			chat := budgetTestChat("!retry:example.test", 4, time.Now().Add(-tc.age))
 			for i := range chat.Msgs {
 				chat.Msgs[i].ID = "f" + strconv.Itoa(i)
 			}
 			chat.Msgs[2].LinkedMessageID = "f0"
 			chat.Msgs[3].LinkedMessageID = "f1"
-			f.addChat(chat)
+			f.AddChat(chat)
 			imp, st, done := newTestImporter(t, f)
 			defer done()
 			release := failWritesWhen(t, st, "messages", "UPDATE", "NEW.source_message_id = 'f2' AND NEW.reply_to_message_id IS NOT NULL")
@@ -159,9 +160,9 @@ func TestFailedReplyLinkIsRetried(t *testing.T) {
 			}
 			release()
 			if tc.full {
-				f.mu.Lock()
+				f.Mu.Lock()
 				chat.Msgs = append(chat.Msgs[:2], chat.Msgs[3:]...)
-				f.mu.Unlock()
+				f.Mu.Unlock()
 				opts.Full = true
 			}
 			sum, err := imp.Import(t.Context(), opts)
@@ -173,11 +174,11 @@ func TestFailedReplyLinkIsRetried(t *testing.T) {
 	}
 }
 
-func newHandlerTestImporter(t *testing.T, f *fakeBeeper) (*Importer, *store.Store) {
+func newHandlerTestImporter(t *testing.T, f *beepertest.Server) (*Importer, *store.Store) {
 	t.Helper()
 	st := testutil.NewTestStore(t)
-	client := NewClient("http://beeper.test", testToken, 10000)
-	client.http.Transport = handlerTransport(f.handler())
+	client := NewClient("http://beeper.test", beepertest.Token, 10000)
+	client.http.Transport = beepertest.HandlerTransport(f.Handler())
 	return NewImporter(st, client), st
 }
 
@@ -186,14 +187,14 @@ func TestImporterColdPolicyQuietLegacyRosterRepair(t *testing.T) {
 	for _, unknown := range []bool{false, true} {
 		t.Run(strconv.FormatBool(unknown), func(t *testing.T) {
 			assertions, requirements := assert.New(t), require.New(t)
-			f := newFakeBeeper(t)
+			f := beepertest.New(t)
 			chat := mediaChat()
-			f.addChat(chat)
+			f.AddChat(chat)
 			active := mediaChat()
 			active.ID = "!active:beeper.local"
 			active.LastActivity = time.Now().UTC()
 			active.Msgs = nil
-			f.addChat(active)
+			f.AddChat(active)
 			imp, st, done := newTestImporter(t, f)
 			defer done()
 			_, err := st.ConfigureConversationPolicy(t.Context(), conversationpolicy.RecommendedSettings(), time.Now())
@@ -212,16 +213,16 @@ func TestImporterColdPolicyQuietLegacyRosterRepair(t *testing.T) {
 			}
 			richParticipant, err := st.EnsureParticipant("repaired@example.test", "Independent contact", "example.test")
 			requirements.NoError(err)
-			f.mu.Lock()
+			f.Mu.Lock()
 			chat.Participants = append(chat.Participants, map[string]any{
 				"id": "@signal_bob:beeper.local", "fullName": "Bob", "email": "repaired@example.test",
 			})
-			f.mu.Unlock()
+			f.Mu.Unlock()
 			requirements.NoError(st.SetConversationRosterRepairPendingContext(t.Context(), conversationID, true))
 			_, err = st.RefreshConversationPolicy(t.Context(), []int64{conversationID}, time.Now())
 			requirements.NoError(err)
 			assertions.Equal(conversationpolicy.Cold, coldPolicyTier(t, st, chat.ID))
-			f.resetRequests()
+			f.ResetRequests()
 			_, err = imp.Import(t.Context(), opts)
 			requirements.NoError(err)
 			assertions.Equal(conversationpolicy.Full, coldPolicyTier(t, st, chat.ID))
@@ -243,12 +244,12 @@ func TestImporterColdPolicyQuietLegacyRosterRepair(t *testing.T) {
 			assertions.Equal(before.Oldest, after.Oldest)
 			assertions.True(after.Done)
 			isChatProbe := func(req string) bool { return strings.SplitN(req, "?", 2)[0] == "/v1/chats/"+chat.ID }
-			assertions.True(slices.ContainsFunc(f.requests(), isChatProbe))
-			assertions.False(slices.ContainsFunc(f.requests(), func(req string) bool { return strings.HasPrefix(req, "/v1/chats/"+chat.ID+"/messages?") }), "quiet repair and promotion must not fetch message history")
-			f.resetRequests()
+			assertions.True(slices.ContainsFunc(f.Requests(), isChatProbe))
+			assertions.False(slices.ContainsFunc(f.Requests(), func(req string) bool { return strings.HasPrefix(req, "/v1/chats/"+chat.ID+"/messages?") }), "quiet repair and promotion must not fetch message history")
+			f.ResetRequests()
 			_, err = imp.Import(t.Context(), opts)
 			requirements.NoError(err)
-			assertions.False(slices.ContainsFunc(f.requests(), isChatProbe), "resolved quiet rooms need no further metadata probe")
+			assertions.False(slices.ContainsFunc(f.Requests(), isChatProbe), "resolved quiet rooms need no further metadata probe")
 		})
 	}
 }
@@ -256,14 +257,14 @@ func TestImporterColdPolicyQuietLegacyRosterRepair(t *testing.T) {
 func TestImporterColdPolicyActiveRosterRepairAfterFailure(t *testing.T) {
 	t.Parallel()
 	assertions, requirements := assert.New(t), require.New(t)
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	quiet := mediaChat()
-	f.addChat(quiet)
+	f.AddChat(quiet)
 	active := mediaChat()
 	active.ID = "!active-partial-repair:beeper.local"
 	active.LastActivity = time.Now().UTC()
 	active.Msgs = nil
-	f.addChat(active)
+	f.AddChat(active)
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 	opts := ImportOptions{AccountID: "signal", NoMedia: true}
@@ -275,13 +276,13 @@ func TestImporterColdPolicyActiveRosterRepairAfterFailure(t *testing.T) {
 	requirements.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT id FROM conversations
 		WHERE source_id = ? AND source_conversation_id = ?`), source.ID, quiet.ID).Scan(&conversationID))
 	requirements.NoError(st.SetConversationMetadata(conversationID, sql.NullString{String: "{}", Valid: true}))
-	f.mu.Lock()
+	f.Mu.Lock()
 	quiet.Participants = []map[string]any{
 		{"id": "@me:beeper.local", "fullName": "Test User", "isSelf": true},
 		{"id": "@signal_bob:beeper.local", "fullName": "Bob"},
 		{"id": "@signal_carla:beeper.local", "fullName": "Carla"},
 	}
-	f.mu.Unlock()
+	f.Mu.Unlock()
 	release := installQuietRosterReplacementFailure(t, st)
 
 	sum, err := imp.Import(t.Context(), opts)
@@ -302,15 +303,15 @@ func TestImporterColdPolicyActiveRosterRepairAfterFailure(t *testing.T) {
 	assertions.Equal([]string{quiet.ID}, ids,
 		"a committed member count must not hide a roster whose participant replacement failed")
 
-	f.resetRequests()
+	f.ResetRequests()
 	_, err = imp.Import(t.Context(), opts)
 	requirements.NoError(err, "a persistent write failure must not fail later syncs")
-	assertions.False(slices.ContainsFunc(f.requests(), func(req string) bool {
+	assertions.False(slices.ContainsFunc(f.Requests(), func(req string) bool {
 		return strings.SplitN(req, "?", 2)[0] == "/v1/chats/"+quiet.ID
 	}), "the backed-off room is not retried on the next sync")
 
 	release()
-	f.appendMsg(quiet.ID, fakeMsg{
+	f.AppendMsg(quiet.ID, beepertest.Message{
 		ID: "resumed-active-roster-repair", SortKey: 1, Timestamp: time.Now().UTC(),
 		Text: "new activity", SenderID: "@signal_bob:beeper.local", SenderName: "Bob",
 	})
@@ -326,14 +327,14 @@ func TestImporterColdPolicyActiveRosterRepairAfterFailure(t *testing.T) {
 func TestQuietRosterRepairRunsDespiteMessageFetchErrors(t *testing.T) {
 	t.Parallel()
 	assertions, requirements := assert.New(t), require.New(t)
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	quiet := mediaChat()
-	f.addChat(quiet)
+	f.AddChat(quiet)
 	active := mediaChat()
 	active.ID = "!active-fetch-error:beeper.local"
 	active.LastActivity = time.Now().UTC()
 	active.Msgs = nil
-	f.addChat(active)
+	f.AddChat(active)
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 	opts := ImportOptions{AccountID: "signal", NoMedia: true}
@@ -344,7 +345,7 @@ func TestQuietRosterRepairRunsDespiteMessageFetchErrors(t *testing.T) {
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE conversations SET metadata = '{}'
 		WHERE source_id = ? AND source_conversation_id = ?`), source.ID, quiet.ID)
 	requirements.NoError(err)
-	f.setMessageListFailure(active.ID, true)
+	f.SetMessageListFailure(active.ID, true)
 
 	summary, err := imp.Import(t.Context(), opts)
 	var partial *PartialSyncError
@@ -358,18 +359,18 @@ func TestQuietRosterRepairRunsDespiteMessageFetchErrors(t *testing.T) {
 func TestQuietRosterRepairOfGoneChatLeavesNoFetchFailure(t *testing.T) {
 	t.Parallel()
 	assertions, requirements := assert.New(t), require.New(t)
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	quiet := mediaChat()
-	f.addChat(quiet)
+	f.AddChat(quiet)
 	active := mediaChat()
 	active.ID = "!active-gone-repair:beeper.local"
 	active.LastActivity = time.Now().UTC()
 	active.Msgs = nil
-	f.addChat(active)
+	f.AddChat(active)
 	imp, st, done := newTestImporter(t, f)
 	defer done()
-	provider := f.handler()
-	imp.client.http.Transport = handlerTransport(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	provider := f.Handler()
+	imp.client.http.Transport = beepertest.HandlerTransport(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1/accounts/signal" {
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"accountID":"signal","bridge":{"type":"signal"},"status":"connected"}`))
@@ -412,9 +413,9 @@ func TestQuietRosterRepairOfGoneChatLeavesNoFetchFailure(t *testing.T) {
 	requirements.NoError(err)
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE sync_runs SET cursor_after = ? WHERE id = ?`), cursor, run.ID)
 	requirements.NoError(err)
-	f.mu.Lock()
-	f.goneChatGets = map[string]bool{quiet.ID: true}
-	f.mu.Unlock()
+	f.Mu.Lock()
+	f.GoneChatGets = map[string]bool{quiet.ID: true}
+	f.Mu.Unlock()
 
 	_, err = imp.Import(t.Context(), opts)
 	requirements.NoError(err)
@@ -480,14 +481,14 @@ func installQuietRosterReplacementFailure(t *testing.T, st *store.Store) func() 
 func TestQuietRosterFailureDoesNotBlockActiveSync(t *testing.T) {
 	t.Parallel()
 	assertions, requirements := assert.New(t), require.New(t)
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	quiet := mediaChat()
-	f.addChat(quiet)
+	f.AddChat(quiet)
 	active := mediaChat()
 	active.ID = "!active-repair:beeper.local"
 	active.LastActivity = time.Now().UTC().Add(-time.Hour)
 	active.Msgs = nil
-	f.addChat(active)
+	f.AddChat(active)
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 	opts := ImportOptions{AccountID: "signal", NoMedia: true}
@@ -497,25 +498,25 @@ func TestQuietRosterFailureDoesNotBlockActiveSync(t *testing.T) {
 	var conversationID int64
 	requirements.NoError(st.DB().QueryRowContext(t.Context(), `SELECT conversation_id FROM messages LIMIT 1`).Scan(&conversationID))
 	requirements.NoError(st.MarkConversationMemberCountUnknown(conversationID))
-	f.setChatGetFailure(quiet.ID, true)
-	f.appendMsg(active.ID, fakeMsg{ID: "fresh-repair", SortKey: 1, Timestamp: time.Now().UTC(), Text: "fresh", SenderID: "@me:beeper.local"})
-	f.resetRequests()
+	f.SetChatGetFailure(quiet.ID, true)
+	f.AppendMsg(active.ID, beepertest.Message{ID: "fresh-repair", SortKey: 1, Timestamp: time.Now().UTC(), Text: "fresh", SenderID: "@me:beeper.local"})
+	f.ResetRequests()
 	summary, err := imp.Import(t.Context(), opts)
 	requirements.NoError(err, "best-effort membership repair must not fail a message-complete sync")
 	assertions.EqualValues(1, summary.MessagesAdded)
 	assertions.Zero(summary.FetchErrors)
 	assertions.Zero(summary.Errors)
 	assertions.Greater(latestBeeperState(t, imp).ListWatermark, before)
-	requests := f.requests()
+	requests := f.Requests()
 	probeIndex := slices.IndexFunc(requests, func(req string) bool { return strings.SplitN(req, "?", 2)[0] == "/v1/chats/"+quiet.ID })
 	messageIndex := slices.IndexFunc(requests, func(req string) bool { return strings.HasPrefix(req, "/v1/chats/"+active.ID+"/messages") })
 	assertions.Greater(probeIndex, messageIndex, "active history must run before optional roster repairs")
-	f.resetRequests()
+	f.ResetRequests()
 	_, err = imp.Import(t.Context(), opts)
 	requirements.NoError(err)
-	assertions.False(slices.ContainsFunc(f.requests(), func(req string) bool { return strings.SplitN(req, "?", 2)[0] == "/v1/chats/"+quiet.ID }), "failed repairs back off across syncs")
-	f.setChatGetFailure(quiet.ID, false)
-	f.appendMsg(quiet.ID, fakeMsg{ID: "quiet-active-again", SortKey: 1, Timestamp: time.Now().UTC(), Text: "active again", SenderID: "@me:beeper.local"})
+	assertions.False(slices.ContainsFunc(f.Requests(), func(req string) bool { return strings.SplitN(req, "?", 2)[0] == "/v1/chats/"+quiet.ID }), "failed repairs back off across syncs")
+	f.SetChatGetFailure(quiet.ID, false)
+	f.AppendMsg(quiet.ID, beepertest.Message{ID: "quiet-active-again", SortKey: 1, Timestamp: time.Now().UTC(), Text: "active again", SenderID: "@me:beeper.local"})
 	_, err = imp.Import(t.Context(), opts)
 	requirements.NoError(err)
 	assertions.Empty(latestBeeperState(t, imp).Chats[quiet.ID].RosterRetryAfter, "a successful active refresh clears the backoff")
@@ -524,20 +525,20 @@ func TestQuietRosterFailureDoesNotBlockActiveSync(t *testing.T) {
 // serial: changes routeProbeTimeout.
 func TestQuietRosterBudgetExpiryBacksOffBeforeTryingLaterRoom(t *testing.T) {
 	requirements := require.New(t)
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	stalled := mediaChat()
 	stalled.ID = "!stalled-roster:beeper.local"
 	stalled.Msgs[0].ID = "stalled-roster-message"
-	f.addChat(stalled)
+	f.AddChat(stalled)
 	later := mediaChat()
 	later.ID = "!later-roster:beeper.local"
 	later.Msgs[0].ID = "later-roster-message"
-	f.addChat(later)
+	f.AddChat(later)
 	active := mediaChat()
 	active.ID = "!active-roster:beeper.local"
 	active.LastActivity = time.Now().UTC()
 	active.Msgs = nil
-	f.addChat(active)
+	f.AddChat(active)
 	imp, st := newHandlerTestImporter(t, f)
 
 	_, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal", NoMedia: true})
@@ -554,20 +555,20 @@ func TestQuietRosterBudgetExpiryBacksOffBeforeTryingLaterRoom(t *testing.T) {
 	oldTimeout := routeProbeTimeout
 	routeProbeTimeout = 30 * time.Second
 	t.Cleanup(func() { routeProbeTimeout = oldTimeout })
-	started := f.blockChatGetFor(stalled.ID)
+	started := f.BlockChatGetFor(stalled.ID)
 	synctest.Test(t, func(t *testing.T) {
 		assertions, requirements := assert.New(t), require.New(t)
 		start := time.Now()
-		f.mu.Lock()
+		f.Mu.Lock()
 		stalled.LastActivity = start.Add(-48 * time.Hour)
 		later.LastActivity = start.Add(-47 * time.Hour)
 		active.LastActivity = start
-		f.mu.Unlock()
+		f.Mu.Unlock()
 		// The first sync ran on the real clock, which is ahead of this one.
 		saved := latestBeeperState(t, imp)
 		saved.ListWatermark = formatWatermark(start)
 		saveBeeperState(t, imp, saved)
-		f.resetRequests()
+		f.ResetRequests()
 
 		_, err := imp.Import(t.Context(), ImportOptions{
 			AccountID: "signal", NoMedia: true, StopAt: start.Add(2 * time.Second),
@@ -586,10 +587,10 @@ func TestQuietRosterBudgetExpiryBacksOffBeforeTryingLaterRoom(t *testing.T) {
 		assertions.NotEmpty(state.Chats[stalled.ID].RosterRetryAfter, "deadline cancellation must persist retry backoff")
 		assertions.Empty(state.Chats[later.ID].RosterRetryAfter, "the later room was not attempted in the expired run")
 
-		f.resetRequests()
+		f.ResetRequests()
 		_, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal", NoMedia: true})
 		requirements.NoError(err)
-		requests := f.requests()
+		requests := f.Requests()
 		isChatProbe := func(chatID string) func(string) bool {
 			return func(request string) bool {
 				return strings.SplitN(request, "?", 2)[0] == "/v1/chats/"+chatID
@@ -606,18 +607,18 @@ func TestQuietRosterBudgetExpiryBacksOffBeforeTryingLaterRoom(t *testing.T) {
 func TestQuietRosterRepairsMakeProgressInBatches(t *testing.T) {
 	t.Parallel()
 	assertions, requirements := assert.New(t), require.New(t)
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	for i := range 17 {
 		chat := mediaChat()
 		chat.ID = "!repair" + strconv.Itoa(i) + ":beeper.local"
 		chat.Msgs[0].ID = "repair" + strconv.Itoa(i)
-		f.addChat(chat)
+		f.AddChat(chat)
 	}
 	active := mediaChat()
 	active.ID = "!repair-active:beeper.local"
 	active.LastActivity = time.Now().UTC()
 	active.Msgs = nil
-	f.addChat(active)
+	f.AddChat(active)
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 	opts := ImportOptions{AccountID: "signal", NoMedia: true}
@@ -642,11 +643,11 @@ func TestQuietRosterRepairsMakeProgressInBatches(t *testing.T) {
 func TestBeeperHTMLPersists(t *testing.T) {
 	t.Parallel()
 	assert, require := assert.New(t), require.New(t)
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	ch := mediaTranscriptChat()
 	ch.Msgs[0].ID = "html1"
 	ch.Msgs[0].Text = `<a href="https://loom.com/share/abc">Watch recording</a>`
-	f.addChat(ch)
+	f.AddChat(ch)
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 	_, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
@@ -661,8 +662,8 @@ func TestImportBackfillEndToEnd(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	f := newFakeBeeper(t)
-	f.addChat(e2eChat())
+	f := beepertest.New(t)
+	f.AddChat(e2eChat())
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 
@@ -796,14 +797,14 @@ func TestImportFindsQuietChatsDespiteAFutureActivityTime(t *testing.T) {
 			t.Parallel()
 			require := require.New(t)
 			future := time.Now().UTC().Add(365 * 24 * time.Hour)
-			f := newFakeBeeper(t)
+			f := beepertest.New(t)
 			quiet, wrongClock := mediaChat(), mediaChat()
 			wrongClock.ID, wrongClock.Msgs = "!wrong-clock:beeper.local", nil
 			if !alreadySaved {
 				wrongClock.LastActivity = future
 			}
-			f.addChat(quiet)
-			f.addChat(wrongClock)
+			f.AddChat(quiet)
+			f.AddChat(wrongClock)
 			imp, _, done := newTestImporter(t, f)
 			defer done()
 			opts := ImportOptions{AccountID: "signal", NoMedia: true}
@@ -820,7 +821,7 @@ func TestImportFindsQuietChatsDespiteAFutureActivityTime(t *testing.T) {
 				saveBeeperState(t, imp, state)
 			}
 
-			f.appendMsg(quiet.ID, fakeMsg{ID: "after-gap", SortKey: 1, Timestamp: time.Now().UTC().Add(-48 * time.Hour), Text: "hello", SenderID: "@me:beeper.local"})
+			f.AppendMsg(quiet.ID, beepertest.Message{ID: "after-gap", SortKey: 1, Timestamp: time.Now().UTC().Add(-48 * time.Hour), Text: "hello", SenderID: "@me:beeper.local"})
 			sum, err := imp.Import(t.Context(), opts)
 			require.NoError(err)
 			assert.EqualValues(t, 1, sum.MessagesAdded)
@@ -832,9 +833,9 @@ func TestImportFindsQuietChatsDespiteAFutureActivityTime(t *testing.T) {
 func TestImportRestartsAnInterruptedCycleWithAFutureActivityTime(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	visited := mediaChat()
-	f.addChat(visited)
+	f.AddChat(visited)
 	imp, _, done := newTestImporter(t, f)
 	defer done()
 	opts := ImportOptions{AccountID: "signal", NoMedia: true}
@@ -849,7 +850,7 @@ func TestImportRestartsAnInterruptedCycleWithAFutureActivityTime(t *testing.T) {
 	state.Chats[visited.ID].Visited = true
 	state.Chats[visited.ID].TailProbed = state.TailScanStarted
 	saveBeeperState(t, imp, state)
-	f.appendMsg(visited.ID, fakeMsg{ID: "after-stop", SortKey: 1, Timestamp: time.Now().UTC().Add(-48 * time.Hour), Text: "hello", SenderID: "@me:beeper.local"})
+	f.AppendMsg(visited.ID, beepertest.Message{ID: "after-stop", SortKey: 1, Timestamp: time.Now().UTC().Add(-48 * time.Hour), Text: "hello", SenderID: "@me:beeper.local"})
 
 	sum, err := imp.Import(t.Context(), opts)
 	require.NoError(err)
@@ -861,18 +862,18 @@ func TestImportScopesFallbackUserIDsByAccount(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	base := time.Now().Add(-30 * 24 * time.Hour).UTC().Truncate(time.Second)
 	for _, accountID := range []string{"account-a", "account-b"} {
 		messageID := "message-" + accountID
-		f.addChat(&fakeChat{
+		f.AddChat(&beepertest.Chat{
 			ID: "!same-user-" + accountID, AccountID: accountID,
 			Network: "Telegram", Title: "Same user ID", Type: "single",
 			LastActivity: base,
 			Participants: []map[string]any{
 				{"id": "@same:beeper.local", "fullName": "Same ID"},
 			},
-			Msgs: []fakeMsg{{
+			Msgs: []beepertest.Message{{
 				ID: messageID, SortKey: 1, Timestamp: base,
 				Text: "account-specific", SenderID: "@same:beeper.local",
 				SenderName: "Same ID",
@@ -945,8 +946,8 @@ func TestImportSecondRunIncremental(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	f := newFakeBeeper(t)
-	f.addChat(e2eChat())
+	f := beepertest.New(t)
+	f.AddChat(e2eChat())
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 
@@ -956,7 +957,7 @@ func TestImportSecondRunIncremental(t *testing.T) {
 	// Three new messages arrive.
 	now := time.Now().UTC().Truncate(time.Second)
 	for i := range 3 {
-		f.appendMsg("!e2e:beeper.local", fakeMsg{
+		f.AppendMsg("!e2e:beeper.local", beepertest.Message{
 			ID: "new" + strconv.Itoa(i), SortKey: 100 + i,
 			Timestamp: now.Add(time.Duration(i-3) * time.Minute),
 			Text:      "fresh " + strconv.Itoa(i),
@@ -964,7 +965,7 @@ func TestImportSecondRunIncremental(t *testing.T) {
 		})
 	}
 
-	f.resetRequests()
+	f.ResetRequests()
 	sum, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.NoError(err)
 	assert.EqualValues(3, sum.MessagesAdded, "only new rows count as added")
@@ -977,7 +978,7 @@ func TestImportSecondRunIncremental(t *testing.T) {
 	// activity, message fetches either direction=after (incremental) or the
 	// cursor-less head page (reconcile) — never a direction=before backfill.
 	var sawActivityFilter bool
-	for _, req := range f.requests() {
+	for _, req := range f.Requests() {
 		if strings.HasPrefix(req, "/v1/chats/search") {
 			sawActivityFilter = sawActivityFilter || strings.Contains(req, "lastActivityAfter=")
 		}
@@ -993,8 +994,8 @@ func TestImportLimitIsSharedAcrossIncrementalAndReconcile(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	f := newFakeBeeper(t)
-	f.addChat(e2eChat())
+	f := beepertest.New(t)
+	f.AddChat(e2eChat())
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 
@@ -1003,21 +1004,21 @@ func TestImportLimitIsSharedAcrossIncrementalAndReconcile(t *testing.T) {
 
 	now := time.Now().UTC().Truncate(time.Second)
 	for i := range 45 {
-		f.appendMsg("!e2e:beeper.local", fakeMsg{
+		f.AppendMsg("!e2e:beeper.local", beepertest.Message{
 			ID: "limited-new-" + strconv.Itoa(i), SortKey: 100 + i,
 			Timestamp: now.Add(time.Duration(i) * time.Second), Text: "limited incremental",
 			SenderID: "@signal_bob:beeper.local", SenderName: "Bob",
 		})
 	}
 
-	f.resetRequests()
+	f.ResetRequests()
 	sum, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal", Limit: 20})
 	require.NoError(err)
 	assert.EqualValues(20, sum.MessagesProcessed,
 		"one per-chat budget must cover incremental and reconciliation work")
 
 	messageLists := 0
-	for _, req := range f.requests() {
+	for _, req := range f.Requests() {
 		if strings.Contains(req, "/messages?") && !strings.Contains(req, "/messages/") {
 			messageLists++
 			assert.Contains(req, "direction=after", "the limited run must stop before reconciliation: %s", req)
@@ -1041,9 +1042,9 @@ func TestImportResumeAfterLimit(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	base := time.Now().Add(-60 * 24 * time.Hour).UTC().Truncate(time.Second)
-	ch := &fakeChat{
+	ch := &beepertest.Chat{
 		ID: "!big:beeper.local", AccountID: "signal", Network: "Signal", Title: "Big", Type: "single",
 		Participants: []map[string]any{
 			{"id": "@me:beeper.local", "fullName": "Test User", "isSelf": true},
@@ -1051,7 +1052,7 @@ func TestImportResumeAfterLimit(t *testing.T) {
 		},
 	}
 	for i := range 100 {
-		m := fakeMsg{
+		m := beepertest.Message{
 			ID: "b" + strconv.Itoa(i), SortKey: i,
 			Timestamp: base.Add(time.Duration(i) * time.Minute),
 			Text:      "bulk " + strconv.Itoa(i),
@@ -1063,7 +1064,7 @@ func TestImportResumeAfterLimit(t *testing.T) {
 		ch.Msgs = append(ch.Msgs, m)
 	}
 	ch.LastActivity = ch.Msgs[len(ch.Msgs)-1].Timestamp
-	f.addChat(ch)
+	f.AddChat(ch)
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 
@@ -1085,7 +1086,7 @@ func TestImportResumeAfterLimit(t *testing.T) {
 	assert.False(state.Chats["!big:beeper.local"].Done, "limited backfill must stay resumable")
 
 	// Run 2: unlimited — resumes from the stored cursor without refetching.
-	f.resetRequests()
+	f.ResetRequests()
 	_, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.NoError(err)
 
@@ -1093,7 +1094,7 @@ func TestImportResumeAfterLimit(t *testing.T) {
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages WHERE message_type='beeper'`).Scan(&total))
 	assert.Equal(100, total)
 
-	for _, req := range f.requests() {
+	for _, req := range f.Requests() {
 		if strings.Contains(req, "/messages?") && strings.Contains(req, "direction=before") {
 			assert.Contains(req, "cursor=", "resumed backfill must continue from the stored cursor: %s", req)
 		}
@@ -1123,8 +1124,8 @@ func TestImportReactionEventRefreshesTarget(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	f := newFakeBeeper(t)
-	f.addChat(e2eChat())
+	f := beepertest.New(t)
+	f.AddChat(e2eChat())
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 
@@ -1132,7 +1133,7 @@ func TestImportReactionEventRefreshesTarget(t *testing.T) {
 	require.NoError(err)
 
 	// A full walk observes the deletion; the old target is outside reconciliation.
-	ch := f.chat("!e2e:beeper.local")
+	ch := f.Chat("!e2e:beeper.local")
 	ch.Msgs[5].IsDeleted = true
 	_, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal", Full: true})
 	require.NoError(err)
@@ -1147,7 +1148,7 @@ func TestImportReactionEventRefreshesTarget(t *testing.T) {
 	ch.Msgs[5].Reactions = []map[string]any{
 		{"id": "@signal_bob:beeper.local", "reactionKey": "❤️", "participantID": "@signal_bob:beeper.local", "emoji": true},
 	}
-	f.appendMsg("!e2e:beeper.local", fakeMsg{
+	f.AppendMsg("!e2e:beeper.local", beepertest.Message{
 		ID: "react1", SortKey: 200, Timestamp: time.Now().UTC().Truncate(time.Second),
 		Type: "REACTION", IsHidden: true, LinkedMessageID: "m5",
 		SenderID: "@signal_bob:beeper.local", SenderName: "Bob",
@@ -1179,10 +1180,10 @@ func TestImportReconcileCatchesRecentDeletion(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	// Recent chat: all messages inside the reconcile window.
 	base := time.Now().Add(-2 * time.Hour).UTC().Truncate(time.Second)
-	ch := &fakeChat{
+	ch := &beepertest.Chat{
 		ID: "!recent:beeper.local", AccountID: "signal", Network: "Signal", Title: "Recent", Type: "single",
 		Participants: []map[string]any{
 			{"id": "@me:beeper.local", "fullName": "Test User", "isSelf": true},
@@ -1190,7 +1191,7 @@ func TestImportReconcileCatchesRecentDeletion(t *testing.T) {
 		},
 	}
 	for i := range 5 {
-		ch.Msgs = append(ch.Msgs, fakeMsg{
+		ch.Msgs = append(ch.Msgs, beepertest.Message{
 			ID: "r" + strconv.Itoa(i), SortKey: i,
 			Timestamp: base.Add(time.Duration(i) * time.Minute),
 			Text:      "recent " + strconv.Itoa(i),
@@ -1198,7 +1199,7 @@ func TestImportReconcileCatchesRecentDeletion(t *testing.T) {
 		})
 	}
 	ch.LastActivity = ch.Msgs[len(ch.Msgs)-1].Timestamp
-	f.addChat(ch)
+	f.AddChat(ch)
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 
@@ -1207,8 +1208,8 @@ func TestImportReconcileCatchesRecentDeletion(t *testing.T) {
 
 	// The sender deletes r2 in place; the chat sees new activity so the next
 	// run visits it and the reconcile pass observes the tombstone.
-	f.chat("!recent:beeper.local").Msgs[2].IsDeleted = true
-	f.appendMsg("!recent:beeper.local", fakeMsg{
+	f.Chat("!recent:beeper.local").Msgs[2].IsDeleted = true
+	f.AppendMsg("!recent:beeper.local", beepertest.Message{
 		ID: "r5", SortKey: 5, Timestamp: time.Now().UTC().Truncate(time.Second),
 		Text: "newest", SenderID: "@signal_ann:beeper.local", SenderName: "Ann",
 	})
@@ -1235,26 +1236,26 @@ func TestImportReconcileVisitsRecentChatWithoutNewActivity(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	now := time.Now().UTC().Truncate(time.Second)
 	participants := []map[string]any{
 		{"id": "@me:beeper.local", "fullName": "Test User", "isSelf": true},
 		{"id": "@signal_ann:beeper.local", "fullName": "Ann"},
 	}
-	f.addChat(&fakeChat{
+	f.AddChat(&beepertest.Chat{
 		ID: "!watermark:beeper.local", AccountID: "signal", Network: "Signal", Title: "Watermark", Type: "single",
 		Participants: participants,
-		Msgs: []fakeMsg{{
+		Msgs: []beepertest.Message{{
 			ID: "w0", SortKey: 0, Timestamp: now, Text: "sets watermark",
 			SenderID: "@signal_ann:beeper.local", SenderName: "Ann",
 		}},
 		LastActivity: now,
 	})
 	recentActivity := now.Add(-12 * time.Hour)
-	f.addChat(&fakeChat{
+	f.AddChat(&beepertest.Chat{
 		ID: "!recent-idle:beeper.local", AccountID: "signal", Network: "Signal", Title: "Recent Idle", Type: "single",
 		Participants: participants,
-		Msgs: []fakeMsg{{
+		Msgs: []beepertest.Message{{
 			ID: "ri0", SortKey: 0, Timestamp: recentActivity, Text: "deleted in place",
 			SenderID: "@signal_ann:beeper.local", SenderName: "Ann",
 		}},
@@ -1269,7 +1270,7 @@ func TestImportReconcileVisitsRecentChatWithoutNewActivity(t *testing.T) {
 	// The recent chat changes in place without advancing LastActivity. It is
 	// older than the one-hour watermark overlap but still inside the promised
 	// reconciliation window, so the next run must enumerate and revisit it.
-	f.chat("!recent-idle:beeper.local").Msgs[0].IsDeleted = true
+	f.Chat("!recent-idle:beeper.local").Msgs[0].IsDeleted = true
 	_, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.NoError(err)
 
@@ -1280,9 +1281,9 @@ func TestImportReconcileVisitsRecentChatWithoutNewActivity(t *testing.T) {
 }
 
 // recentChat builds a chat whose messages all sit inside the reconcile window.
-func recentChat() *fakeChat {
+func recentChat() *beepertest.Chat {
 	base := time.Now().Add(-2 * time.Hour).UTC().Truncate(time.Second)
-	ch := &fakeChat{
+	ch := &beepertest.Chat{
 		ID: "!steady:beeper.local", AccountID: "signal", Network: "Signal", Title: "Steady", Type: "single",
 		Participants: []map[string]any{
 			{"id": "@me:beeper.local", "fullName": "Test User", "isSelf": true},
@@ -1290,7 +1291,7 @@ func recentChat() *fakeChat {
 		},
 	}
 	for i := range 5 {
-		ch.Msgs = append(ch.Msgs, fakeMsg{
+		ch.Msgs = append(ch.Msgs, beepertest.Message{
 			ID: "s" + strconv.Itoa(i), SortKey: i,
 			Timestamp: base.Add(time.Duration(i) * time.Minute),
 			Text:      "steady " + strconv.Itoa(i),
@@ -1306,10 +1307,10 @@ func TestImportReconcileRestoresReturningMessages(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	ch := recentChat()
 	ch.Msgs[2].LinkedMessageID = "s1"
-	f.addChat(ch)
+	f.AddChat(ch)
 	imp, st, done := newTestImporter(t, f)
 	t.Cleanup(done)
 
@@ -1373,8 +1374,8 @@ func TestImportReconcileSkipsUnchangedMessages(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	f := newFakeBeeper(t)
-	f.addChat(recentChat())
+	f := beepertest.New(t)
+	f.AddChat(recentChat())
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 
@@ -1392,14 +1393,14 @@ func TestImportReconcileSkipsUnchangedMessages(t *testing.T) {
 	assert.EqualValues(5, quiet.MessagesUnchanged, "the reconcile pass still checks every recent message")
 
 	// One message is edited, another gains a reaction, and one new message arrives.
-	ch := f.chat("!steady:beeper.local")
+	ch := f.Chat("!steady:beeper.local")
 	edited := time.Now().UTC().Truncate(time.Second)
 	ch.Msgs[1].Text = "steady 1, edited"
 	ch.Msgs[1].EditedTimestamp = &edited
 	ch.Msgs[3].Reactions = []map[string]any{
 		{"id": "@me:beeper.local", "reactionKey": "👍", "participantID": "@me:beeper.local", "emoji": true},
 	}
-	f.appendMsg("!steady:beeper.local", fakeMsg{
+	f.AppendMsg("!steady:beeper.local", beepertest.Message{
 		ID: "s5", SortKey: 5, Timestamp: edited,
 		Text: "newest", SenderID: "@signal_ann:beeper.local", SenderName: "Ann",
 	})
@@ -1437,8 +1438,8 @@ func TestImportReconcileRewritesMessageWithoutCompleteArchive(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	f := newFakeBeeper(t)
-	f.addChat(recentChat())
+	f := beepertest.New(t)
+	f.AddChat(recentChat())
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 
@@ -1469,15 +1470,15 @@ func TestImportReconcileRetriesFailedAuxiliaryWrite(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	f := newFakeBeeper(t)
-	f.addChat(recentChat())
+	f := beepertest.New(t)
+	f.AddChat(recentChat())
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 
 	_, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.NoError(err)
 
-	f.chat("!steady:beeper.local").Msgs[3].Reactions = []map[string]any{
+	f.Chat("!steady:beeper.local").Msgs[3].Reactions = []map[string]any{
 		{"id": "@me:beeper.local", "reactionKey": "👍", "participantID": "@me:beeper.local", "emoji": true},
 	}
 	release := failWrites(t, st, "reactions", "INSERT")
@@ -1560,8 +1561,8 @@ func TestImportReconcileRetriesFailedWriteAfterRunAborts(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	f := newFakeBeeper(t)
-	f.addChat(recentChat())
+	f := beepertest.New(t)
+	f.AddChat(recentChat())
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 
@@ -1570,7 +1571,7 @@ func TestImportReconcileRetriesFailedWriteAfterRunAborts(t *testing.T) {
 
 	// s3's reaction write fails, then the walk reaches s1, whose fatal store
 	// error aborts the run before its final checkpoint.
-	ch := f.chat("!steady:beeper.local")
+	ch := f.Chat("!steady:beeper.local")
 	ch.Msgs[3].Reactions = []map[string]any{
 		{"id": "@me:beeper.local", "reactionKey": "👍", "participantID": "@me:beeper.local", "emoji": true},
 	}
@@ -1599,8 +1600,8 @@ func TestImportReconcileRepairsPartialRewriteAfterSourceReverts(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	f := newFakeBeeper(t)
-	f.addChat(recentChat())
+	f := beepertest.New(t)
+	f.AddChat(recentChat())
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 
@@ -1612,7 +1613,7 @@ func TestImportReconcileRepairsPartialRewriteAfterSourceReverts(t *testing.T) {
 
 	// An edit rewrites s1's message row, then its body write fails and
 	// aborts the run, leaving the edited snippet beside the original JSON.
-	ch := f.chat("!steady:beeper.local")
+	ch := f.Chat("!steady:beeper.local")
 	ch.Msgs[1].Text = "steady 1, edited"
 	release := failWritesWhen(t, st, "message_bodies", "UPDATE", "NEW.message_id = "+strconv.FormatInt(messageID, 10))
 	_, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
@@ -1635,13 +1636,13 @@ func TestImportReconcileLinksUnchangedReplyToLateParent(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	ch := recentChat()
 	for i := range ch.Msgs {
 		ch.Msgs[i].SortKey *= 10
 	}
 	ch.Msgs[4].LinkedMessageID = "late-parent"
-	f.addChat(ch)
+	f.AddChat(ch)
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 
@@ -1649,8 +1650,8 @@ func TestImportReconcileLinksUnchangedReplyToLateParent(t *testing.T) {
 	require.NoError(err)
 
 	// Beeper later serves the parent behind the reply, which itself is unchanged.
-	ch = f.chat("!steady:beeper.local")
-	ch.Msgs = slices.Insert(ch.Msgs, 4, fakeMsg{
+	ch = f.Chat("!steady:beeper.local")
+	ch.Msgs = slices.Insert(ch.Msgs, 4, beepertest.Message{
 		ID: "late-parent", SortKey: 35, Timestamp: ch.Msgs[3].Timestamp.Add(30 * time.Second),
 		Text: "parent", SenderID: "@signal_ann:beeper.local", SenderName: "Ann",
 	})
@@ -1671,8 +1672,8 @@ func TestImportReactionWithNewTargetOnSamePageCountsOneAdd(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	f := newFakeBeeper(t)
-	f.addChat(recentChat())
+	f := beepertest.New(t)
+	f.AddChat(recentChat())
 	imp, _, done := newTestImporter(t, f)
 	defer done()
 
@@ -1682,14 +1683,14 @@ func TestImportReactionWithNewTargetOnSamePageCountsOneAdd(t *testing.T) {
 	// Pages arrive newest-first, so the REACTION event refreshes its target
 	// before the walk reaches the target itself.
 	now := time.Now().UTC().Truncate(time.Second)
-	f.appendMsg("!steady:beeper.local", fakeMsg{
+	f.AppendMsg("!steady:beeper.local", beepertest.Message{
 		ID: "target", SortKey: 10, Timestamp: now.Add(-time.Minute),
 		Text: "react to me", SenderID: "@signal_ann:beeper.local", SenderName: "Ann",
 		Reactions: []map[string]any{
 			{"id": "@me:beeper.local", "reactionKey": "👍", "participantID": "@me:beeper.local", "emoji": true},
 		},
 	})
-	f.appendMsg("!steady:beeper.local", fakeMsg{
+	f.AppendMsg("!steady:beeper.local", beepertest.Message{
 		ID: "react-target", SortKey: 11, Timestamp: now,
 		Type: "REACTION", IsHidden: true, LinkedMessageID: "target",
 		SenderID: "@me:beeper.local", SenderName: "Test User",
@@ -1706,8 +1707,8 @@ func TestImportReactionTargetTransientErrorRetries(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	f := newFakeBeeper(t)
-	f.addChat(e2eChat())
+	f := beepertest.New(t)
+	f.AddChat(e2eChat())
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 
@@ -1717,16 +1718,16 @@ func TestImportReactionTargetTransientErrorRetries(t *testing.T) {
 	// A reaction arrives for an old message, but fetching the target fails
 	// transiently: the cursor must NOT advance past the event, or the
 	// reaction would be lost forever (target is outside the reconcile window).
-	ch := f.chat("!e2e:beeper.local")
+	ch := f.Chat("!e2e:beeper.local")
 	ch.Msgs[5].Reactions = []map[string]any{
 		{"id": "@signal_bob:beeper.local", "reactionKey": "🔥", "participantID": "@signal_bob:beeper.local", "emoji": true},
 	}
-	f.appendMsg("!e2e:beeper.local", fakeMsg{
+	f.AppendMsg("!e2e:beeper.local", beepertest.Message{
 		ID: "react-t", SortKey: 300, Timestamp: time.Now().UTC().Truncate(time.Second),
 		Type: "REACTION", IsHidden: true, LinkedMessageID: "m5",
 		SenderID: "@signal_bob:beeper.local", SenderName: "Bob",
 	})
-	f.setMessageGetFailure("m5", true)
+	f.SetMessageGetFailure("m5", true)
 
 	sum, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.ErrorContains(err, "partial Beeper sync")
@@ -1739,7 +1740,7 @@ func TestImportReactionTargetTransientErrorRetries(t *testing.T) {
 	assert.Equal(cf.FetchErrors, sum.Errors)
 
 	// Healed: the next run re-delivers the reaction event and archives it.
-	f.setMessageGetFailure("m5", false)
+	f.SetMessageGetFailure("m5", false)
 	sum, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.NoError(err)
 	assert.EqualValues(1, sum.ReactionsRefreshed)
@@ -1757,9 +1758,9 @@ func TestImportTruncatedParticipantsFetchesDetail(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	base := time.Now().Add(-30 * 24 * time.Hour).UTC().Truncate(time.Second)
-	ch := &fakeChat{
+	ch := &beepertest.Chat{
 		ID: "!grp:beeper.local", AccountID: "signal", Network: "Signal", Title: "Grp", Type: "group",
 		ParticipantsTruncated: true,
 		Participants: []map[string]any{
@@ -1767,13 +1768,13 @@ func TestImportTruncatedParticipantsFetchesDetail(t *testing.T) {
 			{"id": "@signal_ann:beeper.local", "fullName": "Ann"},
 			{"id": "@signal_bea:beeper.local", "fullName": "Bea"},
 		},
-		Msgs: []fakeMsg{{
+		Msgs: []beepertest.Message{{
 			ID: "g0", SortKey: 0, Timestamp: base, Text: "hi",
 			SenderID: "@signal_ann:beeper.local", SenderName: "Ann",
 		}},
 		LastActivity: base,
 	}
-	f.addChat(ch)
+	f.AddChat(ch)
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 
@@ -1794,22 +1795,22 @@ func TestImportFullReconcilesConversationParticipants(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	base := time.Now().Add(-30 * 24 * time.Hour).UTC().Truncate(time.Second)
-	ch := &fakeChat{
+	ch := &beepertest.Chat{
 		ID: "!membership:beeper.local", AccountID: "signal", Network: "Signal", Title: "Membership", Type: "group",
 		Participants: []map[string]any{
 			{"id": "@me:beeper.local", "fullName": "Test User", "isSelf": true},
 			{"id": "@signal_ann:beeper.local", "fullName": "Ann"},
 			{"id": "@signal_bea:beeper.local", "fullName": "Bea", "isAdmin": true},
 		},
-		Msgs: []fakeMsg{{
+		Msgs: []beepertest.Message{{
 			ID: "membership-0", SortKey: 0, Timestamp: base, Text: "hello",
 			SenderID: "@signal_bea:beeper.local", SenderName: "Bea",
 		}},
 		LastActivity: base,
 	}
-	f.addChat(ch)
+	f.AddChat(ch)
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 
@@ -1852,8 +1853,8 @@ func TestImportFullRepairsWithoutDuplicates(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	f := newFakeBeeper(t)
-	f.addChat(e2eChat())
+	f := beepertest.New(t)
+	f.AddChat(e2eChat())
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 
@@ -1872,8 +1873,8 @@ func TestImportEmptyChatPicksUpLaterMessages(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	f := newFakeBeeper(t)
-	f.addChat(&fakeChat{
+	f := beepertest.New(t)
+	f.AddChat(&beepertest.Chat{
 		ID: "!empty:beeper.local", AccountID: "signal", Network: "Signal", Title: "Empty", Type: "single",
 		Participants: []map[string]any{{"id": "@me:beeper.local", "isSelf": true}},
 		LastActivity: time.Now().Add(-24 * time.Hour).UTC().Truncate(time.Second),
@@ -1889,7 +1890,7 @@ func TestImportEmptyChatPicksUpLaterMessages(t *testing.T) {
 	require.Zero(total)
 
 	// The chat's first-ever message arrives after the empty backfill.
-	f.appendMsg("!empty:beeper.local", fakeMsg{
+	f.AppendMsg("!empty:beeper.local", beepertest.Message{
 		ID: "first", SortKey: 1, Timestamp: time.Now().UTC().Truncate(time.Second),
 		Text: "hello at last", SenderID: "@signal_ann:beeper.local", SenderName: "Ann",
 	})
@@ -1911,12 +1912,12 @@ func TestImportPicksUpHistoryBackfilledAfterChatCompleted(t *testing.T) {
 	assert := assert.New(t)
 
 	base := time.Now().Add(-60 * 24 * time.Hour).UTC().Truncate(time.Second)
-	f := newFakeBeeper(t)
-	f.addChat(&fakeChat{
+	f := beepertest.New(t)
+	f.AddChat(&beepertest.Chat{
 		ID: "!grow:beeper.local", AccountID: "signal", Network: "Signal", Title: "Grow", Type: "single",
 		LastActivity: base.Add(2 * time.Minute),
 		Participants: []map[string]any{{"id": "@me:beeper.local", "isSelf": true}},
-		Msgs: []fakeMsg{
+		Msgs: []beepertest.Message{
 			{ID: "n1", SortKey: 100, Timestamp: base, Text: "recent one", SenderID: "@signal_ann:beeper.local", SenderName: "Ann"},
 			{ID: "n2", SortKey: 101, Timestamp: base.Add(time.Minute), Text: "recent two", SenderID: "@signal_ann:beeper.local", SenderName: "Ann"},
 		},
@@ -1938,9 +1939,9 @@ func TestImportPicksUpHistoryBackfilledAfterChatCompleted(t *testing.T) {
 
 	// Beeper finishes its own backfill: older messages appear behind the ones
 	// already archived, without the chat's lastActivity changing.
-	f.prependMsgs("!grow:beeper.local",
-		fakeMsg{ID: "o1", SortKey: 1, Timestamp: base.Add(-48 * time.Hour), Text: "ancient one", SenderID: "@signal_ann:beeper.local", SenderName: "Ann"},
-		fakeMsg{ID: "o2", SortKey: 2, Timestamp: base.Add(-47 * time.Hour), Text: "ancient two", SenderID: "@signal_ann:beeper.local", SenderName: "Ann"},
+	f.PrependMsgs("!grow:beeper.local",
+		beepertest.Message{ID: "o1", SortKey: 1, Timestamp: base.Add(-48 * time.Hour), Text: "ancient one", SenderID: "@signal_ann:beeper.local", SenderName: "Ann"},
+		beepertest.Message{ID: "o2", SortKey: 2, Timestamp: base.Add(-47 * time.Hour), Text: "ancient two", SenderID: "@signal_ann:beeper.local", SenderName: "Ann"},
 	)
 
 	sum, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
@@ -1964,15 +1965,15 @@ func TestTailScanVisitsChatsCompletedInInterruptedDiscoveryCycle(t *testing.T) {
 
 	base := time.Now().Add(-60 * 24 * time.Hour).UTC().Truncate(time.Second)
 	recent := time.Now().Add(-30 * time.Minute).UTC().Truncate(time.Second)
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	visitedID := "!visited:beeper.local"
 	otherID := "!other:beeper.local"
 	visited := budgetTestChat(visitedID, 2, base)
 	visited.LastActivity = recent
 	other := budgetTestChat(otherID, 2, base.Add(time.Hour))
 	other.LastActivity = recent.Add(time.Minute)
-	f.addChat(visited)
-	f.addChat(other)
+	f.AddChat(visited)
+	f.AddChat(other)
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 
@@ -2014,7 +2015,7 @@ func TestTailScanVisitsChatsCompletedInInterruptedDiscoveryCycle(t *testing.T) {
 	// already completed its ordinary incremental work.
 	state.LastTailScan = formatWatermark(time.Now().Add(-25 * time.Hour))
 	saveState(run.ID, state)
-	f.prependMsgs(visitedID, fakeMsg{
+	f.PrependMsgs(visitedID, beepertest.Message{
 		ID: "late-history", SortKey: -1, Timestamp: base.Add(-time.Hour), Text: "backfilled after interruption",
 		SenderID: "@signal_ann:beeper.local", SenderName: "Ann",
 	})
@@ -2036,17 +2037,17 @@ func TestImportTailOnlyCursorlessChatStillChecksForBackfill(t *testing.T) {
 
 	base := time.Now().Add(-60 * 24 * time.Hour).UTC().Truncate(time.Second)
 	recent := time.Now().Add(-time.Hour).UTC().Truncate(time.Second)
-	f := newFakeBeeper(t)
-	f.addChat(&fakeChat{
+	f := beepertest.New(t)
+	f.AddChat(&beepertest.Chat{
 		ID: "!empty-tail:beeper.local", AccountID: "signal", Network: "Signal", Title: "Empty", Type: "single",
 		LastActivity: base,
 		Participants: []map[string]any{{"id": "@me:beeper.local", "isSelf": true}},
 	})
-	f.addChat(&fakeChat{
+	f.AddChat(&beepertest.Chat{
 		ID: "!active-empty-tail:beeper.local", AccountID: "signal", Network: "Signal", Title: "Active", Type: "single",
 		LastActivity: recent,
 		Participants: []map[string]any{{"id": "@me:beeper.local", "isSelf": true}},
-		Msgs: []fakeMsg{
+		Msgs: []beepertest.Message{
 			{ID: "a1", SortKey: 1, Timestamp: recent, Text: "active", SenderID: "@signal_ann:beeper.local", SenderName: "Ann"},
 		},
 	})
@@ -2062,7 +2063,7 @@ func TestImportTailOnlyCursorlessChatStillChecksForBackfill(t *testing.T) {
 
 	// Beeper later fills an initially empty chat without advancing its listed
 	// activity. The newer chat makes this one eligible only through tail scan.
-	f.prependMsgs("!empty-tail:beeper.local", fakeMsg{
+	f.PrependMsgs("!empty-tail:beeper.local", beepertest.Message{
 		ID: "late-old", SortKey: 1, Timestamp: base.Add(-time.Hour), Text: "arrived later",
 		SenderID: "@signal_ann:beeper.local", SenderName: "Ann",
 	})
@@ -2082,21 +2083,21 @@ func TestImportTailProbeSkipsEventOnlyPagesToFindOlderContent(t *testing.T) {
 
 	base := time.Now().Add(-60 * 24 * time.Hour).UTC().Truncate(time.Second)
 	recent := time.Now().Add(-time.Hour).UTC().Truncate(time.Second)
-	f := newFakeBeeper(t)
-	f.pageSize = 2
-	f.addChat(&fakeChat{
+	f := beepertest.New(t)
+	f.PageSize = 2
+	f.AddChat(&beepertest.Chat{
 		ID: "!event-page:beeper.local", AccountID: "signal", Network: "Signal", Title: "Events", Type: "single",
 		LastActivity: base,
 		Participants: []map[string]any{{"id": "@me:beeper.local", "isSelf": true}},
-		Msgs: []fakeMsg{
+		Msgs: []beepertest.Message{
 			{ID: "q1", SortKey: 100, Timestamp: base, Text: "known", SenderID: "@signal_ann:beeper.local", SenderName: "Ann"},
 		},
 	})
-	f.addChat(&fakeChat{
+	f.AddChat(&beepertest.Chat{
 		ID: "!active-event-page:beeper.local", AccountID: "signal", Network: "Signal", Title: "Active", Type: "single",
 		LastActivity: recent,
 		Participants: []map[string]any{{"id": "@me:beeper.local", "isSelf": true}},
-		Msgs: []fakeMsg{
+		Msgs: []beepertest.Message{
 			{ID: "a1", SortKey: 100, Timestamp: recent, Text: "active", SenderID: "@signal_ann:beeper.local", SenderName: "Ann"},
 		},
 	})
@@ -2112,10 +2113,10 @@ func TestImportTailProbeSkipsEventOnlyPagesToFindOlderContent(t *testing.T) {
 
 	// The first page behind the stored cursor contains no row-producing
 	// messages; the older content is visible only after following its cursor.
-	f.prependMsgs("!event-page:beeper.local",
-		fakeMsg{ID: "older-content", SortKey: 1, Timestamp: base.Add(-3 * time.Hour), Text: "older content", SenderID: "@signal_ann:beeper.local", SenderName: "Ann"},
-		fakeMsg{ID: "hidden-between", SortKey: 2, Timestamp: base.Add(-2 * time.Hour), IsHidden: true},
-		fakeMsg{ID: "reaction-between", SortKey: 3, Timestamp: base.Add(-time.Hour), Type: "REACTION", IsHidden: true, LinkedMessageID: "q1"},
+	f.PrependMsgs("!event-page:beeper.local",
+		beepertest.Message{ID: "older-content", SortKey: 1, Timestamp: base.Add(-3 * time.Hour), Text: "older content", SenderID: "@signal_ann:beeper.local", SenderName: "Ann"},
+		beepertest.Message{ID: "hidden-between", SortKey: 2, Timestamp: base.Add(-2 * time.Hour), IsHidden: true},
+		beepertest.Message{ID: "reaction-between", SortKey: 3, Timestamp: base.Add(-time.Hour), Type: "REACTION", IsHidden: true, LinkedMessageID: "q1"},
 	)
 
 	sum, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
@@ -2137,20 +2138,20 @@ func TestImportTailScanIgnoresUnarchivedNonContentEvents(t *testing.T) {
 
 	base := time.Now().Add(-60 * 24 * time.Hour).UTC().Truncate(time.Second)
 	recent := time.Now().Add(-time.Hour).UTC().Truncate(time.Second)
-	f := newFakeBeeper(t)
-	f.addChat(&fakeChat{
+	f := beepertest.New(t)
+	f.AddChat(&beepertest.Chat{
 		ID: "!quiet-events:beeper.local", AccountID: "signal", Network: "Signal", Title: "Quiet", Type: "single",
 		LastActivity: base, TailCountdown: true,
 		Participants: []map[string]any{{"id": "@me:beeper.local", "isSelf": true}},
-		Msgs: []fakeMsg{
+		Msgs: []beepertest.Message{
 			{ID: "q1", SortKey: 100, Timestamp: base, Text: "hello", SenderID: "@signal_ann:beeper.local", SenderName: "Ann"},
 		},
 	})
-	f.addChat(&fakeChat{
+	f.AddChat(&beepertest.Chat{
 		ID: "!active-events:beeper.local", AccountID: "signal", Network: "Signal", Title: "Active", Type: "single",
 		LastActivity: recent,
 		Participants: []map[string]any{{"id": "@me:beeper.local", "isSelf": true}},
-		Msgs: []fakeMsg{
+		Msgs: []beepertest.Message{
 			{ID: "a1", SortKey: 100, Timestamp: recent, Text: "active", SenderID: "@signal_ann:beeper.local", SenderName: "Ann"},
 		},
 	})
@@ -2167,10 +2168,10 @@ func TestImportTailScanIgnoresUnarchivedNonContentEvents(t *testing.T) {
 	// These events sit behind the completed cursor but deliberately create no
 	// message rows. A degenerate tail page will keep re-serving them, so treating
 	// their absent IDs as archive gaps would reopen the chat on every scan.
-	f.prependMsgs("!quiet-events:beeper.local",
-		fakeMsg{ID: "reaction-old", SortKey: 1, Timestamp: base.Add(-3 * time.Hour), Type: "REACTION", IsHidden: true, LinkedMessageID: "q1"},
-		fakeMsg{ID: "hidden-old", SortKey: 2, Timestamp: base.Add(-2 * time.Hour), Text: "hidden", IsHidden: true},
-		fakeMsg{ID: "deleted-old", SortKey: 3, Timestamp: base.Add(-time.Hour), IsDeleted: true},
+	f.PrependMsgs("!quiet-events:beeper.local",
+		beepertest.Message{ID: "reaction-old", SortKey: 1, Timestamp: base.Add(-3 * time.Hour), Type: "REACTION", IsHidden: true, LinkedMessageID: "q1"},
+		beepertest.Message{ID: "hidden-old", SortKey: 2, Timestamp: base.Add(-2 * time.Hour), Text: "hidden", IsHidden: true},
+		beepertest.Message{ID: "deleted-old", SortKey: 3, Timestamp: base.Add(-time.Hour), IsDeleted: true},
 	)
 
 	for range 2 {
@@ -2191,20 +2192,20 @@ func TestImportTailOnlyUnchangedChatSkipsIncrementalAndReconcile(t *testing.T) {
 
 	base := time.Now().Add(-60 * 24 * time.Hour).UTC().Truncate(time.Second)
 	recent := time.Now().Add(-time.Hour).UTC().Truncate(time.Second)
-	f := newFakeBeeper(t)
-	f.addChat(&fakeChat{
+	f := beepertest.New(t)
+	f.AddChat(&beepertest.Chat{
 		ID: "!quiet-probe:beeper.local", AccountID: "signal", Network: "Signal", Title: "Quiet", Type: "single",
 		LastActivity: base,
 		Participants: []map[string]any{{"id": "@me:beeper.local", "isSelf": true}},
-		Msgs: []fakeMsg{
+		Msgs: []beepertest.Message{
 			{ID: "q1", SortKey: 1, Timestamp: base, Text: "quiet", SenderID: "@signal_ann:beeper.local", SenderName: "Ann"},
 		},
 	})
-	f.addChat(&fakeChat{
+	f.AddChat(&beepertest.Chat{
 		ID: "!active-probe:beeper.local", AccountID: "signal", Network: "Signal", Title: "Active", Type: "single",
 		LastActivity: recent,
 		Participants: []map[string]any{{"id": "@me:beeper.local", "isSelf": true}},
-		Msgs: []fakeMsg{
+		Msgs: []beepertest.Message{
 			{ID: "a1", SortKey: 1, Timestamp: recent, Text: "active", SenderID: "@signal_ann:beeper.local", SenderName: "Ann"},
 		},
 	})
@@ -2217,14 +2218,14 @@ func TestImportTailOnlyUnchangedChatSkipsIncrementalAndReconcile(t *testing.T) {
 	oldInterval := tailScanInterval
 	tailScanInterval = 0
 	t.Cleanup(func() { tailScanInterval = oldInterval })
-	f.resetRequests()
+	f.ResetRequests()
 
 	sum, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.NoError(err)
 	assert.Zero(sum.ChatsReopened)
 
 	var quietRequests []string
-	for _, req := range f.requests() {
+	for _, req := range f.Requests() {
 		if strings.Contains(req, "/v1/chats/!quiet-probe:beeper.local/messages") &&
 			!strings.Contains(req, "/messages/") {
 			quietRequests = append(quietRequests, req)
@@ -2241,20 +2242,20 @@ func TestImportTailProbeCancellationLeavesScanDue(t *testing.T) {
 
 	base := time.Now().Add(-60 * 24 * time.Hour).UTC().Truncate(time.Second)
 	recent := time.Now().Add(-time.Hour).UTC().Truncate(time.Second)
-	f := newFakeBeeper(t)
-	f.addChat(&fakeChat{
+	f := beepertest.New(t)
+	f.AddChat(&beepertest.Chat{
 		ID: "!active-cancel-probe:beeper.local", AccountID: "signal", Network: "Signal", Title: "Active", Type: "single",
 		LastActivity: recent,
 		Participants: []map[string]any{{"id": "@me:beeper.local", "isSelf": true}},
-		Msgs: []fakeMsg{
+		Msgs: []beepertest.Message{
 			{ID: "active-cancel", SortKey: 1, Timestamp: recent, Text: "active", SenderID: "@signal_ann:beeper.local", SenderName: "Ann"},
 		},
 	})
-	f.addChat(&fakeChat{
+	f.AddChat(&beepertest.Chat{
 		ID: "!quiet-cancel-probe:beeper.local", AccountID: "signal", Network: "Signal", Title: "Quiet", Type: "single",
 		LastActivity: base,
 		Participants: []map[string]any{{"id": "@me:beeper.local", "isSelf": true}},
-		Msgs: []fakeMsg{
+		Msgs: []beepertest.Message{
 			{ID: "quiet-cancel", SortKey: 1, Timestamp: base, Text: "quiet", SenderID: "@signal_ann:beeper.local", SenderName: "Ann"},
 		},
 	})
@@ -2278,16 +2279,16 @@ func TestImportTailProbeCancellationLeavesScanDue(t *testing.T) {
 	require.NoError(err)
 
 	ctx, cancel := context.WithCancel(t.Context())
-	f.cancelMessageListFor("!quiet-cancel-probe:beeper.local", cancel)
+	f.CancelMessageListFor("!quiet-cancel-probe:beeper.local", cancel)
 	_, err = imp.Import(ctx, ImportOptions{AccountID: "signal"})
 	require.ErrorIs(err, context.Canceled)
 
 	// The interrupted probe must leave the old stamp in the failed checkpoint,
 	// so an immediate retry still visits the otherwise-inactive quiet chat.
-	f.resetRequests()
+	f.ResetRequests()
 	_, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.NoError(err)
-	assert.True(slices.ContainsFunc(f.requests(), func(req string) bool {
+	assert.True(slices.ContainsFunc(f.Requests(), func(req string) bool {
 		return strings.Contains(req, "/v1/chats/!quiet-cancel-probe:beeper.local/messages") &&
 			strings.Contains(req, "direction=before")
 	}), "an interrupted tail scan must remain due for immediate retry")
@@ -2302,12 +2303,12 @@ func TestImportTailScanThrottled(t *testing.T) {
 	assert := assert.New(t)
 
 	base := time.Now().Add(-60 * 24 * time.Hour).UTC().Truncate(time.Second)
-	f := newFakeBeeper(t)
-	f.addChat(&fakeChat{
+	f := beepertest.New(t)
+	f.AddChat(&beepertest.Chat{
 		ID: "!quiet:beeper.local", AccountID: "signal", Network: "Signal", Title: "Quiet", Type: "single",
 		LastActivity: base,
 		Participants: []map[string]any{{"id": "@me:beeper.local", "isSelf": true}},
-		Msgs: []fakeMsg{
+		Msgs: []beepertest.Message{
 			{ID: "q1", SortKey: 1, Timestamp: base, Text: "hello", SenderID: "@signal_ann:beeper.local", SenderName: "Ann"},
 		},
 	})
@@ -2317,10 +2318,10 @@ func TestImportTailScanThrottled(t *testing.T) {
 	_, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.NoError(err)
 
-	f.resetRequests()
+	f.ResetRequests()
 	_, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.NoError(err)
-	for _, req := range f.requests() {
+	for _, req := range f.Requests() {
 		if strings.Contains(req, "/messages?") {
 			assert.NotContains(req, "direction=before", "a scan within the interval must not re-probe completed chats: %s", req)
 		}
@@ -2338,21 +2339,21 @@ func TestImportResumesActiveTailScanWithinThrottleInterval(t *testing.T) {
 	base := time.Now().Add(-60 * 24 * time.Hour).UTC().Truncate(time.Second)
 	recent := time.Now().Add(-time.Hour).UTC().Truncate(time.Second)
 	quietID := "!quiet-active-tail:beeper.local"
-	f := newFakeBeeper(t)
-	f.addChat(&fakeChat{
+	f := beepertest.New(t)
+	f.AddChat(&beepertest.Chat{
 		ID: quietID, AccountID: "signal", Network: "Signal", Title: "Quiet", Type: "single",
 		LastActivity: base,
 		Participants: []map[string]any{{"id": "@me:beeper.local", "isSelf": true}},
-		Msgs: []fakeMsg{{
+		Msgs: []beepertest.Message{{
 			ID: "quiet-tail-message", SortKey: 1, Timestamp: base, Text: "quiet history",
 			SenderID: "@signal_ann:beeper.local", SenderName: "Ann",
 		}},
 	})
-	f.addChat(&fakeChat{
+	f.AddChat(&beepertest.Chat{
 		ID: "!active-tail:beeper.local", AccountID: "signal", Network: "Signal", Title: "Active", Type: "single",
 		LastActivity: recent,
 		Participants: []map[string]any{{"id": "@me:beeper.local", "isSelf": true}},
-		Msgs: []fakeMsg{{
+		Msgs: []beepertest.Message{{
 			ID: "active-tail-message", SortKey: 1, Timestamp: recent, Text: "recent activity",
 			SenderID: "@signal_ann:beeper.local", SenderName: "Ann",
 		}},
@@ -2377,10 +2378,10 @@ func TestImportResumesActiveTailScanWithinThrottleInterval(t *testing.T) {
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE sync_runs SET cursor_after = ? WHERE id = ?`), blob, run.ID)
 	require.NoError(err)
 
-	f.resetRequests()
+	f.ResetRequests()
 	_, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.NoError(err)
-	assert.True(slices.ContainsFunc(f.requests(), func(req string) bool {
+	assert.True(slices.ContainsFunc(f.Requests(), func(req string) bool {
 		return strings.Contains(req, "/v1/chats/"+quietID+"/messages") && strings.Contains(req, "direction=before")
 	}), "a persisted active tail scan must include quiet chats even when the last completed scan is recent")
 }
@@ -2404,9 +2405,9 @@ func TestImportDegenerateTailPagination(t *testing.T) {
 	// oldest message it re-serves the tail under a synthetic decrementing
 	// cursor. The backfill must still terminate, mark the chat done, and not
 	// double-process the tail.
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	base := time.Now().Add(-60 * 24 * time.Hour).UTC().Truncate(time.Second)
-	ch := &fakeChat{
+	ch := &beepertest.Chat{
 		ID: "!tail:beeper.local", AccountID: "signal", Network: "Signal", Title: "Tail", Type: "single",
 		TailCountdown: true,
 		Participants: []map[string]any{
@@ -2415,7 +2416,7 @@ func TestImportDegenerateTailPagination(t *testing.T) {
 		},
 	}
 	for i := range 45 {
-		ch.Msgs = append(ch.Msgs, fakeMsg{
+		ch.Msgs = append(ch.Msgs, beepertest.Message{
 			ID: "t" + strconv.Itoa(i), SortKey: i,
 			Timestamp: base.Add(time.Duration(i) * time.Minute),
 			Text:      "tail " + strconv.Itoa(i),
@@ -2423,7 +2424,7 @@ func TestImportDegenerateTailPagination(t *testing.T) {
 		})
 	}
 	ch.LastActivity = ch.Msgs[len(ch.Msgs)-1].Timestamp
-	f.addChat(ch)
+	f.AddChat(ch)
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 
@@ -2438,7 +2439,7 @@ func TestImportDegenerateTailPagination(t *testing.T) {
 
 	// Terminates promptly: 3 real pages + 1 degenerate page.
 	msgRequests := 0
-	for _, req := range f.requests() {
+	for _, req := range f.Requests() {
 		if strings.Contains(req, "/messages") && !strings.Contains(req, "/messages/") {
 			msgRequests++
 		}
@@ -2467,10 +2468,10 @@ func TestBackfillCheckpointCarriesPendingReplies(t *testing.T) {
 	checkpointMinInterval = 0
 	t.Cleanup(func() { checkpointMinInterval = oldInterval })
 
-	f := newFakeBeeper(t)
-	f.pageSize = 1
+	f := beepertest.New(t)
+	f.PageSize = 1
 	base := time.Now().Add(-90 * 24 * time.Hour).UTC().Truncate(time.Second)
-	ch := &fakeChat{
+	ch := &beepertest.Chat{
 		ID: "!ckpt:beeper.local", AccountID: "signal", Network: "Signal", Title: "Ckpt", Type: "single",
 		Participants: []map[string]any{
 			{"id": "@me:beeper.local", "fullName": "Test User", "isSelf": true},
@@ -2480,7 +2481,7 @@ func TestBackfillCheckpointCarriesPendingReplies(t *testing.T) {
 	// 40 one-message pages cross the 25-page checkpoint. After 27 pages,
 	// c39 through c13 have been seen, while reply parent c5 is still unseen.
 	for i := range 40 {
-		m := fakeMsg{
+		m := beepertest.Message{
 			ID: "c" + strconv.Itoa(i), SortKey: i,
 			Timestamp: base.Add(time.Duration(i) * time.Minute),
 			Text:      "ckpt " + strconv.Itoa(i),
@@ -2492,12 +2493,12 @@ func TestBackfillCheckpointCarriesPendingReplies(t *testing.T) {
 		ch.Msgs = append(ch.Msgs, m)
 	}
 	ch.LastActivity = ch.Msgs[len(ch.Msgs)-1].Timestamp
-	f.addChat(ch)
+	f.AddChat(ch)
 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	f.cancelAfterPages = 27 // past the 25-page checkpoint, before history ends
-	f.cancelFn = cancel
+	f.CancelAfterPages = 27 // past the 25-page checkpoint, before history ends
+	f.CancelFn = cancel
 
 	imp, st, done := newTestImporter(t, f)
 	defer done()
@@ -2549,13 +2550,13 @@ func TestImportUnfinishedChatGoneMarksDone(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
 
-	f := newFakeBeeper(t)
-	f.addChat(e2eChat()) // 45 messages: a Limit run leaves it unfinished
+	f := beepertest.New(t)
+	f.AddChat(e2eChat()) // 45 messages: a Limit run leaves it unfinished
 	base := time.Now().Add(-20 * 24 * time.Hour).UTC().Truncate(time.Second)
-	f.addChat(&fakeChat{
+	f.AddChat(&beepertest.Chat{
 		ID: "!stays:beeper.local", AccountID: "signal", Network: "Signal", Title: "Stays", Type: "single",
 		Participants: []map[string]any{{"id": "@me:beeper.local", "isSelf": true}},
-		Msgs: []fakeMsg{{ID: "s0", SortKey: 0, Timestamp: base, Text: "hi",
+		Msgs: []beepertest.Message{{ID: "s0", SortKey: 0, Timestamp: base, Text: "hi",
 			SenderID: "@signal_ann:beeper.local", SenderName: "Ann"}},
 		LastActivity: base,
 	})
@@ -2569,9 +2570,9 @@ func TestImportUnfinishedChatGoneMarksDone(t *testing.T) {
 	// other chat survives. Discovery must mark the gone chat Done — keeping
 	// the archived rows — instead of erroring forever or pinning the
 	// watermark.
-	f.mu.Lock()
-	f.chats = f.chats[1:] // drop !e2e, keep !stays
-	f.mu.Unlock()
+	f.Mu.Lock()
+	f.Chats = f.Chats[1:] // drop !e2e, keep !stays
+	f.Mu.Unlock()
 	_, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.NoError(err)
 
@@ -2594,8 +2595,8 @@ func TestImportIncrementalStuckCursorTerminates(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
 
-	f := newFakeBeeper(t)
-	f.addChat(e2eChat())
+	f := beepertest.New(t)
+	f.AddChat(e2eChat())
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 
@@ -2607,28 +2608,28 @@ func TestImportIncrementalStuckCursorTerminates(t *testing.T) {
 	// The API misbehaves: direction=after re-serves the head page under a
 	// non-advancing cursor. The incremental walk must terminate (mirroring
 	// the backfill's degenerate-tail defense) without duplicating rows.
-	f.chat("!e2e:beeper.local").StuckHead = true
-	f.resetRequests()
+	f.Chat("!e2e:beeper.local").StuckHead = true
+	f.ResetRequests()
 	_, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.NoError(err)
 
 	var after int
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&after))
 	require.Equal(before, after, "re-served pages must not duplicate rows")
-	require.Less(len(f.requests()), 70, "the walk must terminate promptly, not spin")
+	require.Less(len(f.Requests()), 70, "the walk must terminate promptly, not spin")
 }
 
 func TestImportWatermarkHeldOnFetchError(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
 
-	f := newFakeBeeper(t)
-	f.addChat(e2eChat())
+	f := beepertest.New(t)
+	f.AddChat(e2eChat())
 	base := time.Now().Add(-20 * 24 * time.Hour).UTC().Truncate(time.Second)
-	f.addChat(&fakeChat{
+	f.AddChat(&beepertest.Chat{
 		ID: "!other:beeper.local", AccountID: "signal", Network: "Signal", Title: "Other", Type: "single",
 		Participants: []map[string]any{{"id": "@me:beeper.local", "isSelf": true}},
-		Msgs: []fakeMsg{{ID: "o0", SortKey: 0, Timestamp: base, Text: "hi",
+		Msgs: []beepertest.Message{{ID: "o0", SortKey: 0, Timestamp: base, Text: "hi",
 			SenderID: "@signal_ann:beeper.local", SenderName: "Ann"}},
 		LastActivity: base,
 	})
@@ -2642,11 +2643,11 @@ func TestImportWatermarkHeldOnFetchError(t *testing.T) {
 	// run, and the healthy chat's much newer activity would (if the watermark
 	// advanced) push the failing chat outside the discovery overlap forever.
 	now := time.Now().UTC().Truncate(time.Second)
-	f.appendMsg("!e2e:beeper.local", fakeMsg{ID: "b99", SortKey: 99, Timestamp: now.Add(-3 * time.Hour),
+	f.AppendMsg("!e2e:beeper.local", beepertest.Message{ID: "b99", SortKey: 99, Timestamp: now.Add(-3 * time.Hour),
 		Text: "missed me?", SenderID: "@signal_ann:beeper.local", SenderName: "Ann"})
-	f.appendMsg("!other:beeper.local", fakeMsg{ID: "o1", SortKey: 1, Timestamp: now,
+	f.AppendMsg("!other:beeper.local", beepertest.Message{ID: "o1", SortKey: 1, Timestamp: now,
 		Text: "recent", SenderID: "@signal_ann:beeper.local", SenderName: "Ann"})
-	f.setMessageListFailure("!e2e:beeper.local", true)
+	f.SetMessageListFailure("!e2e:beeper.local", true)
 	_, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.ErrorContains(err, "partial Beeper sync")
 	var partial *PartialSyncError
@@ -2672,7 +2673,7 @@ func TestImportWatermarkHeldOnFetchError(t *testing.T) {
 
 	// Healed: the held-back watermark keeps the chat discoverable and the
 	// missed message is archived.
-	f.setMessageListFailure("!e2e:beeper.local", false)
+	f.SetMessageListFailure("!e2e:beeper.local", false)
 	_, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.NoError(err)
 

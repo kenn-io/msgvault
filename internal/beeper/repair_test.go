@@ -14,6 +14,7 @@ import (
 	"go.kenn.io/msgvault/internal/beeper/wire"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/beepertest"
 )
 
 func TestRepairAfterMergePreservesCopiedAttachmentClassification(t *testing.T) {
@@ -28,15 +29,15 @@ func TestRepairAfterMergePreservesCopiedAttachmentClassification(t *testing.T) {
 	)
 	mediaBytes := []byte("same synthetic media bytes")
 	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	chat := func(accountID, mediaRef string) *fakeChat {
-		return &fakeChat{
+	chat := func(accountID, mediaRef string) *beepertest.Chat {
+		return &beepertest.Chat{
 			ID: "!merge-repair:beeper.local", AccountID: accountID, Network: "Signal",
 			Title: "Merge repair", Type: "single", LastActivity: base,
 			Participants: []map[string]any{
 				{"id": "@self:beeper.local", "fullName": "Example Owner", "isSelf": true},
 				{"id": "@sender:beeper.local", "fullName": "Example Sender", "email": "sender@example.test"},
 			},
-			Msgs: []fakeMsg{{
+			Msgs: []beepertest.Message{{
 				ID: "message-1", SortKey: 1, Timestamp: base, Text: "same synthetic message",
 				SenderID: "@sender:beeper.local", SenderName: "Example Sender",
 				Attachments: []map[string]any{{
@@ -47,11 +48,11 @@ func TestRepairAfterMergePreservesCopiedAttachmentClassification(t *testing.T) {
 		}
 	}
 
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	ch := chat(liveAccount, liveMediaRef)
-	f.addChat(ch)
-	f.setAsset(liveMediaRef, mediaBytes)
-	f.setAsset(historyMediaRef, mediaBytes)
+	f.AddChat(ch)
+	f.SetAsset(liveMediaRef, mediaBytes)
+	f.SetAsset(historyMediaRef, mediaBytes)
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 	attachmentsDir := t.TempDir()
@@ -128,19 +129,19 @@ func TestRepairArchiveRewritesStaleDerivedRows(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	ch := shareAndHTMLChat()
-	f.addChat(ch)
-	f.setAsset("mxc://x/share1", []byte("share-preview-bytes"))
-	f.setAsset("mxc://x/photo1", []byte("photo-bytes"))
-	f.setAsset("mxc://x/sticker1", []byte("sticker-bytes"))
+	f.AddChat(ch)
+	f.SetAsset("mxc://x/share1", []byte("share-preview-bytes"))
+	f.SetAsset("mxc://x/photo1", []byte("photo-bytes"))
+	f.SetAsset("mxc://x/sticker1", []byte("sticker-bytes"))
 	ch.Msgs[0].Attachments = []map[string]any{{
 		"id": "mxc://x/sticker1", "type": wire.AttachmentTypeImage, "isSticker": true,
 		"mimeType": "image/webp", "fileName": "sticker.webp", "fileSize": 13,
 	}}
 	voice := mediaTranscriptChat().Msgs[0].Attachments[0]
 	ch.Msgs[0].Attachments = append(ch.Msgs[0].Attachments, voice)
-	f.setAsset("mxc://beeper.local/voice1", []byte("voice-bytes"))
+	f.SetAsset("mxc://beeper.local/voice1", []byte("voice-bytes"))
 
 	imp, st, done := newTestImporter(t, f)
 	defer done()
@@ -229,10 +230,10 @@ func TestRepairArchiveRollsBackDerivedTextTogether(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	f := newFakeBeeper(t)
-	f.addChat(shareAndHTMLChat())
-	f.setAsset("mxc://x/share1", []byte("share-preview-bytes"))
-	f.setAsset("mxc://x/photo1", []byte("photo-bytes"))
+	f := beepertest.New(t)
+	f.AddChat(shareAndHTMLChat())
+	f.SetAsset("mxc://x/share1", []byte("share-preview-bytes"))
+	f.SetAsset("mxc://x/photo1", []byte("photo-bytes"))
 
 	imp, st, done := newTestImporter(t, f)
 	defer done()
@@ -276,8 +277,8 @@ func TestRepairSourceResumesFromLastSuccessfulRowAfterFailure(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	f := newFakeBeeper(t)
-	f.addChat(shareAndHTMLChat())
+	f := beepertest.New(t)
+	f.AddChat(shareAndHTMLChat())
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 	_, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
@@ -335,8 +336,8 @@ func TestRepairArchiveRefreshesSnippetAndFTSWhenBodyIsCurrent(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	f := newFakeBeeper(t)
-	f.addChat(shareAndHTMLChat())
+	f := beepertest.New(t)
+	f.AddChat(shareAndHTMLChat())
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 
@@ -378,10 +379,10 @@ func TestSyncReportsIncompleteRepair(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	f := newFakeBeeper(t)
-	f.addChat(shareAndHTMLChat())
-	f.setAsset("mxc://x/share1", []byte("share-preview-bytes"))
-	f.setAsset("mxc://x/photo1", []byte("photo-bytes"))
+	f := beepertest.New(t)
+	f.AddChat(shareAndHTMLChat())
+	f.SetAsset("mxc://x/share1", []byte("share-preview-bytes"))
+	f.SetAsset("mxc://x/photo1", []byte("photo-bytes"))
 
 	imp, st, done := newTestImporter(t, f)
 	defer done()
@@ -408,10 +409,10 @@ func TestRepairArchiveLeavesStoredMediaAlone(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	f := newFakeBeeper(t)
-	f.addChat(shareAndHTMLChat())
-	f.setAsset("mxc://x/share1", []byte("share-preview-bytes"))
-	f.setAsset("mxc://x/photo1", []byte("photo-bytes"))
+	f := beepertest.New(t)
+	f.AddChat(shareAndHTMLChat())
+	f.SetAsset("mxc://x/share1", []byte("share-preview-bytes"))
+	f.SetAsset("mxc://x/photo1", []byte("photo-bytes"))
 
 	imp, st, done := newTestImporter(t, f)
 	defer done()
@@ -449,14 +450,14 @@ func storedBlobs(t *testing.T, st *store.Store) map[string]string {
 
 // shareAndHTMLChat builds a chat holding one HTML message, one forwarded link
 // preview, and one photo the sender composed.
-func shareAndHTMLChat() *fakeChat {
+func shareAndHTMLChat() *beepertest.Chat {
 	// Older than the reconcile window so head re-walks terminate immediately.
 	base := time.Now().Add(-60 * 24 * time.Hour).UTC().Truncate(time.Second)
-	return &fakeChat{
+	return &beepertest.Chat{
 		ID: "!repair:beeper.local", AccountID: "signal", Network: "Signal",
 		Title: "Repair", Type: "single", LastActivity: base.Add(2 * time.Minute),
 		Participants: []map[string]any{{"id": "@me:beeper.local", "isSelf": true}},
-		Msgs: []fakeMsg{
+		Msgs: []beepertest.Message{
 			{
 				ID: "html1", SortKey: 1, Timestamp: base,
 				Text:     `<p>hello <a href="https://example.com" rel="noopener noreferrer">there</a></p>`,
@@ -486,10 +487,10 @@ func TestSyncHealsRowsFromAnOlderBuild(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	f := newFakeBeeper(t)
-	f.addChat(shareAndHTMLChat())
-	f.setAsset("mxc://x/share1", []byte("share-preview-bytes"))
-	f.setAsset("mxc://x/photo1", []byte("photo-bytes"))
+	f := beepertest.New(t)
+	f.AddChat(shareAndHTMLChat())
+	f.SetAsset("mxc://x/share1", []byte("share-preview-bytes"))
+	f.SetAsset("mxc://x/photo1", []byte("photo-bytes"))
 
 	imp, st, done := newTestImporter(t, f)
 	defer done()
@@ -527,10 +528,10 @@ func TestSyncRunsCurrentRepairAfterV2WasApplied(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	f := newFakeBeeper(t)
+	f := beepertest.New(t)
 	ch := shareAndHTMLChat()
 	ch.Msgs[0].Text = `<mx-reply><blockquote>quoted parent text</blockquote></mx-reply><p>fresh reply</p>`
-	f.addChat(ch)
+	f.AddChat(ch)
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 
@@ -638,8 +639,8 @@ func TestRepairSourceResumesAfterCanceledBatch(t *testing.T) {
 // serial: changes slog.Default and SQL logging.
 func TestRepairSourceSavesCheckpointWhenCancelledMidBatch(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
-	f := newFakeBeeper(t)
-	f.addChat(budgetTestChat("!repaircancel:beeper.local", 3, time.Now().Add(-72*time.Hour)))
+	f := beepertest.New(t)
+	f.AddChat(budgetTestChat("!repaircancel:beeper.local", 3, time.Now().Add(-72*time.Hour)))
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 	_, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
