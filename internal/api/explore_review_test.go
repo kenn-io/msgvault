@@ -524,18 +524,27 @@ func TestExploreHybridLexicalBranchResolvesWithFilters(t *testing.T) {
 	})
 
 	response := postExploreJSON(t, srv, "/api/v1/explore", `{
-		"query":"alpha","search_mode":"hybrid","limit":10,
+		"query":"is there a zebra parcel","search_mode":"hybrid","limit":10,
 		"filters":[{"dimension":"source","values":["1"]}]
 	}`)
 	requirements.Equal(http.StatusOK, response.Code, response.Body.String())
 	var body ExploreHTTPResponse
 	requirements.NoError(json.Unmarshal(response.Body.Bytes(), &body))
 	requirements.NotNil(store.searchMessagesQueryLast)
-	assertions.Equal([]int64{1}, store.searchMessagesQueryLast.AccountIDs, "the hybrid lexical branch must resolve with filters")
+	got := store.searchMessagesQueryLast
+	assertions.Equal(search.DeletionScopeActive, got.DeletionScope)
+	assertions.Empty(got.TextTerms)
+	requirements.Len(got.Alternatives, 2)
+	for i, word := range []string{"zebra", "parcel"} {
+		assertions.Equal([]string{word}, got.Alternatives[i].TextTerms)
+	}
+	requirements.NotNil(backend.fusedLast)
+	assertions.Equal([]string{"zebra", "parcel"}, backend.fusedLast.SubjectTerms)
+	assertions.Equal([]int64{1}, got.AccountIDs, "the hybrid lexical branch must resolve with filters")
 	assertions.False(body.CandidatePoolSaturated, "saturation reflects the filtered lexical membership")
 	requirements.NotEmpty(body.CandidateSnapshotID)
 	snapshot, ok := srv.exploreState.snapshot(body.CandidateSnapshotID, exploreSnapshotRequestHash(ExploreHTTPRequest{
-		Query: "alpha", SearchMode: exploreSearchModeHybrid,
+		Query: "is there a zebra parcel", SearchMode: exploreSearchModeHybrid,
 		Filters: []ExploreFilter{{Dimension: "source", Values: []string{"1"}}},
 	}))
 	requirements.True(ok)
@@ -556,34 +565,6 @@ func (f *fakeFusingBackend) FusedSearch(_ context.Context, req vector.FusedReque
 	f.fusedCalls++
 	f.fusedLast = &req
 	return f.fusedHits, vector.SearchMetadata{}, nil
-}
-
-func TestExploreHybridLowercasesSubjectTermsForBoost(t *testing.T) {
-	t.Parallel()
-	assertions := assert.New(t)
-	requirements := require.New(t)
-	backend := &fakeFusingBackend{
-		fakeVectorBackend: &fakeVectorBackend{
-			active: &vector.Generation{ID: 7, Model: "test", Dimension: 2, Fingerprint: "test:2", State: vector.GenerationActive},
-		},
-		fusedHits: []vector.FusedHit{{MessageID: 1, RRFScore: .9, VectorScore: .9}},
-	}
-	hybridEngine := hybrid.NewEngine(backend, nil, realEmbedder{dim: 2}, hybrid.Config{ExpectedFingerprint: "test:2"})
-	store := &mockStore{stats: &StoreStats{}}
-	store.searchMessagesQueryFunc = filteredCandidateMockSearch([]int64{1}, nil, -1)
-	srv := NewServerWithOptions(ServerOptions{
-		Config: &config.Config{Server: config.ServerConfig{APIPort: 8080}},
-		Store:  store, Engine: newExploreDuckDBFixture(t),
-		HybridEngine: hybridEngine, Backend: backend, Logger: testLogger(),
-	})
-
-	response := postExploreJSON(t, srv, "/api/v1/explore", `{
-		"query":"Quarterly Report","search_mode":"hybrid","limit":10
-	}`)
-	requirements.Equal(http.StatusOK, response.Code, response.Body.String())
-	requirements.NotNil(backend.fusedLast, "the hybrid request must reach the fusing backend")
-	assertions.Equal([]string{"quarterly", "report"}, backend.fusedLast.SubjectTerms,
-		"subject-boost terms must be lowercased to match lowercased subjects")
 }
 
 // All three messages match "alpha". Use the same source and conversation
@@ -1022,36 +1003,6 @@ func TestLexicalDeletionScope(t *testing.T) {
 	assertions.Equal(search.DeletionScopeDeleted, lexicalDeletionScope(query.DeletionDeleted))
 	assertions.Equal(search.DeletionScopeActive, lexicalDeletionScope(query.DeletionFilter("bogus")),
 		"unknown values fail closed to the narrowest population")
-}
-
-func TestExploreHybridLexicalMembership(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		query          string
-		words, phrases []string
-	}{
-		{"is there a zebra parcel", []string{"zebra", "parcel"}, nil},
-		{`"annual plan" parcel`, []string{"annual plan", "parcel"}, nil},
-	} {
-		backend := &fakeFusingBackend{fakeVectorBackend: &fakeVectorBackend{
-			active: &vector.Generation{ID: 7, Model: "test", Dimension: 2, Fingerprint: "test:2", State: vector.GenerationActive},
-		}}
-		store := &mockStore{stats: &StoreStats{}}
-		srv := NewServerWithOptions(ServerOptions{
-			Config: &config.Config{}, Store: store, Backend: backend, Logger: testLogger(),
-			HybridEngine: hybrid.NewEngine(backend, nil, realEmbedder{dim: 2}, hybrid.Config{ExpectedFingerprint: "test:2"}),
-		})
-		_, _, ok := srv.resolveExploreSearch(t.Context(), httptest.NewRecorder(), ExploreHTTPRequest{Query: tc.query, SearchMode: exploreSearchModeHybrid})
-		require.True(t, ok)
-		got := store.searchMessagesQueryLast
-		require.NotNil(t, got)
-		assert.Equal(t, search.DeletionScopeActive, got.DeletionScope)
-		assert.Equal(t, tc.phrases, got.TextTerms)
-		require.Len(t, got.Alternatives, len(tc.words))
-		for i, word := range tc.words {
-			assert.Equal(t, []string{word}, got.Alternatives[i].TextTerms)
-		}
-	}
 }
 
 func TestExploreSemanticRejectsDeletedOnlyFilter(t *testing.T) {
@@ -2031,7 +1982,7 @@ func TestExploreFullTextIdentityBeforeCap(t *testing.T) {
 	_, err := f.Store.LinkParticipants(person, alias)
 	require.NoError(t, err)
 	var oldest int64
-	for i := range 3 {
+	for i := range 2 {
 		id := f.NewMessage().WithSubject("alpha").WithSentAt(time.Unix(int64(i+1), 0)).Create(t, f.Store)
 		if i == 0 {
 			oldest = id
@@ -2042,8 +1993,8 @@ func TestExploreFullTextIdentityBeforeCap(t *testing.T) {
 	_, err = f.Store.BackfillFTS(nil)
 	require.NoError(t, err)
 	srv := NewServerWithOptions(ServerOptions{Config: &config.Config{}, Store: f.Store, Logger: testLogger()})
-	srv.lexicalCandidateCap = 2
-	for _, filter := range []ExploreFilter{{Dimension: "participant", Values: []string{fmt.Sprint(person)}}, {Dimension: "participant", Values: []string{fmt.Sprint(alias)}}, {Dimension: "domain", Values: []string{"example.com"}}} {
+	srv.lexicalCandidateCap = 1
+	for _, filter := range []ExploreFilter{{Dimension: "participant", Values: []string{fmt.Sprint(alias)}}, {Dimension: "domain", Values: []string{"example.com"}}} {
 		w := httptest.NewRecorder()
 		spec, _, ok := srv.resolveExploreSearch(t.Context(), w, ExploreHTTPRequest{Query: "alpha", SearchMode: exploreSearchModeFullText, Filters: []ExploreFilter{filter}})
 		require.True(t, ok, w.Body.String())

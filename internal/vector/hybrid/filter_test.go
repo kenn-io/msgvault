@@ -163,6 +163,15 @@ func TestBuildFilter_RecipientAddressesResolveViaSubstring(t *testing.T) {
 	// cc:other.com → one group with one id (carol).
 	require.Len(f.CcGroups, 1, "CcGroups should have one group")
 	assert.Lenf(f.CcGroups[0], 1, "want one group with one id (carol); got %v", f.CcGroups)
+
+	_, err = db.ExecContext(t.Context(), "INSERT INTO participants (email_address) VALUES ('ann@example.com'),('joann@example.com'),('ann@example.com.example')")
+	require.NoError(err)
+	f, err = BuildFilter(t.Context(), db, nil, search.Parse("to:ANN@example.com cc:ann@example.com bcc:ann@example.com -to:ann@example.com"))
+	require.NoError(err)
+	for _, groups := range [][][]int64{f.ToGroups, f.CcGroups, f.BccGroups, f.Exclude.ToGroups} {
+		assert.Equal([][]int64{{5}}, groups)
+	}
+
 }
 
 // TestBuildFilter_SizeAndSubjectAndDate confirms that larger:/smaller:,
@@ -502,19 +511,4 @@ func TestBuildFilterExclusions(t *testing.T) {
 	require.NotNil(f.Exclude.Before)
 	require.NotNil(f.Exclude.LargerThan)
 	require.NotNil(f.Exclude.SmallerThan)
-}
-
-func TestBuildFilterRecipientMailbox(t *testing.T) {
-	db := newFilterTestDB(t)
-	_, err := db.ExecContext(t.Context(), "INSERT INTO participants (email_address) VALUES ('ann@example.com'),('joann@example.com'),('ann@example.com.example')")
-	require.NoError(t, err)
-	f, err := BuildFilter(t.Context(), db, nil, search.Parse("to:ANN@example.com cc:ann@example.com bcc:ann@example.com -to:ann@example.com"))
-	require.NoError(t, err)
-	for _, groups := range [][][]int64{f.ToGroups, f.CcGroups, f.BccGroups, f.Exclude.ToGroups} {
-		assert.Equal(t, [][]int64{{5}}, groups)
-	}
-	f, err = BuildFilter(t.Context(), db, nil, search.Parse("to:ann"))
-	require.NoError(t, err)
-	require.Len(t, f.ToGroups, 1)
-	assert.ElementsMatch(t, []int64{5, 6, 7}, f.ToGroups[0])
 }

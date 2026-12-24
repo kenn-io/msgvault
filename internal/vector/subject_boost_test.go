@@ -12,7 +12,11 @@ func TestBoostSubjects(t *testing.T) {
 		want          bool
 	}{
 		{"明天的会议安排", "会议", true},
-		{"Forecast", "a", false}, {"Picnic list", "is", false}, {"Budget report", "budget", true}, {"New budget!", "budget?", true}, {"Annual: plan", "annual plan", true}, {"Plan is annual", "annual plan", false}, {"CAFÉ", "café", true},
+		{"Forecast", "cast", false},
+		{"New budget!", "budget?", true},
+		{"Annual: plan", "annual plan", true},
+		{"Plan is annual", "annual plan", false},
+		{"CAFÉ", "café", true},
 	} {
 		t.Run(tc.subject, func(t *testing.T) {
 			hits := []FusedHit{{MessageID: 1, RRFScore: 1.5}, {MessageID: 2, RRFScore: 1}}

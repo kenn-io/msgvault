@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"database/sql"
+	"fmt"
 	"testing"
 	"time"
 
@@ -263,6 +264,16 @@ func TestSearchMessagesPipeOR(t *testing.T) {
 	}
 	_, err := f.Store.BackfillFTS(nil)
 	requirements.NoError(err)
+	t.Run("long paste", func(t *testing.T) {
+		q := &search.Query{}
+		for i := range 1000 {
+			q.Alternatives = append(q.Alternatives, &search.Query{TextTerms: []string{fmt.Sprintf("word%d", i)}})
+		}
+		q.Alternatives = append(q.Alternatives, search.Parse("beta"))
+		_, total, err := f.Store.SearchMessagesQuery(q, 0, 50)
+		require.NoError(t, err)
+		assert.Equal(t, int64(len(ids)), total)
+	})
 	t.Run("caller vs branch type", func(t *testing.T) {
 		q := search.ParseOR("alpha | beta message_type:mms")
 		q.MessageTypes = []string{"sms"}

@@ -3,13 +3,17 @@
 package sqlitevec
 
 import (
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/msgvault/internal/search"
+	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 	"go.kenn.io/msgvault/internal/vector"
+	"go.kenn.io/msgvault/internal/vector/internal/vectortest"
 )
 
 func TestAccountScopesFilterVectorAndFusedSearch(t *testing.T) {
@@ -64,4 +68,17 @@ func TestConversationScopeBeforeRanking(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, fused, 2)
 	assert.ElementsMatch(t, []int64{2, 3}, []int64{fused[0].MessageID, fused[1].MessageID})
+}
+
+func TestIdentityGroupsFilterVectorAndFusedSearch(t *testing.T) {
+	testutil.SkipIfPostgres(t, "sqlitevec requires a SQLite archive")
+	f := storetest.New(t)
+	db := f.Store.DB()
+	var seq int
+	var name, path string
+	require.NoError(t, db.QueryRowContext(t.Context(), "PRAGMA database_list").Scan(&seq, &name, &path))
+	b, err := Open(t.Context(), Options{Path: filepath.Join(t.TempDir(), "vectors.db"), MainPath: path, MainDB: db, Dimension: 4})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, b.Close()) })
+	vectortest.CheckIdentityGroups(t, f, b)
 }

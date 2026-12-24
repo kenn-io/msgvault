@@ -10,7 +10,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/msgvault/internal/search"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 	"go.kenn.io/msgvault/internal/vector"
+	"go.kenn.io/msgvault/internal/vector/internal/vectortest"
 )
 
 func TestAccountScopesFilterVectorAndFusedSearch(t *testing.T) {
@@ -60,4 +62,13 @@ func TestAccountScopesFilterVectorAndFusedSearch(t *testing.T) {
 			assert.Contains(tc.wantIDs, fused[0].MessageID)
 		})
 	}
+}
+
+func TestIdentityGroupsFilterVectorAndFusedSearch(t *testing.T) {
+	testDBURL(t)
+	f := storetest.New(t)
+	b, err := Open(t.Context(), Options{DB: f.Store.DB(), Dimension: 4})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, b.Close()) })
+	vectortest.CheckIdentityGroups(t, f, b)
 }

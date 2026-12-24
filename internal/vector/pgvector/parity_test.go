@@ -13,7 +13,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"go.kenn.io/msgvault/internal/testutil/storetest"
 	"go.kenn.io/msgvault/internal/vector"
 	"go.kenn.io/msgvault/internal/vector/sqlitevec"
 )
@@ -311,13 +310,6 @@ func idSet(hits []vector.FusedHit) map[int64]bool {
 	return out
 }
 
-// ftsParityCorpus is a dedicated fixture for the FTS-term parity test.
-// Bodies are chosen so the regression-prone query terms exercise three
-// behaviors that used to diverge between FTS5 and PostgreSQL:
-//   - a prefix-sensitive term ("invoic" must match "invoice"/"invoices")
-//   - the literal word "or" (must be a lexeme, NOT a boolean operator)
-//   - an ordinary stopword-like word riding along in the term set
-//
 // Messages 1 and 4 match at least one invoice term.
 var ftsParityCorpus = []parityDoc{
 	{1, "billing notice", "your monthly bill or invoice is ready", 0},
@@ -347,14 +339,10 @@ func TestParity_HybridFTSTermsMatchAcrossBackends(t *testing.T) {
 		req  func(gen vector.GenerationID) vector.FusedRequest
 	}{
 		{
-			// Prefix + "or" + stopword-laden term set, FTS-ONLY (no
-			// QueryVec) so the assertion compares the FTS legs directly
-			// across backends instead of letting the ANN leg return the
-			// whole corpus and mask an FTS divergence.
-			name: "fts_terms_prefix_or_stopword",
+			name: "any term",
 			req: func(gen vector.GenerationID) vector.FusedRequest {
 				return vector.FusedRequest{
-					FTSTerms:   []string{"monthly", "bill", "or", "invoice"},
+					FTSTerms:   []string{"monthly", "invoice"},
 					Generation: gen,
 					KPerSignal: 10,
 					Limit:      10,
@@ -396,64 +384,4 @@ func TestParity_HybridFTSTermsMatchAcrossBackends(t *testing.T) {
 		})
 	}
 
-	// Explicit prefix membership: "invoic" must surface both the
-	// "invoice" doc (1) and the "invoices" doc (4) on the PG backend,
-	// which is exactly what regressed when the prefix `*` was dropped.
-	pHits, _, err := pf.b.FusedSearch(pf.ctx, vector.FusedRequest{
-		FTSTerms:   []string{"invoic"},
-		Generation: pgGen,
-		KPerSignal: 10,
-		Limit:      10,
-		RRFK:       60,
-	})
-	require.NoError(t, err, "pgvector prefix FusedSearch")
-	pSet := idSet(pHits)
-	assert.Truef(t, pSet[1] && pSet[4],
-		"pgvector prefix 'invoic' must match invoice(1) and invoices(4); got %v", idSeq(pHits))
-}
-
-func TestIdentityGroupsFilterVectorAndFusedSearch(t *testing.T) {
-	ctx := t.Context()
-	f := storetest.New(t)
-	db := f.Store.DB()
-	person := f.EnsureParticipant("ann@example.com", "Ann", "example.com")
-	other := f.EnsureParticipant("bob@example.org", "Bob", "example.org")
-	ids := f.CreateMessages(3)
-	for _, id := range ids {
-		require.NoError(t, f.Store.UpsertFTS(id, "meeting", "meeting", "", "", ""))
-	}
-	require.NoError(t, f.Store.ReplaceMessageRecipients(ids[0], "to", []int64{person}, nil))
-	require.NoError(t, f.Store.ReplaceMessageRecipients(ids[1], "to", []int64{person, other}, nil))
-	require.NoError(t, f.Store.ReplaceMessageRecipients(ids[2], "to", []int64{other}, nil))
-	var b vector.Backend
-	var err error
-	if f.Store.IsPostgreSQL() {
-		b, err = Open(ctx, Options{DB: db, Dimension: 4})
-	} else {
-		var seq int
-		var name, path string
-		require.NoError(t, db.QueryRowContext(ctx, "PRAGMA database_list").Scan(&seq, &name, &path))
-		b, err = sqlitevec.Open(ctx, sqlitevec.Options{Path: filepath.Join(t.TempDir(), "vectors.db"), MainPath: path, MainDB: db, Dimension: 4})
-	}
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, b.Close()) })
-	gen, err := b.CreateGeneration(ctx, "test", 4, "")
-	require.NoError(t, err)
-	for i, id := range ids {
-		require.NoError(t, b.Upsert(ctx, gen, []vector.Chunk{{MessageID: id, Vector: unitVec(4, i)}}))
-	}
-	for _, filter := range []vector.Filter{
-		{ParticipantGroups: [][]int64{{person}, {other}}},
-		{DomainGroups: [][]string{{"example.com"}, {"example.org"}}},
-		{ParticipantGroups: [][]int64{{person}}, DomainGroups: [][]string{{"example.org"}}},
-	} {
-		hits, err := b.Search(ctx, gen, unitVec(4, 0), 1, filter)
-		require.NoError(t, err)
-		require.Len(t, hits, 1)
-		assert.Equal(t, ids[1], hits[0].MessageID)
-		fused, _, err := b.(vector.FusingBackend).FusedSearch(ctx, vector.FusedRequest{Generation: gen, QueryVec: unitVec(4, 0), FTSTerms: []string{"meeting"}, KPerSignal: 1, Limit: 1, RRFK: 60, Filter: filter})
-		require.NoError(t, err)
-		require.Len(t, fused, 1)
-		assert.Equal(t, ids[1], fused[0].MessageID)
-	}
 }

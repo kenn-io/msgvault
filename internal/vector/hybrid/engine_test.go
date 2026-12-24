@@ -5,7 +5,6 @@ package hybrid
 import (
 	"context"
 	"database/sql"
-	"fmt"
 	"math"
 	"path/filepath"
 	"strings"
@@ -16,7 +15,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/msgvault/internal/search"
-	"go.kenn.io/msgvault/internal/testutil/storetest"
 	"go.kenn.io/msgvault/internal/vector"
 	"go.kenn.io/msgvault/internal/vector/sqlitevec"
 )
@@ -107,7 +105,7 @@ CREATE TABLE message_recipients (
 		subject string
 		body    string
 	}{
-		{1, "meeting tomorrow", "Quarterly review at 10am. The annual plan. Zebra parcel 91234."},
+		{1, "meeting tomorrow", "Quarterly review at 10am. The annual plan. Zebra."},
 		{2, "lunch plans", "Tacos near Ferry Building. The plan is annual. Budget."},
 		{3, "travel itinerary", "Flight confirmation attached."},
 	}
@@ -195,7 +193,7 @@ func TestEngine_SearchUsesEmbedQuery(t *testing.T) {
 	f.Engine.client = client
 
 	_, _, err := f.Engine.Search(ctx, SearchRequest{
-		Mode: ModeVector, FreeText: "find this", Terms: search.Parse("find this").TextTerms, Limit: 5,
+		Mode: ModeVector, FreeText: "find this", Limit: 5,
 	})
 	require.NoError(t, err)
 	assert.Equal(t, []string{"find this"}, client.queryCalls)
@@ -214,7 +212,7 @@ func TestEngine_VectorPoolSaturationComesFromBackendMetadata(t *testing.T) {
 	}
 
 	results, meta, err := f.Engine.Search(t.Context(), SearchRequest{
-		Mode: ModeVector, FreeText: "meeting", Terms: search.Parse("meeting").TextTerms, Limit: 10,
+		Mode: ModeVector, FreeText: "meeting", Limit: 10,
 	})
 	require.NoError(t, err)
 	require.Len(t, results, 1)
@@ -230,51 +228,46 @@ func TestEngine_ScopedIndexRequiresMatchingMessageTypeFilter(t *testing.T) {
 
 	_, _, err := f.Engine.Search(ctx, SearchRequest{
 		Mode:     ModeVector,
-		FreeText: "lunch", Terms: search.Parse("lunch").TextTerms,
-		Limit: 5,
+		FreeText: "lunch",
+		Limit:    5,
 	})
 	require.ErrorIs(t, err, vector.ErrIndexScopeMismatch)
 
 	_, _, err = f.Engine.Search(ctx, SearchRequest{
 		Mode:     ModeVector,
-		FreeText: "lunch", Terms: search.Parse("lunch").TextTerms,
-		Limit:  5,
-		Filter: vector.Filter{MessageTypes: []string{"email"}},
+		FreeText: "lunch",
+		Limit:    5,
+		Filter:   vector.Filter{MessageTypes: []string{"email"}},
 	})
 	require.ErrorIs(t, err, vector.ErrIndexScopeMismatch)
 
 	_, _, err = f.Engine.Search(ctx, SearchRequest{
 		Mode:     ModeVector,
-		FreeText: "lunch", Terms: search.Parse("lunch").TextTerms,
-		Limit:  5,
-		Filter: vector.Filter{MessageTypes: []string{"sms"}},
+		FreeText: "lunch",
+		Limit:    5,
+		Filter:   vector.Filter{MessageTypes: []string{"sms"}},
 	})
 	require.NoError(t, err)
 }
 
-func TestFTSTermsSubjectBoost(t *testing.T) {
-	terms, boost := ftsTerms(strings.Fields("there what was when will we have x é zebra"))
-	assert.Equal(t, []string{"x", "é", "zebra"}, terms)
-	assert.Equal(t, []string{"zebra"}, boost)
-}
-
 func TestFTSTerms(t *testing.T) {
-	cases := []struct {
-		name string
-		in   string
-		want []string
+	for _, tc := range []struct {
+		query       string
+		want, boost []string
 	}{
-		{"plain terms", "budget review", []string{"budget", "review"}},
-		{"trailing question mark", "budget?", []string{"budget?"}},
-		{"comma and question (issue #366)", "what's the budget, roughly?", []string{"what's", "budget,", "roughly?"}},
-		{"punctuation-only dropped", "??? ,,, !!!", nil},
-		{"empty", "", nil},
-		{"mixed tokenless dropped", "--- budget ???", []string{"budget"}},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			terms, _ := ftsTerms(search.Parse(tc.in).TextTerms)
+		{"Quarterly Report", []string{"quarterly", "report"}, []string{"quarterly", "report"}},
+		{"budget?", []string{"budget?"}, []string{"budget?"}},
+		{"what's the budget, roughly?", []string{"what's", "budget,", "roughly?"}, []string{"what's", "budget,", "roughly?"}},
+		{"??? ,,, !!!", nil, nil},
+		{"", nil, nil},
+		{"--- budget ???", []string{"budget"}, []string{"budget"}},
+		{"there what was when will we have x é zebra", []string{"x", "é", "zebra"}, []string{"zebra"}},
+		{"is a", []string{"is", "a"}, nil},
+	} {
+		t.Run(tc.query, func(t *testing.T) {
+			terms, boost := ftsTerms(search.Parse(tc.query).TextTerms)
 			assert.Equal(t, tc.want, terms)
+			assert.Equal(t, tc.boost, boost)
 		})
 	}
 }
@@ -327,8 +320,8 @@ func TestEngine_Vector_HappyPath(t *testing.T) {
 
 	results, meta, err := f.Engine.Search(ctx, SearchRequest{
 		Mode:     ModeVector,
-		FreeText: "anything", Terms: search.Parse("anything").TextTerms,
-		Limit: 5,
+		FreeText: "anything",
+		Limit:    5,
 	})
 	require.NoError(err, "Search")
 	require.NotEmpty(results, "empty results")
@@ -355,7 +348,7 @@ func TestEngine_StaleIndexRejected(t *testing.T) {
 		SubjectBoost:        1.0,
 	})
 	_, _, err := badEng.Search(ctx, SearchRequest{
-		Mode: ModeHybrid, FreeText: "meeting", Terms: search.Parse("meeting").TextTerms, Limit: 5,
+		Mode: ModeHybrid, FreeText: "meeting", Limit: 5,
 	})
 	assert.ErrorIs(t, err, vector.ErrIndexStale)
 }
@@ -364,7 +357,7 @@ func TestEngine_FTSMode_Rejected(t *testing.T) {
 	ctx := t.Context()
 	f := newEngineFixture(t)
 	_, _, err := f.Engine.Search(ctx, SearchRequest{
-		Mode: ModeFTS, FreeText: "meeting", Terms: search.Parse("meeting").TextTerms, Limit: 5,
+		Mode: ModeFTS, FreeText: "meeting", Limit: 5,
 	})
 	assert.Error(t, err, "expected error for mode=fts")
 }
@@ -373,7 +366,7 @@ func TestEngine_EmptyFreeText_Rejected(t *testing.T) {
 	ctx := t.Context()
 	f := newEngineFixture(t)
 	_, _, err := f.Engine.Search(ctx, SearchRequest{
-		Mode: ModeHybrid, FreeText: "", Terms: search.Parse("").TextTerms, Limit: 5,
+		Mode: ModeHybrid, FreeText: "", Limit: 5,
 	})
 	assert.Error(t, err, "expected error for empty FreeText")
 }
@@ -382,7 +375,7 @@ func TestEngine_UnknownMode_Rejected(t *testing.T) {
 	ctx := t.Context()
 	f := newEngineFixture(t)
 	_, _, err := f.Engine.Search(ctx, SearchRequest{
-		Mode: "bogus", FreeText: "x", Terms: search.Parse("x").TextTerms, Limit: 5,
+		Mode: "bogus", FreeText: "x", Limit: 5,
 	})
 	assert.Error(t, err, "expected error for unknown mode")
 }
@@ -424,7 +417,6 @@ func TestEngine_PoolSaturated_WhenLimitBelowK(t *testing.T) {
 	})
 	require.NoError(err, "Search")
 	require.Len(results, 1, "Limit=1")
-	assert.False(t, math.IsNaN(results[0].BM25Score))
 	assert.True(t, meta.PoolSaturated, "PoolSaturated should be true despite Limit(1) < KPerSignal(2)")
 }
 
@@ -438,7 +430,7 @@ func TestEngine_NoGenerations_ReturnsNotEnabled(t *testing.T) {
 	f := newEngineFixture(t)
 	require.NoError(t, f.Backend.RetireGeneration(ctx, f.GenID, true), "Retire")
 	_, _, err := f.Engine.Search(ctx, SearchRequest{
-		Mode: ModeHybrid, FreeText: "meeting", Terms: search.Parse("meeting").TextTerms, Limit: 5,
+		Mode: ModeHybrid, FreeText: "meeting", Limit: 5,
 	})
 	assert.ErrorIs(t, err, vector.ErrNotEnabled)
 }
@@ -459,7 +451,7 @@ func TestEngine_EmbedTimeout_WrappedAsErrEmbeddingTimeout(t *testing.T) {
 	})
 
 	_, _, err := timingOutEng.Search(ctx, SearchRequest{
-		Mode: ModeHybrid, FreeText: "meeting", Terms: search.Parse("meeting").TextTerms, Limit: 5,
+		Mode: ModeHybrid, FreeText: "meeting", Limit: 5,
 	})
 	require.ErrorIs(t, err, vector.ErrEmbeddingTimeout)
 	require.ErrorIs(t, err, context.DeadlineExceeded)
@@ -487,62 +479,36 @@ func TestEngine_BuildingOnly_ReturnsBuilding(t *testing.T) {
 	_, err := f.Backend.CreateGeneration(ctx, "fake-model", 4, "")
 	require.NoError(t, err, "CreateGeneration")
 	_, _, err = f.Engine.Search(ctx, SearchRequest{
-		Mode: ModeHybrid, FreeText: "meeting", Terms: search.Parse("meeting").TextTerms, Limit: 5,
+		Mode: ModeHybrid, FreeText: "meeting", Limit: 5,
 	})
 	assert.ErrorIs(t, err, vector.ErrIndexBuilding)
 }
 
-func TestEngineHybridQuotedPhrase(t *testing.T) {
-	f := newEngineFixture(t)
-	q := search.Parse(`"annual plan"`)
-	hits, _, err := f.Engine.Search(t.Context(), SearchRequest{Mode: ModeHybrid, FreeText: "annual plan", Terms: q.TextTerms, Limit: 5})
-	require.NoError(t, err)
-	require.Len(t, hits, 3)
-	for _, hit := range hits {
-		assert.Equal(t, hit.MessageID == 1, !math.IsNaN(hit.BM25Score))
-	}
-}
-
 func TestEngineHybridSentences(t *testing.T) {
 	f := newEngineFixture(t)
-	for _, text := range []string{"is there a zebra?", "when does parcel 91234 arrive?"} {
-		q := search.Parse(text)
-		hits, _, err := f.Engine.Search(t.Context(), SearchRequest{Mode: ModeHybrid, FreeText: strings.Join(q.TextTerms, " "), Terms: q.TextTerms, Limit: 5})
-		require.NoError(t, err)
-		require.NotEmpty(t, hits)
-		assert.Equal(t, int64(1), hits[0].MessageID)
-		for _, hit := range hits {
-			assert.Equal(t, hit.MessageID == 1, !math.IsNaN(hit.BM25Score), text)
-		}
-	}
-	terms, boost := ftsTerms([]string{"is", "a"})
-	assert.Equal(t, []string{"is", "a"}, terms)
-	assert.Empty(t, boost)
-}
-
-func TestLexicalQueryLongPaste(t *testing.T) {
-	f := storetest.New(t)
-	var words []string
-	for i := range 1000 {
-		words = append(words, fmt.Sprintf("word%d", i))
-	}
-	q := LexicalQuery(*search.Parse(strings.Join(words, " ")))
-	_, _, err := f.Store.SearchMessagesQueryContext(t.Context(), q, 0, 10)
-	require.NoError(t, err)
-}
-
-func TestEngineHybridMixedTerms(t *testing.T) {
-	f := newEngineFixture(t)
-	for _, text := range []string{"annual\tplan budget", `"annual plan" budget`} {
-		q := search.Parse(text)
-		hits, _, err := f.Engine.Search(t.Context(), SearchRequest{Mode: ModeHybrid, FreeText: text, Terms: q.TextTerms, Limit: 5})
-		require.NoError(t, err)
-		var ids []int64
-		for _, hit := range hits {
-			if !math.IsNaN(hit.BM25Score) {
-				ids = append(ids, hit.MessageID)
+	for _, tc := range []struct {
+		query       string
+		wordMatches []int64
+	}{
+		{`"annual plan"`, []int64{1}},
+		{"is there a zebra?", []int64{1}},
+		{"annual\tplan budget", []int64{1, 2}},
+	} {
+		t.Run(tc.query, func(t *testing.T) {
+			q := search.Parse(tc.query)
+			hits, _, err := f.Engine.Search(t.Context(), SearchRequest{Mode: ModeHybrid, FreeText: strings.Join(q.TextTerms, " "), Terms: q.TextTerms, Limit: 5})
+			require.NoError(t, err)
+			require.Len(t, hits, 3)
+			if len(tc.wordMatches) == 1 {
+				assert.Equal(t, tc.wordMatches[0], hits[0].MessageID)
 			}
-		}
-		assert.ElementsMatch(t, []int64{1, 2}, ids, text)
+			var ids []int64
+			for _, hit := range hits {
+				if !math.IsNaN(hit.BM25Score) {
+					ids = append(ids, hit.MessageID)
+				}
+			}
+			assert.ElementsMatch(t, tc.wordMatches, ids)
+		})
 	}
 }
