@@ -866,6 +866,8 @@ and continues with other rooms. After adding your ID, sync again without
 `--full`. Discord keeps replies whose parent it cannot return.
 
 `skip` also stops updates and deletion marks for stored messages.
+A tier set on a single Teams call note doesn't stop sync from updating it; set
+the meeting chat to `skip` instead.
 
 After switching back to `full` or `cold`, run the provider’s sync with
 `--full` or reimport the Slackdump export. For a Discord data package,
