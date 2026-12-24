@@ -991,8 +991,9 @@ func TestBeeperGhostLinksPartialCardDAVGroup(t *testing.T) {
 			require.Equal(t, 3, batch.Memberships)
 			actual := ghostUndo(t, s, batch)
 			assert.Equal(t, 2, actual.Links)
-			assert.Equal(t, 3, actual.Memberships)
-			assert.ElementsMatch(t, []int64{peer}, bindingCardPerson(t, s, book, card.Href).ParticipantIDs)
+			// The accepted link keeps c with peer, so c stays on peer's person.
+			assert.Equal(t, 2, actual.Memberships)
+			assert.ElementsMatch(t, []int64{c, peer}, bindingCardPerson(t, s, book, card.Href).ParticipantIDs)
 			assert.True(t, linkedPair(t, s, c, peer))
 			assert.False(t, bindingOwned(t, s, peer))
 			assert.Zero(t, autoLinkedBindingCount(t, s))

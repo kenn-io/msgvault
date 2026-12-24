@@ -303,9 +303,10 @@ func (s *Store) releaseGhostMembersTx(ctx context.Context, tx *loggedTx, result 
 				return err
 			}
 			people[b.personID] = struct{}{}
-			if batchID == 0 {
+			switch batchID {
+			case 0:
 				retained[ghostComponent(remaining, b.participantID)] = true
-			} else if batchID == result.BatchID {
+			case result.BatchID:
 				remove = append(remove, b)
 			}
 			return nil
