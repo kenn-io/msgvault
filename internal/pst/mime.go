@@ -3,6 +3,7 @@ package pst
 import (
 	"bytes"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"mime"
 	"mime/multipart"
@@ -19,8 +20,8 @@ import (
 //
 // Strategy:
 //  1. If TransportHeaders is non-empty, use those verbatim as the message
-//     headers, filling missing threading headers from MAPI and stripping
-//     existing MIME content headers we will replace.
+//     headers, filling a missing Subject and missing threading headers from
+//     MAPI and stripping existing MIME content headers we will replace.
 //  2. Otherwise, synthesize headers from MAPI properties.
 //  3. Build the body as multipart/alternative when both text and HTML are
 //     present, or as a simple text/plain or text/html part when only one
@@ -34,6 +35,9 @@ func BuildRFC5322(msg *MessageEntry, attachments []AttachmentEntry) ([]byte, err
 	// Write message-identifying headers.
 	if msg.TransportHeaders != "" {
 		present := writeTransportHeaders(&headerBuf, msg.TransportHeaders)
+		if !present["subject"] {
+			writeSubjectHeader(&headerBuf, msg.Subject)
+		}
 		writeThreadingHeaders(&headerBuf, msg, present)
 	} else {
 		writeSynthesizedHeaders(&headerBuf, msg)
@@ -79,18 +83,8 @@ func BuildRFC5322(msg *MessageEntry, attachments []AttachmentEntry) ([]byte, err
 		for i := range attachments {
 			att := &attachments[i]
 			ah := make(textproto.MIMEHeader)
-			ct := att.MIMEType
-			if ct == "" {
-				ct = "application/octet-stream"
-			} else if _, _, err := mime.ParseMediaType(ct); err != nil {
-				ct = "application/octet-stream"
-			}
 			fname := sanitizeFilename(att.Filename)
-			if fname != "" {
-				ah.Set("Content-Type", mime.FormatMediaType(ct, map[string]string{"name": fname}))
-			} else {
-				ah.Set("Content-Type", ct)
-			}
+			ah.Set("Content-Type", attachmentContentType(att.MIMEType, fname))
 			disposition := "attachment"
 			if att.ContentID != "" {
 				cid := sanitizeContentID(att.ContentID)
@@ -127,6 +121,25 @@ func BuildRFC5322(msg *MessageEntry, attachments []AttachmentEntry) ([]byte, err
 	return append(headerBuf.Bytes(), bodyBuf.Bytes()...), nil
 }
 
+// attachmentContentType adds filename to the media type stored in the PST,
+// keeping its other parameters, such as a calendar invitation's method.
+func attachmentContentType(stored, filename string) string {
+	mediaType, params, err := mime.ParseMediaType(stored)
+	if err != nil && !errors.Is(err, mime.ErrInvalidMediaParameter) {
+		mediaType = "application/octet-stream"
+	}
+	if params == nil {
+		params = make(map[string]string)
+	}
+	// The content is written as one base64 part. A boundary would make parsers
+	// look for nested parts in it and lose the attachment.
+	delete(params, "boundary")
+	if filename != "" {
+		params["name"] = filename
+	}
+	return mime.FormatMediaType(mediaType, params)
+}
+
 // writeTextPart writes a text/plain MIME part to mw.
 func writeTextPart(mw *multipart.Writer, text string) {
 	th := make(textproto.MIMEHeader)
@@ -146,7 +159,8 @@ func writeHTMLPart(mw *multipart.Writer, html string) {
 }
 
 // writeTransportHeaders writes the original transport headers to buf,
-// stripping any existing MIME content headers that we will replace.
+// stripping any existing MIME content headers that we will replace. It reports
+// which of the headers that MAPI can fill were supplied.
 func writeTransportHeaders(buf *bytes.Buffer, headers string) map[string]bool {
 	headers = strings.ReplaceAll(headers, "\r\n", "\n")
 	headers = strings.ReplaceAll(headers, "\r", "\n")
@@ -157,7 +171,7 @@ func writeTransportHeaders(buf *bytes.Buffer, headers string) map[string]bool {
 			return
 		}
 		name, value, _ := strings.Cut(field[0], ":")
-		name = strings.ToLower(name)
+		name = strings.ToLower(strings.TrimSpace(name))
 		switch name {
 		case "mime-version", "content-type", "content-transfer-encoding":
 			return
@@ -165,6 +179,9 @@ func writeTransportHeaders(buf *bytes.Buffer, headers string) map[string]bool {
 			if strings.TrimSpace(value+strings.Join(field[1:], "")) == "" {
 				return
 			}
+			present[name] = true
+		case "subject":
+			// An empty Subject is what the sender sent, so it counts as supplied.
 			present[name] = true
 		}
 		for _, line := range field {
@@ -224,13 +241,20 @@ func writeSynthesizedHeaders(buf *bytes.Buffer, msg *MessageEntry) {
 		writeHeader(buf, "Date", t.Format(time.RFC1123Z))
 	}
 
-	if msg.Subject != "" {
-		writeHeader(buf, "Subject", mime.QEncoding.Encode("utf-8", msg.Subject))
-	}
-
+	writeSubjectHeader(buf, msg.Subject)
 	writeThreadingHeaders(buf, msg, nil)
 	writeHeader(buf, "X-Msgvault-Source", "pst")
 	writeHeader(buf, "X-Msgvault-Synthesized", "true")
+}
+
+var lineBreaks = strings.NewReplacer("\r\n", " ", "\r", " ", "\n", " ")
+
+// writeSubjectHeader writes the PST subject on one line, with a space for each
+// line break so the words around it stay separate.
+func writeSubjectHeader(buf *bytes.Buffer, subject string) {
+	if subject != "" {
+		writeHeader(buf, "Subject", mime.QEncoding.Encode("utf-8", lineBreaks.Replace(subject)))
+	}
 }
 
 // writeThreadingHeaders fills only fields not supplied by transport headers.
