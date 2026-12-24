@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -21,6 +22,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/beeper"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/opserr"
 	"go.kenn.io/msgvault/internal/store"
@@ -151,6 +153,19 @@ func TestClassifyCLIErrorExitCodesAndHints(t *testing.T) {
 				assert.Contains(got.Hint, tc.wantHint)
 			}
 		})
+	}
+}
+
+func TestBeeperClosedDesktopCLIHint(t *testing.T) {
+	srv := httptest.NewServer(nil)
+	srv.Close()
+	_, err := beeper.NewClient(srv.URL, func(context.Context) (string, error) { return "test", nil }, 1000).ListAccounts(t.Context())
+	require.Error(t, err)
+	for _, subprocess := range []string{"", strconv.Itoa(os.Getppid())} {
+		t.Setenv(daemonCLISubprocessEnv, subprocess)
+		got := classifyCLIError(&cobra.Command{Use: "sync-beeper"}, err)
+		assert.Equal(t, 7, got.ExitCode)
+		assert.Equal(t, "open Beeper Desktop, then check [beeper].url in config.toml", got.Hint)
 	}
 }
 

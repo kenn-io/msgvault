@@ -494,3 +494,13 @@ func TestClientStopsReadingLargeJSON(t *testing.T) {
 		})
 	}
 }
+
+func TestClientClosedDesktopHint(t *testing.T) {
+	srv := httptest.NewServer(nil)
+	srv.Close()
+	_, err := NewClient(srv.URL, testToken, 1000).ListAccounts(t.Context())
+	require.ErrorContains(t, err, "is Beeper Desktop running?")
+	var hint interface{ Hint() string }
+	require.ErrorAs(t, err, &hint)
+	assert.Contains(t, hint.Hint(), "[beeper].url")
+}
