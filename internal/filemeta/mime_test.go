@@ -49,6 +49,7 @@ func TestMIMEFamilyFilenameFallback(t *testing.T) {
 		filename, want string
 	}{
 		{"application/octet-stream", "Rechnung 2026.PDF", "pdf"},
+		{"application/octet-stream", ".invoice.pdf", "pdf"},
 		{"", "photo.jpg", "image"},
 		{nil, "music.mp3", "audio"},
 		{"APPLICATION/OCTET-STREAM", "clip.mp4", "video"},

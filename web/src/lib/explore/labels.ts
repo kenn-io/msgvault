@@ -162,7 +162,7 @@ function normalizeMime(mimeType: string | undefined): string {
 
 function extensionForMime(mime: string, filename?: string): string | undefined {
   if (mime && mime !== 'application/octet-stream') return undefined;
-  return filename?.match(/^[^.].*\.([a-z0-9]+)$/i)?.[1]?.toLowerCase();
+  return filename?.match(/^.+\.([a-z0-9]+)$/i)?.[1]?.toLowerCase();
 }
 
 export function fileTypeLabel(

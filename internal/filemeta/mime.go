@@ -18,7 +18,6 @@ func MIMEFamilySQL(expression, filename string) string {
 	}
 	return `CASE
 			WHEN COALESCE(` + mime + `, '') IN ('', 'application/octet-stream') THEN CASE
-				WHEN ` + name + ` LIKE '.%' THEN 'other'
 				WHEN ` + suffix("pdf") + ` THEN 'pdf'
 				WHEN ` + suffix("jpg", "jpeg", "png", "gif", "webp", "heic", "avif", "bmp", "tif", "tiff", "svg") + ` THEN 'image'
 				WHEN ` + suffix("mp3", "wav", "m4a", "ogg", "flac", "aac", "opus") + ` THEN 'audio'

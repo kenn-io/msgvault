@@ -61,9 +61,15 @@ func TestVisualBackendPublishesOnlyCurrentLiveTokens(t *testing.T) {
 			Directions:     []personscope.Direction{personscope.FromPerson},
 		},
 	}
+	personRequest.MIMEPrefix = "video/"
 	hits, err = visualBackend.Search(t.Context(), personRequest)
 	require.NoError(t, err)
 	require.Len(t, hits, 1)
+	personRequest.MIMEPrefix = "image/"
+	hits, err = visualBackend.Search(t.Context(), personRequest)
+	require.NoError(t, err)
+	assert.Empty(t, hits)
+	personRequest.MIMEPrefix = ""
 	personRequest.Person.ParticipantIDs = []int64{otherParticipant}
 	hits, err = visualBackend.Search(t.Context(), personRequest)
 	require.NoError(t, err)
@@ -100,7 +106,7 @@ func publishVisualVectorOwner(t *testing.T, f *storetest.Fixture) (store.VisualG
 	messageID := f.CreateMessage("visual-backend")
 	hash := strings.Repeat("b", 64)
 	require.NoError(t, f.Store.UpsertAttachmentRecord(t.Context(), messageID, store.AttachmentWrite{
-		Filename: "image.png", MIMEType: "image/png", ContentHash: hash,
+		Filename: "clip.mp4", MIMEType: "application/octet-stream", ContentHash: hash,
 		StoragePath: hash[:2] + "/" + hash, Size: 10, SourcePartKey: "part:1",
 		Role: store.AttachmentRoleStandalone, RoleSource: store.AttachmentRoleSourceImporterSemantics,
 	}))

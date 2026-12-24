@@ -156,15 +156,15 @@ describe('FileViewer', () => {
 
   it.each(['application/pdf', 'application/octet-stream', ''])('renders PDF bytes through the application renderer for %s', async (mime_type) => {
     const fetchFn = viewerFetch({
-      id: 7, message_id: 11, conversation_id: 21, filename: 'fixture.pdf', mime_type,
+      id: 7, message_id: 11, conversation_id: 21, filename: '.invoice.pdf', mime_type,
       size_bytes: 32, content_hash: 'b'.repeat(64), content_state: 'local_content', content_available: true
     }, new TextEncoder().encode('%PDF-1.4 synthetic'));
     render(FileViewer, {
       client: createAPIClient(fetchFn),
-      file: file({ filename: 'fixture.pdf', mime_type, mime_family: 'pdf' })
+      file: file({ filename: '.invoice.pdf', mime_type, mime_family: 'pdf' })
     });
 
-    expect(await screen.findByRole('region', { name: 'PDF preview fixture.pdf' })).toBeDefined();
+    expect(await screen.findByRole('region', { name: 'PDF preview .invoice.pdf' })).toBeDefined();
     await waitFor(() => expect(renderPDF).toHaveBeenCalledOnce());
     expect(document.querySelector('iframe, embed, object')).toBeNull();
     await screen.findByText("PDF · 32 B");
