@@ -245,17 +245,9 @@ func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceI
 		return nil, fmt.Errorf("ensure RCS label: %w", err)
 	}
 
-	// Keep the saved handle local to this import, since a client can be reused.
-	if c.ownerHandle == "" {
-		ids, err := s.ListAccountIdentitiesContext(ctx, sourceID)
-		if err != nil {
-			return nil, fmt.Errorf("list Apple Messages identities: %w", err)
-		}
-		if len(ids) > 0 {
-			client := *c
-			client.ownerHandle = ids[0].Address
-			c = &client
-		}
+	c, err = c.withSavedOwner(ctx, s, sourceID)
+	if err != nil {
+		return nil, err
 	}
 	var ownerPID int64
 	if c.ownerHandle != "" {
@@ -1125,6 +1117,27 @@ func (c *Client) linkChatParticipants(
 		return fmt.Errorf("iterate chat handles: %w", err)
 	}
 	return nil
+}
+
+// withSavedOwner returns the client to import with: without --me, a copy that
+// uses the source's confirmed phone or email, so a reused client keeps no
+// handle between imports. Other saved identities, such as labels, are ignored.
+func (c *Client) withSavedOwner(ctx context.Context, s *store.Store, sourceID int64) (*Client, error) {
+	if c.ownerHandle != "" {
+		return c, nil
+	}
+	ids, err := s.ListAccountIdentitiesContext(ctx, sourceID)
+	if err != nil {
+		return nil, fmt.Errorf("list Apple Messages identities: %w", err)
+	}
+	for _, id := range ids {
+		if phone, email, _ := resolveHandle(id.Address); phone != "" || email != "" {
+			client := *c
+			client.ownerHandle = id.Address
+			return &client, nil
+		}
+	}
+	return c, nil
 }
 
 // resolveParticipant resolves a phone or email to a participant ID in the

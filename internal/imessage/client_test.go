@@ -1444,6 +1444,25 @@ func TestImportOwnerChangeRefreshesRecipients(t *testing.T) {
 	assert.Zero(idle.MessagesUpdated)
 }
 
+func TestImportIgnoresSavedLabelAsOwnerHandle(t *testing.T) {
+	require := require.New(t)
+	path, db := testutil.NewIMessageChatDB(t)
+	_, err := db.ExecContext(t.Context(), `INSERT INTO message (date,text,is_from_me) VALUES (725760000,'sent',1)`)
+	require.NoError(err)
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource("apple_messages", "local")
+	require.NoError(err)
+	require.NoError(st.AddAccountIdentityContext(t.Context(), src.ID, "my-label", "manual"))
+	client, err := NewClient(t.Context(), path)
+	require.NoError(err)
+	t.Cleanup(func() { _ = client.Close() })
+	_, err = client.Import(t.Context(), st, src.ID)
+	require.NoError(err)
+	var sender string
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT p.email_address FROM messages m JOIN participants p ON p.id = m.sender_id`).Scan(&sender))
+	assert.Equal(t, defaultOwnerEmail, sender)
+}
+
 func TestImportChangedMessageRollsBackOnRawFailure(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
