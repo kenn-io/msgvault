@@ -26,7 +26,7 @@ export async function runOperationAction(
     return { outcome: 'conflict', message: 'The operation could not start because current server state changed.' };
   }
   if (result.error?.error === 'visual_consent_required') {
-    return { outcome: 'failed', message: 'Your search provider changed. Read the note by the build button, then try again.' };
+    return { outcome: 'failed', message: 'This build now sends attachments to your search provider. To confirm, start it again.' };
   }
   if (!result.response.ok) return { outcome: 'failed', message: 'Unable to start the operation.' };
   if (action === 'carddav_sync' && result.data && 'status' in result.data &&

@@ -1115,7 +1115,7 @@ it('shows the upload warning after a build is refused because the provider becam
   });
   render(SettingsWorkspace, { client, operationsController, onStatusChange });
   await fireEvent.click(await screen.findByRole('button', { name: 'Build visual index, Visual search' }));
-  await screen.findByText('Your search provider changed. Read the note by the build button, then try again.');
+  await screen.findByText('This build now sends attachments to your search provider. To confirm, start it again.');
   await screen.findByText('Sends attachments to your search provider.');
 });
 
