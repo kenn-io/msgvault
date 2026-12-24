@@ -1781,11 +1781,18 @@ func (s *Store) UpsertMessage(msg *Message) (int64, error) {
 
 // UpsertMessageContext honors cancellation during UpsertMessage.
 func (s *Store) UpsertMessageContext(ctx context.Context, msg *Message) (int64, error) {
+	id, _, err := s.UpsertMessageWithInsertStatusContext(ctx, msg)
+	return id, err
+}
+
+// UpsertMessageWithInsertStatusContext also reports whether the message is new to incremental exports.
+func (s *Store) UpsertMessageWithInsertStatusContext(ctx context.Context, msg *Message) (int64, bool, error) {
+	var inserted bool
 	if msg == nil {
-		return 0, errors.New("upsert message requires a message")
+		return 0, false, errors.New("upsert message requires a message")
 	}
 	if err := s.requireSyncSource(msg.SourceID); err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	var id int64
 	err := s.withAttributionTxContext(ctx, attributionLockForMessage(msg.SourceID, msg.MessageType), func(tx *loggedTx) error {
@@ -1797,7 +1804,6 @@ func (s *Store) UpsertMessageContext(ctx context.Context, msg *Message) (int64, 
 			}
 		}
 		var err error
-		var inserted bool
 		var priorType string
 		id, inserted, priorType, err = upsertMessageWith(q, s.dialect, msg)
 		if err != nil {
@@ -1819,7 +1825,7 @@ func (s *Store) UpsertMessageContext(ctx context.Context, msg *Message) (int64, 
 		}
 		return nil
 	})
-	return id, err
+	return id, inserted, err
 }
 
 func isBodylessMessageJournalCandidate(msg *Message) bool {
@@ -2728,7 +2734,7 @@ func (s *Store) persistMessageSnapshotAfter(ctx context.Context, tx *loggedTx, d
 	}
 	if len(data.Attachments) > 0 {
 		for _, attachment := range data.Attachments {
-			attachment = attachment.normalized()
+			attachment = attachment.Normalized()
 			if err := attachment.validate(); err != nil {
 				return err
 			}
@@ -8406,7 +8412,27 @@ func recomputeMessageSizeEstimateWith(q querier, messageID int64) error {
 }
 
 func recomputeMessageAttachmentStatsWith(q querier, messageID int64) error {
-	_, err := q.Exec(`
+	_, err := updateMessageAttachmentStats(q, messageID)
+	return err
+}
+
+// RepairMessageAttachmentStatsContext invalidates exports only when stored counts or flags change.
+func (s *Store) RepairMessageAttachmentStatsContext(ctx context.Context, messageID int64) error {
+	return s.withTxContext(ctx, func(tx *loggedTx) error {
+		q := boundQuerier{ctx: ctx, q: tx}
+		if err := s.requireSyncMessageSourceTx(q, messageID); err != nil {
+			return err
+		}
+		result, err := updateMessageAttachmentStats(q, messageID)
+		if err != nil {
+			return err
+		}
+		return s.invalidateChangedAttachments(ctx, tx, result)
+	})
+}
+
+func updateMessageAttachmentStats(q querier, messageID int64) (sql.Result, error) {
+	return q.Exec(`
 		WITH stats AS (
 			SELECT COUNT(*) AS attachment_count
 			FROM attachments
@@ -8422,7 +8448,6 @@ func recomputeMessageAttachmentStatsWith(q querier, messageID int64) error {
 		    OR messages.attachment_count IS DISTINCT FROM stats.attachment_count
 		  )
 	`, messageID, messageID)
-	return err
 }
 
 type AttachmentRef struct {
@@ -8498,7 +8523,7 @@ func (s *Store) replaceMessageAttachmentsWhereTxContext(ctx context.Context,
 			ContentID:          ref.ContentID,
 			State:              ref.State,
 			SkipReason:         ref.SkipReason,
-		}.normalized()
+		}.Normalized()
 		if write.SourcePartKey == "" && write.SourceAttachmentID != "" {
 			// Provider attachment IDs are already namespaced by every caller of
 			// this replacement path. They are the stable occurrence identity;

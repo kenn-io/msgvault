@@ -246,7 +246,7 @@ func TestTextImportMediaContainment(t *testing.T) {
 	assert.Zero(textCount(t, st, "attachments"))
 	large, err := os.Create(filepath.Join(opts.MediaDir, "large.txt"))
 	require.NoError(err)
-	require.NoError(large.Truncate((100 << 20) + 1))
+	require.NoError(large.Truncate((100 << 20) + 1)) //nolint:kennlint // benchtest: sparse file above the size limit
 	require.NoError(large.Close())
 	s, err = importTextForTest(t.Context(), imp, textFile(t, "13/6/26, 10:04 - Mira: large.txt (file attached)"), opts)
 	require.NoError(err)
