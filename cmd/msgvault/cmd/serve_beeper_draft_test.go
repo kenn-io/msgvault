@@ -349,3 +349,16 @@ func TestBeeperDraftDelegatedDenialPrecedesProvider(t *testing.T) {
 	assert.Equal(created.DraftID, existing.DraftID)
 	assert.Nil(existing.Content)
 }
+
+func TestBeeperDraftWithholdsFormattedSignInCode(t *testing.T) {
+	text := "<p>Your login code is <b>482913</b></p>"
+	for _, withhold := range []bool{true, false} {
+		var out strings.Builder
+		require.NoError(t, emitBeeperDraft(func(event api.CLIRunEvent) error {
+			out.WriteString(event.Data)
+			return nil
+		}, cliStreamStdout, draftLifecycleIntent{JSON: true, WithholdVerification: withhold}, "ok", store.BeeperDraft{DraftID: "draft", Text: &text}))
+		assert.Contains(t, out.String(), `"draft"`)
+		assert.Equal(t, !withhold, strings.Contains(out.String(), "482913"))
+	}
+}

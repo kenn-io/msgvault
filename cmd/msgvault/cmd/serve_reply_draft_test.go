@@ -714,6 +714,7 @@ func TestDelegatedDraftAccessWithholdsSignInCodes(t *testing.T) {
 		{"subject", "Subject: Your login code is 482913\r\n\r\nThanks\r\n"},
 		{"subject explained by the text", "Subject: 482913\r\n\r\nYour login code:\r\n"},
 		{"attachment", "Subject: Note\r\nMIME-Version: 1.0\r\n" + attachment},
+		{"attachment explained by the subject", "Subject: Your login code:\r\nMIME-Version: 1.0\r\n" + strings.Replace(attachment, "Your login code is <b>482913</b>", "482913", 1)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			require, assert := require.New(t), assert.New(t)

@@ -26,6 +26,8 @@ const englishQualifiedCodeCues = `\b(?:(?:verification|security|login|sign[ -]in
 type Content struct {
 	Subject, Snippet, Title, Text, HTML string
 	Filenames                           []string
+	// Files holds the plain text of attached files.
+	Files []string
 }
 
 var (
@@ -164,6 +166,7 @@ func candidateCodeToken(raw string) (string, int, bool) {
 func scanContent(c Content, stopOnFirst bool) (bool, FieldChecker) {
 	fields := []string{c.Subject, c.Snippet, c.Text, c.HTML, c.Title}
 	fields = append(fields, c.Filenames...)
+	fields = append(fields, c.Files...)
 	for _, field := range fields {
 		if len(field) >= MaxFieldBytes {
 			return true, FieldChecker{failClosed: true}

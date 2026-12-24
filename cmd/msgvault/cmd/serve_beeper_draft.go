@@ -52,6 +52,7 @@ func emitBeeperDraft(emit func(api.CLIRunEvent) error, stream string, intent dra
 	if output.Content != nil {
 		content.Text += "\n\n" + *output.Content
 	}
+	content.HTML = content.Text // Beeper stores formatted drafts as HTML.
 	if intent.MetadataOnly || intent.WithholdVerification && verification.Is(content) {
 		output.Content, output.CandidateContent = nil, ""
 	}
