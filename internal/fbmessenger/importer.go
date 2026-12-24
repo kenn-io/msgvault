@@ -733,9 +733,9 @@ func writeThreadToStore(
 				return nil
 			},
 		}
-		// Raw bytes — store once per thread (first message only) to avoid bloat.
+		// The first message holds the whole thread, so a new reply isn't an edit.
 		if mi == 0 && len(thread.RawBytes) > 0 {
-			data.RawMIME, data.RawFormat = thread.RawBytes, rawFormat
+			data.RawMIME, data.RawFormat, data.ClearRawHistory = thread.RawBytes, rawFormat, true
 		}
 		return pendingMessage{
 			data: data, reactions: reactions,

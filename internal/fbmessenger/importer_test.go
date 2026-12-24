@@ -1106,6 +1106,25 @@ func writeMultiThreadFixture(t *testing.T, n int) string {
 	return tmp
 }
 
+func TestImportDYI_NewMessageDoesNotVersionThread(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	root := writeMultiThreadFixture(t, 1)
+	require.Equal(t, int64(1), importFixture(t, st, root).MessagesAdded)
+
+	file := filepath.Join(root, "your_activity_across_facebook/messages/inbox/thread_00_OK/message_1.json")
+	body, err := os.ReadFile(file)
+	require.NoError(t, err)
+	reply := `{"sender_name":"Test User","timestamp_ms":1600000001000,"type":"Generic","content":"hello back"}`
+	body = bytes.Replace(body, []byte(`],"title"`), []byte(`,`+reply+`],"title"`), 1)
+	require.NoError(t, os.WriteFile(file, body, 0o644))
+	importFixture(t, st, root)
+	require.Equal(t, 2, countMessages(t, st, ""))
+
+	var versions int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM message_raw_history").Scan(&versions))
+	assert.Zero(t, versions)
+}
+
 // TestImportDYI_ResumeFromCheckpoint seeds a failed sync with a prior
 // fbmessengerCheckpoint pointing past the first thread, then runs
 // ImportDYI and verifies that (a) WasResumed is true and (b) the
