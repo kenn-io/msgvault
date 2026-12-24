@@ -1783,7 +1783,7 @@ func TestCardDAVDisplayNameOwnershipUpgrade(t *testing.T) {
 }
 
 func TestCardDAVMergedCardBaselines(t *testing.T) {
-	for _, action := range []string{"remote update", "move", "split", "published split", "local edit"} {
+	for _, action := range []string{"remote update", "move", "split", "published split", "local edit", "unresolved conflict", "pending publication"} {
 		t.Run(action, func(t *testing.T) {
 			ctx := t.Context()
 			st := testutil.NewTestStore(t)
@@ -1831,9 +1831,30 @@ func TestCardDAVMergedCardBaselines(t *testing.T) {
 				require.NoError(t, err)
 				require.NotEqual(t, before.Fingerprint, after.Fingerprint)
 				check(other, home, false)
-			case "move":
+			case "move", "unresolved conflict", "pending publication":
+				beforeMove, err := st.GetCardDAVResourceContext(ctx, book.ID, work.Href)
+				require.NoError(t, err)
+				if action == "unresolved conflict" {
+					_, err = st.RecordCardDAVConflictContext(ctx, conflictCapture(beforeMove))
+					require.NoError(t, err)
+				} else if action == "pending publication" {
+					pending, err := st.PrepareCardDAVPublicationContext(ctx, store.CardDAVPublicationPlan{
+						PersonID: left.ID, Desired: true, AddressBookID: book.ID, Href: work.Href,
+						OutgoingBody:         bytes.ReplaceAll(work.RemoteBody, []byte("Zoe Ng"), []byte("Zoe")),
+						OutgoingSemanticHash: "pending", LocalHash: beforeMove.LocalHash,
+					})
+					require.NoError(t, err)
+					require.NotEmpty(t, pending.PendingOperation)
+				}
 				home.PreviousHref, home.Href = home.Href, other.CanonicalURL+"moved.vcf"
 				applyParticipantBindingCards(t, st, *account, other, home)
+				if action != "move" {
+					afterMove, err := st.GetCardDAVResourceContext(ctx, book.ID, work.Href)
+					require.NoError(t, err)
+					require.NotEqual(t, beforeMove.LocalHash, mustPersonSnapshot(t, st, left.ID).Fingerprint)
+					assert.Equal(t, beforeMove.LocalHash, afterMove.LocalHash)
+					return
+				}
 				check(book, work, false)
 			case "split", "published split":
 				if action == "published split" {

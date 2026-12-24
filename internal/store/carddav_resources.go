@@ -425,11 +425,11 @@ func (s *Store) moveCardDAVResourceHrefTx(
 	}
 	var siblings []int64
 	if resource.PersonID != nil {
-		siblings, err = s.cleanCardDAVResourcesTx(ctx, tx, resource.ID, *resource.PersonID)
+		snapshot, err := s.loadPersonVCardSnapshotTx(ctx, tx, *resource.PersonID)
 		if err != nil {
 			return hashes, err
 		}
-		snapshot, err := s.loadPersonVCardSnapshotTx(ctx, tx, *resource.PersonID)
+		siblings, err = s.cleanCardDAVPersonResourcesTx(ctx, tx, resource.ID, *resource.PersonID, snapshot.Fingerprint)
 		if err != nil {
 			return hashes, err
 		}
@@ -766,19 +766,52 @@ func (s *Store) cardDAVImportedPersonPublishedTx(
 func (s *Store) cleanCardDAVResourcesTx(ctx context.Context, tx *loggedTx, excludeID int64, personIDs ...int64) ([]int64, error) {
 	var ids []int64
 	for _, personID := range personIDs {
-		snapshot, err := s.loadPersonVCardSnapshotTx(ctx, tx, personID)
-		if err != nil {
-			return nil, err
-		}
-		clean, err := personMergeRowIDsTx(ctx, tx, `SELECT r.id FROM carddav_resources r
-			WHERE r.person_id = ? AND r.id <> ? AND r.local_hash = ?
-			AND NOT EXISTS (SELECT 1 FROM carddav_conflicts c WHERE c.address_book_id = r.address_book_id AND c.href = r.href AND c.status = 'unresolved')
-			AND NOT EXISTS (SELECT 1 FROM carddav_publications p WHERE p.person_id = r.person_id AND p.href = r.href AND p.address_book_id = r.address_book_id)`,
-			personID, excludeID, snapshot.Fingerprint)
+		clean, err := s.cleanCardDAVPersonResourcesTx(ctx, tx, excludeID, personID, "")
 		if err != nil {
 			return nil, err
 		}
 		ids = append(ids, clean...)
+	}
+	return ids, nil
+}
+
+func (s *Store) cleanCardDAVPersonResourcesTx(ctx context.Context, tx *loggedTx, excludeID, personID int64, fingerprint string) ([]int64, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT r.id, r.local_hash FROM carddav_resources r
+			WHERE r.person_id = ? AND r.id <> ?
+			AND NOT EXISTS (SELECT 1 FROM carddav_conflicts c WHERE c.address_book_id = r.address_book_id AND c.href = r.href AND c.status = 'unresolved')
+			AND NOT EXISTS (SELECT 1 FROM carddav_publications p WHERE p.person_id = r.person_id AND p.href = r.href AND p.address_book_id = r.address_book_id)`,
+		personID, excludeID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	type candidate struct {
+		id   int64
+		hash string
+	}
+	var candidates []candidate
+	for rows.Next() {
+		var card candidate
+		if err := rows.Scan(&card.id, &card.hash); err != nil {
+			return nil, err
+		}
+		candidates = append(candidates, card)
+	}
+	if err := rows.Err(); err != nil || len(candidates) == 0 {
+		return nil, err
+	}
+	if fingerprint == "" {
+		snapshot, err := s.loadPersonVCardSnapshotTx(ctx, tx, personID)
+		if err != nil {
+			return nil, err
+		}
+		fingerprint = snapshot.Fingerprint
+	}
+	var ids []int64
+	for _, card := range candidates {
+		if card.hash == fingerprint {
+			ids = append(ids, card.id)
+		}
 	}
 	return ids, nil
 }
