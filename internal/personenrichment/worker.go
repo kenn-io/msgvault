@@ -254,6 +254,9 @@ func (w *Worker) processLease(
 		return w.releaseRetry(ctx, lease, nil, safeFailure(FailureTransient, 0, "", "request state unavailable"))
 	}
 	request, hashes, err := BuildRequest(input, profile)
+	if errors.Is(err, errMissingIdentity) && lease.ActiveAttempt == nil {
+		return w.releaseTerminalBeforeAttempt(ctx, lease, input, hashes, "missing_identity")
+	}
 	if err != nil {
 		return w.terminalizePolicyDrift(ctx, lease, input, RequestHashes{})
 	}

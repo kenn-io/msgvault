@@ -498,7 +498,7 @@ func (s *Store) RenewLease(
 func (s *Store) ReleaseWork(
 	ctx context.Context, token personenrichment.LeaseToken, release personenrichment.WorkRelease,
 ) error {
-	if release.Outcome != "policy" && release.Outcome != "suppressed" &&
+	if release.Outcome != "missing_identity" && release.Outcome != "policy" && release.Outcome != "suppressed" &&
 		release.Outcome != "retry" && release.Outcome != "complete" {
 		return fmt.Errorf("invalid person enrichment work release outcome %q", release.Outcome)
 	}
@@ -538,17 +538,19 @@ func (s *Store) ReleaseWork(
 			if token.AttemptID != 0 {
 				return errors.New("active person enrichment attempts complete only through the claim sink")
 			}
-		case "policy", "suppressed":
+		case "policy", "suppressed", "missing_identity":
 			hasHashes := validLowerSHA256(release.PayloadHash) && validLowerSHA256(release.RequestHash)
 			hasNoHashes := release.PayloadHash == "" && release.RequestHash == ""
 			if token.AttemptID != 0 || release.PersonRevision < 0 || (!hasHashes && !hasNoHashes) {
 				return errors.New("terminal work release requires revision and request hashes before an attempt")
 			}
 			state := "terminal"
-			failureClass := string(personenrichment.FailurePolicy)
+			failureClass := release.Outcome
 			if release.Outcome == "suppressed" {
 				state = "suppressed"
-				failureClass = string(personenrichment.FailureSuppressed)
+			}
+			if release.Outcome == "missing_identity" && !hasHashes {
+				return errors.New("missing identity requires request hashes")
 			}
 			var triggerMask int64
 			var triggerGeneration string

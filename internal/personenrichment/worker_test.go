@@ -1288,7 +1288,16 @@ func TestWorkerRejectsModeIncompatibleIdentityBeforeEgress(t *testing.T) {
 		PersonID: f.person.ID, ProfileFingerprint: f.profile.Fingerprint, Limit: 10,
 	})
 	requirements.NoError(err)
-	checks.Empty(attempts)
+	requirements.Len(attempts, 1)
+	requirements.NotNil(attempts[0].FailureClass)
+	checks.Equal("missing_identity", *attempts[0].FailureClass)
+	count, err := f.store.EnqueueDuePersonEnrichmentContext(t.Context(), time.Now().Add(48*time.Hour), 10, []string{f.profile.Fingerprint})
+	requirements.NoError(err)
+	checks.Zero(count)
+	requirements.NoError(f.store.CompleteRun(t.Context(), f.run.ID, personenrichment.RunCompletion{CompletedAt: time.Now().UTC()}))
+	run, err := f.store.GetPersonEnrichmentRunContext(t.Context(), f.run.ID)
+	requirements.NoError(err)
+	checks.Zero(run.FailedCount)
 }
 
 func TestWorkerRetainsWorkForTransientRequestLoadFailure(t *testing.T) {

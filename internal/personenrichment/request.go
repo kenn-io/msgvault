@@ -57,6 +57,8 @@ type RequestHashes struct {
 	RequestHash string
 }
 
+var errMissingIdentity = errors.New("request has no eligible identity")
+
 func BuildRequest(input RequestInput, profile ProviderProfile) (Request, RequestHashes, error) {
 	if input.PersonID <= 0 {
 		return Request{}, RequestHashes{}, errors.New("person ID must be positive")
@@ -66,6 +68,9 @@ func BuildRequest(input RequestInput, profile ProviderProfile) (Request, Request
 		return Request{}, RequestHashes{}, err
 	}
 	identity, err := requestIdentity(input, profile.AllowedIdentifiers)
+	if errors.Is(err, errMissingIdentity) {
+		return unsentRequest(input, profile, targets, err)
+	}
 	if err != nil {
 		return Request{}, RequestHashes{}, err
 	}
@@ -81,7 +86,7 @@ func BuildRequest(input RequestInput, profile ProviderProfile) (Request, Request
 		identity.CurrentCompany = ""
 	}
 	if err := validateRequestIdentityForProfile(identity, profile); err != nil {
-		return Request{}, RequestHashes{}, err
+		return unsentRequest(input, profile, targets, fmt.Errorf("%w: %w", errMissingIdentity, err))
 	}
 	payloadHash, err := PayloadHash(profile.Fingerprint, identity, targets)
 	if err != nil {
@@ -94,6 +99,18 @@ func BuildRequest(input RequestInput, profile ProviderProfile) (Request, Request
 	return Request{RequestHash: requestHash, Identity: identity, Targets: targets}, RequestHashes{
 		PayloadHash: payloadHash, RequestHash: requestHash,
 	}, nil
+}
+
+func unsentRequest(input RequestInput, profile ProviderProfile, targets []personfacts.TargetDescriptor, reason error) (Request, RequestHashes, error) {
+	payload, err := hashPayload(profile.Fingerprint, Identity{}, targets)
+	if err != nil {
+		return Request{}, RequestHashes{}, err
+	}
+	request, err := RequestHash(input.PersonID, payload, input.Trigger)
+	if err != nil {
+		return Request{}, RequestHashes{}, err
+	}
+	return Request{}, RequestHashes{PayloadHash: payload, RequestHash: request}, reason
 }
 
 func validateRequestIdentityForProfile(identity Identity, profile ProviderProfile) error {
@@ -144,7 +161,7 @@ func requestIdentity(input RequestInput, allowed []IdentifierClass) (Identity, e
 		}
 	}
 	if !hasIdentity(identity) {
-		return Identity{}, errors.New("request has no eligible identity")
+		return Identity{}, errMissingIdentity
 	}
 	return identity, nil
 }

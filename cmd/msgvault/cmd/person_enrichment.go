@@ -434,10 +434,39 @@ func runPersonEnrichmentManual(
 	if err != nil {
 		return err
 	}
-	if jsonOutput {
-		return json.MarshalEncode(jsontext.NewEncoder(command.OutOrStdout()), stored, json.Deterministic(true))
+	// A run can also drain queued work. Report only the requested lookup.
+	attempts, err := st.ListPersonEnrichmentAttemptsContext(command.Context(), store.PersonEnrichmentAttemptFilter{
+		RunID: stored.ID, PersonID: personID, ProfileFingerprint: profile.Fingerprint, Limit: 1,
+	})
+	if err != nil {
+		return err
 	}
-	_, err = fmt.Fprintf(command.OutOrStdout(), "Run %d: %s\n", stored.ID, stored.State)
+	output := struct {
+		*store.PersonEnrichmentRun
+		Outcome string                `json:"outcome"`
+		Lookup  *enrichmentHistoryRow `json:"lookup,omitempty"`
+	}{PersonEnrichmentRun: stored}
+	if len(attempts) > 0 {
+		row := enrichmentRow(attempts[0], profile)
+		output.Lookup = &row
+		output.Outcome = row.Outcome
+	} else {
+		state, err := enrichmentState(command.Context(), st, profile, deps.lookupProvider)
+		if err != nil {
+			return err
+		}
+		output.Outcome = state.Notice
+		if output.Outcome == "" {
+			output.Outcome = "No lookup recorded for this run"
+		}
+	}
+	if jsonOutput {
+		return json.MarshalEncode(jsontext.NewEncoder(command.OutOrStdout()), output, json.Deterministic(true))
+	}
+	if output.Lookup != nil {
+		return output.Lookup.write(command.OutOrStdout())
+	}
+	_, err = fmt.Fprintf(command.OutOrStdout(), "Run %d: %s\n", stored.ID, output.Outcome)
 	if err != nil {
 		return fmt.Errorf("write person enrichment run: %w", err)
 	}

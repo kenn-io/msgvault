@@ -479,6 +479,7 @@ func TestExaRejectsInvalidTypedEntitiesAndStructuredOutput(t *testing.T) {
 		fixture []byte
 	}{
 		{"missing entity", "people", exaEmptyTypedEntities(t, typedFixture)},
+		{"no results", "deep", []byte(`{"requestId":"test","results":[]}`)},
 		{"duplicate entity ID", "people", duplicateTypedEntity(t, typedFixture)},
 		{"non-person entity", "people", bytes.Replace(typedFixture, []byte(`"type": "person"`), []byte(`"type": "company"`), 1)},
 		{"unknown typed property", "people", bytes.Replace(typedFixture, []byte(`"location": "Test City",`), []byte(`"location": "Test City", "response_sentinel": "private",`), 1)},
@@ -513,7 +514,11 @@ func TestExaRejectsInvalidTypedEntitiesAndStructuredOutput(t *testing.T) {
 			checks.NotContains(err.Error(), "private")
 			var providerErr *personenrichment.ProviderError
 			requirements.ErrorAs(err, &providerErr)
-			checks.Equal(personenrichment.FailureInvalidOutput, providerErr.Class)
+			if test.name == "missing entity" || test.name == "no results" {
+				checks.Equal(personenrichment.FailureIdentityRejected, providerErr.Class)
+			} else {
+				checks.Equal(personenrichment.FailureInvalidOutput, providerErr.Class)
+			}
 		})
 	}
 }

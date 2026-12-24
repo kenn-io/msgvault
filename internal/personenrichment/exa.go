@@ -413,7 +413,10 @@ func decodeExaPeopleResult(wire exaSearchResponse, request Request, now time.Tim
 			selectedRow = &wire.Results[i]
 		}
 	}
-	if selected == nil || selectedRow == nil || !safeExaOpaqueID(selected.ID) || selected.Version <= 0 {
+	if selected == nil {
+		return Result{}, errExaIdentityMismatch
+	}
+	if selectedRow == nil || !safeExaOpaqueID(selected.ID) || selected.Version <= 0 {
 		return Result{}, errors.New("missing Exa person identity")
 	}
 	if len(selected.Properties.Research) > 0 &&
@@ -722,6 +725,9 @@ func exaTypedIdentityMatches(
 }
 
 func exaDeepResultIdentityMatch(identity Identity, results []exaSearchResult) ([]IdentityMatch, int, error) {
+	if len(results) == 0 {
+		return nil, 0, errExaIdentityMismatch
+	}
 	if len(results) != 1 {
 		return nil, 0, errors.New("ambiguous Exa synthesized result identity")
 	}

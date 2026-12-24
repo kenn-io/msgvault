@@ -120,15 +120,41 @@ msgvault person enrichment run --person 7 --provider public-profile \
   --idempotency-key person-7-initial-lookup --json
 ```
 
-If you retry that operation, reuse the same idempotency key. The command prints
-the saved run state. A job waiting on a provider or retry delay can stay in
-progress, and the daemon resumes queued and running work on later scheduled
-wakes. Tracking, changed identity, expired claims, and the configured refresh
+If you retry that operation, reuse the same idempotency key. The command
+prints the outcome for that person and the cost the provider reported. A job
+waiting on a provider or retry delay can stay in progress, and the daemon
+resumes queued and running work on later scheduled wakes. Tracking, changed identity, expired claims, and the configured refresh
 interval can also create maintenance work.
 
 Any change to the consented policy creates a different fingerprint and requires
-new consent. Sweep-provider consent and semantic-embedding consent do not cover
-external enrichment.
+new consent. Exa `people` lookups are the exception for field descriptions: Exa
+never receives them in that mode, so editing one keeps your consent.
+Sweep-provider consent and semantic-embedding consent do not cover external
+enrichment.
+
+## See what happened and fix problems
+
+`history` lists past lookups, newest first, with the outcome and cost of each.
+`status` shows each provider's setup problems, consent, requests today, total
+cost, and people waiting:
+
+```bash
+msgvault person enrichment history --person 7 --limit 20
+msgvault person enrichment status
+```
+
+Costs are in millionths of a US dollar, and `unknown` means the provider
+reported none.
+
+- **Wrong setting or deleted field.** msgvault still starts, without any
+  enrichment lookups. Settings and `status` give the reason. Fix it, then restart
+  the daemon.
+- **Failed lookup.** msgvault tries again after `refresh_interval`.
+- **Refused API key or empty balance.** The next scheduled run after an hour retries.
+  Run one person to try now.
+- **Request limit used up.** Lookups resume after 00:00 UTC.
+- **Nothing to send.** Add the identity details the provider needs to the
+  person's profile.
 
 ## Stop lookups for a person or provider
 
