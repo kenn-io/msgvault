@@ -174,6 +174,10 @@ type resolvingVectorBackend struct {
 	activeGeneration func(context.Context) (vector.Generation, error)
 }
 
+func (b *resolvingVectorBackend) BuildingGeneration(context.Context) (*vector.Generation, error) {
+	return nil, nil
+}
+
 func (b *resolvingVectorBackend) ActiveGeneration(ctx context.Context) (vector.Generation, error) {
 	if b.activeGeneration != nil {
 		return b.activeGeneration(ctx)
@@ -1113,4 +1117,16 @@ func TestNewerActiveIndexAdvice(t *testing.T) {
 		assert.Contains(t, advice, "update msgvault to use the current search index")
 		assert.NotContains(t, advice, "--full-rebuild")
 	}
+}
+
+func TestNewerBuildingIndexAdvice(t *testing.T) {
+	backend := &filteredCoverageBackend{
+		active:   vector.Generation{ID: 1, Fingerprint: "old:4"},
+		building: &vector.Generation{ID: 2, Fingerprint: "model:4:p1-111111:c100:e99"},
+	}
+	srv := NewServerWithOptions(testServerOptions(t, backend))
+	defer func() { require.NoError(t, srv.Shutdown(t.Context())) }()
+
+	advice := srv.MarkVectorIndexStale(t.Context(), vector.ErrIndexStale)
+	assert.Equal(t, vectorUpdateAdvice, advice)
 }

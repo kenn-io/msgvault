@@ -213,10 +213,18 @@ func (s *Server) staleAdvice(ctx context.Context, backend vector.Backend) (strin
 	if s.matchesRestartFingerprint(ctx, active.Fingerprint) {
 		return vectorRestartAdvice, true
 	}
-	if vector.NewerGenerationPolicy(active.Fingerprint) {
+	if newerVectorIndex(ctx, backend, active) {
 		return vectorUpdateAdvice, false
 	}
 	return vectorRebuildAdvice, false
+}
+
+func newerVectorIndex(ctx context.Context, backend vector.Backend, active vector.Generation) bool {
+	if vector.NewerGenerationPolicy(active.Fingerprint) {
+		return true
+	}
+	building, err := backend.BuildingGeneration(ctx)
+	return err == nil && building != nil && vector.NewerGenerationPolicy(building.Fingerprint)
 }
 
 func (s *Server) matchesRestartFingerprint(ctx context.Context, active string) bool {
