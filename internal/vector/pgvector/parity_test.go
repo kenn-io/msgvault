@@ -317,9 +317,7 @@ func idSet(hits []vector.FusedHit) map[int64]bool {
 //   - the literal word "or" (must be a lexeme, NOT a boolean operator)
 //   - an ordinary stopword-like word riding along in the term set
 //
-// Only msg 1's body contains every term in {monthly, bill, or, invoice},
-// so the AND-of-prefix FTS leg selects exactly it on both backends; the
-// other docs round out the ANN pool on well-separated axes.
+// Messages 1 and 4 match at least one invoice term.
 var ftsParityCorpus = []parityDoc{
 	{1, "billing notice", "your monthly bill or invoice is ready", 0},
 	{2, "shipping update", "the package shipped this morning", 1},
@@ -333,8 +331,7 @@ var ftsParityCorpus = []parityDoc{
 // hardcoded SQLite FTS5 syntax into the shared request and PG fed it to
 // websearch_to_tsquery, which dropped the prefix `*` (PG exact-matched
 // while SQLite prefix-matched) and reinterpreted "or" as a boolean
-// operator. Now each backend renders FTSTerms via its own dialect's
-// BuildFTSTerm, so both prefix-match the same lexeme set.
+// operator.
 //
 // We assert SET-equality (not exact order) of the hybrid top-K because
 // BM25 and ts_rank_cd legitimately order multi-match FTS results
@@ -352,11 +349,7 @@ func TestParity_HybridFTSTermsMatchAcrossBackends(t *testing.T) {
 			// Prefix + "or" + stopword-laden term set, FTS-ONLY (no
 			// QueryVec) so the assertion compares the FTS legs directly
 			// across backends instead of letting the ANN leg return the
-			// whole corpus and mask an FTS divergence. The AND-of-prefix
-			// FTS leg selects msg 1 (the only doc with all four terms) on
-			// both backends. Pre-fix, PG dropped msg 1 from the FTS leg
-			// (no prefix match, "or" treated as a boolean operator), so
-			// the id sets would differ.
+			// whole corpus and mask an FTS divergence.
 			name: "fts_terms_prefix_or_stopword",
 			req: func(gen vector.GenerationID) vector.FusedRequest {
 				return vector.FusedRequest{
@@ -396,7 +389,7 @@ func TestParity_HybridFTSTermsMatchAcrossBackends(t *testing.T) {
 
 			sSet := idSet(sHits)
 			pSet := idSet(pHits)
-			require.NotEmpty(sSet, "sqlitevec returned no hits")
+			assert.ElementsMatch([]int64{1, 4}, idSeq(sHits))
 			assert.Equalf(sSet, pSet,
 				"hybrid id-set mismatch: sqlitevec=%v pgvector=%v", idSeq(sHits), idSeq(pHits))
 		})

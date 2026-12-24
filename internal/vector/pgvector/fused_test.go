@@ -664,3 +664,16 @@ func TestFusedSearch_CandidatePoolOmission(t *testing.T) {
 		})
 	}
 }
+
+func TestHybridRareTermWinsBeforePoolLimit(t *testing.T) {
+	f := newFusedFixture(t)
+	for i := int64(1); i <= 3; i++ {
+		f.seedMsg(t, i, "there there there", "there there", 1, time.Now(), false)
+	}
+	f.seedMsg(t, 4, "note", "zebra", 1, time.Now(), false)
+	f.embedAll(t, map[int64][]float32{4: {1, 0, 0, 0}})
+	hits, _, err := f.b.FusedSearch(f.ctx, vector.FusedRequest{Generation: f.gen, FTSTerms: []string{"there", "zebra"}, KPerSignal: 1, Limit: 1, RRFK: 60})
+	require.NoError(t, err)
+	require.Len(t, hits, 1)
+	assert.Equal(t, int64(4), hits[0].MessageID)
+}

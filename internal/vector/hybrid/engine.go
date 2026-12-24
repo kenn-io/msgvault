@@ -5,14 +5,15 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"go.kenn.io/msgvault/internal/sqldialect"
 	"math"
 	"strings"
 	"time"
 
+	"go.kenn.io/kit/search/lexical"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/sourcescope"
+	"go.kenn.io/msgvault/internal/sqldialect"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/vector"
 )
@@ -345,11 +346,18 @@ func vectorHitsToFused(hits []vector.Hit) []vector.FusedHit {
 
 // Keep quoted phrases intact and skip terms the full-text index can't match.
 func ftsTerms(terms []string) []string {
-	var kept []string
+	var kept, content []string
 	for _, term := range terms {
 		if sqldialect.HasFTSToken(term) {
-			kept = append(kept, strings.ToLower(term))
+			term = strings.ToLower(term)
+			kept = append(kept, term)
+			if !lexical.IsStopWord(sqldialect.CanonicalFTSText(term)) {
+				content = append(content, term)
+			}
 		}
+	}
+	if len(content) > 0 {
+		return content
 	}
 	return kept
 }

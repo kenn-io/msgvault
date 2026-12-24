@@ -8,6 +8,7 @@ import (
 	"go.kenn.io/msgvault/internal/search"
 	"math"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	_ "github.com/mattn/go-sqlite3"
@@ -104,8 +105,8 @@ CREATE TABLE message_recipients (
 		subject string
 		body    string
 	}{
-		{1, "meeting tomorrow", "Quarterly review at 10am. The annual plan."},
-		{2, "lunch plans", "Tacos near Ferry Building. The plan is annual."},
+		{1, "meeting tomorrow", "Quarterly review at 10am. The annual plan. Zebra parcel 91234."},
+		{2, "lunch plans", "Tacos near Ferry Building. The plan is annual. Budget."},
 		{3, "travel itinerary", "Flight confirmation attached."},
 	}
 	for _, r := range rows {
@@ -264,7 +265,7 @@ func TestFTSTerms(t *testing.T) {
 	}{
 		{"plain terms", "budget review", []string{"budget", "review"}},
 		{"trailing question mark", "budget?", []string{"budget?"}},
-		{"comma and question (issue #366)", "what's the budget, roughly?", []string{"what's", "the", "budget,", "roughly?"}},
+		{"comma and question (issue #366)", "what's the budget, roughly?", []string{"what's", "budget,", "roughly?"}},
 		{"punctuation-only dropped", "??? ,,, !!!", nil},
 		{"empty", "", nil},
 		{"mixed tokenless dropped", "--- budget ???", []string{"budget"}},
@@ -498,4 +499,19 @@ func TestEngineHybridQuotedPhrase(t *testing.T) {
 	for _, hit := range hits {
 		assert.Equal(t, hit.MessageID == 1, !math.IsNaN(hit.BM25Score))
 	}
+}
+
+func TestEngineHybridSentences(t *testing.T) {
+	f := newEngineFixture(t)
+	for _, text := range []string{"is there a zebra?", "when does parcel 91234 arrive?", "\"annual plan\" budget"} {
+		q := search.Parse(text)
+		hits, _, err := f.Engine.Search(t.Context(), SearchRequest{Mode: ModeHybrid, FreeText: strings.Join(q.TextTerms, " "), Terms: q.TextTerms, Limit: 5})
+		require.NoError(t, err)
+		require.NotEmpty(t, hits)
+		assert.Equal(t, int64(1), hits[0].MessageID)
+		for _, hit := range hits {
+			assert.Equal(t, hit.MessageID == 1, !math.IsNaN(hit.BM25Score), text)
+		}
+	}
+	assert.Equal(t, []string{"is", "a"}, ftsTerms([]string{"is", "a"}))
 }

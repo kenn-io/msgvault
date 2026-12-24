@@ -12,7 +12,6 @@ import (
 	"sort"
 	"strings"
 
-	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/sqldialect"
 	"go.kenn.io/msgvault/internal/store"
@@ -41,9 +40,7 @@ func postgresFTSRankExpression(vectorExpr, queryArg string) string {
 // Mirrors sqlitevec.FusedSearch (spec §5.3) but built around
 // to_tsquery + ts_rank_cd on the inline messages.search_fts
 // column and pgvector's `<=>` cosine-distance operator. The FTS
-// argument is rendered from req.FTSTerms via
-// query.PostgreSQLQueryDialect.BuildFTSTerm (ordered phrases with a final prefix) so
-// the BM25 leg prefix-matches the same term set SQLite does. The
+// predicates require phrases but allow independent prefix matches. The
 // 'simple' text-search configuration matches what
 // FTSUpsert in internal/store/dialect_pg.go writes
 // into search_fts, so query-time tokens line up with stored tokens (no
@@ -141,11 +138,7 @@ func (b *Backend) FusedSearch(ctx context.Context, req vector.FusedRequest) ([]v
 		}
 
 		if useFTS {
-			// Use the shared phrase predicate before applying the pool limit.
-			_, tsArg := query.PostgreSQLQueryDialect{}.BuildFTSTerm(req.FTSTerms)
-			ftsArg := bind(tsArg)
-			ftsRank := postgresFTSRankExpression("m.search_fts", ftsArg)
-			ftsPredicate := sqldialect.PostgreSQLSearchPredicate(ftsArg, req.FTSTerms)
+			ftsPredicate, ftsRank, rarity := hybridFTS(req.FTSTerms, bind)
 			kp1Arg := bind(kPlus1)
 			kArg := bind(req.KPerSignal)
 			// Empty filter: scan messages directly with an inline liveness
@@ -163,17 +156,17 @@ func (b *Backend) FusedSearch(ctx context.Context, req vector.FusedRequest) ([]v
 			ctes = append(ctes,
 				fmt.Sprintf(`fts_pool AS (
     SELECT m.id AS message_id,
-           %s AS bm25
+           %s AS bm25, %s AS rarity
       FROM messages m
 %s     WHERE %s
-%s     ORDER BY bm25 DESC
+%s     ORDER BY rarity DESC, bm25 DESC, message_id ASC
      LIMIT %s
-)`, ftsRank, ftsFrom, ftsPredicate, ftsLive, kp1Arg),
+)`, ftsRank, rarity, ftsFrom, ftsPredicate, ftsLive, kp1Arg),
 				fmt.Sprintf(`fts_ranked AS (
     SELECT message_id, bm25,
-           ROW_NUMBER() OVER (ORDER BY bm25 DESC, message_id ASC) AS rnk
+           ROW_NUMBER() OVER (ORDER BY rarity DESC, bm25 DESC, message_id ASC) AS rnk
       FROM fts_pool
-     ORDER BY bm25 DESC, message_id ASC
+     ORDER BY rarity DESC, bm25 DESC, message_id ASC
      LIMIT %s
 )`, kArg))
 		}
@@ -502,4 +495,35 @@ func (b *Backend) batchGetSubjects(ctx context.Context, ids []int64) (map[int64]
 		return nil, fmt.Errorf("iterate subjects: %w", err)
 	}
 	return out, nil
+}
+
+// PostgreSQL's rank accounts for frequency within a message, not across
+// messages. Count each term before limiting the pool so rare matches win.
+func hybridFTS(terms []string, bind func(any) string) (predicate, rank, rarity string) {
+	var queries, matches, required, weights []string
+	for _, term := range terms {
+		q := sqldialect.TSQuery([]string{term}, "", " <-> ")
+		if q == "" {
+			continue
+		}
+		queries = append(queries, q)
+		match := "(" + sqldialect.PostgreSQLSearchPredicate(bind(q), []string{term}) + ")"
+		matches = append(matches, match)
+		if len(strings.Fields(term)) > 1 {
+			required = append(required, match)
+		}
+		weights = append(weights, fmt.Sprintf("CASE WHEN %[1]s THEN ln(1 + count(*) OVER ()::float8 / NULLIF(count(*) FILTER (WHERE %[1]s) OVER (), 0)) ELSE 0 END", match))
+	}
+	if len(matches) == 0 {
+		return "FALSE", "0::real", "0::float8"
+	}
+	predicate = "(" + strings.Join(matches, " OR ") + ")"
+	if len(required) > 0 {
+		predicate = strings.Join(required, " AND ")
+	}
+	rank = postgresFTSRankExpression("m.search_fts", bind(strings.Join(queries, " | ")))
+	if len(matches) == 1 {
+		return predicate, rank, "0::float8"
+	}
+	return predicate, rank, strings.Join(weights, " + ")
 }
