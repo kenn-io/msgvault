@@ -317,7 +317,7 @@ it when the archive identifies one. For attributes, it also gives the new
 value. When a sweep replaces an attribute, `replaced` gives the old
 value. When a decision ends a job or removes an attribute value, text output says
 `this decision ended this job` or `this decision removed this value`.
-It shows the row as `still ended` or `still removed` instead of `current`, and
+It shows the row as `unchanged` instead of `current`, and
 leaves out a `replaced` line that would only repeat that value. JSON keeps
 `current` and `replaced`. If more than one row could be the match, `show`
 reports none of them.

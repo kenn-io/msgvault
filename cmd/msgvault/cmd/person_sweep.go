@@ -539,13 +539,13 @@ func writePersonSweepChanges(w io.Writer, a *peoplesweep.AttemptChanges) error {
 			if p := d.Projection; p != nil {
 				state := p.State
 				if d.Outcome != nil && *d.Outcome == personfacts.OutcomeValueRetired {
-					done, still := "ended this job", "still ended"
+					done := "ended this job"
 					if p.Kind != "employment" {
-						done, still = "removed this value", "still removed"
+						done = "removed this value"
 					}
 					fmt.Fprintf(&b, "    this decision %s\n", done)
 					if state == "current" {
-						state = still
+						state = "unchanged"
 					}
 				}
 				fmt.Fprintf(&b, "    %s row %d: %s", clean(p.Kind), p.RowID, state)
