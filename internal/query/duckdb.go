@@ -1593,10 +1593,8 @@ func (e *DuckDBEngine) runAggregation(ctx context.Context, def aggViewDef, where
 	from := "msg"
 	fullWhere := whereClause
 	if def.groupByMessage {
-		from = recipientNameMessages(from, "msg", def.keyExpr, def.joinClause, whereClause)
-		def.joinClause = ""
-		def.keyExpr = "msg.recipient_name"
-		fullWhere = def.keyExpr + " != ''"
+		from, def.joinClause, def.keyExpr, fullWhere = recipientNameMessages(
+			from, "msg", def.keyExpr, def.joinClause, fullWhere)
 	} else if def.nullGuard != "" {
 		fullWhere += " AND " + def.nullGuard
 	}

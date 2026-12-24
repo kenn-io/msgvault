@@ -352,10 +352,8 @@ func buildAggregateSQL(dim aggDimension, filterJoins string, filterConditions []
 	from := "messages m"
 	allWhere := strings.Join(filterConditions, " AND ")
 	if dim.groupByMessage {
-		from = recipientNameMessages(from, "m", dim.keyExpr, allJoins, allWhere)
-		allJoins = ""
-		dim.keyExpr = "m.recipient_name"
-		allWhere = dim.keyExpr + " != ''"
+		from, allJoins, dim.keyExpr, allWhere = recipientNameMessages(
+			from, "m", dim.keyExpr, allJoins, allWhere)
 	} else if dim.whereExpr != "" {
 		allWhere += " AND " + dim.whereExpr
 	}
