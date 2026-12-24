@@ -429,6 +429,7 @@ type MessageDetail struct {
 
 	ImportedRecords  []mailrecords.ImportedRecord `json:"imported_records,omitempty" doc:"Explicit transactional claims supplied with an imported message"`
 	LinkedMessageIDs []int64                      `json:"linked_message_ids,omitempty" doc:"Visible messages explicitly linked from either side of an import"`
+	RawVersions      []store.MessageRawVersion    `json:"raw_versions,omitempty" doc:"Earlier raw payloads replaced by later writes, oldest first"`
 
 	FromParticipantID int64                     `json:"from_participant_id,omitzero" doc:"Sender participant ID, populated for conversation windows."`
 	ToParticipants    []ConversationParticipant `json:"to_participants,omitempty" doc:"Recipient participants, populated for conversation windows."`
@@ -715,6 +716,7 @@ func messageDetailFromQuery(qMsg *query.MessageDetail) MessageDetail {
 		LinkedMessageIDs:     qMsg.LinkedMessageIDs,
 		ReplyToMessageID:     qMsg.ReplyToMessageID,
 		RelatedMessageID:     qMsg.RelatedMessageID,
+		RawVersions:          qMsg.RawVersions,
 		SourceConversationID: qMsg.SourceConversationID,
 		ConversationTitle:    qMsg.ConversationTitle,
 		TabTitle:             messageTabTitle(qMsg.ConversationType, qMsg.MessageType, messageVerificationContent(qMsg.Subject, qMsg.Snippet, qMsg.ConversationTitle, qMsg.BodyText, qMsg.BodyHTML, len(qMsg.Attachments), func(i int) string { return qMsg.Attachments[i].Filename })),
@@ -994,6 +996,7 @@ func (s *Server) handleGetMessage(w http.ResponseWriter, r *http.Request) {
 		ReplyToMessageID:     msg.ReplyToMessageID,
 		RelatedMessageID:     msg.RelatedMessageID,
 		MessageSummary:       toMessageSummary(*msg),
+		RawVersions:          msg.RawVersions,
 		SourceConversationID: msg.SourceConversationID,
 		ConversationTitle:    msg.ConversationTitle,
 		TabTitle:             messageTabTitle(msg.ConversationType, msg.MessageType, messageVerificationContent(msg.Subject, msg.Snippet, msg.ConversationTitle, msg.BodyText, msg.BodyHTML, len(msg.Attachments), func(i int) string { return msg.Attachments[i].Filename })),
