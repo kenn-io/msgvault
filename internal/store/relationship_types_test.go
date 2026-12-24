@@ -111,6 +111,24 @@ func TestSeededRelationshipTypeOrientationAndSymmetry(t *testing.T) {
 	assert.Nil(spouse.InverseTypeID, "a symmetric type is its own inverse")
 }
 
+func TestEnsureSeededRelationshipTypesNeedsNoWriterWhenCurrent(t *testing.T) {
+	require := require.New(t)
+	st := storetest.New(t).Store
+	if st.IsPostgreSQL() {
+		t.Skip("SQLite writer lock")
+	}
+
+	writer, err := st.DB().BeginTx(t.Context(), nil)
+	require.NoError(err)
+	defer writer.Rollback()
+	_, err = writer.ExecContext(t.Context(), "UPDATE relationship_types SET revision = revision WHERE slug = 'parent'")
+	require.NoError(err)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	require.NoError(st.EnsureSeededRelationshipTypesContext(ctx))
+}
+
 func TestEnsureSeededRelationshipTypesIsIdempotentAndPreservesLabelEdits(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
@@ -403,6 +421,9 @@ func TestEnsureSeededRelationshipTypesRepairsInverseDriftWithRevision(t *testing
 	corrupted, err := f.Store.GetRelationshipTypeContext(ctx, parent.ID)
 	require.NoError(err)
 	require.Nil(corrupted.InverseTypeID)
+	person := createEnvelopePerson(t, f.Store, "alice@example.com")
+	before, err := f.Store.LoadPersonVCardSnapshotContext(ctx, person.ID)
+	require.NoError(err)
 
 	require.NoError(f.Store.EnsureSeededRelationshipTypes())
 
@@ -412,6 +433,9 @@ func TestEnsureSeededRelationshipTypesRepairsInverseDriftWithRevision(t *testing
 	assert.Equal(child.ID, *repaired.InverseTypeID)
 	assert.Equal(corrupted.Revision+1, repaired.Revision)
 	assert.NotEqual(corrupted.UpdatedAt, repaired.UpdatedAt)
+	after, err := f.Store.LoadPersonVCardSnapshotContext(ctx, person.ID)
+	require.NoError(err)
+	assert.Equal(before.ProjectionRevision+1, after.ProjectionRevision)
 
 	require.NoError(f.Store.EnsureSeededRelationshipTypes())
 	settled, err := f.Store.GetRelationshipTypeContext(ctx, parent.ID)
