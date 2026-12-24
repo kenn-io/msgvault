@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-12-24
+last_edited: "2026-12-24"
 title: Deduplication
 description: Find and merge duplicate messages across accounts and collections with a reversible, five-rung safety ladder that never deletes anything by default.
 ---
@@ -274,7 +274,7 @@ See [Deleting Email](/docs/usage/deletion/) for the full workflow.
 
 ## What undo restores
 
-`deduplicate --undo <batch-id>` restores the rows that batch hid and cancels any pending remote-deletion manifest the batch staged that has not yet executed. If you pass several `--undo` flags, msgvault undoes those batches in order. You cannot combine `--undo` with `--account`, `--collection`, or `--dry-run`.
+`deduplicate --undo <batch-id>` restores the rows that batch hid and cancels any remote-deletion manifest the batch staged that is pending or has failed messages left to retry. If you pass several `--undo` flags, msgvault undoes those batches in order. You cannot combine `--undo` with `--account`, `--collection`, or `--dry-run`.
 
 Undo is not full time travel. It does not:
 
