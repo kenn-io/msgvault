@@ -68,10 +68,12 @@ even when normalized MIME hashes differ.
 
 The survivor inherits the union of labels from the copies it replaces, and
 backfills raw MIME from a non-survivor if it was missing the original payload.
-Earlier raw versions stay with each copy, and msgvault still hides an ordinary
-duplicate that has them. If a copy it would hide is kept only in the archive
-after an `account merge` and has earlier versions, msgvault skips the whole
-group. In [Beeper chat deduplication](#duplicate-beeper-chats-after-an-account-merge),
+When msgvault hides an ordinary duplicate, it also copies the duplicate's
+earlier raw versions to the survivor, skipping any the survivor already has.
+The hidden copy keeps its own, and `--undo` leaves the copied versions on the
+survivor. If a copy it would hide is kept only in the archive after an
+`account merge` and has earlier versions, msgvault skips the whole group.
+In [Beeper chat deduplication](#duplicate-beeper-chats-after-an-account-merge),
 a duplicate with earlier versions stays visible for review.
 
 ```mermaid
