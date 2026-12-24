@@ -175,7 +175,7 @@ type resolvingVectorBackend struct {
 }
 
 func (b *resolvingVectorBackend) BuildingGeneration(context.Context) (*vector.Generation, error) {
-	return nil, nil
+	return nil, nil //nolint:nilnil // "no building generation" is a valid result here
 }
 
 func (b *resolvingVectorBackend) ActiveGeneration(ctx context.Context) (vector.Generation, error) {
