@@ -4380,6 +4380,7 @@ func (s *Server) handleGmailIDsByFilter(w http.ResponseWriter, r *http.Request) 
 	}
 	var targets []query.DeletionTarget
 	var matched int
+	indexIntact := func() bool { return true }
 	if searchQuery == "" {
 		if searchMode != "" {
 			writeError(w, http.StatusBadRequest, "invalid_search", "search_mode requires q")
@@ -4395,6 +4396,13 @@ func (s *Server) handleGmailIDsByFilter(w http.ResponseWriter, r *http.Request) 
 		if parsed.IncludeCold {
 			writeError(w, http.StatusBadRequest, "include_cold_lexical_only", "include:cold is for lexical search only; remove it before selecting provider deletion targets")
 			return
+		}
+		// A fast search matches subjects and senders without the index.
+		if searchMode != string(query.DeletionSearchFast) && parsed.HasAnyTextTerms() {
+			if !s.requireCompleteSearchIndex(w, r) {
+				return
+			}
+			indexIntact = s.watchSearchIndex()
 		}
 		switch searchMode {
 		case string(query.DeletionSearchFast), string(query.DeletionSearchDeep):
@@ -4446,6 +4454,10 @@ func (s *Server) handleGmailIDsByFilter(w http.ResponseWriter, r *http.Request) 
 		}
 		s.logger.Error("gmail id filter query failed", "error", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "Gmail ID query failed")
+		return
+	}
+	if !indexIntact() {
+		writeIncompleteSearchIndex(w)
 		return
 	}
 	if targets == nil {

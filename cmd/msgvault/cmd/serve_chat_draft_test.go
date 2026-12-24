@@ -287,3 +287,14 @@ func TestChatDraftLifecycleRedactsBodyAndReplyParent(t *testing.T) {
 	assertions.Contains(deletedText, textDraft.DraftID)
 	assertions.NotContains(deletedText, body)
 }
+
+func TestChatDraftWithholdsSignInCodes(t *testing.T) {
+	grant := &agentgrant.Grant{
+		Permissions: []agentgrant.Permission{agentgrant.PermissionDraftEdit},
+		Sources:     []agentgrant.SourceRef{{Type: "slack", Identifier: "slack-account"}},
+	}
+	draft := store.ChatDraft{DraftID: "draft", SourceType: "slack", SourceIdentifier: "slack-account", Body: "Your login code is 482913"}
+	assert.Empty(t, redactChatDraft(grant, draft).Body)
+	grant.Permissions = append(grant.Permissions, agentgrant.PermissionVerificationRead)
+	assert.Equal(t, draft.Body, redactChatDraft(grant, draft).Body)
+}

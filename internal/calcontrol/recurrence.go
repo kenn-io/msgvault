@@ -157,7 +157,7 @@ func (s *Service) futurePlan(ctx context.Context, cal gcal.Calendar, master gcal
 	if err != nil {
 		return nil, err
 	}
-	opt, err := rrule.StrToROption(strings.TrimPrefix(master.Recurrence[0], "RRULE:"))
+	opt, err := calrecur.ParseRule(master.Recurrence[0], time.UTC)
 	if err != nil {
 		return nil, invalid("invalid existing recurrence: %v", err)
 	}
@@ -430,7 +430,7 @@ func rejectFutureOverlap(ctx context.Context, master gcal.Event, retained []time
 		}
 	}
 	for _, line := range *input.Recurrence {
-		option, err := rrule.StrToROption(strings.TrimPrefix(line, "RRULE:"))
+		option, err := calrecur.ParseRule(line, time.UTC)
 		if err != nil {
 			return invalid("invalid replacement recurrence: %v", err)
 		}
@@ -498,7 +498,7 @@ func validateFutureRecurrence(start gcal.EventDateTime, recurrence []string) err
 				return invalid("future recurrence UNTIL must match the replacement start type; supply a compatible recurrence rule")
 			}
 		}
-		option, err := rrule.StrToROption(strings.TrimPrefix(line, "RRULE:"))
+		option, err := calrecur.ParseRule(line, time.UTC)
 		if err != nil {
 			return invalid("invalid replacement recurrence: %v", err)
 		}
