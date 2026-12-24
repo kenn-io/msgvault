@@ -273,7 +273,6 @@ func TestDottedAddressSearch(t *testing.T) {
 		id := b.AddMessage(MessageOpt{Subject: "dottedfixture"})
 		b.AddFrom(id, pid, "")
 		b.AddTo(id, pid, "")
-
 	}
 	duck := b.BuildEngine()
 	for _, op := range []string{"from", "to", "-from", "-to"} {
