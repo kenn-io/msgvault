@@ -15,7 +15,7 @@ import (
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/textutil"
-	"go.kenn.io/msgvault/internal/tui"
+	"go.kenn.io/msgvault/internal/tui/render"
 )
 
 var (
@@ -132,22 +132,22 @@ func outputMessageText(w io.Writer, msg *query.MessageDetail) error {
 
 	// From
 	if len(msg.From) > 0 {
-		_, _ = fmt.Fprintf(output, "From:    %s\n", tui.FormatAddresses(msg.From))
+		_, _ = fmt.Fprintf(output, "From:    %s\n", render.FormatAddresses(msg.From))
 	}
 
 	// To
 	if len(msg.To) > 0 {
-		_, _ = fmt.Fprintf(output, "To:      %s\n", tui.FormatAddresses(msg.To))
+		_, _ = fmt.Fprintf(output, "To:      %s\n", render.FormatAddresses(msg.To))
 	}
 
 	// CC
 	if len(msg.Cc) > 0 {
-		_, _ = fmt.Fprintf(output, "Cc:      %s\n", tui.FormatAddresses(msg.Cc))
+		_, _ = fmt.Fprintf(output, "Cc:      %s\n", render.FormatAddresses(msg.Cc))
 	}
 
 	// BCC
 	if len(msg.Bcc) > 0 {
-		_, _ = fmt.Fprintf(output, "Bcc:     %s\n", tui.FormatAddresses(msg.Bcc))
+		_, _ = fmt.Fprintf(output, "Bcc:     %s\n", render.FormatAddresses(msg.Bcc))
 	}
 
 	// Subject

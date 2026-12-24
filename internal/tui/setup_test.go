@@ -3,7 +3,6 @@ package tui
 import (
 	"context"
 	"fmt"
-	"regexp"
 	"strings"
 	"testing"
 
@@ -13,22 +12,8 @@ import (
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/querytest"
 	"go.kenn.io/msgvault/internal/search"
+	"go.kenn.io/msgvault/internal/tui/actions"
 )
-
-// ansiStart is the escape sequence prefix found in styled terminal output.
-const ansiStart = "\x1b["
-
-// forceColorProfile is kept for tests that need styled output. Lip Gloss v2
-// no longer uses a global color profile; rendered content is deterministic.
-func forceColorProfile(t *testing.T) {
-	t.Helper()
-}
-
-var ansiPattern = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
-
-func stripANSI(s string) string {
-	return ansiPattern.ReplaceAllString(s, "")
-}
 
 // MockConfig holds configuration for creating a mock engine in tests.
 // Using a struct instead of positional arguments makes tests more readable
@@ -86,7 +71,7 @@ type TestModelBuilder struct {
 	stats              *query.TotalStats
 	contextStats       *query.TotalStats
 	activeSearchQuery  string
-	activeSearchMode   *searchModeKind
+	activeSearchMode   *actions.SearchMode
 	selectedAggregates *selectedAggregates
 	distribution       string
 }
@@ -703,7 +688,7 @@ func drillDown(t *testing.T, m Model) Model {
 // -----------------------------------------------------------------------------
 
 // WithActiveSearch configures the builder's model for inline search state.
-func (b *TestModelBuilder) WithActiveSearch(q string, mode searchModeKind) *TestModelBuilder {
+func (b *TestModelBuilder) WithActiveSearch(q string, mode actions.SearchMode) *TestModelBuilder {
 	b.activeSearchQuery = q
 	b.activeSearchMode = &mode
 	return b
@@ -761,7 +746,7 @@ func assertContextStats(t *testing.T, m Model, wantCount int, wantSize int64, wa
 }
 
 // assertSearchMode checks the model's searchMode field.
-func assertSearchMode(t *testing.T, m Model, expected searchModeKind) {
+func assertSearchMode(t *testing.T, m Model, expected actions.SearchMode) {
 	t.Helper()
 	assert.Equal(t, expected, m.searchMode, "searchMode")
 }
