@@ -3412,7 +3412,7 @@ func TestStageDeletion(t *testing.T) {
 			map[string]any{"from": "nobody@example.com"},
 		)
 		txt := resultText(t, r)
-		assert.Contains(t, txt, "no messages match", "expected no-match error, got: %s")
+		assert.Contains(t, txt, "no deletable messages match", "expected no-match error, got: %s")
 	})
 
 	t.Run("account filter propagated", func(t *testing.T) {
@@ -3487,7 +3487,7 @@ func TestStageDeletion(t *testing.T) {
 		}}
 		h := &handlers{engine: engine, manifestSaver: saver}
 		result := runToolExpectError(t, "stage_deletion", h.stageDeletion, map[string]any{"query": "from:news"})
-		assert.Contains(t, resultText(t, result), "before:/after: or account")
+		assert.Contains(t, resultText(t, result), "before:/after:, account, or source_id")
 		assert.Nil(t, saver.manifest)
 	})
 	t.Run("structured selection over the limit is refused without a batch", func(t *testing.T) {
@@ -3498,7 +3498,7 @@ func TestStageDeletion(t *testing.T) {
 		}}
 		h := &handlers{engine: engine, manifestSaver: saver}
 		result := runToolExpectError(t, "stage_deletion", h.stageDeletion, map[string]any{"domain": "example.com"})
-		assert.Contains(t, resultText(t, result), "before:/after: or account")
+		assert.Contains(t, resultText(t, result), "before:/after:, account, or source_id")
 		assert.Nil(t, saver.manifest)
 	})
 	for _, tc := range []struct {
