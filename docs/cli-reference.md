@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-22"
+last_edited: "2026-12-24"
 title: CLI Reference
 description: Complete command reference for all msgvault commands.
 ---
@@ -6837,6 +6837,13 @@ msgvault show <id> --body-only --strip-quoted
 | `--body-only` | Print plain body text without metadata or borders; fall back to the stored snippet. |
 | `--strip-quoted` | Remove quoted reply history and conventional signatures; preserve complete URLs and uncertain wrapped headers. |
 
+When a message has earlier raw payloads, **Earlier versions** lists the
+replacement time and format of each, oldest first. JSON includes these as
+`replaced_at` and `raw_format` in `raw_versions` only when history exists.
+The [archive](architecture/storage.md#archive-database) keeps these
+bytes without a retention cap, but you cannot view them yet. A bulk format
+conversion that changes decoded bytes saves one copy per converted message.
+
 Default output prints the full message. `--strip-quoted` is a display-only
 heuristic that never alters the archive: it strips `>` lines, complete
 single-line dated `On ... wrote:` headers before quoted lines, and `-- `
@@ -7072,6 +7079,12 @@ such as a token for the destination that does not also cover the original source
 The dry run and the report list the labels of these tokens. Issue a new token if
 the agent may read the merged messages.
 
+The merge doesn't update [Saved Views](api-server.md#saved-views). Afterward, a
+view that selects the original account (`source:<id>`) shows a count of 0 for it.
+So does one that selects the original account's copy of a room both accounts
+held (`conversation:<id>`). Edit the view to select the destination's IDs. Other
+rooms keep their IDs.
+
 Retrying a committed merge into the same destination returns the saved report,
 while retrying into a different destination fails. A later Beeper history
 backfill may fetch a new live copy of a namespaced historical message; those
@@ -7188,7 +7201,8 @@ Review the staged batch with `msgvault show-deletion <batch-id>`, then run
 
 ## list-deletions
 
-List pending and recent deletion batches.
+List pending and recent deletion batches. A batch with failed messages shows as
+`partly failed` or `failed`, with the number deleted and failed.
 
 ```bash
 msgvault list-deletions
@@ -7208,8 +7222,8 @@ msgvault show-deletion <batch-id>
 
 ## cancel-deletion
 
-Cancel pending or in-progress deletion batches. Run it without a batch ID to
-list available batches.
+Cancel pending, in-progress, or failed deletion batches. Messages already deleted
+at the source stay deleted. Run it without a batch ID to list available batches.
 
 ```bash
 msgvault cancel-deletion [batch-id]
@@ -7218,7 +7232,7 @@ msgvault cancel-deletion --all
 
 | Flag | Description |
 |---|---|
-| `--all` | Cancel all pending and in-progress batches |
+| `--all` | Cancel all pending, in-progress, and failed batches |
 
 ---
 
@@ -7234,6 +7248,12 @@ on the provider; see [deletion behavior](usage/deletion.md).
 ```bash
 msgvault delete-staged [batch-id] [flags]
 ```
+
+Without a batch ID, the command runs pending and in-progress batches. If there
+are none, it retries batches with failed messages. Pass a batch ID to retry that
+batch at any time. A retry covers only the failed messages and must use the same
+mode, so add `--permanent` if the first run used it. The command exits non-zero
+and prints the retry command if any message could not be deleted.
 
 | Flag | Description |
 |---|---|

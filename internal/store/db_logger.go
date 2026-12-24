@@ -532,9 +532,7 @@ func logStmtWith(
 	switch {
 	case err != nil:
 		attrs = append(attrs, "error", err.Error())
-		if isBenignMigrationError(err) {
-			// Expected during idempotent migrations; don't
-			// spam WARN in the per-run log for every startup.
+		if errors.Is(err, context.Canceled) || isBenignMigrationError(err) {
 			slog.Debug("sql benign error", attrs...)
 		} else {
 			attrs = append(attrs, "args_shape", formatArgsShape(args))
