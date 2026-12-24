@@ -171,16 +171,21 @@ func TestLastSourceSyncsContext(t *testing.T) {
 	run(chat, store.SyncTypeWebhook, recent, "")
 	mail := source("gmail", "mail@example.test")
 	run(mail, "full", old, "")
-	run(mail, "incremental", recent, "gmail:refresh-labels:1")
+	run(mail, "full", recent, store.RefreshLabelsMarker)
+	run(mail, "import-mbox", recent, "")
+	limited := source("imap", "limited@example.test")
+	run(limited, "full", old, "")
+	run(limited, "full", recent, store.LimitedSyncMarker)
 	files := source("whatsapp", "files")
 	run(files, "whatsapp_import", recent, "")
 	run(files, "full", recent, "")
+	run(files, "", recent, "")
 	live := source("whatsapp", "live")
 	run(live, "whatsapp_apple_import", old, "")
 	run(live, "full", recent, "")
 	got, err := st.LastSourceSyncsContext(ctx)
 	require.NoError(t, err)
-	for _, id := range []int64{chat, mail, live} {
+	for _, id := range []int64{chat, mail, live, limited} {
 		assert.True(t, got[id].HasRun)
 		assert.True(t, old.Equal(got[id].LastSuccessAt), "source %d: %v", id, got[id])
 	}

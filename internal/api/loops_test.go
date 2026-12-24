@@ -526,6 +526,7 @@ func TestListLoopsBehindSources(t *testing.T) {
 	recordLoopSync(t, st, l.f.Source.ID, "full", recent)
 	assert.Equal(t, []LoopBehindSource{}, l.list(t, "").BehindSources)
 	cfg := config.NewDefaultConfig()
+	cfg.WhatsAppApple = []config.WhatsAppAppleSource{{Enabled: true, Phone: "+12025550103", Schedule: "0 * * * *"}}
 	cfg.SynctechSMS.Sources = []config.SynctechSMSSource{{Enabled: true, OwnerPhone: "+12025550101"}}
 	l.router = NewServerWithOptions(ServerOptions{Config: cfg, Store: st, Scheduler: newMockScheduler(), Logger: testLogger()}).Router()
 	const web = "Check msgvault's Sources page."
@@ -546,6 +547,8 @@ func TestListLoopsBehindSources(t *testing.T) {
 		{"synctech_sms", "+12025550102", "", time.Time{}, ""},
 		{"whatsapp", "android", "whatsapp_import", old, ""},
 		{"whatsapp", "text", "full", old, ""},
+		{"whatsapp", "+12025550103", "whatsapp_import", time.Time{}, web},
+		{"gmail", "import@example.test", "import-emlx", old, ""},
 		{"mbox", "export", "", time.Time{}, ""},
 		{"beeper", "history", "", time.Time{}, ""},
 		{"gmail", "merged@example.test", "", time.Time{}, ""},

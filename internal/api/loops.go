@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
+	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/loops"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -414,6 +415,9 @@ func (s *Server) loopBehindSources(ctx context.Context, now time.Time) []LoopBeh
 	}
 	for _, src := range sources {
 		sync := syncs[src.ID]
+		if sync.HasImport && !sync.HasRun {
+			continue
+		}
 		if src.HistoryOnly || src.MergedIntoSourceID != 0 || !sync.LastSuccessAt.Before(now.Add(-loops.ReplyOwedAfter)) {
 			continue
 		}
@@ -442,7 +446,9 @@ func (s *Server) loopSource(src *store.Source, hasRun bool) bool {
 		sourceTypeInline, sourceTypeTelegramSync, "chatwoot", "apple_messages", "facebook_messages", "instagram_messages":
 		return true
 	case "whatsapp":
-		return hasRun
+		return hasRun || slices.ContainsFunc(s.cfg.ScheduledWhatsAppAppleSources(), func(a config.WhatsAppAppleSource) bool {
+			return a.Phone == src.Identifier
+		})
 	case "synctech_sms":
 		for _, sms := range s.cfg.SynctechSMS.Sources {
 			if sms.Enabled && sms.OwnerPhone == src.Identifier {

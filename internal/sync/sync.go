@@ -548,7 +548,16 @@ func (s *Syncer) fullSyncRequestFingerprint() string {
 	if s.opts.RefreshLabels {
 		// Acquire-only prefixes have not observed archived memberships.
 		request += "\x00refresh-labels:v1"
-		version += ":refresh-labels:v1"
+		version += store.RefreshLabelsMarker + "v1"
+	}
+	// A lone --after still reaches the newest mail.
+	limited := s.opts.Query != ""
+	if after, ok := strings.CutPrefix(s.opts.Query, "after:"); ok {
+		_, err := time.Parse(time.DateOnly, after)
+		limited = err != nil
+	}
+	if s.opts.Limit > 0 || limited {
+		version += store.LimitedSyncMarker + "v1"
 	}
 	return fmt.Sprintf("%s:%x", version, sha256.Sum256([]byte(request)))
 }
