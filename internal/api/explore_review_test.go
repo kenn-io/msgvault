@@ -36,6 +36,9 @@ func TestExploreRelativeDateRevisionIgnoresParseClock(t *testing.T) {
 	for _, input := range []string{"alpha newer_than:1d", "newer_than:7d foo | bar"} {
 		first := (&search.Parser{Now: func() time.Time { return firstNow }}).ParseOR(input)
 		second := (&search.Parser{Now: func() time.Time { return secondNow }}).ParseOR(input)
+		filters := query.Context{Timezone: "America/New_York"}
+		require.True(t, applyLexicalFilterPushdown(first, filters))
+		require.True(t, applyLexicalFilterPushdown(second, filters))
 		assert.Equal(t, canonicalParsedExploreQuery(first), canonicalParsedExploreQuery(second), input)
 	}
 }

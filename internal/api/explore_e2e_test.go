@@ -1296,6 +1296,20 @@ func TestRelationshipCalendarAllDayDates(t *testing.T) {
 	r.NoError(json.Unmarshal(response.Body.Bytes(), &retreat))
 	r.Len(retreat.Rows, 1)
 	assert.Equal(t, "retreat", retreat.Rows[0].Title)
+	t.Run("partial day", func(t *testing.T) {
+		srv.lexicalCandidateCap = 1
+		defer func() { srv.lexicalCandidateCap = 0 }()
+		res := postExploreJSON(t, srv, timelinePath, `{
+			"timezone":"America/New_York","query":"offsite | timed","search_mode":"full_text",
+			"filters":[{"dimension":"after","values":["2024-04-01T12:00:00-04:00"]}]
+		}`)
+		require.Equal(t, http.StatusOK, res.Code, res.Body.String())
+		var result ExploreHTTPResponse
+		require.NoError(t, json.Unmarshal(res.Body.Bytes(), &result))
+		assert.False(t, result.CandidatePoolSaturated)
+		require.Len(t, result.Rows, 1)
+		assert.Equal(t, "timed", result.Rows[0].Title)
+	})
 
 	for _, zone := range []string{"America/New_York", "UTC", "Asia/Tokyo"} {
 		cal, err := engine.RelationshipCalendar(t.Context(), query.RelationshipCalendarRequest{CanonicalID: id, Year: 2024, Timezone: zone})

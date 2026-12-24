@@ -1713,7 +1713,7 @@ func allDaySearchDates(filters *query.Context) {
 		return time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
 	}
 	if filters.After != nil {
-		filters.After = new(midnight(*filters.After))
+		filters.After = new(midnight(filters.After.Add(-time.Nanosecond)).AddDate(0, 0, 1))
 	}
 	if filters.Before != nil {
 		filters.Before = new(midnight(filters.Before.Add(-time.Nanosecond)).AddDate(0, 0, 1))
@@ -2093,8 +2093,8 @@ func canonicalizeParsedExploreQuery(parsed *search.Query) *search.Query {
 	// Exact candidate membership already captures the resolved date boundary.
 	// Excluding clock-derived instants keeps an unchanged relative-date query
 	// stable across cursor pages.
-	canonical.BeforeDate = nil
-	canonical.AfterDate = nil
+	canonical.BeforeDate, canonical.TimedBeforeDate = nil, nil
+	canonical.AfterDate, canonical.TimedAfterDate = nil, nil
 	canonical.UnsupportedOperators = nil
 	return &canonical
 }
