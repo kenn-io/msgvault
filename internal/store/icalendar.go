@@ -259,8 +259,8 @@ func (s *Store) persistICalendarWith(ctx context.Context, tx *loggedTx, sourceID
 		relinkSeries := false
 		if errors.Is(err, sql.ErrNoRows) && local {
 			err = scanOrganizerlessICS(q, sourceID, item, items, &id, &metadata, &format, &sourceMessageID)
-			// Keep a cancelled series and its edited dates under the same organizer.
-			relinkSeries = err == nil && item.component.Summary != "" && (e.Kind == calendarSeriesKind || e.Original != nil)
+			// Relink a titled cancellation of an edited date to its series under the new organizer.
+			relinkSeries = err == nil && item.component.Summary != "" && e.Original != nil
 		}
 		exists := err == nil
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
