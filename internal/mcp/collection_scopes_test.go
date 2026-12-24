@@ -54,6 +54,11 @@ func TestCollectionScopesFilterRealMessageReads(t *testing.T) {
 	require.NoError(err)
 	second := storetest.NewMessage(other.ID, convID).WithSourceMessageID("other").WithSubject("collection fixture").Create(t, f.Store)
 	e := &collectionTestEngine{Engine: query.NewEngine(f.Store.DB(), f.Store.IsPostgreSQL()), collections: []query.CollectionScope{{Name: "one", SourceIDs: []int64{f.Source.ID}}, {Name: "empty", SourceIDs: []int64{}}, {Name: "both", SourceIDs: []int64{f.Source.ID, other.ID}}}}
+	local := newTestHandlers(e.Engine)
+	_, err = local.resolveReadSelection(t.Context(), "", map[string]any{"source_id": float64(other.ID)})
+	require.NoError(err)
+	_, err = local.resolveReadSelection(t.Context(), "", map[string]any{"source_id": float64(99999)})
+	require.ErrorContains(err, "source not found: 99999")
 	h := newTestHandlers(e)
 	for _, tc := range []struct {
 		name string
@@ -171,6 +176,22 @@ func TestSemanticCollectionForwardedToHybridSearcher(t *testing.T) {
 	assert.Equal(3, calls)
 }
 
+func TestSearchMessagesForwardsSourceID(t *testing.T) {
+	h := newTestHandlers(&querytest.MockEngine{})
+	h.hybridSearcher = hybridSearcherFunc(func(_ context.Context, req HybridSearchRequest) (*HybridSearchResult, error) {
+		assert.Equal(t, new(int64(7)), req.SourceID)
+		return &HybridSearchResult{}, nil
+	})
+	args := map[string]any{"query": "plan", "mode": "hybrid", "source_id": float64(7)}
+	runTool[searchMessageBodiesResponse](t, ToolSearchMessages, h.searchMessages, args)
+	runTool[searchMessageBodiesResponse](t, ToolSemanticSearchMessages, h.semanticSearchMessages, args)
+	h.similarSearcher = similarSearcherFunc(func(_ context.Context, req SimilarSearchRequest) (*SimilarSearchResult, error) {
+		assert.Equal(t, new(int64(7)), req.SourceID)
+		return &SimilarSearchResult{}, nil
+	})
+	runTool[similarResponse](t, ToolFindSimilarMessages, h.findSimilarMessages, map[string]any{"message_id": float64(1), "source_id": float64(7)})
+}
+
 func TestCollectionScopesThroughDaemonAndSDK(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
@@ -214,6 +235,25 @@ func TestCollectionScopesThroughDaemonAndSDK(t *testing.T) {
 		require.NoError(marshalErr, name)
 		require.NoError(json.Unmarshal(raw, dst), name)
 	}
+
+	for _, name := range []string{ToolSearchMetadata, ToolSearchMessages, ToolListMessages} {
+		args := map[string]any{"source_id": second.ID}
+		if name != ToolListMessages {
+			args["query"] = "subject:alpine"
+		}
+		var page paginatedSearchMessages
+		callJSON(name, args, &page)
+		require.Len(page.Data, 1, name)
+		assert.Equal(secondID, page.Data[0].ID, name)
+	}
+	var body searchMessageBodiesResponse
+	callJSON(ToolSearchMessageBodies, map[string]any{"query": "alpine", "source_id": second.ID}, &body)
+	require.Len(body.Data, 1)
+	assert.Equal(secondID, body.Data[0].ID)
+	var counts aggregateResponse
+	callJSON(ToolAggregate, map[string]any{"group_by": "time", "source_id": second.ID}, &counts)
+	require.Len(counts.Data, 1)
+	assert.Equal(int64(1), counts.Data[0].Count)
 
 	var listed messageCollectionsResponse
 	callJSON(ToolListMessageCollections, map[string]any{}, &listed)
@@ -284,6 +324,10 @@ func TestCollectionScopesThroughDaemonAndSDK(t *testing.T) {
 		return text.Text
 	}
 
+	assert.Contains(callErrorText(session, ToolListMessages, map[string]any{"source_id": 99999}), "source not found: 99999")
+	for _, key := range []string{"account", "collection"} {
+		assert.Contains(callErrorText(session, ToolListMessages, map[string]any{"source_id": second.ID, key: "selected"}), "mutually exclusive")
+	}
 	assert.Contains(callErrorText(session, ToolSearchMessageBodies, map[string]any{"query": "alpine", "collection": "both"}), "collection contains multiple sources")
 
 	for _, tc := range []struct {

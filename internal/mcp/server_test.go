@@ -4524,3 +4524,15 @@ func TestHTTPCallsSkipFamilyDiscovery(t *testing.T) {
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 	assert.Zero(t, probes)
 }
+
+func TestBodySearchAlternatives(t *testing.T) {
+	h := &handlers{engine: &querytest.MockEngine{}}
+	for _, q := range []string{"annual OR noodles", "annual | noodles", `"annual OR noodles"`, `"annual | noodles"`} {
+		r := runTool[map[string]any](t, ToolSearchMessageBodies, h.searchMessageBodies, map[string]any{"query": q})
+		if q[0] == '"' {
+			assert.Empty(t, r["warnings"], q)
+		} else {
+			assert.NotEmpty(t, r["warnings"], q)
+		}
+	}
+}

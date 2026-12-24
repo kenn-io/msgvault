@@ -434,6 +434,8 @@ type MessageDetail struct {
 	MessageSummary
 	senderclass.Readout
 
+	SourceConversationID string `json:"source_conversation_id,omitempty"`
+
 	ImportedRecords  []mailrecords.ImportedRecord `json:"imported_records,omitempty" doc:"Explicit transactional claims supplied with an imported message"`
 	LinkedMessageIDs []int64                      `json:"linked_message_ids,omitempty" doc:"Visible messages explicitly linked from either side of an import"`
 	RawVersions      []store.MessageRawVersion    `json:"raw_versions,omitempty" doc:"Earlier raw payloads replaced by later writes, oldest first"`
@@ -719,13 +721,14 @@ func messageDetailFromQuery(qMsg *query.MessageDetail) MessageDetail {
 	}
 
 	return MessageDetail{
-		ImportedRecords:   qMsg.ImportedRecords,
-		LinkedMessageIDs:  qMsg.LinkedMessageIDs,
-		ReplyToMessageID:  qMsg.ReplyToMessageID,
-		RawVersions:       qMsg.RawVersions,
-		RelatedMessageID:  qMsg.RelatedMessageID,
-		ConversationTitle: qMsg.ConversationTitle,
-		TabTitle:          messageTabTitle(qMsg.ConversationType, qMsg.MessageType, messageVerificationContent(qMsg.Subject, qMsg.Snippet, qMsg.ConversationTitle, qMsg.BodyText, qMsg.BodyHTML, len(qMsg.Attachments), func(i int) string { return qMsg.Attachments[i].Filename })),
+		ImportedRecords:      qMsg.ImportedRecords,
+		LinkedMessageIDs:     qMsg.LinkedMessageIDs,
+		ReplyToMessageID:     qMsg.ReplyToMessageID,
+		RelatedMessageID:     qMsg.RelatedMessageID,
+		RawVersions:          qMsg.RawVersions,
+		SourceConversationID: qMsg.SourceConversationID,
+		ConversationTitle:    qMsg.ConversationTitle,
+		TabTitle:             messageTabTitle(qMsg.ConversationType, qMsg.MessageType, messageVerificationContent(qMsg.Subject, qMsg.Snippet, qMsg.ConversationTitle, qMsg.BodyText, qMsg.BodyHTML, len(qMsg.Attachments), func(i int) string { return qMsg.Attachments[i].Filename })),
 
 		ID:                qMsg.ID,
 		SourceID:          qMsg.SourceID,
@@ -997,19 +1000,20 @@ func (s *Server) handleGetMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	detail := MessageDetail{
-		ImportedRecords:   msg.ImportedRecords,
-		LinkedMessageIDs:  msg.LinkedMessageIDs,
-		ReplyToMessageID:  msg.ReplyToMessageID,
-		RawVersions:       msg.RawVersions,
-		RelatedMessageID:  msg.RelatedMessageID,
-		MessageSummary:    toMessageSummary(*msg),
-		ConversationTitle: msg.ConversationTitle,
-		TabTitle:          messageTabTitle(msg.ConversationType, msg.MessageType, messageVerificationContent(msg.Subject, msg.Snippet, msg.ConversationTitle, msg.BodyText, msg.BodyHTML, len(msg.Attachments), func(i int) string { return msg.Attachments[i].Filename })),
-		Body:              msg.Body,
-		BodyText:          new(msg.BodyText),
-		BodyHTML:          msg.BodyHTML,
-		IsFromMe:          msg.IsFromMe,
-		Calendar:          msg.Calendar,
+		ImportedRecords:      msg.ImportedRecords,
+		LinkedMessageIDs:     msg.LinkedMessageIDs,
+		ReplyToMessageID:     msg.ReplyToMessageID,
+		RelatedMessageID:     msg.RelatedMessageID,
+		MessageSummary:       toMessageSummary(*msg),
+		RawVersions:          msg.RawVersions,
+		SourceConversationID: msg.SourceConversationID,
+		ConversationTitle:    msg.ConversationTitle,
+		TabTitle:             messageTabTitle(msg.ConversationType, msg.MessageType, messageVerificationContent(msg.Subject, msg.Snippet, msg.ConversationTitle, msg.BodyText, msg.BodyHTML, len(msg.Attachments), func(i int) string { return msg.Attachments[i].Filename })),
+		Body:                 msg.Body,
+		BodyText:             new(msg.BodyText),
+		BodyHTML:             msg.BodyHTML,
+		IsFromMe:             msg.IsFromMe,
+		Calendar:             msg.Calendar,
 	}
 
 	attachments := make([]AttachmentInfo, 0, len(msg.Attachments))
@@ -2119,12 +2123,12 @@ func (s *Server) similarSearchFilter(r *http.Request) (vector.Filter, *apiHTTPEr
 		return filter, apiHTTPErrorFromParam(err)
 	}
 	filter.AccountScopes = scopes
-	if account := r.URL.Query().Get("account"); account != "" {
+	if account := r.URL.Query().Get("account"); account != "" || r.URL.Query().Has("source_id") {
 		cliStore, apiErr := s.cliStore()
 		if apiErr != nil {
 			return filter, apiErr
 		}
-		scope, err := resolveCLIStatsScope(r.Context(), cliStore, account, "")
+		scope, err := resolveCLIReadScope(r, cliStore, account, "")
 		if err != nil {
 			return filter, s.cliScopeError(err)
 		}

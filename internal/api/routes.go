@@ -1170,6 +1170,7 @@ func rawRouteParameters(operationID string) []*huma.Param {
 		return []*huma.Param{
 			queryRequiredIntegerParam("message_id", "Seed message ID"),
 			queryIntegerParam(limitParam, "Maximum number of rows to return"),
+			queryIntegerParam("source_id", "Restrict to one archived source"),
 			queryStringParam("account", "Account email or configured source identifier", false),
 			queryStringParam("account_scopes", "JSON list of account scopes that intersect, for structured clients", false),
 			queryStringParam("message_type", "Message type filter", false),

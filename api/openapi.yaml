@@ -9564,6 +9564,8 @@ components:
           type: integer
         snippet:
           type: string
+        source_conversation_id:
+          type: string
         source_id:
           format: int64
           type: integer
@@ -20031,7 +20033,7 @@ components:
       type: apiKey
 info:
   title: msgvault API
-  version: 5.147.0
+  version: 5.148.0
 openapi: 3.1.0
 paths:
   /api/ping:
@@ -37098,6 +37100,12 @@ paths:
         - description: Maximum number of rows to return
           in: query
           name: limit
+          schema:
+            format: int64
+            type: integer
+        - description: Restrict to one archived source
+          in: query
+          name: source_id
           schema:
             format: int64
             type: integer

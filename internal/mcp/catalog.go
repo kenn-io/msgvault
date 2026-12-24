@@ -593,6 +593,10 @@ func searchMessagesOutputSchema() *jsonschema.Schema {
 	}
 }
 
+func sourceIDProperty() *jsonschema.Schema {
+	return safeIDSchema("Limit results to one source, by its ID from get_stats. Cannot be combined with account or collection.")
+}
+
 func accountProperty() *jsonschema.Schema {
 	return stringSchema("Filter by account: a source email or display name in any letter case (the whole source), a virtual account key from get_stats (identity:... or unattributed:...), or another confirmed address (mail attributed to it on every source)")
 }
@@ -614,12 +618,12 @@ func offsetProperty() *jsonschema.Schema {
 }
 
 const (
-	searchOperatorDoc = "Supported operators: from:, to:, cc:, bcc:, subject:, label: (or l:), filename: (attachment name substring), has:attachment, " +
+	searchOperatorDoc = "Supported operators: from:, to:, cc:, bcc:, subject:, label: (or l:), list:, message_type:, conversation_id:, filename: (attachment name substring), has:attachment, " +
 		"before:/after: (YYYY-MM-DD), older_than:/newer_than: (e.g. 7d, 2w, 1m, 1y), larger:/smaller: (e.g. 5M), " +
 		"account:, received: (exact addresses; received: excludes sent mail and calendar events). " +
 		"from: matches full email addresses exactly, domains by suffix, and other values within sender names, addresses, or phone numbers. Bare domains on to: match any address at that domain. Different operators are ANDed; " +
 		"repeated from: values are ANDed; repeated account: or received: values are ORed. " +
-		"Not supported: negation (-) or parentheses grouping."
+		"Put - before a term or filter to exclude its matches: plan -annual finds messages with plan but without annual. Parentheses do not group terms."
 	searchMetadataOperatorDoc = searchOperatorDoc + " " +
 		"Full-text message search accepts a standalone unquoted | between complete alternatives for OR; other modes read pipes as text."
 	searchMetadataFreeTextDoc = "Free text matches subject, snippet, and sender/recipient metadata only (not bodies). " +
@@ -646,12 +650,13 @@ func searchMetadataDefinition(_ *handlers) toolDefinition {
 		searchIntro+searchMetadataPaginationDoc+
 			"For body keywords use search_message_bodies; for vector/hybrid search use semantic_search_messages. "+searchMirroredFilesDoc,
 		closedObject(map[string]*jsonschema.Schema{
-			toolArgQuery:   stringSchema(queryDesc),
-			"group_by":     conversationProperty(),
-			toolArgAccount: accountProperty(),
-			"collection":   collectionProperty(),
-			toolArgLimit:   searchLimitProperty(),
-			toolArgOffset:  offsetProperty(),
+			toolArgQuery:    stringSchema(queryDesc),
+			"group_by":      conversationProperty(),
+			toolArgSourceID: sourceIDProperty(),
+			toolArgAccount:  accountProperty(),
+			"collection":    collectionProperty(),
+			toolArgLimit:    searchLimitProperty(),
+			toolArgOffset:   offsetProperty(),
 		}, toolArgQuery),
 		outputSchemaFor[metadataPage[metadataItem]](),
 		(*handlers).searchMetadata,
@@ -665,10 +670,11 @@ func searchMessagesDefinition(_ *handlers, vectorAvailable bool) toolDefinition 
 		toolArgQuery: stringSchema(
 			"Search query; omit mode for metadata search or set mode=vector|hybrid for semantic search",
 		),
-		toolArgAccount: accountProperty(),
-		"collection":   collectionProperty(),
-		toolArgLimit:   searchLimitProperty(),
-		toolArgOffset:  offsetProperty(),
+		toolArgSourceID: sourceIDProperty(),
+		toolArgAccount:  accountProperty(),
+		"collection":    collectionProperty(),
+		toolArgLimit:    searchLimitProperty(),
+		toolArgOffset:   offsetProperty(),
 	}
 	if vectorAvailable {
 		properties[toolArgMode] = stringSchema("Search mode: vector or hybrid. Omit for metadata search.", searchModeVector, searchModeHybrid)
@@ -695,13 +701,13 @@ func searchMessageBodiesDefinition(_ *handlers) toolDefinition {
 		"Filter-only queries such as from:alice are rejected — use search_metadata for filter-only queries. " +
 		"Unrecognized word:value tokens (e.g. RXD2:V2) are treated as literal body text, not filters. " +
 		"Query syntax: space-separated words are ANDed (each must appear somewhere in the body); " +
-		"a double-quoted phrase is one exact phrase (e.g. \"RXD2 V2\"); pipe OR and NOT are not supported in body-only search. " +
+		"a double-quoted phrase is one exact phrase (e.g. \"RXD2 V2\"); OR and | are not supported, so run one search for each alternative. " +
 		searchOperatorDoc + " "
 	queryDesc := "Body search query with at least one free-text term (bare word or quoted phrase). " +
 		"Gmail operators (from:, subject:, etc.) are metadata filters, not body search — " +
 		"subject:test alone is rejected; combine with body terms (from:alice budget) or use search_metadata for filter-only queries. " +
 		"Unrecognized word:value tokens (RXD2:V2) are literal text. " +
-		"Space-separated words are ANDed; double quotes match an exact phrase; pipe OR/NOT unsupported in body-only search."
+		"Space-separated words are ANDed; double quotes match an exact phrase; OR and | are not supported."
 	return readDefinition(
 		ToolSearchMessageBodies,
 		searchIntro+
@@ -710,12 +716,13 @@ func searchMessageBodiesDefinition(_ *handlers) toolDefinition {
 			"Body search does not return a total; use has_more to detect more pages. "+
 			"Delegated body search requires one selected account; pass account when the grant covers several accounts.",
 		closedObject(map[string]*jsonschema.Schema{
-			toolArgQuery:   stringSchema(queryDesc),
-			"group_by":     conversationProperty(),
-			toolArgAccount: accountProperty(),
-			"collection":   collectionProperty(),
-			toolArgLimit:   searchLimitProperty(),
-			toolArgOffset:  offsetProperty(),
+			toolArgQuery:    stringSchema(queryDesc),
+			"group_by":      conversationProperty(),
+			toolArgSourceID: sourceIDProperty(),
+			toolArgAccount:  accountProperty(),
+			"collection":    collectionProperty(),
+			toolArgLimit:    searchLimitProperty(),
+			toolArgOffset:   offsetProperty(),
 		}, toolArgQuery),
 		outputSchemaFor[bodySearchPage[keywordItem]](),
 		(*handlers).searchMessageBodies,
@@ -755,6 +762,7 @@ func semanticSearchMessagesDefinition(_ *handlers, vectorAvailable bool) toolDef
 			"total is not available; use has_more to page. "+searchMirroredFilesDoc,
 		closedObject(map[string]*jsonschema.Schema{
 			toolArgQuery:    stringSchema(queryDesc),
+			toolArgSourceID: sourceIDProperty(),
 			toolArgAccount:  accountProperty(),
 			"collection":    collectionProperty(),
 			toolArgLimit:    searchLimitProperty(),
@@ -936,6 +944,7 @@ func listMessagesDefinition(_ *handlers) toolDefinition {
 			"Paginate with offset/limit (default limit 20, max 50). Response: data, total, returned, offset, has_more. "+
 			"total=-1 because the full count is not computed; use has_more for paging.",
 		closedObject(map[string]*jsonschema.Schema{
+			toolArgSourceID:   sourceIDProperty(),
 			toolArgAccount:    accountProperty(),
 			"collection":      collectionProperty(),
 			toolArgFrom:       stringSchema("Filter by sender email address"),
@@ -969,12 +978,13 @@ func aggregateDefinition(_ *handlers) toolDefinition {
 		"Get grouped statistics (top senders, recipients, domains, labels, mailing lists, or message volume by calendar year). "+
 			"Returns an object with a data array containing objects with fields Key, Count, TotalSize, AttachmentSize, AttachmentCount, and TotalUnique.",
 		closedObject(map[string]*jsonschema.Schema{
-			toolArgGroupBy: stringSchema("Dimension to group by. When 'time', buckets are by calendar year only (Key is a year string like \"2024\").", toolArgSender, "recipient", "domain", "label", toolArgList, "time"),
-			toolArgAccount: accountProperty(),
-			"collection":   collectionProperty(),
-			toolArgLimit:   nonNegativeIntegerSchema("Maximum results to return (default 50)", 50),
-			toolArgAfter:   afterProperty(),
-			toolArgBefore:  beforeProperty(),
+			toolArgGroupBy:  stringSchema("Dimension to group by. When 'time', buckets are by calendar year only (Key is a year string like \"2024\").", toolArgSender, "recipient", "domain", "label", toolArgList, "time"),
+			toolArgSourceID: sourceIDProperty(),
+			toolArgAccount:  accountProperty(),
+			"collection":    collectionProperty(),
+			toolArgLimit:    nonNegativeIntegerSchema("Maximum results to return (default 50)", 50),
+			toolArgAfter:    afterProperty(),
+			toolArgBefore:   beforeProperty(),
 		}, toolArgGroupBy),
 		outputSchemaFor[aggregateResponse](),
 		(*handlers).aggregate,
@@ -1028,6 +1038,7 @@ func findSimilarMessagesDefinition(_ *handlers) toolDefinition {
 		closedObject(map[string]*jsonschema.Schema{
 			toolArgMessageID: safeIDSchema("Seed message ID; its embedding is used as the query vector"),
 			toolArgLimit:     nonNegativeIntegerSchema("Maximum results to return (default 20)", 20),
+			toolArgSourceID:  sourceIDProperty(),
 			toolArgAccount:   accountProperty(),
 			"message_type":   stringSchema("Restrict results to one message type, such as email, sms, mms, fbmessenger, or calendar_event"),
 			toolArgAfter:     afterProperty(),
