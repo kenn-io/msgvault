@@ -84,6 +84,8 @@ describe('Past runs', () => {
       onNavigate: vi.fn(), onclose: vi.fn(), onConfigure: vi.fn() });
     const button = await screen.findByRole('button', { name: 'Build visual index' });
     await vi.waitFor(() => expect(screen.queryByText('Sends attachments to your search provider.') !== null).toBe(warned));
+    if (warned) expect(screen.getByRole('button', { name: 'Build visual index', description: 'Sends attachments to your search provider.' })).toBe(button);
+    else expect(button.getAttribute('aria-describedby')).toBeNull();
     await fireEvent.click(button);
     await vi.waitFor(() => expect(body).toEqual({ consent: warned }));
   });

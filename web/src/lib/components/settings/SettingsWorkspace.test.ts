@@ -1099,6 +1099,8 @@ it.each([
   render(SettingsWorkspace, { client, operationsController, onStatusChange });
   const button = await screen.findByRole('button', { name: 'Build visual index, Visual search' });
   expect(screen.queryByText('Sends attachments to your search provider.') === null).toBe(local);
+  if (local) expect(button.getAttribute('aria-describedby')).toBeNull();
+  else expect(screen.getByRole('button', { name: 'Build visual index, Visual search', description: 'Sends attachments to your search provider.' })).toBe(button);
   await fireEvent.click(button);
   await waitFor(() => expect(body).toEqual({ consent: !local }));
 });

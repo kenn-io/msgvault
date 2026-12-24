@@ -31,6 +31,7 @@
     onAction?: (action: OperationAction, confirmed: boolean) => void;
   } = $props();
 
+  const consentID = $props.id();
   const stateChip = $derived(operationStateChip(detail.state));
   // An unread status may mean a hosted provider, so only a built-in status drops the warning.
   const warned = $derived(detail.supported_actions.includes('visual_build') && !visualStatus?.local);
@@ -84,10 +85,11 @@
           tone="info"
           label={actionPending === action ? `${OPERATION_ACTION_LABELS[action]}…` : OPERATION_ACTION_LABELS[action]}
           disabled={actionPending !== null}
+          ariaDescribedby={action === 'visual_build' && warned ? consentID : undefined}
           onclick={() => onAction(action, action === 'visual_build' && warned)}
         />
       {/each}
-      {#if warned}<p class="muted consent">{BUILD_VISUAL_CONSENT}</p>{/if}
+      {#if warned}<p id={consentID} class="muted consent">{BUILD_VISUAL_CONSENT}</p>{/if}
     </div>
   {/if}
 </section>
