@@ -524,8 +524,10 @@ import (
 // 5.132.0 reports matched and skipped counts when staging deletions by message ID.
 // 5.133.0 marks people list rows whose saved profile covers another row.
 // 5.134.0 preserves fractional seconds in message summaries and details.
-// 5.135.0 reports Docbank attachment mirror errors without a document profile.
-const APISchemaVersion = "5.135.0"
+// 5.135.0 tells users how to grant missing provider consent for person briefs.
+// 5.136.0 accepts visual builds without upload consent only for the built-in model.
+// 5.137.0 reports Docbank attachment mirror errors without a document profile.
+const APISchemaVersion = "5.137.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.
