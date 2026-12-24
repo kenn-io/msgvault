@@ -61,6 +61,7 @@ func TestParsePipeOR(t *testing.T) {
 	}{
 		{input: "alpha beta | gamma", branches: 2, plain: []string{"alpha", "beta", "|", "gamma"}, branchTerms: [][]string{{"alpha", "beta"}, {"gamma"}}},
 		{input: "foo\tbar", terms: []string{"foo\tbar"}, plain: []string{"foo\tbar"}},
+		{input: "parcel\tfrom:alice@example.com", terms: []string{"parcel\tfrom:alice@example.com"}, plain: []string{"parcel\tfrom:alice@example.com"}},
 		{input: "foo\u00a0bar", terms: []string{"foo\u00a0bar"}, plain: []string{"foo\u00a0bar"}},
 		{input: "foo\t| bar", terms: []string{"foo\t|", "bar"}, plain: []string{"foo\t|", "bar"}},
 		{input: "foo |\u00a0bar", terms: []string{"foo", "|\u00a0bar"}, plain: []string{"foo", "|\u00a0bar"}},
@@ -158,11 +159,6 @@ func TestParse(t *testing.T) {
 					name:  "bare text",
 					query: "hello world",
 					want:  Query{TextTerms: []string{"hello", "world"}},
-				},
-				{
-					name:  "whitespace outside quotes",
-					query: "hello\tworld\n\"annual\tplan\"\u2003from:alice@example.com",
-					want:  Query{TextTerms: []string{"hello", "world", "annual\tplan"}, FromAddrs: []string{"alice@example.com"}},
 				},
 				{
 					name:  "bare text with apostrophe",

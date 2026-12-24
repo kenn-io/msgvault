@@ -345,11 +345,12 @@ func vectorHitsToFused(hits []vector.Hit) []vector.FusedHit {
 	return out
 }
 
-// Keep quoted phrases intact and skip terms the full-text index can't match.
+// A plain space within a parsed term marks a phrase. Split other whitespace
+// for hybrid matching only, and skip terms the full-text index can't match.
 // Drop stop words unless nothing else is left; they never boost subjects.
 func ftsTerms(terms []string) (matches, subjectTerms []string) {
 	var kept, content []string
-	for _, term := range terms {
+	add := func(term string) {
 		if sqldialect.HasFTSToken(term) {
 			term = strings.ToLower(term)
 			kept = append(kept, term)
@@ -360,6 +361,15 @@ func ftsTerms(terms []string) (matches, subjectTerms []string) {
 					subjectTerms = append(subjectTerms, term)
 				}
 			}
+		}
+	}
+	for _, term := range terms {
+		if strings.Contains(term, " ") {
+			add(term)
+			continue
+		}
+		for field := range strings.FieldsSeq(term) {
+			add(field)
 		}
 	}
 	if len(content) > 0 {
