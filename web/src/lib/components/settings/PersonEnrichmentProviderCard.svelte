@@ -1,6 +1,6 @@
 <script lang="ts">
   import { putSettingsPersonEnrichmentProvider as generatedPutSettingsPersonEnrichmentProvider } from '../../api/generated/api/api';
-  import { Disclosure, Button, Chip, NumberInput, Toggle } from '@kenn-io/kit-ui';
+  import { Disclosure, Button, Checkbox, Chip, NumberInput, Toggle } from '@kenn-io/kit-ui';
   import { untrack } from 'svelte';
   import type { APIClient } from '../../api/client';
   import type {
@@ -10,8 +10,11 @@
   } from '../../api/generated/models';
   import { providerUpdate } from '../../settings/catalog';
   import { trackUnsavedForm } from '../../settings/unsaved-forms.svelte';
+  import InlineNotice from '../common/InlineNotice.svelte';
   import ProviderCredentialControl from './ProviderCredentialControl.svelte';
   let {
+    fields,
+    fieldsReady,
     client,
     provider,
     configETag,
@@ -23,6 +26,8 @@
     onCredentialSaved,
     onCredentialConflict,
   }: {
+    fields: { key: string; label: string; sensitive: boolean }[];
+    fieldsReady: boolean;
     client: APIClient;
     provider: ProviderSetting;
     configETag: string;
@@ -49,6 +54,14 @@
   const endpointDirty = $derived(
     draft.endpoint !== provider.endpoint || draft.poll_endpoint !== provider.poll_endpoint,
   );
+  const selectedKeys = $derived(new Set(draft.target_keys ?? []));
+  // A selected key the catalog no longer has stays listed, so it can be cleared.
+  const shownFields = $derived([
+    ...fields.filter((field) => !field.sensitive || draft.allow_sensitive_targets || selectedKeys.has(field.key)),
+    ...[...selectedKeys]
+      .filter((key) => !fields.some((field) => field.key === key))
+      .map((key) => ({ key, label: 'Deleted field' })),
+  ]);
   $effect(() => {
     const next = provider;
     if (next === observedProvider) return;
@@ -102,7 +115,11 @@
   function setNumber(field: keyof ProviderSetting, value: number | null) {
     edit({ ...draft, [field]: Number(value) });
   }
-  function setList(field: 'allowed_identifiers' | 'target_keys', value: string) {
+  function setField(key: string, checked: boolean) {
+    const others = (draft.target_keys ?? []).filter((selected) => selected !== key);
+    edit({ ...draft, target_keys: checked ? [...others, key] : others });
+  }
+  function setList(field: 'allowed_identifiers', value: string) {
     edit({
       ...draft,
       [field]: value
@@ -137,6 +154,9 @@
       onchange={(enabled) => edit({ ...draft, enabled })}
     />
   </header>
+  {#if provider.notice}
+    <div class="provider-notice"><InlineNotice tone="warning" message={provider.notice} /></div>
+  {/if}
   <div class="field" aria-label={`${provider.name} credential`}>
     <span>API key</span>
     <ProviderCredentialControl
@@ -150,6 +170,20 @@
       onConflict={onCredentialConflict}
     />
   </div>
+  {#if fieldsReady}
+    <div class="field target-fields" role="group" aria-labelledby={`provider-${provider.name}-fields`}>
+      <span id={`provider-${provider.name}-fields`}>Fields it may fill in</span>
+      <div class="provider-grid">
+        {#each shownFields as field (field.key)}
+          <Checkbox
+            label={field.label}
+            checked={selectedKeys.has(field.key)}
+            onchange={(checked) => setField(field.key, checked)}
+          />
+        {/each}
+      </div>
+    </div>
+  {/if}
   <Disclosure variant="plain" class="advanced">{#snippet summary()}Advanced{/snippet}
     <div class="provider-grid">
       <label class="wide">
@@ -197,13 +231,6 @@
         <input
           value={(draft.allowed_identifiers ?? []).join(', ')}
           oninput={(event) => setList('allowed_identifiers', event.currentTarget.value)}
-        />
-      </label>
-      <label class="wide">
-        Fields it may fill in
-        <input
-          value={(draft.target_keys ?? []).join(', ')}
-          oninput={(event) => setList('target_keys', event.currentTarget.value)}
         />
       </label>
       <label>
@@ -331,8 +358,14 @@
   .field {
     display: grid;
     gap: var(--space-2);
+    min-width: 0;
     color: var(--text-secondary);
     font-size: var(--font-size-xs);
+  }
+  /* The notice may carry a command and a long fingerprint. */
+  .provider-notice {
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
   footer {
     display: flex;
@@ -352,6 +385,22 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: var(--field-gap) var(--section-gap);
     margin-top: var(--field-gap);
+  }
+  /* A field away from its neighbours, its rows a control group apart. */
+  .target-fields {
+    padding-block: var(--space-4);
+  }
+  .target-fields .provider-grid {
+    row-gap: var(--space-group);
+    margin-top: 0;
+  }
+  .target-fields :global(.kit-checkbox) {
+    justify-self: start;
+    min-width: 0;
+    max-width: 100%;
+  }
+  .target-fields :global(.kit-checkbox__label) {
+    overflow-wrap: anywhere;
   }
   label {
     display: grid;

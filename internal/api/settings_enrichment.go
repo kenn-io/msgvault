@@ -22,6 +22,7 @@ const settingsPersonEnrichmentProviderRoute = "/settings/person-enrichment/provi
 // PersonEnrichmentProviderSetting is the browser/TUI-safe provider policy.
 // APIKeyEnv and hard monetary caps deliberately remain host-only.
 type PersonEnrichmentProviderSetting struct {
+	Notice                string              `json:"notice,omitempty"`
 	Name                  string              `json:"name"`
 	Kind                  string              `json:"kind" enum:"exa,sixtyfour"`
 	Enabled               bool                `json:"enabled"`
@@ -126,12 +127,27 @@ func (s *Server) handlePutPersonEnrichmentProviderSetting(w http.ResponseWriter,
 	}
 	updated, err := applyPersonEnrichmentProviderUpdate(base, request)
 	if err != nil {
-		writeError(w, http.StatusUnprocessableEntity, "validation_failed", "Person-enrichment provider settings are invalid")
+		writeError(w, http.StatusUnprocessableEntity, "validation_failed", err.Error())
 		return
 	}
 	if ifMatch != snapshot.ETag {
 		writeError(w, http.StatusPreconditionFailed, "settings_conflict", "The config file changed; reload settings and retry")
 		return
+	}
+	if updated.Enabled {
+		facts, ok := s.personFactStore(w)
+		if !ok {
+			return
+		}
+		catalog, err := facts.BuildPersonFactCatalogContext(r.Context(), true)
+		if err != nil {
+			writeError(w, 500, "catalog_failed", "Couldn't load the fields; retry")
+			return
+		}
+		if _, err := updated.Profile(catalog); err != nil {
+			writeError(w, http.StatusUnprocessableEntity, "validation_failed", err.Error())
+			return
+		}
 	}
 	written, err := config.EditPersonEnrichmentProvider(s.cfg.ConfigFilePath(), ifMatch, name, updated)
 	if err != nil {
@@ -212,19 +228,19 @@ func applyPersonEnrichmentProviderUpdate(
 	provider.TrainingPosture = request.TrainingPosture
 	var err error
 	if provider.RefreshInterval, err = time.ParseDuration(request.RefreshInterval); err != nil {
-		return personenrichment.ProviderConfig{}, fmt.Errorf("parse refresh interval: %w", err)
+		return personenrichment.ProviderConfig{}, fmt.Errorf("refresh_interval must be a duration such as 720h: %w", err)
 	}
 	if provider.RequestTimeout, err = time.ParseDuration(request.RequestTimeout); err != nil {
-		return personenrichment.ProviderConfig{}, fmt.Errorf("parse request timeout: %w", err)
+		return personenrichment.ProviderConfig{}, fmt.Errorf("request_timeout must be a duration such as 1m: %w", err)
 	}
 	if request.PollInterval != "" {
 		if provider.PollInterval, err = time.ParseDuration(request.PollInterval); err != nil {
-			return personenrichment.ProviderConfig{}, fmt.Errorf("parse poll interval: %w", err)
+			return personenrichment.ProviderConfig{}, fmt.Errorf("poll_interval must be a duration such as 30s: %w", err)
 		}
 	}
 	if request.MaxJobAge != "" {
 		if provider.MaxJobAge, err = time.ParseDuration(request.MaxJobAge); err != nil {
-			return personenrichment.ProviderConfig{}, fmt.Errorf("parse maximum job age: %w", err)
+			return personenrichment.ProviderConfig{}, fmt.Errorf("max_job_age must be a duration such as 15m: %w", err)
 		}
 	}
 	provider.MaxRetries = request.MaxRetries
@@ -262,11 +278,10 @@ func personEnrichmentProviderSettings(
 		credentialID := providercredentials.PersonEnrichmentID(provider.Name)
 		var credentialState *SecretSettingState
 		credentialEndpoint, err := provider.CredentialEndpoint()
-		if err != nil {
-			if provider.Enabled {
-				return nil, err
-			}
-		} else {
+		var notice string
+		if idErr := providercredentials.ValidateID(credentialID); idErr != nil {
+			notice = `This provider name isn't allowed. Rename it in config.toml using only letters, digits, ".", "_", ":", and "-". The name "suppression" is reserved.`
+		} else if err == nil {
 			value, state, resolveErr := credentials.Resolve(credentialID, credentialEndpoint, provider.APIKeyEnv, osLookupEnv)
 			if errors.Is(resolveErr, providercredentials.ErrOriginMismatch) {
 				state = providercredentials.State{Configured: false, Source: providercredentials.SourceNone}
@@ -277,7 +292,7 @@ func personEnrichmentProviderSettings(
 			credentialState = &secret
 		}
 		result = append(result, PersonEnrichmentProviderSetting{
-			Name: provider.Name, Kind: provider.Kind, Enabled: provider.Enabled,
+			Name: provider.Name, Kind: provider.Kind, Enabled: provider.Enabled, Notice: notice,
 			Endpoint:     safePublicProviderEndpoint(provider.Endpoint),
 			PollEndpoint: safePublicProviderEndpoint(provider.PollEndpoint), Mode: provider.Mode,
 			Tier: provider.Tier, NumResults: provider.NumResults, AllowedIdentifiers: identifiers,

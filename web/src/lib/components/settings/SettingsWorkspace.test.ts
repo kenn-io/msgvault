@@ -96,7 +96,7 @@ function fixture(doc: ReturnType<typeof settingsDoc> = settingsDoc(), extra?: (r
     seen.push({ method: request.method, path, query: new URL(request.url).search, ifMatch: request.headers.get('If-Match'), body });
     const custom = await extra?.(request);
     if (custom) return custom;
-    if (path === '/api/v1/person-fact-targets') return Response.json({ targets: [] });
+    if (path === '/api/v1/person-fact-targets') return Response.json({ targets: [{ key: '2068efb0-9808-498b-ac3a-8e0a87d4513a', universal_id: '2068efb0-9808-498b-ac3a-8e0a87d4513a', kind: 'attribute', slug: 'location', sensitive: false, description: 'Location' }] });
     if (path === '/api/v1/settings' && request.method === 'GET') {
       return Response.json(doc, { headers: { ETag: `"s${etag}"`, 'Credential-ETag': '"credential-a"' } });
     }
@@ -1275,7 +1275,7 @@ it.each([
     await screen.findByRole('article', { name: 'exa-primary' });
     const writes = seen.filter(request => request.method === 'PUT');
     expect(writes.map(request => request.ifMatch)).toEqual(['"s1"', '"s2"']);
-    expect(writes[1].body).toMatchObject({ kind: 'exa', enabled: false, endpoint: 'https://api.exa.ai/search', mode: 'people', num_results: 1, allowed_identifiers: ['public_profile_url'], target_keys: ['attribute:location'], allow_sensitive_targets: false, retention_posture: '', training_posture: '', refresh_interval: '720h', request_timeout: '1m', max_retries: 5, max_requests_per_run: 10, max_requests_per_day: 100 });
+    expect(writes[1].body).toMatchObject({ kind: 'exa', enabled: false, endpoint: 'https://api.exa.ai/search', mode: 'people', num_results: 1, allowed_identifiers: ['public_profile_url'], target_keys: ['2068efb0-9808-498b-ac3a-8e0a87d4513a'], allow_sensitive_targets: false, retention_posture: '', training_posture: '', refresh_interval: '720h', request_timeout: '1m', max_retries: 5, max_requests_per_run: 10, max_requests_per_day: 100 });
     expect(writes[1].body).not.toHaveProperty('api_key_env');
     expect(writes[1].body).not.toHaveProperty('max_cost_usd_micros_per_day');
   }
@@ -1978,4 +1978,33 @@ it('drops a Telegram chat selection when a reload changes the chat lists', async
   await excludeBookClubAndSave();
   await waitFor(() => expect(screen.queryByRole('button', { name: 'Save changes' })).toBeNull());
   expect(screen.getByRole('radio', { name: 'Only selected chats' })).toHaveProperty('checked', true);
+});
+
+it('saves provider fields by key and clears deleted fields', async () => {
+  const doc = settingsDoc({ person_enrichment_providers: [{ ...primaryProvider, notice: 'Check fields', target_keys: ['deleted'] }] });
+  const { client, operationsController, onStatusChange, seen } = fixture(doc);
+  render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'people_catalog' });
+  await screen.findByText('Check fields');
+  await fireEvent.click(await screen.findByRole('checkbox', { name: 'Deleted field' }));
+  await fireEvent.click(screen.getByRole('checkbox', { name: 'Location' }));
+  await fireEvent.click(screen.getByRole('button', { name: 'Save primary provider' }));
+  await waitFor(() => expect(seen.find(r => r.method === 'PUT')?.body).toMatchObject({ target_keys: ['2068efb0-9808-498b-ac3a-8e0a87d4513a'] }));
+});
+
+it('refreshes the provider notice after saving an API key', async () => {
+  const provider = { ...primaryProvider, enabled: true, notice: 'Lookups are waiting for an API key.' };
+  const doc = settingsDoc({ person_enrichment_providers: [provider] });
+  const { client, operationsController, onStatusChange } = fixture(doc, request => {
+    if (request.method === 'PUT' && request.url.includes('/provider-credentials/')) {
+      provider.credential = { configured: true, source: 'stored' };
+      provider.notice = 'Needs consent.';
+    }
+    return undefined;
+  });
+  render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'people_catalog' });
+  await screen.findByText('Lookups are waiting for an API key.');
+  await fireEvent.click(screen.getByRole('button', { name: 'Add API key for primary' }));
+  await fireEvent.input(screen.getByLabelText('New API key for primary'), { target: { value: 'synthetic-key' } });
+  await fireEvent.click(screen.getByRole('button', { name: 'Save API key for primary' }));
+  await screen.findByText('Needs consent.');
 });

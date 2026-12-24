@@ -28,6 +28,7 @@ import (
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/taskclient"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 	"go.kenn.io/msgvault/internal/vector"
 )
 
@@ -636,16 +637,19 @@ max_requests_per_run = 5
 max_requests_per_day = 50
 `)
 
+	catalog, err := storetest.New(t).Store.BuildPersonFactCatalogContext(t.Context(), false)
+	requirements.NoError(err)
+	requirements.NotEmpty(catalog.Targets)
+	srv.store = &personFactCapturingStore{stubIdentityCacheStore: &stubIdentityCacheStore{}, catalog: catalog}
 	get := performSettingsRequest(t, srv, http.MethodGet, settingsPath, nil, "", "")
 	requirements.Equal(http.StatusOK, get.Code, get.Body.String())
-	resp := performSettingsRequest(t, srv, http.MethodPut,
-		"/api/v1/settings/person-enrichment/providers/exa-primary", []byte(`{
+	body := []byte(`{
 "kind":"exa",
 "enabled":true,
 "endpoint":"https://api.exa.ai/search",
 "mode":"people",
 "allowed_identifiers":["name","email"],
-"target_keys":["attribute:bio"],
+"target_keys":["attribute:location"],
 "allow_sensitive_targets":false,
 "retention_posture":"zero_retention",
 "training_posture":"no_training",
@@ -654,7 +658,21 @@ max_requests_per_day = 50
 "max_retries":5,
 "max_requests_per_run":20,
 "max_requests_per_day":100
-}`), get.Header().Get("ETag"), "")
+}`)
+	put := func(body []byte) *httptest.ResponseRecorder {
+		return performSettingsRequest(t, srv, http.MethodPut, "/api/v1/settings/person-enrichment/providers/exa-primary", body, get.Header().Get("ETag"), "")
+	}
+	before, err := os.ReadFile(path)
+	requirements.NoError(err)
+	empty := put(bytes.ReplaceAll(body, []byte(`"attribute:location"`), nil))
+	requirements.Equal(http.StatusUnprocessableEntity, empty.Code)
+	assertions.Contains(empty.Body.String(), "target_keys")
+	invalid := put(body)
+	requirements.Equal(http.StatusUnprocessableEntity, invalid.Code, invalid.Body.String())
+	after, err := os.ReadFile(path)
+	requirements.NoError(err)
+	assertions.Equal(before, after)
+	resp := put(bytes.ReplaceAll(body, []byte("attribute:location"), []byte(store.AttributeUniversalIDLocation)))
 	requirements.Equal(http.StatusOK, resp.Code, resp.Body.String())
 	loaded, err := config.Load(path, "")
 	requirements.NoError(err)
@@ -2532,5 +2550,19 @@ func TestPatchSettingsLocalKata(t *testing.T) {
 				assert.Contains(t, resp.Body.String(), taskclient.NoLocalKataMessage)
 			}
 		})
+	}
+}
+
+func TestSettingsInvalidProviderName(t *testing.T) {
+	for _, name := range []string{"bad name", "suppression"} {
+		srv, _ := newSettingsTestServer(t, fmt.Sprintf(`[[people.enrichment.providers]]
+name = "%s"
+kind = "exa"
+enabled = true
+endpoint = "https://api.exa.ai/search"
+`, name))
+		resp := performSettingsRequest(t, srv, http.MethodGet, settingsPath, nil, "", "")
+		require.Equal(t, http.StatusOK, resp.Code)
+		assert.Contains(t, resp.Body.String(), `"notice":`)
 	}
 }

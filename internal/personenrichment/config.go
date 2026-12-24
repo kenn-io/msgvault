@@ -85,7 +85,7 @@ func (c *Config) ApplyDefaults() {
 }
 
 func (c Config) Validate() error {
-	if _, err := cronexpr.Parser.Parse(c.Schedule); err != nil {
+	if err := cronexpr.Validate(c.Schedule); err != nil {
 		return fmt.Errorf("invalid [people.enrichment] schedule %q: %w", c.Schedule, err)
 	}
 	if c.BatchSize <= 0 {
@@ -317,7 +317,7 @@ func validateAllowedIdentifiers(values []IdentifierClass) error {
 
 func validateTargetKeys(values []string) error {
 	if len(values) == 0 || len(values) > maxDurableAttemptTargets {
-		return fmt.Errorf("target_keys count must be in [1,%d]", maxDurableAttemptTargets)
+		return fmt.Errorf("target_keys must list between 1 and %d fields", maxDurableAttemptTargets)
 	}
 	seen := make(map[string]struct{}, len(values))
 	for _, value := range values {

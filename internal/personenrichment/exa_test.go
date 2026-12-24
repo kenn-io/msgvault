@@ -665,7 +665,7 @@ func TestExaRejectsUnsupportedPeopleTargetsAndResultCounts(t *testing.T) {
 	require.NoError(t, err)
 	unsupported := exaAttributeTarget(t, "attribute:arbitrary", personfacts.ValueText, personfacts.CardinalitySingle)
 	_, err = provider.Start(t.Context(), personenrichment.Request{Identity: personenrichment.Identity{Name: "Test User"}, Targets: []personfacts.TargetDescriptor{unsupported}})
-	require.ErrorContains(t, err, "unsupported")
+	require.ErrorContains(t, err, "can't fill in")
 }
 
 func TestExaPeopleAcceptsProductionNullResearchField(t *testing.T) {
