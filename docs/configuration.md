@@ -884,6 +884,9 @@ msgvault policy set 1 example-room cold
 msgvault policy reset 1 example-room
 ```
 
+If you merge two accounts, or an Outlook file import joins two mail threads, the
+result is `cold` if one of the two was set to `cold`.
+
 `list` prints JSON with source IDs, provider room IDs, roster status, effective
 tiers and selected overrides. Use its source ID and provider ID with `set` or
 `reset`. A saved CLI override wins over config. Reset removes that saved value
