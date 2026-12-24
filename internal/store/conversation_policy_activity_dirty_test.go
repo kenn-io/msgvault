@@ -457,3 +457,34 @@ func TestEnsureExistingConversationHoldsSQLiteWriterBeforeReading(t *testing.T) 
 	requirements.NoError(err, "the fast path must not lose its write to a concurrent commit")
 	assertions.Error(concurrent, "the fast path holds the writer, so the other write cannot commit first")
 }
+
+func TestEnsureUnchangedAndroidConversationDoesNotWrite(t *testing.T) {
+	s := testutil.NewSQLiteTestStore(t)
+	src, err := s.GetOrCreateSource("synctech_sms", "backup")
+	require.NoError(t, err)
+	ensure := func(kind, title string) int64 {
+		t.Helper()
+		id, err := s.EnsureConversationWithTypeContext(t.Context(), src.ID, "room", kind, title)
+		require.NoError(t, err)
+		return id
+	}
+	id := ensure("direct_chat", "Alex")
+	s.DB().SetMaxOpenConns(1)
+	changes := func() int64 {
+		t.Helper()
+		var n int64
+		require.NoError(t, s.DB().QueryRowContext(t.Context(), "SELECT total_changes()").Scan(&n))
+		return n
+	}
+	before := changes()
+	assert.Equal(t, id, ensure("direct_chat", "Alex"))
+	assert.Equal(t, id, ensure("direct_chat", ""))
+	assert.Equal(t, before, changes())
+
+	assert.Equal(t, id, ensure("direct_chat", "Sam"))
+	assert.Equal(t, id, ensure("group_chat", ""))
+	var kind, title string
+	require.NoError(t, s.DB().QueryRowContext(t.Context(), "SELECT conversation_type, title FROM conversations WHERE id = ?", id).Scan(&kind, &title))
+	assert.Equal(t, "group_chat", kind)
+	assert.Equal(t, "Sam", title)
+}
