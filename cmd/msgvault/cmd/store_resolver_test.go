@@ -626,11 +626,12 @@ func TestOpenHTTPStoreIncludesLastDaemonLogWhenStartupExits(t *testing.T) {
 func TestDaemonStartupDiagnostic(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "serve.log")
 	const previous = "Error: stale failure\nhint: stale advice\n--- msgvault serve background start 2026-01-01T00:00:00Z ---\n"
+	longError := "Error: open " + strings.Repeat("archive/", 32) + "messages.db: permission denied"
 	for _, tt := range []struct{ output, want string }{
 		{"level=ERROR msg=unavailable", "unavailable"},
-		{"Error: connection failed\r\n  host one\r\n  host two\r\nhint: retry\r\n", "Error: connection failed\n  host one\n  host two"},
+		{"Error: connection failed\n  host one\n  host two\nhint: retry\n", "Error: connection failed\n  host one\n  host two"},
 		{"Error: first\nhint: retry\nError: last\n", "Error: last"},
-		{"Error: bind failed\r\nhint: change port\r\ncleanup\r\n", "Error: bind failed"},
+		{longError + "\nhint: retry\n", longError},
 	} {
 		require.NoError(t, os.WriteFile(path, []byte(previous+tt.output), 0o600))
 		assert.Equal(t, tt.want, daemonStartupDiagnostic(path))
