@@ -113,7 +113,7 @@ func TestToolDiscoveryCalendarGuide(t *testing.T) {
 			description, ok := listed[name]["description"].(string)
 			require.True(t, ok, name)
 			_, rest, _ := strings.Cut(description, ".")
-			assert.True(t, strings.HasPrefix(rest, calendarWriteGuide), name)
+			assert.True(t, strings.HasPrefix(rest, " "+untrustedCalendarContent+calendarWriteGuide+" A provider error does not mean the time is free."), name)
 		}
 	}
 }

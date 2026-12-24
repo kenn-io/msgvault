@@ -27,13 +27,10 @@ const untrustedCalendarContent = "Archived calendar event text and attendee-prov
 const calendarWriteGuide = " If the full tool list has no calendar write tool, this session can't set up, schedule, reschedule, or cancel appointments or meetings; see https://msgvault.io/docs/usage/chat/#calendar-control."
 
 var calendarSearchTerms = map[string][]string{
-	ToolListCalendarEvents: {"archived", "occurrences"},
-	"calendar_freebusy":    {"meeting availability", "free meeting slot", "double"},
-	"calendar_conflicts":   {"conflicts"},
-	"calendar_create":      {"appointment", "schedule a meeting", "set up a meeting"},
-	"calendar_update":      {"reschedule", "change"},
-	"calendar_delete":      {"cancel", "remove"},
-	"calendar_respond":     {"RSVP", "accept", "decline"},
+	"calendar_freebusy": {"meeting availability", "free meeting slot", "double"},
+	"calendar_create":   {"appointment", "schedule a meeting", "set up a meeting"},
+	"calendar_update":   {"reschedule"},
+	"calendar_delete":   {"cancel"},
 }
 
 var stableCalendarTools = sync.OnceValue(func() []toolDefinition {
@@ -194,7 +191,7 @@ var stableCalendarTools = sync.OnceValue(func() []toolDefinition {
 		description := " " + untrustedCalendarContent
 		var definition toolDefinition
 		if calcontrol.IsRead(action) {
-			description = tool.purpose + calendarWriteGuide + description + " A provider error does not mean the time is free."
+			description = tool.purpose + description + calendarWriteGuide + " A provider error does not mean the time is free."
 			definition = readDefinition("calendar_"+action, description, closedObject(properties, required...), outputSchemaFor[calcontrol.Result](), handler)
 			if action == "conflicts" {
 				definition.description += " Requires at least two different calendars. To check a proposed time, use calendar_freebusy."
