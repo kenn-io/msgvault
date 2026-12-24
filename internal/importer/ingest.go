@@ -154,6 +154,7 @@ func ingestRawMessageWithCompletion(ctx context.Context, st *store.Store,
 	if err != nil {
 		return err
 	}
+	data.Message.IsSent = sent
 	messageID, err := st.PersistMessageContext(ctx, data)
 	if err != nil {
 		return err
@@ -256,7 +257,6 @@ func prepareRawMessage(ctx context.Context, st *store.Store,
 
 	rfcID := mime.StorableMessageID(mime.NormalizeMessageID(parsed.MessageID))
 	rec := &store.Message{
-		IsSent:          sent,
 		ConversationID:  conversationID,
 		SourceID:        sourceID,
 		SourceMessageID: sourceMsgID,
