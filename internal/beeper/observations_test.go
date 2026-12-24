@@ -1375,7 +1375,6 @@ func TestBeeperGhostLinksImporterEvidence(t *testing.T) {
 		t.Run(tc.network, func(t *testing.T) {
 			ctx := t.Context()
 			st := testutil.NewTestStore(t)
-			recorder := newObservationRecorder(st)
 			var ids []int64
 			var room int64
 			for i, userID := range []string{tc.old, tc.current} {
@@ -1386,10 +1385,18 @@ func TestBeeperGhostLinksImporterEvidence(t *testing.T) {
 				id, err := newParticipantResolver(st, account).resolveUserForPolicy(ctx, u, room)
 				require.NoError(t, err)
 				ids = append(ids, id)
-				_, err = recorder.capture(ctx, id, u, captureContext{
-					ConversationID: room, SourceID: source, AccountID: account, Network: tc.network,
-				})
-				require.NoError(t, err)
+				// An import that doesn't know the network records the bridge's name.
+				// Old Signal IDs carry no bridge name to record.
+				networks := []string{"Opaque bridge", tc.network}
+				if tc.network == "Signal" {
+					networks = networks[1:]
+				}
+				for _, network := range networks {
+					_, err = newObservationRecorder(st).capture(ctx, id, u, captureContext{
+						ConversationID: room, SourceID: source, AccountID: account, Network: network,
+					})
+					require.NoError(t, err)
+				}
 			}
 			_, _, err := st.CreatePersonFromParticipantContext(ctx, ids[0])
 			require.NoError(t, err)

@@ -32,8 +32,7 @@ func (a *ghostAnchor) check() string {
 	// messenger or facebook service verifies that network.
 	case a.service == "" || a.service == "sh-meta":
 		return "service_unverified"
-	case a.service != a.network && beeperidentity.GhostNetwork(a.service) != a.network &&
-		(a.network != "messenger" || a.service != "facebook"):
+	case !a.carries(a.service):
 		return "service_mismatch"
 	case len(a.sources) == 0:
 		return "account_unproven"
@@ -43,12 +42,19 @@ func (a *ghostAnchor) check() string {
 	return ""
 }
 
+func (a *ghostAnchor) carries(service string) bool {
+	return service == a.network || beeperidentity.GhostNetwork(service) == a.network ||
+		a.network == "messenger" && service == "facebook"
+}
+
+// A sync that learns the network's name reclassifies the contact, but its
+// earlier observations keep the bridge's name for that same network.
 func (a *ghostAnchor) agrees(provider string) bool {
 	if provider == "" || provider == beeperidentity.Fallback(a.account, a.user) {
 		return true
 	}
 	service, kind, scope, id, ok := beeperidentity.DecodeProvider(provider)
-	if !ok || service != a.service {
+	if !ok || !a.carries(service) {
 		return false
 	}
 	if kind != "account" || scope != a.account {
