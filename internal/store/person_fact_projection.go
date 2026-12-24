@@ -2438,14 +2438,7 @@ func (p *personFactEmploymentProjector) retireExpired(
 		if !employment.IsCurrent {
 			continue
 		}
-		endDate := PartialDate{
-			Year: new(candidate.validUntil.Year()), Month: new(int(candidate.validUntil.Month())),
-			Day: new(candidate.validUntil.Day()),
-		}
-		if employment.StartDate != nil &&
-			CompareAtSharedPrecision(endDate, *employment.StartDate) < 0 {
-			endDate = *employment.StartDate
-		}
+		endDate := personFactRetirementEndDate(candidate.validUntil, employment.StartDate)
 		source, err := personFactEmploymentProvenance(candidate.claim.Claim.Origin)
 		if err != nil {
 			return nil, false, err
@@ -2542,13 +2535,7 @@ func (s *Store) projectEmploymentFactTx(
 			}
 			return retractEmploymentProjectionTx(ctx, tx, current)
 		}
-		endDate := PartialDate{
-			Year: new(plan.ActiveFrom.Year()), Month: new(int(plan.ActiveFrom.Month())),
-			Day: new(plan.ActiveFrom.Day()),
-		}
-		if current.StartDate != nil && CompareAtSharedPrecision(endDate, *current.StartDate) < 0 {
-			endDate = *current.StartDate
-		}
+		endDate := personFactRetirementEndDate(plan.ActiveFrom, current.StartDate)
 		ended, err := s.endEmploymentProjectionTx(
 			ctx, tx, current, endDate, source, sourceRef, confidence)
 		if err != nil {
@@ -2658,6 +2645,17 @@ func (s *Store) projectEmploymentFactTx(
 	}
 }
 
+// personFactRetirementEndDate is the end date a sweep writes when it ends a job.
+func personFactRetirementEndDate(activeFrom time.Time, start *PartialDate) PartialDate {
+	endDate := PartialDate{
+		Year: new(activeFrom.Year()), Month: new(int(activeFrom.Month())), Day: new(activeFrom.Day()),
+	}
+	if start != nil && CompareAtSharedPrecision(endDate, *start) < 0 {
+		return *start
+	}
+	return endDate
+}
+
 func (s *Store) loadMatchingPersonFactEmploymentProjectionTx(
 	ctx context.Context, tx *loggedTx, claim personfacts.Claim, input EmploymentInput,
 	consumed map[int64]struct{},
@@ -2734,17 +2732,21 @@ func personFactEmploymentDateRangesOverlap(employment *Employment, input Employm
 		CompareAtSharedPrecision(*input.EndDate, *employment.StartDate) >= 0
 }
 
-func normalizedPersonFactEmploymentValue(
-	target personfacts.TargetDescriptor, employment Employment, organization Organization,
-) (*personfacts.NormalizedValue, error) {
-	value := personfacts.EmploymentValue{
-		Organization: canonicalPersonFactOrganizationReference(organization),
+func personFactEmploymentValue(employment Employment, org personfacts.OrganizationReference) personfacts.EmploymentValue {
+	return personfacts.EmploymentValue{
+		Organization: org,
 		Title:        personFactStringValue(employment.Title), Role: personFactStringValue(employment.Role),
 		Department: personFactStringValue(employment.Department),
 		Location:   personFactStringValue(employment.Location),
 		StartDate:  personFactEmploymentPartialDate(employment.StartDate),
 		EndDate:    personFactEmploymentPartialDate(employment.EndDate),
 	}
+}
+
+func normalizedPersonFactEmploymentValue(
+	target personfacts.TargetDescriptor, employment Employment, organization Organization,
+) (*personfacts.NormalizedValue, error) {
+	value := personFactEmploymentValue(employment, canonicalPersonFactOrganizationReference(organization))
 	normalized, failure, err := personfacts.NormalizeClaimValue(target, mustMarshalPersonFactEmployment(value))
 	if err != nil {
 		return nil, err

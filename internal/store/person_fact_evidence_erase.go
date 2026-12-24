@@ -122,12 +122,25 @@ func (s *Store) archiveEvidenceCitations(
 func (s *Store) liveCitedMessages(
 	ctx context.Context, q SQLReader, messageIDs []int64,
 ) (map[int64][]citedMessage, error) {
+	return s.citedMessages(ctx, q, messageIDs, "")
+}
+
+// Sweep detail can quote only a live message in its current Full conversation.
+func (s *Store) visibleCitedMessages(ctx context.Context, q SQLReader, messageIDs []int64) (map[int64][]citedMessage, error) {
+	if len(messageIDs) == 0 {
+		return map[int64][]citedMessage{}, nil
+	}
+	return s.citedMessages(ctx, q, messageIDs,
+		" AND m.deleted_at IS NULL AND "+FullMessageWhere("m"))
+}
+
+func (s *Store) citedMessages(ctx context.Context, q SQLReader, messageIDs []int64, extraWhere string) (map[int64][]citedMessage, error) {
 	query := `
 		SELECT m.id, m.source_id, COALESCE(m.source_message_id, ''),
 		       COALESCE(sm.original_source_id, 0), COALESCE(sm.original_message_id, '')
 		FROM messages m
 		LEFT JOIN source_merge_messages sm ON sm.message_id = m.id
-		WHERE m.id IN (` + placeholders(len(messageIDs)) + `)`
+		WHERE m.id IN (` + placeholders(len(messageIDs)) + `)` + extraWhere
 	rows, err := q.QueryContext(ctx, s.dialect.Rebind(query), int64sToAny(messageIDs)...)
 	if err != nil {
 		return nil, fmt.Errorf("match messages cited by person fact evidence: %w", err)

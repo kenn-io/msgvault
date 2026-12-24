@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-10-30"
+last_edited: "2026-12-24"
 title: Profile Automation
 description: Maintain tracked people's profile facts from archive evidence and inspect why a value changed.
 ---
@@ -276,6 +276,76 @@ request that pass explicitly, run `person sweep run --backstop --limit 5`.
 Status and history are redacted operational records. Use them to inspect
 progress, failures, and usage without printing message packets. A failed
 provider call does not authorize a switch to another provider.
+
+### See what a sweep attempt decided
+
+On unreleased `main`, sweep history also lists the ID, start time, and
+completion time of each run and attempt. Pass an attempt's ID to `show`:
+
+```bash
+msgvault person sweep show <attempt-id>
+msgvault person sweep show <attempt-id> --json
+```
+
+Only the archive owner can run `show`, because it prints profile values and
+message excerpts. Treat the excerpts as untrusted text. Sweep, provider, and
+MCP history still leave both out.
+
+A sweep saves its decisions and evidence changes together as a **generation**.
+`show` reads the generation linked to the attempt and lists:
+
+- each decision, with its value, reason, and outcome
+- the evidence behind each applied claim
+- changes to whether evidence still supports a claim
+- any brief versions linked to that generation
+
+In JSON, `value` is the text the model submitted and `normalized_value` is the
+cleaned-up value, when there is one. Text output prints the submitted value
+separately when the two differ.
+
+`show` checks the archive when you run it, so evidence support and the state of
+each saved value can change after the sweep:
+
+| State | Meaning |
+|---|---|
+| `current` | The saved value is still in the profile, or the job is still marked as ended on the date the sweep set. |
+| `superseded` | The saved value has since been edited, replaced, or retired. |
+| `unavailable` | The saved row is gone or belongs to another person. |
+
+For a superseded value, `show` names the attempt that replaced
+it when the archive identifies one. For attributes, it also gives the new
+value. When a sweep replaces an attribute, `replaced` gives the old
+value. When a decision ends or removes a job, or removes an attribute value, text output says
+`this decision ended or removed this job` or `this decision removed this value`.
+It shows the row as `unchanged` instead of `current`, and
+leaves out a `replaced` line that would only repeat that value. JSON keeps
+`current` and `replaced`. If more than one row could be the match, `show`
+reports none of them.
+Only a job’s first edit can show the previous value, and only if a saved decision records it.
+For every later edit, `replaced` reads as unknown even if the job hasn’t changed since.
+`replaced` is left out when a
+sweep didn't replace anything, and reads as unknown when the earlier value can't
+be traced. A job can also read as unknown after it changes later, such as by a
+newer sweep or your own edit, or after you change which job is primary, even if
+the sweep created it and replaced nothing.
+
+For evidence from archived messages, `show` withholds the excerpt and reports
+the evidence as unsupported in any of these cases:
+
+- It can't match the evidence to a message in the archive.
+- The message was deleted locally. Deleting it only upstream keeps the excerpt.
+- The conversation's policy is no longer `full`.
+
+An attempt can list decisions without changing the profile. A repeated sweep
+can link to decisions that were already saved, and an `applied` decision can
+match the value already there. Check `projected_write_count` in JSON, or
+**Profile writes** in text, for the number of changes the attempt made.
+
+A failed attempt still shows what it saved. For example, a sweep can record
+that evidence lost support before the model call fails. `show` finds those
+early changes by person and start time. If several attempts for that person
+started together, `other_attempt_ids` lists the others that could have made
+the change. `show` can't tell you which attempt retired a brief.
 
 ## Understand and correct automatic facts
 
