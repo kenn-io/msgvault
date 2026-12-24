@@ -286,6 +286,9 @@ func runWhatsAppImport(cmd *cobra.Command, sourcePath string) error {
 	if summary.MediaMissing > 0 {
 		fmt.Printf(", %d missing", summary.MediaMissing)
 	}
+	if summary.MediaOversized > 0 {
+		fmt.Printf(", %d skipped (over %d MiB)", summary.MediaOversized, opts.MaxMediaFileSize>>20)
+	}
 	fmt.Println()
 	if summary.Errors > 0 {
 		fmt.Printf("  Errors:         %d\n", summary.Errors)
