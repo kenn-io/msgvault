@@ -118,29 +118,33 @@ func (s *Store) ForeignContactValuesContext(ctx context.Context, messageIDs []in
 	}
 	// The contacts of each participant on each message, by the shared name.
 	contacts := make(map[int64]map[int64][]shownContact)
+	// A name on the message itself can always be shown.
+	recorded := make(map[int64][]shownContact)
 	for _, query := range []string{
-		`SELECT m.sender_id, m.id, COALESCE(p.display_name, ''), COALESCE(p.email_address, ''), COALESCE(p.phone_number, ''), ''
+		`SELECT m.sender_id, m.id, COALESCE(p.display_name, ''), COALESCE(p.email_address, ''), COALESCE(p.phone_number, ''), '', ''
 			FROM messages m JOIN participants p ON p.id = m.sender_id WHERE m.id IN (%s)`,
-		`SELECT mr.participant_id, mr.message_id, COALESCE(p.display_name, ''), COALESCE(p.email_address, ''), COALESCE(p.phone_number, ''), COALESCE(mr.email_address, '')
+		`SELECT mr.participant_id, mr.message_id, COALESCE(p.display_name, ''), COALESCE(p.email_address, ''), COALESCE(p.phone_number, ''), COALESCE(mr.email_address, ''), COALESCE(mr.display_name, '')
 			FROM message_recipients mr JOIN participants p ON p.id = mr.participant_id WHERE mr.message_id IN (%s)`,
 	} {
 		if err := queryInChunksContext(ctx, s.db, messageIDs, nil, query, func(rows *loggedRows) error {
 			var participant, message int64
-			var name string
+			var name, recordedName string
 			var addresses [3]string
-			if err := rows.Scan(&participant, &message, &name, &addresses[0], &addresses[1], &addresses[2]); err != nil {
+			if err := rows.Scan(&participant, &message, &name, &addresses[0], &addresses[1], &addresses[2], &recordedName); err != nil {
 				return err
 			}
 			if contacts[participant] == nil {
 				contacts[participant] = make(map[int64][]shownContact)
 			}
-			name = strings.TrimSpace(name)
-			if addresses == [3]string{} {
-				contacts[participant][message] = append(contacts[participant][message], shownContact{name: name})
-			}
+			name, recordedName = strings.TrimSpace(name), strings.TrimSpace(recordedName)
 			for _, address := range addresses {
-				if address = strings.ToLower(strings.TrimSpace(address)); address != "" {
-					contacts[participant][message] = append(contacts[participant][message], shownContact{name, address})
+				address = strings.ToLower(strings.TrimSpace(address))
+				if address == "" && addresses != [3]string{} {
+					continue
+				}
+				contacts[participant][message] = append(contacts[participant][message], shownContact{name, address})
+				if recordedName != "" {
+					recorded[message] = append(recorded[message], shownContact{recordedName, address})
 				}
 			}
 			return nil
@@ -165,6 +169,11 @@ func (s *Store) ForeignContactValuesContext(ctx context.Context, messageIDs []in
 			if contact.phone != "" {
 				value.phones[strings.TrimSpace(contact.phone)] = true
 			}
+		}
+	}
+	for message, value := range values {
+		for _, contact := range recorded[message] {
+			value.allowed[contact] = true
 		}
 	}
 	for id, messages := range contacts {
