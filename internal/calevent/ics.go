@@ -50,7 +50,8 @@ type ICSMetadata struct {
 	ICalUID  string    `json:"ical_uid,omitempty"`
 	Stamp    time.Time `json:"ics_stamp"`
 	// Superseded marks an occurrence edit that a calendar server undid while
-	// keeping its series. It stays archived but overrides nothing.
+	// keeping its series, or that a later emailed series update left without
+	// its occurrence. It stays archived but overrides nothing.
 	Superseded bool `json:"superseded,omitzero"`
 }
 

@@ -368,7 +368,7 @@ func syncCalendar(ctx context.Context, st *store.Store, c *Client, src *store.So
 			if _, err := msgraph.PageThrough(ctx, c.Client, detail.Next, func(page []jsontext.Value) {
 				detail.Exceptions = append(detail.Exceptions, page...)
 			}); err != nil {
-				return fmt.Errorf("read series edits %q (%s): %w", head.Subject, id, err)
+				return fmt.Errorf("read edits of series %q (%s): %w", head.Subject, id, err)
 			}
 		}
 		master, err := calevent.DecodeGraphEvent(raw)

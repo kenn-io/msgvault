@@ -34,6 +34,8 @@ from a provider's payload when a message is imported, so improving how they are
 derived leaves already-archived rows stale. This command recomputes them from
 the verbatim payload stored alongside every message. Sources with retained MIME,
 including custom email labels, rebuild bodies, HTML, previews, and search.
+Events from calendar files, CalDAV, and emailed invitations rebuild their text,
+so search finds them by guest name.
 For every source it also derives account attribution (the
 address searched by account: and received:) for email and calendar rows still
 waiting for it. It also derives explicit email linkage from archived MIME.

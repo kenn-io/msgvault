@@ -238,7 +238,7 @@ func (s *Store) persistICalendarWith(ctx context.Context, tx *loggedTx, sourceID
 		if item.fromEmail && (item.sender == "" || !strings.EqualFold(item.sender, item.component.OrganizerEmail)) {
 			reason := "sender is not the organizer"
 			if item.component.OrganizerEmail == "" {
-				reason = "missing organizer"
+				reason = "invitation has no organizer"
 			}
 			slog.Warn("calendar invite ignored", "message_id", item.emailID, "reason", reason)
 			summary.Unchanged++
@@ -247,7 +247,7 @@ func (s *Store) persistICalendarWith(ctx context.Context, tx *loggedTx, sourceID
 		// Forwarding can break the proof as well, so such an email can still add
 		// an event. It cannot replace or cancel one, or one of its occurrences.
 		if item.forged && (exists || e.Original != nil || e.Status == SyncStatusCancelled) {
-			slog.Warn("calendar invite ignored", "message_id", item.emailID, "reason", "sender authentication failed")
+			slog.Warn("calendar invite ignored", "message_id", item.emailID, "reason", "email failed the sender check (DMARC)")
 			summary.Unchanged++
 			continue
 		}
