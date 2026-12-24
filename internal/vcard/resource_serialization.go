@@ -168,6 +168,9 @@ func validateResourceMetadata(envelope ResourceEnvelope) error {
 		if occurrence.GeneratedFullName && !strings.EqualFold(occurrence.Property.Name, "FN") {
 			return errors.New("generated full name marker belongs only on FN")
 		}
+		if occurrence.GeneratedName && !strings.EqualFold(occurrence.Property.Name, "N") {
+			return errors.New("generated name marker belongs only on N")
+		}
 		ordinal := occurrence.Identity.Ordinal
 		if ordinal < 0 {
 			return fmt.Errorf("negative vCard occurrence ordinal %d", ordinal)

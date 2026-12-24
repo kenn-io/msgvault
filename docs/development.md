@@ -540,10 +540,10 @@ cache once in an empty scratch directory, then reuse it:
 
 ```bash
 explore_bench_root=$(mktemp -d)
-go test -tags 'fts5 sqlite_vec' ./internal/query -run '^$' \
+go test -tags 'fts5 sqlite_vec' ./internal/query/analytics -run '^$' \
   -bench '^BenchmarkExploreScaleBuild$' -benchtime=1x \
   -args -relationship-bench-root="$explore_bench_root"
-go test -tags 'fts5 sqlite_vec' ./internal/query -run '^$' \
+go test -tags 'fts5 sqlite_vec' ./internal/query/analytics -run '^$' \
   -bench '^BenchmarkExploreScaleQueries$' -benchtime=4x \
   -args -relationship-bench-root="$explore_bench_root"
 ```
