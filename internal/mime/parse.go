@@ -115,6 +115,7 @@ func parse(raw []byte, inspect func(*enmime.Part)) (*Message, error) {
 	}
 	calendars := restoreDeclaredCharset(raw, root)
 	normalizeMalformedContentTypes(root)
+	restoreBase64Footers(raw, root)
 
 	env, err := envelopeFromPart(root)
 	if err != nil {
