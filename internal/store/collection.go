@@ -360,7 +360,7 @@ func (s *Store) RemoveSourcesFromCollectionContext(
 }
 
 func collectionExistsError(name string) error {
-	return fmt.Errorf("collection %q already exists: %w", name, ErrCollectionExists)
+	return fmt.Errorf("%w: %q", ErrCollectionExists, name)
 }
 
 func (s *Store) RenameCollectionContext(ctx context.Context, name, newName string) error {
