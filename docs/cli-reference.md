@@ -988,7 +988,8 @@ revision, from get and delete responses. Those responses omit `content`,
 `raw_mime`, and `candidate_content` in both JSON and human-readable output,
 including for pending and refused deletes. A matching `draft.create` or
 `draft.edit` grant permits content reads, except that a draft with verification
-content returns only metadata without `verification.read`. Delegated recovery
+content returns only metadata without `verification.read` and cannot be edited.
+Delegated recovery
 always returns metadata only.
 
 A missing command permission returns HTTP 400 `command_not_allowed`. If a

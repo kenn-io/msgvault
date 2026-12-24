@@ -13,6 +13,7 @@ import (
 	"go.kenn.io/msgvault/internal/draftlint"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/textutil"
+	"go.kenn.io/msgvault/internal/verification"
 )
 
 type beeperDraftOutput struct {
@@ -47,7 +48,11 @@ func emitBeeperDraft(emit func(api.CLIRunEvent) error, stream string, intent dra
 		output.PendingOperation, output.CandidateContent = draft.Pending.Operation, draft.Pending.Text
 	}
 	appendDraftLint(&output.draftRecipientAdvisory, intent.lint)
-	if intent.MetadataOnly {
+	content := verification.Content{Text: output.CandidateContent}
+	if output.Content != nil {
+		content.Text += "\n\n" + *output.Content
+	}
+	if intent.MetadataOnly || intent.WithholdVerification && verification.Is(content) {
 		output.Content, output.CandidateContent = nil, ""
 	}
 	if intent.JSON {
@@ -244,6 +249,7 @@ func (a *storeAPIAdapter) runBeeperDraftLifecycle(ctx context.Context, intent dr
 		intent.MetadataOnly = !grant.Allows(agentgrant.PermissionDraftEdit, agentgrant.SourceRef{
 			Type: source.SourceType, Identifier: source.Identifier,
 		})
+		intent.WithholdVerification = !grant.HasPermission(agentgrant.PermissionVerificationRead)
 	}
 	if intent.Operation == api.CLIRunDraftGetCommand {
 		return emitBeeperDraft(emit, cliStreamStdout, intent, "ok", draft)

@@ -4381,8 +4381,9 @@ exists only in its original MIME using subject, snippet, title, and filenames.
 Search rows are masked in place without changing membership or counts.
 
 Without `verification.read`, `draft-reply` refuses a parent that contains
-verification content with `not_permitted`, and draft reads return only the
-metadata of a draft that contains it.
+verification content with `not_permitted`, draft reads return only the metadata
+of a draft that contains it in its text or in a text attachment, and
+`draft-edit` refuses to change such a mail draft.
 
 Search can still confirm a withheld value through exact or prefix queries; a
 later slice covers this known limit. Grant `verification.read` only when the

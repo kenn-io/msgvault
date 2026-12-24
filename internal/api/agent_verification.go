@@ -319,14 +319,30 @@ func (s *Server) textAttachmentReader(w http.ResponseWriter, r *http.Request, co
 	if err != nil {
 		return nil, false, newAPIHTTPError(500, "internal_error", "Failed to read attachment")
 	}
-	body := string(data)
-	c := verification.Content{Filenames: names}
-	c.Text = body
-	if html || strings.HasPrefix(sniffed, "text/html") {
-		c.HTML = body
-	}
-	if bytes.ContainsRune(data, 0) || !utf8.Valid(data) || nestedEncoding.MatchString(body) || verification.Is(c) {
+	if withholdsAttachmentText(names, html || strings.HasPrefix(sniffed, "text/html"), data) {
 		return nil, false, denied
 	}
 	return bytes.NewReader(data), false, nil
+}
+
+func withholdsAttachmentText(names []string, html bool, data []byte) bool {
+	body := string(data)
+	c := verification.Content{Filenames: names, Text: body}
+	if html {
+		c.HTML = body
+	}
+	return bytes.ContainsRune(data, 0) || !utf8.Valid(data) || nestedEncoding.MatchString(body) || verification.Is(c)
+}
+
+// AttachmentHasVerificationContent applies the rules of attachment downloads to
+// a file whose content is at hand.
+func AttachmentHasVerificationContent(filename, mimeType string, data []byte) bool {
+	declared, sniffed := strings.ToLower(mimeType), http.DetectContentType(data)
+	if strings.HasPrefix(declared, "message/") || strings.EqualFold(filepath.Ext(filename), ".eml") {
+		return true
+	}
+	if !strings.HasPrefix(declared, "text/") && !strings.HasPrefix(sniffed, "text/") {
+		return false
+	}
+	return withholdsAttachmentText([]string{filename}, strings.HasPrefix(declared, "text/html") || strings.HasPrefix(sniffed, "text/html"), data)
 }

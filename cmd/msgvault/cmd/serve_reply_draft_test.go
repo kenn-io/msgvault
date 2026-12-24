@@ -707,34 +707,52 @@ func TestDelegatedDraftReplyNeedsAccessToTheParent(t *testing.T) {
 	}
 }
 
-func TestDelegatedDraftReadWithholdsSignInCodes(t *testing.T) {
-	require, assert := require.New(t), assert.New(t)
-	f := newDraftReplyFixture(t)
-	raw, err := f.store.GetMessageRaw(f.parentID)
-	require.NoError(err)
-	require.NoError(f.store.UpsertMessageRaw(f.parentID, bytes.Replace(raw, []byte("Subject: Question"), []byte("Subject: Your login code is 482913"), 1)))
-	adapter := f.grantedAdapter()
-	events, err := f.run(t, adapter, "--body", "reply", "--json")
-	require.NoError(err)
-	var created draftReplyOutput
-	require.NoError(json.Unmarshal([]byte(events[0].Data), &created))
-	ref := draftSourceRef(f.source)
-	ref.SenderKeys = []string{store.NormalizeIdentifierForCompare(testutil.IMAPTestUsername)}
-	get := func(permissions ...agentgrant.Permission) string {
-		var out strings.Builder
-		require.NoError(adapter.runCLIDraftLifecycle(t.Context(), api.CLIRunRequest{
-			Args:  []string{api.CLIRunDraftGetCommand, created.DraftID, "--json"},
-			Grant: &agentgrant.Grant{Permissions: permissions, Sources: []agentgrant.SourceRef{ref}},
-		}, func(event api.CLIRunEvent) error {
-			out.WriteString(event.Data)
-			return nil
-		}))
-		return out.String()
+func TestDelegatedDraftAccessWithholdsSignInCodes(t *testing.T) {
+	const attachment = "Content-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\nContent-Type: text/plain\r\n\r\nSee below.\r\n" +
+		"--b\r\nContent-Type: text/html\r\nContent-Disposition: attachment; filename=note.html\r\n\r\n<p>Your login code is <b>482913</b></p>\r\n--b--\r\n"
+	for _, tc := range []struct{ name, raw string }{
+		{"subject", "Subject: Your login code is 482913\r\n\r\nThanks\r\n"},
+		{"subject explained by the text", "Subject: 482913\r\n\r\nEnter this login code to continue.\r\n"},
+		{"attachment", "Subject: Note\r\nMIME-Version: 1.0\r\n" + attachment},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require, assert := require.New(t), assert.New(t)
+			f := newDraftReplyFixture(t)
+			adapter := f.grantedAdapter()
+			events, err := f.run(t, adapter, "--body", "reply", "--json")
+			require.NoError(err)
+			var created draftReplyOutput
+			require.NoError(json.Unmarshal([]byte(events[0].Data), &created))
+			raw := []byte("From: " + testutil.IMAPTestUsername + "\r\nTo: sender@example.com\r\nMessage-ID: <draft@example.com>\r\n" + tc.raw)
+			require.NoError(f.store.UpsertMessageRaw(created.MessageID, raw))
+			ref := draftSourceRef(f.source)
+			ref.SenderKeys = []string{store.NormalizeIdentifierForCompare(testutil.IMAPTestUsername)}
+			run := func(permission agentgrant.Permission, args ...string) (string, error) {
+				var out strings.Builder
+				err := adapter.runCLIDraftLifecycle(t.Context(), api.CLIRunRequest{
+					Args:  append(args, "--json"),
+					Grant: &agentgrant.Grant{Permissions: []agentgrant.Permission{agentgrant.PermissionDraftEdit, permission}, Sources: []agentgrant.SourceRef{ref}},
+				}, func(event api.CLIRunEvent) error {
+					out.WriteString(event.Data)
+					return nil
+				})
+				return out.String(), err
+			}
+			masked, err := run(agentgrant.PermissionMessageRead, api.CLIRunDraftGetCommand, created.DraftID)
+			require.NoError(err)
+			assert.NotContains(masked, "482913")
+			assert.Contains(masked, created.DraftID)
+			shown, err := run(agentgrant.PermissionVerificationRead, api.CLIRunDraftGetCommand, created.DraftID)
+			require.NoError(err)
+			assert.Contains(shown, "482913")
+
+			_, err = run(agentgrant.PermissionMessageRead, api.CLIRunDraftEditCommand, created.DraftID, "--revision", strconv.FormatInt(created.Revision, 10), "--body", "Thanks")
+			require.EqualError(err, "not_permitted", "an edit would keep the code and drop what explains it")
+			after, err := f.store.GetMessageRaw(created.MessageID)
+			require.NoError(err)
+			assert.Equal(raw, after)
+		})
 	}
-	masked := get(agentgrant.PermissionDraftCreate, agentgrant.PermissionMessageRead)
-	assert.NotContains(masked, "482913")
-	assert.Contains(masked, created.DraftID)
-	assert.Contains(get(agentgrant.PermissionDraftCreate, agentgrant.PermissionVerificationRead), "482913")
 }
 
 func TestRunCLIReplyDraftPublishesRemoteAndLocalRows(t *testing.T) {

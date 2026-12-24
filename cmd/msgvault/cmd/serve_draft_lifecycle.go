@@ -286,19 +286,23 @@ func (i draftLifecycleIntent) withholdsContent(mimes ...string) bool {
 		return true
 	}
 	return i.WithholdVerification && slices.ContainsFunc(mimes, func(raw string) bool {
-		if raw == "" {
-			return false
-		}
-		parsed, err := msgmime.Parse([]byte(raw))
-		if err != nil {
+		return raw != "" && draftHasVerificationContent([]byte(raw))
+	})
+}
+
+func draftHasVerificationContent(raw []byte) bool {
+	parsed, err := msgmime.Parse(raw)
+	if err != nil {
+		return true
+	}
+	content := verification.Content{Subject: parsed.Subject, Text: parsed.BodyText, HTML: parsed.BodyHTML}
+	for _, attachment := range parsed.Attachments {
+		if api.AttachmentHasVerificationContent(attachment.Filename, attachment.ContentType, attachment.Content) {
 			return true
 		}
-		content := verification.Content{Subject: parsed.Subject, Text: parsed.BodyText, HTML: parsed.BodyHTML}
-		for _, attachment := range parsed.Attachments {
-			content.Filenames = append(content.Filenames, attachment.Filename)
-		}
-		return verification.Is(content)
-	})
+		content.Filenames = append(content.Filenames, attachment.Filename)
+	}
+	return verification.Is(content)
 }
 
 func emitDraftLifecycleOutput(
@@ -1010,6 +1014,11 @@ func (a *storeAPIAdapter) authorizeDelegatedDraftContent(
 			return false, draftReplyNotPermitted(fmt.Errorf("load managed draft sender: %w", err))
 		}
 		if grant.AllowsSender(permission, ref, senderKey) {
+			// An edit keeps the subject and attachments. With new text beside
+			// it, a code in them might no longer be recognized.
+			if intent.Operation == api.CLIRunDraftEditCommand && !grant.HasPermission(agentgrant.PermissionVerificationRead) && draftHasVerificationContent(raw) {
+				return false, draftReplyNotPermitted(errors.New("the draft has verification content, which needs verification.read"))
+			}
 			return grant.AllowsSender(agentgrant.PermissionDraftCreate, ref, senderKey) ||
 				grant.AllowsSender(agentgrant.PermissionDraftEdit, ref, senderKey), nil
 		}
