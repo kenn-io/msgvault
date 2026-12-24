@@ -465,7 +465,9 @@ func newTestVisualWorker(
 	t.Helper()
 	worker, err := NewWorker(f.Store, provider, backend, WorkerConfig{
 		Dimension: 2, ProviderTimeout: time.Second,
-		LeaseDuration: 2 * time.Second, RenewInterval: 100 * time.Millisecond,
+		// A renewal must not fall on the same instant as the timeout. That would
+		// cancel its query and make PostgreSQL open a connection inside a bubble.
+		LeaseDuration: 2 * time.Second, RenewInterval: 300 * time.Millisecond,
 		MaxBatchItems: 10,
 	})
 	require.NoError(t, err)

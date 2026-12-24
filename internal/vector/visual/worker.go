@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"sync"
 	"time"
 
 	"go.kenn.io/msgvault/internal/store"
@@ -89,39 +88,26 @@ func NewWorker(
 // checks remain in the archive prepare/commit operations.
 func (w *Worker) Run(ctx context.Context, work []WorkItem) (result WorkerResult, runErr error) {
 	defer result.finalizeOutcomes()
-	defer w.keepClaims(ctx, work)()
 	for start := 0; start < len(work); start += w.config.MaxBatchItems {
 		end := min(start+w.config.MaxBatchItems, len(work))
-		if err := w.runBatch(ctx, work[start:end], &result); err != nil {
+		if start > 0 {
+			w.keepClaims(ctx, work[start:])
+		}
+		if err := w.runBatch(ctx, work[start:end], work, &result); err != nil {
 			return result, w.releaseClaims(ctx, work, err)
 		}
 	}
 	return result, nil
 }
 
-// keepClaims renews the claims of a run until the returned function is called.
-// Items wait while others time out and are split or tried again. A failed renewal
-// needs no action: the item was finished, or publishing it reports the lost claim.
-func (w *Worker) keepClaims(ctx context.Context, work []WorkItem) (stop func()) {
-	ctx, cancel := context.WithCancel(ctx)
-	var done sync.WaitGroup
-	done.Go(func() {
-		ticker := time.NewTicker(w.config.RenewInterval)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				for _, item := range work {
-					_ = w.archive.RenewVisualWork(ctx, item.Claim, w.config.Now(), w.config.LeaseDuration)
-				}
-			}
-		}
-	})
-	return func() {
-		cancel()
-		done.Wait()
+// keepClaims renews the claims of a run between provider calls. Items wait while
+// others fail and are split or tried again, but one call never outlasts a claim.
+// It must not run beside other writes of the run, because SQLite can refuse a
+// transaction when another write gets in between. A failed renewal needs no
+// action: the item was finished, or publishing it reports the lost claim.
+func (w *Worker) keepClaims(ctx context.Context, work []WorkItem) {
+	for _, item := range work {
+		_ = w.archive.RenewVisualWork(ctx, item.Claim, w.config.Now(), w.config.LeaseDuration)
 	}
 }
 
@@ -157,13 +143,14 @@ func (w *Worker) providerAnswers(ctx context.Context) bool {
 	return err == nil && len(vector) > 0
 }
 
-func (w *Worker) runBatch(ctx context.Context, work []WorkItem, result *WorkerResult) error {
-	return w.runBatchTry(ctx, work, result, false)
+func (w *Worker) runBatch(ctx context.Context, work, all []WorkItem, result *WorkerResult) error {
+	return w.runBatchTry(ctx, work, all, result, false)
 }
 
+// runBatchTry publishes work, which is a part of all items of the run.
 func (w *Worker) runBatchTry(
 	ctx context.Context,
-	work []WorkItem,
+	work, all []WorkItem,
 	result *WorkerResult,
 	lastTry bool,
 ) (runErr error) {
@@ -268,20 +255,24 @@ func (w *Worker) runBatchTry(
 		// A timeout bisects as well, so that one slow item cannot hold back the
 		// others. A provider that does not even answer a short text ends the run.
 		timedOut := errors.Is(err, context.DeadlineExceeded) && policyCtx.Err() == nil
-		if timedOut && !w.providerAnswers(ctx) {
-			return err
+		w.keepClaims(policyCtx, all)
+		if timedOut {
+			if !w.providerAnswers(ctx) {
+				return err
+			}
+			w.keepClaims(policyCtx, all)
 		}
 		splits := timedOut || errors.Is(err, ErrProviderBatchTooLarge) || errors.Is(err, ErrProviderRejected) || errors.Is(err, ErrProviderRefused)
 		if splits && len(work) > 1 {
 			middle := len(work) / 2
-			if err := w.runBatch(policyCtx, work[:middle], result); err != nil {
+			if err := w.runBatch(policyCtx, work[:middle], all, result); err != nil {
 				return err
 			}
-			return w.runBatch(policyCtx, work[middle:], result)
+			return w.runBatch(policyCtx, work[middle:], all, result)
 		}
 		if timedOut && !lastTry {
 			// A timeout can be a short slowdown, so the item gets one more try.
-			return w.runBatchTry(policyCtx, work, result, true)
+			return w.runBatchTry(policyCtx, work, all, result, true)
 		}
 		if timedOut || errors.Is(err, ErrProviderRefused) && w.providerAnswers(ctx) {
 			// The provider works, so the item is at fault.
