@@ -156,7 +156,7 @@ func (imp *Importer) replaceRosterMembership(ctx context.Context, sourceID, conv
 			return nil, errBeeperBudgetExpired
 		}
 		if id == 0 {
-			id, err = imp.res.resolveUserForPolicy(ctx, &items[i].User, convID)
+			id, err = imp.res.resolveUserForPolicy(ctx, &items[i].User, convID, true)
 			if err != nil {
 				return nil, err
 			}
@@ -253,7 +253,7 @@ func (imp *Importer) resolveRosterMembers(ctx context.Context, sourceID, convID 
 			return errBeeperBudgetExpired
 		}
 		imp.res.forgetUser(p.ID)
-		pid, err := imp.res.resolveUserForPolicy(ctx, &p.User, convID)
+		pid, err := imp.res.resolveUserForPolicy(ctx, &p.User, convID, true)
 		if err != nil {
 			return err
 		}
@@ -365,7 +365,7 @@ func (imp *Importer) refreshRosterProof(ctx context.Context, sourceID, convID in
 // something that saved receipts do not attest, so every room resolves its
 // members once more. Revision 1 links each member's contact observations to
 // the room that supports them; receipts saved before it have no such links.
-const rosterInputsRevision = ":r1"
+const rosterInputsRevision = ":r2"
 
 // rosterMemberInputs names what one member's resolution consumed. A cold room
 // resolves members without their phone or email, so its receipts differ from

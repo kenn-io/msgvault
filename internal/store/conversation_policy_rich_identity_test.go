@@ -92,3 +92,46 @@ func TestConversationParticipantOriginTransaction(t *testing.T) {
 	requirements.NoError(s.DB().QueryRowContext(t.Context(), s.Rebind(`SELECT sender_id FROM messages WHERE id=?`), mid).Scan(&sender))
 	assertions.Equal(upgraded.ParticipantID, sender)
 }
+
+func TestBeeperMemberNameRefresh(t *testing.T) {
+	ctx := t.Context()
+	s := testutil.NewTestStore(t)
+	room := func(account string) int64 {
+		src, err := s.GetOrCreateSource("beeper", account)
+		require.NoError(t, err)
+		id, err := s.EnsureConversation(ctx, src.ID, "chat", "Example")
+		require.NoError(t, err)
+		require.NoError(t, s.SetConversationPolicyOverride(ctx, src.ID, "chat", conversationpolicy.Full))
+		return id
+	}
+	first, second := room("one"), room("two")
+	input := store.ConversationParticipantIdentity{IdentifierType: "beeper", IdentifierValue: "one-user", Phone: "+12025550122", RefreshDisplayName: true}
+	resolve := func(id int64, name, want string) int64 {
+		input.DisplayName = name
+		got, err := s.ResolveConversationParticipantContext(ctx, id, input)
+		require.NoError(t, err)
+		var stored string
+		require.NoError(t, s.DB().QueryRowContext(ctx, s.Rebind("SELECT display_name FROM participants WHERE id=?"), got.ParticipantID).Scan(&stored))
+		assert.Equal(t, want, stored)
+		return got.ParticipantID
+	}
+	resolve(first, input.Phone, input.Phone)
+	resolve(first, "Dana", "Dana")
+	pid := resolve(first, "Dana Fox", "Dana Fox")
+	resolve(first, input.Phone, "Dana Fox")
+	input.RefreshDisplayName = false
+	resolve(first, "Dana", "Dana Fox")
+	input.RefreshDisplayName = true
+	input.IdentifierValue = "two-user"
+	assert.Equal(t, pid, resolve(second, "D. Fox", "Dana Fox"))
+	input.IdentifierValue = "one-user"
+	card, err := s.GetOrCreateSource("vcard", "address-book")
+	require.NoError(t, err)
+	_, err = s.DB().ExecContext(ctx, s.Rebind("INSERT INTO participant_contact_observations(participant_id,source_id,source,address_kind,original_value,normalized_value) VALUES(?,?,'vcard_import','display_name','Dana Fox','Dana Fox')"), pid, card.ID)
+	require.NoError(t, err)
+	resolve(first, "Dana Reed", "Dana Fox")
+	input.IdentifierValue = "no-phone"
+	input.Phone = ""
+	resolve(first, "Jamie", "Jamie")
+	resolve(first, "Jamie Green", "Jamie Green")
+}

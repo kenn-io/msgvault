@@ -6,15 +6,18 @@ import (
 	"database/sql"
 	"errors"
 	"strings"
+
+	"go.kenn.io/msgvault/internal/textimport"
 )
 
 // ConversationParticipantIdentity contains already-fetched provider metadata.
 // Directory/network lookup belongs to the caller, outside the policy fence.
 type ConversationParticipantIdentity struct {
-	IdentifierType  string
-	IdentifierValue string
-	DisplayName     string
-	Email           string
+	IdentifierType     string
+	IdentifierValue    string
+	DisplayName        string
+	RefreshDisplayName bool
+	Email              string
 	// UnverifiedEmail is an address that the provider does not vouch for. It is
 	// recorded as an observation, but never selects or joins a contact.
 	UnverifiedEmail string
@@ -215,6 +218,11 @@ func (s *Store) ResolveConversationParticipantContext(ctx context.Context, room 
 			if err := tx.QueryRowContext(ctx, `SELECT c.source_id,src.source_type FROM conversations c JOIN sources src ON src.id=c.source_id WHERE c.id=?`, room).Scan(&sourceID, &sourceType); err != nil {
 				return err
 			}
+			if input.RefreshDisplayName && sourceType == sourceTypeBeeper {
+				if err := s.refreshBeeperNameTx(ctx, tx, result.ParticipantID, sourceID, input.DisplayName); err != nil {
+					return err
+				}
+			}
 			if email := cmp.Or(input.Email, input.UnverifiedEmail); email != "" {
 				if err := s.recordProviderEmailObservationTx(ctx, tx, result.ParticipantID, sourceID, room, email); err != nil {
 					return err
@@ -365,6 +373,9 @@ func conversationParticipantFastPathEligible(
 	input ConversationParticipantIdentity,
 	previousEmail, previousPhone, previousDisplayName string,
 ) (byPhone bool, ok bool) {
+	if input.RefreshDisplayName && input.DisplayName != "" && input.DisplayName != previousDisplayName {
+		return false, false
+	}
 	if input.Phone == "" && previousPhone != "" {
 		return true, true
 	}
@@ -481,4 +492,45 @@ func (s *Store) admittedConversationObservationsPresentTx(
 		}
 	}
 	return true, nil
+}
+
+func beeperPlaceholder(name string) bool {
+	if name == "" || strings.HasPrefix(name, "@") || strings.HasPrefix(name, "beeper:") {
+		return true
+	}
+	_, err := textimport.NormalizePhone(name)
+	return err == nil
+}
+
+func (s *Store) refreshBeeperNameTx(ctx context.Context, tx *loggedTx, participantID, sourceID int64, name string) error {
+	if beeperPlaceholder(name) {
+		return nil
+	}
+	var old string
+	if err := tx.QueryRowContext(ctx, "SELECT COALESCE(display_name,'') FROM participants WHERE id=?", participantID).Scan(&old); err != nil {
+		return err
+	}
+	current := strings.TrimSpace(old)
+	if current == name {
+		return nil
+	}
+	if !beeperPlaceholder(current) {
+		var ours, external bool
+		err := tx.QueryRowContext(ctx, `SELECT COUNT(CASE WHEN o.source_id=? THEN 1 END)>0,
+            COUNT(CASE WHEN s.source_type IS NULL OR s.source_type<>? THEN 1 END)>0
+            FROM participant_contact_observations o LEFT JOIN sources s ON s.id=o.source_id
+            WHERE o.participant_id=? AND o.address_kind=? AND o.original_value=?`, sourceID, sourceTypeBeeper, participantID, ContactAddressDisplayName, current).Scan(&ours, &external)
+		if err != nil || !ours || external {
+			return err
+		}
+	}
+	result, err := tx.ExecContext(ctx, "UPDATE participants SET display_name=? WHERE id=? AND COALESCE(display_name,'')=?", name, participantID, old)
+	if err != nil {
+		return err
+	}
+	changed, err := s.bumpParticipantDisplayNameRevisionIfChangedContext(ctx, tx, result)
+	if err != nil || !changed {
+		return err
+	}
+	return s.invalidateParticipantPersonEnrichmentTx(ctx, tx, participantID)
 }

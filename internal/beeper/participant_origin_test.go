@@ -37,7 +37,7 @@ func TestResolveUserRejectsStaleFullOrigin(t *testing.T) {
 			if phone {
 				user.PhoneNumber = "+15550100991"
 			}
-			got, err := resolver.resolveUserForPolicy(t.Context(), user, room)
+			got, err := resolver.resolveUserForPolicy(t.Context(), user, room, true)
 			requirements.NoError(err, "stale automatic work must fall back without aborting import")
 			assertions.Equal(weak, got)
 			assertions.Empty(resolver.rich)
