@@ -37,8 +37,9 @@ const (
 
 // LoopQuery selects the conversations a loop request reads.
 type LoopQuery struct {
-	PersonID       int64
-	ConversationID int64
+	EvidenceVersion int // Zero includes threads regardless of saved evidence.
+	PersonID        int64
+	ConversationID  int64
 }
 
 // LoopParticipant is one side of a message with the identity fields a loop
@@ -78,6 +79,7 @@ type LoopMessage struct {
 
 // LoopConversation is an email thread or direct chat with its newest messages.
 type LoopConversation struct {
+	Unchecked        bool // At least one email lacks current evidence.
 	ConversationID   int64
 	SourceID         int64
 	SourceType       string
@@ -188,7 +190,7 @@ func (s *Store) loopConversationHeads(ctx context.Context, q LoopQuery) ([]LoopC
 	var heads []LoopConversation
 	for rows.Next() {
 		var c LoopConversation
-		if err := rows.Scan(&c.ConversationID, &c.SourceID, &c.SourceType, &c.ConversationType); err != nil {
+		if err := rows.Scan(&c.ConversationID, &c.SourceID, &c.SourceType, &c.ConversationType, &c.Unchecked); err != nil {
 			return nil, err
 		}
 		heads = append(heads, c)
@@ -197,13 +199,21 @@ func (s *Store) loopConversationHeads(ctx context.Context, q LoopQuery) ([]LoopC
 }
 
 func (s *Store) loopConversationQuery(q LoopQuery) (string, []any) {
-	query := `SELECT m.conversation_id, c.source_id, src.source_type, c.conversation_type
+	var args []any
+	join, unchecked := "", "FALSE"
+	if q.EvidenceVersion != 0 {
+		join = "LEFT JOIN loop_message_evidence e ON e.message_id = m.id AND e.rule_version = ?"
+		args = append(args, q.EvidenceVersion)
+		unchecked = "c.conversation_type = 'email_thread' AND COUNT(e.facts) < COUNT(*)"
+	}
+	query := `SELECT m.conversation_id, c.source_id, src.source_type, c.conversation_type, ` + unchecked + `
 		FROM messages m
 		JOIN conversations c ON c.id = m.conversation_id
 		JOIN sources src ON src.id = m.source_id
+		` + join + `
 		WHERE c.conversation_type IN ('email_thread', 'direct_chat')
 			AND (m.list_id IS NULL OR m.list_id = '') AND ` + s.loopLiveMessageSQL("m", "src")
-	var args []any
+
 	if q.ConversationID > 0 {
 		query += ` AND m.conversation_id = ?`
 		args = append(args, q.ConversationID)
@@ -219,6 +229,15 @@ func (s *Store) loopConversationQuery(q LoopQuery) (string, []any) {
 		args = append(args, q.PersonID)
 	}
 	query += ` GROUP BY m.conversation_id, c.source_id, src.source_type, c.conversation_type`
+	if q.EvidenceVersion != 0 {
+		// Keep the entire group for activity ordering, including replies that don't ask.
+		candidate := `e.facts ->> 'unreadable' OR (e.facts ->> 'asks' AND NOT e.facts ->> 'automated')`
+		if s.IsPostgreSQL() {
+			candidate = `e.facts::jsonb ->> 'unreadable' = 'true' OR (e.facts::jsonb ->> 'asks' = 'true' AND e.facts::jsonb ->> 'automated' = 'false')`
+		}
+		query += ` HAVING c.conversation_type = 'direct_chat' OR COUNT(e.facts) < COUNT(*)
+			OR MAX(CASE WHEN ` + candidate + ` THEN 1 ELSE 0 END) = 1`
+	}
 	return query, args
 }
 
@@ -333,7 +352,7 @@ func (s *Store) loopChunk(ctx context.Context, chunk []LoopConversation, owners 
 			limit = loopFirstChatMessages
 		}
 		if count[c.ConversationID] == limit {
-			c.earlier = s.loopEarlier(ctx, c.ConversationID, lastID[c.ConversationID], owners)
+			c.earlier = s.loopEarlier(ctx, c.ConversationID, lastID[c.ConversationID], owners, c.ConversationType == "email_thread")
 		}
 		out = append(out, c)
 	}
@@ -342,27 +361,33 @@ func (s *Store) loopChunk(ctx context.Context, chunk []LoopConversation, owners 
 
 // loopEarlier yields a conversation's live messages older than the one with
 // ID after, newest first, a page at a time.
-func (s *Store) loopEarlier(ctx context.Context, conversationID, after int64, owners loopOwners) iter.Seq2[LoopMessage, error] {
+func (s *Store) loopEarlier(ctx context.Context, conversationID, after int64, owners loopOwners, email bool) iter.Seq2[LoopMessage, error] {
 	return func(yield func(LoopMessage, error) bool) {
+		// Email detection walks the thread, so sort its remaining IDs just once.
+		// A chat can stop at the next substantive reply.
+		limit := loopPageMessages
+		if email {
+			limit = 0
+		}
 		for {
-			ids, err := s.loopMessagePageIDs(ctx, conversationID, after, loopPageMessages)
-			if err == nil && len(ids) == 0 {
-				return
-			}
-			var page []LoopMessage
-			if err == nil {
-				page, err = s.loopMessages(ctx, ids, owners)
-			}
+			ids, err := s.loopMessagePageIDs(ctx, conversationID, after, limit)
 			if err != nil {
 				yield(LoopMessage{}, err)
 				return
 			}
-			for _, m := range page {
-				if !yield(m, nil) {
+			for page := range slices.Chunk(ids, loopPageMessages) {
+				messages, err := s.loopMessages(ctx, page, owners)
+				if err != nil {
+					yield(LoopMessage{}, err)
 					return
 				}
+				for _, m := range messages {
+					if !yield(m, nil) {
+						return
+					}
+				}
 			}
-			if len(ids) < loopPageMessages {
+			if email || len(ids) < limit {
 				return
 			}
 			after = ids[len(ids)-1]
@@ -397,8 +422,13 @@ func (s *Store) loopMessagePageQuery(conversationID, after int64, limit int) (st
 		WHERE m.conversation_id = ? AND ` + s.loopLiveMessageSQL("m", "src") + `
 			AND (` + timestamp + ` < ` + cursor + `
 				OR (` + timestamp + ` = ` + cursor + ` AND m.id < ?))
-		ORDER BY ` + timestamp + ` DESC, m.id DESC LIMIT ?`
-	return query, []any{conversationID, after, after, after, limit}
+		ORDER BY ` + timestamp + ` DESC, m.id DESC`
+	args := []any{conversationID, after, after, after}
+	if limit > 0 {
+		query += " LIMIT ?"
+		args = append(args, limit)
+	}
+	return query, args
 }
 
 // loopOwners is who counts as you: every participant that holds an address of

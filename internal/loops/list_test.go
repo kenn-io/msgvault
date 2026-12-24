@@ -582,6 +582,14 @@ func TestDoneAcceptsWhatListShows(t *testing.T) {
 	}
 }
 
+func TestWarmChecksNoReplyMail(t *testing.T) {
+	f := storetest.New(t)
+	f.PersistEmail(storetest.EmailSpec{From: "no-reply@example.test", To: []string{me}, Body: "Receipt.", SentAt: ago(5 * day)})
+	assert.True(t, list(t, f, loops.Options{}).Unchecked)
+	require.NoError(t, loops.Warm(t.Context(), f.Store, 0))
+	assert.False(t, list(t, f, loops.Options{}).Unchecked)
+}
+
 func TestListCountsUnreadableOriginals(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
@@ -594,6 +602,7 @@ func TestListCountsUnreadableOriginals(t *testing.T) {
 	require.Len(result.Loops, 1)
 	assert.Equal(asked, result.Loops[0].Anchor.ID)
 	assert.Equal(1, result.SkippedUnparseable, "the list says one original could not be read")
+	assert.Equal(result.SkippedUnparseable, list(t, f, loops.Options{}).SkippedUnparseable)
 }
 
 // countingStore counts the originals List parses.

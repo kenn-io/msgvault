@@ -96,6 +96,55 @@ func conversationOf(t *testing.T, f *storetest.Fixture, messageID int64) int64 {
 	return ref.ConversationID
 }
 
+func TestLoopConversationEvidence(t *testing.T) {
+	f := storetest.New(t)
+	ctx := t.Context()
+	const version = 7
+	save := func(id int64, facts store.LoopMessageEvidence) {
+		t.Helper()
+		_, token, hit, err := f.Store.LoopMessageEvidenceContext(ctx, id, version)
+		require.NoError(t, err)
+		require.False(t, hit)
+		require.NoError(t, f.Store.SaveLoopMessageEvidenceContext(ctx, id, version, token, facts))
+	}
+	email := func(thread string) int64 {
+		return f.PersistEmail(storetest.EmailSpec{Thread: thread, From: loopAlex, To: []string{loopOwner}, Body: "Update.", SentAt: loopAgo(3 * loopDay)})
+	}
+	heads := func(v int) map[int64]bool {
+		t.Helper()
+		got := map[int64]bool{}
+		for c, err := range f.Store.LoopConversationsContext(ctx, store.LoopQuery{EvidenceVersion: v}) {
+			require.NoError(t, err)
+			got[c.ConversationID] = c.Unchecked
+		}
+		return got
+	}
+	plain := email("news")
+	save(plain, store.LoopMessageEvidence{})
+	ask := email("ask")
+	save(ask, store.LoopMessageEvidence{Asks: true})
+	want := map[int64]bool{conversationOf(t, f, ask): false}
+	assert.Equal(t, want, heads(version))
+	save(email("automated"), store.LoopMessageEvidence{Automated: true, Asks: true})
+	unreadable := email("broken")
+	save(unreadable, store.LoopMessageEvidence{Unreadable: true})
+	want[conversationOf(t, f, unreadable)] = false
+	chat := persistLoopDirectChat(t, f, "chat", []loopChatMessage{{body: "Hi"}})[0]
+	save(chat, store.LoopMessageEvidence{})
+	want[conversationOf(t, f, chat)] = false
+	assert.Equal(t, want, heads(version))
+	assert.True(t, heads(version + 1)[conversationOf(t, f, plain)])
+	require.NoError(t, f.Store.UpsertMessageBody(plain, sql.NullString{String: "New text.", Valid: true}, sql.NullString{}))
+	want[conversationOf(t, f, plain)] = true
+	assert.Equal(t, want, heads(version))
+	save(plain, store.LoopMessageEvidence{})
+	newID := f.PersistEmail(storetest.EmailSpec{Thread: "news", From: loopAlex, To: []string{loopOwner}, Body: "Can you help?", SentAt: loopAgo(2 * loopDay)})
+	assert.Equal(t, want, heads(version))
+	_, _, _, err := f.Store.LoopMessageEvidenceContext(ctx, newID, version)
+	require.NoError(t, err)
+	assert.Equal(t, want, heads(version), "an unfinished reservation still needs classification")
+}
+
 func TestLoopConversationWalksNewestFirstAcrossPages(t *testing.T) {
 	assertions := assert.New(t)
 	requirements := require.New(t)
@@ -115,10 +164,10 @@ func TestLoopConversationWalksNewestFirstAcrossPages(t *testing.T) {
 	labels := f.EnsureLabels(map[string]string{"DRAFT": "Draft"}, "system")
 	requirements.NoError(f.Store.LinkMessageLabel(t.Context(), draft, labels["DRAFT"]))
 
-	older := make([]int64, 16)
+	older := make([]int64, 36)
 	for i := len(older) - 1; i >= 0; i-- {
-		// Messages 20 and 21 share a timestamp across the page boundary.
-		sentAt := loopAgo(time.Duration(80+min(i, 14)) * time.Hour)
+		// Tie timestamps across both page boundaries.
+		sentAt := loopAgo(time.Duration(80+i/20) * time.Hour)
 		older[i] = f.PersistEmail(storetest.EmailSpec{From: loopAlex, To: []string{loopOwner}, Body: "Earlier update.", SentAt: sentAt})
 	}
 	var got []store.LoopMessage
@@ -134,7 +183,7 @@ func TestLoopConversationWalksNewestFirstAcrossPages(t *testing.T) {
 	}
 	requirements.Equal(1, seen)
 	assertions.Equal(20, first)
-	requirements.Len(got, 21, "locally deleted messages and a draft stay out; upstream-deleted questions and answers remain")
+	requirements.Len(got, 41, "locally deleted messages and a draft stay out; upstream-deleted questions and answers remain")
 	var ids []int64
 	for _, m := range got {
 		ids = append(ids, m.ID)
@@ -683,10 +732,13 @@ func BenchmarkListLoops(b *testing.B) {
 		settled    bool
 		attachment []byte
 		wantLoops  int
+		statements int
 	}{
-		{"open questions with 96 KiB attachments", false, attachment, loops.DefaultLimit},
-		{"answered threads, plain text", true, nil, 0},
-		{"answered threads with 96 KiB attachments", true, attachment, 0},
+		{"open questions with 96 KiB attachments", false, attachment, loops.DefaultLimit, 0},
+		{"answered threads, plain text", true, nil, 0, 0},
+		{"answered threads with 96 KiB attachments", true, attachment, 0, 0},
+		{"nothing asks", false, nil, 0, 3000},
+		{"one question in a long thread", false, nil, 1, 1999},
 	} {
 		b.Run(tt.name, func(b *testing.B) {
 			st, err := store.Open(filepath.Join(b.TempDir(), "loops.db"))
@@ -695,7 +747,11 @@ func BenchmarkListLoops(b *testing.B) {
 			require.NoError(b, st.InitSchema())
 			source, err := st.GetOrCreateSource("gmail", loopOwner)
 			require.NoError(b, err)
-			ages := make([]time.Duration, 3000)
+			count := 3000
+			if tt.statements > 0 {
+				count = tt.statements + tt.wantLoops
+			}
+			ages := make([]time.Duration, count)
 			for i := range ages {
 				ages[i] = loopDay + time.Duration(i+1)*time.Minute
 			}
@@ -703,13 +759,28 @@ func BenchmarkListLoops(b *testing.B) {
 			if tt.settled {
 				body = "Looks good to me."
 			}
-			for i, id := range bulkThreads(b, st, source.ID, ages, tt.settled) {
+			ids := bulkThreads(b, st, source.ID, ages, tt.settled)
+			const news = "News from the team."
+			if tt.statements > 0 {
+				_, err = st.DB().ExecContext(b.Context(), "UPDATE message_bodies SET body_text = ? WHERE message_id >= ?", news, ids[tt.wantLoops])
+				require.NoError(b, err)
+				if tt.wantLoops == 1 {
+					_, err = st.DB().ExecContext(b.Context(), "UPDATE messages SET conversation_id = (SELECT conversation_id FROM messages WHERE id = ?)", ids[0])
+					require.NoError(b, err)
+				}
+			}
+			for i, id := range ids {
+				if tt.statements > 0 && i == tt.wantLoops {
+					body = news
+				}
 				require.NoError(b, st.UpsertMessageRaw(id, realisticMail(i, body, tt.attachment)))
 			}
+			require.NoError(b, loops.Warm(b.Context(), st, 0))
 			b.ResetTimer()
 			for b.Loop() {
 				result, err := loops.List(b.Context(), st, loops.Options{}, loopNow)
 				require.NoError(b, err)
+				require.False(b, result.CoverageIncomplete)
 				require.Len(b, result.Loops, tt.wantLoops)
 			}
 		})

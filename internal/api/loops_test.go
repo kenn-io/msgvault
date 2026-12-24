@@ -35,6 +35,7 @@ func newLoopFixture(t *testing.T) *loopFixture {
 	owed := f.PersistEmail(storetest.EmailSpec{Thread: "owed", From: alex, To: []string{owner}, Subject: "Contract draft", Body: "Can you send the contract?", SentAt: now.Add(-5 * 24 * time.Hour)})
 	f.PersistEmail(storetest.EmailSpec{Thread: "asked", From: owner, To: []string{sam}, Subject: "Lunch Friday?", Body: "Are you free?", SentAt: now.Add(-20 * 24 * time.Hour)})
 	server := NewServerWithOptions(ServerOptions{Config: config.NewDefaultConfig(), Store: f.Store, Scheduler: newMockScheduler(), Logger: testLogger()})
+	t.Cleanup(func() { shutdownLoopServer(t, server) })
 	return &loopFixture{f: f, router: server.Router(), owed: owed}
 }
 
@@ -95,6 +96,7 @@ func TestListLoopsAnswersWhileGateBusyWithoutWritingEvidence(t *testing.T) {
 		Logger:        testLogger(),
 		OperationGate: gate,
 	})
+	t.Cleanup(func() { shutdownLoopServer(t, srv) })
 	evidence := func() int {
 		var count int
 		require.NoError(l.f.Store.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM loop_message_evidence`).Scan(&count))
@@ -146,6 +148,7 @@ func TestListLoopsHeldDuringBackupFreezeWithoutWritingEvidence(t *testing.T) { /
 		Logger:        testLogger(),
 		OperationGate: NewSerialOperationGate(),
 	})
+	t.Cleanup(func() { shutdownLoopServer(t, srv) })
 	evidence := func() int {
 		var count int
 		require.NoError(l.f.Store.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM loop_message_evidence`).Scan(&count))
@@ -399,6 +402,18 @@ func awaitLoopSignal(t *testing.T, ch <-chan struct{}) {
 	case <-time.After(10 * time.Second):
 		require.FailNow(t, "timed out waiting for loop worker")
 	}
+}
+
+func TestListLoopsFillsUncheckedMailWithCompleteCoverage(t *testing.T) {
+	f := storetest.New(t)
+	f.PersistEmail(storetest.EmailSpec{From: "no-reply@example.test", To: []string{storetest.OwnerAddress}, Body: "Receipt.", SentAt: time.Now().Add(-48 * time.Hour)})
+	st := &pausedLoopStore{MessageStore: f.Store, Store: f.Store, pauseAt: 1, paused: make(chan struct{}), resume: make(chan struct{})}
+	server := NewServerWithOptions(ServerOptions{Config: config.NewDefaultConfig(), Store: st, Scheduler: newMockScheduler(), Logger: testLogger()})
+	t.Cleanup(func() { shutdownLoopServer(t, server) })
+	fixture := loopFixture{f: f, router: server.Router()}
+	assert.False(t, fixture.list(t, "").CoverageIncomplete)
+	awaitLoopSignal(t, st.paused)
+	close(st.resume)
 }
 
 func TestIncompleteListsContinueEachQueuedScope(t *testing.T) {

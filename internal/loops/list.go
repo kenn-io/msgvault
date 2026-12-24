@@ -31,6 +31,7 @@ type Result struct {
 	Truncated          bool
 	SkippedUnparseable int
 	CoverageIncomplete bool
+	Unchecked          bool // Some email lacked evidence when the list started.
 }
 
 // MaxListEvidenceComputations bounds uncached message classifications per request.
@@ -129,38 +130,60 @@ func (r *storeReader) Evidence(id int64) (store.LoopMessageEvidence, error) {
 // find derives loops only from conversations whose detection completed. It
 // reads conversations oldest activity first, so a request that stops at
 // MaxListEvidenceComputations has reached the oldest ones.
-func find(ctx context.Context, st Store, q store.LoopQuery, now time.Time, marks map[int64]store.LoopMark, found func(Loop) error) (int, error) {
+func find(ctx context.Context, st Store, q store.LoopQuery, now time.Time, marks map[int64]store.LoopMark, found func(Loop) error) (int, bool, error) {
 	reader := &storeReader{ctx: ctx, st: st, left: listEvidenceBudget}
+	q.EvidenceVersion = evidenceVersion
+	var unchecked bool
 	var unparsed int
 	for conv, err := range st.LoopConversationsContext(ctx, q) {
 		if err != nil {
-			return unparsed, err
+			return unparsed, unchecked, err
 		}
+		unchecked = unchecked || conv.Unchecked
 		detection, err := Detect(conv, reader.in(conv))
 		if err != nil {
-			return unparsed, err
+			return unparsed, unchecked, err
 		}
 		unparsed += detection.Unparsed
 		for _, loop := range detection.Loops {
 			if loop, ok := openQuestions(loop, marks, now); ok {
 				if err := found(loop); err != nil {
-					return 0, err
+					return 0, unchecked, err
 				}
 			}
 		}
 	}
-	return unparsed, nil
+	return unparsed, unchecked, nil
 }
 
 // Warm prepares evidence for a person, or all conversations when personID is zero.
 func Warm(ctx context.Context, st Store, personID int64) error {
 	reader := &storeReader{ctx: ctx, st: st, left: math.MaxInt}
-	for conv, err := range st.LoopConversationsContext(ctx, store.LoopQuery{PersonID: personID}) {
+	for conv, err := range st.LoopConversationsContext(ctx, store.LoopQuery{PersonID: personID, EvidenceVersion: evidenceVersion}) {
 		if err != nil {
 			return err
 		}
-		if _, err := Detect(conv, reader.in(conv)); err != nil {
-			return err
+		reader.in(conv)
+		if reader.chat {
+			if _, err := Detect(conv, reader); err != nil {
+				return err
+			}
+			continue
+		}
+		if !conv.Unchecked {
+			continue
+		}
+		// Detection can skip no-reply senders and older, settled messages.
+		for m, err := range conv.Walk() {
+			if err != nil {
+				return err
+			}
+			if m.ListID != "" {
+				continue
+			}
+			if _, err := reader.Evidence(m.ID); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -186,7 +209,7 @@ func List(ctx context.Context, st Store, opts Options, now time.Time) (Result, e
 		return Result{}, err
 	}
 	var kept []Loop
-	unparsed, err := find(ctx, st, store.LoopQuery{PersonID: opts.PersonID}, now, marks,
+	unparsed, unchecked, err := find(ctx, st, store.LoopQuery{PersonID: opts.PersonID}, now, marks,
 		func(l Loop) error {
 			if opts.PersonID != 0 && l.Counterparty.PersonID != opts.PersonID {
 				return nil
@@ -210,7 +233,7 @@ func List(ctx context.Context, st Store, opts Options, now time.Time) (Result, e
 	if err != nil && !incomplete {
 		return Result{}, err
 	}
-	result := Result{Loops: kept, SkippedUnparseable: unparsed, CoverageIncomplete: incomplete}
+	result := Result{Loops: kept, SkippedUnparseable: unparsed, CoverageIncomplete: incomplete, Unchecked: unchecked}
 	if len(kept) > opts.Limit {
 		result.Loops, result.Truncated = kept[:opts.Limit], true
 	}
@@ -293,7 +316,7 @@ func requireAnchor(ctx context.Context, st Store, messageID int64, questions []i
 		return Loop{}, err
 	}
 	var anchored Loop
-	_, err = find(ctx, st, store.LoopQuery{ConversationID: ref.ConversationID}, now, marks,
+	_, _, err = find(ctx, st, store.LoopQuery{ConversationID: ref.ConversationID}, now, marks,
 		func(l Loop) error {
 			if l.Anchor.ID == messageID {
 				anchored = l
