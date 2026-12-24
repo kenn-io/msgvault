@@ -42,6 +42,7 @@ import (
 	"go.kenn.io/msgvault/internal/syncalert"
 	"go.kenn.io/msgvault/internal/taskclient"
 	"go.kenn.io/msgvault/internal/tasklinks"
+	"go.kenn.io/msgvault/internal/textutil"
 	"go.kenn.io/msgvault/internal/vector"
 	"go.kenn.io/msgvault/internal/vector/hybrid"
 	"go.kenn.io/msgvault/internal/vector/visual"
@@ -339,6 +340,7 @@ type Server struct {
 	mediaSearchSlots          *semaphore.Weighted
 	visualCoverageRateLimiter *RateLimiter
 	visualCoverageSlots       *semaphore.Weighted
+	messageExportSlots        *semaphore.Weighted
 	routeSlotWait             time.Duration
 	idleTracker               *IdleTracker
 	operationGate             OperationGate
@@ -844,6 +846,7 @@ func (s *Server) setupRouter() http.Handler {
 	s.visualCoverageRateLimiter = NewRateLimiter(
 		visualCoverageScansPerSecond, visualCoverageScanBurst)
 	s.visualCoverageSlots = semaphore.NewWeighted(visualCoverageConcurrency)
+	s.messageExportSlots = semaphore.NewWeighted(remoteExportConcurrency)
 	if s.routeSlotWait <= 0 {
 		s.routeSlotWait = defaultRouteSlotWait
 	}
@@ -890,6 +893,7 @@ func (s *Server) setupRouter() http.Handler {
 		mux.ServeHTTP(w, r)
 	})
 	h = s.analyticsEngineMiddleware(h)
+	h = s.agentTokenUseMiddleware(h)
 	h = operationGateMiddlewareWithUpgradeFailed(s.operationGate, s.requestGateEligible, s.archiveUpgradeFailedFunc)(h)
 	h = s.cardDAVUpgradePauseMiddleware(h)
 	h = s.csrfMiddleware(h)
@@ -1035,6 +1039,8 @@ func (s *Server) StartOnListener(ln net.Listener) error {
 		ReadTimeout:  s.readTimeout,
 		WriteTimeout: writeTimeout,
 		IdleTimeout:  120 * time.Second,
+		// The default is 1 MiB. The longest search requests stay far below this.
+		MaxHeaderBytes: 256 << 10,
 	}
 	s.serverMu.Lock()
 	if tcpAddr, ok := ln.Addr().(*net.TCPAddr); ok {
@@ -1515,7 +1521,7 @@ func (s *Server) loggerMiddleware(next http.Handler) http.Handler {
 				"method", r.Method,
 				"remote_addr", r.RemoteAddr,
 				"query_shape", queryShape,
-				pathKey, r.URL.Path,
+				pathKey, loggedPath(r),
 				"status", ww.Status(),
 				"bytes", ww.BytesWritten(),
 				"duration", time.Since(start),
@@ -1537,7 +1543,7 @@ func (s *Server) watchInProgressRequest(r *http.Request, start time.Time) func()
 		return func() {}
 	}
 	done := make(chan struct{})
-	method, path := r.Method, r.URL.Path
+	method, path := r.Method, loggedPath(r)
 	remoteAddr := r.RemoteAddr
 	queryShape := queryShapeForRequest(r)
 	requestID := requestIDFromContext(r.Context())
@@ -1575,7 +1581,7 @@ func (s *Server) recoverMiddleware(next http.Handler) http.Handler {
 			if recovered := recover(); recovered != nil {
 				s.logger.Error("panic serving request",
 					"panic", recovered,
-					pathKey, r.URL.Path,
+					pathKey, loggedPath(r),
 					"request_id", requestIDFromContext(r.Context()),
 				)
 				if !ww.WroteHeader() {
@@ -1587,12 +1593,28 @@ func (s *Server) recoverMiddleware(next http.Handler) http.Handler {
 	})
 }
 
+// loggedPath is the request path for a log line. Requests are logged before they
+// are authenticated, so its length cannot be left to the caller.
+func loggedPath(r *http.Request) string {
+	const maxBytes = 512
+	if path := textutil.PrefixBytes(r.URL.Path, maxBytes); len(path) < len(r.URL.Path) {
+		return path + "…"
+	}
+	return r.URL.Path
+}
+
 type requestIDKey struct{}
+
+// usableRequestID reports whether a caller's request ID is short printable ASCII
+// without spaces. It is written to every log line and stored with operations.
+func usableRequestID(id string) bool {
+	return id != "" && len(id) <= 128 && !strings.ContainsFunc(id, func(r rune) bool { return r <= ' ' || r > '~' })
+}
 
 func requestIDMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		id := r.Header.Get("X-Request-ID")
-		if id == "" {
+		if !usableRequestID(id) {
 			// Request IDs also own durable operation invocations, so they
 			// must stay distinct across daemon restarts.
 			id = "msgvault-" + rand.Text()
@@ -1705,7 +1727,7 @@ func (s *Server) loopbackRateLimitExemptWithAuth(r *http.Request, auth requestAu
 
 func (s *Server) logUnauthorizedAPIRequest(r *http.Request) {
 	s.logger.Warn("unauthorized API request",
-		pathKey, r.URL.Path,
+		pathKey, loggedPath(r),
 		"remote_addr", r.RemoteAddr,
 	)
 }
@@ -1742,6 +1764,10 @@ func (s *Server) handleDaemonShutdown(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write([]byte(`{"status":"shutting_down"}`))
 	go s.shutdownFunc()
 }
+
+// RuntimeToken returns the private token of this run of the daemon. It lets the
+// daemon's own clients show that they are local.
+func (s *Server) RuntimeToken() string { return s.shutdownToken }
 
 func (s *Server) handleDaemonIdentity(w http.ResponseWriter, r *http.Request) {
 	if s.shutdownToken == "" {

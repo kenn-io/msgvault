@@ -663,6 +663,56 @@ func TestPersistMessagesStoresEmailAsPersistMessageDoes(t *testing.T) {
 	assertions.Len(emailEvents(t, st, batchSource), 1, "the batched email's invite is derived after commit")
 }
 
+func TestEmailCalendarCanceledAfterCommit(t *testing.T) {
+	st := newRFC822IDBackfillBackendStore(t)
+	raw := inviteEmail(calendarFamilyDocument())
+	id, _ := persistInviteEmail(t, st, "request", raw)
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	st.deriveEmailCalendarAfterCommit(ctx, id, raw)
+	assert.NotContains(t, logs.String(), "level=WARN")
+}
+
+func TestEmailCalendarFailedSenderCheckKeepsEvent(t *testing.T) {
+	const organizer = "\r\nORGANIZER:mailto:organizer@example.com"
+	original := calendarDocument("REQUEST", "DTSTART:20270302T120000Z\r\nDURATION:PT1H\r\nRRULE:FREQ=DAILY;COUNT=2\r\nSUMMARY:Original"+organizer)
+	withResults := func(results string, calendar []byte) []byte {
+		return append([]byte("Authentication-Results: "+results+"\r\n"), inviteEmail(calendar)...)
+	}
+	const failed = "mx.example.net; spf=pass smtp.mailfrom=other.example; dmarc=fail (p=NONE) header.from=example.com"
+	for name, update := range map[string][]byte{
+		"replace":           calendarDocument("REQUEST", "SEQUENCE:9\r\nDTSTART:20270302T140000Z\r\nSUMMARY:Changed"+organizer),
+		"cancel":            calendarDocument("CANCEL", "SEQUENCE:9"+organizer),
+		"cancel occurrence": calendarDocument("CANCEL", "RECURRENCE-ID:20270303T120000Z\r\nSEQUENCE:9"+organizer),
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := require.New(t)
+			st := newRFC822IDBackfillBackendStore(t)
+			_, source := persistInviteEmail(t, st, "original", inviteEmail(original))
+			persistInviteEmailForSource(t, st, source, "forged", withResults(failed, update))
+			ids := emailEvents(t, st, source)
+			r.Len(ids, 1)
+			row := calendarRows(t, st, ids[0])[0]
+			r.Equal("Original", row.Subject)
+			r.Equal("confirmed", row.Event.Status)
+
+			persistInviteEmailForSource(t, st, source, "real", withResults("mx.example.net; dmarc=pass header.from=example.com", update))
+			var changed int
+			r.NoError(st.db.QueryRow(`SELECT COUNT(*) FROM calendar_events WHERE status = 'cancelled' OR message_id IN (SELECT id FROM messages WHERE subject = 'Changed')`).Scan(&changed))
+			r.Equal(1, changed, "the organizer's own email still counts")
+		})
+	}
+	t.Run("new event", func(t *testing.T) {
+		st := newRFC822IDBackfillBackendStore(t)
+		_, source := persistInviteEmail(t, st, "forwarded", withResults(failed, original))
+		require.Len(t, emailEvents(t, st, source), 1)
+	})
+}
+
 func emailSeries(prefix string, count int, props string) []byte {
 	var b strings.Builder
 	b.WriteString("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Example//EN\r\nMETHOD:REQUEST\r\n")

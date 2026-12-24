@@ -367,7 +367,7 @@ func (s *Store) restoreConfirmedMembershipsTx(ctx context.Context, tx *loggedTx,
 	if err := extendActivePersonMergeLineageTx(ctx, tx, personID, lo, hi, edges, false); err != nil {
 		return false, err
 	}
-	changed, err := s.bindPersonParticipantsOwnedTx(ctx, tx, personID, members, false)
+	changed, err := s.bindPersonParticipantsOwnedTx(ctx, tx, personID, members, personMemberOwner{})
 	if err != nil || !changed {
 		return changed, err
 	}
@@ -442,7 +442,7 @@ func (s *Store) linkParticipantsTx(
 			return err
 		}
 		if confirmMembership && personID != 0 {
-			if err := confirmCardDAVParticipantBindingsTx(ctx, tx, personID, unionMembers); err != nil {
+			if err := confirmPersonMembersTx(ctx, tx, personID, unionMembers); err != nil {
 				return err
 			}
 		}
@@ -550,7 +550,7 @@ func (s *Store) linkParticipantsTx(
 				if err != nil {
 					return err
 				}
-				changed, err = s.bindPersonParticipantsOwnedTx(ctx, tx, personID, unionMembers, owned)
+				changed, err = s.bindPersonParticipantsOwnedTx(ctx, tx, personID, unionMembers, personMemberOwner{cardDAV: owned, match: true})
 			}
 			if err != nil {
 				return err
@@ -799,6 +799,10 @@ func (s *Store) UnlinkParticipants(a, b int64) (int64, error) {
 		}
 		if n == 0 {
 			revision, err = s.currentIdentityRevisionTx(tx)
+			return err
+		}
+		// Unlinking evidence does not change who belongs to a saved person.
+		if err := confirmMatchedMembersTx(context.Background(), tx, affectedMembers); err != nil {
 			return err
 		}
 		if err := s.rejectAcceptedIdentityMatchesAcrossUnlinkTx(

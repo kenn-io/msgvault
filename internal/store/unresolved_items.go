@@ -362,6 +362,7 @@ func (s *Store) describeMessages(ctx context.Context, sourceID int64, sourceMess
 	if err != nil {
 		return nil, fmt.Errorf("describe messages: %w", err)
 	}
+	keyByRequestedID(s, descriptions, sourceMessageIDs)
 	return descriptions, nil
 }
 

@@ -1766,7 +1766,7 @@ type getMessageResponse struct {
 	DeletedAt            *time.Time                `json:"deleted_at,omitempty"`
 	SizeEstimate         int64                     `json:"size_estimate"`
 	HasAttachments       bool                      `json:"has_attachments"`
-	IsFromMe             bool                      `json:"is_from_me" jsonschema:"True when the account owner or a confirmed alias sent this message."`
+	IsFromMe             bool                      `json:"is_from_me" jsonschema:"True when From is the account owner or a confirmed alias, unproven."`
 	From                 []query.Address           `json:"from"`
 	To                   []query.Address           `json:"to"`
 	Cc                   []query.Address           `json:"cc"`
@@ -2064,17 +2064,12 @@ func (h *handlers) searchInMessage(ctx context.Context, req toolRequest) (*toolR
 	}
 
 	body, _ := automaticMessageBody(msg)
-	allMatches := findTermMatches(body, queryStr)
-	total := int64(len(allMatches))
-	if offset >= len(allMatches) {
-		return jsonResult(searchInMessageResponse{
-			paginatedResponse: newPaginatedResponse([]messageMatch{}, total, offset),
-			HiddenTextPresent: msg.HiddenTextPresent,
-		})
+	page, total, err := findTermMatches(ctx, body, queryStr, offset, limit)
+	if err != nil {
+		return messageLookupError("search message body", err)
 	}
-	end := min(offset+limit, len(allMatches))
 	return jsonResult(searchInMessageResponse{
-		paginatedResponse: newPaginatedResponse(allMatches[offset:end], total, offset),
+		paginatedResponse: newPaginatedResponse(page, total, offset),
 		HiddenTextPresent: msg.HiddenTextPresent,
 	})
 }
@@ -2089,27 +2084,37 @@ func automaticMessageBody(msg *query.MessageDetail) (string, string) {
 
 // findTermMatches compares runes in the original body under Unicode simple
 // case folding, so offsets, lines, and snippets point at the original bytes
-// and every sigma form (Σ, σ, ς) matches the others.
-func findTermMatches(body, term string) []messageMatch {
-	if body == "" || term == "" {
-		return nil
-	}
-	var matches []messageMatch
-	for pos := 0; pos < len(body); {
+// and every sigma form (Σ, σ, ς) matches the others. It returns up to limit
+// matches starting at offset, and counts all of them.
+func findTermMatches(ctx context.Context, body, term string, offset, limit int) ([]messageMatch, int64, error) {
+	page := []messageMatch{}
+	total, line := 0, 1
+	for pos, nextCheck := 0, 0; pos < len(body); {
+		if pos >= nextCheck {
+			if err := ctx.Err(); err != nil {
+				return nil, 0, err
+			}
+			nextCheck = pos + 1<<20
+		}
 		if n := foldPrefixLen(body[pos:], term); n > 0 {
-			start, end := contextWindow(len(body), pos, n, searchContextChars)
-			charOffset := pos
-			line := lineNumberAt(body, pos)
-			matches = append(matches, messageMatch{
-				CharOffset: &charOffset,
-				Snippet:    bodyByteSlice(body, start, end),
-				Line:       &line,
-			})
+			if total >= offset && len(page) < limit {
+				start, end := contextWindow(len(body), pos, n, searchContextChars)
+				charOffset, matchLine := pos, line
+				page = append(page, messageMatch{
+					CharOffset: &charOffset,
+					Snippet:    bodyByteSlice(body, start, end),
+					Line:       &matchLine,
+				})
+			}
+			total++
+		}
+		if body[pos] == '\n' {
+			line++
 		}
 		_, size := utf8.DecodeRuneInString(body[pos:])
 		pos += size
 	}
-	return matches
+	return page, int64(total), nil
 }
 
 // foldPrefixLen returns the byte length of the prefix of s that equals term

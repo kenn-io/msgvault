@@ -49,6 +49,22 @@ func (a AccountListResponse) Validate() error {
 	return errors
 }
 
+type AccountMergeResult struct {
+	// AgentTokensEnded Labels of agent tokens that the merge ends, or would end in a dry run, because it adds messages they were not issued for.
+	AgentTokensEnded    []string `json:"agent_tokens_ended,omitempty"`
+	AlreadyMerged       bool     `json:"already_merged"`
+	AmbiguousMatches    int64    `json:"ambiguous_matches"`
+	AttachmentsCopied   int64    `json:"attachments_copied"`
+	CheckpointConflicts int64    `json:"checkpoint_conflicts"`
+	ConversationsMoved  int64    `json:"conversations_moved"`
+	DryRun              bool     `json:"dry_run"`
+	DuplicatesHidden    int64    `json:"duplicates_hidden"`
+	FromSourceID        int64    `json:"from_source_id"`
+	IdentitiesMerged    int64    `json:"identities_merged"`
+	IntoSourceID        int64    `json:"into_source_id"`
+	MessagesMoved       int64    `json:"messages_moved"`
+}
+
 type AccountScope struct {
 	Addresses    []string `json:"addresses,omitempty"`
 	Inbound      *bool    `json:"inbound,omitempty"`
@@ -2963,11 +2979,14 @@ type CliMessageResponse struct {
 	Labels            []string               `json:"labels" validate:"required"`
 	LinkedMessageIds  []int64                `json:"linked_message_ids,omitempty"`
 	MessageType       *string                `json:"message_type,omitzero"`
-	ReceivedAt        *time.Time             `json:"received_at" validate:"required"`
-	RelatedMessageID  *int64                 `json:"related_message_id,omitempty"`
-	ReplyToMessageID  *int64                 `json:"reply_to_message_id,omitempty"`
-	Rfc822MessageID   *string                `json:"rfc822_message_id,omitzero"`
-	SenderAuth        *SenderAuthVerdict     `json:"sender_auth,omitempty"`
+
+	// RawVersions Earlier raw payloads replaced by later writes, oldest first
+	RawVersions      []MessageRawVersion `json:"raw_versions,omitempty"`
+	ReceivedAt       *time.Time          `json:"received_at" validate:"required"`
+	RelatedMessageID *int64              `json:"related_message_id,omitempty"`
+	ReplyToMessageID *int64              `json:"reply_to_message_id,omitempty"`
+	Rfc822MessageID  *string             `json:"rfc822_message_id,omitzero"`
+	SenderAuth       *SenderAuthVerdict  `json:"sender_auth,omitempty"`
 
 	// SenderClass Authentication-gated sender identity class, derived at read time.
 	SenderClass *CliMessageResponseSenderClass `json:"sender_class,omitempty"`
@@ -3055,6 +3074,13 @@ func (c CliMessageResponse) Validate() error {
 	}
 	if err := typesValidator.Var(c.Labels, "required"); err != nil {
 		errors = errors.Append("Labels", err)
+	}
+	for i, item := range c.RawVersions {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("RawVersions[%d]", i), err)
+			}
+		}
 	}
 	if c.ReceivedAt != nil {
 		if err := typesValidator.Var(c.ReceivedAt, "required"); err != nil {
@@ -3935,6 +3961,7 @@ type DeletionManifestSummary struct {
 	ID           string    `json:"id" validate:"required"`
 	MessageCount int64     `json:"message_count"`
 	Status       string    `json:"status" validate:"required"`
+	Succeeded    *int64    `json:"succeeded,omitempty"`
 }
 
 func (d DeletionManifestSummary) Validate() error {
@@ -9145,12 +9172,15 @@ type MessageDetail struct {
 	Labels          []string         `json:"labels" validate:"required"`
 
 	// LinkedMessageIds Visible messages explicitly linked from either side of an import
-	LinkedMessageIds []int64            `json:"linked_message_ids,omitempty"`
-	MessageType      *string            `json:"message_type,omitzero"`
-	Recipients       *MessageRecipients `json:"recipients,omitempty"`
-	RelatedMessageID *int64             `json:"related_message_id,omitempty"`
-	ReplyToMessageID *int64             `json:"reply_to_message_id,omitempty"`
-	SenderAuth       *SenderAuthVerdict `json:"sender_auth,omitempty"`
+	LinkedMessageIds []int64 `json:"linked_message_ids,omitempty"`
+	MessageType      *string `json:"message_type,omitzero"`
+
+	// RawVersions Earlier raw payloads replaced by later writes, oldest first
+	RawVersions      []MessageRawVersion `json:"raw_versions,omitempty"`
+	Recipients       *MessageRecipients  `json:"recipients,omitempty"`
+	RelatedMessageID *int64              `json:"related_message_id,omitempty"`
+	ReplyToMessageID *int64              `json:"reply_to_message_id,omitempty"`
+	SenderAuth       *SenderAuthVerdict  `json:"sender_auth,omitempty"`
 
 	// SenderClass Authentication-gated sender identity class, derived at read time.
 	SenderClass *MessageDetailSenderClass `json:"sender_class,omitempty"`
@@ -9209,6 +9239,13 @@ func (m MessageDetail) Validate() error {
 	}
 	if err := typesValidator.Var(m.Labels, "required"); err != nil {
 		errors = errors.Append("Labels", err)
+	}
+	for i, item := range m.RawVersions {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("RawVersions[%d]", i), err)
+			}
+		}
 	}
 	if m.Recipients != nil {
 		if v, ok := any(m.Recipients).(runtime.Validator); ok {
@@ -9416,6 +9453,15 @@ func (m MessageListResponse) Validate() error {
 		return nil
 	}
 	return errors
+}
+
+type MessageRawVersion struct {
+	RawFormat  string    `json:"raw_format" validate:"required"`
+	ReplacedAt time.Time `json:"replaced_at" validate:"required"`
+}
+
+func (m MessageRawVersion) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(m))
 }
 
 type MessageRecipients struct {
@@ -16648,6 +16694,7 @@ type RunSavedViewResponse struct {
 	ResultKind             RunSavedViewResponseResultKind `json:"result_kind" validate:"required"`
 	Rows                   []EntryRow                     `json:"rows,omitempty"`
 	SavedView              SavedView                      `json:"saved_view"`
+	ScopeCounts            []SavedViewScopeCount          `json:"scope_counts,omitempty"`
 	SearchDeletionScope    *string                        `json:"search_deletion_scope,omitzero"`
 	SearchProvenance       SearchProvenance               `json:"search_provenance"`
 	TotalCount             *int64                         `json:"total_count,omitempty"`
@@ -16687,6 +16734,13 @@ func (r RunSavedViewResponse) Validate() error {
 	if v, ok := any(r.SavedView).(runtime.Validator); ok {
 		if err := v.Validate(); err != nil {
 			errors = errors.Append("SavedView", err)
+		}
+	}
+	for i, item := range r.ScopeCounts {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("ScopeCounts[%d]", i), err)
+			}
 		}
 	}
 	if v, ok := any(r.SearchProvenance).(runtime.Validator); ok {
@@ -16764,6 +16818,15 @@ func (s SavedViewFilter) Validate() error {
 		return nil
 	}
 	return errors
+}
+
+type SavedViewScopeCount struct {
+	Count int64  `json:"count"`
+	Value string `json:"value" validate:"required"`
+}
+
+func (s SavedViewScopeCount) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(s))
 }
 
 type SavedViewSort struct {
@@ -17782,20 +17845,6 @@ type SourceIdentityResponse struct {
 
 func (s SourceIdentityResponse) Validate() error {
 	return runtime.ConvertValidatorError(typesValidator.Struct(s))
-}
-
-type SourceMergeResult struct {
-	AlreadyMerged       bool  `json:"already_merged"`
-	AmbiguousMatches    int64 `json:"ambiguous_matches"`
-	AttachmentsCopied   int64 `json:"attachments_copied"`
-	CheckpointConflicts int64 `json:"checkpoint_conflicts"`
-	ConversationsMoved  int64 `json:"conversations_moved"`
-	DryRun              bool  `json:"dry_run"`
-	DuplicatesHidden    int64 `json:"duplicates_hidden"`
-	FromSourceID        int64 `json:"from_source_id"`
-	IdentitiesMerged    int64 `json:"identities_merged"`
-	IntoSourceID        int64 `json:"into_source_id"`
-	MessagesMoved       int64 `json:"messages_moved"`
 }
 
 type SourceReference struct {

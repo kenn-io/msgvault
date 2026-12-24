@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -14,6 +15,9 @@ type ConversationParticipantIdentity struct {
 	IdentifierValue string
 	DisplayName     string
 	Email           string
+	// UnverifiedEmail is an address that the provider does not vouch for. It is
+	// recorded as an observation, but never selects or joins a contact.
+	UnverifiedEmail string
 	Phone           string
 }
 
@@ -29,6 +33,7 @@ func normalizeConversationParticipantIdentity(in ConversationParticipantIdentity
 	in.IdentifierValue = strings.TrimSpace(in.IdentifierValue)
 	in.DisplayName = strings.TrimSpace(in.DisplayName)
 	in.Email = strings.ToLower(strings.TrimSpace(in.Email))
+	in.UnverifiedEmail = strings.ToLower(strings.TrimSpace(in.UnverifiedEmail))
 	if in.IdentifierType == "" || in.IdentifierValue == "" {
 		return ConversationParticipantIdentity{}, errors.New("identifier type and value are required")
 	}
@@ -210,8 +215,8 @@ func (s *Store) ResolveConversationParticipantContext(ctx context.Context, room 
 			return err
 		}
 		recordAdmittedObservations := func() error {
-			if input.Email != "" {
-				if err := s.recordProviderEmailObservationTx(ctx, tx, result.ParticipantID, sourceID, room, input.Email); err != nil {
+			if email := cmp.Or(input.Email, input.UnverifiedEmail); email != "" {
+				if err := s.recordProviderEmailObservationTx(ctx, tx, result.ParticipantID, sourceID, room, email); err != nil {
 					return err
 				}
 			}
@@ -440,7 +445,8 @@ func (s *Store) admittedConversationObservationsPresentTx(
 	ctx context.Context, tx *loggedTx, room, participantID int64, storedDisplayName string, input ConversationParticipantIdentity,
 ) (bool, error) {
 	needDisplayName := input.DisplayName != "" && strings.TrimSpace(storedDisplayName) == input.DisplayName
-	if input.Email == "" && input.Phone == "" && input.IdentifierType == sourceTypeBeeper && !needDisplayName {
+	email := cmp.Or(input.Email, input.UnverifiedEmail)
+	if email == "" && input.Phone == "" && input.IdentifierType == sourceTypeBeeper && !needDisplayName {
 		return true, nil
 	}
 	var sourceID int64
@@ -453,8 +459,8 @@ func (s *Store) admittedConversationObservationsPresentTx(
 		err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM participant_contact_observation_conversations WHERE observation_id=? AND conversation_id=?)`, obsID, room).Scan(&ok)
 		return ok, err
 	}
-	if input.Email != "" {
-		normalized, err := NormalizeServiceValue(nil, ContactAddressEmail, input.Email)
+	if email != "" {
+		normalized, err := NormalizeServiceValue(nil, ContactAddressEmail, email)
 		if err != nil {
 			return false, err
 		}

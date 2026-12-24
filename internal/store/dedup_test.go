@@ -567,6 +567,25 @@ func TestStore_RFC822IDBackfillHandlesNULByBackend(t *testing.T) {
 	}
 }
 
+func TestStore_RFC822IDBackfillSkipsOversizedID(t *testing.T) {
+	require := require.New(t)
+	f := storetest.New(t)
+	messageID := newRFC822Message(t, f, "oversized", "")
+	other := newRFC822Message(t, f, "other", "")
+	// Hashes do not compress, so PostgreSQL cannot fit this ID in an index entry.
+	require.NoError(f.Store.UpsertMessageRaw(messageID, []byte("Message-ID: <"+unindexableText("id")+">\r\n\r\nBody")))
+	require.NoError(f.Store.UpsertMessageRaw(other, []byte("Message-ID: <other@example.test>\r\n\r\nBody")))
+
+	plan, err := f.Store.PlanRFC822IDBackfill(t.Context(), []int64{f.Source.ID})
+	require.NoError(err)
+	require.Equal(int64(1), plan.Failed)
+	updated, err := f.Store.ApplyRFC822IDBackfill(t.Context(), []int64{f.Source.ID}, plan, nil)
+	require.NoError(err)
+	require.Equal(int64(1), updated)
+	require.Empty(storedRFC822ID(t, f.Store, messageID))
+	require.Equal("other@example.test", storedRFC822ID(t, f.Store, other))
+}
+
 func TestStore_ApplyRFC822IDBackfillCommitsSanitizedInvalidUTF8ID(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
@@ -920,6 +939,30 @@ func TestStore_ApplyRFC822IDBackfillDoesNotOvercountRolledBackBatch(t *testing.T
 	`).Scan(&count)
 	require.NoError(err, "count backfilled rows")
 	require.Equal(int64(0), count, "backfilled rows after rollback")
+}
+
+func TestStore_MergeDuplicates_RawHistory(t *testing.T) {
+	f := storetest.New(t)
+	survivor := newRFC822Message(t, f, "survivor", "history")
+	duplicate := newRFC822Message(t, f, "duplicate", "history")
+	add := func(id int64, format, replaced string) {
+		t.Helper()
+		_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`
+			INSERT INTO message_raw_history (message_id, raw_data, raw_format, replaced_at)
+			VALUES (?, ?, ?, ?)`), id, []byte(format), format, replaced)
+		require.NoError(t, err)
+	}
+	add(survivor, "later", "2024-01-02 00:00:00")
+	add(duplicate, "earlier", "2024-01-01 00:00:00")
+	add(duplicate, "later", "2024-01-02 00:00:00")
+
+	_, err := f.Store.MergeDuplicates(t.Context(), survivor, []int64{duplicate}, "batch-history")
+	require.NoError(t, err)
+	msg, err := f.Store.GetMessageContext(t.Context(), survivor)
+	require.NoError(t, err)
+	require.Len(t, msg.RawVersions, 2)
+	assert.Equal(t, "earlier", msg.RawVersions[0].RawFormat)
+	assert.Equal(t, "later", msg.RawVersions[1].RawFormat)
 }
 
 func TestStore_MergeDuplicates_BackfillsRawMIME(t *testing.T) {

@@ -20,7 +20,7 @@ func TestTeamsTeamRosterFetchDoesNotAdmitRichIdentity(t *testing.T) {
 
 	st := testutil.NewTestStore(t)
 	st.DB().SetMaxOpenConns(1)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"value":[{"id":"synthetic-member","userId":"synthetic-object","email":"teams-roster@example.test","displayName":"Fetched team name"}]}`))
 	}))

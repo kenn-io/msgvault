@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"database/sql"
+	"math"
 	"strings"
 	"testing"
 
@@ -65,6 +66,31 @@ func TestUpsertAttachmentRecordPersistsRoleProvenanceAndSourcePartKey(t *testing
 	assert.Equal(store.AttachmentRoleSourceProviderExplicit, file.RoleSource)
 	assert.Equal("provider:file-1", file.SourcePartKey)
 	assert.Equal("asset-1@example.invalid", file.ContentID)
+}
+
+func TestUpsertAttachmentRecordDropsImpossibleDimensions(t *testing.T) {
+	require := require.New(t)
+	f := storetest.New(t)
+	messageID := f.CreateMessage("impossible-dimensions")
+	read := func() (width, height, duration sql.NullInt64) {
+		require.NoError(f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind(
+			`SELECT width, height, duration_ms FROM attachments WHERE message_id = ?`), messageID).Scan(&width, &height, &duration))
+		return width, height, duration
+	}
+	largest := sql.NullInt64{Int64: math.MaxInt32, Valid: true}
+
+	require.NoError(f.Store.UpsertAttachmentRecord(t.Context(), messageID, store.AttachmentWrite{
+		Filename: "clip.mp4", ContentHash: strings.Repeat("ab", 32), SourcePartKey: "clip",
+		Width: math.MaxInt32, Height: -1, DurationMS: math.MaxInt32 + 1,
+	}))
+	width, height, duration := read()
+	assert.Equal(t, []sql.NullInt64{largest, {}, {}}, []sql.NullInt64{width, height, duration})
+
+	require.NoError(f.Store.UpdateAttachmentMediaMetadataContext(t.Context(), messageID, store.AttachmentWrite{
+		SourcePartKey: "clip", MediaType: "video", Width: 1 << 40, Height: largest.Int64, DurationMS: -1,
+	}))
+	width, height, duration = read()
+	assert.Equal(t, []sql.NullInt64{{}, largest, {}}, []sql.NullInt64{width, height, duration})
 }
 
 func TestLegacyUpsertAttachmentFailsClosed(t *testing.T) {
