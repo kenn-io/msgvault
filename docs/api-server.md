@@ -4108,6 +4108,11 @@ concurrency caps with a brief queue wait:
 - `GET /api/v1/media/search`: 1 req/s (burst 2), up to 2 concurrent requests
 - `GET /api/v1/multimodal/status?coverage=1`: 1 request per 15 seconds (burst 1), 1 concurrent scan
 
+Remote clients can run one `GET /api/v1/cli/messages/export` at a time; a second
+one waits briefly and then gets `429 message_export_busy`. An export to a remote
+client, or within a host's source scope, ends when the client reads nothing for
+one minute.
+
 ## CORS
 
 Cross-Origin Resource Sharing is disabled by default. To allow browser-based
