@@ -81,6 +81,7 @@ type APIMessage struct {
 
 	ImportedRecords  []mailrecords.ImportedRecord
 	LinkedMessageIDs []int64
+	RawVersions      []MessageRawVersion
 
 	SenderAuth           *senderauth.Verdict
 	ReplyToMessageID     *int64
@@ -473,6 +474,11 @@ func (s *Store) GetMessageContext(ctx context.Context, id int64) (*APIMessage, e
 	}
 	m.Headers = make(map[string]string)
 
+	// Read history last so an edit observed in the body includes its predecessor.
+	m.RawVersions, err = MessageRawVersionsContext(ctx, ReadDBContext(ctx, s.DB()), s.Rebind, m.ID)
+	if err != nil {
+		return nil, err
+	}
 	return &m, nil
 }
 
@@ -871,6 +877,9 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 			"m.source_id IN ("+strings.Join(placeholders, ",")+")")
 	}
 
+	if scope := q.ConversationScope.Condition("m."); scope != "" {
+		conditions = append(conditions, scope)
+	}
 	// conversation_id: filters one or more internal conversation scopes.
 	// Repeated operators are alternatives within the same dimension.
 	if q.ConversationIDs != nil {

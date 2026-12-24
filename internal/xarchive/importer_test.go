@@ -288,7 +288,7 @@ func TestImportUnsafeMediaAndFatalDestination(t *testing.T) {
 				testutil.WriteFile(t, root, media, nil)
 				f, err := os.OpenFile(filepath.Join(root, media), os.O_WRONLY, 0600)
 				require.NoError(err)
-				require.NoError(f.Truncate(1 << 30))
+				require.NoError(f.Truncate(1 << 30)) //nolint:kennlint // benchtest: sparse file above the size limit
 				require.NoError(f.Close())
 			case "destination":
 				testutil.WriteFile(t, root, media, []byte("image"))

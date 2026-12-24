@@ -1200,7 +1200,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 
 	// Start the schedulers
 	sched.Start()
-	beeperEvents := startBeeperEvents(ctx, cfg, sched, beeperJobRegistered, logger)
+	beeperEvents := startBeeperEvents(ctx, cfg, sched, beeperJobRegistered, beeperWakeupWindow, logger)
 	defer beeperEvents.Stop()
 	startSQLiteMaintenanceJob(sched, s, logger)
 	mediaSched.Start()
@@ -3766,6 +3766,10 @@ func (a *storeAPIAdapter) RemoveSourcesFromCollectionContext(
 	sourceIDs []int64,
 ) error {
 	return a.store.RemoveSourcesFromCollectionContext(ctx, name, sourceIDs)
+}
+
+func (a *storeAPIAdapter) RenameCollectionContext(ctx context.Context, name, newName string) error {
+	return a.store.RenameCollectionContext(ctx, name, newName)
 }
 
 func (a *storeAPIAdapter) DeleteCollection(name string) error {

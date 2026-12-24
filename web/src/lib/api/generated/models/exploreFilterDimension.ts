@@ -19,4 +19,5 @@ export const ExploreFilterDimension = {
   account: "account",
   inbox_state: "inbox_state",
   read_state: "read_state",
+  conversation_scope: "conversation_scope",
 } as const;

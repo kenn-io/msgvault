@@ -986,6 +986,7 @@ func TestRemoveNonMatrixAccountDoesNotWaitForMatrixLifecycleLock(t *testing.T) {
 }
 
 func TestRemoveAccountCmd_LiveSQLWhileRemovalPausedAfterCascade(t *testing.T) {
+	useRealCacheRebuild(t)
 	cfg := testConfigValue()
 	require := require.New(t)
 	assert := assert.New(t)
@@ -1071,6 +1072,7 @@ func TestRemoveAccountCmd_LiveSQLWhileRemovalPausedAfterCascade(t *testing.T) {
 // staleness probes compare against, so the sync state must be gone and the
 // next probe must demand a full rebuild.
 func TestRemoveAccountCmd_FailedCacheRebuildInvalidatesSyncState(t *testing.T) {
+	useRealCacheRebuild(t)
 	cfg := testConfigValue()
 
 	require := require.New(t)
@@ -1130,6 +1132,7 @@ func TestRemoveAccountCmd_FailedCacheRebuildInvalidatesSyncState(t *testing.T) {
 }
 
 func TestRemoveAccountCmd_CascadeFailureRestoresCache(t *testing.T) {
+	useRealCacheRebuild(t)
 	cfg := testConfigValue()
 
 	require := require.New(t)
@@ -1181,6 +1184,7 @@ func TestRemoveAccountCmd_CascadeFailureRestoresCache(t *testing.T) {
 }
 
 func TestRemoveAccountCmd_CascadeFailureJoinsRecoveryFailure(t *testing.T) {
+	useRealCacheRebuild(t)
 	cfg := testConfigValue()
 
 	require := require.New(t)
@@ -1261,6 +1265,7 @@ func TestRemoveAccountCmd_LockFailureLeavesSourceUntouched(t *testing.T) {
 // keeps its DuckDB engine, so read_parquet over the messages glob must
 // return zero rows instead of failing on an empty directory.
 func TestRemoveAccountCmd_LastAccountLeavesReadableEmptyCache(t *testing.T) {
+	useRealCacheRebuild(t)
 	cfg := testConfigValue()
 
 	require := require.New(t)
@@ -1268,8 +1273,7 @@ func TestRemoveAccountCmd_LastAccountLeavesReadableEmptyCache(t *testing.T) {
 	dbPath := filepath.Join(tmpDir, "msgvault.db")
 
 	s := testutil.NewSQLiteTestStoreAt(t, dbPath)
-	seedMessageWithAttachment(t, s, "test@example.com",
-		"thread1", "msg1", "aa/bb/a.pdf", "hash-a")
+	seedQueryableMessageWithAttachment(t, s)
 	_ = s.Close()
 
 	savedCfg := cfg
@@ -1283,6 +1287,7 @@ func TestRemoveAccountCmd_LastAccountLeavesReadableEmptyCache(t *testing.T) {
 
 	_, err := cachebuild.Build(t.Context(), dbPath, cfg.AnalyticsDir(), true)
 	require.NoError(err, "initial cache build")
+	require.Equal(1, cachetest.CountCachedMessages(t, cfg.AnalyticsDir(), 0), "the cache starts with a message to remove")
 
 	root := newTestRootCmd()
 	root.SetContext(testCtx)

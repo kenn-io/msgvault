@@ -435,6 +435,14 @@ func importedRecordsFromGenerated(records []generated.ImportedRecord) []mailreco
 	return result
 }
 
+func rawVersionsFromGenerated(versions []generated.MessageRawVersion) []store.MessageRawVersion {
+	out := make([]store.MessageRawVersion, len(versions))
+	for i, v := range versions {
+		out[i] = store.MessageRawVersion{RawFormat: v.RawFormat, ReplacedAt: v.ReplacedAt}
+	}
+	return out
+}
+
 func cliMessageDetailFromGenerated(resp *generated.GetCLIMessageResponse) *query.MessageDetail {
 	if resp == nil {
 		return &query.MessageDetail{}
@@ -444,6 +452,7 @@ func cliMessageDetailFromGenerated(resp *generated.GetCLIMessageResponse) *query
 		RelatedMessageID:     resp.RelatedMessageID,
 		ImportedRecords:      importedRecordsFromGenerated(resp.ImportedRecords),
 		LinkedMessageIDs:     resp.LinkedMessageIds,
+		RawVersions:          rawVersionsFromGenerated(resp.RawVersions),
 		ID:                   resp.ID,
 		SenderAuth:           senderAuthFromGenerated(resp.SenderAuth),
 		Readout:              senderClassFromGenerated(resp.SenderClass, resp.SenderClassBasis, resp.SenderRelationship),

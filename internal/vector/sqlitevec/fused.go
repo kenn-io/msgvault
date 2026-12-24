@@ -230,6 +230,9 @@ func (b *Backend) fusedSearchExact(ctx context.Context, req vector.FusedRequest,
 		}
 		conversationSQL = `AND m.conversation_id IN (SELECT value FROM json_each(:conversation_ids))`
 	}
+	if scope := req.Filter.ConversationScope.Condition("m."); scope != "" {
+		conversationSQL += " AND " + scope
+	}
 	var exactMessageTypes []string
 	includeLegacyEmail := false
 	for _, value := range req.Filter.MessageTypes {

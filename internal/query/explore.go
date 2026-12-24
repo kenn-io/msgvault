@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -51,6 +50,9 @@ func (e *DuckDBEngine) Explore(ctx context.Context, request ExploreRequest) (*Ex
 		return nil, err
 	}
 	conditions, conditionArgs := e.exploreConditions(request)
+	if err := e.collectScopeCounts(ctx, request, conditions, conditionArgs); err != nil {
+		return nil, err
+	}
 	candidateRankExpression, candidateRankArgs := buildExploreCandidateRank(request.Search)
 	limit := request.Page.Limit
 	if limit == 0 {
@@ -309,14 +311,7 @@ func duckDBExploreDialect() exploreConditionDialect {
 			if len(ids) > 4096 {
 				return "message_id IN (SELECT UNNEST(?::BIGINT[]))", []any{ids}
 			}
-			buf := []byte("message_id IN (")
-			for i, id := range ids {
-				if i > 0 {
-					buf = append(buf, ',')
-				}
-				buf = strconv.AppendInt(buf, id, 10)
-			}
-			return string(append(buf, ')')), nil
+			return "message_id IN (" + search.IDList(ids) + ")", nil
 		},
 	}
 }
@@ -357,6 +352,9 @@ func buildExploreConditionsWithDialect(request ExploreRequest, dialect exploreCo
 		conditions = append(conditions, "("+strings.Join(parts, " OR ")+")")
 	}
 	appendIntAnyOf(request.Context.SourceIDs, "source_id = ?")
+	if scope := request.Context.ConversationScope.Condition(""); scope != "" {
+		conditions = append(conditions, scope)
+	}
 	mailboxConditions, mailboxArgs := mailboxStateConditions(request.Context, "")
 	conditions = append(conditions, mailboxConditions...)
 	args = append(args, mailboxArgs...)

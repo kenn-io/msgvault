@@ -83,7 +83,7 @@ CREATE TABLE IF NOT EXISTS communication_service_discoveries (
 
 -- Message sources (accounts from different platforms)
 CREATE TABLE IF NOT EXISTS sources (
-    id INTEGER PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
     source_type TEXT NOT NULL,  -- 'gmail', 'apple_messages', 'google_messages', 'whatsapp'
     identifier TEXT NOT NULL,   -- email, phone number, or account ID
     display_name TEXT,
@@ -1328,7 +1328,7 @@ CREATE INDEX IF NOT EXISTS idx_person_uid_aliases_survivor
 
 -- Conversations (threads for email, chats for messaging)
 CREATE TABLE IF NOT EXISTS conversations (
-    id INTEGER PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
     source_id INTEGER NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
 
     -- Platform-specific ID for dedup on re-import
@@ -1810,6 +1810,17 @@ CREATE TABLE IF NOT EXISTS message_raw (
     compression TEXT DEFAULT 'zlib',
     encryption_version INTEGER DEFAULT 0
 );
+
+-- Preserve each replaced payload, including reversions and timestamp ties.
+CREATE TABLE IF NOT EXISTS message_raw_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    raw_data BLOB NOT NULL,
+    raw_format TEXT NOT NULL,
+    compression TEXT,
+    replaced_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_message_raw_history_message ON message_raw_history(message_id, id);
 
 CREATE TABLE IF NOT EXISTS email_calendar_pending (
     message_id INTEGER PRIMARY KEY REFERENCES message_raw(message_id) ON DELETE CASCADE

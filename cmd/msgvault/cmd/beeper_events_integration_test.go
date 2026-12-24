@@ -174,7 +174,7 @@ func testBeeperEventArchive(t *testing.T, outage bool) {
 	sched.Start()
 	defer func() { <-sched.Stop().Done() }()
 
-	beeperEvents := startBeeperEvents(ctx, cfg, sched, true, testDiscardLogger())
+	beeperEvents := startBeeperEvents(ctx, cfg, sched, true, time.Millisecond, testDiscardLogger())
 	require.NotNil(t, beeperEvents)
 	defer beeperEvents.Stop()
 

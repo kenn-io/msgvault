@@ -570,6 +570,7 @@ func TestEngineGetMessagePreservesGeneratedDetailMetadata(t *testing.T) {
 			"has_attachments":     true,
 			"size_bytes":          2048,
 			"body":                "Hello, generated world!",
+			"raw_versions":        []map[string]string{{"raw_format": "sms_json", "replaced_at": "2026-01-02T03:04:05Z"}},
 			"hidden_text_present": true,
 			"attachments": []map[string]any{{
 				"id":           52,
@@ -589,6 +590,9 @@ func TestEngineGetMessagePreservesGeneratedDetailMetadata(t *testing.T) {
 	require.NotNil(msg, "GetMessage returned nil")
 	assert.Equal("msg-42", msg.SourceMessageID, "SourceMessageID")
 	assert.Equal("Team chat", msg.ConversationTitle, "ConversationTitle")
+	require.Len(msg.RawVersions, 1)
+	assert.Equal("sms_json", msg.RawVersions[0].RawFormat)
+	assert.Equal("2026-01-02T03:04:05Z", msg.RawVersions[0].ReplacedAt.UTC().Format(time.RFC3339))
 	assert.Equal(store.baseURL+"/messages/42", msg.WebURL)
 	assert.Equal("sms", msg.MessageType, "MessageType")
 	assert.True(msg.HiddenTextPresent)

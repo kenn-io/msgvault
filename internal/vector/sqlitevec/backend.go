@@ -1648,6 +1648,9 @@ func (b *Backend) filteredMessageIDsLimit(ctx context.Context, f vector.Filter, 
 			args = append(args, id)
 		}
 	}
+	if scope := f.ConversationScope.Condition("m."); scope != "" {
+		clauses = append(clauses, scope)
+	}
 	if len(f.ConversationIDs) > 0 {
 		clauses = append(clauses, inClause("m.conversation_id", f.ConversationIDs))
 		for _, id := range f.ConversationIDs {

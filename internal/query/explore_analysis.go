@@ -154,6 +154,9 @@ func (e *DuckDBEngine) exploreGroups(ctx context.Context, request ExploreGroupRe
 			return nil, err
 		}
 		conditions, legacyArgs := e.exploreConditions(explore)
+		if err := e.collectScopeCounts(ctx, explore, conditions, legacyArgs); err != nil {
+			return nil, err
+		}
 		args = legacyArgs
 		if narrowDomain && request.Dimension == "domain" && request.GroupKey != "" {
 			// Keep every selected fragment of a matching chat: its domain can
@@ -751,6 +754,9 @@ func (e *DuckDBEngine) ExploreFiles(ctx context.Context, request ExploreFilesReq
 		return nil, err
 	}
 	conditions, args := e.exploreConditions(explore)
+	if err := e.collectScopeCounts(ctx, explore, conditions, args); err != nil {
+		return nil, err
+	}
 	limit := request.Page.Limit
 	if limit == 0 {
 		limit = maxExploreFilesLimit

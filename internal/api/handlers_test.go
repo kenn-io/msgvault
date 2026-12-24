@@ -658,7 +658,33 @@ func TestHandleCLICollectionMutations(t *testing.T) {
 	require.NoError(err, "GetCollectionByName after remove")
 	assert.Equal([]int64{bob.ID}, coll.SourceIDs, "sources after remove")
 
-	deleteHTTPReq := httptest.NewRequestWithContext(t.Context(), http.MethodDelete, "/api/v1/cli/collections/Team", nil)
+	rename := func(body string, status int) {
+		t.Helper()
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPatch, "/api/v1/cli/collections", strings.NewReader(body))
+		resp := httptest.NewRecorder()
+		srv.Router().ServeHTTP(resp, req)
+		require.Equal(status, resp.Code, "%s: %s", body, resp.Body.String())
+		if status == http.StatusOK {
+			assert.JSONEq(`{"name":"Archive"}`, resp.Body.String())
+		}
+	}
+	rename(`{"name":"Team","new_name":"Archive","dry_run":true}`, http.StatusUnprocessableEntity)
+	unchanged, err := st.GetCollectionByName("Team")
+	require.NoError(err)
+	assert.Equal(coll, unchanged)
+
+	rename(`{"name":"Team","new_name":" Archive "}`, http.StatusOK)
+	renamed, err := st.GetCollectionByName("Archive")
+	require.NoError(err)
+	assert.Equal(coll.ID, renamed.ID)
+	assert.Equal(coll.SourceIDs, renamed.SourceIDs)
+
+	_, err = st.CreateCollection("Work", "", []int64{alice.ID})
+	require.NoError(err)
+	rename(`{"name":"Archive","new_name":"Work"}`, http.StatusBadRequest)
+	rename(`{"name":"Team","new_name":"Team"}`, http.StatusNotFound)
+
+	deleteHTTPReq := httptest.NewRequestWithContext(t.Context(), http.MethodDelete, "/api/v1/cli/collections/Archive", nil)
 	deleteResp := httptest.NewRecorder()
 
 	srv.Router().ServeHTTP(deleteResp, deleteHTTPReq)
@@ -668,9 +694,9 @@ func TestHandleCLICollectionMutations(t *testing.T) {
 		Name string `json:"name"`
 	}
 	require.NoError(json.NewDecoder(deleteResp.Body).Decode(&deleteOut), "decode delete response")
-	assert.Equal("Team", deleteOut.Name, "delete name")
+	assert.Equal("Archive", deleteOut.Name, "delete name")
 
-	_, err = st.GetCollectionByName("Team")
+	_, err = st.GetCollectionByName("Archive")
 	require.ErrorIs(err, store.ErrCollectionNotFound, "collection deleted")
 }
 
@@ -731,7 +757,7 @@ func TestOpenAPIExportsServerRouteTable(t *testing.T) {
 		"/api/v1/cli/message/original":           {"get"},
 		"/api/v1/cli/message/thread":             {"get"},
 		"/api/v1/cli/attachment":                 {"get"},
-		"/api/v1/cli/collections":                {"get", "post"},
+		"/api/v1/cli/collections":                {"get", "post", "patch"},
 		"/api/v1/cli/collections/{name}":         {"delete"},
 		"/api/v1/cli/collections/{name}/sources": {"patch", "delete"},
 		"/api/v1/cli/collection":                 {"get"},
@@ -4756,6 +4782,33 @@ func TestSchedulerJobNameForSource(t *testing.T) {
 	}
 }
 
+func TestMessageRawVersions(t *testing.T) {
+	t.Parallel()
+	f := newCLIOriginalFixture(t)
+	paths := []string{fmt.Sprintf("/api/v1/messages/%d", f.withRaw), "/api/v1/cli/message?id=provider-original"}
+	read := func(path string) map[string]json.RawMessage {
+		t.Helper()
+		w := f.get(t, path)
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		var resp map[string]json.RawMessage
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+		return resp
+	}
+	for _, path := range paths {
+		assert.NotContains(t, read(path), "raw_versions")
+	}
+	require.NoError(t, f.st.UpsertMessageRaw(f.withRaw, []byte("Subject: Edited\r\n\r\nCurrent body")))
+	for _, path := range paths {
+		var versions []map[string]string
+		require.NoError(t, json.Unmarshal(read(path)["raw_versions"], &versions))
+		require.Len(t, versions, 1)
+		assert.Len(t, versions[0], 2)
+		assert.Equal(t, "mime", versions[0]["raw_format"])
+		_, err := time.Parse(time.RFC3339, versions[0]["replaced_at"])
+		assert.NoError(t, err)
+	}
+}
+
 func TestHandleGetMessage(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
@@ -4763,6 +4816,7 @@ func TestHandleGetMessage(t *testing.T) {
 	mock.messages[0].ReplyToMessageID = new(int64(41))
 	mock.messages[0].RelatedMessageID = new(int64(43))
 	mock.messages[0].ConversationTitle = "Team chat"
+	mock.messages[0].RawVersions = []store.MessageRawVersion{{RawFormat: "mime", ReplacedAt: time.Unix(42, 0).UTC()}}
 	mock.messages[0].HiddenTextPresent = true
 
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/messages/1", nil)
@@ -4780,6 +4834,7 @@ func TestHandleGetMessage(t *testing.T) {
 	assert.Equal(new(int64(43)), resp.RelatedMessageID)
 	assert.Equal("Test Subject", resp.Subject, "subject")
 	assert.Equal("Team chat", resp.ConversationTitle, "conversation title")
+	assert.Equal(mock.messages[0].RawVersions, resp.RawVersions)
 	assert.Equal("This is the full message body text.", resp.Body, "body")
 	assert.True(resp.HiddenTextPresent)
 }

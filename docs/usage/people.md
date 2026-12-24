@@ -639,7 +639,12 @@ schema 0.21.0 or later.
 ## Configure provider-backed person sweeps
 
 [Profile automation](/docs/usage/people-automation/) maintains facts for people
-you choose to track. Follow that guide to check and consent to a provider,
+you choose to track. Set `contact_frequency` and `personality` by hand. Sweeps
+no longer extract either field, even when you allow sensitive attributes. If
+you edit or delete the source message, a value an earlier sweep wrote can
+still be withdrawn or replaced by an earlier one.
+
+Follow that guide to check and consent to a provider,
 change its policy, recover stale consent after an upgrade, and inspect or pin
 automatic facts. [External enrichment](/docs/usage/people-enrichment/) has a
 separate setup for looking up public information.

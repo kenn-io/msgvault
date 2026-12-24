@@ -58,6 +58,7 @@ type CLIStore interface {
 	CreateCollection(name, description string, sourceIDs []int64) (*store.Collection, error)
 	AddSourcesToCollection(name string, sourceIDs []int64) error
 	RemoveSourcesFromCollection(name string, sourceIDs []int64) error
+	RenameCollectionContext(ctx context.Context, name, newName string) error
 	DeleteCollection(name string) error
 	UpdateSourceDisplayName(sourceID int64, displayName string) error
 	ListSources(sourceType string) ([]*store.Source, error)
@@ -887,6 +888,7 @@ type cliMessageResponse struct {
 
 	ImportedRecords  []mailrecords.ImportedRecord `json:"imported_records,omitempty"`
 	LinkedMessageIDs []int64                      `json:"linked_message_ids,omitempty"`
+	RawVersions      []store.MessageRawVersion    `json:"raw_versions,omitempty" doc:"Earlier raw payloads replaced by later writes, oldest first"`
 
 	SenderAuth           *senderauth.Verdict       `json:"sender_auth,omitempty"`
 	ReplyToMessageID     *int64                    `json:"reply_to_message_id,omitempty"`
@@ -3110,6 +3112,25 @@ func (s *Server) createCLICollection(
 	return result, nil
 }
 
+func (s *Server) renameCLICollection(
+	ctx context.Context,
+	req collectionops.RenameRequest,
+) (collectionops.MutationResult, error) {
+	cliStore, apiErr := s.cliStore()
+	if apiErr != nil {
+		return collectionops.MutationResult{}, apiErr
+	}
+	result, err := collectionops.Rename(ctx, cliStore, req)
+	if err != nil {
+		return collectionops.MutationResult{}, s.operationError(
+			err,
+			collectionOperationErrorPolicy,
+			"Failed to rename collection",
+		)
+	}
+	return result, nil
+}
+
 func (s *Server) addCLICollectionSources(
 	ctx context.Context,
 	name string,
@@ -3861,6 +3882,7 @@ func cliMessageResponseFromQuery(msg *query.MessageDetail) cliMessageResponse {
 		ImportedRecords:      msg.ImportedRecords,
 		LinkedMessageIDs:     msg.LinkedMessageIDs,
 		ReplyToMessageID:     msg.ReplyToMessageID,
+		RawVersions:          msg.RawVersions,
 		RelatedMessageID:     msg.RelatedMessageID,
 		Snippet:              msg.Snippet,
 		SentAt:               msg.SentAt,

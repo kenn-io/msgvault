@@ -15,6 +15,7 @@ import (
 )
 
 func TestImportXRefreshesCacheAfterPartialFailure(t *testing.T) {
+	useRealCacheRebuild(t)
 	assert := assert.New(t)
 	require := require.New(t)
 	markDaemonCLISubprocessForTest(t)
