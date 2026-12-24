@@ -278,7 +278,7 @@ func testImportYield(t *testing.T, noResume bool) {
 		opts.OperationID = req.OperationID
 		opts.NoResume = req.NoResume
 		_, err := newMessageSyncer(client, st.store, opts, testInvocationWithConfig(cfg)).WithLogger(logger).FullWithFinalizer(ctx, source, nil)
-		return err
+		return importChildExit(t, err)
 	}
 	srv := api.NewServerWithOptions(api.ServerOptions{Config: cfg, Store: st, Logger: logger, OperationGate: gate})
 	t.Cleanup(func() { assert.NoError(t, srv.Shutdown(context.Background())) })
@@ -316,4 +316,43 @@ func testImportYield(t *testing.T, noResume bool) {
 	assert.Zero(t, done.Skipped)
 	require.NotNil(t, done.Summary)
 	assert.EqualValues(t, 2, done.Summary.Added)
+}
+
+func TestImportFailureWhileWriteWaits(t *testing.T) {
+	gate := api.NewSerialOperationGate()
+	logger := slog.New(slog.DiscardHandler)
+	sched, media := newServeSchedulers(nil, logger, noopWorkTracker{}, gate, nil)
+	t.Cleanup(func() { <-sched.Stop().Done(); <-media.Stop().Done() })
+	a := &storeAPIAdapter{store: testutil.NewSQLiteTestStore(t), embeddingsScheduler: sched, logger: logger}
+	source, err := a.store.GetOrCreateSource("gmail", "archive@example.com")
+	require.NoError(t, err)
+	_, err = a.store.CreateSyncOperation(source.ID, "failure")
+	require.NoError(t, err)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	release, ok := gate.BeginLabeledWorkContext(ctx, "import")
+	require.True(t, ok)
+	defer release()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if unlock, acquired := gate.BeginRequestWorkContext(ctx, "save view"); acquired {
+			unlock()
+		}
+	}()
+	req := api.CLISyncRequest{OperationID: "failure", Full: true, YieldGate: func() bool { return false }}
+	err = a.runCLISyncOperationWithRunner(ctx, req, nil, func(attempt context.Context, args []string, emit func(string, string) error) error {
+		<-attempt.Done()
+		return classifyDaemonCLIWaitErr(helperProcessCommand(ctx, "exit3").Run(), args, emit)
+	})
+	cancel()
+	<-done
+	require.EqualError(t, err, cliSubprocessExitSentinel)
+}
+
+func importChildExit(t *testing.T, err error) error {
+	if errors.Is(err, context.Canceled) {
+		return classifyDaemonCLIWaitErr(helperProcessCommand(t.Context(), "interrupted").Run(), []string{"sync-full"}, nil)
+	}
+	return err
 }

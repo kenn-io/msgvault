@@ -6572,3 +6572,24 @@ func TestStopOnExpiredHistoryRecovery(t *testing.T) {
 		})
 	}
 }
+
+func TestFullSyncReplayedPageCountsFetchErrorOnce(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	seedPagedMessages(env, 4)
+	env.Mock.Profile.HistoryID = 12345
+	env.Mock.GetMessageError["msg3"] = errors.New("fetch failed")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	logs := newSyncLogCapture(func(record slog.Record) {
+		if record.Message == "failed to fetch message" {
+			cancel()
+		}
+	})
+	_, err := New(env.Mock, env.Store, nil).WithLogger(logs.logger()).Full(ctx, testEmail)
+	require.ErrorIs(t, err, context.Canceled)
+	summary, err := New(env.Mock, env.Store, nil).Full(t.Context(), testEmail)
+	require.NoError(t, err)
+	require.Equal(t, "page_1", summary.ResumedFromToken)
+	assert.EqualValues(t, 1, summary.Errors)
+}

@@ -1764,7 +1764,7 @@ func (s *Syncer) full(
 			}
 		}
 
-		// Process batch
+		errorsBeforePage := state.checkpoint.ErrorsCount
 		result, err := s.processBatch(ctx, state.syncID, source.ID, listResp, labelMap, state.checkpoint, summary)
 		if err == nil {
 			discoveryHealth.observe(s.runPageIdentityDiscovery(ctx, source.ID, result.sourceMessageIDs))
@@ -1773,7 +1773,7 @@ func (s *Syncer) full(
 			}
 		}
 		if err != nil {
-			// Persist partial progress even when cancellation stopped this page.
+			state.checkpoint.ErrorsCount = errorsBeforePage // The next attempt retries this page.
 			if checkpointErr := s.saveFullCheckpoint(context.WithoutCancel(ctx), state); checkpointErr != nil {
 				s.logger.Warn("failed to save checkpoint before failing sync", "error", checkpointErr)
 			}

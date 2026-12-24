@@ -3058,7 +3058,7 @@ func (a *storeAPIAdapter) runCLISyncOperationWithRunner(
 		attempt, stop := a.embeddingsScheduler.YieldingJobContext(ctx, "msgvault historical import")
 		err = a.runCLISyncWithRunner(attempt, req, emit, run)
 		stop()
-		if err == nil || !jobctx.YieldedToWaiter(attempt) || ctx.Err() != nil {
+		if !errors.Is(err, errCLIInterrupted) || !jobctx.YieldedToWaiter(attempt) || ctx.Err() != nil {
 			break
 		}
 		if err = a.store.PauseSyncOperationRuns(ctx, req.OperationID); err != nil {
