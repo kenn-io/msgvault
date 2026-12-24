@@ -244,7 +244,7 @@ func TestCollectionScopesThroughDaemonAndSDK(t *testing.T) {
 		if name != ToolListMessages {
 			args["query"] = "subject:alpine"
 		}
-		var page paginatedSearchMessages
+		var page mcptest.PaginatedSearchMessages
 		callJSON(name, args, &page)
 		require.Len(page.Data, 1, name)
 		assert.Equal(secondID, page.Data[0].ID, name)
