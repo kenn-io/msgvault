@@ -294,6 +294,7 @@ func TestGraphReferences(t *testing.T) {
 	const reservation = `{"@type":"FlightReservation","reservationNumber":"K7TEST","reservationFor":{"@id":"#outbound"}}`
 	const flight = `{"@type":"Flight","@id":"#outbound","flightNumber":"EX42","departureAirport":{"iataCode":"SEA"},"arrivalAirport":{"iataCode":"SFO"},"departureTime":"2026-10-10T10:00:00Z"}`
 	const pair = reservation + "," + flight
+	const literal = `{"@type":"@json","@value":` + flight + `}`
 	const embedded = `{"reservationFor":` + flight + `}`
 	// The wrapper and array consume two nodes, the reservation five and the flight nine.
 	atLimit := pair + strings.Repeat(",0", maxNodes-16)
@@ -303,6 +304,8 @@ func TestGraphReferences(t *testing.T) {
 		graph(strings.Replace(pair, `"@id"`, `"@type":"Flight","@id"`, 1)),
 		markup("[" + strings.Replace(pair, `"FlightReservation"`, `"https://schema.org/FlightReservation"`, 1) + "]"),
 		graph(strings.Replace(pair, `"@id"`, `"@context":"https://schema.org","@id"`, 1)),
+		graph(pair + "," + literal),
+		graph(strings.Replace(pair, `"@id"`, `"@index":"first","@id"`, 1)),
 		graph(atLimit),
 	} {
 		result := Extract(Input{HTML: body})
@@ -315,6 +318,7 @@ func TestGraphReferences(t *testing.T) {
 		assert.Equal(t, "2026-10-10T10:00:00Z", fields["starts_at"].Value)
 	}
 	for name, body := range map[string]string{
+		"literal only":        graph(reservation + "," + literal),
 		"separate graphs":     markup(`[{"@context":"https://schema.org","@graph":[` + reservation + `]},{"@context":"https://schema.org","@graph":[` + flight + `]}]`),
 		"truncated":           graph(atLimit + ",0"),
 		"hidden duplicate":    graph(atLimit + "," + embedded),

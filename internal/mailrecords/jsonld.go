@@ -4,7 +4,6 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"io"
-	"maps"
 	"mime"
 	"slices"
 	"sort"
@@ -174,10 +173,14 @@ type graphRecord struct {
 
 type graphIndex map[string]map[string]any
 
-// Type and context annotations alone do not supply inline data.
+// Type, context and index annotations alone do not supply inline data.
 func isReference(object map[string]any) bool {
-	keys := slices.DeleteFunc(slices.Collect(maps.Keys(object)), func(key string) bool { return key == "@type" || key == "@context" })
-	return len(keys) <= 1
+	for key := range object {
+		if key != "@id" && key != "@type" && key != "@context" && key != "@index" {
+			return false
+		}
+	}
+	return true
 }
 
 // A nil entry keeps duplicate or unsupported definitions unresolved.
@@ -228,7 +231,7 @@ func walk(value any, context jsonldContext, depth int, nodes *int, graph graphIn
 		}
 		sort.Strings(keys)
 		for _, key := range keys {
-			if key == "@graph" {
+			if key == "@graph" || key == "@value" {
 				walkGraph(v[key], context, depth+1, nodes, pending)
 			} else if !walk(v[key], context, depth+1, nodes, graph, pending) {
 				complete = false
