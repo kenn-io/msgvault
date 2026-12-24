@@ -784,11 +784,12 @@ func TestImporterKeepsMessagesBeforeDamagedRecord(t *testing.T) {
 	assertMessageCount(t, f.Store, 1)
 }
 
+const mmsWithoutID = `<mms date="1717214460000" msg_box="2"><parts><part ct="text/plain" text="body" /></parts><addrs><addr address="+15551234567" type="151" /></addrs></mms>`
+
 func TestImporterRepeatedMMSWithoutID(t *testing.T) {
 	f := storetest.New(t)
 	dir := t.TempDir()
-	const mms = `<mms date="1717214460000" msg_box="2"><parts><part ct="text/plain" text="body" /></parts><addrs><addr address="+15551234567" type="151" /></addrs></mms>`
-	writeFile(t, filepath.Join(dir, "messages.xml"), "<smses>"+mms+mms+"</smses>")
+	writeFile(t, filepath.Join(dir, "messages.xml"), "<smses>"+mmsWithoutID+mmsWithoutID+"</smses>")
 	imp := NewImporter(f.Store, ImportOptions{OwnerPhone: "+15550000001", IncludeMMS: true})
 	summary, err := imp.ImportPath(t.Context(), dir)
 	require.NoError(t, err)
@@ -801,9 +802,8 @@ func TestImporterRepeatedMMSWithoutID(t *testing.T) {
 func TestImporterMMSWithoutIDMatchesPendingLegacyKey(t *testing.T) {
 	f := storetest.New(t)
 	dir := t.TempDir()
-	const mms = `<mms date="1717214460000" msg_box="2"><parts><part ct="text/plain" text="body" /></parts><addrs><addr address="+15551234567" type="151" /></addrs></mms>`
-	withID := strings.Replace(mms, "<mms ", `<mms m_id="body" `, 1)
-	writeFile(t, filepath.Join(dir, "messages.xml"), "<smses>"+withID+mms+"</smses>")
+	withID := strings.Replace(mmsWithoutID, "<mms ", `<mms m_id="body" `, 1)
+	writeFile(t, filepath.Join(dir, "messages.xml"), "<smses>"+withID+mmsWithoutID+"</smses>")
 	imp := NewImporter(f.Store, ImportOptions{OwnerPhone: "+15550000001", IncludeMMS: true})
 	for range 2 {
 		_, err := imp.ImportPath(t.Context(), dir)

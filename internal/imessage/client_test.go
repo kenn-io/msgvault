@@ -294,16 +294,16 @@ func TestImportCountsUnreadableAttachmentFailuresOnce(t *testing.T) {
 }
 
 // Not parallel: CancelAfterCommit replaces the process-wide slog default.
-func TestImportCanceledAfterSaveKeepsMessageSearchable(t *testing.T) {
+func TestImportCanceledAfterSaveKeepsMessagesSearchable(t *testing.T) {
 	require := require.New(t)
 	path, db := testutil.NewIMessageChatDB(t)
-	_, err := db.ExecContext(t.Context(), `INSERT INTO message (date,text) VALUES (725760000, ?)`, "savedmarker")
+	_, err := db.ExecContext(t.Context(), `INSERT INTO message (date,text) VALUES (725760000, 'savedmarker'), (725760001, 'savedmarker'), (725760002, 'savedmarker')`)
 	require.NoError(err)
 	client, err := NewClient(t.Context(), path)
 	require.NoError(err)
 	t.Cleanup(func() { _ = client.Close() })
 	st := testutil.NewTestStore(t)
-	if !st.FTS5Available() {
+	if !st.IsPostgreSQL() && !st.FTS5Available() {
 		t.Skip("FTS5 not available")
 	}
 	src, err := st.GetOrCreateSource("apple_messages", "fixture")
@@ -318,7 +318,7 @@ func TestImportCanceledAfterSaveKeepsMessageSearchable(t *testing.T) {
 	require.ErrorIs(err, context.Canceled)
 	ids, _, err := st.SearchMessageIDsQueryContext(t.Context(), &search.Query{TextTerms: []string{"savedmarker"}}, 10)
 	require.NoError(err)
-	require.Len(ids, 1)
+	require.Len(ids, 3)
 }
 
 func TestImportIndexesMessageBodies(t *testing.T) {

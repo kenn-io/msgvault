@@ -134,10 +134,11 @@ func (i *Importer) ImportFilesIntoSource(ctx context.Context, sourceID int64, fi
 }
 
 type recordBatch struct {
-	summary *ImportSummary
-	writes  []*store.MessagePersistData
-	keys    map[string]bool
-	added   ImportSummary
+	summary  *ImportSummary
+	writes   []*store.MessagePersistData
+	keys     map[string]bool
+	rawBytes int
+	added    ImportSummary
 }
 
 func (b *recordBatch) flush(ctx context.Context, st *store.Store) error {
@@ -169,7 +170,7 @@ func (b *recordBatch) flush(ctx context.Context, st *store.Store) error {
 	b.summary.SMSImported += b.added.SMSImported
 	b.summary.MMSImported += b.added.MMSImported
 	b.summary.CallsImported += b.added.CallsImported
-	b.added = ImportSummary{}
+	b.added, b.rawBytes = ImportSummary{}, 0
 	clear(b.keys)
 	clear(b.writes)
 	b.writes = b.writes[:0]
@@ -220,11 +221,8 @@ func (i *Importer) importRecord(ctx context.Context, sourceID int64, record Reco
 		return err
 	}
 	// Raw MMS records include media even when attachment import is off.
-	var rawBytes int
-	for _, write := range batch.writes {
-		rawBytes += len(write.RawMIME)
-	}
-	if len(batch.writes) >= 50 || rawBytes >= 32<<20 {
+	batch.rawBytes += len(data.RawMIME)
+	if len(batch.writes) >= 50 || batch.rawBytes >= 32<<20 {
 		return batch.flush(ctx, i.store)
 	}
 	return nil

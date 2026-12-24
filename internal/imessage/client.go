@@ -578,12 +578,12 @@ func (c *Client) saveMessages(ctx context.Context, s *store.Store, batch []pendi
 			if item.undecoded && errors.Is(err, ErrAttachmentImport) {
 				summary.unreadableAlsoFailed++
 			}
-			if fatal := fatalImportError(ctx, err); fatal != nil {
+			if fatal := fatalImportError(ctx, err); fatal != nil && ctx.Err() == nil {
 				return fatal
 			}
 		}
 	}
-	return nil
+	return ctx.Err()
 }
 
 func (c *Client) importMessage(
