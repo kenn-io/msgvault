@@ -8,8 +8,8 @@ import (
 	"time"
 )
 
-// allDayIDs checks only calendar events stored at midnight UTC. A viewer's
-// midnight can move an event across either edge of the requested interval.
+// allDayIDs returns the all-day calendar events that After and Before could
+// admit. They are stored at midnight UTC, up to a day from the viewer's midnight.
 func (e *DuckDBEngine) allDayIDs(ctx context.Context, c Context) ([]int64, error) {
 	if c.Timezone == "" || c.Timezone == "UTC" {
 		return nil, nil
@@ -60,7 +60,8 @@ func (e *DuckDBEngine) allDayIDs(ctx context.Context, c Context) ([]int64, error
 	return ids, nil
 }
 
-// viewerTime keeps the cache's naive UTC representation for comparisons.
+// viewerTime renders column with all-day events moved to midnight in the
+// viewer's timezone, still as naive UTC.
 func (c Context) viewerTime(id, column string) string {
 	if len(c.allDayIDs) == 0 {
 		return column

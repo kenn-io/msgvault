@@ -237,8 +237,9 @@ The API publishes its generated OpenAPI contract at `/openapi.json`.
 opening an archive. OpenAPI `info.version` is the **API schema version**;
 it is separate from the binary release version. The current schema is **5.145.0**.
 
-Schema 5.145.0 adds calendar event types, timeline chat names, and an optional
-timezone for Explore date filters.
+Schema 5.145.0 adds `event_type` to calendar occurrences and timeline meetings,
+`conversation_title` to timeline chats, and an optional
+[`timezone`](#participant-and-domain-timelines) to Explore requests.
 
 Schema 5.143.0 adds `raw_versions` to `GET /api/v1/messages/{id}` when
 a message has earlier raw payloads. Each entry contains only `replaced_at`
@@ -3603,8 +3604,8 @@ responses include a warning about operations that need the cache along with
 recovery instructions after a failed build. An archive with no messages gets
 no warning.
 
-Grouping, person filters, semantic and hybrid search, per-row exact-match
-counts, bulk actions, **Files**, **People**, and the reader's **Open person**
+Grouping, person filters, date filters with a `timezone` other than `UTC`,
+semantic and hybrid search, per-row exact-match counts, bulk actions, **Files**, **People**, and the reader's **Open person**
 action still require the cache. A live cursor expires when the archive changes
 or the replacement cache publishes; restart pagination after
 `409 archive_revision_changed`.
@@ -3613,9 +3614,10 @@ or the replacement cache publishes; restart pagination after
 
 `POST /api/v1/participants/{id}/timeline` and `POST /api/v1/domains/{domain}/timeline` omit drafts and unsent items. Participant timelines include events and meetings only when the archive owner participated. These rules apply to every caller, including CLI and MCP clients.
 
-`POST /api/v1/explore` and both timeline routes accept `timezone`, the IANA zone
-behind the `after` and `before` filters. With it, all-day calendar events match
-those filters by their own date, and other items still match by instant.
+`POST /api/v1/explore` and both timeline routes accept `timezone`, an IANA zone
+such as `America/New_York`. All-day calendar events then match the `after` and
+`before` filters as if they start at midnight in that zone on their own date.
+Other items match by their exact time, with or without `timezone`.
 
 ### Group analytical results
 

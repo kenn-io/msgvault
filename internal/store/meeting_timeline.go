@@ -693,7 +693,7 @@ func (s *Store) ListTimelinePersonMeetingsContext(
 
 		seenRefs := make(map[string]bool, len(page.Occurrences))
 		for _, occ := range page.Occurrences {
-			if strings.EqualFold(occ.Status, calendarCancelledStatus) || occ.DeletedFromSource || occ.EventType == CalendarEventTypeWorkingLocation {
+			if strings.EqualFold(occ.Status, calendarCancelledStatus) || occ.DeletedFromSource {
 				continue
 			}
 			if !personCalIDs[occ.MessageID] {

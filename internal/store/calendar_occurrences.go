@@ -151,7 +151,6 @@ func (s *Store) expandCalendarRows(ctx context.Context, rows []CalendarEventRow,
 		effective := row
 		if o.HasException {
 			effective = byID[o.ExceptionRef]
-			effective.EventType = cmp.Or(effective.EventType, row.EventType)
 			if effective.Event.ICalUID == "" {
 				effective.Event.ICalUID = row.Event.ICalUID
 			}
