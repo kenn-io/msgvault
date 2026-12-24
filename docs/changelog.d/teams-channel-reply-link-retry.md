@@ -1,3 +1,3 @@
 ### Bug fixes
 
-- Microsoft Teams sync now retries saving a reply’s link to its parent on the next sync. Previously, replies in older channel threads could stay unlinked if the sync didn’t reread those threads.
+- When `sync-teams` can't save the link from a channel reply to its parent message, it now reports the channel and tries again on the next sync. Previously, replies in older threads could stay unlinked until you ran it with `--full`.
