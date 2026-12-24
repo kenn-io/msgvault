@@ -103,7 +103,7 @@ func (c *Client) MailboxTimeZone(ctx context.Context) (string, error) {
 	}
 	zone := calevent.GraphZone(v.Value)
 	if _, err := calevent.LoadZone(zone); err != nil {
-		return "UTC", nil
+		return "UTC", nil //nolint:nilerr // Keep syncing in UTC when Outlook supplies a custom mailbox zone.
 	}
 	return zone, nil
 }

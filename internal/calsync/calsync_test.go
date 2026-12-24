@@ -498,24 +498,34 @@ func TestFull_IdempotentReRun(t *testing.T) {
 	m := gcal.NewMockAPI()
 	m.Calendars = []gcal.Calendar{{ID: "primary", AccessRole: "owner"}}
 	m.FullEvents["primary"] = [][]gcal.Event{
-		{timedEvent("e1", "One"), timedEvent("e2", "Two")},
+		{timedEvent("e1", "One"), {ID: "e2", Status: gcal.StatusCancelled}},
 	}
 	m.FullSyncToken["primary"] = "T1"
 
 	s, st := newSyncer(t, m, Options{})
 
-	_, err := s.Full(t.Context())
+	event := &m.FullEvents["primary"][0][0]
+	event.Raw = []byte(`{"summary":"One"}`)
+	res, err := s.Full(t.Context())
 	require.NoError(err)
+	assert.Equal([]int{1, 0, 1}, []int{res.EventsAdded, res.EventsUpdated, res.EventsCancelled})
 	src := primarySource(t, st)
 	first, _ := getMsg(t, st, src.ID, "e1")
 	assert.Equal(2, countMessages(t, st, src.ID))
 
 	// Re-run: no duplicate rows, stable ids.
-	_, err = s.Full(t.Context())
+	res, err = s.Full(t.Context())
 	require.NoError(err)
+	assert.Equal([]int{0, 0, 0}, []int{res.EventsAdded, res.EventsUpdated, res.EventsCancelled})
 	assert.Equal(2, countMessages(t, st, src.ID), "re-run must not duplicate rows")
 	again, _ := getMsg(t, st, src.ID, "e1")
 	assert.Equal(first.id, again.id, "message id stable across re-sync")
+
+	event.Summary = "Renamed"
+	event.Raw = []byte(`{"summary":"Renamed"}`)
+	res, err = s.Full(t.Context())
+	require.NoError(err)
+	assert.Equal([]int{0, 1, 0}, []int{res.EventsAdded, res.EventsUpdated, res.EventsCancelled})
 }
 
 func TestFull_ReusesMixedCaseCalendarSource(t *testing.T) {
@@ -1246,21 +1256,4 @@ func TestFull_CancelledAllDayOccurrence(t *testing.T) {
 	dates, err := st.AllDayDates(t.Context(), []int64{row.id})
 	require.NoError(t, err)
 	assert.Equal(t, "2026-10-31", dates[row.id])
-}
-
-func TestFullCountsChanges(t *testing.T) {
-	m := gcal.NewMockAPI()
-	m.Calendars = []gcal.Calendar{{ID: "primary", Primary: true, AccessRole: "owner", TimeZone: "UTC"}}
-	m.FullEvents["primary"] = [][]gcal.Event{{timedEvent("one", "Class"), {ID: "gone", Status: gcal.StatusCancelled}}}
-	m.FullSyncToken["primary"] = "TOKEN"
-	s, _ := newSyncer(t, m, Options{})
-	for i, title := range []string{"Class", "Class", "Lesson"} {
-		m.FullEvents["primary"][0][0].Summary = title
-		m.FullEvents["primary"][0][0].Raw = []byte(`{"summary":"` + title + `"}`)
-		res, err := s.Full(t.Context())
-		require.NoError(t, err)
-		assert.Equal(t, []int{1, 0, 0}[i], res.EventsAdded)
-		assert.Equal(t, []int{0, 0, 1}[i], res.EventsUpdated)
-		assert.Equal(t, []int{1, 0, 0}[i], res.EventsCancelled)
-	}
 }

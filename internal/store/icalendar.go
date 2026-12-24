@@ -517,11 +517,11 @@ func icsBody(c calevent.ICSComponent) string {
 // RepairICSTextContext rebuilds search text without replacing invitation metadata.
 func (s *Store) RepairICSTextContext(ctx context.Context, item ArchivedRawMessage) (changed, unreadable bool, err error) {
 	if item.RawDecodeError != nil {
-		return false, true, nil
+		return false, true, nil //nolint:nilerr // Count unreadable invitations and continue repairing the archive.
 	}
 	items, err := PrepareCalendarResource(item.RawData, "")
 	if err != nil || len(items) != 1 {
-		return false, true, nil
+		return false, true, nil //nolint:nilerr // Count unreadable invitations and continue repairing the archive.
 	}
 	body := icsBody(items[0].component)
 	snippet := textutil.SnippetFromBody(body)
