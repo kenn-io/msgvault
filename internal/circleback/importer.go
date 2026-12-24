@@ -649,6 +649,8 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (*ImportSum
 
 	var searchedIDs []string
 	seenSearchIDs := make(map[string]struct{})
+	const maxUnreadablePages = 5
+	unreadablePages := 0
 	for pageIndex := 0; ; pageIndex++ {
 		page, pageErr := imp.client.SearchMeetings(ctx, searchStart, "", pageIndex)
 		if cancelIfDone(1) {
@@ -663,8 +665,16 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (*ImportSum
 			break
 		}
 		if len(page) == 0 {
+			// A page of unreadable meetings is not the end of the list. It cannot
+			// be told from a repeated page either, so only a few may follow each
+			// other.
+			unreadablePages++
+			if len(unreadable) > 0 && unreadablePages < maxUnreadablePages {
+				continue
+			}
 			break
 		}
+		unreadablePages = 0
 		pageSMIDs := make([]string, 0, len(page))
 		for i := range page {
 			if id := string(page[i].ID); id != "" {

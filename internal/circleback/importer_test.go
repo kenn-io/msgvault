@@ -2398,3 +2398,55 @@ func TestPendingTranscript_MeetingRemovedUpstreamDoesNotFailEveryRun(t *testing.
 		{MeetingID: "waiting", NextAttemptAt: "2026-07-09T18:00:00Z", RetryUntil: "2026-07-16T10:00:00Z"},
 	}, lastCirclebackState(t, st, seeded.SourceID).PendingTranscripts)
 }
+
+// pagedSource returns fixed search pages. A nil page is one where every meeting
+// is unreadable.
+type pagedSource struct {
+	*fakeSource
+
+	page     func(int) []string
+	requests int
+}
+
+func (p *pagedSource) SearchMeetings(_ context.Context, _, _ string, index int) ([]Meeting, error) {
+	p.requests++
+	ids := p.page(index)
+	if ids == nil {
+		return nil, unreadableItems([]error{errors.New("unreadable meeting")})
+	}
+	var out []Meeting
+	for _, id := range ids {
+		var m Meeting
+		if err := json.Unmarshal(p.meetings[id], &m); err != nil {
+			return nil, err
+		}
+		m.Raw = p.meetings[id]
+		out = append(out, m)
+	}
+	return out, nil
+}
+
+func TestImport_ContinuesAfterAnUnreadablePage(t *testing.T) {
+	f := &fakeSource{
+		meetings:    map[string]json.RawMessage{"one": meetingFixture(t, "one", "2026-07-01T10:00:00Z", "2026-07-01T10:00:00Z", "2026-07-01T11:00:00Z")},
+		transcripts: map[string]json.RawMessage{"one": json.RawMessage(`{"id":"one","text":"hello"}`)},
+	}
+	for _, tc := range []struct {
+		name            string
+		page            func(int) []string
+		added, requests int
+	}{
+		{"readable page follows", func(i int) []string { return [][]string{nil, {"one"}, {}}[i] }, 1, 3},
+		{"never readable", func(int) []string { return nil }, 0, 5},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source := &pagedSource{fakeSource: f, page: tc.page}
+			imp, _ := newTestImporter(t, f)
+			imp.client = source
+			sum, err := imp.Import(t.Context(), ImportOptions{Identifier: "alice@example.com"})
+			require.ErrorContains(t, err, "unreadable meeting")
+			assert.EqualValues(t, tc.added, sum.MeetingsAdded)
+			assert.Equal(t, tc.requests, source.requests)
+		})
+	}
+}
