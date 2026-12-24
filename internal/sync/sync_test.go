@@ -2393,6 +2393,29 @@ func TestRecoveryPausedDuringCatchupDiscovery(t *testing.T) {
 	assert.EqualValues(t, 1, added)
 }
 
+func TestRecoveryPausedDuringScanDiscovery(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	source := seedConfirmedSentIdentity(t, env)
+	runFullSync(t, env)
+	source, err := env.Store.GetSourceByID(source.ID)
+	require.NoError(t, err)
+	env.Mock.Messages["msg-sent"].LabelIDs = []string{"SENT", "INBOX"}
+	installFailingIdentityDiscovery(t, env, "fail_scan_discovery")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	logs := newSyncLogCapture(func(record slog.Record) {
+		if record.Message == identityDiscoveryRetryLogMessage {
+			cancel()
+		}
+	})
+	_, err = New(env.Mock, env.Store, DefaultOptions()).WithLogger(logs.logger()).RecoverExpiredHistory(ctx, source)
+	require.ErrorIs(t, err, context.Canceled)
+	run, err := env.Store.GetLatestSync(source.ID)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, run.MessagesUpdated)
+}
+
 func TestRecoveryYieldDuringCatchup(t *testing.T) {
 	t.Parallel()
 	env := newTestEnv(t)

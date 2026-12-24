@@ -1061,6 +1061,24 @@ func (s *Store) UpdateSyncCheckpointContext(ctx context.Context, syncID int64, c
 	return write(boundQuerier{ctx: ctx, q: s.db})
 }
 
+// UpdateSyncMessagesAdded records a run's added count without advancing the
+// rest of its checkpoint.
+func (s *Store) UpdateSyncMessagesAdded(syncID, added int64) error {
+	const query = `UPDATE sync_runs SET messages_added = ? WHERE id = ?`
+	if s.syncGeneration == nil {
+		_, err := s.db.Exec(query, added, syncID)
+		return err
+	}
+	if syncID != s.syncGeneration.runID {
+		return fmt.Errorf("count sync run %d through scoped run %d: %w",
+			syncID, s.syncGeneration.runID, ErrSyncRunSuperseded)
+	}
+	return s.withTx(func(tx *loggedTx) error {
+		_, err := tx.Exec(query, added, syncID)
+		return err
+	})
+}
+
 // PinSyncHandoffCursorContext records the history cursor a resumable recovery
 // must catch up from after its full enumeration. Completion replaces cursor_after
 // with the final published cursor, which can be newer than this baseline.
