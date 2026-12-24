@@ -315,12 +315,25 @@ func TestSQLiteExploreReaderCancellation(t *testing.T) {
 	})
 }
 
+func TestSQLiteExploreAcceptsTimezoneWithoutDateShift(t *testing.T) {
+	t.Parallel()
+	live := liveExploreFixture(t).live
+	after := time.Unix(0, 0).UTC()
+	for _, c := range []Context{{Timezone: "America/New_York"}, {Timezone: "UTC", After: &after}} {
+		result, err := live.Explore(t.Context(), ExploreRequest{Context: c})
+		if assert.NoError(t, err, c.Timezone) {
+			assert.NotEmpty(t, result.Rows)
+		}
+	}
+}
+
 func TestSQLiteExploreRefusesCacheOperations(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	live := liveExploreFixture(t).live
+	after := time.Unix(0, 0).UTC()
 	for name, request := range map[string]ExploreRequest{
-		"timezone":                {Context: Context{Timezone: "America/New_York"}},
+		"timezone":                {Context: Context{Timezone: "America/New_York", After: &after}},
 		"participant":             {Context: Context{ParticipantIDs: []int64{1}}},
 		"participant conjunction": {Context: Context{AdditionalParticipantGroups: [][]int64{{1}}}},
 		"sent only":               {SentOnly: true}, "person interactions": {PersonInteractionsOnly: true},
