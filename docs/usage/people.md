@@ -80,14 +80,15 @@ details are stored as user-curated data.
 
 When a sync or import completes, msgvault attaches each unsaved contact whose
 email or phone you saved on exactly one person, so their messages appear on that
-profile. This includes contacts already in your archive. A value on two or more
-people stays unmatched. Linked addresses attach together only when all their
-saved matches point to the same person.
+profile. This includes contacts already in your archive. Contacts whose emails
+and phones, including those of linked contacts, match more than one person stay
+unmatched.
 
-Adding the same email or phone to a second person later leaves attached contacts
-on the first. Removing or correcting it on the first person detaches the contacts
-it matched automatically. Contacts you promoted or linked yourself stay, as do
-those an address-book card matches.
+Removing or correcting a saved email or phone detaches the contacts it matched,
+unless another email or phone you saved on that person still matches them or a
+linked contact. Contacts you promoted or linked yourself stay, as do those an
+address-book card matches. Saving the same email or phone on a second person
+later detaches nothing.
 
 Creation refuses any email or phone already on a current person profile or an
 observed participant cluster, and the error identifies the match. Use that saved
@@ -322,9 +323,9 @@ msgvault person set-display-name 7 "Alex Example"
 You can edit or clear this saved name with `set-display-name`, and repeating
 promotion returns the same profile while preserving an edited or cleared name.
 
-If the contact isn't on a profile yet and its emails and phones match exactly one
-person you already saved, promotion attaches the contact to that person and keeps
-their name instead of creating a second profile.
+If the contact isn't on a profile yet but has an email or phone you saved on
+exactly one person, and none of its others match someone else, promotion attaches
+it to that person and keeps their name instead of creating a second profile.
 
 To see which linked email addresses and phone numbers will appear on a new
 address-book card, run `msgvault person publish 7 --preview`. See
