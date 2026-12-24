@@ -665,7 +665,7 @@ func serializeBody(g calevent.GraphEvent, start sql.NullTime, zone string) strin
 			}
 			when = calevent.WhenLine(start.Time.In(loc), end.In(loc), false)
 			if unknown {
-				when += "\nTime zone unknown; repeated times may shift by an hour"
+				when += "\nTime zone unknown; repeated times are approximate. Meetings may be an hour or a day off, and cancelled ones may still show."
 			}
 		}
 	}

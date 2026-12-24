@@ -658,7 +658,7 @@ func TestCustomSeries(t *testing.T) {
 	assert.Len(t, ts.on(26), 1)
 	var body string
 	require.NoError(t, ts.st.DB().QueryRowContext(t.Context(), "SELECT body_text FROM message_bodies WHERE message_id=(SELECT id FROM messages WHERE source_message_id='series-1')").Scan(&body))
-	assert.Contains(t, body, "Time zone unknown")
+	assert.Contains(t, body, "Time zone unknown; repeated times are approximate. Meetings may be an hour or a day off, and cancelled ones may still show.")
 }
 
 func TestSyncPastBrokenSeries(t *testing.T) {

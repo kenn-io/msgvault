@@ -3003,7 +3003,9 @@ must match the invitation's `ORGANIZER`. Otherwise, anyone who can email you
 could change your meetings. An invitation that a booking or ticket service sends
 for the host, or one without an organizer, stays in your archive as email but
 doesn't appear in `calendar events`. To add it, save its calendar attachment,
-then run [`import-ics`](#import-ics) on that file.
+then run [`import-ics`](#import-ics) on that file. Repeat this for each update,
+with the same `--identifier`. If the event is cancelled, import the file from the
+cancellation email the same way.
 
 An email that failed your mail server's sender check (DMARC) can add a new event,
 because forwarding can break that check. It can't change or cancel an event you
