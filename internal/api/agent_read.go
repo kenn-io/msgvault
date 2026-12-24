@@ -17,20 +17,22 @@ func agentReadDenied(permission agentgrant.Permission) *apiHTTPError {
 	return newAPIHTTPError(http.StatusForbidden, "permission_denied", "Agent grant requires "+string(permission)+" on the requested sources")
 }
 
-// endedAgentTokenMiddleware refuses a request whose token ended while it waited
-// for its body or behind another operation, such as an account merge.
-func (s *Server) endedAgentTokenMiddleware(next http.Handler) http.Handler {
+// agentTokenUseMiddleware refuses a request whose token ended while it waited
+// behind another operation, and marks the token as in use until the request is
+// done. An account merge waits for that, so that the request sees the accounts
+// that its token was issued for.
+func (s *Server) agentTokenUseMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if grant := s.requestAuthentication(r).Grant; grant != nil && s.agentGrants != nil && !s.agentGrants.Active(grant.ID) {
-			writeAPIHTTPError(w, errAgentTokenEnded())
-			return
+		if grant := s.requestAuthentication(r).Grant; grant != nil && s.agentGrants != nil {
+			done, ok := s.agentGrants.Use(grant.ID)
+			if !ok {
+				writeAPIHTTPError(w, newAPIHTTPError(http.StatusUnauthorized, "unauthorized", "The agent token is no longer valid"))
+				return
+			}
+			defer done()
 		}
 		next.ServeHTTP(w, r)
 	})
-}
-
-func errAgentTokenEnded() *apiHTTPError {
-	return newAPIHTTPError(http.StatusUnauthorized, "unauthorized", "The agent token is no longer valid")
 }
 
 func (s *Server) agentObjectSourceAllowed(r *http.Request, sourceID int64) bool {
@@ -150,13 +152,6 @@ func (s *Server) beginAgentRead(req *http.Request, operation string, grant *agen
 	if apiErr := s.authorizeAgentRead(req, operation, grant, permission, indexGeneration, indexComplete); apiErr != nil {
 		release()
 		return nil, apiErr
-	}
-	// The wait for a slot can be long, and an account merge may have ended the
-	// token since. Reading the sources above has fixed the snapshot, so a token
-	// that still works now cannot see messages of a later merge.
-	if grant != nil && s.agentGrants != nil && !s.agentGrants.Active(grant.ID) {
-		release()
-		return nil, errAgentTokenEnded()
 	}
 	return release, nil
 }

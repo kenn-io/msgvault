@@ -60,11 +60,11 @@ func TestFailedMergeKeepsTokensOnlyWhenNothingMoved(t *testing.T) {
 			var ended []bool
 			_, err = MergeAccounts(t.Context(), &failingMerge{Store: st, commits: tc.commits, lost: tc.lost, mergeFail: tc.fail},
 				MergeRequest{FromSourceID: from.ID, FromSourceIDSet: true, IntoSourceID: into.ID, IntoSourceIDSet: true, DryRunSet: true},
-				func(_, _ *store.Source, _ bool) func(bool) []string {
+				func(context.Context, *store.Source, *store.Source, bool) (func(bool) []string, error) {
 					return func(merged bool) []string {
 						ended = append(ended, merged)
 						return nil
-					}
+					}, nil
 				})
 			require.ErrorIs(t, err, tc.fail)
 			assert.Equal(t, []bool{tc.wantEnded}, ended)

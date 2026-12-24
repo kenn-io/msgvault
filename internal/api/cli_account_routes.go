@@ -2,8 +2,10 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"slices"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 	"go.kenn.io/msgvault/internal/accountops"
@@ -22,13 +24,16 @@ type cliAccountUpdateOutput struct {
 type cliAccountMergeInput struct{ Body accountops.MergeRequest }
 type cliAccountMergeOutput struct{ Body accountops.AccountMergeResult }
 
+// agentRequestWait is how long a merge waits for running agent requests.
+const agentRequestWait = 15 * time.Second
+
 // endWidenedGrants stops the agent tokens that a merge would widen, before the
 // merge starts, so that no request reads the moved messages with them. finish
 // ends them for good if the merge happened, and returns their labels. A dry run
 // only names them.
-func (s *Server) endWidenedGrants(from, into *store.Source, dryRun bool) (finish func(merged bool) []string) {
+func (s *Server) endWidenedGrants(ctx context.Context, from, into *store.Source, dryRun bool) (finish func(merged bool) []string, err error) {
 	if s.agentGrants == nil { // agent access is turned off
-		return func(bool) []string { return nil }
+		return func(bool) []string { return nil }, nil
 	}
 	widened := func(grant agentgrant.Grant) bool {
 		return grant.WidenedByMerge(
@@ -37,7 +42,13 @@ func (s *Server) endWidenedGrants(from, into *store.Source, dryRun bool) (finish
 		)
 	}
 	if !dryRun {
-		return s.agentGrants.Suspend(widened)
+		ctx, cancel := context.WithTimeout(ctx, agentRequestWait)
+		defer cancel()
+		finish, err := s.agentGrants.Suspend(ctx, widened)
+		if err != nil {
+			return nil, fmt.Errorf("%w. Try again, or revoke these tokens and restart the daemon", err)
+		}
+		return finish, nil
 	}
 	return func(bool) []string {
 		var labels []string
@@ -48,7 +59,7 @@ func (s *Server) endWidenedGrants(from, into *store.Source, dryRun bool) (finish
 		}
 		slices.Sort(labels)
 		return labels
-	}
+	}, nil
 }
 
 func registerCLIAccountHumaRoutes(api huma.API) {

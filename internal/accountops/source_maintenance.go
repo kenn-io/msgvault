@@ -95,7 +95,7 @@ func UpdateAccount(ctx context.Context, st SettingsStore, req UpdateRequest) (Up
 // names the tokens that ended or, in a dry run, would end.
 func MergeAccounts(
 	ctx context.Context, st MergeStore, req MergeRequest,
-	endTokens func(from, into *store.Source, dryRun bool) (finish func(merged bool) []string),
+	endTokens func(ctx context.Context, from, into *store.Source, dryRun bool) (finish func(merged bool) []string, err error),
 ) (AccountMergeResult, error) {
 	if !req.DryRunSet {
 		return AccountMergeResult{}, opserr.Invalid(errors.New("dry_run must be explicitly true or false"))
@@ -109,7 +109,10 @@ func MergeAccounts(
 		return AccountMergeResult{}, err
 	}
 	merge := store.MergeSourcesRequest{FromSourceID: from.ID, IntoSourceID: into.ID, DryRun: req.DryRun}
-	finish := endTokens(from, into, req.DryRun)
+	finish, err := endTokens(ctx, from, into, req.DryRun)
+	if err != nil {
+		return AccountMergeResult{}, opserr.Invalid(err)
+	}
 	result, err := st.MergeSourcesContext(ctx, merge)
 	if err != nil {
 		finish(!req.DryRun && mergeMayHaveHappened(ctx, st, merge, err))

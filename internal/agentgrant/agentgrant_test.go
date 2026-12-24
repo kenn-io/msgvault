@@ -1,6 +1,7 @@
 package agentgrant
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -333,17 +334,19 @@ func TestSuspendedGrants(t *testing.T) {
 	keptID, kept := issue("kept")
 	revokedID, revoked := issue("revoked")
 
-	finish := r.Suspend(all)
+	finish, err := r.Suspend(t.Context(), all)
+	require.NoError(t, err)
 	assert.False(t, works(kept))
-	assert.False(t, r.Active(keptID))
+	_, ok := r.Use(keptID)
+	assert.False(t, ok)
 	assert.Len(t, r.List(), 2, "the owner still sees suspended grants")
 	assert.True(t, r.Revoke(revokedID))
 	assert.Empty(t, finish(false))
 	assert.True(t, works(kept))
-	assert.True(t, r.Active(keptID))
 	assert.False(t, works(revoked), "a grant revoked meanwhile must not come back")
 
-	finish = r.Suspend(all)
+	finish, err = r.Suspend(t.Context(), all)
+	require.NoError(t, err)
 	_, late := issue("issued meanwhile")
 	assert.False(t, works(late))
 	assert.Equal(t, []string{"issued meanwhile", "kept"}, finish(true))
@@ -351,4 +354,45 @@ func TestSuspendedGrants(t *testing.T) {
 	assert.False(t, works(late))
 	_, after := issue("after")
 	assert.True(t, works(after))
+}
+
+func TestSuspendWaitsForRunningRequests(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := NewRegistry()
+		issue := func(label string) string {
+			id, _, _, err := r.Issue(label, []Permission{PermissionMessageRead}, []SourceRef{{ID: 1, Type: "imap", Identifier: label}}, time.Time{})
+			require.NoError(t, err)
+			return id
+		}
+		live, other := issue("live"), issue("other")
+		doneOther, ok := r.Use(other)
+		require.True(t, ok)
+		defer doneOther()
+		done, ok := r.Use(live)
+		require.True(t, ok)
+		matchLive := func(g Grant) bool { return g.Label == "live" }
+
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		_, err := r.Suspend(ctx, matchLive)
+		require.ErrorIs(t, err, ErrInUse)
+		require.ErrorContains(t, err, "live")
+		again, ok := r.Use(live)
+		require.True(t, ok, "the grant works again after the wait was given up")
+		again()
+
+		require.True(t, r.Revoke(live))
+		suspended := false
+		go func() {
+			finish, err := r.Suspend(t.Context(), matchLive)
+			assert.NoError(t, err)
+			suspended = true
+			finish(true)
+		}()
+		synctest.Wait()
+		assert.False(t, suspended, "the request of a revoked grant can still be running")
+		done()
+		synctest.Wait()
+		assert.True(t, suspended)
+	})
 }

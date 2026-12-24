@@ -1331,7 +1331,7 @@ func TestAgentCLISourceOnly(t *testing.T) {
 	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
 }
 
-func TestAgentReadRefusesTokenThatEndedWhileItWaited(t *testing.T) {
+func TestAccountMergeWaitsForRunningAgentReads(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	source, id, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "reader@example.com", "message", "subject", "body")
 	require.NoError(t, err)
@@ -1347,12 +1347,19 @@ func TestAgentReadRefusesTokenThatEndedWhileItWaited(t *testing.T) {
 		srv.Router().ServeHTTP(w, r)
 		return w.Code
 	}
-	require.Equal(t, http.StatusOK, get())
-	finish := func(bool) []string { return nil }
-	protected.onSources = func() { finish = srv.agentGrants.Suspend(func(agentgrant.Grant) bool { return true }) }
-	assert.Equal(t, http.StatusUnauthorized, get(), "a merge stopped the token after the request was let in")
-	assert.Empty(t, srv.readSnapshotSlots)
-	protected.onSources = nil
-	finish(false)
+	from := &store.Source{SourceType: source.SourceType, Identifier: "history@example.com"}
+	var during error
+	protected.onSources = func() {
+		ended, cancel := context.WithCancel(t.Context())
+		cancel()
+		_, during = srv.endWidenedGrants(ended, from, source, false)
+	}
 	assert.Equal(t, http.StatusOK, get())
+	require.ErrorIs(t, during, agentgrant.ErrInUse, "the read was still running")
+	protected.onSources = nil
+
+	finish, err := srv.endWidenedGrants(t.Context(), from, source, false)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"reader"}, finish(true))
+	assert.Equal(t, http.StatusUnauthorized, get())
 }

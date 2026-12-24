@@ -865,6 +865,14 @@ func TestAgentTokenIncomingSendersIndependentOfDraftIdentities(t *testing.T) {
 	}
 }
 
+func endAllAgentTokens(t *testing.T, srv *Server) {
+	t.Helper()
+	finish, err := srv.agentGrants.Suspend(t.Context(), func(agentgrant.Grant) bool { return true })
+	if assert.NoError(t, err) {
+		finish(true)
+	}
+}
+
 // mergingGate lets another operation finish before a request gets its turn.
 type mergingGate struct{ finishOther func() }
 
@@ -888,7 +896,7 @@ func TestAgentCommandRefusedWhenItsTokenEndedWhileItWaited(t *testing.T) {
 		return w.Code
 	}
 	require.Equal(t, http.StatusOK, run())
-	merge = func() { srv.agentGrants.Suspend(func(agentgrant.Grant) bool { return true })(true) }
+	merge = func() { endAllAgentTokens(t, srv) }
 	assert.Equal(t, http.StatusUnauthorized, run())
 }
 
@@ -924,7 +932,7 @@ func TestAgentTokenIsNotIssuedAcrossAMerge(t *testing.T) {
 		srv.Router().ServeHTTP(w, req)
 		return w.Code
 	}
-	merge = func() { srv.agentGrants.Suspend(func(agentgrant.Grant) bool { return true })(true) }
+	merge = func() { endAllAgentTokens(t, srv) }
 	assert.Equal(t, http.StatusConflict, issue())
 	assert.Empty(t, srv.agentGrants.List())
 	merge = func() {}
