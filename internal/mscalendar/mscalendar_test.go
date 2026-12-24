@@ -59,19 +59,21 @@ const (
 
 // graphState changes what fakeGraph returns between syncs.
 type graphState struct {
-	dropSingle bool // the single event was deleted in Outlook
-	badEvent   bool // the listing carries an event that cannot be stored
-	noCalendar bool // the owned calendar was deleted in Outlook
-	noOwner    bool // Graph lists calendars without a default owner
-	undoEdit   bool // the moved occurrence was reset to the series
-	pageEdits  bool // Graph pages the expanded edits
-	dropSeries bool // the series was deleted in Outlook
-	cancelEdit bool // the moved occurrence was cancelled
-	customEdit bool // the moved occurrence has a custom Outlook zone
-	second     bool // the mailbox owns a second, non-default calendar
-	allDay     bool // the series and its edit are all-day, in a Berlin mailbox
-	zone       string
-	extra      string // more events in the owned calendar's first page
+	dropSingle   bool // the single event was deleted in Outlook
+	badEvent     bool // the listing carries an event that cannot be stored
+	noCalendar   bool // the owned calendar was deleted in Outlook
+	noOwner      bool // Graph lists calendars without a default owner
+	undoEdit     bool // the moved occurrence was reset to the series
+	pageEdits    bool // Graph pages the expanded edits
+	dropSeries   bool // the series was deleted in Outlook
+	cancelEdit   bool // the moved occurrence was cancelled
+	customSeries bool
+	customEdit   bool // the moved occurrence has a custom Outlook zone
+	broken       bool
+	second       bool // the mailbox owns a second, non-default calendar
+	allDay       bool // the series and its edit are all-day, in a Berlin mailbox
+	zone         string
+	extra        string // more events in the owned calendar's first page
 }
 
 // fakeGraph serves one owned calendar and one shared calendar. Like Graph, it
@@ -124,6 +126,10 @@ func fakeGraph(t *testing.T, state *graphState) *httptest.Server {
 		_, _ = fmt.Fprintf(w, `{"value":[%s],"@odata.nextLink":"%s/me/calendars/cal-own/events?page=2"}`, first, srv.URL)
 	})
 	mux.HandleFunc("/me/calendars/cal-other/events", func(w http.ResponseWriter, _ *http.Request) {
+		if state.broken {
+			_, _ = io.WriteString(w, `{"value":[{"id":"missing","subject":"Missing class","type":"seriesMaster"}]}`)
+			return
+		}
 		if state.second {
 			_, _ = io.WriteString(w, `{"value":[{"id":"other-1","type":"singleInstance","subject":"Dentist",
  "start":{"dateTime":"2027-01-08T15:00:00.0000000","timeZone":"UTC"},
@@ -137,6 +143,9 @@ func fakeGraph(t *testing.T, state *graphState) *httptest.Server {
 	})
 	mux.HandleFunc("/me/events/series-1", func(w http.ResponseWriter, r *http.Request) {
 		body, exception := seriesBody, exception
+		if state.customSeries {
+			body = strings.ReplaceAll(body, "Eastern Standard Time", "tzone://Microsoft/Custom")
+		}
 		if state.allDay {
 			body, exception = allDaySeriesBody, allDayException
 		}
@@ -537,7 +546,9 @@ func TestSyncStoresConvertedAllDayDatesInTheMailboxZone(t *testing.T) {
 	ts.state.extra = `,{"id":"day-1","type":"singleInstance","subject":"Holiday","isAllDay":true,
  "originalStartTimeZone":"UTC",
  "start":{"dateTime":"2027-02-28T23:00:00.0000000","timeZone":"UTC"},
- "end":{"dateTime":"2027-03-01T23:00:00.0000000","timeZone":"UTC"}}`
+ "end":{"dateTime":"2027-03-01T23:00:00.0000000","timeZone":"UTC"}},{"id":"closure","type":"singleInstance","subject":"Closure","isAllDay":true,
+ "start":{"dateTime":"2027-01-11T00:00:00","timeZone":"UTC"},
+ "end":{"dateTime":"2027-01-16T00:00:00","timeZone":"UTC"}}`
 	_, err := ts.run("me@example.com")
 	requirements.NoError(err)
 	assertions := assert.New(t)
@@ -548,6 +559,9 @@ func TestSyncStoresConvertedAllDayDatesInTheMailboxZone(t *testing.T) {
 	assertions.Equal("2027-03-01", decodeMetadata(t, meta).Start)
 	assertions.Contains(body, "When: 2027-03-01 (all day)")
 	assertions.Equal(time.Date(2027, 3, 1, 0, 0, 0, 0, time.UTC), sentAt.UTC(), "a date search for 1 March finds it")
+	requirements.NoError(ts.st.DB().QueryRowContext(t.Context(), `SELECT b.body_text FROM messages m
+		JOIN message_bodies b ON b.message_id = m.id WHERE m.source_message_id = 'closure'`).Scan(&body))
+	assertions.Contains(body, "2027-01-11 to 2027-01-15 (all day)")
 }
 
 func TestSyncWritesTheEventClockIntoTheBody(t *testing.T) {
@@ -616,4 +630,53 @@ func TestSyncKeepsARenamedCalendarSource(t *testing.T) {
 	sources, err = ts.st.GetSourcesByTypeAndAccount(SourceType, "me@example.com")
 	requirements.NoError(err)
 	assert.Equal(t, "Work calendar", sources[0].DisplayName.String)
+}
+
+func TestSyncAllDayDateWithUnknownZone(t *testing.T) {
+	for _, tc := range []struct{ mailbox, event, start, end, want string }{
+		{"New Zealand Standard Time", "tzone://Microsoft/Custom", "2027-01-09T11:00:00", "2027-01-10T11:00:00", "2027-01-10"},
+		{"Customized Time Zone", "UTC", "2027-02-28T23:00:00", "2027-03-01T23:00:00", "2027-03-01"},
+	} {
+		t.Run(tc.mailbox, func(t *testing.T) {
+			ts := newTestSync(t)
+			ts.state.zone = tc.mailbox
+			ts.state.extra = fmt.Sprintf(`,{"id":"holiday","type":"singleInstance","subject":"Holiday","isAllDay":true,
+ "originalStartTimeZone":"%s","start":{"dateTime":"%s","timeZone":"UTC"},"end":{"dateTime":"%s","timeZone":"UTC"}}`, tc.event, tc.start, tc.end)
+			_, err := ts.run("me@example.com")
+			require.NoError(t, err)
+			var meta string
+			require.NoError(t, ts.st.DB().QueryRowContext(t.Context(), `SELECT metadata FROM messages WHERE source_message_id = 'holiday'`).Scan(&meta))
+			assert.Equal(t, tc.want, decodeMetadata(t, meta).Start)
+		})
+	}
+}
+
+func TestCustomMailbox(t *testing.T) {
+	ts := newTestSync(t)
+	ts.state.zone = "Customized Time Zone"
+	ts.state.extra = `,{"id":"holiday","type":"singleInstance","subject":"Holiday","isAllDay":true,"start":{"dateTime":"2027-01-11T00:00:00","timeZone":"UTC"},"end":{"dateTime":"2027-01-12T00:00:00","timeZone":"UTC"}}`
+	_, err := ts.run("me@example.com")
+	require.NoError(t, err)
+	assert.Len(t, ts.on(11), 1)
+}
+
+func TestCustomSeries(t *testing.T) {
+	ts := newTestSync(t)
+	ts.state.customSeries = true
+	_, err := ts.run("me@example.com")
+	require.NoError(t, err)
+	assert.Len(t, ts.on(5), 1)
+	var body string
+	require.NoError(t, ts.st.DB().QueryRowContext(t.Context(), "SELECT body_text FROM message_bodies WHERE message_id=(SELECT id FROM messages WHERE source_message_id='series-1')").Scan(&body))
+	assert.Contains(t, body, "Time zone unknown; repeated times are approximate. Meetings may be an hour or a day off, and cancelled ones may still show.")
+}
+
+func TestSyncPastBrokenSeries(t *testing.T) {
+	ts := newTestSync(t)
+	ts.state.second = true
+	ts.state.broken = true
+	_, err := ts.run("me@example.com")
+	assert.Len(t, ts.on(6), 1)
+	require.ErrorContains(t, err, "Missing class")
+	require.ErrorContains(t, err, "missing")
 }
