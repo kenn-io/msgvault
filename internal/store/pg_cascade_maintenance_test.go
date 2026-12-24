@@ -257,7 +257,10 @@ func TestAttachmentInvalidationDrainsBeforeMaintenance(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		done <- st.UpdateAttachmentMediaMetadataContext(ctx, messageID,
-			AttachmentWrite{SourcePartKey: "part", MediaType: "image", Width: 640, Height: 480})
+			AttachmentWrite{
+				SourcePartKey: "part", MediaType: "image", Width: 640, Height: 480,
+				Role: AttachmentRoleStandalone, RoleSource: AttachmentRoleSourceImporterSemantics,
+			})
 	}()
 	writerPID := waitForPostgresBlocker(t, st.DB(), blockerPID)
 	removeDone := make(chan error, 1)
