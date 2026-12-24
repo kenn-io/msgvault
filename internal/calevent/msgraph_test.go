@@ -168,13 +168,11 @@ func TestGraphExceptionOriginalStart(t *testing.T) {
 	assertions.Equal(time.Date(2027, 1, 12, 16, 0, 0, 0, time.UTC), *e.Start)
 }
 
-func TestGraphUnknownZoneKeepsSeriesUnexpandable(t *testing.T) {
+func TestGraphUnknownZoneUsesMailbox(t *testing.T) {
 	requirements := require.New(t)
 	e := decodeGraph(t, graphSeries("2027-01-05", `{"type":"daily","interval":1}`,
 		`{"type":"noEnd","recurrenceTimeZone":"tzone://Microsoft/Custom"}`, ""))
-	loc := time.UTC
-	_, err := calrecur.ParseSet(*e.Start, false, "", loc, e.Recurrence)
-	requirements.ErrorIs(err, calrecur.ErrUnsupportedRecurrence)
+	requirements.Equal("America/New_York", e.EventTimeZone)
 }
 
 func TestGraphSeriesWithoutAZoneUsesTheCalendarZone(t *testing.T) {

@@ -59,19 +59,20 @@ const (
 
 // graphState changes what fakeGraph returns between syncs.
 type graphState struct {
-	dropSingle bool // the single event was deleted in Outlook
-	badEvent   bool // the listing carries an event that cannot be stored
-	noCalendar bool // the owned calendar was deleted in Outlook
-	noOwner    bool // Graph lists calendars without a default owner
-	undoEdit   bool // the moved occurrence was reset to the series
-	pageEdits  bool // Graph pages the expanded edits
-	dropSeries bool // the series was deleted in Outlook
-	cancelEdit bool // the moved occurrence was cancelled
-	customEdit bool // the moved occurrence has a custom Outlook zone
-	second     bool // the mailbox owns a second, non-default calendar
-	allDay     bool // the series and its edit are all-day, in a Berlin mailbox
-	zone       string
-	extra      string // more events in the owned calendar's first page
+	dropSingle   bool // the single event was deleted in Outlook
+	badEvent     bool // the listing carries an event that cannot be stored
+	noCalendar   bool // the owned calendar was deleted in Outlook
+	noOwner      bool // Graph lists calendars without a default owner
+	undoEdit     bool // the moved occurrence was reset to the series
+	pageEdits    bool // Graph pages the expanded edits
+	dropSeries   bool // the series was deleted in Outlook
+	cancelEdit   bool // the moved occurrence was cancelled
+	customSeries bool
+	customEdit   bool // the moved occurrence has a custom Outlook zone
+	second       bool // the mailbox owns a second, non-default calendar
+	allDay       bool // the series and its edit are all-day, in a Berlin mailbox
+	zone         string
+	extra        string // more events in the owned calendar's first page
 }
 
 // fakeGraph serves one owned calendar and one shared calendar. Like Graph, it
@@ -137,6 +138,9 @@ func fakeGraph(t *testing.T, state *graphState) *httptest.Server {
 	})
 	mux.HandleFunc("/me/events/series-1", func(w http.ResponseWriter, r *http.Request) {
 		body, exception := seriesBody, exception
+		if state.customSeries {
+			body = strings.ReplaceAll(body, "Eastern Standard Time", "tzone://Microsoft/Custom")
+		}
 		if state.allDay {
 			body, exception = allDaySeriesBody, allDayException
 		}
@@ -628,4 +632,26 @@ func TestClosureDates(t *testing.T) {
 	var body string
 	require.NoError(t, ts.st.DB().QueryRowContext(t.Context(), "SELECT body_text FROM message_bodies WHERE message_id=(SELECT id FROM messages WHERE source_message_id='closure')").Scan(&body))
 	assert.Contains(t, body, "2027-01-11 to 2027-01-15 (all day)")
+}
+
+func TestCustomMailbox(t *testing.T) {
+	ts := newTestSync(t)
+	ts.state.zone = "Customized Time Zone"
+	ts.state.extra = `,{"id":"holiday","type":"singleInstance","subject":"Holiday","isAllDay":true,"start":{"dateTime":"2027-01-11T00:00:00","timeZone":"UTC"},"end":{"dateTime":"2027-01-12T00:00:00","timeZone":"UTC"}}`
+	_, err := ts.run("me@example.com")
+	require.NoError(t, err)
+	assert.Len(t, ts.on(11), 1)
+}
+
+func TestCustomSeries(t *testing.T) {
+	ts := newTestSync(t)
+	ts.state.customSeries = true
+	_, err := ts.run("me@example.com")
+	require.NoError(t, err)
+	assert.Len(t, ts.on(5), 1)
+	assert.Empty(t, ts.on(12))
+	assert.Len(t, ts.on(26), 1)
+	var body string
+	require.NoError(t, ts.st.DB().QueryRowContext(t.Context(), "SELECT body_text FROM message_bodies WHERE message_id=(SELECT id FROM messages WHERE source_message_id='series-1')").Scan(&body))
+	assert.Contains(t, body, "Time zone unknown")
 }

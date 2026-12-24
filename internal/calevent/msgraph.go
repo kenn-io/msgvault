@@ -170,16 +170,7 @@ func decodeGraphEvent(raw, metadata []byte, calendarZone string) (Event, bool, e
 		return Event{}, false, nil
 	}
 
-	zone := ""
-	if g.Recurrence != nil {
-		zone = GraphZone(g.Recurrence.Range.RecurrenceTimeZone)
-	}
-	if zone == "" {
-		zone = GraphZone(g.OriginalStartTimeZone)
-	}
-	if zone == "" {
-		zone = calendarZone
-	}
+	zone, _ := GraphSeriesZone(g, calendarZone)
 	if g.IsAllDay {
 		// All-day bounds are floating midnights; their date part is the civil date.
 		e.StartDate = GraphAllDayDate(g.Start, g.OriginalStartTimeZone, calendarZone)
@@ -546,4 +537,21 @@ func graphRecurrence(g GraphEvent, e Event) []string {
 			wall.Hour(), wall.Minute(), wall.Second(), 0, time.UTC).Format("20060102T150405"))
 	}
 	return lines
+}
+
+// GraphSeriesZone returns the repeat clock and whether a custom zone was lost.
+func GraphSeriesZone(g GraphEvent, calendarZone string) (string, bool) {
+	zone := GraphZone(g.OriginalStartTimeZone)
+	if !g.IsAllDay && g.Recurrence != nil && g.Recurrence.Range.RecurrenceTimeZone != "" {
+		zone = GraphZone(g.Recurrence.Range.RecurrenceTimeZone)
+	}
+	if zone == "" {
+		return calendarZone, false
+	}
+	if !g.IsAllDay && g.Type == "seriesMaster" {
+		if _, err := LoadZone(zone); err != nil {
+			return calendarZone, true
+		}
+	}
+	return zone, false
 }

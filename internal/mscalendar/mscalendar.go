@@ -4,7 +4,6 @@
 package mscalendar
 
 import (
-	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json/jsontext"
@@ -102,7 +101,11 @@ func (c *Client) MailboxTimeZone(ctx context.Context) (string, error) {
 	if err := json.Unmarshal(body, &v); err != nil {
 		return "", fmt.Errorf("decode mailbox time zone: %w", err)
 	}
-	return calevent.GraphZone(v.Value), nil
+	zone := calevent.GraphZone(v.Value)
+	if _, err := calevent.LoadZone(zone); err != nil {
+		return "UTC", nil
+	}
+	return zone, nil
 }
 
 // Summary reports what one sync did.
@@ -363,13 +366,8 @@ func syncCalendar(ctx context.Context, st *store.Store, c *Client, src *store.So
 		if err != nil {
 			return fmt.Errorf("decode series: %w", err)
 		}
-		ec.seriesAllDay, ec.seriesZone = &master.IsAllDay, calevent.GraphZone(master.OriginalStartTimeZone)
-		// An all-day series takes its dates from its bounds, which follow its
-		// own zone. A timed series repeats in its recurrence zone.
-		if !master.IsAllDay && master.Recurrence != nil && master.Recurrence.Range.RecurrenceTimeZone != "" {
-			ec.seriesZone = calevent.GraphZone(master.Recurrence.Range.RecurrenceTimeZone)
-		}
-		ec.seriesZone = cmp.Or(ec.seriesZone, ec.zone)
+		ec.seriesAllDay = &master.IsAllDay
+		ec.seriesZone, _ = calevent.GraphSeriesZone(master, ec.zone)
 		seriesDates[master.ID] = seriesDate{allDay: master.IsAllDay, zone: ec.seriesZone}
 		for _, id := range master.CancelledOccurrences {
 			// Graph names a cancelled occurrence OID.<item id>.<original local date>.
@@ -649,13 +647,17 @@ func serializeBody(g calevent.GraphEvent, start sql.NullTime, zone string) strin
 		} else if end, err := calevent.GraphDateTime(g.End); err == nil {
 			// Show the clock of the event's zone, as the Google body does.
 			// Only a missing or unknown zone falls back to the mailbox's.
-			loc, err := time.LoadLocation(calevent.GraphZone(g.OriginalStartTimeZone))
-			if err != nil || g.OriginalStartTimeZone == "" {
+			eventZone, unknown := calevent.GraphSeriesZone(g, zone)
+			loc, err := time.LoadLocation(eventZone)
+			if err != nil || eventZone == "" {
 				if loc, err = calevent.GraphLocation("", zone); err != nil {
 					loc = time.UTC
 				}
 			}
 			when = calevent.WhenLine(start.Time.In(loc), end.In(loc), false)
+			if unknown {
+				when += "\nTime zone unknown; repeated times may shift by an hour"
+			}
 		}
 	}
 	var names []string
