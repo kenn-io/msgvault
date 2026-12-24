@@ -151,6 +151,10 @@ events marked deleted.
   month, as in Outlook.
 - Cancelled occurrences of a series do not appear, because Graph reports only
   their dates.
+- When Outlook names a time zone msgvault doesn't know, a repeating event uses
+  the mailbox's time zone, or UTC if that is unknown too. Its text then says
+  "Time zone unknown; repeated times may shift by an hour", because the two zones
+  can change their clocks on different days. All-day events keep their dates.
 - Meeting rooms keep the `room` attendee role and do not become contacts.
 
 **Options.**

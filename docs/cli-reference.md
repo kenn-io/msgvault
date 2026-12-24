@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-22"
+last_edited: "2026-12-24"
 title: CLI Reference
 description: Complete command reference for all msgvault commands.
 ---
@@ -2997,6 +2997,21 @@ forwarded emails as well as iTIP messages using the `REPLY`, `REFRESH`,
 `COUNTER`, or `DECLINECOUNTER` method. `ADD` is unsupported; msgvault keeps the
 email and logs a warning. Attendee RSVPs come from the invitation snapshot,
 while Google Calendar sync supplies provider-reported RSVPs.
+
+Only the organizer's own email can add or change an event: the `From` address
+must match the invitation's `ORGANIZER`. Otherwise, anyone who can email you
+could change your meetings. An invitation that a booking or ticket service sends
+for the host, or one without an organizer, stays in your archive as email but
+doesn't appear in `calendar events`. To add it, save its calendar attachment,
+then run [`import-ics`](#import-ics) on that file.
+
+An email that failed your mail server's sender check (DMARC) can add a new event,
+because forwarding can break that check. It can't change or cancel an event you
+already have, or one date of a repeating event.
+
+For each invitation these rules skip, msgvault logs `calendar invite ignored`
+with the email's message ID and the reason. Read the log with
+[`msgvault logs`](#logs).
 
 An invitation, its updates, and its cancellation share one event. Each
 contributing email keeps its full MIME and attachments, and the event survives
@@ -7375,16 +7390,17 @@ Repeat `--source-type` or `--identifier` to narrow which sources run; requesting
 a type with no re-derivation pass and no matching source in the archive returns
 an error. Sources with stored MIME (including custom email labels such as
 `outlook`) rebuild body text, HTML, body-derived snippets, and search while
-keeping provider snippets. Beeper and Discord sources also recompute their
-provider-derived text and metadata, and any email stored under those labels
-repairs from its MIME like other sources. Every source also derives pending
-account attribution for email and calendar rows so `received:` and `account:`
-find them, and indexes pending `Message-ID`, `In-Reply-To`, `References`, and
-attached-original identifiers read by [`family show`](#family-show). Missing or
-unreadable payloads are marked incomplete and do not block later messages.
-Because source syncs and imports run this work first, use `repair-derived` for
-on-demand repairs, file imports you do not run again, or retrying an interrupted
-pass.
+keeping provider snippets. Events from calendar files, CalDAV, and emailed
+invitations rebuild their searchable text, including guest names. Beeper and
+Discord sources also recompute their provider-derived text and metadata, and any
+email stored under those labels repairs from its MIME like other sources. Every
+source also derives pending account attribution for email and calendar rows so
+`received:` and `account:` find them, and indexes pending `Message-ID`,
+`In-Reply-To`, `References`, and attached-original identifiers read by
+[`family show`](#family-show). Missing or unreadable payloads are marked incomplete and
+do not block later messages. Because source syncs and imports run this work
+first, use `repair-derived` for on-demand repairs, file imports you do not run
+again, or retrying an interrupted pass.
 
 To restore missing nonempty MIME attachments for a single Gmail message from
 stored raw MIME without contacting Gmail, run:
