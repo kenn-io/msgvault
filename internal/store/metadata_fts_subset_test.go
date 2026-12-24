@@ -20,6 +20,6 @@ func TestMetadataTrigramSubsetCopy(t *testing.T) {
 	require.NoError(err)
 	t.Cleanup(func() { require.NoError(copied.Close()) })
 	assert.Equal(1, metadataTrigramCount(t, copied, "messages_metadata_fts", "eedle"))
-	assert.Equal(1, metadataTrigramCount(t, copied, "participants_metadata_fts", "école"))
+	assert.Equal(1, metadataTrigramCount(t, copied, "participants_metadata_fts", "ecole"))
 	assert.Equal(1, metadataTrigramCount(t, copied, "recipients_metadata_fts", "rrence"))
 }

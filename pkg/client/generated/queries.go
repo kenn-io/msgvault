@@ -346,6 +346,9 @@ type SearchCLIQuery struct {
 	// IncludeSnippet Include attachment names and bounded FTS match context
 	IncludeSnippet *bool `json:"include_snippet,omitempty"`
 
+	// GroupBy Group results by conversation
+	GroupBy *string `json:"group_by,omitempty"`
+
 	// Q Search query; full text accepts standalone pipe-separated OR alternatives
 	Q string `json:"q" validate:"required"`
 
@@ -1460,6 +1463,9 @@ func (s SearchMessagesQuery) Validate() error {
 }
 
 type DeepSearchQuery struct {
+	// GroupBy Group results by conversation (requires scope=body)
+	GroupBy *string `json:"group_by,omitempty"`
+
 	// Q Search query; full text accepts standalone pipe-separated OR alternatives
 	Q string `json:"q" validate:"required"`
 
@@ -1568,6 +1574,9 @@ func (s SearchMessagesByDomainsQuery) Validate() error {
 }
 
 type FastSearchQuery struct {
+	// GroupBy Group results by conversation
+	GroupBy *string `json:"group_by,omitempty"`
+
 	// Q Search query; full text accepts standalone pipe-separated OR alternatives
 	Q string `json:"q" validate:"required"`
 
@@ -1654,6 +1663,9 @@ type FindSimilarMessagesQuery struct {
 
 	// Limit Maximum number of rows to return
 	Limit *int64 `json:"limit,omitempty"`
+
+	// SourceID Restrict to one archived source
+	SourceID *int64 `json:"source_id,omitempty"`
 
 	// Account Account email or configured source identifier
 	Account *string `json:"account,omitempty"`

@@ -6,6 +6,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"time"
@@ -34,6 +35,7 @@ type PreparedICS struct {
 	component calevent.ICSComponent
 	meta      calevent.ICSMetadata
 	fromEmail bool
+	emailID   int64
 	sender    string
 	// forged marks an email that failed the sender check of its receiver.
 	forged bool
@@ -62,22 +64,30 @@ func (p PreparedICS) EditedSeries() string {
 // keeps generating its occurrence undid the edit; one that excludes the
 // occurrence, or ends the series before it, cancelled it.
 func CalendarSeriesGenerates(ctx context.Context, series, edit PreparedICS) bool {
+	generated, known := calendarSeriesGenerates(ctx, series, edit)
+	return known && generated
+}
+
+func calendarSeriesGenerates(ctx context.Context, series, edit PreparedICS) (generated, known bool) {
 	original := edit.component.Event.Original
 	if original == nil {
-		return false
+		return false, false
 	}
 	set, duration, days, err := prepareCalendarRecurrence(series.component.Event)
-	if err != nil || set.AllDay != original.AllDay {
-		return false
+	if err != nil {
+		return false, false
+	}
+	if set.AllDay != original.AllDay {
+		return false, true
 	}
 	start, err := calendarOriginalStart(*original, series.component.Event)
 	if err != nil || start.IsZero() {
-		return false
+		return false, false
 	}
 	occurrences, _, err := calrecur.Expand(ctx, set, duration, days, start.Add(-time.Minute), start.Add(time.Minute), calrecur.SeriesReadBudget)
-	return err == nil && slices.ContainsFunc(occurrences, func(o calrecur.Occurrence) bool {
+	return slices.ContainsFunc(occurrences, func(o calrecur.Occurrence) bool {
 		return o.Original.Key() == original.Key()
-	})
+	}), err == nil
 }
 
 // SupersedeICalendarEditContext keeps an archived occurrence edit that its
@@ -234,6 +244,7 @@ func scanOrganizerlessICS(q boundQuerier, sourceID int64, item PreparedICS, item
 // The caller holds the participant directory lock before writing calendar events.
 func (s *Store) persistICalendarWith(ctx context.Context, tx *loggedTx, sourceID int64, items []PreparedICS, summary *ICalendarImportSummary) error {
 	q := boundQuerier{ctx: ctx, q: tx}
+	families := map[string]bool{}
 	for _, item := range items {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -266,12 +277,11 @@ func (s *Store) persistICalendarWith(ctx context.Context, tx *loggedTx, sourceID
 		}
 		// Only the organizer's own email creates or changes an event under its ID.
 		if item.fromEmail && (item.sender == "" || !strings.EqualFold(item.sender, item.component.OrganizerEmail)) {
-			summary.Unchanged++
-			continue
-		}
-		// Forwarding can break the proof as well, so such an email can still add
-		// an event. It cannot replace or cancel one, or one of its occurrences.
-		if item.forged && (exists || e.Original != nil || e.Status == SyncStatusCancelled) {
+			reason := "sender is not the organizer"
+			if item.component.OrganizerEmail == "" {
+				reason = "invitation has no organizer"
+			}
+			slog.Warn("calendar invite ignored", "message_id", item.emailID, "reason", reason)
 			summary.Unchanged++
 			continue
 		}
@@ -283,13 +293,26 @@ func (s *Store) persistICalendarWith(ctx context.Context, tx *loggedTx, sourceID
 				return fmt.Errorf("read prior ICS series: %w", err)
 			}
 		}
-		familyKey, err := s.icsFamily(ctx, tx, sourceID, familyID, calevent.ICSMessageID(item.component.OrganizerEmail, item.component.UID, ""))
+		familyKey, familyExists, err := s.icsFamily(ctx, tx, sourceID, familyID, calevent.ICSMessageID(item.component.OrganizerEmail, item.component.UID, ""))
 		if err != nil {
 			return err
+		}
+		// Forwarding can break the proof as well, so such an email can still add
+		// an event. It cannot replace or cancel one, or one of its occurrences.
+		if item.forged && (exists || familyExists || e.Original != nil || e.Status == SyncStatusCancelled) {
+			if !exists || icsRevisionNewer(item.component, old) {
+				slog.Warn("calendar invite ignored", "message_id", item.emailID, "reason", "email failed the sender check (DMARC)")
+			}
+			summary.Unchanged++
+			continue
+		}
+		if item.fromEmail {
+			families[familyKey] = true
 		}
 		apply := !exists || item.current || icsRevisionNewer(item.component, old)
 		if apply && exists && e.Status == SyncStatusCancelled && !item.current && !relinkSeries {
 			old.Sequence, old.Stamp, old.Status = item.meta.Sequence, item.meta.Stamp, SyncStatusCancelled
+			old.Superseded = false
 			if err := s.setICSMetadataWith(ctx, tx, id, old); err != nil {
 				return err
 			}
@@ -309,7 +332,79 @@ func (s *Store) persistICalendarWith(ctx context.Context, tx *loggedTx, sourceID
 			summary.Unchanged++
 		}
 	}
+	for family := range families {
+		if err := s.reconcileEmailSeries(ctx, tx, sourceID, family, summary); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+// Revisit the retained series even on replay: mail may arrive newest first.
+func (s *Store) reconcileEmailSeries(ctx context.Context, tx *loggedTx, sourceID int64, family string, summary *ICalendarImportSummary) error {
+	rows, err := tx.QueryContext(ctx, `SELECT m.id,m.metadata,r.raw_data,r.compression
+ FROM messages m JOIN conversations c ON c.id=m.conversation_id
+ JOIN message_raw r ON r.message_id=m.id
+ WHERE m.source_id=? AND c.source_id=? AND c.source_conversation_id=? AND r.raw_format=?`, sourceID, sourceID, family, rawFormatICS)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rows.Close() }()
+	type retained struct {
+		id   int64
+		item PreparedICS
+	}
+	var series *PreparedICS
+	var edits []retained
+	for rows.Next() {
+		var id int64
+		var metadata, compression sql.NullString
+		var raw []byte
+		if err := rows.Scan(&id, &metadata, &raw, &compression); err != nil {
+			return err
+		}
+		data, err := decompressArchivedRaw(id, raw, compression)
+		if err != nil {
+			continue
+		}
+		items, err := PrepareCalendarResource(data, "")
+		if err != nil || len(items) != 1 {
+			continue
+		}
+		item := items[0]
+		if json.Unmarshal([]byte(metadata.String), &item.meta) != nil {
+			continue
+		}
+		if item.component.Event.Kind == calendarExceptionKind {
+			edits = append(edits, retained{id, item})
+		} else {
+			series = &item
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if series == nil || series.meta.Status == SyncStatusCancelled {
+		return nil
+	}
+	for _, edit := range edits {
+		meta := edit.item.meta
+		// Only a new revision of the edit can restore a superseded move.
+		if meta.Superseded || meta.Stamp.IsZero() || !series.meta.Stamp.After(meta.Stamp) {
+			continue
+		}
+		if series.component.Event.Kind == calendarSeriesKind {
+			if generated, known := calendarSeriesGenerates(ctx, *series, edit.item); !known || generated {
+				continue
+			}
+		}
+		meta.Superseded = true
+		if err := s.setICSMetadataWith(ctx, tx, edit.id, meta); err != nil {
+			return err
+		}
+		summary.Changed++
+	}
+	return ctx.Err()
 }
 
 const icsFamilyQuery = `SELECT COALESCE(
@@ -320,14 +415,18 @@ const icsFamilyQuery = `SELECT COALESCE(
    SELECT id FROM (SELECT a.message_id AS id FROM source_merge_archive_only_messages a JOIN messages m ON m.id=a.message_id WHERE a.original_source_message_id=? AND m.source_id=? ORDER BY a.message_id LIMIT 1) original
    UNION ALL
    SELECT id FROM (SELECT e.message_id AS id FROM calendar_events e JOIN source_merge_archive_only_messages a ON a.message_id=e.message_id JOIN messages m ON m.id=e.message_id WHERE e.series_provider_id=? AND m.source_id=? ORDER BY e.message_id LIMIT 1) exception
-  ) candidates ORDER BY id LIMIT 1)), ?)`
+  ) candidates ORDER BY id LIMIT 1)))`
 
-func (s *Store) icsFamily(ctx context.Context, tx *loggedTx, sourceID, retainedID int64, familyKey string) (string, error) {
+func (s *Store) icsFamily(ctx context.Context, tx *loggedTx, sourceID, retainedID int64, familyKey string) (string, bool, error) {
+	var existing sql.NullString
 	q := boundQuerier{ctx: ctx, q: tx}
-	if err := q.QueryRow(icsFamilyQuery, retainedID, sourceID, sourceID, familyKey, familyKey, sourceID, familyKey, sourceID, familyKey).Scan(&familyKey); err != nil {
-		return "", fmt.Errorf("resolve ICS family conversation: %w", err)
+	if err := q.QueryRow(icsFamilyQuery, retainedID, sourceID, sourceID, familyKey, familyKey, sourceID, familyKey, sourceID).Scan(&existing); err != nil {
+		return "", false, fmt.Errorf("resolve ICS family conversation: %w", err)
 	}
-	return familyKey, nil
+	if existing.Valid {
+		return existing.String, true, nil
+	}
+	return familyKey, false, nil
 }
 
 func (s *Store) setICSMetadataWith(ctx context.Context, tx *loggedTx, id int64, meta calevent.ICSMetadata) error {
@@ -382,10 +481,7 @@ func (s *Store) persistICSDetailsWith(ctx context.Context, tx *loggedTx, sourceI
 	if err != nil {
 		return err
 	}
-	body := c.Description
-	if c.Location != "" {
-		body = strings.TrimSpace(body + "\nLocation: " + c.Location)
-	}
+	body := icsBody(c)
 	participants := make([]ParticipantPersistData, 0, len(e.Attendees))
 	organizer := -1
 	for _, attendee := range e.Attendees {
@@ -439,4 +535,52 @@ func (s *Store) persistICSDetailsWith(ctx context.Context, tx *loggedTx, sourceI
 		}
 	}
 	return s.recomputeConversationStatsWith(q, "id = (SELECT conversation_id FROM messages WHERE id = ?)", id)
+}
+
+func icsBody(c calevent.ICSComponent) string {
+	e := c.Event
+	var start, end time.Time
+	if e.AllDay {
+		start, _ = time.Parse(time.DateOnly, e.StartDate)
+		end, _ = time.Parse(time.DateOnly, e.EndDate)
+	} else if e.Start != nil {
+		start = *e.Start
+		if loc, err := calevent.LoadZone(e.EventTimeZone); err == nil {
+			start = start.In(loc)
+		}
+		if e.End != nil {
+			end = e.End.In(start.Location())
+		}
+	}
+	var names []string
+	for _, a := range e.Attendees {
+		if a.Role != "room" && a.DisplayName != "" {
+			names = append(names, a.DisplayName)
+		}
+	}
+	return calevent.BodyText(c.Summary, calevent.WhenLine(start, end, e.AllDay), c.Location, c.Description, names)
+}
+
+// CalendarZoneContext returns the configured zone for floating event times.
+func (s *Store) CalendarZoneContext(ctx context.Context, sourceID int64) (string, error) {
+	src, err := s.GetSourceByIDContext(ctx, sourceID)
+	if err != nil {
+		return "", err
+	}
+	return calendarConfigZone(src.SyncConfig), nil
+}
+
+// RepairICSTextContext rebuilds search text without replacing invitation metadata.
+func (s *Store) RepairICSTextContext(ctx context.Context, item ArchivedRawMessage, zone string) (changed, unreadable bool, err error) {
+	items, err := PrepareCalendarResource(item.RawData, zone)
+	if item.RawDecodeError != nil || err != nil || len(items) != 1 {
+		return false, true, nil //nolint:nilerr // Count unreadable invitations and continue repairing the archive.
+	}
+	body := icsBody(items[0].component)
+	snippet := textutil.SnippetFromBody(body)
+	if body == item.BodyText && snippet == item.Snippet {
+		return false, false, nil
+	}
+	err = s.RepairMessageBodyContext(ctx, item.MessageID, sql.NullString{String: body, Valid: body != ""}, sql.NullString{String: snippet, Valid: snippet != ""})
+	return err == nil, false, err
 }
