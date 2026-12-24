@@ -69,9 +69,8 @@ func checkThread(r *Result, in Input) {
 		r.Warnings = append(r.Warnings, Warning{Code: CodeNotAddressed, Severity: severity, Message: "The visible chat history shows no mention of you or direct reply to you on this message."})
 	}
 	if in.Thread.Partial != "" {
-		severity = "warn"
-		if in.Strict {
-			severity = "error"
+		if !in.Strict {
+			severity = "warn"
 		}
 		r.Warnings = append(r.Warnings, Warning{Code: CodeThreadCheckPartial, Severity: severity, Message: "The thread check was partial. Could not verify " + in.Thread.Partial + "."})
 	}

@@ -754,7 +754,7 @@ and `draft-edit`) accept these options:
 
 Validation returns `status: "validated"` and a `valid` boolean; an invalid
 draft still exits successfully. With `--strict`, a partial thread check makes
-the preview invalid.
+the preview invalid unless you pass `--override-reply-gates`.
 
 For `draft-reply` and local chat `draft-compose --conversation N --reply-to M`,
 `--strict` blocks replies when the newest message is yours, you were only
@@ -763,9 +763,9 @@ you. Use `--override-reply-gates` to keep those findings as warnings. This
 flag requires a reply parent.
 
 If the grant cannot verify the newest message, `--strict` refuses the write
-even with the override. The error names the part it could not check without
-revealing whether any messages were hidden. Omit `--strict` to check visible
-messages and save the draft with a `thread_check_partial` warning.
+unless you pass `--override-reply-gates`. With the override or without `--strict`,
+the draft saves with a `thread_check_partial` warning. The finding names what
+couldn’t be verified without revealing whether any messages were hidden.
 
 See [draft lint and validation](usage/chat.md#draft-lint-and-validation) for
 warning codes and permission rules.

@@ -71,7 +71,7 @@ var stableDraftDefinitions = func() map[string]toolDefinition {
 	for _, command := range []string{"draft-reply", "draft-compose", "draft-forward", "draft-edit"} {
 		definition := definitions[command]
 		if command == "draft-reply" || command == "draft-compose" {
-			definition.inputSchema.Properties["override_reply_gates"] = booleanSchema("Replies only. Warn on self-reply and addressing issues. Strict still refuses partial checks.")
+			definition.inputSchema.Properties["override_reply_gates"] = booleanSchema("Replies only. Treat self-replies, addressing issues, and partial thread checks as warnings even in strict mode.")
 		}
 		definition.inputSchema.Properties["strict"] = booleanSchema("Refuse writes on lint errors")
 		definition.inputSchema.Properties["validate_only"] = booleanSchema("Validate without writing")

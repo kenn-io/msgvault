@@ -42,7 +42,7 @@ func newDraftComposeCommand() *cobra.Command {
 	command.Flags().Int64("conversation", 0, "chat conversation for a local draft")
 	command.Flags().Int64("reply-to", 0, "archived chat message the local draft replies to")
 	addDraftLintFlags(command)
-	command.Flags().Bool(overrideReplyGatesFlag, false, "treat self-reply and addressing findings as warnings (requires --reply-to)")
+	command.Flags().Bool(overrideReplyGatesFlag, false, "treat self-replies, addressing issues, and partial thread checks as warnings (requires --reply-to)")
 	command.Flags().Bool("json", false, "emit one JSON result")
 	return command
 }

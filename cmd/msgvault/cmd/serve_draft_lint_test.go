@@ -682,7 +682,7 @@ func TestDraftReplyPartialCheck(t *testing.T) {
 			addReplyThreadMessage(t, f, testutil.IMAPTestUsername)
 			refuse := func() string {
 				t.Helper()
-				events, err := f.runAs(t, a, grant, "--body", "Thanks", "--strict", "--override-reply-gates", "--json")
+				events, err := f.runAs(t, a, grant, "--body", "Thanks", "--strict", "--json")
 				require.EqualError(t, err, "draft_lint_failed")
 				require.Len(t, events, 1)
 				return events[0].Data
@@ -702,7 +702,7 @@ func TestDraftReplyPartialCheck(t *testing.T) {
 			assert.NotContains(t, before, "Parent body")
 			assertDraftRows(t, f.store)
 
-			events, err := f.runAs(t, a, grant, "--body", "Thanks", "--json")
+			events, err := f.runAs(t, a, grant, "--body", "Thanks", "--strict", "--override-reply-gates", "--json")
 			require.NoError(t, err)
 			var receipt draftReplyOutput
 			require.NoError(t, json.Unmarshal([]byte(events[0].Data), &receipt))
@@ -738,7 +738,7 @@ func TestDraftReplyUndatedParent(t *testing.T) {
 	require.NoError(t, err)
 	events, err := f.run(t, f.grantedAdapter(), "--body", "Thanks", "--strict", "--override-reply-gates", "--validate-only", "--json")
 	require.NoError(t, err)
-	assert.Equal(t, false, lintObject(t, events)["valid"])
+	assert.Equal(t, true, lintObject(t, events)["valid"])
 	assert.Contains(t, events[0].Data, "thread_check_partial")
 	assert.Contains(t, events[0].Data, "the newest message in the thread")
 }
@@ -871,15 +871,13 @@ func TestDraftThreadDeletedLinkedParent(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, events, 1)
 			assert.Contains(t, events[0].Data, "thread_check_partial")
-			for _, flags := range [][]string{{"--strict"}, {"--strict", "--override-reply-gates"}} {
-				events, err = lintRun(t, a, nil, slices.Concat(args, flags)...)
-				require.EqualError(t, err, "draft_lint_failed")
-				require.Len(t, events, 1)
-				assert.Contains(t, events[0].Data, "thread_check_partial")
-				assertDraftRows(t, st)
-			}
+			events, err = lintRun(t, a, nil, append(args, "--strict")...)
+			require.EqualError(t, err, "draft_lint_failed")
+			require.Len(t, events, 1)
+			assert.Contains(t, events[0].Data, "thread_check_partial")
+			assertDraftRows(t, st)
 
-			events, err = lintRun(t, a, nil, args...)
+			events, err = lintRun(t, a, nil, append(args, "--strict", "--override-reply-gates")...)
 			require.NoError(t, err)
 			assert.Equal(t, "created", lintObject(t, events)["status"])
 			assert.Contains(t, events[0].Data, "thread_check_partial")
@@ -994,7 +992,7 @@ func TestDraftThreadDiscordUnresolvedParent(t *testing.T) {
 		Sources: []agentgrant.SourceRef{{Type: "discord", Identifier: src.Identifier, IncomingSenderKeys: []string{"peer@example.test"}}}}
 	refuse := func(grant *agentgrant.Grant) string {
 		t.Helper()
-		events, err := lintRun(t, a, grant, strict...)
+		events, err := lintRun(t, a, grant, append(args, "--strict")...)
 		require.EqualError(t, err, "draft_lint_failed")
 		require.Len(t, events, 1)
 		return events[0].Data
@@ -1023,9 +1021,9 @@ func TestDraftThreadDiscordUnresolvedParent(t *testing.T) {
 	assert.Equal(t, true, lintObject(t, events)["valid"])
 	assert.Contains(t, events[0].Data, "latest_message_is_mine")
 
-	// Without strict mode the grant still gets findings from visible messages.
+	// With the override the grant still gets findings from visible messages.
 	require.NoError(t, st.ReplaceMessageRecipientsContext(t.Context(), target, "mention", nil, nil))
-	events, err = lintRun(t, a, grant, args...)
+	events, err = lintRun(t, a, grant, strict...)
 	require.NoError(t, err)
 	require.Len(t, events, 1)
 	var created chatDraftOutput
@@ -1050,11 +1048,13 @@ func TestDraftReplyGatesThroughAgentCLI(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	root.SetOut(&stdout)
 	root.SetErr(&stderr)
-	require.Error(t, root.ExecuteContext(ctx))
-	assert.Empty(t, stdout.String())
-	assert.Contains(t, stderr.String(), "the newest message in the thread")
-	assert.NotContains(t, stderr.String(), "latest_message_is_mine")
-	assertDraftRows(t, f.store)
+	require.NoError(t, root.ExecuteContext(ctx))
+	var receipt draftReplyOutput
+	require.NoError(t, json.Unmarshal(stdout.Bytes(), &receipt))
+	assert.Equal(t, "created", receipt.Status)
+	require.Len(t, receipt.Warnings, 1)
+	assert.Equal(t, "thread_check_partial", receipt.Warnings[0].Code)
+	assert.Equal(t, "warn", receipt.Warnings[0].Severity)
 }
 
 func TestDraftOverrideRequiresReply(t *testing.T) {
@@ -1176,7 +1176,8 @@ func TestDraftChatUnknownIdentity(t *testing.T) {
 	a := &storeAPIAdapter{store: st}
 	events, err := lintRun(t, a, nil, "draft-compose", "--conversation", strconv.FormatInt(id, 10),
 		"--reply-to", strconv.FormatInt(target, 10), "--body", "Thanks", "--json", "--strict", "--override-reply-gates")
-	require.EqualError(t, err, "draft_lint_failed")
+	require.NoError(t, err)
+	assert.Equal(t, "created", lintObject(t, events)["status"])
 	assert.Contains(t, events[0].Data, "Could not verify your identity on this source.")
 	assert.NotContains(t, events[0].Data, "not_addressed")
 }

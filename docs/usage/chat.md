@@ -213,7 +213,7 @@ Draft creation and edits check the submitted body and the computed envelope. Fin
 | `latest_message_is_mine` | error | The newest visible message in the thread is yours, including an alias or source handle |
 | `cc_only` | error | Email lists you or an alias on Cc and none of your addresses on To |
 | `not_addressed` | error | A group or channel message neither mentions you nor replies to you in the visible history |
-| `thread_check_partial` | warn, or error with `strict` | The daemon could not verify the whole reply thread |
+| `thread_check_partial` | warn, or error with `strict` alone | The daemon could not verify the whole reply thread |
 
 Set `strict: true` (CLI `--strict`) to refuse writes when lint reports an error. Technical text such as `see <URL>` and `use {id}` stays advisory.
 Quoted email history does not trigger placeholder findings.
@@ -264,15 +264,15 @@ none of these dates, the daemon cannot verify which message is newest.
 It reports a partial check even when other messages have dates.
 
 For an intentional follow-up, set `override_reply_gates: true` (CLI
-`--override-reply-gates`). The first three reply findings remain visible as
-warnings. The override requires a reply parent and leaves body errors and
-`thread_check_partial` at their original severity.
+`--override-reply-gates`). All four thread findings remain visible as
+warnings, even in strict mode. The override requires a reply parent and
+leaves body errors unchanged.
 
 A grant with `message.read` or `search.read` checks messages visible on the
 parent source. An incoming-sender limit always makes the check partial.
 Without either read permission, the daemon skips the thread lookup.
 A missing thread also prevents a complete check. By default the daemon saves
-the draft and warns that the check was partial. With `strict: true` it refuses
+the draft and warns that the check was partial. With `strict: true` and no override, it refuses
 the write with `draft_lint_failed` and names what it could not verify, such
 as the newest message in the thread. The notice neither exposes message
 content nor indicates whether any messages were hidden.
