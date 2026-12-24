@@ -388,11 +388,11 @@ func canLinkChatEmailTx(ctx context.Context, tx *loggedTx, input ConversationPar
 		AND NOT EXISTS (SELECT 1 FROM participants
 			WHERE LOWER(email_address)=? AND id NOT IN (incoming.participant_id,?))
 		AND NOT EXISTS (SELECT 1 FROM person_contact_points cp
-			WHERE cp.address_kind='email' AND cp.normalized_value=? AND cp.active_until IS NULL AND cp.superseded_at IS NULL
+			WHERE cp.address_kind='email' AND LOWER(cp.normalized_value)=? AND cp.active_until IS NULL AND cp.superseded_at IS NULL
 			AND NOT EXISTS (SELECT 1 FROM person_participants pp
 				WHERE pp.person_id=cp.person_id AND pp.participant_id=incoming.participant_id))
 		AND NOT EXISTS (SELECT 1 FROM participant_contact_observations
-			WHERE address_kind='email' AND normalized_value=? AND active_until IS NULL AND superseded_at IS NULL
+			WHERE address_kind='email' AND LOWER(normalized_value)=? AND active_until IS NULL AND superseded_at IS NULL
 			AND participant_id NOT IN (incoming.participant_id,?))
 		FROM participant_identifiers incoming
 		WHERE incoming.participant_id=? AND incoming.identifier_type=? AND incoming.identifier_value=?`,

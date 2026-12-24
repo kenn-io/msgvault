@@ -11,6 +11,7 @@ import (
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
 func TestGetParticipantIdentityContext(t *testing.T) {
@@ -251,16 +252,15 @@ func TestChatProfileChangesDoNotMergeExistingContacts(t *testing.T) {
 }
 
 func TestChatProfileNewEmail(t *testing.T) {
-	for _, name := range []string{"single account", "shared mailbox", "different apps", "older export", "CardDAV", "own card", "other card", "other observation"} {
+	for _, name := range []string{"single account", "shared mailbox", "different apps", "older export", "CardDAV", "own card", "other card", "other observation", "Matrix card", "Matrix observation"} {
 		t.Run(name, func(t *testing.T) {
 			require, assert := require.New(t), assert.New(t)
-			st := testutil.NewTestStore(t)
+			f := storetest.New(t)
+			st := f.Store
 			ctx := t.Context()
 			source, err := st.GetOrCreateSource("slack", "T1:UME")
 			require.NoError(err)
-			room, err := st.EnsureConversation(ctx, source.ID, "C1", "room")
-			require.NoError(err)
-			require.NoError(st.SetConversationPolicyOverride(ctx, source.ID, "C1", conversationpolicy.Full))
+			room := fullObservationTestRoom(t, st, source.ID)
 			resolve := func(id, email string) store.ConversationParticipantResolution {
 				result, err := st.ResolveConversationParticipantContext(ctx, room, store.ConversationParticipantIdentity{
 					IdentifierType: "slack", IdentifierValue: id, Email: email,
@@ -278,9 +278,7 @@ func TestChatProfileNewEmail(t *testing.T) {
 			case "different apps":
 				teams, err := st.GetOrCreateSource("teams", "tenant")
 				require.NoError(err)
-				teamsRoom, err := st.EnsureConversation(ctx, teams.ID, "chat", "room")
-				require.NoError(err)
-				require.NoError(st.SetConversationPolicyOverride(ctx, teams.ID, "chat", conversationpolicy.Full))
+				teamsRoom := fullObservationTestRoom(t, st, teams.ID)
 				other, err := st.ResolveConversationParticipantContext(ctx, teamsRoom, store.ConversationParticipantIdentity{
 					IdentifierType: "teams", IdentifierValue: "tenant:dana", Email: oldEmail,
 				})
@@ -297,6 +295,10 @@ func TestChatProfileNewEmail(t *testing.T) {
 				_, err := st.DB().ExecContext(ctx, st.Rebind(`INSERT INTO person_contact_points
 					(person_id,address_kind,original_value,normalized_value,source) VALUES (?,'email',?,?,'user')`), owner.ID, newEmail, newEmail)
 				require.NoError(err)
+			case "Matrix card":
+				matrixCuratedContact(f, store.ContactAddressEmail, "Dana@New.Example")
+			case "Matrix observation":
+				matrixObservedContact(f, store.ContactAddressEmail, "Dana@New.Example")
 			case "other observation":
 				id, err := st.EnsureParticipant("other@example.org", "Other", "example.org")
 				require.NoError(err)
@@ -316,7 +318,7 @@ func TestChatProfileNewEmail(t *testing.T) {
 			assert.NotEqual(before.ParticipantID, after.ParticipantID)
 			saved, err := st.GetPerson(person.ID)
 			require.NoError(err)
-			if name == "shared mailbox" || name == "other card" || name == "other observation" {
+			if name == "shared mailbox" || name == "other card" || name == "other observation" || name == "Matrix card" || name == "Matrix observation" {
 				assert.Equal([]int64{before.ParticipantID}, saved.ParticipantIDs)
 				return
 			}
@@ -339,9 +341,7 @@ func TestChatProfileBeeperEmail(t *testing.T) {
 	ctx := t.Context()
 	source, err := st.GetOrCreateSource("beeper", "account")
 	require.NoError(err)
-	room, err := st.EnsureConversation(ctx, source.ID, "C1", "room")
-	require.NoError(err)
-	require.NoError(st.SetConversationPolicyOverride(ctx, source.ID, "C1", conversationpolicy.Full))
+	room := fullObservationTestRoom(t, st, source.ID)
 	resolve := func(user, email string) int64 {
 		result, err := st.ResolveConversationParticipantContext(ctx, room, store.ConversationParticipantIdentity{
 			IdentifierType: "beeper", IdentifierValue: beeperidentity.Fallback(source.Identifier, user), Email: email,
