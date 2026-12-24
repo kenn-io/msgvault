@@ -100,13 +100,16 @@ func SameChatProfile(a, b Property) bool {
 		return false
 	}
 	left, right := chatProfileIdentity(a), chatProfileIdentity(b)
-	// Providers may add or strip X-USER. An edit matters when both cards supply it.
-	isUser := func(p SemanticParameter) bool { return p.Name == "X-USER" }
-	if !slices.ContainsFunc(left.Parameters, isUser) || !slices.ContainsFunc(right.Parameters, isUser) {
-		left.Parameters = slices.DeleteFunc(left.Parameters, isUser)
-		right.Parameters = slices.DeleteFunc(right.Parameters, isUser)
-	}
+	// Providers may add or strip parameters. Compare values only for shared names.
+	left.Parameters = sharedChatParameters(left.Parameters, right.Parameters)
+	right.Parameters = sharedChatParameters(right.Parameters, left.Parameters)
 	return CompareSemanticProperties(left, right) == 0
+}
+
+func sharedChatParameters(params, other []SemanticParameter) []SemanticParameter {
+	return slices.DeleteFunc(params, func(p SemanticParameter) bool {
+		return !slices.ContainsFunc(other, func(q SemanticParameter) bool { return p.Name == q.Name })
+	})
 }
 
 func chatProfileIdentity(property Property) SemanticProperty {
