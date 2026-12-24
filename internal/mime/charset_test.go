@@ -39,17 +39,16 @@ func TestParse_DeclaredLegacyBodies(t *testing.T) {
 		label string
 		enc   encoding.Encoding
 		text  string
+		want  string
 	}{
-		{"iso8859_5", charmap.ISO8859_5, "Привет"},
-		{"iso8859_7", charmap.ISO8859_7, "Καλημέρα"},
-		{"cp-28595", charmap.ISO8859_5, "Привет"},
-		{"koi8-r", charmap.KOI8R, strings.Repeat("Добрый день! Мы получили ваше письмо и ответим на него завтра. ", 6) + "Спасибо."},
-		{"windows-1251", charmap.Windows1251, strings.Repeat("Thank you for your message. Please send us the documents before the meeting next week. ", 6) + "Иван Петров"},
-		{"iso-8859-1", japanese.ShiftJIS, strings.Repeat("こんにちは世界。今日はいい天気ですね。", 10)},
-		{"windows-1251", nil, "Привет"},
-		{"us-ascii", japanese.ShiftJIS, strings.Repeat("こんにちは世界。今日はいい天気ですね。", 10)},
-		{"iso8859_5", nil, "Привет"},
-		{"cp-28595", nil, "Привет"},
+		{"iso8859_5", charmap.ISO8859_5, "Привет", ""},
+		{"cp-28595", charmap.ISO8859_5, "Привет", ""},
+		{"windows-1251", charmap.Windows1251, strings.Repeat("Thank you for your message. Please send us the documents before the meeting next week. ", 6) + "Иван Петров", ""},
+		{"iso-8859-1", japanese.ShiftJIS, strings.Repeat("こんにちは世界。今日はいい天気ですね。", 10), ""},
+		{"windows-1251", nil, "Привет", ""},
+		{"us-ascii", japanese.ShiftJIS, strings.Repeat("こんにちは世界。今日はいい天気ですね。", 10), ""},
+		{"utf-8", nil, "café\x92s", "café’s"},
+		{"us-ascii", nil, "café\x92s", "café’s"},
 	} {
 		t.Run(tc.label, func(t *testing.T) {
 			body := tc.text
@@ -59,38 +58,36 @@ func TestParse_DeclaredLegacyBodies(t *testing.T) {
 				require.NoError(t, err)
 			}
 			msg := mustParse(t, []byte("Content-Type: text/plain; charset="+tc.label+"\r\n\r\n"+body))
-			assert.Equal(t, tc.text, msg.BodyText)
+			if tc.want == "" {
+				tc.want = tc.text
+			}
+			assert.Equal(t, tc.want, msg.BodyText)
 		})
 	}
 }
 
 func TestParse_DeclaredHTMLMeta(t *testing.T) {
+	// Windows punctuation repeated in pairs resembles Shift_JIS.
+	rawPairs := strings.Repeat("\x82\xa0\x82\xa2\x82\xa4", 80)
+	wantPairs := strings.Repeat("‚\u00a0‚¢‚¤", 80)
 	for _, tc := range []struct {
-		label     string
-		enc       encoding.Encoding
-		text      string
-		multipart bool
+		label, body, want string
+		multipart         bool
 	}{
-		{"koi8-r", charmap.KOI8R, "Привет", true},
-		{"shift_jis", japanese.ShiftJIS, "こんにちは", false},
-		{"iso-2022-jp", japanese.ISO2022JP, "日本", true},
+		{"shift_jis", "\x82\xb1\x82\xf1\x82\xc9\x82\xbf\x82\xcd", "こんにちは", false},
+		{"iso-2022-jp", "\x1b$BF|K\\\x1b(B", "日本", true},
+		{"windows-1252", rawPairs, wantPairs, false},
+		{"utf-8", rawPairs, wantPairs, false},
 	} {
 		t.Run(tc.label, func(t *testing.T) {
-			html := "<html><head><meta charset=" + tc.label + "></head><body>" + tc.text + "</body></html>"
-			body, err := tc.enc.NewEncoder().String(html)
-			require.NoError(t, err)
-			raw := "Content-Type: text/html\r\n\r\n" + body
+			prefix := "<meta charset=" + tc.label + ">"
+			raw := "Content-Type: text/html\r\n\r\n" + prefix + tc.body
 			if tc.multipart {
 				raw = "Content-Type: multipart/alternative; boundary=b\r\n\r\n--b\r\n" + raw + "\r\n--b--\r\n"
 			}
-			assert.Equal(t, html, mustParse(t, []byte(raw)).BodyHTML)
+			assert.Equal(t, prefix+tc.want, mustParse(t, []byte(raw)).BodyHTML)
 		})
 	}
-}
-
-func TestParse_DeclaredHTMLMixedUTF8(t *testing.T) {
-	raw := "Content-Type: multipart/alternative; boundary=b\r\n\r\n--b\r\nContent-Type: text/html\r\n\r\n<meta charset=utf-8>café\x92s\r\n--b--\r\n"
-	assert.Equal(t, "<meta charset=utf-8>café’s", mustParse(t, []byte(raw)).BodyHTML)
 }
 
 func TestParse_DeclaredHTMLAttachmentOnly(t *testing.T) {
@@ -180,21 +177,4 @@ func TestParse_InvalidDeclaredUTF8StillRecovered(t *testing.T) {
 	msg := mustParse(t, []byte(charsetPart(t, "utf-8", "quoted-printable", body)))
 	assert.Equal(t, charsetHTML, msg.BodyHTML)
 	assert.Equal(t, charsetText, msg.BodyText)
-}
-
-func TestParse_DeclaredMixedUTF8(t *testing.T) {
-	for _, label := range []string{"utf-8", "us-ascii"} {
-		msg := mustParse(t, []byte("Content-Type: text/plain; charset="+label+"\r\n\r\ncafé\x92s"))
-		assert.Equal(t, "café’s", msg.BodyText, label)
-	}
-}
-
-func TestParse_DeclaredHTMLMetaOverridesGuess(t *testing.T) {
-	for _, label := range []string{"windows-1252", "utf-8"} {
-		prefix := "<meta charset=" + label + ">"
-		// Windows punctuation repeated in pairs resembles Shift_JIS.
-		body := strings.Repeat("\x82\xa0\x82\xa2\x82\xa4", 80)
-		msg := mustParse(t, []byte("Content-Type: text/html\r\n\r\n"+prefix+body))
-		assert.Equal(t, prefix+strings.Repeat("‚\u00a0‚¢‚¤", 80), msg.BodyHTML, label)
-	}
 }

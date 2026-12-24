@@ -51,3 +51,25 @@ func TestCalendarMIMEParts(t *testing.T) {
 		assertions.Equal(calendar, string(msg.CalendarParts[0].Content))
 	})
 }
+
+func TestEmailCalendarDeclaredCharset(t *testing.T) {
+	const start = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nDTSTART:20270302T120000Z\r\nSUMMARY:"
+	const end = "\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+	calendar := []byte(start + "\xbf\xe0\xd8\xd2\xd5\xe2" + end)
+	for _, disposition := range []string{"inline", "attachment"} {
+		t.Run(disposition, func(t *testing.T) {
+			header := "Content-Type: text/calendar; charset=iso8859_5\r\n"
+			if disposition == "attachment" {
+				header += "Content-Disposition: attachment\r\n"
+			}
+			raw := "Content-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\nContent-Type: text/plain\r\n\r\nInvite\r\n--b\r\n" + header + "Content-Transfer-Encoding: base64\r\n\r\n" + base64.StdEncoding.EncodeToString(calendar) + "\r\n--b--\r\n"
+			msg := mustParse(t, []byte(raw))
+			require.Len(t, msg.CalendarParts, 1)
+			assert.Equal(t, start+"Привет"+end, string(msg.CalendarParts[0].Content))
+			if disposition == "attachment" {
+				require.Len(t, msg.Attachments, 1)
+				assert.Equal(t, calendar, msg.Attachments[0].Content)
+			}
+		})
+	}
+}
