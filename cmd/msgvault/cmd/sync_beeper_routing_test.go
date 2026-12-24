@@ -160,7 +160,7 @@ func TestFilterBeeperReanchorMarkedAccounts(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
 	t.Cleanup(func() { slog.SetDefault(previousLogger) })
 
-	eligible, err := filterBeeperReanchorMarkedAccounts(t.Context(), st, []string{"blocked", "ready"}, nil)
+	eligible, err := filterBeeperReanchorMarkedAccounts(t.Context(), st, []string{"blocked", "ready"}, nil, time.Time{})
 	require.NoError(err)
 	assert.Equal([]string{"ready"}, eligible)
 	assert.Contains(logs.String(), "skipping scheduled Beeper sync until saved message IDs can be verified")
@@ -208,7 +208,7 @@ func TestFilterBeeperReanchorMarkedAccounts(t *testing.T) {
 			return token, nil
 		}, 1000)
 		imp := beeper.NewImporter(st, client)
-		accounts, err := filterBeeperReanchorMarkedAccounts(ctx, st, []string{"blocked", "ready"}, imp)
+		accounts, err := filterBeeperReanchorMarkedAccounts(ctx, st, []string{"blocked", "ready"}, imp, time.Now().Add(scheduledBeeperBudget))
 		require.NoError(err)
 		_, marked, err := st.GetArchiveMarker(t.Context(), store.BeeperReanchorMarkerKey(blocked.ID))
 		require.NoError(err)
@@ -474,7 +474,7 @@ func TestScheduledBeeperHistoryOnlyDoesNotWarnOrClearMarker(t *testing.T) {
 	var logs bytes.Buffer
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
 	t.Cleanup(func() { slog.SetDefault(previous) })
-	eligible, err := filterBeeperReanchorMarkedAccounts(t.Context(), st, []string{history.Identifier, "live-example"}, nil)
+	eligible, err := filterBeeperReanchorMarkedAccounts(t.Context(), st, []string{history.Identifier, "live-example"}, nil, time.Time{})
 	require.NoError(err)
 	assert.Equal([]string{"live-example"}, eligible)
 	assert.NotContains(logs.String(), "skipping scheduled Beeper sync")

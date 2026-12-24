@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -11,8 +12,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/beeper"
 	"go.kenn.io/msgvault/internal/jobctx"
 	"go.kenn.io/msgvault/internal/scheduler"
+	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil"
 )
 
 // Other schedules keep queuing work, so the scheduler asks the Beeper job to
@@ -263,4 +267,37 @@ func TestScheduledAccountAttemptsNoAccountsDefers(t *testing.T) {
 		func(string) (bool, error) { require.FailNow(t, "unexpected account attempt"); return false, nil },
 		func() error { require.FailNow(t, "unexpected cache rebuild"); return nil })
 	require.ErrorIs(t, err, scheduler.ErrDeferUntilNextTrigger)
+}
+
+func TestScheduledBeeperRecoverySharesBudget(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		st := testutil.NewTestStore(t)
+		cfg := lifecycleTestConfig(t.TempDir())
+		require.NoError(t, beeper.SaveToken(cfg.TokensDir(), "synthetic"))
+		ctx := withInvocation(t.Context(), testInvocationWithConfig(cfg))
+		state := beeper.NewSyncState()
+		state.Anchors = []beeper.AnchorProbe{{ChatID: "chat", MessageID: "msg", Timestamp: time.Now()}}
+		cursor, err := state.Marshal()
+		require.NoError(t, err)
+		for i := range 4 {
+			source, err := st.GetOrCreateSource(sourceTypeBeeper, fmt.Sprintf("paused-%d", i))
+			require.NoError(t, err)
+			run, err := st.StartSync(source.ID, sourceTypeBeeper)
+			require.NoError(t, err)
+			require.NoError(t, st.CompleteSync(run, cursor))
+			require.NoError(t, st.SetArchiveMarker(ctx, store.BeeperReanchorMarkerKey(source.ID), "verification required"))
+		}
+		original := http.DefaultTransport
+		defer func() { http.DefaultTransport = original }()
+		requests := 0
+		http.DefaultTransport = mediaBusyRoundTripper(func(r *http.Request) (*http.Response, error) {
+			requests++
+			<-r.Context().Done()
+			return nil, r.Context().Err()
+		})
+		start := time.Now()
+		require.NoError(t, runConfiguredBeeperSync(ctx, st))
+		assert.Positive(t, requests)
+		assert.LessOrEqual(t, time.Since(start), scheduledBeeperBudget)
+	})
 }
