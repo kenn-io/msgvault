@@ -17,6 +17,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/identityops"
+	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/whatsapp"
 	"maunium.net/go/mautrix"
@@ -67,7 +68,7 @@ func OpenWhatsAppBridge(ctx context.Context, path string) (*WhatsAppBridge, erro
 		uriPath = "/" + uriPath
 	}
 	dsn := (&url.URL{Scheme: "file", Path: uriPath, RawQuery: "mode=ro&_busy_timeout=5000"}).String()
-	db, err := sql.Open("sqlite3", dsn)
+	db, err := sql.Open(sqliteutil.ImportDriverName(), dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open mautrix-whatsapp database: %w", err)
 	}
