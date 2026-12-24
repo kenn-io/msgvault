@@ -685,8 +685,9 @@ func (c *Client) importMessage(
 		labels = append(labels, labelID)
 	}
 	msgID, err := s.PersistMessageContext(ctx, &store.MessagePersistData{
-		Edited:  edited,
-		Message: message, BodyText: sql.NullString{String: bodyText, Valid: true},
+		Edited:          edited,
+		ClearRawHistory: len(rev.retracted) > 0,
+		Message:         message, BodyText: sql.NullString{String: bodyText, Valid: true},
 		RawMIME: raw, RawFormat: rawFormatIMessage, Recipients: recipients,
 		LabelIDs: labels,
 	})

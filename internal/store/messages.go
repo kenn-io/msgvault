@@ -121,6 +121,7 @@ type MessagePersistData struct {
 	BodyHTML                  sql.NullString
 	RawMIME                   []byte
 	RawFormat                 string
+	ClearRawHistory           bool // Replace the raw payload without retaining any retracted content.
 	Recipients                []RecipientSet
 	LabelIDs                  []int64
 	LabelRefs                 []MessageLabelRef
@@ -2419,6 +2420,10 @@ func rawPayloadChanged(stored []byte, compression sql.NullString, plain []byte, 
 }
 
 func upsertMessageRawWithFormat(q querier, messageID int64, rawData []byte, format string) error {
+	return persistRaw(q, messageID, rawData, format, false)
+}
+
+func persistRaw(q querier, messageID int64, rawData []byte, format string, clearHistory bool) error {
 	var compressed bytes.Buffer
 	var w *zlib.Writer
 	defer func() {
@@ -2431,6 +2436,25 @@ func upsertMessageRawWithFormat(q querier, messageID int64, rawData []byte, form
 		return err
 	}
 
+	if clearHistory {
+		if _, err := q.Exec("DELETE FROM message_raw_history WHERE message_id = ?", messageID); err != nil {
+			return fmt.Errorf("clear raw history: %w", err)
+		}
+	} else if err := archivePreviousRaw(q, messageID, compressed.Bytes(), rawData, format); err != nil {
+		return err
+	}
+	_, err := q.Exec(`
+		INSERT INTO message_raw (message_id, raw_data, raw_format, compression)
+		VALUES (?, ?, ?, 'zlib')
+		ON CONFLICT(message_id) DO UPDATE SET
+			raw_data = excluded.raw_data,
+			raw_format = excluded.raw_format,
+			compression = excluded.compression
+	`, messageID, compressed.Bytes(), format)
+	return err
+}
+
+func archivePreviousRaw(q querier, messageID int64, compressed, rawData []byte, format string) error {
 	// The caller holds the message lock. Skip fetching and decoding the old
 	// blob when it is already the same zlib stream, regardless of format.
 	var stored []byte
@@ -2438,7 +2462,7 @@ func upsertMessageRawWithFormat(q querier, messageID int64, rawData []byte, form
 	err := q.QueryRow(`
 		SELECT raw_data, compression FROM message_raw
 		WHERE message_id = ? AND (raw_data <> ? OR COALESCE(compression, '') <> 'zlib')
-	`, messageID, compressed.Bytes()).Scan(&stored, &compression)
+	`, messageID, compressed).Scan(&stored, &compression)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("read previous raw payload: %w", err)
 	}
@@ -2448,15 +2472,7 @@ func upsertMessageRawWithFormat(q querier, messageID int64, rawData []byte, form
 		}
 	}
 
-	_, err = q.Exec(`
-		INSERT INTO message_raw (message_id, raw_data, raw_format, compression)
-		VALUES (?, ?, ?, 'zlib')
-		ON CONFLICT(message_id) DO UPDATE SET
-			raw_data = excluded.raw_data,
-			raw_format = excluded.raw_format,
-			compression = excluded.compression
-	`, messageID, compressed.Bytes(), format)
-	return err
+	return nil
 }
 
 // MessageRawVersion describes a superseded payload without exposing its bytes.
@@ -3314,8 +3330,14 @@ func (s *Store) persistMessageWith(
 		if rawFormat == "" {
 			rawFormat = "mime"
 		}
-		if err := upsertEmailRaw(q, messageID, data.RawMIME, rawFormat); err != nil {
-			return 0, fmt.Errorf("upsert raw: %w", err)
+		var rawErr error
+		if data.ClearRawHistory {
+			rawErr = persistRaw(q, messageID, data.RawMIME, rawFormat, true)
+		} else {
+			rawErr = upsertEmailRaw(q, messageID, data.RawMIME, rawFormat)
+		}
+		if rawErr != nil {
+			return 0, fmt.Errorf("upsert raw: %w", rawErr)
 		}
 		// Only email has linkage, so other message types skip the refresh's lookups.
 		if IsEmailMessageType(message.MessageType) {

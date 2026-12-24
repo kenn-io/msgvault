@@ -447,6 +447,7 @@ func (s *Store) persistMessagesBatchPG(
 		var probeReactions bool
 
 		var bodyIDs, embBumpIDs, rawIDs, newReactIDs []int64
+		clearHistory := make(map[int64]bool)
 		var bodyTexts, bodyHTMLs []sql.NullString
 		var rawDatas, rawPlain [][]byte
 		var rawFormats []string
@@ -490,6 +491,9 @@ func (s *Store) persistMessagesBatchPG(
 				rawFormat := d.RawFormat
 				if rawFormat == "" {
 					rawFormat = emailLinkageRawFormat
+				}
+				if d.ClearRawHistory {
+					clearHistory[id] = true
 				}
 				rawIDs = append(rawIDs, id)
 				rawPlain = append(rawPlain, d.RawMIME)
@@ -560,6 +564,11 @@ func (s *Store) persistMessagesBatchPG(
 			changed, err := changedRawIDsPG(ctx, conn, rawIDs, rawDatas, rawPlain, rawFormats)
 			if err != nil {
 				return fmt.Errorf("compare previous raw payloads: %w", err)
+			}
+			if len(clearHistory) > 0 {
+				changed = slices.DeleteFunc(changed, func(id int64) bool { return clearHistory[id] })
+				b.Queue("DELETE FROM message_raw_history WHERE message_id = ANY($1::bigint[])", slices.Collect(maps.Keys(clearHistory)))
+				execCount++
 			}
 			if len(changed) > 0 {
 				b.Queue(archiveRawSQL+"ANY($1::bigint[])", changed)

@@ -580,6 +580,17 @@ func TestPersistMessagesBatchMatchesSingleMessageSemantics(t *testing.T) {
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(
 		`SELECT is_from_me FROM messages WHERE id = ?`), envID).Scan(&envFromMe))
 	assert.False(t, envFromMe, "stored non-owner from envelope must override owner sender_id on recipientless batch update")
+
+	// Retracting b-2 must discard both its current and earlier payloads.
+	initial[1].ClearRawHistory = true
+	_, err = st.PersistMessagesContext(t.Context(), initial[:2])
+	require.NoError(t, err)
+	updated, err = st.GetMessageContext(t.Context(), ids[1])
+	require.NoError(t, err)
+	assert.Empty(t, updated.RawVersions)
+	raw2, err = st.GetMessageRawContext(t.Context(), ids[1])
+	require.NoError(t, err)
+	assert.Equal(t, initial[1].RawMIME, raw2)
 }
 
 func TestPersistMessagesBatchFallsBackOnReclassification(t *testing.T) {
