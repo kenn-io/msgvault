@@ -6219,7 +6219,7 @@ func (s *Store) mergeParticipantsTx(ctx context.Context, tx *loggedTx, oldID, ne
 	personRevisionBumped := false
 	if personID != 0 {
 		changed, err := s.mergePersonBindingsTx(
-			ctx, tx, personID, oldID, unionMembers)
+			ctx, tx, personID, oldID, newID, unionMembers)
 		if err != nil {
 			return err
 		}

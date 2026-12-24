@@ -1014,15 +1014,18 @@ func (s *Store) PersonForParticipantsContext(
 // must have resolved personID via personForClusterUnionTx, which rejects
 // merges that would combine two different persons.
 func (s *Store) mergePersonBindingsTx(
-	ctx context.Context, tx *loggedTx, personID, absorbed int64, members []int64,
+	ctx context.Context, tx *loggedTx, personID, absorbed, survivor int64, members []int64,
 ) (bool, error) {
 	owned, err := cardDAVBindingOwnershipTx(ctx, tx, personID, members)
 	if err != nil {
 		return false, err
 	}
-	var confirmed bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM person_participants
-		WHERE participant_id = ? AND match_owned = FALSE)`, absorbed).Scan(&confirmed); err != nil {
+	// The survivor takes the place of the absorbed member. Other members keep
+	// what they have.
+	var matched bool
+	err = tx.QueryRowContext(ctx, `SELECT match_owned FROM person_participants WHERE participant_id = ?`, absorbed).Scan(&matched)
+	bound := err == nil
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return false, fmt.Errorf("check absorbed person member %d: %w", absorbed, err)
 	}
 	result, err := tx.ExecContext(ctx,
@@ -1040,13 +1043,12 @@ func (s *Store) mergePersonBindingsTx(
 			survivors = append(survivors, memberID)
 		}
 	}
-	filled, err := s.bindPersonParticipantsOwnedTx(ctx, tx, personID, survivors, personMemberOwner{cardDAV: owned})
+	filled, err := s.bindPersonParticipantsOwnedTx(ctx, tx, personID, survivors, personMemberOwner{cardDAV: owned, match: matched})
 	if err == nil && !owned {
 		err = confirmCardDAVParticipantBindingsTx(ctx, tx, personID, survivors)
 	}
-	if err == nil && confirmed {
-		// The survivor now stands for the confirmed member as well.
-		err = confirmMatchedMembersTx(ctx, tx, survivors)
+	if err == nil && bound && !matched {
+		err = confirmMatchedMembersTx(ctx, tx, []int64{survivor})
 	}
 	if err != nil {
 		return false, err

@@ -62,7 +62,21 @@ func TestWithdrawnMatchReleasesOnlyMembersThatItAdded(t *testing.T) {
 			t.Helper()
 			_, err := f.st.UnlinkParticipants(f.saved, f.other)
 			require.NoError(t, err)
+			// Another match of the account makes the cleanup run.
+			first, err := f.st.EnsureParticipantByIdentifier("beeper", "@three:beeper.local", "Bob")
+			require.NoError(t, err)
+			second, err := f.st.EnsureParticipantByIdentifier("beeper", "@four:beeper.local", "Bob")
+			require.NoError(t, err)
+			candidate, _, err := f.st.UpsertIdentityMatchCandidateContext(t.Context(), store.IdentityMatchCandidateInput{
+				LeftKind: store.IdentityMatchParticipant, LeftID: first, RightKind: store.IdentityMatchParticipant, RightID: second,
+				Basis: store.IdentityMatchStableProviderID, NormalizedValue: new("beeper:@bob"), SourceID: &f.source,
+				State: store.IdentityMatchStateCandidate, Source: store.ProvenanceArchiveObservation,
+			})
+			require.NoError(t, err)
+			_, _, err = f.st.AcceptIdentityMatchCandidateContext(t.Context(), candidate.ID, "system", nil)
+			require.NoError(t, err)
 			removeSource(t, f)
+			require.False(t, linkedPair(t, f.st, first, second), "test setup: the cleanup withdrew a link")
 		}, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -99,6 +113,45 @@ func TestWithdrawnMatchReleasesOnlyMembersThatItAdded(t *testing.T) {
 			}
 			assert.Equal(t, []int64{f.saved}, person.ParticipantIDs)
 			assert.Greater(t, person.Revision, before, "readers of the person notice the change")
+		})
+	}
+}
+
+func TestMergedContactTakesOverTheMembershipOfTheOther(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// absorbed is merged into survivor, before the match is rejected.
+		absorbed, survivor func(saved, matched, outside int64) int64
+		want               func(saved, matched, outside int64) []int64
+	}{
+		{"matched contact into an outside one",
+			func(_, matched, _ int64) int64 { return matched }, func(_, _, outside int64) int64 { return outside },
+			func(saved, _, _ int64) []int64 { return []int64{saved} }},
+		{"saved contact into an outside one",
+			func(saved, _, _ int64) int64 { return saved }, func(_, _, outside int64) int64 { return outside },
+			func(_, _, outside int64) []int64 { return []int64{outside} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := storetest.New(t).Store
+			ids := make([]int64, 3)
+			for i, name := range []string{"@saved", "@matched", "@outside"} {
+				var err error
+				ids[i], err = st.EnsureParticipantByIdentifier("beeper", name, "Alice")
+				require.NoError(t, err)
+			}
+			saved, matched, outside := ids[0], ids[1], ids[2]
+			person, _, err := st.CreatePersonFromParticipant(saved)
+			require.NoError(t, err)
+			candidate := upsertPairCandidate(t, st, saved, matched, store.IdentityMatchStableProviderID)
+			_, _, err = st.AcceptIdentityMatchCandidateContext(t.Context(), candidate.ID, "system", nil)
+			require.NoError(t, err)
+
+			require.NoError(t, st.MergeParticipants(tc.absorbed(saved, matched, outside), tc.survivor(saved, matched, outside)))
+			_, err = st.DecideIdentityMatchCandidateContext(t.Context(), candidate.ID, store.IdentityMatchStateRejected, "user", nil)
+			require.NoError(t, err)
+			person, err = st.GetPerson(person.ID)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want(saved, matched, outside), person.ParticipantIDs)
 		})
 	}
 }

@@ -654,9 +654,21 @@ func copyData(ctx context.Context, db *sql.DB, tx *sql.Tx, rowCount int, options
 		return nil, fmt.Errorf("copy persons: %w", err)
 	}
 
+	// Without the match history a copied member could never leave with its match,
+	// so it is an ordinary member there.
+	matchOwned := "FALSE"
+	if options.IncludeProfiles {
+		has, err := sourceColumnExists(ctx, tx, "person_participants", "match_owned")
+		if err != nil {
+			return nil, err
+		}
+		if has {
+			matchOwned = "match_owned"
+		}
+	}
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO person_participants (person_id, participant_id)
-		SELECT person_id, participant_id
+		INSERT INTO person_participants (person_id, participant_id, match_owned)
+		SELECT person_id, participant_id, `+matchOwned+`
 		FROM src.person_participants
 		WHERE person_id IN (SELECT id FROM persons)
 		  AND participant_id IN (SELECT id FROM participants)`); err != nil {
