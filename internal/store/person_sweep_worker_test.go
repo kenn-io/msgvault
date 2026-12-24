@@ -237,8 +237,8 @@ func TestPersonSweepRecheckExclusions(t *testing.T) {
 				assert.Greater(t, runner.ExtractionRequests, calls)
 				assert.Contains(t, currentLocations(t, f), "Lisbon")
 
-				// Repeating the first transition must not replay the old generation.
-				_, err = st.DB().ExecContext(t.Context(), `UPDATE messages SET is_sent=FALSE WHERE source_message_id='M1'`)
+				// A second withdrawal must not replay the first generation.
+				_, err = st.DB().ExecContext(t.Context(), `UPDATE messages SET hidden_text_present=TRUE WHERE source_message_id='M1'`)
 				require.NoError(t, err)
 				run(peoplesweep.BriefModeAuto)
 				assert.Empty(t, currentLocations(t, f))

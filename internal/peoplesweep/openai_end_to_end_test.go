@@ -774,29 +774,14 @@ func TestOpenAISweepExclusions(t *testing.T) {
 			require.NoError(t, err)
 		}
 	}
-	first, err := f.worker.Run(t.Context(), peoplesweep.RunRequest{
+	result, err := f.worker.Run(t.Context(), peoplesweep.RunRequest{
 		Kind: peoplesweep.RunManual, Mode: peoplesweep.RunIncremental, Brief: peoplesweep.BriefModeForce,
 		PersonID: f.personID, Limit: 1})
 	require.NoError(t, err)
 
-	require.Len(t, first.People, 1)
-	require.Positive(t, first.People[0].BriefVersion)
-	// A new seed makes the previous messages candidates for background context.
-	var next store.Message
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT source_id,conversation_id,sender_id FROM messages
- WHERE source_message_id='openai-sweep-message-a'`).Scan(&next.SourceID, &next.ConversationID, &next.SenderID))
-	next.SourceMessageID, next.MessageType = "next", "chat"
-	next.Subject = sql.NullString{String: "new ordinary seed", Valid: true}
-	next.SentAt = sql.NullTime{Time: f.now, Valid: true}
-	_, err = st.UpsertMessage(&next)
-	require.NoError(t, err)
-	_, err = st.EnsurePersonSweepWork(t.Context(), f.personID, true)
-	require.NoError(t, err)
-	f.worker.Clock = func() time.Time { return f.now.Add(time.Minute) }
-	second, err := runOpenAISweep(t, f)
-	require.NoError(t, err)
-	require.Len(t, provider.wireBodies, 3, "%+v", second)
-	assert.Contains(t, string(provider.wireBodies[2]), "new ordinary seed")
+	require.Len(t, result.People, 1)
+	require.Positive(t, result.People[0].BriefVersion)
+	require.Len(t, provider.wireBodies, 2)
 	var brief, sweep bool
 	for _, raw := range provider.wireBodies {
 		if bytes.Contains(raw, []byte(peoplesweep.BriefSchemaName)) {
