@@ -83,6 +83,7 @@ type APIMessage struct {
 	LinkedMessageIDs []int64
 
 	SenderAuth           *senderauth.Verdict
+	ReplyToMessageID     *int64
 	RelatedMessageID     *int64
 	ConversationTitle    string
 	ConversationType     string
@@ -334,7 +335,7 @@ func (s *Store) GetMessageContext(ctx context.Context, id int64) (*APIMessage, e
 			m.size_estimate,
 			m.is_from_me,
 			m.deleted_from_source_at,
-			m.metadata, (SELECT original_start_date FROM calendar_events WHERE message_id = m.id)
+			m.metadata, (SELECT original_start_date FROM calendar_events WHERE message_id = m.id), m.reply_to_message_id
 		FROM messages m
 		`+participantSenderJoinsSQL+`
 		LEFT JOIN conversations c ON c.id = m.conversation_id
@@ -370,7 +371,7 @@ func (s *Store) GetMessageContext(ctx context.Context, id int64) (*APIMessage, e
 		&m.SizeEstimate,
 		&isFromMe,
 		&deletedAt,
-		&metadata, &originalDate,
+		&metadata, &originalDate, &m.ReplyToMessageID,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("message %d: %w", id, ErrMessageNotFound)
@@ -387,6 +388,7 @@ func (s *Store) GetMessageContext(ctx context.Context, id int64) (*APIMessage, e
 	if err := s.populateRelatedMessages(ctx, messages); err != nil {
 		return nil, err
 	}
+	m.ReplyToMessageID = messages[0].ReplyToMessageID
 	m.RelatedMessageID = messages[0].RelatedMessageID
 	m.LinkedMessageIDs = messages[0].LinkedMessageIDs
 	m.IsFromMe = isFromMe.Bool
