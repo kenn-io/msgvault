@@ -2564,3 +2564,24 @@ endpoint = "https://api.exa.ai/search"
 	require.Equal(t, http.StatusOK, resp.Code)
 	assert.Contains(t, resp.Body.String(), `"notice":`)
 }
+
+func TestSettingsReadsInvalidEnabledProvider(t *testing.T) {
+	t.Parallel()
+	srv, _ := newSettingsTestServer(t, `[people.enrichment]
+enabled = true
+[[people.enrichment.providers]]
+name = "exa-primary"
+kind = "exa"
+enabled = true
+endpoint = "https://provider.example/search?token=example-credential"
+`)
+	get := performSettingsRequest(t, srv, http.MethodGet, settingsPath, nil, "", "")
+	require.Equal(t, http.StatusOK, get.Code, get.Body.String())
+	assert.NotContains(t, get.Body.String(), "example-credential")
+	var settings SettingsResponse
+	require.NoError(t, json.Unmarshal(get.Body.Bytes(), &settings))
+	require.Len(t, settings.PersonEnrichmentProviders, 1)
+	provider := settings.PersonEnrichmentProviders[0]
+	assert.Empty(t, provider.Endpoint)
+	assert.Nil(t, provider.Credential)
+}

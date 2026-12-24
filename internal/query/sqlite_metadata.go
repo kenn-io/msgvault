@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"go.kenn.io/msgvault/internal/search"
+	"go.kenn.io/msgvault/internal/textutil"
 )
 
 // hasMetadataFTS reads the readiness marker on every search, so the engine
@@ -19,7 +20,7 @@ func (e *SQLiteEngine) hasMetadataFTS(ctx context.Context) bool {
 		return false
 	}
 	var version string
-	if err := e.queryRowContext(ctx, `SELECT value FROM archive_metadata WHERE key='metadata_fts_version'`).Scan(&version); err != nil || version != "2" {
+	if err := e.queryRowContext(ctx, `SELECT value FROM archive_metadata WHERE key='metadata_fts_version'`).Scan(&version); err != nil || version != "3" {
 		return false
 	}
 	e.metadataFTSMu.Lock()
@@ -83,7 +84,7 @@ const metadataCandidateSQL = `m.id IN (
 // through the metadata trigram indexes instead of comparing every row.
 func (e *SQLiteEngine) senderIndex(ctx context.Context) search.SenderIndex {
 	return func(fragment string) (string, string, any, bool) {
-		candidate, ok := metadataTermCandidate(fragment)
+		candidate, ok := metadataTermCandidate(textutil.FoldAccents(fragment))
 		if !ok || !e.hasMetadataFTS(ctx) {
 			return "", "", nil, false
 		}

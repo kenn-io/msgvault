@@ -2,6 +2,7 @@ package calevent
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -168,13 +169,11 @@ func TestGraphExceptionOriginalStart(t *testing.T) {
 	assertions.Equal(time.Date(2027, 1, 12, 16, 0, 0, 0, time.UTC), *e.Start)
 }
 
-func TestGraphUnknownZoneKeepsSeriesUnexpandable(t *testing.T) {
-	requirements := require.New(t)
-	e := decodeGraph(t, graphSeries("2027-01-05", `{"type":"daily","interval":1}`,
-		`{"type":"noEnd","recurrenceTimeZone":"tzone://Microsoft/Custom"}`, ""))
-	loc := time.UTC
-	_, err := calrecur.ParseSet(*e.Start, false, "", loc, e.Recurrence)
-	requirements.ErrorIs(err, calrecur.ErrUnsupportedRecurrence)
+func TestGraphUnknownZoneUsesMailbox(t *testing.T) {
+	raw := graphSeries("2027-01-05", `{"type":"daily","interval":1}`,
+		`{"type":"noEnd","recurrenceTimeZone":"tzone://Microsoft/Custom"}`, "")
+	e := decodeGraph(t, strings.Replace(raw, "Eastern Standard Time", "Pacific Standard Time", 1))
+	assert.Equal(t, "America/New_York", e.EventTimeZone)
 }
 
 func TestGraphSeriesWithoutAZoneUsesTheCalendarZone(t *testing.T) {
@@ -293,4 +292,6 @@ func TestGraphAllDayDateReadsConvertedBounds(t *testing.T) {
 	assertions.Equal("2027-01-12", GraphAllDayDate(converted, "W. Europe Standard Time", ""))
 	assertions.Equal("2027-01-12", GraphAllDayDate(converted, "UTC", "Europe/Berlin"))
 	assertions.Equal("2027-01-12", GraphAllDayDate(converted, "tzone://Microsoft/Custom", "Europe/Berlin"))
+	bound := graphDateTime{DateTime: "2027-01-10T14:00:00", TimeZone: "UTC"}
+	assertions.Equal("2027-01-11", GraphAllDayDate(bound, "Customized Time Zone", "UTC"))
 }

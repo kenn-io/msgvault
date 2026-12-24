@@ -69,7 +69,7 @@ func BuildRequest(input RequestInput, profile ProviderProfile) (Request, Request
 	}
 	identity, err := requestIdentity(input, profile.AllowedIdentifiers)
 	if errors.Is(err, errMissingIdentity) {
-		return unsentRequest(input, profile, targets, err)
+		return unsentRequest(input, profile, err)
 	}
 	if err != nil {
 		return Request{}, RequestHashes{}, err
@@ -86,9 +86,9 @@ func BuildRequest(input RequestInput, profile ProviderProfile) (Request, Request
 		identity.CurrentCompany = ""
 	}
 	if err := validateRequestIdentityForProfile(identity, profile); err != nil {
-		return unsentRequest(input, profile, targets, fmt.Errorf("%w: %w", errMissingIdentity, err))
+		return unsentRequest(input, profile, fmt.Errorf("%w: %w", errMissingIdentity, err))
 	}
-	payloadHash, err := PayloadHash(profile.Fingerprint, identity, targets)
+	payloadHash, err := PayloadHash(profile.Fingerprint, identity, profile.Targets)
 	if err != nil {
 		return Request{}, RequestHashes{}, err
 	}
@@ -101,8 +101,8 @@ func BuildRequest(input RequestInput, profile ProviderProfile) (Request, Request
 	}, nil
 }
 
-func unsentRequest(input RequestInput, profile ProviderProfile, targets []personfacts.TargetDescriptor, reason error) (Request, RequestHashes, error) {
-	payload, err := hashPayload(profile.Fingerprint, Identity{}, targets)
+func unsentRequest(input RequestInput, profile ProviderProfile, reason error) (Request, RequestHashes, error) {
+	payload, err := hashPayload(profile.Fingerprint, Identity{}, profile.Targets)
 	if err != nil {
 		return Request{}, RequestHashes{}, err
 	}
