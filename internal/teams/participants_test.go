@@ -3,6 +3,7 @@ package teams
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -248,28 +249,52 @@ func TestMembersOfOtherOrganizationsAreNotJoinedByEmail(t *testing.T) {
 	assert.False(fromMe)
 }
 
-func TestMemberWithoutOrganizationIsNotJoinedBeforeTheOwnOneIsKnown(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	source, err := st.GetOrCreateSource("teams", "me@example.com")
-	require.NoError(t, err)
-	room, err := st.EnsureConversationWithType(source.ID, "chat", "group_chat", "Chat")
-	require.NoError(t, err)
-	contact, err := st.EnsureParticipant("alice@example.com", "Alice", "example.com")
-	require.NoError(t, err)
-	member := ChatMember{UserID: "consumer", Email: "alice@example.com", DisplayName: "Somebody"}
+type directory map[string]string
+
+func (d directory) GetUser(_ context.Context, id string) (*GraphUser, error) {
+	if mail, ok := d[id]; ok {
+		return &GraphUser{ID: id, Mail: mail}, nil
+	}
+	return nil, errors.New("not found")
+}
+
+func TestOnlyTheOwnOrganizationConfirmsAnAddress(t *testing.T) {
+	const address = "alice@example.com"
+	home := ChatMember{UserID: "user-0", TenantID: "home"}
 	for _, tc := range []struct {
 		name   string
 		roster []ChatMember
+		member ChatMember
+		listed bool
 		joined bool
 	}{
-		{"the user is not in the roster", []ChatMember{member}, false},
-		{"the server names no organizations", []ChatMember{{UserID: "user-0"}, member}, true},
+		{"colleague", []ChatMember{home}, ChatMember{UserID: "m", TenantID: "HOME"}, false, true},
+		{"other organization", []ChatMember{home}, ChatMember{UserID: "m", TenantID: "other"}, true, false},
+		{"no organization", []ChatMember{home}, ChatMember{UserID: "m"}, false, false},
+		{"no organization, in the directory", []ChatMember{home}, ChatMember{UserID: "m"}, true, true},
+		{"own organization not known yet", nil, ChatMember{UserID: "m", TenantID: "home"}, false, false},
+		{"own organization not known yet, in the directory", nil, ChatMember{UserID: "m", TenantID: "home"}, true, true},
+		{"after the chat with oneself", []ChatMember{home, {UserID: "user-0"}}, ChatMember{UserID: "m"}, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			resolver := newParticipantResolver(st, nil)
+			st := testutil.NewTestStore(t)
+			source, err := st.GetOrCreateSource("teams", "me@example.com")
+			require.NoError(t, err)
+			room, err := st.EnsureConversationWithType(source.ID, "chat", "group_chat", "Chat")
+			require.NoError(t, err)
+			contact, err := st.EnsureParticipant(address, "Alice", "example.com")
+			require.NoError(t, err)
+			users := directory{}
+			if tc.listed {
+				users["m"] = address
+			}
+			resolver := newParticipantResolver(st, users)
 			resolver.self = "user-0"
-			resolver.noteRoster(tc.roster)
-			pid, err := resolver.resolveMember(t.Context(), member, room)
+			for _, member := range tc.roster {
+				resolver.noteRoster([]ChatMember{member})
+			}
+			tc.member.Email, tc.member.DisplayName = address, "Somebody"
+			pid, err := resolver.resolveMember(t.Context(), tc.member, room)
 			require.NoError(t, err)
 			assert.Equal(t, tc.joined, pid == contact)
 		})

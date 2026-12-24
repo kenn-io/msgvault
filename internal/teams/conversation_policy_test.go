@@ -52,7 +52,7 @@ func coldPolicyGraph(t *testing.T, count int, signal string) *httptest.Server {
 			}
 			members := []map[string]any{}
 			for i := range count {
-				members = append(members, map[string]any{"id": strconv.Itoa(i), "userId": fmt.Sprintf("user-%d", i), "email": fmt.Sprintf("user-%d@example.test", i)})
+				members = append(members, map[string]any{"id": strconv.Itoa(i), "userId": fmt.Sprintf("user-%d", i), "tenantId": "home", "email": fmt.Sprintf("user-%d@example.test", i)})
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"value": members})
 		case strings.Contains(r.URL.Path, "/messages"):
@@ -185,7 +185,7 @@ func TestImporterColdPolicyChatStandardPrivateChannels(t *testing.T) {
 					}
 					members := []any{}
 					for i := range count {
-						members = append(members, map[string]any{"id": strconv.Itoa(i), "userId": fmt.Sprintf("user-%d", i), "email": fmt.Sprintf("user-%d@example.test", i)})
+						members = append(members, map[string]any{"id": strconv.Itoa(i), "userId": fmt.Sprintf("user-%d", i), "tenantId": "home", "email": fmt.Sprintf("user-%d@example.test", i)})
 					}
 					_ = json.NewEncoder(w).Encode(map[string]any{"value": members})
 				case strings.HasSuffix(r.URL.Path, "/replies"):

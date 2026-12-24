@@ -35,9 +35,6 @@ type participantResolver struct {
 	// self is the object ID of the signed-in user, and home the organization
 	// that manages it, once a roster has shown it.
 	self, home string
-	// noTenants is set if a roster shows the signed-in user without an
-	// organization, so the server names none at all.
-	noTenants bool
 }
 
 func newParticipantResolver(s *store.Store, lookup userLookup) *participantResolver {
@@ -150,26 +147,17 @@ func (r *participantResolver) lookupMail(ctx context.Context, objectID string) s
 // noteRoster learns the user's own organization from a roster that lists them.
 func (r *participantResolver) noteRoster(members []ChatMember) {
 	for _, m := range members {
-		if r.self == "" || m.UserID != r.self {
-			continue
-		}
-		if m.TenantID != "" {
+		if r.self != "" && m.UserID == r.self && m.TenantID != "" {
 			r.home = m.TenantID
 		}
-		r.noTenants = m.TenantID == ""
 	}
 }
 
-// foreign reports whether another organization manages m. That organization can
-// give its accounts any address, also one of the user or of a contact.
-func (r *participantResolver) foreign(m ChatMember) bool {
-	return r.self != "" && m.TenantID != "" && !strings.EqualFold(m.TenantID, r.home)
-}
-
-// unknownHome reports whether the roster does not say which organization manages
-// m, as for a consumer account.
-func (r *participantResolver) unknownHome(m ChatMember) bool {
-	return r.self != "" && m.UserID != r.self && m.TenantID == "" && !r.noTenants
+// trustedAddress reports whether the address that m reports is their own: m is
+// the user, or the user's organization manages m. Another organization can give
+// its accounts any address, also one of the user or of a contact.
+func (r *participantResolver) trustedAddress(m ChatMember) bool {
+	return r.self == "" || m.UserID == r.self || r.home != "" && strings.EqualFold(m.TenantID, r.home)
 }
 
 // resolveMember retains raw roster metadata separately from admitted profiles.
@@ -189,16 +177,14 @@ func (r *participantResolver) resolveMember(ctx context.Context, m ChatMember, r
 			return 0, err
 		}
 	}
-	email := m.Email
-	if r.foreign(m) {
-		r.fetched[id] = ""
-		return r.resolveIdentity(ctx, room, id, m.DisplayName, "", m.Email)
+	if r.trustedAddress(m) && m.Email != "" {
+		r.fetched[id] = m.Email
+		return r.resolveIdentity(ctx, room, id, m.DisplayName, m.Email, "")
 	}
-	if email == "" || r.unknownHome(m) {
-		// The directory of the user's own organization is not under the control
-		// of the member.
-		return r.resolveIdentity(ctx, room, id, m.DisplayName, r.lookupMail(ctx, id), m.Email)
+	if r.home != "" && m.TenantID != "" && !strings.EqualFold(m.TenantID, r.home) {
+		r.fetched[id] = "" // no other organization is in the directory
 	}
-	r.fetched[id] = email
-	return r.resolveIdentity(ctx, room, id, m.DisplayName, email, "")
+	// The directory of the user's own organization is not under the control of
+	// the member.
+	return r.resolveIdentity(ctx, room, id, m.DisplayName, r.lookupMail(ctx, id), m.Email)
 }
