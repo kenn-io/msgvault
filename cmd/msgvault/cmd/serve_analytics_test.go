@@ -127,7 +127,7 @@ func TestRunServeAllowsDeletionIDsWhileAnalyticsBuildBlocked(t *testing.T) {
 	oldCfg := cfg
 	dataDir := t.TempDir()
 	c := lifecycleTestConfig(dataDir)
-	c.Server.APIPort = freeTCPPort(t)
+	c.Server.APIPort = 0
 	c.Analytics.Engine = config.AnalyticsEngineAuto
 	c.Analytics.AutoBuildCache = true
 	c.Vector.Enabled = false
@@ -155,11 +155,11 @@ func TestRunServeAllowsDeletionIDsWhileAnalyticsBuildBlocked(t *testing.T) {
 	case <-time.After(serveLifecycleTestTimeout):
 		require.FailNow("analytics cache build did not start")
 	}
-	waitForServeHealthBounded(t, c.Server.APIPort, errCh)
+	port := waitForServeHealth(t, c.Data.DataDir, errCh)
 
 	client := &http.Client{Timeout: serveLifecycleTestTimeout}
 	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost,
-		fmt.Sprintf("http://127.0.0.1:%d/api/v1/deletions", c.Server.APIPort),
+		fmt.Sprintf("http://127.0.0.1:%d/api/v1/deletions", port),
 		strings.NewReader(`{"message_ids":[999999],"dry_run":true}`),
 	)
 	require.NoError(err, "build ID deletion request")
@@ -617,7 +617,7 @@ func TestRunServeClearsUpgradeWarningBeforeCacheBuildCompletes(t *testing.T) {
 	cfg := testConfigValue()
 	oldCfg := cfg
 	c := lifecycleTestConfig(t.TempDir())
-	c.Server.APIPort = freeTCPPort(t)
+	c.Server.APIPort = 0
 	c.Analytics.Engine = config.AnalyticsEngineAuto
 	c.Analytics.AutoBuildCache = true
 	cfg = c
@@ -657,7 +657,8 @@ func TestRunServeClearsUpgradeWarningBeforeCacheBuildCompletes(t *testing.T) {
 	case <-time.After(serveLifecycleTestTimeout):
 		require.FailNow(t, "cache build did not start")
 	}
-	url := fmt.Sprintf("http://127.0.0.1:%d/api/v1/explore", c.Server.APIPort)
+	port := waitForServeHealth(t, c.Data.DataDir, done)
+	url := fmt.Sprintf("http://127.0.0.1:%d/api/v1/explore", port)
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, url, strings.NewReader(`{"limit":100}`))
 	require.NoError(t, err)
 	req.Header.Set("Content-Type", "application/json")

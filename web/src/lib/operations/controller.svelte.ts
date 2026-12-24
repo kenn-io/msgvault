@@ -226,7 +226,7 @@ export class OperationsController {
     await this.refresh();
   }
 
-  async runAction(action: OperationAction): Promise<OperationActionOutcome> {
+  async runAction(action: OperationAction, confirmed = false): Promise<OperationActionOutcome> {
     if (this.disposed || this.actionPending) return 'discarded';
     if (!this.advertisedActions().has(action)) {
       this.actionError = 'This operation is not currently available.';
@@ -244,7 +244,7 @@ export class OperationsController {
     let uncertain = false;
     let outcome: OperationActionOutcome = 'succeeded';
     try {
-      const result = await runOperationAction(action, { ...this.client, signal: request.signal });
+      const result = await runOperationAction(action, { ...this.client, signal: request.signal }, confirmed);
       if (!this.ownsAction(request, generation, context)) return 'discarded';
       reconcile = true;
       outcome = result.outcome;

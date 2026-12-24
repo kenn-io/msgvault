@@ -370,7 +370,14 @@ type EgressInput struct {
 	Request                Request
 	Profile                ProviderProfile
 	KnownProviderPersonIDs []string
+	// Person holds everything known about the person. Identifiers that the
+	// request leaves out are checked for an opt-out but not disclosed.
+	Person RequestInput
 }
+
+// LocalPersonIdentifier is the provider_person_id value that records an opt-out
+// for a person in this archive, whatever their other identifiers become.
+func LocalPersonIdentifier(personUID string) string { return "msgvault-person:" + personUID }
 
 type Authorization struct {
 	Credential           string
@@ -553,6 +560,31 @@ func (g EgressGate) suppressionDigests(input EgressInput) ([]SuppressionDigest, 
 		raw = append(raw, rawIdentifier{
 			class: SuppressionProviderPersonID, values: []string{providerPersonID},
 		})
+	}
+
+	// An undisclosed value that cannot be normalized cannot match a stored
+	// opt-out either, so it is left out instead of failing the request.
+	appendKnown := func(class SuppressionIdentifierClass, values ...string) {
+		if _, err := NormalizeSuppressionIdentifier(class, values); err == nil {
+			raw = append(raw, rawIdentifier{class: class, values: values})
+		}
+	}
+	for _, email := range input.Person.Emails {
+		appendKnown(SuppressionEmail, email.Value)
+	}
+	for _, phone := range input.Person.Phones {
+		appendKnown(SuppressionPhone, phone.Value)
+	}
+	for _, profileURL := range input.Person.PublicProfileURLs {
+		appendKnown(SuppressionPublicProfileURL, profileURL.Value)
+	}
+	for _, name := range input.Person.Names {
+		for _, company := range input.Person.CurrentCompanies {
+			appendKnown(SuppressionNameCompany, name.Value, company.Value)
+		}
+	}
+	for _, uid := range input.Person.PersonUIDs {
+		appendKnown(SuppressionProviderPersonID, LocalPersonIdentifier(uid))
 	}
 
 	disclosed := make([]SuppressionDigest, 0, len(raw))

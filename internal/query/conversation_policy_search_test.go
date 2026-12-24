@@ -108,7 +108,7 @@ func TestConversationPolicySearchDefaultAndIncludeCold(t *testing.T) {
 		requirements.NoError(err)
 		assertions.Equal(int64(len(want)), count)
 	}
-	d, err := query.NewDuckDBEngine(t.Context(), "", "", s.DB(), query.DuckDBOptions{DisableSQLiteScanner: true, Threads: 2})
+	d, err := query.NewDuckDBEngine(t.Context(), "", "", s.DB(), query.DuckDBOptions{Threads: 2})
 	requirements.NoError(err)
 	t.Cleanup(func() { assert.NoError(t, d.Close()) })
 	coldQuery := search.Parse("subject:needle include:cold")

@@ -63,7 +63,7 @@ func BuildFilter(ctx context.Context, db store.SQLReader, rebind func(string) st
 		f.LabelGroups = groups
 	}
 	for _, label := range q.ExactLabels {
-		group, err := resolveExactLabelIDs(ctx, db, rebind, label)
+		group, err := resolveExactLabelIDs(ctx, db, label)
 		if err != nil {
 			return f, err
 		}
@@ -263,7 +263,7 @@ func ApplyMessageFilter(
 		f.SenderDomain = structured.Domain
 	}
 	if structured.Label != "" {
-		group, err := resolveExactLabelIDs(ctx, db, rebind, structured.Label)
+		group, err := resolveExactLabelIDs(ctx, db, structured.Label)
 		if err != nil {
 			return err
 		}
@@ -366,19 +366,23 @@ func resolveExactParticipantIDs(
 	return ids, nil
 }
 
-func resolveExactLabelIDs(ctx context.Context, db store.SQLReader, rebind func(string) string, label string) ([]int64, error) {
-	rows, err := db.QueryContext(ctx, rebind("SELECT id FROM labels WHERE LOWER(name) = LOWER(?)"), label)
+func resolveExactLabelIDs(ctx context.Context, db store.SQLReader, label string) ([]int64, error) {
+	rows, err := db.QueryContext(ctx, "SELECT id, name FROM labels")
 	if err != nil {
 		return nil, fmt.Errorf("query exact labels: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
+	key := strings.ToLower(label)
 	var ids []int64
 	for rows.Next() {
 		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return nil, fmt.Errorf("scan exact label id: %w", err)
+		var name string
+		if err := rows.Scan(&id, &name); err != nil {
+			return nil, fmt.Errorf("scan exact label: %w", err)
 		}
-		ids = append(ids, id)
+		if strings.ToLower(name) == key {
+			ids = append(ids, id)
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate exact labels: %w", err)

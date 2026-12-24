@@ -35,7 +35,7 @@ describe('overviewRows', () => {
     { status: 'stale' as const, available: true, chip: 'Stale', tone: 'warning' },
   ])('gates the message build and chip on server coverage ($status)', ({ status, available, chip, tone }) => {
     const rows = overviewRows(lanes(lane('message_embedding')), undefined, undefined, { status, actions: available ? ['build_index'] : [] });
-    expect(row(rows, 'message_embedding').action).toEqual(available ? { kind: 'start', id: 'messages', label: 'Build index' } : undefined);
+    expect(row(rows, 'message_embedding').action).toEqual(available ? { kind: 'start', id: 'messages', label: 'Build index', resumable: status === 'unavailable' } : undefined);
     expect(row(rows, 'message_embedding').chip).toEqual({ text: chip, tone });
   });
 

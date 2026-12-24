@@ -3,12 +3,46 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"strconv"
+	"time"
 
 	"go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/store"
 )
+
+// remoteExportConcurrency limits the exports of remote clients. An export holds
+// one of the four SQLite connections until its client has read all of it.
+const remoteExportConcurrency = 1
+
+// exportStallLimit ends an export when its client stops reading for this long.
+const exportStallLimit = time.Minute
+
+// progressWriter gives each write its own deadline, so that a stream can take as
+// long as it needs while the client keeps reading.
+type progressWriter struct {
+	w          io.Writer
+	controller *http.ResponseController
+}
+
+func (p *progressWriter) Write(data []byte) (int, error) {
+	_ = p.controller.SetWriteDeadline(time.Now().Add(exportStallLimit))
+	n, err := p.w.Write(data)
+	if err != nil {
+		return n, fmt.Errorf("write message export: %w", err)
+	}
+	return n, nil
+}
+
+// finish sends the rest and removes the deadline, which would otherwise apply to
+// the next response on the same connection.
+func (p *progressWriter) finish() {
+	if p.controller.Flush() == nil {
+		_ = p.controller.SetWriteDeadline(time.Time{})
+	}
+}
 
 // MessageExporter streams the msgvault-message-export/1 JSONL contract.
 type MessageExporter interface {
@@ -50,6 +84,13 @@ func (s *Server) handleCLIMessageExport(w http.ResponseWriter, r *http.Request) 
 	if agentReadScoped(r) {
 		request.Scope = agentReadSourceIDs(r)
 	}
+	if s.remoteClientRequest(r) {
+		release, ok := s.acquireRouteSlot(w, r, s.messageExportSlots, "message_export_busy", "Another message export is running; retry later")
+		if !ok {
+			return
+		}
+		defer release()
+	}
 	messages, err := open(r.Context(), request)
 	if err != nil {
 		if errors.Is(err, export.ErrMessageSourceNotFound) {
@@ -63,9 +104,15 @@ func (s *Server) handleCLIMessageExport(w http.ResponseWriter, r *http.Request) 
 	defer messages.Close()
 	// The stream reads from the scoped snapshot after its header is written.
 	holdReadSnapshot(r)
+	var out io.Writer = w
+	if s.remoteClientRequest(r) || agentReadScoped(r) {
+		stream := &progressWriter{w: w, controller: http.NewResponseController(w)}
+		defer stream.finish()
+		out = stream
+	}
 	w.Header().Set("Content-Type", "application/x-ndjson")
 	w.WriteHeader(http.StatusOK)
-	if err := messages.Write(w, s.daemonVersion); err != nil {
+	if err := messages.Write(out, s.daemonVersion); err != nil {
 		s.logger.Warn("message export stream ended early", "error", err)
 	}
 }

@@ -139,6 +139,14 @@ func (s *Server) handleSearchParticipants(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusConflict, "archive_revision_changed", "The committed analytical cache changed; restart pagination")
 		return
 	}
+	ids := make([]int64, len(result.Rows))
+	for index, row := range result.Rows {
+		ids[index] = row.ID
+	}
+	shared := s.sharedProfiles(r.Context(), ids, false)
+	for index := range result.Rows {
+		result.Rows[index].SharedProfile = shared[result.Rows[index].ID]
+	}
 	response := ParticipantSearchHTTPResponse{Rows: result.Rows, TotalCount: result.TotalCount, CacheRevision: result.CacheRevision,
 		SearchProvenance: result.SearchProvenance, CandidateSnapshotID: prepared.snapshotID}
 	if next := prepared.offset + len(result.Rows); next < int(result.TotalCount) {
