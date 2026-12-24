@@ -115,7 +115,7 @@ with new activity.
 Every incremental run rechecks messages from the last 24 hours so edits,
 deletions, and reaction changes are captured. After a gap between syncs, it
 starts 24 hours before the newest chat activity the account's last complete sync
-saw. msgvault rewrites only messages
+saw. The recheck stops after 50 pages per chat. msgvault rewrites only messages
 that changed since they were archived and counts them as `updated` in the
 summary, while `added` counts only messages archived for the first time. Changes
 to messages older than that are picked up only by `--full` runs. If linking a reply to its
@@ -162,8 +162,8 @@ failures, pass the same global options, such as `--local`.
   too. A name from your imported address book stays.
 - Whether your message failed to send. If your reply failed, the question it
   answers stays in `msgvault loops list`. Each sync rechecks messages from the
-  last 24 hours, or further back after a gap between syncs. If a reply from
-  before that has failed or gone through since, run
+  last 24 hours, or further back after a gap between syncs, up to 50 pages per chat.
+  If a reply outside that range has failed or gone through since, run
   `msgvault source beeper sync --full` to update it.
 - Voice-note transcriptions, when Beeper has them, appended to the message body
   so they are searchable.

@@ -346,6 +346,9 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 			sum.Stopped = true
 			return sum, nil
 		}
+		if errors.Is(verifyErr, ErrAccountNotConnected) {
+			return sum, fmt.Errorf("%w, then run msgvault sync-beeper --account %s to resume sync", verifyErr, opts.AccountID)
+		}
 		if verifyErr != nil {
 			return sum, verifyErr
 		}
@@ -1033,6 +1036,13 @@ func (imp *Importer) syncChat(ctx context.Context, syncID, sourceID int64, ch *C
 	// Keep routing evidence for the member, but only the merge container
 	// may assign its messages to a conversation.
 	if ch.MergedIntoChatID != "" {
+		// Unarchived member messages can predate the container's oldest cursor.
+		if !cs.Done {
+			merged := state.EnsureChat(ch.MergedIntoChatID)
+			merged.Done = false
+			merged.Oldest = ""
+			merged.UnverifiedBackfillCursor = ""
+		}
 		cs.Done = true
 		return 0, true, nil
 	}

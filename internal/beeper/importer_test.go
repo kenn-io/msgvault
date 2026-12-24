@@ -2726,8 +2726,12 @@ func TestImportDisconnectedEmptyAccount(t *testing.T) {
 	f := newFakeBeeper(t)
 	imp, st, done := newTestImporter(t, f)
 	defer done()
-	_, err := st.GetOrCreateSource("beeper", "signal")
+	src, err := st.GetOrCreateSource("beeper", "signal")
 	require.NoError(t, err)
 	_, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.ErrorIs(t, err, ErrAccountNotConnected)
+	require.NoError(t, st.SetArchiveMarker(t.Context(), store.BeeperReanchorMarkerKey(src.ID), "paused"))
+	_, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
+	require.ErrorIs(t, err, ErrAccountNotConnected)
+	require.ErrorContains(t, err, "msgvault sync-beeper --account signal")
 }

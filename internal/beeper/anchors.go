@@ -18,7 +18,7 @@ import (
 	"go.kenn.io/msgvault/internal/store"
 )
 
-var ErrAccountNotConnected = errors.New("is not connected in Beeper; reconnect it in Beeper Desktop, then run msgvault sync-beeper --account <id>")
+var ErrAccountNotConnected = errors.New("is not connected in Beeper; reconnect it in Beeper Desktop")
 
 // ErrNeedsReanchor marks evidence that Beeper reassigned its local message IDs.
 // Syncs stop for that source until the operator previews and applies a safe

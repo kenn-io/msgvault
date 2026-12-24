@@ -179,7 +179,7 @@ func TestBeeperClosedDesktopCLIHint(t *testing.T) {
 	cmd.SetArgs([]string{"--account", "signal", "--account", "telegram"})
 	err = cmd.Execute()
 	require.ErrorContains(t, err, "2 account(s) failed to sync")
-	assert.Contains(t, err.Error(), "; telegram:")
+	assert.Contains(t, err.Error(), "\ntelegram:")
 	t.Setenv(daemonCLISubprocessEnv, "")
 	got := classifyCLIError(cmd, err)
 	assert.Equal(t, 7, got.ExitCode)

@@ -758,3 +758,55 @@ func TestMergedChatQuietSyncSkipsRecount(t *testing.T) {
 	require.NoError(t, st.DB().QueryRowContext(ctx, st.Rebind("SELECT message_count FROM conversations WHERE source_id=?"), sum.SourceID).Scan(&count))
 	assert.Equal(t, 99, count)
 }
+
+func TestMergedChatBackfillsUnfinishedMember(t *testing.T) {
+	for _, mode := range []string{"new", "partial"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := t.Context()
+			f := newFakeBeeper(t)
+			f.pageSize = 1
+			member := e2eChat()
+			member.Msgs = member.Msgs[:4]
+			merged := *member
+			merged.ID = "!merged:example.test"
+			merged.Merge = &ChatMerge{ChatIDs: []string{"!other:example.test"}}
+			merged.Msgs = member.Msgs[3:]
+			member.Msgs = member.Msgs[:3]
+			f.addChat(&merged)
+			imp, st, done := newTestImporter(t, f)
+			defer done()
+			opts := ImportOptions{AccountID: "signal", NoMedia: true}
+			sum, err := imp.Import(ctx, opts)
+			require.NoError(t, err)
+			state, err := imp.loadResumeState(ctx, sum.SourceID, false)
+			require.NoError(t, err)
+			require.True(t, state.Chats[merged.ID].Done)
+			f.addChat(member)
+			syncOne := func(id string, limit int) {
+				t.Helper()
+				detail, err := imp.client.GetChat(ctx, id)
+				require.NoError(t, err)
+				opts.Limit = limit
+				_, _, err = imp.syncChat(ctx, 0, sum.SourceID, detail, opts, state, time.Now().Add(-time.Hour), false, false, &ImportSummary{})
+				require.NoError(t, err)
+			}
+			if mode == "partial" {
+				syncOne(member.ID, 1)
+				require.False(t, state.Chats[member.ID].Done)
+				require.Len(t, queryStoredBeeperMessages(t, st), 2)
+			}
+			member.MergedIntoChatID = merged.ID
+			merged.Merge.ChatIDs = append(merged.Merge.ChatIDs, member.ID)
+			f.prependMsgs(merged.ID, member.Msgs...)
+			syncOne(member.ID, 0)
+			// Resume from a checkpoint taken before the container's next turn.
+			base, err := imp.loadResumeState(ctx, sum.SourceID, false)
+			require.NoError(t, err)
+			base.Merge(state)
+			state = base
+			syncOne(merged.ID, 0)
+			assert.Len(t, queryStoredBeeperMessages(t, st), 4)
+			assert.True(t, state.Chats[merged.ID].Done)
+		})
+	}
+}

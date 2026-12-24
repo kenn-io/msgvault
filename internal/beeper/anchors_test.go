@@ -206,6 +206,7 @@ func TestVerifyAnchorsChatChurnVsReinstall(t *testing.T) {
 	_, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.ErrorIs(err, ErrAccountNotConnected)
 	require.Contains(err.Error(), "signal is not connected in Beeper")
+	require.NotContains(err.Error(), "sync-beeper")
 	key := store.BeeperReanchorMarkerKey(src.ID)
 	_, marked, err := st.GetArchiveMarker(t.Context(), key)
 	require.NoError(err)

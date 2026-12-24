@@ -1802,15 +1802,9 @@ func (s *Store) UpsertMessageWithInsertStatusContext(ctx context.Context, msg *M
 		}
 		var err error
 		var priorType string
-		var previous sql.NullInt64
-		id, inserted, priorType, previous, err = upsertMessageWith(q, s.dialect, msg)
+		id, inserted, priorType, err = s.upsertMessageWith(q, msg)
 		if err != nil {
 			return err
-		}
-		if previous.Valid && previous.Int64 != msg.ConversationID {
-			if err := s.recomputeConversationStatsWith(q, "id = ?", previous.Int64); err != nil {
-				return err
-			}
 		}
 		if (!inserted && IsMeetingMessageType(priorType)) || IsMeetingMessageType(msg.MessageType) {
 			if err := s.refreshMeetingProjectionWith(ctx, tx, id); err != nil {
@@ -1851,8 +1845,9 @@ type bodylessMessageJournalState struct {
 	deleted        bool
 }
 
-// upsertMessageWith returns the ID, insertion flag, prior type, and prior conversation.
-func upsertMessageWith(q querier, d Dialect, msg *Message) (int64, bool, string, sql.NullInt64, error) {
+// upsertMessageWith returns the ID, insertion flag, and prior type.
+func (s *Store) upsertMessageWith(q querier, msg *Message) (int64, bool, string, error) {
+	d := s.dialect
 	journalCandidate := isBodylessMessageJournalCandidate(msg)
 	var prior bodylessMessageJournalState
 	if journalCandidate {
@@ -1871,7 +1866,7 @@ func upsertMessageWith(q querier, d Dialect, msg *Message) (int64, bool, string,
 			prior.found = true
 		case errors.Is(err, sql.ErrNoRows):
 		default:
-			return 0, false, "", prior.conversationID, fmt.Errorf("read bodyless message journal state: %w", err)
+			return 0, false, "", fmt.Errorf("read bodyless message journal state: %w", err)
 		}
 	}
 	if !journalCandidate {
@@ -1889,7 +1884,7 @@ func upsertMessageWith(q querier, d Dialect, msg *Message) (int64, bool, string,
 			prior.found = true
 		case errors.Is(err, sql.ErrNoRows):
 		default:
-			return 0, false, "", prior.conversationID, err
+			return 0, false, "", err
 		}
 	}
 	sql := upsertMessageSQL(d.Now())
@@ -1915,27 +1910,27 @@ func upsertMessageWith(q querier, d Dialect, msg *Message) (int64, bool, string,
 	if err != nil {
 		// SQLite < 3.35 does not support RETURNING. Fall back to an Exec + SELECT.
 		if !d.IsReturningError(err) {
-			return 0, false, "", prior.conversationID, err
+			return 0, false, "", err
 		}
 
 		if _, execErr := q.Exec(sql, args...); execErr != nil {
-			return 0, false, "", prior.conversationID, execErr
+			return 0, false, "", execErr
 		}
 
 		if err := q.QueryRow(
 			`SELECT id FROM messages WHERE source_id = ? AND source_message_id = ?`,
 			msg.SourceID, msg.SourceMessageID,
 		).Scan(&id); err != nil {
-			return 0, false, "", prior.conversationID, err
+			return 0, false, "", err
 		}
 	}
 	if journalCandidate && needsBodylessMessageJournal(prior, msg) {
 		if err := appendBodylessMessageChange(q, d, id, prior, msg); err != nil {
-			return 0, false, "", prior.conversationID, err
+			return 0, false, "", err
 		}
 		if prior.found {
 			if err := coalesceLatestMessageChanges(q, d, id); err != nil {
-				return 0, false, "", prior.conversationID, err
+				return 0, false, "", err
 			}
 		}
 	}
@@ -1946,35 +1941,40 @@ func upsertMessageWith(q querier, d Dialect, msg *Message) (int64, bool, string,
 	// (which has already advanced an existing row) and with archives that still
 	// carry the old INSERT trigger during migration.
 	if err := enqueueActivityProjectionMessage(q, d, id); err != nil {
-		return 0, false, "", prior.conversationID, err
+		return 0, false, "", err
 	}
 	if err := enqueueChatMembers(q, msg.ConversationID); err != nil {
-		return 0, false, "", prior.conversationID, err
+		return 0, false, "", err
 	}
 	if journalCandidate && !prior.found && d.DriverName() != postgresDriverName {
 		if err := appendPersonSweepMessageInsert(q, d, id); err != nil {
-			return 0, false, "", prior.conversationID, err
+			return 0, false, "", err
 		}
 	}
 	if !prior.found {
 		if err := markConversationPolicyActivitySinceWith(q, msg.ConversationID, id); err != nil {
-			return 0, false, "", prior.conversationID, err
+			return 0, false, "", err
 		}
 		if err := scheduleConversationPolicyMoveCleanupWith(q, d, id, prior, msg); err != nil {
-			return 0, false, "", prior.conversationID, err
+			return 0, false, "", err
 		}
 	} else {
 		dirtyConvs, err := applyExistingMessagePostEffects(q, d, id, prior, msg, false, false)
 		if err != nil {
-			return 0, false, "", prior.conversationID, err
+			return 0, false, "", err
 		}
 		if len(dirtyConvs) > 0 {
 			if err := markConversationPolicyActivitiesDirtyWith(q, dirtyConvs); err != nil {
-				return 0, false, "", prior.conversationID, err
+				return 0, false, "", err
 			}
 		}
 	}
-	return id, !prior.found, prior.messageType.String, prior.conversationID, nil
+	if prior.conversationID.Valid && prior.conversationID.Int64 != msg.ConversationID {
+		if err := s.recomputeConversationStatsWith(q, "id = ?", prior.conversationID.Int64); err != nil {
+			return 0, false, "", err
+		}
+	}
+	return id, !prior.found, prior.messageType.String, nil
 }
 
 // applyExistingMessagePostEffects runs conversation-policy move cleanup,
@@ -3312,7 +3312,7 @@ func (s *Store) persistMessageWith(
 		message = &messageCopy
 	}
 
-	messageID, inserted, priorType, _, err := upsertMessageWith(q, s.dialect, message)
+	messageID, inserted, priorType, err := s.upsertMessageWith(q, message)
 	if err != nil {
 		return 0, fmt.Errorf("upsert message: %w", err)
 	}
