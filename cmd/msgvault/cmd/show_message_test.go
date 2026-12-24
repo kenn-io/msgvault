@@ -358,6 +358,11 @@ func TestOutputMessageSanitizesTextLabelsAndPreservesRelatedID(t *testing.T) {
 	assert.Equal(msg.RelatedMessageID, got.RelatedMessageID)
 }
 
+func TestFormatAddressesCleansEachFieldBeforeJoining(t *testing.T) {
+	got := formatAddresses([]query.Address{{Name: "Ana\x1b]", Email: "ana@example.com"}, {Email: "bo@example.com"}})
+	assert.Equal(t, "Ana <ana@example.com>, bo@example.com", got)
+}
+
 func TestOutputMessageImportedRecords(t *testing.T) {
 	msg := &query.MessageDetail{ImportedRecords: []mailrecords.ImportedRecord{
 		{Type: "ParcelDelivery", Fields: map[string]string{"tracking_number": "00123"}},

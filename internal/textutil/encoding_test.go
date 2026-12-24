@@ -448,6 +448,11 @@ func TestStripImportControlsStripsEscapesSpanningLines(t *testing.T) {
 	assert.Equal(t, "beforeafter", textutil.StripImportControls("before\x1bP\ncontinued\x1b\\after"))
 }
 
+func TestStripImportControlsKeepsTextAfterUnfinishedEscape(t *testing.T) {
+	assert.Equal(t, "beforehello world", textutil.StripImportControls("before\x1bPhello world"))
+	assert.Equal(t, "before0;title\nnext", textutil.StripImportControls("before\x1b]0;title\nnext"))
+}
+
 func TestSanitizeTerminal(t *testing.T) {
 	tests := []struct {
 		name  string

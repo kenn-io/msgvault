@@ -210,22 +210,18 @@ func SanitizeTerminalMultiline(s string) string {
 	return termtext.SanitizeBlock(strings.ToValidUTF8(s, ""))
 }
 
-// terminatedString matches OSC, DCS, SOS, PM, and APC sequences that have an end.
-var terminatedString = regexp.MustCompile(`\x1b(?:\][^\x07\x18\x1a\x1b]*(?:\x07|\x1b\\)|[P_^X][^\x18\x1a\x1b]*\x1b\\)`)
+// importEscapes matches complete escape sequences. An unfinished one loses only
+// its introducer, so the text after it is kept.
+var importEscapes = regexp.MustCompile(`\x1b(?:\][^\x07\x18\x1a\x1b]*(?:\x07|\x1b\\)|[P_^X][^\x18\x1a\x1b]*\x1b\\|\[[0-?]*[ -/]*[@-~]|[#%()*+]?[0-~])`)
 
 // StripImportControls keeps Unicode formatting in archived text and match keys.
 func StripImportControls(s string) string {
-	// An unterminated escape must not consume subsequent lines.
-	lines := strings.Split(terminatedString.ReplaceAllString(strings.ToValidUTF8(s, ""), ""), "\n")
-	for i, line := range lines {
-		lines[i] = termtext.StripANSI(line)
-	}
 	return strings.Map(func(r rune) rune {
 		if r != '\t' && r != '\n' && unicode.IsControl(r) {
 			return -1
 		}
 		return r
-	}, strings.Join(lines, "\n"))
+	}, importEscapes.ReplaceAllString(strings.ToValidUTF8(s, ""), ""))
 }
 
 // ImportLine flattens line breaks in imported names and diagnostics.

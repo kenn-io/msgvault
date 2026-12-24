@@ -320,13 +320,14 @@ func outputMessageJSON(w io.Writer, msg *query.MessageDetail) error {
 func formatAddresses(addrs []query.Address) string {
 	parts := make([]string, len(addrs))
 	for i, addr := range addrs {
+		addr.Name, addr.Email = textutil.SanitizeTerminal(addr.Name), textutil.SanitizeTerminal(addr.Email)
 		if addr.Name != "" {
 			parts[i] = fmt.Sprintf("%s <%s>", addr.Name, addr.Email)
 		} else {
 			parts[i] = addr.Email
 		}
 	}
-	return textutil.SanitizeTerminal(strings.Join(parts, ", "))
+	return strings.Join(parts, ", ")
 }
 
 func init() {

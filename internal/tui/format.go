@@ -249,13 +249,14 @@ func truncateRunes(s string, maxWidth int) string {
 func formatAddresses(addrs []query.Address) string {
 	parts := make([]string, 0, len(addrs))
 	for _, addr := range addrs {
+		addr.Name, addr.Email = textutil.SanitizeTerminal(addr.Name), textutil.SanitizeTerminal(addr.Email)
 		if addr.Name != "" {
 			parts = append(parts, fmt.Sprintf("%s <%s>", addr.Name, addr.Email))
 		} else {
 			parts = append(parts, addr.Email)
 		}
 	}
-	return textutil.SanitizeTerminal(strings.Join(parts, ", "))
+	return strings.Join(parts, ", ")
 }
 
 // wrapText wraps text to fit within width terminal cells.
