@@ -636,24 +636,29 @@ const (
 
 const searchMirroredFilesDoc = "For mirrored file content use search_media when available."
 
+func conversationProperty() *jsonschema.Schema {
+	return stringSchema("Page by newest match. list_thread(id) opens the best match. newest_at, count, and participants (From, To, Cc) cover all visible messages.", "conversation")
+}
+
 func searchMetadataDefinition(_ *handlers) toolDefinition {
 	searchIntro := "Search message metadata using a subset of Gmail query syntax (not full Gmail compatibility). " +
 		searchMetadataOperatorDoc + " " + searchMetadataFreeTextDoc + " "
-	queryDesc := "Search query (e.g. 'from:alice subject:meeting after:2024-01-01'). " +
-		"See tool description for supported operators and limitations."
+	queryDesc := "Free text, operators, or both: 'budget from:alice subject:meeting after:2024-01-01'. " +
+		"from: takes a name, address, or domain."
 	return readDefinition(
 		ToolSearchMetadata,
 		searchIntro+searchMetadataPaginationDoc+
 			"For body keywords use search_message_bodies; for vector/hybrid search use semantic_search_messages. "+searchMirroredFilesDoc,
 		closedObject(map[string]*jsonschema.Schema{
 			toolArgQuery:    stringSchema(queryDesc),
+			"group_by":      conversationProperty(),
 			toolArgSourceID: sourceIDProperty(),
 			toolArgAccount:  accountProperty(),
 			"collection":    collectionProperty(),
 			toolArgLimit:    searchLimitProperty(),
 			toolArgOffset:   offsetProperty(),
 		}, toolArgQuery),
-		outputSchemaFor[searchMetadataResponse](),
+		outputSchemaFor[metadataPage[metadataItem]](),
 		(*handlers).searchMetadata,
 	)
 }
@@ -712,13 +717,14 @@ func searchMessageBodiesDefinition(_ *handlers) toolDefinition {
 			"Delegated body search requires one selected account; pass account when the grant covers several accounts.",
 		closedObject(map[string]*jsonschema.Schema{
 			toolArgQuery:    stringSchema(queryDesc),
+			"group_by":      conversationProperty(),
 			toolArgSourceID: sourceIDProperty(),
 			toolArgAccount:  accountProperty(),
 			"collection":    collectionProperty(),
 			toolArgLimit:    searchLimitProperty(),
 			toolArgOffset:   offsetProperty(),
 		}, toolArgQuery),
-		outputSchemaFor[searchMessageBodiesResponse](),
+		outputSchemaFor[bodySearchPage[keywordItem]](),
 		(*handlers).searchMessageBodies,
 	)
 }
@@ -1080,8 +1086,10 @@ func searchPersonFilesDefinition(_ *handlers) toolDefinition {
 
 // The following named response types make every catalog output schema visible
 // without changing existing JSON field names.
-type searchMetadataResponse struct {
-	paginatedResponse[query.MessageSummary]
+type searchMetadataResponse = metadataPage[query.MessageSummary]
+
+type metadataPage[T any] struct {
+	paginatedResponse[T]
 
 	IndexState string   `json:"index_state,omitempty"`
 	Warnings   []string `json:"warnings,omitempty"`
