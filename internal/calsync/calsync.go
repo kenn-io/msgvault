@@ -66,9 +66,11 @@ type Options struct {
 // Result summarizes a sync run.
 type Result struct {
 	CalendarsSynced int
-	EventsAdded     int
-	EventsCancelled int
-	InsertedIDs     []int64
+	// CalendarsRemoved counts calendars this run found gone from the account.
+	CalendarsRemoved int
+	EventsAdded      int
+	EventsCancelled  int
+	InsertedIDs      []int64
 }
 
 // Syncer runs calendar syncs against a gcal.API and a store.Store.
@@ -400,6 +402,10 @@ func decodeCalendarFullCheckpoint(raw sql.NullString) (string, bool) {
 // persistOne routes an event to ingest or cancellation handling and updates the
 // run result. Returns (added, cancelled).
 func (s *Syncer) persistOne(ctx context.Context, sourceID int64, cal gcal.Calendar, ev gcal.Event, result *Result) (bool, bool, error) {
+	// An event of a calendar that came back to the account is current again.
+	if err := s.store.ClearMessageDeletedFromSourceContext(ctx, sourceID, deriveSourceMessageID(ev)); err != nil {
+		return false, false, fmt.Errorf("clear deleted mark: %w", err)
+	}
 	if ev.IsCancelled() {
 		id, inserted, err := s.flagCancelled(ctx, sourceID, cal, ev)
 		if err != nil {

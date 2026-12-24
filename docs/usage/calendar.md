@@ -246,6 +246,11 @@ calendars and downloads events. Later runs are incremental and use the Calendar
 `syncToken` to fetch only changes. If a full sync is interrupted, the next run
 resumes from a checkpoint; pass `--noresume` to start over.
 
+When an incremental run finds that a registered calendar is no longer on your
+Google account, it keeps the calendar's events, marks them deleted, and skips
+that calendar from then on. If the calendar comes back, run `add-calendar`
+again, or `sync-calendar --full`, to resume syncing it.
+
 | Flag | Description |
 |---|---|
 | `--full` | Force a full sync (ignore stored sync tokens) |

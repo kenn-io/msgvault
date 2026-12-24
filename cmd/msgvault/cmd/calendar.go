@@ -591,6 +591,10 @@ func newSyncCalendarLocalCmdWithClientBuilder(buildClient calendarSyncClientBuil
 			}
 			fmt.Printf("Calendar sync complete: %d calendar(s), %d event(s) added, %d cancelled\n",
 				res.CalendarsSynced, res.EventsAdded, res.EventsCancelled)
+			if res.CalendarsRemoved > 0 {
+				fmt.Printf("%d calendar(s) no longer on the account; their events are kept and marked deleted\n",
+					res.CalendarsRemoved)
+			}
 			return rebuildCacheAfterManualSync(cfg.DatabaseDSN(), state)
 		},
 	}
