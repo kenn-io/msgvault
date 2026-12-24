@@ -2739,17 +2739,21 @@ func personFactEmploymentDateRangesOverlap(employment *Employment, input Employm
 		CompareAtSharedPrecision(*input.EndDate, *employment.StartDate) >= 0
 }
 
-func normalizedPersonFactEmploymentValue(
-	target personfacts.TargetDescriptor, employment Employment, organization Organization,
-) (*personfacts.NormalizedValue, error) {
-	value := personfacts.EmploymentValue{
-		Organization: canonicalPersonFactOrganizationReference(organization),
+func personFactEmploymentValue(employment Employment, org personfacts.OrganizationReference) personfacts.EmploymentValue {
+	return personfacts.EmploymentValue{
+		Organization: org,
 		Title:        personFactStringValue(employment.Title), Role: personFactStringValue(employment.Role),
 		Department: personFactStringValue(employment.Department),
 		Location:   personFactStringValue(employment.Location),
 		StartDate:  personFactEmploymentPartialDate(employment.StartDate),
 		EndDate:    personFactEmploymentPartialDate(employment.EndDate),
 	}
+}
+
+func normalizedPersonFactEmploymentValue(
+	target personfacts.TargetDescriptor, employment Employment, organization Organization,
+) (*personfacts.NormalizedValue, error) {
+	value := personFactEmploymentValue(employment, canonicalPersonFactOrganizationReference(organization))
 	normalized, failure, err := personfacts.NormalizeClaimValue(target, mustMarshalPersonFactEmployment(value))
 	if err != nil {
 		return nil, err

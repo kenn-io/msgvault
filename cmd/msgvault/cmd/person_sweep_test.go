@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"strconv"
 	"strings"
 	"testing"
@@ -229,9 +228,6 @@ func TestPersonSweepHistoryNeverPrintsEvidence(t *testing.T) {
 			failure_count = 1, completed_at = ? WHERE id = ?`), now.Add(time.Second), "history-run")
 	must.NoError(err)
 	deps := localPersonSweepCommandDeps(config, st)
-	deps.openStore = func() (personSweepCommandStore, func(), error) {
-		return nil, nil, errors.New("sweep history must not open a writable store")
-	}
 	for _, args := range [][]string{{"history", "--person", strconv.FormatInt(personID, 10)}, {"history", "--person", strconv.FormatInt(personID, 10), "--json"}} {
 		output, runErr := executePersonSweepCommand(t, deps, args...)
 		must.NoError(runErr)

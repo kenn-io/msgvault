@@ -18,6 +18,7 @@ func TestPersonSweepShowAttemptSnapshot(t *testing.T) {
 	for _, id := range []string{"missing", ""} {
 		_, err := f.store.GetPersonSweepAttemptChangesContext(t.Context(), id)
 		must.ErrorIs(err, sql.ErrNoRows)
+		checks.NotContains(err.Error(), sql.ErrNoRows.Error())
 	}
 
 	ctx, release, err := f.store.BeginReadSnapshotContext(t.Context())
@@ -82,7 +83,7 @@ func TestPersonSweepShowRetiredAttribute(t *testing.T) {
 	target := f.targets[AttributeSlugPrimaryChannel]
 	initial := personFactProjectionClaim(f.personID, target, `"chat"`, "initial")
 	initial.Confidence.ReportedScore = 0
-	_, err := f.store.ApplyPersonFactGenerationContext(ctx, personFactProjectionInput(
+	first, err := f.store.ApplyPersonFactGenerationContext(ctx, personFactProjectionInput(
 		f.personID, "initial", []personfacts.ProposedClaim{initial}, nil), nil)
 	require.NoError(t, err)
 
@@ -106,7 +107,12 @@ func TestPersonSweepShowRetiredAttribute(t *testing.T) {
 		require.FailNow(t, "missing retirement decision")
 		return peoplesweep.AttemptDecision{}
 	}
+	copySweepAttempt(t, f, "first", first.GenerationID)
+	prior, err := f.store.GetPersonSweepAttemptChangesContext(ctx, "first")
+	require.NoError(t, err)
+	assert.Equal(t, f.attemptID, prior.Targets[0].Decisions[0].Projection.SupersededByAttemptID)
 	d := retirement()
+	assert.Empty(t, d.Projection.SupersededByAttemptID)
 	assert.Equal(t, `"chat"`, d.Replaced)
 	assert.Empty(t, d.ReplacedReason)
 	_, err = f.store.DB().ExecContext(ctx,
@@ -145,15 +151,25 @@ func TestPersonSweepShowEmploymentSource(t *testing.T) {
 	row, err := f.store.GetEmploymentContext(t.Context(), result.Generation.Projections[0].RowID)
 	require.NoError(t, err)
 	require.Greater(t, row.Revision, int64(1))
+	other, err := f.store.CreateOrganizationContext(t.Context(), OrganizationInput{Name: "Other", Kind: OrganizationKindCompany})
+	require.NoError(t, err)
+	for _, edit := range []EmploymentInput{
+		{PersonID: f.personID, OrganizationID: row.OrganizationID, IsCurrent: new(false), Title: row.Title, Department: row.Department, Source: row.Source, SourceRef: row.SourceRef},
+		{PersonID: f.personID, OrganizationID: other.ID, IsCurrent: new(true), Title: row.Title, Department: row.Department, Source: row.Source, SourceRef: row.SourceRef},
+	} {
+		row, err = f.store.UpdateEmploymentContext(t.Context(), row.ID, row.Revision, edit)
+		require.NoError(t, err)
+		assert.Equal(t, "superseded", state())
+	}
 	row, err = f.store.UpdateEmploymentContext(t.Context(), row.ID, row.Revision, EmploymentInput{
 		PersonID: f.personID, OrganizationID: row.OrganizationID, Title: new("Manager"),
 		Source: row.Source, SourceRef: row.SourceRef,
 	})
 	require.NoError(t, err)
-	assert.Equal(t, "unavailable", state())
+	assert.Equal(t, "superseded", state())
 	row, err = f.store.EndEmploymentContext(t.Context(), row.ID, row.Revision, PartialDate{Year: new(2026), Month: new(12)})
 	require.NoError(t, err)
-	assert.Equal(t, "unavailable", state())
+	assert.Equal(t, "superseded", state())
 	_, err = f.store.UpdateEmploymentContext(t.Context(), row.ID, row.Revision, EmploymentInput{
 		PersonID: f.personID, OrganizationID: row.OrganizationID, Title: row.Title, Source: ProvenanceUser,
 		EndDate: row.EndDate,
@@ -178,11 +194,7 @@ func TestPersonSweepShowEndedJob(t *testing.T) {
 	f.request.Generation.ResolvedAt = personFactLedgerNow.Add(time.Second)
 	_, err = f.store.ApplyPersonSweep(ctx, f.request)
 	require.NoError(t, err)
-	_, err = f.store.DB().ExecContext(ctx, f.store.Rebind(`INSERT INTO person_sweep_attempts
-		(id, run_id, person_id, lease_fence, mode, status, cursor_envelope_json, envelope_hash, program_fingerprint, catalog_fingerprint, provider_fingerprint, generation_id, started_at)
-		SELECT 'initial', run_id, person_id, lease_fence, mode, status, cursor_envelope_json, envelope_hash, program_fingerprint, catalog_fingerprint, provider_fingerprint, ?, started_at
-		FROM person_sweep_attempts WHERE id = ?`), initial.GenerationID, f.attemptID)
-	require.NoError(t, err)
+	copySweepAttempt(t, f, "initial", initial.GenerationID)
 
 	decision := func(attemptID string) peoplesweep.AttemptDecision {
 		t.Helper()
@@ -196,7 +208,7 @@ func TestPersonSweepShowEndedJob(t *testing.T) {
 	ended := decision(f.attemptID)
 	require.Equal(t, personfacts.OutcomeValueRetired, *ended.Outcome)
 	assert.Equal(t, "current", ended.Projection.State)
-	assert.Empty(t, ended.Replaced)
+	assert.JSONEq(t, job, ended.Replaced)
 	assert.Empty(t, ended.ReplacedReason)
 	first := decision("initial")
 	assert.Equal(t, "superseded", first.Projection.State)
@@ -210,7 +222,7 @@ func TestPersonSweepShowEndedJob(t *testing.T) {
 		Source: row.Source, SourceRef: row.SourceRef, EndDate: &PartialDate{Year: new(2020)},
 	})
 	require.NoError(t, err)
-	assert.Equal(t, "unavailable", decision(f.attemptID).Projection.State)
+	assert.Equal(t, "superseded", decision(f.attemptID).Projection.State)
 }
 
 func TestPersonSweepShowReplay(t *testing.T) {
@@ -257,13 +269,7 @@ func TestPersonSweepShowScopesDecisionsToAttempt(t *testing.T) {
 	later.ResolvedAt = personFactLedgerNow.Add(time.Hour)
 	second, err := f.store.ApplyPersonFactGenerationContext(ctx, later, nil)
 	require.NoError(t, err)
-	_, err = f.store.DB().ExecContext(ctx, f.store.Rebind(`INSERT INTO person_sweep_attempts
-		(id, run_id, person_id, lease_fence, mode, status, cursor_envelope_json, envelope_hash,
-		 program_fingerprint, catalog_fingerprint, provider_fingerprint, generation_id, started_at)
-		SELECT 'later', run_id, person_id, lease_fence, mode, status, cursor_envelope_json, envelope_hash,
-		 program_fingerprint, catalog_fingerprint, provider_fingerprint, ?, started_at
-		FROM person_sweep_attempts WHERE id = ?`), second.GenerationID, f.attemptID)
-	require.NoError(t, err)
+	copySweepAttempt(t, f, "later", second.GenerationID)
 
 	for id, value := range map[string]string{f.attemptID: `"chat"`, "later": `"sailing"`} {
 		got, err := f.store.GetPersonSweepAttemptChangesContext(ctx, id)
@@ -350,11 +356,7 @@ func TestPersonSweepShowReplacement(t *testing.T) {
 		}
 	}
 	assert.Equal(t, `"email"`, replaced)
-	_, err = f.store.DB().ExecContext(ctx, f.store.Rebind(`INSERT INTO person_sweep_attempts
-		(id, run_id, person_id, lease_fence, mode, status, cursor_envelope_json, envelope_hash, program_fingerprint, catalog_fingerprint, provider_fingerprint, generation_id, started_at)
-		SELECT 'initial', run_id, person_id, lease_fence, mode, status, cursor_envelope_json, envelope_hash, program_fingerprint, catalog_fingerprint, provider_fingerprint, ?, started_at
-		FROM person_sweep_attempts WHERE id = ?`), initial.GenerationID, f.attemptID)
-	require.NoError(t, err)
+	copySweepAttempt(t, f, "initial", initial.GenerationID)
 	prior, err := f.store.GetPersonSweepAttemptChangesContext(ctx, "initial")
 	require.NoError(t, err)
 	projection := prior.Targets[0].Decisions[0].Projection
@@ -374,4 +376,13 @@ func TestPersonSweepShowReplacement(t *testing.T) {
 	unknown := ambiguous.Targets[0].Decisions[0].Projection
 	assert.Empty(t, unknown.SupersededByAttemptID)
 	assert.Empty(t, unknown.SuccessorValue)
+}
+
+func copySweepAttempt(t *testing.T, f personSweepApplyFixture, id string, generationID int64) {
+	t.Helper()
+	_, err := f.store.DB().ExecContext(t.Context(), f.store.Rebind(`INSERT INTO person_sweep_attempts
+		(id, run_id, person_id, lease_fence, mode, status, cursor_envelope_json, envelope_hash, program_fingerprint, catalog_fingerprint, provider_fingerprint, generation_id, started_at)
+		SELECT ?, run_id, person_id, lease_fence, mode, status, cursor_envelope_json, envelope_hash, program_fingerprint, catalog_fingerprint, provider_fingerprint, ?, started_at
+		FROM person_sweep_attempts WHERE id = ?`), id, generationID, f.attemptID)
+	require.NoError(t, err)
 }

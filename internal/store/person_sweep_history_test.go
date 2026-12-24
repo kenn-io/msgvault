@@ -567,6 +567,7 @@ func TestPersonSweepShowWithheldEvidence(t *testing.T) {
 				evidence := got.Targets[0].Decisions[0].Evidence
 				require.Len(t, evidence, 1)
 				assert.Equal(t, !visible, evidence[0].ExcerptRemoved)
+				assert.Equal(t, visible, evidence[0].MessageID != 0)
 				assert.Equal(t, visible, evidence[0].Supported)
 				data, err := json.Marshal(got)
 				require.NoError(t, err)
@@ -603,6 +604,8 @@ func TestPersonSweepShowWithheldEvidence(t *testing.T) {
 				require.NoError(t, st.SetConversationPolicyOverride(ctx, dest.ID, room, conversationpolicy.Cold))
 			case "deleted upstream":
 				require.NoError(t, st.MarkMessageDeletedBySourceMessageID(ctx, f.sourceID, false, "M1"))
+				check(true)
+				return
 			case "deleted locally":
 				_, err := st.DB().ExecContext(ctx, st.Rebind(`UPDATE messages SET deleted_at = CURRENT_TIMESTAMP
 					WHERE source_id = ? AND source_message_id = 'M1'`), f.sourceID)

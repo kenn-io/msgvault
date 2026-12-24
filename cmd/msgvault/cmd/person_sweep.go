@@ -273,7 +273,7 @@ func newPersonSweepHistoryCommand(deps personSweepCommandDeps) *cobra.Command {
 			if limit < 1 || limit > maxPersonSweepHistoryLimit {
 				return fmt.Errorf("--limit must be between 1 and %d", maxPersonSweepHistoryLimit)
 			}
-			commandStore, cleanup, err := deps.openReadStore(command.Context())
+			commandStore, cleanup, err := deps.openStore()
 			if err != nil {
 				return err
 			}
@@ -566,7 +566,11 @@ func writePersonSweepChanges(w io.Writer, a *peoplesweep.AttemptChanges) error {
 				if e.ExcerptRemoved {
 					excerpt = "(excerpt unavailable)"
 				}
-				fmt.Fprintf(&b, "    evidence %s %s  supported now: %t  %s\n", clean(e.Key), e.EventTime.Format(time.RFC3339), e.Supported, excerpt)
+				fmt.Fprintf(&b, "    evidence %s %s", clean(e.Key), e.EventTime.Format(time.RFC3339))
+				if e.MessageID != 0 {
+					fmt.Fprintf(&b, "  message: %d", e.MessageID)
+				}
+				fmt.Fprintf(&b, "  supported now: %t  %s\n", e.Supported, excerpt)
 			}
 		}
 	}

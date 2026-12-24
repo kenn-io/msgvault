@@ -303,6 +303,14 @@ func (s *Store) PersonSweepOperationalStatus(
 	return status, nil
 }
 
+type sweepAttemptNotFound struct{}
+
+func (sweepAttemptNotFound) Error() string {
+	return "no person sweep attempt has that ID; run person sweep history to find one"
+}
+
+func (sweepAttemptNotFound) Unwrap() error { return sql.ErrNoRows }
+
 // GetPersonSweepAttemptChangesContext includes status work committed before extraction.
 func (s *Store) GetPersonSweepAttemptChangesContext(ctx context.Context, attemptID string) (*peoplesweep.AttemptChanges, error) {
 	var out peoplesweep.AttemptChanges
@@ -318,7 +326,7 @@ func (s *Store) GetPersonSweepAttemptChangesContext(ctx context.Context, attempt
 			&out.FailureClass, &out.BriefFailureClass, &started, &completed,
 			&out.ProjectedWriteCount, &out.Generation.ID)
 		if errors.Is(err, sql.ErrNoRows) {
-			return fmt.Errorf("no person sweep attempt has that ID; run person sweep history to find one: %w", err)
+			return sweepAttemptNotFound{}
 		}
 		if err != nil {
 			return fmt.Errorf("read person sweep attempt: %w", err)
@@ -399,7 +407,7 @@ func (s *Store) appendSweepGenerationTx(ctx context.Context, tx *loggedTx, out *
 		return err
 	}
 	for _, d := range decisions {
-		decision, err := s.personSweepDecisionTx(ctx, tx, out.PersonID, d)
+		decision, err := s.personSweepDecisionTx(ctx, tx, out.PersonID, generationID, d)
 		if err != nil {
 			return err
 		}
@@ -445,7 +453,7 @@ const personSweepDecisionsSQL = personFactDecisionSelect + `
 		WHERE d.person_id = ? AND r.generation_id = ?
 		ORDER BY r.target_kind, r.target_key, r.target_revision, COALESCE(c.claim_key, ''), d.id`
 
-func (s *Store) personSweepDecisionTx(ctx context.Context, tx *loggedTx, personID int64, d personfacts.Decision) (peoplesweep.AttemptDecision, error) {
+func (s *Store) personSweepDecisionTx(ctx context.Context, tx *loggedTx, personID, generationID int64, d personfacts.Decision) (peoplesweep.AttemptDecision, error) {
 	out := peoplesweep.AttemptDecision{
 		NormalizedValue: d.NormalizedClaimValue, ClaimKey: d.ClaimKey, Value: d.ClaimValue, Action: d.Action, Reason: d.Reason,
 		Outcome: d.Outcome, CompetingClaimKey: d.CompetingClaimKey,
@@ -454,7 +462,7 @@ func (s *Store) personSweepDecisionTx(ctx context.Context, tx *loggedTx, personI
 		out.Projection = &peoplesweep.AttemptProjection{
 			ProjectionRef: *d.Projection, State: "unavailable",
 		}
-		if err := s.readPersonSweepProjectionTx(ctx, tx, personID, d.DecisionKey, &out); err != nil {
+		if err := s.readPersonSweepProjectionTx(ctx, tx, personID, generationID, d.DecisionKey, &out); err != nil {
 			return out, err
 		}
 	}
@@ -498,6 +506,9 @@ func (s *Store) appendSweepEvidenceTx(ctx context.Context, tx *loggedTx, out *pe
 			ref := refs[i]
 			cited := citedMessage{sourceID: ref.SourceID, sourceMessageID: ref.SourceMessageID}
 			e.ExcerptRemoved = ref.MessageID == 0 || !slices.Contains(visible[ref.MessageID], cited)
+			if !e.ExcerptRemoved {
+				e.MessageID = ref.MessageID
+			}
 		}
 		if !e.ExcerptRemoved {
 			if err := hydrateLatestPersonFactStatusTx(ctx, tx, &item); err != nil {
@@ -510,7 +521,7 @@ func (s *Store) appendSweepEvidenceTx(ctx context.Context, tx *loggedTx, out *pe
 	return nil
 }
 
-func (s *Store) readPersonSweepProjectionTx(ctx context.Context, tx *loggedTx, personID int64, decisionKey string, out *peoplesweep.AttemptDecision) error {
+func (s *Store) readPersonSweepProjectionTx(ctx context.Context, tx *loggedTx, personID, generationID int64, decisionKey string, out *peoplesweep.AttemptDecision) error {
 	p := out.Projection
 	retired := out.Outcome != nil && *out.Outcome == personfacts.OutcomeValueRetired
 	sourceRef := personFactDecisionSourceRefPrefix + decisionKey
@@ -533,9 +544,15 @@ func (s *Store) readPersonSweepProjectionTx(ctx context.Context, tx *loggedTx, p
 		p.State = "current"
 		if row.SupersededAt != nil {
 			p.State = "superseded"
-			next, _, err := s.sweepNeighborTx(ctx, tx, row, true)
+			next, ambiguous, err := s.sweepNeighborTx(ctx, tx, row, true)
 			if err != nil {
 				return err
+			}
+			if next == nil && !ambiguous && !retired {
+				if err := sweepDecisionAttemptTx(ctx, tx, personID, p, `d.projection_kind = 'person_attribute' AND d.projection_row_id = ? AND d.outcome = ?
+					AND r.generation_id <> ?`, p.RowID, personfacts.OutcomeValueRetired, generationID); err != nil {
+					return err
+				}
 			}
 			if next != nil {
 				value, err := personFactAttributeValueJSON(next.Value)
@@ -584,50 +601,65 @@ func (s *Store) readPersonSweepProjectionTx(ctx context.Context, tx *loggedTx, p
 		}
 		// An owner can edit the job without changing its source reference.
 		if row.Revision > 1 {
+			// At revision two, a prior saved decision accounts for the only earlier write.
+			if row.Revision == 2 {
+				err := tx.QueryRowContext(ctx, `SELECT CAST(c.normalized_value_json AS TEXT)
+					FROM person_fact_decisions d JOIN person_fact_claims c ON c.id=d.claim_id
+					WHERE d.person_id=? AND d.projection_kind='employment' AND d.projection_row_id=?
+					AND d.action='applied' AND d.outcome=? AND d.decision_key<>?
+					ORDER BY d.id DESC LIMIT 1`, personID, row.ID, personfacts.OutcomeSaved, decisionKey).Scan(&out.Replaced)
+				if err != nil && !errors.Is(err, sql.ErrNoRows) {
+					return err
+				}
+			}
+			if out.Replaced == "" {
+				out.ReplacedReason = "no_predecessor_link"
+			}
 			var claim personfacts.EmploymentValue
 			if err := json.Unmarshal([]byte(out.NormalizedValue), &claim); err != nil {
 				return err
 			}
-			endDate := storeEmploymentPartialDate(claim.EndDate)
-			if retired {
-				// Ending the job added an end date its claim doesn't state.
-				activeFrom, err := personSweepActiveFromTx(ctx, tx, personID, decisionKey)
-				if err != nil {
+			orgID, activeFrom, err := personSweepEmploymentDecisionTx(ctx, tx, personID, decisionKey)
+			if err != nil {
+				return err
+			}
+			if orgID != 0 && orgID != row.OrganizationID {
+				chain, err := s.discoverPersonFactOrganizationChainTx(ctx, tx, orgID)
+				if err != nil && !errors.Is(err, ErrOrganizationNotFound) {
 					return err
 				}
-				written := personFactRetirementEndDate(activeFrom, row.StartDate)
-				endDate = &written
+				if err == nil {
+					orgID = chain[len(chain)-1]
+				}
 			}
-			if claim.Title != personFactStringValue(row.Title) || claim.Role != personFactStringValue(row.Role) ||
-				claim.Department != personFactStringValue(row.Department) || claim.Location != personFactStringValue(row.Location) ||
-				!reflect.DeepEqual(storeEmploymentPartialDate(claim.StartDate), row.StartDate) ||
-				!reflect.DeepEqual(endDate, row.EndDate) {
+			if retired {
+				written := personFactRetirementEndDate(activeFrom, row.StartDate)
+				claim.EndDate = personFactEmploymentPartialDate(&written)
+			}
+			if (orgID != 0 && orgID != row.OrganizationID) || row.IsCurrent != (!retired && claim.EndDate == nil) || !reflect.DeepEqual(claim, personFactEmploymentValue(*row, claim.Organization)) {
+				p.State = "superseded"
 				return nil
 			}
 		}
 		p.State = "current"
-		// A job written more than once was corrected in place, and jobs keep no earlier values.
-		if !retired && row.Revision > 1 {
-			out.ReplacedReason = "no_predecessor_link"
-		}
 	}
 	return nil
 }
 
-// personSweepActiveFromTx returns when a decision's claim took effect.
-func personSweepActiveFromTx(ctx context.Context, tx *loggedTx, personID int64, decisionKey string) (time.Time, error) {
+func personSweepEmploymentDecisionTx(ctx context.Context, tx *loggedTx, personID int64, decisionKey string) (int64, time.Time, error) {
+	var orgID sql.NullInt64
 	var validFrom nullableTimestamp
 	var resolvedAt requiredTimestamp
-	if err := tx.QueryRowContext(ctx, `SELECT c.valid_from, r.resolved_at FROM person_fact_decisions d
+	if err := tx.QueryRowContext(ctx, `SELECT d.resolved_organization_id, c.valid_from, r.resolved_at FROM person_fact_decisions d
 		JOIN person_fact_resolutions r ON r.id = d.resolution_id
 		JOIN person_fact_claims c ON c.id = d.claim_id
-		WHERE d.person_id = ? AND d.decision_key = ?`, personID, decisionKey).Scan(&validFrom, &resolvedAt); err != nil {
-		return time.Time{}, fmt.Errorf("read sweep decision effective time: %w", err)
+		WHERE d.person_id = ? AND d.decision_key = ?`, personID, decisionKey).Scan(&orgID, &validFrom, &resolvedAt); err != nil {
+		return 0, time.Time{}, fmt.Errorf("read sweep employment decision: %w", err)
 	}
 	if validFrom.Valid {
-		return validFrom.Time.UTC(), nil
+		return orgID.Int64, validFrom.Time.UTC(), nil
 	}
-	return resolvedAt.Time.UTC(), nil
+	return orgID.Int64, resolvedAt.Time.UTC(), nil
 }
 
 // Match both ends of the same write in the database, without converting
@@ -662,11 +694,15 @@ func sweepSuccessorTx(ctx context.Context, tx *loggedTx, personID int64, ref *st
 	if ref == nil || !strings.HasPrefix(*ref, personFactDecisionSourceRefPrefix) {
 		return nil
 	}
+	return sweepDecisionAttemptTx(ctx, tx, personID, p, "d.decision_key = ?", strings.TrimPrefix(*ref, personFactDecisionSourceRefPrefix))
+}
+
+func sweepDecisionAttemptTx(ctx context.Context, tx *loggedTx, personID int64, p *peoplesweep.AttemptProjection, condition string, args ...any) error {
 	err := tx.QueryRowContext(ctx, `SELECT a.id FROM person_fact_decisions d
 		JOIN person_fact_resolutions r ON r.id=d.resolution_id
 		JOIN person_sweep_attempts a ON a.generation_id=r.generation_id AND a.person_id=d.person_id
-		WHERE d.person_id=? AND d.decision_key=? AND a.projected_write_count > 0
-		ORDER BY a.started_at, a.id LIMIT 1`, personID, strings.TrimPrefix(*ref, personFactDecisionSourceRefPrefix)).Scan(&p.SupersededByAttemptID)
+		WHERE d.person_id=? AND `+condition+` AND a.projected_write_count > 0
+		ORDER BY a.started_at, a.id LIMIT 1`, append([]any{personID}, args...)...).Scan(&p.SupersededByAttemptID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}

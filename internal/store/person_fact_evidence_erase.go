@@ -131,7 +131,7 @@ func (s *Store) visibleCitedMessages(ctx context.Context, q SQLReader, messageID
 		return map[int64][]citedMessage{}, nil
 	}
 	return s.citedMessages(ctx, q, messageIDs,
-		" AND m.deleted_at IS NULL AND m.deleted_from_source_at IS NULL AND "+FullMessageWhere("m"))
+		" AND m.deleted_at IS NULL AND "+FullMessageWhere("m"))
 }
 
 func (s *Store) citedMessages(ctx context.Context, q SQLReader, messageIDs []int64, extraWhere string) (map[int64][]citedMessage, error) {

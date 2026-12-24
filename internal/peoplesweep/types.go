@@ -404,6 +404,7 @@ type AttemptProjection struct {
 }
 
 type AttemptEvidence struct {
+	MessageID      int64     `json:"message_id,omitzero"`
 	Key            string    `json:"key"`
 	EventTime      time.Time `json:"event_time"`
 	Excerpt        string    `json:"excerpt,omitempty"`
