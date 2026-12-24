@@ -248,3 +248,27 @@ func TestImportFileSenderPhoneSupportGoesWithItsSource(t *testing.T) {
 	require.Equal(BatchResult{Created: 1}, result)
 	assert.True(t, phoneSupported(), "the file's source supports the number it supplied")
 }
+
+func TestImportFileMarkdownIndentation(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	const quote = "> Approved for release"
+	const code = "    " + quote
+	line := strings.Replace(batchLine("notes", "note-1", quote, ""), `"body_text"`, `"body_markdown"`, 1)
+	result, _, err := importLines(t, st, line)
+	require.NoError(t, err)
+	require.Equal(t, BatchResult{Created: 1}, result)
+
+	result, _, err = importLines(t, st, strings.Replace(line, quote, code, 1))
+	require.NoError(t, err)
+	assert.Equal(t, BatchResult{Updated: 1}, result)
+
+	var id int64
+	var body string
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT message_id, body_text FROM message_bodies").Scan(&id, &body))
+	assert.Equal(t, code, body)
+	raw, err := st.GetMessageRawContext(t.Context(), id)
+	require.NoError(t, err)
+	var message ImportedMessage
+	require.NoError(t, json.Unmarshal(raw, &message))
+	assert.Equal(t, code, message.BodyMarkdown)
+}
