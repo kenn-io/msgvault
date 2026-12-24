@@ -138,7 +138,11 @@ func parseICS(raw []byte, method, calendarZone string, retainedCancellation bool
 	// retains the original bytes.
 	text := raw
 	if !utf8.Valid(raw) {
-		text = []byte(textutil.EnsureUTF8(string(raw)))
+		decoded, name := textutil.DecodeDeclared(raw, "", false)
+		if name == "" {
+			decoded = textutil.EnsureUTF8(string(raw))
+		}
+		text = []byte(decoded)
 	}
 	decoder := ical.NewDecoder(bytes.NewReader(bytes.TrimPrefix(text, []byte{0xef, 0xbb, 0xbf})))
 	cal, err := decoder.Decode()

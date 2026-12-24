@@ -9,25 +9,53 @@ import (
 
 	"github.com/jhillyerd/enmime/v2"
 	"github.com/jhillyerd/enmime/v2/mediatype"
+	"go.kenn.io/msgvault/internal/textutil"
 )
 
 var declaredCharsetParser = enmime.NewParser(
-	enmime.SetCustomParseMediaType(parseMediaTypeLenient),
+	enmime.SetCustomParseMediaType(func(value string) (string, map[string]string, []string, error) {
+		kind, params, invalid, err := parseMediaTypeLenient(value)
+		// Pass text through without transcoding after transfer decoding.
+		if strings.HasPrefix(kind, "text/") {
+			if params == nil {
+				params = make(map[string]string)
+			}
+			params["charset"] = "utf-8"
+		}
+		return kind, params, invalid, err
+	}),
 	enmime.DisableCharacterDetection(true),
 	enmime.SetReadPartErrorPolicy(func(*enmime.Part, error) bool { return true }),
 )
 
-// restoreDeclaredUTF8 keeps valid UTF-8 content when charset detection prefers
-// a legacy encoding. Detection still recovers parts with incorrect declarations.
-func restoreDeclaredUTF8(raw []byte, root *enmime.Part) {
+// restoreDeclaredCharset recovers declarations enmime missed or replaced with a guess.
+func restoreDeclaredCharset(raw []byte, root *enmime.Part) {
 	candidates := root.BreadthMatchAll(func(part *enmime.Part) bool {
-		return isUTF8Charset(part.OrigCharset) && !isUTF8Charset(part.Charset)
+		if isUTF8Charset(part.OrigCharset) {
+			return !isUTF8Charset(part.Charset)
+		}
+		if !isBodyPart(part) && !(part.ContentType == "text/calendar" && part.FileName == "" && part.Disposition == "") {
+			return false
+		}
+		if part.OrigCharset != "" {
+			return !strings.EqualFold(part.OrigCharset, part.Charset)
+		}
+		for _, warning := range part.Errors {
+			if warning.Name == enmime.ErrorCharsetConversion {
+				return true
+			}
+		}
+		if part.ContentType != "text/html" {
+			return false
+		}
+		_, params, _, _ := parseMediaTypeLenient(part.Header.Get("Content-Type"))
+		return params["charset"] == ""
 	})
 	if len(candidates) == 0 {
 		return
 	}
 
-	// Reparse only actual overrides, retaining enmime's transport decoding. Reverse
+	// Reparse only candidates, retaining enmime's transport decoding. Reverse
 	// transcoding could not recover original bytes lost by a legacy charset decoder.
 	declared, err := declaredCharsetParser.ReadParts(bytes.NewReader(raw))
 	if err != nil {
@@ -39,10 +67,29 @@ func restoreDeclaredUTF8(raw []byte, root *enmime.Part) {
 	}
 	for _, part := range candidates {
 		source := byID[part.PartID]
-		if source == nil || !utf8.Valid(source.Content) {
+		if source == nil {
 			continue
 		}
-		part.Content = source.Content
+		data := source.Content
+		if utf8.Valid(data) && (isUTF8Charset(part.OrigCharset) || utf8.RuneCount(data) < len(data)) {
+			part.Content, part.Charset = data, "utf-8"
+			continue
+		}
+		_, params, _, _ := parseMediaTypeLenient(part.Header.Get("Content-Type"))
+		decoded, name := textutil.DecodeDeclared(data, params["charset"], part.ContentType == "text/html")
+		switch name {
+		case "", "utf-8":
+			continue
+		case "us-ascii", "windows-1252":
+			// These default labels often mask another encoding.
+			if part.Charset != "" && !strings.EqualFold(part.Charset, name) {
+				continue
+			}
+		}
+		if strings.ContainsRune(decoded, utf8.RuneError) && !bytes.ContainsRune(part.Content, utf8.RuneError) {
+			continue
+		}
+		part.Content, part.Charset = []byte(decoded), name
 	}
 }
 

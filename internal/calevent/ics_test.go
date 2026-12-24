@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/text/encoding/unicode"
 )
 
 func TestICSCancelRejectsDateOnlyDTSTAMP(t *testing.T) {
@@ -16,6 +17,17 @@ func TestICSCancelRejectsDateOnlyDTSTAMP(t *testing.T) {
 	raw = strings.Replace(raw, "DTSTAMP:20270301T120000Z", "DTSTAMP:20270302", 1)
 	_, err := ParseICS([]byte(raw), "", "")
 	require.ErrorContains(t, err, "DTSTAMP")
+}
+
+func TestICSUTF16BOM(t *testing.T) {
+	text := strings.Replace(icsExample, "Example\\, meeting", "Встреча", 1)
+	raw, err := unicode.UTF16(unicode.LittleEndian, unicode.UseBOM).NewEncoder().Bytes([]byte(text))
+	require.NoError(t, err)
+	components, err := ParseICS(raw, "", "")
+	require.NoError(t, err)
+	require.Len(t, components, 1)
+	assert.Equal(t, "Встреча", components[0].Summary)
+	assert.Equal(t, raw, components[0].Raw)
 }
 
 func TestICSUTF8BOM(t *testing.T) {

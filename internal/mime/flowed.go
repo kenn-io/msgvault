@@ -26,6 +26,10 @@ func envelopeFromPart(root *enmime.Part) (*enmime.Envelope, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read MIME envelope: %w", err)
 	}
+	// enmime applies HTML meta tags again to single-part messages.
+	if root.ContentType == "text/html" && root.Charset != "" {
+		env.HTML = string(root.Content)
+	}
 	return env, nil
 }
 

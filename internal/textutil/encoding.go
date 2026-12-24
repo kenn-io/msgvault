@@ -3,11 +3,15 @@ package textutil
 
 import (
 	"bufio"
+	"bytes"
+	"context"
 	"io"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/gogs/chardet"
+	"go.kenn.io/kit/textdecode"
 	"golang.org/x/text/encoding"
 	"golang.org/x/text/encoding/charmap"
 	"golang.org/x/text/encoding/japanese"
@@ -15,6 +19,25 @@ import (
 	"golang.org/x/text/encoding/simplifiedchinese"
 	"golang.org/x/text/encoding/traditionalchinese"
 )
+
+// DecodeDeclared returns UTF-8 text and its declared encoding, or two empty
+// strings when the caller should fall back to charset detection.
+func DecodeDeclared(data []byte, label string, isHTML bool) (string, string) {
+	if suffix, ok := strings.CutPrefix(strings.ToLower(label), "cp-"); ok {
+		if n, err := strconv.Atoi(suffix); err == nil && n >= 28591 && n <= 28606 {
+			label = "iso-8859-" + strconv.Itoa(n-28590)
+		}
+	}
+	reader, name, err := textdecode.NewReader(context.Background(), bytes.NewReader(data), label, isHTML)
+	if err != nil || name == "" {
+		return "", ""
+	}
+	decoded, err := io.ReadAll(reader)
+	if err != nil {
+		return "", ""
+	}
+	return string(decoded), name
+}
 
 // WithoutUTF8BOM removes a leading UTF-8 BOM before parsing bytes.
 func WithoutUTF8BOM(reader io.Reader) io.Reader {

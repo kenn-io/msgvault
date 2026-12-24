@@ -20,6 +20,10 @@ func TestDecodeHTMLBody(t *testing.T) {
 		data     string
 		want     string
 	}{
+		{"missing code page", 0, "<meta charset=koi8-r>\xf0\xd2\xc9\xd7\xc5\xd4\x00", "<meta charset=koi8-r>Привет"},
+		{"unknown code page", 12345, "<meta charset=koi8-r>\xf0\xd2\xc9\xd7\xc5\xd4", "<meta charset=koi8-r>Привет"},
+		{"code page wins", 1251, "<meta charset=koi8-r>\xcf\xf0\xe8\xe2\xe5\xf2", "<meta charset=koi8-r>Привет"},
+		{"stale meta", 0, "<meta charset=koi8-r>Привет", "<meta charset=koi8-r>Привет"},
 		{"UTF-8", 65001, text, text},
 		{"Windows-1252", 1252, "<p>Gr\xfc\xdfe, caf\xe9</p>", text},
 		{"ISO-8859-1 superset", 28591, "<p>\x93caf\xe9\x94</p>", "<p>\u201ccafé\u201d</p>"},
