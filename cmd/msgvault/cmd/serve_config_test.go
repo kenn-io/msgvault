@@ -6,7 +6,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
@@ -225,34 +224,4 @@ func TestServeExplicitInsecureDoesNotReadOrMintDefaultKey(t *testing.T) {
 	data, err := os.ReadFile(cfg.ServerKeyFilePath())
 	require.NoError(err)
 	assert.Empty(data)
-}
-
-func TestResolveServeClock(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	require := require.New(t)
-
-	lookup := func(values map[string]string) func(string) (string, bool) {
-		return func(key string) (string, bool) {
-			v, ok := values[key]
-			return v, ok
-		}
-	}
-
-	clock, err := resolveServeClock(lookup(nil))
-	require.NoError(err)
-	assert.WithinDuration(time.Now(), clock(), time.Minute)
-
-	clock, err = resolveServeClock(lookup(map[string]string{serveFixedClockEnv: "  "}))
-	require.NoError(err)
-	assert.WithinDuration(time.Now(), clock(), time.Minute)
-
-	clock, err = resolveServeClock(lookup(map[string]string{serveFixedClockEnv: "2026-01-15T07:00:00-05:00"}))
-	require.NoError(err)
-	require.NotNil(clock)
-	assert.Equal(time.Date(2026, 1, 15, 12, 0, 0, 0, time.UTC), clock())
-
-	_, err = resolveServeClock(lookup(map[string]string{serveFixedClockEnv: "not-a-timestamp"}))
-	require.Error(err)
-	assert.Contains(err.Error(), serveFixedClockEnv)
 }

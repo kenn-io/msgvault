@@ -10,6 +10,8 @@ const ciReporters: ReporterDescription[] = process.env.CI
   ? [['json', { outputFile: `test-results/playwright/${suite}.json` }]]
   : [];
 const e2eSpecs = ['e2e/**/*.spec.ts', 'conversation-content-frame.spec.ts', 'files-viewer.spec.ts'];
+// Runs only through docs/screenshots/playwright-fixture.config.ts, under Bun.
+const docsCaptureSpecs = ['docs-fixture-screenshots.spec.ts'];
 const virtualizerSpecs = ['everything-virtualization.spec.ts', 'files-workspace.spec.ts'];
 
 export default defineConfig({
@@ -22,7 +24,7 @@ export default defineConfig({
   // In CI, retry a failed test twice.
   retries: process.env.CI ? 2 : 0,
   projects: [
-    { name: 'browser', testIgnore: [...e2eSpecs, ...virtualizerSpecs] },
+    { name: 'browser', testIgnore: [...e2eSpecs, ...virtualizerSpecs, ...docsCaptureSpecs] },
     {
       name: 'virtualizer',
       dependencies: ['browser'],

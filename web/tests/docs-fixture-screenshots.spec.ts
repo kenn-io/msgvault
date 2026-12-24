@@ -1,13 +1,24 @@
+import {
+  CAPTURE_CONTEXT_OPTIONS,
+  CHROMIUM_CAPTURE_ARGS,
+  CHROMIUM_IGNORE_DEFAULT_ARGS,
+  attachCaptureTracker,
+  snapPage
+} from '@kenn-io/kit-ui/playwright';
 import { expect, test } from '@playwright/test';
 import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
-import { captureScreenshot } from './docs-fixture-screenshot';
 import { selectWorkspace, setKitTheme, setTemporaryDensity } from './kit-ui';
 
 const outputDir = process.env.MSGVAULT_DOCS_SCREENSHOT_OUTPUT ?? '';
-// Fixed instant matching MSGVAULT_FIXED_CLOCK in generate-web-fixture-screenshots.sh
+// Fixed instant matching MSGVAULT_SCREENSHOT_CLOCK in generate-web-fixture-screenshots.sh
 // so relative dates and calendar year defaults stay invariant across commits and days.
-const fixedNow = new Date('2026-01-15T12:00:00Z');
+const fixedNow = '2026-01-15T12:00:00Z';
+
+test.use({
+  ...CAPTURE_CONTEXT_OPTIONS,
+  launchOptions: { args: CHROMIUM_CAPTURE_ARGS, ignoreDefaultArgs: CHROMIUM_IGNORE_DEFAULT_ARGS }
+});
 
 const exploreURL = (workspace: 'everything') => `/?workspace=${workspace}`;
 
@@ -22,15 +33,10 @@ async function waitForOverview(page: import('@playwright/test').Page) {
 
 async function captureEvidence(page: import('@playwright/test').Page, filename: string) {
   await expect(page.getByRole('button', { name: 'Sync status: Idle' })).toBeVisible();
-  await page.evaluate(() => document.fonts.ready);
   // Leave no hover or focus ring from the setup clicks in published images.
   await page.mouse.move(0, page.viewportSize()!.height / 2);
   await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
-  // Flush pending requestAnimationFrame work (such as table density rebase) before capturing.
-  await page.evaluate(
-    () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
-  );
-  await captureScreenshot(page, path.join(outputDir, filename));
+  await snapPage(page, path.join(outputDir, filename));
 }
 
 test.describe('documentation fixture capture', () => {
@@ -43,11 +49,11 @@ test.describe('documentation fixture capture', () => {
       density: 'comfortable' | 'compact',
       fn: (page: import('@playwright/test').Page) => Promise<void>
     ) => {
-      // Playwright applies the config's `use` options to every new context.
+      // Playwright applies the `use` options to every new context.
       const context = await browser.newContext();
       try {
         const page = await context.newPage();
-        await page.clock.setFixedTime(fixedNow);
+        await attachCaptureTracker(page, { fixedNow });
         await page.goto(exploreURL('everything'));
         await setKitTheme(page, theme);
         await setTemporaryDensity(page, density === 'compact' ? 'Compact' : 'Comfortable');

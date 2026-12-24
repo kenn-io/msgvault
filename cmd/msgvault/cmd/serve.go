@@ -25,6 +25,7 @@ import (
 
 	"github.com/cenkalti/backoff/v7"
 	"github.com/spf13/cobra"
+	"go.kenn.io/kit/clock"
 	"go.kenn.io/kit/embedlocal"
 	"go.kenn.io/kit/telemetry/posthog"
 	"go.kenn.io/msgvault/internal/api"
@@ -107,25 +108,7 @@ Use Ctrl+C to stop the daemon gracefully.`,
 	RunE: runServe,
 }
 
-const (
-	daemonIdleTimeoutEnv = "MSGVAULT_DAEMON_IDLE_TIMEOUT"
-	serveFixedClockEnv   = "MSGVAULT_FIXED_CLOCK"
-)
-
-// resolveServeClock returns the API clock: the instant in MSGVAULT_FIXED_CLOCK
-// when it is set, otherwise the wall clock.
-func resolveServeClock(lookup func(string) (string, bool)) (func() time.Time, error) {
-	raw, ok := lookup(serveFixedClockEnv)
-	if !ok || strings.TrimSpace(raw) == "" {
-		return time.Now, nil
-	}
-	fixed, err := time.Parse(time.RFC3339, strings.TrimSpace(raw))
-	if err != nil {
-		return nil, fmt.Errorf("invalid %s %q: must be RFC3339 timestamp: %w", serveFixedClockEnv, raw, err)
-	}
-	fixedUTC := fixed.UTC()
-	return func() time.Time { return fixedUTC }, nil
-}
+const daemonIdleTimeoutEnv = "MSGVAULT_DAEMON_IDLE_TIMEOUT"
 
 // buildCacheSubprocessForRun is the daemon's staleness-derived build entry
 // point (a test seam). auto=true re-evaluates the rebuild decision under the
@@ -1419,10 +1402,12 @@ func runServe(cmd *cobra.Command, args []string) error {
 			apiOpts.MCPEvents = eventsService
 		}
 	}
-	apiOpts.Clock, err = resolveServeClock(os.LookupEnv)
+	// Only builds with the screenshots tag read this variable.
+	apiClock, err := clock.FromScreenshotsEnv("MSGVAULT_SCREENSHOT_CLOCK")
 	if err != nil {
-		return err
+		return fmt.Errorf("read screenshot clock: %w", err)
 	}
+	apiOpts.Clock = apiClock.Now
 	apiServer = api.NewServerWithOptions(apiOpts)
 	if finishUpgrade != nil {
 		upgradeDone := startArchiveUpgrade(ctx, finishUpgrade, s.SchemaWriteReady, operationGate, upgradeRelease, idleTracker, &upgradePending, &upgradeFailed, upgradeReady, logger)
