@@ -28,38 +28,61 @@ func (s *Store) foreignContactsContext(ctx context.Context, db chunkQuerier, par
 	if scope == nil || len(participants) == 0 {
 		return found, nil
 	}
-	granted, scopeArgs := "1=0", []any(nil)
-	if len(scope) > 0 {
-		granted, scopeArgs = messageExportInClause("id", scope)
+	in := func(ids []int64) (string, []any) {
+		if len(ids) == 0 {
+			return "1=0", nil
+		}
+		return messageExportInClause("id", ids)
 	}
-	inScope := func(alias string) string { return alias + ".source_id IN (SELECT id FROM granted)" }
-	elsewhere := `(EXISTS (SELECT 1 FROM messages m WHERE m.sender_id = p.id AND NOT ` + inScope("m") + `)
-		OR EXISTS (SELECT 1 FROM message_recipients mr JOIN messages m ON m.id = mr.message_id
-			WHERE mr.participant_id = p.id AND NOT ` + inScope("m") + `)
-		OR EXISTS (SELECT 1 FROM conversation_participants cp JOIN conversations c ON c.id = cp.conversation_id
-			WHERE cp.participant_id = p.id AND NOT ` + inScope("c") + `)
-		OR EXISTS (SELECT 1 FROM participant_contact_observations o
-			WHERE o.participant_id = p.id AND o.source_id IS NOT NULL AND NOT ` + inScope("o") + `))`
+	granted, args := in(scope)
+	// A caller may only read mail from certain senders of a source. Then only that
+	// mail counts, and nothing else that the source knows.
+	whole := scope
+	if sourcescope.IncomingRestricted(ctx) {
+		whole = sourcescope.UnrestrictedIncomingSourceIDs(ctx)
+	}
+	wholeSources, wholeArgs := in(whole)
+	args = append(args, wholeArgs...)
+	inScope := func(alias string) string { return alias + ".source_id IN (SELECT id FROM whole)" }
+	// messageInScope adds its arguments, so the parts of the query are built in
+	// the order in which they appear in it.
+	messageInScope := func() string {
+		senders, senderArgs := sourcescope.IncomingPredicate(ctx, "m.id", "m.source_id", s.dialect.UnicodeLowerExpression)
+		args = append(args, senderArgs...)
+		return "(m.source_id IN (SELECT id FROM granted) AND " + senders + ")"
+	}
 	nameKnown := `(EXISTS (SELECT 1 FROM message_recipients mr JOIN messages m ON m.id = mr.message_id
-			WHERE mr.participant_id = p.id AND TRIM(mr.display_name) = TRIM(p.display_name) AND ` + inScope("m") + `)
+			WHERE mr.participant_id = p.id AND TRIM(mr.display_name) = TRIM(p.display_name) AND ` + messageInScope() + `)
 		OR EXISTS (SELECT 1 FROM participant_contact_observations o
 			WHERE o.participant_id = p.id AND o.address_kind = 'display_name' AND ` + inScope("o") + `
 			  AND TRIM(p.display_name) IN (o.normalized_value, TRIM(o.original_value))))`
-	// A phone number without an email address is how its source names the contact,
-	// and phone services know the number of everyone they carry.
+	// Phone services know the number of everyone they carry. In iMessage, a
+	// contact can also have an email address instead, which its import records.
+	byPhone := `src.source_type IN (` + phoneSourceTypes + `) AND NOT (src.source_type IN ('imessage', 'apple_messages') AND EXISTS (
+			SELECT 1 FROM participant_contact_observations o
+			WHERE o.participant_id = p.id AND o.source_id = src.id AND o.address_kind = 'email'))`
+	// A phone number without an email address is how its source names the contact.
 	phoneKnown := `(COALESCE(p.email_address, '') = '' OR EXISTS (SELECT 1 FROM participant_contact_observations o
 			WHERE o.participant_id = p.id AND o.address_kind = 'phone' AND ` + inScope("o") + `
 			  AND o.normalized_value = ` + StrippedPhoneSQL("p.phone_number") + `)
 		OR EXISTS (SELECT 1 FROM messages m JOIN sources src ON src.id = m.source_id
-			WHERE m.sender_id = p.id AND ` + inScope("m") + ` AND src.source_type IN (` + phoneSourceTypes + `))
+			WHERE m.sender_id = p.id AND ` + messageInScope() + ` AND ` + byPhone + `)
 		OR EXISTS (SELECT 1 FROM conversation_participants cp JOIN conversations c ON c.id = cp.conversation_id
 			JOIN sources src ON src.id = c.source_id
-			WHERE cp.participant_id = p.id AND ` + inScope("c") + ` AND src.source_type IN (` + phoneSourceTypes + `)))`
-	query := `WITH granted AS (SELECT id FROM sources WHERE ` + granted + `)
+			WHERE cp.participant_id = p.id AND ` + inScope("c") + ` AND ` + byPhone + `))`
+	elsewhere := `(EXISTS (SELECT 1 FROM messages m WHERE m.sender_id = p.id AND NOT ` + messageInScope() + `)
+		OR EXISTS (SELECT 1 FROM message_recipients mr JOIN messages m ON m.id = mr.message_id
+			WHERE mr.participant_id = p.id AND NOT ` + messageInScope() + `)
+		OR EXISTS (SELECT 1 FROM conversation_participants cp JOIN conversations c ON c.id = cp.conversation_id
+			WHERE cp.participant_id = p.id AND NOT ` + inScope("c") + `)
+		OR EXISTS (SELECT 1 FROM participant_contact_observations o
+			WHERE o.participant_id = p.id AND o.source_id IS NOT NULL AND NOT ` + inScope("o") + `))`
+	query := `WITH granted AS (SELECT id FROM sources WHERE ` + granted + `),
+		whole AS (SELECT id FROM sources WHERE ` + wholeSources + `)
 		SELECT p.id, COALESCE(p.display_name, ''), COALESCE(p.phone_number, ''),
 		COALESCE(p.display_name, '') = '' OR ` + nameKnown + `, COALESCE(p.phone_number, '') = '' OR ` + phoneKnown + `
 		FROM participants p WHERE ` + elsewhere + ` AND p.id IN (%s)`
-	err := queryInChunksContext(ctx, db, participants, scopeArgs, query, func(rows *loggedRows) error {
+	err := queryInChunksContext(ctx, db, participants, args, query, func(rows *loggedRows) error {
 		var id int64
 		var contact foreignContact
 		var nameOK, phoneOK bool

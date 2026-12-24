@@ -98,3 +98,73 @@ func TestForeignContactValues(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, values, "the owner has no scope")
 }
+
+func TestForeignContactValuesCountOnlyWhatTheReaderMaySee(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	source := func(kind, account string) int64 {
+		t.Helper()
+		s, err := st.GetOrCreateSource(kind, account)
+		require.NoError(t, err)
+		return s.ID
+	}
+	contact := func(address, name, phone string) int64 {
+		t.Helper()
+		id, err := st.EnsureParticipant(address, "", "example.net")
+		require.NoError(t, err)
+		_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE participants SET display_name = ?, phone_number = NULLIF(?, '') WHERE id = ?`), name, phone, id)
+		require.NoError(t, err)
+		return id
+	}
+	persist := func(sourceID int64, key string, from, to int64, fromAddress, toName string) int64 {
+		t.Helper()
+		id, err := st.PersistMessage(&store.MessagePersistData{
+			Message:      &store.Message{SourceID: sourceID, SourceMessageID: key, MessageType: "email", SenderID: sql.NullInt64{Int64: from, Valid: true}},
+			Conversation: &store.ConversationPersistData{SourceConversationID: key},
+			Recipients: []store.RecipientSet{
+				{Type: "from", ParticipantIDs: []int64{from}, DisplayNames: []string{""}, EmailAddresses: []string{fromAddress}},
+				{Type: "to", ParticipantIDs: []int64{to}, DisplayNames: []string{toName}},
+			},
+		})
+		require.NoError(t, err)
+		return id
+	}
+	private := source("gmail", "home@example.com")
+
+	t.Run("iMessage contact with an email address", func(t *testing.T) {
+		texts := source("imessage", "me")
+		me := contact("me@example.net", "", "")
+		byEmail, byPhone := contact("dana@example.net", "", "+15550101"), contact("eve@example.net", "", "+15550102")
+		_, err := st.RecordContactObservationContext(t.Context(), byEmail, store.ParticipantContactObservationInput{
+			SourceID: &texts, AddressKind: store.ContactAddressEmail, OriginalValue: "dana@example.net",
+			Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceArchiveObservation},
+		})
+		require.NoError(t, err)
+		message := persist(texts, "text", byEmail, byPhone, "", "")
+		persist(private, "private", byEmail, byPhone, "", "")
+		reply := persist(texts, "reply", byPhone, me, "", "")
+		values, err := st.ForeignContactValuesContext(sourcescope.WithSourceIDs(t.Context(), []int64{texts}), []int64{message, reply})
+		require.NoError(t, err)
+		_, hidden := values[message].Clean("", "+15550101")
+		assert.Empty(t, hidden, "only another account knows this number")
+		_, shown := values[message].Clean("", "+15550102")
+		assert.Equal(t, "+15550102", shown)
+	})
+
+	t.Run("mail from certain senders", func(t *testing.T) {
+		work := source("gmail", "work@example.com")
+		boss, other := contact("boss@example.com", "", ""), contact("other@example.com", "", "")
+		frank := contact("frank@example.net", "Frank Private", "")
+		message := persist(work, "allowed", boss, frank, "boss@example.com", "")
+		persist(work, "excluded", other, frank, "other@example.com", "Frank Private")
+		ctx := sourcescope.WithSourceIDs(t.Context(), []int64{work})
+		for name, tc := range map[string]struct {
+			senders []string
+			want    string
+		}{"all": {nil, "Frank Private"}, "one": {[]string{"boss@example.com"}, ""}} {
+			values, err := st.ForeignContactValuesContext(sourcescope.WithIncomingSenders(ctx, map[int64][]string{work: tc.senders}), []int64{message})
+			require.NoError(t, err)
+			shown, _ := values[message].Clean("Frank Private", "frank@example.net")
+			assert.Equal(t, tc.want, shown, name)
+		}
+	})
+}
