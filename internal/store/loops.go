@@ -490,7 +490,7 @@ func (s *Store) loopMessages(ctx context.Context, ids []int64, owners loopOwners
 		m.Sender.ParticipantID = resolvedLoopSenderID(m.Sender.ParticipantID, c.Counterparts)
 		m.Direction = ClassifyActivityCandidate(c, DefaultMaxDirectActivityCounterparts).Direction
 		for _, at := range []*time.Time{c.SentAt, c.ReceivedAt, c.InternalDate} {
-			if activityUsableTime(at) {
+			if ActivityUsableTime(at) {
 				m.OccurredAt = *at
 				break
 			}

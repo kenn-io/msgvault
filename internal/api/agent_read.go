@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"go.kenn.io/msgvault/internal/agentgrant"
+	"go.kenn.io/msgvault/internal/gcal"
 	"go.kenn.io/msgvault/internal/sourcescope"
 )
 
@@ -33,6 +34,17 @@ func (s *Server) agentTokenUseMiddleware(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// refuseCalendarEvent answers a request for a calendar event that the grant does
+// not let the agent read as an event, and reports whether it did.
+func (s *Server) refuseCalendarEvent(w http.ResponseWriter, r *http.Request, messageType string) bool {
+	grant := s.requestAuthentication(r).Grant
+	if messageType != gcal.MessageTypeCalendarEvent || grant == nil || grant.HasPermission(agentgrant.PermissionCalendarEventRead) {
+		return false
+	}
+	writeAPIHTTPError(w, agentReadDenied(agentgrant.PermissionCalendarEventRead))
+	return true
 }
 
 func (s *Server) agentObjectSourceAllowed(r *http.Request, sourceID int64) bool {

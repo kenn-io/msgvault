@@ -335,3 +335,91 @@ func TestExport_InvalidScheme(t *testing.T) {
 	require.Error(t, err, "export should reject ftp:// scheme")
 	assert.ErrorContains(t, err, "http or https")
 }
+
+func TestExportTokenToAnotherServerNeedsItsOwnKey(t *testing.T) {
+	requests := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests++
+		w.WriteHeader(http.StatusCreated)
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("MSGVAULT_REMOTE_API_KEY", "")
+	t.Setenv("MSGVAULT_REMOTE_API_KEY_FILE", "")
+	cfg := config.NewDefaultConfig()
+	cfg.HomeDir = t.TempDir()
+	cfg.Data.DataDir = cfg.HomeDir
+	cfg.Remote.URL = "https://archive.example.com"
+	cfg.Remote.APIKey = "archive-key"
+	cfg.Remote.AllowInsecure = true
+	writeTestToken(t, cfg.TokensDir(), `{"access_token":"example-token"}`)
+	previousTo, previousKey := exportTokenTo, exportTokenAPIKey
+	exportTokenTo, exportTokenAPIKey = srv.URL, ""
+	previousContext := exportTokenCmd.Context()
+	t.Cleanup(func() {
+		exportTokenTo, exportTokenAPIKey = previousTo, previousKey
+		exportTokenCmd.SetContext(previousContext)
+	})
+	exportTokenCmd.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
+
+	require.ErrorContains(t, runExportToken(exportTokenCmd, []string{"user@example.com"}), "--to names a different server")
+
+	// allow_insecure was accepted for the configured server only.
+	exportTokenAPIKey = "other-key"
+	require.ErrorContains(t, runExportToken(exportTokenCmd, []string{"user@example.com"}), "HTTPS required")
+	assert.Zero(t, requests)
+}
+
+func TestExportTokenKeySourceForAnotherServer(t *testing.T) {
+	for _, tc := range []struct {
+		name, remote string
+		env          map[string]string
+		wantKey      string
+	}{
+		{"key named by an environment variable", "", map[string]string{"MSGVAULT_REMOTE_API_KEY_ENV": "OTHER_SERVER_KEY", "OTHER_SERVER_KEY": "other-key"}, "other-key"},
+		{"key in the environment", "", map[string]string{"MSGVAULT_REMOTE_API_KEY": "other-key"}, "other-key"},
+		// --remote ignores the environment, so its own key would be sent.
+		{"selected remote", "work", map[string]string{"MSGVAULT_REMOTE_API_KEY": "other-key"}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var keys []string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				keys = append(keys, r.Header.Get("X-Api-Key"))
+				w.WriteHeader(http.StatusCreated)
+			}))
+			t.Cleanup(srv.Close)
+			for name, value := range tc.env {
+				t.Setenv(name, value)
+			}
+			home := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(home, "config.toml"), []byte(
+				"[remote]\nurl = \"https://archive.example.com\"\napi_key = \"archive-key\"\n"+
+					"[remotes.work]\nurl = \"https://work.example.com\"\napi_key = \"work-key\"\n"), 0o600))
+			cfg, err := config.Load(filepath.Join(home, "config.toml"), home)
+			require.NoError(t, err)
+			if tc.remote != "" {
+				require.NoError(t, cfg.SelectRemote(tc.remote))
+			}
+			writeTestToken(t, cfg.TokensDir(), `{"access_token":"example-token"}`)
+			previousTo, previousKey, previousContext := exportTokenTo, exportTokenAPIKey, exportTokenCmd.Context()
+			exportTokenTo, exportTokenAPIKey = srv.URL, ""
+			require.NoError(t, exportTokenCmd.Flags().Set("allow-insecure", "true"))
+			t.Cleanup(func() {
+				exportTokenTo, exportTokenAPIKey = previousTo, previousKey
+				_ = exportTokenCmd.Flags().Set("allow-insecure", "false")
+				exportTokenCmd.Flags().Lookup("allow-insecure").Changed = false
+				exportTokenCmd.SetContext(previousContext)
+			})
+			exportTokenCmd.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{remoteName: tc.remote}))
+
+			err = runExportToken(exportTokenCmd, []string{"user@example.com"})
+			if tc.wantKey == "" {
+				require.ErrorContains(t, err, "--to names a different server")
+				assert.Empty(t, keys)
+				return
+			}
+			require.NoError(t, err)
+			require.NotEmpty(t, keys)
+			assert.Equal(t, tc.wantKey, keys[0])
+		})
+	}
+}

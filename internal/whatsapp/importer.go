@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/export"
+	"go.kenn.io/msgvault/internal/fileutil"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -582,66 +583,36 @@ func (imp *Importer) handleMediaFile(ctx context.Context, media waMedia, opts Im
 		return "", "", 0
 	}
 
-	mediaDir := opts.MediaDir
-
-	// Sanitize the path from the WhatsApp DB (untrusted data).
+	// The path comes from the backup, so it is only looked up inside the media
+	// folder.
 	relPath := filepath.Clean(media.FilePath.String)
-
-	// Reject absolute paths — the DB should only contain relative paths.
-	if filepath.IsAbs(relPath) {
+	if !filepath.IsLocal(relPath) {
 		relPath = filepath.Base(relPath)
 	}
-
-	// Reject directory traversal.
-	if relPath == ".." || strings.HasPrefix(relPath, ".."+string(filepath.Separator)) {
-		relPath = filepath.Base(relPath)
-	}
-
-	// Build candidate path and verify it stays within mediaDir.
-	fullPath := filepath.Join(mediaDir, relPath)
-	absMediaDir, err := filepath.Abs(mediaDir)
-	if err != nil {
-		return "", "", 0
-	}
-	absFullPath, err := filepath.Abs(fullPath)
-	if err != nil {
-		return "", "", 0
-	}
-	if !strings.HasPrefix(absFullPath, absMediaDir+string(filepath.Separator)) && absFullPath != absMediaDir {
-		// Path escapes mediaDir — fall back to base filename only.
-		fullPath = filepath.Join(mediaDir, filepath.Base(relPath))
-		absFullPath, _ = filepath.Abs(fullPath)
-		if !strings.HasPrefix(absFullPath, absMediaDir+string(filepath.Separator)) {
-			return "", "", 0
-		}
-	}
-
-	// Check file exists.
-	info, err := os.Stat(fullPath)
+	candidates := []string{relPath}
 	// Android stores paths relative to the parent of Media, but --media-dir
 	// can point directly at Media. Prefer the original path when both exist.
-	if err != nil && strings.EqualFold(filepath.Base(absMediaDir), "Media") {
+	if absMediaDir, err := filepath.Abs(opts.MediaDir); err == nil && strings.EqualFold(filepath.Base(absMediaDir), "Media") {
 		if subpath, ok := strings.CutPrefix(relPath, "Media"+string(filepath.Separator)); ok {
-			fullPath = filepath.Join(mediaDir, subpath)
-			if candidate, statErr := os.Lstat(fullPath); statErr == nil && candidate.Mode().IsRegular() {
-				info, err = candidate, nil
-			}
+			candidates = append(candidates, subpath)
+		}
+	}
+	candidates = append(candidates, filepath.Base(relPath))
+
+	var file *os.File
+	var info os.FileInfo
+	var err error
+	for _, candidate := range candidates {
+		if file, info, err = fileutil.OpenRegularInDir(opts.MediaDir, candidate); err == nil {
+			break
 		}
 	}
 	if err != nil {
-		// Try just the filename as fallback.
-		fallback := filepath.Join(mediaDir, filepath.Base(relPath))
-		if fallback != fullPath {
-			fullPath = fallback
-			info, err = os.Stat(fullPath)
-		}
-		if err != nil {
-			summary.MediaMissing++
-			return "", "", 0
-		}
+		summary.MediaMissing++
+		return "", "", 0
 	}
+	defer func() { _ = file.Close() }()
 
-	// Enforce max file size to prevent OOM.
 	maxSize := opts.MaxMediaFileSize
 	if maxSize <= 0 {
 		maxSize = 100 * 1024 * 1024 // 100MB default
@@ -650,9 +621,7 @@ func (imp *Importer) handleMediaFile(ctx context.Context, media waMedia, opts Im
 		return "", "", 0
 	}
 
-	relStoragePath, contentHash, storedSize, err := export.StoreAttachmentFromPath(
-		ctx,
-		opts.AttachmentsDir, fullPath, maxSize)
+	relStoragePath, contentHash, storedSize, err := export.StoreAttachmentFromFile(ctx, opts.AttachmentsDir, file, maxSize)
 	if err != nil {
 		// contentHash is non-empty when hashing succeeded but storage failed;
 		// callers use it to attach metadata to the unstored attachment row.

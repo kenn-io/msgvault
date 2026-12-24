@@ -195,3 +195,38 @@ func TestWorkerAppliesInOrderRetriesAndDrops(t *testing.T) {
 		require.ErrorIs(<-done, context.Canceled)
 	})
 }
+
+func TestWorkerRetriesMissingObjectsOnlyBriefly(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h, dir := newTestHandler(t)
+		start := time.Now()
+		applied := map[string]time.Duration{}
+		w := NewWorker(dir, map[Field]FieldHandler{{"page", "feed"}: func(_ context.Context, change Change) error {
+			value := string(change.Values[0])
+			switch {
+			case strings.Contains(value, "deleted"):
+				return fmt.Errorf("%w: gone", ErrMissing)
+			case strings.Contains(value, "late") && time.Since(start) < 10*time.Second:
+				return fmt.Errorf("%w: not readable yet", ErrMissing)
+			}
+			applied[value] = time.Since(start)
+			return nil
+		}})
+		change := func(value string) string { return `{"field":"feed","value":"` + value + `"}` }
+		for _, changes := range []string{change("late"), change("deleted 1") + "," + change("same delivery"), change("deleted 2"), change("deleted 3"), change("after")} {
+			require.NoError(t, h.store("9", []byte(`{"object":"page","entry":[{"id":"100","changes":[`+changes+`]}]}`)))
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error)
+		go func() { done <- w.Run(ctx) }()
+		time.Sleep(time.Hour)
+		cancel()
+		require.ErrorIs(t, <-done, context.Canceled)
+
+		assert.Contains(t, applied, `"late"`, "an object can become readable shortly after the delivery")
+		assert.Contains(t, applied, `"same delivery"`)
+		// Each wait ends with the first attempt after the limit.
+		assert.Less(t, applied[`"after"`], 5*time.Minute, "deleted objects must not each hold the queue")
+		assert.Empty(t, pendingFiles(t, dir))
+	})
+}

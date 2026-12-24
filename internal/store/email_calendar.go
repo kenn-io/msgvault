@@ -8,6 +8,7 @@ import (
 	"log/slog"
 
 	"go.kenn.io/msgvault/internal/mime"
+	"go.kenn.io/msgvault/internal/senderauth"
 )
 
 // Match the MIME type without allocating a lowercase copy of the email.
@@ -178,6 +179,7 @@ func (s *Store) persistEmailCalendarPartsWith(ctx context.Context, tx *loggedTx,
 	}
 	for i := range prepared {
 		prepared[i].sender = parsed.GetFirstFrom().Email
+		prepared[i].forged = senderauth.Failed(parsed.AuthenticationResults)
 	}
 	if err := s.persistICalendarWith(ctx, tx, sourceID, prepared, &summary); err != nil {
 		return summary, err

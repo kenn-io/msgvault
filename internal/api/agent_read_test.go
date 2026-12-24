@@ -22,7 +22,9 @@ import (
 	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/config"
 	msgexport "go.kenn.io/msgvault/internal/export"
+	"go.kenn.io/msgvault/internal/gcal"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/vector"
@@ -1362,4 +1364,188 @@ func TestAccountMergeWaitsForRunningAgentReads(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{"reader"}, finish(true))
 	assert.Equal(t, http.StatusUnauthorized, get())
+}
+
+func TestAgentReadsLeaveOutContactDetailsOfOtherAccounts(t *testing.T) {
+	t.Run("same address", func(t *testing.T) { testContactDetailsOfOtherAccounts(t, "alice@example.net") })
+	t.Run("another address on the message", func(t *testing.T) { testContactDetailsOfOtherAccounts(t, "old@example.org") })
+}
+
+// recorded is the address of the contact on the message in the granted account.
+func testContactDetailsOfOtherAccounts(t *testing.T, recorded string) {
+	t.Helper()
+	requirements := require.New(t)
+	st := testutil.NewTestStore(t)
+	granted, id, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "work@example.com", "message", "glacier", "body")
+	requirements.NoError(err)
+	private, privateID, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "home@example.com", "private", "other", "body")
+	requirements.NoError(err)
+	requirements.NotEqual(granted.ID, private.ID)
+	alice, err := st.EnsureParticipant("alice@example.net", "Alice Private", "example.net")
+	requirements.NoError(err)
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE participants SET phone_number = '+15550100' WHERE id = ?`), alice)
+	requirements.NoError(err)
+	for message, address := range map[int64]string{id: recorded, privateID: "alice@example.net"} {
+		_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET sender_id = ? WHERE id = ?`), alice, message)
+		requirements.NoError(err)
+		for _, role := range []string{"from", "to"} {
+			requirements.NoError(st.ReplaceMessageRecipients(message, role, []int64{alice}, nil))
+			_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE message_recipients SET email_address = ? WHERE message_id = ?`), address, message)
+			requirements.NoError(err)
+		}
+	}
+	cfg := &config.Config{HomeDir: t.TempDir(), Data: config.DataConfig{DataDir: t.TempDir()}, Server: config.ServerConfig{APIKey: "owner", AgentAccess: true}}
+	engine := query.NewEngine(st.DB(), st.IsPostgreSQL())
+	withEngine := NewServerWithOptions(ServerOptions{Config: cfg, Store: st, Engine: engine, Logger: testLogger()})
+	withStore := NewServerWithOptions(ServerOptions{Config: cfg, Store: st, Logger: testLogger()})
+	detail := fmt.Sprintf("/api/v1/messages/%d", id)
+	for _, tc := range []struct {
+		srv  *Server
+		path string
+	}{
+		{withEngine, detail}, {withStore, detail}, {withEngine, "/api/v1/messages"}, {withEngine, "/api/v1/messages/filter"},
+		{withEngine, "/api/v1/search?q=glacier"}, {withEngine, "/api/v1/search/fast?q=glacier"}, {withEngine, "/api/v1/cli/search?q=glacier"},
+		{withEngine, fmt.Sprintf("/api/v1/cli/message?id=%d", id)}, {withEngine, fmt.Sprintf("/api/v1/cli/message/thread?id=%d", id)},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			get := func(header, value string) string {
+				r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, tc.path, nil)
+				r.Header.Set(header, value)
+				w := httptest.NewRecorder()
+				tc.srv.Router().ServeHTTP(w, r)
+				require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+				return w.Body.String()
+			}
+			_, token, _, err := tc.srv.agentGrants.Issue("reader", []agentgrant.Permission{agentgrant.PermissionSearchRead, agentgrant.PermissionMessageRead}, []agentgrant.SourceRef{{ID: granted.ID, Type: granted.SourceType, Identifier: granted.Identifier}}, time.Time{})
+			require.NoError(t, err)
+			agent := get(apiprotocol.AgentTokenHeader, token)
+			assert.Contains(t, agent, recorded)
+			if recorded != "alice@example.net" {
+				assert.NotContains(t, agent, "alice@example.net")
+			}
+			assert.NotContains(t, agent, "Alice Private")
+			assert.NotContains(t, agent, "15550100")
+			assert.Contains(t, get("X-Api-Key", "owner"), "Alice Private", "the owner still sees the name")
+		})
+	}
+	t.Cleanup(withEngine.agentGrants.Close)
+	t.Cleanup(withStore.agentGrants.Close)
+}
+
+func TestCleanContactLabelKeepsWhatIsAllowed(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	granted, id, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "work@example.com", "message", "glacier", "body")
+	require.NoError(t, err)
+	_, privateID, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "home@example.com", "private", "other", "body")
+	require.NoError(t, err)
+	alice, err := st.EnsureParticipant("alice@example.net", "Alice\t", "example.net")
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE participants SET display_name = ?, phone_number = '+15550100' WHERE id = ?`), "Alice\t", alice)
+	require.NoError(t, err)
+	for _, message := range []int64{id, privateID} {
+		require.NoError(t, st.ReplaceMessageRecipients(message, "from", []int64{alice}, nil))
+	}
+	// Contacts of a chat service, whose names look like a name with an address.
+	bob, err := st.EnsureParticipantByIdentifier("slack", "T1:U1", "Bob <bob@example.net>")
+	require.NoError(t, err)
+	carol, err := st.EnsureParticipantByIdentifier("slack", "T1:U2", "Carol <carol@example.net>")
+	require.NoError(t, err)
+	require.NoError(t, st.ReplaceMessageRecipients(privateID, "to", []int64{bob, carol}, nil))
+	require.NoError(t, st.ReplaceMessageRecipients(id, "to", []int64{bob, carol}, []string{"", "Carol <carol@example.net>"}))
+	dave, err := st.EnsureParticipantByIdentifier("slack", "T1:U3", "Dave <dave@example.net>")
+	require.NoError(t, err)
+	daveMail, err := st.EnsureParticipant("dave@example.net", "Dave", "example.net")
+	require.NoError(t, err)
+	require.NoError(t, st.ReplaceMessageRecipients(privateID, "cc", []int64{dave}, nil))
+	require.NoError(t, st.ReplaceMessageRecipients(id, "cc", []int64{dave, daveMail}, nil))
+	values, err := st.ForeignContactValuesContext(sourcescope.WithSourceIDs(t.Context(), []int64{granted.ID}), []int64{id})
+	require.NoError(t, err)
+	for label, want := range map[string]string{
+		"Bob <bob@example.net>":       "",
+		"Carol <carol@example.net>":   "Carol <carol@example.net>",
+		"Dave <dave@example.net>":     "Dave <dave@example.net>",
+		"Alice\t <alice@example.net>": "alice@example.net",
+		"Alice <+15550100>":           "",
+		"Work Name <+15550100>":       "Work Name",
+		"Work Name <a@example.com>":   "Work Name <a@example.com>",
+		"+15550100":                   "",
+		"alice@example.net":           "alice@example.net",
+	} {
+		assert.Equal(t, want, values[id].CleanLabel(label), label)
+	}
+}
+
+func TestCleanSenderUsesPhoneWithoutEmail(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	granted, id, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "work@example.com", "message", "glacier", "body")
+	require.NoError(t, err)
+	_, privateID, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "home@example.com", "private", "other", "body")
+	require.NoError(t, err)
+	private, err := st.EnsureParticipant("sam@example.net", "Sam", "example.net")
+	require.NoError(t, err)
+	caller, err := st.EnsureParticipant("caller@example.net", "Sam", "example.net")
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE participants SET email_address = NULL, phone_number = '+15550100' WHERE id = ?`), caller)
+	require.NoError(t, err)
+	require.NoError(t, st.ReplaceMessageRecipients(id, "from", []int64{caller}, nil))
+	require.NoError(t, st.ReplaceMessageRecipients(id, "to", []int64{private}, nil))
+	require.NoError(t, st.ReplaceMessageRecipients(privateID, "from", []int64{private}, nil))
+	values, err := st.ForeignContactValuesContext(sourcescope.WithSourceIDs(t.Context(), []int64{granted.ID}), []int64{id})
+	require.NoError(t, err)
+	name, email, phone := "Sam", "", "+15550100"
+	cleanSender(&name, &email, &phone, values[id])
+	assert.Equal(t, []string{"Sam", "", "+15550100"}, []string{name, email, phone})
+	name, email, phone = "Sam", "sam@example.net", ""
+	cleanSender(&name, &email, &phone, values[id])
+	assert.Equal(t, []string{"", "sam@example.net", ""}, []string{name, email, phone})
+}
+
+func TestAgentCalendarEventReadsNeedTheirOwnPermission(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	calendar, err := st.GetOrCreateSource("gcal", "owner@example.com/team@example.com")
+	require.NoError(t, err)
+	id, err := st.PersistMessage(&store.MessagePersistData{
+		Message: &store.Message{SourceID: calendar.ID, SourceMessageID: "event", MessageType: gcal.MessageTypeCalendarEvent,
+			Subject: sql.NullString{String: "Board meeting", Valid: true}},
+		Conversation: &store.ConversationPersistData{SourceConversationID: "event", ConversationType: "calendar"},
+		BodyText:     sql.NullString{String: "Agenda", Valid: true},
+	})
+	require.NoError(t, err)
+	cfg := &config.Config{HomeDir: t.TempDir(), Data: config.DataConfig{DataDir: t.TempDir()}, Server: config.ServerConfig{APIKey: "owner", AgentAccess: true}}
+	engine := query.NewEngine(st.DB(), st.IsPostgreSQL())
+	for name, options := range map[string]ServerOptions{
+		"engine": {Config: cfg, Store: st, Engine: engine, Logger: testLogger()},
+		"store":  {Config: cfg, Store: st, Logger: testLogger()},
+	} {
+		srv := NewServerWithOptions(options)
+		t.Cleanup(srv.agentGrants.Close)
+		paths := []string{fmt.Sprintf("/api/v1/messages/%d", id)}
+		if name == "engine" {
+			paths = append(paths, fmt.Sprintf("/api/v1/cli/message?id=%d", id), fmt.Sprintf("/api/v1/cli/message/thread?id=%d", id))
+		}
+		for _, path := range paths {
+			t.Run(name+path, func(t *testing.T) {
+				for _, allowed := range []bool{false, true} {
+					permissions := []agentgrant.Permission{agentgrant.PermissionMessageRead}
+					if allowed {
+						permissions = append(permissions, agentgrant.PermissionCalendarEventRead)
+					}
+					_, token, _, err := srv.agentGrants.Issue("reader", permissions, []agentgrant.SourceRef{{ID: calendar.ID, Type: calendar.SourceType, Identifier: calendar.Identifier}}, time.Time{})
+					require.NoError(t, err)
+					r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil)
+					r.Header.Set(apiprotocol.AgentTokenHeader, token)
+					w := httptest.NewRecorder()
+					srv.Router().ServeHTTP(w, r)
+					if allowed {
+						assert.Equal(t, http.StatusOK, w.Code, w.Body.String())
+						assert.Contains(t, w.Body.String(), "Board meeting")
+						continue
+					}
+					assert.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
+					assert.Contains(t, w.Body.String(), "calendar.event.read")
+					assert.NotContains(t, w.Body.String(), "Board meeting")
+				}
+			})
+		}
+	}
 }
