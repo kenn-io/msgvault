@@ -14,6 +14,8 @@ func TestAsks(t *testing.T) {
 		want bool
 	}{
 		{"question", "Can you send it?", true},
+		{"forwarded question", "fyi\n---------- Forwarded message ----------\nCan you send it?", false},
+		{"question above forward", "Can you send it?\n---------- Forwarded message ----------\nAll set.", true},
 		{"request word in a link", "Notes at https://example.test/lmk", false},
 		{"signature", "All set.\r\n-- \r\nQuestions?", false},
 		{"question mark in a link", "See https://example.test/?q=one and www.example.test/?two", false},

@@ -2,13 +2,13 @@ package slack
 
 import (
 	"database/sql"
-	"encoding/json"
 	"math"
 	"regexp"
 	"slices"
 	"strings"
 	"time"
 
+	"go.kenn.io/msgvault/internal/msgsegment"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/textutil"
 )
@@ -28,21 +28,6 @@ var mentionRe = regexp.MustCompile(`<@([UW][A-Z0-9]+)(?:\|[^>]*)?>`)
 
 // tokenRe matches every <…> mrkdwn token for text rendering.
 var tokenRe = regexp.MustCompile(`<([^<>]+)>`)
-
-// ForwardComment returns the sender's rendered comment, possibly empty,
-// when raw is a Slack message forwarding another message.
-func ForwardComment(raw []byte) (string, bool) {
-	var m Message
-	if json.Unmarshal(raw, &m) != nil || m.BotID != "" || m.Subtype == "bot_message" {
-		return "", false
-	}
-	for _, a := range m.Attachments {
-		if a.IsShare {
-			return strings.TrimSpace(renderText(m.Text, func(string) string { return "" })), true
-		}
-	}
-	return "", false
-}
 
 // MentionedUserIDs returns the user IDs mentioned in the message text and
 // in the mrkdwn attachment/block text rendered into its body (deduped, in
@@ -222,13 +207,19 @@ func dateText(e *BlockElement) string {
 // payloadSources includes the full payload for bots and messages without
 // rendered text. With a user comment, keep only forwards so link previews
 // and top-level blocks stay out of the body and mention list.
+// Each nonempty forward starts with a plain-text separator, with or
+// without a comment.
 func payloadSources(m *Message, text string) []payloadSource {
 	full := m.BotID != "" || text == ""
 	var src []payloadSource
 	for i := range m.Attachments {
 		a := &m.Attachments[i]
 		if full || a.IsShare {
-			src = append(src, attachmentSources(a)...)
+			parts := attachmentSources(a)
+			if a.IsShare && len(parts) > 0 {
+				src = appendSource(src, "plain_text", msgsegment.ForwardedSeparator)
+			}
+			src = append(src, parts...)
 		}
 	}
 	if full {
