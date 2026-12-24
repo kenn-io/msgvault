@@ -288,21 +288,13 @@ func GraphAllDayDate(v graphDateTime, eventZone, calendarZone string) string {
 	if err != nil {
 		return date
 	}
-	return graphConvertedDate(instant, GraphZone(eventZone), calendarZone, date)
-}
-
-func graphConvertedDate(instant time.Time, zone, calendarZone, date string) string {
-	if zone == "" || zone == "UTC" || zone == "Etc/UTC" {
-		loc, err := LoadZone(calendarZone)
-		if err != nil {
-			return date
-		}
-		return instant.In(loc).Format(time.DateOnly)
-	}
-	loc, err := time.LoadLocation(zone)
-	if err != nil {
+	if _, err := time.LoadLocation(GraphZone(eventZone)); err != nil {
 		// Estimate the nearest midnight when Outlook supplies a custom zone.
 		return instant.Add(12 * time.Hour).Format(time.DateOnly)
+	}
+	loc, err := GraphLocation(eventZone, calendarZone)
+	if err != nil {
+		return date
 	}
 	return instant.In(loc).Format(time.DateOnly)
 }

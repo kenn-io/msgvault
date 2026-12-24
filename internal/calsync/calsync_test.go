@@ -1256,6 +1256,7 @@ func TestFullCountsChanges(t *testing.T) {
 	s, _ := newSyncer(t, m, Options{})
 	for i, title := range []string{"Class", "Class", "Lesson"} {
 		m.FullEvents["primary"][0][0].Summary = title
+		m.FullEvents["primary"][0][0].Raw = []byte(`{"summary":"` + title + `"}`)
 		res, err := s.Full(t.Context())
 		require.NoError(t, err)
 		assert.Equal(t, []int{1, 0, 0}[i], res.EventsAdded)

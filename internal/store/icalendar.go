@@ -80,11 +80,7 @@ func calendarSeriesGenerates(ctx context.Context, series, edit PreparedICS) (gen
 	if set.AllDay != original.AllDay {
 		return false, true
 	}
-	return calendarRecurrenceGenerates(ctx, series.component.Event, set, duration, days, *original)
-}
-
-func calendarRecurrenceGenerates(ctx context.Context, event calevent.Event, set calrecur.Set, duration time.Duration, days int, original calrecur.Identity) (bool, bool) {
-	start, err := calendarOriginalStart(original, event)
+	start, err := calendarOriginalStart(*original, series.component.Event)
 	if err != nil || start.IsZero() {
 		return false, false
 	}
