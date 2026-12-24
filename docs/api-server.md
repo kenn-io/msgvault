@@ -1676,8 +1676,8 @@ a safe commit bound. It never skips a change that commits after the server
 takes this position. If a SQLite writer keeps the server from getting the write lock,
 the server starts at the last position it could verify. That position can be as old
 as the last time anyone read the feed, so your first poll can repeat earlier changes.
-SQLite doesn’t wait for the write lock on `start=now`. If a writer holds it and there’s no previous
-position or another request is checking the bound, the server returns 503 and asks you to retry.
+SQLite doesn’t wait for the write lock on `start=now`. If a writer holds it or another request is checking the bound,
+the server uses the last safe position. If it has none, it returns 503 and asks you to retry.
 Changes stamped at `complete_through` arrive once the feed's commit bound moves
 past that instant.
 The usual grant, filter, and [restore rules](#delivery-contract) apply.

@@ -30,7 +30,7 @@ func TestSQLiteQuiescentProofsAreStoredInTheOrderTheyAreProved(t *testing.T) {
 
 	// The first prover holds the write lock for a while and comes back with the
 	// OLDER instant, because it read the clock before the second one did.
-	first, err := d.proveQuiescentInstant(false,
+	first, err := d.proveQuiescentInstant(nil,
 		func() (time.Time, bool, time.Time, error) {
 			go func() {
 				defer close(secondDone)
@@ -40,7 +40,7 @@ func TestSQLiteQuiescentProofsAreStoredInTheOrderTheyAreProved(t *testing.T) {
 				// machine without exercising anything -- it passes even with
 				// the serialisation removed outright.
 				close(secondCalling)
-				_, _ = d.proveQuiescentInstant(false,
+				_, _ = d.proveQuiescentInstant(nil,
 					func() (time.Time, bool, time.Time, error) {
 						return newer, true, newer, nil
 					})
@@ -63,7 +63,7 @@ func TestSQLiteQuiescentProofsAreStoredInTheOrderTheyAreProved(t *testing.T) {
 
 	// A probe that timed out proves nothing and falls back to the remembered
 	// instant, which must be the one proved last.
-	fallback, err := d.proveQuiescentInstant(false,
+	fallback, err := d.proveQuiescentInstant(nil,
 		func() (time.Time, bool, time.Time, error) {
 			return time.Time{}, false, newer.Add(time.Second), nil
 		})
@@ -201,7 +201,7 @@ func TestSQLiteStartBoundWithBusyWriterOrProbe(t *testing.T) {
 	cold, err := d.ReadWatermarkBounds(startCtx, st.DB())
 	require.NoError(t, err)
 	assert.True(t, cold.CommitBound.IsZero())
-	d.quiescentAt = prior
+	d.quiescentAt.Store(&prior)
 	start, err := d.ReadWatermarkBounds(startCtx, st.DB())
 	require.NoError(t, err)
 	require.Equal(t, prior, start.CommitBound)
@@ -216,4 +216,10 @@ func TestSQLiteStartBoundWithBusyWriterOrProbe(t *testing.T) {
 	}
 	assert.ElementsMatch(t, ids, got)
 	assert.True(t, page.CompleteThrough.After(start.CommitBound))
+	d.quiescentMu.Lock()
+	busy, err = d.ReadWatermarkBounds(startCtx, st.DB())
+	d.quiescentMu.Unlock()
+	require.NoError(t, err)
+	assert.Equal(t, page.CompleteThrough, busy.CommitBound)
+	assert.False(t, busy.Now.Before(busy.CommitBound))
 }

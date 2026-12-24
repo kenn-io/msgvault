@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"go.kenn.io/msgvault/internal/sqldialect"
@@ -27,7 +28,7 @@ const SQLiteTimestampLayout = "2006-01-02 15:04:05.000"
 // single long-lived instance accumulates across pages.
 type SQLiteDialect struct {
 	quiescentMu         sync.Mutex
-	quiescentAt         time.Time
+	quiescentAt         atomic.Pointer[time.Time]
 	checkpointBusyLimit time.Duration // test seam; zero uses sqliteCheckpointBusyTimeout
 }
 
@@ -155,29 +156,21 @@ func (d *SQLiteDialect) ReadWatermarkBounds(
 	}
 	defer func() { _ = conn.Close() }()
 
-	start := ctx.Value(changeFeedStartKey{}) == true
+	var startClock func() (time.Time, error)
 	timeout := sqliteQuiescentProbeTimeout
-	if start {
+	if ctx.Value(changeFeedStartKey{}) == true {
 		// Waiting for a writer would put its changes behind the new cursor.
 		timeout = 0
+		startClock = func() (time.Time, error) { return d.readClock(ctx, conn) }
 	}
-	return d.proveQuiescentInstant(start, func() (time.Time, bool, time.Time, error) {
+	return d.proveQuiescentInstant(startClock, func() (time.Time, bool, time.Time, error) {
 		quiescent, proved, err := d.probeQuiescentInstant(ctx, conn, timeout)
-		if err != nil {
-			return time.Time{}, false, time.Time{}, err
+		if err != nil || proved {
+			// A successful probe already read the clock under the write lock.
+			return quiescent, proved, quiescent, err
 		}
-		// A successful probe already read the clock, under the write lock; that
-		// reading is this call's server_time as much as a bare SELECT would be,
-		// and reusing it keeps Now and CommitBound from disagreeing by a
-		// millisecond for no reason. Only a probe that timed out needs the clock
-		// separately.
-		now := quiescent
-		if !proved {
-			if now, err = d.readClock(ctx, conn); err != nil {
-				return time.Time{}, false, time.Time{}, err
-			}
-		}
-		return quiescent, proved, now, nil
+		now, err := d.readClock(ctx, conn)
+		return quiescent, false, now, err
 	})
 }
 
@@ -198,13 +191,13 @@ func (d *SQLiteDialect) ReadWatermarkBounds(
 // have waited on the database instead — and waiting here does not hold a
 // database lock while it does.
 func (d *SQLiteDialect) proveQuiescentInstant(
-	start bool, probe func() (quiescent time.Time, proved bool, now time.Time, err error),
+	startClock func() (time.Time, error), probe func() (quiescent time.Time, proved bool, now time.Time, err error),
 ) (WatermarkBounds, error) {
-	if start {
-		// A concurrent poll may itself be waiting for a writer. Without
-		// access to the previous proof the caller must retry.
+	if startClock != nil {
 		if !d.quiescentMu.TryLock() {
-			return WatermarkBounds{}, nil
+			prior := d.quiescentAt.Load()
+			now, err := startClock()
+			return sqliteWatermarkBounds(prior, now), err
 		}
 	} else {
 		d.quiescentMu.Lock()
@@ -220,9 +213,16 @@ func (d *SQLiteDialect) proveQuiescentInstant(
 		// database clock steps backwards, and there the greatest is the wrong
 		// answer: it would stand above stamps taken after the step, which may
 		// still be in flight.
-		d.quiescentAt = quiescent
+		d.quiescentAt.Store(&quiescent)
 	}
-	bound := d.quiescentAt
+	return sqliteWatermarkBounds(d.quiescentAt.Load(), now), nil
+}
+
+func sqliteWatermarkBounds(prior *time.Time, now time.Time) WatermarkBounds {
+	var bound time.Time
+	if prior != nil {
+		bound = *prior
+	}
 	if bound.After(now) {
 		// Only reachable if the database clock stepped backwards between two
 		// probes, which breaks the watermark itself and is outside what this
@@ -231,7 +231,7 @@ func (d *SQLiteDialect) proveQuiescentInstant(
 		// that contradicts the contract on top of it.
 		bound = now
 	}
-	return WatermarkBounds{Now: now, CommitBound: bound}, nil
+	return WatermarkBounds{Now: now, CommitBound: bound}
 }
 
 // probeQuiescentInstant takes the SQLite write lock, reads the clock under it,
