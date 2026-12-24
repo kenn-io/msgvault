@@ -34,12 +34,11 @@ var tokenRe = regexp.MustCompile(`<([^<>]+)>`)
 func (m *Message) MentionedUserIDs() []string {
 	sources := []string{m.Text}
 	noName := func(string) string { return "" }
-	if m.rendersPayload(strings.TrimSpace(renderText(m.Text, noName))) {
-		for _, src := range payloadSources(m) {
-			// Slack shows <@U123> in plain_text literally, so it mentions no one.
-			if src.Type == "mrkdwn" {
-				sources = append(sources, src.Text)
-			}
+	text := strings.TrimSpace(renderText(m.Text, noName))
+	for _, src := range payloadSources(m, text) {
+		// Slack shows <@U123> in plain_text literally, so it mentions no one.
+		if src.Type == "mrkdwn" {
+			sources = append(sources, src.Text)
 		}
 	}
 	var ids []string
@@ -53,13 +52,6 @@ func (m *Message) MentionedUserIDs() []string {
 		}
 	}
 	return ids
-}
-
-// rendersPayload reports whether the message body includes attachment and
-// block text: always for bots, and for anyone whose rendered, trimmed message
-// text is empty.
-func (m *Message) rendersPayload(text string) bool {
-	return m.BotID != "" || text == ""
 }
 
 // renderText converts raw Slack mrkdwn to plain text for FTS and display:
@@ -117,9 +109,9 @@ func placeholderBody(m *Message) string {
 // payloadText extracts searchable text from legacy attachments and Block Kit
 // blocks — where bots and integrations often carry their entire content
 // while the message text stays empty. Skip details already in the summary.
-func payloadText(m *Message, lookupName func(string) string) string {
+func payloadText(m *Message, text string, lookupName func(string) string) string {
 	var parts []string
-	for _, src := range payloadSources(m) {
+	for _, src := range payloadSources(m, text) {
 		var s string
 		if src.Type == "plain_text" {
 			s = unescapeEntities(src.Text) // <…> is literal here, not a token
@@ -211,14 +203,22 @@ func dateText(e *BlockElement) string {
 	return time.Unix(e.Timestamp, 0).UTC().Format("2006-01-02 15:04 UTC")
 }
 
-// payloadSources keeps attachment summaries alongside blocks. Top-level
-// rich text duplicates the message body, but attachment rich text can be unique.
-func payloadSources(m *Message) []payloadSource {
+// payloadSources includes the full payload for bots and messages without
+// rendered text. With a user comment, keep only forwards so link previews
+// and top-level blocks stay out of the body and mention list.
+func payloadSources(m *Message, text string) []payloadSource {
+	full := m.BotID != "" || text == ""
 	var src []payloadSource
 	for i := range m.Attachments {
-		src = append(src, attachmentSources(&m.Attachments[i])...)
+		a := &m.Attachments[i]
+		if full || a.IsShare {
+			src = append(src, attachmentSources(a)...)
+		}
 	}
-	return append(src, blockSources(m.Blocks, false)...)
+	if full {
+		src = append(src, blockSources(m.Blocks, false)...)
+	}
+	return src
 }
 
 // attachmentSources returns one attachment's text in display order.
@@ -371,20 +371,14 @@ func containsWords(text, phrase string) bool {
 // mapMessage converts a Slack Message into a store.Message plus its rendered
 // plain-text body. isFromMe is decided by the caller (archiving user's ID).
 //
-// Legacy-attachment/block text is appended for bot-authored messages and
-// used as the body for text-less ones. Message text that the payload already
-// contains as whole lines is not repeated. User messages WITH text keep only
-// that text: their attachments are link unfurls, and indexing page previews
-// would pollute FTS with content the person never wrote.
+// Message text that the payload already contains as whole lines is not repeated.
 func mapMessage(m *Message, channelID string, conversationID, storeSourceID int64, isFromMe bool, lookupName func(string) string) (store.Message, string) {
 	text := strings.TrimSpace(renderText(m.Text, lookupName))
-	if m.rendersPayload(text) {
-		if extra := payloadText(m, lookupName); extra != "" {
-			if text == "" || strings.Contains("\n"+extra+"\n", "\n"+text+"\n") {
-				text = extra
-			} else {
-				text += "\n" + extra
-			}
+	if extra := payloadText(m, text, lookupName); extra != "" {
+		if text == "" || strings.Contains("\n"+extra+"\n", "\n"+text+"\n") {
+			text = extra
+		} else {
+			text += "\n" + extra
 		}
 	}
 	if text == "" {

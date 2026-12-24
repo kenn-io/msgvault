@@ -176,7 +176,7 @@ func TestPayloadTextExtraction(t *testing.T) {
 		]}]}`
 		var m Message
 		require.NoError(t, json.Unmarshal([]byte(blob), &m))
-		assert.Equal(t, "Deploy failed\nRollback started by @U123", payloadText(&m, lookup))
+		assert.Equal(t, "Deploy failed\nRollback started by @U123", payloadText(&m, "", lookup))
 	})
 
 	t.Run("card summary supplements markdown and covers repeated fields", func(t *testing.T) {
@@ -184,7 +184,7 @@ func TestPayloadTextExtraction(t *testing.T) {
 			"blocks":[{"type":"markdown","text":"**Alert**"}]}]}`
 		var m Message
 		require.NoError(t, json.Unmarshal([]byte(blob), &m))
-		assert.Equal(t, "**Alert**\nService: payments", payloadText(&m, lookup))
+		assert.Equal(t, "**Alert**\nService: payments", payloadText(&m, "", lookup))
 	})
 
 	t.Run("only attachment rich text contributes literal lines", func(t *testing.T) {
@@ -198,7 +198,7 @@ func TestPayloadTextExtraction(t *testing.T) {
 			]}]}]}`
 		var m Message
 		require.NoError(t, json.Unmarshal([]byte(blob), &m))
-		assert.Equal(t, "See <@U123> report (https://example.org)\nRollback\nhttps://example.org/status", payloadText(&m, lookup))
+		assert.Equal(t, "See <@U123> report (https://example.org)\nRollback\nhttps://example.org/status", payloadText(&m, "", lookup))
 	})
 
 	t.Run("attachment rich text keeps mentions, emoji, and dates", func(t *testing.T) {
@@ -213,7 +213,7 @@ func TestPayloadTextExtraction(t *testing.T) {
 		var m Message
 		require.NoError(t, json.Unmarshal([]byte(blob), &m))
 		assert.Equal(t, "@Bob in #C1 @here @subteam^S1 :fire: July 11 <UTC> <@U999> &amp; <@U998> (https://example.org/?a=1&b=2)",
-			payloadText(&m, bob))
+			payloadText(&m, "", bob))
 		assert.Equal(t, []string{"U123"}, m.MentionedUserIDs())
 	})
 
@@ -223,7 +223,7 @@ func TestPayloadTextExtraction(t *testing.T) {
 		]}]}]}]}`
 		var m Message
 		require.NoError(t, json.Unmarshal([]byte(blob), &m))
-		assert.Equal(t, "Rollback scheduled for 2024-07-11 15:03 UTC", payloadText(&m, lookup))
+		assert.Equal(t, "Rollback scheduled for 2024-07-11 15:03 UTC", payloadText(&m, "", lookup))
 	})
 
 	t.Run("card image title replaces the placeholder fallback", func(t *testing.T) {
@@ -233,7 +233,7 @@ func TestPayloadTextExtraction(t *testing.T) {
 		]}]}`
 		var m Message
 		require.NoError(t, json.Unmarshal([]byte(blob), &m))
-		assert.Equal(t, "Error rate for payments", payloadText(&m, lookup))
+		assert.Equal(t, "Error rate for payments", payloadText(&m, "", lookup))
 	})
 
 	t.Run("card table keeps its cells by row", func(t *testing.T) {
@@ -249,7 +249,7 @@ func TestPayloadTextExtraction(t *testing.T) {
 		]}]}`
 		var m Message
 		require.NoError(t, json.Unmarshal([]byte(blob), &m))
-		assert.Equal(t, "Failed checks\nCheck | Owner\n<@U999> latency | @U123\n| payments", payloadText(&m, lookup))
+		assert.Equal(t, "Failed checks\nCheck | Owner\n<@U999> latency | @U123\n| payments", payloadText(&m, "", lookup))
 	})
 
 	t.Run("fallback covers the block text it states", func(t *testing.T) {
@@ -260,14 +260,14 @@ func TestPayloadTextExtraction(t *testing.T) {
 		]}]}`
 		var m Message
 		require.NoError(t, json.Unmarshal([]byte(blob), &m))
-		assert.Equal(t, "Rollback started\nDeploy failed. Migration timed out", payloadText(&m, lookup))
+		assert.Equal(t, "Rollback started\nDeploy failed. Migration timed out", payloadText(&m, "", lookup))
 	})
 
 	t.Run("empty fields leave the placeholder", func(t *testing.T) {
 		const blob = `{"attachments":[{"fallback":"[no preview available]","fields":[{"title":"","value":""}]}]}`
 		var m Message
 		require.NoError(t, json.Unmarshal([]byte(blob), &m))
-		assert.Equal(t, "[no preview available]", payloadText(&m, lookup))
+		assert.Equal(t, "[no preview available]", payloadText(&m, "", lookup))
 	})
 
 	t.Run("fallback keeps distinct title and text per attachment", func(t *testing.T) {
@@ -275,7 +275,7 @@ func TestPayloadTextExtraction(t *testing.T) {
 			{Fallback: "Deploy failed", Title: "Deploy to payments", Text: "Migration 0042 timed out"},
 			{Fallback: "Build failed. tests timed out", Title: "Build failed", Text: "tests timed out"},
 		}}
-		assert.Equal(t, "Deploy failed\nDeploy to payments\nMigration 0042 timed out\nBuild failed. tests timed out", payloadText(&m, lookup))
+		assert.Equal(t, "Deploy failed\nDeploy to payments\nMigration 0042 timed out\nBuild failed. tests timed out", payloadText(&m, "", lookup))
 	})
 
 	t.Run("fallback card formats only opted-in text", func(t *testing.T) {
@@ -283,11 +283,11 @@ func TestPayloadTextExtraction(t *testing.T) {
 		m := Message{Attachments: []LegacyAttachment{{
 			Fallback: "Alert", Title: "Limits < 16 C or > 26 C", Text: "Ask <@U123>",
 		}}}
-		assert.Equal(t, "Alert\nLimits < 16 C or > 26 C\nAsk <@U123>", payloadText(&m, bob))
+		assert.Equal(t, "Alert\nLimits < 16 C or > 26 C\nAsk <@U123>", payloadText(&m, "", bob))
 		assert.Empty(t, m.MentionedUserIDs())
 
 		m.Attachments[0].MrkdwnIn = []string{"text"}
-		assert.Equal(t, "Alert\nLimits < 16 C or > 26 C\nAsk @Bob", payloadText(&m, bob))
+		assert.Equal(t, "Alert\nLimits < 16 C or > 26 C\nAsk @Bob", payloadText(&m, "", bob))
 		assert.Equal(t, []string{"U123"}, m.MentionedUserIDs())
 	})
 
@@ -303,7 +303,7 @@ func TestPayloadTextExtraction(t *testing.T) {
 			Footer: "deploybot",
 		}}}
 		assert.Equal(t, "Deploy finished\napi-server v1.2.3\nall checks green\nEnv: prod\ndeploybot",
-			payloadText(&m, lookup))
+			payloadText(&m, "", lookup))
 	})
 
 	t.Run("fields the fallback does not state are kept", func(t *testing.T) {
@@ -342,7 +342,7 @@ func TestPayloadTextExtraction(t *testing.T) {
 			t.Run(tt.name, func(t *testing.T) {
 				var m Message
 				require.NoError(t, json.Unmarshal([]byte(`{"bot_id":"B1","attachments":[`+tt.attachment+`]}`), &m))
-				assert.Equal(t, tt.want, payloadText(&m, bob))
+				assert.Equal(t, tt.want, payloadText(&m, "", bob))
 			})
 		}
 	})
@@ -357,7 +357,7 @@ func TestPayloadTextExtraction(t *testing.T) {
 			{Type: "context", Elements: []BlockElement{{Type: "plain_text", Text: limits}}},
 		}}
 		assert.Equal(t, limits+"\nAsk <@U123> & wait\n"+limits+"\nAsk @U123\n"+limits+"\n"+limits,
-			payloadText(&m, lookup))
+			payloadText(&m, "", lookup))
 	})
 
 	t.Run("shape-shifting block elements decode (live regression)", func(t *testing.T) {
@@ -370,7 +370,7 @@ func TestPayloadTextExtraction(t *testing.T) {
 		]}`
 		var m Message
 		require.NoError(t, json.Unmarshal([]byte(blob), &m))
-		assert.Equal(t, "requested by alice", payloadText(&m, lookup),
+		assert.Equal(t, "requested by alice", payloadText(&m, "", lookup),
 			"context text extracted; button labels and images are not content")
 	})
 
@@ -384,7 +384,7 @@ func TestPayloadTextExtraction(t *testing.T) {
 			{Type: "divider"},
 		}}
 		assert.Equal(t, "Alert!\ndisk *full* on host (https://host.example)\nSev: 1\ntriggered 5m ago",
-			payloadText(&m, lookup))
+			payloadText(&m, "", lookup))
 	})
 }
 
@@ -409,6 +409,19 @@ func TestMapMessagePayloadRules(t *testing.T) {
 		m := Message{TS: "1.000001", User: "U1", Text: "check https://example.com", Attachments: unfurl}
 		_, text := mapMessage(&m, "C1", 1, 1, false, lookup)
 		assert.Equal(t, "check https://example.com", text)
+	})
+
+	t.Run("user comment keeps forwarded messages but skips previews and top-level blocks", func(t *testing.T) {
+		const blob = `{"ts":"1.000001","user":"U1","text":"please look <@U123>","attachments":[
+			{"is_share":true,"text":"ask <@U456>"},
+			{"text":"preview <@U789>"},
+			{"is_share":true,"text":"deploy tomorrow"}
+		],"blocks":[{"type":"section","text":{"type":"mrkdwn","text":"extra <@U999>"}}]}`
+		var m Message
+		require.NoError(t, json.Unmarshal([]byte(blob), &m))
+		_, text := mapMessage(&m, "C1", 1, 1, false, lookup)
+		assert.Equal(t, "please look @U123\nask @U456\ndeploy tomorrow", text)
+		assert.Equal(t, []string{"U123", "U456"}, m.MentionedUserIDs())
 	})
 
 	t.Run("notification text appears once when blocks repeat it", func(t *testing.T) {
