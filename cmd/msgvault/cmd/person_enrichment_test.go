@@ -905,3 +905,60 @@ func TestEnrichmentUnavailableHistory(t *testing.T) {
 	a := store.PersonEnrichmentAttempt{State: "terminal", FailureClass: &class}
 	assert.Equal(t, "Stopped: the provider's settings or consent changed", enrichmentOutcome(a, personenrichment.ProviderProfile{}))
 }
+
+func TestPersonEnrichmentManualRetryAfterInterveningKeyRejection(t *testing.T) {
+	f := storetest.New(t)
+	ctx := t.Context()
+	provider, profile, _ := scheduleWorkerProfile(t, f, "retry", "TEST_RETRY_KEY")
+	_, _, err := f.Store.GrantPersonEnrichmentConsent(ctx, profile.Fingerprint, "test")
+	require.NoError(t, err)
+	first := scheduleTestPerson(t, f, "first@example.test")
+	second := scheduleTestPerson(t, f, "second@example.test")
+	for _, person := range []*store.Person{first, second} {
+		_, err = f.Store.SetPersonTrackingContext(ctx, person.ID, true)
+		require.NoError(t, err)
+	}
+
+	t.Setenv(provider.APIKeyEnv, "old-key")
+	deps := testPersonEnrichmentCommandDeps(t, personenrichment.Config{Enabled: true, SuppressionKeyEnv: "TEST_SUPPRESSION_KEY", Providers: []personenrichment.ProviderConfig{provider}}, f.Store)
+	// Start both commands before the store records the rejection. Advance the worker clock so the retry falls in the future.
+	now := time.Now().UTC().Add(-time.Minute)
+	deps.clock = func() time.Time { return now }
+	var keys []string
+	factory := func(_ personenrichment.ProviderConfig, key string) (personenrichment.Provider, error) {
+		return &scheduleFunctionProvider{start: func(_ context.Context, request personenrichment.Request) (personenrichment.Attempt, error) {
+			keys = append(keys, key)
+			if len(keys) == 1 {
+				return personenrichment.Attempt{}, &personenrichment.ProviderError{Class: personenrichment.FailureRateLimited, Status: 429, RetryAfter: "10"}
+			}
+			if key == "old-key" {
+				return personenrichment.Attempt{}, &personenrichment.ProviderError{Class: personenrichment.FailureCredentialRejected, Status: 401}
+			}
+			result := scheduleWorkerResult(t, request, request.Targets[0], "retry-request", "")
+			return personenrichment.Attempt{State: personenrichment.AttemptComplete, RequestID: result.RequestID, AdapterVersion: result.AdapterVersion, SchemaVersion: result.SchemaVersion, ProgramFingerprint: scheduleWorkerProgramFingerprint(t), Result: &result}, nil
+		}}, nil
+	}
+	deps.newManualWorker = func(st *store.Store, setup manualEnrichmentWorker) (personEnrichmentScheduleWorker, error) {
+		gate, err := personenrichment.NewProviderBoundEgressGate(st, st, setup.hasher, setup.lookup)
+		require.NoError(t, err)
+		return personenrichment.NewWorker(st, st, *gate, map[string]personenrichment.ProviderFactory{provider.Name: factory}, personenrichment.WorkerOptions{
+			PauseSince: setup.since, Owner: "manual-retry", LeaseDuration: time.Minute, RenewEvery: 10 * time.Second,
+			Clock: func() time.Time { return now.Add(time.Minute) }, Jitter: func(delay time.Duration) time.Duration { return delay },
+			ProviderConfigs:      map[string]personenrichment.ProviderConfig{provider.Name: provider},
+			ProviderFingerprints: map[string]string{provider.Name: profile.Fingerprint},
+		})
+	}
+	run := func(person *store.Person, key string) {
+		t.Helper()
+		_, _, err := executePersonEnrichmentCommand(t, deps, "", "run", "--person", strconv.FormatInt(person.ID, 10), "--provider", provider.Name, "--idempotency-key", key)
+		require.NoError(t, err)
+	}
+	run(first, "first")
+	now = now.Add(30 * time.Second)
+	run(second, "second")
+	require.Equal(t, []string{"old-key", "old-key"}, keys)
+	t.Setenv(provider.APIKeyEnv, "corrected-key")
+	now = now.Add(2 * time.Minute)
+	run(first, "first")
+	assert.Equal(t, []string{"old-key", "old-key", "corrected-key"}, keys)
+}

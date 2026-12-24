@@ -412,7 +412,7 @@ func runPersonEnrichmentManual(
 		return err
 	}
 	if run.State == "running" {
-		worker, err := deps.newManualWorker(st, manualEnrichmentWorker{provider: provider, profile: profile, hasher: hasher, lookup: deps.lookupProvider, lease: config.LeaseDuration, since: run.RequestedAt})
+		worker, err := deps.newManualWorker(st, manualEnrichmentWorker{provider: provider, profile: profile, hasher: hasher, lookup: deps.lookupProvider, lease: config.LeaseDuration, since: now})
 		if err != nil {
 			return err
 		}
