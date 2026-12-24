@@ -2548,6 +2548,12 @@ func (a *storeAPIAdapter) DirectoryPeopleForParticipantsAtContext(
 	return a.store.DirectoryPeopleForParticipantsAtContext(ctx, participantIDs, evaluatedAt)
 }
 
+func (a *storeAPIAdapter) ProfilePeersContext(
+	ctx context.Context, participantIDs []int64,
+) (map[int64][]int64, error) {
+	return a.store.ProfilePeersContext(ctx, participantIDs)
+}
+
 var _ api.MessageStore = (*storeAPIAdapter)(nil)
 var _ api.CtxMessageStore = (*storeAPIAdapter)(nil)
 var _ api.MessageIdentityStore = (*storeAPIAdapter)(nil)
@@ -2599,6 +2605,9 @@ var _ api.ArchiveIdentifier = (*storeAPIAdapter)(nil)
 var _ operations.HistoryReader = (*storeAPIAdapter)(nil)
 var _ api.ActivityStore = (*storeAPIAdapter)(nil)
 var _ api.ParticipantIdentityContextStore = (*storeAPIAdapter)(nil)
+var _ interface {
+	ProfilePeersContext(ctx context.Context, participantIDs []int64) (map[int64][]int64, error)
+} = (*storeAPIAdapter)(nil)
 
 // personagenda.IdentityStore backs the live person agenda routes; without the
 // forwarding method below the backend starts nil and every agenda endpoint

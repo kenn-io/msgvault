@@ -885,6 +885,7 @@ type recordingMessageIdentityTestStore interface {
 	ClusterLookupStore
 	PersonProfileStore
 	relationshipDirectoryStore
+	sharedProfileStore
 	ConversationPolicyRevision(ctx context.Context) (int64, error)
 }
 
