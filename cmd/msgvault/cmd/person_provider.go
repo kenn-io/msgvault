@@ -1128,7 +1128,7 @@ func removePersonProviderWithDaemon(ctx context.Context, name, ifMatch string) e
 	if err := probeLocalDaemonAuth(ctx, runtime, currentCfg); err != nil {
 		return err
 	}
-	client, err := localDaemonAPIClient(urlFromDaemonRuntime(runtime), currentCfg.Server.AuthenticationKey())
+	client, err := localDaemonAPIClient(provedDaemonHTTPClient(onlyDaemonRecord(runtime.Record)), urlFromDaemonRuntime(runtime), currentCfg.Server.AuthenticationKey(), runtime.Record.Metadata[runtimeShutdownToken])
 	if err != nil {
 		return err
 	}
@@ -1546,16 +1546,22 @@ func runPersonProviderRevoke(
 		return err
 	}
 	defer cleanup()
-	if _, err := st.RevokePersonInferenceConsent(
-		command.Context(), profile.Fingerprint, personProviderConsentActor,
-	); err != nil {
-		return err
+	fingerprints := []string{profile.Fingerprint}
+	if running := runningPeopleProviderFingerprint(deps.config().Provider.Name); running != "" && running != profile.Fingerprint {
+		fingerprints = append(fingerprints, running)
 	}
-	// Fingerprint-guarded revocation precedes profile replacement.
-	// Its capability proof must not survive publication of a new credential.
-	if invalidateCheck {
-		if _, err := st.InvalidatePersonInferenceCheck(command.Context(), profile.Fingerprint); err != nil {
+	for _, fingerprint := range fingerprints {
+		if _, err := st.RevokePersonInferenceConsent(
+			command.Context(), fingerprint, personProviderConsentActor,
+		); err != nil {
 			return err
+		}
+		// Fingerprint-guarded revocation precedes profile replacement.
+		// Its capability proof must not survive publication of a new credential.
+		if invalidateCheck {
+			if _, err := st.InvalidatePersonInferenceCheck(command.Context(), fingerprint); err != nil {
+				return err
+			}
 		}
 	}
 	if jsonOutput {
@@ -1565,8 +1571,24 @@ func runPersonProviderRevoke(
 		}
 		return writePersonProviderStatus(command.OutOrStdout(), output, true)
 	}
-	_, _ = fmt.Fprintf(command.OutOrStdout(), "Consent revoked for %s\n", profile.Fingerprint)
+	for _, fingerprint := range fingerprints {
+		_, _ = fmt.Fprintf(command.OutOrStdout(), "Consent revoked for %s\n", fingerprint)
+	}
 	return nil
+}
+
+// runningPeopleProviderEnv carries the fingerprint and name of the people
+// provider the daemon is running, which can differ from the saved one.
+const runningPeopleProviderEnv = "MSGVAULT_DAEMON_PEOPLE_PROVIDER"
+
+// runningPeopleProviderFingerprint returns the fingerprint the daemon is using
+// for the named provider, or "" when it runs another provider or none.
+func runningPeopleProviderFingerprint(name string) string {
+	fingerprint, runningName, _ := strings.Cut(os.Getenv(runningPeopleProviderEnv), " ")
+	if runningName != name || validatePersonProviderFingerprint(fingerprint) != nil {
+		return ""
+	}
+	return fingerprint
 }
 
 func runPersonProviderRevokeFingerprint(
@@ -2242,6 +2264,9 @@ func writePersonSemanticProviderStatuses(
 // personBriefProviderDisclosureLine names the second thing this consent covers:
 // the "last time we talked" brief sends recent archive text the person wrote to
 // the same provider, under the same profile and the same consent.
+const personFactProviderDisclosureLine = "Known facts: facts you entered, imported from contacts, or got from " +
+	"enrichment are sent with every request; the source and date limits do not apply to them."
+
 const personBriefProviderDisclosureLine = "Person brief: recent verbatim messages the " +
 	"person wrote, from the conversation lane only, are sent to the same " +
 	"provider under this consent"
@@ -2277,6 +2302,7 @@ func printPersonProviderDisclosure(w io.Writer, profile peoplesweep.ProviderProf
 		profile.RetentionPosture, profile.TrainingPosture)
 	_, _ = fmt.Fprintf(w, "Allowed sources: %s\n", strings.Join(sources, ", "))
 	_, _ = fmt.Fprintf(w, "Source dates: %s\n", dateRange)
+	_, _ = fmt.Fprintln(w, personFactProviderDisclosureLine)
 	_, _ = fmt.Fprintf(w, "Sensitive content: %s\n", sensitive)
 	_, _ = fmt.Fprintf(w, "Packet renderer: %s\n", profile.PacketRendererPolicy)
 	_, _ = fmt.Fprintf(w, "Extraction program fingerprint: %s\n", profile.ProgramFingerprint)

@@ -113,7 +113,7 @@ func TestConversationScopeUpgrade(t *testing.T) {
 	db := f.Store.DB()
 	var ddl string
 	require.NoError(t, db.QueryRowContext(ctx, "SELECT sql FROM sqlite_master WHERE name='conversations'").Scan(&ddl))
-	_, err := db.ExecContext(ctx, "DROP TABLE conversations; "+strings.Replace(ddl, " AUTOINCREMENT", "", 1)+"; UPDATE archive_metadata SET value='74' WHERE key='schema_version'")
+	_, err := db.ExecContext(ctx, "DROP TABLE conversations; "+strings.Replace(ddl, " AUTOINCREMENT", "", 1)+"; UPDATE archive_metadata SET value='75' WHERE key='schema_version'")
 	require.NoError(t, err)
 	_, err = db.ExecContext(ctx, `INSERT INTO conversations(id,source_id,source_conversation_id,conversation_type) VALUES(42,?,'old','channel')`, f.Source.ID)
 	require.NoError(t, err)
@@ -512,7 +512,8 @@ var (
 		72: "9b397505ea26ce913d31453517483f503c889256d6e044577a6138cfb6a73818",
 		73: "1e55bbe4b7be2b8174be62f438533f7fe30e336a4d819e780bf5c397f329b47d",
 		74: "20f258d46063cafa6e738585ac67f0113cf62030b46ca6299c76a1f555baddda",
-		75: "a6c2d8447c8afbda4d9c600d04f55316f2b40b036e9718a10a8bca011e9e5994",
+		75: "80458b8967c9a9e7ae77ed71708e24c7b3711b6308f2c1313bf9815de7fecaa4",
+		76: "b813090847bf14b34c897b9735f4addab85b0743ebd957adeceb204695225e4c",
 	}
 	schemaContractPostgresDigests = []string{
 		1:  "7c554ff06468af9bf30950e6e4f2954b52f84d7dd0e6708f4fdd932fda007ed3",
@@ -585,6 +586,7 @@ var (
 		73: "612ccc9f1ccb6c031dd8e988825ff6204d19463ca6c56f1a314dc561e8bf60fa",
 		74: "492a025387314bdf12e366b20c104c7d0d1e47ad93ce53a3c339f30af63f75a5",
 		75: "492a025387314bdf12e366b20c104c7d0d1e47ad93ce53a3c339f30af63f75a5",
+		76: "492a025387314bdf12e366b20c104c7d0d1e47ad93ce53a3c339f30af63f75a5",
 	}
 )
 

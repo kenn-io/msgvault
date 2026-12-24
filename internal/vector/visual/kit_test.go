@@ -2,6 +2,7 @@ package visual
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -78,5 +79,17 @@ func TestKitProviderErrors(t *testing.T) {
 				assert.Equal(t, 3*time.Second, delay)
 			}
 		})
+	}
+}
+
+func TestKitProviderMarksRefusalsWithoutAReason(t *testing.T) {
+	for status, refused := range map[int]bool{400: true, 415: true, 422: true, 429: false, 500: false} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) }))
+		t.Cleanup(server.Close)
+		p, err := NewKitProvider("kit", server.URL+"/v1", "model", 2, "", server.Client(), "generation")
+		require.NoError(t, err)
+		_, _, err = p.EmbedQuery(t.Context(), QueryInput{Text: "beach"})
+		require.ErrorIs(t, err, ErrProviderRetryable)
+		assert.Equal(t, refused, errors.Is(err, ErrProviderRefused), status)
 	}
 }

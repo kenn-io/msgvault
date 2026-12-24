@@ -113,3 +113,16 @@ func TestLegacyCSVRecoveryFallsBack(t *testing.T) {
 		})
 	}
 }
+
+func TestLegacyCSVRecoveryAttemptLimit(t *testing.T) {
+	quoted := "--example\r\n--------------040908010102080206010104\r\n" +
+		"Content-Type: text/csv; name=example.csv\r\n" +
+		"Content-Transfer-Encoding: quoted-printable\r\n" +
+		"Content-Disposition: attachment; filename=example.csv\r\n\r\n"
+	// The real part follows the quoted ones, so it is the last attempt.
+	withQuotes := func(count int) []byte {
+		return testemail.LegacyCSV(true, testemail.LegacyCSVOptions{Body: strings.Repeat(quoted, count)})
+	}
+	assert.NotNil(t, recoverLegacyCSV(withQuotes(maxLegacyCSVAttempts-1)))
+	assert.Nil(t, recoverLegacyCSV(withQuotes(maxLegacyCSVAttempts)))
+}
