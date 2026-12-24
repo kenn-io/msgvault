@@ -651,6 +651,10 @@ func TestListDeletions(t *testing.T) {
 			CreatedBy: "api", Description: "old mail", GmailIDs: []string{"gm-1", "gm-2"},
 			Filters: deletion.Filters{Account: "work@example.com"},
 		}},
+		deletion.StatusFailed: {{
+			ID: "retry", Status: deletion.StatusFailed, CreatedAt: now.Add(-time.Hour), GmailIDs: []string{"gm-4"},
+			Execution: &deletion.Execution{CompletedAt: &now, Failed: 1, FailedIDs: []string{"gm-4"}},
+		}},
 		deletion.StatusCancelled: {{
 			ID: "batch-2", Status: deletion.StatusCancelled, CreatedAt: now.Add(time.Hour),
 			CreatedBy: "tui", Description: "cancelled batch", GmailIDs: []string{"gm-3"},
@@ -665,7 +669,10 @@ func TestListDeletions(t *testing.T) {
 	require.Equal(http.StatusOK, w.Code, "status (body: %s)", w.Body.String())
 	var resp ListDeletionsResponse
 	require.NoError(json.NewDecoder(w.Body).Decode(&resp), "decode")
-	require.Len(resp.Manifests, 2)
+	require.Len(resp.Manifests, 3)
+	assert.Nil(resp.Manifests[1].Succeeded)
+	require.NotNil(resp.Manifests[2].Succeeded)
+	assert.Equal(0, *resp.Manifests[2].Succeeded)
 	assert.Equal("batch-2", resp.Manifests[0].ID, "newest first")
 	assert.Equal("personal@example.com", resp.Manifests[0].Account)
 	assert.Equal("work@example.com", resp.Manifests[1].Account)
@@ -744,6 +751,13 @@ func TestCancelDeletion(t *testing.T) {
 	assert.Equal([]string{"batch-1"}, st.cancelled)
 }
 
+func TestCancelFailedDeletion(t *testing.T) {
+	st := &deletionMockStore{getStatus: deletion.StatusFailed}
+	srv := newDeletionTestServer(t, st, &querytest.MockEngine{})
+	w := deleteDeletion(t.Context(), srv, "retry")
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+}
+
 func TestCancelDeletionNotFound(t *testing.T) {
 	t.Parallel()
 	st := &deletionMockStore{getErr: fmt.Errorf("manifest batch-x: %w", deletion.ErrManifestNotFound)}
@@ -757,7 +771,7 @@ func TestCancelDeletionNotFound(t *testing.T) {
 
 func TestCancelDeletionNotCancellable(t *testing.T) {
 	t.Parallel()
-	for _, status := range []deletion.Status{deletion.StatusCompleted, deletion.StatusFailed, deletion.StatusCancelled} {
+	for _, status := range []deletion.Status{deletion.StatusCompleted, deletion.StatusCancelled} {
 		st := &deletionMockStore{getStatus: status}
 		srv := newDeletionTestServer(t, st, &querytest.MockEngine{})
 

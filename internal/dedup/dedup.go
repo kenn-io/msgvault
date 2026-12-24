@@ -1550,6 +1550,15 @@ func (e *Engine) Undo(ctx context.Context, batchID string) (int64, []string, err
 		return restored, nil, fmt.Errorf("list in-progress: %w", err)
 	}
 
+	failed, err := mgr.ListFailed()
+	if err != nil {
+		return restored, nil, fmt.Errorf("list failed: %w", err)
+	}
+	for _, m := range failed {
+		if m.Retryable() {
+			pending = append(pending, m)
+		}
+	}
 	var stillExecuting []string
 	var cancelErrs []error
 	cancelled := 0

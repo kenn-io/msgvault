@@ -303,12 +303,29 @@ func (m *Manifest) Save(path string) error {
 	return fileutil.SecureWriteFile(path, data, 0600)
 }
 
+// Retryable reports whether the last attempt finished with messages to retry.
+func (m *Manifest) Retryable() bool {
+	return m.Status == StatusFailed && m.Execution != nil && len(m.Execution.FailedIDs) > 0
+}
+
+// StatusLabel describes the outcome without changing the stored status.
+func (m *Manifest) StatusLabel() string {
+	if m.Status != StatusFailed || m.Execution == nil {
+		return string(m.Status)
+	}
+	label := "failed"
+	if m.Execution.Succeeded > 0 {
+		label = "partly failed"
+	}
+	return fmt.Sprintf("%s (%d deleted, %d failed)", label, m.Execution.Succeeded, m.Execution.Failed)
+}
+
 // FormatSummary returns a human-readable summary of the deletion.
 func (m *Manifest) FormatSummary() string {
 	var sb strings.Builder
 
 	fmt.Fprintf(&sb, "Deletion Batch: %s\n", m.ID)
-	fmt.Fprintf(&sb, "Status: %s\n", m.Status)
+	fmt.Fprintf(&sb, "Status: %s\n", m.StatusLabel())
 	fmt.Fprintf(&sb, "Created: %s\n", m.CreatedAt.Format(time.RFC3339))
 	fmt.Fprintf(&sb, "Description: %s\n", m.Description)
 	fmt.Fprintf(&sb, "Messages: %d\n", len(m.GmailIDs))
@@ -334,7 +351,7 @@ func (m *Manifest) FormatSummary() string {
 		fmt.Fprintf(&sb, "  Method: %s\n", m.Execution.Method)
 		fmt.Fprintf(&sb, "  Succeeded: %d\n", m.Execution.Succeeded)
 		fmt.Fprintf(&sb, "  Failed: %d\n", m.Execution.Failed)
-		if m.Execution.CompletedAt != nil {
+		if m.Execution.CompletedAt != nil && (m.Status == StatusFailed || m.Status == StatusCompleted) {
 			fmt.Fprintf(&sb, "  Completed: %s\n", m.Execution.CompletedAt.Format(time.RFC3339))
 		}
 	}
@@ -534,13 +551,8 @@ func (m *Manager) FinalizeInProgress(id string, target Status) error {
 //   - in_progress/<id>.json present: this is a resume. Its Execution is left
 //     untouched if already set (it records real checkpoint progress —
 //     LastProcessedIndex, Succeeded, Failed); it is only initialized when nil.
-//   - completed/ or failed/<id>.json present: the manifest already reached a
-//     terminal state and must never be re-executed. This is checked BEFORE
-//     pending/ because a crash in claimPendingManifest's publish/remove
-//     window leaves a stale pending copy that survives finalization if the
-//     process also crashes before FinalizeInProgress's cleanup; honoring it
-//     would repeat an already-completed deletion. The stale copy is removed
-//     here (best-effort) and a "cannot execute" error is returned.
+//   - completed/ or failed/ outranks any stale pending copy. Only failed
+//     records with outstanding IDs can resume, using their saved progress.
 //   - pending/<id>.json present (and no in_progress or terminal file): this
 //     is a fresh claim. The manifest is fully initialized in memory (Status +
 //     Execution) and that initialized state is published to
@@ -602,6 +614,21 @@ func (m *Manager) ClaimManifestWithDigest(id string, method Method, expectedDige
 			log.Printf("WARNING: manifest %s is %s but stale pending copy could not be removed: %v",
 				id, status, err)
 		}
+		if status == StatusFailed {
+			failed, err := LoadManifest(filepath.Join(m.FailedDir(), id+".json"))
+			if err != nil {
+				return nil, err
+			}
+			if failed.Retryable() {
+				if err := requireManifestDigest(failed, expectedDigest); err != nil {
+					return nil, err
+				}
+				if err := m.MoveManifest(id, StatusFailed, StatusInProgress); err != nil {
+					return nil, err
+				}
+				return m.resumeClaimedManifest(failed, inProgressPath, method)
+			}
+		}
 		return nil, fmt.Errorf("manifest %s is %s, cannot execute", id, status)
 	}
 
@@ -653,6 +680,10 @@ func (m *Manager) resumeClaimedManifest(manifest *Manifest, inProgressPath strin
 		}
 	}
 	needsWrite := manifest.Status != StatusInProgress
+	if manifest.Execution != nil && manifest.Execution.CompletedAt != nil {
+		manifest.Execution.CompletedAt = nil
+		needsWrite = true
+	}
 	if manifest.Execution == nil {
 		manifest.Execution = &Execution{StartedAt: time.Now(), Method: method}
 		needsWrite = true
@@ -917,7 +948,7 @@ func (m *Manager) MoveManifest(id string, fromStatus, toStatus Status) error {
 		return err
 	}
 	switch fromStatus {
-	case StatusPending, StatusInProgress:
+	case StatusPending, StatusInProgress, StatusFailed:
 		// allowed
 	default:
 		return fmt.Errorf("cannot move from status %s", fromStatus)
@@ -935,9 +966,9 @@ func (m *Manager) MoveManifest(id string, fromStatus, toStatus Status) error {
 	return atomicfile.Replace(fromPath, toPath)
 }
 
-// CancelManifest moves a pending or in-progress manifest to the
+// CancelManifest moves a pending, failed, or in-progress manifest to the
 // cancelled directory and updates its inline Status field. Returns
-// an error if the manifest is not found in pending or in_progress.
+// an error if the manifest is not found in pending, failed, or in_progress.
 //
 // Order: rename first (atomic on same fs), then rewrite inline Status
 // at the new location. The directory is authoritative per spec, so a
@@ -977,7 +1008,7 @@ func (m *Manager) CancelManifest(id string) error {
 // single on-disk file — cancelling the pending copy instead would orphan the
 // in_progress file, so lookups would keep reporting the batch as in progress.
 func (m *Manager) cancelManifestLocked(id string) error {
-	for _, fromStatus := range []Status{StatusInProgress, StatusPending} {
+	for _, fromStatus := range []Status{StatusInProgress, StatusFailed, StatusPending} {
 		fromPath := filepath.Join(m.dirForStatus(fromStatus), id+".json")
 		if _, err := os.Stat(fromPath); os.IsNotExist(err) {
 			continue
@@ -985,7 +1016,7 @@ func (m *Manager) cancelManifestLocked(id string) error {
 		if err := m.MoveManifest(id, fromStatus, StatusCancelled); err != nil {
 			return fmt.Errorf("move manifest %s to cancelled: %w", id, err)
 		}
-		if fromStatus == StatusInProgress {
+		if fromStatus != StatusPending {
 			pendingPath := filepath.Join(m.dirForStatus(StatusPending), id+".json")
 			if err := os.Remove(pendingPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 				log.Printf("WARNING: cancelled manifest %s but could not remove stale pending copy: %v",
@@ -1003,7 +1034,7 @@ func (m *Manager) cancelManifestLocked(id string) error {
 		}
 		return nil
 	}
-	return fmt.Errorf("manifest %s not found in pending or in_progress", id)
+	return fmt.Errorf("manifest %s not found in pending, failed, or in_progress", id)
 }
 
 // CreateManifest creates and saves a new manifest.
