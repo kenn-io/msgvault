@@ -15,6 +15,7 @@ import (
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/textutil"
+	"go.kenn.io/msgvault/internal/tui"
 )
 
 var (
@@ -117,7 +118,7 @@ func outputMessageText(w io.Writer, msg *query.MessageDetail) error {
 	}
 	// Header section
 	_, _ = fmt.Fprintln(output, "═══════════════════════════════════════════════════════════════════════════════")
-	_, _ = fmt.Fprintf(output, "Message ID: %d (Source ID: %s)\n", msg.ID, msg.SourceMessageID)
+	_, _ = fmt.Fprintf(output, "Message ID: %d (Source ID: %s)\n", msg.ID, textutil.SanitizeTerminal(msg.SourceMessageID))
 	if msg.ReplyToMessageID != nil {
 		_, _ = fmt.Fprintf(output, "In reply to: %d (show-message %d)\n", *msg.ReplyToMessageID, *msg.ReplyToMessageID)
 	}
@@ -131,26 +132,26 @@ func outputMessageText(w io.Writer, msg *query.MessageDetail) error {
 
 	// From
 	if len(msg.From) > 0 {
-		_, _ = fmt.Fprintf(output, "From:    %s\n", formatAddresses(msg.From))
+		_, _ = fmt.Fprintf(output, "From:    %s\n", tui.FormatAddresses(msg.From))
 	}
 
 	// To
 	if len(msg.To) > 0 {
-		_, _ = fmt.Fprintf(output, "To:      %s\n", formatAddresses(msg.To))
+		_, _ = fmt.Fprintf(output, "To:      %s\n", tui.FormatAddresses(msg.To))
 	}
 
 	// CC
 	if len(msg.Cc) > 0 {
-		_, _ = fmt.Fprintf(output, "Cc:      %s\n", formatAddresses(msg.Cc))
+		_, _ = fmt.Fprintf(output, "Cc:      %s\n", tui.FormatAddresses(msg.Cc))
 	}
 
 	// BCC
 	if len(msg.Bcc) > 0 {
-		_, _ = fmt.Fprintf(output, "Bcc:     %s\n", formatAddresses(msg.Bcc))
+		_, _ = fmt.Fprintf(output, "Bcc:     %s\n", tui.FormatAddresses(msg.Bcc))
 	}
 
 	// Subject
-	_, _ = fmt.Fprintf(output, "Subject: %s\n", msg.Subject)
+	_, _ = fmt.Fprintf(output, "Subject: %s\n", textutil.SanitizeTerminal(msg.Subject))
 
 	// Date
 	_, _ = fmt.Fprintf(output, "Date:    %s\n", textutil.FormatMessageDate(msg.SentAt, time.RFC1123))
@@ -172,10 +173,11 @@ func outputMessageText(w io.Writer, msg *query.MessageDetail) error {
 	if len(msg.Attachments) > 0 {
 		_, _ = fmt.Fprintln(output, "\nAttachments:")
 		for _, att := range msg.Attachments {
+			filename := textutil.SanitizeTerminal(att.Filename)
 			if att.URL != "" {
-				_, _ = fmt.Fprintf(output, "  • %s (%s, link) %s\n", att.Filename, att.MimeType, att.URL)
+				_, _ = fmt.Fprintf(output, "  • %s (%s, link) %s\n", filename, textutil.SanitizeTerminal(att.MimeType), textutil.SanitizeTerminal(att.URL))
 			} else {
-				_, _ = fmt.Fprintf(output, "  • %s (%s, %s)\n", att.Filename, att.MimeType, formatSize(att.Size))
+				_, _ = fmt.Fprintf(output, "  • %s (%s, %s)\n", filename, textutil.SanitizeTerminal(att.MimeType), formatSize(att.Size))
 			}
 			for _, ref := range att.Docbank {
 				_, _ = fmt.Fprintf(output, "    Docbank node %d (%s)\n", ref.NodeID, textutil.SanitizeTerminal(ref.Endpoint+ref.Folder))
@@ -349,18 +351,6 @@ func outputMessageJSON(w io.Writer, msg *query.MessageDetail) error {
 		value["raw_versions"] = msg.RawVersions
 	}
 	return json.MarshalEncode(enc, value, json.Deterministic(true))
-}
-
-func formatAddresses(addrs []query.Address) string {
-	parts := make([]string, len(addrs))
-	for i, addr := range addrs {
-		if addr.Name != "" {
-			parts[i] = fmt.Sprintf("%s <%s>", addr.Name, addr.Email)
-		} else {
-			parts[i] = addr.Email
-		}
-	}
-	return strings.Join(parts, ", ")
 }
 
 func init() {

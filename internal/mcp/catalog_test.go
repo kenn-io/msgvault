@@ -387,6 +387,9 @@ func TestCatalogSchemas(t *testing.T) {
 
 				byName := toolsByName(t, tools)
 
+				for _, name := range []string{ToolSearchMetadata, ToolSearchMessageBodies} {
+					checks.Equal([]any{"conversation"}, toolInputProperty(t, byName[name], "group_by")["enum"])
+				}
 				searchMessagesProperties := []string{"account", "limit", "offset", "query"}
 				semanticProperties := []string{"query"}
 				if shape.semantic {
