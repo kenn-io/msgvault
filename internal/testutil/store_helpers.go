@@ -19,6 +19,17 @@ import (
 	"go.kenn.io/msgvault/internal/testutil/dbtest"
 )
 
+// InsertSourceWithID simulates an older archive reusing a removed source's ID.
+func InsertSourceWithID(t *testing.T, st *store.Store, id int64, kind, identifier string) {
+	t.Helper()
+	override := ""
+	if st.IsPostgreSQL() {
+		override = " OVERRIDING SYSTEM VALUE"
+	}
+	_, err := st.DB().ExecContext(t.Context(), st.Rebind("INSERT INTO sources (id, source_type, identifier)"+override+" VALUES (?, ?, ?)"), id, kind, identifier)
+	require.NoError(t, err)
+}
+
 // NewTestStore creates a temporary database for testing.
 // The database is automatically cleaned up when the test completes.
 //
