@@ -772,217 +772,22 @@ func (e *DuckDBEngine) currentCacheFingerprint() string {
 	return e.cacheFP
 }
 
-// parquetCTEs returns common CTEs for reading all Parquet tables.
-// This is used by aggregate queries that need to join across tables.
-// parquetCTEs returns the WITH clause body that defines CTEs for all Parquet
-// tables. Columns are explicitly cast to their expected types using DuckDB's
-// REPLACE syntax, because Parquet schema inference from SQLite can store
-// integer/boolean columns as VARCHAR, causing type mismatch errors in JOINs
-// and COALESCE expressions.
-//
-// Optional columns (phone_number, attachment_count, sender_id,
-// owner_participant_id, message_type, list_id)
-// are handled gracefully: if the Parquet file predates their addition, they
-// are synthesised with sensible defaults instead of causing a binder error.
-// Every caller holds the shared cache read lock (via acquireQuerySlot or
-// AcquireCacheRead), whose acquisition already re-probed the schema, so the
-// REPLACE list below never references a column the current Parquet lacks.
 func (e *DuckDBEngine) parquetCTEs() string {
 	return e.parquetCTEsWithCold(false)
 }
 
 // Lexical discovery admits only Full, or persisted Full and Cold when requested.
 func (e *DuckDBEngine) parquetCTEsWithCold(includeCold bool) string {
+	tierFilter := "conversation_tier='full'"
 	if includeCold {
-		return e.parquetCTEsWithTierFilter("conversation_tier IN ('full','cold')")
+		tierFilter = "conversation_tier IN ('full','cold')"
 	}
-	return e.parquetCTEsWithTierFilter("conversation_tier='full'")
+	return parquetviews.BuildCTEs(e.ParquetGlob(), e.ParquetPath, e.HasCol, tierFilter)
 }
 
 // Explicit archival details/IDs retain every physical row, including excluded tiers.
 func (e *DuckDBEngine) archivalParquetCTEs() string {
-	return e.parquetCTEsWithTierFilter("")
-}
-
-func (e *DuckDBEngine) parquetCTEsWithTierFilter(tierFilter string) string {
-	// --- messages CTE ---
-	msgReplace := []string{
-		"CAST(id AS BIGINT) AS id",
-		"CAST(source_id AS BIGINT) AS source_id",
-		"CAST(source_message_id AS VARCHAR) AS source_message_id",
-		"CAST(conversation_id AS BIGINT) AS conversation_id",
-		"CAST(subject AS VARCHAR) AS subject",
-		"CAST(snippet AS VARCHAR) AS snippet",
-		"CAST(size_estimate AS BIGINT) AS size_estimate",
-		"COALESCE(TRY_CAST(has_attachments AS BOOLEAN), false) AS has_attachments",
-		"CAST(archive_only AS BOOLEAN) AS archive_only",
-	}
-	var msgExtra []string
-	if e.HasCol(parquetviews.DatasetMessages, "attachment_count") {
-		msgReplace = append(msgReplace, "COALESCE(TRY_CAST(attachment_count AS INTEGER), 0) AS attachment_count")
-	} else {
-		msgExtra = append(msgExtra, "0 AS attachment_count")
-	}
-	if e.HasCol(parquetviews.DatasetMessages, "sender_id") {
-		msgReplace = append(msgReplace, "TRY_CAST(sender_id AS BIGINT) AS sender_id")
-	} else {
-		msgExtra = append(msgExtra, "NULL::BIGINT AS sender_id")
-	}
-	if e.HasCol(parquetviews.DatasetMessages, "owner_participant_id") {
-		msgReplace = append(msgReplace, "TRY_CAST(owner_participant_id AS BIGINT) AS owner_participant_id")
-	} else {
-		msgExtra = append(msgExtra, "NULL::BIGINT AS owner_participant_id")
-	}
-	if e.HasCol(parquetviews.DatasetMessages, parquetviews.MessageTypeDimension) {
-		msgReplace = append(msgReplace, "COALESCE(CAST(message_type AS VARCHAR), '') AS message_type")
-	} else {
-		msgExtra = append(msgExtra, "'' AS message_type")
-	}
-	if e.HasCol(parquetviews.DatasetMessages, "list_id") {
-		msgReplace = append(msgReplace, "CAST(list_id AS VARCHAR) AS list_id")
-	} else {
-		msgExtra = append(msgExtra, "NULL::VARCHAR AS list_id")
-	}
-	for _, col := range []string{"account_address", "account_path"} {
-		if e.HasCol(parquetviews.DatasetMessages, col) {
-			msgReplace = append(msgReplace, "CAST("+col+" AS VARCHAR) AS "+col)
-		} else {
-			msgExtra = append(msgExtra, "NULL::VARCHAR AS "+col)
-		}
-	}
-	if e.HasCol(parquetviews.DatasetMessages, "deleted_at") {
-		msgReplace = append(msgReplace, "TRY_CAST(deleted_at AS TIMESTAMP) AS deleted_at")
-	} else {
-		msgExtra = append(msgExtra, "NULL::TIMESTAMP AS deleted_at")
-	}
-	for _, col := range []string{"is_from_me", "hidden_text_present"} {
-		if e.HasCol(parquetviews.DatasetMessages, col) {
-			msgReplace = append(msgReplace, "COALESCE(TRY_CAST("+col+" AS BOOLEAN), false) AS "+col)
-		} else {
-			msgExtra = append(msgExtra, "false AS "+col)
-		}
-	}
-	msgCTE := fmt.Sprintf("SELECT * REPLACE (\n\t\t\t\t%s\n\t\t\t)", strings.Join(msgReplace, ",\n\t\t\t\t"))
-	if len(msgExtra) > 0 {
-		msgCTE += ", " + strings.Join(msgExtra, ", ")
-	}
-	msgCTE += fmt.Sprintf(" FROM read_parquet('%s', hive_partitioning=true, union_by_name=true)", e.ParquetGlob())
-	if tierFilter != "" && e.HasCol(parquetviews.DatasetMessages, "conversation_tier") {
-		msgCTE += " WHERE " + tierFilter
-	}
-
-	// --- participants CTE ---
-	pReplace := []string{
-		"CAST(id AS BIGINT) AS id",
-		"CAST(email_address AS VARCHAR) AS email_address",
-		"CAST(domain AS VARCHAR) AS domain",
-		"CAST(display_name AS VARCHAR) AS display_name",
-	}
-	var pExtra []string
-	if e.HasCol(parquetviews.DatasetParticipants, "phone_number") {
-		pReplace = append(pReplace, "COALESCE(CAST(phone_number AS VARCHAR), '') AS phone_number")
-	} else {
-		pExtra = append(pExtra, "'' AS phone_number")
-	}
-	pCTE := fmt.Sprintf("SELECT * REPLACE (\n\t\t\t\t%s\n\t\t\t)", strings.Join(pReplace, ",\n\t\t\t\t"))
-	if len(pExtra) > 0 {
-		pCTE += ", " + strings.Join(pExtra, ", ")
-	}
-	pCTE += fmt.Sprintf(" FROM read_parquet('%s')", e.ParquetPath(parquetviews.DatasetParticipants))
-
-	// --- conversations CTE ---
-	convReplace := []string{
-		"CAST(id AS BIGINT) AS id",
-		"CAST(source_conversation_id AS VARCHAR) AS source_conversation_id",
-	}
-	var convExtra []string
-	if e.HasCol(parquetviews.DatasetConversations, "title") {
-		convReplace = append(convReplace, "COALESCE(CAST(title AS VARCHAR), '') AS title")
-	} else {
-		convExtra = append(convExtra, "'' AS title")
-	}
-	if e.HasCol(parquetviews.DatasetConversations, "conversation_type") {
-		convReplace = append(convReplace, "COALESCE(CAST(conversation_type AS VARCHAR), 'email') AS conversation_type")
-	} else {
-		convExtra = append(convExtra, "'email' AS conversation_type")
-	}
-	convCTE := fmt.Sprintf("SELECT * REPLACE (\n\t\t\t\t%s\n\t\t\t)", strings.Join(convReplace, ",\n\t\t\t\t"))
-	if len(convExtra) > 0 {
-		convCTE += ", " + strings.Join(convExtra, ", ")
-	}
-	convCTE += fmt.Sprintf(" FROM read_parquet('%s')", e.ParquetPath(parquetviews.DatasetConversations))
-
-	// --- sources CTE ---
-	srcReplace := []string{
-		"CAST(id AS BIGINT) AS id",
-	}
-	var srcExtra []string
-	if e.HasCol("sources", "source_type") {
-		srcReplace = append(srcReplace, "COALESCE(CAST(source_type AS VARCHAR), 'gmail') AS source_type")
-	} else {
-		srcExtra = append(srcExtra, "'gmail' AS source_type")
-	}
-	srcCTE := fmt.Sprintf("SELECT * REPLACE (\n\t\t\t\t%s\n\t\t\t)", strings.Join(srcReplace, ",\n\t\t\t\t"))
-	if len(srcExtra) > 0 {
-		srcCTE += ", " + strings.Join(srcExtra, ", ")
-	}
-	srcCTE += fmt.Sprintf(" FROM read_parquet('%s')", e.ParquetPath("sources"))
-
-	return fmt.Sprintf(`
-		msg AS (
-			%s
-		),
-		mr AS (
-			SELECT * REPLACE (
-				CAST(message_id AS BIGINT) AS message_id,
-				CAST(participant_id AS BIGINT) AS participant_id,
-				CAST(recipient_type AS VARCHAR) AS recipient_type,
-				CAST(display_name AS VARCHAR) AS display_name
-			) FROM read_parquet('%s')
-		),
-		p AS (
-			%s
-		),
-		lbl AS (
-			SELECT * REPLACE (
-				CAST(id AS BIGINT) AS id,
-				CAST(name AS VARCHAR) AS name
-			) FROM read_parquet('%s')
-		),
-		ml AS (
-			SELECT * REPLACE (
-				CAST(message_id AS BIGINT) AS message_id,
-				CAST(label_id AS BIGINT) AS label_id
-			) FROM read_parquet('%s')
-		),
-		att AS (
-			SELECT CAST(message_id AS BIGINT) AS message_id,
-				SUM(COALESCE(TRY_CAST(size AS BIGINT), 0)) as attachment_size,
-				COUNT(*) as attachment_count
-			FROM read_parquet('%s')
-			GROUP BY 1
-		),
-		src AS (
-			%s
-		),
-		conv AS (
-			%s
-		),
-		cp AS (
-			SELECT
-				CAST(conversation_id AS BIGINT) AS conversation_id,
-				CAST(participant_id AS BIGINT) AS participant_id
-			FROM read_parquet('%s')
-		)
-		`, msgCTE,
-		e.ParquetPath("message_recipients"),
-		pCTE,
-		e.ParquetPath("labels"),
-		e.ParquetPath("message_labels"),
-		e.ParquetPath("attachments"),
-		srcCTE,
-		convCTE,
-		e.ParquetPath(parquetviews.DatasetConversationParticipants))
+	return parquetviews.BuildCTEs(e.ParquetGlob(), e.ParquetPath, e.HasCol, "")
 }
 
 // DuckDBMessageTypeCondition builds a message_type predicate for the parquet
