@@ -83,7 +83,7 @@ CREATE TABLE IF NOT EXISTS communication_service_discoveries (
 
 -- Message sources (accounts from different platforms)
 CREATE TABLE IF NOT EXISTS sources (
-    id INTEGER PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
     source_type TEXT NOT NULL,  -- 'gmail', 'apple_messages', 'google_messages', 'whatsapp'
     identifier TEXT NOT NULL,   -- email, phone number, or account ID
     display_name TEXT,
