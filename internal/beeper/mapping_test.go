@@ -1,6 +1,7 @@
 package beeper
 
 import (
+	"go.kenn.io/msgvault/internal/vector/preprocess"
 	"math"
 	"strings"
 	"testing"
@@ -243,4 +244,13 @@ func TestConversationType(t *testing.T) {
 	assert.Equal("channel", conversationType("space"))
 	assert.Equal("channel", conversationType("channel"))
 	assert.Equal("group_chat", conversationType("anything-else"))
+}
+
+func TestQuotedLinkPreview(t *testing.T) {
+	m := &Message{Text: "<b>shared</b>", Links: []LinkPreview{{Title: "Riverside\n cabin?", Summary: "<script>\nhello"}}}
+	_, body := mapMessage(m, 1, 1)
+	assert.Equal(t, "shared\n> Link preview: Riverside cabin?\n> <script> hello", body)
+	assert.Equal(t, "shared", strings.TrimSpace(preprocess.StripReplyQuotes(body)))
+	assert.Equal(t, "shared", bodyText(m))
+	assert.Contains(t, MessageHTML(m), "<blockquote>Link preview: Riverside cabin?<br>&lt;script&gt; hello</blockquote>")
 }

@@ -34,6 +34,24 @@ var mxReplyFallbackRe = regexp.MustCompile(`(?is)<mx-reply(?:\s[^<>]*)?>.*?</mx-
 // so plain messages like "Help & About" are never rewritten.
 var htmlEntityRe = regexp.MustCompile(`&(amp|lt|gt|quot|apos|nbsp|#\d+|#x[0-9a-fA-F]+);`)
 
+func previewLines(m *Message) []string {
+	var lines []string
+	for _, link := range m.Links {
+		title := strings.Join(strings.Fields(textutil.SanitizeTerminalMultiline(link.Title)), " ")
+		summary := strings.Join(strings.Fields(textutil.SanitizeTerminalMultiline(link.Summary)), " ")
+		if title == "" {
+			title, summary = summary, ""
+		}
+		if title != "" {
+			lines = append(lines, "Link preview: "+title)
+		}
+		if summary != "" {
+			lines = append(lines, summary)
+		}
+	}
+	return lines
+}
+
 // MessageHTML retains message links and escaped transcripts outside quoted replies.
 func MessageHTML(m *Message) string {
 	text := mxReplyFallbackRe.ReplaceAllString(m.Text, "")
@@ -47,6 +65,9 @@ func MessageHTML(m *Message) string {
 			body.WriteString("<br>🎤 transcript: ")
 			body.WriteString(strings.ReplaceAll(html.EscapeString(transcript), "\n", "<br>"))
 		}
+	}
+	if lines := previewLines(m); len(lines) > 0 {
+		body.WriteString("<blockquote>" + strings.ReplaceAll(html.EscapeString(strings.Join(lines, "\n")), "\n", "<br>") + "</blockquote>")
 	}
 	return body.String()
 }
@@ -163,6 +184,9 @@ func sharedLink(m *Message) string {
 // guarded by the SyncState anchor probe).
 func mapMessage(m *Message, conversationID, sourceID int64) (store.Message, string) {
 	text := bodyText(m)
+	if lines := previewLines(m); len(lines) > 0 {
+		text += "\n> " + strings.Join(lines, "\n> ")
+	}
 	msg := store.Message{
 		ConversationID:  conversationID,
 		SourceID:        sourceID,
