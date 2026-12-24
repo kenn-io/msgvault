@@ -195,6 +195,7 @@ func TestMembersOfOtherOrganizationsAreNotJoinedByEmail(t *testing.T) {
 				{"userId":"outside-1","tenantId":"other","email":"Me@example.com","displayName":"One"},
 				{"userId":"outside-2","tenantId":"other","email":"alice@example.com","displayName":"Two"},
 				{"userId":"user-0","tenantId":"HOME","email":"me@example.com","displayName":"Me"},
+				{"userId":"unknown-org","email":"carol@example.com","displayName":"Three"},
 				{"userId":"colleague","tenantId":"home","email":"bob@example.com","displayName":"Bob"}]}`)
 		case strings.HasSuffix(r.URL.Path, "/messages"):
 			_, _ = io.WriteString(w, `{"value":[{"id":"m1","createdDateTime":"2025-01-01T00:00:00Z","lastModifiedDateTime":"2025-01-01T00:00:00Z",
@@ -209,7 +210,7 @@ func TestMembersOfOtherOrganizationsAreNotJoinedByEmail(t *testing.T) {
 	require.NoError(err)
 	require.NoError(st.AddAccountIdentity(source.ID, "me@example.com", "manual"))
 	contacts := map[string]int64{}
-	for _, email := range []string{"me@example.com", "alice@example.com", "bob@example.com"} {
+	for _, email := range []string{"me@example.com", "alice@example.com", "bob@example.com", "carol@example.com"} {
 		contacts[email], err = st.EnsureParticipant(email, "", "example.com")
 		require.NoError(err)
 	}
@@ -227,7 +228,7 @@ func TestMembersOfOtherOrganizationsAreNotJoinedByEmail(t *testing.T) {
 	}
 	assert.Equal(contacts["me@example.com"], member("user-0"))
 	assert.Equal(contacts["bob@example.com"], member("colleague"))
-	for id, email := range map[string]string{"outside-1": "me@example.com", "outside-2": "alice@example.com"} {
+	for id, email := range map[string]string{"outside-1": "me@example.com", "outside-2": "alice@example.com", "unknown-org": "carol@example.com"} {
 		pid := member(id)
 		assert.NotEqual(contacts[email], pid, id)
 		observed, err := st.ListParticipantObservationsContext(t.Context(), pid, true)

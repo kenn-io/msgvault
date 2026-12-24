@@ -159,6 +159,12 @@ func (r *participantResolver) foreign(m ChatMember) bool {
 	return r.self != "" && m.TenantID != "" && !strings.EqualFold(m.TenantID, r.home)
 }
 
+// unknownHome reports whether m has no organization although the user has one, as
+// for a consumer account.
+func (r *participantResolver) unknownHome(m ChatMember) bool {
+	return r.home != "" && m.UserID != r.self && m.TenantID == ""
+}
+
 // resolveMember retains raw roster metadata separately from admitted profiles.
 // Shared rich cache publication still requires this concrete room's admission.
 func (r *participantResolver) resolveMember(ctx context.Context, m ChatMember, room int64) (int64, error) {
@@ -181,10 +187,11 @@ func (r *participantResolver) resolveMember(ctx context.Context, m ChatMember, r
 		r.fetched[id] = ""
 		return r.resolveIdentity(ctx, room, id, m.DisplayName, "", m.Email)
 	}
-	if email == "" {
-		email = r.lookupMail(ctx, id)
-	} else {
-		r.fetched[id] = email
+	if email == "" || r.unknownHome(m) {
+		// The directory of the user's own organization is not under the control
+		// of the member.
+		return r.resolveIdentity(ctx, room, id, m.DisplayName, r.lookupMail(ctx, id), m.Email)
 	}
+	r.fetched[id] = email
 	return r.resolveIdentity(ctx, room, id, m.DisplayName, email, "")
 }
