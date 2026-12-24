@@ -24,6 +24,8 @@ func TestParseKeepsBodyBeforeBase64Footer(t *testing.T) {
 	// Encoders wrap long data, so the last line can be short, full, or padded.
 	wrapped := strings.Repeat("QUJD", 19) + "\n" + strings.Repeat("REVG", 19) + "\n"
 	wrappedText := strings.Repeat("ABC", 19) + strings.Repeat("DEF", 19)
+	// Charset detection starts at 100 characters.
+	long := strings.Repeat("The notes for Zoë are ready. ", 6)
 
 	for _, tc := range []struct {
 		name, contentType, encoded, want string
@@ -43,6 +45,13 @@ func TestParseKeepsBodyBeforeBase64Footer(t *testing.T) {
 		{"word before a link", utf8Text, "SGVsbG8gbGlzdCEh\n\nUnsubscribe\nhttps://lists.example.org/a\n", "Hello list!!\nUnsubscribe\nhttps://lists.example.org/a\n"},
 		{"sentence without a blank line", utf8Text, "SGVsbG8gbGlzdCEh\nTo leave, write to list@example.org\n", "Hello list!!\nTo leave, write to list@example.org\n"},
 		{"equals-sign rule", utf8Text, "SGVsbG8gbGlzdCEh\n\nlist mailing list\n=====\nlist@example.org\n", "Hello list!!\nlist mailing list\n=====\nlist@example.org\n"},
+		{"quoted data", utf8Text, "> SGVsbG8g\n> bGlzdCEh\n\n" + listFooter, "Hello list!!\n" + listFooter},
+		{"quoted data and footer", utf8Text, "> SGVsbG8g\n> bGlzdCEh\n>\n> ____\n> list@example.org\n", "Hello list!!\n> ____\n> list@example.org\n"},
+		{"damaged padded data", utf8Text, "SGVsbG8g\n!bGlzdA==\n\n" + listFooter, "Hello list\n" + listFooter},
+		{"short footer on ASCII body", "text/plain; charset=us-ascii", "SGVsbG8gbGlzdCEh\n____\ndev list\n", "Hello list!!\n____\ndev list\n"},
+		{"short footer on long body", utf8Text, base64.StdEncoding.EncodeToString([]byte(long)) + "\n____\ndev list\n", long + "\n____\ndev list\n"},
+		{"short footer on windows-1252 body", latinText, "SGVsbG8gbGlzdCEh\n____\ndev mailing list\ndev@example.org\n", "Hello list!!\n____\ndev mailing list\ndev@example.org\n"},
+		{"short footer on UTF-16 body", "text/plain; charset=utf-16le", "SABlAGwAbABvACAAbABpAHMAdAAhACEA\n____\ndev mailing list\ndev@example.org\n", "Hello list!!\n____\ndev mailing list\ndev@example.org\n"},
 		{"two footers", utf8Text, "SGVsbG8gbGlzdA==\n\n" + listFooter + "\n--\nsecond list\n", "Hello list\n" + listFooter + "\n--\nsecond list\n"},
 	} {
 		for _, newline := range []string{"\n", "\r\n"} {
@@ -100,14 +109,57 @@ func TestParseDoesNotTakeBase64ForFooter(t *testing.T) {
 		{"stray character in the last line", full + "\nSGVs!bG8=\n", fullText + "Hello"},
 		{"stray line between full lines", full + "\n>\n!" + full + "\n" + full + "\n", fullText + fullText + fullText},
 		{"closing punctuation", "SGVsbG8=\n)\n", "Hello"},
+		{"quoted lines", "> SGVsbG8g\n> bGlzdCEh", "Hello list!!"},
+		{"quoted lines without spaces", ">SGVsbG8g\n>bGlzdCEh\n", "Hello list!!"},
+		{"lines quoted twice", "> > SGVsbG8g\n> > bGlzdCEh\n", "Hello list!!"},
+		{"quoted blank line", "> SGVsbG8g\n>\n> bGlzdCEh\n", "Hello list!!"},
+		{"quoted lines with spaces", "> SGVs bG8g\n> bGlz dCEh\n", "Hello list!!"},
+		{"quoted padded lines", "> SGVsbG8g\n> bGlzdA==\n", "Hello list"},
+		{"only the last line quoted", "SGVsbG8g\n> bGlzdCEh\n", "Hello list!!"},
+		{"other quote mark", "| SGVsbG8g\n| bGlzdCEh\n", "Hello list!!"},
+		{"stray character starts a line", "SGVsbG8g\n!bGlzdCEh\n", "Hello list!!"},
+		{"stray character after a blank line", "SGVsbG8g\n\nbGlz!dCEh\n", "Hello list!!"},
+		{"stray character and a space", "SGVsbG8g\nbGlz !dCEh\n", "Hello list!!"},
+		{"soft line break", "SGVsbG8gbGl=\nzdCEh\n", "Hello list!!"},
+		{"two soft line breaks", "SGVsbG8gbGl=\nzdCEhSGVsbG8=\ngbGlzdCEh\n", "Hello list!!Hello list!!"},
+	} {
+		for _, charset := range []string{"; charset=utf-8", "; charset=windows-1252", ""} {
+			t.Run(tc.name+charset, func(t *testing.T) {
+				t.Parallel()
+				msg, err := Parse([]byte(base64Mail("text/plain"+charset, tc.encoded)))
+				require.NoError(t, err)
+				assert.Equal(t, tc.want, msg.BodyText)
+			})
+		}
+	}
+}
+
+func TestParseDoesNotTakeDamagedNonASCIIForFooter(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, charset, encoded, want string }{
+		{"UTF-8", "utf-8", "SGVsbG8g\n!R3LDvMOfZSDwn5iA\n", "Hello Grüße 😀"},
+		{"UTF-8 character across lines", "utf-8", "SGVsbG8gR3LD\n!vMOfZSEh\n", "Hello Grüße!!"},
+		{"replacement character in the text", "utf-8", "SGVsbG8g\n!77+9IGxpc3Qh\n", "Hello \uFFFD list!"},
+		{"windows-1252", "windows-1252", "SGVsbG8g\n!Q2Fm6SEh\n", "Hello Café!!"},
+		{"wrong charset", "utf-8", "SGVsbG8gQ2Fm6SEh\n!bGlzdCEh\n", "Hello Caf\xe9!!list!!"},
+		{"wrong charset in quoted lines", "utf-8", "> SGVsbG8gQ2Fm6SEh\n> Q2Fm6SEh\n", "Hello Caf\xe9!!Caf\xe9!!"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			msg, err := Parse([]byte(base64Mail("text/plain; charset=utf-8", tc.encoded)))
+			msg, err := Parse([]byte(base64Mail("text/plain; charset="+tc.charset, tc.encoded)))
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, msg.BodyText)
 		})
 	}
+}
+
+func TestParseDoesNotTakeQuotedBase64ForFooterInNestedBody(t *testing.T) {
+	t.Parallel()
+	msg, err := Parse([]byte("Content-Type: multipart/alternative; boundary=inner\n\n" +
+		"--inner\nContent-Type: text/plain; charset=utf-8\nContent-Transfer-Encoding: base64\n\n" +
+		"> SGVsbG8g\n> bGlzdCEh\n--inner--\n"))
+	require.NoError(t, err)
+	assert.Equal(t, "Hello list!!", msg.BodyText)
 }
 
 // A file's bytes identify it, so text after its data must stay a decoding
