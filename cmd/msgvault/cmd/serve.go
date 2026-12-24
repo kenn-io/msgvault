@@ -65,6 +65,7 @@ import (
 	"go.kenn.io/msgvault/internal/pocket"
 	"go.kenn.io/msgvault/internal/provideridentity"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/query/readonly"
 	"go.kenn.io/msgvault/internal/rederive"
@@ -2046,7 +2047,8 @@ func runDaemonSQLQueryWithJobs(
 	}
 	// Raw SQL over a SQLite archive must use the committed Parquet views,
 	// even if the aggregate engine is a SQL-capable fallback.
-	querier, ok := engine.(*query.DuckDBEngine)
+	current, ok := engine.(*analytics.Engine)
+	var querier query.SQLQuerier = current
 	if options.archiveOnly {
 		duckOptions, err := cachebuild.RequestDuckDBOptions(c)
 		if err != nil {

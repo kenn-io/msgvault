@@ -76,7 +76,7 @@ export function loadMixedArchive(): Promise<MixedArchiveFixture> {
         'test',
         '-tags',
         'fts5 sqlite_vec',
-        './internal/query',
+        './internal/query/analytics',
         '-run',
         '^TestWriteMixedArchiveBrowserFixture$',
         '-count=1',

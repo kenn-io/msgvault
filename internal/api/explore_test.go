@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
@@ -256,7 +257,7 @@ func TestLiveExploreWarnings(t *testing.T) {
 func TestLiveExploreOmitsCacheWarningsForEmptyArchive(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "archive.db")
 	st := testutil.NewSQLiteTestStoreAt(t, path)
-	engine := query.NewLiveExploreEngine(st.DB(), path)
+	engine := analytics.NewLiveExploreEngine(st.DB(), path)
 	t.Cleanup(func() { require.NoError(t, engine.Close()) })
 	empty := newTestServerWithEngine(t, engine)
 	filled, _, _ := liveExploreTestServer(t)
@@ -358,7 +359,7 @@ func liveExploreTestServer(t *testing.T) (*Server, *store.Store, string) {
 	requirements.NoError(err)
 	_, err = st.RebuildFTS(nil)
 	requirements.NoError(err)
-	engine := query.NewLiveExploreEngine(st.DB(), path)
+	engine := analytics.NewLiveExploreEngine(st.DB(), path)
 	t.Cleanup(func() { requirements.NoError(engine.Close()) })
 	srv := newTestServerWithEngine(t, engine)
 	srv.SetAnalyticsEngine(engine, AnalyticsModeSQLFallback)
@@ -370,7 +371,7 @@ func TestLiveExploreRefusesSemanticBeforeCandidatesOrReader(t *testing.T) {
 	assertions := assert.New(t)
 	requirements := require.New(t)
 	srv, _, _ := liveExploreTestServer(t)
-	engine, ok := srv.queryEngineForContext(t.Context()).(*query.LiveExploreEngine)
+	engine, ok := srv.queryEngineForContext(t.Context()).(*analytics.LiveExploreEngine)
 	requirements.True(ok)
 	_, release, _, err := engine.BeginExploreSnapshot(t.Context())
 	requirements.NoError(err)
@@ -457,7 +458,7 @@ func TestLiveExploreSearchSharesSnapshot(t *testing.T) {
 		require.NotNil(finish)
 		require.False(archive.FTSSearchReady())
 
-		engine := query.NewLiveExploreEngine(archive.DB(), dbPath)
+		engine := analytics.NewLiveExploreEngine(archive.DB(), dbPath)
 		engine.SetFTSSearchReady(archive.FTSSearchReady)
 		t.Cleanup(func() { require.NoError(engine.Close()) })
 

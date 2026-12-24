@@ -301,3 +301,5 @@ type TotalStats struct {
 	LabelCount                int64
 	AccountCount              int64
 }
+
+var ErrInvalidExploreRequest = errors.New("invalid exploration request")

@@ -17,6 +17,7 @@ import (
 	"go.kenn.io/msgvault/internal/cachebuild"
 	imaplib "go.kenn.io/msgvault/internal/imap"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -42,7 +43,7 @@ func TestDraftReplyOutputFailureRefreshesCache(t *testing.T) {
 	requirements.ErrorContains(err, "output_failed")
 	draft, err := fixture.store.GetIMAPDraftContext(t.Context(), created.DraftID)
 	requirements.NoError(err)
-	engine, err := query.NewDuckDBEngine(t.Context(), analyticsDir, "", nil)
+	engine, err := analytics.Open(t.Context(), analyticsDir, "", nil)
 	requirements.NoError(err)
 	t.Cleanup(func() { _ = engine.Close() })
 	results, err := engine.SearchFast(t.Context(), search.Parse("createdcache"), query.MessageFilter{}, 100, 0)
@@ -83,7 +84,7 @@ func TestDraftEditCancelledAfterPublicationRefreshesCache(t *testing.T) {
 	requirements.NotNil(draft.Pending)
 	assertions.Equal(store.IMAPDraftCodeCleanup, draft.Pending.Code)
 	assertions.Equal(int64(2), draft.Revision)
-	engine, err := query.NewDuckDBEngine(t.Context(), analyticsDir, "", nil)
+	engine, err := analytics.Open(t.Context(), analyticsDir, "", nil)
 	requirements.NoError(err)
 	t.Cleanup(func() { _ = engine.Close() })
 	results, err := engine.SearchFast(t.Context(), search.Parse("publishedcache"), query.MessageFilter{}, 100, 0)
@@ -120,7 +121,7 @@ func TestDraftDeleteOutputFailureRefreshesCache(t *testing.T) {
 				requirements.NoError(fixture.store.RecordIMAPDraftOutcomeContext(t.Context(), created.DraftID, 1, store.IMAPDraftCodeRemoved, nil))
 			}
 			analyticsDir := installDraftAnalyticsCacheRefresh(t, fixture, adapter)
-			engine, err := query.NewDuckDBEngine(t.Context(), analyticsDir, "", nil)
+			engine, err := analytics.Open(t.Context(), analyticsDir, "", nil)
 			requirements.NoError(err)
 			results, err := engine.SearchFast(t.Context(), search.Parse("deletedcache"), query.MessageFilter{HideDeletedFromSource: true}, 100, 0)
 			requirements.NoError(err)
@@ -139,7 +140,7 @@ func TestDraftDeleteOutputFailureRefreshesCache(t *testing.T) {
 			draft, err := fixture.store.GetIMAPDraftContext(t.Context(), created.DraftID)
 			requirements.NoError(err)
 			requirements.NotNil(draft.DiscardedAt)
-			engine, err = query.NewDuckDBEngine(t.Context(), analyticsDir, "", nil)
+			engine, err = analytics.Open(t.Context(), analyticsDir, "", nil)
 			requirements.NoError(err)
 			t.Cleanup(func() { _ = engine.Close() })
 			results, err = engine.SearchFast(t.Context(), search.Parse("deletedcache"), query.MessageFilter{HideDeletedFromSource: true}, 100, 0)
@@ -167,7 +168,7 @@ func TestDraftRecoverRefreshesCache(t *testing.T) {
 	requirements.NoError(client.Close())
 
 	analyticsDir := installDraftAnalyticsCacheRefresh(t, fixture, adapter)
-	baselineEngine, err := query.NewDuckDBEngine(t.Context(), analyticsDir, "", nil)
+	baselineEngine, err := analytics.Open(t.Context(), analyticsDir, "", nil)
 	requirements.NoError(err)
 	baselineResults, err := baselineEngine.SearchFast(t.Context(), search.Parse("recovercache"), query.MessageFilter{HideDeletedFromSource: true}, 100, 0)
 	requirements.NoError(err)
@@ -186,7 +187,7 @@ func TestDraftRecoverRefreshesCache(t *testing.T) {
 	events, err := runReviewLifecycle(t, adapter, "draft-recover", created.DraftID, "--revision", "1", "--json")
 	requirements.NoError(err)
 	requirements.Len(events, 1)
-	engine, err := query.NewDuckDBEngine(t.Context(), analyticsDir, "", nil)
+	engine, err := analytics.Open(t.Context(), analyticsDir, "", nil)
 	requirements.NoError(err)
 	t.Cleanup(func() { _ = engine.Close() })
 	results, err := engine.SearchFast(t.Context(), search.Parse("recovercache"), query.MessageFilter{HideDeletedFromSource: true}, 100, 0)
@@ -246,7 +247,7 @@ func TestDraftRecoverPublishedEditCleanupRefreshesCache(t *testing.T) {
 	requirements.NoError(client.Close())
 
 	analyticsDir := installDraftAnalyticsCacheRefresh(t, fixture, adapter)
-	baselineEngine, err := query.NewDuckDBEngine(t.Context(), analyticsDir, "", nil)
+	baselineEngine, err := analytics.Open(t.Context(), analyticsDir, "", nil)
 	requirements.NoError(err)
 	baselineResults, err := baselineEngine.SearchFast(t.Context(), search.Parse("recoverpublishedcache"), query.MessageFilter{HideDeletedFromSource: true}, 100, 0)
 	requirements.NoError(err)
@@ -265,7 +266,7 @@ func TestDraftRecoverPublishedEditCleanupRefreshesCache(t *testing.T) {
 	events, err := runReviewLifecycle(t, adapter, api.CLIRunDraftRecoverCommand, created.DraftID, "--revision", "2", "--json")
 	requirements.NoError(err)
 	requirements.Len(events, 1)
-	engine, err := query.NewDuckDBEngine(t.Context(), analyticsDir, "", nil)
+	engine, err := analytics.Open(t.Context(), analyticsDir, "", nil)
 	requirements.NoError(err)
 	t.Cleanup(func() { _ = engine.Close() })
 	results, err := engine.SearchFast(t.Context(), search.Parse("recoverpublishedcache"), query.MessageFilter{HideDeletedFromSource: true}, 100, 0)

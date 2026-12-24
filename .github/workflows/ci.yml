@@ -695,7 +695,7 @@ jobs:
       # compile it here so the first Playwright test doesn't pay the cold
       # cgo build inside its own timeout.
       - name: Precompile e2e archive fixture
-        run: go test -tags "fts5 sqlite_vec" -run '^$' -count=1 ./internal/query
+        run: go test -tags "fts5 sqlite_vec" -run '^$' -count=1 ./internal/query/analytics
 
       - name: Run deterministic browser and visual tests
         env:
@@ -765,7 +765,7 @@ jobs:
 
       # See the frontend job: warm the cgo fixture compile outside test timeouts.
       - name: Precompile e2e archive fixture
-        run: go test -tags "fts5 sqlite_vec" -run '^$' -count=1 ./internal/query
+        run: go test -tags "fts5 sqlite_vec" -run '^$' -count=1 ./internal/query/analytics
 
       - name: Run accessibility, keyboard, security, and mixed-archive gates
         env:
@@ -813,7 +813,7 @@ jobs:
 
       - name: Run mixed-archive analytical reference benchmark
         run: |
-          go test -tags "fts5 sqlite_vec" ./internal/query -run '^$' \
+          go test -tags "fts5 sqlite_vec" ./internal/query/analytics -run '^$' \
             -bench '^BenchmarkExploreLargeArchive$' -benchtime=3x -count=1 \
             | tee large-archive-benchmark.txt
 
@@ -945,6 +945,7 @@ jobs:
             "go.kenn.io/msgvault/internal/omi"
             "go.kenn.io/msgvault/internal/peoplesweep"
             "go.kenn.io/msgvault/internal/query"
+            "go.kenn.io/msgvault/internal/query/analytics"
             "go.kenn.io/msgvault/internal/query/cachepub"
             "go.kenn.io/msgvault/internal/query/parquettest"
             "go.kenn.io/msgvault/internal/query/parquetviews"
@@ -1145,7 +1146,7 @@ jobs:
           - name: vector-sqlite
             job_timeout: 47
             package: ./internal/vector/sqlitevec
-            extra_packages: ./internal/query ./internal/query/cachepub ./internal/query/parquettest ./internal/query/parquetviews
+            extra_packages: ./internal/query ./internal/query/analytics ./internal/query/cachepub ./internal/query/parquettest ./internal/query/parquetviews
             timeout: 9m
     runs-on: windows-latest
     timeout-minutes: ${{ matrix.job_timeout }}

@@ -12,18 +12,10 @@ type SavedViewScopeCount struct {
 	Count int64  `json:"count"`
 }
 
-func (e *DuckDBEngine) collectScopeCounts(ctx context.Context, request ExploreRequest, conditions string, args []any) error {
-	if request.CollectScopeCounts == nil || len(request.Context.ConversationScope) == 0 {
-		return nil
-	}
-	keys := buildExploreNarrowFilteredClassifiedCTE(conditions, "NULL::BIGINT") + exploreLogicalEntryKeysCTE() + ")"
-	return request.collectScopeCounts(ctx, e.db.QueryContext, keys, "logical_entry_keys", args)
-}
-
 // Count once over the same filtered keys as the listing. Collapse unselected
 // conversations into one bucket per source, even for a whole-account view.
 // Overlapping selectors each receive credit without duplicating result rows.
-func (r ExploreRequest) collectScopeCounts(ctx context.Context,
+func (r ExploreRequest) ReadScopeCounts(ctx context.Context,
 	query func(context.Context, string, ...any) (*sql.Rows, error), keys, table string, args []any,
 ) error {
 	scope := r.Context.ConversationScope

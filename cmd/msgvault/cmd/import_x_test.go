@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -48,7 +49,7 @@ func TestImportXRefreshesCacheAfterPartialFailure(t *testing.T) {
 	archive, err := store.Open(cfg.DatabaseDSN())
 	require.NoError(err)
 	t.Cleanup(func() { assert.NoError(archive.Close()) })
-	engine, err := query.NewDuckDBEngine(t.Context(), cfg.AnalyticsDir(), "", archive.DB())
+	engine, err := analytics.Open(t.Context(), cfg.AnalyticsDir(), "", archive.DB())
 	require.NoError(err)
 	t.Cleanup(func() { assert.NoError(engine.Close()) })
 	conversations, err := engine.ListConversations(t.Context(), query.TextFilter{})

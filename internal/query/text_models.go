@@ -117,9 +117,9 @@ type TextStatsOptions struct {
 }
 
 const (
-	messageTypeSMS               = "sms"
+	MessageTypeSMS               = "sms"
 	messageTypeRCS               = "rcs"
-	messageTypeIMessage          = "imessage"
+	MessageTypeIMessage          = "imessage"
 	messageTypeWhatsApp          = "whatsapp"
 	messageTypeMeetingTranscript = "meeting_transcript"
 )
@@ -157,15 +157,15 @@ func IsTextMessageType(mt string) bool {
 // caller-chosen types beyond this list. The search --message-type flag names
 // these as examples when it rejects a malformed type.
 var KnownMessageTypes = []string{
-	messageTypeEmail,
+	MessageTypeEmail,
 	"google_chat",
-	messageTypeCalendar,
+	MessageTypeCalendar,
 	messageTypeMeetingTranscript,
-	messageTypeSMS,
+	MessageTypeSMS,
 	"mms",
 	messageTypeRCS,
 	messageTypeWhatsApp,
-	messageTypeIMessage,
+	MessageTypeIMessage,
 	"teams",
 	"discord",
 	"fbmessenger",

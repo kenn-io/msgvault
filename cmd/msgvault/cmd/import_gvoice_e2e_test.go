@@ -11,7 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/gvoice"
-	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -117,7 +117,7 @@ func TestImportGvoiceStoresVoicemailAudioEndToEnd(t *testing.T) {
 	require.NoError(rootCmd.ExecuteContext(t.Context()))
 	runCfg = invocationFromCommand(rootCmd).cfg
 
-	engine, err := query.NewDuckDBEngine(t.Context(), runCfg.AnalyticsDir(), "", nil)
+	engine, err := analytics.Open(t.Context(), runCfg.AnalyticsDir(), "", nil)
 	require.NoError(err)
 	result, queryErr := engine.QuerySQL(t.Context(), `
 		SELECT size FROM attachments

@@ -2,10 +2,10 @@ package query
 
 import "strings"
 
-// mailboxStateConditions filters either projected Explore columns or facts
+// MailboxStateConditions filters either projected Explore columns or facts
 // identified by a message ID expression. Expressions come from query code;
 // every filter value remains a bound argument.
-func mailboxStateConditions(context Context, messageID string) ([]string, []any) {
+func MailboxStateConditions(context Context, messageID string) ([]string, []any) {
 	var conditions []string
 	var args []any
 	for _, filter := range []struct {

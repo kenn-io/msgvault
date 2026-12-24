@@ -26,7 +26,7 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/deletion"
-	"go.kenn.io/msgvault/internal/query"
+	queryanalytics "go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -98,7 +98,7 @@ func TestMCPStageDeletionSelectionConfirmsReviewedSelection(t *testing.T) {
 	require.NoError(t, err)
 	_, err = cachebuild.Build(t.Context(), dbPath, analytics, false)
 	require.NoError(t, err)
-	engine, err := query.NewDuckDBEngine(t.Context(), analytics, "", st.DB())
+	engine, err := queryanalytics.Open(t.Context(), analytics, "", st.DB())
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, engine.Close()) })
 	cfg := config.NewDefaultConfig()

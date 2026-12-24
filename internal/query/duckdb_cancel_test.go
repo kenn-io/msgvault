@@ -59,7 +59,7 @@ func TestDuckDBQueryConcurrencyCap(t *testing.T) {
 		req := require.New(t)
 		check := assert.New(t)
 
-		release1, err := engine.acquireQuerySlot(t.Context())
+		release1, err := engine.AcquireQuerySlot(t.Context())
 		req.NoError(err)
 
 		// The slot is held: a second acquirer must wait, and its context deadline
@@ -67,14 +67,14 @@ func TestDuckDBQueryConcurrencyCap(t *testing.T) {
 		waitCtx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 		defer cancel()
 		start := time.Now()
-		_, err = engine.acquireQuerySlot(waitCtx)
+		_, err = engine.AcquireQuerySlot(waitCtx)
 		req.ErrorIs(err, context.DeadlineExceeded,
 			"second acquire must fail with the waiter's context deadline")
 		check.Equal(100*time.Millisecond, time.Since(start), "waiter should block until its deadline")
 
 		// Freeing a slot lets a new acquirer through.
 		release1()
-		release2, err := engine.acquireQuerySlot(t.Context())
+		release2, err := engine.AcquireQuerySlot(t.Context())
 		req.NoError(err, "acquire must succeed after a slot is released")
 		release2()
 	})

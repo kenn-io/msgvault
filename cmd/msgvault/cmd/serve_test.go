@@ -35,6 +35,7 @@ import (
 	"go.kenn.io/msgvault/internal/personenrichment"
 	"go.kenn.io/msgvault/internal/provideridentity"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/rederive"
 	"go.kenn.io/msgvault/internal/scheduler"
@@ -1608,7 +1609,7 @@ func TestOpenDaemonAnalyticsEngineWarnsWhenDuckDBRefreshDisabled(t *testing.T) {
 	require.NoError(err, "openDaemonAnalyticsEngine")
 	defer func() { _ = engine.Close() }()
 
-	assert.IsType(&query.DuckDBEngine{}, engine,
+	assert.IsType(&analytics.Engine{}, engine,
 		"auto mode must keep using a usable cache")
 	assert.Equal(api.AnalyticsModeDuckDB, mode,
 		"usable cache selects DuckDB even when automatic refresh is disabled")
@@ -2000,7 +2001,7 @@ func TestOpenDaemonAnalyticsEngineExplicitDuckDBOpenFailureMarksIntentFailed(t *
 	})
 	sentinel := errors.New("simulated DuckDB open failure")
 	oldOpen := openDaemonDuckDBEngineForRun
-	openDaemonDuckDBEngineForRun = func(context.Context, *config.Config, *store.Store) (*query.DuckDBEngine, error) {
+	openDaemonDuckDBEngineForRun = func(context.Context, *config.Config, *store.Store) (*analytics.Engine, error) {
 		return nil, sentinel
 	}
 	t.Cleanup(func() { openDaemonDuckDBEngineForRun = oldOpen })

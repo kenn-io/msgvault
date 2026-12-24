@@ -16,6 +16,7 @@ import (
 	"go.kenn.io/msgvault/internal/daemonclient"
 	mcpserver "go.kenn.io/msgvault/internal/mcp"
 	"go.kenn.io/msgvault/internal/query"
+	queryanalytics "go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -26,7 +27,7 @@ func assertProviderMailboxSavedViewMCP(t *testing.T, st *store.Store, path, anal
 	requirements := require.New(t)
 	assertions := assert.New(t)
 
-	engine, err := query.NewDuckDBEngine(t.Context(), analytics, path, st.DB())
+	engine, err := queryanalytics.Open(t.Context(), analytics, path, st.DB())
 	requirements.NoError(err)
 	defer func() { _ = engine.Close() }()
 	cfg := &config.Config{Server: config.ServerConfig{APIKey: "synthetic-mailbox-owner"}}

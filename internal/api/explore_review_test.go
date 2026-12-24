@@ -22,6 +22,7 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/explorecatalog"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
@@ -1796,7 +1797,7 @@ func updateExploreCacheState(t *testing.T, analyticsDir string, update func(*cac
 	require.NoError(t, os.WriteFile(cachepub.CacheStatePath(analyticsDir), data, 0o600))
 }
 
-func newExploreSemanticChatDuckDBFixture(t *testing.T) *query.DuckDBEngine {
+func newExploreSemanticChatDuckDBFixture(t *testing.T) *analytics.Engine {
 	t.Helper()
 	analyticsDir := t.TempDir()
 	db, err := sql.Open("duckdb", "")
@@ -1850,7 +1851,7 @@ func newExploreSemanticChatDuckDBFixture(t *testing.T) *query.DuckDBEngine {
 	})
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(cachepub.CacheStatePath(analyticsDir), state, 0o600))
-	engine, err := query.NewDuckDBEngine(t.Context(), analyticsDir, "", nil)
+	engine, err := analytics.Open(t.Context(), analyticsDir, "", nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, engine.Close()) })
 	return engine
@@ -1930,7 +1931,7 @@ func TestExplorePipeORPlainHashUnchanged(t *testing.T) {
 	assert.Equal(t, hashCanonicalValue(q, false), canonicalParsedExploreQuery(search.ParseOR("alpha from:a@example.org")))
 }
 
-func newExploreSearchFixture(t *testing.T, subjects []string) (*store.Store, *query.DuckDBEngine) {
+func newExploreSearchFixture(t *testing.T, subjects []string) (*store.Store, *analytics.Engine) {
 	t.Helper()
 	require := require.New(t)
 	st := testutil.NewSQLiteTestStore(t)

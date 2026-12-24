@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/importer"
 	"go.kenn.io/msgvault/internal/query"
+	queryanalytics "go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -41,8 +42,9 @@ func TestBuildCacheRelayedAuthors(t *testing.T) {
 	requirements.NoError(st.Close())
 	_, err = Build(t.Context(), path, analytics, false)
 	requirements.NoError(err)
-	engine, err := query.NewArchiveDuckDBEngine(t.Context(), analytics)
+	archive, err := query.NewArchiveDuckDBEngine(t.Context(), analytics)
 	requirements.NoError(err)
+	engine := &queryanalytics.Engine{DuckDBEngine: archive}
 	t.Cleanup(func() { _ = engine.Close() })
 	ids := make(map[int64]bool)
 	for _, login := range []string{"alice", "build[bot]"} {

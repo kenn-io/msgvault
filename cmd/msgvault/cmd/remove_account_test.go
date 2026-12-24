@@ -35,6 +35,7 @@ import (
 	"go.kenn.io/msgvault/internal/mscalendar"
 	"go.kenn.io/msgvault/internal/oauth"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/slack"
 	"go.kenn.io/msgvault/internal/store"
@@ -1018,10 +1019,10 @@ func TestRemoveAccountCmd_LiveSQLWhileRemovalPausedAfterCascade(t *testing.T) {
 	testCtx := testInvocationContext(t.Context(), cfg, invocationOptions{})
 	_, err = cachebuild.Build(t.Context(), dbPath, cfg.AnalyticsDir(), true)
 	require.NoError(err)
-	engine, err := query.NewDuckDBEngine(t.Context(), cfg.AnalyticsDir(), "", s.DB(), query.DuckDBOptions{LiveSQLWhenCacheUnavailable: true})
+	engine, err := analytics.Open(t.Context(), cfg.AnalyticsDir(), "", s.DB(), query.DuckDBOptions{LiveSQLWhenCacheUnavailable: true})
 	require.NoError(err)
 	t.Cleanup(func() { require.NoError(engine.Close()) })
-	strict, err := query.NewDuckDBEngine(t.Context(), cfg.AnalyticsDir(), "", s.DB())
+	strict, err := analytics.Open(t.Context(), cfg.AnalyticsDir(), "", s.DB())
 	require.NoError(err)
 	t.Cleanup(func() { require.NoError(strict.Close()) })
 	cascadePaused := make(chan struct{})

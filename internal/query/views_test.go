@@ -391,14 +391,14 @@ func TestMessageRecordsViewFollowsMessageTier(t *testing.T) {
 	coldID := b.AddMessage(parquettest.MessageOpt{Subject: "Order"})
 	dir, cleanup := b.Build()
 	t.Cleanup(cleanup)
-	rewriteParquetForTest(t, firstRequiredParquetForTest(t, dir, parquetviews.DatasetMessages), parquettest.MessagesCols+", conversation_tier", `
+	parquettest.RewriteParquet(t, parquettest.FirstRequiredParquet(t, dir, parquetviews.DatasetMessages), parquettest.MessagesCols+", conversation_tier", `
 		(1::BIGINT, 1::BIGINT, 'msg1', 200::BIGINT, 'Order', 'Preview', TIMESTAMP '2024-01-15 10:00:00', 0::BIGINT, false, false, 0, NULL::TIMESTAMP, 1::BIGINT, NULL::BIGINT, 'email', NULL::VARCHAR, false, 2024, 1, 'full'),
 		(2::BIGINT, 1::BIGINT, 'msg2', 201::BIGINT, 'Order', 'Preview', TIMESTAMP '2024-01-15 10:00:00', 0::BIGINT, false, false, 0, NULL::TIMESTAMP, 1::BIGINT, NULL::BIGINT, 'email', NULL::VARCHAR, false, 2024, 1, 'cold')`)
 	recordsDir := filepath.Join(dir, parquetviews.DatasetMessageRecords)
 	require.NoError(t, os.MkdirAll(recordsDir, 0o755))
-	rewriteParquetForTest(t, filepath.Join(recordsDir, "records.parquet"), "message_id, kind",
+	parquettest.RewriteParquet(t, filepath.Join(recordsDir, "records.parquet"), "message_id, kind",
 		fmt.Sprintf("(%d::BIGINT, 'order'), (%d::BIGINT, 'order')", fullID, coldID))
-	republishCacheStateForTest(t, dir)
+	parquettest.RepublishCacheState(t, dir)
 	engine, err := NewDuckDBEngine(t.Context(), dir, "", nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, engine.Close()) })

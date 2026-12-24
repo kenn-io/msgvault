@@ -14,7 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/config"
-	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/vector"
@@ -303,7 +303,7 @@ func newIdentityScopeSemanticServer(t *testing.T) *Server {
 	})
 }
 
-func newIdentityScopeDuckDBFixture(t *testing.T) *query.DuckDBEngine {
+func newIdentityScopeDuckDBFixture(t *testing.T) *analytics.Engine {
 	t.Helper()
 	analyticsDir := t.TempDir()
 	db, err := sql.Open("duckdb", "")
@@ -350,7 +350,7 @@ func newIdentityScopeDuckDBFixture(t *testing.T) *query.DuckDBEngine {
 	})
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(cachepub.CacheStatePath(analyticsDir), state, 0o600))
-	engine, err := query.NewDuckDBEngine(t.Context(), analyticsDir, "", nil)
+	engine, err := analytics.Open(t.Context(), analyticsDir, "", nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, engine.Close()) })
 	return engine

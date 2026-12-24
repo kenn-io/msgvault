@@ -141,9 +141,9 @@ func TestDuckDBSearchFast_UnscopedIncludesCachedMessageTypes(t *testing.T) {
 	b.AddSource("test@example.com")
 
 	messageTypes := []string{
-		messageTypeEmail,
+		MessageTypeEmail,
 		messageTypeMeetingTranscript,
-		messageTypeSMS,
+		MessageTypeSMS,
 		"whatsapp",
 		"imessage",
 		"teams",
@@ -161,7 +161,7 @@ func TestDuckDBSearchFast_UnscopedIncludesCachedMessageTypes(t *testing.T) {
 	}
 	b.AddMessage(parquettest.MessageOpt{
 		Subject:      "unrelated email",
-		MessageType:  messageTypeEmail,
+		MessageType:  MessageTypeEmail,
 		SizeEstimate: 9999,
 	})
 	b.SetEmptyAttachments()
@@ -213,16 +213,16 @@ func TestDuckDBSearchFast_UnscopedIncludesCachedMessageTypes(t *testing.T) {
 	filterScoped, err := engine.SearchFast(
 		ctx,
 		q,
-		MessageFilter{MessageType: messageTypeSMS},
+		MessageFilter{MessageType: MessageTypeSMS},
 		50,
 		0,
 	)
 	require.NoError(err, "SearchFast filter-scoped")
 	require.Len(filterScoped, 1, "filter message type remains authoritative")
-	assert.Equal(messageTypeSMS, filterScoped[0].MessageType)
+	assert.Equal(MessageTypeSMS, filterScoped[0].MessageType)
 
 	conflictingQuery := search.Parse("message_type:meeting_transcript cachewide needle")
-	conflictingFilter := MessageFilter{MessageType: messageTypeSMS}
+	conflictingFilter := MessageFilter{MessageType: MessageTypeSMS}
 	conflicting, err := engine.SearchFast(ctx, conflictingQuery, conflictingFilter, 50, 0)
 	require.NoError(err, "SearchFast conflicting scopes")
 	assert.Empty(conflicting, "conflicting explicit scopes")

@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
-	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -24,7 +24,7 @@ func TestStoreAPIAdapterExploreCursorDuringUpgrade(t *testing.T) {
  INSERT INTO messages(id,source_id,source_message_id,conversation_id,message_type,sent_at) VALUES
  (1,1,'page-1',1,'email','2026-07-01T00:00:00Z'), (2,1,'page-2',1,'email','2026-07-01T00:00:00Z')`)
 	require.NoError(t, err)
-	engine := query.NewLiveExploreEngine(st.DB(), path)
+	engine := analytics.NewLiveExploreEngine(st.DB(), path)
 	t.Cleanup(func() { require.NoError(t, engine.Close()) })
 	gate := api.NewSerialOperationGate()
 	release, ok := gate.BeginLabeledWorkContext(t.Context(), "archive upgrade")

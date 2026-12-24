@@ -20,30 +20,22 @@ import (
 )
 
 const (
-	messageTypeEmail    = "email"
-	messageTypeCalendar = "calendar_event"
-	sortDirectionAsc    = "asc"
-	sortDirectionDesc   = "desc"
-	sortFieldCount      = "count"
-	sortFieldKey        = "key"
-	sortFieldOccurredAt = "occurred_at"
+	MessageTypeEmail    = "email"
+	MessageTypeCalendar = "calendar_event"
+	SortDirectionAsc    = "asc"
+	SortDirectionDesc   = "desc"
+	SortFieldCount      = "count"
+	SortFieldKey        = "key"
+	SortFieldOccurredAt = "occurred_at"
 )
-
-// sqlSortDirections maps validated request sort directions to fixed SQL
-// keywords. ORDER BY fragments must interpolate these literal values — never
-// the request string itself — so request-provided text cannot reach SQL.
-var sqlSortDirections = map[string]string{
-	sortDirectionAsc:  "ASC",
-	sortDirectionDesc: "DESC",
-}
 
 // emailOnlyFilterMsg is the SQL condition restricting to email messages with "msg." alias (DuckDB).
 // NULL and empty string handle old data where message_type was not yet populated.
-const emailOnlyFilterMsg = "(msg.message_type = '" + messageTypeEmail + "' OR msg.message_type IS NULL OR msg.message_type = '')"
+const emailOnlyFilterMsg = "(msg.message_type = '" + MessageTypeEmail + "' OR msg.message_type IS NULL OR msg.message_type = '')"
 
 // emailOnlyFilterM is the SQL condition restricting to email messages with "m." alias (SQLite).
 // NULL and empty string handle old data where message_type was not yet populated.
-const emailOnlyFilterM = "(m.message_type = '" + messageTypeEmail + "' OR m.message_type IS NULL OR m.message_type = '')"
+const emailOnlyFilterM = "(m.message_type = '" + MessageTypeEmail + "' OR m.message_type IS NULL OR m.message_type = '')"
 
 // defaultsToEmail leaves OR defaults to each alternative.
 func defaultsToEmail(q *search.Query, filter *MessageFilter, accountScopes []search.AccountScope) bool {
@@ -58,7 +50,7 @@ func parseAnalyticsSearch(raw string, defaultEmail bool) *search.Query {
 	if defaultEmail && q.HasOR() {
 		for _, branch := range q.Alternatives {
 			if defaultsToEmail(branch, nil, nil) {
-				branch.MessageTypes = []string{messageTypeEmail}
+				branch.MessageTypes = []string{MessageTypeEmail}
 			}
 		}
 	}
@@ -537,7 +529,7 @@ func getMessageByQueryShared(ctx context.Context, db store.SQLReader, rebind reb
 	msg.ReplyToMessageID = related[0].ReplyToMessageID
 	msg.RelatedMessageID = related[0].RelatedMessageID
 	msg.LinkedMessageIDs = related[0].LinkedMessageIDs
-	if msg.MessageType == messageTypeCalendar {
+	if msg.MessageType == MessageTypeCalendar {
 		msg.Calendar = store.ParseCalendarProjection(metadata.String, originalDate.String)
 	}
 	if sentAt.Valid {

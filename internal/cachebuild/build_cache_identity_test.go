@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -754,7 +755,7 @@ func TestBuildCache_OwnerParticipantsHonorPrimaryEmailGuard(t *testing.T) {
 	assert.True(sourceNativeCoauthorIsOwner,
 		"the source-native sender must carry ownership")
 
-	engine, err := query.NewDuckDBEngine(t.Context(), analyticsDir, "", nil)
+	engine, err := analytics.Open(t.Context(), analyticsDir, "", nil)
 	require.NoError(err)
 	defer func() { require.NoError(engine.Close()) }()
 
@@ -899,8 +900,9 @@ func TestBuildCache_PeopleAfterMergeAndReversal(t *testing.T) {
 		t.Helper()
 		_, err := BuildAuto(ctx, path, dir)
 		require.NoError(err)
-		engine, err := query.NewArchiveDuckDBEngine(ctx, dir)
+		archive, err := query.NewArchiveDuckDBEngine(ctx, dir)
 		require.NoError(err)
+		engine := &analytics.Engine{DuckDBEngine: archive}
 		defer func() { _ = engine.Close() }()
 		people, err := engine.SearchPeople(ctx, query.PersonSearchRequest{Query: "alice", Page: query.PageSpec{Limit: 10}})
 		require.NoError(err)

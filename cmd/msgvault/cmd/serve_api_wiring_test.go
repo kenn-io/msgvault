@@ -23,6 +23,7 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/tasklinks"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -82,7 +83,7 @@ func TestPersonRenameHTTPRefreshesCachedPeople(t *testing.T) {
 	_, err = cachebuild.Build(t.Context(), dbPath, analyticsDir, true)
 	require.NoError(err)
 	messagesBefore := cachetest.SnapshotMessagesDatasetBytes(t, analyticsDir)
-	engine, err := query.NewDuckDBEngine(t.Context(), analyticsDir, "", nil)
+	engine, err := analytics.Open(t.Context(), analyticsDir, "", nil)
 	require.NoError(err)
 	t.Cleanup(func() { require.NoError(engine.Close()) })
 

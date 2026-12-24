@@ -987,7 +987,7 @@ func TestSQLiteEngine_GetDeletionTargetsByAggregateSearch_List(t *testing.T) {
 	require.NoError(err)
 
 	targets, err := env.Engine.GetDeletionTargetsByAggregateSearch(
-		env.Ctx, "Hello", MessageFilter{MessageType: messageTypeEmail}, ViewLists, listID,
+		env.Ctx, "Hello", MessageFilter{MessageType: MessageTypeEmail}, ViewLists, listID,
 	)
 	require.NoError(err)
 	ids, err := deletionTargetSourceMessageIDs(targets, nil)
@@ -1015,7 +1015,7 @@ func TestSQLiteEngine_GetDeletionTargetsByAggregateSearch_TimeGranularity(t *tes
 				env.Ctx,
 				"Hello",
 				MessageFilter{
-					MessageType: messageTypeEmail,
+					MessageType: MessageTypeEmail,
 					TimeRange:   TimeRange{Period: tt.period, Granularity: tt.granularity},
 				},
 				ViewTime,

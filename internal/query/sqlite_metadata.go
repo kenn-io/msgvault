@@ -20,7 +20,7 @@ func (e *SQLiteEngine) hasMetadataFTS(ctx context.Context) bool {
 		return false
 	}
 	var version string
-	if err := e.queryRowContext(ctx, `SELECT value FROM archive_metadata WHERE key='metadata_fts_version'`).Scan(&version); err != nil || version != "2" {
+	if err := e.QueryRowContext(ctx, `SELECT value FROM archive_metadata WHERE key='metadata_fts_version'`).Scan(&version); err != nil || version != "2" {
 		return false
 	}
 	e.metadataFTSMu.Lock()
@@ -31,7 +31,7 @@ func (e *SQLiteEngine) hasMetadataFTS(ctx context.Context) bool {
 	}
 	for _, table := range []string{"messages_metadata_fts", "participants_metadata_fts", "recipients_metadata_fts"} {
 		var id int64
-		err := e.queryRowContext(ctx, "SELECT rowid FROM "+table+" WHERE "+table+` MATCH '"msgvault-index-probe"' LIMIT 1`).Scan(&id)
+		err := e.QueryRowContext(ctx, "SELECT rowid FROM "+table+" WHERE "+table+` MATCH '"msgvault-index-probe"' LIMIT 1`).Scan(&id)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return false
 		}

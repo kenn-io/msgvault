@@ -19,6 +19,7 @@ import (
 	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -118,7 +119,7 @@ func insertRelationshipIndexMessage(t *testing.T, st *store.Store, message store
 
 func (f relationshipIndexHTTPFixture) newServer(t *testing.T, disableLegacyViews bool) *api.Server {
 	t.Helper()
-	engine, err := query.NewDuckDBEngine(
+	engine, err := analytics.Open(
 		t.Context(),
 		f.analyticsDir,
 		f.dbPath,

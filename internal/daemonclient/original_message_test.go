@@ -17,6 +17,7 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -193,7 +194,7 @@ func TestEngineRawIDDoesNotFallBackAfterDedupPurge(t *testing.T) {
 func TestEngineMapsUnsupportedOriginalExportThroughDaemon(t *testing.T) {
 	must := require.New(t)
 	st := testutil.NewTestStore(t)
-	engine, err := query.NewDuckDBEngine(t.Context(), "", "", nil)
+	engine, err := analytics.Open(t.Context(), "", "", nil)
 	must.NoError(err)
 	t.Cleanup(func() { _ = engine.Close() })
 	server := httptest.NewServer(api.NewServerWithOptions(api.ServerOptions{

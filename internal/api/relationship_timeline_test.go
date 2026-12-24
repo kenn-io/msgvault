@@ -14,7 +14,7 @@ import (
 	_ "github.com/duckdb/duckdb-go/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/query/querytest"
 )
@@ -146,11 +146,11 @@ func writeRelationshipTimelineFixture(t *testing.T, analyticsDir string, now tim
 // written fixture and returns both, so a test can later call
 // writeRelationshipTimelineFixture again against the same directory to
 // simulate a cache rebuild without recreating the engine.
-func newRelationshipTimelineDuckDBFixture(t *testing.T, now time.Time) (*query.DuckDBEngine, string) {
+func newRelationshipTimelineDuckDBFixture(t *testing.T, now time.Time) (*analytics.Engine, string) {
 	t.Helper()
 	analyticsDir := t.TempDir()
 	writeRelationshipTimelineFixture(t, analyticsDir, now, false)
-	engine, err := query.NewDuckDBEngine(t.Context(), analyticsDir, "", nil)
+	engine, err := analytics.Open(t.Context(), analyticsDir, "", nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, engine.Close()) })
 	return engine, analyticsDir

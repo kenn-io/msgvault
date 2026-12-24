@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/gcal"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -221,7 +222,7 @@ func TestBuildCache_RepairsLegacyOffsetTimestamps(t *testing.T) {
 			defer func() { _ = sqliteDB.Close() }()
 
 			sqliteEngine := query.NewSQLiteEngine(sqliteDB)
-			duckEngine, err := query.NewDuckDBEngine(t.Context(), analyticsDir, dbPath, sqliteDB)
+			duckEngine, err := analytics.Open(t.Context(), analyticsDir, dbPath, sqliteDB)
 			require.NoError(err)
 			defer func() { _ = duckEngine.Close() }()
 

@@ -1059,7 +1059,7 @@ func TestAggregateSearchMatchesDisplayedKeysAndStats(t *testing.T) {
 			env := newTestEnv(t)
 			env.EnableFTS()
 			tt.setup(env)
-			filter := MessageFilter{MessageType: messageTypeEmail}
+			filter := MessageFilter{MessageType: MessageTypeEmail}
 
 			rows, err := env.Engine.SubAggregate(env.Ctx, filter, tt.view,
 				AggregateOptions{SearchQuery: tt.query})

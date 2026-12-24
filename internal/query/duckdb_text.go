@@ -27,7 +27,7 @@ func (e *DuckDBEngine) TextSnapshotRevision(
 		return e.sqliteEngine.TextSnapshotRevision(ctx, scope)
 	}
 
-	release, err := e.acquireCacheRead(ctx)
+	release, err := e.AcquireCacheRead(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -155,13 +155,13 @@ func (e *DuckDBEngine) buildTextFilterConditions(
 		conditions = append(conditions,
 			"msg.sent_at >= CAST(? AS TIMESTAMP)")
 		args = append(args,
-			duckDBDateParam(*filter.After))
+			DuckDBDateParam(*filter.After))
 	}
 	if filter.Before != nil {
 		conditions = append(conditions,
 			"msg.sent_at < CAST(? AS TIMESTAMP)")
 		args = append(args,
-			duckDBDateParam(*filter.Before))
+			DuckDBDateParam(*filter.Before))
 	}
 
 	return strings.Join(conditions, " AND "), args
@@ -172,7 +172,7 @@ func (e *DuckDBEngine) buildTextFilterConditions(
 func (e *DuckDBEngine) ListConversations(
 	ctx context.Context, filter TextFilter,
 ) ([]ConversationRow, error) {
-	release, err := e.acquireQuerySlot(ctx)
+	release, err := e.AcquireQuerySlot(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -185,7 +185,7 @@ func (e *DuckDBEngine) ListConversations(
 func (e *DuckDBEngine) ListConversationsSnapshot(
 	ctx context.Context, filter TextFilter,
 ) ([]ConversationRow, string, error) {
-	release, err := e.acquireQuerySlot(ctx)
+	release, err := e.AcquireQuerySlot(ctx)
 	if err != nil {
 		if e.useLiveSQL(err) {
 			return e.sqliteEngine.ListConversationsSnapshot(ctx, filter)
@@ -340,7 +340,7 @@ func (e *DuckDBEngine) TextAggregate(
 ) ([]AggregateRow, error) {
 	// Gate here, not in the shared runAggregation helper: Aggregate and
 	// SubAggregate already hold a slot when they reach it.
-	release, err := e.acquireQuerySlot(ctx)
+	release, err := e.AcquireQuerySlot(ctx)
 	if err != nil {
 		if e.useLiveSQL(err) {
 			return e.sqliteEngine.TextAggregate(ctx, viewType, opts)
@@ -366,13 +366,13 @@ func (e *DuckDBEngine) TextAggregate(
 		conditions = append(conditions,
 			"msg.sent_at >= CAST(? AS TIMESTAMP)")
 		args = append(args,
-			duckDBDateParam(*opts.After))
+			DuckDBDateParam(*opts.After))
 	}
 	if opts.Before != nil {
 		conditions = append(conditions,
 			"msg.sent_at < CAST(? AS TIMESTAMP)")
 		args = append(args,
-			duckDBDateParam(*opts.Before))
+			DuckDBDateParam(*opts.Before))
 	}
 
 	// Search filter on key columns.
@@ -415,7 +415,7 @@ func (e *DuckDBEngine) ListConversationMessages(
 		return nil, nil
 	}
 
-	release, err := e.acquireQuerySlot(ctx)
+	release, err := e.AcquireQuerySlot(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -432,7 +432,7 @@ func (e *DuckDBEngine) ListConversationMessagesSnapshot(
 	if e.sqliteEngine != nil {
 		return e.sqliteEngine.ListConversationMessagesSnapshot(ctx, convID, filter)
 	}
-	release, err := e.acquireQuerySlot(ctx)
+	release, err := e.AcquireQuerySlot(ctx)
 	if err != nil {
 		return nil, "", err
 	}
@@ -558,7 +558,7 @@ func (e *DuckDBEngine) TextSearch(
 func (e *DuckDBEngine) GetTextStats(
 	ctx context.Context, opts TextStatsOptions,
 ) (*TotalStats, error) {
-	release, err := e.acquireQuerySlot(ctx)
+	release, err := e.AcquireQuerySlot(ctx)
 	if err != nil {
 		if e.useLiveSQL(err) {
 			return e.sqliteEngine.GetTextStats(ctx, opts)

@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -61,7 +62,7 @@ func TestGmailSnippetBackfillInvalidatesAndRebuildsAnalyticsCache(t *testing.T) 
 	require.NoError(err)
 	assert.False(rebuilt.Skipped, "snippet backfill must invalidate an existing analytics cache")
 
-	eng, err := query.NewDuckDBEngine(ctx, analyticsDir, dbPath, st.DB())
+	eng, err := analytics.Open(ctx, analyticsDir, dbPath, st.DB())
 	require.NoError(err)
 	t.Cleanup(func() { _ = eng.Close() })
 
