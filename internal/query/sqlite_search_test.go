@@ -883,3 +883,43 @@ func TestSearchFilenameLiteralFilters(t *testing.T) {
 	require.Len(t, rows, 1)
 	assert.Equal(t, id, rows[0].ID)
 }
+
+func TestSearchByDomains_MissingDomainUsesParticipantIndex(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	dialect := &rebindRecordingDialect{Dialect: SQLiteQueryDialect{}}
+	engine := NewEngineWithDialect(env.DB, dialect)
+	got, err := engine.SearchByDomains(t.Context(), []string{"missing.example"}, nil, nil, 10, 0, nil)
+	require.NoError(t, err)
+	assert.Empty(t, got.Messages)
+
+	var plan []string
+	for _, q := range dialect.queries {
+		args := make([]any, strings.Count(q, "?"))
+		rows, err := env.DB.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+q, args...)
+		require.NoError(t, err)
+		for rows.Next() {
+			var id, parent, unused int
+			var detail string
+			require.NoError(t, rows.Scan(&id, &parent, &unused, &detail))
+			plan = append(plan, detail)
+		}
+		require.NoError(t, rows.Err())
+		require.NoError(t, rows.Close())
+	}
+	assert.Contains(t, strings.Join(plan, "\n"), "SEARCH mr_dom USING INDEX idx_message_recipients_participant")
+}
+
+func TestSearchByDomains_RelayAndParticipantMatches(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	_, err := env.DB.ExecContext(t.Context(), `
+		UPDATE message_recipients SET is_relayed = TRUE, email_address = 'sender@Relay.example'
+		WHERE recipient_type = 'from' AND message_id IN (1, 2);
+		UPDATE participants SET domain = 'rare.example', email_address = 'carol@rare.example' WHERE id = 3`)
+	require.NoError(t, err)
+
+	got, err := env.Engine.SearchByDomains(t.Context(), []string{"RELAY.example", "rare.example"}, nil, nil, 10, 0, []int64{1})
+	require.NoError(t, err)
+	assertMessageIDs(t, got.Messages, []int64{2, 1})
+}

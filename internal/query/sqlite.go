@@ -2107,19 +2107,37 @@ func (e *SQLiteEngine) SearchByDomains(ctx context.Context, domains []string, af
 		args = append(args, strings.ToLower(d))
 	}
 
-	conditions := []string{emailOnlyFilterM}
-	// Hide dedup losers (deleted_at) and source-deleted rows so this MCP-facing
-	// surface matches the visibility rules of Search/SearchFast.
-	conditions = append(conditions,
-		store.LiveMessagesWhere("m", true), store.FullMessageWhere("m"),
-		fmt.Sprintf(`EXISTS (
-		SELECT 1 FROM message_recipients mr_dom
-		JOIN participants p_dom ON p_dom.id = mr_dom.participant_id
-		WHERE mr_dom.message_id = m.id
-		  AND LOWER(%s) IN (%s)
-		  AND %s
-	)`, identityindex.SenderDomainExpr("mr_dom", "p_dom"), strings.Join(placeholders, ", "), eligibleSenderAddressSQL("mr_dom", "p_dom")))
+	list := strings.Join(placeholders, ", ")
+	match := fmt.Sprintf(`LOWER(%s) IN (%s) AND %s`, identityindex.SenderDomainExpr("mr_dom", "p_dom"), list, eligibleSenderAddressSQL("mr_dom", "p_dom"))
+	recipients := ` FROM message_recipients mr_dom JOIN participants p_dom ON p_dom.id = mr_dom.participant_id`
+	domainFilter := `EXISTS (SELECT 1` + recipients + ` WHERE mr_dom.message_id = m.id AND ` + match + `)`
+	if _, pg := e.dialect.(PostgreSQLQueryDialect); !pg {
+		// If at least four of the newest 64 messages match, keep walking
+		// the date index so a common domain can fill a page and stop.
+		var common bool
+		err := e.queryRowContext(ctx, `SELECT EXISTS (
+			SELECT 1 FROM (SELECT id FROM messages ORDER BY sent_at DESC LIMIT 64) m
+			WHERE `+domainFilter+` LIMIT 1 OFFSET 3)`, args...).Scan(&common)
+		if err != nil {
+			return DomainSearchResult{}, fmt.Errorf("sample domain matches: %w", err)
+		}
+		if !common {
+			// Resolve ordinary addresses once per participant. Relayed mail
+			// can have a different envelope domain on each message.
+			domainFilter = `m.id IN (
+				SELECT mr_dom.message_id FROM message_recipients mr_dom
+				WHERE NOT mr_dom.is_relayed AND mr_dom.participant_id IN (
+					SELECT p.id FROM participants p WHERE LOWER(p.domain) IN (` + list + `)
+					AND ` + store.FullParticipantValueWhere("p.id", "'email'", "p.email_address") + `
+				)
+				UNION ALL
+				SELECT mr_dom.message_id` + recipients + ` WHERE mr_dom.is_relayed AND ` + match + `
+			)`
+			args = append(args, args...)
+		}
+	}
 
+	conditions := []string{emailOnlyFilterM, store.LiveMessagesWhere("m", true), store.FullMessageWhere("m"), domainFilter}
 	conditions, args = appendSourceFilter(conditions, args, "m.", nil, sourceIDs)
 	if after != nil {
 		conditions = append(conditions, e.dialect.DateComparison("m.sent_at", ">="))
