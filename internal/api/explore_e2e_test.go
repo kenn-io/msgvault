@@ -188,6 +188,27 @@ func TestExploreGroupsGroupKeyHydratesLowRankedGroupEndToEnd(t *testing.T) {
 	assertions.Equal(int64(0), body.TotalCount)
 }
 
+func TestExplorePreflightBlocksDeletionAcrossAccounts(t *testing.T) {
+	t.Parallel()
+	engine, _ := newExploreDuckDBFixtureWithClusters(t, exploreFixtureDefaultMessages, exploreFixtureDefaultRecipients, "", 3, identityCacheFixtureOptions{
+		sources: `(1::BIGINT, 'a@example.test', 'gmail'), (2::BIGINT, 'b@example.test', 'msmail')`,
+	})
+	srv := newTestServerWithEngine(t, engine)
+	explore := postExploreJSON(t, srv, "/api/v1/explore", `{}`)
+	require.Equal(t, http.StatusOK, explore.Code, explore.Body.String())
+	var page ExploreHTTPResponse
+	require.NoError(t, json.Unmarshal(explore.Body.Bytes(), &page))
+	response := postExploreJSON(t, srv, "/api/v1/explore/preflight", fmt.Sprintf(`{
+		"selection":{"mode":"all_matching","predicate":{},"cache_revision":%q}
+	}`, page.CacheRevision))
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	var review ExplorePreflightResponse
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &review))
+	assert.Contains(t, review.UnavailableActions, ExploreUnavailableAction{
+		Action: "stage_deletion", Reason: "multi_account_selection:a@example.test (gmail), b@example.test (msmail)",
+	})
+}
+
 func TestExplorePreflightPinsRevisionAndExcludesCompletePredicate(t *testing.T) {
 	t.Parallel()
 	assertions := assert.New(t)
@@ -1097,6 +1118,9 @@ func newExploreDuckDBFixtureWithClusters(
 ) (*query.DuckDBEngine, string) {
 	tb.Helper()
 	clusters, noClusters := clusterValues, clusterValues == ""
+	if options.sources == "" {
+		options.sources = `(1::BIGINT, 'archive-a@example.com', 'gmail'), (2::BIGINT, 'archive-b@example.com', 'imap')`
+	}
 	if noClusters {
 		clusters = `(0::BIGINT, 0::BIGINT)`
 	}
@@ -1109,7 +1133,7 @@ func newExploreDuckDBFixtureWithClusters(
 			columns: "id, source_id, source_message_id, conversation_id, subject, snippet, sent_at, size_estimate, has_attachments, attachment_count, deleted_from_source_at, sender_id, owner_participant_id, message_type, list_id, is_from_me, year, month",
 			values:  messageValues,
 		},
-		{dir: "sources", file: "sources.parquet", columns: "id, account_email, source_type", values: `(1::BIGINT, 'archive-a@example.com', 'gmail'), (2::BIGINT, 'archive-b@example.com', 'imap')`},
+		{dir: "sources", file: "sources.parquet", columns: "id, account_email, source_type", values: options.sources},
 		{dir: "participants", file: "participants.parquet", columns: "id, email_address, domain, display_name, phone_number", values: `(1::BIGINT, 'alice@example.com', 'example.com', 'Alice', ''), (2::BIGINT, 'bob@members.example', 'members.example', 'Bob', '')`},
 		{dir: "participant_identifiers", file: "participant_identifiers.parquet", columns: "participant_id, identifier_type, identifier_value, display_value, is_primary", values: `(1::BIGINT, 'email', 'alice@example.com', 'alice@example.com', true), (2::BIGINT, 'email', 'bob@members.example', 'bob@members.example', true)`},
 		{dir: "message_recipients", file: "message_recipients.parquet", columns: "message_id, participant_id, recipient_type, display_name", values: recipientValues},

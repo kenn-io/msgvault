@@ -4963,12 +4963,15 @@ type EntryRow struct {
 	Preview                    string              `json:"preview" validate:"required"`
 
 	// ReadState Provider read status last observed by sync; separate from msgvault local read state.
-	ReadState        *EntryRowReadState `json:"read_state,omitempty"`
-	SenderLabel      *string            `json:"sender_label,omitzero"`
-	SourceID         int64              `json:"source_id"`
-	SourceIdentifier string             `json:"source_identifier" validate:"required"`
-	SourceType       string             `json:"source_type" validate:"required"`
-	Title            string             `json:"title" validate:"required"`
+	ReadState   *EntryRowReadState `json:"read_state,omitempty"`
+	SenderLabel *string            `json:"sender_label,omitzero"`
+
+	// SenderParticipantID Participant who sent the anchor message, when known.
+	SenderParticipantID *int64 `json:"sender_participant_id,omitempty"`
+	SourceID            int64  `json:"source_id"`
+	SourceIdentifier    string `json:"source_identifier" validate:"required"`
+	SourceType          string `json:"source_type" validate:"required"`
+	Title               string `json:"title" validate:"required"`
 }
 
 func (e EntryRow) Validate() error {
@@ -18063,26 +18066,29 @@ func (s StatsView) Validate() error {
 }
 
 type Status struct {
-	ActiveLeases           int64             `json:"active_leases"`
-	Converged              int64             `json:"converged"`
-	ConvergenceRatio       float64           `json:"convergence_ratio"`
-	ConvergenceTotal       int64             `json:"convergence_total"`
-	Current                int64             `json:"current"`
-	DuplicateCost          DuplicateCostRisk `json:"duplicate_cost"`
-	Eligible               int64             `json:"eligible"`
-	Formats                []FormatCoverage  `json:"formats" validate:"required"`
-	Generation             VisualGeneration  `json:"generation"`
-	JournalCursor          int64             `json:"journal_cursor"`
-	JournalHighWater       int64             `json:"journal_high_water"`
-	JournalLag             int64             `json:"journal_lag"`
-	ReconciliationComplete bool              `json:"reconciliation_complete"`
-	Retryable              int64             `json:"retryable"`
-	Stale                  int64             `json:"stale"`
-	Terminal               int64             `json:"terminal"`
-	Tombstoned             int64             `json:"tombstoned"`
-	Unavailable            int64             `json:"unavailable"`
-	UnknownRole            int64             `json:"unknown_role"`
-	Usage                  ProviderUsage     `json:"usage"`
+	ActiveLeases     int64             `json:"active_leases"`
+	Converged        int64             `json:"converged"`
+	ConvergenceRatio float64           `json:"convergence_ratio"`
+	ConvergenceTotal int64             `json:"convergence_total"`
+	Current          int64             `json:"current"`
+	DuplicateCost    DuplicateCostRisk `json:"duplicate_cost"`
+	Eligible         int64             `json:"eligible"`
+	Formats          []FormatCoverage  `json:"formats" validate:"required"`
+	Generation       VisualGeneration  `json:"generation"`
+	JournalCursor    int64             `json:"journal_cursor"`
+	JournalHighWater int64             `json:"journal_high_water"`
+	JournalLag       int64             `json:"journal_lag"`
+
+	// Local The built-in model indexes attachments on the daemon's computer
+	Local                  bool          `json:"local"`
+	ReconciliationComplete bool          `json:"reconciliation_complete"`
+	Retryable              int64         `json:"retryable"`
+	Stale                  int64         `json:"stale"`
+	Terminal               int64         `json:"terminal"`
+	Tombstoned             int64         `json:"tombstoned"`
+	Unavailable            int64         `json:"unavailable"`
+	UnknownRole            int64         `json:"unknown_role"`
+	Usage                  ProviderUsage `json:"usage"`
 }
 
 func (s Status) Validate() error {

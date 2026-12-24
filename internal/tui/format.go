@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -58,8 +59,13 @@ func applyHighlight(text string, terms []string) string {
 	if len(terms) == 0 {
 		return text
 	}
-	plainText := ansi.Strip(text)
-	intervals := findHighlightIntervals(plainText, terms)
+	return applyIntervals(text, findHighlightIntervals(ansi.Strip(text), terms), -1)
+}
+
+// applyIntervals styles the given sorted, non-overlapping rune ranges of
+// text's printable characters. intervals[current] gets currentMatchStyle; pass -1
+// for none.
+func applyIntervals(text string, intervals []highlightInterval, current int) string {
 	if len(intervals) == 0 {
 		return text
 	}
@@ -70,6 +76,7 @@ func applyHighlight(text string, terms []string) string {
 	if !found || prefix == "" {
 		return text
 	}
+	currentPrefix, _, _ := strings.Cut(currentMatchStyle.Render(marker), marker)
 
 	var result strings.Builder
 	var sgrHistory strings.Builder
@@ -78,6 +85,12 @@ func applyHighlight(text string, terms []string) string {
 	visibleRune := 0
 	intervalIndex := 0
 	inHighlight := false
+	opening := func() string {
+		if intervalIndex == current {
+			return currentPrefix
+		}
+		return prefix
+	}
 	for len(text) > 0 {
 		sequence, _, bytesRead, newState := ansi.DecodeSequence(text, state, nil)
 		if bytesRead == 0 {
@@ -92,7 +105,7 @@ func applyHighlight(text string, terms []string) string {
 			if strings.HasPrefix(sequence, "\x1b[") && strings.HasSuffix(sequence, "m") {
 				sgrHistory.WriteString(sequence)
 				if inHighlight {
-					result.WriteString(prefix)
+					result.WriteString(opening())
 				}
 			}
 			continue
@@ -100,7 +113,7 @@ func applyHighlight(text string, terms []string) string {
 
 		for _, char := range plainSequence {
 			if intervalIndex < len(intervals) && visibleRune == intervals[intervalIndex].start {
-				result.WriteString(prefix)
+				result.WriteString(opening())
 				inHighlight = true
 			}
 			result.WriteRune(char)
@@ -113,6 +126,11 @@ func applyHighlight(text string, terms []string) string {
 			}
 		}
 	}
+	// A range may run past the text, over spaces dropped at a wrap.
+	if inHighlight {
+		result.WriteString(suffix)
+		result.WriteString(sgrHistory.String())
+	}
 	return result.String()
 }
 
@@ -123,24 +141,7 @@ func findHighlightIntervals(text string, terms []string) []highlightInterval {
 	lowerRunes := []rune(strings.ToLower(text))
 	var intervals []highlightInterval
 	for _, term := range terms {
-		termLowerRunes := []rune(strings.ToLower(term))
-		tLen := len(termLowerRunes)
-		if tLen == 0 {
-			continue
-		}
-		for i := 0; i <= len(lowerRunes)-tLen; i++ {
-			match := true
-			for j := range tLen {
-				if lowerRunes[i+j] != termLowerRunes[j] {
-					match = false
-					break
-				}
-			}
-			if match {
-				intervals = append(intervals, highlightInterval{i, i + tLen})
-				i += tLen - 1 // skip past this match
-			}
-		}
+		intervals = append(intervals, termIntervals(lowerRunes, []rune(strings.ToLower(term)))...)
 	}
 	if len(intervals) == 0 {
 		return nil
@@ -164,6 +165,23 @@ func findHighlightIntervals(text string, terms []string) []highlightInterval {
 		}
 	}
 	return merged
+}
+
+// termIntervals returns each non-overlapping occurrence of term in text. Both
+// must already be lower case.
+func termIntervals(text, term []rune) []highlightInterval {
+	tLen := len(term)
+	if tLen == 0 {
+		return nil
+	}
+	var intervals []highlightInterval
+	for i := 0; i <= len(text)-tLen; i++ {
+		if slices.Equal(text[i:i+tLen], term) {
+			intervals = append(intervals, highlightInterval{i, i + tLen})
+			i += tLen - 1 // skip past this match
+		}
+	}
+	return intervals
 }
 
 // formatBytes formats a byte count as a human-readable string (e.g., "1.5 KB").
