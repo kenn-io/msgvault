@@ -1,4 +1,4 @@
-package tui
+package actions
 
 import (
 	"bytes"
@@ -15,11 +15,11 @@ import (
 )
 
 // Keep save completion separate from actions that own the view's loading state.
-type saveMessageResultMsg ExportResultMsg
+type SaveMessageResultMsg ExportResultMsg
 
 // SaveMessage saves the archived email, including MIME attachments, in the
 // current directory. Capture the destination and identity before queuing I/O.
-func (c *ActionController) SaveMessage(detail *query.MessageDetail) tea.Cmd {
+func (c *Controller) SaveMessage(detail *query.MessageDetail) tea.Cmd {
 	if detail == nil {
 		return nil
 	}
@@ -43,7 +43,7 @@ func (c *ActionController) SaveMessage(detail *query.MessageDetail) tea.Cmd {
 			return fail(fmt.Errorf("read message: %w", err))
 		}
 		// A later sync or duplicate merge can supply the raw email, so a
-		// retry can succeed.
+		// Retry can succeed.
 		if len(raw) == 0 {
 			return fail(errors.New("raw email is not available in the archive"))
 		}
@@ -59,5 +59,5 @@ func (c *ActionController) SaveMessage(detail *query.MessageDetail) tea.Cmd {
 			return fail(fmt.Errorf("write message file: %w", errors.Join(err, removeErr)))
 		}
 		return ExportResultMsg{Title: "Message Saved", Result: "Saved to:\n" + path}
-	}, func(result ExportResultMsg) tea.Msg { return saveMessageResultMsg(result) })
+	}, func(result ExportResultMsg) tea.Msg { return SaveMessageResultMsg(result) })
 }

@@ -13,6 +13,7 @@ import (
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/querytest"
 	"go.kenn.io/msgvault/internal/search"
+	"go.kenn.io/msgvault/internal/tui/actions"
 )
 
 // ansiStart is the escape sequence prefix found in styled terminal output.
@@ -86,7 +87,7 @@ type TestModelBuilder struct {
 	stats              *query.TotalStats
 	contextStats       *query.TotalStats
 	activeSearchQuery  string
-	activeSearchMode   *searchModeKind
+	activeSearchMode   *actions.SearchMode
 	selectedAggregates *selectedAggregates
 	distribution       string
 }
@@ -703,7 +704,7 @@ func drillDown(t *testing.T, m Model) Model {
 // -----------------------------------------------------------------------------
 
 // WithActiveSearch configures the builder's model for inline search state.
-func (b *TestModelBuilder) WithActiveSearch(q string, mode searchModeKind) *TestModelBuilder {
+func (b *TestModelBuilder) WithActiveSearch(q string, mode actions.SearchMode) *TestModelBuilder {
 	b.activeSearchQuery = q
 	b.activeSearchMode = &mode
 	return b
@@ -761,7 +762,7 @@ func assertContextStats(t *testing.T, m Model, wantCount int, wantSize int64, wa
 }
 
 // assertSearchMode checks the model's searchMode field.
-func assertSearchMode(t *testing.T, m Model, expected searchModeKind) {
+func assertSearchMode(t *testing.T, m Model, expected actions.SearchMode) {
 	t.Helper()
 	assert.Equal(t, expected, m.searchMode, "searchMode")
 }

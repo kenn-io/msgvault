@@ -15,6 +15,8 @@ import (
 	"go.kenn.io/msgvault/internal/peoplebrowser"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/tui/actions"
+	"go.kenn.io/msgvault/internal/tui/tuitest"
 )
 
 type fakePeopleAttributesBackend struct {
@@ -154,18 +156,6 @@ func textPeopleValue(value string) store.AttributeValue {
 	return store.AttributeValue{Type: store.AttributeValueText, Text: &value}
 }
 
-func runPeopleCommandMessage[T any](t *testing.T, cmd tea.Cmd) T {
-	t.Helper()
-	for _, msg := range runBatchCommand(t, cmd) {
-		if typed, ok := msg.(T); ok {
-			return typed
-		}
-	}
-	require.FailNow(t, "command did not return expected People message")
-	var zero T
-	return zero
-}
-
 var expectedPeopleFieldChoices = []struct {
 	kind  peoplebrowser.FieldKind
 	label string
@@ -210,7 +200,7 @@ func TestPeoplePromotionIsExplicitAndKeepsContactTab(t *testing.T) {
 
 	originalTab := model.peopleState.tab
 	model, cmd = sendKey(t, model, key('p'))
-	loaded := runPeopleCommandMessage[peoplePromotedMsg](t, cmd)
+	loaded := tuitest.CommandMessage[peoplePromotedMsg](t, cmd)
 	assert.Equal([]int64{7}, backend.promoteRequests)
 	assert.Equal(originalTab, model.peopleState.tab)
 
@@ -219,7 +209,7 @@ func TestPeoplePromotionIsExplicitAndKeepsContactTab(t *testing.T) {
 	assert.Equal(originalTab, model.peopleState.tab)
 	require.NotNil(t, model.peopleState.contact.Profile)
 	assert.Equal(int64(51), model.peopleState.contact.Profile.ID)
-	attributesLoaded := runPeopleCommandMessage[peopleAttributesLoadedMsg](t, reload)
+	attributesLoaded := tuitest.CommandMessage[peopleAttributesLoadedMsg](t, reload)
 	assert.Equal([]int64{51}, backend.attributeRequests)
 	model = sendMsg(t, model, attributesLoaded)
 	assert.True(model.peopleState.attributesLoaded)
@@ -243,7 +233,7 @@ func TestPeoplePromotionBlocksTabChangesAndDuplicateRequest(t *testing.T) {
 
 	model, promote := sendKey(t, model, key('p'))
 	requestID := model.peopleState.requestID
-	loaded := runPeopleCommandMessage[peoplePromotedMsg](t, promote)
+	loaded := tuitest.CommandMessage[peoplePromotedMsg](t, promote)
 	require.Equal([]int64{7}, backend.promoteRequests)
 
 	model, cmd := sendKey(t, model, keyTab())
@@ -267,7 +257,7 @@ func TestPeoplePromotionBlocksTabChangesAndDuplicateRequest(t *testing.T) {
 	require.NotNil(model.peopleState.contact.Profile)
 	assert.Equal(int64(51), model.peopleState.contact.Profile.ID)
 	assert.Equal(peopleTabAttributes, model.peopleState.tab)
-	attributesLoaded := runPeopleCommandMessage[peopleAttributesLoadedMsg](t, reload)
+	attributesLoaded := tuitest.CommandMessage[peopleAttributesLoadedMsg](t, reload)
 	_ = sendMsg(t, model, attributesLoaded)
 	assert.Equal([]int64{51}, backend.attributeRequests)
 	assert.Equal([]int64{7}, backend.promoteRequests)
@@ -446,7 +436,7 @@ func TestPeopleNewFieldCreationOpensFirstValueForm(t *testing.T) {
 			model.peopleState.form.fieldFocus = peopleFieldFocusSave
 
 			model, cmd := sendKey(t, model, keyEnter())
-			created := runPeopleCommandMessage[peopleFieldCreatedMsg](t, cmd)
+			created := tuitest.CommandMessage[peopleFieldCreatedMsg](t, cmd)
 			require.Len(backend.createdFields, 1)
 			assert.Equal(peoplebrowser.NewField{
 				Label: "Custom field", Kind: choice.kind,
@@ -499,7 +489,7 @@ func TestPeopleAttributeEnterAddsEmptyOrAdditionalValueAndEditUsesSelection(t *t
 		model.peopleState.form.valueInput.SetValue("4.5")
 
 		model, cmd := sendKey(t, model, keyEnter())
-		_ = runPeopleCommandMessage[peopleAttributeSetMsg](t, cmd)
+		_ = tuitest.CommandMessage[peopleAttributeSetMsg](t, cmd)
 
 		require.Len(backend.setRequests, 1)
 		assert.Nil(t, backend.setRequests[0].Ordinal)
@@ -554,7 +544,7 @@ func TestPeopleAttributeDraftParsing(t *testing.T) {
 		{name: "date", definition: editablePeopleDefinition("date", "Date", store.AttributeValueDate, store.AttributeFieldDate, store.AttributeCardinalitySingle), draft: "2024-02-29", want: store.AttributeValue{Type: store.AttributeValueDate, Date: new("2024-02-29")}},
 		{name: "datetime", definition: editablePeopleDefinition("datetime", "Datetime", store.AttributeValueTimestamp, store.AttributeFieldTimestamp, store.AttributeCardinalitySingle), draft: timestamp.Format(time.RFC3339Nano), want: store.AttributeValue{Type: store.AttributeValueTimestamp, Timestamp: &timestamp}},
 		{name: "URL", definition: editablePeopleDefinition("url", "URL", store.AttributeValueText, store.AttributeFieldURL, store.AttributeCardinalitySingle), draft: "https://example.test/a", want: textPeopleValue("https://example.test/a")},
-		{name: emailMessageType, definition: editablePeopleDefinition(emailMessageType, "Email", store.AttributeValueText, store.AttributeFieldEmail, store.AttributeCardinalitySingle), draft: "alice@example.test", want: textPeopleValue("alice@example.test")},
+		{name: actions.EmailMessageType, definition: editablePeopleDefinition(actions.EmailMessageType, "Email", store.AttributeValueText, store.AttributeFieldEmail, store.AttributeCardinalitySingle), draft: "alice@example.test", want: textPeopleValue("alice@example.test")},
 		{name: "phone", definition: editablePeopleDefinition("phone", "Phone", store.AttributeValueText, store.AttributeFieldPhone, store.AttributeCardinalitySingle), draft: "+1 555 0100", want: textPeopleValue("+1 555 0100")},
 		{name: "JSON", definition: editablePeopleDefinition("json", "JSON", store.AttributeValueJSON, store.AttributeFieldJSON, store.AttributeCardinalitySingle), draft: ` {"enabled":true} `, want: store.AttributeValue{Type: store.AttributeValueJSON, JSON: json.RawMessage(` {"enabled":true} `)}},
 	}
@@ -636,7 +626,7 @@ func TestPeopleAttributeEditUsesCASAndReloadsWithoutDirectMutation(t *testing.T)
 	model.peopleState.form.valueInput.SetValue("my draft")
 
 	model, cmd := sendKey(t, model, keyEnter())
-	set := runPeopleCommandMessage[peopleAttributeSetMsg](t, cmd)
+	set := tuitest.CommandMessage[peopleAttributeSetMsg](t, cmd)
 	require.Len(backend.setRequests, 1)
 	request := backend.setRequests[0]
 	assert.Equal(int64(51), request.PersonID)
@@ -654,7 +644,7 @@ func TestPeopleAttributeEditUsesCASAndReloadsWithoutDirectMutation(t *testing.T)
 	assert.Equal(int64(40), model.peopleState.attributes.Groups[0].Current[0].ID)
 	assert.Equal("old server value", *model.peopleState.attributes.Groups[0].Current[0].Value.Text)
 
-	loaded := runPeopleCommandMessage[peopleAttributesLoadedMsg](t, reload)
+	loaded := tuitest.CommandMessage[peopleAttributesLoadedMsg](t, reload)
 	model = sendMsg(t, model, loaded)
 	require.Len(model.peopleState.attributes.Groups[0].Current, 1)
 	assert.Equal(int64(41), model.peopleState.attributes.Groups[0].Current[0].ID)
@@ -690,7 +680,7 @@ func TestPeopleAttributeStaleConflictKeepsDraftAndRequiresResubmit(t *testing.T)
 	model.peopleState.form.valueInput.SetValue("new draft")
 
 	model, cmd := sendKey(t, model, keyEnter())
-	stale := runPeopleCommandMessage[peopleAttributeSetMsg](t, cmd)
+	stale := tuitest.CommandMessage[peopleAttributeSetMsg](t, cmd)
 	updated, reload := model.Update(stale)
 	model = asModel(t, updated)
 
@@ -712,7 +702,7 @@ func TestPeopleAttributeStaleConflictKeepsDraftAndRequiresResubmit(t *testing.T)
 	assert.Equal(requestID, model.peopleState.requestID)
 	assert.Len(backend.setRequests, 1, "Enter cannot write before stale reload completes")
 
-	loaded := runPeopleCommandMessage[peopleAttributesLoadedMsg](t, reload)
+	loaded := tuitest.CommandMessage[peopleAttributesLoadedMsg](t, reload)
 	model = sendMsg(t, model, loaded)
 	assert.Equal("new draft", model.peopleState.form.draft)
 	assert.Equal("current server value", model.peopleState.form.serverValue)
@@ -723,7 +713,7 @@ func TestPeopleAttributeStaleConflictKeepsDraftAndRequiresResubmit(t *testing.T)
 	assert.Len(backend.setRequests, 1, "reload must not resubmit the preserved draft")
 
 	model, secondSubmit := sendKey(t, model, keyEnter())
-	_ = runPeopleCommandMessage[peopleAttributeSetMsg](t, secondSubmit)
+	_ = tuitest.CommandMessage[peopleAttributeSetMsg](t, secondSubmit)
 	require.Len(backend.setRequests, 2)
 	require.NotNil(backend.setRequests[1].ExpectedValueID)
 	assert.Equal(int64(43), *backend.setRequests[1].ExpectedValueID)
@@ -753,10 +743,10 @@ func TestPeopleAttributeStaleConflictRendersEmptyServerValue(t *testing.T) {
 	model.peopleState.form.valueInput.SetValue("preserved draft")
 
 	model, submit := sendKey(t, model, keyEnter())
-	stale := runPeopleCommandMessage[peopleAttributeSetMsg](t, submit)
+	stale := tuitest.CommandMessage[peopleAttributeSetMsg](t, submit)
 	updated, reload := model.Update(stale)
 	model = asModel(t, updated)
-	loaded := runPeopleCommandMessage[peopleAttributesLoadedMsg](t, reload)
+	loaded := tuitest.CommandMessage[peopleAttributesLoadedMsg](t, reload)
 	model = sendMsg(t, model, loaded)
 
 	view := stripANSI(model.peopleAttributeValueFormView())
@@ -786,7 +776,7 @@ func TestPeopleAttributeStaleReloadFailureKeepsWritesDisabledAndRetryable(t *tes
 	model.peopleState.form.valueInput.SetValue("preserved draft")
 
 	model, submit := sendKey(t, model, keyEnter())
-	stale := runPeopleCommandMessage[peopleAttributeSetMsg](t, submit)
+	stale := tuitest.CommandMessage[peopleAttributeSetMsg](t, submit)
 	updated, firstReload := model.Update(stale)
 	model = asModel(t, updated)
 
@@ -794,7 +784,7 @@ func TestPeopleAttributeStaleReloadFailureKeepsWritesDisabledAndRetryable(t *tes
 	assert.Nil(blocked)
 	assert.Len(backend.setRequests, 1)
 
-	firstFailure := runPeopleCommandMessage[peopleAttributesLoadedMsg](t, firstReload)
+	firstFailure := tuitest.CommandMessage[peopleAttributesLoadedMsg](t, firstReload)
 	model = sendMsg(t, model, firstFailure)
 	assert.True(model.peopleState.form.staleReloadPending)
 	assert.Equal("preserved draft", model.peopleState.form.draft)
@@ -802,7 +792,7 @@ func TestPeopleAttributeStaleReloadFailureKeepsWritesDisabledAndRetryable(t *tes
 	assert.Len(backend.setRequests, 1)
 
 	model, retryReload := sendKey(t, model, keyEnter())
-	secondFailure := runPeopleCommandMessage[peopleAttributesLoadedMsg](t, retryReload)
+	secondFailure := tuitest.CommandMessage[peopleAttributesLoadedMsg](t, retryReload)
 	assert.Equal([]int64{51, 51}, backend.attributeRequests)
 	assert.Len(backend.setRequests, 1, "retry performs a read, never a write")
 	model = sendMsg(t, model, secondFailure)
@@ -831,9 +821,9 @@ func TestPeopleAttributeStaleConflictDeletionCanBeExplicitlyRecreated(t *testing
 	model.peopleState.form.valueInput.SetValue("recreated draft")
 
 	model, submit := sendKey(t, model, keyEnter())
-	updated, reload := model.Update(runPeopleCommandMessage[peopleAttributeSetMsg](t, submit))
+	updated, reload := model.Update(tuitest.CommandMessage[peopleAttributeSetMsg](t, submit))
 	model = asModel(t, updated)
-	model = sendMsg(t, model, runPeopleCommandMessage[peopleAttributesLoadedMsg](t, reload))
+	model = sendMsg(t, model, tuitest.CommandMessage[peopleAttributesLoadedMsg](t, reload))
 
 	assert.False(model.peopleState.form.staleReloadPending)
 	assert.False(model.peopleState.form.serverValuePresent)
@@ -842,7 +832,7 @@ func TestPeopleAttributeStaleConflictDeletionCanBeExplicitlyRecreated(t *testing
 	assert.Contains(model.peopleState.form.notice, "recreate")
 
 	model, recreate := sendKey(t, model, keyEnter())
-	_ = runPeopleCommandMessage[peopleAttributeSetMsg](t, recreate)
+	_ = tuitest.CommandMessage[peopleAttributeSetMsg](t, recreate)
 	require.Len(backend.setRequests, 2)
 	assert.Nil(backend.setRequests[1].ExpectedValueID)
 	require.NotNil(backend.setRequests[1].Ordinal)
@@ -874,7 +864,7 @@ func TestPeopleLongTextEditorAcceptsNewlinesAndUsesControlSToSave(t *testing.T) 
 
 	model, save := sendKey(t, model, tea.KeyPressMsg{Code: 's', Mod: tea.ModCtrl})
 	require.NotNil(save)
-	_ = runPeopleCommandMessage[peopleAttributeSetMsg](t, save)
+	_ = tuitest.CommandMessage[peopleAttributeSetMsg](t, save)
 	require.Len(backend.setRequests, 1)
 	assert.Equal("line1\nline2", *backend.setRequests[0].Value.Text)
 	assert.Contains(stripANSI(model.peopleAttributeValueFormView()), "Ctrl+S saves")
@@ -907,14 +897,14 @@ func TestPeopleLongTextEditPreservesMultilineDraftAcrossStaleReload(t *testing.T
 	assert.Equal("old\nx", model.peopleState.form.draft)
 
 	model, save := sendKey(t, model, tea.KeyPressMsg{Code: 's', Mod: tea.ModCtrl})
-	updated, reload := model.Update(runPeopleCommandMessage[peopleAttributeSetMsg](t, save))
+	updated, reload := model.Update(tuitest.CommandMessage[peopleAttributeSetMsg](t, save))
 	model = asModel(t, updated)
-	model = sendMsg(t, model, runPeopleCommandMessage[peopleAttributesLoadedMsg](t, reload))
+	model = sendMsg(t, model, tuitest.CommandMessage[peopleAttributesLoadedMsg](t, reload))
 	assert.Equal("old\nx", model.peopleState.form.draft)
 	assert.Equal("old\nx", model.peopleState.form.valueTextarea.Value())
 
 	_, resubmit := sendKey(t, model, tea.KeyPressMsg{Code: 's', Mod: tea.ModCtrl})
-	_ = runPeopleCommandMessage[peopleAttributeSetMsg](t, resubmit)
+	_ = tuitest.CommandMessage[peopleAttributeSetMsg](t, resubmit)
 	require.Len(backend.setRequests, 2)
 	assert.Equal("old\nx", *backend.setRequests[1].Value.Text)
 	require.NotNil(backend.setRequests[1].ExpectedValueID)

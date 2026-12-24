@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/tui/actions"
 )
 
 // TestFooterPositionDisplay verifies footer position indicator in message list view.
@@ -1021,7 +1022,7 @@ func TestAttachmentActionResultOpensResultModal(t *testing.T) {
 	model := NewBuilder().WithLevel(levelMessageDetail).Build()
 	model.loading = true
 
-	m := sendMsg(t, model, ExportResultMsg{
+	m := sendMsg(t, model, actions.ExportResultMsg{
 		Title:  "Download Complete",
 		Result: "Saved to /tmp/invoice.pdf",
 	})

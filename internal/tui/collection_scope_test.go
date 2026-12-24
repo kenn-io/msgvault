@@ -14,6 +14,8 @@ import (
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/querytest"
 	"go.kenn.io/msgvault/internal/testutil/dbtest"
+	"go.kenn.io/msgvault/internal/tui/actions"
+	"go.kenn.io/msgvault/internal/tui/tuitest"
 )
 
 type reproductionCollectionScopeLister struct {
@@ -274,7 +276,7 @@ func TestStatsSchedulersReplaceOldTotals(t *testing.T) {
 			got = sendMsg(t, got, old)
 			assertions.Equal(currentStats, got.stats)
 			var delivered bool
-			for _, msg := range runBatchCommand(t, cmd) {
+			for _, msg := range tuitest.RunBatch(t, cmd) {
 				if stats, ok := msg.(statsLoadedMsg); ok {
 					requirements.NoError(stats.err)
 					got = sendMsg(t, got, stats)
@@ -780,8 +782,8 @@ func TestCollectionDeletionRetainsExactSourcesAndRejectsMultipleSources(t *testi
 			}, nil
 		},
 	}
-	controller := NewActionController(engine, t.TempDir(), nil)
-	_, err := controller.StageForDeletion(DeletionContext{
+	controller := actions.NewController(engine, t.TempDir(), nil)
+	_, err := controller.StageForDeletion(actions.DeletionContext{
 		AggregateSelection: map[string]bool{"example.invalid": true},
 		AggregateViewType:  query.ViewDomains,
 		SourceIDs:          []int64{1, 2},

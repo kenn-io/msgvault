@@ -1,8 +1,7 @@
-package tui
+package actions
 
 import (
 	"archive/zip"
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -20,37 +19,13 @@ import (
 	"go.kenn.io/msgvault/internal/query/querytest"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/dbtest"
+	"go.kenn.io/msgvault/internal/tui/tuitest"
 )
 
-type captureManifestSaver struct {
-	manifest *deletion.Manifest
-	err      error
-}
-
-func (s *captureManifestSaver) SaveManifest(manifest *deletion.Manifest) error {
-	if s.err != nil {
-		return s.err
-	}
-	s.manifest = manifest
-	return nil
-}
-
-type mapAttachmentReader struct {
-	data map[string][]byte
-}
-
-func (r mapAttachmentReader) OpenAttachment(_ context.Context, contentHash string) (io.ReadCloser, error) {
-	data, ok := r.data[contentHash]
-	if !ok {
-		return nil, os.ErrNotExist
-	}
-	return io.NopCloser(bytes.NewReader(data)), nil
-}
-
-// ControllerTestEnv encapsulates common setup for ActionController tests.
+// ControllerTestEnv encapsulates common setup for Controller tests.
 type ControllerTestEnv struct {
 	t    *testing.T
-	Ctrl *ActionController
+	Ctrl *Controller
 	Dir  string
 	Mgr  *deletion.Manager
 }
@@ -64,7 +39,7 @@ func NewControllerTestEnv(t *testing.T, engine *querytest.MockEngine) *Controlle
 	require.NoError(t, err, "NewManager")
 	return &ControllerTestEnv{
 		t:    t,
-		Ctrl: NewActionController(engine, dir, mgr),
+		Ctrl: NewController(engine, dir, mgr),
 		Dir:  dir,
 		Mgr:  mgr,
 	}
@@ -176,7 +151,7 @@ func TestStageForDeletionRejectsMultipleSources(t *testing.T) {
 		{MessageID: 1, SourceID: 1, SourceType: "gmail", SourceIdentifier: "one@example.invalid", SourceMessageID: "gm-1"},
 		{MessageID: 2, SourceID: 2, SourceType: "gmail", SourceIdentifier: "two@example.invalid", SourceMessageID: "gm-2"},
 	}}
-	controller := NewActionController(engine, t.TempDir(), nil)
+	controller := NewController(engine, t.TempDir(), nil)
 	_, err := controller.StageForDeletion(DeletionContext{
 		AggregateSelection: map[string]bool{"example.invalid": true}, AggregateViewType: query.ViewDomains,
 	})
@@ -322,7 +297,7 @@ func TestStageForDeletion_ListSelectionUsesExactListID(t *testing.T) {
 	err = tdb.DB.QueryRow(`SELECT source_message_id FROM messages WHERE id = ?`, nonMatchingID).Scan(&nonMatchingGmailID)
 	require.NoError(err)
 
-	controller := NewActionController(query.NewSQLiteEngine(tdb.DB), t.TempDir(), nil)
+	controller := NewController(query.NewSQLiteEngine(tdb.DB), t.TempDir(), nil)
 	manifest, err := controller.StageForDeletion(DeletionContext{
 		AggregateSelection: map[string]bool{"<announce.example.test>": true},
 		AggregateViewType:  query.ViewLists,
@@ -352,7 +327,7 @@ func TestStageAllMatchesListScopeRecordsExactProvenance(t *testing.T) {
 	err = tdb.DB.QueryRow(`SELECT source_message_id FROM messages WHERE id = ?`, nonMatchingID).Scan(&nonMatchingGmailID)
 	requirements.NoError(err)
 
-	controller := NewActionController(query.NewSQLiteEngine(tdb.DB), t.TempDir(), nil)
+	controller := NewController(query.NewSQLiteEngine(tdb.DB), t.TempDir(), nil)
 	manifest, err := controller.StageForDeletion(DeletionContext{
 		AllMatches:  true,
 		MatchFilter: query.MessageFilter{ListID: listID},
@@ -408,7 +383,7 @@ func TestStageForDeletion_MultipleListSelectionsAreExactAndStable(t *testing.T) 
 		sourceMessageID(announceSecondID),
 	}
 
-	controller := NewActionController(query.NewSQLiteEngine(tdb.DB), t.TempDir(), nil)
+	controller := NewController(query.NewSQLiteEngine(tdb.DB), t.TempDir(), nil)
 	manifest, err := controller.StageForDeletion(DeletionContext{
 		AggregateSelection: map[string]bool{
 			"<digest.example.test>":   true,
@@ -491,7 +466,7 @@ func TestStageForDeletion_NoDrillFilter(t *testing.T) {
 
 	assert.Empty(t, capturedFilter.Sender)
 	assert.Equal(t, "2024-01", capturedFilter.TimeRange.Period)
-	assert.Equal(t, emailMessageType, capturedFilter.MessageType)
+	assert.Equal(t, EmailMessageType, capturedFilter.MessageType)
 }
 
 func TestStageForDeletion_EmailScopeExcludesMixedMessageTypes(t *testing.T) {
@@ -499,8 +474,8 @@ func TestStageForDeletion_EmailScopeExcludesMixedMessageTypes(t *testing.T) {
 	require := require.New(t)
 	tdb := dbtest.NewTestDB(t, "../store/schema.sql")
 	tdb.SeedStandardDataSet()
-	typedEmailID := tdb.AddMessage(dbtest.MessageOpts{Subject: "typed email", MessageType: emailMessageType})
-	legacyEmailID := tdb.AddMessage(dbtest.MessageOpts{Subject: "legacy email", MessageType: emailMessageType})
+	typedEmailID := tdb.AddMessage(dbtest.MessageOpts{Subject: "typed email", MessageType: EmailMessageType})
+	legacyEmailID := tdb.AddMessage(dbtest.MessageOpts{Subject: "legacy email", MessageType: EmailMessageType})
 	tdb.AddMessage(dbtest.MessageOpts{Subject: "meeting", MessageType: "meeting_transcript"})
 	tdb.AddMessage(dbtest.MessageOpts{Subject: "text", MessageType: "sms"})
 	_, err := tdb.DB.Exec(`UPDATE messages SET message_type = '' WHERE id = ?`, legacyEmailID)
@@ -512,7 +487,7 @@ func TestStageForDeletion_EmailScopeExcludesMixedMessageTypes(t *testing.T) {
 		require.NoError(err)
 		return id
 	}
-	controller := NewActionController(query.NewSQLiteEngine(tdb.DB), t.TempDir(), nil)
+	controller := NewController(query.NewSQLiteEngine(tdb.DB), t.TempDir(), nil)
 	manifest, err := controller.StageForDeletion(DeletionContext{
 		AggregateSelection: map[string]bool{"2024-05": true},
 		AggregateViewType:  query.ViewTime,
@@ -529,7 +504,7 @@ func TestStageForDeletion_EmailScopeExcludesMixedMessageTypes(t *testing.T) {
 func TestStageAllMatchesKeepsAttachmentOnlyScope(t *testing.T) {
 	tdb := dbtest.NewTestDB(t, "../store/schema.sql")
 	tdb.SeedStandardDataSet()
-	controller := NewActionController(query.NewSQLiteEngine(tdb.DB), t.TempDir(), nil)
+	controller := NewController(query.NewSQLiteEngine(tdb.DB), t.TempDir(), nil)
 
 	manifest, err := controller.StageForDeletion(DeletionContext{
 		AllMatches:  true,
@@ -543,7 +518,7 @@ func TestStageAllMatchesKeepsAttachmentOnlyScope(t *testing.T) {
 func TestStageSelectedAggregateKeepsAttachmentOnlyScope(t *testing.T) {
 	tdb := dbtest.NewTestDB(t, "../store/schema.sql")
 	tdb.SeedStandardDataSet()
-	controller := NewActionController(query.NewSQLiteEngine(tdb.DB), t.TempDir(), nil)
+	controller := NewController(query.NewSQLiteEngine(tdb.DB), t.TempDir(), nil)
 
 	manifest, err := controller.StageForDeletion(DeletionContext{
 		AggregateSelection: map[string]bool{"alice@example.com": true},
@@ -565,25 +540,25 @@ func TestStageAggregateSearchUsesDisplayedAggregateScope(t *testing.T) {
 	tdb.EnableFTS()
 	engine := query.NewSQLiteEngine(tdb.DB)
 
-	rows, err := engine.SubAggregate(t.Context(), query.MessageFilter{MessageType: emailMessageType}, query.ViewSenders,
+	rows, err := engine.SubAggregate(t.Context(), query.MessageFilter{MessageType: EmailMessageType}, query.ViewSenders,
 		query.AggregateOptions{SearchQuery: "aggregatebodyneedle"})
 	requirements.NoError(err)
 	requirements.Len(rows, 1, "aggregate row must be visible before staging")
 	assertions.Equal("alice@example.com", rows[0].Key)
 
 	key := rows[0].Key
-	controller := NewActionController(engine, t.TempDir(), nil)
+	controller := NewController(engine, t.TempDir(), nil)
 	manifest, err := controller.StageForDeletion(DeletionContext{
 		AllMatches:        true,
 		AggregateViewType: query.ViewSenders,
 		AggregateMatchKey: &key,
 		SearchQuery:       "aggregatebodyneedle",
-		SearchMode:        searchModeFast,
-		MatchFilter:       query.MessageFilter{Sender: key, MessageType: emailMessageType},
+		SearchMode:        SearchModeFast,
+		MatchFilter:       query.MessageFilter{Sender: key, MessageType: EmailMessageType},
 	})
 	requirements.NoError(err)
 	assertions.Equal([]string{"msg1"}, manifest.GmailIDs)
-	var provenance allMatchesManifestProvenance
+	var provenance AllMatchesManifestProvenance
 	requirements.NoError(json.Unmarshal(manifest.RawFilter, &provenance))
 	assertions.Equal("aggregate", provenance.SearchMode)
 }
@@ -598,19 +573,19 @@ func TestStageAggregateSelectionUsesDisplayedSearchScope(t *testing.T) {
 	tdb.EnableFTS()
 	engine := query.NewSQLiteEngine(tdb.DB)
 
-	rows, err := engine.SubAggregate(t.Context(), query.MessageFilter{MessageType: emailMessageType}, query.ViewSenders,
+	rows, err := engine.SubAggregate(t.Context(), query.MessageFilter{MessageType: EmailMessageType}, query.ViewSenders,
 		query.AggregateOptions{SearchQuery: "aggregatebodyneedle"})
 	requirements.NoError(err)
 	requirements.Len(rows, 1, "aggregate row must be visible before staging")
 	assertions.Equal("alice@example.com", rows[0].Key)
 
-	controller := NewActionController(engine, t.TempDir(), nil)
+	controller := NewController(engine, t.TempDir(), nil)
 	manifest, err := controller.StageForDeletion(DeletionContext{
 		AggregateSelection: map[string]bool{rows[0].Key: true},
 		AggregateViewType:  query.ViewSenders,
 		SearchQuery:        "aggregatebodyneedle",
-		SearchMode:         searchModeFast,
-		MatchFilter:        query.MessageFilter{MessageType: emailMessageType},
+		SearchMode:         SearchModeFast,
+		MatchFilter:        query.MessageFilter{MessageType: EmailMessageType},
 	})
 	requirements.NoError(err)
 	assertions.Equal([]string{"msg1"}, manifest.GmailIDs)
@@ -618,8 +593,8 @@ func TestStageAggregateSelectionUsesDisplayedSearchScope(t *testing.T) {
 
 func TestSaveManifest_UsesInjectedSaver(t *testing.T) {
 	dir := t.TempDir()
-	saver := &captureManifestSaver{}
-	ctrl := NewActionControllerWithOptions(&querytest.MockEngine{}, ActionControllerOptions{
+	saver := &tuitest.CaptureManifestSaver{}
+	ctrl := NewControllerWithOptions(&querytest.MockEngine{}, Options{
 		DataDir:       dir,
 		ManifestSaver: saver,
 	})
@@ -628,7 +603,7 @@ func TestSaveManifest_UsesInjectedSaver(t *testing.T) {
 	err := ctrl.SaveManifest(manifest)
 	require.NoError(t, err, "SaveManifest")
 
-	assert.Same(t, manifest, saver.manifest)
+	assert.Same(t, manifest, saver.Manifest)
 	assert.NoFileExists(t, filepath.Join(dir, "deletions", "pending", manifest.ID+".json"))
 }
 
@@ -663,7 +638,7 @@ func TestExportAttachments_ErrBehavior(t *testing.T) {
 	result, ok := msg.(ExportResultMsg)
 	require.True(ok, "expected ExportResultMsg, got %T", msg)
 	require.Error(result.Err)
-	assert.Nil(result.retry)
+	assert.Nil(result.Retry)
 }
 
 func TestExportAttachments_FullSuccess(t *testing.T) {
@@ -708,10 +683,10 @@ func TestExportAttachments_UsesInjectedAttachmentReader(t *testing.T) {
 	const contentHash = "abc123def456abc123def456abc123def456abc123def456abc123def456abc1"
 	outputDir := t.TempDir()
 
-	ctrl := NewActionControllerWithOptions(&querytest.MockEngine{}, ActionControllerOptions{
+	ctrl := NewControllerWithOptions(&querytest.MockEngine{}, Options{
 		DataDir:             t.TempDir(),
 		AttachmentOutputDir: outputDir,
-		AttachmentReader: mapAttachmentReader{data: map[string][]byte{
+		AttachmentReader: tuitest.MapAttachmentReader{Data: map[string][]byte{
 			contentHash: []byte("daemon bytes"),
 		}},
 	})
@@ -749,10 +724,10 @@ func TestDownloadAttachmentWritesExactFileWithoutOverwrite(t *testing.T) {
 	const contentHash = "abc123def456abc123def456abc123def456abc123def456abc123def456abc1"
 	outputDir := t.TempDir()
 	require.NoError(os.WriteFile(filepath.Join(outputDir, "invoice.pdf"), []byte("existing"), 0o600))
-	ctrl := NewActionControllerWithOptions(&querytest.MockEngine{}, ActionControllerOptions{
+	ctrl := NewControllerWithOptions(&querytest.MockEngine{}, Options{
 		DataDir:             t.TempDir(),
 		AttachmentOutputDir: outputDir,
-		AttachmentReader: mapAttachmentReader{data: map[string][]byte{
+		AttachmentReader: tuitest.MapAttachmentReader{Data: map[string][]byte{
 			contentHash: []byte("downloaded invoice"),
 		}},
 	})
@@ -783,7 +758,7 @@ func TestDownloadAttachmentWritesExactFileWithoutOverwrite(t *testing.T) {
 	require.True(ok, "expected ExportResultMsg, got %T", msg)
 	require.Error(result.Err)
 	assert.Equal("Download Failed", result.Title)
-	assert.Nil(result.retry)
+	assert.Nil(result.Retry)
 }
 
 func TestDownloadAttachmentDefaultsToPrivateDataDirectory(t *testing.T) {
@@ -791,9 +766,9 @@ func TestDownloadAttachmentDefaultsToPrivateDataDirectory(t *testing.T) {
 	require := require.New(t)
 	const contentHash = "abc123def456abc123def456abc123def456abc123def456abc123def456abc1"
 	dataDir := t.TempDir()
-	ctrl := NewActionControllerWithOptions(&querytest.MockEngine{}, ActionControllerOptions{
+	ctrl := NewControllerWithOptions(&querytest.MockEngine{}, Options{
 		DataDir: dataDir,
-		AttachmentReader: mapAttachmentReader{data: map[string][]byte{
+		AttachmentReader: tuitest.MapAttachmentReader{Data: map[string][]byte{
 			contentHash: []byte("untrusted startup content"),
 		}},
 	})
@@ -823,10 +798,10 @@ func TestDownloadAttachmentReportsMarkingFailureAndPreservesFile(t *testing.T) {
 	require := require.New(t)
 	const contentHash = "abc123def456abc123def456abc123def456abc123def456abc123def456abc1"
 	outputDir := t.TempDir()
-	ctrl := NewActionControllerWithOptions(&querytest.MockEngine{}, ActionControllerOptions{
+	ctrl := NewControllerWithOptions(&querytest.MockEngine{}, Options{
 		DataDir:             t.TempDir(),
 		AttachmentOutputDir: outputDir,
-		AttachmentReader: mapAttachmentReader{data: map[string][]byte{
+		AttachmentReader: tuitest.MapAttachmentReader{Data: map[string][]byte{
 			contentHash: []byte("downloaded invoice"),
 		}},
 	})
@@ -842,7 +817,7 @@ func TestDownloadAttachmentReportsMarkingFailureAndPreservesFile(t *testing.T) {
 	assert.Contains(result.Result, filepath.Join(outputDir, "invoice.pdf"))
 	assert.FileExists(filepath.Join(outputDir, "invoice.pdf"))
 
-	require.NotNil(result.retry, "a marking failure is retryable")
+	require.NotNil(result.Retry, "a marking failure is retryable")
 }
 
 func TestOpenAttachmentDownloadsThenUsesInjectedOSHandler(t *testing.T) {
@@ -851,10 +826,10 @@ func TestOpenAttachmentDownloadsThenUsesInjectedOSHandler(t *testing.T) {
 	const contentHash = "abc123def456abc123def456abc123def456abc123def456abc123def456abc1"
 	outputDir := t.TempDir()
 	var opened string
-	ctrl := NewActionControllerWithOptions(&querytest.MockEngine{}, ActionControllerOptions{
+	ctrl := NewControllerWithOptions(&querytest.MockEngine{}, Options{
 		DataDir:             t.TempDir(),
 		AttachmentOutputDir: outputDir,
-		AttachmentReader: mapAttachmentReader{data: map[string][]byte{
+		AttachmentReader: tuitest.MapAttachmentReader{Data: map[string][]byte{
 			contentHash: []byte("contract bytes"),
 		}},
 		OpenTarget: func(_ context.Context, target string) error {
@@ -894,10 +869,10 @@ func TestOpenAttachmentBlocksActiveUnknownAndMismatchedTypes(t *testing.T) {
 			require := require.New(t)
 			outputDir := t.TempDir()
 			opened := false
-			ctrl := NewActionControllerWithOptions(&querytest.MockEngine{}, ActionControllerOptions{
+			ctrl := NewControllerWithOptions(&querytest.MockEngine{}, Options{
 				DataDir:             t.TempDir(),
 				AttachmentOutputDir: outputDir,
-				AttachmentReader: mapAttachmentReader{data: map[string][]byte{
+				AttachmentReader: tuitest.MapAttachmentReader{Data: map[string][]byte{
 					contentHash: []byte("untrusted bytes"),
 				}},
 				OpenTarget: func(context.Context, string) error {
@@ -911,7 +886,7 @@ func TestOpenAttachmentBlocksActiveUnknownAndMismatchedTypes(t *testing.T) {
 			require.True(ok, "expected ExportResultMsg, got %T", msg)
 			require.Error(result.Err)
 			assert.Equal("Open Blocked", result.Title)
-			assert.Nil(result.retry)
+			assert.Nil(result.Retry)
 			require.ErrorContains(result.Err, "download-only")
 			assert.False(opened)
 			entries, err := os.ReadDir(outputDir)
@@ -927,10 +902,10 @@ func TestOpenAttachmentDoesNotLaunchWhenQuarantineMarkingFails(t *testing.T) {
 	const contentHash = "abc123def456abc123def456abc123def456abc123def456abc123def456abc1"
 	outputDir := t.TempDir()
 	opened := false
-	ctrl := NewActionControllerWithOptions(&querytest.MockEngine{}, ActionControllerOptions{
+	ctrl := NewControllerWithOptions(&querytest.MockEngine{}, Options{
 		DataDir:             t.TempDir(),
 		AttachmentOutputDir: outputDir,
-		AttachmentReader: mapAttachmentReader{data: map[string][]byte{
+		AttachmentReader: tuitest.MapAttachmentReader{Data: map[string][]byte{
 			contentHash: []byte("document bytes"),
 		}},
 		OpenTarget: func(context.Context, string) error {
@@ -951,14 +926,14 @@ func TestOpenAttachmentDoesNotLaunchWhenQuarantineMarkingFails(t *testing.T) {
 	assert.False(opened)
 	assert.FileExists(filepath.Join(outputDir, "contract.pdf"))
 
-	require.NotNil(result.retry, "a marking failure is retryable")
+	require.NotNil(result.Retry, "a marking failure is retryable")
 }
 
 func TestOpenAttachmentURLRequiresHTTPAndDoesNotDownload(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	var opened string
-	ctrl := NewActionControllerWithOptions(&querytest.MockEngine{}, ActionControllerOptions{
+	ctrl := NewControllerWithOptions(&querytest.MockEngine{}, Options{
 		AttachmentOutputDir: t.TempDir(),
 		OpenTarget: func(_ context.Context, target string) error {
 			opened = target
@@ -979,7 +954,7 @@ func TestOpenAttachmentURLRequiresHTTPAndDoesNotDownload(t *testing.T) {
 	result, ok = msg.(ExportResultMsg)
 	require.True(ok, "expected ExportResultMsg, got %T", msg)
 	require.Error(result.Err)
-	assert.Nil(result.retry)
+	assert.Nil(result.Retry)
 	assert.Empty(opened)
 
 	// Without a hash or a URL there is nothing to download or open.
@@ -990,15 +965,15 @@ func TestOpenAttachmentURLRequiresHTTPAndDoesNotDownload(t *testing.T) {
 	require.True(ok, "expected ExportResultMsg, got %T", msg)
 	require.Error(result.Err)
 	assert.Equal("Open Failed", result.Title)
-	assert.Nil(result.retry)
+	assert.Nil(result.Retry)
 	assert.Empty(opened)
 }
 
-func exportRetryController(t *testing.T, data map[string][]byte) (*ActionController, string) {
+func exportRetryController(t *testing.T, data map[string][]byte) (*Controller, string) {
 	t.Helper()
 	outputDir := t.TempDir()
-	return NewActionControllerWithOptions(&querytest.MockEngine{}, ActionControllerOptions{
-		AttachmentReader:    mapAttachmentReader{data: data},
+	return NewControllerWithOptions(&querytest.MockEngine{}, Options{
+		AttachmentReader:    tuitest.MapAttachmentReader{Data: data},
 		AttachmentOutputDir: outputDir,
 	}), outputDir
 }
@@ -1028,18 +1003,18 @@ func TestPartialExportRetryExportsTheWholeSelection(t *testing.T) {
 		{Filename: "link.pdf", URL: "https://example.com/link.pdf"},
 	}}
 
-	first := runPeopleCommandMessage[ExportResultMsg](t, ctrl.ExportAttachments(detail, map[int]bool{0: true, 1: true, 2: true}))
+	first := tuitest.CommandMessage[ExportResultMsg](t, ctrl.ExportAttachments(detail, map[int]bool{0: true, 1: true, 2: true}))
 	require.Error(first.Err)
-	require.NotNil(first.retry)
+	require.NotNil(first.Retry)
 	assert.Equal("Export Complete", first.Title)
 	firstZip := savedZipPath(first.Result)
 	require.NotEmpty(firstZip)
 	assert.Equal([]string{"good.pdf"}, zipEntryNames(t, firstZip))
 
 	data[missingHash] = []byte("found")
-	retried := runPeopleCommandMessage[ExportResultMsg](t, first.retry)
+	retried := tuitest.CommandMessage[ExportResultMsg](t, first.Retry)
 	assert.Contains(retried.Result, "Exported 2 attachment(s)")
-	assert.Nil(retried.retry)
+	assert.Nil(retried.Retry)
 	retryZip := savedZipPath(retried.Result)
 	require.NotEmpty(retryZip)
 	assert.ElementsMatch([]string{"good.pdf", "missing.pdf"}, zipEntryNames(t, retryZip))
@@ -1071,12 +1046,12 @@ func TestOpenRetryDownloadsAFreshCopy(t *testing.T) {
 	}
 	att := query.AttachmentInfo{Filename: "contract.pdf", MimeType: "application/pdf", ContentHash: hash}
 
-	first := runPeopleCommandMessage[ExportResultMsg](t, ctrl.OpenAttachment(att))
-	require.NotNil(first.retry)
+	first := tuitest.CommandMessage[ExportResultMsg](t, ctrl.OpenAttachment(att))
+	require.NotNil(first.Retry)
 	// Something else is saved over the first copy before the reader retries.
 	firstCopy := filepath.Join(outputDir, "contract.pdf")
 	require.NoError(os.WriteFile(firstCopy, []byte("replacement"), 0o600))
-	retried := runPeopleCommandMessage[ExportResultMsg](t, first.retry)
+	retried := tuitest.CommandMessage[ExportResultMsg](t, first.Retry)
 
 	assert.Equal("Attachment Opened", retried.Title)
 	assert.Equal([]string{firstCopy, filepath.Join(outputDir, "contract_1.pdf")}, opened)

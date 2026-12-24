@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/peoplebrowser"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/tui/tuitest"
 )
 
 func TestPeopleInboxDaemonRevisionDriftRestartsOnceThenPauses(t *testing.T) {
@@ -66,7 +67,7 @@ func TestPeopleInboxDaemonRevisionDriftRestartsOnceThenPauses(t *testing.T) {
 	model.peopleState.conversationsCacheRevision = "r1"
 	model.peopleState.conversationsPendingOffset = 100
 
-	appendResult := runPeopleCommandMessage[peopleConversationsLoadedMsg](
+	appendResult := tuitest.CommandMessage[peopleConversationsLoadedMsg](
 		t, model.loadPeopleConversations(source, 100),
 	)
 	updated, restart := model.Update(appendResult)
@@ -75,14 +76,14 @@ func TestPeopleInboxDaemonRevisionDriftRestartsOnceThenPauses(t *testing.T) {
 	assert.True(model.peopleState.conversationsRestarted)
 	assert.Equal(uint64(6), model.peopleState.requestID)
 
-	restarted := runPeopleCommandMessage[peopleConversationsLoadedMsg](t, restart)
+	restarted := tuitest.CommandMessage[peopleConversationsLoadedMsg](t, restart)
 	model = sendMsg(t, model, restarted)
 	assert.Equal("r2", model.peopleState.conversationsCacheRevision)
 
 	revision.Store("r3")
 	model.peopleState.conversationsPendingOffset = 100
 	model.peopleState.conversationsLoading = true
-	secondAppend := runPeopleCommandMessage[peopleConversationsLoadedMsg](
+	secondAppend := tuitest.CommandMessage[peopleConversationsLoadedMsg](
 		t, model.loadPeopleConversations(source, 100),
 	)
 	model = sendMsg(t, model, secondAppend)
@@ -254,7 +255,7 @@ func TestPeopleInboxNavigatesBeeperWhatsAppWithExactContactScope(t *testing.T) {
 
 	updated, cmd := model.activatePeopleTab(peopleTabInboxes)
 	model = asModel(t, updated)
-	loadedInboxes := runPeopleCommandMessage[peopleInboxesLoadedMsg](t, cmd)
+	loadedInboxes := tuitest.CommandMessage[peopleInboxesLoadedMsg](t, cmd)
 	model = sendMsg(t, model, loadedInboxes)
 
 	assert.Equal([]int64{contact.ID}, backend.inboxRequests)
@@ -275,7 +276,7 @@ func TestPeopleInboxNavigatesBeeperWhatsAppWithExactContactScope(t *testing.T) {
 	assert.NotContains(sourceView, "test-workspace")
 
 	model, cmd = sendKey(t, model, keyEnter())
-	loadedConversations := runPeopleCommandMessage[peopleConversationsLoadedMsg](t, cmd)
+	loadedConversations := tuitest.CommandMessage[peopleConversationsLoadedMsg](t, cmd)
 	model = sendMsg(t, model, loadedConversations)
 
 	require.Len(backend.conversationRequests, 1)
@@ -290,7 +291,7 @@ func TestPeopleInboxNavigatesBeeperWhatsAppWithExactContactScope(t *testing.T) {
 	assert.Contains(model.renderPeopleView(), "Test chat")
 
 	model, cmd = sendKey(t, model, keyEnter())
-	loadedMessages := runPeopleCommandMessage[peopleConversationMessagesLoadedMsg](t, cmd)
+	loadedMessages := tuitest.CommandMessage[peopleConversationMessagesLoadedMsg](t, cmd)
 	model = sendMsg(t, model, loadedMessages)
 
 	require.Len(backend.messageRequests, 1)
@@ -301,7 +302,7 @@ func TestPeopleInboxNavigatesBeeperWhatsAppWithExactContactScope(t *testing.T) {
 	assert.Contains(model.renderPeopleView(), "Exact participant-scoped hello")
 
 	model, cmd = sendKey(t, model, keyEnter())
-	loadedDetail := runPeopleCommandMessage[peopleMessageLoadedMsg](t, cmd)
+	loadedDetail := tuitest.CommandMessage[peopleMessageLoadedMsg](t, cmd)
 	model = sendMsg(t, model, loadedDetail)
 
 	assert.Equal([]int64{501}, backend.detailRequests)
@@ -390,7 +391,7 @@ func TestPeopleInboxConversationRetryKeepsContactAndSource(t *testing.T) {
 	}}
 
 	model, firstLoad := sendKey(t, model, keyEnter())
-	firstFailure := runPeopleCommandMessage[peopleConversationsLoadedMsg](t, firstLoad)
+	firstFailure := tuitest.CommandMessage[peopleConversationsLoadedMsg](t, firstLoad)
 	model = sendMsg(t, model, firstFailure)
 	require.Error(model.peopleState.inboxErr)
 	assert.Equal(peopleLevelConversations, model.peopleState.level)
@@ -401,7 +402,7 @@ func TestPeopleInboxConversationRetryKeepsContactAndSource(t *testing.T) {
 	assert.Equal(contact.ID, model.peopleState.participantID)
 	require.NotNil(model.peopleState.selectedInboxSource)
 	assert.Equal(source.SourceID, model.peopleState.selectedInboxSource.SourceID)
-	loaded := runPeopleCommandMessage[peopleConversationsLoadedMsg](t, cmd)
+	loaded := tuitest.CommandMessage[peopleConversationsLoadedMsg](t, cmd)
 	model = sendMsg(t, model, loaded)
 	require.NoError(model.peopleState.inboxErr)
 	assert.Equal(peopleLevelConversations, model.peopleState.level)
@@ -430,19 +431,19 @@ func TestPeopleInboxPaginatesAllSourceConversationsWithoutLosingSelection(t *tes
 	model.peopleState.inboxTypes = []peopleInboxType{{key: "beeper", sources: []query.PersonInboxRow{source}}}
 
 	model, cmd := sendKey(t, model, keyEnter())
-	model = sendMsg(t, model, runPeopleCommandMessage[peopleConversationsLoadedMsg](t, cmd))
+	model = sendMsg(t, model, tuitest.CommandMessage[peopleConversationsLoadedMsg](t, cmd))
 	require.Len(model.peopleState.conversations, peoplePageSize)
 
 	model, cmd = sendKey(t, model, key('G'))
 	require.NotNil(cmd, "reaching the end should request the next source page")
 	assert.Equal(peoplePageSize-1, model.peopleState.cursor)
-	model = sendMsg(t, model, runPeopleCommandMessage[peopleConversationsLoadedMsg](t, cmd))
+	model = sendMsg(t, model, tuitest.CommandMessage[peopleConversationsLoadedMsg](t, cmd))
 	require.Len(model.peopleState.conversations, 2*peoplePageSize)
 	assert.Equal(peoplePageSize-1, model.peopleState.cursor)
 
 	model, cmd = sendKey(t, model, key('G'))
 	require.NotNil(cmd)
-	model = sendMsg(t, model, runPeopleCommandMessage[peopleConversationsLoadedMsg](t, cmd))
+	model = sendMsg(t, model, tuitest.CommandMessage[peopleConversationsLoadedMsg](t, cmd))
 	assert.Len(model.peopleState.conversations, 205)
 	assert.True(model.peopleState.conversationsComplete)
 	require.Len(backend.conversationRequests, 3)
@@ -481,12 +482,12 @@ func TestPeopleInboxPaginatesAllConversationMessagesAndDeduplicatesBoundary(t *t
 	model.peopleState.conversations = []query.ConversationRow{{ConversationID: 101}}
 
 	model, cmd := sendKey(t, model, keyEnter())
-	model = sendMsg(t, model, runPeopleCommandMessage[peopleConversationMessagesLoadedMsg](t, cmd))
+	model = sendMsg(t, model, tuitest.CommandMessage[peopleConversationMessagesLoadedMsg](t, cmd))
 	require.Len(model.textState.messages, peoplePageSize)
 
 	model, cmd = sendKey(t, model, key('G'))
 	require.NotNil(cmd, "reaching the end should request the next message page")
-	model = sendMsg(t, model, runPeopleCommandMessage[peopleConversationMessagesLoadedMsg](t, cmd))
+	model = sendMsg(t, model, tuitest.CommandMessage[peopleConversationMessagesLoadedMsg](t, cmd))
 	assert.Len(model.textState.messages, 199, "message 100 appears in both pages")
 	assert.True(model.peopleState.conversationComplete)
 	require.Len(backend.messageRequests, 2)
@@ -536,7 +537,7 @@ func TestPeopleInboxDrillSettlesAncestorAppend(t *testing.T) {
 		assert.True(model.peopleState.conversationLoading)
 		assert.True(model.loading)
 
-		stale := runPeopleCommandMessage[peopleConversationsLoadedMsg](t, pendingAppend)
+		stale := tuitest.CommandMessage[peopleConversationsLoadedMsg](t, pendingAppend)
 		model = sendMsg(t, model, stale)
 		assert.Equal(conversations, model.peopleState.conversations)
 		assert.False(model.peopleState.conversationsLoading)
@@ -590,7 +591,7 @@ func TestPeopleInboxDrillSettlesAncestorAppend(t *testing.T) {
 		assert.True(model.peopleState.messageLoading)
 		assert.True(model.loading)
 
-		stale := runPeopleCommandMessage[peopleConversationMessagesLoadedMsg](t, pendingAppend)
+		stale := tuitest.CommandMessage[peopleConversationMessagesLoadedMsg](t, pendingAppend)
 		model = sendMsg(t, model, stale)
 		assert.Equal(messages, model.textState.messages)
 		assert.False(model.peopleState.conversationLoading)
@@ -836,7 +837,7 @@ func TestPeopleInboxLeavingDuringLoadReturnsToRetryableSameSource(t *testing.T) 
 
 	model, cmd := sendKey(t, model, key('r'))
 	require.NotNil(cmd)
-	loaded := runPeopleCommandMessage[peopleConversationsLoadedMsg](t, cmd)
+	loaded := tuitest.CommandMessage[peopleConversationsLoadedMsg](t, cmd)
 	model = sendMsg(t, model, loaded)
 	require.NoError(model.peopleState.inboxErr)
 	assert.Contains(model.renderPeopleView(), "Resumed chat")
@@ -877,17 +878,17 @@ func TestPeopleInboxBackRestoresEveryListPosition(t *testing.T) {
 	model.peopleState.scrollOffset = 1
 
 	model, cmd := sendKey(t, model, keyEnter())
-	model = sendMsg(t, model, runPeopleCommandMessage[peopleConversationsLoadedMsg](t, cmd))
+	model = sendMsg(t, model, tuitest.CommandMessage[peopleConversationsLoadedMsg](t, cmd))
 	model, _ = sendKey(t, model, key('j'))
 	assert.Equal(1, model.peopleState.cursor)
 
 	model, cmd = sendKey(t, model, keyEnter())
-	model = sendMsg(t, model, runPeopleCommandMessage[peopleConversationMessagesLoadedMsg](t, cmd))
+	model = sendMsg(t, model, tuitest.CommandMessage[peopleConversationMessagesLoadedMsg](t, cmd))
 	model, _ = sendKey(t, model, key('j'))
 	assert.Equal(1, model.textState.cursor)
 
 	model, cmd = sendKey(t, model, keyEnter())
-	model = sendMsg(t, model, runPeopleCommandMessage[peopleMessageLoadedMsg](t, cmd))
+	model = sendMsg(t, model, tuitest.CommandMessage[peopleMessageLoadedMsg](t, cmd))
 	model, _ = sendKey(t, model, keyEsc())
 	assert.Equal(peopleLevelConversation, model.peopleState.level)
 	assert.Equal(1, model.textState.cursor)
@@ -1046,7 +1047,7 @@ func TestPeopleInboxTabLeaveSettlesPendingLoadAndReentryStartsFresh(t *testing.T
 	assert.False(model.peopleState.messageLoading)
 	assert.False(model.loading)
 
-	stale := runPeopleCommandMessage[peopleInboxesLoadedMsg](t, pending)
+	stale := tuitest.CommandMessage[peopleInboxesLoadedMsg](t, pending)
 	model = sendMsg(t, model, stale)
 	assert.False(model.peopleState.inboxesLoaded)
 	assert.Empty(model.peopleState.inboxTypes)
@@ -1056,7 +1057,7 @@ func TestPeopleInboxTabLeaveSettlesPendingLoadAndReentryStartsFresh(t *testing.T
 	require.NotNil(fresh)
 	assert.Equal(peopleTabInboxes, model.peopleState.tab)
 	assert.True(model.peopleState.inboxesLoading)
-	loaded := runPeopleCommandMessage[peopleInboxesLoadedMsg](t, fresh)
+	loaded := tuitest.CommandMessage[peopleInboxesLoadedMsg](t, fresh)
 	model = sendMsg(t, model, loaded)
 	require.Len(backend.inboxRequests, 2)
 	assert.Equal([]int64{contact.ID, contact.ID}, backend.inboxRequests)

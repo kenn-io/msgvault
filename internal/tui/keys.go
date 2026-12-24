@@ -10,6 +10,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/search"
+	"go.kenn.io/msgvault/internal/tui/actions"
 )
 
 // Key names matched against tea.KeyPressMsg.String() in the key-handling switches.
@@ -142,7 +143,7 @@ func (m Model) scheduleInlineSearch(inputCmd tea.Cmd) (tea.Model, tea.Cmd) {
 	debounceID := m.inlineSearchDebounce
 
 	delay := inlineSearchDebounceDelay
-	if m.searchMode != searchModeFast {
+	if m.searchMode != actions.SearchModeFast {
 		delay = deepSearchDebounceDelay
 	}
 
@@ -189,34 +190,34 @@ func (m Model) deepSearchAvailable() bool {
 
 func (m *Model) syncSearchScope() {
 	m.searchFilter = m.currentSearchFilter()
-	if (m.searchMode == searchModeDeep && !m.deepSearchAvailable()) ||
-		(m.searchMode == searchModeSemantic && !m.semanticSearchAvailable()) {
-		m.searchMode = searchModeFast
+	if (m.searchMode == actions.SearchModeDeep && !m.deepSearchAvailable()) ||
+		(m.searchMode == actions.SearchModeSemantic && !m.semanticSearchAvailable()) {
+		m.searchMode = actions.SearchModeFast
 	}
 }
 
-func (m Model) nextSearchMode() searchModeKind {
+func (m Model) nextSearchMode() actions.SearchMode {
 	switch m.searchMode {
-	case searchModeFast:
+	case actions.SearchModeFast:
 		if !m.deepSearchAvailable() {
-			return searchModeFast
+			return actions.SearchModeFast
 		}
-		return searchModeDeep
-	case searchModeDeep:
+		return actions.SearchModeDeep
+	case actions.SearchModeDeep:
 		if m.semanticSearchAvailable() {
-			return searchModeSemantic
+			return actions.SearchModeSemantic
 		}
-		return searchModeFast
+		return actions.SearchModeFast
 	default:
-		return searchModeFast
+		return actions.SearchModeFast
 	}
 }
 
 func (m Model) searchPlaceholder() string {
 	switch m.searchMode {
-	case searchModeFast:
+	case actions.SearchModeFast:
 		return "search (Tab: deep)"
-	case searchModeDeep:
+	case actions.SearchModeDeep:
 		if m.semanticSearchAvailable() {
 			return "search (Tab: semantic)"
 		}
@@ -466,7 +467,7 @@ func (m Model) handleAggregateKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		dctx.AggregateViewType = m.viewType
 		key := m.rows[m.cursor].Key
 		dctx.AggregateMatchKey = &key
-		dctx.MatchFilter = m.actions.buildFilterForAggregate(key, dctx)
+		dctx.MatchFilter = m.actions.BuildFilterForAggregate(key, dctx)
 		return m.stageAllMatchesForDeletionContext(dctx)
 
 	// Drill down - go to message list for selected aggregate
@@ -671,7 +672,7 @@ func (m Model) handleMessageListKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	// Check if we need to load more deep search results after pgdown
 	key := msg.String()
 	if (key == keyNamePageDown || key == keyNameCtrlD) &&
-		m.searchQuery != "" && m.searchMode == searchModeDeep &&
+		m.searchQuery != "" && m.searchMode == actions.SearchModeDeep &&
 		(m.searchTotalCount < 0 || int64(len(m.messages)) < m.searchTotalCount) &&
 		!m.searchLoadingMore && !m.loading &&
 		m.cursor >= len(m.messages)-1 && len(m.messages) > 0 {
@@ -928,7 +929,7 @@ func (m Model) handleMessageListKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 // maybeLoadMoreSearchResults checks if we're near the end of search results and should load more.
 func (m *Model) maybeLoadMoreSearchResults() tea.Cmd {
 	// Deep search paginates only when the user explicitly reaches the bottom.
-	if m.searchQuery == "" || m.searchMode == searchModeDeep {
+	if m.searchQuery == "" || m.searchMode == actions.SearchModeDeep {
 		return nil
 	}
 
@@ -1909,8 +1910,8 @@ func (m Model) searchInputValidationError(queryStr string) error {
 	if queryStr == "" {
 		return nil
 	}
-	parsed := search.ParseWithOR(queryStr, m.searchMode != searchModeSemantic)
-	if m.searchMode == searchModeSemantic {
+	parsed := search.ParseWithOR(queryStr, m.searchMode != actions.SearchModeSemantic)
+	if m.searchMode == actions.SearchModeSemantic {
 		if parsed.Err() == nil && len(parsed.TextTerms) == 0 {
 			return errors.New("semantic search requires free text")
 		}
@@ -2001,7 +2002,7 @@ func (m *Model) activateInlineSearch(placeholder string) tea.Cmd {
 		}
 	}
 	m.inlineSearchActive = true
-	m.searchMode = searchModeFast
+	m.searchMode = actions.SearchModeFast
 	if m.mode == modeEmail && m.level == levelMessageList {
 		m.searchInput.Placeholder = m.searchPlaceholder()
 	} else {

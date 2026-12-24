@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/peoplebrowser"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/tui/tuitest"
 )
 
 func (b *fakePeopleBackend) Complete(
@@ -39,7 +40,7 @@ func completionRow(id int64, label string, kind query.PeopleCompletionKind, valu
 
 func completionLoadedMessage(t *testing.T, cmd tea.Cmd) peopleCompletionLoadedMsg {
 	t.Helper()
-	for _, msg := range runBatchCommand(t, cmd) {
+	for _, msg := range tuitest.RunBatch(t, cmd) {
 		if loaded, ok := msg.(peopleCompletionLoadedMsg); ok {
 			return loaded
 		}
@@ -146,7 +147,7 @@ func TestPeopleSearchCompletionNavigationAcceptsAndOpensPerson(t *testing.T) {
 	assert.Equal(peopleLevelContact, model.peopleState.level)
 	assert.Equal(int64(9), model.peopleState.participantID)
 	require.NotNil(t, open)
-	loaded := runPeopleCommandMessage[peopleContactLoadedMsg](t, open)
+	loaded := tuitest.CommandMessage[peopleContactLoadedMsg](t, open)
 	assert.Equal(int64(9), loaded.participantID)
 }
 

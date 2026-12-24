@@ -14,6 +14,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/search"
+	"go.kenn.io/msgvault/internal/tui/actions"
+	"go.kenn.io/msgvault/internal/tui/tuitest"
 	"go.kenn.io/msgvault/internal/vector"
 )
 
@@ -148,7 +150,7 @@ func TestSearchModalOpen(t *testing.T) {
 	model, cmd := sendKey(t, model, key('/'))
 
 	assertInlineSearchActive(t, model, true)
-	assertSearchMode(t, model, searchModeFast)
+	assertSearchMode(t, model, actions.SearchModeFast)
 	assertCmd(t, cmd, true)
 }
 
@@ -156,7 +158,7 @@ func TestSearchModalOpen(t *testing.T) {
 func TestSearchResultsDisplay(t *testing.T) {
 	model := NewBuilder().WithPageSize(10).WithSize(100, 20).Build()
 	model.searchQuery = "test query"
-	model.searchMode = searchModeFast
+	model.searchMode = actions.SearchModeFast
 	model.searchRequestID = 1
 
 	m := applySearchResults(t, model, 1, []query.MessageSummary{
@@ -174,9 +176,9 @@ func TestInlineSearchTabToggle(t *testing.T) {
 	tests := []struct {
 		name                     string
 		level                    viewLevel
-		initialMode              searchModeKind
+		initialMode              actions.SearchMode
 		query                    string
-		wantMode                 searchModeKind
+		wantMode                 actions.SearchMode
 		wantCmd                  bool
 		wantInlineSearchLoading  bool
 		wantSearchIDIncrement    bool
@@ -185,9 +187,9 @@ func TestInlineSearchTabToggle(t *testing.T) {
 		{
 			name:                    "toggle fast to deep at message list",
 			level:                   levelMessageList,
-			initialMode:             searchModeFast,
+			initialMode:             actions.SearchModeFast,
 			query:                   "test query",
-			wantMode:                searchModeDeep,
+			wantMode:                actions.SearchModeDeep,
 			wantCmd:                 true,
 			wantInlineSearchLoading: true,
 			wantSearchIDIncrement:   true,
@@ -195,9 +197,9 @@ func TestInlineSearchTabToggle(t *testing.T) {
 		{
 			name:                    "toggle deep to fast at message list",
 			level:                   levelMessageList,
-			initialMode:             searchModeDeep,
+			initialMode:             actions.SearchModeDeep,
 			query:                   "test query",
-			wantMode:                searchModeFast,
+			wantMode:                actions.SearchModeFast,
 			wantCmd:                 true,
 			wantInlineSearchLoading: true,
 			wantSearchIDIncrement:   true,
@@ -205,18 +207,18 @@ func TestInlineSearchTabToggle(t *testing.T) {
 		{
 			name:                    "no search with empty query",
 			level:                   levelMessageList,
-			initialMode:             searchModeFast,
+			initialMode:             actions.SearchModeFast,
 			query:                   "",
-			wantMode:                searchModeDeep,
+			wantMode:                actions.SearchModeDeep,
 			wantCmd:                 false,
 			wantInlineSearchLoading: false,
 		},
 		{
 			name:        "no-op at aggregate level",
 			level:       levelAggregates,
-			initialMode: searchModeFast,
+			initialMode: actions.SearchModeFast,
 			query:       "test query",
-			wantMode:    searchModeFast,
+			wantMode:    actions.SearchModeFast,
 			wantCmd:     false,
 		},
 	}
@@ -257,31 +259,31 @@ func TestInlineSearchTabCyclesThroughSemanticWhenEnabled(t *testing.T) {
 	assert := assert.New(t)
 	searcher := &recordingSemanticSearcher{response: &query.SemanticMessageSearchResult{}}
 	model := NewBuilder().WithLevel(levelMessageList).
-		WithActiveSearch("find the invoice", searchModeDeep).Build()
+		WithActiveSearch("find the invoice", actions.SearchModeDeep).Build()
 	model.semanticSearch = searcher
 	model.drillFilter = query.MessageFilter{Sender: "billing@example.test"}
 
 	m, cmd := applyInlineSearchKey(t, model, keyTab())
 
-	assert.Equal(searchModeSemantic, m.searchMode)
+	assert.Equal(actions.SearchModeSemantic, m.searchMode)
 	assert.Contains(m.searchInput.Placeholder, "fast")
 	assert.NotNil(cmd)
 
 	m, _ = applyInlineSearchKey(t, m, keyTab())
-	assert.Equal(searchModeFast, m.searchMode)
+	assert.Equal(actions.SearchModeFast, m.searchMode)
 }
 
 func TestInlineSearchIncludesSemanticForConversationScope(t *testing.T) {
 	assert := assert.New(t)
 	conversationID := int64(42)
 	model := NewBuilder().WithLevel(levelMessageList).
-		WithActiveSearch("find the invoice", searchModeDeep).Build()
+		WithActiveSearch("find the invoice", actions.SearchModeDeep).Build()
 	model.semanticSearch = &recordingSemanticSearcher{response: &query.SemanticMessageSearchResult{}}
 	model.drillFilter = query.MessageFilter{ConversationID: &conversationID}
 
 	assert.Contains(model.searchPlaceholder(), "semantic")
 	model, cmd := applyInlineSearchKey(t, model, keyTab())
-	assert.Equal(searchModeSemantic, model.searchMode)
+	assert.Equal(actions.SearchModeSemantic, model.searchMode)
 	assert.NotNil(cmd)
 }
 
@@ -301,7 +303,7 @@ func TestInlineSearchOmitsSemanticForUnsupportedScopes(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			assertions := assert.New(t)
 			model := NewBuilder().WithLevel(levelMessageList).
-				WithActiveSearch("find the invoice", searchModeDeep).Build()
+				WithActiveSearch("find the invoice", actions.SearchModeDeep).Build()
 			model.semanticSearch = &recordingSemanticSearcher{response: &query.SemanticMessageSearchResult{}}
 			model.drillFilter = tt.filter
 			model.sourceScope = tt.scope
@@ -310,7 +312,7 @@ func TestInlineSearchOmitsSemanticForUnsupportedScopes(t *testing.T) {
 			assertions.NotContains(model.searchPlaceholder(), "semantic")
 
 			model, cmd := applyInlineSearchKey(t, model, keyTab())
-			assertions.Equal(searchModeFast, model.searchMode)
+			assertions.Equal(actions.SearchModeFast, model.searchMode)
 			assertions.NotNil(cmd)
 		})
 	}
@@ -337,11 +339,11 @@ func TestListIDScopeUsesDeepSearchWithExactFilter(t *testing.T) {
 
 	model := New(engine, Options{DataDir: t.TempDir(), Version: "test"})
 	model.level = levelMessageList
-	model.searchMode = searchModeDeep
+	model.searchMode = actions.SearchModeDeep
 	model.drillFilter = query.MessageFilter{ListID: "<dev_1@example.test>"}
 	model.syncSearchScope()
 
-	assertions.Equal(searchModeDeep, model.searchMode)
+	assertions.Equal(actions.SearchModeDeep, model.searchMode)
 	msg, ok := model.loadSearch("find the invoice")().(searchResultsMsg)
 	requirements.True(ok)
 	requirements.NoError(msg.err)
@@ -351,13 +353,13 @@ func TestListIDScopeUsesDeepSearchWithExactFilter(t *testing.T) {
 
 func TestInheritedSemanticSearchFallsBackInUnsupportedScope(t *testing.T) {
 	model := NewBuilder().WithLevel(levelMessageList).
-		WithActiveSearch("find the invoice", searchModeSemantic).Build()
+		WithActiveSearch("find the invoice", actions.SearchModeSemantic).Build()
 	model.semanticSearch = &recordingSemanticSearcher{response: &query.SemanticMessageSearchResult{}}
 	model.drillFilter = query.MessageFilter{SenderName: "Billing Team"}
 
 	model.syncSearchScope()
 
-	assert.Equal(t, searchModeFast, model.searchMode)
+	assert.Equal(t, actions.SearchModeFast, model.searchMode)
 	assert.Equal(t, "Billing Team", model.searchFilter.SenderName)
 }
 
@@ -367,7 +369,7 @@ func TestFailedSearchModeChangeDoesNotMislabelStaleResults(t *testing.T) {
 	searcher := &recordingSemanticSearcher{err: errors.New("semantic unavailable")}
 	model := NewBuilder().WithLevel(levelMessageList).
 		WithMessages(query.MessageSummary{ID: 1, Subject: "old deep result"}).
-		WithActiveSearch("find the invoice", searchModeDeep).Build()
+		WithActiveSearch("find the invoice", actions.SearchModeDeep).Build()
 	model.semanticSearch = searcher
 	model.searchQuery = "find the invoice"
 	model.contextStats = &query.TotalStats{MessageCount: 1}
@@ -375,7 +377,7 @@ func TestFailedSearchModeChangeDoesNotMislabelStaleResults(t *testing.T) {
 	model, cmd := applyInlineSearchKey(t, model, keyTab())
 
 	require.NotNil(cmd)
-	assert.Equal(searchModeSemantic, model.searchMode)
+	assert.Equal(actions.SearchModeSemantic, model.searchMode)
 	assert.Empty(model.messages, "old deep results must be removed before semantic search")
 	assert.Nil(model.contextStats)
 
@@ -402,7 +404,7 @@ func TestSemanticSearchNotEnabledNamesSetupCommand(t *testing.T) {
 			model := NewBuilder().WithLevel(levelMessageList).WithSize(tc.width, tc.height).Build()
 			model.semanticSearch = searcher
 			model.remoteDaemon = tc.remoteDaemon
-			model.searchMode = searchModeSemantic
+			model.searchMode = actions.SearchModeSemantic
 			model.searchRequestID = 1
 
 			msg := model.loadSearch("invoice")()
@@ -433,7 +435,7 @@ func TestSemanticSearchErrorWaitsForClosedSearchBar(t *testing.T) {
 	model := NewBuilder().WithLevel(levelMessageList).Build()
 	model.semanticSearch = searcher
 	model.activateInlineSearch("search")
-	model.searchMode = searchModeSemantic
+	model.searchMode = actions.SearchModeSemantic
 	model.searchInput.SetValue("inv")
 	model.searchRequestID = 1
 
@@ -452,7 +454,7 @@ func TestSemanticSearchErrorWaitsForClosedSearchBar(t *testing.T) {
 	model = asModel(t, updated)
 	require.False(t, model.inlineSearchActive)
 	var result *searchResultsMsg
-	for _, m := range runBatchCommand(t, enterCmd) {
+	for _, m := range tuitest.RunBatch(t, enterCmd) {
 		if r, ok := m.(searchResultsMsg); ok {
 			result = &r
 		}
@@ -465,7 +467,7 @@ func TestSemanticSearchErrorWaitsForClosedSearchBar(t *testing.T) {
 }
 
 func TestLiveSearchErrorShowsBesideOpenSearchBar(t *testing.T) {
-	for _, mode := range []searchModeKind{searchModeFast, searchModeDeep} {
+	for _, mode := range []actions.SearchMode{actions.SearchModeFast, actions.SearchModeDeep} {
 		t.Run(fmt.Sprint(mode), func(t *testing.T) {
 			model := NewBuilder().WithLevel(levelMessageList).WithSize(120, 20).Build()
 			model.activateInlineSearch("search")
@@ -501,7 +503,7 @@ func TestLiveSearchErrorStaysVisibleBesideSearchBar(t *testing.T) {
 			model.semanticSearch = &recordingSemanticSearcher{err: vector.ErrNotEnabled}
 			model.remoteDaemon = tc.remoteDaemon
 			model.activateInlineSearch("search")
-			model.searchMode = searchModeSemantic
+			model.searchMode = actions.SearchModeSemantic
 			model.searchInput.SetValue("invoice")
 			model.searchRequestID = 1
 
@@ -541,7 +543,7 @@ func TestSemanticSearchPreservesSourceAndAttachmentScope(t *testing.T) {
 		WithAccounts(query.AccountInfo{ID: accountID, Identifier: "archive@example.test"}).
 		WithAccountFilter(&accountID).Build()
 	model.semanticSearch = searcher
-	model.searchMode = searchModeSemantic
+	model.searchMode = actions.SearchModeSemantic
 	model.searchRequestID = 3
 	model.searchFilter = query.MessageFilter{
 		SourceID:            &accountID,
@@ -558,7 +560,7 @@ func TestSemanticSearchPreservesSourceAndAttachmentScope(t *testing.T) {
 	assert.Equal(accountID, *searcher.request.Filter.SourceID)
 	assert.Equal("agent@example.test", searcher.request.Filter.Sender)
 	assert.True(searcher.request.Filter.WithAttachmentsOnly)
-	assert.Equal(emailMessageType, searcher.request.Filter.MessageType)
+	assert.Equal(actions.EmailMessageType, searcher.request.Filter.MessageType)
 	assert.Equal(100, searcher.request.Limit)
 	require.Len(result.messages, 1)
 	assert.True(result.messages[0].HasAttachments)
@@ -568,7 +570,7 @@ func TestSemanticSearchPassesOperatorShapedNaturalLanguageThroughRaw(t *testing.
 	searcher := &recordingSemanticSearcher{response: &query.SemanticMessageSearchResult{}}
 	model := NewBuilder().WithLevel(levelMessageList).Build()
 	model.semanticSearch = searcher
-	model.searchMode = searchModeSemantic
+	model.searchMode = actions.SearchModeSemantic
 	model.searchRequestID = 1
 	const naturalLanguage = "before:not-a-date explain message_type:sms invoices"
 
@@ -582,7 +584,7 @@ func TestSemanticSearchPassesOperatorShapedNaturalLanguageThroughRaw(t *testing.
 func TestSemanticSearchLabelsItsActiveOnlyPopulation(t *testing.T) {
 	model := NewBuilder().WithLevel(levelMessageList).WithSize(120, 20).Build()
 	model.semanticSearch = &recordingSemanticSearcher{}
-	model.searchMode = searchModeSemantic
+	model.searchMode = actions.SearchModeSemantic
 	model.inlineSearchActive = true
 	model.searchInput.SetValue("invoice")
 
@@ -599,7 +601,7 @@ func TestSemanticSearchDisablesListSorting(t *testing.T) {
 		WithMessages(
 			query.MessageSummary{ID: 2, Subject: "higher-ranked"},
 			query.MessageSummary{ID: 1, Subject: "lower-ranked"},
-		).WithActiveSearch("find the invoice", searchModeSemantic).Build()
+		).WithActiveSearch("find the invoice", actions.SearchModeSemantic).Build()
 	model.inlineSearchActive = false
 	model.searchQuery = "find the invoice"
 	wantMessages := append([]query.MessageSummary(nil), model.messages...)
@@ -630,7 +632,7 @@ func TestSemanticSearchDisablesAggregateNavigation(t *testing.T) {
 		t.Run(string(navigationKey), func(t *testing.T) {
 			model := NewBuilder().WithLevel(levelMessageList).WithSize(120, 20).
 				WithMessages(wantMessages...).
-				WithActiveSearch("find the invoice", searchModeSemantic).Build()
+				WithActiveSearch("find the invoice", actions.SearchModeSemantic).Build()
 			model.inlineSearchActive = false
 			model.searchQuery = "find the invoice"
 			model.drillFilter = query.MessageFilter{Sender: "agent@example.test"}
@@ -785,7 +787,7 @@ func TestDeepSearchPaginationLoadsKnownRemainingPage(t *testing.T) {
 	model.level = levelMessageList
 	model.messages = firstPage
 	model.searchQuery = "invoice"
-	model.searchMode = searchModeDeep
+	model.searchMode = actions.SearchModeDeep
 	model.searchOffset = searchPageSize
 	model.searchTotalCount = 125
 	model.cursor = len(firstPage) - 1
@@ -796,7 +798,7 @@ func TestDeepSearchPaginationLoadsKnownRemainingPage(t *testing.T) {
 	assertions.True(model.searchLoadingMore)
 	var result searchResultsMsg
 	found := false
-	for _, msg := range runBatchCommand(t, cmd) {
+	for _, msg := range tuitest.RunBatch(t, cmd) {
 		if searchResult, ok := msg.(searchResultsMsg); ok {
 			result = searchResult
 			found = true
@@ -825,7 +827,7 @@ func TestFastSearchPaginationTriggersOnNavigation(t *testing.T) {
 			WithPageSize(20).
 			Build()
 		model.searchQuery = "test"
-		model.searchMode = searchModeFast
+		model.searchMode = actions.SearchModeFast
 		model.searchTotalCount = -1 // Unknown total = more pages available
 		model.searchOffset = 100
 		model.cursor = 90 // Within 20 of end (threshold)
@@ -846,7 +848,7 @@ func TestFastSearchPaginationTriggersOnNavigation(t *testing.T) {
 			WithPageSize(20).
 			Build()
 		model.searchQuery = "test"
-		model.searchMode = searchModeFast
+		model.searchMode = actions.SearchModeFast
 		model.searchTotalCount = -1
 		model.searchOffset = 100
 		model.cursor = 10 // Far from end
@@ -865,7 +867,7 @@ func TestFastSearchPaginationTriggersOnNavigation(t *testing.T) {
 			WithPageSize(20).
 			Build()
 		model.searchQuery = "test"
-		model.searchMode = searchModeFast
+		model.searchMode = actions.SearchModeFast
 		model.searchTotalCount = 50 // Known total, all loaded
 		model.searchOffset = 50
 		model.cursor = 40 // Near end
@@ -884,7 +886,7 @@ func TestFastSearchPaginationTriggersOnNavigation(t *testing.T) {
 			WithPageSize(20).
 			Build()
 		model.searchQuery = "test"
-		model.searchMode = searchModeFast
+		model.searchMode = actions.SearchModeFast
 		model.searchTotalCount = -1 // More results available
 		model.searchOffset = 100
 		model.cursor = 99 // Already at last item
@@ -905,7 +907,7 @@ func TestFastSearchPaginationTriggersOnNavigation(t *testing.T) {
 			WithPageSize(20).
 			Build()
 		model.searchQuery = "test"
-		model.searchMode = searchModeDeep // Deep mode uses different pagination
+		model.searchMode = actions.SearchModeDeep // Deep mode uses different pagination
 		model.searchTotalCount = -1
 		model.searchOffset = 100
 		model.cursor = 90
@@ -978,7 +980,7 @@ func TestMessageListPaginationTriggersOnNavigation(t *testing.T) {
 			WithPageSize(20).
 			Build()
 		model.searchQuery = "test"
-		model.searchMode = searchModeFast
+		model.searchMode = actions.SearchModeFast
 		model.msgListOffset = messageListPageSize
 		model.cursor = messageListPageSize - 10
 
@@ -1812,7 +1814,7 @@ func TestZeroSearchResultsRendersSearchBar(t *testing.T) {
 		m := applySearchResults(t, model, 1, []query.MessageSummary{}, 0)
 		m.inlineSearchActive = true
 		m.searchInput.SetValue("nonexistent_query")
-		m.searchMode = searchModeFast
+		m.searchMode = actions.SearchModeFast
 
 		view := m.View().Content
 		assertViewFitsHeight(t, view, 30)
@@ -1937,18 +1939,18 @@ func TestAcceptedSearchActions(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		mode   tuiMode
-		search searchModeKind
+		search actions.SearchMode
 		msg    tea.Msg
 		want   []string
 	}{
-		{"fast", modeEmail, searchModeFast, searchResultsMsg{requestID: 2, query: "needle"}, []string{"search_run:search_type:text"}},
-		{"deep", modeEmail, searchModeDeep, searchResultsMsg{requestID: 2, query: "needle", searchMode: searchModeDeep}, []string{"search_run:search_type:text"}},
-		{"semantic request keeps its type during fast editing", modeEmail, searchModeSemantic, searchResultsMsg{requestID: 2, query: "needle"}, []string{"search_run:search_type:hybrid"}},
-		{"stale matching query", modeEmail, searchModeFast, searchResultsMsg{requestID: 1, query: "needle"}, nil},
-		{"failed", modeEmail, searchModeFast, searchResultsMsg{requestID: 2, query: "needle", err: errors.New("offline")}, nil},
-		{"continuation", modeEmail, searchModeFast, searchResultsMsg{requestID: 2, query: "needle", append: true}, nil},
-		{"texts conversation", modeTexts, searchModeFast, textMessagesLoadedMsg{requestID: 2, query: "needle"}, []string{"search_run:search_type:text"}},
-		{"meetings", modeMeetings, searchModeFast, meetingSearchLoadedMsg{requestID: 2, query: "needle"}, []string{"search_run:search_type:text"}},
+		{"fast", modeEmail, actions.SearchModeFast, searchResultsMsg{requestID: 2, query: "needle"}, []string{"search_run:search_type:text"}},
+		{"deep", modeEmail, actions.SearchModeDeep, searchResultsMsg{requestID: 2, query: "needle", searchMode: actions.SearchModeDeep}, []string{"search_run:search_type:text"}},
+		{"semantic request keeps its type during fast editing", modeEmail, actions.SearchModeSemantic, searchResultsMsg{requestID: 2, query: "needle"}, []string{"search_run:search_type:hybrid"}},
+		{"stale matching query", modeEmail, actions.SearchModeFast, searchResultsMsg{requestID: 1, query: "needle"}, nil},
+		{"failed", modeEmail, actions.SearchModeFast, searchResultsMsg{requestID: 2, query: "needle", err: errors.New("offline")}, nil},
+		{"continuation", modeEmail, actions.SearchModeFast, searchResultsMsg{requestID: 2, query: "needle", append: true}, nil},
+		{"texts conversation", modeTexts, actions.SearchModeFast, textMessagesLoadedMsg{requestID: 2, query: "needle"}, []string{"search_run:search_type:text"}},
+		{"meetings", modeMeetings, actions.SearchModeFast, meetingSearchLoadedMsg{requestID: 2, query: "needle"}, []string{"search_run:search_type:text"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert, m, events := assert.New(t), NewBuilder().Build(), []string(nil)
@@ -1960,16 +1962,16 @@ func TestAcceptedSearchActions(t *testing.T) {
 				}
 				return nil
 			}
-			if tc.search == searchModeSemantic {
+			if tc.search == actions.SearchModeSemantic {
 				m.level, m.semanticSearch = levelMessageList, &recordingSemanticSearcher{response: &query.SemanticMessageSearchResult{}}
 				pending := m.loadSearch("needle")
 				m, _ = sendKey(t, m, key('/'))
-				assert.Equal(searchModeFast, m.searchMode)
+				assert.Equal(actions.SearchModeFast, m.searchMode)
 				tc.msg = pending()
 			}
 			_, cmd := m.Update(tc.msg)
 			if cmd != nil {
-				_ = runBatchCommand(t, cmd)
+				_ = tuitest.RunBatch(t, cmd)
 			}
 			assert.Equal(tc.want, events)
 		})
@@ -2042,7 +2044,7 @@ func submittedSearchModel(t *testing.T) (Model, *[]string, func(Model, tea.Msg) 
 		updated, cmd := m.Update(msg)
 		m = asModel(t, updated)
 		if cmd != nil {
-			_ = runBatchCommand(t, cmd)
+			_ = tuitest.RunBatch(t, cmd)
 		}
 		return m
 	}
@@ -2091,7 +2093,7 @@ func TestSubmittedSearchLifecycle(t *testing.T) {
 		m, cmd := sendKey(t, m, key('m'))
 		require.Equal(modeTexts, m.mode)
 		require.NotNil(cmd)
-		for _, msg := range runBatchCommand(t, cmd) {
+		for _, msg := range tuitest.RunBatch(t, cmd) {
 			if reply, ok := msg.(textMessagesLoadedMsg); ok {
 				require.NoError(reply.err)
 				m = apply(m, reply)
@@ -2113,7 +2115,7 @@ func TestSearchFilterRetryReportsAcceptedResults(t *testing.T) {
 	for _, level := range []viewLevel{levelAggregates, levelMessageList} {
 		t.Run(fmt.Sprint(level), func(t *testing.T) {
 			assert, require, m := assert.New(t), require.New(t), newTestModelWithRows(testAggregateRows)
-			m.level, m.searchMode, m.searchQuery = level, searchModeSemantic, "needle"
+			m.level, m.searchMode, m.searchQuery = level, actions.SearchModeSemantic, "needle"
 			m.semanticSearch = &recordingSemanticSearcher{response: &query.SemanticMessageSearchResult{}}
 			calls := 0
 			m.reportAction = func(context.Context, string, string, string) error { calls++; return nil }
@@ -2129,11 +2131,11 @@ func TestSearchFilterRetryReportsAcceptedResults(t *testing.T) {
 			m, _ = sendKey(t, m, key(' '))
 			m, cmd := sendKey(t, m, keyEnter())
 			require.True(m.filters.attachmentsOnly)
-			for _, result := range runBatchCommand(t, cmd) {
+			for _, result := range tuitest.RunBatch(t, cmd) {
 				updated, report := m.Update(result)
 				m = asModel(t, updated)
 				if report != nil {
-					_ = runBatchCommand(t, report)
+					_ = tuitest.RunBatch(t, report)
 				}
 			}
 			require.NoError(m.err)
@@ -2150,13 +2152,13 @@ func TestSearchLiteralORWarning(t *testing.T) {
 	model.searchQuery = `"OR"`
 	assert.NotContains(t, model.View().Content, "OR was matched as a literal word")
 	model.searchQuery = "OR"
-	model.searchMode = searchModeSemantic
+	model.searchMode = actions.SearchModeSemantic
 	assert.NotContains(t, model.View().Content, "OR was matched as a literal word")
 }
 func TestFailedSearchDoesNotReportZeroResults(t *testing.T) {
 	model := NewBuilder().WithLevel(levelMessageList).WithSize(100, 24).Build()
 	model.semanticSearch = &recordingSemanticSearcher{err: vector.ErrNotEnabled}
-	model.searchMode = searchModeSemantic
+	model.searchMode = actions.SearchModeSemantic
 	model.searchQuery = "trip photos"
 	model.searchRequestID = 1
 

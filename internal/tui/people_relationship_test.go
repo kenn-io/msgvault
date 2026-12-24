@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/peoplebrowser"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/tui/tuitest"
 )
 
 type fakePeopleRelationshipBackend struct {
@@ -57,7 +58,7 @@ func (b *fakePeopleRelationshipBackend) RelationshipCalendar(
 
 func relationshipCalendarMessage(t *testing.T, cmd tea.Cmd) peopleRelationshipLoadedMsg {
 	t.Helper()
-	for _, msg := range runBatchCommand(t, cmd) {
+	for _, msg := range tuitest.RunBatch(t, cmd) {
 		if loaded, ok := msg.(peopleRelationshipLoadedMsg); ok {
 			return loaded
 		}
@@ -196,7 +197,7 @@ func TestPeopleRelationshipYearNavigationDoesNotAbandonAttributesLoad(t *testing
 		"calendar navigation must not invalidate unrelated Overview requests")
 	assert.True(model.peopleState.attributesLoading)
 
-	attributesLoaded := runPeopleCommandMessage[peopleAttributesLoadedMsg](t, attributesCmd)
+	attributesLoaded := tuitest.CommandMessage[peopleAttributesLoadedMsg](t, attributesCmd)
 	model = sendMsg(t, model, attributesLoaded)
 	assert.False(model.peopleState.attributesLoading)
 	assert.True(model.peopleState.attributesLoaded)

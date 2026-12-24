@@ -10,6 +10,7 @@ import (
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/querytest"
 	"go.kenn.io/msgvault/internal/search"
+	"go.kenn.io/msgvault/internal/tui/tuitest"
 )
 
 func TestMeetingSearchScopesTranscriptAndSource(t *testing.T) {
@@ -104,7 +105,7 @@ func TestMeetingEscapeClearsSearchAndRestoresList(t *testing.T) {
 func TestMeetingSearchParseErrorOffersNoRetry(t *testing.T) {
 	model := New(&querytest.MockEngine{}, Options{})
 
-	loaded := runPeopleCommandMessage[meetingSearchLoadedMsg](t, model.loadMeetingSearch("after:banana", 0, false))
+	loaded := tuitest.CommandMessage[meetingSearchLoadedMsg](t, model.loadMeetingSearch("after:banana", 0, false))
 
 	require.Error(t, loaded.err)
 	assert.Nil(t, loaded.retry)

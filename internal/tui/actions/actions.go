@@ -1,4 +1,5 @@
-package tui
+// Package actions stages deletions and exports messages and attachments for the TUI.
+package actions
 
 import (
 	"context"
@@ -31,8 +32,8 @@ type ExportResultMsg struct {
 
 	// permanent marks a failure that repeating the action cannot fix.
 	permanent bool
-	// retry repeats a failed action.
-	retry tea.Cmd
+	// Retry repeats a failed action.
+	Retry tea.Cmd
 }
 
 // retryableAction gives a failed action's result the command that repeats it.
@@ -41,7 +42,7 @@ func retryableAction(run func() ExportResultMsg, wrap func(ExportResultMsg) tea.
 	action = func() tea.Msg {
 		result := run()
 		if result.Err != nil && !result.permanent {
-			result.retry = action
+			result.Retry = action
 		}
 		return wrap(result)
 	}
@@ -63,12 +64,12 @@ type DeletionContext struct {
 	DrillFilter        *query.MessageFilter
 	AllMatches         bool
 	SearchQuery        string
-	SearchMode         searchModeKind
+	SearchMode         SearchMode
 	MatchFilter        query.MessageFilter
 	AggregateMatchKey  *string
 }
 
-type allMatchesManifestProvenance struct {
+type AllMatchesManifestProvenance struct {
 	Scope       string                   `json:"scope"`
 	SearchQuery string                   `json:"search_query,omitempty"`
 	SearchMode  string                   `json:"search_mode,omitempty"`
@@ -97,9 +98,9 @@ type allMatchesManifestFilter struct {
 	HideDeletedFromSource bool                  `json:"hide_deleted_from_source,omitzero"`
 }
 
-// ActionController handles business logic for actions like deletion and export,
+// Controller handles business logic for actions like deletion and export,
 // keeping domain operations out of the TUI Model.
-type ActionController struct {
+type Controller struct {
 	queries             query.Engine
 	deletions           *deletion.Manager
 	dataDir             string
@@ -120,8 +121,8 @@ type AttachmentReader interface {
 	OpenAttachment(ctx context.Context, contentHash string) (io.ReadCloser, error)
 }
 
-// ActionControllerOptions configures external action dependencies.
-type ActionControllerOptions struct {
+// Options configures external action dependencies.
+type Options struct {
 	DataDir             string
 	Deletions           *deletion.Manager
 	ManifestSaver       DeletionManifestSaver
@@ -130,18 +131,18 @@ type ActionControllerOptions struct {
 	OpenTarget          func(context.Context, string) error
 }
 
-// NewActionController creates a new action controller.
+// NewController creates a new action controller.
 // If deletions is nil, the manager will be lazily initialized on first use.
-func NewActionController(queries query.Engine, dataDir string, deletions *deletion.Manager) *ActionController {
-	return NewActionControllerWithOptions(queries, ActionControllerOptions{
+func NewController(queries query.Engine, dataDir string, deletions *deletion.Manager) *Controller {
+	return NewControllerWithOptions(queries, Options{
 		DataDir:   dataDir,
 		Deletions: deletions,
 	})
 }
 
-// NewActionControllerWithOptions creates an action controller with explicit dependencies.
-func NewActionControllerWithOptions(queries query.Engine, opts ActionControllerOptions) *ActionController {
-	return &ActionController{
+// NewControllerWithOptions creates an action controller with explicit dependencies.
+func NewControllerWithOptions(queries query.Engine, opts Options) *Controller {
+	return &Controller{
 		queries:             queries,
 		deletions:           opts.Deletions,
 		dataDir:             opts.DataDir,
@@ -153,7 +154,7 @@ func NewActionControllerWithOptions(queries query.Engine, opts ActionControllerO
 }
 
 // SaveManifest initializes the deletion manager if needed and saves the manifest.
-func (c *ActionController) SaveManifest(manifest *deletion.Manifest) error {
+func (c *Controller) SaveManifest(manifest *deletion.Manifest) error {
 	if c.manifestSaver != nil {
 		return c.manifestSaver.SaveManifest(manifest)
 	}
@@ -169,13 +170,13 @@ func (c *ActionController) SaveManifest(manifest *deletion.Manifest) error {
 }
 
 // StageForDeletion prepares messages for deletion based on selection.
-func (c *ActionController) StageForDeletion(ctx DeletionContext) (*deletion.Manifest, error) {
+func (c *Controller) StageForDeletion(ctx DeletionContext) (*deletion.Manifest, error) {
 	return c.StageForDeletionContext(context.Background(), ctx)
 }
 
 // StageForDeletionContext prepares messages for deletion and lets callers
 // cancel long-running all-match resolution.
-func (c *ActionController) StageForDeletionContext(
+func (c *Controller) StageForDeletionContext(
 	ctx context.Context,
 	dctx DeletionContext,
 ) (*deletion.Manifest, error) {
@@ -214,7 +215,7 @@ func (c *ActionController) StageForDeletionContext(
 				searchMode = deletionSearchModeName(dctx.SearchMode)
 			}
 		}
-		rawFilter, marshalErr := json.Marshal(allMatchesManifestProvenance{
+		rawFilter, marshalErr := json.Marshal(AllMatchesManifestProvenance{
 			Scope:       "all_matches",
 			SearchQuery: dctx.SearchQuery,
 			SearchMode:  searchMode,
@@ -268,7 +269,7 @@ func manifestMatchFilter(filter query.MessageFilter) allMatchesManifestFilter {
 }
 
 // resolveGmailIDs converts selections (aggregate keys and message IDs) into Gmail IDs.
-func (c *ActionController) resolveDeletionTargets(ctx context.Context, dctx DeletionContext) ([]query.DeletionTarget, error) {
+func (c *Controller) resolveDeletionTargets(ctx context.Context, dctx DeletionContext) ([]query.DeletionTarget, error) {
 	if dctx.SourceIDs != nil && len(dctx.SourceIDs) == 0 {
 		return []query.DeletionTarget{}, nil
 	}
@@ -280,7 +281,7 @@ func (c *ActionController) resolveDeletionTargets(ctx context.Context, dctx Dele
 	// From selected aggregates - resolve to Gmail IDs via query engine
 	if len(dctx.AggregateSelection) > 0 {
 		for key := range dctx.AggregateSelection {
-			filter := c.buildFilterForAggregate(key, dctx)
+			filter := c.BuildFilterForAggregate(key, dctx)
 
 			var targets []query.DeletionTarget
 			var err error
@@ -332,11 +333,11 @@ func (c *ActionController) resolveDeletionTargets(ctx context.Context, dctx Dele
 	return targets, nil
 }
 
-func (c *ActionController) resolveAllMatchingDeletionTargets(
+func (c *Controller) resolveAllMatchingDeletionTargets(
 	ctx context.Context,
 	dctx DeletionContext,
 ) ([]query.DeletionTarget, error) {
-	filter := emailScopedMessageFilter(dctx.MatchFilter)
+	filter := EmailScopedMessageFilter(dctx.MatchFilter)
 	filter.Pagination = query.Pagination{}
 	if dctx.SearchQuery == "" {
 		targets, err := c.queries.GetDeletionTargetsByFilter(ctx, filter)
@@ -358,7 +359,7 @@ func (c *ActionController) resolveAllMatchingDeletionTargets(
 		}
 		return targets, nil
 	}
-	if dctx.SearchMode == searchModeSemantic {
+	if dctx.SearchMode == SearchModeSemantic {
 		return nil, errors.New("semantic search is ranked and bounded; switch to fast or deep search to stage every match")
 	}
 	parsed := search.ParseOR(dctx.SearchQuery)
@@ -370,7 +371,7 @@ func (c *ActionController) resolveAllMatchingDeletionTargets(
 		return nil, errors.New("this query engine cannot resolve every search match safely")
 	}
 	mode := query.DeletionSearchFast
-	if dctx.SearchMode == searchModeDeep {
+	if dctx.SearchMode == SearchModeDeep {
 		mode = query.DeletionSearchDeep
 	}
 	targets, err := resolver.GetDeletionTargetsBySearch(ctx, parsed, filter, mode)
@@ -383,20 +384,20 @@ func (c *ActionController) resolveAllMatchingDeletionTargets(
 // retryableDeletionError marks a preparation failure that running the same
 // preparation again can fix, such as the archive query failing. Errors the
 // preparation builds itself repeat on every attempt and carry no mark.
-type retryableDeletionError struct{ err error }
+type RetryableDeletionError struct{ err error }
 
-func (e *retryableDeletionError) Error() string { return e.err.Error() }
-func (e *retryableDeletionError) Unwrap() error { return e.err }
+func (e *RetryableDeletionError) Error() string { return e.err.Error() }
+func (e *RetryableDeletionError) Unwrap() error { return e.err }
 
 func archiveQueryError(err error) error {
-	return &retryableDeletionError{err: fmt.Errorf("error loading messages: %w", err)}
+	return &RetryableDeletionError{err: fmt.Errorf("error loading messages: %w", err)}
 }
 
-func deletionSearchModeName(mode searchModeKind) string {
+func deletionSearchModeName(mode SearchMode) string {
 	switch mode {
-	case searchModeDeep:
+	case SearchModeDeep:
 		return string(query.DeletionSearchDeep)
-	case searchModeSemantic:
+	case SearchModeSemantic:
 		return "semantic"
 	default:
 		return string(query.DeletionSearchFast)
@@ -411,7 +412,7 @@ func deletionSourceAllowed(sourceID int64, dctx DeletionContext) bool {
 }
 
 // buildFilterForAggregate constructs a MessageFilter for a single aggregate key.
-func (c *ActionController) buildFilterForAggregate(key string, dctx DeletionContext) query.MessageFilter {
+func (c *Controller) BuildFilterForAggregate(key string, dctx DeletionContext) query.MessageFilter {
 	var filter query.MessageFilter
 	if dctx.AllMatches || dctx.SearchQuery != "" {
 		// Search-aware aggregate staging starts with the same complete scope
@@ -438,7 +439,7 @@ func (c *ActionController) buildFilterForAggregate(key string, dctx DeletionCont
 	// TUI deletion is an email/Gmail workflow. Keep aggregate resolution
 	// inside Email mode even though the shared messages dataset also contains
 	// meetings and text records.
-	filter.MessageType = emailMessageType
+	filter.MessageType = EmailMessageType
 
 	switch dctx.AggregateViewType {
 	case query.ViewSenders:
@@ -483,7 +484,7 @@ func (c *ActionController) buildFilterForAggregate(key string, dctx DeletionCont
 }
 
 // buildManifestDescription generates a human-readable description for the manifest.
-func (c *ActionController) buildManifestDescription(ctx DeletionContext) string {
+func (c *Controller) buildManifestDescription(ctx DeletionContext) string {
 	var description string
 	if ctx.AllMatches && ctx.AggregateMatchKey != nil {
 		description = fmt.Sprintf("%s-%s", ctx.AggregateViewType.String(), *ctx.AggregateMatchKey)
@@ -510,7 +511,7 @@ func (c *ActionController) buildManifestDescription(ctx DeletionContext) string 
 }
 
 // applyManifestFilters populates the manifest's filter metadata from the context.
-func (c *ActionController) applyManifestFilters(m *deletion.Manifest, ctx DeletionContext) {
+func (c *Controller) applyManifestFilters(m *deletion.Manifest, ctx DeletionContext) {
 	// Set account filter
 	if ctx.AccountFilter != nil {
 		for _, acc := range ctx.Accounts {
@@ -590,7 +591,7 @@ func applyMessageFilterToManifest(m *deletion.Manifest, filter query.MessageFilt
 }
 
 // ExportAttachments performs the export logic.
-func (c *ActionController) ExportAttachments(detail *query.MessageDetail, selection map[int]bool) tea.Cmd {
+func (c *Controller) ExportAttachments(detail *query.MessageDetail, selection map[int]bool) tea.Cmd {
 	if detail == nil || len(detail.Attachments) == 0 {
 		return nil
 	}
@@ -638,7 +639,7 @@ func (c *ActionController) ExportAttachments(detail *query.MessageDetail, select
 
 // DownloadAttachment writes one exact attachment into the local output
 // directory without overwriting an existing file.
-func (c *ActionController) DownloadAttachment(att query.AttachmentInfo) tea.Cmd {
+func (c *Controller) DownloadAttachment(att query.AttachmentInfo) tea.Cmd {
 	return retryableAction(func() ExportResultMsg {
 		exported, skipped, err := c.exportOneAttachment(att)
 		if err != nil {
@@ -658,7 +659,7 @@ func (c *ActionController) DownloadAttachment(att query.AttachmentInfo) tea.Cmd 
 
 // OpenAttachment opens a URL-backed attachment directly, or first downloads a
 // content-backed attachment locally and then hands it to the OS default app.
-func (c *ActionController) OpenAttachment(att query.AttachmentInfo) tea.Cmd {
+func (c *Controller) OpenAttachment(att query.AttachmentInfo) tea.Cmd {
 	return retryableAction(func() ExportResultMsg {
 		target := att.URL
 		var savedPath string
@@ -700,7 +701,7 @@ func (c *ActionController) OpenAttachment(att query.AttachmentInfo) tea.Cmd {
 			}
 			return ExportResultMsg{Title: "Open Failed", Err: openErr}
 		}
-		result := "Opened " + attachmentDisplayName(att)
+		result := "Opened " + AttachmentDisplayName(att)
 		if savedPath != "" {
 			result += "\n\nSaved to:\n" + savedPath
 		}
@@ -712,7 +713,7 @@ func (c *ActionController) OpenAttachment(att query.AttachmentInfo) tea.Cmd {
 // untrusted. Each try downloads again, so a retry never opens a file that
 // changed since the last try. The bool reports a link or a file the archive
 // never stored, which no try can save.
-func (c *ActionController) exportOneAttachment(att query.AttachmentInfo) (export.ExportedFile, bool, error) {
+func (c *Controller) exportOneAttachment(att query.AttachmentInfo) (export.ExportedFile, bool, error) {
 	outputDir, err := c.attachmentOutputDirectory()
 	if err != nil {
 		return export.ExportedFile{}, false, err
@@ -735,7 +736,7 @@ func (c *ActionController) exportOneAttachment(att query.AttachmentInfo) (export
 	return export.ExportedFile{}, false, errors.New("attachment was not downloaded")
 }
 
-func (c *ActionController) attachmentOutputDirectory() (string, error) {
+func (c *Controller) attachmentOutputDirectory() (string, error) {
 	outputDir := c.attachmentOutputDir
 	if outputDir == "" {
 		baseDir := c.dataDir
@@ -759,7 +760,7 @@ func (c *ActionController) attachmentOutputDirectory() (string, error) {
 	return absOutputDir, nil
 }
 
-func (c *ActionController) attachmentOpener() export.AttachmentOpener {
+func (c *Controller) attachmentOpener() export.AttachmentOpener {
 	if c.attachmentReader != nil {
 		return func(contentHash string) (io.ReadCloser, error) {
 			return c.attachmentReader.OpenAttachment(context.Background(), contentHash)
@@ -775,7 +776,7 @@ func (c *ActionController) attachmentOpener() export.AttachmentOpener {
 	}
 }
 
-func attachmentDisplayName(att query.AttachmentInfo) string {
+func AttachmentDisplayName(att query.AttachmentInfo) string {
 	name := filepath.Base(att.Filename)
 	if name == "" || name == "." {
 		if att.URL != "" {
@@ -787,7 +788,7 @@ func attachmentDisplayName(att query.AttachmentInfo) string {
 	return textutil.SanitizeTerminal(name)
 }
 
-func (c *ActionController) exportSelectedAttachments(
+func (c *Controller) exportSelectedAttachments(
 	zipFilename string,
 	attachmentsDir string,
 	attachments []query.AttachmentInfo,

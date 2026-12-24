@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/msgvault/internal/peoplebrowser"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/tui/tuitest"
 )
 
 type fakePeopleBriefBackend struct {
@@ -172,7 +173,7 @@ func TestPeopleOverviewLoadsAndRendersTheBriefUnderTheContactState(t *testing.T)
 	})
 	model = asModel(t, updated)
 	require.NotNil(load)
-	loaded := runPeopleCommandMessage[peopleBriefLoadedMsg](t, load)
+	loaded := tuitest.CommandMessage[peopleBriefLoadedMsg](t, load)
 	assert.Equal([]int64{51}, backend.briefRequests)
 	model = sendMsg(t, model, loaded)
 	require.NotNil(model.peopleState.brief)
@@ -221,7 +222,7 @@ func TestPeopleOverviewBriefReportsAbsentFailedAndUnpromotedStates(t *testing.T)
 		model.peopleState.briefLoaded = false
 		model.peopleState.briefLoading = true
 		load := model.loadPeopleBrief(51)
-		model = sendMsg(t, model, runPeopleCommandMessage[peopleBriefLoadedMsg](t, load))
+		model = sendMsg(t, model, tuitest.CommandMessage[peopleBriefLoadedMsg](t, load))
 		require.Error(model.peopleState.briefErr)
 		view := stripANSI(model.renderView())
 		assert.Contains(view, "Brief is unavailable")
@@ -361,12 +362,12 @@ func TestPeopleBriefCommandsRunAgainstTheDaemon(t *testing.T) {
 	model = typePeopleBriefCommand(t, model, "brief reject wrong thread")
 	model, command := sendKey(t, model, keyEnter())
 	require.NotNil(command)
-	updated, reload := model.Update(runPeopleCommandMessage[peopleBriefCommandMsg](t, command))
+	updated, reload := model.Update(tuitest.CommandMessage[peopleBriefCommandMsg](t, command))
 	model = asModel(t, updated)
 	assert.Equal([]string{"wrong thread"}, backend.rejectRequests)
 	assert.Contains(stripANSI(model.renderView()), "rejected")
 	require.NotNil(reload, "a rejection re-reads the brief from the daemon")
-	model = sendMsg(t, model, runPeopleCommandMessage[peopleBriefLoadedMsg](t, reload))
+	model = sendMsg(t, model, tuitest.CommandMessage[peopleBriefLoadedMsg](t, reload))
 	view = stripANSI(model.renderView())
 	assert.Contains(view, "No brief yet")
 	assert.Contains(view, "Brief v2 rejected.", "the notice still names the rejected version")
@@ -583,7 +584,7 @@ func TestPeopleOverviewRetryRestartsTheBriefAndTheNotesTogether(t *testing.T) {
 		var retry tea.Cmd
 		model, retry = sendKey(t, model, key('r'))
 		require.NotNil(retry, "r restarts the Overview loads")
-		for _, msg := range runBatchCommand(t, retry) {
+		for _, msg := range tuitest.RunBatch(t, retry) {
 			model = sendMsg(t, model, msg)
 		}
 	}
@@ -626,7 +627,7 @@ func TestPeopleTabSwitchSettlesAnInFlightBriefRequest(t *testing.T) {
 		assert.Equal(peopleTabAttributes, model.peopleState.tab)
 		assert.False(model.peopleState.briefLoading)
 		assert.False(model.loading, "the spinner stops when the tab settles the brief read")
-		model = sendMsg(t, model, runPeopleCommandMessage[peopleBriefLoadedMsg](t, pending))
+		model = sendMsg(t, model, tuitest.CommandMessage[peopleBriefLoadedMsg](t, pending))
 		assert.False(model.loading, "the dropped answer does not re-arm the spinner")
 	})
 
@@ -642,7 +643,7 @@ func TestPeopleTabSwitchSettlesAnInFlightBriefRequest(t *testing.T) {
 		assert.Equal(peopleTabAttributes, model.peopleState.tab)
 		assert.False(model.peopleState.briefCommandRunning)
 		assert.False(model.loading, "a stranded command flag would never heal on its own")
-		model = sendMsg(t, model, runPeopleCommandMessage[peopleBriefCommandMsg](t, pending))
+		model = sendMsg(t, model, tuitest.CommandMessage[peopleBriefCommandMsg](t, pending))
 		assert.False(model.loading)
 	})
 }
@@ -665,11 +666,11 @@ func TestPeoplePromotionStartsTheBriefLoad(t *testing.T) {
 
 	model, promote := sendKey(t, model, key('p'))
 	require.NotNil(promote)
-	updated, loads := model.Update(runPeopleCommandMessage[peoplePromotedMsg](t, promote))
+	updated, loads := model.Update(tuitest.CommandMessage[peoplePromotedMsg](t, promote))
 	model = asModel(t, updated)
 	require.NotNil(model.peopleState.contact.Profile)
 	require.NotNil(loads, "promotion starts the loads the new person ID unlocked")
-	for _, msg := range runBatchCommand(t, loads) {
+	for _, msg := range tuitest.RunBatch(t, loads) {
 		model = sendMsg(t, model, msg)
 	}
 
@@ -721,7 +722,7 @@ func runPeopleBriefCommandForTest(t *testing.T, model Model, command string) Mod
 	var cmd tea.Cmd
 	model, cmd = sendKey(t, model, keyEnter())
 	require.NotNil(t, cmd, "a valid brief command runs against the daemon")
-	return sendMsg(t, model, runPeopleCommandMessage[peopleBriefCommandMsg](t, cmd))
+	return sendMsg(t, model, tuitest.CommandMessage[peopleBriefCommandMsg](t, cmd))
 }
 
 // briefOverviewBackend serves every Overview lane at once — brief reads, brief
@@ -779,8 +780,8 @@ func TestPeopleOverviewRetrySettlesTheLoadsItsRequestIDSupersedes(t *testing.T) 
 		model, retry := sendKey(t, model, key('r'))
 		require.NotNil(retry, "a failed calendar still retries")
 
-		model = sendMsg(t, model, runPeopleCommandMessage[peopleAttributesLoadedMsg](t, superseded))
-		for _, msg := range runBatchCommand(t, retry) {
+		model = sendMsg(t, model, tuitest.CommandMessage[peopleAttributesLoadedMsg](t, superseded))
+		for _, msg := range tuitest.RunBatch(t, retry) {
 			model = sendMsg(t, model, msg)
 		}
 		assert.False(model.peopleState.attributesLoading)
@@ -808,9 +809,9 @@ func TestPeopleOverviewRetrySettlesTheLoadsItsRequestIDSupersedes(t *testing.T) 
 		assert.False(model.peopleState.briefLoading,
 			"the fresh request ID drops the brief answer, so its flag settles here")
 
-		model = sendMsg(t, model, runPeopleCommandMessage[peopleBriefLoadedMsg](t, pending))
+		model = sendMsg(t, model, tuitest.CommandMessage[peopleBriefLoadedMsg](t, pending))
 		assert.False(model.peopleState.briefLoading, "the dropped answer does not re-arm the flag")
-		for _, msg := range runBatchCommand(t, retry) {
+		for _, msg := range tuitest.RunBatch(t, retry) {
 			model = sendMsg(t, model, msg)
 		}
 		assert.False(model.loading, "the spinner stops once the retried notes load settles")
@@ -841,13 +842,13 @@ func TestPeopleBriefCommandSettlesAnInFlightNotesLoad(t *testing.T) {
 		"the command's fresh request ID settles the notes load it superseded")
 	assert.True(model.peopleState.briefCommandRunning)
 
-	model = sendMsg(t, model, runPeopleCommandMessage[peopleAttributesLoadedMsg](t, superseded))
+	model = sendMsg(t, model, tuitest.CommandMessage[peopleAttributesLoadedMsg](t, superseded))
 	assert.True(model.loading, "the running command still holds the spinner")
 
-	updated, reload := model.Update(runPeopleCommandMessage[peopleBriefCommandMsg](t, command))
+	updated, reload := model.Update(tuitest.CommandMessage[peopleBriefCommandMsg](t, command))
 	model = asModel(t, updated)
 	require.NotNil(reload, "a completed mutation re-reads the current version")
-	for _, msg := range runBatchCommand(t, reload) {
+	for _, msg := range tuitest.RunBatch(t, reload) {
 		model = sendMsg(t, model, msg)
 	}
 	assert.False(model.peopleState.briefCommandRunning)

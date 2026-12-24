@@ -11,6 +11,7 @@ import (
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/textutil"
+	"go.kenn.io/msgvault/internal/tui/actions"
 	"go.kenn.io/msgvault/internal/update"
 	"go.kenn.io/msgvault/internal/vector/embed"
 )
@@ -325,7 +326,7 @@ func (m Model) buildBreadcrumb() string {
 
 // buildStatsString builds the stats summary string for the header.
 func (m Model) buildStatsString() string {
-	if m.searchQuery != "" && m.searchMode == searchModeSemantic {
+	if m.searchQuery != "" && m.searchMode == actions.SearchModeSemantic {
 		return ""
 	}
 	drilled := m.level == levelDrillDown || (m.level == levelMessageList && m.hasDrillFilter())
@@ -534,7 +535,7 @@ func (m Model) aggregateTableView() string {
 	} else if m.loading && m.analyticsNotice != "" {
 		infoContent = " " + m.analyticsNotice
 	}
-	if !m.inlineSearchActive && m.searchMode != searchModeSemantic {
+	if !m.inlineSearchActive && m.searchMode != actions.SearchModeSemantic {
 		if warnings := search.LiteralORWarnings(m.searchQuery); len(warnings) > 0 {
 			infoContent = " " + warnings[0]
 		}
@@ -718,10 +719,10 @@ func (m Model) messageListView() string {
 	if m.inlineSearchActive {
 		modeTag, shortTag := "[Fast]", "[Fast]"
 		switch m.searchMode {
-		case searchModeFast:
-		case searchModeDeep:
+		case actions.SearchModeFast:
+		case actions.SearchModeDeep:
 			modeTag, shortTag = "[Deep]", "[Deep]"
-		case searchModeSemantic:
+		case actions.SearchModeSemantic:
 			modeTag, shortTag = "[Semantic: active messages only]", "[Semantic]"
 		}
 		infoContent = m.inlineSearchLine(modeTag, shortTag)
@@ -737,14 +738,14 @@ func (m Model) messageListView() string {
 			infoContent += fmt.Sprintf(" (%d+ results, PgDn for more)", len(m.messages))
 		}
 		switch m.searchMode {
-		case searchModeFast:
-		case searchModeDeep:
+		case actions.SearchModeFast:
+		case actions.SearchModeDeep:
 			infoContent += " [Deep]"
-		case searchModeSemantic:
+		case actions.SearchModeSemantic:
 			infoContent += " [Semantic: active messages only]"
 		}
 	}
-	if !m.inlineSearchActive && m.searchMode != searchModeSemantic {
+	if !m.inlineSearchActive && m.searchMode != actions.SearchModeSemantic {
 		if warnings := search.LiteralORWarnings(m.searchQuery); len(warnings) > 0 {
 			infoContent = " " + warnings[0]
 			if m.searchTotalCount >= 0 {
@@ -1687,7 +1688,7 @@ func (m Model) renderExportAttachmentsModal() string {
 		if m.exportSelection[i] {
 			checkbox = "☑"
 		}
-		filename := truncateRunes(textutil.SanitizeTerminal(attachmentDisplayName(att)), 60)
+		filename := truncateRunes(textutil.SanitizeTerminal(actions.AttachmentDisplayName(att)), 60)
 		_, _ = fmt.Fprintf(&sb, "%s %s %s (%s)\n", cursor, checkbox, filename, formatBytes(att.Size))
 	}
 	// Count selected

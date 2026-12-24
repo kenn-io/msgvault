@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/querytest"
+	"go.kenn.io/msgvault/internal/tui/tuitest"
 )
 
 func newTextTimelineDetailModel(t *testing.T) (Model, *[]int64) {
@@ -152,7 +153,7 @@ func TestTextTimelineClearedSearchRejectsDelayedResponse(t *testing.T) {
 	model, _ = sendKey(t, model, keyEsc())
 	updated, report := model.Update(pending())
 	if report != nil {
-		_ = runBatchCommand(t, report)
+		_ = tuitest.RunBatch(t, report)
 	}
 	assert.Empty(t, events)
 	assert.Equal(t, original, asModel(t, updated).textState.messages)
