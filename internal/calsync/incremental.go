@@ -162,7 +162,7 @@ func (s *Syncer) incrementalCalendar(ctx context.Context, src *store.Source, cal
 
 		for i := range page.Items {
 			ev := page.Items[i]
-			added, cancelled, perr := s.persistOne(ctx, src.ID, cal, ev, result)
+			added, updated, perr := s.persistOne(ctx, src.ID, cal, ev, result)
 			if perr != nil {
 				cp.ErrorsCount++
 				s.recordItemError(syncID, ev.ID, perr)
@@ -172,7 +172,7 @@ func (s *Syncer) incrementalCalendar(ctx context.Context, src *store.Source, cal
 			if added {
 				cp.MessagesAdded++
 			}
-			if cancelled {
+			if updated {
 				cp.MessagesUpdated++
 			}
 		}
@@ -219,7 +219,7 @@ func (s *Syncer) incrementalCalendar(ctx context.Context, src *store.Source, cal
 	_ = s.store.CheckpointWALPassive(ctx)
 	s.logger.Info("calendar incremental sync complete",
 		"calendar", cal.ID, "events_processed", cp.MessagesProcessed,
-		"events_added", cp.MessagesAdded, "events_cancelled", cp.MessagesUpdated,
+		"events_added", cp.MessagesAdded, "events_updated_or_cancelled", cp.MessagesUpdated,
 		"errors", cp.ErrorsCount)
 	return nil
 }

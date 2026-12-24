@@ -57,6 +57,13 @@ type eventMetadata struct {
 	AccountEmail      string   `json:"account_email,omitempty"`
 }
 
+func eventRaw(ev gcal.Event) ([]byte, error) {
+	if len(ev.Raw) > 0 {
+		return ev.Raw, nil
+	}
+	return json.Marshal(ev, json.Deterministic(true))
+}
+
 // ingestEvent persists a non-cancelled event through the canonical write path
 // plus the metadata helper, and indexes it for FTS/embeddings. It is idempotent
 // via UpsertMessage's ON CONFLICT(source_id, source_message_id).
@@ -146,11 +153,9 @@ func (s *Syncer) ingestEvent(ctx context.Context, sourceID int64, cal gcal.Calen
 		return 0, fmt.Errorf("upsert body: %w", err)
 	}
 
-	raw := []byte(ev.Raw)
-	if len(raw) == 0 {
-		if raw, err = json.Marshal(ev, json.Deterministic(true)); err != nil {
-			return 0, fmt.Errorf("marshal raw event: %w", err)
-		}
+	raw, err := eventRaw(ev)
+	if err != nil {
+		return 0, err
 	}
 	if err := s.store.UpsertMessageRawWithFormatContext(ctx, msgID, raw, gcal.RawFormat); err != nil {
 		return 0, fmt.Errorf("upsert raw: %w", err)

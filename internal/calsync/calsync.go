@@ -8,6 +8,7 @@
 package calsync
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json/v2"
@@ -67,6 +68,7 @@ type Options struct {
 type Result struct {
 	CalendarsSynced int
 	EventsAdded     int
+	EventsUpdated   int
 	EventsCancelled int
 	InsertedIDs     []int64
 }
@@ -293,7 +295,7 @@ func (s *Syncer) syncCalendarFull(
 				break
 			}
 			ev := page.Items[i]
-			added, cancelled, err := s.persistOne(ctx, src.ID, cal, ev, result)
+			added, updated, err := s.persistOne(ctx, src.ID, cal, ev, result)
 			if err != nil {
 				return fail(fmt.Errorf("persist event %s: %w", ev.ID, err))
 			}
@@ -302,7 +304,7 @@ func (s *Syncer) syncCalendarFull(
 			if added {
 				cp.MessagesAdded++
 			}
-			if cancelled {
+			if updated {
 				cp.MessagesUpdated++
 			}
 		}
@@ -356,7 +358,7 @@ func (s *Syncer) syncCalendarFull(
 	_ = s.store.CheckpointWALPassive(ctx)
 	s.logger.Info("calendar full sync complete",
 		"calendar", cal.ID, "events_processed", cp.MessagesProcessed,
-		"events_added", cp.MessagesAdded, "events_cancelled", cp.MessagesUpdated)
+		"events_added", cp.MessagesAdded, "events_updated_or_cancelled", cp.MessagesUpdated)
 	return nil
 }
 
@@ -398,7 +400,7 @@ func decodeCalendarFullCheckpoint(raw sql.NullString) (string, bool) {
 }
 
 // persistOne routes an event to ingest or cancellation handling and updates the
-// run result. Returns (added, cancelled).
+// run result. Returns (added, updated or cancelled).
 func (s *Syncer) persistOne(ctx context.Context, sourceID int64, cal gcal.Calendar, ev gcal.Event, result *Result) (bool, bool, error) {
 	if ev.IsCancelled() {
 		id, inserted, err := s.flagCancelled(ctx, sourceID, cal, ev)
@@ -411,13 +413,28 @@ func (s *Syncer) persistOne(ctx context.Context, sourceID int64, cal gcal.Calend
 		}
 		return inserted, true, nil
 	}
+	key := deriveSourceMessageID(ev)
+	stored, err := s.store.StoredMessagesContext(ctx, sourceID, gcal.RawFormat, []string{key})
+	if err != nil {
+		return false, false, err
+	}
+	ev.Raw, err = eventRaw(ev)
+	if err != nil {
+		return false, false, err
+	}
 	id, err := s.ingestEvent(ctx, sourceID, cal, ev)
 	if err != nil {
 		return false, false, err
 	}
-	result.EventsAdded++
 	result.InsertedIDs = append(result.InsertedIDs, id)
-	return true, false, nil
+	old, exists := stored[key]
+	changed := exists && !bytes.Equal(old.Raw, ev.Raw)
+	if !exists {
+		result.EventsAdded++
+	} else if changed {
+		result.EventsUpdated++
+	}
+	return !exists, changed, nil
 }
 
 // enqueue forwards ingested ids to the embed worker if vector search is enabled.

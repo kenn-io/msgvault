@@ -1247,3 +1247,18 @@ func TestFull_CancelledAllDayOccurrence(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "2026-10-31", dates[row.id])
 }
+
+func TestFullCountsChanges(t *testing.T) {
+	m := gcal.NewMockAPI()
+	m.Calendars = []gcal.Calendar{{ID: "primary", Primary: true, AccessRole: "owner", TimeZone: "UTC"}}
+	m.FullEvents["primary"] = [][]gcal.Event{{timedEvent("one", "Class")}}
+	m.FullSyncToken["primary"] = "TOKEN"
+	s, _ := newSyncer(t, m, Options{})
+	for i, title := range []string{"Class", "Class", "Lesson"} {
+		m.FullEvents["primary"][0][0].Summary = title
+		res, err := s.Full(t.Context())
+		require.NoError(t, err)
+		assert.Equal(t, []int{1, 0, 0}[i], res.EventsAdded)
+		assert.Equal(t, []int{0, 0, 1}[i], res.EventsUpdated)
+	}
+}
