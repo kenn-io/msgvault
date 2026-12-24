@@ -6,6 +6,7 @@ import (
 	"os"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -82,6 +83,38 @@ func TestMessageExportEndsWhenTheClientStopsReading(t *testing.T) {
 	}
 }
 
+// slowRecorder is a client that needs a while to take each write, and it cuts
+// the connection when a deadline has passed.
+type slowRecorder struct {
+	deadlineClearingRecorder
+
+	perWrite time.Duration
+}
+
+func (w *slowRecorder) Write(data []byte) (int, error) {
+	time.Sleep(w.perWrite)
+	if deadline := w.writeDeadlines[len(w.writeDeadlines)-1]; !time.Now().Before(deadline) {
+		return 0, os.ErrDeadlineExceeded
+	}
+	n, err := w.ResponseRecorder.Write(data)
+	return n, err //nolint:wrapcheck // The recorder never fails.
+}
+
+func TestExportLimitAppliesToEachWrite(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := &slowRecorder{ResponseRecorder: httptest.NewRecorder(), perWrite: exportStallLimit - time.Second}
+		stream := &progressWriter{w: w, controller: http.NewResponseController(w)}
+		for range 5 {
+			_, err := stream.Write([]byte("x"))
+			require.NoError(t, err, "a slow client that keeps reading must get the whole export")
+		}
+		assert.Equal(t, "xxxxx", w.Body.String())
+		w.perWrite = exportStallLimit
+		_, err := stream.Write([]byte("x"))
+		require.ErrorIs(t, err, os.ErrDeadlineExceeded)
+	})
+}
+
 func TestRemoteMessageExportsAreLimited(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	home := t.TempDir()
@@ -89,14 +122,18 @@ func TestRemoteMessageExportsAreLimited(t *testing.T) {
 		APIKey: "owner-key", RemoteClients: []config.RemoteClientConfig{{ClientID: "reader", APIKey: "reader-key"}},
 	}}, Store: st, Logger: testLogger()})
 	require.True(t, srv.messageExportSlots.TryAcquire(remoteExportConcurrency))
-	for key, want := range map[string]int{"reader-key": http.StatusTooManyRequests, "owner-key": http.StatusOK} {
-		synctest.Test(t, func(t *testing.T) {
-			r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/cli/messages/export?start=2026-01-01T00:00:00Z&end=2026-02-01T00:00:00Z", nil)
-			r.RemoteAddr = "127.0.0.1:4242"
-			r.Header.Set("X-Api-Key", key)
-			w := httptest.NewRecorder()
-			srv.Router().ServeHTTP(w, r)
-			assert.Equal(t, want, w.Code, w.Body.String())
-		})
+	status := func(t *testing.T, key string) int {
+		t.Helper()
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/cli/messages/export?start=2026-01-01T00:00:00Z&end=2026-02-01T00:00:00Z", nil)
+		r.RemoteAddr = "127.0.0.1:4242"
+		r.Header.Set("X-Api-Key", key)
+		w := httptest.NewRecorder()
+		srv.Router().ServeHTTP(w, r)
+		return w.Code
 	}
+	assert.Equal(t, http.StatusOK, status(t, "owner-key"))
+	// The remote request waits for a free place and never reaches the database.
+	synctest.Test(t, func(t *testing.T) {
+		assert.Equal(t, http.StatusTooManyRequests, status(t, "reader-key"))
+	})
 }
