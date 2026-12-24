@@ -400,14 +400,14 @@ func (s *Store) linkParticipantsContextGuardedOwned(
 	}
 	err = s.withTxContext(ctx, func(tx *loggedTx) error {
 		var linkErr error
-		revision, linked, linkErr = s.linkParticipantsTx(ctx, tx, a, b, ownerCandidateID, guard, afterLink)
+		revision, linked, linkErr = s.linkParticipantsTx(ctx, tx, a, b, ownerCandidateID, false, guard, afterLink)
 		return linkErr
 	})
 	return revision, linked, err
 }
 
 func (s *Store) linkParticipantsTx(
-	ctx context.Context, tx *loggedTx, a, b, ownerCandidateID int64,
+	ctx context.Context, tx *loggedTx, a, b, ownerCandidateID int64, automatic bool,
 	guard, afterLink func(context.Context, *loggedTx) error,
 ) (revision int64, linked bool, err error) {
 	lo, hi := normalizeEdge(a, b)
@@ -420,7 +420,7 @@ func (s *Store) linkParticipantsTx(
 				return err
 			}
 		}
-		confirmMembership := ownerCandidateID == 0
+		confirmMembership := !automatic
 		if ownerCandidateID != 0 {
 			var decidedBy string
 			if err := tx.QueryRowContext(ctx, `SELECT COALESCE(decided_by, 'system') FROM identity_match_candidates WHERE id = ?`, ownerCandidateID).Scan(&decidedBy); err != nil {

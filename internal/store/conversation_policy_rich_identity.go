@@ -276,19 +276,6 @@ func (s *Store) ResolveConversationParticipantContext(ctx context.Context, room 
 			result = ConversationParticipantResolution{ParticipantID: previous, ByPhone: true}
 			return recordAdmittedObservations()
 		}
-		// An older export can repeat an alias retained by an earlier merge.
-		if previous != 0 && input.Phone == "" && input.Email != "" && input.Email != previousEmail {
-			var alias bool
-			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM participant_identifiers
-				WHERE participant_id=? AND identifier_type='email' AND LOWER(identifier_value)=?)`,
-				previous, input.Email).Scan(&alias); err != nil {
-				return err
-			}
-			if alias {
-				result.ParticipantID = previous
-				return recordAdmittedObservations()
-			}
-		}
 		target := previous
 		switch {
 		case input.Phone != "":
@@ -364,10 +351,7 @@ func (s *Store) ResolveConversationParticipantContext(ctx context.Context, room 
 					WHERE participant_id=? AND identifier_type=? AND identifier_value<>?)
 				AND (SELECT COUNT(DISTINCT o.provider_user_id)
 					FROM participant_contact_observations o JOIN sources src ON src.id=o.source_id
-					WHERE o.participant_id=? AND CASE src.source_type
-						WHEN 'slackdump' THEN 'slack'
-						WHEN 'discord_package' THEN 'discord'
-						ELSE src.source_type END=?) <= 1
+					WHERE o.participant_id=? AND `+chatSourceServiceSQL("src")+`=?) <= 1
 				AND NOT EXISTS (SELECT 1 FROM participant_identifiers
 					WHERE LOWER(identifier_value)=? AND participant_id<>?)
 				AND NOT EXISTS (SELECT 1 FROM participants
@@ -378,7 +362,7 @@ func (s *Store) ResolveConversationParticipantContext(ctx context.Context, room 
 				return err
 			}
 			if link {
-				if _, _, err := s.linkParticipantsTx(ctx, tx, previous, result.ParticipantID, 0, nil, nil); err != nil {
+				if _, _, err := s.linkParticipantsTx(ctx, tx, previous, result.ParticipantID, 0, true, nil, nil); err != nil {
 					return err
 				}
 			}

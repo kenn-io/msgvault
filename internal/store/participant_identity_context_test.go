@@ -230,6 +230,9 @@ func TestChatProfileChangesDoNotMergeExistingContacts(t *testing.T) {
 				return result
 			}
 			before := resolve(tc.first)
+			if tc.second.Email == bob {
+				require.NoError(st.SetParticipantIdentifier(before.ParticipantID, "email", "Bob@Example.Net"))
+			}
 			after := resolve(tc.second)
 			assert.NotEqual(before.ParticipantID, after.ParticipantID)
 			owner, _, err := st.ParticipantByIdentifier("slack", "T1:UALICE")
@@ -248,7 +251,7 @@ func TestChatProfileChangesDoNotMergeExistingContacts(t *testing.T) {
 }
 
 func TestChatProfileNewEmail(t *testing.T) {
-	for _, name := range []string{"single account", "shared mailbox", "different apps", "older export"} {
+	for _, name := range []string{"single account", "shared mailbox", "different apps", "older export", "CardDAV"} {
 		t.Run(name, func(t *testing.T) {
 			require, assert := require.New(t), assert.New(t)
 			st := testutil.NewTestStore(t)
@@ -289,8 +292,9 @@ func TestChatProfileNewEmail(t *testing.T) {
 				require.Equal(before.ParticipantID, other.ParticipantID)
 			case "older export":
 				require.NoError(st.SetParticipantIdentifier(before.ParticipantID, "email", "Dana@New.Example"))
-				assert.Equal(before.ParticipantID, resolve("T1:UDANA", newEmail).ParticipantID)
-				return
+			case "CardDAV":
+				_, err := st.DB().ExecContext(ctx, st.Rebind(`UPDATE person_participants SET carddav_owned=TRUE WHERE participant_id=?`), before.ParticipantID)
+				require.NoError(err)
 			}
 			after := resolve("T1:UDANA", newEmail)
 			assert.Zero(after.MergedParticipantID)
@@ -306,6 +310,10 @@ func TestChatProfileNewEmail(t *testing.T) {
 				return
 			}
 			assert.ElementsMatch([]int64{before.ParticipantID, after.ParticipantID}, saved.ParticipantIDs)
+			if name == "CardDAV" {
+				assert.True(bindingOwned(t, st, before.ParticipantID))
+				assert.True(bindingOwned(t, st, after.ParticipantID))
+			}
 			owner, err := st.EnsureParticipant(oldEmail, "Dana", "old.example")
 			require.NoError(err)
 			assert.Equal(before.ParticipantID, owner)
