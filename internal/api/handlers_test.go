@@ -9752,6 +9752,7 @@ func (*hybridHintEngine) SearchConversations(context.Context, *search.Query, int
 }
 
 func TestCLISearchHybridHintAvailability(t *testing.T) {
+	f := storetest.New(t)
 	for _, tc := range []struct {
 		name, q, scope string
 		active, want   bool
@@ -9772,7 +9773,6 @@ func TestCLISearchHybridHintAvailability(t *testing.T) {
 		{name: "scoped index with matching type", q: "intent message_type:sms", active: true, scoped: true, want: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := storetest.New(t)
 			backend := &hybridHintBackend{db: f.Store.DB()}
 			vectorCfg := vector.Config{}
 			if tc.scoped {
