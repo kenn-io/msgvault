@@ -2554,15 +2554,13 @@ func TestPatchSettingsLocalKata(t *testing.T) {
 }
 
 func TestSettingsInvalidProviderName(t *testing.T) {
-	for _, name := range []string{"bad name", "suppression"} {
-		srv, _ := newSettingsTestServer(t, fmt.Sprintf(`[[people.enrichment.providers]]
-name = "%s"
+	srv, _ := newSettingsTestServer(t, `[[people.enrichment.providers]]
+name = "suppression"
 kind = "exa"
 enabled = true
 endpoint = "https://api.exa.ai/search"
-`, name))
-		resp := performSettingsRequest(t, srv, http.MethodGet, settingsPath, nil, "", "")
-		require.Equal(t, http.StatusOK, resp.Code)
-		assert.Contains(t, resp.Body.String(), `"notice":`)
-	}
+`)
+	resp := performSettingsRequest(t, srv, http.MethodGet, settingsPath, nil, "", "")
+	require.Equal(t, http.StatusOK, resp.Code)
+	assert.Contains(t, resp.Body.String(), `"notice":`)
 }

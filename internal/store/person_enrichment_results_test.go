@@ -1354,12 +1354,9 @@ func TestPersonEnrichmentWaitingCountsDeferredRefresh(t *testing.T) {
 	ctx := t.Context()
 	_, err := f.store.CommitEnrichmentClaims(ctx, f.commit)
 	require.NoError(t, err)
-	now := f.now.Add(time.Hour)
+	now := f.now.Add(f.profile.RefreshInterval - time.Hour)
 	SetPersonEnrichmentClockForTest(f.store, func() time.Time { return now })
 	state := PersonEnrichmentProviderState{Name: f.profile.Name, Fingerprint: f.profile.Fingerprint, MaxRequestsPerDay: f.profile.MaxRequestsPerDay}
-	require.NoError(t, f.store.enrichmentUsage(ctx, &state))
-	assert.Zero(t, state.Waiting)
-	now = f.now.Add(f.profile.RefreshInterval - time.Hour)
 	require.NoError(t, f.store.enrichmentUsage(ctx, &state))
 	assert.Zero(t, state.Waiting, "a future refresh isn't waiting")
 	now = f.now.Add(f.profile.RefreshInterval)

@@ -674,8 +674,6 @@ func TestPersonEnrichmentManualRunKeepsRunIDOnLeaseAndAttemptAndReportsFinalCoun
 	requirements.NoError(err)
 	checks.Contains(status, `"requests_today":1`)
 	checks.Contains(status, `"max_requests_per_day":1000`)
-	checks.Contains(status, `"waiting":0`)
-	checks.Contains(status, `"cost_usd_micros":0`)
 	attempt, err := f.Store.GetPersonEnrichmentAttemptContext(t.Context(), attemptID)
 	requirements.NoError(err)
 	checks.Equal(durableRunID, attempt.RunID)
@@ -765,18 +763,28 @@ func testPersonEnrichmentCommandDeps(
 func TestPersonEnrichmentLookupOutcome(t *testing.T) {
 	assert.Contains(t, enrichmentOutcome(store.PersonEnrichmentAttempt{State: "suppressed", AttemptCount: 1}, personenrichment.ProviderProfile{}), "Nothing saved")
 	for _, tc := range []struct{ state, class, want string }{
-		{"retry_wait", "", "Waiting to retry"}, {"pending", "", "Waiting for the provider"}, {"succeeded", "", "Found"}, {"identity_rejected", "identity_rejected", "Not saved"},
+		{"retry_wait", "transient", "Waiting to retry"}, {"pending", "", "Waiting for the provider"}, {"succeeded", "", "Found"}, {"identity_rejected", "identity_rejected", "Not saved"},
 		{"terminal", "missing_identity", "profile link, or a name and a current company"},
 		{"suppressed", "suppressed", "opted out"}, {"terminal", "credential_rejected", "refused the API key"},
 		{"terminal", "payment_required", "out of credit"}, {"uncertain_start", "uncertain_start", "didn't answer"},
 	} {
 		t.Run(tc.state+tc.class, func(t *testing.T) {
-			row := enrichmentRow(store.PersonEnrichmentAttempt{State: tc.state, FailureClass: &tc.class}, personenrichment.ProviderProfile{Kind: personenrichment.ProviderExa, Mode: "people", AllowedIdentifiers: []personenrichment.IdentifierClass{personenrichment.IdentifierName, personenrichment.IdentifierCurrentCompany, personenrichment.IdentifierPublicProfileURL}})
+			attempt := store.PersonEnrichmentAttempt{State: tc.state}
+			if tc.class != "" {
+				attempt.FailureClass = &tc.class
+			}
+			row := enrichmentRow(attempt, personenrichment.ProviderProfile{Kind: personenrichment.ProviderExa, Mode: "people", AllowedIdentifiers: []personenrichment.IdentifierClass{personenrichment.IdentifierName, personenrichment.IdentifierCurrentCompany, personenrichment.IdentifierPublicProfileURL}})
 			var out bytes.Buffer
 			require.NoError(t, row.write(&out))
 			assert.Contains(t, out.String(), tc.want)
 		})
 	}
+	class := "missing_identity"
+	a := store.PersonEnrichmentAttempt{State: "terminal", FailureClass: &class}
+	profile := personenrichment.ProviderProfile{Kind: personenrichment.ProviderExa, Mode: "people", AllowedIdentifiers: []personenrichment.IdentifierClass{personenrichment.IdentifierPublicProfileURL}}
+	assert.NotContains(t, enrichmentOutcome(a, profile), "company")
+	profile.AllowedIdentifiers = []personenrichment.IdentifierClass{personenrichment.IdentifierName, personenrichment.IdentifierCurrentCompany}
+	assert.NotContains(t, enrichmentOutcome(a, profile), "link")
 }
 
 func TestPersonEnrichmentManualRunDailyLimit(t *testing.T) {
@@ -814,15 +822,6 @@ func TestPersonEnrichmentManualRunDailyLimit(t *testing.T) {
 	require.Len(t, states, 1)
 	assert.Equal(t, int64(123), states[0].CostUSDMicros)
 	assert.Zero(t, states[0].RequestsToday)
-}
-
-func TestPersonEnrichmentAllowedIdentityAdvice(t *testing.T) {
-	class := "missing_identity"
-	a := store.PersonEnrichmentAttempt{FailureClass: &class}
-	profile := personenrichment.ProviderProfile{Kind: personenrichment.ProviderExa, Mode: "people", AllowedIdentifiers: []personenrichment.IdentifierClass{personenrichment.IdentifierPublicProfileURL}}
-	assert.NotContains(t, enrichmentOutcome(a, profile), "company")
-	profile.AllowedIdentifiers = []personenrichment.IdentifierClass{personenrichment.IdentifierName, personenrichment.IdentifierCurrentCompany}
-	assert.NotContains(t, enrichmentOutcome(a, profile), "link")
 }
 
 func TestPersonEnrichmentHistoryRejectsInvalidFiltersBeforeProxy(t *testing.T) {

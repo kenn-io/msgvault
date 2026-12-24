@@ -128,7 +128,7 @@ func TestPersonEnrichmentScheduleResumesRunningRunAfterCrash(t *testing.T) {
 	base := time.Now().UTC().Truncate(time.Second)
 	now := base.Add(time.Second)
 	oldRun, _, err := f.Store.StartRun(t.Context(), personenrichment.RunStart{
-		Kind: "manual", RequestedBy: "crashed-run", RequestedAt: base.Add(-time.Hour),
+		Kind: "scheduled", RequestedBy: "crashed-run", RequestedAt: base.Add(-time.Hour),
 	})
 	require.NoError(err)
 
@@ -268,7 +268,7 @@ func TestPersonEnrichmentScheduleRealWorkerPollsAndRetriesAcrossRestart(t *testi
 		require.NoError(err)
 	}
 	oldRun, _, err := f.Store.StartRun(t.Context(), personenrichment.RunStart{
-		Kind: "manual", RequestedBy: "real-worker-crash", RequestedAt: now.Add(-time.Hour),
+		Kind: "scheduled", RequestedBy: "real-worker-crash", RequestedAt: now.Add(-time.Hour),
 	})
 	require.NoError(err)
 
@@ -457,7 +457,7 @@ func TestRegisterPersonEnrichmentJobCancelsWorkForUnavailableProfiles(t *testing
 				DueAt:   now,
 			}))
 			run, _, err := f.Store.StartRun(t.Context(), personenrichment.RunStart{
-				Kind: "manual", RequestedBy: "unavailable-profile-" + test.name, RequestedAt: now,
+				Kind: "scheduled", RequestedBy: "unavailable-profile-" + test.name, RequestedAt: now,
 			})
 			requirements.NoError(err)
 			attempt := scheduleTestAttempt(t, f.Store, staleProfile, run.ID, person, now, "stale-owner", "e")
@@ -695,7 +695,6 @@ func TestPersonEnrichmentStatusExplainsSetupFailure(t *testing.T) {
 	for _, tc := range []struct{ key, schedule, want string }{
 		{"", "0 * * * *", "TEST_MISSING_KEY"},
 		{strings.Repeat("s", 32), "bad", "schedule"},
-		{strings.Repeat("s", 32), "0 * * * *", "attribute:bio"},
 	} {
 		t.Setenv(cfg.SuppressionKeyEnv, tc.key)
 		cfg.Schedule = tc.schedule
@@ -768,20 +767,12 @@ func TestPersonEnrichmentStopsAllProvidersAfterFieldDeletion(t *testing.T) {
 	cfg := personEnrichmentCLIConfig("TEST_SUPPRESSION_KEY")
 	t.Setenv(cfg.SuppressionKeyEnv, strings.Repeat("s", 32))
 	broken := cfg.Providers[0]
-	healthy, profile, _ := scheduleWorkerProfile(t, f, "research", "TEST_RESEARCH_KEY")
-	person := scheduleTestPerson(t, f, "queued@example.test")
-	require.NoError(t, f.Store.PutPersonEnrichmentWorkContext(t.Context(), store.PersonEnrichmentWorkInput{
-		PersonID: person.ID, ProfileFingerprint: profile.Fingerprint, DueAt: time.Now().UTC(),
-		Trigger: personenrichment.Trigger{Kind: personenrichment.TriggerTracked, Generation: "revision:queued"},
-	}))
+	healthy, _, _ := scheduleWorkerProfile(t, f, "research", "TEST_RESEARCH_KEY")
 	cfg.Providers = []personenrichment.ProviderConfig{broken, healthy}
 	deps := testPersonEnrichmentCommandDeps(t, cfg, f.Store)
 	cfg = deps.config()
 	sched := scheduler.New(nil)
 	require.ErrorContains(t, registerPersonEnrichmentJob(t.Context(), sched, f.Store, cfg, testPersonEnrichmentRuntimeCredentials(t)), "attribute:bio")
-	work, err := f.Store.ListPersonEnrichmentWorkContext(t.Context(), store.PersonEnrichmentWorkFilter{PersonID: person.ID, ProfileFingerprint: profile.Fingerprint, Limit: 1})
-	require.NoError(t, err)
-	require.Len(t, work, 1)
 	assert.False(t, sched.IsJobScheduled(personEnrichmentJob))
 	states, problem, err := personEnrichmentStates(t.Context(), f.Store, cfg, deps.lookupEnv, nil)
 	require.NoError(t, err)

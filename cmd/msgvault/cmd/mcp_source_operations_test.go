@@ -324,7 +324,7 @@ func TestMCPPersonNameRetainsEnrichmentDispatchRefusal(t *testing.T) {
 	requirements.NoError(err)
 	now := time.Now().UTC()
 	run, _, err := st.StartRun(t.Context(), personenrichment.RunStart{
-		Kind: "manual", RequestedBy: "mcp-dispatch-test", RequestedAt: now,
+		Kind: "scheduled", RequestedBy: "mcp-dispatch-test", RequestedAt: now,
 	})
 	requirements.NoError(err)
 	attempt := scheduleTestAttempt(t, st, profile, run.ID, person, now, "mcp-worker", "a")

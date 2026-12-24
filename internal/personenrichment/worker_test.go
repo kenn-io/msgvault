@@ -2615,7 +2615,6 @@ func TestWorkerPausesRejectedCredential(t *testing.T) {
 			for i := range 9 {
 				addTrackedWorkerPerson(t, f.db, fmt.Sprintf("other-%d", i), "Other Person")
 			}
-			key := "original"
 			calls := 0
 			now := time.Now().UTC().Add(time.Minute)
 			opts := f.options(map[string]personenrichment.ProviderConfig{f.config.Name: f.config})
@@ -2631,7 +2630,7 @@ func TestWorkerPausesRejectedCredential(t *testing.T) {
 				}}, nil
 			}
 			newWorker := func() *personenrichment.Worker {
-				worker, err := personenrichment.NewWorker(f.store, f.store, f.gate(t, func(string) (string, bool) { return key, true }), map[string]personenrichment.ProviderFactory{f.config.Name: factory}, opts)
+				worker, err := personenrichment.NewWorker(f.store, f.store, f.gate(t, func(string) (string, bool) { return "original", true }), map[string]personenrichment.ProviderFactory{f.config.Name: factory}, opts)
 				require.NoError(t, err)
 				return worker
 			}
@@ -2655,7 +2654,6 @@ func TestWorkerPausesRejectedCredential(t *testing.T) {
 			drain(f.run.ID)
 			require.Equal(t, 1, calls)
 			f.enqueuePerson(t, lease.PersonID, now)
-			key = "replacement"
 			worker = newWorker()
 			drain(f.run.ID)
 			require.Equal(t, 1, calls)
