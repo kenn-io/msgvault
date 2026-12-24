@@ -106,6 +106,7 @@ func TestSenderRelationshipsNeedSentItemsForMicrosoftMail(t *testing.T) {
 			assert.Equal(t, store.SenderRelationshipEvidence{Relationship: want, SeenInArchive: true}, got["target@example.com"])
 			evidence, err := f.Store.MessageSenderEvidenceContext(t.Context(), []int64{id}, nil)
 			require.NoError(t, err)
+			require.Contains(t, evidence, id)
 			assert.Equal(t, sent, evidence[id].SourceIsFromMe)
 		})
 	}
