@@ -109,3 +109,15 @@ func TestMessageTextStripQuotedDoesNotRestorePreview(t *testing.T) {
 		})
 	}
 }
+
+func TestMessagePhotoOnlyBody(t *testing.T) {
+	for _, msg := range []query.MessageDetail{
+		{MessageType: "imessage", HasAttachments: true},
+		{MessageType: "sms", HasAttachments: true},
+		{MessageType: "imessage", Attachments: []query.AttachmentInfo{{ID: 1}}},
+	} {
+		body, present := messageTextBody(&msg, true)
+		assert.Equal(t, "[attachment]", body)
+		assert.True(t, present)
+	}
+}

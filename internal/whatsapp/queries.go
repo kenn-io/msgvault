@@ -265,6 +265,7 @@ func fetchReactions(ctx context.Context, db *sql.DB, messageRowIDs []int64) (map
 		query := fmt.Sprintf(`
 			SELECT
 				ao.parent_message_row_id,
+				COALESCE(ao.from_me, -1),
 				ao.sender_jid_row_id,
 				sj.raw_string,
 				sj.user,
@@ -305,7 +306,7 @@ func scanReactionChunk(rows *sql.Rows, result map[int64][]waReaction) error {
 	for rows.Next() {
 		var r waReaction
 		if err := rows.Scan(
-			&r.MessageRowID, &r.SenderJIDRowID,
+			&r.MessageRowID, &r.FromMe, &r.SenderJIDRowID,
 			&r.SenderRawString, &r.SenderUser, &r.SenderServer,
 			&r.ReactionValue, &r.Timestamp,
 		); err != nil {
@@ -327,6 +328,7 @@ func fetchGroupParticipants(ctx context.Context, db *sql.DB, groupJIDRawString s
 		SELECT
 			gp.gjid,
 			gp.jid,
+			j._id,
 			COALESCE(j.user, ''),
 			COALESCE(j.server, ''),
 			COALESCE(gp.admin, 0)
@@ -346,7 +348,7 @@ func fetchGroupParticipants(ctx context.Context, db *sql.DB, groupJIDRawString s
 	for rows.Next() {
 		var m waGroupMember
 		if err := rows.Scan(
-			&m.GroupJID, &m.MemberJID,
+			&m.GroupJID, &m.MemberJID, &m.MemberJIDRowID,
 			&m.MemberUser, &m.MemberServer, &m.Admin,
 		); err != nil {
 			return nil, fmt.Errorf("scan group participant: %w", err)

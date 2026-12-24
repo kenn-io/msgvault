@@ -37,6 +37,24 @@ func TestTimelinePersonExactUnicodeName(t *testing.T) {
 	}
 }
 
+func TestTimelinePersonLinkedName(t *testing.T) {
+	f := storetest.New(t)
+	work := f.EnsureParticipant("work@example.test", "Robert Smith", "example.test")
+	home := f.EnsureParticipant("home@example.test", "Bobby Smith", "example.test")
+	person, _, err := f.Store.CreatePersonFromParticipant(work)
+	require.NoError(t, err)
+	_, err = f.Store.LinkParticipants(work, home)
+	require.NoError(t, err)
+
+	for _, name := range []string{"Bobby", "Smith", "bobby smith"} {
+		matches, err := f.Store.ResolveTimelinePersonContext(t.Context(), "name", name, 10)
+		require.NoError(t, err)
+		require.Len(t, matches, 1, name)
+		assert.Equal(t, person.ID, matches[0].PersonID)
+		assert.Equal(t, "Robert Smith", matches[0].DisplayName)
+	}
+}
+
 func TestTimelineStoreBurstsScopeAndResolution(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)

@@ -3,7 +3,7 @@ import type { PersonContactPoint, PersonIdentifier } from '../api/generated/mode
 export interface ContactRoute { label: string; href: string }
 export interface ContactRoutes { call: ContactRoute[]; message: ContactRoute[]; email: ContactRoute[] }
 
-function dialTarget(value: string, normalized?: string): string | null {
+export function dialTarget(value: string, normalized?: string): string | null {
   const raw = value.trim().replace(/^tel:/i, '').replace(/^(\+\d{1,3})\s*\(0\)/, '$1');
   if (!/^\+?[\d\s().-]+$/.test(raw)) return null;
   if (normalized && /^\+[1-9]\d{6,14}$/.test(normalized)) return normalized;

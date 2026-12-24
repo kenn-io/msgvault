@@ -1289,7 +1289,7 @@ func TestCardDAVParticipantBindingIndirectCandidateAfterUndo(t *testing.T) {
 	assert.Greater(identityAfter, identityBefore)
 	var links int
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM participant_links`).Scan(&links))
-	assert.Equal(2, links)
+	assert.Equal(3, links)
 	var lineage int
 	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM person_merge_participants WHERE merge_id = ? AND participant_id IN (?, ?)`), merged.Merge.ID, b, c).Scan(&lineage))
 	assert.Equal(2, lineage)

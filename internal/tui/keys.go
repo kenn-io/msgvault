@@ -399,21 +399,13 @@ func (m Model) handleAggregateKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				return m.goBack()
 			}
 			if m.searchQuery != "" {
-				m.searchQuery = ""
-				m.contextStats = nil
-				m.searchInput.SetValue("")
-				m.aggregateRequestID++
-				return m, m.loadData()
+				return m.clearAggregateSearch()
 			}
 			return m.goBack()
 		}
 		// Top-level: clear search filter
 		if m.searchQuery != "" {
-			m.searchQuery = ""
-			m.contextStats = nil
-			m.searchInput.SetValue("")
-			m.aggregateRequestID++
-			return m, m.loadData()
+			return m.clearAggregateSearch()
 		}
 
 	// Account selector
@@ -430,19 +422,14 @@ func (m Model) handleAggregateKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "/":
 		return m, m.activateInlineSearch("search")
 
-	// Selection
-	case "space": // Space to toggle selection
-		m.toggleAggregateSelection()
-
-	case "S": // Select all visible
-		m.selectVisibleAggregates()
-
-	case "x": // Clear selection
-		m.clearAllSelections()
+	// Selection and staging
+	case "space", "S", "x", "d":
+		return m.handleAggregateSelectionKeys(msg)
 
 	case "a": // Jump to all messages view
 		m.transitionBuffer = m.renderView() // Freeze screen until data loads
 		m.pushBreadcrumb()
+		m.clearAllSelections() // Picked groups are not on the message list.
 		// Top-level: allMessages=true (no filter); sub-agg: allMessages=false (preserve drill filter)
 		m.allMessages = !isSub
 		if !isSub {
@@ -467,13 +454,6 @@ func (m Model) handleAggregateKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 		m.loadRequestID++
 		return m, m.loadMessages()
-
-	case "d": // Stage selected aggregates, or the current row.
-		if !m.hasSelection() && len(m.rows) > 0 && m.cursor < len(m.rows) {
-			// No selection - select current row first
-			m.selection.aggregateKeys[m.rows[m.cursor].Key] = true
-		}
-		return m.stageForDeletion()
 
 	case "D": // Stage every message in the current aggregate row.
 		if m.loading || m.inlineSearchLoading {
@@ -567,6 +547,70 @@ func (m Model) handleAggregateKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// rowsPending reports that a load is about to replace the rows on screen, so
+// picking or staging from them would act on something the user is leaving.
+func (m Model) rowsPending() bool {
+	return m.loading || m.inlineSearchLoading
+}
+
+// handleAggregateSelectionKeys picks and stages rows in grouped views.
+func (m Model) handleAggregateSelectionKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	if msg.String() == "x" { // Clear selection
+		m.clearAllSelections()
+		return m, nil
+	}
+	if m.rowsPending() {
+		return m, nil
+	}
+	switch msg.String() {
+	case "space": // Space to toggle selection
+		m.toggleAggregateSelection()
+	case "S": // Select all visible
+		m.selectVisibleAggregates()
+	case "d": // Stage selected aggregates, or the current row.
+		if !m.hasSelection() && m.cursor < m.visibleEnd(len(m.rows)) {
+			// No selection - select current row first
+			m.selection.aggregateKeys[m.rows[m.cursor].Key] = true
+		}
+		return m.stageForDeletion()
+	}
+	return m, nil
+}
+
+// handleMessageSelectionKeys picks and stages messages in the message list.
+func (m Model) handleMessageSelectionKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	if msg.String() == "x" { // Clear selection
+		m.clearAllSelections()
+		return m, nil
+	}
+	if m.rowsPending() {
+		return m, nil
+	}
+	switch msg.String() {
+	case "space": // Space to toggle selection
+		if m.cursor < m.visibleEnd(len(m.messages)) {
+			id := m.messages[m.cursor].ID
+			if m.selection.messageIDs[id] {
+				delete(m.selection.messageIDs, id)
+			} else {
+				m.selection.messageIDs[id] = true
+			}
+		}
+	case "S": // Select all visible (only on-screen items)
+		endRow := m.visibleEnd(len(m.messages))
+		for i := m.scrollOffset; i < endRow; i++ {
+			m.selection.messageIDs[m.messages[i].ID] = true
+		}
+	case "d": // Stage selected messages, or the current row.
+		if !m.hasSelection() && m.cursor < m.visibleEnd(len(m.messages)) {
+			// No selection - select current row first
+			m.selection.messageIDs[m.messages[m.cursor].ID] = true
+		}
+		return m.stageForDeletion()
+	}
+	return m, nil
+}
+
 // nextSubGroupView returns the next logical sub-group view type.
 // Skips the "Name" variant when drilling from the corresponding email view,
 // since an email address almost always maps to exactly one display name.
@@ -650,32 +694,9 @@ func (m Model) handleMessageListKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.searchRequestID++
 		return m.goBack()
 
-	// Selection
-	case "space": // Space to toggle selection
-		if len(m.messages) > 0 && m.cursor < len(m.messages) {
-			id := m.messages[m.cursor].ID
-			if m.selection.messageIDs[id] {
-				delete(m.selection.messageIDs, id)
-			} else {
-				m.selection.messageIDs[id] = true
-			}
-		}
-
-	case "S": // Select all visible (only on-screen items)
-		endRow := min(m.scrollOffset+m.pageSize, len(m.messages))
-		for i := m.scrollOffset; i < endRow; i++ {
-			m.selection.messageIDs[m.messages[i].ID] = true
-		}
-
-	case "x": // Clear selection
-		m.clearAllSelections()
-
-	case "d": // Stage selected messages, or the current row.
-		if !m.hasSelection() && len(m.messages) > 0 && m.cursor < len(m.messages) {
-			// No selection - select current row first
-			m.selection.messageIDs[m.messages[m.cursor].ID] = true
-		}
-		return m.stageForDeletion()
+	// Selection and staging
+	case "space", "S", "x", "d":
+		return m.handleMessageSelectionKeys(msg)
 
 	case "D": // Stage every message matching the current filter/search.
 		return m.stageAllMatchesForDeletion()
@@ -708,7 +729,7 @@ func (m Model) handleMessageListKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.rows = nil // Clear stale rows from previous view
 			m.loading = true
 			m.err = nil
-			m.selection.aggregateKeys = make(map[string]bool)
+			m.clearAllSelections()
 			m.selection.aggregateViewType = m.viewType
 			m.aggregateRequestID++
 			return m, m.loadData()
@@ -751,7 +772,7 @@ func (m Model) handleMessageListKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.rows = nil
 			m.loading = true
 			m.err = nil
-			m.selection.aggregateKeys = make(map[string]bool)
+			m.clearAllSelections()
 			m.selection.aggregateViewType = m.viewType
 			m.aggregateRequestID++
 			return m, m.loadData()
@@ -772,7 +793,7 @@ func (m Model) handleMessageListKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.rows = nil
 			m.loading = true
 			m.err = nil
-			m.selection.aggregateKeys = make(map[string]bool)
+			m.clearAllSelections()
 			m.selection.aggregateViewType = m.viewType
 			m.aggregateRequestID++
 			return m, m.loadData()
@@ -796,7 +817,7 @@ func (m Model) handleMessageListKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.rows = nil // Clear stale rows from previous view
 			m.loading = true
 			m.err = nil
-			m.selection.aggregateKeys = make(map[string]bool)
+			m.clearAllSelections()
 			m.selection.aggregateViewType = m.viewType
 			m.aggregateRequestID++
 			return m, m.loadData()
@@ -805,6 +826,7 @@ func (m Model) handleMessageListKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		// Clear search state (mirroring goBack behavior)
 		m.searchQuery = ""
 		m.searchFilter = query.MessageFilter{}
+		m.clearAllSelections()
 		m.contextStats = nil
 		m.level = levelAggregates
 		m.cursor = 0
@@ -1187,6 +1209,12 @@ func (m Model) handleThreadViewKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if m.threadScrollOffset > maxScroll {
 			m.threadScrollOffset = maxScroll
 		}
+	case keyNameHome:
+		m.threadCursor = 0
+		m.threadScrollOffset = 0
+	case keyNameEnd, "G":
+		m.threadCursor = max(len(m.threadMessages)-1, 0)
+		m.ensureThreadCursorVisible()
 
 	// View message detail
 	case keyNameEnter:
@@ -1393,40 +1421,48 @@ func (m Model) handleFilterToggleKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) 
 			m.filters.hideDeletedFromSource = !m.filters.hideDeletedFromSource
 		}
 	case keyNameEnter, keyNameEsc:
-		// Apply filters: close modal and reload data
-		m.modal = modalNone
-		m.loading = true
-
-		// Keep drillFilter in sync with global toggles so drill-down
-		// and sub-aggregate results reflect the latest filter state.
-		if m.level == levelMessageList || m.level == levelDrillDown {
-			m.drillFilter.WithAttachmentsOnly = m.filters.attachmentsOnly
-			m.drillFilter.HideDeletedFromSource = m.filters.hideDeletedFromSource
-		}
-
-		if m.level == levelMessageList {
-			if m.searchQuery != "" {
-				if m.searchFilter.WithAttachmentsOnly != m.filters.attachmentsOnly ||
-					m.searchFilter.HideDeletedFromSource != m.filters.hideDeletedFromSource {
-					m.invalidatePreSearchSnapshot()
-				}
-				m.syncSearchScope()
-				m.searchLoadingMore = false
-				m.loadRequestID++ // Invalidate normal list loads before replacing ranked results.
-				m.searchRequestID++
-				m.prepareSearchReplacement()
-				statsCmd := m.refreshStats()
-				return m, tea.Batch(m.loadSearch(m.searchQuery), statsCmd)
-			}
-			m.loadRequestID++
-			statsCmd := m.refreshStats()
-			return m, tea.Batch(m.loadMessages(), statsCmd)
-		}
-		m.aggregateRequestID++
-		statsCmd := m.refreshStats()
-		return m, tea.Batch(m.loadData(), statsCmd)
+		return m.applyFilters()
 	}
 	return m, nil
+}
+
+// applyFilters closes the filter modal and reloads the view. Unchanged filters
+// leave search results on screen, along with the picks among them.
+func (m Model) applyFilters() (tea.Model, tea.Cmd) {
+	m.modal = modalNone
+	if m.level == levelMessageList && m.searchQuery != "" &&
+		m.searchFilter.WithAttachmentsOnly == m.filters.attachmentsOnly &&
+		m.searchFilter.HideDeletedFromSource == m.filters.hideDeletedFromSource {
+		statsCmd := m.refreshStats()
+		return m, statsCmd
+	}
+	m.loading = true
+
+	// Keep drillFilter in sync with global toggles so drill-down
+	// and sub-aggregate results reflect the latest filter state.
+	if m.level == levelMessageList || m.level == levelDrillDown {
+		m.drillFilter.WithAttachmentsOnly = m.filters.attachmentsOnly
+		m.drillFilter.HideDeletedFromSource = m.filters.hideDeletedFromSource
+	}
+
+	if m.level == levelMessageList {
+		if m.searchQuery != "" {
+			m.invalidatePreSearchSnapshot()
+			m.syncSearchScope()
+			m.searchLoadingMore = false
+			m.loadRequestID++ // Invalidate normal list loads before replacing ranked results.
+			m.searchRequestID++
+			m.prepareSearchReplacement()
+			statsCmd := m.refreshStats()
+			return m, tea.Batch(m.loadSearch(m.searchQuery), statsCmd)
+		}
+		m.loadRequestID++
+		statsCmd := m.refreshStats()
+		return m, tea.Batch(m.loadMessages(), statsCmd)
+	}
+	m.aggregateRequestID++
+	statsCmd := m.refreshStats()
+	return m, tea.Batch(m.loadData(), statsCmd)
 }
 
 func (m Model) handleExportAttachmentsKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
@@ -1646,11 +1682,7 @@ func (m Model) enterDrillDown(row query.AggregateRow) (tea.Model, tea.Cmd) {
 	m.loading = true
 	m.err = nil
 
-	// Only clear selection on top-level drill-down (sub-agg didn't clear before)
-	if !isSub {
-		m.selection.aggregateKeys = make(map[string]bool)
-		m.selection.messageIDs = make(map[int64]bool)
-	}
+	m.clearAllSelections() // The parent view's picks stay in its breadcrumb.
 
 	// Invalidate in-flight search responses from the aggregate level.
 	m.searchRequestID++
@@ -1721,13 +1753,13 @@ func (m *Model) resetEmailNavigation() {
 		sortDirection:    m.sortDirection,
 		msgSortField:     m.msgSortField,
 		msgSortDirection: m.msgSortDirection,
+		selection: selectionState{
+			aggregateKeys:     make(map[string]bool),
+			aggregateViewType: m.viewType,
+			messageIDs:        make(map[int64]bool),
+		},
 	}
 	m.breadcrumbs = nil
-	m.selection = selectionState{
-		aggregateKeys:     make(map[string]bool),
-		aggregateViewType: m.viewType,
-		messageIDs:        make(map[int64]bool),
-	}
 	m.stats = nil
 	m.parkedMessageReaders[modeEmail] = messageReaderState{}
 	m.restorePosition = false
@@ -1762,15 +1794,21 @@ func (m *Model) recordInlineSearch(queryStr string) {
 }
 
 // clearSearchState clears search query and invalidates pending requests.
+// Leaving a search also drops selections made among its results.
 func (m *Model) clearSearchState() {
+	if m.searchQuery != "" {
+		m.clearAllSelections()
+	}
 	m.searchQuery = ""
 	m.searchRequestID++
 	m.contextStats = nil
 }
 
 // prepareSearchReplacement removes results and presentation state tied to the
-// previous search mode or filter before a non-append search starts.
+// previous search mode or filter before a non-append search starts. Selections
+// go too, so "d" cannot stage something the new results do not show as picked.
 func (m *Model) prepareSearchReplacement() {
+	m.clearAllSelections()
 	m.messages = nil
 	m.contextStats = nil
 	m.cursor = 0
@@ -1781,12 +1819,22 @@ func (m *Model) prepareSearchReplacement() {
 
 // reloadCurrentView triggers a data reload based on the current level.
 func (m Model) reloadCurrentView() (tea.Model, tea.Cmd) {
+	m.loading = true
 	if m.level == levelMessageList {
 		m.loadRequestID++
 		return m, m.loadMessages()
 	}
 	m.aggregateRequestID++
 	return m, m.loadData()
+}
+
+// clearAggregateSearch drops a grouped view's search and reloads its groups.
+func (m Model) clearAggregateSearch() (tea.Model, tea.Cmd) {
+	m.searchQuery = ""
+	m.clearAllSelections()
+	m.contextStats = nil
+	m.searchInput.SetValue("")
+	return m.reloadCurrentView()
 }
 
 // commitInlineSearch finalizes the search and exits inline mode.
@@ -1825,6 +1873,7 @@ func (m Model) commitInlineSearch() (tea.Model, tea.Cmd) {
 		return m, tea.Batch(spinCmd, m.loadSearch(queryStr))
 	}
 	if aggregateReloadNeeded {
+		m.clearAllSelections()
 		m.aggregateRequestID++
 		m.inlineSearchLoading = true
 		spinCmd := m.startSpinner()
@@ -1874,6 +1923,7 @@ func (m Model) cancelInlineSearch() (tea.Model, tea.Cmd) {
 
 // clearMessageListSearch clears an active search in message list view and restores previous state.
 func (m Model) clearMessageListSearch() (tea.Model, tea.Cmd) {
+	m.clearAllSelections()
 	m.searchQuery = ""
 	m.searchFilter = query.MessageFilter{}
 	m.searchInput.SetValue("")
@@ -1885,8 +1935,7 @@ func (m Model) clearMessageListSearch() (tea.Model, tea.Cmd) {
 	}
 	m.clearPreSearchSnapshot()
 	m.contextStats = nil
-	m.loadRequestID++
-	return m, m.loadMessages()
+	return m.reloadCurrentView()
 }
 
 // restorePreSearchSnapshot restores the cached message list state from before
@@ -1950,7 +1999,7 @@ func (m *Model) activateInlineSearch(placeholder string) tea.Cmd {
 }
 
 func (m *Model) toggleAggregateSelection() {
-	if len(m.rows) > 0 && m.cursor < len(m.rows) {
+	if m.cursor < m.visibleEnd(len(m.rows)) {
 		key := m.rows[m.cursor].Key
 		if m.selection.aggregateKeys[key] {
 			delete(m.selection.aggregateKeys, key)
@@ -1961,7 +2010,7 @@ func (m *Model) toggleAggregateSelection() {
 }
 
 func (m *Model) selectVisibleAggregates() {
-	endRow := min(m.scrollOffset+m.pageSize, len(m.rows))
+	endRow := m.visibleEnd(len(m.rows))
 	for i := m.scrollOffset; i < endRow; i++ {
 		m.selection.aggregateKeys[m.rows[i].Key] = true
 	}

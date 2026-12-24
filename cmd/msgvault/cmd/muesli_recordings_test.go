@@ -14,6 +14,7 @@ import (
 	"go.kenn.io/msgvault/internal/muesli"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/packcatalog"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -39,7 +40,7 @@ func importSyntheticMuesliAudio(t *testing.T) (*store.Store, *attachmentstore.St
 	blobsDir := t.TempDir()
 	_, err = muesli.NewImporter(st).Import(t.Context(), muesli.ImportOptions{Identifier: "recorder", AccountEmail: "user@example.com", DBPath: path, Recordings: true, AttachmentsDir: blobsDir})
 	require.NoError(t, err)
-	blobs, err := attachmentstore.New(store.NewPackCatalog(st), blobsDir)
+	blobs, err := attachmentstore.New(packcatalog.New(st), blobsDir)
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, blobs.Close()) })
 	return st, blobs

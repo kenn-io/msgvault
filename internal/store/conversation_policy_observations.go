@@ -378,7 +378,7 @@ func FullParticipantValueWhere(id, kind, value string) string {
 func fullParticipantChatValueSupportWhere(id, kind, value string) string {
 	normalizedMatch := `value_observation.normalized_value=LOWER(` + value + `)`
 	if kind != `'email'` {
-		phoneMatch := `value_observation.normalized_value=` + strippedPhoneSQL(value)
+		phoneMatch := `value_observation.normalized_value=` + StrippedPhoneSQL(value)
 		if kind == `'phone'` {
 			normalizedMatch = `(` + normalizedMatch + ` OR ` + phoneMatch + `)`
 		} else {
@@ -633,11 +633,11 @@ func mapInt64Set(values []int64) map[int64]struct{} {
 	return set
 }
 
-// strippedPhoneSQL removes the separators a formatted phone number carries,
+// StrippedPhoneSQL removes the separators a formatted phone number carries,
 // so "+1 (202) 555-0123" compares equal to its E.164 form.
-func strippedPhoneSQL(value string) string {
+func StrippedPhoneSQL(value string) string {
 	stripped := value
-	for _, separator := range []string{" ", "(", ")", "-", "."} {
+	for _, separator := range []string{"(0)", " ", "(", ")", "-", "."} {
 		stripped = "REPLACE(" + stripped + ",'" + separator + "','')"
 	}
 	return stripped

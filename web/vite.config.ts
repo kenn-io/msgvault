@@ -26,6 +26,11 @@ const watching = !process.argv.includes('run') || process.argv.some((arg) => /^(
 
 export default defineConfig({
   plugins: [svelte()],
+  define: {
+    // For browsers that cannot list time zones: the list of the runtime that
+    // built the app.
+    __BUILD_TIME_ZONES__: JSON.stringify(Intl.supportedValuesOf('timeZone'))
+  },
   build: {
     manifest: true
   },

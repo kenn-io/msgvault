@@ -115,6 +115,16 @@ func TestImporterCreatesMessageAndSyncRun(t *testing.T) {
 	assert.Equal(int64(1), latest.MessagesProcessed)
 	assert.Equal(int64(1), latest.MessagesAdded)
 	assert.Equal(int64(0), latest.MessagesUpdated)
+
+	req := validRequest(t)
+	req.Message.ExternalID = "entry-43"
+	req.Message.SentAt = "0001-01-01T00:00:00Z"
+	result, err = importer.Import(t.Context(), req)
+	require.NoError(err)
+	var zeroSentAt sql.NullTime
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind("SELECT sent_at FROM messages WHERE id = ?"), result.MessageID).Scan(&zeroSentAt))
+	assert.True(zeroSentAt.Valid)
+	assert.True(zeroSentAt.Time.IsZero())
 }
 
 func TestImporterUnchangedRetryKeepsTheStoredMessage(t *testing.T) {
@@ -650,4 +660,22 @@ func TestWriterSenderIdentifierType(t *testing.T) {
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT sender_id, is_from_me FROM messages WHERE id = ?`), result.MessageID).Scan(&sender, &fromMe))
 	assert.Equal(t, participant, sender)
 	assert.True(t, fromMe)
+}
+
+func TestWriterReusesSlashlessSender(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	source, err := st.GetOrCreateSourceContext(t.Context(), "feeds", "owner")
+	require.NoError(t, err)
+	participant, err := st.EnsureParticipantByIdentifierContext(t.Context(), SenderIdentifierType, "url:https://example.org?x=/", "")
+	require.NoError(t, err)
+	message := validRequest(t).Message
+	message.Sender = MessageImportSender{URL: "https://EXAMPLE.org/?x=/", Name: "Author"}
+	result, err := NewWriter(st, source).Write(t.Context(), message)
+	require.NoError(t, err)
+	var sender int64
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT sender_id FROM messages WHERE id = ?`), result.MessageID).Scan(&sender))
+	assert.Equal(t, participant, sender)
+	var name string
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT display_name FROM participants WHERE id = ?`), sender).Scan(&name))
+	assert.Equal(t, "Author", name)
 }

@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/daemon"
+	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/query"
 )
@@ -80,15 +81,27 @@ func TestQueryCommand_UsesLocalDaemonHTTPAndPreservesJSONOutput(t *testing.T) {
 	}`, stdout.String(), "stdout JSON")
 }
 
+type cancelOnQueryStatus struct {
+	cancel context.CancelFunc
+}
+
+func (w cancelOnQueryStatus) Write(p []byte) (int, error) {
+	w.cancel()
+	return len(p), nil
+}
+
 func TestQueryCommandWaitsForAcceptedBuild(t *testing.T) {
 	for _, test := range []struct {
-		name    string
-		fresh   bool
-		outcome string
-		wantErr string
+		name            string
+		startupAttempts int32
+		fresh           bool
+		outcome         string
+		wantErr         string
 	}{
-		{name: "plain query", outcome: "published"},
-		{name: "fresh query", fresh: true, outcome: "published"},
+		{name: "cancel during startup", startupAttempts: 1, outcome: "startup canceled"},
+		{name: "missing engine", startupAttempts: 1, outcome: "unavailable", wantErr: api.ErrSQLQueryEngineUnavailable.Error()},
+		{name: "plain query", startupAttempts: 2, outcome: "published"},
+		{name: "fresh query", fresh: true, startupAttempts: 2, outcome: "published"},
 		{name: "failed build", fresh: true, outcome: "failed", wantErr: "synthetic build failure"},
 		{name: "missing job", outcome: "missing", wantErr: "Analytics cache build not found"},
 		{name: "canceled request", fresh: true, outcome: "canceled"},
@@ -115,7 +128,18 @@ func TestQueryCommandWaitsForAcceptedBuild(t *testing.T) {
 				}
 				assert.Equal("SELECT id FROM messages", req.SQL)
 				w.Header().Set("Content-Type", "application/json")
-				if queries.Add(1) == 1 {
+				attempt := queries.Add(1)
+				if attempt <= test.startupAttempts {
+					assert.Equal(test.fresh, req.Fresh)
+					message := api.AnalyticsInitializingMessage
+					if test.outcome == "unavailable" {
+						message = test.wantErr
+					}
+					w.WriteHeader(http.StatusServiceUnavailable)
+					assert.NoError(json.NewEncoder(w).Encode(api.ErrorResponse{Error: "engine_unavailable", Message: message}))
+					return
+				}
+				if attempt == test.startupAttempts+1 {
 					assert.Equal(test.fresh, req.Fresh)
 					w.WriteHeader(http.StatusAccepted)
 					_, _ = w.Write([]byte(`{"status":"queued","job_id":"synthetic-job"}`))
@@ -167,15 +191,18 @@ func TestQueryCommandWaitsForAcceptedBuild(t *testing.T) {
 			}
 			cmd.SetOut(&stdout)
 			cmd.SetErr(&stderr)
+			if test.outcome == "startup canceled" {
+				cmd.SetErr(io.MultiWriter(&stderr, cancelOnQueryStatus{cancel}))
+			}
 			cmd.SetContext(testCtx)
 			cmd.SetArgs([]string{"SELECT id FROM messages"})
 			err := cmd.Execute()
 			if test.outcome == "published" {
 				require.NoError(err)
 				assert.JSONEq(`{"columns":["id"],"rows":[[9007199254740993]],"row_count":1}`, stdout.String())
-				assert.Equal(int32(2), queries.Load())
+				assert.Equal(test.startupAttempts+2, queries.Load())
 			} else {
-				if test.outcome == "canceled" {
+				if test.outcome == "canceled" || test.outcome == "startup canceled" {
 					require.ErrorIs(err, context.Canceled)
 				} else {
 					require.ErrorContains(err, test.wantErr)
@@ -183,7 +210,18 @@ func TestQueryCommandWaitsForAcceptedBuild(t *testing.T) {
 				assert.Empty(stdout.String(), "failed queries must not emit a result")
 				assert.Equal(int32(1), queries.Load())
 			}
-			assert.Contains(stderr.String(), "synthetic-job")
+			const startup = "Analytics engine loading; waiting to run query\n"
+			switch test.outcome {
+			case "startup canceled":
+				assert.Equal(startup, stderr.String())
+			case "unavailable":
+				assert.Empty(stderr.String())
+			default:
+				assert.Contains(stderr.String(), "synthetic-job")
+				if test.outcome == "published" {
+					assert.Equal(1, bytes.Count(stderr.Bytes(), []byte(startup)))
+				}
+			}
 		})
 	}
 }
