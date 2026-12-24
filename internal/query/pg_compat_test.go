@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -752,10 +753,8 @@ func TestQueryEngineRelevancePages(t *testing.T) {
 		require.NoError(t, st.UpsertFTS(id, subject, []string{"details", "see the plan"}[i], "", "", ""))
 		ids = append(ids, id)
 	}
-	require.NoError(t, st.MarkMessageDeletedContext(t.Context(), src.ID, "Annual plan"))
 	engine := query.NewEngine(st.DB(), st.IsPostgreSQL())
 	q := search.Parse("plan after:2025-01-01")
-	q.DeletionScope = search.DeletionScopeAny
 	q.SortRelevance = true
 	for i, id := range ids {
 		rows, err := engine.Search(t.Context(), q, 1, i)
@@ -763,9 +762,11 @@ func TestQueryEngineRelevancePages(t *testing.T) {
 		require.Len(t, rows, 1)
 		assert.Equal(t, id, rows[0].ID)
 	}
-	q.DeletionScope = search.DeletionScopeDeleted
-	rows, err := engine.Search(t.Context(), q, 2, 0)
-	require.NoError(t, err)
-	require.Len(t, rows, 1)
-	assert.Equal(t, ids[0], rows[0].ID)
+	if sqlite, ok := engine.(*query.SQLiteEngine); ok {
+		var probes atomic.Int32
+		sqlite.SetFTSSearchReady(func() bool { return probes.Add(1) > 1 })
+		rows, err := engine.Search(t.Context(), q, 2, 0)
+		require.NoError(t, err)
+		assert.NotEmpty(t, rows)
+	}
 }

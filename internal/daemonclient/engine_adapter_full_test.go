@@ -178,18 +178,6 @@ func TestEngineSemanticSearchRejectsScopesItCannotPreserve(t *testing.T) {
 	}
 }
 
-func TestEngineSemanticSearchRejectsInvalidOperators(t *testing.T) {
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		http.Error(w, "unexpected request", http.StatusBadRequest)
-	}))
-	t.Cleanup(srv.Close)
-	engine := NewEngineAdapter(newTestStore(srv, ""))
-	for _, input := range []string{"after:02/05/2026 budget", "before:not-a-date message_type:sms invoice"} {
-		_, err := engine.SearchSemanticMessages(t.Context(), query.SemanticMessageSearchRequest{Query: input})
-		assert.ErrorIs(t, err, query.ErrSemanticSearchRefused)
-	}
-}
-
 func TestEngineSemanticSearchIntersectsQueryAndViewMessageTypes(t *testing.T) {
 	tests := []struct {
 		name         string
@@ -247,6 +235,8 @@ func TestEngineSemanticSearchRejectsMessageTypeWithoutFreeText(t *testing.T) {
 	})
 
 	require.ErrorContains(t, err, "semantic search requires free text")
+	require.ErrorIs(t, err, query.ErrSemanticSearchRefused)
+	_, err = engine.SearchSemanticMessages(t.Context(), query.SemanticMessageSearchRequest{Query: "before:not-a-date message_type:sms invoice"})
 	require.ErrorIs(t, err, query.ErrSemanticSearchRefused)
 	assert.Zero(t, requests)
 }

@@ -17,16 +17,6 @@ import (
 	"go.kenn.io/msgvault/internal/testutil/ptr"
 )
 
-func TestRankDuringBackfill(t *testing.T) {
-	env := newTestEnv(t)
-	env.EnableFTS()
-	var probes atomic.Int32
-	env.Engine.SetFTSSearchReady(func() bool { return probes.Add(1) > 1 })
-	q := search.Parse("World")
-	q.SortRelevance = true
-	assert.NotEmpty(t, env.MustSearch(q, 100, 0))
-}
-
 func TestSearchPipeOR(t *testing.T) {
 	t.Parallel()
 	requirements := require.New(t)

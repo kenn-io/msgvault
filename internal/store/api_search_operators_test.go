@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -44,7 +45,8 @@ func TestSearchOperatorsPreserveResults(t *testing.T) {
 	requirements.NoError(f.Store.ReplaceMessageRecipients(ids[20], "to", []int64{ann}, nil))
 	requirements.NoError(f.Store.ReplaceMessageRecipients(ids[21], "to", []int64{joann}, nil))
 	for i, email := range []string{"wei.wu@elsewhere.test", "x.wei.wu@elsewhere.test", "sam@wei.wu", "sam@mail.wei.wu", "hans@MÜLLER.de", "sam@wei.wu.com"} {
-		pid := f.EnsureParticipant(email, "", "")
+		_, domain, _ := strings.Cut(email, "@")
+		pid := f.EnsureParticipant(email, "", domain)
 		for _, kind := range []string{"from", "to"} {
 			requirements.NoError(f.Store.ReplaceMessageRecipients(ids[25+i], kind, []int64{pid}, nil))
 		}
