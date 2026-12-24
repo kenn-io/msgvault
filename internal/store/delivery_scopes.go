@@ -116,8 +116,8 @@ func internationalDeliveryDomain(host string) bool {
 	return strings.Contains("."+host, ".xn--") || strings.ContainsFunc(host, func(r rune) bool { return r > unicode.MaxASCII })
 }
 
-// Scope revisions live in the retained audit log so clears and source ID
-// reuse cannot make an old expected_revision valid again.
+// Scope revisions live in the retained audit log so clears cannot make an old
+// expected_revision valid again.
 func deliveryScopeStateTx(ctx context.Context, tx *loggedTx, q DeliveryPolicyQuery) (*DeliveryPolicyState, error) {
 	state, err := deliveryScopeTx(ctx, tx, q)
 	if err != nil {
@@ -204,11 +204,11 @@ func writeDeliveryScopeTx(ctx context.Context, tx *loggedTx, q DeliveryPolicyQue
 	return deliveryReceiptTx(ctx, tx, w, q.scope(), before, &after, sql.NullInt64{})
 }
 
-// Record removal even without a rule. SQLite can reuse the highest source ID.
+// endSourceDeliveryPolicyTx records the rule that ends with a removed source.
 func endSourceDeliveryPolicyTx(ctx context.Context, tx *loggedTx, sourceID int64) error {
 	q := DeliveryPolicyQuery{SourceID: sourceID}
 	state, err := deliveryScopeStateTx(ctx, tx, q)
-	if err != nil {
+	if err != nil || state.StoredPolicy == nil {
 		return err
 	}
 	return insertDeliveryAuditTx(ctx, tx, deliveryAuditRow{Scope: q.scope(), Revision: state.Revision + 1, Before: state.StoredPolicy, Actor: "system", Reason: "source_removed", At: time.Now().UTC()})
