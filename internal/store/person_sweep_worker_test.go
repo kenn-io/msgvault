@@ -149,11 +149,8 @@ func TestPersonSweepWorkerFilteredNoTextAdvancesCursorAndClearsWork(t *testing.T
 }
 
 func TestPersonSweepRecheckExclusions(t *testing.T) {
-	for _, hidden := range []bool{true, false} {
-		name := "unsent"
-		if hidden {
-			name = "hidden"
-		}
+	for _, name := range []string{"hidden", "idle", "unsent", "cold", "edited", "reimported"} {
+		hidden := name != "unsent" && name != "reimported"
 		t.Run(name, func(t *testing.T) {
 			f, w, _ := newProjectionFreshnessSweep(t)
 			st, person := f.store, f.alicePersonID
@@ -161,20 +158,57 @@ func TestPersonSweepRecheckExclusions(t *testing.T) {
 			w.Runner, w.Brief, w.Archive = runner, st, st
 			_, err := st.SetPersonBriefEnrollmentContext(t.Context(), person, true, "test-owner", false)
 			require.NoError(t, err)
-			run := func(mode peoplesweep.BriefMode) {
+			run := func(mode peoplesweep.BriefMode) peoplesweep.RunResult {
 				t.Helper()
 				result, err := w.Run(t.Context(), peoplesweep.RunRequest{Kind: peoplesweep.RunManual, Mode: peoplesweep.RunBackstop, PersonID: person, Limit: 1, Brief: mode})
 				require.NoError(t, err)
 				require.Equal(t, 1, result.PeopleSucceeded, "%+v", result)
+				return result
 			}
 			run(peoplesweep.BriefModeForce)
 			brief, err := st.GetPersonBriefContext(t.Context(), person, 0)
 			require.NoError(t, err)
+			switch name {
+			case "cold":
+				require.NoError(t, st.SetConversationPolicyOverride(t.Context(), f.sourceID, "person-sweep-chat", "cold"))
+			case "edited":
+				_, err = st.DB().ExecContext(t.Context(), st.Rebind(`INSERT INTO message_recipients (message_id,participant_id,recipient_type,email_address)
+					SELECT id,?,'to','alice@example.test' FROM messages WHERE source_message_id='M1'`), f.aliceID)
+				require.NoError(t, err)
+				_, err = st.DB().ExecContext(t.Context(), `UPDATE message_recipients SET recipient_type='cc' WHERE recipient_type='to'`)
+				require.NoError(t, err)
+				runFreshnessSweep(t, w, person)
+				require.Empty(t, currentLocations(t, f))
+			case "reimported":
+				require.NoError(t, st.MarkMessageDeletedBySourceMessageID(t.Context(), f.sourceID, false, "M1"))
+				runFreshnessSweep(t, w, person)
+				require.Empty(t, currentLocations(t, f))
+				_, err = st.DB().ExecContext(t.Context(), `UPDATE messages SET deleted_from_source_at=NULL WHERE source_message_id='M1'`)
+				require.NoError(t, err)
+			}
 			high := latestPersonSweepSequence(t, st)
 			_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET hidden_text_present=?,is_sent=? WHERE source_message_id='M1'`), hidden, hidden)
 			require.NoError(t, err)
 			require.Equal(t, high, latestPersonSweepSequence(t, st))
-			run(peoplesweep.BriefModeAuto)
+			var result peoplesweep.RunResult
+			if name == "idle" || name == "reimported" {
+				_, err = st.EnsurePersonSweepWork(t.Context(), person, true)
+				require.NoError(t, err)
+				result, err = w.Run(t.Context(), peoplesweep.RunRequest{Kind: peoplesweep.RunManual, Mode: peoplesweep.RunIncremental, PersonID: person, Limit: 1, Brief: peoplesweep.BriefModeSkip})
+				require.NoError(t, err)
+				require.Equal(t, 1, result.PeopleSucceeded)
+			} else {
+				result = run(peoplesweep.BriefModeSkip)
+			}
+			if name == "hidden" || name == "idle" {
+				assert.Equal(t, 1, result.ProjectedWrites)
+				assertFreshnessAttemptCounts(t, f, result.People[0].AttemptID, 1, 1)
+			}
+			if name == "cold" {
+				require.NoError(t, st.SetConversationPolicyOverride(t.Context(), f.sourceID, "person-sweep-chat", "full"))
+				assert.Empty(t, currentLocations(t, f))
+				return
+			}
 			assert.Empty(t, currentLocations(t, f))
 			prior, err := st.GetPersonBriefContext(t.Context(), person, brief.Version)
 			require.NoError(t, err)
@@ -183,6 +217,17 @@ func TestPersonSweepRecheckExclusions(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, pointers, 1)
 			assert.False(t, pointers[0].Supported)
+			if name == "edited" {
+				_, err = st.DB().ExecContext(t.Context(), `UPDATE messages SET hidden_text_present=FALSE WHERE source_message_id='M1'`)
+				require.NoError(t, err)
+				run(peoplesweep.BriefModeSkip)
+				assert.Empty(t, currentLocations(t, f))
+				return
+			}
+			if name == "reimported" {
+				// Compare two backstops with the same cursor envelope.
+				run(peoplesweep.BriefModeAuto)
+			}
 			before, _, events := freshnessGenerationCounts(t, f)
 			require.Positive(t, events)
 			run(peoplesweep.BriefModeAuto)

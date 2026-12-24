@@ -41,27 +41,22 @@ func (s *Store) personSweepExcludedSQL(ctx context.Context) (string, []any) {
 
 // RecheckPersonSweepEvidence covers pre-upgrade citations and changes to
 // message flags that do not advance the sweep journal.
-func (s *Store) RecheckPersonSweepEvidence(ctx context.Context, lease peoplesweep.Lease, g personfacts.GenerationInput) error {
-	if len(g.Claims) != 0 || len(g.EvidenceStatusChanges) != 0 || g.Provider != peoplesweep.StatusOnlyProvider {
-		return errors.New("sweep evidence recheck requires an empty host generation")
-	}
-	if g.PersonID != lease.PersonID {
-		return peoplesweep.ErrLeaseLost
-	}
+func (s *Store) RecheckPersonSweepEvidence(ctx context.Context, lease peoplesweep.Lease, g personfacts.GenerationInput) (peoplesweep.ApplyMutationMetadata, error) {
+	var counts peoplesweep.ApplyMutationMetadata
 	stored, err := s.personSweepStoredEvidence(ctx, lease.PersonID)
 	if err != nil {
-		return err
+		return counts, err
 	}
 	byMessage := map[int64][]*personfacts.Evidence{}
 	var ids []int64
 	for i := range stored {
 		e := &stored[i]
-		if e.Input.SourceClass != personfacts.EvidenceArchive || (!e.Supported && (e.LatestStatus == nil || e.LatestStatus.Reason != personfacts.EvidenceStatusScopeUnlinked)) {
+		if e.Input.SourceClass != personfacts.EvidenceArchive {
 			continue
 		}
 		ref, err := peoplesweep.DecodePersonSweepEvidenceRef(e.Input.SourceRef)
 		if err != nil {
-			return err
+			return counts, err
 		}
 		if _, ok := byMessage[ref.MessageID]; !ok {
 			ids = append(ids, ref.MessageID)
@@ -80,7 +75,7 @@ func (s *Store) RecheckPersonSweepEvidence(ctx context.Context, lease peopleswee
 		return nil
 	})
 	if err != nil {
-		return err
+		return counts, err
 	}
 	var withdrawn []int64
 	for _, id := range ids {
@@ -89,44 +84,79 @@ func (s *Store) RecheckPersonSweepEvidence(ctx context.Context, lease peopleswee
 			continue
 		}
 		for _, e := range byMessage[id] {
-			if e.Supported == !skip {
+			status := e.LatestStatus
+			// Room policy can mask support without recording a withdrawal.
+			recorded := status == nil || status.Supported
+			if skip {
+				withdrawn = append(withdrawn, e.ID)
+			}
+			if recorded == !skip {
 				continue
 			}
 			reason := personfacts.EvidenceStatusScopeUnlinked
-			if skip {
-				withdrawn = append(withdrawn, e.ID)
-			} else {
+			if !skip {
+				switch status.Reason {
+				case personfacts.EvidenceStatusScopeUnlinked:
+					reason = personfacts.EvidenceStatusScopeRelinked
+				case personfacts.EvidenceStatusSourceDeleted:
+					// Leave a journaled reimport to its own generation.
+					pending, err := s.personSweepReimportPending(ctx, g, id)
+					if err != nil {
+						return counts, err
+					}
+					if pending {
+						continue
+					}
+					reason = personfacts.EvidenceStatusSourceReimported
+				default:
+					continue
+				}
 				alignment, err := (PersonSweepEvidenceAligner{Store: s}).Align(ctx, e.Input)
 				if errors.Is(err, peoplesweep.ErrSourceTextUnavailable) {
 					continue
 				}
 				if err != nil {
-					return err
+					return counts, err
 				}
 				if !alignment.Accepted {
 					continue
 				}
-				reason = personfacts.EvidenceStatusScopeRelinked
 			}
 			g.EvidenceStatusChanges = append(g.EvidenceStatusChanges, personfacts.EvidenceStatusChange{
 				EvidenceKey: e.Key, SourceVersion: e.Input.SourceVersion, Supported: !skip, Reason: reason,
 			})
 		}
 	}
-	if len(g.EvidenceStatusChanges) == 0 {
-		return nil
+	if len(g.EvidenceStatusChanges) == 0 && len(withdrawn) == 0 {
+		return counts, nil
 	}
 	return s.applySweepExclusions(ctx, lease, g, withdrawn)
 }
 
-func (s *Store) applySweepExclusions(ctx context.Context, lease peoplesweep.Lease, g personfacts.GenerationInput, withdrawn []int64) error {
-	return s.withConversationPolicyPublicationLogged(ctx, func(tx *loggedTx) error {
+func (s *Store) personSweepReimportPending(ctx context.Context, g personfacts.GenerationInput, messageID int64) (bool, error) {
+	var pending bool
+	err := s.db.QueryRowContext(ctx, s.Rebind(`SELECT EXISTS (
+		SELECT 1 FROM person_sweep_changes ch JOIN person_sweep_cursors c
+		  ON c.person_id = ch.person_id AND c.source_lane = ch.source_lane
+		WHERE ch.person_id = ? AND ch.message_id = ? AND ch.evidence_effect = ?
+		  AND c.program_fingerprint = ? AND c.catalog_fingerprint = ?
+		  AND ch.sequence > c.optimistic_sequence)`), g.PersonID, messageID,
+		peoplesweep.EvidenceEffectSourceReimported, g.ProgramFingerprint, g.CatalogFingerprint).Scan(&pending)
+	return pending, err
+}
+
+func (s *Store) applySweepExclusions(ctx context.Context, lease peoplesweep.Lease, g personfacts.GenerationInput, withdrawn []int64) (peoplesweep.ApplyMutationMetadata, error) {
+	var counts peoplesweep.ApplyMutationMetadata
+	err := s.withConversationPolicyPublicationLogged(ctx, func(tx *loggedTx) error {
 		current, err := s.lockPersonSweepWorkRowTx(ctx, tx, lease)
 		if err != nil {
 			return err
 		}
 		if !current {
 			return peoplesweep.ErrLeaseLost
+		}
+		if err := s.supersedeBriefsCitingEvidenceTx(ctx, tx, g.PersonID, withdrawn); err != nil || len(g.EvidenceStatusChanges) == 0 {
+			return err
 		}
 		if err := s.lockProfileIdentityKeyTxContext(ctx, tx, "person-fact-generation", g.PersonID); err != nil {
 			return err
@@ -142,9 +172,13 @@ func (s *Store) applySweepExclusions(ctx context.Context, lease peoplesweep.Leas
 		if err != nil {
 			return err
 		}
-		if _, _, err := s.applyPreparedPersonFactGenerationDetailedTx(ctx, tx, prepared, nil); err != nil {
+		_, facts, err := s.applyPreparedPersonFactGenerationDetailedTx(ctx, tx, prepared, nil)
+		if err != nil {
 			return err
 		}
-		return s.supersedeBriefsCitingEvidenceTx(ctx, tx, g.PersonID, withdrawn)
+		counts.DecisionRowsInserted = facts.decisionRowsInserted
+		counts.ProjectionRowsWritten = facts.projectionRowsWritten
+		return nil
 	})
+	return counts, err
 }

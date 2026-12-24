@@ -210,7 +210,7 @@ type paritySinkRecorder struct {
 	results  []peoplesweep.ApplyResult
 }
 
-func (r *paritySinkRecorder) RecheckPersonSweepEvidence(ctx context.Context, l peoplesweep.Lease, g personfacts.GenerationInput) error {
+func (r *paritySinkRecorder) RecheckPersonSweepEvidence(ctx context.Context, l peoplesweep.Lease, g personfacts.GenerationInput) (peoplesweep.ApplyMutationMetadata, error) {
 	return r.store.RecheckPersonSweepEvidence(ctx, l, g)
 }
 

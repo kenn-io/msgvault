@@ -348,7 +348,7 @@ type WorkStore interface {
 }
 
 type ClaimSink interface {
-	RecheckPersonSweepEvidence(ctx context.Context, lease Lease, generation personfacts.GenerationInput) error
+	RecheckPersonSweepEvidence(ctx context.Context, lease Lease, generation personfacts.GenerationInput) (ApplyMutationMetadata, error)
 	ApplyPersonSweep(ctx context.Context, request ApplyRequest) (ApplyResult, error)
 	ApplyPersonSweepStatusOnly(ctx context.Context, request StatusOnlyApplyRequest) (Lease, error)
 	PersonSweepEvidenceStatusesApplied(
@@ -598,7 +598,8 @@ func (w *Worker) runPerson(
 ) (PersonRunResult, error) {
 	ctx, releaseLease := w.holdLease(ctx, lease)
 	defer releaseLease()
-	if err := w.Sink.RecheckPersonSweepEvidence(ctx, lease, statusGeneration(lease.PersonID, profile, catalog, resolvedAt)); err != nil {
+	recheck, err := w.Sink.RecheckPersonSweepEvidence(ctx, lease, statusGeneration(lease.PersonID, profile, catalog, resolvedAt))
+	if err != nil {
 		return PersonRunResult{}, w.failClaim(ctx, lease, "", err)
 	}
 	plan, err := w.planPersonBrief(ctx, lease.PersonID, briefMode, profile, resolvedAt)
@@ -685,16 +686,15 @@ func (w *Worker) runPerson(
 	if err != nil {
 		return PersonRunResult{}, w.failClaim(ctx, lease, "", err)
 	}
-	// forcedBackstop records that the assembly below came from the brief's
+	// forcedBackstop records that the assembly below came from the bounded
 	// fallback, so the batch-narrowing loop rebuilds it the same way.
 	forcedBackstop := false
 	discoveryLimit := 0
-	if len(progress.CursorEnvelope) == 0 && plan.run {
+	if len(progress.CursorEnvelope) == 0 && (plan.run || recheck.DecisionRowsInserted > 0 || recheck.ProjectionRowsWritten > 0) {
 		// A person whose sweep is fully caught up has no cursor progress to
 		// bind a generation to, and every generation must name a source range.
 		// Re-reading one bounded backstop page gives the attempt a real range
-		// without inventing one, which is what lets a manual brief run on a
-		// person the scheduled sweep already finished. The store bounds an
+		// for a brief or committed recheck writes. The store bounds an
 		// empty archive with its zero source key, so that attempt can still
 		// succeed without a provider call or a new brief version.
 		if forced, forcedErr := discoverAssembly(cursors, 1, true); forcedErr == nil &&
@@ -724,7 +724,7 @@ func (w *Worker) runPerson(
 		}
 		if err := w.Store.StartPersonSweepAttempt(ctx, StartAttempt{ID: attemptID, RunID: runID,
 			PersonID: lease.PersonID, LeaseFence: lease.Fence, Mode: mode,
-			CursorEnvelope: envelope, EnvelopeHash: hash, StartedAt: resolvedAt}); err != nil {
+			CursorEnvelope: envelope, EnvelopeHash: hash, StartedAt: resolvedAt, Recheck: recheck}); err != nil {
 			return w.failClaim(ctx, lease, attemptID, err)
 		}
 		attemptStarted, attemptEnvelopeHash = true, hash

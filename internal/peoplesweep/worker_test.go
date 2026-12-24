@@ -295,8 +295,8 @@ func (s workerFailureSink) ApplyPersonSweep(context.Context, ApplyRequest) (Appl
 	return ApplyResult{}, s.err
 }
 
-func (workerFailureSink) RecheckPersonSweepEvidence(context.Context, Lease, personfacts.GenerationInput) error {
-	return nil
+func (workerFailureSink) RecheckPersonSweepEvidence(context.Context, Lease, personfacts.GenerationInput) (ApplyMutationMetadata, error) {
+	return ApplyMutationMetadata{}, nil
 }
 
 func (s workerFailureSink) ApplyPersonSweepStatusOnly(context.Context, StatusOnlyApplyRequest) (Lease, error) {
@@ -896,8 +896,8 @@ type workerProductionSink struct {
 	briefErr     error
 }
 
-func (*workerProductionSink) RecheckPersonSweepEvidence(context.Context, Lease, personfacts.GenerationInput) error {
-	return nil
+func (*workerProductionSink) RecheckPersonSweepEvidence(context.Context, Lease, personfacts.GenerationInput) (ApplyMutationMetadata, error) {
+	return ApplyMutationMetadata{}, nil
 }
 
 func (s *workerProductionSink) ApplyPersonSweepStatusOnly(_ context.Context, request StatusOnlyApplyRequest) (Lease, error) {
