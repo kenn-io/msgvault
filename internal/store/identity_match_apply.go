@@ -48,10 +48,8 @@ func (s *Store) GetIdentityMatchCandidateContext(
 
 // AcceptIdentityMatchCandidateContext accepts a candidate and applies it.
 //
-// The acceptance POLICY lives in DecideIdentityMatchCandidateContext: a
-// stable provider/Beeper ID basis may be accepted by any actor, every other
-// basis only by decidedBy == "user". This function adds the APPLICATION step
-// PR 3 deliberately left out, and returns the identity revision after it.
+// DecideIdentityMatchCandidateContext allows automatic acceptance for
+// recorded stable provider IDs and phone matches from vCard imports.
 //
 // Accept and link are two transactions. The link transaction uses the same
 // identity-mutation row lock, link-forest connectivity check, and curated
