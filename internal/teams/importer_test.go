@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/msgraph"
+	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/msginspect"
@@ -1002,12 +1003,59 @@ func TestHostedFetchPath(t *testing.T) {
 	gotTest := hostedFetchPath("http://127.0.0.1:1234", "http://127.0.0.1:1234/v1.0/chats/19:x@thread.v2/messages/m1/hostedContents/abc/$value")
 	assert.Equal("/v1.0/chats/19:x@thread.v2/messages/m1/hostedContents/abc/$value", gotTest)
 
-	// Query string is preserved.
-	gotQ := hostedFetchPath("https://graph.microsoft.com/v1.0", hosted+"?foo=bar")
-	assert.Equal("/chats/19:x@thread.v2/messages/m1/hostedContents/abc/$value?foo=bar", gotQ)
+	for _, path := range []string{
+		"/teams/t/channels/19:c@thread.tacv2/messages/1/hostedContents/abc==/$value",
+		"/teams/t/channels/19:c@thread.tacv2/messages/1/replies/2/hostedContents/abc/$value",
+	} {
+		assert.True(isHostedImagePath(hostedFetchPath("https://graph.microsoft.com/v1.0", "https://graph.microsoft.com/v1.0"+path)), path)
+	}
 
-	malicious := "https://graph.microsoft.com/v1.0https://attacker.example/hostedContents/1/$value"
-	assert.Empty(hostedFetchPath("https://graph.microsoft.com/v1.0", malicious))
+	// Another person writes the text, so it must not choose what is requested.
+	for _, path := range []string{
+		"/me/chats?x=/hostedContents/1/$value",
+		"/me%3Fx=/hostedContents/1/$value",
+		"/me/hostedContents/1/$value",
+		"/chats/a/messages/b/members/hostedContents/1/$value",
+		"/chats/a/messages/../hostedContents/1/$value",
+		"/chats/%252e%252e/messages/b/hostedContents/1/$value",
+		"/chats/a/messages/b/hostedContents/1/$value?x=1",
+	} {
+		assert.False(isHostedImagePath(hostedFetchPath("https://graph.microsoft.com/v1.0", "https://graph.microsoft.com/v1.0"+path)), path)
+	}
+	assert.Empty(hostedFetchPath("https://graph.microsoft.com/v1.0", "https://graph.microsoft.com/v1.0https://attacker.example/hostedContents/1/$value"))
+}
+
+func TestInlineImagesRequestOnlyImages(t *testing.T) {
+	const image = "/v1.0/chats/c/messages/m/hostedContents/1/$value"
+	var requested []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requested = append(requested, r.URL.RequestURI())
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write([]byte("PNGDATA"))
+	}))
+	defer srv.Close()
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource("teams", "me@example.com")
+	require.NoError(t, err)
+	convID, err := st.EnsureConversationWithType(src.ID, "c", "oneOnOne", "DM")
+	require.NoError(t, err)
+	msgID, err := st.UpsertMessage(&store.Message{ConversationID: convID, SourceID: src.ID, SourceMessageID: "m", MessageType: "teams"})
+	require.NoError(t, err)
+	// An earlier version stored the answer to this link.
+	const stored = "/me/chats?old=/hostedContents/1/$value"
+	require.NoError(t, st.ReplaceMessageInlineAttachments(t.Context(), msgID, []store.AttachmentRef{{
+		StoragePath: "aa/aa", ContentHash: "aa", Size: 1, SourceAttachmentID: "teams:inline:" + stored, State: attachmentpolicy.StateStored,
+	}}, false))
+	body := srv.URL + "/v1.0" + stored + " " + srv.URL + `/v1.0/me/chats?x=/hostedContents/1/$value <img src="` + srv.URL + image + `">`
+	client := NewClient(srv.URL+"/v1.0", func(context.Context) (string, error) { return "t", nil }, unlimited)
+	sum := &ImportSummary{}
+	NewImporter(st, client).downloadInlineImages(t.Context(), msgID, body, ImportOptions{AttachmentsDir: t.TempDir()}, sum)
+	assert.Equal(t, []string{image}, requested)
+	assert.EqualValues(t, 1, sum.InlineImagesCopied, "the real image is still stored")
+	attachments, err := st.MessageTeamsInlineAttachments(t.Context(), msgID)
+	require.NoError(t, err)
+	assert.Len(t, attachments, 2)
+	assert.Equal(t, "aa", attachments["teams:inline:"+stored].ContentHash, "an archived attachment is kept")
 }
 
 // fakeLimitChatGraph returns a fake Graph server that serves a single chat
@@ -4882,6 +4930,62 @@ func TestChannelIncrementalReplies(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestTeamsAttachmentLinkCannotNameAnArchivedFile(t *testing.T) {
+	const hash = "aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899"
+	deleted := ""
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if selfChatAbsent(w, r) {
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/me":
+			_, _ = io.WriteString(w, `{"id":"user-0"}`)
+		case r.URL.Path == "/me/chats":
+			_, _ = io.WriteString(w, `{"value":[{"id":"chat","chatType":"oneOnOne"}]}`)
+		case strings.HasSuffix(r.URL.Path, "/members"):
+			_, _ = io.WriteString(w, `{"value":[]}`)
+		case strings.HasSuffix(r.URL.Path, "/messages"):
+			_, _ = io.WriteString(w, `{"value":[
+				{"id":"m1"`+deleted+`,"createdDateTime":"2025-01-01T00:00:00Z","lastModifiedDateTime":"2025-01-01T00:00:00Z","body":{"contentType":"text","content":"file"},
+				 "attachments":[{"id":"a1","contentType":"reference","contentUrl":"aa/`+hash+`","name":"a.pdf"},
+				                {"id":"a2","contentType":"reference","contentUrl":"HTTPS://example.com/b.pdf","name":"b.pdf"}]},
+				{"id":"m2","createdDateTime":"2025-01-01T00:00:00Z","lastModifiedDateTime":"2025-01-01T00:00:00Z","body":{"contentType":"text","content":"call"},
+				 "eventDetail":{"@odata.type":"#microsoft.graph.callRecordingEventMessageDetail","callRecordingUrl":"aa/`+hash+`","callRecordingDisplayName":"Call"}}]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	st := testutil.NewTestStore(t)
+	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited))
+	sum, err := imp.Import(t.Context(), ImportOptions{Email: "me@example.com"})
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, sum.AttachmentsFound)
+	attachments, err := query.NewEngine(st.DB(), st.IsPostgreSQL()).GetAttachmentsByHash(t.Context(), hash)
+	require.NoError(t, err)
+	assert.Empty(t, attachments)
+	var path string
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT storage_path FROM attachments`).Scan(&path))
+	assert.Equal(t, "HTTPS://example.com/b.pdf", path)
+	var count int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT SUM(attachment_count) FROM messages`).Scan(&count))
+	assert.Equal(t, 1, count)
+
+	// Rows of an earlier version go away, also if Teams reports the message as
+	// deleted and the sync does not store it again.
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE attachments SET storage_path = ?, source_attachment_id = 'teams:link:a1', source_part_key = 'teams:link:a1'`), "aa/"+hash)
+	require.NoError(t, err)
+	deleted = `,"deletedDateTime":"2025-01-02T00:00:00Z"`
+	_, err = imp.Import(t.Context(), ImportOptions{Email: "me@example.com", Full: true})
+	require.NoError(t, err)
+	attachments, err = query.NewEngine(st.DB(), st.IsPostgreSQL()).GetAttachmentsByHash(t.Context(), hash)
+	require.NoError(t, err)
+	assert.Empty(t, attachments)
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT SUM(attachment_count) FROM messages`).Scan(&count))
+	assert.Zero(t, count)
 }
 
 // signedIn answers the request for the signed-in user with user-0, and leaves the rest to next.
