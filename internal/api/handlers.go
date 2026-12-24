@@ -30,6 +30,7 @@ import (
 	"go.kenn.io/msgvault/internal/oauth"
 	"go.kenn.io/msgvault/internal/personscope/resolver"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/bodycontext"
 	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/query/readonly"
 	"go.kenn.io/msgvault/internal/scheduler"
@@ -5178,12 +5179,12 @@ func (s *Server) handleDeepSearch(w http.ResponseWriter, r *http.Request) {
 		if s.writeIfSearchUnavailable(w, err) {
 			return
 		}
-		if scope == bodyScope && errors.Is(err, query.ErrMessageBodySearchInvalidQuery) {
+		if scope == bodyScope && errors.Is(err, bodycontext.ErrInvalidQuery) {
 			writeError(w, http.StatusBadRequest, "invalid_query", err.Error())
 			return
 		}
 		if scope == bodyScope && (errors.Is(err, query.ErrMessageBodySearchUnavailable) ||
-			errors.Is(err, query.ErrMessageBodySearchIndexStale)) {
+			errors.Is(err, bodycontext.ErrIndexStale)) {
 			writeError(w, http.StatusServiceUnavailable, "body_search_index_unavailable", err.Error())
 			return
 		}

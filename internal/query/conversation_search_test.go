@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/bodycontext"
 	"go.kenn.io/msgvault/internal/query/querydialect"
 	"go.kenn.io/msgvault/internal/search"
 
@@ -288,7 +289,7 @@ func TestConversationSearchBodyProbeBudget(t *testing.T) {
 
 	// The probe must fail excerpt extraction once it becomes a displayed hit.
 	_, err = grouped.SearchBodyConversations(t.Context(), search.Parse("needle"), 1, 1)
-	require.ErrorIs(t, err, query.ErrMessageBodySearchIndexStale)
+	require.ErrorIs(t, err, bodycontext.ErrIndexStale)
 }
 
 func TestConversationSearchHonorsReadSnapshotDuringRethread(t *testing.T) {

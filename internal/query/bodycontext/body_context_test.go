@@ -1,4 +1,4 @@
-package query
+package bodycontext
 
 import (
 	"context"
@@ -26,7 +26,7 @@ func TestMarkedFragmentContext(t *testing.T) {
 	require.NoError(err, "marked fragment context")
 	require.Len(snippets, 1)
 	assert.Contains(snippets[0], "needle")
-	assert.LessOrEqual(len(snippets[0]), MessageBodyContextSnippetBytes)
+	assert.LessOrEqual(len(snippets[0]), SnippetBytes)
 	assert.True(utf8.ValidString(snippets[0]))
 	assert.True(truncated, "native ellipses advertise omitted body text")
 }
@@ -71,19 +71,19 @@ func TestBodyContextSnippetsCapsDistantMatches(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	var body strings.Builder
-	spans := make([]bodyContextSpan, 0, MessageBodyContextMaxSnippets+1)
-	for range MessageBodyContextMaxSnippets + 1 {
+	spans := make([]bodyContextSpan, 0, MaxSnippets+1)
+	for range MaxSnippets + 1 {
 		start := body.Len()
 		body.WriteString("needle")
 		spans = append(spans, bodyContextSpan{start: start, end: body.Len()})
-		body.WriteString(strings.Repeat(" padding", MessageBodyContextSnippetBytes))
+		body.WriteString(strings.Repeat(" padding", SnippetBytes))
 	}
 
 	snippets, truncated := bodyContextSnippets(body.String(), spans)
-	require.Len(snippets, MessageBodyContextMaxSnippets)
+	require.Len(snippets, MaxSnippets)
 	assert.True(truncated)
 	for _, snippet := range snippets {
-		assert.LessOrEqual(len(snippet), MessageBodyContextSnippetBytes)
+		assert.LessOrEqual(len(snippet), SnippetBytes)
 		assert.True(utf8.ValidString(snippet))
 	}
 }
