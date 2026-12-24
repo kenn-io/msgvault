@@ -24,6 +24,7 @@ import (
 	"go.kenn.io/msgvault/internal/personscope"
 	personresolver "go.kenn.io/msgvault/internal/personscope/resolver"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/readonly"
 	"go.kenn.io/msgvault/internal/savedview"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/senderauth"
@@ -203,7 +204,7 @@ func (h *handlers) querySQL(ctx context.Context, req toolRequest) (*toolResult, 
 	if !ok || strings.TrimSpace(sql) == "" {
 		return toolErrorResult("sql is required"), nil
 	}
-	if err := query.EnsureReadOnly(sql); err != nil {
+	if err := readonly.EnsureReadOnly(sql); err != nil {
 		return toolErrorResult(err.Error()), nil
 	}
 	fresh, _ := args["fresh"].(bool)

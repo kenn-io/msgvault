@@ -20,6 +20,7 @@ import (
 	"go.kenn.io/msgvault/internal/duckdbutil"
 	"go.kenn.io/msgvault/internal/identityindex"
 	"go.kenn.io/msgvault/internal/query/parquetviews"
+	"go.kenn.io/msgvault/internal/query/readonly"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -386,7 +387,7 @@ func sqlValueSize(value any) int {
 func (e *DuckDBEngine) QuerySQL(
 	ctx context.Context, sqlStr string,
 ) (*QueryResult, error) {
-	statement, err := readOnlyStatement(sqlStr)
+	statement, err := readonly.Statement(sqlStr)
 	if err != nil {
 		return nil, err
 	}
@@ -415,7 +416,7 @@ func (e *DuckDBEngine) QuerySQL(
 		return nil, fmt.Errorf("open query connection: %w", err)
 	}
 	defer func() { _ = conn.Close() }()
-	if err := ensureNativeReadOnly(conn, statement); err != nil {
+	if err := readonly.CheckNative(conn, statement); err != nil {
 		return nil, err
 	}
 	rows, err := conn.QueryContext(ctx, statement)

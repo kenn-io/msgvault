@@ -30,6 +30,7 @@ import (
 	"go.kenn.io/msgvault/internal/oauth"
 	"go.kenn.io/msgvault/internal/personscope/resolver"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/readonly"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/senderauth"
@@ -2962,7 +2963,7 @@ func (s *Server) handleSQLQuery(w http.ResponseWriter, r *http.Request, archiveO
 	// enforces this too (for in-process callers), but checking here guarantees
 	// the endpoint contract and returns a clear 400 without touching the query
 	// runner.
-	if err := query.EnsureReadOnly(req.SQL); err != nil {
+	if err := readonly.EnsureReadOnly(req.SQL); err != nil {
 		writeError(w, http.StatusBadRequest, "not_read_only", err.Error())
 		return
 	}
@@ -3022,7 +3023,7 @@ func (s *Server) handleSQLQuery(w http.ResponseWriter, r *http.Request, archiveO
 		if s.writeIfContextError(w, err) {
 			return
 		}
-		if errors.Is(err, query.ErrQueryNotReadOnly) {
+		if errors.Is(err, readonly.ErrQueryNotReadOnly) {
 			writeError(w, http.StatusBadRequest, "not_read_only", err.Error())
 			return
 		}

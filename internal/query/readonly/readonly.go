@@ -1,4 +1,5 @@
-package query
+// Package readonly checks analytical SQL before it reaches the DuckDB session.
+package readonly
 
 import (
 	"database/sql"
@@ -97,15 +98,15 @@ func mergeKeywordSets(sets ...map[string]bool) map[string]bool {
 // read-only is rejected.
 //
 // This is a fast check with clear messages. It cannot follow every detail of
-// DuckDB's grammar, so ensureNativeReadOnly has the final say before a query runs.
+// DuckDB's grammar, so CheckNative has the final say before a query runs.
 func EnsureReadOnly(sqlText string) error {
-	_, err := readOnlyStatement(sqlText)
+	_, err := Statement(sqlText)
 	return err
 }
 
-// readOnlyStatement applies EnsureReadOnly and returns the statement without
+// Statement applies EnsureReadOnly and returns the statement without
 // its comments, so DuckDB cannot read a comment differently than the check did.
-func readOnlyStatement(sqlText string) (string, error) {
+func Statement(sqlText string) (string, error) {
 	statements := splitStatements(sqlText)
 	switch len(statements) {
 	case 0:
@@ -132,9 +133,9 @@ func rejectCommand(command string) error {
 		ErrQueryNotReadOnly, command)
 }
 
-// ensureNativeReadOnly requires DuckDB itself to read statement as exactly one
-// read-only statement. Statement must come from readOnlyStatement.
-func ensureNativeReadOnly(conn *sql.Conn, statement string) error {
+// CheckNative requires DuckDB itself to read statement as exactly one
+// read-only statement. Statement must come from Statement.
+func CheckNative(conn *sql.Conn, statement string) error {
 	kind, err := duckdbutil.ClassifyStatement(conn, statement)
 	if errors.Is(err, duckdbutil.ErrNotSingleStatement) {
 		return fmt.Errorf("%w: only a single statement is allowed", ErrQueryNotReadOnly)
@@ -146,7 +147,7 @@ func ensureNativeReadOnly(conn *sql.Conn, statement string) error {
 	case duckdbutil.StatementSelect:
 		return nil
 	case duckdbutil.StatementExplain:
-		// readOnlyStatement refuses every form of EXPLAIN that runs its statement.
+		// Statement refuses every form of EXPLAIN that runs its statement.
 		return nil
 	case duckdbutil.StatementPivot:
 		// DuckDB does not say what surrounds the PIVOT, so accept no writing
