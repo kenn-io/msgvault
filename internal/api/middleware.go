@@ -15,6 +15,7 @@ import (
 	"go.kenn.io/msgvault/internal/agentgrant"
 	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/daemonauth"
 	"golang.org/x/sync/semaphore"
 	"golang.org/x/time/rate"
 )
@@ -488,7 +489,8 @@ const minUnguessableKeyLength = 20
 // Such a request must meet the same limit as the wrong guesses from its address.
 // If it always got through, the limit would not slow down an attacker, who can
 // ignore the refusals. Long keys are left out, because the limit would only let
-// others block their owner. Local clients show the daemon's runtime token.
+// others block their owner. Local clients prove that they can
+// read the daemon's runtime token.
 func (s *Server) couldBeGuessedKey(r *http.Request, auth requestAuthentication) bool {
 	var key string
 	switch {
@@ -502,8 +504,7 @@ func (s *Server) couldBeGuessedKey(r *http.Request, auth requestAuthentication) 
 	if len(key) >= minUnguessableKeyLength {
 		return false
 	}
-	token := r.Header.Get(apiprotocol.DaemonRuntimeTokenHeader)
-	return s.shutdownToken == "" || !constantTimeAPIKeyEqual(token, s.shutdownToken)
+	return !daemonauth.VerifyClientProof(s.shutdownToken, r.Header.Get(apiprotocol.LocalClientProofHeader))
 }
 
 // generalRateLimitMiddleware classifies request authentication once, enforces

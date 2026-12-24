@@ -1194,9 +1194,10 @@ func newBackupFreezer(ctx context.Context, cfg *config.Config) (backup.FreezeCoo
 	// values on the client root without letting command cancellation poison the
 	// cleanup request that releases an already-open freeze window.
 	client, err := newDaemonCLIClient(context.WithoutCancel(ctx), daemonclient.Config{
-		URL:           urlFromDaemonRuntime(rt),
-		APIKey:        cfg.Server.AuthenticationKey(),
-		AllowInsecure: true,
+		URL:              urlFromDaemonRuntime(rt),
+		APIKey:           cfg.Server.AuthenticationKey(),
+		LocalDaemonToken: rt.Record.Metadata[runtimeShutdownToken],
+		AllowInsecure:    true,
 	})
 	if err != nil {
 		return nil, func() {}, fmt.Errorf("backup create: connecting to daemon: %w", err)

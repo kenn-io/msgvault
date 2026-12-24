@@ -14,6 +14,7 @@ import (
 	"go.kenn.io/msgvault/internal/agentgrant"
 	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/daemonauth"
 	"go.kenn.io/msgvault/internal/query/querytest"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/vector/visual"
@@ -234,7 +235,9 @@ func TestShortKeysMeetTheLimitOfFailedGuesses(t *testing.T) {
 				req.RemoteAddr = tc.address
 				req.Header.Set("X-Api-Key", key)
 				if token != "" {
-					req.Header.Set(apiprotocol.DaemonRuntimeTokenHeader, token)
+					proof, err := daemonauth.ClientProof(token)
+					require.NoError(t, err)
+					req.Header.Set(apiprotocol.LocalClientProofHeader, proof)
 				}
 				w := httptest.NewRecorder()
 				srv.Router().ServeHTTP(w, req)

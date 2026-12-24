@@ -26,6 +26,7 @@ import (
 	"go.kenn.io/msgvault/internal/daemonauth"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/providercredentials"
+	"go.kenn.io/msgvault/internal/testutil"
 )
 
 func TestOpenHTTPStoreUsesConfiguredRemoteWithoutDaemonAutostart(t *testing.T) {
@@ -1524,4 +1525,35 @@ func captureStderrDuring(t *testing.T, fn func()) string {
 	require.NoError(t, err, "read stderr")
 	require.NoError(t, r.Close(), "close stderr reader")
 	return buf.String()
+}
+
+func TestLocalCommandWorksWhileOthersGuessTheKey(t *testing.T) {
+	const key, token = "hunter2", "runtime-token"
+	dataDir := t.TempDir()
+	cfg := lifecycleTestConfig(dataDir)
+	cfg.Server.APIKey, cfg.Server.RateLimitRPS, cfg.Server.RateLimitBurst = key, 0.001, 2
+	st := testutil.NewTestStore(t)
+	apiServer := api.NewServerWithOptions(api.ServerOptions{
+		Config: cfg, Store: &storeAPIAdapter{store: st}, Logger: slog.New(slog.DiscardHandler), ShutdownToken: token,
+	})
+	t.Cleanup(func() { require.NoError(t, apiServer.Shutdown(context.WithoutCancel(t.Context()))) })
+	server := httptest.NewServer(apiServer.Router())
+	t.Cleanup(server.Close)
+	runtime := daemonRuntimeForHTTPServer(t, server, daemonAPIKeyFingerprint(key))
+	runtime.Record.Metadata[runtimeShutdownToken] = token
+	for range 3 {
+		request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL+"/api/v1/health", nil)
+		require.NoError(t, err)
+		request.Header.Set("X-Api-Key", "guess")
+		response, err := http.DefaultClient.Do(request)
+		require.NoError(t, err)
+		require.NoError(t, response.Body.Close())
+	}
+
+	require.NoError(t, probeLocalDaemonAuth(t.Context(), runtime, cfg))
+	client, err := newLocalDaemonClient(t.Context(), cfg, runtime)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = client.Close() })
+	_, err = client.GetStats()
+	require.NoError(t, err)
 }

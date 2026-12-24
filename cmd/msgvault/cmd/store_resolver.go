@@ -16,7 +16,9 @@ import (
 	"github.com/gofrs/flock"
 	"github.com/spf13/cobra"
 
+	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/daemonauth"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/textutil"
@@ -1061,6 +1063,9 @@ func probeLocalDaemonAuth(ctx context.Context, rt *DaemonRuntime, c *config.Conf
 	resp, err := client.GetHealthWithResponse(probeCtx, func(_ context.Context, req *http.Request) error {
 		req.Header.Set("Accept", "application/json")
 		req.Header.Set(localDaemonAuthProbeHeader, localDaemonAuthProbeValue)
+		if proof, err := daemonauth.ClientProof(rt.Record.Metadata[runtimeShutdownToken]); err == nil {
+			req.Header.Set(apiprotocol.LocalClientProofHeader, proof)
+		}
 		return nil
 	})
 	// Readiness only needs the status, including an empty successful probe body.
