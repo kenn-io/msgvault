@@ -50,6 +50,7 @@ func TestChangedMessagesNeedEvidenceForOwnerSentMail(t *testing.T) {
 	add("gmail", "eml-0011", "email", nil, "", true)
 	add("teams", "chat", "teams", nil, "", true)
 
+	settleFeedClock(t, st)
 	page, err := st.ListChangedMessages(t.Context(), store.ChangedMessagesCursor{}, 100)
 	require.NoError(t, err)
 	got := map[string]bool{}
