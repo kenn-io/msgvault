@@ -78,13 +78,15 @@ title, 1,000 for the address, and 10,000 for the note. The new person receives a
 stable ID and a new vCard UID with no message participants, and all supplied
 details are stored as user-curated data.
 
-When a later sync or import first adds a sender or recipient whose email or
-phone you saved on exactly one person, msgvault attaches them to that person, so
-their messages appear on the profile. A value saved on two or more people stays
-unmatched. If the address was already in your archive, or first appeared in a
-draft or calendar invite, [promote it](#promote-a-durable-person) to attach it.
-Removing the email or phone from the profile later does not detach those
-messages.
+When a sync or import completes, msgvault attaches each unsaved contact whose
+email or phone you saved on exactly one person, so their messages appear on that
+profile. This includes contacts already in your archive. A value on two or more
+people stays unmatched, and a contact linked to another address attaches only
+when you [promote it](#promote-a-durable-person).
+
+Removing or correcting the email or phone detaches the contacts it matched
+automatically. Contacts you promoted or linked yourself stay, as do those an
+address-book card matches.
 
 Creation refuses any email or phone already on a current person profile or an
 observed participant cluster, and the error identifies the match. Use that saved
