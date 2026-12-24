@@ -55,6 +55,7 @@ func TestSetupTextBuildRecoversBelowWatermark(t *testing.T) {
 }
 
 func testBuildBelowWatermark(t *testing.T, settings bool) {
+	t.Helper()
 	ctx := t.Context()
 	dir := t.TempDir()
 	cfg := config.NewDefaultConfig()
@@ -323,7 +324,7 @@ func TestManagedEmbeddingsReconcilesMessageChangedDuringYield(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = backend.Close() }()
 	srv := api.NewServerWithOptions(api.ServerOptions{Config: cfg, Store: adapter, Backend: backend, VectorCfg: cfg.Vector, VectorStatus: api.VectorStatusInitializing, Logger: testDiscardLogger()})
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/search/coverage", strings.NewReader("{}"))
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/search/coverage", strings.NewReader("{}"))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
 	srv.Router().ServeHTTP(rec, req)
