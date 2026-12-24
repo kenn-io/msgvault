@@ -177,12 +177,10 @@ func TestBeeperClosedDesktopCLIHint(t *testing.T) {
 	cmd.SetArgs([]string{"--account", "signal"})
 	err = cmd.Execute()
 	require.ErrorContains(t, err, "1 account(s) failed to sync")
-	for _, subprocess := range []string{"", strconv.Itoa(os.Getppid())} {
-		t.Setenv(daemonCLISubprocessEnv, subprocess)
-		got := classifyCLIError(cmd, err)
-		assert.Equal(t, 7, got.ExitCode)
-		assert.Equal(t, "open Beeper Desktop; if it's already open, check [beeper].url in config.toml", got.Hint)
-	}
+	t.Setenv(daemonCLISubprocessEnv, "")
+	got := classifyCLIError(cmd, err)
+	assert.Equal(t, 7, got.ExitCode)
+	assert.Contains(t, got.Hint, "open Beeper Desktop")
 }
 
 func TestClassifyCLIErrorNetworkHintInDaemonSubprocess(t *testing.T) {

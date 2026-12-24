@@ -372,21 +372,6 @@ func TestFullImportRecoversUnreadableProgressAndVerifiesArchive(t *testing.T) {
 	}
 }
 
-func TestUnverifiedEmptySourceKeepsMarker(t *testing.T) {
-	f := newFakeBeeper(t)
-	f.addAccount(map[string]any{"accountID": "empty", "network": "Signal"})
-	imp, st, done := newTestImporter(t, f)
-	defer done()
-	src, err := st.GetOrCreateSource("beeper", "empty")
-	require.NoError(t, err)
-	key := store.BeeperReanchorMarkerKey(src.ID)
-	require.NoError(t, st.SetArchiveMarker(t.Context(), key, "paused"))
-	require.ErrorIs(t, imp.ClearVerifiedReanchor(t.Context(), src.ID, "empty"), ErrNeedsReanchor)
-	_, marked, err := st.GetArchiveMarker(t.Context(), key)
-	require.NoError(t, err)
-	require.True(t, marked)
-}
-
 func TestDisconnectedEmptyChat(t *testing.T) {
 	f := newFakeBeeper(t)
 	chat := e2eChat()

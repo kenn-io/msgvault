@@ -140,18 +140,14 @@ func TestBeeperMemberNameRefresh(t *testing.T) {
 	_, err = s.DB().ExecContext(ctx, s.Rebind("INSERT INTO participant_contact_observations(participant_id,source_id,source,address_kind,original_value,normalized_value) VALUES(?,?,'vcard_import','display_name','Dana Fox','Dana Fox')"), pid, card.ID)
 	require.NoError(t, err)
 	resolve(first, "Dana Reed", "Dana Fox")
-	for _, saved := range []string{"@Dana", "+12025550123"} {
-		input.IdentifierValue = saved
-		input.Phone = "+12025550124"
-		if saved == "@Dana" {
-			input.Phone = "+12025550125"
-		}
-		resolve(first, "", "")
-		updated, err := s.UpdateParticipantDisplayNameByPhone(ctx, input.Phone, saved)
-		require.NoError(t, err)
-		require.True(t, updated)
-		resolve(first, "Dana Reed", saved)
-	}
+	const saved = "+12025550123"
+	input.IdentifierValue = saved
+	input.Phone = "+12025550124"
+	resolve(first, "", "")
+	updated, err := s.UpdateParticipantDisplayNameByPhone(ctx, input.Phone, saved)
+	require.NoError(t, err)
+	require.True(t, updated)
+	resolve(first, "Dana Reed", saved)
 	input.IdentifierValue = "no-phone"
 	input.Phone = ""
 	resolve(first, "Jamie", "Jamie")

@@ -685,15 +685,20 @@ func TestFailedReplyRetryAndRepair(t *testing.T) {
 		require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT is_sent FROM messages WHERE source_message_id='m1'").Scan(&sent))
 		assert.Equal(t, want, sent)
 	}
-	for _, status := range []string{"PENDING", "FAIL_PERMANENT", "", "PENDING", "SUCCESS", "FAIL_RETRIABLE"} {
+	syncStatus := func(status string) {
 		m.SendStatus = status
 		_, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal", Full: true})
 		require.NoError(t, err)
 		check(status == "SUCCESS")
 	}
+	syncStatus("PENDING")
+	syncStatus("FAIL_PERMANENT")
+	syncStatus("")
+	syncStatus("FAIL_RETRIABLE")
 	_, err := st.DB().ExecContext(t.Context(), "UPDATE messages SET is_sent=TRUE")
 	require.NoError(t, err)
 	_, err = imp.RepairSource(t.Context(), beeperSourceID(t, st), nil)
 	require.NoError(t, err)
 	check(false)
+	syncStatus("SUCCESS")
 }

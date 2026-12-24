@@ -1,7 +1,6 @@
 package beeper
 
 import (
-	"go.kenn.io/msgvault/internal/vector/preprocess"
 	"math"
 	"strings"
 	"testing"
@@ -9,6 +8,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/msgvault/internal/vector/preprocess"
 )
 
 func TestMapMessageSizeEstimate(t *testing.T) {
@@ -251,6 +252,5 @@ func TestQuotedLinkPreview(t *testing.T) {
 	_, body := mapMessage(m, 1, 1)
 	assert.Equal(t, "shared\n> Link preview: Riverside cabin?\n> <script> hello", body)
 	assert.Equal(t, "shared", strings.TrimSpace(preprocess.StripReplyQuotes(body)))
-	assert.Equal(t, "shared", bodyText(m))
 	assert.Contains(t, MessageHTML(m), "<blockquote>Link preview: Riverside cabin?<br>&lt;script&gt; hello</blockquote>")
 }

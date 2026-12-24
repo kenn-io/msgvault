@@ -6,7 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -163,6 +166,42 @@ func TestFilterBeeperReanchorMarkedAccounts(t *testing.T) {
 	assert.Contains(logs.String(), fmt.Sprintf("source_id=%d", blocked.ID))
 	assert.Contains(logs.String(), "msgvault sync-beeper reanchor --account blocked")
 	assert.Contains(logs.String(), fmt.Sprintf("msgvault update-account --source-id %d --history-only", blocked.ID))
+
+	state := beeper.NewSyncState()
+	state.Anchors = []beeper.AnchorProbe{{ChatID: "chat", MessageID: "msg", Timestamp: time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)}}
+	cursor, err := state.Marshal()
+	require.NoError(err)
+	run, err := st.StartSync(blocked.ID, sourceTypeBeeper)
+	require.NoError(err)
+	require.NoError(st.CompleteSync(run, cursor))
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") == "Bearer rejected" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		fmt.Fprint(w, `{"id":"msg","timestamp":"2025-01-01T00:00:00Z"}`)
+	}))
+	defer server.Close()
+	filter := func(token string) ([]string, bool) {
+		client := beeper.NewClient(server.URL, func(context.Context) (string, error) { return token, nil }, 1000)
+		imp := beeper.NewImporter(st, client)
+		accounts, err := filterBeeperReanchorMarkedAccounts(t.Context(), st, []string{"blocked", "ready"}, imp)
+		require.NoError(err)
+		_, marked, err := st.GetArchiveMarker(t.Context(), store.BeeperReanchorMarkerKey(blocked.ID))
+		require.NoError(err)
+		return accounts, marked
+	}
+	logs.Reset()
+	eligible, marked := filter("rejected")
+	assert.True(marked)
+	assert.Equal([]string{"ready"}, eligible)
+	assert.Contains(logs.String(), "access token was rejected")
+	assert.NotContains(logs.String(), "sync-beeper reanchor")
+
+	eligible, marked = filter("valid")
+	assert.False(marked)
+	assert.Contains(eligible, "blocked")
 }
 
 func TestScheduledBeeperAttemptsRebuildAfterPartialFailure(t *testing.T) {

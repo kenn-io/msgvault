@@ -1,11 +1,9 @@
 package cmd
 
 import (
-	"bytes"
 	"context"
 	"encoding/json/v2"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -48,7 +46,7 @@ func testBeeperEventArchive(t *testing.T, outage bool) {
 	noMedia := false
 	cfg.Beeper.Media = &noMedia
 
-	var exposed, rejectProbe atomic.Bool
+	var exposed atomic.Bool
 	var excludedRequests atomic.Int32
 	emit := make(chan struct{}, 1)
 	wsDone := make(chan struct{})
@@ -141,18 +139,11 @@ func testBeeperEventArchive(t *testing.T, outage bool) {
 			write(map[string]any{"items": items, "hasMore": false})
 		case strings.HasPrefix(r.URL.Path, "/v1/chats/"):
 			account := "included-example"
-			if strings.Contains(r.URL.Path, "healthy-example") {
-				account = "healthy-example"
-			}
 			if strings.Contains(r.URL.Path, "excluded-example") {
 				account = "excluded-example"
 				excludedRequests.Add(1)
 			}
 			if strings.Contains(r.URL.Path, "/messages/") {
-				if rejectProbe.Load() && account == "included-example" {
-					http.Error(w, "unauthorized", http.StatusUnauthorized)
-					return
-				}
 				write(message(account))
 			} else if strings.HasSuffix(r.URL.Path, "/messages") {
 				items := []map[string]any{}
@@ -216,35 +207,12 @@ func testBeeperEventArchive(t *testing.T, outage bool) {
 	if outage {
 		key := store.BeeperReanchorMarkerKey(included.ID)
 		require.NoError(t, st.SetArchiveMarker(ctx, key, "saved IDs changed"))
-		healthy, err := st.GetOrCreateSource(sourceTypeBeeper, "healthy-example")
+		_, err = sched.StartJob(api.BeeperJobName, false)
 		require.NoError(t, err)
-		previous := slog.Default()
-		var logs bytes.Buffer
-		slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
-		defer slog.SetDefault(previous)
-		before, err := st.GetLastSuccessfulSync(included.ID)
+		require.NoError(t, <-completed)
+		_, marked, err := st.GetArchiveMarker(ctx, key)
 		require.NoError(t, err)
-		require.NotNil(t, before)
-		for _, rejected := range []bool{true, false} {
-			rejectProbe.Store(rejected)
-			_, err = sched.StartJob(api.BeeperJobName, false)
-			require.NoError(t, err)
-			require.NoError(t, <-completed)
-			_, marked, err := st.GetArchiveMarker(ctx, key)
-			require.NoError(t, err)
-			assert.Equal(t, rejected, marked)
-			last, err := st.GetLastSuccessfulSync(healthy.ID)
-			require.NoError(t, err)
-			require.NotNil(t, last)
-			if rejected {
-				assert.Contains(t, logs.String(), "access token was rejected")
-				assert.NotContains(t, logs.String(), "sync-beeper reanchor")
-			}
-		}
-		after, err := st.GetLastSuccessfulSync(included.ID)
-		require.NoError(t, err)
-		require.NotNil(t, after)
-		assert.Greater(t, after.ID, before.ID)
+		assert.False(t, marked)
 	}
 
 	var excludedCount int

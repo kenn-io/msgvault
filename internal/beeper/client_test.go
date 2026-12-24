@@ -496,27 +496,28 @@ func TestClientStopsReadingLargeJSON(t *testing.T) {
 }
 
 func TestClientClosedDesktopHint(t *testing.T) {
-	srv := httptest.NewServer(nil)
-	srv.Close()
-	_, err := NewClient(srv.URL, testToken, 1000).ListAccounts(t.Context())
-	require.ErrorContains(t, err, "is Beeper Desktop running?")
-	var hint interface{ Hint() string }
-	require.ErrorAs(t, err, &hint)
-	assert.Contains(t, hint.Hint(), "[beeper].url")
-}
-
-func TestClientTimeoutHasNoClosedDesktopHint(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		srv := httptest.NewTestServer(t, http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-			<-r.Context().Done()
-		}))
-		c := NewClient(srv.URL, testToken, 1000)
-		c.http.Transport = srv.Client().Transport
-		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
-		defer cancel()
-		_, err := c.ListAccounts(ctx)
-		require.ErrorIs(t, err, context.DeadlineExceeded)
+	t.Run("refused", func(t *testing.T) {
+		srv := httptest.NewServer(nil)
+		srv.Close()
+		_, err := NewClient(srv.URL, testToken, 1000).ListAccounts(t.Context())
+		require.ErrorContains(t, err, "is Beeper Desktop running?")
 		var hint interface{ Hint() string }
-		assert.NotErrorAs(t, err, &hint)
+		require.ErrorAs(t, err, &hint)
+		assert.Equal(t, "open Beeper Desktop; if it's already open, check [beeper].url in config.toml", hint.Hint())
+	})
+	t.Run("timeout", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			srv := httptest.NewTestServer(t, http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				<-r.Context().Done()
+			}))
+			c := NewClient(srv.URL, testToken, 1000)
+			c.http.Transport = srv.Client().Transport
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			_, err := c.ListAccounts(ctx)
+			require.ErrorIs(t, err, context.DeadlineExceeded)
+			var hint interface{ Hint() string }
+			assert.NotErrorAs(t, err, &hint)
+		})
 	})
 }
