@@ -1690,6 +1690,7 @@ func (c CardDAVBinding) Validate() error {
 
 type CardDAVBookResponse struct {
 	AccountID          *int64  `json:"account_id,omitempty"`
+	ChatHandles        *bool   `json:"chat_handles,omitempty"`
 	Connection         *string `json:"connection,omitzero"`
 	ID                 int64   `json:"id"`
 	LookupSource       bool    `json:"lookup_source"`
@@ -1717,6 +1718,8 @@ func (c CardDAVBookRolesExpectation) Validate() error {
 }
 
 type CardDAVBookRolesRequest struct {
+	// ChatHandles Include linked public chat handles on the write target. Omit to keep the setting while this book remains the target. Other books always store false.
+	ChatHandles  *bool                        `json:"chat_handles,omitempty"`
 	Expected     *CardDAVBookRolesExpectation `json:"expected,omitempty"`
 	LookupSource bool                         `json:"lookup_source"`
 	Subscribed   bool                         `json:"subscribed"`
