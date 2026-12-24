@@ -71,8 +71,7 @@ func (h *handlers) sourceExists(ctx context.Context, id int64) (bool, error) {
 	return false, nil
 }
 
-func (h *handlers) resolveReadSelection(ctx context.Context, account string, args map[string]any) (accountSelection, error) {
-	_, hasCollection := args["collection"]
+func (h *handlers) resolveAccountOrSource(ctx context.Context, account string, args map[string]any) (accountSelection, error) {
 	if _, ok := args[toolArgSourceID]; ok {
 		selection, err := forwardedSourceSelection(account, args)
 		if err != nil {
@@ -88,8 +87,13 @@ func (h *handlers) resolveReadSelection(ctx context.Context, account string, arg
 		}
 		return selection, nil
 	}
-	if !hasCollection {
-		return h.resolveAccount(ctx, account)
+	return h.resolveAccount(ctx, account)
+}
+
+func (h *handlers) resolveReadSelection(ctx context.Context, account string, args map[string]any) (accountSelection, error) {
+	_, hasCollection := args["collection"]
+	if _, hasSource := args[toolArgSourceID]; hasSource || !hasCollection {
+		return h.resolveAccountOrSource(ctx, account, args)
 	}
 	if account != "" {
 		return accountSelection{}, &expectedHandlerError{message: "account and collection are mutually exclusive"}

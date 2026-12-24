@@ -986,6 +986,7 @@ func searchByDomainsDefinition(_ *handlers) toolDefinition {
 
 func stageDeletionDefinition(selection bool) toolDefinition {
 	input := closedObject(map[string]*jsonschema.Schema{
+		toolArgSourceID:  sourceIDProperty(),
 		toolArgAccount:   accountProperty(),
 		toolArgQuery:     stringSchema("Gmail-style search query (e.g. 'from:linkedin subject:job alert'). Cannot be combined with structured filters."),
 		toolArgFrom:      stringSchema("Filter by sender email address"),

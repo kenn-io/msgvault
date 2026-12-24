@@ -352,3 +352,40 @@ func TestCollectionScopesThroughDaemonAndSDK(t *testing.T) {
 	olderSession := task5ConnectClient(t, ServeOptions{Engine: engine, CollectionScopesAvailable: false}, false)
 	assert.Contains(callErrorText(olderSession, ToolListMessages, map[string]any{"collection": "selected"}), "collection")
 }
+
+func TestStageDeletionSourceID(t *testing.T) {
+	f := storetest.New(t)
+	other, err := f.Store.GetOrCreateSource("msmail", f.Source.Identifier)
+	require.NoError(t, err)
+	conv, err := f.Store.EnsureConversation(t.Context(), other.ID, "other", "Other")
+	require.NoError(t, err)
+	sent := time.Date(2025, time.January, 1, 0, 0, 0, 0, time.UTC)
+	f.NewMessage().WithSourceMessageID("chosen").WithSentAt(sent).Create(t, f.Store)
+	storetest.NewMessage(other.ID, conv).WithSourceMessageID("other").WithSentAt(sent).Create(t, f.Store)
+
+	saver := &captureDeletionManifestSaver{}
+	session := task5ConnectClient(t, ServeOptions{Engine: query.NewEngine(f.Store.DB(), f.Store.IsPostgreSQL()), ManifestSaver: saver, DataDir: t.TempDir()}, true)
+	for _, tc := range []struct {
+		args    map[string]any
+		wantErr string
+	}{
+		{map[string]any{"after": "2024-01-01", "account": f.Source.Identifier}, "stage_deletion"},
+		{map[string]any{"after": "2024-01-01", "account": f.Source.Identifier, "source_id": f.Source.ID}, "mutually exclusive"},
+		{map[string]any{"after": "2024-01-01", "source_id": 99999}, "source not found"},
+		{map[string]any{"after": "2024-01-01", "source_id": f.Source.ID}, ""},
+		{map[string]any{"query": "after:2024-01-01", "source_id": f.Source.ID}, ""},
+	} {
+		saver.manifest = nil
+		res, err := session.CallTool(t.Context(), &sdkmcp.CallToolParams{Name: ToolStageDeletion, Arguments: tc.args})
+		require.NoError(t, err)
+		if tc.wantErr != "" {
+			require.True(t, res.IsError)
+			assert.Contains(t, res.Content[0].(*sdkmcp.TextContent).Text, tc.wantErr)
+			assert.Nil(t, saver.manifest)
+			continue
+		}
+		require.False(t, res.IsError, "%v", res.Content)
+		require.NotNil(t, saver.manifest)
+		assert.Equal(t, []string{"chosen"}, saver.manifest.GmailIDs)
+	}
+}

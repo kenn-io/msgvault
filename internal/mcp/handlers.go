@@ -718,7 +718,7 @@ func (h *handlers) getAccountID(ctx context.Context, account string) (*int64, er
 			for _, acc := range matches {
 				sources = append(sources, fmt.Sprintf("%s (ID %d)", acc.SourceType, acc.ID))
 			}
-			return nil, &expectedHandlerError{message: fmt.Sprintf("account %s matches multiple sources: %s. Pass one ID as source_id to search_metadata, search_messages, search_message_bodies, semantic_search_messages, find_similar_messages, list_messages, or aggregate", account, strings.Join(sources, ", "))}
+			return nil, &expectedHandlerError{message: fmt.Sprintf("account %s matches multiple sources: %s. Pass one ID as source_id to search_metadata, search_messages, search_message_bodies, semantic_search_messages, find_similar_messages, list_messages, aggregate, or stage_deletion", account, strings.Join(sources, ", "))}
 		}
 	}
 	return nil, &expectedHandlerError{message: "account not found: " + account}
@@ -2597,7 +2597,7 @@ func (h *handlers) stageDeletion(ctx context.Context, req toolRequest) (*toolRes
 
 	// Look up account filter
 	account, _ := args[toolArgAccount].(string)
-	selection, err := h.resolveAccount(ctx, account)
+	selection, err := h.resolveAccountOrSource(ctx, account, args)
 	if err != nil {
 		return dependencyError("resolve deletion account", err)
 	}
@@ -2737,7 +2737,7 @@ func (h *handlers) stageDeletion(ctx context.Context, req toolRequest) (*toolRes
 	}
 	source, sourceErr := deletion.SourceReferenceForTargets(targets)
 	if errors.Is(sourceErr, deletion.ErrMultipleDeletionSources) {
-		return toolErrorResult("selected messages span multiple sources; set account or stage each source separately"), nil
+		return toolErrorResult("selected messages span multiple sources; set account or source_id and stage each source separately"), nil
 	}
 	if errors.Is(sourceErr, deletion.ErrIncompleteDeletionSource) {
 		return toolErrorResult("selected message has incomplete source metadata"), nil
