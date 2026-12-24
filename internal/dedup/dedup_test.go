@@ -764,7 +764,7 @@ func TestEngine_NonEquivalentPayloadCannotSteerSurvivorOrRemoteDeletion(t *testi
 	require.NoError(st.UpsertMessageRaw(
 		forgedID,
 		[]byte("Message-ID: <shared-message-id@example.test>\r\n"+
-			"From: attacker@example.test\r\nSubject: Different message\r\n\r\nDifferent body"),
+			"From: attacker@example.test\r\nSubject: Different message\r\n\r\nExpected body. Different body"),
 	), "store forged raw MIME")
 
 	_, err := st.DB().ExecContext(
@@ -840,7 +840,7 @@ func TestEngine_MixedNormalizedHashesIgnorePayloadCompleteness(t *testing.T) {
 		},
 		"different-content": {
 			raw: []byte("Message-ID: <mixed-normalized-hashes@example.test>\r\n" +
-				"Subject: Different message\r\n\r\nDifferent body"),
+				"Subject: Different message\r\n\r\nEquivalent body with a footer"),
 			payloadBytes: 100,
 			labels:       []string{"label-three"},
 		},

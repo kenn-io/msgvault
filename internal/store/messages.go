@@ -1750,7 +1750,7 @@ func upsertMessageSQL(now string) string {
 			CAST(? AS BOOLEAN) AS source_is_from_me,
 			(
 				CAST(? AS BOOLEAN)
-				OR `+senderOwnerFallback("?", "?")+`
+				OR `+senderOwnerFallback(bigintParam, bigintParam)+`
 			) AS identity_is_from_me
 	)
 	INSERT INTO messages (
@@ -3568,7 +3568,7 @@ func (s *Store) replaceMessageRecipientsTx(ctx context.Context, tx *loggedTx, me
 			return recipientActivityUnchanged, nil
 		}
 		if _, err := q.Exec(`
-		DELETE FROM message_recipients WHERE message_id = ? AND recipient_type = ?
+		DELETE FROM message_recipients WHERE message_id = ? AND recipient_type = `+textParam+`
 	`, messageID, rs.Type); err != nil {
 			return recipientActivityUnchanged, err
 		}
@@ -3647,7 +3647,7 @@ func (s *Store) invalidateRecipientEvidenceTx(ctx context.Context, tx *loggedTx,
 			var unsupported bool
 			if err := tx.QueryRowContext(ctx, `SELECT NOT EXISTS (
 				SELECT 1 FROM message_recipients r JOIN messages m ON m.id = r.message_id
-				WHERE r.participant_id = ? AND `+support.column+` = ?
+				WHERE r.participant_id = `+bigintParam+` AND `+support.column+` = `+textParam+`
 				  AND `+FullMessageWhere("m")+` AND `+LiveMessagesWhere("m", true)+`)`,
 				row.participantID, support.value).Scan(&unsupported); err != nil {
 				return err
@@ -3704,7 +3704,7 @@ func loadMessageRecipientRowsTx(ctx context.Context, tx *loggedTx, messageID int
 	rows, err := tx.QueryContext(ctx, `
 		SELECT participant_id, COALESCE(display_name, ''), COALESCE(email_address, ''), COALESCE(is_relayed, FALSE)
 		FROM message_recipients
-		WHERE message_id = ? AND recipient_type = ?
+		WHERE message_id = ? AND recipient_type = `+textParam+`
 	`, messageID, recipientType)
 	if err != nil {
 		return nil, err
@@ -6244,7 +6244,7 @@ func (s *Store) mergeParticipantsTx(ctx context.Context, tx *loggedTx, oldID, ne
 	personRevisionBumped := false
 	if personID != 0 {
 		changed, err := s.mergePersonBindingsTx(
-			ctx, tx, personID, oldID, unionMembers)
+			ctx, tx, personID, oldID, newID, unionMembers)
 		if err != nil {
 			return err
 		}
@@ -7753,6 +7753,84 @@ func (s *Store) ReplaceConversationParticipantsContext(ctx context.Context, conv
 	})
 }
 
+// ConversationPeopleContext lists everybody who is a member of a conversation,
+// or who wrote or reacted in it, with the shared name and address.
+func (s *Store) ConversationPeopleContext(ctx context.Context, conversationID int64) (map[int64]mime.Address, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, COALESCE(display_name, ''), COALESCE(email_address, '') FROM participants
+		WHERE id IN (SELECT participant_id FROM conversation_participants WHERE conversation_id = ?
+			UNION SELECT sender_id FROM messages WHERE conversation_id = ?
+			UNION SELECT participant_id FROM reactions WHERE message_id IN (SELECT id FROM messages WHERE conversation_id = ?))`,
+		conversationID, conversationID, conversationID)
+	if err != nil {
+		return nil, fmt.Errorf("list people of conversation: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	people := make(map[int64]mime.Address)
+	for rows.Next() {
+		var id int64
+		var person mime.Address
+		if err := rows.Scan(&id, &person.Name, &person.Email); err != nil {
+			return nil, fmt.Errorf("scan person of conversation: %w", err)
+		}
+		people[id] = person
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list people of conversation: %w", err)
+	}
+	return people, nil
+}
+
+// MoveConversationParticipantContext gives everything that one participant has in
+// a conversation to another.
+func (s *Store) MoveConversationParticipantContext(ctx context.Context, conversationID, from, to int64) error {
+	return s.withTxContext(ctx, func(tx *loggedTx) error {
+		q := boundQuerier{ctx: ctx, q: tx}
+		if err := s.requireSyncConversationSourceTx(q, conversationID); err != nil {
+			return err
+		}
+		rows, err := tx.QueryContext(ctx, `SELECT participant_id, COALESCE(role, 'member') FROM conversation_participants WHERE conversation_id = ?`, conversationID)
+		if err != nil {
+			return fmt.Errorf("list conversation members: %w", err)
+		}
+		members := []ConversationParticipantRef{{ParticipantID: to, Role: "member"}}
+		for rows.Next() {
+			var member ConversationParticipantRef
+			if err := rows.Scan(&member.ParticipantID, &member.Role); err != nil {
+				return errors.Join(err, rows.Close())
+			}
+			if member.ParticipantID != from && member.ParticipantID != to {
+				members = append(members, member)
+			}
+		}
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			return fmt.Errorf("list conversation members: %w", err)
+		}
+		const inConversation = ` AND message_id IN (SELECT id FROM messages WHERE conversation_id = ?)`
+		for _, change := range []struct {
+			query string
+			args  []any
+		}{
+			{`UPDATE messages SET sender_id = ? WHERE sender_id = ? AND conversation_id = ?`, []any{to, from, conversationID}},
+			{`UPDATE message_recipients SET participant_id = ? WHERE participant_id = ?` + inConversation + ` AND NOT EXISTS (
+				SELECT 1 FROM message_recipients other WHERE other.message_id = message_recipients.message_id
+				AND other.participant_id = ? AND other.recipient_type = message_recipients.recipient_type)`, []any{to, from, conversationID, to}},
+			{`DELETE FROM message_recipients WHERE participant_id = ?` + inConversation, []any{from, conversationID}},
+			{`UPDATE reactions SET participant_id = ? WHERE participant_id = ?` + inConversation + ` AND NOT EXISTS (
+				SELECT 1 FROM reactions other WHERE other.message_id = reactions.message_id AND other.participant_id = ?
+				AND other.reaction_type = reactions.reaction_type AND other.reaction_value = reactions.reaction_value)`, []any{to, from, conversationID, to}},
+			{`DELETE FROM reactions WHERE participant_id = ?` + inConversation, []any{from, conversationID}},
+		} {
+			if _, err := q.Exec(change.query, change.args...); err != nil {
+				return fmt.Errorf("move conversation member: %w", err)
+			}
+		}
+		if err := replaceConversationParticipantsTx(ctx, tx, s.dialect, conversationID, members); err != nil {
+			return err
+		}
+		return s.bumpDerivedDataRevisionContext(ctx, tx)
+	})
+}
+
 func replaceConversationParticipantsTx(
 	ctx context.Context,
 	tx *loggedTx,
@@ -9047,7 +9125,7 @@ func (row *derivedEmailText) scanDest() []any {
 func (s *Store) loadDerivedEmailText(q querier, messageID int64) (derivedEmailText, error) {
 	row := derivedEmailText{fts: FTSDoc{MessageID: messageID}}
 	err := q.QueryRow(`SELECT `+s.derivedEmailTextColumns()+`
-		FROM messages m LEFT JOIN message_bodies b ON b.message_id = m.id WHERE m.id = ?`, messageID).
+		FROM messages m LEFT JOIN message_bodies b ON b.message_id = m.id WHERE m.id = `+bigintParam, messageID).
 		Scan(row.scanDest()...)
 	row.fts.voiceLoaded = err == nil
 	return row, err
@@ -9471,6 +9549,11 @@ func (s *Store) MessagesWithSlackAttachmentsContext(ctx context.Context, message
 // rows (source_attachment_id 'teams:inline:%'), whose URL-backed storage_path
 // records a durable pending/skipped/failed outcome, not a link attachment.
 func (s *Store) ReplaceMessageLinkAttachments(messageID int64, refs []AttachmentRef) error {
+	for _, ref := range refs {
+		if ref.StoragePath != "" && !IsURLStoragePath(ref.StoragePath) {
+			return errors.New("link attachment must have an http or https URL")
+		}
+	}
 	return s.withTx(func(tx *loggedTx) error {
 		before, err := readRecordingPointers(context.Background(), tx, messageID, "source_attachment_id, storage_path")
 		if err != nil {
@@ -9490,6 +9573,33 @@ func (s *Store) ReplaceMessageLinkAttachments(messageID int64, refs []Attachment
 		}
 		return err
 	})
+}
+
+// RemoveTeamsFileLinksContext removes attachments and recordings of a Teams
+// source that earlier versions stored although their link was not a web address.
+func (s *Store) RemoveTeamsFileLinksContext(ctx context.Context, sourceID int64) error {
+	const fileLink = `(source_attachment_id LIKE 'teams:link:%' OR source_attachment_id LIKE 'teams:recording:%')
+		AND LOWER(storage_path) NOT LIKE 'http://%' AND LOWER(storage_path) NOT LIKE 'https://%'`
+	rows, err := s.db.QueryContext(ctx, `SELECT m.id FROM messages m WHERE m.source_id = ?
+		AND EXISTS (SELECT 1 FROM attachments WHERE message_id = m.id AND `+fileLink+`)`, sourceID)
+	if err != nil {
+		return fmt.Errorf("find Teams file links: %w", err)
+	}
+	ids, err := scanInt64Rows(rows)
+	if err := errors.Join(err, rows.Close()); err != nil {
+		return fmt.Errorf("find Teams file links: %w", err)
+	}
+	for _, id := range ids {
+		if err := s.withTxContext(ctx, func(tx *loggedTx) error {
+			if err := s.replaceMessageAttachmentsWhereTxContext(ctx, tx, id, fileLink, nil); err != nil {
+				return err
+			}
+			return recomputeMessageAttachmentStatsWith(boundQuerier{ctx: ctx, q: tx}, id)
+		}); err != nil {
+			return fmt.Errorf("remove file links of Teams message %d: %w", id, err)
+		}
+	}
+	return nil
 }
 
 // LabelIDContext finds a label by its provider ID within a source.

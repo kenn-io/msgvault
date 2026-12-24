@@ -1665,8 +1665,11 @@ page.
 Pass `person_id` to select messages sent by a person's currently linked
 identities, repeat `source_id` or `conversation_id` to select those sources or
 conversations, and set `incoming_only=true` to exclude owner-sent messages on a
-best-effort basis. Direction corrections do not move the change watermark, so
-they can leave a missed or stale result. Different filters combine with AND,
+best-effort basis. For an account that marks its sent mail, an email counts as
+owner-sent only with that mark. An email that merely has your address as its
+sender counts as incoming, because its real sender can enter any address.
+Direction corrections do not move the change watermark, so they can leave a
+missed or stale result. Different filters combine with AND,
 while values within one list combine with OR, up to 50 positive IDs per list.
 Owners and agents with `search.read` can also call the MCP `list_changes` tool.
 Linking a new identity keeps your cursor valid and applies to later changes;
@@ -4242,6 +4245,12 @@ attachment outside the grant returns the same `404` as a missing one. At most
 two agent reads run at once; others wait, and a request that ends while waiting
 returns `503 agent_read_busy`. Unsupported routes stay owner-only, including
 SQL, exports, writes, configuration, and grant management.
+
+msgvault keeps one name, email address and phone number per contact, and any
+account can provide them. A read within granted sources leaves out a value that no
+granted source supports, and shows the address on the message instead. The
+timeline then lists the participants of each message without your saved profiles.
+Names in aggregate views are not checked this way.
 
 Delegated reads use the daemon's ordinary request deadline, normally 60 seconds.
 

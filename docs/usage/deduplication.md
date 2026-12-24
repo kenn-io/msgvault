@@ -12,8 +12,16 @@ Over time, an archive gathers overlapping sources such as a current Gmail sync, 
 
 Detection runs in two passes:
 
-1. **Message-ID pass.** msgvault groups messages by their RFC 822 `Message-ID` header, so each distinct ID forms one duplicate group. This pass is the default and works reliably for email.
+1. **Message-ID pass.** msgvault groups messages by their RFC 822 `Message-ID` header, so each distinct ID forms one duplicate group. This pass is the default and works reliably for email. Different emails can share an ID, because the sender chooses it and some scanners use one ID for everything. msgvault keeps such emails apart, as described below.
 2. **Content-hash pass.** When you pass `--content-hash`, msgvault also groups messages by a normalized hash of their raw MIME content. This catches duplicates whose `Message-ID` headers were stripped or rewritten in transit, as well as messages that never had a `Message-ID`.
+
+Messages with the same `Message-ID` count as copies of one email unless their content contradicts:
+
+- **Text.** One copy may have more text than the other, such as a list footer or an "external sender" banner. If each has text that the other lacks, they are different emails.
+- **Attachments.** One copy may lack attachments. If each has an attachment that the other lacks, they are different emails. Text files are ignored, because sources store their line endings differently.
+- **Date.** If the dates differ, the text must be the same.
+
+msgvault reads the original emails for this, and the parsed text and attachments when the archive has no original. A copy without a stored body or attachments does not contradict another one. If different emails use an ID, msgvault is stricter: only copies with the same text, date, and attachments are merged, so a list copy with a footer stays visible next to the original. The content-hash pass skips these messages. The report says how many IDs are used by different emails. These emails stay visible.
 
 The two passes run in sequence and do not merge into one transitive set. If a content-hash group contains two distinct Message-ID survivors, msgvault keeps both. If a group mixes a Message-ID survivor with a sent copy that has no Message-ID, msgvault skips it so the sent-copy protection below is never bypassed.
 
