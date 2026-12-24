@@ -65,6 +65,7 @@ func (s *Server) handleExploreFiles(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	predicate.query.Search = searchSpec
+	predicate.query.CollectScopeCounts = savedViewScopeCollector(w, request.Cursor, searchSpec)
 	analyzer, ok := s.queryEngineForContext(r.Context()).(query.Explorer)
 	if !ok {
 		s.writeExploreUnavailable(r.Context(), w, query.CacheAbsent)

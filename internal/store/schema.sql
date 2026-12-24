@@ -1335,7 +1335,7 @@ CREATE INDEX IF NOT EXISTS idx_person_uid_aliases_survivor
 
 -- Conversations (threads for email, chats for messaging)
 CREATE TABLE IF NOT EXISTS conversations (
-    id INTEGER PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
     source_id INTEGER NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
 
     -- Platform-specific ID for dedup on re-import

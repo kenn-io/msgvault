@@ -87,6 +87,7 @@ func TestImportSignalRejectsRemoteLocalFiles(t *testing.T) {
 }
 
 func TestImportSignalRefreshesCacheAfterPartialFailure(t *testing.T) {
+	useRealCacheRebuild(t)
 	assert, require := assert.New(t), require.New(t)
 	cfg := lifecycleTestConfig(t.TempDir())
 	command := &cobra.Command{Use: "import-signal"}

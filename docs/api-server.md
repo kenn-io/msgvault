@@ -235,11 +235,13 @@ limits, notification behavior, and reconciliation instructions.
 The API publishes its generated OpenAPI contract at `/openapi.json`.
 `msgvault openapi` prints the checked-in contract without starting a daemon or
 opening an archive. OpenAPI `info.version` is the **API schema version**;
-it is separate from the binary release version. The current schema is **5.141.0**.
+it is separate from the binary release version. The current schema is **5.143.0**.
 
-Schema 5.141.0 adds `publish_policy` (`manual` or `all`) to CardDAV book
+Schema 5.143.0 adds `publish_policy` (`manual` or `all`) to CardDAV book
 responses and to `PATCH /api/v1/carddav/books/{id}` requests. See
 [automatic publication](usage/people-carddav.md#publish-everyone-on-sync).
+
+Schema 5.142.0 adds `conversation_scope` to Explore and saved views and reports visible entry counts for each saved selector.
 
 Schema 5.138.0 returns `carddav_resource_ambiguous` with HTTP 409 when a person has more than one card in the address book you publish to.
 
@@ -3747,7 +3749,7 @@ Web UI and run by the API:
 |-------|-----------------|
 | `query` | Free text. Empty means no text search. |
 | `search_mode` | `full_text`, `semantic`, `hybrid`. Defaults to `full_text` when a query is present. |
-| `filters[].field` | An Explore filter dimension: `source`, `identity`, `participant`, `domain`, `mailing_list`, `message_type`, `kind`, `after`, `before`, `deletion`, `account`, `inbox_state`, `read_state`. The legacy aliases `source_id` and `participant_id` are accepted and executed as `source` and `participant`. |
+| `filters[].field` | One of `source`, `conversation_scope`, `identity`, `participant`, `domain`, `mailing_list`, `message_type`, `kind`, `after`, `before`, `deletion`, `account`, `inbox_state`, or `read_state`. The legacy aliases `source_id` and `participant_id` are accepted and executed as `source` and `participant`. |
 | `filters[].operator` | `eq` or `in`. |
 | `filters[].values` | One or more non-empty strings. Numeric identifiers are decimal strings so they survive JavaScript clients unchanged. |
 | `grouping` | A drill-down chain of Explore grouping dimensions: `source`, `participant`, `domain`, `message_type`, `mailing_list`, `kind`, `year`, `month`. |
@@ -3765,6 +3767,21 @@ RFC3339 timestamp each and appear at most once, `deletion` takes `active` or
 next to a matching single-value `source` filter, and at most one `sort` entry
 is allowed. The same vocabulary is published as enums in the OpenAPI document,
 so generated clients validate it before a request is sent.
+
+Use one `conversation_scope` filter to combine whole sources and exact
+conversations. For example, this view includes every visible entry from
+source 2 plus conversation 812 from another account.
+
+```json
+{"filters":[{"field":"conversation_scope","operator":"in","values":["source:2","conversation:812"]}]}
+```
+
+Each value takes a positive decimal ID from this archive. Use the local
+`conversation_id` for a room. A provider room ID or title won't match.
+The same values work with `"dimension":"conversation_scope"` in Explore.
+Other filters narrow the selection, so drilling into a source keeps only
+the selected entries from that source. Entries retain their original
+accounts. The view leaves other history in place and infers no network.
 
 Provider mailbox filters accept `inbox_state` values `inbox`, `outside`, or
 `unknown`, and `read_state` values `unread`, `read`, or `unknown`. Each dimension
@@ -3859,6 +3876,19 @@ match count. These pages report `candidate_snapshot_id` and reject an incomplete
 candidate pool. `search_deletion_scope` is `active` when a semantic search
 narrowed an unrestricted deletion context. `next_cursor` is present while more
 results remain.
+
+For a view with `conversation_scope`, the first page includes `scope_counts`
+when Explore can report an exact entry total. Each distinct value gets the
+number of visible entries matching the query and all filters before pagination.
+A chat counts as one entry, even in grouped and file views. An entry selected
+through its source and its conversation contributes to both counts and
+appears only once in results. Hidden, missing and filtered-out selections
+all report zero without titles or content. Semantic and hybrid searches and
+truncated candidate sets omit these counts.
+
+```json
+{"scope_counts":[{"value":"conversation:812","count":0},{"value":"source:2","count":17}]}
+```
 
 A missing view returns `404 saved_view_not_found`, and a stored definition the
 current daemon cannot execute, such as one written under another schema
@@ -4247,6 +4277,12 @@ attachment outside the grant returns the same `404` as a missing one. At most
 two agent reads run at once; others wait, and a request that ends while waiting
 returns `503 agent_read_busy`. Unsupported routes stay owner-only, including
 SQL, exports, writes, configuration, and grant management.
+
+msgvault keeps one name, email address and phone number per contact, and any
+account can provide them. A read within granted sources leaves out a value that no
+granted source supports, and shows the address on the message instead. The
+timeline then lists the participants of each message without your saved profiles.
+Names in aggregate views are not checked this way.
 
 Delegated reads use the daemon's ordinary request deadline, normally 60 seconds.
 

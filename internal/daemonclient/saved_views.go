@@ -159,6 +159,9 @@ func runPageFromGenerated(result generated.RunSavedViewResponse) (*savedview.Run
 		CandidatePoolSaturated: boolValue(result.CandidatePoolSaturated),
 		SearchDeletionScope:    stringValue(result.SearchDeletionScope),
 	}
+	for _, item := range result.ScopeCounts {
+		page.ScopeCounts = append(page.ScopeCounts, query.SavedViewScopeCount{Value: item.Value, Count: item.Count})
+	}
 	switch page.ResultKind {
 	case savedview.ResultEntries:
 		page.Rows = make([]query.EntryRow, len(result.Rows))
