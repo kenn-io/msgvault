@@ -593,7 +593,7 @@ func TestOpenHTTPStoreIncludesLastDaemonLogWhenStartupExits(t *testing.T) {
 	dataDir := t.TempDir()
 	testCtx := withStoreResolverConfig(t, lifecycleTestConfig(dataDir))
 	logPath := filepath.Join(dataDir, "serve.log")
-	require.NoError(os.WriteFile(logPath, []byte("Error: API server address unavailable at 127.0.0.1:8080\n"), 0o600), "write serve log")
+	require.NoError(os.WriteFile(logPath, []byte("Error: API server address unavailable at 127.0.0.1:8080\nhint: check daemon status\n"), 0o600), "write serve log")
 	waitCh := make(chan error)
 	stubStartServeBackgroundProcess(t, func(*config.Config, backgroundServeStartOptions) (*backgroundServeProcess, error) {
 		return &backgroundServeProcess{
@@ -618,8 +618,21 @@ func TestOpenHTTPStoreIncludesLastDaemonLogWhenStartupExits(t *testing.T) {
 
 	require.Error(err, "OpenHTTPStore")
 	assert.Contains(err.Error(), "exit status 1")
-	assert.Contains(err.Error(), "Last log: Error: API server address unavailable at 127.0.0.1:8080")
+	assert.Contains(err.Error(), "Last log: Error: API server address unavailable at 127.0.0.1:8080\nhint: check daemon status")
 	assert.Contains(err.Error(), "Logs: "+logPath)
+}
+
+func TestDaemonStartupDiagnostic(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "serve.log")
+	const previous = "Error: stale failure\nhint: stale advice\n--- msgvault serve background start 2026-01-01T00:00:00Z ---\n"
+	for _, tt := range []struct{ output, want string }{
+		{"level=ERROR msg=unavailable", "unavailable"},
+		{"Error: first\nhint: retry\nError: last\n", "Error: last"},
+		{"Error: bind failed\r\nhint: change port\r\ncleanup\r\n", "Error: bind failed\nhint: change port"},
+	} {
+		require.NoError(t, os.WriteFile(path, []byte(previous+tt.output), 0o600))
+		assert.Equal(t, tt.want, daemonStartupDiagnostic(path))
+	}
 }
 
 func TestCommandAwareDaemonAutostartCancellationStopsStartedDaemon(t *testing.T) {

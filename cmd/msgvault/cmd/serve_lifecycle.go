@@ -986,6 +986,8 @@ var stopBackgroundServeStartupForRun = func(proc *backgroundServeProcess) error 
 	return stopBackgroundServeStartup(proc, backgroundServeStartupCancelGrace)
 }
 
+const backgroundServeLogHeader = "--- msgvault serve background start "
+
 func startServeBackgroundProcess(c *config.Config, opts backgroundServeStartOptions) (*backgroundServeProcess, error) {
 	exe := opts.ExecutablePath
 	if exe == "" {
@@ -1002,7 +1004,7 @@ func startServeBackgroundProcess(c *config.Config, opts backgroundServeStartOpti
 	}
 	defer func() { _ = logFile.Close() }()
 	if _, err := fmt.Fprintf(logFile,
-		"\n--- msgvault serve background start %s ---\n",
+		"\n"+backgroundServeLogHeader+"%s ---\n",
 		time.Now().Format(time.RFC3339),
 	); err != nil {
 		return nil, fmt.Errorf("write serve log header: %w", err)

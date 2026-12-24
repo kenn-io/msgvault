@@ -698,7 +698,7 @@ func backgroundServeStartupError(err error, proc *backgroundServeProcess) error 
 	if proc == nil {
 		return fmt.Errorf("server exited before becoming ready: %w", err)
 	}
-	lastLog := humanizeDaemonLogLine(latestDaemonLogLine(proc.LogPath))
+	lastLog := daemonStartupDiagnostic(proc.LogPath)
 	if lastLog != "" {
 		return fmt.Errorf(
 			"server exited before becoming ready: %w\nLast log: %s\nLogs: %s",
@@ -994,7 +994,7 @@ func parseLogfmt(line string) (map[string]string, bool) {
 	return fields, true
 }
 
-func latestDaemonLogLine(path string) string {
+func daemonLogTail(path string) string {
 	if path == "" {
 		return ""
 	}
@@ -1016,13 +1016,30 @@ func latestDaemonLogLine(path string) string {
 	if err != nil {
 		return ""
 	}
-	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
-	for _, rawLine := range slices.Backward(lines) {
-		if line := strings.TrimSpace(rawLine); line != "" {
-			return line
+	return strings.TrimSpace(string(data))
+}
+
+func latestDaemonLogLine(path string) string {
+	tail := daemonLogTail(path)
+	return strings.TrimSpace(tail[strings.LastIndexByte(tail, '\n')+1:])
+}
+
+func daemonStartupDiagnostic(path string) string {
+	lines := strings.Split(daemonLogTail(path), "\n")
+	var hint string
+scan:
+	for _, raw := range slices.Backward(lines) {
+		line := strings.TrimSpace(raw)
+		switch {
+		case strings.HasPrefix(line, backgroundServeLogHeader):
+			break scan
+		case strings.HasPrefix(line, "hint:"):
+			hint = "\n" + truncateDaemonLogLine(line)
+		case strings.HasPrefix(line, "Error:"):
+			return truncateDaemonLogLine(line) + hint
 		}
 	}
-	return ""
+	return humanizeDaemonLogLine(lines[len(lines)-1])
 }
 
 func probeLocalDaemonAuth(ctx context.Context, rt *DaemonRuntime, c *config.Config) error {
