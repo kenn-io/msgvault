@@ -63,9 +63,10 @@ describe('Past runs', () => {
   });
 
   it.each([
-    { provider: 'hosted', local: false },
-    { provider: 'built-in', local: true },
-  ])('confirms a $provider build only when it showed the upload warning', async ({ local }) => {
+    { provider: 'hosted', status: () => Response.json({ ...visualStatus, local: false }), warned: true },
+    { provider: 'built-in', status: () => Response.json({ ...visualStatus, local: true }), warned: false },
+    { provider: 'unreadable', status: () => Response.json({}, { status: 503 }), warned: true },
+  ])('confirms a $provider build only when it showed the upload warning', async ({ status, warned }) => {
     let body: unknown;
     const client = createAPIClient(async input => {
       const request = input as Request;
@@ -73,7 +74,7 @@ describe('Past runs', () => {
       if (path === '/api/v1/operations/status') return Response.json({ lanes: lanes(lane('visual_embedding', { supported_actions: ['visual_build'] })) });
       if (path === '/api/v1/operations/runs') return Response.json({ runs: [run], membership_revision: 1, unavailable_kinds: [] });
       if (path === `/api/v1/operations/runs/${run.id}`) return Response.json({ ...run, supported_actions: ['visual_build'] });
-      if (path === '/api/v1/multimodal/status') return Response.json({ ...visualStatus, local });
+      if (path === '/api/v1/multimodal/status') return status();
       if (path === '/api/v1/multimodal/build') { body = await request.json(); return Response.json({}); }
       throw new Error(`Unexpected request: ${request.method} ${path}`);
     });
@@ -82,9 +83,9 @@ describe('Past runs', () => {
       state: { ...defaultOperationsState(), operationRunID: run.id },
       onNavigate: vi.fn(), onclose: vi.fn(), onConfigure: vi.fn() });
     const button = await screen.findByRole('button', { name: 'Build visual index' });
-    expect(screen.queryByText('Sends attachments to your search provider.') === null).toBe(local);
+    await vi.waitFor(() => expect(screen.queryByText('Sends attachments to your search provider.') !== null).toBe(warned));
     await fireEvent.click(button);
-    await vi.waitFor(() => expect(body).toEqual({ consent: !local }));
+    await vi.waitFor(() => expect(body).toEqual({ consent: warned }));
   });
 
   it('keeps the same title while a deep-linked run loads and identifies its kind', async () => {

@@ -32,9 +32,8 @@
   } = $props();
 
   const stateChip = $derived(operationStateChip(detail.state));
-  // As in Settings, no build button until the status says where attachments go.
-  const actions = $derived(detail.supported_actions.filter((action) => action !== 'visual_build' || visualStatus));
-  const warned = $derived(actions.includes('visual_build') && !visualStatus?.local);
+  // An unread status may mean a hosted provider, so only a built-in status drops the warning.
+  const warned = $derived(detail.supported_actions.includes('visual_build') && !visualStatus?.local);
 </script>
 
 <section class="detail" aria-label="Operation run detail">
@@ -79,7 +78,7 @@
           onclick={(event) => onNavigate(detail.related_status!, event.currentTarget as HTMLButtonElement)}
         />
       {/if}
-      {#each actions as action (action)}
+      {#each detail.supported_actions as action (action)}
         <Button
           size="sm"
           tone="info"
