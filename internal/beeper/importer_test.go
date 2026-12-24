@@ -1041,6 +1041,75 @@ func TestImportLimitIsSharedAcrossIncrementalAndReconcile(t *testing.T) {
 	assert.Equal(88, finalTotal, "the next run must resume the pages left by the limit")
 }
 
+// A quiet chat drops out of activity-filtered listings once another chat moves
+// the watermark past it, so a finished chat that stops at the limit must be
+// revisited for its own sake.
+// serial: changes tailScanInterval.
+func TestImportFinishedQuietChatResumesAfterLimit(t *testing.T) {
+	const quiet, busy = "!quiet:example.test", "!busy:example.test"
+	for name, tc := range map[string]struct {
+		archived int  // messages in the quiet chat when its first sync finished
+		tailScan bool // the resuming run also performs the daily history probe
+	}{
+		"archived chat":                   {archived: 5},
+		"archived chat during tail probe": {archived: 5, tailScan: true},
+		"empty chat":                      {archived: 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			require := require.New(t)
+			assert := assert.New(t)
+			now := time.Now().UTC().Truncate(time.Second)
+			f := newFakeBeeper(t)
+			history := budgetTestChat(quiet, 65, now.Add(-72*time.Hour))
+			arriving := history.Msgs[tc.archived : tc.archived+60]
+			history.Msgs = history.Msgs[:tc.archived:tc.archived]
+			history.LastActivity = now.Add(-96 * time.Hour)
+			f.addChat(history)
+			f.addChat(budgetTestChat(busy, 1, now.Add(-96*time.Hour)))
+			imp, _, done := newTestImporter(t, f)
+			defer done()
+			opts := ImportOptions{AccountID: "signal", NoMedia: true}
+			_, err := imp.Import(t.Context(), opts)
+			require.NoError(err)
+
+			for _, m := range arriving {
+				f.appendMsg(quiet, m)
+			}
+			f.appendMsg(busy, fakeMsg{
+				ID: "busy-new", SortKey: 1, Timestamp: now, Text: "today",
+				SenderID: "@signal_ann:beeper.local", SenderName: "Ann",
+			})
+			limited := opts
+			limited.Limit = 25
+			sum, err := imp.Import(t.Context(), limited)
+			require.NoError(err)
+			require.EqualValues(41, sum.MessagesAdded, "two pages of the quiet chat and the busy chat's message")
+
+			if tc.tailScan {
+				oldInterval := tailScanInterval
+				t.Cleanup(func() { tailScanInterval = oldInterval })
+				tailScanInterval = 0
+			}
+			sum, err = imp.Import(t.Context(), opts)
+			require.NoError(err)
+			assert.EqualValues(20, sum.MessagesAdded, "the next run must fetch what the limit left behind")
+			assert.Zero(sum.MessagesUpdated, "resuming must not rewrite archived messages")
+			assert.Equal(tc.archived+62, countBeeperMessages(t, imp))
+			if tc.tailScan {
+				return
+			}
+
+			f.resetRequests()
+			_, err = imp.Import(t.Context(), opts)
+			require.NoError(err)
+			for _, req := range f.requests() {
+				path, _, _ := strings.Cut(req, "?")
+				assert.NotEqual("/v1/chats/"+quiet, path, "a caught-up quiet chat must not be visited again")
+			}
+		})
+	}
+}
+
 func TestImportResumeAfterLimit(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)

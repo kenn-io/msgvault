@@ -23,6 +23,12 @@ type ChatState struct {
 	// oldest pages.
 	TailProbeCursor string `json:"tail_probe_cursor,omitempty"`
 	Done            bool   `json:"done,omitzero"`
+	// NewerPending records that the last visit stopped, usually at a run's
+	// message limit, before it reached the chat's newest message. The next run
+	// visits the chat even when it is Done and too quiet to be listed. Clearing
+	// Done instead would walk history again, including history a re-anchor chose
+	// to skip.
+	NewerPending bool `json:"newer_pending,omitzero"`
 	// PendingReplies holds [child, parent] source-message-ID pairs whose
 	// parents were not yet archived when the walk stopped (backfill walks
 	// newest→oldest) or whose link write failed; they are retried on a later sync.
@@ -180,6 +186,7 @@ func (s *SyncState) Merge(other *SyncState) {
 		cs.TailProbeCursor = ocs.TailProbeCursor
 		cs.PendingReplies = ocs.PendingReplies
 		cs.Done = ocs.Done
+		cs.NewerPending = ocs.NewerPending
 		cs.Gone = ocs.Gone
 		cs.Merged = ocs.Merged
 		cs.RosterRetryAfter = ocs.RosterRetryAfter

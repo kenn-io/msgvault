@@ -780,7 +780,8 @@ func (imp *Importer) markChatGone(ctx context.Context, sourceID int64, chatID st
 
 // enumerateChats lists the chats this run must visit: every chat active in
 // the discovery overlap or reconciliation window (all chats on first/full
-// runs), plus any chat whose backfill is unfinished even without new activity.
+// runs), plus any chat whose backfill is unfinished or whose newer messages a
+// limited run left behind, even without new activity.
 // After an unfiltered listing, it also probes missing completed chats.
 func (imp *Importer) enumerateChats(ctx context.Context, syncID, sourceID int64, opts ImportOptions, state *SyncState, reconcileCutoff time.Time, tailScan bool, sum *ImportSummary) ([]chatVisit, error) {
 	params := desktop.SearchChatsParams{AccountID: opts.AccountID}
@@ -813,8 +814,8 @@ func (imp *Importer) enumerateChats(ctx context.Context, syncID, sourceID int64,
 			cs.Gone = false
 		}
 		tailOnly := tailScan && !activityCutoff.IsZero() && !ch.LastActivity.After(activityCutoff)
-		if cs := state.Chats[ch.ID]; cs != nil && !cs.Done {
-			// Unfinished backfills are included independently of activity.
+		if cs := state.Chats[ch.ID]; cs != nil && (!cs.Done || cs.NewerPending) {
+			// Unfinished chats are included independently of activity.
 			tailOnly = false
 		}
 		chats = append(chats, chatVisit{Chat: ch, tailOnly: tailOnly})
@@ -852,7 +853,7 @@ func (imp *Importer) enumerateChats(ctx context.Context, syncID, sourceID int64,
 		}
 		// Only an unfiltered listing can identify missing completed chats.
 		// Quiet chats are normally absent from activity-filtered listings.
-		if cs.Done && !params.LastActivityAfter.IsZero() {
+		if cs.Done && !cs.NewerPending && !params.LastActivityAfter.IsZero() {
 			continue
 		}
 		// A resumed scan must not spend its budget re-probing chats whose
@@ -1843,9 +1844,6 @@ func (imp *Importer) backfillChat(ctx context.Context, cc *chatScope, state *Syn
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if cc.limitReached() {
-			return nil
-		}
 		cursor, direction := walkCursor, "before"
 		if cursor == "" {
 			direction = "" // first page: newest messages
@@ -1887,6 +1885,11 @@ func (imp *Importer) backfillChat(ctx context.Context, cc *chatScope, state *Syn
 			cs.OldestUncertain = false
 			cs.UnverifiedBackfillCursor = ""
 			return nil
+		}
+		// A chat that was empty when it finished is Done until its first
+		// messages arrive. Reopen it so a walk that stops early can resume.
+		if !keepHistoryWalk {
+			cs.Done = false
 		}
 		// Near the beginning of history the live API degenerates: it re-serves
 		// the oldest messages under a synthetic decrementing cursor, still with
@@ -2009,7 +2012,9 @@ func (imp *Importer) backfillChat(ctx context.Context, cc *chatScope, state *Syn
 			cs.UnverifiedBackfillCursor = ""
 			return nil
 		}
-		if cc.limitReached() {
+		// A keep-history walk saves its newest cursor but no resume point, so
+		// messages past the limit would be lost. Let it run to its floor.
+		if cc.limitReached() && (!keepHistoryWalk || deferUnverifiableCursors) {
 			return nil // resumable: Done stays false
 		}
 		if cc.opts.stopRequested() {
@@ -2049,6 +2054,7 @@ func (imp *Importer) incrementalChat(ctx context.Context, cc *chatScope, sum *Im
 		// An empty page (null cursors) marks the head; hasMore is not a
 		// reliable signal on the live API.
 		if len(page.Items) == 0 {
+			cs.NewerPending = false
 			return nil
 		}
 		cc.rememberParents(page.Items)
@@ -2099,18 +2105,17 @@ func (imp *Importer) incrementalChat(ctx context.Context, cc *chatScope, sum *Im
 		// (same misbehavior the backfill defends against): stop rather than
 		// spin forever.
 		if page.NewestCursor == "" || page.NewestCursor == cursor {
+			cs.NewerPending = false
 			return nil
 		}
 		cursor = page.NewestCursor
 		cs.Newest = cursor
+		cs.NewerPending = page.HasMore
 		if cc.opts.stopRequested() {
 			sum.Stopped = true
 			return nil
 		}
-		if cc.limitReached() {
-			return nil
-		}
-		if !page.HasMore {
+		if cc.limitReached() || !page.HasMore {
 			return nil
 		}
 	}

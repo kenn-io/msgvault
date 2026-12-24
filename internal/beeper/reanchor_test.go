@@ -2922,12 +2922,56 @@ func TestReanchorKeepHistorySkipsOlderMessagesBehindDeepEventOnlyHead(t *testing
 	sum, err := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", NoMedia: true})
 	require.NoError(err)
 	assert.Equal(int64(1), sum.MessagesAdded, "only the genuinely newer message after keep-history should be imported")
+	sum, err = imp.Import(ctx, ImportOptions{AccountID: "signal", NoMedia: true})
+	require.NoError(err)
+	assert.Equal(int64(0), sum.MessagesAdded, "later syncs must keep skipping the older history")
 
 	var skippedCount, newCount int
 	require.NoError(st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM messages WHERE source_message_id = 'old-skip'`).Scan(&skippedCount))
 	require.NoError(st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM messages WHERE source_message_id = 'live-new'`).Scan(&newCount))
 	assert.Equal(0, skippedCount, "older unarchived message behind >25 event pages must stay skipped after keep-history")
 	assert.Equal(1, newCount, "newer message after keep-history must be imported")
+}
+
+func TestReanchorKeepHistoryWithLimitArchivesEveryNewerMessage(t *testing.T) {
+	t.Parallel()
+	require := require.New(t)
+	ctx := t.Context()
+	const chatID = "!kept:example.test"
+	base := time.Now().Add(-12 * 24 * time.Hour).UTC().Truncate(time.Second)
+	f := newFakeBeeper(t)
+	f.pageSize = 1
+	f.addChat(budgetTestChat(chatID, 1, base))
+	imp, _, done := newTestImporter(t, f)
+	defer done()
+	opts := ImportOptions{AccountID: "signal", NoMedia: true}
+	_, err := imp.Import(ctx, opts)
+	require.NoError(err)
+
+	// Only a deletion marker survives the reinstall, so recovery saves neither
+	// an anchor nor a cursor.
+	ch := f.chat(chatID)
+	ch.Msgs = []fakeMsg{{ID: "gone", SortKey: 101, Timestamp: base.Add(time.Minute), IsDeleted: true, SenderID: "@signal_ann:beeper.local"}}
+	ch.LastActivity = base.Add(time.Minute)
+	_, err = imp.Reanchor(ctx, ReanchorOptions{
+		AccountID: "signal", Apply: true,
+		Resolutions: map[string]AnchorResolution{chatID: {Kind: AnchorResolutionKeepHistory}},
+	})
+	require.NoError(err)
+	for i := range 4 {
+		f.appendMsg(chatID, fakeMsg{
+			ID: fmt.Sprintf("new-%d", i), SortKey: 200 + i, Timestamp: base.Add(time.Duration(10+i) * time.Minute),
+			Text: "after recovery", SenderID: "@signal_ann:beeper.local", SenderName: "Ann",
+		})
+	}
+
+	limited := opts
+	limited.Limit = 2
+	_, err = imp.Import(ctx, limited)
+	require.NoError(err)
+	_, err = imp.Import(ctx, opts)
+	require.NoError(err)
+	require.Equal(5, countBeeperMessages(t, imp), "the archived message and all four newer ones")
 }
 
 func TestReanchorBackfillWithLimitAdvancesPastDeepEventOnlyHead(t *testing.T) {

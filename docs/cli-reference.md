@@ -2595,7 +2595,7 @@ msgvault sync-beeper --full
 | Flag | Default | Description |
 |---|---|---|
 | `--account` | all registered | Beeper accountID to sync (repeatable) |
-| `--limit` | `0` | Max messages per chat this run (0 = no limit; limited backfills resume next run) |
+| `--limit` | `0` | Max messages per chat this run, checked after each page of about 20 (0 = no limit; limited chats resume next run) |
 | `--full` | `false` | Ignore stored cursors and re-fetch every message (repairs rows in place) |
 | `--no-media` | `false` | Skip attachment downloads for this run |
 
