@@ -9,6 +9,7 @@ windows:
   after_upgrade: |-
     Close and reopen any running msgvault programs. If you run the daemon, also run: msgvault daemon restart
     The web UI's address can change on restart. Close its open tabs and open the address shown by: msgvault daemon status
+    If msgvault isn't found, or runs an older copy, use the full path shown after "Installed" below in those commands.
 next_steps: |-
   Get started:
     msgvault database init

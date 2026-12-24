@@ -217,13 +217,11 @@ INSTALL_FAILURE
     [ -f "$dest" ] && [ -x "$dest" ] || fail "Missing or not executable: $dest"
     printf 'Installed msgvault in %s\n' "$install_dir"
     configure_path
-    cat <<'INSTALL_NEXT'
-Get started:
-  msgvault database init
-  msgvault source gmail add you@gmail.com
-  msgvault sync-full you@gmail.com --limit 100
-  msgvault tui
-INSTALL_NEXT
+    printf '%s\n' 'Get started:'
+    printf '%s\n' '  msgvault database init'
+    printf '%s\n' '  msgvault source gmail add you@gmail.com'
+    printf '%s\n' '  msgvault sync-full you@gmail.com --limit 100'
+    printf '%s\n' '  msgvault tui'
 }
 
 main "$@"

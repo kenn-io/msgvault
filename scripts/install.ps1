@@ -204,10 +204,9 @@ function Install-msgvault {
             Remove-Item -Force -ErrorAction SilentlyContinue
 
         if ($previous -and [IO.File]::Exists($previous)) {
-            Write-WarningMessage @'
-Close and reopen any running msgvault programs. If you run the daemon, also run: msgvault daemon restart
-The web UI's address can change on restart. Close its open tabs and open the address shown by: msgvault daemon status
-'@
+            Write-WarningMessage 'Close and reopen any running msgvault programs. If you run the daemon, also run: msgvault daemon restart'
+            Write-WarningMessage 'The web UI''s address can change on restart. Close its open tabs and open the address shown by: msgvault daemon status'
+            Write-WarningMessage 'If msgvault isn''t found, or runs an older copy, use the full path shown after "Installed" below in those commands.'
         }
         Write-Info "Installed $destination"
         if (-not (Test-EnvBool 'MSGVAULT_NO_MODIFY_PATH')) {
@@ -215,13 +214,11 @@ The web UI's address can change on restart. Close its open tabs and open the add
                 Write-WarningMessage "Added $installDirectory to PATH; restart your terminal to use it."
             }
         }
-        Write-Info @'
-Get started:
-  msgvault database init
-  msgvault source gmail add you@gmail.com
-  msgvault sync-full you@gmail.com --limit 100
-  msgvault tui
-'@
+        Write-Info 'Get started:'
+        Write-Info '  msgvault database init'
+        Write-Info '  msgvault source gmail add you@gmail.com'
+        Write-Info '  msgvault sync-full you@gmail.com --limit 100'
+        Write-Info '  msgvault tui'
     } finally {
         if ($staged -and (Test-Path -LiteralPath $staged)) {
             Remove-Item -LiteralPath $staged -Force -ErrorAction SilentlyContinue
