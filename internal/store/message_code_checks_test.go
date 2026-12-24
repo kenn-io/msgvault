@@ -103,3 +103,35 @@ func TestMessageCodeChecksFollowTheMessage(t *testing.T) {
 	check()
 	assert.Equal(t, []int64{plain, other}, free())
 }
+
+// On PostgreSQL a writer can change a message for a while before others see it.
+func TestMessageCodeCheckWaitsForWriters(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	if !st.IsPostgreSQL() {
+		t.Skip("SQLite has only one writer at a time")
+	}
+	_, message, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "work@example.com", "message", "Lunch", "At noon?")
+	require.NoError(t, err)
+	settleFeedClock(t, st)
+	var free bool
+	isFree := func() bool {
+		t.Helper()
+		require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT EXISTS (SELECT 1 FROM messages m WHERE `+sourcescope.CodeFreeCondition("m")+`)`).Scan(&free))
+		return free
+	}
+	writer, err := st.DB().BeginTx(t.Context(), nil)
+	require.NoError(t, err)
+	defer func() { _ = writer.Rollback() }()
+	_, err = writer.ExecContext(t.Context(), `INSERT INTO attachments (message_id, filename, storage_path) VALUES ($1, $2, '')`, message, signInCode+".txt")
+	require.NoError(t, err)
+	_, _, err = st.CheckMessageCodesContext(t.Context(), 10)
+	require.NoError(t, err)
+	assert.False(t, isFree(), "a check now would miss the new attachment")
+	require.NoError(t, writer.Commit())
+	_, _, err = st.CheckMessageCodesContext(t.Context(), 10)
+	require.NoError(t, err)
+	assert.False(t, isFree())
+	var checked int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM message_code_checks WHERE has_code`).Scan(&checked))
+	assert.Equal(t, 1, checked)
+}

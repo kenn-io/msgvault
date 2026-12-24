@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"runtime"
@@ -37,8 +38,11 @@ func HasVerificationContent(msg APIMessage) bool {
 
 // CheckMessageCodesContext records for up to limit new or changed messages
 // whether they contain a sign-in code. It reports how many it looked at, and
-// whether more may be left.
+// whether more may be left. On a store opened for reading it does nothing.
 func (s *Store) CheckMessageCodesContext(ctx context.Context, limit int) (checked int, more bool, err error) {
+	if s.readOnly {
+		return 0, false, nil
+	}
 	saved, err := s.messageCodeCursor(ctx)
 	if err != nil {
 		return 0, false, err
@@ -69,17 +73,11 @@ func (s *Store) CheckMessageCodesContext(ctx context.Context, limit int) (checke
 	if len(ids) == 0 {
 		return 0, false, nil
 	}
-	if err := s.checkMessageCodes(ctx, ids); err != nil {
-		return 0, false, err
-	}
-	if next != saved {
-		id, _ := next.AfterID()
-		value := messageCodeCheckVersion + "|" + next.At().UTC().Format(time.RFC3339Nano) + "|" + strconv.FormatInt(id, 10)
-		if err := s.withTxContext(ctx, func(tx *loggedTx) error {
-			return setArchiveMetadataValueTx(ctx, tx, messageCodeCheckKey, value)
-		}); err != nil {
-			return 0, false, err
+	if err := s.checkMessageCodes(ctx, ids, next); err != nil {
+		if s.IsPostgreSQL() && s.dialect.IsBusyError(err) && ctx.Err() == nil {
+			return 0, false, nil // a writer is busy; the next run tries again
 		}
+		return 0, false, err
 	}
 	return len(ids), more, nil
 }
@@ -123,37 +121,61 @@ func (s *Store) pendingMessageCodeChecks(ctx context.Context, limit int) ([]int6
 	return ids, rows.Err()
 }
 
-func (s *Store) checkMessageCodes(ctx context.Context, ids []int64) error {
-	// The row must exist before the message is read. A change after that raises
-	// its revision or moves the stamp of the message, and the result is not saved.
-	if err := s.withSourceMaintenanceGateContext(ctx, func(tx *loggedTx) error {
-		return execInChunksContext(ctx, tx, ids, nil, `INSERT INTO message_code_checks (message_id)
-			SELECT id FROM messages WHERE id IN (%s) ON CONFLICT (message_id) DO NOTHING`)
-	}); err != nil {
-		return fmt.Errorf("start message code checks: %w", err)
+// checkMessageCodes checks messages while nobody can change them, so that a
+// change either is part of the result or comes after it and withdraws it.
+func (s *Store) checkMessageCodes(ctx context.Context, ids []int64, next ChangedMessagesCursor) error {
+	var opts *sql.TxOptions
+	if s.IsPostgreSQL() {
+		opts = &sql.TxOptions{Isolation: sql.LevelReadCommitted}
 	}
-	type version struct {
-		revision int64
-		stamp    string
-	}
-	versions := make(map[int64]version, len(ids))
-	var messages []APIMessage
-	if err := queryInChunksContext(ctx, s.db, ids, nil, `SELECT k.message_id, k.revision, COALESCE(CAST(m.content_changed_at AS TEXT), '')
-		FROM message_code_checks k JOIN messages m ON m.id = k.message_id WHERE k.message_id IN (%s)`, func(rows *loggedRows) error {
-		var id int64
-		var v version
-		if err := rows.Scan(&id, &v.revision, &v.stamp); err != nil {
+	return s.withTxLockedContext(ctx, opts, func(tx *loggedTx) error {
+		if !s.IsPostgreSQL() {
+			// Any write statement reserves SQLite's only writer slot.
+			_, err := tx.ExecContext(ctx, `DELETE FROM message_code_checks WHERE message_id IS NULL`)
 			return err
 		}
-		versions[id] = v
-		messages = append(messages, APIMessage{ID: id})
+		// Give up before PostgreSQL looks for a deadlock, which could cancel the
+		// other writer instead.
+		if _, err := tx.ExecContext(ctx, `SET LOCAL lock_timeout = '500ms'`); err != nil {
+			return fmt.Errorf("set message code check lock timeout: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `LOCK TABLE messages, message_bodies, conversations, attachments, voice_transcripts IN SHARE MODE`); err != nil {
+			return fmt.Errorf("wait for writers before message code checks: %w", err)
+		}
 		return nil
-	}); err != nil {
-		return fmt.Errorf("read message code check versions: %w", err)
-	}
-	if err := s.PopulateMessageBodiesContext(ctx, messages); err != nil {
-		return err
-	}
+	}, func(tx *loggedTx) error {
+		var messages []APIMessage
+		if err := queryInChunksContext(ctx, tx, ids, nil, `SELECT id FROM messages WHERE id IN (%s)`, func(rows *loggedRows) error {
+			var message APIMessage
+			if err := rows.Scan(&message.ID); err != nil {
+				return err
+			}
+			messages = append(messages, message)
+			return nil
+		}); err != nil {
+			return fmt.Errorf("list messages for code checks: %w", err)
+		}
+		if err := s.PopulateMessageBodiesContext(withWritableSnapshot(ctx, s.db.DB, tx), messages); err != nil {
+			return err
+		}
+		for i, hasCode := range classifyMessageCodes(messages) {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO message_code_checks (message_id, has_code, content_changed_at)
+				SELECT id, ?, content_changed_at FROM messages WHERE id = ?
+				ON CONFLICT (message_id) DO UPDATE SET has_code = excluded.has_code, content_changed_at = excluded.content_changed_at`,
+				hasCode, messages[i].ID); err != nil {
+				return fmt.Errorf("save message code check %d: %w", messages[i].ID, err)
+			}
+		}
+		id, ok := next.AfterID()
+		if !ok {
+			return nil // nothing of the feed was read yet
+		}
+		return setArchiveMetadataValueTx(ctx, tx, messageCodeCheckKey,
+			messageCodeCheckVersion+"|"+next.At().UTC().Format(time.RFC3339Nano)+"|"+strconv.FormatInt(id, 10))
+	})
+}
+
+func classifyMessageCodes(messages []APIMessage) []bool {
 	found := make([]bool, len(messages))
 	slots := make(chan struct{}, runtime.GOMAXPROCS(0))
 	var wg sync.WaitGroup
@@ -165,19 +187,7 @@ func (s *Store) checkMessageCodes(ctx context.Context, ids []int64) error {
 		})
 	}
 	wg.Wait()
-	return s.withSourceMaintenanceGateContext(ctx, func(tx *loggedTx) error {
-		for i, message := range messages {
-			v := versions[message.ID]
-			if _, err := tx.ExecContext(ctx, `UPDATE message_code_checks SET has_code = ?,
-				content_changed_at = (SELECT m.content_changed_at FROM messages m WHERE m.id = message_code_checks.message_id)
-				WHERE message_id = ? AND revision = ? AND EXISTS (SELECT 1 FROM messages m
-					WHERE m.id = message_code_checks.message_id AND CAST(m.content_changed_at AS TEXT) = ?)`,
-				found[i], message.ID, v.revision, v.stamp); err != nil {
-				return fmt.Errorf("save message code check %d: %w", message.ID, err)
-			}
-		}
-		return nil
-	})
+	return found
 }
 
 // messageCodeCheckSQLiteTriggers mark a message for another check after changes
@@ -188,7 +198,7 @@ func messageCodeCheckSQLiteTriggers() []string {
 		name = "trg_message_code_checks_" + name
 		statements = append(statements, "DROP TRIGGER IF EXISTS "+name, "CREATE TRIGGER "+name+" AFTER "+event+`
 		    BEGIN
-		        UPDATE message_code_checks SET revision = revision + 1, content_changed_at = NULL WHERE message_id `+messages+`;
+		        UPDATE message_code_checks SET content_changed_at = NULL WHERE message_id `+messages+`;
 		    END`)
 	}
 	add("title", "UPDATE OF title ON conversations FOR EACH ROW WHEN OLD.title IS NOT NEW.title",
