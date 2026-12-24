@@ -1322,6 +1322,11 @@ func TestDraftReplyIncomingSenderCrossSource(t *testing.T) {
 	target, _, _, err := adapter.resolveDraftTarget(t.Context(), &id, "", fixture.source.ID, true, testutil.IMAPTestUsername, grant, true)
 	requirementsForTest.NoError(err)
 	assertionsForTest.Contains(string(target.raw), "Subject: Imported")
+
+	require.NoError(t, fixture.store.AddAccountIdentity(parentSource.ID, "sender@example.test", "manual"))
+	_, _, selves, err := adapter.resolveDraftTarget(t.Context(), &id, "", fixture.source.ID, true, testutil.IMAPTestUsername, nil, true)
+	require.NoError(t, err)
+	assert.Contains(t, selves, "sender@example.test")
 }
 
 func TestIMAPDraftSentName(t *testing.T) {

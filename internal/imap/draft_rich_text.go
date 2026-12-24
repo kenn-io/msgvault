@@ -245,6 +245,23 @@ func (m *draftTextMatcher) match(from int, value string) (int, []int) {
 	return start, positions
 }
 
+// matchItem matches value like match, but starts a new list item's search past
+// its marker, so that text such as "1" isn't found in the marker itself.
+func (m *draftTextMatcher) matchItem(from int, value string, bold, item bool) (int, []int) {
+	skip := 0
+	if item && strings.TrimSpace(value) != "" {
+		rest := "\n" + m.plain[from:]
+		if loc := draftListMarkers.FindStringIndex(rest); loc != nil && draftDecorationOnly(rest[:loc[0]], bold, false) {
+			skip = loc[1] - 2 // Drop the added newline and keep the marker's space.
+		}
+	}
+	offset, positions := m.match(from+skip, value)
+	if offset < 0 {
+		return -1, nil
+	}
+	return skip + offset, positions
+}
+
 // Preserve significant inserted spaces in HTML, including at text-node edges.
 func draftHTMLText(value string, before, after byte) string {
 	var out strings.Builder
@@ -496,7 +513,7 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 					continue
 				}
 			}
-			offset, positions := matcher.match(plainAt, value)
+			offset, positions := matcher.matchItem(plainAt, value, boldGap, listGap)
 			if offset < 0 {
 				if strings.TrimSpace(value) != "" {
 					return "", errors.New("draft text and HTML alternatives differ")
@@ -694,14 +711,14 @@ func draftEdits(plain, edited string) ([]udiff.Edit, bool) {
 		lines := udiff.Lines(plain+"\n", edited+"\n")
 		for i := range lines {
 			e := &lines[i]
-			e.End = min(e.End, len(plain))
+			past := max(e.End-len(plain), 0) // A deleted last line takes the break before it.
+			e.Start, e.End = max(e.Start-past, 0), e.End-past
 			if e.New != "" || e.Start >= e.End || strings.TrimSpace(plain[e.Start:e.End]) == "" {
 				return udiff.Strings(plain, edited), false
 			}
 			// Keep the preceding blank line when the following one is identical.
 			for e.End < len(plain) && plain[e.Start] == '\n' && plain[e.End] == '\n' {
-				e.Start++
-				e.End++
+				e.Start, e.End = e.Start+1, e.End+1
 			}
 		}
 		return lines, true
@@ -714,8 +731,9 @@ type draftBlock struct {
 	tag                                       string
 	output, inner                             int
 	marked, blank, content, br, afterDeletion bool
-	lostText, numbered, skipped               bool // skipped: an item was removed before the next one
-	next                                      int  // number of an ordered list's next item
+	lostText, skipped                         bool // skipped: an item was removed before the next one
+	inline, split                             bool // split: a block was removed after inline content
+	step, next                                int  // an ordered list's direction and next item number
 	sublists                                  []byte
 }
 
@@ -724,16 +742,12 @@ type draftBlocks struct {
 	out   []byte
 }
 
-// open starts a block. An ordered list item that follows a removed one keeps
-// its number, so the HTML still matches the plain text.
-func (s *draftBlocks) open(tok *xhtml.Tokenizer, tag, raw string) {
-	attrs := map[string]string{}
-	for more := true; more; {
-		var key, value []byte
-		key, value, more = tok.TagAttr()
-		attrs[string(key)] = string(value)
-	}
-	if list := &s.stack[len(s.stack)-1]; tag == "li" && list.numbered {
+// open starts a block, where rest is the HTML after its start tag. An ordered
+// list item that follows a removed one keeps its number, so the HTML still
+// matches the plain text.
+func (s *draftBlocks) open(tok *xhtml.Tokenizer, tag, raw, rest string) {
+	attrs := draftAttrs(tok)
+	if list := &s.stack[len(s.stack)-1]; tag == "li" && list.step != 0 {
 		n, err := strconv.Atoi(attrs["value"])
 		if err != nil {
 			n = list.next
@@ -741,16 +755,70 @@ func (s *draftBlocks) open(tok *xhtml.Tokenizer, tag, raw string) {
 				raw = raw[:len("<li")] + fmt.Sprintf(` value="%d"`, n) + raw[len("<li"):]
 			}
 		}
-		list.next, list.skipped = n+1, false
+		list.next, list.skipped = n+list.step, false
 	}
-	_, reversed := attrs["reversed"]
-	block := draftBlock{tag: tag, output: len(s.out), numbered: tag == "ol" && !reversed, next: 1}
-	if n, err := strconv.Atoi(attrs["start"]); err == nil {
-		block.next = n
+	block := draftBlock{tag: tag, output: len(s.out)}
+	if tag == "ol" {
+		raw, block.step, block.next = draftListStart(attrs, raw, rest)
 	}
 	s.out = append(s.out, raw...)
 	block.inner = len(s.out)
 	s.stack = append(s.stack, block)
+}
+
+func draftAttrs(tok *xhtml.Tokenizer) map[string]string {
+	attrs := map[string]string{}
+	for more := true; more; {
+		var key, value []byte
+		key, value, more = tok.TagAttr()
+		attrs[string(key)] = string(value)
+	}
+	return attrs
+}
+
+// draftListStart returns an ordered list's start tag, direction, and first
+// number. A reversed list's default start counts its items, so it is written out
+// to keep it when an item is removed.
+func draftListStart(attrs map[string]string, raw, rest string) (string, int, int) {
+	step, first := 1, 1
+	if _, reversed := attrs["reversed"]; reversed {
+		step, first = -1, countDraftItems(rest)
+		if _, ok := attrs["start"]; !ok {
+			raw = strings.TrimSuffix(raw, ">") + fmt.Sprintf(` start="%d">`, first)
+		}
+	}
+	if n, err := strconv.Atoi(attrs["start"]); err == nil {
+		first = n
+	}
+	return raw, step, first
+}
+
+// countDraftItems counts the items of the list whose content starts rest.
+func countDraftItems(rest string) int {
+	tok := xhtml.NewTokenizer(strings.NewReader(rest))
+	items, depth := 0, 0
+	for depth >= 0 {
+		kind := tok.Next()
+		if kind == xhtml.ErrorToken {
+			break
+		}
+		if kind != xhtml.StartTagToken && kind != xhtml.EndTagToken {
+			continue
+		}
+		switch name, _ := tok.TagName(); string(name) {
+		case "ol", "ul":
+			if kind == xhtml.StartTagToken {
+				depth++
+			} else {
+				depth--
+			}
+		case "li":
+			if kind == xhtml.StartTagToken && depth == 0 {
+				items++
+			}
+		}
+	}
+	return items
 }
 
 // close ends the innermost block, removing it if the deletion emptied it. A list
@@ -768,6 +836,8 @@ func (s *draftBlocks) close(endTag string) {
 	}
 	drop := !child.content && child.sublists == nil && (child.marked || parent.afterDeletion && child.br)
 	parent.afterDeletion = drop && child.blank
+	parent.inline = parent.inline && drop
+	parent.split = parent.inline
 	switch {
 	case drop:
 		s.out = s.out[:child.output]
@@ -788,6 +858,52 @@ func (s *draftBlocks) close(endTag string) {
 	parent.skipped = parent.skipped || child.tag == "li"
 }
 
+// content records visible inline content, first breaking the line if a removed
+// block was all that separated it from earlier content.
+func (s *draftBlocks) content() {
+	top := &s.stack[len(s.stack)-1]
+	if top.split {
+		s.out = append(s.out, "<br>"...)
+	}
+	top.content, top.inline, top.split, top.afterDeletion = true, true, false, false
+}
+
+// tag handles one tag and reports whether it wrote the tag to the output.
+func (s *draftBlocks) tag(tok *xhtml.Tokenizer, kind xhtml.TokenType, raw, rest string) bool {
+	name, _ := tok.TagName()
+	tag := string(name)
+	// A list item without an end tag ends at the next item or the list's end.
+	nextItem := kind == xhtml.StartTagToken && tag == "li"
+	listEnd := kind == xhtml.EndTagToken && (tag == "ul" || tag == "ol")
+	if s.stack[len(s.stack)-1].tag == "li" && (nextItem || listEnd) {
+		s.close("")
+	}
+	top := &s.stack[len(s.stack)-1]
+	switch tag {
+	case "p", "div", "li", "ul", "ol", "blockquote", "pre", "h1", "h2", "h3", "h4", "h5", "h6":
+		if kind == xhtml.StartTagToken {
+			s.open(tok, tag, raw, rest)
+			return true
+		}
+		if kind == xhtml.EndTagToken && top.tag == tag {
+			s.close(raw)
+			return true
+		}
+		return false
+	case "img":
+		s.content()
+		return false
+	case "table", "hr":
+		top.content, top.afterDeletion = true, false
+	case "br":
+		top.br = true
+	}
+	if isBlockOrStructuralTag(tag) || tag == "style" {
+		top.inline, top.split = false, false
+	}
+	return false
+}
+
 // Marks are byte offsets where a complete text token disappeared, true when a
 // following blank line was deleted with it. Keep the
 // original bytes of every surviving block, including whitespace and attributes.
@@ -795,8 +911,8 @@ func cleanDeletedBlocks(raw string, marks map[int]bool) string {
 	s := draftBlocks{stack: []draftBlock{{}}}
 	tok := xhtml.NewTokenizer(strings.NewReader(raw))
 	for at := 0; at < len(raw); {
-		parent := &s.stack[len(s.stack)-1]
 		if blank, ok := marks[at]; ok {
+			parent := &s.stack[len(s.stack)-1]
 			parent.marked, parent.lostText, parent.blank, parent.afterDeletion = true, true, blank, blank
 		}
 		kind := tok.Next()
@@ -808,26 +924,11 @@ func cleanDeletedBlocks(raw string, marks map[int]bool) string {
 		switch kind {
 		case xhtml.TextToken:
 			if strings.TrimSpace(string(tok.Text())) != "" {
-				parent.content = true
-				parent.afterDeletion = false
+				s.content()
 			}
 		case xhtml.StartTagToken, xhtml.EndTagToken, xhtml.SelfClosingTagToken:
-			name, _ := tok.TagName()
-			tag := string(name)
-			switch tag {
-			case "img", "table", "hr":
-				parent.content = true
-				parent.afterDeletion = false
-			case "br":
-				parent.br = true
-			case "p", "div", "li", "ul", "ol", "blockquote", "pre", "h1", "h2", "h3", "h4", "h5", "h6":
-				if kind == xhtml.StartTagToken {
-					s.open(tok, tag, raw[start:at])
-					continue
-				} else if kind == xhtml.EndTagToken && parent.tag == tag {
-					s.close(raw[start:at])
-					continue
-				}
+			if s.tag(tok, kind, raw[start:at], raw[at:]) {
+				continue
 			}
 		case xhtml.ErrorToken, xhtml.CommentToken, xhtml.DoctypeToken:
 		}

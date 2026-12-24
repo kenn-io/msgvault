@@ -487,6 +487,30 @@ func TestRichDraftDeleteParentItem(t *testing.T) {
 	require.Equal(t, "<ul><li>Two</li></ul>", got)
 }
 
+func TestDraftHTMLLineBoundaries(t *testing.T) {
+	for _, tc := range []struct{ name, markup, plain, edited, want string }{
+		{"nested block", "<div>A<div>B</div>C</div>", "A\nB\nC", "A\nC", "<div>A<br>C</div>"},
+		{"last line", "A<br>B<br>C", "A\nB\nC", "A\nB", "A<br>B"},
+		{"numeric items", "<p>Hello</p><ol><li>1</li><li>2</li></ol>", "Hello\n1. 1\n2. 2", "Hi\n1. 1\n2. 2", "<p>Hi</p><ol><li>1</li><li>2</li></ol>"},
+		{"implicit item ends", "<ul><li>A<li>B<li>C</ul>", "- A\n- B\n- C", "- A\n- C", "<ul><li>A<li>C</ul>"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := editDraftHTML(tc.markup, tc.plain, tc.edited)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestDraftHTMLReversedListDeletion(t *testing.T) {
+	got, err := editDraftHTML("<ol reversed><li>A</li><li>B</li><li>C</li></ol>", "3. A\n2. B\n1. C", "3. A\n1. C")
+	if err != nil {
+		require.ErrorContains(t, err, "touches formatting")
+		return
+	}
+	assert.Equal(t, "<ol reversed start=\"3\"><li>A</li><li value=\"1\">C</li></ol>", got)
+}
+
 func TestDraftHTMLAppendAfterBoldLine(t *testing.T) {
 	_, err := editDraftHTML("<p><b>Note</b></p><p>Bye</p>", "*Note*\n\nBye", "*Note* more\n\nBye")
 	require.ErrorContains(t, err, "touches formatting")

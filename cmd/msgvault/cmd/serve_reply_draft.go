@@ -330,6 +330,37 @@ func (a *storeAPIAdapter) selectDraftSender(
 	return candidates[0], selfAddresses, nil
 }
 
+// draftParentRecipients returns every address the parent was sent to, from the
+// archive and from its original headers, along with the original email.
+func (a *storeAPIAdapter) draftParentRecipients(ctx context.Context, parentID int64) ([]store.MessageRecipient, []byte, error) {
+	var parentRecipients []store.MessageRecipient
+	for _, role := range []string{"to", "cc", "bcc"} {
+		recipients, err := a.store.GetMessageRecipientsContext(ctx, parentID, role)
+		if err != nil {
+			return nil, nil, draftReplyError("invalid_parent", fmt.Errorf("load parent %s recipients: %w", role, err))
+		}
+		parentRecipients = append(parentRecipients, recipients...)
+	}
+	raw, err := a.store.GetMessageRawContext(ctx, parentID)
+	if err != nil {
+		return nil, nil, draftReplyError("invalid_parent", fmt.Errorf("load raw MIME for message %d: %w", parentID, err))
+	}
+	message, err := mail.ReadMessage(bytes.NewReader(raw))
+	if err != nil {
+		return nil, nil, draftReplyError("invalid_parent", fmt.Errorf("read parent headers: %w", err))
+	}
+	for _, role := range []string{"To", "Cc"} {
+		addresses, err := enmime.ParseAddressList(strings.Join(message.Header[role], ", "))
+		if err != nil {
+			continue
+		}
+		for _, address := range addresses {
+			parentRecipients = append(parentRecipients, store.MessageRecipient{EnvelopeAddress: address.Address})
+		}
+	}
+	return parentRecipients, raw, nil
+}
+
 // resolveDraftTarget authorizes the parent and destination sources before it
 // reads parent recipients or original MIME, and it completes sender, policy,
 // and provider configuration checks before any IMAP or Gmail write.
@@ -408,34 +439,23 @@ func (a *storeAPIAdapter) resolveDraftTarget(
 	var parentRecipients []store.MessageRecipient
 	var raw []byte
 	if isReply && parentID != nil && requestedFrom == "" {
-		for _, role := range []string{"to", "cc", "bcc"} {
-			recipients, err := a.store.GetMessageRecipientsContext(ctx, *parentID, role)
-			if err != nil {
-				return draftReplyTarget{}, "", nil, draftReplyError("invalid_parent", fmt.Errorf("load parent %s recipients: %w", role, err))
-			}
-			parentRecipients = append(parentRecipients, recipients...)
-		}
-		raw, err = a.store.GetMessageRawContext(ctx, *parentID)
+		parentRecipients, raw, err = a.draftParentRecipients(ctx, *parentID)
 		if err != nil {
-			return draftReplyTarget{}, "", nil, draftReplyError("invalid_parent", fmt.Errorf("load raw MIME for message %d: %w", *parentID, err))
-		}
-		message, err := mail.ReadMessage(bytes.NewReader(raw))
-		if err != nil {
-			return draftReplyTarget{}, "", nil, draftReplyError("invalid_parent", fmt.Errorf("read parent headers: %w", err))
-		}
-		for _, role := range []string{"To", "Cc"} {
-			addresses, err := enmime.ParseAddressList(strings.Join(message.Header[role], ", "))
-			if err != nil {
-				continue
-			}
-			for _, address := range addresses {
-				parentRecipients = append(parentRecipients, store.MessageRecipient{EnvelopeAddress: address.Address})
-			}
+			return draftReplyTarget{}, "", nil, err
 		}
 	}
 	from, selfAddresses, err := a.selectDraftSender(identities, parentRecipients, requestedFrom, grant, source)
 	if err != nil {
 		return draftReplyTarget{}, "", nil, err
+	}
+	// Mail sent from the parent's account is also mine.
+	if parentSource != nil && parentSource.ID != source.ID {
+		own, err := a.store.ListAccountIdentitiesContext(ctx, parentSource.ID)
+		if err != nil {
+			return draftReplyTarget{}, "", nil, draftReplyError("invalid_from", fmt.Errorf("list identities for source %d: %w", parentSource.ID, err))
+		}
+		_, addresses := confirmedDraftIdentities(own)
+		selfAddresses = append(selfAddresses, addresses...)
 	}
 	var mailbox string
 	switch source.SourceType {
