@@ -3149,9 +3149,12 @@ error that the import succeeded. Follow the cache error's
 
 The importer also handles Apple Mail's `N.partial.emlx` files, whose attachments
 live outside the MIME payload in a sibling `Attachments/N/` directory. It
-restores cached attachments directly inside the message's outer multipart, up to
-the message size limit. Attachments inside nested parts, such as some forwarded
-messages, are not restored, and attachments without a cached file stay absent.
+restores cached attachments at any depth in multipart messages, up to the
+message size limit. Files inside an email attached to a message are restored into
+the archived message, but they aren't listed or searchable on their own. The
+summary counts empty placeholders as the importer processes each file it reads
+this run. It excludes skipped files. Another copy of the same message may fill a
+placeholder later in the run.
 An unreadable cached file or directory counts as an error and leaves the `.emlx`
 file to retry on the next import. Re-importing a partial message adds newly
 cached attachments to the existing message without creating a duplicate, and
@@ -6844,6 +6847,11 @@ On newer `main` builds, text output (including `--body-only`) shows
 `[attachment]` for each inline U+FFFC marker in iMessages with attachments.
 For iMessage, SMS, or MMS imports with attachments but no text, it shows `[attachment]` once.
 JSON keeps the stored body.
+
+For a reply, text output shows an `In reply to` line with the parent message's
+ID, and JSON output includes it as `reply_to_message_id`. Both are left out when
+no parent is linked or the parent is not visible; see
+[message details](api-server.md#get-apiv1messagesid).
 
 JSON output includes `web_url` when the selected daemon can provide a browser
 link. JSON output also includes the best-effort `hidden_text_present` flag. A
