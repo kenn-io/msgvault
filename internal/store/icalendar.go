@@ -35,6 +35,8 @@ type PreparedICS struct {
 	meta      calevent.ICSMetadata
 	fromEmail bool
 	sender    string
+	// forged marks an email that failed the sender check of its receiver.
+	forged bool
 	// current marks the copy a calendar server holds, which replaces the
 	// archived revision even when SEQUENCE and DTSTAMP did not advance.
 	current bool
@@ -211,6 +213,12 @@ func (s *Store) persistICalendarWith(ctx context.Context, tx *loggedTx, sourceID
 		}
 		// Only the organizer's own email creates or changes an event under its ID.
 		if item.fromEmail && (item.sender == "" || !strings.EqualFold(item.sender, item.component.OrganizerEmail)) {
+			summary.Unchanged++
+			continue
+		}
+		// Forwarding can break the proof as well, so such an email can still add
+		// an event. It cannot replace or cancel one, or one of its occurrences.
+		if item.forged && (exists || e.Original != nil || e.Status == SyncStatusCancelled) {
 			summary.Unchanged++
 			continue
 		}
