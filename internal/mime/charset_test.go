@@ -67,17 +67,18 @@ func TestParse_DeclaredLegacyBodies(t *testing.T) {
 }
 
 func TestParse_DeclaredHTMLMeta(t *testing.T) {
-	// Windows punctuation repeated in pairs resembles Shift_JIS.
-	rawPairs := strings.Repeat("\x82\xa0\x82\xa2\x82\xa4", 80)
-	wantPairs := strings.Repeat("‚\u00a0‚¢‚¤", 80)
+	want := strings.Repeat("こんにちは世界。今日はいい天気ですね。", 10)
+	body, err := japanese.ShiftJIS.NewEncoder().String(want)
+	require.NoError(t, err)
 	for _, tc := range []struct {
 		label, body, want string
 		multipart         bool
 	}{
 		{"shift_jis", "\x82\xb1\x82\xf1\x82\xc9\x82\xbf\x82\xcd", "こんにちは", false},
 		{"iso-2022-jp", "\x1b$BF|K\\\x1b(B", "日本", true},
-		{"windows-1252", rawPairs, wantPairs, false},
-		{"utf-8", rawPairs, wantPairs, false},
+		{"hz-gb-2312", "~{VPND~}", "中文", true},
+		{"windows-1252", body, want, false},
+		{"utf-8", body, want, false},
 	} {
 		t.Run(tc.label, func(t *testing.T) {
 			prefix := "<meta charset=" + tc.label + ">"

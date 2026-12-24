@@ -31,10 +31,7 @@ func restoreDeclaredCharset(raw []byte, root *enmime.Part) {
 		if isUTF8Charset(part.OrigCharset) && !isUTF8Charset(part.Charset) {
 			return true
 		}
-		if !isBodyPart(part) || isUTF8Charset(part.Charset) && utf8.Valid(part.Content) {
-			return false
-		}
-		return bytes.ContainsFunc(part.Content, func(r rune) bool { return r >= utf8.RuneSelf || r == '\x1b' })
+		return isBodyPart(part) && (!isUTF8Charset(part.Charset) || !utf8.Valid(part.Content))
 	})
 	if len(candidates) == 0 {
 		return
@@ -71,7 +68,7 @@ func restoreDeclaredCharset(raw []byte, root *enmime.Part) {
 			continue
 		case "utf-8", "us-ascii", "windows-1252":
 			// Mail clients often use these defaults for other encodings.
-			if label != "" && !strings.EqualFold(label, part.Charset) && !textutil.IsNonASCIIUTF8(data) {
+			if (label == "" || !strings.EqualFold(label, part.Charset)) && !textutil.IsNonASCIIUTF8(data) {
 				continue
 			}
 		}

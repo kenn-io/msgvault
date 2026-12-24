@@ -4,15 +4,20 @@ import (
 	"bytes"
 	"encoding/binary"
 	"io"
+	"strings"
 	"testing"
 
 	pstlib "github.com/mooijtech/go-pst/v6/pkg"
 	"github.com/mooijtech/go-pst/v6/pkg/properties"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/text/encoding/japanese"
 )
 
 func TestDecodeHTMLBody(t *testing.T) {
+	want := "<meta charset=windows-1252>" + strings.Repeat("こんにちは世界。今日はいい天気ですね。", 10)
+	body, err := japanese.ShiftJIS.NewEncoder().String(want)
+	require.NoError(t, err)
 	const text = "<p>Grüße, café</p>"
 	for _, tc := range []struct {
 		name     string
@@ -20,6 +25,7 @@ func TestDecodeHTMLBody(t *testing.T) {
 		data     string
 		want     string
 	}{
+		{"default meta without code page", 0, body, want},
 		{"missing code page", 0, "<meta charset=koi8-r>\xf0\xd2\xc9\xd7\xc5\xd4\x00", "<meta charset=koi8-r>Привет"},
 		{"unknown code page", 12345, "<meta charset=koi8-r>\xf0\xd2\xc9\xd7\xc5\xd4", "<meta charset=koi8-r>Привет"},
 		{"code page wins", 1251, "<meta charset=koi8-r>\xcf\xf0\xe8\xe2\xe5\xf2", "<meta charset=koi8-r>Привет"},
