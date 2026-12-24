@@ -298,14 +298,23 @@ msgvault identity matches link-beeper --undo --batch <id> --dry-run
 msgvault identity matches link-beeper --undo --batch <id>
 ```
 
-Undo removes the links and person memberships the batch added. A link stays if
-you confirmed it or another match supports it. A membership added later stays,
-unless it came from a contact card that no longer matches. If participants stay linked
-and any of them joined the person outside a batch, they all stay on that person.
-After a person merge, undo removes the batch’s links, but the participants stay
-on the merged person. The preview counts only memberships the
-batch added, not the ones contact cards lose. Undoing a batch twice has no
-further effect.
+Undo removes the links the batch added and takes the participants it added to a
+saved person back off that person, with these exceptions:
+
+- A link stays if you confirmed it or another match supports it. Participants
+  who are still linked this way stay on the person.
+- Participants added to the person after the batch stay, unless a contact card
+  added them and no longer matches.
+- If a participant the batch added is still linked to someone who joined the
+  person another way, both stay. For example, a batch adds Ana's new X account
+  to her saved person, and you later link her email address to that account.
+  Undo unlinks her old and new X accounts, but the new account and the email
+  address both stay on her saved person.
+- If you merged the person with another after the batch, everyone stays on the
+  merged person. Undo still removes the batch's links.
+
+The preview counts only the memberships undo will remove from the batch, not the
+ones contact cards lose. Undoing a batch twice has no further effect.
 
 Undo also rejects the batch's matches, so `link-beeper` won't reconnect those
 participants, even through someone else. Other imports can still link them. To
