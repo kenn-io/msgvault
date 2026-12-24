@@ -2687,6 +2687,32 @@ func TestImportWatermarkHeldOnFetchError(t *testing.T) {
 	require.Equal(1, count, "the missed message must be archived once the fetch heals")
 }
 
+func TestImportRechecksFailedReplyOnResume(t *testing.T) {
+	f := newFakeBeeper(t)
+	f.pageSize = 1
+	ch := recentChat()
+	reply := &ch.Msgs[4]
+	reply.IsSender, reply.SenderID, reply.SenderName = true, "@me:beeper.local", "Test User"
+	reply.SendStatus = "FAIL_RETRIABLE"
+	f.addChat(ch)
+	imp, st, done := newTestImporter(t, f)
+	defer done()
+
+	sum, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal", Limit: 1})
+	require.NoError(t, err)
+	require.EqualValues(t, 1, sum.MessagesProcessed)
+	const query = "SELECT is_sent FROM messages WHERE source_message_id='s4'"
+	var sent bool
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), query).Scan(&sent))
+	require.False(t, sent)
+
+	reply.SendStatus = "SUCCESS"
+	_, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
+	require.NoError(t, err)
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), query).Scan(&sent))
+	assert.True(t, sent)
+}
+
 func TestImportRechecksFailedReply(t *testing.T) {
 	for _, tc := range []struct {
 		name  string

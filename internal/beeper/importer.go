@@ -1083,22 +1083,17 @@ func (imp *Importer) syncChat(ctx context.Context, syncID, sourceID int64, ch *C
 	// A chat that was empty when backfilled has Done set but no incremental
 	// cursor; re-walk it from scratch (cheap) so its first messages are seen.
 	// An unfinished chat that already has a Newest cursor (resumed backfill or
-	// re-anchored unfinished chat) fetches newer messages first while Done
-	// remains false, then completes older history so newer messages cannot be
-	// stranded behind an advancing discovery watermark.
-	if !cs.Done || cs.Newest == "" {
-		fetchErrsBefore := sum.FetchErrors
-		if !cs.Done && cs.Newest != "" {
-			err = imp.incrementalChat(ctx, cc, sum)
-		}
-		if err == nil && !sum.Stopped && !cc.limitReached() && sum.FetchErrors == fetchErrsBefore {
-			err = imp.backfillChat(ctx, cc, state, sum)
-		}
-	} else {
+	// re-anchored unfinished chat) fetches newer messages and refreshes
+	// archived replies before continuing older history.
+	fetchErrsBefore := sum.FetchErrors
+	if cs.Newest != "" {
 		err = imp.incrementalChat(ctx, cc, sum)
-		if err == nil && !sum.Stopped && !cc.limitReached() {
+		if err == nil && !sum.Stopped && !cc.limitReached() && (cs.Done || sum.FetchErrors == fetchErrsBefore) {
 			err = imp.reconcileChat(ctx, cc, reconcileCutoff, sum)
 		}
+	}
+	if (!cs.Done || cs.Newest == "") && err == nil && !sum.Stopped && !cc.limitReached() && sum.FetchErrors == fetchErrsBefore {
+		err = imp.backfillChat(ctx, cc, state, sum)
 	}
 	if err != nil {
 		return sum.MessagesProcessed - before, tailProbeComplete, err
