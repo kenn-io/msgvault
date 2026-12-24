@@ -14,6 +14,7 @@ import (
 	"go.kenn.io/msgvault/internal/draftlint"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/textutil"
+	"go.kenn.io/msgvault/internal/verification"
 )
 
 // chatDraftOutput reports a local chat draft. Location is always msgvault:
@@ -50,14 +51,15 @@ func chatDraftAuthorizer(grant *agentgrant.Grant, permissions ...agentgrant.Perm
 	}
 }
 
-// redactChatDraft keeps delete access metadata-only and hides reply parent IDs
+// redactChatDraft keeps delete access metadata-only, withholds sign-in codes, and hides reply parent IDs
 // from lifecycle operations that do not authorize the parent message.
 func redactChatDraft(grant *agentgrant.Grant, draft store.ChatDraft) store.ChatDraft {
 	if grant == nil {
 		return draft
 	}
 	selected, ok := grant.MatchingSource(agentgrant.SourceRef{Type: draft.SourceType, Identifier: draft.SourceIdentifier})
-	if !ok || !grant.HasPermission(agentgrant.PermissionDraftEdit) {
+	if !ok || !grant.HasPermission(agentgrant.PermissionDraftEdit) ||
+		!grant.HasPermission(agentgrant.PermissionVerificationRead) && verification.Is(verification.Content{Text: draft.Body}) {
 		draft.Body = ""
 	}
 	if !ok || len(selected.IncomingSenderKeys) > 0 {
@@ -110,38 +112,24 @@ func (a *storeAPIAdapter) runCLIChatDraftCreate(
 		return senders, err
 	}
 	in := draftlint.Input{Kind: "compose", Channel: "chat", Body: intent.Body}
-	var lint draftlint.Result
-	check := func(ctx context.Context, sourceID int64) error {
-		var err error
-		if intent.ReplyTo != 0 {
-			in.Thread, err = a.replyThreadLint(ctx, grant, incoming, sourceID, intent.ConversationID, intent.ReplyTo, nil)
-			if err != nil {
-				return err
-			}
+	dest, err := a.store.ResolveChatDraftContext(ctx, intent.ConversationID, intent.ReplyTo, authorize)
+	if err != nil {
+		if sourceFullyAuthorized {
+			grant = nil
 		}
-		lint, _, err = a.gateDraftLint(in, intent.draftLintOptions, intent.JSON, emit)
-		return err
+		return chatDraftStoreError(err, grant)
 	}
-	if intent.ValidateOnly {
-		dest, err := a.store.ResolveChatDraftContext(ctx, intent.ConversationID, intent.ReplyTo, authorize)
-		if err != nil {
-			if sourceFullyAuthorized {
-				grant = nil
-			}
-			return chatDraftStoreError(err, grant)
-		}
-		return check(ctx, dest.SourceID)
-	}
-	var draft store.ChatDraft
-	var err error
 	if intent.ReplyTo != 0 {
-		draft, err = a.store.CreateChatDraftWithCheckContext(ctx, intent.ConversationID, intent.ReplyTo, intent.Body, authorize, check)
-	} else {
-		if err := check(ctx, 0); err != nil {
+		in.Thread, err = a.replyThreadLint(ctx, grant, incoming, dest.SourceID, intent.ConversationID, intent.ReplyTo, nil)
+		if err != nil {
 			return err
 		}
-		draft, err = a.store.CreateChatDraftContext(ctx, intent.ConversationID, 0, intent.Body, authorize)
 	}
+	lint, done, err := a.gateDraftLint(in, intent.draftLintOptions, intent.JSON, emit)
+	if done || err != nil {
+		return err
+	}
+	draft, err := a.store.CreateChatDraftContext(ctx, intent.ConversationID, intent.ReplyTo, intent.Body, authorize)
 	if err != nil {
 		if sourceFullyAuthorized {
 			grant = nil // the grant covers this source, so later errors reveal nothing to hide

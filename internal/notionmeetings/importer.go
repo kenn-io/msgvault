@@ -284,10 +284,11 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 		meeting, loadErr := imp.retrieveMeeting(ctx, id)
 		if loadErr != nil {
 			sum.Errors++
-			if ctx.Err() != nil || !transcriptTemporarilyUnavailable(loadErr) {
+			if ctx.Err() != nil || errors.Is(loadErr, ErrUnauthorized) {
 				return sum, fmt.Errorf("load pending Notion meeting %s: %w", id, loadErr)
 			}
-			if errors.Is(loadErr, ErrProvider) {
+			// Any other failure concerns this meeting only.
+			if errors.Is(loadErr, ErrProvider) || !transcriptTemporarilyUnavailable(loadErr) {
 				hardErrors = append(hardErrors, fmt.Errorf("load pending Notion meeting %s: %w", id, loadErr))
 			}
 			pending.NextAttemptAt = now.Add(transcriptRetryCadence).Format(time.RFC3339)

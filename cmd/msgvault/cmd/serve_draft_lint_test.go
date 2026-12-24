@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -661,86 +660,35 @@ func TestDraftReplyLatestMine(t *testing.T) {
 }
 
 func TestDraftReplyPartialCheck(t *testing.T) {
-	for _, tc := range []struct {
-		name     string
-		read     agentgrant.Permission
-		wantPart string
-	}{
-		{"write only", "", "who the message was addressed to"},
-		{"limited", agentgrant.PermissionMessageRead, "the newest message in the thread"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := newDraftReplyFixture(t)
-			a := f.grantedAdapter()
-			ref := draftSourceRef(f.source)
-			ref.SenderKeys = []string{store.NormalizeIdentifierForCompare(testutil.IMAPTestUsername)}
-			grant := &agentgrant.Grant{Permissions: []agentgrant.Permission{agentgrant.PermissionDraftCreate}, Sources: []agentgrant.SourceRef{ref}}
-			if tc.read != "" {
-				grant.Permissions = append(grant.Permissions, tc.read)
-				grant.Sources[0].IncomingSenderKeys = []string{"sender@example.com", testutil.IMAPTestUsername}
-			}
-			addReplyThreadMessage(t, f, testutil.IMAPTestUsername)
-			refuse := func() string {
-				t.Helper()
-				events, err := f.runAs(t, a, grant, "--body", "Thanks", "--strict", "--json")
-				require.EqualError(t, err, "draft_lint_failed")
-				require.Len(t, events, 1)
-				return events[0].Data
-			}
-			before := refuse()
-			if tc.read != "" {
-				hidden := addReplyThreadMessage(t, f, "hidden@example.test")
-				assert.Equal(t, before, refuse())
-				_, err := f.store.DB().ExecContext(t.Context(), f.store.Rebind("UPDATE messages SET sent_at = NULL WHERE id = ?"), hidden)
-				require.NoError(t, err)
-				assert.Equal(t, before, refuse())
-				_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind("UPDATE messages SET received_at = ? WHERE id = ?"), time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC), hidden)
-				require.NoError(t, err)
-			}
-			assert.Contains(t, before, tc.wantPart)
-			assert.NotContains(t, before, "@")
-			assert.NotContains(t, before, "Parent body")
-			assertDraftRows(t, f.store)
-
-			events, err := f.runAs(t, a, grant, "--body", "Thanks", "--strict", "--override-reply-gates", "--json")
-			require.NoError(t, err)
-			var receipt draftReplyOutput
-			require.NoError(t, json.Unmarshal([]byte(events[0].Data), &receipt))
-			require.Equal(t, "created", receipt.Status)
-			warnings := receipt.Warnings
-			if tc.read != "" {
-				require.Len(t, warnings, 2)
-				assert.Equal(t, "latest_message_is_mine", warnings[0].Code)
-				warnings = warnings[1:]
-			}
-			require.Len(t, warnings, 1)
-			assert.Equal(t, "thread_check_partial", warnings[0].Code)
-			assert.Equal(t, "warn", warnings[0].Severity)
-			assert.Contains(t, warnings[0].Message, "partial")
-			assert.Contains(t, before, warnings[0].Message)
-
-			if tc.read == "" {
-				return
-			}
-			grant.Permissions = []agentgrant.Permission{agentgrant.PermissionDraftCreate, agentgrant.PermissionSearchRead}
-			grant.Sources[0].IncomingSenderKeys = nil
-			events, err = f.runAs(t, a, grant, "--body", "Thanks", "--strict", "--validate-only", "--json")
-			require.NoError(t, err)
-			assert.Equal(t, true, lintObject(t, events)["valid"])
-			assert.NotContains(t, events[0].Data, "thread_check_partial")
-		})
-	}
-}
-
-func TestDraftReplyUndatedParent(t *testing.T) {
 	f := newDraftReplyFixture(t)
-	_, err := f.store.DB().ExecContext(t.Context(), f.store.Rebind("UPDATE messages SET sent_at = NULL WHERE id = ?"), f.parentID)
+	a := f.grantedAdapter()
+	ref := draftSourceRef(f.source)
+	ref.SenderKeys = []string{store.NormalizeIdentifierForCompare(testutil.IMAPTestUsername)}
+	ref.IncomingSenderKeys = []string{"sender@example.com", testutil.IMAPTestUsername}
+	grant := &agentgrant.Grant{Permissions: []agentgrant.Permission{agentgrant.PermissionDraftCreate, agentgrant.PermissionMessageRead}, Sources: []agentgrant.SourceRef{ref}}
+	addReplyThreadMessage(t, f, testutil.IMAPTestUsername)
+	refuse := func() string {
+		t.Helper()
+		events, err := f.runAs(t, a, grant, "--body", "Thanks", "--strict", "--json")
+		require.EqualError(t, err, "draft_lint_failed")
+		require.Len(t, events, 1)
+		return events[0].Data
+	}
+	before := refuse()
+	addReplyThreadMessage(t, f, "hidden@example.test")
+	assert.Equal(t, before, refuse())
+	assert.Contains(t, before, "the newest message in the thread")
+	assert.NotContains(t, before, "latest_message_is_mine")
+	assertDraftRows(t, f.store)
+
+	events, err := f.runAs(t, a, grant, "--body", "Thanks", "--strict", "--override-reply-gates", "--json")
 	require.NoError(t, err)
-	events, err := f.run(t, f.grantedAdapter(), "--body", "Thanks", "--strict", "--override-reply-gates", "--validate-only", "--json")
-	require.NoError(t, err)
-	assert.Equal(t, true, lintObject(t, events)["valid"])
-	assert.Contains(t, events[0].Data, "thread_check_partial")
-	assert.Contains(t, events[0].Data, "the newest message in the thread")
+	var receipt draftReplyOutput
+	require.NoError(t, json.Unmarshal([]byte(events[0].Data), &receipt))
+	require.Equal(t, "created", receipt.Status)
+	require.Len(t, receipt.Warnings, 1)
+	assert.Equal(t, "thread_check_partial", receipt.Warnings[0].Code)
+	assert.Equal(t, "warn", receipt.Warnings[0].Severity)
 }
 
 func TestGmailDraftReplyCcOnly(t *testing.T) {
@@ -807,129 +755,44 @@ func TestDraftChatReplyGates(t *testing.T) {
 	assert.Contains(t, events[0].Data, "not_addressed")
 }
 
-func TestDraftThreadDeletedLinkedParent(t *testing.T) {
-	for _, tc := range []struct{ provider, account, owner, peer, kind string }{
-		{"discord", "guild", "123", "456", "channel"},
-		{"slack", "T1:U1", "T1:U1", "T1:U2", "channel"},
-		{"teams", "owner@example.test", "owner-id", "peer-id", "channel"},
-		{"teams", "owner@example.test", "owner-id", "peer-id", "group_chat"},
-	} {
-		t.Run(tc.provider+"/"+tc.kind, func(t *testing.T) {
-			ctx := t.Context()
-			st := testutil.NewTestStore(t)
-			src, err := st.GetOrCreateSource(tc.provider, tc.account)
-			require.NoError(t, err)
-			conv, err := st.EnsureConversationWithType(src.ID, "C1", tc.kind, "General")
-			require.NoError(t, err)
-			identifier := tc.provider
-			if tc.provider == "discord" {
-				identifier = "discord_user_id"
-				require.NoError(t, st.SetConversationMetadataContext(ctx, conv, sql.NullString{String: `{"discord_channel_type":11}`, Valid: true}))
-			}
-			me, err := st.EnsureParticipantByIdentifier(identifier, tc.owner, "Owner")
-			require.NoError(t, err)
-			require.NoError(t, st.AddAccountIdentity(src.ID, tc.owner, "manual"))
-			peer, err := st.EnsureParticipantByIdentifier(identifier, tc.peer, "Peer")
-			require.NoError(t, err)
-			sent := time.Now().UTC()
-			add := func(key string, sender int64, at time.Time) int64 {
-				t.Helper()
-				id, err := st.UpsertMessage(&store.Message{
-					SourceID: src.ID, ConversationID: conv, SourceMessageID: key, MessageType: tc.provider,
-					SenderID: sql.NullInt64{Int64: sender, Valid: true}, SentAt: sql.NullTime{Time: at, Valid: true},
-				})
-				require.NoError(t, err)
-				return id
-			}
-			root := add("root", me, sent)
-			copyID := add("copy", me, sent)
-			target := add("question", peer, sent.Add(time.Minute))
-			if tc.kind == "channel" {
-				require.NoError(t, st.ReplaceMessageRecipientsContext(ctx, target, "mention", []int64{me}, []string{"Owner"}))
-				add("answer", me, sent.Add(2*time.Minute))
-			}
-			link := func() {
-				t.Helper()
-				require.NoError(t, st.SetReplyToContext(ctx, src.ID, "question", "root"))
-				if tc.kind == "channel" {
-					require.NoError(t, st.SetReplyToContext(ctx, src.ID, "answer", "root"))
-				}
-			}
-			link()
-			a := &storeAPIAdapter{store: st}
-			args := []string{"draft-compose", "--conversation", strconv.FormatInt(conv, 10), "--reply-to", strconv.FormatInt(target, 10),
-				"--body", "Thanks", "--json"}
-			events, err := lintRun(t, a, nil, append(args, "--validate-only")...)
-			require.NoError(t, err)
-			require.Len(t, events, 1)
-			if tc.kind == "channel" {
-				require.Contains(t, events[0].Data, "latest_message_is_mine")
-			} else {
-				require.NotContains(t, events[0].Data, "latest_message_is_mine")
-				require.NotContains(t, events[0].Data, "not_addressed")
-			}
-			require.NotContains(t, events[0].Data, "thread_check_partial")
-
-			// A later sync can link live replies back to the original, soft-deleted root.
-			_, err = st.MergeDuplicates(ctx, copyID, []int64{root}, "dedup")
-			require.NoError(t, err)
-			link()
-			parent, err := st.GetMessageReplyToMessageIDContext(ctx, target)
-			require.NoError(t, err)
-			require.Equal(t, sql.NullInt64{Int64: root, Valid: true}, parent)
-			events, err = lintRun(t, a, nil, append(args, "--validate-only")...)
-			require.NoError(t, err)
-			require.Len(t, events, 1)
-			assert.Contains(t, events[0].Data, "thread_check_partial")
-			events, err = lintRun(t, a, nil, append(args, "--strict")...)
-			require.EqualError(t, err, "draft_lint_failed")
-			require.Len(t, events, 1)
-			assert.Contains(t, events[0].Data, "thread_check_partial")
-			assertDraftRows(t, st)
-
-			events, err = lintRun(t, a, nil, append(args, "--strict", "--override-reply-gates")...)
-			require.NoError(t, err)
-			assert.Equal(t, "created", lintObject(t, events)["status"])
-			assert.Contains(t, events[0].Data, "thread_check_partial")
-		})
-	}
-}
-
 func TestDraftThreadRestrictedGrantHidesArchivedLinkedParent(t *testing.T) {
-	for _, tc := range []struct{ provider, account, owner, peer, hidden string }{
-		{"slack", "T1:U1", "T1:U1", "T1:U2", "T1:U3"},
-		{"teams", "owner@example.test", "owner-id", "peer-id", "hidden-id"},
-	} {
-		t.Run(tc.provider, func(t *testing.T) {
+	for _, kind := range []string{"channel", "direct_chat"} {
+		t.Run(kind, func(t *testing.T) {
 			ctx := t.Context()
 			st := testutil.NewTestStore(t)
-			src, err := st.GetOrCreateSource(tc.provider, tc.account)
+			src, err := st.GetOrCreateSource("slack", "T1:U1")
 			require.NoError(t, err)
-			conv, err := st.EnsureConversationWithType(src.ID, "C1", "channel", "General")
+			conv, err := st.EnsureConversationWithType(src.ID, "C1", kind, "General")
 			require.NoError(t, err)
-			me, err := st.EnsureParticipantByIdentifier(tc.provider, tc.owner, "Owner")
+			me, err := st.EnsureParticipantByIdentifier("slack", src.Identifier, "Owner")
 			require.NoError(t, err)
-			require.NoError(t, st.AddAccountIdentity(src.ID, tc.owner, "manual"))
-			peer, err := st.EnsureParticipantByIdentifier(tc.provider, tc.peer, "Peer")
+			require.NoError(t, st.AddAccountIdentity(src.ID, src.Identifier, "manual"))
+			peer, err := st.EnsureParticipantByIdentifier("slack", "T1:U2", "Peer")
 			require.NoError(t, err)
-			hidden, err := st.EnsureParticipantByIdentifier(tc.provider, tc.hidden, "Hidden")
+			hidden, err := st.EnsureParticipantByIdentifier("slack", "T1:U3", "Hidden")
 			require.NoError(t, err)
 			sent := time.Now().UTC()
 			target, err := st.PersistMessageContext(ctx, &store.MessagePersistData{
 				Message: &store.Message{
-					SourceID: src.ID, ConversationID: conv, SourceMessageID: "reply", MessageType: tc.provider,
+					SourceID: src.ID, ConversationID: conv, SourceMessageID: "reply", MessageType: "slack",
 					SenderID: sql.NullInt64{Int64: peer, Valid: true}, SentAt: sql.NullTime{Time: sent, Valid: true},
 				},
 				Recipients: []store.RecipientSet{
 					{Type: "from", ParticipantIDs: []int64{peer}, EmailAddresses: []string{"peer@example.test"}},
-					{Type: "mention", ParticipantIDs: []int64{me}},
 				},
 			})
 			require.NoError(t, err)
+			_, err = st.PersistMessageContext(ctx, &store.MessagePersistData{
+				Message: &store.Message{SourceID: src.ID, ConversationID: conv, SourceMessageID: "later", MessageType: "slack",
+					SenderID: sql.NullInt64{Int64: me, Valid: true}, SentAt: sql.NullTime{Time: sent.Add(time.Minute), Valid: true}},
+				Recipients: []store.RecipientSet{{Type: "from", ParticipantIDs: []int64{me}, EmailAddresses: []string{"owner@example.test"}}},
+			})
+			require.NoError(t, err)
+			require.NoError(t, st.AddAccountIdentity(src.ID, "owner@example.test", "manual"))
 			a := &storeAPIAdapter{store: st}
 			grant := &agentgrant.Grant{
 				Permissions: []agentgrant.Permission{agentgrant.PermissionDraftCreate, agentgrant.PermissionMessageRead},
-				Sources:     []agentgrant.SourceRef{{Type: tc.provider, Identifier: src.Identifier, IncomingSenderKeys: []string{"peer@example.test"}}},
+				Sources:     []agentgrant.SourceRef{{Type: "slack", Identifier: src.Identifier, IncomingSenderKeys: []string{"peer@example.test", "owner@example.test"}}},
 			}
 			args := []string{"draft-compose", "--conversation", strconv.FormatInt(conv, 10), "--reply-to", strconv.FormatInt(target, 10),
 				"--body", "Thanks", "--validate-only", "--json"}
@@ -940,7 +803,7 @@ func TestDraftThreadRestrictedGrantHidesArchivedLinkedParent(t *testing.T) {
 
 			_, err = st.PersistMessageContext(ctx, &store.MessagePersistData{
 				Message: &store.Message{
-					SourceID: src.ID, ConversationID: conv, SourceMessageID: "hidden-root", MessageType: tc.provider,
+					SourceID: src.ID, ConversationID: conv, SourceMessageID: "hidden-root", MessageType: "slack",
 					SenderID: sql.NullInt64{Int64: hidden, Valid: true}, SentAt: sql.NullTime{Time: sent.Add(-time.Minute), Valid: true},
 				},
 				Recipients: []store.RecipientSet{{Type: "from", ParticipantIDs: []int64{hidden}, EmailAddresses: []string{"hidden@example.test"}}},
@@ -952,104 +815,17 @@ func TestDraftThreadRestrictedGrantHidesArchivedLinkedParent(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, after, 1)
 			assert.Equal(t, before[0].Data, after[0].Data)
-			require.NoError(t, st.ReplaceMessageRecipientsContext(ctx, target, "mention", nil, nil))
-			unmentioned, err := lintRun(t, a, grant, args...)
-			require.NoError(t, err)
-			require.Len(t, unmentioned, 1)
-			assert.Contains(t, unmentioned[0].Data, "thread_check_partial")
-			assert.NotContains(t, unmentioned[0].Data, "not_addressed")
+			assert.NotContains(t, before[0].Data, "latest_message_is_mine")
+			assert.Equal(t, kind == "channel", strings.Contains(before[0].Data, "not_addressed"))
 		})
 	}
-}
-
-func TestDraftThreadDiscordUnresolvedParent(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	src, err := st.GetOrCreateSource("discord", "guild")
-	require.NoError(t, err)
-	conv, err := st.EnsureConversationWithType(src.ID, "C1", "channel", "General")
-	require.NoError(t, err)
-	me, err := st.EnsureParticipantByIdentifier("discord_user_id", "123", "Owner")
-	require.NoError(t, err)
-	require.NoError(t, st.AddAccountIdentity(src.ID, "123", "manual"))
-	peer, err := st.EnsureParticipantByIdentifier("discord_user_id", "456", "Peer")
-	require.NoError(t, err)
-	ref := sql.NullString{String: `{"discord_message_type":19,"referenced_message_id":"missing-parent"}`, Valid: true}
-	sent := sql.NullTime{Time: time.Now(), Valid: true}
-	// A synthetic From snapshot makes both messages visible to the limited grant.
-	from := store.RecipientSet{Type: "from", ParticipantIDs: []int64{peer}, EmailAddresses: []string{"peer@example.test"}}
-	parent, err := st.PersistMessageContext(t.Context(), &store.MessagePersistData{
-		Message:  &store.Message{SourceID: src.ID, ConversationID: conv, SourceMessageID: "parent", MessageType: "discord", SentAt: sent},
-		Metadata: &ref, Recipients: []store.RecipientSet{from},
-	})
-	require.NoError(t, err)
-	target, err := st.PersistMessageContext(t.Context(), &store.MessagePersistData{
-		Message: &store.Message{SourceID: src.ID, ConversationID: conv, SourceMessageID: "question", MessageType: "discord", SentAt: sent,
-			SenderID: sql.NullInt64{Int64: peer, Valid: true}},
-		Recipients: []store.RecipientSet{from, {Type: "mention", ParticipantIDs: []int64{me}}},
-	})
-	require.NoError(t, err)
-	require.NoError(t, st.SetMessageReplyContext(t.Context(), target, parent))
-	_, err = st.PersistMessageContext(t.Context(), &store.MessagePersistData{
-		Message:  &store.Message{SourceID: src.ID, ConversationID: conv, SourceMessageID: "sibling", MessageType: "discord", SentAt: sent, IsFromMe: true},
-		Metadata: &ref,
-	})
-	require.NoError(t, err)
-	a := &storeAPIAdapter{store: st}
-	args := []string{"draft-compose", "--conversation", strconv.FormatInt(conv, 10), "--reply-to", strconv.FormatInt(target, 10),
-		"--body", "Thanks", "--json"}
-	strict := slices.Concat(args, []string{"--strict", "--override-reply-gates"})
-	grant := &agentgrant.Grant{Permissions: []agentgrant.Permission{agentgrant.PermissionDraftCreate, agentgrant.PermissionMessageRead},
-		Sources: []agentgrant.SourceRef{{Type: "discord", Identifier: src.Identifier, IncomingSenderKeys: []string{"peer@example.test"}}}}
-	refuse := func(grant *agentgrant.Grant) string {
-		t.Helper()
-		events, err := lintRun(t, a, grant, append(args, "--strict")...)
-		require.EqualError(t, err, "draft_lint_failed")
-		require.Len(t, events, 1)
-		return events[0].Data
-	}
-	before := refuse(nil)
-	assert.JSONEq(t, `{"status":"refused","error":"draft_lint_failed","warnings":[{"code":"thread_check_partial","severity":"error",
-		"message":"The thread check was partial. Could not verify the thread this message belongs to."}]}`, before)
-	grantBefore := refuse(grant)
-	assert.JSONEq(t, `{"status":"refused","error":"draft_lint_failed","warnings":[{"code":"thread_check_partial","severity":"error",
-		"message":"The thread check was partial. Could not verify the newest message in the thread."}]}`, grantBefore)
-	assertDraftRows(t, st)
-
-	sent.Time = sent.Time.Add(-time.Hour)
-	_, err = st.UpsertMessage(&store.Message{SourceID: src.ID, ConversationID: conv, SourceMessageID: "missing-parent", MessageType: "discord", SentAt: sent,
-		Snippet: sql.NullString{String: "hidden text", Valid: true}})
-	require.NoError(t, err)
-	require.NoError(t, st.ResolveDeferredMessageRepliesContext(t.Context(), src.ID, "discord", 10))
-	assert.Equal(t, grantBefore, refuse(grant))
-	// The stored link alone also declares a parent on older messages.
-	require.NoError(t, st.SetMessageMetadataContext(t.Context(), parent, sql.NullString{}))
-	assert.Equal(t, grantBefore, refuse(grant))
-
-	// Confirm resolution connected the sibling for an unrestricted reader.
-	events, err := lintRun(t, a, nil, append(strict, "--validate-only")...)
-	require.NoError(t, err)
-	assert.Equal(t, true, lintObject(t, events)["valid"])
-	assert.Contains(t, events[0].Data, "latest_message_is_mine")
-
-	// With the override the grant still gets findings from visible messages.
-	require.NoError(t, st.ReplaceMessageRecipientsContext(t.Context(), target, "mention", nil, nil))
-	events, err = lintRun(t, a, grant, strict...)
-	require.NoError(t, err)
-	require.Len(t, events, 1)
-	var created chatDraftOutput
-	require.NoError(t, json.Unmarshal([]byte(events[0].Data), &created))
-	assert.Equal(t, "created", created.Status)
-	require.Len(t, created.Warnings, 2)
-	assert.Equal(t, "not_addressed", created.Warnings[0].Code)
-	assert.Equal(t, "thread_check_partial", created.Warnings[1].Code)
-	assert.Equal(t, "warn", created.Warnings[1].Severity)
 }
 
 func TestDraftReplyGatesThroughAgentCLI(t *testing.T) {
 	f := newDraftReplyFixture(t)
 	server := mcpDraftTestDaemon(t, f.grantedAdapter(), nil)
 	addReplyThreadMessage(t, f, testutil.IMAPTestUsername)
-	ctx := mcpDraftAgentContext(t, server, f.source.ID, []string{"draft.create"})
+	ctx := mcpDraftAgentContext(t, server, f.source.ID, []string{"draft.create", "message.read"})
 	root := newTestRootCmd()
 	root.SetContext(ctx)
 	root.AddCommand(newDraftReplyCommand())
@@ -1062,8 +838,8 @@ func TestDraftReplyGatesThroughAgentCLI(t *testing.T) {
 	var receipt draftReplyOutput
 	require.NoError(t, json.Unmarshal(stdout.Bytes(), &receipt))
 	assert.Equal(t, "created", receipt.Status)
-	require.Len(t, receipt.Warnings, 1)
-	assert.Equal(t, "thread_check_partial", receipt.Warnings[0].Code)
+	require.NotEmpty(t, receipt.Warnings)
+	assert.Equal(t, "latest_message_is_mine", receipt.Warnings[0].Code)
 	assert.Equal(t, "warn", receipt.Warnings[0].Severity)
 }
 
@@ -1088,31 +864,6 @@ func TestDraftReplyIgnoresUnsentDraft(t *testing.T) {
 	events, err := f.run(t, a, "--body", "Another draft", "--strict", "--validate-only", "--json")
 	require.NoError(t, err)
 	assert.Equal(t, true, lintObject(t, events)["valid"])
-}
-
-func TestDraftReplyOriginalEnvelope(t *testing.T) {
-	f := newDraftReplyFixture(t)
-	a := f.grantedAdapter()
-	require.NoError(t, f.store.AddAccountIdentity(f.source.ID, "shop@example.test", "manual"))
-	raw, err := f.store.GetMessageRaw(f.parentID)
-	require.NoError(t, err)
-	for _, tc := range []struct {
-		role, snapshot, headers string
-		ccOnly                  bool
-	}{
-		{"cc", "shop@example.test", "To: peer@example.test", true},
-		{"to", "shop@example.test", "Cc: SHOP@example.test", false},
-		{"to", "shop@example.test", "To: peer@example.test\r\nCc: SHOP@example.test", true},
-		{"cc", "shop@example.test", "To: peer@example.test\r\nTo: SHOP@example.test", false},
-	} {
-		_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind("UPDATE message_recipients SET recipient_type = ?, email_address = ? WHERE message_id = ? AND recipient_type IN ('to','cc')"), tc.role, tc.snapshot, f.parentID)
-		require.NoError(t, err)
-		require.NoError(t, f.store.UpsertMessageRaw(f.parentID, bytes.Replace(raw, []byte("To: "+testutil.IMAPTestUsername), []byte(tc.headers), 1)))
-		events, err := f.run(t, a, "--body", "Thanks", "--validate-only", "--strict", "--json")
-		require.NoError(t, err)
-		assert.Equal(t, !tc.ccOnly, lintObject(t, events)["valid"])
-		assert.Equal(t, tc.ccOnly, strings.Contains(events[0].Data, "cc_only"))
-	}
 }
 
 func TestDraftReplyDelegatedOfflineParent(t *testing.T) {
@@ -1148,9 +899,12 @@ func TestDraftReplyGrantAliases(t *testing.T) {
 	f := newDraftReplyFixture(t)
 	other, err := f.store.GetOrCreateSource("gmail", "other@example.test")
 	require.NoError(t, err)
-	raw, err := f.store.GetMessageRaw(f.parentID)
+	alias, err := f.store.EnsureParticipant("alias@example.test", "", "example.test")
 	require.NoError(t, err)
-	require.NoError(t, f.store.UpsertMessageRaw(f.parentID, bytes.Replace(raw, []byte("To: "), []byte("To: alias@example.test\r\nCc: "), 1)))
+	owner, err := f.store.EnsureParticipant(testutil.IMAPTestUsername, "", "example.test")
+	require.NoError(t, err)
+	require.NoError(t, f.store.ReplaceMessageRecipientsContext(t.Context(), f.parentID, "to", []int64{alias}, []string{"alias@example.test"}))
+	require.NoError(t, f.store.ReplaceMessageRecipientsContext(t.Context(), f.parentID, "cc", []int64{owner}, []string{testutil.IMAPTestUsername}))
 	ref := draftSourceRef(f.source)
 	ref.SenderKeys = []string{store.NormalizeIdentifierForCompare(testutil.IMAPTestUsername)}
 	grant := &agentgrant.Grant{Permissions: []agentgrant.Permission{agentgrant.PermissionDraftCreate, agentgrant.PermissionMessageRead}, Sources: []agentgrant.SourceRef{ref}}

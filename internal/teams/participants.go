@@ -102,7 +102,7 @@ func (r *participantResolver) resolve(ctx context.Context, id *Identity, room in
 }
 
 func (r *participantResolver) resolveIdentity(ctx context.Context, room int64, id, name, email string) (int64, error) {
-	result, err := r.store.ResolveConversationParticipantContext(ctx, room, store.ConversationParticipantIdentity{IdentifierType: "teams", IdentifierValue: id, DisplayName: name, Email: email, PreserveEmailOwner: true})
+	result, err := r.store.ResolveConversationParticipantContext(ctx, room, store.ConversationParticipantIdentity{IdentifierType: "teams", IdentifierValue: id, DisplayName: name, Email: email})
 	if errors.Is(err, store.ErrConversationPolicyStale) || errors.Is(err, store.ErrPersonBindingConflict) {
 		pid, fallbackErr := r.store.EnsureParticipantByIdentifierContext(ctx, "teams", id, "")
 		if fallbackErr == nil {

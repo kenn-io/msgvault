@@ -14,7 +14,6 @@ import (
 	"go.kenn.io/msgvault/internal/draftlint"
 	imaplib "go.kenn.io/msgvault/internal/imap"
 	"go.kenn.io/msgvault/internal/sourcescope"
-	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/textutil"
 )
 
@@ -126,7 +125,7 @@ func (a *storeAPIAdapter) gateDraftLint(in draftlint.Input, options draftLintOpt
 // replyThreadLint runs only after authorization of the source and reply target.
 // A restricted grant always gets the same partial notice, even on a fully
 // visible thread. Never probe for messages outside its scope.
-func (a *storeAPIAdapter) replyThreadLint(ctx context.Context, grant *agentgrant.Grant, incoming []string, sourceID, conversationID, targetID int64, envelope *store.DraftReplyEnvelope) (*draftlint.Thread, error) {
+func (a *storeAPIAdapter) replyThreadLint(ctx context.Context, grant *agentgrant.Grant, incoming []string, sourceID, conversationID, targetID int64, selfAddresses []string) (*draftlint.Thread, error) {
 	const newest = "the newest message in the thread"
 	thread := &draftlint.Thread{}
 	if grant != nil {
@@ -135,7 +134,7 @@ func (a *storeAPIAdapter) replyThreadLint(ctx context.Context, grant *agentgrant
 			return thread, nil
 		}
 		senders := map[int64][]string{sourceID: incoming}
-		if envelope != nil {
+		if selfAddresses != nil {
 			sources, err := a.store.ListSourcesContext(ctx, "")
 			if err != nil {
 				return nil, draftReplyError("local_store_failed", err)
@@ -151,13 +150,13 @@ func (a *storeAPIAdapter) replyThreadLint(ctx context.Context, grant *agentgrant
 			thread.Partial = newest
 		}
 	}
-	facts, err := a.store.DraftThreadFactsContext(ctx, sourceID, conversationID, targetID, envelope)
+	facts, err := a.store.DraftThreadFactsContext(ctx, sourceID, conversationID, targetID, selfAddresses)
 	if err != nil {
 		return nil, draftReplyError("local_store_failed", err)
 	}
 	thread.LatestMine = facts.LatestMine
 	thread.CcOnly = facts.OnCc && !facts.OnTo
-	thread.NotAddressed = facts.Group && !facts.MissingParent && !facts.MissingIdentity && !facts.Mentioned && !facts.ReplyToMine
+	thread.NotAddressed = facts.Group && !facts.MissingIdentity && !facts.Mentioned && !facts.ReplyToMine
 	if thread.Partial == "" {
 		if facts.MissingThread {
 			thread.Partial = "the thread this message belongs to"

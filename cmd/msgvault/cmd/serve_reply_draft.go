@@ -58,7 +58,6 @@ type draftReplyTarget struct {
 	source           *store.Source
 	mailbox          string
 	raw              []byte
-	envelope         store.DraftReplyEnvelope
 	forward          bool
 	attachmentWrites *[]store.AttachmentWrite
 	grant            *agentgrant.Grant
@@ -376,6 +375,9 @@ func (a *storeAPIAdapter) resolveDraftTarget(
 			if err != nil || !allowed {
 				return draftReplyTarget{}, "", nil, draftReplyNotPermitted(errors.New("parent source is not available"))
 			}
+			if err := a.authorizeDelegatedDraftParent(ctx, grant, *parentID); err != nil {
+				return draftReplyTarget{}, "", nil, err
+			}
 		}
 	}
 
@@ -408,7 +410,6 @@ func (a *storeAPIAdapter) resolveDraftTarget(
 	}
 	var parentRecipients []store.MessageRecipient
 	var raw []byte
-	var envelope store.DraftReplyEnvelope
 	if isReply && parentID != nil && requestedFrom == "" {
 		for _, role := range []string{"to", "cc", "bcc"} {
 			recipients, err := a.store.GetMessageRecipientsContext(ctx, *parentID, role)
@@ -417,8 +418,6 @@ func (a *storeAPIAdapter) resolveDraftTarget(
 			}
 			parentRecipients = append(parentRecipients, recipients...)
 		}
-	}
-	if isReply && parentID != nil {
 		raw, err = a.store.GetMessageRawContext(ctx, *parentID)
 		if err != nil {
 			return draftReplyTarget{}, "", nil, draftReplyError("invalid_parent", fmt.Errorf("load raw MIME for message %d: %w", *parentID, err))
@@ -433,11 +432,6 @@ func (a *storeAPIAdapter) resolveDraftTarget(
 				continue
 			}
 			for _, address := range addresses {
-				if role == "To" {
-					envelope.To = append(envelope.To, address.Address)
-				} else {
-					envelope.Cc = append(envelope.Cc, address.Address)
-				}
 				parentRecipients = append(parentRecipients, store.MessageRecipient{EnvelopeAddress: address.Address})
 			}
 		}
@@ -497,7 +491,6 @@ func (a *storeAPIAdapter) resolveDraftTarget(
 			}
 		}
 		target.parent, target.raw = parent, raw
-		target.envelope = envelope
 	}
 	return target, from, selfAddresses, nil
 }
@@ -532,8 +525,7 @@ func (a *storeAPIAdapter) runCLIReplyDraft(
 		return err
 	}
 	in := emailDraftLintInput("reply", intent.Body, reply)
-	target.envelope.SelfAddresses = selfAddresses
-	in.Thread, err = a.replyThreadLint(ctx, req.Grant, target.incomingSenders, target.parentSource.ID, target.parent.ConversationID, intent.MessageID, &target.envelope)
+	in.Thread, err = a.replyThreadLint(ctx, req.Grant, target.incomingSenders, target.parentSource.ID, target.parent.ConversationID, intent.MessageID, selfAddresses)
 	if err != nil {
 		return err
 	}
@@ -576,6 +568,38 @@ func authorizeDelegatedDraftSource(grant *agentgrant.Grant, source *store.Source
 		return agentgrant.SourceRef{}, draftReplyNotPermitted(fmt.Errorf("source %d is not in grant %s", source.ID, grant.ID))
 	}
 	return selected, nil
+}
+
+// authorizeDelegatedDraftParent checks that the agent may read the message it
+// replies to, because the reply shows it the recipients and the subject.
+func (a *storeAPIAdapter) authorizeDelegatedDraftParent(ctx context.Context, grant *agentgrant.Grant, parentID int64) error {
+	if !grant.HasPermission(agentgrant.PermissionMessageRead) {
+		return draftReplyNotPermitted(errors.New("a reply shows the recipients and subject of the message, which needs message.read"))
+	}
+	if grant.HasPermission(agentgrant.PermissionVerificationRead) {
+		return nil
+	}
+	parent := []store.APIMessage{{ID: parentID}}
+	if err := a.store.PopulateMessageBodiesContext(ctx, parent); err != nil {
+		return draftReplyNotPermitted(errors.New("parent content classification is unavailable"))
+	}
+	if parent[0].BodyText == "" && parent[0].BodyHTML == "" {
+		// Reading the message would take the body from the original email.
+		raw, err := a.store.GetMessageRawContext(ctx, parentID)
+		if err == nil {
+			var parsed *mime.Message
+			if parsed, err = mime.Parse(raw); err == nil {
+				parent[0].BodyText, parent[0].BodyHTML = parsed.BodyText, parsed.BodyHTML
+			}
+		}
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return draftReplyNotPermitted(errors.New("parent content classification is unavailable"))
+		}
+	}
+	if api.HasVerificationContent(parent[0]) {
+		return draftReplyNotPermitted(errors.New("the message has verification content, which needs verification.read"))
+	}
+	return nil
 }
 
 func validateComposedDraftMetadata(draft imaplib.ReplyDraft) (string, error) {
