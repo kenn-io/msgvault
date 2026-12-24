@@ -29,7 +29,8 @@ func TestSearchOperatorsPreserveResults(t *testing.T) {
 	requirements.NoError(f.Store.ReplaceMessageRecipients(ids[1], "to", []int64{carol}, nil))
 	requirements.NoError(f.Store.ReplaceMessageRecipients(ids[1], "cc", []int64{bob}, nil))
 	requirements.NoError(f.Store.ReplaceMessageRecipients(ids[0], "bcc", []int64{carol}, nil))
-	labels := f.EnsureLabels(map[string]string{"work": "Work", "literal": "work_100%", "decoy": "workX100Z"}, "user")
+	labels := f.EnsureLabels(map[string]string{"work": "Work", "literal": "work_100%", "decoy": "workX100Z", "summer": "Été"}, "user")
+	requirements.NoError(f.Store.AddMessageLabels(t.Context(), ids[2], []int64{labels["summer"]}))
 	requirements.NoError(f.Store.AddMessageLabels(t.Context(), ids[0], []int64{labels["work"], labels["literal"]}))
 	requirements.NoError(f.Store.AddMessageLabels(t.Context(), ids[1], []int64{labels["decoy"]}))
 
@@ -74,6 +75,9 @@ func TestSearchOperatorsPreserveResults(t *testing.T) {
 		{"bcc:carol", []int64{ids[0]}},
 		{"from:alice | from:bob", []int64{ids[0], ids[1]}},
 		{"label:wor", []int64{ids[0], ids[1]}},
+		{"label:été", []int64{ids[2]}},
+		{"smaller:2K label:Été", []int64{ids[2]}},
+		{"-label:été", except(ids[2])},
 		{"from:a_lice", []int64{ids[2]}},
 		{"from:lice%tag", []int64{ids[2]}},
 		{"label:work_", []int64{ids[0]}},

@@ -74,6 +74,8 @@ type RelationshipRow struct {
 	PersonID           *int64               `json:"person_id,omitempty"`
 	Cadence            *RelationshipCadence `json:"cadence,omitempty"`
 	LastContactChannel string               `json:"last_contact_channel,omitempty"`
+	// SharedProfile marks a row whose saved person also covers another row.
+	SharedProfile bool `json:"shared_profile,omitempty"`
 }
 
 // RelationshipCadence is the additive, non-sensitive keep-in-touch context
@@ -289,9 +291,18 @@ func modalitiesFromMask(mask uint8) int {
 		identityindex.ModalityChat | identityindex.ModalityMeeting))
 }
 
-func (e *DuckDBEngine) buildRelationshipRollupSQL(now time.Time) (string, []any) {
-	daily := quoteIdentitySQLPath(e.parquetPath(identityindex.DatasetRelationshipDaily))
+func (e *DuckDBEngine) relationshipPeopleFromSQL(join, relationships string) string {
 	people := quoteIdentitySQLPath(e.parquetPath(identityindex.DatasetPeople))
+	return `FROM read_parquet('` + people + `') p
+` + join + ` ` + relationships + ` r USING (canonical_id)
+WHERE NOT p.is_owner`
+}
+
+func (e *DuckDBEngine) relationshipDailySQL() string {
+	return "read_parquet('" + quoteIdentitySQLPath(e.parquetPath(identityindex.DatasetRelationshipDaily)) + "')"
+}
+
+func (e *DuckDBEngine) buildRelationshipRollupSQL(now time.Time) (string, []any) {
 	queryText := `
 WITH request_clock AS (
 	SELECT ?::DOUBLE AS decay_rate, CAST(? AS DATE) AS request_date
@@ -310,7 +321,7 @@ WITH request_clock AS (
 	       sum(d.meeting_units)::BIGINT AS meeting_count,
 	       bit_or(d.modality_mask)::UTINYINT AS modality_mask,
 	       max(d.last_at)::TIMESTAMP AS last_at
-	FROM read_parquet('` + daily + `') d
+	FROM ` + e.relationshipDailySQL() + ` d
 	CROSS JOIN request_clock c
 	GROUP BY d.canonical_id
 )
@@ -324,9 +335,7 @@ SELECT r.canonical_id,
        r.meeting_count,
        r.modality_mask,
        r.last_at
-FROM indexed_relationships r
-JOIN read_parquet('` + people + `') p USING (canonical_id)
-WHERE NOT p.is_owner`
+` + e.relationshipPeopleFromSQL("JOIN", "indexed_relationships")
 	return queryText, []any{
 		identityindex.RelationshipDecayRate,
 		duckDBDateParam(now),
