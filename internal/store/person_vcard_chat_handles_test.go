@@ -109,10 +109,10 @@ func TestChatHandleEvidence(t *testing.T) {
 	adopted := snapshot()
 	want := []store.PersonVCardChatHandle{{ObservationID: id, Service: "signal", Value: "alice.01", NormalizedValue: "alice.01"}}
 	assert.Equal(t, want, adopted.ChatHandles)
-	for _, automatic := range []bool{true, false} {
-		_, err := st.DB().ExecContext(ctx, st.Rebind("UPDATE person_participants SET carddav_owned = ? WHERE participant_id = ?"), automatic, pid)
+	for _, ownership := range []struct{ cardDAV, match bool }{{true, false}, {false, true}, {false, false}} {
+		_, err := st.DB().ExecContext(ctx, st.Rebind("UPDATE person_participants SET carddav_owned = ?, match_owned = ? WHERE participant_id = ?"), ownership.cardDAV, ownership.match, pid)
 		require.NoError(t, err)
-		if automatic {
+		if ownership.cardDAV || ownership.match {
 			assert.Empty(t, snapshot().ChatHandles)
 		}
 	}
