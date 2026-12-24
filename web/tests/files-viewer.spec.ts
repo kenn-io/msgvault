@@ -1,7 +1,7 @@
 import { setKitTheme, stubOperationStatus } from './kit-ui';
 import { expect, test, type Page } from '@playwright/test';
 import { exploreHistoryState } from './explore-state';
-import { japaneseInvoicePDF, shortPagesPDF } from './pdf-fixture';
+import { japaneseInvoicePDF, scannedPagePDF, shortPagesPDF } from './pdf-fixture';
 
 function exploreURLState() {
   return {
@@ -267,6 +267,16 @@ test('PDF preview decodes text with a Japanese character map', async ({ page, ba
   await prepare(page, baseURL, file('invoice.pdf', 'application/pdf', 'pdf'), japaneseInvoicePDF());
   await page.getByText('invoice.pdf', { exact: true }).click();
   await expect(page.locator('.textLayer')).toContainText('御請求書');
+});
+
+test('PDF preview renders a JPEG 2000 scan and loads the standard Symbol font', async ({ page, baseURL }) => {
+  await prepare(page, baseURL, file('scan.pdf', 'application/pdf', 'pdf'), scannedPagePDF());
+  const font = page.waitForResponse('**/standard_fonts/FoxitSymbol.pfb');
+  await page.getByText('scan.pdf', { exact: true }).click();
+  expect((await font).ok()).toBe(true);
+  await expect.poll(() => page.locator('.pdf-preview canvas').evaluate((canvas: HTMLCanvasElement) =>
+    Array.from(canvas.getContext('2d')!.getImageData(canvas.width / 2, canvas.height / 2, 1, 1).data)
+  )).toEqual([255, 0, 0, 255]);
 });
 
 test('PDF reading preserves selection, page tracking, shortcuts, and focus', async ({ page, baseURL }) => {
