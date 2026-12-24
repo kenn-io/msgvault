@@ -360,6 +360,11 @@ func (s *Store) mergePersonsOnce(
 			return err
 		}
 
+		cleanCards, err := s.cleanCardDAVResourcesTx(ctx, tx, 0, survivor.ID, absorbed.ID)
+		if err != nil {
+			return err
+		}
+
 		restrictedMailboxes, err := s.endAbsorbedDeliveryPoliciesTx(ctx, tx, absorbed, request.Actor)
 		if err != nil {
 			return err
@@ -508,6 +513,9 @@ func (s *Store) mergePersonsOnce(
 			return err
 		}
 		if err := s.invalidateInferenceExportChangesTx(ctx, tx, inferenceBefore); err != nil {
+			return err
+		}
+		if err := s.refreshCardDAVLocalHashesTx(ctx, tx, cleanCards); err != nil {
 			return err
 		}
 		if err := s.recordPersonMergePostRowsTx(

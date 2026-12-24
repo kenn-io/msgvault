@@ -722,7 +722,7 @@ func (c *ActionController) exportOneAttachment(att query.AttachmentInfo) (export
 		exported := result.Files[0]
 		marker := c.markUntrusted
 		if marker == nil {
-			marker = markAttachmentUntrusted
+			marker = export.MarkUntrusted
 		}
 		if err := marker(exported.Path); err != nil {
 			return exported, false, fmt.Errorf("mark downloaded attachment as untrusted: %w", err)

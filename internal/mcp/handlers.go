@@ -557,7 +557,7 @@ func translateDaemonRequestError(err error) *toolResult {
 
 	var message string
 	switch coded.APIErrorCode() {
-	case "permission_denied", "unsupported_agent_scope", "invalid_meeting_subtitles", "invalid_meeting_format", "context_budget_too_small":
+	case "permission_denied", "unsupported_agent_scope", "search_index_incomplete", "mailbox_not_synced", "invalid_meeting_subtitles", "invalid_meeting_format", "context_budget_too_small":
 		// These known public diagnostics explain how the caller can repair the request.
 		message = coded.APIErrorCode() + ": " + daemonErrorMessage(err)
 	case "unauthorized":
@@ -2148,6 +2148,8 @@ type attachmentExportFile interface {
 	Close() error
 }
 
+var markUntrusted = export.MarkUntrusted
+
 var createAttachmentExportFile = func(path string, mode os.FileMode) (attachmentExportFile, string, error) {
 	return export.CreateExclusiveFile(path, mode)
 }
@@ -2271,10 +2273,7 @@ func (h *handlers) exportAttachment(ctx context.Context, req toolRequest) (*tool
 	}
 
 	// Sanitize and deduplicate filename.
-	filename := export.AttachmentFilename(att.Filename)
-	if filename == "" || filename == "." {
-		filename = att.ContentHash
-	}
+	filename := export.AttachmentFilename(att.Filename, att.ContentHash)
 	f, outPath, err := createAttachmentExportFile(filepath.Join(destDir, filename), 0600)
 	if err != nil {
 		return nil, newInternalError("create attachment export", err)
@@ -2289,11 +2288,13 @@ func (h *handlers) exportAttachment(ctx context.Context, req toolRequest) (*tool
 		_ = os.Remove(outPath)
 		return nil, newInternalError("close attachment export", closeErr)
 	}
-
 	resp := exportAttachmentResponse{
 		Path:     outPath,
 		Filename: filepath.Base(outPath),
 		Size:     int64(len(data)),
+	}
+	if err := markUntrusted(outPath); err != nil {
+		resp.Warning = export.UnmarkedWarning(resp.Filename, err)
 	}
 	return jsonResult(resp)
 }
@@ -2740,7 +2741,7 @@ func (h *handlers) stageDeletion(ctx context.Context, req toolRequest) (*toolRes
 	}
 
 	if err := h.saveDeletionManifest(ctx, manifest); err != nil {
-		return nil, newInternalError("save deletion manifest", err)
+		return dependencyError("save deletion manifest", err)
 	}
 
 	return jsonResult(stageDeletionResponse{
