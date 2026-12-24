@@ -39,7 +39,7 @@ type toolDiscoveryResponse struct {
 
 var stableToolDiscoveryDefinition = readDefinition(
 	ToolSearchTools,
-	"Find available MCP tools for a task using tool names, descriptions, and input metadata. Does not search archive content or run the matched tools. Use tools/list for complete input schemas.",
+	"Find available MCP tools for a task using tool names, descriptions, and input metadata. Does not search archive content or run the matched tools. Use tools/list for complete input schemas. Live calendar tools are separate from archived events."+calendarWriteGuide,
 	closedObject(map[string]*jsonschema.Schema{
 		"query": {Type: "string", MinLength: new(1), Description: "Task description or tool/input name; 1-512 UTF-8 bytes, with non-whitespace text"},
 		"limit": boundedIntegerSchema("Maximum results (default 5, max 20)", 1, maxToolDiscoveryResults),
@@ -81,11 +81,15 @@ func (h *handlers) searchTools(ctx context.Context, req toolRequest) (*toolResul
 func discoverTools(definitions []toolDefinition, query string, limit int) (*toolResult, error) {
 	root := &cobra.Command{Use: "msgvault"}
 	byName := make(map[string]toolDefinition, len(definitions))
+	booking := bookingQuery.MatchString(query)
 	for _, definition := range definitions {
 		// Kit's shipped ranker accepts Cobra metadata. These private descriptors
 		// are never executed and have no links to the CLI or its lifecycle hooks.
-		command := &cobra.Command{Use: definition.name, Short: definition.description, Run: func(*cobra.Command, []string) {}}
-		keywords := []string{definition.name}
+		command := &cobra.Command{Use: definition.name, Aliases: calendarSearchTerms[definition.name], Short: definition.description, Run: func(*cobra.Command, []string) {}}
+		if booking {
+			command.Aliases = append(command.Aliases, bookingSearchTerms[definition.name]...)
+		}
+		keywords := append([]string{definition.name}, command.Aliases...)
 		for name, input := range definition.inputSchema.Properties {
 			keywords = append(keywords, name+" "+input.Description)
 		}

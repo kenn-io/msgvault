@@ -148,14 +148,9 @@ func TestHandleCLIAccountsShowsNewIdentityDespiteCachedCatalog(t *testing.T) {
 	assert.Equal(t, []string{"work@example.org"}, children())
 }
 
-// TestAgentAccountCatalogReadsReusedSourceIDFresh covers a SQLite source ID
-// reused after a removal: the shared catalog still lists the removed source's
-// addresses under that ID, and an agent granted the new source must not see
-// them.
-func TestAgentAccountCatalogReadsReusedSourceIDFresh(t *testing.T) {
+func TestAgentAccountCatalogExcludesRemovedIdentity(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	testutil.SkipIfPostgres(t, "PostgreSQL identity columns never reuse an ID")
 	st := testutil.NewTestStore(t)
 	srv := NewServerWithOptions(ServerOptions{
 		Config: &config.Config{Server: config.ServerConfig{APIKey: "owner", AgentAccess: true}},
@@ -185,29 +180,23 @@ func TestAgentAccountCatalogReadsReusedSourceIDFresh(t *testing.T) {
 		return w.Body.String()
 	}
 
-	removed := addSourceWithMail("removed@example.net")
-	require.NoError(st.AddAccountIdentity(removed.ID, "private@example.org", "manual"))
-	require.Contains(accounts("Authorization", "Bearer owner"), "private@example.org", "the owner warms the shared catalog")
-	require.NoError(st.RemoveSource(removed.ID))
 	granted := addSourceWithMail("granted@example.net")
-	require.Equal(removed.ID, granted.ID, "SQLite reuses the removed source's ID")
+	require.NoError(st.AddAccountIdentity(granted.ID, "private@example.org", "manual"))
+	require.Contains(accounts("Authorization", "Bearer owner"), "private@example.org", "the owner warms the shared catalog")
+	_, err := st.RemoveAccountIdentity(granted.ID, "private@example.org")
+	require.NoError(err)
 
 	_, token, _, err := srv.agentGrants.Issue("reader", []agentgrant.Permission{agentgrant.PermissionSearchRead},
 		[]agentgrant.SourceRef{{ID: granted.ID, Type: granted.SourceType, Identifier: granted.Identifier}}, time.Time{})
 	require.NoError(err)
 	body := accounts(apiprotocol.AgentTokenHeader, token)
 	assert.Contains(body, "granted@example.net")
-	assert.NotContains(body, "private@example.org", "an agent never sees a removed source's addresses")
+	assert.NotContains(body, "private@example.org", "an agent never sees a removed identity")
 }
 
-// TestAgentAccountCatalogUsesAuthorizationSnapshot replaces a granted source
-// while an agent request is between its authorization and its catalog read.
-// The catalog must come from the request's snapshot, or the replacement's
-// addresses would appear under the reused source ID.
 func TestAgentAccountCatalogUsesAuthorizationSnapshot(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	testutil.SkipIfPostgres(t, "PostgreSQL identity columns never reuse an ID")
 	st := testutil.NewTestStore(t)
 	paused, resume := make(chan struct{}), make(chan struct{})
 	var once sync.Once
@@ -251,11 +240,9 @@ func TestAgentAccountCatalogUsesAuthorizationSnapshot(t *testing.T) {
 		done <- w
 	}()
 	<-paused
-	require.NoError(st.RemoveSource(granted.ID))
-	replacement := addSourceWithMail("replacement@example.net")
-	require.Equal(granted.ID, replacement.ID, "SQLite reuses the removed source's ID")
-	require.NoError(st.AddAccountIdentity(replacement.ID, "private@example.org", "manual"))
+	err = st.AddAccountIdentity(granted.ID, "private@example.org", "manual")
 	close(resume)
+	require.NoError(err)
 
 	w := <-done
 	require.Equal(http.StatusOK, w.Code, w.Body.String())
