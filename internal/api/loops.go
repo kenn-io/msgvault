@@ -352,7 +352,7 @@ func (g *gatedLoopEvidence) begin(ctx context.Context) (func(), bool) {
 	return release, ok
 }
 
-func (g *gatedLoopEvidence) LoopMessageEvidenceContext(ctx context.Context, id int64, version int, page ...int64) (store.LoopMessageEvidence, string, bool, error) {
+func (g *gatedLoopEvidence) LoopMessageEvidenceContext(ctx context.Context, id int64, version int) (store.LoopMessageEvidence, string, bool, error) {
 	release, ok := g.begin(ctx)
 	if !ok {
 		if g.background {
@@ -362,10 +362,13 @@ func (g *gatedLoopEvidence) LoopMessageEvidenceContext(ctx context.Context, id i
 		return e, "", hit, err
 	}
 	defer release()
-	return g.Store.LoopMessageEvidenceContext(ctx, id, version, page...)
+	return g.Store.LoopMessageEvidenceContext(ctx, id, version)
 }
 
-func (g *gatedLoopEvidence) SaveLoopEvidenceBatchContext(ctx context.Context, version int, batch []store.LoopEvidenceWrite) error {
+func (g *gatedLoopEvidence) SaveLoopMessageEvidenceContext(ctx context.Context, id int64, version int, token string, e store.LoopMessageEvidence) error {
+	if token == "" {
+		return nil
+	}
 	release, ok := g.begin(ctx)
 	if !ok {
 		if g.background {
@@ -374,5 +377,5 @@ func (g *gatedLoopEvidence) SaveLoopEvidenceBatchContext(ctx context.Context, ve
 		return nil
 	}
 	defer release()
-	return g.Store.SaveLoopEvidenceBatchContext(ctx, version, batch)
+	return g.Store.SaveLoopMessageEvidenceContext(ctx, id, version, token, e)
 }

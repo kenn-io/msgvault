@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -57,8 +58,6 @@ type LoopRecipient struct {
 // LoopMessage is one live, non-draft email or chat message with its
 // owner-relative direction.
 type LoopMessage struct {
-	// EvidencePage shares the IDs already loaded together for cache reservations.
-	EvidencePage   []int64 `json:"-"`
 	ID             int64
 	ConversationID int64
 	OccurredAt     time.Time
@@ -483,7 +482,6 @@ func (s *Store) loopMessages(ctx context.Context, ids []int64, owners loopOwners
 			continue
 		}
 		m := details[c.MessageID]
-		m.EvidencePage = ids
 		m.ID, m.ConversationID = c.MessageID, *c.ConversationID
 		m.Sender.ParticipantID = resolvedLoopSenderID(m.Sender.ParticipantID, c.Counterparts)
 		m.Direction = ClassifyActivityCandidate(c, DefaultMaxDirectActivityCounterparts).Direction
@@ -765,81 +763,118 @@ type LoopMessageEvidence struct {
 // without reserving a computation, so a reader that must not write can still
 // use the cache.
 func (s *Store) CachedLoopMessageEvidenceContext(ctx context.Context, id int64, version int) (LoopMessageEvidence, bool, error) {
-	e, _, hit, err := s.readLoopEvidence(ctx, id, version)
-	return e, hit, err
+	var e LoopMessageEvidence
+	var facts sql.NullString
+	err := s.db.QueryRowContext(ctx, `SELECT facts FROM loop_message_evidence
+ WHERE message_id = ? AND rule_version = ?`, id, version).Scan(&facts)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && !facts.Valid) {
+		return e, false, nil
+	}
+	if err != nil {
+		return e, false, err
+	}
+	err = json.Unmarshal([]byte(facts.String), &e)
+	return e, err == nil, err
 }
 
-func (s *Store) readLoopEvidence(ctx context.Context, id int64, version int) (LoopMessageEvidence, string, bool, error) {
+// Loop evidence can be rebuilt. Avoid flushing the WAL for each message,
+// but never relax durability for other writes on the same connection.
+func (s *Store) writeLoopEvidence(ctx context.Context, query string, args ...any) error {
+	write := func(tx *loggedTx) error {
+		_, err := tx.ExecContext(ctx, query, args...)
+		return err
+	}
+	if writableSnapshot(ctx, s.db.DB) != nil {
+		return s.withSourceMaintenanceGateContext(ctx, write)
+	}
+	if s.IsPostgreSQL() {
+		return s.withSourceMaintenanceGateContext(ctx, func(tx *loggedTx) error {
+			if _, err := tx.ExecContext(ctx, "SET LOCAL synchronous_commit = off"); err != nil {
+				return err
+			}
+			return write(tx)
+		})
+	}
+
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	var previous int
+	if err := conn.QueryRowContext(ctx, "PRAGMA synchronous").Scan(&previous); err != nil {
+		return err
+	}
+	defer func() {
+		if _, err := conn.ExecContext(context.WithoutCancel(ctx), "PRAGMA synchronous = "+strconv.Itoa(previous)); err != nil {
+			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+		}
+	}()
+	if _, err := conn.ExecContext(ctx, "PRAGMA synchronous = NORMAL"); err != nil {
+		return err
+	}
+	raw, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer raw.Rollback()
+	tx := &loggedTx{Tx: raw, rebind: s.db.rebind, ctx: ctx}
+	if err := s.fenceSyncGenerationTx(ctx, tx); err != nil {
+		return err
+	}
+	if err := write(tx); err != nil {
+		return err
+	}
+	return raw.Commit()
+}
+
+// LoopMessageEvidenceContext returns cached facts only for the requested rules.
+// A version mismatch replaces derived evidence so every reader can make progress.
+func (s *Store) LoopMessageEvidenceContext(ctx context.Context, id int64, version int) (LoopMessageEvidence, string, bool, error) {
 	var e LoopMessageEvidence
 	var token string
 	var facts sql.NullString
 	err := s.db.QueryRowContext(ctx, `SELECT token, facts FROM loop_message_evidence
  WHERE message_id = ? AND rule_version = ?`, id, version).Scan(&token, &facts)
-	if errors.Is(err, sql.ErrNoRows) {
-		return e, "", false, nil
+	if err == nil && facts.Valid {
+		err = json.Unmarshal([]byte(facts.String), &e)
+		return e, token, err == nil, err
 	}
-	if err != nil || !facts.Valid {
-		return e, token, false, err
-	}
-	err = json.Unmarshal([]byte(facts.String), &e)
-	return e, token, err == nil, err
-}
-
-// LoopMessageEvidenceContext returns cached facts only for the requested rules.
-// A version mismatch replaces derived evidence so every reader can make progress.
-func (s *Store) LoopMessageEvidenceContext(ctx context.Context, id int64, version int, page ...int64) (LoopMessageEvidence, string, bool, error) {
-	e, token, hit, err := s.readLoopEvidence(ctx, id, version)
-	if err != nil || token != "" || hit {
-		return e, token, hit, err
-	}
-	// Reserve the loaded page on the first miss. A token is scoped to
-	// its message ID, and changes only when that message is invalidated.
-	if len(page) == 0 {
-		page = []int64{id}
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return e, "", false, err
 	}
 	token = rand.Text()
-	err = s.withSourceMaintenanceGateContext(ctx, func(tx *loggedTx) error {
-		_, err := tx.ExecContext(ctx, `INSERT INTO loop_message_evidence(message_id,rule_version,token,facts)
- SELECT id, ?, ?, NULL FROM messages WHERE id IN (`+int64Placeholders(len(page))+`)
+	err = s.writeLoopEvidence(ctx, `INSERT INTO loop_message_evidence(message_id,rule_version,token,facts)
+ SELECT id, ?, ?, NULL FROM messages WHERE id = ?
  ON CONFLICT(message_id) DO UPDATE SET
   rule_version = excluded.rule_version,
-  token = excluded.token, facts = NULL
- WHERE loop_message_evidence.rule_version <> excluded.rule_version`, append([]any{version, token}, int64sToAny(page)...)...)
-		return err
-	})
+  token = CASE WHEN loop_message_evidence.rule_version <> excluded.rule_version THEN excluded.token ELSE loop_message_evidence.token END,
+  facts = CASE WHEN loop_message_evidence.rule_version <> excluded.rule_version THEN NULL ELSE loop_message_evidence.facts END`, version, token, id)
 	if err != nil {
 		return e, "", false, err
 	}
-	return s.readLoopEvidence(ctx, id, version)
+	err = s.db.QueryRowContext(ctx, `SELECT token, facts FROM loop_message_evidence WHERE message_id = ?`, id).Scan(&token, &facts)
+	if errors.Is(err, sql.ErrNoRows) {
+		return e, "", false, nil
+	}
+	if err != nil {
+		return e, "", false, err
+	}
+	if facts.Valid {
+		err = json.Unmarshal([]byte(facts.String), &e)
+		return e, token, err == nil, err
+	}
+	return e, token, false, nil
 }
 
 // SaveLoopMessageEvidenceContext saves only while the computation's token is
 // current. Body and original edits delete it, preventing a stale computation
 // from restoring invalidated facts while unchanged imports retain their tokens.
 func (s *Store) SaveLoopMessageEvidenceContext(ctx context.Context, id int64, version int, token string, e LoopMessageEvidence) error {
-	return s.SaveLoopEvidenceBatchContext(ctx, version, []LoopEvidenceWrite{{id, token, e}})
-}
-
-type LoopEvidenceWrite struct {
-	MessageID int64
-	Token     string
-	Facts     LoopMessageEvidence
-}
-
-// SaveLoopEvidenceBatchContext commits computed facts together, outside the
-// body reads and MIME parsing. Each update still checks its own reservation.
-func (s *Store) SaveLoopEvidenceBatchContext(ctx context.Context, version int, batch []LoopEvidenceWrite) error {
-	return s.withTxContext(ctx, func(tx *loggedTx) error {
-		for _, item := range batch {
-			facts, err := json.Marshal(item.Facts)
-			if err != nil {
-				return err
-			}
-			if _, err = tx.ExecContext(ctx, `UPDATE loop_message_evidence SET facts = ?
- WHERE message_id = ? AND rule_version = ? AND token = ?`, string(facts), item.MessageID, version, item.Token); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
+	facts, err := json.Marshal(e)
+	if err != nil {
+		return err
+	}
+	return s.writeLoopEvidence(ctx, `UPDATE loop_message_evidence SET facts = ?
+ WHERE message_id = ? AND rule_version = ? AND token = ?`, string(facts), id, version, token)
 }

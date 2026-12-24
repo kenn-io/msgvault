@@ -291,15 +291,18 @@ func TestListBccReplySettlesTheRecipientQuestion(t *testing.T) {
 type cancelOriginalReadStore struct {
 	loops.Store
 
-	cancel    context.CancelFunc
-	originals int
+	cancel      context.CancelFunc
+	cancelAfter int
+	originals   int
 }
 
 func (s *cancelOriginalReadStore) LoopOriginalEvidenceContext(ctx context.Context, id int64) (mime.AutomationSignals, bool, bool, error) {
 	signals, attachment, unreadable, err := s.Store.LoopOriginalEvidenceContext(ctx, id)
 	if err == nil {
 		s.originals++
-		s.cancel()
+		if s.originals >= s.cancelAfter {
+			s.cancel()
+		}
 	}
 	return signals, attachment, unreadable, err
 }
@@ -328,7 +331,7 @@ func TestInterruptedScansKeepCompletedEvidence(t *testing.T) {
 			}
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			st := &cancelOriginalReadStore{Store: f.Store, cancel: cancel}
+			st := &cancelOriginalReadStore{Store: f.Store, cancel: cancel, cancelAfter: 2}
 			var err error
 			if scan == "warm" {
 				err = loops.Warm(ctx, st, 0)
@@ -617,18 +620,12 @@ func TestListCountsUnreadableOriginals(t *testing.T) {
 	assert.Equal(1, result.SkippedUnparseable, "the list says one original could not be read")
 }
 
-// countingStore counts the reads and writes List makes.
+// countingStore counts the originals List parses.
 type countingStore struct {
 	loops.Store
 
 	originals int
 	bodies    int
-	batches   int
-}
-
-func (c *countingStore) SaveLoopEvidenceBatchContext(ctx context.Context, version int, batch []store.LoopEvidenceWrite) error {
-	c.batches++
-	return c.Store.SaveLoopEvidenceBatchContext(ctx, version, batch)
 }
 
 func (c *countingStore) GetMessageBodyText(ctx context.Context, messageID int64) (string, error) {
@@ -744,7 +741,6 @@ func TestListRetainsEvidenceAcrossAnInterruptedConversation(t *testing.T) {
 	assert.Equal(current, first.Loops[0].Anchor.ID)
 	assert.Equal(listTestEvidenceBudget, counted.bodies)
 	assert.Equal(listTestEvidenceBudget, counted.originals)
-	assert.Equal(1, counted.batches, "save the partial conversation together before returning")
 	counted.bodies, counted.originals = 0, 0
 	second, err := loops.List(t.Context(), counted, loops.Options{}, now)
 	require.NoError(err)
@@ -761,7 +757,6 @@ func TestListRetainsEvidenceAcrossAnInterruptedConversation(t *testing.T) {
 	assert.Equal(second.Loops, third.Loops)
 	assert.Zero(counted.bodies)
 	assert.Zero(counted.originals)
-	assert.Equal(2, counted.batches, "the warm scan needs no more writes")
 }
 
 func TestColdListIncludesOldestEligibleLoopBeforeEvidenceCap(t *testing.T) {

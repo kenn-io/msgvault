@@ -34,5 +34,5 @@ type Loop struct {
 
 // Reader supplies the message facts Detect needs.
 type Reader interface {
-	Evidence(message store.LoopMessage) (store.LoopMessageEvidence, error)
+	Evidence(messageID int64) (store.LoopMessageEvidence, error)
 }
