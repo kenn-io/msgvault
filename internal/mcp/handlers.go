@@ -718,7 +718,7 @@ func (h *handlers) getAccountID(ctx context.Context, account string) (*int64, er
 			for _, acc := range matches {
 				sources = append(sources, fmt.Sprintf("%s (ID %d)", acc.SourceType, acc.ID))
 			}
-			return nil, &expectedHandlerError{message: fmt.Sprintf("account %s matches multiple sources: %s. Pass one ID as source_id to search_metadata, search_messages, search_message_bodies, semantic_search_messages, find_similar_messages, list_messages, or aggregate", account, strings.Join(sources, ", "))}
+			return nil, &expectedHandlerError{message: fmt.Sprintf("account %s matches multiple sources: %s. Pass one ID as source_id to search_metadata, search_messages, search_message_bodies, semantic_search_messages, find_similar_messages, list_messages, aggregate, or stage_deletion", account, strings.Join(sources, ", "))}
 		}
 	}
 	return nil, &expectedHandlerError{message: "account not found: " + account}
@@ -2661,7 +2661,7 @@ func (h *handlers) stageDeletion(ctx context.Context, req toolRequest) (*toolRes
 
 	// Look up account filter
 	account, _ := args[toolArgAccount].(string)
-	selection, err := h.resolveAccount(ctx, account)
+	selection, err := h.resolveReadSelection(ctx, account, args)
 	if err != nil {
 		return dependencyError("resolve deletion account", err)
 	}
@@ -2734,7 +2734,7 @@ func (h *handlers) stageDeletion(ctx context.Context, req toolRequest) (*toolRes
 			return dependencyError("search messages for deletion", err)
 		}
 		if matched > maxStageDeletionResults {
-			return toolErrorResult(fmt.Sprintf("more than %d Gmail, Microsoft Graph, or IMAP messages match; stage_deletion stages at most %d per call. Narrow the selection with before:/after: or account and stage each part", maxStageDeletionResults, maxStageDeletionResults)), nil
+			return toolErrorResult(fmt.Sprintf("more than %d Gmail, Microsoft Graph, or IMAP messages match; stage_deletion stages at most %d per call. Narrow the selection with before:/after:, account, or source_id and stage each part", maxStageDeletionResults, maxStageDeletionResults)), nil
 		}
 		if matched > 0 && len(targets) == 0 {
 			return toolErrorResult(fmt.Sprintf("%d messages match, but none can be deleted from their source", matched)), nil
@@ -2767,7 +2767,7 @@ func (h *handlers) stageDeletion(ctx context.Context, req toolRequest) (*toolRes
 		}
 
 		if len(targets) > maxStageDeletionResults {
-			return toolErrorResult(fmt.Sprintf("more than %d messages match; stage_deletion stages at most %d per call. Narrow the selection with before:/after: or account and stage each part", maxStageDeletionResults, maxStageDeletionResults)), nil
+			return toolErrorResult(fmt.Sprintf("more than %d messages match; stage_deletion stages at most %d per call. Narrow the selection with before:/after:, account, or source_id and stage each part", maxStageDeletionResults, maxStageDeletionResults)), nil
 		}
 
 		// Build description from filters
@@ -2797,7 +2797,7 @@ func (h *handlers) stageDeletion(ctx context.Context, req toolRequest) (*toolRes
 	}
 
 	if len(targets) == 0 {
-		return toolErrorResult("no messages match the specified criteria"), nil
+		return toolErrorResult("no deletable messages match the specified criteria"), nil
 	}
 	source, sourceErr := deletion.SourceReferenceForTargets(targets)
 	if errors.Is(sourceErr, deletion.ErrMultipleDeletionSources) {
