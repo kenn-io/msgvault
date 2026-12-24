@@ -179,6 +179,7 @@ func (s *Store) savedContactOwner(ctx context.Context, q *loggedTx, members []in
 	if err != nil {
 		return 0, err
 	}
+	seen := make(map[string]bool)
 	for _, point := range points {
 		kind, value := point.kind, point.normalized
 		if formatted.persons == nil {
@@ -187,6 +188,10 @@ func (s *Store) savedContactOwner(ctx context.Context, q *loggedTx, members []in
 			}
 		}
 		key := serviceFormattedContactKey(kind, value)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
 		match, args := personCreateCuratedMatch(kind, value)
 		observed, observedArgs := s.savedContactObservations(kind, value, formatted.participants[key])
 		var first, last, saved sql.NullInt64
