@@ -997,8 +997,9 @@ diagnostics rather than the job's generic `error` field.
 
 A running import pauses when another change, such as saving a view, is waiting
 to write to the archive. It then resumes under the same `job_id`, and `status`
-stays `running` throughout. If a second account starts importing, the first
-job stays paused until the second import finishes.
+stays `running` throughout. Only one import runs
+at a time, so starting one for a second account pauses the first. If another
+change then pauses the second import too, either one may resume first.
 Gmail jobs continue from saved progress. IMAP jobs,
 and Gmail jobs with `noresume` set to `true`, scan again from the start.
 Messages saved before the pause still count as added, and rescanning them
