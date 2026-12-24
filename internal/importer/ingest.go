@@ -242,7 +242,7 @@ func prepareRawMessage(ctx context.Context, st *store.Store,
 	hasAttachments := len(parsed.Attachments) > 0
 	attachmentCount := len(parsed.Attachments)
 
-	rfcID := mime.NormalizeMessageID(parsed.MessageID)
+	rfcID := mime.StorableMessageID(mime.NormalizeMessageID(parsed.MessageID))
 	rec := &store.Message{
 		ConversationID:  conversationID,
 		SourceID:        sourceID,
@@ -395,7 +395,8 @@ func completeSavedMessage(ctx context.Context, st *store.Store, sourceID int64, 
 		result := images.Archive(ctx, st, attachmentsDir, messageID, bodyHTML)
 		warnImageFailures(ctx, log, messageID, result.Errors)
 		// Without attachment storage, images are opted out along with attachments.
-		if requireImages && attachmentsDir != "" && len(result.Errors) > 0 {
+		// An image that can never be saved does not keep the message unfinished.
+		if requireImages && attachmentsDir != "" && result.Retry {
 			incomplete(&remoteImageCompletionError{fmt.Errorf("archive remote images: %w", errors.Join(result.Errors...))})
 		}
 	}

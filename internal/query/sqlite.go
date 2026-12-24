@@ -2100,35 +2100,36 @@ func (e *SQLiteEngine) SearchByDomains(ctx context.Context, domains []string, af
 	}
 
 	// Lower-cased placeholders for case-insensitive domain matching.
+	_, pg := e.dialect.(PostgreSQLQueryDialect)
 	placeholders := make([]string, len(domains))
 	args := make([]any, 0, len(domains)+2)
 	for i, d := range domains {
 		placeholders[i] = "?"
+		if !pg {
+			placeholders[i] = fmt.Sprintf("?%d", i+1)
+		}
 		args = append(args, strings.ToLower(d))
 	}
 
-	conditions := []string{emailOnlyFilterM}
-	// Hide dedup losers (deleted_at) and source-deleted rows so this MCP-facing
-	// surface matches the visibility rules of Search/SearchFast.
-	conditions = append(conditions,
-		store.LiveMessagesWhere("m", true), store.FullMessageWhere("m"),
-		fmt.Sprintf(`EXISTS (
-		SELECT 1 FROM message_recipients mr_dom
-		JOIN participants p_dom ON p_dom.id = mr_dom.participant_id
-		WHERE mr_dom.message_id = m.id
-		  AND LOWER(%s) IN (%s)
-		  AND %s
-	)`, identityindex.SenderDomainExpr("mr_dom", "p_dom"), strings.Join(placeholders, ", "), eligibleSenderAddressSQL("mr_dom", "p_dom")))
+	list := strings.Join(placeholders, ", ")
+	match := fmt.Sprintf(`LOWER(%s) IN (%s) AND %s`, identityindex.SenderDomainExpr("mr_dom", "p_dom"), list, eligibleSenderAddressSQL("mr_dom", "p_dom"))
+	recipients := ` FROM message_recipients mr_dom JOIN participants p_dom ON p_dom.id = mr_dom.participant_id`
+	domainFilter := `EXISTS (SELECT 1` + recipients + ` WHERE mr_dom.message_id = m.id AND ` + match + `)`
 
+	conditions := []string{emailOnlyFilterM, store.LiveMessagesWhere("m", true), store.FullMessageWhere("m")}
 	conditions, args = appendSourceFilter(conditions, args, "m.", nil, sourceIDs)
+	var dates []string
+	var dateArgs []any
 	if after != nil {
-		conditions = append(conditions, e.dialect.DateComparison("m.sent_at", ">="))
-		args = append(args, e.dialect.DateParam(*after))
+		dates = append(dates, e.dialect.DateComparison("m.sent_at", ">="))
+		dateArgs = append(dateArgs, e.dialect.DateParam(*after))
 	}
 	if before != nil {
-		conditions = append(conditions, e.dialect.DateComparison("m.sent_at", "<"))
-		args = append(args, e.dialect.DateParam(*before))
+		dates = append(dates, e.dialect.DateComparison("m.sent_at", "<"))
+		dateArgs = append(dateArgs, e.dialect.DateParam(*before))
 	}
+	conditions = append(conditions, dates...)
+	args = append(args, dateArgs...)
 
 	if limit <= 0 {
 		limit = 100
@@ -2137,8 +2138,47 @@ func (e *SQLiteEngine) SearchByDomains(ctx context.Context, domains []string, af
 		limit = 1000
 	}
 
-	// Fetch one row past the page to learn whether another page follows.
 	conditions, args = e.appendIncomingScope(ctx, conditions, args)
+	if !pg {
+		// Prefer walking the date range when many messages match.
+		// Count each message once, even if several recipients match.
+		const messagesPerMatch, maxMatches = 8, 500
+		dateFilter := ""
+		if len(dates) > 0 {
+			dateFilter = " WHERE " + strings.Join(dates, " AND ")
+		}
+		var inRange int
+		if err := e.queryRowContext(ctx, `SELECT COUNT(*) FROM (SELECT 1 FROM messages m`+dateFilter+` LIMIT ?)`,
+			append(dateArgs, maxMatches*messagesPerMatch)...).Scan(&inRange); err != nil {
+			return DomainSearchResult{}, fmt.Errorf("count messages in date range: %w", err)
+		}
+		bound := inRange / messagesPerMatch
+
+		// Match the walk's participant fallback for relays without a domain.
+		relayDomain := identityindex.SenderEnvelopeDomainExpr("mr_dom.email_address")
+		people := `FROM message_recipients mr_dom
+			WHERE (NOT mr_dom.is_relayed OR ` + relayDomain + ` IS NULL)
+			AND mr_dom.participant_id IN (
+				SELECT p.id FROM participants p WHERE LOWER(p.domain) IN (` + list + `)`
+		relays := `FROM message_recipients mr_dom
+			WHERE mr_dom.is_relayed AND ` + relayDomain + ` IN (` + list + `)`
+		// Only check participant visibility when fetching results.
+		var matches int
+		if err := e.queryRowContext(ctx, `SELECT COUNT(*) FROM (SELECT DISTINCT message_id FROM (
+			SELECT mr_dom.message_id `+people+`)
+			UNION ALL SELECT mr_dom.message_id `+relays+`) LIMIT ?)`,
+			slices.Concat(args[:len(domains)], []any{bound + 1})...).Scan(&matches); err != nil {
+			return DomainSearchResult{}, fmt.Errorf("count domain matches: %w", err)
+		}
+		if matches <= bound {
+			domainFilter = `m.id IN (SELECT mr_dom.message_id ` + people + `
+				AND ` + store.FullParticipantValueWhere("p.id", "'email'", "p.email_address") + `)
+				UNION ALL SELECT mr_dom.message_id ` + relays + `)`
+		}
+	}
+	conditions = append([]string{domainFilter}, conditions...)
+
+	// Fetch one row past the page to learn whether another page follows.
 	messages, err := e.executeSearchQuery(ctx, conditions, args, "", limit+1, offset)
 	if err != nil {
 		return DomainSearchResult{}, err

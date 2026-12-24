@@ -887,6 +887,7 @@ type cliMessageResponse struct {
 
 	ImportedRecords  []mailrecords.ImportedRecord `json:"imported_records,omitempty"`
 	LinkedMessageIDs []int64                      `json:"linked_message_ids,omitempty"`
+	RawVersions      []store.MessageRawVersion    `json:"raw_versions,omitempty" doc:"Earlier raw payloads replaced by later writes, oldest first"`
 
 	SenderAuth           *senderauth.Verdict       `json:"sender_auth,omitempty"`
 	ReplyToMessageID     *int64                    `json:"reply_to_message_id,omitempty"`
@@ -3632,6 +3633,9 @@ func (s *Server) handleCLIMessage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, cliErrorMessageNotFound, "Message not found")
 		return
 	}
+	if s.refuseCalendarEvent(w, r, msg.MessageType) {
+		return
+	}
 
 	from := ""
 	if len(msg.From) == 1 {
@@ -3639,7 +3643,9 @@ func (s *Server) handleCLIMessage(w http.ResponseWriter, r *http.Request) {
 	}
 	msg.SenderAuth = s.senderAuth(r.Context(), msg.ID, msg.SourceID, msg.MessageType, from)
 	msg.Readout = s.senderClass(r.Context(), msg.ID, from, msg.SenderAuth)
-	s.maskMessageDetail(r, msg)
+	if !s.maskMessageDetail(w, r, msg) {
+		return
+	}
 	writeJSON(w, http.StatusOK, cliMessageResponseFromQuery(msg))
 }
 
@@ -3856,6 +3862,7 @@ func cliMessageResponseFromQuery(msg *query.MessageDetail) cliMessageResponse {
 		ImportedRecords:      msg.ImportedRecords,
 		LinkedMessageIDs:     msg.LinkedMessageIDs,
 		ReplyToMessageID:     msg.ReplyToMessageID,
+		RawVersions:          msg.RawVersions,
 		RelatedMessageID:     msg.RelatedMessageID,
 		Snippet:              msg.Snippet,
 		SentAt:               msg.SentAt,

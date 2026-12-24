@@ -15,6 +15,7 @@ import (
 	"go.kenn.io/msgvault/internal/agentgrant"
 	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/daemonauth"
 	"golang.org/x/sync/semaphore"
 	"golang.org/x/time/rate"
 )
@@ -216,6 +217,14 @@ func (rl *RateLimiter) Allow(key string) bool {
 	entry.lastSeen = time.Now()
 	rl.mu.Unlock()
 	return entry.limiter.Allow()
+}
+
+// exhausted reports whether Allow would refuse key now, without counting it.
+func (rl *RateLimiter) exhausted(key string) bool {
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+	entry, exists := rl.limiters[key]
+	return exists && entry.limiter.Tokens() < 1
 }
 
 // clientIP extracts the host IP from RemoteAddr, stripping the port.
@@ -472,6 +481,32 @@ const (
 	defaultRouteSlotWait      = 5 * time.Second
 )
 
+// minUnguessableKeyLength is the key length from which guessing is hopeless at
+// any rate.
+const minUnguessableKeyLength = 20
+
+// couldBeGuessedKey reports whether a correct key can be the result of guessing.
+// Such a request must meet the same limit as the wrong guesses from its address.
+// If it always got through, the limit would not slow down an attacker, who can
+// ignore the refusals. Long keys are left out, because the limit would only let
+// others block their owner. Local clients prove that they can
+// read the daemon's runtime token.
+func (s *Server) couldBeGuessedKey(r *http.Request, auth requestAuthentication) bool {
+	var key string
+	switch {
+	case auth.Mode == AuthModeAPIKey:
+		key = s.cfg.Server.AuthenticationKey()
+	case auth.Mode == AuthModeRemoteClient && auth.RemoteClient != nil:
+		key = auth.RemoteClient.APIKey
+	default:
+		return false
+	}
+	if len(key) >= minUnguessableKeyLength {
+		return false
+	}
+	return !daemonauth.VerifyClientProof(s.shutdownToken, r.Header.Get(apiprotocol.LocalClientProofHeader))
+}
+
 // generalRateLimitMiddleware classifies request authentication once, enforces
 // the strict per-IP bucket on unauthenticated, failed-auth, non-loopback
 // keyless, and session-login traffic, and enforces a separate per-credential
@@ -487,6 +522,11 @@ func (s *Server) generalRateLimitMiddleware(next http.Handler) http.Handler {
 				return
 			}
 			next.ServeHTTP(w, r)
+			return
+		}
+
+		if s.couldBeGuessedKey(r, auth) && s.rateLimiter.exhausted(clientIP(r)) {
+			writeRateLimitExceeded(w)
 			return
 		}
 

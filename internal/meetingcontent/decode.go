@@ -265,7 +265,10 @@ func parseTimeString(value string) (time.Time, bool) {
 	if err != nil {
 		return time.Time{}, false
 	}
-	return parsed.UTC(), true
+	// An offset can move the first or last day out of the years that a
+	// four-digit date can write, and such a time could not be read back.
+	parsed = parsed.UTC()
+	return parsed, parsed.Year() >= 0 && parsed.Year() <= 9999
 }
 
 func minTime(values []time.Time) (time.Time, bool) {

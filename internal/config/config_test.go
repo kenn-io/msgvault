@@ -2518,6 +2518,26 @@ func TestDatabasePath(t *testing.T) {
 	})
 }
 
+func TestDatabaseLabelHidesCredentials(t *testing.T) {
+	for dsn, want := range map[string]string{
+		"/data/msgvault.db":        "/data/msgvault.db",
+		"file:/data/my%20db?x=1":   "file:/data/my%20db?x=1",
+		"file:///data/msgvault.db": "file:///data/msgvault.db",
+		"postgres://user:synthetic-password@db.example.test:5432/mail":            "postgres://db.example.test:5432/mail",
+		"postgresql://db.example.test/mail?user=user&password=synthetic-password": "postgresql://db.example.test/mail",
+		"postgres://user:synthetic-password%zz@db.example.test/mail":              "postgres://<redacted>",
+	} {
+		cfg := &Config{}
+		cfg.Data.DatabaseURL = dsn
+		assert.Equal(t, want, cfg.DatabaseLabel())
+		_, err := cfg.DatabasePath()
+		if strings.HasPrefix(dsn, "postgres") {
+			require.ErrorContains(t, err, want)
+			assert.NotContains(t, err.Error(), "synthetic-password")
+		}
+	}
+}
+
 func TestLoadWithBackupConfig(t *testing.T) {
 	tests := []struct {
 		name            string

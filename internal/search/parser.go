@@ -19,7 +19,8 @@ type Query struct {
 	// engines. Only MergeFilterIntoQuery and engine code set it; the query
 	// syntax never parses or formats it, so a client must send scopes in
 	// its filter rather than in the query text.
-	AccountScopes []AccountScope
+	AccountScopes     []AccountScope
+	ConversationScope ConversationScope
 
 	TextTerms       []string   // Full-text search terms
 	FromAddrs       []string   // from: filters
@@ -238,7 +239,7 @@ func (q *Query) IsEmpty() bool {
 			}
 		}
 	}
-	return len(q.AccountScopes) == 0 && len(q.TextTerms) == 0 &&
+	return len(q.ConversationScope) == 0 && len(q.AccountScopes) == 0 && len(q.TextTerms) == 0 &&
 		len(q.FromAddrs) == 0 &&
 		len(q.ToAddrs) == 0 &&
 		len(q.CcAddrs) == 0 &&
@@ -1018,7 +1019,7 @@ func subtractMonths(now time.Time, months int) time.Time {
 // HasOperators returns true if the query contains any structured
 // operators beyond plain text terms.
 func (q *Query) HasOperators() bool {
-	return q.IncludeCold || len(q.AccountScopes) > 0 || len(q.FromAddrs) > 0 ||
+	return q.IncludeCold || len(q.ConversationScope) > 0 || len(q.AccountScopes) > 0 || len(q.FromAddrs) > 0 ||
 		len(q.ToAddrs) > 0 ||
 		len(q.CcAddrs) > 0 ||
 		len(q.BccAddrs) > 0 ||

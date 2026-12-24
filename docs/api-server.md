@@ -235,7 +235,14 @@ limits, notification behavior, and reconciliation instructions.
 The API publishes its generated OpenAPI contract at `/openapi.json`.
 `msgvault openapi` prints the checked-in contract without starting a daemon or
 opening an archive. OpenAPI `info.version` is the **API schema version**;
-it is separate from the binary release version. The current schema is **5.138.0**.
+it is separate from the binary release version. The current schema is **5.143.0**.
+
+Schema 5.143.0 adds `raw_versions` to `GET /api/v1/messages/{id}` when
+a message has earlier raw payloads. Each entry contains only `replaced_at`
+and `raw_format`, oldest first. The saved bytes are unavailable through
+the API.
+
+Schema 5.142.0 adds `conversation_scope` to Explore and saved views and reports visible entry counts for each saved selector.
 
 Schema 5.138.0 returns `carddav_resource_ambiguous` with HTTP 409 when a person has more than one card in the address book you publish to.
 
@@ -1665,8 +1672,11 @@ page.
 Pass `person_id` to select messages sent by a person's currently linked
 identities, repeat `source_id` or `conversation_id` to select those sources or
 conversations, and set `incoming_only=true` to exclude owner-sent messages on a
-best-effort basis. Direction corrections do not move the change watermark, so
-they can leave a missed or stale result. Different filters combine with AND,
+best-effort basis. For an account that marks its sent mail, an email counts as
+owner-sent only with that mark. An email that merely has your address as its
+sender counts as incoming, because its real sender can enter any address.
+Direction corrections do not move the change watermark, so they can leave a
+missed or stale result. Different filters combine with AND,
 while values within one list combine with OR, up to 50 positive IDs per list.
 Owners and agents with `search.read` can also call the MCP `list_changes` tool.
 Linking a new identity keeps your cursor valid and applies to later changes;
@@ -3740,7 +3750,7 @@ Web UI and run by the API:
 |-------|-----------------|
 | `query` | Free text. Empty means no text search. |
 | `search_mode` | `full_text`, `semantic`, `hybrid`. Defaults to `full_text` when a query is present. |
-| `filters[].field` | An Explore filter dimension: `source`, `identity`, `participant`, `domain`, `mailing_list`, `message_type`, `kind`, `after`, `before`, `deletion`, `account`, `inbox_state`, `read_state`. The legacy aliases `source_id` and `participant_id` are accepted and executed as `source` and `participant`. |
+| `filters[].field` | One of `source`, `conversation_scope`, `identity`, `participant`, `domain`, `mailing_list`, `message_type`, `kind`, `after`, `before`, `deletion`, `account`, `inbox_state`, or `read_state`. The legacy aliases `source_id` and `participant_id` are accepted and executed as `source` and `participant`. |
 | `filters[].operator` | `eq` or `in`. |
 | `filters[].values` | One or more non-empty strings. Numeric identifiers are decimal strings so they survive JavaScript clients unchanged. |
 | `grouping` | A drill-down chain of Explore grouping dimensions: `source`, `participant`, `domain`, `message_type`, `mailing_list`, `kind`, `year`, `month`. |
@@ -3758,6 +3768,21 @@ RFC3339 timestamp each and appear at most once, `deletion` takes `active` or
 next to a matching single-value `source` filter, and at most one `sort` entry
 is allowed. The same vocabulary is published as enums in the OpenAPI document,
 so generated clients validate it before a request is sent.
+
+Use one `conversation_scope` filter to combine whole sources and exact
+conversations. For example, this view includes every visible entry from
+source 2 plus conversation 812 from another account.
+
+```json
+{"filters":[{"field":"conversation_scope","operator":"in","values":["source:2","conversation:812"]}]}
+```
+
+Each value takes a positive decimal ID from this archive. Use the local
+`conversation_id` for a room. A provider room ID or title won't match.
+The same values work with `"dimension":"conversation_scope"` in Explore.
+Other filters narrow the selection, so drilling into a source keeps only
+the selected entries from that source. Entries retain their original
+accounts. The view leaves other history in place and infers no network.
 
 Provider mailbox filters accept `inbox_state` values `inbox`, `outside`, or
 `unknown`, and `read_state` values `unread`, `read`, or `unknown`. Each dimension
@@ -3852,6 +3877,19 @@ match count. These pages report `candidate_snapshot_id` and reject an incomplete
 candidate pool. `search_deletion_scope` is `active` when a semantic search
 narrowed an unrestricted deletion context. `next_cursor` is present while more
 results remain.
+
+For a view with `conversation_scope`, the first page includes `scope_counts`
+when Explore can report an exact entry total. Each distinct value gets the
+number of visible entries matching the query and all filters before pagination.
+A chat counts as one entry, even in grouped and file views. An entry selected
+through its source and its conversation contributes to both counts and
+appears only once in results. Hidden, missing and filtered-out selections
+all report zero without titles or content. Semantic and hybrid searches and
+truncated candidate sets omit these counts.
+
+```json
+{"scope_counts":[{"value":"conversation:812","count":0},{"value":"source:2","count":17}]}
+```
 
 A missing view returns `404 saved_view_not_found`, and a stored definition the
 current daemon cannot execute, such as one written under another schema
@@ -4113,6 +4151,13 @@ The API uses two separate general rate limiters, configurable under
   Keying by credential isolates distinct agents and prevents a reverse proxy
   from collapsing all authenticated callers into one IP bucket.
 
+If the API key has fewer than 20 characters, requests with the correct key also
+get `429` while failed attempts from the same address have used up its limit.
+Otherwise a guessed key would work at once, however many guesses were refused.
+Behind a proxy on the same computer all callers share one address, so use a
+longer random key there, for example from `openssl rand -hex 32`. Commands on the
+daemon's own computer are not held back.
+
 When a request exceeds a limit, the server responds with HTTP `429` and a
 `Retry-After` header telling you how long to wait before retrying. The
 `msgvault` daemon client honors `Retry-After` on `429` responses automatically
@@ -4133,6 +4178,11 @@ concurrency caps with a brief queue wait:
 - `GET /api/v1/media/search`: 1 req/s (burst 2), up to 2 concurrent requests
 - `GET /api/v1/multimodal/status?coverage=1`: 1 request per 15 seconds (burst 1), 1 concurrent scan
 
+Remote clients can run one `GET /api/v1/cli/messages/export` at a time; a second
+one waits briefly and then gets `429 message_export_busy`. An export to a remote
+client, or within a host's source scope, ends when the client reads nothing for
+one minute.
+
 ## CORS
 
 Cross-Origin Resource Sharing is disabled by default. To allow browser-based
@@ -4144,6 +4194,11 @@ cors_origins = ["http://localhost:3000", "https://my-dashboard.example.com"]
 cors_credentials = true
 cors_max_age = 3600
 ```
+
+Without an API key, the daemon answers reads from web pages of other sites only
+if `cors_origins` lists their exact origin. The entry `"*"` allows any site to
+call the API with a key, but opens nothing on a daemon that has no key. Changes
+from other sites always need a key.
 
 ## Scheduled sync
 
@@ -4215,13 +4270,20 @@ alongside the live source
 identity. Unscoped reads return only granted sources, and explicit accounts,
 collections, and source ID sets must fit entirely inside the grant. The
 message change feed requires `search.read` and applies the same source scope;
-`GET /api/v1/calendar/events` requires `calendar.event.read`. A missing
+`GET /api/v1/calendar/events` requires `calendar.event.read`, and message and
+thread reads of a calendar event require it in addition to `message.read`. A missing
 permission or an account selector outside the grant returns
 `403 permission_denied` naming the permission, while a message, thread, or
 attachment outside the grant returns the same `404` as a missing one. At most
 two agent reads run at once; others wait, and a request that ends while waiting
 returns `503 agent_read_busy`. Unsupported routes stay owner-only, including
 SQL, exports, writes, configuration, and grant management.
+
+msgvault keeps one name, email address and phone number per contact, and any
+account can provide them. A read within granted sources leaves out a value that no
+granted source supports, and shows the address on the message instead. The
+timeline then lists the participants of each message without your saved profiles.
+Names in aggregate views are not checked this way.
 
 Delegated reads use the daemon's ordinary request deadline, normally 60 seconds.
 

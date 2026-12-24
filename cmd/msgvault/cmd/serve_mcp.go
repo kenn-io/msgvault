@@ -118,7 +118,7 @@ func installServeMCP(ctx context.Context, cmd *cobra.Command, server *api.Server
 		return nil
 	}
 	client, err := newDaemonCLIClient(context.WithoutCancel(ctx), daemonclient.Config{
-		URL: nativeMCPOrigin, APIKey: key, AllowInsecure: true,
+		URL: nativeMCPOrigin, APIKey: key, LocalDaemonToken: server.RuntimeToken(), AllowInsecure: true,
 		HTTPClient: &http.Client{Transport: nativeMCPTransport{handler: server.Router()}},
 	})
 	if err != nil {

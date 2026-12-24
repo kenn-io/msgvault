@@ -1207,25 +1207,60 @@ func (b *parquetBuilder) createTempDirs() string {
 	return tmpDir
 }
 
+// parquetTableFiles keeps the finished file of each distinct fixture table. Most
+// archives differ in only a few tables, so the rest are written once.
+var parquetTableFiles sync.Map
+
+type parquetTableFile struct {
+	mu       sync.Mutex
+	contents []byte
+}
+
+type parquetTableKey struct {
+	name, columns, values        string
+	empty, legacyRecipientSchema bool
+}
+
 // writeParquetFiles writes all table data to Parquet files.
 func (b *parquetBuilder) writeParquetFiles(db *sql.DB, tmpDir string) {
 	b.t.Helper()
 
 	for _, tbl := range b.tables {
-		path := escapePath(filepath.Join(tmpDir, tbl.subdir, tbl.file))
-		writeTableParquet(b.t, db, path, tbl.columns, tbl.values, tbl.empty)
-		if tbl.name == "message_recipients" && tbl.columns == messageRecipientsCols {
-			// Every cache v36 shard has is_relayed. Only legacy TestDataBuilder
-			// fixtures omit the envelope columns.
-			current := "SELECT *, false AS is_relayed"
-			if !b.legacyRecipientSchema {
-				current = "SELECT *, NULL::VARCHAR AS email_address, NULL::VARCHAR AS envelope_address, false AS is_relayed"
+		key := parquetTableKey{tbl.name, tbl.columns, tbl.values, tbl.empty, b.legacyRecipientSchema}
+		value, _ := parquetTableFiles.LoadOrStore(key, &parquetTableFile{})
+		table, ok := value.(*parquetTableFile)
+		require.True(b.t, ok, "parquet table cache entry type")
+		file := filepath.Join(tmpDir, tbl.subdir, tbl.file)
+		func() {
+			table.mu.Lock()
+			defer table.mu.Unlock()
+			if table.contents == nil {
+				table.contents = b.buildParquetTable(db, file, tbl)
 			}
-			_, err := db.ExecContext(b.t.Context(), "COPY ("+current+" FROM read_parquet('"+path+"')) TO '"+path+".v36' (FORMAT PARQUET)")
-			require.NoError(b.t, err)
-			require.NoError(b.t, os.Rename(filepath.FromSlash(path+".v36"), filepath.FromSlash(path)))
-		}
+		}()
+		require.NoError(b.t, os.WriteFile(file, table.contents, 0o600), "write parquet table %s", tbl.name)
 	}
+}
+
+// buildParquetTable writes one table to file with DuckDB and returns its bytes.
+func (b *parquetBuilder) buildParquetTable(db *sql.DB, file string, tbl parquetTable) []byte {
+	b.t.Helper()
+	path := escapePath(file)
+	writeTableParquet(b.t, db, path, tbl.columns, tbl.values, tbl.empty)
+	if tbl.name == "message_recipients" && tbl.columns == messageRecipientsCols {
+		// Every cache v36 shard has is_relayed. Only legacy TestDataBuilder
+		// fixtures omit the envelope columns.
+		current := "SELECT *, false AS is_relayed"
+		if !b.legacyRecipientSchema {
+			current = "SELECT *, NULL::VARCHAR AS email_address, NULL::VARCHAR AS envelope_address, false AS is_relayed"
+		}
+		_, err := db.ExecContext(b.t.Context(), "COPY ("+current+" FROM read_parquet('"+path+"')) TO '"+path+".v36' (FORMAT PARQUET)")
+		require.NoError(b.t, err)
+		require.NoError(b.t, os.Rename(filepath.FromSlash(path+".v36"), filepath.FromSlash(path)))
+	}
+	contents, err := os.ReadFile(file)
+	require.NoError(b.t, err, "read parquet table %s", tbl.name)
+	return contents
 }
 
 // escapePath normalizes a file path for use in DuckDB SQL strings.

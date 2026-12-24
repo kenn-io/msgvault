@@ -383,6 +383,9 @@ CREATE TABLE IF NOT EXISTS person_participants (
     person_id      BIGINT NOT NULL REFERENCES persons(id) ON DELETE CASCADE,
     participant_id BIGINT NOT NULL REFERENCES participants(id) ON DELETE CASCADE,
     carddav_owned BOOLEAN NOT NULL DEFAULT FALSE,
+    -- An automatic identity match added this member. It leaves with the match,
+    -- unless somebody confirms it first.
+    match_owned BOOLEAN NOT NULL DEFAULT FALSE,
     PRIMARY KEY (person_id, participant_id),
     UNIQUE(participant_id)
 );
@@ -1575,6 +1578,17 @@ CREATE TABLE IF NOT EXISTS message_raw (
     compression TEXT DEFAULT 'zlib',
     encryption_version INTEGER DEFAULT 0
 );
+
+-- Preserve each replaced payload, including reversions and timestamp ties.
+CREATE TABLE IF NOT EXISTS message_raw_history (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    message_id BIGINT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    raw_data BYTEA NOT NULL,
+    raw_format TEXT NOT NULL,
+    compression TEXT,
+    replaced_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+);
+CREATE INDEX IF NOT EXISTS idx_message_raw_history_message ON message_raw_history(message_id, id);
 
 CREATE TABLE IF NOT EXISTS email_calendar_pending (
     message_id BIGINT PRIMARY KEY REFERENCES message_raw(message_id) ON DELETE CASCADE
