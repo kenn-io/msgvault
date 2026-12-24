@@ -288,6 +288,12 @@ func (s *Server) maskMessageSummaries(w http.ResponseWriter, r *http.Request, ro
 	return ok
 }
 
+func maskForeignStoreMessages(s *Server, w http.ResponseWriter, r *http.Request, messages []store.APIMessage) bool {
+	return maskForeignContacts(s, w, r, messages, func(message *store.APIMessage) int64 { return message.ID }, func(message *store.APIMessage, foreign store.ForeignContactValues) {
+		removeForeignFromStoreMessage(&message, foreign)
+	})
+}
+
 func removeForeignFromStoreMessage(row **store.APIMessage, foreign store.ForeignContactValues) {
 	msg := *row
 	msg.From = cleanContactLabel(msg.From, foreign)

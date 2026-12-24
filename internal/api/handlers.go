@@ -1746,6 +1746,9 @@ func (s *Server) executeHybridSearch(
 		s.logger.Warn("hydrate hybrid hits failed", "ids", len(hitIDs), "error", err)
 		summaries = nil
 	}
+	if !maskForeignStoreMessages(s, w, r, summaries) {
+		return "", true
+	}
 	byID := make(map[int64]APIMessage, len(summaries))
 	for _, m := range summaries {
 		byID[m.ID] = m
