@@ -2,10 +2,12 @@ package mime
 
 import (
 	"encoding/base64"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/calevent"
 )
 
 func TestCalendarMIMEParts(t *testing.T) {
@@ -50,4 +52,22 @@ func TestCalendarMIMEParts(t *testing.T) {
 		requirements.Len(msg.CalendarParts, 1)
 		assertions.Equal(calendar, string(msg.CalendarParts[0].Content))
 	})
+}
+
+func TestCalendarFoldedUTF8(t *testing.T) {
+	calendar := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:example\r\nDTSTART:20260101T120000Z\r\nSUMMARY:Caf\xc3\r\n \xa9 review\r\nDESCRIPTION:" +
+		strings.Repeat("Please review the agenda before the meeting. ", 30) + "\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+	for _, charset := range []string{"; charset=utf-8", ""} {
+		body := strings.Repeat("Please meet at the caf\xe9. ", 30)
+		raw := "Content-Type: multipart/mixed; boundary=m\r\n\r\n--m\r\nContent-Type: text/plain\r\n\r\n" + body +
+			"\r\n--m\r\nContent-Type: text/calendar" + charset + "\r\n\r\n" + calendar + "\r\n--m--\r\n"
+		msg := mustParse(t, []byte(raw))
+		plain := mustParse(t, []byte("Content-Type: text/plain\r\n\r\n"+body))
+		assert.Equal(t, plain.BodyText, msg.BodyText)
+		require.Len(t, msg.CalendarParts, 1)
+		events, err := calevent.ParseICS(msg.CalendarParts[0].Content, "", "")
+		require.NoError(t, err)
+		require.Len(t, events, 1)
+		assert.Equal(t, "Café review", events[0].Summary, "charset %q", charset)
+	}
 }

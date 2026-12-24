@@ -392,3 +392,19 @@ func TestRenderMarkdownPreservesSourceMessageIDInCodeSpan(t *testing.T) {
 		})
 	}
 }
+
+func TestRenderKeepsFullTranscriptBeforeRepeatingSegments(t *testing.T) {
+	speech := strings.Repeat("inventory ", 240) + "Set the deposit to $500"
+	entry := renderEntry(46, "Deposit", Content{
+		Summary: Section{State: StateEmpty}, Notes: Section{State: StateEmpty},
+		Transcript: Transcript{State: StateAvailable, Text: speech, Segments: []Segment{
+			{Text: speech, OffsetSeconds: new(145.0)},
+		}},
+		Actions: []Action{}, ActionCoverage: CoverageAvailable,
+	})
+	options := PacketOptions{Format: FormatMarkdown, IncludeTranscript: true, MaxBytes: 4096}
+	result, err := Render("archive", []Entry{entry}, options)
+	require.NoError(t, err)
+	assert.LessOrEqual(t, len(result.Content), options.MaxBytes)
+	assert.Contains(t, result.Content, "Set the deposit to $500")
+}

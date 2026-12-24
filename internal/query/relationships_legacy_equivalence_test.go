@@ -56,13 +56,16 @@ func buildLegacyRelationshipsSQLForEquivalence(
         cn.canonical_id,
         le.entry_kind,
         le.occurred_at,
-        le.is_from_me,
+        le.sent_at, le.received_at,
         le.with_owner,
         EXISTS (SELECT 1 FROM author_links al
                 WHERE al.message_id = le.anchor_message_id
                   AND al.canonical_id = cn.canonical_id) AS is_author,
-        exp(-? * GREATEST(0, date_diff('day', le.occurred_at, CAST(? AS TIMESTAMP)))) AS decay
+        exp(-decay_rate * GREATEST(0, date_diff('day', le.sent_at, request_at))) AS sent_decay,
+        exp(-decay_rate * GREATEST(0, date_diff('day', le.received_at, request_at))) AS received_decay,
+        exp(-decay_rate * GREATEST(0, date_diff('day', le.occurred_at, request_at))) AS decay
     FROM le_with_owner le
+    CROSS JOIN (SELECT ?::DOUBLE AS decay_rate, CAST(? AS TIMESTAMP) AS request_at) clock
     CROSS JOIN UNNEST(le.participant_ids) AS pid(participant_id)
     JOIN canon cn ON cn.participant_id = pid.participant_id
     WHERE cn.canonical_id NOT IN (SELECT canonical_id FROM owner_canon)
@@ -70,11 +73,11 @@ func buildLegacyRelationshipsSQLForEquivalence(
 ), aggregated AS (
     SELECT
         canonical_id,
-        SUM(CASE WHEN is_from_me AND entry_kind IN ('email','conversation','item') THEN decay ELSE 0 END) AS sent_decayed,
-        COUNT(CASE WHEN is_from_me AND entry_kind IN ('email','conversation','item') THEN 1 END) AS sent_count,
-        SUM(CASE WHEN NOT is_from_me
+        SUM(CASE WHEN sent_at IS NOT NULL AND entry_kind IN ('email','conversation','item') THEN sent_decay ELSE 0 END) AS sent_decayed,
+        COUNT(CASE WHEN sent_at IS NOT NULL AND entry_kind IN ('email','conversation','item') THEN 1 END) AS sent_count,
+        SUM(CASE WHEN received_at IS NOT NULL
                   AND (entry_kind = 'conversation' OR (entry_kind IN ('email','item') AND is_author))
-                 THEN decay ELSE 0 END) AS received_decayed,
+                 THEN received_decay ELSE 0 END) AS received_decayed,
         SUM(CASE WHEN entry_kind IN ('event','meeting') AND with_owner THEN decay ELSE 0 END) AS meetings_decayed,
         COUNT(CASE WHEN entry_kind IN ('event','meeting') AND with_owner THEN 1 END) AS meeting_count,
         COUNT(DISTINCT CASE
@@ -288,6 +291,12 @@ func TestRelationshipIndexMatchesLegacyAcrossAdversarialSemantics(t *testing.T) 
 	})
 	builder.AddFrom(outgoingChatID, ownerID, "Owner")
 	builder.AddTo(outgoingChatID, contactAliasID, "Contact Chat")
+	replyID := builder.AddMessage(MessageOpt{
+		SourceID: sourceID, ConversationID: chatConversationID,
+		MessageType: "imessage", SentAt: chatAt.Add(time.Minute),
+	})
+	builder.AddFrom(replyID, contactAliasID, "Contact Chat")
+	builder.AddTo(replyID, ownerID, "Owner")
 
 	meetingID := builder.AddMessage(parquettest.MessageOpt{
 		SourceID: sourceID, MessageType: "meeting_transcript",
@@ -352,12 +361,11 @@ func TestRelationshipIndexMatchesLegacyAcrossAdversarialSemantics(t *testing.T) 
 
 	chatFiltered := compareRelationshipIndexWithLegacy(t, engine, RelationshipsRequest{
 		Context: Context{MessageTypes: []string{"imessage"}},
-		Now:     now, Limit: 25, ShowAll: true,
+		Now:     now, Limit: 25,
 	})
 	requirementsForTest.Len(chatFiltered, 1)
-	assertionsForTest.Equal(int64(1), chatFiltered[0].Signals.SentCount,
-		"the higher message ID wins an equal-timestamp chat direction tie")
-	assertionsForTest.InDelta(float64(0), chatFiltered[0].Signals.ReceivedFromThem, 1e-12)
+	assertionsForTest.Equal(int64(1), chatFiltered[0].Signals.SentCount)
+	assertionsForTest.Positive(chatFiltered[0].Signals.ReceivedFromThem)
 	assertionsForTest.Equal(1, chatFiltered[0].Signals.Modalities)
 }
 

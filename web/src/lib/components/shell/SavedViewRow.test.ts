@@ -31,6 +31,12 @@ it.each([
   expect(saved.getAttribute('aria-disabled')).toBe('true');
   await fireEvent.click(saved);
   expect(onOpenView).not.toHaveBeenCalled();
+  // A tap presses, then emulates the pointer entering.
+  await fireEvent.pointerDown(saved);
+  await fireEvent.mouseEnter(saved.closest('.kit-tooltip-trigger')!);
+  const reason = (await screen.findByRole('tooltip')).textContent!.trim();
+  expect(reason).not.toBe('');
+  expect(document.getElementById(saved.getAttribute('aria-describedby')!)!.textContent).toBe(reason);
   await fireEvent.click(screen.getByRole('button', { name: 'Old view actions' }));
   expect(screen.queryByRole('menuitem', { name: 'Rename' })).toBeNull();
   await fireEvent.click(screen.getByRole('menuitem', { name: 'Delete' }));

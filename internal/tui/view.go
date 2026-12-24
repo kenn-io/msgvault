@@ -783,7 +783,7 @@ func (m Model) detailText() ([]string, string) {
 
 	// Subject
 	lines = append(lines,
-		"Subject: "+msg.Subject,
+		"Subject: "+textutil.SanitizeTerminal(msg.Subject),
 		"",
 		// Date
 		"Date: "+textutil.FormatMessageDate(msg.SentAt, "Mon, 02 Jan 2006 15:04:05 MST"),
@@ -797,25 +797,25 @@ func (m Model) detailText() ([]string, string) {
 	}
 	// From
 	if len(msg.From) > 0 {
-		from := formatAddresses(msg.From)
+		from := FormatAddresses(msg.From)
 		lines = append(lines, "From: "+from)
 	}
 
 	// To
 	if len(msg.To) > 0 {
-		to := formatAddresses(msg.To)
+		to := FormatAddresses(msg.To)
 		lines = append(lines, "To: "+to)
 	}
 
 	// Cc
 	if len(msg.Cc) > 0 {
-		cc := formatAddresses(msg.Cc)
+		cc := FormatAddresses(msg.Cc)
 		lines = append(lines, "Cc: "+cc)
 	}
 
 	// Bcc
 	if len(msg.Bcc) > 0 {
-		bcc := formatAddresses(msg.Bcc)
+		bcc := FormatAddresses(msg.Bcc)
 		lines = append(lines, "Bcc: "+bcc)
 	}
 
