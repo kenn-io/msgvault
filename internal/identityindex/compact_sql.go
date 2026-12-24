@@ -165,7 +165,7 @@ WITH meeting_owners AS (
 	          AND EXISTS (SELECT 1 FROM meeting_owners o WHERE o.meeting_group = coalesce(g.group_id, l.anchor_message_id)))
 	      OR (l.message_type <> 'meeting_transcript' AND l.with_owner))
 ), dated_interactions AS (
-	SELECT *, `+RelationshipCreditTimes+` AS credit_at
+	SELECT *, `+DistinctDirectionTimes+` AS credit_at
 	FROM logical_people
 ), interactions AS (
 	SELECT p.*,

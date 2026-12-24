@@ -5,15 +5,16 @@ import (
 	"strings"
 )
 
-// Project the latest timestamp in each direction for a single message or a whole chat.
+// MessageDirectionTimes projects the latest timestamp in each direction for one message.
 const MessageDirectionTimes = `CASE WHEN is_from_me THEN occurred_at END AS sent_at,
 		CASE WHEN NOT is_from_me THEN occurred_at END AS received_at`
 
+// ChatDirectionTimes projects the latest timestamp in each direction for a whole chat.
 const ChatDirectionTimes = `max(occurred_at) FILTER (WHERE is_from_me) AS sent_at,
 		max(occurred_at) FILTER (WHERE NOT is_from_me) AS received_at`
 
-// RelationshipCreditTimes emits each distinct non-null direction timestamp once.
-const RelationshipCreditTimes = `unnest(list_distinct([sent_at, received_at]))`
+// DistinctDirectionTimes emits each distinct non-null direction timestamp once.
+const DistinctDirectionTimes = `unnest(list_distinct([sent_at, received_at]))`
 
 // logicalActivitySQL returns CTEs named logical_units, logical_people, and
 // logical_domains over the canonical activity dataset at activityPath.

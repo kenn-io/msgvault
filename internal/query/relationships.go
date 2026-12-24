@@ -366,7 +366,7 @@ meeting_owners AS (
 	        AND EXISTS (SELECT 1 FROM meeting_owners o WHERE o.meeting_group = coalesce(g.group_id, p.entry_num)))
 	    OR (p.message_type <> 'meeting_transcript' AND p.with_owner))
 ), dated_interactions AS (
-	SELECT *, ` + identityindex.RelationshipCreditTimes + ` AS credit_at
+	SELECT *, ` + identityindex.DistinctDirectionTimes + ` AS credit_at
 	FROM relationship_ranked
 ), relationship_interactions AS (
 	SELECT p.*,
