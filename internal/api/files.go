@@ -607,16 +607,9 @@ func applyVisualSearchScope(visualQuery *visual.SearchQuery, request query.FileS
 	}
 	visualQuery.After = context.After
 	visualQuery.Before = context.Before
-	if len(request.MIMEFamilies) == 1 {
-		switch request.MIMEFamilies[0] {
-		case query.FileMIMEImage:
-			visualQuery.MIMEPrefix = "image/"
-		case query.FileMIMEVideo:
-			visualQuery.MIMEPrefix = "video/"
-		default:
-			// Other families have no exact MIME-prefix mapping; they stay a
-			// post-filter over the candidate set.
-		}
+	// A MIME prefix would exclude images identified only by filename.
+	if len(request.MIMEFamilies) == 1 && request.MIMEFamilies[0] == query.FileMIMEVideo {
+		visualQuery.MIMEPrefix = "video/"
 	}
 	if visualQuery.Filename == "" {
 		visualQuery.Filename = strings.TrimSpace(request.FilenameQuery)

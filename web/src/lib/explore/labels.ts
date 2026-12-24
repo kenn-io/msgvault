@@ -152,16 +152,27 @@ export function groupedByLabel(dimensions: readonly string[]): string {
   return `Grouped by ${names.join(', then ')}`;
 }
 
+export function fallbackExtension(mimeType: string | undefined, filename?: string): string | undefined {
+  return extensionForMime(normalizeMime(mimeType), filename);
+}
+
+function normalizeMime(mimeType: string | undefined): string {
+  return mimeType?.toLowerCase().split(';')[0]?.trim() ?? '';
+}
+
+function extensionForMime(mime: string, filename?: string): string | undefined {
+  if (mime && mime !== 'application/octet-stream') return undefined;
+  return filename?.match(/^[^.].*\.([a-z0-9]+)$/i)?.[1]?.toLowerCase();
+}
+
 export function fileTypeLabel(
   mimeType: string | undefined,
   family: string | undefined,
   filename?: string
 ): string {
-  const mime = mimeType?.toLowerCase().split(';')[0]?.trim() ?? '';
-  if (mime === '' || mime === 'application/octet-stream') {
-    const extension = filename?.match(/^[^.].*\.([a-z0-9]+)$/i)?.[1];
-    if (extension) return extension.toUpperCase();
-  }
+  const mime = normalizeMime(mimeType);
+  const extension = extensionForMime(mime, filename);
+  if (extension) return extension.toUpperCase();
   const known = KNOWN_MIME[mime];
   if (known) return known;
   const [kind, subtype] = mime.split('/');

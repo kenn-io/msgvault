@@ -154,14 +154,14 @@ describe('FileViewer', () => {
     expect(revokeObjectURL).toHaveBeenCalledTimes(1);
   });
 
-  it('renders PDF bytes through the application renderer instead of a native document element', async () => {
+  it.each(['application/pdf', 'application/octet-stream', ''])('renders PDF bytes through the application renderer for %s', async (mime_type) => {
     const fetchFn = viewerFetch({
-      id: 7, message_id: 11, conversation_id: 21, filename: 'fixture.pdf', mime_type: 'application/pdf',
+      id: 7, message_id: 11, conversation_id: 21, filename: 'fixture.pdf', mime_type,
       size_bytes: 32, content_hash: 'b'.repeat(64), content_state: 'local_content', content_available: true
     }, new TextEncoder().encode('%PDF-1.4 synthetic'));
     render(FileViewer, {
       client: createAPIClient(fetchFn),
-      file: file({ filename: 'fixture.pdf', mime_type: 'application/pdf', mime_family: 'pdf' })
+      file: file({ filename: 'fixture.pdf', mime_type, mime_family: 'pdf' })
     });
 
     expect(await screen.findByRole('region', { name: 'PDF preview fixture.pdf' })).toBeDefined();

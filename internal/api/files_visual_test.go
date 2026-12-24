@@ -57,7 +57,7 @@ func TestApplyVisualSearchScopeMapsHardFilters(t *testing.T) {
 	assert.Equal(int64(7), visualQuery.SourceID, "a single-account scope rides into the vector search")
 	assert.Equal(&after, visualQuery.After)
 	assert.Equal(&before, visualQuery.Before)
-	assert.Equal("image/", visualQuery.MIMEPrefix)
+	assert.Empty(visualQuery.MIMEPrefix)
 	assert.Equal("diagram", visualQuery.Filename)
 	assert.Equal(request.Person, visualQuery.Person)
 
