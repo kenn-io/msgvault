@@ -149,17 +149,21 @@ func (s *Store) refreshConversationPolicyPersonContext(ctx context.Context, pers
 			if full {
 				return s.resolvePolicyFactTargetsTx(ctx, tx, person, evidence, "conversation-policy", strconv.FormatInt(room, 10)+"@"+strconv.FormatInt(revision, 10))
 			}
-			if err := execInChunksContext(ctx, tx, evidence, []any{person},
-				`UPDATE person_briefs SET status='superseded', superseded_at=`+s.dialect.Now()+`
-				 WHERE status='current' AND person_id=? AND EXISTS (
-				   SELECT 1 FROM person_brief_evidence be
-				   WHERE be.brief_id=person_briefs.id AND be.evidence_id IN (%s))`); err != nil {
+			if err := s.supersedeBriefsCitingEvidenceTx(ctx, tx, person, evidence); err != nil {
 				return fmt.Errorf("retire briefs citing policy rooms: %w", err)
 			}
 			return s.resolvePolicyFactTargetsTx(ctx, tx, person, evidence, "conversation-policy", strconv.FormatInt(room, 10)+"@"+strconv.FormatInt(revision, 10))
 		})
 	})
 	return err
+}
+
+func (s *Store) supersedeBriefsCitingEvidenceTx(ctx context.Context, tx *loggedTx, personID int64, evidence []int64) error {
+	return execInChunksContext(ctx, tx, evidence, []any{personID},
+		`UPDATE person_briefs SET status='superseded', superseded_at=`+s.dialect.Now()+`
+		 WHERE status='current' AND person_id=? AND EXISTS (
+		   SELECT 1 FROM person_brief_evidence be
+		   WHERE be.brief_id=person_briefs.id AND be.evidence_id IN (%s))`)
 }
 
 func (s *Store) lockPersonFactRefreshTx(ctx context.Context, tx *loggedTx, person int64) error {

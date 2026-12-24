@@ -63,9 +63,6 @@ func (s *Store) RecheckPersonSweepEvidence(ctx context.Context, lease peopleswee
 		if err != nil {
 			return err
 		}
-		if ref.MessageID <= 0 {
-			continue
-		}
 		if _, ok := byMessage[ref.MessageID]; !ok {
 			ids = append(ids, ref.MessageID)
 		}
@@ -148,10 +145,6 @@ func (s *Store) applySweepExclusions(ctx context.Context, lease peoplesweep.Leas
 		if _, _, err := s.applyPreparedPersonFactGenerationDetailedTx(ctx, tx, prepared, nil); err != nil {
 			return err
 		}
-		return execInChunksContext(ctx, tx, withdrawn, []any{g.PersonID},
-			`UPDATE person_briefs SET status='superseded', superseded_at=`+s.dialect.Now()+`
-			 WHERE status='current' AND person_id=? AND EXISTS (
-			   SELECT 1 FROM person_brief_evidence be
-			   WHERE be.brief_id=person_briefs.id AND be.evidence_id IN (%s))`)
+		return s.supersedeBriefsCitingEvidenceTx(ctx, tx, g.PersonID, withdrawn)
 	})
 }
