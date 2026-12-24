@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/mime"
+	"go.kenn.io/msgvault/internal/slack"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/vector/preprocess"
 )
@@ -49,7 +50,7 @@ func OverrideListEvidenceBudgetForTest(budget int) func() {
 }
 
 // loopEvidenceRuleVersion changes when detection or body classification changes.
-const loopEvidenceRuleVersion = 5
+const loopEvidenceRuleVersion = 6
 
 // evidenceVersion packs detector, text preprocessing, and MIME producer
 // versions into separate 10-bit fields. Keep each value below 1024.
@@ -68,6 +69,7 @@ var ErrEvidenceIncomplete = &EvidenceIncompleteError{}
 // Store is what List, Done, and Snooze read and write; *store.Store
 // implements it.
 type Store interface {
+	GetMessageRawContext(ctx context.Context, messageID int64) ([]byte, error)
 	LoopConversationsContext(ctx context.Context, q store.LoopQuery) iter.Seq2[store.LoopConversation, error]
 	LoopMarksContext(ctx context.Context) (map[int64]store.LoopMark, error)
 	GetMessageBodyText(ctx context.Context, messageID int64) (string, error)
@@ -95,7 +97,7 @@ func (r *storeReader) in(conv store.LoopConversation) *storeReader {
 }
 
 // original reads an email's stored MIME evidence. A direct chat has no MIME
-// original, so its evidence comes from the body text alone.
+// original.
 func (r *storeReader) original(id int64) (mime.AutomationSignals, bool, bool, error) {
 	if r.chat {
 		return mime.AutomationSignals{}, false, false, nil
@@ -115,6 +117,17 @@ func (r *storeReader) Evidence(id int64) (store.LoopMessageEvidence, error) {
 	body, err := r.st.GetMessageBodyText(r.ctx, id)
 	if err != nil {
 		return e, err
+	}
+	if r.chat {
+		raw, err := r.st.GetMessageRawContext(r.ctx, id)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) && !errors.Is(err, store.ErrInvalidMessageRaw) {
+			return e, err
+		}
+		if err == nil {
+			if comment, ok := slack.ForwardComment(raw); ok {
+				body = comment
+			}
+		}
 	}
 	signals, attachment, unreadable, err := r.original(id)
 	if err != nil {

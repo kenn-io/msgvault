@@ -838,7 +838,6 @@ func TestListPriorImportedTelegramHistory(t *testing.T) {
 }
 
 func TestListIgnoresForwardedTelegramQuestions(t *testing.T) {
-	require := require.New(t)
 	f := storetest.New(t)
 	const forwarded = `{"forwarded_from":"Channel"}`
 	addChatQuestion(t, f, "incoming", "telegram", false, forwarded)
@@ -846,6 +845,25 @@ func TestListIgnoresForwardedTelegramQuestions(t *testing.T) {
 	direct := addChatQuestion(t, f, "direct", "telegram", false, "{}")
 
 	result := list(t, f, loops.Options{})
-	require.Len(result.Loops, 1)
+	require.Len(t, result.Loops, 1)
 	assert.Equal(t, direct, result.Loops[0].Anchor.ID)
+
+	for _, tc := range []struct {
+		name string
+		raw  string
+		want int
+	}{
+		{"empty", `{"text":"","attachments":[{"is_share":true,"text":"Can you help?"}]}`, 0},
+		{"fyi", `{"text":"fyi","attachments":[{"is_share":true,"text":"Can you help?"}]}`, 0},
+		{"question", `{"text":"Can you send me your bank details today?","attachments":[{"is_share":true}]}`, 1},
+		{"preview", `{"text":"Can you send me your bank details today?","attachments":[{"text":"Preview"}]}`, 1},
+		{"bot", `{"bot_id":"B123","text":"fyi","attachments":[{"is_share":true,"text":"Can you help?"}]}`, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := storetest.New(t)
+			id := addChatQuestion(t, f, tc.name, "slack", false, "{}")
+			require.NoError(t, f.Store.UpsertMessageRawWithFormat(id, []byte(tc.raw), "slack_json"))
+			assert.Len(t, list(t, f, loops.Options{}).Loops, tc.want)
+		})
+	}
 }

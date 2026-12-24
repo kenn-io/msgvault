@@ -2,6 +2,7 @@ package slack
 
 import (
 	"database/sql"
+	"encoding/json"
 	"math"
 	"regexp"
 	"slices"
@@ -27,6 +28,21 @@ var mentionRe = regexp.MustCompile(`<@([UW][A-Z0-9]+)(?:\|[^>]*)?>`)
 
 // tokenRe matches every <…> mrkdwn token for text rendering.
 var tokenRe = regexp.MustCompile(`<([^<>]+)>`)
+
+// ForwardComment returns the sender's rendered comment, possibly empty,
+// when raw is a Slack message forwarding another message.
+func ForwardComment(raw []byte) (string, bool) {
+	var m Message
+	if json.Unmarshal(raw, &m) != nil || m.BotID != "" || m.Subtype == "bot_message" {
+		return "", false
+	}
+	for _, a := range m.Attachments {
+		if a.IsShare {
+			return strings.TrimSpace(renderText(m.Text, func(string) string { return "" })), true
+		}
+	}
+	return "", false
+}
 
 // MentionedUserIDs returns the user IDs mentioned in the message text and
 // in the mrkdwn attachment/block text rendered into its body (deduped, in
