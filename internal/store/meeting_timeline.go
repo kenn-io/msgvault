@@ -893,14 +893,14 @@ func (s *Store) seriesOutsideWindow(ctx context.Context, row CalendarEventRow, f
 	if err != nil {
 		return false, nil
 	}
-	// The windowed expansion doesn't load cancellations outside the window.
+	// Ignore originals of cancelled dates and meetings moved into the window.
 	if row.Event.ProviderEventID != "" {
-		cancelled, err := s.meetingEventRows(ctx, `m.source_id = ? AND e.series_provider_id = ? AND e.kind = ? AND e.status = ?`,
-			[]any{row.SourceID, row.Event.ProviderEventID, calendarExceptionKind, calendarCancelledStatus}, budget)
+		edits, err := s.meetingEventRows(ctx, `m.source_id = ? AND e.series_provider_id = ? AND e.kind = ? AND (e.status = ? OR (e.start_at >= ? AND e.start_at < ?))`,
+			[]any{row.SourceID, row.Event.ProviderEventID, calendarExceptionKind, calendarCancelledStatus, from, to}, budget)
 		if err != nil {
 			return false, err
 		}
-		for _, ex := range cancelled {
+		for _, ex := range edits {
 			if original := ex.Event.Original; original != nil && original.AllDay == set.AllDay {
 				set.ExDates = append(set.ExDates, *original)
 			}
