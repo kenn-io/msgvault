@@ -58,24 +58,24 @@ type PatchSavedViewRequest struct {
 	SchemaVersion  *int                          `json:"schema_version,omitzero" nullable:"false"`
 }
 
-func (s *Server) registerSavedViewRoutes(api huma.API) {
+func registerSavedViewRoutes(api huma.API) {
 	list := rawAPIV1Operation("listSavedViews", http.MethodGet, "/saved-views", "List shared analytical Saved Views")
 	list.Responses = jsonResponsesFor[SavedViewsResponse](api)
-	registerRawHumaRoute(api, list, s.handleListSavedViews)
+	registerRawHumaRoute(api, list, withServer((*Server).handleListSavedViews))
 
 	create := rawAPIV1Operation("createSavedView", http.MethodPost, "/saved-views", "Create a shared analytical Saved View")
 	create.RequestBody = jsonRequestBodyFor[CreateSavedViewRequest](api)
 	create.Responses = jsonResponsesFor[SavedView](api, http.StatusCreated)
 	addSavedViewETagHeader(create.Responses[httpStatusKey(http.StatusCreated)])
 	addErrorResponses(api, create.Responses, http.StatusBadRequest, http.StatusConflict, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, create, s.handleCreateSavedView)
+	registerRawHumaRoute(api, create, withServer((*Server).handleCreateSavedView))
 
 	get := rawAPIV1Operation("getSavedView", http.MethodGet, "/saved-views/{id}", "Get a shared analytical Saved View")
 	addSavedViewIDParameter(&get)
 	get.Responses = jsonResponsesFor[SavedView](api)
 	addSavedViewETagHeader(get.Responses[httpStatusKey(http.StatusOK)])
 	addErrorResponses(api, get.Responses, http.StatusNotFound, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, get, s.handleGetSavedView)
+	registerRawHumaRoute(api, get, withServer((*Server).handleGetSavedView))
 
 	patch := rawAPIV1Operation("patchSavedView", http.MethodPatch, "/saved-views/{id}", "Update a shared analytical Saved View")
 	patch.Description = "Sending canonical_state without schema_version keeps the stored schema version, so schema 1 keeps pipes as literal text. Send schema_version 2 to adopt pipe OR, or 3 for local date offsets."
@@ -86,7 +86,7 @@ func (s *Server) registerSavedViewRoutes(api huma.API) {
 	addSavedViewETagHeader(patch.Responses[httpStatusKey(http.StatusOK)])
 	addErrorResponses(api, patch.Responses, http.StatusBadRequest, http.StatusConflict, http.StatusNotFound,
 		http.StatusPreconditionRequired, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, patch, s.handlePatchSavedView)
+	registerRawHumaRoute(api, patch, withServer((*Server).handlePatchSavedView))
 
 	remove := rawAPIV1Operation("deleteSavedView", http.MethodDelete, "/saved-views/{id}", "Delete a shared analytical Saved View")
 	addSavedViewIDParameter(&remove)
@@ -96,9 +96,9 @@ func (s *Server) registerSavedViewRoutes(api huma.API) {
 	addErrorResponses(api, remove.Responses, http.StatusBadRequest, http.StatusUnauthorized,
 		http.StatusConflict, http.StatusNotFound, http.StatusPreconditionRequired,
 		http.StatusInternalServerError, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, remove, s.handleDeleteSavedView)
+	registerRawHumaRoute(api, remove, withServer((*Server).handleDeleteSavedView))
 
-	s.registerRunSavedViewRoute(api)
+	registerRunSavedViewRoute(api)
 }
 
 func addSavedViewIDParameter(operation *huma.Operation) {

@@ -373,9 +373,17 @@ func (c *Card) buildItems(in Inputs, opts Options) {
 		if action.MessageID <= 0 || (status != "" && status != "open" && status != "pending" && status != "in_progress") {
 			continue
 		}
-		text := cleanText(action.Text, 200)
+		text := textutil.TruncateRunes(cleanText(action.Text, 0), 300)
 		if text == "" {
 			continue
+		}
+		assignee := cleanText(action.Assignee, 80)
+		if email := cleanText(action.AssigneeEmail, 320); email != "" {
+			if assignee == "" || strings.EqualFold(assignee, email) {
+				assignee = email
+			} else {
+				assignee += " <" + email + ">"
+			}
 		}
 		when := action.OccurredAt
 		date := formatDate(when)
@@ -392,6 +400,8 @@ func (c *Card) buildItems(in Inputs, opts Options) {
 				date = when.Format(time.RFC3339)
 				dateRole = "due"
 				overdue = dueTS.UTC().Before(c.AsOf)
+			} else if hint := cleanText(dueRaw, 0); hint != "" {
+				text += " (due: " + textutil.TruncateRunes(hint, 256) + ")"
 			}
 		}
 		candidates = append(candidates, Item{
@@ -404,7 +414,7 @@ func (c *Card) buildItems(in Inputs, opts Options) {
 			ContentTrust: contentTrustSourceControlled,
 			UntrustedText: ItemText{
 				Text:        text,
-				Assignee:    cleanText(action.Assignee, 80),
+				Assignee:    assignee,
 				StatusLabel: status,
 			},
 			Cite:      Cite{Kind: "meeting", Ref: fmt.Sprintf("meeting:%d", action.MessageID), At: utcTimePtr(action.OccurredAt)},

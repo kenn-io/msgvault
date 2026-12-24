@@ -448,7 +448,7 @@ func TestStableOptionalColumnsRetriesWhenFingerprintChanges(t *testing.T) {
 
 func bobExchangeFixture(t *testing.T) (*TestDataBuilder, int64) {
 	t.Helper()
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	sourceID := b.AddSource("me@example.test")
 	me := b.AddParticipant("me@example.test", "example.test", "Me")
 	bob := b.AddParticipant("bob@example.com", "example.com", "Bob")

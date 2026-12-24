@@ -30,11 +30,15 @@ Survivor selection is deterministic and explainable, and dry-run output prints t
 3. Fewer Apple Mail attachment placeholders.
 4. More attachments.
 5. An attachment-presence signal when attachment counts tie.
-6. A larger payload.
-7. Higher source metadata quality.
-8. Richer label or folder metadata.
-9. Earlier archive timestamp.
-10. A stable row ID, as the final tie-breaker.
+6. For Message-ID groups, the conversation that can keep the newest message after rules 1–5. On a tie, prefer a conversation with a pinned message, then the newest pinned message. Dated messages beat undated ones.
+7. For Message-ID groups, the conversation with the most messages, then the one with the lower conversation ID.
+8. A larger payload.
+9. Higher source metadata quality.
+10. Richer label or folder metadata.
+11. Earlier archive timestamp.
+12. A stable row ID, as the final tie-breaker.
+
+Rules 6 and 7 help keep questions with their replies when overlapping imports hold the same thread as separate conversations. A pinned message is one that has to stay in its conversation, because it has no other copy with the same `Message-ID` or because all copies tied after rules 1–5 are in that conversation. Apply both rules to the whole group if any copy tied after rules 1–5 belongs to a conversation with more than one message. A thread can still split if its conversations each have a pinned message, if an earlier rule picks the survivor, or if a conversation without the reply holds a newer message, even one that could also survive elsewhere. To apply these rules to messages you already deduplicated, undo that batch and run `deduplicate` again.
 
 Earlier rules win outright, and later rules apply only when all earlier ones tie.
 The attachment-count, attachment-presence, and payload-size rules apply only
@@ -79,12 +83,16 @@ flowchart TD
     Q --> G{All eligible normalized MIME hashes match?}
     G -- Yes --> H[4. Attachment count]
     H --> I[5. Attachment presence]
-    I --> J[6. Payload size]
-    J --> K[7. Source metadata quality]
-    G -- No --> K
-    K --> L[8. Label or folder richness]
-    L --> M[9. Earlier archive timestamp]
-    M --> N[10. Stable row ID]
+    I --> R[6. Message-ID groups: newest message the conversation can keep, then newest pinned message]
+    G -- No --> R
+    R --> S[7. Message-ID groups: most messages in conversation, then lower conversation ID]
+    S --> T{All eligible normalized MIME hashes match?}
+    T -- Yes --> J[8. Payload size]
+    J --> K[9. Source metadata quality]
+    T -- No --> K
+    K --> L[10. Label or folder richness]
+    L --> M[11. Earlier archive timestamp]
+    M --> N[12. Stable row ID]
 ```
 
 ## Choose a scope
@@ -100,6 +108,52 @@ msgvault deduplicate --collection <name>   # cross-account, inside one collectio
 The unscoped form is the safest default. It processes each account independently and never crosses source boundaries. Cross-account deduplication carries more risk, because it can collapse copies that live in independent archives whose separate provenance you may want to keep, so it requires an explicit `--collection`. To deduplicate across every account, pass the built-in collection: `--collection All`.
 
 This boundary protects sent-message provenance. If Alice's Sent copy and Bob's Inbox copy share one `Message-ID`, both must survive, and per-account scope guarantees they do.
+
+## Duplicate Beeper chats after an account merge
+
+A later Beeper backfill can create new conversations containing messages already
+moved by `account merge`. This mode supports Beeper sources only. Preview one
+account first:
+
+```bash
+msgvault deduplicate --account <name> --across-conversations --dry-run
+```
+
+Review the conversation titles, possible overlap, unmatched and uncertain counts.
+Possible overlaps needing review are not proven duplicates and do not receive a
+token unless the pair also has actionable exact matches.
+Exact matches with unique history are reported as needing review and stay visible.
+Apply only
+reviewed pairs by copying their tokens from the preview; repeat `--pair` to
+select several pairs in one batch:
+
+```bash
+msgvault deduplicate --account <name> --across-conversations --yes --pair <archive>:<live>:<fingerprint>
+```
+
+The command hides only unambiguous exact matches from the archive-only side.
+It compares timestamps, effective direction, subject, full text and HTML, and all
+attachment occurrences. In group chats it also compares sender identity. A reply
+matches only when both parents are visible, are not replies themselves, sit in
+their own conversations, and are identical; the parents are part of the review
+token. Messages whose declared or Beeper-listed attachments are not all stored,
+or whose Beeper details cannot be read, stay visible. Mixed-provider rows, foreign
+raw formats, and unknown metadata stay visible. Raw individual and room mentions
+must match.
+Repeats, competing copies anywhere in the source, missing evidence, replies to
+the archive copy, differing mentions, unique labels, reactions or loop decisions,
+and uncertain MIME or attachment content remain visible for review. Source-deleted
+messages are skipped. Each token binds the rows to hide and their match evidence.
+If that action or its evidence changes, the whole batch fails; run the preview
+again. Renames and new unmatched messages do not invalidate a token. `--dry-run`
+never writes, even with `--yes`. On PostgreSQL, apply locks evidence tables and
+fails immediately if concurrent writers hold conflicting locks; retry after sync
+or other archive writes finish.
+
+The command prints a batch ID for `msgvault deduplicate --undo <batch-id>`,
+which restores visibility. No loop decisions are copied. This command deletes
+nothing; `deletion purge-deduped` is a separate permanent purge and prevents undo of
+purged rows. The usual backup and PostgreSQL `--no-backup` rules below apply.
 
 ## The safety ladder
 

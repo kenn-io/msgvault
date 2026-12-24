@@ -419,6 +419,16 @@ func TestBuildFilter_LabelsMatchCaseInsensitiveSubstring(t *testing.T) {
 	}
 }
 
+func TestBuildFilterUnicodeLabels(t *testing.T) {
+	db := newFilterTestDB(t)
+	_, err := db.ExecContext(t.Context(), `INSERT INTO labels (name) VALUES ('Été')`)
+	require.NoError(t, err)
+	f, err := BuildFilter(t.Context(), db, nil, search.Parse("label:ét -label:été"))
+	require.NoError(t, err)
+	assert.Equal(t, [][]int64{{4}}, f.LabelGroups)
+	assert.Equal(t, [][]int64{{4}}, f.Exclude.LabelGroups)
+}
+
 func TestBuildFilterCarriesAccountScopes(t *testing.T) {
 	assert := assert.New(t)
 	f, err := BuildFilter(t.Context(), nil, nil, search.Parse("lunch account:a@example.org received:b@example.org"))

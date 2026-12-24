@@ -58,6 +58,8 @@ With daemon API schema 3.1.0 or newer, you get seven calendar tools:
 requires `account`, and event mutations also require `calendar_id`.
 Availability checks require `time_min` and `time_max`, and accept
 `calendar_ids`; `calendar_id` applies only when `calendar_ids` is empty.
+`calendar_conflicts` requires at least two different calendars in
+`calendar_ids`.
 Mutation tools appear only when you pass `--allow-calendar-writes`, and HTTP
 also requires `--http-allow-writes` and protocol `2026-07-28` or newer.
 
@@ -824,8 +826,9 @@ leading `>` markers, or 1 for an attribution line or unprefixed history block.
 
 Outlook history blocks count as quoted for both replies and forwards. To match,
 a block requires consecutive `From:` and `Sent:` lines, then a `Subject:` line
-within the first 64 lines, before any blank line. Header names may be bold,
-as in `*From:*`, which is how Outlook's HTML-only replies read as text.
+within the first 64 lines, before any blank line. Header names may have
+asterisks, as in `*From:*`, which is how older archived text shows bold headers
+from Outlook's HTML-only replies. Newly archived replies read `From:`.
 `Date:` can
 replace `Sent:` only when a divider of at least ten underscores precedes the
 block. Recognized separators are:

@@ -147,6 +147,13 @@ func NewClient(baseURL string, accountID int64, token string) (*Client, error) {
 	}, nil
 }
 
+// WithoutRateLimit removes the request pacing, for tests that call a local
+// server instead of Chatwoot.
+func (c *Client) WithoutRateLimit() *Client {
+	c.limiter = rate.NewLimiter(rate.Inf, 1)
+	return c
+}
+
 func (c *Client) get(ctx context.Context, path string, query url.Values, out any) error {
 	endpoint := fmt.Sprintf("%s/api/v1/accounts/%d%s", c.baseURL, c.accountID, path)
 	if len(query) > 0 {

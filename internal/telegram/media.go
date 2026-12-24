@@ -117,6 +117,11 @@ func mediaWrites(ctx context.Context, st *store.Store, messageID int64, m *Messa
 }
 
 func pendingMediaWrites(pm *PendingMedia, summary *ImportSummary) []store.AttachmentWrite {
+	summary.AttachmentsMissing++
+	return []store.AttachmentWrite{PendingMediaWrite(pm)}
+}
+
+func PendingMediaWrite(pm *PendingMedia) store.AttachmentWrite {
 	slot := pm.Slot
 	if slot == "" {
 		slot = "file"
@@ -140,10 +145,11 @@ func pendingMediaWrites(pm *PendingMedia, summary *ImportSummary) []store.Attach
 		MediaType:     mediaType,
 		Role:          store.AttachmentRoleStandalone,
 		RoleSource:    store.AttachmentRoleSourceImporterSemantics,
+		State:         pm.State,
+		SkipReason:    pm.SkipReason,
 	}
 	if mediaType == "sticker" {
 		write.Role, write.RoleSource = store.AttachmentRoleSticker, store.AttachmentRoleSourceProviderExplicit
 	}
-	summary.AttachmentsMissing++
-	return []store.AttachmentWrite{write}
+	return write
 }

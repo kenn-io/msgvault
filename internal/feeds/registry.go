@@ -60,6 +60,7 @@ type State struct {
 	Title        string     `json:"title,omitempty"`
 	AddedAt      *time.Time `json:"added_at,omitempty"`
 	RemovedAt    *time.Time `json:"removed_at,omitempty"`
+	ValidatorURL string     `json:"validator_url,omitempty"`
 	ETag         string     `json:"etag,omitempty"`
 	LastModified string     `json:"last_modified,omitempty"`
 	CheckedAt    *time.Time `json:"checked_at,omitempty"`

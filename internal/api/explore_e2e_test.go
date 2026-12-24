@@ -188,6 +188,27 @@ func TestExploreGroupsGroupKeyHydratesLowRankedGroupEndToEnd(t *testing.T) {
 	assertions.Equal(int64(0), body.TotalCount)
 }
 
+func TestExplorePreflightBlocksDeletionAcrossAccounts(t *testing.T) {
+	t.Parallel()
+	engine, _ := newExploreDuckDBFixtureWithClusters(t, exploreFixtureDefaultMessages, exploreFixtureDefaultRecipients, "", 3, identityCacheFixtureOptions{
+		sources: `(1::BIGINT, 'a@example.test', 'gmail'), (2::BIGINT, 'b@example.test', 'msmail')`,
+	})
+	srv := newTestServerWithEngine(t, engine)
+	explore := postExploreJSON(t, srv, "/api/v1/explore", `{}`)
+	require.Equal(t, http.StatusOK, explore.Code, explore.Body.String())
+	var page ExploreHTTPResponse
+	require.NoError(t, json.Unmarshal(explore.Body.Bytes(), &page))
+	response := postExploreJSON(t, srv, "/api/v1/explore/preflight", fmt.Sprintf(`{
+		"selection":{"mode":"all_matching","predicate":{},"cache_revision":%q}
+	}`, page.CacheRevision))
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	var review ExplorePreflightResponse
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &review))
+	assert.Contains(t, review.UnavailableActions, ExploreUnavailableAction{
+		Action: "stage_deletion", Reason: "multi_account_selection:a@example.test (gmail), b@example.test (msmail)",
+	})
+}
+
 func TestExplorePreflightPinsRevisionAndExcludesCompletePredicate(t *testing.T) {
 	t.Parallel()
 	assertions := assert.New(t)
@@ -1096,14 +1117,12 @@ func newExploreDuckDBFixtureWithClusters(
 ) (*query.DuckDBEngine, string) {
 	tb.Helper()
 	clusters, noClusters := clusterValues, clusterValues == ""
+	if options.sources == "" {
+		options.sources = `(1::BIGINT, 'archive-a@example.com', 'gmail'), (2::BIGINT, 'archive-b@example.com', 'imap')`
+	}
 	if noClusters {
 		clusters = `(0::BIGINT, 0::BIGINT)`
 	}
-	analyticsDir := tb.TempDir()
-	db, err := sql.Open("duckdb", "")
-	require.NoError(tb, err)
-	tb.Cleanup(func() { require.NoError(tb, db.Close()) })
-
 	tables := []struct {
 		dir, file, columns, values string
 		empty                      bool
@@ -1113,7 +1132,7 @@ func newExploreDuckDBFixtureWithClusters(
 			columns: "id, source_id, source_message_id, conversation_id, subject, snippet, sent_at, size_estimate, has_attachments, attachment_count, deleted_from_source_at, sender_id, owner_participant_id, message_type, list_id, is_from_me, year, month",
 			values:  messageValues,
 		},
-		{dir: "sources", file: "sources.parquet", columns: "id, account_email, source_type", values: `(1::BIGINT, 'archive-a@example.com', 'gmail'), (2::BIGINT, 'archive-b@example.com', 'imap')`},
+		{dir: "sources", file: "sources.parquet", columns: "id, account_email, source_type", values: options.sources},
 		{dir: "participants", file: "participants.parquet", columns: "id, email_address, domain, display_name, phone_number", values: `(1::BIGINT, 'alice@example.com', 'example.com', 'Alice', ''), (2::BIGINT, 'bob@members.example', 'members.example', 'Bob', '')`},
 		{dir: "participant_identifiers", file: "participant_identifiers.parquet", columns: "participant_id, identifier_type, identifier_value, display_value, is_primary", values: `(1::BIGINT, 'email', 'alice@example.com', 'alice@example.com', true), (2::BIGINT, 'email', 'bob@members.example', 'bob@members.example', true)`},
 		{dir: "message_recipients", file: "message_recipients.parquet", columns: "message_id, participant_id, recipient_type, display_name", values: recipientValues},
@@ -1125,22 +1144,28 @@ func newExploreDuckDBFixtureWithClusters(
 		{dir: "owner_participants", file: "owner_participants.parquet", columns: "source_id, participant_id", values: `(0::BIGINT, 0::BIGINT)`, empty: true},
 		{dir: "participant_clusters", file: "participant_clusters.parquet", columns: "participant_id, canonical_id", values: clusters, empty: noClusters},
 	}
-	for _, table := range tables {
-		dir := filepath.Join(analyticsDir, table.dir)
-		require.NoError(tb, os.MkdirAll(dir, 0o755))
-		where := ""
-		if table.empty {
-			where = " WHERE false"
+	key := fmt.Sprintf("explore %q %+v", []string{messageValues, recipientValues, clusterValues}, options)
+	analyticsDir := cachedAnalyticsFixture(tb, key, func(analyticsDir string) {
+		db, err := sql.Open("duckdb", "")
+		require.NoError(tb, err)
+		defer func() { require.NoError(tb, db.Close()) }()
+		for _, table := range tables {
+			dir := filepath.Join(analyticsDir, table.dir)
+			require.NoError(tb, os.MkdirAll(dir, 0o755))
+			where := ""
+			if table.empty {
+				where = " WHERE false"
+			}
+			path := filepath.ToSlash(filepath.Join(dir, table.file))
+			projection := identityFixtureProjection(table.dir)
+			if strings.HasPrefix(table.dir, "messages/") {
+				projection += ", false AS archive_only"
+			}
+			_, err := db.ExecContext(tb.Context(), fmt.Sprintf("COPY (SELECT %s FROM (VALUES %s) AS t(%s)%s) TO '%s' (FORMAT PARQUET)", projection, table.values, table.columns, where, path))
+			require.NoError(tb, err, "write %s", table.dir)
 		}
-		path := filepath.ToSlash(filepath.Join(dir, table.file))
-		projection := identityFixtureProjection(table.dir)
-		if strings.HasPrefix(table.dir, "messages/") {
-			projection += ", false AS archive_only"
-		}
-		_, err := db.ExecContext(tb.Context(), fmt.Sprintf("COPY (SELECT %s FROM (VALUES %s) AS t(%s)%s) TO '%s' (FORMAT PARQUET)", projection, table.values, table.columns, where, path))
-		require.NoError(tb, err, "write %s", table.dir)
-	}
-	ensureIdentityCacheFixtureDatasets(tb, db, analyticsDir, options)
+		ensureIdentityCacheFixtureDatasets(tb, db, analyticsDir, options)
+	})
 	fingerprint, err := query.CacheDatasetFingerprint(analyticsDir)
 	require.NoError(tb, err)
 	state, err := json.Marshal(query.CacheSyncState{

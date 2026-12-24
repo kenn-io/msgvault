@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-16"
+last_edited: "2026-12-22"
 title: Text Messages
 description: Import chats and texts from common exports, and browse synchronized Teams and Discord conversations in msgvault.
 ---
@@ -15,7 +15,7 @@ In the [Web UI](/docs/web-ui/), chats appear grouped into conversations under
 
 | Local source | What to provide |
 |---|---|
-| [WhatsApp](#import-whatsapp) | Decrypted Android `msgstore.db`, Apple `ChatStorage.sqlite`, or unpacked per-chat TXT |
+| [WhatsApp](#import-whatsapp) | Android `msgstore.db`, or `msgstore.db.crypt15` with its 64-digit key; Apple `ChatStorage.sqlite`, or unpacked per-chat TXT |
 | [Signal](#import-signal) | Signal Android backup decrypted by signalbackup-tools |
 | [Signal readable export](#import-signal-export) | Native version-1 directory (`metadata.json`, `main.jsonl`, optional `files/`) |
 | [iMessage](#import-imessage) | macOS `chat.db` |
@@ -26,7 +26,7 @@ In the [Web UI](/docs/web-ui/), chats appear grouped into conversations under
 | [Telegram](#import-telegram) | Telegram Desktop Machine-readable JSON export |
 | [LINE](#import-line) | `Line.sqlite` from an unencrypted iPhone backup |
 | [X DMs](#import-x) | Extracted X account archive |
-| [Instagram](#import-instagram) | Extracted account inbox JSON download |
+| [Instagram](#import-instagram) | Extracted account JSON download |
 | [IRC](#import-weechat) | WeeChat logger directory |
 | [Facebook Messenger](#import-messenger) | Download Your Information export |
 | [SMS Backup & Restore](#import-synctech-sms) | XML backup |
@@ -34,9 +34,10 @@ In the [Web UI](/docs/web-ui/), chats appear grouped into conversations under
 
 ## import-whatsapp
 
-Use `import-whatsapp` to import direct and group chats from a decrypted Android
+Use `import-whatsapp` to import direct and group chats from an Android
 `msgstore.db` or an Apple `ChatStorage.sqlite` database. msgvault detects the
-database format automatically:
+database format automatically. For an encrypted `msgstore.db.crypt15`, see
+[Encrypted Android backups](#encrypted-android-backups).
 
 ```bash
 msgvault import-whatsapp <database> --phone <your-number>
@@ -50,6 +51,7 @@ You must pass `--phone` in E.164 format (for example, `+447700900000`).
 |---|---|---|
 | `--phone` | Yes | Your phone number in E.164 format (must start with `+`) |
 | `--contacts` | No | Path to contacts `.vcf` file for name resolution |
+| `--key-file` | Encrypted backup | File containing the 64-digit key for a `msgstore.db.crypt15` backup |
 | `--media-dir` | No | Android Media folder or unpacked TXT export media directory; Apple import is text-only |
 | `--limit` | No | Limit number of messages (for testing) |
 | `--display-name` | No | Display name for the phone owner |
@@ -69,6 +71,47 @@ msgvault import-whatsapp msgstore.db --phone +14155551234 \
 msgvault import-whatsapp msgstore.db --phone +14155551234 \
   --contacts contacts.vcf --media-dir ./Media
 ```
+
+### Encrypted Android backups
+
+You can import `msgstore.db.crypt15` directly if you protected the backup with
+a 64-digit encryption key. crypt12, crypt14, password, and passkey backups are
+not supported.
+
+1. In WhatsApp, open **Settings → Chats → Chat backup → End-to-end encrypted
+   backup**. If WhatsApp offers a passkey, tap **More options**, then choose the
+   64-digit key.
+2. Save the key in a text file, such as `key.txt`, before you tap **Create**.
+   Spaces and line breaks between the digits are fine. WhatsApp cannot recover
+   a lost key.
+3. In **Chat backup**, tap **Back up** and wait for it to finish.
+4. Copy `msgstore.db.crypt15` from the phone to your computer. It is usually in
+   `Android/media/com.whatsapp/WhatsApp/Databases` on the phone's internal
+   storage.
+5. Import the backup:
+
+```bash
+msgvault import-whatsapp msgstore.db.crypt15 --key-file key.txt \
+  --phone +447700900000
+```
+
+If the backup already uses a password or passkey, turn off end-to-end encrypted
+backup, turn it on again with a 64-digit key, and make a new backup. The new key
+does not open older backups. See
+[WhatsApp's encrypted backup help](https://faq.whatsapp.com/490592613091019/?cms_platform=android)
+for the current steps.
+
+The import gives the same result as importing the decrypted `msgstore.db`, and
+the other Android options work the same way. If the key is wrong, the encrypted
+database is damaged, or the header is unreadable, the command reports an error
+and adds nothing to your archive.
+
+Leave enough space in the msgvault data directory for the full decrypted
+database, which is larger than the backup. msgvault removes this copy on success
+or failure. If the process stops before cleanup, delete the leftover
+`msgvault-whatsapp-*` directory there, or in the system temporary directory or
+`~/.msgvault/tmp` if msgvault could not use the data directory. msgvault does
+not delete your key file.
 
 ### Per-chat TXT exports
 
@@ -161,10 +204,10 @@ reject `--after` and `--before`.
 
 ### Format limits
 
-| Format                     | Imported today                                                                                                                                            | Not included                  |
-| -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------- |
-| Android `msgstore.db`      | Chats, messages, participants, reactions, attachment metadata, and available media from `--media-dir`                                                     | Database decryption           |
-| Apple `ChatStorage.sqlite` | Text and URL messages from direct and group chats, reply links to archived quotes, sender attribution, and available contact, participant, and push names | Media downloads and reactions |
+| Format                                         | Imported today                                                                                                                                            | Not included                                    |
+| ---------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------- |
+| Android `msgstore.db` or `msgstore.db.crypt15` | Chats, messages, participants, reactions, attachment metadata, and available media from `--media-dir`                                                     | crypt12, crypt14, password, and passkey backups |
+| Apple `ChatStorage.sqlite`                     | Text and URL messages from direct and group chats, reply links to archived quotes, sender attribution, and available contact, participant, and push names | Media downloads and reactions                   |
 
 When you use `--contacts` for name matching, vCard phone numbers must include a
 country code. msgvault does not guess a country for local numbers. Apple
@@ -228,6 +271,8 @@ under `--phone`.
 - **Reactions:** emoji reactions with who reacted.
 - **Attachments:** files from the backup directory, with captions added to the
   message text. Stickers are marked as stickers.
+- **Contact cards:** the name, organization, phone numbers, and email addresses
+  on a shared card, added to the message text.
 
 Contacts whose number Signal knows are matched by number, so they join the same
 person as their WhatsApp or SMS messages. Contacts Signal knows only by their
@@ -341,6 +386,9 @@ your original `--db-path` and `--me` options if you used them. The import
 updates existing messages without creating duplicates. When it clears a
 previously stored date, msgvault rebuilds analytics so the old date is removed
 there too.
+
+RCS messages get the type `rcs` and the label `RCS`; if an older version of
+msgvault imported them as iMessage, the next full read corrects both.
 
 Each full read updates archived messages to match `chat.db`.
 msgvault marks edited messages and removes any parts the sender unsent.
@@ -537,8 +585,8 @@ msgvault import-gvoice ~/Downloads/Takeout/Voice \
 
 ## import instagram
 
-Import retained Instagram chats and available media from an extracted account
-JSON download. This personal export import is separate
+Import retained Instagram chats, message requests, and available media from an
+extracted account JSON download. This personal export import is separate
 from [professional account comment sync](instagram-comments.md) and
 [Meta inbox sync](meta-messages.md).
 
@@ -546,11 +594,12 @@ from [professional account comment sync](instagram-comments.md) and
 msgvault import instagram --account orbit.example --self-name "Nova Example" ./export
 ```
 
-Only `your_instagram_activity/messages/inbox/<thread>/message_<N>.json` is
-supported. HTML, ZIP files, and other layouts are not imported. The summary
-reports sent records, skipped records, unsupported files, failed message files
-(with their export-relative paths and reasons), and missing or rejected media.
-Deleted, unsent, encrypted, and unexported history cannot be recovered.
+Only `<thread>/message_<N>.json` files in `inbox` and `message_requests` under
+`your_instagram_activity/messages` are supported. HTML, ZIP files, and other
+layouts are not imported. The summary reports sent records, skipped records,
+unsupported files, failed message files (with their export-relative paths and
+reasons), and missing or rejected media. Deleted, unsent, encrypted, and
+unexported history cannot be recovered.
 
 `--account` and `--self-name` are required. Handles are lowercased with any
 leading `@` removed so refreshed downloads for the same account share one
@@ -903,6 +952,11 @@ metadata and bytes stay as first imported. Membership is additive. Absence from
 a later export never deletes archived history. `--no-default-identity` skips
 assigning the source as your default identity.
 
+Emoji reactions are imported with the people who added them. Importing a newer
+export adds new reactions to messages you already archived and removes none.
+Custom workspace emoji are not imported as reactions. Reactions are saved in the
+archive, but no view shows them yet.
+
 Takeout covers retained exported history, with no lifetime-history guarantee.
 [Google's export help](https://support.google.com/chat/answer/10126829?hl=en)
 says personal Chat exports exclude group messages and spaces created by work or
@@ -949,6 +1003,11 @@ stay in conversation metadata, though it does not establish the final roster.
 The importer skips service and membership events as messages and counts them in
 the summary, with invalid records and unknown events counted separately.
 
+Named group chats use the most recent name recorded in the archive as their
+title. If you imported a group before msgvault read these names, run `import-x`
+again on the same archive to add its title. Importing an older archive later
+can bring back an earlier name.
+
 Local media comes from `direct_messages_media` or
 `direct_messages_group_media`. The archive viewer names each file
 `<messageCreate.id>-<URL filename>` in the corresponding directory, including
@@ -981,7 +1040,10 @@ msgvault import weechat ./logs --me alex --me alex_ --timezone Europe/Berlin
 Point the command at the directory that holds the
 `irc.<network>.<buffer>.weechatlog` files. The importer reads WeeChat's default
 log format, where each line is a timestamp, a prefix, and the message,
-separated by tabs. Logs in subdirectories, rotated or compressed logs, and logs
+separated by tabs. It reads both default time layouts, even in one log: UTC,
+the default since WeeChat 4.8 (`2025-12-06 10:00:01.123456Z`), and local time,
+the default before it (`2025-12-06 10:00:01`). An upgraded WeeChat keeps
+writing local time until you run `/reset logger.file.time_format`. Logs in subdirectories, rotated or compressed logs, and logs
 with a customized time format or customized join, quit, network, error, or
 action prefixes are not read. Logs of other plugins and IRC server buffers are
 ignored. A network whose name holds dots, such as `irc.example.org`, is told
@@ -1006,17 +1068,23 @@ Members are set again on every run, so they follow a change to `--me`. In a
 private chat, your lines are addressed to the other person and theirs to the
 nick you last used there.
 
-Log times carry no UTC offset. `--timezone` names the zone WeeChat ran in; on
-Unix, msgvault uses the local zone when you omit it. A time that occurs twice
+`--timezone` names the zone WeeChat ran in. It applies only to local log times;
+UTC times ignore it. On Unix, msgvault uses the local zone when you omit it; on
+Windows it is always required. A local time that occurs twice
 when clocks go back is read as its first occurrence.
 
 You can import a growing log directory again and again: each run adds only
-the lines the archive lacks, and identical lines logged in the same second all
+the lines the archive lacks, and identical lines with the same timestamp all
 stay. A last line WeeChat is still writing waits for the next run. So does
 the last message of a log changed in the last three minutes, since WeeChat
 may still add lines to it; pass `--settled` when the logs are copies or
 WeeChat has stopped. Archived messages keep the text, sender, and time of their first import,
 including when you later pass a different `--timezone`.
+
+If v0.28.0 imported a log that mixes both time layouts, run
+`msgvault remove-account <network> --type weechat` and import again; this
+deletes that network's archived messages, so do it only if your logs still hold
+the full history.
 
 ## import signal-export
 

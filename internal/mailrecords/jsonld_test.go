@@ -46,6 +46,19 @@ func TestTransactionalJSONLD(t *testing.T) {
 	}
 }
 
+func TestGmailReservationAndInvoice(t *testing.T) {
+	hotel := Extract(Input{HTML: markup(`{"@type":"https://schema.org/LodgingReservation","checkinDate":"2026-12-01","checkoutDate":"2026-12-03"}`)})
+	require.Len(t, hotel.Records, 1)
+	assert.Equal(t, "2026-12-01", hotel.Records[0].Fields["starts_at"].Value)
+	assert.Equal(t, "2026-12-03", hotel.Records[0].Fields["ends_at"].Value)
+
+	invoice := Extract(Input{HTML: markup(`{"@type":"https://schema.org/Invoice","price":"10","priceCurrency":"USD","totalPaymentDue":{"price":"$12.95","priceCurrency":"EUR"},"paymentDue":"2026-12-10"}`)})
+	require.Len(t, invoice.Records, 1)
+	assert.Equal(t, jsontext.Value("12.95"), invoice.Records[0].Fields["amount"].Value)
+	assert.Equal(t, "EUR", invoice.Records[0].Fields["currency"].Value)
+	assert.Equal(t, "2026-12-10", invoice.Records[0].Fields["payment_due_date"].Value)
+}
+
 func TestJSONLDGraphAndContexts(t *testing.T) {
 	for _, tc := range []struct {
 		name, body string
@@ -328,4 +341,56 @@ func TestGraphReferences(t *testing.T) {
 	assert.Equal(t, "A123", result.Records[0].Fields["order_number"].Value)
 	assert.NotContains(t, result.Records[1].Fields, "amount")
 	assert.Contains(t, result.Records[2].Fields, "amount")
+
+	invoice := graph(`{"@type":"Invoice","provider":{"@id":"#hotel"},"broker":{"name":"City Bookings"},
+		"totalPaymentDue":{"@id":"#due"},"price":"10","priceCurrency":"USD"},
+		{"@id":"#hotel","name":"Northgate Inn"},{"@id":"#due","price":"TBD","priceCurrency":"EUR"}`)
+	result = Extract(Input{HTML: invoice})
+	require.Len(t, result.Records, 1)
+	assert.Equal(t, "Northgate Inn", result.Records[0].Fields["merchant"].Value)
+	assert.Equal(t, jsontext.Value("10"), result.Records[0].Fields["amount"].Value)
+	assert.Equal(t, "USD", result.Records[0].Fields["currency"].Value)
+}
+
+func TestInvoiceMerchantPrefersProvider(t *testing.T) {
+	for _, tc := range []struct{ provider, want string }{
+		{`"provider":{"name":"Northgate Inn"},`, "Northgate Inn"},
+		{`"provider":{"name":"Westbridge Lodge"},`, "Westbridge Lodge"},
+		{`"provider":{"name":""},`, "City Bookings"},
+		{"", "City Bookings"},
+	} {
+		body := fmt.Sprintf(`{"@context":"https://schema.org","@type":"Invoice","confirmationNumber":"ROOM42",%s"broker":{"name":"City Bookings"}}`, tc.provider)
+		result := Extract(Input{HTML: markup(body)})
+		require.Len(t, result.Records, 1)
+		assert.Equal(t, tc.want, result.Records[0].Fields["merchant"].Value)
+	}
+}
+
+func TestInvoiceUnusablePrice(t *testing.T) {
+	for _, due := range []string{`{"price":null}`, `{"price":"TBD"}`, `{"price":null,"priceCurrency":"EUR"}`,
+		`{"price":"TBD","priceCurrency":"EUR"}`, `{"priceCurrency":"EUR"}`} {
+		body := fmt.Sprintf(`{"@type":"https://schema.org/Invoice","price":"10","priceCurrency":"USD","totalPaymentDue":%s}`, due)
+		result := Extract(Input{HTML: markup(body)})
+		require.Len(t, result.Records, 1)
+		assert.Equal(t, jsontext.Value("10"), result.Records[0].Fields["amount"].Value, due)
+		assert.Equal(t, "USD", result.Records[0].Fields["currency"].Value, due)
+	}
+}
+
+func TestInvoiceUnusableProvider(t *testing.T) {
+	for _, name := range []string{`"   "`, "null"} {
+		body := fmt.Sprintf(`{"@context":"https://schema.org","@type":"Invoice","provider":{"name":%s},"broker":{"name":"City Bookings"}}`, name)
+		result := Extract(Input{HTML: markup(body)})
+		require.Len(t, result.Records, 1)
+		assert.Equal(t, "City Bookings", result.Records[0].Fields["merchant"].Value, name)
+	}
+}
+
+func TestEmptyOrderNumberDropped(t *testing.T) {
+	result := Extract(Input{HTML: markup(`{"@context":"https://schema.org","@type":"Order","orderNumber":""}`)})
+	require.Len(t, result.Records, 1)
+	record := result.Records[0]
+	assert.Contains(t, record.Fields, "order_number")
+	assert.Nil(t, record.Fields["order_number"].Value)
+	assert.Equal(t, 1, record.Dropped)
 }
