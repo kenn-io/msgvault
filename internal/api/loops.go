@@ -163,12 +163,12 @@ func (s *Server) handleListLoops(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, response)
-	if result.CoverageIncomplete {
+	if result.CoverageIncomplete || result.Unchecked {
 		s.startLoopEvidence(loopStore, opts.PersonID)
 	}
 }
 
-// startLoopEvidence continues an incomplete request under the server lifetime.
+// startLoopEvidence fills missing evidence under the server lifetime.
 func (s *Server) startLoopEvidence(st loops.Store, personID int64) {
 	s.importMu.Lock()
 	if s.importsClosed {
