@@ -16666,6 +16666,7 @@ type RunSavedViewResponse struct {
 	ResultKind             RunSavedViewResponseResultKind `json:"result_kind" validate:"required"`
 	Rows                   []EntryRow                     `json:"rows,omitempty"`
 	SavedView              SavedView                      `json:"saved_view"`
+	ScopeCounts            []SavedViewScopeCount          `json:"scope_counts,omitempty"`
 	SearchDeletionScope    *string                        `json:"search_deletion_scope,omitzero"`
 	SearchProvenance       SearchProvenance               `json:"search_provenance"`
 	TotalCount             *int64                         `json:"total_count,omitempty"`
@@ -16705,6 +16706,13 @@ func (r RunSavedViewResponse) Validate() error {
 	if v, ok := any(r.SavedView).(runtime.Validator); ok {
 		if err := v.Validate(); err != nil {
 			errors = errors.Append("SavedView", err)
+		}
+	}
+	for i, item := range r.ScopeCounts {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("ScopeCounts[%d]", i), err)
+			}
 		}
 	}
 	if v, ok := any(r.SearchProvenance).(runtime.Validator); ok {
@@ -16782,6 +16790,15 @@ func (s SavedViewFilter) Validate() error {
 		return nil
 	}
 	return errors
+}
+
+type SavedViewScopeCount struct {
+	Count int64  `json:"count"`
+	Value string `json:"value" validate:"required"`
+}
+
+func (s SavedViewScopeCount) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(s))
 }
 
 type SavedViewSort struct {
