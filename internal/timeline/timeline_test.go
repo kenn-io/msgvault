@@ -274,11 +274,12 @@ func TestTimelineAnchorEqualTimeNoteOrder(t *testing.T) {
 }
 
 func TestTimelineAnchorEqualTimeMeetingOrder(t *testing.T) {
-	f, src, _, _, _, evtRef := seedTimelineArchive(t)
-	// The fixture's meeting starts at 16:00.
-	msgID := f.NewMessage().WithSourceMessageID("meeting-start").
-		WithSentAt(time.Date(2026, 10, 22, 16, 0, 0, 0, time.UTC)).Create(t, f.Store)
-	msgRef := "msg:" + strconv.FormatInt(msgID, 10)
+	f, src, _, _, msg2, evtRef := seedTimelineArchive(t)
+	// The fixture's meeting starts at 16:00; move its reply to that instant.
+	_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET sent_at = ? WHERE id = ?`),
+		time.Date(2026, 10, 22, 16, 0, 0, 0, time.UTC), msg2)
+	require.NoError(t, err)
+	msgRef := "msg:" + strconv.FormatInt(msg2, 10)
 	projector, err := activity.NewProjector(f.Store, activity.Options{Timezone: "UTC"})
 	require.NoError(t, err)
 	_, err = projector.RunOnce(t.Context())
