@@ -358,6 +358,10 @@ Tapbacks whose target is missing from the source or archive are reported as
 dropped tapbacks. A resumed import does not retry them after advancing its
 cursor; a later full read can retry them if the source target is available.
 
+Inline replies link to the first message of their thread if it is archived and
+still in `chat.db` at that import. Links already set stay if Messages later
+deletes that message. A full read also links replies archived earlier.
+
 msgvault copies eligible attachments referenced by `chat.db` into the archive
 from the `Attachments` and `StickerCache` folders under `~/Library/Messages`.
 Full reads revisit those files, so changed files are archived again, and
@@ -929,9 +933,7 @@ The importer keeps provider message IDs, folder conversation IDs, topic IDs,
 original date strings and full message records, including unknown fields. English
 UTC dates become timestamps; other dates remain unknown and are counted. Unknown-date
 messages remain archived and searchable, but timestamp-based analytical-cache lists
-and analytics exclude them. It does not infer reply links from topic IDs or identify people by display name. Roster
-members remain conversation members; they never become message recipients, even
-in two-person DMs. Sender and body search remain available. Owner profiles are
+and analytics exclude them. It does not infer reply links from topic IDs or identify people by display name. In a verified two-person DM, msgvault treats the other person as the recipient of messages you send and records you as the recipient of messages they send. Group membership alone doesn’t establish who received a message. Sender and body search remain available. Owner profiles are
 validated while reading.
 
 All supplied parts are indexed before importing. Limits are 128 roots, 100,000

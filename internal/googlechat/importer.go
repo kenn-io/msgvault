@@ -124,11 +124,18 @@ func importGroup(ctx context.Context, st *store.Store, reader *exportReader, gro
 	var ids []string
 	var existing map[string]store.StoredMessage
 	knownEmails := map[string]bool{}
-	for _, member := range info.Members {
-		if email, err := NormalizeOwner(member.Email); err == nil {
-			knownEmails[email] = true
+	var peerEmail string
+	for i := range info.Members {
+		member := &info.Members[i]
+		member.Email, _ = NormalizeOwner(member.Email)
+		if member.Email != "" {
+			knownEmails[member.Email] = true
+			if member.Email != owner {
+				peerEmail = member.Email
+			}
 		}
 	}
+	hasPair := len(info.Members) == 2 && knownEmails[owner] && peerEmail != ""
 	if raw != nil {
 		if err := json.Unmarshal(raw, &envelope); err != nil {
 			return false, fmt.Errorf("googlechat: messages JSON: %w", err)
@@ -164,14 +171,15 @@ func importGroup(ctx context.Context, st *store.Store, reader *exportReader, gro
 	}
 	kind := conversationKind(group, len(info.Members))
 	var emailGroups map[string]string
+	var dmPeerRoot string
 	if kind == "chat" {
-		var isGroup bool
-		isGroup, emailGroups, err = classifyDMParticipants(ctx, st, sourceID, group, knownEmails)
+		kind, emailGroups, err = classifyDMParticipants(ctx, st, sourceID, group, knownEmails)
 		if err != nil {
 			return false, err
 		}
-		if isGroup {
-			kind = "group_chat"
+		if kind != "group_chat" && hasPair && emailGroups[peerEmail] != emailGroups[owner] {
+			kind = "direct_chat"
+			dmPeerRoot = emailGroups[peerEmail]
 		}
 	}
 	conversationID, err := st.EnsureConversationWithTypeContext(ctx, sourceID, group, kind, info.Name)
@@ -180,9 +188,8 @@ func importGroup(ctx context.Context, st *store.Store, reader *exportReader, gro
 	}
 	summary.Conversations++
 	var (
-		ownerID    int64
-		ownerName  string
-		dmPeerRoot string
+		ownerID   int64
+		ownerName string
 	)
 	for _, member := range info.Members {
 		id, err := resolve(member)
@@ -196,17 +203,9 @@ func importGroup(ctx context.Context, st *store.Store, reader *exportReader, gro
 		if err := st.EnsureConversationParticipantContext(ctx, conversationID, id, "member"); err != nil {
 			return false, err
 		}
-		if kind == "chat" && len(info.Members) == 2 {
-			memberEmail, _ := NormalizeOwner(member.Email)
-			if memberEmail == owner {
-				ownerID, ownerName = id, member.Name
-			} else if memberEmail != "" {
-				dmPeerRoot = emailGroups[memberEmail]
-			}
+		if dmPeerRoot != "" && member.Email == owner {
+			ownerID, ownerName = id, member.Name
 		}
-	}
-	if dmPeerRoot != "" && dmPeerRoot == emailGroups[owner] {
-		dmPeerRoot = ""
 	}
 	if raw == nil {
 		return false, nil
@@ -348,7 +347,7 @@ func conversationKind(group string, members int) string {
 	return "chat"
 }
 
-func classifyDMParticipants(ctx context.Context, st *store.Store, sourceID int64, group string, knownEmails map[string]bool) (bool, map[string]string, error) {
+func classifyDMParticipants(ctx context.Context, st *store.Store, sourceID int64, group string, knownEmails map[string]bool) (string, map[string]string, error) {
 	var existingConvID int64
 	var existingType string
 	err := st.DB().QueryRowContext(
@@ -357,10 +356,10 @@ func classifyDMParticipants(ctx context.Context, st *store.Store, sourceID int64
 		sourceID, group,
 	).Scan(&existingConvID, &existingType)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return false, nil, fmt.Errorf("googlechat: read conversation type: %w", err)
+		return "", nil, fmt.Errorf("googlechat: read conversation type: %w", err)
 	}
 	if err == nil && existingType == "group_chat" {
-		return true, nil, nil
+		return "group_chat", nil, nil
 	}
 
 	parent := map[string]string{}
@@ -405,7 +404,7 @@ func classifyDMParticipants(ctx context.Context, st *store.Store, sourceID int64
 			[]any{existingConvID},
 			linkRow,
 		); err != nil {
-			return false, nil, err
+			return "", nil, err
 		}
 	}
 	for email := range knownEmails {
@@ -424,7 +423,7 @@ func classifyDMParticipants(ctx context.Context, st *store.Store, sourceID int64
 			[]any{email, email},
 			linkRow,
 		); err != nil {
-			return false, nil, err
+			return "", nil, err
 		}
 	}
 
@@ -433,13 +432,16 @@ func classifyDMParticipants(ctx context.Context, st *store.Store, sourceID int64
 		roots[find(k)] = true
 	}
 	if len(roots) > 2 {
-		return true, nil, nil
+		return "group_chat", nil, nil
 	}
 	emailGroups := make(map[string]string, len(knownEmails))
 	for email := range knownEmails {
 		emailGroups[email] = find("e:" + email)
 	}
-	return false, emailGroups, nil
+	if existingType == "direct_chat" {
+		return existingType, emailGroups, nil
+	}
+	return "chat", emailGroups, nil
 }
 
 func scanParticipantAliases(ctx context.Context, st *store.Store, query string, args []any, fn func(int64, sql.NullString, sql.NullString)) error {

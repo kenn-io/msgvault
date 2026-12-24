@@ -1067,20 +1067,46 @@ it('keeps credential and provider saves immediate while workspace drafts remain 
   expect(seen.find(request => request.path.endsWith('/providers/primary'))?.body).toMatchObject({ endpoint: 'https://changed.example.test' });
 });
 
-it('starts the visual index from Overview and refreshes its row', async () => {
-  let built = false;
-  const { client, operationsController, onStatusChange } = fixture(settingsDoc(), request => {
-    if (request.url.endsWith('/operations/status')) return Response.json({ lanes: lanes(lane('visual_embedding', { supported_actions: built ? [] : ['visual_build'] })) });
-    if (request.url.endsWith('/multimodal/status')) return Response.json(visualStatus);
+it('warns before a hosted visual build and refreshes the Overview row afterward', async () => {
+  let body: unknown;
+  const { client, operationsController, onStatusChange } = fixture(settingsDoc(), async request => {
+    if (request.url.endsWith('/operations/status')) return Response.json({ lanes: lanes(lane('visual_embedding', { supported_actions: body ? [] : ['visual_build'] })) });
+    if (request.url.endsWith('/multimodal/status')) return Response.json({ ...visualStatus, local: false });
     if (request.url.endsWith('/multimodal/build')) {
-      built = true;
+      body = await request.json();
       return Response.json({});
     }
   });
   render(SettingsWorkspace, { client, operationsController, onStatusChange });
   const name = 'Build visual index, Visual search';
-  await fireEvent.click(await screen.findByRole('button', { name }));
+  const description = 'Sends attachments to your search provider. With Voyage, also sends part of the message text.';
+  const button = await screen.findByRole('button', { name, description });
+  expect(screen.getByText(description)).toBeDefined();
+  await fireEvent.click(button);
+  await waitFor(() => expect(body).toEqual({ consent: true }));
   await waitFor(() => expect(screen.queryByRole('button', { name })).toBeNull());
+});
+
+it('requests a built-in visual build without consent and warns if the provider became hosted', async () => {
+  let local = true;
+  let body: unknown;
+  const { client, operationsController, onStatusChange } = fixture(settingsDoc(), async request => {
+    if (request.url.endsWith('/operations/status')) return Response.json({ lanes: lanes(lane('visual_embedding', { supported_actions: ['visual_build'] })) });
+    if (request.url.endsWith('/multimodal/status')) return Response.json({ ...visualStatus, local });
+    if (request.url.endsWith('/multimodal/build')) {
+      body = await request.json();
+      local = false;
+      return Response.json({ error: 'visual_consent_required', message: 'Confirm the upload.' }, { status: 400 });
+    }
+  });
+  render(SettingsWorkspace, { client, operationsController, onStatusChange });
+  const button = await screen.findByRole('button', { name: 'Build visual index, Visual search' });
+  expect(screen.queryByText('Sends attachments to your search provider. With Voyage, also sends part of the message text.')).toBeNull();
+  expect(button.getAttribute('aria-describedby')).toBeNull();
+  await fireEvent.click(button);
+  await waitFor(() => expect(body).toEqual({ consent: false }));
+  await screen.findByText('Your search provider changed. Start again to confirm the upload.');
+  await screen.findByText('Sends attachments to your search provider. With Voyage, also sends part of the message text.');
 });
 
 it('keeps feature rows during refresh and recovers from a later status failure', async () => {
