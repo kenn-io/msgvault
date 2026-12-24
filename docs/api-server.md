@@ -241,8 +241,7 @@ Schema 5.139.0 adds [reply lint findings](usage/chat.md#draft-lint-and-validatio
 and `--override-reply-gates` to `draft-reply` and local chat `draft-compose`
 with `--reply-to` through `POST /api/v1/cli/run`. For partial thread checks,
 `--strict` refuses the write with `draft_lint_failed` unless you pass `--override-reply-gates`.
-Otherwise the daemon checks visible messages and saves the draft with a
-`thread_check_partial` warning.
+Otherwise the daemon saves the draft with a `thread_check_partial` warning.
 
 Schema 5.138.0 returns `carddav_resource_ambiguous` with HTTP 409 when a person has more than one card in the address book you publish to.
 

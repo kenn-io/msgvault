@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-22"
+last_edited: "2026-12-24"
 title: MCP Server
 description: Expose your email, chat, calendar, and meeting archive to AI assistants over MCP.
 ---
@@ -229,10 +229,6 @@ reply. The daemon follows reply links in Slack channels, Teams channels,
 and ordinary Discord channels. In Slack DMs and group DMs, it checks the
 thread if the message starts or belongs to one. Otherwise, it checks only
 top-level messages in the DM. Teams system notices without a sender don’t count.
-If a Slack or Teams reply’s parent
-was never archived, the daemon cannot follow the link and may miss sibling
-replies to the same message, even with `--strict`. A stored link to an
-unavailable parent makes the check partial.
 
 Group pings such as `@channel`, `@here`, `@everyone`, `@room`, and Teams channel
 mentions don’t count as personal mentions. In Slack and Teams threads, a
@@ -240,12 +236,8 @@ reply counts as a reply to you only if you started the thread. If someone
 answers your question in another person’s thread without mentioning you,
 use `--override-reply-gates` to draft a reply despite `not_addressed`.
 
-Discord system notices such as pins do not count. In an ordinary Discord
-channel, the daemon checks the parent references of every visible message
-in the reply chain. A single unverified link makes the check partial.
-A Discord thread or forum post is its own conversation, so even posts
-without a reply link count. If the daemon can’t verify the parent of the
-message you’re answering, it reports a partial check.
+Discord system notices such as pins do not count. A Discord thread or forum
+post is its own conversation, so even posts without a reply link count.
 
 Email and other chats use the archived conversation on the parent source.
 For IMAP, a reply without a `References` header can land in a different
@@ -259,18 +251,19 @@ check and omits `not_addressed`. For Teams, the daemon needs a Teams ID
 linked to your account.
 
 Messages are ordered by sent time, falling back to received time and then
-the provider's internal date. If any visible message in the thread has
-none of these dates, the daemon cannot verify which message is newest.
-It reports a partial check even when other messages have dates.
+the provider's internal date.
 
 For an intentional follow-up, set `override_reply_gates: true` (CLI
 `--override-reply-gates`). All four thread findings remain visible as
 warnings, even in strict mode. The override requires a reply parent and
 leaves body errors unchanged.
 
-A grant with `message.read` or `search.read` checks messages visible on the
-parent source. An incoming-sender limit always makes the check partial.
-Without either read permission, the daemon skips the thread lookup.
+A grant with `message.read` or `search.read` checks the thread on the parent
+source. If the grant limits incoming senders there, the daemon checks only the
+message being answered and, in chats, the message it replies to if the grant
+can see it. It doesn't look for the newest message, so it never reports
+`latest_message_is_mine`, and the check is always partial. Without either read
+permission, the daemon skips the thread lookup and reports a partial check.
 A missing thread also prevents a complete check. By default the daemon saves
 the draft and warns that the check was partial. With `strict: true` and no override, it refuses
 the write with `draft_lint_failed` and names what it could not verify, such
