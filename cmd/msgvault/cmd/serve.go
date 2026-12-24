@@ -324,7 +324,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 	// Open database
 	dbPath := cfg.DatabaseDSN()
 	setStartupPhase("opening archive database")
-	logger.Info("daemon startup step", "step", "open_archive_database", "database", daemonStartupDatabaseLabel(dbPath))
+	logger.Info("daemon startup step", "step", "open_archive_database", "database", cfg.DatabaseLabel())
 	s, err := store.Open(dbPath)
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)
@@ -1880,13 +1880,6 @@ func listenerPort(ln net.Listener) (int, error) {
 		return 0, fmt.Errorf("parse API listener port %q: %w", portText, err)
 	}
 	return port, nil
-}
-
-func daemonStartupDatabaseLabel(dsn string) string {
-	if store.IsPostgresURL(dsn) {
-		return "postgres://<redacted>"
-	}
-	return dsn
 }
 
 // withStopCause adds why ctx was canceled to err and keeps err.
