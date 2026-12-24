@@ -176,6 +176,7 @@ func TestWhatsAppTextFlagValidation(t *testing.T) {
 }
 
 func TestImportWhatsAppNoBuildCacheSkipsCacheRefresh(t *testing.T) {
+	useRealCacheRebuild(t)
 	oldPhone, oldMediaDir, oldContacts := importPhone, importMediaDir, importContacts
 	oldLimit, oldDisplayName, oldNoDefaultIdentity := importLimit, importDisplayName, noDefaultIdentityImportWhatsApp
 	t.Cleanup(func() {
