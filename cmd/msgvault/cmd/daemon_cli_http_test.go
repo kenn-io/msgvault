@@ -476,6 +476,46 @@ func TestDaemonCLIArgsFromCobraForwardsLoggingButSkipsOtherRootPersistentFlags(t
 	require.NoError(root.Execute(), "execute")
 }
 
+type interruptOnOutput struct {
+	bytes.Buffer
+
+	cancel context.CancelFunc
+}
+
+func (out *interruptOnOutput) Write(p []byte) (int, error) {
+	n, _ := out.Buffer.Write(p)
+	out.cancel()
+	return n, nil
+}
+
+func TestDaemonMailImportInterruptAfterIdentityDisconnects(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("DELETE /api/v1/cli/runs/{id}", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	})
+	mux.HandleFunc("POST /api/v1/cli/run", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		_, _ = io.WriteString(w, `{"type":"stdout","data":"Confirmed identity: me@example.com\n"}`+"\n")
+		assert.NoError(t, http.NewResponseController(w).Flush())
+		select {
+		case <-r.Context().Done():
+		case <-time.After(10 * time.Second):
+			assert.Fail(t, "import did not disconnect")
+		}
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	ctx, cancel := context.WithCancel(configureRemoteDaemonForTest(t, srv.URL))
+	defer cancel()
+	cmd := &cobra.Command{Use: "import-mbox"}
+	cmd.SetContext(ctx)
+	out := &interruptOnOutput{cancel: cancel}
+	cmd.SetOut(out)
+	err := runDaemonCLICommandHTTPFromCobra(cmd, []string{"me@example.com", "archive"})
+	require.ErrorAs(t, err, new(*mailImportInterruptedError))
+	assert.Equal(t, "Confirmed identity: me@example.com\nImport interrupted. Run again to resume.\n", out.String())
+}
+
 func TestDaemonMailImportInterruptDrainsSummary(t *testing.T) {
 	for _, name := range []string{"import-mbox", "import-pst"} {
 		t.Run(name, func(t *testing.T) {

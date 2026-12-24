@@ -106,7 +106,7 @@ func runDaemonCLICommandHTTPWithEnv(
 		return nil
 	})
 	if mailImport && (interrupted || errors.Is(runErr, context.Canceled)) {
-		return reportMailImportInterrupt(cmd, wroteStdout)
+		return reportMailImportInterrupt(cmd, interrupted && wroteStdout)
 	}
 	if runErr != nil && draftFailureReported {
 		// Draft stderr already contains the structured failure result or fixed code.
