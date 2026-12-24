@@ -964,15 +964,14 @@ func newDeleteStagedScopeEscalation(
 	permanent bool,
 	clientSecretsPath config.OAuthApp,
 ) deleteStagedScopeEscalation {
-	bodyLines, cancelHint := deletionScopeEscalationPrompt(permanent)
 	return deleteStagedScopeEscalation{
 		Needed:            true,
 		Account:           account,
 		BatchDelete:       permanent,
 		ClientSecretsPath: clientSecretsPath,
 		Headline:          deleteStagedScopeEscalationHeadline,
-		BodyLines:         bodyLines,
-		CancelHint:        cancelHint,
+		BodyLines:         deletionScopeEscalationPrompt(permanent),
+		CancelHint:        "Cancelled.",
 	}
 }
 
@@ -1897,9 +1896,8 @@ func promptDeletionScopeEscalation(ctx context.Context, account string, batchDel
 	if err != nil {
 		return err
 	}
-	bodyLines, cancelHint := deletionScopeEscalationPrompt(batchDelete)
 	return promptScopeEscalation(ctx, account, requiredScopes,
-		deleteStagedScopeEscalationHeadline, bodyLines, cancelHint, mgr)
+		deleteStagedScopeEscalationHeadline, deletionScopeEscalationPrompt(batchDelete), "Cancelled.", mgr)
 }
 
 func authorizeDeletionScopeEscalation(ctx context.Context, account string, batchDelete bool, clientSecretsPath config.OAuthApp) error {
@@ -1910,14 +1908,14 @@ func authorizeDeletionScopeEscalation(ctx context.Context, account string, batch
 	return authorizeScopeEscalation(ctx, account, requiredScopes, mgr)
 }
 
-func deletionScopeEscalationPrompt(batchDelete bool) ([]string, string) {
+func deletionScopeEscalationPrompt(batchDelete bool) []string {
 	if !batchDelete {
 		return []string{
 			"Trash deletion requires Gmail modify permissions.",
 			"",
 			"Your current OAuth token doesn't include the gmail.modify scope.",
 			"To proceed, msgvault needs to re-authorize with modify access.",
-		}, "Cancelled."
+		}
 	}
 	return []string{
 		"Batch deletion requires elevated Gmail permissions.",
@@ -1930,7 +1928,7 @@ func deletionScopeEscalationPrompt(batchDelete bool) ([]string, string) {
 		"This elevated permission allows msgvault to permanently delete",
 		"messages in bulk. You can revoke access anytime at:",
 		"  https://myaccount.google.com/permissions",
-	}, "Cancelled."
+	}
 }
 
 func deletionEscalationScopesForAccountWithState(ctx context.Context, account string, batchDelete bool, credentials config.OAuthApp) ([]string, error) {

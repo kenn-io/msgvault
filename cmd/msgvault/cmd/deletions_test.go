@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -923,6 +924,9 @@ func TestDeleteStagedRetryFailures(t *testing.T) {
 				cmd.SetArgs(args)
 				stop := captureStdout(t)
 				err := cmd.Execute()
+				if err != nil {
+					err = fmt.Errorf("execute delete-staged: %w", err)
+				}
 				return output.String() + stop(), err
 			}
 			out, err := run("--yes", "--account", src.Identifier)
