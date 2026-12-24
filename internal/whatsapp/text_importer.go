@@ -197,8 +197,12 @@ func (imp *Importer) ImportText(ctx context.Context, input *TextInput) (summary 
 				var members []store.ConversationParticipantRef
 				var recipients []store.RecipientSet
 				if sender.Valid {
+					from := row.Sender
+					if direction == "incoming" {
+						from = senders[row.Sender]
+					}
 					// The participant may already have another name.
-					recipients = []store.RecipientSet{{Type: "from", ParticipantIDs: []int64{sender.Int64}, DisplayNames: []string{row.Sender}}}
+					recipients = []store.RecipientSet{{Type: "from", ParticipantIDs: []int64{sender.Int64}, DisplayNames: []string{from}}}
 					members = []store.ConversationParticipantRef{{ParticipantID: sender.Int64, Role: "member"}}
 				}
 				provenance := textProvenance{row, textAssumptionsFor(opts), digest, opts.ChatID, direction, occurrences[i], ""}

@@ -516,3 +516,19 @@ func TestTextImportKeepsOwnerLabelSearchableWhenOwnerIsNamed(t *testing.T) {
 	assert.Equal(before["Orla"], before[opts.Phone])
 	assert.Equal(before, after)
 }
+
+func TestTextImportRenamedContactKeepsOriginalSenderSearchable(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	st := testutil.NewTestStore(t)
+	imp := NewImporter(st, nil)
+	const phone = "+44 7700 900123"
+	old := "13/6/26, 10:00 - " + phone + ": drive\n13/6/26, 10:01 - " + phone + ": station\n"
+	saved := strings.ReplaceAll(old, phone, "Priya") + "13/6/26, 10:02 - Priya: later\n"
+	for _, body := range []string{old, saved} {
+		_, err := importTextForTest(t.Context(), imp, textFile(t, body), textOptions())
+		require.NoError(err)
+	}
+	before, after := testutil.SearchAroundFTSRebuild(t, st, phone)
+	assert.Len(before[phone], 3, "the message sent after the rename joins the original sender")
+	assert.Equal(before, after)
+}
