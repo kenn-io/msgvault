@@ -3,7 +3,6 @@ package store_test
 import (
 	"context"
 	"fmt"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -252,16 +251,12 @@ func TestChatProfileChangesDoNotMergeExistingContacts(t *testing.T) {
 }
 
 func TestChatProfileNewEmail(t *testing.T) {
-	for _, name := range []string{"single account", "shared mailbox", "shared mailbox without sightings", "different apps", "older export", "CardDAV", "own card", "other card", "other observation"} {
+	for _, name := range []string{"single account", "shared mailbox", "different apps", "older export", "CardDAV", "own card", "other card", "other observation"} {
 		t.Run(name, func(t *testing.T) {
 			require, assert := require.New(t), assert.New(t)
 			st := testutil.NewTestStore(t)
 			ctx := t.Context()
-			sourceType := "slack"
-			if strings.HasPrefix(name, "shared mailbox") {
-				sourceType = "slackdump"
-			}
-			source, err := st.GetOrCreateSource(sourceType, "T1:UME")
+			source, err := st.GetOrCreateSource("slack", "T1:UME")
 			require.NoError(err)
 			room, err := st.EnsureConversation(ctx, source.ID, "C1", "room")
 			require.NoError(err)
@@ -280,12 +275,6 @@ func TestChatProfileNewEmail(t *testing.T) {
 			switch name {
 			case "shared mailbox":
 				require.Equal(before.ParticipantID, resolve("T1:UOTHER", oldEmail).ParticipantID)
-			case "shared mailbox without sightings":
-				require.Equal(before.ParticipantID, resolve("T1:UOTHER", oldEmail).ParticipantID)
-				// Archives synced by older versions have no provider-identity sightings.
-				_, err := st.DB().ExecContext(ctx, st.Rebind(`DELETE FROM participant_contact_observations WHERE address_kind=?`),
-					store.ContactAddressProviderIdentity)
-				require.NoError(err)
 			case "different apps":
 				teams, err := st.GetOrCreateSource("teams", "tenant")
 				require.NoError(err)
@@ -325,13 +314,9 @@ func TestChatProfileNewEmail(t *testing.T) {
 			after := resolve("T1:UDANA", newEmail)
 			assert.Zero(after.MergedParticipantID)
 			assert.NotEqual(before.ParticipantID, after.ParticipantID)
-			if strings.HasPrefix(name, "shared mailbox") {
-				other := resolve("T1:UOTHER", "other@new.example")
-				assert.NotEqual(before.ParticipantID, other.ParticipantID)
-			}
 			saved, err := st.GetPerson(person.ID)
 			require.NoError(err)
-			if strings.HasPrefix(name, "shared mailbox") || name == "other card" || name == "other observation" {
+			if name == "shared mailbox" || name == "other card" || name == "other observation" {
 				assert.Equal([]int64{before.ParticipantID}, saved.ParticipantIDs)
 				return
 			}
@@ -349,58 +334,45 @@ func TestChatProfileNewEmail(t *testing.T) {
 }
 
 func TestChatProfileBeeperEmail(t *testing.T) {
-	for _, bridge := range []string{"telegram", "slack"} {
-		t.Run(bridge, func(t *testing.T) {
-			require, assert := require.New(t), assert.New(t)
-			st := testutil.NewTestStore(t)
-			ctx := t.Context()
-			source, err := st.GetOrCreateSource("beeper", "account")
-			require.NoError(err)
-			room, err := st.EnsureConversation(ctx, source.ID, "C1", "room")
-			require.NoError(err)
-			require.NoError(st.SetConversationPolicyOverride(ctx, source.ID, "C1", conversationpolicy.Full))
-			resolve := func(user, email string) int64 {
-				result, err := st.ResolveConversationParticipantContext(ctx, room, store.ConversationParticipantIdentity{
-					IdentifierType: "beeper", IdentifierValue: beeperidentity.Fallback(source.Identifier, user), Email: email,
-				})
-				require.NoError(err)
-				return result.ParticipantID
-			}
-			observe := func(user, slug string, keys ...string) int64 {
-				id := resolve(user, "dana@old.example")
-				service, _, err := st.EnsureCommunicationServiceContext(ctx, store.CommunicationServiceInput{Slug: slug, DisplayLabel: slug, ScopePolicy: store.ScopePolicyNone, Normalization: store.NormalizationNone, NormalizationVersion: 1})
-				require.NoError(err)
-				var scope *string
-				if service.DefaultScopeKind != nil {
-					scope = new("T1")
-				}
-				require.NoError(st.ClassifyParticipantIdentifierServiceContext(ctx, "beeper", beeperidentity.Fallback(source.Identifier, user), &service.ID, service.DefaultScopeKind, scope))
-				for _, key := range keys {
-					_, err = st.RecordContactObservationContext(ctx, id, store.ParticipantContactObservationInput{
-						SourceID: &source.ID, ConversationID: &room, ServiceSlug: &service.Slug, ScopeKind: service.DefaultScopeKind, ScopeValue: scope,
-						AddressKind: store.ContactAddressProviderIdentity, OriginalValue: key, ProviderUserID: &key,
-						Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceArchiveObservation, SourceRef: new("beeper:" + source.Identifier + ":" + user)},
-					})
-					require.NoError(err)
-				}
-				return id
-			}
-			var before int64
-			if bridge == "telegram" {
-				before = observe("dana", bridge, "account:123", "telegram:123")
-			} else {
-				before = observe("dana", bridge, "slack:123")
-				require.Equal(before, observe("dana-teams", "teams", "teams:456"))
-			}
-			person, _, err := st.CreatePersonFromParticipant(before)
-			require.NoError(err)
-			want := []int64{before, resolve("dana", "dana@new.example")}
-			if bridge == "slack" {
-				want = append(want, resolve("dana-teams", "dana@teams.example"))
-			}
-			saved, err := st.GetPerson(person.ID)
-			require.NoError(err)
-			assert.ElementsMatch(want, saved.ParticipantIDs)
+	require, assert := require.New(t), assert.New(t)
+	st := testutil.NewTestStore(t)
+	ctx := t.Context()
+	source, err := st.GetOrCreateSource("beeper", "account")
+	require.NoError(err)
+	room, err := st.EnsureConversation(ctx, source.ID, "C1", "room")
+	require.NoError(err)
+	require.NoError(st.SetConversationPolicyOverride(ctx, source.ID, "C1", conversationpolicy.Full))
+	resolve := func(user, email string) int64 {
+		result, err := st.ResolveConversationParticipantContext(ctx, room, store.ConversationParticipantIdentity{
+			IdentifierType: "beeper", IdentifierValue: beeperidentity.Fallback(source.Identifier, user), Email: email,
 		})
+		require.NoError(err)
+		return result.ParticipantID
 	}
+	observe := func(user, slug, key string) int64 {
+		id := resolve(user, "dana@old.example")
+		service, _, err := st.EnsureCommunicationServiceContext(ctx, store.CommunicationServiceInput{Slug: slug, DisplayLabel: slug, ScopePolicy: store.ScopePolicyNone, Normalization: store.NormalizationNone, NormalizationVersion: 1})
+		require.NoError(err)
+		var scope *string
+		if service.DefaultScopeKind != nil {
+			scope = new("T1")
+		}
+		require.NoError(st.ClassifyParticipantIdentifierServiceContext(ctx, "beeper", beeperidentity.Fallback(source.Identifier, user), &service.ID, service.DefaultScopeKind, scope))
+
+		_, err = st.RecordContactObservationContext(ctx, id, store.ParticipantContactObservationInput{
+			SourceID: &source.ID, ConversationID: &room, ServiceSlug: &service.Slug, ScopeKind: service.DefaultScopeKind, ScopeValue: scope,
+			AddressKind: store.ContactAddressProviderIdentity, OriginalValue: key, ProviderUserID: &key,
+			Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceArchiveObservation, SourceRef: new("beeper:" + source.Identifier + ":" + user)},
+		})
+		require.NoError(err)
+		return id
+	}
+	before := observe("dana", "slack", "slack:123")
+	require.Equal(before, observe("dana-teams", "teams", "teams:456"))
+	person, _, err := st.CreatePersonFromParticipant(before)
+	require.NoError(err)
+	want := []int64{before, resolve("dana", "dana@new.example"), resolve("dana-teams", "dana@teams.example")}
+	saved, err := st.GetPerson(person.ID)
+	require.NoError(err)
+	assert.ElementsMatch(want, saved.ParticipantIDs)
 }

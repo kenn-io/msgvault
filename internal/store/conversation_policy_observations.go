@@ -481,23 +481,19 @@ func beeperIdentifierOriginSQL(alias, observation, source, originSource string, 
 	return user, match
 }
 
-// Exports record the original service's user IDs.
-func chatSourceServiceSQL(source string) string {
-	return `CASE ` + source + `.source_type WHEN 'slackdump' THEN 'slack' WHEN 'discord_package' THEN 'discord' ELSE ` + source + `.source_type END`
-}
-
 func fullParticipantIdentifierChatSupportWhere(alias string, postgres bool) string {
 	const observation = "identifier_observation"
 	const source = "identifier_source"
 	const originSource = "identifier_origin_source"
 	_, match := beeperIdentifierOriginSQL(alias, observation, source, originSource, postgres)
 	beeper := alias + `.identifier_type='beeper' AND EXISTS(SELECT 1 FROM sources ` + originSource + ` WHERE ` + match + `)`
-	service := chatSourceServiceSQL(source)
+	// A Slack export or Discord data package records the service's own IDs
+	// under its own source type.
 	provider := alias + `.identifier_type<>'beeper' AND ` + observation + `.provider_user_id=` + alias + `.identifier_value
  AND (` + source + `.source_type=` + alias + `.identifier_type
- OR (` + alias + `.identifier_type='slack' AND ` + service + `=` + alias + `.identifier_type)
+ OR (` + source + `.source_type='slackdump' AND ` + alias + `.identifier_type='slack')
  OR EXISTS(SELECT 1 FROM communication_services identifier_service WHERE identifier_service.id=` + alias + `.service_id
- AND (identifier_service.slug=` + source + `.source_type OR (identifier_service.slug='discord' AND identifier_service.slug=` + service + `))))`
+ AND (identifier_service.slug=` + source + `.source_type OR (identifier_service.slug='discord' AND ` + source + `.source_type='discord_package'))))`
 	return `((` + alias + `.identifier_type IN ('email','phone') AND ` + fullParticipantChatValueSupportWhere(alias+".participant_id", alias+".identifier_type", alias+".identifier_value") + `) OR (` + alias + `.identifier_type NOT IN ('email','phone') AND (` + nativeParticipantIdentifierHistoryWhere(alias) + ` OR EXISTS(
  SELECT 1 FROM participant_contact_observations ` + observation + `
  LEFT JOIN sources ` + source + ` ON ` + source + `.id=` + observation + `.source_id

@@ -209,12 +209,12 @@ func (s *Store) ResolveConversationParticipantContext(ctx context.Context, room 
 		if !full {
 			return ErrConversationPolicyStale
 		}
-		var sourceID int64
-		var sourceType string
-		if err := tx.QueryRowContext(ctx, `SELECT c.source_id,src.source_type FROM conversations c JOIN sources src ON src.id=c.source_id WHERE c.id=?`, room).Scan(&sourceID, &sourceType); err != nil {
-			return err
-		}
 		recordAdmittedObservations := func() error {
+			var sourceID int64
+			var sourceType string
+			if err := tx.QueryRowContext(ctx, `SELECT c.source_id,src.source_type FROM conversations c JOIN sources src ON src.id=c.source_id WHERE c.id=?`, room).Scan(&sourceID, &sourceType); err != nil {
+				return err
+			}
 			if email := cmp.Or(input.Email, input.UnverifiedEmail); email != "" {
 				if err := s.recordProviderEmailObservationTx(ctx, tx, result.ParticipantID, sourceID, room, email); err != nil {
 					return err
@@ -238,8 +238,21 @@ func (s *Store) ResolveConversationParticipantContext(ctx context.Context, room 
 					return err
 				}
 			}
-			if err := s.recordProviderIdentitySightingTx(ctx, tx, result.ParticipantID, sourceID, room, input); err != nil {
-				return err
+			if input.IdentifierType != sourceTypeBeeper {
+				var serviceSlug *string
+				var scopeKind, scopeValue *string
+				if classification, ok := classifyParticipantIdentifier(input.IdentifierType, input.IdentifierValue); ok {
+					serviceSlug = &classification.ServiceSlug
+					scopeKind = classification.ScopeKind
+					scopeValue = classification.ScopeValue
+				}
+				if err := s.recordConversationPolicyParticipantObservationTx(
+					ctx, tx, result.ParticipantID, sourceID, room,
+					ContactAddressProviderIdentity, serviceSlug, scopeKind, scopeValue,
+					&input.IdentifierValue, input.IdentifierValue,
+				); err != nil {
+					return err
+				}
 			}
 			if input.DisplayName != "" {
 				var displayName sql.NullString
@@ -330,14 +343,7 @@ func (s *Store) ResolveConversationParticipantContext(ctx context.Context, room 
 		if err != nil {
 			return err
 		}
-		// Keep both email rows for future mail imports. Count past IDs too:
-		// the last account to leave a shared mailbox must not take its history.
-		// Older archives lack sightings, so record one before the identifier moves.
-		if previous != 0 && previousEmail != "" && previous != result.ParticipantID {
-			if err := s.recordProviderIdentitySightingTx(ctx, tx, previous, sourceID, room, input); err != nil {
-				return err
-			}
-		}
+		// Keep both addresses available for future mail imports.
 		if previous != 0 && previousEmail != "" && insertedEmail {
 			link, err := canLinkChatEmailTx(ctx, tx, input, previous, result.ParticipantID)
 			if err != nil {
@@ -348,8 +354,13 @@ func (s *Store) ResolveConversationParticipantContext(ctx context.Context, room 
 					return err
 				}
 			}
-		} else if previous != 0 && previous != result.ParticipantID && previousPhone == "" &&
-			(previousEmail == "" || input.Phone != "" && target == 0) {
+		}
+		// Merge a bare fallback into a newly resolved email or phone participant,
+		// and let an email participant gain a phone number that nobody has yet.
+		// Never merge two contacts that both exist on their own. A profile can
+		// change its email or number to one of somebody else, and only this
+		// account moves to the other contact then.
+		if previous != 0 && previous != result.ParticipantID && previousPhone == "" && (previousEmail == "" || input.Phone != "" && target == 0) {
 			if err = s.mergeParticipantsTx(ctx, tx, previous, result.ParticipantID); err != nil {
 				return err
 			}
@@ -366,42 +377,12 @@ func (s *Store) ResolveConversationParticipantContext(ctx context.Context, room 
 	return result, nil
 }
 
-// recordProviderIdentitySightingTx records that the chat account in input was
-// seen on the participant. Beeper records its own, account-scoped sightings.
-func (s *Store) recordProviderIdentitySightingTx(
-	ctx context.Context, tx *loggedTx, participantID, sourceID, room int64, input ConversationParticipantIdentity,
-) error {
-	if input.IdentifierType == sourceTypeBeeper {
-		return nil
-	}
-	var serviceSlug, scopeKind, scopeValue *string
-	if classification, ok := classifyParticipantIdentifier(input.IdentifierType, input.IdentifierValue); ok {
-		serviceSlug = &classification.ServiceSlug
-		scopeKind = classification.ScopeKind
-		scopeValue = classification.ScopeValue
-	}
-	return s.recordConversationPolicyParticipantObservationTx(
-		ctx, tx, participantID, sourceID, room,
-		ContactAddressProviderIdentity, serviceSlug, scopeKind, scopeValue,
-		&input.IdentifierValue, input.IdentifierValue,
-	)
-}
-
 func canLinkChatEmailTx(ctx context.Context, tx *loggedTx, input ConversationParticipantIdentity, previous, next int64) (bool, error) {
-	app := input.IdentifierType
-	if classification, ok := classifyParticipantIdentifier(input.IdentifierType, input.IdentifierValue); ok {
-		app = classification.ServiceSlug
-	}
-	// Beeper gives each bridge its own service and may record several provider IDs for one account.
 	var link bool
 	err := tx.QueryRowContext(ctx, `SELECT
 		NOT EXISTS (SELECT 1 FROM participant_identifiers peer
 			WHERE peer.participant_id=incoming.participant_id AND peer.identifier_type=incoming.identifier_type
 			AND peer.id<>incoming.id AND COALESCE(peer.service_id,0)=COALESCE(incoming.service_id,0))
-		AND (SELECT COUNT(DISTINCT COALESCE(o.source_ref,o.provider_user_id))
-			FROM participant_contact_observations o JOIN sources src ON src.id=o.source_id
-			WHERE o.participant_id=incoming.participant_id AND `+chatSourceServiceSQL("src")+`=?
-			AND COALESCE(o.service_id,0)=COALESCE(incoming.service_id,0)) <= 1
 		AND NOT EXISTS (SELECT 1 FROM participant_identifiers
 			WHERE LOWER(identifier_value)=? AND participant_id<>incoming.participant_id)
 		AND NOT EXISTS (SELECT 1 FROM participants
@@ -415,7 +396,7 @@ func canLinkChatEmailTx(ctx context.Context, tx *loggedTx, input ConversationPar
 			AND participant_id NOT IN (incoming.participant_id,?))
 		FROM participant_identifiers incoming
 		WHERE incoming.participant_id=? AND incoming.identifier_type=? AND incoming.identifier_value=?`,
-		app, input.Email, input.Email, next, input.Email, input.Email, next,
+		input.Email, input.Email, next, input.Email, input.Email, next,
 		previous, input.IdentifierType, input.IdentifierValue).Scan(&link)
 	return link, err
 }
