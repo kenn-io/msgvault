@@ -422,12 +422,18 @@ func TestSearchMessagesQueryMe(t *testing.T) {
 	// appears in To, Cc, Bcc or a direct From.
 	_, err = st.EnsureParticipantsBatch(ctx, []mime.Address{{Email: relay, Domain: "example.com"}})
 	require.NoError(t, err)
-	mine := f.CreateMessage("owned-relay")
-	theirs := f.CreateMessage("unowned-relay")
-	require.NoError(t, st.ReplaceMessageRecipientSetContext(ctx, mine,
-		store.RelayedFromRecipient(mime.Address{Email: relay}, james)))
-	require.NoError(t, st.ReplaceMessageRecipientSetContext(ctx, theirs,
-		store.RelayedFromRecipient(mime.Address{Email: "list@example.com"}, owner)))
+	relayed := func(id, address string, author int64) int64 {
+		t.Helper()
+		msg := f.NewMessage().WithSourceMessageID(id).Build()
+		msg.SenderID = sql.NullInt64{Int64: author, Valid: true}
+		messageID, err := st.UpsertMessageContext(ctx, msg)
+		require.NoError(t, err)
+		require.NoError(t, st.ReplaceMessageRecipientSetContext(ctx, messageID,
+			store.RelayedFromRecipient(mime.Address{Email: address}, author)))
+		return messageID
+	}
+	mine := relayed("owned-relay", relay, james)
+	theirs := relayed("unowned-relay", "list@example.com", owner)
 
 	check("from:"+relay, mine)
 	check("from:me", sent, mine)
