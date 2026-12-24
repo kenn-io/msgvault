@@ -708,17 +708,19 @@ ignored.
 ## API schema version maintenance
 
 Leave `APISchemaVersion` in `internal/api/openapi.go` alone for an additive change: a new route,
-optional parameter, or response field, or a behavior change that leaves the schema as it was.
-A newer CLI can then connect to an older remote server that reports the same version but lacks
-the addition, so a new command fails there and a new parameter is ignored.
+optional parameter, or response field, or a behavior change that keeps what existing routes and
+fields mean. A newer CLI can then connect to an older server that reports the same version but
+lacks the addition, so a new command fails there and a new parameter is ignored.
 
 Bump the version only when:
 
 - **The change breaks existing clients: take the next major.** Examples are a removed or renamed
-  route or field, a new required input, or a changed type. Only a major bump makes an older CLI
+  route or field, a new required input, a changed type, or a change in what an existing route or
+  field means, even if the schema stays the same. Only a major bump makes an older CLI
   refuse the newer server. CI does not detect a breaking change that lacks a bump.
-- **A client must require the new behavior: take the next minor.** The CLI then refuses servers
-  that report an older version.
+- **The change is additive, but an older server would widen results or actions: take the next
+  minor.** For example, an older server that ignores a new filter returns or changes more than the
+  user asked for. The CLI then refuses servers that report an older version.
 
 With each bump, add the marker path the test prints under `internal/api/testdata/api-version-contracts/`,
 with a one-line summary. Replace `<summary-sha256>` with `printf '%s' 'Your summary' | sha256sum | cut -d ' ' -f 1`.

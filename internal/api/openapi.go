@@ -17,9 +17,10 @@ import (
 // (info.version). It tracks the HTTP wire contract, not the binary build
 // version, so clients can reason about compatibility independently of releases.
 //
-// Additive changes need no bump. Bump the major version for a change that breaks
-// existing clients, or the minor version when a client must require the new
-// behavior from an older server.
+// An additive change needs no bump unless an older server would widen results or
+// actions (for example, by ignoring a new filter), which takes the next minor. A
+// breaking change, including a change in what an existing route or field means,
+// takes the next major.
 // Record each bump with a summary in internal/api/testdata/api-version-contracts.
 // See docs/development.md#api-schema-version-maintenance. Do not add entries here.
 //

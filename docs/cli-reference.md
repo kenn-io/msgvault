@@ -328,8 +328,11 @@ default, a newer compatible CLI restarts an older local daemon before sending a
 request. A source-build CLI also replaces the release daemon it was built from,
 or one from an earlier release. If a running daemon comes from another source
 build of the same release, the CLI leaves it running and prints the restart
-command. A daemon whose API schema is older than the CLI's is still replaced,
-unless `daemon_auto_restart = "never"` or `daemon_auto_start = false`. Set
+command, unless the daemon reports an older API schema version than the CLI's.
+The CLI replaces that daemon, except with `daemon_auto_restart = "never"` or
+`daemon_auto_start = false`. Most API additions do not raise the schema version,
+so a daemon left running can lack a route or option your CLI has; run
+`msgvault daemon restart` to replace it. Set
 `[server].daemon_auto_restart` to `newer`, `never`, or `always` to control this
 lifecycle behavior; see the [restart policy](configuration.md#server).
 
