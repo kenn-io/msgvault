@@ -172,7 +172,7 @@ func TestSemanticCollectionForwardedToHybridSearcher(t *testing.T) {
 }
 
 func TestSearchMessagesForwardsSourceID(t *testing.T) {
-	h := newTestHandlers(&querytest.MockEngine{})
+	h := newTestHandlers(&querytest.MockEngine{Accounts: []query.AccountInfo{{ID: 7}}})
 	h.hybridSearcher = hybridSearcherFunc(func(_ context.Context, req HybridSearchRequest) (*HybridSearchResult, error) {
 		assert.Equal(t, new(int64(7)), req.SourceID)
 		return &HybridSearchResult{}, nil
@@ -319,6 +319,7 @@ func TestCollectionScopesThroughDaemonAndSDK(t *testing.T) {
 		return text.Text
 	}
 
+	assert.Contains(callErrorText(session, ToolListMessages, map[string]any{"source_id": 99999}), "source not found: 99999")
 	for _, key := range []string{"account", "collection"} {
 		assert.Contains(callErrorText(session, ToolListMessages, map[string]any{"source_id": second.ID, key: "selected"}), "mutually exclusive")
 	}

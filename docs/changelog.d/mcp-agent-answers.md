@@ -4,4 +4,4 @@
 - MCP tools leave a chat sender's email empty when the archive has only a name, and `get_message` returns the chat's `source_conversation_id`.
 - MCP `search_message_bodies` warns when a query uses `OR` or `|`, which body search does not support.
 - MCP search tool descriptions now say that `-` excludes a term or filter, and list the `list:`, `message_type:`, and `conversation_id:` filters.
-- MCP `get_person_agenda` returns an error code, such as `person_profile_not_found` or `task_integration_unavailable`, in place of "internal server error".
+- MCP `get_person_agenda` returns an error code, such as `person_profile_not_found` or `kata_unavailable`, in place of "internal server error".

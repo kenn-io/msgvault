@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"go.kenn.io/msgvault/internal/query"
@@ -55,7 +56,16 @@ func (h *handlers) resolveReadSelection(ctx context.Context, account string, arg
 		if err != nil {
 			return accountSelection{}, &expectedHandlerError{message: err.Error()}
 		}
-		return accountSelection{sourceID: &id}, nil
+		accounts, err := h.engine.ListAccounts(ctx)
+		if err != nil {
+			return accountSelection{}, newInternalError("list accounts", err)
+		}
+		for _, source := range accounts {
+			if source.ID == id {
+				return accountSelection{sourceID: &id}, nil
+			}
+		}
+		return accountSelection{}, &expectedHandlerError{message: fmt.Sprintf("source not found: %d", id)}
 	}
 	if !hasCollection {
 		return h.resolveAccount(ctx, account)

@@ -539,6 +539,7 @@ func TestMCPInternalErrorIsolationMapsOnlyKnownDaemonVectorCodes(t *testing.T) {
 		{code: "index_building", status: http.StatusServiceUnavailable},
 		{code: "embedding_timeout", status: http.StatusServiceUnavailable},
 		{code: "index_scope_mismatch", status: http.StatusBadRequest},
+		{code: "invalid_scope", status: http.StatusBadRequest, messageExposed: true},
 	}
 	paths := []struct {
 		name string
@@ -591,7 +592,9 @@ func TestMCPInternalErrorIsolationMapsOnlyKnownDaemonVectorCodes(t *testing.T) {
 				must.Empty(response.Error, "response: %s", raw)
 				checks.Equal(true, response.Result["isError"])
 				checks.Contains(raw, vectorCode.code)
-				if !vectorCode.messageExposed {
+				if vectorCode.messageExposed {
+					checks.Contains(raw, privateMessage)
+				} else {
 					checks.NotContains(raw, privateMessage)
 				}
 			})

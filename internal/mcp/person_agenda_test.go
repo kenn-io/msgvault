@@ -89,7 +89,12 @@ func TestMCPPersonAgendaCapabilityAndReadOnlyPolicy(t *testing.T) {
 }
 
 func TestPersonAgendaErrors(t *testing.T) {
-	for _, e := range []*daemonclient.APIError{{Status: 503, Code: "task_integration_unavailable"}, {Status: 404, Code: "person_profile_not_found"}} {
+	h := &handlers{personAgendaBackend: &recordingPersonAgendaBackend{err: context.DeadlineExceeded}}
+	_, err := h.getPersonAgenda(t.Context(), toolRequest{arguments: map[string]any{"person_id": float64(7)}})
+	require.ErrorAs(t, err, new(*internalError))
+	assert.ErrorIs(t, err, context.DeadlineExceeded)
+
+	for _, e := range []*daemonclient.APIError{{Status: 503, Code: "kata_unavailable"}, {Status: 404, Code: "person_profile_not_found"}} {
 		t.Run(e.Code, func(t *testing.T) {
 			e.Message = "private detail"
 			h := &handlers{personAgendaBackend: &recordingPersonAgendaBackend{err: e}}

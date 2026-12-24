@@ -181,7 +181,7 @@ func SafeMCPError(err error) error {
 			"revision_conflict", "unknown_person", "invalid_policy",
 			"detached_endpoint", "ambiguous_endpoint", "scope_acknowledgement_missing",
 			"delivery_policy_unavailable",
-			"task_integration_unavailable", "task_request_rejected", "task_response_too_large",
+			"task_request_rejected", "task_response_too_large",
 			"unsupported_issue_evidence", "wrong_project":
 			return fmt.Errorf("daemon request failed (%d, %s)", apiErr.Status, apiErr.Code)
 		default:
