@@ -458,10 +458,13 @@ func TestEnsureExistingConversationHoldsSQLiteWriterBeforeReading(t *testing.T) 
 	assertions.Error(concurrent, "the fast path holds the writer, so the other write cannot commit first")
 }
 
-func TestEnsureUnchangedAndroidConversationDoesNotWrite(t *testing.T) {
+func TestEnsureUnchangedAndroidConversationPreservesSequence(t *testing.T) {
 	s := testutil.NewSQLiteTestStore(t)
 	src, err := s.GetOrCreateSource("synctech_sms", "backup")
 	require.NoError(t, err)
+	syncID, err := s.StartSync(src.ID, "synctech_sms")
+	require.NoError(t, err)
+	s = s.ScopedToSync(src.ID, syncID)
 	ensure := func(kind, title string) int64 {
 		t.Helper()
 		id, err := s.EnsureConversationWithTypeContext(t.Context(), src.ID, "room", kind, title)
@@ -469,17 +472,16 @@ func TestEnsureUnchangedAndroidConversationDoesNotWrite(t *testing.T) {
 		return id
 	}
 	id := ensure("direct_chat", "Alex")
-	s.DB().SetMaxOpenConns(1)
-	changes := func() int64 {
+	sequence := func() int64 {
 		t.Helper()
 		var n int64
-		require.NoError(t, s.DB().QueryRowContext(t.Context(), "SELECT total_changes()").Scan(&n))
+		require.NoError(t, s.DB().QueryRowContext(t.Context(), "SELECT seq FROM sqlite_sequence WHERE name = 'conversations'").Scan(&n))
 		return n
 	}
-	before := changes()
+	before := sequence()
 	assert.Equal(t, id, ensure("direct_chat", "Alex"))
 	assert.Equal(t, id, ensure("direct_chat", ""))
-	assert.Equal(t, before, changes())
+	assert.Equal(t, before, sequence())
 
 	assert.Equal(t, id, ensure("direct_chat", "Sam"))
 	assert.Equal(t, id, ensure("group_chat", ""))

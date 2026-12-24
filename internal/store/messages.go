@@ -5983,7 +5983,7 @@ func (s *Store) ensureClassifiedConversationContext(ctx context.Context, sourceI
 	}
 	var id int64
 	var ok bool
-	reserveWriter := func(tx *loggedTx) error {
+	err := s.withConversationPolicySharedTx(ctx, func(tx *loggedTx) error {
 		if s.IsPostgreSQL() {
 			return nil
 		}
@@ -5994,13 +5994,7 @@ func (s *Store) ensureClassifiedConversationContext(ctx context.Context, sourceI
 			return fmt.Errorf("reserve writer for conversation update: %w", err)
 		}
 		return nil
-	}
-	// A read-only probe can finish without reserving the SQLite writer.
-	// Never upgrade its snapshot: repeat the lookup under the writer lock
-	// if the title or type needs to change.
-	probe := !legacy && !s.IsPostgreSQL() && s.syncGeneration == nil && writableSnapshot(ctx, s.db.DB) == nil
-	var needsWrite bool
-	ensure := func(tx *loggedTx) error {
+	}, func(tx *loggedTx) error {
 		var classified bool
 		var priorTitle string
 		var sourceType, sourceIdentifier, priorType string
@@ -6030,13 +6024,13 @@ func (s *Store) ensureClassifiedConversationContext(ctx context.Context, sourceI
 				}
 			}
 		}
-		if probe {
-			needsWrite = priorType != conversationType || (title != "" && title != priorTitle)
-			ok = !needsWrite
-			return nil
-		}
 		if s.ensureConversationFastPathHook != nil {
 			s.ensureConversationFastPathHook()
+		}
+		// Even a no-op SQLite upsert advances the AUTOINCREMENT counter.
+		if (title == "" || title == priorTitle) && (legacy || priorType == conversationType) {
+			ok = true
+			return nil
 		}
 		q := boundQuerier{ctx: ctx, q: tx}
 		if legacy {
@@ -6054,17 +6048,7 @@ func (s *Store) ensureClassifiedConversationContext(ctx context.Context, sourceI
 			return markConversationPolicyActivityDirtyWith(q, id)
 		}
 		return nil
-	}
-	if probe {
-		if err := s.withConversationPolicySharedTx(ctx, nil, ensure); err != nil {
-			return 0, false, err
-		}
-		if !needsWrite {
-			return id, ok, nil
-		}
-		probe = false
-	}
-	err := s.withConversationPolicySharedTx(ctx, reserveWriter, ensure)
+	})
 	if err != nil {
 		return 0, false, err
 	}
