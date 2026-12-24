@@ -22,6 +22,7 @@ import (
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	internalmime "go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/querydialect"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -295,16 +296,16 @@ func TestImportCountsUnreadableAttachmentFailuresOnce(t *testing.T) {
 }
 
 // Not parallel: CancelAfterCommit replaces the process-wide slog default.
-func TestImportCanceledAfterSaveKeepsMessageSearchable(t *testing.T) {
+func TestImportCanceledAfterSaveKeepsMessagesSearchable(t *testing.T) {
 	require := require.New(t)
 	path, db := testutil.NewIMessageChatDB(t)
-	_, err := db.ExecContext(t.Context(), `INSERT INTO message (date,text) VALUES (725760000, ?)`, "savedmarker")
+	_, err := db.ExecContext(t.Context(), `INSERT INTO message (date,text) VALUES (725760000, 'savedmarker'), (725760001, 'savedmarker'), (725760002, 'savedmarker')`)
 	require.NoError(err)
 	client, err := NewClient(t.Context(), path)
 	require.NoError(err)
 	t.Cleanup(func() { _ = client.Close() })
 	st := testutil.NewTestStore(t)
-	if !st.FTS5Available() {
+	if !st.IsPostgreSQL() && !st.FTS5Available() {
 		t.Skip("FTS5 not available")
 	}
 	src, err := st.GetOrCreateSource("apple_messages", "fixture")
@@ -319,7 +320,7 @@ func TestImportCanceledAfterSaveKeepsMessageSearchable(t *testing.T) {
 	require.ErrorIs(err, context.Canceled)
 	ids, _, err := st.SearchMessageIDsQueryContext(t.Context(), &search.Query{TextTerms: []string{"savedmarker"}}, 10)
 	require.NoError(err)
-	require.Len(ids, 1)
+	require.Len(ids, 3)
 }
 
 func TestImportIndexesMessageBodies(t *testing.T) {
@@ -668,9 +669,9 @@ func TestImportShortCodeAndNamedSenders(t *testing.T) {
 				INSERT INTO chat_message_join VALUES (1,1);
 				INSERT INTO chat_handle_join VALUES (1,1);`)
 			require.NoError(t, err)
-			var dialect query.Dialect = query.SQLiteQueryDialect{}
+			var dialect querydialect.Dialect = querydialect.SQLite{}
 			if store.IsPostgresURL(os.Getenv("MSGVAULT_TEST_DB")) {
-				dialect = query.PostgreSQLQueryDialect{}
+				dialect = querydialect.PostgreSQL{}
 			}
 			engine := query.NewEngineWithDialect(f.st.DB(), dialect)
 			for range 2 {
@@ -1676,4 +1677,29 @@ func TestImportRetractionSwitchesParts(t *testing.T) {
 	var count int
 	require.NoError(t, st.DB().QueryRowContext(ctx, "SELECT COUNT(*) FROM message_raw_history").Scan(&count))
 	require.Zero(t, count)
+}
+
+func TestImportLimitCountsSuccessfulRowsAfterBatchRetry(t *testing.T) {
+	testutil.SkipIfPostgres(t, "SQLite trigger injection")
+	path, db := testutil.NewIMessageChatDB(t)
+	_, err := db.ExecContext(t.Context(), `INSERT INTO message (date, text) VALUES (725760000, 'one'), (725760001, 'two'), (725760002, 'three'), (725760003, 'four'), (725760004, 'five')`)
+	require.NoError(t, err)
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource("apple_messages", "local")
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_second BEFORE INSERT ON messages WHEN NEW.source_message_id = '2' BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END`)
+	require.NoError(t, err)
+	client, err := NewClient(t.Context(), path, WithLimit(3))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = client.Close() })
+
+	summary, err := client.Import(t.Context(), st, src.ID)
+	require.NoError(t, err)
+	assert.Equal(t, 1, summary.Skipped)
+	assert.Equal(t, 3, summary.MessagesAdded)
+	assert.Equal(t, 3, summary.MessagesImported)
+	assert.EqualValues(t, 4, summary.LastROWID)
+	var ids string
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT group_concat(source_message_id, ',' ORDER BY source_message_id) FROM messages`).Scan(&ids))
+	assert.Equal(t, "1,3,4", ids)
 }

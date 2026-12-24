@@ -18,7 +18,7 @@ import (
 	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/mime"
-	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -525,7 +525,7 @@ func TestRunRepairDatesLocalInvalidatesAndUnlocksCacheWhenApplyFails(t *testing.
 	require.NoError(st.Close())
 
 	require.NoError(os.MkdirAll(cfg.AnalyticsDir(), 0o755))
-	statePath := query.CacheStatePath(cfg.AnalyticsDir())
+	statePath := cachepub.CacheStatePath(cfg.AnalyticsDir())
 	require.NoError(os.WriteFile(statePath, []byte("{}\n"), 0o600))
 
 	cmd := &cobra.Command{}
