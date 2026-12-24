@@ -1,7 +1,6 @@
 package matrix
 
 import (
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path"
@@ -29,14 +28,18 @@ func TestWhatsAppBridgeKeepsMessageWhoseIDIsUsedAgain(t *testing.T) {
 	f.exec(t, `INSERT INTO portal VALUES ('whatsapp', ?, '33600000001', '!bob:example.org', '')`, bob)
 	f.message(t, alice, "33600000001", alice, "WA-SAME", "$first", time.Now().Add(-2*time.Hour), 0)
 
+	events := map[string]string{
+		"$first":   `{"type":"m.room.message","event_id":"$first","sender":"@a:example.org","content":{"msgtype":"m.text","body":"from Alice"}}`,
+		"$second":  `{"type":"m.room.message","event_id":"$second","sender":"@b:example.org","content":{"msgtype":"m.text","body":"from Bob"}}`,
+		"redacted": `{"type":"m.room.message","event_id":"$second","sender":"@b:example.org","unsigned":{"redacted_because":{"event_id":"$redact","type":"m.room.redaction"}},"content":{}}`,
+	}
 	var redacted atomic.Bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		event := path.Base(r.URL.Path)
 		if event == "$second" && redacted.Load() {
-			_, _ = fmt.Fprintf(w, `{"type":"m.room.message","event_id":%q,"sender":"@a:example.org","unsigned":{"redacted_because":{"event_id":"$redact","type":"m.room.redaction"}},"content":{}}`, event)
-			return
+			event = "redacted"
 		}
-		_, _ = fmt.Fprintf(w, `{"type":"m.room.message","event_id":%q,"sender":"@a:example.org","content":{"msgtype":"m.text","body":%q}}`, event, "text of "+event)
+		_, _ = w.Write([]byte(events[event]))
 	}))
 	defer server.Close()
 	client, err := mautrix.NewClient(server.URL, id.UserID(me), "token")
@@ -73,9 +76,9 @@ func TestWhatsAppBridgeKeepsMessageWhoseIDIsUsedAgain(t *testing.T) {
 	f.message(t, bob, "33600000001", bob, "WA-SAME", "$second", time.Now().Add(-time.Hour), 0)
 	assert.Equal(t, int64(1), run().MessagesAdded)
 	assert.Zero(t, run().MessagesAdded)
-	assert.Equal(t, map[string]bool{"text of $first": false, "text of $second": false}, archived())
+	assert.Equal(t, map[string]bool{"from Alice": false, "from Bob": false}, archived())
 
 	redacted.Store(true)
 	run()
-	assert.Equal(t, map[string]bool{"text of $first": false, "text of $second": true}, archived())
+	assert.Equal(t, map[string]bool{"from Alice": false, "from Bob": true}, archived())
 }
