@@ -321,25 +321,43 @@ func (s *Store) ResolveConversationParticipantContext(ctx context.Context, room 
 				return recordAdmittedObservations()
 			}
 		}
+		var insertedEmail bool
 		switch {
 		case input.Phone != "":
 			result.ParticipantID, err = s.ensureParticipantByPhoneTx(ctx, tx, input.Phone, input.DisplayName, input.IdentifierType)
 			result.ByPhone = true
 		case input.Email != "":
 			_, domain, _ := strings.Cut(input.Email, "@")
-			result.ParticipantID, err = ensureParticipantWith(boundQuerier{ctx: ctx, q: tx}, s.dialect, input.Email, input.DisplayName, domain, func() error { return s.bumpParticipantDisplayNameRevisionContext(ctx, tx) })
+			result.ParticipantID, err = ensureParticipantWith(boundQuerier{ctx: ctx, q: tx}, s.dialect, input.Email, input.DisplayName, domain, func() error {
+				insertedEmail = true
+				return s.bumpParticipantDisplayNameRevisionContext(ctx, tx)
+			})
 		default:
 			result.ParticipantID, err = s.ensureParticipantByIdentifierTx(ctx, tx, input.IdentifierType, input.IdentifierValue, input.DisplayName)
 		}
 		if err != nil {
 			return err
 		}
-		// Merge a bare fallback into a newly resolved email or phone participant,
-		// and let an email participant gain a phone number that nobody has yet.
-		// Never merge two contacts that both exist on their own. A profile can
-		// change its email or number to one of somebody else, and only this
-		// account moves to the other contact then.
-		if previous != 0 && previous != result.ParticipantID && previousPhone == "" && (previousEmail == "" || input.Phone != "" && target == 0) {
+		// A bare fallback can join an existing contact. An addressed contact
+		// can only gain a new number or follow its sole chat account to a
+		// new email. Check the actual insert in case another writer won it.
+		merge := previousEmail == "" || input.Phone != "" && target == 0
+		if previous != 0 && previousEmail != "" && insertedEmail {
+			err = tx.QueryRowContext(ctx, `SELECT
+				NOT EXISTS (SELECT 1 FROM participant_identifiers
+					WHERE participant_id=? AND identifier_type <> 'email'
+					AND NOT (identifier_type=? AND identifier_value=?))
+				AND NOT EXISTS (SELECT 1 FROM participant_identifiers
+					WHERE LOWER(identifier_value)=? AND participant_id<>?)
+				AND NOT EXISTS (SELECT 1 FROM participants
+					WHERE LOWER(email_address)=? AND id<>? AND id<>?)`,
+				previous, input.IdentifierType, input.IdentifierValue,
+				input.Email, previous, input.Email, previous, result.ParticipantID).Scan(&merge)
+			if err != nil {
+				return err
+			}
+		}
+		if previous != 0 && previous != result.ParticipantID && previousPhone == "" && merge {
 			if err = s.mergeParticipantsTx(ctx, tx, previous, result.ParticipantID); err != nil {
 				return err
 			}
