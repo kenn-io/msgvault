@@ -170,12 +170,12 @@ func (p *exaProvider) Start(ctx context.Context, request Request) (Attempt, erro
 	} else {
 		result, err = decodeExaPeopleResult(wire, request, now)
 	}
+	if errors.Is(err, errExaIdentityMismatch) {
+		result = Result{State: ResultComplete, RequestID: wire.RequestID, ProviderVersion: ExaSearchWireSchemaV1}
+		result.Cost, err = exaCost(wire.CostDollars)
+	}
 	if err != nil {
-		class := FailureInvalidOutput
-		if errors.Is(err, errExaIdentityMismatch) {
-			class = FailureIdentityRejected
-		}
-		return Attempt{}, exaFailure(response.StatusCode, class, wire.RequestID, "")
+		return Attempt{}, exaFailure(response.StatusCode, FailureInvalidOutput, wire.RequestID, "")
 	}
 	result.AdapterVersion = ExaAdapterVersionV1
 	result.SchemaVersion = ExaSearchWireSchemaV1

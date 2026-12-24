@@ -258,14 +258,11 @@ func TestExaRejectsHistoricalEmploymentAsCurrentCompanyMatch(t *testing.T) {
 		exaConfig(server.URL+"/search", "people", 1), "test-key", server.Client(),
 	)
 	requirements.NoError(err)
-	_, err = provider.Start(t.Context(), personenrichment.Request{
+	attempt, err := provider.Start(t.Context(), personenrichment.Request{
 		Identity: personenrichment.Identity{Name: "Test User", CurrentCompany: "Example Labs"},
 		Targets:  exaTypedTargets(t),
 	})
-	requirements.Error(err)
-	var providerErr *personenrichment.ProviderError
-	requirements.ErrorAs(err, &providerErr)
-	assert.Equal(t, personenrichment.FailureIdentityRejected, providerErr.Class)
+	assertRejectedLookup(t, attempt.Result, err, 7000)
 }
 
 func TestExaDeepModesPreserveGroundingAndBindGeneratedSchema(t *testing.T) {
@@ -479,7 +476,7 @@ func TestExaRejectsInvalidTypedEntitiesAndStructuredOutput(t *testing.T) {
 		fixture []byte
 	}{
 		{"missing entity", "people", exaEmptyTypedEntities(t, typedFixture)},
-		{"no results", "deep", []byte(`{"requestId":"test","results":[]}`)},
+		{"no results", "deep", []byte(`{"requestId":"test","results":[],"costDollars":{"total":0.007}}`)},
 		{"duplicate entity ID", "people", duplicateTypedEntity(t, typedFixture)},
 		{"non-person entity", "people", bytes.Replace(typedFixture, []byte(`"type": "person"`), []byte(`"type": "company"`), 1)},
 		{"unknown typed property", "people", bytes.Replace(typedFixture, []byte(`"location": "Test City",`), []byte(`"location": "Test City", "response_sentinel": "private",`), 1)},
@@ -503,22 +500,22 @@ func TestExaRejectsInvalidTypedEntitiesAndStructuredOutput(t *testing.T) {
 			if test.mode != "people" {
 				targets = exaDeepTargets(t)
 			}
-			_, err = provider.Start(t.Context(), personenrichment.Request{
+			attempt, err := provider.Start(t.Context(), personenrichment.Request{
 				Identity: personenrichment.Identity{
 					Name: "Test User", CurrentCompany: "Example Labs",
 					PublicProfileURLs: []string{"https://sources.example.test/test-user"},
 				},
 				Targets: targets,
 			})
+			if test.name == "missing entity" || test.name == "no results" {
+				assertRejectedLookup(t, attempt.Result, err, 7000)
+				return
+			}
 			requirements.Error(err)
 			checks.NotContains(err.Error(), "private")
 			var providerErr *personenrichment.ProviderError
 			requirements.ErrorAs(err, &providerErr)
-			if test.name == "missing entity" || test.name == "no results" {
-				checks.Equal(personenrichment.FailureIdentityRejected, providerErr.Class)
-			} else {
-				checks.Equal(personenrichment.FailureInvalidOutput, providerErr.Class)
-			}
+			checks.Equal(personenrichment.FailureInvalidOutput, providerErr.Class)
 		})
 	}
 }
@@ -564,16 +561,13 @@ func TestExaRejectsDeepOutputWithoutReturnedIdentityMatch(t *testing.T) {
 		exaConfig(server.URL+"/search", "deep", 1), "test-key", server.Client(),
 	)
 	requirements.NoError(err)
-	_, err = provider.Start(t.Context(), personenrichment.Request{
+	attempt, err := provider.Start(t.Context(), personenrichment.Request{
 		Identity: personenrichment.Identity{
 			Name: "Test User", PublicProfileURLs: []string{"https://profiles.example.test/different-person"},
 		},
 		Targets: exaDeepTargets(t),
 	})
-	requirements.Error(err)
-	var providerErr *personenrichment.ProviderError
-	requirements.ErrorAs(err, &providerErr)
-	assert.Equal(t, personenrichment.FailureIdentityRejected, providerErr.Class)
+	assertRejectedLookup(t, attempt.Result, err, 12000)
 }
 
 func TestExaRejectsDeepOutputAcrossAmbiguousResultRows(t *testing.T) {
@@ -615,14 +609,11 @@ func TestExaRejectsTypedOutputWithoutReturnedIdentityMatch(t *testing.T) {
 		exaConfig(server.URL+"/search", "people", 1), "test-key", server.Client(),
 	)
 	requirements.NoError(err)
-	_, err = provider.Start(t.Context(), personenrichment.Request{
+	attempt, err := provider.Start(t.Context(), personenrichment.Request{
 		Identity: personenrichment.Identity{Name: "Different Synthetic Person", CurrentCompany: "Example Labs"},
 		Targets:  exaTypedTargets(t),
 	})
-	requirements.Error(err)
-	var providerErr *personenrichment.ProviderError
-	requirements.ErrorAs(err, &providerErr)
-	assert.Equal(t, personenrichment.FailureIdentityRejected, providerErr.Class)
+	assertRejectedLookup(t, attempt.Result, err, 7000)
 }
 
 func TestExaRejectsDuplicateDeepContentMembers(t *testing.T) {
@@ -835,4 +826,14 @@ func appendDeepResult(t *testing.T, fixture []byte, result map[string]any) []byt
 	encoded, err := json.Marshal(response)
 	requirements.NoError(err)
 	return encoded
+}
+
+func assertRejectedLookup(t *testing.T, result *personenrichment.Result, err error, micros int64) {
+	t.Helper()
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	assert.Equal(t, personenrichment.ResultComplete, result.State)
+	assert.Empty(t, result.Claims)
+	assert.Empty(t, result.IdentityMatches)
+	assert.Equal(t, micros, result.Cost.AmountMicros)
 }
