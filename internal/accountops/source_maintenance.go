@@ -147,11 +147,10 @@ func mergeMayHaveHappened(ctx context.Context, st MergeStore, merge store.MergeS
 	}
 	merge.DryRun = true
 	// The request can already be canceled, but the answer is still needed.
+	// A refusal here proves nothing: the lost merge can still be saving, or can
+	// have retired the source while this call waited for it.
 	state, err := st.MergeSourcesContext(context.WithoutCancel(ctx), merge)
-	if err != nil {
-		return !refusedMerge(err)
-	}
-	return state.AlreadyMerged
+	return err != nil || state.AlreadyMerged
 }
 
 func refusedMerge(err error) bool {

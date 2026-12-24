@@ -18,7 +18,7 @@ type failingMerge struct {
 	*store.Store
 
 	commits   bool
-	lost      bool
+	checkFail error
 	mergeFail error
 }
 
@@ -26,8 +26,8 @@ var _ sourceops.Store = (*failingMerge)(nil)
 
 func (s *failingMerge) MergeSourcesContext(ctx context.Context, req store.MergeSourcesRequest) (store.SourceMergeResult, error) {
 	if req.DryRun {
-		if s.lost {
-			return store.SourceMergeResult{}, s.mergeFail
+		if s.checkFail != nil {
+			return store.SourceMergeResult{}, s.checkFail
 		}
 		return s.Store.MergeSourcesContext(ctx, req)
 	}
@@ -42,15 +42,18 @@ func (s *failingMerge) MergeSourcesContext(ctx context.Context, req store.MergeS
 func TestFailedMergeKeepsTokensOnlyWhenNothingMoved(t *testing.T) {
 	connection := errors.New("connection lost")
 	for _, tc := range []struct {
-		name          string
-		commits, lost bool
-		fail          error
-		wantEnded     bool
+		name      string
+		commits   bool
+		check     error
+		fail      error
+		wantEnded bool
 	}{
-		{"nothing moved", false, false, connection, false},
-		{"failed after the merge", true, false, connection, true},
-		{"unknown", false, true, connection, true},
-		{"refused", false, true, store.ErrSyncAlreadyActive, false},
+		{"nothing moved", false, nil, connection, false},
+		{"failed after the merge", true, nil, connection, true},
+		{"unknown", false, connection, connection, true},
+		{"merge still being saved", false, store.ErrSyncAlreadyActive, connection, true},
+		{"merge saved during the check", true, store.ErrSourceRetired, connection, true},
+		{"refused", false, connection, store.ErrSyncAlreadyActive, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st := testutil.NewTestStore(t)
@@ -59,7 +62,7 @@ func TestFailedMergeKeepsTokensOnlyWhenNothingMoved(t *testing.T) {
 			into, err := st.GetOrCreateSource("beeper", "live-example")
 			require.NoError(t, err)
 			var ended []bool
-			result, err := MergeAccounts(t.Context(), &failingMerge{Store: st, commits: tc.commits, lost: tc.lost, mergeFail: tc.fail},
+			result, err := MergeAccounts(t.Context(), &failingMerge{Store: st, commits: tc.commits, checkFail: tc.check, mergeFail: tc.fail},
 				MergeRequest{FromSourceID: from.ID, FromSourceIDSet: true, IntoSourceID: into.ID, IntoSourceIDSet: true, DryRunSet: true},
 				func(context.Context, *store.Source, *store.Source, bool) (func(bool) []string, error) {
 					return func(merged bool) []string {
