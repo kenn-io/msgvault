@@ -61,7 +61,7 @@ func gmailLabels(headers map[string][]string) []string {
 	var result []string
 	for _, value := range headers["x-gmail-labels"] {
 		// Takeout can encode the entire CSV record as one or more MIME words.
-		value = decodeHeader(value)
+		value = strings.ReplaceAll(decodeHeader(value), "\n", " ")
 		reader := csv.NewReader(strings.NewReader(value))
 		reader.TrimLeadingSpace = true
 		labels, err := reader.Read()
