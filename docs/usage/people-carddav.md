@@ -720,9 +720,11 @@ the client read it, the daemon makes no change and returns
 `409 carddav_conflict_stale`. This needs API schema 5.59.0 or newer.
 
 `DELETE /api/v1/carddav/publications/{person_id}` likewise accepts
-`expected_address_book_id`, the book the client saw the person published in.
-The daemon then deletes the remote contact only from that book, and only while
-it is still the write target. Otherwise it returns
+`expected_address_book_id`. For a person who hasn't been published yet, naming
+the current write target records an exclusion from automatic publication.
+For a published person, the daemon deletes the remote contact only if the
+named book holds the publication and is still the write target.
+If the book doesn't match or isn't the write target, the daemon returns
 `409 carddav_publication_changed`, after possibly finishing an earlier pending
 publication for that person.
 
