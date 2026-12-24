@@ -144,9 +144,10 @@ func TestArchiveBoundsNetworkRequestsByCountAndBytes(t *testing.T) {
 	for _, tc := range []struct {
 		name             string
 		urls, size, want int
+		wantAfterEdit    int
 	}{
-		{"count", 65, 16, 64},
-		{"bytes", 5, 10 << 20, 3},
+		{"count", 65, 16, 64, 1},
+		{"bytes", 5, 10 << 20, 3, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert, require := assert.New(t), require.New(t)
@@ -187,6 +188,9 @@ func TestArchiveBoundsNetworkRequestsByCountAndBytes(t *testing.T) {
 			assert.Equal(tc.want, result.Reused)
 			assert.Zero(result.Downloaded, "attempts must not add up to more than the limit")
 			assert.Equal(int64(tc.want), requests.Load())
+
+			result = f.Archive(t.Context(), st, t.TempDir(), id, `<img src="http://images.example/edited">`)
+			assert.Equal(tc.wantAfterEdit, result.Downloaded, "images of the earlier text are kept and use up the size limit")
 		})
 	}
 }

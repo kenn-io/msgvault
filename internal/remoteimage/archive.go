@@ -176,13 +176,11 @@ func (f *Fetcher) ArchiveWithOptions(ctx context.Context, st *store.Store, dir s
 	if truncated {
 		result.refuse(errors.New("remote image count exceeds limit"))
 	}
-	// Images saved by an earlier attempt count, so that attempts cannot add up to
-	// more than the limit.
+	// Images saved earlier count, also those that an edited message no longer
+	// shows, so that attempts cannot add up to more than the limit.
 	total := 0
-	for _, target := range targets {
-		if ref, ok := refs[imageKey(target)]; ok {
-			total += ref.Size
-		}
+	for _, ref := range refs {
+		total += ref.Size
 	}
 	for _, target := range targets {
 		if err := ctx.Err(); err != nil {
