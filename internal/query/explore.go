@@ -316,11 +316,15 @@ func duckDBExploreDialect() exploreConditionDialect {
 	}
 }
 
+func (e *DuckDBEngine) domainMessagesSQL(query identityindex.DomainQuery, value string) string {
+	members := `read_parquet('` + quoteIdentitySQLPath(e.parquetPath(identityindex.DatasetDomainMembers)) + `')`
+	return identityindex.DomainMessagesSQL(query, members, "messages", value)
+}
+
 func (e *DuckDBEngine) exploreConditions(request ExploreRequest) (string, []any) {
 	dialect := duckDBExploreDialect()
 	dialect.domainMembers = func(value string) (string, []any) {
-		path := quoteIdentitySQLPath(e.parquetPath(identityindex.DatasetDomainMembers))
-		return `message_id IN (SELECT id FROM read_parquet('` + path + `') WHERE kind = 0 AND domain = lower(?))`, []any{value}
+		return `message_id IN (` + e.domainMessagesSQL(identityindex.DomainFilter, "lower(?)") + `)`, []any{value, value}
 	}
 	return buildExploreConditionsWithDialect(request, dialect)
 }

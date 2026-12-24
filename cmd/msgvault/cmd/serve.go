@@ -2875,6 +2875,10 @@ func (a *storeAPIAdapter) ListMessagesContext(
 
 var _ api.MessageBodyLoader = (*storeAPIAdapter)(nil)
 
+func (a *storeAPIAdapter) ForeignContactValuesContext(ctx context.Context, messageIDs []int64) (map[int64]store.ForeignContactValues, error) {
+	return a.store.ForeignContactValuesContext(ctx, messageIDs)
+}
+
 func (a *storeAPIAdapter) PopulateMessageBodiesContext(ctx context.Context, messages []store.APIMessage) error {
 	return a.store.PopulateMessageBodiesContext(ctx, messages)
 }

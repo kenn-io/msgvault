@@ -332,13 +332,12 @@ func TestDomainMembersMatchLivePredicate(t *testing.T) {
 		assert.Equal(t, ids(live, liveArgs...), ids(cached, cachedArgs...), "%+v", request.Context)
 	}
 	activity := quoteIdentitySQLPath(engine.parquetPath(identityindex.DatasetActivity))
-	members := quoteIdentitySQLPath(engine.parquetPath(identityindex.DatasetDomainMembers))
 	for _, domain := range []string{"sender.test", "recipient.test", "mixed.test", "Mixed.Test", "roster.test", "missing.test"} {
 		live := `message_id IN (SELECT message_id FROM read_parquet('` + activity + `') WHERE is_direct AND participant_domain = ?)
 			OR conversation_id IN (SELECT conversation_id FROM read_parquet('` + activity + `') WHERE is_direct AND participant_domain = ?)
 			OR conversation_id IN (SELECT cp.conversation_id FROM conversation_participants cp JOIN participants p ON p.id = cp.participant_id WHERE lower(p.domain) = ?)`
-		cached := `message_id IN (SELECT id FROM read_parquet('` + members + `') WHERE kind = 1 AND domain = ?)`
-		assert.Equal(t, ids(live, domain, domain, domain), ids(cached, domain), "%s", domain)
+		cached := `message_id IN (` + engine.domainMessagesSQL(identityindex.DomainOverview, "?") + `)`
+		assert.Equal(t, ids(live, domain, domain, domain), ids(cached, domain, domain), "%s", domain)
 	}
 }
 
