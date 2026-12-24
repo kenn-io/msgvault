@@ -58,7 +58,7 @@ func personVCardChatHandlesSQL(postgres bool) string {
 		  AND EXISTS (SELECT 1 FROM sources src, sources origin
 		              WHERE src.id = o.source_id AND ` + match + `)
 		JOIN communication_services s ON s.id = COALESCE(o.service_id, i.service_id)
-		WHERE p.person_id = ? AND o.participant_id = p.participant_id
+		WHERE p.person_id = ? AND NOT p.carddav_owned AND o.participant_id = p.participant_id
 		  AND o.active_until IS NULL AND o.superseded_at IS NULL
 		  AND o.address_kind IN ('username','url') AND o.scope_kind IS NULL AND o.scope_value IS NULL
 		  AND ` + FullObservationWhere("o") + ` ORDER BY o.id`
@@ -214,12 +214,7 @@ func validateCardDAVRetryHandles(metadata []byte, handles []PersonVCardChatHandl
 	if err != nil {
 		return err
 	}
-	generated := make(map[int]bool)
-	for _, mapping := range envelope.NativeMappings {
-		if mapping.Table == "participant_contact_observations" {
-			generated[mapping.Identity.Ordinal] = true
-		}
-	}
+	generated := envelope.ChatHandleOrdinals()
 	for _, occurrence := range envelope.PropertyTree {
 		if !generated[occurrence.Identity.Ordinal] {
 			continue

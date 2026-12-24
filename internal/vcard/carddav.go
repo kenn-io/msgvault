@@ -38,16 +38,22 @@ func (envelope ResourceEnvelope) CardDAVSemanticHash() (string, error) {
 	return hex.EncodeToString(digest[:]), nil
 }
 
-// MatchesCardDAVChatRewrite compares a fresh server response with the exact
-// outgoing hash after restoring only uniquely identifiable generated profiles.
-// The original response and its stored hash keep the provider's spelling.
-func (envelope ResourceEnvelope) MatchesCardDAVChatRewrite(body []byte, outgoingHash string) bool {
+// ChatHandleOrdinals identifies properties generated from participant observations.
+func (envelope ResourceEnvelope) ChatHandleOrdinals() map[int]bool {
 	generated := make(map[int]bool)
 	for _, mapping := range envelope.NativeMappings {
 		if mapping.Table == "participant_contact_observations" {
 			generated[mapping.Identity.Ordinal] = true
 		}
 	}
+	return generated
+}
+
+// MatchesCardDAVChatRewrite compares a fresh server response with the exact
+// outgoing hash after restoring only uniquely identifiable generated profiles.
+// The original response and its stored hash keep the provider's spelling.
+func (envelope ResourceEnvelope) MatchesCardDAVChatRewrite(body []byte, outgoingHash string) bool {
+	generated := envelope.ChatHandleOrdinals()
 	if len(generated) == 0 {
 		return false
 	}

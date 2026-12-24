@@ -110,13 +110,13 @@ func chatProfileIdentity(property Property) SemanticProperty {
 		}
 	}
 	p.Parameters = slices.DeleteFunc(p.Parameters, func(param SemanticParameter) bool {
-		return param.Name == "TYPE" && len(param.Values) == 0
+		return param.Name == "PREF" || param.Name == "TYPE" && len(param.Values) == 0
 	})
+	if p.ValueType == "" {
+		p.ValueType = valueTypeURI
+		p.RawValue = canonicalURI(p.RawValue)
+	}
 	if p.Name == "SOCIALPROFILE" {
-		if p.ValueType == "" {
-			p.ValueType = valueTypeURI
-			p.RawValue = canonicalURI(p.RawValue)
-		}
 		for _, param := range p.Parameters {
 			if param.Name == "SERVICE-TYPE" {
 				for i, value := range param.Values {

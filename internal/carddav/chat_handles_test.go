@@ -502,6 +502,7 @@ func TestChatHandleWriteConfirmation(t *testing.T) {
 		rewrite  *strings.Replacer
 		conflict bool
 	}{
+		{"preference", strings.NewReplacer(telegram, "SOCIALPROFILE;PREF=1;SERVICE-TYPE=telegram;VALUE=text:alice"), false},
 		{"service case", strings.NewReplacer(telegram, recased), false},
 		{"default URI", strings.NewReplacer("SERVICE-TYPE=linkedin:", "SERVICE-TYPE=linkedin;VALUE=uri:"), false},
 		{"ambiguous", strings.NewReplacer(telegram, recased+"\r\nitem1."+recased), true},
@@ -586,6 +587,7 @@ func TestChatHandleKeepsRemoteProfile(t *testing.T) {
 		{"3.0", "Telegram", "X-SOCIALPROFILE;type=Telegram;x-user=alice:x-apple:alice", 1},
 		{"4.0", "telegram", "SOCIALPROFILE;SERVICE-TYPE=telegram;VALUE=text:alice", 1},
 		{"4.0", "Telegram", "SOCIALPROFILE;SERVICE-TYPE=Telegram;VALUE=text:alice", 1},
+		{"3.0", "explicit URI", "X-SOCIALPROFILE;type=telegram;x-user=alice;VALUE=uri:x-apple:alice", 1},
 		{"3.0", "changed user", "X-SOCIALPROFILE;type=telegram;x-user=bob:x-apple:alice", 2},
 		{"3.0", "linkedin", "X-SOCIALPROFILE;type=linkedin;x-user=alice:https://profiles.example/alice", 1},
 	} {

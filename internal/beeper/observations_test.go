@@ -1384,10 +1384,22 @@ func TestChatHandleSignalCapture(t *testing.T) {
 		require.NoError(t, err)
 		person, _, err := st.CreatePersonFromParticipantContext(ctx, pid)
 		require.NoError(t, err)
+		cc.ConversationID = fullBeeperObservationRoom(t, st, cc.SourceID)
+		legacy, err := st.RecordContactObservationContext(ctx, pid, recordRequest{
+			ConversationID: cc.ConversationID, SourceID: cc.SourceID, AddressKind: store.ContactAddressUsername,
+			ProviderUserID: providerUserIDScoped("signal", cc.AccountID, nil, nil, &u), OriginalValue: u.Username,
+			ObservedAt: time.Now().UTC(), SourceRef: observationSourceRef(cc.AccountID, u.ID), SourceUserID: u.ID,
+		}.input())
+		require.NoError(t, err)
 		for _, name := range []string{u.Username, "alice12345.67", "bobby12345.67"} {
 			u.Username = name
 			_, err = captureFullTestObservations(ctx, t, newObservationRecorder(st), pid, &u, cc)
 			require.NoError(t, err)
+			current, err := st.ListParticipantObservationsContext(ctx, pid, true)
+			require.NoError(t, err)
+			for _, observation := range current {
+				assert.NotEqual(t, legacy.Observation.Envelope.ID, observation.Envelope.ID)
+			}
 			card, err := st.LoadCardDAVPersonSnapshotContext(ctx, person.ID, books[0].ID, "")
 			require.NoError(t, err)
 			if assert.Len(t, card.ChatHandles, 1, u.Username) {

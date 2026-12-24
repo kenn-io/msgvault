@@ -1339,8 +1339,6 @@ func ReplacedUsername(previous, kept *ParticipantContactObservation) bool {
 	switch {
 	case kept.Envelope.ID != 0 && previous.Envelope.ID == kept.Envelope.ID,
 		previous.AddressKind != ContactAddressUsername,
-		previous.NormalizedValue == kept.NormalizedValue,
-		!equalPtr(previous.ServiceSlug, kept.ServiceSlug),
 		!equalPtr(previous.ScopeKind, kept.ScopeKind),
 		!equalPtr(previous.ScopeValue, kept.ScopeValue),
 		!equalPtr(previous.SourceID, kept.SourceID),
@@ -1349,7 +1347,12 @@ func ReplacedUsername(previous, kept *ParticipantContactObservation) bool {
 		*previous.ProviderUserID != *kept.ProviderUserID:
 		return false
 	}
-	return true
+	// Older Beeper captures stored Signal usernames without a service.
+	// Retire that row even when the newly classified username hasn't changed.
+	if previous.ServiceSlug == nil && kept.ServiceSlug != nil && *kept.ServiceSlug == "signal" {
+		return true
+	}
+	return equalPtr(previous.ServiceSlug, kept.ServiceSlug) && previous.NormalizedValue != kept.NormalizedValue
 }
 
 func equalPtr[T comparable](a, b *T) bool {

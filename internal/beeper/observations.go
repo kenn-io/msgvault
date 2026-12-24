@@ -190,10 +190,6 @@ func (r *observationRecorder) supersedeRenamed(
 	}
 	for i := range current {
 		previous := &current[i]
-		// Older Signal usernames rejected by phone normalization were stored without a service.
-		if previous.ServiceSlug == nil && derefString(kept.ServiceSlug) == "signal" {
-			previous.ServiceSlug = kept.ServiceSlug
-		}
 		if !store.ReplacedUsername(previous, kept) {
 			continue
 		}
