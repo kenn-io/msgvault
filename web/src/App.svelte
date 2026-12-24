@@ -13,6 +13,7 @@
   import SettingsWorkspace from './lib/components/settings/SettingsWorkspace.svelte';
   import AppShell from './lib/components/shell/AppShell.svelte';
   import { startSessionReporting } from './lib/telemetry/session';
+  import { mailFileImport } from './lib/sources/mail-file-import.svelte';
   import type { ExploreSearchMode } from './lib/explore/models';
   import { parseSearchMode, rememberSearchMode } from './lib/search/modes';
   import {
@@ -134,6 +135,9 @@
       : undefined;
   }
 </script>
+
+<!-- Leaving the page ends a running mail-file import, whichever screen is showing. -->
+<svelte:window onbeforeunload={(event) => { if (mailFileImport.state === 'running') event.preventDefault(); }} />
 
 <svelte:head>
   {#if !shellMounted}<title>msgvault</title>{/if}
