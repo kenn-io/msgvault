@@ -22,7 +22,7 @@ type confirmationChallenge struct {
 	expires    time.Time
 }
 
-type confirmationChallenges struct {
+type ConfirmationChallenges struct {
 	mu      sync.Mutex
 	pending map[string]confirmationChallenge
 	now     func() time.Time
@@ -34,11 +34,11 @@ const (
 	maxPendingConfirmations  = 1024
 )
 
-func NewConfirmationChallenges() *confirmationChallenges {
-	return &confirmationChallenges{pending: make(map[string]confirmationChallenge), now: time.Now}
+func NewConfirmationChallenges() *ConfirmationChallenges {
+	return &ConfirmationChallenges{pending: make(map[string]confirmationChallenge), now: time.Now}
 }
 
-func (c *confirmationChallenges) Issue(session *sdkmcp.ServerSession, sessionKey, toolName string, arguments map[string]any, message string) (string, error) {
+func (c *ConfirmationChallenges) Issue(session *sdkmcp.ServerSession, sessionKey, toolName string, arguments map[string]any, message string) (string, error) {
 	if session == nil && sessionKey == "" {
 		return "", errors.New("confirmation requires an active session")
 	}
@@ -74,7 +74,7 @@ func (c *confirmationChallenges) Issue(session *sdkmcp.ServerSession, sessionKey
 	return token, nil
 }
 
-func (c *confirmationChallenges) Consume(token string, session *sdkmcp.ServerSession, sessionKey, toolName string, arguments map[string]any, message string) bool {
+func (c *ConfirmationChallenges) Consume(token string, session *sdkmcp.ServerSession, sessionKey, toolName string, arguments map[string]any, message string) bool {
 	if token == "" || (session == nil && sessionKey == "") {
 		return false
 	}
@@ -156,12 +156,12 @@ func ConfirmationToolError(err error) (*Result, error) {
 }
 
 type ConfirmationConfig struct {
-	Manager           *confirmationChallenges
+	Manager           *ConfirmationChallenges
 	SessionKey        string
 	RequireSessionKey bool
 }
 
-func (c *confirmationChallenges) Close() {
+func (c *ConfirmationChallenges) Close() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	clear(c.pending)
