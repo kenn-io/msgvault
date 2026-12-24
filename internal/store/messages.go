@@ -7,11 +7,13 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"regexp"
 	"slices"
 	"sort"
@@ -119,6 +121,7 @@ type MessagePersistData struct {
 	BodyHTML                  sql.NullString
 	RawMIME                   []byte
 	RawFormat                 string
+	ClearRawHistory           bool // Replace the raw payload without retaining any retracted content.
 	Recipients                []RecipientSet
 	LabelIDs                  []int64
 	LabelRefs                 []MessageLabelRef
@@ -2329,7 +2332,114 @@ func compressRawPayload(dst *bytes.Buffer, wp **zlib.Writer, rawData []byte) err
 	return nil
 }
 
+const archiveRawSQL = `
+	INSERT INTO message_raw_history (message_id, raw_data, raw_format, compression)
+	SELECT message_id, raw_data, raw_format, compression FROM message_raw WHERE message_id = `
+
+const discordRawFormat = "discord_json"
+
+// Discord signs its attachment links again on every fetch, rotating ex, is, and
+// hm query parameters without an edit. These links also appear in embeds,
+// forwarded and quoted messages, and components. Unescaped quotes keep message
+// text out, while non-signature query parameters and fragments are preserved so
+// real URL edits still archive the earlier raw payload.
+var discordSignedLinkRE = regexp.MustCompile(
+	`("(?:proxy_)?(?:icon_)?url"\s*:\s*"https://(?:cdn\.discordapp\.com|media\.discordapp\.net)/(?:ephemeral-)?attachments/[^"?#\\]+)\?([^"#\\]*(?:\\.[^"#\\]*)*)((?:#(?:[^"\\]|\\.)*)?")`)
+
+// Presigned S3 and Google Cloud Storage links change these query parameters.
+// A trailing hyphen matches every parameter with that prefix.
+var mediaSignatureKeys = []string{"signature", "Signature", "Expires", "X-Amz-", "X-Goog-"}
+
+// Other providers re-sign these media links without an edit.
+var signedMediaLinkREs = map[string]*regexp.Regexp{
+	"inline_cli_json": mediaLinkRE(`cdn_url`),
+	"inline_mcp_json": mediaLinkRE(`url`),
+	"chatwoot_json":   mediaLinkRE(`(?:data|recording)_url`),
+	"circleback_json": mediaLinkRE(`recordingUrl`),
+	// Calls taken from Chatwoot keep its payload.
+	"meeting_json": mediaLinkRE(`(?:data|recording)_url`),
+}
+
+func mediaLinkRE(field string) *regexp.Regexp {
+	return regexp.MustCompile(`("` + field + `"\s*:\s*"https://[^"?#\\]+)\?([^"#\\]*(?:\\.[^"#\\]*)*)((?:#(?:[^"\\]|\\.)*)?")`)
+}
+
+func mediaPayloadChanged(old, plain []byte, format string) bool {
+	re := signedMediaLinkREs[format]
+	return re == nil || !bytes.Equal(stripSignatureParams(re, old, mediaSignatureKeys...), stripSignatureParams(re, plain, mediaSignatureKeys...))
+}
+
+func stripSignatureParams(re *regexp.Regexp, raw []byte, signatureKeys ...string) []byte {
+	return re.ReplaceAllFunc(raw, func(match []byte) []byte {
+		parts := re.FindSubmatch(match)
+		// Some encoders write & as \u0026.
+		query := bytes.Split(bytes.ReplaceAll(parts[2], []byte(`\u0026`), []byte("&")), []byte("&"))
+		kept := make([][]byte, 0, len(query))
+		droppedSig := false
+		for _, param := range query {
+			key, _, _ := bytes.Cut(param, []byte("="))
+			if slices.ContainsFunc(signatureKeys, func(signature string) bool {
+				return string(key) == signature || strings.HasSuffix(signature, "-") && strings.HasPrefix(string(key), signature)
+			}) {
+				droppedSig = true
+				continue
+			}
+			kept = append(kept, param)
+		}
+		if droppedSig {
+			for len(kept) > 0 && len(kept[len(kept)-1]) == 0 {
+				kept = kept[:len(kept)-1]
+			}
+		}
+		var out bytes.Buffer
+		out.Grow(len(match))
+		out.Write(parts[1])
+		if len(kept) > 0 {
+			out.WriteByte('?')
+			for i, param := range kept {
+				if i > 0 {
+					out.WriteByte('&')
+				}
+				out.Write(param)
+			}
+		}
+		out.Write(parts[3])
+		return out.Bytes()
+	})
+}
+
+// Different encodings can represent identical bytes. Preserve an unreadable
+// old payload too, since overwriting it would lose the only copy.
+func rawPayloadChanged(stored []byte, compression sql.NullString, plain []byte, format string) bool {
+	old, err := decodeMessageRaw(stored, compression)
+	if err != nil {
+		return true
+	}
+	if bytes.Equal(old, plain) {
+		return false
+	}
+	switch format {
+	case "linkedin-export-row-json", "imazing_csv_json":
+		// Older importers wrote the same CSV fields in arbitrary map order.
+		var previous, current map[string]string
+		return json.Unmarshal(old, &previous) != nil || json.Unmarshal(plain, &current) != nil || !maps.Equal(previous, current)
+	case discordRawFormat:
+		previous, current := jsontext.Value(bytes.Clone(old)), jsontext.Value(bytes.Clone(plain))
+		if previous.Canonicalize() != nil || current.Canonicalize() != nil {
+			return true
+		}
+		return !bytes.Equal(stripSignatureParams(discordSignedLinkRE, previous, "ex", "is", "hm"),
+			stripSignatureParams(discordSignedLinkRE, current, "ex", "is", "hm"))
+	default:
+		return mediaPayloadChanged(old, plain, format)
+	}
+}
+
 func upsertMessageRawWithFormat(q querier, messageID int64, rawData []byte, format string) error {
+	return persistRaw(q, messageID, rawData, format, false)
+}
+
+func persistRaw(q querier, messageID int64, rawData []byte, format string, clearHistory bool) error {
 	var compressed bytes.Buffer
 	var w *zlib.Writer
 	defer func() {
@@ -2342,6 +2452,13 @@ func upsertMessageRawWithFormat(q querier, messageID int64, rawData []byte, form
 		return err
 	}
 
+	if clearHistory {
+		if _, err := q.Exec("DELETE FROM message_raw_history WHERE message_id = ?", messageID); err != nil {
+			return fmt.Errorf("clear raw history: %w", err)
+		}
+	} else if err := archivePreviousRaw(q, messageID, compressed.Bytes(), rawData, format); err != nil {
+		return err
+	}
 	_, err := q.Exec(`
 		INSERT INTO message_raw (message_id, raw_data, raw_format, compression)
 		VALUES (?, ?, ?, 'zlib')
@@ -2351,6 +2468,54 @@ func upsertMessageRawWithFormat(q querier, messageID int64, rawData []byte, form
 			compression = excluded.compression
 	`, messageID, compressed.Bytes(), format)
 	return err
+}
+
+func archivePreviousRaw(q querier, messageID int64, compressed, rawData []byte, format string) error {
+	// The caller holds the message lock. Skip fetching and decoding the old
+	// blob when it is already the same zlib stream, regardless of format.
+	var stored []byte
+	var compression sql.NullString
+	err := q.QueryRow(`
+		SELECT raw_data, compression FROM message_raw
+		WHERE message_id = ? AND (raw_data <> ? OR COALESCE(compression, '') <> 'zlib')
+	`, messageID, compressed).Scan(&stored, &compression)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("read previous raw payload: %w", err)
+	}
+	if err == nil && rawPayloadChanged(stored, compression, rawData, format) {
+		if _, err := q.Exec(archiveRawSQL+"?", messageID); err != nil {
+			return fmt.Errorf("archive previous raw payload: %w", err)
+		}
+	}
+
+	return nil
+}
+
+// MessageRawVersion describes a superseded payload without exposing its bytes.
+type MessageRawVersion struct {
+	ReplacedAt time.Time `json:"replaced_at"`
+	RawFormat  string    `json:"raw_format"`
+}
+
+// MessageRawVersionsContext lists earlier payloads for a visible message.
+// IDs preserve replacement order even when several writes share a timestamp.
+func MessageRawVersionsContext(ctx context.Context, db SQLReader, rebind func(string) string, id int64) ([]MessageRawVersion, error) {
+	rows, err := db.QueryContext(ctx, rebind(`
+		SELECT replaced_at, raw_format FROM message_raw_history
+		WHERE message_id = ? ORDER BY replaced_at, id`), id)
+	if err != nil {
+		return nil, fmt.Errorf("list earlier raw versions: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var versions []MessageRawVersion
+	for rows.Next() {
+		var v MessageRawVersion
+		if err := rows.Scan(&v.ReplacedAt, &v.RawFormat); err != nil {
+			return nil, err
+		}
+		versions = append(versions, v)
+	}
+	return versions, rows.Err()
 }
 
 // ErrInvalidMessageRaw marks raw message data that cannot be decompressed.
@@ -3181,8 +3346,14 @@ func (s *Store) persistMessageWith(
 		if rawFormat == "" {
 			rawFormat = "mime"
 		}
-		if err := upsertEmailRaw(q, messageID, data.RawMIME, rawFormat); err != nil {
-			return 0, fmt.Errorf("upsert raw: %w", err)
+		var rawErr error
+		if data.ClearRawHistory {
+			rawErr = persistRaw(q, messageID, data.RawMIME, rawFormat, true)
+		} else {
+			rawErr = upsertEmailRaw(q, messageID, data.RawMIME, rawFormat)
+		}
+		if rawErr != nil {
+			return 0, fmt.Errorf("upsert raw: %w", rawErr)
 		}
 		// Only email has linkage, so other message types skip the refresh's lookups.
 		if IsEmailMessageType(message.MessageType) {
