@@ -119,10 +119,25 @@ func (r *WorkerResult) finalizeOutcomes() {
 	r.Attempted = r.Succeeded + r.Failed + r.Skipped
 }
 
-func (w *Worker) runBatch(
+const providerProbeText = "msgvault image search health check"
+
+// providerAnswers reports whether the provider embeds a short fixed text.
+func (w *Worker) providerAnswers(ctx context.Context) bool {
+	ctx, cancel := context.WithTimeout(ctx, w.config.ProviderTimeout)
+	defer cancel()
+	vector, _, err := w.provider.EmbedQuery(ctx, QueryInput{Text: providerProbeText})
+	return err == nil && len(vector) > 0
+}
+
+func (w *Worker) runBatch(ctx context.Context, work []WorkItem, result *WorkerResult) error {
+	return w.runBatchTry(ctx, work, result, false)
+}
+
+func (w *Worker) runBatchTry(
 	ctx context.Context,
 	work []WorkItem,
 	result *WorkerResult,
+	lastTry bool,
 ) (runErr error) {
 	if len(work) == 0 {
 		return nil
@@ -222,12 +237,27 @@ func (w *Worker) runBatch(
 		// does not identify the offending document, and recording terminal
 		// outcomes for the whole batch would permanently exclude valid
 		// neighbors. Only a rejected SINGLETON is a durable decision.
-		if (errors.Is(err, ErrProviderBatchTooLarge) || errors.Is(err, ErrProviderRejected)) && len(work) > 1 {
+		// A timeout bisects as well, so that one slow item cannot hold back the
+		// others. A provider that does not even answer a short text ends the run.
+		timedOut := errors.Is(err, context.DeadlineExceeded) && policyCtx.Err() == nil
+		if timedOut && !w.providerAnswers(ctx) {
+			return err
+		}
+		splits := timedOut || errors.Is(err, ErrProviderBatchTooLarge) || errors.Is(err, ErrProviderRejected) || errors.Is(err, ErrProviderRefused)
+		if splits && len(work) > 1 {
 			middle := len(work) / 2
 			if err := w.runBatch(policyCtx, work[:middle], result); err != nil {
 				return err
 			}
 			return w.runBatch(policyCtx, work[middle:], result)
+		}
+		if timedOut && !lastTry {
+			// A timeout can be a short slowdown, so the item gets one more try.
+			return w.runBatchTry(policyCtx, work, result, true)
+		}
+		if timedOut || errors.Is(err, ErrProviderRefused) && w.providerAnswers(ctx) {
+			// The provider works, so the item is at fault.
+			err = fmt.Errorf("%w: %w", ErrProviderRejected, err)
 		}
 		return w.recordProviderFailure(ctx, work, err, result)
 	}
@@ -314,7 +344,7 @@ func (w *Worker) recordProviderFailure(
 	err error,
 	result *WorkerResult,
 ) error {
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+	if ctx.Err() != nil || errors.Is(err, context.Canceled) {
 		releaseCtx := context.WithoutCancel(ctx)
 		var releaseErr error
 		for _, item := range work {
@@ -334,7 +364,9 @@ func (w *Worker) recordProviderFailure(
 		return err
 	}
 	kind, reason := OutcomeRetryable, "provider_error"
-	if errors.Is(err, ErrProviderBatchTooLarge) {
+	if errors.Is(err, context.DeadlineExceeded) {
+		kind, reason = OutcomeTerminal, "provider_timeout"
+	} else if errors.Is(err, ErrProviderBatchTooLarge) {
 		kind, reason = OutcomeTerminal, string(ReasonProviderLimit)
 	} else if errors.Is(err, ErrProviderRejected) {
 		kind, reason = OutcomeTerminal, "provider_rejected"

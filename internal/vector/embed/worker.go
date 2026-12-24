@@ -571,6 +571,23 @@ func (w *Worker) run(
 				return res, fmt.Errorf("embed batch: %w", err)
 			}
 			if consecutiveFailures >= w.deps.MaxConsecutiveFailures {
+				isolated := false
+				if _, ok := errors.AsType[*endpointError](err); ok {
+					var isolateErr error
+					isolated, isolateErr = w.isolateFailingMessages(ctx, gen, ids, &res, &completedRows, outcomes)
+					if w.stopIfYielded(ctx, gen) || jobctx.StopRequested(ctx) {
+						return res, stopError(ctx, isolateErr)
+					}
+					if isolateErr != nil {
+						return res, isolateErr
+					}
+				}
+				if isolated {
+					consecutiveFailures = 0
+					afterID = ids[len(ids)-1]
+					w.advanceWatermark(ctx, gen, afterID, backstop)
+					continue
+				}
 				return res, fmt.Errorf("embed worker aborting after %d consecutive failures: %w",
 					consecutiveFailures, lastErr)
 			}
@@ -1091,7 +1108,7 @@ func (w *Worker) embedBatch(ctx context.Context, gen vector.GenerationID, ids []
 				lastModified:       lastModified,
 				fresh:              fresh,
 				embeddingRevisions: embeddingRevisions,
-			}, fmt.Errorf("embed: %w", err)
+			}, &endpointError{err}
 		}
 		if len(got) != len(batch) {
 			return embedBatchResult{}, fmt.Errorf(
@@ -1388,8 +1405,9 @@ func (w *Worker) downshiftDrain(
 	if len(deferredDrops) == 0 {
 		return embedded, embeddedOK, stamped, safeAdvanceID, nil
 	}
-	if embeddedOK > 0 {
-		// The endpoint demonstrably embedded something this drain, so the 4xxs
+	if embeddedOK > 0 || w.endpointAcceptsText(ctx) {
+		// The endpoint demonstrably embeds, in this drain or in a probe with a
+		// fixed text when a whole batch was rejected, so the 4xxs
 		// are message-specific (oversize input, malformed input, etc.) — NOT an
 		// endpoint-wide outage. Key on embeddedOK (successful embed+upsert) and
 		// not `embedded` (successful CAS stamp): a singleton that embedded but
@@ -1432,9 +1450,8 @@ func (w *Worker) downshiftDrain(
 		// All deferred drops are now stamped; the entire batch is resolved.
 		return embedded, embeddedOK, stamped, safeAdvanceID, nil
 	}
-	// embeddedOK == 0. The endpoint embedded nothing this drain, so we can't
-	// distinguish an endpoint-wide failure from a batch where every message
-	// just happened to be unembeddable. Leave the deferred ids UNSTAMPED so a
+	// The endpoint embedded nothing this drain and rejected the probe text too,
+	// so this is an endpoint-wide failure. Leave the deferred ids UNSTAMPED so a
 	// misconfigured endpoint does not silently drop work, and return the
 	// wrapped 4xx so the caller surfaces it. The unstamped ids are re-found on
 	// the next scan; if the underlying problem persists, the
@@ -1443,6 +1460,55 @@ func (w *Worker) downshiftDrain(
 	// if any) so the unstamped deferred ids are not skipped.
 	return embedded, embeddedOK, stamped, contiguousStampedID, fmt.Errorf("downshift all-drop: every singleton returned non-retryable 4xx (left %d row(s) unstamped): %w",
 		len(deferredDrops), lastDeferredErr)
+}
+
+// endpointError is a failure of the embedding endpoint, as opposed to one of the
+// local database.
+type endpointError struct{ err error }
+
+func (e *endpointError) Error() string { return "embed: " + e.err.Error() }
+func (e *endpointError) Unwrap() error { return e.err }
+
+const endpointProbeText = "msgvault embedding health check"
+
+// endpointAcceptsText reports whether the endpoint embeds a short fixed text.
+// If it does, a failure that keeps coming back belongs to the messages.
+func (w *Worker) endpointAcceptsText(ctx context.Context) bool {
+	vectors, err := w.deps.Client.Embed(ctx, []string{endpointProbeText})
+	return err == nil && len(vectors) == 1 && len(vectors[0]) > 0
+}
+
+// isolateFailingMessages embeds a batch one message at a time after it failed
+// repeatedly without a rejection, such as with a server error. A message that
+// fails alone stays unstamped, so a later backstop pass tries it again. It
+// reports whether the caller may continue after this batch: that needs an
+// endpoint that works, for the probe text and for some message if there are
+// several.
+func (w *Worker) isolateFailingMessages(
+	ctx context.Context, gen vector.GenerationID, ids []int64,
+	res *RunResult, completedRows *int, outcomes *messagePassOutcomes,
+) (bool, error) {
+	if !w.endpointAcceptsText(ctx) {
+		return false, nil
+	}
+	resolved := 0
+	for _, id := range ids {
+		// The accepted probe counts as fresh evidence that the endpoint works.
+		embedded, _, stamped, _, err := w.downshiftDrain(ctx, gen, []int64{id}, 1, res, completedRows, outcomes)
+		res.Succeeded += embedded
+		resolved += stamped
+		if jobctx.StopRequested(ctx) {
+			return false, err
+		}
+		if err != nil {
+			if _, ok := errors.AsType[*endpointError](err); !ok {
+				return false, err
+			}
+			w.deps.Log.Warn("embed: leaving out one message that keeps failing", "gen", gen, "id", id, "error", err)
+			diagnosticRun(ctx).failure(err)
+		}
+	}
+	return resolved > 0 || len(ids) == 1, nil
 }
 
 // stampCovered stamps embed_gen=gen for ids, choosing per id between an

@@ -1133,3 +1133,51 @@ var _ interface {
 	RunBackstop(ctx context.Context, gen vector.GenerationID, scope operations.PassScope) (RunResult, error)
 	ReclaimStale(ctx context.Context) (int, error)
 } = (*Worker)(nil)
+
+// failingOn returns an embedder that fails for every request with text that
+// contains marker, and embeds all others.
+func failingOn(marker string, failure error) func([]string) ([][]float32, error) {
+	return func(inputs []string) ([][]float32, error) {
+		vectors := make([][]float32, len(inputs))
+		for i, input := range inputs {
+			if strings.Contains(input, marker) {
+				return nil, failure
+			}
+			vectors[i] = []float32{1, 0, 0, 0}
+		}
+		return vectors, nil
+	}
+}
+
+// Every message of the first batch is rejected. A later batch is fine, and the
+// endpoint works, so the rejected messages must not stop the run.
+func TestWorker_WholeBatchRejectedByAWorkingEndpoint(t *testing.T) {
+	require, assert := require.New(t), assert.New(t)
+	f := newWorkerFixture(t, 4)
+	rejected := failingOn("body 1", fmt.Errorf("embed: HTTP 400: too long: %w", ErrPermanent4xx))
+	f.FakeClient.OnEmbed = func(inputs []string) ([][]float32, error) {
+		if _, err := failingOn("body 2", ErrPermanent4xx)(inputs); err != nil {
+			return nil, err
+		}
+		return rejected(inputs)
+	}
+	res, err := newTestWorker(f, 2).RunOnce(t.Context(), f.BuildingGen, testEmbeddingPassScope())
+	require.NoError(err)
+	assert.Equal(2, res.Succeeded)
+	assert.Zero(countMissing(t, f.MainDB, int64(f.BuildingGen)), "rejected messages are not tried again")
+}
+
+func TestWorker_OneMessageKeepsFailingWithoutARejection(t *testing.T) {
+	require, assert := require.New(t), assert.New(t)
+	f := newWorkerFixture(t, 4)
+	f.FakeClient.OnEmbed = failingOn("body 1", errors.New("embed: HTTP 500"))
+	res, err := newTestWorker(f, 2).RunOnce(t.Context(), f.BuildingGen, testEmbeddingPassScope())
+	require.NoError(err)
+	assert.Equal(3, res.Succeeded)
+	assert.Equal(1, countMissing(t, f.MainDB, int64(f.BuildingGen)), "the failing message can be tried again")
+
+	f.FakeClient.OnEmbed = nil
+	_, err = newTestWorker(f, 2).RunBackstop(t.Context(), f.BuildingGen, testEmbeddingPassScope())
+	require.NoError(err)
+	assert.Zero(countMissing(t, f.MainDB, int64(f.BuildingGen)))
+}
