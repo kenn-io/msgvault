@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	_ "time/tzdata" // named zones without a system database
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -1764,4 +1765,28 @@ func TestConversationExpansionHonorsPreemptionAndBatchBudget(t *testing.T) {
 	assert.Zero(result.Processed, "expansion consumes the only batch before projection")
 	require.NoError(f.Store.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM activity_projection_conversation_queue`).Scan(&pending))
 	assert.Zero(pending)
+}
+
+func TestProjectorCompletesDespiteAnImpossibleMessageDate(t *testing.T) {
+	for _, sentAt := range []time.Time{
+		time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC),
+		time.Date(9999, 12, 30, 0, 0, 0, 0, time.UTC),
+	} {
+		t.Run(sentAt.Format(time.DateOnly), func(t *testing.T) {
+			require := require.New(t)
+			f, _, _ := projectorFixture(t, sentAt, false)
+			ordinary := f.NewMessage().WithSourceMessageID("ordinary").
+				WithSentAt(time.Date(2026, 7, 31, 12, 0, 0, 0, time.UTC)).Build()
+			_, err := f.Store.UpsertMessage(ordinary)
+			require.NoError(err)
+			projector, err := NewProjector(f.Store, Options{Timezone: "Asia/Tokyo", BatchSize: 10, MaxDirectCounterparts: 25})
+			require.NoError(err)
+			result, err := projector.RunOnce(t.Context())
+			require.NoError(err)
+			assert.Equal(t, 1, result.EventsWritten)
+			queued, err := f.Store.ListActivityProjectionQueueContext(t.Context(), 10)
+			require.NoError(err)
+			assert.Empty(t, queued)
+		})
+	}
 }

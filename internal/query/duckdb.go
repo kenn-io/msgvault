@@ -342,6 +342,43 @@ func (e *DuckDBEngine) Close() error {
 	return errors.Join(closeErr, cleanupErr)
 }
 
+// maxSQLResultBytes bounds the rows of one SQL query. The DuckDB memory limit
+// does not cover them, because the complete result is collected in Go.
+var maxSQLResultBytes = 256 << 20
+
+// ErrSQLResultTooLarge reports a result above maxSQLResultBytes. It names nothing
+// from the archive, so every caller may see it.
+var ErrSQLResultTooLarge = errors.New("the query result needs more than 256 MiB; add a LIMIT, select fewer columns, or aggregate")
+
+// sqlValueSize estimates the memory of a scanned value, with its interface.
+func sqlValueSize(value any) int {
+	const header = 16
+	switch value := value.(type) {
+	case nil, bool:
+		return header
+	case string:
+		return 2*header + len(value)
+	case []any:
+		size := 2 * header
+		for _, item := range value {
+			size += sqlValueSize(item)
+		}
+		return size
+	case map[string]any: // STRUCT
+		size := 2 * header
+		for key, item := range value {
+			size += header + len(key) + sqlValueSize(item)
+		}
+		return size
+	case []byte: // BLOB in a list or a struct
+		return 2*header + len(value)
+	}
+	if keys, values, ok := duckdbutil.MapEntries(value); ok {
+		return sqlValueSize(keys) + sqlValueSize(values)
+	}
+	return 2 * header
+}
+
 // QuerySQL executes an arbitrary SQL query against the DuckDB engine
 // and returns the results in a columnar format. Views registered by
 // RegisterViews (base + convenience) are available.
@@ -392,6 +429,7 @@ func (e *DuckDBEngine) QuerySQL(
 	}
 
 	result := &QueryResult{Columns: cols, Cache: cache}
+	size := 0
 	for rows.Next() {
 		vals := make([]any, len(cols))
 		ptrs := make([]any, len(cols))
@@ -405,6 +443,9 @@ func (e *DuckDBEngine) QuerySQL(
 			if b, ok := v.([]byte); ok {
 				vals[i] = string(b)
 			}
+		}
+		if size += sqlValueSize(vals); size > maxSQLResultBytes {
+			return nil, ErrSQLResultTooLarge
 		}
 		result.Rows = append(result.Rows, vals)
 	}

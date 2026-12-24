@@ -288,6 +288,15 @@ func (s *Service) Execute(ctx context.Context, r Request, grant *agentgrant.Gran
 	if existing != nil && hasGuestAttendee(existing.Attendees) {
 		invite = true
 	}
+	// A change to a whole series can also reach single occurrences that were
+	// edited to have guests of their own. The lookup is needed only when those
+	// guests would decide the outcome.
+	if !invite && existing != nil && len(existing.Recurrence) > 0 && r.Scope == "all" &&
+		s.authorize(cal.ID, account, true, true, grant) != nil {
+		if invite, err = s.occurrencesHaveGuests(ctx, cal.ID, existing.ID); err != nil {
+			return nil, err
+		}
+	}
 	if invite {
 		if err := s.authorize(cal.ID, account, true, true, grant); err != nil {
 			return nil, err

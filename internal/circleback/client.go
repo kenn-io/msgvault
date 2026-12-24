@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"strings"
 	"time"
 
@@ -70,13 +71,23 @@ const archiveIntent = "Archiving Circleback meetings in msgvault."
 // clientVersion labels msgvault in the MCP handshake.
 var clientVersion = "dev"
 
+// requestTimeout bounds one request to the provider, including its whole reply.
+// Without it a server that never answers keeps the sync, and every scheduled job
+// after it, waiting.
+const requestTimeout = 2 * time.Minute
+
 // Connect opens an MCP session against endpoint using the given OAuth
 // handler (see Manager.Handler).
 func Connect(ctx context.Context, endpoint string, handler auth.OAuthHandler) (*Session, error) {
+	return connect(ctx, endpoint, handler, http.DefaultTransport)
+}
+
+func connect(ctx context.Context, endpoint string, handler auth.OAuthHandler, transport http.RoundTripper) (*Session, error) {
 	client := mcp.NewClient(&mcp.Implementation{Name: "msgvault", Version: clientVersion}, nil)
 	cs, err := client.Connect(ctx, &mcp.StreamableClientTransport{
 		Endpoint:     endpoint,
 		OAuthHandler: handler,
+		HTTPClient:   &http.Client{Timeout: requestTimeout, Transport: transport},
 		// Pull-based sync only needs request/response; skipping the
 		// standalone SSE stream avoids a persistent idle connection.
 		DisableStandaloneSSE: true,

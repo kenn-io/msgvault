@@ -38,7 +38,7 @@ var embeddingsStatusCmd = &cobra.Command{
 		defer func() { _ = current.Close() }()
 		var reconnect func(context.Context) (embeddingStatusReader, error)
 		if inv := invocationFromContext(cmd.Context()); info.Kind == HTTPStoreLocalDaemon && inv != nil && inv.cfg != nil {
-			endpoint := daemonclient.LocalDaemonEndpoint{URL: info.URL, APIKey: inv.cfg.Server.AuthenticationKey()}
+			endpoint := daemonclient.LocalDaemonEndpoint{URL: info.URL, APIKey: inv.cfg.Server.AuthenticationKey(), RuntimeToken: info.localToken}
 			reconnect = func(ctx context.Context) (embeddingStatusReader, error) {
 				next, moved, err := reconnectLocalDaemon(ctx, endpoint)
 				if err != nil {
@@ -58,8 +58,8 @@ var embeddingsStatusCmd = &cobra.Command{
 }
 
 // reconnectLocalDaemon connects to the running local daemon when its address
-// or API key differs from current, as after a restart on the default port 0
-// or a key rotation; it returns a nil client when neither changed. It never
+// or keys differ from current, as after a restart or a key rotation; it returns
+// a nil client when nothing changed. It never
 // starts a daemon, so a watch left open after the daemon is stopped does not
 // start it again.
 func reconnectLocalDaemon(ctx context.Context, current daemonclient.LocalDaemonEndpoint) (*daemonclient.Client, daemonclient.LocalDaemonEndpoint, error) {
@@ -79,7 +79,9 @@ func reconnectLocalDaemon(ctx context.Context, current daemonclient.LocalDaemonE
 	if err := inv.cfg.ResolveServerKey(); err != nil {
 		return nil, current, fmt.Errorf("resolve server API key: %w", err)
 	}
-	next := daemonclient.LocalDaemonEndpoint{URL: urlFromDaemonRuntime(rt), APIKey: inv.cfg.Server.AuthenticationKey()}
+	next := daemonclient.LocalDaemonEndpoint{
+		URL: urlFromDaemonRuntime(rt), APIKey: inv.cfg.Server.AuthenticationKey(), RuntimeToken: rt.Record.Metadata[runtimeShutdownToken],
+	}
 	if next == current {
 		return nil, current, nil
 	}
