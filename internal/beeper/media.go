@@ -655,6 +655,23 @@ func (imp *Importer) BackfillMedia(ctx context.Context, opts ImportOptions) (*Im
 			sum.Errors++
 			continue
 		}
+		if m.IsDeleted {
+			// Beeper returns a deleted message without its attachments, so
+			// replacing the rows would drop media already archived. Mark the
+			// deletion first: clearing the markers takes the message out of
+			// later backfills, so a failed mark must leave them retryable.
+			if derr := imp.store.MarkMessageDeletedContext(ctx, src.ID, item.SourceMessageID); derr != nil {
+				sum.AttachmentsPending++
+				sum.Errors++
+				continue
+			}
+			imp.recordItem(syncID, item.SourceMessageID, "attachment", store.SyncRunItemStatusSkipped, "beeper_media_source_deleted", nil)
+			if rerr := imp.clearPendingMarkers(ctx, item.MessageID); rerr != nil {
+				sum.Errors++
+			}
+			sum.MessagesProcessed++
+			continue
+		}
 		itemOpts := opts
 		itemOpts.MediaConversation = attachmentpolicy.Conversation{
 			Type: item.ConversationType, ParticipantCount: item.ParticipantCount,
