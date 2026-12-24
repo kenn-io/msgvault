@@ -1794,6 +1794,21 @@ type GetTextAggregatesQuery struct {
 
 	// Before Upper date/time bound (RFC3339 or YYYY-MM-DD)
 	Before *string `json:"before,omitempty"`
+
+	// ContactPhone Sender phone/address filter
+	ContactPhone *string `json:"contact_phone,omitempty"`
+
+	// ContactName Sender display-name filter
+	ContactName *string `json:"contact_name,omitempty"`
+
+	// SourceType Source type filter
+	SourceType *string `json:"source_type,omitempty"`
+
+	// Label Label filter
+	Label *string `json:"label,omitempty"`
+
+	// TimePeriod Named time period
+	TimePeriod *string `json:"time_period,omitempty"`
 }
 
 type ListTextConversationsQuery struct {
@@ -1911,6 +1926,21 @@ type GetTextStatsQuery struct {
 
 	// SearchQuery Search query
 	SearchQuery *string `json:"search_query,omitempty"`
+
+	// ContactPhone Sender phone/address filter
+	ContactPhone *string `json:"contact_phone,omitempty"`
+
+	// ContactName Sender display-name filter
+	ContactName *string `json:"contact_name,omitempty"`
+
+	// SourceType Source type filter
+	SourceType *string `json:"source_type,omitempty"`
+
+	// Label Label filter
+	Label *string `json:"label,omitempty"`
+
+	// TimePeriod Named time period
+	TimePeriod *string `json:"time_period,omitempty"`
 }
 
 type GetTimelineQuery struct {

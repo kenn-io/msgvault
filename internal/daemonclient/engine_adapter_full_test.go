@@ -373,6 +373,7 @@ func TestEngineTextMethodsUseGeneratedClientAdapter(t *testing.T) {
 				},
 			})
 		case "/api/v1/text/aggregates":
+			assert.Equal("Ann", r.URL.Query().Get("contact_name"), "contact_name")
 			assert.Equal("labels", r.URL.Query().Get("view_type"), "view_type")
 			assert.Equal("family", r.URL.Query().Get("search_query"), "search_query")
 			assert.Empty(r.URL.Query().Get("time_granularity"), "unset time granularity")
@@ -391,6 +392,7 @@ func TestEngineTextMethodsUseGeneratedClientAdapter(t *testing.T) {
 			assert.Equal("5", r.URL.Query().Get("offset"), "offset")
 			writeJSONResponse(t, w, textMessagesResponseJSON("search body"))
 		case "/api/v1/text/stats":
+			assert.Equal("2026-01", r.URL.Query().Get("time_period"), "time_period")
 			assert.Equal("family", r.URL.Query().Get("search_query"), "search_query")
 			writeJSONResponse(t, w, map[string]any{
 				"message_count":    3,
@@ -424,6 +426,7 @@ func TestEngineTextMethodsUseGeneratedClientAdapter(t *testing.T) {
 
 	aggregates, err := textEngine.TextAggregate(t.Context(), query.TextViewLabels, query.TextAggregateOptions{
 		SearchQuery: "family",
+		Drill:       query.TextDrill{ContactName: "Ann"},
 	})
 	require.NoError(err, "TextAggregate")
 	require.Len(aggregates, 1, "aggregates")
@@ -447,7 +450,10 @@ func TestEngineTextMethodsUseGeneratedClientAdapter(t *testing.T) {
 	assert.Equal("search body", searchResults[0].BodyText)
 	assert.Equal(store.baseURL+"/messages/99", searchResults[0].WebURL)
 
-	stats, err := textEngine.GetTextStats(t.Context(), query.TextStatsOptions{SearchQuery: "family"})
+	stats, err := textEngine.GetTextStats(t.Context(), query.TextStatsOptions{
+		SearchQuery: "family",
+		Drill:       query.TextDrill{TimePeriod: "2026-01"},
+	})
 	require.NoError(err, "GetTextStats")
 	require.NotNil(stats, "stats")
 	assert.Equal(int64(3), stats.MessageCount)

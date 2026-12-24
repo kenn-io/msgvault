@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -1213,7 +1214,7 @@ func rawRouteParameters(operationID string) []*huma.Param {
 	case "listTextConversations":
 		return textFilterParams()
 	case "getTextAggregates":
-		return []*huma.Param{
+		return append([]*huma.Param{
 			queryStringParam("view_type", "Text aggregate view type", false),
 			queryStringParam("sort", "Sort field: count or name", false),
 			queryStringParam("direction", "Sort direction: asc or desc", false),
@@ -1223,7 +1224,7 @@ func rawRouteParameters(operationID string) []*huma.Param {
 			queryStringParam("search_query", "Search query", false),
 			queryStringParam("after", "Lower date/time bound (RFC3339 or YYYY-MM-DD)", false),
 			queryStringParam("before", "Upper date/time bound (RFC3339 or YYYY-MM-DD)", false),
-		}
+		}, textDrillParams()...)
 	case "listTextConversationMessages":
 		return append([]*huma.Param{
 			pathIntegerParam("Conversation ID"),
@@ -1237,10 +1238,10 @@ func rawRouteParameters(operationID string) []*huma.Param {
 			queryIntegerParam(limitParam, "Maximum number of rows to return"),
 		}
 	case "getTextStats":
-		return []*huma.Param{
+		return append([]*huma.Param{
 			queryIntegerParam("source_id", "Source ID"),
 			queryStringParam("search_query", "Search query", false),
-		}
+		}, textDrillParams()...)
 	case "listSourceStatus":
 		return []*huma.Param{queryStringParam("source_type", "Restrict to one source type", false)}
 	case "listSourceIdentities", "repairAccountAttribution":
@@ -1382,15 +1383,21 @@ func changesParams() []*huma.Param {
 	}
 }
 
-func textFilterParams() []*huma.Param {
+func textDrillParams() []*huma.Param {
 	return []*huma.Param{
-		queryIntegerParam("source_id", "Source ID"),
-		queryIntegerArrayParam("participant_id", "Exact participant cluster member IDs"),
 		queryStringParam("contact_phone", "Sender phone/address filter", false),
 		queryStringParam("contact_name", "Sender display-name filter", false),
 		queryStringParam("source_type", "Source type filter", false),
 		queryStringParam("label", "Label filter", false),
 		queryStringParam("time_period", "Named time period", false),
+	}
+}
+
+func textFilterParams() []*huma.Param {
+	return slices.Concat([]*huma.Param{
+		queryIntegerParam("source_id", "Source ID"),
+		queryIntegerArrayParam("participant_id", "Exact participant cluster member IDs"),
+	}, textDrillParams(), []*huma.Param{
 		queryStringParam("time_granularity", "Time bucket granularity", false),
 		queryStringParam("after", "Lower date/time bound (RFC3339 or YYYY-MM-DD)", false),
 		queryStringParam("before", "Upper date/time bound (RFC3339 or YYYY-MM-DD)", false),
@@ -1398,7 +1405,7 @@ func textFilterParams() []*huma.Param {
 		queryIntegerParam(limitParam, "Maximum number of rows to return"),
 		queryStringParam("sort", "Sort field: last_message, count, or name", false),
 		queryStringParam("direction", "Sort direction: asc or desc", false),
-	}
+	})
 }
 
 func mergeParams(groups ...[]*huma.Param) []*huma.Param {

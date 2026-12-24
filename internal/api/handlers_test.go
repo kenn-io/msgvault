@@ -6880,6 +6880,65 @@ func TestTextSearchDoesNotPublishConversationSnapshotRevision(t *testing.T) {
 	assert.JSONEq(`[]`, string(body["messages"]))
 }
 
+// drillRecordingTextEngine records the drill each text query receives.
+type drillRecordingTextEngine struct {
+	textEngineWithoutSnapshot
+
+	aggregate, stats query.TextDrill
+}
+
+func (e *drillRecordingTextEngine) TextAggregate(
+	_ context.Context, _ query.TextViewType, opts query.TextAggregateOptions,
+) ([]query.AggregateRow, error) {
+	e.aggregate = opts.Drill
+	return nil, nil
+}
+
+func (e *drillRecordingTextEngine) GetTextStats(
+	_ context.Context, opts query.TextStatsOptions,
+) (*query.TotalStats, error) {
+	e.stats = opts.Drill
+	return &query.TotalStats{}, nil
+}
+
+func TestTextEndpointsRejectInvalidTimePeriod(t *testing.T) {
+	t.Parallel()
+	srv := newTestServerWithEngine(t, &contextErrorTextEngine{MockEngine: &querytest.MockEngine{}, err: context.Canceled})
+	for _, path := range []string{
+		"/api/v1/text/conversations?time_period=2026-02-30",
+		"/api/v1/text/aggregates?view_type=contacts&time_period=week",
+		"/api/v1/text/stats?time_period=2026-13",
+	} {
+		response := httptest.NewRecorder()
+		srv.Router().ServeHTTP(response, httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil))
+		require.Equal(t, http.StatusBadRequest, response.Code, path)
+		var errResp ErrorResponse
+		require.NoError(t, json.NewDecoder(response.Body).Decode(&errResp))
+		assert.Equal(t, "invalid_time_period", errResp.Error, path)
+	}
+}
+
+func TestTextAggregatesAndStatsForwardDrill(t *testing.T) {
+	t.Parallel()
+	engine := &drillRecordingTextEngine{MockEngine: &querytest.MockEngine{}}
+	srv := newTestServerWithEngine(t, engine)
+	const drill = "contact_phone=%2B14155550001&contact_name=Ann&source_type=sms&label=Work&time_period=2026-01"
+	for _, path := range []string{
+		"/api/v1/text/aggregates?view_type=contacts&" + drill,
+		"/api/v1/text/stats?" + drill,
+	} {
+		response := httptest.NewRecorder()
+		srv.Router().ServeHTTP(response, httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil))
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	}
+	want := query.TextDrill{
+		ContactPhone: "+14155550001", ContactName: "Ann",
+		SourceType: "sms", Label: "Work", TimePeriod: "2026-01",
+	}
+	assert.Equal(t, want, engine.aggregate, "aggregates")
+	assert.Equal(t, want, engine.stats, "stats")
+}
+
 // TestTextEndpointsContextErrorReturns503 verifies that a context
 // deadline/cancellation from the text engine (e.g. a request timing out
 // while waiting for a DuckDB query slot) surfaces as a structured 503

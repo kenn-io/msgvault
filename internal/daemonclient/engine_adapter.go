@@ -404,6 +404,11 @@ func textAggregateQuery(viewType query.TextViewType, opts query.TextAggregateOpt
 		SearchQuery:     optionalString(opts.SearchQuery),
 		After:           optionalTimeRFC3339(opts.After),
 		Before:          optionalTimeRFC3339(opts.Before),
+		ContactPhone:    optionalString(opts.Drill.ContactPhone),
+		ContactName:     optionalString(opts.Drill.ContactName),
+		SourceType:      optionalString(opts.Drill.SourceType),
+		Label:           optionalString(opts.Drill.Label),
+		TimePeriod:      optionalString(opts.Drill.TimePeriod),
 	}
 }
 
@@ -1561,8 +1566,13 @@ func (e *Engine) GetTextStats(ctx context.Context, opts query.TextStatsOptions) 
 	resp, err := APIResponse(e.store, func(client *apiclient.Client) (*generated.GetTextStatsResp, error) {
 		return client.GetTextStatsWithResponse(ctx, &generated.GetTextStatsRequestOptions{
 			Query: &generated.GetTextStatsQuery{
-				SourceID:    copyInt64(opts.SourceID),
-				SearchQuery: optionalString(opts.SearchQuery),
+				SourceID:     copyInt64(opts.SourceID),
+				SearchQuery:  optionalString(opts.SearchQuery),
+				ContactPhone: optionalString(opts.Drill.ContactPhone),
+				ContactName:  optionalString(opts.Drill.ContactName),
+				SourceType:   optionalString(opts.Drill.SourceType),
+				Label:        optionalString(opts.Drill.Label),
+				TimePeriod:   optionalString(opts.Drill.TimePeriod),
 			},
 		})
 	})
