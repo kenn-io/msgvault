@@ -241,22 +241,6 @@ it.each([
   } finally { view.unmount(); controller.destroy(); }
 });
 
-it('rereads the open panel when only the listed success count changes', async () => {
-  let succeeded = 4;
-  const client = createAPIClient(async input => (input as Request).url.endsWith('/deletions')
-    ? Response.json({ manifests: [{ ...batch('retry', 'failed', 6), succeeded }] })
-    : Response.json(detail('retry', 'failed', { execution: { succeeded, failed: 6 - succeeded } })));
-  const controller = new DeletionsController(client);
-  const view = render(DeletionsWorkspace, { client, controller });
-  try {
-    await fireEvent.click(await screen.findByRole('button', { name: /^Open batch from/ }));
-    await screen.findByText('4 deleted · 2 failed');
-    succeeded = 5;
-    await controller.refresh();
-    expect(await screen.findByText('5 deleted · 1 failed')).toBeDefined();
-  } finally { view.unmount(); controller.destroy(); }
-});
-
 it('keeps the table and open detail visible during background list reads', async () => {
   let lists = 0, finish: (response: Response) => void;
   const client = createAPIClient(async input => {
@@ -283,11 +267,11 @@ it('keeps the table and open detail visible during background list reads', async
 });
 
 it('refreshes execution counts when the open batch completes', async () => {
-  let reads = 0, status = 'in_progress';
+  let reads = 0, status = 'in_progress', succeeded = 1;
   const client = createAPIClient(async input => {
-    if ((input as Request).url.endsWith('/deletions')) return Response.json({ manifests: [batch('active', status)] });
+    if ((input as Request).url.endsWith('/deletions')) return Response.json({ manifests: [{ ...batch('active', status, 6), succeeded }] });
     reads++;
-    return Response.json(detail('active', status, { execution: { succeeded: status === 'completed' ? 2 : 1, failed: 0 } }));
+    return Response.json(detail('active', status, { execution: { succeeded, failed: status === 'failed' ? 6 - succeeded : 0 } }));
   });
   const controller = new DeletionsController(client);
   const view = render(DeletionsWorkspace, { client, controller });
@@ -300,13 +284,21 @@ it('refreshes execution counts when the open batch completes', async () => {
     expect(within(panel).getByText('1 deleted · 0 failed')).toBeDefined();
     expect(within(panel).getByRole('button', { name: 'Cancel batch' })).toBeDefined();
     expect(reads).toBe(1);
+    status = 'failed';
+    succeeded = 4;
+    await controller.refresh();
+    expect(await within(panel).findByText('4 deleted · 2 failed')).toBeDefined();
+    succeeded = 5;
+    await controller.refresh();
+    expect(await within(panel).findByText('5 deleted · 1 failed')).toBeDefined();
     status = 'completed';
+    succeeded = 6;
     await controller.refresh();
     await tick();
     expect(within(panel).getByText('Deleted')).toBeDefined();
     expect(within(panel).queryByRole('button', { name: 'Cancel batch' })).toBeNull();
-    expect(await within(panel).findByText('2 deleted · 0 failed')).toBeDefined();
-    expect(reads).toBe(2);
+    expect(await within(panel).findByText('6 deleted · 0 failed')).toBeDefined();
+    expect(reads).toBe(4);
   } finally { view.unmount(); controller.destroy(); }
 });
 

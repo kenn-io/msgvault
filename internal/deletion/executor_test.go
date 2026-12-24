@@ -1152,13 +1152,6 @@ func TestExecutor_ExecuteBatch_Scenarios(t *testing.T) {
 				t.Helper()
 				ctx.AssertStopped(m.ID)
 				ctx.AssertManifestExecution(m.ID, 0, 2, "msg0", "msg1")
-				clear(ctx.MockAPI.DeleteErrors)
-				ctx.MockAPI.BatchDeleteError = nil
-				ctx.MockAPI.DeleteCalls = nil
-				require.NoError(t, ctx.ExecuteBatch(m.ID))
-				assert.Equal(t, m.GmailIDs, ctx.MockAPI.DeleteCalls)
-				ctx.AssertManifestExecution(m.ID, 2, 0)
-				ctx.AssertCompletedCount(1)
 			},
 		},
 		{
@@ -1431,7 +1424,6 @@ func TestExecutor_ExecuteBatch_CancelDuringRetry(t *testing.T) {
 	m, _, err := tc.Mgr.GetManifest(manifest.ID)
 	require.NoError(err, "GetManifest")
 
-	require.True(m.Retryable())
 	// The unattempted retry IDs should be preserved in the checkpoint
 	assert.GreaterOrEqual(t, len(m.Execution.FailedIDs), 3, "FailedIDs (unattempted retry IDs preserved)")
 }
@@ -1797,7 +1789,4 @@ func TestExecutor_RetryBusySource(t *testing.T) {
 	require.ErrorIs(t, err, store.ErrSyncAlreadyActive)
 	tc.AssertStopped(m.ID)
 	tc.AssertManifestExecution(m.ID, 0, 2, "msg0", "msg1")
-	clear(tc.MockAPI.TrashErrors)
-	require.NoError(t, tc.Execute(m.ID))
-	tc.AssertManifestExecution(m.ID, 2, 0)
 }

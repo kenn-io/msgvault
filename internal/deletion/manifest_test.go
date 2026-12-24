@@ -396,7 +396,8 @@ func TestManifest_FormatSummary(t *testing.T) {
 			setupManifest: func(t *testing.T) *Manifest {
 				t.Helper()
 				now := time.Now()
-				return BuildManifest(t, "exec test", "id1").
+				return BuildManifest(t, "exec test", msgIDs(12)...).
+					WithStatus(StatusFailed).
 					WithExecution(MethodTrash, 10, 2, &now).Build()
 			},
 			wantContains: []string{"Execution:", "Method: trash", "Succeeded: 10", "Failed: 2", "Completed:"},

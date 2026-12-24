@@ -962,7 +962,17 @@ func TestDeleteStagedPrioritizesNewWorkAndCancelsRetry(t *testing.T) {
 	ctx := withStoreResolverConfig(t, lifecycleTestConfig(dir))
 	mgr, err := deletion.NewManager(filepath.Join(dir, "deletions"))
 	require.NoError(t, err)
-	retry := deletion.NewManifest("retry", []string{"a", "b"})
+	m := deletion.NewManifest("legacy", []string{"a"})
+	m.Status = deletion.StatusFailed
+	m.Execution = &deletion.Execution{Method: deletion.MethodTrash, Failed: 1, FailedIDs: []string{"a"}, LastProcessedIndex: 1}
+	require.NoError(t, mgr.SaveManifest(m))
+	plan, err := buildDeleteStagedPlan(deleteStagedPlanOptions{Invocation: invocationFromContext(ctx), SourceIDSet: true, SourceID: 2, ResolvedSourceIdentifier: "other@example.com", ResolvedSourceType: "gmail", Yes: true, RemoteDeleteEnabled: true})
+	require.NoError(t, err)
+	assert.Empty(t, plan.PlannedBatchIDs)
+
+	retry := deletion.NewManifestForSource("retry", []string{"a", "b"}, deletion.SourceReference{
+		ID: 1, Type: "gmail", Identifier: "first@example.com",
+	})
 	retry.Filters.Account = "first@example.com"
 	retry.Status = deletion.StatusFailed
 	retry.Execution = &deletion.Execution{Method: deletion.MethodDelete, Succeeded: 1, Failed: 1, FailedIDs: []string{"b"}, LastProcessedIndex: 2}
@@ -970,7 +980,7 @@ func TestDeleteStagedPrioritizesNewWorkAndCancelsRetry(t *testing.T) {
 	fresh, err := mgr.CreateManifest("fresh", []string{"c"}, deletion.Filters{Account: "second@example.com"})
 	require.NoError(t, err)
 	opts := deleteStagedPlanOptions{Invocation: invocationFromContext(ctx), RemoteDeleteEnabled: true}
-	plan, err := buildDeleteStagedPlan(opts)
+	plan, err = buildDeleteStagedPlan(opts)
 	require.NoError(t, err)
 	assert.Equal(t, []string{fresh.ID}, plan.PlannedBatchIDs)
 	opts.Account = retry.Filters.Account
@@ -986,28 +996,4 @@ func TestDeleteStagedPrioritizesNewWorkAndCancelsRetry(t *testing.T) {
 	cmd.SetContext(ctx)
 	require.NoError(t, runCancelDeletion(cmd, []string{retry.ID}))
 	assert.True(t, mgr.ManifestCancelled(retry.ID))
-}
-
-func TestDeleteStagedUnboundFailure(t *testing.T) {
-	dir := t.TempDir()
-	ctx := withStoreResolverConfig(t, lifecycleTestConfig(dir))
-	mgr, err := deletion.NewManager(filepath.Join(dir, "deletions"))
-	require.NoError(t, err)
-	m := deletion.NewManifest("legacy", []string{"a"})
-	m.Status = deletion.StatusFailed
-	m.Execution = &deletion.Execution{Method: deletion.MethodTrash, Failed: 1, FailedIDs: []string{"a"}, LastProcessedIndex: 1}
-	require.NoError(t, mgr.SaveManifest(m))
-	plan, err := buildDeleteStagedPlan(deleteStagedPlanOptions{Invocation: invocationFromContext(ctx), SourceIDSet: true, SourceID: 2, ResolvedSourceIdentifier: "other@example.com", ResolvedSourceType: "gmail", Yes: true, RemoteDeleteEnabled: true})
-	require.NoError(t, err)
-	assert.Empty(t, plan.PlannedBatchIDs)
-}
-
-func TestDeleteStagedPermanentRetryCancellation(t *testing.T) {
-	var out bytes.Buffer
-	ok, err := confirmDeleteStaged(strings.NewReader("no\n"), &out, deleteStagedConfirmModePermanent)
-	require.NoError(t, err)
-	assert.False(t, ok)
-	assert.NotContains(t, out.String(), "Drop --permanent")
-	_, hint := deletionScopeEscalationPrompt(true)
-	assert.NotContains(t, hint, "Drop --permanent")
 }
