@@ -33,6 +33,8 @@ export interface EntryRow {
   /** Provider read status last observed by sync; separate from msgvault local read state. */
   read_state?: EntryRowReadState;
   sender_label?: string;
+  /** Participant who sent the anchor message, when known. */
+  sender_participant_id?: number;
   source_id: number;
   source_identifier: string;
   source_type: string;

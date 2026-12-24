@@ -226,9 +226,10 @@ Enrollment and tracking do different things. Tracking a person alone does not
 enable a brief, and enrolling someone requires tracking or the explicit
 `--track` flag. The daily sweep refreshes eligible briefs, normally once their
 current version is seven days old, while manual generation bypasses that
-interval. Briefs use supported chat and text-message evidence, not email,
-meetings, or documents. See [Conversation Briefs](people-briefs.md) for evidence
-limits and recovery.
+interval. Briefs use supported chat and text messages by default. To include
+email, [enable `verified_email` and pin a receiving server](../configuration.md#peoplesweepbrief).
+Meetings, documents, and your own replies stay excluded. See
+[Conversation Briefs](people-briefs.md) for evidence limits and recovery.
 
 ### `[activity]`
 

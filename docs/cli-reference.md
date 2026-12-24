@@ -682,7 +682,8 @@ msgvault draft-reply <message-id> --source-id 42 --body= --json
 
 Pass `--all` to include the parent sender along with the To and Cc recipients.
 msgvault deduplicates them in order, strips the destination account's confirmed
-identities, and never copies the parent's Bcc recipients. Pass `--account` or
+identities, and never copies the parent's Bcc recipients. If that leaves no
+recipients, msgvault uses the same recipients as a direct reply. Pass `--account` or
 `--source-id` to choose a destination. An offline parent requires one of those selectors, and msgvault never treats
 imported provenance as provider credentials.
 
@@ -6175,7 +6176,7 @@ requires a probed capability manifest. See
 | Subcommand | Purpose |
 |---|---|
 | `probe --seeds <dir> --output <file> --yes` | Send synthetic fixtures to Voyage and write a capability manifest. `--output` (alias `--out`) requires a new file path. `--fixtures` keeps the generated fixtures instead of using a temporary directory. |
-| `build --yes` | Record consent for the configured generation and build the visual index. |
+| `build [--yes]` | Build the visual index. Hosted providers require `--yes`, which records consent for the configured generation. |
 | `resume` | Continue a consented build. |
 | `status [--json]` | Report generation state and coverage. |
 | `retry --message <id> --hash <sha256>` | Retry one attachment occurrence. |
@@ -6812,8 +6813,9 @@ uncertain wrapped headers, and ordinary prose intact. In JSON output, cleaning
 updates `body_text` while keeping the original `body_html`.
 
 On newer `main` builds, text output (including `--body-only`) shows
-`[attachment]` in place of each inline U+FFFC marker in iMessages with
-attachments. JSON output keeps the original markers.
+`[attachment]` for each inline U+FFFC marker in iMessages with attachments.
+For iMessage, SMS, or MMS imports with attachments but no text, it shows `[attachment]` once.
+JSON keeps the stored body.
 
 JSON output includes `web_url` when the selected daemon can provide a browser
 link. JSON output also includes the best-effort `hidden_text_present` flag. A
@@ -6855,7 +6857,8 @@ returns an empty page. JSON output includes `conversation_id`, `total`,
 share the same `--strip-quoted` behavior; pass `--strip-quoted=false` to keep
 quoted text and signatures. On newer `main` builds, text output replaces
 each inline iMessage attachment marker with `[attachment]`, just as in
-`show-message`. JSON keeps the original markers.
+`show-message`. For iMessage, SMS, or MMS imports with attachments but no
+text, it shows `[attachment]` once. JSON keeps the stored body.
 
 Each message in `show-thread --json` carries `hidden_text_present` using the
 same check as `show-message`, and text output prints the stderr warning once if
@@ -7276,6 +7279,11 @@ recalculated value, whereas a nonempty recalculated value makes `NULL`
 directly. Missing legacy recipient addresses or attachment part keys can also
 produce `inconclusive` results without identifying why evidence is missing.
 
+HTML-only mail archived before msgvault changed how it turns HTML into text can
+report `body_text=mismatch` without being damaged. Run
+[`msgvault repair-derived`](#repair-derived) to refresh the stored text before
+you audit.
+
 Both human-readable and `--json` output follow these rules. JSON fields and
 status values stay the same, though consumers can receive additional
 `inconclusive` rows. Count `mismatch` and `inconclusive` separately instead of
@@ -7434,8 +7442,9 @@ and (if embeddings are enabled) `msgvault embeddings build --full-rebuild`.
 ## deletion mark
 
 Mark messages deleted at the source by internal message ID, without purging
-them. Marked messages leave search at once, and `msgvault gc` purges them
-later, so removals made over time share one database compaction. `--undo`
+them. Fast search and sender totals update after the next cache refresh.
+`msgvault gc` purges marked messages later, so removals made over time
+share one database compaction. `--undo`
 clears the mark. The command changes nothing unless every ID names an archived
 message, and it never contacts message providers. Re-syncing live sources whose
 importers restore reappearing messages (such as Slack, Discord, Signal, msmail,

@@ -6,6 +6,7 @@ import (
 	"io"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -81,10 +82,10 @@ func runStats(cmd *cobra.Command, _ []string) error {
 	hostScoped := !scoped && resp.ScopeLabel != ""
 	showSize := !hostScoped && info.Kind != HTTPStoreAgentDelegated
 	logger.Info("stats",
-		tableMessages, dbStats.MessageCount,
+		cachebuild.TableMessages, dbStats.MessageCount,
 		"threads", dbStats.ThreadCount,
-		tableAttachments, dbStats.AttachmentCount,
-		tableLabels, dbStats.LabelCount,
+		cachebuild.TableAttachments, dbStats.AttachmentCount,
+		cachebuild.TableLabels, dbStats.LabelCount,
 		"accounts", dbStats.SourceCount,
 		"db_bytes", dbStats.DatabaseSize,
 	)

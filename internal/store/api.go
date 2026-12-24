@@ -39,6 +39,13 @@ func participantContactValueSQL(kind ContactAddressKind, value string) string {
 		` THEN NULLIF(` + value + `, '') END`
 }
 
+const participantSenderJoinsSQL = `LEFT JOIN message_recipients mr ON mr.id = (
+			SELECT mr2.id FROM message_recipients mr2
+			WHERE mr2.message_id = m.id AND mr2.recipient_type = 'from'
+			ORDER BY mr2.id LIMIT 1
+		)
+		LEFT JOIN participants p ON p.id = COALESCE(m.sender_id, mr.participant_id)`
+
 // participantSenderAddressSQL keeps a relayed author's envelope address and
 // otherwise uses the participant's eligible email.
 var participantSenderAddressSQL = `COALESCE(CASE WHEN mr.is_relayed THEN NULLIF(mr.email_address, '') END, ` +
@@ -329,12 +336,7 @@ func (s *Store) GetMessageContext(ctx context.Context, id int64) (*APIMessage, e
 			m.deleted_from_source_at,
 			m.metadata, (SELECT original_start_date FROM calendar_events WHERE message_id = m.id)
 		FROM messages m
-		LEFT JOIN message_recipients mr ON mr.id = (
-			SELECT mr2.id FROM message_recipients mr2
-			WHERE mr2.message_id = m.id AND mr2.recipient_type = 'from'
-			ORDER BY mr2.id LIMIT 1
-		)
-		LEFT JOIN participants p ON p.id = COALESCE(m.sender_id, mr.participant_id)
+		`+participantSenderJoinsSQL+`
 		LEFT JOIN conversations c ON c.id = m.conversation_id
 		WHERE m.id = ?%s
 	`, participantSummarySenderSQL, scope)
@@ -953,17 +955,17 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 			args = append(args, arg)
 		}
 	}
+	labelMatch := `ml2.label_id IN (SELECT l2.id FROM labels l2 WHERE ` + s.dialect.UnicodeLowerExpression("l2.name") + ` LIKE ? ESCAPE '\')`
 	for _, lbl := range q.Labels {
 		arg := "%" + escapeLike(strings.ToLower(lbl)) + "%"
 		if !rowIDs {
 			operators = append(operators, searchOperator{condition: len(conditions), matching: `SELECT ml2.message_id FROM message_labels ml2
-				WHERE ml2.label_id IN (SELECT l2.id FROM labels l2 WHERE LOWER(l2.name) LIKE ? ESCAPE '\')`, args: []any{arg}})
+				WHERE ` + labelMatch, args: []any{arg}})
 		}
 		conditions = append(conditions, `EXISTS (
 			SELECT 1 FROM message_labels ml2
-			JOIN labels l2 ON l2.id = ml2.label_id
 			WHERE ml2.message_id = m.id
-			AND LOWER(l2.name) LIKE ? ESCAPE '\'
+			AND `+labelMatch+`
 		)`)
 		args = append(args, arg)
 	}
@@ -1102,9 +1104,8 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 		arg := "%" + escapeLike(strings.ToLower(lbl)) + "%"
 		conditions = append(conditions, `NOT EXISTS (
 			SELECT 1 FROM message_labels ml2
-			JOIN labels l2 ON l2.id = ml2.label_id
 			WHERE ml2.message_id = m.id
-			AND LOWER(l2.name) LIKE ? ESCAPE '\'
+			AND `+labelMatch+`
 		)`)
 		args = append(args, arg)
 	}

@@ -46,3 +46,36 @@ func TestEvaluate(t *testing.T) {
 		})
 	}
 }
+
+func TestVerifiedMailbox(t *testing.T) {
+	const results = "\r\nAuthentication-Results: mx.example.test; dmarc=pass header.from=xn--bcher-kva.test\r\n\r\n"
+	for _, tc := range []struct {
+		from, displayed string
+		want            bool
+	}{
+		{"Alice <Alice+work@bücher.test>", "alice+work@xn--bcher-kva.test", true},
+		{"alice+work@bücher.test", "alice@bücher.test", false},
+		{"alice@bücher.test", "bob@bücher.test", false},
+		{`"a@b c"@bücher.test`, "a@b c@bücher.test", true},
+	} {
+		block := []byte("From: " + tc.from + results)
+		pins := []string{"mx.example.test"}
+		assert.True(t, Evaluate(block, pins, tc.displayed).Verified, tc.from)
+		assert.Equal(t, tc.want, VerifiedMailbox(block, pins, tc.displayed), tc.from)
+	}
+}
+
+func TestVerifiedMailboxMalformedHeaders(t *testing.T) {
+	const from = "sender@example.test"
+	pins := []string{"mx.example.test"}
+	for _, dmarc := range []string{"pass", "fail"} {
+		t.Run(dmarc, func(t *testing.T) {
+			block := []byte("From: " + from + "\r\nAuthentication-Results: mx.example.test; dmarc=" +
+				dmarc + " header.from=example.test\r\nBroken header\r\n\r\n")
+			verdict := Evaluate(block, pins, from)
+			assert.Equal(t, dmarc, verdict.DMARC)
+			assert.Equal(t, dmarc == "pass", verdict.Verified)
+			assert.False(t, VerifiedMailbox(block, pins, from))
+		})
+	}
+}

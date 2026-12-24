@@ -866,6 +866,26 @@ func TestBuildDetailLinesBodyAlternatives(t *testing.T) {
 	}
 }
 
+func TestMissingMessageDate(t *testing.T) {
+	model := NewBuilder().WithSize(100, 24).WithMessages(query.MessageSummary{ID: 42, Subject: "Plans"}).Build()
+	assert.Contains(t, model.messageListView(), "unknown")
+	model.messageDetail = &query.MessageDetail{ID: 42}
+	assert.Contains(t, model.buildDetailLines(), "Date: unknown")
+
+	model.threadMessages = model.messages
+	assert.Contains(t, model.threadView(), "unknown")
+
+	model.textState.conversations = []query.ConversationRow{{ConversationID: 1, Title: "Plans"}}
+	assert.Contains(t, model.textConversationsView(), "unknown")
+	model.textState.messages = model.messages
+	assert.Contains(t, model.textTimelineView(), "unknown")
+
+	model.meetingState.messages = model.messages
+	assert.Contains(t, model.meetingListView(), "unknown")
+	model.meetingState.detail = model.messageDetail
+	assert.Contains(t, model.meetingDetailLines(), "When: unknown")
+}
+
 func TestBuildDetailLinesSanitizesMultilineBody(t *testing.T) {
 	assert := assert.New(t)
 	model := NewBuilder().WithSize(80, 24).Build()

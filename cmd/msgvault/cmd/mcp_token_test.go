@@ -142,9 +142,8 @@ func TestMCPLocalDaemonKeyLifecycle(t *testing.T) { //nolint:paralleltest // pro
 			t.Setenv("MSGVAULT_REMOTE_URL", "")
 			t.Setenv("MSGVAULT_ALLOW_INSECURE", "false")
 			home := t.TempDir()
-			port := freeTCPPort(t)
 			path := filepath.Join(home, "config.toml")
-			require.NoError(os.WriteFile(path, []byte(fmt.Sprintf("[server]\nbind_addr = '0.0.0.0'\napi_port = %d\ndaemon_auto_start = %t\ndaemon_auto_restart = 'never'\n[analytics]\nengine = 'sql'\n", port, tc.autostart)), 0o600))
+			require.NoError(os.WriteFile(path, []byte(fmt.Sprintf("[server]\nbind_addr = '0.0.0.0'\napi_port = 0\ndaemon_auto_start = %t\ndaemon_auto_restart = 'never'\n[analytics]\nengine = 'sql'\n", tc.autostart)), 0o600))
 			cfg, err := config.Load(path, home)
 			require.NoError(err)
 			daemonCtx, stopDaemon := context.WithCancel(t.Context())
@@ -192,7 +191,7 @@ func TestMCPLocalDaemonKeyLifecycle(t *testing.T) { //nolint:paralleltest // pro
 				var process *backgroundServeProcess
 				process, err = startDaemon()
 				require.NoError(err)
-				waitForServeHealthBounded(t, port, process.Wait)
+				waitForServeHealth(t, home, process.Wait)
 			}
 			setMCPTokenTestFlags(t, nil)
 			mcpHTTPAddr = tc.address
