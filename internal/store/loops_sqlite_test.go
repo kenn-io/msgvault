@@ -26,7 +26,7 @@ func TestLoopEvidenceWriteDurability(t *testing.T) {
 		for range 2 {
 			conn, err := db.Conn(ctx)
 			require.NoError(t, err)
-			defer conn.Close()
+			defer func() { require.NoError(t, conn.Close()) }()
 			if setFull {
 				_, err = conn.ExecContext(ctx, "PRAGMA synchronous = FULL")
 				require.NoError(t, err)
@@ -60,7 +60,9 @@ func TestLoopEvidenceWriteDurability(t *testing.T) {
 	conn, err := db.Conn(ctx)
 	require.NoError(t, err)
 	require.NoError(t, conn.Raw(func(raw any) error {
-		return raw.(*sqlite3.SQLiteConn).RegisterFunc("cancel_write", func() int {
+		sqliteConn, ok := raw.(*sqlite3.SQLiteConn)
+		require.True(t, ok, "unexpected SQLite connection type %T", raw)
+		return sqliteConn.RegisterFunc("cancel_write", func() int {
 			cancel()
 			return 0
 		}, false)

@@ -784,7 +784,7 @@ func (s *Store) writeSQLiteLoopEvidence(ctx context.Context, query string, args 
 	if err != nil {
 		return err
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	var previous int
 	if err := conn.QueryRowContext(ctx, "PRAGMA synchronous").Scan(&previous); err != nil {
 		return err
