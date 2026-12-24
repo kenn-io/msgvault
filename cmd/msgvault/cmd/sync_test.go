@@ -42,7 +42,7 @@ func TestSyncFullCancellationAfterCompletion(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(withInvocation(t.Context(), state))
 	defer cancel()
-	state.logger = slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{
+	state.logger = slog.New(slog.NewTextHandler(new(strings.Builder), &slog.HandlerOptions{
 		ReplaceAttr: func(_ []string, attr slog.Attr) slog.Attr {
 			if attr.Key == slog.MessageKey && attr.Value.String() == "sync completed" {
 				cancel()

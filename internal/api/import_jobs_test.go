@@ -505,6 +505,7 @@ func TestGetImportJobReturnsNotFoundForUnknownID(t *testing.T) {
 
 type pausedHistoryAPI struct {
 	*gmail.MockAPI
+
 	cancel context.CancelFunc
 }
 
