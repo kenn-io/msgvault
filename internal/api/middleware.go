@@ -490,7 +490,7 @@ const minUnguessableKeyLength = 20
 // ignore the refusals. Long keys are left out, because the limit would only let
 // others block their owner. Local clients show the daemon's runtime token.
 func (s *Server) couldBeGuessedKey(r *http.Request, auth requestAuthentication) bool {
-	key := ""
+	var key string
 	switch {
 	case auth.Mode == AuthModeAPIKey:
 		key = s.cfg.Server.AuthenticationKey()
