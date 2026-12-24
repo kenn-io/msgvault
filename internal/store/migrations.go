@@ -76,7 +76,9 @@ const (
 	// v11: attachment media interpretation changes when a live message moves to
 	// another source or conversation, even when its attachment row is unchanged.
 	// v12: journal attachment_state changes so the Docbank mirror replays them.
-	migrationMessageWatermarkTriggers       = "message_and_attachment_triggers_v12"
+	// v13: changes of conversation titles, attachment names, and voice transcripts
+	// withdraw the sign-in code check of a message.
+	migrationMessageWatermarkTriggers       = "message_and_attachment_triggers_v13"
 	migrationEmbeddingChangeJournalTriggers = "embedding_change_journal_triggers_v7"
 	// v2: message updates share the content-column/value guard, participant
 	// scope mirrors personscope, and metadata-only edge edits are not identity

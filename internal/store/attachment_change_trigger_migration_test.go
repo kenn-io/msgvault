@@ -93,7 +93,7 @@ func TestInitSchemaUpgradesAttachmentStateChangeTrigger(t *testing.T) {
 	require.NoError(err)
 	_, err = f.Store.DB().ExecContext(t.Context(), previousTrigger)
 	require.NoError(err)
-	_, err = f.Store.DB().ExecContext(t.Context(), `DELETE FROM applied_migrations WHERE name = 'message_and_attachment_triggers_v12'`)
+	_, err = f.Store.DB().ExecContext(t.Context(), `DELETE FROM applied_migrations WHERE name = 'message_and_attachment_triggers_v13'`)
 	require.NoError(err)
 	_, err = f.Store.DB().ExecContext(t.Context(), `UPDATE archive_metadata SET value = '9' WHERE key = 'schema_version'`)
 	require.NoError(err)
