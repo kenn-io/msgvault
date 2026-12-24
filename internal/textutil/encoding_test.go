@@ -443,10 +443,22 @@ func TestStripImportControls(t *testing.T) {
 	assert.Equal(t, "firstrest", textutil.StripImportControls("first\x1bPrest"))
 	assert.Equal(t, "seeq\nnext line", textutil.StripImportControls("see\x1bPq\nnext line"))
 	assert.Equal(t, "ab", textutil.StripImportControls("a\x1b]0;x\nsecret\x07b"))
-	assert.Equal(t, "ab", textutil.StripImportControls("a\x1b]0;日本語\x07b"))
-	assert.Equal(t, "ab", textutil.StripImportControls("a\x1b]0;日本語\x1b\\b"))
 	for _, escape := range []string{"\x1bP", "\x1b_", "\x1bX", "\x1b^"} {
 		assert.Equal(t, "firsthidden\nsecond\u200f", textutil.StripImportControls("first"+escape+"hidden\nsecond\u200f"))
+	}
+}
+
+func TestStripUnicodeOSC(t *testing.T) {
+	for _, tt := range []struct{ name, input, want string }{
+		{"BEL", "a\x1b]0;日本語\x07b", "ab"},
+		{"ST", "a\x1b]0;日本語\x1b\\b", "ab"},
+		{"hyperlink", "a\x1b]8;;https://example.org/日本語\x1b\\link\x1b]8;;\x1b\\b", "alinkb"},
+		{"unterminated", "a\x1b]0;日本語", "a"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, textutil.SanitizeTerminal(tt.input))
+			assert.Equal(t, tt.want, textutil.StripImportControls(tt.input))
+		})
 	}
 }
 

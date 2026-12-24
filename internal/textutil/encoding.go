@@ -207,7 +207,7 @@ func SanitizeTerminal(s string) string {
 // SanitizeTerminalMultiline preserves tabs and line feeds, dropping invalid
 // bytes and carriage returns along with terminal escapes and direction controls.
 func SanitizeTerminalMultiline(s string) string {
-	return termtext.SanitizeBlock(strings.ToValidUTF8(s, ""))
+	return termtext.SanitizeBlock(stripOSC(strings.ToValidUTF8(s, "")))
 }
 
 // StripImportControlsLine flattens line breaks while keeping Unicode formatting.
@@ -217,15 +217,20 @@ func StripImportControlsLine(s string) string {
 
 var importEscapePrefixes = strings.NewReplacer("\x1bP", "", "\x1b_", "", "\x1bX", "", "\x1b^", "")
 
-// Strip complete OSC strings before StripANSI can mistake a UTF-8 continuation byte for ST.
-var importOSC = regexp.MustCompile(`(?s)\x1b\].*?(?:\x07|\x1b\\|\x{9c})`)
+var oscSequence = regexp.MustCompile(`(?s)\x1b\].*?(?:\x07|\x1b\\|\x{9c}|\z)`)
+
+// Strip OSC strings before termtext can mistake a UTF-8 continuation byte for ST.
+func stripOSC(s string) string {
+	if !strings.Contains(s, "\x1b]") {
+		return s
+	}
+	return oscSequence.ReplaceAllString(s, "")
+}
 
 // StripImportControls keeps Unicode formatting in archived text and match keys.
 func StripImportControls(s string) string {
 	s = importEscapePrefixes.Replace(strings.ToValidUTF8(s, ""))
-	if strings.Contains(s, "\x1b]") {
-		s = importOSC.ReplaceAllString(s, "")
-	}
+	s = stripOSC(s)
 	return strings.Map(func(r rune) rune {
 		if r != '\t' && r != '\n' && unicode.IsControl(r) {
 			return -1
