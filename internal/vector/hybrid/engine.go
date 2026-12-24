@@ -8,6 +8,7 @@ import (
 	"math"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"go.kenn.io/kit/search/lexical"
 	"go.kenn.io/msgvault/internal/query"
@@ -352,13 +353,21 @@ func ftsTerms(terms []string) (matches, subjectTerms []string) {
 		if sqldialect.HasFTSToken(term) {
 			term = strings.ToLower(term)
 			kept = append(kept, term)
-			if !lexical.IsStopWord(sqldialect.CanonicalFTSText(term)) {
+			word := sqldialect.CanonicalFTSText(term)
+			switch word {
+			case "there", "what", "was", "when", "will", "we", "have":
+				continue
+			}
+			if !lexical.IsStopWord(word) {
 				content = append(content, term)
+				if utf8.RuneCountInString(word) >= 2 {
+					subjectTerms = append(subjectTerms, term)
+				}
 			}
 		}
 	}
 	if len(content) > 0 {
-		return content, content
+		return content, subjectTerms
 	}
 	return kept, nil
 }

@@ -137,7 +137,7 @@ func (b *Backend) FusedSearch(ctx context.Context, req vector.FusedRequest) ([]v
 		}
 
 		if useFTS {
-			ftsPredicate, ftsRank, rarity := hybridFTS(req.FTSTerms, bind)
+			ftsPredicate, ftsRank, columns, rarity := hybridFTS(req.FTSTerms, bind)
 			kp1Arg := bind(kPlus1)
 			kArg := bind(req.KPerSignal)
 			// Empty filter: scan messages directly with an inline liveness
@@ -154,13 +154,16 @@ func (b *Backend) FusedSearch(ctx context.Context, req vector.FusedRequest) ([]v
  %s AND m.id NOT IN (SELECT message_id FROM fused)))`, kArg, ftsFrom, ftsPredicate, ftsLive)
 			ctes = append(ctes,
 				fmt.Sprintf(`fts_pool AS (
-    SELECT m.id AS message_id,
-           %s AS bm25, %s AS rarity
-      FROM messages m
-%s     WHERE %s
-%s     ORDER BY rarity DESC, bm25 DESC, message_id ASC
+    SELECT message_id, bm25, %s AS rarity
+      FROM (
+        SELECT m.id AS message_id, %s AS bm25%s
+          FROM messages m
+%s         WHERE %s
+%s         OFFSET 0
+      ) AS matched
+     ORDER BY rarity DESC, bm25 DESC, message_id ASC
      LIMIT %s
-)`, ftsRank, rarity, ftsFrom, ftsPredicate, ftsLive, kp1Arg),
+)`, rarity, ftsRank, columns, ftsFrom, ftsPredicate, ftsLive, kp1Arg),
 				fmt.Sprintf(`fts_ranked AS (
     SELECT message_id, bm25,
            ROW_NUMBER() OVER (ORDER BY rarity DESC, bm25 DESC, message_id ASC) AS rnk
@@ -472,7 +475,7 @@ func (b *Backend) batchGetSubjects(ctx context.Context, ids []int64) (map[int64]
 
 // PostgreSQL's rank accounts for frequency within a message, not across
 // messages. Count each term before limiting the pool so rare matches win.
-func hybridFTS(terms []string, bind func(any) string) (predicate, rank, rarity string) {
+func hybridFTS(terms []string, bind func(any) string) (predicate, rank, columns, rarity string) {
 	var queries, matches, required, weights []string
 	for _, term := range terms {
 		q := sqldialect.TSQuery([]string{term}, "", " <-> ")
@@ -485,10 +488,14 @@ func hybridFTS(terms []string, bind func(any) string) (predicate, rank, rarity s
 		if len(strings.Fields(term)) > 1 {
 			required = append(required, match)
 		}
-		weights = append(weights, fmt.Sprintf("CASE WHEN %[1]s THEN ln(1 + count(*) OVER ()::float8 / NULLIF(count(*) FILTER (WHERE %[1]s) OVER (), 0)) ELSE 0 END", match))
+		// OFFSET 0 keeps PostgreSQL from inlining these tests into both
+		// the window counts and the per-message score.
+		column := fmt.Sprintf("matched_%d", len(matches))
+		columns += ", " + match + " AS " + column
+		weights = append(weights, fmt.Sprintf("CASE WHEN %[1]s THEN ln(1 + count(*) OVER ()::float8 / NULLIF(count(*) FILTER (WHERE %[1]s) OVER (), 0)) ELSE 0 END", column))
 	}
 	if len(matches) == 0 {
-		return "FALSE", "0::real", "0::float8"
+		return "FALSE", "0::real", "", "0::float8"
 	}
 	predicate = "(" + strings.Join(matches, " OR ") + ")"
 	if len(required) > 0 {
@@ -496,7 +503,7 @@ func hybridFTS(terms []string, bind func(any) string) (predicate, rank, rarity s
 	}
 	rank = postgresFTSRankExpression("m.search_fts", bind(strings.Join(queries, " | ")))
 	if len(matches) == 1 {
-		return predicate, rank, "0::float8"
+		return predicate, rank, "", "0::float8"
 	}
-	return predicate, rank, strings.Join(weights, " + ")
+	return predicate, rank, columns, strings.Join(weights, " + ")
 }

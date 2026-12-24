@@ -11,7 +11,6 @@ import (
 	"maps"
 	"math"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -134,12 +133,7 @@ func (b *Backend) fuseSignals(
 		hit.RRFScore = result.Score
 		hits[i] = hit
 	}
-	sort.Slice(hits, func(i, j int) bool {
-		if hits[i].RRFScore != hits[j].RRFScore {
-			return hits[i].RRFScore > hits[j].RRFScore
-		}
-		return hits[i].MessageID < hits[j].MessageID
-	})
+	vector.SortFusedHits(hits)
 	if req.SubjectBoost > 1 && len(req.SubjectTerms) > 0 {
 		b.applySubjectBoost(ctx, hits, req.SubjectTerms, req.SubjectBoost)
 	}
@@ -619,7 +613,11 @@ SELECT message_id, rrf_score, bm25_score, vector_score,
 			}
 		}
 		if required := sqldialect.SQLiteFTSExpr(phrases, " AND "); required != "" {
-			arg = required + " AND (" + arg + ")"
+			if len(phrases) == len(req.FTSTerms) {
+				arg = required
+			} else {
+				arg = required + " AND (" + arg + ")"
+			}
 		}
 		ftsArg = arg
 	}

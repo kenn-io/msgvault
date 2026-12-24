@@ -117,15 +117,15 @@ The backends then rank rare terms higher in different ways:
 PostgreSQL's `ts_rank_cd()` ignores how rare a term is across messages. msgvault
 adds up `ln(1 + matched / matched_with_term)` for each term a message contains.
 `matched` counts the messages that match the query and its filters, and
-`matched_with_term` counts those that contain the term. For `there zebra`, one
-mention of "zebra" outranks many of "there", even in the subject. The `bm25`
+`matched_with_term` counts those that contain the term. For `meeting zebra`, one
+mention of "zebra" outranks many of "meeting", even in the subject. The `bm25`
 score that `--explain` shows is the `ts_rank_cd()` value alone, so it can
 disagree with the order.
 
 RRF combines the keyword and vector ranks. Then `subject_boost` multiplies the
 score of each message whose subject contains a query term as a whole word or
 phrase. "a" does not boost "Forecast". The boost applies once per message, and
-dropped common words never earn it.
+neither common words nor single characters earn it.
 
 ## Vector Ranking
 

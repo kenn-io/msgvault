@@ -250,6 +250,12 @@ func TestEngine_ScopedIndexRequiresMatchingMessageTypeFilter(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestFTSTermsSubjectBoost(t *testing.T) {
+	terms, boost := ftsTerms(strings.Fields("there what was when will we have x é zebra"))
+	assert.Equal(t, []string{"x", "é", "zebra"}, terms)
+	assert.Equal(t, []string{"zebra"}, boost)
+}
+
 func TestFTSTerms(t *testing.T) {
 	cases := []struct {
 		name string
