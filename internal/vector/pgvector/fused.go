@@ -28,16 +28,16 @@ const fusedANNChunksPerMessage = 8
 // postgresFTSRankExpression keeps recipient (C) and body (D) weights equal
 // after the versioned search_fts layout separates those fields. The array is
 // ordered D, C, B, A per PostgreSQL's ts_rank_cd contract.
-func postgresFTSRankExpression(vectorExpr, queryArg string) string {
+func postgresFTSRankExpression(rankFunc, queryArg string) string {
 	return fmt.Sprintf(
-		"ts_rank_cd(ARRAY[0.1, 0.1, 0.4, 1.0]::real[], %s, to_tsquery('simple', %s), 32)",
-		vectorExpr, queryArg,
+		"%s(ARRAY[0.1, 0.1, 0.4, 1.0]::real[], m.search_fts, to_tsquery('simple', %s), 32)",
+		rankFunc, queryArg,
 	)
 }
 
 // FusedSearch runs the single-query hybrid CTE against pgvector.
 // Mirrors sqlitevec.FusedSearch (spec §5.3) but built around
-// to_tsquery + ts_rank_cd on the inline messages.search_fts
+// to_tsquery and frequency ranking on the inline messages.search_fts
 // column and pgvector's `<=>` cosine-distance operator. The FTS
 // predicates match any word or intact phrase. The
 // 'simple' text-search configuration matches what
@@ -482,16 +482,16 @@ func hybridFTS(terms []string, bind func(any) string) (predicate, rank, columns,
 		queries = append(queries, q)
 		match := "(" + sqldialect.PostgreSQLSearchPredicate(bind(q), []string{term}) + ")"
 		matches = append(matches, match)
-		// Keep one array column even when the query exceeds PostgreSQL's
-		// target list limit. OFFSET 0 lets both score calculations reuse it.
 		column := fmt.Sprintf("term_matches[%d]", len(matches))
 		weights = append(weights, fmt.Sprintf("CASE WHEN %[1]s THEN ln(1 + count(*) OVER ()::float8 / NULLIF(count(*) FILTER (WHERE %[1]s) OVER (), 0)) ELSE 0 END", column))
 	}
 	predicate = "(" + strings.Join(matches, " OR ") + ")"
-	rank = postgresFTSRankExpression("m.search_fts", bind(strings.Join(queries, " | ")))
+	query := bind(strings.Join(queries, " | "))
 	if len(matches) == 1 {
-		return predicate, rank, "", "0::float8"
+		return predicate, postgresFTSRankExpression("ts_rank_cd", query), "", "0::float8"
 	}
-	columns = ", ARRAY[" + strings.Join(matches, ", ") + "] AS term_matches"
-	return predicate, rank, columns, strings.Join(weights, " + ")
+	// Expand a toasted vector once per message, not once per term.
+	columns = ", (SELECT ARRAY[" + strings.Join(matches, ", ") + "] FROM (SELECT m.search_fts || ''::tsvector AS search_fts, m.search_fts_fields OFFSET 0) m) AS term_matches"
+	// Rank alternatives by frequency without computing covers across the whole disjunction.
+	return predicate, postgresFTSRankExpression("ts_rank", query), columns, strings.Join(weights, " + ")
 }
