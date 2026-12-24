@@ -447,3 +447,50 @@ func TestPersonSweepShowExpiredJob(t *testing.T) {
 	require.NotNil(t, ended[0].Projection)
 	assert.Equal(t, "current", ended[0].Projection.State)
 }
+
+func TestPersonSweepShowReconfirmedJob(t *testing.T) {
+	f := newPersonSweepApplyFixture(t, "reconfirm-job", true)
+	ctx := t.Context()
+	target := projectionTargetBySlug(t, f.store, "employment")
+	const job = `{"organization":{"name":"Example","domain":"company.example"},"title":"Engineer"}`
+	const changed = `{"organization":{"name":"Example","domain":"company.example"},"title":"Engineer","department":"Systems"}`
+	seed := personFactProjectionClaim(f.personID, target, job, "seed")
+	_, err := f.store.ApplyPersonFactGenerationContext(ctx, personFactProjectionInput(f.personID, "seed", []personfacts.ProposedClaim{seed}, nil), nil)
+	require.NoError(t, err)
+	f.request.Generation.Claims = []personfacts.ProposedClaim{personFactProjectionClaim(f.personID, target, changed, "employment")}
+	f.request.Generation.ResolvedAt = personFactLedgerNow.Add(time.Second)
+	_, err = f.store.ApplyPersonSweep(ctx, f.request)
+	require.NoError(t, err)
+	later := func(id, value string, after time.Duration) {
+		t.Helper()
+		input := personFactProjectionInput(f.personID, id,
+			[]personfacts.ProposedClaim{personFactProjectionClaim(f.personID, target, value, id)}, nil)
+		input.ResolvedAt = personFactLedgerNow.Add(after)
+		result, err := f.store.ApplyPersonFactGenerationContext(ctx, input, nil)
+		require.NoError(t, err)
+		copySweepAttempt(t, f, id, result.GenerationID)
+		_, err = f.store.DB().ExecContext(ctx, f.store.Rebind(
+			"UPDATE person_sweep_attempts SET projected_write_count = ? WHERE id = ?"), len(result.Projections), id)
+		require.NoError(t, err)
+	}
+	projection := func() *peoplesweep.AttemptProjection {
+		t.Helper()
+		got, err := f.store.GetPersonSweepAttemptChangesContext(ctx, f.attemptID)
+		require.NoError(t, err)
+		for _, d := range got.Targets[0].Decisions {
+			if d.Action == personfacts.DecisionApplied && d.Projection != nil {
+				return d.Projection
+			}
+		}
+		require.FailNow(t, "missing applied decision")
+		return nil
+	}
+
+	later("reconfirm", changed, time.Hour)
+	assert.Equal(t, "current", projection().State, "a reconfirmed job is unchanged")
+	assert.Empty(t, projection().SupersededByAttemptID)
+
+	later("change", `{"organization":{"name":"Example","domain":"company.example"},"title":"Engineer","department":"Research"}`, 2*time.Hour)
+	assert.Equal(t, "superseded", projection().State)
+	assert.Equal(t, "change", projection().SupersededByAttemptID)
+}

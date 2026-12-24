@@ -303,13 +303,13 @@ func (s *Store) PersonSweepOperationalStatus(
 	return status, nil
 }
 
-type sweepAttemptNotFound struct{}
+type sweepAttemptNotFoundError struct{}
 
-func (sweepAttemptNotFound) Error() string {
+func (sweepAttemptNotFoundError) Error() string {
 	return "no person sweep attempt has that ID; run person sweep history to find one"
 }
 
-func (sweepAttemptNotFound) Unwrap() error { return sql.ErrNoRows }
+func (sweepAttemptNotFoundError) Unwrap() error { return sql.ErrNoRows }
 
 // GetPersonSweepAttemptChangesContext includes status work committed before extraction.
 func (s *Store) GetPersonSweepAttemptChangesContext(ctx context.Context, attemptID string) (*peoplesweep.AttemptChanges, error) {
@@ -326,7 +326,7 @@ func (s *Store) GetPersonSweepAttemptChangesContext(ctx context.Context, attempt
 			&out.FailureClass, &out.BriefFailureClass, &started, &completed,
 			&out.ProjectedWriteCount, &out.Generation.ID)
 		if errors.Is(err, sql.ErrNoRows) {
-			return sweepAttemptNotFound{}
+			return sweepAttemptNotFoundError{}
 		}
 		if err != nil {
 			return fmt.Errorf("read person sweep attempt: %w", err)
