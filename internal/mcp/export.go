@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/export"
+	"go.kenn.io/msgvault/internal/mcp/contract"
 	"go.kenn.io/msgvault/internal/mcp/download"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
@@ -103,10 +104,10 @@ type exportEMLResponse struct {
 	DataBase64           string     `json:"data_base64"`
 }
 
-func (h *handlers) originalMessageReader() (query.OriginalMessageReader, *toolResult) {
+func (h *handlers) originalMessageReader() (query.OriginalMessageReader, *contract.Result) {
 	reader, ok := h.engine.(query.OriginalMessageReader)
 	if !ok {
-		return nil, toolErrorResult(query.ErrOriginalExportUnsupported.Error())
+		return nil, contract.ErrorResult(query.ErrOriginalExportUnsupported.Error())
 	}
 	return reader, nil
 }
@@ -126,7 +127,7 @@ func messageRefArgs(args map[string]any) (query.MessageRef, error) {
 	return ref, nil
 }
 
-func (h *handlers) exportEML(ctx context.Context, req toolRequest) (*toolResult, error) {
+func (h *handlers) exportEML(ctx context.Context, req contract.Request) (*contract.Result, error) {
 	reader, unsupported := h.originalMessageReader()
 	if unsupported != nil {
 		return unsupported, nil
@@ -134,14 +135,14 @@ func (h *handlers) exportEML(ctx context.Context, req toolRequest) (*toolResult,
 	args := req.GetArguments()
 	ref, err := messageRefArgs(args)
 	if err != nil {
-		return toolErrorResult(err.Error()), nil
+		return contract.ErrorResult(err.Error()), nil
 	}
 	if (ref.ID == 0) == (ref.SourceMessageID == "") {
-		return toolErrorResult(query.ErrInvalidMessageRef.Error()), nil
+		return contract.ErrorResult(query.ErrInvalidMessageRef.Error()), nil
 	}
 	chunkReq, _, err := chunkArgs(args)
 	if err != nil {
-		return toolErrorResult(err.Error()), nil
+		return contract.ErrorResult(err.Error()), nil
 	}
 	snapshot, err := h.downloads.Get(ctx, download.Key{Message: ref}, chunkReq, func() (*download.Snapshot, error) {
 		original, err := reader.ReadOriginalMessage(ctx, ref, download.MaxBytes)
@@ -155,10 +156,10 @@ func (h *handlers) exportEML(ctx context.Context, req toolRequest) (*toolResult,
 	}
 	chunk, err := sliceChunk(snapshot.Data, snapshot.Digest, chunkReq)
 	if err != nil {
-		return toolErrorResult(err.Error()), nil
+		return contract.ErrorResult(err.Error()), nil
 	}
 	record := snapshot.Original.MessageRecord
-	return jsonResult(exportEMLResponse{
+	return contract.JSONResult(exportEMLResponse{
 		MessageID:            record.MessageID,
 		SourceMessageID:      record.SourceMessageID,
 		ConversationID:       record.ConversationID,
@@ -178,28 +179,28 @@ func (h *handlers) exportEML(ctx context.Context, req toolRequest) (*toolResult,
 
 // originalExportError turns the export sentinels into caller-facing tool
 // errors and leaves anything else to the shared dependency mapping.
-func originalExportError(operation string, err error) (*toolResult, error) {
+func originalExportError(operation string, err error) (*contract.Result, error) {
 	switch {
 	case errors.Is(err, download.ErrExpired), errors.Is(err, download.ErrTooLarge), errors.Is(err, query.ErrInvalidMessageRef):
-		return toolErrorResult(err.Error()), nil
+		return contract.ErrorResult(err.Error()), nil
 	case errors.Is(err, query.ErrOriginalMessageTooLarge):
-		return toolErrorResult(download.ErrTooLarge.Error()), nil
+		return contract.ErrorResult(download.ErrTooLarge.Error()), nil
 	case errors.Is(err, store.ErrMessageNotFound):
-		return toolErrorResult("message not found"), nil
+		return contract.ErrorResult("message not found"), nil
 	case errors.Is(err, query.ErrThreadNotFound):
-		return toolErrorResult("thread not found"), nil
+		return contract.ErrorResult("thread not found"), nil
 	case errors.Is(err, query.ErrOriginalMIMEUnavailable):
-		return toolErrorResult("raw_mime_unavailable: the archive holds no original MIME for this message " +
+		return contract.ErrorResult("raw_mime_unavailable: the archive holds no original MIME for this message " +
 			"(chat and calendar sources and some imports store none)"), nil
 	case errors.Is(err, query.ErrAmbiguousReference):
-		return toolErrorResult("message_ambiguous: " + err.Error() + "; pass account"), nil
+		return contract.ErrorResult("message_ambiguous: " + err.Error() + "; pass account"), nil
 	case errors.Is(err, query.ErrOriginalExportUnsupported):
-		return toolErrorResult(query.ErrOriginalExportUnsupported.Error()), nil
+		return contract.ErrorResult(query.ErrOriginalExportUnsupported.Error()), nil
 	}
 	return dependencyError(operation, err)
 }
 
-func (h *handlers) listThread(ctx context.Context, req toolRequest) (*toolResult, error) {
+func (h *handlers) listThread(ctx context.Context, req contract.Request) (*contract.Result, error) {
 	reader, unsupported := h.originalMessageReader()
 	if unsupported != nil {
 		return unsupported, nil
@@ -207,7 +208,7 @@ func (h *handlers) listThread(ctx context.Context, req toolRequest) (*toolResult
 	args := req.GetArguments()
 	ref, err := messageRefArgs(args)
 	if err != nil {
-		return toolErrorResult(err.Error()), nil
+		return contract.ErrorResult(err.Error()), nil
 	}
 	q := query.ThreadQuery{MessageRef: ref, Limit: query.ThreadDefaultLimit}
 	q.ThreadID, _ = args[toolArgThreadID].(string)
@@ -218,19 +219,19 @@ func (h *handlers) listThread(ctx context.Context, req toolRequest) (*toolResult
 		}
 	}
 	if anchors != 1 {
-		return toolErrorResult("provide exactly one of id, source_message_id, or thread_id"), nil
+		return contract.ErrorResult("provide exactly one of id, source_message_id, or thread_id"), nil
 	}
 	if raw, ok := args[toolArgLimit]; ok {
 		v, isNumber := raw.(float64)
 		if !isNumber || v != math.Trunc(v) || v < 1 || v > query.ThreadMaxLimit {
-			return toolErrorResult(fmt.Sprintf("limit must be between 1 and %d", query.ThreadMaxLimit)), nil
+			return contract.ErrorResult(fmt.Sprintf("limit must be between 1 and %d", query.ThreadMaxLimit)), nil
 		}
 		q.Limit = int(v)
 	}
 	if raw, ok := args[toolArgOffset]; ok {
 		v, isNumber := raw.(float64)
 		if !isNumber || v != math.Trunc(v) || v < 0 || v > math.MaxInt32 {
-			return toolErrorResult("offset must be a non-negative integer"), nil
+			return contract.ErrorResult("offset must be a non-negative integer"), nil
 		}
 		q.Offset = int(v)
 	}
@@ -238,5 +239,5 @@ func (h *handlers) listThread(ctx context.Context, req toolRequest) (*toolResult
 	if err != nil {
 		return originalExportError("list thread", err)
 	}
-	return jsonResult(page)
+	return contract.JSONResult(page)
 }

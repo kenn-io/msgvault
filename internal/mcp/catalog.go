@@ -12,6 +12,7 @@ import (
 	"github.com/google/jsonschema-go/jsonschema"
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 	"go.kenn.io/msgvault/internal/daemonclient"
+	"go.kenn.io/msgvault/internal/mcp/contract"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/vector/visual"
@@ -114,7 +115,7 @@ func searchVisualAttachmentsDefinition() toolDefinition {
 	return definition
 }
 
-type catalogToolHandler func(*handlers, context.Context, toolRequest) (*toolResult, error)
+type catalogToolHandler func(*handlers, context.Context, contract.Request) (*contract.Result, error)
 
 type toolDefinition struct {
 	name         string
@@ -137,8 +138,8 @@ func (d toolDefinition) tool() *sdkmcp.Tool {
 	}
 }
 
-func (d toolDefinition) bind(h *handlers) func(context.Context, toolRequest) (*toolResult, error) {
-	return func(ctx context.Context, req toolRequest) (*toolResult, error) {
+func (d toolDefinition) bind(h *handlers) func(context.Context, contract.Request) (*contract.Result, error) {
+	return func(ctx context.Context, req contract.Request) (*contract.Result, error) {
 		return d.handler(h, ctx, req)
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/jsonschema-go/jsonschema"
+	"go.kenn.io/msgvault/internal/mcp/contract"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
 
@@ -52,20 +53,20 @@ func selectionProperty(input *jsonschema.Schema) *jsonschema.Schema {
 
 // stageDeletionSelection preflights the selection, shows the owner what the
 // daemon's dry run would stage, and stages it with the same operation token.
-func (h *handlers) stageDeletionSelection(ctx context.Context, req toolRequest) (*toolResult, error) {
+func (h *handlers) stageDeletionSelection(ctx context.Context, req contract.Request) (*contract.Result, error) {
 	if h.deletionSelections == nil {
-		return toolErrorResult("selection staging is not supported by this daemon"), nil
+		return contract.ErrorResult("selection staging is not supported by this daemon"), nil
 	}
-	if len(req.arguments) != 1 {
-		return toolErrorResult("selection cannot be combined with other arguments"), nil
+	if len(req.Arguments) != 1 {
+		return contract.ErrorResult("selection cannot be combined with other arguments"), nil
 	}
 	var selection generated.ExploreSelection
-	data, err := json.Marshal(req.arguments["selection"])
+	data, err := json.Marshal(req.Arguments["selection"])
 	if err == nil {
 		err = json.Unmarshal(data, &selection, json.RejectUnknownMembers(true))
 	}
 	if err != nil {
-		return toolErrorResult("selection must be an exact selection from explore_deletion_selection"), nil //nolint:nilerr // A malformed selection is a tool refusal.
+		return contract.ErrorResult("selection must be an exact selection from explore_deletion_selection"), nil //nolint:nilerr // A malformed selection is a tool refusal.
 	}
 	preflight, err := h.deletionSelections.ExecuteOperation(ctx, operationPreflightDeletionSelection, map[string]any{"selection": selection})
 	if err != nil || preflight == nil || preflight.IsError {
@@ -73,7 +74,7 @@ func (h *handlers) stageDeletionSelection(ctx context.Context, req toolRequest) 
 	}
 	grant, ok := preflight.Output.(generated.ExplorePreflightResponse)
 	if !ok {
-		return nil, newInternalError("preflight deletion selection", errors.New("unexpected response"))
+		return nil, contract.NewInternalError("preflight deletion selection", errors.New("unexpected response"))
 	}
 	args := map[string]any{"selection": selection, "operation_token": grant.OperationToken, "dry_run": true}
 	dryRun, err := h.deletionSelections.ExecuteOperation(ctx, operationStageDeletionSelection, args)
@@ -82,10 +83,10 @@ func (h *handlers) stageDeletionSelection(ctx context.Context, req toolRequest) 
 	}
 	counts, ok := dryRun.Output.(generated.StageDeletionResponse)
 	if !ok || counts.Account == nil {
-		return nil, newInternalError("dry run deletion selection", errors.New("unexpected response"))
+		return nil, contract.NewInternalError("dry run deletion selection", errors.New("unexpected response"))
 	}
-	if err := req.confirmUserAction(ctx, deletionSelectionDisclosure(selection, counts)); err != nil {
-		return confirmationToolError(err)
+	if err := req.ConfirmUserAction(ctx, deletionSelectionDisclosure(selection, counts)); err != nil {
+		return contract.ConfirmationToolError(err)
 	}
 	delete(args, "dry_run")
 	args["description"] = deletionSelectionDescription(selection)
@@ -101,7 +102,7 @@ func (h *handlers) stageDeletionSelection(ctx context.Context, req toolRequest) 
 	if staged.SkippedCount != nil {
 		skipped = int(*staged.SkippedCount)
 	}
-	return jsonResult(stageDeletionResponse{
+	return contract.JSONResult(stageDeletionResponse{
 		BatchID: *staged.ID, Status: *staged.Status, MessageCount: int(staged.MessageCount), SkippedCount: skipped,
 		NextStep: deletionNextStep(*staged.ID, skipped, int(staged.MessageCount), ""),
 	})

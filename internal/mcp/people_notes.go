@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/google/jsonschema-go/jsonschema"
+	"go.kenn.io/msgvault/internal/mcp/contract"
 	"go.kenn.io/msgvault/internal/peoplebrowser"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
@@ -90,7 +91,7 @@ func searchPeopleDefinition(_ *handlers) toolDefinition {
 			toolArgCursor: stringSchema("Opaque cursor from a previous search_people response"),
 		}),
 		outputSchemaFor[searchPeopleResponse](),
-		func(h *handlers, ctx context.Context, req toolRequest) (*toolResult, error) {
+		func(h *handlers, ctx context.Context, req contract.Request) (*contract.Result, error) {
 			return h.searchPeople(ctx, req)
 		},
 	)
@@ -106,7 +107,7 @@ func getPersonNotesDefinition(_ *handlers) toolDefinition {
 			toolArgPersonID: safeIDSchema("Durable person profile ID"),
 		}, toolArgPersonID),
 		outputSchemaFor[getPersonNotesResponse](),
-		func(h *handlers, ctx context.Context, req toolRequest) (*toolResult, error) {
+		func(h *handlers, ctx context.Context, req contract.Request) (*contract.Result, error) {
 			return h.getPersonNotes(ctx, req)
 		},
 	)
@@ -122,7 +123,7 @@ func promotePersonDefinition(_ *handlers) toolDefinition {
 			toolArgParticipantID: safeIDSchema("Observed participant ID to promote"),
 		}, toolArgParticipantID),
 		outputSchemaFor[store.Person](),
-		func(h *handlers, ctx context.Context, req toolRequest) (*toolResult, error) {
+		func(h *handlers, ctx context.Context, req contract.Request) (*contract.Result, error) {
 			return h.promotePerson(ctx, req)
 		},
 	)
@@ -144,7 +145,7 @@ func updatePersonNotesDefinition(_ *handlers) toolDefinition {
 				"Required for replace when Notes exist; forbidden for append or first-value creation"),
 		}, toolArgPersonID, bodyFormatText),
 		outputSchemaFor[updatePersonNotesResponse](),
-		func(h *handlers, ctx context.Context, req toolRequest) (*toolResult, error) {
+		func(h *handlers, ctx context.Context, req contract.Request) (*contract.Result, error) {
 			return h.updatePersonNotes(ctx, req)
 		},
 	)
@@ -152,7 +153,7 @@ func updatePersonNotesDefinition(_ *handlers) toolDefinition {
 	return definition
 }
 
-func (h *handlers) searchPeople(ctx context.Context, req toolRequest) (*toolResult, error) {
+func (h *handlers) searchPeople(ctx context.Context, req contract.Request) (*contract.Result, error) {
 	args := req.GetArguments()
 	queryText, _ := args[toolArgQuery].(string)
 	queryText = strings.TrimSpace(queryText)
@@ -163,29 +164,29 @@ func (h *handlers) searchPeople(ctx context.Context, req toolRequest) (*toolResu
 	}
 	lister, ok := h.peopleBackend.(peoplebrowser.ProfileLister)
 	if !ok {
-		return nil, newInternalError("search people", errors.New("durable profile listing is unavailable"))
+		return nil, contract.NewInternalError("search people", errors.New("durable profile listing is unavailable"))
 	}
 	profiles, err := lister.ListProfiles(ctx)
 	if err != nil {
-		return nil, newInternalError("list durable people", err)
+		return nil, contract.NewInternalError("list durable people", err)
 	}
 	prepared := h.prepareCuratedPeopleSearch(ctx, profiles, queryText)
 	cursor, err := decodeSearchPeopleCursor(rawCursor, queryText, limit, prepared.fingerprint)
 	if err != nil {
-		return toolErrorResult(err.Error()), nil
+		return contract.ErrorResult(err.Error()), nil
 	}
 	if cursor.ProfileOffset > len(prepared.rows) {
-		return toolErrorResult("search_people cursor is out of range; restart the search"), nil
+		return contract.ErrorResult("search_people cursor is out of range; restart the search"), nil
 	}
 	if cursor.Phase == "profiles" && len(prepared.rows) > 0 {
 		page, pageErr := h.peopleBackend.Search(ctx, peoplebrowser.SearchRequest{
 			Query: queryText, Limit: limit,
 		})
 		if pageErr != nil {
-			return nil, newInternalError("search observed people", pageErr)
+			return nil, contract.NewInternalError("search observed people", pageErr)
 		}
 		if page == nil {
-			return nil, newInternalError("search observed people", errors.New("empty response"))
+			return nil, contract.NewInternalError("search observed people", errors.New("empty response"))
 		}
 		end := min(cursor.ProfileOffset+limit, len(prepared.rows))
 		rows := append([]searchPeopleRow(nil), prepared.rows[cursor.ProfileOffset:end]...)
@@ -203,9 +204,9 @@ func (h *handlers) searchPeople(ctx context.Context, req toolRequest) (*toolResu
 			nextCursor, err = encodeSearchPeopleCursor(cursor)
 		}
 		if err != nil {
-			return nil, newInternalError("encode search people cursor", err)
+			return nil, contract.NewInternalError("encode search people cursor", err)
 		}
-		return jsonResult(searchPeopleResponse{
+		return contract.JSONResult(searchPeopleResponse{
 			Rows: rows, TotalCount: mergedPeopleTotal(page.TotalCount, prepared),
 			NextCursor: nextCursor, CacheRevision: page.CacheRevision,
 		})
@@ -213,7 +214,7 @@ func (h *handlers) searchPeople(ctx context.Context, req toolRequest) (*toolResu
 
 	page, rows, err := h.searchObservedPeoplePage(ctx, queryText, limit, cursor.ObservedCursor, prepared)
 	if err != nil {
-		return nil, newInternalError("search observed people", err)
+		return nil, contract.NewInternalError("search observed people", err)
 	}
 	nextCursor := ""
 	if page.NextCursor != "" {
@@ -224,11 +225,11 @@ func (h *handlers) searchPeople(ctx context.Context, req toolRequest) (*toolResu
 			cursor.ObservedCursor = page.NextCursor
 			nextCursor, err = encodeSearchPeopleCursor(cursor)
 			if err != nil {
-				return nil, newInternalError("encode search people cursor", err)
+				return nil, contract.NewInternalError("encode search people cursor", err)
 			}
 		}
 	}
-	return jsonResult(searchPeopleResponse{
+	return contract.JSONResult(searchPeopleResponse{
 		Rows: rows, TotalCount: mergedPeopleTotal(page.TotalCount, prepared),
 		NextCursor: nextCursor, CacheRevision: page.CacheRevision,
 	})
@@ -475,23 +476,23 @@ func mergedPeopleTotal(observedTotal int64, prepared curatedPeopleSearch) int64 
 	return total
 }
 
-func (h *handlers) getPersonNotes(ctx context.Context, req toolRequest) (*toolResult, error) {
+func (h *handlers) getPersonNotes(ctx context.Context, req contract.Request) (*contract.Result, error) {
 	personID, err := requiredPeopleID(req.GetArguments(), toolArgPersonID)
 	if err != nil {
-		return toolErrorResult(err.Error()), nil
+		return contract.ErrorResult(err.Error()), nil
 	}
 	attributes, err := h.peopleBackend.ListAttributes(ctx, personID)
 	if err != nil {
 		if personProfileMissing(err) {
-			return toolErrorResult(explicitPromotionMessage), nil
+			return contract.ErrorResult(explicitPromotionMessage), nil
 		}
-		return nil, newInternalError("get person notes", err)
+		return nil, contract.NewInternalError("get person notes", err)
 	}
 	response := getPersonNotesResponse{PersonID: personID}
 	_, current := notesAttribute(attributes)
 	if current != nil {
 		if current.Value.Text == nil {
-			return nil, newInternalError("get person notes", errors.New("notes value is not text"))
+			return nil, contract.NewInternalError("get person notes", errors.New("notes value is not text"))
 		}
 		response.Exists = true
 		response.Text = *current.Value.Text
@@ -500,52 +501,52 @@ func (h *handlers) getPersonNotes(ctx context.Context, req toolRequest) (*toolRe
 		updatedAt := current.CreatedAt
 		response.UpdatedAt = &updatedAt
 	}
-	return jsonResult(response)
+	return contract.JSONResult(response)
 }
 
-func (h *handlers) promotePerson(ctx context.Context, req toolRequest) (*toolResult, error) {
+func (h *handlers) promotePerson(ctx context.Context, req contract.Request) (*contract.Result, error) {
 	participantID, err := requiredPeopleID(req.GetArguments(), toolArgParticipantID)
 	if err != nil {
-		return toolErrorResult(err.Error()), nil
+		return contract.ErrorResult(err.Error()), nil
 	}
-	if value := req.arguments["display_name"]; value != nil {
+	if value := req.Arguments["display_name"]; value != nil {
 		backend, ok := h.peopleBackend.(NamedPersonPromoter)
 		if !ok {
-			return toolErrorResult("named promotion is unavailable"), nil
+			return contract.ErrorResult("named promotion is unavailable"), nil
 		}
 		name, ok := value.(string)
 		if !ok {
-			return toolErrorResult("display_name must be a string or null"), nil
+			return contract.ErrorResult("display_name must be a string or null"), nil
 		}
 		message, err := json.Marshal(map[string]any{"operation": ToolPromotePerson, "participant_id": participantID, "display_name": name, "effect": "promote the participant's current identity cluster; seed the name only for a new profile; preserve an existing saved name"}, json.Deterministic(true))
 		if err != nil {
-			return nil, newInternalError("promote person disclosure", err)
+			return nil, contract.NewInternalError("promote person disclosure", err)
 		}
-		if err := req.confirmUserAction(ctx, string(message)); err != nil {
-			return confirmationToolError(err)
+		if err := req.ConfirmUserAction(ctx, string(message)); err != nil {
+			return contract.ConfirmationToolError(err)
 		}
 		result, err := backend.PromoteWithDisplayName(ctx, participantID, &name)
 		return operationalToolResponse(ToolPromotePerson, result, err)
 	}
 	person, err := h.peopleBackend.Promote(ctx, participantID)
 	if err != nil {
-		return nil, newInternalError("promote person", err)
+		return nil, contract.NewInternalError("promote person", err)
 	}
 	if person == nil {
-		return nil, newInternalError("promote person", errors.New("empty response"))
+		return nil, contract.NewInternalError("promote person", errors.New("empty response"))
 	}
-	return jsonResult(person)
+	return contract.JSONResult(person)
 }
 
-func (h *handlers) updatePersonNotes(ctx context.Context, req toolRequest) (*toolResult, error) {
+func (h *handlers) updatePersonNotes(ctx context.Context, req contract.Request) (*contract.Result, error) {
 	args := req.GetArguments()
 	personID, err := requiredPeopleID(args, toolArgPersonID)
 	if err != nil {
-		return toolErrorResult(err.Error()), nil
+		return contract.ErrorResult(err.Error()), nil
 	}
 	text, _ := args[bodyFormatText].(string)
 	if strings.TrimSpace(text) == "" {
-		return toolErrorResult("text must not be blank"), nil
+		return contract.ErrorResult("text must not be blank"), nil
 	}
 	mode, _ := args[toolArgMode].(string)
 	if mode == "" {
@@ -553,14 +554,14 @@ func (h *handlers) updatePersonNotes(ctx context.Context, req toolRequest) (*too
 	}
 	expectedValueID, hasExpectedValueID, err := optionalPeopleID(args, "expected_value_id")
 	if err != nil {
-		return toolErrorResult(err.Error()), nil
+		return contract.ErrorResult(err.Error()), nil
 	}
 
 	var write *store.PersonAttributeWrite
 	switch mode {
 	case "append":
 		if hasExpectedValueID {
-			return toolErrorResult("expected_value_id is not allowed with append"), nil
+			return contract.ErrorResult("expected_value_id is not allowed with append"), nil
 		}
 		if _, err = h.peopleBackend.ListAttributes(ctx, personID); err != nil {
 			break
@@ -577,15 +578,15 @@ func (h *handlers) updatePersonNotes(ctx context.Context, req toolRequest) (*too
 		}
 		group, current := notesAttribute(attributes)
 		if group == nil {
-			return nil, newInternalError("update person notes",
+			return nil, contract.NewInternalError("update person notes",
 				errors.New("notes attribute definition is unavailable"))
 		}
 		switch {
 		case current != nil && !hasExpectedValueID:
-			return toolErrorResult(
+			return contract.ErrorResult(
 				"expected_value_id is required when replacing existing notes"), nil
 		case current == nil && hasExpectedValueID:
-			return toolErrorResult(
+			return contract.ErrorResult(
 				"expected_value_id must be omitted when creating the first notes value"), nil
 		}
 		var expected *int64
@@ -600,28 +601,28 @@ func (h *handlers) updatePersonNotes(ctx context.Context, req toolRequest) (*too
 			Actor:           "mcp",
 		})
 	default:
-		return toolErrorResult("mode must be append or replace"), nil
+		return contract.ErrorResult("mode must be append or replace"), nil
 	}
 	if err != nil {
 		if personProfileMissing(err) {
-			return toolErrorResult(explicitPromotionMessage), nil
+			return contract.ErrorResult(explicitPromotionMessage), nil
 		}
 		if stale, ok := errors.AsType[peoplebrowser.StaleValueError](err); ok {
 			if stale.CurrentValueID == 0 {
-				return toolErrorResult(
+				return contract.ErrorResult(
 					"notes changed or were removed; reload before retrying"), nil
 			}
-			return toolErrorResult(fmt.Sprintf(
+			return contract.ErrorResult(fmt.Sprintf(
 				"notes changed; reload and retry with expected_value_id %d",
 				stale.CurrentValueID,
 			)), nil
 		}
-		return nil, newInternalError("update person notes", err)
+		return nil, contract.NewInternalError("update person notes", err)
 	}
 	if write == nil {
-		return nil, newInternalError("update person notes", errors.New("empty response"))
+		return nil, contract.NewInternalError("update person notes", errors.New("empty response"))
 	}
-	return jsonResult(updatePersonNotesResponse{
+	return contract.JSONResult(updatePersonNotesResponse{
 		Current: write.Value, Superseded: write.Superseded,
 	})
 }

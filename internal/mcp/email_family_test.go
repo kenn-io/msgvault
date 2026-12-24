@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/agentgrant"
+	"go.kenn.io/msgvault/internal/mcp/contract"
 	"go.kenn.io/msgvault/internal/query/querytest"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -38,7 +39,7 @@ func TestEmailFamilyToolIsReadOnlyAndOwnerOnly(t *testing.T) {
 	assert.EqualValues(7, content["anchor_message_id"])
 
 	failing := &handlers{emailFamilyBackend: stubEmailFamilyBackend{err: errors.New("database unavailable")}}
-	_, err := failing.getEmailFamily(t.Context(), toolRequest{arguments: map[string]any{"message_id": float64(7)}})
+	_, err := failing.getEmailFamily(t.Context(), contract.Request{Arguments: map[string]any{"message_id": float64(7)}})
 	require.Error(err)
 
 	assert.NotContains(toolsByName(t, rawListTools(t, ServeOptions{Engine: &querytest.MockEngine{}}, false)), ToolGetEmailFamily,

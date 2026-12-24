@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"go.kenn.io/msgvault/internal/identityindex"
+	"go.kenn.io/msgvault/internal/mcp/contract"
 	"go.kenn.io/msgvault/internal/peoplebrowser"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
@@ -47,7 +48,7 @@ func getPersonRelationshipDefinition(_ *handlers) toolDefinition {
 			"timezone": stringSchema("IANA timezone for calendar-day boundaries; defaults to UTC"),
 		}, toolArgParticipantID),
 		outputSchemaFor[getPersonRelationshipResponse](),
-		func(h *handlers, ctx context.Context, req toolRequest) (*toolResult, error) {
+		func(h *handlers, ctx context.Context, req contract.Request) (*contract.Result, error) {
 			return h.getPersonRelationship(ctx, req)
 		},
 	)
@@ -56,12 +57,12 @@ func getPersonRelationshipDefinition(_ *handlers) toolDefinition {
 }
 
 func (h *handlers) getPersonRelationship(
-	ctx context.Context, req toolRequest,
-) (*toolResult, error) {
+	ctx context.Context, req contract.Request,
+) (*contract.Result, error) {
 	args := req.GetArguments()
 	participantID, err := requiredPeopleID(args, toolArgParticipantID)
 	if err != nil {
-		return toolErrorResult(err.Error()), nil
+		return contract.ErrorResult(err.Error()), nil
 	}
 	timezone, _ := args["timezone"].(string)
 	if timezone == "" {
@@ -69,28 +70,28 @@ func (h *handlers) getPersonRelationship(
 	}
 	location, err := time.LoadLocation(timezone)
 	if err != nil {
-		return toolErrorResult(fmt.Sprintf("timezone must be a valid IANA timezone: %v", err)), nil
+		return contract.ErrorResult(fmt.Sprintf("timezone must be a valid IANA timezone: %v", err)), nil
 	}
 	year, hasYear, err := optionalPeopleID(args, "year")
 	if err != nil {
-		return toolErrorResult(err.Error()), nil
+		return contract.ErrorResult(err.Error()), nil
 	}
 	if !hasYear {
 		year = int64(time.Now().In(location).Year())
 	}
 	if year < 1970 || year > int64(time.Now().In(location).Year()) {
-		return toolErrorResult("year must be between 1970 and the current local year"), nil
+		return contract.ErrorResult("year must be between 1970 and the current local year"), nil
 	}
 
 	contact, err := h.peopleBackend.GetContact(ctx, participantID)
 	if err != nil {
 		if errors.Is(err, peoplebrowser.ErrContactNotFound) {
-			return toolErrorResult("observed contact was not found"), nil
+			return contract.ErrorResult("observed contact was not found"), nil
 		}
-		return nil, newInternalError("get person relationship contact", err)
+		return nil, contract.NewInternalError("get person relationship contact", err)
 	}
 	if contact == nil {
-		return nil, newInternalError("get person relationship contact", errors.New("empty response"))
+		return nil, contract.NewInternalError("get person relationship contact", errors.New("empty response"))
 	}
 	if contact.ActivityCount == 0 {
 		response := getPersonRelationshipResponse{
@@ -102,7 +103,7 @@ func (h *handlers) getPersonRelationship(
 		if hasYear {
 			response.Year, response.Timezone = new(int(year)), timezone
 		}
-		return jsonResult(response)
+		return contract.JSONResult(response)
 	}
 	calendar, err := h.peopleBackend.RelationshipCalendar(ctx, peoplebrowser.CalendarRequest{
 		ParticipantID: participantID,
@@ -110,10 +111,10 @@ func (h *handlers) getPersonRelationship(
 		Timezone:      timezone,
 	})
 	if err != nil {
-		return nil, newInternalError("get person relationship", err)
+		return nil, contract.NewInternalError("get person relationship", err)
 	}
 	if calendar == nil {
-		return nil, newInternalError("get person relationship", errors.New("empty response"))
+		return nil, contract.NewInternalError("get person relationship", errors.New("empty response"))
 	}
 	annual := calendar.Annual
 	if annual == nil {
@@ -137,5 +138,5 @@ func (h *handlers) getPersonRelationship(
 			response.Days = []query.RelationshipCalendarDay{}
 		}
 	}
-	return jsonResult(response)
+	return contract.JSONResult(response)
 }

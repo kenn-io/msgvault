@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/google/jsonschema-go/jsonschema"
+	"go.kenn.io/msgvault/internal/mcp/contract"
 	"go.kenn.io/msgvault/internal/peoplebrowser"
 )
 
@@ -21,7 +22,7 @@ func listRelationshipsDefinition(_ *handlers) toolDefinition {
 			"due_within_days": boundedIntegerSchema("UTC days ahead, only with cadence=due (default 0)", 0, 3660),
 		}),
 		outputSchemaFor[peoplebrowser.RelationshipListPage](),
-		func(h *handlers, ctx context.Context, req toolRequest) (*toolResult, error) {
+		func(h *handlers, ctx context.Context, req contract.Request) (*contract.Result, error) {
 			return h.listRelationships(ctx, req)
 		},
 	)
@@ -29,20 +30,20 @@ func listRelationshipsDefinition(_ *handlers) toolDefinition {
 	return definition
 }
 
-func (h *handlers) listRelationships(ctx context.Context, req toolRequest) (*toolResult, error) {
+func (h *handlers) listRelationships(ctx context.Context, req contract.Request) (*contract.Result, error) {
 	if h.peopleBackend == nil {
-		return toolErrorResult("relationship listing is unavailable"), nil
+		return contract.ErrorResult("relationship listing is unavailable"), nil
 	}
 	args := req.GetArguments()
 	cadence := strings.ToLower(strings.TrimSpace(stringArgument(args, "cadence")))
 	switch cadence {
 	case "", "overdue", "due", "no_list", "unknown":
 	default:
-		return toolErrorResult("cadence must be overdue, due, no_list, or unknown"), nil
+		return contract.ErrorResult("cadence must be overdue, due, no_list, or unknown"), nil
 	}
 	dueWithinDaysValue, hasDueWithinDays, err := relationshipDueWithinDays(args, cadence)
 	if err != nil {
-		return toolErrorResult(err.Error()), nil
+		return contract.ErrorResult(err.Error()), nil
 	}
 	var dueWithinDays *int
 	if hasDueWithinDays {
@@ -50,7 +51,7 @@ func (h *handlers) listRelationships(ctx context.Context, req toolRequest) (*too
 	}
 	limit := limitArg(args, toolArgLimit, 50)
 	if limit < 1 || limit > 500 {
-		return toolErrorResult("limit must be between 1 and 500"), nil
+		return contract.ErrorResult("limit must be between 1 and 500"), nil
 	}
 	showAll, _ := args["show_all"].(bool)
 	page, err := h.peopleBackend.ListRelationships(ctx, peoplebrowser.RelationshipListRequest{
@@ -64,15 +65,15 @@ func (h *handlers) listRelationships(ctx context.Context, req toolRequest) (*too
 		if result := directoryDaemonError(err); result != nil {
 			return result, nil
 		}
-		return nil, newInternalError("list relationships", err)
+		return nil, contract.NewInternalError("list relationships", err)
 	}
 	if page == nil {
-		return nil, newInternalError("list relationships", errors.New("empty response"))
+		return nil, contract.NewInternalError("list relationships", errors.New("empty response"))
 	}
-	return jsonResult(page)
+	return contract.JSONResult(page)
 }
 
-func relationshipPaginationDaemonError(err error) *toolResult {
+func relationshipPaginationDaemonError(err error) *contract.Result {
 	var coded daemonAPIErrorCoder
 	if !errors.As(err, &coded) {
 		return nil
@@ -80,7 +81,7 @@ func relationshipPaginationDaemonError(err error) *toolResult {
 	code := coded.APIErrorCode()
 	switch code {
 	case "archive_revision_changed", "identity_revision_changed", "cadence_revision_changed":
-		return toolErrorResult(code + ": relationship results changed; restart without a cursor")
+		return contract.ErrorResult(code + ": relationship results changed; restart without a cursor")
 	default:
 		return nil
 	}

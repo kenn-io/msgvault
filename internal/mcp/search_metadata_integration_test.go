@@ -235,7 +235,7 @@ func TestStageDeletionThroughRemoteDaemonStagesEveryMatchWithOneBoundedSearchReq
 		probe := &handlers{engine: daemon, manifestSaver: &captureDeletionManifestSaver{}}
 		for {
 			result := callToolDirect(t, "stage_deletion", probe.stageDeletion, map[string]any{"query": "bodyneedle"})
-			if !result.isError {
+			if !result.IsError {
 				break
 			}
 			require.Contains(t, resultText(t, result), "search_index_incomplete")

@@ -15,6 +15,7 @@ import (
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
+	"go.kenn.io/msgvault/internal/mcp/contract"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/querytest"
 	"go.kenn.io/msgvault/internal/store"
@@ -87,7 +88,7 @@ func TestCollectionScopesFilterRealMessageReads(t *testing.T) {
 		denied     bool
 	}{{first, "one", false}, {second, "one", true}, {first, "empty", true}} {
 		got := callToolDirect(t, ToolGetMessage, h.getMessage, map[string]any{"id": float64(tc.id), "collection": tc.collection})
-		assertions.Equal(tc.denied, got.isError)
+		assertions.Equal(tc.denied, got.IsError)
 		if tc.denied {
 			assertions.Contains(resultText(t, got), "message not found")
 		}
@@ -164,9 +165,9 @@ func TestSemanticCollectionForwardedToHybridSearcher(t *testing.T) {
 	runTool[searchMessageBodiesResponse](t, ToolSearchMessages, h.searchMessages, map[string]any{"query": "fixture", "mode": "hybrid", "collection": "many"})
 	runTool[searchMessageBodiesResponse](t, ToolSemanticSearchMessages, h.semanticSearchMessages, map[string]any{"query": "fixture", "collection": "empty"})
 	assert.Equal(3, calls)
-	result, err := h.semanticSearchMessages(t.Context(), toolRequest{arguments: map[string]any{"query": "subject:fixture", "collection": "empty"}})
+	result, err := h.semanticSearchMessages(t.Context(), contract.Request{Arguments: map[string]any{"query": "subject:fixture", "collection": "empty"}})
 	require.NoError(err)
-	assert.True(result.isError)
+	assert.True(result.IsError)
 	assert.Contains(resultText(t, result), "missing_free_text")
 	assert.Equal(3, calls)
 }

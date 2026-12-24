@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/google/jsonschema-go/jsonschema"
+	"go.kenn.io/msgvault/internal/mcp/contract"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
 
@@ -46,46 +47,46 @@ func explainPersonTierDefinition() toolDefinition {
 	return d
 }
 
-func (h *handlers) previewPersonTiers(ctx context.Context, _ toolRequest) (*toolResult, error) {
+func (h *handlers) previewPersonTiers(ctx context.Context, _ contract.Request) (*contract.Result, error) {
 	preview, err := h.personTierBackend.PreviewPersonTiers(ctx)
 	if err != nil {
 		if result := personTierDaemonError(err); result != nil {
 			return result, nil
 		}
-		return nil, newInternalError("preview person tiers", err)
+		return nil, contract.NewInternalError("preview person tiers", err)
 	}
-	return jsonResult(preview)
+	return contract.JSONResult(preview)
 }
 
-func (h *handlers) explainPersonTier(ctx context.Context, req toolRequest) (*toolResult, error) {
+func (h *handlers) explainPersonTier(ctx context.Context, req contract.Request) (*contract.Result, error) {
 	personID, err := requiredPeopleID(req.GetArguments(), toolArgPersonID)
 	if err != nil {
-		return toolErrorResult(err.Error()), nil
+		return contract.ErrorResult(err.Error()), nil
 	}
 	explanation, err := h.personTierBackend.ExplainPersonTier(ctx, personID)
 	if err != nil {
 		if result := personTierDaemonError(err); result != nil {
 			return result, nil
 		}
-		return nil, newInternalError("explain person tier", err)
+		return nil, contract.NewInternalError("explain person tier", err)
 	}
-	return jsonResult(explanation)
+	return contract.JSONResult(explanation)
 }
 
 // personTierDaemonError turns the daemon errors a caller can act on into tool
 // errors; anything else stays an internal error.
-func personTierDaemonError(err error) *toolResult {
+func personTierDaemonError(err error) *contract.Result {
 	var coded daemonAPIErrorCoder
 	if !errors.As(err, &coded) {
 		return nil
 	}
 	switch coded.APIErrorCode() {
 	case "person_profile_not_found":
-		return toolErrorResult("person_profile_not_found: no saved person has this ID")
+		return contract.ErrorResult("person_profile_not_found: no saved person has this ID")
 	case "activity_projection_rebuilding":
-		return toolErrorResult("activity_projection_rebuilding: the activity projection is rebuilding under new settings; retry once it finishes")
+		return contract.ErrorResult("activity_projection_rebuilding: the activity projection is rebuilding under new settings; retry once it finishes")
 	case "person_tiers_config_invalid":
-		return toolErrorResult("person_tiers_config_invalid: the [people.tiers] settings are invalid; the owner must fix the config")
+		return contract.ErrorResult("person_tiers_config_invalid: the [people.tiers] settings are invalid; the owner must fix the config")
 	default:
 		return nil
 	}

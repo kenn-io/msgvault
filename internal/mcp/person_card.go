@@ -6,6 +6,7 @@ import (
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"go.kenn.io/msgvault/internal/daemonclient"
+	"go.kenn.io/msgvault/internal/mcp/contract"
 	"go.kenn.io/msgvault/internal/personcard"
 )
 
@@ -37,14 +38,14 @@ func getPersonCardDefinition() toolDefinition {
 	return definition
 }
 
-func (h *handlers) getPersonCard(ctx context.Context, req toolRequest) (*toolResult, error) {
+func (h *handlers) getPersonCard(ctx context.Context, req contract.Request) (*contract.Result, error) {
 	if h.delegatedOnly || h.personCards == nil {
-		return toolErrorResult("Person cards require owner access"), nil
+		return contract.ErrorResult("Person cards require owner access"), nil
 	}
 	args := req.GetArguments()
 	ref, _ := args["ref"].(string)
 	if strings.TrimSpace(ref) == "" {
-		return toolErrorResult("ref is required"), nil
+		return contract.ErrorResult("ref is required"), nil
 	}
 	opts := personcard.Options{
 		MaxItems: personcard.DefaultMaxItems,
@@ -53,7 +54,7 @@ func (h *handlers) getPersonCard(ctx context.Context, req toolRequest) (*toolRes
 	}
 	asOf, err := meetingTimestampArg(args, "as_of")
 	if err != nil {
-		return toolErrorResult(err.Error()), nil
+		return contract.ErrorResult(err.Error()), nil
 	}
 	if asOf != nil {
 		opts.AsOf = *asOf
@@ -68,7 +69,7 @@ func (h *handlers) getPersonCard(ctx context.Context, req toolRequest) (*toolRes
 		if _, ok := args[field.name]; ok {
 			value, err := positiveInt64Arg(args, field.name)
 			if err != nil {
-				return toolErrorResult(err.Error()), nil
+				return contract.ErrorResult(err.Error()), nil
 			}
 			*field.dst = int(value)
 		}
@@ -78,7 +79,7 @@ func (h *handlers) getPersonCard(ctx context.Context, req toolRequest) (*toolRes
 	}
 	result, err := h.personCards.GetPersonCard(ctx, ref, opts)
 	if err != nil {
-		return toolErrorResult(err.Error()), nil
+		return contract.ErrorResult(err.Error()), nil
 	}
-	return jsonResult(result)
+	return contract.JSONResult(result)
 }

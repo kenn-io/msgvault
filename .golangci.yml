@@ -254,7 +254,7 @@ linters:
               - go.kenn.io/msgvault/cmd/msgvault/cmd=260000
               - go.kenn.io/msgvault/internal/api=146000
               - go.kenn.io/msgvault/internal/beeper=44000
-              - go.kenn.io/msgvault/internal/mcp=35300
+              - go.kenn.io/msgvault/internal/mcp=35050
               - go.kenn.io/msgvault/internal/query=54000
               - go.kenn.io/msgvault/internal/store=222000
               - go.kenn.io/msgvault/internal/store_test=150000

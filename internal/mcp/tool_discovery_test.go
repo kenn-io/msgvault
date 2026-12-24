@@ -220,7 +220,7 @@ func TestToolDiscoveryFullMetadataAndStableOrdering(t *testing.T) {
 	result, err := discoverTools(definitions, "fixture", 20)
 	must.NoError(err)
 	var response toolDiscoveryResponse
-	must.NoError(json.Unmarshal(result.structuredContent, &response))
+	must.NoError(json.Unmarshal(result.StructuredContent, &response))
 	must.Len(response.Results, 20)
 	assertions.True(response.Truncated)
 	for i, item := range response.Results {
@@ -234,7 +234,7 @@ func TestToolDiscoveryFullMetadataAndStableOrdering(t *testing.T) {
 	slices.Reverse(definitions)
 	again, err := discoverTools(definitions, "fixture", 20)
 	must.NoError(err)
-	assertions.JSONEq(string(result.structuredContent), string(again.structuredContent))
+	assertions.JSONEq(string(result.StructuredContent), string(again.StructuredContent))
 	for _, tc := range []struct {
 		query        string
 		limit, count int
@@ -245,7 +245,7 @@ func TestToolDiscoveryFullMetadataAndStableOrdering(t *testing.T) {
 		result, err := discoverTools(definitions, tc.query, tc.limit)
 		must.NoError(err)
 		var response toolDiscoveryResponse
-		must.NoError(json.Unmarshal(result.structuredContent, &response))
+		must.NoError(json.Unmarshal(result.StructuredContent, &response))
 		assertions.NotNil(response.Results)
 		assertions.Len(response.Results, tc.count)
 		assertions.Equal(tc.truncated, response.Truncated)

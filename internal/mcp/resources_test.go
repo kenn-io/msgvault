@@ -23,6 +23,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/deletion"
+	"go.kenn.io/msgvault/internal/mcp/contract"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/querytest"
 	"go.kenn.io/msgvault/internal/vector"
@@ -933,8 +934,8 @@ func task4SerializationFailureHandler(sentinel string) http.Handler {
 	sdkmcp.AddTool[map[string]any, any](server, &sdkmcp.Tool{
 		Name:        "task4_marshal_failure",
 		InputSchema: closedObject(map[string]*jsonschema.Schema{}),
-	}, officialToolHandler(func(context.Context, toolRequest) (*toolResult, error) {
-		return jsonResult(task4MarshalFailure{err: errors.New(sentinel)})
+	}, officialToolHandler(func(context.Context, contract.Request) (*contract.Result, error) {
+		return contract.JSONResult(task4MarshalFailure{err: errors.New(sentinel)})
 	}))
 	return sdkmcp.NewStreamableHTTPHandler(
 		func(*http.Request) *sdkmcp.Server { return server },

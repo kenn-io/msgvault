@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/mcp/contract"
 	"go.kenn.io/msgvault/internal/query/querytest"
 )
 
@@ -61,15 +62,15 @@ func TestStageDeletionSelectionRefusesAmbiguousInputBeforeDaemon(t *testing.T) {
 		{"selection": selection, "account": "owner@example.com"},
 		{"selection": map[string]any{"mode": "all_matching", "operation_token": "token"}},
 	} {
-		result, err := h.stageDeletion(t.Context(), toolRequest{arguments: args})
+		result, err := h.stageDeletion(t.Context(), contract.Request{Arguments: args})
 		require.NoError(t, err)
-		assert.True(t, result.isError)
+		assert.True(t, result.IsError)
 	}
 	assert.Empty(t, backend.names)
 
-	result, err := (&handlers{}).stageDeletion(t.Context(), toolRequest{arguments: map[string]any{"selection": selection}})
+	result, err := (&handlers{}).stageDeletion(t.Context(), contract.Request{Arguments: map[string]any{"selection": selection}})
 	require.NoError(t, err)
-	assert.True(t, result.isError)
+	assert.True(t, result.IsError)
 }
 
 // Stateless HTTP before protocol 2026-07-28 cannot ask the client to confirm,

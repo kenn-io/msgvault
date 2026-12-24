@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"go.kenn.io/msgvault/internal/daemonclient"
+	"go.kenn.io/msgvault/internal/mcp/contract"
 	"go.kenn.io/msgvault/internal/peoplebrowser"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/textutil"
@@ -242,7 +243,7 @@ func getPersonProfileDefinition(_ *handlers) toolDefinition {
 			"vcard_uid":     stringSchema("Current or retired person vCard UID, or UID from a bound CardDAV card"),
 		}),
 		outputSchemaFor[getPersonProfileResponse](),
-		func(h *handlers, ctx context.Context, req toolRequest) (*toolResult, error) {
+		func(h *handlers, ctx context.Context, req contract.Request) (*contract.Result, error) {
 			return h.getPersonProfile(ctx, req)
 		},
 	)
@@ -250,16 +251,16 @@ func getPersonProfileDefinition(_ *handlers) toolDefinition {
 	return definition
 }
 
-func (h *handlers) getPersonProfile(ctx context.Context, req toolRequest) (*toolResult, error) {
+func (h *handlers) getPersonProfile(ctx context.Context, req contract.Request) (*contract.Result, error) {
 	args := req.GetArguments()
 	_, hasPersonID := args[toolArgPersonID]
 	rawUID, hasUID := args["vcard_uid"]
 	if hasPersonID == hasUID {
-		return toolErrorResult("provide exactly one of person_id or vcard_uid"), nil
+		return contract.ErrorResult("provide exactly one of person_id or vcard_uid"), nil
 	}
 	reader, ok := h.peopleBackend.(peoplebrowser.ProfileReader)
 	if !ok {
-		return nil, newInternalError("get person profile", errors.New("durable profile reads are unavailable"))
+		return nil, contract.NewInternalError("get person profile", errors.New("durable profile reads are unavailable"))
 	}
 	var profile *peoplebrowser.PersonProfile
 	var err error
@@ -267,34 +268,34 @@ func (h *handlers) getPersonProfile(ctx context.Context, req toolRequest) (*tool
 		uid, valid := rawUID.(string)
 		uid = strings.TrimSpace(uid)
 		if !valid || uid == "" {
-			return toolErrorResult("vcard_uid must be non-empty text"), nil
+			return contract.ErrorResult("vcard_uid must be non-empty text"), nil
 		}
 		uidReader, supported := h.peopleBackend.(peoplebrowser.ProfileUIDReader)
 		if !supported {
-			return nil, newInternalError("get person profile", errors.New("UID-based profile reads are unavailable"))
+			return nil, contract.NewInternalError("get person profile", errors.New("UID-based profile reads are unavailable"))
 		}
 		profile, err = uidReader.GetPersonProfileByUID(ctx, uid)
 	} else {
 		personID, idErr := requiredPeopleID(args, toolArgPersonID)
 		if idErr != nil {
-			return toolErrorResult(idErr.Error()), nil
+			return contract.ErrorResult(idErr.Error()), nil
 		}
 		profile, err = reader.GetPersonProfile(ctx, personID)
 	}
 	if err != nil {
 		if personProfileMissing(err) {
-			return toolErrorResult(personProfileNotFoundMessage), nil
+			return contract.ErrorResult(personProfileNotFoundMessage), nil
 		}
 		var coded daemonAPIErrorCoder
 		if errors.As(err, &coded) && coded.APIErrorCode() == "person_uid_ambiguous" {
-			return toolErrorResult("vcard_uid is mapped to multiple people; use person_id from search_people"), nil
+			return contract.ErrorResult("vcard_uid is mapped to multiple people; use person_id from search_people"), nil
 		}
-		return nil, newInternalError("get person profile", err)
+		return nil, contract.NewInternalError("get person profile", err)
 	}
 	if profile == nil {
-		return nil, newInternalError("get person profile", errors.New("empty response"))
+		return nil, contract.NewInternalError("get person profile", errors.New("empty response"))
 	}
-	return jsonResult(personProfileResponse(*profile))
+	return contract.JSONResult(personProfileResponse(*profile))
 }
 
 func personProfileResponse(profile peoplebrowser.PersonProfile) getPersonProfileResponse {

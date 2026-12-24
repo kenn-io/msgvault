@@ -7,6 +7,7 @@ import (
 	"reflect"
 
 	"github.com/google/jsonschema-go/jsonschema"
+	"go.kenn.io/msgvault/internal/mcp/contract"
 	"go.kenn.io/msgvault/internal/timeline"
 )
 
@@ -96,7 +97,7 @@ func timelineDefinition() toolDefinition {
 	return definition
 }
 
-func (h *handlers) timeline(ctx context.Context, request toolRequest) (*toolResult, error) {
+func (h *handlers) timeline(ctx context.Context, request contract.Request) (*contract.Result, error) {
 	args := request.GetArguments()
 	req := timeline.Request{Format: "markdown"}
 	var mode string
@@ -123,14 +124,14 @@ func (h *handlers) timeline(ctx context.Context, request toolRequest) (*toolResu
 				Candidates []timeline.Candidate `json:"candidates"`
 			}{Error: "ambiguous_reference", Candidates: ambiguous.Candidates}, json.Deterministic(true))
 			if marshalErr != nil {
-				return nil, newInternalError("marshal ambiguous timeline candidates", marshalErr)
+				return nil, contract.NewInternalError("marshal ambiguous timeline candidates", marshalErr)
 			}
-			return toolErrorResult(string(data)), nil
+			return contract.ErrorResult(string(data)), nil
 		}
-		return toolErrorResult(err.Error()), nil
+		return contract.ErrorResult(err.Error()), nil
 	}
 	if req.Format == "markdown" {
-		return jsonResult(timelineToolResponse{Format: "markdown", Markdown: markdown})
+		return contract.JSONResult(timelineToolResponse{Format: "markdown", Markdown: markdown})
 	}
-	return jsonResult(timelineToolResponse{Format: "json", Timeline: result})
+	return contract.JSONResult(timelineToolResponse{Format: "json", Timeline: result})
 }

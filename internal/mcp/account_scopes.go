@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"go.kenn.io/msgvault/internal/mcp/contract"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
@@ -37,7 +38,7 @@ func (h *handlers) resolveAccount(ctx context.Context, account string) (accountS
 		sourceID := *scopes[0].SourceID
 		accounts, err := h.engine.ListAccounts(ctx)
 		if err != nil {
-			return accountSelection{}, newInternalError("list accounts", err)
+			return accountSelection{}, contract.NewInternalError("list accounts", err)
 		}
 		if !slices.ContainsFunc(accounts, func(a query.AccountInfo) bool { return a.ID == sourceID }) {
 			return accountSelection{}, &expectedHandlerError{message: "account not found: " + account}
@@ -57,7 +58,7 @@ func (h *handlers) resolveAccount(ctx context.Context, account string) (accountS
 	}
 	known, knownErr := h.isConfirmedIdentity(ctx, address)
 	if knownErr != nil {
-		return accountSelection{}, newInternalError("list virtual accounts", knownErr)
+		return accountSelection{}, contract.NewInternalError("list virtual accounts", knownErr)
 	}
 	if !known {
 		return accountSelection{}, err
@@ -154,7 +155,7 @@ func (h *handlers) resolveForwardedAccount(ctx context.Context, account string) 
 	}
 	accounts, err := h.engine.ListAccounts(ctx)
 	if err != nil {
-		return "", nil, newInternalError("list accounts", err)
+		return "", nil, contract.NewInternalError("list accounts", err)
 	}
 	if slices.ContainsFunc(accounts, func(a query.AccountInfo) bool {
 		return strings.EqualFold(a.Identifier, account) || (a.DisplayName != "" && strings.EqualFold(a.DisplayName, account))

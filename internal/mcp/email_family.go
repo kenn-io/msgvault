@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/google/jsonschema-go/jsonschema"
+	"go.kenn.io/msgvault/internal/mcp/contract"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -23,23 +24,23 @@ func getEmailFamilyDefinition() toolDefinition {
 	return d
 }
 
-func (h *handlers) getEmailFamily(ctx context.Context, req toolRequest) (*toolResult, error) {
+func (h *handlers) getEmailFamily(ctx context.Context, req contract.Request) (*contract.Result, error) {
 	id, err := positiveInt64Arg(req.GetArguments(), "message_id")
 	if err != nil {
-		return toolErrorResult(err.Error()), nil
+		return contract.ErrorResult(err.Error()), nil
 	}
 	if h.emailFamilyBackend == nil {
-		return nil, newInternalError("get email family", errors.New("email family unavailable"))
+		return nil, contract.NewInternalError("get email family", errors.New("email family unavailable"))
 	}
 	family, err := h.emailFamilyBackend.EmailFamilyContext(ctx, id)
 	if errors.Is(err, store.ErrMessageNotFound) {
-		return toolErrorResult("not_found"), nil
+		return contract.ErrorResult("not_found"), nil
 	}
 	if err != nil {
-		return nil, newInternalError("get email family", err)
+		return nil, contract.NewInternalError("get email family", err)
 	}
 	if family == nil {
-		return nil, newInternalError("get email family", errors.New("empty email family response"))
+		return nil, contract.NewInternalError("get email family", errors.New("empty email family response"))
 	}
-	return jsonResult(family)
+	return contract.JSONResult(family)
 }

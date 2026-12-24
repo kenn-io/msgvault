@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"go.kenn.io/msgvault/internal/daemonclient"
+	"go.kenn.io/msgvault/internal/mcp/contract"
 	"go.kenn.io/msgvault/internal/peoplebrowser"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
@@ -88,7 +89,7 @@ func rejectIdentityMatchDefinition() toolDefinition {
 	return definition
 }
 
-func (h *handlers) listIdentityMatches(ctx context.Context, req toolRequest) (*toolResult, error) {
+func (h *handlers) listIdentityMatches(ctx context.Context, req contract.Request) (*contract.Result, error) {
 	args := req.GetArguments()
 	state, _ := args["state"].(string)
 	limit := int64(limitArg(args, "limit", 100))
@@ -100,16 +101,16 @@ func (h *handlers) listIdentityMatches(ctx context.Context, req toolRequest) (*t
 	}
 	offset, err := identityReviewOffset(args)
 	if err != nil {
-		return toolErrorResult(err.Error()), nil
+		return contract.ErrorResult(err.Error()), nil
 	}
 	page, err := h.identityReview.ListIdentityMatches(ctx, state, limit, offset)
 	if err != nil {
-		return toolErrorResult(daemonclient.SafeMCPError(err).Error()), nil
+		return contract.ErrorResult(daemonclient.SafeMCPError(err).Error()), nil
 	}
 	if page == nil {
-		return nil, newInternalError("list identity matches", errors.New("empty response"))
+		return nil, contract.NewInternalError("list identity matches", errors.New("empty response"))
 	}
-	return jsonResult(page)
+	return contract.JSONResult(page)
 }
 
 func identityReviewOffset(args map[string]any) (int64, error) {
@@ -125,53 +126,53 @@ func identityReviewOffset(args map[string]any) (int64, error) {
 	return int64(value), nil
 }
 
-func (h *handlers) getIdentityMatch(ctx context.Context, req toolRequest) (*toolResult, error) {
+func (h *handlers) getIdentityMatch(ctx context.Context, req contract.Request) (*contract.Result, error) {
 	id, err := requiredPeopleID(req.GetArguments(), "candidate_id")
 	if err != nil {
-		return toolErrorResult(err.Error()), nil
+		return contract.ErrorResult(err.Error()), nil
 	}
 	candidate, err := h.identityReview.GetIdentityMatch(ctx, id)
 	if err != nil {
-		return toolErrorResult(daemonclient.SafeMCPError(err).Error()), nil
+		return contract.ErrorResult(daemonclient.SafeMCPError(err).Error()), nil
 	}
 	if candidate == nil {
-		return nil, newInternalError("get identity match", errors.New("empty response"))
+		return nil, contract.NewInternalError("get identity match", errors.New("empty response"))
 	}
-	return jsonResult(candidate)
+	return contract.JSONResult(candidate)
 }
 
-func (h *handlers) acceptIdentityMatch(ctx context.Context, req toolRequest) (*toolResult, error) {
+func (h *handlers) acceptIdentityMatch(ctx context.Context, req contract.Request) (*contract.Result, error) {
 	return h.decideIdentityMatch(ctx, req, true)
 }
 
-func (h *handlers) rejectIdentityMatch(ctx context.Context, req toolRequest) (*toolResult, error) {
+func (h *handlers) rejectIdentityMatch(ctx context.Context, req contract.Request) (*contract.Result, error) {
 	return h.decideIdentityMatch(ctx, req, false)
 }
 
-func (h *handlers) decideIdentityMatch(ctx context.Context, req toolRequest, accept bool) (*toolResult, error) {
+func (h *handlers) decideIdentityMatch(ctx context.Context, req contract.Request, accept bool) (*contract.Result, error) {
 	args := req.GetArguments()
 	id, err := requiredPeopleID(args, "candidate_id")
 	if err != nil {
-		return toolErrorResult(err.Error()), nil
+		return contract.ErrorResult(err.Error()), nil
 	}
 	token, ok := args["review_token"].(string)
 	if !ok || strings.TrimSpace(token) == "" {
-		return toolErrorResult("review_token is required; read the match before deciding"), nil
+		return contract.ErrorResult("review_token is required; read the match before deciding"), nil
 	}
 	var notes *string
 	if raw, present := args["notes"]; present {
 		value, ok := raw.(string)
 		if !ok {
-			return toolErrorResult("notes must be text"), nil
+			return contract.ErrorResult("notes must be text"), nil
 		}
 		notes = &value
 	}
 	candidate, err := h.identityReview.GetIdentityMatch(ctx, id)
 	if err != nil {
-		return toolErrorResult(daemonclient.SafeMCPError(err).Error()), nil
+		return contract.ErrorResult(daemonclient.SafeMCPError(err).Error()), nil
 	}
 	if candidate == nil {
-		return nil, newInternalError("read identity match confirmation", errors.New("empty response"))
+		return nil, contract.NewInternalError("read identity match confirmation", errors.New("empty response"))
 	}
 	action := "Reject"
 	if accept {
@@ -213,27 +214,27 @@ func (h *handlers) decideIdentityMatch(ctx context.Context, req toolRequest, acc
 	} else {
 		message.WriteString("Rejecting records that this suggestion should not link these identities. The suggestion remains in history.")
 	}
-	if err := req.confirmUserAction(ctx, message.String()); err != nil {
-		return confirmationToolError(err)
+	if err := req.ConfirmUserAction(ctx, message.String()); err != nil {
+		return contract.ConfirmationToolError(err)
 	}
 	if accept {
 		result, err := h.identityReview.AcceptIdentityMatch(ctx, id, token, notes)
 		if err != nil {
-			return toolErrorResult(daemonclient.SafeMCPError(err).Error()), nil
+			return contract.ErrorResult(daemonclient.SafeMCPError(err).Error()), nil
 		}
 		if result == nil {
-			return nil, newInternalError("accept identity match", errors.New("empty response"))
+			return nil, contract.NewInternalError("accept identity match", errors.New("empty response"))
 		}
-		return jsonResult(result)
+		return contract.JSONResult(result)
 	}
 	result, err := h.identityReview.RejectIdentityMatch(ctx, id, token, notes)
 	if err != nil {
-		return toolErrorResult(daemonclient.SafeMCPError(err).Error()), nil
+		return contract.ErrorResult(daemonclient.SafeMCPError(err).Error()), nil
 	}
 	if result == nil {
-		return nil, newInternalError("reject identity match", errors.New("empty response"))
+		return nil, contract.NewInternalError("reject identity match", errors.New("empty response"))
 	}
-	return jsonResult(result)
+	return contract.JSONResult(result)
 }
 
 func (h *handlers) identityConfirmationEndpoint(ctx context.Context, kind string, id int64) string {

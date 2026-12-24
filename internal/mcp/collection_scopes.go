@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/google/jsonschema-go/jsonschema"
+	"go.kenn.io/msgvault/internal/mcp/contract"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -29,20 +30,20 @@ func listMessageCollectionsDefinition() toolDefinition {
 	return d
 }
 
-func (h *handlers) listMessageCollections(ctx context.Context, _ toolRequest) (*toolResult, error) {
+func (h *handlers) listMessageCollections(ctx context.Context, _ contract.Request) (*contract.Result, error) {
 	lister, ok := h.engine.(query.CollectionScopeLister)
 	if !ok {
-		return toolErrorResult("message collections are unavailable"), nil
+		return contract.ErrorResult("message collections are unavailable"), nil
 	}
 	scopes, err := lister.ListCollectionScopes(ctx)
 	if err != nil {
-		return nil, newInternalError("list message collections", err)
+		return nil, contract.NewInternalError("list message collections", err)
 	}
 	out := messageCollectionsResponse{Collections: make([]messageCollection, 0, len(scopes))}
 	for _, scope := range scopes {
 		out.Collections = append(out.Collections, messageCollection{Name: scope.Name, SourceIDs: append([]int64{}, scope.SourceIDs...)})
 	}
-	return jsonResult(out)
+	return contract.JSONResult(out)
 }
 
 func (h *handlers) resolveReadSelection(ctx context.Context, account string, args map[string]any) (accountSelection, error) {
@@ -65,7 +66,7 @@ func (h *handlers) resolveReadSelection(ctx context.Context, account string, arg
 		return accountSelection{}, &expectedHandlerError{message: "collection not found: " + collection}
 	}
 	if err != nil {
-		return accountSelection{}, newInternalError("get message collection", err)
+		return accountSelection{}, contract.NewInternalError("get message collection", err)
 	}
 	return accountSelection{sourceIDs: append([]int64{}, scope.SourceIDs...)}, nil
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/google/jsonschema-go/jsonschema"
+	"go.kenn.io/msgvault/internal/mcp/contract"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -21,7 +22,7 @@ func findChatDefinition() toolDefinition {
 			toolArgLimit:    boundedIntegerWithDefault("Maximum results (default 20, max 100)", 1, 100, store.DefaultChatDiscoveryLimit),
 			toolArgSourceID: safeIDSchema("Optional archived source ID"),
 		}, toolArgQuery), outputSchemaFor[store.ChatDiscoveryPage](),
-		func(h *handlers, ctx context.Context, req toolRequest) (*toolResult, error) {
+		func(h *handlers, ctx context.Context, req contract.Request) (*contract.Result, error) {
 			return h.findChat(ctx, req)
 		},
 	)
@@ -29,23 +30,23 @@ func findChatDefinition() toolDefinition {
 	return definition
 }
 
-func (h *handlers) findChat(ctx context.Context, req toolRequest) (*toolResult, error) {
+func (h *handlers) findChat(ctx context.Context, req contract.Request) (*contract.Result, error) {
 	args := req.GetArguments()
 	source, err := positiveInt64Arg(args, toolArgSourceID)
 	if err != nil {
-		return toolErrorResult(err.Error()), nil
+		return contract.ErrorResult(err.Error()), nil
 	}
 	q := store.ChatDiscoveryQuery{Query: stringArgument(args, toolArgQuery), Limit: limitArg(args, toolArgLimit, store.DefaultChatDiscoveryLimit), SourceID: source}
 	if err := store.ValidateChatDiscoveryQuery(q); err != nil {
-		return toolErrorResult(err.Error()), nil
+		return contract.ErrorResult(err.Error()), nil
 	}
 	page, err := h.chatDiscoveryBackend.SearchChats(ctx, q)
 	if err != nil {
 		var coded daemonAPIErrorCoder
 		if errors.As(err, &coded) && coded.APIErrorCode() == "invalid_query" {
-			return toolErrorResult("invalid_query: chat discovery query is invalid"), nil
+			return contract.ErrorResult("invalid_query: chat discovery query is invalid"), nil
 		}
-		return nil, newInternalError("find chat", err)
+		return nil, contract.NewInternalError("find chat", err)
 	}
-	return jsonResult(page)
+	return contract.JSONResult(page)
 }

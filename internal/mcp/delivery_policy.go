@@ -7,6 +7,7 @@ import (
 	"fmt"
 
 	"go.kenn.io/msgvault/internal/daemonclient"
+	"go.kenn.io/msgvault/internal/mcp/contract"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -29,7 +30,7 @@ var stableDeliveryPolicyDefinitions = []toolDefinition{
 	explicitlyConfirmedWriteDefinition(ToolClearDeliveryPolicy, "Clear a delivery policy override back to inheritance after owner confirmation (omit endpoint for person default; requires expected_revision and reason).", outputSchemaFor[store.DeliveryPolicyWrite](), outputSchemaFor[store.DeliveryPolicyReceipt](), (*handlers).clearDeliveryPolicy, toolSecurityDeliveryPolicyWrite),
 }
 
-func decodeDeliveryToolArgs(req toolRequest, dst any) error {
+func decodeDeliveryToolArgs(req contract.Request, dst any) error {
 	data, err := json.Marshal(req.GetArguments())
 	if err != nil {
 		return err
@@ -37,50 +38,50 @@ func decodeDeliveryToolArgs(req toolRequest, dst any) error {
 	return json.Unmarshal(data, dst)
 }
 
-func deliveryPolicyResult(value any, err error) (*toolResult, error) {
+func deliveryPolicyResult(value any, err error) (*contract.Result, error) {
 	if err != nil {
-		return toolErrorResult(daemonclient.SafeMCPError(err).Error()), nil
+		return contract.ErrorResult(daemonclient.SafeMCPError(err).Error()), nil
 	}
 	if value == nil {
-		return nil, newInternalError("delivery policy daemon response", errors.New("empty response"))
+		return nil, contract.NewInternalError("delivery policy daemon response", errors.New("empty response"))
 	}
-	return jsonResult(value)
+	return contract.JSONResult(value)
 }
 
-func (h *handlers) getDeliveryPolicy(ctx context.Context, req toolRequest) (*toolResult, error) {
+func (h *handlers) getDeliveryPolicy(ctx context.Context, req contract.Request) (*contract.Result, error) {
 	var query store.DeliveryPolicyQuery
 	if err := decodeDeliveryToolArgs(req, &query); err != nil {
-		return toolErrorResult("invalid_policy: " + store.ErrDeliveryPolicyInvalid.Error()), nil //nolint:nilerr // MCP tool errors are returned as error results.
+		return contract.ErrorResult("invalid_policy: " + store.ErrDeliveryPolicyInvalid.Error()), nil //nolint:nilerr // MCP tool errors are returned as error results.
 	}
 	state, err := h.deliveryPolicies.GetDeliveryPolicy(ctx, query)
 	return deliveryPolicyResult(state, err)
 }
 
-func (h *handlers) setDeliveryPolicy(ctx context.Context, req toolRequest) (*toolResult, error) {
+func (h *handlers) setDeliveryPolicy(ctx context.Context, req contract.Request) (*contract.Result, error) {
 	return h.writeDeliveryPolicy(ctx, req, false)
 }
 
-func (h *handlers) clearDeliveryPolicy(ctx context.Context, req toolRequest) (*toolResult, error) {
+func (h *handlers) clearDeliveryPolicy(ctx context.Context, req contract.Request) (*contract.Result, error) {
 	return h.writeDeliveryPolicy(ctx, req, true)
 }
 
-func (h *handlers) writeDeliveryPolicy(ctx context.Context, req toolRequest, reset bool) (*toolResult, error) {
+func (h *handlers) writeDeliveryPolicy(ctx context.Context, req contract.Request, reset bool) (*contract.Result, error) {
 	var write store.DeliveryPolicyWrite
 	if err := decodeDeliveryToolArgs(req, &write); err != nil {
-		return toolErrorResult("invalid_policy: " + store.ErrDeliveryPolicyInvalid.Error()), nil //nolint:nilerr // MCP tool errors are returned as error results.
+		return contract.ErrorResult("invalid_policy: " + store.ErrDeliveryPolicyInvalid.Error()), nil //nolint:nilerr // MCP tool errors are returned as error results.
 	}
 	write.Clear = reset
 	details, err := json.Marshal(write, json.Deterministic(true))
 	if err != nil {
-		return toolErrorResult("invalid_policy"), nil //nolint:nilerr // MCP tool errors are returned as error results.
+		return contract.ErrorResult("invalid_policy"), nil //nolint:nilerr // MCP tool errors are returned as error results.
 	}
 	action := "Set"
 	if reset {
 		action = "Clear"
 	}
 	prompt := fmt.Sprintf("%s delivery policy: %s. No message will be sent.", action, details)
-	if err := req.confirmUserAction(ctx, prompt); err != nil {
-		return confirmationToolError(err)
+	if err := req.ConfirmUserAction(ctx, prompt); err != nil {
+		return contract.ConfirmationToolError(err)
 	}
 	var receipt *store.DeliveryPolicyReceipt
 	if reset {

@@ -7,6 +7,7 @@ import (
 	"github.com/google/jsonschema-go/jsonschema"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/emailtags"
+	"go.kenn.io/msgvault/internal/mcp/contract"
 )
 
 const ToolGetMessageTags = "get_message_tags"
@@ -37,17 +38,17 @@ func messageTagDefinition(write bool) toolDefinition {
 	definition.annotations.OpenWorldHint = &yes
 	return definition
 }
-func (h *handlers) getMessageTags(ctx context.Context, req toolRequest) (*toolResult, error) {
+func (h *handlers) getMessageTags(ctx context.Context, req contract.Request) (*contract.Result, error) {
 	return h.messageTagsCall(ctx, req, false)
 }
-func (h *handlers) updateMessageTags(ctx context.Context, req toolRequest) (*toolResult, error) {
+func (h *handlers) updateMessageTags(ctx context.Context, req contract.Request) (*contract.Result, error) {
 	return h.messageTagsCall(ctx, req, true)
 }
-func (h *handlers) messageTagsCall(ctx context.Context, req toolRequest, write bool) (*toolResult, error) {
+func (h *handlers) messageTagsCall(ctx context.Context, req contract.Request, write bool) (*contract.Result, error) {
 	args := req.GetArguments()
 	id, err := getIDArg(args, "message_id")
 	if err != nil {
-		return toolErrorResult(err.Error()), nil
+		return contract.ErrorResult(err.Error()), nil
 	}
 	mailbox, _ := args["mailbox"].(string)
 	var change *emailtags.MessageTagChange
@@ -57,12 +58,12 @@ func (h *handlers) messageTagsCall(ctx context.Context, req toolRequest, write b
 		for _, field := range []string{"add", "remove"} {
 			values, ok := args[field].([]any)
 			if !ok && args[field] != nil {
-				return toolErrorResult(field + " must be an array of strings"), nil
+				return contract.ErrorResult(field + " must be an array of strings"), nil
 			}
 			for _, value := range values {
 				tag, ok := value.(string)
 				if !ok {
-					return toolErrorResult(field + " must contain strings"), nil
+					return contract.ErrorResult(field + " must contain strings"), nil
 				}
 				if field == "add" {
 					change.Add = append(change.Add, tag)
@@ -76,17 +77,17 @@ func (h *handlers) messageTagsCall(ctx context.Context, req toolRequest, write b
 	if err != nil {
 		return messageTagErrorResult(err)
 	}
-	return jsonResult(value)
+	return contract.JSONResult(value)
 }
 
 // messageTagErrorResult preserves structured partial outcomes from the daemon.
-func messageTagErrorResult(err error) (*toolResult, error) {
+func messageTagErrorResult(err error) (*contract.Result, error) {
 	if failure, ok := errors.AsType[*emailtags.MessageTagError](err); ok {
-		result, encodeErr := jsonResult(failure)
+		result, encodeErr := contract.JSONResult(failure)
 		if result != nil {
-			result.isError = true
+			result.IsError = true
 		}
 		return result, encodeErr
 	}
-	return toolErrorResult(daemonclient.SafeMCPError(err).Error()), nil
+	return contract.ErrorResult(daemonclient.SafeMCPError(err).Error()), nil
 }

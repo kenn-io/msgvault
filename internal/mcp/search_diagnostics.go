@@ -9,6 +9,7 @@ import (
 	"net"
 
 	"go.kenn.io/msgvault/internal/daemonclient"
+	"go.kenn.io/msgvault/internal/mcp/contract"
 	"go.kenn.io/msgvault/internal/vector"
 )
 
@@ -115,7 +116,7 @@ func searchDeadlineToolError(
 	limit int,
 	forwarded bool,
 	diag searchPhaseDiagnostics,
-) (*toolResult, bool) {
+) (*contract.Result, bool) {
 	code, ok := classifyMCPSearchDeadlineError(ctx, err)
 	if !ok {
 		return nil, false
@@ -163,7 +164,7 @@ func searchDeadlineToolError(
 
 	encoded, marshalErr := json.Marshal(diag)
 	if marshalErr != nil {
-		return toolErrorResult(fmt.Sprintf("%s: %s", code, summary)), true
+		return contract.ErrorResult(fmt.Sprintf("%s: %s", code, summary)), true
 	}
-	return toolErrorResult(fmt.Sprintf("%s: %s (%s)", code, summary, string(encoded))), true
+	return contract.ErrorResult(fmt.Sprintf("%s: %s (%s)", code, summary, string(encoded))), true
 }

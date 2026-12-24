@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/mcp/contract"
 	"go.kenn.io/msgvault/internal/peoplebrowser"
 	"go.kenn.io/msgvault/internal/query/querytest"
 	"go.kenn.io/msgvault/internal/store"
@@ -147,10 +148,10 @@ func TestMCPListDirectoryPeopleSanitizesUnavailableAndNilPages(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			backend := &directoryPeopleBackend{page: test.page, err: test.err}
 			h := &handlers{engine: &querytest.MockEngine{}, directoryBackend: backend}
-			result, err := h.listDirectoryPeople(t.Context(), toolRequest{arguments: map[string]any{}})
+			result, err := h.listDirectoryPeople(t.Context(), contract.Request{Arguments: map[string]any{}})
 			require.Error(t, err)
 			assert.Nil(t, result)
-			var internal *internalError
+			var internal *contract.InternalError
 			assert.ErrorAs(t, err, &internal)
 		})
 	}
@@ -160,10 +161,10 @@ func TestMCPListDirectoryPeopleRequiresDirectoryLister(t *testing.T) {
 	require := require.New(t)
 	result, err := (&handlers{
 		engine: &querytest.MockEngine{},
-	}).listDirectoryPeople(t.Context(), toolRequest{arguments: map[string]any{}})
+	}).listDirectoryPeople(t.Context(), contract.Request{Arguments: map[string]any{}})
 	require.Error(err)
 	assert.Nil(t, result)
-	var internal *internalError
+	var internal *contract.InternalError
 	require.ErrorAs(err, &internal)
 }
 

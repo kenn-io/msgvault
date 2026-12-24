@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/jsonschema-go/jsonschema"
+	"go.kenn.io/msgvault/internal/mcp/contract"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -41,7 +42,7 @@ func listDirectoryPeopleDefinition(_ *handlers) toolDefinition {
 			"primary_channel":     stringSchema("Curated primary communication channel"),
 		}),
 		outputSchemaFor[store.DirectoryPeoplePage](),
-		func(h *handlers, ctx context.Context, req toolRequest) (*toolResult, error) {
+		func(h *handlers, ctx context.Context, req contract.Request) (*contract.Result, error) {
 			return h.listDirectoryPeople(ctx, req)
 		},
 	)
@@ -49,15 +50,15 @@ func listDirectoryPeopleDefinition(_ *handlers) toolDefinition {
 	return definition
 }
 
-func (h *handlers) listDirectoryPeople(ctx context.Context, req toolRequest) (*toolResult, error) {
+func (h *handlers) listDirectoryPeople(ctx context.Context, req contract.Request) (*contract.Result, error) {
 	args := req.GetArguments()
 	afterValue, hasAfter, err := parseDirectoryDate(args, "last_contact_after")
 	if err != nil {
-		return toolErrorResult(err.Error()), nil
+		return contract.ErrorResult(err.Error()), nil
 	}
 	beforeValue, hasBefore, err := parseDirectoryDate(args, "last_contact_before")
 	if err != nil {
-		return toolErrorResult(err.Error()), nil
+		return contract.ErrorResult(err.Error()), nil
 	}
 	var after, before *time.Time
 	if hasAfter {
@@ -69,7 +70,7 @@ func (h *handlers) listDirectoryPeople(ctx context.Context, req toolRequest) (*t
 
 	organizationID, err := nonnegativeInt64Arg(args, "organization_id")
 	if err != nil {
-		return toolErrorResult(err.Error()), nil
+		return contract.ErrorResult(err.Error()), nil
 	}
 	query := store.DirectoryPeopleQuery{
 		OrganizationID:    organizationID,
@@ -89,10 +90,10 @@ func (h *handlers) listDirectoryPeople(ctx context.Context, req toolRequest) (*t
 	if _, ok := args["due_within_days"]; ok {
 		days64, err := nonnegativeInt64Arg(args, "due_within_days")
 		if err != nil {
-			return toolErrorResult(err.Error()), nil
+			return contract.ErrorResult(err.Error()), nil
 		}
 		if query.Cadence != "due" || days64 > 3660 {
-			return toolErrorResult("due_within_days requires cadence=due and an integer from 0 to 3660"), nil
+			return contract.ErrorResult("due_within_days requires cadence=due and an integer from 0 to 3660"), nil
 		}
 		days := int(days64)
 		query.DueWithinDays = &days
@@ -102,19 +103,19 @@ func (h *handlers) listDirectoryPeople(ctx context.Context, req toolRequest) (*t
 	}
 
 	if h.directoryBackend == nil {
-		return nil, newInternalError("list directory people", errors.New("directory listing is unavailable"))
+		return nil, contract.NewInternalError("list directory people", errors.New("directory listing is unavailable"))
 	}
 	page, err := h.directoryBackend.ListDirectoryPeople(ctx, query)
 	if err != nil {
 		if result := directoryDaemonError(err); result != nil {
 			return result, nil
 		}
-		return nil, newInternalError("list directory people", err)
+		return nil, contract.NewInternalError("list directory people", err)
 	}
 	if page == nil {
-		return nil, newInternalError("list directory people", errors.New("empty response"))
+		return nil, contract.NewInternalError("list directory people", errors.New("empty response"))
 	}
-	return jsonResult(page)
+	return contract.JSONResult(page)
 }
 
 func stringArgument(args map[string]any, key string) string {
@@ -138,18 +139,18 @@ func parseDirectoryDate(args map[string]any, key string) (time.Time, bool, error
 	return parsed, true, nil
 }
 
-func directoryDaemonError(err error) *toolResult {
+func directoryDaemonError(err error) *contract.Result {
 	var coded daemonAPIErrorCoder
 	if !errors.As(err, &coded) {
 		return nil
 	}
 	switch coded.APIErrorCode() {
 	case "invalid_cursor":
-		return toolErrorResult("invalid_cursor: directory cursor is invalid; restart the query")
+		return contract.ErrorResult("invalid_cursor: directory cursor is invalid; restart the query")
 	case "invalid_query":
-		return toolErrorResult("invalid_query: directory query is invalid")
+		return contract.ErrorResult("invalid_query: directory query is invalid")
 	case "directory_projection_stale":
-		return toolErrorResult("directory_projection_stale: directory data is refreshing; retry shortly")
+		return contract.ErrorResult("directory_projection_stale: directory data is refreshing; retry shortly")
 	default:
 		return nil
 	}

@@ -1,4 +1,4 @@
-package mcp
+package contract
 
 import (
 	"context"
@@ -34,11 +34,11 @@ const (
 	maxPendingConfirmations  = 1024
 )
 
-func newConfirmationChallenges() *confirmationChallenges {
+func NewConfirmationChallenges() *confirmationChallenges {
 	return &confirmationChallenges{pending: make(map[string]confirmationChallenge), now: time.Now}
 }
 
-func (c *confirmationChallenges) issue(session *sdkmcp.ServerSession, sessionKey, toolName string, arguments map[string]any, message string) (string, error) {
+func (c *confirmationChallenges) Issue(session *sdkmcp.ServerSession, sessionKey, toolName string, arguments map[string]any, message string) (string, error) {
 	if session == nil && sessionKey == "" {
 		return "", errors.New("confirmation requires an active session")
 	}
@@ -74,7 +74,7 @@ func (c *confirmationChallenges) issue(session *sdkmcp.ServerSession, sessionKey
 	return token, nil
 }
 
-func (c *confirmationChallenges) consume(token string, session *sdkmcp.ServerSession, sessionKey, toolName string, arguments map[string]any, message string) bool {
+func (c *confirmationChallenges) Consume(token string, session *sdkmcp.ServerSession, sessionKey, toolName string, arguments map[string]any, message string) bool {
 	if token == "" || (session == nil && sessionKey == "") {
 		return false
 	}
@@ -98,10 +98,10 @@ func (c *confirmationChallenges) consume(token string, session *sdkmcp.ServerSes
 	return matchedSession && challenge.expires.After(c.now()) && challenge.digest == digest
 }
 
-// confirmUserAction requires client confirmation for this call. The client is
+// ConfirmUserAction requires client confirmation for this call. The client is
 // responsible for obtaining user approval before it confirms.
-func (r toolRequest) confirmUserAction(ctx context.Context, message string) error {
-	if r.session == nil || (r.requireConfirmationSessionKey && r.confirmationSessionKey == "") {
+func (r Request) ConfirmUserAction(ctx context.Context, message string) error {
+	if r.Session == nil || (r.RequireConfirmationSessionKey && r.ConfirmationSessionKey == "") {
 		return errors.New("client confirmation is unavailable")
 	}
 	params := &sdkmcp.ElicitParams{
@@ -114,23 +114,23 @@ func (r toolRequest) confirmUserAction(ctx context.Context, message string) erro
 			Required: []string{"confirm"},
 		},
 	}
-	if response, ok := r.inputResponses["confirm"]; ok {
+	if response, ok := r.InputResponses["confirm"]; ok {
 		result, ok := response.(*sdkmcp.ElicitResult)
 		if !ok || result.Action != "accept" || result.Content["confirm"] != true {
 			return errors.New("action cancelled; explicit client confirmation is required")
 		}
-		if r.confirmations == nil || !r.confirmations.consume(r.requestState, r.session, r.confirmationSessionKey, r.toolName, r.arguments, message) {
+		if r.Confirmations == nil || !r.Confirmations.Consume(r.RequestState, r.Session, r.ConfirmationSessionKey, r.ToolName, r.Arguments, message) {
 			return errors.New("action cancelled; confirmation does not match a pending request")
 		}
 		return nil
 	}
-	if version := r.session.InitializeParams().ProtocolVersion; version >= "2026-07-28" {
-		return &confirmationRequiredError{params: params}
+	if version := r.Session.InitializeParams().ProtocolVersion; version >= "2026-07-28" {
+		return &ConfirmationRequiredError{Params: params}
 	}
-	if r.requireConfirmationSessionKey {
+	if r.RequireConfirmationSessionKey {
 		return errors.New("client confirmation is unsupported on legacy HTTP")
 	}
-	result, err := r.session.Elicit(ctx, params)
+	result, err := r.Session.Elicit(ctx, params)
 	if err != nil {
 		return fmt.Errorf("client confirmation is unavailable: %w", err)
 	}
@@ -140,28 +140,28 @@ func (r toolRequest) confirmUserAction(ctx context.Context, message string) erro
 	return nil
 }
 
-type confirmationRequiredError struct {
-	params *sdkmcp.ElicitParams
+type ConfirmationRequiredError struct {
+	Params *sdkmcp.ElicitParams
 }
 
-func (e *confirmationRequiredError) Error() string {
+func (e *ConfirmationRequiredError) Error() string {
 	return "client confirmation required"
 }
 
-func confirmationToolError(err error) (*toolResult, error) {
-	if _, ok := errors.AsType[*confirmationRequiredError](err); ok {
+func ConfirmationToolError(err error) (*Result, error) {
+	if _, ok := errors.AsType[*ConfirmationRequiredError](err); ok {
 		return nil, err
 	}
-	return toolErrorResult(err.Error()), nil
+	return ErrorResult(err.Error()), nil
 }
 
-type confirmationConfig struct {
-	manager           *confirmationChallenges
-	sessionKey        string
-	requireSessionKey bool
+type ConfirmationConfig struct {
+	Manager           *confirmationChallenges
+	SessionKey        string
+	RequireSessionKey bool
 }
 
-func (c *confirmationChallenges) close() {
+func (c *confirmationChallenges) Close() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	clear(c.pending)

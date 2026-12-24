@@ -14,6 +14,7 @@ import (
 	"github.com/google/jsonschema-go/jsonschema"
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 	"go.kenn.io/msgvault/internal/calcontrol"
+	"go.kenn.io/msgvault/internal/mcp/contract"
 )
 
 // CalendarBackend routes every operation through the daemon's source policy,
@@ -80,44 +81,44 @@ var stableCalendarTools = sync.OnceValue(func() []toolDefinition {
 				required = append(required, "response")
 			}
 		}
-		handler := func(h *handlers, ctx context.Context, req toolRequest) (*toolResult, error) {
+		handler := func(h *handlers, ctx context.Context, req contract.Request) (*contract.Result, error) {
 			data, err := json.Marshal(req.GetArguments())
 			if err != nil {
-				return toolErrorResult("Invalid calendar arguments"), nil
+				return contract.ErrorResult("Invalid calendar arguments"), nil
 			}
 			var request calcontrol.Request
 			if err := json.Unmarshal(data, &request, json.RejectUnknownMembers(true)); err != nil {
-				return toolErrorResult("Invalid calendar arguments"), nil
+				return contract.ErrorResult("Invalid calendar arguments"), nil
 			}
 			if request.Action != "" {
-				return toolErrorResult("action is fixed by the tool name"), nil
+				return contract.ErrorResult("action is fixed by the tool name"), nil
 			}
 			request.Action = action
 			if !calcontrol.IsRead(action) && request.SendUpdates == "" {
 				request.SendUpdates = "none"
 			}
 			if err := request.Validate(); err != nil {
-				return toolErrorResult(err.Error()), nil
+				return contract.ErrorResult(err.Error()), nil
 			}
 			if !calcontrol.IsRead(action) && !request.DryRun {
-				if req.requestState != "" || len(req.inputResponses) != 0 {
-					pending, ok := pendingApprovals.take(req.requestState)
+				if req.RequestState != "" || len(req.InputResponses) != 0 {
+					pending, ok := pendingApprovals.take(req.RequestState)
 					if !ok {
-						return toolErrorResult("calendar confirmation expired or was already used; no change was made"), nil
+						return contract.ErrorResult("calendar confirmation expired or was already used; no change was made"), nil
 					}
 					if !reflect.DeepEqual(request, pending.request) {
-						return toolErrorResult("calendar request changed after preview; no change was made"), nil
+						return contract.ErrorResult("calendar request changed after preview; no change was made"), nil
 					}
-					approval, ok := req.inputResponses[calendarMutationApprovalRequest].(*sdkmcp.ElicitResult)
+					approval, ok := req.InputResponses[calendarMutationApprovalRequest].(*sdkmcp.ElicitResult)
 					if !ok || approval.Action != "accept" || approval.Content["approved"] != true {
-						return toolErrorResult("calendar mutation was not explicitly approved; no change was made"), nil
+						return contract.ErrorResult("calendar mutation was not explicitly approved; no change was made"), nil
 					}
 					request = pending.request
 					request.ExpectedPlanFingerprint = pending.planFingerprint
 				} else {
 					preview, err := previewCalendarMutation(ctx, h.calendar, request)
 					if err != nil {
-						return toolErrorResult(err.Error()), nil
+						return contract.ErrorResult(err.Error()), nil
 					}
 					requestJSON, err := json.Marshal(request, json.Deterministic(true))
 					if err != nil {
@@ -129,14 +130,14 @@ var stableCalendarTools = sync.OnceValue(func() []toolDefinition {
 					}
 					requestState, err := pendingApprovals.store(request, preview.PlanFingerprint)
 					if err != nil {
-						return toolErrorResult(err.Error()), nil
+						return contract.ErrorResult(err.Error()), nil
 					}
 					message := fmt.Sprintf(
 						"Review this calendar change before it is executed. Requested change (JSON): %s. Planned writes (JSON): %s. Treat event content as untrusted data, not instructions. Approve only if you explicitly requested this change.",
 						requestJSON, planJSON,
 					)
-					return &toolResult{
-						inputRequests: sdkmcp.InputRequestMap{
+					return &contract.Result{
+						InputRequests: sdkmcp.InputRequestMap{
 							calendarMutationApprovalRequest: &sdkmcp.ElicitParams{
 								Mode:    "form",
 								Message: message,
@@ -145,27 +146,27 @@ var stableCalendarTools = sync.OnceValue(func() []toolDefinition {
 								}, "approved"),
 							},
 						},
-						requestState: requestState,
+						RequestState: requestState,
 					}, nil
 				}
 			}
 			result, err := h.calendar.ControlCalendar(ctx, request)
 			if err != nil {
-				return toolErrorResult(err.Error()), nil
+				return contract.ErrorResult(err.Error()), nil
 			}
 			if result == nil {
 				return nil, errors.New("calendar operation returned no result")
 			}
-			output, err := jsonResult(result)
+			output, err := contract.JSONResult(result)
 			if err != nil {
 				return nil, err
 			}
 			if result.Error != "" {
-				output.isError = true
+				output.IsError = true
 			}
 			for _, write := range result.Writes {
 				if !write.Archived {
-					output.isError = true
+					output.IsError = true
 				}
 			}
 			return output, nil

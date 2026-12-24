@@ -27,6 +27,7 @@ import (
 	"go.kenn.io/msgvault/internal/mcpdiscovery"
 
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
+	"go.kenn.io/msgvault/internal/mcp/contract"
 	"go.kenn.io/msgvault/internal/mcp/download"
 	"go.kenn.io/msgvault/internal/peoplebrowser"
 	"go.kenn.io/msgvault/internal/query"
@@ -255,12 +256,12 @@ type HTTPOptions struct {
 }
 
 func officialToolHandler(
-	handler func(context.Context, toolRequest) (*toolResult, error),
-	confirmationConfigs ...confirmationConfig,
+	handler func(context.Context, contract.Request) (*contract.Result, error),
+	confirmationConfigs ...contract.ConfirmationConfig,
 ) sdkmcp.ToolHandlerFor[map[string]any, any] {
-	confirmation := confirmationConfig{manager: newConfirmationChallenges()}
+	confirmation := contract.ConfirmationConfig{Manager: contract.NewConfirmationChallenges()}
 	if len(confirmationConfigs) > 0 {
-		if confirmationConfigs[0].manager != nil {
+		if confirmationConfigs[0].Manager != nil {
 			confirmation = confirmationConfigs[0]
 		}
 	}
@@ -276,15 +277,15 @@ func officialToolHandler(
 				requestState = request.Params.RequestState
 			}
 		}
-		result, err := handler(ctx, toolRequest{
-			arguments: arguments, session: session, inputResponses: inputResponses,
-			toolName: toolName, requestState: requestState, confirmations: confirmation.manager,
-			confirmationSessionKey:        confirmation.sessionKey,
-			requireConfirmationSessionKey: confirmation.requireSessionKey,
+		result, err := handler(ctx, contract.Request{
+			Arguments: arguments, Session: session, InputResponses: inputResponses,
+			ToolName: toolName, RequestState: requestState, Confirmations: confirmation.Manager,
+			ConfirmationSessionKey:        confirmation.SessionKey,
+			RequireConfirmationSessionKey: confirmation.RequireSessionKey,
 		})
 		if err != nil {
-			if required, ok := errors.AsType[*confirmationRequiredError](err); ok {
-				state, issueErr := confirmation.manager.issue(session, confirmation.sessionKey, toolName, arguments, required.params.Message)
+			if required, ok := errors.AsType[*contract.ConfirmationRequiredError](err); ok {
+				state, issueErr := confirmation.Manager.Issue(session, confirmation.SessionKey, toolName, arguments, required.Params.Message)
 				if issueErr != nil {
 					//nolint:nilerr // Return a generic tool error without exposing challenge-generation details.
 					return &sdkmcp.CallToolResult{
@@ -293,7 +294,7 @@ func officialToolHandler(
 					}, nil, nil
 				}
 				return &sdkmcp.CallToolResult{
-					InputRequests: sdkmcp.InputRequestMap{"confirm": required.params},
+					InputRequests: sdkmcp.InputRequestMap{"confirm": required.Params},
 					RequestState:  state,
 				}, nil, nil
 			}
@@ -315,25 +316,25 @@ func officialToolHandler(
 			}
 		}
 
-		wireResult := &sdkmcp.CallToolResult{IsError: result.isError}
-		if result.inputRequests != nil {
-			wireResult.InputRequests = result.inputRequests
-			wireResult.RequestState = result.requestState
+		wireResult := &sdkmcp.CallToolResult{IsError: result.IsError}
+		if result.InputRequests != nil {
+			wireResult.InputRequests = result.InputRequests
+			wireResult.RequestState = result.RequestState
 			return wireResult, nil, nil
 		}
-		if result.isError {
-			wireResult.Content = []sdkmcp.Content{&sdkmcp.TextContent{Text: result.text}}
-			if len(result.structuredContent) > 0 {
+		if result.IsError {
+			wireResult.Content = []sdkmcp.Content{&sdkmcp.TextContent{Text: result.Text}}
+			if len(result.StructuredContent) > 0 {
 				// SDK v1.9 ignores typed output for tool errors. Preserve partial
 				// results and conflict details explicitly on the error result.
-				wireResult.StructuredContent = result.structuredContent
+				wireResult.StructuredContent = result.StructuredContent
 				return wireResult, nil, nil
 			}
 			return wireResult, nil, nil
 		}
 
-		if resource := result.embeddedResource; resource != nil {
-			blob, err := base64.StdEncoding.DecodeString(resource.blob)
+		if resource := result.EmbeddedResource; resource != nil {
+			blob, err := base64.StdEncoding.DecodeString(resource.Blob)
 			if err != nil {
 				slog.Error("MCP embedded resource has invalid base64", "error", err)
 				return nil, nil, &jsonrpc.Error{
@@ -342,26 +343,26 @@ func officialToolHandler(
 				}
 			}
 			wireResult.Content = []sdkmcp.Content{
-				&sdkmcp.TextContent{Text: result.text},
+				&sdkmcp.TextContent{Text: result.Text},
 				&sdkmcp.EmbeddedResource{Resource: &sdkmcp.ResourceContents{
-					URI:      resource.uri,
-					MIMEType: resource.mimeType,
+					URI:      resource.URI,
+					MIMEType: resource.MIMEType,
 					Blob:     blob,
 				}},
 			}
 		}
-		if len(result.structuredContent) == 0 {
+		if len(result.StructuredContent) == 0 {
 			slog.Error("MCP successful tool result has no structured content")
 			return nil, nil, &jsonrpc.Error{
 				Code:    jsonrpc.CodeInternalError,
 				Message: "internal server error",
 			}
 		}
-		return wireResult, result.structuredContent, nil
+		return wireResult, result.StructuredContent, nil
 	}
 }
 
-func exactAttributeToolHandler(definition operationalDefinition, backend OperationBackend, downloads *download.Cache, confirmation confirmationConfig) sdkmcp.ToolHandler {
+func exactAttributeToolHandler(definition operationalDefinition, backend OperationBackend, downloads *download.Cache, confirmation contract.ConfirmationConfig) sdkmcp.ToolHandler {
 	handler := officialToolHandler(definition.bind(backend, downloads), confirmation)
 	schema, err := definition.definition.inputSchema.Resolve(nil)
 	if err != nil {
@@ -479,8 +480,8 @@ func mapInternalError(err error) error {
 			Message: local.Error(),
 		}
 	}
-	if privateErr, ok := errors.AsType[*internalError](err); ok {
-		slog.Error("MCP operation failed", "operation", privateErr.operation, "error", privateErr.cause)
+	if privateErr, ok := errors.AsType[*contract.InternalError](err); ok {
+		slog.Error("MCP operation failed", "operation", privateErr.Operation, "error", privateErr.Cause)
 	} else {
 		slog.Error("MCP operation failed with unclassified error", "error", err)
 	}
@@ -518,10 +519,10 @@ func newMCPServerWithPolicy(
 	opts ServeOptions,
 	allowWrites bool,
 	policy *invocationPolicy,
-	confirmationConfigs ...confirmationConfig,
+	confirmationConfigs ...contract.ConfirmationConfig,
 ) *sdkmcp.Server {
-	confirmation := confirmationConfig{manager: newConfirmationChallenges()}
-	if len(confirmationConfigs) > 0 && confirmationConfigs[0].manager != nil {
+	confirmation := contract.ConfirmationConfig{Manager: contract.NewConfirmationChallenges()}
+	if len(confirmationConfigs) > 0 && confirmationConfigs[0].Manager != nil {
 		confirmation = confirmationConfigs[0]
 	}
 	capabilities := &sdkmcp.ServerCapabilities{Tools: &sdkmcp.ToolCapabilities{}}
@@ -731,8 +732,8 @@ func newHTTPHandlerWithPolicy(opts ServeOptions, httpOpts HTTPOptions, policy *i
 	if opts.downloads == nil {
 		opts.downloads = &download.Cache{}
 	}
-	confirmations := newConfirmationChallenges()
-	closeHandler := func() { opts.downloads.Close(); confirmations.close() }
+	confirmations := contract.NewConfirmationChallenges()
+	closeHandler := func() { opts.downloads.Close(); confirmations.Close() }
 	// HTTP is stateless: bind confirmations to this listener's authenticated
 	// principal, not the retired Mcp-Session-Id header. The challenge store is
 	// private to this listener, including when it intentionally has no API key.
@@ -752,8 +753,8 @@ func newHTTPHandlerWithPolicy(opts ServeOptions, httpOpts HTTPOptions, policy *i
 				requestOpts.AllowCardDAVWrites = false
 				requestOpts.AllowCalendarWrites = false
 			}
-			server := newMCPServerWithPolicy(requestOpts, httpOpts.AllowWrites, policy, confirmationConfig{
-				manager: confirmations, sessionKey: confirmationKey, requireSessionKey: true,
+			server := newMCPServerWithPolicy(requestOpts, httpOpts.AllowWrites, policy, contract.ConfirmationConfig{
+				Manager: confirmations, SessionKey: confirmationKey, RequireSessionKey: true,
 			})
 			server.AddReceivingMiddleware(
 				requestCancellationMiddleware(r.Context()),

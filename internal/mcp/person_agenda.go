@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/google/jsonschema-go/jsonschema"
+	"go.kenn.io/msgvault/internal/mcp/contract"
 	"go.kenn.io/msgvault/internal/textutil"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
@@ -117,20 +118,20 @@ func getPersonAgendaDefinition() toolDefinition {
 	return definition
 }
 
-func (h *handlers) getPersonAgenda(ctx context.Context, req toolRequest) (*toolResult, error) {
+func (h *handlers) getPersonAgenda(ctx context.Context, req contract.Request) (*contract.Result, error) {
 	personID, err := requiredPeopleID(req.GetArguments(), toolArgPersonID)
 	if err != nil {
-		return toolErrorResult(err.Error()), nil
+		return contract.ErrorResult(err.Error()), nil
 	}
 	result, err := h.personAgendaBackend.ListPersonAgenda(ctx, personID)
 	if err != nil {
-		return nil, newInternalError("get person agenda", err)
+		return nil, contract.NewInternalError("get person agenda", err)
 	}
 	items := make([]personAgendaItem, 0, len(result.Items))
 	for _, item := range result.Items {
 		items = append(items, personAgendaItemOf(item))
 	}
-	return jsonResult(personAgendaListResponse{
+	return contract.JSONResult(personAgendaListResponse{
 		Project: result.Project, PersonUID: result.PersonUID, PersonUIDs: result.PersonUids,
 		Items: items, Truncated: result.Truncated,
 	})

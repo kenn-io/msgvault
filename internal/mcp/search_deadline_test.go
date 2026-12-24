@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/daemonclient"
+	"go.kenn.io/msgvault/internal/mcp/contract"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/querytest"
 	"go.kenn.io/msgvault/internal/vector"
@@ -187,11 +188,11 @@ func TestMCPSearchDeadlinesDistinguishEmbedderVsRetrievalAndStayPrivacySafe(t *t
 
 			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 			defer cancel()
-			res, err := h.semanticSearchMessages(ctx, toolRequest{
-				arguments: map[string]any{"query": secretQuery, "mode": "vector", "limit": 5},
+			res, err := h.semanticSearchMessages(ctx, contract.Request{
+				Arguments: map[string]any{"query": secretQuery, "mode": "vector", "limit": 5},
 			})
 			require.NoError(t, err)
-			require.True(t, res.isError)
+			require.True(t, res.IsError)
 			text := resultText(t, res)
 			assert.True(t, strings.HasPrefix(text, "embedding_timeout:"), "got %q", text)
 			assert.NotContains(t, text, "[vector.embeddings].timeout")
@@ -230,11 +231,11 @@ func TestMCPSearchDeadlinesDistinguishEmbedderVsRetrievalAndStayPrivacySafe(t *t
 
 			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 			defer cancel()
-			res, err := h.semanticSearchMessages(ctx, toolRequest{
-				arguments: map[string]any{"query": secretQuery, "mode": "vector", "limit": 5},
+			res, err := h.semanticSearchMessages(ctx, contract.Request{
+				Arguments: map[string]any{"query": secretQuery, "mode": "vector", "limit": 5},
 			})
 			require.NoError(t, err)
-			require.True(t, res.isError)
+			require.True(t, res.IsError)
 			text := resultText(t, res)
 			assert.True(t, strings.HasPrefix(text, "embedding_timeout:"), "got %q", text)
 			diag := parseDiagnosticsFromToolError(t, text)
@@ -273,11 +274,11 @@ func TestMCPSearchDeadlinesDistinguishEmbedderVsRetrievalAndStayPrivacySafe(t *t
 
 			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 			defer cancel()
-			res, err := h.semanticSearchMessages(ctx, toolRequest{
-				arguments: map[string]any{"query": secretQuery, "mode": "vector", "limit": 5},
+			res, err := h.semanticSearchMessages(ctx, contract.Request{
+				Arguments: map[string]any{"query": secretQuery, "mode": "vector", "limit": 5},
 			})
 			require.NoError(t, err)
-			require.True(t, res.isError)
+			require.True(t, res.IsError)
 			text := resultText(t, res)
 			assert.True(t, strings.HasPrefix(text, "query_timeout:"), "got %q", text)
 			diag := parseDiagnosticsFromToolError(t, text)
@@ -320,11 +321,11 @@ func TestMCPSearchDeadlinesDistinguishEmbedderVsRetrievalAndStayPrivacySafe(t *t
 
 					ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 					defer cancel()
-					res, err := h.findSimilarMessages(ctx, toolRequest{
-						arguments: map[string]any{"message_id": float64(42), "limit": float64(1)},
+					res, err := h.findSimilarMessages(ctx, contract.Request{
+						Arguments: map[string]any{"message_id": float64(42), "limit": float64(1)},
 					})
 					require.NoError(t, err)
-					require.True(t, res.isError)
+					require.True(t, res.IsError)
 					text := resultText(t, res)
 					assert.True(t, strings.HasPrefix(text, "query_timeout:"), "got %q", text)
 					diag := parseDiagnosticsFromToolError(t, text)
@@ -405,11 +406,11 @@ func TestMCPSearchDeadlinesDistinguishEmbedderVsRetrievalAndStayPrivacySafe(t *t
 			}),
 		}
 
-		res, err := h.semanticSearchMessages(t.Context(), toolRequest{
-			arguments: map[string]any{"query": secretQuery, "mode": "vector", "limit": 5},
+		res, err := h.semanticSearchMessages(t.Context(), contract.Request{
+			Arguments: map[string]any{"query": secretQuery, "mode": "vector", "limit": 5},
 		})
 		require.NoError(t, err)
-		require.True(t, res.isError)
+		require.True(t, res.IsError)
 		text := resultText(t, res)
 		assert.True(t, strings.HasPrefix(text, "query_timeout:"), "got %q", text)
 		diag := parseDiagnosticsFromToolError(t, text)
@@ -447,11 +448,11 @@ func TestMCPSearchDeadlinesDistinguishEmbedderVsRetrievalAndStayPrivacySafe(t *t
 			}),
 		}
 
-		res, err := h.semanticSearchMessages(t.Context(), toolRequest{
-			arguments: map[string]any{"query": secretQuery, "mode": "vector", "limit": 5},
+		res, err := h.semanticSearchMessages(t.Context(), contract.Request{
+			Arguments: map[string]any{"query": secretQuery, "mode": "vector", "limit": 5},
 		})
 		require.NoError(t, err)
-		require.True(t, res.isError)
+		require.True(t, res.IsError)
 		text := resultText(t, res)
 		assert.True(t, strings.HasPrefix(text, "embedding_timeout:"), "got %q", text)
 		assert.NotContains(t, text, "[vector.embeddings].timeout")
@@ -482,11 +483,11 @@ func TestMCPSearchDeadlinesDistinguishEmbedderVsRetrievalAndStayPrivacySafe(t *t
 
 			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 			defer cancel()
-			res, err := h.semanticSearchMessages(ctx, toolRequest{
-				arguments: map[string]any{"query": secretQuery, "mode": "vector", "limit": 5, "collection": "work"},
+			res, err := h.semanticSearchMessages(ctx, contract.Request{
+				Arguments: map[string]any{"query": secretQuery, "mode": "vector", "limit": 5, "collection": "work"},
 			})
 			require.NoError(t, err)
-			require.True(t, res.isError)
+			require.True(t, res.IsError)
 			text := resultText(t, res)
 			assert.True(t, strings.HasPrefix(text, "query_timeout:"), "got %q", text)
 			diag := parseDiagnosticsFromToolError(t, text)
@@ -496,11 +497,11 @@ func TestMCPSearchDeadlinesDistinguishEmbedderVsRetrievalAndStayPrivacySafe(t *t
 			assertNoPrivateData(t, text, logs.String())
 
 			// Existing collection validation errors remain unchanged.
-			valRes, err := h.semanticSearchMessages(t.Context(), toolRequest{
-				arguments: map[string]any{"query": secretQuery, "mode": "vector", "account": secretAccount, "collection": "work"},
+			valRes, err := h.semanticSearchMessages(t.Context(), contract.Request{
+				Arguments: map[string]any{"query": secretQuery, "mode": "vector", "account": secretAccount, "collection": "work"},
 			})
 			require.NoError(t, err)
-			require.True(t, valRes.isError)
+			require.True(t, valRes.IsError)
 			assert.Equal(t, "account and collection are mutually exclusive", resultText(t, valRes))
 		})
 	})

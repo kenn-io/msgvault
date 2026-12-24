@@ -7,6 +7,7 @@ import (
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"go.kenn.io/msgvault/internal/daemonclient"
+	"go.kenn.io/msgvault/internal/mcp/contract"
 	"go.kenn.io/msgvault/internal/personmatch"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
@@ -55,26 +56,26 @@ var stableIdentityScoringDefinitions = []toolDefinition{
 	),
 }
 
-func (h *handlers) getIdentityScoringStatus(ctx context.Context, _ toolRequest) (*toolResult, error) {
+func (h *handlers) getIdentityScoringStatus(ctx context.Context, _ contract.Request) (*contract.Result, error) {
 	result, err := h.identityScoring.GetIdentityScoringStatus(ctx)
 	return mcpIdentityScoringResult(result, err)
 }
 
-func (h *handlers) scoreIdentityMatches(ctx context.Context, req toolRequest) (*toolResult, error) {
+func (h *handlers) scoreIdentityMatches(ctx context.Context, req contract.Request) (*contract.Result, error) {
 	var limit *int64
 	if _, present := req.GetArguments()["limit"]; present {
 		value, parseErr := positiveInt64Arg(req.GetArguments(), "limit")
 		if parseErr != nil || value < 1 || value > 100 {
-			return toolErrorResult("limit must be an integer from 1 to 100"), nil //nolint:nilerr // MCP validation failures are tool results.
+			return contract.ErrorResult("limit must be an integer from 1 to 100"), nil //nolint:nilerr // MCP validation failures are tool results.
 		}
 		limit = &value
 	}
 	status, err := h.identityScoring.GetIdentityScoringStatus(ctx)
 	if err != nil {
-		return toolErrorResult(daemonclient.SafeMCPError(err).Error()), nil
+		return contract.ErrorResult(daemonclient.SafeMCPError(err).Error()), nil
 	}
 	if status == nil {
-		return nil, newInternalError("identity scoring preflight", errors.New("empty status response"))
+		return nil, contract.NewInternalError("identity scoring preflight", errors.New("empty status response"))
 	}
 	if !status.Ready {
 		message := "Identity scoring is not ready; read get_identity_scoring_status for details"
@@ -84,29 +85,29 @@ func (h *handlers) scoreIdentityMatches(ctx context.Context, req toolRequest) (*
 				message = "Identity scoring is not ready: " + *status.Blocker
 			}
 		}
-		return toolErrorResult(message), nil
+		return contract.ErrorResult(message), nil
 	}
 	if limit != nil && *limit > status.BatchSize {
-		return toolErrorResult(fmt.Sprintf("invalid_limit: limit must not exceed the configured batch size (%d)", status.BatchSize)), nil
+		return contract.ErrorResult(fmt.Sprintf("invalid_limit: limit must not exceed the configured batch size (%d)", status.BatchSize)), nil
 	}
 	message := "Send contacts’ personal data to " + personmatch.Endpoint + " using " + personmatch.ModelID + " for advisory scoring? " + personmatch.DataFields + " This creates review suggestions and journal entries. It does not change identity links. Separate operator consent is required; the client is responsible for obtaining user approval."
-	if err := req.confirmUserAction(ctx, message); err != nil {
-		return confirmationToolError(err)
+	if err := req.ConfirmUserAction(ctx, message); err != nil {
+		return contract.ConfirmationToolError(err)
 	}
 	result, err := h.identityScoring.ScoreIdentityMatches(ctx, limit)
 	response, responseErr := mcpIdentityScoringResult(result, err)
 	if responseErr == nil && result != nil && result.ErrorData != nil {
-		response.isError = true
+		response.IsError = true
 	}
 	return response, responseErr
 }
 
-func (h *handlers) listIdentityJudgments(ctx context.Context, req toolRequest) (*toolResult, error) {
+func (h *handlers) listIdentityJudgments(ctx context.Context, req contract.Request) (*contract.Result, error) {
 	var candidateID int64
 	if _, present := req.GetArguments()["candidate_id"]; present {
 		value, parseErr := nonnegativeInt64Arg(req.GetArguments(), "candidate_id")
 		if parseErr != nil {
-			return toolErrorResult("candidate_id must be a nonnegative safe integer"), nil //nolint:nilerr // MCP validation failures are tool results.
+			return contract.ErrorResult("candidate_id must be a nonnegative safe integer"), nil //nolint:nilerr // MCP validation failures are tool results.
 		}
 		candidateID = value
 	}
@@ -114,7 +115,7 @@ func (h *handlers) listIdentityJudgments(ctx context.Context, req toolRequest) (
 	if _, present := req.GetArguments()["limit"]; present {
 		value, parseErr := positiveInt64Arg(req.GetArguments(), "limit")
 		if parseErr != nil || value < 1 || value > 100 {
-			return toolErrorResult("limit must be an integer from 1 to 100"), nil //nolint:nilerr // MCP validation failures are tool results.
+			return contract.ErrorResult("limit must be an integer from 1 to 100"), nil //nolint:nilerr // MCP validation failures are tool results.
 		}
 		limit = value
 	}
@@ -122,7 +123,7 @@ func (h *handlers) listIdentityJudgments(ctx context.Context, req toolRequest) (
 	if _, present := req.GetArguments()["before_id"]; present {
 		value, parseErr := nonnegativeInt64Arg(req.GetArguments(), "before_id")
 		if parseErr != nil {
-			return toolErrorResult("before_id must be a nonnegative safe integer"), nil //nolint:nilerr // MCP validation failures are tool results.
+			return contract.ErrorResult("before_id must be a nonnegative safe integer"), nil //nolint:nilerr // MCP validation failures are tool results.
 		}
 		beforeID = value
 	}
@@ -130,12 +131,12 @@ func (h *handlers) listIdentityJudgments(ctx context.Context, req toolRequest) (
 	return mcpIdentityScoringResult(result, err)
 }
 
-func mcpIdentityScoringResult(value any, err error) (*toolResult, error) {
+func mcpIdentityScoringResult(value any, err error) (*contract.Result, error) {
 	if err != nil {
-		return toolErrorResult(daemonclient.SafeMCPError(err).Error()), nil
+		return contract.ErrorResult(daemonclient.SafeMCPError(err).Error()), nil
 	}
 	if value == nil {
-		return nil, newInternalError("identity scoring daemon response", errors.New("empty response"))
+		return nil, contract.NewInternalError("identity scoring daemon response", errors.New("empty response"))
 	}
-	return jsonResult(value)
+	return contract.JSONResult(value)
 }

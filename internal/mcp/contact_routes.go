@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/google/jsonschema-go/jsonschema"
+	"go.kenn.io/msgvault/internal/mcp/contract"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -59,38 +60,38 @@ func contactLookupLimit(args map[string]any) (int, error) {
 	return int(value), nil
 }
 
-func (h *handlers) findContactCandidates(ctx context.Context, req toolRequest) (*toolResult, error) {
+func (h *handlers) findContactCandidates(ctx context.Context, req contract.Request) (*contract.Result, error) {
 	args := req.GetArguments()
 	limit, err := contactLookupLimit(args)
 	if err != nil {
-		return toolErrorResult(err.Error()), nil
+		return contract.ErrorResult(err.Error()), nil
 	}
 	after, err := nonnegativeInt64Arg(args, "after_id")
 	if err != nil {
-		return toolErrorResult(err.Error()), nil
+		return contract.ErrorResult(err.Error()), nil
 	}
 	query := store.ContactCandidateQuery{Query: stringArgument(args, "query"), Limit: limit, AfterID: after}
 	if err := store.ValidateContactCandidateQuery(query); err != nil {
 		return contactLookupToolError("find contact candidates", err)
 	}
 	if h.contactRoutesBackend == nil {
-		return nil, newInternalError("find contact candidates", errors.New("contact lookup unavailable"))
+		return nil, contract.NewInternalError("find contact candidates", errors.New("contact lookup unavailable"))
 	}
 	page, err := h.contactRoutesBackend.FindContactCandidatesContext(ctx, query)
 	if err != nil {
 		return contactLookupToolError("find contact candidates", err)
 	}
 	if page == nil {
-		return nil, newInternalError("find contact candidates", errors.New("empty contact lookup response"))
+		return nil, contract.NewInternalError("find contact candidates", errors.New("empty contact lookup response"))
 	}
-	return jsonResult(page)
+	return contract.JSONResult(page)
 }
 
-func (h *handlers) getPersonMessagingRoutes(ctx context.Context, req toolRequest) (*toolResult, error) {
+func (h *handlers) getPersonMessagingRoutes(ctx context.Context, req contract.Request) (*contract.Result, error) {
 	args := req.GetArguments()
 	limit, err := contactLookupLimit(args)
 	if err != nil {
-		return toolErrorResult(err.Error()), nil
+		return contract.ErrorResult(err.Error()), nil
 	}
 	query := store.PersonMessagingRouteQuery{PersonUID: stringArgument(args, "person_uid"), Network: stringArgument(args, "network"), Limit: limit}
 	for _, field := range []struct {
@@ -101,7 +102,7 @@ func (h *handlers) getPersonMessagingRoutes(ctx context.Context, req toolRequest
 	} {
 		value, err := nonnegativeInt64Arg(args, field.name)
 		if err != nil {
-			return toolErrorResult(err.Error()), nil
+			return contract.ErrorResult(err.Error()), nil
 		}
 		*field.destination = value
 	}
@@ -109,19 +110,19 @@ func (h *handlers) getPersonMessagingRoutes(ctx context.Context, req toolRequest
 		return contactLookupToolError("get person messaging routes", err)
 	}
 	if h.contactRoutesBackend == nil {
-		return nil, newInternalError("get person messaging routes", errors.New("contact lookup unavailable"))
+		return nil, contract.NewInternalError("get person messaging routes", errors.New("contact lookup unavailable"))
 	}
 	page, err := h.contactRoutesBackend.GetPersonMessagingRoutesContext(ctx, query)
 	if err != nil {
 		return contactLookupToolError("get person messaging routes", err)
 	}
 	if page == nil {
-		return nil, newInternalError("get person messaging routes", errors.New("empty contact lookup response"))
+		return nil, contract.NewInternalError("get person messaging routes", errors.New("empty contact lookup response"))
 	}
-	return jsonResult(page)
+	return contract.JSONResult(page)
 }
 
-func contactLookupToolError(operation string, err error) (*toolResult, error) {
+func contactLookupToolError(operation string, err error) (*contract.Result, error) {
 	code := ""
 	switch {
 	case errors.Is(err, store.ErrInvalidContactLookup):
@@ -140,7 +141,7 @@ func contactLookupToolError(operation string, err error) (*toolResult, error) {
 		}
 	}
 	if code != "" {
-		return toolErrorResult(code), nil
+		return contract.ErrorResult(code), nil
 	}
-	return nil, newInternalError(operation, err)
+	return nil, contract.NewInternalError(operation, err)
 }

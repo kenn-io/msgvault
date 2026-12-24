@@ -5,6 +5,7 @@ import (
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"go.kenn.io/msgvault/internal/mailrecords"
+	"go.kenn.io/msgvault/internal/mcp/contract"
 	"go.kenn.io/msgvault/internal/senderauth"
 	"go.kenn.io/msgvault/internal/verification"
 )
@@ -23,17 +24,17 @@ func getMessageRecordsDefinition() toolDefinition {
 		outputSchemaFor[messageRecordsResponse](), (*handlers).getMessageRecords)
 }
 
-func (h *handlers) getMessageRecords(ctx context.Context, req toolRequest) (*toolResult, error) {
+func (h *handlers) getMessageRecords(ctx context.Context, req contract.Request) (*contract.Result, error) {
 	id, err := getIDArg(req.GetArguments(), "message_id")
 	if err != nil {
-		return toolErrorResult(err.Error()), nil
+		return contract.ErrorResult(err.Error()), nil
 	}
 	msg, err := h.engine.GetMessage(ctx, id)
 	if err != nil {
 		return messageLookupError("load message", err)
 	}
 	if msg == nil {
-		return toolErrorResult("message not found"), nil
+		return contract.ErrorResult("message not found"), nil
 	}
 	// The daemon masks verification messages for delegated readers; owners
 	// get the original, so check both to give everyone the same answer.
@@ -46,10 +47,10 @@ func (h *handlers) getMessageRecords(ctx context.Context, req toolRequest) (*too
 		// Never extract values from a sign-in code or credential link.
 		value := mailrecords.Extract(mailrecords.Input{})
 		value.Kind, value.KindSource, value.KindTrust = "verification", "rule", "claimed_by_sender"
-		return jsonResult(messageRecordsResponse{MessageID: id, Result: value, SenderAuth: msg.SenderAuth})
+		return contract.JSONResult(messageRecordsResponse{MessageID: id, Result: value, SenderAuth: msg.SenderAuth})
 	}
 	// Markup does not establish authorship, so field origin stays unknown,
 	// including for forwarded copies.
 	value := mailrecords.Extract(mailrecords.Input{HTML: msg.BodyHTML, Text: msg.BodyText, Imported: msg.ImportedRecords})
-	return jsonResult(messageRecordsResponse{MessageID: id, Result: value, SenderAuth: msg.SenderAuth})
+	return contract.JSONResult(messageRecordsResponse{MessageID: id, Result: value, SenderAuth: msg.SenderAuth})
 }

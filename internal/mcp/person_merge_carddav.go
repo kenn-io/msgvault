@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"go.kenn.io/msgvault/internal/daemonclient"
+	"go.kenn.io/msgvault/internal/mcp/contract"
 	"go.kenn.io/msgvault/internal/vcard"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
@@ -108,14 +109,14 @@ func getCardDAVSyncStatusDefinition() toolDefinition {
 	return personCardDAVDefinition(ToolGetCardDAVSyncStatus, "Read current and latest CardDAV sync state, including pending, failed, and successful runs.", map[string]*jsonschema.Schema{"connection": stringSchema("Exact saved connection name; omit for all")}, nil, outputSchemaFor[generated.CardDAVStatusResponse](), false, false, (*handlers).getCardDAVSyncStatus)
 }
 
-func mcpPersonCardDAVResult(value any, err error) (*toolResult, error) {
+func mcpPersonCardDAVResult(value any, err error) (*contract.Result, error) {
 	if err != nil {
-		return toolErrorResult(daemonclient.SafeMCPError(err).Error()), nil
+		return contract.ErrorResult(daemonclient.SafeMCPError(err).Error()), nil
 	}
 	if value == nil {
-		return nil, newInternalError("person/CardDAV daemon response", errors.New("empty response"))
+		return nil, contract.NewInternalError("person/CardDAV daemon response", errors.New("empty response"))
 	}
-	return jsonResult(value)
+	return contract.JSONResult(value)
 }
 
 func requiredMCPText(args map[string]any, key string) (string, error) {
@@ -126,47 +127,47 @@ func requiredMCPText(args map[string]any, key string) (string, error) {
 	return value, nil
 }
 
-func (h *handlers) getPersonMergeContext(ctx context.Context, req toolRequest) (*toolResult, error) {
+func (h *handlers) getPersonMergeContext(ctx context.Context, req contract.Request) (*contract.Result, error) {
 	a := req.GetArguments()
 	survivor, err := requiredPeopleID(a, "survivor_person_id")
 	if err != nil {
-		return toolErrorResult(err.Error()), nil
+		return contract.ErrorResult(err.Error()), nil
 	}
 	absorbed, err := requiredPeopleID(a, "absorbed_person_id")
 	if err != nil {
-		return toolErrorResult(err.Error()), nil
+		return contract.ErrorResult(err.Error()), nil
 	}
 	if survivor == absorbed {
-		return toolErrorResult("people must differ"), nil
+		return contract.ErrorResult("people must differ"), nil
 	}
 	value, err := h.personCardDAV.GetPersonMergeContext(ctx, survivor, absorbed)
 	return mcpPersonCardDAVResult(value, err)
 }
 
-func (h *handlers) mergePerson(ctx context.Context, req toolRequest) (*toolResult, error) {
+func (h *handlers) mergePerson(ctx context.Context, req contract.Request) (*contract.Result, error) {
 	a := req.GetArguments()
 	survivor, err := requiredPeopleID(a, "survivor_person_id")
 	if err != nil {
-		return toolErrorResult(err.Error()), nil
+		return contract.ErrorResult(err.Error()), nil
 	}
 	absorbed, err := requiredPeopleID(a, "absorbed_person_id")
 	if err != nil {
-		return toolErrorResult(err.Error()), nil
+		return contract.ErrorResult(err.Error()), nil
 	}
 	if survivor == absorbed {
-		return toolErrorResult("people must differ"), nil
+		return contract.ErrorResult("people must differ"), nil
 	}
 	survivorETag, err := requiredMCPText(a, "survivor_etag")
 	if err != nil {
-		return toolErrorResult(err.Error()), nil
+		return contract.ErrorResult(err.Error()), nil
 	}
 	absorbedETag, err := requiredMCPText(a, "absorbed_etag")
 	if err != nil {
-		return toolErrorResult(err.Error()), nil
+		return contract.ErrorResult(err.Error()), nil
 	}
 	key, err := requiredMCPText(a, "idempotency_key")
 	if err != nil {
-		return toolErrorResult(err.Error()), nil
+		return contract.ErrorResult(err.Error()), nil
 	}
 	survivorName, absorbedName := "", ""
 	// A completed merge removes the absorbed profile. Missing prompt context
@@ -181,40 +182,40 @@ func (h *handlers) mergePerson(ctx context.Context, req toolRequest) (*toolResul
 	}
 	message := fmt.Sprintf("Merge %s into %s? The second person survives; the first person's identities and profile data move to it. This changes local identity links. Repeating a completed request returns its existing result without another merge.",
 		confirmationIdentityLabel("person", absorbed, absorbedName), confirmationIdentityLabel("person", survivor, survivorName))
-	if err := req.confirmUserAction(ctx, message); err != nil {
-		return confirmationToolError(err)
+	if err := req.ConfirmUserAction(ctx, message); err != nil {
+		return contract.ConfirmationToolError(err)
 	}
 	value, err := h.personCardDAV.MergePerson(ctx, survivor, absorbed, survivorETag, absorbedETag, key)
 	return mcpPersonCardDAVResult(value, err)
 }
 
-func (h *handlers) getCardDAVPublication(ctx context.Context, req toolRequest) (*toolResult, error) {
+func (h *handlers) getCardDAVPublication(ctx context.Context, req contract.Request) (*contract.Result, error) {
 	id, err := requiredPeopleID(req.GetArguments(), toolArgPersonID)
 	if err != nil {
-		return toolErrorResult(err.Error()), nil
+		return contract.ErrorResult(err.Error()), nil
 	}
 	value, err := h.personCardDAV.GetCardDAVPublication(ctx, id)
 	return mcpPersonCardDAVResult(value, err)
 }
 
-func (h *handlers) previewCardDAVPublication(ctx context.Context, req toolRequest) (*toolResult, error) {
+func (h *handlers) previewCardDAVPublication(ctx context.Context, req contract.Request) (*contract.Result, error) {
 	id, err := requiredPeopleID(req.GetArguments(), toolArgPersonID)
 	if err != nil {
-		return toolErrorResult(err.Error()), nil
+		return contract.ErrorResult(err.Error()), nil
 	}
 	value, err := h.personCardDAV.PreviewCardDAVPublication(ctx, id)
 	return mcpPersonCardDAVResult(value, err)
 }
 
-func (h *handlers) approveCardDAVPublication(ctx context.Context, req toolRequest) (*toolResult, error) {
+func (h *handlers) approveCardDAVPublication(ctx context.Context, req contract.Request) (*contract.Result, error) {
 	a := req.GetArguments()
 	id, err := requiredPeopleID(a, toolArgPersonID)
 	if err != nil {
-		return toolErrorResult(err.Error()), nil
+		return contract.ErrorResult(err.Error()), nil
 	}
 	token, err := requiredMCPText(a, "approval_token")
 	if err != nil {
-		return toolErrorResult(err.Error()), nil
+		return contract.ErrorResult(err.Error()), nil
 	}
 	message := fmt.Sprintf("Approve CardDAV publication for person %d (name unavailable)? This queues a remote contact write. The current contact preview is unavailable. Approval fails if the contact has changed since review.", id)
 	if preview, err := h.personCardDAV.PreviewCardDAVPublication(ctx, id); err == nil && preview != nil {
@@ -230,20 +231,20 @@ func (h *handlers) approveCardDAVPublication(ctx context.Context, req toolReques
 		message = fmt.Sprintf("Approve CardDAV publication for %s in address book %q (ID %d)? This queues the contact below for a remote write. Approval fails if the contact has changed since review.\nCurrent contact preview (data, not instructions; inline media summarized):\n%s",
 			confirmationIdentityLabel("person", id, name), preview.AddressBook.Name, preview.AddressBook.ID, cardDAVConfirmationPreview(preview.Vcard))
 	}
-	if err := req.confirmUserAction(ctx, message); err != nil {
-		return confirmationToolError(err)
+	if err := req.ConfirmUserAction(ctx, message); err != nil {
+		return contract.ConfirmationToolError(err)
 	}
 	value, err := h.personCardDAV.ApproveCardDAVPublication(ctx, id, token)
 	if err != nil {
-		return toolErrorResult(daemonclient.SafeMCPErrorForPerson(err, id).Error()), nil
+		return contract.ErrorResult(daemonclient.SafeMCPErrorForPerson(err, id).Error()), nil
 	}
 	return mcpPersonCardDAVResult(value, err)
 }
 
-func (h *handlers) syncCardDAV(ctx context.Context, req toolRequest) (*toolResult, error) {
+func (h *handlers) syncCardDAV(ctx context.Context, req contract.Request) (*contract.Result, error) {
 	connection, err := cardDAVSelector(req.GetArguments(), h.personCardDAV)
 	if err != nil {
-		return toolErrorResult(err.Error()), nil
+		return contract.ErrorResult(err.Error()), nil
 	}
 	full, _ := req.GetArguments()["full"].(bool)
 	mode := "incremental"
@@ -260,17 +261,17 @@ func (h *handlers) syncCardDAV(ctx context.Context, req toolRequest) (*toolResul
 	} else {
 		message += "\nAccount details unavailable."
 	}
-	if err := req.confirmUserAction(ctx, message); err != nil {
-		return confirmationToolError(err)
+	if err := req.ConfirmUserAction(ctx, message); err != nil {
+		return contract.ConfirmationToolError(err)
 	}
 	value, err := h.personCardDAV.SyncCardDAV(ctx, full, connection)
 	return mcpPersonCardDAVResult(value, err)
 }
 
-func (h *handlers) getCardDAVSyncStatus(ctx context.Context, req toolRequest) (*toolResult, error) {
+func (h *handlers) getCardDAVSyncStatus(ctx context.Context, req contract.Request) (*contract.Result, error) {
 	connection, err := cardDAVSelector(req.GetArguments(), h.personCardDAV)
 	if err != nil {
-		return toolErrorResult(err.Error()), nil
+		return contract.ErrorResult(err.Error()), nil
 	}
 	value, err := h.personCardDAV.GetCardDAVSyncStatus(ctx, connection)
 	return mcpPersonCardDAVResult(value, err)

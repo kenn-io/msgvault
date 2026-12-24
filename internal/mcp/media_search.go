@@ -7,6 +7,7 @@ import (
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"go.kenn.io/msgvault/internal/daemonclient"
+	"go.kenn.io/msgvault/internal/mcp/contract"
 	"go.kenn.io/msgvault/internal/personscope"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
@@ -29,32 +30,32 @@ func searchMediaDefinition() toolDefinition {
 	return definition
 }
 
-func (h *handlers) searchMedia(ctx context.Context, req toolRequest) (*toolResult, error) {
+func (h *handlers) searchMedia(ctx context.Context, req contract.Request) (*contract.Result, error) {
 	args := req.GetArguments()
 	query, _ := args[toolArgQuery].(string)
 	if strings.TrimSpace(query) == "" {
-		return toolErrorResult("query parameter is required"), nil
+		return contract.ErrorResult("query parameter is required"), nil
 	}
 	if h.mediaSearcher == nil {
-		return toolErrorResult("media_search_unavailable: media search requires the daemon"), nil
+		return contract.ErrorResult("media_search_unavailable: media search requires the daemon"), nil
 	}
 	personID, err := positiveInt64Arg(args, toolArgPersonID)
 	if err != nil {
-		return toolErrorResult(err.Error()), nil
+		return contract.ErrorResult(err.Error()), nil
 	}
 	directions, err := stringArrayArg(args, "directions")
 	if err != nil {
-		return toolErrorResult(err.Error()), nil
+		return contract.ErrorResult(err.Error()), nil
 	}
 	limit := int64(20)
 	if _, exists := args[toolArgLimit]; exists {
 		limit, err = positiveInt64Arg(args, toolArgLimit)
 		if err != nil {
-			return toolErrorResult(err.Error()), nil
+			return contract.ErrorResult(err.Error()), nil
 		}
 	}
 	if int64(int(limit)) != limit {
-		return toolErrorResult("limit is out of range"), nil
+		return contract.ErrorResult("limit is out of range"), nil
 	}
 	request := daemonclient.MediaSearchOptions{Query: query, PersonID: personID, Limit: int(limit), Mode: "lexical"}
 	if mode, exists := args[toolArgMode].(string); exists {
@@ -66,9 +67,9 @@ func (h *handlers) searchMedia(ctx context.Context, req toolRequest) (*toolResul
 	response, err := h.mediaSearcher.SearchMedia(ctx, request)
 	if err != nil {
 		if busy, ok := errors.AsType[*daemonclient.OperationInProgressError](err); ok {
-			return toolErrorResult("operation_in_progress: " + busy.Message), nil
+			return contract.ErrorResult("operation_in_progress: " + busy.Message), nil
 		}
-		return toolErrorResult(err.Error()), nil
+		return contract.ErrorResult(err.Error()), nil
 	}
-	return jsonResult(response)
+	return contract.JSONResult(response)
 }

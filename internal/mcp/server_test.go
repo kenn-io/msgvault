@@ -28,6 +28,7 @@ import (
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/deletion"
 	"go.kenn.io/msgvault/internal/export"
+	"go.kenn.io/msgvault/internal/mcp/contract"
 	"go.kenn.io/msgvault/internal/mcp/download"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/msgsegment"
@@ -71,7 +72,7 @@ func (f similarSearcherFunc) FindSimilar(ctx context.Context, req SimilarSearchR
 }
 
 // toolHandler is the function signature for MCP tool handler methods.
-type toolHandler func(context.Context, toolRequest) (*toolResult, error)
+type toolHandler func(context.Context, contract.Request) (*contract.Result, error)
 
 // Response types for runTool generic calls.
 type statsResponse struct {
@@ -162,43 +163,43 @@ func (e *listAccountsTrackingEngine) ListAccounts(ctx context.Context) ([]query.
 }
 
 // callToolDirect invokes a handler directly with the given arguments and returns the raw result.
-func callToolDirect(t *testing.T, name string, fn toolHandler, args map[string]any) *toolResult {
+func callToolDirect(t *testing.T, name string, fn toolHandler, args map[string]any) *contract.Result {
 	t.Helper()
-	req := toolRequest{arguments: args}
+	req := contract.Request{Arguments: args}
 	result, err := fn(t.Context(), req)
 	require.NoError(t, err, "%s handler returned error", name)
 	return result
 }
 
-func resultText(t *testing.T, r *toolResult) string {
+func resultText(t *testing.T, r *contract.Result) string {
 	t.Helper()
-	require.NotEmpty(t, r.text, "empty content")
-	return r.text
+	require.NotEmpty(t, r.Text, "empty content")
+	return r.Text
 }
 
 // runTool invokes a handler, asserts no error, and unmarshals the JSON result into T.
 func runTool[T any](t *testing.T, name string, fn toolHandler, args map[string]any) T {
 	t.Helper()
 	r := callToolDirect(t, name, fn, args)
-	require.False(t, r.isError, "unexpected error: %s", resultText(t, r))
+	require.False(t, r.IsError, "unexpected error: %s", resultText(t, r))
 	var out T
 	require.NoError(t, json.Unmarshal([]byte(resultText(t, r)), &out), "unmarshal failed")
 	return out
 }
 
 // runToolExpectError invokes a handler and asserts it returns an error result.
-func runToolExpectError(t *testing.T, name string, fn toolHandler, args map[string]any) *toolResult {
+func runToolExpectError(t *testing.T, name string, fn toolHandler, args map[string]any) *contract.Result {
 	t.Helper()
 	r := callToolDirect(t, name, fn, args)
-	require.True(t, r.isError, "expected error result")
+	require.True(t, r.IsError, "expected error result")
 	return r
 }
 
 func TestToolErrorHasNoStructuredOutput(t *testing.T) {
 	checks := assert.New(t)
 	must := require.New(t)
-	localResult := toolErrorResult("test failure")
-	wireResult, output, err := officialToolHandler(func(context.Context, toolRequest) (*toolResult, error) {
+	localResult := contract.ErrorResult("test failure")
+	wireResult, output, err := officialToolHandler(func(context.Context, contract.Request) (*contract.Result, error) {
 		return localResult, nil
 	})(t.Context(), &sdkmcp.CallToolRequest{}, map[string]any{})
 	must.NoError(err)
@@ -213,8 +214,8 @@ func TestToolErrorHasNoStructuredOutput(t *testing.T) {
 
 func TestOfficialToolHandlerSanitizesInternalErrors(t *testing.T) {
 	checks := assert.New(t)
-	wireResult, output, err := officialToolHandler(func(context.Context, toolRequest) (*toolResult, error) {
-		return nil, &internalError{operation: "load private archive", cause: errors.New("secret filesystem path")}
+	wireResult, output, err := officialToolHandler(func(context.Context, contract.Request) (*contract.Result, error) {
+		return nil, &contract.InternalError{Operation: "load private archive", Cause: errors.New("secret filesystem path")}
 	})(t.Context(), &sdkmcp.CallToolRequest{}, map[string]any{})
 
 	checks.Nil(wireResult)
@@ -1066,15 +1067,15 @@ func TestSearchMessageBodies_HonorsBackendCancellation(t *testing.T) {
 	h := newTestHandlers(engine)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	req := toolRequest{arguments: map[string]any{"query": "needle"}}
+	req := contract.Request{Arguments: map[string]any{"query": "needle"}}
 
 	result, err := h.searchMessageBodies(ctx, req)
 	must.Error(err, "canceled backend search must remain private")
 	checks.Nil(result)
 	must.ErrorIs(err, context.Canceled)
-	var privateErr *internalError
+	var privateErr *contract.InternalError
 	must.ErrorAs(err, &privateErr)
-	checks.Equal("search message bodies", privateErr.operation)
+	checks.Equal("search message bodies", privateErr.Operation)
 }
 
 func TestSearchMessageBodies_LongBodyOutsideContextBudgetIsExplicitlyTruncated(t *testing.T) {
@@ -1384,7 +1385,7 @@ func TestSearchMessageBodies_HybridResponseIncludesPhaseTimings(t *testing.T) {
 		"query": "semantic terms",
 		"mode":  searchModeHybrid,
 	})
-	require.False(result.isError, "unexpected error: %s", resultText(t, result))
+	require.False(result.IsError, "unexpected error: %s", resultText(t, result))
 	var payload map[string]json.RawMessage
 	require.NoError(json.Unmarshal([]byte(resultText(t, result)), &payload))
 	assert.Contains(payload, "took_ms")
@@ -1579,7 +1580,7 @@ func TestSearchMessageBodies_HybridPoolSaturatedAlwaysEmitted(t *testing.T) {
 		"query": "hello world",
 		"mode":  searchModeVector,
 	})
-	require.False(r.isError, "unexpected error: %s", resultText(t, r))
+	require.False(r.IsError, "unexpected error: %s", resultText(t, r))
 	var raw map[string]json.RawMessage
 	require.NoError(json.Unmarshal([]byte(resultText(t, r)), &raw), "unmarshal")
 	val, exists := raw["pool_saturated"]
@@ -2559,7 +2560,7 @@ func TestGetAttachment(t *testing.T) {
 		require := require.New(t)
 		assert := assert.New(t)
 		r := callToolDirect(t, "get_attachment", h.getAttachment, map[string]any{"attachment_id": float64(10)})
-		require.False(r.isError, "unexpected error: %s", resultText(t, r))
+		require.False(r.IsError, "unexpected error: %s", resultText(t, r))
 
 		var meta attachmentMeta
 		require.NoError(json.Unmarshal([]byte(resultText(t, r)), &meta), "unmarshal metadata")
@@ -2567,10 +2568,10 @@ func TestGetAttachment(t *testing.T) {
 		assert.Equal("application/pdf", meta.MimeType, "mime_type")
 		assert.Equal(int64(len(content)), meta.Size, "size")
 
-		resource := r.embeddedResource
+		resource := r.EmbeddedResource
 		require.NotNil(resource, "embedded resource")
-		assert.Equal("application/pdf", resource.mimeType, "blob MIME type")
-		decoded, err := base64.StdEncoding.DecodeString(resource.blob)
+		assert.Equal("application/pdf", resource.MIMEType, "blob MIME type")
+		decoded, err := base64.StdEncoding.DecodeString(resource.Blob)
 		require.NoError(err, "base64 decode")
 		assert.Equal(string(content), string(decoded), "content")
 	})
@@ -2591,14 +2592,14 @@ func TestGetAttachment(t *testing.T) {
 			attachmentsDir: tmpDir,
 		}
 		r := callToolDirect(t, "get_attachment", h2.getAttachment, map[string]any{"attachment_id": float64(50)})
-		require.False(r.isError, "unexpected error: %s", resultText(t, r))
+		require.False(r.IsError, "unexpected error: %s", resultText(t, r))
 
 		var meta attachmentMeta
 		require.NoError(json.Unmarshal([]byte(resultText(t, r)), &meta), "unmarshal metadata")
 		assert.Equal("application/octet-stream", meta.MimeType, "default mime_type")
 
-		require.NotNil(r.embeddedResource, "embedded resource")
-		assert.Equal("application/octet-stream", r.embeddedResource.mimeType, "default blob MIME type")
+		require.NotNil(r.EmbeddedResource, "embedded resource")
+		assert.Equal("application/octet-stream", r.EmbeddedResource.MIMEType, "default blob MIME type")
 	})
 
 	t.Run("attachment reader supplies bytes without local directory", func(t *testing.T) {
@@ -2617,11 +2618,11 @@ func TestGetAttachment(t *testing.T) {
 			}),
 		}
 		r := callToolDirect(t, "get_attachment", h2.getAttachment, map[string]any{"attachment_id": float64(52)})
-		require.False(r.isError, "unexpected error: %s", resultText(t, r))
+		require.False(r.IsError, "unexpected error: %s", resultText(t, r))
 
 		assert.Equal(hash, gotHash, "content hash")
-		require.NotNil(r.embeddedResource, "embedded resource")
-		decoded, err := base64.StdEncoding.DecodeString(r.embeddedResource.blob)
+		require.NotNil(r.EmbeddedResource, "embedded resource")
+		decoded, err := base64.StdEncoding.DecodeString(r.EmbeddedResource.Blob)
 		require.NoError(err, "base64 decode")
 		assert.Equal("remote bytes", string(decoded), "content")
 	})
@@ -2642,7 +2643,7 @@ func TestGetAttachment(t *testing.T) {
 			attachmentsDir: tmpDir,
 		}
 		r := callToolDirect(t, "get_attachment", h2.getAttachment, map[string]any{"attachment_id": float64(51)})
-		require.False(r.isError, "unexpected error: %s", resultText(t, r))
+		require.False(r.IsError, "unexpected error: %s", resultText(t, r))
 
 		// Metadata JSON must be valid and preserve the filename exactly.
 		var meta attachmentMeta
@@ -2650,10 +2651,10 @@ func TestGetAttachment(t *testing.T) {
 		assert.Equal("report 2024✓.pdf", meta.Filename, "filename")
 
 		// The resource URI is opaque and must not disclose the filename.
-		require.NotNil(r.embeddedResource, "embedded resource")
+		require.NotNil(r.EmbeddedResource, "embedded resource")
 		const wantURI = "msgvault://attachment/51"
-		assert.Equal(wantURI, r.embeddedResource.uri, "URI")
-		assert.NotContains(r.embeddedResource.uri, meta.Filename)
+		assert.Equal(wantURI, r.EmbeddedResource.URI, "URI")
+		assert.NotContains(r.EmbeddedResource.URI, meta.Filename)
 	})
 
 	// Error cases using the shared engine/handler.
@@ -3197,7 +3198,7 @@ func TestMessageLookupPreservesOperationalError(t *testing.T) {
 		ToolGetMessage: h.getMessage, ToolSearchInMessage: h.searchInMessage,
 	} {
 		t.Run(name, func(t *testing.T) {
-			result, err := handler(t.Context(), toolRequest{arguments: map[string]any{"id": float64(42), "query": "resistor"}})
+			result, err := handler(t.Context(), contract.Request{Arguments: map[string]any{"id": float64(42), "query": "resistor"}})
 			require.ErrorIs(t, err, cause)
 			assert.Nil(t, result)
 		})
@@ -3562,7 +3563,7 @@ func TestStageDeletionRejectsInvalidOrEmptyParsedQuery(t *testing.T) {
 			result := callToolDirect(t, "stage_deletion", h.stageDeletion,
 				map[string]any{"query": queryText})
 
-			assert.True(t, result.isError, "invalid query must be rejected")
+			assert.True(t, result.IsError, "invalid query must be rejected")
 			assert.Nil(t, saver.manifest,
 				"invalid query must not stage unrelated message %d", messageID)
 		})
