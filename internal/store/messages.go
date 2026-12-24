@@ -7753,6 +7753,84 @@ func (s *Store) ReplaceConversationParticipantsContext(ctx context.Context, conv
 	})
 }
 
+// ConversationPeopleContext lists everybody who is a member of a conversation,
+// or who wrote or reacted in it, with the shared name and address.
+func (s *Store) ConversationPeopleContext(ctx context.Context, conversationID int64) (map[int64]mime.Address, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, COALESCE(display_name, ''), COALESCE(email_address, '') FROM participants
+		WHERE id IN (SELECT participant_id FROM conversation_participants WHERE conversation_id = ?
+			UNION SELECT sender_id FROM messages WHERE conversation_id = ?
+			UNION SELECT participant_id FROM reactions WHERE message_id IN (SELECT id FROM messages WHERE conversation_id = ?))`,
+		conversationID, conversationID, conversationID)
+	if err != nil {
+		return nil, fmt.Errorf("list people of conversation: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	people := make(map[int64]mime.Address)
+	for rows.Next() {
+		var id int64
+		var person mime.Address
+		if err := rows.Scan(&id, &person.Name, &person.Email); err != nil {
+			return nil, fmt.Errorf("scan person of conversation: %w", err)
+		}
+		people[id] = person
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list people of conversation: %w", err)
+	}
+	return people, nil
+}
+
+// MoveConversationParticipantContext gives everything that one participant has in
+// a conversation to another.
+func (s *Store) MoveConversationParticipantContext(ctx context.Context, conversationID, from, to int64) error {
+	return s.withTxContext(ctx, func(tx *loggedTx) error {
+		q := boundQuerier{ctx: ctx, q: tx}
+		if err := s.requireSyncConversationSourceTx(q, conversationID); err != nil {
+			return err
+		}
+		rows, err := tx.QueryContext(ctx, `SELECT participant_id, COALESCE(role, 'member') FROM conversation_participants WHERE conversation_id = ?`, conversationID)
+		if err != nil {
+			return fmt.Errorf("list conversation members: %w", err)
+		}
+		members := []ConversationParticipantRef{{ParticipantID: to, Role: "member"}}
+		for rows.Next() {
+			var member ConversationParticipantRef
+			if err := rows.Scan(&member.ParticipantID, &member.Role); err != nil {
+				return errors.Join(err, rows.Close())
+			}
+			if member.ParticipantID != from && member.ParticipantID != to {
+				members = append(members, member)
+			}
+		}
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			return fmt.Errorf("list conversation members: %w", err)
+		}
+		const inConversation = ` AND message_id IN (SELECT id FROM messages WHERE conversation_id = ?)`
+		for _, change := range []struct {
+			query string
+			args  []any
+		}{
+			{`UPDATE messages SET sender_id = ? WHERE sender_id = ? AND conversation_id = ?`, []any{to, from, conversationID}},
+			{`UPDATE message_recipients SET participant_id = ? WHERE participant_id = ?` + inConversation + ` AND NOT EXISTS (
+				SELECT 1 FROM message_recipients other WHERE other.message_id = message_recipients.message_id
+				AND other.participant_id = ? AND other.recipient_type = message_recipients.recipient_type)`, []any{to, from, conversationID, to}},
+			{`DELETE FROM message_recipients WHERE participant_id = ?` + inConversation, []any{from, conversationID}},
+			{`UPDATE reactions SET participant_id = ? WHERE participant_id = ?` + inConversation + ` AND NOT EXISTS (
+				SELECT 1 FROM reactions other WHERE other.message_id = reactions.message_id AND other.participant_id = ?
+				AND other.reaction_type = reactions.reaction_type AND other.reaction_value = reactions.reaction_value)`, []any{to, from, conversationID, to}},
+			{`DELETE FROM reactions WHERE participant_id = ?` + inConversation, []any{from, conversationID}},
+		} {
+			if _, err := q.Exec(change.query, change.args...); err != nil {
+				return fmt.Errorf("move conversation member: %w", err)
+			}
+		}
+		if err := replaceConversationParticipantsTx(ctx, tx, s.dialect, conversationID, members); err != nil {
+			return err
+		}
+		return s.bumpDerivedDataRevisionContext(ctx, tx)
+	})
+}
+
 func replaceConversationParticipantsTx(
 	ctx context.Context,
 	tx *loggedTx,
