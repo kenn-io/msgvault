@@ -329,7 +329,7 @@ You must opt in again if you switch back. Enabling handles requires both
 `--write-target` and `--subscribed`. If either is missing, the command leaves
 the book unchanged.
 
-API schema 5.130.0 adds the optional boolean `chat_handles` to
+API schema 5.140.0 adds the optional boolean `chat_handles` to
 `PATCH /api/v1/carddav/books/{id}` with the same rules. Book responses omit
 the field when sharing is off. Use the CLI or API to change this setting.
 The Web UI and MCP can still change roles.

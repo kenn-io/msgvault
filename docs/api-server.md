@@ -3655,10 +3655,21 @@ Gmail and Microsoft Graph mail subset that can be staged, and the difference is
 the number of items staging skips. A chat conversation counts as one item.
 
 `unavailable_actions` lists actions this selection does not support. A
-`stage_deletion` entry means nothing in the selection can be deleted from its
-source, so staging fails with `409 selection_not_deletable`. A selection that
-mixes deletable and non-deletable items omits that entry: staging takes the
-deletable subset and reports the rest as skipped.
+`stage_deletion` entry means staging this selection would fail, for one of
+three reasons:
+
+- The selection matches no items. Staging returns `400 no_messages_matched`.
+  The `reason` is the same as when nothing can be deleted.
+- The selection matches items, but none can be deleted from their source.
+  Staging returns `409 selection_not_deletable`.
+- The deletable items come from more than one account. Staging returns
+  `400 multi_account_selection`. The `reason` is `multi_account_selection:`
+  followed by the account names, such as
+  `multi_account_selection:home@example.com (gmail), work@example.com (msmail)`. Add a filter for
+  one account and run preflight again.
+
+Items that can't be deleted don't block staging when others can. Staging skips
+them, and their accounts don't count toward the one-account limit.
 
 The `operation_token` binds to this exact selection, its match count, and the
 current cache revision. It expires at `expires_at` (five minutes after issue)
