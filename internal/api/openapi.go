@@ -509,7 +509,20 @@ import (
 // 5.117.0 explains why CardDAV address book role changes were refused.
 // 5.118.0 reports Gmail sources that need a sign-in and lets the Web UI reconnect them.
 // 5.119.0 refuses calendar conflict checks that name fewer than two calendars.
-const APISchemaVersion = "5.119.0"
+// 5.120.0 adds structured To, Cc, and Bcc recipients to message summaries and details.
+// 5.121.0 shows field labels and recorded values for person merge review candidates.
+// 5.122.0 lets Explore entry pages change size between requests and return up to 5,000 rows.
+// 5.123.0 includes task owner emails and written deadlines on person cards.
+// 5.124.0 exposes observed participant addresses in people summaries.
+// 5.125.0 includes all-day dates in Explore and calendar metadata in conversations.
+// 5.126.0 lets CLI search and stats select one exact source by ID.
+// 5.127.0 adds the telegram.media and telegram.max_media_mb settings.
+// 5.128.0 validates attachments_only and hide_deleted consistently across message filters.
+// 5.129.0 adds the sender's participant ID to activity entries.
+// 5.130.0 reports multiple deletion accounts during Explore preflight.
+// 5.131.0 reports in visual status whether the built-in model runs locally.
+// 5.132.0 reports matched and skipped counts when staging deletions by message ID.
+const APISchemaVersion = "5.132.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.

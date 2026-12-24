@@ -704,7 +704,7 @@ func TestDeletionCoversGmailAndMSMailOnly(t *testing.T) {
 	requirements := require.New(t)
 	b := NewTestDataBuilder(t)
 	gmailMsg := b.AddMessage(MessageOpt{SourceID: b.AddSource("g@example.com"), Subject: "One"})
-	msmailMsg := b.AddMessage(MessageOpt{SourceID: b.AddSourceWithType("m@example.com", "msmail"), Subject: "Two"})
+	msmailMsg := b.AddMessage(MessageOpt{SourceID: b.AddSourceWithType("g@example.com", "msmail"), Subject: "Two"})
 	b.AddMessage(MessageOpt{SourceID: b.AddSourceWithType("i@example.com", "imap"), Subject: "Three"})
 	engine := b.BuildEngine()
 
@@ -713,6 +713,7 @@ func TestDeletionCoversGmailAndMSMailOnly(t *testing.T) {
 	})
 	requirements.NoError(err)
 	assertions.ElementsMatch([]int64{gmailMsg, msmailMsg}, result.DeletableMessageIDs)
+	assertions.Equal("g@example.com (gmail), g@example.com (msmail)", result.MixedDeletionAccounts)
 
 	targets, err := engine.GetDeletionTargetsByFilter(t.Context(), MessageFilter{})
 	requirements.NoError(err)

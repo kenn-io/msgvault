@@ -5407,7 +5407,7 @@ func (s *Store) backfillFTSBatchContext(
 const latestConversationPreviewSubquery = `(SELECT snippet FROM messages
 	WHERE conversation_id = conversations.id
 	  AND deleted_at IS NULL
-	ORDER BY COALESCE(sent_at, received_at, internal_date) DESC, id DESC
+	ORDER BY COALESCE(sent_at, received_at, internal_date) DESC NULLS LAST, id DESC
 	LIMIT 1)`
 
 // RecomputeConversationStats updates the denormalized stats columns on all conversations
@@ -7842,7 +7842,7 @@ func (s *Store) UpsertReaction(ctx context.Context, messageID, participantID int
 			return err
 		}
 		_, err := q.Exec(s.dialect.InsertOrIgnore(`INSERT OR IGNORE INTO reactions (message_id, participant_id, reaction_type, reaction_value, created_at)
-			VALUES (?, ?, ?, ?, ?)`), messageID, participantID, reactionType, reactionValue, createdAt)
+			VALUES (?, ?, ?, ?, ?)`), messageID, participantID, reactionType, reactionValue, sql.NullTime{Time: createdAt, Valid: !createdAt.IsZero()})
 		return err
 	}
 	if s.syncGeneration != nil {

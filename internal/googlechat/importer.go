@@ -16,8 +16,8 @@ import (
 	"go.kenn.io/msgvault/internal/textutil"
 )
 
-// Import replays explicit parts, preserving first-imported snapshots and
-// enriching only missing media slots. A failed run can be replayed in full.
+// Import preserves first-imported snapshots, repairs media from the original
+// records, and adds reactions from the incoming export. A failed run can be replayed in full.
 func Import(ctx context.Context, st *store.Store, opts ImportOptions) (summary *ImportSummary, retErr error) {
 	summary = &ImportSummary{}
 	start := time.Now()
@@ -244,6 +244,16 @@ func importGroup(ctx context.Context, st *store.Store, reader *exportReader, gro
 			if err := json.Unmarshal(original, &archived); err != nil {
 				return false, fmt.Errorf("googlechat: read archived media references: %w", err)
 			}
+			reactions, err := m.reactionRefs(resolve)
+			if err != nil {
+				return false, err
+			}
+			for _, r := range reactions {
+				if err := st.UpsertReaction(ctx, id, r.ParticipantID, r.Type, r.Value, r.CreatedAt); err != nil {
+					return false, err
+				}
+				summary.ReactionsSupplied++
+			}
 			var mediaSummary ImportSummary
 			writes, err := mediaWrites(ctx, st, reader, group, id, &archived, opts, &mediaSummary)
 			if err != nil {
@@ -258,6 +268,10 @@ func importGroup(ctx context.Context, st *store.Store, reader *exportReader, gro
 			summary.addMediaOutcomes(mediaSummary)
 			summary.Duplicates++
 			continue
+		}
+		reactions, err := m.reactionRefs(resolve)
+		if err != nil {
+			return false, err
 		}
 		sender, err := resolve(m.Creator)
 		if err != nil {
@@ -299,8 +313,13 @@ func importGroup(ctx context.Context, st *store.Store, reader *exportReader, gro
 		if len(writes) > 0 {
 			replacement = &writes
 		}
+		var snapshot *[]store.ReactionRef
+		if len(reactions) > 0 {
+			snapshot = &reactions
+		}
 		snippet := textutil.PrefixRunes(strings.TrimSpace(m.Text), 200)
 		id, err = st.PersistMessageContext(ctx, &store.MessagePersistData{
+			Reactions:    snapshot,
 			Message:      &store.Message{SourceID: sourceID, SourceMessageID: m.ID, MessageType: store.MessageTypeGoogleChat, SentAt: sql.NullTime{Time: sent, Valid: !sent.IsZero()}, SenderID: sql.NullInt64{Int64: sender, Valid: sender != 0}, IsFromMe: sender != 0 && email == owner, Snippet: sql.NullString{String: snippet, Valid: snippet != ""}, SizeEstimate: int64(len(record))},
 			Conversation: &store.ConversationPersistData{SourceConversationID: group, ConversationType: kind, Title: info.Name, Participants: refs, PreserveExistingParticipants: true, PreserveExistingType: kind != "group_chat"},
 			RawMIME:      record, RawFormat: "google_chat_json", BodyText: sql.NullString{String: m.Text, Valid: m.Text != ""}, Metadata: &sql.NullString{String: string(metadata), Valid: true}, Recipients: recipients, MIMEAttachmentReplacement: replacement, FTS: &store.FTSDoc{Body: m.Text, FromAddr: email, ToAddrs: toAddr},
@@ -316,6 +335,7 @@ func importGroup(ctx context.Context, st *store.Store, reader *exportReader, gro
 		}
 		existing[m.ID] = store.StoredMessage{ID: id, ConversationID: conversationID, Raw: record}
 		summary.MessagesAdded++
+		summary.ReactionsSupplied += len(reactions)
 	}
 	return len(envelope.Messages) > 0, nil
 }
@@ -446,4 +466,29 @@ func (summary *ImportSummary) addMediaOutcomes(media ImportSummary) {
 	summary.AttachmentsMissing += media.AttachmentsMissing
 	summary.AttachmentsUnsupported += media.AttachmentsUnsupported
 	summary.AttachmentsOversized += media.AttachmentsOversized
+}
+
+func (m *message) reactionRefs(resolve func(person) (int64, error)) ([]store.ReactionRef, error) {
+	var entries []jsontext.Value
+	if json.Unmarshal(m.Reactions, &entries) != nil {
+		entries = nil
+	}
+	var refs []store.ReactionRef
+	for _, raw := range entries {
+		var r reaction
+		if json.Unmarshal(raw, &r) != nil || strings.TrimSpace(r.Emoji.Unicode) == "" {
+			continue
+		}
+		for _, email := range r.ReactorEmails {
+			id, err := resolve(person{Email: email})
+			if err != nil {
+				return nil, err
+			}
+			if id == 0 {
+				continue
+			}
+			refs = append(refs, store.ReactionRef{ParticipantID: id, Type: "emoji", Value: r.Emoji.Unicode})
+		}
+	}
+	return refs, nil
 }

@@ -10,6 +10,7 @@ import (
 
 	_ "github.com/duckdb/duckdb-go/v2"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -77,7 +78,7 @@ func TestOwnerAttributionParityStoreVersusCache(t *testing.T) {
 	addMessage(sourceA.ID, "a-envelope-disagrees", caseSender, fromEnvelope(guarded, "bob@example.com"))
 	addMessage(sourceA.ID, "a-envelope-owner", guarded, fromEnvelope(caseSender, "Alice@Example.COM"))
 
-	_, err = buildCache(t.Context(), dbPath, analyticsDir, false)
+	_, err = cachebuild.Build(t.Context(), dbPath, analyticsDir, false)
 	require.NoError(err)
 	duckdb, err := sql.Open("duckdb", "")
 	require.NoError(err)

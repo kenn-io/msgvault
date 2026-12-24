@@ -6,6 +6,8 @@ import type { EntryRowReadState } from "./entryRowReadState";
 import type { MatchSummary } from "./matchSummary";
 
 export interface EntryRow {
+  /** Calendar start date (YYYY-MM-DD) for an all-day event. */
+  all_day_date?: string;
   anchor_message_id?: number;
   attachment_count: number;
   attachment_size: number;
@@ -31,6 +33,8 @@ export interface EntryRow {
   /** Provider read status last observed by sync; separate from msgvault local read state. */
   read_state?: EntryRowReadState;
   sender_label?: string;
+  /** Participant who sent the anchor message, when known. */
+  sender_participant_id?: number;
   source_id: number;
   source_identifier: string;
   source_type: string;
