@@ -2679,3 +2679,48 @@ func TestWorkerPausesRejectedCredential(t *testing.T) {
 		})
 	}
 }
+
+func TestWorkerManualRetryClearsCredentialPause(t *testing.T) {
+	f := newWorkerFixture(t, "manual-retry", nil)
+	other := addTrackedWorkerPerson(t, f.db, "other", "Other Person")
+	now := time.Now().UTC()
+	opts := f.options(map[string]personenrichment.ProviderConfig{f.config.Name: f.config})
+	opts.Clock = func() time.Time { return now }
+	store.SetPersonEnrichmentClockForTest(f.store, opts.Clock)
+	calls := 0
+	provider := &functionProvider{start: func(_ context.Context, request personenrichment.Request) (personenrichment.Attempt, error) {
+		calls++
+		switch calls {
+		case 1:
+			return personenrichment.Attempt{}, &personenrichment.ProviderError{Class: personenrichment.FailureRateLimited, Status: 429, RetryAfter: "30"}
+		case 2:
+			return personenrichment.Attempt{}, &personenrichment.ProviderError{Class: personenrichment.FailureCredentialRejected, Status: 401}
+		}
+		result := workerResult(t, request, f.target, "retry-request", "", false, "", personenrichment.Cost{})
+		return personenrichment.Attempt{
+			State: personenrichment.AttemptComplete, RequestID: result.RequestID,
+			AdapterVersion: result.AdapterVersion, SchemaVersion: result.SchemaVersion,
+			ProgramFingerprint: workerProgramFingerprint(t, false, ""), Result: &result,
+		}, nil
+	}}
+	var factory personenrichment.ProviderFactory = func(personenrichment.ProviderConfig, string) (personenrichment.Provider, error) { return provider, nil }
+	lookup := func(personID int64, key string) personenrichment.FailureClass {
+		run, _, err := f.store.StartManualPersonEnrichmentRunContext(t.Context(), personID, f.profile.Fingerprint, key, now)
+		require.NoError(t, err)
+		worker, err := personenrichment.NewWorker(f.store, f.store, f.gate(t, func(string) (string, bool) { return "test-key", true }),
+			map[string]personenrichment.ProviderFactory{f.config.Name: factory}, opts)
+		require.NoError(t, err)
+		processed, err := worker.RunOnce(t.Context(), run.ID)
+		require.NoError(t, err)
+		require.True(t, processed)
+		class, err := f.store.EnrichmentPauseReason(t.Context(), f.profile.Fingerprint, now.Add(-time.Hour))
+		require.NoError(t, err)
+		return class
+	}
+	require.Empty(t, lookup(f.person.ID, "first"))
+	now = now.Add(time.Second)
+	require.Equal(t, personenrichment.FailureCredentialRejected, lookup(other.ID, "second"))
+	now = now.Add(time.Minute)
+	opts.PauseSince = now
+	assert.Empty(t, lookup(f.person.ID, "first"))
+}

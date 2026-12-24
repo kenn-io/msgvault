@@ -2307,7 +2307,7 @@ const enrichmentPauseQuery = `
 		SELECT 1 FROM person_enrichment_attempts recovery
 		WHERE recovery.profile_fingerprint = rejection.profile_fingerprint
 		  AND recovery.state IN ('succeeded','identity_rejected')
-		  AND recovery.created_at > rejection.completed_at
+		  AND COALESCE(recovery.provider_started_at, recovery.dispatch_authorized_at, recovery.created_at) > rejection.completed_at
 	  )
 	ORDER BY rejection.completed_at DESC, rejection.id DESC LIMIT 1`
 
