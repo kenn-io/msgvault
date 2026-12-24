@@ -30,7 +30,8 @@ const rawArchiveFormat = "beeper_json"
 //	v6 — retains HTML link targets outside Matrix reply fallbacks.
 //	v7 — includes attachment transcripts in retained HTML.
 //	v8 — index quoted link previews and correct failed replies.
-const rederiveVersion = "v8"
+//	v9 — keeps typed text that mentions HTML tags.
+const rederiveVersion = "v9"
 
 // repairBatchSize bounds how many archived messages are held in memory per
 // pass of the walk.

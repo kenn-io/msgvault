@@ -75,6 +75,7 @@ func TestMessageHTML(t *testing.T) {
 		{"reply and transcript", `<mx-reply><a href="https://loom.com/share/parent">Parent</a></mx-reply><a href="https://loom.com/share/abc">Watch recording</a>`, `<a href="https://loom.com/share/abc">Watch recording</a><br>🎤 transcript: &lt;b&gt;quoted&lt;/b&gt; &amp; plain<br>second line`},
 		{"plain text", "source words", ""},
 		{"typed tag", "put it inside a <div>", ""},
+		{"paragraph without an end tag", `<p>Check <a href="https://example.org">this link</a>`, `<p>Check <a href="https://example.org">this link</a><br>🎤 transcript: &lt;b&gt;quoted&lt;/b&gt; &amp; plain<br>second line`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert.Equal(t, tc.want, MessageHTML(&wire.Message{Text: tc.text, Attachments: attachments}))
@@ -165,6 +166,30 @@ func TestBodyTextHTML(t *testing.T) {
 			`<a href="https://example.com/" title="a > b <i>">link</a>`,
 			"link (https://example.com/)",
 		},
+		// HTML lets a writer leave out the end tags below.
+		{
+			"paragraph without an end tag around a link",
+			`<p>Check <a href="https://example.org">this link</a>`,
+			"Check this link (https://example.org)",
+		},
+		{"paragraphs without end tags", "<p>one<p>two", "one\n\ntwo"},
+		{"paragraph without an end tag after text", "one<p>two <b>three</b>", "one\n\ntwo three"},
+		{"paragraph without an end tag on its own line", "<b>one</b>\n<p>\ntwo", "one\n\ntwo"},
+		{"paragraph ended by its parent", "<div><p>one</div>two", "one\n\ntwo"},
+		{"paragraph with an attribute and no end tag", `<p dir="auto">one`, "one"},
+		{"list items without end tags", "<ul><li>one<li>two</ul>", "one\ntwo"},
+		{"spaced list items without end tags", "<ol> <li> one <li> two </ol>", "one\ntwo"},
+		{"nested list items without end tags", "<ul><li>one<ul><li>two</ul><li>three</li></ul>", "one\ntwo\nthree"},
+		{
+			"definitions without end tags",
+			`<dl><dt>one<dd><a href="https://example.org">two</a></dl>`,
+			"one\ntwo (https://example.org)",
+		},
+		{
+			"table cells without end tags",
+			"<table><thead><tr><th>day<th>time<tbody><tr><td>Monday<td>noon</table>",
+			"day\ttime\nMonday\tnoon",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -195,6 +220,16 @@ func TestBodyTextKeepsTypedTags(t *testing.T) {
 		{"address next to a pair", "<b>Bob</b> <bob@example.com> wrote"},
 		{"entity next to a typed tag", "use &nbsp; in the <div>"},
 		{"several lines", "one <div>\ntwo  <span>"},
+		{"paragraph tag alone", "<p> starts a paragraph"},
+		{"paragraph tag next to a pair", "<b>bold</b> works, <p> does not"},
+		{"paragraph tag at the end of a sentence", "put <b>this</b> in a <p>"},
+		{"paragraph tag at the end of a line", "put <b>this</b> in a <p>\nthanks"},
+		{"quoted paragraph tag", "put <b>this</b> in a `<p>`, please"},
+		{"two paragraph tags", "is <p> the same as <p>?"},
+		{"comparison that reads as a paragraph tag", "if a<p and c>d then <b>stop</b>"},
+		{"list item tag outside a list", "wrap <b>this</b> in <li>one"},
+		{"list tags in a sentence", "write <ul>, then <li> for each item, then </ul>"},
+		{"table cell tag outside a table", "<b>this</b> goes in a<td>cell"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -230,6 +265,11 @@ func TestSharedLink(t *testing.T) {
 			"plain url share",
 			wire.Message{Type: typeImage, Text: "https://github.com/example/repo", Attachments: att},
 			"https://github.com/example/repo",
+		},
+		{
+			"share in a paragraph without an end tag",
+			wire.Message{Type: typeImage, Text: `<p><a href="https://www.instagram.com/p/ABC/">https://www.instagram.com/p/ABC/</a>`, Attachments: att},
+			"https://www.instagram.com/p/ABC/",
 		},
 		{"photo with no text is not a share", wire.Message{Type: typeImage, Attachments: att}, ""},
 		{

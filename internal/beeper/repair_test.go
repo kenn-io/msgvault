@@ -575,6 +575,80 @@ func TestSyncRunsCurrentRepairAfterV2WasApplied(t *testing.T) {
 	assert.Zero(ftsHits, "the parent fallback must not remain searchable as reply text")
 }
 
+// TestSyncRepairsTypedTagsAfterV7 covers an archive that v7 already repaired:
+// the next sync must restore the words v7 dropped from typed text, and keep
+// what v7 stored for HTML that leaves out optional end tags.
+func TestSyncRepairsTypedTagsAfterV7(t *testing.T) {
+	t.Parallel()
+	require := require.New(t)
+	assert := assert.New(t)
+
+	const (
+		typed = "put it inside a <div> and a <span>, not a <p> tag"
+		share = `<p><a href="https://www.instagram.com/p/ABC/">https://www.instagram.com/p/ABC/</a>`
+	)
+	f := newFakeBeeper(t)
+	ch := shareAndHTMLChat()
+	ch.Msgs[0].Text = typed
+	ch.Msgs[1].Text = share
+	f.addChat(ch)
+	f.setAsset("mxc://x/share1", []byte("share-preview-bytes"))
+	f.setAsset("mxc://x/photo1", []byte("photo-bytes"))
+	imp, st, done := newTestImporter(t, f)
+	defer done()
+
+	_, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal", AttachmentsDir: t.TempDir()})
+	require.NoError(err)
+
+	stored := func(sourceMessageID string) (body, snippet, html string) {
+		require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
+			SELECT b.body_text, COALESCE(m.snippet, ''), COALESCE(b.body_html, '')
+			FROM messages m JOIN message_bodies b ON b.message_id = m.id
+			WHERE m.source_message_id = ?`), sourceMessageID).Scan(&body, &snippet, &html))
+		return body, snippet, html
+	}
+	assertShare := func() {
+		body, _, html := stored("share1")
+		assert.Equal("https://www.instagram.com/p/ABC/", body)
+		assert.Equal(share, html)
+		var metadata, role string
+		require.NoError(st.DB().QueryRowContext(t.Context(), `
+			SELECT COALESCE(CAST(a.attachment_metadata AS TEXT), ''), a.attachment_role
+			FROM attachments a JOIN messages m ON m.id = a.message_id
+			WHERE m.source_message_id = 'share1'`).Scan(&metadata, &role))
+		assert.JSONEq(`{"shared_url":"https://www.instagram.com/p/ABC/"}`, metadata)
+		assert.Equal("preview", role)
+	}
+	assertShare()
+
+	// Put back the row and the ledger entry that v7 wrote.
+	const v7Body = "put it inside a\n\nand a , not a\n\ntag"
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE message_bodies SET body_text = ?, body_html = ?
+		WHERE message_id = (SELECT id FROM messages WHERE source_message_id = 'html1')`), v7Body, typed)
+	require.NoError(err)
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET snippet = ?
+		WHERE source_message_id = 'html1'`), v7Body)
+	require.NoError(err)
+	_, err = st.DB().ExecContext(t.Context(), `DELETE FROM applied_migrations WHERE name LIKE 'rederive:beeper:signal:%'`)
+	require.NoError(err)
+	_, err = st.DB().ExecContext(t.Context(), `INSERT INTO applied_migrations (name) VALUES ('rederive:beeper:signal:v7')`)
+	require.NoError(err)
+
+	sum, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
+	require.NoError(err)
+	assert.Zero(sum.Errors)
+	assert.Equal(int64(1), sum.BodiesRepaired, "only the typed text was stale")
+	body, snippet, html := stored("html1")
+	assert.Equal(typed, body)
+	assert.Equal(typed, snippet)
+	assert.Empty(html, "typed text has no HTML copy")
+	assertShare()
+
+	sum, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
+	require.NoError(err)
+	assert.Zero(sum.BodiesRepaired, "the repair runs once")
+}
+
 // beeperSourceID returns the archive's single Beeper source row.
 func beeperSourceID(t *testing.T, st *store.Store) int64 {
 	t.Helper()
