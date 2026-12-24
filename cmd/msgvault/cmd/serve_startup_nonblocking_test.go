@@ -51,6 +51,14 @@ func requireEndpointOK(ctx context.Context, t require.TestingT, port int, path s
 	return resp.Header.Clone()
 }
 
+func startupTestContext(t *testing.T, cfg *config.Config) (context.Context, context.CancelFunc) {
+	ctx := testInvocationContext(t.Context(), cfg, invocationOptions{})
+	// Request logging runs before net/http flushes the response. A stalled
+	// test output pipe mustn't count against the endpoint's two-second budget.
+	invocationFromContext(ctx).logger = slog.New(slog.DiscardHandler)
+	return context.WithCancel(ctx)
+}
+
 func TestServePingAndHealthRespondWhileArchiveUpgradeBlocked(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
@@ -117,7 +125,7 @@ func TestServePingAndHealthRespondWhileArchiveUpgradeBlocked(t *testing.T) {
 		}, nil
 	}
 
-	ctx, cancel := context.WithCancel(testInvocationContext(t.Context(), cfg, invocationOptions{}))
+	ctx, cancel := startupTestContext(t, cfg)
 	defer cancel()
 	cmd := &cobra.Command{Use: "serve"}
 	cmd.SetContext(ctx)
@@ -228,7 +236,7 @@ func TestServePingAndHealthRespondWhileCardDAVCredentialCommandBlocks(t *testing
 		ConnectionGeneration: 1,
 	}))
 
-	ctx, cancel := context.WithCancel(testInvocationContext(t.Context(), cfg, invocationOptions{}))
+	ctx, cancel := startupTestContext(t, cfg)
 	defer cancel()
 	cmd := &cobra.Command{Use: "serve"}
 	cmd.SetContext(ctx)
