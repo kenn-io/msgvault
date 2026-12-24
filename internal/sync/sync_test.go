@@ -2396,10 +2396,15 @@ func TestRecoveryPausedDuringCatchupDiscovery(t *testing.T) {
 func TestRecoveryPausedDuringScanDiscovery(t *testing.T) {
 	t.Parallel()
 	env := newTestEnv(t)
-	source := seedConfirmedSentIdentity(t, env)
+	env.Mock.Labels = []*gmail.Label{{ID: "SENT", Name: "SENT"}, {ID: "INBOX", Name: "INBOX"}}
+	seedMessages(env, 1, 1000)
+	env.Mock.AddMessage("msg-sent", testemail.NewMessage().
+		From("sent-alias@example.test").Bytes(), []string{"SENT"})
 	runFullSync(t, env)
-	source, err := env.Store.GetSourceByID(source.ID)
+	source, err := env.Store.GetSourceByIdentifier(t.Context(), testEmail)
 	require.NoError(t, err)
+	// Confirmed after the first sync, so the rescan has signals to write.
+	require.NoError(t, env.Store.AddAccountIdentity(source.ID, "sent-alias@example.test", "manual"))
 	env.Mock.Messages["msg-sent"].LabelIDs = []string{"SENT", "INBOX"}
 	installFailingIdentityDiscovery(t, env, "fail_scan_discovery")
 	ctx, cancel := context.WithCancel(t.Context())
@@ -2409,7 +2414,8 @@ func TestRecoveryPausedDuringScanDiscovery(t *testing.T) {
 			cancel()
 		}
 	})
-	_, err = New(env.Mock, env.Store, DefaultOptions()).WithLogger(logs.logger()).RecoverExpiredHistory(ctx, source)
+	api := &labelMetadataSnapshotAPI{MockAPI: env.Mock, complete: true}
+	_, err = New(api, env.Store, DefaultOptions()).WithLogger(logs.logger()).RecoverExpiredHistory(ctx, source)
 	require.ErrorIs(t, err, context.Canceled)
 	run, err := env.Store.GetLatestSync(source.ID)
 	require.NoError(t, err)
