@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/charmbracelet/x/ansi"
@@ -162,5 +163,38 @@ func TestSearchJSONAttachmentMetadataAvailability(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestMessageJSONTypeAndPrecision(t *testing.T) {
+	sent := time.Date(2026, 1, 1, 12, 0, 0, 123456789, time.UTC)
+	msg := query.MessageSummary{SentAt: sent, MessageType: "sms"}
+
+	done := captureStdout(t)
+	require.NoError(t, outputSearchResultsJSON([]query.MessageSummary{msg, {SentAt: sent.Truncate(time.Second)}}))
+	var hits []map[string]any
+	require.NoError(t, json.Unmarshal([]byte(done()), &hits))
+	require.Len(t, hits, 2)
+	assert.Equal(t, "2026-01-01T12:00:00Z", hits[1]["sent_at"])
+	assert.NotContains(t, hits[1], "message_type")
+
+	done = captureStdout(t)
+	require.NoError(t, outputHybridResultsJSON(&daemonclient.CLIHybridSearch{
+		Results: []daemonclient.CLIHybridSearchResult{{SentAt: sent, Message: msg}},
+	}, false))
+	var semantic struct {
+		Results []map[string]any `json:"results"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(done()), &semantic))
+	require.Len(t, semantic.Results, 1)
+
+	var out bytes.Buffer
+	require.NoError(t, outputMessageJSON(&out, &query.MessageDetail{SentAt: sent, MessageType: "sms"}))
+	var detail map[string]any
+	require.NoError(t, json.Unmarshal(out.Bytes(), &detail))
+
+	for name, row := range map[string]map[string]any{"search": hits[0], "semantic": semantic.Results[0], "show": detail} {
+		assert.Equal(t, "2026-01-01T12:00:00.123456789Z", row["sent_at"], name)
+		assert.Equal(t, "sms", row["message_type"], name)
 	}
 }

@@ -27,6 +27,7 @@ export interface PersonSummary {
   profile?: PersonProfile;
   sender_class_ceiling?: PersonSummarySenderClassCeiling;
   sender_class_ceiling_basis?: PersonSummarySenderClassCeilingBasis;
+  shared_profile?: boolean;
   source_counts: SourceCount[];
   [key: string]: unknown;
 }

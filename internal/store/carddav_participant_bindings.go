@@ -43,11 +43,7 @@ type cardDAVParticipantBindingPlan struct {
 // snapshot. Apply always recomputes under the identity mutation lock.
 func (s *Store) ReconcileCardDAVParticipantBindingsContext(ctx context.Context, options CardDAVParticipantBindingOptions) (*CardDAVParticipantBindingResult, error) {
 	var result *CardDAVParticipantBindingResult
-	run := s.withTxContext
-	if options.DryRun {
-		run = s.withReadSnapshotContext
-	}
-	err := run(ctx, func(tx *loggedTx) error {
+	reconcile := func(tx *loggedTx) error {
 		if !options.DryRun {
 			if err := s.lockIdentityMutationTxContext(ctx, tx); err != nil {
 				return err
@@ -64,7 +60,13 @@ func (s *Store) ReconcileCardDAVParticipantBindingsContext(ctx context.Context, 
 		}
 		result = &plan.result
 		return nil
-	})
+	}
+	var err error
+	if options.DryRun {
+		err = s.withReadSnapshotContext(ctx, reconcile)
+	} else {
+		err = s.withCardDAVWrite(ctx, "reconcile CardDAV participant bindings", nil, reconcile)
+	}
 	return result, err
 }
 

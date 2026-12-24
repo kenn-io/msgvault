@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/cachebuild"
 	imaplib "go.kenn.io/msgvault/internal/imap"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/search"
@@ -311,7 +312,7 @@ func installDraftAnalyticsCacheRefresh(t *testing.T, fixture draftReplyFixture, 
 		if err := fixture.store.BackupDatabaseContext(t.Context(), cacheDB); err != nil {
 			return err
 		}
-		_, err := buildCache(t.Context(), cacheDB, analyticsDir, true)
+		_, err := cachebuild.Build(t.Context(), cacheDB, analyticsDir, true)
 		return err
 	}
 	require.NoError(t, adapter.draftCacheRefresh(t.Context(), fixture.source.Identifier))

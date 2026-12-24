@@ -14,6 +14,7 @@ import (
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 	"go.kenn.io/msgvault/internal/vector"
 )
 
@@ -37,6 +38,15 @@ func newFilterTestDB(t *testing.T) *sql.DB {
 		require.NoError(err, "insert label")
 	}
 	return db
+}
+
+func TestBuildFilterExactUnicodeLabel(t *testing.T) {
+	t.Parallel()
+	f := storetest.New(t)
+	labels := f.EnsureLabels(map[string]string{"a": "école", "b": "école notes"}, "user")
+	filter, err := BuildFilter(t.Context(), f.Store.DB(), f.Store.Rebind, &search.Query{ExactLabels: []string{"École"}})
+	require.NoError(t, err)
+	assert.Equal(t, [][]int64{{labels["a"]}}, filter.LabelGroups)
 }
 
 func TestApplyMessageFilterPreservesExactTUIScope(t *testing.T) {
@@ -417,6 +427,16 @@ func TestBuildFilter_LabelsMatchCaseInsensitiveSubstring(t *testing.T) {
 				"query %q: LabelGroups[0] %v", c.query, f.LabelGroups[0])
 		})
 	}
+}
+
+func TestBuildFilterUnicodeLabels(t *testing.T) {
+	db := newFilterTestDB(t)
+	_, err := db.ExecContext(t.Context(), `INSERT INTO labels (name) VALUES ('Été')`)
+	require.NoError(t, err)
+	f, err := BuildFilter(t.Context(), db, nil, search.Parse("label:ét -label:été"))
+	require.NoError(t, err)
+	assert.Equal(t, [][]int64{{4}}, f.LabelGroups)
+	assert.Equal(t, [][]int64{{4}}, f.Exclude.LabelGroups)
 }
 
 func TestBuildFilterCarriesAccountScopes(t *testing.T) {

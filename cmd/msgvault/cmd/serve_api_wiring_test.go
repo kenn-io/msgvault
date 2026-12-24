@@ -19,12 +19,14 @@ import (
 	"go.kenn.io/kit/stacktest"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/apiprotocol"
+	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/tasklinks"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/cachetest"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -60,8 +62,7 @@ func TestStoreAPIAdapterResolvesTaskMessageIdentity(t *testing.T) {
 	assertions.Equal(uid, identity.ArchiveUID)
 }
 
-func testPersonRenameHTTPRefreshesCachedPeople(t *testing.T, binary string) {
-	t.Helper()
+func TestPersonRenameHTTPRefreshesCachedPeople(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	tmp := t.TempDir()
@@ -78,9 +79,9 @@ func testPersonRenameHTTPRefreshesCachedPeople(t *testing.T, binary string) {
 	require.NoError(err)
 	person, _, err := st.CreatePersonFromParticipant(alice)
 	require.NoError(err)
-	_, err = buildCache(t.Context(), dbPath, analyticsDir, true)
+	_, err = cachebuild.Build(t.Context(), dbPath, analyticsDir, true)
 	require.NoError(err)
-	messagesBefore := snapshotMessagesDatasetBytes(t, analyticsDir)
+	messagesBefore := cachetest.SnapshotMessagesDatasetBytes(t, analyticsDir)
 	engine, err := query.NewDuckDBEngine(t.Context(), analyticsDir, "", nil)
 	require.NoError(err)
 	t.Cleanup(func() { require.NoError(engine.Close()) })
@@ -113,10 +114,10 @@ func testPersonRenameHTTPRefreshesCachedPeople(t *testing.T, binary string) {
 			}
 			return commandErr
 		}
-		// os.Executable returns the test runner; retain production arguments
-		// and environment, substituting only the freshly built native CLI.
-		command.Path, command.Args[0] = binary, binary
-		err := runBuildCacheSubprocessCommand(command, nil)
+		_, stderr, err := runChildCommandForTest(ctx, command)
+		if err != nil {
+			err = fmt.Errorf("%w: %s", err, stderr)
+		}
 		select {
 		case refreshDone <- refreshResult{mode: mode, err: err}:
 		case <-ctx.Done():
@@ -150,8 +151,8 @@ func testPersonRenameHTTPRefreshesCachedPeople(t *testing.T, binary string) {
 		person = new(store.Person)
 		require.NoError(json.Unmarshal(response.Body.Bytes(), person))
 		// PATCH waits only up to the bounded refresh budget before returning;
-		// wait for the background derived-cache subprocess it started so a
-		// slow race-instrumented child finishes before inspecting the cache.
+		// wait for the background cache refresh it started before inspecting
+		// the cache.
 		select {
 		case refresh := <-refreshDone:
 			require.NoError(refresh.err)
@@ -160,12 +161,12 @@ func testPersonRenameHTTPRefreshesCachedPeople(t *testing.T, binary string) {
 			stacktest.Dump(t)
 			require.Fail("timed out waiting for derived cache refresh")
 		}
-		assert.False(cacheNeedsBuild(dbPath, analyticsDir).NeedsBuild)
+		assert.False(cachebuild.NeedsBuild(dbPath, analyticsDir).NeedsBuild)
 		people, err := engine.SearchPeople(t.Context(), query.PersonSearchRequest{Query: test.label})
 		require.NoError(err)
 		require.Len(people.Rows, 1)
 		assert.Equal(test.label, people.Rows[0].DisplayLabel)
-		assert.Equal(messagesBefore, snapshotMessagesDatasetBytes(t, analyticsDir))
+		assert.Equal(messagesBefore, cachetest.SnapshotMessagesDatasetBytes(t, analyticsDir))
 	}
 }
 

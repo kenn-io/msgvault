@@ -41,6 +41,7 @@ import (
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/senderauth"
 	"go.kenn.io/msgvault/internal/senderclass"
+	"go.kenn.io/msgvault/internal/sourceops"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -966,7 +967,7 @@ func (s *Server) handleCLIStats(w http.ResponseWriter, r *http.Request) {
 
 	account := r.URL.Query().Get("account")
 	collection := r.URL.Query().Get("collection")
-	if account == "" && collection == "" {
+	if account == "" && collection == "" && !r.URL.Query().Has("source_id") {
 		stats, err := s.getStats(r.Context())
 		if err != nil {
 			if s.writeIfContextError(w, err) {
@@ -989,7 +990,7 @@ func (s *Server) handleCLIStats(w http.ResponseWriter, r *http.Request) {
 	}
 	cliStore = bindCLIStoreContext(r.Context(), cliStore)
 
-	scope, err := resolveCLIStatsScope(r.Context(), cliStore, account, collection)
+	scope, err := resolveCLIReadScope(r, cliStore, account, collection)
 	if err != nil {
 		writeAPIHTTPError(w, s.cliScopeError(err))
 		return
@@ -1595,20 +1596,24 @@ func cliRunArgsContainFlag(args []string, name string) bool {
 	return false
 }
 
-// RedactedCLIRunArgs returns args for logging. For `comment reply` it
-// replaces the reply text given with --body by a placeholder; other commands'
-// args are returned as they are.
+// RedactedCLIRunArgs hides WhatsApp backup keys and comment replies in logs.
 func RedactedCLIRunArgs(args []string) []string {
-	if len(args) < 2 || args[0] != "comment" || args[1] != "reply" {
+	var flag string
+	switch {
+	case len(args) >= 2 && args[0] == "comment" && args[1] == "reply":
+		flag = "--body"
+	case len(args) >= 1 && args[0] == "import-whatsapp":
+		flag = "--key-file"
+	default:
 		return args
 	}
 	redacted := slices.Clone(args)
 	for i, arg := range redacted {
 		switch {
-		case arg == "--body" && i+1 < len(redacted):
+		case arg == flag && i+1 < len(redacted):
 			redacted[i+1] = "[redacted]"
-		case strings.HasPrefix(arg, "--body="):
-			redacted[i] = "--body=[redacted]"
+		case strings.HasPrefix(arg, flag+"="):
+			redacted[i] = flag + "=[redacted]"
 		}
 	}
 	return redacted
@@ -2485,8 +2490,8 @@ func (s *Server) handleCLISearch(w http.ResponseWriter, r *http.Request) {
 		if scope.Collection != nil {
 			collection = scope.Collection.Name
 		}
-	} else if account != "" || collection != "" {
-		scope, err = resolveCLIStatsScope(r.Context(), cliStore, account, collection)
+	} else if account != "" || collection != "" || r.URL.Query().Has("source_id") {
+		scope, err = resolveCLIReadScope(r, cliStore, account, collection)
 		if err != nil {
 			writeAPIHTTPError(w, s.cliScopeError(err))
 			return
@@ -3978,6 +3983,24 @@ func statsResponseFromStore(stats *store.Stats) StatsResponse {
 		TotalAttach:           stats.AttachmentCount,
 		DatabaseSize:          &stats.DatabaseSize,
 	}
+}
+
+func resolveCLIReadScope(r *http.Request, st CLIStore, account, collection string) (cliScope, error) {
+	id, explicit, err := queryInt64(r, "source_id")
+	if err != nil || (!explicit && r.URL.Query().Has("source_id")) {
+		return cliScope{}, opserr.Invalid(errors.New("source_id must be a positive integer"))
+	}
+	if !explicit {
+		return resolveCLIStatsScope(r.Context(), st, account, collection)
+	}
+	if len(r.URL.Query()["source_id"]) != 1 || collection != "" {
+		return cliScope{}, opserr.Invalid(errors.New("use source_id only once, and not with account or collection"))
+	}
+	src, err := sourceops.ResolveExactOneContext(r.Context(), st, sourceops.Selector{Account: account, SourceID: id, SourceIDSet: true})
+	if err != nil {
+		return cliScope{}, err
+	}
+	return cliScope{Account: collectionops.Scope{Input: strconv.FormatInt(id, 10), Source: src}}, nil
 }
 
 func resolveCLIStatsScope(ctx context.Context, st CLIStore, account, collection string) (cliScope, error) {

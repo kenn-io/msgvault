@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -83,6 +84,7 @@ func TestCalendarControlDaemonClientArchiveAndDelegatedGrants(t *testing.T) {
 	var creates atomic.Int64
 	var reader atomic.Bool
 	var writeClient atomic.Bool
+	busyStart := time.Date(2026, 10, 2, 9, 0, 0, 0, time.UTC)
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, "Bearer synthetic-calendar-token", r.Header.Get("Authorization"))
 		w.Header().Set("Content-Type", "application/json")
@@ -94,7 +96,10 @@ func TestCalendarControlDaemonClientArchiveAndDelegatedGrants(t *testing.T) {
 			}
 			assertions.NoError(json.MarshalWrite(w, gcal.CalendarListPage{Items: []gcal.Calendar{{ID: "team@example.com", AccessRole: role, Primary: true}, {ID: "other@example.com", AccessRole: "writer"}}}))
 		case "POST /freeBusy":
-			assertions.NoError(json.MarshalWrite(w, gcal.FreeBusyResponse{Calendars: map[string]gcal.CalendarBusy{"team@example.com": {Busy: []gcal.BusyPeriod{}}}}))
+			assertions.NoError(json.MarshalWrite(w, gcal.FreeBusyResponse{Calendars: map[string]gcal.CalendarBusy{
+				"team@example.com":  {Busy: []gcal.BusyPeriod{{Start: busyStart, End: busyStart.Add(time.Hour)}}},
+				"other@example.com": {Busy: []gcal.BusyPeriod{{Start: busyStart.Add(30 * time.Minute), End: busyStart.Add(90 * time.Minute)}}},
+			}}))
 		case "POST /calendars/team@example.com/events":
 			_, _, held := gate.Holder()
 			assertions.True(held, "calendar writes must hold the archive operation gate")
@@ -160,15 +165,45 @@ func TestCalendarControlDaemonClientArchiveAndDelegatedGrants(t *testing.T) {
 	requirements.True(ok)
 	releaseGate = sync.OnceFunc(releaseGate)
 	defer releaseGate()
-	for _, action := range []string{"freebusy", "conflicts"} {
-		availability, err := owner.ControlCalendar(t.Context(), calcontrol.Request{
-			Action: action, Account: request.Account, CalendarID: request.CalendarID,
-			TimeMin: start.DateTime, TimeMax: end.DateTime,
-		})
-		requirements.NoError(err)
-		assertions.NotNil(availability.FreeBusy)
-		assertions.False(writeClient.Load())
+	availability, err := owner.ControlCalendar(t.Context(), calcontrol.Request{
+		Action: "freebusy", Account: request.Account, CalendarID: request.CalendarID,
+		TimeMin: start.DateTime, TimeMax: end.DateTime,
+	})
+	requirements.NoError(err)
+	assertions.NotNil(availability.FreeBusy)
+	assertions.False(writeClient.Load())
+	runConflicts := func(args ...string) (calcontrol.Result, error) {
+		var output bytes.Buffer
+		cmd := newCalendarControlCmd(owner.ControlCalendar)
+		cmd.SetContext(t.Context())
+		cmd.SetOut(&output)
+		cmd.SetErr(io.Discard)
+		cmd.SetArgs(append([]string{"conflicts", "--account", request.Account, "--from", "2026-10-02T09:00:00Z", "--to", "2026-10-02T11:00:00Z", "--json"}, args...))
+		var found calcontrol.Result
+		if err := cmd.Execute(); err != nil {
+			return found, fmt.Errorf("run conflicts: %w", err)
+		}
+		return found, json.Unmarshal(output.Bytes(), &found)
 	}
+	for _, args := range [][]string{
+		{"team@example.com"},
+		{"primary", "--calendars", "team@example.com"},
+	} {
+		_, err = runConflicts(args...)
+		requirements.ErrorContains(err, "at least two different calendars", args)
+	}
+	for _, args := range [][]string{
+		{"team@example.com", "--calendars", "other@example.com"},
+		{"team@example.com", "--calendars", "team@example.com,other@example.com"},
+	} {
+		found, err := runConflicts(args...)
+		requirements.NoError(err, args)
+		assertions.Equal([]calcontrol.Conflict{{
+			CalendarIDs: []string{"other@example.com", "team@example.com"},
+			Start:       busyStart.Add(30 * time.Minute), End: busyStart.Add(time.Hour),
+		}}, found.Conflicts, args)
+	}
+	assertions.False(writeClient.Load())
 	request.DryRun = true
 	result, err = delegated.ControlCalendar(t.Context(), request)
 	requirements.NoError(err)

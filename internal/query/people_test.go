@@ -11,7 +11,7 @@ import (
 
 func newPeopleRankingFixture(t *testing.T) (engine *DuckDBEngine, exact, prefix, substring int64, when time.Time) {
 	t.Helper()
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	source := b.AddSourceWithType("archive@example.test", "gmail")
 	exact = b.AddParticipant("exact@example.test", "example.test", "Alice")
 	prefix = b.AddParticipant("prefix@example.test", "example.test", "Alice Example")
@@ -29,7 +29,7 @@ func newPeopleRankingFixture(t *testing.T) (engine *DuckDBEngine, exact, prefix,
 }
 
 func TestSearchPeopleRelayedSender(t *testing.T) {
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	b.AddSource("owner@example.test")
 	author := b.AddParticipant("", "", "Alice")
 	b.AddParticipantIdentifier(author, "github", "alice", "alice", true)
@@ -74,7 +74,7 @@ func TestSearchPeopleRanksExactPrefixAndSubstring(t *testing.T) {
 
 func TestSearchPeopleRanksAtPrefixedUsername(t *testing.T) {
 	t.Parallel()
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	source := b.AddSourceWithType("archive@example.test", "gmail")
 	var participants []int64
 	// Vary recency so equal text matches have a visible order.
@@ -112,7 +112,7 @@ func TestSearchPeopleRanksAtPrefixedUsername(t *testing.T) {
 
 func TestRoomPersonEligibilityAndExploreRosterGroups(t *testing.T) {
 	assertions, requirements := assert.New(t), require.New(t)
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	source := b.AddSourceWithType("archive@example.com", "beeper")
 	alice := b.AddParticipant("alice@example.com", "example.com", "Alice")
 	room := b.AddParticipant("room@resource.calendar.google.com", "resource.calendar.google.com", "Room 4B")
@@ -147,10 +147,11 @@ func TestRoomPersonEligibilityAndExploreRosterGroups(t *testing.T) {
 func TestLinkedRoomActivityStaysWithPerson(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	source := b.AddSource("archive@example.com")
 	alice := b.AddParticipant("alice@example.com", "example.com", "Alice")
 	room := b.AddParticipant("room@resource.calendar.google.com", "resource.calendar.google.com", "Room")
+	b.participants[len(b.participants)-1].PhoneNumber = "+1 (202) 555-0199"
 	b.LinkCluster(room, alice)
 	humanMessage := b.AddMessage(MessageOpt{SourceID: source, ConversationID: 301})
 	b.AddTo(humanMessage, alice, "Alice")
@@ -163,13 +164,27 @@ func TestLinkedRoomActivityStaysWithPerson(t *testing.T) {
 	assertions.Equal(alice, people.Rows[0].ID)
 	assertions.Equal("Alice", people.Rows[0].DisplayLabel)
 	assertions.Equal(int64(2), people.Rows[0].ActivityCount)
+	want := []PersonIdentifier{{Type: "email", Value: "alice@example.com", IsPrimary: true, Provenance: "participants", ParticipantID: alice}}
+	assertions.Equal(want, people.Rows[0].Identifiers)
+	indexed, found, err := engine.indexedPersonSummary(t.Context(), alice, []int64{alice, room})
+	requirements.NoError(err)
+	requirements.True(found)
+	assertions.Equal(want, indexed.Identifiers)
+	legacy, err := engine.searchPeopleLegacy(t.Context(), PersonSearchRequest{Page: PageSpec{Limit: 10}}, nil, nil, false)
+	requirements.NoError(err)
+	requirements.Len(legacy.Rows, 1)
+	assertions.Equal(want, legacy.Rows[0].Identifiers)
+	detail, err := engine.GetPerson(t.Context(), alice, Context{SourceIDs: []int64{source}}, []int64{alice, room})
+	requirements.NoError(err)
+	requirements.NotNil(detail)
+	assertions.Equal(want, detail.Identifiers)
 }
 
 func TestSearchPeopleKeepsSameNamePeopleSeparateAndUnifiesExplicitIdentifiers(t *testing.T) {
 	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	emailSource := b.AddSourceWithType("archive-a@example.com", "gmail")
 	chatSource := b.AddSourceWithType("archive-b@example.com", "apple_messages")
 	first := b.AddParticipant("shared-one@example.com", "example.com", "Shared Name")
@@ -263,7 +278,7 @@ func TestSearchPeopleAggregatesLinkedIdentitiesAsOneCanonicalRow(t *testing.T) {
 }
 
 func TestPeopleMeetingCountsAcrossFilters(t *testing.T) {
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	firstSource := b.AddSourceWithType("first@example.test", "granola")
 	secondSource := b.AddSourceWithType("second@example.test", "zoom")
 	alice := b.AddParticipant("alice@example.test", "example.test", "Alice")
@@ -297,65 +312,77 @@ func TestPeopleMeetingCountsAcrossFilters(t *testing.T) {
 	require.Equal(t, int64(1), bobDetail.MeetingCount)
 	cutoff := start.Add(time.Hour)
 	generation := int64(1)
-	for _, disabled := range []bool{false, true} {
-		engine.sourceRollupFastPathDisabled = disabled
-		for _, tc := range []struct {
-			name   string
-			filter Context
-			mode   SearchMode
-			want   [3]int64
-		}{
-			{"none", Context{}, SearchNone, [3]int64{1, 1, 1}},
-			{"after", Context{After: &cutoff}, SearchNone, [3]int64{0, 1, 1}},
-			{"before", Context{Before: &cutoff}, SearchNone, [3]int64{1, 0, 1}},
-			{"active", Context{Deletion: DeletionActive}, SearchNone, [3]int64{0, 1, 1}},
-			{"deleted", Context{Deletion: DeletionDeleted}, SearchNone, [3]int64{1, 0, 1}},
-			{"full text", Context{}, SearchFullText, [3]int64{1, 1, 1}},
-			{"semantic", Context{}, SearchSemantic, [3]int64{1, 1, 1}},
-			{"hybrid", Context{}, SearchHybrid, [3]int64{1, 1, 1}},
-		} {
-			t.Run(fmt.Sprintf("%s/slow=%v", tc.name, disabled), func(t *testing.T) {
-				assertions, requirements := assert.New(t), require.New(t)
-				sources := [][]int64{{firstSource}, {secondSource}, {firstSource, secondSource}}
-				counts := [3][3]int64{}
-				for i, sourceIDs := range sources {
-					filter := tc.filter
-					filter.SourceIDs = sourceIDs
-					search := SearchSpec{Mode: tc.mode}
-					if tc.mode != SearchNone {
-						search.Query = "match"
-						search.CandidateMessageIDs = []int64{first, second}
-						if tc.mode != SearchFullText && i < 2 {
-							search.CandidateMessageIDs = []int64{[]int64{first, second}[i]}
-						}
-						if tc.mode != SearchSemantic {
-							search.LexicalIndexRevision = "fts5:test"
-						}
-						if tc.mode != SearchFullText {
-							search.VectorGeneration = &generation
-						}
+	for _, tc := range []struct {
+		name   string
+		filter Context
+		mode   SearchMode
+		want   [3]int64
+	}{
+		{"none", Context{}, SearchNone, [3]int64{1, 1, 1}},
+		{"after", Context{After: &cutoff}, SearchNone, [3]int64{0, 1, 1}},
+		{"before", Context{Before: &cutoff}, SearchNone, [3]int64{1, 0, 1}},
+		{"active", Context{Deletion: DeletionActive}, SearchNone, [3]int64{0, 1, 1}},
+		{"deleted", Context{Deletion: DeletionDeleted}, SearchNone, [3]int64{1, 0, 1}},
+		{"full text", Context{}, SearchFullText, [3]int64{1, 1, 1}},
+		{"semantic", Context{}, SearchSemantic, [3]int64{1, 1, 1}},
+		{"hybrid", Context{}, SearchHybrid, [3]int64{1, 1, 1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assertions, requirements := assert.New(t), require.New(t)
+			sources := [][]int64{{firstSource}, {secondSource}, {firstSource, secondSource}}
+			counts := [3][3]int64{}
+			for i, sourceIDs := range sources {
+				filter := tc.filter
+				filter.SourceIDs = sourceIDs
+				search := SearchSpec{Mode: tc.mode}
+				if tc.mode != SearchNone {
+					search.Query = "match"
+					search.CandidateMessageIDs = []int64{first, second}
+					if tc.mode != SearchFullText && i < 2 {
+						search.CandidateMessageIDs = []int64{[]int64{first, second}[i]}
 					}
-					explore := ExploreRequest{Context: filter, Search: search}
-					request := PersonSearchRequest{Query: "Alice", Explore: explore}
-					indexed, err := engine.SearchPeople(t.Context(), request)
-					requirements.NoError(err)
-					requirements.Len(indexed.Rows, 1)
-					counts[0][i] = indexed.Rows[0].MeetingCount
-					summary, err := engine.GetPersonSummary(t.Context(), alice, explore, nil)
-					requirements.NoError(err)
-					requirements.Len(summary.Rows, 1)
-					counts[1][i] = summary.Rows[0].MeetingCount
-					detail, err := engine.GetPerson(t.Context(), alice, filter, nil)
-					requirements.NoError(err)
-					requirements.NotNil(detail)
-					counts[2][i] = detail.MeetingCount
+					if tc.mode != SearchSemantic {
+						search.LexicalIndexRevision = "fts5:test"
+					}
+					if tc.mode != SearchFullText {
+						search.VectorGeneration = &generation
+					}
 				}
-				for method, count := range counts {
-					assertions.Equal(tc.want, count, "%s method %d", tc.name, method)
+				explore := ExploreRequest{Context: filter, Search: search}
+				request := PersonSearchRequest{Query: "Alice", Explore: explore}
+				indexed, err := engine.SearchPeople(t.Context(), request)
+				requirements.NoError(err)
+				requirements.Len(indexed.Rows, 1)
+				counts[0][i] = indexed.Rows[0].MeetingCount
+				summary, err := engine.GetPersonSummary(t.Context(), alice, explore, nil)
+				requirements.NoError(err)
+				requirements.Len(summary.Rows, 1)
+				counts[1][i] = summary.Rows[0].MeetingCount
+				if tc.mode != SearchNone {
+					continue // A person's detail takes no search.
 				}
-			})
-		}
+				detail, err := engine.GetPerson(t.Context(), alice, filter, nil)
+				requirements.NoError(err)
+				requirements.NotNil(detail)
+				counts[2][i] = detail.MeetingCount
+			}
+			assertions.Equal(tc.want, counts[0], "people search")
+			assertions.Equal(tc.want, counts[1], "person summary")
+			if tc.mode == SearchNone {
+				assertions.Equal(tc.want, counts[2], "person detail")
+			}
+		})
 	}
+	t.Run("without the source rollup", func(t *testing.T) {
+		// Only a people search limited to sources reads the rollup.
+		engine.sourceRollupFastPathDisabled = true
+		for _, sourceIDs := range [][]int64{{firstSource}, {secondSource}, {firstSource, secondSource}} {
+			found, err := engine.SearchPeople(t.Context(), PersonSearchRequest{Query: "Alice", Explore: ExploreRequest{Context: Context{SourceIDs: sourceIDs}}})
+			require.NoError(t, err)
+			require.Len(t, found.Rows, 1)
+			assert.Equal(t, int64(1), found.Rows[0].MeetingCount, "sources %v", sourceIDs)
+		}
+	})
 	t.Run("retained cache membership", testPersonMeetingCountsUseLiveMembershipWithRetainedCache)
 }
 
@@ -410,7 +437,7 @@ func TestGetPersonDraftOnlyLinkedAlias(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	source := b.AddSourceWithType("owner@example.com", "gmail")
 	owner := b.AddParticipant("owner@example.com", "example.com", "Owner")
 	b.AddOwnerParticipant(source, owner)
@@ -441,7 +468,7 @@ func TestGetPersonDoesNotJoinChatThroughUnsentRecipient(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	source := b.AddSourceWithType("owner@example.com", "synctech_sms")
 	owner := b.AddParticipant("owner@example.com", "example.com", "Owner")
 	b.AddOwnerParticipant(source, owner)
@@ -487,7 +514,7 @@ func TestGetPersonDoesNotJoinChatThroughUnsentRecipient(t *testing.T) {
 
 func linkedPeopleFixture(t *testing.T) (*TestDataBuilder, int64, int64, int64, int64, time.Time) {
 	t.Helper()
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	source := b.AddSourceWithType("archive@example.com", "gmail")
 	alicePrimary := b.AddParticipant("alice@example.com", "example.com", "Alice Example")
 	aliceAlias := b.AddParticipant("alice@other.example", "other.example", "")
@@ -514,7 +541,7 @@ func testPersonMeetingCountsUseLiveMembershipWithRetainedCache(t *testing.T) {
 	for _, linkedAtBuild := range []bool{false, true} {
 		t.Run(fmt.Sprintf("linked_at_build=%v", linkedAtBuild), func(t *testing.T) {
 			assertions, requirements := assert.New(t), require.New(t)
-			b := NewTestDataBuilder(t)
+			b := NewTestDataBuilder(t).WithRelationshipIndex()
 			firstSource := b.AddSourceWithType("first@example.test", "granola")
 			secondSource := b.AddSourceWithType("second@example.test", "zoom")
 			primary := b.AddParticipant("primary@example.test", "example.test", "Primary")
@@ -637,7 +664,7 @@ func TestSearchPeopleShowsPartialIdentityLabelsHonestly(t *testing.T) {
 	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	source := b.AddSourceWithType("archive@example.com", "beeper")
 	person := b.AddParticipant("", "", "   ")
 	b.AddParticipantIdentifier(person, "matrix", "@user:example.invalid", "", true)
@@ -656,7 +683,7 @@ func TestSearchDomainsSpansSourcesAndModalitiesWithoutOrganizationClaims(t *test
 	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	emailSource := b.AddSourceWithType("archive-a@example.com", "gmail")
 	chatSource := b.AddSourceWithType("archive-b@example.com", "whatsapp")
 	first := b.AddParticipant("one@example.com", "example.com", "One")
@@ -693,7 +720,7 @@ func TestSearchDomainsCountsLinkedAliasesAsOnePerson(t *testing.T) {
 	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	source := b.AddSourceWithType("archive@example.com", "gmail")
 	alice := b.AddParticipant("alice@example.com", "example.com", "Alice Example")
 	aliceAlias := b.AddParticipant("alice2@example.com", "example.com", "")
@@ -724,7 +751,7 @@ func TestSearchDomainsCountsClusterWithCanonicalOnAnotherDomain(t *testing.T) {
 	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	source := b.AddSourceWithType("archive@example.com", "gmail")
 	// Created first, so the work address is the smallest ID — the canonical.
 	aliceWork := b.AddParticipant("alice@work.example", "work.example", "Alice (Work)")
@@ -752,7 +779,7 @@ func TestGetPersonAndDomainAreExactAndBounded(t *testing.T) {
 	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	source := b.AddSource("archive@example.com")
 	person := b.AddParticipant("person@example.com", "example.com", "Person")
 	b.AddParticipantIdentifier(person, "email", "person@example.com", "Person <person@example.com>", true)
@@ -787,7 +814,7 @@ func TestPersonSummaryCountsMeetingTranscriptsWithoutLoadingMeetingRows(t *testi
 	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	source := b.AddSourceWithType("archive@example.test", "granola")
 	person := b.AddParticipant("alice@example.test", "example.test", "Alice Example")
 	when := time.Date(2026, 8, 20, 9, 0, 0, 0, time.UTC)
@@ -815,7 +842,7 @@ func TestGetPersonWithClusterMemberIDsSpansIdentifiersAndMetricsAcrossCluster(t 
 	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	mailSource := b.AddSourceWithType("archive-a@example.com", "gmail")
 	chatSource := b.AddSourceWithType("archive-b@example.com", "whatsapp")
 	primary := b.AddParticipant("primary@example.com", "example.com", "Primary")
@@ -847,15 +874,14 @@ func TestGetPersonWithClusterMemberIDsSpansIdentifiersAndMetricsAcrossCluster(t 
 	clustered, err := engine.GetPerson(t.Context(), primary, Context{}, []int64{primary, secondary})
 	requirements.NoError(err)
 	requirements.NotNil(clustered)
-	requirements.Len(clustered.Identifiers, 2, "with cluster member IDs, identifiers span every member")
-	byParticipant := map[int64]PersonIdentifier{}
+	requirements.Len(clustered.Identifiers, 3, "with cluster member IDs, identifiers span every member")
+	byParticipant := map[string]PersonIdentifier{}
 	for _, identifier := range clustered.Identifiers {
-		byParticipant[identifier.ParticipantID] = identifier
+		byParticipant[fmt.Sprintf("%d:%s", identifier.ParticipantID, identifier.Type)] = identifier
 	}
-	requirements.Contains(byParticipant, primary)
-	requirements.Contains(byParticipant, secondary)
-	assertions.Equal("email", byParticipant[primary].Type)
-	assertions.Equal("phone", byParticipant[secondary].Type)
+	assertions.Contains(byParticipant, fmt.Sprintf("%d:email", primary))
+	assertions.Contains(byParticipant, fmt.Sprintf("%d:email", secondary))
+	assertions.Contains(byParticipant, fmt.Sprintf("%d:phone", secondary))
 	// Metrics aggregate every member: counts, files, date range, and source
 	// coverage all include activity owned only by the linked alias, matching
 	// what the cluster-aware relationship timeline shows.
@@ -887,7 +913,7 @@ func TestGetPersonClusterLabelPrefersNamedMember(t *testing.T) {
 	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	source := b.AddSource("archive@example.com")
 
 	primary := b.AddParticipant("old@example.com", "example.com", "")
@@ -937,7 +963,7 @@ func TestContextualPersonAndDomainSummariesUseTheExactCanonicalPopulation(t *tes
 	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	mail := b.AddSourceWithType("mail@example.com", "gmail")
 	chat := b.AddSourceWithType("chat@example.com", "matrix")
 	person := b.AddParticipant("person@example.com", "example.com", "Person")
@@ -983,7 +1009,7 @@ func TestGetPersonSummaryWithClusterMemberIDsCountsAliasOnlyActivity(t *testing.
 	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	mailSource := b.AddSourceWithType("archive-a@example.com", "gmail")
 	chatSource := b.AddSourceWithType("archive-b@example.com", "whatsapp")
 	alicePrimary := b.AddParticipant("alice@example.com", "example.com", "Alice Example")
@@ -1040,7 +1066,7 @@ func TestSearchPeopleProjectsResolvedCanonicalSearchCandidates(t *testing.T) {
 	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	source := b.AddSource("archive@example.com")
 	first := b.AddParticipant("first@example.com", "example.com", "Shared Name")
 	second := b.AddParticipant("second@example.com", "example.com", "Shared Name")
@@ -1113,7 +1139,7 @@ func TestGetPersonSummarySecondaryParticipantFilterExpandsClusters(t *testing.T)
 	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	source := b.AddSource("archive@example.com")
 	subject := b.AddParticipant("subject@example.com", "example.com", "Subject")
 	canonical := b.AddParticipant("peer@example.com", "example.com", "Peer")
@@ -1157,7 +1183,7 @@ func TestGetDomainSummaryMatchesDomainListPersonCount(t *testing.T) {
 	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	source := b.AddSource("archive@example.com")
 	alice := b.AddParticipant("alice@example.com", "example.com", "Alice")
 	dave := b.AddParticipant("dave@roster.example", "roster.example", "Dave")
@@ -1231,7 +1257,7 @@ func TestGetDomainSummaryParticipantFilterExpandsClusters(t *testing.T) {
 
 func TestSearchPeopleHonorsRequestedSortAndDefaultRelevance(t *testing.T) {
 	t.Parallel()
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	sourceID := b.AddSourceWithType("owner@example.test", "gmail")
 	ownerID := b.AddParticipant("owner@example.test", "example.test", "Owner")
 	hotID := b.AddParticipant("hot@example.test", "example.test", "Alex A Hot")
@@ -1294,7 +1320,7 @@ func TestGetPersonByAliasUsesCanonicalRelationshipTemperature(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	sourceID := b.AddSourceWithType("owner@example.test", "gmail")
 	ownerID := b.AddParticipant("owner@example.test", "example.test", "Owner")
 	canonicalID := b.AddParticipant("person@example.test", "example.test", "Person")
@@ -1327,5 +1353,105 @@ func TestGetPersonByAliasUsesCanonicalRelationshipTemperature(t *testing.T) {
 		assert.Equal(canonical.PeakRelationshipTemperature,
 			alias.PeakRelationshipTemperature)
 		assert.Equal(canonical.PeakRelationshipYear, alias.PeakRelationshipYear)
+	}
+}
+
+func TestObservedEmailInSearchAndDetail(t *testing.T) {
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	source := b.AddSourceWithType("archive@example.com", "gmail")
+	person := b.AddParticipant("Alice@example.com", "example.com", "Alice")
+	message := b.AddMessage(MessageOpt{SourceID: source})
+	b.AddFrom(message, person, "Alice")
+	engine := b.BuildEngine()
+	want := []PersonIdentifier{{Type: "email", Value: "alice@example.com", IsPrimary: true, Provenance: "participants", ParticipantID: person}}
+	response, err := engine.SearchPeople(t.Context(), PersonSearchRequest{Query: "alice@example.com", Page: PageSpec{Limit: 25}})
+	require.NoError(t, err)
+	require.Len(t, response.Rows, 1)
+	assert.Equal(t, want, response.Rows[0].Identifiers)
+	for _, ctx := range []Context{{}, {SourceIDs: []int64{source}}} {
+		detail, err := engine.GetPerson(t.Context(), person, ctx, nil)
+		require.NoError(t, err)
+		require.NotNil(t, detail)
+		assert.Equal(t, want, detail.Identifiers)
+	}
+}
+
+func TestObservedEmailLinkedToChat(t *testing.T) {
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	source := b.AddSourceWithType("archive@example.com", "gmail")
+	email := b.AddParticipant("alice@example.com", "example.com", "Alice")
+	chat := b.AddPhoneParticipant("+12025550102", "Alice Chat")
+	b.AddParticipantIdentifier(chat, "whatsapp", "+12025550102", "Alice Chat", true)
+	b.LinkCluster(email, chat)
+	b.AddFrom(b.AddMessage(MessageOpt{SourceID: source}), email, "Alice")
+	engine := b.BuildEngine()
+	want := []PersonIdentifier{
+		{Type: "email", Value: "alice@example.com", IsPrimary: true, Provenance: "participants", ParticipantID: email},
+		{Type: "phone", Value: "+12025550102", IsPrimary: true, Provenance: "participants", ParticipantID: chat},
+		{Type: "whatsapp", Value: "+12025550102", DisplayValue: "Alice Chat", IsPrimary: true, Provenance: "participant_identifiers", ParticipantID: chat},
+	}
+	response, err := engine.SearchPeople(t.Context(), PersonSearchRequest{Query: "alice@example.com", Page: PageSpec{Limit: 25}})
+	require.NoError(t, err)
+	require.Len(t, response.Rows, 1)
+	assert.ElementsMatch(t, want, response.Rows[0].Identifiers)
+	for _, ctx := range []Context{{}, {SourceIDs: []int64{source}}} {
+		detail, err := engine.GetPerson(t.Context(), email, ctx, []int64{email, chat})
+		require.NoError(t, err)
+		require.NotNil(t, detail)
+		assert.ElementsMatch(t, want, detail.Identifiers)
+	}
+}
+
+func TestObservedAddressesDeduplicateWithinMember(t *testing.T) {
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	source := b.AddSourceWithType("archive@example.com", "gmail")
+	const formatted = "+44 (0)20 7946 0018"
+	email := b.AddParticipant("Alice@example.com", "example.com", "Alice")
+	phone := b.AddPhoneParticipant("+1 (202) 555-0101", "Alice Chat")
+	other := b.AddPhoneParticipant("+12025550101", "Alice Other")
+	legacy := b.AddPhoneParticipant(formatted+"  ", "Legacy")
+	stored := b.AddPhoneParticipant("+1 (202) 555-0103", "Stored")
+	alias := b.AddParticipant("alias@example.com", "example.com", "Alice Alias")
+	b.AddParticipantIdentifier(email, "email", "alice@EXAMPLE.com", "Alice mail", false)
+	b.AddParticipantIdentifier(email, "whatsapp", "alice@example.com", "", false)
+	b.AddParticipantIdentifier(phone, "whatsapp", "+12025550101", "", true)
+	b.AddParticipantIdentifier(other, "username", "+1202.555.0101", "", false)
+	b.AddParticipantIdentifier(legacy, "phone", "+442079460018", "", false)
+	b.AddParticipantIdentifier(stored, "phone", "+12025550103", "", false)
+	b.AddParticipantIdentifier(alias, "imessage", "Alias@example.com", "", true)
+	b.LinkCluster(email, phone, other, legacy, stored, alias)
+	msg := b.AddMessage(MessageOpt{SourceID: source})
+	b.AddFrom(msg, email, "Alice")
+	engine := b.BuildEngine()
+	want := []PersonIdentifier{
+		{Type: "email", Value: "alice@EXAMPLE.com", DisplayValue: "Alice mail", Provenance: "participant_identifiers", ParticipantID: email},
+		{Type: "whatsapp", Value: "alice@example.com", Provenance: "participant_identifiers", ParticipantID: email},
+		{Type: "whatsapp", Value: "+12025550101", IsPrimary: true, Provenance: "participant_identifiers", ParticipantID: phone},
+		{Type: "phone", Value: "+1 (202) 555-0101", IsPrimary: true, Provenance: "participants", ParticipantID: phone},
+		{Type: "phone", Value: "+12025550101", IsPrimary: true, Provenance: "participants", ParticipantID: other},
+		{Type: "username", Value: "+1202.555.0101", Provenance: "participant_identifiers", ParticipantID: other},
+		{Type: "phone", Value: "+442079460018", Provenance: "participant_identifiers", ParticipantID: legacy},
+		{Type: "phone", Value: "+12025550103", Provenance: "participant_identifiers", ParticipantID: stored},
+		{Type: "imessage", Value: "Alias@example.com", IsPrimary: true, Provenance: "participant_identifiers", ParticipantID: alias},
+		{Type: "email", Value: "alias@example.com", IsPrimary: true, Provenance: "participants", ParticipantID: alias},
+	}
+	response, err := engine.SearchPeople(t.Context(), PersonSearchRequest{Query: formatted, Page: PageSpec{Limit: 25}})
+	require.NoError(t, err)
+	require.Len(t, response.Rows, 1)
+	assert.ElementsMatch(t, want, response.Rows[0].Identifiers)
+	members := []int64{email, phone, other, legacy, stored, alias}
+	indexed, found, err := engine.indexedPersonSummary(t.Context(), email, members)
+	require.NoError(t, err)
+	require.True(t, found)
+	assert.ElementsMatch(t, want, indexed.Identifiers)
+	legacyRows, err := engine.searchPeopleLegacy(t.Context(), PersonSearchRequest{Query: formatted, Page: PageSpec{Limit: 25}}, nil, nil, false)
+	require.NoError(t, err)
+	require.Len(t, legacyRows.Rows, 1)
+	assert.ElementsMatch(t, want, legacyRows.Rows[0].Identifiers)
+	for _, ctx := range []Context{{}, {SourceIDs: []int64{source}}} {
+		detail, err := engine.GetPerson(t.Context(), email, ctx, members)
+		require.NoError(t, err)
+		require.NotNil(t, detail)
+		assert.ElementsMatch(t, want, detail.Identifiers)
 	}
 }

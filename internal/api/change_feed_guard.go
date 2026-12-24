@@ -63,3 +63,7 @@ func (s *Server) crossOriginAmbientReadRequest(r *http.Request) bool {
 		return true
 	}
 }
+
+func (s *Server) guardedMessageChanges(w http.ResponseWriter, r *http.Request) {
+	s.changeFeedGuard(s.handleMessageChanges)(w, r)
+}

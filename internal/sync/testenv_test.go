@@ -13,6 +13,7 @@ import (
 	"go.kenn.io/msgvault/internal/gmail"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/msginspect"
 )
 
 const testEmail = "test@example.com"
@@ -204,7 +205,7 @@ func withAttachmentsDir(t *testing.T, env *TestEnv) string {
 // assertRecipientCount checks the count of recipients of a given type for a message.
 func assertRecipientCount(t *testing.T, st *store.Store, sourceMessageID, recipType string, want int) {
 	t.Helper()
-	count, err := st.InspectRecipientCount(sourceMessageID, recipType)
+	count, err := msginspect.RecipientCount(st, sourceMessageID, recipType)
 	require.NoError(t, err, "InspectRecipientCount(%s, %s)", sourceMessageID, recipType)
 	assert.Equal(t, want, count, "%s recipients for %s", recipType, sourceMessageID)
 }
@@ -212,7 +213,7 @@ func assertRecipientCount(t *testing.T, st *store.Store, sourceMessageID, recipT
 // assertDisplayName checks the display name for a recipient of a message.
 func assertDisplayName(t *testing.T, st *store.Store, sourceMessageID, recipType, email, want string) {
 	t.Helper()
-	displayName, err := st.InspectDisplayName(sourceMessageID, recipType, email)
+	displayName, err := msginspect.DisplayName(st, sourceMessageID, recipType, email)
 	require.NoError(t, err, "InspectDisplayName(%s, %s, %s)", sourceMessageID, recipType, email)
 	assert.Equal(t, want, displayName, "display name for %s/%s/%s", sourceMessageID, recipType, email)
 }
@@ -220,7 +221,7 @@ func assertDisplayName(t *testing.T, st *store.Store, sourceMessageID, recipType
 // assertDeletedFromSource checks whether a message has deleted_from_source_at set.
 func assertDeletedFromSource(t *testing.T, st *store.Store, sourceMessageID string, wantDeleted bool) {
 	t.Helper()
-	deleted, err := st.InspectDeletedFromSource(sourceMessageID)
+	deleted, err := msginspect.DeletedFromSource(st, sourceMessageID)
 	require.NoError(t, err, "InspectDeletedFromSource(%s)", sourceMessageID)
 	assert.Equal(t, wantDeleted, deleted, "deleted_from_source_at for %s", sourceMessageID)
 }
@@ -228,7 +229,7 @@ func assertDeletedFromSource(t *testing.T, st *store.Store, sourceMessageID stri
 // assertBodyContains checks that a message's body_text contains the given substring.
 func assertBodyContains(t *testing.T, st *store.Store, sourceMessageID, substr string) {
 	t.Helper()
-	bodyText, err := st.InspectBodyText(sourceMessageID)
+	bodyText, err := msginspect.BodyText(st, sourceMessageID)
 	require.NoError(t, err, "InspectBodyText(%s)", sourceMessageID)
 	assert.Contains(t, bodyText, substr, "body of %s", sourceMessageID)
 }
@@ -236,7 +237,7 @@ func assertBodyContains(t *testing.T, st *store.Store, sourceMessageID, substr s
 // assertRawDataExists checks that raw MIME data exists for a message.
 func assertRawDataExists(t *testing.T, st *store.Store, sourceMessageID string) {
 	t.Helper()
-	exists, err := st.InspectRawDataExists(sourceMessageID)
+	exists, err := msginspect.RawDataExists(st, sourceMessageID)
 	require.NoError(t, err, "InspectRawDataExists(%s)", sourceMessageID)
 	assert.True(t, exists, "expected raw MIME data to be preserved for %s", sourceMessageID)
 }
@@ -244,7 +245,7 @@ func assertRawDataExists(t *testing.T, st *store.Store, sourceMessageID string) 
 // assertThreadSourceID checks the source_conversation_id for a message's thread.
 func assertThreadSourceID(t *testing.T, st *store.Store, sourceMessageID, wantThreadID string) {
 	t.Helper()
-	threadSourceID, err := st.InspectThreadSourceID(sourceMessageID)
+	threadSourceID, err := msginspect.ThreadSourceID(st, sourceMessageID)
 	require.NoError(t, err, "InspectThreadSourceID(%s)", sourceMessageID)
 	assert.Equal(t, wantThreadID, threadSourceID, "thread source_conversation_id for %s", sourceMessageID)
 }
@@ -252,7 +253,7 @@ func assertThreadSourceID(t *testing.T, st *store.Store, sourceMessageID, wantTh
 // assertDateFallback checks that sent_at equals internal_date and contains expected substrings.
 func assertDateFallback(t *testing.T, st *store.Store, sourceMessageID, wantDatePart, wantTimePart string) {
 	t.Helper()
-	sentAt, internalDate, err := st.InspectMessageDates(sourceMessageID)
+	sentAt, internalDate, err := msginspect.MessageDates(st, sourceMessageID)
 	require.NoError(t, err, "InspectMessageDates(%s)", sourceMessageID)
 	assert.NotEmpty(t, sentAt, "%s: sent_at should not be empty", sourceMessageID)
 	assert.NotEmpty(t, internalDate, "%s: internal_date should not be empty", sourceMessageID)

@@ -25,8 +25,8 @@ type MeetingImportResponse struct {
 
 const statusFieldName = "status"
 
-func (s *Server) registerMeetingImportRoute(api huma.API) {
-	registerImportRoute(s, api, importEndpoint[meetingimport.Request, MeetingImportResponse]{
+func registerMeetingImportRoute(api huma.API) {
+	registerImportRoute(api, importEndpoint[meetingimport.Request, MeetingImportResponse]{
 		operationID:   "importMeeting",
 		path:          meetingImportEndpointPath,
 		summary:       "Import one meeting",

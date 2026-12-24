@@ -31,6 +31,7 @@ import (
 	"go.kenn.io/msgvault/internal/matrix"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/packcatalog"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -802,6 +803,8 @@ func TestAgentSearchDeadlineReleasesSnapshot(t *testing.T) {
 		path := route.path
 		for _, canceled := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s %s/canceled=%t", route.method, path, canceled), func(t *testing.T) {
+				// Half of these cases wait for the request budget to run out.
+				t.Parallel()
 				requirements := require.New(t)
 				st := testutil.NewTestStore(t)
 				source, err := st.GetOrCreateSource("test", "reader@example.test")
@@ -1050,7 +1053,7 @@ func testAgentPackingSnapshot(t *testing.T) {
 					requirements.NoError(os.Remove(loose))
 				}
 				protected := newAgentReadGateStore(st)
-				resolver := &agentPackingResolver{Resolver: store.NewPackCatalog(st)}
+				resolver := &agentPackingResolver{Resolver: packcatalog.New(st)}
 				physical, err := attachmentstore.New(resolver, cfg.AttachmentsDir())
 				requirements.NoError(err)
 				t.Cleanup(func() { requirements.NoError(physical.Close()) })

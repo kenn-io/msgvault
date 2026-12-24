@@ -178,6 +178,36 @@ func TestAvailabilityWithExplicitCalendarIDsIgnoresPositionalCalendar(t *testing
 		})
 	}
 }
+
+func TestConflictsRequireTwoDifferentCalendars(t *testing.T) {
+	start := time.Date(2026, 10, 2, 9, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name        string
+		calendarID  string
+		calendarIDs []string
+	}{
+		{name: "calendar_id only", calendarID: "team"},
+		{name: "one listed calendar", calendarIDs: []string{"team"}},
+		{name: "alias and ID of one calendar", calendarIDs: []string{"team", "team@example.com"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, f, _ := fixture(t)
+			// Google merges overlapping events in one calendar into one period.
+			f.busy = gcal.FreeBusyResponse{Calendars: map[string]gcal.CalendarBusy{
+				"team@example.com": {Busy: []gcal.BusyPeriod{{Start: start, End: start.Add(90 * time.Minute)}}},
+			}}
+
+			_, err := s.Execute(t.Context(), Request{
+				Action: "conflicts", Account: "person@example.com", CalendarID: tc.calendarID, CalendarIDs: tc.calendarIDs,
+				TimeMin: start, TimeMax: start.Add(2 * time.Hour),
+			}, nil)
+
+			require.ErrorIs(t, err, ErrInvalid)
+			assert.Empty(t, f.calls)
+		})
+	}
+}
+
 func TestAvailabilityRejectsUnauthorizedExplicitCalendarBeforeListing(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
@@ -575,4 +605,25 @@ func TestWriteGateRunsAfterPlanningAndReleasesAfterPersistence(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestUpdateSeriesKeepsEventTimeZone(t *testing.T) {
+	s, f, r := fixture(t)
+	f.Calendars[0].TimeZone = "America/New_York"
+	r.Action, r.EventID, r.Scope = actionUpdate, "series", "all"
+	start, err := time.Parse(time.RFC3339, "2026-10-12T10:30:00+05:30")
+	require.NoError(t, err)
+	f.EventsByID["team@example.com"] = map[string]gcal.Event{"series": {
+		ID: "series", ETag: `"v1"`, Recurrence: []string{"RRULE:FREQ=WEEKLY"},
+		Start: gcal.EventDateTime{DateTime: start.Add(-time.Hour), TimeZone: "Asia/Kolkata"},
+		End:   gcal.EventDateTime{DateTime: start.Add(-30 * time.Minute), TimeZone: "Asia/Kolkata"},
+	}}
+	r.Event = gcal.EventInput{
+		Start: &gcal.EventDateTime{DateTime: start},
+		End:   &gcal.EventDateTime{DateTime: start.Add(30 * time.Minute)},
+	}
+	_, err = s.Execute(t.Context(), r, nil)
+	require.NoError(t, err)
+	assert.Equal(t, "Asia/Kolkata", f.input.Start.TimeZone)
+	assert.Equal(t, "Asia/Kolkata", f.input.End.TimeZone)
 }
