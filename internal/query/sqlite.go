@@ -2115,6 +2115,7 @@ func (e *SQLiteEngine) SearchByDomains(ctx context.Context, domains []string, af
 	match := fmt.Sprintf(`LOWER(%s) IN (%s) AND %s`, identityindex.SenderDomainExpr("mr_dom", "p_dom"), list, eligibleSenderAddressSQL("mr_dom", "p_dom"))
 	recipients := ` FROM message_recipients mr_dom JOIN participants p_dom ON p_dom.id = mr_dom.participant_id`
 	domainFilter := `EXISTS (SELECT 1` + recipients + ` WHERE mr_dom.message_id = m.id AND ` + match + `)`
+
 	conditions := []string{emailOnlyFilterM, store.LiveMessagesWhere("m", true), store.FullMessageWhere("m")}
 	conditions, args = appendSourceFilter(conditions, args, "m.", nil, sourceIDs)
 	if after != nil {
@@ -2144,13 +2145,13 @@ func (e *SQLiteEngine) SearchByDomains(ctx context.Context, domains []string, af
 			)
 			UNION ALL
 			SELECT mr_dom.message_id` + recipients + ` WHERE mr_dom.is_relayed AND ` + match
-		// Count only eligible recipient rows, stopping once a date walk
-		// can avoid sorting a large set of matches.
+		// Count distinct messages from recipients alone so a narrow date
+		// range cannot force a lookup for every message from a large provider.
 		window := e.searchWalkWindowSize() * (limit + offset)
 		var common bool
 		err := e.queryRowContext(ctx, `SELECT EXISTS (
-			SELECT 1 FROM (`+candidates+`) hits CROSS JOIN messages m ON m.id = hits.message_id
-			WHERE `+strings.Join(conditions, " AND ")+` LIMIT 1 OFFSET ?)`, append(args, window)...).Scan(&common)
+			SELECT 1 FROM (SELECT DISTINCT message_id FROM (`+candidates+`))
+			LIMIT 1 OFFSET ?)`, slices.Concat(args[:len(domains)], []any{window})...).Scan(&common)
 		if err != nil {
 			return DomainSearchResult{}, fmt.Errorf("count domain matches: %w", err)
 		}

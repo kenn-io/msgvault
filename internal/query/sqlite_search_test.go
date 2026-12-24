@@ -5,6 +5,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
@@ -893,15 +894,33 @@ func TestSearchByDomains_SmallResultUsesRecipientIndexes(t *testing.T) {
 		t.Run(domain, func(t *testing.T) {
 			dialect := &rebindRecordingDialect{Dialect: SQLiteQueryDialect{}}
 			engine := NewEngineWithDialect(db, dialect)
-			got, err := engine.SearchByDomains(t.Context(), []string{domain}, nil, nil, 10, 0, nil)
+			engine.searchWalkWindowOverride = 1
+			got, err := engine.SearchByDomains(t.Context(), []string{domain}, nil, nil, 5, 0, nil)
 			require.NoError(t, err)
 			assert.Len(t, got.Messages, count)
 			require.GreaterOrEqual(t, len(dialect.queries), 2)
-			plan := dbtest.ExplainQueryPlan(t, db, dialect.queries[1], domain, 11, 0)
-			assert.Contains(t, plan, "idx_message_recipients_participant")
+			plan := dbtest.ExplainQueryPlan(t, db, dialect.queries[1], domain, 6, 0)
+			assert.Contains(t, plan, "SEARCH mr_dom USING INDEX idx_message_recipients_participant")
 			assert.Contains(t, plan, "idx_message_recipients_relayed")
 		})
 	}
+}
+
+func TestSearchByDomains_CommonDomainWithDateFilter(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewSQLiteTestStore(t).DB()
+	(&dbtest.TestDB{DB: db, T: t}).SeedStandardDataSet()
+	dialect := &rebindRecordingDialect{Dialect: SQLiteQueryDialect{}}
+	engine := NewEngineWithDialect(db, dialect)
+	engine.searchWalkWindowOverride = 1
+	after := time.Date(2024, 3, 1, 0, 0, 0, 0, time.UTC)
+
+	got, err := engine.SearchByDomains(t.Context(), []string{"example.com"}, &after, nil, 2, 0, nil)
+	require.NoError(t, err)
+	assertMessageIDs(t, got.Messages, []int64{5})
+	require.GreaterOrEqual(t, len(dialect.queries), 2)
+	plan := dbtest.ExplainQueryPlan(t, db, dialect.queries[1], "example.com", dialect.DateParam(after), 3, 0)
+	assert.Contains(t, plan, "SEARCH mr_dom USING INDEX idx_message_recipients_message")
 }
 
 func TestSearchByDomains_LargeList(t *testing.T) {
@@ -929,4 +948,8 @@ func TestSearchByDomains_RelayAndParticipantMatches(t *testing.T) {
 	got, err := env.Engine.SearchByDomains(t.Context(), []string{"RELAY.example", "rare.example"}, nil, nil, 10, 0, []int64{1})
 	require.NoError(t, err)
 	assertMessageIDs(t, got.Messages, []int64{2, 1})
+
+	got, err = env.Engine.SearchByDomains(t.Context(), []string{"example.com"}, nil, nil, 10, 0, nil)
+	require.NoError(t, err)
+	assertMessageIDs(t, got.Messages, []int64{5, 4, 3, 1})
 }
