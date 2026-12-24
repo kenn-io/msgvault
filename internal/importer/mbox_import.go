@@ -764,10 +764,8 @@ func ImportMbox(
 
 		// Compute stable IDs:
 		// - rawHash: sha256(raw MIME), used for thread fallback and dedup
-		// - sourceMsgID: mbox-{rawHash}-{seq}, or the key already stored for
-		//   the same bytes, so reordered or extended exports skip known mail.
-		// Earlier versions archived the entry's blank line, so mail they
-		// imported or left half-saved keeps the hash that includes it.
+		// - sourceMsgID: MboxMessageKey, or the key already stored for the
+		//   same bytes, so reordered or extended exports skip known mail.
 		msgSeq++
 		h := sha256.New()
 		_, _ = h.Write(msg.Raw)
@@ -785,9 +783,17 @@ func ImportMbox(
 		}
 		storedKey, err := st.MboxKeyByHash(ctx, src.ID, rawHash)
 		if err == nil && storedKey == "" && oldHash != rawHash {
-			storedKey, err = st.MboxKeyByHash(ctx, src.ID, oldHash)
-			if _, saving := savingHere[oldHash]; saving || storedKey != "" {
-				rawHash = oldHash
+			var oldKey string
+			oldKey, err = st.MboxKeyByHash(ctx, src.ID, oldHash)
+			if store.MboxKeyCoversBlankLine(oldKey) {
+				// An earlier version archived the entry's blank line. Restore it,
+				// so a retry completes the archived message without changing it.
+				storedKey, rawHash = oldKey, oldHash
+				msg.Raw = append(msg.Raw, msg.Terminator...)
+			} else if marker, saving := savingHere[oldHash]; saving && err == nil && oldKey == "" {
+				// It stopped before it saved the message, so save it as new mail.
+				savingHere[rawHash] = marker
+				delete(savingHere, oldHash)
 			}
 		}
 		if err != nil {

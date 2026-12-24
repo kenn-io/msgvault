@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -1057,9 +1058,11 @@ func TestImportMbox_RecognizesMailArchivedWithEntryBlankLine(t *testing.T) {
 		for _, tc := range []struct {
 			name                    string
 			archived, raw, marker   bool
+			failed                  bool
 			added, updated, skipped int64
 		}{
 			{name: "archived", archived: true, raw: true, added: 1, skipped: 2},
+			{name: "archived in a file with a failure", archived: true, raw: true, failed: true, added: 1, updated: 2},
 			{name: "archived without raw MIME", archived: true, added: 1, updated: 1, skipped: 1},
 			{name: "interrupted while saving", archived: true, raw: true, marker: true, added: 1, updated: 1, skipped: 1},
 			{name: "interrupted before saving", marker: true, added: 2, skipped: 1},
@@ -1089,6 +1092,15 @@ func TestImportMbox_RecognizesMailArchivedWithEntryBlankLine(t *testing.T) {
 					}))
 					require.NoError(st.FailSync(run, "interrupted"))
 				}
+				if tc.failed {
+					run, err := st.StartSync(src.ID, "import-mbox")
+					require.NoError(err)
+					require.NoError(st.RecordSyncRunItem(store.SyncRunItem{
+						SyncRunID: run, SourceMessageID: "mbox:" + strconv.Quote(path) + "#1",
+						Phase: "ingest", Status: store.SyncRunItemStatusError, ErrorKind: "mbox_ingest",
+					}))
+					require.NoError(st.FailSync(run, "failed"))
+				}
 				importFile := func() *MboxImportSummary {
 					t.Helper()
 					summary, err := ImportMbox(t.Context(), st, path, MboxImportOptions{Identifier: "me@example.com"})
@@ -1114,6 +1126,13 @@ func TestImportMbox_RecognizesMailArchivedWithEntryBlankLine(t *testing.T) {
 					assert.Equal(oldKey, key)
 					assert.Equal(oldConversation, conversation)
 				}
+				// Archived mail keeps its bytes. Other mail leaves out the blank line.
+				oldRaw := message
+				if tc.archived {
+					oldRaw += eol
+				}
+				newRaw := "Subject: New" + eol + eol + "New mail." + eol
+				assert.ElementsMatch([]string{newRaw, oldRaw}, archivedRawMessages(t, st))
 				unresolved, err := st.SummarizeUnresolved(t.Context(), src.ID)
 				require.NoError(err)
 				assert.Zero(unresolved.Messages)
@@ -1124,6 +1143,59 @@ func TestImportMbox_RecognizesMailArchivedWithEntryBlankLine(t *testing.T) {
 			})
 		}
 	}
+}
+
+// The bytes of the second message equal the first one plus its entry's blank
+// line, which is how earlier versions archived the first one.
+func TestImportMbox_MessagesThatDifferInLastBlankLineAreBothArchived(t *testing.T) {
+	const separator = "From a@example.com Mon Jan 1 12:00:00 2024\n"
+	const first = "Subject: Same\n\nSame mail.\n"
+	const second = first + "\n"
+	for _, tc := range []struct {
+		name  string
+		files [][]string
+	}{
+		{"first then second", [][]string{{first, second}}},
+		{"second then first", [][]string{{second, first}}},
+		{"first then second in another file", [][]string{{first}, {second}}},
+		{"second then first in another file", [][]string{{second}, {first}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := testutil.NewTestStore(t)
+			var added int64
+			// Importing everything again must add nothing.
+			for _, messages := range append(tc.files, tc.files...) {
+				path := filepath.Join(t.TempDir(), "mail.mbox")
+				require.NoError(t, os.WriteFile(path, []byte(separator+strings.Join(messages, "\n"+separator)+"\n"), 0o600))
+				summary, err := ImportMbox(t.Context(), st, path, MboxImportOptions{Identifier: "me@example.com"})
+				require.NoError(t, err)
+				added += summary.MessagesAdded
+			}
+			assert.EqualValues(t, 2, added)
+			assert.ElementsMatch(t, []string{first, second}, archivedRawMessages(t, st))
+		})
+	}
+}
+
+func archivedRawMessages(t *testing.T, st *store.Store) []string {
+	t.Helper()
+	rows, err := st.DB().QueryContext(t.Context(), `SELECT id FROM messages`)
+	require.NoError(t, err)
+	defer func() { _ = rows.Close() }()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		require.NoError(t, rows.Scan(&id))
+		ids = append(ids, id)
+	}
+	require.NoError(t, rows.Err())
+	raws, err := st.GetMessageRawsContext(t.Context(), ids)
+	require.NoError(t, err)
+	var messages []string
+	for _, raw := range raws {
+		messages = append(messages, string(raw))
+	}
+	return messages
 }
 
 // A mail program adds the blank line after the last entry only when it appends

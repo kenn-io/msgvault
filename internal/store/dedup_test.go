@@ -1472,7 +1472,8 @@ func TestRemoveSourceHiddenCopiesWithDifferentStoredID(t *testing.T) {
 			require.NoError(t, err)
 			hidden, err := f.Store.UpsertMessage(storetest.NewMessage(other.ID, conv).Build())
 			require.NoError(t, err)
-			require.NoError(t, f.Store.UpsertMessageRaw(hidden, []byte(raw)))
+			// Content deduplication ignores line breaks at the end of text mail.
+			require.NoError(t, f.Store.UpsertMessageRaw(hidden, []byte(raw+"\r\n")))
 			_, err = f.Store.MergeDuplicates(ctx, kept, []int64{hidden}, "batch-content")
 			require.NoError(t, err)
 			require.ErrorContains(t, f.Store.RemoveSource(f.Source.ID), "msgvault deduplicate --undo batch-content")

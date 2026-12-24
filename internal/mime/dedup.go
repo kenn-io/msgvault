@@ -3,6 +3,7 @@ package mime
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"compress/zlib"
 	"crypto/sha256"
 	"encoding/hex"
@@ -10,6 +11,7 @@ import (
 	"io"
 	"net/textproto"
 	"sort"
+	"strings"
 )
 
 // transportHeaders vary across otherwise-identical copies of the same email.
@@ -94,21 +96,53 @@ func NormalizeRawMIME(raw []byte) []byte {
 	return buf.Bytes()
 }
 
-// ContentHash hashes decoded MIME using the same rules as deduplication.
-// Line breaks at the end do not count: mail files add their own, and archived
-// mbox mail may include the blank line that ended its entry.
+// ContentHash hashes decoded MIME without its transport headers. Every other
+// byte counts, so equal hashes allow deleting a copy from its source server.
 func ContentHash(raw []byte) string {
-	h := sha256.Sum256(bytes.TrimRight(NormalizeRawMIME(raw), "\r\n"))
+	h := sha256.Sum256(NormalizeRawMIME(raw))
 	return hex.EncodeToString(h[:])
 }
 
-// NormalizedRawMIMEHash hashes a stored MIME record after decompression.
-func NormalizedRawMIMEHash(raw []byte, compression string) (string, error) {
-	raw, err := DecodeRawMIME(raw, compression)
+// NormalizedRawMIMEHashes hashes a stored MIME record after decompression.
+// exact is its ContentHash. group is the key of its content-hash duplicate
+// group, which leaves out line breaks at the end unless they may belong to an
+// attachment: mail files add their own, and archived mbox mail may include the
+// blank line that ended its entry.
+func NormalizedRawMIMEHashes(raw []byte, compression string) (exact, group string, err error) {
+	raw, err = DecodeRawMIME(raw, compression)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
-	return ContentHash(raw), nil
+	normalized := NormalizeRawMIME(raw)
+	grouped := normalized
+	if !attachmentMayEndMessage(raw) {
+		grouped = bytes.TrimRight(normalized, "\r\n")
+	}
+	h := sha256.New()
+	_, _ = h.Write(grouped)
+	group = hex.EncodeToString(h.Sum(nil))
+	_, _ = h.Write(normalized[len(grouped):])
+	return hex.EncodeToString(h.Sum(nil)), group, nil
+}
+
+// attachmentMayEndMessage reports whether line breaks at the end of a message
+// can change an attachment. They cannot after the last multipart boundary, in
+// base64, or in a message that is only text.
+func attachmentMayEndMessage(raw []byte) bool {
+	headers := tokenizeHeaders(raw)
+	mediaType, params, _, err := parseMediaTypeLenient(cmp.Or(firstHeader(headers, "content-type"), defaultContentType))
+	if err != nil {
+		return true
+	}
+	if strings.HasPrefix(mediaType, "multipart/") {
+		return params["boundary"] == "" || !bytes.Contains(raw, []byte("\n--"+params["boundary"]+"--"))
+	}
+	if strings.EqualFold(firstHeader(headers, "content-transfer-encoding"), "base64") {
+		return false
+	}
+	disposition := firstHeader(headers, "content-disposition")
+	return mediaType != "text/plain" && mediaType != "text/html" ||
+		disposition != "" && !strings.EqualFold(disposition, "inline")
 }
 
 // DecodeRawMIME decompresses a stored MIME record.

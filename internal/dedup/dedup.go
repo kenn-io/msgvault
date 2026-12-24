@@ -674,7 +674,7 @@ func (e *Engine) scanNormalizedHashGroups(
 	for range numWorkers {
 		wg.Go(func() {
 			for item := range work {
-				hash, err := msgmime.NormalizedRawMIMEHash(item.rawData, item.compress)
+				exact, hash, err := msgmime.NormalizedRawMIMEHashes(item.rawData, item.compress)
 				if err != nil {
 					if decompressionFailures.Add(1) <= maxDecompressionWarns {
 						e.logger.Warn("content-hash: raw MIME fingerprint failed",
@@ -713,7 +713,7 @@ func (e *Engine) scanNormalizedHashGroups(
 						HasSentLabel:     item.candidate.HasSentLabel,
 						FromEmail:        item.candidate.FromEmail,
 						MatchedIdentity:  matched,
-						normalizedHash:   hash,
+						normalizedHash:   exact,
 					},
 				}
 			}
@@ -929,10 +929,11 @@ func (e *Engine) survivorCandidates(group *DuplicateGroup) ([]int, bool) {
 
 	// Pairwise content checks can create a comparison cycle in mixed-hash
 	// groups. Enable completeness as one group-wide ordering tier instead.
+	// Copies in a content-hash group differ at most in line breaks at the end.
 	contentHash := group.Messages[candidates[0]].normalizedHash
 	usePayloadCompleteness := contentHash != ""
 	for _, i := range candidates[1:] {
-		if group.Messages[i].normalizedHash != contentHash {
+		if group.KeyType != "normalized-hash" && group.Messages[i].normalizedHash != contentHash {
 			usePayloadCompleteness = false
 			break
 		}
@@ -1828,10 +1829,10 @@ func (e *Engine) formatDetectionMethodology(sb *strings.Builder) {
 	sb.WriteString(" Every remaining message with stored MIME is then compared via\n")
 	sb.WriteString("  a normalized raw-MIME hash that strips transport headers such as\n")
 	sb.WriteString("  Received, Delivered-To, X-Gmail-Labels, and DKIM/ARC traces.\n")
-	sb.WriteString("  Line breaks at the end of a message are ignored. Otherwise the hash\n")
-	sb.WriteString("  is byte-sensitive below the header boundary, so two messages whose\n")
-	sb.WriteString("  bodies differ only in line-ending style (CRLF vs LF) will not match\n")
-	sb.WriteString("  via content-hash.\n\n")
+	sb.WriteString("  Line breaks at the end of a message are ignored unless they can belong\n")
+	sb.WriteString("  to an attachment. Otherwise the hash is byte-sensitive below the header\n")
+	sb.WriteString("  boundary, so two messages whose bodies differ only in line-ending style\n")
+	sb.WriteString("  (CRLF vs LF) will not match via content-hash.\n\n")
 }
 
 func (e *Engine) formatSurvivorMethodology(sb *strings.Builder) {

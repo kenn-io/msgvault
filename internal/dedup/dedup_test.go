@@ -680,6 +680,45 @@ func TestEngine_ContentHashMatchesMaildirAndMboxCopies(t *testing.T) {
 	assert.Equal(t, 1, report.DuplicateMessages)
 }
 
+func TestEngine_LineBreaksAtEndNeverStageRemoteDeletion(t *testing.T) {
+	const messageID = "Message-ID: <same@example.com>\r\n"
+	const attachment = "Content-Type: text/plain\r\nContent-Disposition: attachment; filename=record.txt\r\n\r\nRecord\r\n"
+	const body = "Subject: Record\r\n\r\nRecord\r\n"
+	for _, tc := range []struct {
+		name, first, second string
+		contentHash         bool
+		groups, targets     int
+	}{
+		{"attachment", messageID + attachment, messageID + attachment + "\r\n", false, 1, 0},
+		{"attachment with content hash", messageID + attachment, messageID + attachment + "\r\n", true, 1, 0},
+		{"attachment without Message-ID", attachment, attachment + "\r\n", true, 0, 0},
+		{"body", messageID + body, messageID + body + "\r\n", false, 1, 0},
+		{"body without Message-ID", body, body + "\r\n", true, 1, 0},
+		{"same bytes without Message-ID", body, body, true, 1, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := storetest.New(t)
+			rfc822ID := ""
+			if strings.HasPrefix(tc.first, messageID) {
+				rfc822ID = "same@example.com"
+			}
+			for key, raw := range map[string]string{"first": tc.first, "second": tc.second} {
+				require.NoError(t, f.Store.UpsertMessageRaw(addMessage(t, f.Store, f.Source, key, rfc822ID, false), []byte(raw)))
+			}
+			report, err := dedup.NewEngine(f.Store, dedup.Config{
+				AccountSourceIDs:           []int64{f.Source.ID},
+				ContentHashFallback:        tc.contentHash,
+				DeleteDupsFromSourceServer: true,
+			}, nil).Scan(t.Context())
+			require.NoError(t, err)
+			assert.Len(t, report.Groups, tc.groups, "groups")
+			targets, err := dedup.PlannedRemoteDeletionTargets(t.Context(), report)
+			require.NoError(t, err)
+			assert.Len(t, targets, tc.targets, "remote deletion targets")
+		})
+	}
+}
+
 func TestEngine_ContentHashPrefersAttachmentCompleteCopy(t *testing.T) {
 	require := require.New(t)
 	f := storetest.New(t)
