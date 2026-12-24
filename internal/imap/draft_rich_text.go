@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/aymanbagabas/go-udiff"
@@ -708,22 +709,95 @@ func draftEdits(plain, edited string) ([]udiff.Edit, bool) {
 	return udiff.Strings(plain, edited), false
 }
 
+// draftBlock is a block element that cleanDeletedBlocks has not closed yet.
+type draftBlock struct {
+	tag                                       string
+	output, inner                             int
+	marked, blank, content, br, afterDeletion bool
+	lostText, numbered, skipped               bool // skipped: an item was removed before the next one
+	next                                      int  // number of an ordered list's next item
+	sublists                                  []byte
+}
+
+type draftBlocks struct {
+	stack []draftBlock
+	out   []byte
+}
+
+// open starts a block. An ordered list item that follows a removed one keeps
+// its number, so the HTML still matches the plain text.
+func (s *draftBlocks) open(tok *xhtml.Tokenizer, tag, raw string) {
+	attrs := map[string]string{}
+	for more := true; more; {
+		var key, value []byte
+		key, value, more = tok.TagAttr()
+		attrs[string(key)] = string(value)
+	}
+	if list := &s.stack[len(s.stack)-1]; tag == "li" && list.numbered {
+		n, err := strconv.Atoi(attrs["value"])
+		if err != nil {
+			n = list.next
+			if list.skipped {
+				raw = raw[:len("<li")] + fmt.Sprintf(` value="%d"`, n) + raw[len("<li"):]
+			}
+		}
+		list.next, list.skipped = n+1, false
+	}
+	_, reversed := attrs["reversed"]
+	block := draftBlock{tag: tag, output: len(s.out), numbered: tag == "ol" && !reversed, next: 1}
+	if n, err := strconv.Atoi(attrs["start"]); err == nil {
+		block.next = n
+	}
+	s.out = append(s.out, raw...)
+	block.inner = len(s.out)
+	s.stack = append(s.stack, block)
+}
+
+// close ends the innermost block, removing it if the deletion emptied it. A list
+// item that lost its text but holds a sub-list leaves only the sub-list, so no
+// empty bullet remains.
+func (s *draftBlocks) close(endTag string) {
+	child := s.stack[len(s.stack)-1]
+	s.stack = s.stack[:len(s.stack)-1]
+	parent := &s.stack[len(s.stack)-1]
+	parent.marked, parent.blank = parent.marked || child.marked, parent.blank || child.blank
+	subList := parent.tag == "li" && (child.tag == "ul" || child.tag == "ol")
+	if !subList {
+		parent.content = parent.content || child.content || child.sublists != nil
+		parent.lostText = parent.lostText || child.lostText
+	}
+	drop := !child.content && child.sublists == nil && (child.marked || parent.afterDeletion && child.br)
+	parent.afterDeletion = drop && child.blank
+	switch {
+	case drop:
+		s.out = s.out[:child.output]
+	case child.tag == "li" && child.lostText && !child.content && child.sublists != nil:
+		s.out = append(s.out[:child.output], child.sublists...)
+	default:
+		s.out = append(s.out, endTag...)
+		if subList {
+			from, to := child.output, len(s.out)
+			// Bullets move up a level; other lists stay whole to keep their numbers.
+			if child.tag == "ul" && s.stack[len(s.stack)-2].tag == "ul" {
+				from, to = child.inner, len(s.out)-len(endTag)
+			}
+			parent.sublists = append(parent.sublists, s.out[from:to]...)
+		}
+		return
+	}
+	parent.skipped = parent.skipped || child.tag == "li"
+}
+
 // Marks are byte offsets where a complete text token disappeared, true when a
 // following blank line was deleted with it. Keep the
 // original bytes of every surviving block, including whitespace and attributes.
 func cleanDeletedBlocks(raw string, marks map[int]bool) string {
-	type block struct {
-		tag                                       string
-		output                                    int
-		marked, blank, content, br, afterDeletion bool
-	}
-	stack := []block{{}}
+	s := draftBlocks{stack: []draftBlock{{}}}
 	tok := xhtml.NewTokenizer(strings.NewReader(raw))
-	var out []byte
 	for at := 0; at < len(raw); {
-		parent := &stack[len(stack)-1]
+		parent := &s.stack[len(s.stack)-1]
 		if blank, ok := marks[at]; ok {
-			parent.marked, parent.blank, parent.afterDeletion = true, blank, blank
+			parent.marked, parent.lostText, parent.blank, parent.afterDeletion = true, true, blank, blank
 		}
 		kind := tok.Next()
 		if kind == xhtml.ErrorToken {
@@ -748,24 +822,16 @@ func cleanDeletedBlocks(raw string, marks map[int]bool) string {
 				parent.br = true
 			case "p", "div", "li", "ul", "ol", "blockquote", "pre", "h1", "h2", "h3", "h4", "h5", "h6":
 				if kind == xhtml.StartTagToken {
-					stack = append(stack, block{tag: tag, output: len(out)})
+					s.open(tok, tag, raw[start:at])
+					continue
 				} else if kind == xhtml.EndTagToken && parent.tag == tag {
-					child := *parent
-					stack = stack[:len(stack)-1]
-					parent = &stack[len(stack)-1]
-					parent.marked, parent.blank = parent.marked || child.marked, parent.blank || child.blank
-					parent.content = parent.content || child.content
-					drop := !child.content && (child.marked || parent.afterDeletion && child.br)
-					parent.afterDeletion = drop && child.blank
-					if drop {
-						out = out[:child.output]
-						continue
-					}
+					s.close(raw[start:at])
+					continue
 				}
 			}
 		case xhtml.ErrorToken, xhtml.CommentToken, xhtml.DoctypeToken:
 		}
-		out = append(out, raw[start:at]...)
+		s.out = append(s.out, raw[start:at]...)
 	}
-	return string(out)
+	return string(s.out)
 }

@@ -464,7 +464,7 @@ func TestRichDraftDeleteLineBreaks(t *testing.T) {
 		{"<p>Hi</p><p><b>middle</b></p><p>Bye</p>", "Hi\n*middle*\nBye", "Hi\nBye\n", "<p>Hi</p><p>Bye</p>"},
 	} {
 		got, err := editDraftHTML(tc.markup, tc.plain, tc.edit)
-		assert.NoError(t, err, tc.markup)
+		require.NoError(t, err, tc.markup)
 		assert.Equal(t, tc.want, got)
 	}
 }
@@ -473,4 +473,16 @@ func TestRichDraftQuoteRefusal(t *testing.T) {
 	_, err := editDraftHTML("<blockquote>Hi</blockquote>", "> Hi", "Hi")
 	require.ErrorContains(t, err, "mail client")
 	assert.NotContains(t, err.Error(), "bold")
+}
+
+func TestRichDraftDeleteNumberedItem(t *testing.T) {
+	got, err := editDraftHTML("<ol><li>One</li><li>Two</li><li>Three</li></ol>", "1. One\n2. Two\n3. Three", "1. One\n3. Three")
+	require.NoError(t, err)
+	require.Equal(t, `<ol><li>One</li><li value="3">Three</li></ol>`, got)
+}
+
+func TestRichDraftDeleteParentItem(t *testing.T) {
+	got, err := editDraftHTML("<ul><li>One<ul><li>Two</li></ul></li></ul>", "- One\n  - Two", "  - Two")
+	require.NoError(t, err)
+	require.Equal(t, "<ul><li>Two</li></ul>", got)
 }
