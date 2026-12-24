@@ -225,7 +225,7 @@ type Report struct {
 	// SharedMessageIDs counts Message-IDs that different emails use. These
 	// emails are not duplicates of each other.
 	SharedMessageIDs           int
-	richerCopies               []int64 // stay visible next to a survivor that lacks some of their content
+	sharedIDMessages           []int64 // already compared by content, so the content-hash pass skips them
 	SkippedDecompressionErrors int
 }
 
@@ -439,7 +439,6 @@ func (e *Engine) appendMessageIDGroups(
 	ctx context.Context, report *Report, data scanData,
 ) error {
 	status := make(map[int64]copyStatus)
-	sharedIDs := make(map[string]bool)
 	var ids []int64
 	for _, storeGroup := range data.groups {
 		if err := ctx.Err(); err != nil {
@@ -464,12 +463,19 @@ func (e *Engine) appendMessageIDGroups(
 		if len(group.Messages) < 2 {
 			continue
 		}
-		emails, err := splitByContent(ctx, newContentReader(e.store), group.Messages)
+		reader := newContentReader(e.store)
+		emails, err := splitByContent(ctx, reader, group.Messages)
 		if err != nil {
 			return err
 		}
 		if len(emails) > 1 {
-			sharedIDs[group.Key] = true
+			report.SharedMessageIDs++
+			if emails, err = sameContent(ctx, reader, group.Messages); err != nil {
+				return err
+			}
+			for _, message := range group.Messages {
+				report.sharedIDMessages = append(report.sharedIDMessages, message.ID)
+			}
 		}
 		for _, copies := range emails {
 			if len(copies) < 2 {
@@ -505,16 +511,7 @@ func (e *Engine) appendMessageIDGroups(
 			m.conversation = ranks[m.conversationID]
 		}
 		e.selectSurvivor(group)
-		if sharedIDs[group.Key] {
-			richer, err := keepRicherCopies(ctx, newContentReader(e.store), group)
-			if err != nil {
-				return err
-			}
-			report.richerCopies = append(report.richerCopies, richer...)
-		}
 	}
-	report.Groups = slices.DeleteFunc(report.Groups, func(group DuplicateGroup) bool { return len(group.Messages) < 2 })
-	report.SharedMessageIDs = len(sharedIDs)
 	return nil
 }
 
@@ -544,7 +541,7 @@ func (e *Engine) duplicateMessage(
 
 func (e *Engine) appendContentHashGroups(ctx context.Context, report *Report) error {
 	excludeIDs := make(map[int64]bool, len(report.Groups)*2)
-	for _, id := range report.richerCopies {
+	for _, id := range report.sharedIDMessages {
 		excludeIDs[id] = true
 	}
 	messageIDSurvivors := make(map[int64]bool, len(report.Groups))

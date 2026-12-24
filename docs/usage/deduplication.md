@@ -21,7 +21,7 @@ Messages with the same `Message-ID` count as copies of one email unless their co
 - **Attachments.** One copy may lack attachments. If each has an attachment that the other lacks, they are different emails. Text files are ignored, because sources store their line endings differently.
 - **Date.** If the dates differ, the text must be the same.
 
-msgvault reads the original emails for this, and the parsed text and attachments when the archive has no original. A copy without a stored body or attachments does not contradict another one. If different emails use an ID, msgvault is stricter: a copy is hidden only when the survivor has all of its words and attachments, so a list copy with a footer can stay visible next to the original. The report says how many IDs are used by different emails. These emails stay visible.
+msgvault reads the original emails for this, and the parsed text and attachments when the archive has no original. A copy without a stored body or attachments does not contradict another one. If different emails use an ID, msgvault is stricter: only copies with the same text, date, and attachments are merged, so a list copy with a footer stays visible next to the original. The content-hash pass skips these messages. The report says how many IDs are used by different emails. These emails stay visible.
 
 The two passes run in sequence and do not merge into one transitive set. If a content-hash group contains two distinct Message-ID survivors, msgvault keeps both. If a group mixes a Message-ID survivor with a sent copy that has no Message-ID, msgvault skips it so the sent-copy protection below is never bypassed.
 

@@ -1,7 +1,6 @@
 package dedup_test
 
 import (
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -59,25 +58,18 @@ func TestEngine_KeepsDifferentEmailsWithOneMessageID(t *testing.T) {
 func TestEngine_IncompleteCopyDoesNotJoinDifferentEmails(t *testing.T) {
 	f := storetest.New(t)
 	const id = "shared@example.test"
-	incomplete := addMessage(t, f.Store, f.Source, "incomplete", id, false)
+	addMessage(t, f.Store, f.Source, "incomplete", id, false)
 	mail := func(name, body string) int64 {
 		t.Helper()
 		raw := "Message-ID: <" + id + ">\r\nSubject: Invoice\r\nFrom: sender@example.test\r\n" +
 			"Date: Mon, 02 Mar 2026 09:30:15 +0000\r\n\r\n" + body + "\r\n"
 		return ingestRawMessage(t, f.Store, f.Source, name, []byte(raw), time.Now())
 	}
-	first := mail("first", "Please pay by Friday.")
-	other := mail("other", "Send the money to the new account.")
+	mail("first", "Please pay by Friday.")
+	mail("other", "Send the money to the new account.")
 	report, err := dedup.NewEngine(f.Store, dedup.Config{AccountSourceIDs: []int64{f.Source.ID}}, nil).Scan(t.Context())
 	require.NoError(t, err)
-	require.Len(t, report.Groups, 1)
-	var copies []int64
-	for _, message := range report.Groups[0].Messages {
-		copies = append(copies, message.ID)
-	}
-	assert.Len(t, copies, 2)
-	assert.Contains(t, copies, incomplete)
-	assert.False(t, slices.Contains(copies, first) && slices.Contains(copies, other), "these are different emails")
+	assert.Empty(t, report.Groups, "nobody knows which email the incomplete copy belongs to")
 }
 
 func TestEngine_IdenticalCopyShowsMissingAttachments(t *testing.T) {
@@ -93,20 +85,14 @@ func TestEngine_IdenticalCopyShowsMissingAttachments(t *testing.T) {
 		return id
 	}
 	const first, second = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-	original := mail("original", "", "") // its attachment was never extracted
-	other := mail("other", "X-Scan: 2\r\n", second)
+	mail("original", "", "") // its attachment was never extracted
+	mail("other", "X-Scan: 2\r\n", second)
 	identical := mail("identical", "", first)
 	_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET is_from_me = TRUE WHERE id = ?`), identical)
 	require.NoError(t, err)
 	report, err := dedup.NewEngine(f.Store, dedup.Config{AccountSourceIDs: []int64{f.Source.ID}}, nil).Scan(t.Context())
 	require.NoError(t, err)
-	require.Len(t, report.Groups, 1)
-	var copies []int64
-	for _, message := range report.Groups[0].Messages {
-		copies = append(copies, message.ID)
-	}
-	assert.ElementsMatch(t, []int64{original, identical}, copies)
-	assert.NotContains(t, copies, other)
+	assert.Empty(t, report.Groups, "the first copy is not merged into the other email")
 }
 
 func TestEngine_DownloadedImagesAreNoContent(t *testing.T) {
@@ -159,8 +145,7 @@ func TestEngine_IncompleteSurvivorDoesNotJoinDifferentEmailsLater(t *testing.T) 
 			// The first scan stays in a complete form: its text and its attachment.
 			visible := 0
 			for _, id := range []int64{sent, first, copied} {
-				raw, err := f.Store.GetMessageRaw(id)
-				require.NoError(t, err)
+				raw, _ := f.Store.GetMessageRaw(id) // one has no original
 				var hidden bool
 				require.NoError(t, f.Store.DB().QueryRowContext(t.Context(),
 					f.Store.Rebind(`SELECT deleted_at IS NOT NULL FROM messages WHERE id = ?`), id).Scan(&hidden))
@@ -173,7 +158,7 @@ func TestEngine_IncompleteSurvivorDoesNotJoinDifferentEmailsLater(t *testing.T) 
 	}
 }
 
-func TestEngine_SharedIDHidesOnlyWhatTheSurvivorIncludes(t *testing.T) {
+func TestEngine_SharedIDMergesOnlyEqualCopies(t *testing.T) {
 	const headers = "Message-ID: <shared@example.test>\r\nSubject: Scan\r\nFrom: scanner@example.test\r\n" +
 		"Date: Mon, 02 Mar 2026 09:30:15 +0000\r\n"
 	const first, second = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
@@ -216,4 +201,38 @@ func TestEngine_SharedIDHidesOnlyWhatTheSurvivorIncludes(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestEngine_SharedIDKeepsEvidenceForLaterRuns(t *testing.T) {
+	const date, otherDate = "Date: Mon, 02 Mar 2026 09:30:15 +0000\r\n", "Date: Tue, 03 Mar 2026 09:30:15 +0000\r\n"
+	f := storetest.New(t)
+	mail := func(id, headers, body string) int64 {
+		t.Helper()
+		return ingestRawMessage(t, f.Store, f.Source, id,
+			[]byte("Message-ID: <shared@example.test>\r\nFrom: sender@example.test\r\n"+headers+"\r\n"+body+"\r\n"), time.Now())
+	}
+	undated := mail("undated", date, "Hello")
+	_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET sent_at = NULL, is_from_me = TRUE WHERE id = ?`), undated)
+	require.NoError(t, err)
+	dated := mail("dated", date+"X-Copy: 1\r\n", "Hello")
+	copied := mail("copied", date+"X-Copy: 2\r\n", "Hello")
+	other := mail("other", otherDate, "Hello, please pay today")
+	engine := dedup.NewEngine(f.Store, dedup.Config{AccountSourceIDs: []int64{f.Source.ID}}, nil)
+	for _, batch := range []string{"run-1", "run-2", "run-3"} {
+		report, err := engine.Scan(t.Context())
+		require.NoError(t, err)
+		_, err = engine.Execute(t.Context(), report, batch)
+		require.NoError(t, err)
+		assertSoftDeleted(t, f.Store, other, false)
+	}
+	hidden := 0
+	for _, id := range []int64{dated, copied} {
+		var isHidden bool
+		require.NoError(t, f.Store.DB().QueryRowContext(t.Context(),
+			f.Store.Rebind(`SELECT deleted_at IS NOT NULL FROM messages WHERE id = ?`), id).Scan(&isHidden))
+		if isHidden {
+			hidden++
+		}
+	}
+	assert.Equal(t, 1, hidden, "equal copies are still merged")
 }

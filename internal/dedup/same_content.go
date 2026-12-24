@@ -148,56 +148,35 @@ next:
 	return emails, nil
 }
 
-// keepRicherCopies takes copies out of the group that have words or an
-// attachment that the survivor lacks, and returns their IDs. It is for a
-// Message-ID that different emails use. If such a copy were hidden, nothing
-// would tell the next run that the survivor is not a copy of the other emails.
-func keepRicherCopies(ctx context.Context, reader *contentReader, group *DuplicateGroup) ([]int64, error) {
-	survivor := group.Messages[group.Survivor]
-	content, err := reader.own(ctx, survivor)
-	if err != nil {
-		return nil, err
-	}
-	if !survivor.HasRawMIME {
-		// The merge gives it the original of the first copy that has one.
-		if i := slices.IndexFunc(group.Messages, func(m DuplicateMessage) bool { return m.HasRawMIME }); i >= 0 {
-			if _, err := reader.own(ctx, group.Messages[i]); err != nil {
-				return nil, err
-			}
-			content = combine(content, reader.raw[group.Messages[i].normalizedHash])
-		}
-	}
-	kept := newMessageContent(survivor.SentAt, content)
-	var richer []int64
-	messages, index := make([]DuplicateMessage, 0, len(group.Messages)), 0
-	for i, message := range group.Messages {
-		if i == group.Survivor {
-			index = len(messages)
-			messages = append(messages, message)
-			continue
-		}
+// sameContent groups the messages that the archive has with equal content. It
+// is for a Message-ID that different emails use. There, a hidden copy must not
+// be the only one that shows how two emails differ, or a later run would take
+// them for copies. An equal copy leaves all of that with the survivor.
+func sameContent(ctx context.Context, reader *contentReader, messages []DuplicateMessage) ([][]DuplicateMessage, error) {
+	var groups [][]DuplicateMessage
+	index := make(map[string]int)
+	for _, message := range messages {
 		own, err := reader.own(ctx, message)
 		if err != nil {
 			return nil, err
 		}
-		if !kept.includes(newMessageContent(message.SentAt, own)) {
-			richer = append(richer, message.ID)
-			continue
+		content := newMessageContent(message.SentAt, own)
+		files := make([]string, 0, len(own.Attachments))
+		for _, attachment := range own.Attachments {
+			files = append(files, attachment.ContentHash)
 		}
-		messages = append(messages, message)
-	}
-	group.Messages, group.Survivor = messages, index
-	return richer, nil
-}
-
-// includes reports whether nothing of other is missing from c.
-func (c messageContent) includes(other messageContent) bool {
-	for _, text := range []string{other.text, other.html} {
-		if !strings.Contains(c.text, text) && !strings.Contains(c.html, text) {
-			return false
+		slices.Sort(files)
+		key := fmt.Sprintf("%d\x00%s\x00%s\x00%s",
+			message.SentAt.Unix(), content.text, content.html, strings.Join(slices.Compact(files), " "))
+		i, ok := index[key]
+		if !ok {
+			i = len(groups)
+			index[key] = i
+			groups = append(groups, nil)
 		}
+		groups[i] = append(groups[i], message)
 	}
-	return contains(c.attachments, other.attachments)
+	return groups, nil
 }
 
 func newMessageContent(sentAt time.Time, stored store.DuplicateContent) messageContent {
