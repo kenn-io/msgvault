@@ -14,6 +14,7 @@ import (
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 	"go.kenn.io/msgvault/internal/vector"
 )
 
@@ -37,6 +38,15 @@ func newFilterTestDB(t *testing.T) *sql.DB {
 		require.NoError(err, "insert label")
 	}
 	return db
+}
+
+func TestBuildFilterExactUnicodeLabel(t *testing.T) {
+	t.Parallel()
+	f := storetest.New(t)
+	labels := f.EnsureLabels(map[string]string{"a": "école", "b": "école notes"}, "user")
+	filter, err := BuildFilter(t.Context(), f.Store.DB(), f.Store.Rebind, &search.Query{ExactLabels: []string{"École"}})
+	require.NoError(t, err)
+	assert.Equal(t, [][]int64{{labels["a"]}}, filter.LabelGroups)
 }
 
 func TestApplyMessageFilterPreservesExactTUIScope(t *testing.T) {
