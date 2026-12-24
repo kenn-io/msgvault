@@ -520,6 +520,7 @@ func TestListLoopsBehindSources(t *testing.T) {
 	}
 	cfg.SynctechSMS.Sources = []config.SynctechSMSSource{
 		{Enabled: true, OwnerPhone: "+12025550101", IncludeSMS: true},
+		{Enabled: true, OwnerPhone: "+12025550105", IncludeSMS: true},
 		{Enabled: true, OwnerPhone: "+12025550102", IncludeCalls: true},
 	}
 	l.router = NewServerWithOptions(ServerOptions{Config: cfg, Store: st, Scheduler: newMockScheduler(), Logger: testLogger()}).Router()
@@ -538,6 +539,7 @@ func TestListLoopsBehindSources(t *testing.T) {
 		{"whatsapp", "apple", "whatsapp_apple_import", old, ""},
 		{"whatsapp", "bridge", "whatsapp_matrix_bridge", time.Time{}, web},
 		{"synctech_sms", "+12025550101", "", time.Time{}, web},
+		{"synctech_sms", "+12025550105", "import-synctech-sms", recent, web},
 		{"synctech_sms", "+12025550102", "", time.Time{}, ""},
 		{"whatsapp", "android", "whatsapp_import", old, ""},
 		{"whatsapp", "+12025550103", "whatsapp_apple_import", old, web},
@@ -573,7 +575,7 @@ func TestListLoopsBehindSources(t *testing.T) {
 		if tc.hint != web {
 			item.Hint = fmt.Sprintf("Run 'msgvault %s --source-id %d'.", tc.hint, src.ID)
 		}
-		if !tc.last.IsZero() && tc.run != "whatsapp_import" {
+		if !tc.last.IsZero() && tc.run != "whatsapp_import" && tc.run != "import-synctech-sms" {
 			item.LastSyncedAt = &tc.last
 		}
 		want = append(want, item)

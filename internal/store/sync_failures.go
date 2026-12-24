@@ -222,6 +222,7 @@ func (s *Store) LastSourceSyncsContext(ctx context.Context) (map[int64]SourceSyn
 		       EXISTS (SELECT 1 FROM sync_runs r WHERE r.source_id = src.id AND r.sync_type LIKE 'import-%'),
 		       (SELECT r.completed_at FROM sync_runs r
 		         WHERE r.source_id = src.id AND r.status = 'completed' AND `+poll+`
+		           AND COALESCE(r.request_fingerprint, '') <> '`+ReanchorBaselineMarker+`'
 		           AND COALESCE(r.request_fingerprint, '') NOT LIKE '%`+RefreshLabelsMarker+`%'
 		         ORDER BY r.id DESC LIMIT 1)
 		FROM sources src`)

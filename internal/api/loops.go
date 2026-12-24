@@ -415,13 +415,10 @@ func (s *Server) loopBehindSources(ctx context.Context, now time.Time) []LoopBeh
 	}
 	for _, src := range sources {
 		sync := syncs[src.ID]
-		if sync.HasImport && !sync.HasRun {
-			continue
-		}
 		if src.HistoryOnly || src.MergedIntoSourceID != 0 || !sync.LastSuccessAt.Before(now.Add(-loops.ReplyOwedAfter)) {
 			continue
 		}
-		if s.sourceScheduling(src.SourceType, src.Identifier, sources).kind == sourceScheduleNonSchedulable || !s.loopSource(src, sync.HasRun) {
+		if s.sourceScheduling(src.SourceType, src.Identifier, sources).kind == sourceScheduleNonSchedulable || !s.loopSource(src, sync) {
 			continue
 		}
 		item := LoopBehindSource{
@@ -436,13 +433,13 @@ func (s *Server) loopBehindSources(ctx context.Context, now time.Time) []LoopBeh
 	return out
 }
 
-func (s *Server) loopSource(src *store.Source, hasRun bool) bool {
+func (s *Server) loopSource(src *store.Source, sync store.SourceSync) bool {
 	switch src.SourceType {
 	case sourceTypeGmail, "imap", "msmail", "teams", sourceTypeSlack, sourceTypeBeeper, sourceTypeMatrix,
 		sourceTypeInline, sourceTypeTelegramSync, "chatwoot", "apple_messages", "facebook_messages", "instagram_messages":
-		return true
+		return sync.HasRun || !sync.HasImport
 	case "whatsapp":
-		return hasRun || slices.ContainsFunc(s.cfg.WhatsAppApple, func(a config.WhatsAppAppleSource) bool {
+		return sync.HasRun || slices.ContainsFunc(s.cfg.WhatsAppApple, func(a config.WhatsAppAppleSource) bool {
 			return a.Enabled && a.Phone == src.Identifier
 		})
 	case "synctech_sms":

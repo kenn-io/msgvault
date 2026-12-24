@@ -59,9 +59,9 @@ refreshes don't, so Sources may show a later time.
 These are never named:
 
 - File imports, such as mbox files and WhatsApp or SMS exports, unless the
-  WhatsApp or SMS account is enabled in the config. Except on WhatsApp, a
-  connected account that you import a file into before its first sync attempt
-  isn't named until that attempt.
+  WhatsApp or SMS account is enabled in the config. Except for WhatsApp and
+  SMS accounts, a connected account that you import a file into before its
+  first sync attempt isn't named until that attempt.
 - SMS accounts set to sync only calls.
 - Accounts kept for history only or merged into another account.
 - Calendars, meeting sources, and Discord, which don't feed loops.

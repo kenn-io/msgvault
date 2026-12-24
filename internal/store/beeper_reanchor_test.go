@@ -58,6 +58,9 @@ func TestApplyBeeperReanchorRetiresRekeysAndClearsMarkerAtomically(t *testing.T)
 	assert.Equal(int64(3), res.RetiredCount)
 	assert.Equal(int64(2), res.RekeyedCount)
 	assert.Positive(res.SyncRunID)
+	syncs, err := st.LastSourceSyncsContext(ctx)
+	require.NoError(err)
+	assert.Equal(store.SourceSync{HasRun: true}, syncs[src.ID])
 
 	// Marker is cleared.
 	_, marked, err := st.GetArchiveMarker(ctx, store.BeeperReanchorMarkerKey(src.ID))
