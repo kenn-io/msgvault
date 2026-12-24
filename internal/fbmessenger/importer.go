@@ -20,6 +20,7 @@ import (
 	"unicode/utf8"
 
 	"go.kenn.io/msgvault/internal/export"
+	"go.kenn.io/msgvault/internal/identityops"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -137,7 +138,7 @@ func ImportDYI(ctx context.Context, st *store.Store, opts ImportOptions) (*Impor
 	if opts.Me == "" {
 		return nil, errors.New("fbmessenger: --me is required")
 	}
-	if !strings.HasSuffix(opts.Me, "@"+Domain) {
+	if slug, ok := strings.CutSuffix(opts.Me, "@"+Domain); !ok || strings.TrimSpace(slug) == "" {
 		return nil, fmt.Errorf("fbmessenger: --me must be a <slug>@%s address, got %q", Domain, opts.Me)
 	}
 
@@ -179,6 +180,8 @@ func ImportDYI(ctx context.Context, st *store.Store, opts ImportOptions) (*Impor
 	if err != nil {
 		return nil, fmt.Errorf("fbmessenger: source: %w", err)
 	}
+
+	identityops.ConfirmDefaultIdentity(ctx, io.Discard, st, source.ID, opts.Me, opts.Me, "account-identifier", logger)
 
 	// Resume only a checkpoint whose worker has stopped. StartSync rejects a
 	// running sync, so a live worker cannot be replaced by this import.

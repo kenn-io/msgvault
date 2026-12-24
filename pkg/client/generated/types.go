@@ -1688,19 +1688,36 @@ func (c CardDAVBinding) Validate() error {
 }
 
 type CardDAVBookResponse struct {
-	AccountID          *int64  `json:"account_id,omitempty"`
-	Connection         *string `json:"connection,omitzero"`
-	ID                 int64   `json:"id"`
-	LookupSource       bool    `json:"lookup_source"`
-	Name               string  `json:"name" validate:"required"`
-	NeedsFullReconcile bool    `json:"needs_full_reconcile"`
-	Subscribed         bool    `json:"subscribed"`
-	URL                string  `json:"url" validate:"required"`
-	WriteTarget        bool    `json:"write_target"`
+	AccountID          *int64                           `json:"account_id,omitempty"`
+	ChatHandles        *bool                            `json:"chat_handles,omitempty"`
+	Connection         *string                          `json:"connection,omitzero"`
+	ID                 int64                            `json:"id"`
+	LookupSource       bool                             `json:"lookup_source"`
+	Name               string                           `json:"name" validate:"required"`
+	NeedsFullReconcile bool                             `json:"needs_full_reconcile"`
+	PublishPolicy      CardDAVBookResponsePublishPolicy `json:"publish_policy" validate:"required"`
+	Subscribed         bool                             `json:"subscribed"`
+	URL                string                           `json:"url" validate:"required"`
+	WriteTarget        bool                             `json:"write_target"`
 }
 
 func (c CardDAVBookResponse) Validate() error {
-	return runtime.ConvertValidatorError(typesValidator.Struct(c))
+	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(c.Name, "required"); err != nil {
+		errors = errors.Append("Name", err)
+	}
+	if v, ok := any(c.PublishPolicy).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("PublishPolicy", err)
+		}
+	}
+	if err := typesValidator.Var(c.URL, "required"); err != nil {
+		errors = errors.Append("URL", err)
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
 }
 
 type CardDAVBookRolesExpectation struct {
@@ -1716,10 +1733,15 @@ func (c CardDAVBookRolesExpectation) Validate() error {
 }
 
 type CardDAVBookRolesRequest struct {
+	// ChatHandles Include linked public chat handles on the write target. Omit to keep the setting while this book remains the target. Other books always store false.
+	ChatHandles  *bool                        `json:"chat_handles,omitempty"`
 	Expected     *CardDAVBookRolesExpectation `json:"expected,omitempty"`
 	LookupSource bool                         `json:"lookup_source"`
-	Subscribed   bool                         `json:"subscribed"`
-	WriteTarget  bool                         `json:"write_target"`
+
+	// PublishPolicy all publishes every eligible saved person on each sync and requires write_target; manual publishes only people you choose. Omit to keep the current write target’s policy. A book that stops being the write target returns to manual.
+	PublishPolicy *CardDAVBookRolesRequestPublishPolicy `json:"publish_policy,omitempty"`
+	Subscribed    bool                                  `json:"subscribed"`
+	WriteTarget   bool                                  `json:"write_target"`
 }
 
 func (c CardDAVBookRolesRequest) Validate() error {
@@ -1728,6 +1750,13 @@ func (c CardDAVBookRolesRequest) Validate() error {
 		if v, ok := any(c.Expected).(runtime.Validator); ok {
 			if err := v.Validate(); err != nil {
 				errors = errors.Append("Expected", err)
+			}
+		}
+	}
+	if c.PublishPolicy != nil {
+		if v, ok := any(c.PublishPolicy).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("PublishPolicy", err)
 			}
 		}
 	}
@@ -4037,12 +4066,10 @@ func (d DeliveryPolicyAudit) Validate() error {
 }
 
 type DeliveryPolicyQuery struct {
+	Domain    *string `json:"domain,omitzero"`
 	Endpoint  *string `json:"endpoint,omitzero"`
-	PersonUID string  `json:"person_uid" validate:"required"`
-}
-
-func (d DeliveryPolicyQuery) Validate() error {
-	return runtime.ConvertValidatorError(typesValidator.Struct(d))
+	PersonUID *string `json:"person_uid,omitzero"`
+	SourceID  *int64  `json:"source_id,omitempty"`
 }
 
 type DeliveryPolicyReceipt struct {
@@ -4077,12 +4104,14 @@ func (d DeliveryPolicyReceipt) Validate() error {
 }
 
 type DeliveryPolicyState struct {
+	Domain            *string `json:"domain,omitzero"`
 	EffectivePolicy   string  `json:"effective_policy" validate:"required"`
 	Endpoint          *string `json:"endpoint,omitzero"`
 	InheritanceSource string  `json:"inheritance_source" validate:"required"`
-	PersonUID         string  `json:"person_uid" validate:"required"`
+	PersonUID         *string `json:"person_uid,omitzero"`
 	Reason            string  `json:"reason" validate:"required"`
 	Revision          int64   `json:"revision"`
+	SourceID          *int64  `json:"source_id,omitempty"`
 	StoredPolicy      *string `json:"stored_policy,omitzero"`
 }
 
@@ -4092,12 +4121,14 @@ func (d DeliveryPolicyState) Validate() error {
 
 type DeliveryPolicyWrite struct {
 	Clear                *bool   `json:"clear,omitempty"`
+	Domain               *string `json:"domain,omitzero"`
 	Endpoint             *string `json:"endpoint,omitzero"`
 	ExpectedRevision     int64   `json:"expected_revision"`
-	PersonUID            string  `json:"person_uid" validate:"required"`
+	PersonUID            *string `json:"person_uid,omitzero"`
 	Policy               *string `json:"policy,omitzero"`
 	Reason               string  `json:"reason" validate:"required"`
 	ScopeAcknowledgement *string `json:"scope_acknowledgement,omitzero"`
+	SourceID             *int64  `json:"source_id,omitempty"`
 }
 
 func (d DeliveryPolicyWrite) Validate() error {
@@ -9231,13 +9262,14 @@ type MessageDetail struct {
 	SenderClassBasis *MessageDetailSenderClassBasis `json:"sender_class_basis,omitempty"`
 
 	// SenderRelationship Exact-mailbox relationship to the archive owner, independent of authentication. Omitted when evidence is unavailable.
-	SenderRelationship *MessageDetailSenderRelationship `json:"sender_relationship,omitempty"`
-	SentAt             string                           `json:"sent_at" validate:"required"`
-	SizeBytes          int64                            `json:"size_bytes"`
-	Snippet            string                           `json:"snippet" validate:"required"`
-	SourceID           *int64                           `json:"source_id,omitempty"`
-	SourceMessageID    *string                          `json:"source_message_id,omitzero"`
-	Subject            string                           `json:"subject" validate:"required"`
+	SenderRelationship   *MessageDetailSenderRelationship `json:"sender_relationship,omitempty"`
+	SentAt               string                           `json:"sent_at" validate:"required"`
+	SizeBytes            int64                            `json:"size_bytes"`
+	Snippet              string                           `json:"snippet" validate:"required"`
+	SourceConversationID *string                          `json:"source_conversation_id,omitzero"`
+	SourceID             *int64                           `json:"source_id,omitempty"`
+	SourceMessageID      *string                          `json:"source_message_id,omitzero"`
+	Subject              string                           `json:"subject" validate:"required"`
 
 	// TabTitle Title suitable for a browser tab; empty when unavailable.
 	TabTitle string   `json:"tab_title" validate:"omitempty"`
