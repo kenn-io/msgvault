@@ -222,7 +222,7 @@ func TestICSFamilyLookupUsesIndexes(t *testing.T) {
 	assertions, requirements := assert.New(t), require.New(t)
 	t.Setenv("MSGVAULT_TEST_DB", "")
 	st := newRFC822IDBackfillBackendStore(t)
-	rows, err := st.db.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+icsFamilyQuery, 0, 1, 1, "family", "family", 1, "family", 1, "family")
+	rows, err := st.db.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+icsFamilyQuery, 0, 1, 1, "family", "family", 1, "family", 1)
 	requirements.NoError(err)
 	defer func() { requirements.NoError(rows.Close()) }()
 	var details []string
@@ -551,7 +551,7 @@ func TestICalendarCancelledAllDayOccurrence(t *testing.T) {
 
 func TestICalendarNameSearch(t *testing.T) {
 	st := newRFC822IDBackfillBackendStore(t)
-	raw := calendarDocument("REQUEST", "DTSTART:20270302T120000Z\r\nORGANIZER;CN=Brackenridge:mailto:host@example.org\r\nATTENDEE;CN=Wintergreen:mailto:guest@example.org")
+	raw := calendarDocument("REQUEST", "DTSTART:20270302T120000Z\r\nORGANIZER;CN=Brackenridge:mailto:host@example.org\r\nATTENDEE:mailto:host@example.org\r\nATTENDEE;CN=Wintergreen:mailto:guest@example.org")
 	_, err := importICalendarForTest(t, st, icsSource(t, st), raw)
 	require.NoError(t, err)
 	for _, name := range []string{"Brackenridge", "Wintergreen"} {

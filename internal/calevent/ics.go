@@ -516,6 +516,7 @@ func parseICSEvent(comp *ical.Component, method string, loc *time.Location, reta
 	organizerSeen := false
 	for _, a := range p.Values("ATTENDEE") {
 		email := icsAttendeeEmail(&a)
+		name := a.Params.Get("CN")
 		role := "required"
 		switch {
 		case IsRoomAttendee(email, strings.EqualFold(a.Params.Get("CUTYPE"), "RESOURCE") || strings.EqualFold(a.Params.Get("CUTYPE"), "ROOM")):
@@ -525,6 +526,9 @@ func parseICSEvent(comp *ical.Component, method string, loc *time.Location, reta
 		}
 		if (email != "" && email == organizerAttendeeEmail) || (organizer != nil && strings.TrimSpace(organizer.Value) != "" && strings.TrimSpace(a.Value) == strings.TrimSpace(organizer.Value)) {
 			organizerSeen = true
+			if strings.TrimSpace(name) == "" {
+				name = organizer.Params.Get("CN")
+			}
 			role = "organizer"
 		}
 		rsvp := "unknown"
@@ -538,7 +542,7 @@ func parseICSEvent(comp *ical.Component, method string, loc *time.Location, reta
 		case "", "NEEDS-ACTION":
 			rsvp = "needs_action"
 		}
-		e.Attendees = append(e.Attendees, Attendee{Email: email, DisplayName: textutil.ReplaceNUL(a.Params.Get("CN")), Role: role, RSVP: rsvp})
+		e.Attendees = append(e.Attendees, Attendee{Email: email, DisplayName: textutil.ReplaceNUL(name), Role: role, RSVP: rsvp})
 	}
 	if organizer := p.Get("ORGANIZER"); c.OrganizerEmail != "" && !organizerSeen {
 		e.Attendees = append(e.Attendees, Attendee{Email: c.OrganizerEmail, DisplayName: textutil.ReplaceNUL(organizer.Params.Get("CN")), Role: "organizer", RSVP: "unknown"})

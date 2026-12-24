@@ -677,6 +677,14 @@ func TestEmailCalendarFailedSenderCheckKeepsEvent(t *testing.T) {
 		return append([]byte("Authentication-Results: "+results+"\r\n"), inviteEmail(calendar)...)
 	}
 	const failed = "mx.example.net; spf=pass smtp.mailfrom=other.example; dmarc=fail (p=NONE) header.from=example.com"
+	t.Run("move arrived first", func(t *testing.T) {
+		st := newRFC822IDBackfillBackendStore(t)
+		move := emailCalendarDocument("RECURRENCE-ID:20270303T120000Z\r\nDTSTART:20270303T140000Z\r\nDTSTAMP:20270201T120000Z")
+		_, source := persistInviteEmail(t, st, "move", inviteEmail(move))
+		series := emailCalendarDocument("DTSTART:20270302T150000Z\r\nRRULE:FREQ=DAILY;COUNT=2\r\nDTSTAMP:20270202T120000Z")
+		persistInviteEmailForSource(t, st, source, "forged", withResults(failed, series))
+		require.Len(t, emailEvents(t, st, source), 1)
+	})
 	for name, update := range map[string][]byte{
 		"replace":           calendarDocument("REQUEST", "SEQUENCE:9\r\nDTSTART:20270302T140000Z\r\nSUMMARY:Changed"+organizer),
 		"cancel":            calendarDocument("CANCEL", "SEQUENCE:9"+organizer),
@@ -863,4 +871,20 @@ func TestEmailCalendarRetimedSeries(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestEmailCalendarStopsRepeating(t *testing.T) {
+	st := newRFC822IDBackfillBackendStore(t)
+	for i, event := range []string{
+		"DTSTART:20270302T120000Z\r\nRRULE:FREQ=WEEKLY;COUNT=3\r\nDTSTAMP:20270201T120000Z",
+		"RECURRENCE-ID:20270309T120000Z\r\nDTSTART:20270309T140000Z\r\nDTSTAMP:20270202T120000Z",
+		"DTSTART:20270302T120000Z\r\nSEQUENCE:2\r\nDTSTAMP:20270203T120000Z",
+	} {
+		persistInviteEmail(t, st, fmt.Sprint(i), inviteEmail(emailCalendarDocument(event)))
+	}
+	start := time.Date(2027, 3, 1, 0, 0, 0, 0, time.UTC)
+	page, err := st.ListCalendarOccurrencesContext(t.Context(), start, start.AddDate(0, 1, 0))
+	require.NoError(t, err)
+	require.Len(t, page.Occurrences, 1)
+	assert.Equal(t, 2, page.Occurrences[0].Start.UTC().Day())
 }

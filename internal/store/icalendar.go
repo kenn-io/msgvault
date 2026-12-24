@@ -244,18 +244,18 @@ func (s *Store) persistICalendarWith(ctx context.Context, tx *loggedTx, sourceID
 			summary.Unchanged++
 			continue
 		}
+		familyKey, familyExists, err := s.icsFamily(ctx, tx, sourceID, id, calevent.ICSMessageID(item.component.OrganizerEmail, item.component.UID, ""))
+		if err != nil {
+			return err
+		}
 		// Forwarding can break the proof as well, so such an email can still add
 		// an event. It cannot replace or cancel one, or one of its occurrences.
-		if item.forged && (exists || e.Original != nil || e.Status == SyncStatusCancelled) {
+		if item.forged && (exists || familyExists || e.Original != nil || e.Status == SyncStatusCancelled) {
 			slog.Warn("calendar invite ignored", "message_id", item.emailID, "reason", "email failed the sender check (DMARC)")
 			summary.Unchanged++
 			continue
 		}
-		familyKey, err := s.icsFamily(ctx, tx, sourceID, id, calevent.ICSMessageID(item.component.OrganizerEmail, item.component.UID, ""))
-		if err != nil {
-			return err
-		}
-		if item.fromEmail && (e.Kind == calendarSeriesKind || e.Original != nil) {
+		if item.fromEmail {
 			families[familyKey] = true
 		}
 		apply := !exists || item.current || icsRevisionNewer(item.component, old)
@@ -302,7 +302,7 @@ func (s *Store) reconcileEmailSeries(ctx context.Context, tx *loggedTx, sourceID
 		id   int64
 		item PreparedICS
 	}
-	var series PreparedICS
+	var series *PreparedICS
 	var edits []retained
 	for rows.Next() {
 		var id int64
@@ -323,17 +323,16 @@ func (s *Store) reconcileEmailSeries(ctx context.Context, tx *loggedTx, sourceID
 		if json.Unmarshal([]byte(metadata.String), &item.meta) != nil {
 			continue
 		}
-		switch item.component.Event.Kind {
-		case calendarSeriesKind:
-			series = item
-		case calendarExceptionKind:
+		if item.component.Event.Kind == calendarExceptionKind {
 			edits = append(edits, retained{id, item})
+		} else {
+			series = &item
 		}
 	}
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	if series.meta.Status == SyncStatusCancelled || series.component.Event.Kind != calendarSeriesKind {
+	if series == nil || series.meta.Status == SyncStatusCancelled {
 		return nil
 	}
 	for _, edit := range edits {
@@ -342,8 +341,10 @@ func (s *Store) reconcileEmailSeries(ctx context.Context, tx *loggedTx, sourceID
 		if meta.Superseded || meta.Stamp.IsZero() || !series.meta.Stamp.After(meta.Stamp) {
 			continue
 		}
-		if generated, known := calendarSeriesGenerates(ctx, series, edit.item); !known || generated {
-			continue
+		if series.component.Event.Kind == calendarSeriesKind {
+			if generated, known := calendarSeriesGenerates(ctx, *series, edit.item); !known || generated {
+				continue
+			}
 		}
 		meta.Superseded = true
 		if err := s.setICSMetadataWith(ctx, tx, edit.id, meta); err != nil {
@@ -362,14 +363,18 @@ const icsFamilyQuery = `SELECT COALESCE(
    SELECT id FROM (SELECT a.message_id AS id FROM source_merge_archive_only_messages a JOIN messages m ON m.id=a.message_id WHERE a.original_source_message_id=? AND m.source_id=? ORDER BY a.message_id LIMIT 1) original
    UNION ALL
    SELECT id FROM (SELECT e.message_id AS id FROM calendar_events e JOIN source_merge_archive_only_messages a ON a.message_id=e.message_id JOIN messages m ON m.id=e.message_id WHERE e.series_provider_id=? AND m.source_id=? ORDER BY e.message_id LIMIT 1) exception
-  ) candidates ORDER BY id LIMIT 1)), ?)`
+  ) candidates ORDER BY id LIMIT 1)))`
 
-func (s *Store) icsFamily(ctx context.Context, tx *loggedTx, sourceID, retainedID int64, familyKey string) (string, error) {
+func (s *Store) icsFamily(ctx context.Context, tx *loggedTx, sourceID, retainedID int64, familyKey string) (string, bool, error) {
+	var existing sql.NullString
 	q := boundQuerier{ctx: ctx, q: tx}
-	if err := q.QueryRow(icsFamilyQuery, retainedID, sourceID, sourceID, familyKey, familyKey, sourceID, familyKey, sourceID, familyKey).Scan(&familyKey); err != nil {
-		return "", fmt.Errorf("resolve ICS family conversation: %w", err)
+	if err := q.QueryRow(icsFamilyQuery, retainedID, sourceID, sourceID, familyKey, familyKey, sourceID, familyKey, sourceID).Scan(&existing); err != nil {
+		return "", false, fmt.Errorf("resolve ICS family conversation: %w", err)
 	}
-	return familyKey, nil
+	if existing.Valid {
+		return existing.String, true, nil
+	}
+	return familyKey, false, nil
 }
 
 func (s *Store) setICSMetadataWith(ctx context.Context, tx *loggedTx, id int64, meta calevent.ICSMetadata) error {
