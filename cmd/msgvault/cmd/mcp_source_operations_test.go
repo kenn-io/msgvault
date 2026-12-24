@@ -29,7 +29,7 @@ import (
 	"go.kenn.io/msgvault/internal/mcpdiscovery"
 	"go.kenn.io/msgvault/internal/personenrichment"
 	"go.kenn.io/msgvault/internal/providercredentials"
-	"go.kenn.io/msgvault/internal/query"
+	queryanalytics "go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -520,7 +520,7 @@ func TestMCPParticipantIdentityRetainsRealLinkedCluster(t *testing.T) {
 	}
 	_, err = cachebuild.Build(t.Context(), dbPath, analytics, true)
 	requirements.NoError(err)
-	engine, err := query.NewDuckDBEngine(t.Context(), analytics, "", nil)
+	engine, err := queryanalytics.Open(t.Context(), analytics, "", nil)
 	requirements.NoError(err)
 	t.Cleanup(func() {
 		assertions.NoError(engine.Close())

@@ -27,6 +27,8 @@ import (
 	"go.kenn.io/msgvault/internal/personscope"
 	personresolver "go.kenn.io/msgvault/internal/personscope/resolver"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/bodycontext"
+	"go.kenn.io/msgvault/internal/query/readonly"
 	"go.kenn.io/msgvault/internal/savedview"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/senderauth"
@@ -180,7 +182,7 @@ func (h *handlers) querySQL(ctx context.Context, req contract.Request) (*contrac
 	if !ok || strings.TrimSpace(sql) == "" {
 		return contract.ErrorResult("sql is required"), nil
 	}
-	if err := query.EnsureReadOnly(sql); err != nil {
+	if err := readonly.EnsureReadOnly(sql); err != nil {
 		return contract.ErrorResult(err.Error()), nil
 	}
 	fresh, _ := args["fresh"].(bool)
@@ -487,9 +489,9 @@ func bodySearchError(err error) (*contract.Result, error) {
 	switch {
 	case errors.Is(err, query.ErrMessageBodySearchUnavailable):
 		return contract.ErrorResult("search failed: exact message body search is unavailable"), nil
-	case errors.Is(err, query.ErrMessageBodySearchIndexStale):
+	case errors.Is(err, bodycontext.ErrIndexStale):
 		return contract.ErrorResult("search failed: message body search index layout is stale"), nil
-	case errors.Is(err, query.ErrMessageBodySearchInvalidQuery):
+	case errors.Is(err, bodycontext.ErrInvalidQuery):
 		return contract.ErrorResult("search failed: invalid message body search query"), nil
 	default:
 		if result := translateDaemonRequestError(err); result != nil {

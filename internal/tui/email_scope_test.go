@@ -9,6 +9,7 @@ import (
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/testutil/dbtest"
+	"go.kenn.io/msgvault/internal/tui/actions"
 )
 
 func TestEmailModeMixedTypeSQLiteResults(t *testing.T) {
@@ -17,8 +18,8 @@ func TestEmailModeMixedTypeSQLiteResults(t *testing.T) {
 	tdb := dbtest.NewTestDB(t, "../store/schema.sql")
 	tdb.SeedStandardDataSet()
 	const term = "zzemailmodescope"
-	typedEmailID := tdb.AddMessage(dbtest.MessageOpts{Subject: term + " typed", MessageType: emailMessageType})
-	legacyEmailID := tdb.AddMessage(dbtest.MessageOpts{Subject: term + " legacy", MessageType: emailMessageType})
+	typedEmailID := tdb.AddMessage(dbtest.MessageOpts{Subject: term + " typed", MessageType: actions.EmailMessageType})
+	legacyEmailID := tdb.AddMessage(dbtest.MessageOpts{Subject: term + " legacy", MessageType: actions.EmailMessageType})
 	meetingID := tdb.AddMessage(dbtest.MessageOpts{Subject: term + " meeting", MessageType: "meeting_transcript"})
 	textID := tdb.AddMessage(dbtest.MessageOpts{Subject: term + " text", MessageType: "sms"})
 	_, err := tdb.DB.Exec(`UPDATE messages SET message_type = '' WHERE id = ?`, legacyEmailID)
@@ -74,7 +75,7 @@ func TestEmailModeScopesMessageQueries(t *testing.T) {
 		msg, ok := model.loadMessages()().(messagesLoadedMsg)
 		require.True(t, ok)
 		require.NoError(t, msg.err)
-		assert.Equal(t, emailMessageType, captured.MessageType)
+		assert.Equal(t, actions.EmailMessageType, captured.MessageType)
 	})
 
 	t.Run("fast search", func(t *testing.T) {
@@ -96,7 +97,7 @@ func TestEmailModeScopesMessageQueries(t *testing.T) {
 		msg, ok := model.loadSearch("shared term")().(searchResultsMsg)
 		require.True(t, ok)
 		require.NoError(t, msg.err)
-		assert.Equal(t, emailMessageType, captured.MessageType)
+		assert.Equal(t, actions.EmailMessageType, captured.MessageType)
 	})
 
 	t.Run("deep search", func(t *testing.T) {
@@ -109,12 +110,12 @@ func TestEmailModeScopesMessageQueries(t *testing.T) {
 			return nil, nil
 		}
 		model := New(engine, Options{DataDir: t.TempDir(), Version: "test"})
-		model.searchMode = searchModeDeep
+		model.searchMode = actions.SearchModeDeep
 
 		msg, ok := model.loadSearch("shared term")().(searchResultsMsg)
 		require.True(t, ok)
 		require.NoError(t, msg.err)
-		assert.Equal(t, emailMessageType, captured.MessageType)
+		assert.Equal(t, actions.EmailMessageType, captured.MessageType)
 	})
 
 	t.Run("thread", func(t *testing.T) {
@@ -129,7 +130,7 @@ func TestEmailModeScopesMessageQueries(t *testing.T) {
 		msg, ok := model.loadThreadMessages(42)().(threadMessagesLoadedMsg)
 		require.True(t, ok)
 		require.NoError(t, msg.err)
-		assert.Equal(t, emailMessageType, captured.MessageType)
+		assert.Equal(t, actions.EmailMessageType, captured.MessageType)
 	})
 }
 

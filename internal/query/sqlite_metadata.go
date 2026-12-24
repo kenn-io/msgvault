@@ -7,6 +7,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"go.kenn.io/msgvault/internal/query/querydialect"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/textutil"
 )
@@ -16,11 +17,11 @@ import (
 // maintenance. Only the probe that this process can open the index tables is
 // cached; a failed probe (including cancellation) is retried.
 func (e *SQLiteEngine) hasMetadataFTS(ctx context.Context) bool {
-	if _, ok := e.dialect.(SQLiteQueryDialect); !ok {
+	if _, ok := e.dialect.(querydialect.SQLite); !ok {
 		return false
 	}
 	var version string
-	if err := e.queryRowContext(ctx, `SELECT value FROM archive_metadata WHERE key='metadata_fts_version'`).Scan(&version); err != nil || version != "3" {
+	if err := e.QueryRowContext(ctx, `SELECT value FROM archive_metadata WHERE key='metadata_fts_version'`).Scan(&version); err != nil || version != "3" {
 		return false
 	}
 	e.metadataFTSMu.Lock()
@@ -31,7 +32,7 @@ func (e *SQLiteEngine) hasMetadataFTS(ctx context.Context) bool {
 	}
 	for _, table := range []string{"messages_metadata_fts", "participants_metadata_fts", "recipients_metadata_fts"} {
 		var id int64
-		err := e.queryRowContext(ctx, "SELECT rowid FROM "+table+" WHERE "+table+` MATCH '"msgvault-index-probe"' LIMIT 1`).Scan(&id)
+		err := e.QueryRowContext(ctx, "SELECT rowid FROM "+table+" WHERE "+table+` MATCH '"msgvault-index-probe"' LIMIT 1`).Scan(&id)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return false
 		}
