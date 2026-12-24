@@ -1134,3 +1134,8 @@ func TestPastedAddresses(t *testing.T) {
 		require.Error(t, Parse(v).Err())
 	}
 }
+
+func TestLiteralSyntaxWarnings(t *testing.T) {
+	assert.Len(t, LiteralORWarnings("annual NOT plan AND AND subject:(annual plan) {{annual noodles}}"), 4)
+	assert.Empty(t, LiteralORWarnings(`"NOT" 'AND' subject:"(annual)" “{plan}”`))
+}

@@ -795,13 +795,37 @@ func ParseWithOR(queryStr string, allowOR bool) *Query {
 	return Parse(queryStr)
 }
 
-// LiteralORWarnings reports a likely Gmail-style OR interpreted as a text term.
+// LiteralORWarnings reports unsupported operators and groups searched as text.
 func LiteralORWarnings(query string) []string {
-	_, _, found := tokenize(query, true)
+	tokens, _, found := tokenize(query, true)
+	var warnings []string
 	if found {
-		return []string{`OR was matched as a literal word; use " | " between alternatives.`}
+		warnings = append(warnings, `OR was matched as a literal word; use " | " between alternatives.`)
 	}
-	return nil
+	for _, token := range tokens {
+		var warning string
+		switch token {
+		case "AND":
+			warning = "AND is a search word. Leave it out to match all terms."
+		case "NOT":
+			warning = "NOT is a search word. Use -word to exclude a term."
+		default:
+			value := strings.TrimPrefix(token, "-")
+			if _, v, ok := splitOperatorToken(value); ok && !strings.HasPrefix(value, "(") && !strings.HasPrefix(value, "{") {
+				value = v
+			}
+			switch {
+			case strings.HasPrefix(value, "("):
+				warning = "Parentheses don't group terms. Repeat the filter for each term."
+			case strings.HasPrefix(value, "{"):
+				warning = `Braces don't group terms. Use " | " between alternatives.`
+			}
+		}
+		if warning != "" && !slices.Contains(warnings, warning) {
+			warnings = append(warnings, warning)
+		}
+	}
+	return warnings
 }
 
 // splitOperatorToken recognizes Gmail-style operator:value tokens and the
