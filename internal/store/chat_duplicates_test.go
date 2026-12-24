@@ -12,10 +12,17 @@ import (
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
+// Set the fixture's initial payload without recording a synthetic edit.
+func setChatFixtureRaw(t *testing.T, st *store.Store, id int64, raw string) {
+	t.Helper()
+	_, err := st.DB().ExecContext(t.Context(), st.Rebind("UPDATE message_raw SET raw_data = ?, raw_format = 'beeper_json', compression = NULL WHERE message_id = ?"), []byte(raw), id)
+	require.NoError(t, err)
+}
+
 func chatFixtureMessage(t *testing.T, st *store.Store, sourceID int64, chat, providerID, body string, minute int) (int64, int64) {
 	t.Helper()
 	id, conversation := mergeFixtureMessage(t, st, sourceID, chat, providerID, body, minute)
-	require.NoError(t, st.UpsertMessageRawWithFormat(id, []byte(`{"id":"synthetic"}`), "beeper_json"))
+	setChatFixtureRaw(t, st, id, `{"id":"synthetic"}`)
 	return id, conversation
 }
 
@@ -179,6 +186,13 @@ func TestChatDuplicatesSafety(t *testing.T) {
 		wantUnmatched  int
 	}{
 		{"exact", nil, true, false, 0, 0},
+		{"exact with raw history", func(t *testing.T, s *store.Store, a, b, source int64) {
+			t.Helper()
+			raw, err := s.GetMessageRawContext(t.Context(), a)
+			require.NoError(t, err)
+			require.NoError(t, s.UpsertMessageRawWithFormat(a, []byte(`{"id":"earlier"}`), "beeper_json"))
+			require.NoError(t, s.UpsertMessageRawWithFormat(a, raw, "beeper_json"))
+		}, false, true, 0, 0},
 		{"different subject", func(t *testing.T, s *store.Store, a, b, source int64) {
 			t.Helper()
 			_, e := s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE messages SET subject='different' WHERE id=?`), a)
@@ -186,7 +200,7 @@ func TestChatDuplicatesSafety(t *testing.T) {
 		}, false, false, 0, 0},
 		{"unresolved beeper reply", func(t *testing.T, s *store.Store, a, b, source int64) {
 			t.Helper()
-			require.NoError(t, s.UpsertMessageRawWithFormat(a, []byte(`{"linkedMessageID":"old-parent"}`), "beeper_json"))
+			setChatFixtureRaw(t, s, a, `{"linkedMessageID":"old-parent"}`)
 		}, false, true, 0, 0},
 		{"unknown metadata", func(t *testing.T, s *store.Store, a, b, source int64) {
 			t.Helper()
@@ -195,12 +209,12 @@ func TestChatDuplicatesSafety(t *testing.T) {
 		}, false, true, 0, 0},
 		{"individual raw mention", func(t *testing.T, s *store.Store, a, b, source int64) {
 			t.Helper()
-			require.NoError(t, s.UpsertMessageRawWithFormat(a, []byte(`{"mentions":["@alice:example.test"]}`), "beeper_json"))
+			setChatFixtureRaw(t, s, a, `{"mentions":["@alice:example.test"]}`)
 		}, false, false, 0, 0},
 		{"same mentions reordered and repeated", func(t *testing.T, s *store.Store, a, b, source int64) {
 			t.Helper()
-			require.NoError(t, s.UpsertMessageRawWithFormat(a, []byte(`{"mentions":["@a","@b","@a"]}`), "beeper_json"))
-			require.NoError(t, s.UpsertMessageRawWithFormat(b, []byte(`{"mentions":["@b","@a"]}`), "beeper_json"))
+			setChatFixtureRaw(t, s, a, `{"mentions":["@a","@b","@a"]}`)
+			setChatFixtureRaw(t, s, b, `{"mentions":["@b","@a"]}`)
 		}, true, false, 0, 0},
 		{"declared missing attachment", func(t *testing.T, s *store.Store, a, b, source int64) {
 			t.Helper()
@@ -209,34 +223,34 @@ func TestChatDuplicatesSafety(t *testing.T) {
 		}, false, true, 0, 0},
 		{"beeper missing attachment", func(t *testing.T, s *store.Store, a, b, source int64) {
 			t.Helper()
-			require.NoError(t, s.UpsertMessageRawWithFormat(a, []byte(`{"id":"synthetic","attachments":[{}]}`), "beeper_json"))
+			setChatFixtureRaw(t, s, a, `{"id":"synthetic","attachments":[{}]}`)
 		}, false, true, 0, 0},
 		{"raw-only beeper reaction", func(t *testing.T, s *store.Store, a, b, source int64) {
 			t.Helper()
-			require.NoError(t, s.UpsertMessageRawWithFormat(a, []byte(`{"reactions":[{"id":"old","participantID":"@a:example.test","reactionKey":"👍","emoji":true}]}`), "beeper_json"))
+			setChatFixtureRaw(t, s, a, `{"reactions":[{"id":"old","participantID":"@a:example.test","reactionKey":"👍","emoji":true}]}`)
 		}, false, false, 0, 0},
 		{"different raw beeper reaction keys", func(t *testing.T, s *store.Store, a, b, source int64) {
 			t.Helper()
 			raw := []string{`{"reactions":[{"participantID":"@a:example.test","reactionKey":"👍","emoji":true}]}`, `{"reactions":[{"participantID":"@a:example.test","reactionKey":"🔥","emoji":true}]}`}
 			for i, id := range []int64{a, b} {
-				require.NoError(t, s.UpsertMessageRawWithFormat(id, []byte(raw[i]), "beeper_json"))
+				setChatFixtureRaw(t, s, id, raw[i])
 			}
 		}, false, false, 0, 0},
 		{"same raw beeper reactions reordered", func(t *testing.T, s *store.Store, a, b, source int64) {
 			t.Helper()
 			raw := []string{`{"reactions":[{"id":"old1","participantID":"@a:example.test","reactionKey":"👍","emoji":true},{"id":"old2","participantID":"@b:example.test","reactionKey":"ok","emoji":false}]}`, `{"reactions":[{"id":"new2","participantID":"@b:example.test","reactionKey":"ok","emoji":false},{"id":"new1","participantID":"@a:example.test","reactionKey":"👍","emoji":true}]}`}
 			for i, id := range []int64{a, b} {
-				require.NoError(t, s.UpsertMessageRawWithFormat(id, []byte(raw[i]), "beeper_json"))
+				setChatFixtureRaw(t, s, id, raw[i])
 			}
 		}, true, false, 0, 0},
 		{"unreadable beeper details", func(t *testing.T, s *store.Store, a, b, source int64) {
 			t.Helper()
-			require.NoError(t, s.UpsertMessageRawWithFormat(a, []byte(`{`), "beeper_json"))
+			setChatFixtureRaw(t, s, a, `{`)
 		}, false, true, 0, 0},
 		{"complete beeper attachments", func(t *testing.T, s *store.Store, a, b, source int64) {
 			t.Helper()
 			for _, id := range []int64{a, b} {
-				require.NoError(t, s.UpsertMessageRawWithFormat(id, []byte(`{"id":"synthetic","attachments":[{"id":"file"}]}`), "beeper_json"))
+				setChatFixtureRaw(t, s, id, `{"id":"synthetic","attachments":[{"id":"file"}]}`)
 				_, e := s.DB().ExecContext(t.Context(), s.Rebind(`INSERT INTO attachments(message_id,storage_path,content_hash) VALUES (?, 'ab/example', 'same')`), id)
 				require.NoError(t, e)
 				_, e = s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE messages SET attachment_count=(SELECT COUNT(*) FROM attachments WHERE attachments.message_id=messages.id) WHERE id=?`), id)
@@ -247,7 +261,7 @@ func TestChatDuplicatesSafety(t *testing.T) {
 			t.Helper()
 			for i, id := range []int64{a, b} {
 				parent, _ := chatFixtureMessage(t, s, source, []string{"old", "new"}[i], fmt.Sprintf("parent-%d", i), "parent body", 5)
-				require.NoError(t, s.UpsertMessageRawWithFormat(parent, []byte(`{"linkedMessageID":"missing"}`), "beeper_json"))
+				setChatFixtureRaw(t, s, parent, `{"linkedMessageID":"missing"}`)
 				_, e := s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE messages SET reply_to_message_id=? WHERE id=?`), parent, id)
 				require.NoError(t, e)
 			}
@@ -257,7 +271,7 @@ func TestChatDuplicatesSafety(t *testing.T) {
 			for i, id := range []int64{a, b} {
 				parent, _ := chatFixtureMessage(t, s, source, []string{"old", "new"}[i], fmt.Sprintf("parent-%d", i), "parent body", 5)
 				if i == 0 {
-					require.NoError(t, s.UpsertMessageRawWithFormat(parent, []byte(`{"mentions":["@room"]}`), "beeper_json"))
+					setChatFixtureRaw(t, s, parent, `{"mentions":["@room"]}`)
 				}
 				_, e := s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE messages SET reply_to_message_id=? WHERE id=?`), parent, id)
 				require.NoError(t, e)
@@ -387,7 +401,7 @@ func TestChatDuplicatesSafety(t *testing.T) {
 			t.Helper()
 			for i, id := range []int64{a, b} {
 				parent, _ := chatFixtureMessage(t, s, source, []string{"old", "new"}[i], fmt.Sprintf("parent-%d", i), "parent body", 5)
-				require.NoError(t, s.UpsertMessageRawWithFormat(id, []byte(fmt.Sprintf(`{"linkedMessageID":"parent-%d"}`, i)), "beeper_json"))
+				setChatFixtureRaw(t, s, id, fmt.Sprintf(`{"linkedMessageID":"parent-%d"}`, i))
 				_, e := s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE messages SET reply_to_message_id=? WHERE id=?`), parent, id)
 				require.NoError(t, e)
 			}
