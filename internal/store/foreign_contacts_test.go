@@ -3,6 +3,7 @@ package store_test
 import (
 	"database/sql"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -253,6 +254,22 @@ func TestForeignContactValuesCountOnlyWhatTheReaderMaySee(t *testing.T) {
 					assert.Equal(t, tc.recorded, got, "the address on the message is always shown")
 				}
 			})
+		}
+	})
+
+	t.Run("two addresses on one message", func(t *testing.T) {
+		work := source("gmail", "aliases@example.com")
+		sender := contact("private-alias@example.net", "", "")
+		message := persist(work, "aliases", sender, sender, "one@example.net", "")
+		persist(private, "aliases", sender, sender, "private-alias@example.net", "")
+		ctx := sourcescope.WithSourceIDs(t.Context(), []int64{work})
+		for _, tc := range []struct{ to, want string }{{"One@example.net", "one@example.net"}, {"two@example.net", ""}} {
+			_, err := st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE message_recipients SET email_address = ? WHERE message_id = ? AND recipient_type = 'to'`), tc.to, message)
+			require.NoError(t, err)
+			values, err := st.ForeignContactValuesContext(ctx, []int64{message})
+			require.NoError(t, err)
+			_, got := values[message].Clean("", "private-alias@example.net")
+			assert.Equal(t, tc.want, strings.ToLower(got), "it is unknown which address belongs to which role")
 		}
 	})
 

@@ -158,7 +158,8 @@ type ForeignContactValues struct {
 }
 
 // Clean removes a name and an address that the caller's sources do not support.
-// It replaces the address with the one that the message has for the contact.
+// It replaces the address with the one that the message has for the contact, if
+// there is exactly one.
 // address is the one shown with the name, or empty.
 func (v ForeignContactValues) Clean(name, address string) (cleanName, cleanAddress string) {
 	key := contactKey(name, address)
@@ -219,8 +220,7 @@ func (s *Store) ForeignContactValuesContext(ctx context.Context, messageIDs []in
 		`SELECT m.sender_id, m.id, COALESCE(p.display_name, ''), COALESCE(p.email_address, ''), COALESCE(p.phone_number, ''), '', ''
 			FROM messages m JOIN participants p ON p.id = m.sender_id WHERE m.id IN (%s)`,
 		`SELECT mr.participant_id, mr.message_id, COALESCE(p.display_name, ''), COALESCE(p.email_address, ''), COALESCE(p.phone_number, ''), COALESCE(mr.email_address, ''), COALESCE(mr.display_name, '')
-			FROM message_recipients mr JOIN participants p ON p.id = mr.participant_id WHERE mr.message_id IN (%s)
-			ORDER BY CASE WHEN mr.recipient_type = 'from' THEN 0 ELSE 1 END, mr.id`,
+			FROM message_recipients mr JOIN participants p ON p.id = mr.participant_id WHERE mr.message_id IN (%s)`,
 	} {
 		if err := queryInChunksContext(ctx, s.db, messageIDs, nil, query, func(rows *loggedRows) error {
 			var participant, message int64
@@ -270,7 +270,9 @@ func (s *Store) ForeignContactValuesContext(ctx context.Context, messageIDs []in
 			}
 			if email := contactKey("", contact.email).address; email != "" {
 				value.addresses[email] = ""
-				if own := recordedAddresses[message][id]; len(own) > 0 {
+				// With two addresses it is unknown which one belongs to which role.
+				own := recordedAddresses[message][id]
+				if len(own) > 0 && !slices.ContainsFunc(own, func(address string) bool { return !strings.EqualFold(address, own[0]) }) {
 					value.addresses[email] = own[0]
 				}
 			}
