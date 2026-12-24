@@ -547,6 +547,9 @@ type daemonAPIErrorCoder interface {
 }
 
 func translateDaemonRequestError(err error) *toolResult {
+	if busy, ok := errors.AsType[*daemonclient.OperationInProgressError](err); ok {
+		return toolErrorResult(busy.Error() + "; retry later")
+	}
 	if local, ok := errors.AsType[*daemonclient.LocalDaemonUnavailableError](err); ok {
 		return toolErrorResult(local.Error())
 	}
