@@ -7,11 +7,13 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"regexp"
 	"slices"
 	"sort"
@@ -2351,7 +2353,7 @@ func stripDiscordSignatureParams(raw []byte) []byte {
 		if len(parts) != 4 {
 			return match
 		}
-		query := splitDiscordQueryParams(parts[2])
+		query := bytes.Split(parts[2], []byte("&"))
 		kept := make([][]byte, 0, len(query))
 		droppedSig := false
 		for _, param := range query {
@@ -2384,29 +2386,6 @@ func stripDiscordSignatureParams(raw []byte) []byte {
 	})
 }
 
-// splitDiscordQueryParams splits a raw JSON query string on '&' or JSON-escaped '\u0026'.
-func splitDiscordQueryParams(query []byte) [][]byte {
-	var parts [][]byte
-	start := 0
-	for i := 0; i < len(query); {
-		if query[i] == '&' {
-			parts = append(parts, query[start:i])
-			i++
-			start = i
-			continue
-		}
-		if i+6 <= len(query) && bytes.EqualFold(query[i:i+6], []byte(`\u0026`)) {
-			parts = append(parts, query[start:i])
-			i += 6
-			start = i
-			continue
-		}
-		i++
-	}
-	parts = append(parts, query[start:])
-	return parts
-}
-
 // Different encodings can represent identical bytes. Preserve an unreadable
 // old payload too, since overwriting it would lose the only copy.
 func rawPayloadChanged(stored []byte, compression sql.NullString, plain []byte, format string) bool {
@@ -2423,9 +2402,20 @@ func rawPayloadChanged(stored []byte, compression sql.NullString, plain []byte, 
 	if bytes.Equal(old, plain) {
 		return false
 	}
-	return format != discordRawFormat || !bytes.Equal(
-		stripDiscordSignatureParams(old),
-		stripDiscordSignatureParams(plain))
+	switch format {
+	case "linkedin-export-row-json", "imazing_csv_json":
+		// Older importers wrote the same CSV fields in arbitrary map order.
+		var previous, current map[string]string
+		return json.Unmarshal(old, &previous) != nil || json.Unmarshal(plain, &current) != nil || !maps.Equal(previous, current)
+	case discordRawFormat:
+		previous, current := jsontext.Value(bytes.Clone(old)), jsontext.Value(bytes.Clone(plain))
+		if previous.Canonicalize() != nil || current.Canonicalize() != nil {
+			return true
+		}
+		return !bytes.Equal(stripDiscordSignatureParams(previous), stripDiscordSignatureParams(current))
+	default:
+		return true
+	}
 }
 
 func upsertMessageRawWithFormat(q querier, messageID int64, rawData []byte, format string) error {

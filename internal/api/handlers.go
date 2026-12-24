@@ -926,14 +926,9 @@ func (s *Server) handleGetMessage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if engine := s.queryEngineForContext(r.Context()); engine != nil {
-		qMsg, err := readMessageDetail(r.Context(), s.store, func(ctx context.Context) (*query.MessageDetail, error) {
-			return engine.GetMessage(ctx, id)
-		})
+		qMsg, err := engine.GetMessage(r.Context(), id)
 		switch {
 		case err != nil && !isEngineUnsupported(err):
-			if s.writeIfContextError(w, err) {
-				return
-			}
 			s.logger.Error("failed to get message via engine", "id", id, "error", err)
 			writeError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve message")
 			return
@@ -966,9 +961,7 @@ func (s *Server) handleGetMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	msg, err := readMessageDetail(r.Context(), s.store, func(ctx context.Context) (*APIMessage, error) {
-		return s.getMessage(ctx, id)
-	})
+	msg, err := s.getMessage(r.Context(), id)
 	if errors.Is(err, store.ErrMessageNotFound) {
 		writeError(w, http.StatusNotFound, "not_found", "Message not found")
 		return

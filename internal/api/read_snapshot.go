@@ -1,28 +1,11 @@
 package api
 
 import (
-	"context"
 	"fmt"
 	"net/http"
 
 	"go.kenn.io/msgvault/internal/store"
 )
-
-// readMessageDetail keeps the body and raw history on the same revision.
-// An existing authorization snapshot stays owned by its middleware. Otherwise
-// return the connection as soon as retrieval finishes, before writing JSON.
-func readMessageDetail[T any](ctx context.Context, st MessageStore, read func(context.Context) (*T, error)) (*T, error) {
-	reader, ok := st.(agentReadSnapshotStore)
-	if !ok {
-		return read(ctx)
-	}
-	ctx, release, err := reader.BeginReadSnapshotContext(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer release()
-	return read(ctx)
-}
 
 // releaseReadSnapshot finishes logical authorization and clears the request's snapshot.
 func releaseReadSnapshot(r *http.Request) {

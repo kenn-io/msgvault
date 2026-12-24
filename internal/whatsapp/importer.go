@@ -329,6 +329,10 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 				// Track for reply threading.
 				keyIDToMsgID[waMsg.KeyID] = messageID
 
+				summary.MessagesAdded++
+				chatAdded++
+				totalAdded++
+
 				// Store message body.
 				bodyText := sql.NullString{}
 				if waMsg.TextData.Valid && waMsg.TextData.String != "" {
@@ -371,13 +375,8 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 					if err := imp.store.UpsertMessageRawWithFormatContext(ctx, messageID, rawJSON, "whatsapp_json"); err != nil {
 						summary.Errors++
 						imp.progress.OnError(fmt.Errorf("store raw message %s: %w", waMsg.KeyID, err))
-						continue
 					}
 				}
-
-				summary.MessagesAdded++
-				chatAdded++
-				totalAdded++
 
 				// Handle media/attachments.
 				if media, ok := mediaMap[waMsg.RowID]; ok {

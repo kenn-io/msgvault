@@ -1,10 +1,12 @@
 package testutil
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json/jsontext"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -34,6 +36,27 @@ func NewTestStore(t *testing.T) *store.Store {
 	}
 
 	return NewSQLiteTestStore(t)
+}
+
+// ReorderRawRow simulates a CSV row saved before importers sorted JSON keys.
+func ReorderRawRow(t *testing.T, st *store.Store) {
+	t.Helper()
+	ctx := t.Context()
+	var id int64
+	require.NoError(t, st.DB().QueryRowContext(ctx, "SELECT MIN(message_id) FROM message_raw").Scan(&id))
+	raw, err := st.GetMessageRawContext(ctx, id)
+	require.NoError(t, err)
+	dec := jsontext.NewDecoder(bytes.NewReader(raw))
+	_, err = dec.ReadToken() // {
+	require.NoError(t, err)
+	_, err = dec.ReadToken() // first key
+	require.NoError(t, err)
+	require.NoError(t, dec.SkipValue())
+	end := dec.InputOffset()
+	require.Equal(t, byte(','), raw[end])
+	reordered := fmt.Sprintf("{%s,%s}", raw[end+1:len(raw)-1], raw[1:end])
+	_, err = st.DB().ExecContext(ctx, st.Rebind("UPDATE message_raw SET raw_data = ?, compression = NULL WHERE message_id = ?"), []byte(reordered), id)
+	require.NoError(t, err)
 }
 
 // HoldConversationPolicyFence holds the archive's conversation policy fence in

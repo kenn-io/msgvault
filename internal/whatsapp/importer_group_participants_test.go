@@ -79,7 +79,7 @@ func TestImportAndroidRawHistoryFailure(t *testing.T) {
 	opts.Phone = "+12025550123"
 	original := createGroupParticipantsImportFixture(t, nil)
 	edited := createGroupParticipantsImportFixture(t, func(db *sql.DB) {
-		_, err := db.ExecContext(ctx, `UPDATE message SET text_data = 'edited' WHERE _id = 100`)
+		_, err := db.ExecContext(ctx, `UPDATE message SET text_data = 'edited' WHERE _id = 100; INSERT INTO message_media (message_row_id, mime_type, file_path, file_size) VALUES (100, 'image/jpeg', 'photo.jpg', 42)`)
 		require.NoError(t, err)
 	})
 	first, err := imp.Import(ctx, original, opts)
@@ -94,7 +94,8 @@ func TestImportAndroidRawHistoryFailure(t *testing.T) {
 	require.NoError(t, err)
 	summary, err := imp.Import(ctx, edited, opts)
 	require.NoError(t, err)
-	assert.Equal(t, int64(1), summary.MessagesAdded, "only the unchanged message succeeded")
+	assert.Equal(t, int64(2), summary.MessagesAdded)
+	assert.Equal(t, int64(1), summary.AttachmentsFound)
 	assert.Equal(t, int64(1), summary.Errors)
 	require.Len(t, progress.errors, 1)
 	assert.Contains(t, progress.errors[0], "archive previous raw payload")

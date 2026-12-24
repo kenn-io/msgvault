@@ -1012,6 +1012,9 @@ func TestStore_UpsertMessageRaw_DiscordSignedLinks(t *testing.T) {
 	}
 	const oldSignature = "?ex=66000000&is=65ffffff&hm=aaaa&"
 	original := payload("hello", "a.png", oldSignature)
+	escaped := payload("hello", "a.png", "?ex=67000000&is=66ffffff&hm=bbbb&")
+	escaped = bytes.ReplaceAll(escaped, []byte("&"), []byte("\\u0026"))
+	escaped = bytes.ReplaceAll(escaped, []byte("/"), []byte("\\/"))
 	withWidth := payload("hello", "a.png", "?width=400&ex=66000000&is=65ffffff&hm=aaaa&")
 
 	for _, tc := range []struct {
@@ -1023,7 +1026,7 @@ func TestStore_UpsertMessageRaw_DiscordSignedLinks(t *testing.T) {
 	}{
 		{"signed again", original, payload("hello", "a.png", "?ex=67000000&is=66ffffff&hm=bbbb&"), "discord_json", 0},
 		{"shorter without signature", original, payload("hello", "a.png", ""), "discord_json", 0},
-		{"signed again with json-escaped ampersand", original, payload("hello", "a.png", `?ex=67000000\u0026is=66ffffff\u0026hm=bbbb\u0026`), "discord_json", 0},
+		{"signed again with JSON escapes", original, escaped, "discord_json", 0},
 		{"signed again with preserved width", withWidth, payload("hello", "a.png", "?width=400&ex=67000000&is=66ffffff&hm=bbbb&"), "discord_json", 0},
 		{"non-signature query param edited", withWidth, payload("hello", "a.png", "?width=800&ex=67000000&is=66ffffff&hm=bbbb&"), "discord_json", 1},
 		{"non-signature query param added", original, payload("hello", "a.png", "?ex=67000000&is=66ffffff&hm=bbbb&width=400"), "discord_json", 1},

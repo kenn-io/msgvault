@@ -3620,13 +3620,8 @@ func (s *Server) handleCLIMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	msg, err := readMessageDetail(r.Context(), s.store, func(ctx context.Context) (*query.MessageDetail, error) {
-		return s.resolveCLIMessage(r.WithContext(ctx), idStr)
-	})
+	msg, err := s.resolveCLIMessage(r, idStr)
 	if err != nil {
-		if s.writeIfContextError(w, err) {
-			return
-		}
 		if errors.Is(err, query.ErrOriginalMessageTooLarge) {
 			writeError(w, http.StatusRequestEntityTooLarge, "remote_message_too_large", "Message content exceeds the remote client byte limit")
 			return

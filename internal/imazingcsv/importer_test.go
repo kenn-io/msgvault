@@ -1354,6 +1354,7 @@ func TestImporterRecordsSyncRunCountersOnImportAndRerun(t *testing.T) {
 	assert.Equal(int64(2), first.MessagesAdded, "first run added counter")
 	assert.Equal(int64(0), first.MessagesUpdated, "first run updated counter")
 
+	testutil.ReorderRawRow(t, st)
 	_, err = importer.ImportPath(t.Context(), exportDir)
 	require.NoError(err)
 	second, err := st.GetLatestSync(source.ID)

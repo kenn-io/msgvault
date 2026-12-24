@@ -76,7 +76,7 @@ func TestMessageDetailRawVersionsDuringEdit(t *testing.T) {
 	t.Parallel()
 	f := storetest.New(t)
 	engine := originalEngine(f)
-	// Without the API's snapshot, each reader must fetch history after the body.
+	// Each reader must fetch history after the body.
 	for _, path := range []string{"query", "store"} {
 		t.Run(path, func(t *testing.T) {
 			persist := func(body string) int64 {
