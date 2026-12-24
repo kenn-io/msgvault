@@ -517,7 +517,7 @@ func (imp *Importer) BackfillMedia(ctx context.Context, opts ImportOptions) (*Im
 		return sum, err
 	}
 	if alreadyMarked {
-		verifyErr := imp.verifyAnchorsReadOnly(ctx, src.ID, opts.AccountID, state)
+		_, verifyErr := imp.verifyAnchorsReadOnly(ctx, src.ID, opts.AccountID, state)
 		if errors.Is(verifyErr, ErrNeedsReanchor) {
 			sum.ReanchorRequired = true
 			return sum, &ReanchorPausedError{AccountID: opts.AccountID, Reason: markerReason, Err: verifyErr}

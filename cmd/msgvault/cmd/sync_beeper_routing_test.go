@@ -155,7 +155,7 @@ func TestFilterBeeperReanchorMarkedAccounts(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
 	t.Cleanup(func() { slog.SetDefault(previousLogger) })
 
-	eligible, err := filterBeeperReanchorMarkedAccounts(t.Context(), st, []string{"blocked", "ready"})
+	eligible, err := filterBeeperReanchorMarkedAccounts(t.Context(), st, []string{"blocked", "ready"}, nil)
 	require.NoError(err)
 	assert.Equal([]string{"ready"}, eligible)
 	assert.Contains(logs.String(), "skipping scheduled Beeper sync until manual anchor verification")
@@ -398,7 +398,7 @@ func TestScheduledBeeperHistoryOnlyDoesNotWarnOrClearMarker(t *testing.T) {
 	var logs bytes.Buffer
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
 	t.Cleanup(func() { slog.SetDefault(previous) })
-	eligible, err := filterBeeperReanchorMarkedAccounts(t.Context(), st, []string{history.Identifier, "live-example"})
+	eligible, err := filterBeeperReanchorMarkedAccounts(t.Context(), st, []string{history.Identifier, "live-example"}, nil)
 	require.NoError(err)
 	assert.Equal([]string{"live-example"}, eligible)
 	assert.NotContains(logs.String(), "skipping scheduled Beeper sync")

@@ -8,13 +8,17 @@ package beeper
 // stored cursor is trusted.
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"go.kenn.io/msgvault/internal/store"
 )
+
+var ErrAccountNotConnected = errors.New("is not connected in Beeper; reconnect it there and sync will resume")
 
 // ErrNeedsReanchor marks evidence that Beeper reassigned its local message IDs.
 // Syncs stop for that source until the operator previews and applies a safe
@@ -89,7 +93,8 @@ func (imp *Importer) verifyAnchors(ctx context.Context, syncID, sourceID int64, 
 	}
 	state.Anchors = kept
 	if len(kept) == 0 {
-		return imp.verifyArchivedSample(ctx, sourceID, accountID, state, hadAnchors)
+		_, err := imp.verifyArchivedSample(ctx, sourceID, accountID, state, hadAnchors)
+		return err
 	}
 	return nil
 }
@@ -99,7 +104,7 @@ func (imp *Importer) verifyAnchors(ctx context.Context, syncID, sourceID int64, 
 // repeat manual syncs of an already-paused source so a restored installation
 // can resume cleanly while a still-reassigned installation pauses without
 // creating another failed sync_runs row.
-func (imp *Importer) verifyAnchorsReadOnly(ctx context.Context, sourceID int64, accountID string, state *SyncState) error {
+func (imp *Importer) verifyAnchorsReadOnly(ctx context.Context, sourceID int64, accountID string, state *SyncState) (bool, error) {
 	hadAnchors := len(state.Anchors) > 0
 	survived := 0
 	for _, a := range state.Anchors {
@@ -107,20 +112,20 @@ func (imp *Importer) verifyAnchorsReadOnly(ctx context.Context, sourceID int64, 
 		switch {
 		case err == nil:
 			if !m.Timestamp.Equal(a.Timestamp) {
-				return fmt.Errorf("%w (Beeper Desktop reinstall or re-index?): anchor message %s changed timestamp; %s",
+				return false, fmt.Errorf("%w (Beeper Desktop reinstall or re-index?): anchor message %s changed timestamp; %s",
 					ErrNeedsReanchor, a.MessageID, reanchorGuidance(accountID))
 			}
 			survived++
 		case errors.Is(err, ErrNotFound):
 			continue
 		default:
-			return fmt.Errorf("verify beeper sync anchor: %w", err)
+			return false, fmt.Errorf("verify beeper sync anchor: %w", err)
 		}
 	}
 	if survived == 0 {
 		return imp.verifyArchivedSample(ctx, sourceID, accountID, state, hadAnchors)
 	}
-	return nil
+	return true, nil
 }
 
 func hasSavedSyncPositions(state *SyncState) bool {
@@ -142,10 +147,10 @@ func hasSavedSyncPositions(state *SyncState) bool {
 // means the installation was rebuilt and stored cursors must not be trusted.
 // A no-op for accounts with nothing archived yet and no lost verification
 // evidence.
-func (imp *Importer) verifyArchivedSample(ctx context.Context, sourceID int64, accountID string, state *SyncState, hadAnchors bool) error {
+func (imp *Importer) verifyArchivedSample(ctx context.Context, sourceID int64, accountID string, state *SyncState, hadAnchors bool) (bool, error) {
 	refs, err := imp.store.ListRecentMessagesForSource(ctx, sourceID, 5)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if len(refs) == 0 {
 		if hasSavedSyncPositions(state) {
@@ -153,16 +158,16 @@ func (imp *Importer) verifyArchivedSample(ctx context.Context, sourceID int64, a
 			if !needVerify {
 				hasRetired, rerr := imp.store.HasAnyInvalidatedBeeperMessages(ctx, sourceID)
 				if rerr != nil {
-					return rerr
+					return false, rerr
 				}
 				needVerify = hasRetired
 			}
 			if needVerify {
-				return fmt.Errorf("%w (Beeper Desktop reinstall or re-index?): no anchor or active archived message could verify saved sync cursors; %s",
+				return false, fmt.Errorf("%w (Beeper Desktop reinstall or re-index?): no anchor or active archived message could verify saved sync cursors; %s",
 					ErrNeedsReanchor, reanchorGuidance(accountID))
 			}
 		}
-		return nil // nothing archived yet, nothing to corrupt
+		return false, nil // nothing archived yet, nothing to corrupt
 	}
 	for _, ref := range refs {
 		m, err := imp.client.GetMessage(ctx, ref.ChatID, ref.SourceMessageID)
@@ -173,17 +178,32 @@ func (imp *Importer) verifyArchivedSample(ctx context.Context, sourceID int64, a
 				diff = -diff
 			}
 			if diff <= archivedSampleTolerance {
-				return nil // the archive still matches the source
+				return true, nil // the archive still matches the source
 			}
-			return fmt.Errorf("%w (Beeper Desktop reinstall or re-index?): archived message %s resolves to different content; %s",
+			return false, fmt.Errorf("%w (Beeper Desktop reinstall or re-index?): archived message %s resolves to different content; %s",
 				ErrNeedsReanchor, ref.SourceMessageID, reanchorGuidance(accountID))
 		case errors.Is(err, ErrNotFound):
 			continue
 		default:
-			return fmt.Errorf("verify beeper sync anchor: %w", err)
+			return false, fmt.Errorf("verify beeper sync anchor: %w", err)
 		}
 	}
-	return fmt.Errorf("%w (Beeper Desktop reinstall or re-index?): no anchor and none of the %d most recently archived messages resolve at the source; %s",
+	if _, err := imp.client.GetAccount(ctx, accountID); errors.Is(err, ErrNotFound) {
+		page, err := imp.client.SearchChats(ctx, SearchChatsParams{AccountID: accountID})
+		if err != nil {
+			return false, err
+		}
+		if len(page.Items) == 0 {
+			src, err := imp.store.GetSourceByTypeAndIdentifier(ctx, sourceTypeBeeper, accountID)
+			if err != nil {
+				return false, err
+			}
+			return false, fmt.Errorf("%s %w", cmp.Or(strings.TrimPrefix(src.DisplayName.String, "Beeper "), accountID), ErrAccountNotConnected)
+		}
+	} else if err != nil {
+		return false, err
+	}
+	return false, fmt.Errorf("%w (Beeper Desktop reinstall or re-index?): no anchor and none of the %d most recently archived messages resolve at the source; %s",
 		ErrNeedsReanchor, len(refs), reanchorGuidance(accountID))
 }
 
@@ -274,4 +294,20 @@ func anchorFrom(chatID string, merged bool, accountID string, items []Message) *
 		return nil
 	}
 	return &AnchorProbe{ChatID: chatID, MessageID: best.ID, Timestamp: best.Timestamp}
+}
+
+// ClearVerifiedReanchor resumes scheduled sync only after a positive ID match.
+func (imp *Importer) ClearVerifiedReanchor(ctx context.Context, sourceID int64, accountID string) error {
+	state, err := imp.loadResumeState(ctx, sourceID, false)
+	if err != nil {
+		return err
+	}
+	matched, err := imp.verifyAnchorsReadOnly(ctx, sourceID, accountID, state)
+	if err != nil {
+		return err
+	}
+	if !matched {
+		return ErrNeedsReanchor
+	}
+	return imp.store.DeleteArchiveMarker(ctx, store.BeeperReanchorMarkerKey(sourceID))
 }

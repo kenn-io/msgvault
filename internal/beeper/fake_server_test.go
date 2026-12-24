@@ -310,6 +310,16 @@ func (f *fakeBeeper) handler() http.HandlerFunc {
 		w.Header().Set("Content-Type", "application/json")
 		path := r.URL.Path
 		switch {
+		case strings.HasPrefix(path, "/v1/accounts/"):
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			for _, acct := range f.accounts {
+				if acct["accountID"] == strings.TrimPrefix(path, "/v1/accounts/") {
+					writeJSON(f.t, w, acct)
+					return
+				}
+			}
+			http.NotFound(w, r)
 		case path == "/v1/accounts":
 			f.writeAccounts(w)
 		case path == "/v1/assets/serve":

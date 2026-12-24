@@ -388,11 +388,12 @@ func resolveBeeperAccounts(ctx context.Context, s *store.Store, flagAccounts []s
 
 // filterBeeperReanchorMarkedAccounts leaves accounts that scheduled sync may
 // safely import. A source marked by an anchor mismatch stays out of the
-// rotation until a manual import verifies it against the current installation.
+// rotation until the saved IDs match the current installation.
 func filterBeeperReanchorMarkedAccounts(
 	ctx context.Context,
 	s *store.Store,
 	accountIDs []string,
+	imp *beeper.Importer,
 ) ([]string, error) {
 	eligible := make([]string, 0, len(accountIDs))
 	for _, accountID := range accountIDs {
@@ -407,7 +408,7 @@ func filterBeeperReanchorMarkedAccounts(
 		if err != nil {
 			return nil, err
 		}
-		if marked {
+		if marked && (imp == nil || imp.ClearVerifiedReanchor(ctx, source.ID, accountID) != nil) {
 			slog.Warn("skipping scheduled Beeper sync until manual anchor verification",
 				"source_id", source.ID,
 				"account", accountID,
@@ -503,22 +504,28 @@ func runConfiguredBeeperSync(ctx context.Context, s *store.Store) error {
 	if err != nil {
 		return err
 	}
-	accountIDs, err = filterBeeperReanchorMarkedAccounts(ctx, s, accountIDs)
+	token, tokenErr := beeper.LoadToken(cfg.TokensDir())
+	var imp *beeper.Importer
+	if tokenErr == nil {
+		imp = beeper.NewImporter(s, beeperClient(cfg, token))
+	}
+	deadline := time.Now().Add(scheduledBeeperBudget - 15*time.Second)
+	probeCtx, cancel := context.WithDeadline(ctx, deadline)
+	accountIDs, err = filterBeeperReanchorMarkedAccounts(probeCtx, s, accountIDs, imp)
+	cancel()
 	if err != nil {
 		return err
 	}
 	if len(accountIDs) == 0 {
 		return nil
 	}
-	token, err := beeper.LoadToken(cfg.TokensDir())
-	if err != nil {
+	if err := tokenErr; err != nil {
 		for _, id := range accountIDs {
 			_ = recordSyncAttempt(ctx, sourceTypeBeeper, id, err)
 		}
 		return err
 	}
-	imp := beeper.NewImporter(s, beeperClient(cfg, token))
-	deadline := time.Now().Add(scheduledBeeperBudget - 15*time.Second)
+
 	shouldStop := func() bool {
 		return time.Now().After(deadline) || jobctx.PreemptionRequested(ctx)
 	}

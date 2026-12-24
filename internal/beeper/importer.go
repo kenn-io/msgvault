@@ -335,7 +335,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 			return sum, &ReanchorPausedError{AccountID: opts.AccountID, Reason: markerReason}
 		}
 		requestCtx, cancel := opts.requestContext(ctx)
-		verifyErr := imp.verifyAnchorsReadOnly(requestCtx, src.ID, opts.AccountID, state)
+		_, verifyErr := imp.verifyAnchorsReadOnly(requestCtx, src.ID, opts.AccountID, state)
 		cancel()
 		if errors.Is(verifyErr, ErrNeedsReanchor) {
 			sum.ReanchorRequired = true

@@ -201,12 +201,27 @@ func TestVerifyAnchorsChatChurnVsReinstall(t *testing.T) {
 
 	// Reinstall: every anchor message and its chat are gone.
 	f.mu.Lock()
+	original := f.chats[0]
 	f.chats = nil
 	f.mu.Unlock()
+	_, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
+	require.ErrorIs(err, ErrAccountNotConnected)
+	require.Contains(err.Error(), "signal is not connected in Beeper")
+	key := store.BeeperReanchorMarkerKey(src.ID)
+	_, marked, err := st.GetArchiveMarker(t.Context(), key)
+	require.NoError(err)
+	require.False(marked)
+	f.addAccount(map[string]any{"accountID": "signal", "network": "Signal"})
 	_, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.Error(err)
 	require.Contains(err.Error(), "sync-beeper reanchor")
 	require.NotContains(err.Error(), "remove and re-add")
+	require.ErrorIs(imp.ClearVerifiedReanchor(t.Context(), src.ID, "signal"), ErrNeedsReanchor)
+	f.addChat(original)
+	require.NoError(imp.ClearVerifiedReanchor(t.Context(), src.ID, "signal"))
+	_, marked, err = st.GetArchiveMarker(t.Context(), key)
+	require.NoError(err)
+	require.False(marked)
 }
 
 func TestVerifyAnchorsZeroAnchorsFallsBackToArchivedSample(t *testing.T) {
@@ -347,4 +362,17 @@ func TestFullImportRecoversUnreadableProgressAndVerifiesArchive(t *testing.T) {
 			assert.ErrorIs(err, ErrNeedsReanchor, "full sync still verifies the existing archive")
 		})
 	}
+}
+
+func TestUnverifiedEmptySourceKeepsMarker(t *testing.T) {
+	imp, st, done := newTestImporter(t, newFakeBeeper(t))
+	defer done()
+	src, err := st.GetOrCreateSource("beeper", "empty")
+	require.NoError(t, err)
+	key := store.BeeperReanchorMarkerKey(src.ID)
+	require.NoError(t, st.SetArchiveMarker(t.Context(), key, "paused"))
+	require.ErrorIs(t, imp.ClearVerifiedReanchor(t.Context(), src.ID, "empty"), ErrNeedsReanchor)
+	_, marked, err := st.GetArchiveMarker(t.Context(), key)
+	require.NoError(t, err)
+	require.True(t, marked)
 }
