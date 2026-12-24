@@ -108,24 +108,30 @@ func (s *Store) LatestTimelineActivityDateContext(ctx context.Context, before st
 	return date, err
 }
 
-// timelineParticipantPredicate matches activity_events rows involving participantID
+// timelineParticipantPredicate matches activity_events rows involving any linked address
 // via message_recipients, sender_id fallback (when no 'from' recipient exists), or
 // conversation_participants fallback (when no direct to/cc/bcc recipients exist).
-func timelineParticipantPredicate(aeAlias string, participantID int64) (string, []any) {
+func timelineParticipantPredicate(participantID int64, edges []linkEdge) (string, []any) {
+	members := sortedComponentMembers(participantID, edges)
+	match := " IN (" + int64Placeholders(len(members)) + ")"
 	pred := `(
-		EXISTS (SELECT 1 FROM message_recipients mr WHERE mr.message_id = ` + aeAlias + `.message_id AND mr.participant_id = ?)
+		EXISTS (SELECT 1 FROM message_recipients mr WHERE mr.message_id = ae.message_id AND mr.participant_id` + match + `)
 		OR EXISTS (
 			SELECT 1 FROM messages pm
-			WHERE pm.id = ` + aeAlias + `.message_id AND pm.sender_id = ?
+			WHERE pm.id = ae.message_id AND pm.sender_id` + match + `
 			  AND NOT EXISTS (SELECT 1 FROM message_recipients mr WHERE mr.message_id = pm.id AND mr.recipient_type = 'from')
 		)
 		OR EXISTS (
 			SELECT 1 FROM conversation_participants cp
-			WHERE cp.conversation_id = ` + aeAlias + `.conversation_id AND cp.participant_id = ?
-			  AND NOT EXISTS (SELECT 1 FROM message_recipients mr WHERE mr.message_id = ` + aeAlias + `.message_id AND mr.recipient_type IN ('to', 'cc', 'bcc'))
+			WHERE cp.conversation_id = ae.conversation_id AND cp.participant_id` + match + `
+			  AND NOT EXISTS (SELECT 1 FROM message_recipients mr WHERE mr.message_id = ae.message_id AND mr.recipient_type IN ('to', 'cc', 'bcc'))
 		)
 	)`
-	return pred, []any{participantID, participantID, participantID}
+	args := make([]any, 0, 3*len(members))
+	for range 3 {
+		args = appendInt64Args(args, members)
+	}
+	return pred, args
 }
 
 // ListTimelineBurstsContext groups projected activity_events rows by
@@ -207,7 +213,11 @@ func (s *Store) ListTimelineBurstsContext(ctx context.Context, q TimelineBurstQu
 			}
 			where = append(where, "EXISTS (SELECT 1 FROM activity_event_persons aep WHERE "+personWhere+")")
 		} else if q.ParticipantID > 0 {
-			partPred, partArgs := timelineParticipantPredicate("ae", q.ParticipantID)
+			edges, err := s.loadComponentEdgesTxContext(ctx, tx, q.ParticipantID, q.ParticipantID)
+			if err != nil {
+				return err
+			}
+			partPred, partArgs := timelineParticipantPredicate(q.ParticipantID, edges)
 			where = append(where, partPred)
 			args = append(args, partArgs...)
 		}
@@ -607,6 +617,14 @@ func (s *Store) ResolveTimelinePersonContext(ctx context.Context, kind, value st
 	value = strings.TrimSpace(value)
 	out := []TimelinePersonCandidate{}
 	err := s.withReadSnapshotContext(ctx, func(tx *loggedTx) error {
+		var clusters map[int64]int64
+		if kind == "name" || kind == "email" {
+			edges, err := s.loadLinkEdgesTxContext(ctx, tx)
+			if err != nil {
+				return err
+			}
+			clusters = clustersFromEdges(edges)
+		}
 		seenPerson := map[int64]bool{}
 		seenParticipant := map[int64]bool{}
 		add := func(c TimelinePersonCandidate) {
@@ -616,10 +634,14 @@ func (s *Store) ResolveTimelinePersonContext(ctx context.Context, kind, value st
 				}
 				seenPerson[c.PersonID] = true
 			} else if c.ParticipantID > 0 {
-				if seenParticipant[c.ParticipantID] {
+				id := c.ParticipantID
+				if root, linked := clusters[id]; linked {
+					id = root
+				}
+				if seenParticipant[id] {
 					return
 				}
-				seenParticipant[c.ParticipantID] = true
+				seenParticipant[id] = true
 			}
 			out = append(out, c)
 		}
@@ -694,13 +716,12 @@ func (s *Store) ResolveTimelinePersonContext(ctx context.Context, kind, value st
 				         AND pi.identifier_type = 'email'
 				         AND LOWER(pi.identifier_value) = ?
 				   )
-				ORDER BY COALESCE(pp.person_id, 0), pt.id
-				LIMIT ?`, lower, lower, lower, limit)
+				ORDER BY COALESCE(pp.person_id, 0), pt.id`, lower, lower, lower)
 			if err != nil {
 				return fmt.Errorf("resolve email %q: %w", lower, err)
 			}
 			defer func() { _ = rows.Close() }()
-			for rows.Next() {
+			for len(out) < limit && rows.Next() {
 				var c TimelinePersonCandidate
 				var personID sql.NullInt64
 				if err := rows.Scan(&personID, &c.ParticipantID, &c.DisplayName, &c.Address); err != nil {
@@ -766,13 +787,12 @@ func (s *Store) ResolveTimelinePersonContext(ctx context.Context, kind, value st
 					FROM participants pt
 					WHERE %s %s
 					  AND NOT EXISTS (SELECT 1 FROM person_participants pp WHERE pp.participant_id = pt.id)
-					ORDER BY pt.id
-					LIMIT ?`, participantName, match), query, limit-len(out))
+					ORDER BY pt.id`, participantName, match), query)
 					if err != nil {
 						return fmt.Errorf("resolve participant name: %w", err)
 					}
 					defer func() { _ = pRows.Close() }()
-					for pRows.Next() {
+					for len(out) < limit && pRows.Next() {
 						var c TimelinePersonCandidate
 						if err := pRows.Scan(&c.ParticipantID, &c.DisplayName, &c.Address); err != nil {
 							return err
