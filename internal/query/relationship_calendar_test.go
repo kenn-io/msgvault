@@ -410,7 +410,7 @@ func TestRelationshipCalendarDeduplicatesLinkedAliasEdgesPerMessage(t *testing.T
 }
 
 func TestRelationshipCalendarAndTimelineReadOnlySubjectAndOwnerRows(t *testing.T) {
-	const rosterSize = 150
+	const rosterSize = 4
 	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	source := b.AddSourceWithType("owner@example.test", "imessage")
 	owner := b.AddParticipant("owner@example.test", "example.test", "Owner")
@@ -424,7 +424,7 @@ func TestRelationshipCalendarAndTimelineReadOnlySubjectAndOwnerRows(t *testing.T
 		b.AddConversationParticipant(900, member)
 	}
 	start := time.Date(2025, 1, 1, 12, 0, 0, 0, time.UTC)
-	const messages = 200
+	const messages = 7 // Owner and subject each send twice, three others once.
 	for i := range messages {
 		sender := members[i%(rosterSize+1)]
 		id := b.AddMessage(parquettest.MessageOpt{SourceID: source, ConversationID: 900, ConversationType: "group_chat",
@@ -435,6 +435,9 @@ func TestRelationshipCalendarAndTimelineReadOnlySubjectAndOwnerRows(t *testing.T
 		}
 	}
 	engine := BuildEngine(b)
+	// Each message can join at most two roster entries before aggregation,
+	// one for the subject and one for the owner.
+	const maxActivityRows = 2 * messages
 	t.Run("Calendar", func(t *testing.T) {
 		profile, err := profileQuery(t, engine, func() error {
 			response, err := engine.RelationshipCalendar(t.Context(), RelationshipCalendarRequest{CanonicalID: members[1], Year: 2025})
@@ -449,7 +452,7 @@ func TestRelationshipCalendarAndTimelineReadOnlySubjectAndOwnerRows(t *testing.T
 		})
 		require.NoError(t, err)
 		require.Positive(t, profile.maxCardinality())
-		assert.Less(t, profile.maxCardinality(), 10*messages)
+		assert.LessOrEqual(t, profile.maxCardinality(), maxActivityRows)
 	})
 	t.Run("Timeline", func(t *testing.T) {
 		profile, err := profileQuery(t, engine, func() error {
@@ -458,7 +461,7 @@ func TestRelationshipCalendarAndTimelineReadOnlySubjectAndOwnerRows(t *testing.T
 		})
 		require.NoError(t, err)
 		require.Positive(t, profile.maxCardinality())
-		assert.Less(t, profile.maxCardinality(), 10*messages)
+		assert.LessOrEqual(t, profile.maxCardinality(), maxActivityRows)
 	})
 }
 
