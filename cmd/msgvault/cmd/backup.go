@@ -1197,6 +1197,7 @@ func newBackupFreezer(ctx context.Context, cfg *config.Config) (backup.FreezeCoo
 		URL:           urlFromDaemonRuntime(rt),
 		APIKey:        cfg.Server.AuthenticationKey(),
 		AllowInsecure: true,
+		HTTPClient:    provedDaemonHTTPClient(currentDaemonRecords(cfg.Data.DataDir, rt.Record)),
 	})
 	if err != nil {
 		return nil, func() {}, fmt.Errorf("backup create: connecting to daemon: %w", err)

@@ -24,6 +24,7 @@ import (
 	"go.kenn.io/msgvault/internal/attachmentstore"
 	"go.kenn.io/msgvault/internal/docbankmedia"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/textutil"
 )
 
 const (
@@ -1459,8 +1460,25 @@ func hashJSON(value any) string {
 	return hex.EncodeToString(digest[:])
 }
 
+// maxMediaFilenameBytes is the longest name a common file system can hold.
+const maxMediaFilenameBytes = 255
+
+// usableMediaFilename returns a name that JSON can hold and that leaves room for
+// the rest of a request. The name comes from the sender of the message.
+func usableMediaFilename(filename string) string {
+	filename = strings.TrimSpace(strings.ToValidUTF8(filename, "\uFFFD"))
+	if len(filename) <= maxMediaFilenameBytes {
+		return filename
+	}
+	ext := filepath.Ext(filename)
+	if len(ext) > 16 {
+		ext = ""
+	}
+	return textutil.PrefixBytes(filename, maxMediaFilenameBytes-len(ext)) + ext
+}
+
 func selectedMediaMetadata(filename, mediaType string) (string, string) {
-	filename = strings.TrimSpace(filename)
+	filename = usableMediaFilename(filename)
 	baseType, _, err := mime.ParseMediaType(strings.TrimSpace(mediaType))
 	if err != nil {
 		baseType = ""

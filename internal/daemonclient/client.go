@@ -169,6 +169,9 @@ func New(cfg Config) (*Client, error) {
 
 	// Delegated callers must not follow redirects: a redirect to a login page
 	// would silently drop the agent token header, making the error opaque.
+	if cfg.APIKey != "" {
+		httpClient.CheckRedirect = apiclient.RefuseRedirect
+	}
 	if cfg.AgentToken != "" {
 		httpClient.CheckRedirect = func(_ *http.Request, _ []*http.Request) error {
 			return errors.New("agent token client does not follow redirects")
@@ -513,7 +516,9 @@ func (b *cancelOnCloseBody) Close() error {
 	return err
 }
 
-type grantDecisionContextKey struct{}
+// ownerProofContextKey asks for the token that proves this client can read the
+// local daemon's private runtime file.
+type ownerProofContextKey struct{}
 
 func requestEditor(apiKey, agentToken string, credential func(context.Context) (string, error), mode RequestMode, localDaemonToken string) apiclient.RequestEditorFn {
 	return func(ctx context.Context, req *http.Request) error {
@@ -533,7 +538,7 @@ func requestEditor(apiKey, agentToken string, credential func(context.Context) (
 		if mode == RequestModeCLI {
 			req.Header.Set(apiprotocol.ClientClassHeader, apiprotocol.ClientClassCLI)
 		}
-		if decided, _ := ctx.Value(grantDecisionContextKey{}).(bool); decided {
+		if prove, _ := ctx.Value(ownerProofContextKey{}).(bool); prove {
 			req.Header.Set(apiprotocol.DaemonRuntimeTokenHeader, localDaemonToken)
 		}
 		req.Header.Set("Accept", "application/json")

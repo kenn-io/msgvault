@@ -133,6 +133,10 @@ func printExportAttachmentsResult(result export.DirExportResult, attachmentCount
 			filepath.Base(f.Path), export.FormatBytesLong(f.Size))
 	}
 
+	for _, w := range result.Warnings {
+		fmt.Fprintf(os.Stderr, "  warning: %s\n", w)
+	}
+
 	// Print errors
 	for _, e := range result.Errors {
 		fmt.Fprintf(os.Stderr, "  error: %s\n", e)

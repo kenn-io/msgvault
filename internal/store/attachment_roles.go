@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
@@ -112,7 +113,19 @@ func (w AttachmentWrite) normalized() AttachmentWrite {
 	if w.RoleSource == "" {
 		w.RoleSource = AttachmentRoleSourceUnknown
 	}
+	for _, value := range []*int64{&w.Width, &w.Height, &w.DurationMS} {
+		if !storableMediaDimension(*value) {
+			*value = 0
+		}
+	}
 	return w
+}
+
+// storableMediaDimension reports whether a width, height or duration a sender
+// declared can be real. PostgreSQL stores these as 32-bit numbers and refuses
+// the message with a larger one. Any other value counts as unknown.
+func storableMediaDimension(value int64) bool {
+	return value >= 0 && value <= math.MaxInt32
 }
 
 func (w AttachmentWrite) validate() error {

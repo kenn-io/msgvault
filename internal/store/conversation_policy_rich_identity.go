@@ -15,10 +15,6 @@ type ConversationParticipantIdentity struct {
 	DisplayName     string
 	Email           string
 	Phone           string
-	// PreserveEmailOwner skips merging an existing email-backed participant
-	// when a provider identifier moves to a different email address (matching
-	// AssociateParticipantIdentifierContext for shared-mailbox users).
-	PreserveEmailOwner bool
 }
 
 type ConversationParticipantResolution struct {
@@ -338,11 +334,12 @@ func (s *Store) ResolveConversationParticipantContext(ctx context.Context, room 
 		if err != nil {
 			return err
 		}
-		// Merge a bare fallback into a newly resolved email/phone participant,
-		// or upgrade an email-only participant when a phone arrives. Never
-		// merge two distinct phone owners (recycled numbers), and honor
-		// PreserveEmailOwner so shared-email history is kept when requested.
-		if previous != 0 && previous != result.ParticipantID && previousPhone == "" && (!input.PreserveEmailOwner || previousEmail == "" || input.Phone != "") {
+		// Merge a bare fallback into a newly resolved email or phone participant,
+		// and let an email participant gain a phone number that nobody has yet.
+		// Never merge two contacts that both exist on their own. A profile can
+		// change its email or number to one of somebody else, and only this
+		// account moves to the other contact then.
+		if previous != 0 && previous != result.ParticipantID && previousPhone == "" && (previousEmail == "" || input.Phone != "" && target == 0) {
 			if err = s.mergeParticipantsTx(ctx, tx, previous, result.ParticipantID); err != nil {
 				return err
 			}
