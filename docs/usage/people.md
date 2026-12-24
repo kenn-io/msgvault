@@ -114,9 +114,9 @@ Both conflicts exit with an error. Text-mode ambiguity errors give a summary;
 [person creation conflict details](../api-server.md#person-creation-conflicts)
 for both response shapes.
 
-Without `--publish`, creation saves the person locally. If the write target uses
-[the `all` policy](people-carddav.md#publish-everyone-on-sync), the next sync
-can publish them. Add `--publish` to send the profile immediately to your configured
+Without `--publish`, the new person is saved only in your archive. If your write
+target uses [the `all` policy](people-carddav.md#publish-everyone-on-sync), the
+next sync can publish them. Add `--publish` to send the profile now to your
 [CardDAV write target](people-carddav.md#sync-and-publish-selected-people). If
 publication fails, the person stays saved, and the command prints their ID along
 with instructions to retry publication or review the preview.

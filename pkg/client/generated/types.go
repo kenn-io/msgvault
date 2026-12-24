@@ -1710,7 +1710,7 @@ type CardDAVBookRolesExpectation struct {
 	// WriteTargetBookID Current write-target book ID, or 0 when there is none
 	WriteTargetBookID int64 `json:"write_target_book_id" validate:"gte=0"`
 
-	// WriteTargetPublishPolicy Policy of the current write target. Omission assumes manual.
+	// WriteTargetPublishPolicy Current write target’s publish policy. Omitting it assumes manual.
 	WriteTargetPublishPolicy *CardDAVBookRolesExpectationWriteTargetPublishPolicy `json:"write_target_publish_policy,omitempty"`
 }
 
@@ -1736,7 +1736,7 @@ type CardDAVBookRolesRequest struct {
 	Expected     *CardDAVBookRolesExpectation `json:"expected,omitempty"`
 	LookupSource bool                         `json:"lookup_source"`
 
-	// PublishPolicy Omit to retain the write target’s policy. Switching targets resets the previous book to manual.
+	// PublishPolicy all publishes every eligible saved person on each sync and requires write_target; manual publishes only people you choose. Omit to keep the current write target’s policy. A book that stops being the write target returns to manual.
 	PublishPolicy *CardDAVBookRolesRequestPublishPolicy `json:"publish_policy,omitempty"`
 	Subscribed    bool                                  `json:"subscribed"`
 	WriteTarget   bool                                  `json:"write_target"`
@@ -18300,7 +18300,7 @@ func (s Summary) Validate() error {
 }
 
 type SyncResult struct {
-	// AutoPublished People newly published or adopted under the all policy.
+	// AutoPublished People this sync published under the all policy, including any already in the book.
 	AutoPublished *int64 `json:"auto_published,omitempty"`
 
 	// BindingConflicts CardDAV binding conflicts archive-wide at this run.
@@ -18309,7 +18309,7 @@ type SyncResult struct {
 	Connections      []ConnectionSyncOutcome `json:"connections,omitempty"`
 	Created          int64                   `json:"created"`
 
-	// PublicationHeld People skipped for review, conflicts, groups or ambiguous mappings.
+	// PublicationHeld People held back under the all policy for review, conflicts, contact groups, or ambiguous card matches.
 	PublicationHeld *int64            `json:"publication_held,omitempty"`
 	Removed         int64             `json:"removed"`
 	Status          *SyncResultStatus `json:"status,omitempty"`

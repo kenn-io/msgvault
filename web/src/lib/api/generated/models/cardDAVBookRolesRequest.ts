@@ -7,7 +7,7 @@ import type { CardDAVBookRolesRequestPublishPolicy } from "./cardDAVBookRolesReq
 export interface CardDAVBookRolesRequest {
   expected?: CardDAVBookRolesExpectation;
   lookup_source: boolean;
-  /** Omit to retain the write target’s policy. Switching targets resets the previous book to manual. */
+  /** all publishes every eligible saved person on each sync and requires write_target; manual publishes only people you choose. Omit to keep the current write target’s policy. A book that stops being the write target returns to manual. */
   publish_policy?: CardDAVBookRolesRequestPublishPolicy;
   subscribed: boolean;
   write_target: boolean;

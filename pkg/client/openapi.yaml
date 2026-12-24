@@ -1919,7 +1919,7 @@ components:
           minimum: 0
           type: integer
         write_target_publish_policy:
-          description: Policy of the current write target. Omission assumes manual.
+          description: Current write target’s publish policy. Omitting it assumes manual.
           enum:
             - manual
             - all
@@ -1940,7 +1940,7 @@ components:
         lookup_source:
           type: boolean
         publish_policy:
-          description: Omit to retain the write target’s policy. Switching targets resets the previous book to manual.
+          description: all publishes every eligible saved person on each sync and requires write_target; manual publishes only people you choose. Omit to keep the current write target’s policy. A book that stops being the write target returns to manual.
           enum:
             - manual
             - all
@@ -18132,7 +18132,7 @@ components:
     SyncResult:
       properties:
         auto_published:
-          description: People newly published or adopted under the all policy.
+          description: People this sync published under the all policy, including any already in the book.
           format: int64
           type: integer
         binding_conflicts:
@@ -18150,7 +18150,7 @@ components:
           format: int64
           type: integer
         publication_held:
-          description: People skipped for review, conflicts, groups or ambiguous mappings.
+          description: People held back under the all policy for review, conflicts, contact groups, or ambiguous card matches.
           format: int64
           type: integer
         removed:

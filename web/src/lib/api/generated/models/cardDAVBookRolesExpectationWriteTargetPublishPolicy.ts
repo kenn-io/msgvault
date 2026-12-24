@@ -3,7 +3,7 @@
  */
 
 /**
- * Policy of the current write target. Omission assumes manual.
+ * Current write target’s publish policy. Omitting it assumes manual.
  */
 export type CardDAVBookRolesExpectationWriteTargetPublishPolicy =
   (typeof CardDAVBookRolesExpectationWriteTargetPublishPolicy)[keyof typeof CardDAVBookRolesExpectationWriteTargetPublishPolicy];

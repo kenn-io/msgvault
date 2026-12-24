@@ -17,7 +17,7 @@
   import CardDAVBindingConflicts from './CardDAVBindingConflicts.svelte';
   import { scheduleSummary } from '../../settings/cron';
 
-  import type { CardDAVBook, CardDAVBookRoles, CardDAVController } from '../../carddav/controller.svelte';
+  import type { CardDAVBook, CardDAVController } from '../../carddav/controller.svelte';
   import type {
     CardDAVRunResponse as GeneratedCardDAVRunResponse,
   } from '../../api/generated/models';
@@ -43,7 +43,7 @@
     (providedOpenOperations ?? shellOpenOperations)?.();
   }
 
-  function changeRole(book: CardDAVBook, field: keyof CardDAVBookRoles, checked: boolean): void {
+  function changeRole(book: CardDAVBook, field: 'write_target' | 'subscribed' | 'lookup_source', checked: boolean): void {
     const next = { ...controller.rolesFor(book), [field]: checked };
     if (field === 'write_target' && checked) {
       next.subscribed = true;
@@ -197,7 +197,7 @@
   <div class="section-state" aria-busy={controller.booksLoading}>
     <p class="helper">
       The archive has one write target across all CardDAV connections. Applying “Publish here” to a book
-      clears the previous write target, including a book on another connection.
+      clears the previous write target, including a book on another connection. The previous book stops publishing everyone on sync.
     </p>
     {#if controller.booksLoading}<p class="working">
         <Spinner size={14} label="Loading CardDAV address books" /> Loading address books…
@@ -245,7 +245,19 @@
               disabled={!controller.canSetBookRoles}
               onchange={(checked) => changeRole(book, 'write_target', checked)}
             />
+            {#if roles.write_target}
+              <Checkbox
+                checked={roles.publish_policy === 'all'}
+                label="Publish everyone on sync"
+                ariaLabel={`Publish everyone on sync to ${book.name}`}
+                disabled={!controller.canSetBookRoles}
+                onchange={(checked) => controller.setBookDraft(book.id, { ...roles, publish_policy: checked ? 'all' : 'manual' })}
+              />
+            {/if}
           </div>
+          {#if roles.publish_policy === 'all'}
+            <p class="helper">Each sync publishes every eligible saved person to this book, including Private Notes. If you turn this off, people already published stay in the book.</p>
+          {/if}
           {#if roles.write_target && !book.write_target && !book.subscribed}<p class="helper" role="status">
               Publishing here also enables contact sync for this book.
             </p>{/if}
@@ -362,6 +374,9 @@
     align-items: center;
     flex-wrap: wrap;
     gap: var(--space-3);
+  }
+  .role-controls {
+    column-gap: var(--space-6);
   }
   :global(.book-card .kit-card__body) {
     display: grid;

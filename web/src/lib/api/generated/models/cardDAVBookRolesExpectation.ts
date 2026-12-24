@@ -11,6 +11,6 @@ export interface CardDAVBookRolesExpectation {
    * @minimum 0
    */
   write_target_book_id: number;
-  /** Policy of the current write target. Omission assumes manual. */
+  /** Current write target’s publish policy. Omitting it assumes manual. */
   write_target_publish_policy?: CardDAVBookRolesExpectationWriteTargetPublishPolicy;
 }

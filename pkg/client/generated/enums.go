@@ -210,7 +210,7 @@ func (c CardDAVBookResponsePublishPolicy) Validate() error {
 	}
 }
 
-// CardDAVBookRolesExpectationWriteTargetPublishPolicy Policy of the current write target. Omission assumes manual.
+// CardDAVBookRolesExpectationWriteTargetPublishPolicy Current write target’s publish policy. Omitting it assumes manual.
 type CardDAVBookRolesExpectationWriteTargetPublishPolicy string
 
 const (
@@ -228,7 +228,7 @@ func (c CardDAVBookRolesExpectationWriteTargetPublishPolicy) Validate() error {
 	}
 }
 
-// CardDAVBookRolesRequestPublishPolicy Omit to retain the write target’s policy. Switching targets resets the previous book to manual.
+// CardDAVBookRolesRequestPublishPolicy all publishes every eligible saved person on each sync and requires write_target; manual publishes only people you choose. Omit to keep the current write target’s policy. A book that stops being the write target returns to manual.
 type CardDAVBookRolesRequestPublishPolicy string
 
 const (

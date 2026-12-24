@@ -307,42 +307,56 @@ rejects incompatible role changes until you resolve those dependencies.
 An API client can send `expected` with
 `PATCH /api/v1/carddav/books/{id}`: the book's current `subscribed` and
 `lookup_source` roles and the current `write_target_book_id` (`0` when there
-is none). From API schema 5.130.0, include the current target's
-`write_target_publish_policy` too. Omitting it assumes `manual`. If the
-roles, target or policy changed, the daemon returns `409 carddav_roles_changed`
-without applying the request.
+is none). From API schema 5.139.0, also send the current target's
+`write_target_publish_policy`; the daemon assumes `manual` if you omit it. If
+the roles, target, or policy changed since the client read them, the daemon
+makes no change and returns `409 carddav_roles_changed`. `expected` needs API
+schema 5.59.0 or newer.
 
 ### Publish everyone on sync
 
-Books start with the `manual` policy. To publish every saved person to the
-write target, repeat its current roles and add `--publish-policy all`, for example
+Books start with the `manual` policy, which publishes only the people you
+choose. To publish every eligible saved person to the write target, repeat its
+current roles and add `--publish-policy all`:
 
 ```bash
 msgvault carddav books set-role 3 --write-target --subscribed --lookup-source --publish-policy all
 ```
 
 **Review what you are sharing first.** The next sync can send hundreds of
-profiles, including fields kept only in the archive and Private Notes. Cards
-already in this book are adopted without rewriting unchanged ones, so a later
-unpublish can delete them. People imported from another book can appear twice.
+profiles, including Private Notes and other details that were only in your
+archive. People who already have a card in this book become published too, so
+unpublishing them later deletes that card. If your contacts app also shows
+another book you import from, people from that book can appear twice.
 
-After a successful pull of the target, each sync publishes eligible people,
-including anyone created or promoted since the last run. If the sync window
-runs short, the run reports `partial` with `safety_limit` and the next sync
-continues. Sync holds people waiting for inferred-fact review or a conflict in
-any book, people who might match the same card, groups, and ambiguous
-mappings. `msgvault sync-carddav` prints how many it published or adopted and
-how many it held. Run history keeps only the status and error code.
+Each sync first imports changes from the write target, then publishes eligible
+people, including anyone saved since the last run. If it runs out of time, the
+run reports `partial` with `safety_limit`, and the next sync continues.
 
-Unpublishing someone, or accepting a remote deletion in a conflict, keeps them
-off that book until you publish them again, even under `manual`. Removals made
-before this version left no record, so `all` can bring those people back. A
-remote deletion without a conflict is recreated on sync.
+Sync holds back a person when:
 
-Returning to `manual` stops new publications. Existing ones keep syncing until
-you run `msgvault person unpublish <person-id>`. Moving the target resets the
-old book to `manual`. Web settings show only the three roles. Use
-`msgvault carddav books` to see the policy.
+- [inferred changes](#review-inferred-changes-before-they-are-exported) on
+  their card need review;
+- one of their cards, in any book, has an unresolved conflict;
+- an imported card might belong to them and still needs
+  [identity match review](people.md#review-identity-matches);
+- they are linked to a contact group or to several cards in this book.
+
+`msgvault sync-carddav` and **Sync now** report how many people were held back.
+Run history does not record that count.
+
+If you unpublish someone, or delete their card on your phone, later syncs keep
+them off that book until you publish them again. This applies to removals made
+under `manual` too, but not to other books: if you move the write target and
+choose `all` there, sync can publish them to the new book. Older versions kept
+no record of removals, so `all` can bring back people you removed before
+upgrading. If a deletion conflicts with local edits, choose `keep_remote` to
+accept it.
+
+Returning to `manual` stops new publications. People already published keep
+syncing until you run `msgvault person unpublish <person-id>`. Moving the write
+target resets the old book to `manual`. In the Web UI, turn on **Publish here**
+for a book to show **Publish everyone on sync**.
 
 ## Connect cards to archived identities
 
@@ -542,7 +556,9 @@ This command saves the person locally first, then follows the same publication
 path as `person publish`. If publication fails, the local person stays saved
 and the command reports their ID. Retry with
 `msgvault person publish <person-id>`, or use the preview and approval steps
-below when review is required. Omitting `--publish` skips immediate publication. The `all` policy still applies on sync. See
+below when review is required. Without `--publish`, the person stays local until
+you publish them or a sync does under the
+[`all` policy](#publish-everyone-on-sync). See
 [Create a person](people.md#create-a-person) for contact types, duplicate
 refusal, and the API and MCP contracts.
 
@@ -729,7 +745,6 @@ Typed local profile names remain protected.
 You cannot merge a saved person who has an active CardDAV publication with
 another profile. Unpublish both people and settle pending work before the
 [merge](/docs/usage/people/#merge-duplicate-profiles-and-reverse-a-merge).
-The survivor inherits both people's opt-outs. Even under `all`, the survivor
-of a merge of previously published people stays opted out until you run
-`msgvault person publish <id>`. Splitting a merge keeps
-those opt-outs on both profiles. Publish each person you want back in the book.
+Because you unpublished them, later syncs keep the merged person off that book,
+even under `all`, until you run `msgvault person publish <person-id>`. If you
+split the merge first, both people stay off the book until you publish each one.

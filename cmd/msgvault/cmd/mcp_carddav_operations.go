@@ -278,7 +278,7 @@ func (b *daemonMCPOperations) cardDAVOperationDisclosure(ctx context.Context, na
 			// The request cannot carry a policy, so name what happens to an existing one.
 			if book.PublishPolicy == generated.CardDAVBookResponsePublishPolicyAll {
 				if a.WriteTarget {
-					rolesEffect += "; this book keeps its all policy, so each sync publishes every eligible local person to it"
+					rolesEffect += "; this book keeps its all policy, so each sync publishes every eligible saved person to it, including Private Notes"
 				} else {
 					rolesEffect += "; this book's policy resets to manual"
 				}

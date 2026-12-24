@@ -57,8 +57,8 @@ type SyncResult struct {
 	Created          int                     `json:"created"`
 	Updated          int                     `json:"updated"`
 	Removed          int                     `json:"removed"`
-	AutoPublished    int                     `json:"auto_published,omitzero" doc:"People newly published or adopted under the all policy."`
-	PublicationHeld  int                     `json:"publication_held,omitzero" doc:"People skipped for review, conflicts, groups or ambiguous mappings."`
+	AutoPublished    int                     `json:"auto_published,omitzero" doc:"People this sync published under the all policy, including any already in the book."`
+	PublicationHeld  int                     `json:"publication_held,omitzero" doc:"People held back under the all policy for review, conflicts, contact groups, or ambiguous card matches."`
 	BindingConflicts *int                    `json:"binding_conflicts,omitempty" doc:"CardDAV binding conflicts archive-wide at this run."`
 	Status           string                  `json:"status,omitempty" enum:"succeeded,partial,failed"`
 	Connections      []ConnectionSyncOutcome `json:"connections,omitempty"`

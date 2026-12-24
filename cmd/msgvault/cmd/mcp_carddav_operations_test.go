@@ -311,7 +311,7 @@ func TestCardDAVRoleApprovalExplainsAllPolicy(t *testing.T) {
 		effect string
 		policy string
 	}{
-		{"keeps the target", true, "this book keeps its all policy, so each sync publishes every eligible local person to it", "all"},
+		{"keeps the target", true, "this book keeps its all policy, so each sync publishes every eligible saved person to it, including Private Notes", "all"},
 		{"releases the target", false, "this book's policy resets to manual", "manual"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -764,7 +764,7 @@ type CardDAVBooksResponse struct {
 	Books []CardDAVBookResponse `json:"books"`
 }
 type CardDAVBookRolesRequest struct {
-	PublishPolicy *string `json:"publish_policy,omitempty" nullable:"false" enum:"manual,all" doc:"Omit to retain the write target’s policy. Switching targets resets the previous book to manual."`
+	PublishPolicy *string `json:"publish_policy,omitempty" nullable:"false" enum:"manual,all" doc:"all publishes every eligible saved person on each sync and requires write_target; manual publishes only people you choose. Omit to keep the current write target’s policy. A book that stops being the write target returns to manual."`
 	WriteTarget   *bool   `json:"write_target" nullable:"false"`
 	Subscribed    *bool   `json:"subscribed" nullable:"false"`
 	LookupSource  *bool   `json:"lookup_source" nullable:"false"`
@@ -775,7 +775,7 @@ type CardDAVBookRolesRequest struct {
 type CardDAVBookRolesExpectation struct {
 	Subscribed               *bool   `json:"subscribed" nullable:"false"`
 	LookupSource             *bool   `json:"lookup_source" nullable:"false"`
-	WriteTargetPublishPolicy *string `json:"write_target_publish_policy,omitempty" nullable:"false" enum:"manual,all" doc:"Policy of the current write target. Omission assumes manual."`
+	WriteTargetPublishPolicy *string `json:"write_target_publish_policy,omitempty" nullable:"false" enum:"manual,all" doc:"Current write target’s publish policy. Omitting it assumes manual."`
 	WriteTargetBookID        *int64  `json:"write_target_book_id" nullable:"false" minimum:"0" doc:"Current write-target book ID, or 0 when there is none"`
 }
 type CardDAVPublicationResponse struct {
