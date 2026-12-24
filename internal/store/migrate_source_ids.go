@@ -8,6 +8,8 @@ import (
 	"math"
 	"regexp"
 	"strings"
+
+	"go.kenn.io/msgvault/internal/explorecatalog"
 )
 
 func (s *Store) migrateSourceIDs(ctx context.Context) error {
@@ -66,7 +68,7 @@ func migrateSourceIDTable(ctx context.Context, tx *sql.Tx) error {
 			continue
 		}
 		for _, filter := range state.Filters {
-			for _, id := range filter.SourceIDs() {
+			for _, id := range migrationSourceIDs(filter) {
 				if id <= math.MaxInt32 {
 					ceiling = max(ceiling, id)
 				}
@@ -77,4 +79,23 @@ func migrateSourceIDTable(ctx context.Context, tx *sql.Tx) error {
 		return err
 	}
 	return advanceSubsetSQLiteSequence(ctx, tx, "sources", ceiling)
+}
+
+// A scope can still match individual conversations after a source is removed.
+// Reserve its source IDs without treating them as required accounts.
+func migrationSourceIDs(filter SavedViewFilter) []int64 {
+	if SavedViewFilterDimension(filter.Field) != explorecatalog.FilterConversationScope {
+		return filter.SourceIDs()
+	}
+	scope, err := explorecatalog.ParseConversationScope(filter.Values)
+	if err != nil {
+		return nil
+	}
+	var ids []int64
+	for _, value := range scope {
+		if value.IsSource {
+			ids = append(ids, value.ID)
+		}
+	}
+	return ids
 }

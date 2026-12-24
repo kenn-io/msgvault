@@ -16,6 +16,7 @@ func TestMigrateSourceIDs(t *testing.T) {
 		empty              bool
 	}{
 		{"legacy alias", "source_id", " 3 ", false},
+		{"conversation scope", "conversation_scope", "source:3", false},
 		{"identity", "account", store.VirtualIdentityKey(3, "work@example.com"), false},
 		{"empty archive", "account", "unattributed:3", true},
 	} {
