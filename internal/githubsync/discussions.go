@@ -122,7 +122,10 @@ func (c *Client) query(ctx context.Context, q string, vars map[string]any) (gqlE
 			return response, fmt.Errorf("GitHub GraphQL: %s", item.Message)
 		}
 	}
-	return response, cmp.Or(forbidden, gone)
+	if forbidden != nil {
+		return response, forbidden
+	}
+	return response, gone
 }
 
 // discoverDiscussions lists the discussions the account opened, then those it
