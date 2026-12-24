@@ -286,7 +286,7 @@ func TestMCPArchiveDelegatedScope(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert := assert.New(t)
-			session := mcpDraftTestSession(mcpDraftAgentContext(t, server, tc.id, []string{"search.read"}), t)
+			session := mcpDraftTestSession(mcpDraftAgentContext(t, server, tc.id, []string{"search.read", "calendar.read"}), t)
 			names := mcpDraftToolNames(t, session)
 			assert.Contains(names, "search_metadata")
 			assert.Equal(tc.calendar, slices.Contains(names, "calendar_freebusy"))
