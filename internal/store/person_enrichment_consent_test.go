@@ -177,9 +177,6 @@ func TestPersonEnrichmentConsentRejectsImmutableProfileCollisions(t *testing.T) 
 			mutation.mutate(&colliding)
 			_, collisionErr := st.EnsurePersonEnrichmentProfile(t.Context(), colliding)
 			require.Error(t, collisionErr)
-			if mutation.name == "provider name" {
-				assert.ErrorContains(t, collisionErr, `saved as "`+profile.Name+`"`)
-			}
 		})
 	}
 }

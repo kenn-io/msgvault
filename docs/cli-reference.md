@@ -4975,7 +4975,7 @@ consented Exa or Sixtyfour policies:
 |---|---|
 | `person enrichment history [--person <id>] [--limit 20] [--json]` | List past lookups, newest first, with their outcomes and costs |
 | `person enrichment profiles` | List saved policy fingerprints |
-| `person enrichment status [--limit 20]` | Show setup problems, consent, requests today, total cost, and people waiting for each provider, plus recent opt-outs |
+| `person enrichment status [--limit 20]` | Show setup problems, consent, requests today, reported cost, and people waiting for each provider, plus recent opt-outs |
 | `person enrichment consent <fingerprint>` | Grant consent for that exact enrichment policy |
 | `person enrichment revoke [fingerprint]` | Revoke an exact policy; `--all` revokes all enrichment policies |
 | `person enrichment run --person <id> --provider <name> --idempotency-key <key>` | Request a lookup for one person |

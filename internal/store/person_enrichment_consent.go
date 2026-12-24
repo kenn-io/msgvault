@@ -61,16 +61,9 @@ func (s *Store) verifyPersonEnrichmentProfile(
 	if fingerprint != profile.Fingerprint || name != profile.Name || kind != profile.Kind ||
 		namespace != profile.ProviderNamespace || endpoint != profile.Endpoint ||
 		apiKeyEnv != profile.APIKeyEnv || !equalJSON([]byte(policyJSON), profile.PolicyJSON) {
-		return savedEnrichmentProfileMismatch(name, profile.Name)
+		return errors.New("person enrichment profile fingerprint already has different immutable policy")
 	}
 	return nil
-}
-
-func savedEnrichmentProfileMismatch(stored, configured string) error {
-	if stored != configured {
-		return fmt.Errorf("this provider was saved as %q and can't be renamed; change its name back to %q in config.toml", stored, stored)
-	}
-	return errors.New("person enrichment profile fingerprint already has different immutable policy")
 }
 
 // ResolveSavedPersonEnrichmentProfile resolves a configured provider's profile

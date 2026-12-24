@@ -202,7 +202,7 @@ func newPersonEnrichmentStatusCommand(deps personEnrichmentCommandDeps) *cobra.C
 				output.Providers = nil
 			}
 			for _, state := range output.Providers {
-				if _, err := fmt.Fprintf(command.OutOrStdout(), "%s %s: consent %t, paused %t, requests today %d/%d, total cost %d millionths of a US dollar, people waiting %d. %s\n", state.Name, state.Fingerprint, state.Consent, state.Paused, state.RequestsToday, state.MaxRequestsPerDay, state.CostUSDMicros, state.Waiting, state.Notice); err != nil {
+				if _, err := fmt.Fprintf(command.OutOrStdout(), "%s %s: consent %t, paused %t, requests today %d/%d, reported cost %d millionths of a US dollar (leaves out unreported charges; Exa amounts are estimates), people waiting %d. %s\n", state.Name, state.Fingerprint, state.Consent, state.Paused, state.RequestsToday, state.MaxRequestsPerDay, state.CostUSDMicros, state.Waiting, state.Notice); err != nil {
 					return fmt.Errorf("write person enrichment status: %w", err)
 				}
 			}
@@ -912,11 +912,11 @@ func enrichmentOutcome(a store.PersonEnrichmentAttempt, p personenrichment.Provi
 		case personenrichment.FailureInvalidOutput:
 			return "Failed: msgvault couldn't use the provider's response"
 		case personenrichment.FailureRateLimited:
-			return "The provider's rate limit was reached"
-		case personenrichment.FailureSuppressed,
-			personenrichment.FailureTransient, personenrichment.FailureIdentityRejected,
-			personenrichment.FailureTerminal, personenrichment.FailureUncertainStart:
-			// Report the attempt state below.
+			if a.State == "retry_wait" {
+				return "Waiting to retry: the provider's rate limit was reached"
+			}
+			return "Failed: the provider's rate limit was reached"
+		default: // Report the attempt state below.
 		}
 	}
 	switch a.State {

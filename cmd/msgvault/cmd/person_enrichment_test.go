@@ -653,7 +653,7 @@ func TestPersonEnrichmentManualRunKeepsRunIDOnLeaseAndAttemptAndReportsFinalCoun
 			require.True(t, created)
 			assert.Equal(t, runID, attempt.RunID)
 			require.NoError(t, st.MarkTerminal(ctx, attempt.Token, personenrichment.SafeFailure{
-				Class: personenrichment.FailureTerminal, Message: "synthetic terminal result",
+				Class: personenrichment.FailureRateLimited, HTTPStatus: 429,
 			}))
 			attemptID, durableRunID = attempt.ID, runID
 			return true, nil
@@ -669,12 +669,16 @@ func TestPersonEnrichmentManualRunKeepsRunIDOnLeaseAndAttemptAndReportsFinalCoun
 	checks.Contains(output, `"outcome":"Failed:`)
 	history, _, err := executePersonEnrichmentCommand(t, deps, "", "history", "--person", strconv.FormatInt(person.ID, 10), "--limit", "1", "--json")
 	requirements.NoError(err)
-	checks.Contains(history, `"failure_class":"terminal"`)
+	checks.Contains(history, `"failure_class":"rate_limited"`)
+	checks.Contains(history, "Failed: the provider's rate limit was reached")
 	checks.Contains(history, provider.Name)
 	status, _, err := executePersonEnrichmentCommand(t, deps, "", "status", "--json")
 	requirements.NoError(err)
 	checks.Contains(status, `"requests_today":1`)
 	checks.Contains(status, `"max_requests_per_day":1000`)
+	status, _, err = executePersonEnrichmentCommand(t, deps, "", "status")
+	requirements.NoError(err)
+	checks.Contains(status, "reported cost 0 millionths of a US dollar (leaves out unreported charges; Exa amounts are estimates)")
 	attempt, err := f.Store.GetPersonEnrichmentAttemptContext(t.Context(), attemptID)
 	requirements.NoError(err)
 	checks.Equal(durableRunID, attempt.RunID)
@@ -845,7 +849,7 @@ func TestPersonEnrichmentRenamedProvider(t *testing.T) {
 	deps := testPersonEnrichmentCommandDeps(t, personenrichment.Config{Enabled: true, SuppressionKeyEnv: "TEST_SUPPRESSION_KEY", Providers: []personenrichment.ProviderConfig{provider}}, f.Store)
 	states, problem, err := personEnrichmentStates(t.Context(), f.Store, deps.config(), deps.lookupEnv, nil)
 	require.NoError(t, err)
-	assert.Contains(t, problem, profile.Name)
+	assert.NotEmpty(t, problem)
 	assert.Contains(t, states[0].Notice, provider.Name)
 }
 
@@ -954,6 +958,9 @@ func TestPersonEnrichmentManualRetryAfterInterveningKeyRejection(t *testing.T) {
 		require.NoError(t, err)
 	}
 	run(first, "first")
+	history, _, err := executePersonEnrichmentCommand(t, deps, "", "history", "--person", strconv.FormatInt(first.ID, 10))
+	require.NoError(t, err)
+	assert.Contains(t, history, "Waiting to retry: the provider's rate limit was reached")
 	now = now.Add(30 * time.Second)
 	run(second, "second")
 	require.Equal(t, []string{"old-key", "old-key"}, keys)
