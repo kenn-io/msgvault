@@ -226,8 +226,10 @@ func (s *Store) persistICalendarWith(ctx context.Context, tx *loggedTx, sourceID
 		var format string
 		err := icsMessageRow(q, sourceID, e.ProviderEventID).Scan(&id, &metadata, &format, &sourceMessageID)
 		local := !item.fromEmail && !item.current && item.component.OrganizerEmail != ""
+		gained := false
 		if errors.Is(err, sql.ErrNoRows) && local {
 			err = icsMessageRow(q, sourceID, organizerlessICSID(item.component)).Scan(&id, &metadata, &format, &sourceMessageID)
+			gained = err == nil
 		}
 		exists := err == nil
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -266,7 +268,7 @@ func (s *Store) persistICalendarWith(ctx context.Context, tx *loggedTx, sourceID
 			return err
 		}
 		apply := !exists || item.current || icsRevisionNewer(item.component, old)
-		if apply && exists && e.Status == SyncStatusCancelled && !item.current && sourceMessageID == e.ProviderEventID {
+		if apply && exists && e.Status == SyncStatusCancelled && !item.current && !(gained && e.Original != nil) {
 			old.Sequence, old.Stamp, old.Status = item.meta.Sequence, item.meta.Stamp, SyncStatusCancelled
 			if err := s.setICSMetadataWith(ctx, tx, id, old); err != nil {
 				return err

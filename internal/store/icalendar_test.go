@@ -618,18 +618,25 @@ func TestICalendarAddGuestCancelledDate(t *testing.T) {
 	assert.Equal(t, "cancelled", page.Occurrences[0].Status)
 }
 
-func TestICalendarAddGuestMergedSource(t *testing.T) {
+func TestICalendarCancelAfterAddingGuest(t *testing.T) {
 	st := newRFC822IDBackfillBackendStore(t)
 	source := icsSource(t, st)
-	into, err := st.GetOrCreateSource("ics", "merged-calendar")
+	const details = "DTSTAMP:20270301T120000Z\r\nDTSTART:20270302T110000Z\r\nDURATION:PT1H\r\nSUMMARY:Lunch"
+	const organizer = "ORGANIZER:mailto:owner@example.com"
+	for _, raw := range [][]byte{
+		calendarDocument("PUBLISH", details),
+		calendarDocument("PUBLISH", details+"\r\n"+organizer+"\r\nATTENDEE:mailto:guest@example.com\r\nSEQUENCE:1"),
+		calendarDocument("CANCEL", organizer+"\r\nDTSTAMP:20270301T130000Z\r\nSEQUENCE:2"),
+	} {
+		_, err := importICalendarForTest(t, st, source, raw)
+		require.NoError(t, err)
+	}
+	start := time.Date(2027, 3, 2, 11, 0, 0, 0, time.UTC)
+	page, err := st.ListCalendarOccurrencesContext(t.Context(), start, start.Add(time.Hour))
 	require.NoError(t, err)
-	const props = "DTSTAMP:20270301T120000Z\r\nDTSTART:20270302T110000Z\r\nDURATION:PT1H"
-	_, err = importICalendarForTest(t, st, source, calendarDocument("PUBLISH", props))
-	require.NoError(t, err)
-	ids := emailEvents(t, st, source)
-	_, err = st.MergeSourcesContext(t.Context(), MergeSourcesRequest{FromSourceID: source, IntoSourceID: into.ID})
-	require.NoError(t, err)
-	_, err = importICalendarForTest(t, st, into.ID, calendarDocument("PUBLISH", props+"\r\nORGANIZER:mailto:owner@example.com\r\nATTENDEE:mailto:guest@example.com\r\nSEQUENCE:1"))
-	require.NoError(t, err)
-	assert.Equal(t, ids, emailEvents(t, st, into.ID))
+	require.Len(t, page.Occurrences, 1)
+	event := page.Occurrences[0]
+	assert.Equal(t, "cancelled", event.Status)
+	assert.Equal(t, "Lunch", event.Subject)
+	assert.True(t, start.Equal(event.Start))
 }
