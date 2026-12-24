@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
 	"regexp"
 	"strings"
 	"time"
@@ -134,6 +135,55 @@ func sleepContext(ctx context.Context, delay time.Duration) error {
 // skip the mailbox instead of dereferencing a nil client.
 var errNoConnection = fmt.Errorf("IMAP connection is not open: %w", net.ErrClosed)
 
+// commandSilence is how long a server may send nothing while a command waits
+// for it. A search in a large mailbox can take minutes. A long download is not
+// silent, however long it takes.
+const commandSilence = 10 * time.Minute
+
+// errServerSilent wraps a timeout so that isNetworkError treats it like a
+// dropped connection.
+var errServerSilent = fmt.Errorf("IMAP server sent nothing for %s: %w", commandSilence, os.ErrDeadlineExceeded)
+
+// watchCommand runs one command and closes its connection when ctx ends or the
+// server goes silent. Nothing else ends the wait for a reply, and a sync that
+// waits forever keeps every other scheduled job waiting too. Caller must hold mu.
+func watchCommand[T any](ctx context.Context, c *Client, conn *imapclient.Client, command func(*imapclient.Client) (T, error)) (T, error) {
+	c.received.Store(time.Now().UnixNano())
+	done := make(chan struct{})
+	stopped := make(chan error, 1)
+	go func() {
+		timer := time.NewTimer(commandSilence)
+		defer timer.Stop()
+		for {
+			select {
+			case <-done:
+				stopped <- nil
+				return
+			case <-ctx.Done():
+				_ = conn.Close()
+				stopped <- ctx.Err()
+				return
+			case <-timer.C:
+				silence := time.Since(time.Unix(0, c.received.Load()))
+				if silence >= commandSilence {
+					_ = conn.Close()
+					stopped <- errServerSilent
+					return
+				}
+				timer.Reset(commandSilence - silence)
+			}
+		}
+	}()
+	result, err := command(conn)
+	close(done)
+	if stopErr := <-stopped; stopErr != nil {
+		c.invalidateConnLocked(conn)
+		var zero T
+		return zero, stopErr
+	}
+	return result, err
+}
+
 // connCommand runs command on the current connection through runCommand, or
 // fails with errNoConnection when there is none.
 func connCommand[T any](ctx context.Context, c *Client, command func(*imapclient.Client) (T, error)) (T, error) {
@@ -142,7 +192,7 @@ func connCommand[T any](ctx context.Context, c *Client, command func(*imapclient
 		return zero, errNoConnection
 	}
 	conn := c.conn
-	return runCommand(ctx, c, func() (T, error) { return command(conn) })
+	return runCommand(ctx, c, func() (T, error) { return watchCommand(ctx, c, conn, command) })
 }
 
 // connCaps returns the capabilities of the current connection, or none when

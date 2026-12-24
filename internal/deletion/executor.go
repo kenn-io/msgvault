@@ -211,6 +211,25 @@ func (e *Executor) rejectArchiveOnlyTargets(ctx context.Context, sourceID int64,
 	return nil
 }
 
+// mailboxBoundDeleter is a client whose message IDs are valid only while each
+// mailbox keeps the UIDVALIDITY recorded when the batch was staged.
+type mailboxBoundDeleter interface {
+	ExpectUIDValidity(mailboxes map[string]uint32)
+}
+
+func (e *Executor) expectMailboxes(manifest *Manifest) error {
+	client, ok := e.client.(mailboxBoundDeleter)
+	if !ok {
+		return nil
+	}
+	if len(manifest.MailboxUIDValidity) == 0 {
+		return permanentManifestValidationError{err: errors.New(
+			"this IMAP batch does not record which version of the mailbox it was staged from; sync the account and stage the messages again")}
+	}
+	client.ExpectUIDValidity(manifest.MailboxUIDValidity)
+	return nil
+}
+
 // Saved manifests retain their original provider identity after a merge.
 func (e *Executor) requireManifestSourceWritable(ctx context.Context, sourceID int64) (int64, error) {
 	if sourceID == 0 {
@@ -443,6 +462,9 @@ func (e *Executor) Execute(ctx context.Context, manifestID string, opts *Execute
 	if err := e.rejectArchiveOnlyTargets(ctx, sourceID, manifest); err != nil {
 		return e.rejectManifestValidation(ctx, manifestID, manifest, fmt.Errorf("validate manifest targets: %w", err))
 	}
+	if err := e.expectMailboxes(manifest); err != nil {
+		return e.rejectManifestValidation(ctx, manifestID, manifest, fmt.Errorf("validate manifest targets: %w", err))
+	}
 
 	// Determine starting point
 	startIndex := 0
@@ -620,6 +642,9 @@ func (e *Executor) ExecuteBatch(ctx context.Context, manifestID string) (retErr 
 		defer func() { retErr = errors.Join(retErr, execution.Release()) }()
 	}
 	if err := e.rejectArchiveOnlyTargets(ctx, sourceID, manifest); err != nil {
+		return e.rejectManifestValidation(ctx, manifestID, manifest, fmt.Errorf("validate manifest targets: %w", err))
+	}
+	if err := e.expectMailboxes(manifest); err != nil {
 		return e.rejectManifestValidation(ctx, manifestID, manifest, fmt.Errorf("validate manifest targets: %w", err))
 	}
 

@@ -128,7 +128,9 @@ contacting upstream providers. Accepts required RFC3339 `from` and `to` bounds
 or exceptions overlapping the window) return `400 query_too_broad`. When
 recurrence expansion hits its per-series or request step limits, the endpoint
 returns HTTP `200` with completed occurrences and lists incomplete series under
-`unexpandable`; inspect `unexpandable` to confirm completeness. Requires owner
+`unexpandable`; inspect `unexpandable` to confirm completeness. It also
+names events whose attendees or emailed series were left out of a very large
+listing. Requires owner
 authentication or a delegated agent token with `calendar.event.read`, which
 limits results to the grant's calendar sources (with optional delegated
 `account`, `collection`, `source_id`, or `source_ids` narrowing) and masks
@@ -233,9 +235,9 @@ limits, notification behavior, and reconciliation instructions.
 The API publishes its generated OpenAPI contract at `/openapi.json`.
 `msgvault openapi` prints the checked-in contract without starting a daemon or
 opening an archive. OpenAPI `info.version` is the **API schema version**;
-it is separate from the binary release version. The current schema is **5.139.0**.
+it is separate from the binary release version. The current schema is **5.142.0**.
 
-Schema 5.139.0 makes `from:me`, `to:me`, `cc:me`, and `bcc:me` match confirmed identities across accounts. `from:me` also includes messages marked as sent by the source.
+Schema 5.142.0 makes `from:me`, `to:me`, `cc:me`, and `bcc:me` match confirmed identities across accounts. `from:me` also includes messages marked as sent by the source.
 
 Schema 5.138.0 returns `carddav_resource_ambiguous` with HTTP 409 when a person has more than one card in the address book you publish to.
 
@@ -1665,8 +1667,11 @@ page.
 Pass `person_id` to select messages sent by a person's currently linked
 identities, repeat `source_id` or `conversation_id` to select those sources or
 conversations, and set `incoming_only=true` to exclude owner-sent messages on a
-best-effort basis. Direction corrections do not move the change watermark, so
-they can leave a missed or stale result. Different filters combine with AND,
+best-effort basis. For an account that marks its sent mail, an email counts as
+owner-sent only with that mark. An email that merely has your address as its
+sender counts as incoming, because its real sender can enter any address.
+Direction corrections do not move the change watermark, so they can leave a
+missed or stale result. Different filters combine with AND,
 while values within one list combine with OR, up to 50 positive IDs per list.
 Owners and agents with `search.read` can also call the MCP `list_changes` tool.
 Linking a new identity keeps your cursor valid and applies to later changes;
@@ -4113,6 +4118,13 @@ The API uses two separate general rate limiters, configurable under
   Keying by credential isolates distinct agents and prevents a reverse proxy
   from collapsing all authenticated callers into one IP bucket.
 
+If the API key has fewer than 20 characters, requests with the correct key also
+get `429` while failed attempts from the same address have used up its limit.
+Otherwise a guessed key would work at once, however many guesses were refused.
+Behind a proxy on the same computer all callers share one address, so use a
+longer random key there, for example from `openssl rand -hex 32`. Commands on the
+daemon's own computer are not held back.
+
 When a request exceeds a limit, the server responds with HTTP `429` and a
 `Retry-After` header telling you how long to wait before retrying. The
 `msgvault` daemon client honors `Retry-After` on `429` responses automatically
@@ -4133,6 +4145,11 @@ concurrency caps with a brief queue wait:
 - `GET /api/v1/media/search`: 1 req/s (burst 2), up to 2 concurrent requests
 - `GET /api/v1/multimodal/status?coverage=1`: 1 request per 15 seconds (burst 1), 1 concurrent scan
 
+Remote clients can run one `GET /api/v1/cli/messages/export` at a time; a second
+one waits briefly and then gets `429 message_export_busy`. An export to a remote
+client, or within a host's source scope, ends when the client reads nothing for
+one minute.
+
 ## CORS
 
 Cross-Origin Resource Sharing is disabled by default. To allow browser-based
@@ -4144,6 +4161,11 @@ cors_origins = ["http://localhost:3000", "https://my-dashboard.example.com"]
 cors_credentials = true
 cors_max_age = 3600
 ```
+
+Without an API key, the daemon answers reads from web pages of other sites only
+if `cors_origins` lists their exact origin. The entry `"*"` allows any site to
+call the API with a key, but opens nothing on a daemon that has no key. Changes
+from other sites always need a key.
 
 ## Scheduled sync
 
@@ -4215,13 +4237,20 @@ alongside the live source
 identity. Unscoped reads return only granted sources, and explicit accounts,
 collections, and source ID sets must fit entirely inside the grant. The
 message change feed requires `search.read` and applies the same source scope;
-`GET /api/v1/calendar/events` requires `calendar.event.read`. A missing
+`GET /api/v1/calendar/events` requires `calendar.event.read`, and message and
+thread reads of a calendar event require it in addition to `message.read`. A missing
 permission or an account selector outside the grant returns
 `403 permission_denied` naming the permission, while a message, thread, or
 attachment outside the grant returns the same `404` as a missing one. At most
 two agent reads run at once; others wait, and a request that ends while waiting
 returns `503 agent_read_busy`. Unsupported routes stay owner-only, including
 SQL, exports, writes, configuration, and grant management.
+
+msgvault keeps one name, email address and phone number per contact, and any
+account can provide them. A read within granted sources leaves out a value that no
+granted source supports, and shows the address on the message instead. The
+timeline then lists the participants of each message without your saved profiles.
+Names in aggregate views are not checked this way.
 
 Delegated reads use the daemon's ordinary request deadline, normally 60 seconds.
 
@@ -4405,8 +4434,11 @@ exists only in its original MIME using subject, snippet, title, and filenames.
 
 Search rows are masked in place without changing membership or counts.
 
-Search can still confirm a withheld value through exact or prefix queries, and
-draft output can include verification content; these known limits are covered
-by later slices for search confirmation and draft quotes. Grant
-`verification.read` only when the delegated reader should receive verification
-content.
+Without `verification.read`, `draft-reply` refuses a parent that contains
+verification content with `not_permitted`, draft reads return only the metadata
+of a draft that contains it in its text or in a text attachment, and
+`draft-edit` refuses to change such a mail draft.
+
+Search can still confirm a withheld value through exact or prefix queries; a
+later slice covers this known limit. Grant `verification.read` only when the
+delegated reader should receive verification content.
