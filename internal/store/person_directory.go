@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"go.kenn.io/msgvault/internal/contactcadence"
@@ -593,11 +594,12 @@ func directoryCandidateQuality(tokens, terms []string) (int, bool) {
 	quality := 0
 	for _, term := range terms {
 		best, found := 3, false
+		cjk := strings.ContainsFunc(term, directoryCJK)
 		for _, token := range tokens {
 			switch {
 			case token == term:
 				best, found = 0, true
-			case strings.HasPrefix(token, term) && best > 1:
+			case best > 1 && (strings.HasPrefix(token, term) || cjk && strings.Contains(token, term)):
 				best, found = 1, true
 			case utf8.RuneCountInString(term) >= 4 && directoryEditDistanceAtMostOne(token, term) && best > 2:
 				best, found = 2, true
@@ -617,10 +619,18 @@ func directoryEditDistanceAtMostOne(left, right string) bool {
 	return namematch.AtMostOne(left, right)
 }
 
+func directoryCJK(r rune) bool {
+	return unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Hangul)
+}
+
 func directoryTermProjectionSQL(term string, index int) (string, []any) {
 	key, end := directoryKey(term), directoryPrefixEnd(directoryKey(term))
 	parts := []string{`SELECT person_id, 0 AS match_quality, ` + strconv.Itoa(index) + ` AS term_index FROM directory_person_tokens WHERE token_key = ?`, `SELECT person_id, 1 AS match_quality, ` + strconv.Itoa(index) + ` AS term_index FROM directory_person_tokens WHERE token_key >= ? AND token_key < ?`}
 	args := []any{key, key, end}
+	if strings.ContainsFunc(term, directoryCJK) {
+		parts = append(parts, `SELECT person_id, 1 AS match_quality, `+strconv.Itoa(index)+` AS term_index FROM directory_person_tokens WHERE token_key LIKE ?`)
+		args = append(args, "%"+key+"%")
+	}
 	if utf8.RuneCountInString(term) >= 4 {
 		deletes := append([]string{term}, directoryDeleteKeys(term)...)
 		parts = append(parts, `SELECT person_id, 2 AS match_quality, `+strconv.Itoa(index)+` AS term_index FROM directory_person_token_deletes WHERE delete_key IN (`+directoryPlaceholders(len(deletes))+`)`)

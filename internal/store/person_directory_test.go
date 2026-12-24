@@ -643,3 +643,16 @@ func TestDirectoryLatinAccents(t *testing.T) {
 		assert.Equal(t, []int64{person.ID}, directoryPersonIDs(page.People), q)
 	}
 }
+
+func TestDirectoryGivenNames(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	for i, tc := range []struct{ name, query string }{{"李小龙先生", "小龙"}, {"山田さくら", "さくら"}, {"김민수", "민수"}, {"山パパ", "パパ"}, {strings.Repeat("李", 70) + "小明", "小明"}, {"田さくら", "田さくろ"}} {
+		person := createDirectoryPerson(t, st, tc.name, fmt.Sprintf("test%d@example.test", i), "friend", "active", "Acme")
+		page, err := st.DirectoryPeoplePageContext(t.Context(), store.DirectoryPeopleQuery{Query: tc.query})
+		require.NoError(t, err)
+		assert.Equal(t, []int64{person.ID}, directoryPersonIDs(page.People))
+	}
+	page, err := st.DirectoryPeoplePageContext(t.Context(), store.DirectoryPeopleQuery{Query: "ハハ"})
+	require.NoError(t, err)
+	assert.Empty(t, page.People)
+}
