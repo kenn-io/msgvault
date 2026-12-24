@@ -67,8 +67,12 @@ func TestDirectoryCadenceNoListAndUnknown(t *testing.T) {
 	require.NoError(err)
 	assert.Equal([]int64{p.ID}, directoryPersonIDs(page.People))
 	for _, days := range []int64{0, 30} {
-		_, err = st.SetPersonAttributeValueContext(t.Context(), store.PersonAttributeValueInput{PersonID: p.ID, DefinitionSlug: store.AttributeSlugContactFrequency, Value: store.AttributeValue{Type: store.AttributeValueInteger, Integer: &days}, Source: store.ProvenanceUser})
-		require.NoError(err)
+		if days == 0 {
+			setLegacyContactFrequencyDays(t, st, p.ID, days)
+		} else {
+			_, err = st.SetPersonAttributeValueContext(t.Context(), store.PersonAttributeValueInput{PersonID: p.ID, DefinitionSlug: store.AttributeSlugContactFrequency, Value: store.AttributeValue{Type: store.AttributeValueInteger, Integer: &days}, Source: store.ProvenanceUser})
+			require.NoError(err)
+		}
 		page, err = st.DirectoryPeoplePageContext(t.Context(), store.DirectoryPeopleQuery{Sort: "next_due"})
 		require.NoError(err)
 		require.Len(page.People, 1)
@@ -303,13 +307,25 @@ func TestContactListFirstCreationIsCompareAndSwap(t *testing.T) {
 	assert.Equal(int64(21), *conflict.CurrentValue.Value.Integer)
 }
 
+func setLegacyContactFrequencyDays(t *testing.T, st *store.Store, personID, days int64) {
+	t.Helper()
+	valid := int64(30)
+	write, err := st.SetPersonAttributeValueContext(t.Context(), store.PersonAttributeValueInput{
+		PersonID: personID, DefinitionSlug: store.AttributeSlugContactFrequency,
+		Value:  store.AttributeValue{Type: store.AttributeValueInteger, Integer: &valid},
+		Source: store.ProvenanceUser,
+	})
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE person_attribute_values SET value_integer = ? WHERE id = ?`), days, write.Value.ID)
+	require.NoError(t, err)
+}
+
 func TestDirectoryCadenceUnrepresentableIntervalIsAssigned(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	f, personID := newActivityQueryFixture(t)
 	for _, days := range []int64{366*10000 + 1, 1<<63 - 1} {
-		_, err := f.Store.SetPersonAttributeValueContext(t.Context(), store.PersonAttributeValueInput{PersonID: personID, DefinitionSlug: store.AttributeSlugContactFrequency, Value: store.AttributeValue{Type: store.AttributeValueInteger, Integer: &days}, Source: store.ProvenanceUser})
-		require.NoError(err)
+		setLegacyContactFrequencyDays(t, f.Store, personID, days)
 		page, err := f.Store.DirectoryPeoplePageContext(t.Context(), store.DirectoryPeopleQuery{Cadence: "unknown"})
 		require.NoError(err)
 		require.Len(page.People, 1)

@@ -886,14 +886,7 @@ func TestContactStateHandlesMissingProjectionAndMalformedCadence(t *testing.T) {
 	require.NoError(err)
 
 	tooManyDays := int64(math.MaxInt64)
-	_, err = f.Store.SetPersonAttributeValueContext(t.Context(), store.PersonAttributeValueInput{
-		PersonID: personID, DefinitionSlug: store.AttributeSlugContactFrequency,
-		Value: store.AttributeValue{
-			Type: store.AttributeValueInteger, Integer: &tooManyDays,
-		},
-		Source: store.ProvenanceUser,
-	})
-	require.NoError(err)
+	setLegacyContactFrequencyDays(t, f.Store, personID, tooManyDays)
 	state, err = f.Store.ContactStateContext(t.Context(), personID, last)
 	require.NoError(err)
 	assert.Nil(state.CadenceDueAt)
