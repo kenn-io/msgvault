@@ -503,7 +503,6 @@ func TestRunSavedViewConversationScopeHidesColdAndDeletedRooms(t *testing.T) {
 	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
 	assert.Empty(t, page.Rows)
 	assert.Equal(t, []query.SavedViewScopeCount{{Value: "conversation:2"}, {Value: "conversation:3"}}, page.ScopeCounts)
-
 }
 
 func TestConversationScopeFilterValidation(t *testing.T) {

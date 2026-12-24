@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
 	"strings"
 )
 
@@ -40,7 +39,7 @@ func (s *Store) migrateConversationIDs(ctx context.Context) (err error) {
 	key := "INTEGER PRIMARY KEY"
 	pos := strings.Index(strings.ToUpper(ddl), key)
 	if pos < 0 {
-		return fmt.Errorf("unexpected conversations primary key")
+		return errors.New("unexpected conversations primary key")
 	}
 	pos += len(key)
 	ddl = ddl[:pos] + " AUTOINCREMENT" + ddl[pos:]
