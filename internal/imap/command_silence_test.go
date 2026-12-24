@@ -52,8 +52,10 @@ func TestCommandEndsWhenCanceled(t *testing.T) {
 		stop := make(chan struct{})
 		defer close(stop)
 		client := pipedClient(t, func(net.Conn, string) { cancel(); <-stop })
+		start := time.Now()
 		_, err := search(ctx, client)
 		require.ErrorIs(t, err, context.Canceled)
+		assert.Zero(t, time.Since(start), "canceling must not wait for the silence limit")
 		assert.Nil(t, client.conn, "a connection with an unanswered command must not be used again")
 	})
 }
