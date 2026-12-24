@@ -382,3 +382,37 @@ func TestChatProfileBeeperEmail(t *testing.T) {
 	require.NoError(err)
 	assert.ElementsMatch(want, saved.ParticipantIDs)
 }
+
+func TestChatProfileNewEmailObservedBySameCardDAVPerson(t *testing.T) {
+	require := require.New(t)
+	st, account, book := newCardDAVResourceStore(t)
+	ctx := t.Context()
+	source, err := st.GetOrCreateSource("slack", "T1:UME")
+	require.NoError(err)
+	room := fullObservationTestRoom(t, st, source.ID)
+	resolve := func(email string) int64 {
+		result, err := st.ResolveConversationParticipantContext(ctx, room, store.ConversationParticipantIdentity{
+			IdentifierType: "slack", IdentifierValue: "T1:UDANA", Email: email,
+		})
+		require.NoError(err)
+		return result.ParticipantID
+	}
+	before := resolve("old@example.test")
+	alias, err := st.EnsureParticipant("alias@example.test", "Dana", "example.test")
+	require.NoError(err)
+	card := remoteResource(book.CanonicalURL+"dana.vcf", "dana", "Dana", "old@example.test", "one")
+	card.Emails = append(card.Emails, "alias@example.test")
+	card.RemoteBody = []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:dana\r\nFN:Dana\r\nEMAIL:old@example.test\r\nEMAIL:alias@example.test\r\nEND:VCARD\r\n")
+	applyParticipantBindingCards(t, st, account, book, card)
+	person := bindingCardPerson(t, st, book, card.Href)
+	require.ElementsMatch([]int64{before, alias}, person.ParticipantIDs)
+	_, err = st.RecordContactObservationContext(ctx, alias, store.ParticipantContactObservationInput{
+		SourceID: &source.ID, ConversationID: &room, AddressKind: store.ContactAddressEmail, OriginalValue: "new@example.test",
+		Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceArchiveObservation},
+	})
+	require.NoError(err)
+	after := resolve("new@example.test")
+	saved, err := st.GetPerson(person.ID)
+	require.NoError(err)
+	assert.ElementsMatch(t, []int64{before, alias, after}, saved.ParticipantIDs)
+}
