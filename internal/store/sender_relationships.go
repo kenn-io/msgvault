@@ -186,20 +186,18 @@ func (s *Store) senderContactQuery(keys []string, sources []int64, scoped bool, 
 					LIMIT 1
 				)=1
 			),
+			requested_participants(address, id) AS MATERIALIZED (
+				SELECT requested.address, p.id FROM requested
+				JOIN participants p ON LOWER(TRIM(p.email_address))=requested.address
+			),
 			participant_uses(address) AS MATERIALIZED (
-				SELECT requested.address FROM requested
-				WHERE (
-					SELECT 1 FROM participants p
-					WHERE LOWER(TRIM(p.email_address))=requested.address
-					AND (
-						EXISTS (SELECT 1 FROM messages m WHERE m.sender_id=p.id` + scope + `)
-						OR EXISTS (SELECT 1 FROM message_recipients mr WHERE mr.participant_id=p.id
-							AND EXISTS (SELECT 1 FROM messages m WHERE m.id=mr.message_id` + scope + `))
-						OR EXISTS (SELECT 1 FROM conversation_participants cp WHERE cp.participant_id=p.id
-							AND EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id=cp.conversation_id` + scope + `))
-					)
-					LIMIT 1
-				)=1
+				SELECT p.address FROM requested_participants p
+				WHERE (SELECT 1 FROM messages m WHERE m.sender_id=p.id` + scope + ` LIMIT 1)=1
+					OR (SELECT 1 FROM message_recipients mr JOIN messages m ON m.id=mr.message_id
+						WHERE mr.participant_id=p.id` + scope + ` LIMIT 1)=1
+					OR (SELECT 1 FROM conversation_participants cp JOIN messages m ON m.conversation_id=cp.conversation_id
+						WHERE cp.participant_id=p.id` + scope + ` LIMIT 1)=1
+				GROUP BY p.address
 			)`
 		args = append(args, sourceArgs...)
 		args = append(args, sourceArgs...)

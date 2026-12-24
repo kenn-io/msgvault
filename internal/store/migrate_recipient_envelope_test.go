@@ -564,6 +564,8 @@ func TestIdentityRefreshSelectionsUseIndexes(t *testing.T) {
 	assert.Contains(t, plan(fmt.Sprintf(identityEnvelopeSelection, "LOWER(?)"), int64(1), "alias@example.test"), "SEARCH mr USING INDEX idx_message_recipients_email_from")
 	query, args := st.senderContactQuery([]string{"first@example.test", "second@example.test"}, nil, false, 0)
 	normalizedPlan := plan(query, args...)
+	// Missing addresses must not each trigger a full participant scan.
+	assert.NotRegexp(t, `CORRELATED SCALAR SUBQUERY [0-9]+\nSCAN p\b`, normalizedPlan)
 	// Both real history and draft-inclusive envelope use must probe the address index.
 	assert.Equal(t, 2, strings.Count(normalizedPlan, "SEARCH mr USING INDEX idx_message_recipients_normalized_email"), normalizedPlan)
 	source, err := st.GetOrCreateSource("gmail", "plan@example.test")
