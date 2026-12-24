@@ -314,9 +314,9 @@ notifications without preventing guest or invitation state from changing. Pass
 `--send-updates all` or `externalOnly` to send notifications. If an affected
 calendar's [delivery policy](../cli-reference.md#person-delivery-policies) is
 `off`, msgvault refuses the entire write for either notification mode.
-Set `off` separately on each calendar source after syncing it. The Gmail
-source's policy doesn't apply to calendars, and an unsynced calendar has
-no source policy yet.
+Set `off` on the Gmail source to block guest notifications from every
+calendar on that Google account, even before the first calendar sync.
+Set it on a calendar source to block notifications from just that calendar.
 
 Guest changes, RSVPs, and edits, deletes, or moves of events with guests require
 `invite_calendars` as well as `write_calendars`. Moving an event also checks

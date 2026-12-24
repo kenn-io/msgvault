@@ -149,13 +149,21 @@ func TestCalendarControlDaemonClientArchiveAndDelegatedGrants(t *testing.T) {
 	}
 
 	for _, updates := range []string{"all", "externalOnly"} {
-		for _, savedConfig := range []bool{true, false} {
-			t.Run(fmt.Sprintf("source off %s saved config %t", updates, savedConfig), func(t *testing.T) {
+		for _, scope := range []string{"calendar config", "calendar identifier", "Gmail before sync", "Gmail after sync"} {
+			t.Run(fmt.Sprintf("source off %s %s", updates, scope), func(t *testing.T) {
 				const account, calendar = "person@example.com", "team@example.com"
 				st := testutil.NewTestStore(t)
-				source, err := st.GetOrCreateSourceContext(t.Context(), sourceTypeCalendar, account+"/"+calendar)
+				kind, identifier := sourceTypeCalendar, account+"/"+calendar
+				if scope == "Gmail after sync" {
+					_, err := st.GetOrCreateSourceContext(t.Context(), kind, identifier)
+					require.NoError(t, err)
+				}
+				if scope == "Gmail before sync" || scope == "Gmail after sync" {
+					kind, identifier = sourceTypeGmail, "Person@Example.COM"
+				}
+				source, err := st.GetOrCreateSourceContext(t.Context(), kind, identifier)
 				require.NoError(t, err)
-				if savedConfig {
+				if scope == "calendar config" {
 					require.NoError(t, st.UpdateSourceSyncConfig(t.Context(), source.ID,
 						`{"account_email":"person@example.com","calendar_id":"team@example.com"}`))
 				}
@@ -180,6 +188,13 @@ func TestCalendarControlDaemonClientArchiveAndDelegatedGrants(t *testing.T) {
 	}
 
 	st := testutil.NewTestStore(t)
+	// A Google account veto still permits writes that don't notify guests.
+	mail, err := st.GetOrCreateSourceContext(t.Context(), sourceTypeGmail, "person@example.com")
+	requirements.NoError(err)
+	_, err = st.SetDeliveryPolicyContext(t.Context(), store.DeliveryPolicyWrite{
+		SourceID: mail.ID, Policy: store.DeliveryOff, ExpectedRevision: 1, Actor: "owner", Reason: "pause",
+	})
+	requirements.NoError(err)
 	server, daemon, owner := newDaemon(t, st)
 	title := "Planning"
 	start := gcal.EventDateTime{DateTime: time.Date(2026, 10, 2, 9, 0, 0, 0, time.UTC)}

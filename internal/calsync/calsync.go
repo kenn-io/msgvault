@@ -547,15 +547,24 @@ func (s *Syncer) getOrCreateCalendarSource(
 	return source, nil
 }
 
-// ErrSourceSendingOff means a calendar's archive source has delivery policy
+// ErrSourceSendingOff means the calendar or its Google account has delivery policy
 // off, which forbids notifying guests through it.
 var ErrSourceSendingOff = errors.New("calendar source sending is off")
 
 // ValidateWritableCalendars refuses archive writes to calendars whose only
 // matching source has been retired. With notify set it also refuses calendars
-// whose live source has sending off. It performs no source migration or other
+// whose account or live source has sending off. It performs no source migration or other
 // archive mutation, so callers can run it before changing the provider.
 func (s *Syncer) ValidateWritableCalendars(ctx context.Context, calendarIDs []string, notify bool) error {
+	if notify {
+		off, err := s.store.GmailSendingOffContext(ctx, s.opts.AccountEmail)
+		if err != nil {
+			return fmt.Errorf("read Google account delivery policy: %w", err)
+		}
+		if off {
+			return ErrSourceSendingOff
+		}
+	}
 	sources, err := s.store.GetSourcesByTypeAndAccountContext(ctx, gcal.SourceType, s.opts.AccountEmail)
 	if err != nil {
 		return fmt.Errorf("find existing calendar sources: %w", err)
