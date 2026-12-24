@@ -49,13 +49,14 @@ var ErrAccountSendingBlocked = errors.New("account sending is off or draft_only;
 
 // GmailSendingBlockedContext checks the owner's account veto even when a delegated
 // calendar writer can't list the mail source. Return only the decision.
+// Older Gmail accounts have no stored type.
 func (s *Store) GmailSendingBlockedContext(ctx context.Context, email string) (bool, error) {
 	var off bool
 	err := s.db.QueryRowContext(ctx, `SELECT EXISTS (
 		SELECT 1 FROM sources s
 		JOIN delivery_source_policies p ON p.source_id = s.id
 		LEFT JOIN source_settings ss ON ss.source_id = s.id
-		WHERE s.source_type = 'gmail' AND LOWER(s.identifier) = LOWER(?)
+		WHERE s.source_type IN ('gmail', '') AND LOWER(s.identifier) = LOWER(?)
 		AND ss.merged_into_source_id IS NULL AND p.policy <> ?
 	)`, email, DeliverySendAllowed).Scan(&off)
 	return off, err

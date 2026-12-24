@@ -150,7 +150,7 @@ func TestCalendarControlDaemonClientArchiveAndDelegatedGrants(t *testing.T) {
 
 	for _, policy := range []store.DeliveryPolicy{store.DeliveryOff, store.DeliveryDraftOnly} {
 		for _, updates := range []string{"all", "externalOnly"} {
-			for _, scope := range []string{"calendar config", "calendar identifier", "Gmail before sync", "Gmail after sync"} {
+			for _, scope := range []string{"calendar config", "calendar identifier", "Gmail before sync", "Gmail after sync", "Gmail without a type"} {
 				t.Run(fmt.Sprintf("source %s %s %s", policy, updates, scope), func(t *testing.T) {
 					const account, calendar = "person@example.com", "team@example.com"
 					st := testutil.NewTestStore(t)
@@ -165,6 +165,9 @@ func TestCalendarControlDaemonClientArchiveAndDelegatedGrants(t *testing.T) {
 					}
 					if scope == "Gmail before sync" || scope == "Gmail after sync" {
 						kind, identifier = sourceTypeGmail, "Person@Example.COM"
+					}
+					if scope == "Gmail without a type" {
+						kind, identifier = "", "Person@Example.COM"
 					}
 					source, err := st.GetOrCreateSourceContext(t.Context(), kind, identifier)
 					require.NoError(t, err)
