@@ -863,7 +863,7 @@ func (c *Client) openCLIStream(
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, backoff.Permanent(ctxErr)
 		}
-		if _, busy := errors.AsType[*OperationInProgressError](err); !busy {
+		if _, busy := errors.AsType[*OperationInProgressError](err); !busy || c.busyWaitLimit < 0 {
 			return nil, backoff.Permanent(err)
 		}
 		return nil, err

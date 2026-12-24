@@ -31,10 +31,10 @@ func TestMCPOperationResponseFailures(t *testing.T) {
 		return readMCPOperationJSON[slackSettingsResponse](ctx, client, method, path, nil, http.StatusOK)
 	}
 	for _, tt := range []struct {
-		name, method, body, want, path string
-		status                         int
-		interrupted, wantErr           bool
-		read                           func(context.Context, *daemonclient.Client, string, string) (*mcpserver.OperationResult, error)
+		name, method, body, want, path, text string
+		status                               int
+		interrupted, wantErr                 bool
+		read                                 func(context.Context, *daemonclient.Client, string, string) (*mcpserver.OperationResult, error)
 	}{
 		{
 			name: "post-commit credential conflict", method: http.MethodPatch,
@@ -89,6 +89,12 @@ func TestMCPOperationResponseFailures(t *testing.T) {
 			path: "/api/v1/settings", status: http.StatusOK, read: settings,
 		},
 		{
+			name: "busy archive", method: http.MethodGet,
+			body: `{"error":"operation_in_progress","message":"msgvault import-mbox has been running for 19s"}`, want: `{"error":"operation_in_progress","operation_may_have_completed":false}`,
+			text: "daemon busy: msgvault import-mbox has been running for 19s; retry later",
+			path: "/api/v1/settings", status: http.StatusServiceUnavailable, read: settings,
+		},
+		{
 			name: "read validation failure", method: http.MethodGet,
 			body: `{"error":"validation_failed"}`, want: `{"error":"validation_failed","operation_may_have_completed":false}`,
 			path: "/api/v1/settings", status: http.StatusUnprocessableEntity, read: settings,
@@ -119,6 +125,7 @@ func TestMCPOperationResponseFailures(t *testing.T) {
 			encoded, err := json.Marshal(result.Output)
 			requirements.NoError(err)
 			assertions.JSONEq(tt.want, string(encoded))
+			assertions.Equal(tt.text, result.Text)
 		})
 	}
 }

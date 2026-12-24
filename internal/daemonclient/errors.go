@@ -145,7 +145,7 @@ type OperationInProgressError struct {
 }
 
 func (e *OperationInProgressError) Error() string {
-	return "daemon busy: " + e.Message
+	return "daemon busy: " + e.Message + "; retry later"
 }
 
 // APIErrorCode returns the daemon's stable machine-readable busy code.

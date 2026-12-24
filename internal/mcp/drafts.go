@@ -150,7 +150,7 @@ func draftToolHandler(command, positional string) catalogToolHandler {
 				}
 				return toolErrorResult(message), nil
 			}
-			return nil, newInternalError("run "+command, err)
+			return dependencyError("run "+command, err)
 		}
 		raw := jsontext.Value(strings.TrimSpace(result.Stdout))
 		if raw.IsValid() && len(raw) > 0 {
