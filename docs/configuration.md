@@ -3271,7 +3271,8 @@ either option:
 
 Both options load `config.toml` and store all data (database, tokens, and
 attachments) in the directory you specify. When both are set, `--home` takes
-priority over `MSGVAULT_HOME`.
+priority over `MSGVAULT_HOME`. A relative path starts from the directory you run
+the command in.
 
 The home directory or `[data].data_dir` can be a symlink to an existing
 directory; local daemon bookkeeping resolves the symlink and checks ownership

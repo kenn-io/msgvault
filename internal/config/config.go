@@ -1072,10 +1072,11 @@ func (s *SyncConfig) Validate() error {
 }
 
 // DefaultHome returns the default msgvault home directory.
-// Respects MSGVAULT_HOME environment variable and expands ~ in its value.
+// Respects MSGVAULT_HOME environment variable, expands ~ in its value and
+// makes a relative one absolute.
 func DefaultHome() string {
 	if h := os.Getenv("MSGVAULT_HOME"); h != "" {
-		return expandPath(h)
+		return expandHomePath(h)
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -1168,7 +1169,7 @@ func loadWithOverrides(path, homeDir string, overrides RuntimeOverrides) (*Confi
 
 	// --home overrides the default home directory, just like MSGVAULT_HOME.
 	if homeDir != "" {
-		homeDir = expandPath(homeDir)
+		homeDir = expandHomePath(homeDir)
 		cfg.HomeDir = homeDir
 		cfg.Data.DataDir = homeDir
 	}
@@ -1178,7 +1179,8 @@ func loadWithOverrides(path, homeDir string, overrides RuntimeOverrides) (*Confi
 	} else {
 		// Expand ~ for explicit paths (e.g. --config "~/.msgvault/config.toml"
 		// where the shell didn't expand it, or on Windows where ~ is never expanded).
-		path = expandPath(path)
+		// The home directory can come from this path, so it is absolute too.
+		path = expandHomePath(path)
 	}
 
 	if _, err := os.Stat(path); os.IsNotExist(err) {
@@ -1242,7 +1244,7 @@ func LoadClientConfigFile(snapshot ConfigFile, homeDir string) (*Config, error) 
 func loadConfigFileLenient(snapshot ConfigFile, homeDir string, overrides *RuntimeOverrides) (*Config, error) {
 	cfg := NewDefaultConfig()
 	if homeDir != "" {
-		homeDir = expandPath(homeDir)
+		homeDir = expandHomePath(homeDir)
 		cfg.HomeDir = homeDir
 		cfg.Data.DataDir = homeDir
 	}
@@ -3179,6 +3181,20 @@ func expandPath(path string) string {
 		path = path[1 : len(path)-1]
 	}
 	return ExpandTilde(path)
+}
+
+// expandHomePath is expandPath for the home directory: a relative path becomes
+// absolute against the working directory. The daemon runs in the background and
+// keeps its runtime records under this directory, so it needs one fixed place.
+func expandHomePath(path string) string {
+	path = expandPath(path)
+	if path == "" || filepath.IsAbs(path) {
+		return path
+	}
+	if abs, err := filepath.Abs(path); err == nil {
+		return abs
+	}
+	return path
 }
 
 // ExpandTilde replaces a leading "~" with the user's home directory. Unlike

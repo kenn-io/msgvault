@@ -1615,6 +1615,37 @@ func TestLoadWithHomeDirExpandsTilde(t *testing.T) {
 	assert.Equal(expected, cfg.Data.DataDir)
 }
 
+func TestLoadRelativeHomeIsAbsolute(t *testing.T) {
+	t.Chdir(t.TempDir())
+	wd, err := os.Getwd()
+	require.NoError(t, err)
+	want := filepath.Join(wd, "vault")
+	require.NoError(t, os.Mkdir(want, 0o700))
+	configPath := filepath.Join(want, "config.toml")
+	require.NoError(t, os.WriteFile(configPath, []byte("[sync]\nrate_limit_qps = 42\n"), 0o600))
+
+	for _, tt := range []struct {
+		name, env, config, home string
+	}{
+		{name: "MSGVAULT_HOME", env: "./vault"},
+		{name: "--home", home: "./vault"},
+		{name: "--config", config: "vault/config.toml"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			assert := assert.New(t)
+			t.Setenv("MSGVAULT_HOME", tt.env)
+
+			cfg, err := Load(tt.config, tt.home)
+			require.NoError(t, err)
+
+			assert.Equal(want, cfg.HomeDir)
+			assert.Equal(want, cfg.Data.DataDir)
+			assert.Equal(configPath, cfg.ConfigFilePath())
+			assert.Equal(42, cfg.Sync.RateLimitQPS)
+		})
+	}
+}
+
 // TestLoadDeprecatedMCPEnabled verifies that old config files containing the
 // removed mcp_enabled field still load successfully. BurntSushi/toml silently
 // ignores unknown keys, so existing configs should not break after the field
