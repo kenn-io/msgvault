@@ -1,9 +1,12 @@
 package beeper_test
 
 import (
+	"database/sql"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -2933,45 +2936,226 @@ func TestReanchorKeepHistorySkipsOlderMessagesBehindDeepEventOnlyHead(t *testing
 	assert.Equal(1, newCount, "newer message after keep-history must be imported")
 }
 
-func TestReanchorKeepHistoryWithLimitArchivesEveryNewerMessage(t *testing.T) {
-	t.Parallel()
-	require := require.New(t)
-	ctx := t.Context()
-	const chatID = "!kept:example.test"
-	base := time.Now().Add(-12 * 24 * time.Hour).UTC().Truncate(time.Second)
+// newCursorlessKeepHistoryChat archives one message, replaces the live history
+// with msgs as a reinstall does, and re-anchors with keep-history. msgs must
+// end in two events: the overlap scan reads only those, so recovery saves
+// neither an anchor nor a cursor.
+func newCursorlessKeepHistoryChat(t *testing.T, chatID string, base time.Time, msgs []fakeMsg) (*fakeBeeper, *Importer) {
+	t.Helper()
 	f := newFakeBeeper(t)
 	f.pageSize = 1
 	f.addChat(budgetTestChat(chatID, 1, base))
 	imp, _, done := newTestImporter(t, f)
-	defer done()
-	opts := ImportOptions{AccountID: "signal", NoMedia: true}
-	_, err := imp.Import(ctx, opts)
-	require.NoError(err)
+	t.Cleanup(done)
+	_, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal", NoMedia: true})
+	require.NoError(t, err)
 
-	// Only a deletion marker survives the reinstall, so recovery saves neither
-	// an anchor nor a cursor.
 	ch := f.chat(chatID)
-	ch.Msgs = []fakeMsg{{ID: "gone", SortKey: 101, Timestamp: base.Add(time.Minute), IsDeleted: true, SenderID: "@signal_ann:beeper.local"}}
-	ch.LastActivity = base.Add(time.Minute)
-	_, err = imp.Reanchor(ctx, ReanchorOptions{
-		AccountID: "signal", Apply: true,
+	ch.Msgs = msgs
+	ch.LastActivity = msgs[len(msgs)-1].Timestamp
+	applied, err := imp.Reanchor(t.Context(), ReanchorOptions{
+		AccountID: "signal", Apply: true, MaxOverlapPages: 2,
 		Resolutions: map[string]AnchorResolution{chatID: {Kind: AnchorResolutionKeepHistory}},
 	})
-	require.NoError(err)
-	for i := range 4 {
-		f.appendMsg(chatID, fakeMsg{
-			ID: fmt.Sprintf("new-%d", i), SortKey: 200 + i, Timestamp: base.Add(time.Duration(10+i) * time.Minute),
-			Text: "after recovery", SenderID: "@signal_ann:beeper.local", SenderName: "Ann",
+	require.NoError(t, err)
+	require.Zero(t, applied.AnchorsArmed)
+	require.Empty(t, latestBeeperState(t, imp).Chats[chatID].Newest)
+	return f, imp
+}
+
+func keepHistoryTestMsg(id string, sortKey int, at time.Time) fakeMsg {
+	return fakeMsg{ID: id, SortKey: sortKey, Timestamp: at, Text: id, SenderID: "@signal_ann:beeper.local", SenderName: "Ann"}
+}
+
+func keepHistoryTestEvent(id string, sortKey int, at time.Time) fakeMsg {
+	return fakeMsg{ID: id, SortKey: sortKey, Timestamp: at, IsHidden: true, SenderID: "@signal_ann:beeper.local"}
+}
+
+// addBusyEventChat adds a chat holding only an event from today, so a run that
+// visits it moves the discovery watermark without saving an anchor.
+func addBusyEventChat(f *fakeBeeper) {
+	busy := budgetTestChat("!busy:example.test", 1, time.Now().UTC().Truncate(time.Second))
+	busy.Msgs[0].IsHidden = true
+	f.addChat(busy)
+}
+
+func archivedSourceMessageIDs(t *testing.T, imp *Importer, ids ...string) []string {
+	t.Helper()
+	src, err := imp.store.GetOrCreateSource(sourceTypeBeeper, "signal")
+	require.NoError(t, err)
+	archived, err := imp.store.ArchivedSourceMessageIDs(t.Context(), src.ID, ids)
+	require.NoError(t, err)
+	return slices.Sorted(maps.Keys(archived))
+}
+
+func requireChatNotVisited(t *testing.T, f *fakeBeeper, imp *Importer, chatID string) {
+	t.Helper()
+	f.resetRequests()
+	_, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal", NoMedia: true})
+	require.NoError(t, err)
+	for _, req := range f.requests() {
+		path, _, _ := strings.Cut(req, "?")
+		require.NotEqual(t, "/v1/chats/"+chatID, path, "a caught-up quiet chat must not be visited again")
+	}
+}
+
+func TestReanchorKeepHistoryInterruptedWalkArchivesEveryNewerMessage(t *testing.T) {
+	t.Parallel()
+	const chatID = "!kept:example.test"
+	for name, interrupt := range map[string]func(*testing.T, *fakeBeeper, *Importer, ImportOptions){
+		"limit": func(t *testing.T, _ *fakeBeeper, imp *Importer, opts ImportOptions) {
+			t.Helper()
+			opts.Limit = 2
+			_, err := imp.Import(t.Context(), opts)
+			require.NoError(t, err)
+		},
+		"stop": func(t *testing.T, f *fakeBeeper, imp *Importer, opts ImportOptions) {
+			t.Helper()
+			f.mu.Lock()
+			f.pagesServed = 0
+			f.mu.Unlock()
+			opts.ShouldStop = stopAfterMessagePages(f, 2)
+			sum, err := imp.Import(t.Context(), opts)
+			require.NoError(t, err)
+			require.True(t, sum.Stopped)
+		},
+		"fetch failure": func(t *testing.T, f *fakeBeeper, imp *Importer, opts ImportOptions) {
+			t.Helper()
+			f.mu.Lock()
+			f.failMessageListCursor[chatID] = "202"
+			f.mu.Unlock()
+			_, err := imp.Import(t.Context(), opts)
+			var partial *PartialSyncError
+			require.ErrorAs(t, err, &partial)
+			f.mu.Lock()
+			delete(f.failMessageListCursor, chatID)
+			f.mu.Unlock()
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			require := require.New(t)
+			assert := assert.New(t)
+			base := time.Now().Add(-12 * 24 * time.Hour).UTC().Truncate(time.Second)
+			f, imp := newCursorlessKeepHistoryChat(t, chatID, base, []fakeMsg{
+				keepHistoryTestMsg("skipped", 100, base.Add(time.Minute)),
+				keepHistoryTestEvent("event-0", 101, base.Add(2*time.Minute)),
+				keepHistoryTestEvent("event-1", 102, base.Add(3*time.Minute)),
+			})
+			ids := []string{"skipped"}
+			for i := range 4 {
+				m := keepHistoryTestMsg(fmt.Sprintf("new-%d", i), 200+i, base.Add(time.Duration(10+i)*time.Minute))
+				if i == 3 {
+					m.LinkedMessageID = "new-0" // archived only by the resumed walk
+				}
+				f.appendMsg(chatID, m)
+				ids = append(ids, m.ID)
+			}
+			addBusyEventChat(f)
+
+			opts := ImportOptions{AccountID: "signal", NoMedia: true}
+			interrupt(t, f, imp, opts)
+			require.Equal([]string{"new-2", "new-3"}, archivedSourceMessageIDs(t, imp, ids...))
+
+			_, err := imp.Import(t.Context(), opts)
+			require.NoError(err)
+			assert.Equal([]string{"new-0", "new-1", "new-2", "new-3"}, archivedSourceMessageIDs(t, imp, ids...),
+				"the next sync must fetch the rest and keep skipping the older history")
+			var parent sql.NullString
+			require.NoError(imp.store.DB().QueryRowContext(t.Context(), `
+				SELECT p.source_message_id FROM messages m LEFT JOIN messages p ON p.id = m.reply_to_message_id
+				WHERE m.source_message_id = 'new-3'`).Scan(&parent))
+			assert.Equal("new-0", parent.String)
+			requireChatNotVisited(t, f, imp, chatID)
 		})
 	}
+}
 
+// Events save no anchor, so a walk that stops among them has no verified
+// position. It must still resume after another chat moves the watermark past
+// the kept chat.
+func TestReanchorKeepHistoryResumesBehindEventsAfterLimit(t *testing.T) {
+	t.Parallel()
+	const chatID = "!kept:example.test"
+	for name, behindEvents := range map[string][]string{
+		"messages behind the events": {"new-0", "new-1"},
+		"only events":                {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			require := require.New(t)
+			assert := assert.New(t)
+			base := time.Now().Add(-12 * 24 * time.Hour).UTC().Truncate(time.Second)
+			f, imp := newCursorlessKeepHistoryChat(t, chatID, base, []fakeMsg{
+				keepHistoryTestEvent("event-0", 101, base.Add(2*time.Minute)),
+				keepHistoryTestEvent("event-1", 102, base.Add(3*time.Minute)),
+			})
+			for i, id := range behindEvents {
+				f.appendMsg(chatID, keepHistoryTestMsg(id, 200+i, base.Add(time.Duration(10+i)*time.Minute)))
+			}
+			for i := range 3 {
+				f.appendMsg(chatID, keepHistoryTestEvent(fmt.Sprintf("later-event-%d", i), 300+i, base.Add(time.Duration(20+i)*time.Minute)))
+			}
+			addBusyEventChat(f)
+
+			opts := ImportOptions{AccountID: "signal", NoMedia: true}
+			limited := opts
+			limited.Limit = 2
+			sum, err := imp.Import(t.Context(), limited)
+			require.NoError(err)
+			require.Zero(sum.MessagesAdded)
+
+			// This message arrives above the saved position, in a chat that is
+			// already too quiet to be listed.
+			f.appendMsg(chatID, keepHistoryTestMsg("late", 400, base.Add(30*time.Minute)))
+			_, err = imp.Import(t.Context(), opts)
+			require.NoError(err)
+			assert.Subset(archivedSourceMessageIDs(t, imp, "new-0", "new-1", "late"), behindEvents,
+				"the next sync must resume behind the events")
+			_, err = imp.Import(t.Context(), opts)
+			require.NoError(err)
+			assert.ElementsMatch(append([]string{"late"}, behindEvents...),
+				archivedSourceMessageIDs(t, imp, "new-0", "new-1", "late"))
+			requireChatNotVisited(t, f, imp, chatID)
+		})
+	}
+}
+
+func TestReanchorKeepHistoryWalkResumesAfterChatReturns(t *testing.T) {
+	t.Parallel()
+	require := require.New(t)
+	const chatID, other = "!kept:example.test", "!other:example.test"
+	base := time.Now().Add(-12 * 24 * time.Hour).UTC().Truncate(time.Second)
+	f, imp := newCursorlessKeepHistoryChat(t, chatID, base, []fakeMsg{
+		keepHistoryTestEvent("event-0", 101, base.Add(2*time.Minute)),
+		keepHistoryTestEvent("event-1", 102, base.Add(3*time.Minute)),
+	})
+	for i := range 4 {
+		f.appendMsg(chatID, keepHistoryTestMsg(fmt.Sprintf("new-%d", i), 200+i, base.Add(time.Duration(10+i)*time.Minute)))
+	}
+	f.addChat(budgetTestChat(other, 1, time.Now().UTC().Truncate(time.Second)))
+	opts := ImportOptions{AccountID: "signal", NoMedia: true}
 	limited := opts
 	limited.Limit = 2
-	_, err = imp.Import(ctx, limited)
+	_, err := imp.Import(t.Context(), limited)
 	require.NoError(err)
-	_, err = imp.Import(ctx, opts)
+
+	f.mu.Lock()
+	all := f.chats
+	f.chats = all[1:]
+	f.mu.Unlock()
+	_, err = imp.Import(t.Context(), opts)
 	require.NoError(err)
-	require.Equal(5, countBeeperMessages(t, imp), "the archived message and all four newer ones")
+	require.True(latestBeeperState(t, imp).Chats[chatID].Gone)
+
+	f.mu.Lock()
+	f.chats = all
+	f.mu.Unlock()
+	f.appendMsg(chatID, keepHistoryTestEvent("return", 300, time.Now().UTC().Truncate(time.Second)))
+	_, err = imp.Import(t.Context(), opts)
+	require.NoError(err)
+	require.Equal([]string{"new-0", "new-1", "new-2", "new-3"},
+		archivedSourceMessageIDs(t, imp, "new-0", "new-1", "new-2", "new-3"))
 }
 
 func TestReanchorBackfillWithLimitAdvancesPastDeepEventOnlyHead(t *testing.T) {

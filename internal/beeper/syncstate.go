@@ -24,7 +24,8 @@ type ChatState struct {
 	TailProbeCursor string `json:"tail_probe_cursor,omitempty"`
 	Done            bool   `json:"done,omitzero"`
 	// NewerPending records that the last visit stopped, usually at a run's
-	// message limit, before it reached the chat's newest message. The next run
+	// message limit, before it reached the chat's newest message, or resumed a
+	// walk below messages that may have arrived since. The next run
 	// visits the chat even when it is Done and too quiet to be listed. Clearing
 	// Done instead would walk history again, including history a re-anchor chose
 	// to skip.
@@ -64,12 +65,19 @@ type ChatState struct {
 	// probeChatTail advances Oldest across pages of already-archived messages
 	// until it reaches unarchived history or exhausts history.
 	OldestUncertain bool `json:"oldest_uncertain,omitzero"`
-	// UnverifiedBackfillCursor resumes a bounded backfill walk that has so far
-	// seen only non-persisted events before any anchor probe could be armed.
-	// Excluded from hasSavedSyncPositions so bounded runs advance through
-	// event-only pages without tripping verifyArchivedSample; cleared once an
-	// anchor is armed or the walk finishes.
+	// UnverifiedBackfillCursor resumes a history walk that must not save
+	// Oldest: one that has so far seen only non-persisted events before any
+	// anchor probe could be armed, or a keep-history walk, which stays Done and
+	// ends at ReconcileAfter. Excluded from hasSavedSyncPositions so bounded
+	// runs advance through event-only pages without tripping
+	// verifyArchivedSample; cleared once Oldest takes over or the walk finishes.
 	UnverifiedBackfillCursor string `json:"unverified_backfill_cursor,omitempty"`
+}
+
+// walkUnfinished reports whether a history walk still has pages to read. A
+// keep-history walk leaves Done set, so its saved cursor is the only sign.
+func (cs *ChatState) walkUnfinished() bool {
+	return !cs.Done || cs.UnverifiedBackfillCursor != ""
 }
 
 func (cs *ChatState) markUnfinished(messageID string, timestamp time.Time) {
