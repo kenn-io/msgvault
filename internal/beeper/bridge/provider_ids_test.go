@@ -1,4 +1,4 @@
-package beeper
+package bridge
 
 import (
 	"encoding/json"
@@ -73,7 +73,7 @@ func TestProviderUserIDNamespacesEveryForm(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			assert := assert.New(t)
-			assert.Equal(test.want, providerUserIDScoped(
+			assert.Equal(test.want, ProviderUserIDScoped(
 				test.serviceSlug, test.accountID, test.scopeKind, test.scopeValue, test.user))
 		})
 	}
@@ -87,7 +87,7 @@ func TestProviderUserIDUsesOnlyDocumentedProviderID(t *testing.T) {
 		Raw: json.RawMessage(`{"providerUserID":"wrong-key","networkUserID":"also-wrong"}`),
 	}
 	assert.Equal("beeper:13:slack-account:25:@slack_alice:beeper.local",
-		providerUserIDScoped("slack", "slack-account", new("account"), new("slack-account"), user),
+		ProviderUserIDScoped("slack", "slack-account", new("account"), new("slack-account"), user),
 		"undocumented raw fields must never become automatic identity keys")
 }
 
@@ -99,9 +99,9 @@ func TestProviderUserIDNamespacesNativeIDByObservedScope(t *testing.T) {
 		Raw: json.RawMessage(`{"providerID":"same-native-id"}`),
 	}
 	assert.Equal("provider:5:slack:7:account:11:workspace-a:14:same-native-id",
-		providerUserIDScoped("slack", "account-a", new("account"), new("workspace-a"), user))
+		ProviderUserIDScoped("slack", "account-a", new("account"), new("workspace-a"), user))
 	assert.Equal("provider:5:slack:7:account:11:workspace-b:14:same-native-id",
-		providerUserIDScoped("slack", "account-b", new("account"), new("workspace-b"), user))
+		ProviderUserIDScoped("slack", "account-b", new("account"), new("workspace-b"), user))
 }
 
 func TestBridgePrefixAndMatrixServerFromUserID(t *testing.T) {
@@ -143,12 +143,12 @@ func TestTelegramSharedKey(t *testing.T) {
 		{"other service", "discord", "@telegram_482111:beeper.local", `{"providerID":"482111"}`, ""},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			assert.Equal(t, test.want, telegramSharedKey(test.service, &wire.User{ID: test.id, Raw: []byte(test.raw)}))
+			assert.Equal(t, test.want, TelegramSharedKey(test.service, &wire.User{ID: test.id, Raw: []byte(test.raw)}))
 		})
 	}
 	for _, localpart := range []string{"-2", "2:server", "２"} {
 		t.Run("localpart="+localpart, func(t *testing.T) {
-			assert.Empty(t, telegramUserKey(localpart))
+			assert.Empty(t, TelegramUserKey(localpart))
 		})
 	}
 }

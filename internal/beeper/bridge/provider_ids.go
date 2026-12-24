@@ -1,4 +1,4 @@
-package beeper
+package bridge
 
 import (
 	"encoding/json/jsontext"
@@ -32,34 +32,34 @@ import (
 // guessed values can auto-link unrelated participants.
 const providerNativeKey = "providerID"
 
-// telegramSharedKey has no account scope: Telegram user IDs are global,
+// TelegramSharedKey has no account scope: Telegram user IDs are global,
 // so export users can link to Beeper users across logins.
-func telegramSharedKey(serviceSlug string, u *wire.User) string {
+func TelegramSharedKey(serviceSlug string, u *wire.User) string {
 	if serviceSlug != "telegram" {
 		return ""
 	}
-	native, _ := providerNativeUserID(u.Raw)
+	native, _ := ProviderNativeUserID(u.Raw)
 	localpart, _, _ := splitMatrixUserID(u.ID)
 	localID, found := strings.CutPrefix(localpart, "telegram_")
 	if !found {
 		localID = ""
 	}
 	for _, digits := range []string{native, localID} {
-		if key := telegramUserKey(digits); key != "" {
+		if key := TelegramUserKey(digits); key != "" {
 			return key
 		}
 	}
 	return ""
 }
 
-func telegramUserKey(digits string) string {
+func TelegramUserKey(digits string) string {
 	if digits == "" || strings.IndexFunc(digits, func(r rune) bool { return r < '0' || r > '9' }) != -1 {
 		return ""
 	}
-	return providerIdentityKey("telegram", "service", "", digits)
+	return ProviderIdentityKey("telegram", "service", "", digits)
 }
 
-// providerUserIDScoped returns the namespaced stable identity for u.
+// ProviderUserIDScoped returns the namespaced stable identity for u.
 // serviceSlug is the resolved communication-service slug, or "" when the
 // bridge could not be classified; an unclassified service falls back to the
 // account-scoped Beeper user ID because a native ID with no service to
@@ -70,14 +70,14 @@ func telegramUserKey(digits string) string {
 // account or a Matrix server) add that scope to the key. When no stronger
 // scope is observed, the Beeper account supplies the namespace. Beeper's own
 // fallback IDs are always account-scoped when an account is available.
-func providerUserIDScoped(
+func ProviderUserIDScoped(
 	serviceSlug, accountID string, scopeKind, scopeValue *string, u *wire.User,
 ) string {
 	if u == nil || strings.TrimSpace(u.ID) == "" {
 		return ""
 	}
 	if serviceSlug != "" {
-		if native, ok := providerNativeUserID(u.Raw); ok {
+		if native, ok := ProviderNativeUserID(u.Raw); ok {
 			kind, value := "service", ""
 			if scopeKind != nil && scopeValue != nil &&
 				strings.TrimSpace(*scopeKind) != "" && strings.TrimSpace(*scopeValue) != "" {
@@ -88,23 +88,23 @@ func providerUserIDScoped(
 				// becoming an automatic cross-account link.
 				kind, value = "account", account
 			}
-			return providerIdentityKey(serviceSlug, kind, value, native)
+			return ProviderIdentityKey(serviceSlug, kind, value, native)
 		}
 	}
 	return beeperidentity.Fallback(accountID, u.ID)
 }
 
-// providerIdentityKey uses length-delimited components. Separating fields
+// ProviderIdentityKey uses length-delimited components. Separating fields
 // with a raw colon is not collision-safe because service, scope, and provider
 // values can contain that character.
-func providerIdentityKey(serviceSlug, scopeKind, scopeValue, native string) string {
+func ProviderIdentityKey(serviceSlug, scopeKind, scopeValue, native string) string {
 	return store.ProviderIdentityKey(serviceSlug, scopeKind, scopeValue, native)
 }
 
-// providerNativeUserID reads the documented providerID field from a raw user
+// ProviderNativeUserID reads the documented providerID field from a raw user
 // payload. Unknown fields are intentionally ignored: a guessed provider key
 // can turn an unrelated value into an automatic identity link.
-func providerNativeUserID(raw jsontext.Value) (string, bool) {
+func ProviderNativeUserID(raw jsontext.Value) (string, bool) {
 	if len(raw) == 0 {
 		return "", false
 	}

@@ -16,6 +16,7 @@ import (
 	"github.com/cenkalti/backoff/v7"
 
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
+	"go.kenn.io/msgvault/internal/beeper/bridge"
 	"go.kenn.io/msgvault/internal/beeper/wire"
 	"go.kenn.io/msgvault/internal/rederive"
 	"go.kenn.io/msgvault/internal/store"
@@ -1338,7 +1339,7 @@ func (imp *Importer) ensureConversation(
 	}
 	var bridgePrefix string
 	if membershipComplete {
-		bridgePrefix = participantBridgePrefix(detail.Participants.Items)
+		bridgePrefix = bridge.ParticipantPrefix(detail.Participants.Items)
 	}
 	if needsMembers {
 		if err := imp.store.SetConversationRosterRepairPendingContext(ctx, convID, true); err != nil {
@@ -1448,7 +1449,7 @@ func (imp *Importer) refreshConversationPolicyAndRoster(ctx context.Context, sou
 	items := slices.Clone(detail.Participants.Items)
 	slices.SortStableFunc(items, func(a, b wire.Participant) int { return strings.Compare(a.ID, b.ID) })
 	keys := imp.rosterKeys(items)
-	bridgePrefix := participantBridgePrefix(detail.Participants.Items)
+	bridgePrefix := bridge.ParticipantPrefix(detail.Participants.Items)
 	err = imp.resolveRosterMembers(ctx, sourceID, convID, provider, detail, items, keys, opts, bridgePrefix, true)
 	if err == nil {
 		var owners map[string]int64

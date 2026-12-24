@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/beeper/bridge"
 	"go.kenn.io/msgvault/internal/beeper/wire"
 	"go.kenn.io/msgvault/internal/beeperidentity"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
@@ -296,7 +297,7 @@ func TestObservationDedupKeepsChangedProviderIdentity(t *testing.T) {
 	require.NotNil(second[0].Observation.ProviderUserID)
 	assert.NotEqual(fallbackID, *second[0].Observation.ProviderUserID)
 	assert.Equal(
-		providerIdentityKey("telegram", "account", "telegram", "native-user-id"),
+		bridge.ProviderIdentityKey("telegram", "account", "telegram", "native-user-id"),
 		*second[0].Observation.ProviderUserID,
 	)
 }

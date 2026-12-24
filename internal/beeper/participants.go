@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"go.kenn.io/msgvault/internal/beeper/bridge"
 	"go.kenn.io/msgvault/internal/beeper/wire"
 	"go.kenn.io/msgvault/internal/beeperidentity"
 	"go.kenn.io/msgvault/internal/store"
@@ -333,7 +334,7 @@ func (r *participantResolver) useMessageRoster(ctx context.Context, sourceID int
 			r.roomOwners[key] = true
 		}
 	}
-	bridgePrefix := participantBridgePrefix(ch.Participants.Items)
+	bridgePrefix := bridge.ParticipantPrefix(ch.Participants.Items)
 	for _, item := range ch.Participants.Items {
 		if strings.HasPrefix(item.PhoneNumber, "+") || strings.Contains(item.Email, "@") {
 			key := r.identifierForUser(item.ID)

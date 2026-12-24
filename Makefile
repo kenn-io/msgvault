@@ -120,6 +120,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/attachmentverify \
 	./internal/backupapp \
 	./internal/beeper \
+	./internal/beeper/bridge \
 	./internal/bland \
 	./internal/cachebuild \
 	./internal/cacheops \

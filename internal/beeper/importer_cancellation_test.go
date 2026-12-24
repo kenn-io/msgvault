@@ -138,7 +138,7 @@ func TestEnsureConversationCancellation(t *testing.T) {
 				_, err := imp.res.resolveUser(t.Context(), &detail.Participants.Items[i].User)
 				require.NoError(err)
 			}
-			_, _, err = imp.obs.services.resolveBridge(ctx, "telegram", "Telegram", "telegram")
+			_, _, err = imp.obs.services.ResolveBridge(ctx, "telegram", "Telegram", "telegram")
 			require.NoError(err)
 
 			work := &rosterWork{}

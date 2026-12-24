@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 
+	"go.kenn.io/msgvault/internal/beeper/bridge"
 	"go.kenn.io/msgvault/internal/beeper/wire"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -45,7 +46,7 @@ func rosterSignature(ch *wire.Chat, accountID string) string {
 	}
 	members := make([]jsontext.Value, 0, len(ch.Participants.Items))
 	for _, p := range ch.Participants.Items {
-		native, _ := providerNativeUserID(p.Raw)
+		native, _ := bridge.ProviderNativeUserID(p.Raw)
 		data, _ := json.Marshal(member{p.ID, p.Username, p.PhoneNumber, p.Email, p.FullName, native, p.IsSelf, p.IsAdmin}, json.Deterministic(true))
 		members = append(members, data)
 	}
@@ -61,7 +62,7 @@ func rosterSignature(ch *wire.Chat, accountID string) string {
 }
 
 func rosterMemberSignature(u *wire.User, ch *wire.Chat, accountID, bridgePrefix string) string {
-	native, _ := providerNativeUserID(u.Raw)
+	native, _ := bridge.ProviderNativeUserID(u.Raw)
 	projection := struct {
 		ID, Username, Phone, Email, Name, Native, Network, Account, Bridge string
 		Self                                                               bool
@@ -318,7 +319,7 @@ func (imp *Importer) refreshRosterProof(ctx context.Context, sourceID, convID in
 	}
 	bridgePrefix := ""
 	if !detail.Participants.HasMore {
-		bridgePrefix = participantBridgePrefix(detail.Participants.Items)
+		bridgePrefix = bridge.ParticipantPrefix(detail.Participants.Items)
 	}
 	full, err := imp.store.ConversationFullEligibleContext(ctx, convID)
 	if err != nil {

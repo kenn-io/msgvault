@@ -4,12 +4,13 @@ import (
 	"context"
 	"fmt"
 
+	"go.kenn.io/msgvault/internal/beeper/bridge"
 	"go.kenn.io/msgvault/internal/store"
 )
 
 // LinkTelegramUser records an export user's shared Telegram identity and matches it.
 func LinkTelegramUser(ctx context.Context, st *store.Store, sourceID, participantID int64, nativeID string) error {
-	key := telegramUserKey(nativeID)
+	key := bridge.TelegramUserKey(nativeID)
 	if key == "" {
 		return nil
 	}

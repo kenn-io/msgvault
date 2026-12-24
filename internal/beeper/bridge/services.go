@@ -1,4 +1,5 @@
-package beeper
+// Package bridge resolves Beeper services and provider-scoped identities.
+package bridge
 
 import (
 	"context"
@@ -37,16 +38,16 @@ type bridgeKey struct {
 	bridgePrefix string
 }
 
-type bridgeServiceResolver struct {
-	store *store.Store
+type Resolver struct {
+	Store *store.Store
 	// cache holds resolved services, including the nil result for a bridge
 	// that could not be classified, so an unusable account id costs one
 	// lookup per run rather than one per chat.
 	cache map[bridgeKey]*store.CommunicationService
 }
 
-func newBridgeServiceResolver(s *store.Store) *bridgeServiceResolver {
-	return &bridgeServiceResolver{store: s, cache: map[bridgeKey]*store.CommunicationService{}}
+func NewResolver(s *store.Store) *Resolver {
+	return &Resolver{Store: s, cache: map[bridgeKey]*store.CommunicationService{}}
 }
 
 // resolve maps a Beeper account to a communication service. ok is false when
@@ -54,13 +55,13 @@ func newBridgeServiceResolver(s *store.Store) *bridgeServiceResolver {
 // observation with no service, which PR 3's normalization and scope
 // validation both support. An unrecognised bridge TYPE is a different case:
 // it is registered as a new service row.
-func (r *bridgeServiceResolver) resolve(
+func (r *Resolver) resolve(
 	ctx context.Context, accountID, network, userID string,
 ) (*store.CommunicationService, bool, error) {
-	return r.resolveBridge(ctx, accountID, network, bridgeServicePrefixFromUserID(userID))
+	return r.ResolveBridge(ctx, accountID, network, ServicePrefixFromUserID(userID))
 }
 
-func (r *bridgeServiceResolver) resolveBridge(
+func (r *Resolver) ResolveBridge(
 	ctx context.Context, accountID, network, bridgePrefix string,
 ) (*store.CommunicationService, bool, error) {
 	bridgePrefix = validBridgeServicePrefix(bridgePrefix)
@@ -98,7 +99,7 @@ func (r *bridgeServiceResolver) resolveBridge(
 // goes through the catalog's slug-or-alias resolution, so twitter/x,
 // gmessages/google-messages, and bsky/bluesky collapse without this package
 // knowing about them.
-func (r *bridgeServiceResolver) lookup(
+func (r *Resolver) lookup(
 	ctx context.Context, accountID, network, bridgePrefix string,
 ) (*store.CommunicationService, error) {
 	for _, candidate := range []struct {
@@ -116,10 +117,10 @@ func (r *bridgeServiceResolver) lookup(
 		var discovered bool
 		var err error
 		if candidate.fallback && bridgePrefix != "" {
-			service, discovered, err = r.store.ResolveCommunicationServiceDiscoveryContext(
+			service, discovered, err = r.Store.ResolveCommunicationServiceDiscoveryContext(
 				ctx, candidate.slug, bridgeDiscoveryProvider, bridgeRoutingFallbackDiscovery)
 		} else {
-			service, err = r.store.ResolveCommunicationServiceContext(ctx, candidate.slug)
+			service, err = r.Store.ResolveCommunicationServiceContext(ctx, candidate.slug)
 		}
 		switch {
 		case err == nil:
@@ -146,7 +147,7 @@ func (r *bridgeServiceResolver) lookup(
 // normalization is "none" so an unknown service can never rewrite an observed
 // value, and scope_policy is "optional" so the account scope is allowed but
 // not demanded.
-func (r *bridgeServiceResolver) register(
+func (r *Resolver) register(
 	ctx context.Context, accountID, network, bridgePrefix string,
 ) (*store.CommunicationService, error) {
 	slug := bridgePrefix
@@ -178,10 +179,10 @@ func (r *bridgeServiceResolver) register(
 	var created bool
 	var err error
 	if bridgePrefix == "" {
-		service, created, err = r.store.EnsureDiscoveredCommunicationServiceContext(
+		service, created, err = r.Store.EnsureDiscoveredCommunicationServiceContext(
 			ctx, input, bridgeDiscoveryProvider, bridgeRoutingFallbackDiscovery)
 	} else {
-		service, created, err = r.store.EnsureCommunicationServiceContext(ctx, input)
+		service, created, err = r.Store.EnsureCommunicationServiceContext(ctx, input)
 	}
 	if err != nil {
 		// A malformed slug or an alias collision must not stop messages being
@@ -200,15 +201,15 @@ func (r *bridgeServiceResolver) register(
 	return service, nil
 }
 
-// participantBridgePrefix finds the bridge type before participant capture
+// ParticipantPrefix finds the bridge type before participant capture
 // starts. Self users often have an unqualified @me ID and appear first. A
 // shared qualified prefix prevents an opaque account fallback from being
 // registered for the whole chat; disagreement is ambiguous and returns no
 // hint, so each qualified participant still uses its own prefix.
-func participantBridgePrefix(participants []wire.Participant) string {
+func ParticipantPrefix(participants []wire.Participant) string {
 	var shared string
 	for i := range participants {
-		prefix := bridgeServicePrefixFromUserID(participants[i].ID)
+		prefix := ServicePrefixFromUserID(participants[i].ID)
 		if prefix == "" {
 			continue
 		}
@@ -223,7 +224,7 @@ func participantBridgePrefix(participants []wire.Participant) string {
 	return shared
 }
 
-func bridgeServicePrefixFromUserID(userID string) string {
+func ServicePrefixFromUserID(userID string) string {
 	return validBridgeServicePrefix(bridgePrefixFromUserID(userID))
 }
 
@@ -234,7 +235,7 @@ func validBridgeServicePrefix(prefix string) string {
 	return prefix
 }
 
-// serviceScope derives the scope an observation is addressed in, honouring
+// ServiceScope derives the scope an observation is addressed in, honouring
 // the service's own policy:
 //
 //   - policy "none": no scope. Sending one would fail ValidateServiceScope.
@@ -247,7 +248,7 @@ func validBridgeServicePrefix(prefix string) string {
 // login, not a Slack workspace ID or an IRC network name; labelling it
 // "workspace" would assert a fact we cannot verify. The policy only requires
 // that a scope kind and value exist, not that they match the default.
-func serviceScope(
+func ServiceScope(
 	service *store.CommunicationService, accountID, userID string,
 ) (scopeKind, scopeValue *string) {
 	if service == nil || service.ScopePolicy == store.ScopePolicyNone {
@@ -289,9 +290,9 @@ func serviceSlugCandidate(raw string) string {
 	return slug
 }
 
-// serviceSlugOf returns the slug of service, or "" for a nil service, so
+// ServiceSlugOf returns the slug of service, or "" for a nil service, so
 // callers can namespace a provider ID without a nil check at every site.
-func serviceSlugOf(service *store.CommunicationService) string {
+func ServiceSlugOf(service *store.CommunicationService) string {
 	if service == nil {
 		return ""
 	}

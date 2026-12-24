@@ -39,7 +39,7 @@ func TestImporterScopesEveryStoreOwningHelper(t *testing.T) {
 	requirements.ErrorIs(err, store.ErrSyncRunSuperseded)
 	for name, helperStore := range map[string]*store.Store{
 		"observation recorder": scoped.obs.store,
-		"service resolver":     scoped.obs.services.store,
+		"service resolver":     scoped.obs.services.Store,
 		"identity matcher":     scoped.matcher.store,
 	} {
 		t.Run(name, func(t *testing.T) {
