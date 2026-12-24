@@ -1058,7 +1058,7 @@ func TestSearchMessageBodies_DenseNativeMarkersStayBounded(t *testing.T) {
 		map[string]any{"query": "a"})
 	require.Len(response.Data, 1, "dense body hit")
 	require.NotEmpty(response.Data[0].Matches, "dense body context")
-	assert.LessOrEqual(len(response.Data[0].Matches), query.MessageBodyContextMaxSnippets)
+	assert.LessOrEqual(len(response.Data[0].Matches), bodycontext.MaxSnippets)
 	assert.True(response.Data[0].MatchesTruncated)
 	for _, m := range response.Data[0].Matches {
 		assert.LessOrEqual(len(m.Snippet), searchContextChars)
