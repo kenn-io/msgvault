@@ -98,6 +98,8 @@ func TestListAccountsRetired(t *testing.T) {
 	assert.Regexp(t, `(?m)^9\s+old@example\.com\s+.*retired.*Alice.*7`, table)
 	require.NoError(t, json.Unmarshal([]byte(run("list-accounts", "--json", "--include-retired")), &accounts))
 	require.Len(t, accounts, 5)
+	assert.Equal(t, "restricted@example.com", accounts[4].Email)
+	assert.True(t, accounts[4].Retired)
 	assert.Equal(t, int64(7), accounts[2].MergedIntoSourceID)
 	assert.True(t, accounts[2].HistoryOnly)
 }

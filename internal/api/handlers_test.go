@@ -3919,29 +3919,6 @@ func TestHandleSourceStatus(t *testing.T) {
 	assert.NotEmpty(got.LastSuccessfulSync.ItemErrors[0].CreatedAt, "LastSuccessfulSync.ItemErrors[0].CreatedAt")
 }
 
-func TestHandleSourceStatusMarksRetiredSources(t *testing.T) {
-	t.Parallel()
-	st := testutil.NewTestStore(t)
-	old, err := st.GetOrCreateSource("beeper", "old-bridge")
-	require.NoError(t, err)
-	current, err := st.GetOrCreateSource("beeper", "current-bridge")
-	require.NoError(t, err)
-	_, err = st.MergeSourcesContext(t.Context(), store.MergeSourcesRequest{FromSourceID: old.ID, IntoSourceID: current.ID})
-	require.NoError(t, err)
-
-	srv := NewServer(&config.Config{}, st, nil, testLogger())
-	w := httptest.NewRecorder()
-	srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/sources/status", nil))
-	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-	var resp generated.SourceStatusResponse
-	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
-	retired := make(map[int64]*bool)
-	for _, src := range resp.Sources {
-		retired[src.ID] = src.Retired
-	}
-	assert.Equal(t, map[int64]*bool{old.ID: new(true), current.ID: nil}, retired)
-}
-
 func TestHandleSourceStatusSummarizesUnresolvedMail(t *testing.T) {
 	for _, tc := range []struct {
 		sourceType, syncType string
@@ -9887,7 +9864,7 @@ func TestAppleSourceSchedulingAndTrigger(t *testing.T) {
 			w := httptest.NewRecorder()
 			srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/sources/status", nil))
 			require.Equal(http.StatusOK, w.Code, w.Body.String())
-			var resp SourceStatusResponse
+			var resp generated.SourceStatusResponse
 			require.NoError(json.NewDecoder(w.Body).Decode(&resp))
 			require.Len(resp.Sources, len(sources))
 			var wantIDs, gotIDs []int64
@@ -9896,14 +9873,19 @@ func TestAppleSourceSchedulingAndTrigger(t *testing.T) {
 			}
 			for _, status := range resp.Sources {
 				gotIDs = append(gotIDs, status.ID)
+				if status.Identifier == "retired" {
+					assert.Equal(new(true), status.Retired)
+				} else {
+					assert.Nil(status.Retired, status.Identifier)
+				}
 				assert.Equal(status.Identifier == tc.wantSelected, status.CanSync, status.Identifier)
 				if status.Identifier != tc.wantSelected {
-					assert.Equal("source_not_schedulable", status.SyncUnavailableReason)
+					assert.Equal(new("source_not_schedulable"), status.SyncUnavailableReason)
 				}
 				if tc.name == "local source" {
 					assert.Equal(sources[0].ID, status.ID)
 					assert.True(status.Scheduled)
-					assert.Equal("0 */6 * * *", status.Schedule)
+					assert.Equal(new("0 */6 * * *"), status.Schedule)
 					require.NotNil(status.NextSyncAt)
 					assert.Equal("2026-07-20T00:00:00Z", *status.NextSyncAt)
 					assert.Empty(status.SyncUnavailableReason)

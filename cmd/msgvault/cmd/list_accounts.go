@@ -99,13 +99,10 @@ func outputAccountsTable(stats []accountStats) {
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 	_, _ = fmt.Fprintln(w, "ID\tACCOUNT\tTYPE\tDISPLAY NAME\tMESSAGES\tLAST SYNC\tALIAS\tSTATE")
 
-	var names map[int64]string
-	if slices.ContainsFunc(stats, func(s accountStats) bool { return s.MergedIntoSourceID != 0 }) {
-		names = make(map[int64]string, len(stats))
-		label := func(s string) string { return strings.TrimSpace(textutil.SanitizeTerminal(s)) }
-		for _, s := range stats {
-			names[s.ID] = cmp.Or(label(s.DisplayName), label(s.Email))
-		}
+	names := make(map[int64]string, len(stats))
+	label := func(s string) string { return strings.TrimSpace(textutil.SanitizeTerminal(s)) }
+	for _, s := range stats {
+		names[s.ID] = cmp.Or(label(s.DisplayName), label(s.Email))
 	}
 	for _, s := range stats {
 		displayName := s.DisplayName
@@ -142,6 +139,7 @@ func outputAccountsJSON(stats []accountStats) error {
 			"identifier":            s.Identifier,
 			"alias":                 s.Alias,
 			"history_only":          s.HistoryOnly,
+			"retired":               s.Retired,
 			"reanchor_required":     s.ReanchorRequired,
 			"merged_into_source_id": s.MergedIntoSourceID,
 			keyEmail:                s.Email,
