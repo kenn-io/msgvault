@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -977,7 +978,7 @@ func buildAnchor(ctx context.Context, src Sources, req Request, loc *time.Locati
 		for _, e := range entries {
 			dates[EntryLocalDate(e, loc)] = true
 		}
-		for date := range dates {
+		for _, date := range slices.Sorted(maps.Keys(dates)) {
 			notes, err := dailyNoteEntries(ctx, src, date, loc, out)
 			if err != nil {
 				return err

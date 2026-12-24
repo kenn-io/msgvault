@@ -184,7 +184,7 @@ func TestTimelinePartialUnicodePersonName(t *testing.T) {
 }
 
 func TestTimelineAnchorDailyNotes(t *testing.T) {
-	f, src, _, _, _, _ := seedTimelineArchive(t)
+	f, src, _, msg1, msg2, _ := seedTimelineArchive(t)
 	for _, date := range []string{"2026-10-20", "2026-10-21"} {
 		_, err := f.Store.CreateDailyNoteEntryContext(t.Context(), store.DailyNoteEntryInput{
 			LocalDate: date, Body: "Note for " + date, Author: "owner",
@@ -198,11 +198,17 @@ func TestTimelineAnchorDailyNotes(t *testing.T) {
 	})
 	require.NoError(t, err)
 	var bodies []string
+	var mailIDs []int64
 	for _, entry := range tl.History {
+		if entry.Burst != nil {
+			mailIDs = append(mailIDs, entry.Burst.AnchorMessageID)
+		}
 		if entry.Note != nil {
 			bodies = append(bodies, entry.Note.Body.Text)
 		}
 	}
+	assert.NotEmpty(t, mailIDs)
+	assert.Subset(t, []int64{msg1, msg2}, mailIDs)
 	assert.Equal(t, []string{"Note for 2026-10-21", "Met Alice about Q4 targets"}, bodies)
 }
 
@@ -223,6 +229,27 @@ func TestTimelineAnchorSkippedDate(t *testing.T) {
 	require.Len(t, tl.History, 1)
 	require.NotNil(t, tl.History[0].Note)
 	assert.Equal(t, "2011-12-30", tl.History[0].Note.Body.Text)
+
+	// Mail on the 31st brings in both notes, which share the same midnight.
+	at := time.Date(2011, 12, 31, 14, 0, 0, 0, loc)
+	f.NewMessage().WithSourceMessageID("apia-mail").WithSentAt(at).Create(t, f.Store)
+	projector, err := activity.NewProjector(f.Store, activity.Options{Timezone: loc.String()})
+	require.NoError(t, err)
+	_, err = projector.RunOnce(t.Context())
+	require.NoError(t, err)
+	for range 100 {
+		tl, err := timeline.Build(t.Context(), timeline.Sources{Store: f.Store, Location: loc}, timeline.Request{
+			Around: "2011-12-30", Scope: timeline.Scope{Owner: true},
+		})
+		require.NoError(t, err)
+		var bodies []string
+		for _, entry := range tl.History {
+			if entry.Note != nil {
+				bodies = append(bodies, entry.Note.Body.Text)
+			}
+		}
+		require.Equal(t, []string{"2011-12-30", "2011-12-31"}, bodies)
+	}
 }
 
 func TestTimelineAnchorEqualTimeNoteOrder(t *testing.T) {
