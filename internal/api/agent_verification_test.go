@@ -162,11 +162,14 @@ func TestAgentSearchDoesNotConfirmAHiddenCode(t *testing.T) {
 				tc.srv.Router().ServeHTTP(w, req)
 				require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 				var reply struct {
-					Messages, Results []json.RawMessage
-					Total             *int
-					TotalCount        *int `json:"total_count"`
-					MessageCount      *int `json:"message_count"`
-					Rows              []struct{ Count int }
+					Messages     []json.RawMessage `json:"messages"`
+					Results      []json.RawMessage `json:"results"`
+					Total        *int              `json:"total"`
+					TotalCount   *int              `json:"total_count"`
+					MessageCount *int              `json:"message_count"`
+					Rows         []struct {
+						Count int `json:"count"`
+					} `json:"rows"`
 				}
 				require.NoError(t, json.Unmarshal(w.Body.Bytes(), &reply))
 				rows := len(reply.Messages) + len(reply.Results)
