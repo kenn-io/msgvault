@@ -778,12 +778,12 @@ func (s *Store) decideIdentityMatchCandidateContext(
 				return ErrIdentityMatchAlreadyApplied
 			}
 		}
-		// Only a stable-provider-id candidate that records which stable ID
-		// matched may be accepted without explicit user confirmation; the basis
-		// label alone is caller-supplied and proves nothing.
+		// Automatic matches require a recorded stable ID or a phone
+		// number matched by the address book importer.
+		trustedBasis := current.Basis == IdentityMatchStableProviderID ||
+			(current.Basis == IdentityMatchPhone && current.Source == ProvenanceVCardImport)
 		if state == IdentityMatchStateAccepted && decidedBy != string(ProvenanceUser) &&
-			(current.Basis != IdentityMatchStableProviderID ||
-				current.NormalizedValue == nil ||
+			(!trustedBasis || current.NormalizedValue == nil ||
 				strings.TrimSpace(*current.NormalizedValue) == "") {
 			return ErrIdentityMatchNotAcceptable
 		}
