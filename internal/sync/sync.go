@@ -1767,6 +1767,7 @@ func (s *Syncer) full(
 		errorsBeforePage := state.checkpoint.ErrorsCount
 		result, err := s.processBatch(ctx, state.syncID, source.ID, listResp, labelMap, state.checkpoint, summary)
 		if err == nil {
+			state.checkpoint.MessagesUpdated += result.updated
 			discoveryHealth.observe(s.runPageIdentityDiscovery(ctx, source.ID, result.sourceMessageIDs))
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				err = fmt.Errorf("sync canceled during identity discovery: %w", ctxErr)
@@ -1787,7 +1788,6 @@ func (s *Syncer) full(
 		}
 
 		state.checkpoint.MessagesProcessed += result.processed
-		state.checkpoint.MessagesUpdated += result.updated
 
 		// Report current position date before progress (so UI shows consistent state)
 		if !result.oldestDate.IsZero() {

@@ -2349,6 +2349,50 @@ func TestRecoverExpiredHistoryConsumesChangesAfterSnapshotCursor(t *testing.T) {
 	assert.Equal("2000", refreshed.SyncCursor.String, "persisted history cursor")
 }
 
+func TestRecoveryPausedDuringCatchupDiscovery(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	source := seedConfirmedSentIdentity(t, env)
+	seedMessages(env, 1, 2000, "present")
+	env.Mock.MessagePages = [][]string{{"present"}}
+	env.Mock.HistoryRecords = []gmail.HistoryRecord{historyAdded("msg-sent")}
+	env.Mock.HistoryID = 2000
+	opts := DefaultOptions()
+	opts.OperationID = "catchup-discovery"
+	_, err := env.Store.CreateSyncOperation(source.ID, opts.OperationID)
+	require.NoError(t, err)
+	installFailingIdentityDiscovery(t, env, "fail_catchup_discovery")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	logs := newSyncLogCapture(func(record slog.Record) {
+		if record.Message == identityDiscoveryRetryLogMessage {
+			cancel()
+		}
+	})
+	api := &recoveryProfileSequenceAPI{MockAPI: env.Mock, historyIDs: []uint64{1500, 2000}}
+	_, err = New(api, env.Store, opts).WithLogger(logs.logger()).RecoverExpiredHistory(ctx, source)
+	require.ErrorIs(t, err, context.Canceled)
+	require.NoError(t, env.Store.PauseSyncOperationRuns(t.Context(), opts.OperationID))
+	run, err := env.Store.GetLatestSync(source.ID)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, run.MessagesAdded)
+	assert.Zero(t, run.MessagesProcessed)
+
+	_, err = env.Store.DB().ExecContext(t.Context(), "DROP TRIGGER fail_catchup_discovery")
+	require.NoError(t, err)
+	_, err = New(env.Mock, env.Store, opts).Full(t.Context(), testEmail)
+	require.NoError(t, err)
+	op, err := env.Store.GetSyncOperation(opts.OperationID)
+	require.NoError(t, err)
+	var added int64
+	for _, run := range op.Runs {
+		if run.SyncType == "incremental" {
+			added += run.MessagesAdded
+		}
+	}
+	assert.EqualValues(t, 1, added)
+}
+
 func TestRecoveryYieldDuringCatchup(t *testing.T) {
 	t.Parallel()
 	env := newTestEnv(t)

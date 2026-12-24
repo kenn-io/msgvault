@@ -174,6 +174,19 @@ func (s *Syncer) incrementalWithRecovery(
 
 	var discoveryHealth pageDiscoveryHealth
 
+	// History replays label changes from the same boundary, but skips
+	// messages already stored. Keep their additions even on a partial page.
+	pageStart := *checkpoint
+	failPage := func(err error) {
+		if recovery && ctx.Err() != nil && checkpoint.MessagesAdded != pageStart.MessagesAdded {
+			pageStart.MessagesAdded = checkpoint.MessagesAdded
+			if saveErr := s.store.UpdateSyncCheckpoint(syncID, &pageStart); saveErr != nil {
+				s.logger.Warn("failed to save interrupted Gmail catch-up", "error", saveErr)
+			}
+		}
+		s.failStoppedSync(syncID, err)
+	}
+
 	// Retry earlier acquisition failures inside this scoped run, before history
 	// selection, so an idle mailbox still works off its durable debt.
 	if len(pendingReplayIDs) > 0 {
@@ -191,7 +204,7 @@ func (s *Syncer) incrementalWithRecovery(
 			discoveryHealth.observe(s.runPageIdentityDiscovery(ctx, source.ID, replayedIDs))
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				err := fmt.Errorf("sync canceled during replay identity discovery: %w", ctxErr)
-				s.failStoppedSync(syncID, err)
+				failPage(err)
 				return nil, err
 			}
 		}
@@ -206,6 +219,7 @@ func (s *Syncer) incrementalWithRecovery(
 		pageToken := ""
 
 		for {
+			pageStart = *checkpoint
 			historyResp, err := s.client.ListHistory(ctx, startHistoryID, pageToken)
 			if err != nil {
 				// Check for 404 - history too old
@@ -273,7 +287,7 @@ func (s *Syncer) incrementalWithRecovery(
 			}
 			for _, record := range historyResp.History {
 				if err := s.processLabelChanges(ctx, syncID, source.ID, record, labelMap, existingMap, newMsgThreads, updatedExisting, identityDiscoverySet, checkpoint, summary); err != nil {
-					s.failStoppedSync(syncID, err)
+					failPage(err)
 					return nil, err
 				}
 			}
@@ -302,7 +316,7 @@ func (s *Syncer) incrementalWithRecovery(
 						errMsg := syncItemErrorMessage(fetch.Err, errRawBatchMissing.Error())
 						s.logger.Warn("failed to fetch message", "id", newMsgIDs[i], "error", errMsg)
 						if err := s.recordAcquisitionFailure(syncID, newMsgIDs[i], syncItemPhaseFetch, syncItemKindFetchError, fetch.Err); err != nil {
-							s.failStoppedSync(syncID, err)
+							failPage(err)
 							return nil, err
 						}
 						checkpoint.ErrorsCount++
@@ -321,7 +335,7 @@ func (s *Syncer) incrementalWithRecovery(
 					}
 					_, acquired, recErr := s.recordIngestOutcome(syncID, newMsgIDs[i], err, checkpoint)
 					if recErr != nil {
-						s.failStoppedSync(syncID, recErr)
+						failPage(recErr)
 						return nil, recErr
 					}
 					if !acquired {
@@ -335,7 +349,7 @@ func (s *Syncer) incrementalWithRecovery(
 					s.logger.Warn("failed to batch fetch messages", "error", groups.err)
 					for _, id := range groups.missing {
 						if err := s.recordAcquisitionFailure(syncID, id, syncItemPhaseFetch, syncItemKindBatchFetchError, groups.err); err != nil {
-							s.failStoppedSync(syncID, err)
+							failPage(err)
 							return nil, err
 						}
 					}
@@ -355,7 +369,7 @@ func (s *Syncer) incrementalWithRecovery(
 						s.recordSyncItem(syncID, id, syncItemPhaseDelete, store.SyncRunItemStatusError, syncItemKindDeleteError, err)
 					}
 					checkpoint.ErrorsCount += int64(len(deletedIDs))
-					s.failStoppedSync(syncID, err)
+					failPage(err)
 					return nil, fmt.Errorf("save deleted-message state: %w", err)
 				}
 			}
@@ -368,7 +382,7 @@ func (s *Syncer) incrementalWithRecovery(
 			discoveryHealth.observe(s.runPageIdentityDiscovery(ctx, source.ID, identityDiscoveryIDs))
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				err := fmt.Errorf("sync canceled during identity discovery: %w", ctxErr)
-				s.failStoppedSync(syncID, err)
+				failPage(err)
 				return nil, err
 			}
 
