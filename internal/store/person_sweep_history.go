@@ -650,8 +650,7 @@ func personSweepEmploymentDecisionTx(ctx context.Context, tx *loggedTx, personID
 	var orgID sql.NullInt64
 	var validFrom nullableTimestamp
 	var resolvedAt requiredTimestamp
-	if err := tx.QueryRowContext(ctx, `SELECT d.resolved_organization_id,
-		CASE WHEN d.reason = 'outside-validity' THEN c.valid_until ELSE c.valid_from END, r.resolved_at FROM person_fact_decisions d
+	if err := tx.QueryRowContext(ctx, `SELECT d.resolved_organization_id, CASE WHEN d.reason = 'outside-validity' THEN c.valid_until ELSE c.valid_from END, r.resolved_at FROM person_fact_decisions d
 		JOIN person_fact_resolutions r ON r.id = d.resolution_id
 		JOIN person_fact_claims c ON c.id = d.claim_id
 		WHERE d.person_id = ? AND d.decision_key = ?`, personID, decisionKey).Scan(&orgID, &validFrom, &resolvedAt); err != nil {
