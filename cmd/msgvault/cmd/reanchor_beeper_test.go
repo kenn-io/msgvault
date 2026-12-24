@@ -91,7 +91,7 @@ func TestRunBeeperSyncAccountsReportsPausedReanchorState(t *testing.T) {
 		})
 	require.Len(explicitErrs, 1, "explicit --account targeting a paused source returns an actionable error")
 	assert.Contains(explicitOut.String(), "signal paused: re-anchor required")
-	assert.Contains(explicitErrs[0], "sync-beeper reanchor --account signal")
+	assert.ErrorContains(explicitErrs[0], "sync-beeper reanchor --account signal")
 }
 
 func TestSyncBeeperReanchorSubprocessPreviewAndApply(t *testing.T) {

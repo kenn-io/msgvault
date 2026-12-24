@@ -93,7 +93,7 @@ Examples:
 					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  %s\n", e)
 				}
 				return errors.Join(
-					fmt.Errorf("%d account(s) failed to sync: %s", len(syncErrors), strings.Join(syncErrors, "; ")),
+					fmt.Errorf("%d account(s) failed to sync: %w", len(syncErrors), errors.Join(syncErrors...)),
 					cacheErr,
 				)
 			}
@@ -111,8 +111,8 @@ Examples:
 
 func runBeeperSyncAccounts(ctx context.Context, out io.Writer, s *store.Store, accountIDs []string, explicitSelection bool,
 	importAccount func(context.Context, string) (*beeper.ImportSummary, error),
-) []string {
-	var syncErrors []string
+) []error {
+	var syncErrors []error
 	for _, accountID := range accountIDs {
 		if ctx.Err() != nil {
 			break
@@ -127,7 +127,7 @@ func runBeeperSyncAccounts(ctx context.Context, out io.Writer, s *store.Store, a
 			_, _ = fmt.Fprintf(out, "  %s paused: re-anchor required; run 'msgvault sync-beeper reanchor --account %s' to preview candidate anchors without deleting archived history (keep any --local, --remote, --home, or --config flags used above)\n",
 				safeAccount, safeAccount)
 			if explicitSelection {
-				syncErrors = append(syncErrors, fmt.Sprintf("%s: %v", accountID, err))
+				syncErrors = append(syncErrors, fmt.Errorf("%s: %w", accountID, err))
 			}
 			continue
 		}
@@ -137,7 +137,7 @@ func runBeeperSyncAccounts(ctx context.Context, out io.Writer, s *store.Store, a
 		}
 		writeBeeperRunFailures(ctx, out, s, sum, accountID, "sync-beeper")
 		if err != nil {
-			syncErrors = append(syncErrors, fmt.Sprintf("%s: %v", accountID, err))
+			syncErrors = append(syncErrors, fmt.Errorf("%s: %w", accountID, err))
 		}
 	}
 	return syncErrors
@@ -395,6 +395,10 @@ func filterBeeperReanchorMarkedAccounts(
 	accountIDs []string,
 	imp *beeper.Importer,
 ) ([]string, error) {
+	// Share one short deadline across recovery probes. Source lookups and
+	// healthy accounts keep the rest of the scheduled job's budget.
+	probeCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
 	eligible := make([]string, 0, len(accountIDs))
 	for _, accountID := range accountIDs {
 		source, err := s.GetSourceByTypeAndIdentifier(ctx, sourceTypeBeeper, accountID)
@@ -408,11 +412,22 @@ func filterBeeperReanchorMarkedAccounts(
 		if err != nil {
 			return nil, err
 		}
-		if marked && (imp == nil || imp.ClearVerifiedReanchor(ctx, source.ID, accountID) != nil) {
+		if marked {
+			hint := syncalert.ReanchorHint(source.ID, accountID)
+			if imp != nil {
+				err := imp.ClearVerifiedReanchor(probeCtx, source.ID, accountID)
+				if err == nil {
+					eligible = append(eligible, accountID)
+					continue
+				}
+				if !errors.Is(err, beeper.ErrNeedsReanchor) {
+					reason, hint = err.Error(), recoveryHint(err)
+				}
+			}
 			slog.Warn("skipping scheduled Beeper sync until saved message IDs can be verified",
 				"source_id", source.ID,
 				"account", accountID,
-				"hint", syncalert.ReanchorHint(source.ID, accountID),
+				"hint", hint,
 				"reason", reason)
 			continue
 		}
@@ -510,9 +525,7 @@ func runConfiguredBeeperSync(ctx context.Context, s *store.Store) error {
 		imp = beeper.NewImporter(s, beeperClient(cfg, token))
 	}
 	deadline := time.Now().Add(scheduledBeeperBudget - 15*time.Second)
-	probeCtx, cancel := context.WithDeadline(ctx, deadline)
-	accountIDs, err = filterBeeperReanchorMarkedAccounts(probeCtx, s, accountIDs, imp)
-	cancel()
+	accountIDs, err = filterBeeperReanchorMarkedAccounts(ctx, s, accountIDs, imp)
 	if err != nil {
 		return err
 	}

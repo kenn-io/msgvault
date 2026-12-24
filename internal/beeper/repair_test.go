@@ -685,7 +685,7 @@ func TestFailedReplyRetryAndRepair(t *testing.T) {
 		require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT is_sent FROM messages WHERE source_message_id='m1'").Scan(&sent))
 		assert.Equal(t, want, sent)
 	}
-	for _, status := range []string{"FAIL_PERMANENT", "PENDING", "SUCCESS", "FAIL_RETRIABLE"} {
+	for _, status := range []string{"PENDING", "FAIL_PERMANENT", "", "PENDING", "SUCCESS", "FAIL_RETRIABLE"} {
 		m.SendStatus = status
 		_, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal", Full: true})
 		require.NoError(t, err)

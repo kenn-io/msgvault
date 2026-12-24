@@ -71,7 +71,7 @@ const archivedSampleTolerance = 2 * time.Second
 // probes are ordinary churn (deleted messages or chats) as long as one probe
 // survives; when none does — or none was armed — recently archived messages
 // arbitrate before any stored cursor is trusted.
-func (imp *Importer) verifyAnchors(ctx context.Context, syncID, sourceID int64, accountID string, state *SyncState) error {
+func (imp *Importer) verifyAnchors(ctx context.Context, syncID, sourceID int64, accountID string, state *SyncState, accountErr *error) error {
 	hadAnchors := len(state.Anchors) > 0
 	kept := make([]AnchorProbe, 0, len(state.Anchors))
 	for _, a := range state.Anchors {
@@ -93,7 +93,7 @@ func (imp *Importer) verifyAnchors(ctx context.Context, syncID, sourceID int64, 
 	}
 	state.Anchors = kept
 	if len(kept) == 0 {
-		_, err := imp.verifyArchivedSample(ctx, sourceID, accountID, state, hadAnchors)
+		_, err := imp.verifyArchivedSample(ctx, sourceID, accountID, state, hadAnchors, accountErr)
 		return err
 	}
 	return nil
@@ -123,7 +123,7 @@ func (imp *Importer) verifyAnchorsReadOnly(ctx context.Context, sourceID int64, 
 		}
 	}
 	if survived == 0 {
-		return imp.verifyArchivedSample(ctx, sourceID, accountID, state, hadAnchors)
+		return imp.verifyArchivedSample(ctx, sourceID, accountID, state, hadAnchors, nil)
 	}
 	return true, nil
 }
@@ -147,7 +147,7 @@ func hasSavedSyncPositions(state *SyncState) bool {
 // means the installation was rebuilt and stored cursors must not be trusted.
 // A no-op for accounts with nothing archived yet and no lost verification
 // evidence.
-func (imp *Importer) verifyArchivedSample(ctx context.Context, sourceID int64, accountID string, state *SyncState, hadAnchors bool) (bool, error) {
+func (imp *Importer) verifyArchivedSample(ctx context.Context, sourceID int64, accountID string, state *SyncState, hadAnchors bool, lookupErr *error) (bool, error) {
 	refs, err := imp.store.ListRecentMessagesForSource(ctx, sourceID, 5)
 	if err != nil {
 		return false, err
@@ -188,7 +188,12 @@ func (imp *Importer) verifyArchivedSample(ctx context.Context, sourceID int64, a
 			return false, fmt.Errorf("verify beeper sync anchor: %w", err)
 		}
 	}
-	if _, err := imp.client.GetAccount(ctx, accountID); errors.Is(err, ErrNotFound) {
+	// Normal imports already looked up the account for route verification.
+	if lookupErr == nil {
+		_, err := imp.client.GetAccount(ctx, accountID)
+		lookupErr = &err
+	}
+	if err := *lookupErr; errors.Is(err, ErrNotFound) {
 		page, err := imp.client.SearchChats(ctx, SearchChatsParams{AccountID: accountID})
 		if err != nil {
 			return false, err

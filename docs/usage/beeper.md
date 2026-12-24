@@ -158,8 +158,9 @@ failures, pass the same global options, such as `--local`.
 - Contact names. When you save or rename a contact, the new name replaces the
   phone number or the earlier name from the same Beeper account, on old messages
   too. A name from your imported address book stays.
-- Whether your message was sent. If Beeper couldn't send your reply, the
-  question it answered stays in `msgvault loops list` until a retry succeeds.
+- Pending and failed replies don't close questions in `msgvault loops list`.
+  The next sync picks up delivery changes within 24 hours of the message.
+  For later changes, run `msgvault source beeper sync --full`.
 - Voice-note transcriptions, when Beeper has them, appended to the message body
   so they are searchable.
 - Attachment metadata and eligible downloaded photos, videos, voice notes, and

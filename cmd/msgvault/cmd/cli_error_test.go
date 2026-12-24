@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"bytes"
-	"context"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -26,6 +25,7 @@ import (
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/opserr"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil"
 )
 
 func TestClassifyCLIErrorExitCodesAndHints(t *testing.T) {
@@ -159,11 +159,27 @@ func TestClassifyCLIErrorExitCodesAndHints(t *testing.T) {
 func TestBeeperClosedDesktopCLIHint(t *testing.T) {
 	srv := httptest.NewServer(nil)
 	srv.Close()
-	_, err := beeper.NewClient(srv.URL, func(context.Context) (string, error) { return "test", nil }, 1000).ListAccounts(t.Context())
-	require.Error(t, err)
+	resetSyncBeeperRoutingGlobals(t)
+	cfg := lifecycleTestConfig(t.TempDir())
+	cfg.Analytics.AutoBuildCache = false
+	cfg.Beeper.URL = srv.URL
+	cfg.Beeper.RateLimitQPS = 1000
+	require.NoError(t, beeper.SaveToken(cfg.TokensDir(), "synthetic"))
+	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
+	_, err := st.GetOrCreateSource(sourceTypeBeeper, "signal")
+	require.NoError(t, err)
+	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
+	cmd := newSyncBeeperCmd()
+	cmd.SetContext(withInvocation(t.Context(), testInvocationWithConfig(cfg)))
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&out)
+	cmd.SetArgs([]string{"--account", "signal"})
+	err = cmd.Execute()
+	require.ErrorContains(t, err, "1 account(s) failed to sync")
 	for _, subprocess := range []string{"", strconv.Itoa(os.Getppid())} {
 		t.Setenv(daemonCLISubprocessEnv, subprocess)
-		got := classifyCLIError(&cobra.Command{Use: "sync-beeper"}, err)
+		got := classifyCLIError(cmd, err)
 		assert.Equal(t, 7, got.ExitCode)
 		assert.Equal(t, "open Beeper Desktop; if it's already open, check [beeper].url in config.toml", got.Hint)
 	}

@@ -204,8 +204,16 @@ func TestVerifyAnchorsChatChurnVsReinstall(t *testing.T) {
 	original := f.chats[0]
 	f.chats = nil
 	f.mu.Unlock()
+	f.resetRequests()
 	_, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.ErrorIs(err, ErrAccountNotConnected)
+	lookups := 0
+	for _, path := range f.requests() {
+		if path == "/v1/accounts/signal" {
+			lookups++
+		}
+	}
+	require.Equal(1, lookups)
 	require.Contains(err.Error(), "signal is not connected in Beeper")
 	key := store.BeeperReanchorMarkerKey(src.ID)
 	_, marked, err := st.GetArchiveMarker(t.Context(), key)

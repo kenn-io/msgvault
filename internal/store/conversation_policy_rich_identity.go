@@ -219,7 +219,7 @@ func (s *Store) ResolveConversationParticipantContext(ctx context.Context, room 
 				return err
 			}
 			if input.RefreshDisplayName && sourceType == sourceTypeBeeper {
-				if err := s.refreshBeeperNameTx(ctx, tx, result.ParticipantID, sourceID, input.DisplayName); err != nil {
+				if err := s.refreshBeeperNameTx(ctx, tx, result.ParticipantID, sourceID, room, input.DisplayName); err != nil {
 					return err
 				}
 			}
@@ -495,14 +495,14 @@ func (s *Store) admittedConversationObservationsPresentTx(
 }
 
 func beeperPlaceholder(name string) bool {
-	if name == "" || strings.HasPrefix(name, "@") || strings.HasPrefix(name, "beeper:") {
+	if name == "" || (strings.HasPrefix(name, "@") && strings.Contains(name, ":")) || strings.HasPrefix(name, "beeper:") {
 		return true
 	}
 	_, err := textimport.NormalizePhone(name)
 	return err == nil
 }
 
-func (s *Store) refreshBeeperNameTx(ctx context.Context, tx *loggedTx, participantID, sourceID int64, name string) error {
+func (s *Store) refreshBeeperNameTx(ctx context.Context, tx *loggedTx, participantID, sourceID, room int64, name string) error {
 	if beeperPlaceholder(name) {
 		return nil
 	}
@@ -514,13 +514,14 @@ func (s *Store) refreshBeeperNameTx(ctx context.Context, tx *loggedTx, participa
 	if current == name {
 		return nil
 	}
-	if !beeperPlaceholder(current) {
+	if current != "" {
 		var ours, external bool
-		err := tx.QueryRowContext(ctx, `SELECT COUNT(CASE WHEN o.source_id=? THEN 1 END)>0,
+		err := tx.QueryRowContext(ctx, `SELECT COUNT(CASE WHEN o.source_id=? AND oc.conversation_id=? THEN 1 END)>0,
             COUNT(CASE WHEN s.source_type IS NULL OR s.source_type<>? THEN 1 END)>0
             FROM participant_contact_observations o LEFT JOIN sources s ON s.id=o.source_id
-            WHERE o.participant_id=? AND o.address_kind=? AND o.original_value=?`, sourceID, sourceTypeBeeper, participantID, ContactAddressDisplayName, current).Scan(&ours, &external)
-		if err != nil || !ours || external {
+            LEFT JOIN participant_contact_observation_conversations oc ON oc.observation_id=o.id
+            WHERE o.participant_id=? AND o.address_kind=? AND o.original_value=?`, sourceID, room, sourceTypeBeeper, participantID, ContactAddressDisplayName, current).Scan(&ours, &external)
+		if err != nil || external || (!ours && !beeperPlaceholder(current)) {
 			return err
 		}
 	}

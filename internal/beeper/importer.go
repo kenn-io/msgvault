@@ -357,6 +357,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 	requestCtx, cancelRequest := opts.requestContext(ctx)
 	lookupCtx, cancelLookup := context.WithTimeout(requestCtx, routeProbeTimeout)
 	opts.routeAccount, err = imp.client.GetAccount(lookupCtx, opts.AccountID)
+	accountErr := err
 	cancelLookup()
 	cancelRequest()
 	accountRouteFailure := "account_lookup_failed"
@@ -452,7 +453,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 	}
 	if !sum.Stopped {
 		requestCtx, cancel := opts.requestContext(ctx)
-		verifyErr := imp.verifyAnchors(requestCtx, syncID, src.ID, opts.AccountID, state)
+		verifyErr := imp.verifyAnchors(requestCtx, syncID, src.ID, opts.AccountID, state, &accountErr)
 		cancel()
 		if errors.Is(verifyErr, ErrNeedsReanchor) {
 			sum.ReanchorRequired = true

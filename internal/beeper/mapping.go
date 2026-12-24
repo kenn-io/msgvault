@@ -200,8 +200,13 @@ func mapMessage(m *Message, conversationID, sourceID int64) (store.Message, stri
 		HasAttachments:  len(m.Attachments) > 0,
 		AttachmentCount: len(m.Attachments),
 	}
-	if m.IsSender && m.SendStatus.Status != "PENDING" {
-		msg.IsSent = sql.NullBool{Bool: !strings.HasPrefix(m.SendStatus.Status, "FAIL_"), Valid: true}
+	if m.IsSender {
+		switch m.SendStatus.Status {
+		case "SUCCESS":
+			msg.IsSent = sql.NullBool{Bool: true, Valid: true}
+		case "PENDING", "FAIL_RETRIABLE", "FAIL_PERMANENT":
+			msg.IsSent = sql.NullBool{Valid: true}
+		}
 	}
 	return msg, text
 }
