@@ -155,6 +155,13 @@ func parseICalendar(raw []byte, method, calendarZone string) ([]calevent.ICSComp
 	return components, nil
 }
 
+// An invitation is one series with its changed dates, so these limits are far
+// above any real one. The email itself is kept when a calendar passes them.
+var (
+	maxEmailCalendarEvents    = 500
+	maxEmailCalendarAttendees = 5000
+)
+
 func prepareICalendar(raw []byte, method string, fromEmail bool) ([]PreparedICS, error) {
 	return prepareICalendarIn(raw, method, "", fromEmail)
 }
@@ -164,8 +171,16 @@ func prepareICalendarIn(raw []byte, method, calendarZone string, fromEmail bool)
 	if err != nil {
 		return nil, err
 	}
+	if fromEmail && len(components) > maxEmailCalendarEvents {
+		return nil, &icsInterpretationError{fmt.Errorf("invitation has %d events, more than %d", len(components), maxEmailCalendarEvents)}
+	}
 	out := make([]PreparedICS, 0, len(components))
+	attendees := 0
 	for _, c := range components {
+		attendees += len(c.Event.Attendees)
+		if fromEmail && attendees > maxEmailCalendarAttendees {
+			return nil, &icsInterpretationError{fmt.Errorf("invitation has more than %d attendees in all its events", maxEmailCalendarAttendees)}
+		}
 		if len(c.Raw) > maxMeetingRawBytes {
 			return nil, &icsInterpretationError{errMeetingRawTooLarge}
 		}

@@ -6,6 +6,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/store"
 )
 
 func TestScan(t *testing.T) {
@@ -119,4 +120,14 @@ func TestScanHTML(t *testing.T) {
 	}
 	refs, _ := scanHTML(`<a href="prefix https://cap.so/s/abc">Watch</a>`, originSet(nil))
 	assert.Empty(t, refs)
+}
+
+func TestMessageRefsAreLimited(t *testing.T) {
+	previous := maxMessageRefs
+	maxMessageRefs = 2
+	t.Cleanup(func() { maxMessageRefs = previous })
+	refs := messageRefs(store.RecordingMessage{Body: "https://loom.com/share/a https://loom.com/share/b https://loom.com/share/c"}, originSet(nil))
+	require.Len(t, refs, 2)
+	assert.Equal(t, "https://loom.com/share/a", refs[0].Reference)
+	assert.Equal(t, "https://loom.com/share/b", refs[1].Reference)
 }

@@ -169,6 +169,9 @@ func New(cfg Config) (*Client, error) {
 
 	// Delegated callers must not follow redirects: a redirect to a login page
 	// would silently drop the agent token header, making the error opaque.
+	if cfg.APIKey != "" {
+		httpClient.CheckRedirect = apiclient.RefuseRedirect
+	}
 	if cfg.AgentToken != "" {
 		httpClient.CheckRedirect = func(_ *http.Request, _ []*http.Request) error {
 			return errors.New("agent token client does not follow redirects")
