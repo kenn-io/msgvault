@@ -46,6 +46,8 @@ func TestParse_DeclaredLegacyBodies(t *testing.T) {
 		{"koi8-r", charmap.KOI8R, strings.Repeat("Добрый день! Мы получили ваше письмо и ответим на него завтра. ", 6) + "Спасибо."},
 		{"windows-1251", charmap.Windows1251, strings.Repeat("Thank you for your message. Please send us the documents before the meeting next week. ", 6) + "Иван Петров"},
 		{"iso-8859-1", japanese.ShiftJIS, strings.Repeat("こんにちは世界。今日はいい天気ですね。", 10)},
+		{"windows-1251", nil, "Привет"},
+		{"us-ascii", japanese.ShiftJIS, strings.Repeat("こんにちは世界。今日はいい天気ですね。", 10)},
 		{"iso8859_5", nil, "Привет"},
 		{"cp-28595", nil, "Привет"},
 	} {
@@ -178,4 +180,21 @@ func TestParse_InvalidDeclaredUTF8StillRecovered(t *testing.T) {
 	msg := mustParse(t, []byte(charsetPart(t, "utf-8", "quoted-printable", body)))
 	assert.Equal(t, charsetHTML, msg.BodyHTML)
 	assert.Equal(t, charsetText, msg.BodyText)
+}
+
+func TestParse_DeclaredMixedUTF8(t *testing.T) {
+	for _, label := range []string{"utf-8", "us-ascii"} {
+		msg := mustParse(t, []byte("Content-Type: text/plain; charset="+label+"\r\n\r\ncafé\x92s"))
+		assert.Equal(t, "café’s", msg.BodyText, label)
+	}
+}
+
+func TestParse_DeclaredHTMLMetaOverridesGuess(t *testing.T) {
+	for _, label := range []string{"windows-1252", "utf-8"} {
+		prefix := "<meta charset=" + label + ">"
+		// Windows punctuation repeated in pairs resembles Shift_JIS.
+		body := strings.Repeat("\x82\xa0\x82\xa2\x82\xa4", 80)
+		msg := mustParse(t, []byte("Content-Type: text/html\r\n\r\n"+prefix+body))
+		assert.Equal(t, prefix+strings.Repeat("‚\u00a0‚¢‚¤", 80), msg.BodyHTML, label)
+	}
 }

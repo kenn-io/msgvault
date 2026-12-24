@@ -112,7 +112,7 @@ func (s *Store) SupersedeICalendarEditContext(ctx context.Context, sourceID int6
 
 // PrepareICalendar parses a calendar and checks retained event sizes.
 func PrepareICalendar(raw []byte) ([]PreparedICS, error) {
-	return prepareICalendar(raw, "", false)
+	return prepareICalendarIn(raw, raw, "", "", false)
 }
 
 // PersistICalendarContext imports prepared events atomically under the same
@@ -140,19 +140,11 @@ func (s *Store) PersistICalendarContext(ctx context.Context, sourceID int64, pre
 // calendar server. Floating times read in calendarZone, as the source's
 // events do when they are projected.
 func PrepareCalendarResource(raw []byte, calendarZone string) ([]PreparedICS, error) {
-	prepared, err := prepareICalendarIn(raw, "", calendarZone, false)
+	prepared, err := prepareICalendarIn(raw, raw, "", calendarZone, false)
 	for i := range prepared {
 		prepared[i].current = true
 	}
 	return prepared, err
-}
-
-func parseICalendar(raw []byte, method, calendarZone string) ([]calevent.ICSComponent, error) {
-	components, err := calevent.ParseICS(raw, method, calendarZone)
-	if err != nil {
-		return nil, &icsInterpretationError{err}
-	}
-	return components, nil
 }
 
 // An invitation is one series with its changed dates, so these limits are far
@@ -162,14 +154,10 @@ var (
 	maxEmailCalendarAttendees = 5000
 )
 
-func prepareICalendar(raw []byte, method string, fromEmail bool) ([]PreparedICS, error) {
-	return prepareICalendarIn(raw, method, "", fromEmail)
-}
-
-func prepareICalendarIn(raw []byte, method, calendarZone string, fromEmail bool) ([]PreparedICS, error) {
-	components, err := parseICalendar(raw, method, calendarZone)
+func prepareICalendarIn(raw, text []byte, method, calendarZone string, fromEmail bool) ([]PreparedICS, error) {
+	components, err := calevent.ParseICSText(raw, text, method, calendarZone)
 	if err != nil {
-		return nil, err
+		return nil, &icsInterpretationError{err}
 	}
 	if fromEmail && len(components) > maxEmailCalendarEvents {
 		return nil, &icsInterpretationError{fmt.Errorf("invitation has %d events, more than %d", len(components), maxEmailCalendarEvents)}

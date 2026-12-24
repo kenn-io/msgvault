@@ -74,6 +74,7 @@ type Message struct {
 
 // CalendarPart is decoded calendar evidence from a physical MIME part.
 type CalendarPart struct {
+	Text    []byte // Decoded invite for parsing; Content is retained for the event.
 	Content []byte
 	Method  string
 }
@@ -113,7 +114,7 @@ func parse(raw []byte, inspect func(*enmime.Part)) (*Message, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read MIME envelope: Failed to ReadParts: %w", err)
 	}
-	restoreDeclaredCharset(raw, root)
+	calendars := restoreDeclaredCharset(raw, root)
 	normalizeMalformedContentTypes(root)
 
 	env, err := envelopeFromPart(root)
@@ -167,7 +168,7 @@ func parse(raw []byte, inspect func(*enmime.Part)) (*Message, error) {
 	}
 
 	msg.Attachments = collectAttachments(env)
-	msg.CalendarParts = calendarParts(root)
+	msg.CalendarParts = calendarParts(root, calendars)
 
 	// Collect any parsing errors
 	for _, e := range env.Errors {
@@ -925,17 +926,28 @@ func (m *Message) GetFirstFrom() Address {
 	return Address{}
 }
 
+func isCalendarPart(part *enmime.Part) bool {
+	return strings.EqualFold(part.ContentType, "text/calendar") || strings.EqualFold(part.ContentType, "application/ics") || (strings.EqualFold(part.ContentType, "application/octet-stream") && strings.HasSuffix(strings.ToLower(part.FileName), ".ics"))
+}
+
 // calendarParts visits physical parts, excluding attached forwarded messages.
-func calendarParts(root *enmime.Part) []CalendarPart {
+func calendarParts(root *enmime.Part, calendars map[*enmime.Part][]byte) []CalendarPart {
 	var out []CalendarPart
 	var walk func(*enmime.Part)
 	walk = func(part *enmime.Part) {
 		if strings.EqualFold(part.ContentType, "message/rfc822") {
 			return
 		}
-		if strings.EqualFold(part.ContentType, "text/calendar") || strings.EqualFold(part.ContentType, "application/ics") || (strings.EqualFold(part.ContentType, "application/octet-stream") && strings.HasSuffix(strings.ToLower(part.FileName), ".ics")) {
+		if isCalendarPart(part) {
 			_, params, _, _ := parseMediaTypeLenient(part.Header.Get("Content-Type"))
-			out = append(out, CalendarPart{Content: part.Content, Method: strings.ToUpper(params["method"])})
+			content := part.Content
+			text := calendars[part]
+			if text == nil {
+				text = content
+			} else if strings.EqualFold(part.ContentType, "text/calendar") {
+				content = text
+			}
+			out = append(out, CalendarPart{Content: content, Text: text, Method: strings.ToUpper(params["method"])})
 		}
 		for child := part.FirstChild; child != nil; child = child.NextSibling {
 			walk(child)

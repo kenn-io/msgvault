@@ -29,78 +29,67 @@ var declaredCharsetParser = enmime.NewParser(
 )
 
 // restoreDeclaredCharset recovers declarations enmime missed or replaced with a guess.
-func restoreDeclaredCharset(raw []byte, root *enmime.Part) {
+func restoreDeclaredCharset(raw []byte, root *enmime.Part) map[*enmime.Part][]byte {
 	candidates := root.BreadthMatchAll(func(part *enmime.Part) bool {
-		if isUTF8Charset(part.OrigCharset) {
-			return !isUTF8Charset(part.Charset)
+		if isUTF8Charset(part.OrigCharset) && !isUTF8Charset(part.Charset) {
+			return true
 		}
-		if !isBodyPart(part) && !(part.ContentType == "text/calendar" && part.FileName == "" && part.Disposition == "") {
+		if !isBodyPart(part) && !isCalendarPart(part) || isUTF8Charset(part.Charset) && utf8.Valid(part.Content) {
 			return false
 		}
-		if part.OrigCharset != "" {
-			return !strings.EqualFold(part.OrigCharset, part.Charset)
-		}
-		for _, warning := range part.Errors {
-			if warning.Name == enmime.ErrorCharsetConversion {
-				return true
-			}
-		}
-		if part.ContentType != "text/html" {
-			return false
-		}
-		// Only non-ASCII bytes or escape sequences (ISO-2022-JP) need decoding.
-		for _, b := range part.Content {
-			if b >= utf8.RuneSelf || b == '\x1b' {
-				_, params, _, _ := parseMediaTypeLenient(part.Header.Get("Content-Type"))
-				return params["charset"] == ""
-			}
-		}
-		return false
+		return bytes.ContainsFunc(part.Content, func(r rune) bool { return r >= utf8.RuneSelf || r == '\x1b' })
 	})
 	if len(candidates) == 0 {
-		return
+		return nil
 	}
 
 	// Reparse only candidates, retaining enmime's transport decoding. Reverse
 	// transcoding could not recover original bytes lost by a legacy charset decoder.
 	declared, err := declaredCharsetParser.ReadParts(bytes.NewReader(raw))
 	if err != nil {
-		return
+		return nil
 	}
 	byID := make(map[string]*enmime.Part)
 	for _, part := range declared.BreadthMatchAll(func(*enmime.Part) bool { return true }) {
 		byID[part.PartID] = part
 	}
+	var calendars map[*enmime.Part][]byte
 	for _, part := range candidates {
 		source := byID[part.PartID]
 		if source == nil {
 			continue
 		}
 		data := source.Content
-		if utf8.Valid(data) && (isUTF8Charset(part.OrigCharset) || utf8.RuneCount(data) < len(data)) {
+		if isUTF8Charset(part.OrigCharset) && utf8.Valid(data) {
 			part.Content, part.Charset = data, "utf-8"
 			continue
 		}
+		if !isBodyPart(part) && !isCalendarPart(part) {
+			continue
+		}
 		_, params, _, _ := parseMediaTypeLenient(part.Header.Get("Content-Type"))
-		decoded, name := textutil.DecodeDeclared(data, params["charset"], part.ContentType == "text/html")
+		label := params["charset"]
+		decoded, name := textutil.DecodeDeclared(data, label, part.ContentType == "text/html")
 		switch name {
 		case "":
 			continue
-		case "utf-8":
-			if params["charset"] != "" {
-				continue
-			}
-		case "us-ascii", "windows-1252":
-			// These default labels often mask another encoding.
-			if part.Charset != "" && !strings.EqualFold(part.Charset, name) {
+		case "utf-8", "us-ascii", "windows-1252":
+			// Mail clients often use these defaults for other encodings.
+			if label != "" && !strings.EqualFold(label, part.Charset) && !textutil.IsNonASCIIUTF8(data) {
 				continue
 			}
 		}
-		if strings.ContainsRune(decoded, utf8.RuneError) && !bytes.ContainsRune(part.Content, utf8.RuneError) {
-			continue
+		if isCalendarPart(part) {
+			// Keep attachment bytes and hashes independent of invite parsing.
+			if calendars == nil {
+				calendars = make(map[*enmime.Part][]byte)
+			}
+			calendars[part] = []byte(decoded)
+		} else {
+			part.Content, part.Charset = []byte(decoded), name
 		}
-		part.Content, part.Charset = []byte(decoded), name
 	}
+	return calendars
 }
 
 func isUTF8Charset(charset string) bool {

@@ -806,3 +806,37 @@ func TestEmailedSeriesMakeRoomForMovedOccurrence(t *testing.T) {
 	requirements.Len(page.Unexpandable, 1)
 	assertions.Equal(emailed[0], page.Unexpandable[0].MessageID)
 }
+
+func TestEmailCalendarDeclaredCharset(t *testing.T) {
+	calendar := emailCalendarDocument("DTSTART:20270302T120000Z\r\nSUMMARY:\xbf\xe0\xd8\xd2\xd5\xe2")
+	for _, tc := range []struct{ kind, disposition string }{
+		{"text/calendar", ""},
+		{"text/calendar", "attachment"},
+		{"application/octet-stream", "attachment; filename=invite.ics"},
+		{"application/ics", "attachment"},
+	} {
+		t.Run(tc.kind+"/"+tc.disposition, func(t *testing.T) {
+			header := "Content-Type: " + tc.kind + "; charset=iso8859_5\r\n"
+			if tc.disposition != "" {
+				header += "Content-Disposition: " + tc.disposition + "\r\n"
+			}
+			raw := "Content-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\nContent-Type: text/plain\r\n\r\nInvite\r\n--b\r\n" + header + "Content-Transfer-Encoding: base64\r\n\r\n" + base64.StdEncoding.EncodeToString(calendar) + "\r\n--b--\r\n"
+			msg, err := mime.Parse([]byte(raw))
+			require.NoError(t, err)
+			if tc.disposition != "" {
+				require.Len(t, msg.Attachments, 1)
+				assert.Equal(t, calendar, msg.Attachments[0].Content)
+			}
+			items, diagnostics, err := prepareEmailCalendarParts(t.Context(), msg.CalendarParts)
+			require.NoError(t, err)
+			require.Empty(t, diagnostics)
+			require.Len(t, items, 1)
+			assert.Equal(t, "Привет", items[0].component.Summary)
+			if tc.kind != "text/calendar" {
+				assert.Equal(t, calendar, items[0].Raw())
+			} else {
+				assert.Contains(t, string(items[0].Raw()), "SUMMARY:Привет")
+			}
+		})
+	}
+}

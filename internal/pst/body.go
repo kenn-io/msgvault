@@ -132,10 +132,9 @@ func decodeHTMLBody(data []byte, codepage int32) string {
 			return trimBody(string(decoded))
 		}
 	}
-	if !utf8.Valid(data) || utf8.RuneCount(data) == len(data) {
-		if decoded, name := textutil.DecodeDeclared(data, "", true); name != "" {
-			return trimBody(decoded)
-		}
+
+	if decoded, name := textutil.DecodeDeclared(data, "", true); name != "" {
+		return trimBody(decoded)
 	}
 	return textutil.EnsureUTF8(trimBody(string(data)))
 }
