@@ -264,9 +264,7 @@ func draftHTMLText(value string, before, after byte) string {
 	return out.String()
 }
 
-const draftListMarker = `[ \t]*(?:-|[0-9]+\.) `
-
-var draftNewListItem = regexp.MustCompile(`\n` + draftListMarker)
+var draftListMarkers = regexp.MustCompile(`\n[ \t]*(?:-|[0-9]+\.) `)
 var draftPlainDecorations = regexp.MustCompile(`(?m)<https?://[^>\s]+>|\[image: [^\]\r\n]*\]|^\s*>+ ?|^-- ?$`)
 
 func draftDecorationOnly(gap string, bold, list bool) bool {
@@ -274,7 +272,7 @@ func draftDecorationOnly(gap string, bold, list bool) bool {
 		gap = strings.ReplaceAll(gap, "*", "")
 	}
 	if list {
-		gap = draftNewListItem.ReplaceAllString("\n"+gap, "\n")
+		gap = draftListMarkers.ReplaceAllString("\n"+gap, "\n")
 	}
 	return strings.TrimSpace(draftPlainDecorations.ReplaceAllString(gap, "")) == ""
 }
