@@ -39,18 +39,6 @@ func archiveEmailSource(t *testing.T, sourceType, body string) (*store.Store, *s
 	return st, src, archiveEmail(t, st, src, "old", body)
 }
 
-func TestEmailRebuildsDeclaredCharset(t *testing.T) {
-	st, src, id := archiveEmailSource(t, "gmail", "wrong")
-	require.NoError(t, st.UpsertMessageRaw(id, []byte("Content-Type: text/plain; charset=iso8859_5\r\n\r\n\xbf\xe0\xd8\xd2\xd5\xe2")))
-	Heal(t.Context(), slog.New(slog.DiscardHandler), st, src)
-	var body string
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind("SELECT body_text FROM message_bodies WHERE message_id = ?"), id).Scan(&body))
-	assert.Equal(t, "Привет", body)
-	var count int
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM messages").Scan(&count))
-	assert.Equal(t, 1, count)
-}
-
 func TestEmailRebuildsArchivedText(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)

@@ -48,8 +48,14 @@ func restoreDeclaredCharset(raw []byte, root *enmime.Part) {
 		if part.ContentType != "text/html" {
 			return false
 		}
-		_, params, _, _ := parseMediaTypeLenient(part.Header.Get("Content-Type"))
-		return params["charset"] == ""
+		// Only non-ASCII bytes or escape sequences (ISO-2022-JP) need decoding.
+		for _, b := range part.Content {
+			if b >= utf8.RuneSelf || b == '\x1b' {
+				_, params, _, _ := parseMediaTypeLenient(part.Header.Get("Content-Type"))
+				return params["charset"] == ""
+			}
+		}
+		return false
 	})
 	if len(candidates) == 0 {
 		return
@@ -78,8 +84,12 @@ func restoreDeclaredCharset(raw []byte, root *enmime.Part) {
 		_, params, _, _ := parseMediaTypeLenient(part.Header.Get("Content-Type"))
 		decoded, name := textutil.DecodeDeclared(data, params["charset"], part.ContentType == "text/html")
 		switch name {
-		case "", "utf-8":
+		case "":
 			continue
+		case "utf-8":
+			if params["charset"] != "" {
+				continue
+			}
 		case "us-ascii", "windows-1252":
 			// These default labels often mask another encoding.
 			if part.Charset != "" && !strings.EqualFold(part.Charset, name) {

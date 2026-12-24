@@ -71,6 +71,7 @@ func TestParse_DeclaredHTMLMeta(t *testing.T) {
 	}{
 		{"koi8-r", charmap.KOI8R, "Привет", true},
 		{"shift_jis", japanese.ShiftJIS, "こんにちは", false},
+		{"iso-2022-jp", japanese.ISO2022JP, "日本", true},
 	} {
 		t.Run(tc.label, func(t *testing.T) {
 			html := "<html><head><meta charset=" + tc.label + "></head><body>" + tc.text + "</body></html>"
@@ -83,6 +84,19 @@ func TestParse_DeclaredHTMLMeta(t *testing.T) {
 			assert.Equal(t, html, mustParse(t, []byte(raw)).BodyHTML)
 		})
 	}
+}
+
+func TestParse_DeclaredHTMLMixedUTF8(t *testing.T) {
+	raw := "Content-Type: multipart/alternative; boundary=b\r\n\r\n--b\r\nContent-Type: text/html\r\n\r\n<meta charset=utf-8>café\x92s\r\n--b--\r\n"
+	assert.Equal(t, "<meta charset=utf-8>café’s", mustParse(t, []byte(raw)).BodyHTML)
+}
+
+func TestParse_DeclaredHTMLAttachmentOnly(t *testing.T) {
+	raw := "Content-Type: text/html; charset=utf-8\r\nContent-Disposition: attachment; filename=file.html\r\n\r\n<p>Attached</p>"
+	msg := mustParse(t, []byte(raw))
+	assert.Empty(t, msg.BodyHTML)
+	assert.Empty(t, msg.BodyText)
+	require.Len(t, msg.Attachments, 1)
 }
 
 func TestParse_DeclaredLegacyAttachment(t *testing.T) {
