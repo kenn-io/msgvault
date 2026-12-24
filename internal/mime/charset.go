@@ -31,7 +31,21 @@ func restoreDeclaredCharset(raw []byte, root *enmime.Part) {
 		if isUTF8Charset(part.OrigCharset) && !isUTF8Charset(part.Charset) {
 			return true
 		}
-		return isBodyPart(part) && (!isUTF8Charset(part.Charset) || !utf8.Valid(part.Content))
+		if !isBodyPart(part) {
+			return false
+		}
+		switch strings.ToLower(part.Charset) {
+		case "us-ascii", "iso-8859-1", "windows-1252":
+			if part.OrigCharset == "" || strings.EqualFold(part.Charset, part.OrigCharset) {
+				for _, b := range part.Content {
+					if b >= utf8.RuneSelf {
+						return true
+					}
+				}
+				return false
+			}
+		}
+		return !isUTF8Charset(part.Charset) || !utf8.Valid(part.Content)
 	})
 	if len(candidates) == 0 {
 		return
