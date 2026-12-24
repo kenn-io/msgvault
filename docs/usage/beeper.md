@@ -527,8 +527,7 @@ sources appears twice in search. To search one copy, see
 
 - **Disconnected accounts.** If you log an account out of Beeper, sync reports
   that it "is not connected in Beeper". Reconnect it in Beeper Desktop, and
-  scheduled sync resumes. If Beeper gave its messages new IDs, sync asks you to
-  re-anchor the account, as described below.
+  scheduled sync resumes.
 - **Reinstalling Beeper Desktop.** Beeper's message IDs are stable only per
   installation. On every run, msgvault verifies several anchor messages across
   distinct chats. Ordinary churn, such as deleting an anchored chat, is

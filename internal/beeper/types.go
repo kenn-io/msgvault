@@ -156,20 +156,16 @@ type Attachment struct {
 // Message is one message event. type distinguishes regular content
 // (TEXT/NOTICE/media types/LOCATION) from REACTION events.
 type Message struct {
-	Links           []LinkPreview `json:"links"`
-	ID              string        `json:"id"` // numeric string, unique per installation
-	ChatID          string        `json:"chatID"`
-	AccountID       string        `json:"accountID"`
-	SenderID        string        `json:"senderID"`
-	SenderName      string        `json:"senderName"`
-	Timestamp       time.Time     `json:"timestamp"`
-	SortKey         string        `json:"sortKey"`
-	Type            string        `json:"type"`
-	Text            string        `json:"text"`
-	EditedTimestamp *time.Time    `json:"editedTimestamp"`
-	SendStatus      struct {
-		Status string `json:"status"`
-	} `json:"sendStatus"`
+	ID              string       `json:"id"` // numeric string, unique per installation
+	ChatID          string       `json:"chatID"`
+	AccountID       string       `json:"accountID"`
+	SenderID        string       `json:"senderID"`
+	SenderName      string       `json:"senderName"`
+	Timestamp       time.Time    `json:"timestamp"`
+	SortKey         string       `json:"sortKey"`
+	Type            string       `json:"type"`
+	Text            string       `json:"text"`
+	EditedTimestamp *time.Time   `json:"editedTimestamp"`
 	IsSender        bool         `json:"isSender"`
 	IsHidden        bool         `json:"isHidden"`
 	IsDeleted       bool         `json:"isDeleted"`
@@ -177,6 +173,10 @@ type Message struct {
 	LinkedMessageID string       `json:"linkedMessageID"` // reply target (or reaction target for REACTION events)
 	Mentions        []string     `json:"mentions"`        // mentioned user IDs or "@room"; null for legacy messages
 	Reactions       []Reaction   `json:"reactions"`
+	SendStatus      struct {
+		Status string `json:"status"`
+	} `json:"sendStatus"`
+	Links []LinkPreview `json:"links"`
 	// Raw holds the exact original JSON for this message, captured during decode
 	// (see UnmarshalJSON). It is archived verbatim so no API field is lost to
 	// our partial struct modelling.

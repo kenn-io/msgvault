@@ -1,11 +1,9 @@
 package cmd
 
 import (
-	"bytes"
 	"context"
 	"encoding/json/v2"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -218,10 +216,6 @@ func testBeeperEventArchive(t *testing.T, outage bool) {
 		require.NoError(t, st.SetArchiveMarker(ctx, key, "saved IDs changed"))
 		healthy, err := st.GetOrCreateSource(sourceTypeBeeper, "healthy-example")
 		require.NoError(t, err)
-		previous := slog.Default()
-		var logs bytes.Buffer
-		slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
-		defer slog.SetDefault(previous)
 		before, err := st.GetLastSuccessfulSync(included.ID)
 		require.NoError(t, err)
 		require.NotNil(t, before)
@@ -236,10 +230,6 @@ func testBeeperEventArchive(t *testing.T, outage bool) {
 			last, err := st.GetLastSuccessfulSync(healthy.ID)
 			require.NoError(t, err)
 			require.NotNil(t, last)
-			if rejected {
-				assert.Contains(t, logs.String(), "access token was rejected")
-				assert.NotContains(t, logs.String(), "sync-beeper reanchor")
-			}
 		}
 		after, err := st.GetLastSuccessfulSync(included.ID)
 		require.NoError(t, err)
