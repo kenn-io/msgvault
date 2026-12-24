@@ -633,6 +633,28 @@ func newScopedFullTextServer(t *testing.T) (*Server, *store.Store) {
 	return srv, st
 }
 
+func TestExploreFullTextLocalDayExcludesNextDayBeforeCap(t *testing.T) {
+	t.Parallel()
+	srv, _ := newScopedFullTextServer(t)
+	srv.lexicalCandidateCap = 2
+
+	// Honolulu midnight falls between the 09:00 UTC match and the two newer matches.
+	response := postExploreJSON(t, srv, "/api/v1/explore", `{
+		"query":"alpha","search_mode":"full_text","timezone":"Pacific/Honolulu",
+		"filters":[
+			{"dimension":"after","values":["2026-07-17T10:00:00Z"]},
+			{"dimension":"before","values":["2026-07-18T10:00:00Z"]}
+		]
+	}`)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	var body ExploreHTTPResponse
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &body))
+	require.Len(t, body.Rows, 1)
+	require.NotNil(t, body.Rows[0].AnchorMessageID)
+	assert.Equal(t, int64(3), *body.Rows[0].AnchorMessageID)
+	assert.False(t, body.CandidatePoolSaturated)
+}
+
 func TestExploreFullTextSourceFilterFindsMatchesBeyondUnfilteredCap(t *testing.T) {
 	t.Parallel()
 	assertions := assert.New(t)

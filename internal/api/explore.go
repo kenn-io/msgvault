@@ -1679,17 +1679,8 @@ func applyLexicalFilterPushdown(parsed *search.Query, filters query.Context) boo
 	for _, group := range filters.AdditionalMailingListGroups {
 		appendListGroup(group)
 	}
-	// Search sees stored UTC midnights. Keep candidates for the exact
-	// viewer-time comparison in Explore without widening query operators.
 	if filters.Timezone != "" && filters.Timezone != "UTC" {
-		if filters.After != nil {
-			after := filters.After.Add(-24 * time.Hour)
-			filters.After = &after
-		}
-		if filters.Before != nil {
-			before := filters.Before.Add(24 * time.Hour)
-			filters.Before = &before
-		}
+		includeAllDaySearchDates(&filters)
 	}
 	if filters.After != nil && (parsed.AfterDate == nil || filters.After.After(*parsed.AfterDate)) {
 		bound := *filters.After
@@ -1700,6 +1691,31 @@ func applyLexicalFilterPushdown(parsed *search.Query, filters query.Context) boo
 		parsed.BeforeDate = &bound
 	}
 	return true
+}
+
+// Search stores all-day dates at UTC midnight. Extend the interval only
+// enough to include those dates before search limits the candidate count.
+func includeAllDaySearchDates(filters *query.Context) {
+	loc, err := time.LoadLocation(filters.Timezone)
+	if err != nil {
+		return
+	}
+	midnight := func(t time.Time) time.Time {
+		y, m, d := t.In(loc).Date()
+		return time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
+	}
+	if filters.After != nil {
+		if start := midnight(*filters.After); start.Before(*filters.After) {
+			filters.After = &start
+		}
+	}
+	if filters.Before != nil {
+		// The upper bound is exclusive and search uses whole seconds.
+		end := midnight(filters.Before.Add(-time.Nanosecond)).Add(time.Second)
+		if end.After(*filters.Before) {
+			filters.Before = &end
+		}
+	}
 }
 
 func requireCompleteCandidatePool(w http.ResponseWriter, spec query.SearchSpec) bool {
