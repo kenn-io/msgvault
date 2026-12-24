@@ -78,6 +78,14 @@ title, 1,000 for the address, and 10,000 for the note. The new person receives a
 stable ID and a new vCard UID with no message participants, and all supplied
 details are stored as user-curated data.
 
+When a later sync or import first adds a sender or recipient whose email or
+phone you saved on exactly one person, msgvault attaches them to that person, so
+their messages appear on the profile. A value saved on two or more people stays
+unmatched. If the address was already in your archive, or first appeared in a
+draft or calendar invite, [promote it](#promote-a-durable-person) to attach it.
+Removing the email or phone from the profile later does not detach those
+messages.
+
 Creation refuses any email or phone already on a current person profile or an
 observed participant cluster, and the error identifies the match. Use that saved
 person instead, or run `msgvault person promote <participant-id>` for an
@@ -310,6 +318,10 @@ msgvault person set-display-name 7 "Alex Example"
 
 You can edit or clear this saved name with `set-display-name`, and repeating
 promotion returns the same profile while preserving an edited or cleared name.
+
+If the contact isn't on a profile yet and its emails and phones match exactly one
+person you already saved, promotion attaches the contact to that person and keeps
+their name instead of creating a second profile.
 
 To see which linked email addresses and phone numbers will appear on a new
 address-book card, run `msgvault person publish 7 --preview`. See
