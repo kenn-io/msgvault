@@ -5,6 +5,7 @@ import (
 	"bufio"
 	"io"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/gogs/chardet"
@@ -206,6 +207,21 @@ func SanitizeTerminal(s string) string {
 // bytes and carriage returns along with terminal escapes and direction controls.
 func SanitizeTerminalMultiline(s string) string {
 	return termtext.SanitizeBlock(strings.ToValidUTF8(s, ""))
+}
+
+// StripImportControls keeps Unicode formatting in archived text and match keys.
+func StripImportControls(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r != '\t' && r != '\n' && unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, termtext.StripANSI(strings.ToValidUTF8(s, "")))
+}
+
+// ImportLine flattens line breaks in imported names and diagnostics.
+func ImportLine(s string) string {
+	return strings.ReplaceAll(StripImportControls(strings.ReplaceAll(s, "\r", " ")), "\n", " ")
 }
 
 // RuneSlice returns s from rune startRune up to endRune, and false when that

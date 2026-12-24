@@ -1071,6 +1071,7 @@ func TestMessageBodyFormattedText(t *testing.T) {
 	for _, tc := range []struct{ html, want string }{
 		{`<a href="https://matrix.to/#/@bob:example.org">@bob</a> <img data-mx-emoticon alt=":wave:"><pre>  hi</pre>`, "@bob (https://matrix.to/#/@bob:example.org) :wave:\n  hi"},
 		{`thanks <img data-mx-emoticon src="mxc://example.org/id" alt=":blobcat:">`, "thanks :blobcat:"},
+		{"one\u200btwo", "one\u200btwo"},
 		{`<img alt=':blobcat:' data-mx-emoticon="" />`, ":blobcat:"},
 		{`<img alt="photo">a   <b>word</b>`, "a word"},
 		{`<title><b>x</b></title>`, "x"},

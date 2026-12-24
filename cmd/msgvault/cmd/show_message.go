@@ -150,7 +150,7 @@ func outputMessageText(w io.Writer, msg *query.MessageDetail) error {
 	}
 
 	// Subject
-	_, _ = fmt.Fprintf(output, "Subject: %s\n", msg.Subject)
+	_, _ = fmt.Fprintf(output, "Subject: %s\n", textutil.SanitizeTerminal(msg.Subject))
 
 	// Date
 	_, _ = fmt.Fprintf(output, "Date:    %s\n", textutil.FormatMessageDate(msg.SentAt, time.RFC1123))
@@ -170,10 +170,12 @@ func outputMessageText(w io.Writer, msg *query.MessageDetail) error {
 	if len(msg.Attachments) > 0 {
 		_, _ = fmt.Fprintln(output, "\nAttachments:")
 		for _, att := range msg.Attachments {
+			filename := textutil.SanitizeTerminal(att.Filename)
+			mimeType := textutil.SanitizeTerminal(att.MimeType)
 			if att.URL != "" {
-				_, _ = fmt.Fprintf(output, "  • %s (%s, link) %s\n", att.Filename, att.MimeType, att.URL)
+				_, _ = fmt.Fprintf(output, "  • %s (%s, link) %s\n", filename, mimeType, textutil.SanitizeTerminal(att.URL))
 			} else {
-				_, _ = fmt.Fprintf(output, "  • %s (%s, %s)\n", att.Filename, att.MimeType, formatSize(att.Size))
+				_, _ = fmt.Fprintf(output, "  • %s (%s, %s)\n", filename, mimeType, formatSize(att.Size))
 			}
 			for _, ref := range att.Docbank {
 				_, _ = fmt.Fprintf(output, "    Docbank node %d (%s)\n", ref.NodeID, textutil.SanitizeTerminal(ref.Endpoint+ref.Folder))
@@ -324,7 +326,7 @@ func formatAddresses(addrs []query.Address) string {
 			parts[i] = addr.Email
 		}
 	}
-	return strings.Join(parts, ", ")
+	return textutil.SanitizeTerminal(strings.Join(parts, ", "))
 }
 
 func init() {

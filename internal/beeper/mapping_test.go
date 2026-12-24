@@ -39,6 +39,7 @@ func TestBodyText(t *testing.T) {
 		msg  Message
 		want string
 	}{
+		{"preserve match text", Message{Type: "TEXT", Text: "one\u200btwo\r\n\x1b[31mthree"}, "one\u200btwo\nthree"},
 		{"plain text", Message{Type: "TEXT", Text: "hello"}, "hello"},
 		{"image placeholder", Message{Type: typeImage}, "[image]"},
 		{"video placeholder", Message{Type: "VIDEO"}, "[video]"},

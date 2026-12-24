@@ -35,11 +35,17 @@ func TestOutputMessageTextSanitizesMultilineBody(t *testing.T) {
 		ID:              42,
 		SourceMessageID: "remote-42",
 		SentAt:          time.Date(2024, time.January, 2, 3, 4, 5, 0, time.UTC),
+		Subject:         "re\u202eport",
+		From:            []query.Address{{Name: "A\u202ena", Email: "ana@example.org"}},
+		Attachments:     []query.AttachmentInfo{{Filename: "fi\u202ele", MimeType: "text/\u202eplain", URL: "https://example.org/\u202efile"}},
 		BodyText:        "first line\n\x1b]52;c;evil\x07second line\u009b",
 	})
 	out := done()
 
 	require.NoError(t, err)
+	assert.NotContains(out, "\u202e")
+	assert.Contains(out, "report")
+	assert.Contains(out, "Ana")
 	assert.Contains(out, "first line\nsecond line")
 	assert.NotContains(out, "\x1b")
 	assert.NotContains(out, "\x07")
