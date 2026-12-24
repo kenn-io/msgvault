@@ -107,6 +107,9 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (*ImportSum
 		if err = imp.store.UpdateSyncCheckpoint(syncID, &store.Checkpoint{PageToken: blob}); err != nil {
 			return sum, err
 		}
+		if err = imp.store.RemoveTeamsFileLinksContext(ctx, src.ID); err != nil {
+			return sum, err
+		}
 	}
 
 	if imp.res.self, err = imp.client.CurrentUserID(ctx); err != nil {
@@ -1325,7 +1328,9 @@ func (imp *Importer) persistMessage(ctx context.Context, convID, sourceID int64,
 	}
 	// Store attachment[] refs (reference/file/card) that carry a content URL.
 	for _, att := range gm.Attachments {
-		if att.ContentURL == "" {
+		// Senders choose this value. Anything but a web link would look like the
+		// path of an archived file.
+		if !store.IsURLStoragePath(att.ContentURL) {
 			continue
 		}
 		attachmentID := att.ID

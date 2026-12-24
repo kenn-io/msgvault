@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/msgraph"
+	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/msginspect"
@@ -4882,6 +4883,62 @@ func TestChannelIncrementalReplies(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestTeamsAttachmentLinkCannotNameAnArchivedFile(t *testing.T) {
+	const hash = "aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899"
+	deleted := ""
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if selfChatAbsent(w, r) {
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/me":
+			_, _ = io.WriteString(w, `{"id":"user-0"}`)
+		case r.URL.Path == "/me/chats":
+			_, _ = io.WriteString(w, `{"value":[{"id":"chat","chatType":"oneOnOne"}]}`)
+		case strings.HasSuffix(r.URL.Path, "/members"):
+			_, _ = io.WriteString(w, `{"value":[]}`)
+		case strings.HasSuffix(r.URL.Path, "/messages"):
+			_, _ = io.WriteString(w, `{"value":[
+				{"id":"m1"`+deleted+`,"createdDateTime":"2025-01-01T00:00:00Z","lastModifiedDateTime":"2025-01-01T00:00:00Z","body":{"contentType":"text","content":"file"},
+				 "attachments":[{"id":"a1","contentType":"reference","contentUrl":"aa/`+hash+`","name":"a.pdf"},
+				                {"id":"a2","contentType":"reference","contentUrl":"HTTPS://example.com/b.pdf","name":"b.pdf"}]},
+				{"id":"m2","createdDateTime":"2025-01-01T00:00:00Z","lastModifiedDateTime":"2025-01-01T00:00:00Z","body":{"contentType":"text","content":"call"},
+				 "eventDetail":{"@odata.type":"#microsoft.graph.callRecordingEventMessageDetail","callRecordingUrl":"aa/`+hash+`","callRecordingDisplayName":"Call"}}]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	st := testutil.NewTestStore(t)
+	imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited))
+	sum, err := imp.Import(t.Context(), ImportOptions{Email: "me@example.com"})
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, sum.AttachmentsFound)
+	attachments, err := query.NewEngine(st.DB(), st.IsPostgreSQL()).GetAttachmentsByHash(t.Context(), hash)
+	require.NoError(t, err)
+	assert.Empty(t, attachments)
+	var path string
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT storage_path FROM attachments`).Scan(&path))
+	assert.Equal(t, "HTTPS://example.com/b.pdf", path)
+	var count int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT SUM(attachment_count) FROM messages`).Scan(&count))
+	assert.Equal(t, 1, count)
+
+	// Rows of an earlier version go away, also if Teams reports the message as
+	// deleted and the sync does not store it again.
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE attachments SET storage_path = ?, source_attachment_id = 'teams:link:a1', source_part_key = 'teams:link:a1'`), "aa/"+hash)
+	require.NoError(t, err)
+	deleted = `,"deletedDateTime":"2025-01-02T00:00:00Z"`
+	_, err = imp.Import(t.Context(), ImportOptions{Email: "me@example.com", Full: true})
+	require.NoError(t, err)
+	attachments, err = query.NewEngine(st.DB(), st.IsPostgreSQL()).GetAttachmentsByHash(t.Context(), hash)
+	require.NoError(t, err)
+	assert.Empty(t, attachments)
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT SUM(attachment_count) FROM messages`).Scan(&count))
+	assert.Zero(t, count)
 }
 
 // signedIn answers the request for the signed-in user with user-0, and leaves the rest to next.
