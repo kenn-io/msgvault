@@ -519,6 +519,7 @@ func TestResourceEnvelopeV3ViewAlwaysHasStructuredName(t *testing.T) {
 	}{
 		{"formatted name only", "VERSION:4.0\r\nFN:Alice Example\r\n", "N:;Alice Example;;;", Version30},
 		{"escaped name", "VERSION:4.0\r\nFN:Example\\, Alice\\; A.\r\n", "N:;Example\\, Alice\\; A.;;;", Version30},
+		{"encoded name", "VERSION:2.1\r\nFN;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:Ren=C3=A9 Dupont\r\n", "N:;René Dupont;;;", Version30},
 		{"no name", "VERSION:4.0\r\nEMAIL:alice@example.test\r\n", "N:;;;;", Version30},
 		{"own structured name", "VERSION:4.0\r\nN:Example;Alice;;;\r\nFN:Alice Example\r\n", "N:Example;Alice;;;", Version30},
 		{"version 4.0", "VERSION:4.0\r\nFN:Alice Example\r\n", "", Version40},

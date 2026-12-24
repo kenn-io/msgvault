@@ -454,13 +454,15 @@ func (e ResourceEnvelope) cardForRender(version Version) (Card, error) {
 			properties = append(properties, property)
 		}
 	}
+	// The properties hold decoded values here, and no derived FN yet.
+	fullName := firstFullName(properties)
 	properties, err := ensureRenderedFullName(properties, version)
 	if err != nil {
 		return Card{}, err
 	}
 	if version == Version30 && !slices.ContainsFunc(properties, isStructuredName) {
 		// RFC 2426 §3.1.2 requires N, and iCloud refuses a card without it.
-		name, err := NewProperty("", "N", givenNameOnly(ownFullName(e.PropertyTree)))
+		name, err := NewProperty("", "N", givenNameOnly(fullName))
 		if err != nil {
 			return Card{}, err
 		}
@@ -484,11 +486,21 @@ func isPronunciation(property Property) bool {
 // ownFullName returns the first non-empty FN that the card carries itself,
 // rather than one the renderer derived.
 func ownFullName(tree []PropertyOccurrence) string {
+	properties := make([]Property, 0, len(tree))
 	for _, occurrence := range tree {
-		if occurrence.GeneratedFullName || !strings.EqualFold(occurrence.Property.Name, "FN") {
+		if !occurrence.GeneratedFullName {
+			properties = append(properties, occurrence.Property)
+		}
+	}
+	return firstFullName(properties)
+}
+
+func firstFullName(properties []Property) string {
+	for _, property := range properties {
+		if !strings.EqualFold(property.Name, "FN") {
 			continue
 		}
-		if value, err := UnescapeText(occurrence.Property.RawValue); err == nil && strings.TrimSpace(value) != "" {
+		if value, err := UnescapeText(property.RawValue); err == nil && strings.TrimSpace(value) != "" {
 			return strings.TrimSpace(value)
 		}
 	}
