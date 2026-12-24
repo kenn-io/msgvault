@@ -86,7 +86,7 @@ func (c *Config) ApplyDefaults() {
 
 func (c Config) Validate() error {
 	if err := cronexpr.Validate(c.Schedule); err != nil {
-		return fmt.Errorf("the enrichment schedule %q isn't valid: %w", c.Schedule, err)
+		return fmt.Errorf("invalid [people.enrichment] schedule %q: %w", c.Schedule, err)
 	}
 	if c.BatchSize <= 0 {
 		return fmt.Errorf("invalid [people.enrichment] batch_size %d: must be positive", c.BatchSize)
@@ -127,7 +127,7 @@ func (c Config) Validate() error {
 		return errors.New("[people.enrichment] suppression_key_env is required when enrichment is enabled")
 	}
 	if enabled == 0 {
-		return errors.New("no enrichment provider is on; turn one on or turn enrichment off")
+		return errors.New("[people.enrichment] requires at least one enabled provider")
 	}
 	return nil
 }
@@ -190,16 +190,16 @@ func (c ProviderConfig) CredentialEndpoint() (string, error) {
 	switch c.Kind {
 	case ProviderExa:
 		if c.PollEndpoint != "" {
-			return "", errors.New("remove the poll endpoint; Exa doesn't use one")
+			return "", errors.New("exa poll_endpoint must be empty")
 		}
 	case ProviderSixtyfour:
-		pollEndpoint, err := validateHTTPSEndpoint("poll endpoint", c.PollEndpoint)
+		pollEndpoint, err := validateHTTPSEndpoint("poll_endpoint", c.PollEndpoint)
 		if err != nil {
 			return "", err
 		}
 		if !strings.EqualFold(endpoint.Scheme, pollEndpoint.Scheme) ||
 			!strings.EqualFold(endpoint.Host, pollEndpoint.Host) {
-			return "", errors.New("the Sixtyfour endpoint and poll endpoint must be on the same host and port")
+			return "", errors.New("sixtyfour endpoint and poll_endpoint must use the same origin")
 		}
 	default:
 		return "", fmt.Errorf("kind must be %q or %q", ProviderExa, ProviderSixtyfour)
@@ -209,7 +209,7 @@ func (c ProviderConfig) CredentialEndpoint() (string, error) {
 
 func (c ProviderConfig) validatePolicy(enforceGuaranteedCost bool) error {
 	if c.Name == "" || c.Name != strings.TrimSpace(c.Name) || !providerNamePattern.MatchString(c.Name) {
-		return errors.New("the provider name can use only letters, digits, '.', '_', ':', and '-'")
+		return errors.New("name must be a CLI-safe token using only letters, digits, '.', '_', ':', or '-'")
 	}
 	if c.Kind != ProviderExa && c.Kind != ProviderSixtyfour {
 		return fmt.Errorf("kind must be %q or %q", ProviderExa, ProviderSixtyfour)
@@ -246,7 +246,7 @@ func (c ProviderConfig) validatePolicy(enforceGuaranteedCost bool) error {
 		}
 	}
 	if c.MaxRetries < 0 {
-		return errors.New(`"Retries" can't be negative`)
+		return errors.New("max_retries must be non-negative")
 	}
 	if c.MaxRequestsPerRun <= 0 {
 		return errors.New(`"Requests per run" must be at least 1`)
@@ -265,17 +265,17 @@ func (c ProviderConfig) validatePolicy(enforceGuaranteedCost bool) error {
 	switch c.Kind {
 	case ProviderExa:
 		if c.Mode != "people" && c.Mode != "deep" && c.Mode != "deep-reasoning" {
-			return fmt.Errorf("search mode %q isn't supported; use people, deep, or deep-reasoning", c.Mode)
+			return fmt.Errorf("invalid Exa mode %q", c.Mode)
 		}
 		if c.Tier != "" {
 			return errors.New("exa tier must be empty")
 		}
 		if c.NumResults != 1 {
-			return errors.New(`"Results per request" must be 1 for Exa`)
+			return errors.New("exa num_results must be exactly 1")
 		}
 	case ProviderSixtyfour:
 		if strings.TrimSpace(c.Tier) == "" {
-			return errors.New("enter a tier; Sixtyfour needs one")
+			return errors.New("sixtyfour tier is required")
 		}
 		if c.Mode != "" {
 			return errors.New("sixtyfour mode must be empty")
@@ -322,10 +322,10 @@ func validateTargetKeys(values []string) error {
 	seen := make(map[string]struct{}, len(values))
 	for _, value := range values {
 		if strings.TrimSpace(value) == "" {
-			return errors.New("one of the fields the provider may fill in is blank")
+			return errors.New("target_keys must contain non-empty keys")
 		}
 		if _, exists := seen[value]; exists {
-			return fmt.Errorf("the fields the provider may fill in list %q twice", value)
+			return fmt.Errorf("target_keys contains duplicate %q", value)
 		}
 		seen[value] = struct{}{}
 	}

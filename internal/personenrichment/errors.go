@@ -26,7 +26,7 @@ var (
 	ErrSuppressed                 = errors.New("person enrichment is suppressed")
 	ErrConsentRequired            = errors.New("active person enrichment consent is required")
 	ErrCredentialUnavailable      = errors.New("person enrichment credential is unavailable")
-	ErrSuppressionKeyMismatch     = errors.New("the enrichment suppression key isn't the one used for saved opt-outs; restore the original key")
+	ErrSuppressionKeyMismatch     = errors.New("person enrichment suppression key does not match durable state")
 	ErrProgramFingerprintMismatch = errors.New("person enrichment program fingerprint changed")
 	ErrRequestBudgetExceeded      = errors.New("person enrichment request budget exceeded")
 	ErrCostBudgetExceeded         = errors.New("person enrichment cost budget exceeded")

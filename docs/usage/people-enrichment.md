@@ -123,7 +123,7 @@ msgvault person enrichment run --person 7 --provider public-profile \
 If you retry that operation, reuse the same idempotency key. The command
 prints the outcome for that person and the cost the provider reported. A job
 waiting on a provider or retry delay can stay in progress, and the daemon
-resumes queued and running work on later scheduled runs. Tracking, changed
+resumes queued and running work on later scheduled wakes. Tracking, changed
 identity, expired claims, and the configured refresh interval can also create
 maintenance work.
 

@@ -664,7 +664,7 @@ func TestExaRejectsUnsupportedPeopleTargetsAndResultCounts(t *testing.T) {
 	defer server.Close()
 	for _, numResults := range []int{0, 101} {
 		_, err := personenrichment.NewExaProvider(exaConfig(server.URL+"/search", "people", numResults), "test-key", server.Client())
-		require.ErrorContains(t, err, "Results per request")
+		require.ErrorContains(t, err, "num_results")
 	}
 	provider, err := personenrichment.NewExaProvider(exaConfig(server.URL+"/search", "people", 1), "test-key", server.Client())
 	require.NoError(t, err)

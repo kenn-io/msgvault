@@ -549,9 +549,6 @@ func (s *Store) ReleaseWork(
 			if release.Outcome == "suppressed" {
 				state = "suppressed"
 			}
-			if release.Outcome == "missing_identity" && !hasHashes {
-				return errors.New("missing identity requires request hashes")
-			}
 			var triggerMask int64
 			var triggerGeneration string
 			if err := tx.QueryRowContext(ctx, `SELECT trigger_mask, trigger_generation

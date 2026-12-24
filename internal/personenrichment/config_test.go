@@ -279,16 +279,16 @@ func TestConfigRejectsUnsafeProviderPolicies(t *testing.T) {
 		{"no timeout", func(c *personenrichment.ProviderConfig) { c.RequestTimeout = 0 }, "Request timeout"},
 		{"no poll interval", func(c *personenrichment.ProviderConfig) { c.PollInterval = 0 }, "Check for results every"},
 		{"no max job age", func(c *personenrichment.ProviderConfig) { c.MaxJobAge = 0 }, "Give up after"},
-		{"negative retries", func(c *personenrichment.ProviderConfig) { c.MaxRetries = -1 }, "Retries"},
+		{"negative retries", func(c *personenrichment.ProviderConfig) { c.MaxRetries = -1 }, "max_retries"},
 		{"no per run request cap", func(c *personenrichment.ProviderConfig) { c.MaxRequestsPerRun = 0 }, "Requests per run"},
 		{"no daily request cap", func(c *personenrichment.ProviderConfig) { c.MaxRequestsPerDay = 0 }, "Requests per day"},
 		{"negative cost cap", func(c *personenrichment.ProviderConfig) { c.MaxCostUSDMicrosPerRun = -1 }, "non-negative"},
 		{"exa bad mode", func(c *personenrichment.ProviderConfig) { c.Mode = "quick" }, "mode"},
-		{"exa poll endpoint", func(c *personenrichment.ProviderConfig) { c.PollEndpoint = "https://poll.example.test" }, "poll endpoint"},
+		{"exa poll endpoint", func(c *personenrichment.ProviderConfig) { c.PollEndpoint = "https://poll.example.test" }, "poll_endpoint"},
 		{"exa tier", func(c *personenrichment.ProviderConfig) { c.Tier = "standard" }, "tier"},
-		{"exa zero results", func(c *personenrichment.ProviderConfig) { c.NumResults = 0 }, "Results per request"},
-		{"exa multiple results", func(c *personenrichment.ProviderConfig) { c.NumResults = 2 }, "Results per request"},
-		{"exa too many results", func(c *personenrichment.ProviderConfig) { c.NumResults = 101 }, "Results per request"},
+		{"exa zero results", func(c *personenrichment.ProviderConfig) { c.NumResults = 0 }, "num_results"},
+		{"exa multiple results", func(c *personenrichment.ProviderConfig) { c.NumResults = 2 }, "num_results"},
+		{"exa too many results", func(c *personenrichment.ProviderConfig) { c.NumResults = 101 }, "num_results"},
 		{"too many targets", func(c *personenrichment.ProviderConfig) {
 			c.TargetKeys = make([]string, 101)
 			for i := range c.TargetKeys {
@@ -309,7 +309,7 @@ func TestConfigRejectsUnsafeProviderPolicies(t *testing.T) {
 	requirements.ErrorContains(sixtyfour.Validate(), "tier")
 	sixtyfour = validProviderConfig(personenrichment.ProviderSixtyfour)
 	sixtyfour.PollEndpoint = ""
-	requirements.ErrorContains(sixtyfour.Validate(), "poll endpoint")
+	requirements.ErrorContains(sixtyfour.Validate(), "poll_endpoint")
 	sixtyfour = validProviderConfig(personenrichment.ProviderSixtyfour)
 	sixtyfour.Mode = "people"
 	requirements.ErrorContains(sixtyfour.Validate(), "mode")

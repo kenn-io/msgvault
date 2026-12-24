@@ -1207,7 +1207,6 @@
   .provider-add {
     display: flex;
     flex-wrap: wrap;
-    align-items: flex-start;
     gap: var(--control-gap);
   }
   .unsaved {

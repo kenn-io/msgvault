@@ -735,7 +735,7 @@ func loadPersonEnrichmentSuppressionHasher(
 ) (*personenrichment.SuppressionHasher, error) {
 	key, ok := lookup(config.SuppressionKeyEnv)
 	if !ok || key == "" {
-		return nil, fmt.Errorf("the suppression key is missing; set %s in the daemon's environment", config.SuppressionKeyEnv)
+		return nil, fmt.Errorf("person enrichment suppression key environment %q is not set", config.SuppressionKeyEnv)
 	}
 	keyBytes := []byte(key)
 	hasher, err := personenrichment.NewSuppressionHasher(keyBytes)

@@ -96,7 +96,7 @@ func (c ProviderConfig) ProviderNamespace() (string, error) {
 	endpoint := canonicalEndpoint(start)
 	pollEndpoint := ""
 	if c.PollEndpoint != "" {
-		poll, pollErr := validateHTTPSEndpoint("poll endpoint", c.PollEndpoint)
+		poll, pollErr := validateHTTPSEndpoint("poll_endpoint", c.PollEndpoint)
 		if pollErr != nil {
 			return "", pollErr
 		}
@@ -181,7 +181,7 @@ func (c ProviderConfig) Profile(catalog personfacts.Catalog) (ProviderProfile, e
 	endpoint := canonicalEndpoint(start)
 	pollEndpoint := ""
 	if c.PollEndpoint != "" {
-		poll, pollErr := validateHTTPSEndpoint("poll endpoint", c.PollEndpoint)
+		poll, pollErr := validateHTTPSEndpoint("poll_endpoint", c.PollEndpoint)
 		if pollErr != nil {
 			return ProviderProfile{}, pollErr
 		}
@@ -279,7 +279,7 @@ func expandTargets(
 			return nil, fmt.Errorf("field %q is sensitive; allow sensitive fields for this provider or remove the field", target.Slug)
 		}
 		if target.Revision == "" {
-			return nil, fmt.Errorf("field %q has no revision", target.Slug)
+			return nil, fmt.Errorf("target %q has no descriptor revision", key)
 		}
 		targets = append(targets, canonicalTarget(target))
 	}

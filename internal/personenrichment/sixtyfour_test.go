@@ -155,7 +155,7 @@ func TestSixtyfourProviderRejectsCredentialDestinationsOnDifferentOrigins(t *tes
 	)
 
 	provider, err := personenrichment.NewSixtyfourProvider(config, "test-key", http.DefaultClient)
-	require.ErrorContains(t, err, "same host and port")
+	require.ErrorContains(t, err, "same origin")
 	assert.Nil(t, provider)
 }
 
