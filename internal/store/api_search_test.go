@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
@@ -411,4 +412,24 @@ func TestSearchMessagesQueryMe(t *testing.T) {
 	require.NoError(t, st.AddAccountIdentityContext(ctx, f.Source.ID, phone, "manual"))
 	require.NoError(t, st.ReplaceMessageRecipientsContext(ctx, received, "to", []int64{id}, []string{"Alex"}))
 	check("to:me", received)
+
+	// Both messages are archived here, but only the other account owns the relay.
+	other, err := st.GetOrCreateSourceContext(ctx, "gmail", "work@example.com")
+	require.NoError(t, err)
+	const relay = "relay@example.com"
+	require.NoError(t, st.AddAccountIdentityContext(ctx, other.ID, relay, "manual"))
+	// A relayed From creates no participant; ingest makes one when the address
+	// appears in To, Cc, Bcc or a direct From.
+	_, err = st.EnsureParticipantsBatch(ctx, []mime.Address{{Email: relay, Domain: "example.com"}})
+	require.NoError(t, err)
+	mine := f.CreateMessage("owned-relay")
+	theirs := f.CreateMessage("unowned-relay")
+	require.NoError(t, st.ReplaceMessageRecipientSetContext(ctx, mine,
+		store.RelayedFromRecipient(mime.Address{Email: relay}, james)))
+	require.NoError(t, st.ReplaceMessageRecipientSetContext(ctx, theirs,
+		store.RelayedFromRecipient(mime.Address{Email: "list@example.com"}, owner)))
+
+	check("from:"+relay, mine)
+	check("from:me", sent, mine)
+	check("-from:me", received, theirs)
 }

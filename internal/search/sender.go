@@ -114,7 +114,7 @@ func SenderCondition(value, alias, matching string) string {
 func SenderMatching(value string, lower func(string) string, messages, recipients, participants string, owners func() string, index SenderIndex, eligible SenderEligibility) (matching string, args []any) {
 	if value == Me {
 		participant := "p2.id IN (" + owners() + ")"
-		matching = senderParticipantRows(recipients, participants, participant)
+		matching = senderRows(recipients, participants, "LOWER(mr2.email_address) IN (SELECT LOWER(p2.email_address) FROM "+participants+" p2 WHERE "+participant+")", participant)
 		return senderDirect(matching, nil, messages, recipients, participants, participant, nil)
 	}
 	operator, pattern, metadata := senderMatch(value)
@@ -142,13 +142,18 @@ UNION SELECT mr2.message_id FROM ` + recipients + ` mr2 WHERE mr2.recipient_type
 			return senderDirect(matching, args, messages, recipients, participants, participant, participantArgs)
 		}
 	}
-	matching = `SELECT mr2.message_id FROM ` + recipients + ` mr2 WHERE mr2.recipient_type = 'from' AND mr2.is_relayed AND ` + envelope + ` UNION ` + senderParticipantRows(recipients, participants, participant)
+	matching = senderRows(recipients, participants, envelope, participant)
 	args = append([]any{pattern}, participantArgs...)
 	if metadata {
 		matching += ` UNION SELECT mr2.message_id FROM ` + recipients + ` mr2 JOIN ` + participants + ` p2 ON p2.id = mr2.participant_id WHERE mr2.recipient_type = 'from' AND ` + senderHeader(lower, eligible)
 		args = append(args, pattern, pattern)
 	}
 	return senderDirect(matching, args, messages, recipients, participants, participant, participantArgs)
+}
+
+// senderRows selects From rows by a relayed row's recorded address, else by participant.
+func senderRows(recipients, participants, envelope, participant string) string {
+	return `SELECT mr2.message_id FROM ` + recipients + ` mr2 WHERE mr2.recipient_type = 'from' AND mr2.is_relayed AND ` + envelope + ` UNION ` + senderParticipantRows(recipients, participants, participant)
 }
 
 // senderParticipantRows selects the non-relayed From rows of matching participants.
