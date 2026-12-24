@@ -313,6 +313,10 @@ func (f *fakeBeeper) handler() http.HandlerFunc {
 		case strings.HasPrefix(path, "/v1/accounts/"):
 			f.mu.Lock()
 			defer f.mu.Unlock()
+			if f.failAccounts {
+				http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
+				return
+			}
 			for _, acct := range f.accounts {
 				if acct["accountID"] == strings.TrimPrefix(path, "/v1/accounts/") {
 					writeJSON(f.t, w, acct)

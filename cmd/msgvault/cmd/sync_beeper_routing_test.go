@@ -6,17 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/http"
-	"net/http/httptest"
-	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/beeper"
 	"go.kenn.io/msgvault/internal/clirun"
-	"go.kenn.io/msgvault/internal/jobctx"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/telemetry"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -150,7 +145,7 @@ func TestFilterBeeperReanchorMarkedAccounts(t *testing.T) {
 
 	blocked, err := st.GetOrCreateSource(sourceTypeBeeper, "blocked")
 	require.NoError(err)
-	ready, err := st.GetOrCreateSource(sourceTypeBeeper, "ready")
+	_, err = st.GetOrCreateSource(sourceTypeBeeper, "ready")
 	require.NoError(err)
 	require.NoError(st.SetArchiveMarker(t.Context(), store.BeeperReanchorMarkerKey(blocked.ID),
 		"manual verification required"))
@@ -160,85 +155,14 @@ func TestFilterBeeperReanchorMarkedAccounts(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
 	t.Cleanup(func() { slog.SetDefault(previousLogger) })
 
-	eligible, err := filterBeeperReanchorMarkedAccounts(t.Context(), st, []string{"blocked", "ready"}, nil, time.Time{})
+	eligible, err := filterBeeperReanchorMarkedAccounts(t.Context(), st, []string{"blocked", "ready"})
 	require.NoError(err)
 	assert.Equal([]string{"ready"}, eligible)
-	assert.Contains(logs.String(), "skipping scheduled Beeper sync until saved message IDs can be verified")
+	assert.Contains(logs.String(), "skipping scheduled Beeper sync until manual anchor verification")
 	assert.Contains(logs.String(), "account=blocked")
 	assert.Contains(logs.String(), fmt.Sprintf("source_id=%d", blocked.ID))
 	assert.Contains(logs.String(), "msgvault sync-beeper reanchor --account blocked")
 	assert.Contains(logs.String(), fmt.Sprintf("msgvault update-account --source-id %d --history-only", blocked.ID))
-
-	state := beeper.NewSyncState()
-	state.Anchors = []beeper.AnchorProbe{{ChatID: "chat", MessageID: "msg", Timestamp: time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)}}
-	cursor, err := state.Marshal()
-	require.NoError(err)
-	run, err := st.StartSync(blocked.ID, sourceTypeBeeper)
-	require.NoError(err)
-	require.NoError(st.CompleteSync(run, cursor))
-
-	retryCtx, queueWork := jobctx.WithPreemption(t.Context())
-	var attempts atomic.Int32
-	var unattended atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") == "Bearer unattended" && unattended.Add(1) == 1 {
-			w.Header().Set("Retry-After", "1")
-			http.Error(w, "busy", http.StatusServiceUnavailable)
-			return
-		}
-		if r.Header.Get("Authorization") == "Bearer busy" && attempts.Add(1) == 1 {
-			queueWork()
-			w.Header().Set("Retry-After", "1")
-			http.Error(w, "busy", http.StatusServiceUnavailable)
-			return
-		}
-		if r.Header.Get("Authorization") == "Bearer rejected" {
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
-			return
-		}
-		_, _ = fmt.Fprint(w, `{"id":"msg","timestamp":"2025-01-01T00:00:00Z"}`)
-	}))
-	defer server.Close()
-	filter := func(ctx context.Context, token string) ([]string, bool) {
-		client := beeper.NewClient(server.URL, func(ctx context.Context) (string, error) {
-			// Three anchors at 0.1 QPS need two ten-second waits.
-			if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < 20*time.Second {
-				return "", context.DeadlineExceeded
-			}
-			return token, nil
-		}, 1000)
-		imp := beeper.NewImporter(st, client)
-		accounts, err := filterBeeperReanchorMarkedAccounts(ctx, st, []string{"blocked", "ready"}, imp, time.Now().Add(scheduledBeeperBudget))
-		require.NoError(err)
-		_, marked, err := st.GetArchiveMarker(t.Context(), store.BeeperReanchorMarkerKey(blocked.ID))
-		require.NoError(err)
-		return accounts, marked
-	}
-	logs.Reset()
-	eligible, marked := filter(t.Context(), "rejected")
-	assert.True(marked)
-	assert.Equal([]string{"ready"}, eligible)
-	assert.Contains(logs.String(), "access token was rejected")
-	assert.NotContains(logs.String(), "sync-beeper reanchor")
-
-	run, err = st.StartSync(ready.ID, sourceTypeBeeper)
-	require.NoError(err)
-	require.NoError(st.CompleteSync(run, cursor))
-	require.NoError(st.SetArchiveMarker(t.Context(), store.BeeperReanchorMarkerKey(ready.ID), "manual verification required"))
-
-	eligible, marked = filter(retryCtx, "busy")
-	assert.Equal(int32(2), attempts.Load())
-	assert.True(marked)
-	assert.Equal([]string{"ready"}, eligible)
-
-	eligible, marked = filter(t.Context(), "unattended")
-	assert.Equal(int32(1), unattended.Load())
-	assert.True(marked)
-	assert.Equal([]string{"ready"}, eligible)
-
-	eligible, marked = filter(t.Context(), "valid")
-	assert.False(marked)
-	assert.Contains(eligible, "blocked")
 }
 
 func TestScheduledBeeperAttemptsRebuildAfterPartialFailure(t *testing.T) {
@@ -474,7 +398,7 @@ func TestScheduledBeeperHistoryOnlyDoesNotWarnOrClearMarker(t *testing.T) {
 	var logs bytes.Buffer
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
 	t.Cleanup(func() { slog.SetDefault(previous) })
-	eligible, err := filterBeeperReanchorMarkedAccounts(t.Context(), st, []string{history.Identifier, "live-example"}, nil, time.Time{})
+	eligible, err := filterBeeperReanchorMarkedAccounts(t.Context(), st, []string{history.Identifier, "live-example"})
 	require.NoError(err)
 	assert.Equal([]string{"live-example"}, eligible)
 	assert.NotContains(logs.String(), "skipping scheduled Beeper sync")

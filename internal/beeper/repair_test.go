@@ -691,7 +691,6 @@ func TestFailedReplyRetryAndRepair(t *testing.T) {
 		require.NoError(t, err)
 		check(status == "SUCCESS")
 	}
-	syncStatus("PENDING")
 	syncStatus("SUCCESS")
 	syncStatus("FAIL_PERMANENT")
 	syncStatus("")

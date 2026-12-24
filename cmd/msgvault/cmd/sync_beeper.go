@@ -388,14 +388,11 @@ func resolveBeeperAccounts(ctx context.Context, s *store.Store, flagAccounts []s
 
 // filterBeeperReanchorMarkedAccounts leaves accounts that scheduled sync may
 // safely import. A source marked by an anchor mismatch stays out of the
-// rotation until the saved IDs match the current installation. Those checks
-// end at stopAt.
+// rotation until a manual import verifies it against the current installation.
 func filterBeeperReanchorMarkedAccounts(
 	ctx context.Context,
 	s *store.Store,
 	accountIDs []string,
-	imp *beeper.Importer,
-	stopAt time.Time,
 ) ([]string, error) {
 	eligible := make([]string, 0, len(accountIDs))
 	for _, accountID := range accountIDs {
@@ -410,41 +407,17 @@ func filterBeeperReanchorMarkedAccounts(
 		if err != nil {
 			return nil, err
 		}
-		if marked && !resumeMarkedBeeperAccount(ctx, imp, source.ID, accountID, reason, stopAt) {
+		if marked {
+			slog.Warn("skipping scheduled Beeper sync until manual anchor verification",
+				"source_id", source.ID,
+				"account", accountID,
+				"hint", syncalert.ReanchorHint(source.ID, accountID),
+				"reason", reason)
 			continue
 		}
 		eligible = append(eligible, accountID)
 	}
 	return eligible, nil
-}
-
-// resumeMarkedBeeperAccount reports whether a marked account's saved message
-// IDs match again, and logs why the account stays skipped when they don't.
-func resumeMarkedBeeperAccount(
-	ctx context.Context,
-	imp *beeper.Importer,
-	sourceID int64,
-	accountID, reason string,
-	stopAt time.Time,
-) bool {
-	hint := syncalert.ReanchorHint(sourceID, accountID)
-	if imp != nil {
-		checkCtx, cancel := context.WithDeadline(ctx, stopAt)
-		defer cancel()
-		err := imp.ClearVerifiedReanchor(checkCtx, sourceID, accountID)
-		if err == nil {
-			return true
-		}
-		if !errors.Is(err, beeper.ErrNeedsReanchor) && !errors.Is(err, jobctx.ErrYieldedToWaiter) {
-			reason, hint = err.Error(), recoveryHint(err)
-		}
-	}
-	slog.Warn("skipping scheduled Beeper sync until saved message IDs can be verified",
-		"source_id", sourceID,
-		"account", accountID,
-		"hint", hint,
-		"reason", reason)
-	return false
 }
 
 // beeperImportOptions builds the config-derived import options shared by the
@@ -530,26 +503,22 @@ func runConfiguredBeeperSync(ctx context.Context, s *store.Store) error {
 	if err != nil {
 		return err
 	}
-	token, tokenErr := beeper.LoadToken(cfg.TokensDir())
-	var imp *beeper.Importer
-	if tokenErr == nil {
-		imp = beeper.NewImporter(s, beeperClient(cfg, token))
-	}
-	deadline := time.Now().Add(scheduledBeeperBudget - 15*time.Second)
-	accountIDs, err = filterBeeperReanchorMarkedAccounts(ctx, s, accountIDs, imp, deadline)
+	accountIDs, err = filterBeeperReanchorMarkedAccounts(ctx, s, accountIDs)
 	if err != nil {
 		return err
 	}
 	if len(accountIDs) == 0 {
 		return nil
 	}
-	if err := tokenErr; err != nil {
+	token, err := beeper.LoadToken(cfg.TokensDir())
+	if err != nil {
 		for _, id := range accountIDs {
 			_ = recordSyncAttempt(ctx, sourceTypeBeeper, id, err)
 		}
 		return err
 	}
-
+	imp := beeper.NewImporter(s, beeperClient(cfg, token))
+	deadline := time.Now().Add(scheduledBeeperBudget - 15*time.Second)
 	shouldStop := func() bool {
 		return time.Now().After(deadline) || jobctx.PreemptionRequested(ctx)
 	}

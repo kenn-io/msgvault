@@ -204,7 +204,7 @@ func mapMessage(m *Message, conversationID, sourceID int64) (store.Message, stri
 		switch m.SendStatus.Status {
 		case "SUCCESS":
 			msg.IsSent = sql.NullBool{Bool: true, Valid: true}
-		case "PENDING", "FAIL_RETRIABLE", "FAIL_PERMANENT":
+		case "FAIL_RETRIABLE", "FAIL_PERMANENT":
 			msg.IsSent = sql.NullBool{Valid: true}
 		}
 	}

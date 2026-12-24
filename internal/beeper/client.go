@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/httpretry"
-	"go.kenn.io/msgvault/internal/jobctx"
 	"golang.org/x/time/rate"
 )
 
@@ -246,28 +245,15 @@ func (c *Client) fetch(ctx context.Context, path string, maxBytes int64, asset b
 			break
 		}
 		wait := httpretry.RetryAfter(resp.Header.Get("Retry-After"), attempt, c.retryAfterMax)
-		if err := waitToRetry(ctx, wait); err != nil {
-			return nil, err
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		case <-timer.C:
 		}
 	}
 	return nil, fmt.Errorf("beeper GET %s: exhausted %d retries", reqURL, maxRetries)
-}
-
-// yieldRetriesKey defers retries for paused accounts to the next scheduled sync.
-type yieldRetriesKey struct{}
-
-func waitToRetry(ctx context.Context, wait time.Duration) error {
-	if ctx.Value(yieldRetriesKey{}) != nil {
-		return jobctx.ErrYieldedToWaiter
-	}
-	timer := time.NewTimer(wait)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return nil
-	}
 }
 
 // errorSnippet returns a short single-line excerpt of an error body for logs.

@@ -17,7 +17,6 @@ import (
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/beeper"
 	"go.kenn.io/msgvault/internal/scheduler"
-	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -203,17 +202,6 @@ func testBeeperEventArchive(t *testing.T, outage bool) {
 	require.NoError(t, err)
 	assert.Contains(t, body, "Synthetic event import body")
 	assert.Contains(t, string(raw), `"id":"message-example"`)
-
-	if outage {
-		key := store.BeeperReanchorMarkerKey(included.ID)
-		require.NoError(t, st.SetArchiveMarker(ctx, key, "saved IDs changed"))
-		_, err = sched.StartJob(api.BeeperJobName, false)
-		require.NoError(t, err)
-		require.NoError(t, <-completed)
-		_, marked, err := st.GetArchiveMarker(ctx, key)
-		require.NoError(t, err)
-		assert.False(t, marked)
-	}
 
 	var excludedCount int
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind("SELECT COUNT(*) FROM messages WHERE source_id = ?"), excluded.ID).Scan(&excludedCount))

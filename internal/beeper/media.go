@@ -517,7 +517,7 @@ func (imp *Importer) BackfillMedia(ctx context.Context, opts ImportOptions) (*Im
 		return sum, err
 	}
 	if alreadyMarked {
-		_, verifyErr := imp.verifyAnchorsReadOnly(ctx, src.ID, opts.AccountID, state)
+		verifyErr := imp.verifyAnchorsReadOnly(ctx, src.ID, opts.AccountID, state)
 		if errors.Is(verifyErr, ErrNeedsReanchor) {
 			sum.ReanchorRequired = true
 			return sum, &ReanchorPausedError{AccountID: opts.AccountID, Reason: markerReason, Err: verifyErr}
@@ -563,7 +563,7 @@ func (imp *Importer) BackfillMedia(ctx context.Context, opts ImportOptions) (*Im
 		// Preserve the established guard-refresh behavior for ordinary media
 		// runs. Only a pass whose remaining work was entirely excluded by the
 		// current policy can safely remain local.
-		if err = imp.verifyAnchors(ctx, syncID, src.ID, opts.AccountID, state, nil); err != nil {
+		if err = imp.verifyAnchors(ctx, syncID, src.ID, opts.AccountID, state); err != nil {
 			if errors.Is(err, ErrNeedsReanchor) {
 				sum.ReanchorRequired = true
 				err = imp.recordReanchorRequired(ctx, opts, src.ID, err)

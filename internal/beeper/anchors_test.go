@@ -4,7 +4,6 @@ package beeper
 // archived-sample arbiter, and re-arming.
 
 import (
-	"context"
 	"database/sql"
 	"fmt"
 	"testing"
@@ -200,21 +199,12 @@ func TestVerifyAnchorsChatChurnVsReinstall(t *testing.T) {
 	_, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.NoError(err, "deleting one anchored chat is churn, not a reinstall")
 
-	// Reinstall: every anchor message and its chat are gone.
+	// Disconnect the account, then reconnect it without its old messages.
 	f.mu.Lock()
-	original := f.chats[0]
 	f.chats = nil
 	f.mu.Unlock()
-	f.resetRequests()
 	_, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.ErrorIs(err, ErrAccountNotConnected)
-	lookups := 0
-	for _, path := range f.requests() {
-		if path == "/v1/accounts/signal" {
-			lookups++
-		}
-	}
-	require.Equal(1, lookups)
 	require.Contains(err.Error(), "signal is not connected in Beeper")
 	key := store.BeeperReanchorMarkerKey(src.ID)
 	_, marked, err := st.GetArchiveMarker(t.Context(), key)
@@ -225,12 +215,6 @@ func TestVerifyAnchorsChatChurnVsReinstall(t *testing.T) {
 	require.Error(err)
 	require.Contains(err.Error(), "sync-beeper reanchor")
 	require.NotContains(err.Error(), "remove and re-add")
-	require.ErrorIs(imp.ClearVerifiedReanchor(t.Context(), src.ID, "signal"), ErrNeedsReanchor)
-	f.addChat(original)
-	require.NoError(imp.ClearVerifiedReanchor(t.Context(), src.ID, "signal"))
-	_, marked, err = st.GetArchiveMarker(t.Context(), key)
-	require.NoError(err)
-	require.False(marked)
 }
 
 func TestVerifyAnchorsZeroAnchorsFallsBackToArchivedSample(t *testing.T) {
@@ -373,24 +357,7 @@ func TestFullImportRecoversUnreadableProgressAndVerifiesArchive(t *testing.T) {
 	}
 }
 
-func TestDisconnectedEmptyChat(t *testing.T) {
-	f := newFakeBeeper(t)
-	chat := e2eChat()
-	chat.Msgs = nil
-	f.addChat(chat)
-	imp, _, done := newTestImporter(t, f)
-	defer done()
-	opts := ImportOptions{AccountID: "signal"}
-	_, err := imp.Import(t.Context(), opts)
-	require.NoError(t, err)
-	f.mu.Lock()
-	f.chats = nil
-	f.mu.Unlock()
-	_, err = imp.Import(t.Context(), opts)
-	require.ErrorIs(t, err, ErrAccountNotConnected)
-}
-
-func TestImportMissingAnchorsAfterAccountTimeout(t *testing.T) {
+func TestImportMissingAnchorsAfterAccountLookupFailure(t *testing.T) {
 	t.Parallel()
 	f := newFakeBeeper(t)
 	f.addChat(e2eChat())
@@ -405,13 +372,9 @@ func TestImportMissingAnchorsAfterAccountTimeout(t *testing.T) {
 	f.mu.Lock()
 	f.chats = nil
 	f.mu.Unlock()
-	token := imp.client.token
-	imp.client.token = func(ctx context.Context) (string, error) {
-		imp.client.token = token
-		return "", context.DeadlineExceeded
-	}
+	f.setAccountsFailure(true)
 	_, err = imp.Import(t.Context(), opts)
-	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.ErrorIs(t, err, ErrUnauthorized)
 	_, marked, err := st.GetArchiveMarker(t.Context(), store.BeeperReanchorMarkerKey(src.ID))
 	require.NoError(t, err)
 	assert.False(t, marked)
