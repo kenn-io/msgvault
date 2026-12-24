@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/deletion"
 	"go.kenn.io/msgvault/internal/export"
+	"go.kenn.io/msgvault/internal/mcp/contract"
 	"go.kenn.io/msgvault/internal/mcp/download"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/msgsegment"
@@ -39,42 +40,16 @@ import (
 )
 
 const (
-	maxLimit               = 1000
 	maxSearchMessagesLimit = 50
 	defaultSearchLimit     = 20
 	// searchContextChars is the max byte length of each matches[] snippet in
 	// search_message_bodies and search_in_message.
-	searchContextChars   = 300
-	defaultBodyChars     = 2000
-	bodyFormatAuto       = "auto"
-	bodyFormatText       = "text"
-	bodyFormatHTML       = "html"
-	bodyFormatHTMLText   = "html_text" // text converted from an HTML body with no stored text
-	toolArgQuery         = "query"
-	toolArgLimit         = "limit"
-	toolArgCursor        = "cursor"
-	toolArgPersonID      = "person_id"
-	toolArgETag          = "etag"
-	toolArgParticipantID = "participant_id"
-	toolArgMode          = "mode"
-	toolArgMessageID     = "message_id"
-	toolArgAfter         = "after"
-	toolArgBefore        = "before"
-	toolArgAccount       = "account"
-	toolArgOffset        = "offset"
-	toolArgLength        = "length"
-	toolArgSourceMsgID   = "source_message_id"
-	toolArgSourceID      = "source_id"
-	toolArgThreadID      = "thread_id"
-	toolArgMinScore      = "min_score"
-	toolArgMaxChars      = "max_chars"
-	toolArgAttachmentID  = "attachment_id"
-	toolArgDestination   = "destination"
-	toolArgFrom          = "from"
-	toolArgGroupBy       = "group_by"
-	toolArgDomains       = "domains"
-	toolArgSender        = "sender"
-	toolArgList          = "list"
+	searchContextChars = 300
+	defaultBodyChars   = 2000
+	bodyFormatAuto     = "auto"
+	bodyFormatText     = "text"
+	bodyFormatHTML     = "html"
+	bodyFormatHTMLText = "html_text" // text converted from an HTML body with no stored text
 	// maxBodyChars caps the body slice returned by get_message regardless of what
 	// the caller requests via max_chars. Prevents a single tool call from flooding
 	// the context window; callers page forward using offset.
@@ -125,7 +100,7 @@ func newPaginatedResponseNoTotal[T any](data []T, offset int, hasMore bool) pagi
 }
 
 func searchLimitArg(args map[string]any) int {
-	limit := limitArg(args, toolArgLimit, defaultSearchLimit)
+	limit := contract.LimitArg(args, contract.ArgLimit, defaultSearchLimit)
 	if limit <= 0 {
 		return defaultSearchLimit
 	}
@@ -252,7 +227,7 @@ func (h *handlers) searchVisualAttachments(ctx context.Context, req toolRequest)
 		return toolErrorResult("invalid_visual_query: provide exactly one of text or image_base64"), nil
 	}
 	limit := 20
-	if raw, ok := args[toolArgLimit].(float64); ok {
+	if raw, ok := args[contract.ArgLimit].(float64); ok {
 		if raw < 1 || raw > 100 || raw != math.Trunc(raw) {
 			return toolErrorResult("invalid_limit: limit must be between 1 and 100"), nil
 		}
@@ -279,19 +254,19 @@ func (h *handlers) searchVisualAttachments(ctx context.Context, req toolRequest)
 	if toolErr != nil {
 		return toolErr, nil
 	}
-	messageID, toolErr := parsePositiveID(toolArgMessageID)
+	messageID, toolErr := parsePositiveID(contract.ArgMessageID)
 	if toolErr != nil {
 		return toolErr, nil
 	}
-	personID, toolErr := parsePositiveID(toolArgPersonID)
+	personID, toolErr := parsePositiveID(contract.ArgPersonID)
 	if toolErr != nil {
 		return toolErr, nil
 	}
-	participantID, toolErr := parsePositiveID(toolArgParticipantID)
+	participantID, toolErr := parsePositiveID(contract.ArgParticipantID)
 	if toolErr != nil {
 		return toolErr, nil
 	}
-	rawDirections, err := stringArrayArg(args, "directions")
+	rawDirections, err := contract.StringArrayArg(args, "directions")
 	if err != nil {
 		return toolErrorResult(err.Error()), nil
 	}
@@ -314,14 +289,14 @@ func (h *handlers) searchVisualAttachments(ctx context.Context, req toolRequest)
 	if len(directions) > 0 && personID == 0 && participantID == 0 {
 		return toolErrorResult("directions require person_id or participant_id"), nil
 	}
-	cursor, _ := args[toolArgCursor].(string)
+	cursor, _ := args[contract.ArgCursor].(string)
 	filename, _ := args["filename"].(string)
 	mimePrefix, _ := args["mime_prefix"].(string)
-	after, err := getDateArg(args, toolArgAfter)
+	after, err := contract.GetDateArg(args, contract.ArgAfter)
 	if err != nil {
 		return toolErrorResult(err.Error()), nil
 	}
-	before, err := getDateArg(args, toolArgBefore)
+	before, err := contract.GetDateArg(args, contract.ArgBefore)
 	if err != nil {
 		return toolErrorResult(err.Error()), nil
 	}
@@ -371,11 +346,11 @@ func (h *handlers) searchPersonFiles(ctx context.Context, req toolRequest) (*too
 		return toolErrorResult("person_file_search_unavailable: person file search is not configured"), nil
 	}
 	args := req.GetArguments()
-	personID, err := getIDArg(args, toolArgPersonID)
+	personID, err := contract.GetIDArg(args, contract.ArgPersonID)
 	if err != nil {
 		return toolErrorResult(err.Error()), nil
 	}
-	rawDirections, err := stringArrayArg(args, "directions")
+	rawDirections, err := contract.StringArrayArg(args, "directions")
 	if err != nil {
 		return toolErrorResult(err.Error()), nil
 	}
@@ -393,18 +368,18 @@ func (h *handlers) searchPersonFiles(ctx context.Context, req toolRequest) (*too
 	if len(directions) > 0 {
 		directions = normalizedDirections
 	}
-	after, err := getDateArg(args, toolArgAfter)
+	after, err := contract.GetDateArg(args, contract.ArgAfter)
 	if err != nil {
 		return toolErrorResult(err.Error()), nil
 	}
-	before, err := getDateArg(args, toolArgBefore)
+	before, err := contract.GetDateArg(args, contract.ArgBefore)
 	if err != nil {
 		return toolErrorResult(err.Error()), nil
 	}
 	if after != nil && before != nil && !after.Before(*before) {
 		return toolErrorResult("invalid date range: after must be before before"), nil
 	}
-	rawFamilies, err := stringArrayArg(args, "mime_families")
+	rawFamilies, err := contract.StringArrayArg(args, "mime_families")
 	if err != nil {
 		return toolErrorResult(err.Error()), nil
 	}
@@ -420,15 +395,15 @@ func (h *handlers) searchPersonFiles(ctx context.Context, req toolRequest) (*too
 		}
 	}
 	limit := 100
-	if _, found := args[toolArgLimit]; found {
-		parsed, parseErr := positiveInt64Arg(args, toolArgLimit)
+	if _, found := args[contract.ArgLimit]; found {
+		parsed, parseErr := contract.PositiveInt64Arg(args, contract.ArgLimit)
 		if parseErr != nil || parsed > 100 {
 			return toolErrorResult("limit must be an integer between 1 and 100"), nil //nolint:nilerr // MCP tool errors are successful protocol responses.
 		}
 		limit = int(parsed)
 	}
 	filename, _ := args["filename"].(string)
-	cursor, _ := args[toolArgCursor].(string)
+	cursor, _ := args[contract.ArgCursor].(string)
 	response, err := h.personFileSearcher.SearchPersonFiles(ctx, PersonFileSearchRequest{
 		PersonID: personID, Directions: directions, After: after, Before: before,
 		Filename: strings.TrimSpace(filename), MIMEFamilies: families, Limit: limit, Cursor: cursor,
@@ -460,6 +435,7 @@ type HybridSearcher interface {
 }
 
 type HybridSearchRequest struct {
+	SourceID       *int64
 	Query          string
 	Mode           string
 	Account        string
@@ -518,6 +494,7 @@ type SimilarSearcher interface {
 }
 
 type SimilarSearchRequest struct {
+	SourceID      *int64
 	AccountScopes []search.AccountScope
 	MessageID     int64
 	Limit         int
@@ -558,7 +535,7 @@ func translateDaemonRequestError(err error) *toolResult {
 
 	var message string
 	switch coded.APIErrorCode() {
-	case "permission_denied", "unsupported_agent_scope", "search_index_incomplete", "mailbox_not_synced", "invalid_meeting_subtitles", "invalid_meeting_format", "context_budget_too_small":
+	case "permission_denied", "unsupported_agent_scope", "invalid_scope", "search_index_incomplete", "mailbox_not_synced", "invalid_meeting_subtitles", "invalid_meeting_format", "context_budget_too_small":
 		// These known public diagnostics explain how the caller can repair the request.
 		message = coded.APIErrorCode() + ": " + daemonErrorMessage(err)
 	case "unauthorized":
@@ -702,47 +679,25 @@ func (h *handlers) getAccountID(ctx context.Context, account string) (*int64, er
 			return acc.DisplayName != "" && strings.EqualFold(acc.DisplayName, account)
 		},
 	} {
-		var matched *int64
+		var matches []query.AccountInfo
 		for _, acc := range accounts {
 			if !same(acc) {
 				continue
 			}
-			if matched != nil {
-				return nil, &expectedHandlerError{message: "account matches multiple sources: " + account}
-			}
-			id := acc.ID
-			matched = &id
+			matches = append(matches, acc)
 		}
-		if matched != nil {
-			return matched, nil
+		if len(matches) == 1 {
+			return &matches[0].ID, nil
+		}
+		if len(matches) > 1 {
+			sources := make([]string, 0, len(matches))
+			for _, acc := range matches {
+				sources = append(sources, fmt.Sprintf("%s (ID %d)", acc.SourceType, acc.ID))
+			}
+			return nil, &expectedHandlerError{message: fmt.Sprintf("account %s matches multiple sources: %s. Pass one ID as source_id to search_metadata, search_messages, search_message_bodies, semantic_search_messages, find_similar_messages, list_messages, aggregate, or stage_deletion", account, strings.Join(sources, ", "))}
 		}
 	}
 	return nil, &expectedHandlerError{message: "account not found: " + account}
-}
-
-// getIDArg extracts a required positive integer ID from the arguments map.
-func getIDArg(args map[string]any, key string) (int64, error) {
-	v, ok := args[key].(float64)
-	if !ok {
-		return 0, fmt.Errorf("%s parameter is required", key)
-	}
-	if v != math.Trunc(v) || v < 1 || v > math.MaxInt64 {
-		return 0, fmt.Errorf("%s must be a positive integer", key)
-	}
-	return int64(v), nil
-}
-
-// getDateArg extracts an optional date (YYYY-MM-DD) from the arguments map.
-func getDateArg(args map[string]any, key string) (*time.Time, error) {
-	v, ok := args[key].(string)
-	if !ok || v == "" {
-		return nil, nil //nolint:nilnil // absent optional arg is not an error
-	}
-	t, err := time.Parse("2006-01-02", v)
-	if err != nil {
-		return nil, fmt.Errorf("invalid %s date %q: expected YYYY-MM-DD", key, v)
-	}
-	return &t, nil
 }
 
 // searchMessageItem carries a message summary plus body match excerpts.
@@ -758,11 +713,44 @@ type searchMessageItem struct {
 	Score            *hybridScoreBreakdown `json:"score,omitzero"`
 }
 
+// Only the two keyword tools advertise the optional grouping fields. Keep
+// the legacy and semantic schemas on their original message item types.
+type conversationFields struct {
+	NewestAt     string   `json:"newest_at,omitzero"`
+	MessageCount int64    `json:"message_count,omitzero"`
+	Participants []string `json:"participants,omitzero"`
+}
+
+type metadataItem struct {
+	query.MessageSummary
+	conversationFields
+}
+
+type keywordItem struct {
+	searchMessageItem
+	conversationFields
+}
+
+func (h *handlers) conversationSearcher(args map[string]any) (query.ConversationSearcher, *toolResult) {
+	value, present := args["group_by"]
+	if !present {
+		return nil, nil
+	}
+	if value != "conversation" {
+		return nil, toolErrorResult("group_by must be conversation or omitted")
+	}
+	searcher, ok := h.engine.(query.ConversationSearcher)
+	if !ok {
+		return nil, toolErrorResult("conversation search is unavailable")
+	}
+	return searcher, nil
+}
+
 // searchMessages preserves the legacy combined search tool while clients
 // migrate to the split tools. An omitted mode retains metadata-search
 // semantics; vector and hybrid modes delegate to semantic_search_messages.
 func (h *handlers) searchMessages(ctx context.Context, req toolRequest) (*toolResult, error) {
-	mode, _ := req.GetArguments()[toolArgMode].(string)
+	mode, _ := req.GetArguments()[contract.ArgMode].(string)
 	switch mode {
 	case "":
 		return h.searchMetadata(ctx, req)
@@ -780,8 +768,12 @@ func (h *handlers) searchMessages(ctx context.Context, req toolRequest) (*toolRe
 // hybrid search.
 func (h *handlers) searchMetadata(ctx context.Context, req toolRequest) (*toolResult, error) {
 	args := req.GetArguments()
+	grouped, failure := h.conversationSearcher(args)
+	if failure != nil {
+		return failure, nil
+	}
 
-	queryStr, _ := args[toolArgQuery].(string)
+	queryStr, _ := args[contract.ArgQuery].(string)
 	if queryStr == "" {
 		return toolErrorResult("query parameter is required"), nil
 	}
@@ -791,9 +783,9 @@ func (h *handlers) searchMetadata(ctx context.Context, req toolRequest) (*toolRe
 		return toolErrorResult(err.Error()), nil
 	}
 	limit := searchLimitArg(args)
-	offset := intArg(args, toolArgOffset, 0)
+	offset := contract.IntArg(args, contract.ArgOffset, 0)
 
-	selection, err := h.resolveReadSelection(ctx, stringArgument(args, toolArgAccount), args)
+	selection, err := h.resolveReadSelection(ctx, contract.StringArgument(args, contract.ArgAccount), args)
 	if err != nil {
 		return dependencyError("resolve metadata-search account", err)
 	}
@@ -805,7 +797,17 @@ func (h *handlers) searchMetadata(ctx context.Context, req toolRequest) (*toolRe
 	var filter query.MessageFilter
 	selection.applyToFilter(&filter)
 
-	// Fetch one extra row so unknown totals still support reliable pagination.
+	if grouped != nil {
+		result, err := grouped.SearchFastConversations(ctx, q, filter, limit, offset)
+		if err != nil {
+			return nil, newInternalError("search metadata by conversation", err)
+		}
+		hits := result.Conversations
+		return jsonResult(metadataPage[query.ConversationHit]{
+			paginatedResponse: newPaginatedResponseNoTotal(hits, offset, result.HasMore),
+			IndexState:        result.IndexState, Hints: result.Hints, Warnings: search.LiteralORWarnings(queryStr),
+		})
+	}
 	result, err := h.engine.SearchFastWithStats(ctx, q, queryStr, filter, query.ViewNoStats, limit+1, offset)
 	if err != nil {
 		return nil, newInternalError("search metadata", err)
@@ -833,12 +835,12 @@ func metadataSearchResult(messages []query.MessageSummary, total int64, offset i
 func (h *handlers) searchMessageBodies(ctx context.Context, req toolRequest) (*toolResult, error) {
 	args := req.GetArguments()
 
-	queryStr, _ := args[toolArgQuery].(string)
+	queryStr, _ := args[contract.ArgQuery].(string)
 	if queryStr == "" {
 		return toolErrorResult("query parameter is required"), nil
 	}
 
-	mode, _ := args[toolArgMode].(string)
+	mode, _ := args[contract.ArgMode].(string)
 	if mode == "" {
 		mode = searchModeKeyword
 	}
@@ -860,9 +862,9 @@ func (h *handlers) searchMessageBodies(ctx context.Context, req toolRequest) (*t
 		return toolErrorResult(err.Error()), nil
 	}
 	limit := searchLimitArg(args)
-	offset := intArg(args, toolArgOffset, 0)
+	offset := contract.IntArg(args, contract.ArgOffset, 0)
 
-	selection, err := h.resolveReadSelection(ctx, stringArgument(args, toolArgAccount), args)
+	selection, err := h.resolveReadSelection(ctx, contract.StringArgument(args, contract.ArgAccount), args)
 	if err != nil {
 		return dependencyError("resolve body-search account", err)
 	}
@@ -881,24 +883,40 @@ func (h *handlers) searchMessageBodies(ctx context.Context, req toolRequest) (*t
 		), nil
 	}
 
-	bodySearcher, ok := h.engine.(query.MessageBodySearcher)
-	if !ok {
-		return toolErrorResult("search_message_bodies is unavailable: the query engine does not support exact body-only search"), nil
+	grouped, failure := h.conversationSearcher(args)
+	if failure != nil {
+		return failure, nil
 	}
-	result, err := bodySearcher.SearchMessageBodies(ctx, q, limit+1, offset)
+	var result *query.SearchFastResult
+	if grouped != nil {
+		result, err = grouped.SearchBodyConversations(ctx, q, limit, offset)
+	} else {
+		bodySearcher, ok := h.engine.(query.MessageBodySearcher)
+		if !ok {
+			return toolErrorResult("search_message_bodies is unavailable: the query engine does not support exact body-only search"), nil
+		}
+		result, err = bodySearcher.SearchMessageBodies(ctx, q, limit+1, offset)
+	}
 	if err != nil {
 		return bodySearchError(err)
 	}
-	results := result.Messages
-
-	hasMore := len(results) > limit
-	if hasMore {
-		results = results[:limit]
+	count := len(result.Messages)
+	if grouped != nil {
+		count = len(result.Conversations)
 	}
-
-	data := make([]searchMessageItem, 0, len(results))
-	for _, r := range results {
-		item := searchMessageItem{MessageSummary: r}
+	data := make([]keywordItem, min(count, limit))
+	for i := range data {
+		item := &data[i]
+		if grouped != nil {
+			hit := result.Conversations[i]
+			item.MessageSummary = hit.MessageSummary
+			// An undated group still has a timestamp, unlike an ungrouped row.
+			item.NewestAt = hit.NewestAt.Format(time.RFC3339Nano)
+			item.MessageCount, item.Participants = hit.MessageCount, hit.Participants
+		} else {
+			item.MessageSummary = result.Messages[i]
+		}
+		r := item.MessageSummary
 		switch {
 		case len(r.BodyContextSnippets) > 0:
 			item.Matches, item.MatchesTruncated = bodyContextSnippetsToMatches(r.BodyContextSnippets, r.BodyContextSnippetsTruncated)
@@ -910,12 +928,12 @@ func (h *handlers) searchMessageBodies(ctx context.Context, req toolRequest) (*t
 				"body context unavailable for message %d: search backend returned no context", r.ID,
 			)), nil
 		}
-		data = append(data, item)
 	}
 
-	return jsonResult(searchMessageBodiesResponse{
-		paginatedResponse: newPaginatedResponseNoTotal(data, offset, hasMore),
+	return jsonResult(bodySearchPage[keywordItem]{
+		paginatedResponse: newPaginatedResponseNoTotal(data, offset, result.HasMore || count > limit),
 		Mode:              searchModeKeyword,
+		Warnings:          search.BodySearchWarnings(queryStr),
 		IndexState:        result.IndexState,
 	})
 }
@@ -928,12 +946,12 @@ func (h *handlers) searchMessageBodies(ctx context.Context, req toolRequest) (*t
 func (h *handlers) semanticSearchMessages(ctx context.Context, req toolRequest) (*toolResult, error) {
 	args := req.GetArguments()
 
-	queryStr, _ := args[toolArgQuery].(string)
+	queryStr, _ := args[contract.ArgQuery].(string)
 	if queryStr == "" {
 		return toolErrorResult("query parameter is required"), nil
 	}
 
-	mode, _ := args[toolArgMode].(string)
+	mode, _ := args[contract.ArgMode].(string)
 	if mode == "" {
 		mode = searchModeHybrid
 	}
@@ -980,8 +998,12 @@ type hybridGenerationSummary = HybridGeneration
 // searchMessageBodiesResponse is the paginated body for search_message_bodies.
 // It is returned for all modes (keyword, vector, hybrid); Mode/PoolSaturated/Generation
 // are only meaningful for vector/hybrid.
-type searchMessageBodiesResponse struct {
-	paginatedResponse[searchMessageItem]
+type searchMessageBodiesResponse = bodySearchPage[searchMessageItem]
+
+type bodySearchPage[T any] struct {
+	paginatedResponse[T]
+
+	Warnings []string `json:"warnings,omitempty"`
 
 	IndexState    string                  `json:"index_state,omitempty"`
 	Mode          string                  `json:"mode"`
@@ -1014,13 +1036,19 @@ func (h *handlers) searchMessageBodiesHybrid(
 			" requires at least one free-text term; use search_metadata for filter-only queries"), nil
 	}
 	started := time.Now()
-	account := stringArgument(args, toolArgAccount)
+	account := contract.StringArgument(args, contract.ArgAccount)
 	limit := searchLimitArg(args)
-	offset := intArg(args, toolArgOffset, 0)
+	offset := contract.IntArg(args, contract.ArgOffset, 0)
 	var selection accountSelection
 	var err error
-	if _, ok := args["collection"]; ok {
-		selection, err = h.resolveReadSelection(ctx, account, args)
+	_, hasCollection := args["collection"]
+	_, hasSourceID := args[contract.ArgSourceID]
+	if hasCollection || hasSourceID {
+		if hasSourceID && h.hybridSearcher != nil {
+			selection, err = forwardedSourceSelection(account, args)
+		} else {
+			selection, err = h.resolveReadSelection(ctx, account, args)
+		}
 		if err != nil {
 			if result, ok := searchDeadlineToolError(ctx, err, ToolSemanticSearchMessages, mode, true, limit, h.hybridSearcher != nil, searchPhaseDiagnostics{
 				Phase:  "filter",
@@ -1037,7 +1065,7 @@ func (h *handlers) searchMessageBodiesHybrid(
 	if h.hybridSearcher != nil {
 		return h.searchMessageBodiesHybridViaSearcher(ctx, args, queryStr, mode, explain, selection, started)
 	}
-	if selection.sourceIDs == nil {
+	if selection.sourceIDs == nil && selection.sourceID == nil {
 		selection, err = h.resolveAccount(ctx, account)
 		if err != nil {
 			if result, ok := searchDeadlineToolError(ctx, err, ToolSemanticSearchMessages, mode, account != "", limit, false, searchPhaseDiagnostics{
@@ -1178,7 +1206,7 @@ func (h *handlers) searchMessageBodiesHybrid(
 		page = items[offset:end]
 	}
 
-	minScore := floatArg(args, toolArgMinScore, 0)
+	minScore := floatArg(args, contract.ArgMinScore, 0)
 	if err := h.attachVectorChunkMatches(ctx, meta.Generation.ID, meta.QueryVector, page, minScore); err != nil {
 		if result, ok := searchDeadlineToolError(ctx, err, ToolSemanticSearchMessages, mode, scoped, limit, false, searchPhaseDiagnostics{
 			Phase:            "hydration",
@@ -1230,13 +1258,13 @@ func (h *handlers) searchMessageBodiesHybridViaSearcher(
 	queryStr string, mode string, explain bool, selection accountSelection, started time.Time,
 ) (*toolResult, error) {
 	limit := searchLimitArg(args)
-	offset := intArg(args, toolArgOffset, 0)
+	offset := contract.IntArg(args, contract.ArgOffset, 0)
 
 	var account string
 	var accountScopes []search.AccountScope
 	var collection string
 	if selection.sourceIDs == nil {
-		rawAccount := stringArgument(args, toolArgAccount)
+		rawAccount := contract.StringArgument(args, contract.ArgAccount)
 		var err error
 		account, accountScopes, err = h.resolveForwardedAccount(ctx, rawAccount)
 		if err != nil {
@@ -1249,11 +1277,12 @@ func (h *handlers) searchMessageBodiesHybridViaSearcher(
 			return dependencyError("resolve semantic-search account", err)
 		}
 	} else {
-		collection = stringArgument(args, "collection")
+		collection = contract.StringArgument(args, "collection")
 	}
-	scoped := account != "" || len(accountScopes) > 0 || collection != ""
+	scoped := selection.sourceID != nil || account != "" || len(accountScopes) > 0 || collection != ""
 	forwardStarted := time.Now()
 	result, err := h.hybridSearcher.SearchHybrid(ctx, HybridSearchRequest{
+		SourceID:       selection.sourceID,
 		Query:          queryStr,
 		Mode:           mode,
 		Account:        account,
@@ -1262,7 +1291,7 @@ func (h *handlers) searchMessageBodiesHybridViaSearcher(
 		Limit:          limit,
 		Offset:         offset,
 		IncludeMatches: true,
-		MinScore:       floatArg(args, toolArgMinScore, 0),
+		MinScore:       floatArg(args, contract.ArgMinScore, 0),
 	})
 	forwardDuration := time.Since(forwardStarted)
 	if err != nil {
@@ -1394,7 +1423,7 @@ func (h *handlers) findSimilarMessages(ctx context.Context, req toolRequest) (*t
 	started := time.Now()
 	args := req.GetArguments()
 
-	seedID, err := getIDArg(args, toolArgMessageID)
+	seedID, err := contract.GetIDArg(args, contract.ArgMessageID)
 	if err != nil {
 		return toolErrorResult(err.Error()), nil
 	}
@@ -1406,7 +1435,7 @@ func (h *handlers) findSimilarMessages(ctx context.Context, req toolRequest) (*t
 
 	filter, err := h.filterFromFindSimilarArgs(ctx, args)
 	if err != nil {
-		if result, ok := searchDeadlineToolError(ctx, err, ToolFindSimilarMessages, "similar", stringArgument(args, toolArgAccount) != "", limit, false, searchPhaseDiagnostics{
+		if result, ok := searchDeadlineToolError(ctx, err, ToolFindSimilarMessages, "similar", contract.StringArgument(args, contract.ArgAccount) != "", limit, false, searchPhaseDiagnostics{
 			Phase:  "filter",
 			TookMS: time.Since(started).Milliseconds(),
 		}); ok {
@@ -1533,7 +1562,7 @@ func (h *handlers) findSimilarMessagesViaSearcher(ctx context.Context, req toolR
 	started := time.Now()
 	args := req.GetArguments()
 
-	seedID, err := getIDArg(args, toolArgMessageID)
+	seedID, err := contract.GetIDArg(args, contract.ArgMessageID)
 	if err != nil {
 		return toolErrorResult(err.Error()), nil
 	}
@@ -1542,8 +1571,15 @@ func (h *handlers) findSimilarMessagesViaSearcher(ctx context.Context, req toolR
 	if maxPage := h.vectorCfg.Search.MaxPageSizeHybridClamp(); maxPage > 0 && limit > maxPage {
 		limit = maxPage
 	}
-	rawAccount := stringArgument(args, toolArgAccount)
-	account, accountScopes, err := h.resolveForwardedAccount(ctx, rawAccount)
+	rawAccount := contract.StringArgument(args, contract.ArgAccount)
+	var selection accountSelection
+	var account string
+	var accountScopes []search.AccountScope
+	if _, ok := args[contract.ArgSourceID]; ok {
+		selection, err = forwardedSourceSelection(rawAccount, args)
+	} else {
+		account, accountScopes, err = h.resolveForwardedAccount(ctx, rawAccount)
+	}
 	if err != nil {
 		if result, ok := searchDeadlineToolError(ctx, err, ToolFindSimilarMessages, "similar", rawAccount != "", limit, true, searchPhaseDiagnostics{
 			Phase:  "filter",
@@ -1554,11 +1590,11 @@ func (h *handlers) findSimilarMessagesViaSearcher(ctx context.Context, req toolR
 		return dependencyError("resolve similar-search account", err)
 	}
 	messageType, _ := args["message_type"].(string)
-	after, err := getDateArg(args, toolArgAfter)
+	after, err := contract.GetDateArg(args, contract.ArgAfter)
 	if err != nil {
 		return toolErrorResult(err.Error()), nil
 	}
-	before, err := getDateArg(args, toolArgBefore)
+	before, err := contract.GetDateArg(args, contract.ArgBefore)
 	if err != nil {
 		return toolErrorResult(err.Error()), nil
 	}
@@ -1566,10 +1602,11 @@ func (h *handlers) findSimilarMessagesViaSearcher(ctx context.Context, req toolR
 	if v, ok := args["has_attachment"].(bool); ok {
 		hasAttachment = &v
 	}
-	scoped := account != "" || len(accountScopes) > 0 || messageType != "" || after != nil || before != nil || hasAttachment != nil
+	scoped := selection.sourceID != nil || account != "" || len(accountScopes) > 0 || messageType != "" || after != nil || before != nil || hasAttachment != nil
 
 	forwardStarted := time.Now()
 	result, err := h.similarSearcher.FindSimilar(ctx, SimilarSearchRequest{
+		SourceID:      selection.sourceID,
 		AccountScopes: accountScopes,
 		MessageID:     seedID,
 		Limit:         limit,
@@ -1623,8 +1660,8 @@ func (h *handlers) findSimilarMessagesViaSearcher(ctx context.Context, req toolR
 func (h *handlers) filterFromFindSimilarArgs(ctx context.Context, args map[string]any) (vector.Filter, error) {
 	var f vector.Filter
 
-	account, _ := args[toolArgAccount].(string)
-	selection, err := h.resolveAccount(ctx, account)
+	account, _ := args[contract.ArgAccount].(string)
+	selection, err := h.resolveReadSelection(ctx, account, args)
 	if err != nil {
 		return f, err
 	}
@@ -1640,14 +1677,14 @@ func (h *handlers) filterFromFindSimilarArgs(ctx context.Context, args map[strin
 		tr := true
 		f.HasAttachment = &tr
 	}
-	after, err := getDateArg(args, toolArgAfter)
+	after, err := contract.GetDateArg(args, contract.ArgAfter)
 	if err != nil {
 		return f, &expectedHandlerError{message: err.Error()}
 	}
 	if after != nil {
 		f.After = after
 	}
-	before, err := getDateArg(args, toolArgBefore)
+	before, err := contract.GetDateArg(args, contract.ArgBefore)
 	if err != nil {
 		return f, &expectedHandlerError{message: err.Error()}
 	}
@@ -1787,7 +1824,7 @@ type getMessageResponse struct {
 func (h *handlers) getMessage(ctx context.Context, req toolRequest) (*toolResult, error) {
 	args := req.GetArguments()
 
-	id, err := getIDArg(args, "id")
+	id, err := contract.GetIDArg(args, "id")
 	if err != nil {
 		return toolErrorResult(err.Error()), nil
 	}
@@ -1804,7 +1841,7 @@ func (h *handlers) getMessage(ctx context.Context, req toolRequest) (*toolResult
 		return toolErrorResult("message not found"), nil
 	}
 
-	maxChars := intArg(args, toolArgMaxChars, defaultBodyChars)
+	maxChars := contract.IntArg(args, contract.ArgMaxChars, defaultBodyChars)
 	if maxChars <= 0 {
 		maxChars = defaultBodyChars
 	} else if maxChars > maxBodyChars {
@@ -1839,12 +1876,12 @@ func (h *handlers) getMessage(ctx context.Context, req toolRequest) (*toolResult
 	fullBodyRequested, _ := args["full_body"].(bool)
 	if fullBodyRequested {
 		start, end = 0, bodyLen
-	} else if centerAt := intArg(args, "center_at", -1); centerAt >= 0 {
+	} else if centerAt := contract.IntArg(args, "center_at", -1); centerAt >= 0 {
 		// Center the window on the given byte offset. contextWindow handles
 		// clamping to body boundaries.
 		start, end = contextWindow(bodyLen, centerAt, 0, maxChars)
 	} else {
-		start = min(intArg(args, toolArgOffset, 0), bodyLen)
+		start = min(contract.IntArg(args, contract.ArgOffset, 0), bodyLen)
 		end = min(start+maxChars, bodyLen)
 	}
 
@@ -2030,26 +2067,26 @@ func (h *handlers) vectorMatchesInMessage(
 func (h *handlers) searchInMessage(ctx context.Context, req toolRequest) (*toolResult, error) {
 	args := req.GetArguments()
 
-	id, err := getIDArg(args, "id")
+	id, err := contract.GetIDArg(args, "id")
 	if err != nil {
 		return toolErrorResult(err.Error()), nil
 	}
 
-	queryStr, _ := args[toolArgQuery].(string)
+	queryStr, _ := args[contract.ArgQuery].(string)
 	queryStr = strings.TrimSpace(queryStr)
 	if queryStr == "" {
 		return toolErrorResult("query parameter is required"), nil
 	}
 
-	mode, _ := args[toolArgMode].(string)
-	limit := limitArg(args, toolArgLimit, 10)
-	offset := intArg(args, toolArgOffset, 0)
+	mode, _ := args[contract.ArgMode].(string)
+	limit := contract.LimitArg(args, contract.ArgLimit, 10)
+	offset := contract.IntArg(args, contract.ArgOffset, 0)
 
 	switch mode {
 	case "", "keyword":
 		// default: literal term search
 	case searchModeVector:
-		return h.vectorMatchesInMessage(ctx, id, queryStr, floatArg(args, toolArgMinScore, 0), limit, offset)
+		return h.vectorMatchesInMessage(ctx, id, queryStr, floatArg(args, contract.ArgMinScore, 0), limit, offset)
 	default:
 		return toolErrorResult(
 			fmt.Sprintf("invalid mode %q: must be keyword (default) or %s", mode, searchModeVector),
@@ -2163,11 +2200,11 @@ var createAttachmentExportFile = func(path string, mode os.FileMode) (attachment
 func (h *handlers) getAttachment(ctx context.Context, req toolRequest) (*toolResult, error) {
 	args := req.GetArguments()
 
-	id, err := getIDArg(args, toolArgAttachmentID)
+	id, err := contract.GetIDArg(args, contract.ArgAttachmentID)
 	if err != nil {
 		return toolErrorResult(err.Error()), nil
 	}
-	chunkReq, chunked, err := chunkArgs(args)
+	chunkReq, chunked, err := download.ParseArgs(args)
 	if err != nil {
 		return toolErrorResult(err.Error()), nil
 	}
@@ -2218,7 +2255,7 @@ func (h *handlers) getAttachment(ctx context.Context, req toolRequest) (*toolRes
 		Size:     att.Size,
 	}
 	if chunked {
-		chunk, err := sliceChunk(snapshot.Data, snapshot.Digest, chunkReq)
+		chunk, err := download.Slice(snapshot.Data, snapshot.Digest, chunkReq)
 		if err != nil {
 			return toolErrorResult(err.Error()), nil
 		}
@@ -2242,7 +2279,7 @@ func (h *handlers) getAttachment(ctx context.Context, req toolRequest) (*toolRes
 func (h *handlers) exportAttachment(ctx context.Context, req toolRequest) (*toolResult, error) {
 	args := req.GetArguments()
 
-	id, err := getIDArg(args, toolArgAttachmentID)
+	id, err := contract.GetIDArg(args, contract.ArgAttachmentID)
 	if err != nil {
 		return toolErrorResult(err.Error()), nil
 	}
@@ -2258,7 +2295,7 @@ func (h *handlers) exportAttachment(ctx context.Context, req toolRequest) (*tool
 	data := payload.Data
 
 	// Determine destination directory.
-	destDir, _ := args[toolArgDestination].(string)
+	destDir, _ := args[contract.ArgDestination].(string)
 	if destDir == "" {
 		home, err := os.UserHomeDir()
 		if err != nil {
@@ -2309,7 +2346,7 @@ func (h *handlers) listMessages(ctx context.Context, req toolRequest) (*toolResu
 	args := req.GetArguments()
 
 	// Look up account filter
-	selection, err := h.resolveReadSelection(ctx, stringArgument(args, toolArgAccount), args)
+	selection, err := h.resolveReadSelection(ctx, contract.StringArgument(args, contract.ArgAccount), args)
 	if err != nil {
 		return dependencyError("resolve message-list account", err)
 	}
@@ -2317,12 +2354,12 @@ func (h *handlers) listMessages(ctx context.Context, req toolRequest) (*toolResu
 	filter := query.MessageFilter{
 		Pagination: query.Pagination{
 			Limit:  listLimitArg(args) + 1,
-			Offset: intArg(args, toolArgOffset, 0),
+			Offset: contract.IntArg(args, contract.ArgOffset, 0),
 		},
 	}
 	selection.applyToFilter(&filter)
 
-	if v, ok := args[toolArgFrom].(string); ok && v != "" {
+	if v, ok := args[contract.ArgFrom].(string); ok && v != "" {
 		// If it looks like an email address, filter by email; otherwise by display name.
 		if strings.Contains(v, "@") || strings.HasPrefix(v, "+") {
 			filter.Sender = v
@@ -2339,10 +2376,10 @@ func (h *handlers) listMessages(ctx context.Context, req toolRequest) (*toolResu
 	if v, ok := args["has_attachment"].(bool); ok && v {
 		filter.WithAttachmentsOnly = true
 	}
-	if filter.After, err = getDateArg(args, toolArgAfter); err != nil {
+	if filter.After, err = contract.GetDateArg(args, contract.ArgAfter); err != nil {
 		return toolErrorResult(err.Error()), nil
 	}
-	if filter.Before, err = getDateArg(args, toolArgBefore); err != nil {
+	if filter.Before, err = contract.GetDateArg(args, contract.ArgBefore); err != nil {
 		return toolErrorResult(err.Error()), nil
 	}
 	if v, ok := args["conversation_id"].(float64); ok && v != 0 {
@@ -2412,13 +2449,13 @@ func (h *handlers) getStats(ctx context.Context, _ toolRequest) (*toolResult, er
 func (h *handlers) aggregate(ctx context.Context, req toolRequest) (*toolResult, error) {
 	args := req.GetArguments()
 
-	groupBy, _ := args[toolArgGroupBy].(string)
+	groupBy, _ := args[contract.ArgGroupBy].(string)
 	if groupBy == "" {
 		return toolErrorResult("group_by parameter is required"), nil
 	}
 
 	// Look up account filter
-	selection, err := h.resolveReadSelection(ctx, stringArgument(args, toolArgAccount), args)
+	selection, err := h.resolveReadSelection(ctx, contract.StringArgument(args, contract.ArgAccount), args)
 	if err != nil {
 		return dependencyError("resolve aggregate account", err)
 	}
@@ -2427,23 +2464,23 @@ func (h *handlers) aggregate(ctx context.Context, req toolRequest) (*toolResult,
 		SourceID:      selection.sourceID,
 		SourceIDs:     selection.sourceIDs,
 		AccountScopes: selection.scopes(),
-		Limit:         limitArg(args, toolArgLimit, 50),
+		Limit:         contract.LimitArg(args, contract.ArgLimit, 50),
 	}
 
-	if opts.After, err = getDateArg(args, toolArgAfter); err != nil {
+	if opts.After, err = contract.GetDateArg(args, contract.ArgAfter); err != nil {
 		return toolErrorResult(err.Error()), nil
 	}
-	if opts.Before, err = getDateArg(args, toolArgBefore); err != nil {
+	if opts.Before, err = contract.GetDateArg(args, contract.ArgBefore); err != nil {
 		return toolErrorResult(err.Error()), nil
 	}
 
 	viewTypeMap := map[string]query.ViewType{
-		toolArgSender: query.ViewSenders,
-		"recipient":   query.ViewRecipients,
-		"domain":      query.ViewDomains,
-		"label":       query.ViewLabels,
-		toolArgList:   query.ViewLists,
-		"time":        query.ViewTime,
+		contract.ArgSender: query.ViewSenders,
+		"recipient":        query.ViewRecipients,
+		"domain":           query.ViewDomains,
+		"label":            query.ViewLabels,
+		contract.ArgList:   query.ViewLists,
+		"time":             query.ViewTime,
 	}
 
 	viewType, ok := viewTypeMap[groupBy]
@@ -2459,109 +2496,12 @@ func (h *handlers) aggregate(ctx context.Context, req toolRequest) (*toolResult,
 	return jsonResult(aggregateResponse{Data: nonNilSlice(rows)})
 }
 
-// intArg extracts a non-negative integer from args without the maxLimit clamp
-// used by limitArg. It reads unbounded non-negative integers such as
-// pagination and body offsets.
-func intArg(args map[string]any, key string, def int) int {
-	v, ok := args[key].(float64)
-	if !ok {
-		return def
-	}
-	if math.IsNaN(v) || v < 0 || math.IsInf(v, 1) || v > float64(math.MaxInt) {
-		return def
-	}
-	return int(v)
-}
-
-// limitArg extracts a non-negative integer limit from a map, with a default.
-// JSON numbers arrive as float64. Clamps to maxLimit to prevent excessive
-// result sets.
-func limitArg(args map[string]any, key string, def int) int {
-	v, ok := args[key].(float64)
-	if !ok {
-		return def
-	}
-	if math.IsNaN(v) || v < 0 {
-		return 0
-	}
-	if math.IsInf(v, 1) || v > float64(maxLimit) {
-		return maxLimit
-	}
-	return int(v)
-}
-
 func similarLimitArg(args map[string]any) int {
-	limit := limitArg(args, toolArgLimit, defaultSearchLimit)
+	limit := contract.LimitArg(args, contract.ArgLimit, defaultSearchLimit)
 	if limit <= 0 {
 		return defaultSearchLimit
 	}
 	return limit
-}
-
-func positiveInt64Arg(args map[string]any, key string) (int64, error) {
-	raw, found := args[key]
-	if !found {
-		return 0, nil
-	}
-	value, ok := raw.(float64)
-	if !ok || math.IsNaN(value) || math.IsInf(value, 0) || value <= 0 ||
-		value >= float64(math.MaxInt64) || math.Trunc(value) != value {
-		return 0, fmt.Errorf("%s must be a positive integer", key)
-	}
-	return int64(value), nil
-}
-
-func nonnegativeInt64Arg(args map[string]any, key string) (int64, error) {
-	raw, found := args[key]
-	if !found {
-		return 0, nil
-	}
-	value, ok := raw.(float64)
-	if !ok || math.IsNaN(value) || math.IsInf(value, 0) || value < 0 ||
-		value >= float64(math.MaxInt64) || value > maxJSONSafeInteger || math.Trunc(value) != value {
-		return 0, fmt.Errorf("%s must be a nonnegative safe integer", key)
-	}
-	return int64(value), nil
-}
-
-func positiveInt64ArrayArg(args map[string]any, key string) ([]int64, error) {
-	raw, found := args[key]
-	if !found {
-		return nil, nil
-	}
-	values, ok := raw.([]any)
-	if !ok {
-		return nil, fmt.Errorf("%s must be an array of positive integers", key)
-	}
-	result := make([]int64, 0, len(values))
-	for _, value := range values {
-		parsed, err := positiveInt64Arg(map[string]any{key: value}, key)
-		if err != nil {
-			return nil, err
-		}
-		result = append(result, parsed)
-	}
-	return result, nil
-}
-
-func stringArrayArg(args map[string]any, key string) ([]string, error) {
-	raw, found := args[key]
-	if !found {
-		return nil, nil
-	}
-	values, ok := raw.([]any)
-	if !ok {
-		return nil, fmt.Errorf("%s must be an array of nonempty strings", key)
-	}
-	result := make([]string, 0, len(values))
-	for _, value := range values {
-		text, ok := value.(string)
-		if !ok || strings.TrimSpace(text) == "" {
-			return nil, fmt.Errorf("%s must be an array of nonempty strings", key)
-		}
-		result = append(result, text)
-	}
-	return result, nil
 }
 
 // maxStageDeletionResults limits how many messages can be staged in one call.
@@ -2574,28 +2514,28 @@ func (h *handlers) stageDeletion(ctx context.Context, req toolRequest) (*toolRes
 	}
 
 	// Look up account filter
-	account, _ := args[toolArgAccount].(string)
-	selection, err := h.resolveAccount(ctx, account)
+	account, _ := args[contract.ArgAccount].(string)
+	selection, err := h.resolveReadSelection(ctx, account, args)
 	if err != nil {
 		return dependencyError("resolve deletion account", err)
 	}
 	sourceID := selection.sourceID
 
 	// Check for query vs structured filters
-	queryStr, _ := args[toolArgQuery].(string)
+	queryStr, _ := args[contract.ArgQuery].(string)
 	queryStr = strings.TrimSpace(queryStr)
 	hasQuery := queryStr != ""
 
 	// Check for any structured filter
-	fromStr, _ := args[toolArgFrom].(string)
+	fromStr, _ := args[contract.ArgFrom].(string)
 	domainStr, _ := args["domain"].(string)
 	labelStr, _ := args["label"].(string)
 	hasAttachment, _ := args["has_attachment"].(bool)
-	afterDate, err := getDateArg(args, toolArgAfter)
+	afterDate, err := contract.GetDateArg(args, contract.ArgAfter)
 	if err != nil {
 		return toolErrorResult(err.Error()), nil
 	}
-	beforeDate, err := getDateArg(args, toolArgBefore)
+	beforeDate, err := contract.GetDateArg(args, contract.ArgBefore)
 	if err != nil {
 		return toolErrorResult(err.Error()), nil
 	}
@@ -2648,7 +2588,7 @@ func (h *handlers) stageDeletion(ctx context.Context, req toolRequest) (*toolRes
 			return dependencyError("search messages for deletion", err)
 		}
 		if matched > maxStageDeletionResults {
-			return toolErrorResult(fmt.Sprintf("more than %d Gmail, Microsoft Graph, or IMAP messages match; stage_deletion stages at most %d per call. Narrow the selection with before:/after: or account and stage each part", maxStageDeletionResults, maxStageDeletionResults)), nil
+			return toolErrorResult(fmt.Sprintf("more than %d Gmail, Microsoft Graph, or IMAP messages match; stage_deletion stages at most %d per call. Narrow the selection with before:/after:, account, or source_id and stage each part", maxStageDeletionResults, maxStageDeletionResults)), nil
 		}
 		if matched > 0 && len(targets) == 0 {
 			return toolErrorResult(fmt.Sprintf("%d messages match, but none can be deleted from their source", matched)), nil
@@ -2681,7 +2621,7 @@ func (h *handlers) stageDeletion(ctx context.Context, req toolRequest) (*toolRes
 		}
 
 		if len(targets) > maxStageDeletionResults {
-			return toolErrorResult(fmt.Sprintf("more than %d messages match; stage_deletion stages at most %d per call. Narrow the selection with before:/after: or account and stage each part", maxStageDeletionResults, maxStageDeletionResults)), nil
+			return toolErrorResult(fmt.Sprintf("more than %d messages match; stage_deletion stages at most %d per call. Narrow the selection with before:/after:, account, or source_id and stage each part", maxStageDeletionResults, maxStageDeletionResults)), nil
 		}
 
 		// Build description from filters
@@ -2711,7 +2651,7 @@ func (h *handlers) stageDeletion(ctx context.Context, req toolRequest) (*toolRes
 	}
 
 	if len(targets) == 0 {
-		return toolErrorResult("no messages match the specified criteria"), nil
+		return toolErrorResult("no deletable messages match the specified criteria"), nil
 	}
 	source, sourceErr := deletion.SourceReferenceForTargets(targets)
 	if errors.Is(sourceErr, deletion.ErrMultipleDeletionSources) {
@@ -2783,7 +2723,7 @@ func (h *handlers) saveDeletionManifest(ctx context.Context, manifest *deletion.
 func (h *handlers) searchByDomains(ctx context.Context, req toolRequest) (*toolResult, error) {
 	args := req.GetArguments()
 
-	domainsStr, _ := args[toolArgDomains].(string)
+	domainsStr, _ := args[contract.ArgDomains].(string)
 	domainsStr = strings.TrimSpace(domainsStr)
 	if domainsStr == "" {
 		return toolErrorResult("domains is required"), nil
@@ -2801,17 +2741,17 @@ func (h *handlers) searchByDomains(ctx context.Context, req toolRequest) (*toolR
 		return toolErrorResult("at least one domain is required"), nil
 	}
 
-	limit := limitArg(args, toolArgLimit, 100)
+	limit := contract.LimitArg(args, contract.ArgLimit, 100)
 	if limit == 0 {
 		limit = 100
 	}
-	offset := intArg(args, toolArgOffset, 0)
+	offset := contract.IntArg(args, contract.ArgOffset, 0)
 
-	afterDate, err := getDateArg(args, toolArgAfter)
+	afterDate, err := contract.GetDateArg(args, contract.ArgAfter)
 	if err != nil {
 		return toolErrorResult(err.Error()), nil
 	}
-	beforeDate, err := getDateArg(args, toolArgBefore)
+	beforeDate, err := contract.GetDateArg(args, contract.ArgBefore)
 	if err != nil {
 		return toolErrorResult(err.Error()), nil
 	}

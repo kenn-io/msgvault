@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"go.kenn.io/msgvault/internal/daemonclient"
+	"go.kenn.io/msgvault/internal/mcp/contract"
 	"go.kenn.io/msgvault/internal/peoplebrowser"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
@@ -91,7 +92,7 @@ func rejectIdentityMatchDefinition() toolDefinition {
 func (h *handlers) listIdentityMatches(ctx context.Context, req toolRequest) (*toolResult, error) {
 	args := req.GetArguments()
 	state, _ := args["state"].(string)
-	limit := int64(limitArg(args, "limit", 100))
+	limit := int64(contract.LimitArg(args, "limit", 100))
 	if limit <= 0 {
 		limit = 100
 	}
@@ -119,7 +120,7 @@ func identityReviewOffset(args map[string]any) (int64, error) {
 	}
 	value, ok := raw.(float64)
 	if !ok || math.IsNaN(value) || math.IsInf(value, 0) || value < 0 ||
-		value > maxJSONSafeInteger || math.Trunc(value) != value {
+		value > contract.MaxJSONSafeInteger || math.Trunc(value) != value {
 		return 0, errors.New("offset must be a nonnegative safe integer")
 	}
 	return int64(value), nil

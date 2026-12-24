@@ -70,17 +70,9 @@ func TestBuildImessageOptsWiresAttachmentCapture(t *testing.T) {
 	}
 }
 
-// TestImportIMessage_NoAutoDefaultIdentity pins the documented behavior: the
-// apple_messages source uses identifier "local" and the spec explicitly excludes
-// this ingest path from auto-default-identity. After source creation via
-// resolveImessageSource, account_identities must remain empty.
 func TestImportIMessage_NoAutoDefaultIdentity(t *testing.T) {
 	require := require.New(t)
-	// After a successful import, account_identities has zero rows for the
-	// apple_messages source. The source identifier is "local"; we never
-	// auto-write because there's no per-user identifier known at source
-	// creation time. Spec § Auto-default-identity § "Ingest paths that do
-	// not auto-write".
+	// Source creation alone knows only "local". The importer confirms a supplied handle.
 	s := testutil.NewSQLiteTestStoreAt(t, filepath.Join(t.TempDir(), "msgvault.db"))
 
 	src, err := resolveImessageSource(s)

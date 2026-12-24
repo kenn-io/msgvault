@@ -18,6 +18,7 @@
 
   let { view, onOpen, onRename, onDelete, onDescribe = undefined }: Props = $props();
 
+  const reasonID = $props.id();
   let describing = $state(false);
   let descriptionView: SavedView;
   let description = $state('');
@@ -138,6 +139,7 @@
       class="saved-view__open"
       title={incompatible ? undefined : tooltip}
       aria-disabled={incompatible ? 'true' : undefined}
+      aria-describedby={incompatible ? reasonID : undefined}
       onclick={() => {
         if (!incompatible) onOpen(view);
       }}
@@ -146,7 +148,9 @@
     </button>
     {/snippet}
     {#if incompatible}
-      <Tooltip text={incompatible} side="right" class="saved-view-reason">{@render openView()}</Tooltip>
+      <Tooltip text={incompatible} side="right" focusable class="saved-view-reason">{@render openView()}</Tooltip>
+      <!-- The focusable tooltip describes its wrapper, so the button needs its own copy. -->
+      <span id={reasonID} hidden>{incompatible}</span>
     {:else}
       {@render openView()}
     {/if}

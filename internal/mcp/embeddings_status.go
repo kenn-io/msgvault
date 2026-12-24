@@ -6,6 +6,7 @@ import (
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"go.kenn.io/msgvault/internal/daemonclient"
+	"go.kenn.io/msgvault/internal/mcp/contract"
 	"go.kenn.io/msgvault/internal/vector"
 )
 
@@ -17,7 +18,7 @@ func (h *handlers) getEmbeddingStatus(ctx context.Context, req toolRequest) (*to
 	if h.embeddingStatus == nil {
 		return toolErrorResult("embeddings_status_unavailable: embedding status is unavailable"), nil
 	}
-	sourceID, err := positiveInt64Arg(req.GetArguments(), "source_id")
+	sourceID, err := contract.PositiveInt64Arg(req.GetArguments(), "source_id")
 	if err != nil {
 		return toolErrorResult("invalid_source_id: " + err.Error()), nil //nolint:nilerr // MCP tool errors are successful protocol responses.
 	}

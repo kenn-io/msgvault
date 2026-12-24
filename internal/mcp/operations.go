@@ -66,7 +66,7 @@ type operationalDefinition struct {
 }
 type chunkedOperation struct {
 	inline func(*download.Snapshot) (any, error)
-	chunk  func(*download.Snapshot, byteChunk) any
+	chunk  func(*download.Snapshot, download.Chunk) any
 }
 
 // Roots are built once, independent of capability combinations. Selecting any
@@ -122,7 +122,7 @@ func operationalOutputSchema(output *jsonschema.Schema) *jsonschema.Schema {
 func (d operationalDefinition) bind(backend OperationBackend, downloads *download.Cache) func(context.Context, toolRequest) (*toolResult, error) {
 	return func(ctx context.Context, request toolRequest) (*toolResult, error) {
 		if d.chunked != nil {
-			req, present, err := chunkArgs(request.arguments)
+			req, present, err := download.ParseArgs(request.arguments)
 			if err != nil {
 				return operationalToolResponse(d.definition.name, &OperationResult{Output: map[string]any{"error": "invalid_arguments"}, IsError: true}, nil)
 			}
@@ -160,14 +160,14 @@ func (d operationalDefinition) bind(backend OperationBackend, downloads *downloa
 				}
 				return nil, newInternalError(d.definition.name, err)
 			}
-			if !present && d.chunked.inline != nil && len(snapshot.Data) <= defaultChunkBytes {
+			if !present && d.chunked.inline != nil && len(snapshot.Data) <= download.DefaultChunkBytes {
 				output, err := d.chunked.inline(snapshot)
 				if err != nil {
 					return nil, newInternalError("decode operation response", err)
 				}
 				return operationalToolResponse(d.definition.name, &OperationResult{Output: output}, nil)
 			}
-			chunk, err := sliceChunk(snapshot.Data, snapshot.Digest, req)
+			chunk, err := download.Slice(snapshot.Data, snapshot.Digest, req)
 			if err != nil {
 				return operationalToolResponse(d.definition.name, &OperationResult{Output: map[string]any{"error": "invalid_arguments"}, IsError: true}, nil)
 			}

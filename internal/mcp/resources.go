@@ -12,6 +12,7 @@ import (
 
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 	"go.kenn.io/msgvault/internal/export"
+	"go.kenn.io/msgvault/internal/mcp/contract"
 	"go.kenn.io/msgvault/internal/mcp/download"
 	"go.kenn.io/msgvault/internal/query"
 )
@@ -56,7 +57,7 @@ func parseAttachmentResourceURI(rawURI string) (int64, error) {
 		return 0, errors.New("invalid attachment resource ID")
 	}
 	id, err := strconv.ParseInt(segment, 10, 64)
-	if err != nil || id < 1 || id > int64(maxJSONSafeInteger) {
+	if err != nil || id < 1 || id > int64(contract.MaxJSONSafeInteger) {
 		return 0, errors.New("invalid attachment resource ID")
 	}
 	if rawURI != attachmentResourceURI(id) {

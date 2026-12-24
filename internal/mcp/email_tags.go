@@ -7,6 +7,7 @@ import (
 	"github.com/google/jsonschema-go/jsonschema"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/emailtags"
+	"go.kenn.io/msgvault/internal/mcp/contract"
 )
 
 const ToolGetMessageTags = "get_message_tags"
@@ -45,7 +46,7 @@ func (h *handlers) updateMessageTags(ctx context.Context, req toolRequest) (*too
 }
 func (h *handlers) messageTagsCall(ctx context.Context, req toolRequest, write bool) (*toolResult, error) {
 	args := req.GetArguments()
-	id, err := getIDArg(args, "message_id")
+	id, err := contract.GetIDArg(args, "message_id")
 	if err != nil {
 		return toolErrorResult(err.Error()), nil
 	}
