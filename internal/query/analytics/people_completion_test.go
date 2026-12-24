@@ -175,3 +175,26 @@ func TestPeopleCompletionUsesTemperatureBeforeRecencyForEqualTextMatches(t *test
 		"temperature breaks equal-quality matches before newer activity")
 	assert.Equal(coldID, response.Rows[1].ParticipantID)
 }
+
+func TestPeopleCompletionFoldsAccents(t *testing.T) {
+	t.Parallel()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
+	source := b.AddSourceWithType("archive@example.test", "gmail")
+	person := b.AddParticipant("person@example.test", "example.test", "Zoë")
+	b.AddFrom(b.AddMessage(parquettest.MessageOpt{SourceID: source, SentAt: time.Now()}), person, "Zoë")
+	b.AddParticipantIdentifier(person, "slack", "jose", "@jose", true)
+	b.AddParticipantIdentifier(person, "telegram", "josé", "@josé", true)
+	engine := buildEngine(b)
+	response, err := engine.CompletePeople(t.Context(), query.PeopleCompletionRequest{Query: "zóe"})
+	require.NoError(t, err)
+	require.Len(t, response.Rows, 1)
+	assert.Equal(t, "Zoë", response.Rows[0].Value)
+	row := response.Rows[0]
+	rank, matches := query.PeopleCompletionMatchRank(row.Kind, "zoe", row.MatchValue)
+	assert.True(t, matches)
+	assert.Zero(t, rank)
+	response, err = engine.CompletePeople(t.Context(), query.PeopleCompletionRequest{Query: "jos"})
+	require.NoError(t, err)
+	require.Len(t, response.Rows, 2)
+	assert.ElementsMatch(t, []string{"jose", "josé"}, []string{response.Rows[0].MatchValue, response.Rows[1].MatchValue})
+}

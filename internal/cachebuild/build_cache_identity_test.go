@@ -968,7 +968,7 @@ func TestBuildCacheChatDirectionDecayAfterAppend(t *testing.T) {
 		if age == 0 {
 			require.Equal(t, int64(1), result.StagedCount)
 		}
-		engine, err := query.NewDuckDBEngine(ctx, dir, "", nil)
+		engine, err := analytics.Open(ctx, dir, "", nil)
 		require.NoError(t, err)
 		for _, filter := range []query.Context{{}, {MessageTypes: []string{"imessage"}}} {
 			list, err := engine.Relationships(ctx, query.RelationshipsRequest{Context: filter, Now: now})
