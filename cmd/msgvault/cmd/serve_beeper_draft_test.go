@@ -362,3 +362,22 @@ func TestBeeperDraftWithholdsFormattedSignInCode(t *testing.T) {
 		assert.Equal(t, !withhold, strings.Contains(out.String(), "482913"))
 	}
 }
+
+func TestBeeperDraftChecksEachVersionForSignInCodes(t *testing.T) {
+	code, unfinished, plain := "<p>Your login code is <b>482913</b></p>", "Edited <a href=", "See you at noon"
+	for name, draft := range map[string]store.BeeperDraft{
+		"stored":  {DraftID: "draft", Text: &code, Pending: &store.BeeperDraftPending{Operation: "edit", Text: unfinished}},
+		"pending": {DraftID: "draft", Text: &unfinished, Pending: &store.BeeperDraftPending{Operation: "edit", Text: code}},
+		"none":    {DraftID: "draft", Text: &plain, Pending: &store.BeeperDraftPending{Operation: "edit", Text: unfinished}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var out strings.Builder
+			require.NoError(t, emitBeeperDraft(func(event api.CLIRunEvent) error {
+				out.WriteString(event.Data)
+				return nil
+			}, cliStreamStdout, draftLifecycleIntent{JSON: true, WithholdVerification: true}, "ok", draft))
+			assert.NotContains(t, out.String(), "482913")
+			assert.Equal(t, name == "none", strings.Contains(out.String(), "Edited"), "both versions are withheld together")
+		})
+	}
+}

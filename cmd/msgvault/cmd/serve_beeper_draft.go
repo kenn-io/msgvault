@@ -48,12 +48,12 @@ func emitBeeperDraft(emit func(api.CLIRunEvent) error, stream string, intent dra
 		output.PendingOperation, output.CandidateContent = draft.Pending.Operation, draft.Pending.Text
 	}
 	appendDraftLint(&output.draftRecipientAdvisory, intent.lint)
-	content := verification.Content{Text: output.CandidateContent}
-	if output.Content != nil {
-		content.Text += "\n\n" + *output.Content
-	}
-	content.HTML = content.Text // Beeper stores formatted drafts as HTML.
-	if intent.MetadataOnly || intent.WithholdVerification && verification.Is(content) {
+	// Check each version by itself: an unfinished tag in one could hide the code
+	// in the other. Beeper stores formatted drafts as HTML.
+	hasCode := func(text string) bool { return verification.Is(verification.Content{Text: text, HTML: text}) }
+	withhold := intent.WithholdVerification &&
+		(hasCode(output.CandidateContent) || output.Content != nil && hasCode(*output.Content))
+	if intent.MetadataOnly || withhold {
 		output.Content, output.CandidateContent = nil, ""
 	}
 	if intent.JSON {
