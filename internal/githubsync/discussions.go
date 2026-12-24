@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
 	"time"
@@ -73,11 +74,26 @@ type gqlEnvelope struct {
 	Errors []struct {
 		Message string `json:"message"`
 		Type    string `json:"type"`
+		Path    []any  `json:"path"`
 	} `json:"errors"`
+}
+
+// forbidden reports whether GitHub refused the node at index in the nodes list,
+// for example because its organization requires a single sign-on session.
+func (e gqlEnvelope) forbidden(index int) bool {
+	for _, item := range e.Errors {
+		if len(item.Path) == 2 && item.Path[0] == "nodes" && item.Path[1] == float64(index) && item.Type != "NOT_FOUND" {
+			return true
+		}
+	}
+	return false
 }
 
 var errGraphQLRateLimit = errors.New("GitHub GraphQL rate limit exhausted")
 var errDiscussionGone = errors.New("GitHub discussion unavailable")
+
+// errDiscussionForbidden reports nodes GitHub refused beside those it returned.
+var errDiscussionForbidden = errors.New("GitHub refused access to a discussion")
 
 func (c *Client) query(ctx context.Context, q string, vars map[string]any) (gqlEnvelope, error) {
 	var response gqlEnvelope
@@ -91,17 +107,22 @@ func (c *Client) query(ctx context.Context, q string, vars map[string]any) (gqlE
 	if _, err := c.api.Do(req, &response); err != nil {
 		return response, fmt.Errorf("execute GitHub GraphQL request: %w", err)
 	}
-	if len(response.Errors) > 0 {
-		switch response.Errors[0].Type {
+	// GitHub reports a deleted or inaccessible node as an error beside a null
+	// node. The most serious error decides, because one reply can hold several.
+	var gone, forbidden error
+	for _, item := range response.Errors {
+		switch item.Type {
 		case "RATE_LIMITED":
-			return response, fmt.Errorf("%w: %s", errGraphQLRateLimit, response.Errors[0].Message)
+			return response, fmt.Errorf("%w: %s", errGraphQLRateLimit, item.Message)
 		case "NOT_FOUND":
-			// GitHub reports a deleted or inaccessible node as an error beside a null node.
-			return response, fmt.Errorf("%w: %s", errDiscussionGone, response.Errors[0].Message)
+			gone = cmp.Or(gone, fmt.Errorf("%w: %s", errDiscussionGone, item.Message))
+		case "FORBIDDEN":
+			forbidden = cmp.Or(forbidden, fmt.Errorf("%w: %s", errDiscussionForbidden, item.Message))
+		default:
+			return response, fmt.Errorf("GitHub GraphQL: %s", item.Message)
 		}
-		return response, fmt.Errorf("GitHub GraphQL: %s", response.Errors[0].Message)
 	}
-	return response, nil
+	return response, cmp.Or(forbidden, gone)
 }
 
 // discoverDiscussions lists the discussions the account opened, then those it
@@ -113,10 +134,14 @@ func (c *Client) discoverDiscussions(ctx context.Context) ([]threadState, error)
 		var after *string
 		for {
 			response, err := c.query(ctx, query, map[string]any{"after": after})
-			if err != nil {
+			activity := response.Data.Viewer.Activity
+			partial := errors.Is(err, errDiscussionForbidden) || errors.Is(err, errDiscussionGone)
+			if err != nil && (!partial || len(activity.Nodes) == 0) {
 				return result, err
 			}
-			activity := response.Data.Viewer.Activity
+			if err != nil {
+				slog.Warn("GitHub left some discussions out of the list", "error", err)
+			}
 			for _, item := range activity.Nodes {
 				found := cmp.Or(item.gqlActivity, item.Discussion)
 				result = append(result, threadState{NodeID: found.ID, Discussion: true, discovered: found.UpdatedAt})
@@ -137,18 +162,23 @@ const updatesQuery = `query($ids:[ID!]!) { nodes(ids:$ids) { ... on Discussion {
 
 // discussionUpdates reads updatedAt for discussions by ID, 100 per request.
 // GitHub answers a deleted or inaccessible ID with a null at its position;
-// those come back marked gone.
+// those come back marked gone. One it refuses to show may be readable again
+// later, so it is left out and stays followed.
 func (c *Client) discussionUpdates(ctx context.Context, ids []string) ([]threadState, error) {
 	var result []threadState
 	for batch := range slices.Chunk(ids, 100) {
 		response, err := c.query(ctx, updatesQuery, map[string]any{"ids": batch})
-		if err != nil && !errors.Is(err, errDiscussionGone) {
+		if err != nil && !errors.Is(err, errDiscussionGone) && !errors.Is(err, errDiscussionForbidden) {
 			return result, err
 		}
 		if len(response.Data.Nodes) != len(batch) {
 			return result, fmt.Errorf("GitHub returned %d discussions for %d IDs", len(response.Data.Nodes), len(batch))
 		}
 		for i, node := range response.Data.Nodes {
+			if node == nil && response.forbidden(i) {
+				slog.Warn("GitHub refused access to a followed discussion", "discussion", batch[i])
+				continue
+			}
 			if node == nil || node.ID != batch[i] {
 				result = append(result, threadState{NodeID: batch[i], Discussion: true, gone: true})
 				continue

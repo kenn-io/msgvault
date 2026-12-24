@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -2319,4 +2320,81 @@ func circlebackStringRows(t *testing.T, st *store.Store, query string, args ...a
 	}
 	require.NoError(t, rows.Err())
 	return values
+}
+
+// unreadableSource reports one unreadable item beside every reply.
+type unreadableSource struct{ *fakeSource }
+
+func (u unreadableSource) SearchMeetings(ctx context.Context, start, end string, page int) ([]Meeting, error) {
+	meetings, err := u.fakeSource.SearchMeetings(ctx, start, end, page)
+	if err == nil && len(meetings) > 0 {
+		err = unreadableItems([]error{errors.New("unreadable search result")})
+	}
+	return meetings, err
+}
+
+func (u unreadableSource) GetTranscripts(ctx context.Context, ids []string) (map[string]*Transcript, error) {
+	transcripts, err := u.fakeSource.GetTranscripts(ctx, ids)
+	if err == nil {
+		err = unreadableItems([]error{errors.New("unreadable transcript")})
+	}
+	return transcripts, err
+}
+
+func TestImport_ArchivesMeetingsBesideUnreadableOnes(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	meeting := func(id string) json.RawMessage {
+		return meetingFixture(t, id, "2026-07-01T10:00:00Z", "2026-07-01T10:00:00Z", "2026-07-01T11:00:00Z")
+	}
+	f := &fakeSource{
+		meetings:    map[string]json.RawMessage{"one": meeting("one"), "two": meeting("two")},
+		transcripts: map[string]json.RawMessage{"one": json.RawMessage(`{"id":"one","text":"hello"}`)},
+		searchPages: [][]string{{"one", "two"}, {}},
+	}
+	imp, _ := newTestImporter(t, f)
+	imp.client = unreadableSource{f}
+
+	sum, err := imp.Import(t.Context(), ImportOptions{Identifier: "alice@example.com"})
+
+	require.ErrorContains(err, "unreadable search result")
+	require.ErrorContains(err, "unreadable transcript")
+	// The transcript of "two" may be the unreadable one, so it is not archived
+	// as a meeting without a transcript.
+	assert.EqualValues(1, sum.MeetingsAdded)
+	assert.EqualValues(2, sum.Errors)
+}
+
+func TestImport_KeepsEarlierPagesWhenALaterSearchFails(t *testing.T) {
+	f := &fakeSource{
+		meetings:    map[string]json.RawMessage{"one": meetingFixture(t, "one", "2026-07-01T10:00:00Z", "2026-07-01T10:00:00Z", "2026-07-01T11:00:00Z")},
+		transcripts: map[string]json.RawMessage{"one": json.RawMessage(`{"id":"one","text":"hello"}`)},
+		searchPages: [][]string{{"one"}},
+	}
+	f.searchHook = func(page int) {
+		if page == 1 {
+			f.searchErr = errors.New("search unavailable")
+		}
+	}
+	imp, _ := newTestImporter(t, f)
+	sum, err := imp.Import(t.Context(), ImportOptions{Identifier: "alice@example.com"})
+	require.ErrorContains(t, err, "search unavailable")
+	assert.EqualValues(t, 1, sum.MeetingsAdded)
+}
+
+func TestPendingTranscript_MeetingRemovedUpstreamDoesNotFailEveryRun(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	f := &fakeSource{searchPages: [][]string{{}}}
+	imp, st := newTestImporter(t, f)
+	seeded := seedCirclebackState(t, st, syncState{PendingTranscripts: []pendingTranscript{
+		{MeetingID: "waiting", NextAttemptAt: "2026-07-09T11:00:00Z", RetryUntil: "2026-07-16T10:00:00Z"},
+		{MeetingID: "expired", NextAttemptAt: "2026-07-08T11:00:00Z", RetryUntil: "2026-07-09T10:00:00Z"},
+	}})
+
+	sum, err := imp.Import(t.Context(), ImportOptions{Identifier: "alice@example.com"})
+
+	require.NoError(err)
+	assert.Zero(sum.Errors)
+	assert.Equal([]pendingTranscript{
+		{MeetingID: "waiting", NextAttemptAt: "2026-07-09T18:00:00Z", RetryUntil: "2026-07-16T10:00:00Z"},
+	}, lastCirclebackState(t, st, seeded.SourceID).PendingTranscripts)
 }
