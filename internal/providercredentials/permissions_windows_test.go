@@ -737,3 +737,14 @@ func testPathHasInheritedACE(t *testing.T, path string, directory bool) bool {
 	}
 	return false
 }
+
+func TestSecureRestoredFileRemovesOtherAccess(t *testing.T) {
+	path := writeProviderCredentialTestFile(t)
+	handle := setProviderCredentialTestACL(t, path, []windows.EXPLICIT_ACCESS{
+		providerCredentialTestAccess(t, currentWindowsProviderCredentialSID(t), windows.GENERIC_ALL, windows.TRUSTEE_IS_USER),
+		providerCredentialTestAccess(t, windowsProviderCredentialSID(t), windows.GENERIC_READ, windows.TRUSTEE_IS_WELL_KNOWN_GROUP),
+	}, false)
+	require.Error(t, verifyOwnerOnlyHandle(handle, false))
+	require.NoError(t, SecureRestoredFile(path))
+	require.NoError(t, verifyOwnerOnlyHandle(handle, false))
+}

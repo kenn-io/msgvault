@@ -10,3 +10,6 @@ func IsSQLitePermissionError(error) bool { return false }
 
 // DriverName returns the unregistered name; database/sql rejects SQLite opens.
 func DriverName() string { return driverName }
+
+// ImportDriverName returns the unregistered name; database/sql rejects SQLite opens.
+func ImportDriverName() string { return importDriverName }

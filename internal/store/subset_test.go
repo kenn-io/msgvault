@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -4613,6 +4614,33 @@ func TestCopySubset_PreservesParticipantLinkOwnershipWithProfiles(t *testing.T) 
 	require.True(owner.Valid, "profile-preserving copies retain candidate ownership")
 	assert.Equal(candidateID, owner.Int64, "identity match candidate owner")
 	assert.Equal(string(IdentityMatchStateAccepted), state, "copied candidate state")
+}
+
+func TestCopySubsetKeepsMatchedMembersWithProfiles(t *testing.T) {
+	for _, profiles := range []bool{false, true} {
+		t.Run(strconv.FormatBool(profiles), func(t *testing.T) {
+			srcDB := createTestSourceDB(t, t.TempDir(), 5)
+			seedAcceptedSubsetParticipantLink(t, srcDB)
+			source, err := sql.Open(sqliteutil.DriverName(), srcDB)
+			require.NoError(t, err)
+			_, err = source.ExecContext(t.Context(), `INSERT INTO persons (id, vcard_uid) VALUES (1, 'urn:uuid:person');
+				INSERT INTO person_participants (person_id, participant_id, match_owned) VALUES (1, 2, FALSE), (1, 3, TRUE)`)
+			require.NoError(t, err)
+			require.NoError(t, source.Close())
+			dstDir := filepath.Join(t.TempDir(), "dst")
+			_, err = CopySubsetWithOptions(t.Context(), srcDB, dstDir, 5, CopySubsetOptions{IncludeProfiles: profiles})
+			require.NoError(t, err)
+
+			copied, err := sql.Open(sqliteutil.DriverName(), filepath.Join(dstDir, "msgvault.db"))
+			require.NoError(t, err)
+			defer func() { _ = copied.Close() }()
+			for participant, want := range map[int]bool{2: false, 3: profiles} {
+				var matched bool
+				require.NoError(t, copied.QueryRowContext(t.Context(), `SELECT match_owned FROM person_participants WHERE participant_id = ?`, participant).Scan(&matched))
+				assert.Equal(t, want, matched, participant)
+			}
+		})
+	}
 }
 
 // TestCopySubset_LegacyMessageRecipientsWithoutEnvelopeAddress covers a
