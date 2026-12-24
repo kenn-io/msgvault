@@ -8,3 +8,6 @@
 - Refuse to stage deletions from search words while the full-text index is
   incomplete, in the Web UI, CLI, and MCP. A message missing from the index could
   be staged even though it contained an excluded word.
+- Count a staged IMAP message as failed, not as deleted, when it is no longer in
+  the folder where it was staged, for example because you moved it in another
+  mail app.

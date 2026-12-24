@@ -1992,9 +1992,10 @@ func (c *Client) ExpectUIDValidity(mailboxes map[string]uint32) {
 	c.expectedUIDValidity = maps.Clone(mailboxes)
 }
 
-// selectForRemoval selects a mailbox and checks that its UIDs still name the
-// messages they named when they were recorded. Caller must hold mu.
-func (c *Client) selectForRemoval(ctx context.Context, mailbox string) error {
+// selectForRemoval selects a mailbox and checks that uid still names the message
+// that it named when it was recorded, and that this message is still there.
+// Caller must hold mu.
+func (c *Client) selectForRemoval(ctx context.Context, mailbox string, uid imap.UID) error {
 	want := c.expectedUIDValidity[mailbox]
 	if want == 0 {
 		return fmt.Errorf("mailbox %q has no recorded UIDVALIDITY; sync the account and stage the message again", mailbox)
@@ -2004,6 +2005,21 @@ func (c *Client) selectForRemoval(ctx context.Context, mailbox string) error {
 	}
 	if c.selectedUIDValidity != want {
 		return fmt.Errorf("the server renumbered mailbox %q after this message was staged; sync the account and stage it again", mailbox)
+	}
+	// A server may answer OK for a UID that is no longer there, and the message
+	// would count as deleted although another client only moved it. An earlier
+	// attempt whose answer was lost looks the same, so the error names both.
+	present := false
+	if c.selectedNumMessages > 0 {
+		found, err := c.searchCommand(ctx, &imap.SearchCriteria{UID: []imap.UIDSet{imap.UIDSetNum(uid)}})
+		if err != nil {
+			return fmt.Errorf("UID SEARCH in mailbox %q: %w", mailbox, err)
+		}
+		uids, _ := found.All.(imap.UIDSet)
+		present = uids.Contains(uid)
+	}
+	if !present {
+		return fmt.Errorf("the message is no longer in mailbox %q: it was moved or already deleted; sync the account to see which", mailbox)
 	}
 	return nil
 }
@@ -2019,7 +2035,7 @@ func (c *Client) TrashMessage(ctx context.Context, messageID string) error {
 		if !canMove && !conn.Caps().Has(imap.CapUIDPlus) {
 			return errors.New("server supports neither MOVE nor UIDPLUS, so msgvault cannot move one message to Trash safely")
 		}
-		if err := c.selectForRemoval(ctx, mailbox); err != nil {
+		if err := c.selectForRemoval(ctx, mailbox, uid); err != nil {
 			return err
 		}
 		// Populate trashMailbox via LIST if not yet discovered.
@@ -2062,7 +2078,7 @@ func (c *Client) DeleteMessage(ctx context.Context, messageID string) error {
 				"permanent delete requires UID EXPUNGE " +
 				"(use trash instead)")
 		}
-		if err := c.selectForRemoval(ctx, mailbox); err != nil {
+		if err := c.selectForRemoval(ctx, mailbox, uid); err != nil {
 			return err
 		}
 		return expungeUID(conn, imap.UIDSetNum(uid))

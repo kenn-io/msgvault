@@ -137,6 +137,8 @@ Moving IMAP mail to Trash needs a server that supports MOVE or UIDPLUS. Without 
 
 An IMAP batch works only while each mailbox keeps the message numbering it had at your last sync. If the server renumbers a mailbox after you stage a batch, msgvault leaves its messages alone and records the failure. Batches staged by a version that did not record the numbering are refused too. In both cases, sync the account and stage the messages again.
 
+Before msgvault moves or deletes an IMAP message, it checks that the message is still in the folder where you staged it. If you moved or deleted it in the meantime, msgvault leaves the archive as it is and counts the message as failed. The next sync shows where the message is.
+
 ## Enable remote deletion
 
 Remote deletion is opt-in. Before running `delete-staged`, enable it in the invoking CLI's configuration or pass consent for a single command. Staging and review do not require this setting.
