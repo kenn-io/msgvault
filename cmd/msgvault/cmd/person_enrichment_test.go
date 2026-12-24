@@ -925,7 +925,7 @@ func TestPersonEnrichmentManualRetryAfterInterveningKeyRejection(t *testing.T) {
 	now := time.Now().UTC().Add(-time.Minute)
 	deps.clock = func() time.Time { return now }
 	var keys []string
-	factory := func(_ personenrichment.ProviderConfig, key string) (personenrichment.Provider, error) {
+	var factory personenrichment.ProviderFactory = func(_ personenrichment.ProviderConfig, key string) (personenrichment.Provider, error) {
 		return &scheduleFunctionProvider{start: func(_ context.Context, request personenrichment.Request) (personenrichment.Attempt, error) {
 			keys = append(keys, key)
 			if len(keys) == 1 {
