@@ -132,7 +132,7 @@ func validEvidenceRef(ref string) bool {
 }
 
 func cleanText(s string, maxRunes int) string {
-	s = strings.TrimSpace(textutil.StripImportControlsLine(strings.ToValidUTF8(s, "\uFFFD")))
+	s = strings.TrimSpace(textutil.SanitizeTerminal(strings.ToValidUTF8(s, "\uFFFD")))
 	s = strings.Join(strings.Fields(s), " ")
 	if maxRunes > 0 {
 		runes := []rune(s)

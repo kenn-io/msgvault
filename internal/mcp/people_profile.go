@@ -480,7 +480,7 @@ func personProfileBriefResponse(brief *peoplebrowser.PersonBrief) *personProfile
 		ContentTrust:     personProfileBriefContentTrust,
 		Handling:         personProfileBriefHandling,
 		UntrustedText: personProfileBriefText{
-			RenderedText: textutil.StripImportControlsLine(brief.RenderedText),
+			RenderedText: textutil.SanitizeTerminal(brief.RenderedText),
 			Sentences:    make([]personProfileBriefSentence, 0, len(brief.Sentences)),
 			Items:        make([]personProfileBriefItemText, 0, len(brief.Items)),
 		},
@@ -495,17 +495,17 @@ func personProfileBriefResponse(brief *peoplebrowser.PersonBrief) *personProfile
 		response.UntrustedText.Sentences = append(response.UntrustedText.Sentences,
 			personProfileBriefSentence{
 				Kind: string(sentence.Kind), Index: sentence.Index,
-				Text:             textutil.StripImportControlsLine(sentence.Text),
+				Text:             textutil.SanitizeTerminal(sentence.Text),
 				EvidenceOrdinals: ordinals,
 			})
 	}
 	for _, item := range brief.Items {
 		response.UntrustedText.Items = append(response.UntrustedText.Items, personProfileBriefItemText{
 			Kind: string(item.Kind), Index: item.Index,
-			Text:    textutil.StripImportControlsLine(item.Text),
-			Speaker: textutil.StripImportControlsLine(item.Speaker),
-			Why:     textutil.StripImportControlsLine(item.Why),
-			Reason:  textutil.StripImportControlsLine(item.Reason),
+			Text:    textutil.SanitizeTerminal(item.Text),
+			Speaker: textutil.SanitizeTerminal(item.Speaker),
+			Why:     textutil.SanitizeTerminal(item.Why),
+			Reason:  textutil.SanitizeTerminal(item.Reason),
 		})
 		citation := personProfileBriefCitation{
 			Kind: string(item.Kind), Index: item.Index,
@@ -540,7 +540,7 @@ type PersonBriefVersion struct {
 
 // PersonBriefVersionFromGenerated applies the profile's untrusted-text projection.
 func PersonBriefVersionFromGenerated(row generated.PersonBrief) PersonBriefVersion {
-	return PersonBriefVersion{Brief: personProfileBriefResponse(daemonclient.PersonBriefFromGenerated(row)), Status: row.Status, RejectedReason: textutil.StripImportControlsLine(row.RejectedReason), RejectedAt: row.RejectedAt, SupersededAt: row.SupersededAt}
+	return PersonBriefVersion{Brief: personProfileBriefResponse(daemonclient.PersonBriefFromGenerated(row)), Status: row.Status, RejectedReason: textutil.SanitizeTerminal(row.RejectedReason), RejectedAt: row.RejectedAt, SupersededAt: row.SupersededAt}
 }
 
 // PersonBriefVersionsFromGenerated projects native history onto the catalog schema.
