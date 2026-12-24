@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -26,15 +27,13 @@ func ImportContacts(ctx context.Context, s *store.Store, vcfPath string) (matche
 	}
 
 	total = len(contacts)
-	ambiguous := vcard.AmbiguousContactKeys(contacts, func(c vcard.Contact) []string {
-		keys := c.Phones[:len(c.Phones):len(c.Phones)]
+	listed := make(map[string]bool)
+	for _, c := range contacts {
 		for _, phone := range c.Phones {
-			if old := legacyMobileAlias(phone); old != "" {
-				keys = append(keys, old)
-			}
+			listed[phone] = true
 		}
-		return keys
-	})
+	}
+	ambiguous := vcard.AmbiguousContactKeys(contacts, func(c vcard.Contact) []string { return c.Phones })
 	var errCount int
 	for _, c := range contacts {
 		if c.FullName == "" {
@@ -53,8 +52,16 @@ func ImportContacts(ctx context.Context, s *store.Store, vcfPath string) (matche
 				matched++
 			}
 
-			old := legacyMobileAlias(phone)
-			if old == "" || ambiguous[old] {
+			current, old := mobileNumbers(phone)
+			if old == "" || ambiguous[current] || ambiguous[old] {
+				continue
+			}
+			// If both are listed, handle the pair once, from the current number.
+			if phone == old && listed[current] {
+				continue
+			}
+			// An exact match on another card wins even if the names agree.
+			if listed[old] && !slices.Contains(c.Phones, old) {
 				continue
 			}
 			wa, _, err := s.ParticipantByIdentifierContext(ctx, "whatsapp", old)
@@ -65,6 +72,14 @@ func ImportContacts(ctx context.Context, s *store.Store, vcfPath string) (matche
 			if wa == 0 {
 				continue
 			}
+			allowed, err := linkLegacyMobile(ctx, s, current, wa)
+			if err != nil {
+				errCount++
+				continue
+			}
+			if !allowed || phone == old {
+				continue
+			}
 			updated, err = s.UpdateParticipantDisplayNameByPhone(ctx, old, c.FullName)
 			if err != nil {
 				errCount++
@@ -72,9 +87,6 @@ func ImportContacts(ctx context.Context, s *store.Store, vcfPath string) (matche
 			}
 			if updated {
 				matched++
-			}
-			if err := linkLegacyMobile(ctx, s, phone, wa); err != nil {
-				errCount++
 			}
 		}
 	}
@@ -111,26 +123,27 @@ func normalizeWhatsAppVCardPhone(raw string) string {
 }
 
 var (
-	mexicanMobile   = regexp.MustCompile(`^\+52([2-9]\d{9})$`)
-	brazilianMobile = regexp.MustCompile(`^\+55([1-9]{2})9([6-9]\d{7})$`)
+	mexicanMobile   = regexp.MustCompile(`^\+521?([2-9]\d{9})$`)
+	brazilianMobile = regexp.MustCompile(`^\+55([1-9]{2})9?([6-9]\d{7})$`)
 )
 
 // Derive only from a saved international number. Brazilian landlines
 // start with 2–5 and must not match a mobile with its leading 9 removed.
-func legacyMobileAlias(phone string) string {
+func mobileNumbers(phone string) (current, old string) {
 	if m := mexicanMobile.FindStringSubmatch(phone); m != nil {
-		return "+521" + m[1]
+		return "+52" + m[1], "+521" + m[1]
 	}
 	if m := brazilianMobile.FindStringSubmatch(phone); m != nil {
-		return "+55" + m[1] + m[2]
+		return "+55" + m[1] + "9" + m[2], "+55" + m[1] + m[2]
 	}
-	return ""
+	return "", ""
 }
 
-func linkLegacyMobile(ctx context.Context, s *store.Store, phone string, wa int64) error {
+// A missing counterpart permits naming the chat, but a refused link does not.
+func linkLegacyMobile(ctx context.Context, s *store.Store, phone string, wa int64) (bool, error) {
 	saved, err := s.ParticipantByPhoneContext(ctx, phone)
 	if err != nil || saved == 0 || saved == wa {
-		return err
+		return err == nil, err
 	}
 	match, _, err := s.UpsertIdentityMatchCandidateContext(ctx, store.IdentityMatchCandidateInput{
 		LeftKind: store.IdentityMatchParticipant, LeftID: saved,
@@ -139,15 +152,15 @@ func linkLegacyMobile(ctx context.Context, s *store.Store, phone string, wa int6
 		State: store.IdentityMatchStateCandidate, Source: store.ProvenanceVCardImport,
 	})
 	if err != nil {
-		return err
+		return false, err
 	}
 	if match.State != store.IdentityMatchStateCandidate && match.State != store.IdentityMatchStateAccepted {
-		return nil
+		return false, nil
 	}
 	_, _, err = s.AcceptIdentityMatchCandidateContext(ctx, match.ID, "system", nil)
 	if errors.Is(err, store.ErrPersonBindingConflict) || errors.Is(err, store.ErrIdentityMatchRejected) ||
 		errors.Is(err, store.ErrIdentityMatchNotAccepted) || errors.Is(err, store.ErrIdentityMatchNotAcceptable) {
-		return nil
+		return false, nil
 	}
-	return err
+	return err == nil, err
 }

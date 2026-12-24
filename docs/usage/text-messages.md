@@ -217,10 +217,12 @@ reject `--after` and `--before`.
 
 When you use `--contacts` for name matching, vCard phone numbers must include a
 country code. msgvault does not guess a country for local numbers.
-It also matches older WhatsApp numbers with an extra 1 after Mexico’s +52
-or a missing 9 after Brazil’s area code when the address book gives one
-name for that number. Rerun the import with `--contacts` to name earlier
-chats and link them to the saved number.
+It matches older WhatsApp numbers with an extra 1 after Mexico’s +52
+or a missing 9 after Brazil’s area code. A single contact card can list
+either spelling or both. If separate cards list the two spellings,
+msgvault keeps the contacts separate. Rerun `import-whatsapp --contacts`
+with your vCard after importing iMessage, Signal, or other sources to
+link their entries to earlier WhatsApp chats.
 
 Apple
 imports can also fall back to the sender names stored by WhatsApp when no

@@ -103,6 +103,11 @@ func TestImportContactsLegacyMobile(t *testing.T) {
 	}{
 		{"Mexico", mexico, oldMexico, "whatsapp", card("Ana", mexico), "Ana", true},
 		{"Brazil", brazil, oldBrazil, "whatsapp", card("Bia", brazil), "Bia", true},
+		{"same name across cards", mexico, oldMexico, "whatsapp", card("Ana", mexico) + card("Ana", oldMexico), "Ana", false},
+		{"both on one card", mexico, oldMexico, "whatsapp", card("Ana", mexico+"\r\nTEL:"+oldMexico), "Ana", true},
+		{"old Mexico saved", mexico, oldMexico, "whatsapp", card("Ana", oldMexico), "Ana", true},
+		{"old Brazil saved", brazil, oldBrazil, "whatsapp", card("Bia", oldBrazil), "Bia", true},
+		{"old without WhatsApp", mexico, oldMexico, "sms", card("Ana", oldMexico), "Ana", false},
 		{"exact first", mexico, oldMexico, "whatsapp", card("Bea", oldMexico) + card("Ana", mexico), "Bea", false},
 		{"exact last", mexico, oldMexico, "whatsapp", card("Ana", mexico) + card("Bea", oldMexico), "Bea", false},
 		{"shared", mexico, oldMexico, "whatsapp", card("Ana", mexico) + card("Bea", mexico), "", false},
@@ -157,7 +162,7 @@ func TestImportContactsLegacyMobilePreservesSeparatePeople(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	saved, err := st.EnsureParticipantByPhone(ctx, "+525512345678", "Ana", "imessage")
 	require.NoError(t, err)
-	old, err := st.EnsureParticipantByPhone(ctx, "+5215512345678", "Bea", "whatsapp")
+	old, err := st.EnsureParticipantByPhone(ctx, "+5215512345678", "", "whatsapp")
 	require.NoError(t, err)
 	for _, id := range []int64{saved, old} {
 		_, _, err := st.CreatePersonFromParticipantContext(ctx, id)
@@ -167,6 +172,9 @@ func TestImportContactsLegacyMobilePreservesSeparatePeople(t *testing.T) {
 	require.NoError(t, os.WriteFile(path, []byte("BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Ana\r\nTEL:+525512345678\r\nEND:VCARD\r\n"), 0o600))
 	_, _, err = ImportContacts(ctx, st, path)
 	require.NoError(t, err)
+	names, err := st.ParticipantDisplayNamesContext(ctx, []int64{old})
+	require.NoError(t, err)
+	assert.Empty(t, names)
 	members, err := st.ClusterMembers(old)
 	require.NoError(t, err)
 	assert.Equal(t, []int64{old}, members)
