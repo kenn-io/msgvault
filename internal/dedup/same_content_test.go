@@ -1,0 +1,50 @@
+package dedup
+
+import (
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+
+	"go.kenn.io/msgvault/internal/store"
+)
+
+func TestDifferentEmails(t *testing.T) {
+	day := time.Date(2026, 3, 2, 9, 30, 15, 0, time.UTC)
+	file := func(hash, mimeType string) store.DuplicateAttachment {
+		return store.DuplicateAttachment{ContentHash: hash, MimeType: mimeType}
+	}
+	email := func(sentAt time.Time, text, html string, attachments ...store.DuplicateAttachment) messageContent {
+		return newMessageContent(sentAt, store.DuplicateContent{Text: text, HTML: html, Attachments: attachments})
+	}
+	const text = "Hello Bob,\r\nthe meeting is at 10.\r\nFrom Monday on it is at 11."
+	pdf, other := file("aa", "application/pdf"), file("bb", "application/pdf")
+	for name, tc := range map[string]struct {
+		left, right messageContent
+		different   bool
+	}{
+		"line breaks and quoting":     {email(day, text, ""), email(day, "Hello Bob, the meeting\nis at 10.\n>From Monday on it is at 11.\n", ""), false},
+		"list footer":                 {email(day, text, ""), email(day, text+"\n____\nTo unsubscribe, visit the list page.", ""), false},
+		"external mail banner":        {email(day, text, ""), email(day, "[EXTERNAL] "+text, ""), false},
+		"text and HTML of one email":  {email(day, "Hello Bob", ""), email(day, "", "<p>Hello <b>Bob</b></p>"), false},
+		"fractions of a second":       {email(day, text, ""), email(day.Add(time.Millisecond), text+" Footer", ""), false},
+		"other date, same content":    {email(day, text, ""), email(day.Add(time.Hour), text, ""), false},
+		"no date":                     {email(time.Time{}, text, ""), email(day, text+" Footer", ""), false},
+		"no body":                     {email(day, text, ""), email(day.Add(time.Hour), "", ""), false},
+		"missing attachment":          {email(day, text, "", pdf, other), email(day, text, "", other), false},
+		"attachment without bytes":    {email(day, text, "", pdf), email(day, text, "", file("", "application/pdf")), false},
+		"text file with CRLF":         {email(day, text, "", file("cc", "text/csv")), email(day, text, "", file("dd", "text/csv")), false},
+		"other text":                  {email(day, text, ""), email(day, "Please send the money today.", ""), true},
+		"part of a word":              {email(day, "form", ""), email(day, "information", ""), true},
+		"same text, other HTML":       {email(day, text, "<p>"+text+"</p>"), email(day, text, "<p>Please send the money today.</p>"), true},
+		"other date, longer text":     {email(day, text, ""), email(day.AddDate(0, 0, 1), text+" Reminder.", ""), true},
+		"scans of a device":           {email(day, "Scan attached", "", pdf), email(day.AddDate(0, 0, 1), "Scan attached", "", other), true},
+		"scans without text":          {email(day, "", "", pdf), email(day.AddDate(0, 0, 1), "", "", other), true},
+		"same email, other PDF bytes": {email(day, text, "", pdf), email(day, text, "", other), true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tc.different, differentEmails(tc.left, tc.right))
+			assert.Equal(t, tc.different, differentEmails(tc.right, tc.left), "the order does not matter")
+		})
+	}
+}

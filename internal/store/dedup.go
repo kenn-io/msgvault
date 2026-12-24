@@ -70,6 +70,46 @@ type DuplicateMessageRow struct {
 	FromEmail string
 }
 
+// DuplicateContent is the parsed content that decides whether two messages with
+// the same Message-ID are copies of one email.
+type DuplicateContent struct {
+	Text, HTML  string
+	Attachments []DuplicateAttachment
+}
+
+// DuplicateAttachment is one attachment. ContentHash is empty if the archive does
+// not have its bytes.
+type DuplicateAttachment struct {
+	ContentHash, MimeType string
+}
+
+// DuplicateContentContext loads the parsed content of one message.
+func (s *Store) DuplicateContentContext(ctx context.Context, messageID int64) (DuplicateContent, error) {
+	var content DuplicateContent
+	err := s.db.QueryRowContext(ctx, s.Rebind(`SELECT COALESCE(body_text, ''), COALESCE(body_html, '')
+		FROM message_bodies WHERE message_id = ?`), messageID).Scan(&content.Text, &content.HTML)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return DuplicateContent{}, fmt.Errorf("read body of message %d: %w", messageID, err)
+	}
+	rows, err := s.db.QueryContext(ctx, s.Rebind(`SELECT COALESCE(content_hash, ''), COALESCE(mime_type, '')
+		FROM attachments WHERE message_id = ?`), messageID)
+	if err != nil {
+		return DuplicateContent{}, fmt.Errorf("read attachments of message %d: %w", messageID, err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var attachment DuplicateAttachment
+		if err := rows.Scan(&attachment.ContentHash, &attachment.MimeType); err != nil {
+			return DuplicateContent{}, fmt.Errorf("scan attachment of message %d: %w", messageID, err)
+		}
+		content.Attachments = append(content.Attachments, attachment)
+	}
+	if err := rows.Err(); err != nil {
+		return DuplicateContent{}, fmt.Errorf("read attachments of message %d: %w", messageID, err)
+	}
+	return content, nil
+}
+
 // MergeResult holds the counts from a MergeDuplicates operation.
 type MergeResult struct {
 	LabelsTransferred int

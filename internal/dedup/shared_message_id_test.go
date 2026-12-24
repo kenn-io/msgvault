@@ -1,0 +1,54 @@
+package dedup_test
+
+import (
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/msgvault/internal/dedup"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
+)
+
+func TestEngine_KeepsDifferentEmailsWithOneMessageID(t *testing.T) {
+	f := storetest.New(t)
+	const headers = "Message-ID: <shared@example.test>\r\nSubject: Invoice\r\nDate: Mon, 02 Mar 2026 09:30:15 +0000\r\n"
+	mail := func(id, from, extra, body string) int64 {
+		t.Helper()
+		raw := headers + "From: " + from + "\r\n" + extra + "\r\n" + body + "\r\n"
+		return ingestRawMessage(t, f.Store, f.Source, id, []byte(raw), time.Now())
+	}
+	first := mail("first", "sender@example.test", "", "The invoice is attached. Please pay by Friday.")
+	// This one says that it is from the owner, so it would be the survivor.
+	forged := mail("forged", "owner@example.test", "", "Our bank account has changed. Send the money there.")
+	copied := mail("copy", "sender@example.test", "List-Id: <list.example.test>\r\n",
+		"The invoice is attached.\r\nPlease pay by Friday.\r\n--\r\nList footer")
+	engine := dedup.NewEngine(f.Store, dedup.Config{
+		AccountSourceIDs:          []int64{f.Source.ID},
+		IdentityAddressesBySource: map[int64]map[string]struct{}{f.Source.ID: {"owner@example.test": {}}},
+	}, nil)
+	report, err := engine.Scan(t.Context())
+	require.NoError(t, err)
+	require.Len(t, report.Groups, 1)
+	var copies []int64
+	for _, message := range report.Groups[0].Messages {
+		copies = append(copies, message.ID)
+	}
+	assert.ElementsMatch(t, []int64{first, copied}, copies)
+	assert.Contains(t, engine.FormatReport(report), "1 Message-ID is used by messages with different content; these messages stay visible.")
+
+	_, err = engine.Execute(t.Context(), report, "shared-id")
+	require.NoError(t, err)
+	assertSoftDeleted(t, f.Store, forged, false)
+	hidden := copied
+	if report.Groups[0].Messages[report.Groups[0].Survivor].ID == copied {
+		hidden = first
+	}
+	assertSoftDeleted(t, f.Store, hidden, true)
+
+	report, err = engine.Scan(t.Context())
+	require.NoError(t, err)
+	assert.Empty(t, report.Groups, "the remaining two are different emails")
+	assert.Contains(t, engine.FormatReport(report), "No duplicates found.")
+}

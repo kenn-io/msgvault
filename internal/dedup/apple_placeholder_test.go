@@ -184,7 +184,7 @@ func TestEngine_ApplePlaceholderUnrelatedCollisionKeepsFallback(t *testing.T) {
 	}{
 		{"subject", "Subject: Attachment restoration", "Subject: Another synthetic message"},
 		{"sender", "From: sender@example.test", "From: other@example.test"},
-		{"body", "Please read the attachment.", "An unrelated synthetic body."},
+		{"body", "Please read the attachment.", "Please read the attachment. An added synthetic text."},
 		{"attachment name", "filename=notes.bin", "filename=other.bin"},
 		{"unrelated encoding", "Content-Type: text/plain\n\nPlease read the attachment.",
 			"Content-Type: text/plain\nContent-Transfer-Encoding: base64\n\nUGxlYXNlIHJlYWQgdGhlIGF0dGFjaG1lbnQu"},
@@ -198,7 +198,7 @@ func TestEngine_ApplePlaceholderUnrelatedCollisionKeepsFallback(t *testing.T) {
 			restored := appleCopyMIME("", "\n", true, []byte("synthetic attachment"))
 			unrelated := []byte(strings.Replace(string(restored), tc.old, tc.replacement, 1))
 			require.NotEqual(restored, unrelated)
-			otherID := ingestRawMessage(t, f.Store, f.Source, "unrelated", unrelated, older.Add(time.Hour))
+			otherID := ingestRawMessage(t, f.Store, f.Source, "unrelated", unrelated, older)
 			setArchivedAt(t, f.Store, partialID, older)
 			setArchivedAt(t, f.Store, otherID, older.Add(time.Hour))
 			engine := dedup.NewEngine(f.Store, dedup.Config{AccountSourceIDs: []int64{f.Source.ID}}, nil)
@@ -223,8 +223,8 @@ func FuzzEngine_ApplePlaceholderUnrelatedCollision(f *testing.F) {
 			appleCopyMIME("X-Apple-Content-Length", "\n", nested, nil), older)
 		restored := appleCopyMIME("", "\n", nested, []byte("synthetic attachment"))
 		unrelated := []byte(strings.Replace(string(restored), "Please read the attachment.",
-			"Other synthetic body: "+base64.StdEncoding.EncodeToString(content), 1))
-		otherID := ingestRawMessage(t, fixture.Store, fixture.Source, "unrelated", unrelated, older.Add(time.Hour))
+			"Please read the attachment. Other synthetic text: "+base64.StdEncoding.EncodeToString(content), 1))
+		otherID := ingestRawMessage(t, fixture.Store, fixture.Source, "unrelated", unrelated, older)
 		setArchivedAt(t, fixture.Store, partialID, older)
 		setArchivedAt(t, fixture.Store, otherID, older.Add(time.Hour))
 		engine := dedup.NewEngine(fixture.Store, dedup.Config{AccountSourceIDs: []int64{fixture.Source.ID}}, nil)
