@@ -368,7 +368,7 @@ func TestGlobalTextSearchShowsConversationTitles(t *testing.T) {
 func TestConversationTimelineSenderLineOmitsConversationTitle(t *testing.T) {
 	assert := assert.New(t)
 	model, _ := newTextTimelineDetailModel(t)
-	model.textState.conversations = []query.ConversationRow{{ConversationID: 701, Title: "Garden club"}}
+	model.textState.conversations = []query.ConversationRow{{ConversationID: 701, Title: "Garden\u202e club"}}
 	model.textState.messages = []query.MessageSummary{{
 		ID: 42, ConversationID: 701, FromName: "Ana", ConversationTitle: "Garden club",
 		Snippet: "Budget vote 0", SentAt: time.Date(2026, 8, 20, 12, 30, 0, 0, time.UTC),

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -74,38 +73,37 @@ func TestSemanticJSONIncludesSearchContext(t *testing.T) {
 }
 
 func TestSearchHintStaysOnStderr(t *testing.T) {
-	for _, active := range []bool{false, true} {
-		t.Run(strconv.FormatBool(active), func(t *testing.T) {
-			assert := assert.New(t)
+	assert.Empty(t, emptySearchHint(t, false))
+	assert.Contains(t, emptySearchHint(t, true), "--mode hybrid")
+	assert.Contains(t, emptySearchHint(t, true, "--group-by", "conversation"), "Drop --group-by conversation and try --mode hybrid")
+}
 
-			resetSearchFlags()
-			t.Cleanup(resetSearchFlags)
-			cfg := &config.Config{}
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Set("Content-Type", "application/json")
-				assert.NoError(json.NewEncoder(w).Encode(map[string]any{"results": []any{}, "hybrid_available": active}))
-			}))
-			t.Cleanup(srv.Close)
-			cfg.Remote.URL = srv.URL
-			cfg.Remote.AllowInsecure = true
-			root := newTestRootCmd()
-			root.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
-			root.AddCommand(searchCmd)
-			var stderr bytes.Buffer
-			root.SetErr(&stderr)
-			root.SetArgs([]string{"search", "intent", "--json"})
-			done := captureStdout(t)
-			err := root.Execute()
-			out := done()
-			require.NoError(t, err)
-			assert.JSONEq("[]", out)
-			if active {
-				assert.Contains(stderr.String(), "--mode hybrid")
-			} else {
-				assert.Empty(stderr.String())
-			}
-		})
-	}
+func emptySearchHint(t *testing.T, active bool, flags ...string) string {
+	t.Helper()
+	assert := assert.New(t)
+	resetSearchFlags()
+	t.Cleanup(resetSearchFlags)
+	cfg := &config.Config{HomeDir: t.TempDir()}
+	cfg.Data.DataDir = cfg.HomeDir
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		assert.NoError(json.NewEncoder(w).Encode(map[string]any{"results": []any{}, "conversations": []any{}, "hybrid_available": active}))
+	}))
+	t.Cleanup(srv.Close)
+	cfg.Remote.URL = srv.URL
+	cfg.Remote.AllowInsecure = true
+	root := newTestRootCmd()
+	root.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
+	root.AddCommand(searchCmd)
+	var stderr bytes.Buffer
+	root.SetErr(&stderr)
+	root.SetArgs(append([]string{"search", "intent", "--json"}, flags...))
+	done := captureStdout(t)
+	err := root.Execute()
+	out := done()
+	require.NoError(t, err)
+	assert.JSONEq("[]", out)
+	return stderr.String()
 }
 
 func TestSearchJSONAttachmentMetadataAvailability(t *testing.T) {
