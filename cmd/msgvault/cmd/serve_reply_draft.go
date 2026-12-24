@@ -571,14 +571,37 @@ func (a *storeAPIAdapter) authorizeDelegatedDraftParent(ctx context.Context, gra
 	if grant.HasPermission(agentgrant.PermissionVerificationRead) {
 		return nil
 	}
-	parent := []store.APIMessage{{ID: parentID}}
-	if err := a.store.PopulateMessageBodiesContext(ctx, parent); err != nil {
+	hasCode, err := a.messageHasVerificationContent(ctx, parentID)
+	if err != nil {
 		return draftReplyNotPermitted(errors.New("parent content classification is unavailable"))
 	}
-	if api.HasVerificationContent(parent[0]) {
+	if hasCode {
 		return draftReplyNotPermitted(errors.New("the message has verification content, which needs verification.read"))
 	}
 	return nil
+}
+
+func (a *storeAPIAdapter) messageHasVerificationContent(ctx context.Context, messageID int64) (bool, error) {
+	message := []store.APIMessage{{ID: messageID}}
+	if err := a.store.PopulateMessageBodiesContext(ctx, message); err != nil {
+		return false, err
+	}
+	return api.HasVerificationContent(message[0]), nil
+}
+
+// answersVerificationMessage reports whether a mail draft replies to an archived
+// message with a sign-in code. The draft has the subject of that message, but
+// maybe not the words that show what a number in it means.
+func (a *storeAPIAdapter) answersVerificationMessage(ctx context.Context, sourceID int64, raw []byte) (bool, error) {
+	_, inReplyTo := mime.ParseMessageIDs(raw)
+	if inReplyTo == "" {
+		return false, nil
+	}
+	parentID, err := a.store.GetMessageIDByRFC822ID(ctx, sourceID, inReplyTo)
+	if err != nil || parentID == 0 {
+		return false, err
+	}
+	return a.messageHasVerificationContent(ctx, parentID)
 }
 
 func validateComposedDraftMetadata(draft imaplib.ReplyDraft) (string, error) {

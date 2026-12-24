@@ -1014,10 +1014,19 @@ func (a *storeAPIAdapter) authorizeDelegatedDraftContent(
 			return false, draftReplyNotPermitted(fmt.Errorf("load managed draft sender: %w", err))
 		}
 		if grant.AllowsSender(permission, ref, senderKey) {
-			// An edit keeps the subject and attachments. With new text beside
-			// it, a code in them might no longer be recognized.
-			if intent.Operation == api.CLIRunDraftEditCommand && !grant.HasPermission(agentgrant.PermissionVerificationRead) && draftHasVerificationContent(raw) {
-				return false, draftReplyNotPermitted(errors.New("the draft has verification content, which needs verification.read"))
+			if !grant.HasPermission(agentgrant.PermissionVerificationRead) {
+				inherited, err := a.answersVerificationMessage(ctx, sourceID, raw)
+				if err != nil {
+					return false, draftReplyNotPermitted(errors.New("parent content classification is unavailable"))
+				}
+				// An edit keeps the subject and attachments. With new text beside
+				// it, a code in them might no longer be recognized.
+				if intent.Operation == api.CLIRunDraftEditCommand && (inherited || draftHasVerificationContent(raw)) {
+					return false, draftReplyNotPermitted(errors.New("the draft has verification content, which needs verification.read"))
+				}
+				if inherited {
+					return false, nil
+				}
 			}
 			return grant.AllowsSender(agentgrant.PermissionDraftCreate, ref, senderKey) ||
 				grant.AllowsSender(agentgrant.PermissionDraftEdit, ref, senderKey), nil

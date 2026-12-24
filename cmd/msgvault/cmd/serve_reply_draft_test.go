@@ -713,6 +713,7 @@ func TestDelegatedDraftAccessWithholdsSignInCodes(t *testing.T) {
 	for _, tc := range []struct{ name, raw string }{
 		{"subject", "Subject: Your login code is 482913\r\n\r\nThanks\r\n"},
 		{"subject explained by the text", "Subject: 482913\r\n\r\nYour login code:\r\n"},
+		{"subject explained by the answered message", "In-Reply-To: <parent@example.com>\r\nSubject: Re: 482913\r\n\r\nThanks\r\n"},
 		{"attachment", "Subject: Note\r\nMIME-Version: 1.0\r\n" + attachment},
 		{"attachment explained by the subject", "Subject: Your login code:\r\nMIME-Version: 1.0\r\n" + strings.Replace(attachment, "Your login code is <b>482913</b>", "482913", 1)},
 		{"link explained by the subject", "Subject: Sign in\r\nMIME-Version: 1.0\r\n" + strings.Replace(attachment, "Your login code is <b>482913</b>",
@@ -728,6 +729,8 @@ func TestDelegatedDraftAccessWithholdsSignInCodes(t *testing.T) {
 			require.NoError(json.Unmarshal([]byte(events[0].Data), &created))
 			raw := []byte("From: " + testutil.IMAPTestUsername + "\r\nTo: sender@example.com\r\nMessage-ID: <draft@example.com>\r\n" + tc.raw)
 			require.NoError(f.store.UpsertMessageRaw(created.MessageID, raw))
+			require.NoError(f.store.UpsertMessageBodyContext(t.Context(), f.parentID,
+				sql.NullString{String: "Your login code is 482913", Valid: strings.Contains(tc.raw, "In-Reply-To")}, sql.NullString{}))
 			ref := draftSourceRef(f.source)
 			ref.SenderKeys = []string{store.NormalizeIdentifierForCompare(testutil.IMAPTestUsername)}
 			run := func(permission agentgrant.Permission, args ...string) (string, error) {
