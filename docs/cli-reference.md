@@ -7065,6 +7065,11 @@ original source rather than transferring resume state, destination re-anchor
 markers stay unchanged, and the retired source can no longer sync or accept
 imports.
 
+A merge ends every [agent token](#agent-token) that would gain messages from it,
+such as a token for the destination that does not also cover the original source.
+The dry run and the report list the labels of these tokens. Issue a new token if
+the agent may read the merged messages.
+
 Retrying a committed merge into the same destination returns the saved report,
 while retrying into a different destination fails. A later Beeper history
 backfill may fetch a new live copy of a namespaced historical message; those
