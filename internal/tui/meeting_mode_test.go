@@ -12,6 +12,8 @@ import (
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/querytest"
 	"go.kenn.io/msgvault/internal/search"
+	"go.kenn.io/msgvault/internal/tui/actions"
+	"go.kenn.io/msgvault/internal/tui/tuitest"
 )
 
 type meetingModeTextEngine struct{}
@@ -228,7 +230,7 @@ func TestMeetingAccountSelectionRerunsActiveSearchForNewSource(t *testing.T) {
 	assert.False(updated.meetingState.searchComplete)
 	assert.False(updated.meetingState.listLoadingMore)
 
-	msgs := runBatchCommand(t, cmd)
+	msgs := tuitest.RunBatch(t, cmd)
 	var loaded meetingSearchLoadedMsg
 	foundSearch := false
 	for _, msg := range msgs {
@@ -282,7 +284,7 @@ func TestMeetingEscapeReloadsListWhenSearchSourceChanged(t *testing.T) {
 
 	assert.Empty(updated.meetingState.searchQuery)
 	require.NotNil(cmd, "clearing search should load the selected source's normal list")
-	msgs := runBatchCommand(t, cmd)
+	msgs := tuitest.RunBatch(t, cmd)
 	foundList := false
 	for _, msg := range msgs {
 		if _, ok := msg.(meetingMessagesLoadedMsg); ok {
@@ -333,7 +335,7 @@ func TestMeetingEmptySearchAfterSourceChangeReloadsSelectedSourceList(t *testing
 
 			updated, rerunCmd := applyModalKey(t, model, keyEnter())
 			if tc.completeRerun {
-				for _, msg := range runBatchCommand(t, rerunCmd) {
+				for _, msg := range tuitest.RunBatch(t, rerunCmd) {
 					if loaded, ok := msg.(meetingSearchLoadedMsg); ok {
 						updated = sendMsg(t, updated, loaded)
 					}
@@ -351,7 +353,7 @@ func TestMeetingEmptySearchAfterSourceChangeReloadsSelectedSourceList(t *testing
 				"empty query must invalidate the source-scoped search")
 			require.NotNil(cmd, "empty query must reload the selected source list")
 			foundList := false
-			for _, msg := range runBatchCommand(t, cmd) {
+			for _, msg := range tuitest.RunBatch(t, cmd) {
 				if _, ok := msg.(meetingMessagesLoadedMsg); ok {
 					foundList = true
 				}
@@ -466,7 +468,7 @@ func TestMeetingSearchDuringSortReloadClearsWithFreshList(t *testing.T) {
 		"rows visible during a pending reload are not a valid search snapshot")
 	updated.meetingState.searchInput.SetValue("roadmap")
 	updated, searchCmd := sendKey(t, updated, keyEnter())
-	for _, msg := range runBatchCommand(t, searchCmd) {
+	for _, msg := range tuitest.RunBatch(t, searchCmd) {
 		if loaded, ok := msg.(meetingSearchLoadedMsg); ok {
 			updated = sendMsg(t, updated, loaded)
 		}
@@ -479,7 +481,7 @@ func TestMeetingSearchDuringSortReloadClearsWithFreshList(t *testing.T) {
 	updated, clearCmd := sendKey(t, updated, keyEnter())
 	require.NotNil(clearCmd, "clearing must reload instead of restoring the stale sort snapshot")
 	assert.True(updated.loading)
-	for _, msg := range runBatchCommand(t, clearCmd) {
+	for _, msg := range tuitest.RunBatch(t, clearCmd) {
 		if loaded, ok := msg.(meetingMessagesLoadedMsg); ok {
 			updated = sendMsg(t, updated, loaded)
 		}
@@ -548,7 +550,7 @@ func TestReturningToTextsReloadsPreservedTimeline(t *testing.T) {
 		require.True(handled)
 	}
 	require.Equal(modeTexts, model.mode)
-	for _, msg := range runBatchCommand(t, restore) {
+	for _, msg := range tuitest.RunBatch(t, restore) {
 		model = sendMsg(t, model, msg)
 	}
 
@@ -577,7 +579,7 @@ func TestReturningToTextsPreservesGlobalSearchTimeline(t *testing.T) {
 	}
 	require.Equal(modeTexts, model.mode)
 	if restore != nil {
-		for _, msg := range runBatchCommand(t, restore) {
+		for _, msg := range tuitest.RunBatch(t, restore) {
 			model = sendMsg(t, model, msg)
 		}
 	}
@@ -615,28 +617,13 @@ func TestReturningToTextsReloadsIncompleteDetail(t *testing.T) {
 		require.True(handled)
 	}
 	require.Equal(modeTexts, model.mode)
-	for _, msg := range runBatchCommand(t, restore) {
+	for _, msg := range tuitest.RunBatch(t, restore) {
 		model = sendMsg(t, model, msg)
 	}
 
 	require.NotNil(model.messageDetail)
 	assert.Equal(int64(42), model.messageDetail.ID)
 	assert.Equal([]int64{42, 42}, requested)
-}
-
-func runBatchCommand(t *testing.T, cmd tea.Cmd) []tea.Msg {
-	t.Helper()
-	require.NotNil(t, cmd)
-	msg := cmd()
-	batch, ok := msg.(tea.BatchMsg)
-	if !ok {
-		return []tea.Msg{msg}
-	}
-	msgs := make([]tea.Msg, 0, len(batch))
-	for _, child := range batch {
-		msgs = append(msgs, child())
-	}
-	return msgs
 }
 
 func TestLoadMeetingMessagesUsesMeetingScope(t *testing.T) {
@@ -884,7 +871,7 @@ func TestModeSwitchScopesPreviousModeCompletions(t *testing.T) {
 		message func(Model) tea.Msg
 	}{
 		{
-			name: emailMessageType,
+			name: actions.EmailMessageType,
 			mode: modeEmail,
 			message: func(model Model) tea.Msg {
 				return dataLoadedMsg{

@@ -12,6 +12,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/querytest"
+	"go.kenn.io/msgvault/internal/tui/actions"
+	"go.kenn.io/msgvault/internal/tui/tuitest"
 )
 
 func TestSaveMessageKeyWritesRawEmailWithoutOverwriting(t *testing.T) {
@@ -21,12 +23,12 @@ func TestSaveMessageKeyWritesRawEmailWithoutOverwriting(t *testing.T) {
 	raw := []byte("From: sender@example.com\r\nTo: user@example.com\r\nSubject: Test\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=test\r\n\r\n--test\r\nContent-Type: text/plain\r\n\r\nFull message\r\n--test\r\nContent-Type: application/octet-stream\r\nContent-Transfer-Encoding: base64\r\n\r\nAAEC\r\n--test--\r\n")
 	detail := &query.MessageDetail{ID: 42, MessageType: "email", Subject: "../../unsafe\x1b[31m"}
 	m := NewBuilder().WithLevel(levelMessageDetail).WithDetail(detail).Build()
-	m.actions = NewActionController(&querytest.MockEngine{RawMessages: map[int64][]byte{42: raw}}, t.TempDir(), nil)
+	m.actions = actions.NewController(&querytest.MockEngine{RawMessages: map[int64][]byte{42: raw}}, t.TempDir(), nil)
 	require.NoError(os.WriteFile("message-42.eml", []byte("keep me"), 0o600))
 
 	updated, cmd := m.Update(key('s'))
 	require.NotNil(cmd, "s must start a save from message detail")
-	result, ok := cmd().(saveMessageResultMsg)
+	result, ok := cmd().(actions.SaveMessageResultMsg)
 	require.True(ok)
 	require.NoError(result.Err)
 	data, err := os.ReadFile("message-42_1.eml")
@@ -63,19 +65,19 @@ func TestSaveMessageKeyDoesNotWriteMissingOrNonEmailRaw(t *testing.T) {
 			require := require.New(t)
 			t.Chdir(t.TempDir())
 			m := NewBuilder().WithLevel(levelMessageDetail).WithDetail(&query.MessageDetail{ID: 42, MessageType: tc.messageType}).Build()
-			m.actions = NewActionController(&querytest.MockEngine{RawMessages: map[int64][]byte{42: tc.raw}}, "", nil)
+			m.actions = actions.NewController(&querytest.MockEngine{RawMessages: map[int64][]byte{42: tc.raw}}, "", nil)
 			_, cmd := m.Update(key('s'))
 			require.NotNil(cmd)
-			result, ok := cmd().(saveMessageResultMsg)
+			result, ok := cmd().(actions.SaveMessageResultMsg)
 			require.True(ok)
 			require.Error(result.Err)
 			entries, err := os.ReadDir(".")
 			require.NoError(err)
 			assert.Empty(entries)
 			if tc.retry {
-				assert.NotNil(result.retry)
+				assert.NotNil(result.Retry)
 			} else {
-				assert.Nil(result.retry, "a payload that is not an email cannot be saved by retrying")
+				assert.Nil(result.Retry, "a payload that is not an email cannot be saved by retrying")
 			}
 		})
 	}
@@ -87,7 +89,7 @@ func TestSaveMessageKeyReportsReadFailureWithoutCreatingFile(t *testing.T) {
 	t.Chdir(t.TempDir())
 	m := NewBuilder().WithLevel(levelMessageDetail).WithDetail(&query.MessageDetail{ID: 42}).Build()
 	calls := 0
-	m.actions = NewActionController(&querytest.MockEngine{
+	m.actions = actions.NewController(&querytest.MockEngine{
 		GetMessageRawFunc: func(context.Context, int64) ([]byte, error) {
 			calls++
 			if calls == 1 {
@@ -98,7 +100,7 @@ func TestSaveMessageKeyReportsReadFailureWithoutCreatingFile(t *testing.T) {
 	}, "", nil)
 	updated, cmd := m.Update(key('s'))
 	require.NotNil(cmd)
-	result, ok := cmd().(saveMessageResultMsg)
+	result, ok := cmd().(actions.SaveMessageResultMsg)
 	require.True(ok)
 	require.ErrorContains(result.Err, "archive unavailable")
 	finished, _ := updated.Update(result)
@@ -112,7 +114,7 @@ func TestSaveMessageKeyReportsReadFailureWithoutCreatingFile(t *testing.T) {
 	model, cmd := sendKey(t, failed, key('r'))
 	require.NotNil(cmd)
 	assert.True(model.savingMessage)
-	model = sendMsg(t, model, runPeopleCommandMessage[saveMessageResultMsg](t, cmd))
+	model = sendMsg(t, model, tuitest.CommandMessage[actions.SaveMessageResultMsg](t, cmd))
 
 	assert.Equal("Message Saved", model.modalResultTitle)
 	assert.NotContains(stripANSI(model.renderExportResultModal()), "[r] Retry")
@@ -141,10 +143,10 @@ func TestSaveMessageKeyDoesNotFollowSymlink(t *testing.T) {
 		t.Skipf("symlinks unavailable: %v", err)
 	}
 	m := NewBuilder().WithLevel(levelMessageDetail).WithDetail(&query.MessageDetail{ID: 42}).Build()
-	m.actions = NewActionController(&querytest.MockEngine{RawMessages: map[int64][]byte{42: []byte("Subject: Test\r\n\r\nFull message")}}, "", nil)
+	m.actions = actions.NewController(&querytest.MockEngine{RawMessages: map[int64][]byte{42: []byte("Subject: Test\r\n\r\nFull message")}}, "", nil)
 	_, cmd := m.Update(key('s'))
 	require.NotNil(cmd)
-	result, ok := cmd().(saveMessageResultMsg)
+	result, ok := cmd().(actions.SaveMessageResultMsg)
 	require.True(ok)
 	require.NoError(result.Err)
 	data, err := os.ReadFile(target)
@@ -161,7 +163,7 @@ func TestSaveMessageKeyReportsWriteFailure(t *testing.T) {
 	require.NoError(os.Mkdir(dir, 0o700))
 	t.Chdir(dir)
 	m := NewBuilder().WithLevel(levelMessageDetail).WithDetail(&query.MessageDetail{ID: 42}).Build()
-	m.actions = NewActionController(&querytest.MockEngine{RawMessages: map[int64][]byte{42: []byte("Subject: Test\r\n\r\nFull message")}}, "", nil)
+	m.actions = actions.NewController(&querytest.MockEngine{RawMessages: map[int64][]byte{42: []byte("Subject: Test\r\n\r\nFull message")}}, "", nil)
 	_, cmd := m.Update(key('s'))
 	require.NotNil(cmd)
 	// Move the destination after queuing the save, before its I/O runs. Leave
@@ -171,7 +173,7 @@ func TestSaveMessageKeyReportsWriteFailure(t *testing.T) {
 	moved := dir + "-moved"
 	require.NoError(os.Rename(dir, moved))
 	t.Cleanup(func() { require.NoError(os.Rename(moved, dir)) })
-	result, ok := cmd().(saveMessageResultMsg)
+	result, ok := cmd().(actions.SaveMessageResultMsg)
 	require.True(ok)
 	require.Error(result.Err)
 	assert.NoFileExists(filepath.Join(parent, "message-42.eml"), "must not change the destination at execution time")
@@ -184,7 +186,7 @@ func TestSaveMessageCompletionPreservesPendingDetailLoad(t *testing.T) {
 	m := NewBuilder().WithLevel(levelMessageDetail).
 		WithMessages(query.MessageSummary{ID: 42}, query.MessageSummary{ID: 43}).
 		WithDetail(&query.MessageDetail{ID: 42}).Build()
-	m.actions = NewActionController(&querytest.MockEngine{RawMessages: map[int64][]byte{42: []byte("Subject: Test\r\n\r\nFull message")}}, "", nil)
+	m.actions = actions.NewController(&querytest.MockEngine{RawMessages: map[int64][]byte{42: []byte("Subject: Test\r\n\r\nFull message")}}, "", nil)
 	saving, saveCmd := sendKey(t, m, key('s'))
 	require.NotNil(saveCmd)
 	navigated, loadCmd := sendKey(t, saving, key('l'))

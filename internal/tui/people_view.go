@@ -11,6 +11,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/textutil"
+	"go.kenn.io/msgvault/internal/tui/actions"
 )
 
 var peopleTabLabels = [...]string{
@@ -719,7 +720,7 @@ func peopleActivitySource(entry query.EntryRow) string {
 	if entry.Kind == query.EntryMeeting || entry.MessageType == meetingMessageType {
 		return "Meeting"
 	}
-	if entry.MessageType == emailMessageType || strings.Contains(strings.ToLower(entry.SourceType), "mail") {
+	if entry.MessageType == actions.EmailMessageType || strings.Contains(strings.ToLower(entry.SourceType), "mail") {
 		return "Email"
 	}
 	if strings.TrimSpace(entry.SourceIdentifier) != "" {

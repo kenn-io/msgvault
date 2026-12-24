@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/tui/actions"
 )
 
 func cycleToMode(t *testing.T, model Model, target tuiMode) Model {
@@ -294,7 +295,7 @@ func TestEmailDetailCompletionWhilePeopleActiveCannotReplacePeopleReader(t *test
 	model = cycleToMode(t, model, modeEmail)
 	model.detailRequestID = 14
 	emailDetail := &query.MessageDetail{
-		ID: 92, MessageType: emailMessageType, Subject: "Independent email", BodyText: "email body",
+		ID: 92, MessageType: actions.EmailMessageType, Subject: "Independent email", BodyText: "email body",
 	}
 	pendingEmail := messageDetailLoadedMsg{
 		detail: emailDetail, requestID: model.detailRequestID,

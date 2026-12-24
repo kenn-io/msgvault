@@ -223,6 +223,8 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/textutil \
 	./internal/tiktokexport \
 	./internal/tui \
+	./internal/tui/actions \
+	./internal/tui/tuitest \
 	./internal/twenty \
 	./internal/twilio \
 	./internal/update \

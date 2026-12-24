@@ -12,6 +12,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/peoplebrowser"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/tui/actions"
+	"go.kenn.io/msgvault/internal/tui/tuitest"
 )
 
 type fakePeopleBackend struct {
@@ -89,7 +91,7 @@ func TestPeopleContactNotFoundReturnsToRefreshedDirectoryAndRejectsStaleResults(
 	model.peopleState.breadcrumbs = []peopleNavSnapshot{{level: peopleLevelDirectory}}
 
 	model, refresh := sendKey(t, model, key('r'))
-	missing := runPeopleCommandMessage[peopleContactLoadedMsg](t, refresh)
+	missing := tuitest.CommandMessage[peopleContactLoadedMsg](t, refresh)
 	missingRequestID := missing.requestID
 	updated, directory := model.Update(missing)
 	model = asModel(t, updated)
@@ -135,7 +137,7 @@ func TestPeopleContactRetryKeepsCurrentWorkspace(t *testing.T) {
 	require.Len(model.peopleState.breadcrumbs, 1)
 	require.NotNil(cmd)
 	var loaded peopleContactLoadedMsg
-	for _, msg := range runBatchCommand(t, cmd) {
+	for _, msg := range tuitest.RunBatch(t, cmd) {
 		if candidate, ok := msg.(peopleContactLoadedMsg); ok {
 			loaded = candidate
 		}
@@ -149,7 +151,7 @@ func testPerson(id int64, label string) query.PersonSummary {
 		ID:           id,
 		DisplayLabel: label,
 		Identifiers: []query.PersonIdentifier{{
-			Type: emailMessageType, Value: fmt.Sprintf("person-%d@example.test", id),
+			Type: actions.EmailMessageType, Value: fmt.Sprintf("person-%d@example.test", id),
 			DisplayValue: fmt.Sprintf("person-%d@example.test", id), ParticipantID: id,
 		}},
 		ActivityCount: id * 10,
@@ -171,7 +173,7 @@ func peopleModel(backend peoplebrowser.Backend) Model {
 
 func peopleLoadedMessage(t *testing.T, cmd tea.Cmd) peopleDirectoryLoadedMsg {
 	t.Helper()
-	for _, msg := range runBatchCommand(t, cmd) {
+	for _, msg := range tuitest.RunBatch(t, cmd) {
 		if loaded, ok := msg.(peopleDirectoryLoadedMsg); ok {
 			return loaded
 		}
@@ -480,7 +482,7 @@ func TestReenteringPeopleReloadsAbandonedContactRequest(t *testing.T) {
 	require.NotNil(cmd)
 	var loaded peopleContactLoadedMsg
 	found := false
-	for _, msg := range runBatchCommand(t, cmd) {
+	for _, msg := range tuitest.RunBatch(t, cmd) {
 		if candidate, ok := msg.(peopleContactLoadedMsg); ok {
 			loaded = candidate
 			found = true

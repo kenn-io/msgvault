@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/peoplebrowser"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/tui/tuitest"
 )
 
 func (b *fakePeopleBackend) Complete(
@@ -37,17 +38,6 @@ func completionRow(id int64, label string, kind query.PeopleCompletionKind, valu
 	}
 }
 
-func completionLoadedMessage(t *testing.T, cmd tea.Cmd) peopleCompletionLoadedMsg {
-	t.Helper()
-	for _, msg := range runBatchCommand(t, cmd) {
-		if loaded, ok := msg.(peopleCompletionLoadedMsg); ok {
-			return loaded
-		}
-	}
-	require.FailNow(t, "command did not produce a people completion result")
-	return peopleCompletionLoadedMsg{}
-}
-
 func TestPeopleSearchDebounceLoadsBoundedTypedCompletions(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
@@ -72,7 +62,7 @@ func TestPeopleSearchDebounceLoadsBoundedTypedCompletions(t *testing.T) {
 		query: "alice@example", debounceID: 3, requestID: 9, presentationGeneration: 4,
 	})
 	model = asModel(t, updated)
-	loaded := completionLoadedMessage(t, cmd)
+	loaded := tuitest.CommandMessage[peopleCompletionLoadedMsg](t, cmd)
 	require.Len(backend.completionRequests, 1)
 	assert.Equal(peoplebrowser.CompletionRequest{Query: "alice@example", Limit: peopleCompletionLimit}, backend.completionRequests[0])
 	assert.Equal(uint64(9), loaded.requestID)
@@ -146,7 +136,7 @@ func TestPeopleSearchCompletionNavigationAcceptsAndOpensPerson(t *testing.T) {
 	assert.Equal(peopleLevelContact, model.peopleState.level)
 	assert.Equal(int64(9), model.peopleState.participantID)
 	require.NotNil(t, open)
-	loaded := runPeopleCommandMessage[peopleContactLoadedMsg](t, open)
+	loaded := tuitest.CommandMessage[peopleContactLoadedMsg](t, open)
 	assert.Equal(int64(9), loaded.participantID)
 }
 

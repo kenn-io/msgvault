@@ -9,6 +9,7 @@ import (
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/querytest"
 	"go.kenn.io/msgvault/internal/search"
+	"go.kenn.io/msgvault/internal/tui/actions"
 )
 
 // assertHighlight checks that applyHighlight produces the expected plain text
@@ -85,7 +86,7 @@ func TestExtractSearchTermsPipeOR(t *testing.T) {
 }
 
 func TestSemanticSearchPipeLiteralValidation(t *testing.T) {
-	assert.NoError(t, (Model{searchMode: searchModeSemantic}).searchInputValidationError("alpha | gamma"))
+	assert.NoError(t, (Model{searchMode: actions.SearchModeSemantic}).searchInputValidationError("alpha | gamma"))
 }
 
 func TestMeetingSearchPipeOR(t *testing.T) {
