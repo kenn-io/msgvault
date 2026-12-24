@@ -87,7 +87,7 @@ func readArchive(ctx context.Context, filename string) (*archive, error) {
 		if entry.Type()&os.ModeSymlink != 0 {
 			return errors.New("archive contains a symbolic link")
 		}
-		if !entry.IsDir() && (strings.EqualFold(path.Ext(name), ".json") || strings.EqualFold(path.Ext(name), ".txt")) {
+		if !entry.IsDir() && !strings.HasPrefix(entry.Name(), "._") && (strings.EqualFold(path.Ext(name), ".json") || strings.EqualFold(path.Ext(name), ".txt")) {
 			info, err := entry.Info()
 			if err != nil {
 				return fmt.Errorf("inspect export member: %w", err)

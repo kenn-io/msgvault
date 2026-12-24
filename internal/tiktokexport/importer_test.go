@@ -74,6 +74,41 @@ func TestImportArchive(t *testing.T) {
 	}
 }
 
+// macOS writes a binary "._name" file beside each file on exFAT drives and puts
+// the same files under __MACOSX in the ZIPs it creates.
+func TestImportSkipsAppleDoubleFiles(t *testing.T) {
+	sidecar := []byte("\x00\x05\x16\x07\x00\x02\x00\x00Mac OS X        ")
+	for _, tt := range []struct{ format, sidecar string }{
+		{"json", "._user_data_tiktok.json"},
+		{"txt", "._Direct Messages.txt"},
+		{"zip", "__MACOSX/._user_data_tiktok.json"},
+	} {
+		t.Run(tt.format, func(t *testing.T) {
+			require := require.New(t)
+
+			path := filepath.Join(t.TempDir(), "export")
+			if tt.format == "zip" {
+				f, err := os.Create(path)
+				require.NoError(err)
+				zw := zip.NewWriter(f)
+				require.NoError(zw.AddFS(os.DirFS("testdata/json")))
+				w, err := zw.Create(tt.sidecar)
+				require.NoError(err)
+				_, err = w.Write(sidecar)
+				require.NoError(err)
+				require.NoError(zw.Close())
+				require.NoError(f.Close())
+			} else {
+				require.NoError(os.CopyFS(path, os.DirFS(filepath.Join("testdata", tt.format))))
+				require.NoError(os.WriteFile(filepath.Join(path, tt.sidecar), sidecar, 0600))
+			}
+			sum, err := Import(t.Context(), testutil.NewTestStore(t), "my-tiktok", path)
+			require.NoError(err)
+			assert.Equal(t, int64(4), sum.MessagesAdded)
+		})
+	}
+}
+
 func TestImportRejectsBeforeCreatingSource(t *testing.T) {
 	for _, data := range []string{`{`, `{"Direct Messages":{"ChatHistory":{"Chat History with example_friend:":[{"Date":"2026-01-01 00:00:00", "From":"example_friend", "Content":"x"}]}}}`} {
 		t.Run(data, func(t *testing.T) {
