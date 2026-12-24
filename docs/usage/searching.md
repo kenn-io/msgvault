@@ -122,6 +122,7 @@ Delivery headers are routing hints rather than proof that you own an address, an
 In newer `main` builds, `from:me` finds messages you sent. `to:me`, `cc:me`, and `bcc:me` match your confirmed identities in the corresponding field.
 
 - If messages are missing, confirm your address or phone number with `msgvault identity add`. All four filters check identities from every account. `from:me` also includes messages the source marked as sent by you. If an address was merged into a contact with a different primary email, confirm that primary address too.
+- Like `from:<address>`, `from:me` goes by the From address, which a sender can forge, so a forged message can appear in the results.
 - To find a sender named "Me", use their address or a longer part of their name.
 
 ### Domain search
