@@ -23,9 +23,9 @@ import (
 	"golang.org/x/text/encoding/traditionalchinese"
 )
 
-// IsNonASCIIUTF8 distinguishes UTF-8 text from ASCII escape encodings.
+// IsNonASCIIUTF8 distinguishes UTF-8 text from ASCII escape encodings and NUL-padded text.
 func IsNonASCIIUTF8(data []byte) bool {
-	return utf8.Valid(data) && utf8.RuneCount(data) < len(data)
+	return bytes.IndexByte(data, 0) < 0 && utf8.Valid(data) && utf8.RuneCount(data) < len(data)
 }
 
 // DecodeDeclared returns UTF-8 text and its declared encoding, or two empty
