@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-23"
+last_edited: "2026-12-24"
 title: Text Messages
 description: Import chats and texts from common exports, and browse synchronized Teams and Discord conversations in msgvault.
 ---
@@ -482,7 +482,7 @@ separately. The importer accepts comma, tab, or semicolon delimiters. Each
 message CSV must include `Chat Session`, `Message Date`, `Service`, and `Type`
 columns. msgvault also imports any other standard iMazing columns present. If a
 CSV file lacks the required columns, the import stops with an error unless its
-name matches an attachment on a message, by the same rules as any other file
+filename matches a message attachment under the same rules as other files
 beside the CSV.
 
 If you pass the export root or its `csv/` folder, msgvault looks in the
@@ -495,19 +495,19 @@ A file beside the CSV matches a message in two ways:
 - **Dated name.** The filename follows iMazing's pattern from the example above:
   the message's date and time (with colons replaced by spaces), a chat label,
   and the attachment name, separated by ` - `. iMazing may convert the file
-  (such as HEIC to JPG) or shorten the name. msgvault checks dated names with
-  the unchanged attachment name before converted or shortened ones.
-  The chat label must equal the `Chat Session` value if the folder's CSV files
-  hold several chats or if the label contains ` - `. Otherwise any label
-  matches, because iMazing can use a label that differs from `Chat Session`.
+  (such as HEIC to JPG) or shorten the name. msgvault checks for the
+  original attachment name before converted or shortened ones. If the folder's
+  CSV files hold more than one chat, or if the chat label contains ` - `, the
+  label must match `Chat Session`. Otherwise any label matches, because iMazing
+  can use a label that differs from `Chat Session`.
 - **Exact name.** The filename matches the `Attachment` column value exactly.
 
 msgvault prefers a unique dated match over an exact-name match. If one dated
-file matches several messages, or several dated files match one message,
-msgvault does not use those dated files. An attachment whose file msgvault
-cannot identify is recorded as missing, because a guess could store the wrong
-photo. Messages can still share a file whose name matches their `Attachment`
-column exactly.
+file matches more than one message, or multiple dated files match one message,
+msgvault does not use those dated files. If msgvault cannot identify the file
+for an attachment, it records the attachment as missing rather than guessing
+and storing the wrong photo. Messages can still share a file whose name matches
+their `Attachment` column exactly.
 
 The importer identifies group chats from observed senders. A title like
 `A & B & C` can supply extra member names only after messages identify at least
