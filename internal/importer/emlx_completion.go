@@ -60,8 +60,8 @@ const (
 )
 
 type emlxOutcome struct {
-	kind              emlxOutcomeKind
-	partial, restored int64
+	kind                          emlxOutcomeKind
+	partial, restored, unresolved int64
 }
 
 // emlxRetryableError marks per-file work that stays pending for a later run
@@ -447,6 +447,7 @@ func (r *emlxOccurrenceImporter) importCold(
 		}
 		return out, err
 	}
+	out.unresolved = emlx.CountPlaceholders(c.merged.Raw)
 	if r.needsIngest(v, c) {
 		intent := &emlxIntent{Occurrence: v.id, Parts: c.merged.SourceParts, Raw: emlxRawDigest(c.merged.Raw)}
 		// Before the write lands, the receipt only claims parts already credited

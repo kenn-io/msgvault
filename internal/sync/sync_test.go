@@ -4676,6 +4676,9 @@ func TestIMAPFullRescanWithoutAllReconcilesMovedMessage(t *testing.T) {
 	summary := runFullSync(t, env)
 	assertSummary(t, summary, WantSummary{Added: new(int64(1))})
 	assertMessageHasLabel(t, env.Store, "INBOX|1", "INBOX")
+	inbox, statusErr := user.Status("INBOX", &imapv2.StatusOptions{UIDValidity: true})
+	require.NoError(statusErr)
+	firstClient.ExpectUIDValidity(map[string]uint32{"INBOX": inbox.UIDValidity})
 	require.NoError(firstClient.TrashMessage(env.Context, "INBOX|1"))
 	require.NoError(firstClient.Close())
 
@@ -4809,6 +4812,9 @@ func TestIMAPUnsupportedQresyncMoveUsesFullFallback(t *testing.T) {
 	assertSummary(t, summary, WantSummary{Added: new(int64(1))})
 	saved := firstClient.ObservedFolderStates()
 	require.NotEmpty(saved)
+	inbox, statusErr := user.Status("INBOX", &imapv2.StatusOptions{UIDValidity: true})
+	require.NoError(statusErr)
+	firstClient.ExpectUIDValidity(map[string]uint32{"INBOX": inbox.UIDValidity})
 	require.NoError(firstClient.TrashMessage(env.Context, "INBOX|1"))
 	require.NoError(firstClient.Close())
 
@@ -5400,6 +5406,9 @@ func TestIMAPFilteredMoveReconcilesBeforeAdvancingFolderState(t *testing.T) {
 	saved := firstClient.ObservedFolderStates()
 	require.NotEmpty(saved)
 	trashBefore := saved["Trash"]
+	inbox, statusErr := user.Status("INBOX", &imapv2.StatusOptions{UIDValidity: true})
+	require.NoError(statusErr)
+	firstClient.ExpectUIDValidity(map[string]uint32{"INBOX": inbox.UIDValidity})
 	require.NoError(firstClient.TrashMessage(env.Context, "INBOX|1"))
 	require.NoError(firstClient.Close())
 

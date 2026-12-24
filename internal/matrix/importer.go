@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
+	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/textutil"
 	"maunium.net/go/mautrix"
@@ -1175,10 +1176,10 @@ func (imp *Importer) persistMessage(ctx context.Context, sourceID, convID int64,
 	if err != nil {
 		return err
 	}
-	when := time.UnixMilli(evt.Timestamp).UTC()
+	when, dated := eventTime(evt)
 	msg := &store.Message{
 		ConversationID: convID, SourceID: sourceID, SourceMessageID: evt.ID.String(), MessageType: SourceType,
-		SentAt: sql.NullTime{Time: when, Valid: evt.Timestamp > 0}, ReceivedAt: sql.NullTime{Time: when, Valid: evt.Timestamp > 0},
+		SentAt: sql.NullTime{Time: when, Valid: dated}, ReceivedAt: sql.NullTime{Time: when, Valid: dated},
 		SenderID: sql.NullInt64{Int64: senderID, Valid: senderID != 0}, IsFromMe: evt.Sender == imp.runtime.Client.UserID,
 		Snippet: sql.NullString{String: snippet(body), Valid: body != ""}, SizeEstimate: int64(len(body)),
 	}
@@ -1528,9 +1529,13 @@ func (imp *Importer) persistReaction(ctx context.Context, sourceID, convID int64
 	if err != nil {
 		return err
 	}
+	when, dated := eventTime(evt)
+	if !dated {
+		when = time.Now().UTC()
+	}
 	return imp.store.UpsertReactionWithSourceID(
 		ctx,
-		messageID, participantID, "emoji", reactionValue(relation.Key), evt.ID.String(), time.UnixMilli(evt.Timestamp).UTC(),
+		messageID, participantID, "emoji", reactionValue(relation.Key), evt.ID.String(), when,
 	)
 }
 
@@ -1544,6 +1549,15 @@ func reactionValue(key string) string {
 		return string(runes[:maxReactionRunes])
 	}
 	return key
+}
+
+// eventTime returns the time an event claims, and whether to believe it. The
+// sender's server sets it, and a year no calendar can hold would fail every
+// later cache build.
+func eventTime(evt *event.Event) (time.Time, bool) {
+	when := time.UnixMilli(evt.Timestamp).UTC()
+	_, latest := mime.PlausibleDateBounds(time.Now())
+	return when, evt.Timestamp > 0 && !when.After(latest)
 }
 
 func snippet(body string) string {
