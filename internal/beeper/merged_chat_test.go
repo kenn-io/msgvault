@@ -759,6 +759,29 @@ func TestMergedChatQuietSyncSkipsRecount(t *testing.T) {
 	assert.Equal(t, 99, count)
 }
 
+func TestMergedChatDoesNotRepeatInitialBackfill(t *testing.T) {
+	f := newFakeBeeper(t)
+	member := e2eChat()
+	member.Msgs = member.Msgs[:1]
+	merged := *member
+	merged.ID = "!merged:example.test"
+	merged.Merge = &ChatMerge{ChatIDs: []string{member.ID}}
+	merged.LastActivity = member.LastActivity.Add(time.Hour)
+	member.MergedIntoChatID = merged.ID
+	f.addChat(&merged)
+	f.addChat(member)
+	imp, _, done := newTestImporter(t, f)
+	defer done()
+	opts := ImportOptions{AccountID: "signal", NoMedia: true}
+	first, err := imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, first.MessagesAdded)
+
+	second, err := imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	assert.Zero(t, second.MessagesProcessed)
+}
+
 func TestMergedChatBackfillsUnfinishedMember(t *testing.T) {
 	for _, mode := range []string{"new", "partial"} {
 		t.Run(mode, func(t *testing.T) {

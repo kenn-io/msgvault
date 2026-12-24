@@ -737,23 +737,29 @@ func (imp *Importer) listMessagesPage(ctx context.Context, opts ImportOptions, c
 	return page, opts.budgetError(ctx, err)
 }
 
-// orderTailsFirst runs chats with new messages on a finished history first,
-// then chats still backfilling, then quiet chats enumerated only for the tail
-// probe, keeping the listing order within each group. New messages never wait
-// behind a large backfill, and a long probe scan never starves backfills.
+// orderTailsFirst visits unfinished merged members first, so a merge container
+// they reopen is read once, after the reopening. Chats with new messages on a
+// finished history come next, then chats still backfilling, then quiet chats
+// enumerated only for the tail probe, keeping the listing order within each
+// group. New messages never wait behind a large backfill, and a long probe scan
+// never starves backfills.
 func orderTailsFirst(chats []chatVisit, state *SyncState) {
-	rank := func(v chatVisit) int {
-		if v.tailOnly {
-			return 2
-		}
-		if cs := state.Chats[v.ID]; cs != nil && cs.Done && cs.Newest != "" {
-			return 0
-		}
-		return 1
-	}
 	slices.SortStableFunc(chats, func(a, b chatVisit) int {
-		return rank(a) - rank(b)
+		return visitRank(a, state) - visitRank(b, state)
 	})
+}
+
+func visitRank(v chatVisit, state *SyncState) int {
+	cs := state.Chats[v.ID]
+	switch {
+	case v.MergedIntoChatID != "" && (cs == nil || !cs.Done):
+		return -1
+	case v.tailOnly:
+		return 2
+	case cs != nil && cs.Done && cs.Newest != "":
+		return 0
+	}
+	return 1
 }
 
 func (imp *Importer) markChatGone(ctx context.Context, sourceID int64, chatID string, cs *ChatState) error {
