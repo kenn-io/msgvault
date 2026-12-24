@@ -153,6 +153,7 @@ func (b *recordBatch) flush(ctx context.Context, st *store.Store) error {
 	}
 	ids, err := st.PersistMessagesContext(ctx, b.writes)
 	if err != nil {
+		b.writes = nil
 		return err
 	}
 	if st.IsPostgreSQL() {
@@ -322,6 +323,11 @@ func (i *Importer) importMMS(ctx context.Context, sourceID int64, mms MMS, batch
 		// Earlier imports left it out of the key, so a row archived under
 		// that key keeps it for its own sender.
 		senderMsgID := stableID("mms", srcIDPart, mms.Timestamp.String(), sortedKey(participantIDs), strconv.FormatInt(senderID, 10))
+		if batch.keys[msgID] || batch.keys[senderMsgID] {
+			if err := batch.flush(ctx, i.store); err != nil {
+				return nil, false, err
+			}
+		}
 		rows, err := i.store.StoredMessagesContext(ctx, sourceID, RawFormat, []string{msgID, senderMsgID})
 		if err != nil {
 			return nil, false, err
@@ -331,12 +337,10 @@ func (i *Importer) importMMS(ctx context.Context, sourceID int64, mms MMS, batch
 		}
 		row := rows[msgID]
 		preloaded = &row
-	}
-	if batch.keys[msgID] {
+	} else if batch.keys[msgID] {
 		if err := batch.flush(ctx, i.store); err != nil {
 			return nil, false, err
 		}
-		preloaded = nil
 	}
 	attachmentCount := countImportableAttachments(mms, i.opts.IncludeAttachments)
 	// Unsent messages belong to the owner, as in importSMS.

@@ -797,3 +797,33 @@ func TestImporterRepeatedMMSWithoutID(t *testing.T) {
 	assert.Len(t, summary.MessageIDs, 1)
 	assertMessageCount(t, f.Store, 1)
 }
+
+func TestImporterMMSWithoutIDMatchesPendingLegacyKey(t *testing.T) {
+	f := storetest.New(t)
+	dir := t.TempDir()
+	const mms = `<mms date="1717214460000" msg_box="2"><parts><part ct="text/plain" text="body" /></parts><addrs><addr address="+15551234567" type="151" /></addrs></mms>`
+	withID := strings.Replace(mms, "<mms ", `<mms m_id="body" `, 1)
+	writeFile(t, filepath.Join(dir, "messages.xml"), "<smses>"+withID+mms+"</smses>")
+	imp := NewImporter(f.Store, ImportOptions{OwnerPhone: "+15550000001", IncludeMMS: true})
+	for range 2 {
+		_, err := imp.ImportPath(t.Context(), dir)
+		require.NoError(t, err)
+		assertMessageCount(t, f.Store, 1)
+	}
+}
+
+func TestImporterDoesNotRetryFailedBatch(t *testing.T) {
+	f := storetest.New(t)
+	if f.Store.IsPostgreSQL() {
+		t.Skip("SQLite trigger injection")
+	}
+	_, err := f.Store.DB().ExecContext(t.Context(), `CREATE TRIGGER reject_message BEFORE INSERT ON messages BEGIN SELECT RAISE(ABORT, 'synthetic insert failure'); END`)
+	require.NoError(t, err)
+	dir := t.TempDir()
+	const sms = `<sms address="+15551234567" date="1717214400000" type="1" body="text" />`
+	writeFile(t, filepath.Join(dir, "messages.xml"), "<smses>"+sms+sms+"</smses>")
+	imp := NewImporter(f.Store, ImportOptions{OwnerPhone: "+15550000001", IncludeSMS: true})
+	_, err = imp.ImportPath(t.Context(), dir)
+	require.Error(t, err)
+	assert.Equal(t, 1, strings.Count(err.Error(), "synthetic insert failure"))
+}

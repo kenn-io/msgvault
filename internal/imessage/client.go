@@ -792,7 +792,7 @@ func (c *Client) finishMessageAttachments(ctx context.Context, s *store.Store, m
 	// PostgreSQL aborts the whole transaction on an index error. Index
 	// after commit there, and repair unchanged messages on either backend.
 	if countUpdate || s.IsPostgreSQL() {
-		if err := s.IndexStoredMessageContext(ctx, msgID); err != nil {
+		if err := s.IndexStoredMessageContext(context.WithoutCancel(ctx), msgID); err != nil {
 			c.logger.Warn("failed to index message for search", "message_id", msgID, "error", err)
 		}
 	}

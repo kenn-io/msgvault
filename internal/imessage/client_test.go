@@ -1604,3 +1604,24 @@ func TestImportLimitCountsSuccessfulRowsAfterBatchRetry(t *testing.T) {
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT group_concat(source_message_id, ',' ORDER BY source_message_id) FROM messages`).Scan(&ids))
 	assert.Equal(t, "1,3,4", ids)
 }
+
+func TestImportIndexesCommittedMessageAfterCancellation(t *testing.T) {
+	c, st, source := importOnlyFixture(t)
+	if !st.IsPostgreSQL() {
+		t.Skip("SQLite indexes in the message transaction")
+	}
+	conversation, err := st.EnsureConversation(t.Context(), source, "chat", "Chat")
+	require.NoError(t, err)
+	id, err := st.UpsertMessageContext(t.Context(), &store.Message{
+		SourceID: source, ConversationID: conversation, SourceMessageID: "1", MessageType: "imessage",
+		Subject: sql.NullString{String: "savedmarker", Valid: true},
+	})
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	err = c.finishMessageAttachments(ctx, st, id, &messageRow{ROWID: 1}, &ImportSummary{}, false, false)
+	require.ErrorIs(t, err, context.Canceled)
+	ids, _, err := st.SearchMessageIDsQueryContext(t.Context(), search.Parse("savedmarker"), 10)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{id}, ids)
+}
