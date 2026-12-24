@@ -109,6 +109,14 @@ func MergeAccounts(
 		return AccountMergeResult{}, err
 	}
 	merge := store.MergeSourcesRequest{FromSourceID: from.ID, IntoSourceID: into.ID, DryRun: req.DryRun}
+	if from.MergedIntoSourceID != 0 {
+		// A retired source has nothing left to move, so no token would widen.
+		result, err := st.MergeSourcesContext(ctx, merge)
+		if err != nil {
+			return AccountMergeResult{SourceMergeResult: result}, maintenanceError(err)
+		}
+		return AccountMergeResult{SourceMergeResult: result}, nil
+	}
 	finish, err := endTokens(ctx, from, into, req.DryRun)
 	if err != nil {
 		return AccountMergeResult{}, opserr.Invalid(err)

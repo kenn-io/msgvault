@@ -73,3 +73,29 @@ func TestFailedMergeKeepsTokensOnlyWhenNothingMoved(t *testing.T) {
 		})
 	}
 }
+
+func TestRepeatedMergeLeavesTokensAlone(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	from, err := st.GetOrCreateSource("beeper", "history-example")
+	require.NoError(t, err)
+	into, err := st.GetOrCreateSource("beeper", "live-example")
+	require.NoError(t, err)
+	calls := 0
+	merge := func() (AccountMergeResult, error) {
+		return MergeAccounts(t.Context(), st,
+			MergeRequest{FromSourceID: from.ID, FromSourceIDSet: true, IntoSourceID: into.ID, IntoSourceIDSet: true, DryRunSet: true},
+			func(context.Context, *store.Source, *store.Source, bool) (func(bool) []string, error) {
+				calls++
+				if calls > 1 {
+					return nil, errors.New("a request with this token is still running")
+				}
+				return func(bool) []string { return nil }, nil
+			})
+	}
+	_, err = merge()
+	require.NoError(t, err)
+	again, err := merge()
+	require.NoError(t, err, "a busy token cannot block a merge that already happened")
+	assert.True(t, again.AlreadyMerged)
+	assert.Equal(t, 1, calls, "tokens are stopped only while messages move")
+}
