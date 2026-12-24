@@ -717,7 +717,7 @@ func (h *handlers) getAccountID(ctx context.Context, account string) (*int64, er
 			for _, acc := range matches {
 				sources = append(sources, fmt.Sprintf("%s (ID %d)", acc.SourceType, acc.ID))
 			}
-			return nil, &expectedHandlerError{message: fmt.Sprintf("account matches multiple sources for %s: %s", account, strings.Join(sources, ", "))}
+			return nil, &expectedHandlerError{message: fmt.Sprintf("account %s matches multiple sources: %s. Pass one ID as source_id to search_metadata, search_messages, list_messages, or aggregate", account, strings.Join(sources, ", "))}
 		}
 	}
 	return nil, &expectedHandlerError{message: "account not found: " + account}

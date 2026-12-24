@@ -46,7 +46,11 @@ never deletes archive messages.
 
 ## Message collections
 
-Owner clients can call `list_message_collections` when the daemon advertises collection discovery and membership lookup. Pass a collection name to `search_metadata`, `search_messages`, `search_message_bodies`, `semantic_search_messages`, `get_message`, `list_messages`, or `aggregate` to restrict that read to its current sources. Do not combine `collection` with `account`; an empty `collection` value is refused. An empty collection matches no messages. Body search requires at most one source; a collection with multiple sources is refused. Semantic search includes every source in a collection. Other reads, including similar-message, thread, domain and in-message searches, do not accept a collection scope.
+Owner clients can call `list_message_collections` when the daemon advertises collection discovery and membership lookup. Pass a collection name to `search_metadata`, `search_messages`, `search_message_bodies`, `semantic_search_messages`, `get_message`, `list_messages`, or `aggregate` to restrict that read to its current sources. Do not combine `collection` with `account` or `source_id`; an empty `collection` value is refused. An empty collection matches no messages. Body search requires at most one source; a collection with multiple sources is refused. Semantic search includes every source in a collection. Other reads, including similar-message, thread, domain and in-message searches, do not accept a collection scope.
+
+## Accounts that share an address
+
+If one address has several sources, such as a Takeout import and a Gmail sync, `account` cannot tell them apart. The error lists each source's type and ID. Pass one ID as `source_id` to `search_metadata`, `search_messages`, `list_messages`, or `aggregate`, without `account` or `collection`. `get_stats` lists the same IDs.
 
 ## Calendar control
 
@@ -374,7 +378,9 @@ To print manual MCP commands instead, run `msgvault agent setup --print`.
 MCP lists calendar, meeting, chat, Slack, and draft tools when your archive has
 a source that supports them. CardDAV tools require a configured connection, and
 Kata tools, including `get_person_agenda`, require `[integrations.kata]` to be
-enabled with an endpoint. An mbox-only archive still includes search, messages,
+enabled with an endpoint. If `get_person_agenda` fails with
+`person_profile_not_found`, check the person ID. If it fails with
+`task_integration_unavailable`, check that Kata is running. An mbox-only archive still includes search, messages,
 attachments, people, and Saved Views. After you add a source or integration,
 reconnect to refresh the tool list, including on the native daemon endpoints.
 Each discovery read has its own 10-second deadline. If a read fails, MCP hides
@@ -635,8 +641,8 @@ The MCP server exposes these tools to connected AI clients:
 |---|---|---|
 | `search_tools` | Find available tools for a task; see [task discovery](#find-tools-for-a-task). | `query` (string, required), `limit` (int, 1–20, default 5) |
 | `msgvault_skills` | List the bundled guides, or read one as Markdown. Available in every session, including delegated ones; reads no archive data. See [skills and the MCP server](../guides/agent-skills.md#skills-and-the-mcp-server). | `name` (string, optional); omit to list |
-| `search_messages` | Deprecated compatibility wrapper. Omitted mode dispatches to `search_metadata`; `vector`/`hybrid` dispatch to `semantic_search_messages`. | `query` (string, required), `mode` (string: `vector`/`hybrid`), `explain` (bool), `min_score` (number), `limit` (int), `offset` (int), `account` (string), `collection` (string) |
-| `search_metadata` | Search message metadata with a subset of Gmail query syntax (not full Gmail compatibility). Matches subject, snippet, and sender/recipient metadata, not message bodies. | `query` (string, required), `limit` (int), `offset` (int), `account` (string), `collection` (string) |
+| `search_messages` | Deprecated compatibility wrapper. Omitted mode dispatches to `search_metadata`; `vector`/`hybrid` dispatch to `semantic_search_messages`. | `query` (string, required), `mode` (string: `vector`/`hybrid`), `explain` (bool), `min_score` (number), `limit` (int), `offset` (int), `source_id` (positive int), `account` (string), `collection` (string) |
+| `search_metadata` | Search message metadata with a subset of Gmail query syntax (not full Gmail compatibility). Matches subject, snippet, and sender/recipient metadata, not message bodies. | `query` (string, required), `limit` (int), `offset` (int), `source_id` (positive int), `account` (string), `collection` (string) |
 | `search_message_bodies` | Keyword full-text search inside message bodies. Returns `matches` excerpts (up to 5 per message), ordered newest-first. Backend excerpts may omit `char_offset` and `line`; use `search_in_message` when exact locations are needed. | `query` (string, required), `limit` (int), `offset` (int), `account` (string), `collection` (string) |
 | `semantic_search_messages` | Semantic search over preprocessed message subjects and bodies when [vector search](/docs/usage/vector-search/) is configured. Returns scored chunk excerpts; `min_score` filters excerpts, not ranked messages. | `query` (string, required), `mode` (string: `vector`/`hybrid`, default `hybrid`), `explain` (bool), `min_score` (number), `limit` (int), `offset` (int), `account` (string), `collection` (string) |
 | `search_in_message` | Find case-insensitive literal matches within one message body, with raw-body offsets and line numbers. | `id` (int, required), `query` (string, required), `limit` (int), `offset` (int) |
@@ -645,7 +651,7 @@ The MCP server exposes these tools to connected AI clients:
 | `get_message` | Get message details with windowed body paging | `id` (int, required), `offset` (int), `center_at` (int), `max_chars` (int), `body_format` (string: `auto`/`text`/`html`), `full_body` (bool), `include_segments` (bool), `collection` (string) |
 | `get_message_records` | Read order, delivery, invoice and reservation records an email carries as schema.org markup | `message_id` (int, required) |
 | `list_message_collections` | List named collections and their source IDs; owner clients only, when the daemon advertises collection discovery. Empty collections match no messages. | — |
-| `list_messages` | List messages with filters | `from` (string), `to` (string), `label` (string), `after` (string), `before` (string), `has_attachment` (bool), `conversation_id` (int), `limit` (int), `offset` (int), `account` (string), `collection` (string) |
+| `list_messages` | List messages with filters | `from` (string), `to` (string), `label` (string), `after` (string), `before` (string), `has_attachment` (bool), `conversation_id` (int), `limit` (int), `offset` (int), `source_id` (positive int), `account` (string), `collection` (string) |
 | `list_thread` | List visible archived messages in one conversation, oldest first, with `has_raw` marking messages whose original `.eml` is stored. See [Export original emails](#export-original-emails). | exactly one of `id` (int), `source_message_id` (string), or `thread_id` (string); `account` (string), `limit` (1–500, default 100), `offset` (int) |
 | `export_eml` | Export one email's original `.eml` bytes in verified chunks. See [Export original emails](#export-original-emails). | exactly one of `id` (int) or `source_message_id` (string); `account` (string), `offset` (int), `length` (1–4194304, default 1048576), `sha256` (string, required after offset 0) |
 | `export_person_messages` | Export one person's messages as native JSONL. Encoded MCP response limited to 512 KiB. | `person_id` (int), `start` (RFC3339), `end` (RFC3339); optional `sources` (string array), `message_types` (string array) |
@@ -653,7 +659,7 @@ The MCP server exposes these tools to connected AI clients:
 | `export_attachment` | Save attachment to filesystem | `attachment_id` (int), `destination` (string) |
 | `get_stats` | Archive overview statistics, plus each account's `LastSyncAt` and its `virtual_accounts`, whose keys the `account` argument takes. Includes vector index state when configured. | — |
 | `get_embeddings_status` | Read daemon coverage, worker activity, and batch timings. See [embeddings status](../cli-reference.md#embeddings-status). | `source_id` (positive int, optional) |
-| `aggregate` | Grouped statistics (top senders, recipients, domains, labels, mailing lists, or message volume by calendar year) | `group_by` (string: sender/recipient/domain/label/list/time), `limit` (int), `after` (string), `before` (string), `account` (string), `collection` (string) |
+| `aggregate` | Grouped statistics (top senders, recipients, domains, labels, mailing lists, or message volume by calendar year) | `group_by` (string: sender/recipient/domain/label/list/time), `limit` (int), `after` (string), `before` (string), `source_id` (positive int), `account` (string), `collection` (string) |
 | `query_sql` | Advanced read-only SQL over the published analytics cache. Returns rows and freshness metadata, or an accepted refresh job. | `sql` (string, required), `fresh` (bool, default false) |
 | `get_message_tags` | Read native Gmail labels, IMAP keywords, or Microsoft Graph categories. Read-only. | `message_id` (int, required), `mailbox` (string, IMAP only) |
 | `archive_message` | Set a Gmail message or its entire Beeper chat archive state; requires `message.archive` for delegated calls | `message_id` (int, required), `archived` (bool, required), `dry_run` (bool), `whole_chat` (bool, required true for Beeper; source-wide grants only) |
@@ -986,7 +992,8 @@ tools require a daemon with API schema `2.33.0` or newer.
 ### `search_metadata` and `search_message_bodies` / `semantic_search_messages` query syntax
 
 Supported operators are `from:`, `to:`, `cc:`, `bcc:`, `subject:`, `label:` (or
-`l:`), `list:` (or `list-id:`), `has:attachment`, `before:`/`after:`
+`l:`), `list:` (or `list-id:`), `message_type:`, `conversation_id:`,
+`filename:`, `has:attachment`, `before:`/`after:`
 (YYYY-MM-DD), `older_than:`/`newer_than:` (for example `7d`, `2w`, `1m`, `1y`),
 `larger:`/`smaller:` (for example `5M`), and `received:`/`account:` (an exact
 confirmed address). Bare domains on `from:`/`to:` match any address at that
@@ -999,9 +1006,12 @@ example `alpha beta | gamma`. Spaces bind more tightly than `|`. To search for
 a literal pipe, quote it as `"a | b"` or `'a | b'`. Queries allow up to 8
 branches, and OR results sort by date. Pipe OR works in full-text message
 search, while semantic, hybrid, and exact body-only search treat pipes as
-literal text.
+literal text. When a `search_message_bodies` query contains `OR` or a standalone
+`|`, the response includes a warning to run one search for each alternative.
 
-Negation (`-has:attachment`) and parentheses grouping are not supported.
+Put `-` before a term or filter to exclude its matches, as in `plan -annual` or
+`-has:attachment`. Body and semantic searches still need at least one term that
+is not excluded. Parentheses do not group terms.
 
 In `search_metadata`, free text matches subject, snippet, and sender/recipient
 metadata only. For keyword body search, use `search_message_bodies`; for

@@ -785,7 +785,7 @@ func ParseWithOR(queryStr string, allowOR bool) *Query {
 func BodySearchWarnings(query string) []string {
 	_, pipes, literalOR := tokenize(query, true)
 	if literalOR || len(pipes) > 0 {
-		return []string{"Body search treats OR and | as text. Search each alternative separately."}
+		return []string{"Body search treats OR and | as text and requires every word, so it misses messages that contain only one alternative. Run one search for each alternative."}
 	}
 	return nil
 }

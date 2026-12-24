@@ -49,7 +49,7 @@ func (h *handlers) resolveReadSelection(ctx context.Context, account string, arg
 	_, hasCollection := args["collection"]
 	if _, ok := args[toolArgSourceID]; ok {
 		if account != "" || hasCollection {
-			return accountSelection{}, &expectedHandlerError{message: "source_id, account, and collection are mutually exclusive"}
+			return accountSelection{}, &expectedHandlerError{message: "source_id, account, and collection are mutually exclusive; pass only one"}
 		}
 		id, err := positiveInt64Arg(args, toolArgSourceID)
 		if err != nil {
