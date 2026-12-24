@@ -98,7 +98,10 @@ func projectConflictContact(body []byte, tombstone bool) ContactSummary {
 				continue
 			}
 			property.RawValue = decoded
-			value, uri, err = vcard.ContactPointValue(envelope.RenderMetadata.StoredVersion, property)
+			value, uri, decodeErr = vcard.ContactPointValue(envelope.RenderMetadata.StoredVersion, property)
+			if decodeErr != nil {
+				continue
+			}
 			if uri != "" {
 				value = uri[len("tel:"):]
 			}
