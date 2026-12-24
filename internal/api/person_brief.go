@@ -409,13 +409,13 @@ func (s *Server) personBriefDTO(
 	// terminal escapes, the same way the TUI strips them before rendering.
 	sentences := s.personBriefSentences(brief, pointers)
 	for index := range sentences {
-		sentences[index].Text = textutil.SanitizeTerminal(sentences[index].Text)
+		sentences[index].Text = textutil.StripImportControlsLine(sentences[index].Text)
 	}
 	return PersonBrief{
 		Version:          brief.Version,
 		Status:           brief.Status,
 		GeneratedAt:      brief.GeneratedAt,
-		RenderedText:     textutil.SanitizeTerminal(brief.RenderedText),
+		RenderedText:     textutil.StripImportControlsLine(brief.RenderedText),
 		RendererPolicy:   brief.RendererPolicy,
 		Sentences:        sentences,
 		Structured:       s.sanitizedPersonBriefStructure(brief),
@@ -447,20 +447,20 @@ func (s *Server) sanitizedPersonBriefStructure(brief store.PersonBrief) jsontext
 	}
 	if output.LastMeaningfulInteraction != nil {
 		output.LastMeaningfulInteraction.Summary =
-			textutil.SanitizeTerminal(output.LastMeaningfulInteraction.Summary)
+			textutil.StripImportControlsLine(output.LastMeaningfulInteraction.Summary)
 	}
 	for index := range output.Highlights {
 		sanitizeBriefHighlight(&output.Highlights[index])
 	}
 	for index := range output.FollowUps {
-		output.FollowUps[index].Question = textutil.SanitizeTerminal(output.FollowUps[index].Question)
-		output.FollowUps[index].Why = textutil.SanitizeTerminal(output.FollowUps[index].Why)
+		output.FollowUps[index].Question = textutil.StripImportControlsLine(output.FollowUps[index].Question)
+		output.FollowUps[index].Why = textutil.StripImportControlsLine(output.FollowUps[index].Why)
 	}
 	for index := range output.Appreciations {
-		output.Appreciations[index].Text = textutil.SanitizeTerminal(output.Appreciations[index].Text)
+		output.Appreciations[index].Text = textutil.StripImportControlsLine(output.Appreciations[index].Text)
 	}
 	for index := range output.Uncertainties {
-		output.Uncertainties[index].Text = textutil.SanitizeTerminal(output.Uncertainties[index].Text)
+		output.Uncertainties[index].Text = textutil.StripImportControlsLine(output.Uncertainties[index].Text)
 	}
 	encoded, err := json.Marshal(output, json.Deterministic(true))
 	if err != nil {
@@ -473,12 +473,12 @@ func (s *Server) sanitizedPersonBriefStructure(brief store.PersonBrief) jsontext
 
 // sanitizeBriefHighlight leaves evidence identifiers untouched.
 func sanitizeBriefHighlight(highlight *peoplesweep.BriefHighlight) {
-	highlight.Text = textutil.SanitizeTerminal(highlight.Text)
+	highlight.Text = textutil.StripImportControlsLine(highlight.Text)
 	if event := highlight.LifeEvent; event != nil {
-		event.Quote = textutil.SanitizeTerminal(event.Quote)
-		event.Question = textutil.SanitizeTerminal(event.Question)
+		event.Quote = textutil.StripImportControlsLine(event.Quote)
+		event.Question = textutil.StripImportControlsLine(event.Question)
 		if event.Resolution != nil {
-			event.Resolution.Quote = textutil.SanitizeTerminal(event.Resolution.Quote)
+			event.Resolution.Quote = textutil.StripImportControlsLine(event.Resolution.Quote)
 		}
 	}
 }

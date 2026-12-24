@@ -33,11 +33,11 @@ func TestOutputMessageTextSanitizesMultilineBody(t *testing.T) {
 	done := captureStdout(t)
 	err := outputMessageText(os.Stdout, &query.MessageDetail{
 		ID:              42,
-		SourceMessageID: "remote-42",
+		SourceMessageID: "remote-\u202e42",
 		SentAt:          time.Date(2024, time.January, 2, 3, 4, 5, 0, time.UTC),
 		Subject:         "re\u202eport",
 		From:            []query.Address{{Name: "A\u202ena", Email: "ana@example.org"}},
-		Attachments:     []query.AttachmentInfo{{Filename: "fi\u202ele", MimeType: "text/plain", URL: "https://example.org/\u202efile"}},
+		Attachments:     []query.AttachmentInfo{{Filename: "fi\u202ele", MimeType: "text/\u202eplain", URL: "https://example.org/\u202efile"}},
 		BodyText:        "first line\n\x1b]52;c;evil\x07second line\u009b",
 	})
 	out := done()

@@ -245,8 +245,8 @@ func truncateRunes(s string, maxWidth int) string {
 	return runewidth.Truncate(s, maxWidth, "...")
 }
 
-// formatAddresses formats a slice of addresses as a comma-separated string.
-func formatAddresses(addrs []query.Address) string {
+// FormatAddresses formats a slice of addresses as a comma-separated string.
+func FormatAddresses(addrs []query.Address) string {
 	parts := make([]string, 0, len(addrs))
 	for _, addr := range addrs {
 		addr.Name, addr.Email = textutil.SanitizeTerminal(addr.Name), textutil.SanitizeTerminal(addr.Email)

@@ -76,7 +76,7 @@ type personAgendaItemText struct {
 func personAgendaItemOf(item generated.PersonAgendaItem) personAgendaItem {
 	quarantinedLabels := make([]string, 0, len(item.Labels))
 	for _, label := range item.Labels {
-		quarantinedLabels = append(quarantinedLabels, textutil.SanitizeTerminal(label))
+		quarantinedLabels = append(quarantinedLabels, textutil.StripImportControlsLine(label))
 	}
 	return personAgendaItem{
 		UID: item.UID, Ref: item.Ref, QualifiedRef: item.QualifiedRef,
@@ -85,9 +85,9 @@ func personAgendaItemOf(item generated.PersonAgendaItem) personAgendaItem {
 		ContentTrust: personAgendaContentTrust,
 		Handling:     personAgendaHandling,
 		UntrustedText: personAgendaItemText{
-			Title:  textutil.SanitizeTerminal(item.Title),
+			Title:  textutil.StripImportControlsLine(item.Title),
 			Body:   personAgendaSanitizedText(item.Body),
-			List:   textutil.SanitizeTerminal(item.List),
+			List:   textutil.StripImportControlsLine(item.List),
 			Owner:  personAgendaSanitizedText(item.Owner),
 			WebURL: personAgendaSanitizedText(item.WebURL),
 			Labels: quarantinedLabels,
@@ -99,7 +99,7 @@ func personAgendaSanitizedText(value *string) *string {
 	if value == nil {
 		return nil
 	}
-	sanitized := textutil.SanitizeTerminalMultiline(*value)
+	sanitized := textutil.StripImportControls(*value)
 	return &sanitized
 }
 

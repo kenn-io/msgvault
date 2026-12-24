@@ -16,6 +16,7 @@ import (
 	"go.kenn.io/msgvault/internal/personscope"
 	personresolver "go.kenn.io/msgvault/internal/personscope/resolver"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/textutil"
 	"go.kenn.io/msgvault/internal/vector/visual"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
@@ -230,7 +231,7 @@ func writePersonFilenameSuggestionsOutput(command *cobra.Command, response gener
 	for _, row := range response.Suggestions {
 		_, _ = fmt.Fprintf(w, "%d\t%d\t%d\t%d\t%s\t%s\t%s\t%d\t%s\t%s\t%v\t%v\t%v\n",
 			row.ID, row.MessageID, row.ConversationID, row.SourceID, personFilesTimestamp(row.OccurredAt),
-			row.Filename, pointerString(row.MimeType), row.SizeBytes, row.ContentState, row.FilenameMatch,
+			textutil.SanitizeTerminal(row.Filename), pointerString(row.MimeType), row.SizeBytes, row.ContentState, row.FilenameMatch,
 			row.PersonProvenance.ParticipantIds, row.PersonProvenance.Roles, row.PersonProvenance.Directions)
 	}
 	if err := w.Flush(); err != nil {
@@ -302,7 +303,7 @@ func writePersonFilesOutput(command *cobra.Command, output personFilesOutput) er
 		for i, result := range output.Metadata.Files {
 			_, _ = fmt.Fprintf(w, "metadata\t%d\t%d\t%d\t%d\t%d\t%s\t-\t%s\t%s\t%v\t%v\t%v\t-\n",
 				i+1, result.ID, result.MessageID, result.ConversationID, result.SourceID, result.EntryKey,
-				personFilesTimestamp(&result.OccurredAt), pointerString(result.Filename),
+				personFilesTimestamp(&result.OccurredAt), textutil.SanitizeTerminal(pointerString(result.Filename)),
 				result.PersonProvenance.ParticipantIds, result.PersonProvenance.Roles,
 				result.PersonProvenance.Directions)
 		}
@@ -312,7 +313,7 @@ func writePersonFilesOutput(command *cobra.Command, output personFilesOutput) er
 			participants, roles, directions := personProvenanceColumns(result.PersonProvenance)
 			_, _ = fmt.Fprintf(w, "visual\t%d\t%d\t%d\t%d\t%d\t-\t%s\t%s\t%s\t%v\t%v\t%v\t%.4f\n",
 				result.Rank, result.AttachmentID, result.MessageID, result.ConversationID, result.SourceID,
-				result.SourceMessageID, personFilesTimestamp(&result.SentAt), result.Filename,
+				result.SourceMessageID, personFilesTimestamp(&result.SentAt), textutil.SanitizeTerminal(result.Filename),
 				participants, roles, directions, result.Score)
 		}
 	}

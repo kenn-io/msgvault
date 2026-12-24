@@ -2062,6 +2062,11 @@ func TestImporterSkipsPollEditWithoutTarget(t *testing.T) {
 	assert.Zero(t, sum.MessagesAdded)
 }
 
+func TestJoinedNamePreservesDirectionMarks(t *testing.T) {
+	member := &event.MemberEventContent{Membership: event.MembershipJoin, Displayname: "Ann\u200f\nLee"}
+	assert.Equal(t, "Ann\u200f Lee", joinedName(member))
+}
+
 func TestCurrentMemberWithoutDisplayName(t *testing.T) {
 	imp := &Importer{memberNames: map[id.UserID]string{"@ann:example.org": ""}, store: newRecoveryFixture(t).store}
 	old := matrixTestEvent(t, `{"type":"m.room.member","state_key":"@ann:example.org","content":{"membership":"join","displayname":"Ann"}}`)

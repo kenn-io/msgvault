@@ -209,14 +209,23 @@ func SanitizeTerminalMultiline(s string) string {
 	return termtext.SanitizeBlock(strings.ToValidUTF8(s, ""))
 }
 
+// StripImportControlsLine flattens line breaks while keeping Unicode formatting.
+func StripImportControlsLine(s string) string {
+	return StripImportControls(strings.ReplaceAll(strings.ReplaceAll(s, "\r", " "), "\n", " "))
+}
+
 // StripImportControls keeps Unicode formatting in archived text and match keys.
 func StripImportControls(s string) string {
+	lines := strings.Split(strings.ToValidUTF8(s, ""), "\n")
+	for i, line := range lines {
+		lines[i] = termtext.StripANSI(line)
+	}
 	return strings.Map(func(r rune) rune {
 		if r != '\t' && r != '\n' && unicode.IsControl(r) {
 			return -1
 		}
 		return r
-	}, termtext.StripANSI(strings.ToValidUTF8(s, "")))
+	}, strings.Join(lines, "\n"))
 }
 
 // RuneSlice returns s from rune startRune up to endRune, and false when that

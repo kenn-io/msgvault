@@ -439,6 +439,12 @@ func TestFirstLine(t *testing.T) {
 	}
 }
 
+func TestStripImportControlsKeepsLaterLines(t *testing.T) {
+	for _, escape := range []string{"\x1bP", "\x1b_", "\x1bX"} {
+		assert.Equal(t, "first\nsecond\u200f", textutil.StripImportControls("first"+escape+"hidden\nsecond\u200f"))
+	}
+}
+
 func TestSanitizeTerminal(t *testing.T) {
 	tests := []struct {
 		name  string
