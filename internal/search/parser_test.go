@@ -1124,3 +1124,13 @@ func TestSlashDateReadings(t *testing.T) {
 		require.NoError(t, Parse("before:"+v).Err())
 	}
 }
+
+func TestPastedAddresses(t *testing.T) {
+	q := Parse(`from:"Example, Alice <Alice@example.com>" to:<alice@example.com> cc:alice@example.com, -bcc:alice@example.com;`)
+	for _, a := range [][]string{q.FromAddrs, q.ToAddrs, q.CcAddrs, q.Exclude.BccAddrs} {
+		assert.Equal(t, []string{"alice@example.com"}, a)
+	}
+	for _, v := range []string{"from:,", "-to:;"} {
+		require.Error(t, Parse(v).Err())
+	}
+}

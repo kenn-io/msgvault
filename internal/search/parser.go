@@ -325,6 +325,16 @@ type operatorFn func(q *Query, value string, now time.Time) error
 
 const conversationIDMatchNone = "__none__"
 
+func cleanAddress(value string) string {
+	value = strings.TrimSpace(strings.TrimRight(strings.TrimSpace(value), ",;"))
+	if start := strings.LastIndexByte(value, '<'); start >= 0 && strings.HasSuffix(value, ">") {
+		if address, err := ParseAccountAddress(value[start+1 : len(value)-1]); err == nil {
+			return address
+		}
+	}
+	return value
+}
+
 // normalizeAddr normalizes an address filter value. If it looks like a bare
 // domain (e.g. "example.com"), it is prefixed with "@" so downstream engines
 // treat it as a domain pattern. Dotted local parts like "john.doe" are left
@@ -658,6 +668,7 @@ func parseConjunction(tokens []string, now time.Time) *Query {
 			// Reject the query instead of silently widening its match set.
 			switch op {
 			case "from", "to", "cc", "bcc":
+				value = cleanAddress(value)
 				if strings.TrimSpace(value) == "" {
 					q.parseErrs = append(q.parseErrs, operatorValueError(op, value, "expected a non-empty address filter"))
 					continue
@@ -693,6 +704,7 @@ func parseNegatedToken(q *Query, body string, now time.Time) {
 		}
 		switch op {
 		case "from", "to", "cc", "bcc":
+			value = cleanAddress(value)
 			if strings.TrimSpace(value) == "" {
 				q.parseErrs = append(q.parseErrs, operatorValueError(op, value, "expected a non-empty address filter"))
 				return
