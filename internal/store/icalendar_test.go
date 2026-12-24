@@ -766,6 +766,7 @@ func TestICalendarGuestChangesFollowEditedDates(t *testing.T) {
 	}{
 		"date moved again after the guest leaves": {[]string{event("", "0", series), event(organizer, "1", series) + event(organizer, "1", edit("14")), event("", "2", series) + event("", "2", edit("16"))}, "confirmed", 16},
 		"date cancelled after an old file":        {[]string{plain, guest, plain, event(organizer, "2", "STATUS:CANCELLED\r\n"+edit("14"))}, "cancelled", 12},
+		"only the date revised, old file again":   {[]string{plain, event(organizer, "0", series) + event(organizer, "1", edit("14")), plain, event(organizer, "2", "STATUS:CANCELLED\r\n"+edit("14"))}, "cancelled", 12},
 	} {
 		t.Run(name, func(t *testing.T) {
 			st := newRFC822IDBackfillBackendStore(t)

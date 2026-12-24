@@ -227,8 +227,8 @@ type savedICSSeries struct {
 	id int64
 	// gained means the organizer owns the event or series saved without one.
 	gained bool
-	// older means the import holds an earlier series than the saved one and
-	// nothing newer, so it doesn't change who organizes it.
+	// older means part of the imported series is earlier than the saved one and
+	// nothing in it is newer, so it doesn't change who organizes it.
 	older bool
 }
 
@@ -278,28 +278,30 @@ func savedICSSeriesFor(q boundQuerier, sourceID int64, item PreparedICS, items [
 		return none, fmt.Errorf("decode retained ICS metadata: %w", err)
 	}
 	saved := savedICSSeries{id: id}
-	if series != nil {
-		in := series.component
-		saved.older = in.Sequence < meta.Sequence || in.Sequence == meta.Sequence && in.Stamp.Before(meta.Stamp)
-	}
 	for _, p := range items {
-		if !saved.older || p.component.UID != c.UID || p.component.Event.Original == nil {
+		if series == nil || p.component.UID != c.UID || !strings.EqualFold(p.component.OrganizerEmail, c.OrganizerEmail) {
 			continue
 		}
-		var editID int64
-		err := icsMessageRow(q, sourceID, organizerlessICSID(p.component)).Scan(&editID, &metadata, &format, &messageID)
+		var partID int64
+		err := icsMessageRow(q, sourceID, organizerlessICSID(p.component)).Scan(&partID, &metadata, &format, &messageID)
 		if errors.Is(err, sql.ErrNoRows) {
 			saved.older = false
-			continue
+			break
 		}
 		if err != nil {
-			return none, fmt.Errorf("read prior ICS edit: %w", err)
+			return none, fmt.Errorf("read prior ICS revision: %w", err)
 		}
-		var edit calevent.ICSMetadata
-		if err := json.Unmarshal([]byte(metadata.String), &edit); err != nil {
+		var part calevent.ICSMetadata
+		if err := json.Unmarshal([]byte(metadata.String), &part); err != nil {
 			return none, fmt.Errorf("decode retained ICS metadata: %w", err)
 		}
-		saved.older = !icsRevisionNewer(p.component, edit)
+		if icsRevisionNewer(p.component, part) {
+			saved.older = false
+			break
+		}
+		if p.component.Sequence < part.Sequence || p.component.Stamp.Before(part.Stamp) {
+			saved.older = true
+		}
 	}
 	switch {
 	case c.OrganizerEmail == "":
