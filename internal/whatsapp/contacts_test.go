@@ -108,6 +108,9 @@ func TestImportContactsLegacyMobile(t *testing.T) {
 		{"old Mexico saved", mexico, oldMexico, "whatsapp", card("Ana", oldMexico), "Ana", true},
 		{"old Brazil saved", brazil, oldBrazil, "whatsapp", card("Bia", oldBrazil), "Bia", true},
 		{"old without WhatsApp", mexico, oldMexico, "sms", card("Ana", oldMexico), "Ana", false},
+		{"current Mexico on WhatsApp, old saved", oldMexico, mexico, "whatsapp", card("Ana", oldMexico), "Ana", true},
+		{"current Brazil on WhatsApp, old saved", oldBrazil, brazil, "whatsapp", card("Bia", oldBrazil), "Bia", true},
+		{"both on one card, current on WhatsApp", oldMexico, mexico, "whatsapp", card("Ana", mexico+"\r\nTEL:"+oldMexico), "Ana", true},
 		{"exact first", mexico, oldMexico, "whatsapp", card("Bea", oldMexico) + card("Ana", mexico), "Bea", false},
 		{"exact last", mexico, oldMexico, "whatsapp", card("Ana", mexico) + card("Bea", oldMexico), "Bea", false},
 		{"shared", mexico, oldMexico, "whatsapp", card("Ana", mexico) + card("Bea", mexico), "", false},
@@ -148,11 +151,15 @@ func TestImportContactsLegacyMobile(t *testing.T) {
 			}
 			_, err = st.UnlinkParticipants(id, saved)
 			require.NoError(t, err)
-			_, _, err = ImportContacts(ctx, st, path)
-			require.NoError(t, err)
-			members, err = st.ClusterMembers(id)
-			require.NoError(t, err)
-			assert.Equal(t, []int64{id}, members)
+			// The unlink holds even if the card later uses the other spelling.
+			for _, cards := range []string{tc.cards, card("Ana", tc.phone), card("Ana", tc.old)} {
+				require.NoError(t, os.WriteFile(path, []byte(cards), 0o600))
+				_, _, err = ImportContacts(ctx, st, path)
+				require.NoError(t, err)
+				members, err = st.ClusterMembers(id)
+				require.NoError(t, err)
+				assert.Equal(t, []int64{id}, members)
+			}
 		})
 	}
 }

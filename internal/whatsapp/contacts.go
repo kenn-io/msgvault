@@ -56,31 +56,16 @@ func ImportContacts(ctx context.Context, s *store.Store, vcfPath string) (matche
 			if old == "" || ambiguous[current] || ambiguous[old] {
 				continue
 			}
-			// If both are listed, handle the pair once, from the current number.
-			if phone == old && listed[current] {
+			other := old
+			if phone == old {
+				other = current
+			}
+			// If one card lists both, handle the pair once, from the current
+			// number. An exact match on another card wins even if the names agree.
+			if listed[other] && (phone == old || !slices.Contains(c.Phones, other)) {
 				continue
 			}
-			// An exact match on another card wins even if the names agree.
-			if listed[old] && !slices.Contains(c.Phones, old) {
-				continue
-			}
-			wa, _, err := s.ParticipantByIdentifierContext(ctx, "whatsapp", old)
-			if err != nil {
-				errCount++
-				continue
-			}
-			if wa == 0 {
-				continue
-			}
-			allowed, err := linkLegacyMobile(ctx, s, current, wa)
-			if err != nil {
-				errCount++
-				continue
-			}
-			if !allowed || phone == old {
-				continue
-			}
-			updated, err = s.UpdateParticipantDisplayNameByPhone(ctx, old, c.FullName)
+			updated, err = nameMobileAlias(ctx, s, phone, other, c.FullName)
 			if err != nil {
 				errCount++
 				continue
@@ -139,23 +124,41 @@ func mobileNumbers(phone string) (current, old string) {
 	return "", ""
 }
 
+// nameMobileAlias links the two spellings of a number when WhatsApp has
+// either one, then names the participant under the spelling other.
+func nameMobileAlias(ctx context.Context, s *store.Store, phone, other, name string) (bool, error) {
+	counterpart := phone
+	wa, _, err := s.ParticipantByIdentifierContext(ctx, "whatsapp", other)
+	if err == nil && wa == 0 {
+		counterpart = other
+		wa, _, err = s.ParticipantByIdentifierContext(ctx, "whatsapp", phone)
+	}
+	if err != nil || wa == 0 {
+		return false, err
+	}
+	allowed, err := linkLegacyMobile(ctx, s, counterpart, wa)
+	if err != nil || !allowed {
+		return false, err
+	}
+	return s.UpdateParticipantDisplayNameByPhone(ctx, other, name)
+}
+
 // A missing counterpart permits naming the chat, but a refused link does not.
 func linkLegacyMobile(ctx context.Context, s *store.Store, phone string, wa int64) (bool, error) {
 	saved, err := s.ParticipantByPhoneContext(ctx, phone)
 	if err != nil || saved == 0 || saved == wa {
 		return err == nil, err
 	}
+	// Either spelling must find the same candidate, so an unlink stays.
+	current, _ := mobileNumbers(phone)
 	match, _, err := s.UpsertIdentityMatchCandidateContext(ctx, store.IdentityMatchCandidateInput{
 		LeftKind: store.IdentityMatchParticipant, LeftID: saved,
 		RightKind: store.IdentityMatchParticipant, RightID: wa,
-		Basis: store.IdentityMatchPhone, NormalizedValue: &phone,
+		Basis: store.IdentityMatchPhone, NormalizedValue: &current,
 		State: store.IdentityMatchStateCandidate, Source: store.ProvenanceVCardImport,
 	})
 	if err != nil {
 		return false, err
-	}
-	if match.State != store.IdentityMatchStateCandidate && match.State != store.IdentityMatchStateAccepted {
-		return false, nil
 	}
 	_, _, err = s.AcceptIdentityMatchCandidateContext(ctx, match.ID, "system", nil)
 	if errors.Is(err, store.ErrPersonBindingConflict) || errors.Is(err, store.ErrIdentityMatchRejected) ||
