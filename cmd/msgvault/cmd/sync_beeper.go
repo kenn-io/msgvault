@@ -93,7 +93,7 @@ Examples:
 					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  %s\n", e)
 				}
 				return errors.Join(
-					fmt.Errorf("%d account(s) failed to sync: %w", len(syncErrors), errors.Join(syncErrors...)),
+					fmt.Errorf("%d account(s) failed to sync: %w", len(syncErrors), beeperAccountErrors(syncErrors)),
 					cacheErr,
 				)
 			}
@@ -108,6 +108,18 @@ Examples:
 	cmd.AddCommand(newSyncBeeperRepairMergedCmd())
 	return cmd
 }
+
+type beeperAccountErrors []error
+
+func (errs beeperAccountErrors) Error() string {
+	messages := make([]string, len(errs))
+	for i, err := range errs {
+		messages[i] = err.Error()
+	}
+	return strings.Join(messages, "; ")
+}
+
+func (errs beeperAccountErrors) Unwrap() []error { return errs }
 
 func runBeeperSyncAccounts(ctx context.Context, out io.Writer, s *store.Store, accountIDs []string, explicitSelection bool,
 	importAccount func(context.Context, string) (*beeper.ImportSummary, error),

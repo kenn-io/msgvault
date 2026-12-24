@@ -563,7 +563,7 @@ func (imp *Importer) BackfillMedia(ctx context.Context, opts ImportOptions) (*Im
 		// Preserve the established guard-refresh behavior for ordinary media
 		// runs. Only a pass whose remaining work was entirely excluded by the
 		// current policy can safely remain local.
-		if err = imp.verifyAnchors(ctx, syncID, src.ID, opts.AccountID, state); err != nil {
+		if err = imp.verifyAnchors(ctx, syncID, src.ID, opts.AccountID, state, nil); err != nil {
 			if errors.Is(err, ErrNeedsReanchor) {
 				sum.ReanchorRequired = true
 				err = imp.recordReanchorRequired(ctx, opts, src.ID, err)

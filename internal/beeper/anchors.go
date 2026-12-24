@@ -71,7 +71,7 @@ const archivedSampleTolerance = 2 * time.Second
 // probes are ordinary churn (deleted messages or chats) as long as one probe
 // survives; when none does — or none was armed — recently archived messages
 // arbitrate before any stored cursor is trusted.
-func (imp *Importer) verifyAnchors(ctx context.Context, syncID, sourceID int64, accountID string, state *SyncState) error {
+func (imp *Importer) verifyAnchors(ctx context.Context, syncID, sourceID int64, accountID string, state *SyncState, accountErr *error) error {
 	hadAnchors := len(state.Anchors) > 0
 	kept := make([]AnchorProbe, 0, len(state.Anchors))
 	for _, a := range state.Anchors {
@@ -93,7 +93,7 @@ func (imp *Importer) verifyAnchors(ctx context.Context, syncID, sourceID int64, 
 	}
 	state.Anchors = kept
 	if len(kept) == 0 {
-		return imp.verifyArchivedSample(ctx, sourceID, accountID, state, hadAnchors)
+		return imp.verifyArchivedSample(ctx, sourceID, accountID, state, hadAnchors, accountErr)
 	}
 	return nil
 }
@@ -122,7 +122,7 @@ func (imp *Importer) verifyAnchorsReadOnly(ctx context.Context, sourceID int64, 
 		}
 	}
 	if survived == 0 {
-		return imp.verifyArchivedSample(ctx, sourceID, accountID, state, hadAnchors)
+		return imp.verifyArchivedSample(ctx, sourceID, accountID, state, hadAnchors, nil)
 	}
 	return nil
 }
@@ -144,14 +144,16 @@ func hasSavedSyncPositions(state *SyncState) bool {
 // anchor probe survives (and the fallback when none was armed): a match means
 // the losses were ordinary churn; different content or nothing resolving
 // means the installation was rebuilt and stored cursors must not be trusted.
-// A no-op for accounts with nothing archived yet and no lost verification
-// evidence.
-func (imp *Importer) verifyArchivedSample(ctx context.Context, sourceID int64, accountID string, state *SyncState, hadAnchors bool) error {
+// With no archived messages, check for a disconnected account before trusting saved cursors.
+func (imp *Importer) verifyArchivedSample(ctx context.Context, sourceID int64, accountID string, state *SyncState, hadAnchors bool, accountErr *error) error {
 	refs, err := imp.store.ListRecentMessagesForSource(ctx, sourceID, 5)
 	if err != nil {
 		return err
 	}
 	if len(refs) == 0 {
+		if err := imp.checkAccountConnection(ctx, accountID, accountErr, true); err != nil {
+			return err
+		}
 		if hasSavedSyncPositions(state) {
 			needVerify := hadAnchors
 			if !needVerify {
@@ -187,7 +189,22 @@ func (imp *Importer) verifyArchivedSample(ctx context.Context, sourceID int64, a
 			return fmt.Errorf("verify beeper sync anchor: %w", err)
 		}
 	}
-	if _, err := imp.client.GetAccount(ctx, accountID); errors.Is(err, ErrNotFound) {
+	if err := imp.checkAccountConnection(ctx, accountID, accountErr, false); err != nil {
+		return err
+	}
+	return fmt.Errorf("%w (Beeper Desktop reinstall or re-index?): no anchor and none of the %d most recently archived messages resolve at the source; %s",
+		ErrNeedsReanchor, len(refs), reanchorGuidance(accountID))
+}
+
+func (imp *Importer) checkAccountConnection(ctx context.Context, accountID string, accountErr *error, empty bool) error {
+	// Reuse the bounded route probe. Media and read-only checks have no probe.
+	var err error
+	if accountErr == nil {
+		_, err = imp.client.GetAccount(ctx, accountID)
+	} else {
+		err = *accountErr
+	}
+	if errors.Is(err, ErrNotFound) {
 		page, err := imp.client.SearchChats(ctx, SearchChatsParams{AccountID: accountID})
 		if err != nil {
 			return err
@@ -199,11 +216,10 @@ func (imp *Importer) verifyArchivedSample(ctx context.Context, sourceID int64, a
 			}
 			return fmt.Errorf("%s %w", cmp.Or(strings.TrimPrefix(src.DisplayName.String, "Beeper "), accountID), ErrAccountNotConnected)
 		}
-	} else if err != nil {
+	} else if err != nil && !empty {
 		return fmt.Errorf("verify beeper account: %w", err)
 	}
-	return fmt.Errorf("%w (Beeper Desktop reinstall or re-index?): no anchor and none of the %d most recently archived messages resolve at the source; %s",
-		ErrNeedsReanchor, len(refs), reanchorGuidance(accountID))
+	return nil
 }
 
 // rearmAnchors tops the anchor set back up to maxAnchors, probing the heads

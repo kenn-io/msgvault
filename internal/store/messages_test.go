@@ -2691,3 +2691,22 @@ func TestArchivedReactionEventKeepsItsReaction(t *testing.T) {
 	require.True(deleted)
 	require.Empty(reactions())
 }
+
+func TestUpsertMessageRecountsPreviousConversation(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource("beeper", "signal")
+	require.NoError(t, err)
+	old, err := st.EnsureConversation(t.Context(), src.ID, "old", "Old")
+	require.NoError(t, err)
+	msg := &store.Message{SourceID: src.ID, SourceMessageID: "m1", ConversationID: old, MessageType: "beeper"}
+	_, err = st.UpsertMessageContext(t.Context(), msg)
+	require.NoError(t, err)
+	require.NoError(t, st.RecomputeConversationStats(src.ID))
+	msg.ConversationID, err = st.EnsureConversation(t.Context(), src.ID, "new", "New")
+	require.NoError(t, err)
+	_, err = st.UpsertMessageContext(t.Context(), msg)
+	require.NoError(t, err)
+	var count int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind("SELECT message_count FROM conversations WHERE id = ?"), old).Scan(&count))
+	assert.Zero(t, count)
+}

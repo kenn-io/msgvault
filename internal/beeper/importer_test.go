@@ -2683,3 +2683,48 @@ func TestImportWatermarkHeldOnFetchError(t *testing.T) {
 		`SELECT COUNT(*) FROM messages WHERE source_id = ? AND source_message_id = 'b99'`), src.ID).Scan(&count))
 	require.Equal(1, count, "the missed message must be archived once the fetch heals")
 }
+
+func TestImportRechecksFailedReply(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		count int
+		age   time.Duration
+	}{
+		{"busy chat", 51, time.Hour},
+		{"delayed sync", 1, 25 * time.Hour},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeBeeper(t)
+			f.pageSize = 1
+			ch := recentChat()
+			base := time.Now().UTC().Truncate(time.Second).Add(-tc.age)
+			ch.Msgs = nil
+			for i := range tc.count {
+				ch.Msgs = append(ch.Msgs, fakeMsg{ID: strconv.Itoa(i), SortKey: i, Timestamp: base.Add(time.Duration(i) * time.Second), Text: "reply", IsSender: true, SenderID: "@me:beeper.local"})
+			}
+			ch.LastActivity = ch.Msgs[tc.count-1].Timestamp
+			ch.Msgs[0].SendStatus = "FAIL_RETRIABLE"
+			f.addChat(ch)
+			imp, st, done := newTestImporter(t, f)
+			defer done()
+			for _, status := range []string{"FAIL_RETRIABLE", "SUCCESS"} {
+				ch.Msgs[0].SendStatus = status
+				_, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
+				require.NoError(t, err)
+				var sent bool
+				require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT is_sent FROM messages WHERE source_message_id='0'").Scan(&sent))
+				assert.Equal(t, status == "SUCCESS", sent)
+			}
+		})
+	}
+}
+
+func TestImportDisconnectedEmptyAccount(t *testing.T) {
+	f := newFakeBeeper(t)
+	imp, st, done := newTestImporter(t, f)
+	defer done()
+	_, err := st.GetOrCreateSource("beeper", "signal")
+	require.NoError(t, err)
+	_, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
+	require.ErrorIs(t, err, ErrAccountNotConnected)
+}

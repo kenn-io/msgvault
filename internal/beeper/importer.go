@@ -43,8 +43,7 @@ const (
 	// reconcileWindow bounds the head re-walk that catches in-place edits,
 	// deletions, and reaction changes the incremental cursor cannot see.
 	reconcileWindow = 24 * time.Hour
-	// maxReconcilePages caps the reconciliation walk for pathologically busy chats.
-	maxReconcilePages = 50
+
 	// maxTailProbePages bounds scans through runs of non-content events. Hitting
 	// the bound conservatively reopens the chat so backfill can keep progressing.
 	maxTailProbePages = 20
@@ -357,6 +356,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 	requestCtx, cancelRequest := opts.requestContext(ctx)
 	lookupCtx, cancelLookup := context.WithTimeout(requestCtx, routeProbeTimeout)
 	opts.routeAccount, err = imp.client.GetAccount(lookupCtx, opts.AccountID)
+	accountErr := err
 	cancelLookup()
 	cancelRequest()
 	accountRouteFailure := "account_lookup_failed"
@@ -452,7 +452,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 	}
 	if !sum.Stopped {
 		requestCtx, cancel := opts.requestContext(ctx)
-		verifyErr := imp.verifyAnchors(requestCtx, syncID, src.ID, opts.AccountID, state)
+		verifyErr := imp.verifyAnchors(requestCtx, syncID, src.ID, opts.AccountID, state, &accountErr)
 		cancel()
 		if errors.Is(verifyErr, ErrNeedsReanchor) {
 			sum.ReanchorRequired = true
@@ -523,7 +523,11 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 			}
 		}
 	}
-	reconcileCutoff := start.Add(-reconcileWindow)
+	recheckFrom := start
+	if wm := parseWatermark(state.ListWatermark); !wm.IsZero() && wm.Before(start) {
+		recheckFrom = wm
+	}
+	reconcileCutoff := recheckFrom.Add(-reconcileWindow)
 	var chats []chatVisit
 	if !sum.Stopped {
 		chats, err = imp.enumerateChats(ctx, syncID, src.ID, opts, state, reconcileCutoff, tailScan, sum)
@@ -660,15 +664,6 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 		var cancel context.CancelFunc
 		finalizeCtx, cancel = opts.finalizeContext(ctx)
 		defer cancel()
-	}
-	// A message can leave a previous merge container that Beeper no longer lists.
-	for _, chat := range state.Chats {
-		if sum.MessagesUpdated > 0 && chat != nil && chat.Merged {
-			if err = imp.store.RecomputeConversationStatsContext(finalizeCtx, src.ID); err != nil {
-				return sum, err
-			}
-			break
-		}
 	}
 	// Mid-run checkpoints are throttled, so persist the final counters before completing.
 	if err = imp.checkpointNowContext(finalizeCtx, syncID, state, sum); err != nil {
@@ -2052,7 +2047,8 @@ func (imp *Importer) reconcileChat(ctx context.Context, cc *chatScope, cutoff ti
 	}
 	cc.cs.pruneUnfinished(cutoff)
 	cursor, direction := "", ""
-	for range maxReconcilePages {
+	recent := newRecentIDWindow(recentIDWindowPages)
+	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -2070,12 +2066,10 @@ func (imp *Importer) reconcileChat(ctx context.Context, cc *chatScope, cutoff ti
 			}
 			return imp.recordChatFetchError(ctx, cc, sum, err)
 		}
-		ownedIDs := make([]string, 0, len(page.Items))
-		for i := range page.Items {
-			if cc.ownsMessage(&page.Items[i]) {
-				ownedIDs = append(ownedIDs, page.Items[i].ID)
-			}
+		if !recent.advance(page.Items) {
+			return nil
 		}
+		ownedIDs := cc.ownedMessageIDs(page.Items)
 		archived, err := imp.store.StoredMessagesContext(ctx, cc.sourceID, rawArchiveFormat, ownedIDs)
 		if err != nil {
 			return fmt.Errorf("look up archived Beeper messages: %w", err)
@@ -2140,7 +2134,27 @@ func (imp *Importer) reconcileChat(ctx context.Context, cc *chatScope, cutoff ti
 		}
 		cursor, direction = page.OldestCursor, "before"
 	}
-	return nil
+}
+
+func (w *recentIDWindow) advance(items []Message) bool {
+	ids := pageMessageIDs(items)
+	for _, id := range ids {
+		if !w.contains(id) {
+			w.add(ids)
+			return true
+		}
+	}
+	return false
+}
+
+func (cc *chatScope) ownedMessageIDs(items []Message) []string {
+	ids := make([]string, 0, len(items))
+	for i := range items {
+		if cc.ownsMessage(&items[i]) {
+			ids = append(ids, items[i].ID)
+		}
+	}
+	return ids
 }
 
 // processMessage routes one message event: REACTION events refresh their
