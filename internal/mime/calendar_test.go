@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/calevent"
 	"golang.org/x/text/encoding/charmap"
+	"golang.org/x/text/encoding/japanese"
 )
 
 func TestCalendarMIMEParts(t *testing.T) {
@@ -74,12 +75,16 @@ func TestCalendarFoldedUTF8(t *testing.T) {
 }
 
 func TestCalendarDeclaredEncoding(t *testing.T) {
+	const title = "日本語の会議のお知らせ"
+	shiftJIS, err := japanese.ShiftJIS.NewEncoder().String(title)
+	require.NoError(t, err)
 	russian, err := charmap.ISO8859_5.NewEncoder().String("Встреча")
 	require.NoError(t, err)
 	for _, tc := range []struct {
 		kind, label, encoded, want string
 		attached                   bool
 	}{
+		{"text/calendar", "iso-8859-1", shiftJIS, title, false},
 		{"text/calendar", "iso8859_5", russian, "Встреча", false},
 		{"text/calendar", "iso8859_5", russian, "Встреча", true},
 		{"application/ics", "iso8859_5", russian, "Встреча", true},

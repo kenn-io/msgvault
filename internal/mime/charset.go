@@ -80,7 +80,7 @@ func restoreDeclaredCharset(raw []byte, root *enmime.Part) map[*enmime.Part][]by
 			unfolded := textutil.UnfoldICS(string(data))
 			if textutil.IsNonASCIIUTF8([]byte(unfolded)) {
 				calendars[part] = data
-			} else if decoded, name := textutil.DecodeDeclared([]byte(unfolded), params["charset"], false); name != "" {
+			} else if decoded, name := textutil.DecodeDeclared([]byte(unfolded), params["charset"], false); name != "" && name != "utf-8" && name != "us-ascii" && name != "windows-1252" {
 				calendars[part] = []byte(decoded)
 			}
 			continue
