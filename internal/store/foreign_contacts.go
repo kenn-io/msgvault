@@ -86,6 +86,10 @@ func (s *Store) foreignContactsContext(ctx context.Context, db chunkQuerier, par
 // shownContact is a contact as a message shows it.
 type shownContact struct{ name, address string }
 
+func contactKey(name, address string) shownContact {
+	return shownContact{strings.TrimSpace(name), strings.ToLower(strings.TrimSpace(address))}
+}
+
 // ForeignContactValues are the shared contact details that must not be shown with
 // a message. Two participants of a message can have the same name, so it also
 // has the contacts whose own name may be shown. Name and address belong together
@@ -98,7 +102,7 @@ type ForeignContactValues struct {
 // Clean removes a name and an address that the caller's sources do not support.
 // address is the one shown with the name, or empty.
 func (v ForeignContactValues) Clean(name, address string) (cleanName, cleanAddress string) {
-	key := shownContact{strings.TrimSpace(name), strings.ToLower(strings.TrimSpace(address))}
+	key := contactKey(name, address)
 	if v.phones[key.name] || v.names[key.name] && !v.allowed[key] {
 		name = ""
 	}
@@ -106,6 +110,33 @@ func (v ForeignContactValues) Clean(name, address string) (cleanName, cleanAddre
 		address = ""
 	}
 	return name, address
+}
+
+// CleanLabel is Clean for a label that is a name, an address, or
+// "Name <address>".
+func (v ForeignContactValues) CleanLabel(label string) string {
+	i := strings.LastIndex(label, " <")
+	if i < 0 || !strings.HasSuffix(label, ">") {
+		cleaned, _ := v.Clean(label, "")
+		return cleaned
+	}
+	name, address := label[:i], label[i+2:len(label)-1]
+	// The name of a contact without an address can look like this as well.
+	if v.allowed[contactKey(label, "")] {
+		return label
+	}
+	if whole, _ := v.Clean(label, ""); whole == "" && !v.allowed[contactKey(name, address)] {
+		return ""
+	}
+	name, address = v.Clean(name, address)
+	switch {
+	case strings.TrimSpace(name) == "":
+		return address
+	case address == "":
+		return name
+	default:
+		return name + " <" + address + ">"
+	}
 }
 
 // ForeignContactValuesContext returns, for each message, the contact details of

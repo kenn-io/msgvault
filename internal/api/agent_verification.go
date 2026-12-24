@@ -215,25 +215,6 @@ func (s *Server) foreignContacts(ctx context.Context, ids ...int64) (map[int64]s
 	return values, nil
 }
 
-// cleanContactLabel applies foreign to a label that is a name, an address, or
-// "Name <address>".
-func cleanContactLabel(label string, foreign store.ForeignContactValues) string {
-	i := strings.LastIndex(label, " <")
-	if i < 0 || !strings.HasSuffix(label, ">") {
-		cleaned, _ := foreign.Clean(label, "")
-		return cleaned
-	}
-	name, address := foreign.Clean(label[:i], label[i+2:len(label)-1])
-	switch {
-	case strings.TrimSpace(name) == "":
-		return address
-	case address == "":
-		return name
-	default:
-		return name + " <" + address + ">"
-	}
-}
-
 func cleanContactAddresses(addresses []query.Address, foreign store.ForeignContactValues) {
 	for i := range addresses {
 		addresses[i].Name, addresses[i].Email = foreign.Clean(addresses[i].Name, addresses[i].Email)
@@ -242,7 +223,7 @@ func cleanContactAddresses(addresses []query.Address, foreign store.ForeignConta
 
 func cleanContactLabels(labels []string, foreign store.ForeignContactValues) {
 	for i := range labels {
-		labels[i] = cleanContactLabel(labels[i], foreign)
+		labels[i] = foreign.CleanLabel(labels[i])
 	}
 }
 
@@ -301,18 +282,18 @@ func maskForeignStoreMessages(s *Server, w http.ResponseWriter, r *http.Request,
 
 func removeForeignFromStoreMessage(row **store.APIMessage, foreign store.ForeignContactValues) {
 	msg := *row
-	msg.From = cleanContactLabel(msg.From, foreign)
+	msg.From = foreign.CleanLabel(msg.From)
 	cleanSender(&msg.FromName, &msg.FromEmail, &msg.FromPhone, foreign)
 	for _, labels := range [][]string{msg.To, msg.Cc, msg.Bcc} {
 		cleanContactLabels(labels, foreign)
 	}
 	for i := range msg.ToParticipants {
-		msg.ToParticipants[i].Display = cleanContactLabel(msg.ToParticipants[i].Display, foreign)
+		msg.ToParticipants[i].Display = foreign.CleanLabel(msg.ToParticipants[i].Display)
 	}
 }
 
 func removeForeignFromSummary(row *MessageSummary, foreign store.ForeignContactValues) {
-	row.From = cleanContactLabel(row.From, foreign)
+	row.From = foreign.CleanLabel(row.From)
 	cleanSender(&row.FromName, &row.FromEmail, &row.FromPhone, foreign)
 	for _, labels := range [][]string{row.To, row.Cc, row.Bcc} {
 		cleanContactLabels(labels, foreign)

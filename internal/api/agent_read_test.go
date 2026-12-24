@@ -1399,9 +1399,25 @@ func TestCleanContactLabelKeepsWhatIsAllowed(t *testing.T) {
 	for _, message := range []int64{id, privateID} {
 		require.NoError(t, st.ReplaceMessageRecipients(message, "from", []int64{alice}, nil))
 	}
+	// Contacts of a chat service, whose names look like a name with an address.
+	bob, err := st.EnsureParticipantByIdentifier("slack", "T1:U1", "Bob <bob@example.net>")
+	require.NoError(t, err)
+	carol, err := st.EnsureParticipantByIdentifier("slack", "T1:U2", "Carol <carol@example.net>")
+	require.NoError(t, err)
+	require.NoError(t, st.ReplaceMessageRecipients(privateID, "to", []int64{bob, carol}, nil))
+	require.NoError(t, st.ReplaceMessageRecipients(id, "to", []int64{bob, carol}, []string{"", "Carol <carol@example.net>"}))
+	dave, err := st.EnsureParticipantByIdentifier("slack", "T1:U3", "Dave <dave@example.net>")
+	require.NoError(t, err)
+	daveMail, err := st.EnsureParticipant("dave@example.net", "Dave", "example.net")
+	require.NoError(t, err)
+	require.NoError(t, st.ReplaceMessageRecipients(privateID, "cc", []int64{dave}, nil))
+	require.NoError(t, st.ReplaceMessageRecipients(id, "cc", []int64{dave, daveMail}, nil))
 	values, err := st.ForeignContactValuesContext(sourcescope.WithSourceIDs(t.Context(), []int64{granted.ID}), []int64{id})
 	require.NoError(t, err)
 	for label, want := range map[string]string{
+		"Bob <bob@example.net>":       "",
+		"Carol <carol@example.net>":   "Carol <carol@example.net>",
+		"Dave <dave@example.net>":     "Dave <dave@example.net>",
 		"Alice\t <alice@example.net>": "alice@example.net",
 		"Alice <+15550100>":           "",
 		"Work Name <+15550100>":       "Work Name",
@@ -1409,7 +1425,7 @@ func TestCleanContactLabelKeepsWhatIsAllowed(t *testing.T) {
 		"+15550100":                   "",
 		"alice@example.net":           "alice@example.net",
 	} {
-		assert.Equal(t, want, cleanContactLabel(label, values[id]), label)
+		assert.Equal(t, want, values[id].CleanLabel(label), label)
 	}
 }
 
