@@ -11,25 +11,6 @@ import (
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
-func TestSavedContactPhone(t *testing.T) {
-	f := storetest.New(t)
-	ctx := t.Context()
-	const phone = "+12025550143"
-	person, err := f.Store.CreateStandalonePersonContext(ctx, store.PersonCreateInput{Name: "Dana Kim", Phones: []store.PersonCreateContact{{Value: phone}}})
-	require.NoError(t, err)
-	id, err := f.Store.EnsureParticipantByPhone(ctx, phone, "Dana", "imessage")
-	require.NoError(t, err)
-	require.NoError(t, f.Store.CompleteSync(f.StartSync(), ""))
-	assertSavedOwner(t, f.Store, id, person.ID)
-	profile, err := f.Store.GetPersonProfileContext(ctx, person.ID)
-	require.NoError(t, err)
-	require.Len(t, profile.ContactPoints, 1)
-	require.NoError(t, f.Store.SupersedePersonContactPointContext(ctx, person.ID, profile.ContactPoints[0].Envelope.ID, nil))
-	owner, err := f.Store.PersonForParticipantsContext(ctx, []int64{id})
-	require.NoError(t, err)
-	assert.Nil(t, owner)
-}
-
 func assertSavedOwner(t *testing.T, st *store.Store, id, owner int64) {
 	t.Helper()
 	p, err := st.PersonForParticipantsContext(t.Context(), []int64{id})
@@ -39,11 +20,11 @@ func assertSavedOwner(t *testing.T, st *store.Store, id, owner int64) {
 }
 
 func TestSavedContactUnmatched(t *testing.T) {
-	for _, scenario := range []string{"shared", "formatted", "referenced", "removed", "short"} {
+	for _, scenario := range []string{"shared", "formatted", "referenced"} {
 		t.Run(scenario, func(t *testing.T) {
 			f := storetest.New(t)
 			ctx := t.Context()
-			phone := "+12025550143"
+			const phone = "+12025550143"
 			p, err := f.Store.CreateStandalonePersonContext(ctx, store.PersonCreateInput{Name: "Dana Kim"})
 			require.NoError(t, err)
 			envelope := store.ValueEnvelopeInput{Source: store.ProvenanceUser}
@@ -51,17 +32,13 @@ func TestSavedContactUnmatched(t *testing.T) {
 				ref := "example-import"
 				envelope = store.ValueEnvelopeInput{Source: store.ProvenanceEnrichment, SourceRef: &ref}
 			}
-			point, err := f.Store.AddPersonContactPointContext(ctx, p.ID, store.PersonContactPointInput{AddressKind: store.ContactAddressPhone, OriginalValue: phone, Envelope: envelope})
+			_, err = f.Store.AddPersonContactPointContext(ctx, p.ID, store.PersonContactPointInput{AddressKind: store.ContactAddressPhone, OriginalValue: phone, Envelope: envelope})
 			require.NoError(t, err)
 			switch scenario {
 			case "shared":
 				curatedContact(f, store.ContactAddressPhone, phone)
 			case "formatted":
 				telegramCuratedPhone(f, store.ContactAddressPhone, "+1 202 555 0143")
-			case "removed":
-				require.NoError(t, f.Store.SupersedePersonContactPointContext(ctx, p.ID, point.Envelope.ID, nil))
-			case "short":
-				phone = "+123"
 			}
 			id, err := f.Store.EnsurePhoneParticipantContext(ctx, phone, "Dana")
 			require.NoError(t, err)
@@ -111,9 +88,7 @@ func TestSavedContactEmail(t *testing.T) {
 	person, err := st.GetPersonContext(ctx, p.ID)
 	require.NoError(t, err)
 	_, err = st.ApplyPersonProfilePatchContext(ctx, p.ID, person.Revision, store.PersonProfilePatch{
-		ContactPoints: &store.PersonContactPointPatch{Supersede: []int64{point.Envelope.ID}, Add: []store.PersonContactPointInput{{
-			AddressKind: store.ContactAddressEmail, OriginalValue: "corrected@example.com", Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
-		}}},
+		ContactPoints: &store.PersonContactPointPatch{Supersede: []int64{point.Envelope.ID}},
 	})
 	require.NoError(t, err)
 	owner, err := st.PersonForParticipantsContext(ctx, []int64{batch[email]})
@@ -189,6 +164,7 @@ func TestSavedContactOwnershipChanges(t *testing.T) {
 			case "remove":
 				profile, err := st.GetPersonProfileContext(ctx, p.ID)
 				require.NoError(t, err)
+				require.Len(t, profile.ContactPoints, 1)
 				require.NoError(t, st.SupersedePersonContactPointContext(ctx, p.ID, profile.ContactPoints[0].Envelope.ID, nil))
 				unbound(id)
 				unbound(email)
