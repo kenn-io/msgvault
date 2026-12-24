@@ -28,11 +28,11 @@ func (s *failingMerge) MergeSourcesContext(ctx context.Context, req store.MergeS
 		if s.lost {
 			return store.SourceMergeResult{}, s.mergeFail
 		}
-		return s.Store.MergeSourcesContext(ctx, req) //nolint:wrapcheck // A test double passes the error on.
+		return s.Store.MergeSourcesContext(ctx, req)
 	}
 	if s.commits {
 		if _, err := s.Store.MergeSourcesContext(ctx, req); err != nil {
-			return store.SourceMergeResult{}, err //nolint:wrapcheck // A test double passes the error on.
+			return store.SourceMergeResult{}, err
 		}
 	}
 	return store.SourceMergeResult{}, s.mergeFail
