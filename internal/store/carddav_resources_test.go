@@ -1834,10 +1834,11 @@ func TestCardDAVMergedCardBaselines(t *testing.T) {
 			case "move", "unresolved conflict", "pending publication":
 				beforeMove, err := st.GetCardDAVResourceContext(ctx, book.ID, work.Href)
 				require.NoError(t, err)
-				if action == "unresolved conflict" {
+				switch action {
+				case "unresolved conflict":
 					_, err = st.RecordCardDAVConflictContext(ctx, conflictCapture(beforeMove))
 					require.NoError(t, err)
-				} else if action == "pending publication" {
+				case "pending publication":
 					pending, err := st.PrepareCardDAVPublicationContext(ctx, store.CardDAVPublicationPlan{
 						PersonID: left.ID, Desired: true, AddressBookID: book.ID, Href: work.Href,
 						OutgoingBody:         bytes.ReplaceAll(work.RemoteBody, []byte("Zoe Ng"), []byte("Zoe")),

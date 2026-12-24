@@ -784,7 +784,7 @@ func (s *Store) cleanCardDAVPersonResourcesTx(ctx context.Context, tx *loggedTx,
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	type candidate struct {
 		id   int64
 		hash string
