@@ -520,6 +520,8 @@ import (
 // 5.128.0 validates attachments_only and hide_deleted consistently across message filters.
 // 5.129.0 adds the sender's participant ID to activity entries.
 // 5.130.0 reports multiple deletion accounts during Explore preflight.
+// 5.131.0 reports in visual status whether the built-in model runs locally.
+// 5.132.0 reports matched and skipped counts when staging deletions by message ID.
 // 5.140.0 adds optional chat handle publication for the CardDAV write target.
 const APISchemaVersion = "5.140.0"
 

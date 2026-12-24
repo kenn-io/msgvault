@@ -6176,7 +6176,7 @@ requires a probed capability manifest. See
 | Subcommand | Purpose |
 |---|---|
 | `probe --seeds <dir> --output <file> --yes` | Send synthetic fixtures to Voyage and write a capability manifest. `--output` (alias `--out`) requires a new file path. `--fixtures` keeps the generated fixtures instead of using a temporary directory. |
-| `build --yes` | Record consent for the configured generation and build the visual index. |
+| `build [--yes]` | Build the visual index. Hosted providers require `--yes`, which records consent for the configured generation. |
 | `resume` | Continue a consented build. |
 | `status [--json]` | Report generation state and coverage. |
 | `retry --message <id> --hash <sha256>` | Retry one attachment occurrence. |
@@ -7442,8 +7442,9 @@ and (if embeddings are enabled) `msgvault embeddings build --full-rebuild`.
 ## deletion mark
 
 Mark messages deleted at the source by internal message ID, without purging
-them. Marked messages leave search at once, and `msgvault gc` purges them
-later, so removals made over time share one database compaction. `--undo`
+them. Fast search and sender totals update after the next cache refresh.
+`msgvault gc` purges marked messages later, so removals made over time
+share one database compaction. `--undo`
 clears the mark. The command changes nothing unless every ID names an archived
 message, and it never contacts message providers. Re-syncing live sources whose
 importers restore reappearing messages (such as Slack, Discord, Signal, msmail,

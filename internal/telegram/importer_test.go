@@ -1183,3 +1183,18 @@ func TestImportOmittedFileKeepsSuppliedFilename(t *testing.T) {
 	require.NoError(err)
 	assert.Len(found, 2)
 }
+
+func TestImportUnnamedForward(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	root := t.TempDir()
+	writeChatExport(t, root,
+		`{"id":1,"type":"message","date_unixtime":"1","text":"Question?","forwarded_from":null,"forwarded_from_id":"channel42"}`,
+		`{"id":2,"type":"message","date_unixtime":"2","text":"Question?","forwarded_from":"","forwarded_from_id":"user3"}`)
+	_, err := Import(t.Context(), st, ImportOptions{RootDir: root, Me: "1"})
+	require.NoError(t, err)
+	for id, want := range map[string]string{"user2:1": `{"forwarded_from":"channel42"}`, "user2:2": `{"forwarded_from":"user3"}`} {
+		var metadata string
+		require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind("SELECT metadata FROM messages WHERE source_message_id = ?"), id).Scan(&metadata))
+		assert.JSONEq(t, want, metadata)
+	}
+}

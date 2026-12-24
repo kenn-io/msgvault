@@ -18244,6 +18244,9 @@ components:
         journal_lag:
           format: int64
           type: integer
+        local:
+          description: The built-in model indexes attachments on the daemon's computer
+          type: boolean
         reconciliation_complete:
           type: boolean
         retryable:
@@ -18268,6 +18271,7 @@ components:
           $ref: "#/components/schemas/ProviderUsage"
       required:
         - generation
+        - local
         - eligible
         - current
         - stale
