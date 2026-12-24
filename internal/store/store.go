@@ -1841,6 +1841,11 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 		freshPostgreSQLSchema = !messagesTableExists
 	}
 
+	if !s.IsPostgreSQL() && writableSnapshot(ctx, s.db.DB) == nil {
+		if err := s.migrateConversationIDs(ctx); err != nil {
+			return fmt.Errorf("preserve conversation IDs: %w", err)
+		}
+	}
 	if err := s.prepareCardDAVSyncRunAccountColumn(ctx); err != nil {
 		return err
 	}

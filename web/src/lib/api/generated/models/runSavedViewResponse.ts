@@ -6,6 +6,7 @@ import type { ExploreFileFact } from "./exploreFileFact";
 import type { ExploreGroupRow } from "./exploreGroupRow";
 import type { RunSavedViewResponseResultKind } from "./runSavedViewResponseResultKind";
 import type { SavedView } from "./savedView";
+import type { SavedViewScopeCount } from "./savedViewScopeCount";
 import type { SearchProvenance } from "./searchProvenance";
 
 export interface RunSavedViewResponse {
@@ -18,6 +19,7 @@ export interface RunSavedViewResponse {
   result_kind: RunSavedViewResponseResultKind;
   rows?: EntryRow[];
   saved_view: SavedView;
+  scope_counts?: SavedViewScopeCount[];
   search_deletion_scope?: string;
   search_provenance: SearchProvenance;
   total_count?: number;
