@@ -381,10 +381,7 @@ func (a *storeAPIAdapter) ControlCalendar(ctx context.Context, request calcontro
 	return result, err
 }
 
-// calendarWritableSourcesValidator checks archive lifecycle before provider
-// writes and, when the request notifies guests (send_updates other than none),
-// also refuses a calendar whose source has sending off. Callers see a generic
-// denial, never the source or policy detail.
+// Check calendar lifecycle before writes and account restrictions before notifying guests.
 func calendarWritableSourcesValidator(syncer *calsync.Syncer, sendUpdates string) func(context.Context, []string) error {
 	notify := sendUpdates == "all" || sendUpdates == "externalOnly"
 	return func(ctx context.Context, calendarIDs []string) error {

@@ -5325,7 +5325,9 @@ Drafting stays available.
 
 Public comment replies and calendar guest notifications still work with no
 account rule. The default `draft_only` blocks neither. Set `draft_only` or
-`off` explicitly to block both, including dry runs.
+`off` explicitly to block both, including dry runs. For Google Calendar, set the rule
+on the Gmail or calendar source. An IMAP rule for the same address doesn't
+block invitations.
 
 When the account is not `off`, msgvault checks these rules in order and
 uses the first one that applies to the recipient.
@@ -5340,10 +5342,9 @@ uses the first one that applies to the recipient.
 
 When checking a send, msgvault can allow an email address through a domain
 or account rule only if it is saved and declared for exactly one person.
-A non-ASCII host needs address or person approval. So does an address with another
-IDNA spelling in saved contacts or that person's address rules. An address rule
-covers only its own spelling. Stale approvals still block sending. msgvault has
-no email sender.
+Addresses with a non-ASCII domain or an `xn--` label need address or person
+approval. An address rule covers only its own spelling. Stale approvals still
+block sending. msgvault has no email sender.
 
 [Direct Beeper chats](#message-send) use only the person and account rules
 and still require the provider grant. Clearing a rule restores inheritance.

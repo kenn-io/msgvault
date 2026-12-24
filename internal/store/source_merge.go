@@ -147,8 +147,8 @@ func (s *Store) MergeSourcesContext(ctx context.Context, req MergeSourcesRequest
 		if err != nil {
 			return err
 		}
-		if policy == DeliveryOff {
-			return invalidSourceMerge("sending is off on the source being merged; change its delivery policy first")
+		if policy != "" && policy != DeliverySendAllowed {
+			return invalidSourceMerge("sending is off or draft_only on the source being merged; change its delivery policy first")
 		}
 		// Active provider receipts and local chat drafts remain bound to their
 		// source. Discarded provider receipts are retained as audit evidence and
