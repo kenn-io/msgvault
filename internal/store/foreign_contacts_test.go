@@ -169,6 +169,29 @@ func TestForeignContactValuesCountOnlyWhatTheReaderMaySee(t *testing.T) {
 		}
 	})
 
+	t.Run("two accounts of a service", func(t *testing.T) {
+		const phone = "+15550120"
+		granted, other := source("signal_export", "work-signal"), source("signal", "home-signal")
+		sender, err := st.EnsureParticipantByPhone(t.Context(), phone, "", "signal")
+		require.NoError(t, err)
+		message := persist(granted, "work-text", sender, sender, "", "")
+		persist(private, "home-mail", sender, sender, "", "")
+		shown := func(sources ...int64) string {
+			t.Helper()
+			values, err := st.ForeignContactValuesContext(sourcescope.WithSourceIDs(t.Context(), sources), []int64{message})
+			require.NoError(t, err)
+			_, address := values[message].Clean("", phone)
+			return address
+		}
+		require.Equal(t, phone, shown(granted), "only the granted account has the contact")
+		persist(other, "home-text", sender, sender, "", "")
+		assert.Empty(t, shown(granted), "the number can come from the other account")
+		assert.Equal(t, phone, shown(granted, other))
+		_, err = st.DB().ExecContext(t.Context(), st.Rebind(`INSERT INTO participant_contact_observations (participant_id, source_id, address_kind, original_value, normalized_value, source) VALUES (?, ?, 'phone', ?, ?, 'archive_observation')`), sender, granted, phone, phone)
+		require.NoError(t, err)
+		assert.Equal(t, phone, shown(granted), "the granted account recorded the number")
+	})
+
 	t.Run("mail from certain senders", func(t *testing.T) {
 		work := source("gmail", "work@example.com")
 		boss, other := contact("boss@example.com", "", ""), contact("other@example.com", "", "")

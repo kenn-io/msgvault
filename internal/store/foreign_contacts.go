@@ -11,11 +11,13 @@ import (
 )
 
 // phoneIdentifierTypeSQL is the identifier type under which the import of a source
-// type stores the phone numbers of its contacts.
-const phoneIdentifierTypeSQL = `CASE src.source_type
+// stores the phone numbers of its contacts. source is an alias of sources.
+func phoneIdentifierTypeSQL(source string) string {
+	return `CASE ` + source + `.source_type
 		WHEN 'apple_messages' THEN 'imessage'
 		WHEN 'signal_export' THEN 'signal'
-		ELSE src.source_type END`
+		ELSE ` + source + `.source_type END`
+}
 
 // foreignContact holds the shared name and phone number of a participant that no
 // source in the caller's scope supports. A value that is fine to show is empty.
@@ -63,18 +65,24 @@ func (s *Store) foreignContactsContext(ctx context.Context, db chunkQuerier, par
 			  AND TRIM(p.display_name) IN (o.normalized_value, TRIM(o.original_value))))`
 	// A source knows the number if it recorded the number itself, or if the contact
 	// takes part in it and has the number as an identifier of that service.
-	// Identifiers do not say which account of a service they came from.
-	byService := `EXISTS (SELECT 1 FROM participant_identifiers pi WHERE pi.participant_id = p.id
-			AND pi.identifier_type = ` + phoneIdentifierTypeSQL + `
-			AND ` + StrippedPhoneSQL("pi.identifier_value") + ` = ` + StrippedPhoneSQL("p.phone_number") + `)`
+	// Identifiers do not say which account of a service they came from, so they
+	// prove nothing if the contact also takes part in an account of the same
+	// service that is not granted.
 	phoneKnown := `(EXISTS (SELECT 1 FROM participant_contact_observations o
 			WHERE o.participant_id = p.id AND o.address_kind = 'phone' AND ` + inScope("o") + `
 			  AND o.normalized_value = ` + StrippedPhoneSQL("p.phone_number") + `)
-		OR EXISTS (SELECT 1 FROM messages m JOIN sources src ON src.id = m.source_id
-			WHERE m.sender_id = p.id AND ` + messageInScope() + ` AND ` + byService + `)
-		OR EXISTS (SELECT 1 FROM conversation_participants cp JOIN conversations c ON c.id = cp.conversation_id
-			JOIN sources src ON src.id = c.source_id
-			WHERE cp.participant_id = p.id AND ` + inScope("c") + ` AND ` + byService + `))`
+		OR EXISTS (SELECT 1 FROM sources src WHERE src.id IN (SELECT id FROM granted)
+			AND EXISTS (SELECT 1 FROM participant_identifiers pi WHERE pi.participant_id = p.id
+				AND pi.identifier_type = ` + phoneIdentifierTypeSQL("src") + `
+				AND ` + StrippedPhoneSQL("pi.identifier_value") + ` = ` + StrippedPhoneSQL("p.phone_number") + `)
+			AND NOT EXISTS (SELECT 1 FROM sources other WHERE other.id NOT IN (SELECT id FROM granted)
+				AND ` + phoneIdentifierTypeSQL("other") + ` = ` + phoneIdentifierTypeSQL("src") + `
+				AND (EXISTS (SELECT 1 FROM messages m WHERE m.sender_id = p.id AND m.source_id = other.id)
+					OR EXISTS (SELECT 1 FROM conversation_participants cp JOIN conversations c ON c.id = cp.conversation_id
+						WHERE cp.participant_id = p.id AND c.source_id = other.id)))
+			AND (EXISTS (SELECT 1 FROM messages m WHERE m.sender_id = p.id AND m.source_id = src.id AND ` + messageInScope() + `)
+				OR EXISTS (SELECT 1 FROM conversation_participants cp JOIN conversations c ON c.id = cp.conversation_id
+					WHERE cp.participant_id = p.id AND c.source_id = src.id AND ` + inScope("c") + `))))`
 	elsewhere := `(EXISTS (SELECT 1 FROM messages m WHERE m.sender_id = p.id AND NOT ` + messageInScope() + `)
 		OR EXISTS (SELECT 1 FROM message_recipients mr JOIN messages m ON m.id = mr.message_id
 			WHERE mr.participant_id = p.id AND NOT ` + messageInScope() + `)
