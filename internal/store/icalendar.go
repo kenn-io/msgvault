@@ -212,6 +212,25 @@ func organizerlessICSID(c calevent.ICSComponent) string {
 	return calevent.ICSMessageID("", c.UID, key)
 }
 
+// Keep an edited date attached to its original series unless the series
+// has the new organizer in this import or already has it in the archive.
+func scanOrganizerlessICS(q boundQuerier, sourceID int64, item PreparedICS, items []PreparedICS, dest ...any) error {
+	if series := item.EditedSeries(); series != "" && !slices.ContainsFunc(items, func(p PreparedICS) bool { return p.EventID() == series }) {
+		var found bool
+		err := q.QueryRow(`SELECT EXISTS (
+			SELECT 1 FROM calendar_events e JOIN messages m ON m.id=e.message_id
+			WHERE m.source_id=? AND e.kind='series' AND e.provider_event_id=?
+		)`, sourceID, series).Scan(&found)
+		if err != nil {
+			return err
+		}
+		if !found {
+			return sql.ErrNoRows
+		}
+	}
+	return icsMessageRow(q, sourceID, organizerlessICSID(item.component)).Scan(dest...)
+}
+
 // The caller holds the participant directory lock before writing calendar events.
 func (s *Store) persistICalendarWith(ctx context.Context, tx *loggedTx, sourceID int64, items []PreparedICS, summary *ICalendarImportSummary) error {
 	q := boundQuerier{ctx: ctx, q: tx}
@@ -228,7 +247,7 @@ func (s *Store) persistICalendarWith(ctx context.Context, tx *loggedTx, sourceID
 		local := !item.fromEmail && !item.current && item.component.OrganizerEmail != ""
 		gained := false
 		if errors.Is(err, sql.ErrNoRows) && local {
-			err = icsMessageRow(q, sourceID, organizerlessICSID(item.component)).Scan(&id, &metadata, &format, &sourceMessageID)
+			err = scanOrganizerlessICS(q, sourceID, item, items, &id, &metadata, &format, &sourceMessageID)
 			gained = err == nil
 		}
 		exists := err == nil
@@ -268,7 +287,7 @@ func (s *Store) persistICalendarWith(ctx context.Context, tx *loggedTx, sourceID
 			return err
 		}
 		apply := !exists || item.current || icsRevisionNewer(item.component, old)
-		if apply && exists && e.Status == SyncStatusCancelled && !item.current && !(gained && e.Original != nil) {
+		if apply && exists && e.Status == SyncStatusCancelled && !item.current && !(gained && (e.Original != nil || e.Start != nil || e.StartDate != "")) {
 			old.Sequence, old.Stamp, old.Status = item.meta.Sequence, item.meta.Stamp, SyncStatusCancelled
 			if err := s.setICSMetadataWith(ctx, tx, id, old); err != nil {
 				return err

@@ -640,3 +640,31 @@ func TestICalendarCancelAfterAddingGuest(t *testing.T) {
 	assert.Equal(t, "Lunch", event.Subject)
 	assert.True(t, start.Equal(event.Start))
 }
+
+func TestICalendarCancelEditedDateWithNewOrganizer(t *testing.T) {
+	const revision = "ORGANIZER:mailto:owner@example.com\r\nSEQUENCE:1\r\nDTSTAMP:"
+	for name, update := range map[string][]byte{
+		"date only":    calendarDocument("CANCEL", revision+"20270301T130000Z\r\nRECURRENCE-ID:20270303T120000Z"),
+		"whole series": []byte(strings.ReplaceAll(string(calendarFamilyDocument()), "DTSTAMP:", "STATUS:CANCELLED\r\n"+revision)),
+	} {
+		t.Run(name, func(t *testing.T) {
+			st := newRFC822IDBackfillBackendStore(t)
+			source := icsSource(t, st)
+			for _, raw := range [][]byte{calendarFamilyDocument(), update} {
+				_, err := importICalendarForTest(t, st, source, raw)
+				require.NoError(t, err)
+			}
+			from := time.Date(2027, 3, 3, 0, 0, 0, 0, time.UTC)
+			page, err := st.ListCalendarOccurrencesContext(t.Context(), from, from.AddDate(0, 0, 1))
+			require.NoError(t, err)
+			require.Len(t, page.Occurrences, 1)
+			event := page.Occurrences[0]
+			if name == "date only" {
+				assert.Equal(t, "Moved occurrence", event.Subject)
+				assert.True(t, from.Add(14*time.Hour).Equal(event.Start))
+			} else {
+				assert.Equal(t, "cancelled", event.Status)
+			}
+		})
+	}
+}
