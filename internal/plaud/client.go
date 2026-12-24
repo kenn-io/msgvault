@@ -53,15 +53,15 @@ type ToolInfo struct {
 const requestTimeout = 2 * time.Minute
 
 func Connect(ctx context.Context, endpoint string, handler auth.OAuthHandler) (*Session, error) {
-	return connect(ctx, endpoint, handler, requestTimeout)
+	return connect(ctx, endpoint, handler, http.DefaultTransport)
 }
 
-func connect(ctx context.Context, endpoint string, handler auth.OAuthHandler, timeout time.Duration) (*Session, error) {
+func connect(ctx context.Context, endpoint string, handler auth.OAuthHandler, transport http.RoundTripper) (*Session, error) {
 	client := mcp.NewClient(&mcp.Implementation{Name: "msgvault", Version: "dev"}, nil)
 	cs, err := client.Connect(ctx, &mcp.StreamableClientTransport{
 		Endpoint:             endpoint,
 		OAuthHandler:         handler,
-		HTTPClient:           &http.Client{Timeout: timeout},
+		HTTPClient:           &http.Client{Timeout: requestTimeout, Transport: transport},
 		DisableStandaloneSSE: true,
 	}, nil)
 	if err != nil {

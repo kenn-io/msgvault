@@ -77,15 +77,15 @@ const requestTimeout = 2 * time.Minute
 // Connect opens an MCP session against endpoint using the given OAuth
 // handler (see Manager.Handler).
 func Connect(ctx context.Context, endpoint string, handler auth.OAuthHandler) (*Session, error) {
-	return connect(ctx, endpoint, handler, requestTimeout)
+	return connect(ctx, endpoint, handler, http.DefaultTransport)
 }
 
-func connect(ctx context.Context, endpoint string, handler auth.OAuthHandler, timeout time.Duration) (*Session, error) {
+func connect(ctx context.Context, endpoint string, handler auth.OAuthHandler, transport http.RoundTripper) (*Session, error) {
 	client := mcp.NewClient(&mcp.Implementation{Name: "msgvault", Version: clientVersion}, nil)
 	cs, err := client.Connect(ctx, &mcp.StreamableClientTransport{
 		Endpoint:     endpoint,
 		OAuthHandler: handler,
-		HTTPClient:   &http.Client{Timeout: timeout},
+		HTTPClient:   &http.Client{Timeout: requestTimeout, Transport: transport},
 		// Pull-based sync only needs request/response; skipping the
 		// standalone SSE stream avoids a persistent idle connection.
 		DisableStandaloneSSE: true,

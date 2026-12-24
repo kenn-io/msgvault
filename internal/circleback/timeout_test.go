@@ -1,31 +1,31 @@
 package circleback
 
 import (
-	"io"
 	"net/http"
-	"net/http/httptest"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-func TestConnectGivesUpOnASilentServer(t *testing.T) {
-	abandoned := make(chan struct{}, 10)
-	release := make(chan struct{})
-	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-		// Reading the body lets the server notice that the client has left.
-		_, _ = io.Copy(io.Discard, r.Body)
-		select {
-		case <-r.Context().Done():
-			abandoned <- struct{}{}
-		case <-release:
-		}
-	}))
-	t.Cleanup(server.Close)
-	t.Cleanup(func() { close(release) })
+// silentServer accepts every request and never answers.
+type silentServer struct{ waited []time.Duration }
 
-	_, err := connect(t.Context(), server.URL, nil, 50*time.Millisecond)
-	require.Error(t, err)
-	<-abandoned
+func (s *silentServer) RoundTrip(r *http.Request) (*http.Response, error) {
+	start := time.Now()
+	<-r.Context().Done()
+	s.waited = append(s.waited, time.Since(start))
+	return nil, r.Context().Err()
+}
+
+func TestConnectGivesUpOnASilentServer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		server := &silentServer{}
+		_, err := connect(t.Context(), "https://mcp.example.test", nil, server)
+		require.Error(t, err)
+		require.NotEmpty(t, server.waited)
+		assert.Equal(t, 2*time.Minute, server.waited[0])
+	})
 }
