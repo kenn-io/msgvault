@@ -1200,7 +1200,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 
 	// Start the schedulers
 	sched.Start()
-	beeperEvents := startBeeperEvents(ctx, cfg, sched, beeperJobRegistered, logger)
+	beeperEvents := startBeeperEvents(ctx, cfg, sched, beeperJobRegistered, beeperWakeupWindow, logger)
 	defer beeperEvents.Stop()
 	startSQLiteMaintenanceJob(sched, s, logger)
 	mediaSched.Start()
@@ -2874,6 +2874,10 @@ func (a *storeAPIAdapter) ListMessagesContext(
 }
 
 var _ api.MessageBodyLoader = (*storeAPIAdapter)(nil)
+
+func (a *storeAPIAdapter) ForeignContactValuesContext(ctx context.Context, messageIDs []int64) (map[int64]store.ForeignContactValues, error) {
+	return a.store.ForeignContactValuesContext(ctx, messageIDs)
+}
 
 func (a *storeAPIAdapter) PopulateMessageBodiesContext(ctx context.Context, messages []store.APIMessage) error {
 	return a.store.PopulateMessageBodiesContext(ctx, messages)

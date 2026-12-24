@@ -354,6 +354,7 @@ func TestImportImessageCLIRefusesDifferentChatDB(t *testing.T) {
 }
 
 func TestImportImessageNoBuildCacheSkipsCacheRefresh(t *testing.T) {
+	useRealCacheRebuild(t)
 	home := t.TempDir()
 	path, chat := testutil.NewIMessageChatDB(t)
 	_, err := chat.ExecContext(t.Context(), `
