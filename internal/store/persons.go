@@ -117,7 +117,7 @@ func (s *Store) CreatePersonFromParticipantWithDisplayNameContext(
 			return err
 		}
 		if len(personIDs) == 0 {
-			owner, err := savedContactOwner(ctx, tx, members, false)
+			owner, err := savedContactOwner(ctx, tx, members, false, &serviceFormattedContactOwners{})
 			if err != nil {
 				return err
 			}
@@ -261,6 +261,20 @@ type personMemberOwner struct{ cardDAV, match bool }
 // bindPersonParticipantsOwnedTx preserves existing ownership; only newly inserted
 // membership receives the supplied policy.
 func (s *Store) bindPersonParticipantsOwnedTx(ctx context.Context, tx *loggedTx, personID int64, members []int64, owner personMemberOwner) (bool, error) {
+	bindingsChanged, err := s.insertPersonParticipantsTx(ctx, tx, personID, members, owner)
+	if err != nil {
+		return false, err
+	}
+	if bindingsChanged {
+		if err := s.markContactStateDirtyTx(ctx, tx, personID); err != nil {
+			return false, err
+		}
+	}
+	return bindingsChanged, nil
+}
+
+// Automatic batches mark contact state dirty once per person at completion.
+func (s *Store) insertPersonParticipantsTx(ctx context.Context, tx *loggedTx, personID int64, members []int64, owner personMemberOwner) (bool, error) {
 	insert := s.dialect.InsertOrIgnore(
 		`INSERT OR IGNORE INTO person_participants (person_id, participant_id, carddav_owned, match_owned) VALUES (?, ?, ?, ?)`,
 	)
@@ -275,11 +289,6 @@ func (s *Store) bindPersonParticipantsOwnedTx(ctx context.Context, tx *loggedTx,
 			return false, fmt.Errorf("check person %d binding for participant %d: %w", personID, memberID, err)
 		}
 		bindingsChanged = bindingsChanged || changed > 0
-	}
-	if bindingsChanged {
-		if err := s.markContactStateDirtyTx(ctx, tx, personID); err != nil {
-			return false, err
-		}
 	}
 	return bindingsChanged, nil
 }

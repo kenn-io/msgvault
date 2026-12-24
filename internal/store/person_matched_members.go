@@ -56,6 +56,7 @@ func (s *Store) releaseMatchedMembersTx(ctx context.Context, tx *loggedTx) error
 		return fmt.Errorf("list matched person members: %w", err)
 	}
 
+	var formatted serviceFormattedContactOwners
 	var unlinked []int64
 	for _, m := range matched {
 		edges, err := s.loadComponentEdgesTxContext(ctx, tx, m.participant, m.participant)
@@ -70,7 +71,13 @@ func (s *Store) releaseMatchedMembersTx(ctx context.Context, tx *loggedTx) error
 			return fmt.Errorf("check matched person member %d: %w", m.participant, err)
 		}
 		if !connected {
-			unlinked = append(unlinked, m.participant)
+			owner, err := savedContactOwner(ctx, tx, []int64{m.participant}, false, &formatted)
+			if err != nil {
+				return err
+			}
+			if owner != m.person {
+				unlinked = append(unlinked, m.participant)
+			}
 		}
 	}
 	return s.releaseUnlinkedMembersTx(ctx, tx, unlinked)
@@ -105,4 +112,31 @@ func (s *Store) releaseUnlinkedMembersTx(ctx context.Context, tx *loggedTx, memb
 		return err
 	}
 	return confirmMatchedMembersTx(ctx, tx, members)
+}
+
+// Recheck standalone matches after all edits to the person's contacts.
+func (s *Store) releaseSavedContactMembersTx(ctx context.Context, tx *loggedTx, personID int64) error {
+	rows, err := tx.QueryContext(ctx, `SELECT participant_id FROM person_participants pp
+        WHERE person_id = ? AND match_owned = TRUE AND NOT EXISTS (
+            SELECT 1 FROM participant_links WHERE participant_a = pp.participant_id OR participant_b = pp.participant_id)`, personID)
+	if err != nil {
+		return err
+	}
+	ids, err := scanInt64Rows(rows)
+	_ = rows.Close()
+	if err != nil {
+		return err
+	}
+	var formatted serviceFormattedContactOwners
+	var released []int64
+	for _, id := range ids {
+		owner, err := savedContactOwner(ctx, tx, []int64{id}, false, &formatted)
+		if err != nil {
+			return err
+		}
+		if owner != personID {
+			released = append(released, id)
+		}
+	}
+	return s.releaseUnlinkedMembersTx(ctx, tx, released)
 }

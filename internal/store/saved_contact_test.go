@@ -1,11 +1,8 @@
 package store_test
 
 import (
-	"context"
 	"strings"
-	"sync"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -22,7 +19,15 @@ func TestSavedContactPhone(t *testing.T) {
 	require.NoError(t, err)
 	id, err := f.Store.EnsureParticipantByPhone(ctx, phone, "Dana", "imessage")
 	require.NoError(t, err)
+	require.NoError(t, f.Store.CompleteSync(f.StartSync(), ""))
 	assertSavedOwner(t, f.Store, id, person.ID)
+	profile, err := f.Store.GetPersonProfileContext(ctx, person.ID)
+	require.NoError(t, err)
+	require.Len(t, profile.ContactPoints, 1)
+	require.NoError(t, f.Store.SupersedePersonContactPointContext(ctx, person.ID, profile.ContactPoints[0].Envelope.ID, nil))
+	owner, err := f.Store.PersonForParticipantsContext(ctx, []int64{id})
+	require.NoError(t, err)
+	assert.Nil(t, owner)
 }
 
 func assertSavedOwner(t *testing.T, st *store.Store, id, owner int64) {
@@ -34,7 +39,7 @@ func assertSavedOwner(t *testing.T, st *store.Store, id, owner int64) {
 }
 
 func TestSavedContactUnmatched(t *testing.T) {
-	for _, scenario := range []string{"shared", "referenced", "removed", "short"} {
+	for _, scenario := range []string{"shared", "formatted", "referenced", "removed", "short"} {
 		t.Run(scenario, func(t *testing.T) {
 			f := storetest.New(t)
 			ctx := t.Context()
@@ -51,6 +56,8 @@ func TestSavedContactUnmatched(t *testing.T) {
 			switch scenario {
 			case "shared":
 				curatedContact(f, store.ContactAddressPhone, phone)
+			case "formatted":
+				telegramCuratedPhone(f, store.ContactAddressPhone, "+1 202 555 0143")
 			case "removed":
 				require.NoError(t, f.Store.SupersedePersonContactPointContext(ctx, p.ID, point.Envelope.ID, nil))
 			case "short":
@@ -58,9 +65,15 @@ func TestSavedContactUnmatched(t *testing.T) {
 			}
 			id, err := f.Store.EnsurePhoneParticipantContext(ctx, phone, "Dana")
 			require.NoError(t, err)
+			require.NoError(t, f.Store.CompleteSync(f.StartSync(), ""))
 			owner, err := f.Store.PersonForParticipantsContext(ctx, []int64{id})
 			require.NoError(t, err)
 			assert.Nil(t, owner)
+			if scenario == "formatted" {
+				_, created, err := f.Store.CreatePersonFromParticipantWithDisplayNameContext(ctx, id, nil)
+				require.NoError(t, err)
+				assert.True(t, created)
+			}
 		})
 	}
 }
@@ -85,46 +98,55 @@ func TestSavedContactPromote(t *testing.T) {
 func TestSavedContactEmail(t *testing.T) {
 	f := storetest.New(t)
 	st := f.Store
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-	defer cancel()
+	ctx := t.Context()
 	p, err := st.CreateStandalonePersonContext(ctx, store.PersonCreateInput{Name: "Dana Kim"})
 	require.NoError(t, err)
 	const email = "DANA@example.com"
-	_, err = st.AddPersonContactPointContext(ctx, p.ID, store.PersonContactPointInput{AddressKind: store.ContactAddressEmail, OriginalValue: strings.ToLower(email), Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceEnrichment}})
+	point, err := st.AddPersonContactPointContext(ctx, p.ID, store.PersonContactPointInput{AddressKind: store.ContactAddressEmail, OriginalValue: strings.ToLower(email), Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceEnrichment}})
 	require.NoError(t, err)
 	batch, err := st.EnsureParticipantsBatch(ctx, []mime.Address{{Email: email, Domain: "example.com"}})
 	require.NoError(t, err)
+	require.NoError(t, st.CompleteSyncAndUpdateSourceCursorContext(ctx, f.StartSync(), f.Source.ID, "cursor"))
 	assertSavedOwner(t, st, batch[email], p.ID)
+	person, err := st.GetPersonContext(ctx, p.ID)
+	require.NoError(t, err)
+	_, err = st.ApplyPersonProfilePatchContext(ctx, p.ID, person.Revision, store.PersonProfilePatch{
+		ContactPoints: &store.PersonContactPointPatch{Supersede: []int64{point.Envelope.ID}, Add: []store.PersonContactPointInput{{
+			AddressKind: store.ContactAddressEmail, OriginalValue: "corrected@example.com", Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+		}}},
+	})
+	require.NoError(t, err)
+	owner, err := st.PersonForParticipantsContext(ctx, []int64{batch[email]})
+	require.NoError(t, err)
+	assert.Nil(t, owner)
+}
 
-	source, err := st.GetOrCreateSource("email", "archive@example.com")
+func TestSavedContactRetryAndUnrelatedUnlink(t *testing.T) {
+	f := storetest.New(t)
+	st, ctx := f.Store, t.Context()
+	id := f.EnsureParticipant("first@example.com", "Dana", "example.com")
+	person, _, err := st.CreatePersonFromParticipantWithDisplayNameContext(ctx, id, nil)
 	require.NoError(t, err)
-	conversation, err := st.EnsureConversationWithType(source.ID, "thread", "email_thread", "Saved contacts")
+	_, err = st.AddPersonContactPointContext(ctx, person.ID, store.PersonContactPointInput{AddressKind: store.ContactAddressEmail, OriginalValue: "second@example.com", Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser}})
 	require.NoError(t, err)
-	emails := []string{"ALEX@example.com", "BOB@example.com"}
-	owners := make([]int64, len(emails))
-	for i, address := range emails {
-		owners[i] = curatedContact(f, store.ContactAddressEmail, strings.ToLower(address))
-	}
-	var wg sync.WaitGroup
-	for i, address := range emails {
-		persist := func() {
-			var id int64
-			_, err := st.PersistMessageWithParticipantsContext(ctx, []store.ParticipantPersistData{{EmailAddress: address, Domain: "example.com"}}, func(ids []int64) *store.MessagePersistData {
-				id = ids[0]
-				return &store.MessagePersistData{Message: &store.Message{SourceID: source.ID, SourceMessageID: address, ConversationID: conversation, MessageType: "email"}}
-			})
-			if assert.NoError(t, err) {
-				person, err := st.PersonForParticipantsContext(ctx, []int64{id})
-				if assert.NoError(t, err) && assert.NotNil(t, person) {
-					assert.Equal(t, owners[i], person.ID)
-				}
-			}
-		}
-		if st.IsPostgreSQL() {
-			wg.Go(persist)
-		} else {
-			persist()
-		}
-	}
-	wg.Wait()
+	second := f.EnsureParticipant("second@example.com", "Dana", "example.com")
+	// Force the first attach to fail after sync has committed.
+	_, err = st.DB().ExecContext(ctx, "ALTER TABLE person_participants RENAME COLUMN match_owned TO unavailable")
+	require.NoError(t, err)
+	require.NoError(t, st.CompleteSync(f.StartSync(), ""))
+	owner, err := st.PersonForParticipantsContext(ctx, []int64{second})
+	require.NoError(t, err)
+	assert.Nil(t, owner)
+	_, err = st.DB().ExecContext(ctx, "ALTER TABLE person_participants RENAME COLUMN unavailable TO match_owned")
+	require.NoError(t, err)
+	require.NoError(t, st.CompleteSync(f.StartSync(), ""))
+	assertSavedOwner(t, st, second, person.ID)
+	left := f.EnsureParticipant("left@example.com", "Left", "example.com")
+	right := f.EnsureParticipant("right@example.com", "Right", "example.com")
+	candidate := upsertPairCandidate(t, st, left, right, store.IdentityMatchStableProviderID)
+	_, _, err = st.AcceptIdentityMatchCandidateContext(ctx, candidate.ID, "system", new("stable provider ID"))
+	require.NoError(t, err)
+	_, err = st.DecideIdentityMatchCandidateContext(ctx, candidate.ID, store.IdentityMatchStateRejected, "user", new("different people"))
+	require.NoError(t, err)
+	assertSavedOwner(t, st, second, person.ID)
 }

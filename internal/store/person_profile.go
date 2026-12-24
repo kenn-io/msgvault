@@ -169,6 +169,11 @@ func (s *Store) applyPersonProfilePatchOnce(
 		}); err != nil {
 			return err
 		}
+		if patch.ContactPoints != nil && len(patch.ContactPoints.Supersede) > 0 {
+			if err := s.releaseSavedContactMembersTx(ctx, tx, personID); err != nil {
+				return err
+			}
+		}
 		if personProfilePatchChangesEnrichmentIdentity(patch) {
 			if err := s.invalidatePersonEnrichmentIdentitiesAfterRevisionTx(
 				ctx, tx, personID); err != nil {
