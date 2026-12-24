@@ -907,3 +907,191 @@ func StableOptionalColumns(
 		log.Printf("[info] analytics cache changed during Parquet schema probe — retrying")
 	}
 }
+
+// BuildCTEs returns the WITH clause body for queries over the Parquet tables.
+// Explicit casts handle SQLite columns inferred as VARCHAR. Optional columns
+// missing from older caches get defaults. Callers hold the cache read lock
+// so the probed columns match the files used by the query.
+func BuildCTEs(
+	messageGlob string, parquetPath func(string) string,
+	hasCol func(string, string) bool, tierFilter string,
+) string {
+	// --- messages CTE ---
+	msgReplace := []string{
+		"CAST(id AS BIGINT) AS id",
+		"CAST(source_id AS BIGINT) AS source_id",
+		"CAST(source_message_id AS VARCHAR) AS source_message_id",
+		"CAST(conversation_id AS BIGINT) AS conversation_id",
+		"CAST(subject AS VARCHAR) AS subject",
+		"CAST(snippet AS VARCHAR) AS snippet",
+		"CAST(size_estimate AS BIGINT) AS size_estimate",
+		"COALESCE(TRY_CAST(has_attachments AS BOOLEAN), false) AS has_attachments",
+		"CAST(archive_only AS BOOLEAN) AS archive_only",
+	}
+	var msgExtra []string
+	if hasCol(DatasetMessages, "attachment_count") {
+		msgReplace = append(msgReplace, "COALESCE(TRY_CAST(attachment_count AS INTEGER), 0) AS attachment_count")
+	} else {
+		msgExtra = append(msgExtra, "0 AS attachment_count")
+	}
+	if hasCol(DatasetMessages, "sender_id") {
+		msgReplace = append(msgReplace, "TRY_CAST(sender_id AS BIGINT) AS sender_id")
+	} else {
+		msgExtra = append(msgExtra, "NULL::BIGINT AS sender_id")
+	}
+	if hasCol(DatasetMessages, "owner_participant_id") {
+		msgReplace = append(msgReplace, "TRY_CAST(owner_participant_id AS BIGINT) AS owner_participant_id")
+	} else {
+		msgExtra = append(msgExtra, "NULL::BIGINT AS owner_participant_id")
+	}
+	if hasCol(DatasetMessages, MessageTypeDimension) {
+		msgReplace = append(msgReplace, "COALESCE(CAST(message_type AS VARCHAR), '') AS message_type")
+	} else {
+		msgExtra = append(msgExtra, "'' AS message_type")
+	}
+	if hasCol(DatasetMessages, "list_id") {
+		msgReplace = append(msgReplace, "CAST(list_id AS VARCHAR) AS list_id")
+	} else {
+		msgExtra = append(msgExtra, "NULL::VARCHAR AS list_id")
+	}
+	for _, col := range []string{"account_address", "account_path"} {
+		if hasCol(DatasetMessages, col) {
+			msgReplace = append(msgReplace, "CAST("+col+" AS VARCHAR) AS "+col)
+		} else {
+			msgExtra = append(msgExtra, "NULL::VARCHAR AS "+col)
+		}
+	}
+	if hasCol(DatasetMessages, "deleted_at") {
+		msgReplace = append(msgReplace, "TRY_CAST(deleted_at AS TIMESTAMP) AS deleted_at")
+	} else {
+		msgExtra = append(msgExtra, "NULL::TIMESTAMP AS deleted_at")
+	}
+	for _, col := range []string{"is_from_me", "hidden_text_present"} {
+		if hasCol(DatasetMessages, col) {
+			msgReplace = append(msgReplace, "COALESCE(TRY_CAST("+col+" AS BOOLEAN), false) AS "+col)
+		} else {
+			msgExtra = append(msgExtra, "false AS "+col)
+		}
+	}
+	msgCTE := fmt.Sprintf("SELECT * REPLACE (\n\t\t\t\t%s\n\t\t\t)", strings.Join(msgReplace, ",\n\t\t\t\t"))
+	if len(msgExtra) > 0 {
+		msgCTE += ", " + strings.Join(msgExtra, ", ")
+	}
+	msgCTE += fmt.Sprintf(" FROM read_parquet('%s', hive_partitioning=true, union_by_name=true)", messageGlob)
+	if tierFilter != "" && hasCol(DatasetMessages, "conversation_tier") {
+		msgCTE += " WHERE " + tierFilter
+	}
+
+	// --- participants CTE ---
+	pReplace := []string{
+		"CAST(id AS BIGINT) AS id",
+		"CAST(email_address AS VARCHAR) AS email_address",
+		"CAST(domain AS VARCHAR) AS domain",
+		"CAST(display_name AS VARCHAR) AS display_name",
+	}
+	var pExtra []string
+	if hasCol(DatasetParticipants, "phone_number") {
+		pReplace = append(pReplace, "COALESCE(CAST(phone_number AS VARCHAR), '') AS phone_number")
+	} else {
+		pExtra = append(pExtra, "'' AS phone_number")
+	}
+	pCTE := fmt.Sprintf("SELECT * REPLACE (\n\t\t\t\t%s\n\t\t\t)", strings.Join(pReplace, ",\n\t\t\t\t"))
+	if len(pExtra) > 0 {
+		pCTE += ", " + strings.Join(pExtra, ", ")
+	}
+	pCTE += fmt.Sprintf(" FROM read_parquet('%s')", parquetPath(DatasetParticipants))
+
+	// --- conversations CTE ---
+	convReplace := []string{
+		"CAST(id AS BIGINT) AS id",
+		"CAST(source_conversation_id AS VARCHAR) AS source_conversation_id",
+	}
+	var convExtra []string
+	if hasCol(DatasetConversations, "title") {
+		convReplace = append(convReplace, "COALESCE(CAST(title AS VARCHAR), '') AS title")
+	} else {
+		convExtra = append(convExtra, "'' AS title")
+	}
+	if hasCol(DatasetConversations, "conversation_type") {
+		convReplace = append(convReplace, "COALESCE(CAST(conversation_type AS VARCHAR), 'email') AS conversation_type")
+	} else {
+		convExtra = append(convExtra, "'email' AS conversation_type")
+	}
+	convCTE := fmt.Sprintf("SELECT * REPLACE (\n\t\t\t\t%s\n\t\t\t)", strings.Join(convReplace, ",\n\t\t\t\t"))
+	if len(convExtra) > 0 {
+		convCTE += ", " + strings.Join(convExtra, ", ")
+	}
+	convCTE += fmt.Sprintf(" FROM read_parquet('%s')", parquetPath(DatasetConversations))
+
+	// --- sources CTE ---
+	srcReplace := []string{
+		"CAST(id AS BIGINT) AS id",
+	}
+	var srcExtra []string
+	if hasCol("sources", "source_type") {
+		srcReplace = append(srcReplace, "COALESCE(CAST(source_type AS VARCHAR), 'gmail') AS source_type")
+	} else {
+		srcExtra = append(srcExtra, "'gmail' AS source_type")
+	}
+	srcCTE := fmt.Sprintf("SELECT * REPLACE (\n\t\t\t\t%s\n\t\t\t)", strings.Join(srcReplace, ",\n\t\t\t\t"))
+	if len(srcExtra) > 0 {
+		srcCTE += ", " + strings.Join(srcExtra, ", ")
+	}
+	srcCTE += fmt.Sprintf(" FROM read_parquet('%s')", parquetPath("sources"))
+
+	return fmt.Sprintf(`
+		msg AS (
+			%s
+		),
+		mr AS (
+			SELECT * REPLACE (
+				CAST(message_id AS BIGINT) AS message_id,
+				CAST(participant_id AS BIGINT) AS participant_id,
+				CAST(recipient_type AS VARCHAR) AS recipient_type,
+				CAST(display_name AS VARCHAR) AS display_name
+			) FROM read_parquet('%s')
+		),
+		p AS (
+			%s
+		),
+		lbl AS (
+			SELECT * REPLACE (
+				CAST(id AS BIGINT) AS id,
+				CAST(name AS VARCHAR) AS name
+			) FROM read_parquet('%s')
+		),
+		ml AS (
+			SELECT * REPLACE (
+				CAST(message_id AS BIGINT) AS message_id,
+				CAST(label_id AS BIGINT) AS label_id
+			) FROM read_parquet('%s')
+		),
+		att AS (
+			SELECT CAST(message_id AS BIGINT) AS message_id,
+				SUM(COALESCE(TRY_CAST(size AS BIGINT), 0)) as attachment_size,
+				COUNT(*) as attachment_count
+			FROM read_parquet('%s')
+			GROUP BY 1
+		),
+		src AS (
+			%s
+		),
+		conv AS (
+			%s
+		),
+		cp AS (
+			SELECT
+				CAST(conversation_id AS BIGINT) AS conversation_id,
+				CAST(participant_id AS BIGINT) AS participant_id
+			FROM read_parquet('%s')
+		)
+		`, msgCTE,
+		parquetPath("message_recipients"),
+		pCTE,
+		parquetPath("labels"),
+		parquetPath("message_labels"),
+		parquetPath("attachments"),
+		srcCTE,
+		convCTE,
+		parquetPath(DatasetConversationParticipants))
+}
