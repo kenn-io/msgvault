@@ -2180,6 +2180,7 @@ func (e *SQLiteEngine) buildSearchCriteriaWithFTS(ctx context.Context, q *search
 	// Date range filters use backend-native instant comparisons. PostgreSQL
 	// retains typed TIMESTAMPTZ comparisons; SQLite parses both operands so
 	// mixed UTC and offset-bearing DATETIME strings compare chronologically.
+	dateStart, dateArgStart := len(conditions), len(args)
 	if q.AfterDate != nil {
 		conditions = append(conditions, e.dialect.DateComparison("m.sent_at", ">="))
 		args = append(args, e.dialect.DateParam(*q.AfterDate))
@@ -2188,7 +2189,9 @@ func (e *SQLiteEngine) buildSearchCriteriaWithFTS(ctx context.Context, q *search
 		conditions = append(conditions, e.dialect.DateComparison("m.sent_at", "<"))
 		args = append(args, e.dialect.DateParam(*q.BeforeDate))
 	}
-	if len(q.FromAddrs) > 0 && !rowIDs && e.narrowSenderCandidates(ctx, ftsJoin, conditions, args) {
+	if len(q.FromAddrs) > 0 && !rowIDs &&
+		(e.narrowSenderCandidates(ctx, "", conditions[dateStart:], args[dateArgStart:]) ||
+			e.narrowSenderCandidates(ctx, ftsJoin, conditions, args)) {
 		for _, address := range q.FromAddrs {
 			condition, _, senderArgs := search.SenderLookup(address, e.dialect.UnicodeLowerExpression, "messages", "message_recipients", "participants", "m", store.SenderEligibility)
 			conditions = append(conditions, condition)
@@ -2536,8 +2539,7 @@ func (e *SQLiteEngine) searchNewestFirst(ctx context.Context, q *search.Query, c
 	}
 	window := e.searchWalkWindowSize() * (limit + offset)
 	var hits int
-	err := e.queryRowContext(ctx, `SELECT COUNT(*) FROM (SELECT 1 FROM messages_fts WHERE messages_fts MATCH ? LIMIT ?)`, args[0], window).Scan(&hits)
-	if err != nil {
+	if err := e.queryRowContext(ctx, `SELECT COUNT(*) FROM (SELECT 1 FROM messages_fts WHERE messages_fts MATCH ? LIMIT ?)`, args[0], window).Scan(&hits); err != nil {
 		return nil, false, fmt.Errorf("count search hits for newest-first page: %w", err)
 	}
 	if hits == 0 {
