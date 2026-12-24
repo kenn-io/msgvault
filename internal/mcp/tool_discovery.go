@@ -81,10 +81,19 @@ func (h *handlers) searchTools(ctx context.Context, req toolRequest) (*toolResul
 func discoverTools(definitions []toolDefinition, query string, limit int) (*toolResult, error) {
 	root := &cobra.Command{Use: "msgvault"}
 	byName := make(map[string]toolDefinition, len(definitions))
+	booking := bookingQuery.MatchString(query)
 	for _, definition := range definitions {
 		// Kit's shipped ranker accepts Cobra metadata. These private descriptors
 		// are never executed and have no links to the CLI or its lifecycle hooks.
 		command := &cobra.Command{Use: definition.name, Aliases: calendarSearchTerms[definition.name], Short: definition.description, Run: func(*cobra.Command, []string) {}}
+		if booking {
+			switch definition.name {
+			case "calendar_freebusy":
+				command.Aliases = append(command.Aliases, "double")
+			case "calendar_create":
+				command.Aliases = append(command.Aliases, "schedule a meeting", "set up a meeting")
+			}
+		}
 		keywords := append([]string{definition.name}, command.Aliases...)
 		for name, input := range definition.inputSchema.Properties {
 			keywords = append(keywords, name+" "+input.Description)
