@@ -4927,7 +4927,7 @@ func TestTeamsAttachmentLinkCannotNameAnArchivedFile(t *testing.T) {
 	assert.Equal(t, 1, count)
 
 	// A row that an earlier version stored goes away with the next replacement.
-	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE attachments SET storage_path = ?`), "aa/"+hash)
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE attachments SET storage_path = ?, source_attachment_id = 'teams:link:a1', source_part_key = 'teams:link:a1'`), "aa/"+hash)
 	require.NoError(t, err)
 	_, err = imp.Import(t.Context(), ImportOptions{Email: "me@example.com", Full: true})
 	require.NoError(t, err)
