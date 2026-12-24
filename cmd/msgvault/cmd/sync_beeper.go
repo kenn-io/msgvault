@@ -395,10 +395,6 @@ func filterBeeperReanchorMarkedAccounts(
 	accountIDs []string,
 	imp *beeper.Importer,
 ) ([]string, error) {
-	// Share one short deadline across recovery probes. Source lookups and
-	// healthy accounts keep the rest of the scheduled job's budget.
-	probeCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
 	eligible := make([]string, 0, len(accountIDs))
 	for _, accountID := range accountIDs {
 		source, err := s.GetSourceByTypeAndIdentifier(ctx, sourceTypeBeeper, accountID)
@@ -415,7 +411,7 @@ func filterBeeperReanchorMarkedAccounts(
 		if marked {
 			hint := syncalert.ReanchorHint(source.ID, accountID)
 			if imp != nil {
-				err := imp.ClearVerifiedReanchor(probeCtx, source.ID, accountID)
+				err := imp.ClearVerifiedReanchor(ctx, source.ID, accountID)
 				if err == nil {
 					eligible = append(eligible, accountID)
 					continue
@@ -524,7 +520,6 @@ func runConfiguredBeeperSync(ctx context.Context, s *store.Store) error {
 	if tokenErr == nil {
 		imp = beeper.NewImporter(s, beeperClient(cfg, token))
 	}
-	deadline := time.Now().Add(scheduledBeeperBudget - 15*time.Second)
 	accountIDs, err = filterBeeperReanchorMarkedAccounts(ctx, s, accountIDs, imp)
 	if err != nil {
 		return err
@@ -539,6 +534,7 @@ func runConfiguredBeeperSync(ctx context.Context, s *store.Store) error {
 		return err
 	}
 
+	deadline := time.Now().Add(scheduledBeeperBudget - 15*time.Second)
 	shouldStop := func() bool {
 		return time.Now().After(deadline) || jobctx.PreemptionRequested(ctx)
 	}

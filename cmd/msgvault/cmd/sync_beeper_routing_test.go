@@ -184,7 +184,13 @@ func TestFilterBeeperReanchorMarkedAccounts(t *testing.T) {
 	}))
 	defer server.Close()
 	filter := func(token string) ([]string, bool) {
-		client := beeper.NewClient(server.URL, func(context.Context) (string, error) { return token, nil }, 1000)
+		client := beeper.NewClient(server.URL, func(ctx context.Context) (string, error) {
+			// Three anchors at 0.1 QPS need two ten-second waits.
+			if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < 20*time.Second {
+				return "", context.DeadlineExceeded
+			}
+			return token, nil
+		}, 1000)
 		imp := beeper.NewImporter(st, client)
 		accounts, err := filterBeeperReanchorMarkedAccounts(t.Context(), st, []string{"blocked", "ready"}, imp)
 		require.NoError(err)

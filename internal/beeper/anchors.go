@@ -151,20 +151,18 @@ func (imp *Importer) verifyArchivedSample(ctx context.Context, sourceID int64, a
 	if err != nil {
 		return false, err
 	}
-	if len(refs) == 0 {
-		if hasSavedSyncPositions(state) {
-			needVerify := hadAnchors
-			if !needVerify {
-				hasRetired, rerr := imp.store.HasAnyInvalidatedBeeperMessages(ctx, sourceID)
-				if rerr != nil {
-					return false, rerr
-				}
-				needVerify = hasRetired
+	if len(refs) == 0 && hasSavedSyncPositions(state) {
+		needVerify := hadAnchors
+		if !needVerify {
+			hasRetired, rerr := imp.store.HasAnyInvalidatedBeeperMessages(ctx, sourceID)
+			if rerr != nil {
+				return false, rerr
 			}
-			if needVerify {
-				return false, fmt.Errorf("%w (Beeper Desktop reinstall or re-index?): no anchor or active archived message could verify saved sync cursors; %s",
-					ErrNeedsReanchor, reanchorGuidance(accountID))
-			}
+			needVerify = hasRetired
+		}
+		if needVerify {
+			return false, fmt.Errorf("%w (Beeper Desktop reinstall or re-index?): no anchor or active archived message could verify saved sync cursors; %s",
+				ErrNeedsReanchor, reanchorGuidance(accountID))
 		}
 	}
 	for _, ref := range refs {
@@ -203,6 +201,8 @@ func (imp *Importer) verifyArchivedSample(ctx context.Context, sourceID int64, a
 			}
 			return false, fmt.Errorf("%s %w", cmp.Or(strings.TrimPrefix(src.DisplayName.String, "Beeper "), accountID), ErrAccountNotConnected)
 		}
+	} else if len(refs) > 0 && *lookupErr != nil {
+		return false, fmt.Errorf("verify beeper account: %w", *lookupErr)
 	}
 	if len(refs) == 0 {
 		return false, nil

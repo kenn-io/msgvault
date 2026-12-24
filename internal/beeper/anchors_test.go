@@ -4,6 +4,7 @@ package beeper
 // archived-sample arbiter, and re-arming.
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"testing"
@@ -387,4 +388,31 @@ func TestDisconnectedEmptyChat(t *testing.T) {
 	f.mu.Unlock()
 	_, err = imp.Import(t.Context(), opts)
 	require.ErrorIs(t, err, ErrAccountNotConnected)
+}
+
+func TestImportMissingAnchorsAfterAccountTimeout(t *testing.T) {
+	t.Parallel()
+	f := newFakeBeeper(t)
+	f.addChat(e2eChat())
+	imp, st, done := newTestImporter(t, f)
+	defer done()
+	opts := ImportOptions{AccountID: "signal"}
+	_, err := imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	src, err := st.GetOrCreateSource("beeper", "signal")
+	require.NoError(t, err)
+
+	f.mu.Lock()
+	f.chats = nil
+	f.mu.Unlock()
+	token := imp.client.token
+	imp.client.token = func(ctx context.Context) (string, error) {
+		imp.client.token = token
+		return "", context.DeadlineExceeded
+	}
+	_, err = imp.Import(t.Context(), opts)
+	assert.ErrorIs(t, err, context.DeadlineExceeded)
+	_, marked, err := st.GetArchiveMarker(t.Context(), store.BeeperReanchorMarkerKey(src.ID))
+	require.NoError(t, err)
+	assert.False(t, marked)
 }
