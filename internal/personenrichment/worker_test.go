@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -2609,7 +2610,7 @@ func TestWorkerSixtyfourDuplicateValues(t *testing.T) {
 
 func TestWorkerPausesRejectedCredential(t *testing.T) {
 	for _, status := range []int{401, 402} {
-		t.Run(fmt.Sprint(status), func(t *testing.T) {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
 			f := newWorkerFixture(t, "paused", nil)
 			f.enqueue(t)
 			for i := range 9 {
@@ -2620,7 +2621,7 @@ func TestWorkerPausesRejectedCredential(t *testing.T) {
 			opts := f.options(map[string]personenrichment.ProviderConfig{f.config.Name: f.config})
 			store.SetPersonEnrichmentClockForTest(f.store, func() time.Time { return now })
 			opts.Clock = func() time.Time { return now }
-			factory := func(personenrichment.ProviderConfig, string) (personenrichment.Provider, error) {
+			var factory personenrichment.ProviderFactory = func(personenrichment.ProviderConfig, string) (personenrichment.Provider, error) {
 				return &functionProvider{start: func(context.Context, personenrichment.Request) (personenrichment.Attempt, error) {
 					calls++
 					if calls <= 2 {

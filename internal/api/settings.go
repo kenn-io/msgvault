@@ -926,7 +926,7 @@ func (s *Server) buildSettingsResponse(
 	}
 	if len(providers) > 0 {
 		if reader, ok := s.store.(interface {
-			PersonEnrichmentProviderStatesContext(context.Context, personenrichment.Config) ([]store.PersonEnrichmentProviderState, error)
+			PersonEnrichmentProviderStatesContext(ctx context.Context, cfg personenrichment.Config) ([]store.PersonEnrichmentProviderState, error)
 		}); ok {
 			states, err := reader.PersonEnrichmentProviderStatesContext(ctx, cfg.People.Enrichment)
 			if err != nil {

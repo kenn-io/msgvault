@@ -283,8 +283,7 @@ func (s *Store) EnqueueDuePersonEnrichmentContext(
 		}
 		missingArgs := append([]any(nil), profileArgs...)
 		var due []string
-		for _, arg := range profileArgs {
-			fingerprint := arg.(string)
+		for fingerprint := range seen {
 			policy, err := loadPersonEnrichmentBudgetPolicyTx(ctx, tx, fingerprint)
 			if err != nil {
 				return err

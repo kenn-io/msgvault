@@ -16,7 +16,7 @@ const (
 	FailureTransient          FailureClass = "transient"
 	FailureInvalidOutput      FailureClass = "invalid_output"
 	FailureIdentityRejected   FailureClass = "identity_rejected"
-	FailureCredentialRejected FailureClass = "credential_rejected"
+	FailureCredentialRejected FailureClass = "credential_rejected" // #nosec G101 -- failure class, not a credential
 	FailurePaymentRequired    FailureClass = "payment_required"
 	FailureTerminal           FailureClass = "terminal"
 	FailureUncertainStart     FailureClass = "uncertain_start"

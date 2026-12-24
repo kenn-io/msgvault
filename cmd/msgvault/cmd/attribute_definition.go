@@ -285,9 +285,9 @@ func warnEnrichmentProviders(cmd *cobra.Command, client *daemonclient.Client, fi
 			continue
 		}
 		if deleted {
-			fmt.Fprintf(cmd.ErrOrStderr(), "Provider %q still lists the deleted field %q. Clear it in Settings → People.\n", p.Name, field.Label)
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Provider %q still lists the deleted field %q. Clear it in Settings → People.\n", p.Name, field.Label)
 		} else if p.Notice != nil {
-			fmt.Fprintf(cmd.ErrOrStderr(), "%s: %s\n", p.Name, *p.Notice)
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "%s: %s\n", p.Name, *p.Notice)
 		}
 	}
 }

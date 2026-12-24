@@ -196,12 +196,14 @@ func newPersonEnrichmentStatusCommand(deps personEnrichmentCommandDeps) *cobra.C
 				return json.MarshalEncode(jsontext.NewEncoder(command.OutOrStdout()), output, json.Deterministic(true))
 			}
 			if output.SetupError != "" {
-				fmt.Fprintf(command.OutOrStdout(), "%s\n", output.SetupError)
+				if _, err := fmt.Fprintln(command.OutOrStdout(), output.SetupError); err != nil {
+					return fmt.Errorf("write person enrichment status: %w", err)
+				}
 				output.Providers = nil
 			}
 			for _, state := range output.Providers {
 				if _, err := fmt.Fprintf(command.OutOrStdout(), "%s %s: consent %t, paused %t, requests today %d/%d, total cost %d millionths of a US dollar, people waiting %d. %s\n", state.Name, state.Fingerprint, state.Consent, state.Paused, state.RequestsToday, state.MaxRequestsPerDay, state.CostUSDMicros, state.Waiting, state.Notice); err != nil {
-					return err
+					return fmt.Errorf("write person enrichment status: %w", err)
 				}
 			}
 			_, err = fmt.Fprintf(command.OutOrStdout(), "Profiles: %d\nSuppressions shown: %d\n",
@@ -442,6 +444,7 @@ func runPersonEnrichmentManual(
 	}
 	output := struct {
 		*store.PersonEnrichmentRun
+
 		Outcome string                `json:"outcome"`
 		Lookup  *enrichmentHistoryRow `json:"lookup,omitempty"`
 	}{PersonEnrichmentRun: stored}
@@ -874,7 +877,10 @@ func (row enrichmentHistoryRow) write(w io.Writer) error {
 		cost = fmt.Sprintf("%d millionths of a US dollar", *row.Cost)
 	}
 	_, err := fmt.Fprintf(w, "Run %d: %s, person %d, provider %s, cost %s. %s\n", row.RunID, row.CreatedAt.Format(time.RFC3339), row.PersonID, row.Provider, cost, row.Outcome)
-	return err
+	if err != nil {
+		return fmt.Errorf("write person enrichment history: %w", err)
+	}
+	return nil
 }
 
 func enrichmentOutcome(a store.PersonEnrichmentAttempt, p personenrichment.ProviderProfile) string {
@@ -907,6 +913,10 @@ func enrichmentOutcome(a store.PersonEnrichmentAttempt, p personenrichment.Provi
 			return "Failed: msgvault couldn't use the provider's response"
 		case personenrichment.FailureRateLimited:
 			return "The provider's rate limit was reached"
+		case personenrichment.FailureProfileUnavailable, personenrichment.FailureSuppressed,
+			personenrichment.FailureTransient, personenrichment.FailureIdentityRejected,
+			personenrichment.FailureTerminal, personenrichment.FailureUncertainStart:
+			// Report the attempt state below.
 		}
 	}
 	switch a.State {

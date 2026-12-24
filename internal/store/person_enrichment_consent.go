@@ -354,7 +354,7 @@ func (s *Store) activeEnrichmentProfiles(ctx context.Context, name string) ([]pe
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var ids []string
 	for rows.Next() {
 		var id string
@@ -452,6 +452,10 @@ func (s *Store) enrichmentUsage(ctx context.Context, state *PersonEnrichmentProv
 	case personenrichment.FailurePaymentRequired:
 		state.Paused = true
 		state.Notice = "The provider account is out of credit."
+	case personenrichment.FailurePolicy, personenrichment.FailureProfileUnavailable, personenrichment.FailureSuppressed,
+		personenrichment.FailureRateLimited, personenrichment.FailureTransient, personenrichment.FailureInvalidOutput,
+		personenrichment.FailureIdentityRejected, personenrichment.FailureTerminal, personenrichment.FailureUncertainStart:
+		// These failures don't pause the provider.
 	}
 	if state.Paused {
 		state.Notice += " Scheduled lookups retry after an hour. Run one person to retry now."
