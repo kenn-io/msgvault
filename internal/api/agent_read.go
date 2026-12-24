@@ -18,6 +18,24 @@ func agentReadDenied(permission agentgrant.Permission) *apiHTTPError {
 	return newAPIHTTPError(http.StatusForbidden, "permission_denied", "Agent grant requires "+string(permission)+" on the requested sources")
 }
 
+// agentTokenUseMiddleware refuses a request whose token ended while it waited
+// behind another operation, and marks the token as in use until the request is
+// done. An account merge waits for that, so that the request sees the accounts
+// that its token was issued for.
+func (s *Server) agentTokenUseMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if grant := s.requestAuthentication(r).Grant; grant != nil && s.agentGrants != nil {
+			done, ok := s.agentGrants.Use(grant.ID)
+			if !ok {
+				writeAPIHTTPError(w, newAPIHTTPError(http.StatusUnauthorized, "unauthorized", "The agent token is no longer valid"))
+				return
+			}
+			defer done()
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 // refuseCalendarEvent answers a request for a calendar event that the grant does
 // not let the agent read as an event, and reports whether it did.
 func (s *Server) refuseCalendarEvent(w http.ResponseWriter, r *http.Request, messageType string) bool {

@@ -894,6 +894,7 @@ func (s *Server) setupRouter() http.Handler {
 		mux.ServeHTTP(w, r)
 	})
 	h = s.analyticsEngineMiddleware(h)
+	h = s.agentTokenUseMiddleware(h)
 	h = operationGateMiddlewareWithUpgradeFailed(s.operationGate, s.requestGateEligible, s.archiveUpgradeFailedFunc)(h)
 	h = s.cardDAVUpgradePauseMiddleware(h)
 	h = s.csrfMiddleware(h)
