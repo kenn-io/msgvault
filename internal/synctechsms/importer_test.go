@@ -151,6 +151,7 @@ func TestImporterImportsSMSMMSCallsAndIsIdempotent(t *testing.T) {
 	summary, err := imp.ImportPath(t.Context(), dir)
 	require.NoError(err, "ImportPath")
 	require.Equal(1, summary.SMSImported, "summary = %#v", summary)
+	assert.Equal(t, store.DirectionInbound, testutil.MessageDirection(t, f.Store, "hello from sms"))
 	require.Equal(1, summary.MMSImported, "summary = %#v", summary)
 	require.Equal(1, summary.CallsImported, "summary = %#v", summary)
 	require.Equal(1, summary.AttachmentsImported, "summary = %#v", summary)

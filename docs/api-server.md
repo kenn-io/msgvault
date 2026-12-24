@@ -235,11 +235,13 @@ limits, notification behavior, and reconciliation instructions.
 The API publishes its generated OpenAPI contract at `/openapi.json`.
 `msgvault openapi` prints the checked-in contract without starting a daemon or
 opening an archive. OpenAPI `info.version` is the **API schema version**;
-it is separate from the binary release version. The current schema is **5.148.0**.
+it is separate from the binary release version. The current schema is **5.149.0**.
 
-Schema 5.148.0 adds `event_type` to calendar occurrences and timeline meetings,
+Schema 5.149.0 adds `event_type` to calendar occurrences and timeline meetings,
 `conversation_title` to timeline chats, and an optional
 [`timezone`](#participant-and-domain-timelines) to Explore requests.
+
+Schema 5.148.0 adds optional `source_conversation_id` to `GET /api/v1/messages/{id}` and lets you filter `GET /api/v1/search/similar` by `source_id`.
 
 Schema 5.147.0 adds `group_by=conversation` to keyword search, which [returns one entry per conversation](#group-keyword-matches-by-conversation).
 

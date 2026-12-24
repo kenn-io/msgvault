@@ -537,8 +537,9 @@ import (
 // 5.145.0 rejects saved views when an account filter matches no existing source.
 // 5.146.0 adds PATCH /api/v1/cli/collections to rename a collection in place.
 // 5.147.0 adds group_by=conversation to CLI, metadata and body search.
-// 5.148.0 adds calendar event types, timeline chat names, and an Explore timezone.
-const APISchemaVersion = "5.148.0"
+// 5.148.0 includes the source conversation ID in message details and filters similar messages by source ID.
+// 5.149.0 adds calendar event types, timeline chat names, and an Explore timezone.
+const APISchemaVersion = "5.149.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.

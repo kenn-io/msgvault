@@ -395,6 +395,15 @@ type localDaemonStartupInfo struct {
 	Outcome startupCacheBuildOutcome
 }
 
+// A supervisor owns the lifecycle when auto-start is off. Never replace
+// a daemon with one this configuration cannot start.
+func localDaemonRestartPolicy(c *config.Config, configErr error) string {
+	if !c.Server.DaemonAutoStartEnabled() || configErr != nil {
+		return config.DaemonAutoRestartNever
+	}
+	return c.Server.DaemonAutoRestart
+}
+
 func ensureLocalDaemonRuntimeWithStartupCacheIntent(
 	ctx context.Context,
 	c *config.Config,
@@ -406,16 +415,9 @@ func ensureLocalDaemonRuntimeWithStartupCacheIntent(
 	if err := c.ResolveServerKey(); err != nil {
 		return nil, localDaemonStartupInfo{}, err
 	}
-	// With auto-start disabled a supervisor owns the daemon lifecycle, and
-	// replacing a daemon means starting its successor, so reuse any compatible
-	// daemon that is running instead of restarting it.
 	autoStart := c.Server.DaemonAutoStartEnabled()
-	restartPolicy := c.Server.DaemonAutoRestart
-	// A daemon must not be replaced by one this config cannot start.
 	configErr := c.DaemonConfigError()
-	if !autoStart || configErr != nil {
-		restartPolicy = config.DaemonAutoRestartNever
-	}
+	restartPolicy := localDaemonRestartPolicy(c, configErr)
 	if err := os.MkdirAll(c.Data.DataDir, 0o700); err != nil {
 		return nil, localDaemonStartupInfo{}, fmt.Errorf("create data directory: %w", err)
 	}

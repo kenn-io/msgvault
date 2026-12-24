@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"go.kenn.io/msgvault/internal/query"
@@ -45,8 +46,49 @@ func (h *handlers) listMessageCollections(ctx context.Context, _ toolRequest) (*
 	return jsonResult(out)
 }
 
+func forwardedSourceSelection(account string, args map[string]any) (accountSelection, error) {
+	_, hasCollection := args["collection"]
+	if account != "" || hasCollection {
+		return accountSelection{}, &expectedHandlerError{message: "source_id, account, and collection are mutually exclusive; pass only one"}
+	}
+	id, err := positiveInt64Arg(args, toolArgSourceID)
+	if err != nil {
+		return accountSelection{}, &expectedHandlerError{message: err.Error()}
+	}
+	return accountSelection{sourceID: &id}, nil
+}
+
+func (h *handlers) sourceExists(ctx context.Context, id int64) (bool, error) {
+	accounts, err := h.engine.ListAccounts(ctx)
+	if err != nil {
+		return false, err
+	}
+	for _, source := range accounts {
+		if source.ID == id {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func (h *handlers) resolveReadSelection(ctx context.Context, account string, args map[string]any) (accountSelection, error) {
-	if _, ok := args["collection"]; !ok {
+	_, hasCollection := args["collection"]
+	if _, ok := args[toolArgSourceID]; ok {
+		selection, err := forwardedSourceSelection(account, args)
+		if err != nil {
+			return accountSelection{}, err
+		}
+		id := *selection.sourceID
+		found, err := h.sourceExists(ctx, id)
+		if err != nil {
+			return accountSelection{}, newInternalError("look up source", err)
+		}
+		if !found {
+			return accountSelection{}, &expectedHandlerError{message: fmt.Sprintf("source not found: %d", id)}
+		}
+		return selection, nil
+	}
+	if !hasCollection {
 		return h.resolveAccount(ctx, account)
 	}
 	if account != "" {
