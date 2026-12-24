@@ -300,6 +300,7 @@ CREATE TABLE IF NOT EXISTS carddav_address_books (
     is_write_target          BOOLEAN NOT NULL DEFAULT FALSE,
     is_subscribed            BOOLEAN NOT NULL DEFAULT FALSE,
     is_lookup_source         BOOLEAN NOT NULL DEFAULT TRUE,
+    chat_handles             BOOLEAN NOT NULL DEFAULT FALSE,
     publish_policy           TEXT NOT NULL DEFAULT 'manual',
     sync_token               TEXT NOT NULL DEFAULT '',
     sync_revision            INTEGER NOT NULL DEFAULT 1 CHECK (sync_revision > 0),
@@ -4636,6 +4637,14 @@ CREATE TABLE IF NOT EXISTS delivery_policies (
     contact_point_id BIGINT REFERENCES person_contact_points(id) ON DELETE SET NULL,
     approved_through_contact_point_id BIGINT,
     PRIMARY KEY (person_id, mailbox)
+);
+CREATE TABLE IF NOT EXISTS delivery_source_policies (
+    source_id BIGINT PRIMARY KEY NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+    policy TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS delivery_domain_policies (
+    domain TEXT PRIMARY KEY NOT NULL,
+    policy TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS delivery_policy_audit (
     id INTEGER PRIMARY KEY AUTOINCREMENT,

@@ -5,6 +5,7 @@ import type { CardDAVBookResponsePublishPolicy } from "./cardDAVBookResponsePubl
 
 export interface CardDAVBookResponse {
   account_id?: number;
+  chat_handles?: boolean;
   connection?: string;
   id: number;
   lookup_source: boolean;

@@ -5,6 +5,8 @@ import type { CardDAVBookRolesExpectation } from "./cardDAVBookRolesExpectation"
 import type { CardDAVBookRolesRequestPublishPolicy } from "./cardDAVBookRolesRequestPublishPolicy";
 
 export interface CardDAVBookRolesRequest {
+  /** Include linked public chat handles on the write target. Omit to keep the setting while this book remains the target. Other books always store false. */
+  chat_handles?: boolean;
   expected?: CardDAVBookRolesExpectation;
   lookup_source: boolean;
   /** all publishes every eligible saved person on each sync and requires write_target; manual publishes only people you choose. Omit to keep the current write target’s policy. A book that stops being the write target returns to manual. */

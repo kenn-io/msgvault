@@ -346,6 +346,9 @@ type SearchCLIQuery struct {
 	// IncludeSnippet Include attachment names and bounded FTS match context
 	IncludeSnippet *bool `json:"include_snippet,omitempty"`
 
+	// GroupBy Group results by conversation
+	GroupBy *string `json:"group_by,omitempty"`
+
 	// Q Search query; full text accepts standalone pipe-separated OR alternatives
 	Q string `json:"q" validate:"required"`
 
@@ -1460,6 +1463,9 @@ func (s SearchMessagesQuery) Validate() error {
 }
 
 type DeepSearchQuery struct {
+	// GroupBy Group results by conversation (requires scope=body)
+	GroupBy *string `json:"group_by,omitempty"`
+
 	// Q Search query; full text accepts standalone pipe-separated OR alternatives
 	Q string `json:"q" validate:"required"`
 
@@ -1568,6 +1574,9 @@ func (s SearchMessagesByDomainsQuery) Validate() error {
 }
 
 type FastSearchQuery struct {
+	// GroupBy Group results by conversation
+	GroupBy *string `json:"group_by,omitempty"`
+
 	// Q Search query; full text accepts standalone pipe-separated OR alternatives
 	Q string `json:"q" validate:"required"`
 
@@ -1654,6 +1663,9 @@ type FindSimilarMessagesQuery struct {
 
 	// Limit Maximum number of rows to return
 	Limit *int64 `json:"limit,omitempty"`
+
+	// SourceID Restrict to one archived source
+	SourceID *int64 `json:"source_id,omitempty"`
 
 	// Account Account email or configured source identifier
 	Account *string `json:"account,omitempty"`
@@ -1779,6 +1791,21 @@ type GetTextAggregatesQuery struct {
 
 	// Before Upper date/time bound (RFC3339 or YYYY-MM-DD)
 	Before *string `json:"before,omitempty"`
+
+	// ContactPhone Sender phone/address filter
+	ContactPhone *string `json:"contact_phone,omitempty"`
+
+	// ContactName Sender display-name filter
+	ContactName *string `json:"contact_name,omitempty"`
+
+	// SourceType Source type filter
+	SourceType *string `json:"source_type,omitempty"`
+
+	// Label Label filter
+	Label *string `json:"label,omitempty"`
+
+	// TimePeriod Named time period
+	TimePeriod *string `json:"time_period,omitempty"`
 }
 
 type ListTextConversationsQuery struct {
@@ -1896,6 +1923,21 @@ type GetTextStatsQuery struct {
 
 	// SearchQuery Search query
 	SearchQuery *string `json:"search_query,omitempty"`
+
+	// ContactPhone Sender phone/address filter
+	ContactPhone *string `json:"contact_phone,omitempty"`
+
+	// ContactName Sender display-name filter
+	ContactName *string `json:"contact_name,omitempty"`
+
+	// SourceType Source type filter
+	SourceType *string `json:"source_type,omitempty"`
+
+	// Label Label filter
+	Label *string `json:"label,omitempty"`
+
+	// TimePeriod Named time period
+	TimePeriod *string `json:"time_period,omitempty"`
 }
 
 type GetTimelineQuery struct {

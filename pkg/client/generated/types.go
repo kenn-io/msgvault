@@ -1689,6 +1689,7 @@ func (c CardDAVBinding) Validate() error {
 
 type CardDAVBookResponse struct {
 	AccountID          *int64                           `json:"account_id,omitempty"`
+	ChatHandles        *bool                            `json:"chat_handles,omitempty"`
 	Connection         *string                          `json:"connection,omitzero"`
 	ID                 int64                            `json:"id"`
 	LookupSource       bool                             `json:"lookup_source"`
@@ -1732,6 +1733,8 @@ func (c CardDAVBookRolesExpectation) Validate() error {
 }
 
 type CardDAVBookRolesRequest struct {
+	// ChatHandles Include linked public chat handles on the write target. Omit to keep the setting while this book remains the target. Other books always store false.
+	ChatHandles  *bool                        `json:"chat_handles,omitempty"`
 	Expected     *CardDAVBookRolesExpectation `json:"expected,omitempty"`
 	LookupSource bool                         `json:"lookup_source"`
 
@@ -3214,6 +3217,7 @@ func (c CliRunStopResponse) Validate() error {
 }
 
 type CliSearchResponse struct {
+	Conversations    []ConversationHit        `json:"conversations,omitempty"`
 	HasMore          *bool                    `json:"has_more,omitempty"`
 	Hints            []SearchHint             `json:"hints,omitempty"`
 	HybridAvailable  *bool                    `json:"hybrid_available,omitempty"`
@@ -3227,6 +3231,13 @@ type CliSearchResponse struct {
 
 func (c CliSearchResponse) Validate() error {
 	var errors runtime.ValidationErrors
+	for i, item := range c.Conversations {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("Conversations[%d]", i), err)
+			}
+		}
+	}
 	for i, item := range c.Hints {
 		if v, ok := any(item).(runtime.Validator); ok {
 			if err := v.Validate(); err != nil {
@@ -3512,6 +3523,32 @@ func (c ContextPassage) Validate() error {
 	}
 	if err := typesValidator.Var(c.State, "required"); err != nil {
 		errors = errors.Append("State", err)
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+type ConversationHit struct {
+	Message      CLIQueryMessageSummary `json:"message"`
+	MessageCount int64                  `json:"message_count"`
+	NewestAt     time.Time              `json:"newest_at" validate:"required"`
+	Participants []string               `json:"participants" validate:"required"`
+}
+
+func (c ConversationHit) Validate() error {
+	var errors runtime.ValidationErrors
+	if v, ok := any(c.Message).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("Message", err)
+		}
+	}
+	if err := typesValidator.Var(c.NewestAt, "required"); err != nil {
+		errors = errors.Append("NewestAt", err)
+	}
+	if err := typesValidator.Var(c.Participants, "required"); err != nil {
+		errors = errors.Append("Participants", err)
 	}
 	if len(errors) == 0 {
 		return nil
@@ -3873,18 +3910,19 @@ func (d DecidePersonMergeCandidateRequest) Validate() error {
 }
 
 type DeepSearchResponse struct {
-	BodyContexts []BodySearchContext `json:"body_contexts,omitempty"`
-	Count        int64               `json:"count"`
-	HasMore      bool                `json:"has_more"`
-	IndexState   *string             `json:"index_state,omitzero"`
-	Limit        int64               `json:"limit"`
-	Messages     []MessageSummary    `json:"messages" validate:"required"`
-	Offset       int64               `json:"offset"`
-	Query        string              `json:"query" validate:"required"`
-	Scope        *string             `json:"scope,omitzero"`
-	Stats        *TotalStatsResponse `json:"stats,omitempty"`
-	TotalCount   int64               `json:"total_count"`
-	Warnings     []string            `json:"warnings,omitempty"`
+	BodyContexts  []BodySearchContext `json:"body_contexts,omitempty"`
+	Conversations []ConversationHit   `json:"conversations,omitempty"`
+	Count         int64               `json:"count"`
+	HasMore       bool                `json:"has_more"`
+	IndexState    *string             `json:"index_state,omitzero"`
+	Limit         int64               `json:"limit"`
+	Messages      []MessageSummary    `json:"messages" validate:"required"`
+	Offset        int64               `json:"offset"`
+	Query         string              `json:"query" validate:"required"`
+	Scope         *string             `json:"scope,omitzero"`
+	Stats         *TotalStatsResponse `json:"stats,omitempty"`
+	TotalCount    int64               `json:"total_count"`
+	Warnings      []string            `json:"warnings,omitempty"`
 }
 
 func (d DeepSearchResponse) Validate() error {
@@ -3893,6 +3931,13 @@ func (d DeepSearchResponse) Validate() error {
 		if v, ok := any(item).(runtime.Validator); ok {
 			if err := v.Validate(); err != nil {
 				errors = errors.Append(fmt.Sprintf("BodyContexts[%d]", i), err)
+			}
+		}
+	}
+	for i, item := range d.Conversations {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("Conversations[%d]", i), err)
 			}
 		}
 	}
@@ -4021,12 +4066,10 @@ func (d DeliveryPolicyAudit) Validate() error {
 }
 
 type DeliveryPolicyQuery struct {
+	Domain    *string `json:"domain,omitzero"`
 	Endpoint  *string `json:"endpoint,omitzero"`
-	PersonUID string  `json:"person_uid" validate:"required"`
-}
-
-func (d DeliveryPolicyQuery) Validate() error {
-	return runtime.ConvertValidatorError(typesValidator.Struct(d))
+	PersonUID *string `json:"person_uid,omitzero"`
+	SourceID  *int64  `json:"source_id,omitempty"`
 }
 
 type DeliveryPolicyReceipt struct {
@@ -4061,12 +4104,14 @@ func (d DeliveryPolicyReceipt) Validate() error {
 }
 
 type DeliveryPolicyState struct {
+	Domain            *string `json:"domain,omitzero"`
 	EffectivePolicy   string  `json:"effective_policy" validate:"required"`
 	Endpoint          *string `json:"endpoint,omitzero"`
 	InheritanceSource string  `json:"inheritance_source" validate:"required"`
-	PersonUID         string  `json:"person_uid" validate:"required"`
+	PersonUID         *string `json:"person_uid,omitzero"`
 	Reason            string  `json:"reason" validate:"required"`
 	Revision          int64   `json:"revision"`
+	SourceID          *int64  `json:"source_id,omitempty"`
 	StoredPolicy      *string `json:"stored_policy,omitzero"`
 }
 
@@ -4076,12 +4121,14 @@ func (d DeliveryPolicyState) Validate() error {
 
 type DeliveryPolicyWrite struct {
 	Clear                *bool   `json:"clear,omitempty"`
+	Domain               *string `json:"domain,omitzero"`
 	Endpoint             *string `json:"endpoint,omitzero"`
 	ExpectedRevision     int64   `json:"expected_revision"`
-	PersonUID            string  `json:"person_uid" validate:"required"`
+	PersonUID            *string `json:"person_uid,omitzero"`
 	Policy               *string `json:"policy,omitzero"`
 	Reason               string  `json:"reason" validate:"required"`
 	ScopeAcknowledgement *string `json:"scope_acknowledgement,omitzero"`
+	SourceID             *int64  `json:"source_id,omitempty"`
 }
 
 func (d DeliveryPolicyWrite) Validate() error {
@@ -9215,13 +9262,14 @@ type MessageDetail struct {
 	SenderClassBasis *MessageDetailSenderClassBasis `json:"sender_class_basis,omitempty"`
 
 	// SenderRelationship Exact-mailbox relationship to the archive owner, independent of authentication. Omitted when evidence is unavailable.
-	SenderRelationship *MessageDetailSenderRelationship `json:"sender_relationship,omitempty"`
-	SentAt             string                           `json:"sent_at" validate:"required"`
-	SizeBytes          int64                            `json:"size_bytes"`
-	Snippet            string                           `json:"snippet" validate:"required"`
-	SourceID           *int64                           `json:"source_id,omitempty"`
-	SourceMessageID    *string                          `json:"source_message_id,omitzero"`
-	Subject            string                           `json:"subject" validate:"required"`
+	SenderRelationship   *MessageDetailSenderRelationship `json:"sender_relationship,omitempty"`
+	SentAt               string                           `json:"sent_at" validate:"required"`
+	SizeBytes            int64                            `json:"size_bytes"`
+	Snippet              string                           `json:"snippet" validate:"required"`
+	SourceConversationID *string                          `json:"source_conversation_id,omitzero"`
+	SourceID             *int64                           `json:"source_id,omitempty"`
+	SourceMessageID      *string                          `json:"source_message_id,omitzero"`
+	Subject              string                           `json:"subject" validate:"required"`
 
 	// TabTitle Title suitable for a browser tab; empty when unavailable.
 	TabTitle string   `json:"tab_title" validate:"omitempty"`
@@ -17110,6 +17158,8 @@ func (s SearchErrorResponse) Error() string {
 
 type SearchFastResponse struct {
 	AppliedSourceIds []int64             `json:"applied_source_ids,omitempty"`
+	Conversations    []ConversationHit   `json:"conversations,omitempty"`
+	HasMore          *bool               `json:"has_more,omitempty"`
 	Hints            []SearchHint        `json:"hints,omitempty"`
 	IndexState       *string             `json:"index_state,omitzero"`
 	Messages         []MessageSummary    `json:"messages" validate:"required"`
@@ -17121,6 +17171,13 @@ type SearchFastResponse struct {
 
 func (s SearchFastResponse) Validate() error {
 	var errors runtime.ValidationErrors
+	for i, item := range s.Conversations {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("Conversations[%d]", i), err)
+			}
+		}
+	}
 	for i, item := range s.Hints {
 		if v, ok := any(item).(runtime.Validator); ok {
 			if err := v.Validate(); err != nil {

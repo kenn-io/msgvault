@@ -112,6 +112,8 @@ func TestCardDAVCLIProductionRoutes(t *testing.T) {
 		{cmd: newCardDAVCmd(), args: []string{"books"}},
 		{cmd: newCardDAVCmd(), args: []string{"books", "set-role", "9", "--write-target", "--subscribed", "--lookup-source"}},
 		{cmd: newCardDAVCmd(), args: []string{"books", "set-role", "9", "--write-target", "--subscribed", "--lookup-source", "--publish-policy", "all"}},
+		{cmd: newCardDAVCmd(), args: []string{"books", "set-role", "9", "--write-target", "--subscribed", "--chat-handles"}},
+		{cmd: newCardDAVCmd(), args: []string{"books", "set-role", "9", "--write-target", "--subscribed", "--chat-handles=false"}},
 		{cmd: newCardDAVCmd(), args: []string{"conflicts", "list"}},
 		{cmd: newCardDAVCmd(), args: []string{"conflicts", "show", "7"}},
 		{cmd: newCardDAVCmd(), args: []string{"conflicts", "resolve", "7", "keep_remote"}},
@@ -139,10 +141,14 @@ func TestCardDAVCLIProductionRoutes(t *testing.T) {
 	assertions.Equal([]map[string]any{
 		{"write_target": true, "subscribed": true, "lookup_source": true},
 		{"write_target": true, "subscribed": true, "lookup_source": true, "publish_policy": "all"},
+		{"write_target": true, "subscribed": true, "lookup_source": false, "chat_handles": true},
+		{"write_target": true, "subscribed": true, "lookup_source": false, "chat_handles": false},
 	}, patches)
 	assertions.Equal([]string{
 		"PUT /api/v1/carddav/account",
 		"GET /api/v1/carddav/books",
+		"PATCH /api/v1/carddav/books/9",
+		"PATCH /api/v1/carddav/books/9",
 		"PATCH /api/v1/carddav/books/9",
 		"PATCH /api/v1/carddav/books/9",
 		"GET /api/v1/carddav/conflicts",
