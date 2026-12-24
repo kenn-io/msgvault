@@ -132,6 +132,7 @@ func (s *Service) publishByPolicy(ctx context.Context, book store.CardDAVAddress
 			errors.Is(err, store.ErrCardDAVPublicationChanged), errors.Is(err, store.ErrCardDAVPublicationPending):
 			continue
 		default:
+			slog.WarnContext(ctx, "CardDAV automatic publication failed", "person_id", id, "error", err)
 			failures = append(failures, err)
 		}
 	}

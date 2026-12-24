@@ -170,13 +170,12 @@ func (s *Store) prepareCardDAVPublicationTx(ctx context.Context, tx *loggedTx, p
 			return fmt.Errorf("lock CardDAV publication account: %w", err)
 		}
 		var bookRevision int64
-		var policy string
 		var canCreate, canUpdate, canDelete sql.NullBool
-		if err := tx.QueryRowContext(ctx, `SELECT sync_revision, publish_policy, can_create, can_update, can_delete
+		if err := tx.QueryRowContext(ctx, `SELECT sync_revision, can_create, can_update, can_delete
 			FROM carddav_address_books
 			WHERE id = ? AND is_write_target = TRUE AND is_subscribed = TRUE`+
 			s.dialect.SelectForUpdate(), plan.AddressBookID).Scan(
-			&bookRevision, &policy, &canCreate, &canUpdate, &canDelete,
+			&bookRevision, &canCreate, &canUpdate, &canDelete,
 		); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return ErrCardDAVNoWriteTarget
@@ -203,7 +202,7 @@ func (s *Store) prepareCardDAVPublicationTx(ctx context.Context, tx *loggedTx, p
 				prepared = &CardDAVPublication{PersonID: plan.PersonID, Noop: true}
 				return nil
 			}
-		} else if plan.Desired && !plan.ExplicitPublish && policy == "all" {
+		} else if plan.Desired && !plan.ExplicitPublish {
 			// A source-book conflict can arise after enrollment without
 			// changing the target's review fence.
 			var held bool
@@ -1053,21 +1052,8 @@ const cardDAVPublicationHeld = `EXISTS (
 )`
 
 func (s *Store) ListCardDAVAutoPublishPersonIDsContext(ctx context.Context, accountID int64) ([]int64, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT p.id`+cardDAVAutoPublishCandidates+`
+	return s.cardDAVPersonIDs(ctx, nil, `SELECT p.id`+cardDAVAutoPublishCandidates+`
 		AND b.account_id = ? AND NOT (`+cardDAVPublicationHeld+`) ORDER BY p.id`, accountID)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
-	var ids []int64
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	return ids, rows.Err()
 }
 
 func cardDAVAutoPublishEligible(ctx context.Context, q contextRowQuerier, bookID, personID int64) (bool, error) {
@@ -1089,12 +1075,15 @@ func (s *Store) ListCardDAVPublicationPersonIDsContext(ctx context.Context, acco
     SELECT 1 FROM carddav_address_books WHERE account_id = ? AND is_write_target = TRUE AND is_subscribed = TRUE))`
 		args = append(args, accountID, accountID)
 	}
-	rows, err := s.db.QueryContext(ctx, query+` ORDER BY person_id`, args...)
+	return s.cardDAVPersonIDs(ctx, []int64{}, query+` ORDER BY person_id`, args...)
+}
+
+func (s *Store) cardDAVPersonIDs(ctx context.Context, ids []int64, query string, args ...any) ([]int64, error) {
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
-	ids := []int64{}
 	for rows.Next() {
 		var id int64
 		if err := rows.Scan(&id); err != nil {

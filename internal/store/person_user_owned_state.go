@@ -32,8 +32,9 @@ func (s *Store) personHasUserOwnedStateScopeTx(
 	policyClause := ""
 	if countPolicies {
 		policyClause = `
-			OR EXISTS (SELECT 1 FROM carddav_publication_optouts
-				WHERE person_id = persons.id)
+			OR EXISTS (SELECT 1 FROM carddav_publication_optouts o
+				JOIN carddav_address_books b ON b.id = o.address_book_id
+				WHERE o.person_id = persons.id AND b.publish_policy = 'all')
 			OR EXISTS (SELECT 1 FROM delivery_policies
 				WHERE person_id = persons.id)`
 	}

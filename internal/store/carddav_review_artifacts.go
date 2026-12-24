@@ -76,8 +76,7 @@ func (s *Store) ValidateCardDAVPendingCreateRetryContext(ctx context.Context, pe
 		}
 		var held bool
 		if err := tx.QueryRowContext(ctx, `SELECT (`+cardDAVPublicationHeld+`)
-			FROM persons p CROSS JOIN carddav_address_books b WHERE p.id = ? AND b.id = ?`,
-			current.PersonID, current.AddressBookID).Scan(&held); err != nil {
+			FROM persons p WHERE p.id = ?`, current.PersonID).Scan(&held); err != nil {
 			return err
 		}
 		if held {

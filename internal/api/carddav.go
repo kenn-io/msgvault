@@ -1426,6 +1426,8 @@ func (s *Server) writeCardDAVOperationError(
 		errors.Is(err, store.ErrCardDAVConflictNotFound),
 		errors.Is(err, store.ErrPersonNotFound):
 		writeError(w, http.StatusNotFound, "not_found", message)
+	case errors.Is(err, store.ErrCardDAVPublicationHeld):
+		writeError(w, http.StatusConflict, "carddav_publication_held", "Resolve this person's CardDAV conflict or identity review, then publish again.")
 	case errors.Is(err, store.ErrCardDAVRemoteProtected):
 		writeError(w, http.StatusConflict, "carddav_remote_protected", "The remote card would overwrite a value added in msgvault or another address book. Keep local, or restore that value in the address book and sync again.")
 	case errors.Is(err, store.ErrCardDAVRemoteInvalid):

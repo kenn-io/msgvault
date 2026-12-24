@@ -422,6 +422,10 @@ func TestPublishPolicyReconcilesSourceChangesUntilConflict(t *testing.T) {
 	_, err = svc.Sync(ctx, SyncOptions{})
 	require.NoError(t, err)
 	assert.Equal(t, puts, remote.puts)
+	setPublishPolicy(t, svc, book.ID, "manual")
+	_, err = svc.Sync(ctx, SyncOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, puts, remote.puts)
 	require.NoError(t, source.ResolveConflict(ctx, conflicts[0].ID, ResolutionKeepRemote))
 	_, err = svc.Sync(ctx, SyncOptions{})
 	require.NoError(t, err)
@@ -470,6 +474,7 @@ func TestPublishPolicyOptOutSurvivesSourceUnsubscribe(t *testing.T) {
 			require.NotNil(t, resource.PersonID)
 			id := *resource.PersonID
 			require.NoError(t, svc.UnpublishPerson(ctx, id))
+			setPublishPolicy(t, svc, book.ID, "all")
 			require.NoError(t, source.SetBookRoles(ctx, work.ID, BookRoles{}))
 			_, err = svc.store.GetPersonContext(ctx, id)
 			require.NoError(t, err)
@@ -477,7 +482,6 @@ func TestPublishPolicyOptOutSurvivesSourceUnsubscribe(t *testing.T) {
 			require.NoError(t, source.SetBookRoles(ctx, work.ID, BookRoles{Subscribed: true, LookupSource: true}))
 			_, err = source.Sync(ctx, SyncOptions{})
 			require.NoError(t, err)
-			setPublishPolicy(t, svc, book.ID, "all")
 			_, err = svc.Sync(ctx, SyncOptions{})
 			require.NoError(t, err)
 			reimport, err := svc.store.GetCardDAVResourceContext(ctx, work.ID, href)
@@ -496,26 +500,35 @@ func TestPublishPolicyOptOutSurvivesSourceUnsubscribe(t *testing.T) {
 }
 
 func TestPublishPolicyDeletionBeforeTargetSwitch(t *testing.T) {
-	ctx := t.Context()
-	svc, _, _ := newPolicyService(t)
-	source, remote, book := policySource(t, svc)
-	href := book.CanonicalURL + "alice"
-	remote.set(href, conflictCard("alice", "Alice"))
-	_, err := source.Sync(ctx, SyncOptions{})
-	require.NoError(t, err)
-	resource, err := svc.store.GetCardDAVResourceContext(ctx, book.ID, href)
-	require.NoError(t, err)
-	require.NotNil(t, resource.PersonID)
-	// Keep the imported profile locally when its source card disappears.
-	require.NoError(t, svc.UnpublishPerson(ctx, *resource.PersonID))
-	require.NoError(t, remote.Delete(ctx, href, remote.etags[href]))
-	_, err = source.Sync(ctx, SyncOptions{})
-	require.NoError(t, err)
-	_, err = svc.store.GetPersonContext(ctx, *resource.PersonID)
-	require.NoError(t, err)
+	for _, policy := range []string{"manual", "all"} {
+		t.Run(policy, func(t *testing.T) {
+			ctx := t.Context()
+			svc, _, target := newPolicyService(t)
+			setPublishPolicy(t, svc, target.ID, policy)
+			source, remote, book := policySource(t, svc)
+			href := book.CanonicalURL + "alice"
+			remote.set(href, conflictCard("alice", "Alice"))
+			_, err := source.Sync(ctx, SyncOptions{})
+			require.NoError(t, err)
+			resource, err := svc.store.GetCardDAVResourceContext(ctx, book.ID, href)
+			require.NoError(t, err)
+			require.NotNil(t, resource.PersonID)
 
-	setPublishPolicy(t, source, book.ID, "all")
-	_, err = source.Sync(ctx, SyncOptions{})
-	require.NoError(t, err)
-	assert.Empty(t, remote.cards)
+			require.NoError(t, svc.UnpublishPerson(ctx, *resource.PersonID))
+			require.NoError(t, remote.Delete(ctx, href, remote.etags[href]))
+			_, err = source.Sync(ctx, SyncOptions{})
+			require.NoError(t, err)
+			_, err = svc.store.GetPersonContext(ctx, *resource.PersonID)
+			if policy == "manual" {
+				require.ErrorIs(t, err, store.ErrPersonNotFound)
+				return
+			}
+			require.NoError(t, err)
+
+			setPublishPolicy(t, source, book.ID, "all")
+			_, err = source.Sync(ctx, SyncOptions{})
+			require.NoError(t, err)
+			assert.Empty(t, remote.cards)
+		})
+	}
 }
