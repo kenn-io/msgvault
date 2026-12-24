@@ -10,8 +10,9 @@ DARK_BACKGROUND_RESPONSE=$'\033]11;rgb:1a1a/1b1b/2626\033\\'
 
 mkdir -p "$OUTPUT_DIR"
 
-# Helper: wait until two consecutive ANSI captures match so no spinner or
-# partial redraw lands in an SVG.
+# Helper: wait until two consecutive ANSI captures match and show no loading
+# spinner, so no pending query or partial redraw lands in an SVG. Some loads
+# draw a spinner that never advances, so matching captures alone can be stale.
 wait_stable() {
     local timeout="${1:-15}"
     local elapsed=0
@@ -19,7 +20,7 @@ wait_stable() {
     local cur=""
     while true; do
         cur="$(tmux capture-pane -pet "$SESSION")"
-        if [[ -n "$prev" && "$cur" == "$prev" ]]; then
+        if [[ -n "$prev" && "$cur" == "$prev" && ! "$cur" =~ [⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] ]]; then
             return 0
         fi
         prev="$cur"
@@ -47,32 +48,19 @@ send() {
     tmux send-keys -t "$SESSION" "$@"
 }
 
-# Helper: poll tmux pane (plain text, no ANSI) until a pattern appears (or timeout)
+# Helper: poll tmux pane until a pattern appears (or timeout). Matches plain
+# text by default; pass -pet as the third argument to match ANSI output.
 wait_until() {
     local pattern="$1"
     local timeout="${2:-30}"
+    local flags="${3:--pt}"
     local elapsed=0
-    while ! tmux capture-pane -pt "$SESSION" | grep -Eq "$pattern"; do
+    while ! tmux capture-pane "$flags" "$SESSION" | grep -Eq "$pattern"; do
         sleep 0.5
         elapsed=$((elapsed + 1))
         if [[ $elapsed -ge $((timeout * 2)) ]]; then
             echo "  WARNING: timed out waiting for pattern: $pattern"
             tmux capture-pane -pt "$SESSION" >&2
-            return 1
-        fi
-    done
-}
-
-# Helper: poll ANSI pane output until a pattern appears (used for dark palette check)
-wait_until_ansi() {
-    local pattern="$1"
-    local timeout="${2:-30}"
-    local elapsed=0
-    while ! tmux capture-pane -pet "$SESSION" | grep -Eq "$pattern"; do
-        sleep 0.25
-        elapsed=$((elapsed + 1))
-        if [[ $elapsed -ge $((timeout * 4)) ]]; then
-            echo "  WARNING: timed out waiting for ANSI pattern: $pattern" >&2
             return 1
         fi
     done
@@ -100,7 +88,7 @@ send -l "$DARK_BACKGROUND_RESPONSE"
 wait_until "alex.chen@gmail.com"
 # Confirm the dark title bar background (#333333 -> 48;2;51;51;51 or 256-color 48;5;236)
 # has rendered before taking any screenshot.
-wait_until_ansi '48;(2;51;51;51|5;236)[;m]'
+wait_until '48;(2;51;51;51|5;236)[;m]' 30 -pet
 
 # 1. Senders view (default)
 sleep 0.5

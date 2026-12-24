@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
@@ -238,24 +239,20 @@ func TestResolveServeClock(t *testing.T) {
 		}
 	}
 
-	clock, ok, err := resolveServeClock(lookup(nil))
+	clock, err := resolveServeClock(lookup(nil))
 	require.NoError(err)
-	assert.False(ok)
-	assert.Nil(clock)
+	assert.WithinDuration(time.Now(), clock(), time.Minute)
 
-	clock, ok, err = resolveServeClock(lookup(map[string]string{serveFixedClockEnv: "  "}))
+	clock, err = resolveServeClock(lookup(map[string]string{serveFixedClockEnv: "  "}))
 	require.NoError(err)
-	assert.False(ok)
-	assert.Nil(clock)
+	assert.WithinDuration(time.Now(), clock(), time.Minute)
 
-	clock, ok, err = resolveServeClock(lookup(map[string]string{serveFixedClockEnv: "2026-01-15T07:00:00-05:00"}))
+	clock, err = resolveServeClock(lookup(map[string]string{serveFixedClockEnv: "2026-01-15T07:00:00-05:00"}))
 	require.NoError(err)
-	assert.True(ok)
 	require.NotNil(clock)
 	assert.Equal(time.Date(2026, 1, 15, 12, 0, 0, 0, time.UTC), clock())
 
-	_, ok, err = resolveServeClock(lookup(map[string]string{serveFixedClockEnv: "not-a-timestamp"}))
+	_, err = resolveServeClock(lookup(map[string]string{serveFixedClockEnv: "not-a-timestamp"}))
 	require.Error(err)
-	assert.False(ok)
 	assert.Contains(err.Error(), serveFixedClockEnv)
 }

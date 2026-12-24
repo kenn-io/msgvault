@@ -112,17 +112,19 @@ const (
 	serveFixedClockEnv   = "MSGVAULT_FIXED_CLOCK"
 )
 
-func resolveServeClock(lookup func(string) (string, bool)) (func() time.Time, bool, error) {
+// resolveServeClock returns the API clock: the instant in MSGVAULT_FIXED_CLOCK
+// when it is set, otherwise the wall clock.
+func resolveServeClock(lookup func(string) (string, bool)) (func() time.Time, error) {
 	raw, ok := lookup(serveFixedClockEnv)
 	if !ok || strings.TrimSpace(raw) == "" {
-		return nil, false, nil
+		return time.Now, nil
 	}
 	fixed, err := time.Parse(time.RFC3339, strings.TrimSpace(raw))
 	if err != nil {
-		return nil, false, fmt.Errorf("invalid %s %q: must be RFC3339 timestamp: %w", serveFixedClockEnv, raw, err)
+		return nil, fmt.Errorf("invalid %s %q: must be RFC3339 timestamp: %w", serveFixedClockEnv, raw, err)
 	}
 	fixedUTC := fixed.UTC()
-	return func() time.Time { return fixedUTC }, true, nil
+	return func() time.Time { return fixedUTC }, nil
 }
 
 // buildCacheSubprocessForRun is the daemon's staleness-derived build entry
@@ -1417,12 +1419,9 @@ func runServe(cmd *cobra.Command, args []string) error {
 			apiOpts.MCPEvents = eventsService
 		}
 	}
-	apiClock, hasFixedClock, err := resolveServeClock(os.LookupEnv)
+	apiOpts.Clock, err = resolveServeClock(os.LookupEnv)
 	if err != nil {
 		return err
-	}
-	if hasFixedClock {
-		apiOpts.Clock = apiClock
 	}
 	apiServer = api.NewServerWithOptions(apiOpts)
 	if finishUpgrade != nil {
