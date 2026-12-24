@@ -1024,7 +1024,7 @@ func TestExploreIdentityPredicateScopesPeopleGrouping(t *testing.T) {
 	t.Parallel()
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	source := b.AddSource("archive@example.com")
 	identityID := b.AddParticipant("identity@example.com", "example.com", "Identity")
 	otherID := b.AddParticipant("other@example.net", "example.net", "Other")
@@ -1106,7 +1106,7 @@ func TestExploreIncludesDirectSendersAndConversationMembership(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	beeper := b.AddSourceWithType("beeper@example.com", "beeper")
 	alice := b.AddPhoneParticipant("+15550000003", "Alice")
 	bob := b.AddPhoneParticipant("+15550000004", "Bob")
@@ -1640,7 +1640,7 @@ func TestExploreAdditionalDomainGroupsIntersectRatherThanUnion(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	source := b.AddSource("archive@example.com")
 	alice := b.AddParticipant("alice@domain-a.example", "domain-a.example", "Alice")
 	bob := b.AddParticipant("bob@domain-b.example", "domain-b.example", "Bob")
@@ -1739,6 +1739,12 @@ func TestExploreSenderLabelsUseEnvelopeAndDirectSender(t *testing.T) {
 	actual := make(map[int64]string)
 	for _, row := range fast.Rows {
 		actual[*row.AnchorMessageID] = row.SenderLabel
+		switch *row.AnchorMessageID {
+		case first, preferred, direct, chat, deleted:
+			assert.Equal(&alice, row.SenderParticipantID)
+		case unknown:
+			assert.Nil(row.SenderParticipantID)
+		}
 	}
 	assert.Equal(labels, actual)
 }

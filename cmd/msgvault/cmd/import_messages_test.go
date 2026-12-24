@@ -13,6 +13,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -74,7 +75,7 @@ func TestImportMessagesCommandFirstInvocationWhileDaemonBuildsCache(t *testing.T
 	assert := assert.New(t)
 
 	cfg := lifecycleTestConfig(t.TempDir())
-	cfg.Server.APIPort = freeTCPPort(t)
+	cfg.Server.APIPort = 0
 	cfg.Vector.Enabled = false
 	t.Setenv(daemonStartupCacheBuildEnv, "")
 	buildStarted := make(chan struct{})
@@ -89,7 +90,7 @@ func TestImportMessagesCommandFirstInvocationWhileDaemonBuildsCache(t *testing.T
 			return ctx.Err()
 		}
 		running.Do(func() { close(buildRunning) })
-		_, err := buildCacheAuto(ctx, cfg.DatabaseDSN(), cfg.AnalyticsDir())
+		_, err := cachebuild.BuildAuto(ctx, cfg.DatabaseDSN(), cfg.AnalyticsDir())
 		return err
 	})
 
@@ -120,7 +121,7 @@ func TestImportMessagesCommandFirstInvocationWhileDaemonBuildsCache(t *testing.T
 	case <-time.After(serveLifecycleTestTimeout):
 		require.FailNow("analytics cache build did not start")
 	}
-	waitForServeHealthBounded(t, cfg.Server.APIPort, serveErr)
+	waitForServeHealth(t, cfg.Data.DataDir, serveErr)
 
 	path := filepath.Join(t.TempDir(), "one.jsonl")
 	require.NoError(os.WriteFile(path, []byte(

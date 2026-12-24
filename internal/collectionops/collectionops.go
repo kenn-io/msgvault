@@ -127,9 +127,6 @@ func RemoveSources(ctx context.Context, st Store, name string, req SourcesReques
 }
 
 func Rename(ctx context.Context, st Store, req RenameRequest) (MutationResult, error) {
-	if strings.ContainsRune(req.Name, 0) || strings.ContainsRune(req.NewName, 0) {
-		return MutationResult{}, opserr.Invalid(errors.New("collection names must not contain NUL"))
-	}
 	if err := st.RenameCollectionContext(ctx, req.Name, req.NewName); err != nil {
 		return MutationResult{}, storeMutationError(err)
 	}

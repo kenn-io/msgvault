@@ -331,6 +331,10 @@ python3 -c "import json,os;print(*json.load(open(os.path.expanduser('~/.msgvault
 
 #### Headless Authorization
 
+To sign in again to an account msgvault already has, use **Reconnect** in the
+Web UI's [Sources](../web-ui.md#reconnect-gmail). It works from any computer
+and needs no port forwarding.
+
 Before printing the sign-in URL, msgvault binds `localhost:8089`. If another
 application is using that port, close it and retry.
 
@@ -357,6 +361,24 @@ curl -s 'http://localhost:8089/callback?PASTE_THE_REST_HERE'
 
 You can also authorize locally and copy the token to the server; see
 [Headless Server Setup](#headless-server-setup).
+
+#### Return to a remote Web UI
+
+**Reconnect** asks you to paste an address when Google can't return to the Web
+UI's own address. Google returns there directly, with nothing to paste, when
+either is true:
+
+- You open the Web UI on the computer running msgvault, at a loopback HTTP
+  address such as `http://127.0.0.1:8080`, with a **Desktop app** client.
+- The account uses a **Web application** client that lists the Web UI's root
+  URL, including its trailing slash, as an authorized redirect URI. Google
+  requires HTTPS for a remote address. After adding the URI, download the
+  client file again and replace the saved one.
+
+A refresh token belongs to the client that issued it, so every account that
+uses a client needs a new sign-in after you switch clients. A named
+[OAuth app](#google-workspace-accounts) limits the change to the accounts bound
+to it.
 
 ### Google setup troubleshooting
 

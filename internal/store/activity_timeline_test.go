@@ -37,6 +37,42 @@ func TestTimelinePersonExactUnicodeName(t *testing.T) {
 	}
 }
 
+func TestTimelineUnsavedLinkedNames(t *testing.T) {
+	f := storetest.New(t)
+	home := f.EnsureParticipant("home@example.test", "Ana Silva", "example.test")
+	work := f.EnsureParticipant("work@example.test", "Ana Silva", "example.test")
+	_, err := f.Store.LinkParticipants(home, work)
+	require.NoError(t, err)
+
+	matches, err := f.Store.ResolveTimelinePersonContext(t.Context(), "name", "Ana Silva", 2)
+	require.NoError(t, err)
+	require.Len(t, matches, 1)
+
+	other := f.EnsureParticipant("other@example.test", "Ana Silva", "example.test")
+	matches, err = f.Store.ResolveTimelinePersonContext(t.Context(), "name", "Silva", 2)
+	require.NoError(t, err)
+	require.Len(t, matches, 2)
+	assert.Equal(t, other, matches[1].ParticipantID)
+}
+
+func TestTimelinePersonLinkedName(t *testing.T) {
+	f := storetest.New(t)
+	work := f.EnsureParticipant("work@example.test", "Robert Smith", "example.test")
+	home := f.EnsureParticipant("home@example.test", "Bobby Smith", "example.test")
+	person, _, err := f.Store.CreatePersonFromParticipant(work)
+	require.NoError(t, err)
+	_, err = f.Store.LinkParticipants(work, home)
+	require.NoError(t, err)
+
+	for _, name := range []string{"Bobby", "Smith", "bobby smith"} {
+		matches, err := f.Store.ResolveTimelinePersonContext(t.Context(), "name", name, 10)
+		require.NoError(t, err)
+		require.Len(t, matches, 1, name)
+		assert.Equal(t, person.ID, matches[0].PersonID)
+		assert.Equal(t, "Robert Smith", matches[0].DisplayName)
+	}
+}
+
 func TestTimelineStoreBurstsScopeAndResolution(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
@@ -239,8 +275,11 @@ func TestTimelineStoreBurstsScopeAndResolution(t *testing.T) {
 	_, err = projector.RunOnce(t.Context())
 	require.NoError(err)
 
+	carolHome := f.EnsureParticipant("carol.home@example.test", "Carol", "example.test")
+	_, err = f.Store.LinkParticipants(carol, carolHome)
+	require.NoError(err)
 	carolPage, err := f.Store.ListTimelineBurstsContext(t.Context(), store.TimelineBurstQuery{
-		ParticipantID: carol, Descending: true, Limit: 10,
+		ParticipantID: carolHome, Descending: true, Limit: 10,
 	})
 	require.NoError(err)
 	require.Len(carolPage.Bursts, 1)
@@ -449,7 +488,10 @@ func TestTimelineStoreBurstsScopeAndResolution(t *testing.T) {
 		RawFormat: "granola_json",
 	})
 	require.NoError(err)
-	require.NoError(f.Store.ReplaceMessageRecipients(frankTrID, "to", []int64{frank}, []string{"Frank"}))
+	frankWork := f.EnsureParticipant("frank.work@example.test", "Frank", "example.test")
+	_, err = f.Store.LinkParticipants(frank, frankWork)
+	require.NoError(err)
+	require.NoError(f.Store.ReplaceMessageRecipients(frankTrID, "to", []int64{frankWork}, []string{"Frank"}))
 	_, err = projector.RunOnce(t.Context())
 	require.NoError(err)
 

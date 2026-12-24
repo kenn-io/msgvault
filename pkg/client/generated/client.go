@@ -719,6 +719,14 @@ type ClientInterface interface {
 	StartMailSignIn(ctx context.Context, options *StartMailSignInRequestOptions, reqEditors ...runtime.RequestEditorFn) (*StartMailSignInResponse, error)
 	StartMailSignInWithResponse(ctx context.Context, options *StartMailSignInRequestOptions, reqEditors ...runtime.RequestEditorFn) (*StartMailSignInResp, error)
 
+	// CompleteMailSignIn Return Google's code to a waiting sign-in
+	CompleteMailSignIn(ctx context.Context, options *CompleteMailSignInRequestOptions, reqEditors ...runtime.RequestEditorFn) (*CompleteMailSignInResponse, error)
+	CompleteMailSignInWithResponse(ctx context.Context, options *CompleteMailSignInRequestOptions, reqEditors ...runtime.RequestEditorFn) (*CompleteMailSignInResp, error)
+
+	// ReconnectGmailSource Sign in again to a Gmail source
+	ReconnectGmailSource(ctx context.Context, options *ReconnectGmailSourceRequestOptions, reqEditors ...runtime.RequestEditorFn) (*ReconnectGmailSourceResponse, error)
+	ReconnectGmailSourceWithResponse(ctx context.Context, options *ReconnectGmailSourceRequestOptions, reqEditors ...runtime.RequestEditorFn) (*ReconnectGmailSourceResp, error)
+
 	// McpEventsSubscribe Subscribe to native MCP Events
 	McpEventsSubscribe(ctx context.Context, options *McpEventsSubscribeRequestOptions, reqEditors ...runtime.RequestEditorFn) (*McpEventsSubscribeResponse, error)
 	McpEventsSubscribeWithResponse(ctx context.Context, options *McpEventsSubscribeRequestOptions, reqEditors ...runtime.RequestEditorFn) (*McpEventsSubscribeResp, error)
@@ -11942,6 +11950,120 @@ func (c *Client) StartMailSignIn(ctx context.Context, options *StartMailSignInRe
 	}
 
 	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/v1/mail-sign-in")
+	if err != nil {
+		return nil, fmt.Errorf("error executing request: %w", err)
+	}
+	return responseParser(ctx, resp)
+}
+
+// CompleteMailSignIn Return Google's code to a waiting sign-in
+func (c *Client) CompleteMailSignIn(ctx context.Context, options *CompleteMailSignInRequestOptions, reqEditors ...runtime.RequestEditorFn) (*CompleteMailSignInResponse, error) {
+	var err error
+	reqParams := runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/v1/mail-sign-in/callback",
+		Method:      "POST",
+		Options:     options,
+		ContentType: "application/json",
+	}
+
+	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+
+	responseParser := func(ctx context.Context, resp *runtime.Response) (*CompleteMailSignInResponse, error) {
+		bodyBytes := resp.Content
+		if resp.StatusCode != 200 {
+			target := new(CompleteMailSignInErrorResponse)
+			// Handle empty error response body gracefully - skip unmarshal if no content
+			if len(bodyBytes) > 0 {
+				if err = json.Unmarshal(bodyBytes, target); err != nil {
+					return nil, &runtime.ResponseDecodeError{
+						StatusCode:    resp.StatusCode,
+						ContentType:   resp.Headers.Get("Content-Type"),
+						ContentLength: len(bodyBytes),
+						TargetType:    "CompleteMailSignInErrorResponse",
+						Body:          bodyBytes,
+						Err:           err,
+					}
+				}
+			}
+			// Return error with (possibly empty) target
+			if errTarget, ok := any(*target).(error); ok {
+				return nil, runtime.NewClientAPIError(errTarget, runtime.WithStatusCode(resp.StatusCode))
+			}
+			return nil, runtime.NewClientAPIError(fmt.Errorf("API error (status %d): %v", resp.StatusCode, *target),
+				runtime.WithStatusCode(resp.StatusCode))
+		}
+		target := new(CompleteMailSignInResponse)
+		// Handle empty response body gracefully
+		if len(bodyBytes) == 0 {
+			return target, nil
+		}
+		if err = json.Unmarshal(bodyBytes, target); err != nil {
+			return nil, &runtime.ResponseDecodeError{
+				StatusCode:    resp.StatusCode,
+				ContentType:   resp.Headers.Get("Content-Type"),
+				ContentLength: len(bodyBytes),
+				TargetType:    "CompleteMailSignInResponse",
+				Body:          bodyBytes,
+				Err:           err,
+			}
+		}
+		return target, nil
+	}
+
+	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/v1/mail-sign-in/callback")
+	if err != nil {
+		return nil, fmt.Errorf("error executing request: %w", err)
+	}
+	return responseParser(ctx, resp)
+}
+
+// ReconnectGmailSource Sign in again to a Gmail source
+func (c *Client) ReconnectGmailSource(ctx context.Context, options *ReconnectGmailSourceRequestOptions, reqEditors ...runtime.RequestEditorFn) (*ReconnectGmailSourceResponse, error) {
+	var err error
+	reqParams := runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/v1/mail-sign-in/reconnect",
+		Method:      "POST",
+		Options:     options,
+		ContentType: "application/json",
+	}
+
+	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+
+	responseParser := func(ctx context.Context, resp *runtime.Response) (*ReconnectGmailSourceResponse, error) {
+		bodyBytes := resp.Content
+		if resp.StatusCode != 200 {
+			target := new(ReconnectGmailSourceErrorResponse)
+			// Handle empty error response body gracefully - skip unmarshal if no content
+			if len(bodyBytes) > 0 {
+				if err = json.Unmarshal(bodyBytes, target); err != nil {
+					return nil, &runtime.ResponseDecodeError{
+						StatusCode:    resp.StatusCode,
+						ContentType:   resp.Headers.Get("Content-Type"),
+						ContentLength: len(bodyBytes),
+						TargetType:    "ReconnectGmailSourceErrorResponse",
+						Body:          bodyBytes,
+						Err:           err,
+					}
+				}
+			}
+			// Return error with (possibly empty) target
+			if errTarget, ok := any(*target).(error); ok {
+				return nil, runtime.NewClientAPIError(errTarget, runtime.WithStatusCode(resp.StatusCode))
+			}
+			return nil, runtime.NewClientAPIError(fmt.Errorf("API error (status %d): %v", resp.StatusCode, *target),
+				runtime.WithStatusCode(resp.StatusCode))
+		}
+		result := ReconnectGmailSourceResponse(bodyBytes)
+		return &result, nil
+	}
+
+	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/v1/mail-sign-in/reconnect")
 	if err != nil {
 		return nil, fmt.Errorf("error executing request: %w", err)
 	}

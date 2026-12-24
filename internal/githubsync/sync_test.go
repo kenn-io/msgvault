@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -140,6 +141,67 @@ func TestSyncInlineReviewCommentsSearchableByFile(t *testing.T) {
 		"review_comment:33": "guide/harbor.md\n\nRename this file",
 		"review_comment:34": "guide/outdated.md:22\n\nFix ferry schedule",
 	}, bodies)
+}
+
+func TestSyncClearedReviewSummaryLeavesSearch(t *testing.T) {
+	var summary, note, etag string
+	client := fakeGitHub(t, map[string]http.HandlerFunc{
+		"/users/author/events": body(`[{"type":"PullRequestEvent","repo":{"id":123},"payload":{"action":"opened","number":8}}]`),
+		"/repositories/123/issues/8": func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("If-None-Match") == etag {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+			w.Header().Set("ETag", etag)
+			_, _ = fmt.Fprint(w, `{"id":20,"number":8,"title":"Guide edits","body":"Opening","user":{"login":"author"},"pull_request":{"url":"https://example.test/pulls/8"},"created_at":"2026-01-01T00:00:00Z"}`)
+		},
+		"/repositories/123/pulls/8": body(`{}`),
+		"/repositories/123/issues/8/timeline": func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = fmt.Fprintf(w, `[
+				{"id":30,"event":"reviewed","state":"commented","body":%q,"user":{"login":"reviewer"},"submitted_at":"2026-01-02T00:00:00Z"},
+				{"id":31,"event":"reviewed","state":"commented","body":"","user":{"login":"reviewer"},"submitted_at":"2026-01-02T00:00:01Z"}]`, summary)
+		},
+		"/repositories/123/pulls/8/comments": func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = fmt.Fprintf(w, `[{"id":40,"path":"guide/route.md","line":15,"body":%q,"user":{"login":"reviewer"},"created_at":"2026-01-02T00:00:00Z"}]`, note)
+		},
+	})
+	st := testutil.NewTestStore(t)
+	syncer := NewSyncer(st, client)
+
+	inline, review := []string{"review_comment:40"}, []string{"review:30"}
+	for i, step := range []struct {
+		name, summary, note string
+		hits                map[string][]string
+		archived            []string
+	}{
+		{"empty", "", "Mention ferries", map[string][]string{"ferries": inline}, []string{"issue:20", "review_comment:40"}},
+		{"added", "Use Westgate", "Mention ferries", map[string][]string{"Westgate": review, "ferries": inline}, []string{"issue:20", "review:30", "review_comment:40"}},
+		{"replaced", "Use Northgate", "Mention ferries", map[string][]string{"Westgate": nil, "Northgate": review, "ferries": inline}, []string{"issue:20", "review:30", "review_comment:40"}},
+		{"cleared", "", "Mention trams", map[string][]string{"Westgate": nil, "Northgate": nil, "ferries": nil, "trams": inline}, []string{"issue:20", "review:30", "review_comment:40"}},
+		{"restored", "Use Eastgate", "Mention trams", map[string][]string{"Northgate": nil, "Eastgate": review, "trams": inline}, []string{"issue:20", "review:30", "review_comment:40"}},
+	} {
+		summary, note, etag = step.summary, step.note, fmt.Sprintf(`"v%d"`, i)
+		result, err := syncer.Sync(t.Context())
+		require.NoError(t, err, step.name)
+		for query, want := range step.hits {
+			found, _, err := st.SearchMessagesContext(t.Context(), query, 0, 10)
+			require.NoError(t, err, "%s: %s", step.name, query)
+			var got []string
+			for _, message := range found {
+				got = append(got, message.SourceMessageID)
+			}
+			assert.Equal(t, want, got, "%s: %s", step.name, query)
+		}
+		known, err := st.MessageExistsBatchContext(t.Context(), result.SourceID, []string{"issue:20", "review:30", "review:31", "review_comment:40"})
+		require.NoError(t, err, step.name)
+		assert.ElementsMatch(t, step.archived, slices.Collect(maps.Keys(known)), step.name)
+		if step.name == "cleared" {
+			var text, snippet string
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT b.body_text, m.snippet FROM messages m JOIN message_bodies b ON b.message_id = m.id WHERE m.id = ?`), known["review:30"]).Scan(&text, &snippet))
+			assert.Equal(t, "commented", strings.TrimSpace(text))
+			assert.Equal(t, "commented", snippet)
+		}
+	}
 }
 
 func TestSyncPreservesIdentityChoices(t *testing.T) {
@@ -492,7 +554,7 @@ func TestArchiveSenderLogins(t *testing.T) {
 		messages[i].kind = "github_comment"
 		messages[i].sent = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	}
-	_, err = archiveMessages(t.Context(), messageimport.NewWriter(st, source, messageimport.WithSenderIdentifierType("github")), thread, "Example", messages)
+	_, err = archiveMessages(t.Context(), st, source.ID, messageimport.NewWriter(st, source, messageimport.WithSenderIdentifierType("github")), thread, "Example", messages)
 	require.NoError(t, err)
 	old, _, err := st.ParticipantByIdentifierContext(t.Context(), "github", "old")
 	require.NoError(t, err)

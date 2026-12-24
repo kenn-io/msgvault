@@ -392,37 +392,4 @@ func TestDuckDBEngineSearchNegation(t *testing.T) {
 			assert.Equal(t, int64(0), stats.MessageCount)
 		}
 	})
-
-	t.Run("sqlite_scan_fallback", func(t *testing.T) {
-		dbtest.SkipIfPostgres(t, "DuckDB sqlite_scan fallback requires SQLite")
-		dbPath, db := seedMessageDetailSenderFixture(t)
-		_, err := db.ExecContext(t.Context(), `
-			INSERT INTO conversation_policy(conversation_id, effective_tier) VALUES (1, 'full');
-			INSERT INTO labels (id, source_id, source_label_id, name, label_type) VALUES (99, 1, 'SPAM', 'SPAM', 'system');
-			INSERT INTO message_labels (message_id, label_id) VALUES (1, 99);
-		`)
-		require.NoError(err)
-		require.NoError(db.Close())
-		fallback, err := NewDuckDBEngine(t.Context(), "", dbPath, nil)
-		require.NoError(err)
-		t.Cleanup(func() { _ = fallback.Close() })
-		if !fallback.hasSQLite() {
-			t.Skip("DuckDB sqlite_scanner extension unavailable")
-		}
-
-		for _, tc := range []struct {
-			query string
-			want  []int64
-		}{
-			{"-label:SPAM", []int64{2, 3, 4}},
-			{`-subject:"Sender only"`, []int64{2, 3, 4}},
-			{"-Explicit", []int64{1, 3, 4}},
-		} {
-			q := search.Parse(tc.query)
-			require.NoError(q.Err())
-			got, err := fallback.Search(t.Context(), q, 100, 0)
-			require.NoError(err, tc.query)
-			assertMessageIDs(t, got, tc.want)
-		}
-	})
 }

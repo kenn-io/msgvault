@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	_ "github.com/mattn/go-sqlite3"
@@ -35,7 +36,7 @@ func TestHandleMediaFile(t *testing.T) {
 		require := require.New(t)
 		assert := assert.New(t)
 		opts := newOpts(t)
-		rel, hash, size := imp.handleMediaFile(t.Context(), media("photo.jpg"), opts)
+		rel, hash, size := imp.handleMediaFile(t.Context(), media("photo.jpg"), opts, &ImportSummary{})
 		// Storage paths are slash-separated on every platform.
 		assert.Equal(wantHash[:2]+"/"+wantHash, rel)
 		assert.Equal(wantHash, hash)
@@ -46,18 +47,72 @@ func TestHandleMediaFile(t *testing.T) {
 		assert.Equal(content, got)
 	})
 
+	t.Run("prefers the original path when both files exist", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "Media")
+		require.NoError(t, os.MkdirAll(filepath.Join(dir, "Media"), 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "Media", "photo.jpg"), content, 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "photo.jpg"), []byte("other photo"), 0o600))
+		opts := ImportOptions{MediaDir: dir, AttachmentsDir: t.TempDir()}
+		_, hash, _ := imp.handleMediaFile(t.Context(), media("Media/photo.jpg"), opts, &ImportSummary{})
+		assert.Equal(t, wantHash, hash)
+	})
+
+	t.Run("falls back to filename when the stripped path is a directory", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "Media")
+		require.NoError(t, os.MkdirAll(filepath.Join(dir, "Images", "photo.jpg"), 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "photo.jpg"), content, 0o600))
+		opts := ImportOptions{MediaDir: dir, AttachmentsDir: t.TempDir()}
+		_, hash, _ := imp.handleMediaFile(t.Context(), media("Media/Images/photo.jpg"), opts, &ImportSummary{})
+		assert.Equal(t, wantHash, hash)
+	})
+
+	t.Run("falls back to filename when the stripped path is a symlink", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "Media")
+		require.NoError(t, os.MkdirAll(filepath.Join(dir, "Images"), 0o700))
+		flat := filepath.Join(dir, "photo.jpg")
+		require.NoError(t, os.WriteFile(flat, content, 0o600))
+		if err := os.Symlink(flat, filepath.Join(dir, "Images", "photo.jpg")); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+		opts := ImportOptions{MediaDir: dir, AttachmentsDir: t.TempDir()}
+		_, hash, _ := imp.handleMediaFile(t.Context(), media("Media/Images/photo.jpg"), opts, &ImportSummary{})
+		assert.Equal(t, wantHash, hash)
+	})
+
+	t.Run("tries the stripped path when the inner Media is a file", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "Media")
+		require.NoError(t, os.MkdirAll(filepath.Join(dir, "Images"), 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "Media"), nil, 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "Images", "photo.jpg"), content, 0o600))
+		opts := ImportOptions{MediaDir: dir, AttachmentsDir: t.TempDir()}
+		_, hash, _ := imp.handleMediaFile(t.Context(), media("Media/Images/photo.jpg"), opts, &ImportSummary{})
+		assert.Equal(t, wantHash, hash)
+	})
+
 	t.Run("returns empty for missing media file", func(t *testing.T) {
 		opts := newOpts(t)
-		rel, hash, size := imp.handleMediaFile(t.Context(), media("nope.jpg"), opts)
+		summary := &ImportSummary{}
+		rel, hash, size := imp.handleMediaFile(t.Context(), media("nope.jpg"), opts, summary)
+		assert.Equal(t, int64(1), summary.MediaMissing)
 		assert.Empty(t, rel)
 		assert.Empty(t, hash)
 		assert.Zero(t, size)
 	})
 
+	t.Run("counts failed lookups when media directory is a file", func(t *testing.T) {
+		opts := newOpts(t)
+		opts.MediaDir = filepath.Join(opts.MediaDir, "photo.jpg")
+		summary := &ImportSummary{}
+		imp.handleMediaFile(t.Context(), media("Images/photo.jpg"), opts, summary)
+		assert.Equal(t, int64(1), summary.MediaMissing)
+	})
+
 	t.Run("returns empty for oversized media file", func(t *testing.T) {
 		opts := newOpts(t)
 		opts.MaxMediaFileSize = 4
-		rel, hash, size := imp.handleMediaFile(t.Context(), media("photo.jpg"), opts)
+		summary := &ImportSummary{}
+		rel, hash, size := imp.handleMediaFile(t.Context(), media("photo.jpg"), opts, summary)
+		assert.Zero(t, summary.MediaMissing)
 		assert.Empty(t, rel)
 		assert.Empty(t, hash)
 		assert.Zero(t, size)
@@ -68,9 +123,10 @@ func TestImportClassifiesStoredMediaAttachments(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	mediaDir := t.TempDir()
+	mediaDir := filepath.Join(t.TempDir(), "Media")
+	require.NoError(os.MkdirAll(filepath.Join(mediaDir, "WhatsApp Documents"), 0o700))
 	attachmentsDir := t.TempDir()
-	require.NoError(os.WriteFile(filepath.Join(mediaDir, "report.pdf"), []byte("document bytes"), 0o600))
+	require.NoError(os.WriteFile(filepath.Join(mediaDir, "WhatsApp Documents", "report.pdf"), []byte("document bytes"), 0o600))
 	require.NoError(os.WriteFile(filepath.Join(mediaDir, "sticker.webp"), []byte("sticker bytes"), 0o600))
 
 	waDBPath := filepath.Join(t.TempDir(), "msgstore.db")
@@ -101,7 +157,7 @@ func TestImportClassifiesStoredMediaAttachments(t *testing.T) {
 			(100, 10, 1, 'document-message', NULL, 1000, 13, NULL, 0, 0),
 			(101, 10, 1, 'sticker-message', NULL, 2000, 90, NULL, 0, 0);
 		INSERT INTO message_media VALUES
-			(100, 'application/pdf', 0, 'report.pdf', NULL, NULL, NULL),
+			(100, 'application/pdf', 0, 'Media/WhatsApp Documents/report.pdf', NULL, NULL, NULL),
 			(101, 'image/webp', 999, 'sticker.webp', NULL, NULL, NULL);
 	`)
 	require.NoError(err)
@@ -115,6 +171,7 @@ func TestImportClassifiesStoredMediaAttachments(t *testing.T) {
 	require.NoError(err)
 	assert.Equal(int64(2), summary.AttachmentsFound)
 	assert.Equal(int64(2), summary.MediaCopied)
+	assert.Zero(summary.MediaMissing)
 
 	rows, err := st.DB().QueryContext(t.Context(), `
 		SELECT a.filename, a.attachment_role, a.role_source, a.size,
@@ -148,4 +205,47 @@ func TestImportClassifiesStoredMediaAttachments(t *testing.T) {
 		sourcePartKey: "whatsapp:media",
 		size:          int64(len("sticker bytes")),
 	}, got[1])
+}
+
+func TestImportMediaCaptionSnippet(t *testing.T) {
+	ctx := t.Context()
+	long := strings.Repeat("界", 100)
+	path := createGroupParticipantsImportFixture(t, func(db *sql.DB) {
+		_, err := db.ExecContext(ctx, `
+			UPDATE message SET text_data = NULL WHERE _id = 100;
+			INSERT INTO message VALUES (300, 10, 0, 'video', 3, 1699999999000, 2, '', 0, 0);
+			INSERT INTO message_media (message_row_id, mime_type, media_caption) VALUES
+				(100, 'image/jpeg', 'Our new kitchen'),
+				(200, 'image/jpeg', 'Extra caption'),
+				(300, 'video/mp4', ?);`, long+"!")
+		require.NoError(t, err)
+	})
+	st := testutil.NewTestStore(t)
+	opts := DefaultOptions()
+	opts.Phone = "+12025550123"
+	imp := NewImporter(st, nil)
+	check := func() {
+		t.Helper()
+		summary, err := imp.Import(ctx, path, opts)
+		require.NoError(t, err)
+		require.Zero(t, summary.Errors)
+		for key, want := range map[string]string{
+			"message-incoming":     "Our new kitchen",
+			"message-second-group": "second group message",
+			"video":                long,
+		} {
+			var got sql.NullString
+			err := st.DB().QueryRowContext(ctx, st.Rebind("SELECT snippet FROM messages WHERE source_id = ? AND source_message_id = ?"), summary.SourceID, key).Scan(&got)
+			require.NoError(t, err)
+			assert.Equal(t, want, got.String, key)
+		}
+		var preview sql.NullString
+		err = st.DB().QueryRowContext(ctx, st.Rebind(`SELECT last_message_preview FROM conversations WHERE source_id = ? AND title = ?`), summary.SourceID, "Example Group One").Scan(&preview)
+		require.NoError(t, err)
+		assert.Equal(t, "Our new kitchen", preview.String)
+	}
+	check()
+	_, err := st.DB().ExecContext(ctx, "UPDATE messages SET snippet = NULL WHERE source_message_id = 'message-incoming'")
+	require.NoError(t, err)
+	check()
 }

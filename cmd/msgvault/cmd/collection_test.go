@@ -280,7 +280,7 @@ func runCollectionCommand(t *testing.T, dir string, args ...string) string {
 	return stdout.String()
 }
 
-func TestCollectionRenameDotSegments(t *testing.T) {
+func TestCollectionMutationPathSegments(t *testing.T) {
 	dir := t.TempDir()
 	st := testutil.NewTestStore(t)
 	src, err := st.GetOrCreateSource("mbox", "alice@example.test")
@@ -290,6 +290,13 @@ func TestCollectionRenameDotSegments(t *testing.T) {
 	_, err = st.CreateCollection("sources", "", []int64{src.ID})
 	require.NoError(t, err)
 	startStoreAPIDaemon(t, dir, st, nil)
+
+	ctx := testInvocationContext(t.Context(), lifecycleTestConfig(dir), invocationOptions{useLocal: true})
+	client, _, err := OpenHTTPStore(ctx)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, client.Close()) })
+	_, err = client.RemoveCLICollectionSources(ctx, "", daemonclient.CLICollectionSourcesRequest{Accounts: []string{src.Identifier}})
+	require.ErrorIs(t, err, store.ErrCollectionNameRequired)
 
 	out := runCollectionCommand(t, dir, "rename", " Team ", " . ")
 	assert.Equal(t, "Renamed collection \"Team\" to \".\".\n", out)

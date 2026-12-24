@@ -183,7 +183,7 @@ func TestRepairArchiveRewritesStaleDerivedRows(t *testing.T) {
 		FROM messages m JOIN message_bodies b ON b.message_id = m.id
 		WHERE m.source_message_id = 'html1'`).Scan(&body, &snippet, &html))
 	assert.Equal(`<p>hello <a href="https://example.com" rel="noopener noreferrer">there</a></p><br>🎤 transcript: source words`, html)
-	assert.Equal("hello there\n🎤 transcript: source words", body)
+	assert.Equal("hello there (https://example.com)\n🎤 transcript: source words", body)
 	assert.Equal(body, snippet)
 
 	// The forwarded link keeps its share URL and is excluded from standalone
@@ -266,7 +266,7 @@ func TestRepairArchiveRollsBackDerivedTextTogether(t *testing.T) {
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT b.body_text FROM messages m
 		JOIN message_bodies b ON b.message_id = m.id
 		WHERE m.source_message_id = 'html1'`).Scan(&body))
-	assert.Equal("hello there", body)
+	assert.Equal("hello there (https://example.com)", body)
 }
 
 func TestRepairSourceResumesFromLastSuccessfulRowAfterFailure(t *testing.T) {
@@ -361,8 +361,8 @@ func TestRepairArchiveRefreshesSnippetAndFTSWhenBodyIsCurrent(t *testing.T) {
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT b.body_text, COALESCE(m.snippet, '')
 		FROM messages m JOIN message_bodies b ON b.message_id = m.id
 		WHERE m.id = ?`, messageID).Scan(&body, &snippet))
-	assert.Equal("hello there", body)
-	assert.Equal("hello there", snippet, "repair must refresh a stale snippet independently of body drift")
+	assert.Equal("hello there (https://example.com)", body)
+	assert.Equal("hello there (https://example.com)", snippet, "repair must refresh a stale snippet independently of body drift")
 
 	var ftsHits int
 	require.NoError(st.DB().QueryRowContext(
@@ -512,7 +512,7 @@ func TestSyncHealsRowsFromAnOlderBuild(t *testing.T) {
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT b.body_text FROM messages m
 		JOIN message_bodies b ON b.message_id = m.id
 		WHERE m.source_message_id = 'html1'`).Scan(&body))
-	assert.Equal("hello there", body)
+	assert.Equal("hello there (https://example.com)", body)
 
 	// The ledger now records the pass, so the next sync must not redo it.
 	next, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal"})

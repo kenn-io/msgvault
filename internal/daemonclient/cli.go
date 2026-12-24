@@ -172,6 +172,7 @@ type CLIInitDB struct {
 }
 
 type CLISearchRequest struct {
+	SourceID       int64
 	IncludeSnippet bool
 	Query          string
 	Account        string
@@ -891,10 +892,12 @@ func (c *Client) GetCLIStats(
 	ctx context.Context,
 	account string,
 	collection string,
+	sourceID int64,
 ) (*CLIStats, error) {
 	resp, err := APIResponse(c, func(client *apiclient.Client) (*generated.GetCLIStatsResp, error) {
 		return client.GetCLIStatsWithResponse(ctx, &generated.GetCLIStatsRequestOptions{
 			Query: &generated.GetCLIStatsQuery{
+				SourceID:   optionalPositiveInt64Value(sourceID),
 				Account:    optionalString(account),
 				Collection: optionalString(collection),
 			},
@@ -913,6 +916,7 @@ func (c *Client) GetCLISearch(ctx context.Context, req CLISearchRequest) (*CLISe
 	resp, err := APIResponse(c, func(client *apiclient.Client) (*generated.SearchCLIResp, error) {
 		return client.SearchCLIWithResponse(ctx, &generated.SearchCLIRequestOptions{
 			Query: &generated.SearchCLIQuery{
+				SourceID:       optionalPositiveInt64Value(req.SourceID),
 				Q:              req.Query,
 				IncludeSnippet: optionalBool(req.IncludeSnippet),
 				Account:        optionalString(req.Account),
@@ -1194,15 +1198,17 @@ func (c *Client) RenameCLICollection(
 	return cliCollectionMutationResultFromGenerated(resp.JSON200), nil
 }
 
-// PathEscape leaves dot segments intact, so ServeMux would redirect the mutation.
-func collectionPathSegment(name string) string {
+// ServeMux redirects empty and dot segments, which can target a different collection.
+func collectionPathSegment(name string) (string, error) {
 	switch name {
+	case "":
+		return "", opserr.Invalid(collectionops.ErrNameRequired)
 	case ".":
-		return "%2E"
+		return "%2E", nil
 	case "..":
-		return "%2E%2E"
+		return "%2E%2E", nil
 	default:
-		return url.PathEscape(name)
+		return url.PathEscape(name), nil
 	}
 }
 
@@ -1211,9 +1217,13 @@ func (c *Client) AddCLICollectionSources(
 	name string,
 	req CLICollectionSourcesRequest,
 ) (*CLICollectionMutationResult, error) {
+	segment, err := collectionPathSegment(name)
+	if err != nil {
+		return nil, err
+	}
 	resp, err := CLIResponse(c, func(client *apiclient.Client) (*generated.AddCLICollectionSourcesResp, error) {
 		return client.AddCLICollectionSourcesWithResponse(ctx, &generated.AddCLICollectionSourcesRequestOptions{
-			PathParams: &generated.AddCLICollectionSourcesPath{Name: collectionPathSegment(name)},
+			PathParams: &generated.AddCLICollectionSourcesPath{Name: segment},
 			Body:       &generated.AddCLICollectionSourcesBody{Accounts: req.Accounts},
 		})
 	})
@@ -1228,9 +1238,13 @@ func (c *Client) RemoveCLICollectionSources(
 	name string,
 	req CLICollectionSourcesRequest,
 ) (*CLICollectionMutationResult, error) {
+	segment, err := collectionPathSegment(name)
+	if err != nil {
+		return nil, err
+	}
 	resp, err := CLIResponse(c, func(client *apiclient.Client) (*generated.RemoveCLICollectionSourcesResp, error) {
 		return client.RemoveCLICollectionSourcesWithResponse(ctx, &generated.RemoveCLICollectionSourcesRequestOptions{
-			PathParams: &generated.RemoveCLICollectionSourcesPath{Name: collectionPathSegment(name)},
+			PathParams: &generated.RemoveCLICollectionSourcesPath{Name: segment},
 			Body:       &generated.RemoveCLICollectionSourcesBody{Accounts: req.Accounts},
 		})
 	})
@@ -1244,9 +1258,13 @@ func (c *Client) DeleteCLICollection(
 	ctx context.Context,
 	name string,
 ) (*CLICollectionMutationResult, error) {
+	segment, err := collectionPathSegment(name)
+	if err != nil {
+		return nil, err
+	}
 	resp, err := CLIResponse(c, func(client *apiclient.Client) (*generated.DeleteCLICollectionResp, error) {
 		return client.DeleteCLICollectionWithResponse(ctx, &generated.DeleteCLICollectionRequestOptions{
-			PathParams: &generated.DeleteCLICollectionPath{Name: collectionPathSegment(name)},
+			PathParams: &generated.DeleteCLICollectionPath{Name: segment},
 		})
 	})
 	if err != nil {

@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/search"
+	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil/dbtest"
 )
@@ -279,78 +280,6 @@ func TestDuckDBEngine_SearchFromAddrs(t *testing.T) {
 	}
 }
 
-// TestDuckDBEngine_SearchListIDFallback catches the sqlite_scan fallback
-// silently ignoring List-Id predicates before it ranks result rows.
-func TestDuckDBEngine_SearchListIDFallback(t *testing.T) {
-	dbtest.SkipIfPostgres(t, "SQLite fixtures require SQLite")
-	t.Parallel()
-	assert := assert.New(t)
-	require := require.New(t)
-	ctx := t.Context()
-	dbPath := filepath.Join(t.TempDir(), "list-id.db")
-	db, err := sql.Open("sqlite3", dbPath)
-	require.NoError(err, "open SQLite fixture")
-	t.Cleanup(func() { _ = db.Close() })
-
-	schema, err := os.ReadFile("../store/schema.sql")
-	require.NoError(err, "read schema")
-	_, err = db.ExecContext(t.Context(), string(schema))
-	require.NoError(err, "initialize schema")
-	_, err = db.ExecContext(t.Context(), `
-		INSERT INTO sources (id, source_type, identifier) VALUES (1, 'gmail', 'list@example.test');
-		INSERT INTO conversations (id, source_id, source_conversation_id, conversation_type, title)
-			VALUES (1, 1, 'list-thread', 'email_thread', 'List thread');
-		INSERT INTO messages (
-			id, conversation_id, source_id, source_message_id, message_type,
-			sent_at, subject, snippet, size_estimate, has_attachments, attachment_count, list_id
-		) VALUES
-			(1, 1, 1, 'matching', 'email', '2024-04-10 10:00:00', 'shared list announcement', '', 1, 0, 0, '<Announce.Shared.example.org>'),
-			(2, 1, 1, 'announce-only', 'email', '2024-04-11 10:00:00', 'shared list digest', '', 1, 0, 0, '<announce.example.net>'),
-			(3, 1, 1, 'literal', 'email', '2024-04-12 10:00:00', 'literal list marker', '', 1, 0, 0, '<Ops%_Team\Archive.example.org>'),
-			(4, 1, 1, 'unicode', 'email', '2024-04-13 10:00:00', 'unicode list marker', '', 1, 0, 0, '<ÉCOLE.example.org>'),
-			(5, 1, 1, 'missing', 'email', '2024-04-14 10:00:00', 'without list id', '', 1, 0, 0, NULL);`)
-	require.NoError(err, "seed messages")
-
-	engine, err := NewDuckDBEngine(t.Context(), "", dbPath, nil)
-	require.NoError(err, "NewDuckDBEngine")
-	t.Cleanup(func() { _ = engine.Close() })
-	if !engine.hasSQLite() {
-		t.Skip("DuckDB sqlite_scanner extension unavailable")
-	}
-
-	assertIDs := func(q *search.Query, want ...int64) {
-		t.Helper()
-		results, err := engine.Search(ctx, q, 100, 0)
-		require.NoError(err, "Search")
-		got := make([]int64, len(results))
-		for i, result := range results {
-			got[i] = result.ID
-		}
-		assert.ElementsMatch(want, got)
-	}
-
-	assertIDs(&search.Query{ListIDs: []string{"ANNOUNCE"}}, 1, 2)
-	assertIDs(&search.Query{ListIDs: []string{"announce", "shared"}}, 1)
-	assertIDs(&search.Query{ListIDs: []string{"ops%_team"}}, 3)
-	assertIDs(&search.Query{ListIDs: []string{"ops%_team\\archive"}}, 3)
-	assertIDs(&search.Query{ListIDs: []string{"école"}}, 4)
-
-	before, err := engine.Search(ctx, &search.Query{TextTerms: []string{"shared"}}, 100, 0)
-	require.NoError(err, "Search before List-Id narrowing")
-	after, err := engine.Search(ctx, &search.Query{TextTerms: []string{"shared"}, ListIDs: []string{"announce"}}, 100, 0)
-	require.NoError(err, "Search after List-Id narrowing")
-	beforeIDs := make([]int64, len(before))
-	afterIDs := make([]int64, len(after))
-	for i, result := range before {
-		beforeIDs[i] = result.ID
-	}
-	for i, result := range after {
-		afterIDs[i] = result.ID
-	}
-	assert.Equal([]int64{2, 1}, beforeIDs)
-	assert.Equal(beforeIDs, afterIDs, "List-Id narrowing preserves DuckDB fallback order")
-}
-
 // TestDuckDBEngine_SQLiteEngineFTSCacheReuse verifies that the FTS availability
 // cache is checked once and reused across multiple Search calls.
 //
@@ -522,45 +451,6 @@ func TestDuckDBEngine_SearchDeletionScope(t *testing.T) {
 
 	assertSearchDeletionScopes(t, engine,
 		[]int64{3, 4, 5}, []int64{1}, []int64{1, 3, 4, 5})
-}
-
-// TestDuckDBEngine_SearchDeletionScopeSQLiteScanner exercises the alternate
-// DuckDB sqlite_scanner path instead of the direct SQLite delegation.
-func TestDuckDBEngine_SearchDeletionScopeSQLiteScanner(t *testing.T) {
-	dbtest.SkipIfPostgres(t, "SQLite fixtures require SQLite")
-	t.Parallel()
-	require := require.New(t)
-	dbPath := filepath.Join(t.TempDir(), "scope.db")
-	db, err := sql.Open("sqlite3", dbPath)
-	require.NoError(err, "open sqlite")
-	schema, err := os.ReadFile("../store/schema.sql")
-	require.NoError(err, "read schema")
-	_, err = db.ExecContext(t.Context(), string(schema))
-	require.NoError(err, "create schema")
-	_, err = db.ExecContext(t.Context(), `
-		INSERT INTO sources (id, source_type, identifier) VALUES (1, 'gmail', 'scope@example.com');
-		INSERT INTO conversations (id, source_id, source_conversation_id, conversation_type, title)
-			VALUES (1, 1, 'scope-thread', 'email_thread', 'Scope');
-		INSERT INTO messages (
-			id, conversation_id, source_id, source_message_id, message_type,
-			sent_at, subject, snippet, size_estimate, has_attachments, attachment_count,
-			deleted_at, deleted_from_source_at
-		) VALUES
-			(1, 1, 1, 'scope-deleted', 'email', '2024-04-10 10:00:00', 'scope needle', '', 100, 0, 0, NULL, '2024-04-12 10:00:00'),
-			(2, 1, 1, 'scope-dedup', 'email', '2024-04-11 10:00:00', 'scope needle', '', 100, 0, 0, '2024-04-12 10:00:00', NULL),
-			(3, 1, 1, 'scope-live', 'email', '2024-04-12 10:00:00', 'scope needle', '', 100, 0, 0, NULL, NULL);
-	`)
-	require.NoError(err, "seed sqlite")
-	require.NoError(db.Close(), "close sqlite")
-
-	engine, err := NewDuckDBEngine(t.Context(), "", dbPath, nil)
-	require.NoError(err, "NewDuckDBEngine")
-	t.Cleanup(func() { _ = engine.Close() })
-	if !engine.hasSQLite() {
-		t.Skip("DuckDB sqlite_scanner extension unavailable")
-	}
-
-	assertSearchDeletionScopes(t, engine, []int64{3}, []int64{1}, []int64{1, 3})
 }
 
 func assertSearchDeletionScopes(t *testing.T, engine Engine, activeIDs, deletedIDs, anyIDs []int64) {
@@ -1965,7 +1855,7 @@ func TestDuckDBEngine_SearchFastMessageTypeFilter(t *testing.T) {
 	assert.Equal("lunch plan", withText[0].Subject)
 }
 
-func TestDuckDBEngine_SearchFallbackMessageTypeEmailIncludesLegacyRows(t *testing.T) {
+func TestSQLiteEngine_SearchMessageTypeEmailIncludesLegacyRows(t *testing.T) {
 	dbtest.SkipIfPostgres(t, "SQLite fixtures require SQLite")
 	t.Parallel()
 	require := require.New(t)
@@ -1992,14 +1882,8 @@ func TestDuckDBEngine_SearchFallbackMessageTypeEmailIncludesLegacyRows(t *testin
 			(3, 1, 1, 'typed-sms', 'sms', '2024-04-12 10:00:00', 'ducklegacy sms', 'ducklegacy', 100, 0, 0);
 	`)
 	require.NoError(err, "seed sqlite")
-	require.NoError(db.Close(), "close sqlite")
-
-	engine, err := NewDuckDBEngine(t.Context(), "", dbPath, nil)
-	require.NoError(err, "NewDuckDBEngine")
-	defer func() { _ = engine.Close() }()
-	if !engine.hasSQLite() {
-		t.Skip("DuckDB sqlite_scanner extension unavailable")
-	}
+	t.Cleanup(func() { _ = db.Close() })
+	engine := NewSQLiteEngine(db)
 
 	results, err := engine.Search(t.Context(), search.Parse("message_type:email ducklegacy"), 100, 0)
 	require.NoError(err, "Search")
@@ -2077,7 +1961,7 @@ func TestDuckDBOffsetDateBoundsMatchSQLite(t *testing.T) {
 	{
 		require := require.New(t)
 		var err error
-		db, err = sql.Open("sqlite3", dbPath)
+		db, err = sql.Open(sqliteutil.DriverName(), dbPath)
 		require.NoError(err)
 		t.Cleanup(func() { _ = db.Close() })
 		schema, err := os.ReadFile("../store/schema.sql")
@@ -2131,20 +2015,10 @@ func TestDuckDBOffsetDateBoundsMatchSQLite(t *testing.T) {
 	builder.SetEmptyAttachments()
 	parquetEngine := builder.BuildEngine()
 
-	t.Run("search fallback", func(t *testing.T) {
+	t.Run("search", func(t *testing.T) {
 		want, err := sqliteEngine.Search(ctx, parsed, 50, 0)
 		require.NoError(t, err)
 		assertSubjects(t, want, "inside bound")
-
-		duckSearch, err := NewDuckDBEngine(t.Context(), "", dbPath, nil)
-		require.NoError(t, err)
-		defer func() { _ = duckSearch.Close() }()
-		if !duckSearch.hasSQLite() {
-			t.Skip("DuckDB sqlite_scanner extension unavailable")
-		}
-		got, err := duckSearch.Search(ctx, parsed, 50, 0)
-		require.NoError(t, err)
-		assertSubjects(t, got, "inside bound")
 	})
 
 	t.Run("fast", func(t *testing.T) {
@@ -4928,7 +4802,7 @@ func TestDuckDBFilenameFilterParquet(t *testing.T) {
 	b.AddAttachment(other, 10, "界.csv")
 	analyticsDir, cleanup := b.Build()
 	t.Cleanup(cleanup)
-	engine, err := NewDuckDBEngine(t.Context(), analyticsDir, "", nil, DuckDBOptions{DisableSQLiteScanner: true})
+	engine, err := NewDuckDBEngine(t.Context(), analyticsDir, "", nil)
 	require.NoError(err)
 	t.Cleanup(func() { assert.NoError(engine.Close()) })
 
@@ -4975,4 +4849,41 @@ func TestDuckDBEngine_AggregateByRecipient_CountsMessageOnceAcrossRoles(t *testi
 	assert.Equal(t, "reader@example.net", rows[0].Key)
 	assert.Equal(t, int64(len(listed)), rows[0].Count)
 	assert.Equal(t, int64(1000), rows[0].TotalSize)
+}
+
+func TestDuckDBLabelAggregateMergedMessages(t *testing.T) {
+	t.Parallel()
+	b := NewTestDataBuilder(t)
+	src := b.AddSource("owner@example.com")
+	first, second := b.AddLabel("Work"), b.AddLabel("work")
+	mail := b.AddMessage(MessageOpt{SourceID: src, SizeEstimate: 100})
+	b.AddAttachment(mail, 30, "file.txt")
+	chat := b.AddMessage(MessageOpt{SourceID: src, MessageType: "sms"})
+	for _, id := range []int64{mail, chat} {
+		b.AddMessageLabel(id, first)
+		b.AddMessageLabel(id, second)
+	}
+	b.AddMessageLabel(b.AddMessage(MessageOpt{SourceID: src, SizeEstimate: 200}), second)
+	engine := b.BuildEngine()
+	stats, err := engine.GetTotalStats(t.Context(), StatsOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), stats.LabelCount)
+	stats, err = engine.GetTextStats(t.Context(), TextStatsOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), stats.LabelCount)
+	opts := DefaultAggregateOptions()
+	rows, err := engine.Aggregate(t.Context(), ViewLabels, opts)
+	require.NoError(t, err)
+	assertAggregateCounts(t, rows, map[string]int64{"Work": 2})
+	row := requireAggregateRow(t, rows, "Work")
+	assert.Equal(t, int64(300), row.TotalSize)
+	assert.Equal(t, int64(1), row.AttachmentCount)
+	assert.Equal(t, int64(30), row.AttachmentSize)
+	opts.SearchQuery = "wor"
+	rows, err = engine.SubAggregate(t.Context(), MessageFilter{SourceID: &src}, ViewLabels, opts)
+	require.NoError(t, err)
+	assertAggregateCounts(t, rows, map[string]int64{"Work": 2})
+	rows, err = engine.TextAggregate(t.Context(), TextViewLabels, TextAggregateOptions{})
+	require.NoError(t, err)
+	assertAggregateCounts(t, rows, map[string]int64{"Work": 1})
 }

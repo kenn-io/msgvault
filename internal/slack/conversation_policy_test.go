@@ -10,6 +10,7 @@ import (
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/msginspect"
 	"os"
 	"path/filepath"
 	"testing"
@@ -84,7 +85,7 @@ func TestImporterColdPolicyRetainsTextAndMediaPolicy(t *testing.T) {
 			var mediaReason string
 			requirements.NoError(imp.store.DB().QueryRowContext(t.Context(), `SELECT attachment_skip_reason FROM attachments`).Scan(&mediaReason))
 			assertions.Equal(string(attachmentpolicy.SkipParticipantThreshold), mediaReason)
-			message, err := imp.store.InspectMessage(sourceMessageID(c.ID, ts(0)))
+			message, err := msginspect.Message(imp.store, sourceMessageID(c.ID, ts(0)))
 			requirements.NoError(err)
 			assertions.Equal("retained text", message.BodyText)
 			if !tc.unknown {
@@ -106,6 +107,7 @@ func TestImporterColdPolicySameSyncActivityPromotion(t *testing.T) {
 			f.convs = f.convs[:1]
 			c := f.convs[0]
 			c.Members = nil
+			f.users = append(f.users, map[string]any{"id": "U00", "profile": map[string]any{"email": "roster@example.test"}})
 			for i := range 21 {
 				c.Members = append(c.Members, fmt.Sprintf("U%02d", i))
 			}
@@ -133,6 +135,9 @@ func TestImporterColdPolicySameSyncActivityPromotion(t *testing.T) {
 			}
 			assertions.Equal(wantMessages, sum.MessagesProcessed)
 			assertions.Equal(conversationpolicy.Full, coldPolicyTier(t, imp.store, c.ID))
+			var rich int
+			requirements.NoError(imp.store.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM participants WHERE email_address='roster@example.test'`).Scan(&rich))
+			assertions.Equal(1, rich)
 		})
 	}
 }
@@ -197,7 +202,7 @@ func TestSlackdumpColdPolicyRetainsText(t *testing.T) {
 			requirements.NoError(st.DB().QueryRowContext(t.Context(), `SELECT attachment_skip_reason FROM attachments`).Scan(&mediaReason))
 			assertions.Equal(string(attachmentpolicy.SkipParticipantThreshold), mediaReason)
 			assertions.Zero(sum.AttachmentsDownloaded)
-			message, err := st.InspectMessage("ROOM:1704067200.000001")
+			message, err := msginspect.Message(st, "ROOM:1704067200.000001")
 			requirements.NoError(err)
 			assertions.Equal("retained text", message.BodyText)
 		})
@@ -233,6 +238,9 @@ func TestSlackdumpColdPolicySameSyncActivityPromotion(t *testing.T) {
 			requirements.NoError(err)
 			assertions.Equal(len(messages), sum.MessagesProcessed)
 			assertions.Equal(conversationpolicy.Full, coldPolicyTier(t, st, "ROOM"))
+			var rosterEmail int
+			requirements.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM participants WHERE email_address='other@example.test'`).Scan(&rosterEmail))
+			assertions.Equal(1, rosterEmail)
 		})
 	}
 }
@@ -245,6 +253,7 @@ func TestImporterColdPolicyReplySweepActivityPromotion(t *testing.T) {
 	f.convs = f.convs[:1]
 	c := f.convs[0]
 	c.Members = nil
+	f.users = append(f.users, map[string]any{"id": "U00", "profile": map[string]any{"email": "roster@example.test"}})
 	for i := range 21 {
 		c.Members = append(c.Members, fmt.Sprintf("U%02d", i))
 	}
@@ -265,6 +274,9 @@ func TestImporterColdPolicyReplySweepActivityPromotion(t *testing.T) {
 	requirements.True(inserted)
 	assertions.Equal(2, sum.MessagesAdded)
 	assertions.Equal(conversationpolicy.Full, coldPolicyTier(t, imp.store, c.ID))
+	var rich int
+	requirements.NoError(imp.store.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM participants WHERE email_address='roster@example.test'`).Scan(&rich))
+	assertions.Equal(1, rich)
 }
 
 func TestImporterColdPolicyIncrementalIdleAndPromotion(t *testing.T) {

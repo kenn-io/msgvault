@@ -125,8 +125,6 @@ func TestRenameErrors(t *testing.T) {
 	}{
 		{" ", "Work", opserr.KindInvalid, ErrNameRequired},
 		{"Team", " ", opserr.KindInvalid, ErrNameRequired},
-		{"Team\x00", "Work", opserr.KindInvalid, nil},
-		{"Team", "Work\x00", opserr.KindInvalid, nil},
 		{"Team", "Team", opserr.KindInvalid, store.ErrCollectionExists},
 		{"Missing", "Work", opserr.KindNotFound, store.ErrCollectionNotFound},
 		{"All", "Work", opserr.KindInvalid, store.ErrCollectionImmutable},

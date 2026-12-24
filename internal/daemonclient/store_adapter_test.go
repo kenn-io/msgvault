@@ -667,7 +667,7 @@ func TestGetStatsRejectsEmptyGeneratedOKBody(t *testing.T) {
 	defer srv.Close()
 
 	s := newTestStore(srv, "key")
-	_, err := s.GetCLIStats(t.Context(), "", "")
+	_, err := s.GetCLIStats(t.Context(), "", "", 0)
 
 	require.Error(t, err, "empty 200 JSON body must fail")
 	assert.NotContains(t, err.Error(), "API error (200)", "empty success decode failures are not API errors")
@@ -853,7 +853,7 @@ func TestGetCLIStats_Success(t *testing.T) {
 	defer srv.Close()
 
 	s := newTestStore(srv, "key")
-	stats, err := s.GetCLIStats(t.Context(), "", "Important")
+	stats, err := s.GetCLIStats(t.Context(), "", "Important", 0)
 	require.NoError(t, err, "GetCLIStats")
 
 	require.NotNil(t, stats.Stats, "Stats")
@@ -1840,7 +1840,7 @@ func TestGetMessage_Success(t *testing.T) {
 	assert.Equal("Test Subject", msg.Subject, "Subject")
 	assert.Equal("Hello, world!", msg.Body, "Body")
 	assert.Equal(new(int64(43)), msg.RelatedMessageID)
-	assert.Equal(msg.RelatedMessageID, queryDetailFromAPIMessage(msg).RelatedMessageID)
+	assert.Equal(msg.RelatedMessageID, queryDetailFromAPIMessage(msg, nil).RelatedMessageID)
 	require.Len(msg.Attachments, 1, "len(Attachments)")
 	assert.Equal("doc.pdf", msg.Attachments[0].Filename, "Attachments[0].Filename")
 }

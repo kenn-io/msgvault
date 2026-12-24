@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -37,4 +38,34 @@ func TestParseFromSeparatorDateStrict_RejectsUnknownTZAbbrev(t *testing.T) {
 	require.False(t, ok, "expected not ok")
 	_, ok = ParseFromSeparatorDate(line)
 	require.True(t, ok, "expected permissive ParseFromSeparatorDate to accept line for separator detection")
+}
+
+func TestParseFromSeparatorDate_QuotedLocalPartSender(t *testing.T) {
+	for _, line := range []string{
+		`From "rail desk"@example.org Mon Dec 21 09:00:00 2026`,
+		`From "rail \"desk\" \\ team"@example.org Mon Dec 21 09:00:00 2026`,
+		`From "rail desk"@example.org Mon Dec 21 09:00:00 2026 remote from mail.example.org`,
+	} {
+		ts, ok := ParseFromSeparatorDate(line)
+		require.True(t, ok, line)
+		assert.Equal(t, "2026-12-21T09:00:00Z", ts.UTC().Format(time.RFC3339), line)
+
+		ts, ok = ParseFromSeparatorDateStrict(line)
+		require.True(t, ok, line)
+		assert.Equal(t, "2026-12-21T09:00:00Z", ts.UTC().Format(time.RFC3339), line)
+	}
+}
+
+func TestParseFromSeparatorDate_RejectsQuotedProse(t *testing.T) {
+	for _, line := range []string{
+		`From "quoted text" Mon Dec 21 09:00:00 2026`,
+		`From "rail desk@example.org Mon Dec 21 09:00:00 2026`,
+		`From "rail desk"@ Mon Dec 21 09:00:00 2026`,
+		`From "rail desk"example.org Mon Dec 21 09:00:00 2026`,
+		`From "rail desk"@example.org on Monday we leave`,
+		`From "Alice" on Monday, Dec 21 09:00:00 2026`,
+	} {
+		_, ok := ParseFromSeparatorDate(line)
+		assert.False(t, ok, line)
+	}
 }

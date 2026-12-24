@@ -271,9 +271,7 @@ func (m Model) textConversationsView() string {
 		source := truncateRunes(conv.SourceType, sourceWidth)
 		source = fmt.Sprintf("%-*s", sourceWidth, source)
 		msgs := formatCount(conv.MessageCount)
-		lastMsg := conv.LastMessageAt.Format(
-			"2006-01-02 15:04",
-		)
+		lastMsg := textutil.FormatMessageDate(conv.LastMessageAt, "2006-01-02 15:04")
 
 		line := fmt.Sprintf(
 			"%s  %s %*s  %-*s",
@@ -559,7 +557,7 @@ func (m Model) textTimelineView() string {
 		if from == "" {
 			from = "Unknown"
 		}
-		timeStr := msg.SentAt.Format("2006-01-02 15:04")
+		timeStr := textutil.FormatMessageDate(msg.SentAt, "2006-01-02 15:04")
 		if m.textState.globalSearchTimeline {
 			// Global hits span conversations, so name each hit's group
 			// and truncate the label to keep the timestamp visible.

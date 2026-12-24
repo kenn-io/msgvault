@@ -51,6 +51,7 @@ it.each([
   { name: 'disabled lane with a stale failure', lanes: [lane('person_embedding', { configured: false })], expected: [] },
   { name: 'disabled lane still running', lanes: [lane('visual_embedding', { configured: false, active: activeRun })], expected: [['running', '']] },
   { name: 'queued source with completed sync', source: { scheduler_queued: true, sync_unavailable_reason: 'sync_already_running', latest_sync: syncRunStatus() }, lanes: [], expected: [['queued', '']] },
+  { name: 'source that needs a sign-in', source: { needs_sign_in: true, latest_sync: syncRunStatus({ status: 'failed', error_message: 'invalid_grant' }) }, lanes: [], expected: [['failed', 'Needs sign-in']] },
   { name: 'failed source with a queued retry', source: { scheduler_queued: true, latest_sync: syncRunStatus({ status: 'failed', error_message: 'Mailbox unavailable' }) }, lanes: [], expected: [['failed', 'Mailbox unavailable']] },
   { name: 'source with scheduler failure skips its source sync lane', source: { scheduler_last_error: 'Schedule failed' }, lanes: [lane('source_sync')], expected: [['failed', 'Schedule failed']] },
   { name: 'trims a scheduler error to its first line', source: { scheduler_last_error: 'Schedule failed\nmore detail' }, lanes: [], expected: [['failed', 'Schedule failed']] },

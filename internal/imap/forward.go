@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	msgmime "go.kenn.io/msgvault/internal/mime"
+	"go.kenn.io/msgvault/internal/msgsegment"
 )
 
 const (
@@ -94,7 +95,7 @@ func BuildForward(options ForwardOptions, now time.Time, messageID string) (Repl
 	}
 
 	var raw bytes.Buffer
-	writeForwardHeaders(&raw, from, to, cc, bcc, subject, messageID, now, writer.Boundary())
+	writeForwardHeaders(&raw, from, to, cc, bcc, draftRouting{}, subject, messageID, now, writer.Boundary())
 	raw.Write(body.Bytes())
 	parsed, err := msgmime.Parse(raw.Bytes())
 	if err != nil {
@@ -191,7 +192,7 @@ func ValidateForwardAttachment(attachment ForwardAttachment) error {
 	return nil
 }
 
-func writeForwardHeaders(raw *bytes.Buffer, from *mail.Address, to, cc, bcc []*mail.Address, subject, messageID string, now time.Time, boundary string) {
+func writeForwardHeaders(raw *bytes.Buffer, from *mail.Address, to, cc, bcc []*mail.Address, routing draftRouting, subject, messageID string, now time.Time, boundary string) {
 	write := func(name, value string) {
 		_, _ = fmt.Fprintf(raw, "%s: %s\r\n", name, value)
 	}
@@ -206,6 +207,7 @@ func writeForwardHeaders(raw *bytes.Buffer, from *mail.Address, to, cc, bcc []*m
 	if value := formatAddresses(bcc); value != "" {
 		write("Bcc", value)
 	}
+	routing.writeHeaders(raw)
 	if !isASCII(subject) {
 		subject = mime.QEncoding.Encode("UTF-8", subject)
 	}
@@ -320,7 +322,7 @@ func writeBase64MIME(dst io.Writer, content []byte) error {
 }
 
 func quotedTextWithHeader(headerSummary, text string) string {
-	const separator = "---------- Forwarded message ----------"
+	const separator = msgsegment.ForwardedSeparator
 	if headerSummary = strings.TrimSpace(headerSummary); headerSummary == "" {
 		headerSummary = separator
 	} else {
@@ -362,8 +364,7 @@ func IsGeneratedForward(raw []byte) bool {
 }
 
 // BuildIMAPDraftReplacement updates the editable note of a generated forward.
-// Plain drafts keep the existing replacement contract; a multipart message
-// must carry the forward marker.
+// Other drafts use the shared replacement path, including rich alternatives.
 func BuildIMAPDraftReplacement(currentRaw []byte, body string, now time.Time, messageID string) (ReplyDraft, error) {
 	message, err := mail.ReadMessage(bytes.NewReader(currentRaw))
 	if err != nil {
@@ -380,7 +381,10 @@ func BuildIMAPDraftReplacement(currentRaw []byte, body string, now time.Time, me
 	if !strings.HasPrefix(strings.ToLower(mediaType), "multipart/") {
 		return BuildDraftReplacement(currentRaw, body, now, messageID)
 	}
-	if !strings.EqualFold(mediaType, "multipart/mixed") || message.Header.Get(forwardMarkerHeader) != forwardMarkerValue || params["boundary"] == "" {
+	if message.Header.Get(forwardMarkerHeader) != forwardMarkerValue {
+		return BuildDraftReplacement(currentRaw, body, now, messageID)
+	}
+	if !strings.EqualFold(mediaType, "multipart/mixed") || params["boundary"] == "" {
 		return ReplyDraft{}, errors.New("draft replacement does not support this multipart message")
 	}
 	if !utf8.ValidString(body) || strings.ContainsAny(body, "\x00") {
@@ -416,6 +420,10 @@ func BuildIMAPDraftReplacement(currentRaw []byte, body string, now time.Time, me
 	if err != nil {
 		return ReplyDraft{}, err
 	}
+	routing, err := parseDraftRouting(message.Header, currentRaw)
+	if err != nil {
+		return ReplyDraft{}, err
+	}
 	if len(from) != 1 || len(to)+len(cc)+len(bcc) == 0 {
 		return ReplyDraft{}, errors.New("forward draft must contain one From and at least one recipient")
 	}
@@ -424,7 +432,7 @@ func BuildIMAPDraftReplacement(currentRaw []byte, body string, now time.Time, me
 		return ReplyDraft{}, errors.New("invalid draft Subject header")
 	}
 	var raw bytes.Buffer
-	writeForwardHeaders(&raw, from[0], to, cc, bcc, subject, messageID, now, boundary)
+	writeForwardHeaders(&raw, from[0], to, cc, bcc, routing, subject, messageID, now, boundary)
 	raw.Write(newBody)
 	parsed, err := msgmime.Parse(raw.Bytes())
 	if err != nil {

@@ -20,12 +20,13 @@ type cliAccountUpdateOutput struct {
 type cliAccountMergeInput struct{ Body accountops.MergeRequest }
 type cliAccountMergeOutput struct{ Body store.SourceMergeResult }
 
-func (s *Server) registerCLIAccountHumaRoutes(api huma.API) {
+func registerCLIAccountHumaRoutes(api huma.API) {
 	huma.Register(api, withAPIKeySecurity(huma.Operation{
 		OperationID: "mergeCLIAccounts", Method: http.MethodPost, Path: "/cli/account/merge",
 		Tags: []string{cliRouteTag}, Summary: "Merge one archive source into another", SkipValidateBody: true,
 		Errors: []int{http.StatusBadRequest, http.StatusNotFound, http.StatusInternalServerError, http.StatusServiceUnavailable},
 	}), func(ctx context.Context, input *cliAccountMergeInput) (*cliAccountMergeOutput, error) {
+		s := servingServer(ctx)
 		st, ok := s.store.(accountops.MergeStore)
 		if !ok {
 			return nil, huma.Error503ServiceUnavailable("Source maintenance is unavailable")
@@ -51,6 +52,7 @@ func (s *Server) registerCLIAccountHumaRoutes(api huma.API) {
 		SkipValidateBody: true,
 		Errors:           []int{http.StatusBadRequest, http.StatusNotFound, http.StatusInternalServerError, http.StatusServiceUnavailable},
 	}), func(ctx context.Context, input *cliAccountUpdateInput) (*cliAccountUpdateOutput, error) {
+		s := servingServer(ctx)
 		result, err := s.updateCLIAccount(ctx, input.Body)
 		if err != nil {
 			return nil, err

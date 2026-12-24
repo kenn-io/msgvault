@@ -372,7 +372,7 @@ func (s *Store) RenameCollectionContext(ctx context.Context, name, newName strin
 	if name == DefaultCollectionName {
 		return ErrCollectionImmutable
 	}
-	if name == newName || newName == DefaultCollectionName {
+	if name == newName {
 		if _, err := s.getCollectionIDContext(ctx, name); err != nil {
 			return err
 		}

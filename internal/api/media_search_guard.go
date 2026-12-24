@@ -28,3 +28,7 @@ func (s *Server) mediaSearchGuard(next http.HandlerFunc) http.HandlerFunc {
 		next(w, r)
 	}
 }
+
+func (s *Server) guardedMediaSearch(w http.ResponseWriter, r *http.Request) {
+	s.mediaSearchGuard(s.handleMediaSearch)(w, r)
+}
