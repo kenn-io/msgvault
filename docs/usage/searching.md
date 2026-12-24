@@ -61,6 +61,9 @@ Terms shorter than three Unicode characters, terms containing NUL or invalid UTF
 
 msgvault supports a local subset of Gmail-like search syntax.
 
+Sender names, subjects, attachment filenames, and labels match without Latin accents, including in exclusions.
+For example, `from:zoe` finds Zoë, and `subject:cafe` finds Café.
+
 | Operator | Description | Example |
 |---|---|---|
 | `from:` | Sender name, address, or domain | `from:alice@example.com` |
