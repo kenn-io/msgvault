@@ -37,7 +37,8 @@ func newPersonFactsCommand() *cobra.Command {
 
 	catalog := &cobra.Command{
 		Use:   "catalog",
-		Short: "List eligible automatic person fact targets",
+		Short: "List the person fact catalog",
+		Long:  "List the person fact catalog. Sweeps never extract contact_frequency or personality, even when listed.",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			client, _, err := OpenHTTPStore(cmd.Context())
