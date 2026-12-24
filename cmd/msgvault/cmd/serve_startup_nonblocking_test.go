@@ -51,12 +51,6 @@ func requireEndpointOK(ctx context.Context, t require.TestingT, port int, path s
 	return resp.Header.Clone()
 }
 
-func startupTestContext(t *testing.T, cfg *config.Config) (context.Context, context.CancelFunc) {
-	// Request logging runs before net/http flushes the response. A stalled
-	// test output pipe mustn't count against the endpoint's two-second budget.
-	return context.WithCancel(withInvocation(t.Context(), testInvocationWithConfig(cfg)))
-}
-
 func TestServePingAndHealthRespondWhileArchiveUpgradeBlocked(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
@@ -123,7 +117,7 @@ func TestServePingAndHealthRespondWhileArchiveUpgradeBlocked(t *testing.T) {
 		}, nil
 	}
 
-	ctx, cancel := startupTestContext(t, cfg)
+	ctx, cancel := context.WithCancel(testInvocationContext(t.Context(), cfg, invocationOptions{}))
 	defer cancel()
 	cmd := &cobra.Command{Use: "serve"}
 	cmd.SetContext(ctx)
@@ -234,7 +228,7 @@ func TestServePingAndHealthRespondWhileCardDAVCredentialCommandBlocks(t *testing
 		ConnectionGeneration: 1,
 	}))
 
-	ctx, cancel := startupTestContext(t, cfg)
+	ctx, cancel := context.WithCancel(testInvocationContext(t.Context(), cfg, invocationOptions{}))
 	defer cancel()
 	cmd := &cobra.Command{Use: "serve"}
 	cmd.SetContext(ctx)
@@ -292,7 +286,7 @@ func TestServePingAndHealthRespondWhileCardDAVCredentialCommandBlocks(t *testing
 func TestServePingAndHealthRespondWhileConversationPolicyRefreshBlocks(t *testing.T) {
 	requirements := require.New(t)
 
-	st, cfg, _, room := policyRuntimeFixture(t)
+	st, cfg, baseCtx, room := policyRuntimeFixture(t)
 	_, err := st.DB().ExecContext(t.Context(), `UPDATE conversation_policy SET effective_tier='full'`)
 	requirements.NoError(err)
 
@@ -314,7 +308,7 @@ func TestServePingAndHealthRespondWhileConversationPolicyRefreshBlocks(t *testin
 		return oldInit(ctx, st, cfg, now)
 	}
 
-	ctx, cancel := startupTestContext(t, cfg)
+	ctx, cancel := context.WithCancel(baseCtx)
 	defer cancel()
 	cmd := &cobra.Command{Use: "serve"}
 	cmd.SetContext(ctx)
