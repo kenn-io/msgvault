@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"go.kenn.io/msgvault/internal/api/readgate"
 	"go.kenn.io/msgvault/internal/cligrammar"
 )
 
@@ -321,7 +322,7 @@ func (s *Server) requestGateMiddleware(authorized func(*http.Request) bool) func
 
 func requestGateMiddleware(
 	gate OperationGate,
-	reads *backupReadGate,
+	reads *readgate.Gate,
 	authorized func(*http.Request) bool,
 	upgradeFailed func() bool,
 	now func() time.Time,
@@ -356,7 +357,7 @@ func requestGateMiddleware(
 					next.ServeHTTP(w, r)
 					return
 				}
-				readCtx, finish, busy, ctxErr := reads.enter(r.Context(), r.Method, r.URL.Path, operationGateWaitLimit, now)
+				readCtx, finish, busy, ctxErr := reads.Enter(r.Context(), r.Method, r.URL.Path, operationGateWaitLimit, now)
 				if ctxErr != nil {
 					if apiErr := contextAPIHTTPError(ctxErr); apiErr != nil {
 						writeAPIHTTPError(w, apiErr)
@@ -391,19 +392,19 @@ func requestGateMiddleware(
 	}
 }
 
-func writeBackupFreezeBusy(w http.ResponseWriter, r *http.Request, gate OperationGate, reads *backupReadGate, now func() time.Time) {
+func writeBackupFreezeBusy(w http.ResponseWriter, r *http.Request, gate OperationGate, reads *readgate.Gate, now func() time.Time) {
 	code, message := backupFreezeBusyResponse(r, gate, reads, now)
 	writeError(w, http.StatusServiceUnavailable, code, message)
 }
 
-func backupFreezeBusyResponse(r *http.Request, gate OperationGate, reads *backupReadGate, now func() time.Time) (string, string) {
+func backupFreezeBusyResponse(r *http.Request, gate OperationGate, reads *readgate.Gate, now func() time.Time) (string, string) {
 	if lg, ok := gate.(LabeledOperationGate); ok && lg.Draining() {
 		return "server_busy", "server is shutting down"
 	}
 	message := "another operation is running"
 	security, _ := securityFromRequest(r)
 	if security.auth.Mode != AuthModeDelegated && security.auth.Mode != AuthModeRemoteClient {
-		if since, frozen := reads.frozenSinceTime(); frozen {
+		if since, frozen := reads.FrozenSince(); frozen {
 			message = fmt.Sprintf("backup freeze has been running for %s",
 				now().Sub(since).Round(time.Second))
 		} else if lg, ok := gate.(LabeledOperationGate); ok {

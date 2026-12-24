@@ -329,7 +329,7 @@ func (s *Server) enterBackupReadHuma(ctx huma.Context, r *http.Request, auth req
 	if kind != requestGateAPIRead {
 		return func() {}, true
 	}
-	readCtx, finish, busy, ctxErr := s.backupReads.enter(r.Context(), r.Method, r.URL.Path, operationGateWaitLimit, s.clockNow)
+	readCtx, finish, busy, ctxErr := s.backupReads.Enter(r.Context(), r.Method, r.URL.Path, operationGateWaitLimit, s.clockNow)
 	if ctxErr != nil {
 		if apiErr := contextAPIHTTPError(ctxErr); apiErr != nil {
 			writeHumaError(ctx, apiErr.GetStatus(), apiErr.ErrorResponse.Error, apiErr.Message)

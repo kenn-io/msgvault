@@ -1,4 +1,4 @@
-package api
+package readgate
 
 import (
 	"context"
@@ -18,22 +18,22 @@ const snapshotComputeTimeout = 2 * time.Minute
 // errSnapshotWaitTimeout distinguishes a caller wait budget from a failed computation.
 var errSnapshotWaitTimeout = fmt.Errorf("snapshot wait budget exceeded: %w", context.DeadlineExceeded)
 
-// snapshotCache serves an expensive read with bounded latency. Each get
+// SnapshotCache serves an expensive read with bounded latency. Each Get
 // starts (or joins) a fresh computation and waits up to a budget; when the
 // computation is slower than that and an earlier result exists, the earlier
 // result is returned as stale while the computation finishes in the
 // background and replaces it. With no earlier result the caller waits.
-type snapshotCache[T any] struct {
-	// logger records refreshes that fail while an earlier value is served;
+type SnapshotCache[T any] struct {
+	// Logger records refreshes that fail while an earlier value is served;
 	// nil uses the default logger.
-	logger *slog.Logger
-	// freshFor, when positive, serves a value younger than it and read at
+	Logger *slog.Logger
+	// FreshFor, when positive, serves a value younger than it and read at
 	// the caller's version as current without waiting, so a caller that
 	// retries after a slow computation gets the result it started. Past half
 	// its age a background refresh keeps the value warm. A value from another
 	// version, or an older one, still serves as the stale fallback. Zero
 	// waits on a fresh computation every time.
-	freshFor time.Duration
+	FreshFor time.Duration
 
 	mu            sync.Mutex
 	paused        bool
@@ -59,21 +59,21 @@ type snapshotFlight[T any] struct {
 	err       error
 }
 
-func (c *snapshotCache[T]) get(
+func (c *SnapshotCache[T]) Get(
 	reqCtx context.Context,
 	lifetimeCtx context.Context,
 	key string,
 	wait time.Duration,
 	compute func(context.Context) (T, error),
 ) (T, time.Time, bool, error) {
-	return c.getVersion(reqCtx, lifetimeCtx, key, "", wait, false, compute)
+	return c.GetVersion(reqCtx, lifetimeCtx, key, "", wait, false, compute)
 }
 
-// getVersion is get for a value that version identifies, such as a revision
+// GetVersion is Get for a value that version identifies, such as a revision
 // the computation depends on; only a value read at the same version is
 // served as fresh. An optional read at the version of the earlier value
 // returns that value at once instead of waiting for the refresh.
-func (c *snapshotCache[T]) getVersion(
+func (c *SnapshotCache[T]) GetVersion(
 	reqCtx context.Context,
 	lifetimeCtx context.Context,
 	key, version string,
@@ -90,9 +90,9 @@ func (c *snapshotCache[T]) getVersion(
 		entry = &snapshotEntry[T]{}
 		c.entries[key] = entry
 	}
-	if c.freshFor > 0 && entry.has && entry.version == version {
-		if age := time.Since(entry.asOf); age < c.freshFor {
-			if !c.paused && age >= c.freshFor/2 && entry.flight == nil {
+	if c.FreshFor > 0 && entry.has && entry.version == version {
+		if age := time.Since(entry.asOf); age < c.FreshFor {
+			if !c.paused && age >= c.FreshFor/2 && entry.flight == nil {
 				c.startLocked(reqCtx, lifetimeCtx, key, version, entry, compute)
 			}
 			value, asOf := entry.value, entry.asOf
@@ -154,7 +154,7 @@ func (c *snapshotCache[T]) getVersion(
 }
 
 // startLocked starts a computation for entry at version; c.mu must be held.
-func (c *snapshotCache[T]) startLocked(
+func (c *SnapshotCache[T]) startLocked(
 	reqCtx context.Context,
 	lifetimeCtx context.Context,
 	key string,
@@ -181,7 +181,7 @@ func (c *snapshotCache[T]) startLocked(
 	return flight
 }
 
-func (c *snapshotCache[T]) run(
+func (c *SnapshotCache[T]) run(
 	lifetimeCtx context.Context,
 	flightCtx context.Context,
 	cancelFlight context.CancelCauseFunc,
@@ -205,7 +205,7 @@ func (c *snapshotCache[T]) run(
 	} else if entry.has && lifetimeCtx.Err() == nil && !interrupted {
 		// Callers are being served the earlier value as stale; without this
 		// log a persistent failure would stay invisible.
-		logger := c.logger
+		logger := c.Logger
 		if logger == nil {
 			logger = slog.Default()
 		}
@@ -220,10 +220,10 @@ func (c *snapshotCache[T]) run(
 	c.mu.Unlock()
 }
 
-// pause cancels any running background snapshot computations, prevents new
+// Pause cancels any running background snapshot computations, prevents new
 // ones from starting while paused, and waits for active computations to exit
 // within ctx.
-func (c *snapshotCache[T]) pause(ctx context.Context, label string) (func(), error) {
+func (c *SnapshotCache[T]) Pause(ctx context.Context, label string) (func(), error) {
 	c.mu.Lock()
 	c.paused = true
 	flights := make([]*snapshotFlight[T], 0, len(c.activeFlights))

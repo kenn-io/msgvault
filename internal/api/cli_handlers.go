@@ -2907,7 +2907,7 @@ func (s *Server) handleCLIAccounts(w http.ResponseWriter, r *http.Request) {
 			// the shared cache may predate a source whose ID was reused.
 			virtual, err = lister.ListVirtualAccountsContext(r.Context())
 		} else {
-			virtual, _, stale, err = s.virtualAccountSnapshots.getVersion(
+			virtual, _, stale, err = s.virtualAccountSnapshots.GetVersion(
 				r.Context(), s.importContext, "", s.virtualAccountCatalogVersion(r.Context(), lister),
 				s.statsSnapshotWait, r.Header.Get(apiprotocol.AllowPendingCountsHeader) == "true",
 				lister.ListVirtualAccountsContext,

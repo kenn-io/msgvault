@@ -25,6 +25,7 @@ import (
 	"go.kenn.io/kit/daemon"
 	"go.kenn.io/kit/telemetry/posthog"
 	"go.kenn.io/msgvault/internal/agentgrant"
+	"go.kenn.io/msgvault/internal/api/readgate"
 	"go.kenn.io/msgvault/internal/api/taskbackend"
 	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/config"
@@ -278,12 +279,12 @@ type Server struct {
 	}
 	nativeMCP nativeMCPHandlers
 
-	// statsSnapshots bounds /stats latency under load (see snapshotCache).
+	// statsSnapshots bounds /stats latency under load (see readgate.SnapshotCache).
 	// Background computations run on importContext, the server-lifetime
 	// context that Shutdown cancels.
-	statsSnapshots snapshotCache[*StoreStats]
+	statsSnapshots readgate.SnapshotCache[*StoreStats]
 	// virtualAccountSnapshots bounds the account picker catalog the same way.
-	virtualAccountSnapshots  snapshotCache[map[int64][]store.VirtualAccount]
+	virtualAccountSnapshots  readgate.SnapshotCache[map[int64][]store.VirtualAccount]
 	statsSnapshotWait        time.Duration
 	identityCacheRefreshWait time.Duration
 	identityRefresh          identityCacheRefresher
@@ -463,7 +464,7 @@ type Server struct {
 	// POST /api/v1/backup/freeze/begin. backupReads tracks and gates HTTP API
 	// reads across that window. See backup_freeze.go.
 	backupFreeze backupFreezeState
-	backupReads  backupReadGate
+	backupReads  readgate.Gate
 	// blobStore serves attachment bytes for handleCLIAttachment. Nil in tests
 	// and embedded callers that construct a Server without options, which
 	// fall back to the legacy loose-file open.
@@ -751,9 +752,9 @@ func NewServerWithOptions(opts ServerOptions) *Server {
 		operationHistoryReader:    opts.OperationHistoryReader,
 		importContext:             importContext,
 		cancelImports:             cancelImports,
-		statsSnapshots:            snapshotCache[*StoreStats]{logger: opts.Logger},
-		virtualAccountSnapshots: snapshotCache[map[int64][]store.VirtualAccount]{
-			logger: opts.Logger, freshFor: virtualAccountCatalogFreshFor,
+		statsSnapshots:            readgate.SnapshotCache[*StoreStats]{Logger: opts.Logger},
+		virtualAccountSnapshots: readgate.SnapshotCache[map[int64][]store.VirtualAccount]{
+			Logger: opts.Logger, FreshFor: virtualAccountCatalogFreshFor,
 		},
 		statsSnapshotWait:        statsSnapshotWait,
 		identityCacheRefreshWait: identityCacheRefreshWait,
