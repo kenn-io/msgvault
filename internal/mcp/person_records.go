@@ -4,6 +4,7 @@ import (
 	"encoding/json/v2"
 
 	"github.com/google/jsonschema-go/jsonschema"
+	"go.kenn.io/msgvault/internal/mcp/download"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
 
@@ -49,17 +50,17 @@ func personRecordDefinitions() []operationalDefinition {
 		newOperationalDefinition("patch_person_record", "Atomically add and supersede structured names, contact points, addresses, dates, categories and media using the exact ETag from get_person_record. Profiles over 1 MiB can be read in chunks from offset 0. Requires approval.", OperationFamilyCurated, input, outputSchemaFor[StructuredPersonRecord](), true),
 	}
 	definitions[0].chunked = &chunkedOperation{
-		inline: func(s *downloadSnapshot) (any, error) {
+		inline: func(s *download.Snapshot) (any, error) {
 			var profile generated.StructuredPersonProfile
-			err := json.Unmarshal(s.data, &profile)
-			return StructuredPersonRecord{ETag: s.etag, Profile: &profile}, err
+			err := json.Unmarshal(s.Data, &profile)
+			return StructuredPersonRecord{ETag: s.ETag, Profile: &profile}, err
 		},
-		chunk: func(s *downloadSnapshot, c byteChunk) any {
-			return StructuredPersonRecord{ETag: s.etag, PersonRecordChunk: personRecordChunk(c)}
+		chunk: func(s *download.Snapshot, c byteChunk) any {
+			return StructuredPersonRecord{ETag: s.ETag, PersonRecordChunk: personRecordChunk(c)}
 		},
 	}
-	definitions[2].chunked = &chunkedOperation{chunk: func(s *downloadSnapshot, c byteChunk) any {
-		return PersonMediaContent{byteChunk: c, MediaType: s.mediaType}
+	definitions[2].chunked = &chunkedOperation{chunk: func(s *download.Snapshot, c byteChunk) any {
+		return PersonMediaContent{byteChunk: c, MediaType: s.MediaType}
 	}}
 	return definitions
 }

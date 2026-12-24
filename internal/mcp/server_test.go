@@ -28,6 +28,7 @@ import (
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/deletion"
 	"go.kenn.io/msgvault/internal/export"
+	"go.kenn.io/msgvault/internal/mcp/download"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/msgsegment"
 	"go.kenn.io/msgvault/internal/personscope"
@@ -146,7 +147,7 @@ type paginatedListMessages struct {
 
 // newTestHandlers creates a handlers instance with the given mock engine.
 func newTestHandlers(eng query.Engine) *handlers {
-	return &handlers{engine: eng, downloads: &downloadCache{}}
+	return &handlers{engine: eng, downloads: &download.Cache{}}
 }
 
 type listAccountsTrackingEngine struct {

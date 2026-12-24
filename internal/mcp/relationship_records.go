@@ -4,6 +4,7 @@ import (
 	"encoding/json/v2"
 
 	"github.com/google/jsonschema-go/jsonschema"
+	"go.kenn.io/msgvault/internal/mcp/download"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
 
@@ -26,12 +27,12 @@ type RelationshipList[T any] struct {
 
 func relationshipListChunks[T any]() *chunkedOperation {
 	return &chunkedOperation{
-		inline: func(s *downloadSnapshot) (any, error) {
+		inline: func(s *download.Snapshot) (any, error) {
 			var list T
-			err := json.Unmarshal(s.data, &list)
+			err := json.Unmarshal(s.Data, &list)
 			return RelationshipList[T]{List: &list}, err
 		},
-		chunk: func(_ *downloadSnapshot, c byteChunk) any {
+		chunk: func(_ *download.Snapshot, c byteChunk) any {
 			return RelationshipList[T]{PersonRecordChunk: personRecordChunk(c)}
 		},
 	}

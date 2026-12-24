@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/export"
+	"go.kenn.io/msgvault/internal/mcp/download"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -35,23 +36,17 @@ type byteChunk struct {
 	DataBase64 string `json:"data_base64"`
 }
 
-type chunkRequest struct {
-	digest string
-	offset int64
-	length int64
-}
-
 // chunkArgs reads the optional offset, length, and sha256 arguments.
 // present reports whether the caller supplied any of them.
-func chunkArgs(args map[string]any) (req chunkRequest, present bool, err error) {
-	req.length = defaultChunkBytes
+func chunkArgs(args map[string]any) (req download.Request, present bool, err error) {
+	req.Length = defaultChunkBytes
 	if raw, ok := args[toolArgOffset]; ok {
 		present = true
 		v, isNumber := raw.(float64)
 		if !isNumber || v != math.Trunc(v) || v < 0 || v > maxJSONSafeInteger {
 			return req, present, errors.New("offset must be a non-negative integer")
 		}
-		req.offset = int64(v)
+		req.Offset = int64(v)
 	}
 	if raw, ok := args[toolArgLength]; ok {
 		present = true
@@ -59,7 +54,7 @@ func chunkArgs(args map[string]any) (req chunkRequest, present bool, err error) 
 		if !isNumber || v != math.Trunc(v) || v < 1 || v > maxChunkBytes {
 			return req, present, fmt.Errorf("length must be between 1 and %d", maxChunkBytes)
 		}
-		req.length = int64(v)
+		req.Length = int64(v)
 	}
 	if raw, ok := args["sha256"]; ok {
 		present = true
@@ -67,27 +62,27 @@ func chunkArgs(args map[string]any) (req chunkRequest, present bool, err error) 
 		if !ok || export.ValidateContentHash(value) != nil {
 			return req, present, errors.New("sha256 must be a 64-character hexadecimal digest")
 		}
-		req.digest = strings.ToLower(value)
+		req.Digest = strings.ToLower(value)
 	}
-	if req.offset > 0 && req.digest == "" {
+	if req.Offset > 0 && req.Digest == "" {
 		return req, present, errors.New("sha256 from the first chunk is required when offset is greater than zero")
 	}
 	return req, present, nil
 }
 
-func sliceChunk(data []byte, digest string, req chunkRequest) (byteChunk, error) {
+func sliceChunk(data []byte, digest string, req download.Request) (byteChunk, error) {
 	size := int64(len(data))
-	if req.offset > size {
-		return byteChunk{}, fmt.Errorf("offset %d is past the end (size %d)", req.offset, size)
+	if req.Offset > size {
+		return byteChunk{}, fmt.Errorf("offset %d is past the end (size %d)", req.Offset, size)
 	}
-	end := min(req.offset+req.length, size)
+	end := min(req.Offset+req.Length, size)
 	return byteChunk{
-		Offset:     req.offset,
-		Length:     end - req.offset,
+		Offset:     req.Offset,
+		Length:     end - req.Offset,
 		Size:       size,
 		SHA256:     digest,
 		Complete:   end == size,
-		DataBase64: base64.StdEncoding.EncodeToString(data[req.offset:end]),
+		DataBase64: base64.StdEncoding.EncodeToString(data[req.Offset:end]),
 	}, nil
 }
 
@@ -148,21 +143,21 @@ func (h *handlers) exportEML(ctx context.Context, req toolRequest) (*toolResult,
 	if err != nil {
 		return toolErrorResult(err.Error()), nil
 	}
-	snapshot, err := h.downloads.get(ctx, downloadKey{message: ref}, chunkReq, func() (*downloadSnapshot, error) {
-		original, err := reader.ReadOriginalMessage(ctx, ref, MaxDownloadBytes)
+	snapshot, err := h.downloads.Get(ctx, download.Key{Message: ref}, chunkReq, func() (*download.Snapshot, error) {
+		original, err := reader.ReadOriginalMessage(ctx, ref, download.MaxBytes)
 		if err != nil {
 			return nil, err
 		}
-		return &downloadSnapshot{data: original.MIME, original: original}, nil
+		return &download.Snapshot{Data: original.MIME, Original: original}, nil
 	})
 	if err != nil {
 		return originalExportError("read original message", err)
 	}
-	chunk, err := sliceChunk(snapshot.data, snapshot.digest, chunkReq)
+	chunk, err := sliceChunk(snapshot.Data, snapshot.Digest, chunkReq)
 	if err != nil {
 		return toolErrorResult(err.Error()), nil
 	}
-	record := snapshot.original.MessageRecord
+	record := snapshot.Original.MessageRecord
 	return jsonResult(exportEMLResponse{
 		MessageID:            record.MessageID,
 		SourceMessageID:      record.SourceMessageID,
@@ -185,10 +180,10 @@ func (h *handlers) exportEML(ctx context.Context, req toolRequest) (*toolResult,
 // errors and leaves anything else to the shared dependency mapping.
 func originalExportError(operation string, err error) (*toolResult, error) {
 	switch {
-	case errors.Is(err, errDownloadExpired), errors.Is(err, errDownloadTooLarge), errors.Is(err, query.ErrInvalidMessageRef):
+	case errors.Is(err, download.ErrExpired), errors.Is(err, download.ErrTooLarge), errors.Is(err, query.ErrInvalidMessageRef):
 		return toolErrorResult(err.Error()), nil
 	case errors.Is(err, query.ErrOriginalMessageTooLarge):
-		return toolErrorResult(errDownloadTooLarge.Error()), nil
+		return toolErrorResult(download.ErrTooLarge.Error()), nil
 	case errors.Is(err, store.ErrMessageNotFound):
 		return toolErrorResult("message not found"), nil
 	case errors.Is(err, query.ErrThreadNotFound):

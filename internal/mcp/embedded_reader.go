@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
+	"go.kenn.io/msgvault/internal/mcp/download"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/store"
@@ -16,11 +17,11 @@ import (
 type EmbeddedReader struct {
 	store     *store.Store
 	handlers  map[string]sdkmcp.ToolHandlerFor[map[string]any, any]
-	downloads *downloadCache
+	downloads *download.Cache
 }
 
 func NewEmbeddedReader(st *store.Store, attachmentsDir string) *EmbeddedReader {
-	downloads := &downloadCache{}
+	downloads := &download.Cache{}
 	h := &handlers{engine: query.NewEngine(st.DB(), st.IsPostgreSQL()), attachmentsDir: attachmentsDir, downloads: downloads, delegatedOnly: true}
 	r := &EmbeddedReader{store: st, downloads: downloads, handlers: make(map[string]sdkmcp.ToolHandlerFor[map[string]any, any])}
 	for _, d := range stableOperationCatalogs.get(catalogCapabilities{}) {
@@ -52,4 +53,4 @@ func (r *EmbeddedReader) Call(ctx context.Context, sourceIDs []int64, req *sdkmc
 	return handler(ctx, req, args)
 }
 
-func (r *EmbeddedReader) Close() { r.downloads.close() }
+func (r *EmbeddedReader) Close() { r.downloads.Close() }

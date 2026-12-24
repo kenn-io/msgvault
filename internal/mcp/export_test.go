@@ -14,6 +14,7 @@ import (
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/mcp/download"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/querytest"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
@@ -68,7 +69,7 @@ func newExportFixture(t *testing.T) exportFixture {
 	noRaw := f.NewMessage().WithSourceMessageID("export-no-raw").
 		WithSentAt(time.Date(2026, 1, 2, 4, 4, 5, 0, time.UTC)).Create(t, f.Store)
 	h := newTestHandlers(engine)
-	t.Cleanup(h.downloads.close)
+	t.Cleanup(h.downloads.Close)
 	return exportFixture{f: f, engine: engine, h: h, withRaw: withRaw, noRaw: noRaw}
 }
 
@@ -290,14 +291,14 @@ func TestGetAttachmentChunks(t *testing.T) {
 	hash := hex.EncodeToString(sum[:])
 	createAttachmentFixture(t, tmpDir, hash, content)
 	h := &handlers{
-		downloads: &downloadCache{},
+		downloads: &download.Cache{},
 		engine: &querytest.MockEngine{Attachments: map[int64]*query.AttachmentInfo{
 			10: {ID: 10, Filename: "sheet.xlsx", MimeType: "application/octet-stream", Size: int64(len(content)), ContentHash: hash},
 		}},
 		attachmentsDir: tmpDir,
 	}
 
-	t.Cleanup(h.downloads.close)
+	t.Cleanup(h.downloads.Close)
 	var got []byte
 	for {
 		r := callToolDirect(t, ToolGetAttachment, h.getAttachment,

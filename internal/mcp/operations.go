@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"go.kenn.io/msgvault/internal/daemonclient"
+	"go.kenn.io/msgvault/internal/mcp/download"
 )
 
 // OperationBackend executes only the registered operation name. Each owning
@@ -64,8 +65,8 @@ type operationalDefinition struct {
 	chunked    *chunkedOperation
 }
 type chunkedOperation struct {
-	inline func(*downloadSnapshot) (any, error)
-	chunk  func(*downloadSnapshot, byteChunk) any
+	inline func(*download.Snapshot) (any, error)
+	chunk  func(*download.Snapshot, byteChunk) any
 }
 
 // Roots are built once, independent of capability combinations. Selecting any
@@ -118,7 +119,7 @@ func operationalOutputSchema(output *jsonschema.Schema) *jsonschema.Schema {
 	return successOrFailureOutputSchema(output, failure)
 }
 
-func (d operationalDefinition) bind(backend OperationBackend, downloads *downloadCache) func(context.Context, toolRequest) (*toolResult, error) {
+func (d operationalDefinition) bind(backend OperationBackend, downloads *download.Cache) func(context.Context, toolRequest) (*toolResult, error) {
 	return func(ctx context.Context, request toolRequest) (*toolResult, error) {
 		if d.chunked != nil {
 			req, present, err := chunkArgs(request.arguments)
@@ -133,10 +134,10 @@ func (d operationalDefinition) bind(backend OperationBackend, downloads *downloa
 			if err != nil {
 				return nil, newInternalError("encode operation arguments", err)
 			}
-			key := downloadKey{operation: d.definition.name, identity: string(identity)}
+			key := download.Key{Operation: d.definition.name, Identity: string(identity)}
 			var failed *OperationResult
 			var backendErr error
-			snapshot, err := downloads.get(ctx, key, req, func() (*downloadSnapshot, error) {
+			snapshot, err := downloads.Get(ctx, key, req, func() (*download.Snapshot, error) {
 				result, err := backend.ExecuteOperation(ctx, d.definition.name, args)
 				if err != nil || result == nil || result.IsError {
 					failed, backendErr = result, err
@@ -145,28 +146,28 @@ func (d operationalDefinition) bind(backend OperationBackend, downloads *downloa
 					}
 					return nil, err
 				}
-				return &downloadSnapshot{data: result.Data, etag: result.ETag, mediaType: result.MediaType}, nil
+				return &download.Snapshot{Data: result.Data, ETag: result.ETag, MediaType: result.MediaType}, nil
 			})
 			if failed != nil {
 				return operationalToolResponse(d.definition.name, failed, backendErr)
 			}
 			if err != nil {
-				if errors.Is(err, errDownloadExpired) {
+				if errors.Is(err, download.ErrExpired) {
 					return operationalToolResponse(d.definition.name, &OperationResult{Output: map[string]any{"error": "download_expired"}, IsError: true}, nil)
 				}
-				if errors.Is(err, errDownloadTooLarge) {
+				if errors.Is(err, download.ErrTooLarge) {
 					return operationalToolResponse(d.definition.name, &OperationResult{Output: map[string]any{"error": "operation_response_limit_exceeded"}, IsError: true}, nil)
 				}
 				return nil, newInternalError(d.definition.name, err)
 			}
-			if !present && d.chunked.inline != nil && len(snapshot.data) <= defaultChunkBytes {
+			if !present && d.chunked.inline != nil && len(snapshot.Data) <= defaultChunkBytes {
 				output, err := d.chunked.inline(snapshot)
 				if err != nil {
 					return nil, newInternalError("decode operation response", err)
 				}
 				return operationalToolResponse(d.definition.name, &OperationResult{Output: output}, nil)
 			}
-			chunk, err := sliceChunk(snapshot.data, snapshot.digest, req)
+			chunk, err := sliceChunk(snapshot.Data, snapshot.Digest, req)
 			if err != nil {
 				return operationalToolResponse(d.definition.name, &OperationResult{Output: map[string]any{"error": "invalid_arguments"}, IsError: true}, nil)
 			}

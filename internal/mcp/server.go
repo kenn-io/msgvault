@@ -27,6 +27,7 @@ import (
 	"go.kenn.io/msgvault/internal/mcpdiscovery"
 
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
+	"go.kenn.io/msgvault/internal/mcp/download"
 	"go.kenn.io/msgvault/internal/peoplebrowser"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/savedview"
@@ -140,7 +141,7 @@ type ServeOptions struct {
 	// OperationWriteFamilies is empty unless the operator opts into a family.
 	OperationWriteFamilies []OperationFamily
 	legacyHTTP             bool
-	downloads              *downloadCache
+	downloads              *download.Cache
 	Engine                 query.Engine
 	AttachmentsDir         string
 	AttachmentReader       AttachmentReader
@@ -360,7 +361,7 @@ func officialToolHandler(
 	}
 }
 
-func exactAttributeToolHandler(definition operationalDefinition, backend OperationBackend, downloads *downloadCache, confirmation confirmationConfig) sdkmcp.ToolHandler {
+func exactAttributeToolHandler(definition operationalDefinition, backend OperationBackend, downloads *download.Cache, confirmation confirmationConfig) sdkmcp.ToolHandler {
 	handler := officialToolHandler(definition.bind(backend, downloads), confirmation)
 	schema, err := definition.definition.inputSchema.Resolve(nil)
 	if err != nil {
@@ -553,7 +554,7 @@ func newMCPServerWithPolicy(
 	bundledSkills().Register(s)
 
 	if opts.downloads == nil {
-		opts.downloads = &downloadCache{}
+		opts.downloads = &download.Cache{}
 	}
 	h := &handlers{
 		embeddingStatus:      opts.EmbeddingStatus,
@@ -650,8 +651,8 @@ func ServeWithOptions(ctx context.Context, opts ServeOptions) error {
 
 // ServeTransport creates an MCP server from opts and serves it on transport.
 func ServeTransport(ctx context.Context, opts ServeOptions, transport sdkmcp.Transport) error {
-	opts.downloads = &downloadCache{}
-	defer opts.downloads.close()
+	opts.downloads = &download.Cache{}
+	defer opts.downloads.Close()
 	if opts.DiscoverFamilies != nil {
 		opts.Families = opts.DiscoverFamilies(ctx)
 	}
@@ -673,8 +674,8 @@ func ServeHTTPWithOptions(ctx context.Context, opts ServeOptions, httpOpts HTTPO
 		}
 		defer func() { result = errors.Join(result, cleanup()) }()
 	}
-	opts.downloads = &downloadCache{}
-	defer opts.downloads.close()
+	opts.downloads = &download.Cache{}
+	defer opts.downloads.Close()
 	stdlibServer := newMCPHTTPServer(opts, httpOpts)
 	fmt.Fprintf(os.Stderr, "Starting MCP server on %s\n", httpOpts.Addr)
 
@@ -728,10 +729,10 @@ func NewHTTPHandler(opts ServeOptions, httpOpts HTTPOptions) (http.Handler, func
 
 func newHTTPHandlerWithPolicy(opts ServeOptions, httpOpts HTTPOptions, policy *invocationPolicy, daemonAuthenticated bool) (http.Handler, func()) {
 	if opts.downloads == nil {
-		opts.downloads = &downloadCache{}
+		opts.downloads = &download.Cache{}
 	}
 	confirmations := newConfirmationChallenges()
-	closeHandler := func() { opts.downloads.close(); confirmations.close() }
+	closeHandler := func() { opts.downloads.Close(); confirmations.close() }
 	// HTTP is stateless: bind confirmations to this listener's authenticated
 	// principal, not the retired Mcp-Session-Id header. The challenge store is
 	// private to this listener, including when it intentionally has no API key.

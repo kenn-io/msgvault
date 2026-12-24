@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/deletion"
 	"go.kenn.io/msgvault/internal/export"
+	"go.kenn.io/msgvault/internal/mcp/download"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/msgsegment"
 	"go.kenn.io/msgvault/internal/peoplebrowser"
@@ -143,7 +144,7 @@ type handlers struct {
 	embeddingStatus      EmbeddingStatusReader
 	delegatedOnly        bool
 	sensitiveConfirm     bool
-	downloads            *downloadCache
+	downloads            *download.Cache
 	engine               query.Engine
 	archiveSQLQuerier    ArchiveSQLQuerier
 	attachmentsDir       string
@@ -2171,23 +2172,23 @@ func (h *handlers) getAttachment(ctx context.Context, req toolRequest) (*toolRes
 		return toolErrorResult(err.Error()), nil
 	}
 
-	var payload *attachmentPayload
-	var snapshot *downloadSnapshot
+	var payload *download.Attachment
+	var snapshot *download.Snapshot
 	if chunked {
-		snapshot, err = h.downloads.get(ctx, downloadKey{attachment: id}, chunkReq, func() (*downloadSnapshot, error) {
-			payload, err := h.attachmentService().loadBounded(ctx, id, MaxDownloadBytes)
+		snapshot, err = h.downloads.Get(ctx, download.Key{Attachment: id}, chunkReq, func() (*download.Snapshot, error) {
+			payload, err := h.attachmentService().loadBounded(ctx, id, download.MaxBytes)
 			if err != nil {
 				return nil, err
 			}
-			snapshot := &downloadSnapshot{data: payload.data, attachment: payload}
+			snapshot := &download.Snapshot{Data: payload.Data, Attachment: payload}
 			if h.delegatedOnly {
-				snapshot.validate = func(ctx context.Context) error {
+				snapshot.Validate = func(ctx context.Context) error {
 					current, err := h.engine.GetAttachment(ctx, id)
 					if err != nil {
 						return newInternalError("authorize attachment chunk", err)
 					}
-					if current == nil || current.ContentHash != payload.metadata.ContentHash {
-						return errDownloadExpired
+					if current == nil || current.ContentHash != payload.Metadata.ContentHash {
+						return download.ErrExpired
 					}
 					return nil
 				}
@@ -2195,7 +2196,7 @@ func (h *handlers) getAttachment(ctx context.Context, req toolRequest) (*toolRes
 			return snapshot, nil
 		})
 		if err == nil {
-			payload = snapshot.attachment
+			payload = snapshot.Attachment
 		}
 	} else {
 		payload, err = h.attachmentService().load(ctx, id)
@@ -2204,20 +2205,20 @@ func (h *handlers) getAttachment(ctx context.Context, req toolRequest) (*toolRes
 		if unavailable, ok := errors.AsType[*attachmentUnavailableError](err); ok {
 			return toolErrorResult(unavailable.message), nil
 		}
-		if errors.Is(err, errDownloadExpired) || errors.Is(err, errDownloadTooLarge) {
+		if errors.Is(err, download.ErrExpired) || errors.Is(err, download.ErrTooLarge) {
 			return toolErrorResult(err.Error()), nil
 		}
 		return nil, err
 	}
-	att := payload.metadata
+	att := payload.Metadata
 	metaObj := getAttachmentResponse{
 		Docbank:  att.Docbank,
 		Filename: att.Filename,
-		MIMEType: payload.mimeType,
+		MIMEType: payload.MIMEType,
 		Size:     att.Size,
 	}
 	if chunked {
-		chunk, err := sliceChunk(snapshot.data, snapshot.digest, chunkReq)
+		chunk, err := sliceChunk(snapshot.Data, snapshot.Digest, chunkReq)
 		if err != nil {
 			return toolErrorResult(err.Error()), nil
 		}
@@ -2232,8 +2233,8 @@ func (h *handlers) getAttachment(ctx context.Context, req toolRequest) (*toolRes
 	}
 	result.embeddedResource = &embeddedResource{
 		uri:      attachmentResourceURI(att.ID),
-		mimeType: payload.mimeType,
-		blob:     base64.StdEncoding.EncodeToString(payload.data),
+		mimeType: payload.MIMEType,
+		blob:     base64.StdEncoding.EncodeToString(payload.Data),
 	}
 	return result, nil
 }
@@ -2253,8 +2254,8 @@ func (h *handlers) exportAttachment(ctx context.Context, req toolRequest) (*tool
 		}
 		return nil, err
 	}
-	att := payload.metadata
-	data := payload.data
+	att := payload.Metadata
+	data := payload.Data
 
 	// Determine destination directory.
 	destDir, _ := args[toolArgDestination].(string)

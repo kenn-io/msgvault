@@ -15,6 +15,7 @@ import (
 	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	mcpserver "go.kenn.io/msgvault/internal/mcp"
+	"go.kenn.io/msgvault/internal/mcp/download"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
 
@@ -384,7 +385,7 @@ func readMCPOperationResponse[T any](ctx context.Context, client *daemonclient.C
 }
 
 func readMCPOperationBytes(ctx context.Context, client *daemonclient.Client, method, path string, options runtime.RequestOptions, classify func(string) bool, success ...int) ([]byte, http.Header, *mcpserver.OperationResult, error) {
-	const limit = mcpserver.MaxDownloadBytes
+	const limit = download.MaxBytes
 	writes := method != http.MethodGet
 	response, err := client.DoGeneratedRequestWithContext(ctx, method, path, options)
 	if err != nil {
