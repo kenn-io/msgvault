@@ -135,7 +135,7 @@ func (a *storeAPIAdapter) replyThreadLint(ctx context.Context, grant *agentgrant
 			return thread, nil
 		}
 		senders := map[int64][]string{sourceID: incoming}
-		if envelope != nil && len(grant.Sources) > 1 {
+		if envelope != nil {
 			sources, err := a.store.ListSourcesContext(ctx, "")
 			if err != nil {
 				return nil, draftReplyError("local_store_failed", err)
@@ -157,7 +157,7 @@ func (a *storeAPIAdapter) replyThreadLint(ctx context.Context, grant *agentgrant
 	}
 	thread.LatestMine = facts.LatestMine
 	thread.CcOnly = facts.OnCc && !facts.OnTo
-	thread.NotAddressed = facts.Group && !facts.MissingIdentity && !facts.Mentioned && !facts.ReplyToMine
+	thread.NotAddressed = facts.Group && !facts.MissingParent && !facts.MissingIdentity && !facts.Mentioned && !facts.ReplyToMine
 	if thread.Partial == "" {
 		if facts.MissingThread {
 			thread.Partial = "the thread this message belongs to"

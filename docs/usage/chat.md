@@ -227,10 +227,18 @@ message deleted at the provider still counts if the archive retains it.
 For example, a Teams reply you deleted upstream can still be your newest
 reply. The daemon follows reply links in Slack channels, Teams channels,
 and ordinary Discord channels. In Slack DMs and group DMs, it checks the
-whole conversation unless the message starts or belongs to a thread. If a Slack or Teams reply's parent
+thread if the message starts or belongs to one. Otherwise, it checks only
+top-level messages in the DM. Teams system notices without a sender don’t count.
+If a Slack or Teams reply’s parent
 was never archived, the daemon cannot follow the link and may miss sibling
 replies to the same message, even with `--strict`. A stored link to an
 unavailable parent makes the check partial.
+
+Group pings such as `@channel`, `@here`, `@everyone`, `@room`, and Teams channel
+mentions don’t count as personal mentions. In Slack and Teams threads, a
+reply counts as a reply to you only if you started the thread. If someone
+answers your question in another person’s thread without mentioning you,
+use `--override-reply-gates` to draft a reply despite `not_addressed`.
 
 Discord system notices such as pins do not count. In an ordinary Discord
 channel, the daemon checks the parent references of every visible message

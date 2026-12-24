@@ -15,6 +15,7 @@ import (
 // DraftThreadFacts describes the visible thread and the message being answered.
 // No message content or identifiers leave the store.
 type DraftThreadFacts struct {
+	MissingParent                                 bool
 	MissingThread, MissingLatest, MissingIdentity bool
 	LatestMine, OnTo, OnCc                        bool
 	Group, Mentioned, ReplyToMine                 bool
@@ -85,7 +86,8 @@ func (s *Store) DraftThreadFactsContext(ctx context.Context, sourceID, conversat
 	}
 	facts := DraftThreadFacts{
 		LatestMine: fromMe, MissingLatest: latestID == 0, MissingThread: incomplete,
-		Group: kind == "group_chat" || kind == "channel",
+		MissingParent: hasParent && parentID == 0,
+		Group:         kind == "group_chat" || kind == "channel",
 	}
 	if envelope != nil || kind == "email_thread" {
 		err = s.draftEmailRoles(ctx, &facts, sourceID, targetID, latestID, envelope)
@@ -226,7 +228,9 @@ var discordAuthoredTypesSQL = "'" + strings.Join(discordAuthoredTypes, "','") + 
 // Retain legacy rows without type metadata.
 func (s *Store) draftThreadMessageSQL(m string) string {
 	kind := s.draftThreadMetadataSQL(m, "discord_message_type")
-	return s.liveMessageSQL(m, "src") + " AND (src.source_type <> 'discord' OR COALESCE(" + kind + ", '0') IN (" + discordAuthoredTypesSQL + "))"
+	return s.liveMessageSQL(m, "src") +
+		" AND (src.source_type <> 'teams' OR " + m + ".sender_id IS NOT NULL)" +
+		" AND (src.source_type <> 'discord' OR COALESCE(" + kind + ", '0') IN (" + discordAuthoredTypesSQL + "))"
 }
 
 // draftThreadGapSQL flags a linked parent that the scoped walk did not reach,
@@ -279,6 +283,8 @@ func (s *Store) latestDraftThreadMessage(ctx context.Context, sourceID, conversa
 		) `
 		args = append([]any{targetID}, args...)
 		where = "m.id IN (SELECT id FROM thread)"
+	} else if sourceType == sourceTypeSlack || sourceType == sourceTypeSlackdump {
+		where += " AND m.reply_to_message_id IS NULL"
 	} else if sourceType == sourceTypeDiscord {
 		// Native threads use the full timeline, but addressing still depends
 		// on the target's own reference. Include only its visible parent.

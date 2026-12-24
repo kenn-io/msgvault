@@ -944,6 +944,12 @@ func TestDraftThreadRestrictedGrantHidesArchivedLinkedParent(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, after, 1)
 			assert.Equal(t, before[0].Data, after[0].Data)
+			require.NoError(t, st.ReplaceMessageRecipientsContext(ctx, target, "mention", nil, nil))
+			unmentioned, err := lintRun(t, a, grant, args...)
+			require.NoError(t, err)
+			require.Len(t, unmentioned, 1)
+			assert.Contains(t, unmentioned[0].Data, "thread_check_partial")
+			assert.NotContains(t, unmentioned[0].Data, "not_addressed")
 		})
 	}
 }
