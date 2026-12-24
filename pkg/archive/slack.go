@@ -33,11 +33,14 @@ type Channel struct {
 	PermissionOverwrites []PermissionOverwrite
 }
 
+// newSlackClient is variable only so tests can drop the pacing Slack needs.
+var newSlackClient = slack.NewClient
+
 func slackClient(ctx context.Context, credential SlackCredential) (*slack.Client, SlackIdentity, error) {
 	if credential.Token == "" {
 		return nil, SlackIdentity{}, errors.New("slack token is required")
 	}
-	c := slack.NewClient(credential.BaseURL, credential.Token)
+	c := newSlackClient(credential.BaseURL, credential.Token)
 	identity, err := c.AuthTest(ctx)
 	if err != nil {
 		return nil, SlackIdentity{}, err

@@ -31,6 +31,57 @@ components:
       required:
         - accounts
       type: object
+    AccountMergeResult:
+      properties:
+        agent_tokens_ended:
+          description: Labels of agent tokens that the merge ends, or would end in a dry run, because it adds messages they were not issued for.
+          items:
+            type: string
+          type: array
+        already_merged:
+          type: boolean
+        ambiguous_matches:
+          format: int64
+          type: integer
+        attachments_copied:
+          format: int64
+          type: integer
+        checkpoint_conflicts:
+          format: int64
+          type: integer
+        conversations_moved:
+          format: int64
+          type: integer
+        dry_run:
+          type: boolean
+        duplicates_hidden:
+          format: int64
+          type: integer
+        from_source_id:
+          format: int64
+          type: integer
+        identities_merged:
+          format: int64
+          type: integer
+        into_source_id:
+          format: int64
+          type: integer
+        messages_moved:
+          format: int64
+          type: integer
+      required:
+        - from_source_id
+        - into_source_id
+        - messages_moved
+        - duplicates_hidden
+        - ambiguous_matches
+        - conversations_moved
+        - attachments_copied
+        - identities_merged
+        - checkpoint_conflicts
+        - already_merged
+        - dry_run
+      type: object
     AccountScope:
       additionalProperties: false
       properties:
@@ -5658,6 +5709,7 @@ components:
             - account
             - inbox_state
             - read_state
+            - conversation_scope
           type: string
           x-enum-names:
             - ExploreFilterDimensionSource
@@ -5673,6 +5725,7 @@ components:
             - ExploreFilterDimensionAccount
             - ExploreFilterDimensionInboxState
             - ExploreFilterDimensionReadState
+            - ExploreFilterDimensionConversationScope
         values:
           items:
             type: string
@@ -16598,6 +16651,10 @@ components:
           type: array
         saved_view:
           $ref: "#/components/schemas/SavedView"
+        scope_counts:
+          items:
+            $ref: "#/components/schemas/SavedViewScopeCount"
+          type: array
         search_deletion_scope:
           type: string
         search_provenance:
@@ -16657,6 +16714,7 @@ components:
             - inbox_state
             - read_state
             - source
+            - conversation_scope
             - identity
             - participant
             - domain
@@ -16674,6 +16732,7 @@ components:
             - SavedViewFilterFieldInboxState
             - SavedViewFilterFieldReadState
             - SavedViewFilterFieldSource
+            - SavedViewFilterFieldConversationScope
             - SavedViewFilterFieldIdentity
             - SavedViewFilterFieldParticipant
             - SavedViewFilterFieldDomain
@@ -16703,6 +16762,17 @@ components:
         - field
         - operator
         - values
+      type: object
+    SavedViewScopeCount:
+      properties:
+        count:
+          format: int64
+          type: integer
+        value:
+          type: string
+      required:
+        - value
+        - count
       type: object
     SavedViewSort:
       additionalProperties: false
@@ -17628,52 +17698,6 @@ components:
         - identifier
         - signals
         - confirmed_at
-      type: object
-    SourceMergeResult:
-      properties:
-        already_merged:
-          type: boolean
-        ambiguous_matches:
-          format: int64
-          type: integer
-        attachments_copied:
-          format: int64
-          type: integer
-        checkpoint_conflicts:
-          format: int64
-          type: integer
-        conversations_moved:
-          format: int64
-          type: integer
-        dry_run:
-          type: boolean
-        duplicates_hidden:
-          format: int64
-          type: integer
-        from_source_id:
-          format: int64
-          type: integer
-        identities_merged:
-          format: int64
-          type: integer
-        into_source_id:
-          format: int64
-          type: integer
-        messages_moved:
-          format: int64
-          type: integer
-      required:
-        - from_source_id
-        - into_source_id
-        - messages_moved
-        - duplicates_hidden
-        - ambiguous_matches
-        - conversations_moved
-        - attachments_copied
-        - identities_merged
-        - checkpoint_conflicts
-        - already_merged
-        - dry_run
       type: object
     SourceReference:
       additionalProperties: false
@@ -19612,7 +19636,7 @@ components:
       type: apiKey
 info:
   title: msgvault API
-  version: 5.141.0
+  version: 5.143.0
 openapi: 3.0.3
 paths:
   /api/daemon/identity:
@@ -22131,7 +22155,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/SourceMergeResult"
+                $ref: "#/components/schemas/AccountMergeResult"
           description: OK
         "400":
           content:

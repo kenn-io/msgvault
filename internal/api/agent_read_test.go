@@ -1333,6 +1333,39 @@ func TestAgentCLISourceOnly(t *testing.T) {
 	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
 }
 
+func TestAccountMergeWaitsForRunningAgentReads(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	source, id, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "reader@example.com", "message", "subject", "body")
+	require.NoError(t, err)
+	protected := newAgentReadGateStore(st)
+	srv := NewServerWithOptions(ServerOptions{Config: &config.Config{Server: config.ServerConfig{APIKey: "owner", AgentAccess: true}}, Store: protected, Engine: query.NewEngine(st.DB(), st.IsPostgreSQL()), Logger: testLogger()})
+	t.Cleanup(srv.agentGrants.Close)
+	_, token, _, err := srv.agentGrants.Issue("reader", []agentgrant.Permission{agentgrant.PermissionMessageRead}, []agentgrant.SourceRef{{ID: source.ID, Type: source.SourceType, Identifier: source.Identifier}}, time.Time{})
+	require.NoError(t, err)
+	get := func() int {
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf("/api/v1/messages/%d", id), nil)
+		r.Header.Set(apiprotocol.AgentTokenHeader, token)
+		w := httptest.NewRecorder()
+		srv.Router().ServeHTTP(w, r)
+		return w.Code
+	}
+	from := &store.Source{SourceType: source.SourceType, Identifier: "history@example.com"}
+	var during error
+	protected.onSources = func() {
+		ended, cancel := context.WithCancel(t.Context())
+		cancel()
+		_, during = srv.endWidenedGrants(ended, from, source, false)
+	}
+	assert.Equal(t, http.StatusOK, get())
+	require.ErrorIs(t, during, agentgrant.ErrInUse, "the read was still running")
+	protected.onSources = nil
+
+	finish, err := srv.endWidenedGrants(t.Context(), from, source, false)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"reader"}, finish(true))
+	assert.Equal(t, http.StatusUnauthorized, get())
+}
+
 func TestAgentReadsLeaveOutContactDetailsOfOtherAccounts(t *testing.T) {
 	t.Run("same address", func(t *testing.T) { testContactDetailsOfOtherAccounts(t, "alice@example.net") })
 	t.Run("another address on the message", func(t *testing.T) { testContactDetailsOfOtherAccounts(t, "old@example.org") })
