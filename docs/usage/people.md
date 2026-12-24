@@ -87,8 +87,8 @@ unmatched.
 Removing or correcting a saved email or phone detaches the contacts it matched,
 unless another email or phone you saved on that person still matches them or a
 linked contact. Contacts you promoted or linked yourself stay, as do those an
-address-book card matches. Saving the same email or phone on a second person
-later detaches nothing.
+address-book card matches and all contacts in a group where you unlinked any.
+Saving the same email or phone on a second person later detaches nothing.
 
 Creation refuses any email or phone already on a current person profile or an
 observed participant cluster, and the error identifies the match. Use that saved
