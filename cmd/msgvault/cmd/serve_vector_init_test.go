@@ -774,6 +774,7 @@ func TestVisualHTTPProductionRegistrationRecordsBuildResumeAndRetryPasses(t *tes
 	require.Equal(http.StatusBadRequest, response.Code)
 	assert.Contains(response.Body.String(), "visual_consent_required")
 	assert.Contains(response.Body.String(), "--yes")
+	assert.Contains(response.Body.String(), "part of the message text")
 	assert.Empty(visualOperationRuns(t, st))
 	generation, err := st.BuildingVisualGeneration(t.Context())
 	require.NoError(err)

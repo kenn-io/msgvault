@@ -141,7 +141,7 @@ func (s *Server) handleVisualBuild(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if !status.Local {
-			writeError(w, http.StatusBadRequest, "visual_consent_required", "This server sends attachments to a hosted provider. To confirm, run msgvault multimodal build --yes or start the build in the web app.")
+			writeError(w, http.StatusBadRequest, "visual_consent_required", "This build sends attachments, and for Voyage part of the message text, to a hosted provider. To confirm, run msgvault multimodal build --yes or start the build in the web app.")
 			return
 		}
 	}
