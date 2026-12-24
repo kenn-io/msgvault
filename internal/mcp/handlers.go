@@ -918,6 +918,7 @@ func (h *handlers) searchMessageBodies(ctx context.Context, req toolRequest) (*t
 	return jsonResult(searchMessageBodiesResponse{
 		paginatedResponse: newPaginatedResponseNoTotal(data, offset, hasMore),
 		Mode:              searchModeKeyword,
+		Warnings:          search.BodySearchWarnings(queryStr),
 		IndexState:        result.IndexState,
 	})
 }
@@ -984,6 +985,8 @@ type hybridGenerationSummary = HybridGeneration
 // are only meaningful for vector/hybrid.
 type searchMessageBodiesResponse struct {
 	paginatedResponse[searchMessageItem]
+
+	Warnings []string `json:"warnings,omitempty"`
 
 	IndexState    string                  `json:"index_state,omitempty"`
 	Mode          string                  `json:"mode"`

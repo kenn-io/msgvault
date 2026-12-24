@@ -781,6 +781,15 @@ func ParseWithOR(queryStr string, allowOR bool) *Query {
 	return Parse(queryStr)
 }
 
+// BodySearchWarnings reports alternatives that body search treats as text.
+func BodySearchWarnings(query string) []string {
+	_, pipes, literalOR := tokenize(query, true)
+	if literalOR || len(pipes) > 0 {
+		return []string{"Body search treats OR and | as text. Search each alternative separately."}
+	}
+	return nil
+}
+
 // LiteralORWarnings reports a likely Gmail-style OR interpreted as a text term.
 func LiteralORWarnings(query string) []string {
 	_, _, found := tokenize(query, true)
