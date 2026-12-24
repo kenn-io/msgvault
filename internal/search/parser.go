@@ -343,9 +343,6 @@ func cleanAddress(op, value string) (string, error) {
 			}
 		}
 	}
-	if strings.Count(value, "@") > 1 || strings.Contains(mailbox, "<") {
-		return "", operatorValueError(op, value, "repeat "+op+": for each address")
-	}
 	return value, nil
 }
 

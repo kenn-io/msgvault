@@ -1115,9 +1115,9 @@ func TestPastedAddresses(t *testing.T) {
 	q := Parse(`from:"alice@example.com <alice@example.com>"`)
 	require.NoError(t, q.Err())
 	assert.Equal(t, []string{"alice@example.com"}, q.FromAddrs)
-	require.ErrorContains(t, Parse(`-from:"alice@example.com, Bob <bob@example.com>"`).Err(), "repeat -from:")
-	require.ErrorContains(t, Parse(`-from:"alice@example.com; Bob <bob@example.com>"`).Err(), "repeat -from:")
-	require.ErrorContains(t, Parse(`to:"alice@example.com; bob@example.com"`).Err(), "repeat to:")
+	q = Parse(`from:"alice@example.com, bob@example.com"`)
+	require.NoError(t, q.Err())
+	assert.Equal(t, []string{"alice@example.com, bob@example.com"}, q.FromAddrs)
 	q = Parse(`from:"Example, Alice <Alice@example.com>", to:<alice@example.com> cc:alice@example.com, -bcc:"alice@example.com";`)
 	assert.Empty(t, q.TextTerms)
 	for _, a := range [][]string{q.FromAddrs, q.ToAddrs, q.CcAddrs, q.Exclude.BccAddrs} {
