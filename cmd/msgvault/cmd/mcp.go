@@ -89,13 +89,26 @@ Add to Claude Desktop config:
 		if err != nil {
 			return usageErr(cmd, err)
 		}
-		st, info, err := openMCPHTTPStore(cmd.Context())
+		ownKey := cmd.Flags().Changed("http-token-file") || cmd.Flags().Changed("http-token-env")
+		// Derive from cmd.Context() so signal handling installed by
+		// the cobra root command (SIGINT/SIGTERM → ctx.Done()) reaches
+		// the MCP transport and can trigger ServeHTTPWithOptions's
+		// graceful shutdown.
+		ctx, cancel := context.WithCancelCause(cmd.Context())
+		defer cancel(nil)
+		// Without a key of its own, the listener takes the one of the daemon. It
+		// must not serve the archive with that key once the owner replaced it.
+		keyChanged := cancel
+		if httpAddr == "" || ownKey {
+			keyChanged = nil
+		}
+		st, info, err := openMCPHTTPStore(cmd.Context(), keyChanged)
 		if err != nil {
 			return fmt.Errorf("open daemon: %w", err)
 		}
 		defer func() { _ = st.Close() }()
 		if httpAddr != "" {
-			if !cmd.Flags().Changed("http-token-file") && !cmd.Flags().Changed("http-token-env") {
+			if !ownKey {
 				// Local startup may have created the key. OpenHTTPStore refreshes
 				// it after discovering or starting the daemon that owns the archive.
 				inboundKey = cfg.Server.AuthenticationKey()
@@ -105,13 +118,6 @@ Add to Claude Desktop config:
 				return usageErr(cmd, err)
 			}
 		}
-
-		// Derive from cmd.Context() so signal handling installed by
-		// the cobra root command (SIGINT/SIGTERM → ctx.Done()) reaches
-		// the MCP transport and can trigger ServeHTTPWithOptions's
-		// graceful shutdown.
-		ctx, cancel := context.WithCancel(cmd.Context())
-		defer cancel()
 
 		var opts mcpserver.ServeOptions
 		if isAgentMode(state) {
@@ -124,13 +130,17 @@ Add to Claude Desktop config:
 		applyMCPWriteFlags(cmd, "", &opts)
 
 		if httpAddr != "" {
-			return serveMCPHTTPWithOptions(ctx, opts, mcpserver.HTTPOptions{
+			err := serveMCPHTTPWithOptions(ctx, opts, mcpserver.HTTPOptions{
 				Addr:               httpAddr,
 				DiscoveryDirectory: filepath.Join(cfg.HomeDir, "mcp"),
 				BackendURL:         info.URL,
 				APIKey:             inboundKey,
 				AllowWrites:        mcpHTTPAllowWrites,
 			})
+			if errors.Is(context.Cause(ctx), errMCPServerKeyChanged) {
+				return errMCPServerKeyChanged
+			}
+			return err
 		}
 		return serveMCPStdioWithOptions(ctx, opts)
 	},
