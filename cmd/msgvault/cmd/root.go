@@ -20,6 +20,7 @@ import (
 	"go.kenn.io/msgvault/internal/cligrammar"
 	"go.kenn.io/msgvault/internal/clirun"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/importer"
 	"go.kenn.io/msgvault/internal/logging"
 	"go.kenn.io/msgvault/internal/oauth"
 	"go.kenn.io/msgvault/internal/store"
@@ -488,8 +489,10 @@ func executeRootContext(ctx context.Context, root *cobra.Command) (result error)
 		} else {
 			diagnostic := classifyCLIError(command, err)
 			_, mailInterrupted := errors.AsType[*mailImportInterruptedError](err)
-			if errors.Is(err, context.Canceled) && (mailInterrupted || (ctx.Err() == context.Canceled && !isMailImportCommand([]string{command.Name()}))) {
+			// A canceled request can also carry an independent import failure.
+			if (mailInterrupted || ctx.Err() == context.Canceled) && importer.OnlyErrorsOf(err, context.Canceled) {
 				diagnostic.Kind, diagnostic.Code, diagnostic.ExitCode = "interrupted", "interrupted", ExitCodeInterrupted
+				diagnostic.Message, diagnostic.Hint = "Interrupted", ""
 			}
 			jsonMode := cliJSONRequested(command, inv.rawArgs)
 			// Log the exit outcome before the terminal diagnostic so log
