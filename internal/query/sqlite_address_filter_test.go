@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/search"
+	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/dbtest"
 )
 
@@ -229,9 +230,9 @@ func TestSearchFromDomainManyMatchesPagesNewestFirst(t *testing.T) {
 
 func TestSearchChecksCommonSenderOnNarrowHits(t *testing.T) {
 	t.Parallel()
-	env := newTestEnv(t)
-	_, err := env.DB.ExecContext(t.Context(), "CREATE INDEX idx_messages_sent_at_julianday ON messages(julianday(sent_at))")
-	require.NoError(t, err)
+	dbtest.SkipIfPostgres(t, "SQLite fixtures require SQLite")
+	env := &testEnv{TestDB: dbtest.WrapDB(t, testutil.NewSQLiteTestStore(t).DB()), Ctx: t.Context()}
+	env.SeedStandardDataSet()
 	sender := env.AddParticipant(dbtest.ParticipantOpts{DisplayName: new("Morgan Reed")})
 	// Each filter alone reaches the cap, but only two messages match both.
 	for range 2048 {
@@ -242,16 +243,16 @@ func TestSearchChecksCommonSenderOnNarrowHits(t *testing.T) {
 	env.AddMessage(dbtest.MessageOpts{Subject: "Zanzibar meeting", SentAt: "2026-12-22"})
 	env.EnableFTS()
 
-	for _, text := range []string{"from:morgan meeting after:2025-01-01", "from:morgan zanzibar after:2026-12-20", "from:morgan zanzibar", "from:morgan after:2026-12-20"} {
-		q := search.Parse(text)
+	for _, text := range []string{"from:morgan meeting after:2025-01-01", "from:morgan zanzibar after:2026-12-20", "from:morgan zanzibar", "from:morgan after:2026-12-20", "from:morgan zanzibar | from:absent zanzibar"} {
+		q := search.ParseOR(text)
 		assertMessageIDs(t, env.MustSearch(q, 3, 0), []int64{want})
 		plan := explainSearchPlan(t, env, q)
 		assert.NotContains(t, plan, "UNION", text+"\n"+plan)
 		assert.NotRegexp(t, `(?m)^SCAN m(?: |$)`, plan, plan)
-		if len(q.TextTerms) == 0 {
+		if !q.HasOR() && len(q.TextTerms) == 0 {
 			assert.Contains(t, plan, "idx_messages_sent_at_julianday", plan)
 		} else {
-			assert.Contains(t, plan, "SCAN fts VIRTUAL TABLE INDEX", plan)
+			assert.Regexp(t, `SCAN (messages_)?fts VIRTUAL TABLE INDEX`, plan, plan)
 			assert.Contains(t, plan, "SEARCH m USING INTEGER PRIMARY KEY", plan)
 		}
 	}

@@ -2189,9 +2189,9 @@ func (e *SQLiteEngine) buildSearchCriteriaWithFTS(ctx context.Context, q *search
 		conditions = append(conditions, e.dialect.DateComparison("m.sent_at", "<"))
 		args = append(args, e.dialect.DateParam(*q.BeforeDate))
 	}
-	if len(q.FromAddrs) > 0 && !rowIDs &&
+	if len(q.FromAddrs) > 0 &&
 		(e.narrowSenderCandidates(ctx, "", conditions[dateStart:], args[dateArgStart:]) ||
-			e.narrowSenderCandidates(ctx, ftsJoin, conditions, args)) {
+			expr != "" && e.narrowSenderCandidates(ctx, ftsJoin, conditions, args)) {
 		for _, address := range q.FromAddrs {
 			condition, _, senderArgs := search.SenderLookup(address, e.dialect.UnicodeLowerExpression, "messages", "message_recipients", "participants", "m", store.SenderEligibility)
 			conditions = append(conditions, condition)
