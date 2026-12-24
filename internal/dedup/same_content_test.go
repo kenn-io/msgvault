@@ -9,6 +9,7 @@ import (
 
 	msgmime "go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
 func TestDifferentEmails(t *testing.T) {
@@ -57,4 +58,27 @@ func TestUnreadableEmailHasNoText(t *testing.T) {
 	require.NotEmpty(t, parsed.BodyText)
 	unreadable := newMessageContent(time.Time{}, store.DuplicateContent{Text: parsed.BodyText})
 	assert.False(t, differentEmails(unreadable, newMessageContent(time.Time{}, store.DuplicateContent{Text: "Hello Bob"})))
+}
+
+func TestContentReaderReadsEachOriginalOnce(t *testing.T) {
+	f := storetest.New(t)
+	raw := []byte("Message-ID: <shared@example.test>\r\n\r\nHello Bob")
+	var copies []DuplicateMessage
+	for _, name := range []string{"one", "two", "three"} {
+		id := f.CreateMessage(name)
+		require.NoError(t, f.Store.UpsertMessageRaw(id, raw))
+		copies = append(copies, DuplicateMessage{ID: id, HasRawMIME: true, normalizedHash: "same"})
+	}
+	reader := newContentReader(f.Store)
+	first, err := reader.withCopies(t.Context(), copies[0], copies)
+	require.NoError(t, err)
+	assert.Equal(t, " Hello Bob ", first.text)
+
+	// With everything loaded, no copy needs the archive again.
+	require.NoError(t, f.Store.Close())
+	for _, message := range copies {
+		content, err := reader.withCopies(t.Context(), message, copies)
+		require.NoError(t, err)
+		assert.Equal(t, first.text, content.text)
+	}
 }

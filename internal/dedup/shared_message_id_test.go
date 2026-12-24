@@ -121,3 +121,52 @@ func TestEngine_DownloadedImagesAreNoContent(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(t, report.Groups, 1)
 }
+
+func TestEngine_IncompleteSurvivorDoesNotJoinDifferentEmailsLater(t *testing.T) {
+	const headers = "Message-ID: <shared@example.test>\r\nSubject: Scan\r\nFrom: scanner@example.test\r\n" +
+		"Date: Mon, 02 Mar 2026 09:30:15 +0000\r\n"
+	scan := func(pdf string) string {
+		return headers + "Content-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\nContent-Type: text/plain\r\n\r\nScan attached\r\n" +
+			"--b\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; filename=scan.pdf\r\n\r\n" + pdf + "\r\n--b--\r\n"
+	}
+	for name, incomplete := range map[string]string{
+		"no original email":  "",
+		"without attachment": headers + "\r\nScan attached\r\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := storetest.New(t)
+			var sent int64
+			if incomplete == "" {
+				sent = addMessage(t, f.Store, f.Source, "sent", "shared@example.test", true)
+			} else {
+				sent = ingestRawMessage(t, f.Store, f.Source, "sent", []byte(incomplete), time.Now())
+				_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET is_from_me = TRUE WHERE id = ?`), sent)
+				require.NoError(t, err)
+			}
+			first := ingestRawMessage(t, f.Store, f.Source, "first", []byte(scan("first page")), time.Now())
+			copied := ingestRawMessage(t, f.Store, f.Source, "copy", []byte("List-Id: <list.example.test>\r\n"+scan("first page")), time.Now())
+			other := ingestRawMessage(t, f.Store, f.Source, "other", []byte(scan("another page")), time.Now())
+			engine := dedup.NewEngine(f.Store, dedup.Config{AccountSourceIDs: []int64{f.Source.ID}}, nil)
+			for _, batch := range []string{"run-1", "run-2", "run-3"} {
+				report, err := engine.Scan(t.Context())
+				require.NoError(t, err)
+				_, err = engine.Execute(t.Context(), report, batch)
+				require.NoError(t, err)
+				assertSoftDeleted(t, f.Store, other, false)
+			}
+			// The first scan stays in a complete form: its text and its attachment.
+			visible := 0
+			for _, id := range []int64{sent, first, copied} {
+				raw, err := f.Store.GetMessageRaw(id)
+				require.NoError(t, err)
+				var hidden bool
+				require.NoError(t, f.Store.DB().QueryRowContext(t.Context(),
+					f.Store.Rebind(`SELECT deleted_at IS NOT NULL FROM messages WHERE id = ?`), id).Scan(&hidden))
+				if !hidden && strings.Contains(string(raw), "first page") {
+					visible++
+				}
+			}
+			assert.Positive(t, visible)
+		})
+	}
+}

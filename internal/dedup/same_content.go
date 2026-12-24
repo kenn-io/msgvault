@@ -4,6 +4,8 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -20,32 +22,99 @@ type messageContent struct {
 	attachments map[string]bool
 }
 
+// contentReader loads what the messages of one Message-ID contain. It reads each
+// message, and each original email that several of them share, once.
+type contentReader struct {
+	store  *store.Store
+	raw    map[string]store.DuplicateContent // by normalized hash
+	stored map[int64]store.DuplicateContent
+	shared map[string]messageContent // by normalized hash, or by message ID without one
+}
+
+func newContentReader(st *store.Store) *contentReader {
+	return &contentReader{
+		store: st, raw: make(map[string]store.DuplicateContent),
+		stored: make(map[int64]store.DuplicateContent), shared: make(map[string]messageContent),
+	}
+}
+
+// own returns what the archive has for this message alone. The original email
+// comes first, because parts of it can be missing from the parsed data.
+func (r *contentReader) own(ctx context.Context, message DuplicateMessage) (store.DuplicateContent, error) {
+	stored, ok := r.stored[message.ID]
+	if !ok {
+		var err error
+		if stored, err = r.store.DuplicateContentContext(ctx, message.ID); err != nil {
+			return stored, fmt.Errorf("load duplicate content: %w", err)
+		}
+		r.stored[message.ID] = stored
+	}
+	if message.normalizedHash == "" {
+		return stored, nil
+	}
+	original, ok := r.raw[message.normalizedHash]
+	if !ok {
+		raw, err := r.store.GetMessageRawContext(ctx, message.ID)
+		if err != nil {
+			return original, fmt.Errorf("load original of duplicate %d: %w", message.ID, err)
+		}
+		if parsed, _ := msgmime.ParseWithRecovery(raw, ""); parsed != nil {
+			original.Text, original.HTML = parsed.BodyText, parsed.BodyHTML
+			for _, attachment := range parsed.Attachments {
+				if attachment.Size > 0 {
+					original.Attachments = append(original.Attachments,
+						store.DuplicateAttachment{ContentHash: attachment.ContentHash, MimeType: attachment.ContentType})
+				}
+			}
+		}
+		r.raw[message.normalizedHash] = original
+	}
+	return combine(original, stored), nil
+}
+
+// withCopies also uses what the archive has for the other messages that have the
+// same original.
+func (r *contentReader) withCopies(ctx context.Context, message DuplicateMessage, all []DuplicateMessage) (messageContent, error) {
+	key := cmp.Or(message.normalizedHash, strconv.FormatInt(message.ID, 10))
+	content, ok := r.shared[key]
+	if !ok {
+		known, err := r.own(ctx, message)
+		if err != nil {
+			return content, err
+		}
+		for _, other := range all {
+			if other.ID == message.ID || !hasEquivalentContent(message, other) {
+				continue
+			}
+			copied, err := r.own(ctx, other)
+			if err != nil {
+				return content, err
+			}
+			known = combine(known, copied)
+		}
+		content = newMessageContent(time.Time{}, known)
+		r.shared[key] = content
+	}
+	content.sentAt = message.SentAt
+	return content, nil
+}
+
+func combine(first, second store.DuplicateContent) store.DuplicateContent {
+	for _, content := range []*store.DuplicateContent{&first, &second} {
+		if msgmime.IsRecoveryPlaceholder(content.Text) {
+			content.Text = "" // an error message for an email that could not be read
+		}
+	}
+	return store.DuplicateContent{
+		Text: cmp.Or(first.Text, second.Text), HTML: cmp.Or(first.HTML, second.HTML),
+		Attachments: slices.Concat(first.Attachments, second.Attachments),
+	}
+}
+
 // splitByContent divides messages with the same Message-ID into the copies of
 // each email. The sender chooses the ID, and some scanners use one ID for
 // every message, so different emails can share it.
-func (e *Engine) splitByContent(ctx context.Context, messages []DuplicateMessage) ([][]DuplicateMessage, error) {
-	contents := make(map[int64]messageContent)
-	content := func(message DuplicateMessage) (messageContent, error) {
-		if known, ok := contents[message.ID]; ok {
-			return known, nil
-		}
-		var stored store.DuplicateContent
-		for _, other := range messages {
-			// The archive can lack parsed parts of a message. A message with the
-			// same raw content shows what they are.
-			if other.ID != message.ID && (message.normalizedHash == "" || other.normalizedHash != message.normalizedHash) {
-				continue
-			}
-			parsed, err := e.store.DuplicateContentContext(ctx, other.ID)
-			if err != nil {
-				return messageContent{}, fmt.Errorf("load duplicate content: %w", err)
-			}
-			stored.Text, stored.HTML = cmp.Or(stored.Text, parsed.Text), cmp.Or(stored.HTML, parsed.HTML)
-			stored.Attachments = append(stored.Attachments, parsed.Attachments...)
-		}
-		contents[message.ID] = newMessageContent(message.SentAt, stored)
-		return contents[message.ID], nil
-	}
+func splitByContent(ctx context.Context, reader *contentReader, messages []DuplicateMessage) ([][]DuplicateMessage, error) {
 	var emails [][]DuplicateMessage
 next:
 	for _, message := range messages {
@@ -53,14 +122,14 @@ next:
 			// An incomplete copy fits every email, so compare with all copies.
 			fits := true
 			for _, other := range copies {
-				if message.normalizedHash != "" && message.normalizedHash == other.normalizedHash {
+				if hasEquivalentContent(message, other) {
 					continue
 				}
-				left, err := content(other)
+				left, err := reader.withCopies(ctx, other, messages)
 				if err != nil {
 					return nil, err
 				}
-				right, err := content(message)
+				right, err := reader.withCopies(ctx, message, messages)
 				if err != nil {
 					return nil, err
 				}
@@ -77,6 +146,62 @@ next:
 		emails = append(emails, []DuplicateMessage{message})
 	}
 	return emails, nil
+}
+
+// keepRicherCopies takes copies out of the group that have a body or an
+// attachment that the survivor lacks. It is for a Message-ID that different
+// emails use. If such a copy were hidden, nothing would tell the next run that
+// the survivor is not a copy of the other emails.
+func keepRicherCopies(ctx context.Context, reader *contentReader, group *DuplicateGroup) error {
+	survivor := group.Messages[group.Survivor]
+	var kept *messageContent
+	load := func() error {
+		content, err := reader.own(ctx, survivor)
+		if err != nil {
+			return err
+		}
+		if !survivor.HasRawMIME {
+			// The merge gives it the original of the first copy that has one.
+			for _, message := range group.Messages {
+				if !message.HasRawMIME {
+					continue
+				}
+				if _, err := reader.own(ctx, message); err != nil {
+					return err
+				}
+				content = combine(content, reader.raw[message.normalizedHash])
+				break
+			}
+		}
+		parsed := newMessageContent(survivor.SentAt, content)
+		kept = &parsed
+		return nil
+	}
+	messages, index := make([]DuplicateMessage, 0, len(group.Messages)), 0
+	for i, message := range group.Messages {
+		if i == group.Survivor {
+			index = len(messages)
+		}
+		// Copies of one original differ only in what was stored beside it.
+		if i != group.Survivor && (!hasEquivalentContent(survivor, message) || message.AttachmentCount > survivor.AttachmentCount) {
+			if kept == nil {
+				if err := load(); err != nil {
+					return err
+				}
+			}
+			own, err := reader.own(ctx, message)
+			if err != nil {
+				return err
+			}
+			copied := newMessageContent(message.SentAt, own)
+			if kept.text+kept.html == "" && copied.text+copied.html != "" || !contains(kept.attachments, copied.attachments) {
+				continue
+			}
+		}
+		messages = append(messages, message)
+	}
+	group.Messages, group.Survivor = messages, index
+	return nil
 }
 
 func newMessageContent(sentAt time.Time, stored store.DuplicateContent) messageContent {

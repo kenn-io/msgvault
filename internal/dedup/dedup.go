@@ -438,6 +438,7 @@ func (e *Engine) appendMessageIDGroups(
 	ctx context.Context, report *Report, data scanData,
 ) error {
 	status := make(map[int64]copyStatus)
+	sharedIDs := make(map[string]bool)
 	var ids []int64
 	for _, storeGroup := range data.groups {
 		if err := ctx.Err(); err != nil {
@@ -462,12 +463,12 @@ func (e *Engine) appendMessageIDGroups(
 		if len(group.Messages) < 2 {
 			continue
 		}
-		emails, err := e.splitByContent(ctx, group.Messages)
+		emails, err := splitByContent(ctx, newContentReader(e.store), group.Messages)
 		if err != nil {
 			return err
 		}
 		if len(emails) > 1 {
-			report.SharedMessageIDs++
+			sharedIDs[group.Key] = true
 		}
 		for _, copies := range emails {
 			if len(copies) < 2 {
@@ -503,7 +504,14 @@ func (e *Engine) appendMessageIDGroups(
 			m.conversation = ranks[m.conversationID]
 		}
 		e.selectSurvivor(group)
+		if sharedIDs[group.Key] {
+			if err := keepRicherCopies(ctx, newContentReader(e.store), group); err != nil {
+				return err
+			}
+		}
 	}
+	report.Groups = slices.DeleteFunc(report.Groups, func(group DuplicateGroup) bool { return len(group.Messages) < 2 })
+	report.SharedMessageIDs = len(sharedIDs)
 	return nil
 }
 

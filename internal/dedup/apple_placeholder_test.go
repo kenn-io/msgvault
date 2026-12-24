@@ -330,12 +330,17 @@ func TestEngine_ApplePlaceholderUnrepresentedMIMEKeepsFallback(t *testing.T) {
 func TestEngine_ApplePlaceholderConflictingRestorationsKeepFallback(t *testing.T) {
 	f := storetest.New(t)
 	older := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	// Text files do not tell emails apart, so all three count as copies.
+	textCopy := func(header string, content []byte) []byte {
+		raw := string(appleCopyMIME(header, "\n", true, content))
+		return []byte(strings.Replace(raw, "application/octet-stream", "text/csv", 1))
+	}
 	partialID := ingestRawMessage(t, f.Store, f.Source, "partial",
-		appleCopyMIME("X-Apple-Content-Length", "\n", true, nil), older)
+		textCopy("X-Apple-Content-Length", nil), older)
 	firstID := ingestRawMessage(t, f.Store, f.Source, "restored-a",
-		appleCopyMIME("", "\n", true, []byte("first restored attachment")), older.Add(time.Hour))
+		textCopy("", []byte("first restored attachment")), older.Add(time.Hour))
 	secondID := ingestRawMessage(t, f.Store, f.Source, "restored-b",
-		appleCopyMIME("", "\n", true, []byte("contradictory attachment")), older.Add(2*time.Hour))
+		textCopy("", []byte("contradictory attachment")), older.Add(2*time.Hour))
 	setArchivedAt(t, f.Store, partialID, older)
 	setArchivedAt(t, f.Store, firstID, older.Add(time.Hour))
 	setArchivedAt(t, f.Store, secondID, older.Add(2*time.Hour))
