@@ -2141,29 +2141,54 @@ func (e *SQLiteEngine) SearchByDomains(ctx context.Context, domains []string, af
 // Structured filters use subqueries rather than outer joins, so the only
 // optional outer join here is the FTS join (ftsJoin).
 func (e *SQLiteEngine) buildSearchQueryParts(ctx context.Context, q *search.Query) (conditions []string, args []any, ftsJoin string) {
-	return e.buildSearchQueryPartsWithVisibility(ctx, q,
-		searchMessageVisibilityWhere("m", q))
+	return e.buildSearchQueryPartsWithFTS(ctx, q, "", "")
 }
 
-// buildSearchQueryPartsWithVisibility keeps the historical SearchFast
-// deletion context separate from Search's explicit DeletionScope while the
-// two paths continue sharing every other structured predicate.
-func (e *SQLiteEngine) buildSearchQueryPartsWithVisibility(ctx context.Context, q *search.Query, visibility string) (conditions []string, args []any, ftsJoin string) {
-	conditions, args, ftsJoin = e.buildSearchCriteria(ctx, q, false)
-	return append([]string{visibility, store.LexicalMessageWhere("m", q.IncludeCold)}, conditions...), args, ftsJoin
+func (e *SQLiteEngine) buildSearchQueryPartsWithFTS(ctx context.Context, q *search.Query, expr, arg string) (conditions []string, args []any, ftsJoin string) {
+	conditions, args, ftsJoin = e.buildSearchCriteriaWithFTS(ctx, q, false, expr, arg)
+	return append([]string{searchMessageVisibilityWhere("m", q), store.LexicalMessageWhere("m", q.IncludeCold)}, conditions...), args, ftsJoin
 }
 
 func (e *SQLiteEngine) buildSearchCriteria(ctx context.Context, q *search.Query, rowIDs bool) (conditions []string, args []any, ftsJoin string) {
+	return e.buildSearchCriteriaWithFTS(ctx, q, rowIDs, "", "")
+}
+
+// Body searches supply a column-scoped expression after checking index readiness.
+func (e *SQLiteEngine) buildSearchCriteriaWithFTS(ctx context.Context, q *search.Query, rowIDs bool, expr, arg string) (conditions []string, args []any, ftsJoin string) {
+	if expr == "" && !q.HasOR() && len(q.TextTerms) > 0 && e.hasFTSTable(ctx) {
+		expr, arg = e.dialect.BuildFTSTerm(q.TextTerms)
+	}
+	if expr != "" {
+		if arg != "" {
+			ftsJoin = e.dialect.FTSJoin()
+			if rowIDs && ftsJoin != "" {
+				expr = store.SQLiteFTSRowIDCondition(expr)
+				ftsJoin = ""
+			}
+			args = append(args, arg)
+		}
+		conditions = append(conditions, expr)
+	}
 	if q.HasOR() {
-		conditions, args := store.CombineOR(q, func(branch *search.Query) ([]string, []any) {
+		parts, values := store.CombineOR(q, func(branch *search.Query) ([]string, []any) {
 			conditions, args, _ := e.buildSearchCriteria(ctx, branch, true)
 			return conditions, args
 		})
-		return conditions, args, ""
+		return append(conditions, parts...), append(args, values...), ftsJoin
 	}
 
-	dateConditions, dateArgs := e.searchDateConditions(q)
-	if len(q.FromAddrs) > 0 && !rowIDs && e.narrowSenderCandidates(ctx, q.TextTerms, dateConditions, dateArgs) {
+	// Date range filters use backend-native instant comparisons. PostgreSQL
+	// retains typed TIMESTAMPTZ comparisons; SQLite parses both operands so
+	// mixed UTC and offset-bearing DATETIME strings compare chronologically.
+	if q.AfterDate != nil {
+		conditions = append(conditions, e.dialect.DateComparison("m.sent_at", ">="))
+		args = append(args, e.dialect.DateParam(*q.AfterDate))
+	}
+	if q.BeforeDate != nil {
+		conditions = append(conditions, e.dialect.DateComparison("m.sent_at", "<"))
+		args = append(args, e.dialect.DateParam(*q.BeforeDate))
+	}
+	if len(q.FromAddrs) > 0 && !rowIDs && e.narrowSenderCandidates(ctx, ftsJoin, conditions, args) {
 		for _, address := range q.FromAddrs {
 			condition, _, senderArgs := search.SenderLookup(address, e.dialect.UnicodeLowerExpression, "messages", "message_recipients", "participants", "m", store.SenderEligibility)
 			conditions = append(conditions, condition)
@@ -2244,12 +2269,6 @@ func (e *SQLiteEngine) buildSearchCriteria(ctx context.Context, q *search.Query,
 		conditions = append(conditions, e.dialect.BoolTrueExpr("m.has_attachments"))
 	}
 
-	// Date range filters use backend-native instant comparisons. PostgreSQL
-	// retains typed TIMESTAMPTZ comparisons; SQLite parses both operands so
-	// mixed UTC and offset-bearing DATETIME strings compare chronologically.
-	conditions = append(conditions, dateConditions...)
-	args = append(args, dateArgs...)
-
 	// Size filters
 	if q.LargerThan != nil {
 		conditions = append(conditions, "m.size_estimate > ?")
@@ -2260,31 +2279,15 @@ func (e *SQLiteEngine) buildSearchCriteria(ctx context.Context, q *search.Query,
 		args = append(args, *q.SmallerThan)
 	}
 
-	// Full-text search: use dialect FTS if available, fall back to LIKE.
-	if len(q.TextTerms) > 0 {
-		if e.hasFTSTable(ctx) {
-			ftsJoin = e.dialect.FTSJoin()
-			expr, arg := e.dialect.BuildFTSTerm(q.TextTerms)
-			if arg == "" {
-				ftsJoin = ""
-			} else if rowIDs && ftsJoin != "" {
-				expr = store.SQLiteFTSRowIDCondition(expr)
-				ftsJoin = ""
-			}
-			conditions = append(conditions, expr)
-			if arg != "" {
-				args = append(args, arg)
-			}
-		} else {
-			// Fall back to LIKE-based search on subject/snippet only.
-			// LOWER both sides so PostgreSQL's case-sensitive LIKE
-			// returns the same hits as SQLite's ASCII-folded LIKE.
-			for _, term := range q.TextTerms {
-				likeTerm := "%" + escapeSQLiteLike(term) + "%"
-				conditions = append(conditions,
-					"(LOWER(m.subject) LIKE LOWER(?) ESCAPE '\\' OR LOWER(m.snippet) LIKE LOWER(?) ESCAPE '\\')")
-				args = append(args, likeTerm, likeTerm)
-			}
+	if len(q.TextTerms) > 0 && expr == "" {
+		// Fall back to LIKE-based search on subject/snippet only.
+		// LOWER both sides so PostgreSQL's case-sensitive LIKE
+		// returns the same hits as SQLite's ASCII-folded LIKE.
+		for _, term := range q.TextTerms {
+			likeTerm := "%" + escapeSQLiteLike(term) + "%"
+			conditions = append(conditions,
+				"(LOWER(m.subject) LIKE LOWER(?) ESCAPE '\\' OR LOWER(m.snippet) LIKE LOWER(?) ESCAPE '\\')")
+			args = append(args, likeTerm, likeTerm)
 		}
 	}
 
@@ -2441,36 +2444,18 @@ func (e *SQLiteEngine) appendSQLiteExcludeAddressCondition(
 	return conditions, args
 }
 
-func (e *SQLiteEngine) searchDateConditions(q *search.Query) (conditions []string, args []any) {
-	if q.AfterDate != nil {
-		conditions = append(conditions, e.dialect.DateComparison("m.sent_at", ">="))
-		args = append(args, e.dialect.DateParam(*q.AfterDate))
-	}
-	if q.BeforeDate != nil {
-		conditions = append(conditions, e.dialect.DateComparison("m.sent_at", "<"))
-		args = append(args, e.dialect.DateParam(*q.BeforeDate))
-	}
-	return conditions, args
-}
-
-// Check each index separately so a common word or wide date range costs
-// only a bounded probe. Keep the sender index for broad or unknown sets.
-func (e *SQLiteEngine) narrowSenderCandidates(ctx context.Context, terms, dates []string, dateArgs []any) bool {
-	if _, ok := e.dialect.(SQLiteQueryDialect); !ok {
+// A word and a date range can each be broad but leave few messages in common.
+// Keep the sender index when the overlap is large or unknown.
+func (e *SQLiteEngine) narrowSenderCandidates(ctx context.Context, ftsJoin string, conditions []string, args []any) bool {
+	if _, ok := e.dialect.(SQLiteQueryDialect); !ok || len(conditions) == 0 {
 		return false
 	}
 	const limit = 2048
-	if len(terms) > 0 && e.hasFTSTable(ctx) {
-		_, term := e.dialect.BuildFTSTerm(terms)
-		if hits, err := e.cappedFTSHits(ctx, term, limit); err == nil && hits < limit {
-			return true
-		}
-	}
-	if len(dates) == 0 {
-		return false
-	}
 	var hits int
-	err := e.queryRowContext(ctx, "SELECT COUNT(*) FROM (SELECT 1 FROM messages m WHERE "+strings.Join(dates, " AND ")+" LIMIT ?)", append(dateArgs, limit)...).Scan(&hits)
+	err := e.queryRowContext(ctx, `SELECT COUNT(*) FROM (
+		SELECT 1 FROM messages m `+ftsJoin+`
+		WHERE `+strings.Join(conditions, " AND ")+` LIMIT ?
+	)`, append(args, limit)...).Scan(&hits)
 	return err == nil && hits < limit
 }
 
@@ -2544,19 +2529,14 @@ func (e *SQLiteEngine) searchWalkWindowSize() int {
 	return searchWalkWindow
 }
 
-func (e *SQLiteEngine) cappedFTSHits(ctx context.Context, term any, limit int) (int, error) {
-	var hits int
-	err := e.queryRowContext(ctx, `SELECT COUNT(*) FROM (SELECT 1 FROM messages_fts WHERE messages_fts MATCH ? LIMIT ?)`, term, limit).Scan(&hits)
-	return hits, err
-}
-
 func (e *SQLiteEngine) searchNewestFirst(ctx context.Context, q *search.Query, conditions []string, args []any, ftsJoin string, limit, offset int) ([]MessageSummary, bool, error) {
 	// Text-only means visibility, room policy, and the FTS match.
 	if ftsJoin == "" || len(conditions) != 3 || q.DeletionScope == search.DeletionScopeDeleted || limit <= 0 || limit+offset <= 0 || limit+offset > searchWalkMaxResults {
 		return nil, false, nil
 	}
 	window := e.searchWalkWindowSize() * (limit + offset)
-	hits, err := e.cappedFTSHits(ctx, args[0], window)
+	var hits int
+	err := e.queryRowContext(ctx, `SELECT COUNT(*) FROM (SELECT 1 FROM messages_fts WHERE messages_fts MATCH ? LIMIT ?)`, args[0], window).Scan(&hits)
 	if err != nil {
 		return nil, false, fmt.Errorf("count search hits for newest-first page: %w", err)
 	}
@@ -2615,22 +2595,15 @@ func (e *SQLiteEngine) SearchMessageBodies(ctx context.Context, q *search.Query,
 	structured.TextTerms = nil
 	structured.Exclude = q.Exclude.Clone()
 	structured.Exclude.TextTerms = nil
-	conditions, args, ftsJoin := e.buildSearchQueryParts(ctx, &structured)
+	expr, arg := e.dialect.BuildFTSBodyTerm(q.TextTerms)
+	conditions, args, ftsJoin := e.buildSearchQueryPartsWithFTS(ctx, &structured, expr, arg)
 	conditions, args = appendSourceFilter(conditions, args, "m.", nil, sourcescope.IDs(ctx))
 	conditions, args = e.appendIncomingScope(ctx, conditions, args)
-	expr, arg := e.dialect.BuildFTSBodyTerm(q.TextTerms)
-	conditions = append(conditions, expr)
-	if arg != "" {
-		args = append(args, arg)
-	}
 	if len(q.Exclude.TextTerms) > 0 {
 		if exclExpr, exclArgs := e.dialect.BuildFTSBodyExclude(q.Exclude.TextTerms); exclExpr != "" {
 			conditions = append(conditions, exclExpr)
 			args = append(args, exclArgs...)
 		}
-	}
-	if ftsJoin == "" {
-		ftsJoin = e.dialect.FTSJoin()
 	}
 	results, err := e.executeSearchQuery(ctx, conditions, args, ftsJoin, limit, offset)
 	if err != nil {

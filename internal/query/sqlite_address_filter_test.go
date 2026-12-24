@@ -230,18 +230,39 @@ func TestSearchFromDomainManyMatchesPagesNewestFirst(t *testing.T) {
 func TestSearchChecksCommonSenderOnNarrowHits(t *testing.T) {
 	t.Parallel()
 	env := newTestEnv(t)
+	_, err := env.DB.ExecContext(t.Context(), "CREATE INDEX idx_messages_sent_at_julianday ON messages(julianday(sent_at))")
+	require.NoError(t, err)
 	sender := env.AddParticipant(dbtest.ParticipantOpts{DisplayName: new("Morgan Reed")})
-	for range 100 {
-		env.AddMessage(dbtest.MessageOpts{Subject: "Routine", FromID: sender, SentAt: "2020-01-01"})
+	// Each filter alone reaches the cap, but only two messages match both.
+	for range 2048 {
+		env.AddMessage(dbtest.MessageOpts{Subject: "Meeting", FromID: sender, SentAt: "2020-01-01"})
+		env.AddMessage(dbtest.MessageOpts{Subject: "Routine", SentAt: "2025-01-01"})
 	}
-	want := env.AddMessage(dbtest.MessageOpts{Subject: "Zanzibar", FromID: sender, SentAt: "2026-12-21"})
-	env.AddMessage(dbtest.MessageOpts{Subject: "Zanzibar", SentAt: "2026-12-22"})
+	want := env.AddMessage(dbtest.MessageOpts{Subject: "Zanzibar meeting", FromID: sender, SentAt: "2026-12-21"})
+	env.AddMessage(dbtest.MessageOpts{Subject: "Zanzibar meeting", SentAt: "2026-12-22"})
 	env.EnableFTS()
 
-	for _, text := range []string{"from:morgan zanzibar after:2026-12-20", "from:morgan zanzibar", "from:morgan after:2026-12-20"} {
+	for _, text := range []string{"from:morgan meeting after:2025-01-01", "from:morgan zanzibar after:2026-12-20", "from:morgan zanzibar", "from:morgan after:2026-12-20"} {
 		q := search.Parse(text)
 		assertMessageIDs(t, env.MustSearch(q, 3, 0), []int64{want})
 		plan := explainSearchPlan(t, env, q)
 		assert.NotContains(t, plan, "UNION", text+"\n"+plan)
+		assert.NotRegexp(t, `(?m)^SCAN m(?: |$)`, plan, plan)
+		if len(q.TextTerms) == 0 {
+			assert.Contains(t, plan, "idx_messages_sent_at_julianday", plan)
+		} else {
+			assert.Contains(t, plan, "SCAN fts VIRTUAL TABLE INDEX", plan)
+			assert.Contains(t, plan, "SEARCH m USING INTEGER PRIMARY KEY", plan)
+		}
 	}
+	plan := explainSearchPlan(t, env, search.Parse("from:morgan meeting before:2021-01-01"))
+	assert.Contains(t, plan, "UNION", plan)
+
+	// The same word is common in subjects but absent from bodies.
+	q := search.Parse("from:morgan meeting")
+	expr, arg := env.Engine.dialect.BuildFTSBodyTerm(q.TextTerms)
+	q.TextTerms = nil
+	conditions, args, join := env.Engine.buildSearchQueryPartsWithFTS(env.Ctx, q, expr, arg)
+	plan = dbtest.ExplainQueryPlan(t, env.DB, searchResultsSQL(join, strings.Join(conditions, " AND ")), append(args, 50, 0)...)
+	assert.NotContains(t, plan, "UNION", plan)
 }
