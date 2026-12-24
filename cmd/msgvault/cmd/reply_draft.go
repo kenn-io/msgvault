@@ -20,7 +20,7 @@ func newDraftReplyCommand() *cobra.Command {
 			return runDaemonCLICommandHTTPFromCobra(cmd, args)
 		},
 	}
-	command.Flags().String(draftFromFlag, "", "confirmed source identity for the draft, optionally as 'Name <address>'")
+	command.Flags().String(draftFromFlag, "", "confirmed source identity for the draft")
 	command.Flags().String("body", "", "reply body")
 	command.Flags().Bool("all", false, "reply to the parent sender and visible recipients")
 	command.Flags().String("account", "", "destination source account or display name")

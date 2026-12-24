@@ -33,7 +33,7 @@ func newDraftComposeCommand() *cobra.Command {
 	}
 	command.Flags().String("account", "", "source account or display name")
 	command.Flags().Int64("source-id", 0, "exact source ID")
-	command.Flags().String(draftFromFlag, "", "confirmed source identity for the draft, optionally as 'Name <address>'")
+	command.Flags().String(draftFromFlag, "", "confirmed source identity for the draft")
 	command.Flags().StringArray("to", nil, "recipient address, repeatable; for Beeper, the chat ID")
 	command.Flags().StringArray("cc", nil, "Cc recipient address, repeatable")
 	command.Flags().StringArray("bcc", nil, "Bcc recipient address, repeatable")
