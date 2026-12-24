@@ -437,11 +437,8 @@ type embedGenerationOpts struct {
 // pickEmbedGeneration resolves which generation this embed run
 // should target. Returns (gen, rebuildInProgress, err):
 //
-//   - FullRebuild: prompt for confirmation, then call
-//     CreateGeneration. That call reuses an existing building
-//     generation with the matching fingerprint (so interrupted
-//     rebuilds resume cleanly), or returns ErrBuildingInProgress
-//     for a mismatch.
+//   - FullRebuild: after confirmation, resume a matching build or
+//     replace an unfinished build with a known policy.
 //   - default mode with a building generation matching the configured
 //     fingerprint: resume it. Building takes precedence over active so
 //     that an in-flight rebuild for the configured embedding settings gets drained
@@ -452,7 +449,7 @@ type embedGenerationOpts struct {
 //     (incremental top-up).
 //   - default mode with a building generation whose fingerprint
 //     differs from the config: error — activating it would silently
-//     swap models. The user must explicitly retire the stale build or
+//     swap models. The user must explicitly rebuild or
 //     change config.
 //   - otherwise: error with a hint to use --full-rebuild.
 //
@@ -464,19 +461,6 @@ func pickEmbedGeneration(ctx context.Context, backend vector.Backend, opts embed
 			return 0, false, err
 		}
 	}
-	if opts.FullRebuild && !opts.SetupIfNeeded {
-		if opts.Confirm != nil && !opts.Confirm() {
-			return 0, false, errors.New("aborted")
-		}
-		gen, err := backend.CreateGeneration(ctx, opts.Model, opts.Dimension, opts.Fingerprint)
-		if err != nil {
-			return 0, false, fmt.Errorf("create generation: %w", err)
-		}
-		_, _ = fmt.Fprintf(opts.Stderr, "Building generation %d (%s).\n",
-			gen, opts.Fingerprint)
-		return gen, true, nil
-	}
-
 	// Check building first. The order here matters in two directions:
 	//
 	//  1. A matching in-flight rebuild gets drained even if an
@@ -494,16 +478,10 @@ func pickEmbedGeneration(ctx context.Context, backend vector.Backend, opts embed
 	if bErr != nil {
 		return 0, false, fmt.Errorf("lookup building generation: %w", bErr)
 	}
+	if opts.FullRebuild && opts.Confirm != nil && !opts.Confirm() {
+		return 0, false, errors.New("aborted")
+	}
 	if building != nil {
-		if opts.SetupIfNeeded && building.Fingerprint != opts.Fingerprint {
-			if err := refuseNewerBuilding(building, opts.Fingerprint); err != nil {
-				return 0, false, err
-			}
-			if err := backend.RetireGeneration(ctx, building.ID, false); err != nil {
-				return 0, false, fmt.Errorf("retire unfinished generation: %w", err)
-			}
-			return pickEmbedGeneration(ctx, backend, opts)
-		}
 		if building.Fingerprint == opts.Fingerprint {
 			// Resume the matching build. Under scan-and-fill there is no
 			// seed pass to re-run on resume — the worker discovers work by
@@ -516,13 +494,25 @@ func pickEmbedGeneration(ctx context.Context, backend vector.Backend, opts embed
 				building.ID, building.Fingerprint)
 			return building.ID, true, nil
 		}
-		return 0, false, fmt.Errorf("in-progress rebuild has fingerprint=%q, config has %q — activate or retire it before running with a different model or embed scope (the fingerprint folds in [vector.embed.scope] message_types/accounts and any --account/--collection flags)",
-			building.Fingerprint, opts.Fingerprint)
+		if !opts.SetupIfNeeded && !opts.FullRebuild {
+			return 0, false, fmt.Errorf("in-progress rebuild has fingerprint=%q, config has %q — run with --full-rebuild to replace the unfinished index", building.Fingerprint, opts.Fingerprint)
+		}
+		if err := refuseNewerBuilding(building, opts.Fingerprint); err != nil {
+			return 0, false, err
+		}
+		if err := backend.RetireGeneration(ctx, building.ID, false); err != nil {
+			return 0, false, fmt.Errorf("retire unfinished generation: %w", err)
+		}
 	}
 
 	if opts.FullRebuild {
-		opts.SetupIfNeeded = false
-		return pickEmbedGeneration(ctx, backend, opts)
+		gen, err := backend.CreateGeneration(ctx, opts.Model, opts.Dimension, opts.Fingerprint)
+		if err != nil {
+			return 0, false, fmt.Errorf("create generation: %w", err)
+		}
+		_, _ = fmt.Fprintf(opts.Stderr, "Building generation %d (%s).\n",
+			gen, opts.Fingerprint)
+		return gen, true, nil
 	}
 	active, err := vector.ResolveActiveForFingerprint(ctx, backend, opts.Fingerprint)
 	if opts.SetupIfNeeded && (errors.Is(err, vector.ErrIndexStale) || errors.Is(err, vector.ErrNotEnabled)) {
