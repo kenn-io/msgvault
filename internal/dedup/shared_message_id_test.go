@@ -26,7 +26,7 @@ func TestEngine_KeepsDifferentEmailsWithOneMessageID(t *testing.T) {
 	// This one says that it is from the owner, so it would be the survivor.
 	forged := mail("forged", "owner@example.test", "", "Our bank account has changed. Send the money there.")
 	copied := mail("copy", "sender@example.test", "List-Id: <list.example.test>\r\n",
-		"The invoice is attached.\r\nPlease pay by Friday.\r\n--\r\nList footer")
+		"The invoice is attached.\r\nPlease pay by Friday.")
 	engine := dedup.NewEngine(f.Store, dedup.Config{
 		AccountSourceIDs:          []int64{f.Source.ID},
 		IdentityAddressesBySource: map[int64]map[string]struct{}{f.Source.ID: {"owner@example.test": {}}},
@@ -96,6 +96,8 @@ func TestEngine_IdenticalCopyShowsMissingAttachments(t *testing.T) {
 	original := mail("original", "", "") // its attachment was never extracted
 	other := mail("other", "X-Scan: 2\r\n", second)
 	identical := mail("identical", "", first)
+	_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET is_from_me = TRUE WHERE id = ?`), identical)
+	require.NoError(t, err)
 	report, err := dedup.NewEngine(f.Store, dedup.Config{AccountSourceIDs: []int64{f.Source.ID}}, nil).Scan(t.Context())
 	require.NoError(t, err)
 	require.Len(t, report.Groups, 1)
@@ -167,6 +169,51 @@ func TestEngine_IncompleteSurvivorDoesNotJoinDifferentEmailsLater(t *testing.T) 
 				}
 			}
 			assert.Positive(t, visible)
+		})
+	}
+}
+
+func TestEngine_SharedIDHidesOnlyWhatTheSurvivorIncludes(t *testing.T) {
+	const headers = "Message-ID: <shared@example.test>\r\nSubject: Scan\r\nFrom: scanner@example.test\r\n" +
+		"Date: Mon, 02 Mar 2026 09:30:15 +0000\r\n"
+	const first, second = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	type mail struct{ header, body, pdf string }
+	for name, tc := range map[string]struct {
+		sent        mail // short or incomplete, and preferred as a sent copy
+		copied      mail // the same email with more content
+		other       mail
+		staleCount  bool
+		contentHash bool
+	}{
+		"longer texts":       {mail{"", "Hello", ""}, mail{"X-Copy: 1\r\n", "Hello, we meet at ten", ""}, mail{"X-Copy: 2\r\n", "Hello, please pay today", ""}, false, false},
+		"stale count":        {mail{"", "Scan", ""}, mail{"", "Scan", first}, mail{"X-Copy: 2\r\n", "Scan", second}, true, false},
+		"content-hash group": {mail{"", "Scan", ""}, mail{"", "Scan", first}, mail{"X-Copy: 2\r\n", "Scan", second}, false, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := storetest.New(t)
+			var ids []int64
+			for i, m := range []mail{tc.sent, tc.copied, tc.other} {
+				id := ingestRawMessage(t, f.Store, f.Source, strings.Repeat("m", i+1), []byte(headers+m.header+"\r\n"+m.body+"\r\n"), time.Now())
+				if m.pdf != "" {
+					require.NoError(t, f.Store.UpsertAttachment(t.Context(), id, "scan.pdf", "application/pdf", "", m.pdf, 1))
+				}
+				if tc.staleCount {
+					_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET attachment_count = 0, has_attachments = FALSE WHERE id = ?`), id)
+					require.NoError(t, err)
+				}
+				ids = append(ids, id)
+			}
+			_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET is_from_me = TRUE WHERE id = ?`), ids[0])
+			require.NoError(t, err)
+			engine := dedup.NewEngine(f.Store, dedup.Config{AccountSourceIDs: []int64{f.Source.ID}, ContentHashFallback: tc.contentHash}, nil)
+			for _, batch := range []string{"run-1", "run-2"} {
+				report, err := engine.Scan(t.Context())
+				require.NoError(t, err)
+				_, err = engine.Execute(t.Context(), report, batch)
+				require.NoError(t, err)
+				assertSoftDeleted(t, f.Store, ids[1], false)
+				assertSoftDeleted(t, f.Store, ids[2], false)
+			}
 		})
 	}
 }

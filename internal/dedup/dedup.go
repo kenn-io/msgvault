@@ -225,6 +225,7 @@ type Report struct {
 	// SharedMessageIDs counts Message-IDs that different emails use. These
 	// emails are not duplicates of each other.
 	SharedMessageIDs           int
+	richerCopies               []int64 // stay visible next to a survivor that lacks some of their content
 	SkippedDecompressionErrors int
 }
 
@@ -505,9 +506,11 @@ func (e *Engine) appendMessageIDGroups(
 		}
 		e.selectSurvivor(group)
 		if sharedIDs[group.Key] {
-			if err := keepRicherCopies(ctx, newContentReader(e.store), group); err != nil {
+			richer, err := keepRicherCopies(ctx, newContentReader(e.store), group)
+			if err != nil {
 				return err
 			}
+			report.richerCopies = append(report.richerCopies, richer...)
 		}
 	}
 	report.Groups = slices.DeleteFunc(report.Groups, func(group DuplicateGroup) bool { return len(group.Messages) < 2 })
@@ -541,6 +544,9 @@ func (e *Engine) duplicateMessage(
 
 func (e *Engine) appendContentHashGroups(ctx context.Context, report *Report) error {
 	excludeIDs := make(map[int64]bool, len(report.Groups)*2)
+	for _, id := range report.richerCopies {
+		excludeIDs[id] = true
+	}
 	messageIDSurvivors := make(map[int64]bool, len(report.Groups))
 	for _, group := range report.Groups {
 		for i, message := range group.Messages {

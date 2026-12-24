@@ -148,60 +148,56 @@ next:
 	return emails, nil
 }
 
-// keepRicherCopies takes copies out of the group that have a body or an
-// attachment that the survivor lacks. It is for a Message-ID that different
-// emails use. If such a copy were hidden, nothing would tell the next run that
-// the survivor is not a copy of the other emails.
-func keepRicherCopies(ctx context.Context, reader *contentReader, group *DuplicateGroup) error {
+// keepRicherCopies takes copies out of the group that have words or an
+// attachment that the survivor lacks, and returns their IDs. It is for a
+// Message-ID that different emails use. If such a copy were hidden, nothing
+// would tell the next run that the survivor is not a copy of the other emails.
+func keepRicherCopies(ctx context.Context, reader *contentReader, group *DuplicateGroup) ([]int64, error) {
 	survivor := group.Messages[group.Survivor]
-	var kept *messageContent
-	load := func() error {
-		content, err := reader.own(ctx, survivor)
-		if err != nil {
-			return err
-		}
-		if !survivor.HasRawMIME {
-			// The merge gives it the original of the first copy that has one.
-			for _, message := range group.Messages {
-				if !message.HasRawMIME {
-					continue
-				}
-				if _, err := reader.own(ctx, message); err != nil {
-					return err
-				}
-				content = combine(content, reader.raw[message.normalizedHash])
-				break
-			}
-		}
-		parsed := newMessageContent(survivor.SentAt, content)
-		kept = &parsed
-		return nil
+	content, err := reader.own(ctx, survivor)
+	if err != nil {
+		return nil, err
 	}
+	if !survivor.HasRawMIME {
+		// The merge gives it the original of the first copy that has one.
+		if i := slices.IndexFunc(group.Messages, func(m DuplicateMessage) bool { return m.HasRawMIME }); i >= 0 {
+			if _, err := reader.own(ctx, group.Messages[i]); err != nil {
+				return nil, err
+			}
+			content = combine(content, reader.raw[group.Messages[i].normalizedHash])
+		}
+	}
+	kept := newMessageContent(survivor.SentAt, content)
+	var richer []int64
 	messages, index := make([]DuplicateMessage, 0, len(group.Messages)), 0
 	for i, message := range group.Messages {
 		if i == group.Survivor {
 			index = len(messages)
+			messages = append(messages, message)
+			continue
 		}
-		// Copies of one original differ only in what was stored beside it.
-		if i != group.Survivor && (!hasEquivalentContent(survivor, message) || message.AttachmentCount > survivor.AttachmentCount) {
-			if kept == nil {
-				if err := load(); err != nil {
-					return err
-				}
-			}
-			own, err := reader.own(ctx, message)
-			if err != nil {
-				return err
-			}
-			copied := newMessageContent(message.SentAt, own)
-			if kept.text+kept.html == "" && copied.text+copied.html != "" || !contains(kept.attachments, copied.attachments) {
-				continue
-			}
+		own, err := reader.own(ctx, message)
+		if err != nil {
+			return nil, err
+		}
+		if !kept.includes(newMessageContent(message.SentAt, own)) {
+			richer = append(richer, message.ID)
+			continue
 		}
 		messages = append(messages, message)
 	}
 	group.Messages, group.Survivor = messages, index
-	return nil
+	return richer, nil
+}
+
+// includes reports whether nothing of other is missing from c.
+func (c messageContent) includes(other messageContent) bool {
+	for _, text := range []string{other.text, other.html} {
+		if !strings.Contains(c.text, text) && !strings.Contains(c.html, text) {
+			return false
+		}
+	}
+	return contains(c.attachments, other.attachments)
 }
 
 func newMessageContent(sentAt time.Time, stored store.DuplicateContent) messageContent {
