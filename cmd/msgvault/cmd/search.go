@@ -421,11 +421,14 @@ func outputSearchResultsJSON(results []query.MessageSummary) error {
 			"hidden_text_present":    msg.HiddenTextPresent,
 			"from_email":             msg.FromEmail,
 			"from_name":              msg.FromName,
-			"sent_at":                msg.SentAt.Format(time.RFC3339),
+			"sent_at":                msg.SentAt.Format(time.RFC3339Nano),
 			"size_estimate":          msg.SizeEstimate,
 			"has_attachments":        msg.HasAttachments,
 			"attachment_count":       msg.AttachmentCount,
 			"labels":                 msg.Labels,
+		}
+		if msg.MessageType != "" {
+			output[i]["message_type"] = msg.MessageType
 		}
 		if msg.FromPhone != "" {
 			output[i]["from_phone"] = msg.FromPhone
