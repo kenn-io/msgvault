@@ -81,8 +81,10 @@ func TestReplyToComment(t *testing.T) {
 				_, err = st.LatestMetaCommentReplyContext(t.Context(), src.ID, target.CommentID, "Thanks for asking")
 				require.ErrorIs(err, sql.ErrNoRows)
 				setPolicy(store.DeliveryDraftOnly, 2)
-			} else {
-				setPolicy(store.DeliverySendAllowed, 1)
+				_, err = ReplyToComment(t.Context(), st, client, target, "Thanks for asking")
+				require.ErrorContains(err, "set send_allowed or remove the account rule")
+				assert.Empty(f.requests)
+				setPolicy(store.DeliverySendAllowed, 3)
 			}
 			replyID, err := ReplyToComment(t.Context(), st, client, target, "Thanks for asking")
 			require.NoError(err)
@@ -100,7 +102,7 @@ func TestReplyToComment(t *testing.T) {
 			assert.Len(f.requests, 2, "an identical reply is not sent twice")
 			if tt.name == "facebook" {
 				// The account veto takes precedence over duplicate detection.
-				setPolicy(store.DeliveryOff, 3)
+				setPolicy(store.DeliveryOff, 4)
 				_, err = ReplyToComment(t.Context(), st, client, target, "Thanks for asking")
 				require.ErrorContains(err, "account sending is off")
 				assert.Len(f.requests, 2)

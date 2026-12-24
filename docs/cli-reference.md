@@ -2224,9 +2224,9 @@ Choose exactly one of `--hide`, `--unhide`, or `--delete`. See
 
 Post a public reply to an archived Facebook Page or Instagram comment, then
 archive the reply. The comment's profile must list `"reply"` in
-[`actions`](configuration.md#facebook-comments). An account
-[delivery policy](#person-delivery-policies) of `off` blocks replies even
-with that permission. msgvault refuses to send the same text to the same
+[`actions`](configuration.md#facebook-comments). If you set the account's
+[delivery policy](#person-delivery-policies) to `off` or `draft_only`, msgvault
+blocks replies even with that permission. msgvault refuses to send the same text to the same
 comment twice.
 
 ```bash
@@ -5322,6 +5322,10 @@ Each target accepts `send_allowed` or `draft_only`. Only an account accepts
 `off`, which blocks every send through that account, including
 [comment replies](#comment-reply) and [calendar guest notifications](usage/calendar.md#control-events).
 Drafting stays available.
+
+Public comment replies and calendar guest notifications still work with no
+account rule. The default `draft_only` blocks neither. Set `draft_only` or
+`off` explicitly to block both, including dry runs.
 
 When the account is not `off`, msgvault checks these rules in order and
 uses the first one that applies to the recipient.

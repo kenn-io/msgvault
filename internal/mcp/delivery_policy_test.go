@@ -84,6 +84,9 @@ func TestDeliveryPolicyMCPRejectsInvalidTargetsBeforeConfirmation(t *testing.T) 
 			assert.Contains(t, toolErrorTextFromResult(t, res), "invalid_policy")
 		}
 	}
+	args := map[string]any{"source_id": 42, "expected_revision": 1, "reason": "restore", "policy": "draft_only"}
+	res := confirmedCallTool(t, opts, ToolClearDeliveryPolicy, args, true, func(string) { assert.Fail(t, "unexpected prompt") })
+	assert.Contains(t, toolErrorTextFromResult(t, res), "invalid_policy")
 	assert.Zero(t, backend.reads)
 	assert.Zero(t, backend.writes)
 }

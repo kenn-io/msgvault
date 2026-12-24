@@ -394,8 +394,8 @@ func calendarWritableSourcesValidator(syncer *calsync.Syncer, sendUpdates string
 			return nil
 		case errors.Is(err, store.ErrSourceRetired):
 			return fmt.Errorf("%w: calendar archive source is retired", calcontrol.ErrDenied)
-		case errors.Is(err, calsync.ErrSourceSendingOff):
-			return fmt.Errorf("%w: calendar account sending is off", calcontrol.ErrDenied)
+		case errors.Is(err, store.ErrAccountSendingBlocked):
+			return fmt.Errorf("%w: calendar %w", calcontrol.ErrDenied, err)
 		}
 		return fmt.Errorf("%w: validate calendar archive source lifecycle", calcontrol.ErrInternal)
 	}

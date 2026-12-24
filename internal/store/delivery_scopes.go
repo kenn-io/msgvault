@@ -41,17 +41,24 @@ func (q DeliveryPolicyQuery) validateScope() error {
 	return nil
 }
 
-// GmailSendingOffContext checks the owner's account veto even when a delegated
+// BlocksPublicDelivery reports whether the owner restricted replies and guest notifications.
+func (state *DeliveryPolicyState) BlocksPublicDelivery() bool {
+	return state.StoredPolicy != nil && *state.StoredPolicy != DeliverySendAllowed
+}
+
+var ErrAccountSendingBlocked = errors.New("account sending is off or draft_only; set send_allowed or remove the account rule")
+
+// GmailSendingBlockedContext checks the owner's account veto even when a delegated
 // calendar writer can't list the mail source. Return only the decision.
-func (s *Store) GmailSendingOffContext(ctx context.Context, email string) (bool, error) {
+func (s *Store) GmailSendingBlockedContext(ctx context.Context, email string) (bool, error) {
 	var off bool
 	err := s.db.QueryRowContext(ctx, `SELECT EXISTS (
 		SELECT 1 FROM sources s
 		JOIN delivery_source_policies p ON p.source_id = s.id
 		LEFT JOIN source_settings ss ON ss.source_id = s.id
 		WHERE s.source_type = 'gmail' AND LOWER(s.identifier) = LOWER(?)
-		AND ss.merged_into_source_id IS NULL AND p.policy = ?
-	)`, email, DeliveryOff).Scan(&off)
+		AND ss.merged_into_source_id IS NULL AND p.policy <> ?
+	)`, email, DeliverySendAllowed).Scan(&off)
 	return off, err
 }
 

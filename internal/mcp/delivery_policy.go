@@ -78,6 +78,9 @@ func (h *handlers) writeDeliveryPolicy(ctx context.Context, req toolRequest, res
 	if err := decodeDeliveryToolArgs(req, &write); err != nil {
 		return toolErrorResult("invalid_policy: " + store.ErrDeliveryPolicyInvalid.Error()), nil //nolint:nilerr // MCP tool errors are returned as error results.
 	}
+	if reset && write.Policy != "" {
+		return toolErrorResult("invalid_policy: omit policy when clearing a rule"), nil
+	}
 	write.Clear = reset
 	details, err := json.Marshal(write, json.Deterministic(true))
 	if err != nil {

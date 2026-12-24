@@ -395,10 +395,7 @@ func (s *Service) Execute(ctx context.Context, r Request, grant *agentgrant.Gran
 		return nil, ErrPlanChanged
 	}
 	result.Plan = redactPlannedWrites(plan, r, account, grant)
-	if r.DryRun {
-		return result, nil
-	}
-	if s.AcquireWrite != nil {
+	if !r.DryRun && s.AcquireWrite != nil {
 		release, err := s.AcquireWrite(ctx)
 		if err != nil {
 			return nil, err
@@ -418,6 +415,9 @@ func (s *Service) Execute(ctx context.Context, r Request, grant *agentgrant.Gran
 		if err := s.ValidateWritableSources(ctx, calendarIDs); err != nil {
 			return nil, err
 		}
+	}
+	if r.DryRun {
+		return result, nil
 	}
 	opts := gcal.MutationOptions{SendUpdates: updates}
 	if existing != nil {

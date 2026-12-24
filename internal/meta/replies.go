@@ -26,8 +26,8 @@ func CheckReplyDelivery(ctx context.Context, st *store.Store, sourceID int64) er
 	if err != nil {
 		return err
 	}
-	if policy.Reason == "source_off" {
-		return errors.New("account sending is off")
+	if policy.BlocksPublicDelivery() {
+		return store.ErrAccountSendingBlocked
 	}
 	return nil
 }

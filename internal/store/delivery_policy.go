@@ -755,20 +755,10 @@ func insertDeliveryAuditTx(ctx context.Context, tx *loggedTx, r deliveryAuditRow
 // deliveryDraftOnlyMailboxesTx lists a person's explicit draft_only scopes; the
 // empty mailbox is the person-wide restriction.
 func deliveryDraftOnlyMailboxesTx(ctx context.Context, tx *loggedTx, personID int64) ([]string, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT mailbox FROM delivery_policies WHERE person_id=? AND policy='draft_only' ORDER BY mailbox`, personID)
-	if err != nil {
-		return nil, err
-	}
-	var mailboxes []string
-	for rows.Next() {
+	return queryProfileRowsTx(ctx, tx, `SELECT mailbox FROM delivery_policies WHERE person_id=? AND policy='draft_only' ORDER BY mailbox`, func(row scanner) (*string, error) {
 		var mailbox string
-		if err := rows.Scan(&mailbox); err != nil {
-			_ = rows.Close()
-			return nil, err
-		}
-		mailboxes = append(mailboxes, mailbox)
-	}
-	return mailboxes, errors.Join(rows.Err(), rows.Close())
+		return &mailbox, row.Scan(&mailbox)
+	}, personID)
 }
 
 func (s *Store) endAbsorbedDeliveryPoliciesTx(ctx context.Context, tx *loggedTx, absorbed *Person, actor string) ([]string, error) {
