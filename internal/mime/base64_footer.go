@@ -57,7 +57,8 @@ func restoreBase64Footers(raw []byte, root *enmime.Part) {
 		if !bytes.HasSuffix(body, []byte("\n")) {
 			body = append(body, '\n')
 		}
-		part.Content = append(body, footer...)
+		body = append(body, footer...)
+		part.Content = body
 		part.Errors = append(slices.DeleteFunc(part.Errors, isBase64Error), &enmime.Error{
 			Name:   enmime.ErrorMalformedBase64,
 			Detail: "kept the plain text after the base64 data",
