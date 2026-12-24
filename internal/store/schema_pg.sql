@@ -285,7 +285,7 @@ CREATE TABLE IF NOT EXISTS carddav_address_books (
     is_write_target          BOOLEAN NOT NULL DEFAULT FALSE,
     is_subscribed            BOOLEAN NOT NULL DEFAULT FALSE,
     is_lookup_source         BOOLEAN NOT NULL DEFAULT TRUE,
-    publish_policy           TEXT NOT NULL DEFAULT 'manual' CHECK (publish_policy IN ('manual', 'all')),
+    publish_policy           TEXT NOT NULL DEFAULT 'manual',
     sync_token               TEXT NOT NULL DEFAULT '',
     sync_revision            BIGINT NOT NULL DEFAULT 1 CHECK (sync_revision > 0),
     needs_full_reconcile     BOOLEAN NOT NULL DEFAULT FALSE,

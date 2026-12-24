@@ -344,7 +344,7 @@ func TestCardDAVPublishPolicyUpgrade(t *testing.T) {
 			for _, stmt := range []string{
 				`DROP TABLE carddav_publication_optouts`,
 				`ALTER TABLE carddav_address_books DROP COLUMN publish_policy`,
-				`UPDATE archive_metadata SET value = '71' WHERE key = 'schema_version'`,
+				`UPDATE archive_metadata SET value = '74' WHERE key = 'schema_version'`,
 			} {
 				_, err := st.DB().ExecContext(ctx, stmt)
 				require.NoError(t, err)

@@ -860,7 +860,7 @@ func TestCardDAVKeepRemoteReconcilesUnboundMappingByBookRole(t *testing.T) {
 				assert.Nil(after.PersonID)
 				assert.Equal(store.CardDAVMappingUnbound, after.MappingStatus)
 			}
-			publicationIDs, err := st.ListCardDAVPublicationPersonIDsContext(t.Context(), store.AllCardDAVAccounts)
+			publicationIDs, err := st.ListCardDAVPublicationPersonIDsContext(t.Context(), store.AllCardDAVAccounts, false)
 			require.NoError(err)
 			assert.Empty(publicationIDs, "keep-remote must not synthesize publication replay state")
 		})

@@ -64,7 +64,7 @@ func (s *Service) recoverPendingPublications(ctx context.Context) (map[int64]boo
 }
 
 func (s *Service) reconcilePublications(ctx context.Context, recovered map[int64]bool, pendingOnly bool, result *SyncResult) error {
-	ids, err := s.scopedPublicationIDs(ctx)
+	ids, err := s.scopedPublicationIDs(ctx, pendingOnly)
 	if err != nil {
 		return err
 	}

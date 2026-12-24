@@ -115,12 +115,14 @@ describe('CardDAVOperations', () => {
     expect(screen.getByText(/one write target across all CardDAV connections/)).toBeDefined();
     expect(screen.getByText(/clears the previous write target, including a book on another connection/)).toBeDefined();
     await fireEvent.click(screen.getByRole('checkbox', { name: 'Publish here for Personal' }));
+    await fireEvent.click(screen.getByRole('checkbox', { name: 'Publish everyone on sync to Personal' }));
+    expect(screen.getByText(/including Private Notes/)).toBeDefined();
     expect(screen.getByText('Publishing here also enables contact sync for this book.')).toBeDefined();
     expect((screen.getByRole('checkbox', { name: 'Sync contacts for Personal' }) as HTMLInputElement).checked).toBe(true);
     await fireEvent.click(screen.getByRole('button', { name: 'Apply roles for Personal' }));
     await waitFor(() => expect(requests.some((request) => request.method === 'PATCH')).toBe(true));
     const patch = requests.find((request) => request.method === 'PATCH')!;
-    await expect(patch.clone().json()).resolves.toEqual({ subscribed: true, lookup_source: false, write_target: true });
+    await expect(patch.clone().json()).resolves.toEqual({ subscribed: true, lookup_source: false, write_target: true, publish_policy: 'all' });
     controller.destroy();
   });
 

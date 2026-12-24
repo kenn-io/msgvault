@@ -692,7 +692,7 @@ describe('CardDAVController', () => {
       if (path.endsWith('/runs')) return Response.json({ runs: [] });
       if (request.method === 'GET' && path.endsWith('/books')) {
         booksRead += 1;
-        return Response.json({ books: [book(1, { write_target: booksRead > 1, subscribed: booksRead > 1 }), book(2)] });
+        return Response.json({ books: [book(1, { write_target: booksRead > 1, subscribed: booksRead > 1, publish_policy: booksRead > 1 ? "all" : "manual" }), book(2)] });
       }
       if (request.method === 'PATCH') return Response.json(book(1, { write_target: true, subscribed: true }));
       throw new Error(`Unexpected ${request.method} ${path}`);
@@ -700,12 +700,13 @@ describe('CardDAVController', () => {
     const controller = new CardDAVController(createAPIClient(fetchFn));
     await controller.load();
 
-    await controller.setBookRoles(1, { subscribed: false, lookup_source: true, write_target: true });
+    await controller.setBookRoles(1, { subscribed: false, lookup_source: true, write_target: true, publish_policy: 'all' });
 
     const patch = requests.find((request) => request.method === 'PATCH')!;
     expect(new URL(patch.url).pathname).toBe('/api/v1/carddav/books/1');
-    await expect(patch.clone().json()).resolves.toEqual({ subscribed: true, lookup_source: true, write_target: true });
+    await expect(patch.clone().json()).resolves.toEqual({ subscribed: true, lookup_source: true, write_target: true, publish_policy: 'all' });
     expect(booksRead).toBe(2);
+    expect(controller.rolesFor(controller.books[0]!).publish_policy).toBe('all');
     expect(controller.books.find((candidate) => candidate.id === 1)?.write_target).toBe(true);
     expect(controller.bookDraft(1)).toBeUndefined();
     controller.destroy();

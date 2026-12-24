@@ -1082,16 +1082,19 @@ func cardDAVAutoPublishEligible(ctx context.Context, q contextRowQuerier, bookID
 	return eligible, err
 }
 
-func (s *Store) ListCardDAVPublicationPersonIDsContext(ctx context.Context, accountID int64) ([]int64, error) {
-	query := `SELECT person_id FROM carddav_publications`
+func (s *Store) ListCardDAVPublicationPersonIDsContext(ctx context.Context, accountID int64, pendingOnly bool) ([]int64, error) {
+	query := `SELECT person_id FROM carddav_publications WHERE TRUE`
+	if pendingOnly {
+		query += ` AND pending_operation IS NOT NULL`
+	}
 	var args []any
 	if accountID != AllCardDAVAccounts {
 		// Unbound intents can only be reconciled by the current global write
 		// target. This also keeps abandoned rows away from accounts that cannot
 		// clean them.
-		query += ` WHERE address_book_id IN (SELECT id FROM carddav_address_books WHERE account_id = ?)
+		query += ` AND (address_book_id IN (SELECT id FROM carddav_address_books WHERE account_id = ?)
    OR (address_book_id IS NULL AND EXISTS (
-    SELECT 1 FROM carddav_address_books WHERE account_id = ? AND is_write_target = TRUE AND is_subscribed = TRUE))`
+    SELECT 1 FROM carddav_address_books WHERE account_id = ? AND is_write_target = TRUE AND is_subscribed = TRUE)))`
 		args = append(args, accountID, accountID)
 	}
 	rows, err := s.db.QueryContext(ctx, query+` ORDER BY person_id`, args...)

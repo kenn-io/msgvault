@@ -101,19 +101,28 @@ func TestUnpublishUnpublishedRequiresApprovedTarget(t *testing.T) {
 }
 
 func TestPublishPolicyAcceptRemoteDeletion(t *testing.T) {
-	t.Run("published without local edits", func(t *testing.T) {
-		ctx := t.Context()
-		svc, remote, book := newPolicyService(t)
-		setPublishPolicy(t, svc, book.ID, "all")
-		person := policyPerson(t, svc.store, "Alice")
-		require.NoError(t, svc.PublishPerson(ctx, person.ID))
-		href := book.CanonicalURL + person.VCardUID
-		require.Contains(t, remote.cards, href)
-		require.NoError(t, remote.Delete(ctx, href, remote.etags[href]))
-		_, err := svc.Sync(ctx, SyncOptions{})
-		require.NoError(t, err)
-		assert.Contains(t, remote.cards, href)
-	})
+	for _, policy := range []string{"manual", "all"} {
+		t.Run("published without local edits from "+policy, func(t *testing.T) {
+			ctx := t.Context()
+			svc, remote, book := newPolicyService(t)
+			setPublishPolicy(t, svc, book.ID, policy)
+			person := policyPerson(t, svc.store, "Alice")
+			require.NoError(t, svc.PublishPerson(ctx, person.ID))
+			href := book.CanonicalURL + person.VCardUID
+			require.Contains(t, remote.cards, href)
+			if policy == "manual" {
+				_, err := svc.Sync(ctx, SyncOptions{})
+				require.NoError(t, err)
+			}
+			require.NoError(t, remote.Delete(ctx, href, remote.etags[href]))
+			setPublishPolicy(t, svc, book.ID, "all")
+			for range 2 {
+				_, err := svc.Sync(ctx, SyncOptions{})
+				require.NoError(t, err)
+				assert.Empty(t, remote.cards)
+			}
+		})
+	}
 
 	for _, tc := range []struct {
 		name      string
@@ -149,8 +158,11 @@ func TestPublishPolicyAcceptRemoteDeletion(t *testing.T) {
 			require.True(t, conflicts[0].RemoteTombstone)
 			assert.Empty(t, remote.cards)
 			require.NoError(t, svc.ResolveConflict(ctx, conflicts[0].ID, ResolutionKeepRemote))
-			_, err = svc.Sync(ctx, SyncOptions{})
-			require.NoError(t, err)
+			for range 2 {
+				_, err = svc.Sync(ctx, SyncOptions{})
+				require.NoError(t, err)
+				assert.Empty(t, remote.cards)
+			}
 			_, err = svc.store.GetPersonContext(ctx, id)
 			require.NoError(t, err)
 			assert.Empty(t, remote.cards)
@@ -289,7 +301,7 @@ func TestPublishPolicySkipsAmbiguousAndGroupCards(t *testing.T) {
 	require.NoError(t, svc.publishByPolicy(ctx, book, &result))
 	assert.Equal(t, 2, result.PublicationHeld)
 	assert.Zero(t, remote.puts)
-	ids, err := svc.store.ListCardDAVPublicationPersonIDsContext(ctx, book.AccountID)
+	ids, err := svc.store.ListCardDAVPublicationPersonIDsContext(ctx, book.AccountID, false)
 	require.NoError(t, err)
 	assert.Empty(t, ids)
 }
@@ -506,13 +518,13 @@ func TestPublishPolicyOptOutAllowsSourceChanges(t *testing.T) {
 }
 
 func TestPublishPolicyOptOutSurvivesSourceUnsubscribe(t *testing.T) {
-	for _, uid := range []string{"10000000-0000-4000-8000-000000000001", "alice"} {
+	for _, uid := range []string{"10000000-0000-4000-8000-000000000001", "replacement"} {
 		t.Run(uid, func(t *testing.T) {
 			ctx := t.Context()
 			svc, remote, book := newPolicyService(t)
 			source, other, work := policySource(t, svc)
 			href := work.CanonicalURL + "alice"
-			other.set(href, conflictCard(uid, "Alice"))
+			other.set(href, conflictCard("10000000-0000-4000-8000-000000000001", "Alice"))
 			_, err := source.Sync(ctx, SyncOptions{})
 			require.NoError(t, err)
 			resource, err := svc.store.GetCardDAVResourceContext(ctx, work.ID, href)
@@ -523,19 +535,22 @@ func TestPublishPolicyOptOutSurvivesSourceUnsubscribe(t *testing.T) {
 			require.NoError(t, source.SetBookRoles(ctx, work.ID, BookRoles{}))
 			_, err = svc.store.GetPersonContext(ctx, id)
 			require.NoError(t, err)
+			other.set(href, conflictCard(uid, "Alice"))
 			require.NoError(t, source.SetBookRoles(ctx, work.ID, BookRoles{Subscribed: true, LookupSource: true}))
 			_, err = source.Sync(ctx, SyncOptions{})
 			require.NoError(t, err)
 			setPublishPolicy(t, svc, book.ID, "all")
 			_, err = svc.Sync(ctx, SyncOptions{})
 			require.NoError(t, err)
-			assert.Empty(t, remote.cards)
 			reimport, err := svc.store.GetCardDAVResourceContext(ctx, work.ID, href)
 			require.NoError(t, err)
 			require.NotNil(t, reimport.PersonID)
-			if uid == "alice" {
+			if uid == "replacement" {
+				assert.Len(t, remote.cards, 1)
 				assert.NotEqual(t, id, *reimport.PersonID, "exclusions must not establish an identity match")
+				return
 			}
+			assert.Empty(t, remote.cards)
 			require.NoError(t, svc.PublishPerson(ctx, *reimport.PersonID))
 			assert.Equal(t, 1, remote.puts)
 		})

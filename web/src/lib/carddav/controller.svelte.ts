@@ -21,7 +21,7 @@ type GeneratedBook = GeneratedCardDAVBookResponse;
 export type CardDAVBookRoles = GeneratedCardDAVBookRolesRequest;
 export type CardDAVBook = Pick<
   GeneratedBook,
-  'id' | 'name' | 'connection' | 'account_id' | 'subscribed' | 'lookup_source' | 'write_target' | 'needs_full_reconcile'
+  'id' | 'name' | 'connection' | 'account_id' | 'subscribed' | 'lookup_source' | 'write_target' | 'publish_policy' | 'needs_full_reconcile'
 >;
 interface VisibilityDocument {
   readonly hidden: boolean;
@@ -613,6 +613,7 @@ function safeBook(book: GeneratedBook): CardDAVBook {
     subscribed: book.subscribed,
     lookup_source: book.lookup_source,
     write_target: book.write_target,
+    publish_policy: book.publish_policy,
     needs_full_reconcile: book.needs_full_reconcile,
   };
 }
@@ -621,6 +622,7 @@ function rolesFromBook(book: CardDAVBook): CardDAVBookRoles {
     subscribed: book.subscribed,
     lookup_source: book.lookup_source,
     write_target: book.write_target,
+    publish_policy: book.publish_policy,
   };
 }
 function normalizedRoles(roles: CardDAVBookRoles): CardDAVBookRoles {
@@ -628,6 +630,7 @@ function normalizedRoles(roles: CardDAVBookRoles): CardDAVBookRoles {
     subscribed: roles.subscribed || roles.write_target,
     lookup_source: roles.lookup_source,
     write_target: roles.write_target,
+    publish_policy: roles.write_target ? roles.publish_policy : undefined,
   };
 }
 function publicationSummary(held = 0): string {

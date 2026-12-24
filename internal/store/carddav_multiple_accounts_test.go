@@ -97,7 +97,7 @@ func TestCardDAVMultipleAccountOwnershipBlockers(t *testing.T) {
 			err = st.SetCardDAVBookRolesContext(t.Context(), workBooks[0].ID, store.CardDAVBookRoles{
 				IsWriteTarget: true, IsSubscribed: true, IsLookupSource: true}, nil)
 			require.ErrorIs(err, store.ErrCardDAVRoleChangePending, "global target switch must protect the prior account")
-			ids, err := st.ListCardDAVPublicationPersonIDsContext(t.Context(), work.ID)
+			ids, err := st.ListCardDAVPublicationPersonIDsContext(t.Context(), work.ID, false)
 			require.NoError(err)
 			assertions.Empty(ids)
 		})
@@ -166,10 +166,10 @@ func TestCardDAVMultipleAccountUnboundIntentRouting(t *testing.T) {
 				_, err := st.DB().ExecContext(t.Context(), st.Rebind(`INSERT INTO carddav_publications (person_id, desired) VALUES (?, ?)`), *entry.id, entry.desired)
 				require.NoError(err)
 			}
-			personalIDs, err := st.ListCardDAVPublicationPersonIDsContext(t.Context(), store.DefaultCardDAVAccountID)
+			personalIDs, err := st.ListCardDAVPublicationPersonIDsContext(t.Context(), store.DefaultCardDAVAccountID, false)
 			require.NoError(err)
 			assertions.ElementsMatch([]int64{desiredID, abandonedID}, personalIDs)
-			workIDs, err := st.ListCardDAVPublicationPersonIDsContext(t.Context(), work.ID)
+			workIDs, err := st.ListCardDAVPublicationPersonIDsContext(t.Context(), work.ID, false)
 			require.NoError(err)
 			assertions.Empty(workIDs, "an account without the global write target must not reconcile unbound publication intents")
 		})

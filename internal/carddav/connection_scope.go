@@ -113,12 +113,12 @@ func (s *Service) setRetry(ctx context.Context, gate time.Time) error {
 	return s.store.SetCardDAVRetryAfterContext(ctx, gate, id)
 }
 
-func (s *Service) scopedPublicationIDs(ctx context.Context) ([]int64, error) {
+func (s *Service) scopedPublicationIDs(ctx context.Context, pendingOnly bool) ([]int64, error) {
 	id, err := s.scopedAccountID(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return s.store.ListCardDAVPublicationPersonIDsContext(ctx, id)
+	return s.store.ListCardDAVPublicationPersonIDsContext(ctx, id, pendingOnly)
 }
 
 func (s *Service) scopedConflicts(ctx context.Context) ([]store.CardDAVConflict, error) {
