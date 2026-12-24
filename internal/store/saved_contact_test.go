@@ -355,4 +355,12 @@ func TestSavedContactOtherPersonEdit(t *testing.T) {
 	require.Len(t, profile.ContactPoints, 1)
 	require.NoError(t, st.SupersedePersonContactPointContext(ctx, other, profile.ContactPoints[0].Envelope.ID, nil))
 	assertSavedOwner(t, st, id, owner)
+	left := f.EnsureParticipant("left@example.com", "Left", "example.com")
+	right := f.EnsureParticipant("right@example.com", "Right", "example.com")
+	candidate := upsertPairCandidate(t, st, left, right, store.IdentityMatchStableProviderID)
+	_, _, err = st.AcceptIdentityMatchCandidateContext(ctx, candidate.ID, "system", new("stable provider ID"))
+	require.NoError(t, err)
+	_, err = st.DecideIdentityMatchCandidateContext(ctx, candidate.ID, store.IdentityMatchStateRejected, "user", new("different people"))
+	require.NoError(t, err)
+	assertSavedOwner(t, st, id, owner)
 }

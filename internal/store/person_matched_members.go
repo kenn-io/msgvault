@@ -40,9 +40,10 @@ func (s *Store) releaseMatchedMembersTx(ctx context.Context, tx *loggedTx, peopl
 	type member struct{ person, participant int64 }
 	query := `SELECT person_id, participant_id FROM person_participants WHERE match_owned = TRUE`
 	ids, args := sortedIDPlaceholders(people)
-	if ids != "" {
-		query += " AND person_id IN (" + ids + ")"
+	if ids == "" {
+		return nil
 	}
+	query += " AND person_id IN (" + ids + ")"
 	matched, err := queryProfileRowsTx(ctx, tx, query+" ORDER BY person_id, participant_id", func(row scanner) (*member, error) {
 		var m member
 		err := row.Scan(&m.person, &m.participant)
