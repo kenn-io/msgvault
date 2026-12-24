@@ -146,6 +146,18 @@ func TestApplyMessageFilterRejectsInvalidTimePeriod(t *testing.T) {
 	require.ErrorContains(t, err, "YYYY, YYYY-MM, or YYYY-MM-DD")
 }
 
+func TestBuildFilter_ExactRecipient(t *testing.T) {
+	ctx := t.Context()
+	db := newFilterTestDB(t)
+	_, err := db.ExecContext(ctx, "INSERT INTO participants (email_address) VALUES ('malice@example.com'), ('alice@example.com.au')")
+	require.NoError(t, err)
+	f, err := BuildFilter(ctx, db, nil, search.Parse(`to:"Alice <alice@example.com>" -cc:"Alice <alice@example.com>"`))
+	require.NoError(t, err)
+	require.Len(t, f.ToGroups, 1)
+	assert.Len(t, f.ToGroups[0], 1)
+	assert.Equal(t, f.ToGroups, f.Exclude.CcGroups)
+}
+
 // Recipient terms resolve to matching participant IDs.
 func TestBuildFilter_RecipientAddressesResolveViaSubstring(t *testing.T) {
 	require := require.New(t)

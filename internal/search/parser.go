@@ -919,7 +919,7 @@ func IsStandalonePipe(query string, i int) bool {
 	return query[i] == '|' && (i == 0 || query[i-1] == ' ') && (i+1 == len(query) || query[i+1] == ' ')
 }
 
-func singleQuoteEnd(s string, openQuote, closeQuote rune) int {
+func singleQuoteEnd(s string, openQuote, closeQuote rune, afterColon bool) int {
 	escaped := false
 	for i, r := range s {
 		if !escaped && (r == openQuote || r == closeQuote) {
@@ -928,7 +928,7 @@ func singleQuoteEnd(s string, openQuote, closeQuote rune) int {
 				return i
 			}
 			prev, _ := utf8.DecodeLastRuneInString(s[:i])
-			if !unicode.IsLetter(prev) && !unicode.IsDigit(prev) {
+			if !unicode.IsLetter(prev) && !unicode.IsDigit(prev) && !(afterColon && unicode.IsSpace(prev) && unicode.IsDigit(next)) {
 				return -1
 			}
 		}
@@ -984,7 +984,7 @@ func tokenize(queryStr string, pipeOR bool) ([]string, []int, bool) {
 			}
 			if char == '\'' || char == '‘' {
 				start := i + utf8.RuneLen(char)
-				end := singleQuoteEnd(queryStr[start:], char, quoteChar)
+				end := singleQuoteEnd(queryStr[start:], char, quoteChar, afterColon)
 				if end < 0 {
 					current.WriteRune(char)
 					afterColon = false

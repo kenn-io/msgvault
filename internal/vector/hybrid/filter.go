@@ -437,10 +437,7 @@ func resolveLabelGroups(ctx context.Context, db store.SQLReader, rebind func(str
 	return groups, nil
 }
 
-// resolveParticipantIDs returns every participant whose email_address
-// contains any of the supplied tokens as a substring. Mirrors the
-// `from:` / `to:` behavior in internal/store/api.go so vector/hybrid
-// search agrees with the FTS path.
+// resolveParticipantIDs matches complete mailboxes exactly and fragments by substring.
 func resolveParticipantIDs(ctx context.Context, db store.SQLReader, rebind func(string) string, addrs []string) ([]int64, error) {
 	if len(addrs) == 0 {
 		return nil, nil
@@ -449,14 +446,14 @@ func resolveParticipantIDs(ctx context.Context, db store.SQLReader, rebind func(
 	parts := make([]string, 0, len(addrs))
 	args := make([]any, 0, len(addrs))
 	for _, a := range addrs {
-		a = strings.ToLower(a)
-		if condition, pattern, ok := search.DottedAddressMatch("p.email_address", a, lower); ok {
-			parts = append(parts, condition)
-			args = append(args, pattern)
-			continue
+		condition, pattern, ok := search.DottedAddressMatch("p.email_address", strings.ToLower(a), lower)
+		if address, err := search.ParseAccountAddress(a); err == nil {
+			condition, pattern = "LOWER(p.email_address) = ?", address
+		} else if !ok {
+			condition, pattern = `LOWER(p.email_address) LIKE ? ESCAPE '\'`, "%"+escapeLike(strings.ToLower(a))+"%"
 		}
-		parts = append(parts, `LOWER(p.email_address) LIKE ? ESCAPE '\'`)
-		args = append(args, "%"+escapeLike(a)+"%")
+		parts = append(parts, condition)
+		args = append(args, pattern)
 	}
 	q := rebind("SELECT p.id FROM participants p WHERE (" + strings.Join(parts, " OR ") + ") AND " + store.FullParticipantValueWhere("p.id", "'email'", "p.email_address"))
 	rows, err := db.QueryContext(ctx, q, args...)

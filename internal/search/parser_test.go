@@ -1094,6 +1094,8 @@ func TestTypographicQuotes(t *testing.T) {
 }
 
 func TestSingleQuoteBoundaries(t *testing.T) {
+	assert.Equal(t, []string{"class of '26 | reunion"}, ParseOR("subject:'class of '26 | reunion'").SubjectTerms)
+	assert.Equal(t, []string{"2026 | budget"}, ParseOR("'26 subject:'2026 | budget'").SubjectTerms)
 	q := ParseOR("subject:'2026 | budget'")
 	assert.Empty(t, q.Alternatives)
 	assert.Equal(t, []string{"2026 | budget"}, q.SubjectTerms)
