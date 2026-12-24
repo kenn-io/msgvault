@@ -183,3 +183,44 @@ func TestVMessagesFilteredWideColumnsUnderSpill(t *testing.T) {
 		assert.Equal(t, 2, count)
 	})
 }
+
+func TestStableOptionalColumnsRetriesWhenFingerprintChanges(t *testing.T) {
+	t.Parallel()
+	require := require.New(t)
+	assert := assert.New(t)
+
+	staleCols := map[string]map[string]bool{DatasetMessages: map[string]bool{"message_type": true}}
+	freshCols := map[string]map[string]bool{DatasetMessages: map[string]bool{"message_type": false}}
+	fingerprints := []string{"before", "after", "after", "after"}
+	probeCalls := 0
+
+	cols, fp, err := StableOptionalColumns(t.Context(), func() string {
+		require.NotEmpty(fingerprints, "unexpected fingerprint call")
+		fp := fingerprints[0]
+		fingerprints = fingerprints[1:]
+		return fp
+	}, func() (map[string]map[string]bool, error) {
+		probeCalls++
+		if probeCalls == 1 {
+			return staleCols, nil
+		}
+		return freshCols, nil
+	})
+
+	require.NoError(err)
+	assert.Equal(2, probeCalls)
+	assert.Equal(freshCols, cols)
+	assert.Equal("after", fp)
+}
+
+func TestDuckFoldSkipsASCIISenderNames(t *testing.T) {
+	db, err := sql.Open("duckdb", "")
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, db.Close()) })
+	_, err = db.ExecContext(t.Context(), "CREATE MACRO msgvault_fold(x) AS CASE WHEN x = 'Alice' THEN error('folded ASCII sender') ELSE lower(strip_accents(x)) END")
+	require.NoError(t, err)
+	var matches int
+	err = db.QueryRowContext(t.Context(), "SELECT count(*) FROM (VALUES ('Alice'), ('Zoë')) p(display_name) WHERE "+FoldExpression("p.display_name")+" LIKE "+FoldExpression("?"), "%e").Scan(&matches)
+	require.NoError(t, err)
+	assert.Equal(t, 2, matches)
+}
