@@ -210,18 +210,13 @@ func Pending(ctx context.Context, s *store.Store, sourceType, identifier string)
 
 func icsText(ctx context.Context, s *store.Store, sourceID int64, _ func(string)) (*Summary, error) {
 	sum := &Summary{unchanged: true}
-	zone, err := s.CalendarZoneContext(ctx, sourceID)
-	if err != nil {
+	rows, err := s.ScanArchivedRawMessagesContext(ctx, sourceID, "ics", 0, 100)
+	if err != nil || len(rows) == 0 {
 		return sum, err
 	}
-	var after int64
-	for {
-		rows, err := s.ScanArchivedRawMessagesContext(ctx, sourceID, "ics", after, 100)
-		if err != nil || len(rows) == 0 {
-			return sum, err
-		}
+	zone, err := s.CalendarZoneContext(ctx, sourceID)
+	for err == nil && len(rows) > 0 {
 		for _, row := range rows {
-			after = row.MessageID
 			sum.MessagesScanned++
 			changed, bad, err := s.RepairICSTextContext(ctx, row, zone)
 			if err != nil {
@@ -235,5 +230,7 @@ func icsText(ctx context.Context, s *store.Store, sourceID int64, _ func(string)
 				sum.unchanged = false
 			}
 		}
+		rows, err = s.ScanArchivedRawMessagesContext(ctx, sourceID, "ics", rows[len(rows)-1].MessageID, 100)
 	}
+	return sum, err
 }
