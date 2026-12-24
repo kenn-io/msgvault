@@ -1,7 +1,6 @@
 package store
 
 import (
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -159,85 +158,4 @@ func TestPostgreSQLVisibilityFloor(t *testing.T) {
 			"once the invisible writer's transaction ends the feed must serve again; "+
 				"a refusal is a pause, not a wedge")
 	})
-}
-
-// A writer that is open when a bound read begins can commit while the read
-// waits for the write lock. The proof then covers the change, so a consumer
-// that starts at the commit bound never sees it. Splitting the read at that
-// wait puts the commit there without timing.
-func TestSQLiteStartBoundKeepsAChangeCommittedDuringTheWait(t *testing.T) {
-	require := require.New(t)
-	ctx := t.Context()
-	st, err := OpenForTest(ctx, filepath.Join(t.TempDir(), "feed.db"))
-	require.NoError(err)
-	t.Cleanup(func() { require.NoError(st.Close()) })
-	require.NoError(st.InitSchema())
-	source, err := st.GetOrCreateSource("test", "start@example.test")
-	require.NoError(err)
-	conv, err := st.EnsureConversation(ctx, source.ID, "start", "Start")
-	require.NoError(err)
-	stamp := func(name, at string) int64 {
-		id, err := st.UpsertMessage(&Message{SourceID: source.ID, ConversationID: conv, SourceMessageID: name, MessageType: "email"})
-		require.NoError(err)
-		_, err = st.DB().ExecContext(ctx, `UPDATE messages SET content_changed_at = ? WHERE id = ?`, at, id)
-		require.NoError(err)
-		return id
-	}
-	second := stamp("second", "2026-01-01 00:00:00.000")
-	stamp("history", "2026-01-01 00:00:01.000")
-	pending := stamp("pending", "2026-01-01 00:00:00.000")
-	tx, err := st.DB().BeginTx(ctx, nil)
-	require.NoError(err)
-	defer func() { _ = tx.Rollback() }()
-	_, err = tx.ExecContext(ctx, `UPDATE messages SET content_changed_at = '2026-01-01 00:00:02.000' WHERE id = ?`, pending)
-	require.NoError(err)
-
-	d, ok := st.dialect.(*SQLiteDialect)
-	require.True(ok)
-	conn, err := st.DB().Conn(ctx)
-	require.NoError(err)
-	defer func() { _ = conn.Close() }()
-	before, err := d.readNewestWatermark(ctx, conn)
-	require.NoError(err)
-	require.NoError(tx.Commit())
-	// A second batch commits before the probe sees the first one.
-	_, err = st.DB().ExecContext(ctx, `UPDATE messages SET content_changed_at = '2026-01-01 00:00:03.000' WHERE id = ?`, second)
-	require.NoError(err)
-	bounds, err := d.readWatermarkBoundsSince(ctx, conn, before)
-	require.NoError(err)
-
-	page, err := st.ListChangedMessages(ctx, ChangedMessagesFrom(bounds.StartBound), 10)
-	require.NoError(err)
-	var ids []int64
-	for _, message := range page.Messages {
-		ids = append(ids, message.ID)
-	}
-	assert.Contains(t, ids, pending)
-	assert.Contains(t, ids, second)
-
-	// Without a commit in between, the start is the proof itself, so an idle
-	// archive replays nothing.
-	before, err = d.readNewestWatermark(ctx, conn)
-	require.NoError(err)
-	bounds, err = d.readWatermarkBoundsSince(ctx, conn, before)
-	require.NoError(err)
-	assert.Equal(t, bounds.CommitBound, bounds.StartBound)
-
-	_, err = st.GetOrCreateSource("test", "unrelated@example.test")
-	require.NoError(err)
-	bounds, err = d.readWatermarkBoundsSince(ctx, conn, before)
-	require.NoError(err)
-	assert.Equal(t, bounds.CommitBound, bounds.StartBound)
-
-	// An open writer forces the probe to reuse a proof from before both batches.
-	d.quiescentAt = before.Add(-3 * time.Second)
-	writer, err := st.DB().BeginTx(ctx, nil)
-	require.NoError(err)
-	defer func() { _ = writer.Rollback() }()
-	_, err = writer.ExecContext(ctx, `UPDATE messages SET content_changed_at = '2026-01-01 00:00:04.000' WHERE id = ?`, pending)
-	require.NoError(err)
-	bounds, err = d.ReadWatermarkBounds(ctx, st.DB())
-	require.NoError(err)
-	require.True(bounds.CommitBound.Before(before))
-	assert.Equal(t, before, bounds.StartBound)
 }

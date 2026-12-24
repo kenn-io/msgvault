@@ -147,31 +147,7 @@ func (d *SQLiteDialect) ReadWatermarkBounds(
 	}
 	defer func() { _ = conn.Close() }()
 
-	before, err := d.readNewestWatermark(ctx, conn)
-	if err != nil {
-		return WatermarkBounds{}, err
-	}
-	return d.readWatermarkBoundsSince(ctx, conn, before)
-}
-
-func (d *SQLiteDialect) readNewestWatermark(ctx context.Context, conn *sql.Conn) (time.Time, error) {
-	var newest nullableTimestamp
-	if err := conn.QueryRowContext(ctx, "SELECT MAX(content_changed_at) FROM messages").Scan(&newest); err != nil {
-		return time.Time{}, fmt.Errorf("read newest message watermark: %w", err)
-	}
-	if !newest.Valid {
-		return time.Time{}, nil
-	}
-	return newest.Time.UTC(), nil
-}
-
-// SQLite serializes writers, so later changes can't precede the newest stamp
-// visible before the probe. Start there if the probe covered a new change or
-// timed out and returned a proof older than that stamp.
-func (d *SQLiteDialect) readWatermarkBoundsSince(
-	ctx context.Context, conn *sql.Conn, before time.Time,
-) (WatermarkBounds, error) {
-	bounds, err := d.proveQuiescentInstant(func() (time.Time, bool, time.Time, error) {
+	return d.proveQuiescentInstant(func() (time.Time, bool, time.Time, error) {
 		quiescent, proved, err := d.probeQuiescentInstant(ctx, conn)
 		if err != nil {
 			return time.Time{}, false, time.Time{}, err
@@ -189,18 +165,6 @@ func (d *SQLiteDialect) readWatermarkBoundsSince(
 		}
 		return quiescent, proved, now, nil
 	})
-	if err != nil {
-		return WatermarkBounds{}, err
-	}
-	after, err := d.readNewestWatermark(ctx, conn)
-	if err != nil {
-		return WatermarkBounds{}, err
-	}
-	bounds.StartBound = bounds.CommitBound
-	if !after.Equal(before) || before.After(bounds.CommitBound) {
-		bounds.StartBound = before
-	}
-	return bounds, nil
 }
 
 // proveQuiescentInstant runs one probe and folds its result into the remembered

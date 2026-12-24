@@ -223,7 +223,7 @@ func (d *PostgreSQLDialect) ReadWatermarkBounds(
 	}
 	// The query looks once and never waits for a writer, so its bound is also a
 	// safe start.
-	return WatermarkBounds{Now: now.UTC(), CommitBound: floored, StartBound: floored}, nil
+	return WatermarkBounds{Now: now.UTC(), CommitBound: floored}, nil
 }
 
 // ErrChangeFeedBoundUnavailable means a hidden writer prevents the first

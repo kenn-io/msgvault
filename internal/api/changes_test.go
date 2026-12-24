@@ -1153,7 +1153,7 @@ type stubChangedMessageLister struct {
 }
 
 func (s *stubChangedMessageLister) ChangeFeedBounds(context.Context) (store.WatermarkBounds, error) {
-	return store.WatermarkBounds{Now: s.page.ServerTime, StartBound: s.page.CompleteThrough}, nil
+	return store.WatermarkBounds{Now: s.page.ServerTime, CommitBound: s.page.CompleteThrough}, nil
 }
 
 func (s *stubChangedMessageLister) ListChangedMessages(
@@ -1299,7 +1299,7 @@ type unidentifiedChangedMessageLister struct {
 }
 
 func (s *unidentifiedChangedMessageLister) ChangeFeedBounds(context.Context) (store.WatermarkBounds, error) {
-	return store.WatermarkBounds{Now: s.page.ServerTime, StartBound: s.page.CompleteThrough}, nil
+	return store.WatermarkBounds{Now: s.page.ServerTime, CommitBound: s.page.CompleteThrough}, nil
 }
 
 func (s *unidentifiedChangedMessageLister) ListChangedMessages(
