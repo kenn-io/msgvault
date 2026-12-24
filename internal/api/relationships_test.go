@@ -74,8 +74,12 @@ func newRelationshipIdentityAPIServer(
 	participantAddresses []string,
 ) (*Server, *recordingMessageIdentityStore, *recordingRelationshipEngine) {
 	t.Helper()
+	return relationshipServerWithStore(t, testutil.NewSQLiteTestStore(t), duckDB, participantAddresses)
+}
+
+func relationshipServerWithStore(t *testing.T, st *store.Store, duckDB *query.DuckDBEngine, participantAddresses []string) (*Server, *recordingMessageIdentityStore, *recordingRelationshipEngine) {
+	t.Helper()
 	requirements := require.New(t)
-	st := testutil.NewSQLiteTestStore(t)
 	source, err := st.GetOrCreateSource("gmail", "archive@example.test")
 	requirements.NoError(err)
 	requirements.Equal(int64(1), source.ID)
@@ -363,6 +367,63 @@ func TestRelationshipsJoinsDirectoryCadenceAndFiltersBeforePaging(t *testing.T) 
 
 	invalid := postExploreJSON(t, srv, "/api/v1/relationships", `{"cadence":"overdue","due_within_days":7}`)
 	assert.Equal(http.StatusBadRequest, invalid.Code)
+}
+
+func TestPeopleRowsMarkAProfileSharedAfterUnlink(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		peer   int64
+		shared bool
+	}{
+		{"another row", relNewsletterID, true},
+		{"unused address", 5, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require := require.New(t)
+			assert := assert.New(t)
+			now := time.Date(2026, 8, 20, 12, 0, 0, 0, time.UTC)
+			srv, identityStore, _ := relationshipServerWithStore(t, testutil.NewTestStore(t), newRelationshipsDuckDBFixture(t, now), []string{
+				relationshipIdentityIdentifier,
+				"alice@example.test",
+				"alice-chat@example.test",
+				"newsletter@example.test",
+				"unused@example.test",
+			})
+			_, err := identityStore.Store.LinkParticipants(relAliceID, tc.peer)
+			require.NoError(err)
+			_, _, err = identityStore.Store.CreatePersonFromParticipantContext(t.Context(), relAliceID)
+			require.NoError(err)
+			_, err = identityStore.Store.UnlinkParticipants(relAliceID, tc.peer)
+			require.NoError(err)
+
+			ranked := postExploreJSON(t, srv, "/api/v1/relationships", `{"show_all":true}`)
+			require.Equal(http.StatusOK, ranked.Code, ranked.Body.String())
+			var rankedPage RelationshipsHTTPResponse
+			require.NoError(json.Unmarshal(ranked.Body.Bytes(), &rankedPage))
+			assert.Equal(tc.shared, relationshipRowOf(t, rankedPage, relAliceID).SharedProfile)
+			assert.Equal(tc.shared, relationshipRowOf(t, rankedPage, relNewsletterID).SharedProfile)
+
+			search := postExploreJSON(t, srv, "/api/v1/participants/search", `{}`)
+			require.Equal(http.StatusOK, search.Code, search.Body.String())
+			var searchPage ParticipantSearchHTTPResponse
+			require.NoError(json.Unmarshal(search.Body.Bytes(), &searchPage))
+			marked := map[int64]bool{}
+			for _, row := range searchPage.Rows {
+				marked[row.ID] = row.SharedProfile
+			}
+			assert.Contains(marked, relAliceID)
+			assert.Contains(marked, relNewsletterID)
+			assert.Equal(tc.shared, marked[relAliceID])
+			assert.Equal(tc.shared, marked[relNewsletterID])
+
+			filtered := postExploreJSON(t, srv, "/api/v1/participants/search", `{"identity_query":"alice","limit":1}`)
+			require.Equal(http.StatusOK, filtered.Code, filtered.Body.String())
+			var filteredPage ParticipantSearchHTTPResponse
+			require.NoError(json.Unmarshal(filtered.Body.Bytes(), &filteredPage))
+			require.Len(filteredPage.Rows, 1)
+			assert.Equal(tc.shared, filteredPage.Rows[0].SharedProfile)
+		})
+	}
 }
 
 func TestRelationshipCadenceDueFilterIncludesTheWholeUTCDate(t *testing.T) {

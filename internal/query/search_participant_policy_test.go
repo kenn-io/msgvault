@@ -12,7 +12,7 @@ import (
 	"go.kenn.io/msgvault/internal/store"
 )
 
-func TestDuckDBScannerSearchRequiresFullParticipantValueSupport(t *testing.T) {
+func TestSearchRequiresFullParticipantValueSupport(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	path := filepath.Join(t.TempDir(), "archive.db")
@@ -38,13 +38,7 @@ func TestDuckDBScannerSearchRequiresFullParticipantValueSupport(t *testing.T) {
 		require.NoError(st.ReplaceMessageRecipientsContext(t.Context(), id, role, []int64{shared.ParticipantID}, []string{""}))
 	}
 	require.NoError(st.SetConversationPolicyOverride(t.Context(), source.ID, "support", "cold"))
-	engine, err := NewDuckDBEngine(t.Context(), "", path, nil)
-	require.NoError(err)
-	t.Cleanup(func() { require.NoError(engine.Close()) })
-	if !engine.hasSQLite() {
-		t.Skip("DuckDB sqlite_scanner extension unavailable")
-	}
-	require.Nil(engine.sqliteEngine, "exercise scanner rather than SQLite delegation")
+	engine := NewSQLiteEngine(st.DB())
 	for _, text := range []string{"from:cold-only@hidden.test", "to:cold-only@hidden.test"} {
 		rows, err := engine.Search(t.Context(), search.Parse(text), 10, 0)
 		require.NoError(err)
