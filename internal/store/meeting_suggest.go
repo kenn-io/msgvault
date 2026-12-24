@@ -17,6 +17,7 @@ type MeetingSuggestion struct {
 	TitleWithheld   bool  `json:"-"`
 	eventEndpoint   meetingDecisionEndpoint
 	rankOverlap     int
+	allDay          bool
 	Ref             string    `json:"ref" doc:"Calendar event reference; the suggestion when the seed is a note"`
 	MemberMessageID int64     `json:"member_message_id" doc:"Meeting note ID; the suggestion when the seed is an event"`
 	Title           string    `json:"title" doc:"Title of the suggested event or note"`
@@ -59,7 +60,7 @@ func rankMeetingSuggestion(member suggestMember, event CalendarOccurrence) (Meet
 	if !end.After(start) {
 		return MeetingSuggestion{}, false
 	}
-	result := MeetingSuggestion{Ref: event.Ref, MemberMessageID: member.ID, OverlapMinutes: int((end.Sub(start)-1)/time.Minute) + 1}
+	result := MeetingSuggestion{Ref: event.Ref, allDay: event.AllDay, MemberMessageID: member.ID, OverlapMinutes: int((end.Sub(start)-1)/time.Minute) + 1}
 	if member.DurationKnown {
 		result.rankOverlap = result.OverlapMinutes
 	}
@@ -311,6 +312,12 @@ func (s *Store) suggestMeetingLinksContext(ctx context.Context, ref MeetingLinkR
 	slices.SortFunc(candidates, func(a, b MeetingSuggestion) int {
 		if a.SharedAttendees != b.SharedAttendees {
 			return b.SharedAttendees - a.SharedAttendees
+		}
+		if a.allDay != b.allDay {
+			if a.allDay {
+				return 1
+			}
+			return -1
 		}
 		if a.rankOverlap != b.rankOverlap {
 			return b.rankOverlap - a.rankOverlap
