@@ -51,10 +51,14 @@ func listHTTPAccounts(cmd *cobra.Command) error {
 	if err != nil {
 		return fmt.Errorf("list accounts: %w", err)
 	}
-	if !invocationBoolFlag(cmd.Flags(), flagIncludeRetired) {
+	if len(accounts) > 0 && !invocationBoolFlag(cmd.Flags(), flagIncludeRetired) {
 		accounts = slices.DeleteFunc(accounts, func(a daemonclient.CLIAccount) bool {
 			return a.Retired
 		})
+		if len(accounts) == 0 && !listAccountsJSON {
+			fmt.Println("All accounts are retired. Use --include-retired to show them.")
+			return nil
+		}
 	}
 	return outputAccountStats(daemonAccountsToStats(accounts))
 }

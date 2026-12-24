@@ -104,6 +104,36 @@ func TestListAccountsRetired(t *testing.T) {
 	assert.True(t, accounts[2].HistoryOnly)
 }
 
+func TestListAccountsOnlyRetired(t *testing.T) {
+	if helpTestSubprocess(t) {
+		return
+	}
+	ensureHelpLayout(rootCmd)
+	home := t.TempDir()
+	mux := http.NewServeMux()
+	mux.Handle("/api/ping", daemon.NewPingHandler(daemon.PingHandlerOptions{Service: daemonService, Version: Version}))
+	mux.HandleFunc("/api/v1/cli/accounts", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"accounts":[{"id":11,"retired":true}]}`))
+	})
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+	writeStatsHTTPDaemonRuntime(t, home, server)
+
+	done := captureStdout(t)
+	output, err := runRootForTest(t, home, "--local", "list-accounts")
+	out := output + done()
+	require.NoError(t, err)
+	assert.Contains(t, out, "--include-retired")
+	assert.NotContains(t, out, "add-account")
+
+	done = captureStdout(t)
+	output, err = runRootForTest(t, home, "--local", "list-accounts", "--json")
+	out = output + done()
+	require.NoError(t, err)
+	assert.JSONEq(t, "[]", out)
+}
+
 func TestListAccountsRetiredFallsBackToSuccessorEmail(t *testing.T) {
 	done := captureStdout(t)
 	outputAccountsTable([]accountStats{
