@@ -401,7 +401,7 @@ func (s *Store) ListTimelinePersonMeetingsContext(
 		memberArgs = []any{q.PersonID}
 	} else {
 		edges, err := s.loadComponentEdgesContext(ctx, func(ctx context.Context, query string, args ...any) (rowsScanner, error) {
-			return reader.QueryContext(ctx, query, args...)
+			return reader.QueryContext(ctx, query, args...) //nolint:rowserrcheck // loadComponentEdgesContext checks rows.Err
 		}, q.ParticipantID, q.ParticipantID)
 		if err != nil {
 			return result, err
