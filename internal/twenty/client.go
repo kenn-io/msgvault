@@ -33,8 +33,9 @@ const defaultPageSize = 20
 const maxAttempts = 5
 const maxReportedGraphQLErrors = 3
 
-// maxPageParticipants bounds the participants of one page of recordings.
-const maxPageParticipants = 50_000
+// defaultMaxParticipantBytes bounds the participants of one page of recordings,
+// which can come in many replies.
+const defaultMaxParticipantBytes = 64 << 20
 
 // maxPages bounds one listing. It allows two million recordings.
 const maxPages = 100_000
@@ -125,7 +126,8 @@ type Client struct {
 	// withoutICalUID records that the server rejected iCalUid, so later
 	// requests omit it instead of failing once per page. The client is not
 	// used concurrently.
-	withoutICalUID bool
+	withoutICalUID      bool
+	maxParticipantBytes int
 }
 
 // ValidateBaseURL accepts an API root, never an API path or a URL with
@@ -186,6 +188,7 @@ func NewClient(baseURL, apiKey string) (*Client, error) {
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}
 	client.pageLimit.Store(maxPageSize)
+	client.maxParticipantBytes = defaultMaxParticipantBytes
 	return client, nil
 }
 
@@ -518,7 +521,7 @@ func (c *Client) readParticipants(ctx context.Context, calendars map[string]*Cal
 	slices.Sort(ids)
 	var after string
 	pages := newPageCursors(maxPages)
-	participants := 0
+	size := 0
 	for {
 		var cursor any
 		if after != "" {
@@ -532,15 +535,15 @@ func (c *Client) readParticipants(ctx context.Context, calendars map[string]*Cal
 		if err != nil {
 			return err
 		}
-		if participants += len(page.Edges); participants > maxPageParticipants {
-			return fmt.Errorf("twenty calendar events have more than %d participants", maxPageParticipants)
-		}
 		for _, edge := range page.Edges {
 			var participant struct {
 				CalendarEventID string `json:"calendarEventId"`
 			}
 			if json.Unmarshal(edge.Node, &participant) != nil || calendars[participant.CalendarEventID] == nil {
 				return errors.New("invalid Twenty calendar participant fields")
+			}
+			if size += len(edge.Node); size > c.maxParticipantBytes {
+				return errors.New("twenty calendar events have too many participants")
 			}
 			calendar := calendars[participant.CalendarEventID]
 			calendar.Participants = append(calendar.Participants, edge.Node.Clone())

@@ -610,3 +610,33 @@ func TestPageCursorsLimitPages(t *testing.T) {
 	require.ErrorContains(t, pages.next("a"), "repeats a page")
 	require.ErrorContains(t, pages.next("c"), "more than 2 pages")
 }
+
+func TestClientLimitsParticipantsAcrossReplies(t *testing.T) {
+	const participant = `{"id":"person","calendarEventId":"event"}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			Query     string         `json:"query"`
+			Variables map[string]any `json:"variables"`
+		}
+		if !assert.NoError(t, json.UnmarshalRead(r.Body, &request)) {
+			return
+		}
+		if strings.Contains(request.Query, "callRecordings(") {
+			_, _ = fmt.Fprint(w, `{"data":{"callRecordings":{"edges":[{"node":{"id":"recording","calendarEventId":"event","calendarEvent":{"id":"event","startsAt":"2026-09-01T10:00:00Z"}}}],"pageInfo":{"hasNextPage":false}}}}`)
+			return
+		}
+		_, _ = fmt.Fprintf(w, `{"data":{"calendarEventParticipants":{"edges":[{"node":%s}],"pageInfo":{"hasNextPage":%t,"endCursor":"next"}}}}`,
+			participant, request.Variables["after"] == nil)
+	}))
+	defer srv.Close()
+	client, err := NewClient(srv.URL, "participant-example-key")
+	require.NoError(t, err)
+	client.limiter = rate.NewLimiter(rate.Inf, 1)
+	client.maxParticipantBytes = 2 * len(participant)
+	page, err := client.ListRecordings(t.Context(), epoch, "", 1)
+	require.NoError(t, err)
+	assert.Len(t, page.Records[0].Calendar.Participants, 2)
+	client.maxParticipantBytes--
+	_, err = client.ListRecordings(t.Context(), epoch, "", 1)
+	require.ErrorContains(t, err, "too many participants")
+}
