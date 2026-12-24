@@ -1,3 +1,3 @@
 ### Bug fixes
 
-- Reimporting an ICS calendar after adding the first guest now updates the event and its changed occurrences instead of keeping duplicate copies.
+- When a one-off event or every part of a repeating event first gains an organizer, reimporting the local .ics file updates it in place without creating duplicates.

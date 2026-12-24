@@ -582,3 +582,28 @@ func TestICalendarAddGuest(t *testing.T) {
 		})
 	}
 }
+
+func TestICalendarMoveOccurrenceAfterAddingGuest(t *testing.T) {
+	st := newRFC822IDBackfillBackendStore(t)
+	source := icsSource(t, st)
+	family := string(calendarFamilyDocument())
+	series, _, ok := strings.Cut(family, "END:VEVENT\r\n")
+	require.True(t, ok)
+	series += "END:VEVENT\r\nEND:VCALENDAR\r\n"
+	withGuest := strings.NewReplacer("DTSTAMP:", "ORGANIZER:mailto:owner@example.com\r\nATTENDEE:mailto:guest@example.com\r\nSEQUENCE:1\r\nDTSTAMP:")
+	for _, raw := range []string{series, withGuest.Replace(series), withGuest.Replace(family)} {
+		_, err := importICalendarForTest(t, st, source, []byte(raw))
+		require.NoError(t, err)
+	}
+	ids := emailEvents(t, st, source)
+	require.Len(t, ids, 2)
+	var conversations int
+	require.NoError(t, st.db.QueryRow("SELECT COUNT(DISTINCT conversation_id) FROM messages WHERE source_id = ?", source).Scan(&conversations))
+	assert.Equal(t, 1, conversations)
+
+	withoutGuest := strings.ReplaceAll(family, "DTSTAMP:", "SEQUENCE:2\r\nDTSTAMP:")
+	summary, err := importICalendarForTest(t, st, source, []byte(withoutGuest))
+	require.NoError(t, err)
+	assert.Equal(t, 2, summary.Changed)
+	assert.Equal(t, ids, emailEvents(t, st, source))
+}
