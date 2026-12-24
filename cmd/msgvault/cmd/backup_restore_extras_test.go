@@ -48,7 +48,7 @@ api_port = 8080
 		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
 		require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
 		// A snapshot from Windows records this mode for a private file.
-		require.NoError(t, os.Chmod(path, 0o666)) //nolint:gosec // The test needs an open file.
+		require.NoError(t, os.Chmod(path, 0o666))
 	}
 	repo, err := backup.Init(filepath.Join(t.TempDir(), "repo"))
 	require.NoError(t, err)
@@ -63,7 +63,7 @@ api_port = 8080
 	require.NoError(t, err)
 
 	target := t.TempDir()
-	require.NoError(t, os.Mkdir(filepath.Join(target, "tokens"), 0o755)) //nolint:gosec // The test needs an open directory.
+	require.NoError(t, os.Mkdir(filepath.Join(target, "tokens"), 0o755))
 	resetBackupRestoreFlags()
 	t.Cleanup(resetBackupRestoreFlags)
 	backupRestoreRepo, backupRestoreTarget, backupRestoreOverwrite = repo.Root(), target, true
