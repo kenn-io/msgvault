@@ -1502,12 +1502,10 @@ func getViewDef(view ViewType, granularity TimeGranularity, tablePrefix string) 
 	// to avoid ambiguity with CTE names used in WHERE clause EXISTS subqueries.
 	mrAlias := "mr"
 	pAlias := "p"
-	mlAlias := "ml"
 	lblAlias := "lbl"
 	if tablePrefix != "" {
 		mrAlias = "mr_" + tablePrefix
 		pAlias = "p_" + tablePrefix
-		mlAlias = "ml_" + tablePrefix
 		lblAlias = "lbl_" + tablePrefix
 	}
 
@@ -1556,8 +1554,13 @@ func getViewDef(view ViewType, granularity TimeGranularity, tablePrefix string) 
 		}, nil
 	case ViewLabels:
 		return aggViewDef{
-			keyExpr:    lblAlias + ".name",
-			joinClause: fmt.Sprintf("JOIN ml %s ON %s.message_id = msg.id\n\t\t\t\tJOIN lbl %s ON %s.id = %s.label_id", mlAlias, mlAlias, lblAlias, lblAlias, mlAlias),
+			keyExpr:   "MIN(" + lblAlias + ".name)",
+			groupExpr: "LOWER(" + lblAlias + ".name)",
+			joinClause: fmt.Sprintf(`JOIN (
+				SELECT ml.message_id, MIN(lbl.name) AS name
+				FROM ml JOIN lbl ON lbl.id = ml.label_id
+				GROUP BY ml.message_id, LOWER(lbl.name)
+			) %s ON %s.message_id = msg.id`, lblAlias, lblAlias),
 			nullGuard:  lblAlias + ".name IS NOT NULL",
 			keyColumns: []string{lblAlias + ".name"},
 		}, nil
@@ -2093,7 +2096,7 @@ func (e *DuckDBEngine) GetTotalStats(ctx context.Context, opts StatsOptions) (*T
 	// Label count from joined tables
 	labelQuery := fmt.Sprintf(`
 		WITH %s
-		SELECT COUNT(DISTINCT lbl.name)
+		SELECT COUNT(DISTINCT LOWER(lbl.name))
 		FROM msg
 		JOIN ml ON ml.message_id = msg.id
 		JOIN lbl ON lbl.id = ml.label_id
@@ -3073,7 +3076,7 @@ func (e *DuckDBEngine) computeSearchStats(ctx context.Context) *TotalStats {
 	// Label count — only ml/lbl Parquet tables needed.
 	labelStatsQuery := fmt.Sprintf(`
 		WITH %s
-		SELECT COUNT(DISTINCT lbl.name)
+		SELECT COUNT(DISTINCT LOWER(lbl.name))
 		FROM %s sm
 		JOIN ml ON ml.message_id = sm.id
 		JOIN lbl ON lbl.id = ml.label_id
