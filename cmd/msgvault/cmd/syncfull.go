@@ -247,17 +247,6 @@ func runSyncFullLocal(cmd *cobra.Command, args []string) error {
 			break
 		}
 
-		// Ensure credentials are available before syncing Gmail sources.
-		if src.SourceType == sourceTypeGmail || src.SourceType == "" {
-			appName := sourceOAuthApp(src)
-			if cfg.OAuth.ServiceAccountKeyFor(appName) == "" {
-				if _, err := getOAuthMgr(ctx, appName); err != nil {
-					syncErrors = append(syncErrors, fmt.Sprintf("%s: %v", src.Identifier, err))
-					continue
-				}
-			}
-		}
-
 		if err := runFullSync(ctx, s, getOAuthMgr, src, state, false); err != nil {
 			if ctx.Err() != nil && importer.OnlyErrorsOf(err, context.Canceled) {
 				break

@@ -957,7 +957,7 @@ func (r *SyncRun) PausedForChange() bool {
 func (s *Store) PauseSyncOperationRuns(ctx context.Context, operationID string) error {
 	_, err := s.db.ExecContext(ctx, fmt.Sprintf(`
 		UPDATE sync_runs SET status = 'paused', completed_at = %s, error_message = ?
-		WHERE operation_id = ? AND status IN ('running', 'failed')
+		WHERE operation_id = ? AND status IN ('running', 'failed', 'paused')
 	`, s.dialect.Now()), SyncOperationPause, operationID)
 	return err
 }

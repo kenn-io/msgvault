@@ -2349,6 +2349,32 @@ func TestRecoverExpiredHistoryConsumesChangesAfterSnapshotCursor(t *testing.T) {
 	assert.Equal("2000", refreshed.SyncCursor.String, "persisted history cursor")
 }
 
+func TestRecoveryYieldDuringCatchup(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	source := env.CreateSource(t)
+	seedMessages(env, 1, 1000, "present")
+	opts := DefaultOptions()
+	opts.OperationID = "catchup-yield"
+	_, err := env.Store.CreateSyncOperation(source.ID, opts.OperationID)
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	api := &recoveryProfileSequenceAPI{MockAPI: env.Mock, historyIDs: []uint64{1500, 2000}, beforeFetch: func(call int) {
+		if call == 1 {
+			cancel()
+		}
+	}}
+	_, err = New(api, env.Store, opts).RecoverExpiredHistory(ctx, source)
+	require.ErrorIs(t, err, context.Canceled)
+	require.NoError(t, env.Store.PauseSyncOperationRuns(t.Context(), opts.OperationID))
+	op, err := env.Store.GetSyncOperation(opts.OperationID)
+	require.NoError(t, err)
+	require.NotEmpty(t, op.Runs)
+	require.EqualValues(t, 1, op.Runs[0].MessagesAdded)
+	assert.True(t, op.Runs[0].PausedForChange(), "the replay must replace the scan totals")
+}
+
 func TestRecoverExpiredHistoryRetainsSourceOwnershipThroughCatchup(t *testing.T) {
 	t.Parallel()
 	requirements := require.New(t)
