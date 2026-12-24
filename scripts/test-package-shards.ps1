@@ -180,8 +180,8 @@ try {
                     $run.Timer.Stop()
                     $elapsed = $run.Timer.Elapsed
                     $spent[$i] += $elapsed.TotalSeconds
-                    $stdout = $run.StandardOut.GetAwaiter().GetResult()
-                    $stderr = $run.StandardErr.GetAwaiter().GetResult()
+                    $stdout = [System.IO.File]::ReadAllText($run.StandardOut)
+                    $stderr = [System.IO.File]::ReadAllText($run.StandardErr)
                     $batchJson = Join-Path $scratch "shard$i-batch$($run.Batch).json"
                     if (Test-Path -LiteralPath $batchJson) {
                         [System.IO.File]::AppendAllText($suiteJson, [System.IO.File]::ReadAllText($batchJson))
@@ -218,31 +218,19 @@ try {
                     }
                     $batchTimeout = $remaining.ToString('F9', [cultureinfo]::InvariantCulture) + 's'
                 }
-                $startInfo = [System.Diagnostics.ProcessStartInfo]::new()
-                $startInfo.FileName = $gotestsum
-                $startInfo.WorkingDirectory = $packageDir
-                $startInfo.UseShellExecute = $false
-                $startInfo.CreateNoWindow = $true
-                $startInfo.RedirectStandardOutput = $true
-                $startInfo.RedirectStandardError = $true
-                foreach ($argument in @(
+                # Give the child file handles so a delayed PowerShell reader cannot block test logging.
+                $run.StandardOut = Join-Path $scratch "shard$i-batch$($run.Batch).stdout"
+                $run.StandardErr = Join-Path $scratch "shard$i-batch$($run.Batch).stderr"
+                # Start-Process joins arguments with spaces. Quote paths that may contain spaces.
+                $arguments = @(
                     '--format', 'standard-verbose', '--format-icons', 'text',
-                    '--jsonfile', (Join-Path $scratch "shard$i-batch$($run.Batch).json"),
-                    '--raw-command', '--', $test2json, '-t', '-p', $importPath,
-                    $testBinary, '-test.v=test2json', '-test.shuffle=on'
-                )) {
-                    $startInfo.ArgumentList.Add($argument)
-                }
-                $startInfo.ArgumentList.Add("-test.run=$($batches[$i][$run.Batch])")
-                $startInfo.ArgumentList.Add("-test.timeout=$batchTimeout")
-
-                $process = [System.Diagnostics.Process]::new()
-                $process.StartInfo = $startInfo
+                    '--jsonfile', ('"{0}"' -f (Join-Path $scratch "shard$i-batch$($run.Batch).json")),
+                    '--raw-command', '--', ('"{0}"' -f $test2json), '-t', '-p', $importPath,
+                    ('"{0}"' -f $testBinary), '-test.v=test2json', '-test.shuffle=on',
+                    "-test.run=$($batches[$i][$run.Batch])", "-test.timeout=$batchTimeout"
+                )
                 $run.Timer = [System.Diagnostics.Stopwatch]::StartNew()
-                if (-not $process.Start()) { throw "Failed to start test shard $i" }
-                $run.Process = $process
-                $run.StandardOut = $process.StandardOutput.ReadToEndAsync()
-                $run.StandardErr = $process.StandardError.ReadToEndAsync()
+                $run.Process = Start-Process -FilePath $gotestsum -ArgumentList $arguments -WorkingDirectory $packageDir -NoNewWindow -PassThru -RedirectStandardOutput $run.StandardOut -RedirectStandardError $run.StandardErr
                 $active = $true
             }
             if ($active) { Start-Sleep -Milliseconds 100 }
