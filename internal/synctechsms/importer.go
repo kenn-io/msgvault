@@ -145,25 +145,10 @@ func (b *recordBatch) flush(ctx context.Context, st *store.Store) error {
 	if len(b.writes) == 0 {
 		return nil
 	}
-	// A failed index update aborts a PostgreSQL transaction. Keep search
-	// best effort there by indexing only after the messages commit.
-	if st.IsPostgreSQL() {
-		for _, write := range b.writes {
-			write.FTS = nil
-		}
-	}
 	ids, err := st.PersistMessagesContext(ctx, b.writes)
 	if err != nil {
 		b.writes = nil
 		return err
-	}
-	if st.IsPostgreSQL() {
-		for j, id := range ids {
-			msg := b.writes[j].Message
-			if err := st.UpsertFTSContext(context.WithoutCancel(ctx), id, msg.Subject.String, msg.Snippet.String, "", "", ""); err != nil {
-				_ = b.writes[j].OnFTSError(err)
-			}
-		}
 	}
 	b.summary.MessageIDs = append(b.summary.MessageIDs, ids...)
 	b.summary.RecordsProcessed += len(ids)

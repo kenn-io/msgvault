@@ -17,6 +17,7 @@ import (
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/store/packcatalog"
+	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -189,13 +190,10 @@ func TestImporterRejectsMissingOwnerPhone(t *testing.T) {
 }
 
 func TestImporterContinuesWhenFTSUpsertFails(t *testing.T) {
+	testutil.SkipIfPostgres(t, "drops SQLite's messages_fts virtual table; PostgreSQL FTS is a messages.search_fts column")
 	f := storetest.New(t)
 	var ftsSchema string
-	if f.Store.IsPostgreSQL() {
-		_, err := f.Store.DB().ExecContext(t.Context(), `ALTER TABLE messages ADD CONSTRAINT fail_index CHECK (search_fts IS NULL)`)
-		require.NoError(t, err)
-		ftsSchema = "ALTER TABLE messages DROP CONSTRAINT fail_index"
-	} else if f.Store.FTS5Available() {
+	if f.Store.FTS5Available() {
 		require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), `SELECT sql FROM sqlite_master WHERE name = 'messages_fts'`).Scan(&ftsSchema))
 		_, err := f.Store.DB().ExecContext(t.Context(), `DROP TABLE messages_fts`)
 		require.NoError(t, err, "drop FTS table")

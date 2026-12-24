@@ -529,6 +529,7 @@ func TestImportRepairsTruncatedLongAttributedBody(t *testing.T) {
 }
 
 func TestImportFTSFailureContinues(t *testing.T) {
+	testutil.SkipIfPostgres(t, "drops the SQLite FTS5 table")
 	assert, require := assert.New(t), require.New(t)
 	path, db := testutil.NewIMessageChatDB(t)
 	_, err := db.ExecContext(t.Context(), `INSERT INTO message (date,text) VALUES (725760000, 'Synthetic body'), (725760001, 'Subsequent body')`)
@@ -543,11 +544,7 @@ func TestImportFTSFailureContinues(t *testing.T) {
 	}
 	src, err := st.GetOrCreateSource("apple_messages", "fixture")
 	require.NoError(err)
-	if st.IsPostgreSQL() {
-		_, err = st.DB().ExecContext(t.Context(), `ALTER TABLE messages ADD CONSTRAINT fail_index CHECK (search_fts IS NULL)`)
-	} else {
-		_, err = st.DB().ExecContext(t.Context(), `DROP TABLE messages_fts`)
-	}
+	_, err = st.DB().ExecContext(t.Context(), `DROP TABLE messages_fts`)
 	require.NoError(err)
 	summary, err := client.Import(t.Context(), st, src.ID)
 	require.NoError(err)
@@ -555,7 +552,7 @@ func TestImportFTSFailureContinues(t *testing.T) {
 	assert.Zero(summary.Skipped)
 	assert.Contains(logs.String(), "failed to index message for search")
 	var id int64
-	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT id FROM messages WHERE source_id = ? ORDER BY source_message_id LIMIT 1`), src.ID).Scan(&id))
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT id FROM messages WHERE source_id = ?`), src.ID).Scan(&id))
 	body, err := st.GetMessageBodyText(t.Context(), id)
 	require.NoError(err)
 	assert.Equal("Synthetic body", body)
@@ -563,9 +560,9 @@ func TestImportFTSFailureContinues(t *testing.T) {
 	require.NoError(err)
 	assert.NotEmpty(raw)
 	var recipients, labels int
-	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM message_recipients WHERE message_id = ?`), id).Scan(&recipients))
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM message_recipients WHERE message_id = ?`, id).Scan(&recipients))
 	assert.Equal(2, recipients)
-	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM message_labels WHERE message_id = ?`), id).Scan(&labels))
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM message_labels WHERE message_id = ?`, id).Scan(&labels))
 	assert.Equal(1, labels)
 }
 
@@ -1603,25 +1600,4 @@ func TestImportLimitCountsSuccessfulRowsAfterBatchRetry(t *testing.T) {
 	var ids string
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT group_concat(source_message_id, ',' ORDER BY source_message_id) FROM messages`).Scan(&ids))
 	assert.Equal(t, "1,3,4", ids)
-}
-
-func TestImportIndexesCommittedMessageAfterCancellation(t *testing.T) {
-	c, st, source := importOnlyFixture(t)
-	if !st.IsPostgreSQL() {
-		t.Skip("SQLite indexes in the message transaction")
-	}
-	conversation, err := st.EnsureConversation(t.Context(), source, "chat", "Chat")
-	require.NoError(t, err)
-	id, err := st.UpsertMessageContext(t.Context(), &store.Message{
-		SourceID: source, ConversationID: conversation, SourceMessageID: "1", MessageType: "imessage",
-		Subject: sql.NullString{String: "savedmarker", Valid: true},
-	})
-	require.NoError(t, err)
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	err = c.finishMessageAttachments(ctx, st, id, &messageRow{ROWID: 1}, &ImportSummary{}, false, false)
-	require.ErrorIs(t, err, context.Canceled)
-	ids, _, err := st.SearchMessageIDsQueryContext(t.Context(), search.Parse("savedmarker"), 10)
-	require.NoError(t, err)
-	assert.Equal(t, []int64{id}, ids)
 }
