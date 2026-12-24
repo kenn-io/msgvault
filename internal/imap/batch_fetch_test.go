@@ -923,7 +923,7 @@ func TestRefusedUIDLabelMap(t *testing.T) {
 			require.NoError(t, client.connect(t.Context()))
 			labels, unidentified, missing, err := client.fetchMailboxMessageIDs(t.Context(), "INBOX", []imapapi.UID{1, 2, 3})
 			require.NoError(t, err)
-			assert.Equal(t, map[string]bool{"uid-1@example.com": true, "uid-3@example.com": true}, labels)
+			assert.Equal(t, map[string]int{"uid-1@example.com": 1, "uid-3@example.com": 1}, labels)
 			assert.Empty(t, unidentified)
 			assert.Equal(t, []imapapi.UID{2}, missing)
 		})
