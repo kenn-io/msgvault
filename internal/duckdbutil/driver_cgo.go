@@ -79,7 +79,11 @@ func (f duckAccentFold) Config() duckdb.ScalarFuncConfig {
 
 func (duckAccentFold) Executor() duckdb.ScalarFuncExecutor {
 	return duckdb.ScalarFuncExecutor{RowExecutor: func(values []driver.Value) (any, error) {
-		return textutil.FoldAccents(values[0].(string)), nil
+		value, ok := values[0].(string)
+		if !ok {
+			return nil, fmt.Errorf("msgvault_fold: expected string, got %T", values[0])
+		}
+		return textutil.FoldAccents(value), nil
 	}}
 }
 
@@ -92,7 +96,10 @@ func RegisterFold(ctx context.Context, db *sql.DB) error {
 	defer func() { _ = conn.Close() }()
 	varchar, err := duckdb.NewTypeInfo(duckdb.TYPE_VARCHAR)
 	if err != nil {
-		return err
+		return fmt.Errorf("create VARCHAR type for msgvault_fold: %w", err)
 	}
-	return duckdb.RegisterScalarUDF(conn, "msgvault_fold", duckAccentFold{varchar})
+	if err := duckdb.RegisterScalarUDF(conn, "msgvault_fold", duckAccentFold{varchar}); err != nil {
+		return fmt.Errorf("register msgvault_fold: %w", err)
+	}
+	return nil
 }
