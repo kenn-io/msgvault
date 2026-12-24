@@ -86,6 +86,31 @@ func TestSenderRelationshipsLegacyRawImportIsNotNativeOwnerSend(t *testing.T) {
 	}
 }
 
+func TestSenderRelationshipsNeedSentItemsForMicrosoftMail(t *testing.T) {
+	for _, sent := range []bool{false, true} {
+		t.Run(strconv.FormatBool(sent), func(t *testing.T) {
+			f := storetest.New(t)
+			// Its sender entered the owner's address, so the flag is set.
+			id := senderRelationshipMessage(t, f, true, "cc", "target@example.com")
+			_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE sources SET source_type='msmail' WHERE id=?`), f.Source.ID)
+			require.NoError(t, err)
+			want := "none"
+			if sent {
+				labels, err := f.Store.EnsureLabelsBatch(t.Context(), f.Source.ID, map[string]store.LabelInfo{"sent": {Name: "Sent Items", Type: "system", SystemRole: store.LabelSystemRoleSent}})
+				require.NoError(t, err)
+				require.NoError(t, f.Store.AddMessageLabels(t.Context(), id, []int64{labels["sent"]}))
+				want = "known"
+			}
+			got, err := f.Store.SenderRelationships(t.Context(), []string{"target@example.com"}, nil)
+			require.NoError(t, err)
+			assert.Equal(t, store.SenderRelationshipEvidence{Relationship: want, SeenInArchive: true}, got["target@example.com"])
+			evidence, err := f.Store.MessageSenderEvidenceContext(t.Context(), id, nil)
+			require.NoError(t, err)
+			assert.Equal(t, sent, evidence.SourceIsFromMe)
+		})
+	}
+}
+
 func TestSenderRelationshipsExcludeUnsentListBroadcastDeletedAndAddressOwnership(t *testing.T) {
 	for _, kind := range []string{"unsent", "list", "broadcast", "deleted", "remote-deleted", "identity-derived"} {
 		t.Run(kind, func(t *testing.T) {

@@ -16,8 +16,10 @@ import (
 func (s *Store) senderNativeOwnershipSQL() string {
 	original := `COALESCE(NULLIF((SELECT p.original_source_message_id
   FROM source_merge_archive_only_messages p WHERE p.message_id=m.id), ''), m.source_message_id)`
-	providerSent := `(src.source_type IN ('gmail','imap') AND ` + sentConfirmedSQL(s.dialect, "", "m", "src") + `)`
-	return `(COALESCE(m.source_is_from_me,FALSE) OR ` + providerSent + `) AND NOT (
+	providerSent := `(src.source_type IN ('gmail','imap','msmail') AND ` + sentConfirmedSQL(s.dialect, "", "m", "src") + `)`
+	// Microsoft mail sets the flag for every message with the owner's address in
+	// From, which its sender chooses. Only the Sent Items folder is evidence.
+	return `((COALESCE(m.source_is_from_me,FALSE) AND src.source_type <> 'msmail') OR ` + providerSent + `) AND NOT (
   COALESCE(NULLIF(m.message_type,''),'email')='email' AND ` + original + ` NOT LIKE '%|%' AND (
   ` + original + ` LIKE 'mbox-%' OR ` + original + ` LIKE 'eml-%' OR
   ` + original + ` LIKE 'maildir-%' OR ` + original + ` LIKE 'emlx-%' OR
