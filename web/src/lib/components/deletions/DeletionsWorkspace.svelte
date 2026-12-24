@@ -103,6 +103,15 @@
     } finally { cancelling = false; }
   }
 
+  function cancelPrompt(batch: Batch): string {
+    // The count keeps changing while a batch runs, and the list omits it.
+    const remaining = batch.status === 'in_progress' ? 'messages'
+      : batch.succeeded ? messageCount(batch.message_count - batch.succeeded) : undefined;
+    return remaining
+      ? `Cancel deletion of the remaining ${remaining}? Messages already deleted stay deleted.`
+      : `Cancel deletion of ${messageCount(batch.message_count)} from the source?`;
+  }
+
   const cancellable = (status: string): boolean => ['pending', 'in_progress', 'failed'].includes(status);
 </script>
 
@@ -222,7 +231,7 @@
 
 {#if confirmCancel}
   <Dialog title="Cancel deletion batch?" onclose={() => { if (!cancelling) confirmCancel = undefined; }} cancelLabel="Keep staged" cancelDisabled={cancelling} primaryLabel={cancelling ? 'Cancelling…' : 'Cancel batch'} primaryDisabled={cancelling} onprimary={() => void cancelManifest()}>
-    <p>Cancel deletion of {messageCount(confirmCancel.message_count)} from the source?</p>
+    <p>{cancelPrompt(batches.find((batch) => batch.id === confirmCancel?.id) ?? confirmCancel)}</p>
     {#if cancelError}<p role="alert">{cancelError}</p>{/if}
   </Dialog>
 {/if}
