@@ -181,7 +181,7 @@ func TestImportGoogleChatMediaSafety(t *testing.T) {
 			case "oversized":
 				f, err := os.Create(filepath.Join(dir, tc.ref))
 				require.NoError(err)
-				require.NoError(f.Truncate(251 << 20))
+				require.NoError(f.Truncate(251 << 20)) //nolint:kennlint // benchtest: sparse file above the size limit
 				require.NoError(f.Close())
 			}
 			opts := ImportOptions{Me: "owner@example.com", Roots: []string{a, b}, AttachmentsDir: t.TempDir()}
@@ -961,7 +961,7 @@ func TestImportGoogleChatFailedMessageDoesNotCountMedia(t *testing.T) {
 			if tc.name == "oversized" {
 				f, err := os.Create(filepath.Join(a, "Groups/DM a/large.txt"))
 				require.NoError(err)
-				require.NoError(f.Truncate(251 << 20))
+				require.NoError(f.Truncate(251 << 20)) //nolint:kennlint // benchtest: sparse file above the size limit
 				require.NoError(f.Close())
 			}
 			if tc.name == "stored" {
