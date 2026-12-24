@@ -163,8 +163,8 @@ SELECT canonical_id, message_id FROM (
 
 // buildRelationshipTemperatureDailySQL reduces qualifying facts to one
 // canonical-person UTC day. It deliberately does not reuse
-// relationship_daily: that dataset is logical-entry grain and collapses a
-// chat conversation to its newest event.
+// relationship_daily: that dataset keeps only the latest sent and received
+// times for each chat.
 func buildRelationshipTemperatureDailySQL(activity, groups string, effectiveAt time.Time) string {
 	return `
 WITH relationship_facts AS (
