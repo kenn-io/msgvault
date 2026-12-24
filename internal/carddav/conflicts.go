@@ -434,7 +434,7 @@ func (s *Service) resolveConflictKeepLocal(
 		if !tombstone && remote.RemoteETag != conflict.RemoteETag {
 			if _, err := s.store.RecordCardDAVConflictContext(operationCtx, store.CardDAVConflictCapture{
 				AddressBookID: conflict.AddressBookID, Href: conflict.Href, ExpectedMappingRevision: conflict.MappingRevision,
-				BaseLocalHash: conflict.BaseLocalHash, LocalHash: conflict.LocalHash, LocalTombstone: true,
+				BaseLocalHash: conflict.BaseLocalHash, LocalHash: conflict.BaseLocalHash, LocalTombstone: true,
 				BaseRemoteHash: conflict.BaseRemoteHash, BaseRemoteETag: conflict.BaseRemoteETag,
 				RemoteETag: remote.RemoteETag, RemoteBody: remote.RemoteBody,
 			}); err != nil {

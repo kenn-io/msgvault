@@ -973,7 +973,7 @@ func (s *Store) RecordCardDAVConflictContext(
 		}
 
 		var err error
-		conflict, err = s.recordCardDAVConflictTx(ctx, tx, capture, cardDAVConflictRecordOptions{})
+		conflict, err = s.recordCardDAVConflictTx(ctx, tx, capture, cardDAVConflictRecordOptions{preserveExistingLocalTombstone: true})
 		return err
 	})
 	return conflict, err
