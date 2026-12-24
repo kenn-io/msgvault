@@ -402,6 +402,8 @@ msgvault imported them as iMessage, the next full read corrects both.
 
 Each full read updates archived messages to match `chat.db`.
 msgvault marks edited messages and removes any parts the sender unsent.
+The first import to see a newly unsent part also erases that message's saved
+earlier versions; later edits keep history as usual.
 Edited text replaces the archived text. When a message no longer has text in
 `chat.db` (such as when someone unsends a message on iOS 16, macOS 13, or
 later), the next full read clears its archived text and snippet, and keyword
