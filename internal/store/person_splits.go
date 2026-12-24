@@ -115,6 +115,11 @@ func (s *Store) splitPersonMergeOnce(
 			return ErrPersonSplitRevision
 		}
 
+		cleanCards, err := s.cleanCardDAVResourcesTx(ctx, tx, 0, request.SourcePersonID)
+		if err != nil {
+			return err
+		}
+
 		inferenceBefore, err := s.captureInferenceExportPeopleTx(ctx, tx, request.SourcePersonID)
 		if err != nil {
 			return err
@@ -431,6 +436,9 @@ func (s *Store) splitPersonMergeOnce(
 		}
 		inferenceBefore[newPersonID] = personInferenceExportProjection{}
 		if err := s.invalidateInferenceExportChangesTx(ctx, tx, inferenceBefore); err != nil {
+			return err
+		}
+		if err := s.refreshCardDAVLocalHashesTx(ctx, tx, cleanCards); err != nil {
 			return err
 		}
 		exactReversal := selection.exact && len(unrestored) == 0

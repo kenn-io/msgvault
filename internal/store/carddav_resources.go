@@ -770,6 +770,51 @@ func (s *Store) cardDAVImportedPersonPublishedTx(
 	return publication.Desired && publication.AddressBookID == bookID && publication.Href == resource.Href && publication.PendingOperation == "", nil
 }
 
+// Only carry forward baselines that matched before the profile changed.
+func (s *Store) cleanCardDAVResourcesTx(ctx context.Context, tx *loggedTx, excludeID int64, personIDs ...int64) ([]int64, error) {
+	var ids []int64
+	for _, personID := range personIDs {
+		var linked bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM carddav_resources WHERE person_id = ? AND id <> ?)`, personID, excludeID).Scan(&linked); err != nil {
+			return nil, err
+		}
+		if !linked {
+			continue
+		}
+		snapshot, err := s.loadPersonVCardSnapshotTx(ctx, tx, personID)
+		if err != nil {
+			return nil, err
+		}
+		clean, err := personMergeRowIDsTx(ctx, tx, `SELECT r.id FROM carddav_resources r
+			WHERE r.person_id = ? AND r.id <> ? AND r.local_hash = ?
+			AND NOT EXISTS (SELECT 1 FROM carddav_conflicts c WHERE c.address_book_id = r.address_book_id AND c.href = r.href AND c.status = 'unresolved')
+			AND NOT EXISTS (SELECT 1 FROM carddav_publications p WHERE p.person_id = r.person_id AND p.href = r.href AND p.address_book_id = r.address_book_id AND p.pending_operation IS NOT NULL)`,
+			personID, excludeID, snapshot.Fingerprint)
+		if err != nil {
+			return nil, err
+		}
+		ids = append(ids, clean...)
+	}
+	return ids, nil
+}
+
+func (s *Store) refreshCardDAVLocalHashesTx(ctx context.Context, tx *loggedTx, ids []int64) error {
+	for _, id := range ids {
+		var personID int64
+		if err := tx.QueryRowContext(ctx, `SELECT person_id FROM carddav_resources WHERE id = ?`, id).Scan(&personID); err != nil {
+			return err
+		}
+		snapshot, err := s.loadPersonVCardSnapshotTx(ctx, tx, personID)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE carddav_resources SET local_hash = ? WHERE id = ?`, snapshot.Fingerprint, id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (s *Store) applyCardDAVResourceTx(
 	ctx context.Context, tx *loggedTx, book CardDAVAddressBook,
 	input CardDAVRemoteResource, reconcileBinding bool, rebasedEnvelope *vcard.ResourceEnvelope,
@@ -837,6 +882,7 @@ func (s *Store) applyCardDAVResourceTx(
 			ownsDisplayName = true
 		}
 	}
+	var siblings []int64
 	semanticRemoteChanged := !created && current.RemoteSemanticHash != input.SemanticHash
 	if !created && (semanticRemoteChanged || rebasedEnvelope != nil) && current.MappingStatus == CardDAVMappingMapped && current.PersonID != nil {
 		shouldRebase := rebasedEnvelope != nil
@@ -848,6 +894,10 @@ func (s *Store) applyCardDAVResourceTx(
 			shouldRebase = shouldRebase || !hasUserOwnedState
 		}
 		if shouldRebase {
+			siblings, err = s.cleanCardDAVResourcesTx(ctx, tx, current.ID, *personID)
+			if err != nil {
+				return false, false, err
+			}
 			if rebasedEnvelope == nil {
 				envelope, _, err := s.prepareCardDAVEnvelopeTx(ctx, tx, book.ID, *personID, input)
 				if err != nil {
@@ -962,7 +1012,7 @@ func (s *Store) applyCardDAVResourceTx(
 			return false, false, err
 		}
 	}
-	return created, true, nil
+	return created, true, s.refreshCardDAVLocalHashesTx(ctx, tx, siblings)
 }
 
 // acceptCardDAVIdentityMatchCandidateContext records the explicit review

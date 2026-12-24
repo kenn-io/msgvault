@@ -1781,3 +1781,52 @@ func TestCardDAVDisplayNameOwnershipUpgrade(t *testing.T) {
 		})
 	}
 }
+
+func TestCardDAVMergedCardBaselines(t *testing.T) {
+	for _, action := range []string{"remote update", "split", "local edit"} {
+		t.Run(action, func(t *testing.T) {
+			ctx := t.Context()
+			st, account, book := newCardDAVResourceStore(t)
+			work := remoteResource(book.CanonicalURL+"work.vcf", "work", "Zoe Ng", "work@example.test", "one")
+			home := remoteResource(book.CanonicalURL+"home.vcf", "home", "Zoe Ng", "home@example.test", "one")
+			_, err := st.EnsureParticipant("home@example.test", "Zoe Ng", "example.test")
+			require.NoError(t, err)
+			applyParticipantBindingCards(t, st, account, book, work, home)
+			left := bindingCardPerson(t, st, book, work.Href)
+			right := bindingCardPerson(t, st, book, home.Href)
+			if action == "local edit" {
+				right, err = st.UpdatePersonDisplayNameContext(ctx, right.ID, right.Revision, new("Local name"))
+				require.NoError(t, err)
+			}
+			merged, err := st.MergePersonsContext(ctx, store.PersonMergeRequest{
+				SurvivorID: left.ID, AbsorbedID: right.ID, ExpectedSurvivorRevision: left.Revision, ExpectedAbsorbedRevision: right.Revision,
+				IdempotencyKey: "merge", Actor: "test",
+			})
+			require.NoError(t, err)
+			check := func(card store.CardDAVRemoteResource, wantConflict bool) {
+				t.Helper()
+				card.SemanticHash += "-next"
+				conflict, err := st.CardDAVRemoteUpdateNeedsConflictContext(ctx, book.ID, card.Href, card)
+				require.NoError(t, err)
+				assert.Equal(t, wantConflict, conflict, card.Href)
+			}
+			check(work, false)
+			check(home, action == "local edit")
+			switch action {
+			case "remote update":
+				home = remoteResource(home.Href, "home", "Zoe Ng", "new@example.test", "two")
+				home.SemanticHash += "-changed"
+				applyParticipantBindingCards(t, st, account, book, home)
+				check(work, false)
+			case "split":
+				_, err = st.SplitPersonMergeContext(ctx, store.PersonSplitRequest{
+					SourcePersonID: left.ID, MergeID: merged.Merge.ID, ParticipantIDs: right.ParticipantIDs,
+					ExpectedSourceRevision: merged.Person.Revision, IdempotencyKey: "split", Actor: "test",
+				})
+				require.NoError(t, err)
+				check(work, false)
+				check(home, false)
+			}
+		})
+	}
+}
