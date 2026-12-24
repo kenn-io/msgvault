@@ -88,7 +88,7 @@ Bare words and `"quoted phrases"` run a full-text search across message subjects
 
 ### Quotes, dates, and pasted addresses
 
-- Curly quotes (`“annual plan”`, `„annual plan“`), angle quotes (`«annual plan»`), and paired single quotes (`'annual plan'`) work like straight double quotes, including after a filter such as `subject:`. An apostrophe stays part of its word, as in `O'Neil` or `the '26 plan`.
+- Curly quotes (`“annual plan”`, `‘annual plan’`, `„annual plan“`), angle quotes (`«annual plan»`), and paired single quotes (`'annual plan'`) work like straight double quotes, including after a filter such as `subject:`. Apostrophes inside words or before digits stay literal, as in `O’Neil` or `the '26 plan`.
 - Write dates as `YYYY-MM-DD`. Slash dates work only when they have one reading: `after:20/05/2026` is May 20, while `after:02/05/2026` could be February 5 or May 2 and returns an error.
 - `from:`, `to:`, `cc:`, and `bcc:` accept an address pasted from a mail header, such as `from:"Example, Alice <alice@example.com>"`, and ignore a comma or semicolon at the end.
 

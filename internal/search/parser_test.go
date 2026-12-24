@@ -1105,13 +1105,24 @@ func TestParse_RelativeMonthsClampToMonthEnd(t *testing.T) {
 }
 
 func TestTypographicQuotes(t *testing.T) {
-	for _, phrase := range []string{"“annual | plan”", "„annual | plan“", "„annual | plan”", "«annual | plan»"} {
+	for _, phrase := range []string{"‘annual | plan’", "“annual | plan”", "„annual | plan“", "„annual | plan”", "«annual | plan»"} {
 		assert.Equal(t, []string{"annual | plan"}, ParseOR(phrase).TextTerms)
 		assert.Equal(t, []string{"annual | plan"}, ParseOR("from:"+phrase).FromAddrs)
 	}
 }
 
+func TestLiteralQuoteRoundTrip(t *testing.T) {
+	for _, value := range []string{"«budget»", "“budget”", "„budget“", "‘budget’"} {
+		q := Parse(`subject:"` + value + `"`)
+		assert.Equal(t, []string{value}, Parse(Format(q)).SubjectTerms)
+	}
+}
+
 func TestSingleQuoteBoundaries(t *testing.T) {
+	assert.Equal(t, []string{"annual plan"}, Parse("'26 subject:'annual plan'").SubjectTerms)
+	assert.Equal(t, []string{"annual plan"}, Parse("'tis subject:'annual plan'").SubjectTerms)
+	assert.Equal(t, []string{"the", "'26", "plan", "for", "the", "boys'", "trip"}, Parse("the '26 plan for the boys' trip").TextTerms)
+	assert.Equal(t, []string{"o’neil smith"}, Parse("-from:‘O’Neil Smith’").Exclude.FromAddrs)
 	assert.Equal(t, []string{"the", "'26", "plan"}, Parse("the '26 plan").TextTerms)
 	assert.Equal(t, []string{"rock", "n", "roll"}, Parse("rock 'n' roll").TextTerms)
 	assert.Equal(t, []string{"o'neil smith"}, Parse("-from:'O'Neil Smith'").Exclude.FromAddrs)
@@ -1126,7 +1137,8 @@ func TestSlashDateReadings(t *testing.T) {
 }
 
 func TestPastedAddresses(t *testing.T) {
-	q := Parse(`from:"Example, Alice <Alice@example.com>" to:<alice@example.com> cc:alice@example.com, -bcc:alice@example.com;`)
+	q := Parse(`from:"Example, Alice <Alice@example.com>", to:<alice@example.com> cc:alice@example.com, -bcc:"alice@example.com";`)
+	assert.Empty(t, q.TextTerms)
 	for _, a := range [][]string{q.FromAddrs, q.ToAddrs, q.CcAddrs, q.Exclude.BccAddrs} {
 		assert.Equal(t, []string{"alice@example.com"}, a)
 	}
@@ -1136,6 +1148,7 @@ func TestPastedAddresses(t *testing.T) {
 }
 
 func TestLiteralSyntaxWarnings(t *testing.T) {
+	assert.Empty(t, LiteralORWarnings(`"subject:(budget)" -"from:{alice}" :( (: () {…} (`))
 	assert.Len(t, LiteralORWarnings("annual NOT plan AND AND subject:(annual plan) {{annual noodles}}"), 4)
 	assert.Empty(t, LiteralORWarnings(`"NOT" 'AND' subject:"(annual)" “{plan}”`))
 }

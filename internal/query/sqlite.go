@@ -2196,25 +2196,28 @@ func (e *SQLiteEngine) SearchByDomains(ctx context.Context, domains []string, af
 // Structured filters use subqueries rather than outer joins, so the only
 // optional outer join here is the FTS join (ftsJoin).
 func (e *SQLiteEngine) buildSearchQueryParts(ctx context.Context, q *search.Query) (conditions []string, args []any, ftsJoin string) {
-	return e.buildSearchQueryPartsWithVisibility(ctx, q,
-		searchMessageVisibilityWhere("m", q))
+	conditions, args, ftsJoin, _ = e.searchPartsWithTerm(ctx, q)
+	return conditions, args, ftsJoin
 }
 
-// buildSearchQueryPartsWithVisibility keeps the historical SearchFast
-// deletion context separate from Search's explicit DeletionScope while the
-// two paths continue sharing every other structured predicate.
-func (e *SQLiteEngine) buildSearchQueryPartsWithVisibility(ctx context.Context, q *search.Query, visibility string) (conditions []string, args []any, ftsJoin string) {
-	conditions, args, ftsJoin = e.buildSearchCriteria(ctx, q, false)
-	return append([]string{visibility, store.LexicalMessageWhere("m", q.IncludeCold)}, conditions...), args, ftsJoin
+func (e *SQLiteEngine) searchPartsWithTerm(ctx context.Context, q *search.Query) (conditions []string, args []any, ftsJoin, term string) {
+	conditions, args, ftsJoin, term = e.searchCriteriaWithTerm(ctx, q, false)
+	visibility := searchMessageVisibilityWhere("m", q)
+	return append([]string{visibility, store.LexicalMessageWhere("m", q.IncludeCold)}, conditions...), args, ftsJoin, term
 }
 
 func (e *SQLiteEngine) buildSearchCriteria(ctx context.Context, q *search.Query, rowIDs bool) (conditions []string, args []any, ftsJoin string) {
+	conditions, args, ftsJoin, _ = e.searchCriteriaWithTerm(ctx, q, rowIDs)
+	return conditions, args, ftsJoin
+}
+
+func (e *SQLiteEngine) searchCriteriaWithTerm(ctx context.Context, q *search.Query, rowIDs bool) (conditions []string, args []any, ftsJoin, term string) {
 	if q.HasOR() {
 		conditions, args := store.CombineOR(q, func(branch *search.Query) ([]string, []any) {
 			conditions, args, _ := e.buildSearchCriteria(ctx, branch, true)
 			return conditions, args
 		})
-		return conditions, args, ""
+		return conditions, args, "", ""
 	}
 
 	conditions, args = e.appendSQLiteAddressCondition(ctx, conditions, args, q.FromAddrs, "from")
@@ -2317,6 +2320,7 @@ func (e *SQLiteEngine) buildSearchCriteria(ctx context.Context, q *search.Query,
 		if e.hasFTSTable(ctx) {
 			ftsJoin = e.dialect.FTSJoin()
 			expr, arg := e.dialect.BuildFTSTerm(q.TextTerms)
+			term = arg
 			if arg == "" {
 				ftsJoin = ""
 			} else if rowIDs && ftsJoin != "" {
@@ -2349,7 +2353,7 @@ func (e *SQLiteEngine) buildSearchCriteria(ctx context.Context, q *search.Query,
 	// Excluded criteria (-word, -op:value).
 	conditions, args = e.appendSQLiteExclusionConditions(ctx, conditions, args, q)
 
-	return conditions, args, ftsJoin
+	return conditions, args, ftsJoin, term
 }
 
 func (e *SQLiteEngine) appendSQLiteExclusionConditions(
@@ -2470,7 +2474,7 @@ func (e *SQLiteEngine) appendSQLiteExcludeAddressCondition(
 	parts := make([]string, 0, len(addresses))
 	matchArgs := make([]any, 0, len(addresses)*2)
 	for _, address := range addresses {
-		switch condition, pattern, ok := search.DottedAddressMatch("p_addr.email_address", address); {
+		switch condition, pattern, ok := search.DottedAddressMatch("p_addr.email_address", address, e.dialect.UnicodeLowerExpression); {
 		case ok:
 			parts = append(parts, "("+condition+" AND "+store.FullParticipantValueWhere("p_addr.id", "'email'", "p_addr.email_address")+")")
 			matchArgs = append(matchArgs, pattern)
@@ -2520,7 +2524,7 @@ func (e *SQLiteEngine) appendSQLiteAddressCondition(
 	parts := make([]string, 0, len(addresses))
 	matchArgs := make([]any, 0, len(addresses)*2)
 	for _, address := range addresses {
-		switch condition, pattern, ok := search.DottedAddressMatch("p_addr.email_address", address); {
+		switch condition, pattern, ok := search.DottedAddressMatch("p_addr.email_address", address, e.dialect.UnicodeLowerExpression); {
 		case ok:
 			parts = append(parts, "("+condition+" AND "+store.FullParticipantValueWhere("p_addr.id", "'email'", "p_addr.email_address")+")")
 			matchArgs = append(matchArgs, pattern)
@@ -2547,15 +2551,13 @@ func (e *SQLiteEngine) appendSQLiteAddressCondition(
 }
 
 func (e *SQLiteEngine) Search(ctx context.Context, q *search.Query, limit, offset int) ([]MessageSummary, error) {
-	conditions, args, ftsJoin := e.buildSearchQueryParts(ctx, q)
+	conditions, args, ftsJoin, term := e.searchPartsWithTerm(ctx, q)
 	rank := ""
-	if q.SortRelevance && len(q.TextTerms) > 0 && !q.HasOR() && e.hasFTSTable(ctx) {
+	if q.SortRelevance && term != "" {
 		if _, pg := e.dialect.(PostgreSQLQueryDialect); pg {
-			if _, term := e.dialect.BuildFTSTerm(q.TextTerms); term != "" {
-				_, _, rank, _ = (&store.PostgreSQLDialect{}).FTSSearchClause(false, q.TextTerms)
-				args = append([]any{term}, args...)
-			}
-		} else if ftsJoin != "" {
+			_, _, rank, _ = (&store.PostgreSQLDialect{}).FTSSearchClause(false, q.TextTerms)
+			args = append([]any{term}, args...)
+		} else {
 			_, _, rank, _ = (&store.SQLiteDialect{}).FTSSearchClause(false, q.TextTerms)
 		}
 	}

@@ -3459,7 +3459,7 @@ func appendDuckDBRecipientSearchCondition(
 	recipientArgs := []any{recipientType}
 	for _, address := range addresses {
 		address = strings.ToLower(address)
-		if condition, pattern, ok := search.DottedAddressMatch("p_recipient.email_address", address); ok {
+		if condition, pattern, ok := search.DottedAddressMatch("p_recipient.email_address", address, duckLower); ok {
 			addressParts = append(addressParts, condition)
 			recipientArgs = append(recipientArgs, pattern)
 		} else if strings.HasPrefix(address, "@") {
@@ -3522,7 +3522,7 @@ func appendDuckDBExcludeRecipientSearchCondition(
 	recipientArgs := []any{recipientType}
 	for _, address := range addresses {
 		address = strings.ToLower(address)
-		if condition, pattern, ok := search.DottedAddressMatch("p_recipient.email_address", address); ok {
+		if condition, pattern, ok := search.DottedAddressMatch("p_recipient.email_address", address, duckLower); ok {
 			addressParts = append(addressParts, condition)
 			recipientArgs = append(recipientArgs, pattern)
 		} else if strings.HasPrefix(address, "@") {
@@ -3547,7 +3547,7 @@ func appendDuckDBExcludeRecipientSearchCondition(
 
 func appendDuckDBSenderConditions(conditions []string, args []any, addresses []string) ([]string, []any) {
 	for _, address := range addresses {
-		condition, _, senderArgs := search.SenderLookup(address, func(column string) string { return "LOWER(" + column + ")" }, "msg", "mr", "p", "msg", nil)
+		condition, _, senderArgs := search.SenderLookup(address, duckLower, "msg", "mr", "p", "msg", nil)
 		conditions = append(conditions, condition)
 		args = append(args, senderArgs...)
 	}
@@ -3556,9 +3556,11 @@ func appendDuckDBSenderConditions(conditions []string, args []any, addresses []s
 
 func appendDuckDBExcludeSenderConditions(conditions []string, args []any, addresses []string) ([]string, []any) {
 	for _, address := range addresses {
-		condition, _, senderArgs := search.SenderLookup(address, func(column string) string { return "LOWER(" + column + ")" }, "msg", "mr", "p", "msg", nil)
+		condition, _, senderArgs := search.SenderLookup(address, duckLower, "msg", "mr", "p", "msg", nil)
 		conditions = append(conditions, "NOT ("+condition+")")
 		args = append(args, senderArgs...)
 	}
 	return conditions, args
 }
+
+func duckLower(column string) string { return "LOWER(" + column + ")" }

@@ -4087,7 +4087,7 @@ msgvault search 'how did we approve the budget from:sender@example.com after:202
 msgvault search 'release planning newer_than:90d' --mode vector --sort date --snippet
 ```
 
-With `--mode fts`, `--sort relevance` ranks every match before choosing the page.
+With `--mode fts`, `--sort relevance` ranks every match before choosing the page. It requires daemon API schema 5.142.0 or newer.
 Searches with ` | `, searches with only filters, and archives without a full-text
 index stay newest first.
 

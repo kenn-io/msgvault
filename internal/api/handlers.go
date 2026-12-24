@@ -1414,7 +1414,7 @@ func (s *Server) executeFTSSearch(
 		total    int64
 		err      error
 	)
-	if !parsedQuery.IsEmpty() {
+	if !parsedQuery.IsEmpty() || parsedQuery.HasOperators() {
 		if searcher, ok := s.store.(ctxMessageSearcher); ok {
 			messages, total, err = searcher.SearchMessagesQueryContext(r.Context(), parsedQuery, offset, pageSize)
 		} else {
@@ -3378,7 +3378,7 @@ func parseAggregateOptions(r *http.Request) (query.AggregateOptions, error) {
 		return opts, err
 	}
 	if v := r.URL.Query().Get("search_query"); v != "" {
-		if parsed := search.ParseOR(v); parsed.HasOR() && parsed.Err() != nil {
+		if parsed := search.ParseOR(v); parsed.Err() != nil {
 			return opts, newParamError("search_query", parsed.Err().Error())
 		}
 		opts.SearchQuery = v

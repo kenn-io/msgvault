@@ -23,12 +23,12 @@ func escapeLike(value string) string {
 
 // DottedAddressMatch matches a whole local part or domain, never a subdomain.
 // The column must be a trusted SQL expression.
-func DottedAddressMatch(column, value string) (condition, pattern string, ok bool) {
+func DottedAddressMatch(column, value string, lower func(string) string) (condition, pattern string, ok bool) {
 	value = normalizeAddr(value)
 	if !isDottedAddress(value) {
 		return "", "", false
 	}
-	return dottedAddressSQL(column), dottedPattern(value), true
+	return dottedAddressSQL(column, lower), dottedPattern(value), true
 }
 
 func dottedPattern(value string) string { return "%@" + escapeLike(value) + "@%" }
@@ -37,8 +37,8 @@ func isDottedAddress(value string) bool {
 	return !strings.Contains(value, "@") && looksLikeDomain(value)
 }
 
-func dottedAddressSQL(column string) string {
-	return `('@' || LOWER(COALESCE(` + column + `, '')) || '@') LIKE ? ESCAPE '\'`
+func dottedAddressSQL(column string, lower func(string) string) string {
+	return `('@' || ` + lower("COALESCE("+column+", '')") + ` || '@') LIKE ? ESCAPE '\'`
 }
 
 // senderMatch classifies domains, complete addresses, and metadata fragments.
@@ -75,7 +75,7 @@ func senderCondition(operator, pattern string, metadata bool, lower func(string)
 		return "(" + eligible.wrap("LOWER(p2.email_address) = ?", "p2.email_address", "email") + ")", []any{pattern}
 	}
 	if operator == "dotted" {
-		return eligible.wrap(dottedAddressSQL("p2.email_address"), "p2.email_address", "email"), []any{pattern}
+		return eligible.wrap(dottedAddressSQL("p2.email_address", lower), "p2.email_address", "email"), []any{pattern}
 	}
 	columns := []struct{ column, kind string }{{"p2.email_address", "email"}}
 	if metadata {
@@ -173,7 +173,7 @@ func senderEnvelope(operator string, lower func(string) string) string {
 		return "LOWER(mr2.email_address) = ?"
 	}
 	if operator == "dotted" {
-		return dottedAddressSQL("mr2.email_address")
+		return dottedAddressSQL("mr2.email_address", lower)
 	}
 	return lower("COALESCE((mr2.email_address), '')") + ` LIKE ? ESCAPE '\'`
 }

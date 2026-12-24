@@ -444,10 +444,11 @@ func resolveParticipantIDs(ctx context.Context, db store.SQLReader, rebind func(
 	if len(addrs) == 0 {
 		return nil, nil
 	}
+	lower := unicodeLower(rebind)
 	parts := make([]string, 0, len(addrs))
 	args := make([]any, 0, len(addrs))
 	for _, a := range addrs {
-		if condition, pattern, ok := search.DottedAddressMatch("p.email_address", a); ok {
+		if condition, pattern, ok := search.DottedAddressMatch("p.email_address", a, lower); ok {
 			parts = append(parts, condition)
 			args = append(args, pattern)
 			continue
@@ -481,10 +482,7 @@ func resolveLabelIDs(ctx context.Context, db store.SQLReader, rebind func(string
 	if len(labels) == 0 {
 		return nil, nil
 	}
-	name := (&store.SQLiteDialect{}).UnicodeLowerExpression("name")
-	if rebind("?") == "$1" {
-		name = (&store.PostgreSQLDialect{}).UnicodeLowerExpression("name")
-	}
+	name := unicodeLower(rebind)("name")
 	parts := make([]string, 0, len(labels))
 	args := make([]any, 0, len(labels))
 	for _, l := range labels {
@@ -532,4 +530,11 @@ func escapeLike(s string) string {
 	s = strings.ReplaceAll(s, `%`, `\%`)
 	s = strings.ReplaceAll(s, `_`, `\_`)
 	return s
+}
+
+func unicodeLower(rebind func(string) string) func(string) string {
+	if rebind("?") == "$1" {
+		return (&store.PostgreSQLDialect{}).UnicodeLowerExpression
+	}
+	return (&store.SQLiteDialect{}).UnicodeLowerExpression
 }

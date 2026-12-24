@@ -805,13 +805,19 @@ func LiteralORWarnings(query string) []string {
 			warning = "NOT was matched as a literal word; use -word to exclude a word."
 		default:
 			value := strings.TrimPrefix(token, "-")
-			if _, v, ok := splitOperatorToken(value); ok && !strings.HasPrefix(value, "(") && !strings.HasPrefix(value, "{") {
+			if op, v, ok := splitOperatorToken(value); ok && operators[op] != nil {
 				value = v
 			}
-			switch {
-			case strings.HasPrefix(value, "("):
+			if !strings.HasPrefix(value, "(") && !strings.HasPrefix(value, "{") {
+				continue
+			}
+			if !strings.ContainsFunc(value, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }) {
+				continue
+			}
+			switch value[0] {
+			case '(':
 				warning = `Parentheses don't group words; repeat the filter, as in subject:annual subject:plan, or use " | " between alternatives.`
-			case strings.HasPrefix(value, "{"):
+			case '{':
 				warning = `Braces don't group words; use " | " between alternatives.`
 			}
 		}
@@ -879,13 +885,21 @@ func IsStandalonePipe(query string, i int) bool {
 	return query[i] == '|' && (i == 0 || query[i-1] == ' ') && (i+1 == len(query) || query[i+1] == ' ')
 }
 
-func singleQuoteEnd(s string) int {
+func singleQuoteEnd(s string, closeQuote rune) int {
+	first, _ := utf8.DecodeRuneInString(s)
+	if unicode.IsDigit(first) {
+		return -1
+	}
 	escaped := false
 	for i, r := range s {
-		if !escaped && r == '\'' {
-			next, _ := utf8.DecodeRuneInString(s[i+1:])
+		if !escaped && r == closeQuote {
+			next, _ := utf8.DecodeRuneInString(s[i+utf8.RuneLen(r):])
 			if !unicode.IsLetter(next) && !unicode.IsDigit(next) {
 				return i
+			}
+			prev, _ := utf8.DecodeLastRuneInString(s[:i])
+			if !unicode.IsLetter(prev) && !unicode.IsDigit(prev) {
+				return -1
 			}
 		}
 		escaped = !escaped && r == '\\'
@@ -900,6 +914,7 @@ func tokenize(queryStr string, pipeOR bool) ([]string, []int, bool) {
 	var tokens []string
 	var pipes []int
 	var current strings.Builder
+	skipSeparators := false
 	inQuotes := false
 	quoteChar := rune(0)
 	singleEnd := -1
@@ -912,36 +927,43 @@ func tokenize(queryStr string, pipeOR bool) ([]string, []int, bool) {
 	escaped := false
 
 	for i, char := range queryStr {
+		if skipSeparators && (char == ',' || char == ';') {
+			continue
+		}
+		skipSeparators = false
 		if inQuotes && escaped {
 			current.WriteRune(char)
 			escaped = false
 		} else if inQuotes && char == '\\' {
 			current.WriteRune(char)
 			escaped = true
-		} else if !inQuotes && (strings.ContainsRune(`"“„«`, char) || char == '\'') {
+		} else if !inQuotes && (strings.ContainsRune(`"“„«‘`, char) || char == '\'') {
 			currentToken := current.String()
 			if char == '\'' && !afterColon && currentToken != "" && currentToken != "-" {
 				current.WriteRune(char)
 				continue
 			}
-			if char == '\'' {
-				end := singleQuoteEnd(queryStr[i+1:])
-				if end < 0 {
-					current.WriteRune(char)
-					afterColon = false
-					continue
-				}
-				singleEnd = i + 1 + end
-			}
-			// Start of quoted section
-			inQuotes = true
 			quoteChar = char
 			switch char {
+			case '‘':
+				quoteChar = '’'
 			case '“':
 				quoteChar = '”'
 			case '«':
 				quoteChar = '»'
 			}
+			if char == '\'' || char == '‘' {
+				start := i + utf8.RuneLen(char)
+				end := singleQuoteEnd(queryStr[start:], quoteChar)
+				if end < 0 {
+					current.WriteRune(char)
+					afterColon = false
+					continue
+				}
+				singleEnd = start + end
+			}
+			// Start of quoted section
+			inQuotes = true
 			// If we just saw a colon, this is an op:"value" case
 			opQuoted = afterColon
 			// A lone leading '-' before a quote starts a negated phrase (-"phrase")
@@ -957,11 +979,16 @@ func tokenize(queryStr string, pipeOR bool) ([]string, []int, bool) {
 				current.WriteByte('"')
 			}
 			afterColon = false
-		} else if inQuotes && (char == quoteChar && (char != '\'' || i == singleEnd) || quoteChar == '„' && (char == '“' || char == '”')) {
+		} else if inQuotes && (char == quoteChar && (singleEnd < 0 || i == singleEnd) || quoteChar == '„' && (char == '“' || char == '”')) {
 			// End of quoted section
 			inQuotes = false
 			// Check if this was an op:"value" case (quote started after colon)
 			if opQuoted {
+				op, _, _ := splitOperatorToken(strings.TrimPrefix(current.String(), "-"))
+				switch op {
+				case "from", "to", "cc", "bcc":
+					skipSeparators = true
+				}
 				// Include the closing quote and save the whole token
 				current.WriteByte('"')
 				tokens = append(tokens, current.String())
@@ -977,6 +1004,7 @@ func tokenize(queryStr string, pipeOR bool) ([]string, []int, bool) {
 				current.Reset()
 			}
 			quoteChar = 0
+			singleEnd = -1
 			opQuoted = false
 			negQuoted = false
 		} else if pipeOR && !inQuotes && IsStandalonePipe(queryStr, i) {

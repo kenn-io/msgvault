@@ -9773,18 +9773,11 @@ func TestHybridSearchAttachmentMetadataJSON(t *testing.T) {
 }
 
 func TestParseAggregateOptionsInvalidSearchValues(t *testing.T) {
-	t.Run("alpha | before:invalid", func(t *testing.T) {
-		request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/aggregates?search_query="+url.QueryEscape("alpha | before:invalid"), nil)
-		_, err := parseAggregateOptions(request)
-		require.Error(t, err)
-	})
-	t.Run("alpha before:invalid", func(t *testing.T) {
-		text := "alpha before:invalid"
+	for _, text := range []string{"alpha | before:invalid", "alpha before:invalid", "plan after:02/05/2026"} {
 		request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/aggregates?search_query="+url.QueryEscape(text), nil)
-		opts, err := parseAggregateOptions(request)
-		require.NoError(t, err)
-		assert.Equal(t, text, opts.SearchQuery)
-	})
+		_, err := parseAggregateOptions(request)
+		require.ErrorContains(t, err, "YYYY-MM-DD")
+	}
 }
 
 func TestHandleSearchPipeLiteralModes(t *testing.T) {
@@ -10199,14 +10192,14 @@ func TestHandleSearchQuotedPhrase(t *testing.T) {
 	for _, tc := range []struct {
 		q    string
 		want int
-	}{{`"annual plan"`, 1}, {`""`, 0}} {
+	}{{`"annual plan"`, 1}, {`""`, 0}, {"include:cold", 2}} {
 		resp := httptest.NewRecorder()
 		srv.Router().ServeHTTP(resp, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/search?q="+url.QueryEscape(tc.q), nil))
 		require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
 		var body SearchResult
 		require.NoError(t, json.NewDecoder(resp.Body).Decode(&body))
 		require.Len(t, body.Messages, tc.want)
-		if tc.want > 0 {
+		if tc.want == 1 {
 			assert.Equal(t, "the annual plan", body.Messages[0].Subject)
 		}
 	}
