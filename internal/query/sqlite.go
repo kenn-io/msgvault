@@ -13,6 +13,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/identityindex"
 	"go.kenn.io/msgvault/internal/query/parquetviews"
+	"go.kenn.io/msgvault/internal/query/querydialect"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/store"
@@ -24,7 +25,7 @@ import (
 // (default) and PostgreSQL via the dialect field.
 type SQLiteEngine struct {
 	db      *sql.DB
-	dialect Dialect
+	dialect querydialect.Dialect
 
 	// FTS availability cache - thread-safe with mutex.
 	// Only caches successful checks; errors cause retries on next call.
@@ -48,14 +49,14 @@ const archiveOnlyDeletionTargetGuard = `NOT EXISTS (
 
 // NewSQLiteEngine creates a new SQLite-backed query engine.
 func NewSQLiteEngine(db *sql.DB) *SQLiteEngine {
-	return &SQLiteEngine{db: db, dialect: SQLiteQueryDialect{}}
+	return &SQLiteEngine{db: db, dialect: querydialect.SQLite{}}
 }
 
 // NewEngineWithDialect creates a query engine with an explicit dialect.
 // Use this to construct a PostgreSQL-backed engine:
 //
-//	engine := query.NewEngineWithDialect(db, query.PostgreSQLQueryDialect{})
-func NewEngineWithDialect(db *sql.DB, d Dialect) *SQLiteEngine {
+//	engine := query.NewEngineWithDialect(db, querydialect.PostgreSQL{})
+func NewEngineWithDialect(db *sql.DB, d querydialect.Dialect) *SQLiteEngine {
 	return &SQLiteEngine{db: db, dialect: d}
 }
 
@@ -243,7 +244,7 @@ func eligibleParticipantPhoneExpr(alias string) string {
 }
 
 // aggDimensionForView returns the SQL dimension definition for a given ViewType.
-func aggDimensionForView(d Dialect, view ViewType, timeGranularity TimeGranularity) (aggDimension, error) {
+func aggDimensionForView(d querydialect.Dialect, view ViewType, timeGranularity TimeGranularity) (aggDimension, error) {
 	switch view {
 	case ViewSenders:
 		return aggDimension{
@@ -316,9 +317,9 @@ func aggDimensionForView(d Dialect, view ViewType, timeGranularity TimeGranulari
 		case TimeYear:
 			gran = "year"
 		case TimeMonth:
-			gran = timeGranularityMonth
+			gran = querydialect.TimeGranularityMonth
 		case TimeDay:
-			gran = timeGranularityDay
+			gran = querydialect.TimeGranularityDay
 		default:
 			return aggDimension{}, fmt.Errorf("unsupported time granularity: %d", timeGranularity)
 		}
@@ -403,7 +404,7 @@ func buildAggregateSQL(dim aggDimension, filterJoins string, filterConditions []
 }
 
 // optsToFilterConditions converts AggregateOptions into WHERE conditions and args.
-func optsToFilterConditions(d Dialect, opts AggregateOptions, prefix string) ([]string, []any) {
+func optsToFilterConditions(d querydialect.Dialect, opts AggregateOptions, prefix string) ([]string, []any) {
 	var conditions []string
 	var args []any
 
@@ -684,11 +685,11 @@ func (e *SQLiteEngine) buildFilterWithSender(filter MessageFilter, sourceColumn 
 		case TimeYear:
 			gran = "year"
 		case TimeMonth:
-			gran = timeGranularityMonth
+			gran = querydialect.TimeGranularityMonth
 		case TimeDay:
-			gran = timeGranularityDay
+			gran = querydialect.TimeGranularityDay
 		default:
-			gran = timeGranularityMonth
+			gran = querydialect.TimeGranularityMonth
 		}
 		timeExpr := e.dialect.TimeTruncExpression(prefix+"sent_at", gran)
 		conditions = append(conditions, timeExpr+" = ?")
@@ -698,14 +699,14 @@ func (e *SQLiteEngine) buildFilterWithSender(filter MessageFilter, sourceColumn 
 	return "", conditions, args
 }
 
-func exactLabelCondition(d Dialect, column string) string {
+func exactLabelCondition(d querydialect.Dialect, column string) string {
 	return d.UnicodeLowerExpression(column) + " = " + d.UnicodeLowerExpression("?")
 }
 
 // appendExactListIDCondition compares List-Ids literally and without case,
 // using the backend's Unicode-aware fold on both operands.
 func appendExactListIDCondition(
-	d Dialect, conditions []string, args []any, column, listID string,
+	d querydialect.Dialect, conditions []string, args []any, column, listID string,
 ) ([]string, []any) {
 	if listID == "" {
 		return conditions, args
@@ -883,7 +884,7 @@ func (e *SQLiteEngine) buildAggregateSearchParts(
 }
 
 func aggregateSearchKeyCondition(
-	d Dialect, groupBy ViewType, recipientAlias, participantAlias, labelAlias string,
+	d querydialect.Dialect, groupBy ViewType, recipientAlias, participantAlias, labelAlias string,
 ) string {
 	switch groupBy {
 	case ViewSenderNames, ViewRecipientNames:
@@ -1165,7 +1166,7 @@ func (e *SQLiteEngine) appendIncomingScope(ctx context.Context, conditions []str
 func (e *SQLiteEngine) ListMessages(ctx context.Context, filter MessageFilter) ([]MessageSummary, error) {
 	senderPredicate, senderArgs := senderMatchSQL(filter, 0)
 	membership := false
-	if _, sqlite := e.dialect.(SQLiteQueryDialect); sqlite && filter.Sender != "" {
+	if _, sqlite := e.dialect.(querydialect.SQLite); sqlite && filter.Sender != "" {
 		// Probe only indexed sender rows, before visibility, name, or other filters.
 		bound := e.effectiveSenderMessageBound()
 		candidateSQL, candidateArgs := senderMatchSQL(MessageFilter{Sender: filter.Sender}, bound+1)
@@ -1222,7 +1223,7 @@ func (e *SQLiteEngine) ListMessages(ctx context.Context, filter MessageFilter) (
 		whereClause = strings.Join(conditions, " AND ")
 	}
 	offset := filter.Pagination.Offset
-	if _, pg := e.dialect.(PostgreSQLQueryDialect); membership || pg && orderBy == newestFirstOrder {
+	if _, pg := e.dialect.(querydialect.PostgreSQL); membership || pg && orderBy == newestFirstOrder {
 		// Sort and page candidates before resolving display names and conversations.
 		// Otherwise those lookups run for every candidate before the sort's LIMIT.
 		page, pageArgs := e.pageIDs(filterJoins, whereClause, orderBy, args, limit, offset)
@@ -1850,11 +1851,11 @@ func (e *SQLiteEngine) GetDeletionTargetsByFilter(ctx context.Context, filter Me
 		case TimeYear:
 			gran = "year"
 		case TimeMonth:
-			gran = timeGranularityMonth
+			gran = querydialect.TimeGranularityMonth
 		case TimeDay:
-			gran = timeGranularityDay
+			gran = querydialect.TimeGranularityDay
 		default:
-			gran = timeGranularityMonth
+			gran = querydialect.TimeGranularityMonth
 		}
 		timeExpr := e.dialect.TimeTruncExpression("m.sent_at", gran)
 		conditions = append(conditions, timeExpr+" = ?")
@@ -2102,7 +2103,7 @@ func (e *SQLiteEngine) SearchByDomains(ctx context.Context, domains []string, af
 	}
 
 	// Lower-cased placeholders for case-insensitive domain matching.
-	_, pg := e.dialect.(PostgreSQLQueryDialect)
+	_, pg := e.dialect.(querydialect.PostgreSQL)
 	placeholders := make([]string, len(domains))
 	args := make([]any, 0, len(domains)+2)
 	for i, d := range domains {
@@ -2665,7 +2666,7 @@ func (e *SQLiteEngine) bodySearchParts(ctx context.Context, q *search.Query) ([]
 	return conditions, args, ftsJoin, nil
 }
 
-func foldedContainsExpression(d Dialect, column string) string {
+func foldedContainsExpression(d querydialect.Dialect, column string) string {
 	return d.FoldExpression("COALESCE("+column+", '')") + ` LIKE ` + d.FoldExpression("?") + ` ESCAPE '\'`
 }
 
@@ -2673,7 +2674,7 @@ func foldedContainsExpression(d Dialect, column string) string {
 // SearchFast and SearchFastCount. Structured operators retain the generic
 // Search semantics, while free text is deliberately kept off the composite
 // body FTS index.
-func metadataContainsExpression(d Dialect, column string) string {
+func metadataContainsExpression(d querydialect.Dialect, column string) string {
 	value := d.UnicodeLowerExpression("COALESCE(" + column + ", '')")
 	pattern := d.UnicodeLowerExpression("?")
 	return fmt.Sprintf(`%s LIKE %s ESCAPE '\'`, value, pattern)
@@ -2949,7 +2950,7 @@ const newestFirstOrder = "m.sent_at DESC NULLS LAST, m.id DESC"
 // descending indexes put NULLs first, so its newest-first page reads dated and
 // undated messages separately and sorts at most one page of each.
 func (e *SQLiteEngine) pageIDs(joins, where, orderBy string, args []any, limit, offset int) (string, []any) {
-	if _, pg := e.dialect.(PostgreSQLQueryDialect); pg && orderBy == newestFirstOrder {
+	if _, pg := e.dialect.(querydialect.PostgreSQL); pg && orderBy == newestFirstOrder {
 		return fmt.Sprintf(`WITH candidates AS NOT MATERIALIZED (
 			SELECT m.id, m.sent_at FROM messages m %s WHERE %s
 		)

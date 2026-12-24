@@ -20,15 +20,13 @@ import (
 )
 
 const (
-	messageTypeEmail     = "email"
-	messageTypeCalendar  = "calendar_event"
-	timeGranularityMonth = "month"
-	timeGranularityDay   = "day"
-	sortDirectionAsc     = "asc"
-	sortDirectionDesc    = "desc"
-	sortFieldCount       = "count"
-	sortFieldKey         = "key"
-	sortFieldOccurredAt  = "occurred_at"
+	messageTypeEmail    = "email"
+	messageTypeCalendar = "calendar_event"
+	sortDirectionAsc    = "asc"
+	sortDirectionDesc   = "desc"
+	sortFieldCount      = "count"
+	sortFieldKey        = "key"
+	sortFieldOccurredAt = "occurred_at"
 )
 
 // sqlSortDirections maps validated request sort directions to fixed SQL

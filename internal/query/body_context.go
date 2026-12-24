@@ -11,6 +11,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"go.kenn.io/msgvault/internal/query/querydialect"
 	"go.kenn.io/msgvault/internal/sqldialect"
 	"go.kenn.io/msgvault/internal/sqliteutil"
 )
@@ -131,8 +132,8 @@ func (e *SQLiteEngine) searchableBodyContextTerms(
 	ctx context.Context,
 	terms []string,
 ) ([]string, error) {
-	switch e.dialect.messageBodyContextBackend() {
-	case messageBodyContextPostgreSQL:
+	switch e.dialect.BodyContextBackend() {
+	case querydialect.BodyContextPostgreSQL:
 		searchable := make([]string, 0, len(terms))
 		for _, term := range terms {
 			if _, arg := e.dialect.BuildFTSBodyTerm([]string{term}); arg != "" {
@@ -140,7 +141,7 @@ func (e *SQLiteEngine) searchableBodyContextTerms(
 			}
 		}
 		return searchable, nil
-	case messageBodyContextSQLite:
+	case querydialect.BodyContextSQLite:
 		return sqliteSearchableBodyContextTerms(ctx, terms)
 	default:
 		return nil, errors.New("message body context is unavailable for this query dialect")
@@ -174,7 +175,7 @@ func sqliteSearchableBodyContextTerms(ctx context.Context, terms []string) ([]st
 	args := make([]any, 0, 3*len(terms))
 	for i, term := range terms {
 		values[i] = "(?, ?, ?)"
-		// SQLiteQueryDialect removes embedded '*' before quoting the MATCH
+		// querydialect.SQLite removes embedded '*' before quoting the MATCH
 		// phrase, so probe the same literal text rather than tokenizing '*' as
 		// a separator here.
 		args = append(args, i+1, i, strings.ReplaceAll(term, "*", ""))
@@ -185,7 +186,7 @@ func sqliteSearchableBodyContextTerms(ctx context.Context, terms []string) ([]st
 		return nil, fmt.Errorf("populate SQLite body-context term probe: %w", err)
 	}
 
-	dialect := SQLiteQueryDialect{}
+	dialect := querydialect.SQLite{}
 	parts := make([]string, len(terms))
 	args = args[:0]
 	for i, term := range terms {
@@ -254,7 +255,7 @@ func (e *SQLiteEngine) attachMessageBodySearchContexts(
 	groupCount := min(len(searchableTerms), MessageBodyContextMaxSnippets)
 	contextTerms := searchableTerms[:groupCount]
 	perBodyScanBytes := max(1, messageBodyContextRequestScanBytes/len(results))
-	if e.dialect.messageBodyContextBackend() == messageBodyContextPostgreSQL {
+	if e.dialect.BodyContextBackend() == querydialect.BodyContextPostgreSQL {
 		perBodyScanBytes = min(perBodyScanBytes, messageBodyContextPostgresScanBytes)
 	}
 	states, chunks, bodies, err := e.loadBodyContextChunks(ctx, ids, perBodyScanBytes)
@@ -290,10 +291,10 @@ func (e *SQLiteEngine) attachMessageBodySearchContexts(
 	}
 
 	var raw []rawBodyContext
-	switch e.dialect.messageBodyContextBackend() {
-	case messageBodyContextSQLite:
+	switch e.dialect.BodyContextBackend() {
+	case querydialect.BodyContextSQLite:
 		raw, err = e.sqliteBodyContexts(ctx, chunks, contextTerms, markers)
-	case messageBodyContextPostgreSQL:
+	case querydialect.BodyContextPostgreSQL:
 		raw, err = e.postgresBodyContexts(ctx, chunks, contextTerms, markers)
 	default:
 		return errors.New("message body context is unavailable for this query dialect")
@@ -316,7 +317,7 @@ func (e *SQLiteEngine) attachMessageBodySearchContexts(
 		}
 		searchChunk := chunk
 		var offsets []int
-		if e.dialect.messageBodyContextBackend() == messageBodyContextPostgreSQL {
+		if e.dialect.BodyContextBackend() == querydialect.BodyContextPostgreSQL {
 			searchChunk.body, offsets = sqldialect.FoldFTSText(chunk.body)
 		}
 		fragmentStart := bodyContextFragmentStart(
@@ -325,7 +326,7 @@ func (e *SQLiteEngine) attachMessageBodySearchContexts(
 		if fragmentStart < 0 {
 			return fmt.Errorf("message %d backend-native body context does not align with its source chunk", item.messageID)
 		}
-		if e.dialect.messageBodyContextBackend() == messageBodyContextPostgreSQL {
+		if e.dialect.BodyContextBackend() == querydialect.BodyContextPostgreSQL {
 			start := offsets[fragmentStart]
 			end := offsets[fragmentStart+len(plain)]
 			for i := range spans {
@@ -359,7 +360,7 @@ func (e *SQLiteEngine) attachMessageBodySearchContexts(
 			}
 		}
 	}
-	if e.dialect.messageBodyContextBackend() == messageBodyContextPostgreSQL {
+	if e.dialect.BodyContextBackend() == querydialect.BodyContextPostgreSQL {
 		var postgresUncertain map[bodyContextGroupKey]struct{}
 		accepted, postgresUncertain, err = e.validatePostgresBodyContextCandidates(
 			ctx, parsed, contextTerms, chunksByID, states,
@@ -490,8 +491,8 @@ func (e *SQLiteEngine) loadBodyContextChunks(
 	idPlaceholders, idArgs := bodyContextIDPlaceholders(ids)
 	var args []any
 	var querySQL string
-	switch e.dialect.messageBodyContextBackend() {
-	case messageBodyContextSQLite:
+	switch e.dialect.BodyContextBackend() {
+	case querydialect.BodyContextSQLite:
 		// SQLite materializes an entire TEXT cell before evaluating substr(),
 		// even when only a tiny prefix is requested. octet_length() is served
 		// from record metadata, so CASE can reject an oversized cell before it
@@ -512,7 +513,7 @@ func (e *SQLiteEngine) loadBodyContextChunks(
 			WHERE mb.message_id IN (%s)
 			ORDER BY mb.message_id
 		`, idPlaceholders)
-	case messageBodyContextPostgreSQL:
+	case querydialect.BodyContextPostgreSQL:
 		args = append([]any{scanBytes + utf8.UTFMax}, idArgs...)
 		querySQL = fmt.Sprintf(`
 			SELECT mb.message_id,
@@ -584,7 +585,7 @@ func (e *SQLiteEngine) canonicalBodyContextMatches(
 		return matches, nil
 	}
 
-	if e.dialect.messageBodyContextBackend() == messageBodyContextSQLite {
+	if e.dialect.BodyContextBackend() == querydialect.BodyContextSQLite {
 		scratch, err := sql.Open(sqliteutil.DriverName(), ":memory:")
 		if err != nil {
 			return nil, fmt.Errorf("open SQLite canonical body-context probe: %w", err)
@@ -628,7 +629,7 @@ func (e *SQLiteEngine) canonicalBodyContextMatches(
 		return scanCanonicalBodyContextMatches(rows)
 	}
 
-	if e.dialect.messageBodyContextBackend() != messageBodyContextPostgreSQL {
+	if e.dialect.BodyContextBackend() != querydialect.BodyContextPostgreSQL {
 		return nil, errors.New("message body context is unavailable for this query dialect")
 	}
 	sourceValues := make([]string, len(ids))

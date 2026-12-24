@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/querydialect"
 	"go.kenn.io/msgvault/internal/search"
 
 	"go.kenn.io/msgvault/internal/testutil/storetest"
@@ -238,7 +239,7 @@ func TestConversationSearchSenderOccurrence(t *testing.T) {
 }
 
 type bodyUpdateDialect struct {
-	query.Dialect
+	querydialect.Dialect
 
 	afterReadiness func()
 }
@@ -254,9 +255,9 @@ func TestConversationSearchBodyReadinessSnapshot(t *testing.T) {
 	id := f.PersistEmail(storetest.EmailSpec{From: "writer@example.org", Body: "needle"})
 	_, err := f.Store.BackfillFTS(nil)
 	require.NoError(t, err)
-	var dialect query.Dialect = query.SQLiteQueryDialect{}
+	var dialect querydialect.Dialect = querydialect.SQLite{}
 	if f.Store.IsPostgreSQL() {
-		dialect = query.PostgreSQLQueryDialect{}
+		dialect = querydialect.PostgreSQL{}
 	}
 	// A concurrent edit invalidates the index after the readiness probe.
 	engine := query.NewEngineWithDialect(f.Store.DB(), bodyUpdateDialect{dialect, func() {

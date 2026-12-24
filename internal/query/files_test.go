@@ -11,6 +11,7 @@ import (
 	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/query/parquettest"
 	"go.kenn.io/msgvault/internal/query/parquetviews"
+	"go.kenn.io/msgvault/internal/query/querydialect"
 	"go.kenn.io/msgvault/internal/testutil/dbtest"
 )
 
@@ -641,7 +642,7 @@ func TestGroupFilesUsesExactFilteredFilePopulation(t *testing.T) {
 	})
 	requirements.NoError(err)
 	assertions.Equal(files.TotalCount, grouped.Rows[0].Count, "group count must equal filtered Files rows")
-	request.Dimension = timeGranularityDay
+	request.Dimension = querydialect.TimeGranularityDay
 	days, err := engine.GroupFiles(t.Context(), request)
 	requirements.NoError(err)
 	requirements.Len(days.Rows, 1)

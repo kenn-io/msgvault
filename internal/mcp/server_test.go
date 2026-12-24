@@ -32,6 +32,7 @@ import (
 	"go.kenn.io/msgvault/internal/msgsegment"
 	"go.kenn.io/msgvault/internal/personscope"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/querydialect"
 	"go.kenn.io/msgvault/internal/query/querytest"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/senderauth"
@@ -790,7 +791,7 @@ func TestSearchTools_RealEngineScopeIsolation(t *testing.T) {
 
 	engine := query.NewSQLiteEngine(f.Store.DB())
 	if f.Store.IsPostgreSQL() {
-		engine = query.NewEngineWithDialect(f.Store.DB(), query.PostgreSQLQueryDialect{})
+		engine = query.NewEngineWithDialect(f.Store.DB(), querydialect.PostgreSQL{})
 	}
 	h := newTestHandlers(engine)
 
@@ -889,7 +890,7 @@ func TestSearchMessageBodies_RealEngineFTSNormalizedContext(t *testing.T) {
 
 			engine := query.NewSQLiteEngine(f.Store.DB())
 			if f.Store.IsPostgreSQL() {
-				engine = query.NewEngineWithDialect(f.Store.DB(), query.PostgreSQLQueryDialect{})
+				engine = query.NewEngineWithDialect(f.Store.DB(), querydialect.PostgreSQL{})
 			}
 			h := newTestHandlers(engine)
 			resp := runTool[paginatedSearchMessages](t, "search_message_bodies", h.searchMessageBodies,
