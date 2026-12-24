@@ -514,9 +514,18 @@ func icsBody(c calevent.ICSComponent) string {
 	return calevent.BodyText(c.Summary, calevent.WhenLine(start, end, e.AllDay), c.Location, c.Description, names)
 }
 
+// CalendarZoneContext returns the configured zone for floating event times.
+func (s *Store) CalendarZoneContext(ctx context.Context, sourceID int64) (string, error) {
+	src, err := s.GetSourceByIDContext(ctx, sourceID)
+	if err != nil {
+		return "", err
+	}
+	return calendarConfigZone(src.SyncConfig), nil
+}
+
 // RepairICSTextContext rebuilds search text without replacing invitation metadata.
-func (s *Store) RepairICSTextContext(ctx context.Context, item ArchivedRawMessage) (changed, unreadable bool, err error) {
-	items, err := PrepareCalendarResource(item.RawData, "")
+func (s *Store) RepairICSTextContext(ctx context.Context, item ArchivedRawMessage, zone string) (changed, unreadable bool, err error) {
+	items, err := PrepareCalendarResource(item.RawData, zone)
 	if err != nil || len(items) != 1 {
 		return false, true, nil //nolint:nilerr // Count unreadable invitations and continue repairing the archive.
 	}

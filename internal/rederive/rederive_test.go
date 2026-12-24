@@ -238,3 +238,20 @@ func TestHealICSNames(t *testing.T) {
 		assert.EqualValues(t, want, total)
 	}
 }
+
+func TestRepairCalDAVFloatingDuration(t *testing.T) {
+	ctx := t.Context()
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource("caldav", "archive")
+	require.NoError(t, err)
+	require.NoError(t, st.UpdateSourceSyncConfig(ctx, src.ID, `{"time_zone":"America/New_York"}`))
+	raw := []byte("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Example//EN\r\nBEGIN:VEVENT\r\nDTSTAMP:20270101T000000Z\r\nUID:class\r\nDTSTART:20270313T120000\r\nDURATION:PT24H\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")
+	items, err := store.PrepareCalendarResource(raw, "America/New_York")
+	require.NoError(t, err)
+	_, err = st.PersistICalendarContext(ctx, src.ID, items)
+	require.NoError(t, err)
+	sum, err := icsText(ctx, st, src.ID, nil)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, sum.MessagesScanned)
+	assert.Zero(t, sum.BodiesRewritten)
+}
