@@ -307,7 +307,8 @@ func TestConversationPolicyPeopleMovedAgainDuringRefreshStaysQueued(t *testing.T
 	assert.Equal(t, 1, queued)
 }
 
-func TestConversationPolicyPeopleQueuedMessageMovedAgainWakesCleanup(t *testing.T) {
+func queuedColdMessage(t *testing.T) (*Store, int64, int64, int64, func(int64)) {
+	t.Helper()
 	s, _, source, message, _ := policyFactFixture(t)
 	first, err := s.EnsureConversation(t.Context(), source, "cold-one", "Cold One")
 	require.NoError(t, err)
@@ -322,6 +323,28 @@ func TestConversationPolicyPeopleQueuedMessageMovedAgainWakesCleanup(t *testing.
 		require.NoError(t, err)
 	}
 	move(first)
+	return s, message, first, second, move
+}
+
+func TestConversationPolicyPeopleQueuedMessageRoundTrip(t *testing.T) {
+	s, message, first, second, move := queuedColdMessage(t)
+	revision := func() int64 {
+		var rev int64
+		require.NoError(t, s.db.QueryRow(`SELECT policy_revision FROM conversation_policy_people_refresh_messages WHERE message_id=?`, message).Scan(&rev))
+		return rev
+	}
+	// A refresh that read the first room can miss the evidence while it's
+	// in the second room. Its snapshot must be stale even after the return.
+	before := revision()
+	move(second)
+	away := revision()
+	move(first)
+	assert.Greater(t, away, before)
+	assert.Greater(t, revision(), away)
+}
+
+func TestConversationPolicyPeopleQueuedMessageMovedAgainWakesCleanup(t *testing.T) {
+	s, _, _, second, move := queuedColdMessage(t)
 	target, _, err := s.ConversationPolicyCleanupPending(t.Context())
 	require.NoError(t, err)
 	_, err = s.AcknowledgeConversationPolicyCleanup(t.Context(), target)

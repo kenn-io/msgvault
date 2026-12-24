@@ -574,11 +574,7 @@ func scheduleConversationPolicyMoveCleanupWith(
 			return fmt.Errorf("check queued moved message: %w", err)
 		}
 	}
-	if queuedMessage && !leftFull && !enteredFull && invalidated == 0 {
-		_, err := q.Exec(advanceConversationPolicyCleanupSQL)
-		return err
-	}
-	if !leftFull && !enteredFull && invalidated == 0 {
+	if !queuedMessage && !leftFull && !enteredFull && invalidated == 0 {
 		return nil
 	}
 	// Advance the policy revision too. Cleanup resets discovery watermarks and
@@ -590,9 +586,9 @@ func scheduleConversationPolicyMoveCleanupWith(
  ON CONFLICT(key) DO UPDATE SET value=CAST(CAST(archive_metadata.value AS BIGINT)+1 AS TEXT)`, conversationPolicyRevisionKey); err != nil {
 		return fmt.Errorf("advance policy revision for moved message: %w", err)
 	}
-	// A move between rooms of the same tier changes no one's eligibility, so
-	// only a tier crossing refreshes people and fences enrichment.
-	if leftFull || enteredFull {
+	// Renew queued work even within a tier. A refresh can miss the evidence
+	// while the message is away and see the original room again at deletion.
+	if queuedMessage || leftFull || enteredFull {
 		if _, err := q.Exec(`INSERT INTO conversation_policy_people_refresh_messages(message_id, policy_revision)
 			SELECT ?, CAST(value AS BIGINT) FROM archive_metadata WHERE key=?
 			ON CONFLICT(message_id) DO UPDATE SET policy_revision=excluded.policy_revision`, id, conversationPolicyRevisionKey); err != nil {
