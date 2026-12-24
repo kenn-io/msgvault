@@ -14,7 +14,31 @@ import (
 const signInCode = "Your verification code is 482913"
 
 func TestMessageCodeChecksFollowTheMessage(t *testing.T) {
-	st := testutil.NewTestStore(t)
+	t.Run("new archive", func(t *testing.T) { testMessageCodeChecks(t, testutil.NewTestStore(t)) })
+	t.Run("upgraded archive", func(t *testing.T) {
+		st := testutil.NewTestStore(t)
+		drop := []string{`DROP FUNCTION recheck_message_codes CASCADE`}
+		if !st.IsPostgreSQL() {
+			drop = nil
+			for _, name := range []string{"title", "attachments_insert", "attachments_update", "attachments_delete",
+				"voice_transcripts_insert", "voice_transcripts_update", "voice_transcripts_delete"} {
+				drop = append(drop, `DROP TRIGGER trg_message_code_checks_`+name)
+			}
+		}
+		// The previous version had all other triggers already.
+		for _, statement := range append(drop, `DROP TABLE message_code_checks`,
+			`UPDATE applied_migrations SET name = 'message_and_attachment_triggers_v12' WHERE name = 'message_and_attachment_triggers_v13'`,
+			`UPDATE archive_metadata SET value = '76' WHERE key = 'schema_version'`) {
+			_, err := st.DB().ExecContext(t.Context(), statement)
+			require.NoError(t, err, statement)
+		}
+		require.NoError(t, st.InitSchemaContext(t.Context()))
+		testMessageCodeChecks(t, st)
+	})
+}
+
+func testMessageCodeChecks(t *testing.T, st *store.Store) {
+	t.Helper()
 	source, err := st.GetOrCreateSource("gmail", "work@example.com")
 	require.NoError(t, err)
 	persist := func(key, subject, body string) int64 {
