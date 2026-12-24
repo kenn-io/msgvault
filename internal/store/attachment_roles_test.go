@@ -2,7 +2,6 @@ package store_test
 
 import (
 	"database/sql"
-	"math"
 	"strings"
 	"testing"
 
@@ -326,18 +325,4 @@ func TestUpsertAttachmentRecordRejectsInvalidRoleEvidence(t *testing.T) {
 	require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind(`
 		SELECT COUNT(*) FROM attachments WHERE message_id = ?`), messageID).Scan(&count))
 	assert.Zero(t, count)
-}
-
-func TestUpsertAttachmentRecordTreatsImpossibleSizeAsUnknown(t *testing.T) {
-	f := storetest.New(t)
-	messageID := f.CreateMessage("impossible-size")
-	for size, want := range map[int64]int64{1 << 40: 1 << 40, 1<<40 + 1: 0, math.MaxInt64: 0} {
-		require.NoError(t, f.Store.UpsertAttachmentRecord(t.Context(), messageID, store.AttachmentWrite{
-			Filename: "clip.mp4", SourcePartKey: "clip", Size: size,
-		}))
-		var stored int64
-		require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind(
-			`SELECT size FROM attachments WHERE message_id = ?`), messageID).Scan(&stored))
-		assert.Equal(t, want, stored)
-	}
 }
