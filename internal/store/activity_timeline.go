@@ -513,7 +513,9 @@ func (s *Store) loadTimelineCounterpartsTx(ctx context.Context, tx *loggedTx, id
 	if err != nil {
 		return nil, err
 	}
+	foreignEmails := false
 	for pid, contact := range foreign {
+		foreignEmails = foreignEmails || contact.email != ""
 		c, ok := partByID[pid]
 		if !ok {
 			continue
@@ -529,6 +531,23 @@ func (s *Store) loadTimelineCounterpartsTx(ctx context.Context, tx *loggedTx, id
 		}
 		partByID[pid] = c
 	}
+	// Show the address on the message instead of one that only another account has.
+	type participation struct{ message, participant int64 }
+	recorded := make(map[participation]string)
+	if foreignEmails {
+		if err := queryInChunksContext(ctx, tx, ids, nil, `SELECT message_id, participant_id, email_address FROM message_recipients
+			WHERE COALESCE(email_address, '') <> '' AND message_id IN (%s) ORDER BY id DESC`, func(rows *loggedRows) error {
+			var key participation
+			var address string
+			if err := rows.Scan(&key.message, &key.participant, &address); err != nil {
+				return err
+			}
+			recorded[key] = address
+			return nil
+		}); err != nil {
+			return nil, fmt.Errorf("read timeline message addresses: %w", err)
+		}
+	}
 
 	for _, id := range ids {
 		pids := pendingByMsg[id]
@@ -538,6 +557,9 @@ func (s *Store) loadTimelineCounterpartsTx(ctx context.Context, tx *loggedTx, id
 		slices.Sort(pids)
 		for _, pid := range pids {
 			if c, ok := partByID[pid]; ok {
+				if foreign[pid].email != "" {
+					c.Address = cmp.Or(recorded[participation{id, pid}], c.Address)
+				}
 				out[id] = append(out[id], c)
 			}
 		}

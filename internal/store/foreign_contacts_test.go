@@ -243,12 +243,37 @@ func TestForeignContactValuesCountOnlyWhatTheReaderMaySee(t *testing.T) {
 				values, err := st.ForeignContactValuesContext(sourcescope.WithSourceIDs(t.Context(), []int64{granted.ID}), []int64{message})
 				require.NoError(t, err)
 				_, got := values[message].Clean("", "address@example.net")
-				assert.Equal(t, tc.shown, got != "")
+				want := tc.recorded
+				if tc.shown {
+					want = "address@example.net"
+				}
+				assert.Equal(t, want, got)
 				if tc.recorded != "" {
 					_, got = values[message].Clean("", tc.recorded)
 					assert.Equal(t, tc.recorded, got, "the address on the message is always shown")
 				}
 			})
+		}
+	})
+
+	t.Run("messages from certain senders", func(t *testing.T) {
+		const phone = "+15550140"
+		texts := source("apple_messages", "work-texts")
+		sender, err := st.EnsureParticipantByPhone(t.Context(), phone, "", "imessage")
+		require.NoError(t, err)
+		_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE participants SET email_address = 'sender@example.net' WHERE id = ?`), sender)
+		require.NoError(t, err)
+		message := persist(texts, "allowed-text", sender, sender, "sender@example.net", "")
+		persist(texts, "excluded-text", sender, sender, phone, "")
+		ctx := sourcescope.WithSourceIDs(t.Context(), []int64{texts})
+		for name, tc := range map[string]struct {
+			senders []string
+			want    string
+		}{"all": {nil, phone}, "one": {[]string{"sender@example.net"}, ""}} {
+			values, err := st.ForeignContactValuesContext(sourcescope.WithIncomingSenders(ctx, map[int64][]string{texts: tc.senders}), []int64{message})
+			require.NoError(t, err)
+			_, shown := values[message].Clean("", phone)
+			assert.Equal(t, tc.want, shown, name)
 		}
 	})
 

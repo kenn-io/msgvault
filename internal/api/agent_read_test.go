@@ -1334,6 +1334,13 @@ func TestAgentCLISourceOnly(t *testing.T) {
 }
 
 func TestAgentReadsLeaveOutContactDetailsOfOtherAccounts(t *testing.T) {
+	t.Run("same address", func(t *testing.T) { testContactDetailsOfOtherAccounts(t, "alice@example.net") })
+	t.Run("another address on the message", func(t *testing.T) { testContactDetailsOfOtherAccounts(t, "old@example.org") })
+}
+
+// recorded is the address of the contact on the message in the granted account.
+func testContactDetailsOfOtherAccounts(t *testing.T, recorded string) {
+	t.Helper()
 	requirements := require.New(t)
 	st := testutil.NewTestStore(t)
 	granted, id, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "work@example.com", "message", "glacier", "body")
@@ -1345,11 +1352,13 @@ func TestAgentReadsLeaveOutContactDetailsOfOtherAccounts(t *testing.T) {
 	requirements.NoError(err)
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE participants SET phone_number = '+15550100' WHERE id = ?`), alice)
 	requirements.NoError(err)
-	for _, message := range []int64{id, privateID} {
+	for message, address := range map[int64]string{id: recorded, privateID: "alice@example.net"} {
 		_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET sender_id = ? WHERE id = ?`), alice, message)
 		requirements.NoError(err)
 		for _, role := range []string{"from", "to"} {
 			requirements.NoError(st.ReplaceMessageRecipients(message, role, []int64{alice}, nil))
+			_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE message_recipients SET email_address = ? WHERE message_id = ?`), address, message)
+			requirements.NoError(err)
 		}
 	}
 	cfg := &config.Config{HomeDir: t.TempDir(), Data: config.DataConfig{DataDir: t.TempDir()}, Server: config.ServerConfig{APIKey: "owner", AgentAccess: true}}
@@ -1377,7 +1386,10 @@ func TestAgentReadsLeaveOutContactDetailsOfOtherAccounts(t *testing.T) {
 			_, token, _, err := tc.srv.agentGrants.Issue("reader", []agentgrant.Permission{agentgrant.PermissionSearchRead, agentgrant.PermissionMessageRead}, []agentgrant.SourceRef{{ID: granted.ID, Type: granted.SourceType, Identifier: granted.Identifier}}, time.Time{})
 			require.NoError(t, err)
 			agent := get(apiprotocol.AgentTokenHeader, token)
-			assert.Contains(t, agent, "alice@example.net")
+			assert.Contains(t, agent, recorded)
+			if recorded != "alice@example.net" {
+				assert.NotContains(t, agent, "alice@example.net")
+			}
 			assert.NotContains(t, agent, "Alice Private")
 			assert.NotContains(t, agent, "15550100")
 			assert.Contains(t, get("X-Api-Key", "owner"), "Alice Private", "the owner still sees the name")

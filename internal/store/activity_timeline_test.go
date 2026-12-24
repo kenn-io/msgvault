@@ -682,15 +682,18 @@ func TestTimelineShowsAddressesOnlyFromGrantedAccounts(t *testing.T) {
 		scoped     bool
 		// merged adds an email address that only the other account knows.
 		merged bool
+		// recorded is the address on the messages, if they have one.
+		recorded string
 		// The stored name is the number itself, and no message has it.
 		wantName, wantAddress string
 	}{
-		{"another account has the number", "signal", true, false, "", ""},
-		{"the granted account has the number", "whatsapp", true, false, "", phone},
-		{"another account has the email address", "whatsapp", true, true, "", phone},
-		{"another account has all addresses", "signal", true, true, "", ""},
-		{"the owner reads the profile", "signal", false, false, phone, ""},
-		{"the owner reads the profile with an email address", "whatsapp", false, true, phone, email},
+		{"another account has the number", "signal", true, false, "", "", ""},
+		{"the granted account has the number", "whatsapp", true, false, "", "", phone},
+		{"another account has the email address", "whatsapp", true, true, "", "", phone},
+		{"another account has all addresses", "signal", true, true, "", "", ""},
+		{"the message has another address", "signal", true, true, "old@example.test", "", "old@example.test"},
+		{"the owner reads the profile", "signal", false, false, "", phone, ""},
+		{"the owner reads the profile with an email address", "whatsapp", false, true, "", phone, email},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := storetest.New(t)
@@ -715,6 +718,7 @@ func TestTimelineShowsAddressesOnlyFromGrantedAccounts(t *testing.T) {
 						SenderID: sql.NullInt64{Int64: contact, Valid: true}, SentAt: sql.NullTime{Time: day, Valid: true},
 					},
 					Conversation: &store.ConversationPersistData{SourceConversationID: kind},
+					Recipients:   []store.RecipientSet{{Type: "from", ParticipantIDs: []int64{contact}, DisplayNames: []string{""}, EmailAddresses: []string{tc.recorded}}},
 				})
 				require.NoError(t, err)
 			}

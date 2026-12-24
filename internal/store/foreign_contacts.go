@@ -68,23 +68,24 @@ func (s *Store) foreignContactsContext(ctx context.Context, db chunkQuerier, par
 	// contact takes part in it and has the address as an identifier of that service.
 	// Identifiers do not say which account of a service they came from, so they
 	// prove nothing if the contact also takes part in an account of the same
-	// service that is not granted.
+	// service that is not granted. For the same reason they prove nothing for a
+	// caller who may only read certain senders of the source.
 	addressKnown := func(kind ContactAddressKind, column string, normalize func(string) string) string {
 		return `EXISTS (SELECT 1 FROM participant_contact_observations o
 			WHERE o.participant_id = p.id AND o.address_kind = '` + string(kind) + `' AND ` + inScope("o") + `
 			  AND ` + normalize("o.normalized_value") + ` = ` + normalize(column) + `)
-		OR EXISTS (SELECT 1 FROM sources src WHERE src.id IN (SELECT id FROM granted)
+		OR EXISTS (SELECT 1 FROM sources src WHERE src.id IN (SELECT id FROM whole)
 			AND EXISTS (SELECT 1 FROM participant_identifiers pi WHERE pi.participant_id = p.id
 				AND pi.identifier_type = ` + serviceIdentifierTypeSQL("src") + `
 				AND ` + normalize("pi.identifier_value") + ` = ` + normalize(column) + `)
-			AND NOT EXISTS (SELECT 1 FROM sources other WHERE other.id NOT IN (SELECT id FROM granted)
+			AND NOT EXISTS (SELECT 1 FROM sources other WHERE other.id NOT IN (SELECT id FROM whole)
 				AND ` + serviceIdentifierTypeSQL("other") + ` = ` + serviceIdentifierTypeSQL("src") + `
 				AND (EXISTS (SELECT 1 FROM messages m WHERE m.sender_id = p.id AND m.source_id = other.id)
 					OR EXISTS (SELECT 1 FROM conversation_participants cp JOIN conversations c ON c.id = cp.conversation_id
 						WHERE cp.participant_id = p.id AND c.source_id = other.id)))
-			AND (EXISTS (SELECT 1 FROM messages m WHERE m.sender_id = p.id AND m.source_id = src.id AND ` + messageInScope() + `)
+			AND (EXISTS (SELECT 1 FROM messages m WHERE m.sender_id = p.id AND m.source_id = src.id)
 				OR EXISTS (SELECT 1 FROM conversation_participants cp JOIN conversations c ON c.id = cp.conversation_id
-					WHERE cp.participant_id = p.id AND c.source_id = src.id AND ` + inScope("c") + `)))`
+					WHERE cp.participant_id = p.id AND c.source_id = src.id)))`
 	}
 	phoneKnown := addressKnown(ContactAddressPhone, "p.phone_number", StrippedPhoneSQL)
 	lower := func(value string) string { return "LOWER(TRIM(" + value + "))" }
@@ -150,19 +151,22 @@ func contactKey(name, address string) shownContact {
 // has the contacts whose own name may be shown. Name and address belong together
 // there, because participants can share an address as well.
 type ForeignContactValues struct {
-	names, addresses map[string]bool
-	allowed          map[shownContact]bool
+	names map[string]bool
+	// addresses has the address to show instead, or an empty string.
+	addresses map[string]string
+	allowed   map[shownContact]bool
 }
 
 // Clean removes a name and an address that the caller's sources do not support.
+// It replaces the address with the one that the message has for the contact.
 // address is the one shown with the name, or empty.
 func (v ForeignContactValues) Clean(name, address string) (cleanName, cleanAddress string) {
 	key := contactKey(name, address)
-	if v.addresses[strings.ToLower(key.name)] || v.names[key.name] && !v.allowed[key] {
+	if _, foreign := v.addresses[strings.ToLower(key.name)]; foreign || v.names[key.name] && !v.allowed[key] {
 		name = ""
 	}
-	if v.addresses[key.address] {
-		address = ""
+	if instead, foreign := v.addresses[key.address]; foreign {
+		address = instead
 	}
 	return name, address
 }
@@ -172,8 +176,12 @@ func (v ForeignContactValues) Clean(name, address string) (cleanName, cleanAddre
 func (v ForeignContactValues) CleanLabel(label string) string {
 	i := strings.LastIndex(label, " <")
 	if i < 0 || !strings.HasSuffix(label, ">") {
-		cleaned, _ := v.Clean(label, "")
-		return cleaned
+		if _, foreign := v.addresses[contactKey("", label).address]; foreign {
+			_, label = v.Clean("", label)
+			return label
+		}
+		label, _ = v.Clean(label, "")
+		return label
 	}
 	name, address := label[:i], label[i+2:len(label)-1]
 	// The name of a contact without an address can look like this as well.
@@ -206,12 +214,13 @@ func (s *Store) ForeignContactValuesContext(ctx context.Context, messageIDs []in
 	contacts := make(map[int64]map[int64][]shownContact)
 	// A name or an address on the message itself can always be shown.
 	recorded := make(map[int64][]shownContact)
-	recordedAddresses := make(map[int64][]string)
+	recordedAddresses := make(map[int64]map[int64][]string)
 	for _, query := range []string{
 		`SELECT m.sender_id, m.id, COALESCE(p.display_name, ''), COALESCE(p.email_address, ''), COALESCE(p.phone_number, ''), '', ''
 			FROM messages m JOIN participants p ON p.id = m.sender_id WHERE m.id IN (%s)`,
 		`SELECT mr.participant_id, mr.message_id, COALESCE(p.display_name, ''), COALESCE(p.email_address, ''), COALESCE(p.phone_number, ''), COALESCE(mr.email_address, ''), COALESCE(mr.display_name, '')
-			FROM message_recipients mr JOIN participants p ON p.id = mr.participant_id WHERE mr.message_id IN (%s)`,
+			FROM message_recipients mr JOIN participants p ON p.id = mr.participant_id WHERE mr.message_id IN (%s)
+			ORDER BY CASE WHEN mr.recipient_type = 'from' THEN 0 ELSE 1 END, mr.id`,
 	} {
 		if err := queryInChunksContext(ctx, s.db, messageIDs, nil, query, func(rows *loggedRows) error {
 			var participant, message int64
@@ -224,7 +233,12 @@ func (s *Store) ForeignContactValuesContext(ctx context.Context, messageIDs []in
 				contacts[participant] = make(map[int64][]shownContact)
 			}
 			name, recordedName = strings.TrimSpace(name), strings.TrimSpace(recordedName)
-			recordedAddresses[message] = append(recordedAddresses[message], strings.ToLower(strings.TrimSpace(addresses[2])))
+			if address := strings.TrimSpace(addresses[2]); address != "" {
+				if recordedAddresses[message] == nil {
+					recordedAddresses[message] = make(map[int64][]string)
+				}
+				recordedAddresses[message][participant] = append(recordedAddresses[message][participant], address)
+			}
 			for _, address := range addresses {
 				address = strings.ToLower(strings.TrimSpace(address))
 				if address == "" && addresses != [3]string{} {
@@ -248,22 +262,28 @@ func (s *Store) ForeignContactValuesContext(ctx context.Context, messageIDs []in
 		for message := range contacts[id] {
 			value, ok := values[message]
 			if !ok {
-				value = ForeignContactValues{names: map[string]bool{}, addresses: map[string]bool{}, allowed: map[shownContact]bool{}}
+				value = ForeignContactValues{names: map[string]bool{}, addresses: map[string]string{}, allowed: map[shownContact]bool{}}
 				values[message] = value
 			}
 			if name := strings.TrimSpace(contact.name); name != "" {
 				value.names[name] = true
 			}
-			for _, address := range []string{contact.email, contact.phone} {
-				if address = strings.ToLower(strings.TrimSpace(address)); address != "" {
-					value.addresses[address] = true
+			if email := contactKey("", contact.email).address; email != "" {
+				value.addresses[email] = ""
+				if own := recordedAddresses[message][id]; len(own) > 0 {
+					value.addresses[email] = own[0]
 				}
+			}
+			if phone := contactKey("", contact.phone).address; phone != "" {
+				value.addresses[phone] = ""
 			}
 		}
 	}
 	for message, value := range values {
-		for _, address := range recordedAddresses[message] {
-			delete(value.addresses, address)
+		for _, addresses := range recordedAddresses[message] {
+			for _, address := range addresses {
+				delete(value.addresses, contactKey("", address).address)
+			}
 		}
 		for _, contact := range recorded[message] {
 			value.allowed[contact] = true
