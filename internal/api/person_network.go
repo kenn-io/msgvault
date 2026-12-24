@@ -23,7 +23,7 @@ type PersonNetworkStore interface {
 	GetPersonNetworkContext(ctx context.Context, personID int64, opts store.PersonNetworkOptions) (store.PersonNetwork, error)
 }
 
-func (s *Server) registerPersonNetworkRoutes(api huma.API) {
+func registerPersonNetworkRoutes(api huma.API) {
 	get := rawAPIV1Operation("getPersonNetwork", http.MethodGet, "/people/{id}/network",
 		"Get a bounded curated person network")
 	get.Description = "Returns declared person relationships and employments only; archive-derived associations are excluded."
@@ -40,7 +40,7 @@ func (s *Server) registerPersonNetworkRoutes(api huma.API) {
 	)
 	get.Responses = jsonResponsesFor[store.PersonNetwork](api)
 	addErrorResponses(api, get.Responses, http.StatusBadRequest, http.StatusNotFound, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, get, s.handleGetPersonNetwork)
+	registerRawHumaRoute(api, get, withServer((*Server).handleGetPersonNetwork))
 }
 
 func (s *Server) handleGetPersonNetwork(w http.ResponseWriter, r *http.Request) {

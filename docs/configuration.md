@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-18"
+last_edited: "2026-12-22"
 title: Configuration
 description: Configuration file reference, environment variables, and file locations.
 ---
@@ -30,9 +30,10 @@ Those daemon-only settings are `[server]`, `MSGVAULT_API_PORT`, and
 `daemon_auto_restart`, and the other `MSGVAULT_*` overrides), `[web]`,
 `[integrations.*]`, `[carddav]`, `[carddav_connections]`,
 `[people.identity_scoring]`, `[people.tiers]`, `[sync]`
-(`imap_max_commands_per_minute` and `imap_skip_folders`), the `phone` of
-enabled `[[whatsapp_apple]]` entries, `[[imap.drafts]]`, `[[gmail.drafts]]`,
-`[[beeper.drafts]]`, and `[[fastmail]]`.
+(`imap_max_commands_per_minute` and `imap_skip_folders`), the `schedule` of
+enabled `[[accounts]]` entries, the `phone` of enabled `[[whatsapp_apple]]`
+entries, `[[imap.drafts]]`, `[[gmail.drafts]]`, `[[beeper.drafts]]`, and
+`[[fastmail]]`.
 
 When a command encounters an invalid value in one of those daemon-only settings,
 it still runs and prints `Warning: invalid daemon config: ...` to stderr after
@@ -305,6 +306,10 @@ consent to a provider. You also need to track a person before the sweep
 maintains their facts. [Conversation briefs](usage/people-briefs.md) share this
 provider and schedule, with separate enrollment and interval controls.
 
+If a scheduled sweep would start more than an hour late, for example because the
+computer was asleep, msgvault skips it. Pending work waits for the next scheduled
+sweep. Manual runs are unaffected.
+
 | Key                      | Default      | Description                                                                                                                                                                                        |
 | ------------------------ | ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `enabled`                | `false`      | Run the scheduled people sweep with the selected provider.                                                                                                                                         |
@@ -355,9 +360,22 @@ we talked" brief and how much text each generation uses. Briefs use your
 selected sweep provider and share its budgets. Your provider profile must allow
 sensitive content and include `conversation_text` in `allowed_sources`.
 
-Only supported chat and text-message sources supply brief evidence. Email,
-meeting transcripts, documents, and your own replies are excluded. For supported
-sources and enrollment steps, see the [brief guide](usage/people-briefs.md).
+By default, briefs use the person's own chat and text messages. You can also
+include verified email. Meeting transcripts, documents, and your own replies
+stay excluded. See the [brief guide](usage/people-briefs.md) for enrollment.
+
+To include email, set `verified_email = true` and
+[pin the receiving server](#sender-authentication) for each trusted email
+source. The receiver must report a DMARC pass for the sender's domain.
+The message's `From` address must also match the archived sender's address.
+Briefs ignore differences in letter case but keep plus tags distinct.
+**DMARC verifies the domain only.** Another sender on a shared domain could
+pass this check while using the person's address. Only enable this option if
+you trust other senders on those domains.
+
+Even if a single-message read reports `sender_auth.verified` as `true`,
+briefs exclude email with malformed headers or a MIME error placeholder
+in place of the body.
 
 Brief generation is enabled here by default, though you still enroll each person
 individually. These settings apply globally without per-person overrides.
@@ -366,6 +384,7 @@ Restart the daemon after changing them.
 ```toml
 [people.sweep.brief]
 enabled = true
+verified_email = false
 min_interval = "168h"
 pre_call_window = "72h"
 max_items = 40
@@ -378,7 +397,8 @@ max_rendered_runes = 560
 | Key | Default | Description |
 |---|---|---|
 | `enabled` | `true` | Generate briefs for enrolled people when the sweep runs. `false` stops generation for everyone without removing enrollments. |
-| `min_interval` | `168h` | Minimum age of the current version before a scheduled run regenerates it. A rejected current version counts as no brief and is replaced on the next eligible run. `msgvault person brief generate` bypasses this. Must be positive. |
+| `verified_email` | `false` | Include email the person sent when a pinned receiver verified the sender domain. This setting applies only to briefs. |
+| `min_interval` | `168h` | Minimum age of the current version before a scheduled run regenerates it. A rejected current version counts as no brief and is replaced on the next eligible run. Manual generation and [replacement after an email citation loses support](usage/people-briefs.md#when-briefs-refresh) bypass this interval. Must be positive. |
 | `pre_call_window` | `72h` | Regenerate this far ahead of a due contact cadence, so the brief is current before you reach out. Must be positive. |
 | `max_items` | `40` | Maximum archive items admitted to one brief window. Must be positive. |
 | `max_bytes` | `65536` | Maximum packet size for one brief window. Must be positive. |
@@ -1287,7 +1307,7 @@ messages only. See
 ### `[integrations.tasks]`
 
 Configure an optional, provider-neutral integration for linking messages to
-tasks. Person agendas use the separate `[integrations.kata]` connection below.
+tasks. To link messages to Kata issues, use `[integrations.kata]` instead.
 
 | Key | Default | Description |
 |---|---|---|
@@ -1312,16 +1332,20 @@ This integration targets Kata v0.18.0 and requires Kata API schema version
 | Key | Default | Description |
 |---|---|---|
 | `enabled` | `false` | Enable Kata person agendas and evidence issues |
-| `endpoint` | — | Leave blank to find Kata on this computer on macOS or Linux, or enter an HTTPS URL, loopback HTTP URL, or Unix socket URL |
+| `endpoint` | — | Leave blank to find Kata on this computer, or enter an HTTPS URL, loopback HTTP URL, or Unix socket URL. HTTP URLs also need `api_key` |
 | `trust_private_network` | `false` | Also allow HTTP to DNS names and private, link-local, unspecified or CGNAT addresses on a network you trust; public literal IPs stay refused |
 | `api_key` | — | Bearer credential sent by the daemon to Kata; Settings returns only its configured state and a masked hint |
 | `default_project` | `msgvault` | Active Kata project used for person agendas and evidence issues |
 
-On macOS or Linux, enable Kata and leave the endpoint blank to use the Kata
-running on the same computer. msgvault creates the default `msgvault` project
-when it first connects if it does not exist. Other projects must already exist.
-On Windows, enter the address and API key. For a configured address, create the
-project in Kata first, then configure the connection on the daemon:
+To use Kata on the same computer, start Kata, set `enabled = true`, and leave
+`endpoint` blank. Leave `api_key` blank too, and clear any made-up key you saved,
+unless Kata uses auth tokens. If you enter an HTTP address, even
+`http://127.0.0.1`, msgvault refuses it without an API key. msgvault creates the
+default `msgvault` project when it first connects if it does not exist. Other
+projects must already exist.
+
+To use Kata at another address, create the project in Kata first, then configure
+the connection on the daemon:
 
 ```toml
 [integrations.kata]
@@ -1341,8 +1365,8 @@ network. Without `trust_private_network = true`, non-loopback HTTP is rejected.
 Local discovery reads `KATA_HOME`, `KATA_DSN`, and `KATA_DB` from msgvault's
 environment and `[storage].dsn` from Kata's `config.toml`. It defaults to
 `kata.db` in `KATA_HOME`. If Kata was launched with different environment
-variables, enter its address explicitly. Enter an address if Kata uses PostgreSQL,
-and an API key if Kata uses auth tokens.
+variables, give msgvault the same ones, or enter Kata's address. Also enter an
+address if Kata uses PostgreSQL. An HTTP address also needs an API key.
 `[integrations.tasks]` does not configure person agendas.
 
 Each Kata task can belong to one person. The scalar metadata value
@@ -1850,6 +1874,8 @@ schedule = "*/30 * * * *"   # 5-field cron; empty = manual sync only
 chats = []          # chat keys to sync (empty = all)
 exclude_chats = []  # chat keys to skip; wins over chats
 channels = false    # with empty chats, also sync broadcast channels
+media = false       # true downloads photos, files, and voice notes
+max_media_mb = 8    # largest file to download, in MiB
 ```
 
 | Key | Default | Description |
@@ -1859,6 +1885,8 @@ channels = false    # with empty chats, also sync broadcast channels
 | `chats` | all chats | Chat keys to sync, such as `user123`, `chat456`, or `channel789` |
 | `exclude_chats` | — | Chat keys to skip; exclusions win over `chats` |
 | `channels` | `false` | With an empty `chats`, also sync broadcast channels; a channel that `chats` lists always syncs |
+| `media` | `false` | Download media of the synced chats. With `false`, media of new messages is marked skipped |
+| `max_media_mb` | `8` | Largest media file to download, in MiB, the same default as Telegram Desktop export; `0` uses the default |
 
 `msgvault list-telegram-chats` shows the keys. **Settings > Sources >
 Telegram** in the Web UI edits the same keys and lists the chats to choose.
@@ -2923,10 +2951,9 @@ has no text embedding provider of its own configured on a SQLite archive, it
 also follows a shared embedding server recorded for msgvault by another app:
 msgvault enables it on next start, rebuilds the message index when that server
 or its model changes, and displays the server in **Settings**. A configured
-provider takes precedence. Local requests
-ignore saved and environment API keys. Local and self-hosted endpoints keep
-text on your machine or network, whereas hosted endpoints receive the text
-being embedded.
+provider takes precedence. Local requests ignore saved and environment API
+keys. Local and self-hosted endpoints keep text on your machine or network,
+whereas hosted endpoints receive the text being embedded.
 
 | Key | Default | Description |
 |---|---|---|
@@ -2961,7 +2988,8 @@ A stored key takes precedence over `api_key_env` and is bound to the exact
 endpoint origin (scheme, host, and port) you saved it for. If you later change
 the endpoint to a different origin, msgvault removes the stored key
 automatically and you must enter it again, so a key is never sent to a host it
-was not entered for.
+was not entered for. The Nemotron preset refuses a switch that would
+invalidate a stored key or send an environment key to a different origin.
 
 Like other `[vector]` settings, changing a stored key for vector or multimodal
 (visual) embeddings requires a daemon restart. Person enrichment and sweep keys
@@ -3117,24 +3145,24 @@ consent with `msgvault person provider consent --semantic-embeddings --yes`.
 
 #### `[vector.multimodal]`
 
-When search by meaning is enabled and neither `enabled` nor `provider` is set here, local photo search starts automatically. It downloads about 650 MB of models on first use and indexes JPEG, PNG, and WebP images on this computer. To switch to Voyage, set `provider = "voyage"` and configure its credentials and capability manifest.
+When search by meaning is enabled (`[vector] enabled = true`) and `[vector.multimodal]` does not set `enabled`, `provider`, `endpoint`, `model`, `api_key_env`, or `capabilities_file` (while keeping `include_images` on and leaving `include_video` and `include_animated_gifs` off), local photo search (`provider = "builtin"`) starts automatically on Apple Silicon Macs, Linux, and Windows. It downloads about 650 MB of models on first use and indexes JPEG, PNG, and WebP photos on this computer. Set `enabled = false` here to turn local photo search off, or set `provider = "voyage"` and configure its credentials and capability manifest to use Voyage instead.
 
 Configure the independently consented visual attachment lane. Voyage requires a probe manifest before uploads. Kit supports Vertex and services that implement its embedding API. Both accept JPEG, PNG, WebP, and MP4 video up to 120 seconds and 20 MiB per file. Vertex limits each image dimension to 16,384 pixels and does not extract audio. A Kit service determines its own image dimension limits.
 
 | Key | Default | Description |
 |---|---|---|
-| `enabled` | `true` when search by meaning enables the built-in provider; otherwise `false` | Turn on the visual lane. |
+| `enabled` | `true` when search by meaning enables the built-in provider; otherwise `false` | Turn on the visual lane. Set `false` to opt out of automatic local photo search. |
 | `provider` | `builtin` when search by meaning is enabled | `builtin`, `voyage`, `kit`, or `vertex`. |
-| `endpoint` | `https://api.voyageai.com/v1` | Voyage uses its pinned root. Kit and Vertex use the configured API root. |
-| `api_key_env` | `VOYAGE_API_KEY` | Environment variable holding the key. Kit leaves it unset by default. |
-| `model` | `voyage-multimodal-3.5` | Voyage requires this model. |
+| `endpoint` | `https://api.voyageai.com/v1` | Voyage uses its pinned root. Kit and Vertex use the configured API root. Unused by `builtin`. |
+| `api_key_env` | `VOYAGE_API_KEY` | Environment variable holding the key. Kit and `builtin` leave it unset by default. |
+| `model` | `voyage-multimodal-3.5` for Voyage; built-in visual model for `builtin` | Voyage requires `voyage-multimodal-3.5`; leave unset for `builtin`. |
 | `dimension` | `1024` | Visual search requires 1024. |
-| `capabilities_file` | — | Voyage manifest written by `msgvault multimodal probe --seeds <dir> --out <file> --yes`. |
-| `max_context_chars` | `4000` | Owning-message text sent with each Voyage attachment. Kit and Vertex ignore this setting. |
+| `capabilities_file` | — | Voyage manifest written by `msgvault multimodal probe --seeds <dir> --output <file> --yes` (alias `--out`). |
+| `max_context_chars` | `4000` | Owning-message text sent with each Voyage attachment. `builtin`, Kit, and Vertex ignore this setting. |
 | `include_images` | `true` | Embed still images (JPEG, PNG, WebP). |
-| `include_animated_gifs` | `false` | Embed animated GIFs; requires `include_images`; Voyage requires an authorizing manifest. Kit and Vertex do not support animated GIFs. |
-| `include_video` | `true` | Embed direct-input MP4 video. |
-| `allow_image_queries` | `true` | Allow `multimodal search --image`. |
+| `include_animated_gifs` | `false` | Embed animated GIFs; requires `include_images`; Voyage requires an authorizing manifest. `builtin`, Kit, and Vertex do not support animated GIFs (`builtin` rejects `true`). |
+| `include_video` | `true` for hosted providers; `false` for `builtin` | Embed direct-input MP4 video. `builtin` does not support video and rejects `true`. |
+| `allow_image_queries` | `true` for hosted providers; `false` for `builtin` | Allow `multimodal search --image`. `builtin` supports text descriptions only. |
 
 For Vertex, set up Google Application Default Credentials and configure a supported location (`global`, `us`, or `eu`):
 
@@ -3161,7 +3189,11 @@ dimension = 1024
 
 `[vector.multimodal.scope]` accepts the same `message_types` and `accounts` keys
 as `[vector.embed.scope]`, and `[vector.multimodal.schedule]` accepts the same
-`cron` and `run_after_sync` keys as `[vector.embed.schedule]`. Running
+`cron` and `run_after_sync` keys as `[vector.embed.schedule]`. When
+`provider = "builtin"` is enabled and `[vector.multimodal.schedule]` is omitted,
+it inherits `[vector.embed.schedule]` (or defaults to `cron = "*/15 * * * *"`
+and `run_after_sync = true` if that is empty) and records consent automatically
+during its scheduled local build. For hosted providers, running
 `msgvault multimodal build --yes` records consent per generation.
 
 ### `[activity]`

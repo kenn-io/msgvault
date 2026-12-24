@@ -566,13 +566,14 @@ func directoryKey(value string) string {
 func directoryDeleteKeys(value string) []string {
 	runes := []rune(value)
 	keys := make([]string, 0, len(runes))
-	seen := make(map[string]struct{}, len(runes))
 	for index := range runes {
-		key := string(append(append([]rune{}, runes[:index]...), runes[index+1:]...))
-		if _, exists := seen[key]; !exists {
-			seen[key] = struct{}{}
-			keys = append(keys, key)
+		// Dropping any rune of an equal run gives the same key, and no other
+		// two deletions do. Skipping repeats here avoids building long keys
+		// only to discard them.
+		if index > 0 && runes[index] == runes[index-1] {
+			continue
 		}
+		keys = append(keys, string(runes[:index])+string(runes[index+1:]))
 	}
 	return keys
 }

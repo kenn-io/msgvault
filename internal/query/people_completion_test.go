@@ -48,7 +48,7 @@ func TestPeopleCompletionPreservesCaseAcrossLinkedAliases(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			assert := assert.New(t)
 			require := require.New(t)
-			b := NewTestDataBuilder(t)
+			b := NewTestDataBuilder(t).WithRelationshipIndex()
 			source := b.AddSourceWithType("archive@example.test", "gmail")
 			primary := b.AddParticipant("primary@example.test", "example.test", test.primary)
 			alias := b.AddParticipant("alias@example.test", "example.test", test.alias)
@@ -73,7 +73,7 @@ func TestPeopleCompletionPreservesCaseAcrossLinkedAliases(t *testing.T) {
 
 func TestPeopleCompletionMatchesPhoneDigitsAcrossLinkedAliases(t *testing.T) {
 	t.Parallel()
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	source := b.AddSourceWithType("archive@example.test", "sms")
 	primary := b.AddParticipant("alice@example.test", "example.test", "Alice Example")
 	alias := b.AddPhoneParticipant("+12025550123", "")
@@ -99,7 +99,7 @@ func TestPeopleCompletionMatchesPhoneDigitsAcrossLinkedAliases(t *testing.T) {
 
 func TestPeopleCompletionMatchesAtPrefixedUsername(t *testing.T) {
 	t.Parallel()
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	source := b.AddSourceWithType("archive@example.test", "slack")
 	participantID := b.AddParticipant("alice@example.test", "example.test", "Alice")
 	b.AddParticipantIdentifier(participantID, "slack", "alice", "@alice", true)
@@ -141,7 +141,7 @@ func TestPeopleCompletionUsesTemperatureBeforeRecencyForEqualTextMatches(t *test
 	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	sourceID := b.AddSourceWithType("owner@example.test", "gmail")
 	ownerID := b.AddParticipant("owner@example.test", "example.test", "Owner")
 	hotID := b.AddParticipant("hot@example.test", "example.test", "Alex Hot")

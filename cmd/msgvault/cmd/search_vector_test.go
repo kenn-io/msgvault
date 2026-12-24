@@ -253,6 +253,7 @@ func TestSearchCmd_HybridModeUsesConfiguredRemoteHTTP(t *testing.T) {
 	requests := &atomic.Int32{}
 	srv := vectorSearchHTTPDaemon(t, func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
+		assert.Equal("42", r.URL.Query().Get("source_id"))
 		assert.Equal("hybrid", r.URL.Query().Get("mode"), "mode")
 		writeVectorSearchResponse(t, w, "alice@example.com", "", 0)
 	})
@@ -264,7 +265,7 @@ func TestSearchCmd_HybridModeUsesConfiguredRemoteHTTP(t *testing.T) {
 	root := newTestRootCmd()
 	root.SetContext(testCtx)
 	root.AddCommand(searchCmd)
-	root.SetArgs([]string{"search", "--mode", "hybrid", "--explain", "--json", "lunch"})
+	root.SetArgs([]string{"search", "--mode", "hybrid", "--source-id", "42", "--explain", "--json", "lunch"})
 
 	err := root.Execute()
 	out := done()

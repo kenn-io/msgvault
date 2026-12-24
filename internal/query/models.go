@@ -78,6 +78,7 @@ type MessageDetail struct {
 	LinkedMessageIDs []int64                      `json:"linked_message_ids,omitempty"`
 
 	SenderAuth        *senderauth.Verdict       `json:"sender_auth,omitempty"`
+	ReplyToMessageID  *int64                    `json:"reply_to_message_id,omitempty"`
 	RelatedMessageID  *int64                    `json:"related_message_id,omitempty"`
 	ConversationTitle string                    `json:"conversation_title,omitempty"`
 	ConversationType  string                    `json:"-"`
@@ -118,8 +119,8 @@ type MessageDetail struct {
 
 // Address represents an email address with optional display name.
 type Address struct {
-	Email string
-	Name  string
+	Email string `json:"Email"`
+	Name  string `json:"Name"`
 }
 
 // AttachmentInfo represents attachment metadata.

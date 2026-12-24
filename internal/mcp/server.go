@@ -592,7 +592,6 @@ func newMCPServerWithPolicy(
 	for _, operation := range operations {
 		h.toolDiscovery.definitions = append(h.toolDiscovery.definitions, operation.definition)
 	}
-	s.AddReceivingMiddleware(familyDiscoveryMiddleware(s, h.toolDiscovery))
 	for _, definition := range definitions {
 		sdkmcp.AddTool[map[string]any, any](s, definition.tool(), officialToolHandler(definition.bind(h), confirmation))
 	}
@@ -738,7 +737,10 @@ func newHTTPHandlerWithPolicy(opts ServeOptions, httpOpts HTTPOptions, policy *i
 			server := newMCPServerWithPolicy(requestOpts, httpOpts.AllowWrites, policy, confirmationConfig{
 				manager: confirmations, sessionKey: confirmationKey, requireSessionKey: true,
 			})
-			server.AddReceivingMiddleware(requestCancellationMiddleware(r.Context()))
+			server.AddReceivingMiddleware(
+				requestCancellationMiddleware(r.Context()),
+				familyDiscoveryMiddleware(server, requestOpts, httpOpts.AllowWrites),
+			)
 			return server
 		},
 		&sdkmcp.StreamableHTTPOptions{

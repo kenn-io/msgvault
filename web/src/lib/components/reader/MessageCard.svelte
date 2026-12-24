@@ -92,7 +92,7 @@
       <div class="header-content">
         <span class="header-line">
           <strong class="sender"><PersonLink name={message.sender || 'Unknown sender'} participantID={message.senderParticipantID} {onOpenPerson} /></strong>
-          <time datetime={message.sentAt} data-mono>{formatShortDateTime(message.sentAt)}</time>
+          <time datetime={message.allDayDate || message.sentAt} data-mono>{formatShortDateTime(message.sentAt, message.allDayDate)}</time>
         </span>
         {#if message.recipients.length > 0}
           <span class="recipients">to {#if message.recipientParticipants}{#each message.recipientParticipants as recipient, index}{#if index > 0}, {/if}<PersonLink name={recipient.display} participantID={recipient.participantID} {onOpenPerson} />{/each}{:else}{message.recipients.join(', ')}{/if}</span>
@@ -186,7 +186,7 @@
       <span class="collapsed-recipients">to {firstRecipient}{otherRecipients > 0 ? ` +${otherRecipients}` : ''}</span>
     {/if}
     <span class="collapsed-snippet">{collapsedText}</span>
-    <time datetime={message.sentAt} data-mono>{formatShortDateTime(message.sentAt)}</time>
+    <time datetime={message.allDayDate || message.sentAt} data-mono>{formatShortDateTime(message.sentAt, message.allDayDate)}</time>
   </button>
 {/if}
 

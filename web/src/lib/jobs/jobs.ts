@@ -31,9 +31,10 @@ export function collectJobs(sources: readonly SourceStatus[], lanes: readonly Op
     } else {
       const run = source.latest_sync;
       const failedAt = run?.completed_at ?? run?.started_at;
-      const runFailed = sourceRunState(source) === 'failed';
+      const state = sourceRunState(source);
+      const runFailed = state === 'failed' || state === 'needs_sign_in';
       if (runFailed || source.scheduler_last_error) {
-        const diagnostics = runFailed
+        const diagnostics = state === 'needs_sign_in' ? 'Needs sign-in' : runFailed
           ? [run?.error_message, ...(run?.item_errors ?? []).map(item => item.error_message)].map(message => firstLine(message, '')).find(Boolean)
           : '';
         items.push({ ...base, state: 'failed', detail: diagnostics || firstLine(source.scheduler_last_error, 'Sync failed'), at: runFailed ? failedAt ?? undefined : undefined });

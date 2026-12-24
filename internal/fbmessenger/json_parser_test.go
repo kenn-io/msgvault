@@ -124,6 +124,33 @@ func TestParseJSONThread_NonTextBodies(t *testing.T) {
 	}
 }
 
+func TestParseJSONThread_CallBodies(t *testing.T) {
+	tests := []struct {
+		name   string
+		fields string
+		want   string
+	}{
+		{name: "missed", fields: `"missed":true`, want: "[call: missed, 0s]"},
+		{name: "missed with duration", fields: `"missed":true,"call_duration":180`, want: "[call: missed, 0s]"},
+		{name: "answered without duration", fields: `"missed":false`, want: "[call]"},
+		{name: "answered with zero duration", fields: `"missed":false,"call_duration":0`, want: "[call: 0s]"},
+		{name: "answered with duration", fields: `"missed":false,"call_duration":180`, want: "[call: 3m 0s]"},
+		{name: "no flag or duration", fields: `"content":"The video call ended."`, want: "[call]"},
+		{name: "no flag with zero duration", fields: `"call_duration":0`, want: "[call: missed, 0s]"},
+		{name: "no flag with duration", fields: `"call_duration":45`, want: "[call: 45s]"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			root, dir := messengerThreadDir(t)
+			writeMessengerFile(t, dir, messengerJSON(`{"sender_name":"Alice","timestamp_ms":1600000000000,"type":"Call",`+tc.fields+`}`))
+			th, err := ParseJSONThread(root, dir)
+			require.NoError(t, err)
+			require.Len(t, th.Messages, 1)
+			assert.Equal(t, tc.want, th.Messages[0].Body)
+		})
+	}
+}
+
 func TestParseJSONThread_PathEscapeRejected(t *testing.T) {
 	require := require.New(t)
 	tmp := t.TempDir()

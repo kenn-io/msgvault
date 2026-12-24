@@ -90,7 +90,7 @@ func verifyReleasedCodexIsolation(
 	if err != nil {
 		return CodexAttestation{}, err
 	}
-	version, err := codexExecutableVersion(ctx, attestation.VerifiedExecutable())
+	version, err := codexExecutableVersion(ctx, attestation.VerifiedExecutable(), codexVersionTimeout)
 	if err != nil {
 		_ = attestation.Close()
 		return CodexAttestation{}, err
@@ -288,14 +288,14 @@ func (w *boundedCodexVersionWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func codexExecutableVersion(ctx context.Context, executable CodexExecutable) (string, error) {
+func codexExecutableVersion(ctx context.Context, executable CodexExecutable, timeout time.Duration) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
 	if executable.verifiedPath == "" || !filepath.IsAbs(executable.verifiedPath) {
 		return "", errors.New("read codex executable version")
 	}
-	versionCtx, cancel := context.WithTimeout(ctx, codexVersionTimeout)
+	versionCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	var stdout boundedCodexVersionWriter
 	command := exec.CommandContext(versionCtx, executable.verifiedPath, "--version") //nolint:gosec // The gate owns this absolute private snapshot.

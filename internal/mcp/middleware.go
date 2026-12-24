@@ -252,30 +252,27 @@ func traceMiddleware(next sdkmcp.MethodHandler) sdkmcp.MethodHandler {
 	}
 }
 
-// Use the same filtered catalog as search_tools. Only stateless HTTP requests
-// refresh families, so hidden tools can be removed before SDK pagination.
-func familyDiscoveryMiddleware(server *sdkmcp.Server, discovery toolDiscovery) sdkmcp.Middleware {
+// HTTP servers belong to one stateless request. Remove tools before the SDK
+// paginates its list, using the decoded method for every protocol version.
+func familyDiscoveryMiddleware(server *sdkmcp.Server, opts ServeOptions, allowWrites bool) sdkmcp.Middleware {
 	return func(next sdkmcp.MethodHandler) sdkmcp.MethodHandler {
 		return func(ctx context.Context, method string, req sdkmcp.Request) (sdkmcp.Result, error) {
-			if method != "tools/list" {
-				return next(ctx, method, req)
-			}
-			definitions, hidden := discovery.visible(ctx)
-			if len(hidden) != 0 {
-				server.RemoveTools(hidden...)
-			}
-			result, err := next(ctx, method, req)
-			if list, ok := result.(*sdkmcp.ListToolsResult); ok && err == nil {
-				for i, tool := range list.Tools {
-					if d, ok := definitions[tool.Name]; ok && d.description != tool.Description {
-						// The SDK shares registered tool pointers between requests.
-						updated := *tool
-						updated.Description = d.description
-						list.Tools[i] = &updated
+			if method == "tools/list" && opts.DiscoverFamilies != nil {
+				families := opts.DiscoverFamilies(ctx)
+				var hidden []string
+				for _, d := range operationCatalog(opts, nil) {
+					if !families.allows(d.name) {
+						hidden = append(hidden, d.name)
 					}
 				}
+				for _, d := range operationalCatalog(opts, allowWrites) {
+					if !families.allows(d.definition.name) {
+						hidden = append(hidden, d.definition.name)
+					}
+				}
+				server.RemoveTools(hidden...)
 			}
-			return result, err
+			return next(ctx, method, req)
 		}
 	}
 }

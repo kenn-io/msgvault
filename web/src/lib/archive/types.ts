@@ -43,6 +43,7 @@ export interface ArchiveMessageSummary {
   sender: string;
   recipients: string[];
   sentAt: string;
+  allDayDate?: string;
   snippet: string;
 }
 

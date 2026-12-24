@@ -114,30 +114,6 @@ func tapbackTarget(associated *string) string {
 	return guid
 }
 
-// Read only the requested GUIDs, including targets older than the import cursor.
-func (c *Client) tapbackRowIDs(ctx context.Context, targets []string) (map[string]int64, error) {
-	args := make([]any, len(targets))
-	for i, guid := range targets {
-		args[i] = guid
-	}
-	in := strings.Repeat("?,", len(args)-1) + "?"
-	rows, err := c.db.QueryContext(ctx, `SELECT guid, MIN(ROWID) FROM message WHERE guid IN (`+in+`) GROUP BY guid`, args...)
-	if err != nil {
-		return nil, fmt.Errorf("look up tapback targets: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-	ids := make(map[string]int64, len(targets))
-	for rows.Next() {
-		var guid string
-		var id int64
-		if err := rows.Scan(&guid, &id); err != nil {
-			return nil, err
-		}
-		ids[guid] = id
-	}
-	return ids, rows.Err()
-}
-
 func (c *Client) flushTapbacks(
 	ctx context.Context, s *store.Store, sourceID int64, groups map[string][]messageRow,
 	ownerID int64, phones, emails map[string]int64, summary *ImportSummary,
@@ -153,15 +129,7 @@ func (c *Client) flushTapbacks(
 		return tapbackActor(*msg.HandleID), pid, err
 	}
 	for targets := range slices.Chunk(slices.Collect(maps.Keys(groups)), sqliteBindChunkSize) {
-		rowIDs, err := c.tapbackRowIDs(ctx, targets)
-		if err != nil {
-			return err
-		}
-		keys := make([]string, 0, len(rowIDs))
-		for _, id := range rowIDs {
-			keys = append(keys, strconv.FormatInt(id, 10))
-		}
-		stored, err := s.StoredMessagesContext(ctx, sourceID, rawFormatIMessage, keys)
+		rowIDs, keys, stored, err := c.storedTargets(ctx, s, sourceID, targets)
 		if err != nil {
 			return err
 		}

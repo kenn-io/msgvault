@@ -171,3 +171,22 @@ func mustDecode(tb testing.TB, input string) Document {
 	require.NoError(tb, err)
 	return doc
 }
+
+func TestPreference(t *testing.T) {
+	for _, tc := range []struct {
+		line string
+		want int
+	}{
+		{"EMAIL;PREF=1:a@example.test", 1},
+		{"EMAIL;PREF=100:a@example.test", 100},
+		{"EMAIL;PREF=101:a@example.test", 0},
+		{"EMAIL;PREF=1;PREF=2:a@example.test", 0},
+		{"EMAIL:a@example.test", 0},
+	} {
+		t.Run(tc.line, func(t *testing.T) {
+			doc, err := Decode(strings.NewReader("BEGIN:VCARD\r\nVERSION:4.0\r\n" + tc.line + "\r\nEND:VCARD\r\n"))
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, Preference(doc.Cards[0].PropertiesNamed("EMAIL")[0]))
+		})
+	}
+}

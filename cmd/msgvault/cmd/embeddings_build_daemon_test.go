@@ -50,6 +50,12 @@ func TestManagedEmbeddingsCommandsDispatch(t *testing.T) {
 }
 
 func TestSetupTextBuildRecoversBelowWatermark(t *testing.T) {
+	t.Run("setup", func(t *testing.T) { testBuildBelowWatermark(t, false) })
+	t.Run("settings", func(t *testing.T) { testBuildBelowWatermark(t, true) })
+}
+
+func testBuildBelowWatermark(t *testing.T, settings bool) {
+	t.Helper()
 	ctx := t.Context()
 	dir := t.TempDir()
 	cfg := config.NewDefaultConfig()
@@ -89,7 +95,12 @@ func TestSetupTextBuildRecoversBelowWatermark(t *testing.T) {
 	t.Cleanup(server.Close)
 	cmd := &cobra.Command{}
 	cmd.SetContext(configureRemoteSyncTest(t, server.URL))
-	require.NoError(t, defaultSetupProvidersDeps().textBuild(cmd))
+	settingsRequest := api.CLIRunRequest{Args: []string{"embeddings", "build", "--yes", "--setup-if-needed", "--backstop"}}
+	if settings {
+		require.NoError(t, adapter.RunCLICommand(ctx, settingsRequest, nil))
+	} else {
+		require.NoError(t, defaultSetupProvidersDeps().textBuild(cmd))
+	}
 	active, err := backend.ActiveGeneration(ctx)
 	require.NoError(t, err)
 	require.NotNil(t, active)
@@ -98,6 +109,15 @@ func TestSetupTextBuildRecoversBelowWatermark(t *testing.T) {
 	require.NoError(t, err)
 	assert.Zero(t, missing)
 	assert.Equal(t, int32(1), requests.Load())
+	if settings {
+		require.NoError(t, adapter.RunCLICommand(ctx, settingsRequest, nil))
+		again, err := backend.ActiveGeneration(ctx)
+		require.NoError(t, err)
+		require.NotNil(t, again)
+		assert.Equal(t, gen, again.ID)
+		assert.Equal(t, int32(1), requests.Load())
+		return
+	}
 	require.NoError(t, defaultSetupProvidersDeps().textBuild(cmd))
 	rebuilt, err := backend.ActiveGeneration(ctx)
 	require.NoError(t, err)
@@ -152,6 +172,8 @@ func TestManagedEmbeddingsBuildWithoutConfirmationAborts(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = st.Close() })
 	require.NoError(t, st.InitSchema())
+	_, err = st.DB().ExecContext(t.Context(), `DROP INDEX idx_messages_source_sent_at`)
+	require.NoError(t, err)
 	input, writer, err := os.Pipe()
 	require.NoError(t, err)
 	oldStdin := os.Stdin
@@ -165,7 +187,11 @@ func TestManagedEmbeddingsBuildWithoutConfirmationAborts(t *testing.T) {
 	select {
 	case err := <-result:
 		require.ErrorContains(t, err, "aborted")
-	case <-time.After(5 * time.Second):
+		// The dropped index probes whether runEmbedWithOptions skips full DDL on the current-schema fast path.
+		var count int
+		require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT count(*) FROM sqlite_master WHERE type='index' AND name='idx_messages_source_sent_at'`).Scan(&count))
+		require.Zero(t, count)
+	case <-time.After(20 * time.Second):
 		require.FailNow(t, "build waited on daemon stdin")
 	}
 }
@@ -244,7 +270,7 @@ func TestManagedEmbeddingsReconcilesMessageChangedDuringYield(t *testing.T) {
 	_, _, err = testutil.CreateIndexedSourceMessage(t.Context(), st, "archive@example.test", "second", "Two", "Second message")
 	require.NoError(t, err)
 	gate := api.NewSerialOperationGate()
-	sched := scheduler.New(nil).WithWorkTracker(labelWorkTracker(gate, "sync"))
+	sched := scheduler.New(nil).WithWorkTracker(labelWorkTracker(gate, "sync")).WithYieldPollInterval(10 * time.Millisecond)
 	t.Cleanup(func() { <-sched.Stop().Done() })
 	adapter := &storeAPIAdapter{config: cfg, store: st, operationGate: gate, embeddingsScheduler: sched}
 	result := make(chan error, 1)
@@ -292,10 +318,21 @@ func TestManagedEmbeddingsReconcilesMessageChangedDuringYield(t *testing.T) {
 		require.FailNow(t, "sync did not run")
 	}
 	err = adapter.RunCLICommand(t.Context(), api.CLIRunRequest{Args: []string{"embeddings", "resume"}}, nil)
+	assert.True(t, adapter.EmbeddingsBuildRunning())
 	require.ErrorContains(t, err, "already running")
 	backend, err := sqlitevec.Open(t.Context(), sqlitevec.Options{Path: cfg.Vector.DBPath, MainPath: cfg.DatabaseDSN(), MainDB: st.DB(), Dimension: 4})
 	require.NoError(t, err)
 	defer func() { _ = backend.Close() }()
+	srv := api.NewServerWithOptions(api.ServerOptions{Config: cfg, Store: adapter, Backend: backend, VectorCfg: cfg.Vector, VectorStatus: api.VectorStatusInitializing, Logger: testDiscardLogger()})
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/search/coverage", strings.NewReader("{}"))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	srv.Router().ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var coverage api.SearchCoverageResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &coverage))
+	assert.Equal(t, api.SearchCoverageInitializing, coverage.Status)
+	assert.Empty(t, coverage.Actions)
 	state := &invocation{cfg: cfg}
 	personGate := vector.NewPinnedExactSemanticPersonEmbeddingGate(cfg.Vector, currentSemanticPersonVectorConfigSource(state), st)
 	runtime, err := newEmbeddingRuntime(cfg.Vector, embeddingRuntimeDeps{Backend: backend, VectorsDB: backend.DB(), MainDB: st.DB(), Store: st, PersonGate: personGate, APIKey: "synthetic-key"})
@@ -313,6 +350,7 @@ func TestManagedEmbeddingsReconcilesMessageChangedDuringYield(t *testing.T) {
 	case <-time.After(20 * time.Second):
 		require.FailNow(t, "build did not finish")
 	}
+	assert.False(t, adapter.EmbeddingsBuildRunning())
 	active, err := backend.ActiveGeneration(t.Context())
 	require.NoError(t, err)
 	assert.Equal(t, vector.GenerationID(1), active.ID)
@@ -372,7 +410,7 @@ func TestManagedEmbeddingsRejectsReplacedScopedSourceAfterYield(t *testing.T) {
 	_, _, err = testutil.CreateIndexedSourceMessage(t.Context(), st, "original@example.test", "second", "Second", "Second message")
 	require.NoError(t, err)
 	gate := api.NewSerialOperationGate()
-	sched := scheduler.New(nil).WithWorkTracker(labelWorkTracker(gate, "sync"))
+	sched := scheduler.New(nil).WithWorkTracker(labelWorkTracker(gate, "sync")).WithYieldPollInterval(10 * time.Millisecond)
 	t.Cleanup(func() { <-sched.Stop().Done() })
 	adapter := &storeAPIAdapter{config: cfg, store: st, operationGate: gate, embeddingsScheduler: sched}
 	result := make(chan error, 1)

@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-16"
+last_edited: "2026-12-22"
 title: MCP Server
 description: Expose your email, chat, calendar, and meeting archive to AI assistants over MCP.
 ---
@@ -57,11 +57,11 @@ tomorrow?” or “Would this meeting double-book me?”
   each live Google Calendar.
 - To find meeting conflicts across calendars, use `calendar_conflicts`.
   It reports pairwise overlaps between busy periods on different calendars.
-  A single calendar can be fully booked and still show no conflicts.
+  You must specify at least two distinct calendars.
 - For synced or imported events, use `list_calendar_events`. An archive with
   only imported `.ics` files has no live availability or booking tools.
-- To book an appointment, look for `calendar_create`. If writes are not
-  exposed in this session, discovery can suggest a live availability check.
+- To book an appointment, look for `calendar_create`. If no calendar write
+  tool is listed, this session can’t change events.
   Checking availability never reserves the time.
 
 Use `list_calendar_events` with RFC3339 `from` and `to` bounds to list archived calendar occurrences (from synced Google, Microsoft 365/Outlook.com, and CalDAV calendars, imported `.ics` files, and email invitations) without contacting an upstream provider. If `get_meeting_record` is available, pass it an occurrence's `ref` for linked notes. Delegated grants need `message.read` for linked notes and `calendar.event.read` to list events from granted sources. Without `verification.read`, subjects and attendee fields carrying verification codes (including codes identified from the event description or inherited series) are masked while unrelated meeting titles stay visible.
@@ -72,6 +72,8 @@ With daemon API schema 3.1.0 or newer, MCP can expose seven live calendar tools:
 requires `account`, and event mutations also require `calendar_id`.
 Availability checks require `time_min` and `time_max`, and accept
 `calendar_ids`; `calendar_id` applies only when `calendar_ids` is empty.
+`calendar_conflicts` requires at least two different calendars in
+`calendar_ids`.
 Mutation tools appear only when you pass `--allow-calendar-writes`, and HTTP
 also requires `--http-allow-writes` and protocol `2026-07-28` or newer.
 
@@ -401,8 +403,8 @@ require daemon API schema 3.9.0 or newer. Upgrade the daemon when the bridge
 requests it.
 
 With optional write flags off, the default stdio `tools/list` response budget
-(including output schemas) is capped in tests at 327,082 bytes for an mbox-only
-archive and 391,777 bytes with every family available.
+(including output schemas) is capped in tests at 327,449 bytes for an mbox-only
+archive and 392,263 bytes with every family available.
 
 ### Claude Desktop configuration
 
@@ -625,13 +627,8 @@ required fields. Check `tools/list` for complete schemas before calling a
 matched tool. Discovery searches tool metadata locally; it does not search
 messages, run matched tools, or call an embedding service.
 
-Search for “book an appointment” to see a summary of calendar access for
-this session. The recommended tool has the same description in `tools/list`.
-If you can create events, discovery recommends `calendar_create`. Otherwise
-it suggests a live availability check or explains the limits of an
-archive-only session. If no calendar tools are exposed, `search_tools`
-says so in its own description. See [calendar control](#calendar-control)
-for grants, consent, write flags and confirmation requirements.
+Search for “book an appointment” to find `calendar_create` when it’s available.
+See [calendar control](#calendar-control) for grants, consent, write flags, and confirmation requirements.
 
 `query` must contain non-whitespace text and be at most 512 UTF-8 bytes.
 `limit` is an integer from 1 to 20 and defaults to 5. Results arrive in a
@@ -786,10 +783,11 @@ preferred values first, while email-shaped service handles stay in
 contact time and channel; its `brief` is `null` until a current brief exists.
 
 `search_metadata`, `search_message_bodies`, `semantic_search_messages`, and
-`list_messages` return paginated JSON. `search_metadata` reports an exact
-`total`, whereas `search_message_bodies`, `semantic_search_messages`, and
-`list_messages` return `total = -1` because they do not run a separate count
-query:
+`list_messages` return paginated JSON. `search_metadata` and
+`search_message_bodies` include `attachment_count` on each matching message.
+`search_metadata` reports an exact `total`, whereas `search_message_bodies`,
+`semantic_search_messages`, and `list_messages` return `total = -1` because
+they do not run a separate count query:
 
 ```json
 {
@@ -845,8 +843,9 @@ leading `>` markers, or 1 for an attribution line or unprefixed history block.
 
 Outlook history blocks count as quoted for both replies and forwards. To match,
 a block requires consecutive `From:` and `Sent:` lines, then a `Subject:` line
-within the first 64 lines, before any blank line. Header names may be bold,
-as in `*From:*`, which is how Outlook's HTML-only replies read as text.
+within the first 64 lines, before any blank line. Header names may have
+asterisks, as in `*From:*`, which is how older archived text shows bold headers
+from Outlook's HTML-only replies. Newly archived replies read `From:`.
 `Date:` can
 replace `Sent:` only when a divider of at least ten underscores precedes the
 block. Recognized separators are:
@@ -896,6 +895,12 @@ store a `sequence` of 0, a `null` sequence usually means 0.
 `get_message` returns `is_from_me`, which is true when the archive attributes
 the message to the account owner or a confirmed alias.
 
+For a reply, `get_message` returns `reply_to_message_id`. Pass it to
+`get_message` as `id` to read the parent message, such as the question
+behind a "Yes please". The field is left out when no parent is linked or the
+parent is not visible to you; see
+[message details](../api-server.md#get-apiv1messagesid).
+
 `get_message` and `search_in_message` include a best-effort
 `hidden_text_present` flag. True means the stored HTML likely hides readable
 text; false does not guarantee all text is visible. Many newsletters hide a
@@ -923,11 +928,17 @@ routes for a person:
 
 `archive_verified` means the route matches stored direct-chat evidence. Groups
 stay `group_context`, and Beeper merged containers stay `merged_container` with
-member IDs that need independent evidence. `unresolved` and `reasons` explain
-missing metadata, incomplete membership, stale sources, and failures. Curated
-phone numbers, names, provider IDs, and unreviewed suggestions do not prove
-WhatsApp, and archive evidence neither authorizes sending nor confirms live
-reachability.
+member IDs that need independent evidence. After Beeper merges chats again,
+an incoming message from a participant bound to the person can identify the
+new container even when its roster omits that participant. Look for
+`sender_only` in the route's `reasons`.
+
+Only incoming messages already archived in the new chat can identify a missing roster member. A departed roster member can be found again after a later inbound message. Unverified chats named in a merged container's `member_chat_ids` on the same source are omitted; `archive_verified` direct endpoints remain listed. Beeper chats confirmed missing have the `chat_gone` reason and appear after current chats, ordered by conversation ID within each group. A later listing clears that reason.
+
+Other reasons explain missing metadata, incomplete membership, stale sources,
+and failures. Curated phone numbers, names, provider IDs, and unreviewed
+suggestions do not prove WhatsApp, and archive evidence neither authorizes
+sending nor confirms live reachability.
 
 Follow each section's `has_more` and `next_after_id`, including on empty
 filtered route pages. Discovery never creates drafts, sends messages, accepts

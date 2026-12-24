@@ -26,7 +26,7 @@ type PersonIdentitiesResponse struct {
 	Identities []PersonIdentity `json:"identities"`
 }
 
-func (s *Server) registerPersonIdentityRoutes(api huma.API) {
+func registerPersonIdentityRoutes(api huma.API) {
 	list := rawAPIV1Operation("listPersonIdentities", http.MethodGet, "/people/{id}/identities",
 		"List a durable person's archived identities")
 	list.Description = "Lists the identities of the person's current participants. Email addresses are " +
@@ -35,7 +35,7 @@ func (s *Server) registerPersonIdentityRoutes(api huma.API) {
 	addPersonIDParameter(&list)
 	list.Responses = jsonResponsesFor[PersonIdentitiesResponse](api)
 	addErrorResponses(api, list.Responses, http.StatusBadRequest, http.StatusNotFound, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, list, s.handleListPersonIdentities)
+	registerRawHumaRoute(api, list, withServer((*Server).handleListPersonIdentities))
 }
 
 func (s *Server) handleListPersonIdentities(w http.ResponseWriter, r *http.Request) {

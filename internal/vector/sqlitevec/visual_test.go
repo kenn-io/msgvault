@@ -27,7 +27,7 @@ func TestVisualBackendPublishesOnlyCurrentLiveTokens(t *testing.T) {
 	require.NoError(t, err)
 	f := &storetest.Fixture{T: t, Store: st, Source: source, ConvID: conversationID}
 	generation, owner, token := publishVisualVectorOwner(t, f)
-	backend, err := Open(t.Context(), Options{
+	backend, err := openFixtureBackend(t.Context(), Options{
 		Path: filepath.Join(t.TempDir(), "vectors.db"), Dimension: 768,
 		MainDB: f.Store.DB(),
 	})
@@ -86,7 +86,7 @@ func TestVisualBackendPublishesOnlyCurrentLiveTokens(t *testing.T) {
 
 func TestVisualBackendRejectsWrongDimension(t *testing.T) {
 	testutil.SkipIfPostgres(t, "SQLite fixtures require SQLite")
-	backend, err := Open(t.Context(), Options{Path: filepath.Join(t.TempDir(), "vectors.db"), Dimension: 768})
+	backend, err := openFixtureBackend(t.Context(), Options{Path: filepath.Join(t.TempDir(), "vectors.db"), Dimension: 768})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = backend.Close() })
 	assert.Error(t, backend.Visual().PutUnpublished(t.Context(), "token", []float32{1}))
@@ -140,7 +140,7 @@ func TestOpenWithoutTextDimensionSupportsMultimodalOnly(t *testing.T) {
 
 	// A multimodal-only configuration has no text embedding dimension:
 	// Open must still migrate and serve the visual backend.
-	backend, err := Open(t.Context(), Options{
+	backend, err := openFixtureBackend(t.Context(), Options{
 		Path: filepath.Join(t.TempDir(), "vectors.db"), Dimension: 0,
 		MainDB: f.Store.DB(),
 	})
@@ -173,7 +173,7 @@ func TestVisualSearchWidensPastDeadVectorClusters(t *testing.T) {
 	require.NoError(t, err)
 	f := &storetest.Fixture{T: t, Store: st, Source: source, ConvID: conversationID}
 	generation, _, token := publishVisualVectorOwner(t, f)
-	backend, err := Open(t.Context(), Options{
+	backend, err := openFixtureBackend(t.Context(), Options{
 		Path: filepath.Join(t.TempDir(), "vectors.db"), Dimension: 0,
 		MainDB: f.Store.DB(),
 	})
@@ -233,7 +233,7 @@ func TestVisualPersonFilterCoversLegacyFromRecipientSenders(t *testing.T) {
 		VALUES (?, ?, 'from')`), owner.MessageID, participantID)
 	require.NoError(t, err)
 
-	backend, err := Open(t.Context(), Options{
+	backend, err := openFixtureBackend(t.Context(), Options{
 		Path: filepath.Join(t.TempDir(), "vectors.db"), Dimension: 0,
 		MainDB: st.DB(),
 	})

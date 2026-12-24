@@ -2,11 +2,13 @@ package tui
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/query"
 )
 
@@ -421,4 +423,137 @@ func TestDetailNavigationFromThreadView(t *testing.T) {
 	assert.Equal(0, m.threadCursor, "after left")
 	// threadCursor (0) < threadScrollOffset (1), so offset should be adjusted to 0
 	assert.Equal(0, m.threadScrollOffset, "expected threadScrollOffset to keep cursor visible")
+}
+
+// Find searches message text before it is wrapped, so the window width does
+// not change what a phrase or address matches, even when it spans screen lines.
+// The email's own line breaks still end a match.
+func TestDetailFindAcrossWrappedLines(t *testing.T) {
+	forceColorProfile(t)
+	address := "https://example.com/reports/quarterly/regional-results-summary?ref=newsletter"
+	body := "Please bring the signed renewal agreement to the meeting on Friday morning.\n" +
+		"The full figures are at " + address + " for review.\n" +
+		"We will sign the renewal agreement after lunch."
+	open, closing, ok := strings.Cut(highlightStyle.Render("\x00"), "\x00")
+	require.True(t, ok)
+	currentOpen, _, ok := strings.Cut(currentMatchStyle.Render("\x00"), "\x00")
+	require.True(t, ok)
+	styled := func(view, open string) string {
+		var sb strings.Builder
+		for _, part := range strings.Split(view, open)[1:] {
+			text, _, _ := strings.Cut(part, closing)
+			sb.WriteString(text)
+		}
+		return strings.ReplaceAll(stripANSI(sb.String()), " ", "")
+	}
+	tests := []struct {
+		query string
+		count int
+	}{
+		{query: "signed renewal agreement", count: 1},
+		{query: address, count: 1},
+		{query: "renewal agreement", count: 2},
+		{query: "morning. The full figures", count: 0},
+	}
+	for _, width := range []int{200, 24} {
+		for _, tt := range tests {
+			t.Run(fmt.Sprintf("width %d %s", width, tt.query), func(t *testing.T) {
+				assert := assert.New(t)
+				model := NewBuilder().
+					WithDetail(&query.MessageDetail{ID: 1, Subject: "Renewal", BodyText: body}).
+					WithLevel(levelMessageDetail).WithSize(width, 40).WithPageSize(35).Build()
+				model.loading = false
+				model, _ = sendKey(t, model, key('/'))
+				model.detailSearchInput.SetValue(tt.query)
+				model, _ = sendKey(t, model, keyEnter())
+
+				require.Len(t, model.detailSearchMatches, tt.count)
+				view := strings.ReplaceAll(model.messageDetailView(), currentOpen, open)
+				assert.Equal(strings.Repeat(strings.ReplaceAll(tt.query, " ", ""), tt.count),
+					styled(view, open))
+				for index := range tt.count {
+					assert.Equal(index, model.detailSearchMatchIndex)
+					assert.Equal(strings.ReplaceAll(tt.query, " ", ""),
+						styled(model.messageDetailView(), currentOpen))
+					assert.Contains(stripANSI(model.messageDetailView()),
+						fmt.Sprintf("[%d/%d]", index+1, tt.count))
+					var marked strings.Builder
+					for line := range strings.SplitSeq(stripANSI(model.messageDetailView()), "\n") {
+						if rest, found := strings.CutPrefix(line, "▶ "); found {
+							marked.WriteString(strings.TrimRight(rest, " "))
+						}
+					}
+					assert.Contains(strings.ReplaceAll(marked.String(), " ", ""),
+						strings.ReplaceAll(tt.query, " ", ""))
+					model, _ = sendKey(t, model, key('n'))
+				}
+				assert.Equal(0, model.detailSearchMatchIndex, "n wraps to the first match")
+			})
+		}
+	}
+}
+
+// Wrapping drops the spaces at a break, which must not change how many matches
+// a query of spaces has, or leave a highlight open at the end of a line.
+func TestDetailFindSpacesDroppedAtWrap(t *testing.T) {
+	count := func(width int) int {
+		model := NewBuilder().
+			WithDetail(&query.MessageDetail{ID: 1, Subject: "Budget", BodyText: "please send quarterly budget"}).
+			WithLevel(levelMessageDetail).WithSize(width, 40).WithPageSize(35).Build()
+		return len(model.detailFindMatches(" "))
+	}
+	assert.Equal(t, count(100), count(24))
+	assert.Equal(t, highlightStyle.Render("ab"), applyIntervals("ab", []highlightInterval{{0, 3}}, -1))
+}
+
+// Two matches on one screen line are separate n/N stops, so the current one has
+// its own style.
+func TestDetailFindStylesCurrentMatch(t *testing.T) {
+	assert := assert.New(t)
+	currentOpen, _, ok := strings.Cut(currentMatchStyle.Render("\x00"), "\x00")
+	require.True(t, ok)
+	model := NewBuilder().
+		WithDetail(&query.MessageDetail{ID: 1, Subject: "Plan", BodyText: "budget and budget"}).
+		WithLevel(levelMessageDetail).WithSize(80, 40).WithPageSize(35).Build()
+	model.loading = false
+	model, _ = sendKey(t, model, key('/'))
+	model.detailSearchInput.SetValue("budget")
+	model, _ = sendKey(t, model, keyEnter())
+	// The visible text to the left of the current match.
+	leftOfCurrent := func() string {
+		for line := range strings.SplitSeq(model.messageDetailView(), "\n") {
+			if left, _, found := strings.Cut(line, currentOpen); found {
+				return stripANSI(left)
+			}
+		}
+		return ""
+	}
+
+	assert.Equal("▶ ", leftOfCurrent())
+	model, _ = sendKey(t, model, key('n'))
+	assert.Equal("▶ budget and ", leftOfCurrent())
+}
+
+// A match that starts with a space dropped at a wrap is marked on the line
+// that shows its text, not the line before.
+func TestDetailFindLeadingSpaceAtWrap(t *testing.T) {
+	assert := assert.New(t)
+	model := NewBuilder().
+		WithDetail(&query.MessageDetail{ID: 1, Subject: "Plan", BodyText: "please send quarterly budget"}).
+		WithLevel(levelMessageDetail).WithSize(24, 40).WithPageSize(35).Build()
+	model.loading = false
+	model, _ = sendKey(t, model, key('/'))
+	model.detailSearchInput.SetValue(" budget")
+	model, _ = sendKey(t, model, keyEnter())
+
+	lines := model.buildDetailLines()
+	require.Len(t, model.detailSearchMatches, 1)
+	assert.Equal("budget", stripANSI(lines[model.detailSearchMatches[0]]))
+	var marked []string
+	for line := range strings.SplitSeq(stripANSI(model.messageDetailView()), "\n") {
+		if rest, found := strings.CutPrefix(line, "▶ "); found {
+			marked = append(marked, strings.TrimSpace(rest))
+		}
+	}
+	assert.Equal([]string{"budget"}, marked)
 }

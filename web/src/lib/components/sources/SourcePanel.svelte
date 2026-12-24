@@ -6,13 +6,13 @@
   import type { SourceStatus, Setting, SyncRunItemStatus } from '../../api/generated/models';
   import { persistedValue, readOnlyValue } from '../../settings/catalog';
   import { scheduleSummary } from '../../settings/cron';
-  import { historyOnlyCommand, isOnDemandSourceType, needsReanchor, sourceDetails, sourceFailure, sourceRunState, sourceTypeLabel, syncRunning, syncCommand, syncUnavailableLabel, SOURCE_SETTING_PREFIX } from '../../sources/labels';
+  import { historyOnlyCommand, isOnDemandSourceType, needsReanchor, sourceDetails, sourceFailure, sourceRunState, sourceTypeLabel, syncRunning, syncCommand, syncUnavailableLabel, SOURCE_SETTING_PREFIX, SOURCE_SETTINGS_WITHOUT_OVERRIDES } from '../../sources/labels';
   import { operationStateChip } from '../../operations/labels';
   import { formatDateTime } from '../../util/format';
   import SidePanel from '../common/SidePanel.svelte';
   import MailAccountSyncSettings from './MailAccountSyncSettings.svelte';
 
-  let { client, source, syncing = false, starting = false, syncLabel = 'Sync now', notice, onSync, onRestart, onclose, onOpenSettings }: {
+  let { client, source, syncing = false, starting = false, syncLabel = 'Sync now', notice, onSync, onReconnect, onRestart, onclose, onOpenSettings }: {
     client: APIClient;
     source: SourceStatus;
     syncing?: boolean;
@@ -20,6 +20,7 @@
     syncLabel?: string;
     notice: Snippet;
     onSync: () => void;
+    onReconnect: () => void;
     onRestart: () => void;
     onclose: () => void;
     onOpenSettings: () => void;
@@ -36,7 +37,8 @@
   const mail = $derived(['gmail', 'imap', 'msmail'].includes(source.source_type));
   const title = $derived(source.display_name || source.identifier);
   const details = $derived(sourceDetails(title, sourceTypeLabel(source.source_type), source.identifier));
-  const failure = $derived(sourceFailure(source));
+  // Reconnect replaces the stored error, which says to run a command.
+  const failure = $derived(source.needs_sign_in ? undefined : sourceFailure(source));
   const failingSince = $derived(source.consecutive_failures && source.failing_since ? `Failing since ${formatDateTime(source.failing_since)}: ${source.consecutive_failures.toLocaleString()} failed syncs in a row` : '');
   const chip = $derived(operationStateChip(sourceRunState(source) ?? 'Never synced'));
   const lastGood = $derived(source.last_successful_sync?.completed_at);
@@ -140,7 +142,8 @@
       <div class="status">
         <Chip size="sm" tone={chip.tone} dot uppercase={false}>{chip.label}</Chip>
         <span class="muted">{lastGood ? `Last good sync ${formatDateTime(lastGood)}` : 'No good sync yet'}</span>
-        {#if source.can_sync}<Button size="sm" tone="info" surface="soft" label={syncRunning(source) ? 'Syncing…' : syncing ? 'Starting…' : syncLabel} disabled={starting || syncing} onclick={onSync} />{/if}
+        {#if source.needs_sign_in && !syncing}<Button size="sm" tone="info" surface="soft" label="Reconnect" onclick={onReconnect} />
+        {:else if source.can_sync}<Button size="sm" tone="info" surface="soft" label={syncRunning(source) ? 'Syncing…' : syncing ? 'Starting…' : syncLabel} disabled={starting || syncing} onclick={onSync} />{/if}
       </div>
     </div>
     {#if source.sync_unavailable_reason === 'source_not_schedulable' && !isOnDemandSourceType(source.source_type) && !source.can_sync && !syncing}
@@ -166,7 +169,7 @@
       </section>
     {/if}
     {@render notice()}
-    {#if failure || failingSince}<section class="block" aria-label="Failure">{#if failingSince}<p class="failure"><strong>{failingSince}</strong></p>{/if}{#if failure}<p class="failure">{failure}</p>{/if}{#if source.scheduler_last_error && source.scheduler_last_error !== failure}<p class="failure">{source.scheduler_last_error}</p>{/if}</section>{/if}
+    {#if failure || failingSince}<section class="block" aria-label="Failure">{#if failingSince}<p class="failure"><strong>{failingSince}</strong></p>{/if}{#if failure}<p class="failure">{failure}</p>{/if}{#if !source.needs_sign_in && source.scheduler_last_error && source.scheduler_last_error !== failure}<p class="failure">{source.scheduler_last_error}</p>{/if}</section>{/if}
     {#if source.sync_unavailable_reason !== 'source_not_schedulable' && !isOnDemandSourceType(source.source_type) && !source.can_sync && (!syncing || needsReanchor(source))}
       {@const command = syncCommand(source)}
       {@const retireCommand = historyOnlyCommand(source)}
@@ -200,7 +203,7 @@
     {#if prefix}
       <section class="block" aria-label="Attachments">
         <h3>Attachment rules</h3>
-        <span class="muted">Defaults for {sourceTypeLabel(source.source_type)} accounts. Account settings can override these values.</span>
+        <span class="muted">{SOURCE_SETTINGS_WITHOUT_OVERRIDES.has(source.source_type) ? `Rules for all ${sourceTypeLabel(source.source_type)} accounts.` : `Defaults for ${sourceTypeLabel(source.source_type)} accounts. Account settings can override these values.`}</span>
         {#if loading}<span class="muted">Loading…</span>{:else if error}<p class="failure" role="alert">{error}</p><Button label="Retry" onclick={() => void load()} />{:else}
           {#each attachments as { setting, label } (setting.key)}<div class="field"><span class="label">{label}</span><span>{setting.kind === 'boolean' ? persistedValue(setting) ? 'On' : 'Off' : readOnlyValue(setting)}</span></div>{/each}
         {/if}

@@ -39,7 +39,7 @@ type toolDiscoveryResponse struct {
 
 var stableToolDiscoveryDefinition = readDefinition(
 	ToolSearchTools,
-	"Find available MCP tools for a task using tool names, descriptions, and input metadata. Does not search archive content or run the matched tools. Use tools/list for complete input schemas.",
+	"Find available MCP tools for a task using tool names, descriptions, and input metadata. Does not search archive content or run the matched tools. Use tools/list for complete input schemas."+calendarWriteGuide,
 	closedObject(map[string]*jsonschema.Schema{
 		"query": {Type: "string", MinLength: new(1), Description: "Task description or tool/input name; 1-512 UTF-8 bytes, with non-whitespace text"},
 		"limit": boundedIntegerSchema("Maximum results (default 5, max 20)", 1, maxToolDiscoveryResults),
@@ -68,47 +68,30 @@ func (h *handlers) searchTools(ctx context.Context, req toolRequest) (*toolResul
 		return toolErrorResult("query must contain 1-512 UTF-8 bytes of non-whitespace text"), nil
 	}
 	limit := limitArg(args, "limit", 5)
-	return h.toolDiscovery.discoverTools(ctx, query, limit)
-}
-
-func (d toolDiscovery) visible(ctx context.Context) (map[string]toolDefinition, []string) {
 	var families *ArchiveFamilies
-	if d.discoverFamilies != nil {
-		families = d.discoverFamilies(ctx)
+	if h.toolDiscovery.discoverFamilies != nil {
+		families = h.toolDiscovery.discoverFamilies(ctx)
 	}
-	byName := make(map[string]toolDefinition, len(d.definitions))
-	var hidden []string
-	for _, def := range d.definitions {
-		if families.allows(def.name) {
-			byName[def.name] = def
-		} else {
-			hidden = append(hidden, def.name)
-		}
-	}
-	describeCalendarTools(byName)
-	return byName, hidden
+	definitions := slices.DeleteFunc(slices.Clone(h.toolDiscovery.definitions), func(d toolDefinition) bool {
+		return !families.allows(d.name)
+	})
+	return discoverTools(definitions, query, limit)
 }
 
-func (d toolDiscovery) discoverTools(ctx context.Context, query string, limit int) (*toolResult, error) {
+func discoverTools(definitions []toolDefinition, query string, limit int) (*toolResult, error) {
 	root := &cobra.Command{Use: "msgvault"}
-	byName, _ := d.visible(ctx)
-	booking := calendarBookingTool(byName)
-	for _, definition := range byName {
-		terms := calendarSearchTerms(definition.name, booking, query)
+	byName := make(map[string]toolDefinition, len(definitions))
+	for _, definition := range definitions {
 		// Kit's shipped ranker accepts Cobra metadata. These private descriptors
 		// are never executed and have no links to the CLI or its lifecycle hooks.
-		// Index task phrases in both fields like the canonical name, so a
-		// matching input on another tool doesn't outweigh the task itself.
-		command := &cobra.Command{
-			Use: definition.name, Aliases: terms, Short: definition.description,
-			Run: func(*cobra.Command, []string) {},
-		}
-		keywords := append([]string{definition.name}, terms...)
+		command := &cobra.Command{Use: definition.name, Aliases: calendarSearchTerms[definition.name], Short: definition.description, Run: func(*cobra.Command, []string) {}}
+		keywords := append([]string{definition.name}, command.Aliases...)
 		for name, input := range definition.inputSchema.Properties {
 			keywords = append(keywords, name+" "+input.Description)
 		}
 		clisearch.SetKeywords(command, keywords...)
 		root.AddCommand(command)
+		byName[definition.name] = definition
 	}
 	ranked := clisearch.Search(root, query, maxToolDiscoveryResults, clisearch.Options{})
 	response := toolDiscoveryResponse{
