@@ -984,6 +984,18 @@ func (imp *Importer) syncChat(ctx context.Context, syncID, sourceID int64, ch *C
 		statsCtx, cancel := opts.conversationStatsContext(ctx)
 		defer cancel()
 		statsErr := imp.store.RecomputeConversationStatsForConversationContext(statsCtx, convID)
+		if ch.Merge != nil {
+			for _, id := range ch.Merge.ChatIDs {
+				if statsErr != nil {
+					break
+				}
+				memberID, found, lookupErr := imp.store.LookupConversationIDContext(statsCtx, sourceID, id)
+				statsErr = lookupErr
+				if found && statsErr == nil && memberID != convID {
+					statsErr = imp.store.RecomputeConversationStatsForConversationContext(statsCtx, memberID)
+				}
+			}
+		}
 		statsRefreshed := statsErr == nil
 		statsErr = opts.budgetError(ctx, statsErr)
 		if opts.stopRequested() {
@@ -1024,6 +1036,12 @@ func (imp *Importer) syncChat(ctx context.Context, syncID, sourceID int64, ch *C
 	}
 	if err != nil {
 		return 0, false, err
+	}
+	// Keep routing evidence for the member, but only the merge container
+	// may assign its messages to a conversation.
+	if ch.MergedIntoChatID != "" {
+		cs.Done = true
+		return 0, true, nil
 	}
 	if membership.known {
 		cs.RosterRetryAfter = ""

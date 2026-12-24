@@ -683,3 +683,43 @@ func TestMergedChatQuietRunDoesNotArmOtherAccountAnchor(t *testing.T) {
 	assertions.False(sum3.ReanchorRequired)
 	assertions.EqualValues(0, sum3.MessagesAdded)
 }
+
+func TestMergedMemberStaysEmpty(t *testing.T) {
+	ctx := t.Context()
+	f := newFakeBeeper(t)
+	old := e2eChat()
+	old.Msgs = old.Msgs[:2]
+	f.addChat(old)
+	imp, st, done := newTestImporter(t, f)
+	defer done()
+	opts := ImportOptions{AccountID: "signal"}
+	sum, err := imp.Import(ctx, opts)
+	require.NoError(t, err)
+	merged := *old
+	merged.ID = "!merged:example.test"
+	merged.Merge = &ChatMerge{ChatIDs: []string{old.ID}, DefaultChatID: old.ID}
+	merged.LastActivity = time.Now().UTC()
+	old.SearchAccountID = "hidden"
+	old.MergedIntoChatID = merged.ID
+	f.addChat(&merged)
+	for _, mode := range []string{"merge", "daily", "full"} {
+		if mode == "daily" {
+			state, err := imp.loadResumeState(ctx, sum.SourceID, false)
+			require.NoError(t, err)
+			state.LastTailScan = formatWatermark(time.Now().Add(-48 * time.Hour))
+			blob, err := state.Marshal()
+			require.NoError(t, err)
+			_, err = st.DB().ExecContext(ctx, st.Rebind("UPDATE sync_runs SET cursor_after=? WHERE id=(SELECT MAX(id) FROM sync_runs)"), blob)
+			require.NoError(t, err)
+		}
+		opts.Full = mode == "full"
+		_, err = imp.Import(ctx, opts)
+		require.NoError(t, err)
+		for id, want := range map[string]int{old.ID: 0, merged.ID: 2} {
+			var count, actual int
+			require.NoError(t, st.DB().QueryRowContext(ctx, st.Rebind("SELECT message_count,(SELECT COUNT(*) FROM messages WHERE conversation_id=c.id) FROM conversations c WHERE source_conversation_id=?"), id).Scan(&count, &actual))
+			assert.Equal(t, want, count, mode)
+			assert.Equal(t, want, actual, mode)
+		}
+	}
+}
