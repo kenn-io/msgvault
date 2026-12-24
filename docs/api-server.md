@@ -235,9 +235,11 @@ limits, notification behavior, and reconciliation instructions.
 The API publishes its generated OpenAPI contract at `/openapi.json`.
 `msgvault openapi` prints the checked-in contract without starting a daemon or
 opening an archive. OpenAPI `info.version` is the **API schema version**;
-it is separate from the binary release version. The current schema is **5.148.0**.
+it is separate from the binary release version. The current schema is **5.149.0**.
 
-Schema 5.148.0 adds `sort` to `GET /api/v1/cli/search`. `date`, the default, returns keyword matches newest first, and `relevance` returns the best match first. Other values return 400 `invalid_sort`.
+Schema 5.149.0 adds `sort` to `GET /api/v1/cli/search`. `date`, the default, returns keyword matches newest first, and `relevance` returns the best match first. Other values return 400 `invalid_sort`.
+
+Schema 5.148.0 adds optional `source_conversation_id` to `GET /api/v1/messages/{id}` and lets you filter `GET /api/v1/search/similar` by `source_id`.
 
 Schema 5.147.0 adds `group_by=conversation` to keyword search, which [returns one entry per conversation](#group-keyword-matches-by-conversation).
 
