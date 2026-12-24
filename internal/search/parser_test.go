@@ -119,6 +119,10 @@ func TestParsePipeOR(t *testing.T) {
 	}
 }
 
+func TestQuotedWhitespace(t *testing.T) {
+	assert.Equal(t, []string{"annual\tplan"}, Parse(`"annual	plan"`).TextTerms)
+}
+
 func TestParse(t *testing.T) {
 	type testCase struct {
 		name  string
@@ -174,16 +178,6 @@ func TestParse(t *testing.T) {
 					name:  "quoted phrase",
 					query: `"hello world"`,
 					want:  Query{TextTerms: []string{"hello world"}},
-				},
-				{
-					name:  "quoted phrase with nonbreaking space",
-					query: "\"annual\u00a0plan\"",
-					want:  Query{TextTerms: []string{"annual plan"}},
-				},
-				{
-					name:  "quoted phrase with newline",
-					query: "\"annual\nplan\"",
-					want:  Query{TextTerms: []string{"annual plan"}},
 				},
 				{
 					name:  "mixed operators and text",

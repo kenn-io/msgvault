@@ -18,6 +18,8 @@ func CheckIdentityGroups(t *testing.T, f *storetest.Fixture, b vector.FusingBack
 	person := f.EnsureParticipant("ann@example.com", "Ann", "example.com")
 	other := f.EnsureParticipant("bob@example.org", "Bob", "example.org")
 	ids := f.CreateMessages(2)
+	_, err := f.Store.DB().ExecContext(ctx, f.Store.Rebind("UPDATE messages SET sender_id = ? WHERE id = ?"), person, ids[0])
+	require.NoError(t, err)
 	for _, id := range ids {
 		require.NoError(t, f.Store.UpsertFTS(id, "meeting", "meeting", "", "", ""))
 	}
@@ -32,6 +34,7 @@ func CheckIdentityGroups(t *testing.T, f *storetest.Fixture, b vector.FusingBack
 	for _, filter := range []vector.Filter{
 		{ParticipantGroups: [][]int64{{person}, {other}}},
 		{DomainGroups: [][]string{{"example.com"}, {"example.org"}}},
+		{DomainGroups: [][]string{{"", "missing.example"}}},
 	} {
 		hits, err := b.Search(ctx, gen, vectors[0], 1, filter)
 		require.NoError(t, err)

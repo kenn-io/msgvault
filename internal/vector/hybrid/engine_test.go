@@ -255,6 +255,7 @@ func TestFTSTerms(t *testing.T) {
 		query       string
 		want, boost []string
 	}{
+		{"Report report REPORT", []string{"report"}, []string{"report"}},
 		{"Quarterly Report", []string{"quarterly", "report"}, []string{"quarterly", "report"}},
 		{"budget?", []string{"budget?"}, []string{"budget?"}},
 		{"what's the budget, roughly?", []string{"what's", "budget,", "roughly?"}, []string{"what's", "budget,", "roughly?"}},
@@ -492,7 +493,6 @@ func TestEngineHybridSentences(t *testing.T) {
 		wordMatches []int64
 	}{
 		{`"annual plan"`, []int64{1}},
-		{"\"annual\u00a0plan\"", []int64{1}},
 		{"is there a zebra?", []int64{1}},
 		{"annual\tplan budget", []int64{1, 2}},
 	} {

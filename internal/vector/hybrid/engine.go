@@ -349,31 +349,31 @@ func vectorHitsToFused(hits []vector.Hit) []vector.FusedHit {
 // for hybrid matching only, and skip terms the full-text index can't match.
 // Drop stop words unless nothing else is left; they never boost subjects.
 func ftsTerms(terms []string) (matches, subjectTerms []string) {
-	var kept, content []string
-	add := func(term string) {
-		if sqldialect.HasFTSToken(term) {
-			term = strings.ToLower(term)
-			kept = append(kept, term)
-			word := sqldialect.CanonicalFTSText(term)
+	var kept []string
+	seen := make(map[string]bool, len(terms))
+	for _, term := range terms {
+		fields := []string{term}
+		if !strings.Contains(term, " ") {
+			fields = strings.Fields(term)
+		}
+		for _, field := range fields {
+			field = strings.ToLower(field)
+			if seen[field] || !sqldialect.HasFTSToken(field) {
+				continue
+			}
+			seen[field] = true
+			kept = append(kept, field)
+			word := sqldialect.CanonicalFTSText(field)
 			if !lexical.IsStopWord(word) {
-				content = append(content, term)
+				matches = append(matches, field)
 				if utf8.RuneCountInString(word) >= 2 {
-					subjectTerms = append(subjectTerms, term)
+					subjectTerms = append(subjectTerms, field)
 				}
 			}
 		}
 	}
-	for _, term := range terms {
-		if strings.Contains(term, " ") {
-			add(term)
-			continue
-		}
-		for field := range strings.FieldsSeq(term) {
-			add(field)
-		}
+	if len(matches) == 0 {
+		matches = kept
 	}
-	if len(content) > 0 {
-		return content, subjectTerms
-	}
-	return kept, nil
+	return matches, subjectTerms
 }

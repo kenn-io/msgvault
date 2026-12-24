@@ -1659,7 +1659,7 @@ func applyLexicalFilterPushdown(parsed *search.Query, filters query.Context) boo
 	}
 	parsed.ParticipantGroups = append(parsed.ParticipantGroups, filters.AdditionalParticipantGroups...)
 	for _, group := range append([][]string{filters.Domains}, filters.AdditionalDomainGroups...) {
-		if len(group) > 0 && !slices.Contains(group, "") {
+		if len(group) > 0 {
 			parsed.DomainGroups = append(parsed.DomainGroups, group)
 		}
 	}

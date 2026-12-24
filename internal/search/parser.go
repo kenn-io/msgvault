@@ -9,7 +9,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 )
 
 // Query represents a parsed search query with all supported filters.
@@ -643,14 +642,7 @@ func parseConjunction(tokens []string, now time.Time) *Query {
 	q := &Query{}
 	for _, token := range tokens {
 		if isQuotedPhrase(token) {
-			// Hybrid search recognizes phrases by the spaces between words.
-			phrase := strings.Map(func(r rune) rune {
-				if unicode.IsSpace(r) {
-					return ' '
-				}
-				return r
-			}, unquote(token))
-			q.TextTerms = append(q.TextTerms, phrase)
+			q.TextTerms = append(q.TextTerms, unquote(token))
 			continue
 		}
 
