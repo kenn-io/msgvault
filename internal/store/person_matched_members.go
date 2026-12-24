@@ -66,7 +66,7 @@ func (s *Store) releaseMatchedMembersTx(ctx context.Context, tx *loggedTx) error
 		if err != nil {
 			return err
 		}
-		connected, err := supportedMember(ctx, tx, m.person, members)
+		connected, err := s.supportedMember(ctx, tx, m.person, members)
 		if err != nil {
 			return fmt.Errorf("check matched person member %d: %w", m.participant, err)
 		}
@@ -77,7 +77,7 @@ func (s *Store) releaseMatchedMembersTx(ctx context.Context, tx *loggedTx) error
 	return s.releaseUnlinkedMembersTx(ctx, tx, unlinked)
 }
 
-func supportedMember(ctx context.Context, tx *loggedTx, person int64, members []int64) (bool, error) {
+func (s *Store) supportedMember(ctx context.Context, tx *loggedTx, person int64, members []int64) (bool, error) {
 	placeholders, args := sortedIDPlaceholders(members)
 	var connected bool
 	err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM person_participants
@@ -85,7 +85,7 @@ func supportedMember(ctx context.Context, tx *loggedTx, person int64, members []
 	if err != nil || connected {
 		return connected, err
 	}
-	points, err := normalizedMemberContacts(ctx, tx, members)
+	points, err := s.normalizedMemberContacts(ctx, tx, members)
 	if err != nil {
 		return false, err
 	}

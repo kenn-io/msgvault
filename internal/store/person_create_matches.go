@@ -101,17 +101,32 @@ func personCreateCuratedMatch(kind ContactAddressKind, value string) (string, []
 const savedPoint = `c.service_id IS NULL AND c.scope_kind IS NULL AND c.scope_value IS NULL
  AND (c.source = 'user' OR (c.source = 'enrichment' AND c.source_ref IS NULL))`
 
-// Include the same address sources as personCreateObservedMatches. Identifiers
-// have a provider type rather than an address kind.
-const observedContacts = `SELECT id AS participant_id, 'email' AS kind, LOWER(email_address) AS value FROM participants WHERE email_address IS NOT NULL
- UNION ALL SELECT id, 'phone', phone_number FROM participants WHERE phone_number IS NOT NULL
- UNION ALL SELECT participant_id, CASE WHEN identifier_value LIKE '+%' AND identifier_value NOT LIKE '%@%' THEN 'phone' ELSE 'email' END, LOWER(identifier_value) FROM participant_identifiers
- UNION ALL SELECT participant_id, address_kind, normalized_value FROM participant_contact_observations
- WHERE address_kind IN ('email','phone') AND active_until IS NULL AND superseded_at IS NULL`
+// Use the same eligible evidence for discovery, ownership, and retention.
+func (s *Store) observedContacts() string {
+	return `SELECT p.id AS participant_id, 'email' AS kind, LOWER(p.email_address) AS value FROM participants p
+ WHERE p.email_address IS NOT NULL AND ` + FullParticipantValueWhere("p.id", "'email'", "p.email_address") + `
+ UNION ALL SELECT p.id, 'phone', ` + StrippedPhoneSQL("p.phone_number") + ` FROM participants p
+ WHERE p.phone_number IS NOT NULL AND ` + FullParticipantValueWhere("p.id", "'phone'", "p.phone_number") + `
+ UNION ALL SELECT i.participant_id, CASE WHEN i.identifier_value LIKE '+%' AND i.identifier_value NOT LIKE '%@%' THEN 'phone' ELSE 'email' END,
+ CASE WHEN i.identifier_value LIKE '+%' AND i.identifier_value NOT LIKE '%@%' THEN ` + StrippedPhoneSQL("i.identifier_value") + ` ELSE LOWER(i.identifier_value) END
+ FROM participant_identifiers i WHERE ` + s.fullParticipantIdentifierWhere("i") + `
+ UNION ALL SELECT o.participant_id, o.address_kind, CASE WHEN o.address_kind='phone' THEN ` + StrippedPhoneSQL("o.normalized_value") + ` ELSE LOWER(o.normalized_value) END
+ FROM participant_contact_observations o WHERE o.address_kind IN ('email','phone') AND o.active_until IS NULL AND o.superseded_at IS NULL
+ AND ` + savedObservationWhere()
+}
 
-func normalizedMemberContacts(ctx context.Context, q *loggedTx, members []int64) ([]personCreateContactPoint, error) {
+// Older Teams imports kept unverified claims without a source reference.
+// Only verified resolution also set the participant's primary email.
+func savedObservationWhere() string {
+	return FullObservationWhere("o") + ` AND COALESCE(o.source_ref,'') <> '` + unverifiedEmailRef + `'
+ AND NOT (o.address_kind='email' AND o.source_ref IS NULL AND EXISTS (
+ SELECT 1 FROM sources src JOIN participants member ON member.id=o.participant_id
+ WHERE src.id=o.source_id AND src.source_type='teams' AND COALESCE(LOWER(member.email_address),'')<>o.normalized_value))`
+}
+
+func (s *Store) normalizedMemberContacts(ctx context.Context, q *loggedTx, members []int64) ([]personCreateContactPoint, error) {
 	placeholders, args := sortedIDPlaceholders(members)
-	rows, err := q.QueryContext(ctx, `SELECT kind, value FROM (`+observedContacts+`) o WHERE participant_id IN (`+placeholders+`)`, args...)
+	rows, err := q.QueryContext(ctx, `SELECT kind, value FROM (`+s.observedContacts()+`) o WHERE participant_id IN (`+placeholders+`)`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -134,36 +149,42 @@ func normalizedMemberContacts(ctx context.Context, q *loggedTx, members []int64)
 	return points, rows.Err()
 }
 
+func (s *Store) savedContactObservations(kind ContactAddressKind, value string, extra []contactOwner) (string, []any) {
+	observed := `SELECT participant_id FROM (` + s.observedContacts() + `) eligible WHERE kind = ? AND value = ?`
+	args := []any{kind, value}
+	if participants := extra; len(participants) > 0 {
+		ids := make([]int64, len(participants))
+		for i, participant := range participants {
+			ids[i] = participant.id
+		}
+		placeholders, values := sortedIDPlaceholders(ids)
+		observed += " UNION ALL SELECT id FROM participants WHERE id IN (" + placeholders + ")"
+		args = append(args, values...)
+	}
+	return observed, args
+}
+
 // savedContactOwner returns a single owner across the whole component.
 // Imported points can rule out a match but cannot establish one on their own.
-func savedContactOwner(ctx context.Context, q *loggedTx, members []int64, formatted *serviceFormattedContactOwners) (int64, error) {
+func (s *Store) savedContactOwner(ctx context.Context, q *loggedTx, members []int64, formatted *serviceFormattedContactOwners) (int64, bool, error) {
 	var owner int64
 	var eligible bool
-	points, err := normalizedMemberContacts(ctx, q, members)
+	points, err := s.normalizedMemberContacts(ctx, q, members)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	for _, point := range points {
 		kind, value := point.kind, point.normalized
 		if formatted.persons == nil {
 			formatted.persons = make(map[string][]contactOwner)
 			formatted.participants = make(map[string][]contactOwner)
-			if err := formatted.load(ctx, q, []personCreateContactPoint{{kind: ContactAddressPhone}, {kind: ContactAddressEmail}}); err != nil {
-				return 0, err
+			if err := formatted.loadWhere(ctx, q, []personCreateContactPoint{{kind: ContactAddressPhone}, {kind: ContactAddressEmail}}, savedObservationWhere()); err != nil {
+				return 0, false, err
 			}
 		}
 		key := serviceFormattedContactKey(kind, value)
 		match, args := personCreateCuratedMatch(kind, value)
-		observed, observedArgs := personCreateObservedMatches(kind, value)
-		if participants := formatted.participants[key]; len(participants) > 0 {
-			ids := make([]int64, len(participants))
-			for i, participant := range participants {
-				ids[i] = participant.id
-			}
-			placeholders, values := sortedIDPlaceholders(ids)
-			observed += " UNION ALL SELECT id, 'observation' FROM participants WHERE id IN (" + placeholders + ")"
-			observedArgs = append(observedArgs, values...)
-		}
+		observed, observedArgs := s.savedContactObservations(kind, value, formatted.participants[key])
 		var first, last, saved sql.NullInt64
 		err = q.QueryRowContext(ctx, `SELECT MIN(person_id), MAX(person_id), MAX(saved) FROM (
 			SELECT c.person_id, CASE WHEN `+savedPoint+` THEN 1 ELSE 0 END AS saved
@@ -173,11 +194,11 @@ func savedContactOwner(ctx context.Context, q *loggedTx, members []int64, format
 			JOIN (`+observed+`) o ON o.participant_id = pp.participant_id
 		) owners`, append(args, observedArgs...)...).Scan(&first, &last, &saved)
 		if err != nil {
-			return 0, err
+			return 0, false, err
 		}
 		for _, other := range formatted.persons[key] {
 			if owner != 0 && other.id != owner {
-				return 0, nil
+				return 0, true, nil
 			}
 			owner = other.id
 		}
@@ -185,15 +206,15 @@ func savedContactOwner(ctx context.Context, q *loggedTx, members []int64, format
 			continue
 		}
 		if first.Int64 != last.Int64 || owner != 0 && owner != first.Int64 {
-			return 0, nil
+			return 0, true, nil
 		}
 		owner = first.Int64
 		eligible = eligible || saved.Int64 == 1
 	}
 	if !eligible {
-		return 0, nil
+		return 0, false, nil
 	}
-	return owner, nil
+	return owner, false, nil
 }
 
 // AttachSavedContacts retries unmatched senders after each successful import.
@@ -206,17 +227,19 @@ func (s *Store) AttachSavedContacts(ctx context.Context) {
 	}
 }
 
-const savedContactCandidates = `WITH saved AS (
+func (s *Store) savedContactCandidates() string {
+	return `WITH saved AS (
         SELECT c.address_kind, c.normalized_value FROM person_contact_points c
         WHERE c.active_until IS NULL AND c.superseded_at IS NULL AND ` + savedPoint + `
     )
-    SELECT o.participant_id FROM (` + observedContacts + `) o
+    SELECT o.participant_id FROM (` + s.observedContacts() + `) o
     JOIN saved c ON c.address_kind = o.kind AND c.normalized_value = o.value
     WHERE NOT EXISTS (SELECT 1 FROM person_participants WHERE participant_id = o.participant_id)
     GROUP BY o.participant_id`
+}
 
 func (s *Store) attachSavedContacts(ctx context.Context) error {
-	rows, err := s.db.QueryContext(ctx, savedContactCandidates)
+	rows, err := s.db.QueryContext(ctx, s.savedContactCandidates())
 	if err != nil {
 		return err
 	}
@@ -225,7 +248,7 @@ func (s *Store) attachSavedContacts(ctx context.Context) error {
 	if err != nil || len(candidates) == 0 {
 		return err
 	}
-	return s.withAttributionTxContext(ctx, attributionLock{Exclusive: true}, func(tx *loggedTx) error {
+	return s.withPolicyAttributionTxContext(ctx, func(tx *loggedTx) error {
 		if err := s.lockParticipantDirectoryMutationTxContext(ctx, tx); err != nil {
 			return err
 		}
@@ -243,7 +266,7 @@ func (s *Store) attachSavedContacts(ctx context.Context) error {
 			if len(bound) != 0 {
 				continue
 			}
-			owner, err := savedContactOwner(ctx, tx, members, &formatted)
+			owner, _, err := s.savedContactOwner(ctx, tx, members, &formatted)
 			if err != nil {
 				return err
 			}

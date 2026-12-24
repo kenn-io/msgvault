@@ -517,7 +517,7 @@ func (s *Store) RecordContactObservationContext(
 // conversation-policy and attribution locks and has already checked that the
 // room is Full.
 func (s *Store) recordProviderEmailObservationTx(
-	ctx context.Context, tx *loggedTx, participantID, sourceID, roomID int64, email string,
+	ctx context.Context, tx *loggedTx, participantID, sourceID, roomID int64, email string, sourceRef *string,
 ) error {
 	normalized, err := NormalizeServiceValue(nil, ContactAddressEmail, email)
 	if err != nil {
@@ -542,13 +542,13 @@ func (s *Store) recordProviderEmailObservationTx(
 	}
 	observation, err := findParticipantObservationTx(
 		ctx, tx, participantID, &sourceID, ContactAddressEmail, nil, nil, nil,
-		normalized, nil, nil,
+		normalized, nil, sourceRef,
 	)
 	if errors.Is(err, ErrProfileValueNotFound) {
 		envelope, envelopeErr := resolveProfileEnvelopeForOwnerTx(
 			ctx, tx, "participant_contact_observations", "participant_id", "address_kind",
 			participantID, ContactAddressEmail,
-			ValueEnvelopeInput{Source: ProvenanceArchiveObservation},
+			ValueEnvelopeInput{Source: ProvenanceArchiveObservation, SourceRef: sourceRef},
 		)
 		if envelopeErr != nil {
 			return envelopeErr

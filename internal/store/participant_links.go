@@ -383,6 +383,29 @@ func (s *Store) restoreConfirmedMembershipsTx(ctx context.Context, tx *loggedTx,
 	return true, nil
 }
 
+func confirmLinkMembership(ctx context.Context, tx *loggedTx, candidate int64) (bool, error) {
+	if candidate == 0 {
+		return true, nil
+	}
+	var decidedBy string
+	err := tx.QueryRowContext(ctx, `SELECT COALESCE(decided_by, 'system') FROM identity_match_candidates WHERE id = ?`, candidate).Scan(&decidedBy)
+	return decidedBy != string(AttributeOwnershipSystem), err
+}
+
+func (s *Store) checkLinkOwner(ctx context.Context, tx *loggedTx, confirmed bool, person int64, members []int64) error {
+	if confirmed {
+		return nil
+	}
+	owner, ambiguous, err := s.savedContactOwner(ctx, tx, members, &serviceFormattedContactOwners{})
+	if err != nil {
+		return err
+	}
+	if ambiguous || person != 0 && owner != 0 && owner != person {
+		return ErrPersonBindingConflict
+	}
+	return nil
+}
+
 // linkParticipantsContextGuardedOwned is the guarded link transaction with an
 // optional identity-match-candidate owner. A zero owner preserves the
 // ordinary user/import link path. The owner is written with the edge itself,
@@ -409,13 +432,9 @@ func (s *Store) linkParticipantsContextGuardedOwned(
 				return err
 			}
 		}
-		confirmMembership := ownerCandidateID == 0
-		if ownerCandidateID != 0 {
-			var decidedBy string
-			if err := tx.QueryRowContext(ctx, `SELECT COALESCE(decided_by, 'system') FROM identity_match_candidates WHERE id = ?`, ownerCandidateID).Scan(&decidedBy); err != nil {
-				return err
-			}
-			confirmMembership = decidedBy != string(AttributeOwnershipSystem)
+		confirmMembership, err := confirmLinkMembership(ctx, tx, ownerCandidateID)
+		if err != nil {
+			return err
 		}
 		if err := s.verifyParticipantsExistTxContext(ctx, tx, lo, hi); err != nil {
 			return err
@@ -509,6 +528,9 @@ func (s *Store) linkParticipantsContextGuardedOwned(
 				return nil
 			}
 			return ErrAlreadyLinked
+		}
+		if err := s.checkLinkOwner(ctx, tx, confirmMembership, personID, unionMembers); err != nil {
+			return err
 		}
 		var insertErr error
 		if ownerCandidateID > 0 {

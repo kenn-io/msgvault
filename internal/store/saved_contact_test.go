@@ -6,6 +6,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
@@ -178,7 +179,7 @@ func TestSavedContactIdentifierSurvivesUnrelatedEdit(t *testing.T) {
 	st, ctx := f.Store, t.Context()
 	const email = "dana@example.com"
 	owner := curatedContact(f, store.ContactAddressEmail, email)
-	id, err := st.EnsureParticipantByIdentifierContext(ctx, "beeper", strings.ToUpper(email), "Dana")
+	id, err := st.EnsureParticipantByIdentifierContext(ctx, "imessage", strings.ToUpper(email), "Dana")
 	require.NoError(t, err)
 	// Twilio and Bland complete their runs without replacing the cursor.
 	require.NoError(t, st.CompleteSyncAndPreserveSourceCursorContext(ctx, f.StartSync(), f.Source.ID, ""))
@@ -250,11 +251,77 @@ func TestSavedContactAttachedEmailConflict(t *testing.T) {
 	_, _, err := st.CreatePersonFromParticipantWithDisplayNameContext(ctx, id, nil)
 	require.NoError(t, err)
 	curatedContact(f, store.ContactAddressEmail, email)
-	sender, err := st.EnsureParticipantByIdentifierContext(ctx, "beeper", strings.ToUpper(email), "Dana")
+	sender, err := st.EnsureParticipantByIdentifierContext(ctx, "imessage", strings.ToUpper(email), "Dana")
 	require.NoError(t, err)
 	require.NotEqual(t, id, sender)
 	require.NoError(t, st.CompleteSync(f.StartSync(), ""))
 	owner, err := st.PersonForParticipantsContext(ctx, []int64{sender})
 	require.NoError(t, err)
 	assert.Nil(t, owner)
+}
+
+func TestSavedContactFormattedObservationOnly(t *testing.T) {
+	f := storetest.New(t)
+	owner := curatedContact(f, store.ContactAddressPhone, "+12025550143")
+	telegramObservedPhone(f, store.ContactAddressPhone, "+1 202 555 0143")
+	id := f.EnsureParticipant("primary@example.org", "Existing Example", "example.org")
+	require.NoError(t, f.Store.CompleteSync(f.StartSync(), ""))
+	assertSavedOwner(t, f.Store, id, owner)
+}
+
+func TestSavedContactAutomaticConflict(t *testing.T) {
+	f := storetest.New(t)
+	st, ctx := f.Store, t.Context()
+	owner := curatedContact(f, store.ContactAddressPhone, "+12025550143")
+	other := curatedContact(f, store.ContactAddressEmail, "other@example.org")
+	id, err := st.EnsureParticipantByPhone(ctx, "+12025550143", "Dana", "imessage")
+	require.NoError(t, err)
+	require.NoError(t, st.CompleteSync(f.StartSync(), ""))
+	email := f.EnsureParticipant("other@example.org", "Other", "example.org")
+	candidate := upsertPairCandidate(t, st, id, email, store.IdentityMatchStableProviderID)
+	_, _, err = st.AcceptIdentityMatchCandidateContext(ctx, candidate.ID, "system", new("stable provider ID"))
+	assert.ErrorIs(t, err, store.ErrPersonBindingConflict)
+	require.NoError(t, st.CompleteSync(f.StartSync(), ""))
+	assertSavedOwner(t, st, id, owner)
+	assertSavedOwner(t, st, email, other)
+}
+
+func TestSavedContactRoomEvidence(t *testing.T) {
+	for _, scenario := range []string{"cold", "unverified"} {
+		t.Run(scenario, func(t *testing.T) {
+			st, source, room, _, _ := policyObservationFixture(t)
+			ctx := t.Context()
+			const email = "member@example.org"
+			_, err := st.CreateStandalonePersonContext(ctx, store.PersonCreateInput{Name: "Dana", Emails: []store.PersonCreateContact{{Value: email}}})
+			require.NoError(t, err)
+			input := store.ConversationParticipantIdentity{IdentifierType: "beeper", IdentifierValue: "member", Email: email}
+			if scenario == "unverified" {
+				_, err = st.DB().ExecContext(ctx, st.Rebind("UPDATE sources SET source_type='teams' WHERE id=?"), source)
+				require.NoError(t, err)
+				input.IdentifierType, input.Email, input.UnverifiedEmail = "teams", "", email
+			}
+			member, err := st.ResolveConversationParticipantContext(ctx, room, input)
+			require.NoError(t, err)
+			if scenario == "cold" {
+				require.NoError(t, st.SetConversationPolicyOverride(ctx, source, "full", conversationpolicy.Cold))
+			}
+			evidence, err := st.ListParticipantObservationsContext(ctx, member.ParticipantID, true)
+			require.NoError(t, err)
+			require.Contains(t, observationEmails(evidence), email)
+			st.AttachSavedContacts(ctx)
+			p, err := st.PersonForParticipantsContext(ctx, []int64{member.ParticipantID})
+			require.NoError(t, err)
+			assert.Nil(t, p)
+		})
+	}
+}
+
+func observationEmails(observations []store.ParticipantContactObservation) []string {
+	var emails []string
+	for _, observation := range observations {
+		if observation.AddressKind == store.ContactAddressEmail {
+			emails = append(emails, observation.NormalizedValue)
+		}
+	}
+	return emails
 }
