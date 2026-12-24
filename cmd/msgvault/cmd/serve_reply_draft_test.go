@@ -1332,7 +1332,7 @@ func TestIMAPDraftSentName(t *testing.T) {
 	require.NoError(t, err)
 	conversation, err := f.store.EnsureConversation(t.Context(), f.source.ID, "sent", "Sent")
 	require.NoError(t, err)
-	for i, name := range []string{"Ann Lee", "Ann Lee", "Other", "Spoof", "Spoof", "Spoof"} {
+	for i, name := range []string{"Ann\tLee", "Ann\tLee", "Other", "Spoof", "Spoof", "Spoof"} {
 		m := &store.Message{ConversationID: conversation, SourceID: f.source.ID, SourceMessageID: fmt.Sprintf("INBOX|%d", 100+i), MessageType: store.MessageTypeEmail, SenderID: sql.NullInt64{Int64: id, Valid: true}}
 		var metadata *sql.NullString
 		if i < 3 {

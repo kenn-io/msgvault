@@ -694,5 +694,5 @@ func (s *Store) SentDisplayName(ctx context.Context, sourceID int64, email strin
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
-	return name, err
+	return strings.Join(strings.Fields(name), " "), err
 }

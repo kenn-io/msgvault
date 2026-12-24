@@ -486,3 +486,8 @@ func TestRichDraftDeleteParentItem(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "<ul><li>Two</li></ul>", got)
 }
+
+func TestDraftHTMLAppendAfterBoldLine(t *testing.T) {
+	_, err := editDraftHTML("<p><b>Note</b></p><p>Bye</p>", "*Note*\n\nBye", "*Note* more\n\nBye")
+	require.ErrorContains(t, err, "touches formatting")
+}

@@ -612,7 +612,7 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 		}
 		pos := edit.Start
 		for {
-			if i == len(spans) || spans[i].start > pos {
+			if i == len(spans) || spans[i].start > pos || (edit.Start == edit.End && spans[i].layout && spans[i].start == pos) {
 				return "", formatting
 			}
 			span := &spans[i]
