@@ -206,6 +206,12 @@ func cardDAVConflictBookAllowsMutation(book CardDAVAddressBook, operation CardDA
 	return capability == nil || *capability
 }
 
+// RemoteChanged reports whether the card in the address book is another one than
+// the user compared, so that their choice does not apply to it.
+func (c *CardDAVConflict) RemoteChanged(etag string, tombstone bool) bool {
+	return tombstone != c.RemoteTombstone || !tombstone && etag != c.RemoteETag
+}
+
 func (s *Store) PrepareCardDAVConflictLocalContext(
 	ctx context.Context, plan CardDAVConflictLocalPlan,
 ) (*CardDAVPublication, error) {
@@ -271,7 +277,10 @@ func (s *Store) PrepareCardDAVConflictLocalContext(
 		if snapshot.Fingerprint != conflict.LocalHash {
 			return ErrCardDAVConflictStale
 		}
-		if conflict.ApprovedConflictRevision != nil && (conflict.RemoteTombstone != plan.RemoteTombstone || conflict.RemoteETag != plan.RemoteETag) {
+		if conflict.RemoteChanged(plan.RemoteETag, plan.RemoteTombstone) {
+			if conflict.ApprovedConflictRevision == nil {
+				return ErrCardDAVConflictStale
+			}
 			return ErrCardDAVReviewStale
 		}
 		if mapping.MappingRevision != plan.ExpectedMappingRevision {
@@ -416,6 +425,9 @@ func (s *Store) PrepareCardDAVConflictLocalTombstoneContext(
 			prepared = cardDAVPublicationFromConflict(conflict)
 			prepared.RecoveryOnly = true
 			return nil
+		}
+		if conflict.RemoteChanged(remote.RemoteETag, false) {
+			return ErrCardDAVConflictStale
 		}
 		if !cardDAVConflictBookAllowsMutation(book, CardDAVMutationDelete) {
 			return ErrCardDAVNoWriteTarget

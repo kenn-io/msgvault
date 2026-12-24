@@ -431,6 +431,10 @@ func (s *Service) resolveConflictKeepLocal(
 			_, err = s.store.SweepResolvedCardDAVConflictsContext(operationCtx, time.Now())
 			return err
 		}
+		if !tombstone && remote.RemoteETag != conflict.RemoteETag {
+			// The next sync brings the new card into the comparison.
+			return store.ErrCardDAVConflictStale
+		}
 		if !tombstone {
 			pending, prepareErr := s.store.PrepareCardDAVConflictLocalTombstoneContext(
 				operationCtx, conflict.ID, conflict.MappingRevision, expectedRevision, remote)
@@ -450,7 +454,7 @@ func (s *Service) resolveConflictKeepLocal(
 		_, err = s.store.SweepResolvedCardDAVConflictsContext(operationCtx, time.Now())
 		return err
 	}
-	if conflict.ApprovedConflictRevision != nil && (tombstone != conflict.RemoteTombstone || remote.RemoteETag != conflict.RemoteETag) {
+	if conflict.RemoteChanged(remote.RemoteETag, tombstone) {
 		source, err := s.store.LoadCardDAVConflictReviewSourceContext(operationCtx, conflict.ID)
 		if err != nil {
 			return err
@@ -469,6 +473,9 @@ func (s *Service) resolveConflictKeepLocal(
 				if _, err := s.store.RecordCardDAVConflictContext(operationCtx, capture); err != nil {
 					return err
 				}
+			}
+			if conflict.ApprovedConflictRevision == nil {
+				return store.ErrCardDAVConflictStale
 			}
 			return store.ErrCardDAVReviewStale
 		}

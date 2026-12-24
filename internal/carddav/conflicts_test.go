@@ -984,6 +984,14 @@ func TestConditional412CapturesConflictAndKeepLocalRefetchesCurrentETag(t *testi
 		is_write_target = FALSE, is_subscribed = TRUE, can_update = TRUE WHERE id = ?`), book.ID)
 	require.NoError(err)
 
+	require.ErrorIs(service.ResolveConflict(t.Context(), conflictErr.ID, ResolutionKeepLocal), store.ErrCardDAVConflictStale)
+	fixture.mu.Lock()
+	assert.Equal(putsBeforeBlockedRetry, fixture.puts, "the user has not seen this card yet")
+	fixture.mu.Unlock()
+	refreshed, err := st.GetCardDAVConflictContext(t.Context(), conflictErr.ID)
+	require.NoError(err)
+	assert.Equal(conflictCard("person", "Alice Even Newer"), refreshed.RemoteBody, "the comparison shows the new card")
+
 	service.dav().client.requestTimeout = 250 * time.Millisecond //nolint:kennlint // deadlinetest: the fixture withholds the mutation response until expiry to test recovery without replay
 	require.Error(service.ResolveConflict(t.Context(), conflictErr.ID, ResolutionKeepLocal))
 	fixture.mu.Lock()
@@ -1203,6 +1211,37 @@ func TestKeepLocalTombstoneTimeoutPersistsIntentAndRecoversWithoutReplay(t *test
 	resolved, err := st.GetCardDAVConflictContext(t.Context(), conflict.ID)
 	require.NoError(err)
 	assert.Equal(store.CardDAVConflictResolved, resolved.Status)
+}
+
+func TestKeepLocalDeletionSparesCardThatChangedAfterReview(t *testing.T) {
+	t.Parallel()
+	assert := assert.New(t)
+	require := require.New(t)
+
+	fixture := &conflictMutationServer{syncToken: "token-after-edit"}
+	service, st, book, _, conflict := seedLocalTombstoneConflict(t, fixture)
+	_, err := st.DB().Exec(st.Rebind(`UPDATE carddav_address_books
+		SET supports_sync_collection = TRUE WHERE id = ?`), book.ID)
+	require.NoError(err)
+	newer := conflictCard("person", "Alice Edited Again")
+	fixture.mu.Lock()
+	fixture.body, fixture.etag = newer, `"remote-newer"`
+	fixture.mu.Unlock()
+
+	require.ErrorIs(service.ResolveConflict(t.Context(), conflict.ID, ResolutionKeepLocal), store.ErrCardDAVConflictStale)
+	fixture.mu.Lock()
+	assert.Zero(fixture.deletes)
+	fixture.mu.Unlock()
+
+	_, err = service.Sync(t.Context(), SyncOptions{Full: true})
+	require.NoError(err)
+	refreshed, err := st.GetCardDAVConflictContext(t.Context(), conflict.ID)
+	require.NoError(err)
+	assert.Equal(newer, refreshed.RemoteBody, "a sync shows the new card in the comparison")
+	require.NoError(service.ResolveConflict(t.Context(), conflict.ID, ResolutionKeepLocal))
+	fixture.mu.Lock()
+	assert.Equal(1, fixture.deletes)
+	fixture.mu.Unlock()
 }
 
 func TestPullTombstoneCompletesTimedOutKeepLocalWithoutDeleteReplay(t *testing.T) {
