@@ -1432,6 +1432,8 @@ func (s *Server) writeCardDAVOperationError(
 		writeError(w, http.StatusConflict, "carddav_conflict_stale", "CardDAV conflict changed; refresh before trying again")
 	case errors.Is(err, carddav.ErrCardDAVConflictPending):
 		writeError(w, http.StatusConflict, "carddav_conflict_pending", "Resolve the existing CardDAV conflict before trying again")
+	case errors.Is(err, store.ErrCardDAVResourceAmbiguous):
+		writeError(w, http.StatusConflict, "carddav_resource_ambiguous", "This person is linked to more than one address book card. Split the merge in their merge history, then publish again.")
 	case errors.Is(err, store.ErrCardDAVPublicationPending):
 		writeError(w, http.StatusConflict, "carddav_publication_pending", "CardDAV publication is pending; refresh before trying again")
 	case errors.Is(err, store.ErrCardDAVInferenceReviewRequired):
@@ -1448,7 +1450,6 @@ func (s *Server) writeCardDAVOperationError(
 		errors.Is(err, store.ErrCardDAVReadOnlyAddressBook),
 		errors.Is(err, store.ErrCardDAVRoleChangePending),
 		errors.Is(err, store.ErrCardDAVPublicationMismatch),
-		errors.Is(err, store.ErrCardDAVResourceAmbiguous),
 		errors.Is(err, store.ErrCardDAVNoWriteTarget):
 		writeError(w, http.StatusConflict, "conflict", message)
 	case errors.Is(err, store.ErrCardDAVRetryAfter):

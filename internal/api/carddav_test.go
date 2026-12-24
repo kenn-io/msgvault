@@ -1326,6 +1326,15 @@ func TestCardDAVMutationPendingErrorsHaveStable409Codes(t *testing.T) {
 	}
 }
 
+func TestCardDAVPublishAmbiguousResource(t *testing.T) {
+	t.Parallel()
+	resp := cardDAVRouteResponse(t, cardDAVErrorFixture{mutateErr: store.ErrCardDAVResourceAmbiguous}, http.MethodPost,
+		"/api/v1/carddav/publications/7", "")
+	require.Equal(t, http.StatusConflict, resp.Code, resp.Body.String())
+	assert.Contains(t, resp.Body.String(), `"error":"carddav_resource_ambiguous"`)
+	assert.Contains(t, resp.Body.String(), "This person is linked to more than one address book card. Split the merge in their merge history, then publish again.")
+}
+
 func TestCardDAVPublicationTooLargeResponses(t *testing.T) {
 	t.Parallel()
 	document := OpenAPIDocument()
