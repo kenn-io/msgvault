@@ -2,7 +2,9 @@ package synctechsms
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -21,9 +23,17 @@ func TestImportPathCancelAfterMessageCommitRecomputesStats(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
 	f := storetest.New(t)
 	dir := t.TempDir()
-	writeFile(t, filepath.Join(dir, "messages.xml"), `<smses count="1">
-  <sms address="+15551234567" date="1717214400000" type="1" body="row saved before cancel" read="1" status="-1" contact_name="Alice" />
-</smses>`)
+	var xml strings.Builder
+	xml.WriteString(`<smses count="51">`)
+	// Text-only MMS share the SMS batch even with attachment capture on.
+	for j := range 2 {
+		fmt.Fprintf(&xml, `<mms date="1717214460000" msg_box="2" m_id="mms-%d"><parts><part ct="text/plain" text="body" /></parts><addrs><addr address="+15551234567" type="151" /></addrs></mms>`, j)
+	}
+	for j := range 49 {
+		fmt.Fprintf(&xml, `<sms address="+15551234567" date="1717214400000" type="1" body="message %d" read="1" status="-1" contact_name="Alice" />`, j)
+	}
+	xml.WriteString("</smses>")
+	writeFile(t, filepath.Join(dir, "messages.xml"), xml.String())
 
 	queryCtx := context.WithoutCancel(t.Context())
 	ctx, cancel := context.WithCancel(t.Context())
@@ -34,7 +44,7 @@ func TestImportPathCancelAfterMessageCommitRecomputesStats(t *testing.T) {
 		return count > 0
 	})
 
-	imp := NewImporter(f.Store, ImportOptions{OwnerPhone: "+15550000001", IncludeSMS: true})
+	imp := NewImporter(f.Store, ImportOptions{OwnerPhone: "+15550000001", IncludeSMS: true, IncludeMMS: true, IncludeAttachments: true, AttachmentsDir: t.TempDir()})
 	_, err := imp.ImportPath(ctx, dir)
 	require.ErrorIs(err, context.Canceled)
 	require.True(canceled(), "the cancel must land after the message commits")
@@ -42,16 +52,16 @@ func TestImportPathCancelAfterMessageCommitRecomputesStats(t *testing.T) {
 	var messageCount int
 	require.NoError(f.Store.DB().QueryRowContext(t.Context(),
 		`SELECT COALESCE(MAX(message_count), 0) FROM conversations`).Scan(&messageCount))
-	assert.Equal(1, messageCount, "conversation message_count")
+	assert.Equal(50, messageCount, "conversation message_count")
 	var status string
 	require.NoError(f.Store.DB().QueryRowContext(t.Context(), `SELECT status FROM sync_runs`).Scan(&status))
 	assert.Equal(store.SyncStatusFailed, status)
 	var rawCount int
 	require.NoError(f.Store.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM message_raw`).Scan(&rawCount))
-	require.Zero(rawCount)
+	require.Equal(50, rawCount)
 	summary, err := imp.ImportPath(t.Context(), dir)
 	require.NoError(err)
-	assert.Zero(summary.SMSImported)
+	assert.Equal(1, summary.SMSImported)
 }
 
 // Ctrl-C right after an SMS's last recipient row commits must not leave
