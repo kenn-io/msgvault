@@ -56,6 +56,7 @@
 <style>
   .coverage {
     display: flex;
+    flex-wrap: wrap;
     min-height: 28px;
     align-items: center;
     gap: var(--space-3);
