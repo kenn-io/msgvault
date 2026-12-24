@@ -21,3 +21,7 @@ type CollectionScopeLister interface {
 type CollectionScopeGetter interface {
 	GetCollectionScope(ctx context.Context, name string) (CollectionScope, error)
 }
+
+type SourceLookup interface {
+	SourceExists(context.Context, int64) (bool, error)
+}

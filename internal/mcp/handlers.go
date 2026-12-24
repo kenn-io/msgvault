@@ -1029,7 +1029,11 @@ func (h *handlers) searchMessageBodiesHybrid(
 	_, hasCollection := args["collection"]
 	_, hasSourceID := args[toolArgSourceID]
 	if hasCollection || hasSourceID {
-		selection, err = h.resolveReadSelection(ctx, account, args)
+		if hasSourceID && h.hybridSearcher != nil {
+			selection, err = forwardedSourceSelection(account, args)
+		} else {
+			selection, err = h.resolveReadSelection(ctx, account, args)
+		}
 		if err != nil {
 			if result, ok := searchDeadlineToolError(ctx, err, ToolSemanticSearchMessages, mode, true, limit, h.hybridSearcher != nil, searchPhaseDiagnostics{
 				Phase:  "filter",
@@ -1557,7 +1561,7 @@ func (h *handlers) findSimilarMessagesViaSearcher(ctx context.Context, req toolR
 	var account string
 	var accountScopes []search.AccountScope
 	if _, ok := args[toolArgSourceID]; ok {
-		selection, err = h.resolveReadSelection(ctx, rawAccount, args)
+		selection, err = forwardedSourceSelection(rawAccount, args)
 	} else {
 		account, accountScopes, err = h.resolveForwardedAccount(ctx, rawAccount)
 	}

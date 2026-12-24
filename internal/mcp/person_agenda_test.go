@@ -94,12 +94,19 @@ func TestPersonAgendaErrors(t *testing.T) {
 	require.ErrorAs(t, err, new(*internalError))
 	assert.ErrorIs(t, err, context.DeadlineExceeded)
 
+	local := &daemonclient.LocalDaemonUnavailableError{}
+	h.personAgendaBackend = &recordingPersonAgendaBackend{err: local}
+	r := runToolExpectError(t, ToolGetPersonAgenda, h.getPersonAgenda, map[string]any{"person_id": float64(7)})
+	assert.Contains(t, resultText(t, r), local.Error())
+
 	for _, tc := range []struct {
 		status int
 		code   string
 		want   string
 	}{
 		{503, "task_integration_unavailable", "kata_unavailable"},
+		{400, "task_request_rejected", "kata_request_rejected"},
+		{422, "unsafe_task_metadata", "unsafe_task_metadata"},
 		{404, "person_profile_not_found", "person_profile_not_found"},
 	} {
 		t.Run(tc.code, func(t *testing.T) {

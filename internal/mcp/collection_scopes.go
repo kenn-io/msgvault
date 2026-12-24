@@ -46,26 +46,50 @@ func (h *handlers) listMessageCollections(ctx context.Context, _ toolRequest) (*
 	return jsonResult(out)
 }
 
+func forwardedSourceSelection(account string, args map[string]any) (accountSelection, error) {
+	_, hasCollection := args["collection"]
+	if account != "" || hasCollection {
+		return accountSelection{}, &expectedHandlerError{message: "source_id, account, and collection are mutually exclusive; pass only one"}
+	}
+	id, err := positiveInt64Arg(args, toolArgSourceID)
+	if err != nil {
+		return accountSelection{}, &expectedHandlerError{message: err.Error()}
+	}
+	return accountSelection{sourceID: &id}, nil
+}
+
+func (h *handlers) sourceExists(ctx context.Context, id int64) (bool, error) {
+	if lookup, ok := h.engine.(query.SourceLookup); ok {
+		return lookup.SourceExists(ctx, id)
+	}
+	accounts, err := h.engine.ListAccounts(ctx)
+	if err != nil {
+		return false, err
+	}
+	for _, source := range accounts {
+		if source.ID == id {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func (h *handlers) resolveReadSelection(ctx context.Context, account string, args map[string]any) (accountSelection, error) {
 	_, hasCollection := args["collection"]
 	if _, ok := args[toolArgSourceID]; ok {
-		if account != "" || hasCollection {
-			return accountSelection{}, &expectedHandlerError{message: "source_id, account, and collection are mutually exclusive; pass only one"}
-		}
-		id, err := positiveInt64Arg(args, toolArgSourceID)
+		selection, err := forwardedSourceSelection(account, args)
 		if err != nil {
-			return accountSelection{}, &expectedHandlerError{message: err.Error()}
+			return accountSelection{}, err
 		}
-		accounts, err := h.engine.ListAccounts(ctx)
+		id := *selection.sourceID
+		found, err := h.sourceExists(ctx, id)
 		if err != nil {
-			return accountSelection{}, newInternalError("list accounts", err)
+			return accountSelection{}, newInternalError("look up source", err)
 		}
-		for _, source := range accounts {
-			if source.ID == id {
-				return accountSelection{sourceID: &id}, nil
-			}
+		if !found {
+			return accountSelection{}, &expectedHandlerError{message: fmt.Sprintf("source not found: %d", id)}
 		}
-		return accountSelection{}, &expectedHandlerError{message: fmt.Sprintf("source not found: %d", id)}
+		return selection, nil
 	}
 	if !hasCollection {
 		return h.resolveAccount(ctx, account)

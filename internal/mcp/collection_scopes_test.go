@@ -54,6 +54,11 @@ func TestCollectionScopesFilterRealMessageReads(t *testing.T) {
 	require.NoError(err)
 	second := storetest.NewMessage(other.ID, convID).WithSourceMessageID("other").WithSubject("collection fixture").Create(t, f.Store)
 	e := &collectionTestEngine{Engine: query.NewEngine(f.Store.DB(), f.Store.IsPostgreSQL()), collections: []query.CollectionScope{{Name: "one", SourceIDs: []int64{f.Source.ID}}, {Name: "empty", SourceIDs: []int64{}}, {Name: "both", SourceIDs: []int64{f.Source.ID, other.ID}}}}
+	local := newTestHandlers(e.Engine)
+	_, err = local.resolveReadSelection(t.Context(), "", map[string]any{"source_id": float64(other.ID)})
+	require.NoError(err)
+	_, err = local.resolveReadSelection(t.Context(), "", map[string]any{"source_id": float64(99999)})
+	require.ErrorContains(err, "source not found: 99999")
 	h := newTestHandlers(e)
 	for _, tc := range []struct {
 		name string
@@ -172,7 +177,7 @@ func TestSemanticCollectionForwardedToHybridSearcher(t *testing.T) {
 }
 
 func TestSearchMessagesForwardsSourceID(t *testing.T) {
-	h := newTestHandlers(&querytest.MockEngine{Accounts: []query.AccountInfo{{ID: 7}}})
+	h := newTestHandlers(&querytest.MockEngine{})
 	h.hybridSearcher = hybridSearcherFunc(func(_ context.Context, req HybridSearchRequest) (*HybridSearchResult, error) {
 		assert.Equal(t, new(int64(7)), req.SourceID)
 		return &HybridSearchResult{}, nil

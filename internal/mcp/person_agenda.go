@@ -129,12 +129,17 @@ func (h *handlers) getPersonAgenda(ctx context.Context, req toolRequest) (*toolR
 	if err != nil {
 		var coded daemonAPIErrorCoder
 		if errors.As(err, &coded) {
-			if coded.APIErrorCode() == "task_integration_unavailable" {
+			switch coded.APIErrorCode() {
+			case "task_integration_unavailable":
 				return toolErrorResult("kata_unavailable"), nil
+			case "task_request_rejected":
+				return toolErrorResult("kata_request_rejected"), nil
 			}
-			return toolErrorResult(daemonclient.SafeMCPError(err).Error()), nil
 		}
-		return nil, newInternalError("list person agenda", err)
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+			return nil, newInternalError("list person agenda", err)
+		}
+		return toolErrorResult(daemonclient.SafeMCPError(err).Error()), nil
 	}
 	items := make([]personAgendaItem, 0, len(result.Items))
 	for _, item := range result.Items {

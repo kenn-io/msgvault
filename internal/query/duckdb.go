@@ -2164,6 +2164,13 @@ func (e *DuckDBEngine) ListVirtualAccounts(ctx context.Context) (map[int64][]sto
 	return map[int64][]store.VirtualAccount{}, nil
 }
 
+func (e *DuckDBEngine) SourceExists(ctx context.Context, id int64) (bool, error) {
+	if e.sqliteEngine == nil {
+		return false, errors.New("SourceExists requires SQLite: pass sqliteDB to NewDuckDBEngine")
+	}
+	return e.sqliteEngine.SourceExists(ctx, id)
+}
+
 // ListAccounts returns accounts from the direct SQLite connection.
 func (e *DuckDBEngine) ListAccounts(ctx context.Context) ([]AccountInfo, error) {
 	if e.sqliteEngine == nil {
