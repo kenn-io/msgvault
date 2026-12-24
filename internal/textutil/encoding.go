@@ -214,18 +214,17 @@ func StripImportControlsLine(s string) string {
 	return StripImportControls(strings.ReplaceAll(strings.ReplaceAll(s, "\r", " "), "\n", " "))
 }
 
+var importEscapePrefixes = strings.NewReplacer("\x1bP", "", "\x1b_", "", "\x1bX", "", "\x1b^", "")
+
 // StripImportControls keeps Unicode formatting in archived text and match keys.
 func StripImportControls(s string) string {
-	lines := strings.Split(strings.ToValidUTF8(s, ""), "\n")
-	for i, line := range lines {
-		lines[i] = termtext.StripANSI(line)
-	}
+	s = importEscapePrefixes.Replace(strings.ToValidUTF8(s, ""))
 	return strings.Map(func(r rune) rune {
 		if r != '\t' && r != '\n' && unicode.IsControl(r) {
 			return -1
 		}
 		return r
-	}, strings.Join(lines, "\n"))
+	}, termtext.StripANSI(s))
 }
 
 // RuneSlice returns s from rune startRune up to endRune, and false when that

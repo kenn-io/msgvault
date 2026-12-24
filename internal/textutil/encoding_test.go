@@ -439,9 +439,12 @@ func TestFirstLine(t *testing.T) {
 	}
 }
 
-func TestStripImportControlsKeepsLaterLines(t *testing.T) {
-	for _, escape := range []string{"\x1bP", "\x1b_", "\x1bX"} {
-		assert.Equal(t, "first\nsecond\u200f", textutil.StripImportControls("first"+escape+"hidden\nsecond\u200f"))
+func TestStripImportControls(t *testing.T) {
+	assert.Equal(t, "firstrest", textutil.StripImportControls("first\x1bPrest"))
+	assert.Equal(t, "seeq\nnext line", textutil.StripImportControls("see\x1bPq\nnext line"))
+	assert.Equal(t, "ab", textutil.StripImportControls("a\x1b]0;x\nsecret\x07b"))
+	for _, escape := range []string{"\x1bP", "\x1b_", "\x1bX", "\x1b^"} {
+		assert.Equal(t, "firsthidden\nsecond\u200f", textutil.StripImportControls("first"+escape+"hidden\nsecond\u200f"))
 	}
 }
 
