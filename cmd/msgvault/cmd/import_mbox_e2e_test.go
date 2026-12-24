@@ -465,6 +465,7 @@ func TestImportMboxCmd_TildeZip(t *testing.T) {
 }
 
 func TestImportMboxCmd_CancelDuringCacheRefresh(t *testing.T) {
+	useRealCacheRebuild(t)
 	markDaemonCLISubprocessForTest(t)
 	t.Cleanup(saveImportMboxState(t))
 	tmp := t.TempDir()
