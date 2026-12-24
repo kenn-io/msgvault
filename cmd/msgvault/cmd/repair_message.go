@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/msgvault/internal/gmail"
 	"go.kenn.io/msgvault/internal/store"
 	syncer "go.kenn.io/msgvault/internal/sync"
+	"go.kenn.io/msgvault/internal/textutil"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
 
@@ -292,7 +293,7 @@ func runRepairMessageLocal(
 		}
 	}
 	_, err = fmt.Fprintf(cmd.OutOrStdout(), "Repaired message %d (source %d, Gmail %s): %s\n",
-		result.InternalID, result.SourceID, result.SourceMessageID, result.Subject)
+		result.InternalID, result.SourceID, result.SourceMessageID, textutil.SanitizeTerminal(result.Subject))
 	if err != nil {
 		return fmt.Errorf("write repair-message result: %w", err)
 	}

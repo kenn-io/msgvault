@@ -4,6 +4,7 @@ package textutil
 import (
 	"bufio"
 	"io"
+	"regexp"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -216,9 +217,15 @@ func StripImportControlsLine(s string) string {
 
 var importEscapePrefixes = strings.NewReplacer("\x1bP", "", "\x1b_", "", "\x1bX", "", "\x1b^", "")
 
+// Strip complete OSC strings before StripANSI can mistake a UTF-8 continuation byte for ST.
+var importOSC = regexp.MustCompile(`(?s)\x1b\].*?(?:\x07|\x1b\\|\x{9c})`)
+
 // StripImportControls keeps Unicode formatting in archived text and match keys.
 func StripImportControls(s string) string {
 	s = importEscapePrefixes.Replace(strings.ToValidUTF8(s, ""))
+	if strings.Contains(s, "\x1b]") {
+		s = importOSC.ReplaceAllString(s, "")
+	}
 	return strings.Map(func(r rune) rune {
 		if r != '\t' && r != '\n' && unicode.IsControl(r) {
 			return -1
