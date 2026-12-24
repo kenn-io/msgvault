@@ -92,7 +92,13 @@ type Client struct {
 	http          *http.Client
 	limiter       *rate.Limiter
 	retryAfterMax time.Duration
+	maxJSONBytes  int64
 }
+
+// defaultMaxJSONBytes is far above a page of chats or messages.
+const defaultMaxJSONBytes = 64 << 20
+
+var errResponseTooLarge = errors.New("response is too large")
 
 // NewClient creates a Client. baseURL is injected so tests can point at
 // httptest servers. qps controls the token-bucket rate limit (default 20).
@@ -109,13 +115,14 @@ func NewClient(baseURL string, token TokenFunc, qps float64) *Client {
 		http:          &http.Client{Timeout: 60 * time.Second},
 		limiter:       rate.NewLimiter(rate.Limit(qps), 1),
 		retryAfterMax: maxRetryAfter,
+		maxJSONBytes:  defaultMaxJSONBytes,
 	}
 }
 
 // get fetches path, respecting the rate limiter and retrying on 429/5xx with
 // Retry-After or exponential back-off.
 func (c *Client) get(ctx context.Context, path string) ([]byte, error) {
-	return c.fetch(ctx, path, 0, false)
+	return c.fetch(ctx, path, c.maxJSONBytes, false)
 }
 
 // fetch is get with an optional response-size cap (0 = unlimited). Bodies are
@@ -139,6 +146,10 @@ func (c *Client) fetch(ctx context.Context, path string, maxBytes int64, asset b
 	// clean miss, so it resets the importer's confirmation streak like any
 	// other intervening error.
 	sawTransientAssetFailure := false
+	errTooLarge := errResponseTooLarge
+	if asset {
+		errTooLarge = ErrAssetTooLarge
+	}
 	for attempt := range maxRetries {
 		if err := c.limiter.Wait(ctx); err != nil {
 			return nil, fmt.Errorf("wait for beeper rate limit: %w", err)
@@ -166,7 +177,7 @@ func (c *Client) fetch(ctx context.Context, path string, maxBytes int64, asset b
 		ok := resp.StatusCode == http.StatusOK
 		if ok && maxBytes > 0 && resp.ContentLength > maxBytes {
 			_ = resp.Body.Close()
-			return nil, fmt.Errorf("beeper GET %s: %d bytes: %w", reqURL, resp.ContentLength, ErrAssetTooLarge)
+			return nil, fmt.Errorf("beeper GET %s: %d bytes: %w", reqURL, resp.ContentLength, errTooLarge)
 		}
 		reader := io.Reader(resp.Body)
 		switch {
@@ -191,7 +202,7 @@ func (c *Client) fetch(ctx context.Context, path string, maxBytes int64, asset b
 		switch {
 		case ok:
 			if maxBytes > 0 && int64(len(body)) > maxBytes {
-				return nil, fmt.Errorf("beeper GET %s: %w", reqURL, ErrAssetTooLarge)
+				return nil, fmt.Errorf("beeper GET %s: %w", reqURL, errTooLarge)
 			}
 			return body, nil
 		case resp.StatusCode == http.StatusUnauthorized:

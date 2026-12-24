@@ -221,6 +221,11 @@ func (s *Store) splitPersonMergeOnce(
 		}
 
 		if len(request.ParticipantIDs) > 0 {
+			// The user decides here who belongs to whom.
+			if _, err := tx.ExecContext(ctx, `UPDATE person_participants SET match_owned = FALSE
+				WHERE person_id = ? AND match_owned = TRUE`, request.SourcePersonID); err != nil {
+				return fmt.Errorf("confirm members of split person: %w", err)
+			}
 			if err := s.cutPersonSplitLinksTx(ctx, tx, request.SourcePersonID, request.ParticipantIDs, lineage); err != nil {
 				return err
 			}
