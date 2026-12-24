@@ -1028,6 +1028,14 @@ func (s *Store) mergePersonBindingsTx(
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return false, fmt.Errorf("check absorbed person member %d: %w", absorbed, err)
 	}
+	added := matched
+	if !bound {
+		// Contacts linked to the absorbed one join because of the survivor.
+		err = tx.QueryRowContext(ctx, `SELECT match_owned FROM person_participants WHERE participant_id = ?`, survivor).Scan(&added)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return false, fmt.Errorf("check surviving person member %d: %w", survivor, err)
+		}
+	}
 	result, err := tx.ExecContext(ctx,
 		`DELETE FROM person_participants WHERE participant_id = ?`, absorbed)
 	if err != nil {
@@ -1043,7 +1051,7 @@ func (s *Store) mergePersonBindingsTx(
 			survivors = append(survivors, memberID)
 		}
 	}
-	filled, err := s.bindPersonParticipantsOwnedTx(ctx, tx, personID, survivors, personMemberOwner{cardDAV: owned, match: matched})
+	filled, err := s.bindPersonParticipantsOwnedTx(ctx, tx, personID, survivors, personMemberOwner{cardDAV: owned, match: added})
 	if err == nil && !owned {
 		err = confirmCardDAVParticipantBindingsTx(ctx, tx, personID, survivors)
 	}

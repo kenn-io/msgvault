@@ -130,6 +130,12 @@ func TestMergedContactTakesOverTheMembershipOfTheOther(t *testing.T) {
 		{"saved contact into an outside one",
 			func(saved, _, _ int64) int64 { return saved }, func(_, _, outside int64) int64 { return outside },
 			func(_, _, outside int64) []int64 { return []int64{outside} }},
+		{"outside contact and its link into a matched one",
+			func(_, _, outside int64) int64 { return outside }, func(_, matched, _ int64) int64 { return matched },
+			func(saved, _, _ int64) []int64 { return []int64{saved} }},
+		{"outside contact and its link into the saved one",
+			func(_, _, outside int64) int64 { return outside }, func(saved, _, _ int64) int64 { return saved },
+			func(saved, _, outside int64) []int64 { return []int64{saved, outside + 1} }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st := storetest.New(t).Store
@@ -146,6 +152,13 @@ func TestMergedContactTakesOverTheMembershipOfTheOther(t *testing.T) {
 			_, _, err = st.AcceptIdentityMatchCandidateContext(t.Context(), candidate.ID, "system", nil)
 			require.NoError(t, err)
 
+			if tc.absorbed(saved, matched, outside) == outside {
+				friend, err := st.EnsureParticipantByIdentifier("beeper", "@linked", "Alice")
+				require.NoError(t, err)
+				require.Equal(t, outside+1, friend)
+				_, err = st.LinkParticipants(outside, friend)
+				require.NoError(t, err)
+			}
 			require.NoError(t, st.MergeParticipants(tc.absorbed(saved, matched, outside), tc.survivor(saved, matched, outside)))
 			_, err = st.DecideIdentityMatchCandidateContext(t.Context(), candidate.ID, store.IdentityMatchStateRejected, "user", nil)
 			require.NoError(t, err)
