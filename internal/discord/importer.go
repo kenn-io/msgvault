@@ -805,6 +805,9 @@ func (imp *Importer) importContainer(
 	if err != nil {
 		return err
 	}
+	if summary.retention == conversationpolicy.Skip {
+		return nil
+	}
 	containerState := state.Containers[container.Channel.ID]
 	// Publish the retry bit before the first remote probe. It survives process
 	// interruption and unclassified transient errors, then clears only after
@@ -865,15 +868,13 @@ func (imp *Importer) importContainer(
 			syncID, conversationID, container.Channel.ID, container.Channel.Name, err, state, summary,
 		)
 	}
-	if summary.retention != conversationpolicy.Skip {
-		if err := imp.reconcile(
-			ctx, sourceID, conversationID, container.Channel.ID,
-			containerState.RepairLower, full, summary, media,
-		); err != nil {
-			return imp.handleContainerError(ctx,
-				syncID, conversationID, container.Channel.ID, container.Channel.Name, err, state, summary,
-			)
-		}
+	if err := imp.reconcile(
+		ctx, sourceID, conversationID, container.Channel.ID,
+		containerState.RepairLower, full, summary, media,
+	); err != nil {
+		return imp.handleContainerError(ctx,
+			syncID, conversationID, container.Channel.ID, container.Channel.Name, err, state, summary,
+		)
 	}
 	if staged.hasAccessMarkers {
 		if err := imp.clearContainerAccessMarkers(ctx, conversationID); err != nil {
@@ -1843,9 +1844,6 @@ func (imp *Importer) persistPage(
 			}
 		}
 
-		if summary.retention == conversationpolicy.Skip {
-			return nil
-		}
 		mediaPolicyRefreshed := false
 		for i := range page {
 			message := &page[i]

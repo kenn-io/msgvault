@@ -2210,6 +2210,25 @@ func (imp *Importer) processMessageWithExisting(ctx context.Context, cc *chatSco
 	if !persistsMessageRow(m) {
 		return nil
 	}
+	if existing == nil {
+		var err error
+		existing, err = imp.store.MessageExistsBatchContext(ctx, cc.sourceID, []string{m.ID})
+		if err != nil {
+			return fmt.Errorf("look up archived Beeper message: %w", err)
+		}
+	}
+	if cc.opts.hasInvalidatedMessages && existing[m.ID] == 0 {
+		reconnectedID, skipInsert, rerr := imp.tryReconnectInvalidatedMessage(ctx, cc, m, sum)
+		if rerr != nil {
+			return rerr
+		}
+		if skipInsert {
+			return nil
+		}
+		if reconnectedID > 0 {
+			existing[m.ID] = reconnectedID
+		}
+	}
 	if keep, err := imp.retainMessage(ctx, cc, m, existing, sum); err != nil || !keep {
 		return err
 	}
@@ -2364,27 +2383,7 @@ func (imp *Importer) refreshReactionTarget(ctx context.Context, cc *chatScope, m
 // recorded but do not abort the run. A rewrite of an archived message counts
 // as updated rather than added.
 func (imp *Importer) persistMessage(ctx context.Context, cc *chatScope, m *Message, existing map[string]int64, sum *ImportSummary) (err error) {
-	if existing == nil {
-		var err error
-		existing, err = imp.store.MessageExistsBatchContext(ctx, cc.sourceID, []string{m.ID})
-		if err != nil {
-			return fmt.Errorf("look up archived Beeper message: %w", err)
-		}
-	}
 	_, existed := existing[m.ID]
-	if !existed && cc.opts.hasInvalidatedMessages {
-		reconnectedID, skipInsert, rerr := imp.tryReconnectInvalidatedMessage(ctx, cc, m, sum)
-		if rerr != nil {
-			return rerr
-		}
-		if skipInsert {
-			return nil
-		}
-		if reconnectedID > 0 {
-			existing[m.ID] = reconnectedID
-			existed = true
-		}
-	}
 	// A failed per-item write below marks the message unfinished, so the
 	// reconcile pass rewrites it even though its archived JSON matches.
 	// Failed downloads are excluded: their typed markers already drive retries.
@@ -2406,7 +2405,9 @@ func (imp *Importer) persistMessage(ctx context.Context, cc *chatScope, m *Messa
 	if err != nil {
 		return err
 	}
-	existing[m.ID] = messageID
+	if existing != nil {
+		existing[m.ID] = messageID
+	}
 	// The stored rows may now show a newer version than the archived JSON,
 	// which a later revert at the source would match. Any failure from here
 	// on marks the message unfinished so the reconcile pass still rewrites it.
@@ -3119,9 +3120,9 @@ func (cc *chatScope) directlyInvolvesOwner(m *Message) bool {
 		return slices.ContainsFunc(m.Mentions, func(id string) bool { return cc.self[id] })
 	}
 	// Legacy messages omit mentions and can quote the parent's links.
-	text := mxReplyFallbackRe.ReplaceAllString(m.Text, "")
+	text := plainText(m.Text)
 	for id := range cc.self {
-		if strings.Contains(text, `href="https://matrix.to/#/`+id+`"`) {
+		if strings.Contains(text, "(https://matrix.to/#/"+id+")") {
 			return true
 		}
 	}

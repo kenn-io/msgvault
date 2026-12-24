@@ -336,7 +336,8 @@ func TestSkipRetentionRecovery(t *testing.T) {
 	assert.Zero(t, sum.MessagesProcessed)
 	var members, messages int
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM conversation_participants").Scan(&members))
-	assert.Positive(t, members)
+	assert.Zero(t, members)
+	assert.Empty(t, api.channelQueries("300"))
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM messages").Scan(&messages))
 	assert.Zero(t, messages)
 	require.NoError(t, st.SetConversationPolicyOverride(t.Context(), sum.SourceID, "300", conversationpolicy.Full))
@@ -347,8 +348,10 @@ func TestSkipRetentionRecovery(t *testing.T) {
 	assert.Equal(t, 1, messages)
 
 	require.NoError(t, st.SetConversationPolicyOverride(t.Context(), sum.SourceID, "300", conversationpolicy.Skip))
+	requests := len(api.channelQueries("300"))
 	api.messages["300"] = []Message{importerTestMessage("1002", "300", "replacement")}
 	_, err = imp.Import(t.Context(), opts)
 	require.NoError(t, err)
+	assert.Len(t, api.channelQueries("300"), requests)
 	assertMessageDeletionState(t, st, sum.SourceID, "1001", false)
 }

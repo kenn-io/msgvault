@@ -613,7 +613,47 @@ func TestLegacyStubMention(t *testing.T) {
 	cc := chatScope{self: map[string]bool{"@me:example.test": true}}
 	const link = `<a href="https://matrix.to/#/@me:example.test">Me</a>`
 	assert.True(t, cc.directlyInvolvesOwner(&Message{Text: link}))
+	assert.True(t, cc.directlyInvolvesOwner(&Message{Text: "<a href='https://matrix.to/#/@me:example.test'>Me</a>"}))
+	assert.False(t, cc.directlyInvolvesOwner(&Message{Text: `<a data-href="https://matrix.to/#/@me:example.test">Me</a>`}))
 	assert.False(t, cc.directlyInvolvesOwner(&Message{Text: link, Mentions: []string{}}))
 	assert.False(t, cc.directlyInvolvesOwner(&Message{Text: "<mx-reply>" + link + "</mx-reply>hello"}))
 	assert.False(t, cc.directlyInvolvesOwner(&Message{Text: `<a href="https://matrix.to/#/@me:example.test.other">Peer</a>`}))
+}
+
+func TestStubReconnectsArchivedPeerMessage(t *testing.T) {
+	ctx := t.Context()
+	f := newFakeBeeper(t)
+	base := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+	chat := &fakeChat{
+		ID: "!room:example.test", AccountID: "signal", Network: "Signal", Title: "Room", Type: "group",
+		Participants: []map[string]any{{"id": "@self:example.test", "isSelf": true}, {"id": "@peer:example.test"}},
+		Msgs: []fakeMsg{
+			{ID: "1", SortKey: 1, Timestamp: base, Text: "older", SenderID: "@peer:example.test"},
+			{ID: "2", SortKey: 2, Timestamp: base.Add(time.Minute), Text: "anchor", SenderID: "@peer:example.test"},
+		},
+		LastActivity: base.Add(time.Minute),
+	}
+	f.addChat(chat)
+	imp, st, done := newTestImporter(t, f)
+	t.Cleanup(done)
+	opts := ImportOptions{AccountID: "signal", NoMedia: true, Full: true}
+	_, err := imp.Import(ctx, opts)
+	require.NoError(t, err)
+	var original int64
+	require.NoError(t, st.DB().QueryRowContext(ctx, `SELECT id FROM messages WHERE source_message_id = '1'`).Scan(&original))
+
+	chat.Msgs[0].ID = "new-1"
+	chat.Msgs[1].ID = "new-2"
+	applied, err := imp.Reanchor(ctx, ReanchorOptions{AccountID: "signal", Apply: true, ArchivedWindowLimit: 1})
+	require.NoError(t, err)
+	require.Equal(t, int64(1), applied.MessagesRekeyed)
+	settings := conversationpolicy.RecommendedSettings()
+	settings.Overrides = []conversationpolicy.Override{{SourceType: "beeper", SourceIdentifier: "signal", ConversationID: chat.ID, Tier: conversationpolicy.Stub}}
+	_, err = st.ConfigureConversationPolicy(ctx, settings, time.Now())
+	require.NoError(t, err)
+	_, err = imp.Import(ctx, opts)
+	require.NoError(t, err)
+	var liveID string
+	require.NoError(t, st.DB().QueryRowContext(ctx, st.Rebind(`SELECT source_message_id FROM messages WHERE id = ?`), original).Scan(&liveID))
+	assert.Equal(t, "new-1", liveID)
 }

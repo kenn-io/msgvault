@@ -403,8 +403,7 @@ func (imp *Importer) syncChats(ctx context.Context, sourceID, syncID int64, opts
 		if !wasFull && full && merr == nil {
 			imp.resolveRosterMembers(ctx, convID, members)
 		}
-		truncated := pageTruncated || (opts.Limit > 0 && opts.Limit < len(msgs))
-		if chatComplete && !truncated && !maxTime.IsZero() {
+		if chatComplete && !pageTruncated && !maxTime.IsZero() {
 			state.SetChatCursor(ch.ID, maxTime.Format(time.RFC3339Nano))
 		}
 		imp.enqueueEmbeddings(ctx, opts, sum, persistedIDs)
