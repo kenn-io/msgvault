@@ -41,6 +41,9 @@ const (
 // before the cache rebuild.
 var removeAccountAfterCascadeHook func()
 
+// buildCacheAfterRemoval is replaced in tests that do not check the cache.
+var buildCacheAfterRemoval = cachebuild.BuildLocked
+
 // removeAccountBeforeDiscordLifecycleLockHook lets tests observe that store
 // initialization has finished before the Discord credential lifecycle lock is
 // acquired.
@@ -360,7 +363,7 @@ func runRemoveAccountLocalWithCredentialLock(cmd *cobra.Command, args []string, 
 			removeAccountAfterCascadeHook()
 		}
 		fmt.Println("\nRebuilding analytics cache...")
-		_, refreshErr := cachebuild.BuildLocked(
+		_, refreshErr := buildCacheAfterRemoval(
 			cmd.Context(),
 			cfg.DatabaseDSN(),
 			cfg.AnalyticsDir(),
