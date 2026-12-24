@@ -34,8 +34,9 @@ type SQLiteEngine struct {
 	metadataFTSMu     sync.Mutex
 	metadataFTSProbed bool
 
-	senderMessageBoundOverride int // test-only override for senderMessageBound when > 0
-	searchWalkWindowOverride   int // test-only override for searchWalkWindow when > 0
+	senderMessageBoundOverride   int // test-only override for senderMessageBound when > 0
+	senderCandidateLimitOverride int // test-only override for senderCandidateLimit when > 0
+	searchWalkWindowOverride     int // test-only override for searchWalkWindow when > 0
 }
 
 // The portable marker survives subsets that cannot retain full merge provenance.
@@ -2463,13 +2464,18 @@ func (e *SQLiteEngine) appendSQLiteExcludeAddressCondition(
 	return conditions, args
 }
 
+const senderCandidateLimit = 2048
+
 // A word and a date range can each be broad but leave few messages in common.
 // Keep the sender index when the overlap is large or unknown.
 func (e *SQLiteEngine) narrowSenderCandidates(ctx context.Context, ftsJoin string, conditions []string, args []any) bool {
 	if _, ok := e.dialect.(SQLiteQueryDialect); !ok || len(conditions) == 0 {
 		return false
 	}
-	const limit = 2048
+	limit := senderCandidateLimit
+	if e.senderCandidateLimitOverride > 0 {
+		limit = e.senderCandidateLimitOverride
+	}
 	var hits int
 	err := e.queryRowContext(ctx, `SELECT COUNT(*) FROM (
 		SELECT 1 FROM messages m `+ftsJoin+`
