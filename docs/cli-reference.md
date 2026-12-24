@@ -7061,6 +7061,12 @@ original source rather than transferring resume state, destination re-anchor
 markers stay unchanged, and the retired source can no longer sync or accept
 imports.
 
+The merge doesn't update [Saved Views](api-server.md#saved-views). Afterward, a
+view that selects the original account (`source:<id>`) shows a count of 0 for it.
+So does one that selects the original account's copy of a room both accounts
+held (`conversation:<id>`). Edit the view to select the destination's IDs. Other
+rooms keep their IDs.
+
 Retrying a committed merge into the same destination returns the saved report,
 while retrying into a different destination fails. A later Beeper history
 backfill may fetch a new live copy of a namespaced historical message; those
