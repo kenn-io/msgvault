@@ -37,7 +37,7 @@ func restoredCredentialFiles(
 	if err != nil {
 		return nil, nil, fmt.Errorf("load snapshot manifest: %w", err)
 	}
-	if manifest.Extras.Tree == "" {
+	if manifest.Extras.Tree == "" && !manifest.Options.IncludeTokens {
 		return nil, nil, nil
 	}
 	lease, err := repo.AcquireSharedLock("secure restored credentials", forceUnlock)
@@ -45,6 +45,9 @@ func restoredCredentialFiles(
 		return nil, nil, fmt.Errorf("lock snapshot repository: %w", err)
 	}
 	defer func() { err = errors.Join(err, lease.Release()) }()
+	if manifest.Extras.Tree == "" {
+		return nil, nil, nil
+	}
 	id, err := pack.ParseBlobID(manifest.Extras.Tree)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read saved credentials: %w", err)
