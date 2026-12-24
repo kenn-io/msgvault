@@ -340,6 +340,7 @@ type Server struct {
 	mediaSearchSlots          *semaphore.Weighted
 	visualCoverageRateLimiter *RateLimiter
 	visualCoverageSlots       *semaphore.Weighted
+	messageExportSlots        *semaphore.Weighted
 	routeSlotWait             time.Duration
 	idleTracker               *IdleTracker
 	operationGate             OperationGate
@@ -845,6 +846,7 @@ func (s *Server) setupRouter() http.Handler {
 	s.visualCoverageRateLimiter = NewRateLimiter(
 		visualCoverageScansPerSecond, visualCoverageScanBurst)
 	s.visualCoverageSlots = semaphore.NewWeighted(visualCoverageConcurrency)
+	s.messageExportSlots = semaphore.NewWeighted(remoteExportConcurrency)
 	if s.routeSlotWait <= 0 {
 		s.routeSlotWait = defaultRouteSlotWait
 	}
