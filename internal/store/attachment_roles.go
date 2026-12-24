@@ -339,6 +339,11 @@ const (
 	preserveLegacyAttachmentRows
 )
 
+// maxAttachmentBytes is far above any real attachment. A sender can declare any
+// size for a file that was not downloaded. A larger one counts as unknown,
+// because a few of them would overflow every total that includes them.
+const maxAttachmentBytes = 1 << 40
+
 func (s *Store) upsertAttachmentRecord(q querier, messageID int64, write AttachmentWrite) error {
 	return s.upsertAttachmentRecordWithPolicy(q, messageID, write, updateAttachmentConflicts)
 }
@@ -346,6 +351,9 @@ func (s *Store) upsertAttachmentRecord(q querier, messageID int64, write Attachm
 func (s *Store) upsertAttachmentRecordWithPolicy(
 	q querier, messageID int64, write AttachmentWrite, conflictPolicy attachmentConflictPolicy,
 ) error {
+	if write.Size > maxAttachmentBytes {
+		write.Size = 0
+	}
 	legacyOwnershipPredicate := ""
 	keyedConflictPredicate := ""
 	if conflictPolicy == preserveProviderAttachmentConflicts {

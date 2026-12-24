@@ -2024,6 +2024,9 @@ func lockPersonEnrichmentCountersTx(
 	return run, person, daily, nil
 }
 
+// maxProviderChargeMicros is a million dollars for one request.
+const maxProviderChargeMicros = 1_000_000 * 1_000_000
+
 func reconcilePersonEnrichmentCostTx(
 	ctx context.Context, tx *loggedTx, dialect Dialect, attemptID int64,
 	actual personenrichment.Cost, missing bool, now time.Time,
@@ -2042,6 +2045,9 @@ func reconcilePersonEnrichmentCostTx(
 	if !created.Valid {
 		return false, errors.New("person enrichment attempt has invalid creation day")
 	}
+	// The charge comes from the provider. The counters below add up many of
+	// them, and one that overflows can no longer be read.
+	actual.AmountMicros = min(actual.AmountMicros, maxProviderChargeMicros)
 	charged := int64(0)
 	actualValue := any(nil)
 	violation := false
