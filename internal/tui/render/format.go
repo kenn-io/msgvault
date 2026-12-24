@@ -11,6 +11,7 @@ import (
 	"github.com/mattn/go-runewidth"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/search"
+	"go.kenn.io/msgvault/internal/textutil"
 )
 
 // HighlightTerms applies highlight styling to all occurrences of search terms in text.
@@ -248,6 +249,7 @@ func TruncateRunes(s string, maxWidth int) string {
 func FormatAddresses(addrs []query.Address) string {
 	parts := make([]string, 0, len(addrs))
 	for _, addr := range addrs {
+		addr.Name, addr.Email = textutil.SanitizeTerminal(addr.Name), textutil.SanitizeTerminal(addr.Email)
 		if addr.Name != "" {
 			parts = append(parts, fmt.Sprintf("%s <%s>", addr.Name, addr.Email))
 		} else {

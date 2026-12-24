@@ -675,7 +675,7 @@ func (m Model) detailText() ([]string, string) {
 
 	// Subject
 	lines = append(lines,
-		"Subject: "+msg.Subject,
+		"Subject: "+textutil.SanitizeTerminal(msg.Subject),
 		"",
 		// Date
 		"Date: "+textutil.FormatMessageDate(msg.SentAt, "Mon, 02 Jan 2006 15:04:05 MST"),

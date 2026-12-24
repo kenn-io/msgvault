@@ -121,10 +121,8 @@ func renderMarkdownLines(text string, width int, dark, noColor bool) []string {
 func sanitizeMarkdownSource(text string) string {
 	text = markdownEntity.ReplaceAllStringFunc(text, func(entity string) string {
 		decoded := html.UnescapeString(entity)
-		for _, r := range decoded {
-			if r < 0x20 || (r >= 0x7f && r <= 0x9f) {
-				return decoded
-			}
+		if textutil.SanitizeTerminal(decoded) != decoded {
+			return decoded
 		}
 		return entity
 	})
