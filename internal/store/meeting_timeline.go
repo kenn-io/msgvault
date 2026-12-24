@@ -533,7 +533,15 @@ func (s *Store) ListTimelinePersonMeetingsContext(
 						continue
 					}
 					end, known := recurrenceEnds[row.MessageID]
-					if !known || end.After(to) || seriesStartsBefore(ctx, row, from, &budget) {
+					if !known {
+						result.Truncated = true
+						break
+					}
+					omitted, err := s.seriesOutsideWindow(ctx, row, from, to, end, &budget)
+					if err != nil {
+						return err
+					}
+					if omitted {
 						result.Truncated = true
 						break
 					}
@@ -880,12 +888,25 @@ func personCalendarExpansionWindow(fromDate, toDate string, loc *time.Location, 
 	return now.AddDate(-1, 0, 0).UTC(), now.AddDate(0, 0, 30).UTC()
 }
 
-func seriesStartsBefore(ctx context.Context, row CalendarEventRow, from time.Time, budget *int) bool {
+func (s *Store) seriesOutsideWindow(ctx context.Context, row CalendarEventRow, from, to, end time.Time, budget *int) (bool, error) {
 	set, _, _, err := prepareCalendarRecurrence(row.Event)
 	if err != nil {
-		return false
+		return false, nil
 	}
-	found, used, err := calrecur.HasStartBefore(ctx, set, from, min(*budget, calrecur.SeriesReadBudget))
+	// The windowed expansion doesn't load cancellations outside the window.
+	if row.Event.ProviderEventID != "" {
+		cancelled, err := s.meetingEventRows(ctx, `m.source_id = ? AND e.series_provider_id = ? AND e.kind = ? AND e.status = ?`,
+			[]any{row.SourceID, row.Event.ProviderEventID, calendarExceptionKind, calendarCancelledStatus}, budget)
+		if err != nil {
+			return false, err
+		}
+		for _, ex := range cancelled {
+			if original := ex.Event.Original; original != nil && original.AllDay == set.AllDay {
+				set.ExDates = append(set.ExDates, *original)
+			}
+		}
+	}
+	found, used, err := calrecur.HasStartOutside(ctx, set, from, to, end, min(*budget, calrecur.SeriesReadBudget))
 	*budget -= used
-	return found || err != nil
+	return found || err != nil, nil
 }

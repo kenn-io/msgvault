@@ -1386,7 +1386,7 @@ func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 		assert.Equal("burst", relTL.History[1].Kind)
 	})
 
-	testSeries := func(t *testing.T, rule string, dated bool) *timeline.Timeline {
+	testSeries := func(t *testing.T, rule string, dated bool, cancelledYears ...int) *timeline.Timeline {
 		t.Helper()
 		require := require.New(t)
 		fresh := storetest.New(t)
@@ -1416,6 +1416,18 @@ func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 		})
 		require.NoError(err)
 		require.NoError(fresh.Store.ReplaceMessageRecipients(seriesID, "to", []int64{colleaguePart}, []string{"Former Colleague"}))
+		for _, year := range cancelledYears {
+			at := seriesStart.AddDate(year-seriesStart.Year(), 0, 0)
+			id := fmt.Sprintf("%s_%s", key, at.Format("20060102T150405Z"))
+			raw := fmt.Sprintf(`{"id":%q,"status":"cancelled","recurringEventId":%q,"originalStartTime":{"dateTime":%q,"timeZone":"UTC"}}`, id, key, at.Format(time.RFC3339))
+			_, err := fresh.Store.PersistMessage(&store.MessagePersistData{
+				Message:      &store.Message{SourceID: calSrc.ID, SourceMessageID: id, MessageType: "calendar_event", SentAt: sql.NullTime{Time: at, Valid: true}},
+				Conversation: &store.ConversationPersistData{SourceConversationID: key, ConversationType: "calendar", Title: key},
+				RawMIME:      []byte(raw), RawFormat: "gcal_json",
+				Metadata: &sql.NullString{String: `{"calendar_id":"owner@example.test"}`, Valid: true},
+			})
+			require.NoError(err)
+		}
 		proj, err := activity.NewProjector(fresh.Store, activity.Options{Timezone: "UTC"})
 		require.NoError(err)
 		_, err = proj.RunOnce(t.Context())
@@ -1446,6 +1458,14 @@ func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 		tl := testSeries(t, "FREQ=YEARLY;COUNT=4\nEXDATE:20230301T150000Z,20240301T150000Z,20250301T150000Z", false)
 		require.Len(t, tl.History, 1)
 		assert.False(t, tl.Truncated)
+	})
+	t.Run("cancelled dates outside the window do not count as omitted meetings", func(t *testing.T) {
+		tl := testSeries(t, "FREQ=YEARLY;COUNT=5", false, 2023, 2024, 2025, 2027)
+		require.Len(t, tl.History, 1)
+		assert.False(t, tl.Truncated)
+	})
+	t.Run("a remaining future date counts as omitted", func(t *testing.T) {
+		assert.True(t, testSeries(t, "FREQ=YEARLY;COUNT=5", false, 2023, 2024, 2025).Truncated)
 	})
 	t.Run("extra date before the history window", func(t *testing.T) {
 		assert.True(t, testSeries(t, "FREQ=WEEKLY;COUNT=3\nRDATE:20210101T150000Z", false).Truncated)
