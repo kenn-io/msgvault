@@ -66,7 +66,9 @@ import (
 // Version 46 adds cached domain membership.
 // Version 47 re-extracts mail records so merchant prefers the provider.
 // Version 48 re-reads mail records for Gmail's hotel and invoice field names.
-const CacheSchemaVersion = 48
+// Version 49 stores the domains of a very large conversation once instead of per
+// message.
+const CacheSchemaVersion = 49
 
 // CacheSyncState is the commit marker written after a complete analytics
 // cache publication. SQLite remains authoritative; these watermarks only
