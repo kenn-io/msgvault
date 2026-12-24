@@ -18,7 +18,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/gmail"
 	"go.kenn.io/msgvault/internal/store"
+	mailsync "go.kenn.io/msgvault/internal/sync"
+	"go.kenn.io/msgvault/internal/testutil"
 )
 
 type importJobTestStore struct {
@@ -498,4 +501,61 @@ func TestGetImportJobReturnsNotFoundForUnknownID(t *testing.T) {
 	srv := NewServer(&config.Config{}, newImportJobTestStore(), nil, testLogger())
 	code, _, body := getImportJob(t, srv, "missing")
 	assert.Equal(t, http.StatusNotFound, code, body)
+}
+
+type pausedHistoryAPI struct {
+	*gmail.MockAPI
+	cancel context.CancelFunc
+}
+
+func (a *pausedHistoryAPI) GetProfile(ctx context.Context) (*gmail.Profile, error) {
+	a.HistoryID++
+	return a.MockAPI.GetProfile(ctx)
+}
+
+func (a *pausedHistoryAPI) ListHistory(ctx context.Context, id uint64, token string) (*gmail.HistoryResponse, error) {
+	if token != "" {
+		a.cancel()
+		return nil, ctx.Err()
+	}
+	page, err := a.MockAPI.ListHistory(ctx, id, token)
+	page.NextPageToken = "next"
+	return page, err
+}
+
+func TestImportJobPausedGmailCatchup(t *testing.T) {
+	t.Parallel()
+	s := testutil.NewSQLiteTestStoreAt(t, t.TempDir()+"/archive.db")
+	source, err := s.GetOrCreateSource("gmail", "test@example.com")
+	require.NoError(t, err)
+	opts := mailsync.DefaultOptions()
+	opts.OperationID = "paused-history"
+	_, err = s.CreateSyncOperation(source.ID, opts.OperationID)
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	api := &pausedHistoryAPI{MockAPI: gmail.NewMockAPI(), cancel: cancel}
+	api.MessagePages = [][]string{{"scan"}}
+	for _, id := range []string{"scan", "later"} {
+		api.AddMessage(id, []byte("Subject: "+id+"\r\n\r\nbody"), []string{"INBOX"})
+	}
+	api.HistoryRecords = []gmail.HistoryRecord{{MessagesAdded: []gmail.HistoryMessage{
+		{Message: gmail.MessageID{ID: "later", ThreadID: "thread_later"}},
+	}}}
+	_, err = mailsync.New(api, s, opts).RecoverExpiredHistory(ctx, source)
+	require.ErrorIs(t, err, context.Canceled)
+	require.NoError(t, s.PauseSyncOperationRuns(t.Context(), opts.OperationID))
+	op, err := s.GetSyncOperation(opts.OperationID)
+	require.NoError(t, err)
+	response, err := importJobResponse(s, op)
+	require.NoError(t, err)
+	assert.EqualValues(t, 2, response.Added)
+
+	_, err = mailsync.New(api.MockAPI, s, opts).Full(t.Context(), source.Identifier)
+	require.NoError(t, err)
+	op, err = s.GetSyncOperation(opts.OperationID)
+	require.NoError(t, err)
+	response, err = importJobResponse(s, op)
+	require.NoError(t, err)
+	assert.EqualValues(t, 2, response.Added)
 }

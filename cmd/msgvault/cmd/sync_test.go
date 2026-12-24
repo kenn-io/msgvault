@@ -3,11 +3,14 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,11 +19,43 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/config"
 	imaplib "go.kenn.io/msgvault/internal/imap"
+	"go.kenn.io/msgvault/internal/oauth"
 	"go.kenn.io/msgvault/internal/sourceops"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
+
+func TestSyncFullCancellationAfterCompletion(t *testing.T) {
+	resetSyncFullFlagsForTest(t)
+	_, state := setupCommandOAuth(t)
+	state.cfg.Analytics.AutoBuildCache = false
+	const email = "user@example.com"
+	putCommandToken(t, state, email, []string{oauth.ScopeGmailReadonly})
+	saved := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = saved })
+	http.DefaultTransport = testTransport(func(req *http.Request) (*http.Response, error) {
+		body := `{"emailAddress":"user@example.com","historyId":"100","labels":[],"messages":[]}`
+		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header),
+			Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
+	})
+
+	ctx, cancel := context.WithCancel(withInvocation(t.Context(), state))
+	defer cancel()
+	state.logger = slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{
+		ReplaceAttr: func(_ []string, attr slog.Attr) slog.Attr {
+			if attr.Key == slog.MessageKey && attr.Value.String() == "sync completed" {
+				cancel()
+			}
+			return attr
+		},
+	}))
+	command := &cobra.Command{Use: "sync-full", RunE: runSyncFullLocalForTest}
+	command.SetArgs([]string{email})
+	err := command.ExecuteContext(ctx)
+	require.ErrorIs(t, ctx.Err(), context.Canceled)
+	require.NoError(t, err)
+}
 
 func TestSyncFullCancellationRetainsEarlierSourceError(t *testing.T) {
 	resetSyncFullFlagsForTest(t)

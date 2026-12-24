@@ -412,6 +412,7 @@ func scanSyncRun(sc scanner) (*SyncRun, error) {
 
 // SyncRun represents a sync operation in progress or completed.
 type SyncRun struct {
+	SyncType           string
 	ID                 int64
 	SourceID           int64
 	StartedAt          time.Time
@@ -902,7 +903,7 @@ func (s *Store) getSyncOperation(operationID string) (*SyncOperation, error) {
 	rows, err := s.db.Query(`
 		SELECT id, source_id, started_at, completed_at, status,
 		       messages_processed, messages_added, messages_updated, errors_count,
-		       error_message, cursor_before, cursor_after
+		       error_message, cursor_before, cursor_after, COALESCE(sync_type, '')
 		FROM sync_runs
 		WHERE operation_id = ?
 		ORDER BY id
@@ -918,7 +919,7 @@ func (s *Store) getSyncOperation(operationID string) (*SyncOperation, error) {
 		if err := rows.Scan(
 			&run.ID, &run.SourceID, &startedAt, &run.CompletedAt, &run.Status,
 			&run.MessagesProcessed, &run.MessagesAdded, &run.MessagesUpdated, &run.ErrorsCount,
-			&run.ErrorMessage, &run.CursorBefore, &run.CursorAfter,
+			&run.ErrorMessage, &run.CursorBefore, &run.CursorAfter, &run.SyncType,
 		); err != nil {
 			return nil, err
 		}

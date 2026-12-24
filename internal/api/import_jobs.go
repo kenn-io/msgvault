@@ -44,6 +44,14 @@ type ImportJobSummary struct {
 	Errors    int64 `json:"errors"`
 }
 
+func (s *ImportJobSummary) add(processed, added, updated, failures int64) {
+	s.Processed += processed
+	s.Added += added
+	s.Updated += updated
+	s.Skipped += max(0, processed-added-updated)
+	s.Errors += failures
+}
+
 type ImportJobResponse struct {
 	JobID      string            `json:"job_id"`
 	Account    string            `json:"account"`
@@ -273,28 +281,27 @@ func importJobResponse(jobStore importJobStore, op *store.SyncOperation) (Import
 		startedAt := op.StartedAt.Time.UTC()
 		response.StartedAt = &startedAt
 	}
-	var summary ImportJobSummary
-	// Only retries after a daemon pause share counters. History recovery
-	// can also pause a run, but its next phase has independent counts.
-	for i := 0; i < len(op.Runs); i++ {
-		run := op.Runs[i]
-		processed, added, updated := run.MessagesProcessed, run.MessagesAdded, run.MessagesUpdated
-		if run.PausedForChange() {
-			for run.PausedForChange() && i+1 < len(op.Runs) {
-				i++
-				run = op.Runs[i]
-				processed = max(processed, run.MessagesProcessed)
-				added = max(added, run.MessagesAdded)
-				updated = max(updated, run.MessagesUpdated)
-			}
-			processed = max(processed, added+updated)
+	var summary, scan ImportJobSummary
+	var resuming bool
+	// A resumed scan restores its counters. Gmail catch-up skips messages
+	// already saved, so each incremental run contributes its own counts.
+	for _, run := range op.Runs {
+		if run.SyncType == "incremental" || (!resuming && !run.PausedForChange()) {
+			summary.add(run.MessagesProcessed, run.MessagesAdded, run.MessagesUpdated, run.ErrorsCount)
+			continue
 		}
-		summary.Processed += processed
-		summary.Added += added
-		summary.Updated += updated
-		summary.Skipped += max(0, processed-added-updated)
-		summary.Errors += run.ErrorsCount
+		scan.Processed = max(scan.Processed, run.MessagesProcessed)
+		scan.Added = max(scan.Added, run.MessagesAdded)
+		scan.Updated = max(scan.Updated, run.MessagesUpdated)
+		scan.Errors = run.ErrorsCount
+		scan.Processed = max(scan.Processed, scan.Added+scan.Updated)
+		resuming = run.PausedForChange()
+		if !resuming {
+			summary.add(scan.Processed, scan.Added, scan.Updated, scan.Errors)
+			scan = ImportJobSummary{}
+		}
 	}
+	summary.add(scan.Processed, scan.Added, scan.Updated, scan.Errors)
 	response.Processed = summary.Processed
 	response.Added = summary.Added
 	response.Skipped = summary.Skipped

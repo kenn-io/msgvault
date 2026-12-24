@@ -379,6 +379,7 @@ func TestSyncFullSelectedAccountCredentialCancellation(t *testing.T) {
 }
 
 func checkCredentialCancellation(t *testing.T, args []string) {
+	t.Helper()
 	resetSyncFullFlagsForTest(t)
 	_, state := setupCommandOAuth(t)
 	state.cfg.OAuth.ClientSecretsCommand = testutil.SecretCommand(t, "client-after-wait")
@@ -390,10 +391,9 @@ func checkCredentialCancellation(t *testing.T, args []string) {
 	defer cancel()
 	command := &cobra.Command{Use: "sync-full", RunE: runSyncFullLocalForTest}
 	command.SetArgs(args)
-	command.SetContext(ctx)
 	result := make(chan error, 1)
 	done := make(chan struct{})
-	go func() { defer close(done); result <- command.Execute() }()
+	go func() { defer close(done); result <- command.ExecuteContext(ctx) }()
 	defer func() {
 		cancel()
 		select {
