@@ -138,6 +138,28 @@ func TestToolDiscoveryArchivedCalendarGuide(t *testing.T) {
 	}
 }
 
+func TestToolDiscoveryDelegatedCalendar(t *testing.T) {
+	opts := daemonProxyMemoryOptions()
+	opts.AllowCalendarWrites = true
+	opts.DelegatedOnly = true
+	opts.GrantPermissions = []string{"calendar.read"}
+	listed := toolsByName(t, rawListTools(t, opts, true))
+	require.Contains(t, listed, "calendar_freebusy")
+	assert.NotContains(t, listed, "calendar_create")
+	results := searchToolsResponse(t, opts, true, "book an appointment", 1).Results
+	require.Len(t, results, 1)
+	assert.Contains(t, results[0].Description, calendarWriteGuide)
+
+	opts.GrantPermissions = []string{"calendar.write"}
+	listed = toolsByName(t, rawListTools(t, opts, true))
+	assert.NotContains(t, listed, "calendar_freebusy")
+	assert.Contains(t, listed, "calendar_create")
+	assert.NotContains(t, listed, "calendar_respond")
+
+	opts.GrantPermissions = append(opts.GrantPermissions, "calendar.invite")
+	assert.Contains(t, toolsByName(t, rawListTools(t, opts, true)), "calendar_respond")
+}
+
 func TestToolDiscoveryCalendarInvite(t *testing.T) {
 	opts := daemonProxyMemoryOptions()
 	opts.AllowCalendarWrites = true
