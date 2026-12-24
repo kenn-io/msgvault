@@ -1807,6 +1807,8 @@ func TestCardDAVBookPublishPolicy(t *testing.T) {
 	}{
 		{name: "all", target: true, policy: "all", status: http.StatusOK},
 		{name: "expected all on manual target", target: true, policy: "all", expected: true, status: http.StatusConflict},
+		{name: "null policy", target: true, policy: "null", status: http.StatusBadRequest},
+		{name: "null expected policy", target: true, policy: "null", expected: true, status: http.StatusBadRequest},
 		{name: "invalid policy", target: true, policy: "", status: http.StatusBadRequest},
 		{name: "non-target", target: false, policy: "all", status: http.StatusBadRequest},
 	} {
@@ -1818,9 +1820,13 @@ func TestCardDAVBookPublishPolicy(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, books, 1)
 			path := fmt.Sprintf("/api/v1/carddav/books/%d", books[0].ID)
-			field := fmt.Sprintf(`"publish_policy":%q`, tc.policy)
+			policy := fmt.Sprintf("%q", tc.policy)
+			if tc.policy == "null" {
+				policy = "null"
+			}
+			field := fmt.Sprintf(`"publish_policy":%s`, policy)
 			if tc.expected {
-				field = fmt.Sprintf(`"expected":{"subscribed":true,"lookup_source":true,"write_target_book_id":%d,"write_target_publish_policy":%q}`, books[0].ID, tc.policy)
+				field = fmt.Sprintf(`"expected":{"subscribed":true,"lookup_source":true,"write_target_book_id":%d,"write_target_publish_policy":%s}`, books[0].ID, policy)
 			}
 			body := fmt.Sprintf(`{"write_target":%t,"subscribed":true,"lookup_source":true,%s}`, tc.target, field)
 			resp := cardDAVRouteResponse(t, svc, http.MethodPatch, path, body)

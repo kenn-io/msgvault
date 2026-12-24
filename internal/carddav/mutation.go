@@ -74,9 +74,6 @@ func (s *Service) reconcilePublications(ctx context.Context, recovered map[int64
 			continue
 		}
 		attempted, err := s.reconcilePersonPublication(ctx, personID, pendingOnly)
-		if pendingOnly && attempted {
-			recovered[personID] = true
-		}
 		if isGlobalSyncFailure(ctx, err) {
 			return err
 		}
@@ -86,6 +83,9 @@ func (s *Service) reconcilePublications(ctx context.Context, recovered map[int64
 				result.PublicationHeld++
 			}
 			continue
+		}
+		if pendingOnly && attempted {
+			recovered[personID] = true
 		}
 		if err != nil {
 			failures = append(failures, s.publicationFailure(ctx, personID, err))
@@ -215,7 +215,6 @@ func (s *Service) mutateUnlocked(ctx context.Context, mutation Mutation) error {
 		return err
 	}
 	if expected := mutation.ExpectedAddressBookID; expected != 0 &&
-		(mutation.Desired || !errors.Is(publicationErr, store.ErrCardDAVPublicationNotFound)) &&
 		(publicationErr != nil || existing.AddressBookID != expected) {
 		if publicationErr != nil && !errors.Is(publicationErr, store.ErrCardDAVPublicationNotFound) {
 			return publicationErr
@@ -249,13 +248,7 @@ func (s *Service) mutateUnlocked(ctx context.Context, mutation Mutation) error {
 			return err
 		}
 		if book, ok := writeTarget(books); ok {
-			if mutation.ExpectedAddressBookID != 0 && book.ID != mutation.ExpectedAddressBookID {
-				return store.ErrCardDAVPublicationChanged
-			}
 			return s.store.OptOutUnpublishedCardDAVPersonContext(operationCtx, book.ID, mutation.PersonID)
-		}
-		if mutation.ExpectedAddressBookID != 0 {
-			return store.ErrCardDAVPublicationChanged
 		}
 		_, err = s.store.GetPersonContext(operationCtx, mutation.PersonID)
 		return err

@@ -772,6 +772,18 @@ type CardDAVBookRolesRequest struct {
 	// book's roles and the write target still match what the caller read.
 	Expected *CardDAVBookRolesExpectation `json:"expected,omitempty" nullable:"false"`
 }
+
+func (req *CardDAVBookRolesRequest) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
+	type roles CardDAVBookRolesRequest
+	policy := json.UnmarshalFromFunc(func(d *jsontext.Decoder, _ **string) error {
+		if d.PeekKind() == 'n' {
+			return store.ErrCardDAVInvalidPublishPolicy
+		}
+		return errors.ErrUnsupported
+	})
+	return json.UnmarshalDecode(dec, (*roles)(req), json.WithUnmarshalers(policy))
+}
+
 type CardDAVBookRolesExpectation struct {
 	Subscribed               *bool   `json:"subscribed" nullable:"false"`
 	LookupSource             *bool   `json:"lookup_source" nullable:"false"`
