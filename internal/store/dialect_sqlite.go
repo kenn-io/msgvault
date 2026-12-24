@@ -40,6 +40,10 @@ func (d *SQLiteDialect) UnicodeLowerExpression(expr string) string {
 	return sqliteutil.UnicodeLowerFunction + "(" + expr + ")"
 }
 
+func (d *SQLiteDialect) FoldExpression(expr string) string {
+	return sqliteutil.FoldFunction + "(" + expr + ")"
+}
+
 func (d *SQLiteDialect) BlobPrefixSQL(column string) string {
 	return "SUBSTR(" + column + ", 1, ?)"
 }
