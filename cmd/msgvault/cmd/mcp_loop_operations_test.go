@@ -131,6 +131,9 @@ func TestMCPLoopsSDKDecisionsAndList(t *testing.T) {
 	}
 	list := loopToolOutput[generated.LoopListResponse](t, call("list_open_loops", nil))
 	requirements.Len(list.Items, 2)
+	requirements.Len(list.BehindSources, 1)
+	assertions.Equal(f.Source.ID, list.BehindSources[0].SourceID)
+	assertions.Nil(list.BehindSources[0].LastSyncedAt)
 	kinds := []string{}
 	for _, item := range list.Items {
 		kinds = append(kinds, string(item.Kind))

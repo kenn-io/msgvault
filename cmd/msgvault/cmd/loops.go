@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"text/tabwriter"
 	"time"
 	"unicode/utf8"
 
@@ -214,7 +215,7 @@ func writeLoops(w io.Writer, result generated.LoopListResponse, limit int, now t
 	if len(result.Items) == 0 {
 		var sb strings.Builder
 		sb.WriteString("No open loops.\n")
-		writeLoopWarnings(&sb, result.SkippedUnparseable, result.CoverageIncomplete)
+		writeLoopWarnings(&sb, result, now)
 		if _, err := io.WriteString(w, sb.String()); err != nil {
 			return fmt.Errorf("write loops: %w", err)
 		}
@@ -257,7 +258,7 @@ func writeLoops(w io.Writer, result generated.LoopListResponse, limit int, now t
 			fmt.Fprintf(&notes, "Showing the oldest %d; more loops remain.\n", limit)
 		}
 	}
-	writeLoopWarnings(&notes, result.SkippedUnparseable, result.CoverageIncomplete)
+	writeLoopWarnings(&notes, result, now)
 	if notes.Len() > 0 {
 		sb.WriteString("\n" + notes.String())
 	}
@@ -267,17 +268,40 @@ func writeLoops(w io.Writer, result generated.LoopListResponse, limit int, now t
 	return nil
 }
 
-// writeLoopWarnings reports unreadable originals and incomplete archive scans.
-func writeLoopWarnings(sb *strings.Builder, skipped int64, incomplete bool) {
+// writeLoopWarnings reports gaps in the archive and in the scan.
+func writeLoopWarnings(sb *strings.Builder, result generated.LoopListResponse, now time.Time) {
+	skipped := result.SkippedUnparseable
 	switch {
 	case skipped == 1:
 		sb.WriteString("1 stored message could not be read, so a reply in it may have settled a loop.\n")
 	case skipped > 1:
 		fmt.Fprintf(sb, "%d stored messages could not be read, so a reply in one may have settled a loop.\n", skipped)
 	}
-	if incomplete {
+	if result.CoverageIncomplete {
 		fmt.Fprint(sb, "More history remains. Run the list again to continue checking.\n")
 	}
+	if len(result.BehindSources) == 0 {
+		return
+	}
+	noun := "accounts"
+	if len(result.BehindSources) == 1 {
+		noun = cmdUseAccount
+	}
+	fmt.Fprintf(sb, "Newer messages may be missing from %d %s:\n", len(result.BehindSources), noun)
+	rows := tabwriter.NewWriter(sb, 0, 0, 3, ' ', 0)
+	clean := func(s string) string { return strings.ReplaceAll(textutil.SanitizeTerminal(s), "\t", " ") }
+	for _, src := range result.BehindSources {
+		name := src.Identifier
+		if src.DisplayName != nil && *src.DisplayName != "" {
+			name = *src.DisplayName
+		}
+		age := "never synced"
+		if src.LastSyncedAt != nil {
+			age = "last synced " + loopAge(now.Sub(*src.LastSyncedAt)) + " ago"
+		}
+		_, _ = fmt.Fprintf(rows, "  %s (%s)\t%s\t%s\n", clean(name), clean(src.SourceType), age, clean(src.Hint))
+	}
+	_ = rows.Flush() // strings.Builder cannot fail.
 }
 
 func loopAge(d time.Duration) string {

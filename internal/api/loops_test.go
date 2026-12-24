@@ -17,6 +17,7 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/loops"
 	"go.kenn.io/msgvault/internal/mime"
+	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -488,4 +489,108 @@ func TestLoopBackfillStopsWhenServerShutsDown(t *testing.T) {
 	assert.Equal(first, result.Items[0].AnchorMessageID)
 	assert.Equal(second, result.Items[1].AnchorMessageID)
 	assert.Equal(reads+1, st.reads.Load())
+}
+
+func TestListLoopsBehindSourcesEmpty(t *testing.T) {
+	f := storetest.New(t)
+	old := time.Now().UTC().Truncate(time.Second).Add(-72 * time.Hour)
+	recordLoopSync(t, f.Store, f.Source.ID, "full", old)
+	srv := NewServerWithOptions(ServerOptions{Config: config.NewDefaultConfig(), Store: f.Store, Scheduler: newMockScheduler(), Logger: testLogger()})
+	l := loopFixture{f: f, router: srv.Router()}
+	out := l.list(t, "")
+	assert.Empty(t, out.Items)
+	require.Len(t, out.BehindSources, 1)
+	assert.Equal(t, LoopBehindSource{SourceID: f.Source.ID, SourceType: "gmail", Identifier: f.Source.Identifier, LastSyncedAt: &old, Hint: fmt.Sprintf("Run 'msgvault sync-full --source-id %d'.", f.Source.ID)}, out.BehindSources[0])
+}
+
+func recordLoopSync(t *testing.T, st *store.Store, sourceID int64, kind string, at time.Time) {
+	t.Helper()
+	ctx := t.Context()
+	id, err := st.StartSyncContext(ctx, sourceID, kind)
+	require.NoError(t, err)
+	if at.IsZero() {
+		require.NoError(t, st.FailSyncContext(ctx, id, "offline"))
+		return
+	}
+	require.NoError(t, st.CompleteSyncContext(ctx, id, ""))
+	_, err = st.DB().ExecContext(ctx, st.Rebind("UPDATE sync_runs SET completed_at = ? WHERE id = ?"), at, id)
+	require.NoError(t, err)
+}
+
+func TestListLoopsBehindSources(t *testing.T) {
+	l := newLoopFixture(t)
+	st := l.f.Store
+	ctx := t.Context()
+	now := time.Now().UTC().Truncate(time.Second)
+	old, recent := now.Add(-72*time.Hour), now.Add(-time.Hour)
+	recordLoopSync(t, st, l.f.Source.ID, "full", recent)
+	assert.Equal(t, []LoopBehindSource{}, l.list(t, "").BehindSources)
+	cfg := config.NewDefaultConfig()
+	cfg.SynctechSMS.Sources = []config.SynctechSMSSource{{Enabled: true, OwnerPhone: "+12025550101"}}
+	l.router = NewServerWithOptions(ServerOptions{Config: cfg, Store: st, Scheduler: newMockScheduler(), Logger: testLogger()}).Router()
+	const web = "Open Sources in the Web UI."
+	var want []LoopBehindSource
+	for _, tc := range []struct {
+		kind, identifier, run string
+		last                  time.Time
+		hint                  string
+	}{
+		{"", "legacy@example.test", "", time.Time{}, "sync-full"},
+		{"gmail", "old@example.test", "full", old, "sync"},
+		{"imap", "failed@example.test", "failed", time.Time{}, "sync-full"},
+		{"slack", "work", "", time.Time{}, web},
+		{"beeper", "chat", "poll", old, web},
+		{"whatsapp", "apple", "whatsapp_apple_import", old, web},
+		{"whatsapp", "bridge", "whatsapp_matrix_bridge", time.Time{}, web},
+		{"synctech_sms", "+12025550101", "", time.Time{}, web},
+		{"synctech_sms", "+12025550102", "", time.Time{}, ""},
+		{"whatsapp", "android", "whatsapp_import", old, ""},
+		{"whatsapp", "text", "full", old, ""},
+		{"mbox", "export", "", time.Time{}, ""},
+		{"beeper", "history", "", time.Time{}, ""},
+		{"gmail", "merged@example.test", "", time.Time{}, ""},
+		{"gcal", "calendar", "", time.Time{}, ""},
+		{"granola", "meeting", "", time.Time{}, ""},
+		{"discord", "guild", "", time.Time{}, ""},
+	} {
+		src, err := st.GetOrCreateSourceContext(ctx, tc.kind, tc.identifier)
+		require.NoError(t, err)
+		if tc.run != "" {
+			recordLoopSync(t, st, src.ID, tc.run, tc.last)
+		}
+		switch tc.identifier {
+		case "old@example.test":
+			require.NoError(t, st.UpdateSourceSyncCursor(src.ID, "42"))
+			recordLoopSync(t, st, src.ID, "incremental", time.Time{})
+		case "chat":
+			recordLoopSync(t, st, src.ID, "beeper_media", recent)
+		case "history":
+			history := true
+			_, err = st.UpdateSourceSettingsContext(ctx, src.ID, store.SourceSettingsUpdate{HistoryOnly: &history})
+			require.NoError(t, err)
+		case "merged@example.test":
+			_, err = st.MergeSourcesContext(ctx, store.MergeSourcesRequest{FromSourceID: src.ID, IntoSourceID: l.f.Source.ID})
+			require.NoError(t, err)
+		}
+		if tc.hint == "" {
+			continue
+		}
+		item := LoopBehindSource{SourceID: src.ID, SourceType: tc.kind, Identifier: tc.identifier, Hint: tc.hint}
+		if tc.identifier == "legacy@example.test" {
+			item.SourceType = "gmail"
+		}
+		if tc.hint != web {
+			item.Hint = fmt.Sprintf("Run 'msgvault %s --source-id %d'.", tc.hint, src.ID)
+		}
+		if !tc.last.IsZero() {
+			item.LastSyncedAt = &tc.last
+		}
+		want = append(want, item)
+	}
+	out := l.list(t, "")
+	assert.Len(t, out.Items, 2)
+	assert.ElementsMatch(t, want, out.BehindSources)
+	empty := l.list(t, "?person_id=999999")
+	assert.Empty(t, empty.Items)
+	assert.ElementsMatch(t, want, empty.BehindSources)
 }

@@ -596,6 +596,7 @@ export * from "./listTextConversationMessagesPathParameters";
 export * from "./listTextConversationsParams";
 export * from "./localEmbeddingsStatus";
 export * from "./localEmbeddingsStatusPhase";
+export * from "./loopBehindSource";
 export * from "./loopCounterparty";
 export * from "./loopDecisionResponse";
 export * from "./loopDecisionResponseState";

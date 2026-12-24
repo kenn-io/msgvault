@@ -7970,6 +7970,21 @@ func (l LocalEmbeddingsStatus) Validate() error {
 	return errors
 }
 
+type LoopBehindSource struct {
+	DisplayName *string `json:"display_name,omitzero"`
+	Hint        string  `json:"hint" validate:"required"`
+	Identifier  string  `json:"identifier" validate:"required"`
+
+	// LastSyncedAt Last successful message sync, omitted if none succeeded
+	LastSyncedAt *time.Time `json:"last_synced_at,omitempty"`
+	SourceID     int64      `json:"source_id"`
+	SourceType   string     `json:"source_type" validate:"required"`
+}
+
+func (l LoopBehindSource) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(l))
+}
+
 type LoopCounterparty struct {
 	Address       string `json:"address"`
 	DisplayName   string `json:"display_name"`
@@ -8053,6 +8068,9 @@ func (l LoopItem) Validate() error {
 }
 
 type LoopListResponse struct {
+	// BehindSources Accounts that never synced or last synced over 24 hours ago, even when filtering by person
+	BehindSources []LoopBehindSource `json:"behind_sources" validate:"required"`
+
 	// CoverageIncomplete True when more history remains after checking 1,000 uncached messages; another request reuses saved evidence to continue
 	CoverageIncomplete bool       `json:"coverage_incomplete"`
 	Items              []LoopItem `json:"items" validate:"required"`
@@ -8066,6 +8084,16 @@ type LoopListResponse struct {
 
 func (l LoopListResponse) Validate() error {
 	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(l.BehindSources, "required"); err != nil {
+		errors = errors.Append("BehindSources", err)
+	}
+	for i, item := range l.BehindSources {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("BehindSources[%d]", i), err)
+			}
+		}
+	}
 	if err := typesValidator.Var(l.Items, "required"); err != nil {
 		errors = errors.Append("Items", err)
 	}

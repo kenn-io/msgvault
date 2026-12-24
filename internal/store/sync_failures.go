@@ -197,3 +197,41 @@ func (s *Store) LatestSyncRunID(ctx context.Context) (int64, error) {
 	}
 	return id, nil
 }
+
+// SourceSync records the last successful poll and whether a live poll was attempted.
+type SourceSync struct {
+	LastSuccessAt time.Time
+	HasRun        bool
+}
+
+// LastSourceSyncsContext follows the same run order as source failure alerts.
+// WhatsApp file imports share a source type with live accounts. Label refreshes
+// update existing Gmail messages without fetching missing mail.
+func (s *Store) LastSourceSyncsContext(ctx context.Context) (map[int64]SourceSync, error) {
+	scope, args := sourceScopeClause(ctx, "src.id")
+	poll := pollingRun("r") + ` AND (src.source_type <> 'whatsapp' OR r.sync_type NOT IN ('whatsapp_import','full'))`
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT src.id,
+		       EXISTS (SELECT 1 FROM sync_runs r WHERE r.source_id = src.id AND `+poll+`),
+		       (SELECT r.completed_at FROM sync_runs r
+		         WHERE r.source_id = src.id AND r.status = 'completed' AND `+poll+`
+		           AND COALESCE(r.request_fingerprint, '') NOT LIKE '%:refresh-labels:%'
+		         ORDER BY r.id DESC LIMIT 1)
+		FROM sources src WHERE 1=1`+scope, args...)
+	if err != nil {
+		return nil, fmt.Errorf("list last source syncs: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	out := make(map[int64]SourceSync)
+	for rows.Next() {
+		var id int64
+		var last nullableTimestamp
+		var sync SourceSync
+		if err := rows.Scan(&id, &sync.HasRun, &last); err != nil {
+			return nil, fmt.Errorf("scan last source sync: %w", err)
+		}
+		sync.LastSuccessAt = last.Time
+		out[id] = sync
+	}
+	return out, rows.Err()
+}

@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"slices"
@@ -36,11 +37,22 @@ type LoopItem struct {
 	LastActivityAt     time.Time        `json:"last_activity_at"`
 }
 
+// LoopBehindSource identifies an account whose newer messages may be missing.
+type LoopBehindSource struct {
+	SourceID     int64      `json:"source_id"`
+	SourceType   string     `json:"source_type"`
+	Identifier   string     `json:"identifier"`
+	DisplayName  string     `json:"display_name,omitempty"`
+	LastSyncedAt *time.Time `json:"last_synced_at,omitempty" doc:"Last successful message sync, omitted if none succeeded"`
+	Hint         string     `json:"hint"`
+}
+
 // LoopListResponse lists open loops oldest first.
 type LoopListResponse struct {
-	Items              []LoopItem `json:"items"`
-	Truncated          bool       `json:"truncated" doc:"True when more loops are open than limit returned"`
-	CoverageIncomplete bool       `json:"coverage_incomplete" doc:"True when more history remains after checking 1,000 uncached messages; another request reuses saved evidence to continue"`
+	BehindSources      []LoopBehindSource `json:"behind_sources" doc:"Accounts that never synced or last synced over 24 hours ago, even when filtering by person"`
+	Items              []LoopItem         `json:"items"`
+	Truncated          bool               `json:"truncated" doc:"True when more loops are open than limit returned"`
+	CoverageIncomplete bool               `json:"coverage_incomplete" doc:"True when more history remains after checking 1,000 uncached messages; another request reuses saved evidence to continue"`
 	// SkippedUnparseable counts stored originals the list could not parse. A reply in one of them may have settled a loop that still lists.
 	SkippedUnparseable int `json:"skipped_unparseable" doc:"Stored originals that failed to parse and were passed over; a reply in one may have settled a listed loop"`
 }
@@ -140,12 +152,15 @@ func (s *Server) handleListLoops(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	evidence := &gatedLoopEvidence{Store: loopStore, gate: s.operationGate}
-	result, err := loops.List(r.Context(), evidence, opts, s.clockNow().UTC())
+	now := s.clockNow().UTC()
+	behind := s.loopBehindSources(r.Context(), now)
+	result, err := loops.List(r.Context(), evidence, opts, now)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to list open loops")
 		return
 	}
 	response := loopListResponse(result)
+	response.BehindSources = behind
 	for _, l := range result.Loops {
 		item := LoopItem{
 			Kind: l.Kind, AnchorMessageID: l.Anchor.ID, QuestionMessageIDs: loopQuestionIDs(l),
@@ -378,4 +393,80 @@ func (g *gatedLoopEvidence) SaveLoopMessageEvidenceContext(ctx context.Context, 
 	}
 	defer release()
 	return g.Store.SaveLoopMessageEvidenceContext(ctx, id, version, token, e)
+}
+
+// Freshness is advisory. A status lookup failure must not hide open loops.
+func (s *Server) loopBehindSources(ctx context.Context, now time.Time) []LoopBehindSource {
+	out := []LoopBehindSource{}
+	st, ok := s.store.(SourceStatusStore)
+	if !ok {
+		return out
+	}
+	sources, err := st.ListSourcesContext(ctx, "")
+	if err != nil {
+		s.logger.Warn("failed to list sources for open loops", "error", err)
+		return out
+	}
+	syncs, err := st.LastSourceSyncsContext(ctx)
+	if err != nil {
+		s.logger.Warn("failed to read sync times for open loops", "error", err)
+		return out
+	}
+	for _, src := range sources {
+		sync := syncs[src.ID]
+		if src.HistoryOnly || src.MergedIntoSourceID != 0 || !sync.LastSuccessAt.Before(now.Add(-loops.ReplyOwedAfter)) {
+			continue
+		}
+		if s.sourceScheduling(src.SourceType, src.Identifier, sources).kind == sourceScheduleNonSchedulable || !s.loopSource(src, sync.HasRun) {
+			continue
+		}
+		item := LoopBehindSource{
+			SourceID: src.ID, SourceType: src.SourceType, Identifier: src.Identifier,
+			DisplayName: src.DisplayName.String, Hint: loopSyncHint(src, sync.LastSuccessAt.IsZero()),
+		}
+		if item.SourceType == "" {
+			item.SourceType = sourceTypeGmail
+		}
+		if !sync.LastSuccessAt.IsZero() {
+			last := sync.LastSuccessAt.UTC()
+			item.LastSyncedAt = &last
+		}
+		out = append(out, item)
+	}
+	return out
+}
+
+func (s *Server) loopSource(src *store.Source, hasRun bool) bool {
+	switch src.SourceType {
+	case "", sourceTypeGmail, "imap", "msmail", "teams", sourceTypeSlack, sourceTypeBeeper, sourceTypeMatrix,
+		sourceTypeInline, sourceTypeTelegramSync, "chatwoot", "apple_messages", "facebook_messages", "instagram_messages":
+		return true
+	case "whatsapp":
+		return hasRun
+	case "synctech_sms":
+		for _, sms := range s.cfg.SynctechSMS.Sources {
+			if sms.Enabled && sms.OwnerPhone == src.Identifier {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func loopSyncHint(src *store.Source, never bool) string {
+	command := "sync"
+	switch src.SourceType {
+	case "", sourceTypeGmail:
+		if src.SyncCursor.String == "" {
+			command = "sync-full"
+		}
+	case "imap":
+		if never {
+			command = "sync-full"
+		}
+	case "msmail":
+	default:
+		return "Open Sources in the Web UI."
+	}
+	return fmt.Sprintf("Run 'msgvault %s --source-id %d'.", command, src.ID)
 }
