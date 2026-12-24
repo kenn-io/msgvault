@@ -32,6 +32,9 @@ type participantResolver struct {
 	// survivor, so IDs collected earlier, such as a chat's roster, never name
 	// a deleted participant.
 	merged map[int64]int64
+	// self is the object ID of the signed-in user, and home the organization
+	// that manages it, once a roster has shown it.
+	self, home string
 }
 
 func newParticipantResolver(s *store.Store, lookup userLookup) *participantResolver {
@@ -98,11 +101,11 @@ func (r *participantResolver) resolve(ctx context.Context, id *Identity, room in
 	case "aadUser", "onPremiseAadUser":
 		email = r.lookupMail(ctx, id.ID)
 	}
-	return r.resolveIdentity(ctx, room, id.ID, id.DisplayName, email)
+	return r.resolveIdentity(ctx, room, id.ID, id.DisplayName, email, "")
 }
 
-func (r *participantResolver) resolveIdentity(ctx context.Context, room int64, id, name, email string) (int64, error) {
-	result, err := r.store.ResolveConversationParticipantContext(ctx, room, store.ConversationParticipantIdentity{IdentifierType: "teams", IdentifierValue: id, DisplayName: name, Email: email, PreserveEmailOwner: true})
+func (r *participantResolver) resolveIdentity(ctx context.Context, room int64, id, name, email, unverifiedEmail string) (int64, error) {
+	result, err := r.store.ResolveConversationParticipantContext(ctx, room, store.ConversationParticipantIdentity{IdentifierType: "teams", IdentifierValue: id, DisplayName: name, Email: email, UnverifiedEmail: unverifiedEmail, PreserveEmailOwner: true})
 	if errors.Is(err, store.ErrConversationPolicyStale) || errors.Is(err, store.ErrPersonBindingConflict) {
 		pid, fallbackErr := r.store.EnsureParticipantByIdentifierContext(ctx, "teams", id, "")
 		if fallbackErr == nil {
@@ -141,6 +144,21 @@ func (r *participantResolver) lookupMail(ctx context.Context, objectID string) s
 	return email
 }
 
+// noteRoster learns the user's own organization from a roster that lists them.
+func (r *participantResolver) noteRoster(members []ChatMember) {
+	for _, m := range members {
+		if r.self != "" && m.UserID == r.self && m.TenantID != "" {
+			r.home = m.TenantID
+		}
+	}
+}
+
+// foreign reports whether another organization manages m. That organization can
+// give its accounts any address, also one of the user or of a contact.
+func (r *participantResolver) foreign(m ChatMember) bool {
+	return r.self != "" && m.TenantID != "" && !strings.EqualFold(m.TenantID, r.home)
+}
+
 // resolveMember retains raw roster metadata separately from admitted profiles.
 // Shared rich cache publication still requires this concrete room's admission.
 func (r *participantResolver) resolveMember(ctx context.Context, m ChatMember, room int64) (int64, error) {
@@ -153,16 +171,20 @@ func (r *participantResolver) resolveMember(ctx context.Context, m ChatMember, r
 	}
 	// Only concrete fetched roster proof may normalize existing confirmed self.
 	// Ordinary profile lookup cannot call this path or publish its mail cache.
-	if m.UserID != "" && m.Email != "" {
+	if m.UserID != "" && m.UserID == r.self && m.Email != "" {
 		if _, _, err := r.store.NormalizeTeamsConversationSelfContext(ctx, room, m.UserID, m.Email); err != nil {
 			return 0, err
 		}
 	}
 	email := m.Email
+	if r.foreign(m) {
+		r.fetched[id] = ""
+		return r.resolveIdentity(ctx, room, id, m.DisplayName, "", m.Email)
+	}
 	if email == "" {
 		email = r.lookupMail(ctx, id)
 	} else {
 		r.fetched[id] = email
 	}
-	return r.resolveIdentity(ctx, room, id, m.DisplayName, email)
+	return r.resolveIdentity(ctx, room, id, m.DisplayName, email, "")
 }

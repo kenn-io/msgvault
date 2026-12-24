@@ -37,7 +37,7 @@ func coldPolicyGraph(t *testing.T, count int, signal string) *httptest.Server {
 	// from the real service.
 	now := time.Now()
 	var serverURL string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
 		if selfChatAbsent(w, r) {
 			return
 		}
@@ -166,7 +166,7 @@ func TestImporterColdPolicyChatStandardPrivateChannels(t *testing.T) {
 			requirements.NoError(err)
 			requirements.NoError(st.AddAccountIdentity(source.ID, "user-0@example.test", "manual"))
 			serverURL := ""
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			srv := httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
 				if selfChatAbsent(w, r) {
 					return
 				}
@@ -308,7 +308,7 @@ func TestImportMeetingCallNoteIsPolicyEligibleImmediately(t *testing.T) {
 			requirements := require.New(t)
 			assertions := assert.New(t)
 
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			srv := httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
 				if selfChatAbsent(w, r) {
 					return
 				}
@@ -387,7 +387,7 @@ func TestImportMeetingCallRepeatSyncSkipsExclusivePolicyFence(t *testing.T) {
 				{"participant":{"user":{"id":"u1","displayName":"Alice","userIdentityType":"aadUser"}}},
 				{"participant":{"user":{"id":"u2","displayName":"Bob","userIdentityType":"aadUser"}}}]}}`
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
 		if selfChatAbsent(w, r) {
 			return
 		}
@@ -445,7 +445,7 @@ func TestImportMeetingCallNoteInheritsParentChatOverride(t *testing.T) {
 	noteProviderID := "call:" + escapeSourceIDPart(chatID) + ":" + escapeSourceIDPart("m1")
 	newServer := func(t *testing.T, chatMemberCount int) *httptest.Server {
 		t.Helper()
-		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		return httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
 			if selfChatAbsent(w, r) {
 				return
 			}
@@ -595,7 +595,7 @@ func TestImporterRecipientsFollowSenderMergeAfterRosterRead(t *testing.T) {
 			`SELECT source_id FROM conversations WHERE source_conversation_id = ?`), chatID).Scan(&sourceID))
 		require.NoError(st.SetConversationPolicyOverride(t.Context(), sourceID, chatID, tier))
 	}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
 		if selfChatAbsent(w, r) {
 			return
 		}

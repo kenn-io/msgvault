@@ -3,6 +3,10 @@ package teams
 import (
 	"context"
 	"database/sql"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -173,4 +177,72 @@ func TestResolveContactIgnoresColdOnlyEmail(t *testing.T) {
 	assert.Equal(t, pid, resolved.id)
 	assert.Empty(t, resolved.email)
 	assert.Empty(t, resolved.phone)
+}
+
+func TestMembersOfOtherOrganizationsAreNotJoinedByEmail(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	srv := httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
+		if selfChatAbsent(w, r) {
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/me/chats":
+			_, _ = io.WriteString(w, `{"value":[{"id":"chat","chatType":"group"}]}`)
+		case strings.HasSuffix(r.URL.Path, "/members"):
+			_, _ = io.WriteString(w, `{"value":[
+				{"userId":"outside-1","tenantId":"other","email":"Me@example.com","displayName":"One"},
+				{"userId":"outside-2","tenantId":"other","email":"alice@example.com","displayName":"Two"},
+				{"userId":"user-0","tenantId":"HOME","email":"me@example.com","displayName":"Me"},
+				{"userId":"colleague","tenantId":"home","email":"bob@example.com","displayName":"Bob"}]}`)
+		case strings.HasSuffix(r.URL.Path, "/messages"):
+			_, _ = io.WriteString(w, `{"value":[{"id":"m1","createdDateTime":"2025-01-01T00:00:00Z","lastModifiedDateTime":"2025-01-01T00:00:00Z",
+				"from":{"user":{"id":"outside-1","displayName":"One","userIdentityType":"aadUser"}},"body":{"contentType":"text","content":"hello"}}]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	st := testutil.NewTestStore(t)
+	source, err := st.GetOrCreateSource("teams", "me@example.com")
+	require.NoError(err)
+	require.NoError(st.AddAccountIdentity(source.ID, "me@example.com", "manual"))
+	contacts := map[string]int64{}
+	for _, email := range []string{"me@example.com", "alice@example.com", "bob@example.com"} {
+		contacts[email], err = st.EnsureParticipant(email, "", "example.com")
+		require.NoError(err)
+	}
+	for range 2 {
+		imp := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited))
+		_, err = imp.Import(t.Context(), ImportOptions{Email: "me@example.com"})
+		require.NoError(err)
+	}
+
+	member := func(id string) int64 {
+		pid, _, err := st.ParticipantByIdentifierContext(t.Context(), "teams", id)
+		require.NoError(err)
+		require.NotZero(pid, id)
+		return pid
+	}
+	assert.Equal(contacts["me@example.com"], member("user-0"))
+	assert.Equal(contacts["bob@example.com"], member("colleague"))
+	for id, email := range map[string]string{"outside-1": "me@example.com", "outside-2": "alice@example.com"} {
+		pid := member(id)
+		assert.NotEqual(contacts[email], pid, id)
+		observed, err := st.ListParticipantObservationsContext(t.Context(), pid, true)
+		require.NoError(err)
+		var addresses []string
+		for _, observation := range observed {
+			if observation.AddressKind == store.ContactAddressEmail {
+				addresses = append(addresses, observation.NormalizedValue)
+			}
+		}
+		assert.Equal([]string{email}, addresses, "the reported address is kept as evidence")
+	}
+	var sender int64
+	var fromMe bool
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT sender_id, is_from_me FROM messages`).Scan(&sender, &fromMe))
+	assert.Equal(member("outside-1"), sender)
+	assert.False(fromMe)
 }
