@@ -422,9 +422,10 @@ type MessageSummary struct {
 
 // MessageDetail represents a full message response.
 type MessageDetail struct {
-	SourceConversationID string `json:"source_conversation_id,omitempty"`
 	MessageSummary
 	senderclass.Readout
+
+	SourceConversationID string `json:"source_conversation_id,omitempty"`
 
 	ImportedRecords  []mailrecords.ImportedRecord `json:"imported_records,omitempty" doc:"Explicit transactional claims supplied with an imported message"`
 	LinkedMessageIDs []int64                      `json:"linked_message_ids,omitempty" doc:"Visible messages explicitly linked from either side of an import"`

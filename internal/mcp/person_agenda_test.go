@@ -92,7 +92,7 @@ func TestPersonAgendaErrors(t *testing.T) {
 	h := &handlers{personAgendaBackend: &recordingPersonAgendaBackend{err: context.DeadlineExceeded}}
 	_, err := h.getPersonAgenda(t.Context(), toolRequest{arguments: map[string]any{"person_id": float64(7)}})
 	require.ErrorAs(t, err, new(*internalError))
-	assert.ErrorIs(t, err, context.DeadlineExceeded)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
 
 	local := &daemonclient.LocalDaemonUnavailableError{}
 	h.personAgendaBackend = &recordingPersonAgendaBackend{err: local}
