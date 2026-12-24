@@ -44,11 +44,9 @@
   }
 
   function changeRole(book: CardDAVBook, field: 'write_target' | 'subscribed' | 'lookup_source', checked: boolean): void {
-    const next = { ...controller.rolesFor(book), [field]: checked };
-    if (field === 'write_target' && checked) {
-      next.subscribed = true;
-      next.publish_policy ??= book.publish_policy;
-    }
+    const publish_policy = controller.bookDraft(book.id)?.publish_policy;
+    const next = { ...controller.rolesFor(book), publish_policy, [field]: checked };
+    if (field === 'write_target' && checked) next.subscribed = true;
     if (field === 'subscribed' && !checked) next.write_target = false;
     controller.setBookDraft(book.id, next);
   }
@@ -267,7 +265,7 @@
               ? `Applying roles for ${book.name}…`
               : `Apply roles for ${book.name}`}
             disabled={!draft || !controller.canSetBookRoles}
-            onclick={() => void controller.setBookRoles(book.id, roles)}
+            onclick={() => draft && void controller.setBookRoles(book.id, draft)}
           />
         </Card>
       {/each}

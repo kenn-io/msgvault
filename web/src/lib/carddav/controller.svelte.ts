@@ -191,8 +191,12 @@ export class CardDAVController {
     const draft = this.drafts.get(id);
     return draft ? { ...draft } : undefined;
   }
+  // A draft holds a publish policy only when the user chose one, so applying
+  // another role leaves a newer policy on the server alone.
   rolesFor(book: CardDAVBook): CardDAVBookRoles {
-    return this.bookDraft(book.id) ?? rolesFromBook(book);
+    const draft = this.bookDraft(book.id);
+    if (!draft) return rolesFromBook(book);
+    return { ...draft, publish_policy: draft.write_target ? (draft.publish_policy ?? book.publish_policy) : undefined };
   }
   async setBookRoles(id: number, roles: CardDAVBookRoles): Promise<void> {
     const intended = normalizedRoles(roles);
