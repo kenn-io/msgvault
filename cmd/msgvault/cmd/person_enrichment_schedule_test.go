@@ -737,15 +737,22 @@ func TestPersonEnrichmentDescriptionChange(t *testing.T) {
 	require.Len(t, states, 1)
 	assert.False(t, states[0].Consent)
 	assert.Contains(t, states[0].Notice, target.Slug)
+	person := scheduleTestPerson(t, f, "description@example.test")
+	_, err = f.Store.SetPersonTrackingContext(ctx, person.ID, true)
+	require.NoError(t, err)
+	deps := testPersonEnrichmentCommandDeps(t, deepCfg, f.Store)
+	_, _, err = executePersonEnrichmentCommand(t, deps, "", "run", "--person", strconv.FormatInt(person.ID, 10), "--provider", deep.Name, "--idempotency-key", "description")
+	require.ErrorContains(t, err, "active exact consent")
+	states, _, err = personEnrichmentStates(ctx, f.Store, deps.config(), deps.lookupEnv, nil)
+	require.NoError(t, err)
+	require.Len(t, states, 1)
+	assert.Contains(t, states[0].Notice, "Needs consent. Run: msgvault person enrichment consent "+states[0].Fingerprint+", then restart msgvault.")
 	cfg := personenrichment.Config{Enabled: true, SuppressionKeyEnv: "TEST_SUPPRESSION_KEY", Providers: []personenrichment.ProviderConfig{provider}}
 	cfg.ApplyDefaults()
 	lookup := func(string) (string, bool) { return strings.Repeat("s", 32), true }
 	_, profiles, err := preparePersonEnrichment(ctx, f.Store, cfg, lookup)
 	require.NoError(t, err)
 	require.Equal(t, profile.Fingerprint, profiles[provider.Name].Fingerprint)
-	person := scheduleTestPerson(t, f, "description@example.test")
-	_, err = f.Store.SetPersonTrackingContext(ctx, person.ID, true)
-	require.NoError(t, err)
 	now := time.Now().UTC().Add(time.Minute)
 	factory := func(personenrichment.ProviderConfig, string) (personenrichment.Provider, error) {
 		return &scheduleFunctionProvider{start: func(_ context.Context, request personenrichment.Request) (personenrichment.Attempt, error) {
