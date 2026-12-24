@@ -813,7 +813,7 @@ describe('EverythingWorkspace', () => {
 
     await fireEvent.click(screen.getByRole('button', { name: 'Build index' }));
     await fireEvent.click(screen.getByRole('button', { name: 'Confirm full rebuild' }));
-    await screen.findByText('A semantic index build is in progress');
+    await screen.findByText('Semantic index is initializing.');
     expect(screen.queryByRole('button', { name: 'Build index' })).toBeNull();
     finishBuild(new Response(`${JSON.stringify({ type: 'complete' })}\n`, {
       headers: { 'Content-Type': 'application/x-ndjson' }

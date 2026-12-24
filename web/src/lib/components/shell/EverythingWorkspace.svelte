@@ -669,7 +669,7 @@
     }
     const status = session.coverage?.status ?? 'unavailable';
     if (session.coverage) {
-      session.coverage = { ...session.coverage, status: 'initializing', detail: 'A semantic index build is in progress', actions: [] };
+      session.coverage = { ...session.coverage, status: 'initializing', detail: undefined, actions: [] };
     }
     try {
       await api.runCoverageAction(action, status);

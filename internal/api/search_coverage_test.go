@@ -742,7 +742,6 @@ func TestSearchCoverageResolvesGenerationStateAndRefreshesStale(t *testing.T) {
 			name: "starting first build", manual: true, status: VectorStatusReady,
 			backend:    &filteredCoverageBackend{activeErr: vector.ErrNoActiveGeneration},
 			wantStatus: SearchCoverageInitializing,
-			wantDetail: "The first semantic index build is starting",
 		},
 		{
 			name: "scheduled job without an index", scheduled: true, status: VectorStatusReady,

@@ -295,7 +295,7 @@ func (s *Server) resolveSearchCoverageGeneration(
 			if !busy {
 				return SearchCoverageUnavailable, "No vector generation has been initialized", nil, true
 			}
-			return SearchCoverageInitializing, "The first semantic index build is starting", nil, false
+			return SearchCoverageInitializing, "", nil, false
 		}
 		building, buildingErr := backend.BuildingGeneration(ctx)
 		if buildingErr != nil || building == nil {
