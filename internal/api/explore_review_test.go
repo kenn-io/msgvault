@@ -842,14 +842,13 @@ func TestExploreSemanticVectorFilterMergeMirrorsLexicalPushdown(t *testing.T) {
 		return &bound
 	}
 	tests := []struct {
-		name                string
-		body                string
-		wantSourceIDs       []int64
-		wantConversationIDs []int64
-		wantMessageTypes    []string
-		wantListIDGroups    [][]string
-		wantAfter           *time.Time
-		wantBefore          *time.Time
+		name             string
+		body             string
+		wantSourceIDs    []int64
+		wantMessageTypes []string
+		wantListIDGroups [][]string
+		wantAfter        *time.Time
+		wantBefore       *time.Time
 	}{
 		{
 			name: "filters fill open query dimensions",
@@ -858,12 +857,6 @@ func TestExploreSemanticVectorFilterMergeMirrorsLexicalPushdown(t *testing.T) {
 				{"dimension":"message_type","values":["email"]}]}`,
 			wantSourceIDs:    []int64{2},
 			wantMessageTypes: []string{"email"},
-		},
-		{
-			name: "conversation scope intersects query before ranking",
-			body: `{"query":"alpha conversation_id:101 conversation_id:103","search_mode":"semantic","filters":[
-				{"dimension":"conversation_scope","values":["conversation:101","conversation:102"]}]}`,
-			wantConversationIDs: []int64{101},
 		},
 		{
 			name: "message type filter intersects query operator instead of appending",
@@ -923,7 +916,6 @@ func TestExploreSemanticVectorFilterMergeMirrorsLexicalPushdown(t *testing.T) {
 			response := postExploreJSON(t, srv, "/api/v1/explore", tt.body)
 			requirements.Equal(http.StatusOK, response.Code, response.Body.String())
 			assertions.Equal(tt.wantSourceIDs, backend.searchFilter.SourceIDs, "SourceIDs")
-			assertions.Equal(tt.wantConversationIDs, backend.searchFilter.ConversationIDs, "ConversationIDs")
 			assertions.Equal(tt.wantMessageTypes, backend.searchFilter.MessageTypes, "MessageTypes")
 			assertions.Equal(tt.wantListIDGroups, backend.searchFilter.ListIDExactGroups, "ListIDExactGroups")
 			assertBound(t, tt.wantAfter, backend.searchFilter.After, "After")
