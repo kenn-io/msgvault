@@ -326,7 +326,8 @@ func TestConversationSearchRelevancePages(t *testing.T) {
 	newest := f.PersistEmail(storetest.EmailSpec{Thread: "second", Subject: "Update", Body: "see the plan", SentAt: time.Unix(3000, 0).UTC()})
 	_, err := f.Store.BackfillFTS(nil)
 	require.NoError(t, err)
-	engine := query.NewEngine(f.Store.DB(), f.Store.IsPostgreSQL()).(conversationEngine)
+	engine, ok := query.NewEngine(f.Store.DB(), f.Store.IsPostgreSQL()).(conversationEngine)
+	require.True(t, ok)
 	q := search.Parse("plan")
 	q.SortRelevance = true
 	for _, limit := range []int{1, 2} {
