@@ -2,6 +2,7 @@ package synctechsms
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -53,7 +54,7 @@ func (i *Importer) ImportPath(ctx context.Context, path string) (ImportSummary, 
 	if err != nil {
 		return ImportSummary{}, fmt.Errorf("get source: %w", err)
 	}
-	syncID, err := i.store.StartSync(src.ID, AdapterName)
+	syncID, err := i.store.StartSync(src.ID, cmp.Or(i.opts.RunType, AdapterName))
 	if err != nil {
 		return ImportSummary{}, fmt.Errorf("start sync: %w", err)
 	}

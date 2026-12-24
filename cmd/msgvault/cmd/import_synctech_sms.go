@@ -10,6 +10,7 @@ import (
 
 func newImportSynctechSMSCmd() *cobra.Command {
 	opts := synctechsms.ImportOptions{
+		RunType:            "import-synctech-sms",
 		IncludeSMS:         true,
 		IncludeMMS:         true,
 		IncludeCalls:       true,
