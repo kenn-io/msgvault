@@ -519,11 +519,7 @@ func (s *Store) loopMessages(ctx context.Context, ids []int64, owners loopOwners
 			m.Direction = DirectionOutbound
 		case recipientIsOwner && m.Direction == DirectionObserved:
 			m.Direction = DirectionInbound
-		case c.ConversationType == string(MessageExportConversationDirectChat) && m.Direction == DirectionObserved:
-			// A direct chat holds you and one other side, and your own
-			// messages are outbound already. Importers that don't know your
-			// handle, such as iMessage without --me, leave no owner address
-			// to match.
+		case c.directChatReceived() && m.Direction == DirectionObserved:
 			m.Direction = DirectionInbound
 		}
 		byID[m.ID] = m

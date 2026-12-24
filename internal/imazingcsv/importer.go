@@ -130,7 +130,11 @@ func (importer *Importer) ImportPath(ctx context.Context, path string) (summary 
 		return Summary{}, fmt.Errorf("get iMazing CSV source: %w", err)
 	}
 	if owner.Kind != identityOpaque {
-		identityops.ConfirmDefaultIdentity(ctx, io.Discard, importer.store, source.ID, owner.Value, owner.Value, "account-identifier", slog.Default())
+		signal := "account-identifier"
+		if owner.Kind == identityPhone {
+			signal = "phone-e164"
+		}
+		identityops.ConfirmDefaultIdentity(ctx, io.Discard, importer.store, source.ID, owner.Value, owner.Value, signal, slog.Default())
 	}
 	syncID, err := importer.store.StartSyncContext(ctx, source.ID, "full")
 	if err != nil {

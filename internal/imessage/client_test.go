@@ -601,6 +601,24 @@ func TestReceivedMessageActivity(t *testing.T) {
 	}
 }
 
+func TestGroupReimportUsesConfirmedHandle(t *testing.T) {
+	f := newChatFixture(t)
+	f.addChatMessage(t, 1)
+	_, err := f.chat.ExecContext(t.Context(), `INSERT INTO chat VALUES ('any;+;group', '', 'group');
+		INSERT INTO chat_message_join VALUES (1,1); INSERT INTO chat_handle_join VALUES (1,1)`)
+	require.NoError(t, err)
+	f.importChat(t, f.client(t, WithOwnerHandle("me@example.test")))
+	f.importChat(t, f.client(t))
+	assert.Equal(t, store.DirectionInbound, testutil.MessageDirection(t, f.st, "message 1"))
+}
+
+func TestMissingChatDoesNotInferRecipient(t *testing.T) {
+	f := newChatFixture(t)
+	f.addChatMessage(t, 1)
+	f.importChat(t, f.client(t))
+	assert.Equal(t, store.DirectionObserved, testutil.MessageDirection(t, f.st, "message 1"))
+}
+
 func TestReimportRepairsReceivedActivity(t *testing.T) {
 	ctx := t.Context()
 	f := newChatFixture(t)
@@ -1362,6 +1380,8 @@ func TestImportFailedRecipientResolutionPreservesArchive(t *testing.T) {
 			originalRecipient := "peer@example.test"
 			if tt.failOwner {
 				originalRecipient = "first@example.test"
+				_, err = st.RemoveAccountIdentity(src.ID, originalRecipient)
+				require.NoError(err)
 				client.ownerHandle = ""
 			}
 			require.Equal(originalRecipient, recipient)
@@ -1510,7 +1530,8 @@ func TestResolveParticipantExistingIdentity(t *testing.T) {
 			}
 			client := &Client{}
 			summary := &ImportSummary{}
-			resolved, err := client.resolveParticipant(t.Context(), st, tc.address, map[string]int64{}, map[string]int64{}, summary)
+			phone, email, _ := resolveHandle(tc.address)
+			resolved, err := client.resolveParticipant(t.Context(), st, phone, email, map[string]int64{}, map[string]int64{}, summary)
 			require.NoError(t, err)
 			assert.Equal(t, primary, resolved)
 			assert.Equal(t, 1, summary.ParticipantsResolved)

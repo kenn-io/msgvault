@@ -126,6 +126,7 @@ func TestSynctechSMSDriveRunSetsUpIdentityAndPostSourceMigration(t *testing.T) {
 	require.NoError(err, "GetOrCreateSource")
 
 	src := synctechDriveTestSource()
+	src.OwnerPhone = "+1 (555) 000-0001"
 	client := fakeSynctechDriveClient{}
 
 	_, err = runSynctechSMSDriveSourceWithClient(testCtx, st, src, synctechImportOptions(src, invocationFromContext(testCtx).cfg), client)
@@ -135,8 +136,8 @@ func TestSynctechSMSDriveRunSetsUpIdentityAndPostSourceMigration(t *testing.T) {
 	synctechIDs, err := st.ListAccountIdentities(synctechSource.ID)
 	require.NoError(err, "ListAccountIdentities synctech")
 	require.Len(synctechIDs, 1, "Synctech should keep only its owner-phone identity")
-	assert.Equal(src.OwnerPhone, synctechIDs[0].Address, "Synctech identity address")
-	assert.Equal("account-identifier", synctechIDs[0].SourceSignal, "Synctech identity signal")
+	assert.Equal("+15550000001", synctechIDs[0].Address, "Synctech identity address")
+	assert.Equal("phone-e164", synctechIDs[0].SourceSignal, "Synctech identity signal")
 
 	emailIDs, err := st.ListAccountIdentities(emailSource.ID)
 	require.NoError(err, "ListAccountIdentities gmail")

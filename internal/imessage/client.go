@@ -245,15 +245,24 @@ func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceI
 		return nil, fmt.Errorf("ensure RCS label: %w", err)
 	}
 
-	// Resolve owner participant for sender attribution on is_from_me messages.
-	// When --me is provided, resolve that handle (phone/email).
-	// Otherwise, create a generic "Me" participant so outbound messages
-	// aren't shown as "Unknown".
+	// Keep the saved handle local to this import, since a client can be reused.
+	if c.ownerHandle == "" {
+		ids, err := s.ListAccountIdentitiesContext(ctx, sourceID)
+		if err != nil {
+			return nil, fmt.Errorf("list Apple Messages identities: %w", err)
+		}
+		if len(ids) > 0 {
+			client := *c
+			client.ownerHandle = ids[0].Address
+			c = &client
+		}
+	}
 	var ownerPID int64
 	if c.ownerHandle != "" {
+		phone, email, _ := resolveHandle(c.ownerHandle)
 		pid, err := c.resolveParticipant(
 			ctx,
-			s, c.ownerHandle,
+			s, phone, email,
 			map[string]int64{}, map[string]int64{},
 			summary,
 		)
@@ -261,11 +270,10 @@ func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceI
 			return nil, fmt.Errorf("resolve owner handle %q: %w",
 				c.ownerHandle, err)
 		}
-		phone, email, _ := resolveHandle(c.ownerHandle)
 		if phone != "" {
-			identityops.ConfirmDefaultIdentity(ctx, io.Discard, s, sourceID, phone, phone, "phone-e164", slog.Default())
+			identityops.ConfirmDefaultIdentity(ctx, io.Discard, s, sourceID, phone, phone, "phone-e164", c.logger)
 		} else if email != "" {
-			identityops.ConfirmDefaultIdentity(ctx, io.Discard, s, sourceID, email, email, "account-identifier", slog.Default())
+			identityops.ConfirmDefaultIdentity(ctx, io.Discard, s, sourceID, email, email, "account-identifier", c.logger)
 		}
 		ownerPID = pid
 	} else {
@@ -1119,18 +1127,16 @@ func (c *Client) linkChatParticipants(
 	return nil
 }
 
-// resolveParticipant resolves a handle ID to a participant ID in the
+// resolveParticipant resolves a phone or email to a participant ID in the
 // store, creating the participant if needed.
 func (c *Client) resolveParticipant(
 	ctx context.Context,
 	s *store.Store,
-	handleID string,
+	phone, email string,
 	phoneCache map[string]int64,
 	emailCache map[string]int64,
 	summary *ImportSummary,
 ) (int64, error) {
-	phone, email, _ := resolveHandle(handleID)
-
 	if phone != "" {
 		if pid, ok := phoneCache[phone]; ok {
 			return pid, nil
@@ -1203,7 +1209,7 @@ func (c *Client) resolveImportedParticipant(
 		return pid, nil
 	}
 	_, wasResolved := emailCache[email]
-	participantID, err := c.resolveParticipant(ctx, s, handleID, phoneCache, emailCache, summary)
+	participantID, err := c.resolveParticipant(ctx, s, phone, email, phoneCache, emailCache, summary)
 	if err != nil || participantID == 0 {
 		return participantID, err
 	}

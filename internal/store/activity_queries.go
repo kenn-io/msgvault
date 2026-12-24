@@ -23,6 +23,10 @@ type ActivityCounterpart struct {
 	OwnerAddress  string
 }
 
+func (c *ActivityCandidate) directChatReceived() bool {
+	return c.ConversationType == string(MessageExportConversationDirectChat) && !c.SourceIsFromMe && !c.directRecipientUnknown
+}
+
 // ActivityQueueObservation is the exact durable queue generation observed
 // beside a candidate. Historical scans preserve drained rows too; an absent
 // row is distinct from revision zero so Task 4 can reserve it without ABA.
@@ -53,7 +57,8 @@ type ActivityCandidate struct {
 	// archive owner sent a message outranks counterpart resolution, which can
 	// miss entirely when the sender participant is unresolved.
 	SourceIsFromMe          bool
-	appleDirectReceived     bool
+	appleSource             bool
+	directRecipientUnknown  bool
 	Queue                   ActivityQueueObservation
 	TimezoneTransition      ActivityTimezoneTransition
 	DirectLimitTransition   ActivityDirectLimitTransition
@@ -147,7 +152,8 @@ func (s *Store) activityCandidateColumns() string {
 	COALESCE(c.conversation_type, ''), COALESCE(m.message_type, ''),
 	m.sent_at, m.received_at, m.internal_date, m.last_modified,
 	m.deleted_at, m.deleted_from_source_at, m.metadata,
-	COALESCE(src.source_type = 'apple_messages' AND c.conversation_type = 'direct_chat' AND m.source_is_from_me = FALSE, FALSE),
+	src.source_type = 'apple_messages',
+	COALESCE(src.source_type = 'apple_messages' AND (c.source_conversation_id LIKE 'no-chat-%' OR c.source_conversation_id = '' OR m.source_is_from_me IS NULL), FALSE),
 	COALESCE(m.source_is_from_me, FALSE), ` + s.activityUnsentSQL() + `, ` + calevent.EmailInviteSQL("m.message_type", "src.source_type", "EXISTS (SELECT 1 FROM source_merge_archive_only_messages a WHERE a.message_id = m.id)") + `,
 	CASE WHEN ` + FullMessageWhere("m") + ` THEN 1 ELSE 0 END,
 	r.identity_revision, r.account_identity_revision,
@@ -442,7 +448,8 @@ func scanActivityCandidateRows(rows rowsScanner) ([]ActivityCandidate, error) {
 			&row.deletedAt,
 			&row.deletedFromSourceAt,
 			&row.metadata,
-			&row.candidate.appleDirectReceived,
+			&row.candidate.appleSource,
+			&row.candidate.directRecipientUnknown,
 			&row.candidate.SourceIsFromMe,
 			&row.candidate.Unsent,
 			&row.emailInvite,
@@ -759,7 +766,7 @@ func (s *Store) attachActivityCounterpartChunkContext(
 			PersonID:      personID,
 			RecipientType: recipientType,
 			// Apple Messages records the device owner as the recipient even without a handle.
-			IsOwner:      isOwner != 0 || (candidate.appleDirectReceived && recipientType == "to"),
+			IsOwner:      isOwner != 0 || (candidate.appleSource && candidate.directChatReceived() && recipientType == "to"),
 			OwnerAddress: ownerAddress,
 		})
 	}

@@ -17,6 +17,7 @@ import (
 	"go.kenn.io/msgvault/internal/oauth"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/synctechsms"
+	"go.kenn.io/msgvault/internal/textimport"
 	"google.golang.org/api/drive/v3"
 	"google.golang.org/api/option"
 )
@@ -202,7 +203,9 @@ func ensureConfiguredSynctechSMSSource(ctx context.Context, st *store.Store, src
 	if state == nil || state.logger == nil {
 		return nil, errors.New("invocation state is unavailable")
 	}
-	identityops.ConfirmDefaultIdentity(ctx, io.Discard, st, source.ID, src.Name, opts.OwnerPhone, "account-identifier", state.logger)
+	if phone, err := textimport.NormalizePhone(opts.OwnerPhone); err == nil {
+		identityops.ConfirmDefaultIdentity(ctx, io.Discard, st, source.ID, src.Name, phone, "phone-e164", state.logger)
+	}
 	if err := runPostSourceCreateMigrationsForInvocation(ctx, st, state); err != nil {
 		return nil, fmt.Errorf("post-source-create migrations: %w", err)
 	}
