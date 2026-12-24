@@ -1100,3 +1100,23 @@ func (r *boundaryErrorReader) Read(p []byte) (int, error) {
 }
 
 func (r *boundaryErrorReader) Close() error { return nil }
+
+func TestNewAPIKeyClientRejectsRedirects(t *testing.T) {
+	reached := false
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		reached = true
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(target.Close)
+	redirector := httptest.NewServer(http.RedirectHandler(target.URL+"/login", http.StatusTemporaryRedirect))
+	t.Cleanup(redirector.Close)
+
+	c, err := New(Config{URL: redirector.URL, APIKey: "example-key", AllowInsecure: true})
+	require.NoError(t, err)
+	resp, err := c.DoGeneratedRequestWithContext(t.Context(), http.MethodGet, "/health", &generated.RunCLIRequestOptions{})
+	if resp != nil {
+		_ = resp.Body.Close()
+	}
+	require.ErrorContains(t, err, "the server redirected to "+target.URL)
+	assert.False(t, reached, "the redirect target must not receive the request")
+}

@@ -26,9 +26,17 @@ type Client struct {
 // RequestEditorFn mutates generated requests before they are sent.
 type RequestEditorFn = runtime.RequestEditorFn
 
-// New creates a typed client using the default generated HTTP transport.
+// RefuseRedirect is an http.Client CheckRedirect policy for requests that carry
+// an API key. Go drops Authorization when a redirect changes hosts but resends
+// custom headers such as X-Api-Key, and it repeats the body for some statuses.
+func RefuseRedirect(req *http.Request, _ []*http.Request) error {
+	return fmt.Errorf("the server redirected to %s://%s; use that address as the msgvault URL if it is correct", req.URL.Scheme, req.URL.Host)
+}
+
+// New creates a typed client using the default generated HTTP transport. It
+// does not follow redirects.
 func New(baseURL string, opts ...runtime.APIClientOption) (*Client, error) {
-	opts = append([]runtime.APIClientOption{runtime.WithHTTPClient(httpClientDoer{client: http.DefaultClient})}, opts...)
+	opts = append([]runtime.APIClientOption{runtime.WithHTTPClient(httpClientDoer{client: &http.Client{CheckRedirect: RefuseRedirect}})}, opts...)
 	apiClient, err := runtime.NewAPIClient(baseURL, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("create API client: %w", err)

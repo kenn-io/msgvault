@@ -2024,6 +2024,9 @@ func lockPersonEnrichmentCountersTx(
 	return run, person, daily, nil
 }
 
+// maxProviderChargeMicros is a million dollars for one request.
+const maxProviderChargeMicros = 1_000_000 * 1_000_000
+
 func reconcilePersonEnrichmentCostTx(
 	ctx context.Context, tx *loggedTx, dialect Dialect, attemptID int64,
 	actual personenrichment.Cost, missing bool, now time.Time,
@@ -2042,6 +2045,9 @@ func reconcilePersonEnrichmentCostTx(
 	if !created.Valid {
 		return false, errors.New("person enrichment attempt has invalid creation day")
 	}
+	// The charge comes from the provider. The counters below add up many of
+	// them, and one that overflows can no longer be read.
+	actual.AmountMicros = min(actual.AmountMicros, maxProviderChargeMicros)
 	charged := int64(0)
 	actualValue := any(nil)
 	violation := false
@@ -2119,6 +2125,10 @@ func (s *Store) LoadRequestInput(
 	}
 	input := personenrichment.RequestInput{
 		PersonID: person.ID, PersonRevision: person.Revision, Catalog: catalog, Trigger: lease.Trigger,
+	}
+	input.PersonUIDs, err = s.personUIDs(ctx, person)
+	if err != nil {
+		return input, err
 	}
 	if person.DisplayName != nil {
 		if value := strings.TrimSpace(*person.DisplayName); value != "" {
@@ -2227,6 +2237,27 @@ func (s *Store) LoadRequestInput(
 		})
 	}
 	return input, nil
+}
+
+// personUIDs returns the permanent ID of a person and every ID they had before.
+// A merge retires an ID, and a split gives the person a new one, so an opt-out
+// recorded under an earlier ID still applies.
+func (s *Store) personUIDs(ctx context.Context, person *Person) ([]string, error) {
+	uids := []string{person.VCardUID}
+	rows, err := s.db.QueryContext(ctx, `SELECT retired_uid FROM person_uid_aliases
+		WHERE surviving_person_id = ? ORDER BY retired_uid`, person.ID)
+	if err != nil {
+		return nil, fmt.Errorf("load retired person IDs: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var uid string
+		if err := rows.Scan(&uid); err != nil {
+			return nil, fmt.Errorf("scan retired person ID: %w", err)
+		}
+		uids = append(uids, uid)
+	}
+	return uids, rows.Err()
 }
 
 func valueEnvelopeActiveFrom(envelope ValueEnvelope) time.Time {

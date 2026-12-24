@@ -31,6 +31,19 @@ func NormalizeMessageID(id string) string {
 	return textutil.SanitizeUTF8(id)
 }
 
+// maxMessageIDBytes is just inside PostgreSQL's limit of 2,704 bytes for one
+// index entry. RFC 5322 allows no header line above 998 bytes.
+const maxMessageIDBytes = 2600
+
+// StorableMessageID returns the ID to save with a message, or "" if it is too
+// long to be one. Threading still uses the full ID, as replies refer to it.
+func StorableMessageID(id string) string {
+	if len(id) > maxMessageIDBytes {
+		return ""
+	}
+	return id
+}
+
 // NormalizeLegacyMessageID recovers an ID from historical header values with
 // a missing closing bracket or trailing text after the closing bracket. It is
 // for IMAP legacy identity recovery; NormalizeMessageID remains the
