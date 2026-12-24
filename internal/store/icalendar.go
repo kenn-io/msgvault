@@ -200,26 +200,16 @@ func icsRevisionNewer(c calevent.ICSComponent, old calevent.ICSMetadata) bool {
 	return c.Event.Status == SyncStatusCancelled && old.Status != SyncStatusCancelled
 }
 
-// Local exports can change the organizer without changing the UID or recurrence key.
-// Email-derived events are marked archive-only and must keep their sender identity.
-func localICSPredecessor(q boundQuerier, sourceID int64, uid string, original *calrecur.Identity) *sql.Row {
-	query := `SELECT m.id, m.metadata, r.raw_format, m.source_message_id
-		FROM calendar_events c JOIN messages m ON m.id = c.message_id
-		JOIN message_raw r ON r.message_id = m.id
-		WHERE m.source_id = ? AND c.ical_uid = ? AND r.raw_format = ?
-		AND NOT EXISTS (SELECT 1 FROM source_merge_archive_only_messages a WHERE a.message_id = m.id)`
-	args := []any{sourceID, uid, rawFormatICS}
-	switch {
-	case original == nil:
-		query += " AND c.original_start_at IS NULL AND c.original_start_date = ''"
-	case original.AllDay:
-		query += " AND c.original_start_date = ?"
-		args = append(args, original.Date)
-	default:
-		query += " AND c.original_start_at = ?"
-		args = append(args, original.Instant)
+func icsMessageRow(q boundQuerier, sourceID int64, messageID string) *sql.Row {
+	return q.QueryRow(`SELECT m.id,m.metadata,r.raw_format,m.source_message_id FROM messages m JOIN message_raw r ON r.message_id=m.id WHERE m.source_id=? AND m.id IN (SELECT id FROM messages WHERE source_id=? AND source_message_id=? UNION ALL SELECT message_id FROM source_merge_archive_only_messages WHERE original_source_message_id=?) ORDER BY CASE WHEN m.source_message_id=? THEN 0 ELSE 1 END, m.id LIMIT 1`, sourceID, sourceID, messageID, messageID, messageID)
+}
+
+func organizerlessICSID(c calevent.ICSComponent) string {
+	var key string
+	if c.Event.Original != nil {
+		key = c.Event.Original.Key()
 	}
-	return q.QueryRow(query+" ORDER BY m.id LIMIT 1", args...)
+	return calevent.ICSMessageID("", c.UID, key)
 }
 
 // The caller holds the participant directory lock before writing calendar events.
@@ -234,10 +224,10 @@ func (s *Store) persistICalendarWith(ctx context.Context, tx *loggedTx, sourceID
 		var id int64
 		var metadata sql.NullString
 		var format string
-		err := q.QueryRow(`SELECT m.id,m.metadata,r.raw_format,m.source_message_id FROM messages m JOIN message_raw r ON r.message_id=m.id WHERE m.source_id=? AND m.id IN (SELECT id FROM messages WHERE source_id=? AND source_message_id=? UNION ALL SELECT message_id FROM source_merge_archive_only_messages WHERE original_source_message_id=?) ORDER BY CASE WHEN m.source_message_id=? THEN 0 ELSE 1 END, m.id LIMIT 1`, sourceID, sourceID, e.ProviderEventID, e.ProviderEventID, e.ProviderEventID).Scan(&id, &metadata, &format, &sourceMessageID)
-		local := !item.fromEmail && !item.current
+		err := icsMessageRow(q, sourceID, e.ProviderEventID).Scan(&id, &metadata, &format, &sourceMessageID)
+		local := !item.fromEmail && !item.current && item.component.OrganizerEmail != ""
 		if errors.Is(err, sql.ErrNoRows) && local {
-			err = localICSPredecessor(q, sourceID, item.component.UID, e.Original).Scan(&id, &metadata, &format, &sourceMessageID)
+			err = icsMessageRow(q, sourceID, organizerlessICSID(item.component)).Scan(&id, &metadata, &format, &sourceMessageID)
 		}
 		exists := err == nil
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -264,9 +254,9 @@ func (s *Store) persistICalendarWith(ctx context.Context, tx *loggedTx, sourceID
 			continue
 		}
 		familyID := id
-		if local && !exists && e.Original != nil && item.component.OrganizerEmail != "" {
+		if local && !exists && e.Original != nil {
 			var seriesMessageID string
-			err := localICSPredecessor(q, sourceID, item.component.UID, nil).Scan(&familyID, &metadata, &format, &seriesMessageID)
+			err := icsMessageRow(q, sourceID, calevent.ICSMessageID("", item.component.UID, "")).Scan(&familyID, &metadata, &format, &seriesMessageID)
 			if err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return fmt.Errorf("read prior ICS series: %w", err)
 			}
@@ -276,7 +266,7 @@ func (s *Store) persistICalendarWith(ctx context.Context, tx *loggedTx, sourceID
 			return err
 		}
 		apply := !exists || item.current || icsRevisionNewer(item.component, old)
-		if apply && exists && e.Status == SyncStatusCancelled && !item.current {
+		if apply && exists && e.Status == SyncStatusCancelled && !item.current && sourceMessageID == e.ProviderEventID {
 			old.Sequence, old.Stamp, old.Status = item.meta.Sequence, item.meta.Stamp, SyncStatusCancelled
 			if err := s.setICSMetadataWith(ctx, tx, id, old); err != nil {
 				return err
