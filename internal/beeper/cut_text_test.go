@@ -119,13 +119,13 @@ func TestSetDraftAcceptsChatTitleWithCutEmoji(t *testing.T) {
 
 func TestMessageRawKeepsReadableReplyAsSent(t *testing.T) {
 	t.Parallel()
-	const sent = `{ "id": "1", "text": "caf\u00e9 \ud83d\ude00", "future": 1.50 }`
+	sent := []byte(`{ "id": "1", "text": "caf\u00e9 \ud83d\ude00", "future": 1.50 }`)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(sent))
+		_, _ = w.Write(sent)
 	}))
 	t.Cleanup(srv.Close)
 
 	message, err := NewClient(srv.URL, testToken, 1000).GetMessage(t.Context(), "!c:x", "1")
 	require.NoError(t, err)
-	assert.Equal(t, sent, string(message.Raw))
+	assert.Equal(t, sent, []byte(message.Raw))
 }
