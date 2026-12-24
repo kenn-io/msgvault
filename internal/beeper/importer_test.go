@@ -2693,7 +2693,7 @@ func TestImportRechecksFailedReply(t *testing.T) {
 		count int
 		age   time.Duration
 	}{
-		{"busy chat", 51, time.Hour},
+		{"busy chat", maxReconcilePages, time.Hour},
 		{"delayed sync", 1, 25 * time.Hour},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

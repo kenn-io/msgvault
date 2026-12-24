@@ -1794,8 +1794,11 @@ func (s *Store) UpsertMessageWithInsertStatusContext(ctx context.Context, msg *M
 	var id int64
 	err := s.withAttributionTxContext(ctx, attributionLockForMessage(msg.SourceID, msg.MessageType), func(tx *loggedTx) error {
 		q := boundQuerier{ctx: ctx, q: tx}
-		if err := s.lockMessageUpsert(q); err != nil {
-			return err
+		if s.dialect.DriverName() != postgresDriverName {
+			// Reserve the writer before upsertMessageWith reads prior journal state.
+			if _, err := q.Exec(`UPDATE embedding_change_clock SET sequence = sequence WHERE singleton = 1`); err != nil {
+				return fmt.Errorf("lock message upsert: %w", err)
+			}
 		}
 		var err error
 		var priorType string
@@ -1846,16 +1849,6 @@ type bodylessMessageJournalState struct {
 	journaled      bool
 	hasBody        bool
 	deleted        bool
-}
-
-func (s *Store) lockMessageUpsert(q querier) error {
-	if s.dialect.DriverName() != postgresDriverName {
-		// Reserve the writer before upsertMessageWith reads prior journal state.
-		if _, err := q.Exec(`UPDATE embedding_change_clock SET sequence = sequence WHERE singleton = 1`); err != nil {
-			return fmt.Errorf("lock message upsert: %w", err)
-		}
-	}
-	return nil
 }
 
 // upsertMessageWith returns the ID, insertion flag, prior type, and prior conversation.

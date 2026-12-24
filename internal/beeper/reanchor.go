@@ -943,7 +943,7 @@ func (imp *Importer) scanLiveOverlapWindow(
 ) (liveOverlapScan, error) {
 	var scan liveOverlapScan
 	cursor, direction := "", ""
-	var recent recentIDWindow
+	recent := newRecentIDWindow(recentIDWindowPages)
 	lowerBound := oldestArchived.Add(-archivedSampleTolerance)
 	upperBound := newestArchived.Add(archivedSampleTolerance)
 
