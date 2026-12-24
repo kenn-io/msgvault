@@ -252,11 +252,17 @@ func (s *Store) applyCardDAVParticipantBindingsTx(ctx context.Context, tx *logge
 		changed[binding.personID] = struct{}{}
 	}
 	for _, binding := range plan.add {
-		if _, err := s.bindPersonParticipantsOwnedTx(ctx, tx, binding.personID, []int64{binding.participantID}, true); err != nil {
+		if _, err := s.bindPersonParticipantsOwnedTx(ctx, tx, binding.personID, []int64{binding.participantID}, personMemberOwner{cardDAV: true}); err != nil {
 			return err
 		}
 		changed[binding.personID] = struct{}{}
 	}
+	return s.finishAutomaticMemberChangesTx(ctx, tx, changed)
+}
+
+// finishAutomaticMemberChangesTx updates what depends on the members of people,
+// after automatic members came or went.
+func (s *Store) finishAutomaticMemberChangesTx(ctx context.Context, tx *loggedTx, changed cardDAVPersonSet) error {
 	if len(changed) == 0 {
 		return nil
 	}
