@@ -36,7 +36,7 @@ func TestSearchMetadataHTTPDisconnectCancelsSQLite(t *testing.T) {
 			// running when the client disconnects.
 			db, observer := sqlobserve.OpenFile(t, filepath.Join(t.TempDir(), "archive.db"), func(conn *sqlite3.SQLiteConn) error {
 				var once sync.Once
-				return conn.RegisterFunc(sqliteutil.UnicodeLowerFunction, func(value string) string {
+				return conn.RegisterFunc(sqliteutil.FoldFunction, func(value string) string {
 					if enabled.Load() {
 						once.Do(func() { started <- struct{}{} })
 						<-release
