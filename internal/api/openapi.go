@@ -539,8 +539,9 @@ import (
 // 5.147.0 adds group_by=conversation to CLI, metadata and body search.
 // 5.148.0 includes the source conversation ID in message details and filters similar messages by source ID.
 // 5.149.0 lets text aggregates and stats take the drill-down filters.
-// 5.150.0 adds a notice to each enrichment provider in settings, saying what stops its lookups.
-const APISchemaVersion = "5.150.0"
+// 5.150.0 adds account and email domain rules to delivery policies.
+// 5.151.0 adds a notice to each enrichment provider in settings, saying what stops its lookups.
+const APISchemaVersion = "5.151.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.
