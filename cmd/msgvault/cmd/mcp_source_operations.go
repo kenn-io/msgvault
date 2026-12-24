@@ -160,10 +160,10 @@ func (b *daemonMCPOperations) executeSourceOperation(ctx context.Context, name s
 		result, err = readMCPArchivePageJSON[generated.ChangesResponse](ctx, b.client, "/api/v1/messages/changes",
 			&generated.ListChangedMessagesRequestOptions{Query: query}, b.changesRefusal)
 		if err == nil && !result.IsError && input.Start != nil && *input.Start == generated.ListChangedMessagesQueryStartNow {
-			// start=now always answers with an empty final page. Anything else
+			// start=now requires an empty final page with a safe position. Anything else
 			// comes from an older daemon that ignored start and began a walk of
 			// the archive, which a long-lived proxy can reach by reconnecting.
-			if page, ok := result.Output.(generated.ChangesResponse); !ok || len(page.Messages) > 0 || page.HasMore {
+			if page, ok := result.Output.(generated.ChangesResponse); !ok || len(page.Messages) > 0 || page.HasMore || page.CompleteThrough == nil {
 				return operationFailure("operation_not_supported", false), true, nil
 			}
 		}

@@ -746,6 +746,7 @@ func TestListChangesPreservesActionableRefusals(t *testing.T) {
 
 func TestListChangesStartNowRefusesArchiveHistory(t *testing.T) {
 	for _, tc := range []struct{ name, page string }{
+		{"no safe position", `{"messages":[],"count":0,"has_more":false,"next_cursor":"first","server_time":"2026-09-01T12:00:00Z","complete_through":null}`},
 		{"history page", `{"messages":[{"id":1,"content_changed_at":"2020-01-01T00:00:00Z"}],"count":1,"has_more":false,"next_cursor":"first","server_time":"2026-09-01T12:00:00Z","complete_through":"2026-09-01T12:00:00Z"}`},
 		{"empty page with more to scan", `{"messages":[],"count":0,"has_more":true,"next_cursor":"first","server_time":"2026-09-01T12:00:00Z","complete_through":"2026-09-01T12:00:00Z"}`},
 	} {

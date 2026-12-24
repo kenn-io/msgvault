@@ -183,6 +183,7 @@ func TestSQLiteStartBoundKeepsAChangeCommittedDuringTheWait(t *testing.T) {
 		require.NoError(err)
 		return id
 	}
+	second := stamp("second", "2026-01-01 00:00:00.000")
 	stamp("history", "2026-01-01 00:00:01.000")
 	pending := stamp("pending", "2026-01-01 00:00:00.000")
 	tx, err := st.DB().BeginTx(ctx, nil)
@@ -196,9 +197,12 @@ func TestSQLiteStartBoundKeepsAChangeCommittedDuringTheWait(t *testing.T) {
 	conn, err := st.DB().Conn(ctx)
 	require.NoError(err)
 	defer func() { _ = conn.Close() }()
-	before, err := d.readCommittedState(ctx, conn)
+	before, err := d.readNewestWatermark(ctx, conn)
 	require.NoError(err)
 	require.NoError(tx.Commit())
+	// A second batch commits before the probe sees the first one.
+	_, err = st.DB().ExecContext(ctx, `UPDATE messages SET content_changed_at = '2026-01-01 00:00:03.000' WHERE id = ?`, second)
+	require.NoError(err)
 	bounds, err := d.readWatermarkBoundsSince(ctx, conn, before)
 	require.NoError(err)
 
@@ -209,12 +213,31 @@ func TestSQLiteStartBoundKeepsAChangeCommittedDuringTheWait(t *testing.T) {
 		ids = append(ids, message.ID)
 	}
 	assert.Contains(t, ids, pending)
+	assert.Contains(t, ids, second)
 
 	// Without a commit in between, the start is the proof itself, so an idle
 	// archive replays nothing.
-	before, err = d.readCommittedState(ctx, conn)
+	before, err = d.readNewestWatermark(ctx, conn)
 	require.NoError(err)
 	bounds, err = d.readWatermarkBoundsSince(ctx, conn, before)
 	require.NoError(err)
 	assert.Equal(t, bounds.CommitBound, bounds.StartBound)
+
+	_, err = st.GetOrCreateSource("test", "unrelated@example.test")
+	require.NoError(err)
+	bounds, err = d.readWatermarkBoundsSince(ctx, conn, before)
+	require.NoError(err)
+	assert.Equal(t, bounds.CommitBound, bounds.StartBound)
+
+	// An open writer forces the probe to reuse a proof from before both batches.
+	d.quiescentAt = before.Add(-3 * time.Second)
+	writer, err := st.DB().BeginTx(ctx, nil)
+	require.NoError(err)
+	defer func() { _ = writer.Rollback() }()
+	_, err = writer.ExecContext(ctx, `UPDATE messages SET content_changed_at = '2026-01-01 00:00:04.000' WHERE id = ?`, pending)
+	require.NoError(err)
+	bounds, err = d.ReadWatermarkBounds(ctx, st.DB())
+	require.NoError(err)
+	require.True(bounds.CommitBound.Before(before))
+	assert.Equal(t, before, bounds.StartBound)
 }

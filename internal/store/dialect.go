@@ -107,6 +107,8 @@ type ColumnMigration struct {
 // CommitBound does not promise that: SQLite waits for a writer to finish, so
 // its proof can already cover a change that committed during the wait. Paging
 // still delivers that change, but a cursor starting there would skip it.
+// If the probe times out, StartBound can also be newer than CommitBound:
+// SQLite already knows the timestamp of the newest committed message.
 type WatermarkBounds struct {
 	Now         time.Time
 	CommitBound time.Time

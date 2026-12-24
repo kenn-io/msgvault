@@ -147,43 +147,29 @@ func (d *SQLiteDialect) ReadWatermarkBounds(
 	}
 	defer func() { _ = conn.Close() }()
 
-	before, err := d.readCommittedState(ctx, conn)
+	before, err := d.readNewestWatermark(ctx, conn)
 	if err != nil {
 		return WatermarkBounds{}, err
 	}
 	return d.readWatermarkBoundsSince(ctx, conn, before)
 }
 
-// sqliteCommittedState is what had committed when a bound read began.
-type sqliteCommittedState struct {
-	version int64     // PRAGMA data_version: moves when another connection commits
-	newest  time.Time // greatest committed watermark; zero when there is none
-}
-
-// readCommittedState reads version before newest. A commit between the two
-// then looks like one that came later, which can only move the start back.
-func (d *SQLiteDialect) readCommittedState(ctx context.Context, conn *sql.Conn) (sqliteCommittedState, error) {
-	var state sqliteCommittedState
-	if err := conn.QueryRowContext(ctx, "PRAGMA data_version").Scan(&state.version); err != nil {
-		return state, fmt.Errorf("read database version: %w", err)
-	}
+func (d *SQLiteDialect) readNewestWatermark(ctx context.Context, conn *sql.Conn) (time.Time, error) {
 	var newest nullableTimestamp
 	if err := conn.QueryRowContext(ctx, "SELECT MAX(content_changed_at) FROM messages").Scan(&newest); err != nil {
-		return state, fmt.Errorf("read newest message watermark: %w", err)
+		return time.Time{}, fmt.Errorf("read newest message watermark: %w", err)
 	}
-	if newest.Valid {
-		state.newest = newest.Time.UTC()
+	if !newest.Valid {
+		return time.Time{}, nil
 	}
-	return state, nil
+	return newest.Time.UTC(), nil
 }
 
-// readWatermarkBoundsSince reads the bounds and sets StartBound to the commit
-// bound, unless something committed after before was read. The proof may then
-// cover a change the caller has not seen, so the start falls back to the newest
-// watermark in before. Writers take turns, so every later commit is stamped at
-// or above it.
+// SQLite serializes writers, so later changes can't precede the newest stamp
+// visible before the probe. Start there if the probe covered a new change or
+// timed out and returned a proof older than that stamp.
 func (d *SQLiteDialect) readWatermarkBoundsSince(
-	ctx context.Context, conn *sql.Conn, before sqliteCommittedState,
+	ctx context.Context, conn *sql.Conn, before time.Time,
 ) (WatermarkBounds, error) {
 	bounds, err := d.proveQuiescentInstant(func() (time.Time, bool, time.Time, error) {
 		quiescent, proved, err := d.probeQuiescentInstant(ctx, conn)
@@ -206,13 +192,13 @@ func (d *SQLiteDialect) readWatermarkBoundsSince(
 	if err != nil {
 		return WatermarkBounds{}, err
 	}
-	var version int64
-	if err := conn.QueryRowContext(ctx, "PRAGMA data_version").Scan(&version); err != nil {
-		return WatermarkBounds{}, fmt.Errorf("read database version: %w", err)
+	after, err := d.readNewestWatermark(ctx, conn)
+	if err != nil {
+		return WatermarkBounds{}, err
 	}
 	bounds.StartBound = bounds.CommitBound
-	if version != before.version && before.newest.Before(bounds.StartBound) {
-		bounds.StartBound = before.newest
+	if !after.Equal(before) || before.After(bounds.CommitBound) {
+		bounds.StartBound = before
 	}
 	return bounds, nil
 }
