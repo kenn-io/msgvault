@@ -242,13 +242,12 @@ func (s *Store) UpdateAttachmentMediaMetadataContext(
 		}
 		mediaType, width, height, duration := nullIfEmpty(write.MediaType), nullIfZero(write.Width), nullIfZero(write.Height), nullIfZero(write.DurationMS)
 		result, err := q.Exec(`
-			UPDATE attachments SET media_type = ?, width = ?, height = ?, duration_ms = ?,
-				attachment_role = ?, role_source = ?
+			UPDATE attachments SET media_type = ?, width = ?, height = ?, duration_ms = ?
 			WHERE message_id = ? AND (source_part_key = ? OR source_part_key IS NULL)
+			  AND NOT EXISTS (SELECT 1 FROM source_merge_preserved_attachments spa WHERE spa.attachment_id = attachments.id)
 			  AND (media_type IS DISTINCT FROM ? OR width IS DISTINCT FROM ? OR height IS DISTINCT FROM ?
-			       OR duration_ms IS DISTINCT FROM ? OR attachment_role IS DISTINCT FROM ? OR role_source IS DISTINCT FROM ?)
-		`, mediaType, width, height, duration, write.Role, write.RoleSource, messageID, write.SourcePartKey,
-			mediaType, width, height, duration, write.Role, write.RoleSource)
+			       OR duration_ms IS DISTINCT FROM ?)
+		`, mediaType, width, height, duration, messageID, write.SourcePartKey, mediaType, width, height, duration)
 		if err != nil {
 			return err
 		}

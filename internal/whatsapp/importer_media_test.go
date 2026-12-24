@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	_ "github.com/mattn/go-sqlite3"
+	"github.com/mattn/go-sqlite3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/query"
@@ -254,8 +254,12 @@ func TestImportClassifiesStoredMediaAttachments(t *testing.T) {
 	// Older imports left stored stickers unlabelled.
 	_, err = st.DB().ExecContext(t.Context(), `
 		UPDATE attachments SET media_type = '', width = NULL, height = NULL, source_part_key = NULL,
-			attachment_role = 'standalone', role_source = 'importer_semantics'
+			attachment_role = 'unknown', role_source = 'unknown'
 		WHERE filename = 'sticker.webp'`)
+	require.NoError(err)
+	_, err = st.DB().ExecContext(t.Context(), `
+        UPDATE attachments SET media_type = 'archived', source_part_key = NULL WHERE filename = 'report.pdf';
+        INSERT INTO source_merge_preserved_attachments SELECT id FROM attachments WHERE filename = 'report.pdf'`)
 	require.NoError(err)
 	// Older imports counted type 90 messages even when no file was stored.
 	_, err = st.DB().ExecContext(t.Context(), `
@@ -269,8 +273,8 @@ func TestImportClassifiesStoredMediaAttachments(t *testing.T) {
 	require.NoError(st.DB().QueryRowContext(t.Context(), `
 		SELECT media_type, attachment_role, role_source, width, height FROM attachments
 		WHERE filename = 'sticker.webp'`).Scan(&mediaType, &role, &roleSource, &width, &height))
-	assert.Equal(string(store.AttachmentRoleSticker), role)
-	assert.Equal(string(store.AttachmentRoleSourceProviderExplicit), roleSource)
+	assert.Equal("unknown", role)
+	assert.Equal("unknown", roleSource)
 	assert.Equal(64, width)
 	assert.Equal(48, height)
 	assert.Equal("sticker", mediaType)
@@ -281,6 +285,53 @@ func TestImportClassifiesStoredMediaAttachments(t *testing.T) {
 		WHERE source_message_id = 'missing-media'`).Scan(&hasAttachments, &count))
 	assert.False(hasAttachments)
 	assert.Zero(count)
+	require.NoError(st.DB().QueryRowContext(t.Context(), "SELECT media_type FROM attachments WHERE filename = 'report.pdf'").Scan(&mediaType))
+	assert.Equal("archived", mediaType)
+
+	_, err = imp.Import(t.Context(), waDBPath, opts)
+	require.NoError(err)
+	var keyed int
+	require.NoError(st.DB().QueryRowContext(t.Context(), "SELECT COUNT(*), COUNT(source_part_key) FROM attachments WHERE filename = 'sticker.webp'").Scan(&count, &keyed))
+	assert.Equal(1, count)
+	assert.Equal(1, keyed)
+}
+
+func TestImportNewMessagesWithoutFiles(t *testing.T) {
+	path, opts := createStoredMediaFixture(t)
+	wa, err := sql.Open("sqlite3", path)
+	require.NoError(t, err)
+	_, err = wa.ExecContext(t.Context(), "DELETE FROM message_media; UPDATE message SET message_type = 0, text_data = 'Hello'")
+	require.NoError(t, err)
+	require.NoError(t, wa.Close())
+	st := testutil.NewSQLiteTestStore(t)
+	st.DB().SetMaxOpenConns(1)
+	conn, err := st.DB().Conn(t.Context())
+	require.NoError(t, err)
+	require.NoError(t, conn.Raw(func(driverConn any) error {
+		sqlite := driverConn.(*sqlite3.SQLiteConn)
+		afterRaw := false
+		sqlite.RegisterUpdateHook(func(_ int, _, table string, _ int64) {
+			if table == "message_raw" {
+				afterRaw = true
+			}
+		})
+		sqlite.RegisterAuthorizer(func(action int, table, column, _ string) int {
+			if action == sqlite3.SQLITE_INSERT && table == "messages" {
+				afterRaw = false
+			}
+			if afterRaw && action == sqlite3.SQLITE_UPDATE && table == "messages" && column == "attachment_count" {
+				return sqlite3.SQLITE_DENY
+			}
+			return sqlite3.SQLITE_OK
+		})
+		return nil
+	}))
+	require.NoError(t, conn.Close())
+	progress := &importProgressRecorder{}
+	summary, err := NewImporter(st, progress).Import(t.Context(), path, ImportOptions{Phone: opts.Phone})
+	require.NoError(t, err)
+	require.Empty(t, progress.errors)
+	assert.EqualValues(t, 3, summary.MessagesAdded)
 }
 
 func TestImportMediaSearchAfterReimport(t *testing.T) {

@@ -376,7 +376,7 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 				}
 
 				// Handle media/attachments.
-				recount := true
+				recount := !inserted
 				if media, ok := mediaMap[waMsg.RowID]; ok {
 					summary.AttachmentsFound++
 					write := mediaMetadata(waMsg.MessageType, media)
@@ -399,7 +399,7 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 							summary.Errors++
 							imp.progress.OnError(fmt.Errorf("upsert attachment for message %s: %w", waMsg.KeyID, err))
 						}
-						recount = !updated
+						recount = !inserted && !updated
 					} else if err := imp.store.UpdateAttachmentMediaMetadataContext(ctx, messageID, write); err != nil {
 						summary.Errors++
 						imp.progress.OnError(fmt.Errorf("update attachment metadata for message %s: %w", waMsg.KeyID, err))
