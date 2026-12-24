@@ -289,6 +289,7 @@ func TestGmailDraftCreateAndSendAsUseLocalBehavior(t *testing.T) {
 	assert := assert.New(t)
 	fixture := newGmailDraftTestFixture(t)
 
+	fixture.client.sendAs[0].DisplayName = "Ann Lee"
 	events, err := fixture.create(t, "created body", true)
 	require.NoError(err)
 	require.Len(events, 1)
@@ -302,6 +303,9 @@ func TestGmailDraftCreateAndSendAsUseLocalBehavior(t *testing.T) {
 	require.NoError(err)
 	assert.Equal(created.GmailMessageID, draft.CurrentReceipt.GmailMessageID)
 
+	raw, err := fixture.store.GetMessageRawContext(t.Context(), draft.CurrentMessageID)
+	require.NoError(err)
+	assert.Contains(string(raw), `From: "Ann Lee" <owner@example.test>`)
 	var labelCount int
 	require.NoError(fixture.store.DB().QueryRowContext(t.Context(), fixture.store.Rebind(`
 		SELECT COUNT(*) FROM message_labels ml

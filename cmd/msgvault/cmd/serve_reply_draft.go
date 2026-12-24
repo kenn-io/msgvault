@@ -454,6 +454,17 @@ func (a *storeAPIAdapter) resolveDraftTarget(
 		if imapConfig.Identifier() != source.Identifier {
 			return draftReplyTarget{}, "", nil, draftReplyError("invalid_source", fmt.Errorf("source %d sync config identifier does not match the source", source.ID))
 		}
+		sender, _, err := parseDraftSender(from)
+		if err != nil {
+			return draftReplyTarget{}, "", nil, draftReplyError("invalid_from", err)
+		}
+		if sender.Name == "" {
+			sender.Name, err = a.store.SentDisplayName(ctx, source.ID, sender.Address)
+			if err != nil {
+				return draftReplyTarget{}, "", nil, draftReplyError("draft_read_failed", err)
+			}
+			from = sender.String()
+		}
 	case sourceTypeGmail:
 		// A reply joins the parent's Gmail thread, so it must stay on the parent's
 		// source. Compose has no parent, and a forward starts a new thread.

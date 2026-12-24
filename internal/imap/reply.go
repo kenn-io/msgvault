@@ -651,3 +651,22 @@ func parseDraftRouting(header mail.Header, currentRaw []byte) (draftRouting, err
 func (r draftRouting) writeHeaders(raw *bytes.Buffer) {
 	raw.Write(r.raw)
 }
+
+// SetSenderName updates the From header of a newly composed draft.
+func (d *ReplyDraft) SetSenderName(name string) error {
+	if name == "" || d.Parsed.From[0].Name != "" {
+		return nil
+	}
+	if !validHeaderValue(name) {
+		return errors.New("invalid sender name")
+	}
+	before, rest, ok := bytes.Cut(d.Raw, []byte("\r\nFrom: "))
+	_, after, end := bytes.Cut(rest, []byte("\r\n"))
+	if !ok || !end {
+		return errors.New("missing draft From header")
+	}
+	from := mail.Address{Name: name, Address: d.Parsed.From[0].Email}
+	d.Raw = fmt.Appendf(before[:len(before):len(before)], "\r\nFrom: %s\r\n%s", from.String(), after)
+	d.Parsed.From[0].Name = name
+	return nil
+}

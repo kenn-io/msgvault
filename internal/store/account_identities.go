@@ -679,3 +679,20 @@ func (s *Store) GetIdentitiesForScope(ctx context.Context, sourceIDs []int64) (m
 	}
 	return out, rows.Err()
 }
+
+// SentDisplayName returns the most frequent name used to send from this mailbox.
+func (s *Store) SentDisplayName(ctx context.Context, sourceID int64, email string) (string, error) {
+	var name string
+	query := `SELECT TRIM(mr.display_name) FROM message_recipients mr
+ JOIN messages m ON m.id=mr.message_id JOIN sources src ON src.id=m.source_id
+ WHERE m.source_id=? AND mr.recipient_type='from' AND ` + senderRecipientAddressPresent + ` AND ` + senderRecipientAddress + `=?
+ AND TRIM(mr.display_name)<>'' AND LOWER(TRIM(mr.display_name))<>` + senderRecipientAddress + `
+ AND ` + sentConfirmedSQL(s.dialect, "", "m", "src") + `
+ GROUP BY TRIM(mr.display_name)
+ ORDER BY COUNT(*) DESC, MAX(m.sent_at) DESC NULLS LAST, MAX(m.id) DESC LIMIT 1`
+	err := ReadDBContext(ctx, s.db.DB).QueryRowContext(ctx, s.Rebind(query), sourceID, NormalizeIdentifierForCompare(email)).Scan(&name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return name, err
+}

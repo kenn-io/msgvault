@@ -1323,3 +1323,27 @@ func TestDraftReplyIncomingSenderCrossSource(t *testing.T) {
 	requirementsForTest.NoError(err)
 	assertionsForTest.Contains(string(target.raw), "Subject: Imported")
 }
+
+func TestIMAPDraftSentName(t *testing.T) {
+	f := newDraftReplyFixture(t)
+	adapter := f.grantedAdapter()
+	owner := testutil.IMAPTestUsername
+	id, err := f.store.EnsureParticipant(owner, "", "example.com")
+	require.NoError(t, err)
+	conversation, err := f.store.EnsureConversation(t.Context(), f.source.ID, "sent", "Sent")
+	require.NoError(t, err)
+	for i, name := range []string{"Ann Lee", "Ann Lee", "Other", "Spoof", "Spoof", "Spoof"} {
+		m := &store.Message{ConversationID: conversation, SourceID: f.source.ID, SourceMessageID: fmt.Sprintf("INBOX|%d", 100+i), MessageType: store.MessageTypeEmail, SenderID: sql.NullInt64{Int64: id, Valid: true}}
+		var metadata *sql.NullString
+		if i < 3 {
+			metadata = &sql.NullString{String: `{"imap_content_origin":"sent"}`, Valid: true}
+		}
+		_, err = f.store.PersistMessage(&store.MessagePersistData{Message: m, Metadata: metadata, Recipients: []store.RecipientSet{{Type: "from", ParticipantIDs: []int64{id}, EmailAddresses: []string{owner}, DisplayNames: []string{name}}}})
+		require.NoError(t, err)
+	}
+	for _, tc := range []struct{ from, want string }{{owner, "Ann Lee"}, {"Explicit <" + owner + ">", "Explicit"}} {
+		_, from, _, err := adapter.resolveDraftTarget(t.Context(), &f.parentID, "", f.source.ID, true, tc.from, nil, true)
+		require.NoError(t, err)
+		assert.Contains(t, from, tc.want)
+	}
+}
