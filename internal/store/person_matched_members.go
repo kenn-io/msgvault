@@ -35,12 +35,12 @@ func (s *Store) linkedMembersTx(ctx context.Context, tx *loggedTx, id int64) ([]
 	return sortedComponentMembers(id, edges), nil
 }
 
-// Recheck one profile after an edit, or all profiles after links change.
-func (s *Store) releaseMatchedMembersTx(ctx context.Context, tx *loggedTx, personID int64) error {
+// Keep automatic members supported by a confirmed member or a saved address.
+func (s *Store) releaseMatchedMembersTx(ctx context.Context, tx *loggedTx) error {
 	type member struct{ person, participant int64 }
 	rows, err := tx.QueryContext(ctx, `SELECT person_id, participant_id FROM person_participants
-		WHERE match_owned = TRUE AND (? = 0 OR person_id = ?)
-		ORDER BY person_id, participant_id`, personID, personID)
+		WHERE match_owned = TRUE
+		ORDER BY person_id, participant_id`)
 	if err != nil {
 		return fmt.Errorf("list matched person members: %w", err)
 	}
@@ -60,7 +60,6 @@ func (s *Store) releaseMatchedMembersTx(ctx context.Context, tx *loggedTx, perso
 		return fmt.Errorf("list matched person members: %w", err)
 	}
 
-	var formatted serviceFormattedContactOwners
 	var unlinked []int64
 	for _, m := range matched {
 		members, err := s.linkedMembersTx(ctx, tx, m.participant)
@@ -69,19 +68,18 @@ func (s *Store) releaseMatchedMembersTx(ctx context.Context, tx *loggedTx, perso
 		}
 		placeholders, args := sortedIDPlaceholders(members)
 		var connected bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM person_participants
-			WHERE person_id = ? AND match_owned = FALSE AND participant_id IN (`+placeholders+`))`,
-			append([]any{m.person}, args...)...).Scan(&connected); err != nil {
+		if err := tx.QueryRowContext(ctx, `WITH members AS (
+			SELECT id FROM participants WHERE id IN (`+placeholders+`)
+		)
+		SELECT EXISTS (SELECT 1 FROM person_participants WHERE person_id = ? AND match_owned = FALSE AND participant_id IN (SELECT id FROM members))
+		OR EXISTS (SELECT 1 FROM person_contact_points c
+			JOIN (`+observedContacts+`) o ON c.address_kind = o.kind AND c.normalized_value = o.value
+			WHERE c.person_id = ? AND c.active_until IS NULL AND c.superseded_at IS NULL AND `+savedPoint+`
+			AND o.participant_id IN (SELECT id FROM members))`, append(args, m.person, m.person)...).Scan(&connected); err != nil {
 			return fmt.Errorf("check matched person member %d: %w", m.participant, err)
 		}
 		if !connected {
-			owner, err := savedContactOwner(ctx, tx, members, false, &formatted)
-			if err != nil {
-				return err
-			}
-			if owner != m.person {
-				unlinked = append(unlinked, m.participant)
-			}
+			unlinked = append(unlinked, m.participant)
 		}
 	}
 	return s.releaseUnlinkedMembersTx(ctx, tx, unlinked)

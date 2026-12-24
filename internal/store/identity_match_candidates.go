@@ -893,7 +893,7 @@ func (s *Store) rejectSystemAcceptedIdentityMatchTxContext(
 	if _, err := s.bumpIdentityRevisionContext(ctx, tx); err != nil {
 		return fmt.Errorf("bump identity revision after identity match rejection: %w", err)
 	}
-	return s.releaseMatchedMembersTx(ctx, tx, 0)
+	return s.releaseMatchedMembersTx(ctx, tx)
 }
 
 // reapplyAcceptedIdentityMatchAfterRejectionTxContext restores an accepted

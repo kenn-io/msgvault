@@ -170,7 +170,7 @@ func (s *Store) applyPersonProfilePatchOnce(
 			return err
 		}
 		if patch.ContactPoints != nil && len(patch.ContactPoints.Supersede) > 0 {
-			if err := s.releaseMatchedMembersTx(ctx, tx, personID); err != nil {
+			if err := s.releaseMatchedMembersTx(ctx, tx); err != nil {
 				return err
 			}
 		}

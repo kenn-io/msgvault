@@ -172,3 +172,56 @@ func TestSavedContactOwnershipChanges(t *testing.T) {
 		})
 	}
 }
+
+func TestSavedContactIdentifierSurvivesUnrelatedEdit(t *testing.T) {
+	f := storetest.New(t)
+	st, ctx := f.Store, t.Context()
+	const email = "dana@example.com"
+	owner := curatedContact(f, store.ContactAddressEmail, email)
+	id, err := st.EnsureParticipantByIdentifierContext(ctx, "beeper", strings.ToUpper(email), "Dana")
+	require.NoError(t, err)
+	// Twilio and Bland complete their runs without replacing the cursor.
+	require.NoError(t, st.CompleteSyncAndPreserveSourceCursorContext(ctx, f.StartSync(), f.Source.ID, ""))
+	assertSavedOwner(t, st, id, owner)
+
+	other := curatedContact(f, store.ContactAddressEmail, email)
+	point, err := st.AddPersonContactPointContext(ctx, other, store.PersonContactPointInput{
+		AddressKind: store.ContactAddressPhone, OriginalValue: "+12025550143", Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+	})
+	require.NoError(t, err)
+	require.NoError(t, st.SupersedePersonContactPointContext(ctx, other, point.Envelope.ID, nil))
+	assertSavedOwner(t, st, id, owner)
+}
+
+func TestSavedContactObservation(t *testing.T) {
+	for _, action := range []string{"sync", "promote", "conflict"} {
+		t.Run(action, func(t *testing.T) {
+			f := storetest.New(t)
+			st, ctx := f.Store, t.Context()
+			const phone = "+12025550143"
+			owner := curatedContact(f, store.ContactAddressPhone, phone)
+			id := f.EnsureParticipant("primary@example.com", "Dana", "example.com")
+			_, err := st.RecordContactObservationContext(ctx, id, store.ParticipantContactObservationInput{
+				AddressKind: store.ContactAddressPhone, OriginalValue: phone,
+				Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceArchiveObservation},
+			})
+			require.NoError(t, err)
+			switch action {
+			case "promote":
+				p, created, err := st.CreatePersonFromParticipantWithDisplayNameContext(ctx, id, nil)
+				require.NoError(t, err)
+				assert.False(t, created)
+				assert.Equal(t, owner, p.ID)
+			case "conflict":
+				curatedContact(f, store.ContactAddressEmail, "primary@example.com")
+				require.NoError(t, st.CompleteSync(f.StartSync(), ""))
+				p, err := st.PersonForParticipantsContext(ctx, []int64{id})
+				require.NoError(t, err)
+				assert.Nil(t, p)
+			case "sync":
+				require.NoError(t, st.CompleteSync(f.StartSync(), ""))
+				assertSavedOwner(t, st, id, owner)
+			}
+		})
+	}
+}

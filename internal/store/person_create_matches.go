@@ -101,65 +101,74 @@ func personCreateCuratedMatch(kind ContactAddressKind, value string) (string, []
 const savedPoint = `c.service_id IS NULL AND c.scope_kind IS NULL AND c.scope_value IS NULL
  AND (c.source = 'user' OR (c.source = 'enrichment' AND c.source_ref IS NULL))`
 
+// Include the same address sources as personCreateObservedMatches. Identifiers
+// have a provider type rather than an address kind.
+const observedContacts = `SELECT id AS participant_id, 'email' AS kind, LOWER(email_address) AS value FROM participants WHERE email_address IS NOT NULL
+ UNION ALL SELECT id, 'phone', phone_number FROM participants WHERE phone_number IS NOT NULL
+ UNION ALL SELECT participant_id, CASE WHEN identifier_value LIKE '+%' AND identifier_value NOT LIKE '%@%' THEN 'phone' ELSE 'email' END, LOWER(identifier_value) FROM participant_identifiers
+ UNION ALL SELECT participant_id, address_kind, normalized_value FROM participant_contact_observations
+ WHERE address_kind IN ('email','phone') AND active_until IS NULL AND superseded_at IS NULL`
+
 // savedContactOwner returns a single owner across the whole component.
 // Imported points can rule out a match but cannot establish one on their own.
-func savedContactOwner(ctx context.Context, q *loggedTx, members []int64, requireUnbound bool, formatted *serviceFormattedContactOwners) (int64, error) {
+func savedContactOwner(ctx context.Context, q *loggedTx, members []int64, formatted *serviceFormattedContactOwners) (int64, error) {
 	var owner int64
 	var eligible bool
-	for _, id := range members {
-		query := `SELECT COALESCE(email_address,''), COALESCE(phone_number,'') FROM participants p WHERE p.id = ?`
-		if requireUnbound {
-			query += ` AND NOT EXISTS (SELECT 1 FROM person_participants WHERE participant_id = p.id)`
+	placeholders, args := sortedIDPlaceholders(members)
+	rows, err := q.QueryContext(ctx, `SELECT kind, value FROM (`+observedContacts+`) o WHERE participant_id IN (`+placeholders+`)`, args...)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = rows.Close() }()
+	var points []personCreateContactPoint
+	for rows.Next() {
+		var point personCreateContactPoint
+		if err := rows.Scan(&point.kind, &point.value); err != nil {
+			return 0, err
 		}
-		var email, phone string
-		err := q.QueryRowContext(ctx, query, id).Scan(&email, &phone)
-		if errors.Is(err, sql.ErrNoRows) {
-			return 0, nil
+		points = append(points, point)
+	}
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	for _, point := range points {
+		kind := point.kind
+		value, err := NormalizeServiceValue(nil, kind, point.value)
+		if errors.Is(err, ErrNormalizationRejected) {
+			continue
 		}
 		if err != nil {
 			return 0, err
 		}
-		for kind, raw := range map[ContactAddressKind]string{ContactAddressEmail: email, ContactAddressPhone: phone} {
-			if raw == "" {
-				continue
-			}
-			value, err := NormalizeServiceValue(nil, kind, raw)
-			if errors.Is(err, ErrNormalizationRejected) {
-				continue
-			}
-			if err != nil {
-				return 0, err
-			}
-			match, args := personCreateCuratedMatch(kind, value)
-			var first, last sql.NullInt64
-			var saved sql.NullInt64
-			err = q.QueryRowContext(ctx, `SELECT MIN(c.person_id), MAX(c.person_id),
+		match, args := personCreateCuratedMatch(kind, value)
+		var first, last sql.NullInt64
+		var saved sql.NullInt64
+		err = q.QueryRowContext(ctx, `SELECT MIN(c.person_id), MAX(c.person_id),
 				MAX(CASE WHEN `+savedPoint+` THEN 1 ELSE 0 END)
 				FROM person_contact_points c WHERE `+match, args...).Scan(&first, &last, &saved)
-			if err != nil {
+		if err != nil {
+			return 0, err
+		}
+		if formatted.persons == nil {
+			formatted.persons = make(map[string][]contactOwner)
+			if err := formatted.load(ctx, q, []personCreateContactPoint{{kind: ContactAddressPhone}, {kind: ContactAddressEmail}}); err != nil {
 				return 0, err
 			}
-			if formatted.persons == nil {
-				formatted.persons = make(map[string][]contactOwner)
-				if err := formatted.load(ctx, q, []personCreateContactPoint{{kind: ContactAddressPhone}, {kind: ContactAddressEmail}}); err != nil {
-					return 0, err
-				}
-			}
-			for _, other := range formatted.persons[serviceFormattedContactKey(kind, value)] {
-				if owner != 0 && other.id != owner {
-					return 0, nil
-				}
-				owner = other.id
-			}
-			if !first.Valid {
-				continue
-			}
-			if first.Int64 != last.Int64 || owner != 0 && owner != first.Int64 {
+		}
+		for _, other := range formatted.persons[serviceFormattedContactKey(kind, value)] {
+			if owner != 0 && other.id != owner {
 				return 0, nil
 			}
-			owner = first.Int64
-			eligible = eligible || saved.Int64 == 1
+			owner = other.id
 		}
+		if !first.Valid {
+			continue
+		}
+		if first.Int64 != last.Int64 || owner != 0 && owner != first.Int64 {
+			return 0, nil
+		}
+		owner = first.Int64
+		eligible = eligible || saved.Int64 == 1
 	}
 	if !eligible {
 		return 0, nil
@@ -180,12 +189,11 @@ func (s *Store) AttachSavedContacts(ctx context.Context) {
 const savedContactCandidates = `WITH saved AS (
         SELECT c.address_kind, c.normalized_value FROM person_contact_points c
         WHERE c.active_until IS NULL AND c.superseded_at IS NULL AND ` + savedPoint + `
-    ), candidates AS (
-        SELECT p.id FROM saved c JOIN participants p ON p.phone_number = c.normalized_value WHERE c.address_kind = 'phone'
-        UNION
-        SELECT p.id FROM saved c JOIN participants p ON LOWER(p.email_address) = c.normalized_value WHERE c.address_kind = 'email'
     )
-    SELECT id FROM candidates WHERE NOT EXISTS (SELECT 1 FROM person_participants WHERE participant_id = candidates.id)`
+    SELECT o.participant_id FROM (` + observedContacts + `) o
+    JOIN saved c ON c.address_kind = o.kind AND c.normalized_value = o.value
+    WHERE NOT EXISTS (SELECT 1 FROM person_participants WHERE participant_id = o.participant_id)
+    GROUP BY o.participant_id`
 
 func (s *Store) attachSavedContacts(ctx context.Context) error {
 	rows, err := s.db.QueryContext(ctx, savedContactCandidates)
@@ -208,14 +216,21 @@ func (s *Store) attachSavedContacts(ctx context.Context) error {
 			if err != nil {
 				return err
 			}
-			owner, err := savedContactOwner(ctx, tx, members, true, &formatted)
+			bound, err := personIDsForParticipantsTx(ctx, tx, members)
+			if err != nil {
+				return err
+			}
+			if len(bound) != 0 {
+				continue
+			}
+			owner, err := savedContactOwner(ctx, tx, members, &formatted)
 			if err != nil {
 				return err
 			}
 			if owner == 0 {
 				continue
 			}
-			inserted, err := s.insertPersonParticipantsTx(ctx, tx, owner, members, personMemberOwner{match: true})
+			inserted, err := s.bindPersonParticipantsOwnedTx(ctx, tx, owner, members, personMemberOwner{match: true})
 			if err != nil {
 				return err
 			}
