@@ -596,12 +596,12 @@ func offsetProperty() *jsonschema.Schema {
 }
 
 const (
-	searchOperatorDoc = "Supported operators: from:, to:, cc:, bcc:, subject:, label: (or l:), filename: (attachment name substring), has:attachment, " +
+	searchOperatorDoc = "Supported operators: from:, to:, cc:, bcc:, subject:, label: (or l:), list:, message_type:, conversation_id:, filename: (attachment name substring), has:attachment, " +
 		"before:/after: (YYYY-MM-DD), older_than:/newer_than: (e.g. 7d, 2w, 1m, 1y), larger:/smaller: (e.g. 5M), " +
 		"account:, received: (exact addresses; received: excludes sent mail and calendar events). " +
 		"from: matches full email addresses exactly, domains by suffix, and other values within sender names, addresses, or phone numbers. Bare domains on to: match any address at that domain. Different operators are ANDed; " +
 		"repeated from: values are ANDed; repeated account: or received: values are ORed. " +
-		"Not supported: negation (-) or parentheses grouping."
+		"Prefix a term or filter with - to exclude it. For example, plan -annual finds plan without annual. Parentheses cannot group terms."
 	searchMetadataOperatorDoc = searchOperatorDoc + " " +
 		"Full-text message search accepts a standalone unquoted | between complete alternatives for OR; other modes read pipes as text."
 	searchMetadataFreeTextDoc = "Free text matches subject, snippet, and sender/recipient metadata only (not bodies). " +
@@ -672,13 +672,13 @@ func searchMessageBodiesDefinition(_ *handlers) toolDefinition {
 		"Filter-only queries such as from:alice are rejected — use search_metadata for filter-only queries. " +
 		"Unrecognized word:value tokens (e.g. RXD2:V2) are treated as literal body text, not filters. " +
 		"Query syntax: space-separated words are ANDed (each must appear somewhere in the body); " +
-		"a double-quoted phrase is one exact phrase (e.g. \"RXD2 V2\"); pipe OR and NOT are not supported in body-only search. " +
+		"a double-quoted phrase is one exact phrase (e.g. \"RXD2 V2\"); search each alternative separately. " +
 		searchOperatorDoc + " "
 	queryDesc := "Body search query with at least one free-text term (bare word or quoted phrase). " +
 		"Gmail operators (from:, subject:, etc.) are metadata filters, not body search — " +
 		"subject:test alone is rejected; combine with body terms (from:alice budget) or use search_metadata for filter-only queries. " +
 		"Unrecognized word:value tokens (RXD2:V2) are literal text. " +
-		"Space-separated words are ANDed; double quotes match an exact phrase; pipe OR/NOT unsupported in body-only search."
+		"Space-separated words are ANDed; double quotes match an exact phrase; search each alternative separately."
 	return readDefinition(
 		ToolSearchMessageBodies,
 		searchIntro+

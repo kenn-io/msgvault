@@ -1111,3 +1111,11 @@ func TestGetMessageSegmentsSchema(t *testing.T) {
 	assert.Equal("integer", depth["type"])
 	assert.NotContains(items["required"], "depth")
 }
+
+func TestSearchExclusionHelp(t *testing.T) {
+	for _, tool := range []toolDefinition{searchMetadataDefinition(nil), searchMessagesDefinition(nil, false), searchMessageBodiesDefinition(nil)} {
+		for _, example := range []string{"plan -annual", "list:", "message_type:", "conversation_id:"} {
+			assert.Contains(t, tool.description, example, tool.name)
+		}
+	}
+}
