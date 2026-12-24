@@ -382,11 +382,10 @@ func (s *Store) hydratePersonSweepMessageSet(
 	}
 	rows, err := s.db.QueryContext(ctx, s.Rebind(fmt.Sprintf(`
 		SELECT m.id, m.source_id, src.source_type, COALESCE(m.source_message_id, ''),
-		       COALESCE(m.subject, ''), COALESCE(mb.body_text, ''), COALESCE(m.snippet, ''),
+		       COALESCE(m.subject, ''), COALESCE(m.snippet, ''),
 		       COALESCE(m.sent_at, m.received_at, m.internal_date, m.archived_at), m.archived_at, %s
 		FROM messages m JOIN conversations c ON c.id = m.conversation_id
 		JOIN sources src ON src.id = m.source_id
-		LEFT JOIN message_bodies mb ON mb.message_id = m.id
 		%s
 		WHERE m.id IN (%s) AND %s AND %s AND (%s)%s
 		ORDER BY m.id`, senderColumns, senderJoins, placeholders, eligible, laneSQL, predicate,
@@ -406,7 +405,7 @@ func (s *Store) hydratePersonSweepMessageSet(
 	for rows.Next() {
 		var row messageRow
 		var event, recorded requiredTimestamp
-		if err := rows.Scan(&row.id, &row.sourceID, &row.sourceType, &row.sourceMessageID, &row.subject, &row.body, &row.snippet, &event, &recorded, &row.senderID, &row.from); err != nil {
+		if err := rows.Scan(&row.id, &row.sourceID, &row.sourceType, &row.sourceMessageID, &row.subject, &row.snippet, &event, &recorded, &row.senderID, &row.from); err != nil {
 			return nil, nil, fmt.Errorf("scan person sweep message: %w", err)
 		}
 		row.event, row.recorded = event.Time.UTC(), recorded.Time.UTC()
@@ -429,6 +428,10 @@ func (s *Store) hydratePersonSweepMessageSet(
 		prov := provenance[row.id]
 		if prov == nil {
 			continue
+		}
+		// Read one body at a time: together they can be larger than the memory.
+		if row.body, err = s.personSweepBody(ctx, row.id); err != nil {
+			return nil, nil, err
 		}
 		authenticated := personSweepSourceAuthenticatesSender(row.sourceType)
 		versionPrefix := "message/v1:"
@@ -480,6 +483,16 @@ func (s *Store) hydratePersonSweepMessageSet(
 		found[row.id] = true
 	}
 	return items, found, nil
+}
+
+func (s *Store) personSweepBody(ctx context.Context, messageID int64) (string, error) {
+	var body string
+	err := s.db.QueryRowContext(ctx, s.Rebind(
+		`SELECT COALESCE(body_text, '') FROM message_bodies WHERE message_id = ?`), messageID).Scan(&body)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "", fmt.Errorf("read person sweep message body: %w", err)
+	}
+	return body, nil
 }
 
 // Keep email citations identifiable for pin revalidation without putting the
