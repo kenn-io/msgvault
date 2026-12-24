@@ -171,51 +171,67 @@ func TestMergedContactTakesOverTheMembershipOfTheOther(t *testing.T) {
 }
 
 func TestWithdrawnMatchKeepsMembersOnTheCard(t *testing.T) {
-	const saved, matched = "alex@example.test", "alias@example.test"
+	const saved, matched = "EMAIL:alex@example.test", "EMAIL:alias@example.test"
 	for _, tc := range []struct {
 		name string
 		// The addresses on the card before and after the match.
 		before, after []string
-		member        bool
+		// The addresses on the server, if they conflict with the card.
+		conflict []string
+		member   bool
 	}{
-		{"on the card before the match", []string{saved, matched}, []string{saved, matched}, true},
-		{"on the card after the match", []string{saved}, []string{saved, matched}, true},
-		{"not on the card", []string{saved}, []string{saved}, false},
+		{"on the card before the match", []string{saved, matched}, []string{saved, matched}, nil, true},
+		{"on the card after the match", []string{saved}, []string{saved, matched}, nil, true},
+		{"not on the card", []string{saved}, []string{saved}, nil, false},
+		{"the card has an unreadable address", []string{saved}, []string{saved, "EMAIL;CHARSET=NO-SUCH-CHARSET:x"}, nil, false},
+		{"on both versions of a card in conflict", []string{saved}, []string{saved, matched}, []string{matched}, true},
+		{"on one version of a card in conflict", []string{saved}, []string{saved, matched}, []string{saved}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st, account, book := newCardDAVResourceStore(t)
 			var ids []int64
-			for _, address := range []string{saved, matched} {
-				id, err := st.EnsureParticipant(address, "Alex Example", "example.test")
+			for _, line := range []string{saved, matched} {
+				id, err := st.EnsureParticipant(strings.TrimPrefix(line, "EMAIL:"), "Alex Example", "example.test")
 				require.NoError(t, err)
 				ids = append(ids, id)
 			}
-			href := book.CanonicalURL + "alex.vcf"
-			putCard := func(version string, emails []string) {
+			body := func(lines []string) []byte {
+				return []byte("BEGIN:VCARD\r\nVERSION:2.1\r\nUID:card-alex\r\nFN:Alex Example\r\n" + strings.Join(lines, "\r\n") + "\r\nEND:VCARD\r\n")
+			}
+			var card store.CardDAVRemoteResource
+			putCard := func(version string, lines []string) {
 				t.Helper()
-				card := remoteResource(href, "card-alex", "Alex Example", saved, version)
-				card.Emails = emails
-				card.RemoteBody = []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:card-alex\r\nFN:Alex Example\r\nEMAIL:" +
-					strings.Join(emails, "\r\nEMAIL:") + "\r\nEND:VCARD\r\n")
-				card.RemoteETag, card.SemanticHash = version, "semantic-"+version
+				card = remoteResource(book.CanonicalURL+"alex.vcf", "card-alex", "Alex Example", "alex@example.test", version)
+				card.RemoteBody, card.RemoteETag, card.SemanticHash = body(lines), version, "semantic-"+version
 				applyParticipantBindingCards(t, st, account, book, card)
 			}
+			members := func() []int64 {
+				t.Helper()
+				return bindingCardPerson(t, st, book, card.Href).ParticipantIDs
+			}
 			putCard("one", tc.before)
-			_, _, err := st.CreatePersonFromParticipant(ids[0])
+			person, _, err := st.CreatePersonFromParticipant(ids[0])
 			require.NoError(t, err)
 			candidate := upsertPairCandidate(t, st, ids[0], ids[1], store.IdentityMatchStableProviderID)
 			_, _, err = st.AcceptIdentityMatchCandidateContext(t.Context(), candidate.ID, "system", nil)
 			require.NoError(t, err)
 			putCard("two", tc.after)
-			require.ElementsMatch(t, ids, bindingCardPerson(t, st, book, href).ParticipantIDs)
+			require.ElementsMatch(t, ids, members())
+			if tc.conflict != nil {
+				recordBindingConflict(t, st, book.ID, card, person.ID, body(tc.conflict))
+			}
 
 			_, err = st.DecideIdentityMatchCandidateContext(t.Context(), candidate.ID, store.IdentityMatchStateRejected, "user", nil)
 			require.NoError(t, err)
-			if tc.member {
-				assert.ElementsMatch(t, ids, bindingCardPerson(t, st, book, href).ParticipantIDs)
-				putCard("three", []string{saved})
+			if !tc.member {
+				assert.Equal(t, ids[:1], members())
+				return
 			}
-			assert.Equal(t, ids[:1], bindingCardPerson(t, st, book, href).ParticipantIDs, "neither the match nor the card has the contact")
+			assert.ElementsMatch(t, ids, members())
+			if tc.conflict == nil {
+				putCard("three", []string{saved})
+				assert.Equal(t, ids[:1], members(), "neither the match nor the card has the contact")
+			}
 		})
 	}
 }

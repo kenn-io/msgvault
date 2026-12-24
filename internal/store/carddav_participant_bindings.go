@@ -32,6 +32,8 @@ type CardDAVParticipantBindingResult struct {
 type cardDAVParticipantBinding struct {
 	personID, participantID int64
 	owned                   bool
+	// matched is set for a member that only an automatic match added.
+	matched bool
 }
 type cardDAVParticipantBindingPlan struct {
 	result      CardDAVParticipantBindingResult
@@ -93,13 +95,13 @@ func (s *Store) cleanupCardDAVParticipantBindingsTx(ctx context.Context, tx *log
 func (s *Store) planCardDAVParticipantBindingsTx(ctx context.Context, tx *loggedTx, undo, cleanupOnly bool) (*cardDAVParticipantBindingPlan, error) {
 	plan := &cardDAVParticipantBindingPlan{result: CardDAVParticipantBindingResult{ConflictDetails: []CardDAVParticipantBindingConflict{}}}
 	bindings := map[int64]cardDAVParticipantBinding{}
-	rows, err := tx.QueryContext(ctx, `SELECT person_id, participant_id, carddav_owned FROM person_participants ORDER BY participant_id`)
+	rows, err := tx.QueryContext(ctx, `SELECT person_id, participant_id, carddav_owned, match_owned FROM person_participants ORDER BY participant_id`)
 	if err != nil {
 		return nil, fmt.Errorf("read CardDAV membership ownership: %w", err)
 	}
 	for rows.Next() {
 		var binding cardDAVParticipantBinding
-		if err := rows.Scan(&binding.personID, &binding.participantID, &binding.owned); err != nil {
+		if err := rows.Scan(&binding.personID, &binding.participantID, &binding.owned, &binding.matched); err != nil {
 			_ = rows.Close()
 			return nil, err
 		}
@@ -157,14 +159,15 @@ func (s *Store) planCardDAVParticipantBindingsTx(ctx context.Context, tx *logged
 				hasSupportedClaim = true
 				wanted[personID] = struct{}{}
 			}
-			// An unreadable address may still support an existing automatic member.
+			// An unreadable address may still support an existing automatic member,
+			// but not one that came from a match instead of a card.
 			if binding, ok := bindings[id]; ok && binding.owned {
 				if _, kept := retained[id][binding.personID]; kept {
 					hasSupportedClaim = true
 					wanted[binding.personID] = struct{}{}
 				}
 				kinds := uncertain[binding.personID]
-				if kinds[""] || kinds[ContactAddressEmail] && participantKinds[id][ContactAddressEmail] || kinds[ContactAddressPhone] && participantKinds[id][ContactAddressPhone] {
+				if !binding.matched && (kinds[""] || kinds[ContactAddressEmail] && participantKinds[id][ContactAddressEmail] || kinds[ContactAddressPhone] && participantKinds[id][ContactAddressPhone]) {
 					wanted[binding.personID] = struct{}{}
 					uncertainOwners[binding.personID] = struct{}{}
 				}
