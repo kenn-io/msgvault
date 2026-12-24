@@ -324,7 +324,7 @@ func TestClaimManifestWithDigestRejectsReplacement(t *testing.T) {
 	replacement.Filters.Account = "changed@example.invalid"
 	require.NoError(replacement.Save(filepath.Join(mgr.PendingDir(), manifest.ID+".json")))
 
-	_, err = mgr.ClaimManifestWithDigest(manifest.ID, MethodTrash, digest)
+	_, err = mgr.ClaimManifestWithDigest(manifest.ID, MethodTrash, digest, nil)
 	require.ErrorContains(err, "changed since confirmation")
 	assert.FileExists(filepath.Join(mgr.PendingDir(), manifest.ID+".json"))
 	assert.NoFileExists(filepath.Join(mgr.InProgressDir(), manifest.ID+".json"))

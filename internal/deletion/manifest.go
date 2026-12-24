@@ -573,12 +573,12 @@ func (m *Manager) FinalizeInProgress(id string, target Status) error {
 // ErrManifestCancelled). Only one manifest's lock is ever held at a time, so
 // there is no lock-ordering cycle to deadlock on.
 func (m *Manager) ClaimManifest(id string, method Method) (*Manifest, error) {
-	return m.ClaimManifestWithDigest(id, method, "")
+	return m.ClaimManifestWithDigest(id, method, "", nil)
 }
 
 // ClaimManifestWithDigest claims a manifest only if its complete persisted
 // state still matches the state confirmed by the caller.
-func (m *Manager) ClaimManifestWithDigest(id string, method Method, expectedDigest string) (*Manifest, error) {
+func (m *Manager) ClaimManifestWithDigest(id string, method Method, expectedDigest string, source *SourceReference) (*Manifest, error) {
 	if err := ValidateManifestID(id); err != nil {
 		return nil, err
 	}
@@ -600,7 +600,7 @@ func (m *Manager) ClaimManifestWithDigest(id string, method Method, expectedDige
 		if err := requireManifestDigest(manifest, expectedDigest); err != nil {
 			return nil, err
 		}
-		return m.resumeClaimedManifest(manifest, inProgressPath, method)
+		return m.resumeClaimedManifest(manifest, inProgressPath, method, source)
 	case !errors.Is(err, os.ErrNotExist):
 		return nil, fmt.Errorf("load in-progress manifest %s: %w", id, err)
 	}
@@ -626,7 +626,7 @@ func (m *Manager) ClaimManifestWithDigest(id string, method Method, expectedDige
 				if err := m.MoveManifest(id, StatusFailed, StatusInProgress); err != nil {
 					return nil, err
 				}
-				return m.resumeClaimedManifest(failed, inProgressPath, method)
+				return m.resumeClaimedManifest(failed, inProgressPath, method, source)
 			}
 		}
 		return nil, fmt.Errorf("manifest %s is %s, cannot execute", id, status)
@@ -638,7 +638,7 @@ func (m *Manager) ClaimManifestWithDigest(id string, method Method, expectedDige
 		if err := requireManifestDigest(manifest, expectedDigest); err != nil {
 			return nil, err
 		}
-		return m.claimPendingManifest(manifest, pendingPath, inProgressPath, method)
+		return m.claimPendingManifest(manifest, pendingPath, inProgressPath, method, source)
 	case !errors.Is(err, os.ErrNotExist):
 		return nil, fmt.Errorf("load pending manifest %s: %w", id, err)
 	}
@@ -660,6 +660,15 @@ func requireManifestDigest(manifest *Manifest, expected string) error {
 	return nil
 }
 
+// Bind legacy batches under the claim lock, after checking the confirmed digest.
+func (m *Manifest) bindLegacySource(source *SourceReference) bool {
+	if m.Version != 1 || source == nil {
+		return false
+	}
+	m.Version, m.Source = 2, source
+	return true
+}
+
 // resumeClaimedManifest handles the ClaimManifest resume branch: the manifest
 // is already in in_progress/. An existing Execution is left untouched so
 // checkpoint progress is never lost; it is only initialized when nil, e.g. a
@@ -668,7 +677,7 @@ func requireManifestDigest(manifest *Manifest, expected string) error {
 // The inline Status field is corrected to InProgress and, if either it or a
 // freshly-initialized Execution changed, republished so the on-disk record
 // matches what is returned in memory.
-func (m *Manager) resumeClaimedManifest(manifest *Manifest, inProgressPath string, method Method) (*Manifest, error) {
+func (m *Manager) resumeClaimedManifest(manifest *Manifest, inProgressPath string, method Method, source *SourceReference) (*Manifest, error) {
 	if manifest.Status == StatusCompleted || manifest.Status == StatusFailed {
 		// Republishing as in_progress would make superseded records apply again.
 		path := journalPath(inProgressPath)
@@ -679,7 +688,7 @@ func (m *Manager) resumeClaimedManifest(manifest *Manifest, inProgressPath strin
 			return nil, fmt.Errorf("cannot resume %s: %w", manifest.ID, err)
 		}
 	}
-	needsWrite := manifest.Status != StatusInProgress
+	needsWrite := manifest.bindLegacySource(source) || manifest.Status != StatusInProgress
 	if manifest.Execution != nil && manifest.Execution.CompletedAt != nil {
 		manifest.Execution.CompletedAt = nil
 		needsWrite = true
@@ -706,10 +715,10 @@ func (m *Manager) resumeClaimedManifest(manifest *Manifest, inProgressPath strin
 // it when the execution reaches a terminal status, and ClaimManifest refuses
 // (and removes) a pending copy shadowed by a terminal record.
 func (m *Manager) claimPendingManifest(
-	manifest *Manifest, pendingPath, inProgressPath string, method Method,
+	manifest *Manifest, pendingPath, inProgressPath string, method Method, source *SourceReference,
 ) (*Manifest, error) {
-	manifest.Status = StatusInProgress
-	manifest.Execution = &Execution{StartedAt: time.Now(), Method: method}
+	manifest.bindLegacySource(source)
+	manifest.Status, manifest.Execution = StatusInProgress, &Execution{StartedAt: time.Now(), Method: method}
 	if err := writeManifestAtomic(manifest, inProgressPath); err != nil {
 		return nil, fmt.Errorf("claim manifest %s into in_progress: %w", manifest.ID, err)
 	}

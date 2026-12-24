@@ -453,7 +453,7 @@ func buildDeleteStagedPlan(opts deleteStagedPlanOptions) (deleteStagedPlan, erro
 			return deleteStagedPlan{}, fmt.Errorf("list failed: %w", err)
 		}
 		for _, m := range failed {
-			if m.Retryable() {
+			if m.Retryable() && (m.Source != nil || strings.TrimSpace(m.Filters.Account) != "") {
 				manifests = append(manifests, m)
 			}
 		}
@@ -643,6 +643,14 @@ func deleteStagedMessageCount(m *deletion.Manifest) int {
 		return len(m.Execution.FailedIDs)
 	}
 	return len(m.GmailIDs)
+}
+
+func deleteStagedFailureCommand(planned, claimed *deletion.Manifest) string {
+	cmd := deleteStagedRetryCommand(claimed)
+	if planned.Version == 1 && strings.TrimSpace(planned.Filters.Account) == "" {
+		cmd += fmt.Sprintf(" --source-id %d", claimed.Source.ID)
+	}
+	return cmd
 }
 
 func deleteStagedRetryCommand(m *deletion.Manifest) string {
@@ -1247,7 +1255,7 @@ Examples:
 			// fails.
 			for i, plannedManifest := range manifests {
 				m, claimErr := manager.ClaimManifestWithDigest(
-					plannedManifest.ID, method, plan.ManifestDigests[plannedManifest.ID],
+					plannedManifest.ID, method, plan.ManifestDigests[plannedManifest.ID], &deletion.SourceReference{ID: src.ID, Type: src.SourceType, Identifier: src.Identifier},
 				)
 				if claimErr != nil {
 					return fmt.Errorf("claim batch %s: %w", plannedManifest.ID, claimErr)
@@ -1279,7 +1287,7 @@ Examples:
 				}
 
 				if progress.failed > before {
-					retries = append(retries, deleteStagedRetryCommand(m))
+					retries = append(retries, deleteStagedFailureCommand(plannedManifest, m))
 				}
 				if execErr != nil {
 					if ctx.Err() != nil {
@@ -1499,7 +1507,7 @@ func confirmDeleteStaged(in io.Reader, out io.Writer, mode string) (bool, error)
 			return false, fmt.Errorf("read confirmation: %w", err)
 		}
 		if !ok || strings.TrimSpace(answer) != "delete" {
-			_, _ = fmt.Fprintln(out, "Cancelled. Drop --permanent to use trash deletion without elevated permissions.")
+			_, _ = fmt.Fprintln(out, "Cancelled.")
 			return false, nil
 		}
 		return true, nil
@@ -1922,7 +1930,7 @@ func deletionScopeEscalationPrompt(batchDelete bool) ([]string, string) {
 		"This elevated permission allows msgvault to permanently delete",
 		"messages in bulk. You can revoke access anytime at:",
 		"  https://myaccount.google.com/permissions",
-	}, "Cancelled. Drop --permanent to use trash deletion without elevated permissions."
+	}, "Cancelled."
 }
 
 func deletionEscalationScopesForAccountWithState(ctx context.Context, account string, batchDelete bool, credentials config.OAuthApp) ([]string, error) {
