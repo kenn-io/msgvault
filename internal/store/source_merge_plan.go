@@ -623,6 +623,7 @@ func validateMergeBeeperFamilies(ctx context.Context, tx *loggedTx, from, into i
 			}
 			var metadata struct {
 				routeMetadata
+
 				Network any `json:"network"`
 				Service any `json:"service"`
 			}
