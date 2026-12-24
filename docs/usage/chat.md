@@ -785,9 +785,9 @@ On newer `main` builds, pass `"group_by": "conversation"` to `search_metadata`
 or `search_message_bodies` to page by conversation. Both return `total = -1`.
 Use `has_more` to continue. Rows are ordered by `newest_match_at`.
 Metadata search returns the newest match. Body search returns the
-best-ranked match and uses recency to break ties. `matched_count` and
-`participants` cover only the matches in that tool’s scope. Participants
-include senders and To/Cc recipients and exclude Bcc.
+best-ranked match and uses recency to break ties. `message_count` and
+`participants` (senders and To/Cc recipients) cover every message in the
+conversation that search can show, matching or not.
 Metadata search shows the stored `snippet`, while body search supplies
 `matches` excerpts. Pass the row’s `id` to `list_thread`.
 

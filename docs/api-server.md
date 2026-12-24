@@ -235,7 +235,9 @@ limits, notification behavior, and reconciliation instructions.
 The API publishes its generated OpenAPI contract at `/openapi.json`.
 `msgvault openapi` prints the checked-in contract without starting a daemon or
 opening an archive. OpenAPI `info.version` is the **API schema version**;
-it is separate from the binary release version. The current schema is **5.143.0**.
+it is separate from the binary release version. The current schema is **5.144.0**.
+
+Schema 5.144.0 adds `group_by=conversation` to keyword search, which [returns one entry per conversation](#group-keyword-matches-by-conversation).
 
 Schema 5.143.0 adds `raw_versions` to `GET /api/v1/messages/{id}` when
 a message has earlier raw payloads. Each entry contains only `replaced_at`
@@ -2753,7 +2755,7 @@ forwarded-address headers do not replace it.
 
 #### Group keyword matches by conversation
 
-API schema 5.135.0 accepts `group_by=conversation` on `GET /api/v1/search/fast`,
+API schema 5.139.0 accepts `group_by=conversation` on `GET /api/v1/search/fast`,
 `GET /api/v1/search/deep` with `scope=body`, and `GET /api/v1/cli/search`.
 With DuckDB, grouped searches run against the live SQL database.
 Each endpoint applies its usual filters before grouping. Omit `group_by` for
@@ -2763,11 +2765,10 @@ individual messages. Empty, repeated or unsupported `group_by` values return
 
 `limit` and `offset` count conversations. The `conversations` array contains
 one entry per conversation, ordered by `newest_match_at` descending. Each
-entry includes the best-ranked matching `message`, `matched_count`, and
-`participants` from matching senders and To/Cc recipients. Participants are
-distinct by identity and relay address. The API returns all eligible labels,
-even when distinct people have identical labels. Both `participants` and the
-representative sender exclude Bcc-only addresses, including after a participant merge.
+entry includes the best-ranked matching `message`, `message_count`, and
+`participants` (senders and To/Cc recipients). The count and participants cover
+every message in the conversation that the search's deletion filter and the
+caller's access allow, matching or not. Distinct people can have identical labels.
 Ties and searches without a relevance score use the newest match.
 The nested `message.sent_at` can precede `newest_match_at`.
 Undated groups use the same zero timestamp as undated messages.
@@ -2779,10 +2780,10 @@ number of matching conversations when known. It is `-1` on earlier pages
 and on empty pages with a positive offset.
 
 The ordinary `messages` or `results` array is empty. Body search
-returns `body_contexts` for those message IDs. It uses the body index for
-counts, participants and dates, and checks stored text only for the returned
-messages when extracting excerpts. An undetected stale index entry for another
-message can affect these fields and pagination until the index is rebuilt.
+returns `body_contexts` for each returned `message`. It checks stored text only
+for those messages, so an undetected stale index entry for another message can
+affect which conversations match, `newest_match_at`, and pagination until the
+index is rebuilt.
 CLI search includes available match excerpts automatically. Grouped fast
 search returns `total_count: -1` and requires a positive page size with no
 `view_type`.
