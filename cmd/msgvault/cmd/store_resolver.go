@@ -1026,17 +1026,20 @@ func latestDaemonLogLine(path string) string {
 
 func daemonStartupDiagnostic(path string) string {
 	lines := strings.Split(daemonLogTail(path), "\n")
-	var hint string
-scan:
-	for _, raw := range slices.Backward(lines) {
+	for i, raw := range slices.Backward(lines) {
 		line := strings.TrimSpace(raw)
-		switch {
-		case strings.HasPrefix(line, backgroundServeLogHeader):
-			break scan
-		case strings.HasPrefix(line, "hint:"):
-			hint = "\n" + truncateDaemonLogLine(line)
-		case strings.HasPrefix(line, "Error:"):
-			return truncateDaemonLogLine(line) + hint
+		if strings.HasPrefix(line, backgroundServeLogHeader) {
+			break
+		}
+		if strings.HasPrefix(line, "Error:") {
+			lines[i] = line
+			for j := i; j < len(lines); j++ {
+				if strings.HasPrefix(strings.TrimSpace(lines[j]), "hint:") {
+					return strings.Join(lines[i:j], "\n")
+				}
+				lines[j] = truncateDaemonLogLine(strings.TrimSuffix(lines[j], "\r"))
+			}
+			return strings.Join(lines[i:], "\n")
 		}
 	}
 	return humanizeDaemonLogLine(lines[len(lines)-1])

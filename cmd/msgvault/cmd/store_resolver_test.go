@@ -618,7 +618,8 @@ func TestOpenHTTPStoreIncludesLastDaemonLogWhenStartupExits(t *testing.T) {
 
 	require.Error(err, "OpenHTTPStore")
 	assert.Contains(err.Error(), "exit status 1")
-	assert.Contains(err.Error(), "Last log: Error: API server address unavailable at 127.0.0.1:8080\nhint: check daemon status")
+	assert.Contains(err.Error(), "Last log: Error: API server address unavailable at 127.0.0.1:8080")
+	assert.NotContains(err.Error(), "hint:")
 	assert.Contains(err.Error(), "Logs: "+logPath)
 }
 
@@ -627,8 +628,9 @@ func TestDaemonStartupDiagnostic(t *testing.T) {
 	const previous = "Error: stale failure\nhint: stale advice\n--- msgvault serve background start 2026-01-01T00:00:00Z ---\n"
 	for _, tt := range []struct{ output, want string }{
 		{"level=ERROR msg=unavailable", "unavailable"},
+		{"Error: connection failed\r\n  host one\r\n  host two\r\nhint: retry\r\n", "Error: connection failed\n  host one\n  host two"},
 		{"Error: first\nhint: retry\nError: last\n", "Error: last"},
-		{"Error: bind failed\r\nhint: change port\r\ncleanup\r\n", "Error: bind failed\nhint: change port"},
+		{"Error: bind failed\r\nhint: change port\r\ncleanup\r\n", "Error: bind failed"},
 	} {
 		require.NoError(t, os.WriteFile(path, []byte(previous+tt.output), 0o600))
 		assert.Equal(t, tt.want, daemonStartupDiagnostic(path))
