@@ -15,7 +15,6 @@ import (
 
 	"go.kenn.io/msgvault/internal/agentgrant"
 	"go.kenn.io/msgvault/internal/mailrecords"
-	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/store"
@@ -336,22 +335,24 @@ func withholdsAttachmentText(names []string, html bool, data []byte) bool {
 }
 
 // CheckAttachmentVerification applies the rules of attachment downloads to a file
-// whose content is at hand. For a text file that passes, it returns the text, so
+// whose content is at hand. It adds the text of a file that passes to content, so
 // that the caller can check it together with the message.
-func CheckAttachmentVerification(filename, mimeType string, data []byte) (text string, withheld bool) {
+func CheckAttachmentVerification(content *verification.Content, filename, mimeType string, data []byte) (withheld bool) {
 	declared, sniffed := strings.ToLower(mimeType), http.DetectContentType(data)
 	if strings.HasPrefix(declared, "message/") || strings.EqualFold(filepath.Ext(filename), ".eml") {
-		return "", true
+		return true
 	}
 	if !strings.HasPrefix(declared, "text/") && !strings.HasPrefix(sniffed, "text/") {
-		return "", false
+		return false
 	}
 	html := strings.HasPrefix(declared, "text/html") || strings.HasPrefix(sniffed, "text/html")
 	if withholdsAttachmentText([]string{filename}, html, data) {
-		return "", true
+		return true
 	}
 	if html {
-		return mime.StripHTML(string(data)), false
+		content.HTMLFiles = append(content.HTMLFiles, string(data))
+	} else {
+		content.Files = append(content.Files, string(data))
 	}
-	return string(data), false
+	return false
 }

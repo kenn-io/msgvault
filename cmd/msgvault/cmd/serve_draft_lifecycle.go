@@ -297,11 +297,9 @@ func draftHasVerificationContent(raw []byte) bool {
 	}
 	content := verification.Content{Subject: parsed.Subject, Text: parsed.BodyText, HTML: parsed.BodyHTML}
 	for _, attachment := range parsed.Attachments {
-		text, withheld := api.CheckAttachmentVerification(attachment.Filename, attachment.ContentType, attachment.Content)
-		if withheld {
+		if api.CheckAttachmentVerification(&content, attachment.Filename, attachment.ContentType, attachment.Content) {
 			return true
 		}
-		content.Files = append(content.Files, text)
 		content.Filenames = append(content.Filenames, attachment.Filename)
 	}
 	return verification.Is(content)

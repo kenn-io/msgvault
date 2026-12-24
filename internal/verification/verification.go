@@ -26,8 +26,8 @@ const englishQualifiedCodeCues = `\b(?:(?:verification|security|login|sign[ -]in
 type Content struct {
 	Subject, Snippet, Title, Text, HTML string
 	Filenames                           []string
-	// Files holds the plain text of attached files.
-	Files []string
+	// Files and HTMLFiles hold the text of attached files.
+	Files, HTMLFiles []string
 }
 
 var (
@@ -167,6 +167,7 @@ func scanContent(c Content, stopOnFirst bool) (bool, FieldChecker) {
 	fields := []string{c.Subject, c.Snippet, c.Text, c.HTML, c.Title}
 	fields = append(fields, c.Filenames...)
 	fields = append(fields, c.Files...)
+	fields = append(fields, c.HTMLFiles...)
 	for _, field := range fields {
 		if len(field) >= MaxFieldBytes {
 			return true, FieldChecker{failClosed: true}
@@ -174,7 +175,11 @@ func scanContent(c Content, stopOnFirst bool) (bool, FieldChecker) {
 	}
 	// Keep block separators so a code cannot merge with a neighboring number.
 	// Single-digit cells remain recognizable through codeToken's whitespace run.
-	fields[3] = mime.StripHTML(textAngle.ReplaceAllString(c.HTML, "&lt;$1")) // browsers render these as text
+	for i := range fields {
+		if i == 3 || i >= len(fields)-len(c.HTMLFiles) {
+			fields[i] = mime.StripHTML(textAngle.ReplaceAllString(fields[i], "&lt;$1")) // browsers render these as text
+		}
+	}
 	for i, field := range fields {
 		fields[i] = normalizeField(field)
 	}
@@ -284,6 +289,7 @@ func scanContent(c Content, stopOnFirst bool) (bool, FieldChecker) {
 	}
 	// Raw HTML retains href targets; unescaping exposes query separators.
 	fields = append(fields, c.HTML)
+	fields = append(fields, c.HTMLFiles...)
 	for _, field := range fields {
 		field = html.UnescapeString(field)
 		for _, loc := range link.FindAllStringIndex(field, -1) {
