@@ -1103,3 +1103,10 @@ func TestParse_RelativeMonthsClampToMonthEnd(t *testing.T) {
 		})
 	}
 }
+
+func TestTypographicQuotes(t *testing.T) {
+	for _, phrase := range []string{"“annual | plan”", "„annual | plan“", "„annual | plan”", "«annual | plan»"} {
+		assert.Equal(t, []string{"annual | plan"}, ParseOR(phrase).TextTerms)
+		assert.Equal(t, []string{"annual | plan"}, ParseOR("from:"+phrase).FromAddrs)
+	}
+}

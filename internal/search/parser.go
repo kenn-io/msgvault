@@ -871,7 +871,7 @@ func tokenize(queryStr string, pipeOR bool) ([]string, []int, bool) {
 		} else if inQuotes && char == '\\' {
 			current.WriteRune(char)
 			escaped = true
-		} else if !inQuotes && (char == '"' || char == '\'') {
+		} else if !inQuotes && (strings.ContainsRune(`"“„«`, char) || char == '\'') {
 			currentToken := current.String()
 			if char == '\'' && !afterColon && currentToken != "" && currentToken != "-" {
 				current.WriteRune(char)
@@ -880,6 +880,12 @@ func tokenize(queryStr string, pipeOR bool) ([]string, []int, bool) {
 			// Start of quoted section
 			inQuotes = true
 			quoteChar = char
+			switch char {
+			case '“':
+				quoteChar = '”'
+			case '«':
+				quoteChar = '»'
+			}
 			// If we just saw a colon, this is an op:"value" case
 			opQuoted = afterColon
 			// A lone leading '-' before a quote starts a negated phrase (-"phrase")
@@ -892,16 +898,24 @@ func tokenize(queryStr string, pipeOR bool) ([]string, []int, bool) {
 			}
 			// Include the quote in the token for op:"value" case
 			if afterColon {
-				current.WriteRune(char)
+				if char == '\'' {
+					current.WriteRune(char)
+				} else {
+					current.WriteByte('"')
+				}
 			}
 			afterColon = false
-		} else if char == quoteChar && inQuotes {
+		} else if inQuotes && (char == quoteChar || quoteChar == '„' && (char == '“' || char == '”')) {
 			// End of quoted section
 			inQuotes = false
 			// Check if this was an op:"value" case (quote started after colon)
 			if opQuoted {
 				// Include the closing quote and save the whole token
-				current.WriteRune(char)
+				if char == '\'' {
+					current.WriteRune(char)
+				} else {
+					current.WriteByte('"')
+				}
 				tokens = append(tokens, current.String())
 				current.Reset()
 			} else if negQuoted {
