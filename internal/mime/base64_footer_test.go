@@ -48,10 +48,17 @@ func TestParseKeepsBodyBeforeBase64Footer(t *testing.T) {
 		{"quoted data", utf8Text, "> SGVsbG8g\n> bGlzdCEh\n\n" + listFooter, "Hello list!!\n" + listFooter},
 		{"quoted data and footer", utf8Text, "> SGVsbG8g\n> bGlzdCEh\n>\n> ____\n> list@example.org\n", "Hello list!!\n> ____\n> list@example.org\n"},
 		{"damaged padded data", utf8Text, "SGVsbG8g\n!bGlzdA==\n\n" + listFooter, "Hello list\n" + listFooter},
+		{"damaged unpadded data", utf8Text, "SGVsbG8g\n!bGlzdCEh\n\n" + listFooter, "Hello list!!\n" + listFooter},
+		{"damaged unpadded data, no blank line", utf8Text, "SGVsbG8g\n!bGlzdCEh\n" + listFooter, "Hello list!!\n" + listFooter},
+		{"two damaged lines", utf8Text, "SGVsbG8g\n!bGlz\n!dCEh\n" + listFooter, "Hello list!!\n" + listFooter},
+		{"damaged data before a word and a link", utf8Text, "SGVsbG8g\n!bGlzdCEh\n\nUnsubscribe\nhttps://lists.example.org/a\n", "Hello list!!\nUnsubscribe\nhttps://lists.example.org/a\n"},
+		{"blank line in the data", utf8Text, "SGVsbG8g\n\nbGlzdCEh\n\n" + listFooter, "Hello list!!\n" + listFooter},
+		{"damaged windows-1252 data", latinText, "SGVsbG8g\n!Q2Fm6SCA\n" + listFooter, "Hello Café €\n" + listFooter},
 		{"short footer on ASCII body", "text/plain; charset=us-ascii", "SGVsbG8gbGlzdCEh\n____\ndev list\n", "Hello list!!\n____\ndev list\n"},
 		{"short footer on long body", utf8Text, base64.StdEncoding.EncodeToString([]byte(long)) + "\n____\ndev list\n", long + "\n____\ndev list\n"},
 		{"short footer on windows-1252 body", latinText, "SGVsbG8gbGlzdCEh\n____\ndev mailing list\ndev@example.org\n", "Hello list!!\n____\ndev mailing list\ndev@example.org\n"},
 		{"short footer on UTF-16 body", "text/plain; charset=utf-16le", "SABlAGwAbABvACAAbABpAHMAdAAhACEA\n____\ndev mailing list\ndev@example.org\n", "Hello list!!\n____\ndev mailing list\ndev@example.org\n"},
+		{"signature on windows-1252 body", latinText, "SGVsbG8gbGlzdCEh\n-- \nPat Smith\n\nhttps://example.org/\n", "Hello list!!\n-- \nPat Smith\n\nhttps://example.org/\n"},
 		{"two footers", utf8Text, "SGVsbG8gbGlzdA==\n\n" + listFooter + "\n--\nsecond list\n", "Hello list\n" + listFooter + "\n--\nsecond list\n"},
 	} {
 		for _, newline := range []string{"\n", "\r\n"} {
@@ -141,6 +148,8 @@ func TestParseDoesNotTakeDamagedNonASCIIForFooter(t *testing.T) {
 		{"UTF-8 character across lines", "utf-8", "SGVsbG8gR3LD\n!vMOfZSEh\n", "Hello Grüße!!"},
 		{"replacement character in the text", "utf-8", "SGVsbG8g\n!77+9IGxpc3Qh\n", "Hello \uFFFD list!"},
 		{"windows-1252", "windows-1252", "SGVsbG8g\n!Q2Fm6SEh\n", "Hello Café!!"},
+		{"windows-1252 symbol", "windows-1252", "SGVsbG8g\n!Q2Fm6SCA\n", "Hello Café €"},
+		{"windows-1252 symbols beside quotes and a no-break space", "windows-1252", "SGVsbG8g\n!k4A1lCAxMKCA\n", "Hello “€5” 10\u00a0€"},
 		{"wrong charset", "utf-8", "SGVsbG8gQ2Fm6SEh\n!bGlzdCEh\n", "Hello Caf\xe9!!list!!"},
 		{"wrong charset in quoted lines", "utf-8", "> SGVsbG8gQ2Fm6SEh\n> Q2Fm6SEh\n", "Hello Caf\xe9!!Caf\xe9!!"},
 	} {

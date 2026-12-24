@@ -90,12 +90,21 @@ func decodeBody(parser *enmime.Parser, contentType, encoding string, content []b
 // wrap at 60 characters or more, and no ordinary word is that long.
 const fullBase64Line = 60
 
+// maxBase64Ends limits the places where the data may end, because each one is
+// decoded from the start of the body and a long footer has many.
+const maxBase64Ends = 8
+
+// minWord is the shortest run of letters that shows text. A shorter one can be
+// the last characters of encoded data.
+const minWord = 5
+
 // cutBase64Footer returns the encoded data and the plain text after it, without
 // the line breaks between them. Quoted or damaged data can look like it ends
-// early, but it still decodes to clean text past that point. A footer does not:
-// its letters decode to garbage.
+// early, but it has no words after that point and still decodes to clean text.
+// A footer has words, or its letters decode to garbage.
 func cutBase64Footer(part *enmime.Part, content []byte) (data, footer []byte) {
-	cut, next := base64Ends(content)
+	ends := append(base64Ends(content), len(content))
+	cut := ends[0]
 	// enmime ignores the high bit when it looks for base64 characters. Without
 	// any, it already decodes the data correctly and there are no words to keep.
 	isEncoded := func(b byte) bool { return isBase64Char(b & 0x7f) }
@@ -104,10 +113,12 @@ func cutBase64Footer(part *enmime.Part, content []byte) (data, footer []byte) {
 	}
 	// The data may have garbage of its own, such as text in the wrong charset.
 	allowed, _ := countGarbage(part, content[:cut])
-	for _, end := range []int{len(content), next} {
+	for i, end := range ends[1:] {
+		if hasWord(content[ends[i]:end]) {
+			break
+		}
 		if garbage, ok := countGarbage(part, content[:end]); ok && garbage <= allowed {
 			cut = end
-			break
 		}
 	}
 	footer = bytes.TrimLeft(content[cut:], "\r\n")
@@ -115,6 +126,18 @@ func cutBase64Footer(part *enmime.Part, content []byte) (data, footer []byte) {
 		return content, nil
 	}
 	return content[:cut], footer
+}
+
+// hasWord reports whether text has a word in lower case, with or without a
+// capital first letter. Encoded data mixes capitals and digits into its letters.
+func hasWord(text []byte) bool {
+	for run := range bytes.FieldsFuncSeq(text, func(r rune) bool { return r > unicode.MaxASCII || !isBase64Char(byte(r)) }) {
+		if len(run) >= minWord && 'A' <= run[0] &&
+			!slices.ContainsFunc(run[1:], func(b byte) bool { return b < 'a' || b > 'z' }) {
+			return true
+		}
+	}
+	return false
 }
 
 // statedCharsetParser trusts the declared charset. Detection would pick a
@@ -137,28 +160,30 @@ func countGarbage(part *enmime.Part, data []byte) (int, bool) {
 	if !ok {
 		return 0, false
 	}
-	// Other charsets have few invalid bytes, so garbage there shows as symbols
-	// and characters that text does not use.
+	// Other charsets have few invalid bytes, so garbage there also shows as
+	// characters that text does not use. Symbols are not among them: text has
+	// prices, degrees, and trademarks.
 	notUTF8 := !isUTF8Charset(decoded.Charset)
 	garbage := 0
 	for text := decoded.Content; len(text) > 0; {
 		r, size := utf8.DecodeRune(text)
 		text = text[size:]
-		// A replacement character of normal size is text that the sender wrote.
-		if r == utf8.RuneError && size == 1 || unicode.IsControl(r) && !unicode.IsSpace(r) ||
-			notUTF8 && r > unicode.MaxASCII && (unicode.IsSymbol(r) || !unicode.IsGraphic(r)) {
+		// A replacement character of normal size is text that the sender wrote,
+		// unless it comes from converting another charset.
+		if r == utf8.RuneError && (size == 1 || notUTF8) || unicode.IsControl(r) && !unicode.IsSpace(r) ||
+			notUTF8 && r > unicode.MaxASCII && !unicode.IsGraphic(r) {
 			garbage++
 		}
 	}
 	return garbage, true
 }
 
-// base64Ends returns the first two places where the encoded data may end, or
-// the length of content where there is none. Data can end after the padding that
-// completes it. It can also end where a line looks like text: the line has a
-// character that base64 lacks, and it starts with one, contains a space, or
-// follows a blank line. Quote marks before a line do not make it look like text.
-func base64Ends(content []byte) (first, next int) {
+// base64Ends returns the first places where the encoded data may end, in order.
+// Data can end after the padding that completes it. It can also end where a line
+// looks like text: the line has a character that base64 lacks, and it starts
+// with one, contains a space, or follows a blank line. Quote marks before a line
+// do not make it look like text.
+func base64Ends(content []byte) []int {
 	// Damage before the last full line of data cannot be the start of a footer.
 	lastFull, offset := 0, 0
 	for line := range bytes.Lines(content) {
@@ -169,9 +194,10 @@ func base64Ends(content []byte) (first, next int) {
 		offset += len(line)
 	}
 
-	first = len(content)
+	var ends []int
+	var paragraphs []int // starts of paragraphs that a later line may show to be text
 	chars, padding := 0, 0
-	paragraph := 0 // where the first paragraph after the data starts
+	counted := 0 // base64 characters before the latest place
 	offset = 0
 	for line := range bytes.Lines(content) {
 		start := offset
@@ -179,15 +205,17 @@ func base64Ends(content []byte) (first, next int) {
 		line = trimQuoteMarks(line)
 		text := bytes.TrimSpace(line)
 		if len(text) == 0 {
-			if paragraph == 0 && chars > 0 && start >= lastFull {
-				paragraph = offset
+			if chars > counted && start >= lastFull {
+				paragraphs = append(paragraphs, offset)
+				counted = chars
 			}
 			continue
 		}
-		mayBeText := first == len(content) && chars > 0 && start >= lastFull
+		mayBeText := start >= lastFull
 		hasSpace := bytes.ContainsAny(text, " \t")
 		// Padding is at most two characters, so a longer run is a separator.
 		separator := bytes.HasPrefix(text, []byte("==="))
+		charsBefore := chars
 		atStart := true
 		for i, b := range line {
 			switch {
@@ -199,21 +227,21 @@ func base64Ends(content []byte) (first, next int) {
 			case b == '=' && !separator:
 				padding++
 				if partial := chars % 4; start >= lastFull && partial >= 2 && partial+padding == 4 {
-					end := offset - len(line) + i + 1
-					if first < len(content) {
-						return first, end
-					}
-					first, mayBeText = end, false
+					ends = append(ends, offset-len(line)+i+1)
+					paragraphs, counted, mayBeText = nil, chars, false
 				}
-			case mayBeText && paragraph > 0:
-				first, mayBeText = paragraph, false
-			case mayBeText && (atStart || hasSpace):
-				first, mayBeText = start, false
+			case mayBeText && (atStart || hasSpace || len(paragraphs) > 0):
+				ends = append(ends, paragraphs...)
+				paragraphs, mayBeText = nil, false
+				if (atStart || hasSpace) && charsBefore > counted {
+					ends = append(ends, start)
+					counted = charsBefore
+				}
 			}
 			atStart = false
 		}
 	}
-	return first, len(content)
+	return ends[:min(len(ends), maxBase64Ends)]
 }
 
 func trimQuoteMarks(line []byte) []byte {
