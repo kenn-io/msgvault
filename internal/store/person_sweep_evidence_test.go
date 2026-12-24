@@ -708,3 +708,37 @@ func TestPersonSweepStoredDocumentEvidenceFollowsMessage(t *testing.T) {
 		})
 	}
 }
+
+func TestPersonSweepExclusions(t *testing.T) {
+	f := newPersonSweepJournalFixture(t, true, false)
+	for _, tc := range []struct {
+		name, kind, address, list, metadata string
+		draft, want                         bool
+	}{
+		{"sent copy", "email", "alice", "", `{"imap_content_origin":"sent"}`, true, true},
+		{"discarded draft", "email", "alice", "", "{}", true, false},
+		{"empty list", "email", "alice", "", "{}", false, true},
+		{"list", "email", "alice", "test.example.test", "{}", false, false},
+		{"exact", "email", "NO_REPLY", "", "{}", false, false},
+		{"literal underscore", "email", "noXreply", "", "{}", false, true},
+		{"prefix", "email", "alerts-1", "", "{}", false, false},
+		{"chat", "chat", "no_reply", "", "{}", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := peoplesweep.WithSweepAddressPatterns(t.Context(), []string{"no_reply", "alerts*"})
+			id := f.insertMessage(t, tc.name, tc.kind, f.aliceID, time.Now().UTC())
+			addSweepBody(t, f, id, "Synthetic message")
+			_, err := f.store.DB().ExecContext(ctx, f.store.Rebind(`UPDATE messages SET draft_authored=?,metadata=?,list_id=? WHERE id=?`), tc.draft, tc.metadata, tc.list, id)
+			require.NoError(t, err)
+			_, err = f.store.DB().ExecContext(ctx, f.store.Rebind(`INSERT INTO message_recipients(message_id,participant_id,recipient_type,email_address) VALUES (?,?,'from',?)`), id, f.aliceID, tc.address+"@example.test")
+			require.NoError(t, err)
+			items, err := f.store.HydratePersonSweepMessages(ctx, f.alicePersonID, []int64{id}, 0)
+			if !tc.want {
+				require.ErrorIs(t, err, peoplesweep.ErrPersonSweepMessageUnavailable)
+				return
+			}
+			require.NoError(t, err)
+			assert.Len(t, items, 1)
+		})
+	}
+}

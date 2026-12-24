@@ -11,6 +11,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/personfacts"
+	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil/brieftest"
 )
 
 type cursorOnlyAssemblySource struct{ peoplesweep.AssemblySource }
@@ -142,6 +144,65 @@ func TestPersonSweepWorkerFilteredNoTextAdvancesCursorAndClearsWork(t *testing.T
 			require.NoError(t, f.store.DB().QueryRowContext(
 				t.Context(), f.store.Rebind(query), args...).Scan(&count))
 			assert.Zero(t, count)
+		})
+	}
+}
+
+func TestPersonSweepRecheckExclusions(t *testing.T) {
+	for _, hidden := range []bool{true, false} {
+		name := "unsent"
+		if hidden {
+			name = "hidden"
+		}
+		t.Run(name, func(t *testing.T) {
+			f, w, _ := newProjectionFreshnessSweep(t)
+			st, person := f.store, f.alicePersonID
+			runner := &brieftest.Runner{T: t}
+			w.Runner, w.Brief, w.Archive = runner, st, st
+			_, err := st.SetPersonBriefEnrollmentContext(t.Context(), person, true, "test-owner", false)
+			require.NoError(t, err)
+			run := func(mode peoplesweep.BriefMode) {
+				t.Helper()
+				result, err := w.Run(t.Context(), peoplesweep.RunRequest{Kind: peoplesweep.RunManual, Mode: peoplesweep.RunBackstop, PersonID: person, Limit: 1, Brief: mode})
+				require.NoError(t, err)
+				require.Equal(t, 1, result.PeopleSucceeded, "%+v", result)
+			}
+			run(peoplesweep.BriefModeForce)
+			brief, err := st.GetPersonBriefContext(t.Context(), person, 0)
+			require.NoError(t, err)
+			high := latestPersonSweepSequence(t, st)
+			_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET hidden_text_present=?,is_sent=? WHERE source_message_id='M1'`), hidden, hidden)
+			require.NoError(t, err)
+			require.Equal(t, high, latestPersonSweepSequence(t, st))
+			run(peoplesweep.BriefModeAuto)
+			assert.Empty(t, currentLocations(t, f))
+			prior, err := st.GetPersonBriefContext(t.Context(), person, brief.Version)
+			require.NoError(t, err)
+			assert.Equal(t, store.PersonBriefStatusSuperseded, prior.Status)
+			pointers, err := st.ListPersonBriefEvidenceContext(t.Context(), brief.ID)
+			require.NoError(t, err)
+			require.Len(t, pointers, 1)
+			assert.False(t, pointers[0].Supported)
+			before, _, events := freshnessGenerationCounts(t, f)
+			require.Positive(t, events)
+			run(peoplesweep.BriefModeAuto)
+			after, _, again := freshnessGenerationCounts(t, f)
+			assert.Equal(t, before, after)
+			assert.Equal(t, events, again)
+			if !hidden {
+				_, err = st.DB().ExecContext(t.Context(), `UPDATE messages SET is_sent=TRUE WHERE source_message_id='M1'`)
+				require.NoError(t, err)
+				calls := runner.ExtractionRequests
+				run(peoplesweep.BriefModeAuto)
+				assert.Greater(t, runner.ExtractionRequests, calls)
+				assert.Contains(t, currentLocations(t, f), "Lisbon")
+
+				// Repeating the first transition must not replay the old generation.
+				_, err = st.DB().ExecContext(t.Context(), `UPDATE messages SET is_sent=FALSE WHERE source_message_id='M1'`)
+				require.NoError(t, err)
+				run(peoplesweep.BriefModeAuto)
+				assert.Empty(t, currentLocations(t, f))
+			}
 		})
 	}
 }

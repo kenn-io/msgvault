@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-10-30"
+last_edited: "2026-12-24"
 title: Profile Automation
 description: Maintain tracked people's profile facts from archive evidence and inspect why a value changed.
 ---
@@ -8,6 +8,17 @@ Keep profile details such as locations, interests, and employment up to date
 for the people you choose to track. A people sweep reads a limited amount of
 archived text, asks your chosen model for supported facts, and updates eligible
 profile fields. Each update keeps its evidence and decision history.
+
+Sweeps and person briefs leave out drafts, unsent chats, messages flagged for
+hidden text, and mailing list posts. This also applies to background context.
+They skip email from addresses whose local part (before `@`) matches
+`exclude_address_patterns` in `[people.tiers]`. The defaults include
+`noreply`, `no-reply`, `notifications`, and `newsletter`.
+
+At each person's next sweep, msgvault rechecks the messages cited by existing
+facts and briefs. Excluded messages stop supporting facts. A brief that cites
+one is retired and can be rebuilt from eligible messages. A draft you later
+send can count again when a full-history sweep reaches it.
 
 An owner assistant can inspect and run sweeps using the [MCP guide](chat.md#people-sweep).
 

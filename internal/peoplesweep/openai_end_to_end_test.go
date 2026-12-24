@@ -94,7 +94,7 @@ func (s *openAISweepServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			WHERE status = 'running' AND input_hash = ?`), wantHash).Scan(&callOrdinal, &purpose)
 		assert.NoError(s.t, err)
 		assert.True(s.t,
-			(callOrdinal == 0 && purpose == peoplesweep.ProviderCallPurposePrimary) ||
+			(callOrdinal == 0 && (purpose == peoplesweep.ProviderCallPurposePrimary || purpose == peoplesweep.ProviderCallPurposeBrief)) ||
 				(callOrdinal == 1 && purpose == peoplesweep.ProviderCallPurposeRepair),
 			"the exact sent HTTP body must be covered by a valid durable call reservation")
 	}
@@ -106,11 +106,15 @@ func (s *openAISweepServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		assert.Empty(s.t, request.ResponseFormat.Type)
 		assert.Contains(s.t, request.Messages[0].Content, string(peoplesweep.ExtractionJSONSchema()))
 	} else {
-		assert.Equal(s.t, peoplesweep.ExtractionSchemaName, request.ResponseFormat.JSONSchema.Name)
 		assert.Equal(s.t, "json_schema", request.ResponseFormat.Type)
 		assert.True(s.t, request.ResponseFormat.JSONSchema.Strict)
-		assert.JSONEq(s.t, string(peoplesweep.ExtractionJSONSchema()),
-			string(request.ResponseFormat.JSONSchema.Schema))
+		if request.ResponseFormat.JSONSchema.Name == peoplesweep.BriefSchemaName {
+			assert.JSONEq(s.t, string(peoplesweep.BriefJSONSchema()), string(request.ResponseFormat.JSONSchema.Schema))
+		} else {
+			assert.Equal(s.t, peoplesweep.ExtractionSchemaName, request.ResponseFormat.JSONSchema.Name)
+			assert.JSONEq(s.t, string(peoplesweep.ExtractionJSONSchema()),
+				string(request.ResponseFormat.JSONSchema.Schema))
+		}
 	}
 	if s.responseFor != nil {
 		response, err = s.responseFor(raw, call)
@@ -272,22 +276,8 @@ func extractionResponseFromWire(
 	usage peoplesweep.TokenUsage,
 	inspect func(capturedSweepPacket) error,
 ) (string, error) {
-	var request capturedChatRequest
-	if err := json.Unmarshal(raw, &request); err != nil {
-		return "", err
-	}
-	if len(request.Messages) != 2 {
-		return "", errors.New("expected two chat messages")
-	}
-	const marker = "Evidence packet JSON:\n"
-	markerIndex := strings.Index(request.Messages[1].Content, marker)
-	if markerIndex < 0 {
-		return "", errors.New("missing evidence packet marker")
-	}
-	packetJSON := request.Messages[1].Content[markerIndex+len(marker):]
-	var packet capturedSweepPacket
-	//nolint:musttag // This fixture intentionally decodes a partial nested wire projection.
-	if err := json.Unmarshal([]byte(packetJSON), &packet); err != nil {
+	packet, err := sweepPacketFromWire(raw)
+	if err != nil {
 		return "", err
 	}
 	if inspect != nil {
@@ -733,4 +723,112 @@ func TestOpenAIChatSweepFailureNeverAdvancesCursor(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestOpenAISweepExclusions(t *testing.T) {
+	provider := &openAISweepServer{t: t, responseFor: func(raw []byte, _ int) (openAISweepResponse, error) {
+		output := `{"claims":[]}`
+		if bytes.Contains(raw, []byte(peoplesweep.BriefSchemaName)) {
+			packet, err := sweepPacketFromWire(raw)
+			if err != nil {
+				return openAISweepResponse{}, err
+			}
+			if len(packet.Seeds) == 0 {
+				return openAISweepResponse{}, errors.New("brief has no seed")
+			}
+			output = fmt.Sprintf(`{"last_meaningful_interaction":null,
+ "highlights":[{"text":"They like ramen","speaker":"person","evidence_ids":[%q],
+ "observed_at":null,"confidence_basis_points":900,"life_event":null}],
+ "follow_ups":[],"appreciations":[],"uncertainties":[],"possible_attributes":[]}`, packet.Seeds[0].ID)
+		}
+		return openAISweepResponse{Body: staticOpenAIEnvelope(t, sweepResponseModel, output, 19, 4)}, nil
+	}}
+	server := httptest.NewServer(provider)
+	t.Cleanup(server.Close)
+	f := newOpenAISweepFixture(t, server, provider, 6, nil)
+	st := f.store
+	f.worker.Brief, f.worker.Archive = st, st
+	_, err := st.SetPersonBriefEnrollmentContext(t.Context(), f.personID, true, "test", false)
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET subject=? WHERE source_message_id='openai-sweep-message-a'`), sweepSourceSecret+" ask_me_about")
+	require.NoError(t, err)
+	for i, kind := range []string{"draft", "unsent", "hidden", "list", "noreply"} {
+		var id, sender int64
+		messageType := "email"
+		if kind == "unsent" || kind == "hidden" {
+			messageType = "chat"
+		}
+		var list string
+		if kind == "list" {
+			list = "list.example.test"
+		}
+		err = st.DB().QueryRowContext(t.Context(), st.Rebind(`UPDATE messages
+ SET subject=?,message_type=?,draft_authored=?,is_sent=?,hidden_text_present=?,list_id=?
+ WHERE source_message_id=? RETURNING id,sender_id`),
+			"excluded-"+kind+" ask_me_about", messageType, kind == "draft", kind != "unsent", kind == "hidden", list,
+			"openai-sweep-message-"+string(rune('b'+i))).Scan(&id, &sender)
+		require.NoError(t, err)
+		require.NoError(t, st.ReplaceMessageRecipients(id, "from", []int64{sender}, []string{"Alice"}))
+		if kind == "noreply" {
+			_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE message_recipients SET email_address='noreply@example.test' WHERE message_id=?`), id)
+			require.NoError(t, err)
+		}
+	}
+	first, err := f.worker.Run(t.Context(), peoplesweep.RunRequest{
+		Kind: peoplesweep.RunManual, Mode: peoplesweep.RunIncremental, Brief: peoplesweep.BriefModeForce,
+		PersonID: f.personID, Limit: 1})
+	require.NoError(t, err)
+
+	require.Len(t, first.People, 1)
+	require.Positive(t, first.People[0].BriefVersion)
+	// A new seed makes the previous messages candidates for background context.
+	var next store.Message
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT source_id,conversation_id,sender_id FROM messages
+ WHERE source_message_id='openai-sweep-message-a'`).Scan(&next.SourceID, &next.ConversationID, &next.SenderID))
+	next.SourceMessageID, next.MessageType = "next", "chat"
+	next.Subject = sql.NullString{String: "new ordinary seed", Valid: true}
+	next.SentAt = sql.NullTime{Time: f.now, Valid: true}
+	_, err = st.UpsertMessage(&next)
+	require.NoError(t, err)
+	_, err = st.EnsurePersonSweepWork(t.Context(), f.personID, true)
+	require.NoError(t, err)
+	f.worker.Clock = func() time.Time { return f.now.Add(time.Minute) }
+	second, err := runOpenAISweep(t, f)
+	require.NoError(t, err)
+	require.Len(t, provider.wireBodies, 3, "%+v", second)
+	assert.Contains(t, string(provider.wireBodies[2]), "new ordinary seed")
+	var brief, sweep bool
+	for _, raw := range provider.wireBodies {
+		if bytes.Contains(raw, []byte(peoplesweep.BriefSchemaName)) {
+			brief = true
+		} else {
+			sweep = true
+		}
+		assert.True(t, bytes.Contains(raw, []byte(sweepSourceSecret)))
+		assert.False(t, bytes.Contains(raw, []byte("excluded-")), "excluded message reached provider")
+	}
+	assert.True(t, brief)
+	assert.True(t, sweep)
+}
+
+func sweepPacketFromWire(raw []byte) (capturedSweepPacket, error) {
+	var request capturedChatRequest
+	if err := json.Unmarshal(raw, &request); err != nil {
+		return capturedSweepPacket{}, err
+	}
+	if len(request.Messages) != 2 {
+		return capturedSweepPacket{}, errors.New("expected two chat messages")
+	}
+	const marker = "Evidence packet JSON:\n"
+	markerIndex := strings.Index(request.Messages[1].Content, marker)
+	if markerIndex < 0 {
+		return capturedSweepPacket{}, errors.New("missing evidence packet marker")
+	}
+	packetJSON := request.Messages[1].Content[markerIndex+len(marker):]
+	var packet capturedSweepPacket
+	//nolint:musttag // This fixture intentionally decodes a partial nested wire projection.
+	if err := json.Unmarshal([]byte(packetJSON), &packet); err != nil {
+		return capturedSweepPacket{}, err
+	}
+	return packet, nil
 }

@@ -108,7 +108,8 @@ func newProductionPersonSweepWorker(
 	}
 	sweepConfig := cfg.People.Sweep
 	return &peoplesweep.Worker{
-		Config: sweepConfig, Store: st, Source: st,
+		ExcludeAddressPatterns: cfg.People.Tiers.ExcludeAddressPatterns,
+		Config:                 sweepConfig, Store: st, Source: st,
 		Context: peoplesweep.NewContextRetriever(st), Sink: st,
 		Runner: runner, Catalog: st, Brief: st, Archive: st,
 		SenderAuthPins: cfg.SenderAuth.Pins(),

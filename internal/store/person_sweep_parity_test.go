@@ -210,6 +210,10 @@ type paritySinkRecorder struct {
 	results  []peoplesweep.ApplyResult
 }
 
+func (r *paritySinkRecorder) RecheckPersonSweepEvidence(ctx context.Context, l peoplesweep.Lease, g personfacts.GenerationInput) error {
+	return r.store.RecheckPersonSweepEvidence(ctx, l, g)
+}
+
 func (r *paritySinkRecorder) ApplyPersonSweepStatusOnly(
 	ctx context.Context, request peoplesweep.StatusOnlyApplyRequest,
 ) (peoplesweep.Lease, error) {

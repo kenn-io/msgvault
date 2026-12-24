@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/personfacts"
+	"go.kenn.io/msgvault/internal/persontiers"
 )
 
 // ErrNoBriefEvidence reports that the person has no archive evidence inside the
@@ -66,6 +67,22 @@ type BriefWindowLastContact struct {
 
 	Included  bool
 	EventTime time.Time
+}
+
+type sweepPatternsKey struct{}
+
+// WithSweepAddressPatterns shares the tier settings across all reads in one sweep.
+func WithSweepAddressPatterns(ctx context.Context, patterns []string) context.Context {
+	return context.WithValue(ctx, sweepPatternsKey{}, patterns)
+}
+
+// SweepAddressPatterns preserves an explicitly empty tier exclusion list.
+func SweepAddressPatterns(ctx context.Context) []string {
+	patterns, _ := ctx.Value(sweepPatternsKey{}).([]string)
+	if patterns == nil {
+		return persontiers.DefaultConfig().ExcludeAddressPatterns
+	}
+	return patterns
 }
 
 // Receiver pins authorize only the archive reads for one brief. In particular,
