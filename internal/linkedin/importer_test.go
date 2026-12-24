@@ -21,14 +21,14 @@ import (
 
 const ownerURL = "https://www.linkedin.com/in/alex-example/"
 
-func exportZIP(t *testing.T) string {
+func exportZIP(t *testing.T, root string) string {
 	t.Helper()
 	require := require.New(t)
 	file := filepath.Join(t.TempDir(), "export.zip")
 	f, err := os.Create(file)
 	require.NoError(err)
 	z := zip.NewWriter(f)
-	require.NoError(fs.WalkDir(os.DirFS("testdata/export"), ".", func(path string, entry fs.DirEntry, err error) error {
+	require.NoError(fs.WalkDir(os.DirFS(root), ".", func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return fmt.Errorf("walk fixture export: %w", err)
 		}
@@ -39,7 +39,7 @@ func exportZIP(t *testing.T) string {
 		if err != nil {
 			return fmt.Errorf("create ZIP fixture entry: %w", err)
 		}
-		data, err := os.ReadFile(filepath.Join("testdata/export", path))
+		data, err := os.ReadFile(filepath.Join(root, path))
 		if err != nil {
 			return fmt.Errorf("read fixture CSV: %w", err)
 		}
@@ -69,7 +69,7 @@ func TestImportExport(t *testing.T) {
 			st := testutil.NewTestStore(t)
 			path := "testdata/export"
 			if zipped {
-				path = exportZIP(t)
+				path = exportZIP(t, path)
 			}
 			opts := Options{Identifier: "example-account", Me: ownerURL, DisplayName: "Alex Example"}
 			summary, err := Import(t.Context(), st, path, opts)
@@ -93,11 +93,13 @@ func TestImportExport(t *testing.T) {
 			var body string
 			require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT body_text FROM message_bodies WHERE message_id = (SELECT id FROM messages WHERE source_message_id LIKE 'comment:%')`).Scan(&body))
 			assert.Equal("A \"quoted\" reply\nNext line", body)
+			testutil.ReorderRawRow(t, st)
 			again, err := Import(t.Context(), st, path, opts)
 			require.NoError(err)
 			assert.Zero(again.MessagesAdded)
 			assert.Equal(int64(4), again.MessagesUpdated)
 			assert.Equal(4, count(t, st, "SELECT COUNT(*) FROM messages"))
+			assert.Zero(count(t, st, "SELECT COUNT(*) FROM message_raw_history"))
 			opts.IncludeDrafts = true
 			withDrafts, err := Import(t.Context(), st, path, opts)
 			require.NoError(err)
@@ -335,6 +337,33 @@ func TestImportLinksPreviouslyArchivedCommentToPost(t *testing.T) {
 	assert.Equal(2, count(t, st, "SELECT COUNT(*) FROM messages WHERE has_attachments = TRUE AND attachment_count = 1"))
 }
 
+func TestPostBody(t *testing.T) {
+	for _, unchanged := range []string{`"One line"`, "First\nSecond", "First\"\n\"Second\nThird", "First\"\n\"\n\"Third"} {
+		assert.Equal(t, unchanged, postBody(unchanged))
+	}
+	assert.Equal(t, "Say \"hello\"\nagain", postBody("Say \"hello\"\"\n\"again"))
+}
+
+func TestImportPostQuotedLines(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	dir := t.TempDir()
+	writeCSV(t, dir, "Shares.csv", `Date,ShareCommentary
+2026-10-02 12:00:00 UTC,"First line""
+""""
+""Second line"
+`)
+	_, err := Import(t.Context(), st, dir, Options{Identifier: "example", Me: ownerURL})
+	require.NoError(t, err)
+	var body, title, sourceID string
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT source_message_id FROM messages").Scan(&sourceID))
+	const rawCommentary = "First line\"\n\"\"\n\"Second line"
+	assert.Equal(t, "post:"+digest("2026-10-02 12:00:00 +0000 UTC", rawCommentary, "", ""), sourceID)
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT body_text FROM message_bodies").Scan(&body))
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT title FROM conversations").Scan(&title))
+	assert.Equal(t, "First line\n\nSecond line", body)
+	assert.Equal(t, "First line Second line", title)
+}
+
 func TestImportPostsWithoutPermalinksKeepDistinctMedia(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
@@ -391,4 +420,42 @@ func TestImportMalformedCommentsPreservesEarlierStandardRows(t *testing.T) {
 	var body string
 	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind("SELECT body_text FROM message_bodies WHERE message_id = ?"), id).Scan(&body))
 	assert.Equal(value, body)
+}
+
+func TestImportNamesInvalidNumberedCSV(t *testing.T) {
+	dir := t.TempDir()
+	writeCSV(t, dir, "Shares.csv", "Date,ShareCommentary\n2026-10-02 12:00:00 UTC,Good post\n")
+	writeCSV(t, dir, "Shares_3.csv", "Date,ShareCommentary\ninvalid,Bad date\n")
+	_, err := Import(t.Context(), testutil.NewTestStore(t), dir, Options{Identifier: "example", Me: ownerURL})
+	require.ErrorContains(t, err, "Shares_3.csv: record 2:")
+}
+
+func TestImportNumberedCSVs(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"Shares", "Comments", "Connections", "messages/messages"} {
+		data, err := os.ReadFile(filepath.Join("testdata/export", name+".csv"))
+		require.NoError(t, err)
+		writeCSV(t, dir, filepath.Base(name)+"_012345.CSV", string(data))
+	}
+	writeCSV(t, dir, "Shares_12x.csv", "invalid")
+	writeCSV(t, dir, "Profile.csv", "invalid")
+	writeCSV(t, dir, "__MACOSX/._Shares.csv", "metadata")
+	for _, path := range []string{dir, exportZIP(t, dir)} {
+		prefix := ""
+		if path != dir {
+			prefix = "LinkedIn-export/"
+		}
+		summary, err := Import(t.Context(), testutil.NewTestStore(t), path, Options{Identifier: "example-account", Me: ownerURL})
+		require.NoError(t, err)
+		assert.Equal(t, int64(4), summary.MessagesAdded)
+		assert.Equal(t, int64(2), summary.ConnectionsProcessed)
+		assert.Equal(t, []string{prefix + "Profile.csv", prefix + "Shares_12x.csv"}, summary.UnusedCSVs)
+	}
+}
+
+func TestImportOnlyUnusedCSVs(t *testing.T) {
+	dir := t.TempDir()
+	writeCSV(t, dir, "Profile.csv", "invalid")
+	_, _, err := discover(dir, &Summary{})
+	require.ErrorContains(t, err, "Profile.csv")
 }

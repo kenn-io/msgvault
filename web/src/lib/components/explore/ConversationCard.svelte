@@ -22,7 +22,7 @@
     <span class="line">
       <strong class="title" title={title}>{title}</strong>
       {#if unread}<span class="unread-dot" role="img" aria-label="Unread"></span>{/if}
-      <time datetime={row.occurred_at}>{formatShortDateTime(row.occurred_at)}</time>
+      <time datetime={row.all_day_date || row.occurred_at}>{formatShortDateTime(row.occurred_at, row.all_day_date)}</time>
     </span>
     <span class="preview">{cardPreview(row) || ' '}</span>
     <span class="meta">

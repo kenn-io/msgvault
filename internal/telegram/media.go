@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"go.kenn.io/msgvault/internal/export"
+	"go.kenn.io/msgvault/internal/fileutil"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -87,14 +88,14 @@ func mediaWrites(ctx context.Context, st *store.Store, messageID int64, m *Messa
 		}
 		if opts.AttachmentsDir != "" {
 			source := filepath.Join(opts.RootDir, slot.path)
-			file, err := export.OpenAttachmentSource(source, 0)
+			file, _, err := fileutil.OpenRegularInDir(opts.RootDir, slot.path)
 			if err == nil {
 				write.StoragePath, write.ContentHash, write.Size, err = export.StoreAttachmentStream(ctx, opts.AttachmentsDir, file, 0)
 				err = errors.Join(err, file.Close())
-			}
-			pathErr, sourceError := errors.AsType[*os.PathError](err)
-			if err != nil && (!sourceError || pathErr.Path != source) {
-				return nil, fmt.Errorf("telegram: store media %q: %w", slot.path, err)
+				pathErr, sourceError := errors.AsType[*os.PathError](err)
+				if err != nil && (!sourceError || pathErr.Path != file.Name()) {
+					return nil, fmt.Errorf("telegram: store media %q: %w", slot.path, err)
+				}
 			}
 			if err != nil {
 				if opts.Logger != nil {
@@ -117,6 +118,11 @@ func mediaWrites(ctx context.Context, st *store.Store, messageID int64, m *Messa
 }
 
 func pendingMediaWrites(pm *PendingMedia, summary *ImportSummary) []store.AttachmentWrite {
+	summary.AttachmentsMissing++
+	return []store.AttachmentWrite{PendingMediaWrite(pm)}
+}
+
+func PendingMediaWrite(pm *PendingMedia) store.AttachmentWrite {
 	slot := pm.Slot
 	if slot == "" {
 		slot = "file"
@@ -140,10 +146,11 @@ func pendingMediaWrites(pm *PendingMedia, summary *ImportSummary) []store.Attach
 		MediaType:     mediaType,
 		Role:          store.AttachmentRoleStandalone,
 		RoleSource:    store.AttachmentRoleSourceImporterSemantics,
+		State:         pm.State,
+		SkipReason:    pm.SkipReason,
 	}
 	if mediaType == "sticker" {
 		write.Role, write.RoleSource = store.AttachmentRoleSticker, store.AttachmentRoleSourceProviderExplicit
 	}
-	summary.AttachmentsMissing++
-	return []store.AttachmentWrite{write}
+	return write
 }

@@ -203,10 +203,13 @@ var ErrSourceMergeParticipant = errors.New("source has preserved merge history")
 // CheckSourceRemovalAllowedContext provides a read-only removal preflight.
 // Removal still checks under its identity lock before changing archive state.
 func (s *Store) CheckSourceRemovalAllowedContext(ctx context.Context, sourceID int64) error {
-	return s.requireSourceRemovalAllowed(ctx, s.db, sourceID)
+	// Hashing a large account's mail can outlast PostgreSQL's 30s statement limit.
+	return s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
+		return s.requireSourceRemovalAllowed(ctx, tx, sourceID)
+	})
 }
 
-func (s *Store) requireSourceRemovalAllowed(ctx context.Context, q contextStatementQuerier, sourceID int64) error {
+func (s *Store) requireSourceRemovalAllowed(ctx context.Context, q accountIdentityQuerier, sourceID int64) error {
 	var merged bool
 	if err := q.QueryRowContext(ctx, s.dialect.Rebind(`SELECT EXISTS (
  SELECT 1 FROM source_merges WHERE from_source_id = ? OR into_source_id = ?
@@ -216,7 +219,24 @@ func (s *Store) requireSourceRemovalAllowed(ctx context.Context, q contextStatem
 	if merged {
 		return fmt.Errorf("source %d cannot be removed: %w", sourceID, ErrSourceMergeParticipant)
 	}
-	return nil
+
+	batches, err := s.hiddenDuplicateBatches(ctx, q, sourceID)
+	if err != nil {
+		return fmt.Errorf("check hidden duplicates: %w", err)
+	}
+	if len(batches) == 0 {
+		return nil
+	}
+	// Name every batch so one undo clears the way for the removal.
+	slices.Sort(batches)
+	batches = slices.Compact(batches)
+	return fmt.Errorf(
+		"deduplicate hid copies of this account's messages in other accounts\n"+
+			"To make those copies visible again, run:\n"+
+			"  msgvault deduplicate --undo %s\n"+
+			"Then remove this account again",
+		strings.Join(batches, " --undo "),
+	)
 }
 
 // AcquireSourceRemovalLockContext fences source merges while the caller checks
@@ -364,13 +384,13 @@ func (s *Store) removeSourceSerialized(
 		}
 	}()
 
-	tx := &loggedTx{manualConn: conn, rebind: s.Rebind, attribution: &attributionLockState{exclusive: true}}
+	tx := &loggedTx{manualConn: conn, rebind: s.Rebind, postgres: s.IsPostgreSQL(), attribution: &attributionLockState{exclusive: true}}
 	policyState, err := s.captureSourceConversationPolicyTx(ctx, tx, sourceID)
 	if err != nil {
 		return false, 0, err
 	}
 
-	if err := s.requireSourceRemovalAllowed(ctx, conn, sourceID); err != nil {
+	if err := s.requireSourceRemovalAllowed(ctx, tx, sourceID); err != nil {
 		return false, 0, err
 	}
 
@@ -457,7 +477,7 @@ func (s *Store) removeSourceSerialized(
 	if err := s.deleteUnsupportedObservationIdentityConflictsContext(ctx, conn); err != nil {
 		return hadActiveSync, 0, err
 	}
-	if err := s.recomputeUnsupportedGeneratedIdentityMatchesConnContext(ctx, conn); err != nil {
+	if err := s.recomputeUnsupportedGeneratedIdentityMatchesTxContext(ctx, tx); err != nil {
 		return hadActiveSync, 0, err
 	}
 	// Analytics caches cannot unpublish exported rows incrementally.
@@ -684,47 +704,13 @@ var currentCandidateObservationPairSQL = `EXISTS (
 func (s *Store) recomputeUnsupportedGeneratedIdentityMatchesTxContext(
 	ctx context.Context, tx *loggedTx,
 ) error {
-	return s.recomputeUnsupportedGeneratedIdentityMatchesContext(
-		ctx,
-		func(ctx context.Context, query string, args ...any) (rowsScanner, error) {
-			return tx.QueryContext(ctx, query, args...)
-		},
-		func(ctx context.Context, query string, args ...any) (sql.Result, error) {
-			return tx.ExecContext(ctx, query, args...)
-		},
-		true, 0,
-	)
+	return s.recomputeUnsupportedGeneratedIdentityMatchesContext(ctx, tx, true, 0)
 }
 
 func (s *Store) recomputeUnsupportedCurrentObservationIdentityMatchesTxContext(
 	ctx context.Context, tx *loggedTx, participantID int64,
 ) error {
-	return s.recomputeUnsupportedGeneratedIdentityMatchesContext(
-		ctx,
-		func(ctx context.Context, query string, args ...any) (rowsScanner, error) {
-			return tx.QueryContext(ctx, query, args...)
-		},
-		func(ctx context.Context, query string, args ...any) (sql.Result, error) {
-			return tx.ExecContext(ctx, query, args...)
-		},
-		false, participantID,
-	)
-}
-
-func (s *Store) recomputeUnsupportedGeneratedIdentityMatchesConnContext(
-	ctx context.Context, conn *sql.Conn,
-) error {
-	return s.recomputeUnsupportedGeneratedIdentityMatchesContext(
-		ctx,
-		func(ctx context.Context, query string, args ...any) (rowsScanner, error) {
-			//nolint:rowserrcheck // Ownership transfers to the shared iterator, which checks Err after iteration.
-			return conn.QueryContext(ctx, s.dialect.Rebind(query), args...)
-		},
-		func(ctx context.Context, query string, args ...any) (sql.Result, error) {
-			return conn.ExecContext(ctx, s.dialect.Rebind(query), args...)
-		},
-		true, 0,
-	)
+	return s.recomputeUnsupportedGeneratedIdentityMatchesContext(ctx, tx, false, participantID)
 }
 
 // recomputeUnsupportedGeneratedIdentityMatches removes generated identity
@@ -738,9 +724,13 @@ func (s *Store) recomputeUnsupportedGeneratedIdentityMatchesConnContext(
 // email/phone suggestions enter pair cleanup. Source removal still withdraws
 // generated suggestions when their last source support disappears.
 func (s *Store) recomputeUnsupportedGeneratedIdentityMatchesContext(
-	ctx context.Context, query sourceIdentityQuery, exec sourceIdentityExec,
+	ctx context.Context, tx *loggedTx,
 	removeRowsWithoutSourceSupport bool, participantID int64,
 ) error {
+	query := func(ctx context.Context, query string, args ...any) (rowsScanner, error) {
+		return tx.QueryContext(ctx, query, args...)
+	}
+	exec := tx.ExecContext
 	var evidenceScope, candidateScope string
 	var scopeArgs []any
 	if participantID != 0 {
@@ -1075,7 +1065,7 @@ func (s *Store) recomputeUnsupportedGeneratedIdentityMatchesContext(
 		WHERE key = ?`, identityRevisionKey); err != nil {
 		return fmt.Errorf("bump identity revision after source cleanup: %w", err)
 	}
-	return nil
+	return s.releaseMatchedMembersTx(ctx, tx)
 }
 
 // Keep the exact raw-name authority and the matcher's Unicode EqualFold rule.

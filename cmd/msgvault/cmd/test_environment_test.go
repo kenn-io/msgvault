@@ -19,9 +19,11 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/telemetry/posthog"
 	"go.kenn.io/msgvault/internal/beeper"
+	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/chatwoot"
 	"go.kenn.io/msgvault/internal/clirun"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/duckdbutil"
 	"go.kenn.io/msgvault/internal/inline"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -52,12 +54,29 @@ func TestMain(m *testing.M) {
 	startServeBackgroundProcessForRun = func(*config.Config, backgroundServeStartOptions) (*backgroundServeProcess, error) {
 		return nil, errors.New("test reached the real background daemon launcher; stub it with stubStartServeBackgroundProcess or disable daemon auto-start")
 	}
+	// Refreshing the analytics cache takes most of the time of an import or a
+	// removal. Tests that check the cache call useRealCacheRebuild.
+	buildCacheAfterWrite = func(context.Context, string, string, ...duckdbutil.BuilderOverrides) (*cachebuild.Result, error) {
+		return &cachebuild.Result{Skipped: true}, nil
+	}
+	buildCacheAfterRemoval = func(context.Context, string, string, bool, bool, ...duckdbutil.BuilderOverrides) (*cachebuild.Result, error) {
+		return &cachebuild.Result{Skipped: true}, nil
+	}
 	// Single-route remote stubs omit /api/v1/health. Schema-probe tests re-enable it.
 	remoteAPISchemaCheckEnabled = false
 	os.Exit(testutil.RunWithTempHome(m, func(root, home string) error {
 		localEmbeddingsDir = func() (string, error) { return filepath.Join(home, "embeddings"), nil }
 		return setupCLITestEnvironment(context.Background(), root, home)
 	}))
+}
+
+// useRealCacheRebuild makes writes and account removals in this test refresh the
+// analytics cache. A parallel test must not call it.
+func useRealCacheRebuild(t *testing.T) {
+	t.Helper()
+	afterWrite, afterRemoval := buildCacheAfterWrite, buildCacheAfterRemoval
+	buildCacheAfterWrite, buildCacheAfterRemoval = cachebuild.BuildAuto, cachebuild.BuildLocked
+	t.Cleanup(func() { buildCacheAfterWrite, buildCacheAfterRemoval = afterWrite, afterRemoval })
 }
 
 func setupCLITestEnvironment(ctx context.Context, root, home string) error {
@@ -93,7 +112,7 @@ func setupCLITestEnvironment(ctx context.Context, root, home string) error {
 	return nil
 }
 
-// buildNativeCLI needs the caller's caches and persisted Go settings after
+// testutil.SecretCommand needs the caller's caches and persisted Go settings after
 // HOME changes. Leave explicit overrides alone, including GOENV=off.
 func preserveGoBuildPaths(ctx context.Context) error {
 	var missing []string

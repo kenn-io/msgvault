@@ -1,0 +1,1 @@
+Accept True and 1 for attachments_only and hide_deleted and return HTTP 400 for invalid booleans.

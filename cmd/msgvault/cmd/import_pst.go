@@ -51,7 +51,7 @@ Examples:
 		cfg := state.cfg
 		logger := state.logger
 		if !isDaemonCLISubprocess() {
-			return runDaemonCLICommandHTTPFromCobra(cmd, args)
+			return runDaemonCLICommandHTTPFromCobraWithLocalFiles(cmd, args)
 		}
 
 		identifier := args[0]
@@ -60,11 +60,7 @@ Examples:
 		// Graceful Ctrl+C: first signal saves checkpoint, second exits immediately.
 		ctx, cancel := context.WithCancel(cmd.Context())
 		defer cancel()
-		defer func() {
-			if ctx.Err() != nil && importer.OnlyErrorsOf(runErr, context.Canceled) {
-				runErr = &mailImportInterruptedError{}
-			}
-		}()
+		defer reportEarlyMailImportInterrupt(ctx, cmd, &runErr)
 
 		sigChan := make(chan os.Signal, 2)
 		signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
@@ -135,14 +131,15 @@ Examples:
 		if err != nil {
 			// The summary lists what wasn't imported, which Sources may not have recorded.
 			if summary != nil {
-				printPstSummary(ctx, cmd.OutOrStdout(), pstPath, summary, true)
+				printPstSummary(ctx.Err() != nil, cmd.OutOrStdout(), pstPath, summary, true)
 			}
 			return inputNotFoundErr(pstPath, err)
 		}
 		// These steps run for interrupted imports too (see the function), so
 		// a cancel must not stop them before the summary prints.
 		migrationErr := runPstPostImportMigrations(context.WithoutCancel(ctx), cmd.OutOrStdout(), st, summary, importPstSourceType, identifier, state)
-		printPstSummary(ctx, cmd.OutOrStdout(), pstPath, summary, false)
+		interrupted := ctx.Err() != nil
+		printPstSummary(interrupted, cmd.OutOrStdout(), pstPath, summary, false)
 		if migrationErr != nil {
 			return migrationErr
 		}
@@ -150,20 +147,20 @@ Examples:
 		if summary.HardErrors {
 			return fmt.Errorf("import completed with %d errors", summary.Errors)
 		}
-		if ctx.Err() != nil {
+		if interrupted {
 			return &mailImportInterruptedError{}
 		}
 		return nil
 	},
 }
 
-func printPstSummary(ctx context.Context, out io.Writer, pstPath string, summary *importer.PstImportSummary, failed bool) {
+func printPstSummary(interrupted bool, out io.Writer, pstPath string, summary *importer.PstImportSummary, failed bool) {
 	withErrors := summary.Errors > 0 || summary.HardErrors || len(summary.NotImported) > 0
 	switch {
 	case failed:
 		_, _ = fmt.Fprintln(out, "Import failed.")
-	case ctx.Err() != nil:
-		_, _ = fmt.Fprintln(out, "Import interrupted. Run again to resume.")
+	case interrupted:
+		_, _ = fmt.Fprintln(out, mailImportInterruptedMessage)
 	case withErrors:
 		_, _ = fmt.Fprintln(out, "Import complete (with errors).")
 	default:
@@ -188,7 +185,7 @@ func printPstSummary(ctx context.Context, out io.Writer, pstPath string, summary
 		}
 		// A resumed or partial run never clears these, so say how to retry them,
 		// with the settings their missing content needs.
-		if ctx.Err() == nil {
+		if !interrupted {
 			_, _ = fmt.Fprintln(out, "  To retry these, fix the cause and import the PST again with --no-resume and no --skip-folder.")
 			if summary.NeedsAttachments || summary.NeedsImages {
 				_, _ = fmt.Fprintln(out, "  Leave out --no-attachments so missing attachments and images are saved.")

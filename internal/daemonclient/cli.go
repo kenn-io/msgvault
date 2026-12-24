@@ -3,6 +3,7 @@ package daemonclient
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
@@ -20,6 +21,7 @@ import (
 	"go.kenn.io/msgvault/internal/accountops"
 	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/cacheops"
+	"go.kenn.io/msgvault/internal/clirun"
 	"go.kenn.io/msgvault/internal/collectionops"
 	"go.kenn.io/msgvault/internal/contentverify"
 	"go.kenn.io/msgvault/internal/deletion"
@@ -70,10 +72,11 @@ type CLIVerifyRequest struct {
 }
 
 type CLIRunRequest struct {
-	Args         []string          `json:"args"`
-	Env          map[string]string `json:"env,omitempty"`
-	Cwd          string            `json:"cwd,omitempty"`
-	GrantDecided bool              `json:"-"`
+	DrainOnCancel bool              `json:"-"`
+	Args          []string          `json:"args"`
+	Env           map[string]string `json:"env,omitempty"`
+	Cwd           string            `json:"cwd,omitempty"`
+	GrantDecided  bool              `json:"-"`
 }
 
 type CLIAddCalendarPlanRequest struct {
@@ -171,6 +174,7 @@ type CLIInitDB struct {
 }
 
 type CLISearchRequest struct {
+	SourceID       int64
 	IncludeSnippet bool
 	Query          string
 	Account        string
@@ -632,9 +636,37 @@ func (c *Client) RunCLICommand(
 		if c.localDaemonToken == "" {
 			return errors.New("grant preflight proof is unavailable for this daemon")
 		}
-		ctx = context.WithValue(ctx, grantDecisionContextKey{}, true)
+		ctx = context.WithValue(ctx, ownerProofContextKey{}, true)
+	}
+	if clirun.NeedsOwnerProof(req.Args) && c.localDaemonToken != "" {
+		ctx = context.WithValue(ctx, ownerProofContextKey{}, true)
 	}
 	body := generated.RunCLIBody{Args: req.Args, Env: req.Env, Cwd: optionalString(req.Cwd)}
+	if req.DrainOnCancel {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		// Keep both HTTP contexts alive for the child's checkpoint and summary.
+		stream, cancel := context.WithCancel(context.WithoutCancel(ctx))
+		defer cancel()
+		client := *c
+		client.rootContext, client.typedClient = stream, nil
+		apiClient, err := client.GeneratedClient()
+		if err != nil {
+			return err
+		}
+		id := rand.Text()
+		body.RunID = &id
+		stop := context.AfterFunc(ctx, func() {
+			cancelCtx, release := context.WithTimeout(stream, 5*time.Second)
+			defer release()
+			if _, err := apiClient.CancelCLIRun(cancelCtx, &generated.CancelCLIRunRequestOptions{PathParams: &generated.CancelCLIRunPath{ID: id}}); err != nil {
+				cancel()
+			}
+		})
+		defer stop()
+		c, ctx = &client, stream
+	}
 	return c.runCLIStream(ctx, "/api/v1/cli/run", "run", &generated.RunCLIRequestOptions{Body: &body}, output)
 }
 
@@ -889,10 +921,12 @@ func (c *Client) GetCLIStats(
 	ctx context.Context,
 	account string,
 	collection string,
+	sourceID int64,
 ) (*CLIStats, error) {
 	resp, err := APIResponse(c, func(client *apiclient.Client) (*generated.GetCLIStatsResp, error) {
 		return client.GetCLIStatsWithResponse(ctx, &generated.GetCLIStatsRequestOptions{
 			Query: &generated.GetCLIStatsQuery{
+				SourceID:   optionalPositiveInt64Value(sourceID),
 				Account:    optionalString(account),
 				Collection: optionalString(collection),
 			},
@@ -911,6 +945,7 @@ func (c *Client) GetCLISearch(ctx context.Context, req CLISearchRequest) (*CLISe
 	resp, err := APIResponse(c, func(client *apiclient.Client) (*generated.SearchCLIResp, error) {
 		return client.SearchCLIWithResponse(ctx, &generated.SearchCLIRequestOptions{
 			Query: &generated.SearchCLIQuery{
+				SourceID:       optionalPositiveInt64Value(req.SourceID),
 				Q:              req.Query,
 				IncludeSnippet: optionalBool(req.IncludeSnippet),
 				Account:        optionalString(req.Account),

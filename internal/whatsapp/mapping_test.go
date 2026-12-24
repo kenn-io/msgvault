@@ -34,15 +34,17 @@ func TestMapMediaType(t *testing.T) {
 	}{
 		{0, ""}, // text
 		{1, "image"},
-		{2, "video"},
-		{3, "audio"},
-		{4, "gif"},
-		{5, "voice_note"},
-		{13, "document"},
-		{90, "sticker"},
-		{7, ""},  // system (no media type)
-		{15, ""}, // call
-		{99, ""}, // poll
+		{2, "audio"},
+		{3, "video"},
+		{4, ""}, // contact card
+		{5, ""}, // location
+		{7, ""}, // system
+		{9, "document"},
+		{13, "gif"},
+		{15, ""}, // deleted message
+		{20, "sticker"},
+		{90, ""}, // call
+		{99, ""}, // album
 	}
 
 	for _, tt := range tests {
@@ -51,19 +53,13 @@ func TestMapMediaType(t *testing.T) {
 	}
 }
 
-func TestIsMediaType(t *testing.T) {
-	assert.True(t, isMediaType(1), "isMediaType(1) should be true (image)")
-	assert.False(t, isMediaType(0), "isMediaType(0) should be false (text)")
-	assert.False(t, isMediaType(7), "isMediaType(7) should be false (system)")
-}
-
 func TestIsSkippedType(t *testing.T) {
-	skipped := []int{7, 9, 10, 15, 64, 66, 99, 11}
+	skipped := []int{7, 10, 15, 64, 66, 99, 11}
 	for _, typ := range skipped {
 		assert.True(t, isSkippedType(typ), "isSkippedType(%d) should be true", typ)
 	}
 
-	notSkipped := []int{0, 1, 2, 3, 4, 5, 13, 90}
+	notSkipped := []int{0, 1, 2, 3, 4, 5, 9, 13, 20, 90}
 	for _, typ := range notSkipped {
 		assert.False(t, isSkippedType(typ), "isSkippedType(%d) should be false", typ)
 	}
@@ -154,7 +150,7 @@ func TestMapMessage(t *testing.T) {
 	}
 
 	senderID := sql.NullInt64{Int64: 99, Valid: true}
-	result := mapMessage(msg, 10, 20, senderID)
+	result := mapMessage(msg, sql.NullString{}, 10, 20, senderID)
 
 	assert.Equal(int64(10), result.ConversationID)
 	assert.Equal(int64(20), result.SourceID)
@@ -182,7 +178,7 @@ func TestMapMessageSnippetTruncation(t *testing.T) {
 		TextData:    sql.NullString{String: longText.String(), Valid: true},
 	}
 
-	result := mapMessage(msg, 1, 1, sql.NullInt64{})
+	result := mapMessage(msg, sql.NullString{}, 1, 1, sql.NullInt64{})
 	require.True(t, result.Snippet.Valid, "Snippet should be valid")
 	assert.Len(t, []rune(result.Snippet.String), 100, "Snippet rune count")
 }
@@ -292,7 +288,7 @@ func TestMapMessageSentAtIsUTC(t *testing.T) {
 	// (e.g. NZ) a non-UTC SentAt would read back as Jan 11 and carry the
 	// local zone — wrong for Parquet year-partitioning and date display.
 	msg := waMessage{Timestamp: 1704888000000}
-	got := mapMessage(msg, 1, 1, sql.NullInt64{})
+	got := mapMessage(msg, sql.NullString{}, 1, 1, sql.NullInt64{})
 
 	require.True(t, got.SentAt.Valid, "SentAt should be set")
 	assert.Equal("UTC", got.SentAt.Time.Location().String(), "SentAt must be normalized to UTC")

@@ -12,6 +12,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/importer"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
@@ -22,6 +23,7 @@ import (
 // The owner has to see which messages a run hides, because a later gc removes
 // them for good.
 func TestMarkMissingNamesTheMessages(t *testing.T) {
+	useRealCacheRebuild(t)
 	cfg := lifecycleTestConfig(t.TempDir())
 	ctx := withStoreResolverConfig(t, cfg)
 	markDaemonCLISubprocessForTest(t)
@@ -38,7 +40,7 @@ func TestMarkMissingNamesTheMessages(t *testing.T) {
 	src, err := st.GetOrCreateSource("maildir", "alice@example.com")
 	require.NoError(t, err)
 	require.NoError(t, st.Close())
-	_, err = buildCache(t.Context(), cfg.DatabaseDSN(), cfg.AnalyticsDir(), true)
+	_, err = cachebuild.Build(t.Context(), cfg.DatabaseDSN(), cfg.AnalyticsDir(), true)
 	require.NoError(t, err)
 
 	listing := filepath.Join(t.TempDir(), "present.txt")

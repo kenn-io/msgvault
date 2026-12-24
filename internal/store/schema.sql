@@ -404,6 +404,9 @@ CREATE TABLE IF NOT EXISTS person_participants (
     person_id      INTEGER NOT NULL REFERENCES persons(id) ON DELETE CASCADE,
     participant_id INTEGER NOT NULL REFERENCES participants(id) ON DELETE CASCADE,
     carddav_owned BOOLEAN NOT NULL DEFAULT FALSE,
+    -- An automatic identity match added this member. It leaves with the match,
+    -- unless somebody confirms it first.
+    match_owned BOOLEAN NOT NULL DEFAULT FALSE,
     PRIMARY KEY (person_id, participant_id),
     UNIQUE(participant_id)
 );
@@ -1325,7 +1328,7 @@ CREATE INDEX IF NOT EXISTS idx_person_uid_aliases_survivor
 
 -- Conversations (threads for email, chats for messaging)
 CREATE TABLE IF NOT EXISTS conversations (
-    id INTEGER PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
     source_id INTEGER NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
 
     -- Platform-specific ID for dedup on re-import
@@ -1808,6 +1811,17 @@ CREATE TABLE IF NOT EXISTS message_raw (
     encryption_version INTEGER DEFAULT 0
 );
 
+-- Preserve each replaced payload, including reversions and timestamp ties.
+CREATE TABLE IF NOT EXISTS message_raw_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    raw_data BLOB NOT NULL,
+    raw_format TEXT NOT NULL,
+    compression TEXT,
+    replaced_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_message_raw_history_message ON message_raw_history(message_id, id);
+
 CREATE TABLE IF NOT EXISTS email_calendar_pending (
     message_id INTEGER PRIMARY KEY REFERENCES message_raw(message_id) ON DELETE CASCADE
 );
@@ -2000,6 +2014,11 @@ CREATE TABLE IF NOT EXISTS visual_publications (
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (generation_id, message_id, blob_hash, media_input_key)
 );
+-- Vector cleanup and publication look rows up by token.
+CREATE INDEX IF NOT EXISTS idx_visual_publications_current_token
+    ON visual_publications(current_vector_token) WHERE current_vector_token IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_visual_publications_pending_token
+    ON visual_publications(pending_vector_token) WHERE pending_vector_token IS NOT NULL;
 
 -- Backend vector tokens the archive no longer references but whose backend
 -- rows still need deleting. Every statement that drops a token from
@@ -2144,6 +2163,9 @@ CREATE TABLE IF NOT EXISTS imap_message_memberships (
 
 CREATE INDEX IF NOT EXISTS idx_imap_message_memberships_source_message
     ON imap_message_memberships(source_id, message_id);
+-- Deleting a message cascades here by message_id alone.
+CREATE INDEX IF NOT EXISTS idx_imap_message_memberships_message
+    ON imap_message_memberships(message_id);
 
 -- Managed outbound drafts retain the exact APPEND receipt and any interrupted
 -- replacement bytes. The receipt is the mutation authority; mailbox sync only
@@ -2373,6 +2395,7 @@ CREATE INDEX IF NOT EXISTS idx_message_recipients_participant ON message_recipie
 
 -- Reactions
 CREATE INDEX IF NOT EXISTS idx_reactions_message ON reactions(message_id);
+CREATE INDEX IF NOT EXISTS idx_reactions_participant ON reactions(participant_id);
 
 -- Attachments
 CREATE INDEX IF NOT EXISTS idx_attachments_message ON attachments(message_id);

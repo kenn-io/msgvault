@@ -104,3 +104,55 @@ func TestParseHTMLThread_StructuralParsing(t *testing.T) {
 	require.Len(th.Messages, 3)
 	assert.Len(t, th.Participants, 2)
 }
+
+func TestParseHTMLUnreadDates(t *testing.T) {
+	const good = "Sep 13, 2020, 12:26:40 PM"
+	const bad = "Jan 06, 2025 10:00:15 am"
+	long := []string{"Alice"}
+	for range maxBodyLinesBeforeTimestamp {
+		long = append(long, "filler")
+	}
+	for _, tc := range []struct {
+		name  string
+		lines []string
+		count int
+	}{
+		{"all", []string{"Alice", "hello", bad, "Bob", "bye", bad}, 2},
+		{"name in body", []string{"Alice", "please call", "Bob", "tomorrow", good}, 0},
+		{"mixed", []string{"Alice", good, "Bob", bad, "Alice", "hi", good}, 1},
+		{"long", append(long, bad), 0},
+		{"order after time", []string{"Alice", "Call at 10:00 about order 12345678"}, 0},
+		{"order before time", []string{"Alice", "Order 12345678 arrives at 10:00"}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var thread Thread
+			parseHTMLLines(append([]string{"Participants: Alice, Bob"}, tc.lines...), nil, "", "", &thread)
+			assert.Equal(t, tc.count, thread.UnreadDates)
+			if tc.count > 0 {
+				assert.Equal(t, bad, thread.UnreadDateExample)
+			} else {
+				assert.Empty(t, thread.UnreadDateExample)
+			}
+		})
+	}
+	t.Run("date formats", checkUnreadDateFormats)
+	t.Run("photo after unread date", checkPhotoAfterUnreadDate)
+}
+
+func checkUnreadDateFormats(t *testing.T) {
+	for _, date := range []string{"6. Januar 2025 um 10:00", "6 janv. 2025 à 10:00", "Jan 6, 2025, 10:00 AM UTC", "2025年1月6日 10:00", "Jan 06, 2025 10:00:15\u202fam"} {
+		var thread Thread
+		parseHTMLLines([]string{"Participants: Alice, Bob", "Alice", date}, nil, "", "", &thread)
+		assert.Equal(t, 1, thread.UnreadDates, date)
+	}
+}
+
+func checkPhotoAfterUnreadDate(t *testing.T) {
+	const bad, good = "Jan 06, 2025 10:00:15 am", "Sep 13, 2020, 12:26:40 PM"
+
+	var thread Thread
+	_, messages := parseHTMLLines([]string{"Participants: Alice, Bob", "Alice", bad, "Bob", good}, []htmlImageRef{{LineIdx: 4, Src: "photo.jpg"}}, "", "", &thread)
+	assert.Equal(t, 1, thread.UnreadDates)
+	require.Len(t, messages, 1)
+	assert.Equal(t, "[photo]", messages[0].Body)
+}

@@ -99,28 +99,7 @@ func TestPullBudgetChargesPartialBodiesOnResponseLimit(t *testing.T) {
 	assert.Equal(2, requests)
 }
 
-func TestAddressBookMultigetReturnsResponseLimit(t *testing.T) {
-	assertions, requirements := assert.New(t), require.New(t)
-	requests := 0
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests++
-		assertions.Equal("REPORT", r.Method)
-		w.WriteHeader(http.StatusMultiStatus)
-		_, _ = io.WriteString(w, strings.Repeat("x", 2048))
-	}))
-	t.Cleanup(server.Close)
-	collection := mustParseURL(t, server.URL+"/contacts/")
-	client, err := NewClient(ClientOptions{CredentialOrigin: collection, ResponseBytes: 1024})
-	requirements.NoError(err)
-	client.allowPrivateOrigin = true
-	remote := &davRemote{client: client}
-	_, _, err = remote.fetchMembers(t.Context(), davCollection{SupportsMultiget: true}, collection,
-		[]string{server.URL + "/contacts/a.vcf", server.URL + "/contacts/b.vcf"}, &Budget{remaining: 1 << 20})
-	requirements.ErrorIs(err, ErrResponseLimit)
-	assertions.Equal(1, requests)
-}
-
-func TestCalendarMultigetSplitsOversizedResponses(t *testing.T) {
+func TestMultigetSplitsOversizedResponses(t *testing.T) {
 	for _, tc := range []struct {
 		name          string
 		members       int
@@ -132,7 +111,7 @@ func TestCalendarMultigetSplitsOversizedResponses(t *testing.T) {
 	}{
 		{"split", 17, 4 << 10, 64 << 10, 1 << 20, []int{17, 8, 9}, nil},
 		{"recursive split", 4, 700, 1024, 1 << 20, []int{4, 2, 1, 1, 2, 1, 1}, nil},
-		{"single resource", 1, 2048, 1024, 1 << 20, []int{1}, ErrResponseLimit},
+		{"single resource", 1, 2048, 1024, 1 << 20, []int{1}, nil},
 		{"shared budget", 2, 700, 1024, 1500, []int{2, 1}, ErrOperationLimit},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -173,6 +152,10 @@ func TestCalendarMultigetSplitsOversizedResponses(t *testing.T) {
 				requirements.Len(members, tc.members)
 				for i, member := range members {
 					assertions.Equal(hrefs[i], member.Href)
+					if int64(tc.resourceBytes) > tc.responseBytes {
+						requirements.ErrorIs(member.Err, ErrResponseLimit)
+						continue
+					}
 					assertions.Equal(raw, string(member.Body))
 				}
 			}
@@ -626,6 +609,78 @@ func TestSyncEmptyTokenReturnsMembersAndAdvancesToken(t *testing.T) {
 	resource, err := st.GetCardDAVResourceContext(t.Context(), book.ID, server.URL+"/books/personal/alice.vcf")
 	require.NoError(err)
 	assert.Equal(`"one"`, resource.RemoteETag)
+}
+
+// One contact that cannot be used must not stop the rest of the address book,
+// and must not look deleted.
+func TestSyncKeepsGoingPastAnUnusableContact(t *testing.T) {
+	t.Parallel()
+	const (
+		badHref  = "/books/personal/alice.vcf"
+		goodHref = "/books/personal/bob.vcf"
+	)
+	card := func(uid, lines string) string {
+		return "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:" + uid + "\r\n" + lines + "\r\nEND:VCARD\r\n"
+	}
+	for _, tc := range []struct {
+		name, lines string
+		// applied is whether the rest of the changed card is still used.
+		applied bool
+	}{
+		{"malformed line", "FN:Alice New\r\nno colon here", false},
+		{"undecodable kind", "FN:Alice New\r\nKIND;CHARSET=X-UNKNOWN:individual", false},
+		{"NUL in a phone number", "FN:Alice New\r\nTEL;ENCODING=QUOTED-PRINTABLE:+1555=00", true},
+		{"NUL in an email address", "FN:Alice New\r\nEMAIL;ENCODING=QUOTED-PRINTABLE:alice=00", true},
+		{"line break in a name parameter", "FN;SORT-AS=\"a^nb\":Alice New", true},
+		{"control character", "FN:Alice New\r\nNOTE:page\fbreak", true},
+		{"control character reference", "FN:Alice New\r\nNOTE:page&#12;break", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert, require := assert.New(t), require.New(t)
+			round := 1
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				etag := fmt.Sprintf(`"%d"`, round)
+				if strings.Contains(readRequestBody(t, r), "sync-collection") {
+					writeDAVXML(t, w, syncResponse(changedResponse(badHref, etag)+changedResponse(goodHref, etag), fmt.Sprintf("token-%d", round)))
+					return
+				}
+				alice, bob := card("alice", "FN:Alice"), card("bob", "FN:Bob")
+				if round > 1 {
+					alice, bob = card("alice", tc.lines), card("bob", "FN:Bob New")
+				}
+				writeDAVXML(t, w, syncResponse(cardResponseRaw(badHref, etag, alice)+cardResponseRaw(goodHref, etag, bob), ""))
+			}))
+			t.Cleanup(server.Close)
+			service, st, book := newPullService(t, server, true)
+			_, err := service.Sync(t.Context(), SyncOptions{Full: true})
+			require.NoError(err)
+			name := func(href string) string {
+				resource, err := st.GetCardDAVResourceContext(t.Context(), book.ID, server.URL+href)
+				require.NoError(err)
+				require.NotNil(resource.PersonID)
+				names, err := st.ListPersonNamesContext(t.Context(), *resource.PersonID, true)
+				require.NoError(err)
+				require.Len(names, 1)
+				return names[0].OriginalValue
+			}
+			require.Equal("Alice", name(badHref))
+
+			round = 2
+			result, err := service.Sync(t.Context(), SyncOptions{Full: true})
+			require.NoError(err)
+			assert.Zero(result.Removed)
+			assert.Equal("Bob New", name(goodHref))
+			want := "Alice"
+			if tc.applied {
+				want = "Alice New"
+			}
+			assert.Equal(want, name(badHref))
+			books, err := st.ListCardDAVAddressBooksContext(t.Context(), book.AccountID)
+			require.NoError(err)
+			assert.Equal("token-2", books[0].SyncToken)
+		})
+	}
 }
 
 func TestSyncSkipsGroupCards(t *testing.T) {
@@ -1229,6 +1284,58 @@ func TestParseRemoteResourceDecodesLegacyTransferEncoding(t *testing.T) {
 	assert.Equal(t, []string{"+1 202 555 0100"}, resource.Phones)
 }
 
+func TestSyncDecodesLegacyFullName(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, property, want string
+	}{
+		{"quoted-printable", "FN;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:=D0=90=D0=BD=D0=BD=D0=B0", "Анна"},
+		{"declared charset", "FN;CHARSET=ISO-8859-1;ENCODING=QUOTED-PRINTABLE:Jos=E9", "José"},
+		{"escaped text", `FN;ENCODING=QUOTED-PRINTABLE:Doe\, Jos=C3=A9`, "Doe, José"},
+		{"unknown charset", "FN;CHARSET=X-UNKNOWN:Alex Example", "Alex Example"},
+		{"invalid UTF-8", "FN;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:Alex=FF", "Alex=FF"},
+		{"encoded NUL", "FN;ENCODING=QUOTED-PRINTABLE:Alex=00", "Alex=00"},
+		{"encoded NUL in a URI value", "FN;VALUE=uri;ENCODING=QUOTED-PRINTABLE:Alex=00", "Alex=00"},
+		{"encoded backslash", "FN;ENCODING=QUOTED-PRINTABLE:DOMAIN=5Cnick", `DOMAIN\nick`},
+		{"plain backslash", `FN:DOMAIN\nick`, `DOMAIN\nick`},
+		{"undecodable backslash", `FN;CHARSET=X-UNKNOWN:DOMAIN\nick`, `DOMAIN\nick`},
+		{"encoded blank before a name", "FN;ENCODING=QUOTED-PRINTABLE:=20\r\nFN:Alex Example", "Alex Example"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert := assert.New(t)
+			require := require.New(t)
+			const href = "/books/personal/legacy.vcf"
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.Contains(readRequestBody(t, r), "sync-collection") {
+					writeDAVXML(t, w, syncResponse(changedResponse(href, `"1"`), "initial"))
+					return
+				}
+				writeDAVXML(t, w, syncResponse(cardResponseRaw(href, `"1"`,
+					"BEGIN:VCARD\r\nVERSION:2.1\r\nUID:legacy\r\n"+tc.property+"\r\nEND:VCARD\r\n"), ""))
+			}))
+			t.Cleanup(server.Close)
+			service, st, book := newPullService(t, server, true)
+
+			_, err := service.Sync(t.Context(), SyncOptions{Full: true})
+			require.NoError(err)
+
+			resource, err := st.GetCardDAVResourceContext(t.Context(), book.ID, server.URL+href)
+			require.NoError(err)
+			require.NotNil(resource.PersonID)
+			person, err := st.GetPersonContext(t.Context(), *resource.PersonID)
+			require.NoError(err)
+			require.NotNil(person.DisplayName)
+			assert.Equal(tc.want, *person.DisplayName)
+			names, err := st.ListPersonNamesContext(t.Context(), *resource.PersonID, true)
+			require.NoError(err)
+			require.Len(names, 1)
+			require.NotNil(names[0].Formatted)
+			assert.Equal(tc.want, *names[0].Formatted)
+		})
+	}
+}
+
 // googleLikeState drives a fake with Google's observed CardDAV behavior:
 // sync-collection rejects an empty token with a JSON 400, addressbook-query
 // answers with an empty multistatus even when the book has members, and
@@ -1662,4 +1769,25 @@ func TestCardDAVSyncPersistsBindingConflictCount(t *testing.T) {
 	require.NoError(err)
 	require.Len(runs, 1)
 	assert.Equal(new(int64(1)), runs[0].BindingConflicts)
+}
+
+func TestSyncNamesContactWithoutFormattedName(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ fields, want string }{
+		{"N:Diaz;Ann", "Ann Diaz"},
+		{"ORG:Acme;Sales", "Acme"},
+		{"FN: \r\nN:Diaz;Ann", "Ann Diaz"},
+		{"FN:Annie\r\nN:Diaz;Ann", "Annie"},
+	} {
+		t.Run(tc.fields, func(t *testing.T) {
+			_, _, st, personID := syncedImportFixture(t, importedContactCard("4.0", tc.fields))
+			person, err := st.GetPersonContext(t.Context(), personID)
+			require.NoError(t, err)
+			assert.Equal(t, new(tc.want), person.DisplayName)
+		})
+	}
+}
+
+func importedContactCard(version, fields string) []byte {
+	return []byte("BEGIN:VCARD\r\nVERSION:" + version + "\r\nUID:person\r\n" + fields + "\r\nEMAIL:ann@example.test\r\nEND:VCARD\r\n")
 }

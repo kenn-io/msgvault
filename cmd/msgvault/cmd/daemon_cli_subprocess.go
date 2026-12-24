@@ -56,7 +56,7 @@ func runDaemonCLISubprocessStreamWithEnv(
 	if err != nil {
 		return err
 	}
-	if isMailImportCommand(args) {
+	if isMailImportCommand(args) || (len(args) > 0 && args[0] == "import-whatsapp") {
 		input, err := cmd.StdinPipe()
 		if err != nil {
 			return fmt.Errorf("open import cancellation pipe: %w", err)
@@ -70,7 +70,7 @@ func runDaemonCLISubprocessStreamWithEnv(
 				}
 				return fmt.Errorf("signal import cancellation: %w", err)
 			}
-			return nil
+			return os.ErrProcessDone // Let the child's exit status decide whether cancellation came too late.
 		}
 	}
 	stdout, err := cmd.StdoutPipe()

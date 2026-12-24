@@ -19,6 +19,7 @@ import (
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
+	"go.kenn.io/msgvault/internal/fileutil"
 	mcpserver "go.kenn.io/msgvault/internal/mcp"
 	"go.kenn.io/msgvault/internal/mcpdiscovery"
 	"go.kenn.io/msgvault/internal/query"
@@ -59,7 +60,7 @@ func TestMCPLocalRecoveryUsesCurrentRuntime(t *testing.T) {
 	cfg.Server.DaemonAutoStart = new(false)
 	ctx := withStoreResolverConfig(t, cfg)
 	initial := publishMCPRecoveryDaemon(t, cfg, 1)
-	client, info, err := openMCPHTTPStore(ctx)
+	client, info, err := openMCPHTTPStore(ctx, nil)
 	requirements.NoError(err)
 	t.Cleanup(func() { assert.NoError(t, client.Close()) })
 	assertions.Equal(HTTPStoreLocalDaemon, info.Kind)
@@ -105,6 +106,69 @@ func TestMCPHTTPRecoveryUpdatesStatusBackendURL(t *testing.T) {
 	require.ErrorIs(t, mcpCmd.RunE(mcpCmd, nil), stopped)
 }
 
+func TestMCPHTTPStopsWhenTheOwnerReplacedTheKey(t *testing.T) {
+	for _, tc := range []struct {
+		name, before, after string
+		ownKey              bool
+		stops               bool
+	}{
+		{"replaced", "old-key", "new-key", false, true},
+		{"first key", "", "new-key", false, true},
+		{"same key", "old-key", "old-key", false, false},
+		{"listener with a key of its own", "old-key", "new-key", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clearServerKeyEnvironment(t)
+			cfg := lifecycleTestConfig(t.TempDir())
+			cfg.Server.DaemonAutoStart = new(false)
+			t.Setenv("MSGVAULT_HOME", cfg.HomeDir)
+			writeKey := func(key string) {
+				t.Helper()
+				if key != "" {
+					path := filepath.Join(cfg.Data.DataDir, "tokens", "server-api-key")
+					require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+					require.NoError(t, fileutil.SecureReplaceFile(path, []byte(key), 0o600))
+				}
+				require.NoError(t, cfg.ResolveServerKey())
+				require.Equal(t, key, cfg.Server.AuthenticationKey(), "test setup")
+			}
+			writeKey(tc.before)
+			initial := publishMCPRecoveryDaemon(t, cfg, 1)
+			flags := map[string]string{}
+			if tc.ownKey {
+				t.Setenv("MCP_TEST_INBOUND_KEY", "inbound-key")
+				flags["http-token-env"] = "MCP_TEST_INBOUND_KEY"
+			}
+			setMCPTokenTestFlags(t, flags)
+			mcpHTTPAddr = "127.0.0.1:0"
+			previous := serveMCPHTTPWithOptions
+			t.Cleanup(func() { serveMCPHTTPWithOptions = previous })
+			serveMCPHTTPWithOptions = func(ctx context.Context, opts mcpserver.ServeOptions, _ mcpserver.HTTPOptions) error {
+				initial.Close()
+				writeKey(tc.after)
+				publishMCPRecoveryDaemon(t, cfg, 9)
+				stats, err := opts.Engine.GetTotalStats(ctx, query.StatsOptions{})
+				if !tc.stops {
+					require.NoError(t, err)
+					assert.Equal(t, int64(9), stats.MessageCount)
+					require.NoError(t, ctx.Err())
+					return nil
+				}
+				require.Error(t, err, "a caller with the old key gets nothing from the new daemon")
+				require.Error(t, ctx.Err(), "the listener stops")
+				return nil
+			}
+			mcpCmd.SetContext(withStoreResolverConfig(t, cfg))
+			err := mcpCmd.RunE(mcpCmd, nil)
+			if tc.stops {
+				require.ErrorIs(t, err, errMCPServerKeyChanged)
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+}
+
 func TestMCPLocalRecoveryHonorsDisabledAutostart(t *testing.T) {
 	assertions := assert.New(t)
 	requirements := require.New(t)
@@ -112,7 +176,7 @@ func TestMCPLocalRecoveryHonorsDisabledAutostart(t *testing.T) {
 	cfg := lifecycleTestConfig(t.TempDir())
 	cfg.Server.DaemonAutoStart = new(false)
 	initial := publishMCPRecoveryDaemon(t, cfg, 1)
-	client, _, err := openMCPHTTPStore(withStoreResolverConfig(t, cfg))
+	client, _, err := openMCPHTTPStore(withStoreResolverConfig(t, cfg), nil)
 	requirements.NoError(err)
 	t.Cleanup(func() { assert.NoError(t, client.Close()) })
 	initial.Close()
@@ -133,7 +197,7 @@ func TestMCPRecoveryLeavesConfiguredRemoteFixed(t *testing.T) {
 	initial := httptest.NewServer(http.NotFoundHandler())
 	t.Cleanup(initial.Close)
 	cfg.Remote = config.RemoteConfig{URL: initial.URL, AllowInsecure: true}
-	client, info, err := openMCPHTTPStore(withStoreResolverConfig(t, cfg))
+	client, info, err := openMCPHTTPStore(withStoreResolverConfig(t, cfg), nil)
 	requirements.NoError(err)
 	t.Cleanup(func() { assert.NoError(t, client.Close()) })
 	assertions.Equal(HTTPStoreConfiguredRemote, info.Kind)
@@ -162,7 +226,7 @@ func TestMCPLocalRecoveryStartsReplacementDaemon(t *testing.T) {
 	initial := publishMCPRecoveryDaemon(t, cfg, 1)
 	ctx := withStoreResolverConfig(t, cfg)
 	invocationFromContext(ctx).options = invocationOptions{cfgFile: path, cfgFileChanged: true}
-	client, _, err := openMCPHTTPStore(ctx)
+	client, _, err := openMCPHTTPStore(ctx, nil)
 	requirements.NoError(err)
 	t.Cleanup(func() { assert.NoError(t, client.Close()) })
 	initial.Close()
@@ -240,7 +304,7 @@ func TestMCPStoreFailsFastOnOperationInProgress(t *testing.T) {
 	_, err := daemonRuntimeStore(cfg.Data.DataDir).Write(rt.Record)
 	requirements.NoError(err)
 
-	client, _, err := openMCPHTTPStore(withStoreResolverConfig(t, cfg))
+	client, _, err := openMCPHTTPStore(withStoreResolverConfig(t, cfg), nil)
 	requirements.NoError(err)
 	t.Cleanup(func() { assert.NoError(t, client.Close()) })
 

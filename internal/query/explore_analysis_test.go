@@ -142,27 +142,26 @@ func TestEmailInvitesAppearInExploreButNotActivity(t *testing.T) {
 
 func TestPersonGroupLabelAvoidsParticipantPageProduct(t *testing.T) {
 	t.Parallel()
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	source := b.AddSourceWithType("owner@example.test", "gmail")
+	owner := b.AddParticipant("owner@example.test", "example.test", "Owner")
+	b.AddOwnerParticipant(source, owner)
+	for i := range 40 {
+		person := b.AddParticipant("person"+strconv.Itoa(i)+"@example.test", "example.test", "Person "+strconv.Itoa(i))
+		curated := "Curated person " + strconv.Itoa(i)
+		addPersonOverride(b, person, int64(i+1), &curated)
+		message := b.AddMessage(MessageOpt{SourceID: source, IsFromMe: true})
+		b.AddFrom(message, owner, "Owner")
+		b.AddTo(message, person, "")
+		b.AddAttachmentWithMIME(int64(1000+i), message, 10, "file.pdf", "application/pdf")
+	}
+	engine := b.BuildEngine()
 	for _, files := range []bool{false, true} {
 		name := "messages"
 		if files {
 			name = "files"
 		}
 		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			b := NewTestDataBuilder(t).WithRelationshipIndex()
-			source := b.AddSourceWithType("owner@example.test", "gmail")
-			owner := b.AddParticipant("owner@example.test", "example.test", "Owner")
-			b.AddOwnerParticipant(source, owner)
-			for i := range 40 {
-				person := b.AddParticipant("person"+strconv.Itoa(i)+"@example.test", "example.test", "Person "+strconv.Itoa(i))
-				curated := "Curated person " + strconv.Itoa(i)
-				addPersonOverride(b, person, int64(i+1), &curated)
-				message := b.AddMessage(MessageOpt{SourceID: source, IsFromMe: true})
-				b.AddFrom(message, owner, "Owner")
-				b.AddTo(message, person, "")
-				b.AddAttachmentWithMIME(int64(1000+i), message, 10, "file.pdf", "application/pdf")
-			}
-			engine := b.BuildEngine()
 			var groups int
 			profile, err := profileQuery(t, engine, func() error {
 				if files {
@@ -185,7 +184,7 @@ func TestPersonGroupLabelAvoidsParticipantPageProduct(t *testing.T) {
 
 func TestExploreAttachmentByteEstimates(t *testing.T) {
 	t.Parallel()
-	for _, tt := range []struct {
+	tests := []struct {
 		name, sourceType, messageType string
 		sizeEstimate, wantBytes       int64
 	}{
@@ -197,27 +196,32 @@ func TestExploreAttachmentByteEstimates(t *testing.T) {
 		{"known attachments bound incomplete estimates", "teams", "teams", 0, 7},
 		{"body-only chat adds attachments", "imessage", "imessage", 5, 12},
 		{"email accounting is unchanged", "gmail", "email", 100, 107},
-	} {
+	}
+	b := NewTestDataBuilder(t)
+	sources := make([]int64, len(tests))
+	for i, tt := range tests {
+		sources[i] = b.AddSourceWithType("archive@example.com", tt.sourceType)
+		message := b.AddMessage(MessageOpt{
+			SourceID: sources[i], MessageType: tt.messageType,
+			SizeEstimate: tt.sizeEstimate, HasAttachments: true,
+		})
+		b.AddAttachment(message, 7, "image.png")
+	}
+	engine := b.BuildEngine()
+	for i, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			requirements := require.New(t)
 			assertions := assert.New(t)
-			b := NewTestDataBuilder(t)
-			source := b.AddSourceWithType("archive@example.com", tt.sourceType)
-			message := b.AddMessage(MessageOpt{
-				SourceID: source, MessageType: tt.messageType,
-				SizeEstimate: tt.sizeEstimate, HasAttachments: true,
-			})
-			b.AddAttachment(message, 7, "image.png")
-			engine := b.BuildEngine()
+			explore := ExploreRequest{Context: Context{SourceIDs: []int64{sources[i]}}}
 
 			groups, err := engine.ExploreGroups(t.Context(), ExploreGroupRequest{
-				Dimension: "source", Page: PageSpec{Limit: 10},
+				Explore: explore, Dimension: "source", Page: PageSpec{Limit: 10},
 			})
 			requirements.NoError(err)
 			requirements.Len(groups.Rows, 1)
 			assertions.Equal(tt.wantBytes, groups.Rows[0].EstimatedBytes)
 
-			selection, err := engine.ExploreSelectionStats(t.Context(), ExploreSelectionRequest{})
+			selection, err := engine.ExploreSelectionStats(t.Context(), ExploreSelectionRequest{Explore: explore})
 			requirements.NoError(err)
 			assertions.Equal(tt.wantBytes, selection.EstimatedBytes)
 		})
@@ -704,7 +708,7 @@ func TestDeletionCoversGmailAndMSMailOnly(t *testing.T) {
 	requirements := require.New(t)
 	b := NewTestDataBuilder(t)
 	gmailMsg := b.AddMessage(MessageOpt{SourceID: b.AddSource("g@example.com"), Subject: "One"})
-	msmailMsg := b.AddMessage(MessageOpt{SourceID: b.AddSourceWithType("m@example.com", "msmail"), Subject: "Two"})
+	msmailMsg := b.AddMessage(MessageOpt{SourceID: b.AddSourceWithType("g@example.com", "msmail"), Subject: "Two"})
 	b.AddMessage(MessageOpt{SourceID: b.AddSourceWithType("i@example.com", "imap"), Subject: "Three"})
 	engine := b.BuildEngine()
 
@@ -713,6 +717,7 @@ func TestDeletionCoversGmailAndMSMailOnly(t *testing.T) {
 	})
 	requirements.NoError(err)
 	assertions.ElementsMatch([]int64{gmailMsg, msmailMsg}, result.DeletableMessageIDs)
+	assertions.Equal("g@example.com (gmail), g@example.com (msmail)", result.MixedDeletionAccounts)
 
 	targets, err := engine.GetDeletionTargetsByFilter(t.Context(), MessageFilter{})
 	requirements.NoError(err)
@@ -723,17 +728,16 @@ func TestDeletionCoversGmailAndMSMailOnly(t *testing.T) {
 
 func TestExploreSelectionStatsExcludesDedupHiddenDeletionTargets(t *testing.T) {
 	t.Parallel()
+	b := NewTestDataBuilder(t)
+	source := b.AddSource("archive@example.com")
+	live := b.AddMessage(MessageOpt{SourceID: source, Subject: "Live message"})
+	hiddenAt := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	b.AddMessage(MessageOpt{SourceID: source, Subject: "Hidden duplicate", InternalDeletedAt: &hiddenAt})
+	engine := b.BuildEngine()
 	for _, deletion := range []DeletionFilter{DeletionAny, DeletionActive} {
 		t.Run(string(deletion), func(t *testing.T) {
 			assertions := assert.New(t)
 			requirements := require.New(t)
-			b := NewTestDataBuilder(t)
-			source := b.AddSource("archive@example.com")
-			live := b.AddMessage(MessageOpt{SourceID: source, Subject: "Live message"})
-			hiddenAt := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-			b.AddMessage(MessageOpt{SourceID: source, Subject: "Hidden duplicate", InternalDeletedAt: &hiddenAt})
-			engine := b.BuildEngine()
-
 			stats, err := engine.ExploreSelectionStats(t.Context(), ExploreSelectionRequest{
 				Explore:                    ExploreRequest{Context: Context{Deletion: deletion}},
 				IncludeDeletableMessageIDs: true,

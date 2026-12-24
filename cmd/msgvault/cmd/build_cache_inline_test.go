@@ -13,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/inline"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
@@ -56,7 +57,7 @@ func TestBuildCache_RefreshesInlineBackfillSize(t *testing.T) {
 	imported, err := imp.Import(t.Context(), opts)
 	must.NoError(err)
 	must.Equal(1, imported.AttachmentsPending)
-	_, err = buildCacheAuto(t.Context(), dbPath, analyticsDir)
+	_, err = cachebuild.BuildAuto(t.Context(), dbPath, analyticsDir)
 	must.NoError(err)
 	duckDB, err := sql.Open("duckdb", "")
 	must.NoError(err)
@@ -78,7 +79,7 @@ func TestBuildCache_RefreshesInlineBackfillSize(t *testing.T) {
 	backfill, err := imp.BackfillMedia(t.Context(), opts)
 	must.NoError(err)
 	must.Equal(1, backfill.AttachmentsDownloaded)
-	_, err = buildCacheAuto(t.Context(), dbPath, analyticsDir)
+	_, err = cachebuild.BuildAuto(t.Context(), dbPath, analyticsDir)
 	must.NoError(err)
 	must.NoError(duckDB.QueryRowContext(t.Context(), `SELECT size_estimate FROM read_parquet(?, hive_partitioning=true)`, messagePattern).Scan(&size))
 	wantSize := int64(len(body) + len(content))
@@ -93,5 +94,5 @@ func TestBuildCache_RefreshesInlineBackfillSize(t *testing.T) {
 	state, err := query.ReadCacheSyncState(analyticsDir)
 	must.NoError(err)
 	checks.Equal(int64(1), state.LastCacheUpdateCount)
-	checks.False(cacheNeedsBuild(dbPath, analyticsDir).NeedsBuild, "the refreshed cache must converge")
+	checks.False(cachebuild.NeedsBuild(dbPath, analyticsDir).NeedsBuild, "the refreshed cache must converge")
 }

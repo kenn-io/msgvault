@@ -11,6 +11,8 @@ import (
 // ExploreRequest is the canonical modality-neutral analytical request. The
 // API layer validates the finite grouping/sort catalog before constructing it.
 type ExploreRequest struct {
+	// CollectScopeCounts requests the unpaged entry counts for a saved view.
+	CollectScopeCounts func([]SavedViewScopeCount) `json:"-"`
 	// PersonInteractionsOnly excludes owner-absent events and meetings from person timelines.
 	PersonInteractionsOnly bool `json:"-"`
 	// SentOnly excludes unsent messages before grouping for contact activity timelines.
@@ -64,10 +66,13 @@ type Context struct {
 	ReadStates    []string              `json:"read_states,omitempty"`
 	AccountScopes []search.AccountScope `json:"account_scopes,omitempty"`
 
-	SourceIDs      []int64            `json:"source_ids,omitempty"`
-	ParticipantIDs []int64            `json:"participant_ids,omitempty"`
-	Domains        []string           `json:"domains,omitempty"`
-	Identity       *IdentityPredicate `json:"-"`
+	// ConversationScope selects any listed source or conversation. Other
+	// filters, including SourceIDs from a drill-down, narrow this union.
+	ConversationScope search.ConversationScope `json:"conversation_scope,omitempty"`
+	SourceIDs         []int64                  `json:"source_ids,omitempty"`
+	ParticipantIDs    []int64                  `json:"participant_ids,omitempty"`
+	Domains           []string                 `json:"domains,omitempty"`
+	Identity          *IdentityPredicate       `json:"-"`
 	// AdditionalParticipantGroups holds extra participant filters beyond the
 	// primary ParticipantIDs group. Each inner slice is OR'd internally (any
 	// member matches) but the groups themselves are AND'd together, and
@@ -178,6 +183,7 @@ type SearchProvenance struct {
 // EntryRow is one logical archive row. Chat/text rows aggregate messages only
 // after Context has been applied; other modalities retain durable item units.
 type EntryRow struct {
+	SenderParticipantID        *int64       `json:"sender_participant_id,omitzero" nullable:"false" doc:"Participant who sent the anchor message, when known."`
 	SenderLabel                string       `json:"sender_label,omitempty"`
 	InboxState                 string       `json:"inbox_state,omitempty" enum:"inbox,outside,unknown" doc:"Provider Inbox membership last observed by sync; missing observations are unknown."`
 	ReadState                  string       `json:"read_state,omitempty" enum:"unread,read,unknown" doc:"Provider read status last observed by sync; separate from msgvault local read state."`
@@ -185,6 +191,7 @@ type EntryRow struct {
 	Kind                       EntryKind    `json:"kind"`
 	AnchorMessageID            *int64       `json:"anchor_message_id,omitzero" nullable:"false"`
 	ConversationID             *int64       `json:"conversation_id,omitzero" nullable:"false"`
+	AllDayDate                 string       `json:"all_day_date,omitempty" doc:"Calendar start date (YYYY-MM-DD) for an all-day event."`
 	OccurredAt                 time.Time    `json:"occurred_at"`
 	Match                      MatchSummary `json:"match"`
 	SourceID                   int64        `json:"source_id"`
@@ -310,6 +317,8 @@ type ExploreSelectionStats struct {
 	SearchProvenance    SearchProvenance `json:"search_provenance"`
 	DeletableMessageIDs []int64          `json:"-"`
 	RawExportMessageID  *int64           `json:"-"`
+
+	MixedDeletionAccounts string `json:"-"`
 }
 
 type ExploreFilesRequest struct {

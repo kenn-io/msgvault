@@ -9,6 +9,7 @@ import (
 	"net/mail"
 	"net/textproto"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -90,13 +91,13 @@ func BuildRFC5322(msg *MessageEntry, attachments []AttachmentEntry) ([]byte, err
 			} else {
 				ah.Set("Content-Type", ct)
 			}
+			disposition := "attachment"
 			if att.ContentID != "" {
 				cid := sanitizeContentID(att.ContentID)
 				ah.Set("Content-Id", "<"+cid+">")
-				ah.Set("Content-Disposition", fmt.Sprintf("inline; filename=%q", fname))
-			} else {
-				ah.Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", fname))
+				disposition = "inline"
 			}
+			ah.Set("Content-Disposition", mime.FormatMediaType(disposition, map[string]string{"filename": fname}))
 			ah.Set("Content-Transfer-Encoding", "base64")
 			pw, _ := mw.CreatePart(ah)
 			enc := base64.NewEncoder(base64.StdEncoding, pw)
@@ -172,6 +173,9 @@ func writeTransportHeaders(buf *bytes.Buffer, headers string) map[string]bool {
 		}
 	}
 	for line := range strings.SplitSeq(headers, "\n") {
+		if len(field) == 0 && line != "" && !strings.Contains(line, ":") {
+			continue
+		}
 		if line == "" {
 			break
 		}
@@ -189,7 +193,15 @@ func writeTransportHeaders(buf *bytes.Buffer, headers string) map[string]bool {
 // writeSynthesizedHeaders writes RFC 5322 headers synthesized from MAPI
 // properties when TransportMessageHeaders is absent.
 func writeSynthesizedHeaders(buf *bytes.Buffer, msg *MessageEntry) {
-	writeHeader(buf, "From", formatAddr(msg.SenderName, msg.SenderEmail))
+	if email := unquoteBareAddress(msg.SenderEmail); strings.Contains(email, "@") {
+		writeHeader(buf, "From", formatAddr(msg.SenderName, email))
+	} else {
+		name := strings.TrimSpace(msg.SenderName)
+		if name == "" {
+			name = email
+		}
+		writeHeader(buf, "From", formatNamedParticipant(name))
+	}
 
 	if msg.DisplayTo != "" {
 		writeHeader(buf, "To", formatDisplayList(msg.DisplayTo))
@@ -313,17 +325,59 @@ func formatAddr(name, email string) string {
 	return phrase + "<" + email + ">"
 }
 
-// formatDisplayList converts a semicolon-separated PST display list to a
-// comma-separated header value. PST DisplayTo/Cc/Bcc fields contain display
-// names only (not email addresses), so we emit them without angle brackets.
+func unquoteBareAddress(p string) string {
+	if len(p) >= 2 && (p[0] == '\'' || p[0] == '"') && p[0] == p[len(p)-1] {
+		inner := p[1 : len(p)-1]
+		if addr, err := mail.ParseAddress(inner); err == nil && addr.Address == inner {
+			return inner
+		}
+	}
+	return p
+}
+
+func formatNamedParticipant(name string) string {
+	if addr, err := mail.ParseAddress(unquoteBareAddress(name)); err == nil {
+		return formatMailbox(addr.Name, addr.Address)
+	}
+	return formatUnparsedParticipant(sanitizeHeaderValue(name))
+}
+
+func formatUnparsedParticipant(name string) string {
+	if _, err := mail.ParseAddressList(name); name == "" || err == nil {
+		return name
+	}
+	label, address, _ := strings.Cut(name, "<")
+	if addr, err := mail.ParseAddress("<" + address); err == nil {
+		return formatMailbox(strings.TrimSpace(label), addr.Address)
+	}
+	return synthesizeMailbox(name)
+}
+
+var addressWord = regexp.MustCompile(`\S@\S`)
+
+// synthesizeMailbox gives a name a placeholder address, leaving text that
+// already holds an address as it is.
+func synthesizeMailbox(name string) string {
+	if addressWord.MatchString(name) {
+		return name
+	}
+	return formatMailbox(name, name+"@pst.invalid")
+}
+
+func formatMailbox(name, address string) string {
+	quoted := (&mail.Address{Address: address}).String()
+	return formatAddr(name, quoted[1:len(quoted)-1])
+}
+
 func formatDisplayList(display string) string {
 	parts := strings.Split(display, ";")
 	cleaned := make([]string, 0, len(parts))
 	for _, p := range parts {
 		p = strings.TrimSpace(p)
-		if p != "" {
-			cleaned = append(cleaned, mime.QEncoding.Encode("utf-8", p))
+		if p == "" {
+			continue
 		}
+		cleaned = append(cleaned, formatNamedParticipant(p))
 	}
 	return strings.Join(cleaned, ", ")
 }

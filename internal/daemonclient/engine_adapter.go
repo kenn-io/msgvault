@@ -519,7 +519,7 @@ func messageSummariesFromGenerated(msgs []generated.MessageSummary) []query.Mess
 	}
 	result := make([]query.MessageSummary, len(msgs))
 	for i, message := range msgs {
-		result[i] = querySummaryFromAPIMessage(generatedMessageToAPIMessage(message))
+		result[i] = querySummaryFromAPIMessage(generatedMessageToAPIMessage(message), message.Recipients)
 	}
 	return result
 }
@@ -579,7 +579,8 @@ func queryAttachmentFromGenerated(att *generated.AttachmentInfo) *query.Attachme
 	}
 }
 
-func querySummaryFromAPIMessage(msg store.APIMessage) query.MessageSummary {
+func querySummaryFromAPIMessage(msg store.APIMessage, recipients *generated.MessageRecipients) query.MessageSummary {
+	to, cc, bcc := messageRecipients(&msg, recipients)
 	fromEmail := msg.FromEmail
 	if fromEmail == "" {
 		fromEmail = msg.From
@@ -595,9 +596,9 @@ func querySummaryFromAPIMessage(msg store.APIMessage) query.MessageSummary {
 		FromEmail:            fromEmail,
 		FromName:             msg.FromName,
 		FromPhone:            msg.FromPhone,
-		To:                   apiMessageAddresses(msg.To),
-		Cc:                   apiMessageAddresses(msg.Cc),
-		Bcc:                  apiMessageAddresses(msg.Bcc),
+		To:                   to,
+		Cc:                   cc,
+		Bcc:                  bcc,
 		SentAt:               msg.SentAt,
 		DeletedAt:            msg.DeletedAt,
 		Snippet:              msg.Snippet,
@@ -780,7 +781,7 @@ func (e *Engine) ListMessages(ctx context.Context, filter query.MessageFilter) (
 
 // GetMessage returns a single message by ID.
 func (e *Engine) GetMessage(ctx context.Context, id int64) (*query.MessageDetail, error) {
-	msg, err := e.store.GetMessageContext(ctx, id)
+	msg, err := e.store.getMessageDetail(ctx, id)
 	if errors.Is(err, store.ErrMessageNotFound) {
 		return nil, nil //nolint:nilnil // engine API uses (nil, nil) for not-found
 	}
@@ -788,20 +789,18 @@ func (e *Engine) GetMessage(ctx context.Context, id int64) (*query.MessageDetail
 		return nil, err
 	}
 
-	detail := queryDetailFromAPIMessage(msg)
-	if detail != nil {
-		detail.WebURL = e.store.messageWebURL(ctx, detail.ID)
-	}
+	detail := queryDetailFromAPIMessage(generatedDetailToAPIMessage(msg), msg.Recipients)
+	detail.WebURL = e.store.messageWebURL(ctx, detail.ID)
 	return detail, nil
 }
 
-func queryDetailFromAPIMessage(msg *store.APIMessage) *query.MessageDetail {
-	if msg == nil {
-		return nil
-	}
+func queryDetailFromAPIMessage(msg *store.APIMessage, recipients *generated.MessageRecipients) *query.MessageDetail {
+	to, cc, bcc := messageRecipients(msg, recipients)
 	detail := &query.MessageDetail{
 		ImportedRecords:      msg.ImportedRecords,
 		LinkedMessageIDs:     msg.LinkedMessageIDs,
+		ReplyToMessageID:     msg.ReplyToMessageID,
+		RawVersions:          msg.RawVersions,
 		RelatedMessageID:     msg.RelatedMessageID,
 		ID:                   msg.ID,
 		IsFromMe:             msg.IsFromMe,
@@ -826,9 +825,9 @@ func queryDetailFromAPIMessage(msg *store.APIMessage) *query.MessageDetail {
 		BodyText:             msg.BodyText,
 		BodyHTML:             msg.BodyHTML,
 		From:                 apiMessageFromAddress(msg),
-		To:                   apiMessageAddresses(msg.To),
-		Cc:                   apiMessageAddresses(msg.Cc),
-		Bcc:                  apiMessageAddresses(msg.Bcc),
+		To:                   to,
+		Cc:                   cc,
+		Bcc:                  bcc,
 	}
 	for _, att := range msg.Attachments {
 		detail.Attachments = append(detail.Attachments, query.AttachmentInfo{
@@ -861,15 +860,11 @@ func apiMessageFromAddress(msg *store.APIMessage) []query.Address {
 	return []query.Address{{Email: identifier, Name: msg.FromName}}
 }
 
-func apiMessageAddresses(values []string) []query.Address {
-	if values == nil {
-		return nil
+func messageRecipients(msg *store.APIMessage, recipients *generated.MessageRecipients) (to, cc, bcc []query.Address) {
+	if recipients == nil {
+		return queryAddressesFromStrings(msg.To), queryAddressesFromStrings(msg.Cc), queryAddressesFromStrings(msg.Bcc)
 	}
-	out := make([]query.Address, len(values))
-	for i, value := range values {
-		out[i] = query.Address{Email: value}
-	}
-	return out
+	return queryAddressesFromGenerated(recipients.To), queryAddressesFromGenerated(recipients.Cc), queryAddressesFromGenerated(recipients.Bcc)
 }
 
 // GetMessageBySourceID returns a message by its source message ID.

@@ -33,6 +33,58 @@ components:
       required:
         - accounts
       type: object
+    AccountMergeResult:
+      additionalProperties: true
+      properties:
+        agent_tokens_ended:
+          description: Labels of agent tokens that the merge ends, or would end in a dry run, because it adds messages they were not issued for.
+          items:
+            type: string
+          type: array
+        already_merged:
+          type: boolean
+        ambiguous_matches:
+          format: int64
+          type: integer
+        attachments_copied:
+          format: int64
+          type: integer
+        checkpoint_conflicts:
+          format: int64
+          type: integer
+        conversations_moved:
+          format: int64
+          type: integer
+        dry_run:
+          type: boolean
+        duplicates_hidden:
+          format: int64
+          type: integer
+        from_source_id:
+          format: int64
+          type: integer
+        identities_merged:
+          format: int64
+          type: integer
+        into_source_id:
+          format: int64
+          type: integer
+        messages_moved:
+          format: int64
+          type: integer
+      required:
+        - from_source_id
+        - into_source_id
+        - messages_moved
+        - duplicates_hidden
+        - ambiguous_matches
+        - conversations_moved
+        - attachments_copied
+        - identities_merged
+        - checkpoint_conflicts
+        - already_merged
+        - dry_run
+      type: object
     AccountScope:
       additionalProperties: false
       properties:
@@ -1600,10 +1652,10 @@ components:
             type: string
           type: array
         calendar_id:
-          description: Required for event mutations. For freebusy or conflicts, use this as the target or omit it and provide calendar_ids.
+          description: Required for event mutations. For freebusy, use this as the target or omit it and provide calendar_ids. conflicts needs calendar_ids.
           type: string
         calendar_ids:
-          description: Availability target IDs. When nonempty, only these calendars are checked; calendar_id may be omitted.
+          description: Availability target IDs. When nonempty, only these calendars are checked; calendar_id may be omitted. conflicts needs at least two different calendars.
           items:
             type: string
           type: array
@@ -3219,12 +3271,20 @@ components:
           type: array
         message_type:
           type: string
+        raw_versions:
+          description: Earlier raw payloads replaced by later writes, oldest first
+          items:
+            $ref: "#/components/schemas/MessageRawVersion"
+          type: array
         received_at:
           format: date-time
           type:
             - string
             - "null"
         related_message_id:
+          format: int64
+          type: integer
+        reply_to_message_id:
           format: int64
           type: integer
         rfc822_message_id:
@@ -4154,6 +4214,9 @@ components:
           type: integer
         status:
           type: string
+        succeeded:
+          format: int64
+          type: integer
       required:
         - id
         - status
@@ -5348,6 +5411,9 @@ components:
     EntryRow:
       additionalProperties: true
       properties:
+        all_day_date:
+          description: Calendar start date (YYYY-MM-DD) for an all-day event.
+          type: string
         anchor_message_id:
           format: int64
           type: integer
@@ -5420,6 +5486,10 @@ components:
           type: string
         sender_label:
           type: string
+        sender_participant_id:
+          description: Participant who sent the anchor message, when known.
+          format: int64
+          type: integer
         source_id:
           format: int64
           type: integer
@@ -5664,6 +5734,7 @@ components:
             - account
             - inbox_state
             - read_state
+            - conversation_scope
           type: string
         values:
           items:
@@ -5886,7 +5957,7 @@ components:
           type: array
         limit:
           format: int64
-          maximum: 500
+          maximum: 5000
           minimum: 0
           type: integer
         presentation:
@@ -7223,6 +7294,9 @@ components:
           type: boolean
         message_type:
           type: string
+        recipients:
+          $ref: "#/components/schemas/MessageRecipients"
+          description: Recipient names and addresses from query engine responses for GET /messages/filter, /messages/{id}, /search/domains, /search/fast, and /search/deep.
         score:
           $ref: "#/components/schemas/ScoreBreakdown"
         sent_at:
@@ -9409,7 +9483,18 @@ components:
           type: array
         message_type:
           type: string
+        raw_versions:
+          description: Earlier raw payloads replaced by later writes, oldest first
+          items:
+            $ref: "#/components/schemas/MessageRawVersion"
+          type: array
+        recipients:
+          $ref: "#/components/schemas/MessageRecipients"
+          description: Recipient names and addresses from query engine responses for GET /messages/filter, /messages/{id}, /search/domains, /search/fast, and /search/deep.
         related_message_id:
+          format: int64
+          type: integer
+        reply_to_message_id:
           format: int64
           type: integer
         sender_auth:
@@ -9683,6 +9768,34 @@ components:
         - page_size
         - messages
       type: object
+    MessageRawVersion:
+      additionalProperties: true
+      properties:
+        raw_format:
+          type: string
+        replaced_at:
+          format: date-time
+          type: string
+      required:
+        - replaced_at
+        - raw_format
+      type: object
+    MessageRecipients:
+      additionalProperties: true
+      properties:
+        bcc:
+          items:
+            $ref: "#/components/schemas/Address"
+          type: array
+        cc:
+          items:
+            $ref: "#/components/schemas/Address"
+          type: array
+        to:
+          items:
+            $ref: "#/components/schemas/Address"
+          type: array
+      type: object
     MessageRecord:
       additionalProperties: true
       properties:
@@ -9814,6 +9927,9 @@ components:
           type: array
         message_type:
           type: string
+        recipients:
+          $ref: "#/components/schemas/MessageRecipients"
+          description: Recipient names and addresses from query engine responses for GET /messages/filter, /messages/{id}, /search/domains, /search/fast, and /search/deep.
         sent_at:
           type: string
         size_bytes:
@@ -15041,6 +15157,9 @@ components:
     PersonMergeReviewCandidate:
       additionalProperties: true
       properties:
+        absorbed_value:
+          description: Absorbed value returned only by the merge detail read.
+          type: string
         absorbed_value_id:
           format: int64
           type: integer
@@ -15050,6 +15169,9 @@ components:
         definition_id:
           format: int64
           type: integer
+        field_label:
+          description: Field name returned by merge detail and merge creation, omitted from candidate decisions.
+          type: string
         id:
           format: int64
           type: integer
@@ -15068,6 +15190,9 @@ components:
         reviewed_by:
           type: string
         state:
+          type: string
+        survivor_value:
+          description: Survivor value returned only by the merge detail read.
           type: string
         survivor_value_id:
           format: int64
@@ -15743,6 +15868,8 @@ components:
             - owner_sent_to
             - no_relationship
           type: string
+        shared_profile:
+          type: boolean
         source_counts:
           items:
             $ref: "#/components/schemas/SourceCount"
@@ -16480,6 +16607,8 @@ components:
         score:
           format: double
           type: number
+        shared_profile:
+          type: boolean
         signals:
           $ref: "#/components/schemas/RelationshipSignals"
       required:
@@ -16814,6 +16943,10 @@ components:
           type: array
         saved_view:
           $ref: "#/components/schemas/SavedView"
+        scope_counts:
+          items:
+            $ref: "#/components/schemas/SavedViewScopeCount"
+          type: array
         search_deletion_scope:
           type: string
         search_provenance:
@@ -16871,6 +17004,7 @@ components:
             - inbox_state
             - read_state
             - source
+            - conversation_scope
             - identity
             - participant
             - domain
@@ -16898,6 +17032,18 @@ components:
         - field
         - operator
         - values
+      type: object
+    SavedViewScopeCount:
+      additionalProperties: true
+      properties:
+        count:
+          format: int64
+          type: integer
+        value:
+          type: string
+      required:
+        - value
+        - count
       type: object
     SavedViewSort:
       additionalProperties: false
@@ -17834,53 +17980,6 @@ components:
         - signals
         - confirmed_at
       type: object
-    SourceMergeResult:
-      additionalProperties: true
-      properties:
-        already_merged:
-          type: boolean
-        ambiguous_matches:
-          format: int64
-          type: integer
-        attachments_copied:
-          format: int64
-          type: integer
-        checkpoint_conflicts:
-          format: int64
-          type: integer
-        conversations_moved:
-          format: int64
-          type: integer
-        dry_run:
-          type: boolean
-        duplicates_hidden:
-          format: int64
-          type: integer
-        from_source_id:
-          format: int64
-          type: integer
-        identities_merged:
-          format: int64
-          type: integer
-        into_source_id:
-          format: int64
-          type: integer
-        messages_moved:
-          format: int64
-          type: integer
-      required:
-        - from_source_id
-        - into_source_id
-        - messages_moved
-        - duplicates_hidden
-        - ambiguous_matches
-        - conversations_moved
-        - attachments_copied
-        - identities_merged
-        - checkpoint_conflicts
-        - already_merged
-        - dry_run
-      type: object
     SourceReference:
       additionalProperties: false
       properties:
@@ -18198,6 +18297,9 @@ components:
         journal_lag:
           format: int64
           type: integer
+        local:
+          description: The built-in model indexes attachments on the daemon's computer
+          type: boolean
         reconciliation_complete:
           type: boolean
         retryable:
@@ -18222,6 +18324,7 @@ components:
           $ref: "#/components/schemas/ProviderUsage"
       required:
         - generation
+        - local
         - eligible
         - current
         - stale
@@ -19882,7 +19985,7 @@ components:
       type: apiKey
 info:
   title: msgvault API
-  version: 5.118.0
+  version: 5.144.0
 openapi: 3.1.0
 paths:
   /api/ping:
@@ -22379,7 +22482,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/SourceMergeResult"
+                $ref: "#/components/schemas/AccountMergeResult"
           description: OK
         "400":
           content:
@@ -23988,6 +24091,12 @@ paths:
           name: collection
           schema:
             type: string
+        - description: Restrict to one source ID; cannot be combined with account or collection
+          in: query
+          name: source_id
+          schema:
+            format: int64
+            type: integer
       responses:
         "200":
           content:
@@ -24020,6 +24129,12 @@ paths:
           name: collection
           schema:
             type: string
+        - description: Restrict to one source ID; cannot be combined with account or collection
+          in: query
+          name: source_id
+          schema:
+            format: int64
+            type: integer
       responses:
         "200":
           content:

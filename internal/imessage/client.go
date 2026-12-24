@@ -208,6 +208,7 @@ func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceI
 	if err := c.prepareMessageColumns(ctx); err != nil {
 		return summary, fmt.Errorf("read message schema: %w", err)
 	}
+	replies := make(map[string][]string)
 	tapbacks := make(map[string][]messageRow)
 	if err := c.prepareAttachments(ctx); err != nil {
 		return summary, fmt.Errorf("read attachment schema: %w", err)
@@ -225,7 +226,7 @@ func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceI
 		return summary, nil
 	}
 
-	// Pre-create iMessage and SMS labels
+	// Pre-create service labels
 	imessageLabelID, err := s.EnsureLabel(
 		ctx,
 		sourceID, "iMessage", "iMessage", "user",
@@ -236,6 +237,10 @@ func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceI
 	smsLabelID, err := s.EnsureLabel(ctx, sourceID, "SMS", "SMS", "user")
 	if err != nil {
 		return nil, fmt.Errorf("ensure SMS label: %w", err)
+	}
+	rcsLabelID, err := s.EnsureLabel(ctx, sourceID, "RCS", "RCS", "user")
+	if err != nil {
+		return nil, fmt.Errorf("ensure RCS label: %w", err)
 	}
 
 	// Resolve owner participant for sender attribution on is_from_me messages.
@@ -267,7 +272,7 @@ func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceI
 	}
 
 	// Track resolved participants to avoid repeated DB calls
-	phoneCache := map[string]int64{} // phone -> participantID
+	phoneCache := map[string]int64{} // normalized phone or raw iMessage handle -> participantID
 	emailCache := map[string]int64{} // email -> participantID
 	convCache := map[string]int64{}  // chatGUID -> conversationID
 	imported := 0
@@ -347,10 +352,14 @@ func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceI
 				})
 				continue
 			}
+			if guid := msg.OriginatorGUID; guid != "" {
+				key := strconv.FormatInt(msg.ROWID, 10)
+				replies[guid] = append(replies[guid], key)
+			}
 			undecodedBefore, attachmentsBefore := summary.BodiesUndecoded, summary.AttachmentFailures
 			if err := c.importMessage(
 				ctx, s, sourceID, &msg, stored, labels,
-				imessageLabelID, smsLabelID,
+				imessageLabelID, smsLabelID, rcsLabelID,
 				phoneCache, emailCache, convCache,
 				ownerPID, summary,
 			); err != nil {
@@ -383,6 +392,9 @@ func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceI
 		}
 	}
 
+	if err := c.flushReplies(ctx, s, sourceID, replies); err != nil {
+		return summary, err
+	}
 	if err := c.flushTapbacks(ctx, s, sourceID, tapbacks, ownerPID, phoneCache, emailCache, summary); err != nil {
 		return summary, err
 	}
@@ -431,7 +443,8 @@ func (c *Client) fetchPage(
 			assocEmoji = "m.associated_message_emoji"
 		}
 	}
-	revisionColumns := strings.Join([]string{
+	optionalColumns := strings.Join([]string{
+		optionalColumn(c.messageColumns, "m", "thread_originator_guid", "''"),
 		optionalColumn(c.messageColumns, "m", "date_edited", "0"),
 		optionalColumn(c.messageColumns, "m", "date_retracted", "0"),
 		optionalColumn(c.messageColumns, "m", "message_summary_info", "x''"),
@@ -444,7 +457,7 @@ func (c *Client) fetchPage(
 			h.id,
 			c.ROWID, c.guid, c.display_name, c.chat_identifier,
 			` + assocType + `, ` + assocGUID + `, ` + assocEmoji + `,
-			` + revisionColumns + `
+			` + optionalColumns + `
 		FROM message m
 		LEFT JOIN handle h ON h.ROWID = m.handle_id
 		LEFT JOIN chat_message_join cmj ON cmj.message_id = m.ROWID
@@ -483,7 +496,7 @@ func (c *Client) fetchPage(
 			&msg.ChatROWID, &msg.ChatGUID, &msg.ChatDisplayName,
 			&msg.ChatIdentifier,
 			&msg.AssocType, &msg.AssocGUID, &msg.AssocEmoji,
-			&msg.DateEdited, &msg.DateRetracted, &msg.SummaryInfo,
+			&msg.OriginatorGUID, &msg.DateEdited, &msg.DateRetracted, &msg.SummaryInfo,
 		); err != nil {
 			return nil, fmt.Errorf("scan message: %w", err)
 		}
@@ -505,7 +518,7 @@ func (c *Client) importMessage(
 	msg *messageRow,
 	stored map[string]store.StoredMessage,
 	storedLabels map[int64][]int64,
-	imessageLabelID, smsLabelID int64,
+	imessageLabelID, smsLabelID, rcsLabelID int64,
 	phoneCache map[string]int64,
 	emailCache map[string]int64,
 	convCache map[string]int64,
@@ -551,11 +564,14 @@ func (c *Client) importMessage(
 		}
 	}
 
-	// Determine message type from service field
+	serviceLabels := map[string]int64{"imessage": imessageLabelID, "sms": smsLabelID, "rcs": rcsLabelID}
 	msgType := "imessage"
-	if msg.Service != nil && strings.EqualFold(*msg.Service, "SMS") {
-		msgType = "sms"
+	if msg.Service != nil {
+		if service := strings.ToLower(*msg.Service); serviceLabels[service] != 0 {
+			msgType = service
+		}
 	}
+	labelID := serviceLabels[msgType]
 
 	rev := parseRevisions(msg.SummaryInfo)
 	edited := msg.DateEdited > 0 || rev.changed()
@@ -618,8 +634,7 @@ func (c *Client) importMessage(
 		c.logger.Log(ctx, level, warning,
 			"rowid", msg.ROWID, "archived_text_kept", exists)
 	}
-	// PostgreSQL text columns reject NUL. Keep the original body in the raw record.
-	bodyText := textutil.ReplaceNUL(body)
+	bodyText := storedMessageBody(body)
 	message := &store.Message{
 		SourceID:        sourceID,
 		SourceMessageID: sourceMessageID,
@@ -645,10 +660,6 @@ func (c *Client) importMessage(
 	if err != nil {
 		return fmt.Errorf("resolve message recipients: %w", err)
 	}
-	labelID := imessageLabelID
-	if msgType == "sms" {
-		labelID = smsLabelID
-	}
 	labels := storedLabels[existing.ID]
 	if exists && existing.Matches(message, raw) && slices.Contains(labels, labelID) {
 		storedBody, err := s.GetMessageBodyText(ctx, existing.ID)
@@ -666,12 +677,17 @@ func (c *Client) importMessage(
 			return c.finishMessageAttachments(ctx, s, existing.ID, msg, summary, true, true)
 		}
 	}
+	if exists && existing.MessageType != msgType {
+		previous := serviceLabels[existing.MessageType]
+		labels = slices.DeleteFunc(labels, func(id int64) bool { return id == previous })
+	}
 	if !slices.Contains(labels, labelID) {
 		labels = append(labels, labelID)
 	}
 	msgID, err := s.PersistMessageContext(ctx, &store.MessagePersistData{
-		Edited:  edited,
-		Message: message, BodyText: sql.NullString{String: bodyText, Valid: true},
+		Edited:          edited,
+		ClearRawHistory: rev.hasNewRetraction(existing.Raw),
+		Message:         message, BodyText: sql.NullString{String: bodyText, Valid: true},
 		RawMIME: raw, RawFormat: rawFormatIMessage, Recipients: recipients,
 		LabelIDs: labels,
 	})
@@ -818,15 +834,44 @@ func (c *Client) getChatParticipantIDs(
 	return pids, emails, nil
 }
 
-// Recover NULs only when the raw body still matches the archived text.
+func storedMessageBody(body string) string {
+	// PostgreSQL text columns reject NUL. Keep the original body in the raw record.
+	bodyText := textutil.ReplaceNUL(body)
+	// Keep inline attachment positions only when there is text to read.
+	if strings.ContainsRune(bodyText, '\uFFFC') && strings.TrimSpace(strings.ReplaceAll(bodyText, "\uFFFC", "")) == "" {
+		bodyText = ""
+	}
+	return bodyText
+}
+
+// Recover the original body only when its stored form matches the archive.
 func archivedMessageBody(raw []byte, storedText string) string {
 	var payload struct {
 		Body string `json:"body"`
 	}
-	if json.Unmarshal(raw, &payload) == nil && textutil.ReplaceNUL(payload.Body) == storedText {
+	if json.Unmarshal(raw, &payload) == nil && storedMessageBody(payload.Body) == storedText {
 		return payload.Body
 	}
 	return storedText
+}
+
+func (rev revisions) hasNewRetraction(raw []byte) bool {
+	if len(rev.retracted) == 0 {
+		return false
+	}
+	var stored struct {
+		SummaryInfo []byte `json:"message_summary_info"`
+	}
+	if json.Unmarshal(raw, &stored) != nil {
+		return true
+	}
+	before := parseRevisions(stored.SummaryInfo)
+	for part := range rev.retracted {
+		if !before.retracted[part] {
+			return true
+		}
+	}
+	return false
 }
 
 // marshalMessageRaw serializes the source message for comparison and storage.
@@ -838,6 +883,9 @@ func marshalMessageRaw(msg *messageRow, body string) ([]byte, error) {
 		"is_from_me":      msg.IsFromMe,
 		"body":            body,
 		"attributed_body": msg.AttributedBody, // base64-encoded by json.Marshal
+	}
+	if msg.OriginatorGUID != "" {
+		raw["thread_originator_guid"] = msg.OriginatorGUID
 	}
 	if msg.DateEdited != 0 {
 		raw["date_edited"] = msg.DateEdited
@@ -898,15 +946,21 @@ func (c *Client) ensureConversation(
 	title := ""
 	if msg.ChatDisplayName != nil && *msg.ChatDisplayName != "" {
 		title = *msg.ChatDisplayName
-	} else if convType == "direct_chat" && msg.HandleID != nil {
-		// For 1:1 chats, use the other party's phone/email
-		phone, email, name := resolveHandle(*msg.HandleID)
-		if name != "" {
-			title = name
-		} else if phone != "" {
-			title = phone
-		} else if email != "" {
-			title = email
+	} else if convType == "direct_chat" {
+		// An outgoing first message may have no sender handle.
+		handle := msg.HandleID
+		if handle == nil || *handle == "" {
+			handle = msg.ChatIdentifier
+		}
+		if handle != nil {
+			phone, email, name := resolveHandle(*handle)
+			if name != "" {
+				title = name
+			} else if phone != "" {
+				title = phone
+			} else if email != "" {
+				title = email
+			}
 		}
 	}
 	// Group chats without a display_name: title will be set after
@@ -1123,7 +1177,23 @@ func (c *Client) resolveImportedParticipant(
 	emailCache map[string]int64,
 	summary *ImportSummary,
 ) (int64, error) {
-	_, email, _ := resolveHandle(handleID)
+	phone, email, name := resolveHandle(handleID)
+	if phone == "" && email == "" {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			return 0, nil
+		}
+		if pid, ok := phoneCache[name]; ok {
+			return pid, nil
+		}
+		pid, err := s.EnsureParticipantByIdentifierContext(ctx, "imessage", name, name)
+		if err != nil {
+			return 0, fmt.Errorf("resolve iMessage handle participant: %w", err)
+		}
+		phoneCache[name] = pid
+		summary.ParticipantsResolved++
+		return pid, nil
+	}
 	_, wasResolved := emailCache[email]
 	participantID, err := c.resolveParticipant(ctx, s, handleID, phoneCache, emailCache, summary)
 	if err != nil || participantID == 0 {

@@ -186,7 +186,9 @@ func mergeMessageContentMissingFromSurvivor(
 			      AND (COALESCE(survivor.filename, '') <> COALESCE(historical.filename, '')
 			        OR COALESCE(survivor.mime_type, '') <> COALESCE(historical.mime_type, ''))))
 		  )
-	)`, historicalID, survivorID, historicalID, survivorID).Scan(&contentMissing)
+	) OR EXISTS (
+		SELECT 1 FROM message_raw_history WHERE message_id = ?
+	)`, historicalID, survivorID, historicalID, survivorID, historicalID).Scan(&contentMissing)
 	return contentMissing, err
 }
 

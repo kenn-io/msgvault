@@ -218,6 +218,11 @@ type SyncState struct {
   present in the archive but absent from the re-scanned window are
   *not* deleted locally (archive semantics: local copy survives remote
   deletion, Beeper precedent). Documented as best-effort.
+  An initial walk (`Done` unset, with or without `--full`) that reads a whole
+  channel and its threads in one run also marks archived messages Slack no
+  longer returns as deleted-at-source, unless Slack reports `is_limited`.
+  While a repair is pending, `--full` continues it and doesn't rewalk
+  finished channels.
 - **Rate limiting:** honor `Retry-After` on 429 globally; a token-bucket
   limiter keyed by method tier (Tier 2: `conversations.list`,
   `users.list`; Tier 3: `history`/`replies`; Tier 4: `auth.test`),

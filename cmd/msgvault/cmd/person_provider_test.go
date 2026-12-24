@@ -29,6 +29,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/daemon"
 	"go.kenn.io/kit/embedlocal"
+	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/personenrollment"
@@ -392,6 +393,7 @@ func TestPersonProviderStatusReportsExactPolicyWithoutMutation(t *testing.T) {
 	assert.Contains(human, "Packet renderer: person-sweep-packet-v1")
 	assert.Contains(human, "Extraction program fingerprint: "+peoplesweep.ProgramFingerprint())
 	assert.Contains(human, personBriefProviderDisclosureLine)
+	assert.Contains(human, personFactProviderDisclosureLine)
 	assert.Contains(human, "Disclosed packet field classes:")
 	for _, field := range []string{
 		"person_id", "program_identity", "catalog", "current_projection",
@@ -2121,4 +2123,48 @@ func TestLocalPersonRevokeRetryAfterLegacyFailure(t *testing.T) {
 	active, err = st.HasActivePersonSemanticEmbeddingConsent(t.Context(), other.Fingerprint)
 	require.NoError(t, err)
 	assert.True(t, active)
+}
+
+func TestPersonProviderRevokeCoversTheRunningPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		name, runningName string
+		wantActive        bool
+	}{
+		{"same provider", "default", false},
+		{"daemon runs another provider", "beta", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require := require.New(t)
+			running := config.NewDefaultConfig()
+			running.People.Sweep = personProviderTestConfig()
+			saved := personProviderTestConfig()
+			changed := configuredPersonProvider(saved)
+			running.People.Sweep.Provider.Name = tc.runningName
+			running.People.Sweep.Providers[tc.runningName] = changed
+			changed.Model = "saved-model"
+			saved.Providers["default"] = changed
+			runningProfile, err := running.People.Sweep.Profile()
+			require.NoError(err)
+			st := testutil.NewSQLiteTestStore(t)
+			_, err = st.EnsurePersonInferenceProfile(t.Context(), runningProfile)
+			require.NoError(err)
+			_, _, err = st.GrantPersonInferenceConsent(t.Context(), runningProfile.Fingerprint, "test")
+			require.NoError(err)
+
+			// Run the request through the daemon, and the command it starts here.
+			adapter := &storeAPIAdapter{store: st, config: running}
+			err = adapter.runCLICommandWithRunner(t.Context(), api.CLIRunRequest{
+				Args: []string{"person", "provider", "revoke", "default"},
+				Env:  map[string]string{runningPeopleProviderEnv: "supplied by the caller"},
+			}, nil, func(_ context.Context, args []string, env map[string]string, _ string, _ func(string, string) error) error {
+				t.Setenv(runningPeopleProviderEnv, env[runningPeopleProviderEnv])
+				_, err := executePersonProviderCommand(t, localPersonProviderDeps(saved, st, nil), args[2:]...)
+				return err
+			})
+			require.NoError(err)
+			active, err := st.HasActivePersonInferenceConsent(t.Context(), runningProfile.Fingerprint)
+			require.NoError(err)
+			assert.Equal(t, tc.wantActive, active)
+		})
+	}
 }

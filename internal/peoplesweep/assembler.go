@@ -13,8 +13,26 @@ import (
 
 type AssemblySource interface {
 	LoadPersonSweepWindow(ctx context.Context, request WindowRequest) (PersonWindow, error)
-	LoadPersonFactState(ctx context.Context, personID int64, catalog personfacts.Catalog) (PersonFactState, error)
+	LoadPersonFactState(ctx context.Context, personID int64, catalog personfacts.Catalog, scope FactScope) (PersonFactState, error)
 	BuildPersonSweepEvidenceStatusChanges(ctx context.Context, personID int64, changes []ArchiveChange) ([]personfacts.EvidenceStatusChange, error)
+}
+
+// FactScope is the part of the archive a provider profile may see.
+type FactScope struct {
+	Sources       []SourceClass
+	After, Before *time.Time
+}
+
+// Allows reports whether evidence may be disclosed. Archive evidence must come
+// from an allowed source and date. A public page or another service is not part
+// of the archive, so the limits do not cover it.
+func (s FactScope) Allows(evidence personfacts.EvidenceInput) bool {
+	if evidence.SourceClass == personfacts.EvidencePublic || evidence.SourceClass == personfacts.EvidenceProviderAssertion {
+		return true
+	}
+	ref, err := DecodePersonSweepEvidenceRef(evidence.SourceRef)
+	return err == nil && contextAllowsItem(
+		EvidenceItem{SourceClass: ref.SourceLane, EventTime: evidence.EventTime}, s.Sources, s.After, s.Before)
 }
 
 type PersonFactState struct {
@@ -53,6 +71,7 @@ type AssemblyProgress struct {
 }
 
 type Assembler struct {
+	briefEmailPins       map[int64][]string
 	Source               AssemblySource
 	Context              ContextRetriever
 	MaxBytes             int
@@ -252,8 +271,10 @@ cursorLoop:
 		}
 	}
 
+	// Only reactivation of stored citations may use the brief's receiver
+	// pins. Extraction seeds and context above and below stay unpinned.
 	result.EvidenceStatusChanges, err = a.Source.BuildPersonSweepEvidenceStatusChanges(
-		ctx, request.PersonID, canonicalArchiveChanges(allChanges))
+		withBriefEmailPins(ctx, a.briefEmailPins), request.PersonID, canonicalArchiveChanges(allChanges))
 	if err != nil {
 		return AssemblyProgress{}, fmt.Errorf("build person sweep evidence status changes: %w", err)
 	}
@@ -279,27 +300,22 @@ func (a Assembler) BuildPacket(ctx context.Context, request AssemblyRequest, pro
 	if err != nil {
 		return Assembly{}, err
 	}
+	// The store validates the full cursor catalog. Filter targets and their state together.
+	state, err := a.Source.LoadPersonFactState(ctx, request.PersonID, request.Catalog,
+		FactScope{Sources: request.Profile.AllowedSources, After: after, Before: before})
+	if err != nil {
+		return Assembly{}, fmt.Errorf("load person fact state: %w", err)
+	}
 	packet, err := packetForProfile(EvidencePacket{
 		PersonID: request.PersonID, ProgramID: ExtractionProgramID,
 		ProgramVersion: ExtractionProgramVersion, Catalog: request.Catalog,
+		CurrentProjection: state.Current, UnresolvedClaims: state.Unresolved, Seeds: progress.Seeds,
 	}, request.Profile)
 	if err != nil {
 		return Assembly{}, err
 	}
 	result := Assembly{Windows: progress.Windows, CursorEnvelope: progress.CursorEnvelope,
 		EvidenceStatusChanges: progress.EvidenceStatusChanges, Packet: packet}
-	result.Packet.Seeds = progress.Seeds
-
-	state, err := a.Source.LoadPersonFactState(ctx, request.PersonID, packet.Catalog)
-	if err != nil {
-		return Assembly{}, fmt.Errorf("load person fact state: %w", err)
-	}
-	result.Packet.CurrentProjection = state.Current
-	result.Packet.UnresolvedClaims = state.Unresolved
-	result.Packet, err = packetForProfile(result.Packet, request.Profile)
-	if err != nil {
-		return Assembly{}, err
-	}
 
 	if len(result.Packet.Seeds) == 0 {
 		if len(result.EvidenceStatusChanges) == 0 {

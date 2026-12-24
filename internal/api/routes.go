@@ -286,7 +286,7 @@ func (s *Server) humaAuthMiddleware(ctx huma.Context, next func(huma.Context)) {
 		return
 	case AuthModeRemoteClient:
 		if op := ctx.Operation(); op == nil || !remoteClientOperationAllowed(op.OperationID, auth.RemoteClient.CollectionsWrite) {
-			s.logger.Warn("remote client operation denied", pathKey, req.URL.Path, "client_id", auth.RemoteClient.ClientID)
+			s.logger.Warn("remote client operation denied", pathKey, loggedPath(req), "client_id", auth.RemoteClient.ClientID)
 			writeHumaError(ctx, http.StatusForbidden, "forbidden", "Operation is not available to remote clients")
 			return
 		}
@@ -968,7 +968,7 @@ func rawRouteParameters(operationID string) []*huma.Param {
 	case "runQuery", "runArchiveQuery":
 		return []*huma.Param{queryBooleanParam("fresh", "Request a background cache check including writes committed before this request")}
 	case "getCLIStats":
-		return scopeParams()
+		return cliScopeParams()
 	case "getImportJob":
 		return []*huma.Param{pathStringParam("job_id", "Historical import job ID")}
 	case "searchCLI":
@@ -979,7 +979,7 @@ func rawRouteParameters(operationID string) []*huma.Param {
 			queryIntegerParam("offset", "Zero-based row offset"),
 			queryStringParam("message_type", "Message type filter; repeat or comma-separate for multiple values", false),
 			queryStringParam("deletion_scope", "Source deletion scope: active (default), deleted, or any", false),
-		}, scopeParams()...)
+		}, cliScopeParams()...)
 	case "searchMedia":
 		return []*huma.Param{
 			queryStringParam("q", "Words to find in recordings and attachments", true),
@@ -1260,6 +1260,10 @@ func stringsToAny(values []string) []any {
 		result = append(result, value)
 	}
 	return result
+}
+
+func cliScopeParams() []*huma.Param {
+	return append(scopeParams(), queryIntegerParam("source_id", "Restrict to one source ID; cannot be combined with account or collection"))
 }
 
 func scopeParams() []*huma.Param {

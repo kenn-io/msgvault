@@ -19,10 +19,20 @@ import (
 	"go.kenn.io/msgvault/internal/importer/mboxzip"
 )
 
+const mailImportInterruptedMessage = "Import interrupted. Run again to resume."
+
 type mailImportInterruptedError struct{}
 
 func (*mailImportInterruptedError) Error() string { return context.Canceled.Error() }
 func (*mailImportInterruptedError) Unwrap() error { return context.Canceled }
+
+func reportEarlyMailImportInterrupt(ctx context.Context, cmd *cobra.Command, runErr *error) {
+	if ctx.Err() != nil && importer.OnlyErrorsOf(*runErr, context.Canceled) {
+		if _, reported := errors.AsType[*mailImportInterruptedError](*runErr); !reported {
+			*runErr = reportMailImportInterrupt(cmd, false)
+		}
+	}
+}
 
 var (
 	importMboxSourceType         string
@@ -69,7 +79,7 @@ Examples:
 		cfg := state.cfg
 		logger := state.logger
 		if !isDaemonCLISubprocess() {
-			return runDaemonCLICommandHTTPFromCobra(cmd, args)
+			return runDaemonCLICommandHTTPFromCobraWithLocalFiles(cmd, args)
 		}
 
 		identifier := args[0]
@@ -78,11 +88,7 @@ Examples:
 		// Handle Ctrl+C gracefully (save checkpoint and exit cleanly).
 		ctx, cancel := context.WithCancel(cmd.Context())
 		defer cancel()
-		defer func() {
-			if ctx.Err() != nil && importer.OnlyErrorsOf(runErr, context.Canceled) {
-				runErr = &mailImportInterruptedError{}
-			}
-		}()
+		defer reportEarlyMailImportInterrupt(ctx, cmd, &runErr)
 		sigChan := make(chan os.Signal, 2)
 		signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
 		done := make(chan struct{})
@@ -151,6 +157,7 @@ Examples:
 			totalAdded         int64
 			totalUpdated       int64
 			totalSkipped       int64
+			totalDeleted       int64
 			totalLabelsUpdated int64
 			totalErrors        int64
 			totalBytes         int64
@@ -186,6 +193,7 @@ Examples:
 			totalAdded += summary.MessagesAdded
 			totalUpdated += summary.MessagesUpdated
 			totalSkipped += summary.MessagesSkipped
+			totalDeleted += summary.MessagesDeleted
 			totalLabelsUpdated += summary.LabelsUpdated
 			totalErrors += summary.Errors
 			totalBytes += summary.BytesProcessed
@@ -250,8 +258,9 @@ Examples:
 		}
 
 		out := cmd.OutOrStdout()
-		if ctx.Err() != nil {
-			_, _ = fmt.Fprintln(out, "Import interrupted. Run again to resume.")
+		interrupted := ctx.Err() != nil
+		if interrupted {
+			_, _ = fmt.Fprintln(out, mailImportInterruptedMessage)
 		} else if totalErrors > 0 {
 			_, _ = fmt.Fprintln(out, "Import complete (with errors).")
 		} else {
@@ -269,6 +278,9 @@ Examples:
 		_, _ = fmt.Fprintf(out, "  Added:          %d messages\n", totalAdded)
 		_, _ = fmt.Fprintf(out, "  Updated:        %d messages\n", totalUpdated)
 		_, _ = fmt.Fprintf(out, "  Skipped:        %d messages\n", totalSkipped)
+		if totalDeleted > 0 {
+			_, _ = fmt.Fprintf(out, "  Deleted or moved in Thunderbird: %d messages (not imported)\n", totalDeleted)
+		}
 		_, _ = fmt.Fprintf(out, "  Labels updated: %d messages\n", totalLabelsUpdated)
 		_, _ = fmt.Fprintf(out, "  Errors:         %d\n", totalErrors)
 		_, _ = fmt.Fprintf(out, "  Bytes:          %.2f MB\n", float64(totalBytes)/(1024*1024))
@@ -281,7 +293,7 @@ Examples:
 		if cacheErr != nil {
 			return cacheErr
 		}
-		if ctx.Err() != nil {
+		if interrupted {
 			return &mailImportInterruptedError{}
 		}
 		return cacheErr

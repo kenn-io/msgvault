@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -20,6 +19,7 @@ var ErrInvalidExploreRequest = errors.New("invalid exploration request")
 
 const defaultExploreLimit = 100
 const maxExploreLimit = 1000
+const maxExploreEntryLimit = 5000
 
 // Explore projects the committed analytical cache into modality-neutral row
 // units. It never consults the transactional database.
@@ -50,6 +50,9 @@ func (e *DuckDBEngine) Explore(ctx context.Context, request ExploreRequest) (*Ex
 		return nil, err
 	}
 	conditions, conditionArgs := e.exploreConditions(request)
+	if err := e.collectScopeCounts(ctx, request, conditions, conditionArgs); err != nil {
+		return nil, err
+	}
 	candidateRankExpression, candidateRankArgs := buildExploreCandidateRank(request.Search)
 	limit := request.Page.Limit
 	if limit == 0 {
@@ -308,23 +311,20 @@ func duckDBExploreDialect() exploreConditionDialect {
 			if len(ids) > 4096 {
 				return "message_id IN (SELECT UNNEST(?::BIGINT[]))", []any{ids}
 			}
-			buf := []byte("message_id IN (")
-			for i, id := range ids {
-				if i > 0 {
-					buf = append(buf, ',')
-				}
-				buf = strconv.AppendInt(buf, id, 10)
-			}
-			return string(append(buf, ')')), nil
+			return "message_id IN (" + search.IDList(ids) + ")", nil
 		},
 	}
+}
+
+func (e *DuckDBEngine) domainMessagesSQL(query identityindex.DomainQuery, value string) string {
+	members := `read_parquet('` + quoteIdentitySQLPath(e.parquetPath(identityindex.DatasetDomainMembers)) + `')`
+	return identityindex.DomainMessagesSQL(query, members, "messages", value)
 }
 
 func (e *DuckDBEngine) exploreConditions(request ExploreRequest) (string, []any) {
 	dialect := duckDBExploreDialect()
 	dialect.domainMembers = func(value string) (string, []any) {
-		path := quoteIdentitySQLPath(e.parquetPath(identityindex.DatasetDomainMembers))
-		return `message_id IN (SELECT id FROM read_parquet('` + path + `') WHERE kind = 0 AND domain = lower(?))`, []any{value}
+		return `message_id IN (` + e.domainMessagesSQL(identityindex.DomainFilter, "lower(?)") + `)`, []any{value, value}
 	}
 	return buildExploreConditionsWithDialect(request, dialect)
 }
@@ -352,6 +352,9 @@ func buildExploreConditionsWithDialect(request ExploreRequest, dialect exploreCo
 		conditions = append(conditions, "("+strings.Join(parts, " OR ")+")")
 	}
 	appendIntAnyOf(request.Context.SourceIDs, "source_id = ?")
+	if scope := request.Context.ConversationScope.Condition(""); scope != "" {
+		conditions = append(conditions, scope)
+	}
 	mailboxConditions, mailboxArgs := mailboxStateConditions(request.Context, "")
 	conditions = append(conditions, mailboxConditions...)
 	args = append(args, mailboxArgs...)
@@ -682,7 +685,7 @@ SELECT
                         OR (page.entry_kind <> 'conversation' AND message_owner.message_id = page.anchor_message_id))
                 ))
     END AS counterpart_participant_id,
-    COALESCE(senders.sender_label, '') AS sender_label
+    COALESCE(senders.sender_label, '') AS sender_label, senders.sender_participant_id
 FROM page
 LEFT JOIN page_senders senders ON senders.sender_message_id = page.anchor_message_id
 LEFT JOIN mailbox_state mailbox ON mailbox.message_id = page.anchor_message_id
@@ -880,7 +883,7 @@ SELECT
                         OR (p.entry_kind <> 'conversation' AND message_owner.message_id = p.anchor_message_id))
                 ))
     END AS counterpart_participant_id,
-    COALESCE(senders.sender_label, '') AS sender_label
+    COALESCE(senders.sender_label, '') AS sender_label, senders.sender_participant_id
 FROM page p
 LEFT JOIN page_senders senders ON senders.sender_message_id = p.anchor_message_id
 LEFT JOIN mailbox_state mailbox ON mailbox.message_id = p.anchor_message_id
@@ -1116,7 +1119,7 @@ func validateExploreRequest(request ExploreRequest) (SearchProvenance, error) {
 	if err := search.ValidateAccountScopes(request.Context.AccountScopes); err != nil {
 		return SearchProvenance{}, fmt.Errorf("%w: %w", ErrInvalidExploreRequest, err)
 	}
-	if request.Page.Offset < 0 || request.Page.Limit < 0 || request.Page.Limit > maxExploreLimit {
+	if request.Page.Offset < 0 || request.Page.Limit < 0 || request.Page.Limit > maxExploreEntryLimit {
 		return SearchProvenance{}, fmt.Errorf("%w: page is outside the supported range", ErrInvalidExploreRequest)
 	}
 	if request.Context.Deletion != DeletionAny &&
@@ -1149,7 +1152,7 @@ func scanExploreRows(rows *sql.Rows, response *ExploreResponse) error {
 			&participantIDsJSON, &participantLabelsJSON, &strongestMatchedMessageID, &row.MessageCount,
 			&row.HasAttachments, &row.AttachmentCount, &row.AttachmentSize,
 			&row.InboxState, &row.ReadState, &row.DeletedFromSource, &response.TotalCount, &counterpartParticipantID, &row.SenderLabel,
-			&row.CounterpartLabel,
+			&row.SenderParticipantID, &row.CounterpartLabel,
 		); err != nil {
 			return fmt.Errorf("scan analytical entry: %w", err)
 		}

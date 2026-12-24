@@ -41,6 +41,7 @@ import (
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/senderauth"
 	"go.kenn.io/msgvault/internal/senderclass"
+	"go.kenn.io/msgvault/internal/sourceops"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -886,8 +887,10 @@ type cliMessageResponse struct {
 
 	ImportedRecords  []mailrecords.ImportedRecord `json:"imported_records,omitempty"`
 	LinkedMessageIDs []int64                      `json:"linked_message_ids,omitempty"`
+	RawVersions      []store.MessageRawVersion    `json:"raw_versions,omitempty" doc:"Earlier raw payloads replaced by later writes, oldest first"`
 
 	SenderAuth           *senderauth.Verdict       `json:"sender_auth,omitempty"`
+	ReplyToMessageID     *int64                    `json:"reply_to_message_id,omitempty"`
 	RelatedMessageID     *int64                    `json:"related_message_id,omitempty"`
 	Calendar             *store.CalendarProjection `json:"calendar,omitempty"`
 	ID                   int64                     `json:"id"`
@@ -965,7 +968,7 @@ func (s *Server) handleCLIStats(w http.ResponseWriter, r *http.Request) {
 
 	account := r.URL.Query().Get("account")
 	collection := r.URL.Query().Get("collection")
-	if account == "" && collection == "" {
+	if account == "" && collection == "" && !r.URL.Query().Has("source_id") {
 		stats, err := s.getStats(r.Context())
 		if err != nil {
 			if s.writeIfContextError(w, err) {
@@ -988,7 +991,7 @@ func (s *Server) handleCLIStats(w http.ResponseWriter, r *http.Request) {
 	}
 	cliStore = bindCLIStoreContext(r.Context(), cliStore)
 
-	scope, err := resolveCLIStatsScope(r.Context(), cliStore, account, collection)
+	scope, err := resolveCLIReadScope(r, cliStore, account, collection)
 	if err != nil {
 		writeAPIHTTPError(w, s.cliScopeError(err))
 		return
@@ -1442,6 +1445,10 @@ func (s *Server) handleCLIRun(w http.ResponseWriter, r *http.Request) {
 		}
 		req.Grant = auth.Grant
 	}
+	if flag := clirun.DaemonFlagIn(req.Args); flag != "" {
+		writeError(w, http.StatusBadRequest, "invalid_args", flag+" is set by the daemon and is not accepted through the daemon CLI runner")
+		return
+	}
 	if cliRunArgsContainFlag(req.Args, "grant-decided") {
 		writeError(w, http.StatusBadRequest, "invalid_args", "--grant-decided is not accepted through the daemon CLI runner")
 		return
@@ -1455,13 +1462,21 @@ func (s *Server) handleCLIRun(w http.ResponseWriter, r *http.Request) {
 			"--watch is not accepted through the daemon CLI runner; poll GET /api/v1/embeddings/status instead")
 		return
 	}
+	needsOwnerProof := clirun.NeedsOwnerProof(req.Args)
+	ownerProven := false
 	if proof := r.Header.Get(apiprotocol.DaemonRuntimeTokenHeader); proof != "" {
-		if req.Args[0] != "add-account" || s.shutdownToken == "" ||
+		if req.Args[0] != "add-account" && !needsOwnerProof || s.shutdownToken == "" ||
 			subtle.ConstantTimeCompare([]byte(proof), []byte(s.shutdownToken)) != 1 {
 			writeError(w, http.StatusBadRequest, "invalid_grant_preflight", "grant preflight proof is invalid")
 			return
 		}
-		req.GrantDecided = true
+		ownerProven = true
+		req.GrantDecided = req.Args[0] == "add-account"
+	}
+	if needsOwnerProof && !ownerProven && auth.Mode == AuthModeLoopback {
+		writeError(w, http.StatusForbidden, "owner_proof_required",
+			"--"+clirun.InlineCLIPathFlag+" chooses a program for the daemon to run. Run the command with msgvault on the daemon host, or set a server API key and use that.")
+		return
 	}
 	for name := range req.Env {
 		if !s.cliRunEnvAllowedForCommand(req.Args, name) {
@@ -1594,20 +1609,24 @@ func cliRunArgsContainFlag(args []string, name string) bool {
 	return false
 }
 
-// RedactedCLIRunArgs returns args for logging. For `comment reply` it
-// replaces the reply text given with --body by a placeholder; other commands'
-// args are returned as they are.
+// RedactedCLIRunArgs hides WhatsApp backup keys and comment replies in logs.
 func RedactedCLIRunArgs(args []string) []string {
-	if len(args) < 2 || args[0] != "comment" || args[1] != "reply" {
+	var flag string
+	switch {
+	case len(args) >= 2 && args[0] == "comment" && args[1] == "reply":
+		flag = "--body"
+	case len(args) >= 1 && args[0] == "import-whatsapp":
+		flag = "--key-file"
+	default:
 		return args
 	}
 	redacted := slices.Clone(args)
 	for i, arg := range redacted {
 		switch {
-		case arg == "--body" && i+1 < len(redacted):
+		case arg == flag && i+1 < len(redacted):
 			redacted[i+1] = "[redacted]"
-		case strings.HasPrefix(arg, "--body="):
-			redacted[i] = "--body=[redacted]"
+		case strings.HasPrefix(arg, flag+"="):
+			redacted[i] = flag + "=[redacted]"
 		}
 	}
 	return redacted
@@ -1702,6 +1721,10 @@ func (s *Server) handleCLICreateDeletionManifest(w http.ResponseWriter, r *http.
 		return
 	}
 	if err := saver.SaveCLIDeletionManifest(r.Context(), &manifest); err != nil {
+		if errors.Is(err, store.ErrIMAPMembershipNotCurrent) {
+			writeError(w, http.StatusConflict, "mailbox_not_synced", err.Error())
+			return
+		}
 		s.logger.Error("failed to save CLI deletion manifest", "id", manifest.ID, "error", err)
 		writeError(w, http.StatusInternalServerError, "save_deletion_manifest_failed", "Failed to save deletion manifest")
 		return
@@ -1780,6 +1803,11 @@ func cliRunCommandAllowed(args []string) bool {
 	// Internal subprocess commands are callable only by their owning public
 	// command on the daemon host, never through the generic HTTP runner.
 	if len(args) > 1 && strings.HasPrefix(args[1], "__") {
+		return false
+	}
+	// Flags can come before a subcommand, so the first check can miss one. No
+	// embeddings command takes an argument like this.
+	if args[0] == "embeddings" && slices.ContainsFunc(args, func(arg string) bool { return strings.HasPrefix(arg, "__") }) {
 		return false
 	}
 	if IsCLIRunMessageSend(args) || IsCLIRunDraftCreate(args) {
@@ -2484,8 +2512,8 @@ func (s *Server) handleCLISearch(w http.ResponseWriter, r *http.Request) {
 		if scope.Collection != nil {
 			collection = scope.Collection.Name
 		}
-	} else if account != "" || collection != "" {
-		scope, err = resolveCLIStatsScope(r.Context(), cliStore, account, collection)
+	} else if account != "" || collection != "" || r.URL.Query().Has("source_id") {
+		scope, err = resolveCLIReadScope(r, cliStore, account, collection)
 		if err != nil {
 			writeAPIHTTPError(w, s.cliScopeError(err))
 			return
@@ -3605,6 +3633,9 @@ func (s *Server) handleCLIMessage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, cliErrorMessageNotFound, "Message not found")
 		return
 	}
+	if s.refuseCalendarEvent(w, r, msg.MessageType) {
+		return
+	}
 
 	from := ""
 	if len(msg.From) == 1 {
@@ -3612,7 +3643,9 @@ func (s *Server) handleCLIMessage(w http.ResponseWriter, r *http.Request) {
 	}
 	msg.SenderAuth = s.senderAuth(r.Context(), msg.ID, msg.SourceID, msg.MessageType, from)
 	msg.Readout = s.senderClass(r.Context(), msg.ID, from, msg.SenderAuth)
-	s.maskMessageDetail(r, msg)
+	if !s.maskMessageDetail(w, r, msg) {
+		return
+	}
 	writeJSON(w, http.StatusOK, cliMessageResponseFromQuery(msg))
 }
 
@@ -3828,6 +3861,8 @@ func cliMessageResponseFromQuery(msg *query.MessageDetail) cliMessageResponse {
 		MessageType:          msg.MessageType,
 		ImportedRecords:      msg.ImportedRecords,
 		LinkedMessageIDs:     msg.LinkedMessageIDs,
+		ReplyToMessageID:     msg.ReplyToMessageID,
+		RawVersions:          msg.RawVersions,
 		RelatedMessageID:     msg.RelatedMessageID,
 		Snippet:              msg.Snippet,
 		SentAt:               msg.SentAt,
@@ -3976,6 +4011,24 @@ func statsResponseFromStore(stats *store.Stats) StatsResponse {
 		TotalAttach:           stats.AttachmentCount,
 		DatabaseSize:          &stats.DatabaseSize,
 	}
+}
+
+func resolveCLIReadScope(r *http.Request, st CLIStore, account, collection string) (cliScope, error) {
+	id, explicit, err := queryInt64(r, "source_id")
+	if err != nil || (!explicit && r.URL.Query().Has("source_id")) {
+		return cliScope{}, opserr.Invalid(errors.New("source_id must be a positive integer"))
+	}
+	if !explicit {
+		return resolveCLIStatsScope(r.Context(), st, account, collection)
+	}
+	if len(r.URL.Query()["source_id"]) != 1 || collection != "" {
+		return cliScope{}, opserr.Invalid(errors.New("use source_id only once, and not with account or collection"))
+	}
+	src, err := sourceops.ResolveExactOneContext(r.Context(), st, sourceops.Selector{Account: account, SourceID: id, SourceIDSet: true})
+	if err != nil {
+		return cliScope{}, err
+	}
+	return cliScope{Account: collectionops.Scope{Input: strconv.FormatInt(id, 10), Source: src}}, nil
 }
 
 func resolveCLIStatsScope(ctx context.Context, st CLIStore, account, collection string) (cliScope, error) {

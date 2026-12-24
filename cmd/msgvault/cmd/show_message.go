@@ -27,7 +27,7 @@ var showMessageCmd = &cobra.Command{
 	Use:     "show-message <id>",
 	Aliases: []string{"show"},
 	Short:   "Show full message details",
-	Long: `Show the complete details of a message by its internal ID or Gmail ID.
+	Long: `Show the complete details of a message by its internal ID or source ID.
 
 Uses configured remote server or the local daemon by default.
 Use --local to use the local daemon even when a remote is configured.
@@ -59,15 +59,15 @@ Examples:
 }
 
 // resolveMessageIDArg validates a positional message-reference argument for
-// commands that accept either an internal numeric ID or a source/Gmail message
+// commands that accept either an internal numeric ID or a source message
 // ID. Empty or whitespace-only input, and malformed numeric input such as
 // "42.5" or "1e3", are rejected up front with a clear error so the user is not
 // misled by a downstream "message not found". Any other non-empty value is
-// forwarded unchanged (it may be a Gmail/source ID like "18f0abc123def").
+// forwarded unchanged (it may be a source ID like "18f0abc123def").
 func resolveMessageIDArg(raw string) (string, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
-		return "", fmt.Errorf("invalid message ID: %q (expected a number or Gmail ID)", raw)
+		return "", fmt.Errorf("invalid message ID: %q (expected a number or source ID)", raw)
 	}
 	if _, intErr := strconv.ParseInt(trimmed, 10, 64); intErr != nil {
 		if _, floatErr := strconv.ParseFloat(trimmed, 64); floatErr == nil {
@@ -117,7 +117,10 @@ func outputMessageText(w io.Writer, msg *query.MessageDetail) error {
 	}
 	// Header section
 	_, _ = fmt.Fprintln(output, "═══════════════════════════════════════════════════════════════════════════════")
-	_, _ = fmt.Fprintf(output, "Message ID: %d (Gmail: %s)\n", msg.ID, msg.SourceMessageID)
+	_, _ = fmt.Fprintf(output, "Message ID: %d (Source ID: %s)\n", msg.ID, msg.SourceMessageID)
+	if msg.ReplyToMessageID != nil {
+		_, _ = fmt.Fprintf(output, "In reply to: %d (show-message %d)\n", *msg.ReplyToMessageID, *msg.ReplyToMessageID)
+	}
 	if msg.RelatedMessageID != nil {
 		_, _ = fmt.Fprintf(output, "Related message: %d (show-message %d)\n", *msg.RelatedMessageID, *msg.RelatedMessageID)
 	}
@@ -150,7 +153,7 @@ func outputMessageText(w io.Writer, msg *query.MessageDetail) error {
 	_, _ = fmt.Fprintf(output, "Subject: %s\n", msg.Subject)
 
 	// Date
-	_, _ = fmt.Fprintf(output, "Date:    %s\n", msg.SentAt.Format(time.RFC1123))
+	_, _ = fmt.Fprintf(output, "Date:    %s\n", textutil.FormatMessageDate(msg.SentAt, time.RFC1123))
 
 	// Size
 	_, _ = fmt.Fprintf(output, "Size:    %s\n", formatSize(msg.SizeEstimate))
@@ -175,6 +178,14 @@ func outputMessageText(w io.Writer, msg *query.MessageDetail) error {
 			for _, ref := range att.Docbank {
 				_, _ = fmt.Fprintf(output, "    Docbank node %d (%s)\n", ref.NodeID, textutil.SanitizeTerminal(ref.Endpoint+ref.Folder))
 			}
+		}
+	}
+
+	if len(msg.RawVersions) > 0 {
+		_, _ = fmt.Fprintln(output, "\nEarlier versions:")
+		for _, version := range msg.RawVersions {
+			_, _ = fmt.Fprintf(output, "  • replaced %s (%s)\n",
+				version.ReplacedAt.UTC().Format(time.RFC3339), textutil.SanitizeTerminal(version.RawFormat))
 		}
 	}
 
@@ -240,7 +251,7 @@ func messageJSONValue(msg *query.MessageDetail) map[string]any {
 		"source_conversation_id": msg.SourceConversationID,
 		"subject":                msg.Subject,
 		"snippet":                msg.Snippet,
-		"sent_at":                msg.SentAt.Format(time.RFC3339),
+		"sent_at":                msg.SentAt.Format(time.RFC3339Nano),
 		"size_estimate":          msg.SizeEstimate,
 		"has_attachments":        msg.HasAttachments,
 		"from":                   fromAddrs,
@@ -254,6 +265,9 @@ func messageJSONValue(msg *query.MessageDetail) map[string]any {
 		"hidden_text_present":    msg.HiddenTextPresent,
 	}
 
+	if msg.MessageType != "" {
+		output["message_type"] = msg.MessageType
+	}
 	if msg.SenderAuth != nil {
 		output["sender_auth"] = msg.SenderAuth
 	}
@@ -266,6 +280,9 @@ func messageJSONValue(msg *query.MessageDetail) map[string]any {
 	}
 	if msg.SenderRelationship != "" {
 		output["sender_relationship"] = msg.SenderRelationship
+	}
+	if msg.ReplyToMessageID != nil {
+		output["reply_to_message_id"] = *msg.ReplyToMessageID
 	}
 	if msg.RelatedMessageID != nil {
 		output["related_message_id"] = *msg.RelatedMessageID
@@ -291,7 +308,11 @@ func outputMessageJSON(w io.Writer, msg *query.MessageDetail) error {
 		msg = readableMessageDetail(msg)
 	}
 	enc := jsontext.NewEncoder(w, jsontext.WithIndent("  "))
-	return json.MarshalEncode(enc, messageJSONValue(msg), json.Deterministic(true))
+	value := messageJSONValue(msg)
+	if len(msg.RawVersions) > 0 {
+		value["raw_versions"] = msg.RawVersions
+	}
+	return json.MarshalEncode(enc, value, json.Deterministic(true))
 }
 
 func formatAddresses(addrs []query.Address) string {

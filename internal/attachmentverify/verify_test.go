@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -25,6 +26,7 @@ import (
 	"go.kenn.io/msgvault/internal/attachmentverify"
 	"go.kenn.io/msgvault/internal/slack"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/packcatalog"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -41,7 +43,7 @@ func newFixture(t *testing.T) *fixture {
 	require := require.New(t)
 	st := testutil.NewTestStore(t)
 	root := t.TempDir()
-	blobs, err := attachmentstore.New(store.NewPackCatalog(st), root)
+	blobs, err := attachmentstore.New(packcatalog.New(st), root)
 	require.NoError(err)
 	t.Cleanup(func() { require.NoError(blobs.Close()) })
 	return &fixture{t: t, st: st, root: root, blobs: blobs}
@@ -400,7 +402,7 @@ func TestConcurrentPackingAndNewReference(t *testing.T) {
 	f.write(path, data)
 	layout, err := packstore.NewLayout(f.root, packstore.LayoutOptions{Staging: packstore.StagingSameDirectory})
 	require.NoError(err)
-	maintainer, err := packstore.NewMaintainer(store.NewPackCatalog(f.st), layout, packstore.MaintainerOptions{})
+	maintainer, err := packstore.NewMaintainer(packcatalog.New(f.st), layout, packstore.MaintainerOptions{})
 	require.NoError(err)
 	t.Cleanup(func() { require.NoError(maintainer.Close()) })
 	physical := attachmentstore.Wrap(maintainer.Store())
@@ -614,6 +616,25 @@ func TestLateNotExistErrors(t *testing.T) {
 	}
 }
 
+// expiringContext reaches its deadline when expire is closed, so a test can time
+// out a query without waiting for a clock.
+type expiringContext struct {
+	context.Context
+
+	expire chan struct{}
+}
+
+func (c expiringContext) Done() <-chan struct{} { return c.expire }
+
+func (c expiringContext) Err() error {
+	select {
+	case <-c.expire:
+		return context.DeadlineExceeded
+	default:
+		return nil
+	}
+}
+
 // sqlBoundaryHandler observes real catalogue queries after QueryRowContext,
 // before Scan. Cancelling here exercises database/sql's actual error path.
 type sqlBoundaryHandler struct{ observe func(slog.Record) }
@@ -674,12 +695,12 @@ func TestCatalogueInterruptionPreservesResumeCursor(t *testing.T) {
 				last, _ := f.row(lastHash, lastPath, len(lastData))
 				f.write(lastPath, lastData)
 				f.st.DB().SetMaxOpenConns(1)
-				ctx, cancel := context.WithCancel(t.Context())
+				ctx, interrupt := context.WithCancel(t.Context())
+				defer interrupt()
 				if interruption == "timeout" {
-					cancel()
-					ctx, cancel = context.WithTimeout(t.Context(), time.Second)
+					expiring := expiringContext{t.Context(), make(chan struct{})}
+					ctx, interrupt = expiring, sync.OnceFunc(func() { close(expiring.expire) })
 				}
-				defer cancel()
 				var armed, fired, closed atomic.Bool
 				armed.Store(strings.HasPrefix(phase, "initial"))
 				previousLogger := slog.Default()
@@ -699,10 +720,7 @@ func TestCatalogueInterruptionPreservesResumeCursor(t *testing.T) {
 						return
 					}
 					fired.Store(true)
-					if interruption == "cancel" {
-						cancel()
-					}
-					<-ctx.Done()
+					interrupt()
 					// Wait for database/sql to close the cancelled rows, so Scan
 					// deterministically reports interruption on either backend.
 					require.Eventually(func() bool { return f.st.DB().Stats().InUse == 0 }, 5*time.Second, 10*time.Millisecond)

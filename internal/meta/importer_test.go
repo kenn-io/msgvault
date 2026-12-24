@@ -6,7 +6,9 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -25,6 +27,7 @@ type graphFixture struct {
 	posts, ads, visitors []Object
 	comments             map[string][]Object
 	denied               map[string]bool
+	failures             map[string]APIError
 	calls                int
 	rejectCursor         string
 	freshCommentReads    int
@@ -33,7 +36,7 @@ type graphFixture struct {
 
 func newGraphFixture(t *testing.T) (*graphFixture, *Client) {
 	t.Helper()
-	f := &graphFixture{posts: []Object{{ID: "100_200", Message: "Example post", From: &Actor{ID: "100", Name: "Example Page"}}}, comments: map[string][]Object{}, denied: map[string]bool{}}
+	f := &graphFixture{posts: []Object{{ID: "100_200", Message: "Example post", From: &Actor{ID: "100", Name: "Example Page"}}}, comments: map[string][]Object{}, denied: map[string]bool{}, failures: map[string]APIError{}}
 	c := fixtureClient(t, func(w http.ResponseWriter, r *http.Request) {
 		f.calls++
 		f.paths = append(f.paths, r.URL.Path)
@@ -47,6 +50,10 @@ func newGraphFixture(t *testing.T) (*graphFixture, *Client) {
 		path := strings.TrimPrefix(r.URL.Path, "/v26.0/")
 		if f.denied[path] {
 			http.Error(w, "synthetic denial", http.StatusForbidden)
+			return
+		}
+		if failure, ok := f.failures[path]; ok {
+			writeGraphError(w, failure)
 			return
 		}
 		if path == "me" {
@@ -102,6 +109,10 @@ func newGraphFixture(t *testing.T) (*graphFixture, *Client) {
 		_, _ = w.Write(blob)
 	})
 	return f, c
+}
+func writeGraphError(w http.ResponseWriter, e APIError) {
+	w.WriteHeader(e.Status)
+	_, _ = fmt.Fprintf(w, `{"error":{"message":"synthetic failure","code":%d,"error_subcode":%d}}`, e.Code, e.Subcode)
 }
 func comment(id, parent, text string) *Object {
 	return &Object{ID: id, Message: text, CreatedTime: "2026-10-01T12:00:00+0000", From: &Actor{ID: "300", Name: "Example Customer"}, Parent: &Actor{ID: parent}}
@@ -308,6 +319,75 @@ func TestImportFailureKeepsCheckpoint(t *testing.T) {
 	require.NoError(err)
 	assert.False(sum.Partial)
 	assert.Equal(got.ID, message(t, st, src.ID, "100_201").ID)
+}
+
+// setupPausedPage pauses a Page sync at its request limit, just before the run
+// reads the comments of the object named by budget: 2 stops before the first
+// post's comments, 3 before the replies of its first comment.
+func setupPausedPage(t *testing.T, budget int) (*store.Store, *graphFixture, *Importer, *store.Source) {
+	t.Helper()
+	st, f, imp, src := setupImport(t)
+	f.posts = append(f.posts, Object{ID: "100_300", Message: "Later post"})
+	f.comments["100_200"] = []Object{*comment("100_201", "100_200", "Saved comment"), *comment("100_202", "100_200", "Sibling comment"), *comment("100_203", "100_200", "Next page comment")}
+	f.comments["100_201"] = []Object{*comment("100_204", "100_201", "Reply")}
+	f.comments["100_300"] = []Object{*comment("100_301", "100_300", "Later post comment")}
+	sum, err := imp.Import(t.Context(), "9", "100", ImportOptions{MaxRequests: budget})
+	require.NoError(t, err)
+	require.True(t, sum.Partial)
+	return st, f, imp, src
+}
+
+func TestImportResumesPastObjectMissingFromMeta(t *testing.T) {
+	for _, tt := range []struct {
+		name, missing string
+		budget        int
+		archived      []string
+	}{
+		{"comment", "100_201", 3, []string{"100_200", "100_201", "100_202", "100_203", "100_300", "100_301"}},
+		{"post", "100_200", 2, []string{"100_200", "100_300", "100_301"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			assert, require := assert.New(t), require.New(t)
+			st, f, imp, src := setupPausedPage(t, tt.budget)
+			f.failures[tt.missing+"/comments"] = APIError{Status: http.StatusBadRequest, Code: 100, Subcode: 33}
+
+			sum, err := imp.Import(t.Context(), "9", "100", ImportOptions{})
+			require.NoError(err)
+			assert.False(sum.Partial)
+			assert.Contains(f.paths, "/v26.0/"+tt.missing+"/comments")
+			exists, err := st.MessageExistsBatch(src.ID, []string{"100_200", "100_201", "100_202", "100_203", "100_204", "100_300", "100_301"})
+			require.NoError(err)
+			assert.ElementsMatch(tt.archived, slices.Collect(maps.Keys(exists)))
+		})
+	}
+}
+
+func TestImportResumeKeepsCommentAfterOtherFailures(t *testing.T) {
+	for _, failure := range []APIError{
+		{Status: http.StatusBadRequest, Code: 100},
+		{Status: http.StatusBadRequest, Code: 4},
+		{Status: http.StatusBadRequest, Code: 190, Subcode: 463},
+		{Status: http.StatusUnauthorized, Code: 190},
+		{Status: http.StatusInternalServerError, Code: 2},
+	} {
+		t.Run(failure.Error(), func(t *testing.T) {
+			assert, require := assert.New(t), require.New(t)
+			st, f, imp, src := setupPausedPage(t, 3)
+			f.failures["100_201/comments"] = failure
+
+			sum, err := imp.Import(t.Context(), "9", "100", ImportOptions{})
+			apiErr, ok := errors.AsType[*APIError](err)
+			require.True(ok, "got %v", err)
+			assert.Equal(failure, *apiErr)
+			assert.True(sum.Partial)
+
+			delete(f.failures, "100_201/comments")
+			sum, err = imp.Import(t.Context(), "9", "100", ImportOptions{})
+			require.NoError(err)
+			assert.False(sum.Partial)
+			message(t, st, src.ID, "100_204")
+		})
+	}
 }
 
 func TestImportTraversalRefusalKeepsPending(t *testing.T) {
@@ -566,7 +646,7 @@ func TestImportStreamedBodyYieldKeepsProgress(t *testing.T) {
 			if !yielding {
 				require.NoError(ctx.Err())
 				require.NotErrorIs(err, context.Canceled)
-				require.ErrorContains(jobctx.ErrorAfterYield(ctx, err), "graph response unreadable or too large")
+				require.ErrorContains(jobctx.ErrorAfterYield(ctx, err), "graph response unreadable")
 				assert.Equal(store.SyncStatusFailed, run.Status)
 				assert.Positive(run.ErrorsCount)
 				assert.True(state.Phases[Posts].Rescan)

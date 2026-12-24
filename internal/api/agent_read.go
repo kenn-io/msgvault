@@ -10,11 +10,41 @@ import (
 	"sync"
 
 	"go.kenn.io/msgvault/internal/agentgrant"
+	"go.kenn.io/msgvault/internal/gcal"
 	"go.kenn.io/msgvault/internal/sourcescope"
 )
 
 func agentReadDenied(permission agentgrant.Permission) *apiHTTPError {
 	return newAPIHTTPError(http.StatusForbidden, "permission_denied", "Agent grant requires "+string(permission)+" on the requested sources")
+}
+
+// agentTokenUseMiddleware refuses a request whose token ended while it waited
+// behind another operation, and marks the token as in use until the request is
+// done. An account merge waits for that, so that the request sees the accounts
+// that its token was issued for.
+func (s *Server) agentTokenUseMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if grant := s.requestAuthentication(r).Grant; grant != nil && s.agentGrants != nil {
+			done, ok := s.agentGrants.Use(grant.ID)
+			if !ok {
+				writeAPIHTTPError(w, newAPIHTTPError(http.StatusUnauthorized, "unauthorized", "The agent token is no longer valid"))
+				return
+			}
+			defer done()
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// refuseCalendarEvent answers a request for a calendar event that the grant does
+// not let the agent read as an event, and reports whether it did.
+func (s *Server) refuseCalendarEvent(w http.ResponseWriter, r *http.Request, messageType string) bool {
+	grant := s.requestAuthentication(r).Grant
+	if messageType != gcal.MessageTypeCalendarEvent || grant == nil || grant.HasPermission(agentgrant.PermissionCalendarEventRead) {
+		return false
+	}
+	writeAPIHTTPError(w, agentReadDenied(agentgrant.PermissionCalendarEventRead))
+	return true
 }
 
 func (s *Server) agentObjectSourceAllowed(r *http.Request, sourceID int64) bool {
@@ -172,6 +202,14 @@ func installAgentReadScope(r *http.Request, allowed []int64, incoming map[int64]
 	*r = *r.WithContext(context.WithValue(ctx, agentReadScopeKey{}, scope))
 }
 
+func resolveAgentReadScope(r *http.Request, st CLIStore, bySourceID bool) (cliScope, error) {
+	q := r.URL.Query()
+	if bySourceID {
+		return resolveCLIReadScope(r, st, q.Get("account"), q.Get("collection"))
+	}
+	return resolveCLIStatsScope(r.Context(), st, q.Get("account"), q.Get("collection"))
+}
+
 func (s *Server) authorizeAgentRead(r *http.Request, operation string, grant *agentgrant.Grant, permission agentgrant.Permission, indexGeneration uint64, indexComplete bool) *apiHTTPError {
 	resolver, ok := s.store.(operationSourceLister)
 	if !ok {
@@ -226,20 +264,31 @@ func (s *Server) authorizeAgentRead(r *http.Request, operation string, grant *ag
 		installAgentReadScope(r, allowed, incoming, agentReadScope{ids: allowed})
 		return nil
 	}
-	requested := []int64(nil)
+	single, hasSingle, err := queryInt64(r, "source_id")
+	if err != nil {
+		return newAPIHTTPError(400, "invalid_source", err.Error())
+	}
+	if !hasSingle && r.URL.Query().Has("source_id") {
+		return newAPIHTTPError(400, "invalid_source", "source_id must not be empty")
+	}
+	ids, hasMultiple, err := queryInt64s(r, "source_ids")
+	if err != nil {
+		return newAPIHTTPError(400, "invalid_source", err.Error())
+	}
+	var requested []int64
+	bySourceID := operation == "searchCLI" && hasSingle && !hasMultiple
 	var resolved cliScope
 	q := r.URL.Query()
-	if q.Get("account") != "" || q.Get("collection") != "" {
+	if q.Get("account") != "" || q.Get("collection") != "" || bySourceID {
 		st, apiErr := s.cliStore()
 		if apiErr != nil {
 			return apiErr
 		}
-		scope, err := resolveCLIStatsScope(r.Context(), bindCLIStoreContext(r.Context(), st), q.Get("account"), q.Get("collection"))
+		scope, err := resolveAgentReadScope(r, bindCLIStoreContext(r.Context(), st), bySourceID)
 		if err != nil {
 			return agentReadDenied(permission)
 		}
-		resolved = scope
-		requested = scope.sourceIDs()
+		resolved, requested = scope, scope.sourceIDs()
 		if requested == nil {
 			requested = []int64{}
 		}
@@ -249,14 +298,6 @@ func (s *Server) authorizeAgentRead(r *http.Request, operation string, grant *ag
 				return agentReadDenied(permission)
 			}
 		}
-	}
-	single, hasSingle, err := queryInt64(r, "source_id")
-	if err != nil {
-		return newAPIHTTPError(400, "invalid_source", err.Error())
-	}
-	ids, hasMultiple, err := queryInt64s(r, "source_ids")
-	if err != nil {
-		return newAPIHTTPError(400, "invalid_source", err.Error())
 	}
 	if hasMultiple || hasSingle {
 		// Match appendSourceFilter: plural IDs override the validated scalar.

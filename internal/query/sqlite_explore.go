@@ -194,6 +194,11 @@ func (e *LiveExploreEngine) Explore(ctx context.Context, request ExploreRequest)
   SELECT entry_key, entry_kind, anchor_id, conversation_id, source_id, MAX(order_at) AS order_at
   FROM entry_classified GROUP BY entry_key, entry_kind, anchor_id, conversation_id, source_id
  )`
+	if request.CollectScopeCounts != nil && len(request.Context.ConversationScope) != 0 {
+		if err := request.collectScopeCounts(ctx, e.queryContext, grouped, "entry_keys", args); err != nil {
+			return nil, err
+		}
+	}
 	countSQL := grouped + ` SELECT COUNT(*) FROM entry_keys`
 	keysSQL := grouped + ` SELECT entry_key, entry_kind, anchor_id, conversation_id, COUNT(*) OVER () FROM entry_keys
  ORDER BY ` + exploreEntryOrder(request, "", "order_at") + ` LIMIT ? OFFSET ?`
@@ -472,7 +477,7 @@ func buildSQLiteExplorePageSQL(pageMailboxState string, values []string) string 
  COALESCE(m.snippet, ''),
  '[]', '[]', NULL, 0, 0, 0, 0,
  COALESCE(mailbox.inbox_state, 'unknown'), COALESCE(mailbox.read_state, 'unknown'),
- 0, ?, NULL, COALESCE(senders.sender_label, ''), ''
+ 0, ?, NULL, COALESCE(senders.sender_label, ''), senders.sender_participant_id, ''
  FROM page p JOIN messages m ON m.id = p.anchor_id
  JOIN sources s ON s.id = m.source_id LEFT JOIN conversations c ON c.id = m.conversation_id
  LEFT JOIN page_senders senders ON senders.sender_message_id = p.anchor_id

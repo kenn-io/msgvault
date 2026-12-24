@@ -35,6 +35,10 @@ func EmailInviteSQL(messageType, sourceType, archiveOnly string) string {
 // tasks or journal entries.
 var ErrNoEvent = errors.New("calendar has no VEVENT")
 
+// maxRetainedICSBytes bounds what one calendar's events retain together. Each
+// event of a larger file repeats the shared calendar lines.
+var maxRetainedICSBytes = 256 << 20
+
 // ICSMetadata records the accepted revision independently of the retained raw.
 type ICSMetadata struct {
 	Status   string    `json:"status,omitempty"`
@@ -167,6 +171,7 @@ func parseICS(raw []byte, method, calendarZone string, retainedCancellation bool
 			zoneComponents = append(zoneComponents, comp)
 		}
 	}
+	retainedBytes := 0
 	for index, event := range events {
 		comp := event.Component
 		loc, err := LoadZone(calendarZone)
@@ -178,6 +183,9 @@ func parseICS(raw []byte, method, calendarZone string, retainedCancellation bool
 			retained, err = encodeICSEvent(cal, icsEventZoneComponents(zoneComponents, comp, calendarZone), comp, calendarZone)
 			if err != nil {
 				return nil, fmt.Errorf("retain VEVENT %d: %w", index+1, err)
+			}
+			if retainedBytes += len(retained); retainedBytes > maxRetainedICSBytes {
+				return nil, fmt.Errorf("calendar is too large: its events retain more than %d bytes", maxRetainedICSBytes)
 			}
 		}
 		if err := normalizeICSParams(comp.Props); err != nil {
@@ -213,17 +221,35 @@ func icsMethod(cal *ical.Calendar, method string) (string, error) {
 }
 
 func propText(props ical.Props, name string) (string, error) {
-	text, err := props.Text(name)
+	prop := props.Get(name)
+	if prop == nil {
+		return "", nil
+	}
+	parts, err := prop.TextList()
 	if err != nil {
 		return "", fmt.Errorf("%s: %w", name, err)
+	}
+	text := parts[0]
+	switch name {
+	case "UID", "SUMMARY", "LOCATION", "DESCRIPTION":
+		// These fields contain one string, even when the sender left commas unescaped.
+		text = strings.Join(parts, ",")
 	}
 	return textutil.ReplaceNUL(text), nil
 }
 
-// Resolve Windows IDs and libical's prefixed IANA names.
+var icsDates = regexp.MustCompile(`^[0-9]{8}(,[0-9]{8})*$`)
+
+// Normalize bare dates and resolve Windows IDs and libical's prefixed IANA names.
 func normalizeICSParams(props ical.Props) error {
 	for name, values := range props {
 		for i, prop := range values {
+			switch name {
+			case "DTSTART", "DTEND", "RECURRENCE-ID", "RDATE", "EXDATE":
+				if prop.Params.Get("VALUE") == "" && icsDates.MatchString(prop.Value) {
+					prop.Params.Set("VALUE", "DATE")
+				}
+			}
 			zone := normalizeICSZone(prop.Params.Get("TZID"))
 			parsedTime := (name == "DTSTART" || name == "DTEND" || name == "RECURRENCE-ID" || name == "DTSTAMP") && i == 0 && prop.ValueType() != ical.ValueDate && !strings.HasSuffix(prop.Value, "Z")
 			if zone != "" && !parsedTime {
@@ -520,7 +546,8 @@ func parseICSEvent(comp *ical.Component, method string, loc *time.Location, reta
 	if err != nil {
 		return ICSComponent{}, fmt.Errorf("DTSTAMP: %w", err)
 	}
-	// Stored projections encode instants as JSON, which allows years 0 to 9999.
+	// Stored projections encode instants as JSON, which allows years up to 9999,
+	// and PostgreSQL dates have no year 0.
 	instants := []time.Time{stamp}
 	if e.Start != nil {
 		instants = append(instants, *e.Start)
@@ -529,11 +556,17 @@ func parseICSEvent(comp *ical.Component, method string, loc *time.Location, reta
 		instants = append(instants, *e.End)
 	}
 	if e.Original != nil {
-		instants = append(instants, e.Original.Instant)
+		original := e.Original.Instant
+		if e.Original.AllDay {
+			if original, err = time.Parse(time.DateOnly, e.Original.Date); err != nil {
+				return ICSComponent{}, fmt.Errorf("RECURRENCE-ID: %w", err)
+			}
+		}
+		instants = append(instants, original)
 	}
 	for _, instant := range instants {
-		if year := instant.UTC().Year(); year < 0 || year > 9999 {
-			return ICSComponent{}, errors.New("event time is outside years 0 to 9999")
+		if year := instant.UTC().Year(); year < 1 || year > 9999 {
+			return ICSComponent{}, errors.New("event time is outside years 1 to 9999")
 		}
 	}
 	c.Event, c.Stamp = e, stamp

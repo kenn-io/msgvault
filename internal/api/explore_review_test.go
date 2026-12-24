@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/explorecatalog"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
@@ -584,18 +585,20 @@ func TestExploreHybridLowercasesSubjectTermsForBoost(t *testing.T) {
 		"subject-boost terms must be lowercased to match lowercased subjects")
 }
 
-func TestExploreFullTextSourceFilterFindsMatchesBeyondUnfilteredCap(t *testing.T) {
-	t.Parallel()
-	assertions := assert.New(t)
+// All three messages match "alpha". Use the same source and conversation
+// IDs as exploreFixtureDefaultMessages so either filter can narrow the search.
+func newScopedFullTextServer(t *testing.T) (*Server, *store.Store) {
+	t.Helper()
 	requirements := require.New(t)
 	st := testutil.NewSQLiteTestStore(t)
 	sourceA, err := st.GetOrCreateSource("gmail", "archive-a@example.com")
 	requirements.NoError(err)
 	sourceB, err := st.GetOrCreateSource("imap", "archive-b@example.com")
 	requirements.NoError(err)
-	conversationA, err := st.EnsureConversation(t.Context(), sourceA.ID, "thread-a", "Thread A")
-	requirements.NoError(err)
-	conversationB, err := st.EnsureConversation(t.Context(), sourceB.ID, "thread-b", "Thread B")
+	_, err = st.DB().ExecContext(t.Context(), `INSERT INTO conversations
+		(id, source_id, source_conversation_id, conversation_type) VALUES
+		(101, 1, 'thread-a', 'email_thread'), (102, 1, 'thread-b', 'email_thread'),
+		(103, 2, 'thread-c', 'email_thread')`)
 	requirements.NoError(err)
 	messages := []struct {
 		sourceID       int64
@@ -603,9 +606,9 @@ func TestExploreFullTextSourceFilterFindsMatchesBeyondUnfilteredCap(t *testing.T
 		sourceMessage  string
 		sentAt         time.Time
 	}{
-		{sourceA.ID, conversationA, "m1", time.Date(2026, 7, 18, 10, 0, 0, 0, time.UTC)},
-		{sourceA.ID, conversationA, "m2", time.Date(2026, 7, 18, 11, 0, 0, 0, time.UTC)},
-		{sourceB.ID, conversationB, "m3", time.Date(2026, 7, 18, 9, 0, 0, 0, time.UTC)},
+		{sourceA.ID, 101, "m1", time.Date(2026, 7, 18, 10, 0, 0, 0, time.UTC)},
+		{sourceA.ID, 102, "m2", time.Date(2026, 7, 18, 11, 0, 0, 0, time.UTC)},
+		{sourceB.ID, 103, "m3", time.Date(2026, 7, 18, 9, 0, 0, 0, time.UTC)},
 	}
 	const sharedBody = "alpha shared message body"
 	for i, message := range messages {
@@ -623,8 +626,18 @@ func TestExploreFullTextSourceFilterFindsMatchesBeyondUnfilteredCap(t *testing.T
 	requirements.NoError(err)
 	srv := NewServerWithOptions(ServerOptions{
 		Config: &config.Config{Server: config.ServerConfig{APIPort: 8080}}, Store: st,
-		Engine: newExploreDuckDBFixture(t), Logger: testLogger(),
+		Engine: newExploreDuckDBFixture(t), SavedViewStore: st, Logger: testLogger(),
 	})
+	// Cleanup runs after t.Context() is canceled.
+	t.Cleanup(func() { require.NoError(t, srv.Shutdown(context.WithoutCancel(t.Context()))) })
+	return srv, st
+}
+
+func TestExploreFullTextSourceFilterFindsMatchesBeyondUnfilteredCap(t *testing.T) {
+	t.Parallel()
+	assertions := assert.New(t)
+	requirements := require.New(t)
+	srv, _ := newScopedFullTextServer(t)
 	srv.lexicalCandidateCap = 2
 
 	unfiltered := postExploreJSON(t, srv, "/api/v1/explore", `{"query":"alpha","search_mode":"full_text"}`)
@@ -715,6 +728,8 @@ func TestExploreFullTextMailingListFiltersFindMatchesBeyondUnfilteredCap(t *test
 
 func TestApplyLexicalFilterPushdown(t *testing.T) {
 	t.Parallel()
+	rooms := []explorecatalog.ScopeValue{{ID: 101}, {ID: 102}}
+	sources := []explorecatalog.ScopeValue{{ID: 1, IsSource: true}, {ID: 2, IsSource: true}}
 	afterFilter := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	beforeFilter := time.Date(2026, 7, 1, 0, 0, 0, 0, time.UTC)
 	afterQuery := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
@@ -745,6 +760,13 @@ func TestApplyLexicalFilterPushdown(t *testing.T) {
 			filters:   query.Context{SourceIDs: []int64{2}},
 			matchable: false,
 			want:      search.Query{AccountIDs: []int64{}},
+		},
+		{
+			name:      "scope preserves both query restrictions",
+			parsed:    search.Query{AccountIDs: []int64{1, 2, 3}, ConversationIDs: []int64{103}},
+			filters:   query.Context{SourceIDs: []int64{2, 3}, ConversationScope: append(sources, rooms...)},
+			matchable: true,
+			want:      search.Query{AccountIDs: []int64{2, 3}, ConversationIDs: []int64{103}, ConversationScope: append(sources, rooms...)},
 		},
 		{
 			name:      "message type filter lowercases and intersects",

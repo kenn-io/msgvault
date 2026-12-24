@@ -68,6 +68,10 @@ Scope:
   (no flag)             Dedup runs per-account independently for every
                         account. Source boundaries are never crossed.
 
+For Beeper chat backfills, use --account <name> --across-conversations --dry-run
+to review matching conversation pairs. Apply with --yes and one or more
+--pair tokens from that preview. Only archive-only copies are hidden.
+
 Use --dry-run to scan and report without writing anything.
 Use --content-hash to also group messages by normalized raw MIME when
 Message-ID matching is insufficient.
@@ -92,9 +96,14 @@ var (
 	dedupPlanFingerprint      string
 	dedupSourcePlans          []string
 	dedupSourceID             int64
+	dedupAcrossConversations  bool
+	dedupChatPairs            []string
 )
 
 func runDeduplicate(cmd *cobra.Command, _ []string) error {
+	if err := validateChatDeduplicateFlags(); err != nil {
+		return err
+	}
 	state := invocationFromCommand(cmd)
 	if state == nil || state.cfg == nil {
 		return errors.New("configuration is unavailable")
@@ -108,7 +117,16 @@ func runDeduplicate(cmd *cobra.Command, _ []string) error {
 		return runDeduplicateInteractiveHTTP(cmd)
 	}
 
-	st, cleanup, err := openWritableStoreAndInitForInvocation(cmd.Context(), state)
+	var st *store.Store
+	var cleanup func()
+	var err error
+	if dedupAcrossConversations && dedupDryRun {
+		st, cleanup, err = openReadOnlyStoreForInvocation(cmd.Context(), state)
+	} else if dedupAcrossConversations {
+		st, cleanup, err = openInitializedStoreForInvocation(cmd.Context(), state)
+	} else {
+		st, cleanup, err = openWritableStoreAndInitForInvocation(cmd.Context(), state)
+	}
 	if err != nil {
 		return err
 	}
@@ -117,9 +135,12 @@ func runDeduplicate(cmd *cobra.Command, _ []string) error {
 	// dbPath is the on-disk filesystem path used by VACUUM INTO
 	// backup; resolving it now also rejects non-file DSNs (e.g.
 	// postgres://) up-front rather than at the first backup attempt.
-	dbPath, err := cfg.DatabasePath()
-	if err != nil {
-		return fmt.Errorf("resolve database path: %w", err)
+	var dbPath string
+	if len(dedupUndo) == 0 && (!dedupAcrossConversations || (!dedupDryRun && !dedupNoBackup)) {
+		dbPath, err = cfg.DatabasePath()
+		if err != nil {
+			return fmt.Errorf("resolve database path: %w", err)
+		}
 	}
 
 	deletionsDir := filepath.Join(cfg.Data.DataDir, "deletions")
@@ -137,7 +158,7 @@ func runDeduplicate(cmd *cobra.Command, _ []string) error {
 		for _, batchID := range dedupUndo {
 			restored, stillRunning, err := engine.Undo(cmd.Context(), batchID)
 			// Undo is best-effort: database rows may have been restored
-			// even if cancelling pending manifests failed. Always report
+			// even if cancelling deletion manifests failed. Always report
 			// the restored count and any still-running manifests before
 			// continuing so the user isn't left thinking the undo did
 			// nothing. Errors aggregate across batches so a failure on
@@ -147,13 +168,21 @@ func runDeduplicate(cmd *cobra.Command, _ []string) error {
 			allStillRunning = append(allStillRunning, stillRunning...)
 			if err != nil {
 				fmt.Fprintf(os.Stderr,
-					"\nError cancelling one or more pending manifests "+
+					"\nError cancelling one or more deletion manifests "+
 						"for batch %q:\n  %v\n", batchID, err)
 				undoErrs = append(undoErrs, fmt.Errorf("undo dedup %q: %w", batchID, err))
 			}
 		}
 		printStillRunningWarning(allStillRunning)
 		return errors.Join(undoErrs...)
+	}
+
+	if dedupAcrossConversations {
+		sourceID, err := resolveChatDeduplicateSourceID(cmd.Context(), st, dedupAccount)
+		if err != nil {
+			return err
+		}
+		return runDeduplicateChat(cmd, st, dbPath, sourceID)
 	}
 
 	var preferenceWarnings io.Writer = os.Stderr
@@ -1121,6 +1150,8 @@ func printStillRunningWarning(ids []string) {
 
 func init() {
 	rootCmd.AddCommand(deduplicateCmd)
+	deduplicateCmd.Flags().BoolVar(&dedupAcrossConversations, "across-conversations", false, "Preview or hide reviewed exact Beeper chat duplicates across conversations")
+	deduplicateCmd.Flags().StringArrayVar(&dedupChatPairs, "pair", nil, "Reviewed archive:live:fingerprint token (repeatable)")
 	deduplicateCmd.Flags().BoolVar(&dedupDryRun, "dry-run", false,
 		"Scan and report only; do not modify data")
 	deduplicateCmd.Flags().BoolVar(&dedupNoBackup, "no-backup", false,
@@ -1179,4 +1210,7 @@ func init() {
 	deduplicateCmd.MarkFlagsMutuallyExclusive("undo", "content-hash")
 	deduplicateCmd.MarkFlagsMutuallyExclusive("undo", "no-backup")
 	deduplicateCmd.MarkFlagsMutuallyExclusive("undo", "yes")
+	for _, flag := range []string{"collection", "content-hash", "prefer", "delete-dups-from-source-server", "undo"} {
+		deduplicateCmd.MarkFlagsMutuallyExclusive("across-conversations", flag)
+	}
 }

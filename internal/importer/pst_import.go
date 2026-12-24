@@ -122,7 +122,7 @@ const defaultMaxPstMessageBytes int64 = 128 << 20 // 128 MiB
 func ImportPst(
 	ctx context.Context, st *store.Store, pstPath string, opts PstImportOptions,
 ) (retSummary *PstImportSummary, retErr error) {
-	return importPstWithBatchSize(ctx, st, pstPath, opts, 200)
+	return importPstWithBatchSize(ctx, st, pstPath, opts, mailBatchSize)
 }
 
 func importPstWithBatchSize(
@@ -198,11 +198,11 @@ func importPstWithBatchSize(
 	// Set display name to the PST filename so it appears in list-accounts / get_stats.
 	pstBase := filepath.Base(absPath)
 	if !src.DisplayName.Valid || src.DisplayName.String == "" {
-		if err := st.UpdateSourceDisplayNameContext(ctx, src.ID, pstBase); err != nil {
-			log.Warn("failed to set source display name", "error", err)
-		} else {
+		if err := st.UpdateSourceDisplayNameContext(ctx, src.ID, pstBase); err == nil {
 			src.DisplayName.Valid = true
 			src.DisplayName.String = pstBase
+		} else if !isImportCancellation(ctx, err) {
+			log.Warn("failed to set source display name", "error", err)
 		}
 	}
 
@@ -434,7 +434,7 @@ func importPstWithBatchSize(
 	}
 
 	// Batching constants (same as MBOX/EMLX importers).
-	const batchBytes = 32 << 20 // 32 MiB
+	batchSize = min(batchSize, opts.CheckpointInterval)
 
 	type pendingPstMessage struct {
 		Raw         []byte
@@ -466,6 +466,67 @@ func importPstWithBatchSize(
 			summary.Errors++
 			log.Warn("failed to save checkpoint", "error", err)
 		}
+	}
+
+	// A clean batch commits the threading facts with the messages. Repairs,
+	// incomplete reads, and downloads still need per-message saving markers.
+	saveNew := func(existing, withRaw map[string]int64) []bool {
+		if retryArchive || opts.IngestFunc != nil || opts.RemoteImages != nil {
+			return nil
+		}
+		batch := make([]*store.MessagePersistData, 0, len(pending))
+		seen := make(map[string]bool)
+		saved := make([]bool, len(pending))
+		for i, p := range pending {
+			if ctx.Err() != nil {
+				return nil
+			}
+			if _, archived := existing[p.SourceMsgID]; archived || seen[p.SourceMsgID] {
+				continue
+			}
+			seen[p.SourceMsgID] = true
+			if p.AttachmentKind != "" {
+				continue
+			}
+			var labels []int64
+			if p.LabelID != 0 {
+				labels = []int64{p.LabelID}
+			}
+			data, err := prepareMailSnapshot(ctx, st, src.ID, opts.Identifier, opts.AttachmentsDir, labels, p.SourceMsgID, p.RawHash, p.Raw, p.FallbackDate, log, "", opts.RelayedSenders)
+			if err != nil {
+				continue
+			}
+			headers, key := pstThreadHeaders(p.Raw)
+			if headers.MessageID != data.Message.RFC822MessageID.String {
+				continue
+			}
+			metadata, err := store.EmailThreadMetadata(headers.InReplyTo, key)
+			if err != nil {
+				continue
+			}
+			if metadata.Valid {
+				data.Metadata = &metadata
+			}
+			batch = append(batch, data)
+			saved[i] = true
+		}
+		if len(batch) == 0 {
+			return nil
+		}
+		ids, err := st.PersistMessagesContext(ctx, batch)
+		if err != nil {
+			if ctx.Err() == nil {
+				log.Warn("failed to save PST batch; retrying individually", "error", err)
+			}
+			return nil
+		}
+		summary.MessagesProcessed += int64(len(batch))
+		summary.MessagesAdded += int64(len(batch))
+		// Later copies in this group must see the newly archived message.
+		for i, data := range batch {
+			withRaw[data.Message.SourceMessageID] = ids[i]
+		}
+		return saved
 	}
 
 	flushPending := func() (stop bool) {
@@ -511,7 +572,17 @@ func importPstWithBatchSize(
 			stopAt(0)
 			return true
 		}
+		before := cp.MessagesProcessed
+		var saved []bool
+		if errAny == nil && errWithRaw == nil {
+			saved = saveNew(existingAny, existingWithRaw)
+		}
 		for i, p := range pending {
+			if saved != nil && saved[i] {
+				cp.MessagesProcessed++
+				cp.MessagesAdded++
+				continue
+			}
 			if ctx.Err() != nil {
 				stopAt(i)
 				return true
@@ -555,9 +626,6 @@ func importPstWithBatchSize(
 					if err := st.AddMessageLabels(context.WithoutCancel(ctx), existingID, []int64{p.LabelID}); err != nil {
 						log.Warn("add labels to existing message", "error", err)
 					}
-				}
-				if cp.MessagesProcessed%int64(opts.CheckpointInterval) == 0 {
-					saveCp(p.FolderIndex, p.FolderPath, p.MsgIndex)
 				}
 				continue
 			}
@@ -664,10 +732,10 @@ func importPstWithBatchSize(
 				cp.MessagesAdded++
 				summary.MessagesAdded++
 			}
-
-			if cp.MessagesProcessed%int64(opts.CheckpointInterval) == 0 {
-				saveCp(p.FolderIndex, p.FolderPath, p.MsgIndex)
-			}
+		}
+		if interval := int64(opts.CheckpointInterval); before/interval != cp.MessagesProcessed/interval {
+			last := pending[len(pending)-1]
+			saveCp(last.FolderIndex, last.FolderPath, last.MsgIndex)
 		}
 
 		clear(pending)
@@ -775,17 +843,17 @@ func importPstWithBatchSize(
 			}
 
 			attachments, err := readPstAttachments(msg, opts.MaxMessageBytes)
-			attachmentKind := ""
-			if errors.Is(err, pstreader.ErrAttachmentsOverLimit) {
-				attachmentKind = "pst_attachments_too_large"
-			} else if err != nil {
-				attachmentKind = "pst_attachments_unreadable"
+			attachmentKind := pstAttachmentFailure(err)
+			if attachmentKind != "" && attachmentKind != "pst_attachments_too_large" {
 				log.Warn("read attachments failed", "entry_id", entry.EntryID, "error", err)
-				// Continue without attachments rather than skipping the message.
-				attachments = nil
 			}
 
 			raw, err := pstreader.BuildRFC5322(entry, attachments)
+			if err == nil && attachmentKind != "" && len(attachments) > 0 && opts.MaxMessageBytes > 0 && int64(len(raw)) > opts.MaxMessageBytes {
+				// MIME encoding can push a partial read over the limit. Keep the message text.
+				attachments, attachmentKind = nil, strings.Replace(attachmentKind, "_unreadable", "_mixed", 1)
+				raw, err = pstreader.BuildRFC5322(entry, nil)
+			}
 			if err != nil {
 				if !archivedComplete() {
 					omit(sourceMsgID, failureKind("pst_build_failed", attachmentKind), where)
@@ -832,7 +900,7 @@ func importPstWithBatchSize(
 			})
 			pendingBytes += int64(len(raw))
 
-			if len(pending) >= batchSize || pendingBytes >= batchBytes {
+			if len(pending) >= batchSize || pendingBytes >= mailBatchBytes {
 				if stop := flushPending(); stop {
 					summary.HardErrors = hardErrors
 					return summary, nil
@@ -936,6 +1004,19 @@ var readPstAttachments = pstreader.ReadAttachments
 // extractPstMessage lets tests fail message body extraction, which a sound PST fixture can't.
 var extractPstMessage = pstreader.ExtractMessage
 
+func pstAttachmentFailure(err error) string {
+	if err == nil {
+		return ""
+	}
+	if !errors.Is(err, pstreader.ErrAttachmentsOverLimit) {
+		return "pst_attachments_unreadable"
+	}
+	if joined, ok := err.(interface{ Unwrap() []error }); ok && len(joined.Unwrap()) > 1 {
+		return "pst_attachments_mixed"
+	}
+	return "pst_attachments_too_large"
+}
+
 // pstOmissionReasons gives the reason the import summary shows for each omission kind.
 var pstOmissionReasons = map[string]string{
 	"pst_ingest":                  "couldn't save the message",
@@ -945,7 +1026,8 @@ var pstOmissionReasons = map[string]string{
 	"pst_build_failed":            "couldn't convert the message",
 	"pst_too_large":               "the message is over the size limit",
 	"pst_attachments_too_large":   "some attachments are over the size limit",
-	"pst_attachments_unreadable":  "couldn't read the attachments",
+	"pst_attachments_unreadable":  "couldn't read some attachments",
+	"pst_attachments_mixed":       "couldn't read some attachments; others are over the size limit",
 	"pst_folder_unreadable":       "couldn't read the folder's messages",
 	"pst_folders_unreadable":      "couldn't read its folders",
 	"pst_subfolders_unreadable":   "couldn't read its subfolders",

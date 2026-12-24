@@ -171,7 +171,7 @@ func markConversationPolicyActivitySinceWith(q querier, conversationID, messageI
 	sinceVal := conversationPolicyActivityDirtySincePrefix + token + ":" + strconv.FormatInt(messageID, 10)
 	_, err := q.Exec(`INSERT INTO archive_metadata(key,value)
  SELECT ? || CAST(c.id AS TEXT),? FROM conversations c JOIN sources src ON src.id=c.source_id
- WHERE c.id=? AND src.source_type IN ('beeper','slack','slackdump','discord','teams')
+ WHERE c.id=`+bigintParam+` AND src.source_type IN ('beeper','slack','slackdump','discord','teams')
  ON CONFLICT(key) DO UPDATE SET value=CASE
    WHEN `+dirtyIsTierSQL+` THEN excluded.value
    WHEN `+dirtyIsSinceSQL+` THEN CASE

@@ -7,12 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
 	"go.kenn.io/msgvault/internal/deletion"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/search"
 )
 
 // stageDeletionSampleSize caps the dry-run Gmail-ID preview.
@@ -101,8 +103,7 @@ type StageDeletionRequest struct {
 
 // StageDeletionResponse covers both dry-run (200) and create (201).
 // MessageCount is the staged subset. MatchedCount and SkippedCount are
-// reported for reviewed selections, where the match set may contain items
-// no source supports deleting.
+// reported for reviewed selections and explicit ID lists.
 type StageDeletionResponse struct {
 	DryRun         bool                      `json:"dry_run"`
 	MessageCount   int                       `json:"message_count"`
@@ -117,6 +118,7 @@ type StageDeletionResponse struct {
 
 // DeletionManifestSummary is one row of GET /api/v1/deletions.
 type DeletionManifestSummary struct {
+	Succeeded    *int      `json:"succeeded,omitempty"`
 	ID           string    `json:"id"`
 	Status       string    `json:"status"`
 	CreatedAt    time.Time `json:"created_at"`
@@ -208,8 +210,17 @@ func (s *Server) handleStageDeletion(w http.ResponseWriter, r *http.Request) {
 			writeAPIHTTPError(w, httpErr)
 			return
 		}
+		if req.Filter.isEmpty() {
+			// The resolver returns each message once, even for repeated IDs.
+			matched = len(slices.Compact(slices.Sorted(slices.Values(req.MessageIDs))))
+		}
 	}
 	if len(targets) == 0 {
+		if matched > 0 {
+			writeError(w, http.StatusBadRequest, "no_messages_matched",
+				fmt.Sprintf("Skipped %d: not found, already deleted, or not deletable from their source (such as chats, meetings, or mail from other sources)", matched))
+			return
+		}
 		writeError(w, http.StatusBadRequest, "no_messages_matched", "No messages matched the given criteria")
 		return
 	}
@@ -328,6 +339,35 @@ func (c *deletionOperationClaim) commit() { c.state.commitOperation(c.token) }
 
 func (c *deletionOperationClaim) rollback() { c.state.rollbackOperation(c.token) }
 
+// requireCompleteSearchIndex refuses to choose deletion targets by text while
+// messages may be missing from the full-text index. A message that is not
+// indexed also escapes an excluded word, so it would be staged by mistake.
+func (s *Server) requireCompleteSearchIndex(w http.ResponseWriter, r *http.Request) bool {
+	cliStore, apiErr := s.cliStore()
+	if apiErr != nil {
+		writeAPIHTTPError(w, apiErr)
+		return false
+	}
+	if s.ensureCLISearchIndexAsync(bindCLIStoreContext(r.Context(), cliStore), true) == "" {
+		return true
+	}
+	writeIncompleteSearchIndex(w)
+	return false
+}
+
+func writeIncompleteSearchIndex(w http.ResponseWriter) {
+	writeError(w, http.StatusConflict, "search_index_incomplete",
+		"The full-text search index is still being checked or rebuilt, so this search could choose the wrong messages. Try again when it finishes. If this does not go away, look for an index error in the daemon log.")
+}
+
+// watchSearchIndex returns a function that reports whether the full-text index
+// was complete when the watch began and has not been rebuilt since.
+func (s *Server) watchSearchIndex() func() bool {
+	generation := s.ftsRebuildGen.Load()
+	complete := generation%2 == 0 && s.ftsIndexComplete.Load()
+	return func() bool { return complete && generation == s.ftsRebuildGen.Load() }
+}
+
 // resolveAuthorizedDeletionSelection validates the reviewed selection
 // against the preflight grant without consuming it; the returned claim
 // lets the caller reserve/commit/rollback the token around manifest
@@ -366,8 +406,24 @@ func (s *Server) resolveAuthorizedDeletionSelection(
 		}
 		predicate.request.CandidateSnapshotID = selection.CandidateSnapshotID
 	}
-	searchSpec, _, resolved := s.resolveExploreSearch(r.Context(), w, predicate.request)
+	// Rows picked one by one do not depend on what the index is missing.
+	parsed := search.ParseWithOR(predicate.request.Query, predicate.request.SearchMode == exploreSearchModeFullText)
+	usesIndex := selection.Mode == "all_matching" && parsed.HasAnyTextTerms()
+	if predicate.request.SearchMode == exploreSearchModeSemantic {
+		// Ranking by meaning uses the index only to leave out excluded words.
+		usesIndex = usesIndex && len(parsed.Exclude.TextTerms) > 0
+	}
+	usesIndex = usesIndex && predicate.request.SearchMode != ""
+	if usesIndex && !s.requireCompleteSearchIndex(w, r) {
+		return nil, nil, 0, false
+	}
+	indexIntact := s.watchSearchIndex()
+	searchSpec, _, resolved := s.resolveExploreSearchWith(r.Context(), w, predicate.request, usesIndex)
 	if !resolved || !requireCompleteCandidatePool(w, searchSpec) {
+		return nil, nil, 0, false
+	}
+	if usesIndex && !indexIntact() {
+		writeIncompleteSearchIndex(w)
 		return nil, nil, 0, false
 	}
 	predicate.query.Search = searchSpec
@@ -510,7 +566,7 @@ func (s *Server) handleListDeletions(w http.ResponseWriter, r *http.Request) {
 	}
 	summaries := make([]DeletionManifestSummary, 0, len(manifests))
 	for _, m := range manifests {
-		summaries = append(summaries, DeletionManifestSummary{
+		summary := DeletionManifestSummary{
 			ID:           m.ID,
 			Status:       string(m.Status),
 			CreatedAt:    m.CreatedAt,
@@ -518,7 +574,11 @@ func (s *Server) handleListDeletions(w http.ResponseWriter, r *http.Request) {
 			Description:  m.Description,
 			Account:      m.Filters.Account,
 			MessageCount: len(m.GmailIDs),
-		})
+		}
+		if m.Status == deletion.StatusFailed && m.Execution != nil {
+			summary.Succeeded = &m.Execution.Succeeded
+		}
+		summaries = append(summaries, summary)
 	}
 	sort.SliceStable(summaries, func(i, j int) bool {
 		return summaries[i].CreatedAt.After(summaries[j].CreatedAt)
@@ -576,7 +636,7 @@ func (s *Server) handleCancelDeletion(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to load deletion manifest")
 		return
 	}
-	if status != deletion.StatusPending && status != deletion.StatusInProgress {
+	if status != deletion.StatusPending && status != deletion.StatusInProgress && status != deletion.StatusFailed {
 		writeError(w, http.StatusConflict, "not_cancellable",
 			fmt.Sprintf("deletion manifest %q has status %q and cannot be cancelled", id, status))
 		return

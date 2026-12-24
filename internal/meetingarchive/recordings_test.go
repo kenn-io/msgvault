@@ -68,7 +68,7 @@ func TestRecordingDefaultCapRejectsSparseFileAboveFourGiB(t *testing.T) {
 	must.NoError(os.WriteFile(path, testutil.RecordingWAV(), 0600))
 	file, err := os.OpenFile(path, os.O_WRONLY, 0600)
 	must.NoError(err)
-	must.NoError(file.Truncate(DefaultRecordingMaxBytes + 1))
+	must.NoError(file.Truncate(DefaultRecordingMaxBytes + 1)) //nolint:kennlint // benchtest: sparse file above the size limit
 	must.NoError(file.Close())
 	old := time.Now().Add(-time.Minute)
 	must.NoError(os.Chtimes(path, old, old))

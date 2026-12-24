@@ -31,7 +31,7 @@ func messageAttachmentFlags(t *testing.T, st *store.Store, messageID int64) (boo
 // Not parallel: it replaces the process-wide slog default and SQL log options.
 func TestBackfillInlineMediaCancelAfterReplaceRefreshesFlags(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1.0/chats/19:x@thread.v2/messages/m1/hostedContents/1/$value" {
 			w.Header().Set("Content-Type", "image/png")
 			_, _ = w.Write([]byte("PNGDATA"))
@@ -64,7 +64,7 @@ func TestBackfillInlineMediaCancelAfterReplaceRefreshesFlags(t *testing.T) {
 		return rows > 0
 	})
 
-	client := NewClient(srv.URL+"/v1.0", func(context.Context) (string, error) { return "t", nil }, 50)
+	client := NewClient(srv.URL+"/v1.0", func(context.Context) (string, error) { return "t", nil }, unlimited)
 	sum, _ := NewImporter(st, client).BackfillInlineMedia(ctx, ImportOptions{
 		Email: "me@example.com", AttachmentsDir: t.TempDir(),
 	})
@@ -86,7 +86,7 @@ func TestImportCancelAfterInlineImageRefreshesFlags(t *testing.T) {
 	defer cancel()
 
 	serverURL := ""
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
 		if selfChatAbsent(w, r) {
 			return
 		}
@@ -117,7 +117,7 @@ func TestImportCancelAfterInlineImageRefreshesFlags(t *testing.T) {
 	serverURL = srv.URL
 	defer srv.Close()
 	st := testutil.NewTestStore(t)
-	client := NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50)
+	client := NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited)
 
 	_, err := NewImporter(st, client).Import(ctx, ImportOptions{
 		Email: "me@example.com", IncludeChannels: true, AttachmentsDir: t.TempDir(),
@@ -146,7 +146,7 @@ func TestImportCancelAfterInlineImageRefreshesFlags(t *testing.T) {
 func TestImportCancelAfterInlineImageCommitRefreshesFlags(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
 	serverURL := ""
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(signedIn(func(w http.ResponseWriter, r *http.Request) {
 		if selfChatAbsent(w, r) {
 			return
 		}
@@ -171,7 +171,7 @@ func TestImportCancelAfterInlineImageCommitRefreshesFlags(t *testing.T) {
 	serverURL = srv.URL
 	defer srv.Close()
 	st := testutil.NewTestStore(t)
-	client := NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, 50)
+	client := NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited)
 
 	queryCtx := context.WithoutCancel(t.Context())
 	ctx, cancel := context.WithCancel(t.Context())

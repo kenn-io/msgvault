@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/imessage"
 	"go.kenn.io/msgvault/internal/store"
@@ -55,7 +56,7 @@ func TestBuildCacheAfterIMessageSentinelDates(t *testing.T) {
 	assert.Equal(2, undated)
 	require.NoError(st.Close())
 	analyticsDir := filepath.Join(tmp, "analytics")
-	result, err := buildCache(t.Context(), dbPath, analyticsDir, true)
+	result, err := cachebuild.Build(t.Context(), dbPath, analyticsDir, true)
 	require.NoError(err, "sentinel placeholders must not break identity validation")
 	assert.False(result.Skipped)
 
@@ -98,7 +99,7 @@ func TestReimportClearedIMessageDateRebuildsExistingCache(t *testing.T) {
 	assert.Zero(summary.Skipped)
 	_ = retitleImessageChats(t.Context(), st)
 	require.NoError(st.Close())
-	result, err := buildCache(t.Context(), dbPath, cfg.AnalyticsDir(), true)
+	result, err := cachebuild.Build(t.Context(), dbPath, cfg.AnalyticsDir(), true)
 	require.NoError(err)
 	assert.False(result.Skipped)
 
@@ -139,6 +140,7 @@ func TestReimportClearedIMessageDateRebuildsExistingCache(t *testing.T) {
 }
 
 func TestFinishImessageImportSkipsCacheBuildForPostgres(t *testing.T) {
+	useRealCacheRebuild(t)
 	assert, require := assert.New(t), require.New(t)
 	st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(t.TempDir(), "msgvault.db"))
 	src, err := resolveImessageSource(st)

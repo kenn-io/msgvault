@@ -30,6 +30,7 @@ import (
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/beeper"
 	"go.kenn.io/msgvault/internal/bland"
+	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/carddav"
 	"go.kenn.io/msgvault/internal/circleback"
 	"go.kenn.io/msgvault/internal/cligrammar"
@@ -134,8 +135,8 @@ var runDerivedCacheSubprocess = func(ctx context.Context, analyticsDir string) e
 	if err == nil {
 		return nil
 	}
-	if errors.Is(err, ErrDerivedRefreshRequiresFullBuild) ||
-		strings.Contains(err.Error(), ErrDerivedRefreshRequiresFullBuild.Error()) {
+	if errors.Is(err, cachebuild.ErrDerivedRefreshRequiresFullBuild) ||
+		strings.Contains(err.Error(), cachebuild.ErrDerivedRefreshRequiresFullBuild.Error()) {
 		// Escalate only to repair an existing cache. A derived refresh must
 		// never create a cache that configuration (engine="sql",
 		// auto_build_cache=false, PostgreSQL) deliberately leaves absent;
@@ -212,6 +213,7 @@ func newServeSchedulers(
 }
 
 type serveRuntimeOperationGate interface {
+	Holder() (string, time.Time, bool)
 	StartDrain()
 	Wait(ctx context.Context) error
 }
@@ -322,7 +324,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 	// Open database
 	dbPath := cfg.DatabaseDSN()
 	setStartupPhase("opening archive database")
-	logger.Info("daemon startup step", "step", "open_archive_database", "database", daemonStartupDatabaseLabel(dbPath))
+	logger.Info("daemon startup step", "step", "open_archive_database", "database", cfg.DatabaseLabel())
 	s, err := store.Open(dbPath)
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)
@@ -747,7 +749,9 @@ func runServe(cmd *cobra.Command, args []string) error {
 		if err := sched.AddJob(scheduler.Job{
 			Name: api.TelegramSyncJobName, Schedule: cfg.Telegram.Schedule, Preemptible: true,
 			Run: scheduledSourceRun(func(ctx context.Context) error {
-				return runConfiguredTelegramSync(ctx, s, defaultTelegramAccountSyncer)
+				return runScheduledSource(ctx, attachmentMaint, true, func(ctx context.Context) error {
+					return runConfiguredTelegramSync(ctx, s, defaultTelegramAccountSyncer)
+				})
 			}),
 		}); err != nil {
 			logger.Error("failed to schedule telegram sync", "error", err)
@@ -1196,7 +1200,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 
 	// Start the schedulers
 	sched.Start()
-	beeperEvents := startBeeperEvents(ctx, cfg, sched, beeperJobRegistered, logger)
+	beeperEvents := startBeeperEvents(ctx, cfg, sched, beeperJobRegistered, beeperWakeupWindow, logger)
 	defer beeperEvents.Stop()
 	startSQLiteMaintenanceJob(sched, s, logger)
 	mediaSched.Start()
@@ -1878,11 +1882,38 @@ func listenerPort(ln net.Listener) (int, error) {
 	return port, nil
 }
 
-func daemonStartupDatabaseLabel(dsn string) string {
-	if store.IsPostgresURL(dsn) {
-		return "postgres://<redacted>"
+// withStopCause adds why ctx was canceled to err and keeps err.
+func withStopCause(ctx context.Context, err error) error {
+	if cause := context.Cause(ctx); err != nil && !errors.Is(err, cause) {
+		return errors.Join(cause, err)
 	}
-	return dsn
+	return err
+}
+
+func serveStopContext(ctx context.Context, gate serveRuntimeOperationGate) (context.Context, context.CancelFunc) {
+	deadline := time.Now().Add(serveAPIShutdownTimeout)
+	var active bool
+	if gate != nil {
+		_, _, active = gate.Holder()
+	}
+	if !active {
+		return context.WithTimeout(ctx, serveAPIShutdownTimeout)
+	}
+
+	// Close the listener now, but give the active operation's HTTP
+	// handler time to send its response after it releases the gate.
+	stopCtx, cancel := context.WithCancelCause(ctx)
+	go func() {
+		if gate.Wait(stopCtx) != nil {
+			return
+		}
+		select {
+		case <-stopCtx.Done():
+		case <-time.After(max(time.Until(deadline), time.Second)):
+			cancel(context.DeadlineExceeded)
+		}
+	}()
+	return stopCtx, func() { cancel(nil) }
 }
 
 func shutdownServeRuntime(
@@ -1906,19 +1937,24 @@ func shutdownServeRuntime(
 	shutdownCtx := ctx
 	if !restarting {
 		var shutdownCancel context.CancelFunc
-		shutdownCtx, shutdownCancel = context.WithTimeout(context.Background(), serveAPIShutdownTimeout)
+		shutdownCtx, shutdownCancel = serveStopContext(ctx, gate)
 		defer shutdownCancel()
 	}
-	var shutdownErr error
-	if apiServer != nil {
-		shutdownErr = apiServer.Shutdown(shutdownCtx)
-	}
-
-	_, _ = fmt.Fprintln(out, "Waiting for running syncs to complete...")
 	var schedCtx context.Context
 	if sched != nil {
 		schedCtx = sched.Stop()
 	}
+	if gate != nil {
+		if _, _, active := gate.Holder(); active {
+			_, _ = fmt.Fprintln(out, "Waiting for active archive operations to complete...")
+		}
+	}
+	var shutdownErr error
+	if apiServer != nil {
+		shutdownErr = withStopCause(shutdownCtx, apiServer.Shutdown(shutdownCtx))
+	}
+
+	_, _ = fmt.Fprintln(out, "Waiting for running syncs to complete...")
 	if schedCtx != nil {
 		select {
 		case <-schedCtx.Done():
@@ -1928,7 +1964,6 @@ func shutdownServeRuntime(
 	}
 
 	if gate != nil {
-		_, _ = fmt.Fprintln(out, "Waiting for active archive operations to complete...")
 		if err := gate.Wait(ctx); err != nil {
 			return fmt.Errorf("wait for active archive operations: %w", err)
 		}
@@ -1968,7 +2003,7 @@ func runDaemonSQLQueryWithJobs(
 		}
 		return nil, nil, api.ErrSQLQueryEngineUnavailable
 	}
-	staleness, err := cacheNeedsBuildForServing(ctx, c.DatabaseDSN(), c.AnalyticsDir())
+	staleness, err := cachebuild.NeedsBuildForServing(ctx, c.DatabaseDSN(), c.AnalyticsDir())
 	if err != nil {
 		return nil, nil, fmt.Errorf("inspect analytics cache: %w", err)
 	}
@@ -1996,7 +2031,7 @@ func runDaemonSQLQueryWithJobs(
 			}, nil
 		}
 		if c.Analytics.AutoBuildCache {
-			if _, deferBuild := scheduledCacheBuildDelay(staleness, c.Analytics.MinRebuildInterval, time.Now()); !deferBuild {
+			if _, deferBuild := cachebuild.ScheduledCacheBuildDelay(staleness, c.Analytics.MinRebuildInterval, time.Now()); !deferBuild {
 				if _, err := jobs.accept(buildCacheModeScheduledAuto); err != nil {
 					return nil, nil, fmt.Errorf("%w: %w", api.ErrCacheBuildUnavailable, err)
 				}
@@ -2011,7 +2046,7 @@ func runDaemonSQLQueryWithJobs(
 	// even if the aggregate engine is a SQL-capable fallback.
 	querier, ok := engine.(*query.DuckDBEngine)
 	if options.archiveOnly {
-		duckOptions, err := requestDuckDBOptions(c)
+		duckOptions, err := cachebuild.RequestDuckDBOptions(c)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -2027,7 +2062,7 @@ func runDaemonSQLQueryWithJobs(
 		defer func() { _ = duckEngine.Close() }()
 		querier = duckEngine
 	} else if !ok {
-		duckEngine, err := openRequestDuckDBEngine(ctx, c, s)
+		duckEngine, err := cachebuild.OpenRequestDuckDBEngine(ctx, c, s)
 		if err != nil {
 			if errors.Is(err, query.ErrCacheUnavailable) {
 				return acceptUnavailableCacheQuery(c, jobs, options.fresh)
@@ -2063,7 +2098,7 @@ func acceptUnavailableCacheQuery(
 	return nil, &api.CacheBuildAccepted{Status: job.Status, JobID: job.JobID}, nil
 }
 
-func cacheFreshnessFromStaleness(staleness cacheStaleness) *query.CacheFreshness {
+func cacheFreshnessFromStaleness(staleness cachebuild.Staleness) *query.CacheFreshness {
 	if !staleness.HasUsablePublication {
 		return nil
 	}
@@ -2074,7 +2109,7 @@ func cacheFreshnessFromStaleness(staleness cacheStaleness) *query.CacheFreshness
 }
 
 func queryCommittedSQL(
-	ctx context.Context, querier query.SQLQuerier, sqlStr string, staleness cacheStaleness,
+	ctx context.Context, querier query.SQLQuerier, sqlStr string, staleness cachebuild.Staleness,
 ) (*query.QueryResult, error) {
 	result, err := querier.QuerySQL(ctx, sqlStr)
 	if err != nil || result == nil || result.Cache == nil {
@@ -2170,7 +2205,7 @@ func openDaemonAnalyticsEngineWithRebuild(
 		// A restart must not force the full rebuild the post-sync path is
 		// throttling: serve the recent publication and refresh once the
 		// interval has elapsed.
-		if remaining, throttle := scheduledCacheBuildDelay(
+		if remaining, throttle := cachebuild.ScheduledCacheBuildDelay(
 			staleness, c.Analytics.MinRebuildInterval, scheduledCacheBuildNow(),
 		); throttle {
 			logger.Info("serving existing analytics cache; rebuild deferred by min_rebuild_interval",
@@ -2329,69 +2364,9 @@ func openDaemonAnalyticsEngineWithRebuild(
 	return newDaemonSQLiteEngine(s), api.AnalyticsModeSQLFallback, outcome, nil
 }
 
-var openDaemonDuckDBEngineForRun = openDaemonDuckDBEngine
+var openDaemonDuckDBEngineForRun = cachebuild.OpenDaemonDuckDBEngine
 
-var inspectStartupCacheForRun = cacheNeedsBuildForStartup
-
-func openDaemonDuckDBEngine(ctx context.Context, c *config.Config, s *store.Store) (*query.DuckDBEngine, error) {
-	return openDuckDBEngineWithOptions(ctx, c, s, daemonDuckDBOptions)
-}
-
-// openRequestDuckDBEngine opens a temporary engine for one SQL request.
-func openRequestDuckDBEngine(ctx context.Context, c *config.Config, s *store.Store) (*query.DuckDBEngine, error) {
-	return openDuckDBEngineWithOptions(ctx, c, s, requestDuckDBOptions)
-}
-
-func openDuckDBEngineWithOptions(
-	ctx context.Context, c *config.Config, s *store.Store,
-	engineOptions func(*config.Config) (query.DuckDBOptions, error),
-) (*query.DuckDBEngine, error) {
-	if c == nil || s == nil {
-		return nil, errors.New("daemon DuckDB engine unavailable")
-	}
-	options, err := engineOptions(c)
-	if err != nil {
-		return nil, err
-	}
-	options.PolicyStore = s
-	options.ConversationPolicyRevision = s.ConversationPolicyRevision
-	return query.NewDuckDBEngine(ctx, c.AnalyticsDir(), c.DatabaseDSN(), s.DB(), options)
-}
-
-func daemonDuckDBOptions(c *config.Config) (query.DuckDBOptions, error) {
-	spillParent, err := query.PrepareDaemonSpillDir(c.HomeDir)
-	if err != nil {
-		return query.DuckDBOptions{}, err
-	}
-	// Each engine owns its spill directory, so closing a temporary SQL
-	// engine cannot remove the long-lived analytics engine's spill files.
-	tempDirectory, err := os.MkdirTemp(spillParent, "engine-")
-	if err != nil {
-		return query.DuckDBOptions{}, fmt.Errorf("create engine spill directory: %w", err)
-	}
-	// Keep DuckDB's bundled SQLite library away from the live database;
-	// detail queries use the daemon's shared go-sqlite3 connection.
-	return query.DuckDBOptions{
-		DisableSQLiteScanner:        true,
-		LiveSQLWhenCacheUnavailable: c.Analytics.Engine != config.AnalyticsEngineDuckDB,
-		TempDirectory:               tempDirectory,
-		OwnTempDirectory:            true,
-		MemoryLimit:                 c.Analytics.QueryMemoryLimit,
-		Threads:                     c.Analytics.QueryThreads,
-		MaxTempDirectorySize:        c.Analytics.QueryTempLimit,
-	}, nil
-}
-
-// requestDuckDBOptions keeps a fixed memory default for per-request SQL
-// engines. Requests have no concurrency cap, so a RAM-based share for each one
-// could exhaust the host.
-func requestDuckDBOptions(c *config.Config) (query.DuckDBOptions, error) {
-	options, err := daemonDuckDBOptions(c)
-	if options.MemoryLimit == "" {
-		options.MemoryLimit = "512MB"
-	}
-	return options, err
-}
+var inspectStartupCacheForRun = cachebuild.NeedsBuildForStartup
 
 func hasServeOAuthConfig(c *config.Config) bool {
 	if c == nil {
@@ -2462,7 +2437,7 @@ func newServeMCPEventsService(cfg *config.Config, st mcpevents.Store, idleTracke
 type storeAPIAdapter struct {
 	operationGate             api.OperationGate
 	embeddingsOptimizeMu      stdsync.Mutex
-	embeddingsBuildMu         stdsync.Mutex
+	embeddingsBuildRunning    atomic.Bool
 	embeddingsScheduler       *scheduler.Scheduler
 	store                     *store.Store
 	config                    *config.Config
@@ -2566,6 +2541,12 @@ func (a *storeAPIAdapter) DirectoryPeopleForParticipantsAtContext(
 	return a.store.DirectoryPeopleForParticipantsAtContext(ctx, participantIDs, evaluatedAt)
 }
 
+func (a *storeAPIAdapter) ProfilePeersContext(
+	ctx context.Context, participantIDs []int64,
+) (map[int64][]int64, error) {
+	return a.store.ProfilePeersContext(ctx, participantIDs)
+}
+
 var _ api.MessageStore = (*storeAPIAdapter)(nil)
 var _ api.CtxMessageStore = (*storeAPIAdapter)(nil)
 var _ api.MessageIdentityStore = (*storeAPIAdapter)(nil)
@@ -2617,6 +2598,9 @@ var _ api.ArchiveIdentifier = (*storeAPIAdapter)(nil)
 var _ operations.HistoryReader = (*storeAPIAdapter)(nil)
 var _ api.ActivityStore = (*storeAPIAdapter)(nil)
 var _ api.ParticipantIdentityContextStore = (*storeAPIAdapter)(nil)
+var _ interface {
+	ProfilePeersContext(ctx context.Context, participantIDs []int64) (map[int64][]int64, error)
+} = (*storeAPIAdapter)(nil)
 
 // personagenda.IdentityStore backs the live person agenda routes; without the
 // forwarding method below the backend starts nil and every agenda endpoint
@@ -2891,6 +2875,10 @@ func (a *storeAPIAdapter) ListMessagesContext(
 
 var _ api.MessageBodyLoader = (*storeAPIAdapter)(nil)
 
+func (a *storeAPIAdapter) ForeignContactValuesContext(ctx context.Context, messageIDs []int64) (map[int64]store.ForeignContactValues, error) {
+	return a.store.ForeignContactValuesContext(ctx, messageIDs)
+}
+
 func (a *storeAPIAdapter) PopulateMessageBodiesContext(ctx context.Context, messages []store.APIMessage) error {
 	return a.store.PopulateMessageBodiesContext(ctx, messages)
 }
@@ -2979,6 +2967,12 @@ func (a *storeAPIAdapter) SearchMessageIDsQueryContext(
 	ctx context.Context, q *search.Query, limit int,
 ) ([]int64, int64, error) {
 	return a.store.SearchMessageIDsQueryContext(ctx, q, limit)
+}
+
+func (a *storeAPIAdapter) SearchMessageIDsFTSContext(
+	ctx context.Context, q *search.Query, limit int,
+) ([]int64, int64, error) {
+	return a.store.SearchMessageIDsFTSContext(ctx, q, limit)
 }
 
 func (a *storeAPIAdapter) NeedsFTSBackfillContext(ctx context.Context) (bool, error) {
@@ -3194,8 +3188,8 @@ func cliVerifySubprocessArgs(req api.CLIVerifyRequest) []string {
 	if req.JSON {
 		args = append(args, "--json")
 	}
-	args = append(args, req.Email)
-	return args
+	// The address is user data and must not be read as a flag.
+	return append(args, "--", req.Email)
 }
 
 func (a *storeAPIAdapter) RunCLIRepairEncoding(
@@ -3276,6 +3270,27 @@ func (a *storeAPIAdapter) runChild(ctx context.Context, args []string, env map[s
 	return runDaemonCLISubprocessStreamWithEnv(ctx, args, env, cwd, emit)
 }
 
+// cliChildEnv adds what a command needs to know about the running daemon. The
+// daemon keeps the people provider it started with, while the command reads the
+// saved configuration, so revoking consent has to cover both.
+func (a *storeAPIAdapter) cliChildEnv(req api.CLIRunRequest) map[string]string {
+	env := maps.Clone(req.Env)
+	delete(env, runningPeopleProviderEnv)
+	if a.config == nil || !a.config.People.Sweep.Enabled ||
+		len(req.Args) < 3 || req.Args[0] != "person" || req.Args[1] != "provider" || req.Args[2] != "revoke" {
+		return env
+	}
+	profile, err := a.config.People.Sweep.Profile()
+	if err != nil {
+		return env // an invalid profile cannot run, so there is nothing to revoke
+	}
+	if env == nil {
+		env = make(map[string]string, 1)
+	}
+	env[runningPeopleProviderEnv] = profile.Fingerprint + " " + a.config.People.Sweep.Provider.Name
+	return env
+}
+
 type cliCommandSubprocessRunner func(
 	context.Context,
 	[]string,
@@ -3308,7 +3323,11 @@ func (a *storeAPIAdapter) runCLICommandWithRunner(
 	if len(req.Args) >= 2 && req.Args[0] == "policy" && (req.Args[1] == "set" || req.Args[1] == "reset") {
 		defer func() { runErr = errors.Join(runErr, a.queueCacheRefreshAfterManualSync(false, false)) }()
 	}
-	if manualSyncCLICommand(req.Args) || commentWriteCLICommand(req.Args) {
+	if deduplicateWriteCLICommand(req.Args) || (len(req.Args) >= 2 && req.Args[0] == "deletion" && req.Args[1] == "mark") {
+		defer func() {
+			runErr = errors.Join(runErr, a.queueCacheRefreshAfterWrite(false, false, true))
+		}()
+	} else if manualSyncCLICommand(req.Args) || commentWriteCLICommand(req.Args) {
 		defer func() {
 			force, skip := manualSyncCacheFlagValues(req.Args)
 			runErr = errors.Join(runErr, a.queueCacheRefreshAfterManualSync(force, skip))
@@ -3343,7 +3362,7 @@ func (a *storeAPIAdapter) runCLICommandWithRunner(
 		if req.GrantDecided {
 			args = append([]string{args[0], "--" + addAccountGrantDecidedFlag + "=true"}, args[1:]...)
 		}
-		return run(ctx, args, req.Env, req.Cwd, emitSubprocess)
+		return run(ctx, args, a.cliChildEnv(req), req.Cwd, emitSubprocess)
 	}
 	if len(req.Args) > 0 && req.Args[0] == "repack-attachments" {
 		if !repackAttachmentsParentArgsAllowed(req.Args[1:]) {
@@ -3463,9 +3482,12 @@ func (a *storeAPIAdapter) deletionManager() (*deletion.Manager, error) {
 	return mgr, nil
 }
 
-func (a *storeAPIAdapter) SaveCLIDeletionManifest(_ context.Context, manifest *deletion.Manifest) error {
+func (a *storeAPIAdapter) SaveCLIDeletionManifest(ctx context.Context, manifest *deletion.Manifest) error {
 	mgr, err := a.deletionManager()
 	if err != nil {
+		return err
+	}
+	if err := manifest.BindMailboxes(ctx, a.store); err != nil {
 		return err
 	}
 	return mgr.SaveManifest(manifest)
@@ -4259,6 +4281,12 @@ func (a *storeAPIAdapter) personEnrichmentDeletionDigests(
 					input.Names[i].Value, input.CurrentCompanies[j].Value); err != nil {
 					return nil, 0, fmt.Errorf("normalize current name-company identity for deletion: %w", err)
 				}
+			}
+		}
+		for _, uid := range input.PersonUIDs {
+			if err := appendDigest(namespace, personenrichment.SuppressionProviderPersonID,
+				personenrichment.LocalPersonIdentifier(uid)); err != nil {
+				return nil, 0, fmt.Errorf("normalize person ID for deletion: %w", err)
 			}
 		}
 		providerIDs, loadErr := a.store.LoadProviderPersonIDs(ctx, personID, namespace)

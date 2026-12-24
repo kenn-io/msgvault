@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"go.kenn.io/msgvault/internal/cachebuild"
+
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -94,7 +96,7 @@ func TestMCPStageDeletionSelectionConfirmsReviewedSelection(t *testing.T) {
 	addMessage("second", "synthetic preview")
 	_, err = st.BackfillFTSContext(t.Context(), nil)
 	require.NoError(t, err)
-	_, err = buildCache(t.Context(), dbPath, analytics, false)
+	_, err = cachebuild.Build(t.Context(), dbPath, analytics, false)
 	require.NoError(t, err)
 	engine, err := query.NewDuckDBEngine(t.Context(), analytics, "", st.DB())
 	require.NoError(t, err)
@@ -184,7 +186,7 @@ func TestMCPStageDeletionSelectionConfirmsReviewedSelection(t *testing.T) {
 
 	// A selection explored before the archive changed is refused unchanged.
 	addMessage("third", "synthetic preview")
-	_, err = buildCache(t.Context(), dbPath, analytics, false)
+	_, err = cachebuild.Build(t.Context(), dbPath, analytics, false)
 	require.NoError(t, err)
 	failure := loopToolFailure(t, call(session, "stage_deletion", map[string]any{"selection": selection}))
 	assert.Equal(t, map[string]any{"error": "archive_revision_changed", "operation_may_have_completed": false}, failure)
@@ -234,6 +236,7 @@ func TestMCPDeletionSelectionRefusalAllowlist(t *testing.T) {
 		{"preflight_deletion_selection", "candidate_snapshot_expired", "candidate_snapshot_expired", false},
 		{"preflight_deletion_selection", "internal_error", "operation_refused", false},
 		{"stage_deletion_selection", "operation_token_invalid", "operation_token_invalid", false},
+		{"stage_deletion_selection", "search_index_incomplete", "search_index_incomplete", false},
 		{"stage_deletion_selection", "selection_not_deletable", "selection_not_deletable", false},
 		{"stage_deletion_selection", "stage_deletion_failed", "stage_deletion_failed", true},
 		{"stage_deletion_selection", "unexpected_native_code", "operation_refused", true},

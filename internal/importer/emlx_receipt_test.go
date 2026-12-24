@@ -37,6 +37,7 @@ func FuzzEmlxReceiptDecode(f *testing.F) {
 		`","source_parts":{"2":"` + strings.Repeat("d", 64) + `","3":"` + strings.Repeat("e", 64) +
 		`"},"target":"emlx-` + strings.Repeat("c", 64) + `"}`
 	f.Add(valid)
+	f.Add(strings.Replace(valid, `"2"`, `"2.1"`, 1))
 	f.Add(strings.Replace(valid, `"2"`, `"02"`, 1))
 	f.Add(strings.Replace(valid, `"2"`, `"0"`, 1))
 	f.Add(strings.Replace(valid, `"signature":"`, `"signature":"x`, 1))
@@ -53,10 +54,12 @@ func FuzzEmlxReceiptDecode(f *testing.F) {
 		assert.True(t, receipt.Signature == "" || store.IsEmlxDigest(receipt.Signature))
 		assert.True(t, store.IsEmlxTargetID(receipt.Target))
 		for key, hash := range receipt.SourceParts {
-			n, err := strconv.Atoi(key)
-			require.NoError(t, err)
-			assert.Positive(t, n)
-			assert.Equal(t, strconv.Itoa(n), key)
+			for component := range strings.SplitSeq(key, ".") {
+				n, err := strconv.Atoi(component)
+				require.NoError(t, err)
+				assert.Positive(t, n)
+				assert.Equal(t, strconv.Itoa(n), component)
+			}
 			assert.True(t, store.IsEmlxDigest(hash))
 		}
 		encoded, err := encodeEmlxReceipt(receipt)

@@ -46,6 +46,7 @@ import {
 
 const STATE_PARAMETER = 'explore';
 const FILTER_DIMENSIONS = new Set([
+  'conversation_scope',
   'inbox_state',
   'read_state',
   'account',
@@ -328,7 +329,7 @@ function widths(value: unknown): Partial<Record<ExploreColumn, number>> {
 function scrollAnchor(value: unknown): ExploreScrollAnchor | null {
   if (value === null) return null;
   return isRecord(value) && typeof value.key === 'string' && typeof value.offset === 'number'
-    ? { key: value.key, offset: value.offset }
+    ? { key: value.key, offset: value.offset, ...(typeof value.row === 'number' ? { row: value.row } : {}) }
     : null;
 }
 

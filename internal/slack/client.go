@@ -42,6 +42,7 @@ const (
 var methodTiers = map[string]int{
 	"auth.test":             4,
 	"users.list":            2,
+	"users.info":            4,
 	"users.conversations":   3,
 	"conversations.list":    2,
 	"conversations.history": 3,
@@ -204,6 +205,7 @@ func (c *Client) call(ctx context.Context, method string, params url.Values, out
 		if closeErr != nil {
 			return fmt.Errorf("slack %s: close body: %w", method, closeErr)
 		}
+		data = repairJSONText(data)
 
 		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
 			wait := httpretry.RetryAfter(resp.Header.Get("Retry-After"), attempt, maxRetryAfter)
@@ -332,6 +334,14 @@ func (c *Client) AllConversations(ctx context.Context, fn func(Conversation) err
 	}
 }
 
+func (c *Client) userInfo(ctx context.Context, id string) (User, error) {
+	var out struct {
+		User User `json:"user"`
+	}
+	err := c.call(ctx, "users.info", url.Values{"user": {id}}, &out)
+	return out.User, err
+}
+
 // AllUsers pages through the workspace member list, invoking fn per user.
 func (c *Client) AllUsers(ctx context.Context, fn func(User) error) error {
 	cursor := ""
@@ -395,6 +405,7 @@ func (c *Client) AllMembers(ctx context.Context, channelID string, fn func(userI
 type HistoryPage struct {
 	Messages   []Message
 	HasMore    bool
+	IsLimited  bool
 	NextCursor string
 }
 
@@ -438,11 +449,15 @@ func (c *Client) historyPageWithLimit(ctx context.Context, p HistoryParams, limi
 	var out struct {
 		apiResponse
 
-		Messages []Message `json:"messages"`
-		HasMore  bool      `json:"has_more"`
+		Messages  []Message `json:"messages"`
+		HasMore   bool      `json:"has_more"`
+		IsLimited bool      `json:"is_limited"`
 	}
 	if err := c.call(ctx, "conversations.history", params, &out); err != nil {
 		return nil, err
+	}
+	if out.Messages == nil {
+		return nil, errors.New("conversations.history returned no messages array")
 	}
 	if out.HasMore && out.Metadata.NextCursor == "" {
 		return nil, errors.New("conversations.history returned has_more without next_cursor")
@@ -450,7 +465,7 @@ func (c *Client) historyPageWithLimit(ctx context.Context, p HistoryParams, limi
 	if p.Cursor != "" && out.Metadata.NextCursor == p.Cursor {
 		return nil, errors.New("conversations.history returned repeated next_cursor")
 	}
-	return &HistoryPage{Messages: out.Messages, HasMore: out.HasMore, NextCursor: out.Metadata.NextCursor}, nil
+	return &HistoryPage{Messages: out.Messages, HasMore: out.HasMore, IsLimited: out.IsLimited, NextCursor: out.Metadata.NextCursor}, nil
 }
 
 // RepliesPage fetches one page of a thread's replies. rootTS must be the
@@ -583,6 +598,9 @@ func (c *Client) repliesPageWithLimit(ctx context.Context, channelID, rootTS, cu
 	}
 	if err := c.call(ctx, "conversations.replies", params, &out); err != nil {
 		return nil, err
+	}
+	if out.Messages == nil {
+		return nil, errors.New("conversations.replies returned no messages array")
 	}
 	if out.HasMore && out.Metadata.NextCursor == "" {
 		return nil, errors.New("conversations.replies returned has_more without next_cursor")

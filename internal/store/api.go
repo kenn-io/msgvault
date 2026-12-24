@@ -39,6 +39,13 @@ func participantContactValueSQL(kind ContactAddressKind, value string) string {
 		` THEN NULLIF(` + value + `, '') END`
 }
 
+const participantSenderJoinsSQL = `LEFT JOIN message_recipients mr ON mr.id = (
+			SELECT mr2.id FROM message_recipients mr2
+			WHERE mr2.message_id = m.id AND mr2.recipient_type = 'from'
+			ORDER BY mr2.id LIMIT 1
+		)
+		LEFT JOIN participants p ON p.id = COALESCE(m.sender_id, mr.participant_id)`
+
 // participantSenderAddressSQL keeps a relayed author's envelope address and
 // otherwise uses the participant's eligible email.
 var participantSenderAddressSQL = `COALESCE(CASE WHEN mr.is_relayed THEN NULLIF(mr.email_address, '') END, ` +
@@ -74,8 +81,10 @@ type APIMessage struct {
 
 	ImportedRecords  []mailrecords.ImportedRecord
 	LinkedMessageIDs []int64
+	RawVersions      []MessageRawVersion
 
 	SenderAuth           *senderauth.Verdict
+	ReplyToMessageID     *int64
 	RelatedMessageID     *int64
 	ConversationTitle    string
 	ConversationType     string
@@ -231,7 +240,7 @@ func (s *Store) ListMessagesContext(ctx context.Context, offset, limit int, sour
 		LEFT JOIN participants p ON p.id = COALESCE(m.sender_id, mr.participant_id)
 		LEFT JOIN conversations c ON c.id = m.conversation_id
 		WHERE %s
-		ORDER BY COALESCE(m.sent_at, m.received_at, m.internal_date) DESC, m.id DESC
+		ORDER BY COALESCE(m.sent_at, m.received_at, m.internal_date) DESC NULLS LAST, m.id DESC
 		LIMIT ? OFFSET ?
 	`, participantSummarySenderSQL, LiveMessagesWhere("m", true)+scope)
 
@@ -327,14 +336,9 @@ func (s *Store) GetMessageContext(ctx context.Context, id int64) (*APIMessage, e
 			m.size_estimate,
 			m.is_from_me,
 			m.deleted_from_source_at,
-			m.metadata
+			m.metadata, (SELECT original_start_date FROM calendar_events WHERE message_id = m.id), m.reply_to_message_id
 		FROM messages m
-		LEFT JOIN message_recipients mr ON mr.id = (
-			SELECT mr2.id FROM message_recipients mr2
-			WHERE mr2.message_id = m.id AND mr2.recipient_type = 'from'
-			ORDER BY mr2.id LIMIT 1
-		)
-		LEFT JOIN participants p ON p.id = COALESCE(m.sender_id, mr.participant_id)
+		`+participantSenderJoinsSQL+`
 		LEFT JOIN conversations c ON c.id = m.conversation_id
 		WHERE m.id = ?%s
 	`, participantSummarySenderSQL, scope)
@@ -346,7 +350,7 @@ func (s *Store) GetMessageContext(ctx context.Context, id int64) (*APIMessage, e
 	// keeps the API consistent and tolerant of either driver.
 	var sentAt, deletedAt nullableTimestamp
 	var isFromMe sql.NullBool
-	var metadata sql.NullString
+	var metadata, originalDate sql.NullString
 	err := s.db.QueryRowContext(ctx, query, append([]any{id}, scopeArgs...)...).Scan(
 		&m.ID,
 		&m.SourceID,
@@ -368,7 +372,7 @@ func (s *Store) GetMessageContext(ctx context.Context, id int64) (*APIMessage, e
 		&m.SizeEstimate,
 		&isFromMe,
 		&deletedAt,
-		&metadata,
+		&metadata, &originalDate, &m.ReplyToMessageID,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("message %d: %w", id, ErrMessageNotFound)
@@ -379,12 +383,13 @@ func (s *Store) GetMessageContext(ctx context.Context, id int64) (*APIMessage, e
 	m.ImportedRecords = mailrecords.ImportedFromMetadata(metadata.String)
 	m.RelatedMessageID = RelatedMessageCandidate(m.ID, m.MessageType, metadata.String)
 	if m.MessageType == messageTypeCalendarEvent {
-		m.Calendar = ParseCalendarProjection(metadata.String)
+		m.Calendar = ParseCalendarProjection(metadata.String, originalDate.String)
 	}
 	messages := []APIMessage{m}
 	if err := s.populateRelatedMessages(ctx, messages); err != nil {
 		return nil, err
 	}
+	m.ReplyToMessageID = messages[0].ReplyToMessageID
 	m.RelatedMessageID = messages[0].RelatedMessageID
 	m.LinkedMessageIDs = messages[0].LinkedMessageIDs
 	m.IsFromMe = isFromMe.Bool
@@ -469,6 +474,11 @@ func (s *Store) GetMessageContext(ctx context.Context, id int64) (*APIMessage, e
 	}
 	m.Headers = make(map[string]string)
 
+	// Read history last so an edit observed in the body includes its predecessor.
+	m.RawVersions, err = MessageRawVersionsContext(ctx, ReadDBContext(ctx, s.DB()), s.Rebind, m.ID)
+	if err != nil {
+		return nil, err
+	}
 	return &m, nil
 }
 
@@ -630,7 +640,7 @@ type searchOperator struct {
 
 const MaxExploreCandidateMessageIDs = 10_000
 
-const messageSearchDateOrder = "COALESCE(m.sent_at, m.received_at, m.internal_date) DESC, m.id DESC"
+const messageSearchDateOrder = "COALESCE(m.sent_at, m.received_at, m.internal_date) DESC NULLS LAST, m.id DESC"
 
 type messageSearchSQL struct {
 	operators  []searchOperator
@@ -867,6 +877,9 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 			"m.source_id IN ("+strings.Join(placeholders, ",")+")")
 	}
 
+	if scope := q.ConversationScope.Condition("m."); scope != "" {
+		conditions = append(conditions, scope)
+	}
 	// conversation_id: filters one or more internal conversation scopes.
 	// Repeated operators are alternatives within the same dimension.
 	if q.ConversationIDs != nil {
@@ -953,17 +966,17 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 			args = append(args, arg)
 		}
 	}
+	labelMatch := `ml2.label_id IN (SELECT l2.id FROM labels l2 WHERE ` + s.dialect.UnicodeLowerExpression("l2.name") + ` LIKE ? ESCAPE '\')`
 	for _, lbl := range q.Labels {
 		arg := "%" + escapeLike(strings.ToLower(lbl)) + "%"
 		if !rowIDs {
 			operators = append(operators, searchOperator{condition: len(conditions), matching: `SELECT ml2.message_id FROM message_labels ml2
-				WHERE ml2.label_id IN (SELECT l2.id FROM labels l2 WHERE LOWER(l2.name) LIKE ? ESCAPE '\')`, args: []any{arg}})
+				WHERE ` + labelMatch, args: []any{arg}})
 		}
 		conditions = append(conditions, `EXISTS (
 			SELECT 1 FROM message_labels ml2
-			JOIN labels l2 ON l2.id = ml2.label_id
 			WHERE ml2.message_id = m.id
-			AND LOWER(l2.name) LIKE ? ESCAPE '\'
+			AND `+labelMatch+`
 		)`)
 		args = append(args, arg)
 	}
@@ -1102,9 +1115,8 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 		arg := "%" + escapeLike(strings.ToLower(lbl)) + "%"
 		conditions = append(conditions, `NOT EXISTS (
 			SELECT 1 FROM message_labels ml2
-			JOIN labels l2 ON l2.id = ml2.label_id
 			WHERE ml2.message_id = m.id
-			AND LOWER(l2.name) LIKE ? ESCAPE '\'
+			AND `+labelMatch+`
 		)`)
 		args = append(args, arg)
 	}
@@ -1800,8 +1812,10 @@ func (s *Store) GetMessageRecipientsContext(
 // inputs, not public feed fields.
 // Direction is not tracked and may change without moving the watermark.
 type ChangedMessage struct {
-	SenderID            int64
-	IsFromMe            bool
+	SenderID int64
+	// SentByOwner is false for an email that only has the owner's address as its
+	// sender, if the source marks sent mail and did not mark this message.
+	SentByOwner         bool
 	ID                  int64
 	SourceID            int64
 	SourceMessageID     string
@@ -1931,7 +1945,8 @@ func (c ChangedMessagesCursor) AfterID() (int64, bool) { return c.afterID, c.aft
 // rows are returned with their timestamps set, because a consumer mirroring the
 // archive must learn about removals — and a row filtered out after the cursor
 // passed it is indistinguishable from the end of a page.
-const changedMessagesSelect = `
+func changedMessagesSelect(dialect Dialect) string {
+	return `
 	SELECT id, source_id, COALESCE(source_message_id,''), COALESCE(conversation_id,0),
 	       COALESCE(message_type,''), list_id, COALESCE(subject,''), COALESCE(snippet,''),
 	       sent_at, received_at, internal_date, COALESCE(size_estimate,0),
@@ -1939,9 +1954,13 @@ const changedMessagesSelect = `
 	       deleted_at, deleted_from_source_at, content_changed_at,
 	       COALESCE(sender_id, (SELECT mr.participant_id FROM message_recipients mr
 	           WHERE mr.message_id = messages.id AND mr.recipient_type = 'from'
-	           ORDER BY mr.id LIMIT 1), 0), COALESCE(is_from_me,FALSE)
+	           ORDER BY mr.id LIMIT 1), 0),
+	       COALESCE(is_from_me,FALSE) AND (COALESCE(NULLIF(message_type,''),'email') <> 'email' OR EXISTS (
+	           SELECT 1 FROM sources src WHERE src.id = messages.source_id AND (NOT ` + sourceHasSentFolderSQL("src") + `
+	             OR ` + rawEmailImportSQL("messages") + ` OR ` + sentConfirmedSQL(dialect, "", "messages", "src") + ` OR ` + outboundEvidenceExistsSQL("messages") + `)))
 	FROM messages
 	WHERE content_changed_at >= ?`
+}
 
 const changedMessagesBounds = `
 	  AND content_changed_at < ?
@@ -2052,7 +2071,7 @@ func (s *Store) ListChangedMessages(
 
 	cursor := s.dialect.TimestampParam(since.At())
 	openInstant := s.dialect.TimestampParam(bounds.CommitBound)
-	query, args := changedMessagesSelect, []any{cursor}
+	query, args := changedMessagesSelect(s.dialect), []any{cursor}
 	if sinceID, ok := since.AfterID(); ok {
 		query += ` AND (content_changed_at > ? OR id > ?)`
 		args = append(args, cursor, sinceID)
@@ -2095,7 +2114,7 @@ func (s *Store) ListChangedMessages(
 			&deletedFromSourceAt,
 			&contentChangedAt,
 			&m.SenderID,
-			&m.IsFromMe,
+			&m.SentByOwner,
 		); err != nil {
 			return ChangedMessagePage{}, fmt.Errorf("scan changed message: %w", err)
 		}

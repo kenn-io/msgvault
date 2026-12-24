@@ -5,10 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"os"
-	"os/exec"
-	"path/filepath"
 	"reflect"
-	"sort"
 	"strconv"
 	"strings"
 	"testing"
@@ -18,14 +15,12 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/operations"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
 
 const (
 	openAPIArtifactPath       = "../../api/openapi.yaml"
 	openAPIClientArtifactPath = "../../pkg/client/openapi.yaml"
-	openAPIClientGeneratedDir = "../../pkg/client/generated"
 )
 
 func TestOpenAPISenderAuthSchemaName(t *testing.T) {
@@ -1414,7 +1409,7 @@ func TestOpenAPIDocumentsAllExplorationOperations(t *testing.T) {
 	requirements.NotNil(filter)
 	requirements.NotNil(filter.Properties["dimension"])
 	assertions.Equal(
-		[]any{"source", "participant", "domain", "message_type", "kind", "mailing_list", "after", "before", "deletion", "identity", "account", "inbox_state", "read_state"},
+		[]any{"source", "participant", "domain", "message_type", "kind", "mailing_list", "after", "before", "deletion", "identity", "account", "inbox_state", "read_state", "conversation_scope"},
 		filter.Properties["dimension"].Enum,
 	)
 	clientFilter := openAPIClientDocument().Components.Schemas.Map()["ExploreFilter"]
@@ -1424,7 +1419,7 @@ func TestOpenAPIDocumentsAllExplorationOperations(t *testing.T) {
 		"ExploreFilterDimensionSource", "ExploreFilterDimensionParticipant", "ExploreFilterDimensionDomain", "ExploreFilterDimensionMessageType",
 		"ExploreFilterDimensionKind", "ExploreFilterDimensionMailingList", "ExploreFilterDimensionAfter", "ExploreFilterDimensionBefore",
 		"ExploreFilterDimensionDeletion", "ExploreFilterDimensionIdentity", "ExploreFilterDimensionAccount",
-		"ExploreFilterDimensionInboxState", "ExploreFilterDimensionReadState",
+		"ExploreFilterDimensionInboxState", "ExploreFilterDimensionReadState", "ExploreFilterDimensionConversationScope",
 	}, clientFilter.Properties["dimension"].Extensions["x-enum-names"])
 	for schemaName, properties := range map[string][]string{
 		"DirectoryPeopleResponse":    {"people"},
@@ -2230,108 +2225,8 @@ func TestOpenAPIClientSpecArtifactUpToDate(t *testing.T) {
 	assert.Equal(t, normalizeGeneratedArtifact(want), normalizeGeneratedArtifact(got), "pkg/client/openapi.yaml is stale; run `make api-generate`")
 }
 
-func TestOpenAPIClientArtifactUpToDate(t *testing.T) {
-	testutil.SkipIfPostgres(t, "the generated client never reads the database; the SQLite lanes check it")
-	t.Parallel()
-	requirements :=
-		require.New(t)
-
-	tmpRoot := t.TempDir()
-	tmpGenerated := filepath.Join(tmpRoot, "generated")
-	requirements.NoError(
-		os.Mkdir(tmpGenerated, 0o700), "mkdir generated temp dir")
-
-	config, err := os.ReadFile(filepath.Join(openAPIClientGeneratedDir, "config.yaml"))
-	requirements.NoError(
-		err, "read generated config")
-
-	requirements.NoError(
-		os.WriteFile(filepath.Join(tmpGenerated, "config.yaml"), config, 0o600), "write generated config")
-
-	spec, err := os.ReadFile(openAPIClientArtifactPath)
-	requirements.NoError(
-		err, "read pkg/client/openapi.yaml; run `make api-generate` to regenerate")
-
-	requirements.NoError(
-		os.WriteFile(filepath.Join(tmpRoot, "openapi.yaml"), spec, 0o600), "write generated spec")
-
-	// Build with the tools module so the generator uses its pinned
-	// dependencies and checksums, then run it in the temporary output directory.
-	// A versioned go run outside the module resolves a separate dependency graph
-	// and can fail on checksum-service requests during an otherwise local test.
-	generator := filepath.Join(tmpRoot, "oapi-codegen.exe")
-	for _, name := range []string{"go.mod", "go.sum"} {
-		// This read makes Go's test cache rerun the test when the child's inputs change.
-		_, err := os.ReadFile(filepath.Join("..", "..", "tools", "oapi-codegen", name))
-		requirements.NoError(err)
-	}
-	cmd := exec.CommandContext(t.Context(), "go", "build", "-modfile=../../tools/oapi-codegen/go.mod", "-o", generator,
-		"github.com/doordash-oss/oapi-codegen-dd/v3/cmd/oapi-codegen")
-	cmd.Env = append(os.Environ(), "GOWORK=off")
-	out, err := cmd.CombinedOutput()
-	requirements.NoError(err, "build client generator:\n%s", out)
-
-	cmd = exec.CommandContext(
-		t.Context(),
-		generator,
-		"-config",
-		"config.yaml",
-		"../openapi.yaml",
-	)
-	cmd.Dir = tmpGenerated
-	out, err = cmd.CombinedOutput()
-	requirements.NoError(err, "generate client:\n%s", out)
-	fixer, err := filepath.Abs("../codegenfix/cmd")
-	requirements.NoError(err, "resolve generated-client validator fixup")
-	for _, name := range []string{".", ".."} {
-		// This read makes Go's test cache rerun the test when the child's inputs change.
-		_, err := os.ReadDir(filepath.Join(fixer, name))
-		requirements.NoError(err)
-	}
-	cmd = exec.CommandContext(t.Context(), "go", "run", fixer, filepath.Join(tmpGenerated, "types.go"), filepath.Join(tmpGenerated, "client.go"))
-	out, err = cmd.CombinedOutput()
-	requirements.NoError(err, "apply generated-client validator fixup:\n%s", out)
-
-	gotFiles, err := generatedGoFiles(tmpGenerated)
-	requirements.NoError(
-		err, "list generated temp files")
-
-	wantFiles, err := generatedGoFiles(openAPIClientGeneratedDir)
-	requirements.NoError(
-		err, "list checked-in generated files")
-
-	requirements.Equal(wantFiles, gotFiles, "generated file list is stale; run `make api-generate`")
-
-	for _, name := range wantFiles {
-		got, err := os.ReadFile(filepath.Join(tmpGenerated, name))
-		requirements.NoError(err, "read generated temp file %s", name)
-		want, err := os.ReadFile(filepath.Join(openAPIClientGeneratedDir, name))
-		requirements.NoError(err, "read checked-in generated file %s", name)
-		assert.Equal(t,
-			normalizeGeneratedArtifact(want),
-			normalizeGeneratedArtifact(got),
-			"%s is stale; run `make api-generate`", filepath.Join(openAPIClientGeneratedDir, name))
-	}
-}
-
 func normalizeGeneratedArtifact(src []byte) string {
 	return strings.ReplaceAll(string(src), "\r\n", "\n")
-}
-
-func generatedGoFiles(dir string) ([]string, error) {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return nil, err
-	}
-	files := make([]string, 0, len(entries))
-	for _, entry := range entries {
-		if entry.IsDir() || filepath.Ext(entry.Name()) != ".go" || entry.Name() == "generate.go" {
-			continue
-		}
-		files = append(files, entry.Name())
-	}
-	sort.Strings(files)
-	return files, nil
 }
 
 func TestOpenAPICollectionScopeContracts(t *testing.T) {

@@ -15,12 +15,12 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/kenn-io/kennembed/embedserver"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/embedclient"
 	"go.kenn.io/kit/embedconfig"
 	"go.kenn.io/kit/embedlocal"
-	"go.kenn.io/kit/kennembed/embedserver"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/docbankmedia"
@@ -236,6 +236,8 @@ func TestNemotronSettingsRetryResumesFrozenIndex(t *testing.T) {
 	}
 	add("other@example.test", "excluded")
 	f.editSettings(t, config.TableEdit{Path: []string{"vector", "embed", "scope"}, Values: map[string]any{"accounts": []string{"archive@example.test"}}})
+	// The outage below lasts until the test ends it, so one attempt is enough.
+	f.editSettings(t, config.TableEdit{Path: []string{"vector", "embeddings"}, Values: map[string]any{"max_retries": 1}})
 	f.start(t)
 	old := f.handle.vf
 	backend := &testutil.KitBackend{}

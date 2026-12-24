@@ -1,12 +1,13 @@
 package whatsapp
 
 import (
+	"cmp"
 	"database/sql"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/textutil"
 )
 
 // isGroupChat returns true if the chat represents a group conversation.
@@ -38,7 +39,7 @@ func mapConversation(chat waChat) (sourceConvID, convType, title string) {
 
 // mapMessage maps a WhatsApp message to a msgvault Message struct.
 // The conversationID and sourceID must be resolved before calling.
-func mapMessage(msg waMessage, conversationID, sourceID int64, senderID sql.NullInt64) store.Message {
+func mapMessage(msg waMessage, caption sql.NullString, conversationID, sourceID int64, senderID sql.NullInt64) store.Message {
 	sentAt := sql.NullTime{}
 	if msg.Timestamp > 0 {
 		// WhatsApp timestamps are in milliseconds since epoch.
@@ -52,77 +53,58 @@ func mapMessage(msg waMessage, conversationID, sourceID int64, senderID sql.Null
 		}
 	}
 
-	snippet := sql.NullString{}
-	if msg.TextData.Valid && msg.TextData.String != "" {
-		s := msg.TextData.String
-		if utf8.RuneCountInString(s) > 100 {
-			// Truncate to 100 runes, preserving multi-byte characters.
-			runes := []rune(s)
-			s = string(runes[:100])
-		}
-		snippet = sql.NullString{String: s, Valid: true}
-	}
+	text := cmp.Or(msg.TextData.String, caption.String)
+	snippet := sql.NullString{String: textutil.PrefixRunes(text, 100), Valid: text != ""}
 
 	return store.Message{
-		ConversationID:  conversationID,
-		SourceID:        sourceID,
-		SourceMessageID: msg.KeyID,
-		MessageType:     "whatsapp",
-		SentAt:          sentAt,
-		SenderID:        senderID,
-		IsFromMe:        msg.FromMe == 1,
-		Snippet:         snippet,
-		HasAttachments:  isMediaType(msg.MessageType),
-		AttachmentCount: boolToInt(isMediaType(msg.MessageType)),
-		ArchivedAt:      time.Now(),
+		ConversationID:          conversationID,
+		SourceID:                sourceID,
+		SourceMessageID:         msg.KeyID,
+		MessageType:             "whatsapp",
+		SentAt:                  sentAt,
+		SenderID:                senderID,
+		IsFromMe:                msg.FromMe == 1,
+		Snippet:                 snippet,
+		PreserveAttachmentStats: true,
+		ArchivedAt:              time.Now(),
 	}
 }
 
-// mapMediaType maps a WhatsApp message_type integer to a media type string.
+// mapMediaType maps an Android WhatsApp message_type integer to a media type string.
 // Returns empty string for non-media types.
 func mapMediaType(waMessageType int) string {
 	switch waMessageType {
 	case 1:
 		return "image"
-	case 2:
-		return "video"
-	case 3:
+	case 2: // includes voice notes
 		return "audio"
-	case 4:
-		return "gif"
-	case 5:
-		return "voice_note"
-	case 13:
+	case 3:
+		return "video"
+	case 9:
 		return "document"
-	case 90:
+	case 13:
+		return "gif"
+	case 20:
 		return "sticker"
 	default:
 		return ""
 	}
 }
 
-// isMediaType returns true if the WhatsApp message_type represents media.
-func isMediaType(waMessageType int) bool {
-	return mapMediaType(waMessageType) != ""
-}
-
 // isSkippedType returns true if the message type should be skipped during import.
-// System messages, calls, locations, contacts, and polls are not imported.
 func isSkippedType(waMessageType int) bool {
 	switch waMessageType {
 	case 7: // system message
 		return true
-	case 9: // location share
+	case 10: // missed call
 		return true
-	case 10: // contact card
+	case 15: // deleted message
 		return true
-	case 15: // voice/video call
+	case 64: // deleted message
 		return true
-	case 64: // call (missed)
+	case 66: // poll
 		return true
-	case 66: // call (group)
-		return true
-	case 99: // poll
+	case 99: // album
 		return true
 	case 11: // status/story
 		return true
@@ -136,7 +118,7 @@ func isSkippedType(waMessageType int) bool {
 // Output: "+447700900000"
 // Returns empty string for non-phone JIDs (e.g., lid:..., status@broadcast).
 func NormalizePhone(user, server string) string {
-	if user == "" {
+	if user == "" || server == "lid" {
 		return ""
 	}
 
@@ -210,15 +192,8 @@ func chatTitle(chat waChat) string {
 	if chat.Subject.Valid && chat.Subject.String != "" {
 		return chat.Subject.String
 	}
-	if chat.User != "" {
+	if chat.User != "" && chat.Server != "lid" {
 		return NormalizePhone(chat.User, chat.Server)
 	}
 	return chat.RawString
-}
-
-func boolToInt(b bool) int {
-	if b {
-		return 1
-	}
-	return 0
 }
