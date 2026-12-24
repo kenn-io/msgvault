@@ -41,7 +41,7 @@ func TestUncertainMergeNamesTheTokensThatEnded(t *testing.T) {
 		Store: &lostMergeAnswer{&cliIdentityDiscoveryTestStore{cliIdentityDiscoveryStoreBackend: st, Store: st}},
 	})
 	t.Cleanup(srv.agentGrants.Close)
-	_, _, _, err = srv.agentGrants.Issue("calendar helper", []agentgrant.Permission{agentgrant.PermissionMessageRead},
+	_, token, _, err := srv.agentGrants.Issue("calendar helper", []agentgrant.Permission{agentgrant.PermissionMessageRead},
 		[]agentgrant.SourceRef{{ID: into.ID, Type: into.SourceType, Identifier: into.Identifier}}, time.Time{})
 	require.NoError(t, err)
 	request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/cli/account/merge", strings.NewReader(
@@ -54,5 +54,6 @@ func TestUncertainMergeNamesTheTokensThatEnded(t *testing.T) {
 	assert.Contains(t, response.Body.String(), "it may be in the archive")
 	assert.Contains(t, response.Body.String(), "calendar helper")
 	assert.NotContains(t, response.Body.String(), "synthetic connection loss")
+	assert.NotContains(t, response.Body.String(), token)
 	assert.Empty(t, srv.agentGrants.List())
 }

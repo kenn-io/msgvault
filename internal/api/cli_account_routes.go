@@ -77,9 +77,9 @@ func registerCLIAccountHumaRoutes(api huma.API) {
 		result, err := accountops.MergeAccounts(ctx, st, input.Body, s.endWidenedGrants)
 		if err != nil && len(result.AgentTokensEnded) > 0 {
 			s.logger.Error("account merge ended with an uncertain outcome", "error", err)
-			return nil, huma.Error500InternalServerError(fmt.Sprintf(
-				"The merge failed, but it may be in the archive. Check the accounts before you try again. These agent tokens ended; issue new ones if you still need them: %s",
-				strings.Join(result.AgentTokensEnded, ", ")))
+			return nil, huma.Error500InternalServerError("The merge failed, but it may be in the archive. " +
+				"Check the accounts before you try again. These agent tokens ended; issue new ones if you still need them: " +
+				strings.Join(result.AgentTokensEnded, ", "))
 		}
 		if err != nil {
 			return nil, s.operationError(err, accountOperationErrorPolicy, "Failed to merge accounts")
