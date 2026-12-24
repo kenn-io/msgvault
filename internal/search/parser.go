@@ -1044,7 +1044,7 @@ func tokenize(queryStr string, pipeOR bool) ([]string, []int, bool) {
 			pipes = append(pipes, len(tokens))
 			tokens = append(tokens, "|")
 			afterColon = false
-		} else if char == ' ' && !inQuotes {
+		} else if unicode.IsSpace(char) && !inQuotes {
 			if current.Len() > 0 {
 				literalOR = literalOR || current.String() == "OR"
 				tokens = append(tokens, current.String())

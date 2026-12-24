@@ -10293,7 +10293,7 @@ func TestHandleSearchQuotedPhrase(t *testing.T) {
 	for _, tc := range []struct {
 		q    string
 		want int
-	}{{`"annual plan"`, 1}, {`""`, 0}, {"include:cold", 2}} {
+	}{{`"annual plan"`, 1}, {`""`, 0}, {"include:cold", 2}, {"annual\tplan", 2}, {"annual\nplan", 2}, {"annual\u00a0plan", 2}, {"\"annual\tplan\"", 1}} {
 		resp := httptest.NewRecorder()
 		srv.Router().ServeHTTP(resp, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/search?q="+url.QueryEscape(tc.q), nil))
 		require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
