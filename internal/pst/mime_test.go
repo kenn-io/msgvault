@@ -305,7 +305,7 @@ func TestBuildRFC5322_AttachmentMediaType(t *testing.T) {
 		{"parameters", "application/pdf; x-unix-mode=0644", "%PDF-1.4 test", "application/pdf", "%PDF-1.4 test"},
 		{"charset", "text/csv; charset=iso-8859-1", "caf\xe9,1", "text/csv", "café,1"},
 		// The stored bytes are one base64 leaf, so the parser must not split them.
-		{"boundary", "multipart/signed; protocol=\"application/pkcs7-signature\"; boundary=inner", "--inner\r\n\r\nSigned\r\n--inner--\r\n", "multipart/signed", "--inner\r\n\r\nSigned\r\n--inner--\r\n"},
+		{"boundary", "application/pdf; boundary=inner", "%PDF-1.4 test", "application/pdf", "%PDF-1.4 test"},
 		{"malformed parameter", "application/pdf; name", "%PDF-1.4 test", "application/pdf", "%PDF-1.4 test"},
 		{"duplicate parameter", "application/pdf; a=1; a=2", "%PDF-1.4 test", "application/octet-stream", "%PDF-1.4 test"},
 		{"malformed type", "not a type", "data", "application/octet-stream", "data"},
@@ -323,6 +323,46 @@ func TestBuildRFC5322_AttachmentMediaType(t *testing.T) {
 			assert.Equal(t, "file.dat", got.Filename)
 			assert.Equal(t, tt.wantType, got.ContentType)
 			assert.Equal(t, tt.wantContent, string(got.Content))
+		})
+	}
+}
+
+func TestBuildRFC5322_MultipartAttachment(t *testing.T) {
+	const content = "--inner\r\nContent-Type: text/plain\r\n\r\nSigned\r\n--inner--\r\n"
+	for _, tt := range []struct{ name, mimeType string }{
+		{"signed", `multipart/signed; protocol="application/pkcs7-signature"; micalg=sha-256; boundary=inner`},
+		{"alternative", "multipart/alternative; boundary=inner"},
+		{"mixed case", `Multipart/Signed; Boundary="inner"`},
+		{"no boundary", "multipart/mixed"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			assert := assert.New(t)
+			require := require.New(t)
+			raw, err := BuildRFC5322(&MessageEntry{
+				MessageID: "<reply@example.com>", InReplyTo: "<parent@example.com>", BodyText: "Body",
+			}, []AttachmentEntry{
+				{Filename: "smime.p7m", MIMEType: tt.mimeType, Content: []byte(content)},
+				{Filename: "after.pdf", MIMEType: "application/pdf", Content: []byte("%PDF-1.4 test")},
+			})
+			require.NoError(err)
+
+			linkage := msgmime.ExtractEmailLinkage(raw)
+			assert.Equal("complete", linkage.Outcome)
+			assert.Equal([]string{"parent@example.com"}, linkage.Replies)
+
+			parsed, err := msgmime.Parse(raw)
+			require.NoError(err)
+			assert.Empty(parsed.Errors)
+			assert.Equal("Body", strings.TrimSpace(parsed.BodyText))
+			require.Len(parsed.Attachments, 2)
+			assert.Equal("smime.p7m", parsed.Attachments[0].Filename)
+			assert.Equal("application/octet-stream", parsed.Attachments[0].ContentType)
+			assert.Equal(content, string(parsed.Attachments[0].Content))
+			assert.Equal("after.pdf", parsed.Attachments[1].Filename)
+
+			// Only the filename may remain: the stored parameters describe the
+			// multipart type.
+			assert.Contains(string(raw), "\r\nContent-Type: application/octet-stream; name=smime.p7m\r\n")
 		})
 	}
 }
@@ -349,6 +389,37 @@ func TestBuildRFC5322_SubjectFallback(t *testing.T) {
 			assert.Empty(t, parsed.Bcc)
 			assert.Equal(t, "Use the other entrance", strings.TrimSpace(parsed.BodyText))
 			assert.Equal(t, 1, strings.Count(strings.ToLower(string(raw)), "\r\nsubject"), "one Subject field")
+		})
+	}
+}
+
+func TestBuildRFC5322_LongSubject(t *testing.T) {
+	const partial = "From: alice@example.com\r\nDate: Mon, 15 Jan 2024 10:30:00 +0000\r\n"
+	longest := strings.Repeat("a", 998-len("Subject: "))
+	for _, tt := range []struct{ name, headers, property, want string }{
+		{"words", "", strings.Repeat("Northgate closure ", 60) + "end", strings.Repeat("Northgate closure ", 60) + "end"},
+		{"repeated spaces and tabs", "", strings.Repeat("Northgate  closure\t", 60) + "end", strings.Repeat("Northgate  closure\t", 60) + "end"},
+		{"no spaces", "", strings.Repeat("x", 1200), strings.Repeat("x", 1200)},
+		{"non-ASCII", "", strings.Repeat("Fermeture à Northgate ", 60) + "fin", strings.Repeat("Fermeture à Northgate ", 60) + "fin"},
+		{"line breaks", "", strings.Repeat("Northgate closure\r\nBcc: injected@example.com\n", 30) + "end", strings.Repeat("Northgate closure Bcc: injected@example.com ", 30) + "end"},
+		{"transport headers without a subject", partial, strings.Repeat("Northgate closure ", 60) + "end", strings.Repeat("Northgate closure ", 60) + "end"},
+		{"longest single line", "", longest, longest},
+		{"one byte too long", "", longest + "a", longest + "a"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			raw, err := BuildRFC5322(&MessageEntry{
+				TransportHeaders: tt.headers, Subject: tt.property, MessageID: "<long@example.com>", BodyText: "Body",
+			}, nil)
+			require.NoError(t, err)
+			for line := range strings.SplitSeq(string(raw), "\r\n") {
+				assert.LessOrEqual(t, len(line), 998, "RFC 5322 line limit")
+			}
+			parsed, err := msgmime.Parse(raw)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, parsed.Subject)
+			assert.Empty(t, parsed.Bcc)
+			assert.Equal(t, "<long@example.com>", parsed.MessageID)
+			assert.Equal(t, "Body", strings.TrimSpace(parsed.BodyText))
 		})
 	}
 }

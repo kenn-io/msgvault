@@ -11,6 +11,7 @@ import (
 	"net/textproto"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -128,11 +129,16 @@ func attachmentContentType(stored, filename string) string {
 	if err != nil && !errors.Is(err, mime.ErrInvalidMediaParameter) {
 		mediaType = "application/octet-stream"
 	}
+	// The content is written as one base64 part, which MIME forbids for a
+	// multipart type (RFC 2045 section 6.4). Its parameters describe that type.
+	if strings.HasPrefix(mediaType, "multipart/") {
+		mediaType, params = "application/octet-stream", nil
+	}
 	if params == nil {
 		params = make(map[string]string)
 	}
-	// The content is written as one base64 part. A boundary would make parsers
-	// look for nested parts in it and lose the attachment.
+	// On any other type, a boundary would still make parsers look for nested
+	// parts in the content and lose the attachment.
 	delete(params, "boundary")
 	if filename != "" {
 		params["name"] = filename
@@ -249,12 +255,31 @@ func writeSynthesizedHeaders(buf *bytes.Buffer, msg *MessageEntry) {
 
 var lineBreaks = strings.NewReplacer("\r\n", " ", "\r", " ", "\n", " ")
 
-// writeSubjectHeader writes the PST subject on one line, with a space for each
-// line break so the words around it stay separate.
+// maxHeaderLine is the RFC 5322 line limit, not counting the CRLF.
+const maxHeaderLine = 998
+
+// writeSubjectHeader writes the PST subject with a space for each line break,
+// so the words around it stay separate. A subject too long for one line is
+// folded between encoded words, where parsers ignore the added whitespace.
 func writeSubjectHeader(buf *bytes.Buffer, subject string) {
-	if subject != "" {
-		writeHeader(buf, "Subject", mime.QEncoding.Encode("utf-8", lineBreaks.Replace(subject)))
+	if subject == "" {
+		return
 	}
+	subject = lineBreaks.Replace(subject)
+	value := mime.QEncoding.Encode("utf-8", subject)
+	if len("Subject: ")+len(value) > maxHeaderLine {
+		// Encode returns plain ASCII unchanged. Folding that at its own spaces
+		// would lose repeated spaces and tabs, and it may have no spaces at all.
+		if value == subject {
+			var words []string
+			for chunk := range slices.Chunk([]byte(subject), 45) {
+				words = append(words, "=?utf-8?b?"+base64.StdEncoding.EncodeToString(chunk)+"?=")
+			}
+			value = strings.Join(words, " ")
+		}
+		value = strings.ReplaceAll(value, " ", "\r\n ")
+	}
+	writeHeader(buf, "Subject", value)
 }
 
 // writeThreadingHeaders fills only fields not supplied by transport headers.
