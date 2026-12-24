@@ -418,6 +418,10 @@ func (s *Syncer) persistOne(ctx context.Context, sourceID int64, cal gcal.Calend
 	if err != nil {
 		return false, false, err
 	}
+	ev.Raw, err = eventRaw(ev)
+	if err != nil {
+		return false, false, err
+	}
 	id, err := s.ingestEvent(ctx, sourceID, cal, ev)
 	if err != nil {
 		return false, false, err
