@@ -134,7 +134,7 @@ func rejectCommand(command string) error {
 }
 
 // CheckNative requires DuckDB itself to read statement as exactly one
-// read-only statement. Statement must come from Statement.
+// read-only statement. Pass the SQL returned by Statement.
 func CheckNative(conn *sql.Conn, statement string) error {
 	kind, err := duckdbutil.ClassifyStatement(conn, statement)
 	if errors.Is(err, duckdbutil.ErrNotSingleStatement) {

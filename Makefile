@@ -122,7 +122,6 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/beeper \
 	./internal/bland \
 	./internal/cachebuild \
-	./internal/cacheops \
 	./internal/calcontrol \
 	./internal/caldav \
 	./internal/callsync \

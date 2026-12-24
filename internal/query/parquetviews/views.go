@@ -429,8 +429,8 @@ func hasNormalizedRelationshipActivity(analyticsDir string) (bool, error) {
 	return len(activityFiles) > 0, nil
 }
 
-// The normalized relationship view is used by internal query paths even when
-// legacy analytical views are disabled.
+// CreateRelationshipActivityView registers the normalized relationship view
+// used by internal queries even when legacy analytical views are disabled.
 func CreateRelationshipActivityView(ctx context.Context, db *sql.DB, analyticsDir string) error {
 	hasActivity, err := hasNormalizedRelationshipActivity(analyticsDir)
 	if err != nil {
@@ -565,8 +565,8 @@ func buildScalarAnalyticalEntriesCTE(name string, includeAttachmentSummary, incl
 	return BuildScalarAnalyticalEntriesCTEWithSource(name, includeAttachmentSummary, includeSenderFacts, "s.account_email", "m.archive_only", "")
 }
 
-// A non-empty where filters the message rows. Cache datasets already exclude
-// Cold rooms, so only live SQLite reads pass the policy predicate.
+// BuildScalarAnalyticalEntriesCTEWithSource filters messages when where is non-empty.
+// Only live SQLite reads pass the policy predicate since caches exclude Cold rooms.
 func BuildScalarAnalyticalEntriesCTEWithSource(name string, includeAttachmentSummary, includeSenderFacts bool, sourceIdentifier, archiveOnly, where string) string {
 	if where != "" {
 		where = `
