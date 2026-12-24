@@ -235,6 +235,7 @@ func TestSearchChecksCommonSenderOnNarrowHits(t *testing.T) {
 	env.SeedStandardDataSet()
 	sender := env.AddParticipant(dbtest.ParticipantOpts{DisplayName: new("Morgan Reed")})
 	// Each filter alone reaches the cap, but only two messages match both.
+	//nolint:kennlint // benchtest: both groups must reach the 2,048-message sender probe limit
 	_, err := env.DB.ExecContext(t.Context(), `WITH RECURSIVE seq(x) AS (
 		VALUES(1) UNION ALL SELECT x+1 FROM seq WHERE x < 2048
 	) INSERT INTO messages (id, source_message_id, source_id, conversation_id, message_type, sent_at, subject)
