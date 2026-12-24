@@ -619,6 +619,18 @@ func TestICalendarAddGuestCancelledDate(t *testing.T) {
 }
 
 func TestICalendarCancelAfterAddingGuest(t *testing.T) {
+	for name, startLine := range map[string]string{
+		"without start": "",
+		"with start":    "\r\nDTSTART:20270302T110000Z",
+	} {
+		t.Run(name, func(t *testing.T) {
+			testICalendarCancelAfterAddingGuest(t, startLine)
+		})
+	}
+}
+
+func testICalendarCancelAfterAddingGuest(t *testing.T, startLine string) {
+	t.Helper()
 	st := newRFC822IDBackfillBackendStore(t)
 	source := icsSource(t, st)
 	const details = "DTSTAMP:20270301T120000Z\r\nDTSTART:20270302T110000Z\r\nDURATION:PT1H\r\nSUMMARY:Lunch"
@@ -626,7 +638,7 @@ func TestICalendarCancelAfterAddingGuest(t *testing.T) {
 	for _, raw := range [][]byte{
 		calendarDocument("PUBLISH", details),
 		calendarDocument("PUBLISH", details+"\r\n"+organizer+"\r\nATTENDEE:mailto:guest@example.com\r\nSEQUENCE:1"),
-		calendarDocument("CANCEL", organizer+"\r\nDTSTAMP:20270301T130000Z\r\nSEQUENCE:2"),
+		calendarDocument("CANCEL", organizer+"\r\nDTSTAMP:20270301T130000Z\r\nSEQUENCE:2"+startLine),
 	} {
 		_, err := importICalendarForTest(t, st, source, raw)
 		require.NoError(t, err)
