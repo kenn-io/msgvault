@@ -1110,7 +1110,7 @@ func TestNewerActiveIndexAdvice(t *testing.T) {
 	srv.SetVectorRestartFingerprint(func(context.Context) (string, error) { return "model:4", nil })
 	for range 2 {
 		advice := srv.MarkVectorIndexStale(t.Context(), vector.ErrIndexStale)
-		assert.Contains(t, advice, "update msgvault")
+		assert.Contains(t, advice, "update msgvault to use the current search index")
 		assert.NotContains(t, advice, "--full-rebuild")
 	}
 }

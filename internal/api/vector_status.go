@@ -182,7 +182,7 @@ const vectorRestartAdvice = "the embedding settings in config.toml changed after
 
 const vectorRebuildAdvice = "if this is a one-off account-scoped generation, set matching [vector.embed.scope] accounts and restart the daemon; otherwise run `msgvault embeddings build --full-rebuild` to rebuild"
 
-const vectorUpdateAdvice = "update msgvault to use the active index’s newer or unknown embedding policy"
+const vectorUpdateAdvice = "update msgvault to use the current search index"
 
 const vectorUncheckedAdvice = "the daemon could not yet check whether a restart or a rebuild fixes this; retry in a moment for the recovery step"
 
