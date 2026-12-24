@@ -383,7 +383,7 @@ func (w *Worker) runOperationPass(
 func (w *Worker) run(
 	ctx context.Context, gen vector.GenerationID, backstop bool, outcomes *messagePassOutcomes,
 ) (res RunResult, retErr error) {
-	consecutiveFailures := 0
+	consecutiveFailures, failedBatches := 0, 0
 	var lastErr error
 	completedRows := 0
 	w.runStart = time.Now()
@@ -571,10 +571,10 @@ func (w *Worker) run(
 				return res, fmt.Errorf("embed batch: %w", err)
 			}
 			if consecutiveFailures >= w.deps.MaxConsecutiveFailures {
-				isolated := false
+				isolated, someWorked := false, false
 				if _, ok := errors.AsType[*endpointError](err); ok {
 					var isolateErr error
-					isolated, isolateErr = w.isolateFailingMessages(ctx, gen, ids, &res, &completedRows, outcomes)
+					isolated, someWorked, isolateErr = w.isolateFailingMessages(ctx, gen, ids, &res, &completedRows, outcomes)
 					if w.stopIfYielded(ctx, gen) || jobctx.StopRequested(ctx) {
 						return res, stopError(ctx, isolateErr)
 					}
@@ -583,10 +583,17 @@ func (w *Worker) run(
 					}
 				}
 				if isolated {
-					consecutiveFailures = 0
+					// Continue after this batch, also in the next run.
 					afterID = ids[len(ids)-1]
 					w.advanceWatermark(ctx, gen, afterID, backstop)
-					continue
+					failedBatches++
+					if someWorked {
+						failedBatches = 0
+					}
+					if failedBatches < maxFailedBatches {
+						consecutiveFailures = 0
+						continue
+					}
 				}
 				return res, fmt.Errorf("embed worker aborting after %d consecutive failures: %w",
 					consecutiveFailures, lastErr)
@@ -1469,6 +1476,11 @@ type endpointError struct{ err error }
 func (e *endpointError) Error() string { return "embed: " + e.err.Error() }
 func (e *endpointError) Unwrap() error { return e.err }
 
+// maxFailedBatches ends a run when this many batches in a row fail message by
+// message. An endpoint can accept the short probe text and still fail for all
+// real messages, and trying the whole archive would not help.
+const maxFailedBatches = 3
+
 const endpointProbeText = "msgvault embedding health check"
 
 // endpointAcceptsText reports whether the endpoint embeds a short fixed text.
@@ -1480,35 +1492,33 @@ func (w *Worker) endpointAcceptsText(ctx context.Context) bool {
 
 // isolateFailingMessages embeds a batch one message at a time after it failed
 // repeatedly without a rejection, such as with a server error. A message that
-// fails alone stays unstamped, so a later backstop pass tries it again. It
-// reports whether the caller may continue after this batch: that needs an
-// endpoint that works, for the probe text and for some message if there are
-// several.
+// fails alone stays unstamped, so a later backstop pass tries it again. It does
+// nothing and reports false when the endpoint fails for the probe text too.
+// someWorked is whether any message of the batch was embedded.
 func (w *Worker) isolateFailingMessages(
 	ctx context.Context, gen vector.GenerationID, ids []int64,
 	res *RunResult, completedRows *int, outcomes *messagePassOutcomes,
-) (bool, error) {
+) (isolated, someWorked bool, err error) {
 	if !w.endpointAcceptsText(ctx) {
-		return false, nil
+		return false, false, nil
 	}
-	resolved := 0
 	for _, id := range ids {
 		// The accepted probe counts as fresh evidence that the endpoint works.
 		embedded, _, stamped, _, err := w.downshiftDrain(ctx, gen, []int64{id}, 1, res, completedRows, outcomes)
 		res.Succeeded += embedded
-		resolved += stamped
+		someWorked = someWorked || stamped > 0
 		if jobctx.StopRequested(ctx) {
-			return false, err
+			return false, someWorked, err
 		}
 		if err != nil {
 			if _, ok := errors.AsType[*endpointError](err); !ok {
-				return false, err
+				return false, someWorked, err
 			}
 			w.deps.Log.Warn("embed: leaving out one message that keeps failing", "gen", gen, "id", id, "error", err)
 			diagnosticRun(ctx).failure(err)
 		}
 	}
-	return resolved > 0 || len(ids) == 1, nil
+	return true, someWorked, nil
 }
 
 // stampCovered stamps embed_gen=gen for ids, choosing per id between an

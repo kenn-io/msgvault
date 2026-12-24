@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1180,4 +1182,29 @@ func TestWorker_OneMessageKeepsFailingWithoutARejection(t *testing.T) {
 	_, err = newTestWorker(f, 2).RunBackstop(t.Context(), f.BuildingGen, testEmbeddingPassScope())
 	require.NoError(err)
 	assert.Zero(countMissing(t, f.MainDB, int64(f.BuildingGen)))
+}
+
+func TestWorker_WholeBatchesKeepFailingWithoutARejection(t *testing.T) {
+	require, assert := require.New(t), assert.New(t)
+	f := newWorkerFixture(t, 10)
+	healthy := map[string]bool{"body 9": true, "body 10": true}
+	f.FakeClient.OnEmbed = func(inputs []string) ([][]float32, error) {
+		vectors := make([][]float32, len(inputs))
+		for i, input := range inputs {
+			if strings.Contains(input, "body ") && !slices.ContainsFunc(slices.Collect(maps.Keys(healthy)), func(text string) bool { return strings.Contains(input, text) }) {
+				return nil, errors.New("embed: HTTP 500")
+			}
+			vectors[i] = []float32{1, 0, 0, 0}
+		}
+		return vectors, nil
+	}
+	// Messages 1 to 8 fail, which is four whole batches.
+	res, err := newTestWorker(f, 2).RunOnce(t.Context(), f.BuildingGen, testEmbeddingPassScope())
+	require.ErrorContains(err, "HTTP 500", "an endpoint that fails for all real text must not be tried for the whole archive")
+	assert.Zero(res.Succeeded)
+
+	res, err = newTestWorker(f, 2).RunOnce(t.Context(), f.BuildingGen, testEmbeddingPassScope())
+	require.NoError(err, "the next run continues after the failed batches")
+	assert.Equal(2, res.Succeeded)
+	assert.Equal(8, countMissing(t, f.MainDB, int64(f.BuildingGen)), "failed messages can be tried again")
 }
