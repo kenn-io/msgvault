@@ -7,6 +7,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/msgvault/internal/query/parquettest"
 )
 
 // TestEntryKeyFactsMatchSQLProducedEntryKeys pins the equivalence between the
@@ -17,18 +19,18 @@ func TestEntryKeyFactsMatchSQLProducedEntryKeys(t *testing.T) {
 	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	source := b.AddSourceWithType("archive@example.com", "gmail")
 	when := time.Date(2026, 7, 18, 12, 0, 0, 0, time.UTC)
-	email := b.AddMessage(MessageOpt{SourceID: source, Subject: "Email", SentAt: when, MessageType: "email"})
+	email := b.AddMessage(parquettest.MessageOpt{SourceID: source, Subject: "Email", SentAt: when, MessageType: "email"})
 	b.AddAttachmentWithMIME(41, email, 10, "report.pdf", "application/pdf")
-	chat := b.AddMessage(MessageOpt{
+	chat := b.AddMessage(parquettest.MessageOpt{
 		SourceID: source, SentAt: when.Add(time.Hour),
 		MessageType: "whatsapp", ConversationID: 900, ConversationType: "group_chat",
 	})
 	b.AddAttachmentWithMIME(42, chat, 10, "photo.png", "image/png")
 
-	result, err := b.BuildEngine().SearchFiles(t.Context(), FileSearchRequest{
+	result, err := BuildEngine(b).SearchFiles(t.Context(), FileSearchRequest{
 		Sort: SortSpec{Field: "occurred_at", Direction: "asc"}, Page: PageSpec{Limit: 25},
 	})
 	requirements.NoError(err)

@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/query/cachepub"
+	"go.kenn.io/msgvault/internal/query/parquettest"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -31,7 +32,7 @@ func TestDuckDBLivePolicyRevisionRejectsUnchangedCache(t *testing.T) {
 	_, err = s.EnsureConversation(t.Context(), source.ID, "room", "Synthetic room")
 	requirements.NoError(err)
 	requirements.NoError(s.SetConversationPolicyOverride(t.Context(), source.ID, "room", conversationpolicy.Full))
-	dir, cleanup := buildStandardTestData(t).Build()
+	dir, cleanup := parquettest.Standard(t).Build()
 	t.Cleanup(cleanup)
 	state, err := cachepub.ReadCacheSyncState(dir)
 	requirements.NoError(err)
@@ -91,7 +92,7 @@ func TestDuckDBLivePolicyReadFailureClosesFence(t *testing.T) {
 	requirements.NoError(openErr)
 	requirements.NoError(s.InitSchema())
 	t.Cleanup(func() { require.NoError(t, s.Close()) })
-	dir, cleanup := buildStandardTestData(t).Build()
+	dir, cleanup := parquettest.Standard(t).Build()
 	t.Cleanup(cleanup)
 	e, err := NewDuckDBEngine(t.Context(), dir, "", nil)
 	requirements.NoError(err)
@@ -121,7 +122,7 @@ func TestDuckDBCacheReadAcquiresPolicyFenceBeforeCacheLock(t *testing.T) {
 	requirements.NoError(err)
 	requirements.NoError(s.SetConversationPolicyOverride(t.Context(), source.ID, "room", conversationpolicy.Full))
 
-	dir, cleanup := buildStandardTestData(t).Build()
+	dir, cleanup := parquettest.Standard(t).Build()
 	t.Cleanup(cleanup)
 	state, err := cachepub.ReadCacheSyncState(dir)
 	requirements.NoError(err)
@@ -200,7 +201,7 @@ func TestDuckDBPolicyFenceAcrossProcess(t *testing.T) {
 	_, err = s.EnsureConversation(t.Context(), source.ID, "room", "Synthetic room")
 	requirements.NoError(err)
 	requirements.NoError(s.SetConversationPolicyOverride(t.Context(), source.ID, "room", conversationpolicy.Full))
-	dir, cleanup := buildStandardTestData(t).Build()
+	dir, cleanup := parquettest.Standard(t).Build()
 	t.Cleanup(cleanup)
 	state, err := cachepub.ReadCacheSyncState(dir)
 	requirements.NoError(err)
@@ -231,7 +232,7 @@ func TestDuckDBLivePolicyFenceHeldUntilReadRelease(t *testing.T) {
 	requirements.NoError(err)
 	requirements.NoError(s.InitSchema())
 	t.Cleanup(func() { require.NoError(t, s.Close()) })
-	dir, cleanup := buildStandardTestData(t).Build()
+	dir, cleanup := parquettest.Standard(t).Build()
 	t.Cleanup(cleanup)
 	state, err := cachepub.ReadCacheSyncState(dir)
 	requirements.NoError(err)

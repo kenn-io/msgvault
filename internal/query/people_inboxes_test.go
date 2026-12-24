@@ -11,13 +11,14 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/msgvault/internal/query/cachepub"
+	"go.kenn.io/msgvault/internal/query/parquettest"
 )
 
 func TestPersonInboxesDeduplicateChatSources(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	whatsAppSource := b.AddSourceWithType("whatsapp", "beeper")
 	signalSource := b.AddSourceWithType("signal", "beeper")
 	unrelatedSource := b.AddSourceWithType("unrelated-chat", "beeper")
@@ -48,7 +49,7 @@ func TestPersonInboxesDeduplicateChatSources(t *testing.T) {
 		{at: receivedNew, from: other, to: owner},
 		{at: sentWhatsApp, from: owner, to: subject, fromMe: true},
 	} {
-		messageID := b.AddMessage(MessageOpt{
+		messageID := b.AddMessage(parquettest.MessageOpt{
 			SourceID: whatsAppSource, ConversationID: whatsAppConversation,
 			MessageType: "whatsapp", ConversationType: "group_chat",
 			SentAt: message.at, IsFromMe: message.fromMe,
@@ -62,7 +63,7 @@ func TestPersonInboxesDeduplicateChatSources(t *testing.T) {
 		b.AddConversationParticipant(signalConversation, participantID)
 	}
 	receivedSignal := time.Date(2026, 8, 16, 7, 0, 0, 0, time.UTC)
-	signalMessage := b.AddMessage(MessageOpt{
+	signalMessage := b.AddMessage(parquettest.MessageOpt{
 		SourceID: signalSource, ConversationID: signalConversation,
 		MessageType: "beeper", ConversationType: "direct_chat", SentAt: receivedSignal,
 	})
@@ -71,14 +72,14 @@ func TestPersonInboxesDeduplicateChatSources(t *testing.T) {
 
 	b.AddConversationParticipant(650, owner)
 	b.AddConversationParticipant(650, other)
-	unrelatedMessage := b.AddMessage(MessageOpt{
+	unrelatedMessage := b.AddMessage(parquettest.MessageOpt{
 		SourceID: unrelatedSource, ConversationID: 650,
 		MessageType: "beeper", ConversationType: "direct_chat", SentAt: receivedSignal,
 	})
 	b.AddFrom(unrelatedMessage, other, "Other")
 	b.AddTo(unrelatedMessage, owner, "Owner")
 
-	emailMessage := b.AddMessage(MessageOpt{
+	emailMessage := b.AddMessage(parquettest.MessageOpt{
 		SourceID: gmailSource, ConversationID: 700,
 		MessageType: "email", ConversationType: "email",
 		SentAt: time.Date(2026, 8, 20, 12, 0, 0, 0, time.UTC),
@@ -86,16 +87,16 @@ func TestPersonInboxesDeduplicateChatSources(t *testing.T) {
 	b.AddFrom(emailMessage, subject, "Subject")
 	b.AddTo(emailMessage, owner, "Owner")
 
-	outbox := b.AddMessage(MessageOpt{
+	outbox := b.AddMessage(parquettest.MessageOpt{
 		SourceID: whatsAppSource, ConversationID: whatsAppConversation,
 		MessageType: "whatsapp", ConversationType: "group_chat",
 		SentAt: sentWhatsApp.Add(48 * time.Hour), IsFromMe: true,
 	})
 	b.AddFrom(outbox, owner, "Owner")
 	b.AddTo(outbox, subject, "Subject")
-	b.unsentMessages = fmt.Sprintf("(SELECT %d::BIGINT AS message_id)", outbox)
+	b.UnsentMessages = fmt.Sprintf("(SELECT %d::BIGINT AS message_id)", outbox)
 
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 	state, err := cachepub.ReadCacheSyncState(engine.analyticsDir)
 	require.NoError(err)
 	state.IdentityRevision = 9
@@ -123,7 +124,7 @@ func TestPersonInboxesDeduplicateChatSources(t *testing.T) {
 
 func TestPersonInboxesRejectsNonPositiveCanonicalID(t *testing.T) {
 	t.Parallel()
-	engine := NewTestDataBuilder(t).BuildEngine()
+	engine := BuildEngine(parquettest.NewBuilder(t))
 	_, err := engine.ListPersonInboxes(t.Context(), PersonInboxRequest{})
 	require.ErrorIs(t, err, ErrInvalidExploreRequest)
 }

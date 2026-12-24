@@ -5,17 +5,19 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/msgvault/internal/query/parquettest"
 )
 
 func BenchmarkRelationshipCalendarWarm(b *testing.B) {
-	fixture := NewTestDataBuilder(b).WithRelationshipIndex()
+	fixture := parquettest.NewBuilder(b).WithRelationshipIndex()
 	sourceID := fixture.AddSourceWithType("owner@example.test", "imessage")
 	ownerID := fixture.AddParticipant("owner@example.test", "example.test", "Owner")
 	personID := fixture.AddParticipant("person@example.test", "example.test", "Person")
 	fixture.AddOwnerParticipant(sourceID, ownerID)
 	for index := range 365 * 4 {
 		isFromMe := index%2 == 0
-		messageID := fixture.AddMessage(MessageOpt{
+		messageID := fixture.AddMessage(parquettest.MessageOpt{
 			SourceID: sourceID, MessageType: "imessage", ConversationType: "direct_chat",
 			IsFromMe: isFromMe,
 			SentAt:   time.Date(2025, time.January, 1, 0, 0, 0, 0, time.UTC).Add(time.Duration(index) * 6 * time.Hour),
@@ -28,7 +30,7 @@ func BenchmarkRelationshipCalendarWarm(b *testing.B) {
 			fixture.AddTo(messageID, ownerID, "Owner")
 		}
 	}
-	engine := fixture.BuildEngine()
+	engine := BuildEngine(fixture)
 	request := RelationshipCalendarRequest{
 		CanonicalID: personID, Year: 2025, Timezone: "America/New_York",
 	}

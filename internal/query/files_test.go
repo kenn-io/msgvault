@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/query/cachepub"
+	"go.kenn.io/msgvault/internal/query/parquettest"
 	"go.kenn.io/msgvault/internal/query/parquetviews"
 	"go.kenn.io/msgvault/internal/testutil/dbtest"
 )
@@ -83,7 +84,7 @@ func TestSearchFilesAppliesCanonicalContextAndFileFilters(t *testing.T) {
 	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	sourceA := b.AddSourceWithType("archive-a@example.com", "gmail")
 	sourceB := b.AddSourceWithType("archive-b@example.com", "imap")
 	person := b.AddParticipant("alice@example.com", "example.com", "Alice Example")
@@ -91,17 +92,17 @@ func TestSearchFilesAppliesCanonicalContextAndFileFilters(t *testing.T) {
 	inside := time.Date(2026, 7, 18, 12, 0, 0, 0, time.UTC)
 	after := inside.Add(-time.Hour)
 	before := inside.Add(time.Hour)
-	first := b.AddMessage(MessageOpt{SourceID: sourceA, ConversationID: 71, Subject: "Containing item", SentAt: inside})
+	first := b.AddMessage(parquettest.MessageOpt{SourceID: sourceA, ConversationID: 71, Subject: "Containing item", SentAt: inside})
 	b.AddFrom(first, person, "Alice")
 	b.AddAttachmentWithMIME(41, first, 2048, "Quarterly Report.PDF", "application/pdf")
-	second := b.AddMessage(MessageOpt{SourceID: sourceA, ConversationID: 72, Subject: "Wrong person", SentAt: inside})
+	second := b.AddMessage(parquettest.MessageOpt{SourceID: sourceA, ConversationID: 72, Subject: "Wrong person", SentAt: inside})
 	b.AddFrom(second, other, "Bob")
 	b.AddAttachmentWithMIME(42, second, 1024, "quarterly-report.pdf", "application/pdf")
-	third := b.AddMessage(MessageOpt{SourceID: sourceB, ConversationID: 73, Subject: "Wrong source", SentAt: inside})
+	third := b.AddMessage(parquettest.MessageOpt{SourceID: sourceB, ConversationID: 73, Subject: "Wrong source", SentAt: inside})
 	b.AddFrom(third, person, "Alice")
 	b.AddAttachmentWithMIME(43, third, 512, "quarterly-report.pdf", "application/pdf")
 
-	result, err := b.BuildEngine().SearchFiles(t.Context(), FileSearchRequest{
+	result, err := BuildEngine(b).SearchFiles(t.Context(), FileSearchRequest{
 		Explore: ExploreRequest{Context: Context{
 			SourceIDs: []int64{sourceA}, ParticipantIDs: []int64{person}, Domains: []string{"example.com"},
 			After: &after, Before: &before,
@@ -129,14 +130,14 @@ func TestSearchFilesRestrictsVisualCandidateAttachmentIDsAfterHardFilters(t *tes
 	t.Parallel()
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	source := b.AddSource("archive@example.com")
-	message := b.AddMessage(MessageOpt{SourceID: source, Subject: "Visual candidates"})
+	message := b.AddMessage(parquettest.MessageOpt{SourceID: source, Subject: "Visual candidates"})
 	b.AddAttachmentWithMIME(71, message, 10, "first.png", "image/png")
 	b.AddAttachmentWithMIME(72, message, 20, "second.pdf", "application/pdf")
 	b.AddAttachmentWithMIME(73, message, 30, "third.png", "image/png")
 
-	result, err := b.BuildEngine().SearchFiles(t.Context(), FileSearchRequest{
+	result, err := BuildEngine(b).SearchFiles(t.Context(), FileSearchRequest{
 		AttachmentIDs: []int64{72, 73}, MIMEFamilies: []FileMIMEFamily{FileMIMEImage},
 		Sort: SortSpec{Field: "filename", Direction: "asc"}, Page: PageSpec{Limit: 10},
 	})
@@ -150,26 +151,26 @@ func TestFilesIdentityPredicateSeparatesDirectionsAndSources(t *testing.T) {
 	t.Parallel()
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	sourceA := b.AddSource("archive-a@example.com")
 	sourceB := b.AddSource("archive-b@example.com")
 	identityID := b.AddParticipant("identity@example.com", "example.com", "Identity")
 	otherID := b.AddParticipant("other@example.net", "example.net", "Other")
 	base := time.Date(2026, 8, 3, 12, 0, 0, 0, time.UTC)
 
-	sent := b.AddMessage(MessageOpt{SourceID: sourceA, Subject: "sent", SentAt: base})
+	sent := b.AddMessage(parquettest.MessageOpt{SourceID: sourceA, Subject: "sent", SentAt: base})
 	b.AddFrom(sent, identityID, "Identity")
 	b.AddTo(sent, otherID, "Other")
 	b.AddAttachmentWithMIME(801, sent, 10, "sent.pdf", "application/pdf")
-	received := b.AddMessage(MessageOpt{SourceID: sourceA, Subject: "received", SentAt: base.Add(-time.Hour)})
+	received := b.AddMessage(parquettest.MessageOpt{SourceID: sourceA, Subject: "received", SentAt: base.Add(-time.Hour)})
 	b.AddFrom(received, otherID, "Other")
 	b.AddRecipient(received, identityID, "bcc", "Identity")
 	b.AddAttachmentWithMIME(802, received, 20, "received.pdf", "application/pdf")
-	otherSource := b.AddMessage(MessageOpt{SourceID: sourceB, Subject: "other source", SentAt: base.Add(time.Hour)})
+	otherSource := b.AddMessage(parquettest.MessageOpt{SourceID: sourceB, Subject: "other source", SentAt: base.Add(time.Hour)})
 	b.AddFrom(otherSource, identityID, "Identity")
 	b.AddAttachmentWithMIME(803, otherSource, 30, "other-source.pdf", "application/pdf")
 
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 	search := func(direction IdentityDirection) *FileSearchResponse {
 		result, err := engine.SearchFiles(t.Context(), FileSearchRequest{
 			Explore: ExploreRequest{Context: Context{Identity: &IdentityPredicate{
@@ -214,7 +215,7 @@ func TestSearchFilesPersonScopeSeparatesDirectionsAndPreservesProvenance(t *test
 	t.Parallel()
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	source := b.AddSource("archive@example.com")
 	person := b.AddParticipant("person@example.com", "example.com", "Person")
 	alias := b.AddParticipant("person.alias@example.net", "example.net", "Person Alias")
@@ -222,7 +223,7 @@ func TestSearchFilesPersonScopeSeparatesDirectionsAndPreservesProvenance(t *test
 	base := time.Date(2026, 8, 15, 12, 0, 0, 0, time.UTC)
 
 	groupConversation := int64(701)
-	incoming := b.AddMessage(MessageOpt{
+	incoming := b.AddMessage(parquettest.MessageOpt{
 		SourceID: source, ConversationID: groupConversation, ConversationType: "group_chat",
 		Subject: "from person", SentAt: base, SenderID: &person,
 	})
@@ -231,7 +232,7 @@ func TestSearchFilesPersonScopeSeparatesDirectionsAndPreservesProvenance(t *test
 	b.AddConversationParticipant(groupConversation, other)
 	b.AddAttachmentWithMIME(901, incoming, 10, "from-person.png", "image/png")
 
-	outgoing := b.AddMessage(MessageOpt{
+	outgoing := b.AddMessage(parquettest.MessageOpt{
 		SourceID: source, Subject: "to person", SentAt: base.Add(-time.Hour), SenderID: &other,
 	})
 	b.AddTo(outgoing, alias, "Person Alias")
@@ -240,7 +241,7 @@ func TestSearchFilesPersonScopeSeparatesDirectionsAndPreservesProvenance(t *test
 	b.AddAttachmentWithMIME(902, outgoing, 20, "to-person.pdf", "application/pdf")
 
 	groupOnlyConversation := int64(702)
-	groupOnly := b.AddMessage(MessageOpt{
+	groupOnly := b.AddMessage(parquettest.MessageOpt{
 		SourceID: source, ConversationID: groupOnlyConversation, ConversationType: "channel",
 		Subject: "group exchange", SentAt: base.Add(-2 * time.Hour), SenderID: &other,
 	})
@@ -249,7 +250,7 @@ func TestSearchFilesPersonScopeSeparatesDirectionsAndPreservesProvenance(t *test
 	b.AddAttachmentWithMIME(903, groupOnly, 30, "group-only.mp4", "video/mp4")
 
 	directConversation := int64(703)
-	directRosterOnly := b.AddMessage(MessageOpt{
+	directRosterOnly := b.AddMessage(parquettest.MessageOpt{
 		SourceID: source, ConversationID: directConversation, ConversationType: "direct_chat",
 		Subject: "direct roster", SentAt: base.Add(-3 * time.Hour), SenderID: &other,
 	})
@@ -257,7 +258,7 @@ func TestSearchFilesPersonScopeSeparatesDirectionsAndPreservesProvenance(t *test
 	b.AddAttachmentWithMIME(904, directRosterOnly, 40, "direct-roster.txt", "text/plain")
 
 	legacyConversation := int64(704)
-	legacyRosterOnly := b.AddMessage(MessageOpt{
+	legacyRosterOnly := b.AddMessage(parquettest.MessageOpt{
 		SourceID: source, ConversationID: legacyConversation, ConversationType: "legacy_chat",
 		Subject: "legacy roster", SentAt: base.Add(-4 * time.Hour), SenderID: &other,
 	})
@@ -265,18 +266,18 @@ func TestSearchFilesPersonScopeSeparatesDirectionsAndPreservesProvenance(t *test
 	b.AddAttachmentWithMIME(907, legacyRosterOnly, 45, "legacy-roster.txt", "text/plain")
 
 	deletedAt := base.Add(time.Hour)
-	deletedFromSource := b.AddMessage(MessageOpt{
+	deletedFromSource := b.AddMessage(parquettest.MessageOpt{
 		SourceID: source, Subject: "deleted from source", SentAt: base.Add(time.Hour),
 		SenderID: &person, DeletedFromSourceAt: &deletedAt,
 	})
 	b.AddAttachmentWithMIME(905, deletedFromSource, 50, "deleted-source.pdf", "application/pdf")
-	internallyDeleted := b.AddMessage(MessageOpt{
+	internallyDeleted := b.AddMessage(parquettest.MessageOpt{
 		SourceID: source, Subject: "internally deleted", SentAt: base.Add(2 * time.Hour),
 		SenderID: &person, InternalDeletedAt: &deletedAt,
 	})
 	b.AddAttachmentWithMIME(906, internallyDeleted, 60, "deleted-internal.pdf", "application/pdf")
 
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 	search := func(directions ...PersonFileDirection) *FileSearchResponse {
 		result, err := engine.SearchFiles(t.Context(), FileSearchRequest{
 			Explore: ExploreRequest{Context: Context{Deletion: DeletionActive}},
@@ -382,14 +383,14 @@ func TestSearchFilesPersonScopeDirectChatSenderUsesWholeCluster(t *testing.T) {
 	t.Parallel()
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	source := b.AddSource("archive@example.com")
 	person := b.AddParticipant("person@example.com", "example.com", "Person")
 	alias := b.AddParticipant("person.alias@example.net", "example.net", "Person Alias")
 	other := b.AddParticipant("other@example.org", "example.org", "Other")
 	base := time.Date(2026, 8, 19, 12, 0, 0, 0, time.UTC)
 
-	nullSender := b.AddMessage(MessageOpt{
+	nullSender := b.AddMessage(parquettest.MessageOpt{
 		SourceID: source, ConversationID: 801, ConversationType: "direct_chat",
 		Subject: "null sender", SentAt: base,
 	})
@@ -397,28 +398,28 @@ func TestSearchFilesPersonScopeDirectChatSenderUsesWholeCluster(t *testing.T) {
 	b.AddConversationParticipant(801, person)
 	b.AddAttachmentWithMIME(1001, nullSender, 10, "null-sender.txt", "text/plain")
 
-	linkedSender := b.AddMessage(MessageOpt{
+	linkedSender := b.AddMessage(parquettest.MessageOpt{
 		SourceID: source, ConversationID: 802, ConversationType: "direct_chat",
 		Subject: "linked sender", SentAt: base.Add(-time.Hour), SenderID: &alias,
 	})
 	b.AddConversationParticipant(802, person)
 	b.AddAttachmentWithMIME(1002, linkedSender, 20, "linked-sender.txt", "text/plain")
 
-	otherSender := b.AddMessage(MessageOpt{
+	otherSender := b.AddMessage(parquettest.MessageOpt{
 		SourceID: source, ConversationID: 803, ConversationType: "direct_chat",
 		Subject: "other sender", SentAt: base.Add(-2 * time.Hour), SenderID: &other,
 	})
 	b.AddConversationParticipant(803, person)
 	b.AddAttachmentWithMIME(1003, otherSender, 30, "to-person.txt", "text/plain")
 
-	authorless := b.AddMessage(MessageOpt{
+	authorless := b.AddMessage(parquettest.MessageOpt{
 		SourceID: source, ConversationID: 804, ConversationType: "direct_chat",
 		Subject: "authorless", SentAt: base.Add(-3 * time.Hour), IsFromMe: false,
 	})
 	b.AddConversationParticipant(804, person)
 	b.AddAttachmentWithMIME(1004, authorless, 40, "authorless.txt", "text/plain")
 
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 	search := func(direction PersonFileDirection) *FileSearchResponse {
 		result, err := engine.SearchFiles(t.Context(), FileSearchRequest{
 			Explore: ExploreRequest{Context: Context{Deletion: DeletionActive}},
@@ -471,9 +472,9 @@ func TestSearchFilesPersonScopeDirectChatSenderUsesWholeCluster(t *testing.T) {
 
 func TestSearchFilesPersonScopeValidation(t *testing.T) {
 	t.Parallel()
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	b.AddSource("archive@example.com")
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 
 	tests := []struct {
 		name  string
@@ -493,12 +494,12 @@ func TestSearchFilesPersonScopeValidation(t *testing.T) {
 
 func TestSearchFilesEmptyPersonPopulationReturnsNoFiles(t *testing.T) {
 	t.Parallel()
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	source := b.AddSource("archive@example.test")
-	message := b.AddMessage(MessageOpt{SourceID: source, Subject: "unrelated"})
+	message := b.AddMessage(parquettest.MessageOpt{SourceID: source, Subject: "unrelated"})
 	b.AddAttachmentWithMIME(1, message, 10, "unrelated.pdf", "application/pdf")
 
-	result, err := b.BuildEngine().SearchFiles(t.Context(), FileSearchRequest{
+	result, err := BuildEngine(b).SearchFiles(t.Context(), FileSearchRequest{
 		Person: &PersonFileScope{Directions: []PersonFileDirection{PersonFileFromPerson}},
 		Page:   PageSpec{Limit: 10},
 	})
@@ -512,15 +513,15 @@ func TestSearchFilesFlattensSnippetMarkupInContainingTitle(t *testing.T) {
 	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	source := b.AddSourceWithType("meeting@example.com", "meeting")
 	when := time.Date(2026, 7, 18, 12, 0, 0, 0, time.UTC)
-	message := b.AddMessage(MessageOpt{
+	message := b.AddMessage(parquettest.MessageOpt{
 		SourceID: source, Subject: "", Snippet: "### Meeting notes\n- Action item", SentAt: when,
 	})
 	b.AddAttachmentWithMIME(61, message, 1024, "notes.pdf", "application/pdf")
 
-	result, err := b.BuildEngine().SearchFiles(t.Context(), FileSearchRequest{
+	result, err := BuildEngine(b).SearchFiles(t.Context(), FileSearchRequest{
 		Sort: SortSpec{Field: "filename", Direction: "asc"}, Page: PageSpec{Limit: 25},
 	})
 	requirements.NoError(err)
@@ -532,15 +533,15 @@ func TestSearchFilesPreservesSubjectContainingTitleWithMarkdownLikeCharacters(t 
 	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	source := b.AddSource("archive@example.com")
 	when := time.Date(2026, 7, 18, 12, 0, 0, 0, time.UTC)
-	message := b.AddMessage(MessageOpt{
+	message := b.AddMessage(parquettest.MessageOpt{
 		SourceID: source, Subject: "Re: 2 ** 3 == 8?", Snippet: "### Meeting notes\n- Action item", SentAt: when,
 	})
 	b.AddAttachmentWithMIME(62, message, 1024, "notes.pdf", "application/pdf")
 
-	result, err := b.BuildEngine().SearchFiles(t.Context(), FileSearchRequest{
+	result, err := BuildEngine(b).SearchFiles(t.Context(), FileSearchRequest{
 		Sort: SortSpec{Field: "filename", Direction: "asc"}, Page: PageSpec{Limit: 25},
 	})
 	requirements.NoError(err)
@@ -550,14 +551,14 @@ func TestSearchFilesPreservesSubjectContainingTitleWithMarkdownLikeCharacters(t 
 
 func TestSearchFilesUsesStableDateNameAndSizeSorts(t *testing.T) {
 	t.Parallel()
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	source := b.AddSource("archive@example.com")
 	when := time.Date(2026, 7, 18, 12, 0, 0, 0, time.UTC)
-	message := b.AddMessage(MessageOpt{SourceID: source, Subject: "Duplicates", SentAt: when})
+	message := b.AddMessage(parquettest.MessageOpt{SourceID: source, Subject: "Duplicates", SentAt: when})
 	b.AddAttachmentWithMIME(51, message, 20, "same.png", "image/png")
 	b.AddAttachmentWithMIME(52, message, 10, "same.png", "image/png")
 	b.AddAttachmentWithMIME(53, message, 10, "alpha.png", "image/png")
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 
 	tests := []struct {
 		name      string
@@ -606,19 +607,19 @@ func TestGroupFilesUsesExactFilteredFilePopulation(t *testing.T) {
 	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	sourceA := b.AddSourceWithType("archive-a@example.com", "gmail")
 	sourceB := b.AddSourceWithType("archive-b@example.com", "imap")
 	inside := time.Date(2026, 7, 18, 12, 0, 0, 0, time.UTC)
-	first := b.AddMessage(MessageOpt{SourceID: sourceA, Subject: "First", SentAt: inside})
+	first := b.AddMessage(parquettest.MessageOpt{SourceID: sourceA, Subject: "First", SentAt: inside})
 	b.AddAttachmentWithMIME(101, first, 100, "invoice-one.pdf", "application/pdf")
 	b.AddAttachmentWithMIME(102, first, 25, "invoice-image.png", "image/png")
-	second := b.AddMessage(MessageOpt{SourceID: sourceA, Subject: "Second", SentAt: inside.Add(-time.Hour)})
+	second := b.AddMessage(parquettest.MessageOpt{SourceID: sourceA, Subject: "Second", SentAt: inside.Add(-time.Hour)})
 	b.AddAttachmentWithMIME(103, second, 200, "invoice-two.pdf", "application/pdf")
-	third := b.AddMessage(MessageOpt{SourceID: sourceB, Subject: "Other source", SentAt: inside})
+	third := b.AddMessage(parquettest.MessageOpt{SourceID: sourceB, Subject: "Other source", SentAt: inside})
 	b.AddAttachmentWithMIME(104, third, 400, "invoice-three.pdf", "application/pdf")
 
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 	request := FileGroupRequest{
 		Explore:       ExploreRequest{Context: Context{SourceIDs: []int64{sourceA}}},
 		FilenameQuery: "invoice", MIMEFamilies: []FileMIMEFamily{FileMIMEPDF},
@@ -652,21 +653,21 @@ func TestGroupFilesByMailingList(t *testing.T) {
 	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	b.AddSource("archive@example.test")
 	upper := "<Dev@Example.Test>"
 	lower := "<dev@example.test>"
 	digest := "<digest@example.test>"
-	first := b.AddMessage(MessageOpt{Subject: "First", ListID: &upper})
+	first := b.AddMessage(parquettest.MessageOpt{Subject: "First", ListID: &upper})
 	b.AddAttachmentWithMIME(201, first, 100, "first.pdf", "application/pdf")
-	second := b.AddMessage(MessageOpt{Subject: "Second", ListID: &lower})
+	second := b.AddMessage(parquettest.MessageOpt{Subject: "Second", ListID: &lower})
 	b.AddAttachmentWithMIME(202, second, 25, "second.png", "image/png")
-	third := b.AddMessage(MessageOpt{Subject: "Third", ListID: &digest})
+	third := b.AddMessage(parquettest.MessageOpt{Subject: "Third", ListID: &digest})
 	b.AddAttachmentWithMIME(203, third, 50, "third.txt", "text/plain")
-	withoutList := b.AddMessage(MessageOpt{Subject: "No list"})
+	withoutList := b.AddMessage(parquettest.MessageOpt{Subject: "No list"})
 	b.AddAttachmentWithMIME(204, withoutList, 200, "fourth.pdf", "application/pdf")
 
-	result, err := b.BuildEngine().GroupFiles(t.Context(), FileGroupRequest{
+	result, err := BuildEngine(b).GroupFiles(t.Context(), FileGroupRequest{
 		Dimension: "mailing_list",
 		Sort:      SortSpec{Field: "count", Direction: "desc"},
 		Page:      PageSpec{Limit: 10},
@@ -692,16 +693,16 @@ func TestGroupFilesMessageTypeCollapsesLegacyRowsIntoEmail(t *testing.T) {
 	t.Parallel()
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	b.AddSource("archive@example.com")
 	base := time.Date(2024, 3, 1, 9, 0, 0, 0, time.UTC)
-	typed := b.AddMessage(MessageOpt{Subject: "typed email", MessageType: messageTypeEmail, SentAt: base})
+	typed := b.AddMessage(parquettest.MessageOpt{Subject: "typed email", MessageType: messageTypeEmail, SentAt: base})
 	b.AddAttachmentWithMIME(401, typed, 100, "typed.pdf", "application/pdf")
-	legacy := b.AddMessage(MessageOpt{Subject: "legacy email", LegacyEmptyMessageType: true, SentAt: base.Add(time.Hour)})
+	legacy := b.AddMessage(parquettest.MessageOpt{Subject: "legacy email", LegacyEmptyMessageType: true, SentAt: base.Add(time.Hour)})
 	b.AddAttachmentWithMIME(402, legacy, 30, "legacy.pdf", "application/pdf")
-	calendar := b.AddMessage(MessageOpt{Subject: "calendar", MessageType: messageTypeCalendar, SentAt: base.Add(2 * time.Hour)})
+	calendar := b.AddMessage(parquettest.MessageOpt{Subject: "calendar", MessageType: messageTypeCalendar, SentAt: base.Add(2 * time.Hour)})
 	b.AddAttachmentWithMIME(403, calendar, 7, "invite.ics", "text/calendar")
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 
 	result, err := engine.GroupFiles(t.Context(), FileGroupRequest{
 		Dimension: parquetviews.MessageTypeDimension,
@@ -729,11 +730,11 @@ func TestGroupFilesDeduplicatesParticipantAndDomainMembershipPerFile(t *testing.
 	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	source := b.AddSource("archive@example.com")
 	alice := b.AddParticipant("alice@example.com", "example.com", "Alice Example")
 	bob := b.AddParticipant("bob@example.com", "example.com", "Bob Example")
-	message := b.AddMessage(MessageOpt{SourceID: source, ConversationID: 77, SenderID: &alice, Subject: "Participants"})
+	message := b.AddMessage(parquettest.MessageOpt{SourceID: source, ConversationID: 77, SenderID: &alice, Subject: "Participants"})
 	b.AddFrom(message, alice, "Alice duplicate sender")
 	b.AddTo(message, alice, "Alice duplicate recipient")
 	b.AddTo(message, bob, "Bob")
@@ -741,7 +742,7 @@ func TestGroupFilesDeduplicatesParticipantAndDomainMembershipPerFile(t *testing.
 	b.AddConversationParticipant(77, bob)
 	b.AddAttachmentWithMIME(201, message, 125, "people.pdf", "application/pdf")
 
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 	participants, err := engine.GroupFiles(t.Context(), FileGroupRequest{
 		Dimension: "participant", Sort: SortSpec{Field: "key", Direction: "asc"}, Page: PageSpec{Limit: 10},
 	})
@@ -773,17 +774,17 @@ func TestGroupFilesLabelsRosterOnlyParticipants(t *testing.T) {
 	t.Parallel()
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	source := b.AddSource("archive@example.com")
 	alice := b.AddParticipant("alice@example.com", "example.com", "Alice Example")
 	carol := b.AddParticipant("carol@example.com", "example.com", "Carol Example")
-	message := b.AddMessage(MessageOpt{SourceID: source, ConversationID: 88, SenderID: &alice, Subject: "Roster"})
+	message := b.AddMessage(parquettest.MessageOpt{SourceID: source, ConversationID: 88, SenderID: &alice, Subject: "Roster"})
 	b.AddFrom(message, alice, "Alice Example")
 	b.AddConversationParticipant(88, alice)
 	b.AddConversationParticipant(88, carol)
 	b.AddAttachmentWithMIME(401, message, 55, "roster.pdf", "application/pdf")
 
-	result, err := b.BuildEngine().GroupFiles(t.Context(), FileGroupRequest{
+	result, err := BuildEngine(b).GroupFiles(t.Context(), FileGroupRequest{
 		Dimension: "participant", Sort: SortSpec{Field: "key", Direction: "asc"}, Page: PageSpec{Limit: 10},
 	})
 	requirements.NoError(err)
@@ -798,25 +799,25 @@ func TestGroupFilesLabelsRosterOnlyParticipants(t *testing.T) {
 // her work alias are one linked identity cluster (canonical = alice, the
 // smallest member ID): one file's message lists BOTH aliases, one file's
 // message lists only the alias, and one file involves only the unlinked bob.
-func linkedParticipantFilesFixture(t *testing.T) (b *TestDataBuilder, alice, alias int64) {
+func linkedParticipantFilesFixture(t *testing.T) (b *parquettest.Builder, alice, alias int64) {
 	t.Helper()
-	b = NewTestDataBuilder(t).WithRelationshipIndex()
+	b = parquettest.NewBuilder(t).WithRelationshipIndex()
 	source := b.AddSource("archive@example.com")
 	alice = b.AddParticipant("alice@example.com", "example.com", "Alice Example")
 	alias = b.AddParticipant("alice@work.example", "work.example", "Alice (Work)")
 	bob := b.AddParticipant("bob@example.com", "example.com", "Bob Example")
 	b.LinkCluster(alice, alias)
 
-	both := b.AddMessage(MessageOpt{SourceID: source, Subject: "Both aliases",
+	both := b.AddMessage(parquettest.MessageOpt{SourceID: source, Subject: "Both aliases",
 		SentAt: time.Date(2026, 7, 1, 10, 0, 0, 0, time.UTC)})
 	b.AddTo(both, alice, "")
 	b.AddCc(both, alias, "")
 	b.AddAttachmentWithMIME(301, both, 100, "both.pdf", "application/pdf")
-	aliasOnly := b.AddMessage(MessageOpt{SourceID: source, Subject: "Alias only",
+	aliasOnly := b.AddMessage(parquettest.MessageOpt{SourceID: source, Subject: "Alias only",
 		SentAt: time.Date(2026, 7, 2, 10, 0, 0, 0, time.UTC)})
 	b.AddTo(aliasOnly, alias, "")
 	b.AddAttachmentWithMIME(302, aliasOnly, 30, "alias.pdf", "application/pdf")
-	bobOnly := b.AddMessage(MessageOpt{SourceID: source, Subject: "Bob only",
+	bobOnly := b.AddMessage(parquettest.MessageOpt{SourceID: source, Subject: "Bob only",
 		SentAt: time.Date(2026, 7, 3, 10, 0, 0, 0, time.UTC)})
 	b.AddTo(bobOnly, bob, "")
 	b.AddAttachmentWithMIME(303, bobOnly, 7, "bob.pdf", "application/pdf")
@@ -829,7 +830,7 @@ func TestGroupFilesMergesLinkedParticipantIdentities(t *testing.T) {
 	assertions := assert.New(t)
 	b, _, _ := linkedParticipantFilesFixture(t)
 
-	result, err := b.BuildEngine().GroupFiles(t.Context(), FileGroupRequest{
+	result, err := BuildEngine(b).GroupFiles(t.Context(), FileGroupRequest{
 		Dimension: "participant", Sort: SortSpec{Field: "key", Direction: "asc"}, Page: PageSpec{Limit: 10},
 	})
 	requirements.NoError(err)
@@ -848,7 +849,7 @@ func TestSearchFilesParticipantFilterMatchesLinkedAliases(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
 	b, alice, alias := linkedParticipantFilesFixture(t)
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 
 	byCanonical, err := engine.SearchFiles(t.Context(), FileSearchRequest{
 		Explore: ExploreRequest{Context: Context{ParticipantIDs: []int64{alice}}},
@@ -874,25 +875,25 @@ func TestSearchFilesAdditionalParticipantGroupIntersects(t *testing.T) {
 	t.Parallel()
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	source := b.AddSource("archive@example.com")
 	alice := b.AddParticipant("alice@example.com", "example.com", "Alice")
 	bob := b.AddParticipant("bob@example.com", "example.com", "Bob")
 
-	onlyAlice := b.AddMessage(MessageOpt{SourceID: source,
+	onlyAlice := b.AddMessage(parquettest.MessageOpt{SourceID: source,
 		SentAt: time.Date(2026, 7, 1, 10, 0, 0, 0, time.UTC)})
 	b.AddTo(onlyAlice, alice, "")
 	b.AddAttachmentWithMIME(401, onlyAlice, 10, "alice.pdf", "application/pdf")
-	onlyBob := b.AddMessage(MessageOpt{SourceID: source,
+	onlyBob := b.AddMessage(parquettest.MessageOpt{SourceID: source,
 		SentAt: time.Date(2026, 7, 2, 10, 0, 0, 0, time.UTC)})
 	b.AddTo(onlyBob, bob, "")
 	b.AddAttachmentWithMIME(402, onlyBob, 10, "bob.pdf", "application/pdf")
-	both := b.AddMessage(MessageOpt{SourceID: source,
+	both := b.AddMessage(parquettest.MessageOpt{SourceID: source,
 		SentAt: time.Date(2026, 7, 3, 10, 0, 0, 0, time.UTC)})
 	b.AddTo(both, alice, "")
 	b.AddCc(both, bob, "")
 	b.AddAttachmentWithMIME(403, both, 10, "both.pdf", "application/pdf")
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 
 	result, err := engine.SearchFiles(t.Context(), FileSearchRequest{
 		Explore: ExploreRequest{Context: Context{
@@ -921,14 +922,14 @@ func TestSearchFilesSentOnlyExcludesDraftAttachments(t *testing.T) {
 	t.Parallel()
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	source := b.AddSource("archive@example.com")
-	sent := b.AddMessage(MessageOpt{SourceID: source, Subject: "Sent report"})
-	draft := b.AddMessage(MessageOpt{SourceID: source, Subject: "Draft report"})
+	sent := b.AddMessage(parquettest.MessageOpt{SourceID: source, Subject: "Sent report"})
+	draft := b.AddMessage(parquettest.MessageOpt{SourceID: source, Subject: "Draft report"})
 	b.AddAttachmentWithMIME(41, sent, 100, "report.pdf", "application/pdf")
 	b.AddAttachmentWithMIME(42, draft, 100, "draft.pdf", "application/pdf")
-	b.unsentMessages = "(SELECT " + strconv.FormatInt(draft, 10) + "::BIGINT AS message_id)"
-	engine := b.BuildEngine()
+	b.UnsentMessages = "(SELECT " + strconv.FormatInt(draft, 10) + "::BIGINT AS message_id)"
+	engine := BuildEngine(b)
 	for _, sentOnly := range []bool{false, true} {
 		result, err := engine.SearchFiles(t.Context(), FileSearchRequest{
 			Explore: ExploreRequest{SentOnly: sentOnly},
@@ -948,20 +949,20 @@ func TestSearchFilesSentOnlyExcludesDraftAttachments(t *testing.T) {
 }
 
 func TestSearchFilesSenderLabelsUseEnvelopeAndDirectSender(t *testing.T) {
-	builder := NewTestDataBuilder(t)
+	builder := parquettest.NewBuilder(t)
 	builder.AddSource("archive@example.com")
 	sender := builder.AddParticipant("sender@example.com", "example.com", "Sender")
 	phone := builder.AddPhoneParticipant("+12025550123", "")
 	recipient := builder.AddParticipant("recipient@example.com", "example.com", "Recipient")
-	envelope := builder.AddMessage(MessageOpt{})
+	envelope := builder.AddMessage(parquettest.MessageOpt{})
 	builder.AddFrom(envelope, sender, "Envelope Alias")
-	direct := builder.AddMessage(MessageOpt{SenderID: &phone})
+	direct := builder.AddMessage(parquettest.MessageOpt{SenderID: &phone})
 	labels := map[int64]string{envelope: "Envelope Alias", direct: "+12025550123"}
 	for id := range labels {
 		builder.AddAttachment(id, 10, "example.pdf")
 		builder.AddTo(id, recipient, "Recipient")
 	}
-	engine := builder.BuildEngine()
+	engine := BuildEngine(builder)
 	for _, variant := range []struct {
 		name   string
 		legacy bool

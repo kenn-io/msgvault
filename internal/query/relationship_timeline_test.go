@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/query/parquettest"
 )
 
 // buildTimelineFixture constructs the mandatory Task 6 scenario: a cluster
@@ -18,7 +19,7 @@ import (
 // engine, the canonical (cluster) ID, and the three notable message IDs.
 func buildTimelineFixture(t *testing.T) (engine *DuckDBEngine, canonicalID, emailID, meetingID int64) {
 	t.Helper()
-	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	srcID := b.AddSource("owner@example.com")
 	ownerID := b.AddParticipant("owner@example.com", "example.com", "Owner")
 	b.AddOwnerParticipant(srcID, ownerID)
@@ -33,42 +34,42 @@ func buildTimelineFixture(t *testing.T) (engine *DuckDBEngine, canonicalID, emai
 	day1Late2 := time.Date(2026, 7, 13, 23, 30, 0, 0, time.UTC)
 	day2Early := time.Date(2026, 7, 14, 0, 30, 0, 0, time.UTC)
 
-	first := b.AddMessage(MessageOpt{
+	first := b.AddMessage(parquettest.MessageOpt{
 		SourceID: srcID, ConversationID: convID, ConversationType: "direct_chat",
 		MessageType: "imessage", SentAt: day1Late1, Snippet: "Pat: on my way",
 	})
 	b.AddFrom(first, pID, "Pat")
 	b.AddTo(first, ownerID, "Owner")
 
-	second := b.AddMessage(MessageOpt{
+	second := b.AddMessage(parquettest.MessageOpt{
 		SourceID: srcID, ConversationID: convID, ConversationType: "direct_chat",
 		MessageType: "imessage", SentAt: day1Late2, Snippet: "Pat: almost there",
 	})
 	b.AddFrom(second, pID, "Pat")
 	b.AddTo(second, ownerID, "Owner")
 
-	third := b.AddMessage(MessageOpt{
+	third := b.AddMessage(parquettest.MessageOpt{
 		SourceID: srcID, ConversationID: convID, ConversationType: "direct_chat",
 		MessageType: "imessage", SentAt: day2Early, Snippet: "Pat: here now",
 	})
 	b.AddFrom(third, pID, "Pat")
 	b.AddTo(third, ownerID, "Owner")
 
-	emailID = b.AddMessage(MessageOpt{
+	emailID = b.AddMessage(parquettest.MessageOpt{
 		SourceID: srcID, MessageType: "email", Subject: "Re: dinner",
 		SentAt: time.Date(2026, 7, 12, 12, 0, 0, 0, time.UTC),
 	})
 	b.AddFrom(emailID, pID, "Pat")
 	b.AddTo(emailID, ownerID, "Owner")
 
-	meetingID = b.AddMessage(MessageOpt{
+	meetingID = b.AddMessage(parquettest.MessageOpt{
 		SourceID: srcID, MessageType: "calendar_event",
 		SentAt: time.Date(2026, 7, 11, 9, 0, 0, 0, time.UTC),
 	})
 	b.AddFrom(meetingID, ownerID, "Owner")
 	b.AddTo(meetingID, pID, "Pat")
 
-	return b.BuildEngine(), canonicalID, emailID, meetingID
+	return BuildEngine(b), canonicalID, emailID, meetingID
 }
 
 // TestRelationshipTimelineBurstsChatByLocalDay is the mandatory Task 6
@@ -200,7 +201,7 @@ func TestRelationshipTimelineIntersectsParticipantFilterWithClusterMembership(t 
 	require := require.New(t)
 	assert := assert.New(t)
 
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	srcID := b.AddSource("owner@example.com")
 	ownerID := b.AddParticipant("owner@example.com", "example.com", "Owner")
 	b.AddOwnerParticipant(srcID, ownerID)
@@ -208,16 +209,16 @@ func TestRelationshipTimelineIntersectsParticipantFilterWithClusterMembership(t 
 	pID := b.AddParticipant("pat@example.com", "example.com", "Pat")
 	xID := b.AddParticipant("x@example.com", "example.com", "X")
 
-	entryWithX := b.AddMessage(MessageOpt{SourceID: srcID, MessageType: "email", SentAt: time.Date(2026, 1, 10, 12, 0, 0, 0, time.UTC)})
+	entryWithX := b.AddMessage(parquettest.MessageOpt{SourceID: srcID, MessageType: "email", SentAt: time.Date(2026, 1, 10, 12, 0, 0, 0, time.UTC)})
 	b.AddFrom(entryWithX, pID, "Pat")
 	b.AddTo(entryWithX, ownerID, "Owner")
 	b.AddCc(entryWithX, xID, "X")
 
-	entryWithoutX := b.AddMessage(MessageOpt{SourceID: srcID, MessageType: "email", SentAt: time.Date(2026, 1, 9, 12, 0, 0, 0, time.UTC)})
+	entryWithoutX := b.AddMessage(parquettest.MessageOpt{SourceID: srcID, MessageType: "email", SentAt: time.Date(2026, 1, 9, 12, 0, 0, 0, time.UTC)})
 	b.AddFrom(entryWithoutX, pID, "Pat")
 	b.AddTo(entryWithoutX, ownerID, "Owner")
 
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 
 	all, err := engine.RelationshipTimeline(t.Context(), RelationshipTimelineRequest{
 		CanonicalID: pID, Limit: 10,
@@ -251,7 +252,7 @@ func TestRelationshipTimelineAndExploreInteractionsExcludeOwnerAbsentEvents(t *t
 	assert := assert.New(t)
 	require := require.New(t)
 
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	srcID := b.AddSource("owner@example.com")
 	ownerID := b.AddParticipant("owner@example.com", "example.com", "Owner")
 	ownerAliasID := b.AddParticipant("owner@alias.example", "alias.example", "Owner Alias")
@@ -261,21 +262,21 @@ func TestRelationshipTimelineAndExploreInteractionsExcludeOwnerAbsentEvents(t *t
 	xID := b.AddParticipant("x@example.com", "example.com", "X")
 	yID := b.AddParticipant("y@example.com", "example.com", "Y")
 
-	unattendedEventID := b.AddMessage(MessageOpt{
+	unattendedEventID := b.AddMessage(parquettest.MessageOpt{
 		SourceID: srcID, MessageType: "calendar_event",
 		SentAt: time.Date(2026, 1, 8, 9, 0, 0, 0, time.UTC),
 	})
 	b.AddFrom(unattendedEventID, xID, "X")
 	b.AddTo(unattendedEventID, yID, "Y")
 
-	unattendedMeetingID := b.AddMessage(MessageOpt{
+	unattendedMeetingID := b.AddMessage(parquettest.MessageOpt{
 		SourceID: srcID, MessageType: "meeting_transcript",
 		SentAt: time.Date(2026, 1, 7, 9, 0, 0, 0, time.UTC),
 	})
 	b.AddFrom(unattendedMeetingID, xID, "X")
 	b.AddTo(unattendedMeetingID, yID, "Y")
 
-	rosterEventID := b.AddMessage(MessageOpt{
+	rosterEventID := b.AddMessage(parquettest.MessageOpt{
 		SourceID: srcID, MessageType: "calendar_event", ConversationID: 900,
 		SentAt: time.Date(2026, 1, 7, 12, 0, 0, 0, time.UTC),
 	})
@@ -283,28 +284,28 @@ func TestRelationshipTimelineAndExploreInteractionsExcludeOwnerAbsentEvents(t *t
 	b.AddTo(rosterEventID, yID, "Y")
 	b.AddConversationParticipant(900, ownerID)
 
-	attendedEventID := b.AddMessage(MessageOpt{
+	attendedEventID := b.AddMessage(parquettest.MessageOpt{
 		SourceID: srcID, MessageType: "calendar_event",
 		SentAt: time.Date(2026, 1, 6, 9, 0, 0, 0, time.UTC),
 	})
 	b.AddFrom(attendedEventID, xID, "X")
 	b.AddTo(attendedEventID, ownerAliasID, "Owner Alias")
 
-	attendedMeetingID := b.AddMessage(MessageOpt{
+	attendedMeetingID := b.AddMessage(parquettest.MessageOpt{
 		SourceID: srcID, MessageType: "meeting_transcript",
 		SentAt: time.Date(2026, 1, 6, 12, 0, 0, 0, time.UTC),
 	})
 	b.AddFrom(attendedMeetingID, xID, "X")
 	b.AddTo(attendedMeetingID, ownerAliasID, "Owner Alias")
 
-	emailID := b.AddMessage(MessageOpt{
+	emailID := b.AddMessage(parquettest.MessageOpt{
 		SourceID: srcID, MessageType: "email",
 		SentAt: time.Date(2026, 1, 5, 9, 0, 0, 0, time.UTC),
 	})
 	b.AddFrom(emailID, xID, "X")
 	b.AddTo(emailID, yID, "Y")
 
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 	result, err := engine.RelationshipTimeline(t.Context(), RelationshipTimelineRequest{
 		CanonicalID: xID, Limit: 10,
 	})
@@ -337,13 +338,13 @@ func TestResolveCanonicalParticipant(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	aID := b.AddParticipant("a@example.com", "example.com", "A")
 	a2ID := b.AddParticipant("a2@example.com", "example.com", "A2")
 	b.LinkCluster(aID, a2ID)
 	loneID := b.AddParticipant("lone@example.com", "example.com", "Lone")
 
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 	canonical := min(aID, a2ID)
 
 	resolvedFromA, err := engine.ResolveCanonicalParticipant(t.Context(), aID)
@@ -371,7 +372,7 @@ func TestRelationshipTimelineSecondaryParticipantFilterExpandsClusters(t *testin
 	require := require.New(t)
 	assert := assert.New(t)
 
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	srcID := b.AddSource("owner@example.com")
 	ownerID := b.AddParticipant("owner@example.com", "example.com", "Owner")
 	b.AddOwnerParticipant(srcID, ownerID)
@@ -381,17 +382,17 @@ func TestRelationshipTimelineSecondaryParticipantFilterExpandsClusters(t *testin
 	xAlias := b.AddParticipant("x@work.example", "work.example", "X (Work)")
 	b.LinkCluster(xCanonical, xAlias)
 
-	entryCanonical := b.AddMessage(MessageOpt{SourceID: srcID, MessageType: "email", SentAt: time.Date(2026, 1, 10, 12, 0, 0, 0, time.UTC)})
+	entryCanonical := b.AddMessage(parquettest.MessageOpt{SourceID: srcID, MessageType: "email", SentAt: time.Date(2026, 1, 10, 12, 0, 0, 0, time.UTC)})
 	b.AddFrom(entryCanonical, pID, "Pat")
 	b.AddTo(entryCanonical, ownerID, "Owner")
 	b.AddCc(entryCanonical, xCanonical, "X")
 
-	entryAlias := b.AddMessage(MessageOpt{SourceID: srcID, MessageType: "email", SentAt: time.Date(2026, 1, 9, 12, 0, 0, 0, time.UTC)})
+	entryAlias := b.AddMessage(parquettest.MessageOpt{SourceID: srcID, MessageType: "email", SentAt: time.Date(2026, 1, 9, 12, 0, 0, 0, time.UTC)})
 	b.AddFrom(entryAlias, pID, "Pat")
 	b.AddTo(entryAlias, ownerID, "Owner")
 	b.AddCc(entryAlias, xAlias, "X (Work)")
 
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 	ctx := t.Context()
 
 	byCanonical, err := engine.RelationshipTimeline(ctx, RelationshipTimelineRequest{
@@ -418,33 +419,33 @@ func TestRelationshipTimelineHasAttachmentsUsesMessageFlag(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	srcID := b.AddSource("owner@example.com")
 	xID := b.AddParticipant("x@example.com", "example.com", "X")
 	yID := b.AddParticipant("y@example.com", "example.com", "Y")
 
-	flaggedEmailID := b.AddMessage(MessageOpt{
+	flaggedEmailID := b.AddMessage(parquettest.MessageOpt{
 		SourceID: srcID, MessageType: "email", HasAttachments: true,
 		SentAt: time.Date(2026, 2, 3, 9, 0, 0, 0, time.UTC),
 	})
 	b.AddFrom(flaggedEmailID, xID, "X")
 	b.AddTo(flaggedEmailID, yID, "Y")
 
-	plainEmailID := b.AddMessage(MessageOpt{
+	plainEmailID := b.AddMessage(parquettest.MessageOpt{
 		SourceID: srcID, MessageType: "email",
 		SentAt: time.Date(2026, 2, 2, 9, 0, 0, 0, time.UTC),
 	})
 	b.AddFrom(plainEmailID, xID, "X")
 	b.AddTo(plainEmailID, yID, "Y")
 
-	flaggedChatID := b.AddMessage(MessageOpt{
+	flaggedChatID := b.AddMessage(parquettest.MessageOpt{
 		SourceID: srcID, MessageType: "whatsapp", ConversationID: 700,
 		HasAttachments: true,
 		SentAt:         time.Date(2026, 2, 1, 9, 0, 0, 0, time.UTC),
 	})
 	b.AddFrom(flaggedChatID, xID, "X")
 
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 	result, err := engine.RelationshipTimeline(t.Context(), RelationshipTimelineRequest{
 		CanonicalID: xID, Limit: 10,
 	})

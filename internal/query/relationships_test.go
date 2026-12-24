@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/msgvault/internal/query/cachepub"
+	"go.kenn.io/msgvault/internal/query/parquettest"
 )
 
 func TestRelationshipsCountLinkedTranscriptsOnce(t *testing.T) {
@@ -26,7 +27,7 @@ func TestRelationshipsCountLinkedTranscriptsOnce(t *testing.T) {
 		{name: "owner evidence outside selected copy", ownerOnFirstCopy: true, filter: "selected copy"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			b := NewTestDataBuilder(t).WithRelationshipIndex()
+			b := parquettest.NewBuilder(t).WithRelationshipIndex()
 			firstSource := b.AddSourceWithType("first@example.test", "granola")
 			secondSource := b.AddSourceWithType("second@example.test", "zoom")
 			owner := b.AddParticipant("owner@example.test", "example.test", "Owner")
@@ -35,8 +36,8 @@ func TestRelationshipsCountLinkedTranscriptsOnce(t *testing.T) {
 			b.AddOwnerParticipant(secondSource, owner)
 			firstAt := time.Date(2025, 12, 31, 23, 0, 0, 0, time.UTC)
 			secondAt := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
-			first := b.AddMessage(MessageOpt{SourceID: firstSource, MessageType: "meeting_transcript", SentAt: firstAt})
-			second := b.AddMessage(MessageOpt{SourceID: secondSource, MessageType: "meeting_transcript", SentAt: secondAt})
+			first := b.AddMessage(parquettest.MessageOpt{SourceID: firstSource, MessageType: "meeting_transcript", SentAt: firstAt})
+			second := b.AddMessage(parquettest.MessageOpt{SourceID: secondSource, MessageType: "meeting_transcript", SentAt: secondAt})
 			if tc.ownerOnFirstCopy {
 				b.AddFrom(first, owner, "Owner")
 			}
@@ -47,8 +48,8 @@ func TestRelationshipsCountLinkedTranscriptsOnce(t *testing.T) {
 				b.AddFrom(second, owner, "Owner")
 			}
 			b.AddTo(second, person, "Alice")
-			b.meetingGroups = fmt.Sprintf("(SELECT %d::BIGINT AS message_id, %d::BIGINT AS group_id UNION ALL SELECT %d, %d)", first, first, second, first)
-			engine := b.BuildEngine()
+			b.MeetingGroups = fmt.Sprintf("(SELECT %d::BIGINT AS message_id, %d::BIGINT AS group_id UNION ALL SELECT %d, %d)", first, first, second, first)
+			engine := BuildEngine(b)
 			filter := Context{}
 			if tc.filter == "selected copy" {
 				filter.SourceIDs = []int64{secondSource}
@@ -72,18 +73,18 @@ func TestRelationshipsCountLinkedTranscriptsOnce(t *testing.T) {
 
 func TestRelationshipsCountsStandaloneCalendarEvents(t *testing.T) {
 	t.Parallel()
-	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	sourceID := b.AddSourceWithType("owner@example.test", "google_calendar")
 	owner := b.AddParticipant("owner@example.test", "example.test", "Owner")
 	person := b.AddParticipant("alice@example.test", "example.test", "Alice")
 	b.AddOwnerParticipant(sourceID, owner)
 	meetingAt := time.Date(2026, 1, 9, 12, 0, 0, 0, time.UTC)
-	meetingID := b.AddMessage(MessageOpt{
+	meetingID := b.AddMessage(parquettest.MessageOpt{
 		SourceID: sourceID, MessageType: "calendar_event", SentAt: meetingAt,
 	})
 	b.AddFrom(meetingID, owner, "Owner")
 	b.AddTo(meetingID, person, "Alice")
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 
 	for _, tc := range []struct {
 		name   string
@@ -112,7 +113,7 @@ func TestRelationshipsCountsStandaloneCalendarEvents(t *testing.T) {
 // gate; and the result is deterministic given an injected Now.
 func TestRelationshipsRanksByReciprocityAndGatesNewsletters(t *testing.T) {
 	t.Parallel()
-	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	srcID := b.AddSource("owner@example.com")
 	ownerID := b.AddParticipant("owner@example.com", "example.com", "Owner")
 	b.AddOwnerParticipant(srcID, ownerID)
@@ -127,29 +128,29 @@ func TestRelationshipsRanksByReciprocityAndGatesNewsletters(t *testing.T) {
 
 	// Owner sent 3 messages to A.
 	for i := range 3 {
-		msgID := b.AddMessage(MessageOpt{SourceID: srcID, IsFromMe: true, SentAt: now.AddDate(0, 0, -(3 - i))})
+		msgID := b.AddMessage(parquettest.MessageOpt{SourceID: srcID, IsFromMe: true, SentAt: now.AddDate(0, 0, -(3 - i))})
 		b.AddFrom(msgID, ownerID, "Owner")
 		b.AddTo(msgID, aID, "Alice")
 	}
 
 	// One meeting together (owner + A).
-	meetingID := b.AddMessage(MessageOpt{SourceID: srcID, MessageType: "meeting_transcript", SentAt: now.AddDate(0, 0, -2)})
+	meetingID := b.AddMessage(parquettest.MessageOpt{SourceID: srcID, MessageType: "meeting_transcript", SentAt: now.AddDate(0, 0, -2)})
 	b.AddFrom(meetingID, ownerID, "Owner")
 	b.AddTo(meetingID, aID, "Alice")
 
 	// A2 (clustered with A) has chat activity with the owner.
-	chatID := b.AddMessage(MessageOpt{SourceID: srcID, MessageType: "imessage", SentAt: now.AddDate(0, 0, -1)})
+	chatID := b.AddMessage(parquettest.MessageOpt{SourceID: srcID, MessageType: "imessage", SentAt: now.AddDate(0, 0, -1)})
 	b.AddFrom(chatID, a2ID, "Alice Chat")
 	b.AddTo(chatID, ownerID, "Owner")
 
 	// Newsletter: 50 inbound messages, zero sent/meetings.
 	for i := range 50 {
-		msgID := b.AddMessage(MessageOpt{SourceID: srcID, SentAt: now.AddDate(0, 0, -(10 + i))})
+		msgID := b.AddMessage(parquettest.MessageOpt{SourceID: srcID, SentAt: now.AddDate(0, 0, -(10 + i))})
 		b.AddFrom(msgID, bID, "Newsletter")
 		b.AddTo(msgID, ownerID, "Owner")
 	}
 
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 	ctx := t.Context()
 
 	t.Run("default gate excludes the newsletter", func(t *testing.T) {
@@ -228,7 +229,7 @@ func TestRelationshipsRepeatedRequestsAreIndependentAndRevisioned(t *testing.T) 
 	assert := assert.New(t)
 	require := require.New(t)
 
-	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	srcID := b.AddSource("owner@example.com")
 	ownerID := b.AddParticipant("owner@example.com", "example.com", "Owner")
 	b.AddOwnerParticipant(srcID, ownerID)
@@ -240,12 +241,12 @@ func TestRelationshipsRepeatedRequestsAreIndependentAndRevisioned(t *testing.T) 
 		id   int64
 		name string
 	}{{bobID, "Bob"}, {carolID, "Carol"}} {
-		msgID := b.AddMessage(MessageOpt{SourceID: srcID, IsFromMe: true, SentAt: now.AddDate(0, 0, -1)})
+		msgID := b.AddMessage(parquettest.MessageOpt{SourceID: srcID, IsFromMe: true, SentAt: now.AddDate(0, 0, -1)})
 		b.AddFrom(msgID, ownerID, "Owner")
 		b.AddTo(msgID, recipient.id, recipient.name)
 	}
 
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 	ctx := t.Context()
 
 	first, err := engine.Relationships(ctx, RelationshipsRequest{Now: now, Limit: 10})
@@ -279,19 +280,19 @@ func TestRelationshipsRepeatedRequestsAreIndependentAndRevisioned(t *testing.T) 
 func TestRelationshipsCanceledWaiterUsesItsOwnContext(t *testing.T) {
 	t.Parallel()
 	requirementsForTest := require.New(t)
-	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	sourceID := b.AddSource("owner@example.com")
 	ownerID := b.AddParticipant("owner@example.com", "example.com", "Owner")
 	personID := b.AddParticipant("person@example.com", "example.com", "Person")
 	b.AddOwnerParticipant(sourceID, ownerID)
-	messageID := b.AddMessage(MessageOpt{
+	messageID := b.AddMessage(parquettest.MessageOpt{
 		SourceID: sourceID,
 		IsFromMe: true,
 		SentAt:   time.Date(2026, 1, 9, 0, 0, 0, 0, time.UTC),
 	})
 	b.AddFrom(messageID, ownerID, "Owner")
 	b.AddTo(messageID, personID, "Person")
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 	requirementsForTest.NoError(engine.querySem.Acquire(t.Context(), 1))
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
@@ -314,13 +315,13 @@ func TestDateWindowRelationshipsUseExactActivityReduction(t *testing.T) {
 	t.Parallel()
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	builder := NewTestDataBuilder(t).WithRelationshipIndex()
+	builder := parquettest.NewBuilder(t).WithRelationshipIndex()
 	sourceID := builder.AddSource("owner@example.com")
 	ownerID := builder.AddParticipant("owner@example.com", "example.com", "Owner")
 	personID := builder.AddParticipant("person@example.com", "example.com", "Person")
 	builder.AddOwnerParticipant(sourceID, ownerID)
 	addSent := func(sentAt time.Time) {
-		messageID := builder.AddMessage(MessageOpt{
+		messageID := builder.AddMessage(parquettest.MessageOpt{
 			SourceID: sourceID,
 			IsFromMe: true,
 			SentAt:   sentAt,
@@ -332,7 +333,7 @@ func TestDateWindowRelationshipsUseExactActivityReduction(t *testing.T) {
 	inWindow := time.Date(2026, 1, 6, 12, 34, 0, 0, time.UTC)
 	addSent(inWindow)
 	addSent(time.Date(2026, 1, 8, 0, 0, 0, 0, time.UTC))
-	engine := builder.BuildEngine()
+	engine := BuildEngine(builder)
 
 	after := time.Date(2026, 1, 5, 0, 0, 0, 0, time.UTC)
 	before := time.Date(2026, 1, 8, 0, 0, 0, 0, time.UTC)
@@ -360,7 +361,7 @@ func TestRelationshipsExcludesClusteredOwners(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 
-	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	srcID := b.AddSource("owner@example.com")
 	ownerID := b.AddParticipant("owner@example.com", "example.com", "Owner")
 	ownerAliasID := b.AddParticipant("owner@alias.example", "alias.example", "Owner Alias")
@@ -370,11 +371,11 @@ func TestRelationshipsExcludesClusteredOwners(t *testing.T) {
 	otherID := b.AddParticipant("bob@example.com", "example.com", "Bob")
 
 	now := time.Date(2026, 1, 10, 0, 0, 0, 0, time.UTC)
-	msgID := b.AddMessage(MessageOpt{SourceID: srcID, IsFromMe: true, SentAt: now.AddDate(0, 0, -1)})
+	msgID := b.AddMessage(parquettest.MessageOpt{SourceID: srcID, IsFromMe: true, SentAt: now.AddDate(0, 0, -1)})
 	b.AddFrom(msgID, ownerID, "Owner")
 	b.AddTo(msgID, otherID, "Bob")
 
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 	result, err := engine.Relationships(t.Context(), RelationshipsRequest{Now: now, Limit: 10, ShowAll: true})
 	require.NoError(err)
 	require.Len(result.Rows, 1)
@@ -397,22 +398,22 @@ func TestRelationshipsDoesNotDoubleCountClusteredRecipientsInOneEntry(t *testing
 	now := time.Date(2026, 1, 10, 0, 0, 0, 0, time.UTC)
 	sentAt := now.AddDate(0, 0, -1)
 
-	control := NewTestDataBuilder(t).WithRelationshipIndex()
+	control := parquettest.NewBuilder(t).WithRelationshipIndex()
 	controlSrcID := control.AddSource("owner@example.com")
 	controlOwnerID := control.AddParticipant("owner@example.com", "example.com", "Owner")
 	control.AddOwnerParticipant(controlSrcID, controlOwnerID)
 	controlAID := control.AddParticipant("alice@work.example", "work.example", "Alice Work")
-	controlMsgID := control.AddMessage(MessageOpt{SourceID: controlSrcID, IsFromMe: true, SentAt: sentAt})
+	controlMsgID := control.AddMessage(parquettest.MessageOpt{SourceID: controlSrcID, IsFromMe: true, SentAt: sentAt})
 	control.AddFrom(controlMsgID, controlOwnerID, "Owner")
 	control.AddTo(controlMsgID, controlAID, "Alice Work")
 
-	controlEngine := control.BuildEngine()
+	controlEngine := BuildEngine(control)
 	controlResult, err := controlEngine.Relationships(t.Context(), RelationshipsRequest{Now: now, Limit: 10, ShowAll: true})
 	require.NoError(err)
 	require.Len(controlResult.Rows, 1)
 	require.Equal(int64(1), controlResult.Rows[0].Signals.SentCount)
 
-	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	srcID := b.AddSource("owner@example.com")
 	ownerID := b.AddParticipant("owner@example.com", "example.com", "Owner")
 	b.AddOwnerParticipant(srcID, ownerID)
@@ -421,12 +422,12 @@ func TestRelationshipsDoesNotDoubleCountClusteredRecipientsInOneEntry(t *testing
 	a2ID := b.AddParticipant("alice@home.example", "home.example", "Alice Home")
 	b.LinkCluster(aID, a2ID)
 
-	msgID := b.AddMessage(MessageOpt{SourceID: srcID, IsFromMe: true, SentAt: sentAt})
+	msgID := b.AddMessage(parquettest.MessageOpt{SourceID: srcID, IsFromMe: true, SentAt: sentAt})
 	b.AddFrom(msgID, ownerID, "Owner")
 	b.AddTo(msgID, aID, "Alice Work")
 	b.AddCc(msgID, a2ID, "Alice Home")
 
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 	result, err := engine.Relationships(t.Context(), RelationshipsRequest{Now: now, Limit: 10, ShowAll: true})
 	require.NoError(err)
 	require.Len(result.Rows, 1)
@@ -448,7 +449,7 @@ func TestRelationshipsWithOwnerResolvesAlias(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 
-	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	srcID := b.AddSource("owner@example.com")
 	ownerID := b.AddParticipant("owner@example.com", "example.com", "Owner")
 	ownerAliasID := b.AddParticipant("owner@alias.example", "alias.example", "Owner Alias")
@@ -458,11 +459,11 @@ func TestRelationshipsWithOwnerResolvesAlias(t *testing.T) {
 	otherID := b.AddParticipant("x@example.com", "example.com", "X")
 
 	now := time.Date(2026, 1, 10, 0, 0, 0, 0, time.UTC)
-	meetingID := b.AddMessage(MessageOpt{SourceID: srcID, MessageType: "meeting_transcript", SentAt: now.AddDate(0, 0, -1)})
+	meetingID := b.AddMessage(parquettest.MessageOpt{SourceID: srcID, MessageType: "meeting_transcript", SentAt: now.AddDate(0, 0, -1)})
 	b.AddFrom(meetingID, ownerAliasID, "Owner Alias")
 	b.AddTo(meetingID, otherID, "X")
 
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 	result, err := engine.Relationships(t.Context(), RelationshipsRequest{Now: now, Limit: 10, ShowAll: true})
 	require.NoError(err)
 	require.Len(result.Rows, 1)
@@ -483,7 +484,7 @@ func TestRelationshipsWithOwnerResolvesAlias(t *testing.T) {
 // identity on source B).
 func TestRelationshipsOwnerIdentitiesAreGlobalAcrossSources(t *testing.T) {
 	t.Parallel()
-	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	srcA := b.AddSource("owner@personal.example")
 	srcB := b.AddSource("owner@work.example")
 	personalID := b.AddParticipant("owner@personal.example", "personal.example", "Owner Personal")
@@ -497,28 +498,28 @@ func TestRelationshipsOwnerIdentitiesAreGlobalAcrossSources(t *testing.T) {
 	now := time.Date(2026, 1, 10, 0, 0, 0, 0, time.UTC)
 
 	// Source A: a normal reciprocal contact.
-	sentA := b.AddMessage(MessageOpt{SourceID: srcA, IsFromMe: true, SentAt: now.AddDate(0, 0, -3)})
+	sentA := b.AddMessage(parquettest.MessageOpt{SourceID: srcA, IsFromMe: true, SentAt: now.AddDate(0, 0, -3)})
 	b.AddFrom(sentA, personalID, "Owner Personal")
 	b.AddTo(sentA, aliceID, "Alice")
-	recvA := b.AddMessage(MessageOpt{SourceID: srcA, SentAt: now.AddDate(0, 0, -2)})
+	recvA := b.AddMessage(parquettest.MessageOpt{SourceID: srcA, SentAt: now.AddDate(0, 0, -2)})
 	b.AddFrom(recvA, aliceID, "Alice")
 	b.AddTo(recvA, personalID, "Owner Personal")
 
 	// Source B: heavy cross-account self-mail authored by the source-A
 	// owner identity, plus one genuine reciprocal contact.
 	for i := range 5 {
-		selfMail := b.AddMessage(MessageOpt{SourceID: srcB, SentAt: now.AddDate(0, 0, -(5 + i))})
+		selfMail := b.AddMessage(parquettest.MessageOpt{SourceID: srcB, SentAt: now.AddDate(0, 0, -(5 + i))})
 		b.AddFrom(selfMail, personalID, "Owner Personal")
 		b.AddTo(selfMail, workID, "Owner Work")
 	}
-	sentB := b.AddMessage(MessageOpt{SourceID: srcB, IsFromMe: true, SentAt: now.AddDate(0, 0, -4)})
+	sentB := b.AddMessage(parquettest.MessageOpt{SourceID: srcB, IsFromMe: true, SentAt: now.AddDate(0, 0, -4)})
 	b.AddFrom(sentB, workID, "Owner Work")
 	b.AddTo(sentB, bobID, "Bob")
-	recvB := b.AddMessage(MessageOpt{SourceID: srcB, SentAt: now.AddDate(0, 0, -1)})
+	recvB := b.AddMessage(parquettest.MessageOpt{SourceID: srcB, SentAt: now.AddDate(0, 0, -1)})
 	b.AddFrom(recvB, bobID, "Bob")
 	b.AddTo(recvB, workID, "Owner Work")
 
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 	ctx := t.Context()
 
 	rowsByCanonicalID := func(t *testing.T, sourceIDs []int64) map[int64]RelationshipRow {
@@ -583,7 +584,7 @@ func TestRelationshipsClusterLabelPrefersNamedMember(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 
-	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	srcID := b.AddSource("owner@example.com")
 	ownerID := b.AddParticipant("owner@example.com", "example.com", "Owner")
 	b.AddOwnerParticipant(srcID, ownerID)
@@ -608,12 +609,12 @@ func TestRelationshipsClusterLabelPrefersNamedMember(t *testing.T) {
 
 	now := time.Date(2026, 1, 10, 0, 0, 0, 0, time.UTC)
 	for _, counterpartID := range []int64{aOldID, bOldID, cID, dSecondID} {
-		msgID := b.AddMessage(MessageOpt{SourceID: srcID, IsFromMe: true, SentAt: now.AddDate(0, 0, -1)})
+		msgID := b.AddMessage(parquettest.MessageOpt{SourceID: srcID, IsFromMe: true, SentAt: now.AddDate(0, 0, -1)})
 		b.AddFrom(msgID, ownerID, "Owner")
 		b.AddTo(msgID, counterpartID, "")
 	}
 
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 	result, err := engine.Relationships(t.Context(), RelationshipsRequest{Now: now, Limit: 10})
 	require.NoError(err)
 	require.Len(result.Rows, 4)
@@ -644,7 +645,7 @@ func TestRelationshipsPaginationStableAcrossFullyTiedRows(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 
-	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	srcID := b.AddSource("owner@example.com")
 	ownerID := b.AddParticipant("owner@example.com", "example.com", "Owner")
 	b.AddOwnerParticipant(srcID, ownerID)
@@ -656,12 +657,12 @@ func TestRelationshipsPaginationStableAcrossFullyTiedRows(t *testing.T) {
 	for i := range tiedCount {
 		tiedID := b.AddParticipant(fmt.Sprintf("tied-%02d@example.com", i), "example.com", "Tied Contact")
 		tiedIDs = append(tiedIDs, tiedID)
-		msgID := b.AddMessage(MessageOpt{SourceID: srcID, IsFromMe: true, SentAt: sentAt})
+		msgID := b.AddMessage(parquettest.MessageOpt{SourceID: srcID, IsFromMe: true, SentAt: sentAt})
 		b.AddFrom(msgID, ownerID, "Owner")
 		b.AddTo(msgID, tiedID, "Tied Contact")
 	}
 
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 	ctx := t.Context()
 
 	const pageSize = 5
@@ -720,7 +721,7 @@ func TestRelationshipsOwnerAbsentMeetingContributesNoModality(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 
-	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	srcID := b.AddSource("owner@example.com")
 	ownerID := b.AddParticipant("owner@example.com", "example.com", "Owner")
 	b.AddOwnerParticipant(srcID, ownerID)
@@ -729,15 +730,15 @@ func TestRelationshipsOwnerAbsentMeetingContributesNoModality(t *testing.T) {
 	yID := b.AddParticipant("y@example.com", "example.com", "Y")
 
 	now := time.Date(2026, 1, 10, 0, 0, 0, 0, time.UTC)
-	emailID := b.AddMessage(MessageOpt{SourceID: srcID, IsFromMe: true, SentAt: now.AddDate(0, 0, -5)})
+	emailID := b.AddMessage(parquettest.MessageOpt{SourceID: srcID, IsFromMe: true, SentAt: now.AddDate(0, 0, -5)})
 	b.AddFrom(emailID, ownerID, "Owner")
 	b.AddTo(emailID, xID, "X")
 
-	meetingID := b.AddMessage(MessageOpt{SourceID: srcID, MessageType: "calendar_event", SentAt: now.AddDate(0, 0, -1)})
+	meetingID := b.AddMessage(parquettest.MessageOpt{SourceID: srcID, MessageType: "calendar_event", SentAt: now.AddDate(0, 0, -1)})
 	b.AddFrom(meetingID, xID, "X")
 	b.AddTo(meetingID, yID, "Y")
 
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 	result, err := engine.Relationships(t.Context(), RelationshipsRequest{Now: now, Limit: 10, ShowAll: true})
 	require.NoError(err)
 	require.Len(result.Rows, 1, "Y has no signal at all and must not appear")
@@ -756,7 +757,7 @@ func TestRelationshipsClampsFutureEntryDecayAtOne(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 
-	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	srcID := b.AddSource("owner@example.com")
 	ownerID := b.AddParticipant("owner@example.com", "example.com", "Owner")
 	b.AddOwnerParticipant(srcID, ownerID)
@@ -765,12 +766,12 @@ func TestRelationshipsClampsFutureEntryDecayAtOne(t *testing.T) {
 	// An upcoming meeting a year out has a negative age; its decay weight
 	// must clamp at exp(0) = 1, not grow to exp(+rate*365).
 	now := time.Date(2026, 1, 10, 0, 0, 0, 0, time.UTC)
-	meetingID := b.AddMessage(MessageOpt{SourceID: srcID, MessageType: "meeting_transcript",
+	meetingID := b.AddMessage(parquettest.MessageOpt{SourceID: srcID, MessageType: "meeting_transcript",
 		SentAt: now.AddDate(1, 0, 0)})
 	b.AddFrom(meetingID, ownerID, "Owner")
 	b.AddTo(meetingID, xID, "X")
 
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 	result, err := engine.Relationships(t.Context(), RelationshipsRequest{Now: now, Limit: 10, ShowAll: true})
 	require.NoError(err)
 	require.Len(result.Rows, 1)
@@ -782,7 +783,7 @@ func TestRelationshipsFutureRowsPreserveGateModalitiesAndLastTimestamp(t *testin
 	t.Parallel()
 	requirementsForTest := require.New(t)
 	assertionsForTest := assert.New(t)
-	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	sourceID := b.AddSource("owner@example.com")
 	ownerID := b.AddParticipant("owner@example.com", "example.com", "Owner")
 	personID := b.AddParticipant("person@example.com", "example.com", "Person")
@@ -792,7 +793,7 @@ func TestRelationshipsFutureRowsPreserveGateModalitiesAndLastTimestamp(t *testin
 	// This owner-only entry fixes the cache anchor before the counterpart's
 	// future interactions without producing a relationship row.
 	anchorAt := time.Date(2026, 1, 1, 8, 0, 0, 0, time.UTC)
-	self := b.AddMessage(MessageOpt{
+	self := b.AddMessage(parquettest.MessageOpt{
 		SourceID: sourceID,
 		IsFromMe: true,
 		SentAt:   anchorAt,
@@ -801,7 +802,7 @@ func TestRelationshipsFutureRowsPreserveGateModalitiesAndLastTimestamp(t *testin
 	b.AddTo(self, ownerID, "Owner")
 
 	sentAt := time.Date(2026, 1, 3, 9, 30, 0, 0, time.UTC)
-	sent := b.AddMessage(MessageOpt{
+	sent := b.AddMessage(parquettest.MessageOpt{
 		SourceID: sourceID,
 		IsFromMe: true,
 		SentAt:   sentAt,
@@ -810,7 +811,7 @@ func TestRelationshipsFutureRowsPreserveGateModalitiesAndLastTimestamp(t *testin
 	b.AddTo(sent, personID, "Person")
 
 	meetingAt := time.Date(2026, 1, 4, 16, 45, 12, 0, time.UTC)
-	meeting := b.AddMessage(MessageOpt{
+	meeting := b.AddMessage(parquettest.MessageOpt{
 		SourceID:    sourceID,
 		MessageType: "meeting_transcript",
 		SentAt:      meetingAt,
@@ -818,7 +819,7 @@ func TestRelationshipsFutureRowsPreserveGateModalitiesAndLastTimestamp(t *testin
 	b.AddFrom(meeting, ownerID, "Owner")
 	b.AddTo(meeting, personID, "Person")
 
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 	result, err := engine.Relationships(
 		t.Context(),
 		RelationshipsRequest{
@@ -864,7 +865,7 @@ func TestRelationshipsParticipantFilterExpandsClusters(t *testing.T) {
 	assertions := assert.New(t)
 	requirements := require.New(t)
 
-	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	srcID := b.AddSource("owner@example.com")
 	ownerID := b.AddParticipant("owner@example.com", "example.com", "Owner")
 	b.AddOwnerParticipant(srcID, ownerID)
@@ -873,16 +874,16 @@ func TestRelationshipsParticipantFilterExpandsClusters(t *testing.T) {
 	b.LinkCluster(canonical, alias)
 
 	now := time.Date(2026, 1, 10, 0, 0, 0, 0, time.UTC)
-	toCanonical := b.AddMessage(MessageOpt{SourceID: srcID, IsFromMe: true, SentAt: now.AddDate(0, 0, -1)})
+	toCanonical := b.AddMessage(parquettest.MessageOpt{SourceID: srcID, IsFromMe: true, SentAt: now.AddDate(0, 0, -1)})
 	b.AddFrom(toCanonical, ownerID, "Owner")
 	b.AddTo(toCanonical, canonical, "Alice")
 	for i := range 2 {
-		toAlias := b.AddMessage(MessageOpt{SourceID: srcID, IsFromMe: true, SentAt: now.AddDate(0, 0, -(2 + i))})
+		toAlias := b.AddMessage(parquettest.MessageOpt{SourceID: srcID, IsFromMe: true, SentAt: now.AddDate(0, 0, -(2 + i))})
 		b.AddFrom(toAlias, ownerID, "Owner")
 		b.AddTo(toAlias, alias, "Alice (Work)")
 	}
 
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 	ctx := t.Context()
 
 	byCanonical, err := engine.Relationships(ctx, RelationshipsRequest{

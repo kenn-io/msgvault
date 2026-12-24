@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/msgvault/internal/identityindex"
+	"go.kenn.io/msgvault/internal/query/parquettest"
 	"go.kenn.io/msgvault/internal/query/parquetviews"
 )
 
@@ -40,7 +41,7 @@ func profileQuery(t *testing.T, engine *DuckDBEngine, query func() error) (domai
 	path := filepath.Join(t.TempDir(), "listing.json")
 	_, err := engine.db.ExecContext(t.Context(), "SET enable_profiling = 'json'")
 	require.NoError(t, err)
-	_, err = engine.db.ExecContext(t.Context(), "SET profiling_output = '"+escapePath(path)+"'")
+	_, err = engine.db.ExecContext(t.Context(), "SET profiling_output = '"+parquettest.EscapePath(path)+"'")
 	require.NoError(t, err)
 	queryErr := query()
 	_, err = engine.db.ExecContext(t.Context(), "PRAGMA disable_profiling")
@@ -106,7 +107,7 @@ func FuzzExploreDomainPopulationShared(f *testing.F) {
 
 func TestExploreDomainPopulationKeepsMembershipAndPages(t *testing.T) {
 	t.Parallel()
-	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	source := b.AddSource("owner@example.com")
 	alpha := b.AddParticipant("sender@alpha.example", "alpha.example", "Alpha")
 	beta := b.AddParticipant("recipient@beta.example", "beta.example", "Beta")
@@ -115,7 +116,7 @@ func TestExploreDomainPopulationKeepsMembershipAndPages(t *testing.T) {
 	excluded := b.AddParticipant("sender@excluded.example", "excluded.example", "Excluded")
 	base := time.Date(2026, 10, 15, 12, 0, 0, 0, time.UTC)
 	addEmail := func(sender int64, minute int) int64 {
-		return b.AddMessage(MessageOpt{SourceID: source, SenderID: &sender, SentAt: base.Add(time.Duration(minute) * time.Minute)})
+		return b.AddMessage(parquettest.MessageOpt{SourceID: source, SenderID: &sender, SentAt: base.Add(time.Duration(minute) * time.Minute)})
 	}
 	senderMatch := addEmail(alpha, 1)
 	b.AddTo(senderMatch, beta, "Beta")
@@ -123,14 +124,14 @@ func TestExploreDomainPopulationKeepsMembershipAndPages(t *testing.T) {
 	b.AddTo(recipientMatch, alpha, "Alpha")
 	b.AddCc(recipientMatch, beta, "Beta")
 	const rosterConversation = int64(900)
-	rosterMatch := b.AddMessage(MessageOpt{
+	rosterMatch := b.AddMessage(parquettest.MessageOpt{
 		SourceID: source, SenderID: &other, SentAt: base.Add(3 * time.Minute),
 		MessageType: "imessage", ConversationType: "group_chat", ConversationID: rosterConversation,
 	})
 	b.AddConversationParticipant(rosterConversation, alpha)
 	b.AddConversationParticipant(rosterConversation, beta)
 	b.AddConversationParticipant(rosterConversation, rosterOnly)
-	b.AddMessage(MessageOpt{
+	b.AddMessage(parquettest.MessageOpt{
 		SourceID: source, SenderID: &excluded, SentAt: base.Add(10 * time.Minute),
 		MessageType: "imessage", ConversationType: "group_chat", ConversationID: rosterConversation,
 	})
@@ -138,7 +139,7 @@ func TestExploreDomainPopulationKeepsMembershipAndPages(t *testing.T) {
 	addEmail(alpha, 4)            // Matches only the primary group.
 	betaOnly := addEmail(beta, 5) // Matches only the additional group.
 	addEmail(other, 6)
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 
 	messageKey := func(id int64) string { return fmt.Sprintf("source:%d:message:msg%d", source, id) }
 	rosterKey := fmt.Sprintf("source:%d:conversation:%d", source, rosterConversation)
@@ -216,15 +217,15 @@ func TestExploreEmptyDomainGroupsKeepScalarRescans(t *testing.T) {
 // Matching different groups in separate fragments must not qualify the chat.
 func TestExploreDomainIntersectionIsPerMessage(t *testing.T) {
 	t.Parallel()
-	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	source := b.AddSource("owner@example.com")
 	alpha := b.AddParticipant("person@alpha.example", "alpha.example", "Alpha")
 	beta := b.AddParticipant("person@beta.example", "beta.example", "Beta")
 	for _, sender := range []int64{alpha, beta} {
-		b.AddMessage(MessageOpt{SourceID: source, SenderID: &sender,
+		b.AddMessage(parquettest.MessageOpt{SourceID: source, SenderID: &sender,
 			MessageType: "imessage", ConversationType: "group_chat", ConversationID: 900})
 	}
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 	result, err := engine.Explore(t.Context(), ExploreRequest{Context: Context{
 		Domains: []string{"alpha.example"}, AdditionalDomainGroups: [][]string{{"beta.example"}},
 	}})
@@ -278,23 +279,23 @@ func (p domainPopulationProfile) maxCardinality() int {
 }
 
 func TestDomainMembersMatchLivePredicate(t *testing.T) {
-	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	source := b.AddSource("owner@example.test")
 	sender := b.AddParticipant("sender@sender.test", "sender.test", "Sender")
 	mixed := b.AddParticipant("member@mixed.test", "Mixed.Test", "Member")
 	recipient := b.AddParticipant("recipient@recipient.test", "recipient.test", "Recipient")
-	relay := b.AddMessage(MessageOpt{SourceID: source, SenderID: &sender})
+	relay := b.AddMessage(parquettest.MessageOpt{SourceID: source, SenderID: &sender})
 	b.AddRecipientWithEnvelope(relay, sender, "from", "Sender", "via@relay.test")
-	b.recipients[len(b.recipients)-1].IsRelayed = true
+	b.Recipients[len(b.Recipients)-1].IsRelayed = true
 	b.AddTo(relay, recipient, "Recipient")
 	b.AddCc(relay, mixed, "Member")
 	const conversation = int64(900)
-	firstFragment := b.AddMessage(MessageOpt{SourceID: source, SenderID: &sender, MessageType: "chat", ConversationType: "group_chat", ConversationID: conversation})
-	fragment := b.AddMessage(MessageOpt{SourceID: source, SenderID: &recipient, MessageType: "chat", ConversationType: "group_chat", ConversationID: conversation})
+	firstFragment := b.AddMessage(parquettest.MessageOpt{SourceID: source, SenderID: &sender, MessageType: "chat", ConversationType: "group_chat", ConversationID: conversation})
+	fragment := b.AddMessage(parquettest.MessageOpt{SourceID: source, SenderID: &recipient, MessageType: "chat", ConversationType: "group_chat", ConversationID: conversation})
 	roster := b.AddParticipant("roster@roster.test", "roster.test", "Roster")
 	b.AddConversationParticipant(conversation, mixed)
 	b.AddConversationParticipant(conversation, roster)
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 	rows, err := engine.db.QueryContext(t.Context(), "SELECT id FROM read_parquet(?) WHERE domain = 'roster.test' AND kind = 0 ORDER BY id", engine.parquetPath(identityindex.DatasetDomainMembers))
 	require.NoError(t, err)
 	defer func() { require.NoError(t, rows.Close()) }()

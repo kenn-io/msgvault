@@ -14,6 +14,7 @@ import (
 	"go.kenn.io/msgvault/internal/duckdbutil"
 	"go.kenn.io/msgvault/internal/identityindex"
 	"go.kenn.io/msgvault/internal/query/cachepub"
+	"go.kenn.io/msgvault/internal/query/parquettest"
 	"go.kenn.io/msgvault/internal/query/parquetviews"
 )
 
@@ -47,7 +48,7 @@ func buildRelationshipScaleCache(b *testing.B, emailCount, contactCount int) {
 func buildRelationshipScaleFixture(tb testing.TB, root string, emailCount, contactCount, chatCount, iterations int) {
 	tb.Helper()
 	if _, err := os.Stat(filepath.Join(root, parquetviews.DatasetSources)); os.IsNotExist(err) {
-		seed, cleanup := NewTestDataBuilder(tb).Build()
+		seed, cleanup := parquettest.NewBuilder(tb).Build()
 		defer cleanup()
 		require.NoError(tb, os.CopyFS(root, os.DirFS(seed)))
 	}
@@ -99,7 +100,7 @@ func buildRelationshipScaleFixture(tb testing.TB, root string, emailCount, conta
 			output = dir
 			options += ", PARTITION_BY (year), WRITE_PARTITION_COLUMNS true"
 		}
-		_, err := db.ExecContext(tb.Context(), "COPY ("+query+") TO '"+escapePath(output)+"' ("+options+")")
+		_, err := db.ExecContext(tb.Context(), "COPY ("+query+") TO '"+parquettest.EscapePath(output)+"' ("+options+")")
 		require.NoError(tb, err)
 	}
 	var result identityindex.BuildResult
@@ -173,7 +174,7 @@ func BenchmarkExploreScaleQueries(b *testing.B) {
 			if *relationshipScaleProfile {
 				_, err = engine.db.ExecContext(b.Context(), "SET enable_profiling = 'json'")
 				require.NoError(b, err)
-				_, err = engine.db.ExecContext(b.Context(), "SET profiling_output = '"+escapePath(filepath.Join(root, name+".json"))+"'")
+				_, err = engine.db.ExecContext(b.Context(), "SET profiling_output = '"+parquettest.EscapePath(filepath.Join(root, name+".json"))+"'")
 				require.NoError(b, err)
 			}
 			var elapsed []time.Duration

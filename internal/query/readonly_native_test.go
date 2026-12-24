@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/msgvault/internal/query/parquettest"
 	"go.kenn.io/msgvault/internal/query/readonly"
 )
 
@@ -15,7 +16,7 @@ func TestQuerySQLRunsOneReadOnlyStatement(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, engine.Close()) })
 	target := filepath.Join(t.TempDir(), "out.csv")
-	copyTo := "COPY (SELECT 1) TO '" + escapePath(target) + "'"
+	copyTo := "COPY (SELECT 1) TO '" + parquettest.EscapePath(target) + "'"
 
 	for _, tc := range []struct {
 		name, sql string

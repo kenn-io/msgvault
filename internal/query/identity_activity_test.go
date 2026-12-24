@@ -6,12 +6,14 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/msgvault/internal/query/parquettest"
 )
 
 func TestIdentityActivityPreservesNonChatConversationEdgeSemantics(t *testing.T) {
 	t.Parallel()
 	requirementsForTest := require.New(t)
-	builder := NewTestDataBuilder(t).WithRelationshipIndex()
+	builder := parquettest.NewBuilder(t).WithRelationshipIndex()
 	sourceID := builder.AddSourceWithType("archive@example.com", "gmail")
 	direct := builder.AddParticipant("direct@example.com", "direct.example", "Direct")
 	conversationOnly := builder.AddParticipant(
@@ -19,7 +21,7 @@ func TestIdentityActivityPreservesNonChatConversationEdgeSemantics(t *testing.T)
 		"community.example",
 		"Conversation Member",
 	)
-	messageID := builder.AddMessage(MessageOpt{
+	messageID := builder.AddMessage(parquettest.MessageOpt{
 		SourceID:       sourceID,
 		ConversationID: 901,
 		Subject:        "Non-chat membership",
@@ -28,7 +30,7 @@ func TestIdentityActivityPreservesNonChatConversationEdgeSemantics(t *testing.T)
 	})
 	builder.AddFrom(messageID, direct, "Direct")
 	builder.AddConversationParticipant(901, conversationOnly)
-	engine := builder.BuildEngine()
+	engine := BuildEngine(builder)
 
 	request := PersonSearchRequest{
 		Explore: ExploreRequest{Context: Context{
@@ -65,26 +67,26 @@ func TestIdentityActivityPreservesNonChatConversationEdgeSemantics(t *testing.T)
 func TestUnfilteredIdentityIndexMatchesLegacyPeopleAndDomains(t *testing.T) {
 	t.Parallel()
 	requirementsForTest := require.New(t)
-	builder := NewTestDataBuilder(t).WithRelationshipIndex()
+	builder := parquettest.NewBuilder(t).WithRelationshipIndex()
 	mailSource := builder.AddSourceWithType("archive-a@example.com", "gmail")
 	chatSource := builder.AddSourceWithType("archive-b@example.com", "whatsapp")
 	alice := builder.AddParticipant("alice@example.com", "example.com", "Alice")
 	bob := builder.AddParticipant("bob@example.net", "example.net", "Bob")
 	start := time.Date(2026, 7, 20, 8, 0, 0, 0, time.UTC)
-	mail := builder.AddMessage(MessageOpt{
+	mail := builder.AddMessage(parquettest.MessageOpt{
 		SourceID: mailSource, ConversationID: 910, Subject: "Mail", SentAt: start,
 	})
 	builder.AddFrom(mail, alice, "Alice")
 	builder.AddTo(mail, bob, "Bob")
 	builder.AddAttachmentWithMIME(1, mail, 100, "mail.pdf", "application/pdf")
-	chat := builder.AddMessage(MessageOpt{
+	chat := builder.AddMessage(parquettest.MessageOpt{
 		SourceID: chatSource, ConversationID: 911, SentAt: start.Add(time.Hour),
 		MessageType: "whatsapp", ConversationType: "group_chat",
 	})
 	builder.AddFrom(chat, bob, "Bob")
 	builder.AddConversationParticipant(911, alice)
 	builder.AddConversationParticipant(911, bob)
-	engine := builder.BuildEngine()
+	engine := BuildEngine(builder)
 
 	peopleRequest := PersonSearchRequest{
 		Sort: SortSpec{Field: "display_label", Direction: "asc"},
@@ -121,7 +123,7 @@ func TestSourceOnlyPeopleRollupFastPathMatchesLogicalReduction(t *testing.T) {
 	t.Parallel()
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	builder := NewTestDataBuilder(t).WithRelationshipIndex()
+	builder := parquettest.NewBuilder(t).WithRelationshipIndex()
 	selectedSource := builder.AddSourceWithType("selected@example.com", "gmail")
 	otherSource := builder.AddSourceWithType("other@example.com", "gmail")
 	selectedPerson := builder.AddParticipant(
@@ -134,7 +136,7 @@ func TestSourceOnlyPeopleRollupFastPathMatchesLogicalReduction(t *testing.T) {
 		"example.com",
 		"Other Person",
 	)
-	selectedMessage := builder.AddMessage(MessageOpt{
+	selectedMessage := builder.AddMessage(parquettest.MessageOpt{
 		SourceID: selectedSource,
 		Subject:  "Selected",
 		SentAt:   time.Date(2026, 7, 20, 10, 0, 0, 0, time.UTC),
@@ -147,13 +149,13 @@ func TestSourceOnlyPeopleRollupFastPathMatchesLogicalReduction(t *testing.T) {
 		"selected.pdf",
 		"application/pdf",
 	)
-	otherMessage := builder.AddMessage(MessageOpt{
+	otherMessage := builder.AddMessage(parquettest.MessageOpt{
 		SourceID: otherSource,
 		Subject:  "Other",
 		SentAt:   time.Date(2026, 7, 21, 10, 0, 0, 0, time.UTC),
 	})
 	builder.AddFrom(otherMessage, otherPerson, "Other Person")
-	engine := builder.BuildEngine()
+	engine := BuildEngine(builder)
 
 	request := PersonSearchRequest{
 		Explore: ExploreRequest{Context: Context{
@@ -181,7 +183,7 @@ func TestIdentityActivityAppliesFactFilters(t *testing.T) {
 	t.Parallel()
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	builder := NewTestDataBuilder(t).WithRelationshipIndex()
+	builder := parquettest.NewBuilder(t).WithRelationshipIndex()
 	selectedSource := builder.AddSourceWithType("selected@example.com", "gmail")
 	otherSource := builder.AddSourceWithType("other@example.com", "gmail")
 	start := time.Date(2026, 7, 20, 0, 0, 0, 0, time.UTC)
@@ -196,7 +198,7 @@ func TestIdentityActivityAppliesFactFilters(t *testing.T) {
 		deleted bool,
 	) int64 {
 		personID := builder.AddParticipant(email, "example.com", email)
-		opt := MessageOpt{
+		opt := parquettest.MessageOpt{
 			SourceID:    sourceID,
 			Subject:     email,
 			SentAt:      occurredAt,
@@ -223,7 +225,7 @@ func TestIdentityActivityAppliesFactFilters(t *testing.T) {
 		"email",
 		true,
 	)
-	engine := builder.BuildEngine()
+	engine := BuildEngine(builder)
 
 	response, err := engine.SearchPeople(t.Context(), PersonSearchRequest{
 		Explore: ExploreRequest{
@@ -255,7 +257,7 @@ func TestIdentityActivityAppliesFactFilters(t *testing.T) {
 func TestIdentityActivityDeletionScopesMatchLegacyPeopleAndDomains(t *testing.T) {
 	t.Parallel()
 	requirementsForTest := require.New(t)
-	builder := NewTestDataBuilder(t).WithRelationshipIndex()
+	builder := parquettest.NewBuilder(t).WithRelationshipIndex()
 	sourceID := builder.AddSourceWithType("archive@example.com", "gmail")
 	activePerson := builder.AddParticipant(
 		"active@example.com",
@@ -267,21 +269,21 @@ func TestIdentityActivityDeletionScopesMatchLegacyPeopleAndDomains(t *testing.T)
 		"deleted.example",
 		"Deleted",
 	)
-	activeID := builder.AddMessage(MessageOpt{
+	activeID := builder.AddMessage(parquettest.MessageOpt{
 		SourceID: sourceID,
 		Subject:  "Active",
 		SentAt:   time.Date(2026, 7, 20, 10, 0, 0, 0, time.UTC),
 	})
 	builder.AddFrom(activeID, activePerson, "Active")
 	deletedAt := time.Date(2026, 7, 21, 12, 0, 0, 0, time.UTC)
-	deletedID := builder.AddMessage(MessageOpt{
+	deletedID := builder.AddMessage(parquettest.MessageOpt{
 		SourceID:            sourceID,
 		Subject:             "Deleted",
 		SentAt:              time.Date(2026, 7, 21, 10, 0, 0, 0, time.UTC),
 		DeletedFromSourceAt: &deletedAt,
 	})
 	builder.AddFrom(deletedID, deletedPerson, "Deleted")
-	engine := builder.BuildEngine()
+	engine := BuildEngine(builder)
 
 	for _, deletion := range []DeletionFilter{DeletionActive, DeletionDeleted} {
 		peopleRequest := PersonSearchRequest{
@@ -337,23 +339,23 @@ func TestIdentityCandidateNarrowingRetainsScalarFilters(t *testing.T) {
 	t.Parallel()
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	builder := NewTestDataBuilder(t)
+	builder := parquettest.NewBuilder(t)
 	selectedSource := builder.AddSourceWithType("selected@example.com", "gmail")
 	otherSource := builder.AddSourceWithType("other@example.com", "gmail")
 	personID := builder.AddParticipant("person@example.com", "example.com", "Person")
-	selectedMessage := builder.AddMessage(MessageOpt{
+	selectedMessage := builder.AddMessage(parquettest.MessageOpt{
 		SourceID:    selectedSource,
 		MessageType: "email",
 		SentAt:      time.Date(2026, 7, 20, 10, 0, 0, 0, time.UTC),
 	})
 	builder.AddFrom(selectedMessage, personID, "Person")
-	otherMessage := builder.AddMessage(MessageOpt{
+	otherMessage := builder.AddMessage(parquettest.MessageOpt{
 		SourceID:    otherSource,
 		MessageType: "email",
 		SentAt:      time.Date(2026, 7, 20, 11, 0, 0, 0, time.UTC),
 	})
 	builder.AddFrom(otherMessage, personID, "Person")
-	engine := builder.BuildEngine()
+	engine := BuildEngine(builder)
 
 	request := ExploreRequest{Context: Context{
 		SourceIDs:      []int64{selectedSource},
@@ -377,13 +379,13 @@ func TestIdentityCandidateNarrowingSaturationFallsBackExactly(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
-	builder := NewTestDataBuilder(t).WithRelationshipIndex()
+	builder := parquettest.NewBuilder(t).WithRelationshipIndex()
 	sourceID := builder.AddSourceWithType("archive@example.com", "gmail")
 	personID := builder.AddParticipant("person@example.com", "example.com", "Person")
 	sentAt := time.Date(2026, 7, 20, 10, 0, 0, 0, time.UTC)
 	const candidateCap = 20
 	for index := range candidateCap + 1 {
-		messageID := builder.AddMessage(MessageOpt{
+		messageID := builder.AddMessage(parquettest.MessageOpt{
 			SourceID:       sourceID,
 			ConversationID: 901,
 			MessageType:    "email",
@@ -391,7 +393,7 @@ func TestIdentityCandidateNarrowingSaturationFallsBackExactly(t *testing.T) {
 		})
 		builder.AddFrom(messageID, personID, "Person")
 	}
-	engine := builder.BuildEngine()
+	engine := BuildEngine(builder)
 	engine.maxExploreCandidateMessageIDs = candidateCap
 	request := PersonSearchRequest{
 		Explore: ExploreRequest{Context: Context{

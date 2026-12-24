@@ -8,23 +8,25 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/msgvault/internal/query/parquettest"
 )
 
 func TestExploreProviderMailboxState(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
 
-	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	source := b.AddSourceWithType("owner@example.test", "gmail")
-	id := b.AddMessage(MessageOpt{SourceID: source, Subject: "Waiting", SentAt: time.Now()})
+	id := b.AddMessage(parquettest.MessageOpt{SourceID: source, Subject: "Waiting", SentAt: time.Now()})
 	offline := b.AddSourceWithType("import@example.test", "mbox")
-	unknown := b.AddMessage(MessageOpt{SourceID: offline, Subject: "Unknown", SentAt: time.Now().Add(-time.Hour)})
+	unknown := b.AddMessage(parquettest.MessageOpt{SourceID: offline, Subject: "Unknown", SentAt: time.Now().Add(-time.Hour)})
 	alice := b.AddParticipant("alice@example.test", "example.test", "Alice Fixture")
 	bob := b.AddParticipant("bob@example.test", "example.test", "Bob Fixture")
 	b.AddFrom(id, alice, "Alice Fixture")
 	b.AddFrom(unknown, bob, "Bob Fixture")
-	b.mailboxStates = []string{fmt.Sprintf("(%d::BIGINT,'inbox','unread')", id)}
-	engine := b.BuildEngine()
+	b.MailboxStates = []string{fmt.Sprintf("(%d::BIGINT,'inbox','unread')", id)}
+	engine := BuildEngine(b)
 	for _, search := range []SearchSpec{{}, {Mode: SearchFullText, Query: "Waiting", CandidateMessageIDs: []int64{id}, LexicalIndexRevision: "fixture"}} {
 		page, err := engine.Explore(t.Context(), ExploreRequest{Context: Context{InboxStates: []string{"inbox"}, ReadStates: []string{"unread"}}, Search: search})
 		requirements.NoError(err)

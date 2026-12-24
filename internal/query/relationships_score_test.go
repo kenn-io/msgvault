@@ -7,6 +7,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/msgvault/internal/query/parquettest"
 )
 
 func TestRelationshipScore(t *testing.T) {
@@ -119,7 +121,7 @@ func TestRelationshipsReceivedCreditsOnlyAuthors(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 
-	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	srcID := b.AddSource("owner@example.com")
 	ownerID := b.AddParticipant("owner@example.com", "example.com", "Owner")
 	b.AddOwnerParticipant(srcID, ownerID)
@@ -139,18 +141,18 @@ func TestRelationshipsReceivedCreditsOnlyAuthors(t *testing.T) {
 	// 100 incoming list messages: authored by rotating third parties, with
 	// the list address and the owner both in To.
 	for i := range 100 {
-		msgID := b.AddMessage(MessageOpt{SourceID: srcID, SentAt: now})
+		msgID := b.AddMessage(parquettest.MessageOpt{SourceID: srcID, SentAt: now})
 		b.AddFrom(msgID, authorIDs[i%len(authorIDs)], "Author")
 		b.AddTo(msgID, listID, "Dev List")
 		b.AddTo(msgID, ownerID, "Owner")
 	}
 
 	// One owner-authored reply addressed to the list.
-	replyID := b.AddMessage(MessageOpt{SourceID: srcID, IsFromMe: true, SentAt: now})
+	replyID := b.AddMessage(parquettest.MessageOpt{SourceID: srcID, IsFromMe: true, SentAt: now})
 	b.AddFrom(replyID, ownerID, "Owner")
 	b.AddTo(replyID, listID, "Dev List")
 
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 	result, err := engine.Relationships(t.Context(), RelationshipsRequest{Now: now, Limit: 10})
 	require.NoError(err)
 	require.Len(result.Rows, 1, "only the list passes the gate; the authors have no sent/meeting signal")
@@ -173,7 +175,7 @@ func TestRelationshipsReceivedCountsAuthoredMessages(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 
-	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	srcID := b.AddSource("owner@example.com")
 	ownerID := b.AddParticipant("owner@example.com", "example.com", "Owner")
 	b.AddOwnerParticipant(srcID, ownerID)
@@ -182,12 +184,12 @@ func TestRelationshipsReceivedCountsAuthoredMessages(t *testing.T) {
 
 	now := time.Date(2026, 1, 10, 0, 0, 0, 0, time.UTC)
 	for range 20 {
-		msgID := b.AddMessage(MessageOpt{SourceID: srcID, SentAt: now})
+		msgID := b.AddMessage(parquettest.MessageOpt{SourceID: srcID, SentAt: now})
 		b.AddFrom(msgID, authorID, "Carol")
 		b.AddTo(msgID, ownerID, "Owner")
 	}
 
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 	result, err := engine.Relationships(
 		t.Context(),
 		RelationshipsRequest{Now: now, Limit: 10, ShowAll: true})
@@ -210,7 +212,7 @@ func TestRelationshipsChatReceivedCreditUnchanged(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 
-	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	srcID := b.AddSource("owner@example.com")
 	ownerID := b.AddParticipant("owner@example.com", "example.com", "Owner")
 	b.AddOwnerParticipant(srcID, ownerID)
@@ -219,12 +221,12 @@ func TestRelationshipsChatReceivedCreditUnchanged(t *testing.T) {
 	silentID := b.AddParticipant("erin@chat.example", "chat.example", "Erin")
 
 	now := time.Date(2026, 1, 10, 0, 0, 0, 0, time.UTC)
-	chatID := b.AddMessage(MessageOpt{SourceID: srcID, MessageType: "imessage", SentAt: now})
+	chatID := b.AddMessage(parquettest.MessageOpt{SourceID: srcID, MessageType: "imessage", SentAt: now})
 	b.AddFrom(chatID, speakerID, "Dave")
 	b.AddTo(chatID, ownerID, "Owner")
 
 	var convID int64
-	for _, m := range b.messages {
+	for _, m := range b.Messages {
 		if m.ID == chatID {
 			convID = m.ConversationID
 		}
@@ -232,7 +234,7 @@ func TestRelationshipsChatReceivedCreditUnchanged(t *testing.T) {
 	require.NotZero(convID)
 	b.AddConversationParticipant(convID, silentID)
 
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 	result, err := engine.Relationships(
 		t.Context(),
 		RelationshipsRequest{Now: now, Limit: 10, ShowAll: true})

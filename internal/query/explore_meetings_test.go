@@ -6,22 +6,24 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/msgvault/internal/query/parquettest"
 )
 
 func TestResolveExploreMeetingsSelectsOnlyExactMeetingEntries(t *testing.T) {
 	t.Parallel()
 	assertions := assert.New(t)
-	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	source := b.AddSource("archive@example.test")
-	emailID := b.AddMessage(MessageOpt{SourceID: source, Subject: "Mail"})
-	meetingID := b.AddMessage(MessageOpt{SourceID: source, Subject: "Meeting", MessageType: "meeting_transcript"})
-	copyID := b.AddMessage(MessageOpt{SourceID: source, Subject: "Copy", MessageType: "meeting_transcript"})
-	b.meetingGroups = fmt.Sprintf("(SELECT %d::BIGINT AS message_id, %d::BIGINT AS group_id UNION ALL SELECT %d, %d)", meetingID, meetingID, copyID, meetingID)
-	b.AddMessage(MessageOpt{SourceID: source, Subject: "Calendar", MessageType: "calendar_event"})
-	b.AddMessage(MessageOpt{SourceID: source, Subject: "Chat", MessageType: "google_chat", ConversationType: "chat"})
-	b.AddMessage(MessageOpt{SourceID: source, Subject: "Note", MessageType: "meeting_note"})
-	b.AddMessage(MessageOpt{SourceID: source, Subject: "Minutes", MessageType: "meeting_minutes"})
-	engine := b.BuildEngine()
+	emailID := b.AddMessage(parquettest.MessageOpt{SourceID: source, Subject: "Mail"})
+	meetingID := b.AddMessage(parquettest.MessageOpt{SourceID: source, Subject: "Meeting", MessageType: "meeting_transcript"})
+	copyID := b.AddMessage(parquettest.MessageOpt{SourceID: source, Subject: "Copy", MessageType: "meeting_transcript"})
+	b.MeetingGroups = fmt.Sprintf("(SELECT %d::BIGINT AS message_id, %d::BIGINT AS group_id UNION ALL SELECT %d, %d)", meetingID, meetingID, copyID, meetingID)
+	b.AddMessage(parquettest.MessageOpt{SourceID: source, Subject: "Calendar", MessageType: "calendar_event"})
+	b.AddMessage(parquettest.MessageOpt{SourceID: source, Subject: "Chat", MessageType: "google_chat", ConversationType: "chat"})
+	b.AddMessage(parquettest.MessageOpt{SourceID: source, Subject: "Note", MessageType: "meeting_note"})
+	b.AddMessage(parquettest.MessageOpt{SourceID: source, Subject: "Minutes", MessageType: "meeting_minutes"})
+	engine := BuildEngine(b)
 
 	result, err := engine.ResolveExploreMeetings(t.Context(), ExploreSelectionRequest{
 		Explore: ExploreRequest{},
@@ -40,11 +42,11 @@ func TestResolveExploreMeetingsPreservesNilAndEmptySelectionSemantics(t *testing
 	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	source := b.AddSource("archive@example.test")
-	first := b.AddMessage(MessageOpt{SourceID: source, Subject: "First", MessageType: "meeting_transcript"})
-	second := b.AddMessage(MessageOpt{SourceID: source, Subject: "Second", MessageType: "meeting_transcript"})
-	engine := b.BuildEngine()
+	first := b.AddMessage(parquettest.MessageOpt{SourceID: source, Subject: "First", MessageType: "meeting_transcript"})
+	second := b.AddMessage(parquettest.MessageOpt{SourceID: source, Subject: "Second", MessageType: "meeting_transcript"})
+	engine := BuildEngine(b)
 
 	all, err := engine.ResolveExploreMeetings(t.Context(), ExploreSelectionRequest{Explore: ExploreRequest{}}, 1)
 	requirements.NoError(err)
@@ -72,15 +74,15 @@ func TestResolveExploreMeetingsPreservesNilAndEmptySelectionSemantics(t *testing
 func TestResolveExploreMeetingsDoesNotApplyExplorePageSize(t *testing.T) {
 	t.Parallel()
 	assertions := assert.New(t)
-	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	source := b.AddSource("archive@example.test")
 	want := make([]int64, 55)
 	for index := range want {
-		want[index] = b.AddMessage(MessageOpt{
+		want[index] = b.AddMessage(parquettest.MessageOpt{
 			SourceID: source, Subject: fmt.Sprintf("Meeting %02d", index), MessageType: "meeting_transcript",
 		})
 	}
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 
 	result, err := engine.ResolveExploreMeetings(t.Context(), ExploreSelectionRequest{
 		Explore: ExploreRequest{},
@@ -95,18 +97,18 @@ func TestResolveExploreMeetingsDoesNotApplyExplorePageSize(t *testing.T) {
 
 func TestResolveExploreMeetingsHonorsRepeatedParticipantAndDomainGroups(t *testing.T) {
 	t.Parallel()
-	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	source := b.AddSource("archive@example.test")
 	alice := b.AddParticipant("alice@alpha.example", "alpha.example", "Alice")
 	bob := b.AddParticipant("bob@beta.example", "beta.example", "Bob")
 	carol := b.AddParticipant("carol@gamma.example", "gamma.example", "Carol")
-	wanted := b.AddMessage(MessageOpt{SourceID: source, Subject: "Wanted", MessageType: "meeting_transcript"})
+	wanted := b.AddMessage(parquettest.MessageOpt{SourceID: source, Subject: "Wanted", MessageType: "meeting_transcript"})
 	b.AddRecipient(wanted, alice, "to", "Alice")
 	b.AddRecipient(wanted, bob, "to", "Bob")
-	unwanted := b.AddMessage(MessageOpt{SourceID: source, Subject: "Unwanted", MessageType: "meeting_transcript"})
+	unwanted := b.AddMessage(parquettest.MessageOpt{SourceID: source, Subject: "Unwanted", MessageType: "meeting_transcript"})
 	b.AddRecipient(unwanted, alice, "to", "Alice")
 	b.AddRecipient(unwanted, carol, "to", "Carol")
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 
 	result, err := engine.ResolveExploreMeetings(t.Context(), ExploreSelectionRequest{
 		Explore: ExploreRequest{Context: Context{
@@ -125,12 +127,12 @@ func TestResolveExploreMeetingsHonorsRepeatedParticipantAndDomainGroups(t *testi
 func TestResolveExploreMeetingsUsesResolvedSearchCandidateAuthority(t *testing.T) {
 	t.Parallel()
 	assertions := assert.New(t)
-	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	source := b.AddSource("archive@example.test")
-	first := b.AddMessage(MessageOpt{SourceID: source, Subject: "First", MessageType: "meeting_transcript"})
-	second := b.AddMessage(MessageOpt{SourceID: source, Subject: "Second", MessageType: "meeting_transcript"})
+	first := b.AddMessage(parquettest.MessageOpt{SourceID: source, Subject: "First", MessageType: "meeting_transcript"})
+	second := b.AddMessage(parquettest.MessageOpt{SourceID: source, Subject: "Second", MessageType: "meeting_transcript"})
 	generation := int64(17)
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 
 	result, err := engine.ResolveExploreMeetings(t.Context(), ExploreSelectionRequest{
 		Explore: ExploreRequest{Search: SearchSpec{

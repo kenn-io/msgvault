@@ -9,29 +9,30 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/query/parquettest"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil/dbtest"
 )
 
-func personOverrideFixture(t *testing.T) (*TestDataBuilder, int64, int64) {
+func personOverrideFixture(t *testing.T) (*parquettest.Builder, int64, int64) {
 	t.Helper()
-	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	source := b.AddSourceWithType("user@example.com", "gmail")
 	alice := b.AddParticipant("alice@example.com", "example.com", "Alice Observed")
 	alias := b.AddParticipant("alice.alias@example.com", "example.com", "Alice Alias")
 	b.AddParticipantIdentifier(alias, "username", "alice_handle", "Alice Handle", false)
 	b.LinkCluster(alice, alias)
-	m := b.AddMessage(MessageOpt{SourceID: source, ConversationID: 10, SentAt: time.Date(2026, 7, 10, 9, 0, 0, 0, time.UTC)})
+	m := b.AddMessage(parquettest.MessageOpt{SourceID: source, ConversationID: 10, SentAt: time.Date(2026, 7, 10, 9, 0, 0, 0, time.UTC)})
 	b.AddFrom(m, alice, "Alice Observed")
 	return b, alice, alias
 }
 
-func addPersonOverride(b *TestDataBuilder, participantID, personID int64, name *string) {
+func addPersonOverride(b *parquettest.Builder, participantID, personID int64, name *string) {
 	value := "NULL::VARCHAR"
 	if name != nil {
-		value = sqlStr(*name)
+		value = parquettest.SQLStr(*name)
 	}
-	b.personDisplayNames = append(b.personDisplayNames, fmt.Sprintf("(%d::BIGINT, %d::BIGINT, %s)", participantID, personID, value))
+	b.PersonDisplayNames = append(b.PersonDisplayNames, fmt.Sprintf("(%d::BIGINT, %d::BIGINT, %s)", participantID, personID, value))
 }
 
 func TestSearchPeopleAppliesPersonDisplayNameOverride(t *testing.T) {
@@ -41,7 +42,7 @@ func TestSearchPeopleAppliesPersonDisplayNameOverride(t *testing.T) {
 	b, alice, alias := personOverrideFixture(t)
 	name := "Alice Curated"
 	addPersonOverride(b, alias, 10, &name)
-	e := b.BuildEngine()
+	e := BuildEngine(b)
 	rows, err := e.SearchPeople(t.Context(), PersonSearchRequest{})
 	requirements.NoError(err)
 	requirements.Len(rows.Rows, 1)
@@ -63,7 +64,7 @@ func TestPersonOverrideLabelMatchesAcrossIndexedAndLegacyPaths(t *testing.T) {
 	b, alice, alias := personOverrideFixture(t)
 	name := "Alice Curated"
 	addPersonOverride(b, alias, 10, &name)
-	e := b.BuildEngine()
+	e := BuildEngine(b)
 	indexed, err := e.SearchPeople(t.Context(), PersonSearchRequest{})
 	requirements.NoError(err)
 	legacy, err := e.searchPeopleLegacy(t.Context(), PersonSearchRequest{}, nil, nil, false)
@@ -85,7 +86,7 @@ func TestSearchPeopleMatchesCuratedNameAndPreservesObservedAliases(t *testing.T)
 	b, _, alias := personOverrideFixture(t)
 	name := "Alice Curated"
 	addPersonOverride(b, alias, 10, &name)
-	e := b.BuildEngine()
+	e := BuildEngine(b)
 	for _, term := range []string{name, "Alice Observed", "alice.alias@example.com", "alice_handle"} {
 		indexed, err := e.SearchPeople(t.Context(), PersonSearchRequest{Query: term})
 		requirements.NoError(err)
@@ -104,7 +105,7 @@ func TestRelationshipsListUsesPersonDisplayName(t *testing.T) {
 	b, _, alias := personOverrideFixture(t)
 	name := "Alice Curated"
 	addPersonOverride(b, alias, 10, &name)
-	e := b.BuildEngine()
+	e := BuildEngine(b)
 	result, err := e.Relationships(t.Context(), RelationshipsRequest{Limit: 10, ShowAll: true})
 	requirements.NoError(err)
 	requirements.Len(result.Rows, 1)
@@ -126,10 +127,10 @@ func TestPersonOverrideDeterministicAcrossConflictingBindings(t *testing.T) {
 			}
 			addPersonOverride(b, alice, personID, &first)
 			addPersonOverride(b, alias, 10, &second)
-			e := b.BuildEngine()
+			e := BuildEngine(b)
 			for i := range 2 {
 				if i > 0 {
-					e = b.BuildEngine()
+					e = BuildEngine(b)
 				}
 				indexed, err := e.SearchPeople(t.Context(), PersonSearchRequest{})
 				requirements.NoError(err)
@@ -150,18 +151,18 @@ func TestPersonOverrideLeavesUnboundAndBlankNameLabelsUnchanged(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			assertions := assert.New(t)
 			requirements := require.New(t)
-			b := NewTestDataBuilder(t).WithRelationshipIndex()
+			b := parquettest.NewBuilder(t).WithRelationshipIndex()
 			source := b.AddSourceWithType("user@example.com", "gmail")
 			names := []string{"Alice Observed", "+15550100001", "alice@example.com", "alice_handle", "Unknown person #5"}
 			for i := range names {
 				id := b.AddParticipant("", "", "")
 				switch i {
 				case 0:
-					b.participants[i].DisplayName = names[i]
+					b.Participants[i].DisplayName = names[i]
 				case 1:
-					b.participants[i].PhoneNumber = names[i]
+					b.Participants[i].PhoneNumber = names[i]
 				case 2:
-					b.participants[i].Email = names[i]
+					b.Participants[i].Email = names[i]
 				case 3:
 					b.AddParticipantIdentifier(id, "username", names[i], names[i], true)
 				}
@@ -172,10 +173,10 @@ func TestPersonOverrideLeavesUnboundAndBlankNameLabelsUnchanged(t *testing.T) {
 					blank := "   "
 					addPersonOverride(b, id, id, &blank)
 				}
-				m := b.AddMessage(MessageOpt{SourceID: source, ConversationID: id, SentAt: time.Date(2026, 7, 10, 9, i, 0, 0, time.UTC)})
+				m := b.AddMessage(parquettest.MessageOpt{SourceID: source, ConversationID: id, SentAt: time.Date(2026, 7, 10, 9, i, 0, 0, time.UTC)})
 				b.AddFrom(m, id, "")
 			}
-			e := b.BuildEngine()
+			e := BuildEngine(b)
 			result, err := e.SearchPeople(t.Context(), PersonSearchRequest{})
 			requirements.NoError(err)
 			requirements.Len(result.Rows, len(names))
@@ -212,7 +213,7 @@ func TestPersonProfileRevisionComesFromStoreNotCache(t *testing.T) {
 	b, alice, alias := personOverrideFixture(t)
 	name := "Alice Cached"
 	addPersonOverride(b, alias, person.ID, &name)
-	e := b.BuildEngine()
+	e := BuildEngine(b)
 	for _, name := range []string{"Alice Updated", "Alice Current"} {
 		person, err = st.UpdatePersonDisplayName(person.ID, person.Revision, &name)
 		requirements.NoError(err)
