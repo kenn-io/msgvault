@@ -6,6 +6,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
+	"go.kenn.io/msgvault/internal/identityops"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store"
@@ -258,6 +260,12 @@ func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceI
 		if err != nil {
 			return nil, fmt.Errorf("resolve owner handle %q: %w",
 				c.ownerHandle, err)
+		}
+		phone, email, _ := resolveHandle(c.ownerHandle)
+		if phone != "" {
+			identityops.ConfirmDefaultIdentity(ctx, io.Discard, s, sourceID, phone, phone, "phone-e164", slog.Default())
+		} else if email != "" {
+			identityops.ConfirmDefaultIdentity(ctx, io.Discard, s, sourceID, email, email, "account-identifier", slog.Default())
 		}
 		ownerPID = pid
 	} else {

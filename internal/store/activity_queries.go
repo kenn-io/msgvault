@@ -53,6 +53,7 @@ type ActivityCandidate struct {
 	// archive owner sent a message outranks counterpart resolution, which can
 	// miss entirely when the sender participant is unresolved.
 	SourceIsFromMe          bool
+	appleDirectReceived     bool
 	Queue                   ActivityQueueObservation
 	TimezoneTransition      ActivityTimezoneTransition
 	DirectLimitTransition   ActivityDirectLimitTransition
@@ -146,6 +147,7 @@ func (s *Store) activityCandidateColumns() string {
 	COALESCE(c.conversation_type, ''), COALESCE(m.message_type, ''),
 	m.sent_at, m.received_at, m.internal_date, m.last_modified,
 	m.deleted_at, m.deleted_from_source_at, m.metadata,
+	COALESCE(src.source_type = 'apple_messages' AND c.conversation_type = 'direct_chat' AND m.source_is_from_me = FALSE, FALSE),
 	COALESCE(m.source_is_from_me, FALSE), ` + s.activityUnsentSQL() + `, ` + calevent.EmailInviteSQL("m.message_type", "src.source_type", "EXISTS (SELECT 1 FROM source_merge_archive_only_messages a WHERE a.message_id = m.id)") + `,
 	CASE WHEN ` + FullMessageWhere("m") + ` THEN 1 ELSE 0 END,
 	r.identity_revision, r.account_identity_revision,
@@ -440,6 +442,7 @@ func scanActivityCandidateRows(rows rowsScanner) ([]ActivityCandidate, error) {
 			&row.deletedAt,
 			&row.deletedFromSourceAt,
 			&row.metadata,
+			&row.candidate.appleDirectReceived,
 			&row.candidate.SourceIsFromMe,
 			&row.candidate.Unsent,
 			&row.emailInvite,
@@ -755,8 +758,9 @@ func (s *Store) attachActivityCounterpartChunkContext(
 			ParticipantID: participantID,
 			PersonID:      personID,
 			RecipientType: recipientType,
-			IsOwner:       isOwner != 0,
-			OwnerAddress:  ownerAddress,
+			// Apple Messages records the device owner as the recipient even without a handle.
+			IsOwner:      isOwner != 0 || (candidate.appleDirectReceived && recipientType == "to"),
+			OwnerAddress: ownerAddress,
 		})
 	}
 	if err := rows.Err(); err != nil {

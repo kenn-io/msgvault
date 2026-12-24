@@ -20,6 +20,7 @@ import (
 	"unicode/utf8"
 
 	"go.kenn.io/msgvault/internal/export"
+	"go.kenn.io/msgvault/internal/identityops"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -179,6 +180,8 @@ func ImportDYI(ctx context.Context, st *store.Store, opts ImportOptions) (*Impor
 	if err != nil {
 		return nil, fmt.Errorf("fbmessenger: source: %w", err)
 	}
+
+	identityops.ConfirmDefaultIdentity(ctx, io.Discard, st, source.ID, opts.Me, opts.Me, "account-identifier", logger)
 
 	// Resume only a checkpoint whose worker has stopped. StartSync rejects a
 	// running sync, so a live worker cannot be replaced by this import.

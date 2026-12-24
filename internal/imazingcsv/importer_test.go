@@ -35,6 +35,15 @@ func TestImporterMessagesConversationsAndIdentity(t *testing.T) {
 	}).ImportPath(t.Context(), exportDir)
 	require.NoError(err)
 	assert.Equal(Summary{Files: 1, Conversations: 1, Messages: 3, Participants: 3}, summary)
+	candidates, err := st.ScanAllActivityCandidatesContext(t.Context(), 0, 10)
+	require.NoError(err)
+	var inbound int
+	for _, candidate := range candidates {
+		if store.ClassifyActivityCandidate(candidate, 0).Direction == store.DirectionInbound {
+			inbound++
+		}
+	}
+	require.Positive(inbound, "received messages count as contact")
 
 	source, err := st.GetSourceByTypeAndIdentifier(t.Context(), SourceType, "+15550000001")
 	require.NoError(err)

@@ -17,6 +17,7 @@ import (
 	"github.com/mattn/go-sqlite3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/activity"
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	internalmime "go.kenn.io/msgvault/internal/mime"
@@ -564,6 +565,66 @@ func TestImportFTSFailureContinues(t *testing.T) {
 	assert.Equal(2, recipients)
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM message_labels WHERE message_id = ?`, id).Scan(&labels))
 	assert.Equal(1, labels)
+}
+
+func TestReceivedMessageActivity(t *testing.T) {
+	for _, tc := range []struct {
+		owner, guid string
+		want        store.ActivityDirection
+	}{
+		{"+12025550100", "any;-;peer", store.DirectionInbound},
+		{"me@example.test", "any;-;peer", store.DirectionInbound},
+		{"", "any;-;peer", store.DirectionInbound},
+		{"", "any;+;group", store.DirectionObserved},
+	} {
+		t.Run(tc.owner+tc.guid, func(t *testing.T) {
+			f := newChatFixture(t)
+			f.addChatMessage(t, 1)
+			_, err := f.chat.ExecContext(t.Context(), "INSERT INTO chat VALUES (?, '', 'peer')", tc.guid)
+			require.NoError(t, err)
+			_, err = f.chat.ExecContext(t.Context(), "INSERT INTO chat_message_join VALUES (1,1); INSERT INTO chat_handle_join VALUES (1,1)")
+			require.NoError(t, err)
+			f.importChat(t, f.client(t, WithOwnerHandle(tc.owner)))
+			candidates, err := f.st.ScanAllActivityCandidatesContext(t.Context(), 0, 10)
+			require.NoError(t, err)
+			require.Len(t, candidates, 1)
+			assert.Equal(t, tc.want, store.ClassifyActivityCandidate(candidates[0], 0).Direction)
+			ids, err := f.st.ListAccountIdentities(f.srcID)
+			require.NoError(t, err)
+			if tc.owner == "" {
+				assert.Empty(t, ids)
+			} else {
+				require.Len(t, ids, 1)
+				assert.Equal(t, tc.owner, ids[0].Address)
+			}
+		})
+	}
+}
+
+func TestReimportRepairsReceivedActivity(t *testing.T) {
+	ctx := t.Context()
+	f := newChatFixture(t)
+	f.addChatMessage(t, 1)
+	_, err := f.chat.ExecContext(ctx, `INSERT INTO chat VALUES ('any;-;peer', '', 'peer');
+		INSERT INTO chat_message_join VALUES (1,1); INSERT INTO chat_handle_join VALUES (1,1)`)
+	require.NoError(t, err)
+	f.importChat(t, f.client(t))
+	projector, err := activity.NewProjector(f.st, activity.Options{})
+	require.NoError(t, err)
+	_, err = projector.RunOnce(ctx)
+	require.NoError(t, err)
+	// Restore the earlier projection and simulate opening the old archive.
+	_, err = f.st.DB().ExecContext(ctx, "UPDATE activity_events SET direction = 'observed', owner_source_id = NULL")
+	require.NoError(t, err)
+	_, err = f.st.DB().ExecContext(ctx, "DELETE FROM applied_migrations WHERE name = 'apple_direct_activity'")
+	require.NoError(t, err)
+	require.NoError(t, f.st.InitSchema())
+	f.importChat(t, f.client(t))
+	_, err = projector.RunOnce(ctx)
+	require.NoError(t, err)
+	var direction string
+	require.NoError(t, f.st.DB().QueryRowContext(ctx, "SELECT direction FROM activity_events").Scan(&direction))
+	assert.Equal(t, "inbound", direction)
 }
 
 func TestImportIgnoresOwnerName(t *testing.T) {

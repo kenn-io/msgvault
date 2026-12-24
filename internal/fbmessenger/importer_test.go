@@ -105,6 +105,15 @@ func TestImportDYI_DirectChat(t *testing.T) {
 	).Scan(&ct)
 	require.NoError(t, err)
 	assert.Equal(t, "direct_chat", ct, "conv type")
+	candidates, err := st.ScanAllActivityCandidatesContext(t.Context(), 0, 10)
+	require.NoError(t, err)
+	var inbound int
+	for _, candidate := range candidates {
+		if store.ClassifyActivityCandidate(candidate, 0).Direction == store.DirectionInbound {
+			inbound++
+		}
+	}
+	require.Positive(t, inbound, "received messages count as contact")
 }
 
 func TestImportDYI_GroupChat(t *testing.T) {

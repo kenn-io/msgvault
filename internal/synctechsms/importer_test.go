@@ -151,6 +151,15 @@ func TestImporterImportsSMSMMSCallsAndIsIdempotent(t *testing.T) {
 	summary, err := imp.ImportPath(t.Context(), dir)
 	require.NoError(err, "ImportPath")
 	require.Equal(1, summary.SMSImported, "summary = %#v", summary)
+	candidates, err := f.Store.ScanAllActivityCandidatesContext(t.Context(), 0, 10)
+	require.NoError(err)
+	var inbound int
+	for _, candidate := range candidates {
+		if store.ClassifyActivityCandidate(candidate, 0).Direction == store.DirectionInbound {
+			inbound++
+		}
+	}
+	require.Positive(inbound, "received messages count as contact")
 	require.Equal(1, summary.MMSImported, "summary = %#v", summary)
 	require.Equal(1, summary.CallsImported, "summary = %#v", summary)
 	require.Equal(1, summary.AttachmentsImported, "summary = %#v", summary)
