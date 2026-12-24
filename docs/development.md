@@ -717,10 +717,13 @@ Bump the version only when:
 - **The change breaks existing clients: take the next major.** Examples are a removed or renamed
   route or field, a new required input, a changed type, or a change in what an existing route or
   field means, even if the schema stays the same. Only a major bump makes an older CLI
-  refuse the newer server. CI does not detect a breaking change that lacks a bump.
+  refuse the newer server.
 - **The change is additive, but an older server would widen results or actions: take the next
   minor.** For example, an older server that ignores a new filter returns or changes more than the
   user asked for. The CLI then refuses servers that report an older version.
+
+CI detects neither a missing major bump for a breaking change nor a missing minor bump for a change
+an older server would widen results or actions for, such as a new filter. Review must check both.
 
 With each bump, add the marker path the test prints under `internal/api/testdata/api-version-contracts/`,
 with a one-line summary. Replace `<summary-sha256>` with `printf '%s' 'Your summary' | sha256sum | cut -d ' ' -f 1`.
