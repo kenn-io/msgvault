@@ -278,7 +278,7 @@ func graphRSVP(response string) string {
 // GraphAllDayDate returns the civil date of an all-day bound. Graph returns
 // all-day bounds as floating midnights, whose date part is the date. A bound
 // at any other time was converted to the requested zone, so its date is read
-// back in the event's zone, or the calendar's for UTC or missing zones.
+// from the nearest midnight in the event or fallback calendar zone.
 func GraphAllDayDate(v graphDateTime, eventZone, calendarZone string) string {
 	date, clock, _ := strings.Cut(v.DateTime, "T")
 	if strings.TrimRight(strings.ReplaceAll(clock, ":", ""), "0.") == "" {
@@ -288,15 +288,11 @@ func GraphAllDayDate(v graphDateTime, eventZone, calendarZone string) string {
 	if err != nil {
 		return date
 	}
-	if _, err := time.LoadLocation(GraphZone(eventZone)); err != nil {
-		// Estimate the nearest midnight when Outlook supplies a custom zone.
-		return instant.Add(12 * time.Hour).Format(time.DateOnly)
-	}
 	loc, err := GraphLocation(eventZone, calendarZone)
 	if err != nil {
 		return date
 	}
-	return instant.In(loc).Format(time.DateOnly)
+	return instant.In(loc).Add(12 * time.Hour).Format(time.DateOnly)
 }
 
 // GraphOriginalDate returns the date of an occurrence's original start in its

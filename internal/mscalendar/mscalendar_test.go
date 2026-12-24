@@ -632,6 +632,25 @@ func TestSyncKeepsARenamedCalendarSource(t *testing.T) {
 	assert.Equal(t, "Work calendar", sources[0].DisplayName.String)
 }
 
+func TestSyncAllDayDateWithUnknownZone(t *testing.T) {
+	for _, tc := range []struct{ mailbox, event, start, end, want string }{
+		{"New Zealand Standard Time", "tzone://Microsoft/Custom", "2027-01-09T11:00:00", "2027-01-10T11:00:00", "2027-01-10"},
+		{"Customized Time Zone", "UTC", "2027-02-28T23:00:00", "2027-03-01T23:00:00", "2027-03-01"},
+	} {
+		t.Run(tc.mailbox, func(t *testing.T) {
+			ts := newTestSync(t)
+			ts.state.zone = tc.mailbox
+			ts.state.extra = fmt.Sprintf(`,{"id":"holiday","type":"singleInstance","subject":"Holiday","isAllDay":true,
+ "originalStartTimeZone":"%s","start":{"dateTime":"%s","timeZone":"UTC"},"end":{"dateTime":"%s","timeZone":"UTC"}}`, tc.event, tc.start, tc.end)
+			_, err := ts.run("me@example.com")
+			require.NoError(t, err)
+			var meta string
+			require.NoError(t, ts.st.DB().QueryRowContext(t.Context(), `SELECT metadata FROM messages WHERE source_message_id = 'holiday'`).Scan(&meta))
+			assert.Equal(t, tc.want, decodeMetadata(t, meta).Start)
+		})
+	}
+}
+
 func TestCustomMailbox(t *testing.T) {
 	ts := newTestSync(t)
 	ts.state.zone = "Customized Time Zone"
