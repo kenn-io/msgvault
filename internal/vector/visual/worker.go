@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"sync"
 	"time"
 
 	"go.kenn.io/msgvault/internal/store"
@@ -88,6 +89,7 @@ func NewWorker(
 // checks remain in the archive prepare/commit operations.
 func (w *Worker) Run(ctx context.Context, work []WorkItem) (result WorkerResult, runErr error) {
 	defer result.finalizeOutcomes()
+	defer w.keepClaims(ctx, work)()
 	for start := 0; start < len(work); start += w.config.MaxBatchItems {
 		end := min(start+w.config.MaxBatchItems, len(work))
 		if err := w.runBatch(ctx, work[start:end], &result); err != nil {
@@ -95,6 +97,32 @@ func (w *Worker) Run(ctx context.Context, work []WorkItem) (result WorkerResult,
 		}
 	}
 	return result, nil
+}
+
+// keepClaims renews the claims of a run until the returned function is called.
+// Items wait while others time out and are split or tried again. A failed renewal
+// needs no action: the item was finished, or publishing it reports the lost claim.
+func (w *Worker) keepClaims(ctx context.Context, work []WorkItem) (stop func()) {
+	ctx, cancel := context.WithCancel(ctx)
+	var done sync.WaitGroup
+	done.Go(func() {
+		ticker := time.NewTicker(w.config.RenewInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				for _, item := range work {
+					_ = w.archive.RenewVisualWork(ctx, item.Claim, w.config.Now(), w.config.LeaseDuration)
+				}
+			}
+		}
+	})
+	return func() {
+		cancel()
+		done.Wait()
+	}
 }
 
 func (w *Worker) releaseClaims(ctx context.Context, work []WorkItem, runErr error) error {

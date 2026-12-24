@@ -595,3 +595,29 @@ func TestVisualWorkerStopsWhenTheProviderAnswersNothing(t *testing.T) {
 		assert.Equal(t, 1, provider.callCount())
 	})
 }
+
+func TestVisualWorkerKeepsClaimsOfWaitingItems(t *testing.T) {
+	f, _, work := workerFixture(t, 2)
+	synctest.Test(t, func(t *testing.T) {
+		slow := work[0].Candidate.Owner.MessageID
+		provider := &fakeVisualProvider{answers: true, embed: func(ctx context.Context, documents []DocumentInput) ([]EmbeddingResult, error) {
+			results := make([]EmbeddingResult, len(documents))
+			for i, document := range documents {
+				if document.Owner.MessageID == slow {
+					<-ctx.Done()
+					return nil, ctx.Err()
+				}
+				results[i] = EmbeddingResult{Owner: document.Owner, Vector: []float32{1, 2}}
+			}
+			return results, nil
+		}}
+		worker := newTestVisualWorker(t, f, provider, newFakeVisualBackend())
+		// The store compares claims with the current time, which the bubble sets back.
+		for _, item := range work {
+			require.NoError(t, f.Store.RenewVisualWork(t.Context(), item.Claim, time.Now().UTC(), worker.config.LeaseDuration))
+		}
+		result, err := worker.Run(t.Context(), work)
+		require.NoError(t, err)
+		assert.Equal(t, int64(1), result.Published, "the second item waits longer than its claim lasts")
+	})
+}

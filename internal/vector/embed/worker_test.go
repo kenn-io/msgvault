@@ -1184,6 +1184,23 @@ func TestWorker_OneMessageKeepsFailingWithoutARejection(t *testing.T) {
 	assert.Zero(countMissing(t, f.MainDB, int64(f.BuildingGen)))
 }
 
+func TestWorker_FailedBatchesBetweenWorkingOnesDoNotEndTheRun(t *testing.T) {
+	f := newWorkerFixture(t, 9)
+	f.FakeClient.OnEmbed = func(inputs []string) ([][]float32, error) {
+		vectors := make([][]float32, len(inputs))
+		for i, input := range inputs {
+			if strings.HasSuffix(input, "1") || strings.HasSuffix(input, "3") || strings.HasSuffix(input, "5") || strings.HasSuffix(input, "7") {
+				return nil, errors.New("embed: HTTP 500")
+			}
+			vectors[i] = []float32{1, 0, 0, 0}
+		}
+		return vectors, nil
+	}
+	res, err := newTestWorker(f, 1).RunOnce(t.Context(), f.BuildingGen, testEmbeddingPassScope())
+	require.NoError(t, err)
+	assert.Equal(t, 5, res.Succeeded)
+}
+
 func TestWorker_WholeBatchesKeepFailingWithoutARejection(t *testing.T) {
 	require, assert := require.New(t), assert.New(t)
 	f := newWorkerFixture(t, 10)

@@ -530,7 +530,7 @@ func (w *Worker) run(
 				// recurring CAS miss must not be able to trip the
 				// misconfig/abort cap.
 				if embeddedOK > 0 {
-					consecutiveFailures = 0
+					consecutiveFailures, failedBatches = 0, 0
 				}
 				if safeAdvanceID > afterID {
 					afterID = safeAdvanceID
@@ -746,7 +746,7 @@ func (w *Worker) run(
 		missedEmbedded := countMembers(eb.embeddedIDs, missed)
 		succeeded := len(eb.embeddedIDs) - missedEmbedded
 		res.Succeeded += succeeded
-		consecutiveFailures = 0
+		consecutiveFailures, failedBatches = 0, 0
 		// Advance the watermark exactly as before — to batchMax — even on a
 		// whole-batch CAS miss. Holding it back would head-of-line-block the
 		// drain; the backstop is the recovery path for missed rows. Because the
