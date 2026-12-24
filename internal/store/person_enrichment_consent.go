@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"go.kenn.io/msgvault/internal/personenrichment"
+	"go.kenn.io/msgvault/internal/personfacts"
 )
 
 // EnsurePersonEnrichmentProfile inserts one immutable canonical policy or
@@ -312,4 +313,65 @@ func (s *Store) HasActivePersonEnrichmentConsent(ctx context.Context, fingerprin
 func validPersonEnrichmentProviderNamespace(namespace, kind string) bool {
 	prefix, fingerprint, ok := strings.Cut(namespace, ":")
 	return ok && prefix == kind && validLowerSHA256(fingerprint)
+}
+
+func (s *Store) ResolvePersonEnrichmentProfile(ctx context.Context, provider personenrichment.ProviderConfig, catalog personfacts.Catalog) (personenrichment.ProviderProfile, error) {
+	profile, err := provider.Profile(catalog)
+	if err != nil || profile.Kind != personenrichment.ProviderExa || profile.Mode != "people" {
+		return profile, err
+	}
+	active, err := s.activeEnrichmentProfiles(ctx, provider.Name)
+	if err != nil {
+		return profile, err
+	}
+	for _, old := range active {
+		if old.Fingerprint == profile.Fingerprint {
+			return profile, nil
+		}
+		if len(old.Targets) != len(profile.Targets) {
+			continue
+		}
+		match := true
+		for i, target := range old.Targets {
+			if !profile.MatchesTarget(target, profile.Targets[i]) {
+				match = false
+				break
+			}
+		}
+		if match {
+			restored, err := provider.Profile(personfacts.Catalog{Targets: old.Targets})
+			if err == nil && restored.Fingerprint == old.Fingerprint {
+				return old, nil
+			}
+		}
+	}
+	return profile, nil
+}
+
+func (s *Store) activeEnrichmentProfiles(ctx context.Context, name string) ([]personenrichment.ProviderProfile, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT p.fingerprint FROM person_enrichment_profiles p JOIN `+activeConsentsSQL(ConsentPersonEnrichment)+` c ON c.fingerprint=p.fingerprint WHERE p.provider_name=? ORDER BY c.id DESC`, name)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	var profiles []personenrichment.ProviderProfile
+	for _, id := range ids {
+		profile, err := s.LoadProviderProfile(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		profiles = append(profiles, profile)
+	}
+	return profiles, nil
 }

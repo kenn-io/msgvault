@@ -208,6 +208,19 @@ func selectPublicProfileURLs(candidates []IdentityCandidate) []string {
 	return urls
 }
 
+// MatchesTarget permits changes to descriptions only for the fixed Exa people schema.
+func (p ProviderProfile) MatchesTarget(consented, current personfacts.TargetDescriptor) bool {
+	if p.Kind == ProviderExa && p.Mode == "people" && consented.Description != current.Description {
+		current.Description = consented.Description
+		revision, err := personfacts.DescriptorRevision(current)
+		if err != nil {
+			return false
+		}
+		current.Revision = revision
+	}
+	return reflect.DeepEqual(canonicalTarget(consented), canonicalTarget(current))
+}
+
 func requestTargets(catalog personfacts.Catalog, profile ProviderProfile) ([]personfacts.TargetDescriptor, error) {
 	current := make(map[string]personfacts.TargetDescriptor, len(catalog.Targets))
 	for _, target := range catalog.Targets {
@@ -233,10 +246,10 @@ func requestTargets(catalog personfacts.Catalog, profile ProviderProfile) ([]per
 			return nil, fmt.Errorf("target %q is sensitive but sensitive targets are not allowed", requested.Key)
 		}
 		catalogTarget, ok := current[key]
-		if !ok || !reflect.DeepEqual(requested, catalogTarget) {
+		if !ok || !profile.MatchesTarget(requested, catalogTarget) {
 			return nil, fmt.Errorf("target %q descriptor does not match the current catalog", requested.Key)
 		}
-		targets = append(targets, requested)
+		targets = append(targets, catalogTarget)
 	}
 	sortTargets(targets)
 	return targets, nil
@@ -267,6 +280,10 @@ func PayloadHash(
 	if err != nil {
 		return "", err
 	}
+	return hashPayload(profileFingerprint, canonicalIdentity, targets)
+}
+
+func hashPayload(profileFingerprint string, canonicalIdentity Identity, targets []personfacts.TargetDescriptor) (string, error) {
 	canonicalTargets := cloneTargets(targets)
 	sortTargets(canonicalTargets)
 	encoded, err := json.Marshal(struct {
