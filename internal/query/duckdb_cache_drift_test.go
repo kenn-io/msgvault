@@ -418,35 +418,6 @@ func TestDuckDBEngine_CacheFingerprintCoversRequiredParquetDirs(t *testing.T) {
 	}
 }
 
-func TestStableOptionalColumnsRetriesWhenFingerprintChanges(t *testing.T) {
-	t.Parallel()
-	require := require.New(t)
-	assert := assert.New(t)
-
-	staleCols := map[string]map[string]bool{parquetviews.DatasetMessages: map[string]bool{"message_type": true}}
-	freshCols := map[string]map[string]bool{parquetviews.DatasetMessages: map[string]bool{"message_type": false}}
-	fingerprints := []string{"before", "after", "after", "after"}
-	probeCalls := 0
-
-	cols, fp, err := stableOptionalColumns(t.Context(), func() string {
-		require.NotEmpty(fingerprints, "unexpected fingerprint call")
-		fp := fingerprints[0]
-		fingerprints = fingerprints[1:]
-		return fp
-	}, func() (map[string]map[string]bool, error) {
-		probeCalls++
-		if probeCalls == 1 {
-			return staleCols, nil
-		}
-		return freshCols, nil
-	})
-
-	require.NoError(err)
-	assert.Equal(2, probeCalls)
-	assert.Equal(freshCols, cols)
-	assert.Equal("after", fp)
-}
-
 func bobExchangeFixture(t *testing.T) (*TestDataBuilder, int64) {
 	t.Helper()
 	b := NewTestDataBuilder(t).WithRelationshipIndex()

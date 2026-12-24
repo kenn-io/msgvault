@@ -1,7 +1,9 @@
 package parquetviews
 
 import (
+	"cmp"
 	"fmt"
+	"strings"
 
 	"go.kenn.io/msgvault/internal/identityindex"
 )
@@ -40,4 +42,14 @@ func RecipientNameExpr(mrAlias, pAlias string) string {
 		"COALESCE(NULLIF(TRIM(%s.display_name), ''), NULLIF(TRIM(%s.display_name), ''), NULLIF(%s.phone_number, ''), NULLIF(%s, ''), %s, '')",
 		mrAlias, pAlias, pAlias, identityindex.SenderAddressExpr(mrAlias, pAlias), identityindex.ParticipantIdentifierExpr(pAlias, ""),
 	)
+}
+
+var foldBound = map[string]string{"?": "msgvault_fold(?)"}
+
+// foldColumn calls Go only for values with a non-ASCII byte.
+const foldColumn = "CASE WHEN strlen(x) = length(x) THEN lower(x) ELSE msgvault_fold(x) END"
+
+// FoldExpression builds accent-insensitive DuckDB SQL for a column or bound parameter.
+func FoldExpression(c string) string {
+	return cmp.Or(foldBound[c], strings.ReplaceAll(foldColumn, "x", c))
 }
