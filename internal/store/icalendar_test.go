@@ -668,6 +668,47 @@ func TestICalendarAddGuestCancellationKeepsDetails(t *testing.T) {
 	}
 }
 
+func TestICalendarAddGuestKeepsUnrevisedPartsLinked(t *testing.T) {
+	const organizer = "ORGANIZER:mailto:owner@example.com\r\nDTSTAMP:"
+	family := string(calendarFamilyDocument())
+	cancelled := strings.Replace(family, "RECURRENCE-ID:", "STATUS:CANCELLED\r\nRECURRENCE-ID:", 1)
+	for name, tc := range map[string]struct {
+		saved       string
+		seriesNewer bool
+		status      string
+		hour        int
+	}{
+		"cancelled date, newer series": {cancelled, true, "cancelled", 12},
+		"moved date, newer series":     {family, true, "confirmed", 14},
+		"moved date, older series":     {strings.Replace(family, "DTSTAMP:", "SEQUENCE:2\r\nDTSTAMP:", 1), false, "confirmed", 14},
+	} {
+		t.Run(name, func(t *testing.T) {
+			st := newRFC822IDBackfillBackendStore(t)
+			source := icsSource(t, st)
+			series, edit, ok := strings.Cut(strings.Replace(tc.saved, "SEQUENCE:2\r\n", "", 1), "END:VEVENT\r\n")
+			require.True(t, ok)
+			newer := &edit
+			if tc.seriesNewer {
+				newer = &series
+			}
+			*newer = strings.Replace(*newer, "DTSTAMP:", "SEQUENCE:1\r\nDTSTAMP:", 1)
+			update := strings.ReplaceAll(series+"END:VEVENT\r\n"+edit, "DTSTAMP:", organizer)
+			for _, raw := range []string{tc.saved, update, update} {
+				_, err := importICalendarForTest(t, st, source, []byte(raw))
+				require.NoError(t, err)
+			}
+			require.Len(t, emailEvents(t, st, source), 2)
+			from := time.Date(2027, 3, 2, 0, 0, 0, 0, time.UTC)
+			page, err := st.ListCalendarOccurrencesContext(t.Context(), from, from.AddDate(0, 0, 2))
+			require.NoError(t, err)
+			require.Empty(t, page.Unexpandable)
+			require.Len(t, page.Occurrences, 2)
+			assert.Equal(t, tc.status, page.Occurrences[1].Status)
+			assert.Equal(t, tc.hour, page.Occurrences[1].Start.UTC().Hour())
+		})
+	}
+}
+
 func TestICalendarCancelAfterAddingGuest(t *testing.T) {
 	for name, fields := range map[string]string{
 		"without start": "",

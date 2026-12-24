@@ -53,8 +53,9 @@ type ICSMetadata struct {
 	// keeping its series, or that a later emailed series update left without
 	// its occurrence. It stays archived but overrides nothing.
 	Superseded bool `json:"superseded,omitzero"`
-	// Organizer links a cancelled event to the series it belongs to when the
-	// cancellation named an organizer that the retained event lacks.
+	// Organizer replaces the retained event's organizer in its IDs when a later
+	// import named one without replacing the event, so a series and its edited
+	// dates stay linked.
 	Organizer string `json:"organizer,omitempty"`
 }
 
