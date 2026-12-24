@@ -37,7 +37,7 @@ func (s *Store) applyBeeperGhostLinksTx(ctx context.Context, tx *loggedTx, resul
 		if !created {
 			return ErrIdentityMatchReviewStale
 		}
-		if _, _, err := s.decideIdentityMatchCandidateTx(ctx, tx, candidate.ID, IdentityMatchStateAccepted, string(ProvenanceSystem), nil, nil); err != nil {
+		if _, _, err := s.decideIdentityMatchCandidateTx(ctx, tx, candidate.ID, IdentityMatchStateAccepted, string(ProvenanceSystem), nil, nil, nil); err != nil {
 			return err
 		}
 		// Record the batch before binding any new members through this edge.
@@ -61,8 +61,8 @@ func (s *Store) applyBeeperGhostLinksTx(ctx context.Context, tx *loggedTx, resul
 			if member.PersonID != 0 {
 				continue
 			}
-			if _, err := tx.ExecContext(ctx, `INSERT INTO beeper_ghost_link_members(batch_id,person_id,participant_id)
-				SELECT ?,person_id,participant_id FROM person_participants WHERE participant_id=?`, result.BatchID, member.ParticipantID); err != nil {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO beeper_ghost_link_members(batch_id,participant_id)
+				SELECT ?,participant_id FROM person_participants WHERE participant_id=? AND match_owned=TRUE`, result.BatchID, member.ParticipantID); err != nil {
 				return err
 			}
 		}
@@ -212,7 +212,7 @@ func (s *Store) undoBeeperGhostLinksTx(ctx context.Context, tx *loggedTx, result
 		withdraw[item.edge] = append(withdraw[item.edge], item.candidate)
 		if !dryRun {
 			if _, _, err := s.decideIdentityMatchCandidateTx(ctx, tx, item.candidate,
-				IdentityMatchStateRejected, string(ProvenanceUser), new("Undid Beeper link batch"), nil); err != nil {
+				IdentityMatchStateRejected, string(ProvenanceUser), new("Undid Beeper link batch"), nil, nil); err != nil {
 				return err
 			}
 		}
@@ -295,7 +295,7 @@ func (s *Store) releaseGhostMembersTx(ctx context.Context, tx *loggedTx, result 
 	var remove []cardDAVParticipantBinding
 	err := queryInChunksContext(ctx, tx, ghostSplitMembers(remaining, split), nil,
 		`SELECT p.person_id,p.participant_id,COALESCE(m.batch_id,0) FROM person_participants p
-		LEFT JOIN beeper_ghost_link_members m ON m.participant_id=p.participant_id AND m.person_id=p.person_id
+		LEFT JOIN beeper_ghost_link_members m ON m.participant_id=p.participant_id AND p.match_owned=TRUE
 		WHERE p.participant_id IN (%s)`, func(rows *loggedRows) error {
 			var b cardDAVParticipantBinding
 			var batchID int64
@@ -317,25 +317,31 @@ func (s *Store) releaseGhostMembersTx(ctx context.Context, tx *loggedTx, result 
 	remove = slices.DeleteFunc(remove, func(b cardDAVParticipantBinding) bool {
 		return retained[ghostComponent(remaining, b.participantID)]
 	})
-	result.Memberships = len(remove)
-	if dryRun {
-		return nil
+	members := make([]int64, 0, len(remove))
+	for _, b := range remove {
+		members = append(members, b.participantID)
 	}
 	changed := cardDAVPersonSet{}
-	for _, b := range remove {
-		if _, err := tx.ExecContext(ctx, "DELETE FROM person_participants WHERE participant_id=? AND person_id=?", b.participantID, b.personID); err != nil {
+	if len(members) > 0 {
+		for root := range split {
+			remaining[root] = root
+		}
+		plan, err := s.planUnlinkedMembersTx(ctx, tx, members, remaining)
+		if err != nil {
 			return err
 		}
-		changed[b.personID] = struct{}{}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM person_merge_participants
-			WHERE participant_id=? AND split_id IS NULL AND merge_id IN (
-				SELECT id FROM person_merges WHERE current_person_id=?
-			)`, b.participantID, b.personID); err != nil {
-			return err
+		result.Memberships = len(plan.remove)
+		if !dryRun {
+			if err := s.applyUnlinkedMembersTx(ctx, tx, members, plan); err != nil {
+				return err
+			}
+			for _, b := range plan.remove {
+				changed[b.personID] = struct{}{}
+			}
 		}
 	}
-	if err := s.finishParticipantBindingChangesTx(ctx, tx, changed); err != nil {
-		return err
+	if dryRun {
+		return nil
 	}
 	scope := slices.Sorted(maps.Keys(people))
 	for person := range changed {

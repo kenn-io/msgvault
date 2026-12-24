@@ -702,14 +702,14 @@ func (s *Store) decideIdentityMatchCandidateContext(
 			return err
 		}
 		var err error
-		candidate, before, err = s.decideIdentityMatchCandidateTx(ctx, tx, candidateID, state, decidedBy, notes, reviewToken)
+		candidate, before, err = s.decideIdentityMatchCandidateTx(ctx, tx, candidateID, state, decidedBy, notes, reviewToken, s.releaseMatchedMembersTx)
 		return err
 	})
 	return candidate, before, err
 }
 
 func (s *Store) decideIdentityMatchCandidateTx(ctx context.Context, tx *loggedTx, candidateID int64,
-	state IdentityMatchState, decidedBy string, notes, reviewToken *string,
+	state IdentityMatchState, decidedBy string, notes, reviewToken *string, release func(context.Context, *loggedTx) error,
 ) (candidate, before *IdentityMatchCandidate, err error) {
 	current, err := getIdentityMatchCandidateTx(ctx, tx, candidateID)
 	if err != nil {
@@ -755,7 +755,7 @@ func (s *Store) decideIdentityMatchCandidateTx(ctx context.Context, tx *loggedTx
 		if current.LeftKind == IdentityMatchParticipant &&
 			current.RightKind == IdentityMatchParticipant {
 			if err := s.rejectSystemAcceptedIdentityMatchTxContext(
-				ctx, tx, current.LeftID, current.RightID, current.ID,
+				ctx, tx, current.LeftID, current.RightID, current.ID, release,
 			); err != nil {
 				return nil, before, err
 			}
@@ -844,7 +844,7 @@ func (s *Store) decideIdentityMatchCandidateTx(ctx context.Context, tx *loggedTx
 // transfers to another system-accepted candidate, or becomes manual when a
 // user-accepted candidate protects the pair.
 func (s *Store) rejectSystemAcceptedIdentityMatchTxContext(
-	ctx context.Context, tx *loggedTx, leftID, rightID, candidateID int64,
+	ctx context.Context, tx *loggedTx, leftID, rightID, candidateID int64, release func(context.Context, *loggedTx) error,
 ) error {
 	originalEdges, err := s.loadComponentEdgesTxContext(ctx, tx, leftID, rightID)
 	if err != nil {
@@ -900,6 +900,10 @@ func (s *Store) rejectSystemAcceptedIdentityMatchTxContext(
 	}
 	if _, err := s.bumpIdentityRevisionContext(ctx, tx); err != nil {
 		return fmt.Errorf("bump identity revision after identity match rejection: %w", err)
+	}
+	// A batch releases its own additions once all its links are gone.
+	if release != nil {
+		return release(ctx, tx)
 	}
 	return nil
 }

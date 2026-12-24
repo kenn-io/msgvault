@@ -159,7 +159,7 @@ func (s *Store) createPersonFromComponentTx(
 	} else {
 		personID = personIDs[0]
 	}
-	if err := confirmPersonMembershipsTx(ctx, tx, personID, members); err != nil {
+	if err := confirmPersonMembersTx(ctx, tx, personID, members); err != nil {
 		return nil, false, err
 	}
 	bindingsChanged, err := s.bindPersonParticipantsTx(ctx, tx, personID, members)
@@ -190,13 +190,6 @@ func (s *Store) createPersonFromComponentTx(
 		return nil, false, err
 	}
 	return person, created, nil
-}
-
-func confirmPersonMembershipsTx(ctx context.Context, tx *loggedTx, personID int64, members []int64) error {
-	if err := execInChunksContext(ctx, tx, members, nil, "DELETE FROM beeper_ghost_link_members WHERE participant_id IN (%s)"); err != nil {
-		return err
-	}
-	return confirmCardDAVParticipantBindingsTx(ctx, tx, personID, members)
 }
 
 // observedPersonDisplayNameTx follows the observed cluster label's name tier:
@@ -240,7 +233,7 @@ func (s *Store) bindPersonParticipantsTx(
 	if err != nil {
 		return false, err
 	}
-	changed, err := s.bindPersonParticipantsOwnedTx(ctx, tx, personID, members, owned)
+	changed, err := s.bindPersonParticipantsOwnedTx(ctx, tx, personID, members, personMemberOwner{cardDAV: owned})
 	if err != nil {
 		return false, err
 	}
@@ -252,15 +245,19 @@ func (s *Store) bindPersonParticipantsTx(
 	return changed, nil
 }
 
+// personMemberOwner names what added a member automatically. The zero value is a
+// confirmed member.
+type personMemberOwner struct{ cardDAV, match bool }
+
 // bindPersonParticipantsOwnedTx preserves existing ownership; only newly inserted
 // membership receives the supplied policy.
-func (s *Store) bindPersonParticipantsOwnedTx(ctx context.Context, tx *loggedTx, personID int64, members []int64, owned bool) (bool, error) {
+func (s *Store) bindPersonParticipantsOwnedTx(ctx context.Context, tx *loggedTx, personID int64, members []int64, owner personMemberOwner) (bool, error) {
 	insert := s.dialect.InsertOrIgnore(
-		`INSERT OR IGNORE INTO person_participants (person_id, participant_id, carddav_owned) VALUES (?, ?, ?)`,
+		`INSERT OR IGNORE INTO person_participants (person_id, participant_id, carddav_owned, match_owned) VALUES (?, ?, ?, ?)`,
 	)
 	bindingsChanged := false
 	for _, memberID := range members {
-		result, err := tx.ExecContext(ctx, insert, personID, memberID, owned)
+		result, err := tx.ExecContext(ctx, insert, personID, memberID, owner.cardDAV, owner.match)
 		if err != nil {
 			return false, fmt.Errorf("bind person %d to participant %d: %w", personID, memberID, err)
 		}
@@ -1023,35 +1020,33 @@ func (s *Store) mergePersonBindingsTx(
 	if err != nil {
 		return false, err
 	}
-	// A pre-existing independent assignment on either side survives undo.
-	var independent bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM person_participants p
-		WHERE p.participant_id IN (?, ?) AND NOT EXISTS (SELECT 1 FROM beeper_ghost_link_members m
-			WHERE m.participant_id=p.participant_id AND m.person_id=p.person_id))`, absorbed, survivor).Scan(&independent); err != nil {
-		return false, err
+	// The survivor takes the place of the absorbed member. Other members keep
+	// what they have.
+	var matched bool
+	err = tx.QueryRowContext(ctx, `SELECT match_owned FROM person_participants WHERE participant_id = ?`, absorbed).Scan(&matched)
+	bound := err == nil
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return false, fmt.Errorf("check absorbed person member %d: %w", absorbed, err)
 	}
-	survivors := make([]int64, 0, len(members))
-	for _, memberID := range members {
-		if memberID != absorbed {
-			survivors = append(survivors, memberID)
+	added := matched
+	if !bound {
+		// Contacts linked to the absorbed one join because of the survivor.
+		err = tx.QueryRowContext(ctx, `SELECT match_owned FROM person_participants WHERE participant_id = ?`, survivor).Scan(&added)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return false, fmt.Errorf("check surviving person member %d: %w", survivor, err)
 		}
 	}
-	filled, err := s.bindPersonParticipantsOwnedTx(ctx, tx, personID, survivors, owned)
-	if err == nil && !owned {
-		err = confirmCardDAVParticipantBindingsTx(ctx, tx, personID, survivors)
-	}
-	if err != nil {
-		return false, err
-	}
-	if independent {
-		_, err = tx.ExecContext(ctx, "DELETE FROM beeper_ghost_link_members WHERE participant_id=?", survivor)
-	} else {
-		_, err = tx.ExecContext(ctx, `INSERT INTO beeper_ghost_link_members(batch_id,person_id,participant_id)
-			SELECT batch_id,person_id,? FROM beeper_ghost_link_members WHERE participant_id=?
-			ON CONFLICT (participant_id,batch_id) DO NOTHING`, survivor, absorbed)
-	}
-	if err != nil {
-		return false, err
+	// Carry batch attribution across the redirect before the absorbed row cascades.
+	var batches []int64
+	if matched {
+		batches, err = readContactLookupRows(ctx, tx, "SELECT batch_id FROM beeper_ghost_link_members WHERE participant_id=?", func(row scanner) (*int64, error) {
+			var id int64
+			err := row.Scan(&id)
+			return &id, err
+		}, absorbed)
+		if err != nil {
+			return false, err
+		}
 	}
 	result, err := tx.ExecContext(ctx,
 		`DELETE FROM person_participants WHERE participant_id = ?`, absorbed)
@@ -1061,6 +1056,29 @@ func (s *Store) mergePersonBindingsTx(
 	removed, err := result.RowsAffected()
 	if err != nil {
 		return false, fmt.Errorf("check absorbed person binding for participant %d: %w", absorbed, err)
+	}
+	survivors := make([]int64, 0, len(members))
+	for _, memberID := range members {
+		if memberID != absorbed {
+			survivors = append(survivors, memberID)
+		}
+	}
+	filled, err := s.bindPersonParticipantsOwnedTx(ctx, tx, personID, survivors, personMemberOwner{cardDAV: owned, match: added})
+	if err == nil && !owned {
+		err = confirmCardDAVParticipantBindingsTx(ctx, tx, personID, survivors)
+	}
+	if err == nil && bound && !matched {
+		err = confirmMatchedMembersTx(ctx, tx, []int64{survivor})
+	}
+	if err != nil {
+		return false, err
+	}
+	for _, batch := range batches {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO beeper_ghost_link_members(batch_id, participant_id)
+			SELECT ?, participant_id FROM person_participants WHERE participant_id=? AND match_owned=TRUE
+			ON CONFLICT (participant_id,batch_id) DO NOTHING`, batch, survivor); err != nil {
+			return false, err
+		}
 	}
 	if removed > 0 {
 		if err := s.markContactStateDirtyTx(ctx, tx, personID); err != nil {

@@ -26,8 +26,8 @@ func TestBeeperGhostLinksUndoAfterReviewedRejection(t *testing.T) {
 	require.False(t, linkedPair(t, s, a.id, b.id))
 	undo := ghostUndo(t, s, first)
 	assert.Zero(t, undo.Links)
-	assert.Equal(t, 1, undo.Memberships)
-	assert.Positive(t, undo.IdentityRevision)
+	assert.Zero(t, undo.Memberships)
+	assert.Zero(t, undo.IdentityRevision)
 	got, err := s.GetPersonContext(ctx, person.ID)
 	require.NoError(t, err)
 	assert.Equal(t, []int64{a.id}, got.ParticipantIDs)
@@ -125,15 +125,14 @@ func TestBeeperGhostLinksUndoAfterOverlappingSplit(t *testing.T) {
 			require.NoError(t, err)
 			require.False(t, linkedPair(t, s, a.id, b.id))
 			require.True(t, linkedPair(t, s, a.id, c.id))
-			assert.Equal(t, tc.card, bindingOwned(t, s, a.id))
-			assert.Equal(t, tc.card, bindingOwned(t, s, b.id))
-			assert.Equal(t, tc.card, bindingOwned(t, s, c.id))
-			assert.Equal(t, 1, ghostUndo(t, s, second).Memberships)
+			// Rejection already released the disconnected matches. A manual
+			// unlink preserves memberships, subject to later card cleanup.
+			assert.Zero(t, ghostUndo(t, s, second).Memberships)
 			got, err := s.GetPersonContext(ctx, person.ID)
 			require.NoError(t, err)
 			want := []int64{b.id}
-			if !tc.card {
-				want = append(want, a.id)
+			if !tc.reject && !tc.card {
+				want = append(want, a.id, c.id)
 			}
 			assert.ElementsMatch(t, want, got.ParticipantIDs)
 		})
