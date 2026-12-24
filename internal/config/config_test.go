@@ -2604,6 +2604,24 @@ zstd_level = 20
 // same tilde-expansion pass every other configured path gets (mirrors
 // TestLoadExpandsVectorDBPath). Before the fix, repo = "~/backups" stayed
 // literal instead of resolving to the user's home directory.
+func TestLoadExpandsSynctechSMSSourcePathTilde(t *testing.T) {
+	require := require.New(t)
+
+	home, err := os.UserHomeDir()
+	require.NoError(err)
+	configPath := filepath.Join(t.TempDir(), "config.toml")
+	require.NoError(os.WriteFile(configPath, []byte(`
+[[synctech_sms.sources]]
+name = "phone"
+path = "~/sms"
+`), 0o600))
+
+	cfg, err := Load(configPath, "")
+	require.NoError(err)
+	require.Len(cfg.SynctechSMS.Sources, 1)
+	assert.Equal(t, filepath.Join(home, "sms"), cfg.SynctechSMS.Sources[0].Path)
+}
+
 func TestLoadExpandsBackupRepoTilde(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)

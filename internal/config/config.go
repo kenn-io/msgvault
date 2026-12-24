@@ -1397,6 +1397,9 @@ func decodeConfig(cfg *Config, path string, explicit, homeOverride bool, content
 		}
 	}
 	cfg.Backup.Repo = expandPath(cfg.Backup.Repo)
+	for i := range cfg.SynctechSMS.Sources {
+		cfg.SynctechSMS.Sources[i].Path = expandPath(cfg.SynctechSMS.Sources[i].Path)
+	}
 	for i := range cfg.Hex {
 		cfg.Hex[i].MeetingsDir = expandPath(cfg.Hex[i].MeetingsDir)
 	}
