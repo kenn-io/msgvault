@@ -19,7 +19,9 @@ After you upgrade msgvault, the old local daemon can take a while to finish its
 work and exit. If your assistant starts `msgvault mcp` over stdio during that
 time, it connects and gets its tool list right away. Tool calls wait until the
 new daemon is ready. If the new daemon can't start, `msgvault mcp` exits with
-the error.
+the error. If you close the assistant before the new daemon is ready, the
+daemon may stay stopped. Run `msgvault daemon start` to bring it and its
+scheduled syncs back.
 
 Through the daemon, MCP can search your archive, manage drafts, and edit native
 email tags. It cannot send email or read Google credentials. Semantic search
