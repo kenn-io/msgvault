@@ -201,17 +201,17 @@ func (s *Store) refreshConversationPolicyPersonContext(ctx context.Context, pers
 			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM conversations c WHERE c.id=? AND `+FullConversationWhere("c")+`)`, room).Scan(&full); err != nil {
 				return err
 			}
-			if full {
-				return s.resolvePolicyFactTargetsTx(ctx, tx, person, evidence, "conversation-policy", strconv.FormatInt(room, 10)+"@"+strconv.FormatInt(revision, 10))
+			if !full {
+				if err := execInChunksContext(ctx, tx, evidence, []any{person},
+					`UPDATE person_briefs SET status='superseded', superseded_at=`+s.dialect.Now()+`
+					 WHERE status='current' AND person_id=? AND EXISTS (
+					   SELECT 1 FROM person_brief_evidence be
+					   WHERE be.brief_id=person_briefs.id AND be.evidence_id IN (%s))`); err != nil {
+					return fmt.Errorf("retire briefs citing policy rooms: %w", err)
+				}
 			}
-			if err := execInChunksContext(ctx, tx, evidence, []any{person},
-				`UPDATE person_briefs SET status='superseded', superseded_at=`+s.dialect.Now()+`
-				 WHERE status='current' AND person_id=? AND EXISTS (
-				   SELECT 1 FROM person_brief_evidence be
-				   WHERE be.brief_id=person_briefs.id AND be.evidence_id IN (%s))`); err != nil {
-				return fmt.Errorf("retire briefs citing policy rooms: %w", err)
-			}
-			return s.resolvePolicyFactTargetsTx(ctx, tx, person, evidence, "conversation-policy", strconv.FormatInt(room, 10)+"@"+strconv.FormatInt(revision, 10))
+			cursor := fmt.Sprintf("%d@%d@%x", room, revision, sha256.Sum256([]byte(fmt.Sprint(evidence))))
+			return s.resolvePolicyFactTargetsTx(ctx, tx, person, evidence, "conversation-policy", cursor)
 		})
 	})
 	return err

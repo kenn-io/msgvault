@@ -245,6 +245,34 @@ func TestConversationPolicyPeopleMoveToFullWakesCleanup(t *testing.T) {
 	assert.True(t, pending)
 }
 
+func TestConversationPolicyPeopleSameRevisionMove(t *testing.T) {
+	ctx := t.Context()
+	s, person, source, first, _ := policyFactFixtureFor(t, "employment", `{"organization":{"name":"Policy Company","domain":"policy.example"},"title":"Engineer"}`, nil)
+	if s.IsPostgreSQL() {
+		t.Skip("the interleaving is simulated with a SQLite trigger")
+	}
+	claim := personFactProjectionClaim(person, projectionTargetBySlug(t, s, AttributeSlugPrimaryChannel), `"chat"`, "channel")
+	addIndependentPolicyEvidence(t, s, person, source, first, "independent", claim)
+	dest, err := s.EnsureConversation(ctx, source, "destination", "Destination")
+	require.NoError(t, err)
+	other, err := s.EnsureConversation(ctx, source, "other", "Other")
+	require.NoError(t, err)
+	require.NoError(t, setPolicyTier(t, s, source, "destination", conversationpolicy.Cold))
+	require.NoError(t, setPolicyTier(t, s, source, "other", conversationpolicy.Cold))
+	_, err = s.db.Exec(`UPDATE messages SET conversation_id=CASE WHEN id=? THEN ? ELSE ? END WHERE source_id=?`, first, dest, other, source)
+	require.NoError(t, err)
+	require.NoError(t, s.backfillPersonFactEvidenceCitedMessage(ctx))
+
+	// Move the second message after the first room's evidence has been read.
+	_, err = s.db.Exec(fmt.Sprintf(`CREATE TRIGGER move_second AFTER INSERT ON person_fact_generations
+		BEGIN UPDATE messages SET conversation_id=%d WHERE conversation_id=%d; END`, dest, other))
+	require.NoError(t, err)
+	require.NoError(t, s.RefreshConversationPolicyPeopleContext(ctx))
+	require.Len(t, policyFactValues(t, s, person), 1)
+	require.NoError(t, s.RefreshConversationPolicyPeopleContext(ctx))
+	assert.Empty(t, policyFactValues(t, s, person))
+}
+
 func TestConversationPolicyPeopleMovedAgainDuringRefreshStaysQueued(t *testing.T) {
 	s, _, source, message, _ := policyFactFixture(t)
 	if s.IsPostgreSQL() {
