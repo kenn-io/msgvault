@@ -353,11 +353,9 @@ test:
 		$(MAKE) test-standard; \
 	fi
 
-KIT_VERSION = $(shell go list -m -f '{{.Version}}' go.kenn.io/kit)
-
 .PHONY: install-scripts install-scripts-check
 install-scripts install-scripts-check:
-	GOOS= GOARCH= go run go.kenn.io/kit/cmd/kennlint@$(KIT_VERSION) install-scripts $(if $(filter install-scripts-check,$@),-check)
+	GOOS= GOARCH= go tool kennlint install-scripts $(if $(filter install-scripts-check,$@),-check)
 
 .PHONY: test-install
 test-install:
