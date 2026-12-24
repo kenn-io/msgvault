@@ -213,6 +213,7 @@ func TestSenderSearchIndexedFragments(t *testing.T) {
  (13,11,'from','','list@relay.example',TRUE),
  (14,11,'from','','quillpost@relay.example',TRUE),
  (15,12,'from','Lee_100%','lee@example.org',FALSE),
+ (16,13,'from','','joséph@example.org',FALSE),
  (17,14,'from','Other Person','quillmail@example.org',FALSE),
  (10,14,'to','Dana Recipient','other@example.org',FALSE);`)
 	require.NoError(t, err)
@@ -231,6 +232,7 @@ func TestSenderSearchIndexedFragments(t *testing.T) {
 		{"from:e_1", []int64{15}},
 		{"from:0002222", []int64{16}},
 		{"from:friend", []int64{16}},
+		{"from:\u0301ph", []int64{16}},
 		{"from:ee", []int64{15}},
 	} {
 		t.Run(tc.query, func(t *testing.T) {
@@ -247,7 +249,7 @@ func TestSenderSearchIndexedFragments(t *testing.T) {
 			}
 			conditions, args, join := indexed.buildSearchQueryParts(t.Context(), q)
 			plan := dbtest.ExplainQueryPlan(t, db, searchResultsSQL(join, strings.Join(conditions, " AND ")), append(args, 50, 0)...)
-			if tc.query == "from:e\u0301x" || len([]rune(strings.TrimPrefix(tc.query, "from:"))) < 3 {
+			if tc.query == "from:\u0301ph" || tc.query == "from:e\u0301x" || len([]rune(strings.TrimPrefix(tc.query, "from:"))) < 3 {
 				assert.NotContains(plan, "recipients_metadata_fts")
 				return
 			}
