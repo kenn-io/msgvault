@@ -46,11 +46,11 @@ func TestBackgroundColorMsgRebuildsAdaptiveStyles(t *testing.T) {
 
 	updated, _ := m.Update(tea.BackgroundColorMsg{Color: color.White})
 	lightModel := asModel(t, updated)
-	assert.Equal(t, rgba("#000000"), rgbaColor(lightModel.styles.titleBar.GetForeground()))
+	assert.Equal(t, rgba("#000000"), rgbaColor(lightModel.styles.TitleBar.GetForeground()))
 
 	updated, _ = m.Update(tea.BackgroundColorMsg{Color: color.Black})
 	darkModel := asModel(t, updated)
-	assert.Equal(t, rgba("#ffffff"), rgbaColor(darkModel.styles.titleBar.GetForeground()))
+	assert.Equal(t, rgba("#ffffff"), rgbaColor(darkModel.styles.TitleBar.GetForeground()))
 }
 
 func rgba(hex string) color.RGBA {

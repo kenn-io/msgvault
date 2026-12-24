@@ -11,6 +11,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/tui/tuitest"
 )
 
 func TestSettingsShortcutPreservesAndRestoresContentNavigation(t *testing.T) {
@@ -93,7 +94,7 @@ func TestSettingsShortcutAppearsInEveryModeHelp(t *testing.T) {
 	for _, mode := range []tuiMode{modeEmail, modeTexts, modeMeetings, modePeople} {
 		model := NewBuilder().WithSize(100, 80).Build()
 		model.mode = mode
-		assert.Contains(t, stripANSI(model.renderHelpModal()), ",           Open Settings")
+		assert.Contains(t, tuitest.StripANSI(model.renderHelpModal()), ",           Open Settings")
 	}
 }
 
@@ -521,7 +522,7 @@ func TestSettingsCategoriesScrollToKeepCursorVisible(t *testing.T) {
 	}
 	model.settings.groupCursor = 5
 
-	view := stripANSI(model.renderSettingsCategories(30, 4))
+	view := tuitest.StripANSI(model.renderSettingsCategories(30, 4))
 
 	assert.Contains(t, view, "Category six")
 	assert.NotContains(t, view, "Category one")

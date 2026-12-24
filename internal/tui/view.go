@@ -2,7 +2,6 @@ package tui
 
 import (
 	"fmt"
-	"image/color"
 	"strings"
 	"unicode/utf8"
 
@@ -12,118 +11,10 @@ import (
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/textutil"
 	"go.kenn.io/msgvault/internal/tui/actions"
+	"go.kenn.io/msgvault/internal/tui/render"
 	"go.kenn.io/msgvault/internal/update"
 	"go.kenn.io/msgvault/internal/vector/embed"
 )
-
-type tuiStyles struct {
-	titleBar          lipgloss.Style
-	stats             lipgloss.Style
-	spinner           lipgloss.Style
-	tableHeader       lipgloss.Style
-	separator         lipgloss.Style
-	cursorRow         lipgloss.Style
-	selectedRow       lipgloss.Style
-	normalRow         lipgloss.Style
-	altRow            lipgloss.Style
-	footer            lipgloss.Style
-	err               lipgloss.Style
-	loading           lipgloss.Style
-	selectedIndicator lipgloss.Style
-	modal             lipgloss.Style
-	modalTitle        lipgloss.Style
-	flash             lipgloss.Style
-	relationshipHeat  [5]lipgloss.Style
-}
-
-func newStyles(hasDarkBackground bool) tuiStyles {
-	lightDark := lipgloss.LightDark(hasDarkBackground)
-	adaptiveColor := func(light, dark string) color.Color {
-		return lightDark(lipgloss.Color(light), lipgloss.Color(dark))
-	}
-
-	// Explicit backgrounds only for elements that need contrast.
-	bgAlt := adaptiveColor("#f0f0f0", "#181818")
-	bgCursor := adaptiveColor("#e0e0e0", "#282828")
-
-	result := tuiStyles{
-		// Title bar style - bold with visible background.
-		titleBar: lipgloss.NewStyle().
-			Bold(true).
-			Background(adaptiveColor("#e0e0e0", "#333333")).
-			Foreground(adaptiveColor("#000000", "#ffffff")).
-			Padding(0, 1),
-
-		stats: lipgloss.NewStyle().
-			Foreground(adaptiveColor("#555555", "#999999")).
-			Padding(0, 1),
-
-		// Spinner style - NOT faint so it's visible.
-		spinner: lipgloss.NewStyle().
-			Bold(true),
-
-		tableHeader: lipgloss.NewStyle().
-			Bold(true),
-
-		// Separator line style for under headers.
-		separator: lipgloss.NewStyle().
-			Faint(true),
-
-		// Cursor row: subtle background for visibility.
-		cursorRow: lipgloss.NewStyle().
-			Background(bgCursor),
-
-		// Selected (checked) rows: bold, inherits terminal background.
-		selectedRow: lipgloss.NewStyle().
-			Bold(true),
-
-		// Normal rows inherit terminal background.
-		normalRow: lipgloss.NewStyle(),
-
-		// Alternating rows: very subtle shift from terminal default.
-		altRow: lipgloss.NewStyle().
-			Background(bgAlt),
-
-		footer: lipgloss.NewStyle().
-			Foreground(adaptiveColor("#555555", "#999999")).
-			Padding(0, 1),
-
-		err: lipgloss.NewStyle().
-			Bold(true),
-
-		loading: lipgloss.NewStyle().
-			Italic(true),
-
-		selectedIndicator: lipgloss.NewStyle().
-			Bold(true),
-
-		modal: lipgloss.NewStyle().
-			Border(lipgloss.RoundedBorder()).
-			Padding(1, 2).
-			Background(adaptiveColor("#ffffff", "#000000")),
-
-		modalTitle: lipgloss.NewStyle().
-			Bold(true),
-
-		flash: lipgloss.NewStyle().
-			Italic(true).
-			Foreground(adaptiveColor("#996600", "#ffcc00")), // Amber for visibility
-	}
-	for i, hex := range [...]string{"#3d3d3d", "#6b4b16", "#9a6818", "#d18a18", "#ffb000"} {
-		result.relationshipHeat[i] = lipgloss.NewStyle().Foreground(lipgloss.Color(hex))
-	}
-	return result
-}
-
-var (
-	highlightStyle = lipgloss.NewStyle().
-		Foreground(lipgloss.Color("#000000")).
-		Background(lipgloss.Color("#e8d44d")).
-		Bold(true)
-)
-
-// currentMatchStyle tells the find match that n/N is on from the others.
-var currentMatchStyle = highlightStyle.Background(lipgloss.Color("#ff8c1a"))
 
 // viewTypeAbbrev returns view type name for column headers and top-level breadcrumb.
 func viewTypeAbbrev(vt query.ViewType) string {
@@ -229,7 +120,7 @@ func (m Model) buildTitleBar() string {
 			line1Content += strings.Repeat(" ", gap) + updateNotice
 		}
 	}
-	return m.styles.titleBar.Render(padRight(line1Content, m.width-2)) // -2 for padding
+	return m.styles.TitleBar.Render(render.PadRight(line1Content, m.width-2)) // -2 for padding
 }
 
 // drillPath names each filter that is on: the first drill-down's grouping, then
@@ -250,14 +141,14 @@ func (m Model) drillPath(loneWidth, width int) string {
 	parts := make([]string, len(views))
 	for i, view := range views {
 		value := textutil.SanitizeTerminal(m.drillFilterKey(view))
-		parts[i] = viewTypePrefix(view) + ": " + truncateRunes(value, valueWidth)
+		parts[i] = viewTypePrefix(view) + ": " + render.TruncateRunes(value, valueWidth)
 	}
 	path := strings.Join(parts, " > ")
 	if lipgloss.Width(path) <= width {
 		return path
 	}
 	if len(parts) == 1 {
-		return truncateRunes(path, max(width, 0))
+		return render.TruncateRunes(path, max(width, 0))
 	}
 	if len(parts) >= 3 {
 		path = parts[0] + " > … > " + parts[len(parts)-1]
@@ -266,14 +157,14 @@ func (m Model) drillPath(loneWidth, width int) string {
 		}
 	}
 	const rest = " > …"
-	return truncateRunes(parts[0], max(width-lipgloss.Width(rest), 0)) + rest
+	return render.TruncateRunes(parts[0], max(width-lipgloss.Width(rest), 0)) + rest
 }
 
 // breadcrumbWidth is the room header line 2 leaves beside the stats.
 func (m Model) breadcrumbWidth() int {
 	return m.width -
-		lipgloss.Width(m.styles.stats.Render("  ")) -
-		lipgloss.Width(m.styles.stats.Render(m.buildStatsString()+" "))
+		lipgloss.Width(m.styles.Stats.Render("  ")) -
+		lipgloss.Width(m.styles.Stats.Render(m.buildStatsString()+" "))
 }
 
 // buildBreadcrumb builds the breadcrumb text based on the current navigation level.
@@ -307,13 +198,13 @@ func (m Model) buildBreadcrumb() string {
 		if m.hasDrillFilter() {
 			return m.drillPath(40, m.breadcrumbWidth())
 		}
-		return fmt.Sprintf("%s: %s", viewTypePrefix(m.viewType), truncateRunes(textutil.SanitizeTerminal(m.filterKey), 40))
+		return fmt.Sprintf("%s: %s", viewTypePrefix(m.viewType), render.TruncateRunes(textutil.SanitizeTerminal(m.filterKey), 40))
 	case levelMessageDetail:
 		subject := m.pendingDetailSubject
 		if m.messageDetail != nil {
 			subject = m.messageDetail.Subject
 		}
-		return "Message: " + truncateRunes(textutil.SanitizeTerminal(subject), 50)
+		return "Message: " + render.TruncateRunes(textutil.SanitizeTerminal(subject), 50)
 	case levelThreadView:
 		if m.threadTruncated {
 			return fmt.Sprintf("Thread (showing %d of %d+ messages)", len(m.threadMessages), len(m.threadMessages))
@@ -342,14 +233,14 @@ func (m Model) buildStatsString() string {
 		return fmt.Sprintf("%d%s msgs | %s | %d attchs",
 			m.contextStats.MessageCount,
 			msgsSuffix,
-			formatBytes(m.contextStats.TotalSize),
+			render.FormatBytes(m.contextStats.TotalSize),
 			m.contextStats.AttachmentCount,
 		)
 	}
 	if m.stats != nil {
 		return fmt.Sprintf("%d msgs | %s | %d attchs",
 			m.stats.MessageCount,
-			formatBytes(m.stats.TotalSize),
+			render.FormatBytes(m.stats.TotalSize),
 			m.stats.AttachmentCount,
 		)
 	}
@@ -366,8 +257,8 @@ func (m Model) headerView() string {
 	breadcrumb := m.buildBreadcrumb()
 	statsStr := m.buildStatsString()
 
-	breadcrumbStyled := m.styles.stats.Render(" " + breadcrumb + " ")
-	statsStyled := m.styles.stats.Render(statsStr + " ")
+	breadcrumbStyled := m.styles.Stats.Render(" " + breadcrumb + " ")
+	statsStyled := m.styles.Stats.Render(statsStr + " ")
 	gap := max(m.width-lipgloss.Width(breadcrumbStyled)-lipgloss.Width(statsStyled), 0)
 	line2 := breadcrumbStyled + strings.Repeat(" ", gap) + statsStyled
 
@@ -378,9 +269,9 @@ func (m Model) headerView() string {
 func (m Model) aggregateTableView() string {
 	if len(m.rows) == 0 && !m.loading && !m.inlineSearchActive && m.searchQuery == "" && m.err == nil {
 		var sb strings.Builder
-		sb.WriteString(m.styles.tableHeader.Render(padRight(listIndicatorBlank+viewTypeAbbrev(m.viewType), m.width)))
+		sb.WriteString(m.styles.TableHeader.Render(render.PadRight(listIndicatorBlank+viewTypeAbbrev(m.viewType), m.width)))
 		sb.WriteString("\n")
-		sb.WriteString(m.styles.separator.Render(strings.Repeat("\u2500", m.width)))
+		sb.WriteString(m.styles.Separator.Render(strings.Repeat("\u2500", m.width)))
 		sb.WriteString("\n")
 		emptyText := "No data"
 		if m.accountsLoaded && len(m.accounts) == 0 {
@@ -390,7 +281,7 @@ func (m Model) aggregateTableView() string {
 		emptyLines := strings.Split(ansi.Wrap(emptyText, max(m.width-3, 1), ""), "\n")
 		emptyLines = emptyLines[:min(len(emptyLines), max(m.pageSize, 1))]
 		for _, line := range emptyLines {
-			sb.WriteString(m.styles.normalRow.Render(padRight("   "+line, m.width)))
+			sb.WriteString(m.styles.NormalRow.Render(render.PadRight("   "+line, m.width)))
 			sb.WriteString("\n")
 		}
 		// Text rows + blanks = pageSize-1 data rows,
@@ -398,7 +289,7 @@ func (m Model) aggregateTableView() string {
 		// Text that needs every body row takes the blank info line's place.
 		if len(emptyLines) < m.pageSize {
 			for i := len(emptyLines); i < m.pageSize-1; i++ {
-				sb.WriteString(m.styles.normalRow.Render(strings.Repeat(" ", m.width)))
+				sb.WriteString(m.styles.NormalRow.Render(strings.Repeat(" ", m.width)))
 				sb.WriteString("\n")
 			}
 			sb.WriteString(m.renderInfoLine("", m.loading))
@@ -453,9 +344,9 @@ func (m Model) aggregateTableView() string {
 		sizeLabel,
 		attachLabel,
 	)
-	sb.WriteString(m.styles.tableHeader.Render(padRight(headerRow, m.width)))
+	sb.WriteString(m.styles.TableHeader.Render(render.PadRight(headerRow, m.width)))
 	sb.WriteString("\n")
-	sb.WriteString(m.styles.separator.Render(strings.Repeat("─", m.width)))
+	sb.WriteString(m.styles.Separator.Render(strings.Repeat("─", m.width)))
 	sb.WriteString("\n")
 
 	// Data rows
@@ -470,48 +361,48 @@ func (m Model) aggregateTableView() string {
 		var selIndicator string
 		if isCursor {
 			if isChecked {
-				selIndicator = m.styles.selectedIndicator.Render("▶✓ ")
+				selIndicator = m.styles.SelectedIndicator.Render("▶✓ ")
 			} else {
-				selIndicator = m.styles.cursorRow.Render("▶  ")
+				selIndicator = m.styles.CursorRow.Render("▶  ")
 			}
 		} else if isChecked {
-			selIndicator = m.styles.selectedIndicator.Render(" ✓ ")
+			selIndicator = m.styles.SelectedIndicator.Render(" ✓ ")
 		} else {
 			selIndicator = listIndicatorBlank
 		}
 
 		// Pad key to fixed width first, then highlight — so ANSI codes
 		// don't affect column alignment.
-		key := truncateRunes(textutil.SanitizeTerminal(row.Key), keyWidth)
+		key := render.TruncateRunes(textutil.SanitizeTerminal(row.Key), keyWidth)
 		key = fmt.Sprintf("%-*s", keyWidth, key)
-		key = highlightTerms(key, m.searchQuery)
+		key = render.HighlightTerms(key, m.searchQuery)
 
 		line := fmt.Sprintf("%s %10s %12s %12s",
 			key,
-			formatCount(row.Count),
-			formatBytes(row.TotalSize),
-			formatBytes(row.AttachmentSize),
+			render.FormatCount(row.Count),
+			render.FormatBytes(row.TotalSize),
+			render.FormatBytes(row.AttachmentSize),
 		)
 
 		var style lipgloss.Style
 		if isCursor {
-			style = m.styles.cursorRow
+			style = m.styles.CursorRow
 		} else if isChecked {
-			style = m.styles.selectedRow
+			style = m.styles.SelectedRow
 		} else if i%2 == 0 {
-			style = m.styles.normalRow
+			style = m.styles.NormalRow
 		} else {
-			style = m.styles.altRow
+			style = m.styles.AltRow
 		}
 
 		sb.WriteString(selIndicator)
-		sb.WriteString(style.Render(padRight(line, m.width-3)))
+		sb.WriteString(style.Render(render.PadRight(line, m.width-3)))
 		sb.WriteString("\n")
 	}
 
 	// Show "No results" indicator when search returned zero matches
 	if len(m.rows) == 0 && !m.loading {
-		sb.WriteString(m.styles.normalRow.Render(padRight("   No results found", m.width)))
+		sb.WriteString(m.styles.NormalRow.Render(render.PadRight("   No results found", m.width)))
 		sb.WriteString("\n")
 	}
 
@@ -522,7 +413,7 @@ func (m Model) aggregateTableView() string {
 		dataRows = 1 // the "No results found" row
 	}
 	for i := dataRows; i < m.pageSize-1; i++ {
-		sb.WriteString(m.styles.normalRow.Render(strings.Repeat(" ", m.width)))
+		sb.WriteString(m.styles.NormalRow.Render(strings.Repeat(" ", m.width)))
 		sb.WriteString("\n")
 	}
 
@@ -556,7 +447,7 @@ func (m Model) messageListView() string {
 	// When a search is active (or search bar is open), fall through to full
 	// rendering so the search bar stays visible and the user can edit their query.
 	if len(m.messages) == 0 && !m.loading && !m.inlineSearchActive && m.searchQuery == "" && m.err == nil {
-		return m.fillScreen(m.styles.normalRow.Render(padRight("No messages", m.width)))
+		return m.fillScreen(m.styles.NormalRow.Render(render.PadRight("No messages", m.width)))
 	}
 
 	var sb strings.Builder
@@ -602,9 +493,9 @@ func (m Model) messageListView() string {
 		subjectWidth, subjectLabel,
 		sizeWidth, sizeLabel,
 	)
-	sb.WriteString(m.styles.tableHeader.Render(padRight(headerRow, m.width)))
+	sb.WriteString(m.styles.TableHeader.Render(render.PadRight(headerRow, m.width)))
 	sb.WriteString("\n")
-	sb.WriteString(m.styles.separator.Render(strings.Repeat("─", m.width)))
+	sb.WriteString(m.styles.Separator.Render(strings.Repeat("─", m.width)))
 	sb.WriteString("\n")
 
 	// Data rows
@@ -612,7 +503,7 @@ func (m Model) messageListView() string {
 
 	// Show "No results" indicator when search returned zero matches
 	if len(m.messages) == 0 && !m.loading && !m.searchFailed {
-		sb.WriteString(m.styles.normalRow.Render(padRight("   No results found", m.width)))
+		sb.WriteString(m.styles.NormalRow.Render(render.PadRight("   No results found", m.width)))
 		sb.WriteString("\n")
 	}
 
@@ -625,12 +516,12 @@ func (m Model) messageListView() string {
 		var selIndicator string
 		if isCursor {
 			if isChecked {
-				selIndicator = m.styles.selectedIndicator.Render("▶✓ ")
+				selIndicator = m.styles.SelectedIndicator.Render("▶✓ ")
 			} else {
-				selIndicator = m.styles.cursorRow.Render("▶  ")
+				selIndicator = m.styles.CursorRow.Render("▶  ")
 			}
 		} else if isChecked {
-			selIndicator = m.styles.selectedIndicator.Render(" ✓ ")
+			selIndicator = m.styles.SelectedIndicator.Render(" ✓ ")
 		} else {
 			selIndicator = listIndicatorBlank
 		}
@@ -651,9 +542,9 @@ func (m Model) messageListView() string {
 		if from == "" && msg.ConversationTitle != "" {
 			from = textutil.SanitizeTerminal(msg.ConversationTitle)
 		}
-		from = truncateRunes(from, fromWidth)
+		from = render.TruncateRunes(from, fromWidth)
 		from = fmt.Sprintf("%-*s", fromWidth, from)
-		from = highlightTerms(from, m.searchQuery)
+		from = render.HighlightTerms(from, m.searchQuery)
 
 		// Format subject with indicators (rune-aware)
 		// For chat messages without a subject, show snippet or group title
@@ -673,12 +564,12 @@ func (m Model) messageListView() string {
 		if msg.HasAttachments {
 			subject = "📎 " + subject
 		}
-		subject = truncateRunes(subject, subjectWidth)
+		subject = render.TruncateRunes(subject, subjectWidth)
 		subject = fmt.Sprintf("%-*s", subjectWidth, subject)
-		subject = highlightTerms(subject, m.searchQuery)
+		subject = render.HighlightTerms(subject, m.searchQuery)
 
 		// Format size
-		size := formatBytes(msg.SizeEstimate)
+		size := render.FormatBytes(msg.SizeEstimate)
 
 		line := fmt.Sprintf("%-*s  %s  %s  %*s",
 			dateWidth, date,
@@ -689,17 +580,17 @@ func (m Model) messageListView() string {
 
 		var style lipgloss.Style
 		if isCursor {
-			style = m.styles.cursorRow
+			style = m.styles.CursorRow
 		} else if isChecked {
-			style = m.styles.selectedRow
+			style = m.styles.SelectedRow
 		} else if i%2 == 0 {
-			style = m.styles.normalRow
+			style = m.styles.NormalRow
 		} else {
-			style = m.styles.altRow
+			style = m.styles.AltRow
 		}
 
 		sb.WriteString(selIndicator)
-		sb.WriteString(style.Render(padRight(line, m.width-3)))
+		sb.WriteString(style.Render(render.PadRight(line, m.width-3)))
 		sb.WriteString("\n")
 	}
 
@@ -710,7 +601,7 @@ func (m Model) messageListView() string {
 		dataRows = 1 // the "No results found" row
 	}
 	for i := dataRows; i < m.pageSize-1; i++ {
-		sb.WriteString(m.styles.normalRow.Render(strings.Repeat(" ", m.width)))
+		sb.WriteString(m.styles.NormalRow.Render(strings.Repeat(" ", m.width)))
 		sb.WriteString("\n")
 	}
 
@@ -773,7 +664,7 @@ func (m Model) buildDetailLines() []string {
 		return nil
 	}
 	header, body := m.detailText()
-	return append(header, wrapText(body, m.width-2)...)
+	return append(header, render.WrapText(body, m.width-2)...)
 }
 
 // detailText returns the message view's text before wrapping: the header, one
@@ -798,25 +689,25 @@ func (m Model) detailText() ([]string, string) {
 	}
 	// From
 	if len(msg.From) > 0 {
-		from := formatAddresses(msg.From)
+		from := render.FormatAddresses(msg.From)
 		lines = append(lines, "From: "+from)
 	}
 
 	// To
 	if len(msg.To) > 0 {
-		to := formatAddresses(msg.To)
+		to := render.FormatAddresses(msg.To)
 		lines = append(lines, "To: "+to)
 	}
 
 	// Cc
 	if len(msg.Cc) > 0 {
-		cc := formatAddresses(msg.Cc)
+		cc := render.FormatAddresses(msg.Cc)
 		lines = append(lines, "Cc: "+cc)
 	}
 
 	// Bcc
 	if len(msg.Bcc) > 0 {
-		bcc := formatAddresses(msg.Bcc)
+		bcc := render.FormatAddresses(msg.Bcc)
 		lines = append(lines, "Bcc: "+bcc)
 	}
 
@@ -833,7 +724,7 @@ func (m Model) detailText() ([]string, string) {
 		)
 		for _, att := range msg.Attachments {
 			filename := textutil.SanitizeTerminal(att.Filename)
-			lines = append(lines, fmt.Sprintf("  📎 %s (%s)", filename, formatBytes(att.Size)))
+			lines = append(lines, fmt.Sprintf("  📎 %s (%s)", filename, render.FormatBytes(att.Size)))
 		}
 	}
 
@@ -853,7 +744,7 @@ func (m Model) detailText() ([]string, string) {
 
 // detailSpan is the part of a find match shown on one screen line.
 type detailSpan struct {
-	highlightInterval
+	render.HighlightInterval
 
 	line int
 }
@@ -867,7 +758,7 @@ func (m Model) detailFindMatches(query string) [][]detailSpan {
 	needle := []rune(strings.ToLower(query))
 	var matches [][]detailSpan
 	for line, source := range header {
-		for _, found := range termIntervals([]rune(strings.ToLower(ansi.Strip(source))), needle) {
+		for _, found := range render.TermIntervals([]rune(strings.ToLower(ansi.Strip(source))), needle) {
 			matches = append(matches, []detailSpan{{found, line}})
 		}
 	}
@@ -877,9 +768,9 @@ func (m Model) detailFindMatches(query string) [][]detailSpan {
 		text := []rune(strings.ToLower(ansi.Strip(source)))
 		// Locate each screen line in the body line. wrapText drops only the
 		// spaces at a break; each segment keeps them so they stay countable.
-		var segments []highlightInterval
+		var segments []render.HighlightInterval
 		start := 0
-		parts := wrapText(source, m.width-2)
+		parts := render.WrapText(source, m.width-2)
 		for j, part := range parts {
 			end := len(text)
 			if j < len(parts)-1 {
@@ -888,27 +779,27 @@ func (m Model) detailFindMatches(query string) [][]detailSpan {
 					end++
 				}
 			}
-			segments = append(segments, highlightInterval{start, end})
+			segments = append(segments, render.HighlightInterval{Start: start, End: end})
 			start = end
 		}
 
 		first := 0
-		for _, found := range termIntervals(text, needle) {
-			for first < len(segments) && segments[first].end <= found.start {
+		for _, found := range render.TermIntervals(text, needle) {
+			for first < len(segments) && segments[first].End <= found.Start {
 				first++
 			}
 			// A match belongs on the line of its first visible character, not on
 			// an earlier line that holds only its leading spaces.
-			visible := found.start // a match of only spaces keeps every line
-			if rest := strings.TrimLeft(string(text[found.start:found.end]), " "); rest != "" {
-				visible = found.end - utf8.RuneCountInString(rest)
+			visible := found.Start // a match of only spaces keeps every line
+			if rest := strings.TrimLeft(string(text[found.Start:found.End]), " "); rest != "" {
+				visible = found.End - utf8.RuneCountInString(rest)
 			}
 			var spans []detailSpan
-			for j := first; j < len(segments) && segments[j].start < found.end; j++ {
+			for j := first; j < len(segments) && segments[j].Start < found.End; j++ {
 				segment := segments[j]
-				start, end := max(found.start, segment.start), min(found.end, segment.end)
-				if start < end && segment.end > visible {
-					spans = append(spans, detailSpan{highlightInterval{start - segment.start, end - segment.start}, line + j})
+				start, end := max(found.Start, segment.Start), min(found.End, segment.End)
+				if start < end && segment.End > visible {
+					spans = append(spans, detailSpan{render.HighlightInterval{Start: start - segment.Start, End: end - segment.Start}, line + j})
 				}
 			}
 			if len(spans) > 0 {
@@ -933,11 +824,11 @@ func (m Model) fillScreenWithPageSize(content string, usedLines, pageSize int) s
 	sb.WriteString("\n")
 	// Fill remaining space (minus 1 for notification line)
 	for i := usedLines; i < pageSize-1; i++ {
-		sb.WriteString(m.styles.normalRow.Render(strings.Repeat(" ", m.width)))
+		sb.WriteString(m.styles.NormalRow.Render(strings.Repeat(" ", m.width)))
 		sb.WriteString("\n")
 	}
 	// Notification line (blank for now)
-	sb.WriteString(m.styles.normalRow.Render(strings.Repeat(" ", m.width)))
+	sb.WriteString(m.styles.NormalRow.Render(strings.Repeat(" ", m.width)))
 	return sb.String()
 }
 
@@ -955,13 +846,13 @@ func (m Model) fillScreenDetail(content string) string {
 func (m Model) messageDetailView() string {
 	if m.messageDetail == nil {
 		if m.loading {
-			return m.fillScreenDetail(m.styles.loading.Render(padRight(m.spinnerIndicator()+" Loading message...", m.width)))
+			return m.fillScreenDetail(m.styles.Loading.Render(render.PadRight(m.spinnerIndicator()+" Loading message...", m.width)))
 		}
-		content := m.fillScreenDetail(m.styles.normalRow.Render(strings.Repeat(" ", m.width)))
+		content := m.fillScreenDetail(m.styles.NormalRow.Render(strings.Repeat(" ", m.width)))
 		if m.modal != modalNone {
 			return m.overlayModal(content)
 		}
-		return m.fillScreenDetail(m.styles.err.Render(padRight("Message not found (nil detail)", m.width)))
+		return m.fillScreenDetail(m.styles.Err.Render(render.PadRight("Message not found (nil detail)", m.width)))
 	}
 
 	lines := m.buildDetailLines()
@@ -982,7 +873,7 @@ func (m Model) messageDetailView() string {
 	visibleLines := lines[startLine:endLine]
 
 	// Detail search highlighting overrides global search highlighting.
-	found := make(map[int][]highlightInterval)
+	found := make(map[int][]render.HighlightInterval)
 	current := make(map[int]int) // screen line to its index in found
 	if m.detailSearchQuery != "" {
 		for index, spans := range m.detailFindMatches(m.detailSearchQuery) {
@@ -990,7 +881,7 @@ func (m Model) messageDetailView() string {
 				if index == m.detailSearchMatchIndex {
 					current[span.line] = len(found[span.line])
 				}
-				found[span.line] = append(found[span.line], span.highlightInterval)
+				found[span.line] = append(found[span.line], span.HighlightInterval)
 			}
 		}
 	}
@@ -1003,21 +894,21 @@ func (m Model) messageDetailView() string {
 			at = -1
 		}
 		if m.detailSearchQuery != "" {
-			line = applyIntervals(line, found[absLine], at)
+			line = render.ApplyIntervals(line, found[absLine], at)
 		} else if m.searchQuery != "" {
-			line = highlightTerms(line, m.searchQuery)
+			line = render.HighlightTerms(line, m.searchQuery)
 		}
 		if isCurrent {
 			// Current match lines get a subtle indicator
 			line = "▶ " + line
 		}
-		sb.WriteString(m.styles.normalRow.Render(padRight(line, m.width)))
+		sb.WriteString(m.styles.NormalRow.Render(render.PadRight(line, m.width)))
 		sb.WriteString("\n")
 	}
 
 	// Fill remaining space (minus 1 for notification line)
 	for i := len(visibleLines); i < detailPageSize-1; i++ {
-		sb.WriteString(m.styles.normalRow.Render(strings.Repeat(" ", m.width)))
+		sb.WriteString(m.styles.NormalRow.Render(strings.Repeat(" ", m.width)))
 		sb.WriteString("\n")
 	}
 
@@ -1031,7 +922,7 @@ func (m Model) messageDetailView() string {
 			status = fmt.Sprintf(" [%d/%d]", m.detailSearchMatchIndex+1, len(m.detailSearchMatches))
 		}
 		// Shorten a long query so the match count stays on the line.
-		matchInfo := " /" + truncateRunes(m.detailSearchQuery, max(m.width-4-len(status), 1)) + status
+		matchInfo := " /" + render.TruncateRunes(m.detailSearchQuery, max(m.width-4-len(status), 1)) + status
 		sb.WriteString(m.renderInfoLine(matchInfo, false))
 	} else {
 		sb.WriteString(m.renderNotificationLine())
@@ -1048,11 +939,11 @@ func (m Model) messageDetailView() string {
 // threadView renders the thread/conversation view.
 func (m Model) threadView() string {
 	if m.loading && len(m.threadMessages) == 0 {
-		return m.fillScreen(m.styles.loading.Render(padRight(m.spinnerIndicator()+" Loading thread...", m.width)))
+		return m.fillScreen(m.styles.Loading.Render(render.PadRight(m.spinnerIndicator()+" Loading thread...", m.width)))
 	}
 
 	if !m.loading && len(m.threadMessages) == 0 {
-		content := m.fillScreen(m.styles.normalRow.Render(padRight("No messages in thread", m.width)))
+		content := m.fillScreen(m.styles.NormalRow.Render(render.PadRight("No messages in thread", m.width)))
 		if m.modal != modalNone {
 			return m.overlayModal(content)
 		}
@@ -1072,11 +963,11 @@ func (m Model) threadView() string {
 		fromSubjectWidth, "From / Subject",
 		sizeWidth, "Size",
 	)
-	sb.WriteString(m.styles.tableHeader.Render(padRight(headerRow, m.width)))
+	sb.WriteString(m.styles.TableHeader.Render(render.PadRight(headerRow, m.width)))
 	sb.WriteString("\n")
 
 	// Separator
-	sb.WriteString(m.styles.separator.Render(strings.Repeat("─", m.width)))
+	sb.WriteString(m.styles.Separator.Render(strings.Repeat("─", m.width)))
 	sb.WriteString("\n")
 
 	// Same row count the scroll keys use, so the cursor row stays on screen
@@ -1094,11 +985,11 @@ func (m Model) threadView() string {
 		// Selection indicator (styled to match row background)
 		var selIndicator string
 		if isCursor {
-			selIndicator = m.styles.cursorRow.Render("▶  ")
+			selIndicator = m.styles.CursorRow.Render("▶  ")
 		} else if i%2 == 0 {
-			selIndicator = m.styles.normalRow.Render(listIndicatorBlank)
+			selIndicator = m.styles.NormalRow.Render(listIndicatorBlank)
 		} else {
-			selIndicator = m.styles.altRow.Render(listIndicatorBlank)
+			selIndicator = m.styles.AltRow.Render(listIndicatorBlank)
 		}
 
 		// Format date
@@ -1115,19 +1006,19 @@ func (m Model) threadView() string {
 			fromSubject = textutil.SanitizeTerminal(msg.FromPhone)
 		}
 		if msg.Subject != "" {
-			fromSubject = truncateRunes(fromSubject, 18) + ": " + textutil.SanitizeTerminal(msg.Subject)
+			fromSubject = render.TruncateRunes(fromSubject, 18) + ": " + textutil.SanitizeTerminal(msg.Subject)
 		} else if query.IsTextMessageType(msg.MessageType) && msg.Snippet != "" {
-			fromSubject = truncateRunes(fromSubject, 18) + ": " + textutil.SanitizeTerminal(msg.Snippet)
+			fromSubject = render.TruncateRunes(fromSubject, 18) + ": " + textutil.SanitizeTerminal(msg.Snippet)
 		}
 		if msg.DeletedAt != nil {
 			fromSubject = "🗑 " + fromSubject // Deleted from server indicator
 		}
-		fromSubject = truncateRunes(fromSubject, fromSubjectWidth)
+		fromSubject = render.TruncateRunes(fromSubject, fromSubjectWidth)
 		fromSubject = fmt.Sprintf("%-*s", fromSubjectWidth, fromSubject)
-		fromSubject = highlightTerms(fromSubject, m.searchQuery)
+		fromSubject = render.HighlightTerms(fromSubject, m.searchQuery)
 
 		// Format size
-		sizeStr := formatBytes(msg.SizeEstimate)
+		sizeStr := render.FormatBytes(msg.SizeEstimate)
 
 		// Build row
 		line := fmt.Sprintf("%-*s  %s  %*s",
@@ -1139,21 +1030,21 @@ func (m Model) threadView() string {
 		// Apply style
 		var style lipgloss.Style
 		if isCursor {
-			style = m.styles.cursorRow
+			style = m.styles.CursorRow
 		} else if i%2 == 0 {
-			style = m.styles.normalRow
+			style = m.styles.NormalRow
 		} else {
-			style = m.styles.altRow
+			style = m.styles.AltRow
 		}
 
 		sb.WriteString(selIndicator)
-		sb.WriteString(style.Render(padRight(line, m.width-3)))
+		sb.WriteString(style.Render(render.PadRight(line, m.width-3)))
 		sb.WriteString("\n")
 	}
 
 	// Fill remaining space
 	for i := endRow - offset; i < visibleRows; i++ {
-		sb.WriteString(m.styles.normalRow.Render(strings.Repeat(" ", m.width)))
+		sb.WriteString(m.styles.NormalRow.Render(strings.Repeat(" ", m.width)))
 		sb.WriteString("\n")
 	}
 
@@ -1308,7 +1199,7 @@ func (m Model) footerView() string {
 	// Use lipgloss.Width for ANSI-aware width calculation (handles Unicode arrows ↑↓ correctly)
 	gap := max(m.width-lipgloss.Width(keysStr)-lipgloss.Width(posStr)-lipgloss.Width(selStr)-2, 0)
 
-	return m.styles.footer.Render(keysStr + strings.Repeat(" ", gap) + selStr + posStr)
+	return m.styles.Footer.Render(keysStr + strings.Repeat(" ", gap) + selStr + posStr)
 }
 
 // spinnerIndicator returns the current spinner frame string.
@@ -1339,7 +1230,7 @@ func (m Model) inlineSearchLine(modeTag, shortTag string) string {
 	width := min(line-lipgloss.Width(prefix+errText)-1, query) // keep the error beside the query
 	input.SetWidth(max(width, 1))
 	input.SetCursor(input.Position()) // scroll the narrower input to the cursor
-	return shortTag + "/" + input.View() + "  " + m.styles.err.Render(errText)
+	return shortTag + "/" + input.View() + "  " + m.styles.Err.Render(errText)
 }
 
 // searchErrorTail fits err into room cells by dropping its leading clauses,
@@ -1376,7 +1267,7 @@ func (m Model) renderInfoLine(content string, loading bool) string {
 	contentWidth := max(m.width-2, 1)
 
 	if content == "" && !loading {
-		return m.styles.stats.Render(strings.Repeat(" ", contentWidth))
+		return m.styles.Stats.Render(strings.Repeat(" ", contentWidth))
 	}
 	if loading {
 		indicator := m.spinnerIndicator()
@@ -1384,10 +1275,10 @@ func (m Model) renderInfoLine(content string, loading bool) string {
 		indicatorWidth := lipgloss.Width(indicator)
 		gap := max(contentWidth-currentWidth-indicatorWidth, 1)
 		// Render spinner with bold style so it's visible (m.styles.stats is faint)
-		styledIndicator := m.styles.spinner.Render(indicator)
+		styledIndicator := m.styles.Spinner.Render(indicator)
 		content += strings.Repeat(" ", gap) + styledIndicator
 	}
-	return m.styles.stats.Render(padRight(content, contentWidth))
+	return m.styles.Stats.Render(render.PadRight(content, contentWidth))
 }
 
 // renderNotificationLine renders the notification line for detail/thread views.
@@ -1401,14 +1292,14 @@ func (m Model) renderNotificationLine() string {
 			flashWidth := lipgloss.Width(flash)
 			indicatorWidth := lipgloss.Width(indicator)
 			gap := max(m.width-flashWidth-indicatorWidth, 1)
-			return m.styles.flash.Render(padRight(flash+strings.Repeat(" ", gap)+indicator, m.width))
+			return m.styles.Flash.Render(render.PadRight(flash+strings.Repeat(" ", gap)+indicator, m.width))
 		}
-		return m.styles.flash.Render(padRight(" "+m.flashMessage, m.width))
+		return m.styles.Flash.Render(render.PadRight(" "+m.flashMessage, m.width))
 	}
 	if m.loading {
 		return m.renderInfoLine("", true)
 	}
-	return m.styles.normalRow.Render(strings.Repeat(" ", m.width))
+	return m.styles.NormalRow.Render(strings.Repeat(" ", m.width))
 }
 
 // overlayModal renders a modal dialog over the content.
@@ -1550,7 +1441,7 @@ func (m Model) renderDeleteConfirmModal() string {
 		return ""
 	}
 	var sb strings.Builder
-	sb.WriteString(m.styles.modalTitle.Render("Confirm Deletion"))
+	sb.WriteString(m.styles.ModalTitle.Render("Confirm Deletion"))
 	sb.WriteString("\n\n")
 	_, _ = fmt.Fprintf(&sb, "Stage %d messages for deletion?\n\n", len(m.pendingManifest.GmailIDs))
 	sb.WriteString("This creates a deletion batch. Messages will NOT be\n")
@@ -1567,7 +1458,7 @@ func (m Model) renderDeleteConfirmModal() string {
 
 // renderDeleteResultModal renders the deletion result modal content.
 func (m Model) renderDeleteResultModal() string {
-	return m.styles.modalTitle.Render("Result") + "\n\n" +
+	return m.styles.ModalTitle.Render("Result") + "\n\n" +
 		m.modalResult + "\n\n" +
 		m.modalHint("Dismiss", "Press any key to continue")
 }
@@ -1582,7 +1473,7 @@ func (m Model) modalHint(otherKeys, noRetry string) string {
 
 // renderQuitConfirmModal renders the quit confirmation modal content.
 func (m Model) renderQuitConfirmModal() string {
-	return m.styles.modalTitle.Render("Quit?") + "\n\n" +
+	return m.styles.ModalTitle.Render("Quit?") + "\n\n" +
 		"Are you sure you want to quit?\n\n" +
 		"[Y] Yes    [N] No"
 }
@@ -1596,7 +1487,7 @@ func (m Model) renderAccountSelectorModal() string {
 		title = "Select Source"
 		allLabel = "All Sources"
 	}
-	sb.WriteString(m.styles.modalTitle.Render(title))
+	sb.WriteString(m.styles.ModalTitle.Render(title))
 	sb.WriteString("\n\n")
 	for i, option := range m.selectorOptions() {
 		label := option.label
@@ -1616,7 +1507,7 @@ func (m Model) renderAccountSelectorModal() string {
 // renderFilterModal renders the filter toggle modal content with checkboxes.
 func (m Model) renderFilterModal() string {
 	var sb strings.Builder
-	sb.WriteString(m.styles.modalTitle.Render("Filter Messages"))
+	sb.WriteString(m.styles.ModalTitle.Render("Filter Messages"))
 	sb.WriteString("\n\n")
 
 	type filterOption struct {
@@ -1660,7 +1551,7 @@ func (m Model) renderHelpModal() string {
 	rendered := make([]string, len(visible))
 	for i, line := range visible {
 		if m.helpScroll+i == 0 {
-			rendered[i] = m.styles.modalTitle.Render(line)
+			rendered[i] = m.styles.ModalTitle.Render(line)
 		} else {
 			rendered[i] = line
 		}
@@ -1671,12 +1562,12 @@ func (m Model) renderHelpModal() string {
 // renderExportAttachmentsModal renders the export attachments modal content.
 func (m Model) renderExportAttachmentsModal() string {
 	if m.messageDetail == nil || len(m.messageDetail.Attachments) == 0 {
-		return m.styles.modalTitle.Render("Attachments") + "\n\n" +
+		return m.styles.ModalTitle.Render("Attachments") + "\n\n" +
 			"No attachments available.\n\n" +
 			"[Esc] Close"
 	}
 	var sb strings.Builder
-	sb.WriteString(m.styles.modalTitle.Render("Attachments"))
+	sb.WriteString(m.styles.ModalTitle.Render("Attachments"))
 	sb.WriteString("\n\n")
 	sb.WriteString("Choose a file to download or open:\n\n")
 	for i, att := range m.messageDetail.Attachments {
@@ -1688,8 +1579,8 @@ func (m Model) renderExportAttachmentsModal() string {
 		if m.exportSelection[i] {
 			checkbox = "☑"
 		}
-		filename := truncateRunes(textutil.SanitizeTerminal(actions.AttachmentDisplayName(att)), 60)
-		_, _ = fmt.Fprintf(&sb, "%s %s %s (%s)\n", cursor, checkbox, filename, formatBytes(att.Size))
+		filename := render.TruncateRunes(textutil.SanitizeTerminal(actions.AttachmentDisplayName(att)), 60)
+		_, _ = fmt.Fprintf(&sb, "%s %s %s (%s)\n", cursor, checkbox, filename, render.FormatBytes(att.Size))
 	}
 	// Count selected
 	selectedCount := 0
@@ -1710,7 +1601,7 @@ func (m Model) renderErrorModal() string {
 	if m.modalRetry != nil {
 		title = "[r] Retry  Other: dismiss"
 	}
-	return m.styles.modalTitle.Render(title) + "\n" +
+	return m.styles.ModalTitle.Render(title) + "\n" +
 		ansi.Wrap(m.modalResult, max(m.width-4, 20), "")
 }
 
@@ -1720,7 +1611,7 @@ func (m Model) renderExportResultModal() string {
 	if title == "" {
 		title = "Attachment Action"
 	}
-	return m.styles.modalTitle.Render(title) + "\n\n" +
+	return m.styles.ModalTitle.Render(title) + "\n\n" +
 		textutil.SanitizeTerminalMultiline(m.modalResult) + "\n\n" +
 		m.modalHint("Close", "Press any key to close")
 }
@@ -1756,7 +1647,7 @@ func (m Model) overlayModal(background string) string {
 	}
 
 	// Render modal box
-	modalStyle := m.styles.modal
+	modalStyle := m.styles.Modal
 	if m.modal == modalError {
 		modalStyle = modalStyle.Padding(0, 1)
 	}
@@ -1789,7 +1680,7 @@ func (m Model) overlayModal(background string) string {
 
 		// Left portion of background (before modal)
 		if leftPadding > 0 {
-			leftBg := truncateToWidth(bgLine, leftPadding)
+			leftBg := render.TruncateToWidth(bgLine, leftPadding)
 			composite.WriteString(leftBg)
 			// Pad if background is shorter than left padding
 			if lipgloss.Width(leftBg) < leftPadding {
@@ -1803,7 +1694,7 @@ func (m Model) overlayModal(background string) string {
 		// Right portion of background (after modal)
 		rightStart := leftPadding + modalWidth
 		if rightStart < bgWidth {
-			rightBg := skipToWidth(bgLine, rightStart)
+			rightBg := render.SkipToWidth(bgLine, rightStart)
 			composite.WriteString(rightBg)
 		}
 

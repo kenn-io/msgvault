@@ -178,7 +178,7 @@ func TestPeopleOverviewLoadsAndRendersTheBriefUnderTheContactState(t *testing.T)
 	model = sendMsg(t, model, loaded)
 	require.NotNil(model.peopleState.brief)
 
-	view := stripANSI(model.renderView())
+	view := tuitest.StripANSI(model.renderView())
 	assert.Contains(view, "Last time we talked")
 	assert.Contains(view, "Brief v2, 2026-08-29")
 	assert.Contains(view, "they were preparing for a role change")
@@ -206,7 +206,7 @@ func TestPeopleOverviewBriefReportsAbsentFailedAndUnpromotedStates(t *testing.T)
 	t.Run("no version yet", func(t *testing.T) {
 		backend := &fakePeopleBriefBackend{fakePeopleBackend: &fakePeopleBackend{}}
 		model := peopleBriefModel(backend, nil)
-		view := stripANSI(model.renderView())
+		view := tuitest.StripANSI(model.renderView())
 		assert.Contains(t, view, "Last time we talked")
 		assert.Contains(t, view, "No brief yet")
 	})
@@ -224,7 +224,7 @@ func TestPeopleOverviewBriefReportsAbsentFailedAndUnpromotedStates(t *testing.T)
 		load := model.loadPeopleBrief(51)
 		model = sendMsg(t, model, tuitest.CommandMessage[peopleBriefLoadedMsg](t, load))
 		require.Error(model.peopleState.briefErr)
-		view := stripANSI(model.renderView())
+		view := tuitest.StripANSI(model.renderView())
 		assert.Contains(view, "Brief is unavailable")
 
 		model, _ = sendKey(t, model, key('r'))
@@ -238,7 +238,7 @@ func TestPeopleOverviewBriefReportsAbsentFailedAndUnpromotedStates(t *testing.T)
 		contact := *model.peopleState.contact
 		contact.Profile = nil
 		model.peopleState.contact = &contact
-		view := stripANSI(model.renderView())
+		view := tuitest.StripANSI(model.renderView())
 		assert.Contains(t, view, "Promote with p to see the brief")
 		assert.NotContains(t, view, "Brief v2")
 	})
@@ -256,7 +256,7 @@ func TestPeopleBriefStructuredViewFallsBackToWholeBriefEvidence(t *testing.T) {
 	model.height = 50
 	model.pageSize = 45
 	model, _ = sendKey(t, model, key('b'))
-	view := stripANSI(model.renderView())
+	view := tuitest.StripANSI(model.renderView())
 	assert.Contains(t, view, "Whole brief evidence")
 	assert.Contains(t, view, "2026-06-04 (unsupported)")
 	assert.Equal(t, 1, strings.Count(view, "2026-06-04"), "whole-brief evidence is not attributed to individual items")
@@ -273,7 +273,7 @@ func TestPeopleBriefStructuredViewListsItemsWithEvidenceDates(t *testing.T) {
 
 	model, _ = sendKey(t, model, key('b'))
 	assert.True(model.peopleState.briefStructured)
-	view := stripANSI(model.renderView())
+	view := tuitest.StripANSI(model.renderView())
 	for _, heading := range []string{
 		"Last interaction", "Highlights", "Follow-ups", "Appreciations", "Uncertainties",
 	} {
@@ -299,7 +299,7 @@ func TestPeopleBriefStructuredViewListsItemsWithEvidenceDates(t *testing.T) {
 
 	model, _ = sendKey(t, model, keyEsc())
 	assert.False(model.peopleState.briefStructured)
-	assert.Contains(stripANSI(model.renderView()), "Contact overview")
+	assert.Contains(tuitest.StripANSI(model.renderView()), "Contact overview")
 	assert.Equal(peopleLevelContact, model.peopleState.level, "Esc leaves the contact open")
 }
 
@@ -316,7 +316,7 @@ func TestPeopleBriefStructuredViewShowsABriefMadeOfTheLastInteractionAlone(t *te
 	model := peopleBriefModel(backend, brief)
 
 	model, _ = sendKey(t, model, key('b'))
-	view := stripANSI(model.renderView())
+	view := tuitest.StripANSI(model.renderView())
 	assert.Contains(view, "Last interaction")
 	assert.Contains(view, "they were preparing for a role change")
 	assert.Contains(view, "2026-08-29", "the interaction cites its evidence date")
@@ -342,17 +342,17 @@ func TestPeopleBriefCommandsRunAgainstTheDaemon(t *testing.T) {
 	require.Len(backend.enrollRequests, 1)
 	assert.Equal(briefEnrollmentCall{personID: 51, enrolled: true, track: true},
 		backend.enrollRequests[0], "the palette enrolls and adds the tracking row it requires")
-	assert.Contains(stripANSI(model.renderView()), "enrolled")
+	assert.Contains(tuitest.StripANSI(model.renderView()), "enrolled")
 
 	model = runPeopleBriefCommandForTest(t, model, "brief generate")
 	assert.Equal([]int64{51}, backend.generateRequests)
-	view := stripANSI(model.renderView())
+	view := tuitest.StripANSI(model.renderView())
 	assert.Contains(view, "attempt-1")
 	assert.Contains(view, "version 3")
 
 	backend.run = &peoplebrowser.PersonBriefRun{RunID: "run-2", AttemptID: "attempt-2", BriefFailureClass: "budget"}
 	model = runPeopleBriefCommandForTest(t, model, "brief generate")
-	assert.Contains(stripANSI(model.renderView()), "budget")
+	assert.Contains(tuitest.StripANSI(model.renderView()), "budget")
 
 	// After the rejection the daemon has no current version, so the re-read
 	// answers nil. The overview must fall back to the no-brief state rather
@@ -365,10 +365,10 @@ func TestPeopleBriefCommandsRunAgainstTheDaemon(t *testing.T) {
 	updated, reload := model.Update(tuitest.CommandMessage[peopleBriefCommandMsg](t, command))
 	model = asModel(t, updated)
 	assert.Equal([]string{"wrong thread"}, backend.rejectRequests)
-	assert.Contains(stripANSI(model.renderView()), "rejected")
+	assert.Contains(tuitest.StripANSI(model.renderView()), "rejected")
 	require.NotNil(reload, "a rejection re-reads the brief from the daemon")
 	model = sendMsg(t, model, tuitest.CommandMessage[peopleBriefLoadedMsg](t, reload))
-	view = stripANSI(model.renderView())
+	view = tuitest.StripANSI(model.renderView())
 	assert.Contains(view, "No brief yet")
 	assert.Contains(view, "Brief v2 rejected.", "the notice still names the rejected version")
 	assert.NotContains(view, "Brief v2, 2026-08-29", "but the version line is gone")
@@ -389,14 +389,14 @@ func TestPeopleBriefCommandOverlayRefusesUnknownAndFailedCommands(t *testing.T) 
 	model, cmd := sendKey(t, model, keyEnter())
 	assert.Nil(cmd, "an unknown command never reaches the daemon")
 	assert.Equal(peopleOverlayBriefCommand, model.peopleState.form.overlay)
-	assert.Contains(stripANSI(model.renderView()), "brief enroll")
+	assert.Contains(tuitest.StripANSI(model.renderView()), "brief enroll")
 	assert.Empty(backend.generateRequests)
 
 	model, _ = sendKey(t, model, keyEsc())
 	assert.Equal(peopleOverlayNone, model.peopleState.form.overlay)
 
 	model = runPeopleBriefCommandForTest(t, model, "brief generate")
-	assert.Contains(stripANSI(model.renderView()), "provider budget exhausted")
+	assert.Contains(tuitest.StripANSI(model.renderView()), "provider budget exhausted")
 }
 
 // TestPeopleBriefCommandReportsARefusedGenerationInPlainWords covers the gates
@@ -534,15 +534,15 @@ func TestPeopleBriefFailureLineKeepsTheReasonFirstAndTheHintVisible(t *testing.T
 			model = runPeopleBriefCommandForTest(t, model, "brief generate")
 
 			line, _ := model.peopleContactStatus()
-			plain := stripANSI(line)
+			plain := tuitest.StripANSI(line)
 			assert.True(strings.HasPrefix(plain, test.prefix), plain)
 			assert.Equal(!test.noHint, strings.HasSuffix(plain, hint), plain)
 			assert.Equal(test.ellipsis, strings.HasSuffix(plain, "… "+hint), plain)
 			assert.Equal(test.ellipsis, strings.Contains(plain, "…"), plain)
-			assert.Equal(!test.noHint, strings.Contains(line, model.styles.flash.Render(hint)))
+			assert.Equal(!test.noHint, strings.Contains(line, model.styles.Flash.Render(hint)))
 			rendered := model.renderInfoLine(line, false)
 			assert.Equal(80, lipgloss.Width(rendered))
-			final := strings.TrimSpace(stripANSI(rendered))
+			final := strings.TrimSpace(tuitest.StripANSI(rendered))
 			assert.True(strings.HasPrefix(final, test.prefix), final)
 			assert.Equal(!test.noHint, strings.HasSuffix(final, hint), final)
 		})
@@ -593,7 +593,7 @@ func TestPeopleOverviewRetryRestartsTheBriefAndTheNotesTogether(t *testing.T) {
 	assert.Equal([]int64{51, 51}, backend.attributeRequests,
 		"a brief that keeps failing does not block the notes reload")
 	require.Error(model.peopleState.briefErr)
-	assert.Contains(stripANSI(model.renderView()), "Brief is unavailable")
+	assert.Contains(tuitest.StripANSI(model.renderView()), "Brief is unavailable")
 }
 
 func TestPeopleTabSwitchSettlesAnInFlightBriefRequest(t *testing.T) {
@@ -676,14 +676,14 @@ func TestPeoplePromotionStartsTheBriefLoad(t *testing.T) {
 
 	assert.Equal([]int64{51}, backend.briefRequests,
 		"promotion is the first moment the contact has a person ID to read a brief for")
-	assert.NotContains(stripANSI(model.renderView()), "The brief has not loaded")
+	assert.NotContains(tuitest.StripANSI(model.renderView()), "The brief has not loaded")
 }
 
 func TestPeopleBriefSurfacesAreAbsentWithoutABriefBackend(t *testing.T) {
 	assert := assert.New(t)
 	model := peopleBriefModel(&fakePeopleBackend{}, nil)
 
-	view := stripANSI(model.renderView())
+	view := tuitest.StripANSI(model.renderView())
 	assert.NotContains(view, "Last time we talked")
 
 	model, cmd := sendKey(t, model, key('b'))
@@ -698,7 +698,7 @@ func TestPeopleBriefSurfacesAreAbsentWithoutABriefBackend(t *testing.T) {
 func TestPeopleHelpListsTheBriefKeys(t *testing.T) {
 	model := peopleBriefModel(&fakePeopleBriefBackend{fakePeopleBackend: &fakePeopleBackend{}}, testPersonBrief())
 	model, _ = sendKey(t, model, key('?'))
-	help := stripANSI(model.renderView())
+	help := tuitest.StripANSI(model.renderView())
 	assert.Contains(t, help, "Brief structured view")
 	assert.Contains(t, help, "Brief commands")
 }

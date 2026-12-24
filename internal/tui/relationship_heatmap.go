@@ -9,6 +9,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"go.kenn.io/msgvault/internal/identityindex"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/tui/render"
 )
 
 const relationshipHeatCellWidth = 2
@@ -19,7 +20,7 @@ type relationshipHeatPanel struct {
 }
 
 func relationshipHeatCell(
-	styles tuiStyles, level identityindex.HeatLevel, future, noColor bool,
+	styles render.Styles, level identityindex.HeatLevel, future, noColor bool,
 ) string {
 	if future {
 		return strings.Repeat(" ", relationshipHeatCellWidth)
@@ -29,7 +30,7 @@ func relationshipHeatCell(
 		glyphs := [...]string{"· ", "░ ", "▒ ", "▓ ", "█ "}
 		return glyphs[index]
 	}
-	return styles.relationshipHeat[index].Render("■ ")
+	return styles.RelationshipHeat[index].Render("■ ")
 }
 
 func relationshipHeatLevelIndex(level identityindex.HeatLevel) int {
@@ -50,7 +51,7 @@ func relationshipHeatLevelIndex(level identityindex.HeatLevel) int {
 func relationshipHeatmapLines(
 	calendar *query.RelationshipCalendarResponse,
 	width int,
-	styles tuiStyles,
+	styles render.Styles,
 	noColor bool,
 ) []string {
 	if calendar == nil {
@@ -118,7 +119,7 @@ func relationshipHeatPanelWidth(panel relationshipHeatPanel) int {
 func relationshipHeatPanelLines(
 	calendar *query.RelationshipCalendarResponse,
 	panel relationshipHeatPanel,
-	styles tuiStyles,
+	styles render.Styles,
 	noColor bool,
 ) []string {
 	gridStart := previousSunday(panel.start)
@@ -167,9 +168,9 @@ func relationshipAlignedLine(left, right string, width int) string {
 	gap := width - leftWidth - rightWidth
 	if gap < 1 {
 		if right == "" {
-			return truncateToWidth(left, width)
+			return render.TruncateToWidth(left, width)
 		}
-		return truncateToWidth(left+" "+right, width)
+		return render.TruncateToWidth(left+" "+right, width)
 	}
 	return left + strings.Repeat(" ", gap) + right
 }

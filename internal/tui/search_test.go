@@ -418,7 +418,7 @@ func TestSemanticSearchNotEnabledNamesSetupCommand(t *testing.T) {
 			assert.Equal(t, modalError, model.modal)
 			var visible []string
 			for line := range strings.SplitSeq(model.View().Content, "\n") {
-				visible = append(visible, stripANSI(ansi.Truncate(line, tc.width, "")))
+				visible = append(visible, tuitest.StripANSI(ansi.Truncate(line, tc.width, "")))
 			}
 			screen := strings.Join(visible, "\n")
 			assert.Contains(t, screen, "vector search not enabled")
@@ -478,7 +478,7 @@ func TestLiveSearchErrorShowsBesideOpenSearchBar(t *testing.T) {
 			updated, _ := model.Update(searchResultsMsg{requestID: 1, query: "inv", searchMode: mode, err: errors.New("daemon unavailable")})
 			model = asModel(t, updated)
 			assert.Equal(t, modalNone, model.modal)
-			assert.Contains(t, stripANSI(model.View().Content), "daemon unavailable", "an empty list must not read as no matches")
+			assert.Contains(t, tuitest.StripANSI(model.View().Content), "daemon unavailable", "an empty list must not read as no matches")
 		})
 	}
 }
@@ -510,7 +510,7 @@ func TestLiveSearchErrorStaysVisibleBesideSearchBar(t *testing.T) {
 			updated, _ := model.Update(model.loadSearch("invoice")())
 			model = asModel(t, updated)
 			require.NotEmpty(t, model.inlineSearchError)
-			screen := stripANSI(model.View().Content)
+			screen := tuitest.StripANSI(model.View().Content)
 			assert.Contains(t, screen, "msgvault setup providers")
 			assert.Contains(t, screen, "/> invoice", "the typed query stays on screen")
 			if tc.level == levelMessageList {
@@ -524,7 +524,7 @@ func TestLiveSearchErrorStaysVisibleBesideSearchBar(t *testing.T) {
 				}
 			}
 			require.NotEmpty(t, errText, "the error sits right after the typed query")
-			assert.Contains(t, model.View().Content, model.styles.err.Render(errText), "the error uses the error style")
+			assert.Contains(t, model.View().Content, model.styles.Err.Render(errText), "the error uses the error style")
 		})
 	}
 }
@@ -2169,7 +2169,7 @@ func TestFailedSearchDoesNotReportZeroResults(t *testing.T) {
 	model = asModel(t, updated)
 	require.Equal(t, modalNone, model.modal)
 
-	screen := stripANSI(model.View().Content)
+	screen := tuitest.StripANSI(model.View().Content)
 	assert.Contains(t, screen, `"trip photos"`)
 	assert.NotContains(t, screen, "0 results", "the search failed rather than matching nothing")
 	assert.NotContains(t, screen, "No results found", "the search failed rather than matching nothing")

@@ -166,7 +166,7 @@ func TestPeopleCompletionPanelRendersTypeSourceAndErrorsWithoutHidingDirectory(t
 	}
 	model.peopleState.completionErr = errors.New("completion unavailable")
 
-	view := stripANSI(model.renderPeopleView())
+	view := tuitest.StripANSI(model.renderPeopleView())
 	assert.Contains(view, "Directory Person")
 	assert.Contains(view, "Alice Example")
 	assert.Contains(view, "organization")
@@ -191,7 +191,7 @@ func TestPeopleCompletionPanelKeepsLastSelectionVisibleAndJKRemainText(t *testin
 	}
 	model.peopleState.completionCursor = 7
 
-	view := stripANSI(model.renderPeopleView())
+	view := tuitest.StripANSI(model.renderPeopleView())
 	assert.Contains(t, view, "handle-8")
 	assert.NotContains(t, view, "handle-1")
 

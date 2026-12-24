@@ -7,6 +7,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 	"go.kenn.io/msgvault/internal/textutil"
+	"go.kenn.io/msgvault/internal/tui/render"
 )
 
 const (
@@ -33,16 +34,16 @@ func (m Model) mainSettingsParts() (string, string, string, int) {
 	if m.settings.status != "" {
 		status := textutil.SanitizeTerminalMultiline(m.settings.status)
 		if m.settings.statusIsError {
-			status = m.styles.err.Render(status)
+			status = m.styles.Err.Render(status)
 		} else {
-			status = m.styles.flash.Render(status)
+			status = m.styles.Flash.Render(status)
 		}
 		lines = append(lines, status)
 	}
 	if m.settings.restarting {
-		lines = append(lines, m.styles.flash.Render(settingsRestartingNotice))
+		lines = append(lines, m.styles.Flash.Render(settingsRestartingNotice))
 	} else if m.settingsRestartPending() {
-		lines = append(lines, m.styles.flash.Render(m.settingsRestartNoticeText()))
+		lines = append(lines, m.styles.Flash.Render(m.settingsRestartNoticeText()))
 	}
 	if status := m.settings.peopleInferenceStatus; status != nil {
 		configured := textutil.SanitizeTerminal(status.Configured)
@@ -53,15 +54,15 @@ func (m Model) mainSettingsParts() (string, string, string, int) {
 		if running == "" {
 			running = "none"
 		}
-		lines = append(lines, strings.Join(wrapText("People inference: "+configured+" · Running: "+running, max(m.width, 20)), "\n"))
+		lines = append(lines, strings.Join(render.WrapText("People inference: "+configured+" · Running: "+running, max(m.width, 20)), "\n"))
 		if status.ConfiguredFingerprint != "" {
-			lines = append(lines, strings.Join(wrapText("Profile fingerprint: "+textutil.SanitizeTerminal(status.ConfiguredFingerprint), max(m.width, 20)), "\n"))
+			lines = append(lines, strings.Join(render.WrapText("Profile fingerprint: "+textutil.SanitizeTerminal(status.ConfiguredFingerprint), max(m.width, 20)), "\n"))
 		}
 	}
 	if m.settings.loading {
-		return m.styles.titleBar.Render(title), strings.Join(append(lines, m.styles.loading.Render("Loading settings…")), "\n"), "[Esc] Back", 0
+		return m.styles.TitleBar.Render(title), strings.Join(append(lines, m.styles.Loading.Render("Loading settings…")), "\n"), "[Esc] Back", 0
 	}
-	titleBar := m.styles.titleBar.Render(title)
+	titleBar := m.styles.TitleBar.Render(title)
 	actions := m.settingsFooter()
 	if m.settings.restarting {
 		actions = "[Ctrl+C] Quit"
@@ -105,7 +106,7 @@ func (m Model) mainSettingsParts() (string, string, string, int) {
 
 func (m Model) renderSettingsCategories(width, height int) string {
 	var sb strings.Builder
-	sb.WriteString(m.styles.tableHeader.Render("Categories"))
+	sb.WriteString(m.styles.TableHeader.Render("Categories"))
 	sb.WriteString("\n")
 	if len(m.settings.groups) == 0 {
 		sb.WriteString("No terminal settings available")
@@ -127,9 +128,9 @@ func (m Model) renderSettingsCategories(width, height int) string {
 		if label == "" {
 			label = settingsGroupLabel(group.ID)
 		}
-		line := truncateRunes(cursor+label, max(width-1, 1))
+		line := render.TruncateRunes(cursor+label, max(width-1, 1))
 		if i == m.settings.groupCursor {
-			line = m.styles.cursorRow.Render(padRight(line, max(width-1, 1)))
+			line = m.styles.CursorRow.Render(render.PadRight(line, max(width-1, 1)))
 		}
 		sb.WriteString(line)
 		if i+1 < end {
@@ -147,7 +148,7 @@ func (m Model) renderSettingsFields(width, height int) string {
 			groupLabel = textutil.SanitizeTerminal(label)
 		}
 	}
-	sb.WriteString(m.styles.tableHeader.Render(groupLabel))
+	sb.WriteString(m.styles.TableHeader.Render(groupLabel))
 	sb.WriteString("\n")
 
 	fields := m.settings.currentFields()
@@ -180,10 +181,10 @@ func (m Model) renderSettingsFields(width, height int) string {
 		}
 		value := m.settingsFieldValue(field)
 		labelWidth := max(min(width/2, 34), 12)
-		line := fmt.Sprintf("%s%s %-*s %s", cursor, dirty, labelWidth, truncateRunes(label, labelWidth), value)
-		line = truncateRunes(line, max(width-1, 1))
+		line := fmt.Sprintf("%s%s %-*s %s", cursor, dirty, labelWidth, render.TruncateRunes(label, labelWidth), value)
+		line = render.TruncateRunes(line, max(width-1, 1))
 		if i == m.settings.rowCursor {
-			line = m.styles.cursorRow.Render(padRight(line, max(width-1, 1)))
+			line = m.styles.CursorRow.Render(render.PadRight(line, max(width-1, 1)))
 		}
 		sb.WriteString(line)
 		sb.WriteString("\n")
@@ -204,7 +205,7 @@ func settingsFieldDetail(selected SettingField, width int) string {
 	var sb strings.Builder
 	description := textutil.SanitizeTerminalMultiline(selected.Description)
 	if description != "" {
-		sb.WriteString(truncateRunes(description, max(width-1, 1)))
+		sb.WriteString(render.TruncateRunes(description, max(width-1, 1)))
 		sb.WriteString("\n")
 	}
 	_, _ = fmt.Fprintf(&sb, "Key: %s\n", textutil.SanitizeTerminal(selected.Key))
@@ -313,7 +314,7 @@ func (m Model) settingsRestartNoticeText() string {
 	case s.dirty() && !s.peopleControls.active && !s.codex.active:
 		notice = settingsRestartSaveFirst
 	}
-	return strings.Join(wrapText(notice, max(m.width, 20)), "\n")
+	return strings.Join(render.WrapText(notice, max(m.width, 20)), "\n")
 }
 
 func (m Model) settingsRestartAction() string {

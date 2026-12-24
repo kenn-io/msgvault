@@ -977,7 +977,7 @@ func TestPeopleInboxListsKeepDeepSelectionVisibleAtConstrainedHeight(t *testing.
 
 			assert.Equal(t, 5, model.peopleState.cursor)
 			assert.Equal(t, 4, model.peopleState.scrollOffset)
-			assert.Contains(t, stripANSI(model.renderPeopleView()), tt.want)
+			assert.Contains(t, tuitest.StripANSI(model.renderPeopleView()), tt.want)
 		})
 	}
 }
@@ -1012,7 +1012,7 @@ func TestPeopleInboxBackRestoresVisibleSourceAtConstrainedHeight(t *testing.T) {
 	assert.Equal(peopleLevelInboxSources, model.peopleState.level)
 	assert.Equal(5, model.peopleState.cursor)
 	assert.Equal(4, model.peopleState.scrollOffset)
-	assert.Contains(stripANSI(model.renderPeopleView()), "▶ Network 5")
+	assert.Contains(tuitest.StripANSI(model.renderPeopleView()), "▶ Network 5")
 }
 
 func TestPeopleInboxTabLeaveSettlesPendingLoadAndReentryStartsFresh(t *testing.T) {

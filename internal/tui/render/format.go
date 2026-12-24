@@ -1,4 +1,4 @@
-package tui
+package render
 
 import (
 	"fmt"
@@ -13,10 +13,10 @@ import (
 	"go.kenn.io/msgvault/internal/search"
 )
 
-// highlightTerms applies highlight styling to all occurrences of search terms in text.
+// HighlightTerms applies highlight styling to all occurrences of search terms in text.
 // Terms are extracted from a search query string using search.ParseOR().
 // Highlighting is case-insensitive. Returns the original text with ANSI highlight codes.
-func highlightTerms(text, searchQuery string) string {
+func HighlightTerms(text, searchQuery string) string {
 	if searchQuery == "" || text == "" {
 		return text
 	}
@@ -50,7 +50,7 @@ func extractSearchTerms(queryStr string) []string {
 	return filtered
 }
 
-type highlightInterval struct{ start, end int }
+type HighlightInterval struct{ Start, End int }
 
 // applyHighlight wraps all case-insensitive occurrences of any term in text
 // with highlightStyle. Matches are located in ANSI-free text, then styling is
@@ -59,24 +59,24 @@ func applyHighlight(text string, terms []string) string {
 	if len(terms) == 0 {
 		return text
 	}
-	return applyIntervals(text, findHighlightIntervals(ansi.Strip(text), terms), -1)
+	return ApplyIntervals(text, findHighlightIntervals(ansi.Strip(text), terms), -1)
 }
 
-// applyIntervals styles the given sorted, non-overlapping rune ranges of
+// ApplyIntervals styles the given sorted, non-overlapping rune ranges of
 // text's printable characters. intervals[current] gets currentMatchStyle; pass -1
 // for none.
-func applyIntervals(text string, intervals []highlightInterval, current int) string {
+func ApplyIntervals(text string, intervals []HighlightInterval, current int) string {
 	if len(intervals) == 0 {
 		return text
 	}
 
 	marker := "\x00"
-	styledMarker := highlightStyle.Render(marker)
+	styledMarker := HighlightStyle.Render(marker)
 	prefix, suffix, found := strings.Cut(styledMarker, marker)
 	if !found || prefix == "" {
 		return text
 	}
-	currentPrefix, _, _ := strings.Cut(currentMatchStyle.Render(marker), marker)
+	currentPrefix, _, _ := strings.Cut(CurrentMatchStyle.Render(marker), marker)
 
 	var result strings.Builder
 	var sgrHistory strings.Builder
@@ -112,13 +112,13 @@ func applyIntervals(text string, intervals []highlightInterval, current int) str
 		}
 
 		for _, char := range plainSequence {
-			if intervalIndex < len(intervals) && visibleRune == intervals[intervalIndex].start {
+			if intervalIndex < len(intervals) && visibleRune == intervals[intervalIndex].Start {
 				result.WriteString(opening())
 				inHighlight = true
 			}
 			result.WriteRune(char)
 			visibleRune++
-			if intervalIndex < len(intervals) && visibleRune == intervals[intervalIndex].end {
+			if intervalIndex < len(intervals) && visibleRune == intervals[intervalIndex].End {
 				result.WriteString(suffix)
 				result.WriteString(sgrHistory.String())
 				inHighlight = false
@@ -137,11 +137,11 @@ func applyIntervals(text string, intervals []highlightInterval, current int) str
 // findHighlightIntervals returns merged [start, end) rune offsets in plain
 // text. Rune offsets avoid byte-index mismatches when Unicode case folding
 // changes encoded length.
-func findHighlightIntervals(text string, terms []string) []highlightInterval {
+func findHighlightIntervals(text string, terms []string) []HighlightInterval {
 	lowerRunes := []rune(strings.ToLower(text))
-	var intervals []highlightInterval
+	var intervals []HighlightInterval
 	for _, term := range terms {
-		intervals = append(intervals, termIntervals(lowerRunes, []rune(strings.ToLower(term)))...)
+		intervals = append(intervals, TermIntervals(lowerRunes, []rune(strings.ToLower(term)))...)
 	}
 	if len(intervals) == 0 {
 		return nil
@@ -149,16 +149,16 @@ func findHighlightIntervals(text string, terms []string) []highlightInterval {
 	// Sort and merge overlapping intervals
 	// Simple insertion sort since we expect few intervals
 	for i := 1; i < len(intervals); i++ {
-		for j := i; j > 0 && intervals[j].start < intervals[j-1].start; j-- {
+		for j := i; j > 0 && intervals[j].Start < intervals[j-1].Start; j-- {
 			intervals[j], intervals[j-1] = intervals[j-1], intervals[j]
 		}
 	}
-	merged := []highlightInterval{intervals[0]}
+	merged := []HighlightInterval{intervals[0]}
 	for _, iv := range intervals[1:] {
 		last := &merged[len(merged)-1]
-		if iv.start <= last.end {
-			if iv.end > last.end {
-				last.end = iv.end
+		if iv.Start <= last.End {
+			if iv.End > last.End {
+				last.End = iv.End
 			}
 		} else {
 			merged = append(merged, iv)
@@ -167,25 +167,25 @@ func findHighlightIntervals(text string, terms []string) []highlightInterval {
 	return merged
 }
 
-// termIntervals returns each non-overlapping occurrence of term in text. Both
+// TermIntervals returns each non-overlapping occurrence of term in text. Both
 // must already be lower case.
-func termIntervals(text, term []rune) []highlightInterval {
+func TermIntervals(text, term []rune) []HighlightInterval {
 	tLen := len(term)
 	if tLen == 0 {
 		return nil
 	}
-	var intervals []highlightInterval
+	var intervals []HighlightInterval
 	for i := 0; i <= len(text)-tLen; i++ {
 		if slices.Equal(text[i:i+tLen], term) {
-			intervals = append(intervals, highlightInterval{i, i + tLen})
+			intervals = append(intervals, HighlightInterval{i, i + tLen})
 			i += tLen - 1 // skip past this match
 		}
 	}
 	return intervals
 }
 
-// formatBytes formats a byte count as a human-readable string (e.g., "1.5 KB").
-func formatBytes(bytes int64) string {
+// FormatBytes formats a byte count as a human-readable string (e.g., "1.5 KB").
+func FormatBytes(bytes int64) string {
 	if bytes == 0 {
 		return "-"
 	}
@@ -201,8 +201,8 @@ func formatBytes(bytes int64) string {
 	return fmt.Sprintf("%.1f %cB", float64(bytes)/float64(div), "KMGTPE"[exp])
 }
 
-// formatCount formats a count as a human-readable string (e.g., "1.5K", "2.3M").
-func formatCount(n int64) string {
+// FormatCount formats a count as a human-readable string (e.g., "1.5K", "2.3M").
+func FormatCount(n int64) string {
 	if n < 1000 {
 		return strconv.FormatInt(n, 10)
 	}
@@ -212,9 +212,9 @@ func formatCount(n int64) string {
 	return fmt.Sprintf("%.1fM", float64(n)/1000000)
 }
 
-// padRight pads a string with spaces to fill width terminal cells.
+// PadRight pads a string with spaces to fill width terminal cells.
 // Uses lipgloss.Width to correctly handle ANSI codes and full-width characters.
-func padRight(s string, width int) string {
+func PadRight(s string, width int) string {
 	sw := lipgloss.Width(s)
 	if sw >= width {
 		// Use ANSI-aware truncation
@@ -223,12 +223,12 @@ func padRight(s string, width int) string {
 	return s + strings.Repeat(" ", width-sw)
 }
 
-// truncateRunes truncates a string to fit within maxWidth terminal cells.
+// TruncateRunes truncates a string to fit within maxWidth terminal cells.
 // Uses runewidth to correctly handle full-width characters (CJK, emoji, etc.)
 // that occupy 2 terminal cells but count as 1 rune.
 // Also sanitizes the string by removing newlines and other control characters
 // that could break the display layout.
-func truncateRunes(s string, maxWidth int) string {
+func TruncateRunes(s string, maxWidth int) string {
 	// Remove newlines and carriage returns that could break layout
 	s = strings.ReplaceAll(s, "\n", " ")
 	s = strings.ReplaceAll(s, "\r", "")
@@ -244,8 +244,8 @@ func truncateRunes(s string, maxWidth int) string {
 	return runewidth.Truncate(s, maxWidth, "...")
 }
 
-// formatAddresses formats a slice of addresses as a comma-separated string.
-func formatAddresses(addrs []query.Address) string {
+// FormatAddresses formats a slice of addresses as a comma-separated string.
+func FormatAddresses(addrs []query.Address) string {
 	parts := make([]string, 0, len(addrs))
 	for _, addr := range addrs {
 		if addr.Name != "" {
@@ -257,9 +257,9 @@ func formatAddresses(addrs []query.Address) string {
 	return strings.Join(parts, ", ")
 }
 
-// wrapText wraps text to fit within width terminal cells.
+// WrapText wraps text to fit within width terminal cells.
 // Uses runewidth to correctly handle full-width characters (CJK, emoji, etc.)
-func wrapText(text string, width int) []string {
+func WrapText(text string, width int) []string {
 	if width <= 0 {
 		width = 80
 	}
@@ -317,15 +317,15 @@ func wrapText(text string, width int) []string {
 	return result
 }
 
-// truncateToWidth returns the prefix of s that fits within maxWidth visual columns.
+// TruncateToWidth returns the prefix of s that fits within maxWidth visual columns.
 // Uses ANSI-aware truncation to preserve escape sequences.
-func truncateToWidth(s string, maxWidth int) string {
+func TruncateToWidth(s string, maxWidth int) string {
 	return ansi.Truncate(s, maxWidth, "")
 }
 
-// skipToWidth returns the suffix of s starting after skipWidth visual columns.
+// SkipToWidth returns the suffix of s starting after skipWidth visual columns.
 // Uses ANSI-aware cutting to preserve escape sequences.
-func skipToWidth(s string, skipWidth int) string {
+func SkipToWidth(s string, skipWidth int) string {
 	// Cut from skipWidth to a large number (beyond any reasonable line width)
 	return ansi.Cut(s, skipWidth, 10000)
 }

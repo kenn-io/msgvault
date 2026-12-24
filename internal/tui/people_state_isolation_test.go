@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/tui/actions"
+	"go.kenn.io/msgvault/internal/tui/tuitest"
 )
 
 func cycleToMode(t *testing.T, model Model, target tuiMode) Model {
@@ -376,7 +377,7 @@ func TestResizeReflowsAllSharedMessageDetailOwners(t *testing.T) {
 			assert.NotEmpty(model.detailSearchMatches)
 			assert.LessOrEqual(model.detailScroll,
 				max(model.detailLineCount-model.detailPageSize(), 0))
-			assert.Contains(stripANSI(test.render(model)), "needle")
+			assert.Contains(tuitest.StripANSI(test.render(model)), "needle")
 		})
 	}
 }
@@ -410,7 +411,7 @@ func TestResizeReflowsPeopleMeetingDetail(t *testing.T) {
 	assert.NotEmpty(model.meetingState.detailSearchMatches)
 	assert.LessOrEqual(model.meetingState.detailScroll,
 		max(len(model.meetingDetailLines())-model.detailPageSize(), 0))
-	assert.Contains(stripANSI(model.renderPeopleView()), "needle")
+	assert.Contains(tuitest.StripANSI(model.renderPeopleView()), "needle")
 }
 
 func TestResizeReflowsParkedPeopleReadersBeforeReentry(t *testing.T) {
@@ -446,7 +447,7 @@ func TestResizeReflowsParkedPeopleReadersBeforeReentry(t *testing.T) {
 		assert.NotEmpty(model.detailSearchMatches)
 		assert.LessOrEqual(model.detailScroll,
 			max(model.detailLineCount-model.detailPageSize(), 0))
-		assert.Contains(stripANSI(model.renderPeopleView()), "needle")
+		assert.Contains(tuitest.StripANSI(model.renderPeopleView()), "needle")
 	})
 
 	t.Run("meeting", func(t *testing.T) {
@@ -479,6 +480,6 @@ func TestResizeReflowsParkedPeopleReadersBeforeReentry(t *testing.T) {
 		assert.NotEmpty(model.meetingState.detailSearchMatches)
 		assert.LessOrEqual(model.meetingState.detailScroll,
 			max(len(model.meetingDetailLines())-model.detailPageSize(), 0))
-		assert.Contains(stripANSI(model.renderPeopleView()), "needle")
+		assert.Contains(tuitest.StripANSI(model.renderPeopleView()), "needle")
 	})
 }

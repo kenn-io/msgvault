@@ -10,6 +10,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/tui/tuitest"
 )
 
 func TestSettingsCodexConfigConflictRequiresFreshCheck(t *testing.T) {
@@ -26,7 +27,7 @@ func TestSettingsCodexConfigConflictRequiresFreshCheck(t *testing.T) {
 	assert.Equal("profile", model.settings.codex.stage)
 	assert.Empty(model.settings.codex.disclosure.Fingerprint)
 	assert.False(model.settings.codex.consented)
-	assert.Contains(stripANSI(model.renderView()), "Run synthetic check")
+	assert.Contains(tuitest.StripANSI(model.renderView()), "Run synthetic check")
 }
 
 func TestSettingsCodexCollectsPolicyBeforeStartingDeviceLogin(t *testing.T) {
@@ -36,13 +37,13 @@ func TestSettingsCodexCollectsPolicyBeforeStartingDeviceLogin(t *testing.T) {
 	backend := &fakePeopleInferenceBackend{loads: []SettingsSnapshot{settingsFixture()}}
 	model := loadedSettingsModelWithBackend(t, &backend.fakeSettingsBackend)
 	model.settingsBackend = backend
-	assert.Contains(stripANSI(model.renderView()), "[p] People inference")
+	assert.Contains(tuitest.StripANSI(model.renderView()), "[p] People inference")
 	model, start := sendKey(t, model, key('p'))
 	assert.Nil(start)
-	assert.Contains(stripANSI(model.renderView()), "Codex profile setup")
+	assert.Contains(tuitest.StripANSI(model.renderView()), "Codex profile setup")
 	model, start = sendKey(t, model, keyEnter())
 	assert.Nil(start)
-	assert.Contains(stripANSI(model.renderView()), "complete the profile policy")
+	assert.Contains(tuitest.StripANSI(model.renderView()), "complete the profile policy")
 
 	model = setCodexSetupField(t, model, '1', "codex-custom")
 	model, _ = sendKey(t, model, key('c'))
@@ -53,10 +54,10 @@ func TestSettingsCodexCollectsPolicyBeforeStartingDeviceLogin(t *testing.T) {
 	model = setCodexSetupField(t, model, '5', "operator assertion: no training")
 	model, start = sendKey(t, model, keyEnter())
 	require.NotNil(start)
-	assert.Contains(stripANSI(model.renderView()), "Starting Codex sign-in")
+	assert.Contains(tuitest.StripANSI(model.renderView()), "Starting Codex sign-in")
 	model = sendSettingsMsg(t, model, start())
 	assert.Equal("codex-custom", backend.startedProfile)
-	assert.Contains(stripANSI(model.renderView()), "Waiting for sign-in")
+	assert.Contains(tuitest.StripANSI(model.renderView()), "Waiting for sign-in")
 }
 
 func setCodexSetupField(t *testing.T, model Model, shortcut rune, value string) Model {
@@ -105,7 +106,7 @@ func TestSettingsCodexJourneyRequiresCheckAndConsent(t *testing.T) {
 	require.NotNil(start)
 	assert.Contains(model.renderView(), "Starting Codex sign-in")
 	model = sendSettingsMsg(t, model, start())
-	view := stripANSI(model.renderView())
+	view := tuitest.StripANSI(model.renderView())
 	assert.Contains(view, "https://example.test/device")
 	assert.Contains(view, "ABCD-EFGH")
 	assert.Contains(view, "12:05 UTC")
@@ -117,10 +118,10 @@ func TestSettingsCodexJourneyRequiresCheckAndConsent(t *testing.T) {
 	model = asModel(t, updated)
 	require.NotNil(models)
 	model = sendSettingsMsg(t, model, models())
-	assert.Contains(stripANSI(model.renderView()), "codex-model-a")
+	assert.Contains(tuitest.StripANSI(model.renderView()), "codex-model-a")
 	model, _ = sendKey(t, model, key('j'))
 	model, _ = sendKey(t, model, key('e'))
-	assert.Contains(stripANSI(model.renderView()), "high")
+	assert.Contains(tuitest.StripANSI(model.renderView()), "high")
 	model, save := sendKey(t, model, keyEnter())
 	require.NotNil(save)
 	model = sendSettingsMsg(t, model, save())
@@ -133,15 +134,15 @@ func TestSettingsCodexJourneyRequiresCheckAndConsent(t *testing.T) {
 
 	model, selectBeforeCheck := sendKey(t, model, key('s'))
 	assert.Nil(selectBeforeCheck)
-	assert.Contains(stripANSI(model.renderView()), "synthetic check")
+	assert.Contains(tuitest.StripANSI(model.renderView()), "synthetic check")
 	model, check := sendKey(t, model, key('c'))
 	require.NotNil(check)
 	model = sendSettingsMsg(t, model, check())
 	assert.Equal("codex-profile", backend.checkedProfile)
-	assert.Contains(stripANSI(model.renderView()), backend.check.Text)
+	assert.Contains(tuitest.StripANSI(model.renderView()), backend.check.Text)
 	model, selectBeforeConsent := sendKey(t, model, key('s'))
 	assert.Nil(selectBeforeConsent)
-	assert.Contains(stripANSI(model.renderView()), "consent")
+	assert.Contains(tuitest.StripANSI(model.renderView()), "consent")
 	model, consent := sendKey(t, model, key('a'))
 	require.NotNil(consent)
 	model = sendSettingsMsg(t, model, consent())
@@ -151,12 +152,12 @@ func TestSettingsCodexJourneyRequiresCheckAndConsent(t *testing.T) {
 	require.NotNil(selectProfile)
 	model = sendSettingsMsg(t, model, selectProfile())
 	assert.Equal("codex-profile", backend.selectedProfile)
-	assert.Contains(stripANSI(model.renderView()), "previous-profile")
-	assert.Contains(stripANSI(model.renderView()), "Restart")
+	assert.Contains(tuitest.StripANSI(model.renderView()), "previous-profile")
+	assert.Contains(tuitest.StripANSI(model.renderView()), "Restart")
 	model, refresh := sendKey(t, model, key('r'))
 	require.NotNil(refresh)
 	model = sendSettingsMsg(t, model, refresh())
-	view = stripANSI(model.renderView())
+	view = tuitest.StripANSI(model.renderView())
 	assert.Contains(view, "codex-profile")
 	assert.Contains(view, "previous-profile")
 	assert.Contains(view, "Restart")
@@ -165,7 +166,7 @@ func TestSettingsCodexJourneyRequiresCheckAndConsent(t *testing.T) {
 	if cancel != nil {
 		_ = cancel()
 	}
-	view = stripANSI(model.renderView())
+	view = tuitest.StripANSI(model.renderView())
 	assert.Contains(view, "People inference: codex-profile")
 	assert.Contains(view, "Running: previous-profile")
 	assert.Contains(view, "Restart")
@@ -216,12 +217,12 @@ func TestSettingsCodexEmptyModelListCanRetry(t *testing.T) {
 	model, poll := sendKey(t, model, key('r'))
 	updated, models := model.Update(poll())
 	model = sendSettingsMsg(t, asModel(t, updated), models())
-	assert.Contains(stripANSI(model.renderView()), "No Codex models available")
+	assert.Contains(tuitest.StripANSI(model.renderView()), "No Codex models available")
 	model, retry := sendKey(t, model, key('m'))
 	require.NotNil(retry)
 	backend.models = []CodexModelChoice{{ID: "codex-model-a", DefaultReasoningEffort: "medium", ReasoningEfforts: []string{"medium"}}}
 	model = sendSettingsMsg(t, model, retry())
-	assert.Contains(stripANSI(model.renderView()), "codex-model-a")
+	assert.Contains(tuitest.StripANSI(model.renderView()), "codex-model-a")
 }
 
 func TestSettingsCodexPollFailureCanRetryPendingLogin(t *testing.T) {
@@ -245,7 +246,7 @@ func TestSettingsCodexPollFailureCanRetryPendingLogin(t *testing.T) {
 	updated, nextPoll := model.Update(poll())
 	model = asModel(t, updated)
 	require.NotNil(nextPoll)
-	view := stripANSI(model.renderView())
+	view := tuitest.StripANSI(model.renderView())
 	require.Contains(view, "https://example.test/device")
 	assert.Contains(view, "RETRY-CODE")
 	assert.Contains(view, "temporary gateway timeout")
@@ -258,7 +259,7 @@ func TestSettingsCodexPollFailureCanRetryPendingLogin(t *testing.T) {
 	model = asModel(t, updated)
 	assert.Equal("session-retry", backend.polledSession)
 	require.NotNil(nextPoll)
-	view = stripANSI(model.renderView())
+	view = tuitest.StripANSI(model.renderView())
 	assert.Contains(view, "RETRY-CODE")
 	assert.NotContains(view, "temporary gateway timeout")
 
@@ -269,7 +270,7 @@ func TestSettingsCodexPollFailureCanRetryPendingLogin(t *testing.T) {
 	model = asModel(t, updated)
 	require.NotNil(models)
 	model = sendSettingsMsg(t, model, models())
-	assert.Contains(stripANSI(model.renderView()), "codex-model-a")
+	assert.Contains(tuitest.StripANSI(model.renderView()), "codex-model-a")
 }
 
 func TestSettingsCodexEscapeCancelsInFlightPoll(t *testing.T) {
@@ -315,11 +316,11 @@ func TestSettingsCodexEscapeCancelsAndIgnoresLateLogin(t *testing.T) {
 	model = sendSettingsMsg(t, model, start())
 	model, cancel := sendKey(t, model, keyEsc())
 	require.NotNil(cancel)
-	assert.NotContains(stripANSI(model.renderView()), "session-2")
+	assert.NotContains(tuitest.StripANSI(model.renderView()), "session-2")
 	_ = cancel()
 	assert.Equal("session-2", backend.cancelled)
 	model = sendSettingsMsg(t, model, codexLoginStartedMsg{login: backend.login, requestID: 1})
-	assert.NotContains(stripANSI(model.renderView()), "Starting Codex sign-in")
+	assert.NotContains(tuitest.StripANSI(model.renderView()), "Starting Codex sign-in")
 	updated, lateCancel := model.Update(codexLoginStartedMsg{login: CodexDeviceLogin{SessionID: "late-session"}, requestID: 1})
 	asModel(t, updated)
 	require.NotNil(lateCancel)
@@ -336,10 +337,10 @@ func TestSettingsCodexNarrowViewAndCtrlCCancel(t *testing.T) {
 	model := loadedSettingsModelWithBackend(t, &backend.fakeSettingsBackend)
 	model.settingsBackend = backend
 	model = resizeModel(t, model, 42, 20)
-	assert.Contains(stripANSI(model.renderView()), "People inference")
+	assert.Contains(tuitest.StripANSI(model.renderView()), "People inference")
 	model, start := startConfiguredCodex(t, model)
 	model = sendSettingsMsg(t, model, start())
-	view := stripANSI(model.renderView())
+	view := tuitest.StripANSI(model.renderView())
 	assert.Contains(strings.ReplaceAll(view, "\n", ""), longURL)
 	assert.Contains(view, "ABCD-EFGH")
 	_, cancel := sendKey(t, model, tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
@@ -353,10 +354,10 @@ func TestSettingsHidesPeopleInferenceUntilBackendIsWired(t *testing.T) {
 	assert := assert.New(t)
 
 	model := loadedSettingsModel(t, settingsFixture())
-	assert.NotContains(stripANSI(model.renderView()), "People inference")
+	assert.NotContains(tuitest.StripANSI(model.renderView()), "People inference")
 	model, command := sendKey(t, model, key('p'))
 	assert.Nil(command)
-	assert.NotContains(stripANSI(model.renderView()), "People inference")
+	assert.NotContains(tuitest.StripANSI(model.renderView()), "People inference")
 }
 
 type fakePeopleInferenceBackend struct {
@@ -448,9 +449,9 @@ func TestSettingsCodexTerminalFailureStopsPolling(t *testing.T) {
 	updated, next := model.Update(poll())
 	model = asModel(t, updated)
 	assert.Nil(next)
-	assert.Contains(stripANSI(model.renderView()), "Sign-in failed")
-	assert.Contains(stripANSI(model.renderView()), "was cancelled")
-	assert.NotContains(stripANSI(model.renderView()), "Waiting for sign-in")
+	assert.Contains(tuitest.StripANSI(model.renderView()), "Sign-in failed")
+	assert.Contains(tuitest.StripANSI(model.renderView()), "was cancelled")
+	assert.NotContains(tuitest.StripANSI(model.renderView()), "Waiting for sign-in")
 }
 
 // codexProfileSaved drives Codex setup to a saved, unselected profile.
@@ -520,7 +521,7 @@ func TestSettingsCodexRefreshCarriesPendingRestartToSettings(t *testing.T) {
 	assert.True(t, model.settings.codex.active, "R restarted before a profile was selected")
 	model, _ = sendKey(t, model, keyEsc())
 
-	assert.Contains(t, stripANSI(model.renderView()), "[R] Restart")
+	assert.Contains(t, tuitest.StripANSI(model.renderView()), "[R] Restart")
 	_, restart := sendKey(t, model, key('R'))
 	require.NotNil(t, restart)
 	restarted, ok := restart().(settingsRestartedMsg)

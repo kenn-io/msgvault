@@ -16,6 +16,7 @@ import (
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/testutil/dbtest"
 	"go.kenn.io/msgvault/internal/tui/actions"
+	"go.kenn.io/msgvault/internal/tui/tuitest"
 )
 
 func TestSelectionToggle(t *testing.T) {
@@ -88,7 +89,7 @@ func TestSelectAllVisibleStopsAtTheLastDrawnRow(t *testing.T) {
 			messages[i].Subject = fmt.Sprintf("subject-%03d", i+1)
 		}
 		model := deletionScopeModel(t, &querytest.MockEngine{}, messages)
-		screen := stripANSI(model.renderView())
+		screen := tuitest.StripANSI(model.renderView())
 		drawn := strings.Count(screen, "subject-")
 		require.Positive(t, drawn)
 
@@ -104,7 +105,7 @@ func TestSelectAllVisibleStopsAtTheLastDrawnRow(t *testing.T) {
 			rows[i] = makeRow(fmt.Sprintf("group-%03d", i+1), 1)
 		}
 		model := NewBuilder().WithRows(rows...).Build()
-		drawn := strings.Count(stripANSI(model.renderView()), "group-")
+		drawn := strings.Count(tuitest.StripANSI(model.renderView()), "group-")
 		require.Positive(t, drawn)
 
 		model = applyAggregateKey(t, model, key('S'))
@@ -114,7 +115,7 @@ func TestSelectAllVisibleStopsAtTheLastDrawnRow(t *testing.T) {
 	t.Run("message list without room for rows", func(t *testing.T) {
 		model := deletionScopeModel(t, &querytest.MockEngine{}, makeMessages(3))
 		model = resizeModel(t, model, 100, 6)
-		require.NotContains(t, stripANSI(model.renderView()), "Subject 1")
+		require.NotContains(t, tuitest.StripANSI(model.renderView()), "Subject 1")
 
 		model = applyMessageListKey(t, model, key('S'))
 		assert.Empty(t, model.selection.messageIDs)
@@ -127,7 +128,7 @@ func TestSelectAllVisibleStopsAtTheLastDrawnRow(t *testing.T) {
 	t.Run("groups without room for rows", func(t *testing.T) {
 		model := NewBuilder().WithRows(makeRow("group-001", 1)).WithGmailIDs("msg1").Build()
 		model = resizeModel(t, model, 100, 6)
-		require.NotContains(t, stripANSI(model.renderView()), "group-")
+		require.NotContains(t, tuitest.StripANSI(model.renderView()), "group-")
 
 		model = applyAggregateKey(t, model, key('S'))
 		assertSelectionCount(t, model, 0)
@@ -153,7 +154,7 @@ func TestSpaceIgnoresACursorRowThatIsNotDrawn(t *testing.T) {
 		}
 		model = resizeModel(t, model, 100, 12)
 		require.Equal(t, 10, model.cursor)
-		require.NotContains(t, stripANSI(model.renderView()), "subject-011")
+		require.NotContains(t, tuitest.StripANSI(model.renderView()), "subject-011")
 
 		model = applyMessageListKey(t, model, key(' '))
 		assert.Empty(t, model.selection.messageIDs)
@@ -174,7 +175,7 @@ func TestSpaceIgnoresACursorRowThatIsNotDrawn(t *testing.T) {
 		}
 		model = resizeModel(t, model, 100, 12)
 		require.Equal(t, 10, model.cursor)
-		require.NotContains(t, stripANSI(model.renderView()), "group-011")
+		require.NotContains(t, tuitest.StripANSI(model.renderView()), "group-011")
 
 		model = applyAggregateKey(t, model, key(' '))
 		assertSelectionCount(t, model, 0)
@@ -534,7 +535,7 @@ func TestUppercaseDReportsNoMatchingDeletableMessages(t *testing.T) {
 
 	assertModal(t, model, modalDeleteResult)
 	assert.Contains(t, model.modalResult, "no deletable messages match the current filter or search")
-	assert.NotContains(t, stripANSI(model.renderDeleteResultModal()), "[r] Retry")
+	assert.NotContains(t, tuitest.StripANSI(model.renderDeleteResultModal()), "[r] Retry")
 }
 
 func TestAllMatchesManifestRecordsMatchScopeInsteadOfStaleSelection(t *testing.T) {

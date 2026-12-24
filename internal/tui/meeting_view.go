@@ -7,6 +7,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/textutil"
+	"go.kenn.io/msgvault/internal/tui/render"
 )
 
 func (m Model) renderMeetingView() string {
@@ -30,7 +31,7 @@ func (m Model) meetingHeaderView() string {
 	if m.meetingState.sourceID != nil {
 		scope = m.meetingSourceLabel(*m.meetingState.sourceID)
 	}
-	line1 := m.styles.titleBar.Render(padRight(
+	line1 := m.styles.TitleBar.Render(render.PadRight(
 		fmt.Sprintf("%s [Meetings] - %s", titleText, scope),
 		max(m.width-2, 0),
 	))
@@ -38,13 +39,13 @@ func (m Model) meetingHeaderView() string {
 	if m.meetingState.level == meetingLevelDetail {
 		breadcrumb += " / "
 		if m.meetingState.detail != nil {
-			breadcrumb += truncateRunes(textutil.SanitizeTerminal(m.meetingState.detail.Subject), 50)
+			breadcrumb += render.TruncateRunes(textutil.SanitizeTerminal(m.meetingState.detail.Subject), 50)
 		} else {
 			breadcrumb += "Loading…"
 		}
 	}
-	line2 := m.styles.stats.Render(fmt.Sprintf(" %s | %d meetings ", breadcrumb, len(m.meetingState.messages)))
-	return line1 + "\n" + padRight(line2, m.width)
+	line2 := m.styles.Stats.Render(fmt.Sprintf(" %s | %d meetings ", breadcrumb, len(m.meetingState.messages)))
+	return line1 + "\n" + render.PadRight(line2, m.width)
 }
 
 func (m Model) meetingSourceLabel(sourceID int64) string {
@@ -114,7 +115,7 @@ func (m Model) meetingListView() string {
 		if len(m.meetingAccounts()) == 0 {
 			message = "No meeting sources configured. Add a provider or import meetings to begin."
 		}
-		content := m.fillScreen(m.styles.normalRow.Render(padRight(message, m.width)))
+		content := m.fillScreen(m.styles.NormalRow.Render(render.PadRight(message, m.width)))
 		if m.modal != modalNone {
 			return m.overlayModal(content)
 		}
@@ -130,35 +131,35 @@ func (m Model) meetingListView() string {
 		organizerWidth, "Organizer",
 		sourceWidth, "Source",
 	)
-	sb.WriteString(m.styles.tableHeader.Render(padRight(header, m.width)))
+	sb.WriteString(m.styles.TableHeader.Render(render.PadRight(header, m.width)))
 	sb.WriteString("\n")
-	sb.WriteString(m.styles.separator.Render(strings.Repeat("─", max(m.width, 0))))
+	sb.WriteString(m.styles.Separator.Render(strings.Repeat("─", max(m.width, 0))))
 	sb.WriteString("\n")
 
 	end := min(m.meetingState.scrollOffset+m.pageSize-1, len(m.meetingState.messages))
 	if len(m.meetingState.messages) == 0 && !m.loading {
-		sb.WriteString(m.styles.normalRow.Render(padRight("   No results found", m.width)))
+		sb.WriteString(m.styles.NormalRow.Render(render.PadRight("   No results found", m.width)))
 		sb.WriteString("\n")
 	}
 	for i := m.meetingState.scrollOffset; i < end; i++ {
 		meeting := m.meetingState.messages[i]
 		indicator := listIndicatorBlank
-		style := m.styles.normalRow
+		style := m.styles.NormalRow
 		if i == m.meetingState.cursor {
 			indicator = "▶  "
-			style = m.styles.cursorRow
+			style = m.styles.CursorRow
 		}
 		organizer := meeting.FromName
 		if organizer == "" {
 			organizer = meeting.FromEmail
 		}
 		row := indicator + fmt.Sprintf("%-*s  %-*s  %-*s  %-*s",
-			dateWidth, truncateRunes(textutil.FormatMessageDate(meeting.SentAt, "2006-01-02 15:04"), dateWidth),
-			titleWidth, truncateRunes(textutil.SanitizeTerminal(meeting.Subject), titleWidth),
-			organizerWidth, truncateRunes(textutil.SanitizeTerminal(organizer), organizerWidth),
-			sourceWidth, truncateRunes(m.meetingSourceLabel(meeting.SourceID), sourceWidth),
+			dateWidth, render.TruncateRunes(textutil.FormatMessageDate(meeting.SentAt, "2006-01-02 15:04"), dateWidth),
+			titleWidth, render.TruncateRunes(textutil.SanitizeTerminal(meeting.Subject), titleWidth),
+			organizerWidth, render.TruncateRunes(textutil.SanitizeTerminal(organizer), organizerWidth),
+			sourceWidth, render.TruncateRunes(m.meetingSourceLabel(meeting.SourceID), sourceWidth),
 		)
-		sb.WriteString(style.Render(padRight(row, m.width)))
+		sb.WriteString(style.Render(render.PadRight(row, m.width)))
 		sb.WriteString("\n")
 	}
 
@@ -167,7 +168,7 @@ func (m Model) meetingListView() string {
 		usedRows = 1
 	}
 	for i := usedRows; i < m.pageSize-1; i++ {
-		sb.WriteString(m.styles.normalRow.Render(strings.Repeat(" ", max(m.width, 0))))
+		sb.WriteString(m.styles.NormalRow.Render(strings.Repeat(" ", max(m.width, 0))))
 		sb.WriteString("\n")
 	}
 	info := ""
@@ -210,8 +211,8 @@ func (m Model) meetingFooterView() string {
 			footer += strings.Repeat(" ", gap) + position
 		}
 	}
-	footer = truncateToWidth(footer, contentWidth)
-	return m.styles.footer.Render(padRight(footer, contentWidth))
+	footer = render.TruncateToWidth(footer, contentWidth)
+	return m.styles.Footer.Render(render.PadRight(footer, contentWidth))
 }
 
 func (m Model) meetingDetailLines() []string {
@@ -230,12 +231,12 @@ func (m Model) meetingDetailLines() []string {
 		lines = append(lines, fmt.Sprintf("Linked message: %d", id))
 	}
 	if len(detail.From) > 0 {
-		lines = append(lines, "Organizer: "+textutil.SanitizeTerminal(formatAddresses(detail.From)))
+		lines = append(lines, "Organizer: "+textutil.SanitizeTerminal(render.FormatAddresses(detail.From)))
 	}
 	attendees := append([]query.Address(nil), detail.To...)
 	attendees = append(attendees, detail.Cc...)
 	if len(attendees) > 0 {
-		lines = append(lines, "Attendees: "+textutil.SanitizeTerminal(formatAddresses(attendees)))
+		lines = append(lines, "Attendees: "+textutil.SanitizeTerminal(render.FormatAddresses(attendees)))
 	}
 	lines = append(lines,
 		"Source: "+m.meetingSourceLabel(detail.SourceID),
@@ -249,16 +250,16 @@ func (m Model) meetingDetailLines() []string {
 		body = "(No transcript or notes available)"
 	}
 	bodyWidth := max(m.width-2, 1)
-	lines = append(lines, m.markdownCache.meetingLinesFor(detail.ID, body, bodyWidth)...)
+	lines = append(lines, m.markdownCache.MeetingLinesFor(detail.ID, body, bodyWidth)...)
 	return lines
 }
 
 func (m Model) meetingDetailView() string {
 	if m.meetingState.detail == nil {
 		if m.loading {
-			return m.fillScreenDetail(m.styles.loading.Render(padRight(m.spinnerIndicator()+" Loading meeting...", m.width)))
+			return m.fillScreenDetail(m.styles.Loading.Render(render.PadRight(m.spinnerIndicator()+" Loading meeting...", m.width)))
 		}
-		return m.fillScreenDetail(m.styles.err.Render(padRight("Meeting not found", m.width)))
+		return m.fillScreenDetail(m.styles.Err.Render(render.PadRight("Meeting not found", m.width)))
 	}
 	lines := m.meetingDetailLines()
 	pageSize := m.detailPageSize()
@@ -268,13 +269,13 @@ func (m Model) meetingDetailView() string {
 	var sb strings.Builder
 	for _, line := range lines[start:end] {
 		if m.meetingState.detailSearchQuery != "" {
-			line = highlightTerms(line, m.meetingState.detailSearchQuery)
+			line = render.HighlightTerms(line, m.meetingState.detailSearchQuery)
 		}
-		sb.WriteString(m.styles.normalRow.Render(padRight(line, m.width)))
+		sb.WriteString(m.styles.NormalRow.Render(render.PadRight(line, m.width)))
 		sb.WriteString("\n")
 	}
 	for i := end - start; i < pageSize; i++ {
-		sb.WriteString(m.styles.normalRow.Render(strings.Repeat(" ", max(m.width, 0))))
+		sb.WriteString(m.styles.NormalRow.Render(strings.Repeat(" ", max(m.width, 0))))
 		sb.WriteString("\n")
 	}
 	content := strings.TrimSuffix(sb.String(), "\n")

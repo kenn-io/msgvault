@@ -12,6 +12,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/identityindex"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/tui/render"
+	"go.kenn.io/msgvault/internal/tui/tuitest"
 )
 
 func relationshipCalendarFixture() *query.RelationshipCalendarResponse {
@@ -35,7 +37,7 @@ func relationshipCalendarFixture() *query.RelationshipCalendarResponse {
 }
 
 func TestRelationshipHeatmapCellsHaveFixedWidthAcrossAllLevelsAndFuture(t *testing.T) {
-	styles := newStyles(true)
+	styles := render.NewStyles(true)
 	levels := []identityindex.HeatLevel{
 		identityindex.HeatNone,
 		identityindex.HeatFirstQuartile,
@@ -63,7 +65,7 @@ func TestRelationshipHeatmapWideUsesSundayRowsMonthsAndAlignedSummary(t *testing
 	calendar.Days[3].Level = identityindex.HeatThirdQuartile
 	calendar.Days[4].Level = identityindex.HeatFourthQuartile
 
-	lines := relationshipHeatmapLines(calendar, 120, newStyles(true), true)
+	lines := relationshipHeatmapLines(calendar, 120, render.NewStyles(true), true)
 	view := strings.Join(lines, "\n")
 	require.NotEmpty(t, lines)
 	assert.Contains(lines[0], "● Relationship")
@@ -86,7 +88,7 @@ func TestRelationshipHeatmapWideUsesSundayRowsMonthsAndAlignedSummary(t *testing
 func TestRelationshipHeatmapNarrowStacksEqualSizedHalfYearsAndLeavesFutureBlank(t *testing.T) {
 	assert := assert.New(t)
 	calendar := relationshipCalendarFixture()
-	lines := relationshipHeatmapLines(calendar, 70, newStyles(true), true)
+	lines := relationshipHeatmapLines(calendar, 70, render.NewStyles(true), true)
 	view := strings.Join(lines, "\n")
 	assert.Contains(view, "Jan")
 	assert.Contains(view, "Jun")
@@ -105,7 +107,7 @@ func TestRelationshipHeatmapNarrowStacksEqualSizedHalfYearsAndLeavesFutureBlank(
 	empty := relationshipCalendarFixture()
 	empty.Days = relationshipElapsedDays(2026, time.Date(2026, 1, 5, 0, 0, 0, 0, time.UTC))
 	assert.Contains(strings.Join(
-		relationshipHeatmapLines(empty, 70, newStyles(true), true), "\n",
+		relationshipHeatmapLines(empty, 70, render.NewStyles(true), true), "\n",
 	), "No interactions in 2026.")
 }
 
@@ -120,7 +122,7 @@ func TestRelationshipHeatmapYearLabel(t *testing.T) {
 		t.Run(tt.timezone, func(t *testing.T) {
 			calendar := relationshipCalendarFixture()
 			calendar.Timezone = tt.timezone
-			lines := relationshipHeatmapLines(calendar, 120, newStyles(true), true)
+			lines := relationshipHeatmapLines(calendar, 120, render.NewStyles(true), true)
 			require.NotEmpty(t, lines)
 			assert.True(t, strings.HasSuffix(lines[0], tt.want), "year is unbracketed and right aligned with UTC labeled")
 		})
@@ -170,8 +172,8 @@ func TestPeopleOverviewHelpIncludesRelationshipYearNavigation(t *testing.T) {
 	contact := testPerson(7, "Help Person")
 	model := peopleContentModel(&fakePeopleBackend{}, &contact)
 	model.height = 80
-	help := stripANSI(model.renderHelpModal())
-	footer := stripANSI(model.peopleFooterView())
+	help := tuitest.StripANSI(model.renderHelpModal())
+	footer := tuitest.StripANSI(model.peopleFooterView())
 	assert.Contains(t, help, "Previous relationship year")
 	assert.Contains(t, help, "Next relationship year")
 	assert.Contains(t, footer, "[ / ] year")
@@ -187,10 +189,10 @@ func TestPeopleOverviewHeatmapScrollKeepsNotesReachable(t *testing.T) {
 	model.peopleState.relationshipFirstYear = 2018
 	model.peopleState.relationshipCalendar = relationshipCalendarFixture()
 
-	assert.NotContains(t, stripANSI(model.renderPeopleView()), "Promote with p to add notes")
+	assert.NotContains(t, tuitest.StripANSI(model.renderPeopleView()), "Promote with p to add notes")
 	model, _ = sendKey(t, model, tea.KeyPressMsg{Code: tea.KeyEnd})
 	assert.Positive(t, model.peopleState.scrollOffset)
-	assert.Contains(t, stripANSI(model.renderPeopleView()), "Promote with p to add notes")
+	assert.Contains(t, tuitest.StripANSI(model.renderPeopleView()), "Promote with p to add notes")
 }
 
 func relationshipElapsedDays(year int, end time.Time) []query.RelationshipCalendarDay {

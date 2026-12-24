@@ -7,6 +7,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/stretchr/testify/assert"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/tui/tuitest"
 )
 
 func TestCtrlPNNavigateEveryVerticalSurface(t *testing.T) {
@@ -251,10 +252,10 @@ func TestFocusedInputKeepsNativeEmacsKeys(t *testing.T) {
 
 func TestHelpAdvertisesEmacsNavigationKeys(t *testing.T) {
 	model := NewBuilder().WithSize(100, 50).Build()
-	assert.Contains(t, stripANSI(model.renderHelpModal()), "Ctrl+p/n")
+	assert.Contains(t, tuitest.StripANSI(model.renderHelpModal()), "Ctrl+p/n")
 
 	model.mode = modeMeetings
-	assert.Contains(t, stripANSI(model.renderHelpModal()), "Ctrl+p/n")
+	assert.Contains(t, tuitest.StripANSI(model.renderHelpModal()), "Ctrl+p/n")
 }
 
 func ctrlKey(r rune) tea.KeyPressMsg {

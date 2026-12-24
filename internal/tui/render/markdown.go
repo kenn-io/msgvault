@@ -1,4 +1,4 @@
-package tui
+package render
 
 import (
 	"html"
@@ -19,10 +19,10 @@ var (
 	markdownEntity          = regexp.MustCompile(`&(?:#[xX][0-9A-Fa-f]+;?|#[0-9]+;?|[A-Za-z][A-Za-z0-9]+;)`)
 )
 
-// markdownCache avoids rerendering long meeting notes on every scroll frame.
+// MarkdownCache avoids rerendering long meeting notes on every scroll frame.
 // The pointer is shared across Bubble Tea model copies, matching the cache
 // pattern used for other presentation-only state.
-type markdownCache struct {
+type MarkdownCache struct {
 	dark    bool
 	noColor bool
 
@@ -33,11 +33,11 @@ type markdownCache struct {
 	meetingLines []string
 }
 
-func newMarkdownCache(dark, noColor bool) *markdownCache {
-	return &markdownCache{dark: dark, noColor: noColor}
+func NewMarkdownCache(dark, noColor bool) *MarkdownCache {
+	return &MarkdownCache{dark: dark, noColor: noColor}
 }
 
-func (c *markdownCache) setDark(dark bool) {
+func (c *MarkdownCache) SetDark(dark bool) {
 	if c == nil || c.dark == dark {
 		return
 	}
@@ -45,9 +45,9 @@ func (c *markdownCache) setDark(dark bool) {
 	c.meetingLines = nil
 }
 
-func (c *markdownCache) meetingLinesFor(id int64, text string, width int) []string {
+func (c *MarkdownCache) MeetingLinesFor(id int64, text string, width int) []string {
 	if c == nil {
-		return renderMarkdownLines(text, width, false, noColorRequested())
+		return renderMarkdownLines(text, width, false, NoColorRequested())
 	}
 	if c.meetingID == id && c.meetingText == text && c.meetingWidth == width &&
 		c.meetingDark == c.dark && c.meetingLines != nil {
@@ -61,7 +61,7 @@ func (c *markdownCache) meetingLinesFor(id int64, text string, width int) []stri
 	return c.meetingLines
 }
 
-func noColorRequested() bool {
+func NoColorRequested() bool {
 	value, ok := os.LookupEnv("NO_COLOR")
 	return ok && value != ""
 }
@@ -140,7 +140,7 @@ func sanitizeMarkdownSource(text string) string {
 func wrapSafeMarkdownFallback(text string, width int) []string {
 	var lines []string
 	for line := range strings.SplitSeq(text, "\n") {
-		lines = append(lines, wrapText(textutil.SanitizeTerminal(line), width)...)
+		lines = append(lines, WrapText(textutil.SanitizeTerminal(line), width)...)
 	}
 	return lines
 }
