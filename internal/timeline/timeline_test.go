@@ -1416,7 +1416,6 @@ func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 			})
 			require.NoError(err)
 			require.NoError(fresh.Store.ReplaceMessageRecipients(seriesID, "to", []int64{colleaguePart}, []string{"Former Colleague"}))
-
 		}
 		start := time.Date(2023, 3, 1, 15, 0, 0, 0, time.UTC)
 		if rule == "FREQ=MONTHLY" && !dated {
