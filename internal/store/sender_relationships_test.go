@@ -109,6 +109,21 @@ func TestSenderRelationshipsNeedSentItemsForMicrosoftMail(t *testing.T) {
 			assert.Equal(t, sent, evidence.SourceIsFromMe)
 		})
 	}
+	t.Run("draft", func(t *testing.T) {
+		f := storetest.New(t)
+		id := senderRelationshipMessage(t, f, true, "to", "target@example.com")
+		_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE sources SET source_type='msmail' WHERE id=?`), f.Source.ID)
+		require.NoError(t, err)
+		labels, err := f.Store.EnsureLabelsBatch(t.Context(), f.Source.ID, map[string]store.LabelInfo{"drafts": {Name: "Drafts", Type: "system", SystemRole: store.LabelSystemRoleDrafts}})
+		require.NoError(t, err)
+		require.NoError(t, f.Store.AddMessageLabels(t.Context(), id, []int64{labels["drafts"]}))
+		evidence, err := f.Store.MessageSenderEvidenceContext(t.Context(), id, nil)
+		require.NoError(t, err)
+		assert.True(t, evidence.SourceIsFromMe, "the owner wrote the draft")
+		got, err := f.Store.SenderRelationships(t.Context(), []string{"target@example.com"}, nil)
+		require.NoError(t, err)
+		assert.Equal(t, "none", got["target@example.com"].Relationship, "but has not sent it to anybody")
+	})
 }
 
 func TestSenderRelationshipsExcludeUnsentListBroadcastDeletedAndAddressOwnership(t *testing.T) {

@@ -47,6 +47,7 @@ func TestChangedMessagesNeedEvidenceForOwnerSentMail(t *testing.T) {
 	add("imap", "imap-sent", "email", sent, "", true)
 	add("imap", "imap-moved", "email", inbox, `{"imap_content_origin":"sent"}`, true)
 	add("mbox", "import", "email", nil, "", true)
+	add("gmail", "eml-0011", "email", nil, "", true)
 	add("teams", "chat", "teams", nil, "", true)
 
 	page, err := st.ListChangedMessages(t.Context(), store.ChangedMessagesCursor{}, 100)

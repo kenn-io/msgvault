@@ -1765,7 +1765,7 @@ type getMessageResponse struct {
 	DeletedAt            *time.Time                `json:"deleted_at,omitempty"`
 	SizeEstimate         int64                     `json:"size_estimate"`
 	HasAttachments       bool                      `json:"has_attachments"`
-	IsFromMe             bool                      `json:"is_from_me" jsonschema:"True when the account owner or a confirmed alias is the sender. The sender of an email can enter any address, so this does not prove who wrote it."`
+	IsFromMe             bool                      `json:"is_from_me" jsonschema:"True when From is the account owner or a confirmed alias, unproven."`
 	From                 []query.Address           `json:"from"`
 	To                   []query.Address           `json:"to"`
 	Cc                   []query.Address           `json:"cc"`
