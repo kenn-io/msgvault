@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/api"
-	"go.kenn.io/msgvault/internal/beeper"
+	"go.kenn.io/msgvault/internal/beeper/desktop"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/scheduler"
 )
@@ -82,7 +82,7 @@ func startBeeperEvents(ctx context.Context, cfg *config.Config, sched beeperEven
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	dirty := make(chan struct{}, 1)
-	client := newBeeperClient(cfg.Beeper.URL, func(context.Context) (string, error) { return beeper.LoadToken(cfg.TokensDir()) }, cfg.Beeper.RateLimitQPS)
+	client := newBeeperClient(cfg.Beeper.URL, func(context.Context) (string, error) { return desktop.LoadToken(cfg.TokensDir()) }, cfg.Beeper.RateLimitQPS)
 	rt := &beeperEventsRuntime{cancel: cancel}
 	rt.workers.Go(func() {
 		runBeeperWakeups(ctx, dirty, window, func() error { _, err := sched.StartJob(api.BeeperJobName, false); return err })

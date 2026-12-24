@@ -30,6 +30,7 @@ import (
 	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/store/packcatalog"
@@ -1225,7 +1226,7 @@ func TestBackupRestoreRebuildsAnalyticsForReplacement(t *testing.T) {
 				TargetDir: target, Overwrite: tc.overwrite || coordinatedTarget, TargetCoordinator: coordinator,
 			})
 			require.NoError(t, err)
-			require.Equal(t, query.CacheInterrupted, cachetest.MustInspectCacheReadiness(t, cfg.AnalyticsDir()))
+			require.Equal(t, cachepub.CacheInterrupted, cachetest.MustInspectCacheReadiness(t, cfg.AnalyticsDir()))
 
 			st, err := store.OpenForTest(ctx, cfg.DatabaseDSN())
 			require.NoError(t, err)
@@ -1267,7 +1268,7 @@ func TestBackupRestoreRebuildsAnalyticsForReplacement(t *testing.T) {
 			TargetDir: target, Overwrite: true, TargetCoordinator: coordinator,
 			Progress: func(event backup.ProgressEvent) {
 				if event.Stage == backup.ProgressStageRestoreDB {
-					assert.NoFileExists(t, query.CacheStatePath(cfg.AnalyticsDir()))
+					assert.NoFileExists(t, cachepub.CacheStatePath(cfg.AnalyticsDir()))
 					cancel()
 				}
 			},
@@ -1315,7 +1316,7 @@ func TestRestoreCacheWaitsForFirstPublication(t *testing.T) {
 		<-done
 		require.NoError(t, err)
 		require.NotNil(t, lease)
-		assert.NoFileExists(t, query.CacheStatePath(analytics))
+		assert.NoFileExists(t, cachepub.CacheStatePath(analytics))
 		assert.False(t, builderLockFree(t, analytics))
 		require.NoError(t, lease.Release())
 		assert.True(t, builderLockFree(t, analytics))
@@ -1346,15 +1347,15 @@ func TestRestoreCachePinnedPaths(t *testing.T) {
 			lease, err := coordinator.AcquireRestoreTarget(t.Context(), root)
 			require.NoError(t, err)
 			require.NoError(t, lease.Release())
-			assert.NoFileExists(t, query.CacheStatePath(analytics))
+			assert.NoFileExists(t, cachepub.CacheStatePath(analytics))
 			if tc.separateDB {
-				assert.NoFileExists(t, query.CacheStatePath(cfg.AnalyticsDir()))
+				assert.NoFileExists(t, cachepub.CacheStatePath(cfg.AnalyticsDir()))
 			} else {
-				assert.FileExists(t, query.CacheStatePath(cfg.AnalyticsDir()))
+				assert.FileExists(t, cachepub.CacheStatePath(cfg.AnalyticsDir()))
 			}
 			if !tc.targetCache {
 				assert.NoFileExists(t, cachebuild.CacheBuilderLockPath(analytics))
-				assert.NoFileExists(t, query.CacheBuildLockPath(analytics))
+				assert.NoFileExists(t, cachepub.CacheBuildLockPath(analytics))
 			}
 		})
 	}
@@ -1374,7 +1375,7 @@ func TestRestoreCacheRejectsEscapingSymlink(t *testing.T) {
 	lease, err := coordinator.AcquireRestoreTarget(t.Context(), root)
 	require.Error(t, err)
 	require.Nil(t, lease)
-	assert.FileExists(t, query.CacheStatePath(external))
+	assert.FileExists(t, cachepub.CacheStatePath(external))
 	assert.True(t, builderLockFree(t, analytics), "failure on the second cache releases the first")
 	assert.True(t, builderLockFree(t, cfg.AnalyticsDir()))
 }
@@ -1393,6 +1394,6 @@ func TestRestoreCacheRejectsReplacedTargetPath(t *testing.T) {
 	lease, err := coordinator.AcquireRestoreTarget(t.Context(), root)
 	require.ErrorContains(t, err, "restore lock directory changed")
 	require.Nil(t, lease)
-	assert.FileExists(t, query.CacheStatePath(analytics))
-	assert.FileExists(t, query.CacheStatePath(filepath.Join(moved, "analytics")))
+	assert.FileExists(t, cachepub.CacheStatePath(analytics))
+	assert.FileExists(t, cachepub.CacheStatePath(filepath.Join(moved, "analytics")))
 }

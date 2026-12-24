@@ -17,6 +17,7 @@ import (
 	"go.kenn.io/msgvault/internal/mcp/messages"
 	"go.kenn.io/msgvault/internal/peoplebrowser"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/readonly"
 	"go.kenn.io/msgvault/internal/savedview"
 	"go.kenn.io/msgvault/internal/search"
 )
@@ -74,7 +75,7 @@ func (h *handlers) querySQL(ctx context.Context, req contract.Request) (*contrac
 	if !ok || strings.TrimSpace(sql) == "" {
 		return contract.ErrorResult("sql is required"), nil
 	}
-	if err := query.EnsureReadOnly(sql); err != nil {
+	if err := readonly.EnsureReadOnly(sql); err != nil {
 		return contract.ErrorResult(err.Error()), nil
 	}
 	fresh, _ := args["fresh"].(bool)

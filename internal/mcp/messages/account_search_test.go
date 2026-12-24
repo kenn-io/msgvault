@@ -10,6 +10,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/mcp/mcptest"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/querydialect"
 	"go.kenn.io/msgvault/internal/query/querytest"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
@@ -27,7 +28,7 @@ func TestSearchMetadataFindsMailByReceivingAccount(t *testing.T) {
 
 	engine := query.NewSQLiteEngine(f.Store.DB())
 	if f.Store.IsPostgreSQL() {
-		engine = query.NewEngineWithDialect(f.Store.DB(), query.PostgreSQLQueryDialect{})
+		engine = query.NewEngineWithDialect(f.Store.DB(), querydialect.PostgreSQL{})
 	}
 	resp := mcptest.RunTool[mcptest.PaginatedSearchMessages](t, "search_metadata", newTestHandlers(engine).SearchMetadata,
 		map[string]any{"query": "received:work@example.org"})
@@ -48,7 +49,7 @@ func TestAccountArgumentSelectsVirtualAccounts(t *testing.T) {
 
 	engine := query.NewSQLiteEngine(f.Store.DB())
 	if f.Store.IsPostgreSQL() {
-		engine = query.NewEngineWithDialect(f.Store.DB(), query.PostgreSQLQueryDialect{})
+		engine = query.NewEngineWithDialect(f.Store.DB(), querydialect.PostgreSQL{})
 	}
 	h := newTestHandlers(engine)
 	ids := func(account string) []int64 {

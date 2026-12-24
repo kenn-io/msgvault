@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 
+	"go.kenn.io/msgvault/internal/beeper/wire"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/textutil"
@@ -35,7 +36,7 @@ var mxReplyFallbackRe = regexp.MustCompile(`(?is)<mx-reply(?:\s[^<>]*)?>.*?</mx-
 var htmlEntityRe = regexp.MustCompile(`&(amp|lt|gt|quot|apos|nbsp|#\d+|#x[0-9a-fA-F]+);`)
 
 // MessageHTML retains message links and escaped transcripts outside quoted replies.
-func MessageHTML(m *Message) string {
+func MessageHTML(m *wire.Message) string {
 	text := mxReplyFallbackRe.ReplaceAllString(m.Text, "")
 	if !htmlElementRe.MatchString(text) {
 		return ""
@@ -43,7 +44,7 @@ func MessageHTML(m *Message) string {
 	var body strings.Builder
 	body.WriteString(text)
 	for _, att := range m.Attachments {
-		if transcript := sourceTranscript(&att); transcript != "" {
+		if transcript := wire.SourceTranscript(&att); transcript != "" {
 			body.WriteString("<br>🎤 transcript: ")
 			body.WriteString(strings.ReplaceAll(html.EscapeString(transcript), "\n", "<br>"))
 		}
@@ -82,7 +83,7 @@ const typeImage = "IMAGE"
 
 // placeholderBody synthesizes a searchable body line for messages that carry
 // no text (media, stickers, locations).
-func placeholderBody(m *Message) string {
+func placeholderBody(m *wire.Message) string {
 	switch m.Type {
 	case typeImage:
 		return "[image]"
@@ -108,17 +109,10 @@ func placeholderBody(m *Message) string {
 	}
 }
 
-func sourceTranscript(att *Attachment) string {
-	if att == nil || att.Transcription == nil {
-		return ""
-	}
-	return strings.TrimSpace(att.Transcription.Transcription)
-}
-
 // bodyText renders the plain-text body: the message text (or a placeholder
 // for text-less media), plus any voice-note transcriptions so they are
 // visible to FTS and embeddings.
-func bodyText(m *Message) string {
+func bodyText(m *wire.Message) string {
 	var parts []string
 	if text := strings.TrimSpace(plainText(m.Text)); text != "" {
 		parts = append(parts, text)
@@ -126,7 +120,7 @@ func bodyText(m *Message) string {
 		parts = append(parts, ph)
 	}
 	for _, att := range m.Attachments {
-		if transcript := sourceTranscript(&att); transcript != "" {
+		if transcript := wire.SourceTranscript(&att); transcript != "" {
 			parts = append(parts, "🎤 transcript: "+transcript)
 		}
 	}
@@ -146,7 +140,7 @@ var urlOnlyRe = regexp.MustCompile(`^https?://\S+$`)
 // somebody else's public post — recoverable from the URL — while the photo is
 // not. Recording the share URL lets those be told apart after the fact without
 // re-reading every archived blob.
-func sharedLink(m *Message) string {
+func sharedLink(m *wire.Message) string {
 	if len(m.Attachments) == 0 {
 		return ""
 	}
@@ -161,7 +155,7 @@ func sharedLink(m *Message) string {
 // plain-text body. conversationID and sourceID are internal DB IDs. The
 // message's own numeric id is the source_message_id (unique per installation;
 // guarded by the SyncState anchor probe).
-func mapMessage(m *Message, conversationID, sourceID int64) (store.Message, string) {
+func mapMessage(m *wire.Message, conversationID, sourceID int64) (store.Message, string) {
 	text := bodyText(m)
 	msg := store.Message{
 		ConversationID:  conversationID,
@@ -179,7 +173,7 @@ func mapMessage(m *Message, conversationID, sourceID int64) (store.Message, stri
 	return msg, text
 }
 
-func messageSizeEstimate(m *Message, body string) int64 {
+func messageSizeEstimate(m *wire.Message, body string) int64 {
 	size := int64(len(body))
 	for i := range m.Attachments {
 		n := int64(declaredSize(&m.Attachments[i]))
@@ -190,14 +184,11 @@ func messageSizeEstimate(m *Message, body string) int64 {
 	return size
 }
 
-// chatTypeSingle is the Beeper chat type for direct messages (vs "group").
-const chatTypeSingle = "single"
-
 // conversationType maps Beeper's explicit room-like types to channels while
 // retaining backward-compatible group handling for unknown non-single types.
 func conversationType(chatType string) string {
 	switch strings.ToLower(strings.TrimSpace(chatType)) {
-	case chatTypeSingle:
+	case wire.ChatTypeSingle:
 		return "direct_chat"
 	case "room", "space", "channel":
 		return "channel"

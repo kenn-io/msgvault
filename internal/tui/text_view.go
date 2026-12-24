@@ -8,6 +8,7 @@ import (
 	"github.com/mattn/go-runewidth"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/textutil"
+	"go.kenn.io/msgvault/internal/tui/render"
 )
 
 // renderTextView renders the current Texts mode view.
@@ -36,13 +37,13 @@ func (m Model) renderTextView() string {
 func (m Model) textHeaderView() string {
 	line1 := m.textTitleBar()
 
-	statsStyled := m.styles.stats.Render(m.textStatsString() + " ")
+	statsStyled := m.styles.Stats.Render(m.textStatsString() + " ")
 	// The totals keep their place; a long breadcrumb gets what's left.
-	room := m.width - lipgloss.Width(statsStyled) - lipgloss.Width(m.styles.stats.Render("  "))
+	room := m.width - lipgloss.Width(statsStyled) - lipgloss.Width(m.styles.Stats.Render("  "))
 	label, grouping := m.textBreadcrumbParts()
-	label = truncateRunes(label, max(room-lipgloss.Width(grouping), 0))
-	breadcrumb := truncateRunes(label+grouping, max(room, 0))
-	breadcrumbStyled := m.styles.stats.Render(" " + breadcrumb + " ")
+	label = render.TruncateRunes(label, max(room-lipgloss.Width(grouping), 0))
+	breadcrumb := render.TruncateRunes(label+grouping, max(room, 0))
+	breadcrumbStyled := m.styles.Stats.Render(" " + breadcrumb + " ")
 	gap := max(m.width-
 		lipgloss.Width(breadcrumbStyled)-
 		lipgloss.Width(statsStyled), 0)
@@ -72,7 +73,7 @@ func (m Model) textTitleBar() string {
 	}
 
 	content := fmt.Sprintf("%s - %s", titleText, accountStr)
-	return m.styles.titleBar.Render(padRight(content, m.width-2))
+	return m.styles.TitleBar.Render(render.PadRight(content, m.width-2))
 }
 
 // textBreadcrumb builds the breadcrumb for the current text view.
@@ -125,7 +126,7 @@ func textDrillLabel(d query.TextDrill) string {
 		{"Label", d.Label},
 	} {
 		if part.key != "" {
-			parts = append(parts, part.prefix+": "+truncateRunes(textutil.SanitizeTerminal(part.key), 30))
+			parts = append(parts, part.prefix+": "+render.TruncateRunes(textutil.SanitizeTerminal(part.key), 30))
 		}
 	}
 	return strings.Join(parts, " > ")
@@ -139,7 +140,7 @@ func (m Model) textStatsString() string {
 		return fmt.Sprintf(
 			"%d msgs | %s",
 			m.textState.stats.MessageCount,
-			formatBytes(m.textState.stats.TotalSize),
+			render.FormatBytes(m.textState.stats.TotalSize),
 		)
 	}
 	return ""
@@ -162,22 +163,22 @@ func (m Model) textConversationsView() string {
 	if len(m.textState.conversations) == 0 && !m.loading {
 		var sb strings.Builder
 		// Still render header + separator for consistent height
-		sb.WriteString(m.styles.tableHeader.Render(
-			padRight("   Conversations", m.width),
+		sb.WriteString(m.styles.TableHeader.Render(
+			render.PadRight("   Conversations", m.width),
 		))
 		sb.WriteString("\n")
-		sb.WriteString(m.styles.separator.Render(
+		sb.WriteString(m.styles.Separator.Render(
 			strings.Repeat("\u2500", m.width),
 		))
 		sb.WriteString("\n")
-		sb.WriteString(m.styles.normalRow.Render(
-			padRight("   No conversations", m.width),
+		sb.WriteString(m.styles.NormalRow.Render(
+			render.PadRight("   No conversations", m.width),
 		))
 		sb.WriteString("\n")
 		// 1 "No data" + (pageSize-2) blanks = pageSize-1 data rows,
 		// then +1 info line = pageSize body rows total.
 		for i := 1; i < m.pageSize-1; i++ {
-			sb.WriteString(m.styles.normalRow.Render(
+			sb.WriteString(m.styles.NormalRow.Render(
 				strings.Repeat(" ", m.width),
 			))
 			sb.WriteString("\n")
@@ -242,11 +243,11 @@ func (m Model) textConversationsView() string {
 		lastMsgWidth, lastLabel,
 	)
 	sb.WriteString(
-		m.styles.tableHeader.Render(padRight(headerRow, m.width)),
+		m.styles.TableHeader.Render(render.PadRight(headerRow, m.width)),
 	)
 	sb.WriteString("\n")
 	sb.WriteString(
-		m.styles.separator.Render(strings.Repeat("\u2500", m.width)),
+		m.styles.Separator.Render(strings.Repeat("\u2500", m.width)),
 	)
 	sb.WriteString("\n")
 
@@ -257,19 +258,19 @@ func (m Model) textConversationsView() string {
 
 		indicator := listIndicatorBlank
 		if isCursor {
-			indicator = m.styles.cursorRow.Render("\u25b6  ")
+			indicator = m.styles.CursorRow.Render("\u25b6  ")
 		}
 
 		title := textutil.SanitizeTerminal(conv.Title)
 		if title == "" {
 			title = fmt.Sprintf("(conv %d)", conv.ConversationID)
 		}
-		title = truncateRunes(title, nameWidth)
+		title = render.TruncateRunes(title, nameWidth)
 		title = fmt.Sprintf("%-*s", nameWidth, title)
 
-		source := truncateRunes(conv.SourceType, sourceWidth)
+		source := render.TruncateRunes(conv.SourceType, sourceWidth)
 		source = fmt.Sprintf("%-*s", sourceWidth, source)
-		msgs := formatCount(conv.MessageCount)
+		msgs := render.FormatCount(conv.MessageCount)
 		lastMsg := textutil.FormatMessageDate(conv.LastMessageAt, "2006-01-02 15:04")
 
 		line := fmt.Sprintf(
@@ -281,16 +282,16 @@ func (m Model) textConversationsView() string {
 
 		var style lipgloss.Style
 		if isCursor {
-			style = m.styles.cursorRow
+			style = m.styles.CursorRow
 		} else if i%2 == 0 {
-			style = m.styles.normalRow
+			style = m.styles.NormalRow
 		} else {
-			style = m.styles.altRow
+			style = m.styles.AltRow
 		}
 
 		sb.WriteString(indicator)
 		sb.WriteString(
-			style.Render(padRight(line, m.width-3)),
+			style.Render(render.PadRight(line, m.width-3)),
 		)
 		sb.WriteString("\n")
 	}
@@ -299,7 +300,7 @@ func (m Model) textConversationsView() string {
 	dataRows := endRow - m.textState.scrollOffset
 	for i := dataRows; i < availRows; i++ {
 		sb.WriteString(
-			m.styles.normalRow.Render(strings.Repeat(" ", m.width)),
+			m.styles.NormalRow.Render(strings.Repeat(" ", m.width)),
 		)
 		sb.WriteString("\n")
 	}
@@ -322,22 +323,22 @@ func (m Model) textConversationsView() string {
 func (m Model) textAggregateView() string {
 	if len(m.textState.aggregateRows) == 0 && !m.loading {
 		var sb strings.Builder
-		sb.WriteString(m.styles.tableHeader.Render(
-			padRight(listIndicatorBlank+m.textState.viewType.String(), m.width),
+		sb.WriteString(m.styles.TableHeader.Render(
+			render.PadRight(listIndicatorBlank+m.textState.viewType.String(), m.width),
 		))
 		sb.WriteString("\n")
-		sb.WriteString(m.styles.separator.Render(
+		sb.WriteString(m.styles.Separator.Render(
 			strings.Repeat("\u2500", m.width),
 		))
 		sb.WriteString("\n")
-		sb.WriteString(m.styles.normalRow.Render(
-			padRight("   No data", m.width),
+		sb.WriteString(m.styles.NormalRow.Render(
+			render.PadRight("   No data", m.width),
 		))
 		sb.WriteString("\n")
 		// 1 "No data" + (pageSize-2) blanks = pageSize-1 data rows,
 		// then +1 info line = pageSize body rows total.
 		for i := 1; i < m.pageSize-1; i++ {
-			sb.WriteString(m.styles.normalRow.Render(
+			sb.WriteString(m.styles.NormalRow.Render(
 				strings.Repeat(" ", m.width),
 			))
 			sb.WriteString("\n")
@@ -398,11 +399,11 @@ func (m Model) textAggregateView() string {
 		attachWidth, attachLabel,
 	)
 	sb.WriteString(
-		m.styles.tableHeader.Render(padRight(headerRow, m.width)),
+		m.styles.TableHeader.Render(render.PadRight(headerRow, m.width)),
 	)
 	sb.WriteString("\n")
 	sb.WriteString(
-		m.styles.separator.Render(strings.Repeat("\u2500", m.width)),
+		m.styles.Separator.Render(strings.Repeat("\u2500", m.width)),
 	)
 	sb.WriteString("\n")
 
@@ -412,32 +413,32 @@ func (m Model) textAggregateView() string {
 
 		indicator := listIndicatorBlank
 		if isCursor {
-			indicator = m.styles.cursorRow.Render("\u25b6  ")
+			indicator = m.styles.CursorRow.Render("\u25b6  ")
 		}
 
-		key := truncateRunes(textutil.SanitizeTerminal(row.Key), keyWidth)
+		key := render.TruncateRunes(textutil.SanitizeTerminal(row.Key), keyWidth)
 		key = fmt.Sprintf("%-*s", keyWidth, key)
 
 		line := fmt.Sprintf(
 			"%s %*s %*s %*s",
 			key,
-			countWidth, formatCount(row.Count),
-			sizeWidth, formatBytes(row.TotalSize),
-			attachWidth, formatBytes(row.AttachmentSize),
+			countWidth, render.FormatCount(row.Count),
+			sizeWidth, render.FormatBytes(row.TotalSize),
+			attachWidth, render.FormatBytes(row.AttachmentSize),
 		)
 
 		var style lipgloss.Style
 		if isCursor {
-			style = m.styles.cursorRow
+			style = m.styles.CursorRow
 		} else if i%2 == 0 {
-			style = m.styles.normalRow
+			style = m.styles.NormalRow
 		} else {
-			style = m.styles.altRow
+			style = m.styles.AltRow
 		}
 
 		sb.WriteString(indicator)
 		sb.WriteString(
-			style.Render(padRight(line, m.width-3)),
+			style.Render(render.PadRight(line, m.width-3)),
 		)
 		sb.WriteString("\n")
 	}
@@ -449,7 +450,7 @@ func (m Model) textAggregateView() string {
 	}
 	for i := dataRows; i < aggAvailRows; i++ {
 		sb.WriteString(
-			m.styles.normalRow.Render(strings.Repeat(" ", m.width)),
+			m.styles.NormalRow.Render(strings.Repeat(" ", m.width)),
 		)
 		sb.WriteString("\n")
 	}
@@ -476,22 +477,22 @@ func (m Model) textAggregateView() string {
 func (m Model) textTimelineView() string {
 	if len(m.textState.messages) == 0 && !m.loading {
 		var sb strings.Builder
-		sb.WriteString(m.styles.tableHeader.Render(
-			padRight("   Messages", m.width),
+		sb.WriteString(m.styles.TableHeader.Render(
+			render.PadRight("   Messages", m.width),
 		))
 		sb.WriteString("\n")
-		sb.WriteString(m.styles.separator.Render(
+		sb.WriteString(m.styles.Separator.Render(
 			strings.Repeat("\u2500", m.width),
 		))
 		sb.WriteString("\n")
-		sb.WriteString(m.styles.normalRow.Render(
-			padRight("   No messages", m.width),
+		sb.WriteString(m.styles.NormalRow.Render(
+			render.PadRight("   No messages", m.width),
 		))
 		sb.WriteString("\n")
 		// 1 "No messages" + (pageSize-2) blanks = pageSize-1 data rows,
 		// then +1 info line = pageSize body rows total.
 		for i := 1; i < m.pageSize-1; i++ {
-			sb.WriteString(m.styles.normalRow.Render(
+			sb.WriteString(m.styles.NormalRow.Render(
 				strings.Repeat(" ", m.width),
 			))
 			sb.WriteString("\n")
@@ -519,13 +520,13 @@ func (m Model) textTimelineView() string {
 		convTitle = "Messages"
 	}
 	sb.WriteString(
-		m.styles.tableHeader.Render(
-			padRight(listIndicatorBlank+convTitle, m.width),
+		m.styles.TableHeader.Render(
+			render.PadRight(listIndicatorBlank+convTitle, m.width),
 		),
 	)
 	sb.WriteString("\n")
 	sb.WriteString(
-		m.styles.separator.Render(strings.Repeat("\u2500", m.width)),
+		m.styles.Separator.Render(strings.Repeat("\u2500", m.width)),
 	)
 	sb.WriteString("\n")
 
@@ -566,9 +567,9 @@ func (m Model) textTimelineView() string {
 				const sep = " · "
 				titleRoom := min(runewidth.StringWidth(title), avail/2)
 				senderMax := max(avail-runewidth.StringWidth(sep)-titleRoom, 1)
-				from = truncateRunes(from, senderMax) + sep + title
+				from = render.TruncateRunes(from, senderMax) + sep + title
 			}
-			from = truncateRunes(from, avail)
+			from = render.TruncateRunes(from, avail)
 		}
 		// Right-justify timestamp: sender on left, time on right
 		gap := max(bodyWidth-runewidth.StringWidth(from)-len(timeStr), 2)
@@ -586,7 +587,7 @@ func (m Model) textTimelineView() string {
 		if body == "" {
 			body = "(no text)"
 		}
-		for _, wline := range wrapText(body, bodyWidth) {
+		for _, wline := range render.WrapText(body, bodyWidth) {
 			allLines = append(allLines, chatLine{
 				text: wline, msgIdx: i,
 			})
@@ -631,16 +632,16 @@ func (m Model) textTimelineView() string {
 
 		var style lipgloss.Style
 		if isCursorMsg {
-			style = m.styles.cursorRow
+			style = m.styles.CursorRow
 		} else if cl.msgIdx%2 == 0 {
-			style = m.styles.normalRow
+			style = m.styles.NormalRow
 		} else {
-			style = m.styles.altRow
+			style = m.styles.AltRow
 		}
 
 		indicator := listIndicatorBlank
 		if cl.isFirst && isCursorMsg {
-			indicator = m.styles.cursorRow.Render("\u25b6  ")
+			indicator = m.styles.CursorRow.Render("\u25b6  ")
 		}
 
 		if cl.isFirst {
@@ -648,7 +649,7 @@ func (m Model) textTimelineView() string {
 			sb.WriteString(indicator)
 			sb.WriteString(
 				style.Bold(true).Render(
-					padRight(cl.text, m.width-3),
+					render.PadRight(cl.text, m.width-3),
 				),
 			)
 		} else {
@@ -656,7 +657,7 @@ func (m Model) textTimelineView() string {
 			sb.WriteString(listIndicatorBlank)
 			sb.WriteString(
 				style.Render(
-					padRight("  "+cl.text, m.width-3),
+					render.PadRight("  "+cl.text, m.width-3),
 				),
 			)
 		}
@@ -667,7 +668,7 @@ func (m Model) textTimelineView() string {
 	// Fill remaining space
 	for linesWritten < visibleLines {
 		sb.WriteString(
-			m.styles.normalRow.Render(
+			m.styles.NormalRow.Render(
 				strings.Repeat(" ", m.width),
 			),
 		)
@@ -746,7 +747,7 @@ func (m Model) textFooterView() string {
 		lipgloss.Width(keysStr)-
 		lipgloss.Width(posStr)-2, 0)
 
-	return m.styles.footer.Render(
+	return m.styles.Footer.Render(
 		keysStr + strings.Repeat(" ", gap) + posStr,
 	)
 }
