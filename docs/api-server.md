@@ -235,9 +235,9 @@ limits, notification behavior, and reconciliation instructions.
 The API publishes its generated OpenAPI contract at `/openapi.json`.
 `msgvault openapi` prints the checked-in contract without starting a daemon or
 opening an archive. OpenAPI `info.version` is the **API schema version**;
-it is separate from the binary release version. The current schema is **5.139.0**.
+it is separate from the binary release version. The current schema is **5.140.0**.
 
-Schema 5.139.0 adds [reply lint findings](usage/chat.md#draft-lint-and-validation)
+Schema 5.140.0 adds [reply lint findings](usage/chat.md#draft-lint-and-validation)
 and `--override-reply-gates` to `draft-reply` and local chat `draft-compose`
 with `--reply-to` through `POST /api/v1/cli/run`. For partial thread checks,
 `--strict` refuses the write with `draft_lint_failed` unless you pass `--override-reply-gates`.

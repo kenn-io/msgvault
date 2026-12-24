@@ -112,17 +112,19 @@ func (a *storeAPIAdapter) runCLIChatDraftCreate(
 		return senders, err
 	}
 	in := draftlint.Input{Kind: "compose", Channel: "chat", Body: intent.Body}
-	dest, err := a.store.ResolveChatDraftContext(ctx, intent.ConversationID, intent.ReplyTo, authorize)
-	if err != nil {
-		if sourceFullyAuthorized {
-			grant = nil
-		}
-		return chatDraftStoreError(err, grant)
-	}
-	if intent.ReplyTo != 0 {
-		in.Thread, err = a.replyThreadLint(ctx, grant, incoming, dest.SourceID, intent.ConversationID, intent.ReplyTo, nil)
+	if intent.ValidateOnly || intent.ReplyTo != 0 {
+		dest, err := a.store.ResolveChatDraftContext(ctx, intent.ConversationID, intent.ReplyTo, authorize)
 		if err != nil {
-			return err
+			if sourceFullyAuthorized {
+				grant = nil
+			}
+			return chatDraftStoreError(err, grant)
+		}
+		if intent.ReplyTo != 0 {
+			in.Thread, err = a.replyThreadLint(ctx, grant, incoming, dest.SourceID, intent.ConversationID, intent.ReplyTo, nil)
+			if err != nil {
+				return err
+			}
 		}
 	}
 	lint, done, err := a.gateDraftLint(in, intent.draftLintOptions, intent.JSON, emit)
