@@ -92,6 +92,7 @@ func (m Model) handleTextListKeys(
 	case "t":
 		m.textState.viewType = query.TextViewTime
 		m.textState.level = textLevelAggregate
+		m.textState.aggregateRows = nil
 		m.textState.cursor = 0
 		m.textState.scrollOffset = 0
 		m.loading = true
@@ -294,16 +295,22 @@ func (m Model) handleTextInlineSearchKeys(
 
 // cycleTextViewType cycles through text view types.
 func (m *Model) cycleTextViewType(forward bool) {
-	if forward {
-		m.textState.viewType++
-		if m.textState.viewType >= query.TextViewTypeCount {
-			m.textState.viewType = 0
-		}
-	} else {
-		if m.textState.viewType == 0 {
-			m.textState.viewType = query.TextViewTypeCount - 1
+	for {
+		if forward {
+			m.textState.viewType++
+			if m.textState.viewType >= query.TextViewTypeCount {
+				m.textState.viewType = 0
+			}
 		} else {
-			m.textState.viewType--
+			if m.textState.viewType == 0 {
+				m.textState.viewType = query.TextViewTypeCount - 1
+			} else {
+				m.textState.viewType--
+			}
+		}
+		// A second label would replace the open one, so skip Labels.
+		if m.textState.viewType != query.TextViewLabels || m.textState.filter.Label == "" {
+			break
 		}
 	}
 	if m.textState.viewType == query.TextViewConversations {
@@ -313,6 +320,7 @@ func (m *Model) cycleTextViewType(forward bool) {
 		m.textState.level = textLevelAggregate
 		m.textState.filter.SortField = query.TextSortByCount
 	}
+	m.textState.aggregateRows = nil
 	m.textState.cursor = 0
 	m.textState.scrollOffset = 0
 }
@@ -461,6 +469,8 @@ func (m Model) textDrillDown() (tea.Model, tea.Cmd) {
 			},
 		)
 		m.textState.selectedConvID = conv.ConversationID
+		// The month narrows the list, not the conversation.
+		m.textState.filter.TimeRange = query.TimeRange{}
 		m.textState.level = textLevelTimeline
 		m.textState.globalSearchTimeline = false
 		m.textState.cursor = 0
@@ -496,7 +506,9 @@ func (m Model) textDrillDown() (tea.Model, tea.Cmd) {
 			m.textState.filter.SourceType = row.Key
 		case query.TextViewLabels:
 			m.textState.filter.Label = row.Key
-		case query.TextViewConversations, query.TextViewTime, query.TextViewTypeCount:
+		case query.TextViewTime:
+			m.textState.filter.TimeRange = query.TimeRange{Period: row.Key}
+		case query.TextViewConversations, query.TextViewTypeCount:
 			// Not an aggregate drill source.
 		}
 		m.textState.level = textLevelDrillConversations
