@@ -398,7 +398,7 @@ func followLogFile(
 
 	reader := bufio.NewReader(f)
 	var partial []byte
-	next := ""
+	next, base := "", path
 	for {
 		select {
 		case <-ctx.Done():
@@ -429,15 +429,19 @@ func followLogFile(
 		}
 		if next != "" {
 			following, err := openFollowedLog(next)
-			if err != nil {
+			switch {
+			case err == nil:
+				_ = f.Close()
+				f, path, partial = following, base, nil
+				reader.Reset(f)
+				next = ""
+				continue
+			case errors.Is(err, os.ErrNotExist):
+				next = "" // rotated again just now; look again after the wait
+			default:
 				return fmt.Errorf("open %s: %w", next, err)
 			}
-			_ = f.Close()
-			f, path, next, partial = following, next, "", nil
-			reader.Reset(f)
-			continue
-		}
-		if next = nextLogFile(f, path); next != "" {
+		} else if next, base = nextLogFile(f, path); next != "" {
 			// Lines can have reached the old file since the last read.
 			continue
 		}
@@ -461,27 +465,46 @@ func openFollowedLog(path string) (*os.File, error) {
 	return os.Open(path)
 }
 
-// nextLogFile returns the log file that has taken the place of f, which was
-// opened at path, or "" while f is still the current one.
-func nextLogFile(f *os.File, path string) string {
+// nextLogFile returns the file to read after f, or "" while f is still the
+// current log. path is the log that f was opened as, without a copy number. The
+// file can have become a numbered copy since then, and with it others that were
+// not read yet, so the copies are read down to the current file. base is the path
+// of the returned file without its number.
+func nextLogFile(f *os.File, path string) (next, base string) {
 	opened, err := f.Stat()
 	if err != nil {
-		return ""
+		return "", path
 	}
-	candidates := []string{path}
-	if strings.HasPrefix(filepath.Base(path), "msgvault-") {
-		today := filepath.Join(filepath.Dir(path), todaysLogName())
-		candidates = []string{today, path}
+	isOpened := func(name string) (same, exists bool) {
+		info, err := os.Stat(name)
+		return err == nil && os.SameFile(info, opened), err == nil
 	}
-	for _, candidate := range candidates {
-		if current, err := os.Stat(candidate); err == nil {
-			if os.SameFile(current, opened) {
-				return ""
+	same, exists := isOpened(path)
+	if !same {
+		newer := path
+		for i := 1; ; i++ {
+			older := fmt.Sprintf("%s.%d", path, i)
+			found, ok := isOpened(older)
+			if found && (i > 1 || exists) {
+				return newer, path
 			}
-			return candidate
+			if found || !ok {
+				break
+			}
+			newer = older
+		}
+		if exists {
+			return path, path
 		}
 	}
-	return ""
+	if !strings.HasPrefix(filepath.Base(path), "msgvault-") {
+		return "", path
+	}
+	today := filepath.Join(filepath.Dir(path), todaysLogName())
+	if _, exists := isOpened(today); exists && today != path {
+		return today, today
+	}
+	return "", path
 }
 
 func todaysLogName() string {

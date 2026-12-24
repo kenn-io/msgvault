@@ -39,6 +39,17 @@ func TestFollowLogFileContinuesInNewFile(t *testing.T) {
 		write(today, "first-after-full")
 		time.Sleep(time.Second)
 
+		// Two files fill up before the next read.
+		write(today, "second-file")
+		require.NoError(t, os.Rename(today+".1", today+".2"))
+		require.NoError(t, os.Rename(today, today+".1"))
+		write(today, "third-file")
+		require.NoError(t, os.Rename(today+".2", today+".3"))
+		require.NoError(t, os.Rename(today+".1", today+".2"))
+		require.NoError(t, os.Rename(today, today+".1"))
+		write(today, "fourth-file")
+		time.Sleep(2 * time.Second)
+
 		// At midnight UTC the daemon starts a file for the new day.
 		time.Sleep(24 * time.Hour)
 		write(today, "last-of-day")
@@ -57,6 +68,6 @@ func TestFollowLogFileContinuesInNewFile(t *testing.T) {
 				}
 			}
 		}
-		assert.Equal(t, []string{"last-before-full", "first-after-full", "last-of-day", "first-of-next-day"}, messages)
+		assert.Equal(t, []string{"last-before-full", "first-after-full", "second-file", "third-file", "fourth-file", "last-of-day", "first-of-next-day"}, messages)
 	})
 }
