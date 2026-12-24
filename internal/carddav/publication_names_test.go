@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -561,6 +562,37 @@ func TestPublicationLeavesStructuredNameEditedElsewhere(t *testing.T) {
 	require.NoError(service.PublishPerson(t.Context(), personID))
 	require.Contains(string(fixture.body), "zoe@example.test")
 	require.Contains(string(fixture.body), "\r\nN:;Zoe;;;\r\n")
+}
+
+// Version 3.0 omits a pronunciation, so the N it sends instead is not the
+// pronunciation's and can be renamed elsewhere.
+func TestPublicationWithPronunciationAcceptsRemoteRename(t *testing.T) {
+	t.Parallel()
+	require := require.New(t)
+	fixture := &conflictMutationServer{}
+	server := httptest.NewServer(fixture.handler(t))
+	t.Cleanup(server.Close)
+	service, st, personID, _ := seededMutationServiceForServer(t, server)
+	_, err := st.AddPersonNameContext(t.Context(), personID, store.PersonNameInput{
+		NameKind: store.PersonNamePhonetic, GivenName: new("Alis"), PhoneticSystem: new("ipa"),
+		OriginalValue: ";Alis;;;", Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+	})
+	require.NoError(err)
+	require.NoError(service.PublishPerson(t.Context(), personID))
+	fixture.body = changeRemoteStructuredName(t, fixture.body, "N:;Zoe;;;")
+	fixture.body = bytes.Replace(fixture.body, []byte("FN:Alice Example"), []byte("FN:Zoe"), 1)
+	fixture.etag = `"remote-rename"`
+	_, err = service.Sync(t.Context(), SyncOptions{Full: true})
+	require.NoError(err)
+
+	conflicts, err := st.ListCardDAVConflictsContext(t.Context(), true, store.AllCardDAVAccounts)
+	require.NoError(err)
+	require.Empty(conflicts)
+	names, err := st.ListPersonNamesContext(t.Context(), personID, true)
+	require.NoError(err)
+	require.True(slices.ContainsFunc(names, func(name store.PersonName) bool {
+		return name.NameKind == store.PersonNamePhonetic && name.GivenName != nil && *name.GivenName == "Alis"
+	}))
 }
 
 func TestPublicationConvergedRenameKeepsLabelOwnership(t *testing.T) {

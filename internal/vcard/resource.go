@@ -1077,9 +1077,10 @@ func sameParameterSyntax(left, right Parameter) bool {
 
 // sameRenderedIdentity compares the wire identity two properties currently
 // carry (group, PROP-ID, PID, ALTID), not the identity recorded when they
-// were parsed: an edit may have changed those parameters since.
+// were parsed: an edit may have changed those parameters since. A name never
+// takes over the identity of a pronunciation the target version omits.
 func sameRenderedIdentity(left, right Property) bool {
-	return strings.EqualFold(left.Name, right.Name) &&
+	return strings.EqualFold(left.Name, right.Name) && isPronunciation(left) == isPronunciation(right) &&
 		propertyIdentity(0, left).sameWireIdentity(propertyIdentity(0, right))
 }
 
