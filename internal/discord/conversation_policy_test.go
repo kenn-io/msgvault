@@ -269,7 +269,7 @@ func TestStubRetention(t *testing.T) {
 	forward := importerTestMessage("1005", "300", "forward")
 	forward.MessageReference = reply.MessageReference
 	mention := importerTestMessage("1003", "300", "mention")
-	mention.Mentions = []User{{ID: "789"}}
+	mention.Mentions = []User{{ID: "788"}}
 	api.messages["300"] = []Message{mine, reply, mention, importerTestMessage("1004", "300", "noise"), forward}
 	imp := newTestImporter(st, api)
 	imp.pageSize = 1
@@ -288,6 +288,9 @@ func TestStubRetention(t *testing.T) {
 	assert.Equal(t, "300", items[0].SourceMessageID)
 	assert.Contains(t, items[0].ErrorMessage, fmt.Sprintf("msgvault identity add --source-id %d <numeric-discord-user-id>", src.ID))
 
+	pid, err := st.EnsureParticipant("me@example.test", "Self", "example.test")
+	require.NoError(t, err)
+	require.NoError(t, st.SetParticipantIdentifierContext(t.Context(), pid, "discord_user_id", "788"))
 	require.NoError(t, st.AddAccountIdentity(src.ID, "789", "manual"))
 	sum, err = imp.Import(t.Context(), opts)
 	require.NoError(t, err)

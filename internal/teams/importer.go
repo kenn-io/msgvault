@@ -1611,7 +1611,16 @@ func (imp *Importer) droppedMessages(ctx context.Context, tier conversationpolic
 		}
 		imp.ownerID = me.ID
 	}
-	mine := func(set *IdentitySet) bool { return set != nil && set.User != nil && set.User.ID == imp.ownerID }
+	owners, err := imp.store.ConversationOwnerIDs(ctx, sourceID, "teams")
+	if err != nil {
+		return nil, err
+	}
+	owners[imp.ownerID] = true
+	for id := range owners {
+		owners[store.NormalizeIdentifierForCompare(id)] = true
+	}
+	isOwner := func(id string) bool { return owners[store.NormalizeIdentifierForCompare(id)] }
+	mine := func(set *IdentitySet) bool { return set != nil && set.User != nil && isOwner(set.User.ID) }
 	own := map[string]bool{}
 	var ids []string
 	for i := range msgs {
@@ -1622,7 +1631,7 @@ func (imp *Importer) droppedMessages(ctx context.Context, tier conversationpolic
 			ids = append(ids, m.ReplyToID, key(m.ReplyToID))
 		}
 	}
-	stored, err := imp.store.StoredMessageOwnership(ctx, sourceID, room, ids, imp.ownerID)
+	stored, err := imp.store.StoredMessageOwnership(ctx, sourceID, room, ids, "teams", isOwner)
 	if err != nil {
 		return nil, err
 	}
@@ -1631,7 +1640,7 @@ func (imp *Importer) droppedMessages(ctx context.Context, tier conversationpolic
 		_, legacy := stored[m.ID]
 		_, exists := stored[key(m.ID)]
 		parent := m.ReplyToID
-		if legacy || exists || own[m.ID] || (parent != "" && (own[parent] || stored[parent] || stored[key(parent)])) || m.quotedUser() == imp.ownerID ||
+		if legacy || exists || own[m.ID] || (parent != "" && (own[parent] || stored[parent] || stored[key(parent)])) || isOwner(m.quotedUser()) ||
 			slices.ContainsFunc(m.Mentions, func(mention Mention) bool { return mine(mention.Mentioned) }) {
 			continue
 		}

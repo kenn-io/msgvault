@@ -285,7 +285,7 @@ func TestConversationRetentionReads(t *testing.T) {
 		_, err = st.UpsertMessage(&m)
 		require.NoError(t, err)
 	}
-	got, err := st.StoredMessageOwnership(ctx, src.ID, room, []string{"native", "root", "peer", "elsewhere", "missing"}, "self")
+	got, err := st.StoredMessageOwnership(ctx, src.ID, room, []string{"native", "root", "peer", "elsewhere", "missing"}, "teams", func(id string) bool { return id == "self" })
 	require.NoError(t, err)
 	assert.Equal(t, map[string]bool{"native": true, "root": true, "peer": false}, got)
 }

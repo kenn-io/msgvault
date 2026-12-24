@@ -825,14 +825,14 @@ func (imp *Importer) importContainer(
 	// forward and repair both complete.
 	containerState.RetryRequired = true
 	if summary.retention == conversationpolicy.Stub && summary.owners == nil {
-		identities, err := imp.store.ListAccountIdentitiesContext(ctx, sourceID)
+		identities, err := imp.store.ConversationOwnerIDs(ctx, sourceID, discordUserIdentifier)
 		if err != nil {
 			return err
 		}
 		summary.owners = map[string]bool{}
-		for _, identity := range identities {
-			if id, err := ParseSnowflake(identity.Address); err == nil && id != 0 {
-				summary.owners[identity.Address] = true
+		for identity := range identities {
+			if id, err := ParseSnowflake(identity); err == nil && id != 0 {
+				summary.owners[identity] = true
 			}
 		}
 	}

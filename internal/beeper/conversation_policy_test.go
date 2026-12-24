@@ -444,7 +444,7 @@ func TestStubRetention(t *testing.T) {
 		now := time.Now().UTC().Add(-time.Hour)
 		chat := &fakeChat{ID: "!room:example.test", AccountID: "signal", Network: "Signal", Title: "Room", Type: "group", LastActivity: now, Participants: []map[string]any{{"id": "@self:example.test", "isSelf": true}, {"id": "@peer:example.test"}}, Msgs: []fakeMsg{
 			{ID: "noise"},
-			{ID: "mine", IsSender: true, SenderID: "@self:example.test"},
+			{ID: "mine", SenderID: "@self:example.test"},
 			{ID: "reply", LinkedMessageID: "mine"},
 			{ID: "peer-reply-1", LinkedMessageID: "noise"},
 			{ID: "peer-reply-2", LinkedMessageID: "noise"},
@@ -455,7 +455,7 @@ func TestStubRetention(t *testing.T) {
 			m.SortKey = i + 5
 			m.Timestamp = now.Add(time.Duration(i) * time.Second)
 			m.Text = m.ID
-			if !m.IsSender {
+			if m.SenderID == "" {
 				m.SenderID = "@peer:example.test"
 			}
 		}

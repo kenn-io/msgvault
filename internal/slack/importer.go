@@ -36,6 +36,7 @@ const (
 type convScope struct {
 	present         map[string]struct{} // nil unless this walk can cover the entire channel
 	retention       conversationpolicy.Tier
+	owners          map[string]bool
 	channelID       string
 	title           string
 	convID          int64
@@ -1415,13 +1416,22 @@ func (imp *Importer) processMessageWithExisting(ctx context.Context, cc *convSco
 		return nil
 	}
 	if cc.retention == conversationpolicy.Stub {
+		if cc.owners == nil {
+			owners, err := imp.store.ConversationOwnerIDs(ctx, cc.sourceID, participantIdentifierType)
+			if err != nil {
+				return err
+			}
+			cc.owners = owners
+		}
+		mine := func(id string) bool {
+			return id != "" && (id == imp.ownerID || cc.owners[id] || cc.owners[imp.res.identifierValue(id)])
+		}
 		id := sourceMessageID(cc.channelID, m.TS)
 		parent := m.ParentUserID
 		if m.Subtype == "thread_broadcast" && m.Root != nil && m.Root.User != "" {
 			parent = m.Root.User
 		}
-		keepReply := parent == imp.ownerID
-		if existing[id] == 0 && m.User != imp.ownerID && !keepReply && !slices.Contains(m.MentionedUserIDs(), imp.ownerID) {
+		if existing[id] == 0 && !mine(m.User) && !mine(parent) && !slices.ContainsFunc(m.MentionedUserIDs(), mine) {
 			return nil
 		}
 	}

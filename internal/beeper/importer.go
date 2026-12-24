@@ -16,6 +16,7 @@ import (
 	"github.com/cenkalti/backoff/v7"
 
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
+	"go.kenn.io/msgvault/internal/beeperidentity"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/rederive"
 	"go.kenn.io/msgvault/internal/store"
@@ -1051,12 +1052,14 @@ func (imp *Importer) syncChat(ctx context.Context, syncID, sourceID int64, ch *C
 		if a := opts.routeAccount; a != nil && a.User.ID != "" {
 			cc.self[a.User.ID] = true
 		}
-		identities, err := imp.store.ListAccountIdentitiesContext(ctx, sourceID)
+		identities, err := imp.store.ConversationOwnerIDs(ctx, sourceID, participantIdentifierType)
 		if err != nil {
 			return 0, false, err
 		}
-		for _, identity := range identities {
-			cc.self[identity.Address] = true
+		for id := range identities {
+			if user := stubUserID(opts.AccountID, id); user != "" {
+				cc.self[user] = true
+			}
 		}
 	}
 	tailProbeComplete := true
@@ -3118,8 +3121,25 @@ func (imp *Importer) fetchLinkedMessage(ctx context.Context, cc *chatScope, m *M
 	return target, true, nil
 }
 
+// Only unwrap account-scoped Beeper IDs belonging to the current account.
+func stubUserID(account, id string) string {
+	if !strings.HasPrefix(id, beeperidentity.Prefix+":") {
+		return id
+	}
+	prefix := beeperidentity.Prefix + ":" + beeperidentity.EncodePart(account) + ":"
+	_, raw, ok := strings.Cut(strings.TrimPrefix(id, prefix), ":")
+	if !ok || beeperidentity.Fallback(account, raw) != id {
+		return ""
+	}
+	return raw
+}
+
+func (cc *chatScope) sentByOwner(m *Message) bool {
+	return m.IsSender || cc.self[m.SenderID]
+}
+
 func (cc *chatScope) directlyInvolvesOwner(m *Message) bool {
-	if m.IsSender {
+	if cc.sentByOwner(m) {
 		return true
 	}
 	if m.Mentions != nil {
@@ -3143,7 +3163,7 @@ func (cc *chatScope) rememberParents(items []Message) {
 	for i := range items {
 		m := &items[i]
 		if cc.ownsMessage(m) {
-			cc.parents[m.ID] = m.IsSender
+			cc.parents[m.ID] = cc.sentByOwner(m)
 		}
 	}
 }
@@ -3167,7 +3187,9 @@ func (imp *Importer) retainMessage(ctx context.Context, cc *chatScope, m *Messag
 	if own, ok := cc.parents[id]; ok {
 		return own, nil
 	}
-	stored, err := imp.store.StoredMessageOwnership(ctx, cc.sourceID, cc.convID, []string{id}, "")
+	stored, err := imp.store.StoredMessageOwnership(ctx, cc.sourceID, cc.convID, []string{id}, participantIdentifierType, func(sender string) bool {
+		return cc.self[stubUserID(cc.opts.AccountID, sender)]
+	})
 	if err != nil {
 		return false, err
 	}
@@ -3178,7 +3200,7 @@ func (imp *Importer) retainMessage(ctx context.Context, cc *chatScope, m *Messag
 			return false, err
 		}
 		// A missing parent may have been ours.
-		own = !found || parent.IsSender
+		own = !found || cc.sentByOwner(parent)
 	}
 	cc.parents[id] = own
 	return own, nil

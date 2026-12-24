@@ -760,6 +760,38 @@ func TestStubRetentionStoredChannelParentAndLegacyEdit(t *testing.T) {
 	assert.Equal(t, map[string]bool{"noise": true}, drop)
 }
 
+func TestStubConfirmedIdentities(t *testing.T) {
+	ctx := t.Context()
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource("teams", "self@example.test")
+	require.NoError(t, err)
+	require.NoError(t, st.AddAccountIdentity(src.ID, "alias@example.test", "manual"))
+	pid, err := st.EnsureParticipant("alias@example.test", "Self", "example.test")
+	require.NoError(t, err)
+	require.NoError(t, st.SetParticipantIdentifierContext(t.Context(), pid, "teams", "aad-alias"))
+	room, err := st.EnsureConversation(ctx, src.ID, "team/standard", "channel")
+	require.NoError(t, err)
+	imp := NewImporter(st, nil)
+	imp.ownerID = "user-0"
+	key := func(id string) string { return channelSourceMessageID("team", "standard", id) }
+	email := &IdentitySet{User: &Identity{ID: "Alias@example.test", UserIdentityType: "emailUser"}}
+	root := ChatMessage{ID: "stored", From: email}
+	_, _, err = imp.persistMessage(ctx, room, src.ID, key(root.ID), &root, ImportOptions{AttachmentsDir: t.TempDir()}, &ImportSummary{}, nil)
+	require.NoError(t, err)
+	batch := []ChatMessage{
+		{ID: "reply", ReplyToID: "mine"},
+		{ID: "mine", From: email},
+		{ID: "alias", From: &IdentitySet{User: &Identity{ID: "aad-alias"}}},
+		{ID: "later", ReplyToID: "stored"},
+		{ID: "mention", Mentions: []Mention{{Mentioned: email}}},
+		{ID: "quote", Attachments: []Attachment{{ContentType: "messageReference", Content: []byte(`{"messageSender":{"user":{"id":"alias@example.test"}}}`)}}},
+		{ID: "other", From: &IdentitySet{User: &Identity{ID: "other@example.test", UserIdentityType: "emailUser"}}},
+	}
+	drop, err := imp.droppedMessages(ctx, conversationpolicy.Stub, src.ID, room, batch, key)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]bool{"other": true}, drop)
+}
+
 func TestStubOwnerFailureKeepsCursorAndSyncsNextChat(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if selfChatAbsent(w, r) {

@@ -398,6 +398,7 @@ func TestStubRetention(t *testing.T) {
 			{TS: ts(4), ThreadTS: ts(0), ParentUserID: "UME", User: "UALICE", Text: "thread reply"},
 		}},
 		reply,
+		{TS: ts(5), User: "UALIAS", Text: "mine too"},
 		{TS: ts(2), User: "UALICE", Text: "hi <@UME>"},
 		{TS: ts(3), User: "UALICE", Text: "noise", Files: []map[string]any{{
 			"id": "F_NOISE", "name": "noise.png", "mimetype": "image/png", "size": 5,
@@ -413,13 +414,16 @@ func TestStubRetention(t *testing.T) {
 	settings.Overrides = []conversationpolicy.Override{{SourceType: "slack", SourceIdentifier: "T01:UME", ConversationID: c.ID, Tier: conversationpolicy.Stub}}
 	_, err := imp.store.ConfigureConversationPolicy(t.Context(), settings, time.Now())
 	require.NoError(t, err)
+	src, err := imp.store.GetOrCreateSource("slack", "T01:UME")
+	require.NoError(t, err)
+	require.NoError(t, imp.store.AddAccountIdentity(src.ID, "T01:UALIAS", "manual"))
 	_, err = imp.Import(t.Context(), opts)
 	require.NoError(t, err)
 	assert.Empty(t, transport.requests)
 	other, err := msginspect.Message(imp.store, sourceMessageID(f.convs[1].ID, ts(3)))
 	require.NoError(t, err)
 	assert.Equal(t, "unfiltered", other.BodyText)
-	for i := range 5 {
+	for i := range 6 {
 		var n int
 		require.NoError(t, imp.store.DB().QueryRowContext(t.Context(), imp.store.Rebind("SELECT COUNT(*) FROM messages WHERE source_message_id=?"), sourceMessageID(c.ID, ts(i))).Scan(&n))
 		assert.Equal(t, i != 3, n == 1, i)
