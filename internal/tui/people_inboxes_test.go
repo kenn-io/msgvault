@@ -414,12 +414,13 @@ func TestPeopleInboxPaginatesAllSourceConversationsWithoutLosingSelection(t *tes
 	require := require.New(t)
 	contact := inboxTestContact()
 	source := query.PersonInboxRow{SourceID: 21, SourceType: "beeper", SourceIdentifier: sourceTypeWhatsApp}
-	rows := make([]query.ConversationRow, 205)
-	for i := range rows {
-		rows[i] = query.ConversationRow{ConversationID: int64(i + 1), Title: fmt.Sprintf("Chat %03d", i+1)}
-	}
 	backend := &fakePeopleInboxBackend{
-		fakePeopleBackend: &fakePeopleBackend{}, conversations: rows,
+		fakePeopleBackend: &fakePeopleBackend{},
+		conversationPages: map[int]*peoplebrowser.ConversationPage{
+			0:   {Rows: []query.ConversationRow{{ConversationID: 1}, {ConversationID: 2}}, NextOffset: 100},
+			100: {Rows: []query.ConversationRow{{ConversationID: 3}, {ConversationID: 4}}, NextOffset: 200},
+			200: {Rows: []query.ConversationRow{{ConversationID: 5}}, NextOffset: 201, Complete: true},
+		},
 	}
 	model := peopleModel(backend)
 	model.mode = modePeople
@@ -432,19 +433,20 @@ func TestPeopleInboxPaginatesAllSourceConversationsWithoutLosingSelection(t *tes
 
 	model, cmd := sendKey(t, model, keyEnter())
 	model = sendMsg(t, model, tuitest.CommandMessage[peopleConversationsLoadedMsg](t, cmd))
-	require.Len(model.peopleState.conversations, peoplePageSize)
+	require.Len(model.peopleState.conversations, 2)
 
 	model, cmd = sendKey(t, model, key('G'))
 	require.NotNil(cmd, "reaching the end should request the next source page")
-	assert.Equal(peoplePageSize-1, model.peopleState.cursor)
+	assert.Equal(1, model.peopleState.cursor)
 	model = sendMsg(t, model, tuitest.CommandMessage[peopleConversationsLoadedMsg](t, cmd))
-	require.Len(model.peopleState.conversations, 2*peoplePageSize)
-	assert.Equal(peoplePageSize-1, model.peopleState.cursor)
+	require.Len(model.peopleState.conversations, 4)
+	assert.Equal(1, model.peopleState.cursor)
 
 	model, cmd = sendKey(t, model, key('G'))
 	require.NotNil(cmd)
 	model = sendMsg(t, model, tuitest.CommandMessage[peopleConversationsLoadedMsg](t, cmd))
-	assert.Len(model.peopleState.conversations, 205)
+	require.Len(model.peopleState.conversations, 5)
+	assert.Equal(int64(5), model.peopleState.conversations[4].ConversationID)
 	assert.True(model.peopleState.conversationsComplete)
 	require.Len(backend.conversationRequests, 3)
 	assert.Equal([]int{0, 100, 200}, []int{
@@ -459,12 +461,8 @@ func TestPeopleInboxPaginatesAllConversationMessagesAndDeduplicatesBoundary(t *t
 	require := require.New(t)
 	contact := inboxTestContact()
 	source := query.PersonInboxRow{SourceID: 21, SourceType: "beeper", SourceIdentifier: sourceTypeWhatsApp}
-	first := make([]query.MessageSummary, peoplePageSize)
-	second := make([]query.MessageSummary, peoplePageSize)
-	for i := range first {
-		first[i] = query.MessageSummary{ID: int64(i + 1), ConversationID: 101}
-		second[i] = query.MessageSummary{ID: int64(i + 100), ConversationID: 101}
-	}
+	first := []query.MessageSummary{{ID: 99, ConversationID: 101}, {ID: 100, ConversationID: 101}}
+	second := []query.MessageSummary{{ID: 100, ConversationID: 101}, {ID: 101, ConversationID: 101}}
 	backend := &fakePeopleInboxBackend{
 		fakePeopleBackend: &fakePeopleBackend{},
 		messagePages: map[int]*peoplebrowser.ConversationMessagePage{
@@ -483,12 +481,12 @@ func TestPeopleInboxPaginatesAllConversationMessagesAndDeduplicatesBoundary(t *t
 
 	model, cmd := sendKey(t, model, keyEnter())
 	model = sendMsg(t, model, tuitest.CommandMessage[peopleConversationMessagesLoadedMsg](t, cmd))
-	require.Len(model.textState.messages, peoplePageSize)
+	require.Equal(first, model.textState.messages)
 
 	model, cmd = sendKey(t, model, key('G'))
 	require.NotNil(cmd, "reaching the end should request the next message page")
 	model = sendMsg(t, model, tuitest.CommandMessage[peopleConversationMessagesLoadedMsg](t, cmd))
-	assert.Len(model.textState.messages, 199, "message 100 appears in both pages")
+	assert.Equal([]query.MessageSummary{first[0], first[1], second[1]}, model.textState.messages, "message 100 appears in both pages")
 	assert.True(model.peopleState.conversationComplete)
 	require.Len(backend.messageRequests, 2)
 	assert.Equal(peoplePageSize, backend.messageRequests[1].filter.Pagination.Offset)
