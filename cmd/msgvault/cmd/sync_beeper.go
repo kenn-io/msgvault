@@ -409,7 +409,7 @@ func filterBeeperReanchorMarkedAccounts(
 			return nil, err
 		}
 		if marked && (imp == nil || imp.ClearVerifiedReanchor(ctx, source.ID, accountID) != nil) {
-			slog.Warn("skipping scheduled Beeper sync until manual anchor verification",
+			slog.Warn("skipping scheduled Beeper sync until saved message IDs can be verified",
 				"source_id", source.ID,
 				"account", accountID,
 				"hint", syncalert.ReanchorHint(source.ID, accountID),

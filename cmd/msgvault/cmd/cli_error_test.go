@@ -165,7 +165,7 @@ func TestBeeperClosedDesktopCLIHint(t *testing.T) {
 		t.Setenv(daemonCLISubprocessEnv, subprocess)
 		got := classifyCLIError(&cobra.Command{Use: "sync-beeper"}, err)
 		assert.Equal(t, 7, got.ExitCode)
-		assert.Equal(t, "open Beeper Desktop, then check [beeper].url in config.toml", got.Hint)
+		assert.Equal(t, "open Beeper Desktop; if it's already open, check [beeper].url in config.toml", got.Hint)
 	}
 }
 

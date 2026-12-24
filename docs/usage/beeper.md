@@ -155,10 +155,11 @@ failures, pass the same global options, such as `--local`.
   Groups keep their member lists and admin roles.
 - Reactions, reply relationships, mentions, and edit or deletion markers. Any
   content archived before a deletion stays archived.
-- Current chat member names replace phone numbers and earlier names from the
-  same Beeper account, including on older messages. Names from your address
-  book take precedence.
-- Failed replies stay unsent, so they don't close questions in `loops list`.
+- Contact names. When you save or rename a contact, the new name replaces the
+  phone number or the earlier name from the same Beeper account, on old messages
+  too. A name from your imported address book stays.
+- Whether your message was sent. If Beeper couldn't send your reply, the
+  question it answered stays in `msgvault loops list` until a retry succeeds.
 - Voice-note transcriptions, when Beeper has them, appended to the message body
   so they are searchable.
 - Attachment metadata and eligible downloaded photos, videos, voice notes, and
@@ -175,8 +176,8 @@ failures, pass the same global options, such as `--local`.
   copies imported by earlier versions can be previewed and hidden with
   [`source beeper sync repair-merged`](../cli-reference.md#source-beeper-sync-repair-merged).
   Copies without sufficient matching evidence remain visible.
-  If messages moved back into the original chats after a merge, run
-  `msgvault source beeper sync --full` once to regroup them.
+  Earlier versions could move merged messages back to the original chats. To
+  regroup them, run `msgvault source beeper sync --full` once.
 
 ### Media downloads and retries
 
@@ -264,8 +265,10 @@ media, and sync cursors stay untouched, so it is idempotent.
 
 ## Link previews
 
-Search by a link's preview title or summary. These appear as quoted text
-after the message, so questions in the preview don't open new loops.
+You can find a message by the title or summary of a link in it. msgvault adds
+both below the message as quoted text, starting with `Link preview:`. A question
+in a preview, such as an article title, doesn't count as a question from the
+sender in `msgvault loops list`.
 
 When media arrives as a forwarded link preview, such as an Instagram reel or an
 x.com post, msgvault records the URL it previews in
@@ -520,8 +523,10 @@ sources appears twice in search. To search one copy, see
 
 ## Caveats
 
-- **Disconnected accounts.** Reconnect the account in Beeper Desktop. Scheduled
-  sync resumes when the archived message IDs match again.
+- **Disconnected accounts.** If you log an account out of Beeper, sync reports
+  that it "is not connected in Beeper". Reconnect it in Beeper Desktop, and
+  scheduled sync resumes. If Beeper gave its messages new IDs, sync asks you to
+  re-anchor the account, as described below.
 - **Reinstalling Beeper Desktop.** Beeper's message IDs are stable only per
   installation. On every run, msgvault verifies several anchor messages across
   distinct chats. Ordinary churn, such as deleting an anchored chat, is
@@ -536,9 +541,9 @@ sources appears twice in search. To search one copy, see
   the live head and skips existing unarchived live messages in normal syncs,
   while `backfill` imports live history and may duplicate unmatched archived
   messages), and apply with `--yes`.
-  After restoring the original Beeper Desktop database, scheduled sync resumes
-  once it verifies a saved message. Run `msgvault sync-beeper --account <id>`
-  to sync immediately.
+  Scheduled sync resumes after you re-anchor. It also resumes if you restore the
+  original Beeper Desktop database, once a saved message matches. To sync right
+  away, run `msgvault sync-beeper --account <id>`.
 - **Remote daemons.** The Beeper API is loopback-only, so the msgvault daemon
   must run on the same machine as Beeper Desktop.
 - **iMessage.** Beeper carries iMessage only on macOS, so archiving it this way

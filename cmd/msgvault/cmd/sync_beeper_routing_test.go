@@ -158,7 +158,7 @@ func TestFilterBeeperReanchorMarkedAccounts(t *testing.T) {
 	eligible, err := filterBeeperReanchorMarkedAccounts(t.Context(), st, []string{"blocked", "ready"}, nil)
 	require.NoError(err)
 	assert.Equal([]string{"ready"}, eligible)
-	assert.Contains(logs.String(), "skipping scheduled Beeper sync until manual anchor verification")
+	assert.Contains(logs.String(), "skipping scheduled Beeper sync until saved message IDs can be verified")
 	assert.Contains(logs.String(), "account=blocked")
 	assert.Contains(logs.String(), fmt.Sprintf("source_id=%d", blocked.ID))
 	assert.Contains(logs.String(), "msgvault sync-beeper reanchor --account blocked")

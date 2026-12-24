@@ -20,7 +20,7 @@ type transportError struct{ error }
 
 func (e transportError) Unwrap() error { return e.error }
 func (transportError) Hint() string {
-	return "open Beeper Desktop, then check [beeper].url in config.toml"
+	return "open Beeper Desktop; if it's already open, check [beeper].url in config.toml"
 }
 
 const (
