@@ -1,4 +1,4 @@
-package beeper
+package desktop
 
 import (
 	"bufio"
@@ -16,6 +16,11 @@ import (
 	"path/filepath"
 	"time"
 )
+
+// ArchivedSampleTolerance allows for timestamp precision differences between
+// the API and the archive's stored sent_at (driver/backend rounding). A
+// re-assigned message ID would land at an unrelated timestamp.
+const ArchivedSampleTolerance = 2 * time.Second
 
 // SendParams describes one message. Text, UploadID, or both must be set.
 type SendParams struct {
@@ -50,7 +55,7 @@ func (c *Client) SendMessage(ctx context.Context, chatID string, params SendPara
 		return SendResult{}, err
 	}
 	path := "/v1/chats/" + url.PathEscape(chatID) + "/messages"
-	data, err := c.writeOnce(ctx, http.MethodPost, path, "application/json", bytes.NewReader(encoded), c.http.Timeout)
+	data, err := c.writeOnce(ctx, http.MethodPost, path, "application/json", bytes.NewReader(encoded), c.HTTPClient.Timeout)
 	if err != nil {
 		return SendResult{}, err
 	}
@@ -125,7 +130,7 @@ func decodeUploadResponse(data []byte) (string, error) {
 		return "", &WriteError{Err: err}
 	}
 	if response.Error != "" {
-		return "", &WriteError{Status: http.StatusBadRequest, Err: errPermanentResponse}
+		return "", &WriteError{Status: http.StatusBadRequest, Err: ErrPermanentResponse}
 	}
 	if response.UploadID == "" {
 		return "", &WriteError{Err: errors.New("upload did not return an asset")}
@@ -145,7 +150,7 @@ func (c *Client) VerifyArchivedMessage(ctx context.Context, chatID, messageID st
 		return err
 	}
 	delta := message.Timestamp.Sub(sentAt)
-	if message.ID != messageID || message.ChatID != chatID || delta < -archivedSampleTolerance || delta > archivedSampleTolerance {
+	if message.ID != messageID || message.ChatID != chatID || delta < -ArchivedSampleTolerance || delta > ArchivedSampleTolerance {
 		return fmt.Errorf("archived reply target no longer matches Beeper: %w", ErrArchivedMessageMismatch)
 	}
 	return nil

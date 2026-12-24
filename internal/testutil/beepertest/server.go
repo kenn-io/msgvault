@@ -698,3 +698,7 @@ func (h HandlerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	return rec.Result(), nil
 }
+
+// ExpiredAssetBody is the error body Beeper returns when the network has
+// deleted the media from its servers.
+const ExpiredAssetBody = `{"message":"Failed to download asset: Transfer failed for localmxc://local-whatsapp/example: downloadFileWithParams failed: Media is no longer available on WhatsApp"}`

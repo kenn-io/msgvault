@@ -10,7 +10,7 @@ import (
 
 	"github.com/mattn/go-isatty"
 	"github.com/spf13/cobra"
-	"go.kenn.io/msgvault/internal/beeper"
+	"go.kenn.io/msgvault/internal/beeper/desktop"
 	"go.kenn.io/msgvault/internal/beeper/wire"
 	"go.kenn.io/msgvault/internal/clirun"
 	"go.kenn.io/msgvault/internal/config"
@@ -18,7 +18,7 @@ import (
 )
 
 var (
-	newBeeperClient            = beeper.NewClient
+	newBeeperClient            = desktop.NewClient
 	addBeeperTokenFile         string
 	noDefaultIdentityAddBeeper bool
 )
@@ -91,7 +91,7 @@ Examples:
 			if err != nil {
 				return err
 			}
-			if err := beeper.SaveToken(cfg.TokensDir(), token); err != nil {
+			if err := desktop.SaveToken(cfg.TokensDir(), token); err != nil {
 				return fmt.Errorf("save beeper token: %w", err)
 			}
 
@@ -146,7 +146,7 @@ Examples:
 
 // beeperClient builds a Beeper Desktop API client from the configured URL and
 // rate limit with a static token.
-func beeperClient(cfg *config.Config, token string) *beeper.Client {
+func beeperClient(cfg *config.Config, token string) *desktop.Client {
 	// An empty URL selects the client's loopback default.
 	return newBeeperClient(cfg.Beeper.URL,
 		func(context.Context) (string, error) { return token, nil },

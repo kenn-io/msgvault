@@ -11,7 +11,7 @@ import (
 	"strings"
 
 	"go.kenn.io/msgvault/internal/api"
-	"go.kenn.io/msgvault/internal/beeper"
+	"go.kenn.io/msgvault/internal/beeper/desktop"
 	"go.kenn.io/msgvault/internal/draftlint"
 	"go.kenn.io/msgvault/internal/opserr"
 	"go.kenn.io/msgvault/internal/sourceops"
@@ -256,10 +256,10 @@ func openMessageSendFile(cwd, path string) (*os.File, error) {
 // sendBeeperMessage checks the live chat and reply target, then uploads the
 // file and posts the message once. Only the final post can leave the outcome
 // unknown.
-func sendBeeperMessage(ctx context.Context, client *beeper.Client, source *store.Source, intent messageSendIntent, replyTo *store.APIMessage, file *os.File, output *messageSendOutput) error {
+func sendBeeperMessage(ctx context.Context, client *desktop.Client, source *store.Source, intent messageSendIntent, replyTo *store.APIMessage, file *os.File, output *messageSendOutput) error {
 	chat, err := client.GetChat(ctx, intent.To)
 	switch {
-	case errors.Is(err, beeper.ErrNotFound):
+	case errors.Is(err, desktop.ErrNotFound):
 		return draftReplyError("chat_not_found", err)
 	case err != nil:
 		return draftReplyError("provider_unavailable", err)
@@ -276,13 +276,13 @@ func sendBeeperMessage(ctx context.Context, client *beeper.Client, source *store
 	if replyTo != nil {
 		if err := client.VerifyArchivedMessage(ctx, intent.To, replyTo.SourceMessageID, replyTo.SentAt); err != nil {
 			code := "provider_unavailable"
-			if errors.Is(err, beeper.ErrNotFound) || errors.Is(err, beeper.ErrArchivedMessageMismatch) {
+			if errors.Is(err, desktop.ErrNotFound) || errors.Is(err, desktop.ErrArchivedMessageMismatch) {
 				code = "invalid_reply_target"
 			}
 			return draftReplyError(code, err)
 		}
 	}
-	params := beeper.SendParams{Text: intent.Body, ReplyToMessageID: output.ReplyToMessageID}
+	params := desktop.SendParams{Text: intent.Body, ReplyToMessageID: output.ReplyToMessageID}
 	if file != nil {
 		if params.UploadID, err = client.UploadAsset(ctx, file, output.FileName); err != nil {
 			return draftReplyError(beeperSendFailureCode(err, false), err)
@@ -299,7 +299,7 @@ func sendBeeperMessage(ctx context.Context, client *beeper.Client, source *store
 // beeperSendFailureCode classifies a failed write. A 3xx or 4xx answer is a
 // rejection; any other failure of the final post may still have sent.
 func beeperSendFailureCode(err error, posting bool) string {
-	if writeErr, ok := errors.AsType[*beeper.WriteError](err); ok {
+	if writeErr, ok := errors.AsType[*desktop.WriteError](err); ok {
 		if writeErr.Status >= 300 && writeErr.Status < 500 {
 			return "provider_rejected"
 		}

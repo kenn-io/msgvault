@@ -1,4 +1,4 @@
-package beeper
+package desktop
 
 import (
 	"os"

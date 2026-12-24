@@ -14,7 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/agentgrant"
 	"go.kenn.io/msgvault/internal/api"
-	"go.kenn.io/msgvault/internal/beeper"
+	"go.kenn.io/msgvault/internal/beeper/desktop"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -112,7 +112,7 @@ func newBeeperDraftFixture(t *testing.T) beeperDraftFixture {
 	t.Cleanup(server.Close)
 	cfg := &config.Config{Data: config.DataConfig{DataDir: t.TempDir()}}
 	cfg.Beeper.URL = server.URL
-	require.NoError(t, beeper.SaveToken(cfg.TokensDir(), "test-token"))
+	require.NoError(t, desktop.SaveToken(cfg.TokensDir(), "test-token"))
 	adapter := &storeAPIAdapter{
 		store: st, config: cfg, logger: testLoggerValue(),
 		beeperDraftPolicy: []config.GmailDraftSource{{SourceID: source.ID, Enabled: true}},

@@ -1,4 +1,4 @@
-package beeper
+package desktop
 
 import (
 	"bytes"
@@ -41,7 +41,7 @@ func (c *Client) ArchiveChat(ctx context.Context, chatID string, archived bool) 
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := c.http.Do(req)
+	resp, err := c.HTTPClient.Do(req)
 	if err != nil {
 		return &ArchiveWriteError{Err: err}
 	}

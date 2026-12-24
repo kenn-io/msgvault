@@ -17,6 +17,7 @@ import (
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/attachmentstore"
 	"go.kenn.io/msgvault/internal/beeper"
+	"go.kenn.io/msgvault/internal/beeper/desktop"
 	"go.kenn.io/msgvault/internal/docbankmedia"
 	"go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/mime"
@@ -982,10 +983,10 @@ func TestBeeperMediaSurvivesReanchorForRetainedAndUnprocessedAudio(t *testing.T)
 		LastActivity: base.Add(2 * time.Minute),
 	})
 
-	desktop := f.HTTPServer()
+	desktopServer := f.HTTPServer()
 	st := testutil.NewTestStore(t)
-	imp := beeper.NewImporter(st, beeper.NewClient(desktop.URL, beepertest.Token, 10000))
-	defer desktop.Close()
+	imp := beeper.NewImporter(st, desktop.NewClient(desktopServer.URL, beepertest.Token, 10000))
+	defer desktopServer.Close()
 	attDir := t.TempDir()
 	_, err := imp.Import(ctx, beeper.ImportOptions{AccountID: "signal", AttachmentsDir: attDir})
 	require.NoError(err)

@@ -1,4 +1,4 @@
-package beeper
+package desktop
 
 import (
 	"encoding/json/v2"

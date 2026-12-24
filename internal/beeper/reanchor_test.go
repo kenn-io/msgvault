@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/beeper/desktop"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil/beepertest"
 )
@@ -2377,7 +2378,7 @@ func TestReanchorInvalidatesRouteEvidenceForGoneChatsOnApplyOnly(t *testing.T) {
 
 	_, st, done := newTestImporter(t, f)
 	defer done()
-	imp := NewImporter(st, NewClient(srv.URL, beepertest.Token, 10000))
+	imp := NewImporter(st, desktop.NewClient(srv.URL, beepertest.Token, 10000))
 
 	_, err := imp.Import(ctx, ImportOptions{AccountID: "account-a", NoMedia: true})
 	require.NoError(err)

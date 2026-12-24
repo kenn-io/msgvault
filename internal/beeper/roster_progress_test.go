@@ -460,7 +460,7 @@ func TestQuietRosterBudgetStopKeepsVerifiedMembershipResolved(t *testing.T) {
 	imp, st := newHandlerTestImporter(t, f)
 	t.Cleanup(func() { require.NoError(st.Close()) })
 	provider := f.Handler()
-	imp.client.http.Transport = beepertest.HandlerTransport(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	imp.client.HTTPClient.Transport = beepertest.HandlerTransport(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1/accounts/signal" {
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"accountID":"signal","bridge":{"type":"signal"},"status":"connected"}`))
@@ -504,9 +504,9 @@ func TestQuietRosterBudgetStopKeepsVerifiedMembershipResolved(t *testing.T) {
 	require.Len(routes.Routes.Items, 1)
 	require.Equal("archive_verified", routes.Routes.Items[0].Status)
 
-	transport := imp.client.http.Transport
+	transport := imp.client.HTTPClient.Transport
 	entered := false
-	imp.client.http.Transport = beepertest.HandlerTransport(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	imp.client.HTTPClient.Transport = beepertest.HandlerTransport(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		entered = true
 		<-r.Context().Done()
 	}))
@@ -528,7 +528,7 @@ func TestQuietRosterBudgetStopKeepsVerifiedMembershipResolved(t *testing.T) {
 	require.Len(routes.Routes.Items, 1)
 	assert.Equal("archive_verified", routes.Routes.Items[0].Status, "a matching-only yield must preserve verified route evidence")
 
-	imp.client.http.Transport = transport
+	imp.client.HTTPClient.Transport = transport
 	imp = NewImporter(st, imp.client)
 	state := NewSyncState()
 	state.Chats[chat.ID] = cs

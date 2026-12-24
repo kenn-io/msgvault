@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/msgvault/internal/beeper/desktop"
 	"go.kenn.io/msgvault/internal/beeper/wire"
 	"go.kenn.io/msgvault/internal/beeperidentity"
 	"go.kenn.io/msgvault/internal/store"
@@ -207,7 +208,7 @@ func (imp *Importer) Reanchor(ctx context.Context, opts ReanchorOptions) (*Reanc
 	}
 
 	liveChats := make(map[string]wire.Chat)
-	if err := imp.client.AllChats(ctx, SearchChatsParams{AccountID: opts.AccountID}, func(ch wire.Chat) error {
+	if err := imp.client.AllChats(ctx, desktop.SearchChatsParams{AccountID: opts.AccountID}, func(ch wire.Chat) error {
 		if ch.ID != "" {
 			liveChats[ch.ID] = ch
 		}
@@ -346,7 +347,7 @@ func (imp *Importer) planChatReanchor(
 			existsLive = true
 			liveChat = *detail
 			liveChats[chatID] = liveChat
-		case errors.Is(err, ErrNotFound):
+		case errors.Is(err, desktop.ErrNotFound):
 			existsLive = false
 		case err != nil:
 			return report, fmt.Errorf("probe live beeper chat %q: %w", chatID, err)
@@ -443,7 +444,7 @@ func (imp *Importer) planChatReanchor(
 	if conv.ArchivedMessageCount > int64(coreCount) {
 		lastCore := archivedRows[coreCount-1]
 		boundaryRows, truncated, berr := imp.store.ListBeeperConversationBoundaryMessagesForReanchor(
-			ctx, sourceID, conv.ConversationID, oldestArchived, lastCore.ID, 2*archivedSampleTolerance, 50,
+			ctx, sourceID, conv.ConversationID, oldestArchived, lastCore.ID, 2*desktop.ArchivedSampleTolerance, 50,
 		)
 		if berr != nil {
 			return report, berr
@@ -548,8 +549,8 @@ func (imp *Importer) planChatReanchor(
 	// a previously unarchived live message, or a message matching only a
 	// boundary row beyond the cutoff whose own older neighborhood wasn't scanned).
 	// Live messages strictly newer than newestArchived+tol are allowed.
-	lowerBound := oldestArchived.Add(-archivedSampleTolerance)
-	upperBound := newestArchived.Add(archivedSampleTolerance)
+	lowerBound := oldestArchived.Add(-desktop.ArchivedSampleTolerance)
+	upperBound := newestArchived.Add(desktop.ArchivedSampleTolerance)
 	unmatchedInOverlap := 0
 	boundaryMatchedInOverlap := false
 	for lIdx := range scan.messages {
@@ -945,8 +946,8 @@ func (imp *Importer) scanLiveOverlapWindow(
 	var scan liveOverlapScan
 	cursor, direction := "", ""
 	recent := newRecentIDWindow(recentIDWindowPages)
-	lowerBound := oldestArchived.Add(-archivedSampleTolerance)
-	upperBound := newestArchived.Add(archivedSampleTolerance)
+	lowerBound := oldestArchived.Add(-desktop.ArchivedSampleTolerance)
+	upperBound := newestArchived.Add(desktop.ArchivedSampleTolerance)
 
 	for range maxPages {
 		page, err := imp.client.ListMessagesPage(ctx, chatID, cursor, direction)
@@ -1176,7 +1177,7 @@ func matchOverlapWindows(archived []archivedEvidence, live []wire.Message) overl
 			if diff < 0 {
 				diff = -diff
 			}
-			if diff > archivedSampleTolerance {
+			if diff > desktop.ArchivedSampleTolerance {
 				continue
 			}
 			if liveType[j] != a.msgType || liveAttSig[j] != a.attachmentSig {

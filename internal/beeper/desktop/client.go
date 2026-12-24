@@ -1,4 +1,5 @@
-package beeper
+// Package desktop talks to the local Beeper Desktop API.
+package desktop
 
 import (
 	"context"
@@ -38,9 +39,9 @@ const (
 var ErrNotFound = errors.New("not found")
 var ErrUnauthorized = errors.New("beeper access token rejected")
 
-// errPermanentResponse excludes rejected requests from the importer's
+// ErrPermanentResponse excludes rejected requests from the importer's
 // transport retry loop. Retrying the same request cannot correct a 4xx error.
-var errPermanentResponse = errors.New("request rejected")
+var ErrPermanentResponse = errors.New("request rejected")
 
 // ErrAssetTooLarge reports an asset exceeding the caller's size cap; the cap
 // is enforced while reading so oversized bodies are never fully buffered.
@@ -90,9 +91,9 @@ type TokenFunc func(context.Context) (string, error)
 type Client struct {
 	baseURL       string
 	token         TokenFunc
-	http          *http.Client
+	HTTPClient    *http.Client
 	limiter       *rate.Limiter
-	retryAfterMax time.Duration
+	RetryAfterMax time.Duration
 	maxJSONBytes  int64
 }
 
@@ -113,9 +114,9 @@ func NewClient(baseURL string, token TokenFunc, qps float64) *Client {
 	return &Client{
 		baseURL:       strings.TrimRight(baseURL, "/"),
 		token:         token,
-		http:          &http.Client{Timeout: 60 * time.Second},
+		HTTPClient:    &http.Client{Timeout: 60 * time.Second},
 		limiter:       rate.NewLimiter(rate.Limit(qps), 1),
-		retryAfterMax: maxRetryAfter,
+		RetryAfterMax: maxRetryAfter,
 		maxJSONBytes:  defaultMaxJSONBytes,
 	}
 }
@@ -165,7 +166,7 @@ func (c *Client) fetch(ctx context.Context, path string, maxBytes int64, asset b
 		}
 		req.Header.Set("Authorization", "Bearer "+tok)
 		req.Header.Set("Accept", "application/json")
-		resp, err := c.http.Do(req)
+		resp, err := c.HTTPClient.Do(req)
 		if err != nil {
 			if errors.Is(err, syscall.ECONNREFUSED) {
 				return nil, fmt.Errorf("connect to Beeper Desktop at %s (is Beeper Desktop running?): %w", c.baseURL, err)
@@ -207,7 +208,7 @@ func (c *Client) fetch(ctx context.Context, path string, maxBytes int64, asset b
 			}
 			return body, nil
 		case resp.StatusCode == http.StatusUnauthorized:
-			return nil, fmt.Errorf("beeper GET %s: unauthorized (401): the access token was rejected; mint a new token in Beeper Desktop (Settings > Developer) and re-run 'msgvault add-beeper': %w: %w", reqURL, errPermanentResponse, ErrUnauthorized)
+			return nil, fmt.Errorf("beeper GET %s: unauthorized (401): the access token was rejected; mint a new token in Beeper Desktop (Settings > Developer) and re-run 'msgvault add-beeper': %w: %w", reqURL, ErrPermanentResponse, ErrUnauthorized)
 		case resp.StatusCode == http.StatusTooManyRequests:
 			// Throttling is transient whatever the body says.
 			if asset && assetAttempts >= maxAssetAttempts {
@@ -231,14 +232,14 @@ func (c *Client) fetch(ctx context.Context, path string, maxBytes int64, asset b
 			sawTransientAssetFailure = true
 		default:
 			if resp.StatusCode >= 400 && resp.StatusCode < 500 && resp.StatusCode != http.StatusRequestTimeout {
-				return nil, fmt.Errorf("beeper GET %s: status %d: %s: %w", reqURL, resp.StatusCode, string(body), errPermanentResponse)
+				return nil, fmt.Errorf("beeper GET %s: status %d: %s: %w", reqURL, resp.StatusCode, string(body), ErrPermanentResponse)
 			}
 			return nil, fmt.Errorf("beeper GET %s: status %d: %s", reqURL, resp.StatusCode, string(body))
 		}
 		if attempt == maxRetries-1 {
 			break
 		}
-		wait := httpretry.RetryAfter(resp.Header.Get("Retry-After"), attempt, c.retryAfterMax)
+		wait := httpretry.RetryAfter(resp.Header.Get("Retry-After"), attempt, c.RetryAfterMax)
 		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():

@@ -16,7 +16,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
-	"go.kenn.io/msgvault/internal/beeper"
+	"go.kenn.io/msgvault/internal/beeper/desktop"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/scheduler"
 )
@@ -30,7 +30,7 @@ func TestBeeperEventsDisabledWithoutScheduledJob(t *testing.T) {
 		cfg.Beeper.Enabled = true
 		cfg.Beeper.Events = events
 		cfg.Beeper.Schedule = "* * * * *"
-		require.NoError(t, beeper.SaveToken(cfg.TokensDir(), "synthetic"))
+		require.NoError(t, desktop.SaveToken(cfg.TokensDir(), "synthetic"))
 		requests := make(chan struct{}, 1)
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			select {
@@ -258,7 +258,7 @@ func TestBeeperEventsStopWaits(t *testing.T) {
 	cfg.HomeDir = t.TempDir()
 	cfg.Data.DataDir = t.TempDir()
 	cfg.Beeper = config.BeeperConfig{Enabled: true, Events: true, Schedule: "* * * * *", URL: server.URL}
-	require.NoError(t, beeper.SaveToken(cfg.TokensDir(), "synthetic"))
+	require.NoError(t, desktop.SaveToken(cfg.TokensDir(), "synthetic"))
 	sched := &blockingBeeperScheduler{started: jobStarted, release: releaseJob}
 	rt := startBeeperEvents(t.Context(), cfg, sched, true, time.Millisecond, testDiscardLogger())
 	require.NotNil(t, rt)

@@ -1,4 +1,4 @@
-package beeper
+package desktop
 
 import (
 	"context"
@@ -59,13 +59,13 @@ func TestClientCapsOversizedRetryAfter(t *testing.T) {
 		}))
 
 		c := NewClient(srv.URL, beepertest.Token, 1000)
-		c.http.Transport = srv.Client().Transport
+		c.HTTPClient.Transport = srv.Client().Transport
 		start := time.Now()
 		accounts, err := c.ListAccounts(t.Context())
 		require.NoError(err)
 		assert.Empty(accounts)
 		assert.EqualValues(2, calls.Load())
-		assert.Equal(c.retryAfterMax, time.Since(start),
+		assert.Equal(c.RetryAfterMax, time.Since(start),
 			"provider Retry-After must be capped at retryAfterMax instead of parking for a day")
 	})
 }
@@ -91,7 +91,7 @@ func TestClientNotFound(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Error(w, expiredAssetBody, http.StatusNotFound)
+		http.Error(w, beepertest.ExpiredAssetBody, http.StatusNotFound)
 	}))
 	defer srv.Close()
 
@@ -115,7 +115,7 @@ func TestClientContextCancelDuringBackoff(t *testing.T) {
 		defer cancel()
 
 		c := NewClient(srv.URL, beepertest.Token, 1000)
-		c.http.Transport = srv.Client().Transport
+		c.HTTPClient.Transport = srv.Client().Transport
 		start := time.Now()
 		_, err := c.ListAccounts(ctx)
 		require.Error(err)
@@ -207,10 +207,6 @@ func TestListMessagesPagination(t *testing.T) {
 	assert.Len(after.Items, 20)
 }
 
-// expiredAssetBody is the error body Beeper returns when the network has
-// deleted the media from its servers.
-const expiredAssetBody = `{"message":"Failed to download asset: Transfer failed for localmxc://local-whatsapp/example: downloadFileWithParams failed: Media is no longer available on WhatsApp"}`
-
 type assetResponse struct {
 	status     int
 	retryAfter string
@@ -233,7 +229,7 @@ func assetServer(t *testing.T, responses ...assetResponse) (*Client, *atomic.Int
 	}))
 	t.Cleanup(srv.Close)
 	c := NewClient(srv.URL, beepertest.Token, 10000)
-	c.retryAfterMax = time.Millisecond
+	c.RetryAfterMax = time.Millisecond
 	return c, &calls
 }
 
@@ -255,7 +251,7 @@ func TestGetAssetBytesClassification(t *testing.T) {
 	}{
 		{
 			name:        "definitive phrase on a 5xx is not retried",
-			responses:   []assetResponse{{status: http.StatusInternalServerError, body: expiredAssetBody}},
+			responses:   []assetResponse{{status: http.StatusInternalServerError, body: beepertest.ExpiredAssetBody}},
 			wantCalls:   1,
 			unavailable: true,
 		},
@@ -273,7 +269,7 @@ func TestGetAssetBytesClassification(t *testing.T) {
 		},
 		{
 			name:        "definitive phrase wins over a bare 404",
-			responses:   []assetResponse{{status: http.StatusNotFound, body: expiredAssetBody}},
+			responses:   []assetResponse{{status: http.StatusNotFound, body: beepertest.ExpiredAssetBody}},
 			wantCalls:   1,
 			unavailable: true,
 		},
@@ -352,8 +348,8 @@ func TestGetAssetBytesClassification(t *testing.T) {
 		{
 			name: "throttling is transient whatever its body says",
 			responses: []assetResponse{
-				{status: http.StatusTooManyRequests, body: expiredAssetBody},
-				{status: http.StatusTooManyRequests, body: expiredAssetBody},
+				{status: http.StatusTooManyRequests, body: beepertest.ExpiredAssetBody},
+				{status: http.StatusTooManyRequests, body: beepertest.ExpiredAssetBody},
 				{status: http.StatusOK, body: "bytes"},
 			},
 			wantCalls: 3,
@@ -406,7 +402,7 @@ func TestGetAssetBytesClassification(t *testing.T) {
 			assert.Equal(tt.notFound, errors.Is(err, ErrAssetNotFound), "error: %v", err)
 			assert.Equal(tt.bare404, errors.Is(err, ErrNotFound), "error: %v", err)
 			if tt.permanent {
-				require.ErrorIs(err, errPermanentResponse)
+				require.ErrorIs(err, ErrPermanentResponse)
 			}
 			require.NotErrorIs(err, ErrAssetTooLarge)
 		})
@@ -416,7 +412,7 @@ func TestGetAssetBytesClassification(t *testing.T) {
 func TestGetAssetBytesLargeErrorBodyIsNotSizeCap(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
-	body := expiredAssetBody + strings.Repeat(" ", 2048)
+	body := beepertest.ExpiredAssetBody + strings.Repeat(" ", 2048)
 	c, calls := assetServer(t, assetResponse{status: http.StatusInternalServerError, body: body})
 	_, err := c.GetAssetBytes(t.Context(), "mxc://example.test/a", 16)
 	require.Error(t, err)
@@ -429,7 +425,7 @@ func TestClientPermanentPhraseIgnoredOffAssets(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	c, calls := assetServer(t,
-		assetResponse{status: http.StatusInternalServerError, body: expiredAssetBody},
+		assetResponse{status: http.StatusInternalServerError, body: beepertest.ExpiredAssetBody},
 		assetResponse{status: http.StatusOK, body: `[]`},
 	)
 	accounts, err := c.ListAccounts(t.Context())
@@ -448,7 +444,7 @@ func TestClientDoesNotSleepAfterFinalAttempt(t *testing.T) {
 			w.WriteHeader(http.StatusInternalServerError)
 		}))
 		c := NewClient(srv.URL, beepertest.Token, 10000)
-		c.http.Transport = srv.Client().Transport
+		c.HTTPClient.Transport = srv.Client().Transport
 		start := time.Now()
 		_, err := c.GetAssetBytes(t.Context(), "mxc://example.test/a", 1<<20)
 		require.Error(t, err)
@@ -483,7 +479,7 @@ func TestClientStopsReadingLargeJSON(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			transport := &jsonTransport{body: strings.NewReader(tc.body), length: tc.length}
 			c := NewClient("http://beeper.example.test", beepertest.Token, 1000)
-			c.http.Transport = transport
+			c.HTTPClient.Transport = transport
 			c.maxJSONBytes = size
 			_, err := c.GetMessage(t.Context(), "!c:x", "1")
 			if tc.tooLarge {
