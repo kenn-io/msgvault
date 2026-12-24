@@ -1,6 +1,7 @@
 package store_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -165,6 +166,56 @@ func TestMergedContactTakesOverTheMembershipOfTheOther(t *testing.T) {
 			person, err = st.GetPerson(person.ID)
 			require.NoError(t, err)
 			assert.Equal(t, tc.want(saved, matched, outside), person.ParticipantIDs)
+		})
+	}
+}
+
+func TestWithdrawnMatchKeepsMembersOnTheCard(t *testing.T) {
+	const saved, matched = "alex@example.test", "alias@example.test"
+	for _, tc := range []struct {
+		name string
+		// The addresses on the card before and after the match.
+		before, after []string
+		member        bool
+	}{
+		{"on the card before the match", []string{saved, matched}, []string{saved, matched}, true},
+		{"on the card after the match", []string{saved}, []string{saved, matched}, true},
+		{"not on the card", []string{saved}, []string{saved}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st, account, book := newCardDAVResourceStore(t)
+			var ids []int64
+			for _, address := range []string{saved, matched} {
+				id, err := st.EnsureParticipant(address, "Alex Example", "example.test")
+				require.NoError(t, err)
+				ids = append(ids, id)
+			}
+			href := book.CanonicalURL + "alex.vcf"
+			putCard := func(version string, emails []string) {
+				t.Helper()
+				card := remoteResource(href, "card-alex", "Alex Example", saved, version)
+				card.Emails = emails
+				card.RemoteBody = []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:card-alex\r\nFN:Alex Example\r\nEMAIL:" +
+					strings.Join(emails, "\r\nEMAIL:") + "\r\nEND:VCARD\r\n")
+				card.RemoteETag, card.SemanticHash = version, "semantic-"+version
+				applyParticipantBindingCards(t, st, account, book, card)
+			}
+			putCard("one", tc.before)
+			_, _, err := st.CreatePersonFromParticipant(ids[0])
+			require.NoError(t, err)
+			candidate := upsertPairCandidate(t, st, ids[0], ids[1], store.IdentityMatchStableProviderID)
+			_, _, err = st.AcceptIdentityMatchCandidateContext(t.Context(), candidate.ID, "system", nil)
+			require.NoError(t, err)
+			putCard("two", tc.after)
+			require.ElementsMatch(t, ids, bindingCardPerson(t, st, book, href).ParticipantIDs)
+
+			_, err = st.DecideIdentityMatchCandidateContext(t.Context(), candidate.ID, store.IdentityMatchStateRejected, "user", nil)
+			require.NoError(t, err)
+			if tc.member {
+				assert.ElementsMatch(t, ids, bindingCardPerson(t, st, book, href).ParticipantIDs)
+				putCard("three", []string{saved})
+			}
+			assert.Equal(t, ids[:1], bindingCardPerson(t, st, book, href).ParticipantIDs, "neither the match nor the card has the contact")
 		})
 	}
 }

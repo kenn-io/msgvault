@@ -56,6 +56,7 @@ func (s *Store) releaseMatchedMembersTx(ctx context.Context, tx *loggedTx) error
 	}
 
 	changed := cardDAVPersonSet{}
+	released := map[int64]int64{}
 	for _, m := range matched {
 		edges, err := s.loadComponentEdgesTxContext(ctx, tx, m.participant, m.participant)
 		if err != nil {
@@ -81,6 +82,32 @@ func (s *Store) releaseMatchedMembersTx(ctx context.Context, tx *loggedTx) error
 			return fmt.Errorf("remove matched person member %d from merge history: %w", m.participant, err)
 		}
 		changed[m.person] = struct{}{}
+		released[m.participant] = m.person
+	}
+	if len(released) == 0 {
+		return nil
+	}
+	if err := s.keepReleasedCardMembersTx(ctx, tx, released); err != nil {
+		return err
 	}
 	return s.finishAutomaticMemberChangesTx(ctx, tx, changed)
+}
+
+// keepReleasedCardMembersTx adds released members back to their person, if an
+// address book card of that person has their address. While the match held them,
+// the card had no need to. released maps participants to people.
+func (s *Store) keepReleasedCardMembersTx(ctx context.Context, tx *loggedTx, released map[int64]int64) error {
+	plan, err := s.planCardDAVParticipantBindingsTx(ctx, tx, false, false)
+	if err != nil {
+		return fmt.Errorf("match released person members to cards: %w", err)
+	}
+	for _, binding := range plan.add {
+		if person, ok := released[binding.participantID]; !ok || person != binding.personID {
+			continue
+		}
+		if _, err := s.bindPersonParticipantsOwnedTx(ctx, tx, binding.personID, []int64{binding.participantID}, personMemberOwner{cardDAV: true}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
