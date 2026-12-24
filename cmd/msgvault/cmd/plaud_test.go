@@ -208,6 +208,7 @@ func TestPlaudAuthorizationPreflightUsesOwningDaemon(t *testing.T) {
 			runtimeHost: host, runtimePort: port,
 			runtimeAPIVersion: strconv.Itoa(daemonAPIVersion), runtimeAPISchemaVersion: api.APISchemaVersion,
 			runtimeAuthFingerprint: daemonAPIKeyFingerprint(""), runtimeCreateTime: matchingProcessCreateTime(t),
+			runtimeShutdownToken: proveTestDaemon(t, server, os.Getpid()),
 		},
 	})
 	require.NoError(err)

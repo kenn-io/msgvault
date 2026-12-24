@@ -54,9 +54,22 @@ func ParseGoogleGroupsHeaders(raw []byte, fallbackGroup string) GoogleGroupsHead
 
 // ParseGmailLabels returns the labels a Gmail Takeout records on a message in
 // X-Gmail-Labels, reading only the bounded header block.
+//
+// Takeout writes the header above the original message. A sender can add one as
+// well, but it is below the headers that mail servers put on top on delivery.
 func ParseGmailLabels(raw []byte) []string {
-	return gmailLabels(tokenizeHeaders(raw))
+	raw = raw[:min(len(raw), maxRecoveryHeaderBytes)]
+	if delivery := deliveryHeader.FindIndex(raw); delivery != nil {
+		raw = raw[:delivery[0]]
+	}
+	headers := tokenizeHeaders(raw)
+	if labels := headers["x-gmail-labels"]; len(labels) > 1 {
+		headers["x-gmail-labels"] = labels[:1]
+	}
+	return gmailLabels(headers)
 }
+
+var deliveryHeader = regexp.MustCompile(`(?im)^(?:Received|X-Received|Return-Path|Delivered-To|X-Original-To|Envelope-To)[ \t]*:`)
 
 var encodedWord = regexp.MustCompile(`=\?[^?\s]+\?[bBqQ]\?[^?]*\?=`)
 

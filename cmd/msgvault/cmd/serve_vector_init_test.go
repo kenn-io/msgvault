@@ -733,6 +733,48 @@ func startVisualHTTPServer(t *testing.T, name string, configure func(*visualFeat
 	return srv, st
 }
 
+func TestVisualHTTPBuildConsent(t *testing.T) {
+	for _, provider := range []string{"hosted", "built-in"} {
+		t.Run(provider, func(t *testing.T) {
+			srv, st := startVisualHTTPServer(t, provider+"-consent", func(vf *visualFeatures) {
+				vf.PolicyFingerprint = "test-policy"
+				if provider == "built-in" {
+					vf.Provider = visual.NewBuiltinProvider(nil, nil, "visual-status-builtin")
+				}
+			})
+			router := srv.Router()
+			body := `{"consent":false}`
+			if provider == "built-in" {
+				body = `{}`
+			}
+			response := serveVisualOperationRequest(t, router, "/api/v1/multimodal/build", body)
+			require.Equal(t, http.StatusBadRequest, response.Code)
+			assert.Contains(t, response.Body.String(), "visual_consent_required")
+			assert.Empty(t, visualOperationRuns(t, st))
+			generation, err := st.BuildingVisualGeneration(t.Context())
+			require.NoError(t, err)
+			assert.False(t, generation.Consented)
+
+			if provider == "hosted" {
+				assert.Contains(t, response.Body.String(), "--yes")
+				assert.Contains(t, response.Body.String(), "part of the message text")
+				return
+			}
+
+			response = httptest.NewRecorder()
+			router.ServeHTTP(response, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/multimodal/status", nil))
+			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+			var status visual.Status
+			require.NoError(t, json.Unmarshal(response.Body.Bytes(), &status))
+			assert.True(t, status.Local)
+
+			response = serveVisualOperationRequest(t, router, "/api/v1/multimodal/build", `{"consent":false}`)
+			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+			assert.Len(t, visualOperationRuns(t, st), 1)
+		})
+	}
+}
+
 func TestVisualHTTPProductionRegistrationRecordsBuildResumeAndRetryPasses(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
@@ -749,8 +791,7 @@ func TestVisualHTTPProductionRegistrationRecordsBuildResumeAndRetryPasses(t *tes
 	privateBlobHash := strings.Repeat("ab", 32)
 	privateMessageID := "9000000000000000001"
 
-	response := serveVisualOperationRequest(t, router, "/api/v1/multimodal/build",
-		`{"consent":true}`)
+	response := serveVisualOperationRequest(t, router, "/api/v1/multimodal/build", `{"consent":true}`)
 	require.Equal(http.StatusOK, response.Code, response.Body.String())
 	require.Len(visualOperationRuns(t, st), 1)
 	assert.Equal(1, scopeChecks)
@@ -788,21 +829,6 @@ func TestVisualHTTPProductionRegistrationRecordsBuildResumeAndRetryPasses(t *tes
 		assert.NotContains(fmt.Sprint(runs), privateValue)
 		assert.NotContains(strings.Join(keys, "\n"), privateValue)
 	}
-}
-
-func TestVisualStatusReportsBuiltinModelAsLocal(t *testing.T) {
-	require := require.New(t)
-	srv, _ := startVisualHTTPServer(t, "status-builtin", func(vf *visualFeatures) {
-		vf.Provider = visual.NewBuiltinProvider(nil, nil, "visual-status-builtin")
-	})
-
-	response := httptest.NewRecorder()
-	srv.Router().ServeHTTP(response, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/multimodal/status", nil))
-
-	require.Equal(http.StatusOK, response.Code, response.Body.String())
-	var status visual.Status
-	require.NoError(json.Unmarshal(response.Body.Bytes(), &status))
-	assert.True(t, status.Local)
 }
 
 func TestRegisterVisualJobSkipsUnconsentedScheduledPassWithoutRow(t *testing.T) {

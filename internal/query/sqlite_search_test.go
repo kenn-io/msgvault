@@ -5,12 +5,14 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/search"
+	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/dbtest"
 	"go.kenn.io/msgvault/internal/testutil/ptr"
 )
@@ -882,4 +884,92 @@ func TestSearchFilenameLiteralFilters(t *testing.T) {
 	rows := env.MustSearch(search.Parse(`shared filename:budget%_ filename:界`), 1, 0)
 	require.Len(t, rows, 1)
 	assert.Equal(t, id, rows[0].ID)
+}
+
+func addDomainSearchFiller(t *testing.T, db *dbtest.TestDB) {
+	t.Helper()
+	// Leave at least eight messages per recipient in the standard fixture.
+	_, err := db.DB.ExecContext(t.Context(), `
+		WITH RECURSIVE filler(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM filler WHERE n < 88)
+		INSERT INTO messages (conversation_id, source_id, source_message_id, message_type, sent_at)
+		SELECT 1, 1, 'filler-' || n, 'email', '2023-01-01 00:00:00' FROM filler`)
+	require.NoError(t, err)
+}
+
+func TestSearchByDomains_SmallResultUsesRecipientIndexes(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewSQLiteTestStore(t).DB()
+	fixture := &dbtest.TestDB{DB: db, T: t}
+	fixture.SeedStandardDataSet()
+	addDomainSearchFiller(t, fixture)
+	// One group email exceeds the lookup threshold if each recipient counts.
+	_, err := db.ExecContext(t.Context(), `
+		WITH RECURSIVE copies(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM copies WHERE n < 12)
+		INSERT INTO participants (email_address, domain)
+		SELECT 'person' || n || '@group.example', 'group.example' FROM copies;
+		INSERT INTO message_recipients (message_id, participant_id, recipient_type, email_address)
+		SELECT 1, id, 'to', email_address FROM participants WHERE domain = 'group.example'`)
+	require.NoError(t, err)
+	for domain, count := range map[string]int{"missing.example": 0, "example.com": 5, "group.example": 1} {
+		t.Run(domain, func(t *testing.T) {
+			dialect := &rebindRecordingDialect{Dialect: SQLiteQueryDialect{}}
+			engine := NewEngineWithDialect(db, dialect)
+			got, err := engine.SearchByDomains(t.Context(), []string{domain}, nil, nil, 5, 0, nil)
+			require.NoError(t, err)
+			assert.Len(t, got.Messages, count)
+			require.GreaterOrEqual(t, len(dialect.queries), 3)
+			plan := dbtest.ExplainQueryPlan(t, db, dialect.queries[2], domain, 6, 0)
+			assert.Contains(t, plan, "SEARCH mr_dom USING INDEX idx_message_recipients_participant")
+			assert.Contains(t, plan, "idx_participants_domain_lower")
+			assert.Contains(t, plan, "idx_message_recipients_relayed_domain")
+		})
+	}
+}
+
+func TestSearchByDomains_CommonDomainWithDateFilter(t *testing.T) {
+	t.Parallel()
+	db := testutil.NewSQLiteTestStore(t).DB()
+	(&dbtest.TestDB{DB: db, T: t}).SeedStandardDataSet()
+	dialect := &rebindRecordingDialect{Dialect: SQLiteQueryDialect{}}
+	engine := NewEngineWithDialect(db, dialect)
+	after := time.Date(2024, 3, 1, 0, 0, 0, 0, time.UTC)
+
+	got, err := engine.SearchByDomains(t.Context(), []string{"example.com"}, &after, nil, 2, 0, nil)
+	require.NoError(t, err)
+	assertMessageIDs(t, got.Messages, []int64{5})
+	require.GreaterOrEqual(t, len(dialect.queries), 3)
+	plan := dbtest.ExplainQueryPlan(t, db, dialect.queries[2], "example.com", dialect.DateParam(after), 3, 0)
+	assert.Contains(t, plan, "SEARCH mr_dom USING INDEX idx_message_recipients_message")
+}
+
+func TestSearchByDomains_LargeList(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	domains := make([]string, 17000)
+	for i := range domains {
+		domains[i] = "missing.example"
+	}
+	domains[len(domains)-1] = "example.com"
+	got, err := env.Engine.SearchByDomains(t.Context(), domains, nil, nil, 10, 0, nil)
+	require.NoError(t, err)
+	assert.Len(t, got.Messages, 5)
+}
+
+func TestSearchByDomains_RelayAndParticipantMatches(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	addDomainSearchFiller(t, env.TestDB)
+	_, err := env.DB.ExecContext(t.Context(), `
+		UPDATE message_recipients SET is_relayed = TRUE, email_address = 'sender@Relay.example'
+		WHERE recipient_type = 'from' AND message_id = 2;
+		UPDATE participants SET domain = 'rare.example', email_address = 'carol@rare.example' WHERE id = 3`)
+	require.NoError(t, err)
+
+	got, err := env.Engine.SearchByDomains(t.Context(), []string{"RELAY.example", "rare.example"}, nil, nil, 10, 0, []int64{1})
+	require.NoError(t, err)
+	assertMessageIDs(t, got.Messages, []int64{2, 1})
+
+	got, err = env.Engine.SearchByDomains(t.Context(), []string{"example.com"}, nil, nil, 10, 0, nil)
+	require.NoError(t, err)
+	assertMessageIDs(t, got.Messages, []int64{5, 4, 3, 1})
 }

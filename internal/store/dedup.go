@@ -1337,7 +1337,7 @@ func deriveRFC822MessageID(rawData []byte, compression sql.NullString) (string, 
 	if err != nil {
 		return "", false
 	}
-	normalizedID := mime.NormalizeMessageID(parsed.MessageID)
+	normalizedID := mime.StorableMessageID(mime.NormalizeMessageID(parsed.MessageID))
 	return normalizedID, normalizedID != ""
 }
 

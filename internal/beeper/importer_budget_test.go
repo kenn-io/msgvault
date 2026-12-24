@@ -1080,3 +1080,16 @@ func TestImportBudgetAtCompletedChatStillAdvancesCycle(t *testing.T) {
 	}
 	assert.Equal(t, 6, countBeeperMessages(t, imp), "a completed chat stays visited when cleanup notices the stop")
 }
+
+// saveBeeperState replaces the state that the last successful sync saved.
+func saveBeeperState(t *testing.T, imp *Importer, state *SyncState) {
+	t.Helper()
+	src, err := imp.store.GetOrCreateSource("beeper", "signal")
+	require.NoError(t, err)
+	run, err := imp.store.GetLastSuccessfulSync(src.ID)
+	require.NoError(t, err)
+	blob, err := state.Marshal()
+	require.NoError(t, err)
+	_, err = imp.store.DB().ExecContext(t.Context(), imp.store.Rebind(`UPDATE sync_runs SET cursor_after = ? WHERE id = ?`), blob, run.ID)
+	require.NoError(t, err)
+}
