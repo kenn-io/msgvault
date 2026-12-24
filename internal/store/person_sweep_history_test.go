@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/peoplesweep"
+	"go.kenn.io/msgvault/internal/personfacts"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -660,4 +662,47 @@ func testSweepStatusCommit(t *testing.T, shared bool) {
 	require.NotEmpty(t, got.EvidenceStatusEvents)
 	assert.False(t, got.EvidenceStatusEvents[0].Supported)
 	assert.Equal(t, others, got.EvidenceStatusEvents[0].OtherAttemptIDs)
+}
+
+func TestPersonSweepShowNamesStatusRetirement(t *testing.T) {
+	for _, shared := range []bool{false, true} {
+		t.Run(fmt.Sprintf("shared time %t", shared), func(t *testing.T) {
+			f, worker, _ := newProjectionFreshnessSweep(t)
+			ctx := t.Context()
+			prior, err := f.store.ListPersonSweepAttempts(ctx, peoplesweep.AttemptFilter{Limit: 1})
+			require.NoError(t, err)
+			require.Len(t, prior, 1)
+			if !shared {
+				later := worker.Clock().Add(time.Second)
+				worker.Clock = func() time.Time { return later }
+			}
+			addFreshnessRetractionAndMessage(t, f, worker.Clock())
+			worker.Runner = failingFreshnessRunner{capturingSweepRunner: emptyFreshnessRunner()}
+			run, err := worker.Run(ctx, peoplesweep.RunRequest{
+				Kind: peoplesweep.RunManual, Mode: peoplesweep.RunIncremental, PersonID: f.alicePersonID, Limit: 1,
+			})
+			require.ErrorIs(t, err, errFreshnessProvider)
+			failed, err := f.store.ListPersonSweepAttempts(ctx, peoplesweep.AttemptFilter{RunID: run.RunID, Limit: 1})
+			require.NoError(t, err)
+			require.Len(t, failed, 1)
+
+			got, err := f.store.GetPersonSweepAttemptChangesContext(ctx, prior[0].ID)
+			require.NoError(t, err)
+			require.NotEmpty(t, got.Targets)
+			// A shared start time also lists the status step under this attempt.
+			var projection *peoplesweep.AttemptProjection
+			for _, d := range got.Targets[len(got.Targets)-1].Decisions {
+				if d.Reason == personfacts.ReasonAppliedProjection {
+					projection = d.Projection
+				}
+			}
+			require.NotNil(t, projection)
+			assert.Equal(t, "superseded", projection.State)
+			want := failed[0].ID
+			if shared {
+				want = ""
+			}
+			assert.Equal(t, want, projection.SupersededByAttemptID)
+		})
+	}
 }

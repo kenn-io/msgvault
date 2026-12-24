@@ -386,3 +386,34 @@ func copySweepAttempt(t *testing.T, f personSweepApplyFixture, id string, genera
 		FROM person_sweep_attempts WHERE id = ?`), id, generationID, f.attemptID)
 	require.NoError(t, err)
 }
+
+func TestPersonSweepShowExpiredJob(t *testing.T) {
+	f := newPersonSweepApplyFixture(t, "expire-job", true)
+	ctx := t.Context()
+	target := projectionTargetBySlug(t, f.store, "employment")
+	const job = `{"organization":{"name":"Example","domain":"company.example"},"title":"Engineer"}`
+	validUntil := personFactLedgerNow.Add(48 * time.Hour)
+	seed := personFactProjectionClaim(f.personID, target, job, "seed")
+	seed.ValidUntil = &validUntil
+	_, err := f.store.ApplyPersonFactGenerationContext(ctx, personFactProjectionInput(f.personID, "seed", []personfacts.ProposedClaim{seed}, nil), nil)
+	require.NoError(t, err)
+	expired := personFactProjectionClaim(f.personID, target, job, "employment")
+	expired.ValidUntil = &validUntil
+	f.request.Generation.Claims = []personfacts.ProposedClaim{expired}
+	f.request.Generation.ResolvedAt = personFactLedgerNow.Add(96 * time.Hour)
+	_, err = f.store.ApplyPersonSweep(ctx, f.request)
+	require.NoError(t, err)
+
+	got, err := f.store.GetPersonSweepAttemptChangesContext(ctx, f.attemptID)
+	require.NoError(t, err)
+	var ended []peoplesweep.AttemptDecision
+	for _, d := range got.Targets[0].Decisions {
+		if d.Outcome != nil && *d.Outcome == personfacts.OutcomeValueRetired {
+			ended = append(ended, d)
+		}
+	}
+	require.Len(t, ended, 1)
+	require.Equal(t, personfacts.ReasonOutsideValidity, ended[0].Reason)
+	require.NotNil(t, ended[0].Projection)
+	assert.Equal(t, "current", ended[0].Projection.State)
+}

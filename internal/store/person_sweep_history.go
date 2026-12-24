@@ -549,7 +549,7 @@ func (s *Store) readPersonSweepProjectionTx(ctx context.Context, tx *loggedTx, p
 				return err
 			}
 			if next == nil && !ambiguous && !retired {
-				if err := sweepDecisionAttemptTx(ctx, tx, personID, p, `d.projection_kind = 'person_attribute' AND d.projection_row_id = ? AND d.outcome = ?
+				if err := s.sweepDecisionAttemptTx(ctx, tx, personID, p, `d.projection_kind = 'person_attribute' AND d.projection_row_id = ? AND d.outcome = ?
 					AND r.generation_id <> ?`, p.RowID, personfacts.OutcomeValueRetired, generationID); err != nil {
 					return err
 				}
@@ -560,7 +560,7 @@ func (s *Store) readPersonSweepProjectionTx(ctx context.Context, tx *loggedTx, p
 					return err
 				}
 				p.SuccessorValue = string(value)
-				if err := sweepSuccessorTx(ctx, tx, personID, next.SourceRef, next.Source, p); err != nil {
+				if err := s.sweepSuccessorTx(ctx, tx, personID, next.SourceRef, next.Source, p); err != nil {
 					return err
 				}
 			}
@@ -597,7 +597,7 @@ func (s *Store) readPersonSweepProjectionTx(ctx context.Context, tx *loggedTx, p
 		}
 		if row.SourceRef == nil || *row.SourceRef != sourceRef {
 			p.State = "superseded"
-			return sweepSuccessorTx(ctx, tx, personID, row.SourceRef, row.Source, p)
+			return s.sweepSuccessorTx(ctx, tx, personID, row.SourceRef, row.Source, p)
 		}
 		// An owner can edit the job without changing its source reference.
 		if row.Revision > 1 {
@@ -650,7 +650,8 @@ func personSweepEmploymentDecisionTx(ctx context.Context, tx *loggedTx, personID
 	var orgID sql.NullInt64
 	var validFrom nullableTimestamp
 	var resolvedAt requiredTimestamp
-	if err := tx.QueryRowContext(ctx, `SELECT d.resolved_organization_id, c.valid_from, r.resolved_at FROM person_fact_decisions d
+	if err := tx.QueryRowContext(ctx, `SELECT d.resolved_organization_id,
+		CASE WHEN d.reason = 'outside-validity' THEN c.valid_until ELSE c.valid_from END, r.resolved_at FROM person_fact_decisions d
 		JOIN person_fact_resolutions r ON r.id = d.resolution_id
 		JOIN person_fact_claims c ON c.id = d.claim_id
 		WHERE d.person_id = ? AND d.decision_key = ?`, personID, decisionKey).Scan(&orgID, &validFrom, &resolvedAt); err != nil {
@@ -686,7 +687,7 @@ func (s *Store) sweepNeighborTx(ctx context.Context, tx *loggedTx, row *attribut
 	return neighbor, false, err
 }
 
-func sweepSuccessorTx(ctx context.Context, tx *loggedTx, personID int64, ref *string, source Provenance, p *peoplesweep.AttemptProjection) error {
+func (s *Store) sweepSuccessorTx(ctx context.Context, tx *loggedTx, personID int64, ref *string, source Provenance, p *peoplesweep.AttemptProjection) error {
 	if source == ProvenanceUser {
 		p.SupersededByOwner = true
 		return nil
@@ -694,17 +695,44 @@ func sweepSuccessorTx(ctx context.Context, tx *loggedTx, personID int64, ref *st
 	if ref == nil || !strings.HasPrefix(*ref, personFactDecisionSourceRefPrefix) {
 		return nil
 	}
-	return sweepDecisionAttemptTx(ctx, tx, personID, p, "d.decision_key = ?", strings.TrimPrefix(*ref, personFactDecisionSourceRefPrefix))
+	return s.sweepDecisionAttemptTx(ctx, tx, personID, p, "d.decision_key = ?", strings.TrimPrefix(*ref, personFactDecisionSourceRefPrefix))
 }
 
-func sweepDecisionAttemptTx(ctx context.Context, tx *loggedTx, personID int64, p *peoplesweep.AttemptProjection, condition string, args ...any) error {
+func (s *Store) sweepDecisionAttemptTx(ctx context.Context, tx *loggedTx, personID int64, p *peoplesweep.AttemptProjection, condition string, args ...any) error {
 	err := tx.QueryRowContext(ctx, `SELECT a.id FROM person_fact_decisions d
 		JOIN person_fact_resolutions r ON r.id=d.resolution_id
 		JOIN person_sweep_attempts a ON a.generation_id=r.generation_id AND a.person_id=d.person_id
 		WHERE d.person_id=? AND `+condition+` AND a.projected_write_count > 0
 		ORDER BY a.started_at, a.id LIMIT 1`, append([]any{personID}, args...)...).Scan(&p.SupersededByAttemptID)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil
+		return s.sweepStatusAttemptTx(ctx, tx, personID, p, condition, args...)
 	}
 	return err
+}
+
+// A status-only generation is bound to no attempt. Match its time to the
+// attempt that started it, and name none when several started then.
+func (s *Store) sweepStatusAttemptTx(ctx context.Context, tx *loggedTx, personID int64, p *peoplesweep.AttemptProjection, condition string, args ...any) error {
+	var resolved requiredTimestamp
+	err := tx.QueryRowContext(ctx, `SELECT g.resolved_at FROM person_fact_decisions d
+		JOIN person_fact_resolutions r ON r.id=d.resolution_id
+		JOIN person_fact_generations g ON g.id=r.generation_id AND g.provider=?
+		WHERE d.person_id=? AND `+condition,
+		append([]any{peoplesweep.StatusOnlyProvider, personID}, args...)...).Scan(&resolved)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read sweep status decision: %w", err)
+	}
+	var count int
+	var id sql.NullString
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*), MIN(id) FROM person_sweep_attempts
+		WHERE person_id=? AND started_at=?`, personID, s.dialect.TimestampParam(resolved.Time)).Scan(&count, &id); err != nil {
+		return fmt.Errorf("find sweep status attempt: %w", err)
+	}
+	if count == 1 {
+		p.SupersededByAttemptID = id.String
+	}
+	return nil
 }

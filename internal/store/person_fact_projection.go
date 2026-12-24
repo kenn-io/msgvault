@@ -2438,14 +2438,7 @@ func (p *personFactEmploymentProjector) retireExpired(
 		if !employment.IsCurrent {
 			continue
 		}
-		endDate := PartialDate{
-			Year: new(candidate.validUntil.Year()), Month: new(int(candidate.validUntil.Month())),
-			Day: new(candidate.validUntil.Day()),
-		}
-		if employment.StartDate != nil &&
-			CompareAtSharedPrecision(endDate, *employment.StartDate) < 0 {
-			endDate = *employment.StartDate
-		}
+		endDate := personFactRetirementEndDate(candidate.validUntil, employment.StartDate)
 		source, err := personFactEmploymentProvenance(candidate.claim.Claim.Origin)
 		if err != nil {
 			return nil, false, err

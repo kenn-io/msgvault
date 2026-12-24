@@ -319,14 +319,15 @@ value. If more than one row could be the match, `show` reports none of them.
 For a job’s first edit, `show` can report the previous value if a saved decision records it.
 `replaced` is left out when a
 sweep didn't replace anything, and reads as unknown when the earlier value can't
-be traced.
+be traced. A job can also read as unknown after you change which job is primary,
+even if the sweep created it and replaced nothing.
 
 For visible messages, `show` includes the local message ID.
 For evidence from archived messages, `show` withholds the excerpt and reports
 the evidence as unsupported in any of these cases:
 
 - It can't match the evidence to a message in the archive.
-- The message was deleted locally or upstream.
+- The message was deleted locally. Deleting it only upstream keeps the excerpt.
 - The conversation's policy is no longer `full`.
 
 An attempt can list decisions without changing the profile. A repeated sweep
