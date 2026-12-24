@@ -890,7 +890,7 @@ func exaHTTPFailure(response *http.Response) error {
 			requestID = safeExaErrorRequestID(envelope.RequestID)
 		}
 	}
-	class := FailureTerminal
+	class := providerFailureClass(response.StatusCode, FailureTerminal)
 	if response.StatusCode == http.StatusTooManyRequests {
 		class = FailureRateLimited
 	} else if response.StatusCode >= http.StatusInternalServerError {

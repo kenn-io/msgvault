@@ -113,6 +113,7 @@ type personEnrichmentAttemptCompletion struct {
 }
 
 type personEnrichmentBudgetPolicy struct {
+	RefreshInterval                 int64 `json:"refresh_interval"`
 	MaxRequestsPerRun               int64 `json:"max_requests_per_run"`
 	MaxRequestsPerDay               int64 `json:"max_requests_per_day"`
 	MaxCostUSDMicrosPerPersonPerDay int64 `json:"max_cost_usd_micros_per_person_per_day"`
@@ -1316,7 +1317,7 @@ func (s *Store) MarkTerminal(
 		state = "suppressed"
 	case personenrichment.FailurePolicy, personenrichment.FailureProfileUnavailable, personenrichment.FailureRateLimited,
 		personenrichment.FailureTransient, personenrichment.FailureInvalidOutput,
-		personenrichment.FailureTerminal, personenrichment.FailureUncertainStart:
+		personenrichment.FailureTerminal, personenrichment.FailureUncertainStart, personenrichment.FailureCredentialRejected, personenrichment.FailurePaymentRequired:
 		// The default terminal state is correct for every other safe failure.
 	}
 	return s.withTxContext(ctx, func(tx *loggedTx) error {
@@ -1946,7 +1947,7 @@ func validPersonEnrichmentFailureClass(class personenrichment.FailureClass) bool
 	case personenrichment.FailurePolicy, personenrichment.FailureProfileUnavailable, personenrichment.FailureSuppressed,
 		personenrichment.FailureRateLimited, personenrichment.FailureTransient,
 		personenrichment.FailureInvalidOutput, personenrichment.FailureIdentityRejected,
-		personenrichment.FailureTerminal, personenrichment.FailureUncertainStart:
+		personenrichment.FailureTerminal, personenrichment.FailureUncertainStart, personenrichment.FailureCredentialRejected, personenrichment.FailurePaymentRequired:
 		return true
 	default:
 		return false
@@ -2297,4 +2298,15 @@ func (s *Store) LoadProviderPersonIDs(
 		return nil, fmt.Errorf("iterate provider person identities: %w", err)
 	}
 	return identities, nil
+}
+
+func (s *Store) EnrichmentPauseReason(ctx context.Context, fingerprint string, since time.Time) (personenrichment.FailureClass, error) {
+	var class personenrichment.FailureClass
+	err := s.db.QueryRowContext(ctx, `SELECT CASE WHEN state IN ('succeeded','identity_rejected') THEN '' ELSE failure_class END FROM person_enrichment_attempts WHERE profile_fingerprint=? AND completed_at>=?
+ AND (state IN ('succeeded','identity_rejected') OR failure_class IN ('credential_rejected','payment_required'))
+ ORDER BY completed_at DESC,id DESC LIMIT 1`, fingerprint, since).Scan(&class)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return class, err
 }

@@ -1291,3 +1291,37 @@ func insertProviderClaim(
 }
 
 func formatEnrichmentTriggerID(id int64) string { return strconv.FormatInt(id, 10) }
+
+func TestPersonEnrichmentRetriesLatestFailure(t *testing.T) {
+	for _, class := range []personenrichment.FailureClass{personenrichment.FailureUncertainStart, personenrichment.FailureInvalidOutput, personenrichment.FailureIdentityRejected} {
+		t.Run(string(class), func(t *testing.T) {
+			f := newEnrichmentWorkFixture(t)
+			run := f.startRun(t, "retry")
+			f.enqueue(t)
+			lease := f.claim(t, run.ID, "worker")
+			attempt, _, err := f.store.BeginAttempt(t.Context(), lease.Token, testAttemptStart(&f, run.ID, "a"))
+			require.NoError(t, err)
+			failure := personenrichment.SafeFailure{Class: class, Message: "failure"}
+			if class == personenrichment.FailureUncertainStart {
+				failure.HTTPStatus = 503
+				err = f.store.MarkUncertainStart(t.Context(), attempt.Token, failure)
+			} else {
+				err = f.store.MarkTerminal(t.Context(), attempt.Token, failure)
+			}
+			require.NoError(t, err)
+			due := f.now.Add(f.profile.RefreshInterval)
+			for _, now := range []time.Time{due.Add(-time.Second), due} {
+				count, err := f.store.EnqueueDuePersonEnrichmentContext(t.Context(), now, 10, []string{f.profile.Fingerprint})
+				require.NoError(t, err)
+				if now.Before(due) {
+					require.Zero(t, count)
+				} else {
+					require.Equal(t, 1, count)
+				}
+			}
+			work := f.work(t)
+			require.Len(t, work, 1)
+			assert.Equal(t, "retry:"+strconv.FormatInt(attempt.ID, 10), work[0].TriggerGeneration)
+		})
+	}
+}

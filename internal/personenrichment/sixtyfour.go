@@ -534,7 +534,7 @@ func (p *sixtyfourProvider) do(
 func (p *sixtyfourProvider) httpFailure(
 	response sixtyfourHTTPResponse, start bool,
 ) error {
-	class := FailureTerminal
+	class := providerFailureClass(response.status, FailureTerminal)
 	if response.status == http.StatusTooManyRequests {
 		class = FailureRateLimited
 	} else if response.status >= http.StatusInternalServerError {

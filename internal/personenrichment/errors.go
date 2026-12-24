@@ -16,6 +16,8 @@ const (
 	FailureTransient          FailureClass = "transient"
 	FailureInvalidOutput      FailureClass = "invalid_output"
 	FailureIdentityRejected   FailureClass = "identity_rejected"
+	FailureCredentialRejected FailureClass = "credential_rejected"
+	FailurePaymentRequired    FailureClass = "payment_required"
 	FailureTerminal           FailureClass = "terminal"
 	FailureUncertainStart     FailureClass = "uncertain_start"
 )
@@ -24,7 +26,7 @@ var (
 	ErrSuppressed                 = errors.New("person enrichment is suppressed")
 	ErrConsentRequired            = errors.New("active person enrichment consent is required")
 	ErrCredentialUnavailable      = errors.New("person enrichment credential is unavailable")
-	ErrSuppressionKeyMismatch     = errors.New("person enrichment suppression key does not match durable state")
+	ErrSuppressionKeyMismatch     = errors.New("the enrichment suppression key isn't the one used for saved opt-outs; restore the original key")
 	ErrProgramFingerprintMismatch = errors.New("person enrichment program fingerprint changed")
 	ErrRequestBudgetExceeded      = errors.New("person enrichment request budget exceeded")
 	ErrCostBudgetExceeded         = errors.New("person enrichment cost budget exceeded")
@@ -61,4 +63,14 @@ func (e *ProviderError) Error() string {
 
 func (e *ProviderError) Retryable() bool {
 	return e != nil && (e.Class == FailureRateLimited || e.Class == FailureTransient)
+}
+
+func providerFailureClass(status int, fallback FailureClass) FailureClass {
+	switch status {
+	case 401:
+		return FailureCredentialRejected
+	case 402:
+		return FailurePaymentRequired
+	}
+	return fallback
 }

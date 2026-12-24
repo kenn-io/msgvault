@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"go.kenn.io/msgvault/internal/personenrichment"
 	"go.kenn.io/msgvault/internal/personfacts"
@@ -374,4 +375,88 @@ func (s *Store) activeEnrichmentProfiles(ctx context.Context, name string) ([]pe
 		profiles = append(profiles, profile)
 	}
 	return profiles, nil
+}
+
+type PersonEnrichmentProviderState struct {
+	RequestsToday     int64 `json:"requests_today"`
+	MaxRequestsPerDay int64 `json:"max_requests_per_day"`
+	CostUSDMicros     int64 `json:"cost_usd_micros"`
+	Waiting           int64 `json:"waiting"`
+	Paused            bool  `json:"paused"`
+
+	Name        string `json:"name"`
+	Fingerprint string `json:"fingerprint"`
+	Consent     bool   `json:"consent"`
+	Notice      string `json:"notice,omitempty"`
+}
+
+func (s *Store) PersonEnrichmentProviderStateContext(ctx context.Context, profile personenrichment.ProviderProfile) (PersonEnrichmentProviderState, error) {
+	state := PersonEnrichmentProviderState{Name: profile.Name}
+	state.Fingerprint = profile.Fingerprint
+	status, err := s.PersonEnrichmentConsentStatus(ctx, profile.Fingerprint)
+	if err != nil {
+		return state, err
+	}
+	state.Consent = status.Active
+	state.MaxRequestsPerDay = profile.MaxRequestsPerDay
+	if err := s.enrichmentUsage(ctx, &state); err != nil {
+		return state, err
+	}
+	if !status.Active {
+		if state.Notice != "" {
+			state.Notice += " "
+		}
+		prior, err := s.activeEnrichmentProfiles(ctx, profile.Name)
+		if err != nil {
+			return state, err
+		}
+		if len(prior) > 0 {
+			for _, target := range profile.Targets {
+				for _, old := range prior[0].Targets {
+					if old.Key == target.Key && old.Description != target.Description {
+						state.Notice += "The description of " + target.Slug + " changed. "
+						break
+					}
+				}
+			}
+		}
+		if !status.ProfileExists {
+			state.Notice += "Restart msgvault with enrichment on, then give this provider consent."
+		} else {
+			state.Notice += "Needs consent. Run: msgvault person enrichment consent " + profile.Fingerprint
+		}
+	}
+	return state, nil
+}
+
+func (s *Store) enrichmentUsage(ctx context.Context, state *PersonEnrichmentProviderState) error {
+	now := s.personEnrichmentTime().UTC()
+	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(SUM(CASE WHEN utc_day=? THEN requests_started ELSE 0 END),0),
+ (SELECT COALESCE(SUM(d.cost_charged_usd_micros),0)
+ FROM person_enrichment_day_counters d JOIN person_enrichment_profiles p ON p.fingerprint=d.profile_fingerprint
+ WHERE p.provider_name=?),
+ (SELECT COUNT(*) FROM person_enrichment_work w WHERE w.profile_fingerprint=? AND
+ w.due_at<=?)
+ FROM person_enrichment_day_counters WHERE profile_fingerprint=?`, now.Format(time.DateOnly), state.Name, state.Fingerprint, now.Truncate(24*time.Hour).Add(24*time.Hour), state.Fingerprint).Scan(&state.RequestsToday, &state.CostUSDMicros, &state.Waiting)
+	if err != nil {
+		return err
+	}
+	class, err := s.EnrichmentPauseReason(ctx, state.Fingerprint, now.Add(-time.Hour))
+	if err != nil {
+		return err
+	}
+	switch class {
+	case personenrichment.FailureCredentialRejected:
+		state.Paused = true
+		state.Notice = "The provider refused the API key."
+	case personenrichment.FailurePaymentRequired:
+		state.Paused = true
+		state.Notice = "The provider account is out of credit."
+	}
+	if state.Paused {
+		state.Notice += " Scheduled lookups retry after an hour. Run one person to retry now."
+	} else if state.RequestsToday >= state.MaxRequestsPerDay {
+		state.Notice = "Today's request limit is used up. Lookups resume after 00:00 UTC."
+	}
+	return nil
 }
