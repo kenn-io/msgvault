@@ -137,8 +137,9 @@ enrichment.
 ## See what happened and fix problems
 
 `history` lists past lookups, newest first, with the outcome and cost of each.
-`status` shows each provider's setup problems, consent, requests today, total
-cost, and people waiting:
+`status` shows each provider's setup problems, consent, requests today, reported
+cost, and people waiting. Requests today and the daily limit count lookups, so
+retries after a rate limit aren't counted again.
 
 ```bash
 msgvault person enrichment history --person 7 --limit 20
