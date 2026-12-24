@@ -973,25 +973,24 @@ func buildAnchor(ctx context.Context, src Sources, req Request, loc *time.Locati
 		entries = append(entries, meetingEntries...)
 	}
 
+	slices.SortStableFunc(entries, func(a, b Entry) int {
+		if c := entryEffectiveTime(a, loc).Compare(entryEffectiveTime(b, loc)); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.Ref, b.Ref)
+	})
 	if req.Scope.Owner {
 		dates := map[string]bool{cmp.Or(ref.date, anchorDate): true}
 		for _, e := range entries {
 			addEntryDates(dates, e, fromBound, toBound, loc)
 		}
-		for _, date := range slices.Sorted(maps.Keys(dates)) {
-			notes, err := dailyNoteEntries(ctx, src, date, loc, out)
-			if err != nil {
-				return err
-			}
-			entries = append(entries, notes...)
+		entries, err = appendNotesByTime(ctx, src, entries, dates, loc, out)
+		if err != nil {
+			return err
 		}
 	} else {
 		out.OmittedSections = append(out.OmittedSections, "notes")
 	}
-
-	slices.SortStableFunc(entries, func(a, b Entry) int {
-		return entryEffectiveTime(a, loc).Compare(entryEffectiveTime(b, loc))
-	})
 	out.History = entries
 	if len(entries) > 0 {
 		out.Window = Window{
@@ -1002,6 +1001,23 @@ func buildAnchor(ctx context.Context, src Sources, req Request, loc *time.Locati
 		out.Window = Window{From: anchorDate, To: anchorDate}
 	}
 	return nil
+}
+
+// appendNotesByTime adds the daily notes for dates to entries and orders the
+// result by time. The sort is stable, so entries at the same time keep their
+// order and come before notes.
+func appendNotesByTime(ctx context.Context, src Sources, entries []Entry, dates map[string]bool, loc *time.Location, out *Timeline) ([]Entry, error) {
+	for _, date := range slices.Sorted(maps.Keys(dates)) {
+		notes, err := dailyNoteEntries(ctx, src, date, loc, out)
+		if err != nil {
+			return nil, err
+		}
+		entries = append(entries, notes...)
+	}
+	slices.SortStableFunc(entries, func(a, b Entry) int {
+		return entryEffectiveTime(a, loc).Compare(entryEffectiveTime(b, loc))
+	})
+	return entries, nil
 }
 
 func burstToEntry(b store.TimelineBurst, scope Scope) Entry {

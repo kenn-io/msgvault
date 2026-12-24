@@ -273,6 +273,29 @@ func TestTimelineAnchorEqualTimeNoteOrder(t *testing.T) {
 	}
 }
 
+func TestTimelineAnchorEqualTimeMeetingOrder(t *testing.T) {
+	f, src, _, _, _, evtRef := seedTimelineArchive(t)
+	// The fixture's meeting starts at 16:00.
+	msgID := f.NewMessage().WithSourceMessageID("meeting-start").
+		WithSentAt(time.Date(2026, 10, 22, 16, 0, 0, 0, time.UTC)).Create(t, f.Store)
+	msgRef := "msg:" + strconv.FormatInt(msgID, 10)
+	projector, err := activity.NewProjector(f.Store, activity.Options{Timezone: "UTC"})
+	require.NoError(t, err)
+	_, err = projector.RunOnce(t.Context())
+	require.NoError(t, err)
+	tl, err := timeline.Build(t.Context(), src, timeline.Request{
+		Around: msgRef, Scope: timeline.Scope{Owner: true, AllowCalendar: true},
+	})
+	require.NoError(t, err)
+	var refs []string
+	for _, entry := range tl.History {
+		if entry.Ref == evtRef || entry.Ref == msgRef {
+			refs = append(refs, entry.Ref)
+		}
+	}
+	assert.Equal(t, []string{evtRef, msgRef}, refs)
+}
+
 func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 	f, src, alicePersonID, msg1, msg2, evtRef := seedTimelineArchive(t)
 
