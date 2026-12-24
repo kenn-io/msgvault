@@ -517,7 +517,7 @@ func TestDaemonMailImportInterruptDrainsSummary(t *testing.T) {
 			cmd.SetContext(ctx)
 			var out bytes.Buffer
 			cmd.SetOut(&out)
-			err := runDaemonCLICommandHTTPWithEnv(cmd, []string{name, "me@example.com", "archive"}, nil, false, false)
+			err := runDaemonCLICommandHTTPFromCobra(cmd, []string{"me@example.com", "archive"})
 			require.ErrorIs(t, err, context.Canceled)
 			require.ErrorAs(t, err, new(*mailImportInterruptedError))
 			assert.Equal(t, "Import interrupted. Run again to resume.\nImported: 42\n", out.String())
@@ -532,24 +532,20 @@ func TestDaemonMailImportInterruptedBeforeSend(t *testing.T) {
 	cmd.SetContext(ctx)
 	var out bytes.Buffer
 	cmd.SetOut(&out)
-	err := runDaemonCLICommandHTTPWithEnv(cmd, []string{"import-mbox", "me@example.com", "archive"}, nil, false, false)
+	err := runDaemonCLICommandHTTPFromCobra(cmd, []string{"me@example.com", "archive"})
 	require.ErrorAs(t, err, new(*mailImportInterruptedError))
 	assert.Equal(t, "Import interrupted. Run again to resume.\n", out.String())
 }
 
 func TestDaemonMailImportInterruptedBeforeChild(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/x-ndjson")
-		_, _ = io.WriteString(w, `{"type":"outcome","data":"interrupted"}
-{"type":"error","error":"context canceled"}
-`)
-	}))
-	t.Cleanup(srv.Close)
+	srv, _ := newDaemonCLIRunnerTestServer(t, nil,
+		`{"type":"outcome","data":"interrupted"}`,
+		`{"type":"error","error":"context canceled"}`)
 	cmd := &cobra.Command{Use: "import-mbox"}
 	cmd.SetContext(configureRemoteDaemonForTest(t, srv.URL))
 	var out bytes.Buffer
 	cmd.SetOut(&out)
-	err := runDaemonCLICommandHTTPWithEnv(cmd, []string{"import-mbox", "me@example.com", "archive"}, nil, false, false)
+	err := runDaemonCLICommandHTTPFromCobra(cmd, []string{"me@example.com", "archive"})
 	require.ErrorAs(t, err, new(*mailImportInterruptedError))
 	assert.Equal(t, mailImportInterruptedMessage+"\n", out.String())
 }
@@ -565,7 +561,37 @@ func TestDaemonMailImportInterruptedDuringStartup(t *testing.T) {
 	cmd.SetContext(ctx)
 	var out bytes.Buffer
 	cmd.SetOut(&out)
-	err := runDaemonCLICommandHTTPWithEnv(cmd, []string{"import-pst", "me@example.com", "archive"}, nil, false, false)
+	err := runDaemonCLICommandHTTPFromCobraWithLocalFiles(cmd, []string{"me@example.com", "archive"})
 	require.ErrorAs(t, err, new(*mailImportInterruptedError))
 	assert.Equal(t, mailImportInterruptedMessage+"\n", out.String())
+}
+
+func TestLocalFileImportsRejectConfiguredRemote(t *testing.T) {
+	t.Setenv(daemonCLISubprocessEnv, "")
+	server, requests := newDaemonCLIRunnerTestServer(t, nil)
+	ctx := configureRemoteDaemonForTest(t, server.URL)
+	sms := newImportSynctechSMSCmd()
+	require.NoError(t, sms.Flags().Set("owner-phone", "+12025550123"))
+
+	for _, tc := range []struct {
+		cmd  *cobra.Command
+		args []string
+	}{
+		{importMboxCmd, []string{"alice@example.com", "export.mbox"}},
+		{importPstCmd, []string{"alice@example.com", "export.pst"}},
+		{importEmlxCmd, []string{"Mail"}},
+		{importGvoiceCmd, []string{"Voice"}},
+		{importMessengerCmd, []string{"messages"}},
+		{sms, []string{"backup.xml"}},
+		{importImessageCmd, nil},
+		{importWhatsappCmd, []string{"msgstore.db"}},
+		{importCmd, []string{"msgstore.db"}},
+	} {
+		t.Run(tc.cmd.Name(), func(t *testing.T) {
+			cmd := &cobra.Command{Use: tc.cmd.Use}
+			cmd.SetContext(ctx)
+			require.ErrorContains(t, tc.cmd.RunE(cmd, tc.args), "run it on the daemon host with --local")
+		})
+	}
+	assert.Zero(t, requests.Load())
 }

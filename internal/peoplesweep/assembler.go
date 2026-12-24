@@ -53,6 +53,7 @@ type AssemblyProgress struct {
 }
 
 type Assembler struct {
+	briefEmailPins       map[int64][]string
 	Source               AssemblySource
 	Context              ContextRetriever
 	MaxBytes             int
@@ -252,8 +253,10 @@ cursorLoop:
 		}
 	}
 
+	// Only reactivation of stored citations may use the brief's receiver
+	// pins. Extraction seeds and context above and below stay unpinned.
 	result.EvidenceStatusChanges, err = a.Source.BuildPersonSweepEvidenceStatusChanges(
-		ctx, request.PersonID, canonicalArchiveChanges(allChanges))
+		withBriefEmailPins(ctx, a.briefEmailPins), request.PersonID, canonicalArchiveChanges(allChanges))
 	if err != nil {
 		return AssemblyProgress{}, fmt.Errorf("build person sweep evidence status changes: %w", err)
 	}

@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil/email"
@@ -27,8 +28,8 @@ func TestImportEmlxCacheFailurePreservesSuccessfulImport(t *testing.T) {
 				Header("Message-ID", "<cache-cli@example.test>").Body("cachepersistedneedle").Bytes()
 			emlxBudgetWriteFile(t, filepath.Join(account, "Inbox.mbox"), "1.emlx", raw)
 			sentinel := errors.New("synthetic cache failure")
-			buildCacheBeforeMessagesExportHook = func() error { return sentinel }
-			t.Cleanup(func() { buildCacheBeforeMessagesExportHook = nil })
+			cachebuild.BuildCacheBeforeMessagesExportHook = func() error { return sentinel }
+			t.Cleanup(func() { cachebuild.BuildCacheBeforeMessagesExportHook = nil })
 			run := emlxBudgetCommand(t, home)
 			args := []string{account, "--identifier", "owner@example.test"}
 			if mode == "auto" {
@@ -53,8 +54,8 @@ func TestImportEmlxCacheFailurePreservesSuccessfulImport(t *testing.T) {
 func TestImportEmlxFailureDoesNotClaimSuccess(t *testing.T) {
 	home := t.TempDir()
 	sentinel := errors.New("synthetic cache failure")
-	buildCacheBeforeMessagesExportHook = func() error { return sentinel }
-	t.Cleanup(func() { buildCacheBeforeMessagesExportHook = nil })
+	cachebuild.BuildCacheBeforeMessagesExportHook = func() error { return sentinel }
+	t.Cleanup(func() { cachebuild.BuildCacheBeforeMessagesExportHook = nil })
 	run := emlxBudgetCommand(t, home)
 	_, err := run(filepath.Join(home, "missing"), "--identifier", "owner@example.test")
 	require.ErrorIs(t, err, sentinel)

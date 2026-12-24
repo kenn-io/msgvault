@@ -92,7 +92,6 @@ func renderPlainTextDraft(envelope plainTextEnvelope, body string, now time.Time
 	toValue := formatAddresses(envelope.To)
 	ccValue := formatAddresses(envelope.Cc)
 	bccValue := formatAddresses(envelope.Bcc)
-	replyToValue := formatAddresses(envelope.ReplyTo)
 
 	var raw bytes.Buffer
 	writeHeader := func(name, value string) {
@@ -109,9 +108,7 @@ func renderPlainTextDraft(envelope plainTextEnvelope, body string, now time.Time
 	if bccValue != "" {
 		writeHeader("Bcc", bccValue)
 	}
-	if replyToValue != "" {
-		writeHeader("Reply-To", replyToValue)
-	}
+	envelope.Routing.writeHeaders(&raw)
 	if envelope.Subject != "" {
 		if isASCII(envelope.Subject) {
 			writeHeader("Subject", envelope.Subject)
@@ -154,8 +151,7 @@ func validatePlainTextEnvelope(envelope plainTextEnvelope) error {
 	toValue := formatAddresses(envelope.To)
 	ccValue := formatAddresses(envelope.Cc)
 	bccValue := formatAddresses(envelope.Bcc)
-	replyToValue := formatAddresses(envelope.ReplyTo)
-	for _, value := range []string{fromValue, toValue, ccValue, bccValue, replyToValue, envelope.Subject} {
+	for _, value := range []string{fromValue, toValue, ccValue, bccValue, envelope.Subject} {
 		if value != "" && !validHeaderValue(value) {
 			return errors.New("invalid draft header")
 		}

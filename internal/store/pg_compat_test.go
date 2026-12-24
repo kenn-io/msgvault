@@ -8,7 +8,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -18,37 +17,6 @@ import (
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
-
-// TestInspectMessage_TimestampScan exercises the inspect.go fix that
-// switched sent_at / internal_date scanning from sql.NullString to
-// sql.NullTime. Under PG (MSGVAULT_TEST_DB=postgres://…) the prior
-// shape errored at Scan because pgx decodes TIMESTAMPTZ as time.Time
-// and refuses to convert to *string. Under SQLite the test asserts
-// the formatted string still contains the expected date/time pieces.
-func TestInspectMessage_TimestampScan(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	f := storetest.New(t)
-
-	sent := time.Date(2025, 6, 15, 12, 30, 45, 0, time.UTC)
-	mid := f.NewMessage().
-		WithSourceMessageID("inspect-msg-1").
-		WithSubject("hello").
-		WithSentAt(sent).
-		WithInternalDate(sent).
-		Create(t, f.Store)
-	_ = mid
-
-	insp, err := f.Store.InspectMessage("inspect-msg-1")
-	require.NoError(err, "InspectMessage")
-	assert.NotEmpty(insp.SentAt, "SentAt should not be empty after a non-NULL insert")
-	assert.NotEmpty(insp.InternalDate, "InternalDate should not be empty after a non-NULL insert")
-
-	sentAtStr, internalDateStr, err := f.Store.InspectMessageDates("inspect-msg-1")
-	require.NoError(err, "InspectMessageDates")
-	assert.Equal(insp.SentAt, sentAtStr, "InspectMessageDates sentAt")
-	assert.Equal(insp.InternalDate, internalDateStr, "InspectMessageDates internalDate")
-}
 
 // Subject filters use literal, case-insensitive substring matching on both
 // backends, including accented and Greek subjects. They do not normalize

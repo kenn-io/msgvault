@@ -886,6 +886,17 @@ func logSQLiteOptimizeError(trigger string, err error) {
 	)
 }
 
+// LoggedReader exposes the store's query methods with placeholder rebinding
+// and SQL logging, without exposing the connection or transaction methods.
+type LoggedReader interface {
+	Query(query string, args ...any) (*loggedRows, error)
+	QueryRow(query string, args ...any) *sql.Row
+}
+
+func (s *Store) LoggedReader() LoggedReader {
+	return s.db
+}
+
 // DB returns the underlying *sql.DB for consumers that need to
 // pass the raw handle elsewhere (e.g. the DuckDB engine's
 // sqlite_scan wrapper). The wrapper's structured-logging

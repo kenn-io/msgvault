@@ -79,7 +79,7 @@ Examples:
 		cfg := state.cfg
 		logger := state.logger
 		if !isDaemonCLISubprocess() {
-			return runDaemonCLICommandHTTPFromCobra(cmd, args)
+			return runDaemonCLICommandHTTPFromCobraWithLocalFiles(cmd, args)
 		}
 
 		identifier := args[0]

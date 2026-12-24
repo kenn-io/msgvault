@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-14"
+last_edited: "2026-12-15"
 title: People and Profiles
 description: Find people across your archive, keep their details together, and understand your contact history.
 ---
@@ -329,7 +329,9 @@ See [how meetings connect to people](/docs/usage/meetings/#how-meetings-connect-
 Linking another cluster into a promoted one expands that profile's participant
 bindings, whereas linking two clusters that already belong to different profiles
 reports a conflict instead of silently merging curated data. Unlinking evidence
-does not move or delete profile bindings.
+does not move or delete profile bindings. After you unlink an address from a
+saved person, both rows in **People** show **Shared profile**, and a profile
+change made on one appears on the other.
 
 Your display-name override also appears in analytics, search results, and
 exports, while original addresses and message content stay available. To clear
@@ -620,7 +622,7 @@ both accept a date or RFC3339 timestamp.
 [Person briefs](/docs/usage/people-briefs/) summarize recent chat and text
 messages with citations. The guide covers enrollment, generation, reading in
 **People** **Details** or the TUI, refresh timing, and saved versions.
-Email-only contacts cannot receive a brief yet.
+For email-only contacts, [enable verified email](../configuration.md#peoplesweepbrief).
 
 ## Keep a person’s follow-ups in view
 

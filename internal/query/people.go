@@ -147,6 +147,8 @@ type PersonSummary struct {
 	CacheRevision                  string             `json:"cache_revision"`
 	Cluster                        *PersonCluster     `json:"cluster,omitzero" nullable:"false"`
 	Profile                        *PersonProfile     `json:"profile,omitzero" nullable:"false"`
+	// SharedProfile marks a list row whose saved person also covers another row.
+	SharedProfile bool `json:"shared_profile,omitempty"`
 }
 
 // CanonicalID returns the ID of the contact's identity cluster, or its own ID

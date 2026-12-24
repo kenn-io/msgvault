@@ -133,6 +133,12 @@ date order or timezone.
   sender matches that label as outgoing (`is_from_me`) under your `--phone`
   participant. Other sender names are stored as chat-scoped labels, and
   recognized English, Spanish, and German system notices stay senderless.
+- **Renamed contacts.** Every export after a contact rename must include at
+  least two distinct earlier messages that uniquely identify that sender.
+  Otherwise, the new name is archived as a separate sender, and later exports
+  may duplicate that person's history. An export with fewer than two such
+  messages can also re-add messages first imported after the rename. Search by
+  the original name or number to find a matched sender.
 - **Supported headers and bounds.** Supports numeric Android
   `date, time - payload` and iOS `[date, time] payload` headers with multiline
   bodies. Unrecognized lines that start with a date, numeric clock, and header
@@ -386,6 +392,9 @@ your original `--db-path` and `--me` options if you used them. The import
 updates existing messages without creating duplicates. When it clears a
 previously stored date, msgvault rebuilds analytics so the old date is removed
 there too.
+
+RCS messages get the type `rcs` and the label `RCS`; if an older version of
+msgvault imported them as iMessage, the next full read corrects both.
 
 Each full read updates archived messages to match `chat.db`.
 msgvault marks edited messages and removes any parts the sender unsent.
@@ -948,6 +957,11 @@ adds missing messages and fills missing media slots. Previously stored text,
 metadata and bytes stay as first imported. Membership is additive. Absence from
 a later export never deletes archived history. `--no-default-identity` skips
 assigning the source as your default identity.
+
+Emoji reactions are imported with the people who added them. Importing a newer
+export adds new reactions to messages you already archived and removes none.
+Custom workspace emoji are not imported as reactions. Reactions are saved in the
+archive, but no view shows them yet.
 
 Takeout covers retained exported history, with no lifetime-history guarantee.
 [Google's export help](https://support.google.com/chat/answer/10126829?hl=en)

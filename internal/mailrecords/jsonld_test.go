@@ -46,6 +46,19 @@ func TestTransactionalJSONLD(t *testing.T) {
 	}
 }
 
+func TestGmailReservationAndInvoice(t *testing.T) {
+	hotel := Extract(Input{HTML: markup(`{"@type":"https://schema.org/LodgingReservation","checkinDate":"2026-12-01","checkoutDate":"2026-12-03"}`)})
+	require.Len(t, hotel.Records, 1)
+	assert.Equal(t, "2026-12-01", hotel.Records[0].Fields["starts_at"].Value)
+	assert.Equal(t, "2026-12-03", hotel.Records[0].Fields["ends_at"].Value)
+
+	invoice := Extract(Input{HTML: markup(`{"@type":"https://schema.org/Invoice","price":"10","priceCurrency":"USD","totalPaymentDue":{"price":"$12.95","priceCurrency":"EUR"},"paymentDue":"2026-12-10"}`)})
+	require.Len(t, invoice.Records, 1)
+	assert.Equal(t, jsontext.Value("12.95"), invoice.Records[0].Fields["amount"].Value)
+	assert.Equal(t, "EUR", invoice.Records[0].Fields["currency"].Value)
+	assert.Equal(t, "2026-12-10", invoice.Records[0].Fields["payment_due_date"].Value)
+}
+
 func TestJSONLDGraphAndContexts(t *testing.T) {
 	for _, tc := range []struct {
 		name, body string
@@ -285,6 +298,17 @@ func TestInvoiceMerchantPrefersProvider(t *testing.T) {
 		result := Extract(Input{HTML: markup(body)})
 		require.Len(t, result.Records, 1)
 		assert.Equal(t, tc.want, result.Records[0].Fields["merchant"].Value)
+	}
+}
+
+func TestInvoiceUnusablePrice(t *testing.T) {
+	for _, due := range []string{`{"price":null}`, `{"price":"TBD"}`, `{"price":null,"priceCurrency":"EUR"}`,
+		`{"price":"TBD","priceCurrency":"EUR"}`, `{"priceCurrency":"EUR"}`} {
+		body := fmt.Sprintf(`{"@type":"https://schema.org/Invoice","price":"10","priceCurrency":"USD","totalPaymentDue":%s}`, due)
+		result := Extract(Input{HTML: markup(body)})
+		require.Len(t, result.Records, 1)
+		assert.Equal(t, jsontext.Value("10"), result.Records[0].Fields["amount"].Value, due)
+		assert.Equal(t, "USD", result.Records[0].Fields["currency"].Value, due)
 	}
 }
 

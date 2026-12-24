@@ -15,6 +15,7 @@ import (
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/textutil"
 )
 
 const searchModeFTS = "fts"
@@ -353,7 +354,7 @@ func writeSearchResultsTableWidth(out io.Writer, results []query.MessageSummary,
 	for i, msg := range results {
 		row := []searchTableCell{
 			{text: strconv.FormatInt(msg.ID, 10)},
-			{text: msg.SentAt.Format("2006-01-02")},
+			{text: formatSummaryDate(msg.SentAt)},
 			{text: normalizeSearchTableText(summaryFromDisplay(msg))},
 			{text: summaryTableText(msg.Subject, msg.Snippet)},
 			{text: formatSummarySize(msg.SizeEstimate)},
@@ -387,6 +388,10 @@ func summaryTableText(subject, snippet string) string {
 	return text
 }
 
+func formatSummaryDate(sentAt time.Time) string {
+	return textutil.FormatMessageDate(sentAt, time.DateOnly)
+}
+
 func formatSummarySize(size int64) string {
 	if size <= 0 {
 		return "-"
@@ -416,11 +421,14 @@ func outputSearchResultsJSON(results []query.MessageSummary) error {
 			"hidden_text_present":    msg.HiddenTextPresent,
 			"from_email":             msg.FromEmail,
 			"from_name":              msg.FromName,
-			"sent_at":                msg.SentAt.Format(time.RFC3339),
+			"sent_at":                msg.SentAt.Format(time.RFC3339Nano),
 			"size_estimate":          msg.SizeEstimate,
 			"has_attachments":        msg.HasAttachments,
 			"attachment_count":       msg.AttachmentCount,
 			"labels":                 msg.Labels,
+		}
+		if msg.MessageType != "" {
+			output[i]["message_type"] = msg.MessageType
 		}
 		if msg.FromPhone != "" {
 			output[i]["from_phone"] = msg.FromPhone
