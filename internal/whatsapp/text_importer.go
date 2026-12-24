@@ -48,10 +48,11 @@ type textProvenance struct {
 	textRecord
 	textAssumptions
 
-	FileSHA256 string `json:"file_sha256"`
-	ChatID     string `json:"chat_id"`
-	Direction  string `json:"direction"`
-	Occurrence int    `json:"occurrence"`
+	FileSHA256     string `json:"file_sha256"`
+	ChatID         string `json:"chat_id"`
+	Direction      string `json:"direction"`
+	Occurrence     int    `json:"occurrence"`
+	OriginalSender string `json:"original_sender,omitempty"`
 }
 
 // LoadText checks and parses a complete TXT before opening an archive.
@@ -144,14 +145,14 @@ func (imp *Importer) ImportText(ctx context.Context, input *TextInput) (summary 
 	if err != nil {
 		return summary, err
 	}
-	counts := make(map[string]int)
-	ids := make([]string, len(rows))
-	occurrences := make([]int, len(rows))
-	for i, row := range rows {
-		base := textMessageKey(opts.ChatID, row, 0)
-		occurrences[i] = counts[base]
-		ids[i] = textMessageKey(opts.ChatID, row, counts[base])
-		counts[base]++
+	senders := make(map[string]string)
+	seedTextSenders(senders, rows, opts.Me)
+	if err := matchTextOverlap(ctx, st, source.ID, opts, rows, senders); err != nil {
+		return summary, err
+	}
+	ids, occurrences, err := textMessageIDs(ctx, st, source.ID, opts, rows, senders)
+	if err != nil {
+		return summary, err
 	}
 	var selfID int64
 	participants := make(map[string]int64)
@@ -183,13 +184,14 @@ func (imp *Importer) ImportText(ctx context.Context, input *TextInput) (summary 
 						sender = sql.NullInt64{Int64: selfID, Valid: true}
 					} else {
 						direction = "incoming"
-						pid, ok := participants[row.Sender]
+						label := senders[row.Sender]
+						pid, ok := participants[label]
 						if !ok {
-							pid, err = st.EnsureParticipantByIdentifierContext(ctx, "whatsapp_txt", textHash(opts.Phone, opts.ChatID, row.Sender), row.Sender)
+							pid, err = st.EnsureParticipantByIdentifierContext(ctx, "whatsapp_txt", textHash(opts.Phone, opts.ChatID, label), label)
 							if err != nil {
 								return summary, err
 							}
-							participants[row.Sender] = pid
+							participants[label] = pid
 						}
 						sender = sql.NullInt64{Int64: pid, Valid: true}
 					}
@@ -198,16 +200,24 @@ func (imp *Importer) ImportText(ctx context.Context, input *TextInput) (summary 
 				if sender.Valid {
 					members = []store.ConversationParticipantRef{{ParticipantID: sender.Int64, Role: "member"}}
 				}
-				raw, err := json.Marshal(textProvenance{row, textAssumptionsFor(opts), digest, opts.ChatID, direction, occurrences[i]})
+				provenance := textProvenance{row, textAssumptionsFor(opts), digest, opts.ChatID, direction, occurrences[i], ""}
+				if direction == "incoming" && senders[row.Sender] != row.Sender {
+					provenance.OriginalSender = senders[row.Sender]
+				}
+				raw, err := json.Marshal(provenance)
 				if err != nil {
 					return summary, err
+				}
+				from := row.Sender
+				if direction == "incoming" {
+					from = senders[row.Sender]
 				}
 				snippet := textutil.SnippetFromBody(row.Body)
 				messageID, err = st.PersistMessageContext(ctx, &store.MessagePersistData{
 					Message:      &store.Message{SourceID: source.ID, ConversationID: convID, SourceMessageID: ids[i], MessageType: "whatsapp", SentAt: sql.NullTime{Time: row.SentAt, Valid: true}, SenderID: sender, IsFromMe: fromMe, Snippet: sql.NullString{String: snippet, Valid: snippet != ""}, SizeEstimate: int64(len(row.Body)), PreserveAttachmentStats: true},
 					Conversation: &store.ConversationPersistData{SourceConversationID: textChatKey(opts.ChatID), ConversationType: map[bool]string{true: "group_chat", false: "direct_chat"}[opts.ChatType == "group"], Title: opts.ChatTitle, Participants: members, PreserveExistingParticipants: true},
 					BodyText:     sql.NullString{String: row.Body, Valid: true}, RawMIME: raw, RawFormat: "whatsapp_txt", PreserveLabels: true,
-					FTS: &store.FTSDoc{Body: row.Body, FromAddr: row.Sender},
+					FTS: &store.FTSDoc{Body: row.Body, FromAddr: from},
 				})
 				if err != nil {
 					return summary, fmt.Errorf("line %d: persist TXT: %w", row.StartLine, err)

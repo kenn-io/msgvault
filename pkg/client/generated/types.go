@@ -15634,6 +15634,7 @@ type PersonSummary struct {
 	Profile                        *PersonProfile                        `json:"profile,omitempty"`
 	SenderClassCeiling             *PersonSummarySenderClassCeiling      `json:"sender_class_ceiling,omitempty"`
 	SenderClassCeilingBasis        *PersonSummarySenderClassCeilingBasis `json:"sender_class_ceiling_basis,omitempty"`
+	SharedProfile                  *bool                                 `json:"shared_profile,omitempty"`
 	SourceCounts                   []SourceCount                         `json:"source_counts" validate:"required"`
 }
 
@@ -16338,6 +16339,7 @@ type RelationshipRow struct {
 	MemberIds          []int64              `json:"member_ids" validate:"required"`
 	PersonID           *int64               `json:"person_id,omitempty"`
 	Score              float64              `json:"score"`
+	SharedProfile      *bool                `json:"shared_profile,omitempty"`
 	Signals            RelationshipSignals  `json:"signals"`
 }
 
@@ -18064,26 +18066,29 @@ func (s StatsView) Validate() error {
 }
 
 type Status struct {
-	ActiveLeases           int64             `json:"active_leases"`
-	Converged              int64             `json:"converged"`
-	ConvergenceRatio       float64           `json:"convergence_ratio"`
-	ConvergenceTotal       int64             `json:"convergence_total"`
-	Current                int64             `json:"current"`
-	DuplicateCost          DuplicateCostRisk `json:"duplicate_cost"`
-	Eligible               int64             `json:"eligible"`
-	Formats                []FormatCoverage  `json:"formats" validate:"required"`
-	Generation             VisualGeneration  `json:"generation"`
-	JournalCursor          int64             `json:"journal_cursor"`
-	JournalHighWater       int64             `json:"journal_high_water"`
-	JournalLag             int64             `json:"journal_lag"`
-	ReconciliationComplete bool              `json:"reconciliation_complete"`
-	Retryable              int64             `json:"retryable"`
-	Stale                  int64             `json:"stale"`
-	Terminal               int64             `json:"terminal"`
-	Tombstoned             int64             `json:"tombstoned"`
-	Unavailable            int64             `json:"unavailable"`
-	UnknownRole            int64             `json:"unknown_role"`
-	Usage                  ProviderUsage     `json:"usage"`
+	ActiveLeases     int64             `json:"active_leases"`
+	Converged        int64             `json:"converged"`
+	ConvergenceRatio float64           `json:"convergence_ratio"`
+	ConvergenceTotal int64             `json:"convergence_total"`
+	Current          int64             `json:"current"`
+	DuplicateCost    DuplicateCostRisk `json:"duplicate_cost"`
+	Eligible         int64             `json:"eligible"`
+	Formats          []FormatCoverage  `json:"formats" validate:"required"`
+	Generation       VisualGeneration  `json:"generation"`
+	JournalCursor    int64             `json:"journal_cursor"`
+	JournalHighWater int64             `json:"journal_high_water"`
+	JournalLag       int64             `json:"journal_lag"`
+
+	// Local The built-in model indexes attachments on the daemon's computer
+	Local                  bool          `json:"local"`
+	ReconciliationComplete bool          `json:"reconciliation_complete"`
+	Retryable              int64         `json:"retryable"`
+	Stale                  int64         `json:"stale"`
+	Terminal               int64         `json:"terminal"`
+	Tombstoned             int64         `json:"tombstoned"`
+	Unavailable            int64         `json:"unavailable"`
+	UnknownRole            int64         `json:"unknown_role"`
+	Usage                  ProviderUsage `json:"usage"`
 }
 
 func (s Status) Validate() error {

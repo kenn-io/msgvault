@@ -821,7 +821,7 @@ func TestRunServeAutomaticDaemonExitsWhenIdle(t *testing.T) {
 	t.Setenv(servePersistentChildEnv, "false")
 	t.Setenv(daemonIdleTimeoutEnv, "1ms")
 	c := lifecycleTestConfig(t.TempDir())
-	c.Server.APIPort = freeTCPPort(t)
+	c.Server.APIPort = 0
 	c.Vector.Enabled = false
 	c.Analytics.Engine = config.AnalyticsEngineSQL
 	ctx, cancel := context.WithCancel(t.Context())
