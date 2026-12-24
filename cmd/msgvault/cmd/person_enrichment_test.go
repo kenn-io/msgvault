@@ -262,6 +262,44 @@ func TestPersonEnrichmentSuppressPersonPersistsCurrentIdentityDigests(t *testing
 	found, err := f.Store.HasPersonEnrichmentSuppressionContext(t.Context(), digest)
 	requirements.NoError(err)
 	checks.True(found)
+
+	// The opt-out follows the person into a record that shares no identifier.
+	other, _, err := f.Store.CreatePersonFromParticipantContext(t.Context(),
+		f.EnsureParticipant("other@example.test", "Other Name", "example.test"))
+	requirements.NoError(err)
+	person, err = f.Store.GetPersonContext(t.Context(), person.ID)
+	requirements.NoError(err)
+	merged, err := f.Store.MergePersonsContext(t.Context(), store.PersonMergeRequest{
+		SurvivorID: other.ID, AbsorbedID: person.ID,
+		ExpectedSurvivorRevision: other.Revision, ExpectedAbsorbedRevision: person.Revision,
+		IdempotencyKey: "opt-out-merge", Actor: "test",
+	})
+	requirements.NoError(err)
+	gate, err := personenrichment.NewEgressGate(f.Store, f.Store, hasher,
+		func(string) (string, bool) { return "unused-test-credential", true })
+	requirements.NoError(err)
+	_, _, err = f.Store.GrantPersonEnrichmentConsent(t.Context(), profile.Fingerprint, "test")
+	requirements.NoError(err)
+	requireSuppressed := func(personID int64) {
+		t.Helper()
+		input, err := f.Store.LoadRequestInput(t.Context(), personenrichment.WorkLease{PersonID: personID})
+		requirements.NoError(err)
+		_, err = gate.Authorize(t.Context(), personenrichment.EgressInput{
+			Profile: profile,
+			Request: personenrichment.Request{Identity: personenrichment.Identity{Name: "New Name", CurrentCompany: "New Company"}},
+			Person:  personenrichment.RequestInput{PersonUIDs: input.PersonUIDs},
+		})
+		requirements.ErrorIs(err, personenrichment.ErrSuppressed)
+	}
+	requireSuppressed(other.ID)
+
+	// Undoing the merge gives the person a new ID. The opt-out still applies.
+	split, err := f.Store.SplitPersonMergeContext(t.Context(), store.PersonSplitRequest{
+		SourcePersonID: other.ID, MergeID: merged.Merge.ID, ParticipantIDs: []int64{participantID},
+		ExpectedSourceRevision: merged.Person.Revision, IdempotencyKey: "opt-out-split", Actor: "test",
+	})
+	requirements.NoError(err)
+	requireSuppressed(split.NewPerson.ID)
 }
 
 func TestPersonEnrichmentSuppressDaemonPersistsOnlyDigestMetadata(t *testing.T) {

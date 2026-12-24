@@ -82,6 +82,7 @@ func TestConfiguredRemoteImageFetcherDefaultsOff(t *testing.T) {
 }
 
 func TestArchiveRemoteImagesRefreshesExistingCacheOnReuse(t *testing.T) {
+	useRealCacheRebuild(t)
 	assert, require := assert.New(t), require.New(t)
 	configuration := lifecycleTestConfig(t.TempDir())
 	testCtx := withStoreResolverConfig(t, configuration)

@@ -23,6 +23,7 @@ import (
 // The owner has to see which messages a run hides, because a later gc removes
 // them for good.
 func TestMarkMissingNamesTheMessages(t *testing.T) {
+	useRealCacheRebuild(t)
 	cfg := lifecycleTestConfig(t.TempDir())
 	ctx := withStoreResolverConfig(t, cfg)
 	markDaemonCLISubprocessForTest(t)

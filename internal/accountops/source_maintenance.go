@@ -24,6 +24,15 @@ type MergeStore interface {
 	MergeSourcesContext(ctx context.Context, req store.MergeSourcesRequest) (store.SourceMergeResult, error)
 }
 
+// AccountMergeResult adds what the daemon did beside the archive.
+type AccountMergeResult struct {
+	store.SourceMergeResult
+
+	// AgentTokensEnded lists the labels of agent tokens that stop working, because
+	// the merge would let them read more messages than they were issued for.
+	AgentTokensEnded []string `json:"agent_tokens_ended,omitempty" doc:"Labels of agent tokens that the merge ends, or would end in a dry run, because it adds messages they were not issued for."`
+}
+
 // MergeRequest requires an exact selector for each endpoint.
 type MergeRequest struct {
 	From            string `json:"from,omitempty"`
@@ -81,23 +90,72 @@ func UpdateAccount(ctx context.Context, st SettingsStore, req UpdateRequest) (Up
 	return UpdateResult{Email: source.Identifier, Identifier: source.Identifier, DisplayName: displayName, Alias: settings.Alias, HistoryOnly: settings.HistoryOnly, ReanchorRequired: settings.ReanchorRequired}, nil
 }
 
-func MergeAccounts(ctx context.Context, st MergeStore, req MergeRequest) (store.SourceMergeResult, error) {
+// MergeAccounts merges one source into another. endTokens stops the agent tokens
+// that the merge would widen. Its result is told whether the merge happened, and
+// names the tokens that ended or, in a dry run, would end.
+func MergeAccounts(
+	ctx context.Context, st MergeStore, req MergeRequest,
+	endTokens func(ctx context.Context, from, into *store.Source, dryRun bool) (finish func(merged bool) []string, err error),
+) (AccountMergeResult, error) {
 	if !req.DryRunSet {
-		return store.SourceMergeResult{}, opserr.Invalid(errors.New("dry_run must be explicitly true or false"))
+		return AccountMergeResult{}, opserr.Invalid(errors.New("dry_run must be explicitly true or false"))
 	}
 	from, err := sourceops.ResolveExactOneContext(ctx, st, sourceops.Selector{Account: req.From, SourceID: req.FromSourceID, SourceIDSet: req.FromSourceIDSet})
 	if err != nil {
-		return store.SourceMergeResult{}, err
+		return AccountMergeResult{}, err
 	}
 	into, err := sourceops.ResolveExactOneContext(ctx, st, sourceops.Selector{Account: req.Into, SourceID: req.IntoSourceID, SourceIDSet: req.IntoSourceIDSet})
 	if err != nil {
-		return store.SourceMergeResult{}, err
+		return AccountMergeResult{}, err
 	}
-	result, err := st.MergeSourcesContext(ctx, store.MergeSourcesRequest{FromSourceID: from.ID, IntoSourceID: into.ID, DryRun: req.DryRun})
+	merge := store.MergeSourcesRequest{FromSourceID: from.ID, IntoSourceID: into.ID, DryRun: req.DryRun}
+	if from.MergedIntoSourceID != 0 {
+		// A retired source has nothing left to move, so no token would widen.
+		result, err := st.MergeSourcesContext(ctx, merge)
+		if err != nil {
+			return AccountMergeResult{SourceMergeResult: result}, maintenanceError(err)
+		}
+		return AccountMergeResult{SourceMergeResult: result}, nil
+	}
+	finish, err := endTokens(ctx, from, into, req.DryRun)
 	if err != nil {
-		return result, maintenanceError(err)
+		return AccountMergeResult{}, opserr.Invalid(err)
 	}
-	return result, nil
+	result, err := st.MergeSourcesContext(ctx, merge)
+	if err != nil {
+		// The owner must learn which tokens ended, also when the merge failed.
+		var ended []string
+		if maybe := !req.DryRun && mergeMayHaveHappened(ctx, st, merge, err); maybe {
+			ended = finish(true)
+		} else {
+			finish(false)
+		}
+		return AccountMergeResult{SourceMergeResult: result, AgentTokensEnded: ended}, maintenanceError(err)
+	}
+	if result.AlreadyMerged {
+		finish(false)
+		return AccountMergeResult{SourceMergeResult: result}, nil
+	}
+	return AccountMergeResult{SourceMergeResult: result, AgentTokensEnded: finish(!req.DryRun)}, nil
+}
+
+// mergeMayHaveHappened reports whether a merge can be in the archive although it
+// returned an error, for example because the connection was lost afterwards.
+func mergeMayHaveHappened(ctx context.Context, st MergeStore, merge store.MergeSourcesRequest, err error) bool {
+	if refusedMerge(err) {
+		return false
+	}
+	merge.DryRun = true
+	// The request can already be canceled, but the answer is still needed.
+	// A refusal here proves nothing: the lost merge can still be saving, or can
+	// have retired the source while this call waited for it.
+	state, err := st.MergeSourcesContext(context.WithoutCancel(ctx), merge)
+	return err != nil || state.AlreadyMerged
+}
+
+func refusedMerge(err error) bool {
+	return errors.Is(err, store.ErrSourceRetired) || errors.Is(err, store.ErrSourceMergeInvalid) ||
+		errors.Is(err, store.ErrSyncAlreadyActive) || errors.Is(err, store.ErrSourceNotFound)
 }
 
 func maintenanceError(err error) error {
