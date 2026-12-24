@@ -5066,12 +5066,17 @@ book; see the [CardDAV guide](/docs/usage/people-carddav/).
 | `person publish <person-id>` / `person unpublish <person-id>` | Publish a saved profile or remove its remote card |
 | `person publish <person-id> --preview` | Print the exact vCard and approval token as JSON without publishing |
 | `person publish <person-id> --approve <token>` | Approve reviewed changes; conflict previews also need explicit `keep_local` resolution |
-| `carddav books [--connection <name>]` | List discovered books, owning connection names and roles |
-| `carddav books set-role <book-id> [--write-target] [--subscribed] [--lookup-source] [--chat-handles]` | Repeat all current roles because omitted roles become false. [Chat handles](usage/people-carddav.md#include-public-chat-handles-on-published-cards) default to off. Omit the flag to keep the setting on the current write target. Removing the write-target role or passing `--chat-handles=false` clears it. |
+| `carddav books [--connection <name>]` | List discovered books, owning connection names, roles, and publish policies |
+| `carddav books set-role <book-id> [--write-target] [--subscribed] [--lookup-source] [--publish-policy manual\|all] [--chat-handles]` | Repeat all current roles because omitted roles become false. Without `--publish-policy`, the current write target keeps its policy; a new one starts as `manual`. [Chat handles](usage/people-carddav.md#include-public-chat-handles-on-published-cards) default to off. Omit the flag to keep the setting on the current write target. Removing the write-target role or passing `--chat-handles=false` clears it. |
 | `carddav bind-participants [--dry-run] [--undo] [--json]` | Reconcile exact archived email/phone matches from retained subscribed cards; preview counts without writes, or undo only automatic memberships |
 | `carddav conflicts list` | List unresolved conflicts |
 | `carddav conflicts show <conflict-id>` | Compare bounded base, local, and remote summaries |
 | `carddav conflicts resolve <conflict-id> <keep_local\|keep_remote>` | Choose the local or remote side explicitly |
+
+The default policy is `manual`. `all` publishes every eligible saved person on
+each sync, including their Private Notes; read
+[Publish everyone on sync](usage/people-carddav.md#publish-everyone-on-sync)
+before choosing it.
 
 Running `add-carddav` without `--connection` saves the connection as `default`.
 Passing `--connection` to `sync-carddav` syncs that single connection, including
@@ -5223,7 +5228,8 @@ observed identities and reports the matched person or participant.
 new person each time. Unmatched contacts are reported without being added.
 Ambiguous matches and unbound clusters return coded errors with resolution details (`--json`
 prints the error envelope). `--publish` publishes only a new person. Without
-`--publish`, everything stays local. Publication uses the existing CardDAV
+`--publish`, the person stays local until you publish them or a sync does under
+the `all` policy. Publication uses the existing CardDAV
 path; if it fails, the new person stays saved and the output prints its ID so
 you can retry or review. See [Create a person](usage/people.md#create-a-person).
 

@@ -14,7 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/config"
-	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -127,7 +127,7 @@ func TestImportIMazingCSVRebuildsCacheAfterPartialImportFailure(t *testing.T) {
 	require.NoError(st.Close())
 	assert.Equal(1, messages, "the message committed before the import error must be stored")
 
-	cacheState, err := query.ReadCacheSyncState(cfg.AnalyticsDir())
+	cacheState, err := cachepub.ReadCacheSyncState(cfg.AnalyticsDir())
 	require.NoError(err, "the analytics cache must exist after a partially failed import")
 	assert.Equal(revision, cacheState.DerivedDataRevision,
 		"the analytics cache must catch up to the partial import's committed revision")

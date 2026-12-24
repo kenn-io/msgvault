@@ -10,6 +10,7 @@ import (
 	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/meetingarchive"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -31,7 +32,7 @@ func TestImportedMeetingRosterExcludesRoomGroups(t *testing.T) {
 	analyticsDir := filepath.Join(root, "analytics")
 	_, err = cachebuild.Build(t.Context(), dbPath, analyticsDir, true)
 	requirements.NoError(err)
-	engine, err := query.NewDuckDBEngine(t.Context(), analyticsDir, "", nil)
+	engine, err := analytics.Open(t.Context(), analyticsDir, "", nil)
 	requirements.NoError(err)
 	t.Cleanup(func() { requirements.NoError(engine.Close()) })
 	for _, dimension := range []string{"participant", "domain"} {

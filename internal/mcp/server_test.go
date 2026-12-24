@@ -33,6 +33,8 @@ import (
 	"go.kenn.io/msgvault/internal/msgsegment"
 	"go.kenn.io/msgvault/internal/personscope"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/bodycontext"
+	"go.kenn.io/msgvault/internal/query/querydialect"
 	"go.kenn.io/msgvault/internal/query/querytest"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/senderauth"
@@ -791,7 +793,7 @@ func TestSearchTools_RealEngineScopeIsolation(t *testing.T) {
 
 	engine := query.NewSQLiteEngine(f.Store.DB())
 	if f.Store.IsPostgreSQL() {
-		engine = query.NewEngineWithDialect(f.Store.DB(), query.PostgreSQLQueryDialect{})
+		engine = query.NewEngineWithDialect(f.Store.DB(), querydialect.PostgreSQL{})
 	}
 	h := newTestHandlers(engine)
 
@@ -890,7 +892,7 @@ func TestSearchMessageBodies_RealEngineFTSNormalizedContext(t *testing.T) {
 
 			engine := query.NewSQLiteEngine(f.Store.DB())
 			if f.Store.IsPostgreSQL() {
-				engine = query.NewEngineWithDialect(f.Store.DB(), query.PostgreSQLQueryDialect{})
+				engine = query.NewEngineWithDialect(f.Store.DB(), querydialect.PostgreSQL{})
 			}
 			h := newTestHandlers(engine)
 			resp := runTool[paginatedSearchMessages](t, "search_message_bodies", h.searchMessageBodies,
@@ -914,7 +916,7 @@ func TestSearchMessageBodies_ContextIgnoresFullFoldExpansionLookalikes(t *testin
 	f := storetest.New(t)
 
 	fullFoldLookalike := "Straße " + strings.Repeat("padding ", 60)
-	body := strings.Repeat(fullFoldLookalike, query.MessageBodyContextMaxSnippets) + "strasse marker"
+	body := strings.Repeat(fullFoldLookalike, bodycontext.MaxSnippets) + "strasse marker"
 	messageID := f.NewMessage().
 		WithSourceMessageID("mcp-full-fold-context").
 		WithSubject("ordinary subject").
@@ -962,7 +964,7 @@ func TestSearchMessageBodies_SQLiteContextPreservesUnicode61Diacritics(t *testin
 			assert := assert.New(t)
 			lookalike := tc.lookalike + " " + strings.Repeat("padding ", 60)
 			marker := tc.query + " marker"
-			body := strings.Repeat(lookalike, query.MessageBodyContextMaxSnippets) + marker
+			body := strings.Repeat(lookalike, bodycontext.MaxSnippets) + marker
 			messageID := f.NewMessage().
 				WithSourceMessageID("mcp-sqlite-diacritic-"+tc.name).
 				WithSubject("ordinary subject").
@@ -997,7 +999,7 @@ func TestSearchMessageBodies_PhraseContextSurvivesSnippetCap(t *testing.T) {
 	f := storetest.New(t)
 
 	gap := strings.Repeat("é ", searchContextChars)
-	body := strings.Repeat("alpha "+gap, query.MessageBodyContextMaxSnippets+1) + "alpha beta marker"
+	body := strings.Repeat("alpha "+gap, bodycontext.MaxSnippets+1) + "alpha beta marker"
 	messageID := f.NewMessage().
 		WithSourceMessageID("mcp-phrase-context").
 		WithSubject("ordinary subject").
