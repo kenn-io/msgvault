@@ -338,7 +338,7 @@ func emitDraftLifecycleOutput(
 	fmt.Fprintf(&data, "status: %s\n", textutil.SanitizeTerminal(output.Status))
 	fmt.Fprintf(&data, "receipt (revision %d): %s\n",
 		output.Revision, textutil.SanitizeTerminal(formatDraftLifecycleReceipt(output.Receipt)))
-	output.draftEnvelope.writeText(&data)
+	output.writeText(&data)
 	fmt.Fprintf(&data, "content:\n%s\n",
 		strings.TrimRight(textutil.SanitizeTerminalMultiline(output.Content), "\n"))
 	if output.PendingOperation != "" {

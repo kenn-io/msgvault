@@ -229,8 +229,8 @@ func replyRecipients(parentRaw []byte, header mail.Header, from *mail.Address, o
 			return primary, nil, nil
 		}
 		if !absent {
-			sender, err := parentAddressParser.Parse(header.Get("From"))
-			if err != nil || !self(sender) {
+			sender, _ := parentAddressParser.Parse(header.Get("From"))
+			if sender == nil || !self(sender) {
 				return primary, nil, nil
 			}
 		}
@@ -667,6 +667,6 @@ func (d *ReplyDraft) SetSenderName(name string) error {
 		return errors.New("missing draft From header")
 	}
 	from.Name, d.Parsed.From[0].Name = name, name
-	d.Raw = fmt.Appendf(before[:len(before):len(before)], "\r\nFrom: %s\r\n%s", from.String(), after)
+	d.Raw = fmt.Appendf(slices.Clip(before), "\r\nFrom: %s\r\n%s", from.String(), after)
 	return nil
 }

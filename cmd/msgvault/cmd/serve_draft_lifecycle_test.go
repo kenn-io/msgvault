@@ -265,7 +265,10 @@ func TestDraftGetEnvelope(t *testing.T) {
 					assert.Equal(t, []any{"notes.txt"}, result["attachments"])
 					assert.Equal(t, map[string]any{"to": []any{`"Lee, Ann" <ann@example.test>`, "sender@example.test"}, "cc": []any{}, "bcc": []any{}}, result["recipients"])
 				} else {
-					assert.Contains(t, data, "from: owner@example.test\nto: \"Lee, Ann\" <ann@example.test>, sender@example.test\nsubject: Re: Question\nattachments: notes.txt\ncontent:")
+					assert.Contains(t, data, strings.Join([]string{
+						"from: owner@example.test", `to: "Lee, Ann" <ann@example.test>, sender@example.test`,
+						"subject: Re: Question", "attachments: notes.txt", "content:",
+					}, "\n"))
 				}
 			}
 		}

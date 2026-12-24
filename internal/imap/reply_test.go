@@ -210,7 +210,7 @@ func TestReplyAllDamagedHeaders(t *testing.T) {
 		raw := "From: sender@example.org\r\nTo: " + tc.value + "\r\nCc: \r\n\r\nbody"
 		d, err := BuildReplyWithOptions([]byte(raw), "me@example.org", "reply", ReplyOptions{ReplyAll: true}, time.Now(), "reply@example.org")
 		if tc.invalid {
-			assert.ErrorContains(t, err, "original message's To line", tc.value)
+			require.ErrorContains(t, err, "original message's To line", tc.value)
 			continue
 		}
 		require.NoError(t, err)

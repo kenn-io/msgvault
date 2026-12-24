@@ -763,6 +763,7 @@ func cleanDeletedBlocks(raw string, marks map[int]bool) string {
 					}
 				}
 			}
+		case xhtml.ErrorToken, xhtml.CommentToken, xhtml.DoctypeToken:
 		}
 		out = append(out, raw[start:at]...)
 	}

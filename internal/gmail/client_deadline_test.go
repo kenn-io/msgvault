@@ -630,8 +630,8 @@ func TestDraftUploadDeadline(t *testing.T) {
 			}
 		})
 		_, err := c.CreateDraft(t.Context(), []byte("message"), "")
-		assert.NoError(t, err)
+		require.NoError(t, err)
 		_, err = c.UpdateDraft(t.Context(), "draft", []byte("message"), "")
-		assert.NoError(t, err)
+		require.NoError(t, err)
 	})
 }
