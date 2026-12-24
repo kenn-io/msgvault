@@ -777,8 +777,8 @@ func TestSearchCoverageResolvesGenerationStateAndRefreshesStale(t *testing.T) {
 				activeErr: vector.ErrNoActiveGeneration,
 				building:  &vector.Generation{ID: 8, Fingerprint: "different", State: vector.GenerationBuilding},
 			},
-			wantStatus: SearchCoverageUnavailable,
-			wantAction: []SearchCoverageAction{SearchCoverageActionRetry},
+			wantStatus: SearchCoverageInitializing,
+			wantDetail: "A vector build is running for a different embedding configuration",
 		},
 		{
 			name: "latched stale refreshed", status: VectorStatusStale,

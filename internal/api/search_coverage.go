@@ -308,7 +308,7 @@ func (s *Server) resolveSearchCoverageGeneration(
 			return SearchCoverageUnavailable, "The first semantic index build stopped before it finished. Choose Build index to try again.", nil, true
 		}
 		if expectedFingerprint != "" && building.Fingerprint != expectedFingerprint {
-			return SearchCoverageUnavailable, "A vector build is running for a different embedding configuration", nil, false
+			return SearchCoverageInitializing, "A vector build is running for a different embedding configuration", nil, false
 		}
 		return SearchCoverageInitializing, "The first semantic index build is in progress", nil, false
 	default:
