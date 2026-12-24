@@ -159,7 +159,8 @@ func find(ctx context.Context, st Store, q store.LoopQuery, now time.Time, marks
 // Warm prepares evidence for a person, or all conversations when personID is zero.
 func Warm(ctx context.Context, st Store, personID int64) error {
 	reader := &storeReader{ctx: ctx, st: st, left: math.MaxInt}
-	for conv, err := range st.LoopConversationsContext(ctx, store.LoopQuery{PersonID: personID, EvidenceVersion: evidenceVersion}) {
+	q := store.LoopQuery{PersonID: personID, EvidenceVersion: evidenceVersion, UncheckedEmailOnly: true}
+	for conv, err := range st.LoopConversationsContext(ctx, q) {
 		if err != nil {
 			return err
 		}
@@ -168,9 +169,6 @@ func Warm(ctx context.Context, st Store, personID int64) error {
 			if _, err := Detect(conv, reader); err != nil {
 				return err
 			}
-			continue
-		}
-		if !conv.Unchecked {
 			continue
 		}
 		// Detection can skip no-reply senders and older, settled messages.

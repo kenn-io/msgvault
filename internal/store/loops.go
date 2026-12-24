@@ -37,9 +37,10 @@ const (
 
 // LoopQuery selects the conversations a loop request reads.
 type LoopQuery struct {
-	EvidenceVersion int
-	PersonID        int64
-	ConversationID  int64
+	EvidenceVersion    int
+	UncheckedEmailOnly bool // Keep direct chats, but omit fully checked email threads.
+	PersonID           int64
+	ConversationID     int64
 }
 
 // LoopParticipant is one side of a message with the identity fields a loop
@@ -224,13 +225,16 @@ func (s *Store) loopConversationQuery(q LoopQuery) (string, []any) {
 		args = append(args, q.PersonID)
 	}
 	query += ` GROUP BY m.conversation_id, c.source_id, src.source_type, c.conversation_type`
+	query += ` HAVING c.conversation_type = 'direct_chat' OR COUNT(e.facts) < COUNT(*)`
+	if q.UncheckedEmailOnly {
+		return query, args
+	}
 	// Keep the entire group for activity ordering, including replies that don't ask.
 	candidate := `e.facts ->> 'unreadable' OR (e.facts ->> 'asks' AND NOT e.facts ->> 'automated')`
 	if s.IsPostgreSQL() {
 		candidate = `e.facts::jsonb ->> 'unreadable' = 'true' OR (e.facts::jsonb ->> 'asks' = 'true' AND e.facts::jsonb ->> 'automated' = 'false')`
 	}
-	query += ` HAVING c.conversation_type = 'direct_chat' OR COUNT(e.facts) < COUNT(*)
-			OR MAX(CASE WHEN ` + candidate + ` THEN 1 ELSE 0 END) = 1`
+	query += ` OR MAX(CASE WHEN ` + candidate + ` THEN 1 ELSE 0 END) = 1`
 	return query, args
 }
 

@@ -110,21 +110,22 @@ func TestLoopConversationEvidence(t *testing.T) {
 	email := func(thread string) int64 {
 		return f.PersistEmail(storetest.EmailSpec{Thread: thread, From: loopAlex, To: []string{loopOwner}, Body: "Update.", SentAt: loopAgo(3 * loopDay)})
 	}
-	heads := func(v int) map[int64]bool {
+	heads := func(q store.LoopQuery) map[int64]bool {
 		t.Helper()
 		got := map[int64]bool{}
-		for c, err := range f.Store.LoopConversationsContext(ctx, store.LoopQuery{EvidenceVersion: v}) {
+		for c, err := range f.Store.LoopConversationsContext(ctx, q) {
 			require.NoError(t, err)
 			got[c.ConversationID] = c.Unchecked
 		}
 		return got
 	}
+	q := store.LoopQuery{EvidenceVersion: version}
 	plain := email("news")
 	save(plain, store.LoopMessageEvidence{})
 	ask := email("ask")
 	save(ask, store.LoopMessageEvidence{Asks: true})
 	want := map[int64]bool{conversationOf(t, f, ask): false}
-	assert.Equal(t, want, heads(version))
+	assert.Equal(t, want, heads(q))
 	save(email("automated"), store.LoopMessageEvidence{Automated: true, Asks: true})
 	unreadable := email("broken")
 	save(unreadable, store.LoopMessageEvidence{Unreadable: true})
@@ -132,17 +133,19 @@ func TestLoopConversationEvidence(t *testing.T) {
 	chat := persistLoopDirectChat(t, f, "chat", []loopChatMessage{{body: "Hi"}})[0]
 	save(chat, store.LoopMessageEvidence{})
 	want[conversationOf(t, f, chat)] = false
-	assert.Equal(t, want, heads(version))
-	assert.True(t, heads(version + 1)[conversationOf(t, f, plain)])
+	assert.Equal(t, want, heads(q))
+	assert.True(t, heads(store.LoopQuery{EvidenceVersion: version + 1})[conversationOf(t, f, plain)])
 	require.NoError(t, f.Store.UpsertMessageBody(plain, sql.NullString{String: "New text.", Valid: true}, sql.NullString{}))
 	want[conversationOf(t, f, plain)] = true
-	assert.Equal(t, want, heads(version))
+	assert.Equal(t, want, heads(q))
 	save(plain, store.LoopMessageEvidence{})
 	newID := f.PersistEmail(storetest.EmailSpec{Thread: "news", From: loopAlex, To: []string{loopOwner}, Body: "Can you help?", SentAt: loopAgo(2 * loopDay)})
-	assert.Equal(t, want, heads(version))
+	assert.Equal(t, want, heads(q))
 	_, _, _, err := f.Store.LoopMessageEvidenceContext(ctx, newID, version)
 	require.NoError(t, err)
-	assert.Equal(t, want, heads(version), "an unfinished reservation still needs classification")
+	assert.Equal(t, want, heads(q), "an unfinished reservation still needs classification")
+	q.UncheckedEmailOnly = true
+	assert.Equal(t, map[int64]bool{conversationOf(t, f, chat): false, conversationOf(t, f, plain): true}, heads(q))
 }
 
 func TestLoopConversationWalksNewestFirstAcrossPages(t *testing.T) {
