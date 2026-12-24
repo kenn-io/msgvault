@@ -2352,6 +2352,9 @@ func (s *Syncer) persistMessage(ctx context.Context, data *messageData, labelMap
 	if work&archiveRemoteImages != 0 {
 		imageErr := s.archiveMessageRemoteImages(ctx, messageID, data.bodyHTML, mimeIncomplete || attachmentErr != nil)
 		if gmailMaterialization {
+			if imageErr == nil && attachmentErr != nil {
+				s.finishImageWork(data.message.SourceMessageID)
+			}
 			attachmentErr = errors.Join(attachmentErr, imageErr)
 		}
 	}

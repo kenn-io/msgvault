@@ -3,10 +3,12 @@ package sync
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -75,21 +77,25 @@ func TestSyncRemoteImagesRequireOptIn(t *testing.T) {
 	}
 }
 
-// imageRetryEnv archives a message whose remote image cannot be fetched.
-func imageRetryEnv(t *testing.T) (e *TestEnv, source *store.Source, sync func(*remoteimage.Fetcher) *gmail.SyncSummary, age func(time.Duration)) {
+// imageRetryEnv archives messages whose remote image is still to be fetched.
+func imageRetryEnv(t *testing.T, ids ...string) (e *TestEnv, source *store.Source, sync func(*remoteimage.Fetcher) *gmail.SyncSummary, age func(time.Duration)) {
 	t.Helper()
 	e = attachmentPersistenceEnv(t)
 	dir := filepath.Join(e.TmpDir, "attachments")
-	e.Mock.AddMessage("with-image", revisionHTMLMIME(), []string{"INBOX"})
+	for _, id := range ids {
+		e.Mock.AddMessage(id, revisionHTMLMIME(), []string{"INBOX"})
+	}
 	_, err := New(e.Mock, e.Store, &Options{AttachmentsDir: dir}).Full(t.Context(), testEmail)
 	require.NoError(t, err)
 	source = e.CreateSource(t)
 	runID, err := e.Store.StartSync(source.ID, "incremental")
 	require.NoError(t, err)
-	require.NoError(t, e.Store.RecordSyncRunItem(store.SyncRunItem{
-		SyncRunID: runID, SourceMessageID: "with-image", Phase: syncItemPhaseIngest, Status: store.SyncRunItemStatusError,
-		ErrorKind: syncItemKindRemoteImageError, ErrorMessage: store.SyncRunItemFilesPendingMessage,
-	}))
+	for _, id := range ids {
+		require.NoError(t, e.Store.RecordSyncRunItem(store.SyncRunItem{
+			SyncRunID: runID, SourceMessageID: id, Phase: syncItemPhaseIngest, Status: store.SyncRunItemStatusError,
+			ErrorKind: syncItemKindRemoteImageError, ErrorMessage: store.SyncRunItemFilesPendingMessage,
+		}))
+	}
 	require.NoError(t, e.Store.FailSync(runID, "interrupted"))
 	sync = func(images *remoteimage.Fetcher) *gmail.SyncSummary {
 		summary, err := New(e.Mock, e.Store, &Options{AttachmentsDir: dir, RemoteImages: images}).Incremental(t.Context(), source)
@@ -105,7 +111,7 @@ func imageRetryEnv(t *testing.T) (e *TestEnv, source *store.Source, sync func(*r
 
 func TestFailingRemoteImagesAreRetriedLessOftenAndThenDropped(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
-	e, source, sync, age := imageRetryEnv(t)
+	e, source, sync, age := imageRetryEnv(t, "with-image")
 	attempts := 0
 	down := revisionImageFetcher(func(context.Context, string, string) (net.Conn, error) {
 		attempts++
@@ -137,19 +143,68 @@ func TestFailingRemoteImagesAreRetriedLessOftenAndThenDropped(t *testing.T) {
 
 // serial: changes maxImageReplayTime.
 func TestRemoteImageRetriesLeaveTimeForNewMail(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
 	previous := maxImageReplayTime
 	t.Cleanup(func() { maxImageReplayTime = previous })
-	e, source, sync, _ := imageRetryEnv(t)
+	e, source, sync, _ := imageRetryEnv(t, "first", "second")
 	images, requests := revisionImageServer(t)
+	e.Mock.AddMessage("new-mail", testMIME(), []string{"INBOX"})
+	e.SetHistory(1001, historyAdded("new-mail"))
 
-	maxImageReplayTime = 0
-	assert.Zero(t, sync(images).Errors)
-	assert.Zero(t, requests.Load(), "this run has no time left for earlier images")
-
-	maxImageReplayTime = previous
-	assert.Zero(t, sync(images).Errors)
-	assert.EqualValues(t, 1, requests.Load())
+	maxImageReplayTime = 1 // Any download uses it up.
+	summary := sync(images)
+	assert.Zero(summary.Errors)
+	assert.EqualValues(1, summary.MessagesAdded)
+	assert.EqualValues(1, requests.Load(), "the first message uses up the time for earlier images")
 	debt, err := e.Store.ListUnresolvedSyncItemErrors(t.Context(), source.ID)
-	require.NoError(t, err)
-	assert.Empty(t, debt)
+	require.NoError(err)
+	require.Len(debt, 1)
+	assert.Equal("second", debt[0].SourceMessageID)
+
+	assert.Zero(sync(images).Errors)
+	assert.EqualValues(2, requests.Load())
+	debt, err = e.Store.ListUnresolvedSyncItemErrors(t.Context(), source.ID)
+	require.NoError(err)
+	assert.Empty(debt)
+}
+
+func TestFailingAttachmentsDoNotRequestFinishedImagesAgain(t *testing.T) {
+	for _, olderDebt := range []bool{false, true} {
+		t.Run(fmt.Sprintf("older debt=%t", olderDebt), func(t *testing.T) {
+			assert, require := assert.New(t), require.New(t)
+			e := attachmentPersistenceEnv(t)
+			source := e.CreateSourceWithHistory(t, "1000")
+			dir := filepath.Join(e.TmpDir, "blocked")
+			require.NoError(os.WriteFile(dir, []byte("not a folder"), 0600))
+			var requests atomic.Int64
+			gone := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				requests.Add(1)
+				w.WriteHeader(http.StatusNotFound)
+			}))
+			t.Cleanup(gone.Close)
+			options := &Options{AttachmentsDir: dir, RemoteImages: revisionImageFetcher(func(ctx context.Context, network, _ string) (net.Conn, error) {
+				return (&net.Dialer{}).DialContext(ctx, network, strings.TrimPrefix(gone.URL, "http://"))
+			})}
+			e.Mock.AddMessage("message", revisionHTMLMIME(), []string{"INBOX"})
+			e.SetHistory(1001, historyAdded("message"))
+			first := *options
+			if olderDebt {
+				first.RemoteImages = nil
+			}
+			_, err := New(e.Mock, e.Store, &first).Incremental(t.Context(), source)
+			require.NoError(err)
+			source, err = e.Store.GetSourceByID(source.ID)
+			require.NoError(err)
+			for range 3 {
+				summary, err := New(e.Mock, e.Store, options).Incremental(t.Context(), source)
+				require.NoError(err)
+				assert.EqualValues(1, summary.Errors)
+			}
+			assert.EqualValues(1, requests.Load())
+			debt, err := e.Store.ListUnresolvedSyncItemErrors(t.Context(), source.ID)
+			require.NoError(err)
+			require.Len(debt, 1)
+			assert.Equal(syncItemKindAttachmentError, debt[0].ErrorKind, "the attachment stays pending")
+		})
+	}
 }
