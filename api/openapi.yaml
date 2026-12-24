@@ -15877,6 +15877,8 @@ components:
             - owner_sent_to
             - no_relationship
           type: string
+        shared_profile:
+          type: boolean
         source_counts:
           items:
             $ref: "#/components/schemas/SourceCount"
@@ -16614,6 +16616,8 @@ components:
         score:
           format: double
           type: number
+        shared_profile:
+          type: boolean
         signals:
           $ref: "#/components/schemas/RelationshipSignals"
       required:
@@ -18332,6 +18336,9 @@ components:
         journal_lag:
           format: int64
           type: integer
+        local:
+          description: The built-in model indexes attachments on the daemon's computer
+          type: boolean
         reconciliation_complete:
           type: boolean
         retryable:
@@ -18356,6 +18363,7 @@ components:
           $ref: "#/components/schemas/ProviderUsage"
       required:
         - generation
+        - local
         - eligible
         - current
         - stale
@@ -20047,7 +20055,7 @@ components:
       type: apiKey
 info:
   title: msgvault API
-  version: 5.131.0
+  version: 5.134.0
 openapi: 3.1.0
 paths:
   /api/ping:

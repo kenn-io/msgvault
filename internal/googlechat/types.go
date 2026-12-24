@@ -2,6 +2,7 @@
 package googlechat
 
 import (
+	"encoding/json/jsontext"
 	"strings"
 	"time"
 
@@ -20,7 +21,7 @@ type ImportOptions struct {
 type ImportSummary struct {
 	SourceID                                                                            int64
 	Duration                                                                            time.Duration
-	Conversations, MembershipWithoutMessages, MessagesSupplied                          int
+	Conversations, MembershipWithoutMessages, MessagesSupplied, ReactionsSupplied       int
 	Duplicates, Unsupported, DatesUnparsed, UnknownSenders, UnknownMembers              int
 	AttachmentsStored, AttachmentsMissing, AttachmentsUnsupported, AttachmentsOversized int
 	MessagesAdded                                                                       int64
@@ -32,12 +33,20 @@ type person struct {
 }
 
 type message struct {
-	ID      string         `json:"message_id"`
-	Topic   string         `json:"topic_id"`
-	Creator person         `json:"creator"`
-	Created string         `json:"created_date"`
-	Text    string         `json:"text"`
-	Files   []attachedFile `json:"attached_files"`
+	ID        string         `json:"message_id"`
+	Topic     string         `json:"topic_id"`
+	Creator   person         `json:"creator"`
+	Created   string         `json:"created_date"`
+	Text      string         `json:"text"`
+	Reactions jsontext.Value `json:"reactions"`
+	Files     []attachedFile `json:"attached_files"`
+}
+
+type reaction struct {
+	Emoji struct {
+		Unicode string `json:"unicode"`
+	} `json:"emoji"`
+	ReactorEmails []string `json:"reactor_emails"`
 }
 
 type attachedFile struct {

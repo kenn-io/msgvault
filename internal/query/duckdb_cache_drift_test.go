@@ -132,7 +132,7 @@ func TestDuckDBEngine_LiveSQLWhenCacheUnavailable(t *testing.T) {
 	engines := make(map[bool]*DuckDBEngine)
 	for _, enabled := range []bool{false, true} {
 		engine, err := NewDuckDBEngine(t.Context(), analyticsDir, "", db.DB, DuckDBOptions{
-			DisableSQLiteScanner: true, LiveSQLWhenCacheUnavailable: enabled,
+			LiveSQLWhenCacheUnavailable: enabled,
 		})
 		requirements.NoError(err)
 		t.Cleanup(func() { requirements.NoError(engine.Close()) })
