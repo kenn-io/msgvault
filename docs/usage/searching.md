@@ -17,9 +17,9 @@ Run `msgvault search` to find archived email, chats, calendar events, and meetin
 
 Message search does not look inside extracted document text or attachment pixels. Those use separate indexes and setup steps.
 
-In newer `main` builds, default searches exclude cold conversations. Use
-`msgvault search --mode fts --include-cold "query"` or the `include:cold` query
-operator for retained cold text. This broadens lexical discovery only; explicit
+In newer `main` builds, default searches exclude `cold`, `stub` and `skip`
+rooms. Use `msgvault search --mode fts --include-cold "query"` or the
+`include:cold` query operator for their retained text. This broadens lexical discovery only; explicit
 message and conversation details remain readable. Web Explore and its saved
 views cover full conversations only, so they refuse `include:cold`. See
 [conversation archive tiers](../configuration.md#conversation-archive-tiers).
@@ -82,7 +82,7 @@ msgvault supports a local subset of Gmail-like search syntax.
 | `smaller:` | Maximum size | `smaller:1M` |
 | `message_type:` | Stored message type | `message_type:teams`, `message_type=calendar_event` |
 | `conversation_id:` | Local conversation ID | `conversation_id:123` |
-| `include:cold` | Include cold large chat rooms (lexical search only) | `include:cold release` |
+| `include:cold` | Include retained history from `cold`, `stub` and `skip` rooms (lexical search only) | `include:cold release` |
 
 Bare words and `"quoted phrases"` run a full-text search across message subjects and bodies.
 

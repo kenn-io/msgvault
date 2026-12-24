@@ -857,6 +857,9 @@ messages without a mention list, a Matrix link to your ID counts as a mention
 outside the quoted reply. Teams reads your ID from Graph and leaves out call
 records in meeting chats under `stub`.
 
+Slack `sync-slack --maintenance` doesn't refresh a kept reply whose parent was
+left out and is more than 30 days old. Run `sync-slack --full` to refresh it.
+
 For Discord sync, run `msgvault identity add --source-id <source-id> <numeric-discord-user-id>`.
 Without a numeric user ID, sync records a channel error for each `stub` room
 and continues with other rooms. After adding your ID, sync again without
