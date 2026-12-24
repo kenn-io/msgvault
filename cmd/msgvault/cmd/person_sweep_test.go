@@ -466,7 +466,7 @@ func TestPersonSweepShowTextRetirement(t *testing.T) {
 	}
 
 	ended := render(decision("employment", job, job))
-	assert.Contains(t, ended, "    this decision ended this job\n    employment row 1: unchanged\n")
+	assert.Contains(t, ended, "    this decision ended or removed this job\n    employment row 1: unchanged\n")
 	assert.NotContains(t, ended, "replaced:")
 	removed := render(decision("person_attribute", `"chat"`, `"chat"`))
 	assert.Contains(t, removed, "    this decision removed this value\n    person_attribute row 1: unchanged\n")

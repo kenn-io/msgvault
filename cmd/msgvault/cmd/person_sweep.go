@@ -539,7 +539,7 @@ func writePersonSweepChanges(w io.Writer, a *peoplesweep.AttemptChanges) error {
 			if p := d.Projection; p != nil {
 				state := p.State
 				if d.Outcome != nil && *d.Outcome == personfacts.OutcomeValueRetired {
-					done := "ended this job"
+					done := "ended or removed this job"
 					if p.Kind != "employment" {
 						done = "removed this value"
 					}
