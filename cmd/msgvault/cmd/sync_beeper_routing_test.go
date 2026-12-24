@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/beeper"
 	"go.kenn.io/msgvault/internal/clirun"
+	"go.kenn.io/msgvault/internal/jobctx"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/telemetry"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -183,7 +184,7 @@ func TestFilterBeeperReanchorMarkedAccounts(t *testing.T) {
 		_, _ = fmt.Fprint(w, `{"id":"msg","timestamp":"2025-01-01T00:00:00Z"}`)
 	}))
 	defer server.Close()
-	filter := func(token string) ([]string, bool) {
+	filter := func(ctx context.Context, token string) ([]string, bool) {
 		client := beeper.NewClient(server.URL, func(ctx context.Context) (string, error) {
 			// Three anchors at 0.1 QPS need two ten-second waits.
 			if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < 20*time.Second {
@@ -192,20 +193,26 @@ func TestFilterBeeperReanchorMarkedAccounts(t *testing.T) {
 			return token, nil
 		}, 1000)
 		imp := beeper.NewImporter(st, client)
-		accounts, err := filterBeeperReanchorMarkedAccounts(t.Context(), st, []string{"blocked", "ready"}, imp)
+		accounts, err := filterBeeperReanchorMarkedAccounts(ctx, st, []string{"blocked", "ready"}, imp)
 		require.NoError(err)
 		_, marked, err := st.GetArchiveMarker(t.Context(), store.BeeperReanchorMarkerKey(blocked.ID))
 		require.NoError(err)
 		return accounts, marked
 	}
 	logs.Reset()
-	eligible, marked := filter("rejected")
+	eligible, marked := filter(t.Context(), "rejected")
 	assert.True(marked)
 	assert.Equal([]string{"ready"}, eligible)
 	assert.Contains(logs.String(), "access token was rejected")
 	assert.NotContains(logs.String(), "sync-beeper reanchor")
 
-	eligible, marked = filter("valid")
+	ctx, requestPreemption := jobctx.WithPreemption(t.Context())
+	requestPreemption()
+	eligible, marked = filter(ctx, "valid")
+	assert.True(marked)
+	assert.Equal([]string{"ready"}, eligible)
+
+	eligible, marked = filter(t.Context(), "valid")
 	assert.False(marked)
 	assert.Contains(eligible, "blocked")
 }
