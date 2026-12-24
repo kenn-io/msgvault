@@ -153,6 +153,7 @@ func TestCalendarControlDaemonClientArchiveAndDelegatedGrants(t *testing.T) {
 			for _, scope := range []string{"calendar config", "calendar identifier", "Gmail before sync", "Gmail after sync", "Gmail without a type"} {
 				t.Run(fmt.Sprintf("source %s %s %s", policy, updates, scope), func(t *testing.T) {
 					const account, calendar = "person@example.com", "team@example.com"
+					const syncConfig = `{"account_email":"person@example.com","calendar_id":"team@example.com"}`
 					st := testutil.NewTestStore(t)
 					kind, identifier := sourceTypeCalendar, account+"/"+calendar
 					if scope == "calendar config" {
@@ -160,8 +161,9 @@ func TestCalendarControlDaemonClientArchiveAndDelegatedGrants(t *testing.T) {
 						identifier = "Person@Example.COM/Team@Example.COM"
 					}
 					if scope == "Gmail after sync" {
-						_, err := st.GetOrCreateSourceContext(t.Context(), kind, identifier)
+						synced, err := st.GetOrCreateSourceContext(t.Context(), kind, identifier)
 						require.NoError(t, err)
+						require.NoError(t, st.UpdateSourceSyncConfig(t.Context(), synced.ID, syncConfig))
 					}
 					if scope == "Gmail before sync" || scope == "Gmail after sync" {
 						kind, identifier = sourceTypeGmail, "Person@Example.COM"
@@ -172,8 +174,7 @@ func TestCalendarControlDaemonClientArchiveAndDelegatedGrants(t *testing.T) {
 					source, err := st.GetOrCreateSourceContext(t.Context(), kind, identifier)
 					require.NoError(t, err)
 					if scope == "calendar config" {
-						require.NoError(t, st.UpdateSourceSyncConfig(t.Context(), source.ID,
-							`{"account_email":"person@example.com","calendar_id":"team@example.com"}`))
+						require.NoError(t, st.UpdateSourceSyncConfig(t.Context(), source.ID, syncConfig))
 					}
 					_, err = st.SetDeliveryPolicyContext(t.Context(), store.DeliveryPolicyWrite{
 						SourceID: source.ID, Policy: policy, ExpectedRevision: 1, Actor: "owner", Reason: "pause",
