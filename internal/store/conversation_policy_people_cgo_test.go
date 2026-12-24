@@ -42,7 +42,9 @@ func TestConversationPolicyPeopleMovedBatch(t *testing.T) {
 	require.NoError(t, err)
 	var begins int
 	require.NoError(t, conn.Raw(func(raw any) error {
-		raw.(*sqlite3.SQLiteConn).RegisterAuthorizer(func(action int, op, _, _ string) int {
+		sqliteConn, ok := raw.(*sqlite3.SQLiteConn)
+		require.True(t, ok)
+		sqliteConn.RegisterAuthorizer(func(action int, op, _, _ string) int {
 			if action == sqlite3.SQLITE_TRANSACTION && op == "BEGIN" {
 				begins++
 			}
