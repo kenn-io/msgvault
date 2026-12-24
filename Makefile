@@ -377,11 +377,17 @@ test-standard:
 $(SQLITE_SHARD_TARGETS): test-sqlite-shard/%:
 	scripts/test-package-shards.sh $* $(TEST_SHARDS) "$(BUILD_TAGS)" $(TEST_TIMEOUT)
 
-# Everything except SHARDED_TEST_PKGS. CI's test lane runs this alongside the
-# sharded jobs; together they cover exactly what `make test` covers.
+# Keeps one of several equal parts of a package list, such as TEST_PART=1/2, so
+# that CI jobs can split it. scripts/test-package-shards.sh reads the same variable.
+TEST_PART ?= 1/1
+package_part = awk -v part="$(TEST_PART)" 'BEGIN { split(part, p, "/") } NR % p[2] == p[1] % p[2]'
+
+# Everything except SHARDED_TEST_PKGS and any packages CI runs in other jobs.
+# CI's test lane runs this alongside the sharded jobs; together they cover
+# exactly what `make test` covers.
 test-unsharded:
-	@excluded=$$(go list $(SHARDED_TEST_PKGS) | sed 's/^/-e /' | tr '\n' ' '); \
-	$(call gotestsum,unsharded,$$(go list ./... | grep -vxF $$excluded),-timeout $(TEST_TIMEOUT) $(if $(TEST_REMAINDER_PARALLEL),-p $(TEST_REMAINDER_PARALLEL),) -tags "$(BUILD_TAGS)")
+	@excluded=$$(go list $(SHARDED_TEST_PKGS) $(EXCLUDE_PKGS) | sed 's/^/-e /' | tr '\n' ' '); \
+	$(call gotestsum,unsharded,$$(go list ./... | grep -vxF $$excluded | $(package_part)),-timeout $(TEST_TIMEOUT) $(if $(TEST_REMAINDER_PARALLEL),-p $(TEST_REMAINDER_PARALLEL),) -tags "$(BUILD_TAGS)")
 
 # SHARDED_TEST_PKGS, each as TEST_SHARDS concurrent processes. Same binary,
 # same tests, same per-package timeout; only the process boundary is new.
@@ -426,7 +432,7 @@ test-pg-shipped: require-test-db
 # test-pg-shipped minus SHARDED_TEST_PKGS and any additional CI exclusions.
 test-pg-shipped-unsharded: require-test-db
 	@excluded=$$(go list $(SHARDED_TEST_PKGS) $(EXCLUDE_PKGS) | sed 's/^/-e /' | tr '\n' ' '); \
-	$(call gotestsum,pg-shipped-unsharded,$$(go list ./... | grep -vxF $$excluded),-timeout $(TEST_TIMEOUT) -p $(PG_TEST_PARALLEL) -tags "$(BUILD_TAGS)")
+	$(call gotestsum,pg-shipped-unsharded,$$(go list ./... | grep -vxF $$excluded | $(package_part)),-timeout $(TEST_TIMEOUT) -p $(PG_TEST_PARALLEL) -tags "$(BUILD_TAGS)")
 
 test-pg-packages: require-test-db
 	$(call gotestsum,pg-packages,$(PKGS),-timeout $(TEST_TIMEOUT) -p $(PG_TEST_PARALLEL) -tags "$(BUILD_TAGS)")
