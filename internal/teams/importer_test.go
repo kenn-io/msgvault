@@ -3710,9 +3710,11 @@ func TestChannelReplyLinkCancellationRelinksOnResume(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	opts := ImportOptions{Email: "me@example.com", IncludeChannels: true}
 
+	opts.Progress = func(message string) { assert.NotContains(t, message, "link reply") }
 	_, err := NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited)).Import(ctx, opts)
 	require.ErrorIs(err, context.Canceled)
 
+	opts.Progress = nil
 	_, err = NewImporter(st, NewClient(srv.URL, func(context.Context) (string, error) { return "t", nil }, unlimited)).Import(t.Context(), opts)
 	require.NoError(err)
 
@@ -4732,7 +4734,7 @@ func TestChannelIncrementalReplies(t *testing.T) {
 			switch scenario {
 			case "link failure":
 				runs = [][]thread{{a, b, c, d}, {{"a", stamp(7), ""}, {"b", stamp(6), ""}, {"c", stamp(2), stamp(5)}, d}}
-				deltaRoot = strings.Join([]string{message("c", "", stamp(2)), message("rc", "c", stamp(5)), message("sibling", "c", stamp(5))}, ",")
+				deltaRoot = strings.Join([]string{message("c", "", stamp(2)), message("rc", "c", stamp(5)), message("rc2", "c", stamp(5)), message("sibling", "c", stamp(5))}, ",")
 			case "new and old threads", "limited":
 				runs = [][]thread{{a, b, c, d}, {{"new", stamp(5), stamp(7)}, {"d", stamp(1), stamp(6)}, a, b, c}}
 				deltaRoot = strings.Replace(message("new", "", stamp(6)), `"content":"new"`, `"content":"edited"`, 1)
@@ -4850,19 +4852,20 @@ func TestChannelIncrementalReplies(t *testing.T) {
 			}
 			first := run(0, 4, 4)
 			assert.Equal(t, stamp(4), first.ChannelReplyCursor(key))
+			parent := func(id string) sql.NullString {
+				t.Helper()
+				var result sql.NullString
+				require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT p.source_message_id FROM messages r LEFT JOIN messages p ON r.reply_to_message_id=p.id WHERE r.source_message_id=?`), channelSourceMessageID("team1", "chanA", id)).Scan(&result))
+				return result
+			}
 			switch scenario {
 			case "link failure":
 				// Once the cursor advances to day 7, the scan stops at B, before C.
-				installFailingTeamsUpdateTrigger(t, st, "reply_to_message_id", "NEW.reply_to_message_id IS NOT NULL AND NEW.source_message_id = 'channel:team1:chanA:rc'")
-				parent := func(id string) sql.NullString {
-					t.Helper()
-					var result sql.NullString
-					require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT p.source_message_id FROM messages r LEFT JOIN messages p ON r.reply_to_message_id=p.id WHERE r.source_message_id=?`), channelSourceMessageID("team1", "chanA", id)).Scan(&result))
-					return result
-				}
+				installFailingTeamsUpdateTrigger(t, st, "reply_to_message_id", "NEW.reply_to_message_id IS NOT NULL AND NEW.source_message_id IN ('channel:team1:chanA:rc', 'channel:team1:chanA:rc2')")
 				want := sql.NullString{String: channelSourceMessageID("team1", "chanA", "c"), Valid: true}
-				failed := run(1, 2, 4)
+				failed := run(1, 3, 4)
 				assert.False(t, parent("rc").Valid)
+				assert.False(t, parent("rc2").Valid)
 				assert.Equal(t, want, parent("sibling"))
 				assert.Equal(t, first.ChannelDelta(key), failed.ChannelDelta(key))
 				assert.Equal(t, first.ChannelReplyCursor(key), failed.ChannelReplyCursor(key))
@@ -4874,11 +4877,13 @@ func TestChannelIncrementalReplies(t *testing.T) {
 					assert.Equal(t, key, items[0].SourceMessageID)
 					assert.Equal(t, "link reply", items[0].Phase)
 					assert.Contains(t, items[0].ErrorMessage, "General")
+					assert.Contains(t, items[0].ErrorMessage, "database could not save the link")
 					assert.NotContains(t, items[0].ErrorMessage, "update blocked")
 				}
 				dropFailingTeamsUpdateTrigger(t, st)
 				retried := run(2, 0, 4)
-				assert.Equal(t, want, parent("rc"), "retry links the older reply")
+				assert.Equal(t, want, parent("rc"))
+				assert.Equal(t, want, parent("rc2"))
 				assert.Equal(t, want, parent("sibling"))
 				assert.Equal(t, srv.URL+"/delta?n=2", retried.ChannelDelta(key))
 				assert.Equal(t, stamp(7), retried.ChannelReplyCursor(key))
@@ -4895,9 +4900,7 @@ func TestChannelIncrementalReplies(t *testing.T) {
 					assert.Equal(t, "edited", body)
 				}
 				checkEdit()
-				var parent string
-				require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT p.source_message_id FROM messages r JOIN messages p ON r.reply_to_message_id=p.id WHERE r.source_message_id=?`), channelSourceMessageID("team1", "chanA", "rd")).Scan(&parent))
-				assert.Equal(t, channelSourceMessageID("team1", "chanA", "d"), parent)
+				assert.Equal(t, sql.NullString{String: channelSourceMessageID("team1", "chanA", "d"), Valid: true}, parent("rd"))
 				run(2, 0, 2)
 				checkEdit()
 			case "page failure":

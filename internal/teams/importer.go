@@ -790,14 +790,21 @@ func (imp *Importer) syncChannels(ctx context.Context, sourceID, syncID int64, o
 			// Phase 2: link replies to their parents. All persisted messages are
 			// now in the store, so SetReplyTo will always find the parent regardless
 			// of the order they appeared in the collected batch.
+			linkFailed := false
 			for i := range toLink {
 				if serr := imp.store.SetReplyToContext(ctx, sourceID,
 					channelSourceMessageID(team.ID, ch.ID, toLink[i].ID),
 					channelSourceMessageID(team.ID, ch.ID, toLink[i].ReplyToID)); serr != nil {
-					newDelta = ""
-					if err := imp.recordChannelError(ctx, syncID, key, title, "link reply", errors.New("database could not save the link to the parent message"), opts.Progress, sum); err != nil {
+					if err := ctx.Err(); err != nil {
 						return err
 					}
+					linkFailed = true
+				}
+			}
+			if linkFailed {
+				newDelta = ""
+				if err := imp.recordChannelError(ctx, syncID, key, title, "link reply", errors.New("database could not save the link to the parent message"), opts.Progress, sum); err != nil {
+					return err
 				}
 			}
 			if _, err := imp.store.RefreshConversationPolicyIfNeeded(ctx, []int64{convID}, time.Now()); err != nil {
@@ -811,7 +818,7 @@ func (imp *Importer) syncChannels(ctx context.Context, sourceID, syncID int64, o
 				imp.resolveRosterMembers(ctx, convID, roster.members)
 			}
 
-			// A canceled reply link or auxiliary write only counts as an
+			// A canceled auxiliary write only counts as an
 			// item error. Stop before the delta advances: a checkpoint past
 			// those messages would never re-collect them.
 			if err := ctx.Err(); err != nil {
