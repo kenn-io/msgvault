@@ -2,7 +2,7 @@ import type { SearchCoverageValue } from '../search/modes';
 import type { ChipTone } from '@kenn-io/kit-ui';
 
 import type { EmbeddingStatus, OperationLaneStatus, Status } from '../api/generated/models';
-import { OPERATION_SETUP, operationStateChip, type OperationSetup } from '../operations/labels';
+import { BUILD_VISUAL_CONSENT, OPERATION_SETUP, operationStateChip, type OperationSetup } from '../operations/labels';
 
 /** What the one button on a row does. */
 export type OverviewAction =
@@ -18,7 +18,6 @@ export interface OverviewRow {
   relatedStatus?: 'getVisualAttachmentStatus';
 }
 
-const BUILD_VISUAL_CONSENT = 'Sends attachments to your search provider.';
 const COVERAGE_CHIPS: Partial<Record<SearchCoverageValue['status'], OverviewRow['chip']>> = {
   incomplete: { tone: 'warning', text: 'Incomplete' },
   stale: { tone: 'warning', text: 'Stale' },
