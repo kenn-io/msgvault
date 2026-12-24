@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"go.kenn.io/msgvault/internal/sqldialect"
@@ -27,7 +28,7 @@ const SQLiteTimestampLayout = "2006-01-02 15:04:05.000"
 // single long-lived instance accumulates across pages.
 type SQLiteDialect struct {
 	quiescentMu         sync.Mutex
-	quiescentAt         time.Time
+	quiescentAt         atomic.Pointer[time.Time]
 	checkpointBusyLimit time.Duration // test seam; zero uses sqliteCheckpointBusyTimeout
 }
 
@@ -103,6 +104,14 @@ const sqliteCheckpointBusyTimeout = 5 * time.Second
 // busy != 0 because an active reader still pins an older WAL snapshot.
 var errWALCheckpointBusy = errors.New("WAL checkpoint incomplete: database busy")
 
+type changeFeedStartKey struct{}
+
+// WithChangeFeedStart marks a bounds read that will skip all earlier changes.
+// Scoped reads need this before they open their authorization snapshot.
+func WithChangeFeedStart(ctx context.Context) context.Context {
+	return context.WithValue(ctx, changeFeedStartKey{}, true)
+}
+
 // ReadWatermarkBounds implements Dialect.
 //
 // SQLite has no pg_stat_activity: nothing exposes when another connection's
@@ -147,23 +156,21 @@ func (d *SQLiteDialect) ReadWatermarkBounds(
 	}
 	defer func() { _ = conn.Close() }()
 
-	return d.proveQuiescentInstant(func() (time.Time, bool, time.Time, error) {
-		quiescent, proved, err := d.probeQuiescentInstant(ctx, conn)
-		if err != nil {
-			return time.Time{}, false, time.Time{}, err
+	var startClock func() (time.Time, error)
+	timeout := sqliteQuiescentProbeTimeout
+	if ctx.Value(changeFeedStartKey{}) == true {
+		// Waiting for a writer would put its changes behind the new cursor.
+		timeout = 0
+		startClock = func() (time.Time, error) { return d.readClock(ctx, conn) }
+	}
+	return d.proveQuiescentInstant(startClock, func() (time.Time, bool, time.Time, error) {
+		quiescent, proved, err := d.probeQuiescentInstant(ctx, conn, timeout)
+		if err != nil || proved {
+			// A successful probe already read the clock under the write lock.
+			return quiescent, proved, quiescent, err
 		}
-		// A successful probe already read the clock, under the write lock; that
-		// reading is this call's server_time as much as a bare SELECT would be,
-		// and reusing it keeps Now and CommitBound from disagreeing by a
-		// millisecond for no reason. Only a probe that timed out needs the clock
-		// separately.
-		now := quiescent
-		if !proved {
-			if now, err = d.readClock(ctx, conn); err != nil {
-				return time.Time{}, false, time.Time{}, err
-			}
-		}
-		return quiescent, proved, now, nil
+		now, err := d.readClock(ctx, conn)
+		return quiescent, false, now, err
 	})
 }
 
@@ -184,9 +191,17 @@ func (d *SQLiteDialect) ReadWatermarkBounds(
 // have waited on the database instead — and waiting here does not hold a
 // database lock while it does.
 func (d *SQLiteDialect) proveQuiescentInstant(
-	probe func() (quiescent time.Time, proved bool, now time.Time, err error),
+	startClock func() (time.Time, error), probe func() (quiescent time.Time, proved bool, now time.Time, err error),
 ) (WatermarkBounds, error) {
-	d.quiescentMu.Lock()
+	if startClock != nil {
+		if !d.quiescentMu.TryLock() {
+			prior := d.quiescentAt.Load()
+			now, err := startClock()
+			return sqliteWatermarkBounds(prior, now), err
+		}
+	} else {
+		d.quiescentMu.Lock()
+	}
 	defer d.quiescentMu.Unlock()
 
 	quiescent, proved, now, err := probe()
@@ -198,9 +213,16 @@ func (d *SQLiteDialect) proveQuiescentInstant(
 		// database clock steps backwards, and there the greatest is the wrong
 		// answer: it would stand above stamps taken after the step, which may
 		// still be in flight.
-		d.quiescentAt = quiescent
+		d.quiescentAt.Store(&quiescent)
 	}
-	bound := d.quiescentAt
+	return sqliteWatermarkBounds(d.quiescentAt.Load(), now), nil
+}
+
+func sqliteWatermarkBounds(prior *time.Time, now time.Time) WatermarkBounds {
+	var bound time.Time
+	if prior != nil {
+		bound = *prior
+	}
 	if bound.After(now) {
 		// Only reachable if the database clock stepped backwards between two
 		// probes, which breaks the watermark itself and is outside what this
@@ -209,7 +231,7 @@ func (d *SQLiteDialect) proveQuiescentInstant(
 		// that contradicts the contract on top of it.
 		bound = now
 	}
-	return WatermarkBounds{Now: now, CommitBound: bound}, nil
+	return WatermarkBounds{Now: now, CommitBound: bound}
 }
 
 // probeQuiescentInstant takes the SQLite write lock, reads the clock under it,
@@ -217,9 +239,9 @@ func (d *SQLiteDialect) proveQuiescentInstant(
 // longer than the probe was willing to wait — not an error, just no new
 // evidence.
 func (d *SQLiteDialect) probeQuiescentInstant(
-	ctx context.Context, conn *sql.Conn,
+	ctx context.Context, conn *sql.Conn, timeout time.Duration,
 ) (time.Time, bool, error) {
-	restore, err := d.narrowBusyTimeout(ctx, conn, sqliteQuiescentProbeTimeout, "change-feed watermark probe")
+	restore, err := d.narrowBusyTimeout(ctx, conn, timeout, "change-feed watermark probe")
 	if err != nil {
 		return time.Time{}, false, err
 	}

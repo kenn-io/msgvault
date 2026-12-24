@@ -530,7 +530,8 @@ import (
 // 5.138.0 explains how to resolve multiple CardDAV cards linked to one person.
 // 5.139.0 requires message.read for delegated replies and withholds sign-in codes from delegated draft output.
 // 5.140.0 requires calendar.event.read for delegated message and thread reads of calendar events.
-const APISchemaVersion = "5.140.0"
+// 5.141.0 adds start=now to the message change feed for a cursor at the safe commit bound.
+const APISchemaVersion = "5.141.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.
@@ -1631,6 +1632,13 @@ func applyClientCodegenExtensions(doc *huma.OpenAPI) {
 			for _, parameter := range operation.Parameters {
 				if parameter.Name == "track" {
 					setEnumNames(parameter.Schema, qualifiedEnumNames("ImportHexRecordingQueryTrack", []string{"system", "microphone"}))
+				}
+			}
+		}
+		if operation.OperationID == "listChangedMessages" {
+			for _, parameter := range operation.Parameters {
+				if parameter.Name == "start" {
+					setEnumNames(parameter.Schema, qualifiedEnumNames("ListChangedMessagesQueryStart", []string{"beginning", "now"}))
 				}
 			}
 		}

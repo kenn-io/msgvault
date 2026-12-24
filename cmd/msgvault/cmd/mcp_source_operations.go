@@ -93,12 +93,13 @@ type slackSettingsResponse struct {
 }
 
 type changesArguments struct {
-	Cursor          *string `json:"cursor,omitempty"`
-	Limit           *int64  `json:"limit,omitempty"`
-	PersonID        *int64  `json:"person_id,omitempty"`
-	SourceIDs       []int64 `json:"source_ids,omitempty"`
-	ConversationIDs []int64 `json:"conversation_ids,omitempty"`
-	IncomingOnly    *bool   `json:"incoming_only,omitempty"`
+	Start           *generated.ListChangedMessagesQueryStart `json:"start,omitempty"`
+	Cursor          *string                                  `json:"cursor,omitempty"`
+	Limit           *int64                                   `json:"limit,omitempty"`
+	PersonID        *int64                                   `json:"person_id,omitempty"`
+	SourceIDs       []int64                                  `json:"source_ids,omitempty"`
+	ConversationIDs []int64                                  `json:"conversation_ids,omitempty"`
+	IncomingOnly    *bool                                    `json:"incoming_only,omitempty"`
 }
 type sourceStatusArguments struct {
 	SourceType *string `json:"source_type,omitempty"`
@@ -152,7 +153,20 @@ func (b *daemonMCPOperations) executeSourceOperation(ctx context.Context, name s
 		if decodeErr != nil {
 			return invalid()
 		}
-		result, err = readMCPArchivePageJSON[generated.ChangesResponse](ctx, b.client, "/api/v1/messages/changes", &generated.ListChangedMessagesRequestOptions{Query: &generated.ListChangedMessagesQuery{Cursor: input.Cursor, Limit: input.Limit, PersonID: input.PersonID, SourceID: input.SourceIDs, ConversationID: input.ConversationIDs, IncomingOnly: input.IncomingOnly}}, b.changesRefusal)
+		query := &generated.ListChangedMessagesQuery{
+			Start: input.Start, Cursor: input.Cursor, Limit: input.Limit, PersonID: input.PersonID,
+			SourceID: input.SourceIDs, ConversationID: input.ConversationIDs, IncomingOnly: input.IncomingOnly,
+		}
+		result, err = readMCPArchivePageJSON[generated.ChangesResponse](ctx, b.client, "/api/v1/messages/changes",
+			&generated.ListChangedMessagesRequestOptions{Query: query}, b.changesRefusal)
+		if err == nil && !result.IsError && input.Start != nil && *input.Start == generated.ListChangedMessagesQueryStartNow {
+			// start=now requires an empty final page with a safe position. Anything else
+			// comes from an older daemon that ignored start and began a walk of
+			// the archive, which a long-lived proxy can reach by reconnecting.
+			if page, ok := result.Output.(generated.ChangesResponse); !ok || len(page.Messages) > 0 || page.HasMore || page.CompleteThrough == nil {
+				return operationFailure("operation_not_supported", false), true, nil
+			}
+		}
 	case "list_source_status":
 		input, decodeErr := decodeMCPOperationArguments[sourceStatusArguments](args)
 		if decodeErr != nil {
@@ -384,7 +398,7 @@ func (b *daemonMCPOperations) changesRefusal(code string) bool {
 		}
 	}
 	switch code {
-	case "invalid_cursor", "invalid_person_id", "invalid_source_id", "invalid_conversation_id", "invalid_incoming_only", "invalid_limit", "person_not_found", "person_scope_empty", "person_scope_unavailable", "person_scope_failed", "person_binding_conflict", "rate_limit_exceeded", "feature_unavailable", "query_timeout", "query_canceled":
+	case "invalid_start", "invalid_cursor", "invalid_person_id", "invalid_source_id", "invalid_conversation_id", "invalid_incoming_only", "invalid_limit", "person_not_found", "person_scope_empty", "person_scope_unavailable", "person_scope_failed", "person_binding_conflict", "rate_limit_exceeded", "feature_unavailable", "query_timeout", "query_canceled":
 		return true
 	default:
 		return false

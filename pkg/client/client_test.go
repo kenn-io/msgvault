@@ -1052,10 +1052,10 @@ func TestListChangedMessagesDecodesTheDocumentedErrors(t *testing.T) {
 			body:    func(r *generated.ListChangedMessagesResp) *generated.ErrorResponse { return r.JSON500 },
 		},
 		{
-			name:    "a store that cannot serve the feed",
+			name:    "a missing safe starting position",
 			status:  http.StatusServiceUnavailable,
 			code:    "feature_unavailable",
-			message: "The configured store cannot serve the message change feed",
+			message: "The message change feed has no safe starting position yet",
 			body:    func(r *generated.ListChangedMessagesResp) *generated.ErrorResponse { return r.JSON503 },
 		},
 	} {
@@ -1065,6 +1065,9 @@ func TestListChangedMessagesDecodesTheDocumentedErrors(t *testing.T) {
 
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
+				if tc.status == http.StatusServiceUnavailable {
+					w.Header().Set("Retry-After", "1")
+				}
 				w.WriteHeader(tc.status)
 				_, _ = fmt.Fprintf(w, `{"error":%q,"message":%q}`, tc.code, tc.message)
 			}))
@@ -1078,6 +1081,10 @@ func TestListChangedMessagesDecodesTheDocumentedErrors(t *testing.T) {
 			require.Error(err, "an error status must be reported as an error")
 			require.NotNil(resp, "the response is what carries the decoded body")
 			assert.Equal(tc.status, resp.StatusCode, "status code")
+			if tc.status == http.StatusServiceUnavailable {
+				require.NotNil(resp.HTTPResponse)
+				assert.Equal("1", resp.HTTPResponse.Header.Get("Retry-After"))
+			}
 
 			decoded := tc.body(resp)
 			require.NotNilf(decoded, "the client must decode the %d body: without it a "+

@@ -57,8 +57,8 @@ type ColumnMigration struct {
 	Desc string // short label for error messages
 }
 
-// WatermarkBounds is the pair of instants the content-change feed reads before
-// every page. They answer two different questions and must not be conflated.
+// WatermarkBounds is the set of instants the content-change feed reads before
+// every page. They answer different questions and must not be conflated.
 //
 // Now is the database server's clock. It is what a consumer needs for overlap
 // arithmetic against a watermark, and it is published as the page's

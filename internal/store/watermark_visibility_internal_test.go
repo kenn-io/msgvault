@@ -1,6 +1,7 @@
 package store
 
 import (
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -29,7 +30,7 @@ func TestSQLiteQuiescentProofsAreStoredInTheOrderTheyAreProved(t *testing.T) {
 
 	// The first prover holds the write lock for a while and comes back with the
 	// OLDER instant, because it read the clock before the second one did.
-	first, err := d.proveQuiescentInstant(
+	first, err := d.proveQuiescentInstant(nil,
 		func() (time.Time, bool, time.Time, error) {
 			go func() {
 				defer close(secondDone)
@@ -39,7 +40,7 @@ func TestSQLiteQuiescentProofsAreStoredInTheOrderTheyAreProved(t *testing.T) {
 				// machine without exercising anything -- it passes even with
 				// the serialisation removed outright.
 				close(secondCalling)
-				_, _ = d.proveQuiescentInstant(
+				_, _ = d.proveQuiescentInstant(nil,
 					func() (time.Time, bool, time.Time, error) {
 						return newer, true, newer, nil
 					})
@@ -62,7 +63,7 @@ func TestSQLiteQuiescentProofsAreStoredInTheOrderTheyAreProved(t *testing.T) {
 
 	// A probe that timed out proves nothing and falls back to the remembered
 	// instant, which must be the one proved last.
-	fallback, err := d.proveQuiescentInstant(
+	fallback, err := d.proveQuiescentInstant(nil,
 		func() (time.Time, bool, time.Time, error) {
 			return time.Time{}, false, newer.Add(time.Second), nil
 		})
@@ -127,7 +128,7 @@ func TestPostgreSQLVisibilityFloor(t *testing.T) {
 	t.Run("never having had visibility refuses the page", func(t *testing.T) {
 		d := &PostgreSQLDialect{}
 		_, err := d.visibilityFloor(at(5), at(6), 3)
-		require.Error(err,
+		require.ErrorIs(err, ErrChangeFeedBoundUnavailable,
 			"with a writer this role cannot see and no fully-visible reading ever "+
 				"taken there is nothing to fall back to; publishing the live bound "+
 				"anyway steps the consumer's cursor over that writer's change and "+
@@ -158,4 +159,67 @@ func TestPostgreSQLVisibilityFloor(t *testing.T) {
 			"once the invisible writer's transaction ends the feed must serve again; "+
 				"a refusal is a pause, not a wedge")
 	})
+}
+
+func TestSQLiteStartBoundWithBusyWriterOrProbe(t *testing.T) {
+	ctx := t.Context()
+	st, err := OpenForTest(ctx, filepath.Join(t.TempDir(), "feed.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, st.Close()) })
+	require.NoError(t, st.InitSchema())
+	source, err := st.GetOrCreateSource("test", "start@example.test")
+	require.NoError(t, err)
+	conv, err := st.EnsureConversation(ctx, source.ID, "start", "Start")
+	require.NoError(t, err)
+	var ids []int64
+	for _, name := range []string{"history", "first", "second"} {
+		id, err := st.UpsertMessage(&Message{SourceID: source.ID, ConversationID: conv, SourceMessageID: name, MessageType: "email"})
+		require.NoError(t, err)
+		ids = append(ids, id)
+	}
+	d, ok := st.dialect.(*SQLiteDialect)
+	require.True(t, ok)
+	startCtx := WithChangeFeedStart(ctx)
+	d.quiescentMu.Lock()
+	busy, err := d.ReadWatermarkBounds(startCtx, st.DB())
+	d.quiescentMu.Unlock()
+	require.NoError(t, err)
+	assert.True(t, busy.CommitBound.IsZero())
+
+	prior := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	// The first batch shares the newest committed stamp.
+	_, err = st.DB().ExecContext(ctx, "UPDATE messages SET content_changed_at = '2019-01-01 00:00:00.000'")
+	require.NoError(t, err)
+	const update = "UPDATE messages SET content_changed_at = ? WHERE id = ?"
+	_, err = st.DB().ExecContext(ctx, update, "2020-01-01 00:00:00.000", ids[0])
+	require.NoError(t, err)
+	tx, err := st.DB().BeginTx(ctx, nil)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+	_, err = tx.ExecContext(ctx, update, "2020-01-01 00:00:00.000", ids[1])
+	require.NoError(t, err)
+	cold, err := d.ReadWatermarkBounds(startCtx, st.DB())
+	require.NoError(t, err)
+	assert.True(t, cold.CommitBound.IsZero())
+	d.quiescentAt.Store(&prior)
+	start, err := d.ReadWatermarkBounds(startCtx, st.DB())
+	require.NoError(t, err)
+	require.Equal(t, prior, start.CommitBound)
+	require.NoError(t, tx.Commit())
+	_, err = st.DB().ExecContext(ctx, update, "2020-01-01 00:00:01.000", ids[2])
+	require.NoError(t, err)
+	page, err := st.ListChangedMessages(ctx, ChangedMessagesFrom(start.CommitBound), 10)
+	require.NoError(t, err)
+	var got []int64
+	for _, message := range page.Messages {
+		got = append(got, message.ID)
+	}
+	assert.ElementsMatch(t, ids, got)
+	assert.True(t, page.CompleteThrough.After(start.CommitBound))
+	d.quiescentMu.Lock()
+	busy, err = d.ReadWatermarkBounds(startCtx, st.DB())
+	d.quiescentMu.Unlock()
+	require.NoError(t, err)
+	assert.Equal(t, page.CompleteThrough, busy.CommitBound)
+	assert.False(t, busy.Now.Before(busy.CommitBound))
 }

@@ -18,6 +18,8 @@ func TestListChangesDefinition(t *testing.T) {
 		}
 	}
 	requirements.NotNil(found)
+	requirements.NotNil(found.definition.inputSchema.Properties["start"])
+	assertions.Equal([]any{"beginning", "now"}, found.definition.inputSchema.Properties["start"].Enum)
 	for _, field := range []string{"cursor", "limit", "person_id", "source_ids", "conversation_ids", "incoming_only"} {
 		assertions.Contains(found.definition.inputSchema.Properties, field)
 	}

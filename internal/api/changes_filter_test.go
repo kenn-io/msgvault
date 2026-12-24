@@ -43,6 +43,21 @@ func TestChangesFilteredCursorPagination(t *testing.T) {
 	assertions.Contains(refused.Body.String(), "different filter")
 }
 
+func TestChangesStartNowBindsFilter(t *testing.T) {
+	srv, st := newChangesServer(t)
+	counted := &countingChangesStore{changesFilterTestStore: st}
+	srv.store = counted
+	head := getChangesPage(t, srv, "/api/v1/messages/changes?start=now&incoming_only=true")
+	assert.Empty(t, head.Messages)
+	assert.Zero(t, counted.calls)
+	target := changesTarget(head.NextCursor, 1)
+	assert.Equal(t, http.StatusBadRequest, doGet(t.Context(), srv, target).Code)
+	getChangesPage(t, srv, target+"&incoming_only=true")
+	assert.Equal(t, 1, counted.calls)
+	assert.Equal(t, http.StatusBadRequest, doGet(t.Context(), srv, "/api/v1/messages/changes?start=now&source_id=0").Code)
+	assert.Equal(t, http.StatusNotFound, doGet(t.Context(), srv, "/api/v1/messages/changes?start=now&person_id=999999999").Code)
+}
+
 func TestChangesFilterMatchesAllDimensions(t *testing.T) {
 	f := changesFilter{PersonID: 4, participants: []int64{10, 11}, SourceIDs: []int64{1, 2}, ConversationIDs: []int64{8}, IncomingOnly: true}
 	for _, tc := range []struct {
