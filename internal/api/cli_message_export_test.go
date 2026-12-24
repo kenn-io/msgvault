@@ -5,7 +5,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"testing"
-	"time"
+	"testing/synctest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -61,7 +61,7 @@ func TestMessageExportEndsWhenTheClientStopsReading(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			require, assert := require.New(t), assert.New(t)
 			for _, stalled := range []bool{true, false} {
-				w := &stalledRecorder{deadlineClearingRecorder: deadlineClearingRecorder{ResponseRecorder: httptest.NewRecorder()}, stalled: stalled}
+				w := &stalledRecorder{ResponseRecorder: httptest.NewRecorder(), stalled: stalled}
 				tc.handler.ServeHTTP(w, tc.request())
 				require.Equal(http.StatusOK, w.Code, w.Body.String())
 				assert.Zero(st.DB().Stats().InUse, "the export must give its connection back")
@@ -88,14 +88,15 @@ func TestRemoteMessageExportsAreLimited(t *testing.T) {
 	srv := NewServerWithOptions(ServerOptions{Config: &config.Config{HomeDir: home, Data: config.DataConfig{DataDir: home}, Server: config.ServerConfig{
 		APIKey: "owner-key", RemoteClients: []config.RemoteClientConfig{{ClientID: "reader", APIKey: "reader-key"}},
 	}}, Store: st, Logger: testLogger()})
-	srv.routeSlotWait = time.Nanosecond
 	require.True(t, srv.messageExportSlots.TryAcquire(remoteExportConcurrency))
 	for key, want := range map[string]int{"reader-key": http.StatusTooManyRequests, "owner-key": http.StatusOK} {
-		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/cli/messages/export?start=2026-01-01T00:00:00Z&end=2026-02-01T00:00:00Z", nil)
-		r.RemoteAddr = "127.0.0.1:4242"
-		r.Header.Set("X-Api-Key", key)
-		w := httptest.NewRecorder()
-		srv.Router().ServeHTTP(w, r)
-		assert.Equal(t, want, w.Code, w.Body.String())
+		synctest.Test(t, func(t *testing.T) {
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/cli/messages/export?start=2026-01-01T00:00:00Z&end=2026-02-01T00:00:00Z", nil)
+			r.RemoteAddr = "127.0.0.1:4242"
+			r.Header.Set("X-Api-Key", key)
+			w := httptest.NewRecorder()
+			srv.Router().ServeHTTP(w, r)
+			assert.Equal(t, want, w.Code, w.Body.String())
+		})
 	}
 }
