@@ -1872,3 +1872,32 @@ func TestCardDAVMergedCardBaselines(t *testing.T) {
 		})
 	}
 }
+
+func TestCardDAVPublishedCardAfterOtherAccountMove(t *testing.T) {
+	ctx := t.Context()
+	st, account, home := newCardDAVResourceStore(t)
+	work := discoverTwoCardDAVBooks(t, st)[0]
+	other, err := st.GetCardDAVAccountByIDContext(ctx, work.AccountID)
+	require.NoError(t, err)
+	require.NotEqual(t, account.ID, other.ID)
+	require.NoError(t, st.SetCardDAVBookRolesContext(ctx, home.ID, store.CardDAVBookRoles{IsSubscribed: true}, nil))
+	require.NoError(t, st.SetCardDAVBookRolesContext(ctx, work.ID, store.CardDAVBookRoles{IsSubscribed: true, IsWriteTarget: true}, nil))
+	moved := remoteResource(home.CanonicalURL+"home.vcf", "home", "Zoe Ng", "home@example.test", "one")
+	card := remoteResource(work.CanonicalURL+"work.vcf", "work", "Zoe Ng", "work@example.test", "one")
+	applyParticipantBindingCards(t, st, account, home, moved)
+	applyParticipantBindingCards(t, st, *other, work, card)
+	left := bindingCardPerson(t, st, work, card.Href)
+	right := bindingCardPerson(t, st, home, moved.Href)
+	_, err = st.MergePersonsContext(ctx, store.PersonMergeRequest{
+		SurvivorID: left.ID, AbsorbedID: right.ID, ExpectedSurvivorRevision: left.Revision, ExpectedAbsorbedRevision: right.Revision,
+		IdempotencyKey: "merge", Actor: "test",
+	})
+	require.NoError(t, err)
+	card = publishCardDAVResource(t, st, work, card)
+	moved.PreviousHref, moved.Href = moved.Href, home.CanonicalURL+"moved.vcf"
+	applyParticipantBindingCards(t, st, account, home, moved)
+	card.SemanticHash += "-next"
+	conflict, err := st.CardDAVRemoteUpdateNeedsConflictContext(ctx, work.ID, card.Href, card)
+	require.NoError(t, err)
+	assert.False(t, conflict)
+}

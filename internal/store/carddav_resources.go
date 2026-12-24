@@ -779,8 +779,8 @@ func (s *Store) cleanCardDAVPersonResourcesTx(ctx context.Context, tx *loggedTx,
 	rows, err := tx.QueryContext(ctx, `SELECT r.id, r.local_hash FROM carddav_resources r
 			WHERE r.person_id = ? AND r.id <> ?
 			AND NOT EXISTS (SELECT 1 FROM carddav_conflicts c WHERE c.address_book_id = r.address_book_id AND c.href = r.href AND c.status = 'unresolved')
-			AND NOT EXISTS (SELECT 1 FROM carddav_publications p WHERE p.person_id = r.person_id AND p.href = r.href AND p.address_book_id = r.address_book_id)`,
-		personID, excludeID)
+			AND NOT EXISTS (SELECT 1 FROM carddav_publications p WHERE p.person_id = r.person_id AND p.href = r.href AND p.address_book_id = r.address_book_id AND (? OR p.pending_operation IS NOT NULL))`,
+		personID, excludeID, excludeID == 0)
 	if err != nil {
 		return nil, err
 	}
