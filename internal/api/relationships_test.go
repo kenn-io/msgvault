@@ -20,6 +20,7 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/identityindex"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/query/querytest"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -225,16 +226,16 @@ func newRelationshipsDuckDBFixtureForParticipantCount(
 		},
 	)
 	requirementsForTest.NoError(err)
-	fingerprint, err := query.CacheDatasetFingerprint(analyticsDir)
+	fingerprint, err := cachepub.CacheDatasetFingerprint(analyticsDir)
 	requirementsForTest.NoError(err)
-	state, err := json.Marshal(query.CacheSyncState{
-		LastMessageID: nextID - 1, LastSyncAt: now, SchemaVersion: query.CacheSchemaVersion,
+	state, err := json.Marshal(cachepub.CacheSyncState{
+		LastMessageID: nextID - 1, LastSyncAt: now, SchemaVersion: cachepub.CacheSchemaVersion,
 		PublishedAt: now, DatasetFingerprint: fingerprint,
 		ConversationParticipantsFingerprint: derived.ConversationParticipantsFingerprint,
 		Stats:                               derived.Stats,
 	})
 	requirementsForTest.NoError(err)
-	requirementsForTest.NoError(os.WriteFile(query.CacheStatePath(analyticsDir), state, 0o600))
+	requirementsForTest.NoError(os.WriteFile(cachepub.CacheStatePath(analyticsDir), state, 0o600))
 
 	engine, err := query.NewDuckDBEngine(t.Context(), analyticsDir, "", nil)
 	requirementsForTest.NoError(err)
@@ -266,17 +267,17 @@ func republishRelationshipsFixture(
 		},
 	)
 	requirementsForTest.NoError(err)
-	state, err := query.ReadCacheSyncState(analyticsDir)
+	state, err := cachepub.ReadCacheSyncState(analyticsDir)
 	requirementsForTest.NoError(err)
 	state.ConversationParticipantsFingerprint =
 		derived.ConversationParticipantsFingerprint
 	state.Stats = derived.Stats
 	state.PublishedAt = state.PublishedAt.Add(time.Second)
-	state.DatasetFingerprint, err = query.CacheDatasetFingerprint(analyticsDir)
+	state.DatasetFingerprint, err = cachepub.CacheDatasetFingerprint(analyticsDir)
 	requirementsForTest.NoError(err)
 	data, err := json.Marshal(state)
 	requirementsForTest.NoError(err)
-	requirementsForTest.NoError(os.WriteFile(query.CacheStatePath(analyticsDir), data, 0o600))
+	requirementsForTest.NoError(os.WriteFile(cachepub.CacheStatePath(analyticsDir), data, 0o600))
 }
 
 func TestRelationshipsRanksAndGatesOverHTTP(t *testing.T) {
@@ -813,12 +814,12 @@ func TestRelationshipsCursorReportsIdentityDriftDistinctlyFromArchiveDrift(t *te
 	require.NoError(json.Unmarshal(first.Body.Bytes(), &page))
 	require.NotEmpty(page.NextCursor, "the first page must offer a cursor into the second row")
 
-	state, err := query.ReadCacheSyncState(analyticsDir)
+	state, err := cachepub.ReadCacheSyncState(analyticsDir)
 	require.NoError(err, "ReadCacheSyncState")
 	state.IdentityRevision++
 	data, err := json.Marshal(state)
 	require.NoError(err)
-	require.NoError(os.WriteFile(query.CacheStatePath(analyticsDir), data, 0o600))
+	require.NoError(os.WriteFile(cachepub.CacheStatePath(analyticsDir), data, 0o600))
 
 	resp := postExploreJSON(t, srv, "/api/v1/relationships", `{"show_all":true,"limit":1,"cursor":"`+page.NextCursor+`"}`)
 	assert.Equal(http.StatusConflict, resp.Code, resp.Body.String())

@@ -13,7 +13,7 @@ import (
 // recipient, and roster rows without assembling participant lists for every
 // message in the archive. Each sub-benchmark also reports min-memory-MB.
 func BenchmarkParticipantFilter(b *testing.B) {
-	engine := buildBenchData(b)
+	engine := buildBenchData(b, benchChatMessageCount)
 	ctx := b.Context()
 	person := ExploreRequest{Context: Context{ParticipantIDs: []int64{1}}}
 

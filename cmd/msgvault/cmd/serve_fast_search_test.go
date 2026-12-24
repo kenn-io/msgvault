@@ -14,6 +14,7 @@ import (
 	"go.kenn.io/msgvault/internal/daemonclient"
 	mcpserver "go.kenn.io/msgvault/internal/mcp"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/search"
 )
 
@@ -111,7 +112,7 @@ func TestDaemonFastSearchDedupVisibility(t *testing.T) {
 
 	checkPublished := func(t *testing.T) {
 		t.Helper()
-		state, err := query.ReadCacheSyncState(c.AnalyticsDir())
+		state, err := cachepub.ReadCacheSyncState(c.AnalyticsDir())
 		require.NoError(t, err)
 		invalid, err := st.CachedMessageFactsInvalidated(ctx, state.LastRelatedChangeSeq)
 		require.NoError(t, err)

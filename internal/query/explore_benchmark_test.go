@@ -23,7 +23,7 @@ import (
 // so 100,000 raw chat fragments project to bounded logical conversation rows
 // without an unbounded cross-engine message-ID transfer.
 func BenchmarkExploreLargeArchive(b *testing.B) {
-	engine := buildBenchData(b)
+	engine := buildBenchData(b, benchChatMessageCount)
 	ctx := b.Context()
 
 	b.Run("first_page", func(b *testing.B) {

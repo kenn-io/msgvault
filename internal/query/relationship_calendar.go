@@ -13,6 +13,7 @@ import (
 	"cloud.google.com/go/civil"
 	"go.kenn.io/kit/civiltime"
 	"go.kenn.io/msgvault/internal/identityindex"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/query/parquetviews"
 )
 
@@ -90,7 +91,7 @@ func (e *DuckDBEngine) RelationshipCalendar(
 		return nil, err
 	}
 	if e.analyticsDir == "" {
-		return nil, &CacheUnavailableError{Readiness: CacheAbsent}
+		return nil, &cachepub.CacheUnavailableError{Readiness: cachepub.CacheAbsent}
 	}
 	release, err := e.acquireCacheRead(ctx)
 	if err != nil {
@@ -98,7 +99,7 @@ func (e *DuckDBEngine) RelationshipCalendar(
 	}
 	defer release()
 
-	state, err := ReadCacheSyncState(e.analyticsDir)
+	state, err := cachepub.ReadCacheSyncState(e.analyticsDir)
 	if err != nil {
 		return nil, fmt.Errorf("read committed cache state: %w", err)
 	}

@@ -26,6 +26,7 @@ import (
 	"go.kenn.io/msgvault/internal/gcal"
 	"go.kenn.io/msgvault/internal/oauth"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/rederive"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -74,7 +75,7 @@ func TestProductionCacheBuilderOpenSitesUseConfiguredOverrides(t *testing.T) {
 		analyticsDir := filepath.Join(tmp, "analytics")
 		_, err := cachebuild.Build(t.Context(), dbPath, analyticsDir, true)
 		requirements.NoError(err)
-		before, err := os.ReadFile(query.CacheStatePath(analyticsDir))
+		before, err := os.ReadFile(cachepub.CacheStatePath(analyticsDir))
 		requirements.NoError(err)
 		configure(tmp, dbPath)
 		testCtx := testInvocationContext(t.Context(), cfg, invocationOptions{})
@@ -89,7 +90,7 @@ func TestProductionCacheBuilderOpenSitesUseConfiguredOverrides(t *testing.T) {
 		assertions.Contains(err.Error(), "memory_limit")
 		assertions.Contains(err.Error(), "analytics.builder_memory_limit=1B")
 		assertions.Contains(err.Error(), "analytics.builder_temp_limit=32GB")
-		after, readErr := os.ReadFile(query.CacheStatePath(analyticsDir))
+		after, readErr := os.ReadFile(cachepub.CacheStatePath(analyticsDir))
 		requirements.NoError(readErr)
 		assertions.Equal(before, after, "failed refresh must preserve the committed marker")
 		_, err = cachebuild.BuildDerivedOnly(t.Context(), dbPath, analyticsDir)
@@ -106,13 +107,13 @@ func TestStoreAPIIdentityRefreshLaunchesChildWithoutParentCacheLock(t *testing.T
 	requirementsForTest.NoError(os.MkdirAll(analyticsDir, 0o755))
 
 	const revision = int64(42)
-	marker, err := json.Marshal(query.CacheSyncState{IdentityRevision: revision})
+	marker, err := json.Marshal(cachepub.CacheSyncState{IdentityRevision: revision})
 	requirementsForTest.NoError(err)
-	requirementsForTest.NoError(os.WriteFile(query.CacheStatePath(analyticsDir), marker, 0o600))
+	requirementsForTest.NoError(os.WriteFile(cachepub.CacheStatePath(analyticsDir), marker, 0o600))
 
 	old := runDerivedCacheSubprocess
 	runDerivedCacheSubprocess = func(context.Context, string) error {
-		lock := flock.New(query.CacheBuildLockPath(analyticsDir))
+		lock := flock.New(cachepub.CacheBuildLockPath(analyticsDir))
 		locked, lockErr := lock.TryLock()
 		require.NoError(t, lockErr)
 		require.True(t, locked, "parent daemon must not hold the cache lock")
@@ -172,9 +173,9 @@ func TestDerivedChildEscalatesTypedPreconditionFailureToFullBuild(t *testing.T) 
 	// A bare state marker makes readiness CacheInterrupted (an existing
 	// cache needing repair), which permits escalation to a full build.
 	analyticsDir := t.TempDir()
-	marker, err := json.Marshal(query.CacheSyncState{IdentityRevision: 1})
+	marker, err := json.Marshal(cachepub.CacheSyncState{IdentityRevision: 1})
 	requirements.NoError(err)
-	requirements.NoError(os.WriteFile(query.CacheStatePath(analyticsDir), marker, 0o600))
+	requirements.NoError(os.WriteFile(cachepub.CacheStatePath(analyticsDir), marker, 0o600))
 	requirements.NoError(runDerivedCacheSubprocess(t.Context(), analyticsDir))
 	assert.Equal(t,
 		[]buildCacheMode{buildCacheModeDerived, buildCacheModeFull},
@@ -361,9 +362,9 @@ func TestRebuildCacheAfterDerivedRepairRefreshesCurrentCache(t *testing.T) {
 
 	_, err = cachebuild.Build(t.Context(), dbPath, analyticsDir, true)
 	require.NoError(err, "build current-schema cache before repair")
-	initialState, err := query.ReadCacheSyncState(analyticsDir)
+	initialState, err := cachepub.ReadCacheSyncState(analyticsDir)
 	require.NoError(err)
-	assert.Equal(query.CacheSchemaVersion, initialState.SchemaVersion)
+	assert.Equal(cachepub.CacheSchemaVersion, initialState.SchemaVersion)
 	assert.Equal(initialArchiveRevision, initialState.DerivedDataRevision)
 
 	readCached := func() (string, any) {
@@ -409,7 +410,7 @@ func TestRebuildCacheAfterDerivedRepairRefreshesCurrentCache(t *testing.T) {
 	require.NoError(rebuildCacheAfterWrite(t.Context(), dbPath, invocationFromContext(testCtx)))
 	assert.Contains(logs.String(), "cache rebuilt")
 	assert.Contains(logs.String(), "exported=")
-	repairedState, err := query.ReadCacheSyncState(analyticsDir)
+	repairedState, err := cachepub.ReadCacheSyncState(analyticsDir)
 	require.NoError(err)
 	assert.Greater(repairedState.DerivedDataRevision, initialState.DerivedDataRevision,
 		"completed rederive advances the existing revision")
@@ -733,13 +734,13 @@ func TestScheduledCacheRefreshMinimumInterval(t *testing.T) {
 			cachetest.WriteSyncStateAt(t, analyticsDir, 0, now.Add(-24*time.Hour))
 			cachetest.CreateFakeParquet(t, analyticsDir)
 
-			state, err := query.ReadCacheSyncState(analyticsDir)
+			state, err := cachepub.ReadCacheSyncState(analyticsDir)
 			requirements.NoError(err)
 			state.PublishedAt = tt.publishedAt
 			state.FullRebuildRequired = tt.fullRebuildRequired
 			stateData, err := json.Marshal(state)
 			requirements.NoError(err)
-			requirements.NoError(os.WriteFile(query.CacheStatePath(analyticsDir), stateData, 0o600))
+			requirements.NoError(os.WriteFile(cachepub.CacheStatePath(analyticsDir), stateData, 0o600))
 
 			db, err := sql.Open("sqlite3", dbPath)
 			requirements.NoError(err)
@@ -785,7 +786,7 @@ func TestScheduledCacheRefreshMinimumInterval(t *testing.T) {
 			}
 			assertions.Equal(tt.wantBuilds, builds)
 
-			after, err := query.ReadCacheSyncState(analyticsDir)
+			after, err := cachepub.ReadCacheSyncState(analyticsDir)
 			requirements.NoError(err)
 			assertions.Equal(tt.publishedAt, after.PublishedAt)
 		})
@@ -951,10 +952,10 @@ func TestPersonDisplayNameDriftDetectedAndRepairedByDerivedRefresh(t *testing.T)
 	st = nil
 	_, err = cachebuild.Build(t.Context(), dbPath, analyticsDir, true)
 	requirements.NoError(err)
-	readiness, err := query.InspectCacheReadiness(analyticsDir)
+	readiness, err := cachepub.InspectCacheReadiness(analyticsDir)
 	requirements.NoError(err)
-	requirements.Equal(query.CacheReady, readiness)
-	before, err := query.ReadCacheSyncState(analyticsDir)
+	requirements.Equal(cachepub.CacheReady, readiness)
+	before, err := cachepub.ReadCacheSyncState(analyticsDir)
 	requirements.NoError(err)
 	messagesBefore := cachetest.SnapshotMessagesDatasetBytes(t, analyticsDir)
 	st, err = store.Open(dbPath)
@@ -973,7 +974,7 @@ func TestPersonDisplayNameDriftDetectedAndRepairedByDerivedRefresh(t *testing.T)
 	requirements.NoError(err)
 	assertions.True(result.IdentityOnly)
 	assertions.False(result.Skipped)
-	after, err := query.ReadCacheSyncState(analyticsDir)
+	after, err := cachepub.ReadCacheSyncState(analyticsDir)
 	requirements.NoError(err)
 	assertions.NotEqual(before.Revision(), after.Revision())
 	assertions.Equal(before.PersonDisplayNameRevision+1, after.PersonDisplayNameRevision)
@@ -1022,12 +1023,12 @@ func setupScheduledRefreshFixture(t *testing.T, now, publishedAt time.Time) (str
 	analyticsDir := filepath.Join(tmpDir, "analytics")
 	cachetest.WriteSyncStateAt(t, analyticsDir, 0, now.Add(-24*time.Hour))
 	cachetest.CreateFakeParquet(t, analyticsDir)
-	state, err := query.ReadCacheSyncState(analyticsDir)
+	state, err := cachepub.ReadCacheSyncState(analyticsDir)
 	require.NoError(t, err)
 	state.PublishedAt = publishedAt
 	stateData, err := json.Marshal(state)
 	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(query.CacheStatePath(analyticsDir), stateData, 0o600))
+	require.NoError(t, os.WriteFile(cachepub.CacheStatePath(analyticsDir), stateData, 0o600))
 
 	db, err := sql.Open("sqlite3", dbPath)
 	require.NoError(t, err)
@@ -1115,7 +1116,7 @@ func TestRebuildAfterSyncDoesNotThrottleDriftedPublication(t *testing.T) {
 	// Keep a shard in every dataset while changing the committed file set.
 	// The old fast check saw only the marker and shard presence, so it could
 	// incorrectly throttle this damaged publication as recent.
-	for _, dataset := range query.RequiredParquetDirs {
+	for _, dataset := range cachepub.RequiredParquetDirs {
 		require.NoError(os.WriteFile(filepath.Join(analyticsDir, dataset, "new-shard.parquet"), []byte("new shard"), 0o600))
 	}
 
@@ -1144,12 +1145,12 @@ func TestRebuildAfterSyncSchedulesRetryWhenBuildIsSuperseded(t *testing.T) {
 	runScheduledBuildCacheSubprocess = func(context.Context) error {
 		// The child rechecks staleness under the builder lock and can defer
 		// inside the interval after a concurrent publisher advances the marker.
-		state, err := query.ReadCacheSyncState(analyticsDir)
+		state, err := cachepub.ReadCacheSyncState(analyticsDir)
 		require.NoError(err)
 		state.PublishedAt = now.Add(-time.Hour)
 		stateData, err := json.Marshal(state)
 		require.NoError(err)
-		require.NoError(os.WriteFile(query.CacheStatePath(analyticsDir), stateData, 0o600))
+		require.NoError(os.WriteFile(cachepub.CacheStatePath(analyticsDir), stateData, 0o600))
 		return nil // the child deferred its rebuild because the publication is recent
 	}
 	t.Cleanup(func() { runScheduledBuildCacheSubprocess = oldRunBuild })

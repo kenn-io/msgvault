@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/duckdbutil"
 	"go.kenn.io/msgvault/internal/identityindex"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/query/parquetviews"
 	"go.kenn.io/msgvault/internal/search"
 )
@@ -19,17 +20,17 @@ import (
 const (
 	benchChatMessageCount = 100_000
 	benchAuxMessageCount  = 4
-	benchMessageCount     = benchChatMessageCount + benchAuxMessageCount
 )
 
-// buildBenchData generates a mixed 100K+-message Parquet dataset directly via
-// DuckDB SQL (no Go-side row generation). This produces realistic
+// buildBenchData generates a mixed Parquet dataset directly via
+// DuckDB SQL (no Go-side row generation). Benchmarks use realistic
 // cardinality: 100 chat conversations containing 100K raw fragments plus
 // email, calendar, meeting-note, and file-bearing records, 500 participants
 // across 50 domains, 10 labels, varied subjects/snippets, and 20% attachment
 // rate.
-func buildBenchData(tb testing.TB) *DuckDBEngine {
+func buildBenchData(tb testing.TB, chatCount int64) *DuckDBEngine {
 	tb.Helper()
+	messageCount := chatCount + benchAuxMessageCount
 	requirements := require.New(tb)
 
 	tmpDir := tb.TempDir()
@@ -106,7 +107,7 @@ func buildBenchData(tb testing.TB) *DuckDBEngine {
 			('Customer feedback analysis report')
 		) AS t(template);
 
-		-- 100K chat fragments plus mixed durable archive items.
+		-- Chat fragments plus mixed durable archive items.
 		CREATE TABLE bench_messages AS
 		SELECT
 			i::BIGINT AS id,
@@ -209,7 +210,7 @@ func buildBenchData(tb testing.TB) *DuckDBEngine {
 		SELECT id AS conversation_id, (((id - 200) %% 500) + 1)::BIGINT AS participant_id
 		FROM bench_conversations
 		WHERE id BETWEEN 200 AND 299;
-	`, benchChatMessageCount, benchChatMessageCount, benchChatMessageCount, benchMessageCount)
+	`, chatCount, chatCount, chatCount, messageCount)
 
 	_, err = db.ExecContext(tb.Context(), seedSQL)
 	requirements.NoError(err, "seed bench data")
@@ -283,19 +284,19 @@ func buildBenchData(tb testing.TB) *DuckDBEngine {
 		OutputRoot:     tmpDir,
 	})
 	requirements.NoError(err, "derive benchmark identity datasets")
-	fingerprint, err := CacheDatasetFingerprint(tmpDir)
+	fingerprint, err := cachepub.CacheDatasetFingerprint(tmpDir)
 	requirements.NoError(err, "fingerprint benchmark cache")
-	state, err := json.Marshal(CacheSyncState{
-		LastMessageID:                       benchMessageCount,
+	state, err := json.Marshal(cachepub.CacheSyncState{
+		LastMessageID:                       messageCount,
 		LastSyncAt:                          time.Date(2026, 1, 3, 12, 0, 0, 0, time.UTC),
 		PublishedAt:                         time.Date(2026, 1, 3, 12, 1, 0, 0, time.UTC),
-		SchemaVersion:                       CacheSchemaVersion,
+		SchemaVersion:                       cachepub.CacheSchemaVersion,
 		DatasetFingerprint:                  fingerprint,
 		ConversationParticipantsFingerprint: derived.ConversationParticipantsFingerprint,
 		Stats:                               derived.Stats,
 	})
 	requirements.NoError(err, "marshal benchmark cache state")
-	requirements.NoError(os.WriteFile(CacheStatePath(tmpDir), state, 0o600), "write benchmark cache state")
+	requirements.NoError(os.WriteFile(cachepub.CacheStatePath(tmpDir), state, 0o600), "write benchmark cache state")
 
 	engine, err := NewDuckDBEngine(tb.Context(), tmpDir, "", nil)
 	requirements.NoError(err, "NewDuckDBEngine")
@@ -304,7 +305,7 @@ func buildBenchData(tb testing.TB) *DuckDBEngine {
 }
 
 func BenchmarkSearchFast(b *testing.B) {
-	engine := buildBenchData(b)
+	engine := buildBenchData(b, benchChatMessageCount)
 	ctx := b.Context()
 
 	b.Run("single_term", func(b *testing.B) {
@@ -362,7 +363,7 @@ func BenchmarkSearchFast(b *testing.B) {
 }
 
 func BenchmarkSearchFastWithStats(b *testing.B) {
-	engine := buildBenchData(b)
+	engine := buildBenchData(b, benchChatMessageCount)
 	ctx := b.Context()
 
 	b.Run("single_term", func(b *testing.B) {
@@ -389,7 +390,7 @@ func BenchmarkSearchFastWithStats(b *testing.B) {
 }
 
 func BenchmarkAggregate(b *testing.B) {
-	engine := buildBenchData(b)
+	engine := buildBenchData(b, benchChatMessageCount)
 	ctx := b.Context()
 	opts := AggregateOptions{SortField: SortByCount}
 
@@ -439,7 +440,7 @@ func BenchmarkAggregate(b *testing.B) {
 }
 
 func BenchmarkGetTotalStats(b *testing.B) {
-	engine := buildBenchData(b)
+	engine := buildBenchData(b, benchChatMessageCount)
 	ctx := b.Context()
 
 	b.Run("no_filter", func(b *testing.B) {
@@ -461,7 +462,7 @@ func BenchmarkGetTotalStats(b *testing.B) {
 }
 
 func BenchmarkListMessages(b *testing.B) {
-	engine := buildBenchData(b)
+	engine := buildBenchData(b, benchChatMessageCount)
 	ctx := b.Context()
 
 	b.Run("no_filter", func(b *testing.B) {
@@ -501,7 +502,7 @@ func BenchmarkListMessages(b *testing.B) {
 }
 
 func BenchmarkSubAggregate(b *testing.B) {
-	engine := buildBenchData(b)
+	engine := buildBenchData(b, benchChatMessageCount)
 	ctx := b.Context()
 	opts := AggregateOptions{SortField: SortByCount}
 

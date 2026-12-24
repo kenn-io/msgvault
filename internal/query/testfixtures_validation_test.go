@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/testutil/tbmock"
 )
 
@@ -21,12 +22,12 @@ func TestBuild_CopiesAreIndependent(t *testing.T) {
 	require.NotEqual(first, second)
 
 	require.NoError(os.Remove(filepath.Join(first, "messages", "year=2024", "data.parquet")))
-	readiness, err := InspectCacheReadiness(second)
+	readiness, err := cachepub.InspectCacheReadiness(second)
 	require.NoError(err)
-	assert.Equal(CacheReady, readiness)
-	readiness, err = InspectCacheReadiness(first)
+	assert.Equal(cachepub.CacheReady, readiness)
+	readiness, err = cachepub.InspectCacheReadiness(first)
 	require.NoError(err)
-	assert.Equal(CacheInterrupted, readiness)
+	assert.Equal(cachepub.CacheInterrupted, readiness)
 }
 
 func TestAddMessage_ExplicitSourceID_BypassesCheck(t *testing.T) {

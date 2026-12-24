@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/duckdbutil"
 	"go.kenn.io/msgvault/internal/identityindex"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/query/parquetviews"
 )
 
@@ -115,16 +116,16 @@ func buildRelationshipScaleFixture(tb testing.TB, root string, emailCount, conta
 	if b, ok := tb.(*testing.B); ok {
 		b.StopTimer()
 	}
-	fingerprint, err := CacheDatasetFingerprint(root)
+	fingerprint, err := cachepub.CacheDatasetFingerprint(root)
 	require.NoError(tb, err)
-	marker, err := json.Marshal(CacheSyncState{
+	marker, err := json.Marshal(cachepub.CacheSyncState{
 		LastMessageID: int64(emailCount + chatCount), LastSyncAt: time.Now(), PublishedAt: time.Now(),
-		SchemaVersion: CacheSchemaVersion, DatasetFingerprint: fingerprint,
+		SchemaVersion: cachepub.CacheSchemaVersion, DatasetFingerprint: fingerprint,
 		ConversationParticipantsFingerprint: result.ConversationParticipantsFingerprint,
 		Stats:                               result.Stats,
 	})
 	require.NoError(tb, err)
-	require.NoError(tb, os.WriteFile(CacheStatePath(root), marker, 0o600))
+	require.NoError(tb, os.WriteFile(cachepub.CacheStatePath(root), marker, 0o600))
 }
 
 func TestRelationshipScaleFixture(t *testing.T) {

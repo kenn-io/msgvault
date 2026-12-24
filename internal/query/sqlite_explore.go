@@ -15,6 +15,7 @@ import (
 	"uuid"
 
 	"go.kenn.io/msgvault/internal/identityindex"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/query/parquetviews"
 	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store"
@@ -56,7 +57,7 @@ func NewLiveExploreEngine(db *sql.DB, archivePath string) *LiveExploreEngine {
 func (e *LiveExploreEngine) BeginExploreSnapshot(ctx context.Context) (context.Context, func(), string, error) {
 	r := e.exploreReader
 	if r == nil {
-		return ctx, nil, "", &CacheUnavailableError{Readiness: CacheAbsent}
+		return ctx, nil, "", &cachepub.CacheUnavailableError{Readiness: cachepub.CacheAbsent}
 	}
 	if err := r.slot.Acquire(ctx, 1); err != nil {
 		return ctx, nil, "", fmt.Errorf("acquire live Explore reader: %w", err)
@@ -132,7 +133,7 @@ func (e *LiveExploreEngine) ArchiveEmpty(ctx context.Context) (bool, error) {
 func (e *LiveExploreEngine) Explore(ctx context.Context, request ExploreRequest) (*ExploreResponse, error) {
 	if len(request.Context.ParticipantIDs) > 0 || len(request.Context.AdditionalParticipantGroups) > 0 ||
 		request.SentOnly || request.PersonInteractionsOnly || request.Search.Mode == SearchSemantic || request.Search.Mode == SearchHybrid {
-		return nil, &CacheUnavailableError{Readiness: CacheAbsent}
+		return nil, &cachepub.CacheUnavailableError{Readiness: cachepub.CacheAbsent}
 	}
 	provenance, err := validateExploreRequest(request)
 	if err != nil {

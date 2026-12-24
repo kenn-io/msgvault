@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/cachetest"
@@ -28,7 +29,7 @@ func seedCacheForInspection(t *testing.T, dbPath, analyticsDir string) {
 	require.NoError(t, err)
 	defer func() { require.NoError(t, st.Close()) }()
 	db := st.DB()
-	state := query.CacheSyncState{SchemaVersion: query.CacheSchemaVersion, LastSyncAt: time.Now().UTC()}
+	state := cachepub.CacheSyncState{SchemaVersion: cachepub.CacheSchemaVersion, LastSyncAt: time.Now().UTC()}
 	require.NoError(t, db.QueryRowContext(ctx, "SELECT MAX(id), COUNT(*) FROM messages").
 		Scan(&state.LastMessageID, &state.ArchivedMessageCount))
 	require.NoError(t, db.QueryRowContext(ctx,
@@ -201,7 +202,7 @@ func TestCacheNeedsBuildTracksCoveredRelatedRows(t *testing.T) {
 	require.NoError(st.Close())
 	_, err = Build(t.Context(), dbPath, analyticsDir, true)
 	require.NoError(err)
-	state, err := query.ReadCacheSyncState(analyticsDir)
+	state, err := cachepub.ReadCacheSyncState(analyticsDir)
 	require.NoError(err)
 	assert.Positive(state.LastRelatedChangeSeq)
 	assert.False(NeedsBuild(dbPath, analyticsDir).NeedsBuild)
@@ -236,7 +237,7 @@ func TestCacheNeedsBuildTracksCoveredRelatedRows(t *testing.T) {
 	assert.True(result.IdentityOnly)
 	assert.Zero(result.ExportedCount)
 	assert.False(NeedsBuild(dbPath, analyticsDir).NeedsBuild)
-	repairedState, err := query.ReadCacheSyncState(analyticsDir)
+	repairedState, err := cachepub.ReadCacheSyncState(analyticsDir)
 	require.NoError(err)
 	assert.Equal(seq, repairedState.LastRelatedChangeSeq)
 	duckDB, err := sql.Open("duckdb", "")
@@ -400,7 +401,7 @@ func TestCacheNeedsBuildTracksCoveredRelatedRows(t *testing.T) {
 	result, err = BuildAuto(t.Context(), dbPath, analyticsDir)
 	require.NoError(err)
 	assert.Equal(int64(1), result.StagedCount)
-	repairedState, err = query.ReadCacheSyncState(analyticsDir)
+	repairedState, err = cachepub.ReadCacheSyncState(analyticsDir)
 	require.NoError(err)
 	assert.Equal(int64(3), repairedState.Stats.AttachmentSizeBytes)
 	activityAfter, err = os.Stat(activityFiles[0])
@@ -428,7 +429,7 @@ func TestCacheNeedsBuildTracksCoveredRelatedRows(t *testing.T) {
 	assert.Equal(int64(1), result.StagedCount)
 	require.NoError(duckDB.QueryRowContext(t.Context(), "SELECT participant_id FROM read_parquet('"+recipientsPath+"') WHERE message_id = ?", messageID).Scan(&recipientID))
 	assert.Equal(int64(1), recipientID)
-	repairedState, err = query.ReadCacheSyncState(analyticsDir)
+	repairedState, err = cachepub.ReadCacheSyncState(analyticsDir)
 	require.NoError(err)
 	assert.Equal(int64(4), repairedState.Stats.TotalMessages)
 	assert.Equal(int64(3), repairedState.Stats.AttachmentSizeBytes)

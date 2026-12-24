@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/gcal"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -434,11 +435,11 @@ func TestBuildCache_SchemaVersionBumpForcesLegacyRebuild(t *testing.T) {
 	statePath := filepath.Join(analyticsDir, "_last_sync.json")
 	rawState, err := os.ReadFile(statePath)
 	require.NoError(err)
-	var state query.CacheSyncState
+	var state cachepub.CacheSyncState
 	require.NoError(json.Unmarshal(rawState, &state))
-	require.Equal(query.CacheSchemaVersion, state.SchemaVersion)
+	require.Equal(cachepub.CacheSchemaVersion, state.SchemaVersion)
 
-	state.SchemaVersion = query.CacheSchemaVersion - 1
+	state.SchemaVersion = cachepub.CacheSchemaVersion - 1
 	downgraded, err := json.Marshal(state)
 	require.NoError(err)
 	require.NoError(os.WriteFile(statePath, downgraded, 0o600))
@@ -453,7 +454,7 @@ func TestBuildCache_SchemaVersionBumpForcesLegacyRebuild(t *testing.T) {
 
 	updatedRaw, err := os.ReadFile(statePath)
 	require.NoError(err)
-	var updated query.CacheSyncState
+	var updated cachepub.CacheSyncState
 	require.NoError(json.Unmarshal(updatedRaw, &updated))
-	assert.Equal(query.CacheSchemaVersion, updated.SchemaVersion)
+	assert.Equal(cachepub.CacheSchemaVersion, updated.SchemaVersion)
 }

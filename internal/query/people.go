@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/identityindex"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/query/parquetviews"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -254,14 +255,14 @@ func (e *DuckDBEngine) GetPerson(ctx context.Context, id int64, analyticalContex
 // shared, so this stays a point read that never waits on the query slot.
 func (e *DuckDBEngine) indexedPersonSummary(ctx context.Context, id int64, memberIDs []int64) (row *PersonSummary, found bool, err error) {
 	if e.analyticsDir == "" {
-		return nil, false, &CacheUnavailableError{Readiness: CacheAbsent}
+		return nil, false, &cachepub.CacheUnavailableError{Readiness: cachepub.CacheAbsent}
 	}
 	release, err := e.acquireCacheRead(ctx)
 	if err != nil {
 		return nil, false, err
 	}
 	defer release()
-	state, err := ReadCacheSyncState(e.analyticsDir)
+	state, err := cachepub.ReadCacheSyncState(e.analyticsDir)
 	if err != nil {
 		return nil, false, fmt.Errorf("read committed cache state: %w", err)
 	}
@@ -357,7 +358,7 @@ func (e *DuckDBEngine) searchPeopleLegacy(
 	ctx context.Context, request PersonSearchRequest, exactID *int64, clusterMemberIDs []int64, keepInactive bool,
 ) (*PersonSearchResponse, error) {
 	if e.analyticsDir == "" {
-		return nil, &CacheUnavailableError{Readiness: CacheAbsent}
+		return nil, &cachepub.CacheUnavailableError{Readiness: cachepub.CacheAbsent}
 	}
 	if err := validateIdentityRequest(request.Explore.Context, request.Page); err != nil {
 		return nil, err
@@ -375,7 +376,7 @@ func (e *DuckDBEngine) searchPeopleLegacy(
 		return nil, err
 	}
 	defer release()
-	state, err := ReadCacheSyncState(e.analyticsDir)
+	state, err := cachepub.ReadCacheSyncState(e.analyticsDir)
 	if err != nil {
 		return nil, fmt.Errorf("read committed cache state: %w", err)
 	}
@@ -649,14 +650,14 @@ func (e *DuckDBEngine) GetDomain(ctx context.Context, domain string, analyticalC
 
 func (e *DuckDBEngine) indexedDomainSummary(ctx context.Context, domain string) (*DomainSummary, error) {
 	if e.analyticsDir == "" {
-		return nil, &CacheUnavailableError{Readiness: CacheAbsent}
+		return nil, &cachepub.CacheUnavailableError{Readiness: cachepub.CacheAbsent}
 	}
 	release, err := e.acquireCacheRead(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer release()
-	state, err := ReadCacheSyncState(e.analyticsDir)
+	state, err := cachepub.ReadCacheSyncState(e.analyticsDir)
 	if err != nil {
 		return nil, fmt.Errorf("read committed cache state: %w", err)
 	}
@@ -686,7 +687,7 @@ func (e *DuckDBEngine) GetDomainSummary(ctx context.Context, domain string, expl
 
 func (e *DuckDBEngine) searchDomainsLegacy(ctx context.Context, request DomainSearchRequest, exactDomain string) (*DomainSearchResponse, error) {
 	if e.analyticsDir == "" {
-		return nil, &CacheUnavailableError{Readiness: CacheAbsent}
+		return nil, &cachepub.CacheUnavailableError{Readiness: cachepub.CacheAbsent}
 	}
 	if err := validateIdentityRequest(request.Explore.Context, request.Page); err != nil {
 		return nil, err
@@ -704,7 +705,7 @@ func (e *DuckDBEngine) searchDomainsLegacy(ctx context.Context, request DomainSe
 		return nil, err
 	}
 	defer release()
-	state, err := ReadCacheSyncState(e.analyticsDir)
+	state, err := cachepub.ReadCacheSyncState(e.analyticsDir)
 	if err != nil {
 		return nil, fmt.Errorf("read committed cache state: %w", err)
 	}

@@ -13,6 +13,8 @@ import (
 	"github.com/gofrs/flock"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/msgvault/internal/query/cachepub"
 )
 
 func TestArchiveDuckDBEngineCanceledStartupCleansOwnedSpill(t *testing.T) {
@@ -38,7 +40,7 @@ func TestArchiveDuckDBEngineStartupHonorsDeadlineDuringPublication(t *testing.T)
 	builder.AddMessage(MessageOpt{Subject: "Published message"})
 	dir, cleanup := builder.Build()
 	t.Cleanup(cleanup)
-	publicationLock := flock.New(CacheBuildLockPath(dir))
+	publicationLock := flock.New(cachepub.CacheBuildLockPath(dir))
 	requirements.NoError(publicationLock.Lock())
 	spillDir := filepath.Join(t.TempDir(), "spill")
 	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond) //nolint:kennlint // deadlinetest: the deadline is the expected result; the held publication lock keeps startup waiting
@@ -165,18 +167,18 @@ func TestArchiveDuckDBEngineFollowsPublication(t *testing.T) {
 		"COPY (SELECT * EXCLUDE (message_type) REPLACE ('New publication' AS subject) FROM read_parquet('%s')) TO '%s' (FORMAT PARQUET)",
 		escapePath(files[0]), escapePath(replacement)))
 	requirements.NoError(err)
-	publicationLock := flock.New(CacheBuildLockPath(dir))
+	publicationLock := flock.New(cachepub.CacheBuildLockPath(dir))
 	requirements.NoError(publicationLock.Lock())
 	t.Cleanup(func() { requirements.NoError(publicationLock.Unlock()) })
 	requirements.NoError(os.Rename(replacement, files[0]))
-	state, err := ReadCacheSyncState(dir)
+	state, err := cachepub.ReadCacheSyncState(dir)
 	requirements.NoError(err)
-	state.DatasetFingerprint, err = CacheDatasetFingerprint(dir)
+	state.DatasetFingerprint, err = cachepub.CacheDatasetFingerprint(dir)
 	requirements.NoError(err)
 	state.PublishedAt = state.PublishedAt.Add(time.Second)
 	marker, err := json.Marshal(state)
 	requirements.NoError(err)
-	requirements.NoError(os.WriteFile(CacheStatePath(dir), marker, 0o600))
+	requirements.NoError(os.WriteFile(cachepub.CacheStatePath(dir), marker, 0o600))
 	requirements.NoError(publicationLock.Unlock())
 
 	// Keep the real DuckDB connection occupied until the refreshed schema

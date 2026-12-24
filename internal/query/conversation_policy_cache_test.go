@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -32,7 +33,7 @@ func TestDuckDBLivePolicyRevisionRejectsUnchangedCache(t *testing.T) {
 	requirements.NoError(s.SetConversationPolicyOverride(t.Context(), source.ID, "room", conversationpolicy.Full))
 	dir, cleanup := buildStandardTestData(t).Build()
 	t.Cleanup(cleanup)
-	state, err := ReadCacheSyncState(dir)
+	state, err := cachepub.ReadCacheSyncState(dir)
 	requirements.NoError(err)
 	state.ConversationPolicyRevision, err = s.ConversationPolicyRevision(t.Context())
 	requirements.NoError(err)
@@ -55,10 +56,10 @@ func TestDuckDBLivePolicyRevisionRejectsUnchangedCache(t *testing.T) {
 			requirements.NoError(s.SetConversationPolicyOverride(t.Context(), source.ID, "room", conversationpolicy.Cold))
 			for range 2 {
 				_, err = e.QuerySQL(t.Context(), "SELECT COUNT(*) FROM messages")
-				requirements.ErrorIs(err, ErrCacheUnavailable)
-				var unavailable *CacheUnavailableError
+				requirements.ErrorIs(err, cachepub.ErrCacheUnavailable)
+				var unavailable *cachepub.CacheUnavailableError
 				requirements.ErrorAs(err, &unavailable)
-				assert.Equal(t, CacheDrifted, unavailable.Readiness)
+				assert.Equal(t, cachepub.CacheDrifted, unavailable.Readiness)
 			}
 			readers := map[string]func() error{
 				"aggregate":     func() error { _, err := e.Aggregate(t.Context(), ViewSenders, DefaultAggregateOptions()); return err },
@@ -73,7 +74,7 @@ func TestDuckDBLivePolicyRevisionRejectsUnchangedCache(t *testing.T) {
 				},
 			}
 			for name, read := range readers {
-				t.Run(name, func(t *testing.T) { require.ErrorIs(t, read(), ErrCacheUnavailable) })
+				t.Run(name, func(t *testing.T) { require.ErrorIs(t, read(), cachepub.ErrCacheUnavailable) })
 			}
 			requirements.NoError(s.SetConversationPolicyOverride(t.Context(), source.ID, "room", conversationpolicy.Full))
 			state.ConversationPolicyRevision, err = s.ConversationPolicyRevision(t.Context())
@@ -122,7 +123,7 @@ func TestDuckDBCacheReadAcquiresPolicyFenceBeforeCacheLock(t *testing.T) {
 
 	dir, cleanup := buildStandardTestData(t).Build()
 	t.Cleanup(cleanup)
-	state, err := ReadCacheSyncState(dir)
+	state, err := cachepub.ReadCacheSyncState(dir)
 	requirements.NoError(err)
 	state.ConversationPolicyRevision, err = s.ConversationPolicyRevision(t.Context())
 	requirements.NoError(err)
@@ -133,13 +134,13 @@ func TestDuckDBCacheReadAcquiresPolicyFenceBeforeCacheLock(t *testing.T) {
 	requirements.NoError(err)
 	t.Cleanup(func() { requirements.NoError(e.Close()) })
 
-	cacheWriter := flock.New(CacheBuildLockPath(dir))
+	cacheWriter := flock.New(cachepub.CacheBuildLockPath(dir))
 	requirements.NoError(cacheWriter.Lock())
 	defer func() { requirements.NoError(cacheWriter.Close()) }()
 	cacheLockEntered := make(chan struct{})
 	e.cacheReadLock = func(ctx context.Context, analyticsDir string) (func(), error) {
 		close(cacheLockEntered)
-		return AcquireCacheReadLock(ctx, analyticsDir)
+		return cachepub.AcquireCacheReadLock(ctx, analyticsDir)
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
@@ -172,11 +173,11 @@ func TestDuckDBCacheReadAcquiresPolicyFenceBeforeCacheLock(t *testing.T) {
 	requirements.NoError(s.SetConversationPolicyOverride(ctx, source.ID, "room", conversationpolicy.Cold))
 }
 
-func writePolicyCacheState(t *testing.T, dir string, state CacheSyncState) {
+func writePolicyCacheState(t *testing.T, dir string, state cachepub.CacheSyncState) {
 	t.Helper()
 	data, err := json.Marshal(state)
 	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(CacheStatePath(dir), data, 0600))
+	require.NoError(t, os.WriteFile(cachepub.CacheStatePath(dir), data, 0600))
 }
 
 func TestDuckDBPolicyFenceAcrossProcess(t *testing.T) {
@@ -201,7 +202,7 @@ func TestDuckDBPolicyFenceAcrossProcess(t *testing.T) {
 	requirements.NoError(s.SetConversationPolicyOverride(t.Context(), source.ID, "room", conversationpolicy.Full))
 	dir, cleanup := buildStandardTestData(t).Build()
 	t.Cleanup(cleanup)
-	state, err := ReadCacheSyncState(dir)
+	state, err := cachepub.ReadCacheSyncState(dir)
 	requirements.NoError(err)
 	state.ConversationPolicyRevision, err = s.ConversationPolicyRevision(t.Context())
 	requirements.NoError(err)
@@ -220,7 +221,7 @@ func TestDuckDBPolicyFenceAcrossProcess(t *testing.T) {
 	output, err := child.CombinedOutput()
 	requirements.NoError(err, string(output))
 	_, err = e.QuerySQL(t.Context(), "SELECT COUNT(*) FROM messages")
-	requirements.ErrorIs(err, ErrCacheUnavailable)
+	requirements.ErrorIs(err, cachepub.ErrCacheUnavailable)
 }
 
 func TestDuckDBLivePolicyFenceHeldUntilReadRelease(t *testing.T) {
@@ -232,7 +233,7 @@ func TestDuckDBLivePolicyFenceHeldUntilReadRelease(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, s.Close()) })
 	dir, cleanup := buildStandardTestData(t).Build()
 	t.Cleanup(cleanup)
-	state, err := ReadCacheSyncState(dir)
+	state, err := cachepub.ReadCacheSyncState(dir)
 	requirements.NoError(err)
 	state.ConversationPolicyRevision, err = s.ConversationPolicyRevision(t.Context())
 	requirements.NoError(err)

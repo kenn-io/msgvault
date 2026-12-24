@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/importer"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -76,7 +77,7 @@ func TestRefreshRelatedCacheStatsRelayedSender(t *testing.T) {
 		INSERT INTO sqlite_db.participants VALUES (1, 'author@example.test', 'example.test'), (2, 'other@example.test', 'example.test');
 		INSERT INTO sqlite_db.message_recipients VALUES (1, 1, 'from', 'relay@relay.test', true), (2, 2, 'from', 'old@old.test', false)`)
 	requirements.NoError(err)
-	state := query.CacheSyncState{LastMessageID: 2}
+	state := cachepub.CacheSyncState{LastMessageID: 2}
 	requirements.NoError(refreshRelatedCacheStats(t.Context(), db, &state, relatedChangeKinds{recipients: true}))
 	assertions.Equal(int64(2), state.Stats.UniqueSenders)
 	assertions.Equal(int64(2), state.Stats.UniqueDomains)

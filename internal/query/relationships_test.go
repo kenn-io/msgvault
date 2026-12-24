@@ -10,6 +10,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/msgvault/internal/query/cachepub"
 )
 
 func TestRelationshipsCountLinkedTranscriptsOnce(t *testing.T) {
@@ -261,12 +263,12 @@ func TestRelationshipsRepeatedRequestsAreIndependentAndRevisioned(t *testing.T) 
 	assert.Equal(first.Rows[1].CanonicalID, page.Rows[0].CanonicalID)
 	assert.Equal(first.TotalCount, page.TotalCount)
 
-	state, err := ReadCacheSyncState(engine.analyticsDir)
+	state, err := cachepub.ReadCacheSyncState(engine.analyticsDir)
 	require.NoError(err)
 	state.IdentityRevision++
 	stateData, err := json.Marshal(state)
 	require.NoError(err)
-	require.NoError(os.WriteFile(CacheStatePath(engine.analyticsDir), stateData, 0o600))
+	require.NoError(os.WriteFile(cachepub.CacheStatePath(engine.analyticsDir), stateData, 0o600))
 
 	third, err := engine.Relationships(ctx, RelationshipsRequest{Now: now, Limit: 10})
 	require.NoError(err)

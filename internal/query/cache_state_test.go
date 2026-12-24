@@ -7,62 +7,25 @@ import (
 	"testing"
 	"time"
 
-	"go.kenn.io/msgvault/internal/identityindex"
-
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/query/parquetviews"
 )
 
-func TestCacheSyncStateEncodesStatsAsNestedObject(t *testing.T) {
-	t.Parallel()
-	requirementsForTest := require.New(t)
-	minYear := int64(2004)
-	maxYear := int64(2026)
-	state := CacheSyncState{
-		Stats: identityindex.CacheStatsSummary{
-			TotalMessages:       23,
-			Sources:             4,
-			UniqueSenders:       11,
-			UniqueDomains:       7,
-			MinYear:             &minYear,
-			MaxYear:             &maxYear,
-			TotalSizeBytes:      1024,
-			AttachmentSizeBytes: 256,
-		},
-	}
-
-	data, err := json.Marshal(state)
-	requirementsForTest.NoError(err)
-	requirementsForTest.Contains(string(data), `"stats":`)
-
-	var decoded CacheSyncState
-	requirementsForTest.NoError(json.Unmarshal(data, &decoded))
-	assert.Equal(t, state.Stats, decoded.Stats)
-}
-
-func TestAcquireReadyCacheReadLockRejectsAbsentCache(t *testing.T) {
-	t.Parallel()
-	_, err := AcquireReadyCacheReadLock(t.Context(), t.TempDir())
-	require.ErrorIs(t, err, ErrCacheUnavailable)
-	var unavailable *CacheUnavailableError
-	require.ErrorAs(t, err, &unavailable)
-	assert.Equal(t, CacheAbsent, unavailable.Readiness)
-}
-
 func TestInspectCacheReadiness(t *testing.T) {
 	t.Parallel()
-	validState := CacheSyncState{
+	validState := cachepub.CacheSyncState{
 		LastMessageID: 1,
 		LastSyncAt:    time.Date(2026, 7, 15, 12, 0, 0, 0, time.UTC),
 		PublishedAt:   time.Date(2026, 7, 15, 12, 1, 0, 0, time.UTC),
-		SchemaVersion: CacheSchemaVersion,
+		SchemaVersion: cachepub.CacheSchemaVersion,
 	}
 
 	tests := []struct {
 		name  string
 		setup func(*testing.T) string
-		want  CacheReadiness
+		want  cachepub.CacheReadiness
 	}{
 		{
 			name: "absent",
@@ -70,7 +33,7 @@ func TestInspectCacheReadiness(t *testing.T) {
 				t.Helper()
 				return t.TempDir()
 			},
-			want: CacheAbsent,
+			want: cachepub.CacheAbsent,
 		},
 		{
 			name: "complete files and valid state",
@@ -80,17 +43,17 @@ func TestInspectCacheReadiness(t *testing.T) {
 				writeReadinessState(t, dir, validState)
 				return dir
 			},
-			want: CacheReady,
+			want: cachepub.CacheReady,
 		},
 		{
 			name: "files without state",
 			setup: func(t *testing.T) string {
 				t.Helper()
 				dir := completeReadinessCache(t)
-				require.NoError(t, os.Remove(CacheStatePath(dir)))
+				require.NoError(t, os.Remove(cachepub.CacheStatePath(dir)))
 				return dir
 			},
-			want: CacheInterrupted,
+			want: cachepub.CacheInterrupted,
 		},
 		{
 			name: "state without files",
@@ -100,17 +63,17 @@ func TestInspectCacheReadiness(t *testing.T) {
 				writeReadinessState(t, dir, validState)
 				return dir
 			},
-			want: CacheInterrupted,
+			want: cachepub.CacheInterrupted,
 		},
 		{
 			name: "malformed state",
 			setup: func(t *testing.T) string {
 				t.Helper()
 				dir := completeReadinessCache(t)
-				require.NoError(t, os.WriteFile(CacheStatePath(dir), []byte("not-json"), 0o600))
+				require.NoError(t, os.WriteFile(cachepub.CacheStatePath(dir), []byte("not-json"), 0o600))
 				return dir
 			},
-			want: CacheInterrupted,
+			want: cachepub.CacheInterrupted,
 		},
 		{
 			name: "incomplete files",
@@ -121,24 +84,24 @@ func TestInspectCacheReadiness(t *testing.T) {
 				writeReadinessState(t, dir, validState)
 				return dir
 			},
-			want: CacheInterrupted,
+			want: cachepub.CacheInterrupted,
 		},
 		{
 			name: "zero completion time",
 			setup: func(t *testing.T) string {
 				t.Helper()
 				dir := completeReadinessCache(t)
-				writeReadinessState(t, dir, CacheSyncState{LastMessageID: 1})
+				writeReadinessState(t, dir, cachepub.CacheSyncState{LastMessageID: 1})
 				return dir
 			},
-			want: CacheInterrupted,
+			want: cachepub.CacheInterrupted,
 		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := tc.setup(t)
-			got, err := InspectCacheReadiness(dir)
+			got, err := cachepub.InspectCacheReadiness(dir)
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, got)
 		})
@@ -146,25 +109,25 @@ func TestInspectCacheReadiness(t *testing.T) {
 }
 
 func TestInspectCacheMarkerReadinessSkipsDatasetFingerprint(t *testing.T) {
-	// serial: swaps the package global inspectDatasetFingerprint.
+	// serial: swaps the package global cachepub.InspectDatasetFingerprint.
 	requirements := require.New(t)
 	assertions := assert.New(t)
 	dir := completeReadinessCache(t)
-	original := inspectDatasetFingerprint
-	inspectDatasetFingerprint = func(string) (string, error) {
+	original := cachepub.InspectDatasetFingerprint
+	cachepub.InspectDatasetFingerprint = func(string) (string, error) {
 		requirements.FailNow("serving marker inspection walked the dataset")
 		return "", nil
 	}
-	t.Cleanup(func() { inspectDatasetFingerprint = original })
+	t.Cleanup(func() { cachepub.InspectDatasetFingerprint = original })
 
-	readiness, err := InspectCacheMarkerReadiness(dir)
+	readiness, err := cachepub.InspectCacheMarkerReadiness(dir)
 	requirements.NoError(err)
-	assertions.Equal(CacheReady, readiness)
+	assertions.Equal(cachepub.CacheReady, readiness)
 
-	requirements.NoError(os.Remove(CacheStatePath(dir)))
-	readiness, err = InspectCacheMarkerReadiness(dir)
+	requirements.NoError(os.Remove(cachepub.CacheStatePath(dir)))
+	readiness, err = cachepub.InspectCacheMarkerReadiness(dir)
 	requirements.NoError(err)
-	assertions.Equal(CacheInterrupted, readiness)
+	assertions.Equal(cachepub.CacheInterrupted, readiness)
 }
 
 func TestInspectCacheReadinessNamesStaleSchemaAndDrift(t *testing.T) {
@@ -172,93 +135,36 @@ func TestInspectCacheReadinessNamesStaleSchemaAndDrift(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	dir := completeReadinessCache(t)
-	state, err := ReadCacheSyncState(dir)
+	state, err := cachepub.ReadCacheSyncState(dir)
 	require.NoError(err)
 
-	state.SchemaVersion = CacheSchemaVersion - 1
+	state.SchemaVersion = cachepub.CacheSchemaVersion - 1
 	writeReadinessState(t, dir, state)
-	readiness, err := InspectCacheReadiness(dir)
+	readiness, err := cachepub.InspectCacheReadiness(dir)
 	require.NoError(err)
-	assert.Equal(CacheStaleSchema, readiness)
+	assert.Equal(cachepub.CacheStaleSchema, readiness)
 
-	state.SchemaVersion = CacheSchemaVersion
+	state.SchemaVersion = cachepub.CacheSchemaVersion
 	writeReadinessState(t, dir, state)
 	require.NoError(os.WriteFile(filepath.Join(dir, parquetviews.DatasetSources, "drift.parquet"), []byte("drift"), 0o600))
-	readiness, err = InspectCacheReadiness(dir)
+	readiness, err = cachepub.InspectCacheReadiness(dir)
 	require.NoError(err)
-	assert.Equal(CacheDrifted, readiness)
+	assert.Equal(cachepub.CacheDrifted, readiness)
 }
 
 func TestInspectCacheReadinessPrefersStaleSchemaWhenNewDatasetIsMissing(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
 	dir := completeReadinessCache(t)
-	state, err := ReadCacheSyncState(dir)
+	state, err := cachepub.ReadCacheSyncState(dir)
 	require.NoError(err)
-	state.SchemaVersion = CacheSchemaVersion - 1
+	state.SchemaVersion = cachepub.CacheSchemaVersion - 1
 	require.NoError(os.RemoveAll(filepath.Join(dir, parquetviews.DatasetParticipantIdentifiers)))
 	writeReadinessState(t, dir, state)
 
-	readiness, err := InspectCacheReadiness(dir)
+	readiness, err := cachepub.InspectCacheReadiness(dir)
 	require.NoError(err)
-	assert.Equal(t, CacheStaleSchema, readiness)
-}
-
-func TestCacheRevisionUsesOnlyCommittedStateWatermarks(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	state := CacheSyncState{
-		SchemaVersion:                  CacheSchemaVersion,
-		LastMessageID:                  41,
-		LastCompletedSyncRunID:         5,
-		LastCacheAdditionCount:         37,
-		LastCacheUpdateCount:           3,
-		IdentityRevision:               7,
-		ParticipantIdentifierRevision:  11,
-		ParticipantDisplayNameRevision: 13,
-		PublishedAt:                    time.Date(2026, 7, 18, 12, 0, 0, 0, time.UTC),
-	}
-	revision := state.Revision()
-	require.NotEmpty(t, revision)
-
-	changed := state
-	changed.LastCacheUpdateCount++
-	assert.NotEqual(revision, changed.Revision())
-	changed = state
-	changed.LastRelatedChangeSeq++
-	assert.NotEqual(revision, changed.Revision())
-	changed = state
-	changed.IdentityRevision++
-	assert.NotEqual(revision, changed.Revision())
-	changed = state
-	changed.DerivedDataRevision++
-	assert.NotEqual(revision, changed.Revision())
-	changed = state
-	changed.ParticipantIdentifierRevision++
-	assert.NotEqual(revision, changed.Revision())
-	changed = state
-	changed.ParticipantDisplayNameRevision++
-	assert.NotEqual(revision, changed.Revision())
-	changed = state
-	changed.PersonDisplayNameRevision++
-	assert.NotEqual(revision, changed.Revision())
-	changed = state
-	changed.PublishedAt = changed.PublishedAt.Add(time.Second)
-	assert.NotEqual(revision, changed.Revision())
-	changed = state
-	changed.DatasetFingerprint = "filesystem-only"
-	assert.Equal(revision, changed.Revision(), "revision inputs are committed state watermarks, not ambient filesystem state")
-}
-
-func TestInspectCacheReadinessReturnsFilesystemErrors(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	analyticsPath := filepath.Join(dir, "analytics")
-	require.NoError(t, os.WriteFile(analyticsPath, []byte("not-a-directory"), 0o600))
-
-	_, err := InspectCacheReadiness(analyticsPath)
-	require.Error(t, err)
-	assert.NotErrorIs(t, err, os.ErrNotExist)
+	assert.Equal(t, cachepub.CacheStaleSchema, readiness)
 }
 
 func completeReadinessCache(t *testing.T) string {
@@ -268,15 +174,15 @@ func completeReadinessCache(t *testing.T) string {
 	return dir
 }
 
-func writeReadinessState(t *testing.T, dir string, state CacheSyncState) {
+func writeReadinessState(t *testing.T, dir string, state cachepub.CacheSyncState) {
 	t.Helper()
 	if state.DatasetFingerprint == "" {
-		fingerprint, err := CacheDatasetFingerprint(dir)
+		fingerprint, err := cachepub.CacheDatasetFingerprint(dir)
 		if err == nil {
 			state.DatasetFingerprint = fingerprint
 		}
 	}
 	data, err := json.Marshal(state)
 	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(CacheStatePath(dir), data, 0o600))
+	require.NoError(t, os.WriteFile(cachepub.CacheStatePath(dir), data, 0o600))
 }

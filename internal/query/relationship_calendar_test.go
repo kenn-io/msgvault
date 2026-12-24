@@ -11,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 )
 
 const relationshipTestTimezoneUTCPlus14 = "Pacific/Kiritimati"
@@ -260,13 +261,13 @@ func TestRelationshipCalendarUsesSnapshotInstantForLatestLocalDay(t *testing.T) 
 	b.AddConversationParticipant(901, personID)
 	b.AddConversationParticipant(901, ownerID)
 	engine := b.BuildEngine()
-	state, err := ReadCacheSyncState(engine.analyticsDir)
+	state, err := cachepub.ReadCacheSyncState(engine.analyticsDir)
 	require.NoError(err)
 	state.LastSyncAt = effectiveAt
 	state.PublishedAt = effectiveAt.Add(time.Minute)
 	stateJSON, err := json.Marshal(state)
 	require.NoError(err)
-	require.NoError(os.WriteFile(CacheStatePath(engine.analyticsDir), stateJSON, 0o600))
+	require.NoError(os.WriteFile(cachepub.CacheStatePath(engine.analyticsDir), stateJSON, 0o600))
 
 	response, err := engine.RelationshipCalendar(t.Context(), RelationshipCalendarRequest{
 		CanonicalID: personID, Year: 2026, Timezone: relationshipTestTimezoneUTCPlus14,

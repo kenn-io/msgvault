@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/testutil/cachetest"
 )
@@ -21,7 +22,7 @@ func TestBuildCacheExportsColdLexicalButNotRelationships(t *testing.T) {
 	c, s := cachetest.PolicyFixture(t)
 	_, err := cachebuild.Build(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
 	requirements.NoError(err)
-	state, err := query.ReadCacheSyncState(c.AnalyticsDir())
+	state, err := cachepub.ReadCacheSyncState(c.AnalyticsDir())
 	requirements.NoError(err)
 	revision, err := s.ConversationPolicyRevision(t.Context())
 	requirements.NoError(err)

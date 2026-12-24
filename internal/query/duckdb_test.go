@@ -17,6 +17,7 @@ import (
 	_ "github.com/mattn/go-sqlite3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store"
@@ -4632,13 +4633,13 @@ func TestDuckDBEngine_StaleParquetSchema(t *testing.T) {
 			(100::BIGINT, 'thread100'),
 			(101::BIGINT, 'thread101')
 		`)
-	state, err := ReadCacheSyncState(analyticsDir)
+	state, err := cachepub.ReadCacheSyncState(analyticsDir)
 	requirementsForTest.NoError(err)
-	state.DatasetFingerprint, err = CacheDatasetFingerprint(analyticsDir)
+	state.DatasetFingerprint, err = cachepub.CacheDatasetFingerprint(analyticsDir)
 	requirementsForTest.NoError(err)
 	stateData, err := json.Marshal(state)
 	requirementsForTest.NoError(err)
-	requirementsForTest.NoError(os.WriteFile(CacheStatePath(analyticsDir), stateData, 0o600))
+	requirementsForTest.NoError(os.WriteFile(cachepub.CacheStatePath(analyticsDir), stateData, 0o600))
 	engine, err := NewDuckDBEngine(t.Context(), analyticsDir, "", nil)
 	requirementsForTest.NoError(err)
 	t.Cleanup(func() { require.NoError(t, engine.Close()) })

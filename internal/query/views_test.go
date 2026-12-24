@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/query/parquetviews"
 )
 
@@ -141,14 +142,14 @@ func TestRegisterViews_OldMessagesCacheDefaultsListIDToNull(t *testing.T) {
 	require.NoError(err)
 	require.NoError(os.Remove(messageFile))
 	require.NoError(os.Rename(oldMessageFile, messageFile))
-	fingerprint, err := CacheDatasetFingerprint(dir)
+	fingerprint, err := cachepub.CacheDatasetFingerprint(dir)
 	require.NoError(err)
-	state, err := ReadCacheSyncState(dir)
+	state, err := cachepub.ReadCacheSyncState(dir)
 	require.NoError(err)
 	state.DatasetFingerprint = fingerprint
 	stateData, err := json.Marshal(state)
 	require.NoError(err)
-	require.NoError(os.WriteFile(CacheStatePath(dir), stateData, 0o600))
+	require.NoError(os.WriteFile(cachepub.CacheStatePath(dir), stateData, 0o600))
 
 	require.NoError(parquetviews.RegisterViews(t.Context(), engine.db, dir))
 	var listID sql.NullString

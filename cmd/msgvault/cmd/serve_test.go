@@ -35,6 +35,7 @@ import (
 	"go.kenn.io/msgvault/internal/personenrichment"
 	"go.kenn.io/msgvault/internal/provideridentity"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/rederive"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/store"
@@ -1759,12 +1760,12 @@ func TestOpenDaemonAnalyticsEngineServesPartialPublication(t *testing.T) {
 				c.Analytics.AutoBuildCache = true
 				c.Analytics.MinRebuildInterval = interval
 				publishStaleTestCache(t, c, s)
-				state, err := query.ReadCacheSyncState(c.AnalyticsDir())
+				state, err := cachepub.ReadCacheSyncState(c.AnalyticsDir())
 				require.NoError(err)
 				state.FullRebuildRequired = true
 				stateData, err := json.Marshal(state)
 				require.NoError(err)
-				require.NoError(os.WriteFile(query.CacheStatePath(c.AnalyticsDir()), stateData, 0o600))
+				require.NoError(os.WriteFile(cachepub.CacheStatePath(c.AnalyticsDir()), stateData, 0o600))
 
 				builds := 0
 				stubBuildCacheSubprocess(t, func(_ context.Context, full bool) error {

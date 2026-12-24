@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"go.kenn.io/msgvault/internal/identityindex"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/query/parquetviews"
 	"go.kenn.io/msgvault/internal/search"
 )
@@ -435,7 +436,7 @@ func (e *DuckDBEngine) searchPeople(
 	request PersonSearchRequest,
 ) (*PersonSearchResponse, error) {
 	if e.analyticsDir == "" {
-		return nil, &CacheUnavailableError{Readiness: CacheAbsent}
+		return nil, &cachepub.CacheUnavailableError{Readiness: cachepub.CacheAbsent}
 	}
 	if err := validateIdentityRequest(request.Explore.Context, request.Page); err != nil {
 		return nil, err
@@ -456,7 +457,7 @@ func (e *DuckDBEngine) searchPeople(
 		return nil, err
 	}
 	defer release()
-	state, err := ReadCacheSyncState(e.analyticsDir)
+	state, err := cachepub.ReadCacheSyncState(e.analyticsDir)
 	if err != nil {
 		return nil, fmt.Errorf("read committed cache state: %w", err)
 	}
@@ -738,7 +739,7 @@ func (e *DuckDBEngine) searchDomains(
 	request DomainSearchRequest,
 ) (*DomainSearchResponse, error) {
 	if e.analyticsDir == "" {
-		return nil, &CacheUnavailableError{Readiness: CacheAbsent}
+		return nil, &cachepub.CacheUnavailableError{Readiness: cachepub.CacheAbsent}
 	}
 	if err := validateIdentityRequest(request.Explore.Context, request.Page); err != nil {
 		return nil, err
@@ -756,7 +757,7 @@ func (e *DuckDBEngine) searchDomains(
 		return nil, err
 	}
 	defer release()
-	state, err := ReadCacheSyncState(e.analyticsDir)
+	state, err := cachepub.ReadCacheSyncState(e.analyticsDir)
 	if err != nil {
 		return nil, fmt.Errorf("read committed cache state: %w", err)
 	}

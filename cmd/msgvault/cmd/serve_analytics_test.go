@@ -25,6 +25,7 @@ import (
 	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/query/querytest"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -309,12 +310,12 @@ func TestStartDaemonAnalyticsInitializerInstallsSwapsAndClosesLiveEngine(t *test
 	c.Analytics.AutoBuildCache = true
 	_, err := cachebuild.Build(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
 	requirements.NoError(err)
-	state, err := query.ReadCacheSyncState(c.AnalyticsDir())
+	state, err := cachepub.ReadCacheSyncState(c.AnalyticsDir())
 	requirements.NoError(err)
 	state.SchemaVersion--
 	encoded, err := json.Marshal(state)
 	requirements.NoError(err)
-	requirements.NoError(os.WriteFile(query.CacheStatePath(c.AnalyticsDir()), encoded, 0o600))
+	requirements.NoError(os.WriteFile(cachepub.CacheStatePath(c.AnalyticsDir()), encoded, 0o600))
 	started := make(chan struct{})
 	release := make(chan struct{})
 	stubBuildCacheSubprocess(t, func(ctx context.Context, full bool) error {
@@ -543,12 +544,12 @@ func TestStartDaemonAnalyticsInitializerFullRebuildFailure(t *testing.T) {
 			c.Analytics.AutoBuildCache = true
 			if scenario != "absent" {
 				publishStaleTestCache(t, c, st)
-				state, err := query.ReadCacheSyncState(c.AnalyticsDir())
+				state, err := cachepub.ReadCacheSyncState(c.AnalyticsDir())
 				require.NoError(err)
 				state.FullRebuildRequired = true
 				encoded, err := json.Marshal(state)
 				require.NoError(err)
-				require.NoError(os.WriteFile(query.CacheStatePath(c.AnalyticsDir()), encoded, 0o600))
+				require.NoError(os.WriteFile(cachepub.CacheStatePath(c.AnalyticsDir()), encoded, 0o600))
 			}
 			initial := query.NewEngine(st.DB(), false)
 			srv := api.NewServerWithOptions(api.ServerOptions{Config: c, Engine: initial, AnalyticsMode: api.AnalyticsModeSQLFallback, Logger: slog.Default()})
