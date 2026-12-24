@@ -15550,6 +15550,8 @@ components:
             - PersonSummarySenderClassCeilingBasisCuratedPerson
             - PersonSummarySenderClassCeilingBasisOwnerSentTo
             - PersonSummarySenderClassCeilingBasisNoRelationship
+        shared_profile:
+          type: boolean
         source_counts:
           items:
             $ref: "#/components/schemas/SourceCount"
@@ -16260,6 +16262,8 @@ components:
         score:
           format: double
           type: number
+        shared_profile:
+          type: boolean
         signals:
           $ref: "#/components/schemas/RelationshipSignals"
       required:

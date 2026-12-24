@@ -47,10 +47,7 @@ func daemonDuckDBOptions(c *config.Config) (query.DuckDBOptions, error) {
 	if err != nil {
 		return query.DuckDBOptions{}, fmt.Errorf("create engine spill directory: %w", err)
 	}
-	// Keep DuckDB's bundled SQLite library away from the live database;
-	// detail queries use the daemon's shared go-sqlite3 connection.
 	return query.DuckDBOptions{
-		DisableSQLiteScanner:        true,
 		LiveSQLWhenCacheUnavailable: c.Analytics.Engine != config.AnalyticsEngineDuckDB,
 		TempDirectory:               tempDirectory,
 		OwnTempDirectory:            true,
