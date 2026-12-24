@@ -3290,7 +3290,7 @@ func (a *storeAPIAdapter) runCLICommandWithRunner(
 	if len(req.Args) >= 2 && req.Args[0] == "policy" && (req.Args[1] == "set" || req.Args[1] == "reset") {
 		defer func() { runErr = errors.Join(runErr, a.queueCacheRefreshAfterManualSync(false, false)) }()
 	}
-	if deduplicateWriteCLICommand(req.Args) {
+	if deduplicateWriteCLICommand(req.Args) || (len(req.Args) >= 2 && req.Args[0] == "deletion" && req.Args[1] == "mark") {
 		defer func() {
 			runErr = errors.Join(runErr, a.queueCacheRefreshAfterWrite(false, false, true))
 		}()
