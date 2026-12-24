@@ -446,8 +446,8 @@ func (s *Server) loopSource(src *store.Source, hasRun bool) bool {
 		sourceTypeInline, sourceTypeTelegramSync, "chatwoot", "apple_messages", "facebook_messages", "instagram_messages":
 		return true
 	case "whatsapp":
-		return hasRun || slices.ContainsFunc(s.cfg.ScheduledWhatsAppAppleSources(), func(a config.WhatsAppAppleSource) bool {
-			return a.Phone == src.Identifier
+		return hasRun || slices.ContainsFunc(s.cfg.WhatsAppApple, func(a config.WhatsAppAppleSource) bool {
+			return a.Enabled && a.Phone == src.Identifier
 		})
 	case "synctech_sms":
 		for _, sms := range s.cfg.SynctechSMS.Sources {

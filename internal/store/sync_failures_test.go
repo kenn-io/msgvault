@@ -173,9 +173,6 @@ func TestLastSourceSyncsContext(t *testing.T) {
 	run(mail, "full", old, "")
 	run(mail, "full", recent, store.RefreshLabelsMarker)
 	run(mail, "import-mbox", recent, "")
-	limited := source("imap", "limited@example.test")
-	run(limited, "full", old, "")
-	run(limited, "full", recent, store.LimitedSyncMarker)
 	files := source("whatsapp", "files")
 	run(files, "whatsapp_import", recent, "")
 	run(files, "full", recent, "")
@@ -185,7 +182,7 @@ func TestLastSourceSyncsContext(t *testing.T) {
 	run(live, "full", recent, "")
 	got, err := st.LastSourceSyncsContext(ctx)
 	require.NoError(t, err)
-	for _, id := range []int64{chat, mail, live, limited} {
+	for _, id := range []int64{chat, mail, live} {
 		assert.True(t, got[id].HasRun)
 		assert.True(t, old.Equal(got[id].LastSuccessAt), "source %d: %v", id, got[id])
 	}

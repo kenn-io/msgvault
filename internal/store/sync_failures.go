@@ -198,11 +198,8 @@ func (s *Store) LatestSyncRunID(ctx context.Context) (int64, error) {
 	return id, nil
 }
 
-// Full sync fingerprint markers identify runs that may miss new messages.
-const (
-	RefreshLabelsMarker = ":refresh-labels:"
-	LimitedSyncMarker   = ":limited:"
-)
+// RefreshLabelsMarker identifies label-only runs in full sync fingerprints.
+const RefreshLabelsMarker = ":refresh-labels:"
 
 // SourceSync distinguishes live polls from file imports.
 type SourceSync struct {
@@ -225,7 +222,6 @@ func (s *Store) LastSourceSyncsContext(ctx context.Context) (map[int64]SourceSyn
 		       (SELECT r.completed_at FROM sync_runs r
 		         WHERE r.source_id = src.id AND r.status = 'completed' AND `+poll+`
 		           AND COALESCE(r.request_fingerprint, '') NOT LIKE '%`+RefreshLabelsMarker+`%'
-		           AND COALESCE(r.request_fingerprint, '') NOT LIKE '%`+LimitedSyncMarker+`%'
 		         ORDER BY r.id DESC LIMIT 1)
 		FROM sources src WHERE 1=1`+scope, args...)
 	if err != nil {

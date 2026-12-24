@@ -430,16 +430,6 @@ func TestGmailFullLabelRefreshFingerprintCompatibility(t *testing.T) {
 		opts.SourceType = fixture.sourceType
 		syncer := &Syncer{opts: opts}
 		assert.Equal(t, fixture.fingerprint, syncer.fullSyncRequestFingerprint())
-		opts.Limit = 10
-		assert.Contains(t, syncer.fullSyncRequestFingerprint(), store.LimitedSyncMarker)
-		opts.Limit = 0
-		opts.Query = "before:2026-01-01"
-		assert.Contains(t, syncer.fullSyncRequestFingerprint(), store.LimitedSyncMarker)
-		opts.Query = "after:2026-01-01"
-		assert.NotContains(t, syncer.fullSyncRequestFingerprint(), store.LimitedSyncMarker)
-		opts.Query = "after:2026-01-01 in:inbox"
-		assert.Contains(t, syncer.fullSyncRequestFingerprint(), store.LimitedSyncMarker)
-		opts.Query = ""
 		if fixture.sourceType != "imap" {
 			opts.RefreshLabels = true
 			assert.NotEqual(t, fixture.fingerprint, syncer.fullSyncRequestFingerprint())

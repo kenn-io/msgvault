@@ -699,11 +699,7 @@ func runFullSync(ctx context.Context, s *store.Store, getOAuthMgr func(ctx conte
 		if syncQuery != "" {
 			fmt.Printf("Warning: --query is not supported for IMAP sources and will be ignored.\n\n")
 		}
-		// Retain restricted requests for the fingerprint. IMAP ignores
-		// the query string. Preserve the old after-only fingerprint.
-		if syncBefore == "" && syncQuery == "" {
-			query = ""
-		}
+		query = ""
 	}
 
 	// Set up sync options
