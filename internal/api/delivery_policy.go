@@ -38,8 +38,8 @@ func decodeDeliveryPolicyRequest(w http.ResponseWriter, r *http.Request, target 
 	if !ok {
 		return false
 	}
-	if !store.HasOneDeliveryTarget(fields) {
-		writeError(w, http.StatusBadRequest, "invalid_policy", "Choose exactly one delivery policy target")
+	if endpoint := fields["endpoint"]; !store.HasOneDeliveryTarget(fields) || string(endpoint) == `""` || string(endpoint) == "null" {
+		writeError(w, http.StatusBadRequest, "invalid_policy", "Choose one delivery policy target and omit endpoint unless giving a saved address")
 		return false
 	}
 	return true

@@ -13,6 +13,16 @@ import (
 	"go.kenn.io/msgvault/internal/textutil"
 )
 
+func deliveryEndpointFlag(endpoint *string) func(string) error {
+	return func(value string) error {
+		if value == "" {
+			return errors.New("give a saved email address or omit --endpoint for the person default")
+		}
+		*endpoint = value
+		return nil
+	}
+}
+
 func newPersonDeliveryPolicyCommand(operation string) *cobra.Command {
 	var endpoint, reason string
 	var revision int64
@@ -143,7 +153,7 @@ func newPersonDeliveryPolicyCommand(operation string) *cobra.Command {
 		domain = value
 		return nil
 	})
-	command.Flags().StringVar(&endpoint, "endpoint", "", "Saved email address; omit for the person default")
+	command.Flags().Func("endpoint", "Saved email address; omit for the person default", deliveryEndpointFlag(&endpoint))
 	command.Flags().BoolVar(&jsonOutput, flagJSON, false, "Output as JSON")
 	if operation != "read" {
 		command.Long += "Writes return before/after states."

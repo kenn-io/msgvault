@@ -111,8 +111,7 @@ func (cache *deliveryHolderCache) inheritPolicyTx(ctx context.Context, tx *logge
 	return nil
 }
 
-func internationalDeliveryDomain(endpoint string) bool {
-	host := mime.ExtractDomain(endpoint)
+func internationalDeliveryDomain(host string) bool {
 	return strings.Contains("."+host, ".xn--") || strings.ContainsFunc(host, func(r rune) bool { return r > unicode.MaxASCII })
 }
 

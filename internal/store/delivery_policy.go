@@ -4,11 +4,14 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
 	"time"
 	"unicode"
+
+	"go.kenn.io/msgvault/internal/mime"
 )
 
 // DeliveryPolicy gates explicit outbound sending independently of drafting,
@@ -460,7 +463,7 @@ func (s *Store) deliveryStateTx(ctx context.Context, tx *loggedTx, q DeliveryPol
 		switch {
 		case unavailable != "":
 			state.EffectivePolicy, state.Reason = DeliveryDraftOnly, unavailable
-		case !hasOverride && !hasDefault && internationalDeliveryDomain(state.Endpoint):
+		case !hasOverride && !hasDefault && internationalDeliveryDomain(mime.ExtractDomain(state.Endpoint)):
 			state.SourceID, state.Domain = 0, ""
 			state.EffectivePolicy, state.InheritanceSource, state.Reason = DeliveryDraftOnly, "system_default", "draft_required"
 		case bindingChanged:
@@ -601,19 +604,29 @@ func (w DeliveryPolicyWrite) target() DeliveryPolicyQuery {
 	return DeliveryPolicyQuery{PersonUID: w.PersonUID, Endpoint: w.Endpoint, SourceID: w.SourceID, Domain: w.Domain}
 }
 
+func (w DeliveryPolicyWrite) validatePolicy(q DeliveryPolicyQuery, reset bool) error {
+	if (q.PersonUID == "" && w.ScopeAcknowledgement != "") ||
+		(!reset && !q.acceptsPolicy(w.Policy)) ||
+		(reset && w.Policy != "") ||
+		w.ExpectedRevision < 1 || !deliveryStringValid(w.Actor) || !deliveryStringValid(w.Reason) {
+		return ErrDeliveryPolicyInvalid
+	}
+	if q.PersonUID != "" && !reset && w.Policy == DeliverySendAllowed && w.Endpoint == "" && w.ScopeAcknowledgement != DeliveryPersonAllRoutes {
+		return deliveryInvalid("scope_acknowledgement_missing")
+	}
+	if w.Policy == DeliverySendAllowed && internationalDeliveryDomain(q.Domain) {
+		return fmt.Errorf("%w: approve each address separately for international domains", ErrDeliveryPolicyInvalid)
+	}
+	return nil
+}
+
 func (s *Store) writeDeliveryPolicy(ctx context.Context, w DeliveryPolicyWrite, reset bool) (*DeliveryPolicyReceipt, error) {
 	q, err := resolveDeliveryQuery(w.target())
 	if err != nil {
 		return nil, err
 	}
-	if (q.PersonUID == "" && w.ScopeAcknowledgement != "") ||
-		(!reset && !q.acceptsPolicy(w.Policy)) ||
-		(reset && w.Policy != "") ||
-		w.ExpectedRevision < 1 || !deliveryStringValid(w.Actor) || !deliveryStringValid(w.Reason) {
-		return nil, ErrDeliveryPolicyInvalid
-	}
-	if q.PersonUID != "" && !reset && w.Policy == DeliverySendAllowed && w.Endpoint == "" && w.ScopeAcknowledgement != DeliveryPersonAllRoutes {
-		return nil, deliveryInvalid("scope_acknowledgement_missing")
+	if err := w.validatePolicy(q, reset); err != nil {
+		return nil, err
 	}
 	var receipt *DeliveryPolicyReceipt
 	err = s.withTxContext(ctx, func(tx *loggedTx) error {

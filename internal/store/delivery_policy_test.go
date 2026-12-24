@@ -529,8 +529,10 @@ func TestDeliveryPolicyExactDomains(t *testing.T) {
 	ctx := t.Context()
 	source, err := st.GetOrCreateSourceContext(ctx, "imap", "sender@example.test")
 	require.NoError(t, err)
-	for _, host := range []string{"example.test", "xn--bcher-kva.test"} {
-		setDeliveryRule(t, st, store.DeliveryPolicyQuery{Domain: host}, store.DeliverySendAllowed)
+	setDeliveryRule(t, st, store.DeliveryPolicyQuery{Domain: "example.test"}, store.DeliverySendAllowed)
+	for _, host := range []string{"xn--bcher-kva.test", "sub.xn--bcher-kva.test"} {
+		_, err := st.SetDeliveryPolicyContext(ctx, store.DeliveryPolicyWrite{Domain: host, Policy: store.DeliverySendAllowed, ExpectedRevision: 1, Actor: "owner", Reason: "approve"})
+		require.ErrorIs(t, err, store.ErrDeliveryPolicyInvalid)
 	}
 	for _, tc := range []struct{ email, domain string }{
 		{"peer@Example.Test", "example.test"}, {"peer@xn--bcher-kva.test", ""},

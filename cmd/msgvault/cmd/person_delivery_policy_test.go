@@ -134,7 +134,7 @@ func TestPersonDeliveryPolicyCommands(t *testing.T) {
 
 func TestPersonDeliveryPolicyRejectsMixedTargets(t *testing.T) {
 	for _, args := range [][]string{
-		{}, {"--source-id", "0"}, {"--domain="}, {"uid", "--domain", "example.test"},
+		{}, {"uid", "--endpoint="}, {"--source-id", "0"}, {"--domain="}, {"uid", "--domain", "example.test"},
 		{"--domain", "example.test", "--source-id", "1"}, {"--source-id", "1", "--endpoint", "a@example.test"},
 		{"--domain", "example.test", "--person-all-routes"},
 		{"--domain", "example.test", "--domain", "sub.example.test"},

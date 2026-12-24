@@ -32,7 +32,7 @@ var stableDeliveryPolicyDefinitions = []toolDefinition{
 func decodeDeliveryToolArgs(req toolRequest, dst interface{ Validate() error }) error {
 	args := req.GetArguments()
 	// Check presence before the daemon client omits zero-valued selectors.
-	if !store.HasOneDeliveryTarget(args) {
+	if endpoint, present := args["endpoint"]; !store.HasOneDeliveryTarget(args) || (present && (endpoint == nil || endpoint == "")) {
 		return store.ErrDeliveryPolicyInvalid
 	}
 	data, err := json.Marshal(args)
@@ -78,8 +78,8 @@ func (h *handlers) writeDeliveryPolicy(ctx context.Context, req toolRequest, res
 	if err := decodeDeliveryToolArgs(req, &write); err != nil {
 		return toolErrorResult("invalid_policy: " + store.ErrDeliveryPolicyInvalid.Error()), nil //nolint:nilerr // MCP tool errors are returned as error results.
 	}
-	if reset && write.Policy != "" {
-		return toolErrorResult("invalid_policy: omit policy when clearing a rule"), nil
+	if (reset && write.Policy != "") || (!reset && write.Clear) {
+		return toolErrorResult("invalid_policy: omit policy when clearing a rule and omit clear when setting one"), nil
 	}
 	write.Clear = reset
 	details, err := json.Marshal(write, json.Deterministic(true))

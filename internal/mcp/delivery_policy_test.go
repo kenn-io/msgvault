@@ -62,12 +62,21 @@ func TestDeliveryPolicyMCPSeparateOptInAndDelegation(t *testing.T) {
 	assert.NotContains(tools, ToolSetDeliveryPolicy)
 }
 
+func TestDeliveryPolicyMCPRejectsConflictingSet(t *testing.T) {
+	backend := &deliveryPolicyMCPStub{}
+	opts := ServeOptions{Engine: &querytest.MockEngine{}, DeliveryPolicies: backend, AllowDeliveryPolicyWrites: true}
+	args := map[string]any{"source_id": 42, "expected_revision": 1, "reason": "restore", "clear": true, "policy": "send_allowed"}
+	res := confirmedCallTool(t, opts, ToolSetDeliveryPolicy, args, true, func(string) { assert.Fail(t, "unexpected prompt") })
+	assert.Contains(t, toolErrorTextFromResult(t, res), "invalid_policy")
+	assert.Zero(t, backend.writes)
+}
+
 func TestDeliveryPolicyMCPRejectsInvalidTargetsBeforeConfirmation(t *testing.T) {
 	backend := &deliveryPolicyMCPStub{}
 	opts := ServeOptions{Engine: &querytest.MockEngine{}, DeliveryPolicies: backend, AllowDeliveryPolicyWrites: true}
 	for _, tool := range []string{ToolGetDeliveryPolicy, ToolSetDeliveryPolicy, ToolClearDeliveryPolicy} {
 		for _, args := range []map[string]any{
-			{"source_id": 42, "domain": ""}, {"source_id": 0, "domain": "example.test"},
+			{"person_uid": "uid-1", "endpoint": ""}, {"source_id": 42, "domain": ""}, {"source_id": 0, "domain": "example.test"},
 			{"person_uid": "uid-1", "source_id": 0}, {"person_uid": "uid-1", "domain": ""},
 			{"person_uid": "uid-1", "source_id": 42},
 			{"source_id": -1}, {"domain": "example.test", "endpoint": "alice@example.test"},

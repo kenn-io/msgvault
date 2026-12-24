@@ -98,7 +98,7 @@ func TestDeliveryPolicyAPIRoundTripAndErrors(t *testing.T) {
 	source, err := st.GetOrCreateSourceContext(ctx, "imap", "owner@example.test")
 	require.NoError(err)
 	for _, body := range []map[string]any{
-		{"source_id": source.ID, "domain": ""}, {"source_id": 0, "domain": "example.test"},
+		{"person_uid": person.VCardUID, "endpoint": ""}, {"source_id": source.ID, "domain": ""}, {"source_id": 0, "domain": "example.test"},
 		{"person_uid": person.VCardUID, "source_id": 0}, {"person_uid": person.VCardUID, "domain": ""},
 		{"person_uid": person.VCardUID, "source_id": source.ID}, {"source_id": source.ID, "domain": nil},
 	} {
