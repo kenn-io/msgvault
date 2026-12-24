@@ -4087,7 +4087,7 @@ msgvault search 'how did we approve the budget from:sender@example.com after:202
 msgvault search 'release planning newer_than:90d' --mode vector --sort date --snippet
 ```
 
-With `--mode fts`, `--sort relevance` ranks every match before choosing the page. It requires daemon API schema 5.142.0 or newer.
+With `--mode fts`, `--sort relevance` ranks every match before choosing the page. It requires daemon API schema 5.143.0 or newer.
 Searches with ` | `, searches with only filters, and archives without a full-text
 index stay newest first.
 
@@ -7075,6 +7075,12 @@ A merge ends every [agent token](#agent-token) that would gain messages from it,
 such as a token for the destination that does not also cover the original source.
 The dry run and the report list the labels of these tokens. Issue a new token if
 the agent may read the merged messages.
+
+The merge doesn't update [Saved Views](api-server.md#saved-views). Afterward, a
+view that selects the original account (`source:<id>`) shows a count of 0 for it.
+So does one that selects the original account's copy of a room both accounts
+held (`conversation:<id>`). Edit the view to select the destination's IDs. Other
+rooms keep their IDs.
 
 Retrying a committed merge into the same destination returns the saved report,
 while retrying into a different destination fails. A later Beeper history

@@ -871,6 +871,9 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 			"m.source_id IN ("+strings.Join(placeholders, ",")+")")
 	}
 
+	if scope := q.ConversationScope.Condition("m."); scope != "" {
+		conditions = append(conditions, scope)
+	}
 	// conversation_id: filters one or more internal conversation scopes.
 	// Repeated operators are alternatives within the same dimension.
 	if q.ConversationIDs != nil {
