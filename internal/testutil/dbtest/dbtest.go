@@ -139,6 +139,7 @@ func NewTestDB(tb testing.TB, schemaPath string) *TestDB {
 
 // WrapDB supplies fixture builders for an initialized database owned by the caller.
 func WrapDB(tb testing.TB, db *sql.DB) *TestDB {
+	tb.Helper()
 	return &TestDB{
 		DB:                db,
 		T:                 tb,
