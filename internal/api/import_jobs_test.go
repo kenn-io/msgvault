@@ -540,9 +540,10 @@ func TestImportJobPausedGmailCatchup(t *testing.T) {
 	for _, id := range []string{"scan", "later"} {
 		api.AddMessage(id, []byte("Subject: "+id+"\r\n\r\nbody"), []string{"INBOX"})
 	}
-	api.HistoryRecords = []gmail.HistoryRecord{{MessagesAdded: []gmail.HistoryMessage{
-		{Message: gmail.MessageID{ID: "later", ThreadID: "thread_later"}},
-	}}}
+	api.HistoryRecords = []gmail.HistoryRecord{{
+		MessagesAdded: []gmail.HistoryMessage{{Message: gmail.MessageID{ID: "later", ThreadID: "thread_later"}}},
+		LabelsAdded:   []gmail.HistoryLabelChange{{Message: gmail.MessageID{ID: "scan", ThreadID: "thread_scan"}, LabelIDs: []string{"INBOX"}}},
+	}}
 	_, err = mailsync.New(api, s, opts).RecoverExpiredHistory(ctx, source)
 	require.ErrorIs(t, err, context.Canceled)
 	require.NoError(t, s.PauseSyncOperationRuns(t.Context(), opts.OperationID))
@@ -556,7 +557,10 @@ func TestImportJobPausedGmailCatchup(t *testing.T) {
 	require.NoError(t, err)
 	op, err = s.GetSyncOperation(opts.OperationID)
 	require.NoError(t, err)
+	op.Status = "done"
 	response, err = importJobResponse(s, op)
 	require.NoError(t, err)
 	assert.EqualValues(t, 2, response.Added)
+	assert.EqualValues(t, 3, response.Processed)
+	assert.EqualValues(t, 1, response.Summary.Updated)
 }

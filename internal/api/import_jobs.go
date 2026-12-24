@@ -283,22 +283,22 @@ func importJobResponse(jobStore importJobStore, op *store.SyncOperation) (Import
 	}
 	var summary, scan ImportJobSummary
 	var resuming bool
-	// A resumed scan restores its counters. Gmail catch-up skips messages
-	// already saved, so each incremental run contributes its own counts.
 	for _, run := range op.Runs {
-		if run.SyncType == "incremental" || (!resuming && !run.PausedForChange()) {
+		switch {
+		case run.SyncType == "incremental" && run.PausedForChange():
+			summary.add(run.MessagesAdded, run.MessagesAdded, 0, 0) // Replay skips saved additions.
+		case run.SyncType == "incremental" || (!resuming && !run.PausedForChange()):
 			summary.add(run.MessagesProcessed, run.MessagesAdded, run.MessagesUpdated, run.ErrorsCount)
-			continue
-		}
-		scan.Processed = max(scan.Processed, run.MessagesProcessed)
-		scan.Added = max(scan.Added, run.MessagesAdded)
-		scan.Updated = max(scan.Updated, run.MessagesUpdated)
-		scan.Errors = run.ErrorsCount
-		scan.Processed = max(scan.Processed, scan.Added+scan.Updated)
-		resuming = run.PausedForChange()
-		if !resuming {
-			summary.add(scan.Processed, scan.Added, scan.Updated, scan.Errors)
-			scan = ImportJobSummary{}
+		default:
+			scan.Added = max(scan.Added, run.MessagesAdded)
+			scan.Updated = max(scan.Updated, run.MessagesUpdated)
+			scan.Errors = run.ErrorsCount
+			scan.Processed = max(scan.Processed, run.MessagesProcessed, scan.Added+scan.Updated)
+			resuming = run.PausedForChange()
+			if !resuming {
+				summary.add(scan.Processed, scan.Added, scan.Updated, scan.Errors)
+				scan = ImportJobSummary{}
+			}
 		}
 	}
 	summary.add(scan.Processed, scan.Added, scan.Updated, scan.Errors)
