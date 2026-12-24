@@ -3,7 +3,7 @@ package query_test
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
+
 	"fmt"
 	"testing"
 	"time"
@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/search"
-	"go.kenn.io/msgvault/internal/sourcescope"
+
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -68,6 +68,7 @@ func TestConversationSearchPagesAllMatches(t *testing.T) {
 		From: "other@example.com", SentAt: time.Unix(2000, 0).UTC()})
 	_, err := f.Store.BackfillFTS(nil)
 	require.NoError(t, err)
+	counts[0]++
 	q := search.Parse("project")
 	for _, scope := range []string{"composite", "metadata", "body"} {
 		t.Run(scope, func(t *testing.T) {
@@ -87,10 +88,10 @@ func TestConversationSearchPagesAllMatches(t *testing.T) {
 			}
 			for i, hit := range hits {
 				assert.Equal(t, newest[i], hit.ID)
-				assert.Equal(t, int64(counts[i]), hit.MatchedCount)
+				assert.Equal(t, int64(counts[i]), hit.MessageCount)
 				want := []string{"author@example.com", "reader@example.com"}
 				if i == 0 {
-					want = append(want, "copy@example.com")
+					want = append([]string{"other@example.com"}, append(want, "copy@example.com")...)
 				}
 				assert.Equal(t, want, hit.Participants)
 				assert.Equal(t, "author@example.com", hit.FromEmail)
@@ -104,124 +105,19 @@ func TestConversationSearchPagesAllMatches(t *testing.T) {
 	}
 }
 
-func TestConversationSearchFilteredBcc(t *testing.T) {
+func TestConversationSearchLegacySender(t *testing.T) {
 	t.Parallel()
 	f := storetest.New(t)
-	ctx := t.Context()
-	grouped, ok := query.NewEngine(f.Store.DB(), f.Store.IsPostgreSQL()).(conversationEngine)
-	require.True(t, ok)
-
-	// Neither the Bcc aliases nor the independent To evidence match "project".
-	f.PersistEmail(storetest.EmailSpec{From: "other@example.com", Subject: "unrelated",
-		Bcc: []string{"hidden@example.com", "private@example.com", "public@example.com"}})
-	f.PersistEmail(storetest.EmailSpec{Thread: "other", From: "other@example.com", To: []string{"public@example.com"}})
-	named := f.PersistEmail(storetest.EmailSpec{From: "author@example.com", Subject: "project", Body: "project",
-		SentAt: time.Unix(200, 0).UTC()})
-	explicit := f.PersistEmail(storetest.EmailSpec{Thread: "second", From: "author@example.com",
-		Subject: "project", Body: "project", SentAt: time.Unix(100, 0).UTC()})
-	mergeNamed := func(role, name, email, alias string) {
-		t.Helper()
-		id := f.EnsureParticipant(email, "", "example.com")
-		merged := f.EnsureParticipant(alias, "", "example.com")
-		require.NoError(t, f.Store.ReplaceMessageRecipientsContext(ctx, named, role, []int64{id}, []string{name}))
-		require.NoError(t, f.Store.MergeParticipantsContext(ctx, id, merged))
-	}
-	mergeNamed("from", "Author", "author@example.com", "hidden@example.com")
-	mergeNamed("to", "Reader", "reader@example.com", "private@example.com")
-	mergeNamed("cc", "Copy", "copy@example.com", "public@example.com")
-	_, err := f.Store.BackfillFTS(nil)
+	f.PersistEmail(storetest.EmailSpec{Thread: "other", Subject: "other", From: "other@example.com", Bcc: []string{"me@example.com"}})
+	id := f.PersistEmail(storetest.EmailSpec{Thread: "project", Subject: "project", From: "me@example.com"})
+	sender := f.EnsureParticipant("me@example.com", "Me", "example.com")
+	require.NoError(t, f.Store.ReplaceMessageRecipients(id, "from", []int64{sender}, []string{""}))
+	engine := query.NewEngine(f.Store.DB(), f.Store.IsPostgreSQL())
+	page, err := engine.(conversationEngine).SearchConversations(t.Context(), search.Parse("subject:project"), 1, 0)
 	require.NoError(t, err)
-
-	q := search.Parse("project")
-	for _, scope := range []string{"composite", "metadata", "body"} {
-		t.Run(scope, func(t *testing.T) {
-			page := conversationPage(ctx, t, grouped, scope, q, 0)
-			require.Len(t, page.Conversations, 2)
-			first, second := page.Conversations[0], page.Conversations[1]
-			assert.Equal(t, named, first.ID)
-			assert.Equal(t, int64(1), first.MatchedCount)
-			assert.Equal(t, []string{"Author", "Reader", "public@example.com"}, first.Participants)
-			assert.Empty(t, first.FromEmail)
-			assert.Equal(t, "Author", first.FromName)
-			assert.Equal(t, explicit, second.ID)
-			assert.Equal(t, []string{"author@example.com"}, second.Participants)
-			assert.Equal(t, "author@example.com", second.FromEmail)
-			assert.NotContains(t, second.FromName, "hidden@example.com")
-		})
-	}
-
-	// Unrelated To evidence may qualify an address only for readers who can see it.
-	scoped := sourcescope.WithSourceIDs(ctx, []int64{f.Source.ID})
-	outside, err := f.Store.GetOrCreateSourceContext(ctx, "gmail", "outside@example.com")
-	require.NoError(t, err)
-	other := storetest.Fixture{T: t, Store: f.Store, Source: outside}
-	other.PersistEmail(storetest.EmailSpec{From: "other@example.com", To: []string{"hidden@example.com", "private@example.com"}})
-	_, err = f.Store.BackfillFTS(nil)
-	require.NoError(t, err)
-	both := sourcescope.WithSourceIDs(ctx, []int64{f.Source.ID, outside.ID})
-	restricted := sourcescope.WithIncomingSenders(both, map[int64][]string{f.Source.ID: nil, outside.ID: {"allowed@example.com"}})
-	for _, scope := range []string{"composite", "metadata", "body"} {
-		for _, reader := range []context.Context{scoped, restricted} {
-			page := conversationPage(reader, t, grouped, scope, q, 0)
-			require.Len(t, page.Conversations, 2)
-			assert.Equal(t, []string{"Author", "Reader", "public@example.com"}, page.Conversations[0].Participants)
-			out, err := json.Marshal(page.Conversations)
-			require.NoError(t, err)
-			assert.NotContains(t, string(out), "hidden@example.com")
-			assert.NotContains(t, string(out), "private@example.com")
-		}
-		owner := conversationPage(ctx, t, grouped, scope, q, 0)
-		require.Len(t, owner.Conversations, 2)
-		assert.Equal(t, []string{"hidden@example.com", "private@example.com", "public@example.com"}, owner.Conversations[0].Participants)
-		assert.Equal(t, "hidden@example.com", owner.Conversations[0].FromEmail)
-	}
-}
-
-func TestConversationSearchBccEvidence(t *testing.T) {
-	t.Parallel()
-	f := storetest.New(t)
-	ctx := t.Context()
-	grouped, ok := query.NewEngine(f.Store.DB(), f.Store.IsPostgreSQL()).(conversationEngine)
-	require.True(t, ok)
-
-	// A reverse merge retains the public sender address but copies the Bcc name.
-	const secret = "secret@example.com"
-	hidden := f.EnsureParticipant(secret, secret, "example.com")
-	f.PersistEmail(storetest.EmailSpec{Thread: "hidden", From: "other@example.com",
-		Bcc: []string{secret, "dedup@example.com"}})
-	id := f.PersistEmail(storetest.EmailSpec{From: "author@example.com", Subject: "project launch details", Body: "project launch details",
-		Bcc: []string{"public@example.com"}})
-	author := f.EnsureParticipant("author@example.com", "", "example.com")
-	require.NoError(t, f.Store.MergeParticipantsContext(ctx, hidden, author))
-
-	// Only the Cc address has independent live To evidence. The matching
-	// Bcc must neither hide that address nor supply a label of its own.
-	public := f.EnsureParticipant("public@example.com", "", "example.com")
-	require.NoError(t, f.Store.ReplaceMessageRecipientsContext(ctx, id, "cc", []int64{public}, nil))
-	reader := f.EnsureParticipant("reader@example.com", "", "example.com")
-	require.NoError(t, f.Store.ReplaceMessageRecipientsContext(ctx, id, "to", []int64{reader}, []string{"Reader"}))
-	dedup := f.EnsureParticipant("dedup@example.com", "", "example.com")
-	require.NoError(t, f.Store.MergeParticipantsContext(ctx, reader, dedup))
-	f.PersistEmail(storetest.EmailSpec{Thread: "visible", From: "other@example.com", To: []string{"public@example.com"}})
-	loser := f.PersistEmail(storetest.EmailSpec{Thread: "duplicate", From: "other@example.com", To: []string{"dedup@example.com"}})
-	_, err := f.Store.DB().ExecContext(ctx, f.Store.Rebind("UPDATE messages SET deleted_at=CURRENT_TIMESTAMP WHERE id=?"), loser)
-	require.NoError(t, err)
-	_, err = f.Store.BackfillFTS(nil)
-	require.NoError(t, err)
-
-	for _, scope := range []string{"composite", "metadata", "body"} {
-		t.Run(scope, func(t *testing.T) {
-			page := conversationPage(ctx, t, grouped, scope, search.Parse("project launch details"), 0)
-			require.Len(t, page.Conversations, 1)
-			hit := page.Conversations[0]
-			assert.Equal(t, "author@example.com", hit.FromEmail)
-			assert.Equal(t, []string{"author@example.com", "Reader", "public@example.com"}, hit.Participants)
-			out, err := json.Marshal(page.Conversations)
-			require.NoError(t, err)
-			assert.NotContains(t, string(out), secret)
-			assert.NotContains(t, string(out), "dedup@example.com")
-		})
-	}
+	require.Len(t, page.Conversations, 1)
+	assert.Equal(t, "me@example.com", page.Conversations[0].FromEmail)
+	assert.Equal(t, []string{"me@example.com"}, page.Conversations[0].Participants)
 }
 
 func TestConversationSearchNewestInstantAndScope(t *testing.T) {
@@ -244,6 +140,7 @@ func TestConversationSearchNewestInstantAndScope(t *testing.T) {
 	add("one", "earlier", when.Add(-time.Hour).In(time.FixedZone("east", 7200)))
 	add("one", "tie", when)
 	winner := add("one", "winner", when.In(time.FixedZone("west", -7200)))
+	add("one", "fractionally-older", when.Add(-100*time.Microsecond))
 	deleted := add("one", "deleted", when.Add(time.Hour))
 	nullID := add("two", "null", time.Time{})
 	zeroID := add("three", "zero", time.Time{})
@@ -255,7 +152,7 @@ func TestConversationSearchNewestInstantAndScope(t *testing.T) {
 	hits := result.Conversations
 	require.Len(t, hits, 3)
 	assert.Equal(t, winner, hits[0].ID)
-	assert.Equal(t, int64(3), hits[0].MatchedCount)
+	assert.Equal(t, int64(4), hits[0].MessageCount)
 	assert.Equal(t, zeroID, hits[1].ID)
 	assert.Equal(t, nullID, hits[2].ID)
 	q.DeletionScope = search.DeletionScopeAny
@@ -264,7 +161,7 @@ func TestConversationSearchNewestInstantAndScope(t *testing.T) {
 	hits = result.Conversations
 	require.Len(t, hits, 1)
 	assert.Equal(t, deleted, hits[0].ID)
-	assert.Equal(t, int64(4), hits[0].MatchedCount)
+	assert.Equal(t, int64(5), hits[0].MessageCount)
 	_, err = grouped.ListThread(ctx, query.ThreadQuery{ID: deleted, All: true})
 	require.NoError(t, err)
 	meta, err := grouped.SearchFastConversations(ctx, q, query.MessageFilter{HideDeletedFromSource: true}, 1, 0)
@@ -296,7 +193,7 @@ func TestConversationSearchRankAndNewestDate(t *testing.T) {
 		hit := result.Conversations[0]
 		assert.Equal(t, best, hit.ID)
 		assert.Equal(t, "Budget proposal", hit.Subject)
-		assert.Equal(t, int64(2), hit.MatchedCount)
+		assert.Equal(t, int64(2), hit.MessageCount)
 		assert.Equal(t, int64(100), hit.SentAt.Unix())
 		assert.Equal(t, int64(300), hit.NewestMatchAt.Unix())
 		assert.True(t, result.HasMore)
@@ -332,7 +229,7 @@ func TestConversationSearchSenderOccurrence(t *testing.T) {
 	page, err := grouped.SearchFastConversations(t.Context(), search.Parse("skyler"), query.MessageFilter{}, 1, 0)
 	require.NoError(t, err)
 	require.Len(t, page.Conversations, 1)
-	assert.Equal(t, int64(2), page.Conversations[0].MatchedCount)
+	assert.Equal(t, int64(2), page.Conversations[0].MessageCount)
 	assert.Equal(t, []string{"Skyler"}, page.Conversations[0].Participants)
 }
 

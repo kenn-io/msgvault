@@ -3502,8 +3502,8 @@ func (c ContextPassage) Validate() error {
 }
 
 type ConversationHit struct {
-	MatchedCount  int64                  `json:"matched_count"`
 	Message       CLIQueryMessageSummary `json:"message"`
+	MessageCount  int64                  `json:"message_count"`
 	NewestMatchAt time.Time              `json:"newest_match_at" validate:"required"`
 	Participants  []string               `json:"participants" validate:"required"`
 }

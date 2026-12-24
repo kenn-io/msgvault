@@ -370,7 +370,7 @@ func TestConversationSearchTools(t *testing.T) {
 						continue
 					}
 					hit := result.Data[0]
-					assert.Equal(t, want.MatchedCount, hit.MatchedCount)
+					assert.Equal(t, want.MessageCount, hit.MessageCount)
 					assert.Equal(t, want.Participants, hit.Participants)
 					assert.Equal(t, want.SourceConversationID, hit.SourceConversationID)
 					assert.Equal(t, want.ID, hit.ID)

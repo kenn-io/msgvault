@@ -18,31 +18,14 @@ type SearchMetadata struct {
 	MatchSnippet    string
 }
 
-// SearchSnippetMode selects which indexed fields can supply an excerpt.
-type SearchSnippetMode uint8
-
-const (
-	NoSearchSnippet SearchSnippetMode = iota
-	MessageSearchSnippet
-	ConversationSearchSnippet
-)
-
 // The + keeps the ID list from becoming one MATCH per ID.
 // The rowid range limits that MATCH to the span between the page's smallest and largest id.
 // Use FTS5’s largest bounded window so a link and nearby prose can compete
 // without a second MATCH or a full-body read. The display limit stays at 160 runes.
-const searchMetadataMatchSQL = `
+const searchMetadataSnippetSQL = `SELECT rowid, snippet(messages_fts, -1, char(1), char(2), '…', 64)
 		FROM messages_fts WHERE messages_fts MATCH ? AND rowid BETWEEN ? AND ? AND +rowid IN (%s)`
-const searchMetadataSnippetSQL = `SELECT rowid, snippet(messages_fts, -1, char(1), char(2), '…', 64)` + searchMetadataMatchSQL
 
-// Rebuilt envelope fields can contain merged Bcc aliases. Keep the full
-// MATCH so a query spanning an address and prose still highlights the prose,
-// but only extract text from the body (2) and subject (1).
-const conversationSnippetSQL = `SELECT rowid,
-		snippet(messages_fts, 2, char(1), char(2), '…', 64),
-		snippet(messages_fts, 1, char(1), char(2), '…', 64)` + searchMetadataMatchSQL
-
-func (s *Store) GetSearchMetadata(ctx context.Context, ids []int64, q *search.Query, snippet SearchSnippetMode) (map[int64]SearchMetadata, error) {
+func (s *Store) GetSearchMetadata(ctx context.Context, ids []int64, q *search.Query, includeSnippet bool) (map[int64]SearchMetadata, error) {
 	result := make(map[int64]SearchMetadata, len(ids))
 	// The caller's search already chose these IDs, so hydrate them exactly.
 	// Semantic hits are not filtered by room policy here; re-filtering would
@@ -72,7 +55,7 @@ func (s *Store) GetSearchMetadata(ctx context.Context, ids []int64, q *search.Qu
 	if err != nil {
 		return nil, fmt.Errorf("search attachment metadata: %w", err)
 	}
-	if len(ids) == 0 || snippet == NoSearchSnippet || !q.HasTextTerms() || s.IsPostgreSQL() || !s.ftsSearchReadyContext(ctx) {
+	if len(ids) == 0 || !includeSnippet || !q.HasTextTerms() || s.IsPostgreSQL() || !s.ftsSearchReadyContext(ctx) {
 		return result, nil
 	}
 	expression := s.dialect.BuildFTSArg(q.TextTerms)
@@ -89,25 +72,10 @@ func (s *Store) GetSearchMetadata(ctx context.Context, ids []int64, q *search.Qu
 		return result, nil
 	}
 	minID, maxID := slices.Min(ids), slices.Max(ids)
-	snippetSQL := searchMetadataSnippetSQL
-	if snippet == ConversationSearchSnippet {
-		snippetSQL = conversationSnippetSQL
-	}
-	err = queryInChunksContext(ctx, s.db, ids, []any{expression, minID, maxID}, snippetSQL, func(rows *loggedRows) error {
+	err = queryInChunksContext(ctx, s.db, ids, []any{expression, minID, maxID}, searchMetadataSnippetSQL, func(rows *loggedRows) error {
 		var id int64
-		var excerpt, subject string
-		if snippet == ConversationSearchSnippet {
-			if err := rows.Scan(&id, &excerpt, &subject); err != nil {
-				return err
-			}
-			// A fixed column without a match returns unmarked preview text.
-			if !strings.ContainsRune(excerpt, 1) {
-				excerpt = subject
-			}
-			if !strings.ContainsRune(excerpt, 1) {
-				return nil
-			}
-		} else if err := rows.Scan(&id, &excerpt); err != nil {
+		var excerpt string
+		if err := rows.Scan(&id, &excerpt); err != nil {
 			return err
 		}
 		if item, ok := result[id]; ok {

@@ -64,7 +64,7 @@ excerpts when available; other paths use stored previews. JSON includes the
 stored snippet, available match_snippet, and attachment names/counts.
 Use --group-by conversation in FTS mode for one row per conversation.
 Each row shows the newest matching date, the best match and its excerpt,
-the number of matches, and their senders and To/Cc recipients.
+the conversation’s message count, and its senders and To/Cc recipients.
 Limit and offset count conversations.
 Use show-thread <message-id> to read a conversation chronologically.
 
@@ -462,8 +462,8 @@ func outputConversationSearchJSON(hits []query.ConversationHit) error {
 		if hit.ConversationTitle != "" {
 			row["conversation_title"] = hit.ConversationTitle
 		}
-		row["matched_count"] = hit.MatchedCount
-		row["newest_match_at"] = hit.NewestMatchAt.Format(time.RFC3339)
+		row["message_count"] = hit.MessageCount
+		row["newest_match_at"] = hit.NewestMatchAt.Format(time.RFC3339Nano)
 		row["participants"] = hit.Participants
 		output[i] = row
 	}
@@ -481,7 +481,7 @@ func searchResultJSONRow(msg query.MessageSummary) map[string]any {
 		"hidden_text_present":    msg.HiddenTextPresent,
 		"from_email":             msg.FromEmail,
 		"from_name":              msg.FromName,
-		"sent_at":                msg.SentAt.Format(time.RFC3339),
+		"sent_at":                msg.SentAt.Format(time.RFC3339Nano),
 		"size_estimate":          msg.SizeEstimate,
 		"has_attachments":        msg.HasAttachments,
 		"attachment_count":       msg.AttachmentCount,

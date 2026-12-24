@@ -2591,11 +2591,7 @@ func (s *Server) handleCLISearch(w http.ResponseWriter, r *http.Request) {
 		results = results[:limit]
 	}
 	if includeSnippet || grouped != nil {
-		snippet := store.MessageSearchSnippet
-		if grouped != nil {
-			snippet = store.ConversationSearchSnippet
-		}
-		metadata, err := s.searchMetadata(r.Context(), resultIDs(results), parsed, snippet)
+		metadata, err := s.searchMetadata(r.Context(), resultIDs(results), parsed, true)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "search_failed", err.Error())
 			return

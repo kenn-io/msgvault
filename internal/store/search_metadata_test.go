@@ -10,7 +10,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/search"
-	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -27,7 +26,7 @@ func TestSearchMetadataUsesIndexAndAttachments(t *testing.T) {
 	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET attachment_count = 3 WHERE id = ?`), id)
 	require.NoError(err)
 	emptyID := f.NewMessage().WithSubject("Empty").Create(t, f.Store)
-	metadata, err := f.Store.GetSearchMetadata(t.Context(), []int64{id, emptyID, -1}, search.Parse("needle"), store.MessageSearchSnippet)
+	metadata, err := f.Store.GetSearchMetadata(t.Context(), []int64{id, emptyID, -1}, search.Parse("needle"), true)
 	require.NoError(err)
 	assert.NotContains(metadata, int64(-1))
 	require.Contains(metadata, emptyID)
@@ -49,7 +48,7 @@ func TestSearchMetadataUsesIndexAndAttachments(t *testing.T) {
 		previousLogger := slog.Default()
 		slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn})))
 		t.Cleanup(func() { slog.SetDefault(previousLogger) })
-		metadata, err = f.Store.GetSearchMetadata(t.Context(), []int64{id}, search.Parse("needle"), store.MessageSearchSnippet)
+		metadata, err = f.Store.GetSearchMetadata(t.Context(), []int64{id}, search.Parse("needle"), true)
 		require.NoError(err)
 		assert.Equal([]string{"plan.pdf", "budget.csv"}, metadata[id].AttachmentNames)
 		assert.Equal(3, metadata[id].AttachmentCount)
@@ -68,7 +67,7 @@ func TestSearchMetadataSkipsUnnamedAttachments(t *testing.T) {
 	require.NoError(err)
 	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET attachment_count = 2 WHERE id = ?`), id)
 	require.NoError(err)
-	metadata, err := f.Store.GetSearchMetadata(t.Context(), []int64{id}, nil, store.NoSearchSnippet)
+	metadata, err := f.Store.GetSearchMetadata(t.Context(), []int64{id}, nil, false)
 	require.NoError(err)
 	assert.Equal([]string{}, metadata[id].AttachmentNames)
 	assert.Equal(2, metadata[id].AttachmentCount)
@@ -97,34 +96,10 @@ func TestSearchMetadataORExcerpts(t *testing.T) {
 	require.NoError(err)
 	require.EqualValues(4, total)
 	require.Len(messages, 4)
-	metadata, err := f.Store.GetSearchMetadata(t.Context(), ids, q, store.MessageSearchSnippet)
+	metadata, err := f.Store.GetSearchMetadata(t.Context(), ids, q, true)
 	require.NoError(err)
 	assert.Contains(metadata[ids[0]].MatchSnippet, "alpha beta")
 	assert.Contains(metadata[ids[1]].MatchSnippet, "gamma delta")
 	assert.Empty(metadata[ids[2]].MatchSnippet, "matching one term of a conjunction is not a text match")
 	assert.Contains(metadata[ids[3]].MatchSnippet, "projection meeting")
-}
-
-func TestSearchMetadataConversationExcerpts(t *testing.T) {
-	f := storetest.New(t)
-	if f.Store.IsPostgreSQL() {
-		t.Skip("match excerpts use SQLite FTS5")
-	}
-	id := f.NewMessage().WithSubject("Budget").Create(t, f.Store)
-	// A rebuilt envelope may contain a merged Bcc alias in the To column.
-	require.NoError(t, f.Store.UpsertFTS(id, "Budget", "project details", "author@example.com", "private@example.com", ""))
-	for _, tc := range []struct {
-		mode          store.SearchSnippetMode
-		term, excerpt string
-	}{
-		{store.MessageSearchSnippet, "author", "author@example.com"},
-		{store.ConversationSearchSnippet, "private", ""},
-		{store.ConversationSearchSnippet, "private project", "project details"},
-		{store.ConversationSearchSnippet, "budget", "Budget"},
-	} {
-		metadata, err := f.Store.GetSearchMetadata(t.Context(), []int64{id}, search.Parse(tc.term), tc.mode)
-		require.NoError(t, err)
-		require.Contains(t, metadata, id)
-		assert.Equal(t, tc.excerpt, metadata[id].MatchSnippet, tc.term)
-	}
 }

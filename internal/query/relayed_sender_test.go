@@ -65,7 +65,7 @@ func TestRelayedSenderViews(t *testing.T) {
 				requirements.NoError(err)
 				requirements.Len(page.Conversations, 1)
 				// The merged author and the unnamed author share an envelope.
-				assertions.Equal([]string{"notifications@github.com", "notifications@github.com"}, page.Conversations[0].Participants)
+				assertions.Equal([]string{"notifications@github.com", "notifications@github.com", "old@old.test"}, page.Conversations[0].Participants)
 			} else {
 				b := NewTestDataBuilder(t)
 				b.AddSource("reader@example.test")

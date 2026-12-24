@@ -3745,11 +3745,11 @@ components:
     ConversationHit:
       additionalProperties: true
       properties:
-        matched_count:
-          format: int64
-          type: integer
         message:
           $ref: "#/components/schemas/CLIQueryMessageSummary"
+        message_count:
+          format: int64
+          type: integer
         newest_match_at:
           format: date-time
           type: string
@@ -3760,7 +3760,7 @@ components:
       required:
         - message
         - newest_match_at
-        - matched_count
+        - message_count
         - participants
       type: object
     ConversationParticipant:

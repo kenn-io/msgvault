@@ -21,13 +21,13 @@ func conversationTestHits() []query.ConversationHit {
 			Snippet:       "stored snippet",
 			MatchSnippet:  "Revised estimate " + strings.Repeat("details ", 30),
 			NewestMatchAt: time.Date(2026, 11, 12, 0, 0, 0, 0, time.UTC),
-			MatchedCount:  4242,
+			MessageCount:  4242,
 			Participants:  []string{"Alice " + strings.Repeat("Longname", 6), "Sam", "bob@example.com"},
 		},
 		{
 			ID:           5,
 			Snippet:      "Tomorrow at noon",
-			MatchedCount: 31337,
+			MessageCount: 31337,
 			Participants: []string{"Carol"},
 		},
 	}
@@ -47,14 +47,14 @@ func TestConversationSearchTable(t *testing.T) {
 	require.NoError(t, writeConversationSearchTableWidth(&out, hits, 80))
 	lines := strings.Split(out.String(), "\n")
 	require.GreaterOrEqual(t, len(lines), 6)
-	assert.Equal(t, []string{"ID", "DATE", "WITH", "SUBJECT", "MATCHES", "STATE", "SNIPPET"}, strings.Fields(lines[0]))
+	assert.Equal(t, []string{"ID", "DATE", "WITH", "SUBJECT", "MESSAGES", "STATE", "SNIPPET"}, strings.Fields(lines[0]))
 	assertTableColumn(t, lines[0], "ID", lines[2], "9001")
 	assertTableColumn(t, lines[0], "DATE", lines[2], "2026-11-12")
-	assertTableColumn(t, lines[0], "MATCHES", lines[2], "4242")
+	assertTableColumn(t, lines[0], "MESSAGES", lines[2], "4242")
 	assertTableColumn(t, lines[0], "STATE", lines[2], "SENT")
 	assertTableColumn(t, lines[0], "DATE", lines[3], "undated")
 	assertTableColumn(t, lines[0], "SUBJECT", lines[3], "Lunch")
-	assertTableColumn(t, lines[0], "MATCHES", lines[3], "31337")
+	assertTableColumn(t, lines[0], "MESSAGES", lines[3], "31337")
 	assertTableColumn(t, lines[0], "STATE", lines[3], "DRAFT,TRASH")
 	assert.True(t, strings.HasSuffix(out.String(), "\n\nShowing 2 conversations\n"), "%q", out.String())
 }
@@ -78,7 +78,7 @@ func TestConversationSearchTableStripsTerminalControls(t *testing.T) {
 		ID:           1,
 		Subject:      "\x1b[31mRed\x1b[0m\nsubject",
 		MatchSnippet: "line one\n\x1b]0;title\x07line two",
-		MatchedCount: 1,
+		MessageCount: 1,
 		Participants: []string{"\x1b[1mAlice\x1b[0m", "Bob\tSmith"},
 	}}
 	var out bytes.Buffer

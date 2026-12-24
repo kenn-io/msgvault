@@ -174,15 +174,12 @@ type aggDimension struct {
 	whereExpr string // additional WHERE condition (e.g., key IS NOT NULL)
 }
 
-func eligibleDisplayNameExpr(id, value string) string {
-	return `CASE WHEN ` + store.FullParticipantNameWhere(id, value) + ` THEN NULLIF(TRIM(` + value + `), '') END`
-}
-
 // eligibleParticipantNameExpr applies conversation-policy eligibility to
 // every fallback stored on a shared participant row. A currently Full message
 // may share its participant with a Cold room whose roster supplied the name.
 func eligibleParticipantNameExpr(alias string) string {
-	displayName := eligibleDisplayNameExpr(alias+".id", alias+".display_name")
+	displayName := `CASE WHEN ` + store.FullParticipantNameWhere(alias+`.id`, alias+`.display_name`) +
+		` THEN NULLIF(TRIM(` + alias + `.display_name), '') END`
 	phone := `CASE WHEN ` + store.FullParticipantValueWhere(alias+`.id`, `'phone'`, alias+`.phone_number`) +
 		` THEN NULLIF(` + alias + `.phone_number, '') END`
 	email := `CASE WHEN ` + store.FullParticipantValueWhere(alias+`.id`, `'email'`, alias+`.email_address`) +
@@ -200,8 +197,8 @@ func eligibleSenderAddressSQL(mrAlias, participantAlias string) string {
 
 // eligibleSenderEmailExpr prefers a relayed author's envelope address, as
 // identityindex.RelayAddressSubquery does, and otherwise an eligible email.
-func eligibleSenderEmailExpr() string {
-	return `COALESCE(` + identityindex.RelayAddressSubquery("m.id", "message_recipients") + `, NULLIF(` + eligibleParticipantEmailExpr("p_sender") + `, ''), '')`
+func eligibleSenderEmailExpr(alias string) string {
+	return `COALESCE(` + identityindex.RelayAddressSubquery("m.id", "message_recipients") + `, NULLIF(` + eligibleParticipantEmailExpr(alias) + `, ''), '')`
 }
 
 // eligibleRecipientNameExpr keeps per-message names first while checking the
@@ -209,17 +206,15 @@ func eligibleSenderEmailExpr() string {
 // It follows recipientNameExpr's order: a relayed author's envelope address
 // precedes the participant's email, and a numeric X ID is the last label.
 func eligibleRecipientNameExpr(mrAlias, participantAlias string) string {
-	displayName := eligibleDisplayNameExpr(participantAlias+".id", participantAlias+".display_name")
-	email := `CASE WHEN ` + store.FullParticipantValueWhere(participantAlias+`.id`, `'email'`, participantAlias+`.email_address`) +
-		` THEN NULLIF(` + participantAlias + `.email_address, '') END`
-	return recipientNameWithFallbacks(mrAlias, participantAlias, displayName, email)
-}
-
-func recipientNameWithFallbacks(mrAlias, participantAlias, displayName, email string) string {
-	messageName := eligibleDisplayNameExpr(participantAlias+".id", mrAlias+".display_name")
+	messageName := `CASE WHEN ` + store.FullParticipantNameWhere(participantAlias+`.id`, mrAlias+`.display_name`) +
+		` THEN NULLIF(TRIM(` + mrAlias + `.display_name), '') END`
+	displayName := `CASE WHEN ` + store.FullParticipantNameWhere(participantAlias+`.id`, participantAlias+`.display_name`) +
+		` THEN NULLIF(TRIM(` + participantAlias + `.display_name), '') END`
 	phone := `CASE WHEN ` + store.FullParticipantValueWhere(participantAlias+`.id`, `'phone'`, participantAlias+`.phone_number`) +
 		` THEN NULLIF(` + participantAlias + `.phone_number, '') END`
 	relayed := `CASE WHEN ` + mrAlias + `.is_relayed THEN NULLIF(` + mrAlias + `.email_address, '') END`
+	email := `CASE WHEN ` + store.FullParticipantValueWhere(participantAlias+`.id`, `'email'`, participantAlias+`.email_address`) +
+		` THEN NULLIF(` + participantAlias + `.email_address, '') END`
 	return `COALESCE(` + messageName + `, ` + displayName + `, ` + phone + `, ` + relayed + `, ` + email + `, ` + identityindex.ParticipantIdentifierExpr(participantAlias, "") + `, '')`
 }
 
@@ -1259,7 +1254,7 @@ func (e *SQLiteEngine) ListMessages(ctx context.Context, filter MessageFilter) (
 		WHERE %s
 		ORDER BY %s
 		LIMIT ? OFFSET ?
-	`, eligibleSenderEmailExpr(), eligibleRecipientNameExpr("mr_from", "p_sender"), eligibleParticipantPhoneExpr("p_sender"), sqliteSenderJoin, filterJoins, whereClause, orderBy)
+	`, eligibleSenderEmailExpr("p_sender"), eligibleRecipientNameExpr("mr_from", "p_sender"), eligibleParticipantPhoneExpr("p_sender"), sqliteSenderJoin, filterJoins, whereClause, orderBy)
 
 	args = append(args, limit, offset)
 
@@ -1405,7 +1400,7 @@ func (e *SQLiteEngine) fetchMessageSummariesByIDsInto(
 		%s
 		LEFT JOIN conversations conv ON conv.id = m.conversation_id
 		WHERE m.id IN (%s) AND %s
-	`, eligibleSenderEmailExpr(), eligibleRecipientNameExpr("mr_from", "p_sender"), eligibleParticipantPhoneExpr("p_sender"), sqliteSenderJoin, strings.Join(placeholders, ","), store.LiveMessagesWhere("m", true)+" AND "+store.FullMessageWhere("m"))
+	`, eligibleSenderEmailExpr("p_sender"), eligibleRecipientNameExpr("mr_from", "p_sender"), eligibleParticipantPhoneExpr("p_sender"), sqliteSenderJoin, strings.Join(placeholders, ","), store.LiveMessagesWhere("m", true)+" AND "+store.FullMessageWhere("m"))
 
 	rows, err := e.queryContext(ctx, q, args...)
 	if err != nil {
@@ -2883,10 +2878,7 @@ func (e *SQLiteEngine) executeSearchQuery(ctx context.Context, conditions []stri
 	// one row per message, preserving the page's size and order.
 	page, args := e.pageIDs(pageSource, whereClause, newestFirstOrder, args, limit, offset)
 	query := searchPageSQL(page)
-	return e.readSearchResults(ctx, query, args)
-}
 
-func (e *SQLiteEngine) readSearchResults(ctx context.Context, query string, args []any) ([]MessageSummary, error) {
 	rows, err := e.queryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("search messages: %w", err)
@@ -2966,10 +2958,6 @@ func (e *SQLiteEngine) pageIDs(joins, where, orderBy string, args []any, limit, 
 }
 
 func searchPageSQL(page string) string {
-	return searchResultsSQLWithSender(page, eligibleSenderEmailExpr(), eligibleRecipientNameExpr("mr_from", "p_sender"))
-}
-
-func searchResultsSQLWithSender(page, senderEmail, senderName string) string {
 	return fmt.Sprintf(`
 		SELECT
 			m.id,
@@ -2995,7 +2983,7 @@ func searchResultsSQLWithSender(page, senderEmail, senderName string) string {
 		%s
 		LEFT JOIN conversations conv ON conv.id = m.conversation_id
 		ORDER BY m.sent_at DESC NULLS LAST, m.id DESC
-	`, senderEmail, senderName, eligibleParticipantPhoneExpr("p_sender"), page, sqliteSenderJoin)
+	`, eligibleSenderEmailExpr("p_sender"), eligibleRecipientNameExpr("mr_from", "p_sender"), eligibleParticipantPhoneExpr("p_sender"), page, sqliteSenderJoin)
 }
 
 // MergeFilterIntoQuery combines a MessageFilter context with a search.Query.

@@ -19,7 +19,7 @@ func TestConversationSearchPlanScansFTSOnce(t *testing.T) {
 	conditions, args, join := e.buildSearchQueryParts(t.Context(), q)
 	rank, args := e.conversationRank(t.Context(), join, q.TextTerms, args, false)
 	const limit, offset = 2, 0
-	sql := e.conversationSearchSQL(join, strings.Join(conditions, " AND "), rank, "")
+	sql := e.conversationSearchSQL(join, strings.Join(conditions, " AND "), rank, "m.deleted_at IS NULL")
 	plan := dbtest.ExplainQueryPlan(t, e.db, sql, append(args, limit+1, offset, limit, limit)...)
 	assert.Equal(t, 1, strings.Count(plan, "SCAN fts VIRTUAL TABLE INDEX"))
 }
@@ -65,7 +65,7 @@ func BenchmarkConversationSearch(b *testing.B) {
 				result, err := e.SearchConversations(b.Context(), q, 50, offset)
 				require.NoError(b, err)
 				require.Len(b, result.Conversations, 50)
-				require.Equal(b, []int64{50000, 10}[offset], result.Conversations[0].MatchedCount)
+				require.Equal(b, []int64{50000, 10}[offset], result.Conversations[0].MessageCount)
 			}
 		})
 	}
@@ -75,6 +75,9 @@ func TestConversationSearchParticipantIdentities(t *testing.T) {
 	t.Parallel()
 	env := newTestEnv(t)
 	addMultiAuthorMessage(t.Context(), env, "Authors")
+	authors := env.AddConversation(dbtest.ConversationOpts{})
+	_, err := env.DB.ExecContext(t.Context(), "UPDATE messages SET conversation_id=? WHERE subject='Authors'", authors)
+	require.NoError(t, err)
 	result, err := env.Engine.SearchConversations(t.Context(), search.Parse("from:author-b@example.com"), 1, 0)
 	require.NoError(t, err)
 	require.Len(t, result.Conversations, 1)
@@ -95,9 +98,10 @@ func TestConversationSearchParticipantIdentities(t *testing.T) {
 		actors = append(actors, env.AddParticipant(dbtest.ParticipantOpts{DisplayName: new("Alex")}))
 	}
 	hidden := env.AddParticipant(dbtest.ParticipantOpts{Email: new("hidden@example.org")})
-	first := env.AddMessage(dbtest.MessageOpts{Subject: "Committee", ToIDs: actors, BccIDs: []int64{hidden}})
+	committee := env.AddConversation(dbtest.ConversationOpts{})
+	first := env.AddMessage(dbtest.MessageOpts{ConversationID: committee, Subject: "Committee", ToIDs: actors, BccIDs: []int64{hidden}})
 	env.SetRecipientName(first, actors[0], "Former name")
-	second := env.AddMessage(dbtest.MessageOpts{Subject: "Committee", CcIDs: []int64{actors[0]}})
+	second := env.AddMessage(dbtest.MessageOpts{ConversationID: committee, Subject: "Committee", CcIDs: []int64{actors[0]}})
 	env.SetRecipientName(second, actors[0], "New name")
 	fallback := env.AddParticipant(dbtest.ParticipantOpts{Email: new("fallback@example.org")})
 	_, err = env.DB.ExecContext(t.Context(), "UPDATE messages SET sender_id=? WHERE id=?", fallback, second)
@@ -106,6 +110,6 @@ func TestConversationSearchParticipantIdentities(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, result.Conversations, 1)
 	hit := result.Conversations[0]
-	assert.Equal(t, int64(2), hit.MatchedCount)
+	assert.Equal(t, int64(2), hit.MessageCount)
 	assert.Equal(t, []string{"fallback@example.org", "Alex", "Alex"}, hit.Participants)
 }

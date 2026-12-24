@@ -366,7 +366,7 @@ type GmailIDsResponse struct {
 type ConversationHit struct {
 	Message       query.MessageSummary `json:"message"`
 	NewestMatchAt time.Time            `json:"newest_match_at"`
-	MatchedCount  int64                `json:"matched_count"`
+	MessageCount  int64                `json:"message_count"`
 	Participants  []string             `json:"participants"`
 }
 
@@ -1774,7 +1774,7 @@ func (s *Server) executeHybridSearch(
 	for _, m := range summaries {
 		byID[m.ID] = m
 	}
-	metadata, err := s.searchMetadata(reqCtx, hitIDs, nil, store.NoSearchSnippet)
+	metadata, err := s.searchMetadata(reqCtx, hitIDs, nil, false)
 	if err != nil {
 		hydrationDiag := SearchPhaseDiagnostics{
 			Phase:            "hydration",
@@ -4905,7 +4905,7 @@ func representatives(hits []query.ConversationHit) []query.MessageSummary {
 func conversationHits(hits []query.ConversationHit, masked []query.MessageSummary) []ConversationHit {
 	rows := make([]ConversationHit, len(hits))
 	for i, hit := range hits {
-		rows[i] = ConversationHit{Message: masked[i], NewestMatchAt: hit.NewestMatchAt, MatchedCount: hit.MatchedCount, Participants: hit.Participants}
+		rows[i] = ConversationHit{Message: masked[i], NewestMatchAt: hit.NewestMatchAt, MessageCount: hit.MessageCount, Participants: hit.Participants}
 	}
 	return rows
 }

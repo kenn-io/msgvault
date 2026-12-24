@@ -10239,7 +10239,7 @@ type reindexBeforeExcerptStore struct {
 	*store.Store
 }
 
-func (s reindexBeforeExcerptStore) GetSearchMetadata(ctx context.Context, ids []int64, q *search.Query, snippet store.SearchSnippetMode) (map[int64]store.SearchMetadata, error) {
+func (s reindexBeforeExcerptStore) GetSearchMetadata(ctx context.Context, ids []int64, q *search.Query, snippet bool) (map[int64]store.SearchMetadata, error) {
 	// Simulate a sync updating the index after ranking but before excerpt lookup.
 	if err := s.UpsertFTSContext(store.WithoutReadSnapshotContext(ctx), ids[0], "Budget", "revised project", "", "", ""); err != nil {
 		return nil, err
@@ -10307,7 +10307,7 @@ func TestConversationSearchHTTP(t *testing.T) {
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &page))
 		require.Len(t, page.Conversations, 1)
 		hit := page.Conversations[0]
-		assert.Equal(t, int64(1), hit.MatchedCount)
+		assert.Equal(t, int64(1), hit.MessageCount)
 		assert.True(t, page.HasMore)
 		last := doGet(ctx, srv, path+"&group_by=conversation&limit=1&offset=1")
 		require.Equal(t, http.StatusOK, last.Code, last.Body.String())

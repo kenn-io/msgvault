@@ -761,7 +761,7 @@ type searchMessageItem struct {
 // the legacy and semantic schemas on their original message item types.
 type conversationFields struct {
 	NewestMatchAt string   `json:"newest_match_at,omitzero"`
-	MatchedCount  int64    `json:"matched_count,omitzero"`
+	MessageCount  int64    `json:"message_count,omitzero"`
 	Participants  []string `json:"participants,omitzero"`
 }
 
@@ -956,7 +956,7 @@ func (h *handlers) searchMessageBodies(ctx context.Context, req toolRequest) (*t
 			item.MessageSummary = hit.MessageSummary
 			// An undated group still has a timestamp, unlike an ungrouped row.
 			item.NewestMatchAt = hit.NewestMatchAt.Format(time.RFC3339Nano)
-			item.MatchedCount, item.Participants = hit.MatchedCount, hit.Participants
+			item.MessageCount, item.Participants = hit.MessageCount, hit.Participants
 		} else {
 			item.MessageSummary = result.Messages[i]
 		}

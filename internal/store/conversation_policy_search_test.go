@@ -129,7 +129,7 @@ func TestConversationPolicySearchDefaultAndIncludeCold(t *testing.T) {
 	// Hybrid search hydrates a returned Cold semantic hit with no lexical query;
 	// it must keep its attachments.
 	requirements.NoError(s.UpsertAttachment(t.Context(), ids["cold"], "cold-plan.pdf", "application/pdf", "synthetic", "", 10))
-	metadata, err := s.GetSearchMetadata(t.Context(), []int64{ids["full"], ids["cold"]}, nil, store.NoSearchSnippet)
+	metadata, err := s.GetSearchMetadata(t.Context(), []int64{ids["full"], ids["cold"]}, nil, false)
 	requirements.NoError(err)
 	requirements.Contains(metadata, ids["cold"])
 	assertions.Equal([]string{"cold-plan.pdf"}, metadata[ids["cold"]].AttachmentNames)

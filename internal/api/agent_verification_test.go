@@ -670,12 +670,7 @@ func TestConversationSearchAgentScopeAndMasking(t *testing.T) {
 			require.Len(t, response.Conversations, 1)
 			hit := response.Conversations[0]
 			assert.Equal(t, id, hit.Message.ID)
-			if strings.Contains(path, "/fast") {
-				// Only the older subject matches metadata. Both bodies match.
-				assert.Equal(t, int64(1), hit.MatchedCount)
-			} else {
-				assert.Equal(t, int64(2), hit.MatchedCount)
-			}
+			assert.Equal(t, int64(2), hit.MessageCount)
 			assert.Equal(t, verification.Masked, hit.Message.Subject)
 			assert.Equal(t, verification.Masked, hit.Message.Snippet)
 			assert.Equal(t, verification.Masked, hit.Message.MatchSnippet)

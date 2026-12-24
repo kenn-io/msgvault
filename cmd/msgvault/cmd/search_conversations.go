@@ -16,14 +16,14 @@ func writeConversationSearchTable(out io.Writer, hits []query.ConversationHit) e
 
 // writeConversationSearchTableWidth renders one row per conversation as
 //
-//	ID  DATE  WITH  SUBJECT  MATCHES  [STATE]  SNIPPET
+//	ID  DATE  WITH  SUBJECT  MESSAGES  [STATE]  SNIPPET
 //
 // where STATE appears only when a displayed message carries a system label
 // (see searchTableStates), and ends with a blank line and the conversation count. WITH lists the
-// senders and To/Cc recipients of the matching messages, so it is not headed
+// senders and To/Cc recipients of the conversation, so it is not headed
 // FROM. Columns 2 and 3 are the flexible ones in writeSearchTable and clip to
 // at least 4 and 7 cells, so their headers must not be wider than that.
-// MATCHES and STATE are fixed and SNIPPET shrinks. Width 0 means the writer is not a
+// MESSAGES and STATE are fixed and SNIPPET shrinks. Width 0 means the writer is not a
 // terminal and every cell stays complete.
 func writeConversationSearchTableWidth(out io.Writer, hits []query.ConversationHit, width int) error {
 	if len(hits) == 0 {
@@ -32,7 +32,7 @@ func writeConversationSearchTableWidth(out io.Writer, hits []query.ConversationH
 		}
 		return nil
 	}
-	headers := []string{"ID", "DATE", "WITH", "SUBJECT", "MATCHES"}
+	headers := []string{"ID", "DATE", "WITH", "SUBJECT", "MESSAGES"}
 	// The displayed message's labels keep a draft from reading as a sent reply.
 	states := searchTableStates(len(hits), func(i int) []string { return hits[i].Labels })
 	if states != nil {
@@ -54,7 +54,7 @@ func writeConversationSearchTableWidth(out io.Writer, hits []query.ConversationH
 			{text: date},
 			{text: normalizeSearchTableText(strings.Join(hit.Participants, ", "))},
 			{text: summaryTableText(hit.Subject, hit.ConversationTitle, hit.Snippet)},
-			{text: strconv.FormatInt(hit.MatchedCount, 10)},
+			{text: strconv.FormatInt(hit.MessageCount, 10)},
 		}
 		if states != nil {
 			row = append(row, searchTableCell{text: states[i]})

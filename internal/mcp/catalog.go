@@ -615,7 +615,7 @@ const (
 const searchMirroredFilesDoc = "For mirrored file content use search_media when available."
 
 func conversationProperty() *jsonschema.Schema {
-	return stringSchema("Page by newest_match_at. Open the best match via list_thread(id). matched_count and participants (senders, To, Cc) cover matches only.", "conversation")
+	return stringSchema("Page by newest_match_at. Open the best match via list_thread(id). message_count and participants (senders, To, Cc) cover the whole visible conversation.", "conversation")
 }
 
 func searchMetadataDefinition(_ *handlers) toolDefinition {
