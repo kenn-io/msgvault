@@ -308,7 +308,7 @@ each saved value can change after the sweep:
 
 | State | Meaning |
 |---|---|
-| `current` | The saved value is still in the profile. |
+| `current` | The saved value is still in the profile, or the job the sweep ended is still ended as the sweep left it. |
 | `superseded` | The saved value has since been replaced or retired. |
 | `unavailable` | The saved row is gone or belongs to another person, or someone edited the job's details in place. |
 
@@ -316,7 +316,9 @@ For a superseded value, `show` names the attempt or owner edit that replaced
 it when the archive identifies one. For attributes, it also gives the new
 value. When a sweep replaces or retires an attribute, `replaced` gives the old
 value. If more than one row could be the match, `show` reports none of them.
-It doesn't report old or new values for jobs.
+It doesn't report old or new values for jobs. `replaced` is left out when a
+sweep didn't replace anything, and reads as unknown when the earlier value can't
+be traced.
 
 For evidence from archived messages, `show` withholds the excerpt and reports
 the evidence as unsupported in any of these cases:

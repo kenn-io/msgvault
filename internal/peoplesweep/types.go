@@ -374,6 +374,7 @@ type AttemptChanges struct {
 type AttemptTarget struct {
 	personfacts.TargetRef `json:",inline"`
 
+	Name            string            `json:"-"` // field name for text output
 	OtherAttemptIDs []string          `json:"other_attempt_ids,omitempty"`
 	Decisions       []AttemptDecision `json:"decisions"`
 }

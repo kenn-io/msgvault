@@ -404,7 +404,11 @@ func (s *Store) appendSweepGenerationTx(ctx context.Context, tx *loggedTx, out *
 			return err
 		}
 		if len(out.Targets) == firstTarget || out.Targets[len(out.Targets)-1].TargetRef != d.Target {
-			out.Targets = append(out.Targets, peoplesweep.AttemptTarget{TargetRef: d.Target, OtherAttemptIDs: others})
+			name, err := s.personSweepTargetNameTx(ctx, tx, d.Target)
+			if err != nil {
+				return err
+			}
+			out.Targets = append(out.Targets, peoplesweep.AttemptTarget{TargetRef: d.Target, Name: name, OtherAttemptIDs: others})
 		}
 		target := &out.Targets[len(out.Targets)-1]
 		target.Decisions = append(target.Decisions, decision)
@@ -423,6 +427,20 @@ func (s *Store) appendSweepGenerationTx(ctx context.Context, tx *loggedTx, out *
 	return nil
 }
 
+func (s *Store) personSweepTargetNameTx(ctx context.Context, tx *loggedTx, target personfacts.TargetRef) (string, error) {
+	if target.Kind == personfacts.TargetEmployment {
+		return "Employment", nil
+	}
+	definition, err := s.getAttributeDefinitionByUniversalID(ctx, tx, target.Key, false)
+	if errors.Is(err, ErrAttributeDefinitionNotFound) {
+		return "Removed field", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("read sweep field name: %w", err)
+	}
+	return definition.Label, nil
+}
+
 const personSweepDecisionsSQL = personFactDecisionSelect + `
 		WHERE d.person_id = ? AND r.generation_id = ?
 		ORDER BY r.target_kind, r.target_key, r.target_revision, COALESCE(c.claim_key, ''), d.id`
@@ -431,7 +449,6 @@ func (s *Store) personSweepDecisionTx(ctx context.Context, tx *loggedTx, personI
 	out := peoplesweep.AttemptDecision{
 		NormalizedValue: d.NormalizedClaimValue, ClaimKey: d.ClaimKey, Value: d.ClaimValue, Action: d.Action, Reason: d.Reason,
 		Outcome: d.Outcome, CompetingClaimKey: d.CompetingClaimKey,
-		ReplacedReason: "no_predecessor_link",
 	}
 	if d.Projection != nil {
 		out.Projection = &peoplesweep.AttemptProjection{
@@ -495,8 +512,14 @@ func (s *Store) appendSweepEvidenceTx(ctx context.Context, tx *loggedTx, out *pe
 
 func (s *Store) readPersonSweepProjectionTx(ctx context.Context, tx *loggedTx, personID int64, decisionKey string, out *peoplesweep.AttemptDecision) error {
 	p := out.Projection
+	retired := out.Outcome != nil && *out.Outcome == personfacts.OutcomeValueRetired
+	sourceRef := personFactDecisionSourceRefPrefix + decisionKey
 	switch p.Kind {
 	case "person_attribute":
+		// Retiring always takes a value away, even when its row can no longer be read.
+		if retired {
+			out.ReplacedReason = "no_predecessor_link"
+		}
 		row, err := s.attributeValueByIDTx(ctx, tx, personAttributeOwner, p.RowID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
@@ -510,7 +533,7 @@ func (s *Store) readPersonSweepProjectionTx(ctx context.Context, tx *loggedTx, p
 		p.State = "current"
 		if row.SupersededAt != nil {
 			p.State = "superseded"
-			next, err := s.sweepNeighborTx(ctx, tx, row, true)
+			next, _, err := s.sweepNeighborTx(ctx, tx, row, true)
 			if err != nil {
 				return err
 			}
@@ -526,11 +549,15 @@ func (s *Store) readPersonSweepProjectionTx(ctx context.Context, tx *loggedTx, p
 			}
 		}
 		previous := row
-		if out.Outcome == nil || *out.Outcome != personfacts.OutcomeValueRetired {
-			if row.SourceRef == nil || *row.SourceRef != personFactDecisionSourceRefPrefix+decisionKey {
+		if !retired {
+			if row.SourceRef == nil || *row.SourceRef != sourceRef {
 				return nil
 			}
-			previous, err = s.sweepNeighborTx(ctx, tx, row, false)
+			var ambiguous bool
+			previous, ambiguous, err = s.sweepNeighborTx(ctx, tx, row, false)
+			if ambiguous {
+				out.ReplacedReason = "no_predecessor_link"
+			}
 			if err != nil || previous == nil {
 				return err
 			}
@@ -551,7 +578,7 @@ func (s *Store) readPersonSweepProjectionTx(ctx context.Context, tx *loggedTx, p
 		if row.PersonID != personID {
 			return nil
 		}
-		if row.SourceRef == nil || *row.SourceRef != personFactDecisionSourceRefPrefix+decisionKey {
+		if row.SourceRef == nil || *row.SourceRef != sourceRef {
 			p.State = "superseded"
 			return sweepSuccessorTx(ctx, tx, personID, row.SourceRef, row.Source, p)
 		}
@@ -561,37 +588,70 @@ func (s *Store) readPersonSweepProjectionTx(ctx context.Context, tx *loggedTx, p
 			if err := json.Unmarshal([]byte(out.NormalizedValue), &claim); err != nil {
 				return err
 			}
+			endDate := storeEmploymentPartialDate(claim.EndDate)
+			if retired {
+				// Ending the job added an end date its claim doesn't state.
+				activeFrom, err := personSweepActiveFromTx(ctx, tx, personID, decisionKey)
+				if err != nil {
+					return err
+				}
+				written := personFactRetirementEndDate(activeFrom, row.StartDate)
+				endDate = &written
+			}
 			if claim.Title != personFactStringValue(row.Title) || claim.Role != personFactStringValue(row.Role) ||
 				claim.Department != personFactStringValue(row.Department) || claim.Location != personFactStringValue(row.Location) ||
 				!reflect.DeepEqual(storeEmploymentPartialDate(claim.StartDate), row.StartDate) ||
-				!reflect.DeepEqual(storeEmploymentPartialDate(claim.EndDate), row.EndDate) {
+				!reflect.DeepEqual(endDate, row.EndDate) {
 				return nil
 			}
 		}
 		p.State = "current"
+		// A job written more than once was corrected in place, and jobs keep no earlier values.
+		if !retired && row.Revision > 1 {
+			out.ReplacedReason = "no_predecessor_link"
+		}
 	}
 	return nil
 }
 
+// personSweepActiveFromTx returns when a decision's claim took effect.
+func personSweepActiveFromTx(ctx context.Context, tx *loggedTx, personID int64, decisionKey string) (time.Time, error) {
+	var validFrom nullableTimestamp
+	var resolvedAt requiredTimestamp
+	if err := tx.QueryRowContext(ctx, `SELECT c.valid_from, r.resolved_at FROM person_fact_decisions d
+		JOIN person_fact_resolutions r ON r.id = d.resolution_id
+		JOIN person_fact_claims c ON c.id = d.claim_id
+		WHERE d.person_id = ? AND d.decision_key = ?`, personID, decisionKey).Scan(&validFrom, &resolvedAt); err != nil {
+		return time.Time{}, fmt.Errorf("read sweep decision effective time: %w", err)
+	}
+	if validFrom.Valid {
+		return validFrom.Time.UTC(), nil
+	}
+	return resolvedAt.Time.UTC(), nil
+}
+
 // Match both ends of the same write in the database, without converting
-// timestamps. Multiple matches cannot establish a unique replacement.
-func (s *Store) sweepNeighborTx(ctx context.Context, tx *loggedTx, row *attributeValueRow, successor bool) (*attributeValueRow, error) {
+// timestamps. Multiple matches cannot establish a unique replacement and are
+// reported as ambiguous.
+func (s *Store) sweepNeighborTx(ctx context.Context, tx *loggedTx, row *attributeValueRow, successor bool) (*attributeValueRow, bool, error) {
 	link := "v.superseded_at = base.created_at AND v.id < base.id"
 	if successor {
 		link = "v.created_at = base.superseded_at AND v.id > base.id"
 	}
-	var id int64
-	err := tx.QueryRowContext(ctx, `SELECT MIN(v.id) FROM person_attribute_values base
+	var count int
+	var id sql.NullInt64
+	err := tx.QueryRowContext(ctx, `SELECT COUNT(*), MIN(v.id) FROM person_attribute_values base
 		JOIN person_attribute_values v ON v.person_id = base.person_id AND v.definition_id = base.definition_id
 		AND v.ordinal = base.ordinal AND `+link+`
-		WHERE base.id = ? HAVING COUNT(*) = 1`, row.ID).Scan(&id)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
+		WHERE base.id = ?`, row.ID).Scan(&count, &id)
 	if err != nil {
-		return nil, fmt.Errorf("find adjacent sweep attribute: %w", err)
+		return nil, false, fmt.Errorf("find adjacent sweep attribute: %w", err)
 	}
-	return s.attributeValueByIDTx(ctx, tx, personAttributeOwner, id)
+	if count != 1 {
+		return nil, count > 1, nil
+	}
+	neighbor, err := s.attributeValueByIDTx(ctx, tx, personAttributeOwner, id.Int64)
+	return neighbor, false, err
 }
 
 func sweepSuccessorTx(ctx context.Context, tx *loggedTx, personID int64, ref *string, source Provenance, p *peoplesweep.AttemptProjection) error {

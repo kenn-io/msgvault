@@ -525,7 +525,7 @@ func writePersonSweepChanges(w io.Writer, a *peoplesweep.AttemptChanges) error {
 		b.WriteByte('\n')
 	}
 	for _, target := range a.Targets {
-		fmt.Fprintf(&b, "\n%s:%s%s\n", clean(string(target.Kind)), clean(target.Key), attribution(target.OtherAttemptIDs))
+		fmt.Fprintf(&b, "\n%s%s\n", clean(target.Name), attribution(target.OtherAttemptIDs))
 		for _, d := range target.Decisions {
 			outcome := "not recorded"
 			if d.Outcome != nil {
@@ -555,9 +555,10 @@ func writePersonSweepChanges(w io.Writer, a *peoplesweep.AttemptChanges) error {
 				}
 				b.WriteByte('\n')
 			}
-			if d.ReplacedReason != "" {
-				fmt.Fprintf(&b, "    replaced: unknown (%s)\n", strings.ReplaceAll(d.ReplacedReason, "_", " "))
-			} else {
+			switch {
+			case d.ReplacedReason != "":
+				b.WriteString("    replaced: unknown (the earlier value can't be traced)\n")
+			case d.Replaced != "":
 				fmt.Fprintf(&b, "    replaced: %s\n", clean(d.Replaced))
 			}
 			for _, e := range d.Evidence {

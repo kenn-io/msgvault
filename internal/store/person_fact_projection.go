@@ -2542,13 +2542,7 @@ func (s *Store) projectEmploymentFactTx(
 			}
 			return retractEmploymentProjectionTx(ctx, tx, current)
 		}
-		endDate := PartialDate{
-			Year: new(plan.ActiveFrom.Year()), Month: new(int(plan.ActiveFrom.Month())),
-			Day: new(plan.ActiveFrom.Day()),
-		}
-		if current.StartDate != nil && CompareAtSharedPrecision(endDate, *current.StartDate) < 0 {
-			endDate = *current.StartDate
-		}
+		endDate := personFactRetirementEndDate(plan.ActiveFrom, current.StartDate)
 		ended, err := s.endEmploymentProjectionTx(
 			ctx, tx, current, endDate, source, sourceRef, confidence)
 		if err != nil {
@@ -2656,6 +2650,17 @@ func (s *Store) projectEmploymentFactTx(
 	default:
 		return nil, fmt.Errorf("unsupported employment projection operation %q", plan.Operation)
 	}
+}
+
+// personFactRetirementEndDate is the end date a sweep writes when it ends a job.
+func personFactRetirementEndDate(activeFrom time.Time, start *PartialDate) PartialDate {
+	endDate := PartialDate{
+		Year: new(activeFrom.Year()), Month: new(int(activeFrom.Month())), Day: new(activeFrom.Day()),
+	}
+	if start != nil && CompareAtSharedPrecision(endDate, *start) < 0 {
+		return *start
+	}
+	return endDate
 }
 
 func (s *Store) loadMatchingPersonFactEmploymentProjectionTx(
