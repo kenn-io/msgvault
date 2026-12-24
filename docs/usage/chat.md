@@ -59,8 +59,8 @@ tomorrow?” or “Would this meeting double-book me?”
   Google Calendars.
 - `list_calendar_events` lists synced and imported events. If your archive has
   only imported `.ics` files, you won't see the live calendar tools.
-- `calendar_create` books an appointment. If no calendar write tool is listed,
-  this session can't change events.
+- `calendar_create` books an appointment. If the full tool list has no calendar
+  write tool, this session can't change events.
 
 Use `list_calendar_events` with RFC3339 `from` and `to` bounds to list archived calendar occurrences (from synced Google, Microsoft 365/Outlook.com, and CalDAV calendars, imported `.ics` files, and email invitations) without contacting an upstream provider. To read linked notes, pass an occurrence's `ref` to `get_meeting_record` if it's listed. Delegated grants need `calendar.event.read` to list events and `message.read` to read linked notes, and see only granted sources. Without `verification.read`, subjects and attendee fields carrying verification codes (including codes identified from the event description or inherited series) are masked while unrelated meeting titles stay visible.
 
@@ -405,7 +405,7 @@ requests it.
 
 With optional write flags off, the default stdio `tools/list` response budget
 (including output schemas) is capped in tests at 327,385 bytes for an mbox-only
-archive and 392,483 bytes with every family available.
+archive and 392,522 bytes with every family available.
 
 ### Claude Desktop configuration
 

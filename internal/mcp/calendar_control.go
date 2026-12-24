@@ -38,7 +38,7 @@ func calendarToolGranted(name string, permissions []string) bool {
 	return true
 }
 
-const calendarWriteGuide = " If no calendar write tool is listed, this session can't set up, schedule, reschedule, or cancel appointments or meetings; see https://msgvault.io/docs/usage/chat/#calendar-control."
+const calendarWriteGuide = " If the full tool list has no calendar write tool, this session can't set up, schedule, reschedule, or cancel appointments or meetings; see https://msgvault.io/docs/usage/chat/#calendar-control."
 
 var calendarSearchTerms = map[string][]string{
 	ToolListCalendarEvents: {"archived", "occurrences"},
