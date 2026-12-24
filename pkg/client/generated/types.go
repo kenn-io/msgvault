@@ -16655,6 +16655,15 @@ func (r RemoveResult) Validate() error {
 	return errors
 }
 
+type RenameRequest struct {
+	Name    string `json:"name" validate:"required"`
+	NewName string `json:"new_name" validate:"required"`
+}
+
+func (r RenameRequest) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(r))
+}
+
 type Result struct {
 	Blockers        []string `json:"blockers" validate:"required"`
 	CandidateID     int64    `json:"candidate_id"`

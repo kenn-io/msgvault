@@ -867,11 +867,11 @@ func TestGetCLIStats_Success(t *testing.T) {
 func TestGetCLISearchRejectsUnsupportedRelevance(t *testing.T) {
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, "/api/v1/health", r.URL.Path)
-		writeJSONResponse(t, w, map[string]any{"status": "ok", "api_schema_version": "5.145.0"})
+		writeJSONResponse(t, w, map[string]any{"status": "ok", "api_schema_version": "5.146.0"})
 	}))
 	defer srv.Close()
 	_, err := newTestStore(srv, "key").GetCLISearch(t.Context(), CLISearchRequest{Query: "plan", Sort: "relevance"})
-	require.ErrorContains(t, err, "5.146.0")
+	require.ErrorContains(t, err, "5.147.0")
 }
 
 func TestGetCLISearch_Success(t *testing.T) {
@@ -1177,9 +1177,17 @@ func TestCLICollectionMutations(t *testing.T) {
 				http.Error(w, "bad create request", http.StatusBadRequest)
 				return
 			}
-			assert.Equal(collectionName, req.Name, "create name")
+			assert.Equal("..", req.Name, "create name")
 			assert.Equal([]string{"alice@example.com", "bob@example.com"}, req.Accounts, "create accounts")
-			_, _ = w.Write([]byte(`{"name":"Team/One","source_count":2}`))
+			_, _ = w.Write([]byte(`{"name":"..","source_count":2}`))
+		case r.Method == http.MethodPatch && r.RequestURI == "/api/v1/cli/collections":
+			var req CLICollectionRenameRequest
+			if !assert.NoError(json.NewDecoder(r.Body).Decode(&req), "decode rename request") {
+				http.Error(w, "bad rename request", http.StatusBadRequest)
+				return
+			}
+			assert.Equal(CLICollectionRenameRequest{Name: "..", NewName: collectionName}, req)
+			_, _ = w.Write([]byte(`{"name":"Team/One"}`))
 		case r.Method == http.MethodPatch && r.RequestURI == "/api/v1/cli/collections/Team%2FOne/sources":
 			var req CLICollectionSourcesRequest
 			if !assert.NoError(json.NewDecoder(r.Body).Decode(&req), "decode add request") {
@@ -1206,14 +1214,20 @@ func TestCLICollectionMutations(t *testing.T) {
 
 	s := newTestStore(srv, "key")
 	createResult, err := s.CreateCLICollection(t.Context(), CLICollectionCreateRequest{
-		Name:     collectionName,
+		Name:     "..",
 		Accounts: []string{"alice@example.com", "bob@example.com"},
 	})
 	require.NoError(
 		err, "CreateCLICollection")
 
-	assert.Equal(collectionName, createResult.Name, "create result name")
+	assert.Equal("..", createResult.Name, "create result name")
 	assert.Equal(2, createResult.SourceCount, "create source count")
+
+	renameResult, err := s.RenameCLICollection(t.Context(), CLICollectionRenameRequest{
+		Name: "..", NewName: collectionName,
+	})
+	require.NoError(err)
+	assert.Equal(collectionName, renameResult.Name)
 
 	addResult, err := s.AddCLICollectionSources(t.Context(), collectionName, CLICollectionSourcesRequest{
 		Accounts: []string{"alice@example.com"},
