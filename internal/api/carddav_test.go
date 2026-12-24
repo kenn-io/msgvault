@@ -1312,7 +1312,7 @@ func TestCardDAVMutationPendingErrorsHaveStable409Codes(t *testing.T) {
 		code    string
 		message string
 	}{
-		{name: "ambiguous resource", err: store.ErrCardDAVResourceAmbiguous, code: "carddav_resource_ambiguous", message: "This person has more than one address book card. If you merged people, split the merge that added each extra card (person's menu > History, or msgvault person merge-history <person-id>). Otherwise, delete the extra cards in your address book and sync. Then try again."},
+		{name: "ambiguous resource", err: store.ErrCardDAVResourceAmbiguous, code: "carddav_resource_ambiguous", message: "This person has more than one address book card. Open History in the person's menu, or run msgvault person merge-history <person-id>. Split each merge that added an extra card, there or with msgvault person split (see --help). If no merge is listed, delete the extra cards in your address book and sync. Then try again."},
 		{name: "conflict pending", err: carddav.ErrCardDAVConflictPending, code: "carddav_conflict_pending"},
 		{name: "publication pending", err: store.ErrCardDAVPublicationPending, code: "carddav_publication_pending"},
 		{name: "inference review required", err: store.ErrCardDAVInferenceReviewRequired, code: "carddav_inference_review_required"},
