@@ -58,26 +58,15 @@ func ParseGmailLabels(raw []byte) []string {
 }
 
 func gmailLabels(headers map[string][]string) []string {
-	readCSV := func(value string) ([]string, error) {
-		reader := csv.NewReader(strings.NewReader(value))
-		reader.TrimLeadingSpace = true
-		return reader.Read()
-	}
 	var result []string
 	for _, value := range headers["x-gmail-labels"] {
 		// Takeout can encode the entire CSV record as one or more MIME words.
-		decoded := decodeGmailLabels(value)
-		labels, err := readCSV(decoded)
+		value = gmailLineBreaks.Replace(decodeHeader(value))
+		reader := csv.NewReader(strings.NewReader(value))
+		reader.TrimLeadingSpace = true
+		labels, err := reader.Read()
 		if err != nil {
-			// A decoded bare quote can hide quoted fields in the original CSV.
-			if fields, err := readCSV(value); err == nil && strings.Contains(value, `"`) {
-				labels = fields
-				for i := range labels {
-					labels[i] = decodeGmailLabels(labels[i])
-				}
-			} else {
-				labels = strings.Split(decoded, ",")
-			}
+			labels = strings.Split(value, ",")
 		}
 		for _, label := range labels {
 			if label = strings.TrimSpace(textutil.ReplaceNUL(strings.ToValidUTF8(label, "\uFFFD"))); label != "" {
@@ -89,7 +78,3 @@ func gmailLabels(headers map[string][]string) []string {
 }
 
 var gmailLineBreaks = strings.NewReplacer("\r\n", " ", "\r", " ", "\n", " ")
-
-func decodeGmailLabels(value string) string {
-	return gmailLineBreaks.Replace(decodeHeader(value))
-}
