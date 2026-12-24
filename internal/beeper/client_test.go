@@ -455,3 +455,27 @@ func TestClientDoesNotSleepAfterFinalAttempt(t *testing.T) {
 		assert.Equal(3*time.Second, time.Since(start))
 	})
 }
+
+func TestClientStopsReadingLargeJSON(t *testing.T) {
+	for name, header := range map[string]string{"with length": "31", "without length": ""} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if header != "" {
+					w.Header().Set("Content-Length", header)
+				} else {
+					w.(http.Flusher).Flush() // chunked
+				}
+				_, _ = w.Write([]byte(`{"id":"1","text":"0123456789"}` + " "))
+			}))
+			defer srv.Close()
+			c := NewClient(srv.URL, testToken, 1000)
+			c.maxJSONBytes = 31
+			_, err := c.GetMessage(t.Context(), "!c:x", "1")
+			require.NoError(t, err)
+			c.maxJSONBytes = 30
+			_, err = c.GetMessage(t.Context(), "!c:x", "1")
+			require.ErrorIs(t, err, errResponseTooLarge)
+			require.NotErrorIs(t, err, ErrAssetTooLarge)
+		})
+	}
+}

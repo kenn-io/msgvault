@@ -569,3 +569,36 @@ func TestClientRetriesNetworkFailuresAndStopsOnCancel(t *testing.T) {
 		require.ErrorIs(err, context.Canceled)
 	})
 }
+
+func TestClientStopsWhenParticipantPagesRepeat(t *testing.T) {
+	requests := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			Query     string         `json:"query"`
+			Variables map[string]any `json:"variables"`
+		}
+		if !assert.NoError(t, json.UnmarshalRead(r.Body, &request)) {
+			return
+		}
+		if strings.Contains(request.Query, "callRecordings(") {
+			_, _ = fmt.Fprint(w, `{"data":{"callRecordings":{"edges":[{"node":{"id":"recording","calendarEventId":"event","calendarEvent":{"id":"event","startsAt":"2026-09-01T10:00:00Z"}}}],"pageInfo":{"hasNextPage":false}}}}`)
+			return
+		}
+		next := "a"
+		if request.Variables["after"] == "a" {
+			next = "b"
+		}
+		requests++
+		if requests > 3 { // A client that follows the pages again never ends.
+			http.Error(w, "stop", http.StatusForbidden)
+			return
+		}
+		_, _ = fmt.Fprintf(w, `{"data":{"calendarEventParticipants":{"edges":[],"pageInfo":{"hasNextPage":true,"endCursor":%q}}}}`, next)
+	}))
+	defer srv.Close()
+	client, err := NewClient(srv.URL, "repeat-example-key")
+	require.NoError(t, err)
+	client.limiter = rate.NewLimiter(rate.Inf, 1)
+	_, err = client.ListRecordings(t.Context(), epoch, "", 1)
+	require.ErrorContains(t, err, "repeats a page")
+}

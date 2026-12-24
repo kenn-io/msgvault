@@ -33,6 +33,20 @@ const defaultPageSize = 20
 const maxAttempts = 5
 const maxReportedGraphQLErrors = 3
 
+// maxPageParticipants bounds the participants of one page of recordings.
+const maxPageParticipants = 50_000
+
+// pageCursors finds a server that repeats a page, which would never end.
+type pageCursors map[string]bool
+
+func (seen pageCursors) next(cursor string) error {
+	if seen[cursor] {
+		return errors.New("twenty pagination repeats a page")
+	}
+	seen[cursor] = true
+	return nil
+}
+
 const recordingFields = `id title status applicationId createdAt updatedAt startedAt endedAt calendarEventId transcript summary { markdown } calendarEvent { ` + calendarFields + ` }`
 const calendarFields = `id title startsAt endsAt iCalUid`
 const participantFields = `id calendarEventId displayName handle isOrganizer`
@@ -487,6 +501,8 @@ func (c *Client) readParticipants(ctx context.Context, calendars map[string]*Cal
 	}
 	slices.Sort(ids)
 	var after string
+	seen := make(pageCursors)
+	participants := 0
 	for {
 		var cursor any
 		if after != "" {
@@ -499,6 +515,9 @@ func (c *Client) readParticipants(ctx context.Context, calendars map[string]*Cal
 		page, err := readConnection(data["calendarEventParticipants"], true, after)
 		if err != nil {
 			return err
+		}
+		if participants += len(page.Edges); participants > maxPageParticipants {
+			return fmt.Errorf("twenty calendar events have more than %d participants", maxPageParticipants)
 		}
 		for _, edge := range page.Edges {
 			var participant struct {
@@ -514,5 +533,8 @@ func (c *Client) readParticipants(ctx context.Context, calendars map[string]*Cal
 			return nil
 		}
 		after = page.PageInfo.EndCursor
+		if err := seen.next(after); err != nil {
+			return err
+		}
 	}
 }
