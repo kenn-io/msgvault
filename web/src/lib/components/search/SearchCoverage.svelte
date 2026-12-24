@@ -59,7 +59,7 @@
     flex-wrap: wrap;
     min-height: 28px;
     align-items: center;
-    gap: var(--space-3);
+    gap: var(--space-5) var(--space-3);
     color: var(--text-muted);
     font-size: var(--font-size-xs);
     font-variant-numeric: tabular-nums;
