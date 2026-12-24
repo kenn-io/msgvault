@@ -456,9 +456,17 @@ func TestGetMessageRawTransferDeadline(t *testing.T) {
 	}
 }
 
-func TestGetDraftAllowsSlowRawTransfer(t *testing.T) {
+func TestDraftAllowsSlowRawTransfer(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		client := newDeadlineClient(t, func(r *http.Request) (*http.Response, error) {
+			if r.Method != http.MethodGet {
+				select {
+				case <-r.Context().Done():
+					return nil, r.Context().Err()
+				case <-time.After(33 * time.Second):
+					return deadlineResponse(http.StatusOK, `{"id":"draft-1","message":{"id":"msg-1","threadId":"thread-1"}}`), nil
+				}
+			}
 			assert.Equal(t, "/gmail/v1/users/me/drafts/draft-1", r.URL.Path)
 			assert.Equal(t, "raw", r.URL.Query().Get("format"))
 			return &http.Response{
@@ -473,6 +481,10 @@ func TestGetDraftAllowsSlowRawTransfer(t *testing.T) {
 		draft, err := client.GetDraft(t.Context(), "draft-1")
 		require.NoError(t, err)
 		assert.Equal(t, []byte("test"), draft.Message.Raw)
+		_, err = client.CreateDraft(t.Context(), []byte("message"), "")
+		require.NoError(t, err)
+		_, err = client.UpdateDraft(t.Context(), "draft-1", []byte("message"), "")
+		require.NoError(t, err)
 	})
 }
 
@@ -617,21 +629,4 @@ func TestGmailErrorDetail(t *testing.T) {
 			assert.Equal(t, tc.want, gmailErrorDetail(header, []byte(tc.body)))
 		})
 	}
-}
-
-func TestDraftUploadDeadline(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		c := newDeadlineClient(t, func(r *http.Request) (*http.Response, error) {
-			select {
-			case <-r.Context().Done():
-				return nil, r.Context().Err()
-			case <-time.After(33 * time.Second):
-				return deadlineResponse(200, `{"id":"draft","message":{"id":"message","threadId":"thread"}}`), nil
-			}
-		})
-		_, err := c.CreateDraft(t.Context(), []byte("message"), "")
-		require.NoError(t, err)
-		_, err = c.UpdateDraft(t.Context(), "draft", []byte("message"), "")
-		require.NoError(t, err)
-	})
 }

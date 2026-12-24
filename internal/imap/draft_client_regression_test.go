@@ -418,8 +418,10 @@ func TestRichDraftFormattingMarkers(t *testing.T) {
 	require.Error(t, err)
 	_, err = editDraftHTML("<p>One</p>", "*One*", "*Two*")
 	require.Error(t, err)
-	_, err = editDraftHTML("<ul><li>pears</li></ul>", "- pears", "- pears\n- plums")
-	require.ErrorContains(t, err, "adding lines in or after a list item")
+	for _, edit := range []string{"- pears\n- plums", "- pears\nThanks"} {
+		_, err := editDraftHTML("<ul><li>pears</li></ul>", "- pears", edit)
+		require.ErrorContains(t, err, "adding lines in or after a list item", edit)
+	}
 }
 
 func TestRichDraftDeleteParagraph(t *testing.T) {
@@ -442,6 +444,8 @@ func TestRichDraftDeleteParagraph(t *testing.T) {
 		{`<p><a href="https://example.org">https://example.org</a></p><p>More</p>`, "https://example.org\nMore", "More", "<p>More</p>"},
 		{"<ul><li>One</li><li>Two</li></ul>", "- One\n- Two", "- Two", "<ul><li>Two</li></ul>"},
 		{"<table><tr><td><p>Hi</p></td></tr></table><p>More</p>", "Hi\nMore", "More", "<table><tr><td></td></tr></table><p>More</p>"},
+		{"<div>A</div><div>B</div><div><br></div><div>C</div>", "A\nB\n\nC", "A\n\nC", "<div>A</div><div><br></div><div>C</div>"},
+		{"Hi<br><b>drop me</b><br>Bye", "Hi\n*drop me*\nBye", "Hi\nBye", "Hi<br><b></b>Bye"},
 		{"A<br><br>B", "A\n\nB", "A\nB", "A<br>B"},
 	} {
 		got, err := editDraftHTML(tc.markup, tc.plain, tc.edit)
@@ -450,21 +454,4 @@ func TestRichDraftDeleteParagraph(t *testing.T) {
 	}
 	_, err := editDraftHTML("<div>Hi<img></div><p>More</p>", "Hi [image: logo]\nMore", "More")
 	require.ErrorContains(t, err, "mail client")
-}
-
-func TestRichDraftKeepBlankLine(t *testing.T) {
-	got, err := editDraftHTML("<div>A</div><div>B</div><div><br></div><div>C</div>", "A\nB\n\nC", "A\n\nC")
-	require.NoError(t, err)
-	require.Equal(t, "<div>A</div><div><br></div><div>C</div>", got)
-}
-
-func TestRichDraftDeleteBoldLine(t *testing.T) {
-	got, err := editDraftHTML("Hi<br><b>drop me</b><br>Bye", "Hi\n*drop me*\nBye", "Hi\nBye")
-	require.NoError(t, err)
-	require.Equal(t, "Hi<br><b></b>Bye", got)
-}
-
-func TestRichDraftSignOffAfterList(t *testing.T) {
-	_, err := editDraftHTML("<ul><li>pears</li></ul>", "- pears", "- pears\nThanks")
-	require.Error(t, err)
 }
