@@ -40,7 +40,7 @@ const (
 )
 
 type ExploreFilter struct {
-	Dimension string   `json:"dimension" enum:"source,participant,domain,message_type,kind,mailing_list,after,before,deletion,identity,account,inbox_state,read_state"`
+	Dimension string   `json:"dimension" enum:"source,participant,domain,message_type,kind,mailing_list,after,before,deletion,identity,account,inbox_state,read_state,conversation_scope"`
 	Values    []string `json:"values" minItems:"1"`
 }
 
@@ -380,6 +380,7 @@ func (s *Server) handleExploreWithScope(w http.ResponseWriter, r *http.Request, 
 		}
 	}
 	prepared.query.Search = searchSpec
+	prepared.query.CollectScopeCounts = savedViewScopeCollector(w, request.Cursor, searchSpec)
 	if scope != nil {
 		prepared.query.SentOnly = true
 		prepared.query.PersonInteractionsOnly = scope.Dimension == exploreFilterParticipant
@@ -652,8 +653,11 @@ func (s *Server) handleExploreGroups(w http.ResponseWriter, r *http.Request) {
 	}
 	groupingStarted := time.Now()
 	result, err := analyzer.ExploreGroups(r.Context(), query.ExploreGroupRequest{
-		Explore: query.ExploreRequest{Context: ctx, Search: searchSpec, SentOnly: request.SentOnly}, Dimension: string(dimension),
-		GroupKey: request.GroupKey, Timezone: request.Timezone, Sort: sortSpec,
+		Explore: query.ExploreRequest{
+			Context: ctx, Search: searchSpec, SentOnly: request.SentOnly,
+			CollectScopeCounts: savedViewScopeCollector(w, request.Cursor, searchSpec),
+		},
+		Dimension: string(dimension), GroupKey: request.GroupKey, Timezone: request.Timezone, Sort: sortSpec,
 		Page: query.PageSpec{Limit: request.Limit, Offset: offset},
 	})
 	addExploreTiming(w, "grouping", time.Since(groupingStarted))
@@ -1172,12 +1176,17 @@ func exploreContext(filters []ExploreFilter) (query.Context, error) {
 				return result, err
 			}
 			result.AccountScopes = append(result.AccountScopes, scope)
+		case explorecatalog.FilterConversationScope:
+			result.ConversationScope, err = explorecatalog.ParseConversationScope(filter.Values)
+			if err != nil {
+				return result, err
+			}
 		case exploreFilterSource:
 			ids := make([]int64, len(filter.Values))
 			for i, value := range filter.Values {
-				id, err := strconv.ParseInt(value, 10, 64)
-				if err != nil || id < 1 {
-					return result, fmt.Errorf("filter dimension %q requires positive integer IDs", filter.Dimension)
+				id, _, _, err := store.ParseAccountFilterValue(exploreFilterSource, value)
+				if err != nil {
+					return result, err
 				}
 				ids[i] = id
 			}
@@ -1623,26 +1632,9 @@ func (s *Server) resolveExploreSearchWith(
 	}, "", true
 }
 
-// applyLexicalFilterPushdown narrows the parsed search query with the
-// request filters the candidate resolvers evaluate natively — source,
-// message_type, mailing_list, after, and before — so the bounded candidate
-// cap applies
-// to the filtered population instead of truncating it before the filters
-// run. Both resolvers share it: the lexical resolver pushes the narrowed
-// query into SQLite FTS5, and the vector resolver builds its backend
-// filter from the narrowed query so semantic and hybrid candidates obey
-// identical intersection semantics. Participant, domain, and deletion
-// filters stay DuckDB-side: they need junction or derived data the
-// resolvers do not model, and re-applying every filter analytically keeps
-// deferred dimensions correct (pushdown only shrinks the candidate set,
-// never widens results).
-//
-// Pushed dimensions intersect with any equivalent operator already present
-// in the query text (in:, message_type:, list:, after:, before:). The candidate
-// set therefore never grows beyond what the parsed query alone would match. The
-// returned bool is false when such an intersection is empty, meaning the
-// combined predicate can match no messages and the resolver should skip
-// the index entirely.
+// applyLexicalFilterPushdown intersects supported filters with query operators
+// before the lexical and vector candidate caps. All filters still apply in
+// the analytical query. An empty intersection lets us skip the index.
 func applyLexicalFilterPushdown(parsed *search.Query, filters query.Context) bool {
 	parsed.AccountScopes = append(parsed.AccountScopes, search.CloneAccountScopes(filters.AccountScopes)...)
 	if len(filters.SourceIDs) > 0 {
@@ -1657,6 +1649,7 @@ func applyLexicalFilterPushdown(parsed *search.Query, filters query.Context) boo
 			}
 		}
 	}
+	parsed.ConversationScope = filters.ConversationScope
 	if len(filters.MessageTypes) > 0 {
 		// The parser lowercases message_type: values and stored types are
 		// lowercase, so lowercased filter values intersect exactly.
@@ -2238,11 +2231,11 @@ func (s *Server) writeExploreUnavailable(
 // exploreAccountScope reads one account filter value: a virtual account key
 // from the account catalog, or an exact address matched on every source.
 func exploreAccountScope(value string) (search.AccountScope, error) {
-	if store.IsVirtualAccountKey(value) {
-		sourceID, address, unattributed, err := store.ParseVirtualAccountKey(value)
-		if err != nil {
-			return search.AccountScope{}, err
-		}
+	sourceID, address, unattributed, err := store.ParseAccountFilterValue(exploreFilterAccount, value)
+	if err != nil {
+		return search.AccountScope{}, err
+	}
+	if sourceID != 0 {
 		scope := search.AccountScope{SourceID: &sourceID, Unattributed: unattributed}
 		if !unattributed {
 			if address, err = search.ParseAccountAddress(address); err != nil {
@@ -2252,7 +2245,7 @@ func exploreAccountScope(value string) (search.AccountScope, error) {
 		}
 		return scope, nil
 	}
-	address, err := search.ParseAccountAddress(value)
+	address, err = search.ParseAccountAddress(address)
 	if err != nil {
 		return search.AccountScope{}, fmt.Errorf("account filter: %w", err)
 	}

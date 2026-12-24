@@ -73,9 +73,9 @@ var fields = map[string][]fieldSpec{
 	},
 }
 
-func extractRecord(name string, object map[string]any, context jsonldContext, source, visible guardSource, origin string) Record {
-	record := Record{Type: name, Source: "json_ld", Fields: map[string]Field{}}
-	for spec, raw := range fieldValues(object, name, context) {
+func extractRecord(item graphRecord, source, visible guardSource, origin string) Record {
+	record := Record{Type: item.name, Source: "json_ld", Fields: map[string]Field{}}
+	for spec, raw := range fieldValues(item) {
 		value, trust, valid := typedValue(raw, spec.kind)
 		field := Field{Trust: trust, Origin: origin}
 		backed := source.verify(value)
@@ -96,15 +96,15 @@ func extractRecord(name string, object map[string]any, context jsonldContext, so
 }
 
 // fieldValues yields each field the object supplies, with its raw value.
-func fieldValues(object map[string]any, name string, context jsonldContext) iter.Seq2[fieldSpec, any] {
+func fieldValues(item graphRecord) iter.Seq2[fieldSpec, any] {
 	return func(yield func(fieldSpec, any) bool) {
 		var amountPath string
-		for _, spec := range fields[name] {
+		for _, spec := range fields[item.name] {
 			// A top-level amount takes the top-level currency before a nested one.
 			if spec.name == "currency" && amountPath == "price" {
 				spec.paths = "priceCurrency|" + spec.paths
 			}
-			raw, path := atPath(object, spec, context)
+			raw, path := atPath(item, spec)
 			if spec.name == "amount" {
 				amountPath = path
 			}
@@ -117,9 +117,9 @@ func fieldValues(object map[string]any, name string, context jsonldContext) iter
 
 // atPath returns the first valid value and its path, else the last invalid one.
 // The path is empty when the object has none of them.
-func atPath(object map[string]any, spec fieldSpec, context jsonldContext) (raw any, from string) {
+func atPath(item graphRecord, spec fieldSpec) (raw any, from string) {
 	for path := range strings.SplitSeq(spec.paths, "|") {
-		value, found := lookupPath(object, path, context)
+		value, found := lookupPath(item, path)
 		if !found {
 			continue
 		}
@@ -134,9 +134,10 @@ func atPath(object map[string]any, spec fieldSpec, context jsonldContext) (raw a
 	return raw, from
 }
 
-func lookupPath(object map[string]any, path string, context jsonldContext) (any, bool) {
-	var value any = object
-	for key := range strings.SplitSeq(path, ".") {
+func lookupPath(item graphRecord, path string) (any, bool) {
+	var value any = item.object
+	context := item.context
+	for i, key := range strings.Split(path, ".") {
 		m, ok := value.(map[string]any)
 		if !ok {
 			return nil, false
@@ -144,6 +145,11 @@ func lookupPath(object map[string]any, path string, context jsonldContext) (any,
 		context = objectContext(m, context)
 		if context == contextUnsupported {
 			return nil, false
+		}
+		// Resolve references reached through properties, never the record itself.
+		// Inline data stays authoritative and cycles cannot extend the path.
+		if id, ref := m["@id"].(string); i > 0 && ref && isReference(m) {
+			m = item.graph[id]
 		}
 		value, ok = m[key]
 		if !ok {

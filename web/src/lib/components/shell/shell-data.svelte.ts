@@ -52,10 +52,10 @@ export class ShellData {
     this.jobs = new JobsStore(client, operations);
   }
 
-  /** Jobs and the duplicate count poll while visible; saved views refresh on entry, focus, and writes. */
+  /** Jobs, saved views, deletions, and the duplicate count poll while visible. */
   start(): void {
     this.#timer = setInterval(() => {
-      if (typeof document === 'undefined' || document.visibilityState === 'visible') { void this.jobs.refresh(); void this.refreshDuplicates(); }
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') { void this.jobs.refresh(); void this.refresh(); }
     }, REFRESH_MS);
   }
 
