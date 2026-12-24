@@ -35,7 +35,7 @@ func TestMergeSourcesRepairsLiveRoster(t *testing.T) {
 				imp, st := newHandlerTestImporter(t, f)
 				t.Cleanup(func() { require.NoError(st.Close()) })
 				provider := f.Handler()
-				imp.client.http.Transport = beepertest.HandlerTransport(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				imp.client.HTTPClient.Transport = beepertest.HandlerTransport(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					if r.URL.Path == "/v1/accounts/signal" {
 						w.Header().Set("Content-Type", "application/json")
 						_, _ = w.Write([]byte(`{"accountID":"signal","bridge":{"type":"signal"},"status":"connected"}`))

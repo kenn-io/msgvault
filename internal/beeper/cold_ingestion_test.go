@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
+	"go.kenn.io/msgvault/internal/beeper/desktop"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -158,7 +159,7 @@ func TestImporterColdPolicyNewRoomBeforeObservations(t *testing.T) {
 	requirements.NoError(err)
 	_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER observe_first_insert BEFORE INSERT ON messages BEGIN SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM conversation_policy WHERE conversation_id=NEW.conversation_id AND effective_tier='cold') THEN RAISE(ABORT,'first insert exposed pending room') END; END`)
 	requirements.NoError(err)
-	_, err = NewImporter(st, NewClient(srv.URL, beepertest.Token, 10000)).Import(t.Context(), ImportOptions{AccountID: "signal", NoMedia: true})
+	_, err = NewImporter(st, desktop.NewClient(srv.URL, beepertest.Token, 10000)).Import(t.Context(), ImportOptions{AccountID: "signal", NoMedia: true})
 	requirements.ErrorContains(err, "partial Beeper sync")
 	assert.Equal(t, conversationpolicy.Cold, coldPolicyTier(t, st, ch.ID))
 	var observations, inserted int
@@ -197,7 +198,7 @@ func TestImporterColdPolicyLateNotFoundDoesNotRestoreRoute(t *testing.T) {
 	// own message's promotion can make it Full and replay its route.
 	_, err := st.ConfigureConversationPolicy(t.Context(), conversationpolicy.RecommendedSettings(), time.Now())
 	requirements.NoError(err)
-	_, err = NewImporter(st, NewClient(server.URL, beepertest.Token, 10000)).Import(t.Context(), ImportOptions{AccountID: "signal", NoMedia: true})
+	_, err = NewImporter(st, desktop.NewClient(server.URL, beepertest.Token, 10000)).Import(t.Context(), ImportOptions{AccountID: "signal", NoMedia: true})
 	requirements.ErrorContains(err, "partial Beeper sync")
 	rows, err := st.ListConversationPolicies(t.Context())
 	requirements.NoError(err)
@@ -225,7 +226,7 @@ func coldPolicyImporter(t *testing.T, f *beepertest.Server) (*Importer, *store.S
 	// Turn classification on so a large room needs activity to stay full.
 	_, err := st.ConfigureConversationPolicy(t.Context(), conversationpolicy.RecommendedSettings(), time.Now())
 	require.NoError(t, err)
-	return NewImporter(st, NewClient(srv.URL, beepertest.Token, 10000)), st, srv.Close
+	return NewImporter(st, desktop.NewClient(srv.URL, beepertest.Token, 10000)), st, srv.Close
 }
 
 func assertColdPolicyAccountScope(t *testing.T, st *store.Store, sourceType, providerID string) {

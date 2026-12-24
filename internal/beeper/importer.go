@@ -17,6 +17,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/beeper/bridge"
+	"go.kenn.io/msgvault/internal/beeper/desktop"
 	"go.kenn.io/msgvault/internal/beeper/wire"
 	"go.kenn.io/msgvault/internal/rederive"
 	"go.kenn.io/msgvault/internal/store"
@@ -193,7 +194,7 @@ func (cc *chatScope) ownsMessage(m *wire.Message) bool {
 // Import run covers one Beeper account (= one msgvault source).
 type Importer struct {
 	store  *store.Store
-	client *Client
+	client *desktop.Client
 	// mediaFailures caches retryable attachment failures for one sync run. The
 	// incremental and reconcile passes can both persist the same message.
 	mediaFailures map[mediaAttemptKey]store.AttachmentRef
@@ -209,7 +210,7 @@ type Importer struct {
 }
 
 // NewImporter creates an Importer backed by the given store and Beeper client.
-func NewImporter(s *store.Store, c *Client) *Importer {
+func NewImporter(s *store.Store, c *desktop.Client) *Importer {
 	return &Importer{
 		store:   s,
 		client:  c,
@@ -716,7 +717,7 @@ func (imp *Importer) listMessagesPage(ctx context.Context, opts ImportOptions, c
 	policy.Multiplier = 4
 	page, err := backoff.Retry(requestCtx, func() (*wire.ListMessagesOutput, error) {
 		page, err := imp.client.ListMessagesPage(requestCtx, chatID, cursor, direction)
-		if err != nil && (errors.Is(err, ErrNotFound) || errors.Is(err, errPermanentResponse) || requestCtx.Err() != nil) {
+		if err != nil && (errors.Is(err, desktop.ErrNotFound) || errors.Is(err, desktop.ErrPermanentResponse) || requestCtx.Err() != nil) {
 			return page, backoff.Permanent(err)
 		}
 		return page, err
@@ -763,7 +764,7 @@ func (imp *Importer) markChatGone(ctx context.Context, sourceID int64, chatID st
 // runs), plus any chat whose backfill is unfinished even without new activity.
 // After an unfiltered listing, it also probes missing completed chats.
 func (imp *Importer) enumerateChats(ctx context.Context, syncID, sourceID int64, opts ImportOptions, state *SyncState, reconcileCutoff time.Time, tailScan bool, sum *ImportSummary) ([]chatVisit, error) {
-	params := SearchChatsParams{AccountID: opts.AccountID}
+	params := desktop.SearchChatsParams{AccountID: opts.AccountID}
 	activityCutoff := chatActivityCutoff(opts, state, reconcileCutoff)
 	if !tailScan {
 		params.LastActivityAfter = activityCutoff
@@ -885,7 +886,7 @@ func (imp *Importer) enumerateChats(ctx context.Context, syncID, sourceID int64,
 			sum.Stopped = true
 			return chats, nil
 		}
-		if errors.Is(gerr, ErrNotFound) {
+		if errors.Is(gerr, desktop.ErrNotFound) {
 			// The chat no longer exists in Beeper (left/deleted); there is
 			// nothing more to fetch. Mark it complete so it stops pinning the
 			// discovery watermark; the archived messages are kept.
@@ -1471,7 +1472,7 @@ func (imp *Importer) refreshConversationPolicyAndRoster(ctx context.Context, sou
 // proof for the chat was written before its messages were read, so a chat
 // Beeper reports missing must not keep that proof. Its archived messages stay.
 func (imp *Importer) recordChatFetchError(ctx context.Context, cc *chatScope, sum *ImportSummary, err error) error {
-	if errors.Is(err, ErrNotFound) {
+	if errors.Is(err, desktop.ErrNotFound) {
 		if ierr := imp.store.InvalidateConversationMessagingRouteEvidence(ctx, cc.convID); ierr != nil {
 			return fmt.Errorf("invalidate route evidence for missing Beeper chat %q: %w", cc.chatID, ierr)
 		}
@@ -1829,7 +1830,7 @@ func (imp *Importer) backfillChat(ctx context.Context, cc *chatScope, state *Syn
 				continue
 			}
 			newItems++
-			if !insertFloor.IsZero() && !m.Timestamp.IsZero() && m.Timestamp.Before(insertFloor.Add(-archivedSampleTolerance)) {
+			if !insertFloor.IsZero() && !m.Timestamp.IsZero() && m.Timestamp.Before(insertFloor.Add(-desktop.ArchivedSampleTolerance)) {
 				sawPastInsertFloor = true
 			}
 			if !cc.ownsMessage(m) {
@@ -2263,7 +2264,7 @@ func (imp *Importer) refreshReactionTarget(ctx context.Context, cc *chatScope, m
 		sum.Stopped = true
 		return errRetryPage
 	}
-	if errors.Is(err, ErrNotFound) {
+	if errors.Is(err, desktop.ErrNotFound) {
 		imp.recordItem(cc.syncID, m.ID, "reaction", store.SyncRunItemStatusSkipped, "beeper_reaction_target_missing", err)
 		return nil
 	}
@@ -2512,8 +2513,8 @@ func (imp *Importer) tryReconnectInvalidatedMessage(
 	ts := m.Timestamp.UTC()
 	retiredRows, err := imp.store.FindInvalidatedBeeperMessagesInRange(
 		ctx, cc.sourceID, cc.convID,
-		ts.Add(-archivedSampleTolerance),
-		ts.Add(archivedSampleTolerance),
+		ts.Add(-desktop.ArchivedSampleTolerance),
+		ts.Add(desktop.ArchivedSampleTolerance),
 	)
 	if err != nil {
 		return 0, false, err
@@ -2537,7 +2538,7 @@ func (imp *Importer) tryReconnectInvalidatedMessage(
 		if diff < 0 {
 			diff = -diff
 		}
-		if diff > archivedSampleTolerance {
+		if diff > desktop.ArchivedSampleTolerance {
 			continue
 		}
 		archHasSender := strings.TrimSpace(ev.senderID) != "" || len(ev.senderBeeperIdentifiers) > 0
@@ -2640,7 +2641,7 @@ func (imp *Importer) tryReconnectInvalidatedMessage(
 const maxReconnectNeighborPages = 5
 
 // nearbyLiveMessagesForReconnect gathers persisted live messages around ts
-// (within ±2*archivedSampleTolerance) so tryReconnectInvalidatedMessage can
+// (within ±2*desktop.ArchivedSampleTolerance) so tryReconnectInvalidatedMessage can
 // verify bidirectional uniqueness across nearby live candidates without
 // letting whichever live message arrives first claim a shared archived row.
 // It returns complete=false if the page bound is reached before scanning past
@@ -2652,7 +2653,7 @@ func (imp *Importer) nearbyLiveMessagesForReconnect(
 	ts time.Time,
 	sum *ImportSummary,
 ) ([]wire.Message, bool, error) {
-	windowRadius := 2 * archivedSampleTolerance
+	windowRadius := 2 * desktop.ArchivedSampleTolerance
 	lo := ts.Add(-windowRadius)
 	hi := ts.Add(windowRadius)
 

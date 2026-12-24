@@ -1270,7 +1270,7 @@ func TestImportMediaUnavailableIsTerminal(t *testing.T) {
 
 	f := beepertest.New(t)
 	f.AddChat(mediaChat())
-	f.SetAssetError("mxc://beeper.local/photo1", http.StatusInternalServerError, expiredAssetBody)
+	f.SetAssetError("mxc://beeper.local/photo1", http.StatusInternalServerError, beepertest.ExpiredAssetBody)
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 
@@ -1508,7 +1508,7 @@ func TestBackfillMediaDefinitiveLossKeepsUnavailableRow(t *testing.T) {
 	})
 	addFillerMessages(ch, 5)
 	f.AddChat(ch)
-	f.SetAssetError("mxc://beeper.local/photo1", http.StatusInternalServerError, expiredAssetBody)
+	f.SetAssetError("mxc://beeper.local/photo1", http.StatusInternalServerError, beepertest.ExpiredAssetBody)
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 
@@ -1663,7 +1663,7 @@ func TestAssetNotFoundBecomesTerminalOnlyOnConfirmedRepeat(t *testing.T) {
 		f.SetAssetError(assetURL, http.StatusBadGateway, "Media not found")
 		imp, st, done := newTestImporter(t, f)
 		defer done()
-		imp.client.retryAfterMax = time.Millisecond
+		imp.client.RetryAfterMax = time.Millisecond
 		opts := mediaImportOptions(t)
 
 		_, err := imp.Import(t.Context(), opts)

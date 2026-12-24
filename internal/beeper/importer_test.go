@@ -15,6 +15,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/beeper/desktop"
 	"go.kenn.io/msgvault/internal/beeperidentity"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/store"
@@ -104,7 +105,7 @@ func newTestImporter(t *testing.T, f *beepertest.Server) (*Importer, *store.Stor
 	t.Helper()
 	srv := f.HTTPServer()
 	st := testutil.NewTestStore(t)
-	imp := NewImporter(st, NewClient(srv.URL, beepertest.Token, 10000))
+	imp := NewImporter(st, desktop.NewClient(srv.URL, beepertest.Token, 10000))
 	return imp, st, srv.Close
 }
 
@@ -177,8 +178,8 @@ func TestFailedReplyLinkIsRetried(t *testing.T) {
 func newHandlerTestImporter(t *testing.T, f *beepertest.Server) (*Importer, *store.Store) {
 	t.Helper()
 	st := testutil.NewTestStore(t)
-	client := NewClient("http://beeper.test", beepertest.Token, 10000)
-	client.http.Transport = beepertest.HandlerTransport(f.Handler())
+	client := desktop.NewClient("http://beeper.test", beepertest.Token, 10000)
+	client.HTTPClient.Transport = beepertest.HandlerTransport(f.Handler())
 	return NewImporter(st, client), st
 }
 
@@ -370,7 +371,7 @@ func TestQuietRosterRepairOfGoneChatLeavesNoFetchFailure(t *testing.T) {
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 	provider := f.Handler()
-	imp.client.http.Transport = beepertest.HandlerTransport(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	imp.client.HTTPClient.Transport = beepertest.HandlerTransport(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1/accounts/signal" {
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"accountID":"signal","bridge":{"type":"signal"},"status":"connected"}`))

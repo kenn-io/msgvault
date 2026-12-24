@@ -1,4 +1,4 @@
-package beeper
+package desktop
 
 import (
 	"context"
@@ -105,7 +105,7 @@ func TestSendMessageUnknownOutcome(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	client := NewClient("http://localhost", beepertest.Token, 1000)
-	client.http = &http.Client{Transport: failedSendTransport{}}
+	client.HTTPClient = &http.Client{Transport: failedSendTransport{}}
 	_, err := client.SendMessage(t.Context(), "chat", SendParams{Text: "hello"})
 	var failure *WriteError
 	require.ErrorAs(err, &failure)
@@ -200,8 +200,8 @@ func TestVerifyArchivedMessage(t *testing.T) {
 		delta          time.Duration
 		ok             bool
 	}{
-		{"match", "message", "chat", 0, true}, {"precision", "message", "chat", archivedSampleTolerance, true},
-		{"negative precision", "message", "chat", -archivedSampleTolerance, true},
+		{"match", "message", "chat", 0, true}, {"precision", "message", "chat", ArchivedSampleTolerance, true},
+		{"negative precision", "message", "chat", -ArchivedSampleTolerance, true},
 		{"timestamp", "message", "chat", time.Hour, false}, {"id", "other", "chat", 0, false}, {"chat", "message", "other", 0, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

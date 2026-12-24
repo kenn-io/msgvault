@@ -31,6 +31,7 @@ import (
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/attachmentstore"
 	"go.kenn.io/msgvault/internal/beeper"
+	"go.kenn.io/msgvault/internal/beeper/desktop"
 	"go.kenn.io/msgvault/internal/docbankmedia"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/store/packcatalog"
@@ -89,10 +90,10 @@ func importVoiceChat(t *testing.T, specs ...voiceSpec) *mediaWorld {
 		ch.LastActivity = ch.Msgs[len(ch.Msgs)-1].Timestamp
 	}
 	f.AddChat(ch)
-	desktop := f.HTTPServer()
+	desktopServer := f.HTTPServer()
 	st := testutil.NewTestStore(t)
-	imp := beeper.NewImporter(st, beeper.NewClient(desktop.URL, beepertest.Token, 10000))
-	t.Cleanup(desktop.Close)
+	imp := beeper.NewImporter(st, desktop.NewClient(desktopServer.URL, beepertest.Token, 10000))
+	t.Cleanup(desktopServer.Close)
 	dir := t.TempDir()
 	_, err := imp.Import(t.Context(), beeper.ImportOptions{AccountID: "signal", AttachmentsDir: dir})
 	require.NoError(t, err)

@@ -1,4 +1,4 @@
-package beeper
+package desktop
 
 import (
 	"bytes"
@@ -43,7 +43,7 @@ func (c *Client) SetDraft(ctx context.Context, chatID string, text *string) (*wi
 		}
 		body = encoded
 	}
-	data, err := c.writeOnce(ctx, http.MethodPatch, "/v1/chats/"+url.PathEscape(chatID), "application/json", bytes.NewReader(body), c.http.Timeout)
+	data, err := c.writeOnce(ctx, http.MethodPatch, "/v1/chats/"+url.PathEscape(chatID), "application/json", bytes.NewReader(body), c.HTTPClient.Timeout)
 	if err != nil {
 		return nil, err
 	}
@@ -72,7 +72,7 @@ func (c *Client) writeOnce(ctx context.Context, method, path, contentType string
 	req.Header.Set("Authorization", "Bearer "+tok)
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Content-Type", contentType)
-	writeClient := *c.http
+	writeClient := *c.HTTPClient
 	writeClient.Timeout = timeout
 	writeClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	resp, err := writeClient.Do(req)
@@ -89,7 +89,7 @@ func (c *Client) writeOnce(ctx context.Context, method, path, contentType string
 		return nil, failure
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return nil, &WriteError{Status: resp.StatusCode, Err: errPermanentResponse}
+		return nil, &WriteError{Status: resp.StatusCode, Err: ErrPermanentResponse}
 	}
 	return data, nil
 }

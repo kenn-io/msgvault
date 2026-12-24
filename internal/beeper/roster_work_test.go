@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/beeper/bridge"
+	"go.kenn.io/msgvault/internal/beeper/desktop"
 	"go.kenn.io/msgvault/internal/beeper/wire"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/store"
@@ -135,7 +136,7 @@ func TestTruncatedChangedListingDefersRoster(t *testing.T) {
 				chat.Participants[0]["fullName"] = "Changed"
 			}
 			f.Mu.Unlock()
-			listing, err := imp.client.SearchChats(t.Context(), SearchChatsParams{AccountID: "signal"})
+			listing, err := imp.client.SearchChats(t.Context(), desktop.SearchChatsParams{AccountID: "signal"})
 			require.NoError(err)
 			require.Len(listing.Items, 1)
 			_, complete, _, err := imp.ensureConversation(t.Context(), 0, sum.SourceID, &listing.Items[0], ImportOptions{AccountID: "signal", skipRoster: true, rosterState: state.RosterWork, routeAccount: &wire.Account{AccountID: "signal", Bridge: &wire.AccountBridge{Type: "signal"}, Status: "connected"}}, &ImportSummary{})

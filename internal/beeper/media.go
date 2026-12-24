@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
+	"go.kenn.io/msgvault/internal/beeper/desktop"
 	"go.kenn.io/msgvault/internal/beeper/wire"
 	"go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/mime"
@@ -275,7 +276,7 @@ func (imp *Importer) persistAttachments(ctx context.Context, syncID, messageID i
 		if err == nil && len(data) == 0 {
 			err = errors.New("empty asset response")
 		}
-		if errors.Is(err, ErrAssetTooLarge) {
+		if errors.Is(err, desktop.ErrAssetTooLarge) {
 			// The declared fileSize was absent or wrong; the capped reader
 			// caught it. Same outcome as the declared-size check above.
 			marker.Size = attachmentpolicy.OversizeMarkerSize(maxBytes, int64(marker.Size))
@@ -289,11 +290,11 @@ func (imp *Importer) persistAttachments(ctx context.Context, syncID, messageID i
 			refs = append(refs, marker)
 			sum.AttachmentsUnavailable++
 		}
-		if errors.Is(err, ErrAssetUnavailable) {
+		if errors.Is(err, desktop.ErrAssetUnavailable) {
 			markUnavailable()
 			continue
 		}
-		if errors.Is(err, ErrAssetNotFound) {
+		if errors.Is(err, desktop.ErrAssetNotFound) {
 			if isConfirmedAssetNotFound(previous, m.Timestamp, time.Now()) {
 				markUnavailable()
 				continue
@@ -391,7 +392,7 @@ func (imp *Importer) refreshChatContext(
 		return nil, err
 	}
 	chat, gerr := imp.client.GetChat(ctx, chatID)
-	if errors.Is(gerr, ErrNotFound) {
+	if errors.Is(gerr, desktop.ErrNotFound) {
 		return &chatRefresh{}, imp.store.MarkSourceConversationMessagingRouteGoneContext(ctx, sourceID, chatID)
 	}
 	if gerr != nil {
@@ -595,7 +596,7 @@ func (imp *Importer) BackfillMedia(ctx context.Context, opts ImportOptions) (*Im
 			continue
 		}
 		m, gerr := imp.client.GetMessage(ctx, item.ChatID, item.SourceMessageID)
-		if errors.Is(gerr, ErrNotFound) {
+		if errors.Is(gerr, desktop.ErrNotFound) {
 			// The source message is permanently gone; its pending media can
 			// never be fetched. Clear the markers — but keep the message's
 			// already-downloaded rows, which remain valid archived media.

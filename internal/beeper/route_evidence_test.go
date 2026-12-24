@@ -16,6 +16,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/beeper/desktop"
 	"go.kenn.io/msgvault/internal/beeper/wire"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -57,7 +58,7 @@ func TestImportMessagingRouteBridgeProof(t *testing.T) {
 			}))
 			t.Cleanup(srv.Close)
 			st := testutil.NewSQLiteTestStore(t)
-			imp := NewImporter(st, NewClient(srv.URL, beepertest.Token, 10000))
+			imp := NewImporter(st, desktop.NewClient(srv.URL, beepertest.Token, 10000))
 			_, err := imp.Import(t.Context(), ImportOptions{AccountID: "account-a", NoMedia: true})
 			requirements.NoError(err)
 			var peer int64
@@ -128,7 +129,7 @@ func TestCopySubsetPreservesImportedMessagingRouteFreshness(t *testing.T) {
 	requirements.NoError(err)
 	t.Cleanup(func() { requirements.NoError(source.Close()) })
 	requirements.NoError(source.InitSchema())
-	imp := NewImporter(source, NewClient(srv.URL, beepertest.Token, 10000))
+	imp := NewImporter(source, desktop.NewClient(srv.URL, beepertest.Token, 10000))
 	_, err = imp.Import(t.Context(), ImportOptions{AccountID: "account-a", NoMedia: true})
 	requirements.NoError(err)
 	account, err := source.GetSourceByTypeAndIdentifier(t.Context(), "beeper", "account-a")
@@ -167,7 +168,7 @@ func TestCopySubsetPreservesImportedMessagingRouteFreshness(t *testing.T) {
 	requirements.Len(aged.Routes.Items, 1)
 	requirements.Contains(aged.Routes.Items[0].Reasons, "source_stale")
 
-	resync := NewImporter(destination, NewClient(srv.URL, beepertest.Token, 10000))
+	resync := NewImporter(destination, desktop.NewClient(srv.URL, beepertest.Token, 10000))
 	f.SetMessageListFailure("!route:example.test", true)
 	_, err = resync.Import(t.Context(), ImportOptions{AccountID: "account-a", NoMedia: true})
 	var partial *PartialSyncError
@@ -268,7 +269,7 @@ func TestImportKeepsSourceRouteFailureForInvalidAccountMetadata(t *testing.T) {
 			requirements.Len(before.Routes.Items, 1)
 			assertions.Equal("archive_verified", before.Routes.Items[0].Status)
 
-			imp := NewImporter(st, NewClient(srv.URL, beepertest.Token, 10000))
+			imp := NewImporter(st, desktop.NewClient(srv.URL, beepertest.Token, 10000))
 			sum, err := imp.Import(t.Context(), ImportOptions{AccountID: "account-a", NoMedia: true})
 			requirements.NoError(err)
 			assertions.Zero(sum.ChatsProcessed, "the quiet archived chat was not revisited")
@@ -331,7 +332,7 @@ func TestImportAccountLookupCancellationInvalidatesMessagingRoutes(t *testing.T)
 		<-accountLookupStarted
 		cancel()
 	}()
-	imp := NewImporter(st, NewClient(srv.URL, beepertest.Token, 10000))
+	imp := NewImporter(st, desktop.NewClient(srv.URL, beepertest.Token, 10000))
 	_, err = imp.Import(ctx, ImportOptions{AccountID: "account-a", NoMedia: true})
 	requirements.ErrorIs(err, context.Canceled)
 	select {
@@ -396,7 +397,7 @@ func TestImportClearsSourceRouteFailureAfterAccountLookupRecovers(t *testing.T) 
 	}))
 	requirements.NoError(st.SetSourceMessagingRouteFailureContext(t.Context(), source.ID, "account_lookup_failed"))
 
-	imp := NewImporter(st, NewClient(srv.URL, beepertest.Token, 10000))
+	imp := NewImporter(st, desktop.NewClient(srv.URL, beepertest.Token, 10000))
 	_, err = imp.Import(t.Context(), ImportOptions{AccountID: "account-a", NoMedia: true})
 	requirements.NoError(err)
 
@@ -459,7 +460,7 @@ func TestImportMissingChatInvalidatesMessagingRoute(t *testing.T) {
 			sourcePath := filepath.Join(t.TempDir(), "msgvault.db")
 			originalStore := testutil.NewSQLiteTestStoreAt(t, sourcePath)
 			st := originalStore
-			imp := NewImporter(st, NewClient(srv.URL, beepertest.Token, 10000))
+			imp := NewImporter(st, desktop.NewClient(srv.URL, beepertest.Token, 10000))
 			first, err := imp.Import(t.Context(), ImportOptions{AccountID: "account-a", Limit: test.limit, NoMedia: true})
 			requirements.NoError(err)
 			assertions.Equal(int64(2), first.ChatsProcessed)
@@ -491,7 +492,7 @@ func TestImportMissingChatInvalidatesMessagingRoute(t *testing.T) {
 				requirements.NoError(err)
 				t.Cleanup(func() { requirements.NoError(subset.Close()) })
 				st = subset
-				imp = NewImporter(st, NewClient(srv.URL, beepertest.Token, 10000))
+				imp = NewImporter(st, desktop.NewClient(srv.URL, beepertest.Token, 10000))
 				var runs int
 				requirements.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM sync_runs`).Scan(&runs))
 				requirements.Zero(runs, "the copy has no cursor history to remember missing chats")
@@ -600,7 +601,7 @@ func TestImportUnfinishedChatFetchFailureInvalidatesMessagingRoute(t *testing.T)
 	t.Cleanup(srv.Close)
 
 	st := testutil.NewSQLiteTestStore(t)
-	imp := NewImporter(st, NewClient(srv.URL, beepertest.Token, 10000))
+	imp := NewImporter(st, desktop.NewClient(srv.URL, beepertest.Token, 10000))
 	first, err := imp.Import(t.Context(), ImportOptions{AccountID: "account-a", Limit: 1, NoMedia: true})
 	requirements.NoError(err)
 	assertions.Equal(int64(2), first.ChatsProcessed)
@@ -647,7 +648,7 @@ func TestEnumerateUnfinishedChatCanceledProbeInvalidatesMessagingRoute(t *testin
 func testEnumerateUnfinishedChatProbeInterruptionInvalidatesMessagingRoute(t *testing.T, cancelParent bool) {
 	t.Helper()
 	st := testutil.NewSQLiteTestStore(t)
-	client := NewClient("http://beeper.test", beepertest.Token, 10000)
+	client := desktop.NewClient("http://beeper.test", beepertest.Token, 10000)
 	imp := NewImporter(st, client)
 	synctest.Test(t, func(t *testing.T) {
 		assertions := assert.New(t)
@@ -690,7 +691,7 @@ func testEnumerateUnfinishedChatProbeInterruptionInvalidatesMessagingRoute(t *te
 			}
 			provider(w, r)
 		})
-		imp.client.http.Transport = beepertest.HandlerTransport(handler)
+		imp.client.HTTPClient.Transport = beepertest.HandlerTransport(handler)
 		source, err := st.GetOrCreateSource("beeper", "account-a")
 		requirements.NoError(err)
 		_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE sources SET last_sync_at=? WHERE id=?`), time.Now().UTC(), source.ID)
@@ -779,7 +780,7 @@ func TestMessagingRouteRefreshInvalidatesIncompleteRoster(t *testing.T) {
 	requirements.NoError(err)
 	_, err = st.DB().ExecContext(t.Context(), `UPDATE sources SET last_sync_at=CURRENT_TIMESTAMP WHERE id=?`, source.ID)
 	requirements.NoError(err)
-	imp := NewImporter(st, NewClient(srv.URL, beepertest.Token, 10000))
+	imp := NewImporter(st, desktop.NewClient(srv.URL, beepertest.Token, 10000))
 	opts := ImportOptions{AccountID: "account-a", routeAccount: &wire.Account{AccountID: "account-a", Bridge: &wire.AccountBridge{Type: "whatsapp"}, Status: "connected"}}
 	ch := &wire.Chat{ID: "!refresh:example.test", AccountID: "account-a", Type: "single"}
 	ch.Participants.Items = []wire.Participant{{ID: "@self:example.test", IsSelf: true}, {ID: "@avery:example.test", FullName: "Avery Example"}}
@@ -837,7 +838,7 @@ func TestUnfinishedChatRosterFetchInterruptionInvalidatesMessagingRoute(t *testi
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			st := testutil.NewSQLiteTestStore(t)
-			client := NewClient("http://beeper.test", beepertest.Token, 10000)
+			client := desktop.NewClient("http://beeper.test", beepertest.Token, 10000)
 			imp := NewImporter(st, client)
 			synctest.Test(t, func(t *testing.T) {
 				assertions := assert.New(t)
@@ -851,7 +852,7 @@ func TestUnfinishedChatRosterFetchInterruptionInvalidatesMessagingRoute(t *testi
 
 				f := beepertest.New(t)
 				f.AddChat(&beepertest.Chat{ID: "!roster-interruption:example.test", AccountID: "account-a", Type: "single", Participants: []map[string]any{{"id": "@self:example.test", "isSelf": true}, {"id": "@avery:example.test", "fullName": "Avery Example"}}})
-				imp.client.http.Transport = beepertest.HandlerTransport(f.Handler())
+				imp.client.HTTPClient.Transport = beepertest.HandlerTransport(f.Handler())
 				source, err := st.GetOrCreateSource("beeper", "account-a")
 				requirements.NoError(err)
 				_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE sources SET last_sync_at=? WHERE id=?`), time.Now().UTC(), source.ID)
@@ -877,7 +878,7 @@ func TestUnfinishedChatRosterFetchInterruptionInvalidatesMessagingRoute(t *testi
 				requirements.Len(before.Routes.Items, 1)
 				assertions.Equal("archive_verified", before.Routes.Items[0].Status, before.Routes.Items[0].Reasons)
 
-				imp.client.http.Transport = beepertest.HandlerTransport(handler)
+				imp.client.HTTPClient.Transport = beepertest.HandlerTransport(handler)
 				ch.Participants.HasMore = true
 				ch.Participants.Items = ch.Participants.Items[:1]
 				ctx := t.Context()
@@ -974,7 +975,7 @@ func TestMediaChatRefreshInvalidatesPriorRouteProof(t *testing.T) {
 
 			srv := f.HTTPServer()
 			t.Cleanup(srv.Close)
-			imp := NewImporter(st, NewClient(srv.URL, beepertest.Token, 10000))
+			imp := NewImporter(st, desktop.NewClient(srv.URL, beepertest.Token, 10000))
 			refresh, err := imp.refreshChatContext(t.Context(), 0, source.ID, conversationID, chatID, &ImportSummary{})
 			requirements.NoError(err)
 			requirements.NotNil(refresh)
@@ -1023,8 +1024,8 @@ func TestResumedTailScanSkipsChatsAlreadyConfirmedGone(t *testing.T) {
 		http.Error(w, `{"error":"not found"}`, http.StatusNotFound)
 	})
 	st := testutil.NewSQLiteTestStore(t)
-	client := NewClient("http://beeper.test", beepertest.Token, 10000)
-	client.http.Transport = beepertest.HandlerTransport(handler)
+	client := desktop.NewClient("http://beeper.test", beepertest.Token, 10000)
+	client.HTTPClient.Transport = beepertest.HandlerTransport(handler)
 	imp := NewImporter(st, client)
 	source, err := st.GetOrCreateSource("beeper", "account-a")
 	requirements.NoError(err)
@@ -1141,7 +1142,7 @@ func TestChatMissingDuringMessageFetchInvalidatesMessagingRoute(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	st := testutil.NewSQLiteTestStore(t)
-	imp := NewImporter(st, NewClient(srv.URL, beepertest.Token, 10000))
+	imp := NewImporter(st, desktop.NewClient(srv.URL, beepertest.Token, 10000))
 	_, err := imp.Import(t.Context(), ImportOptions{AccountID: "account-a", NoMedia: true})
 	requirements.NoError(err)
 	var peer int64
@@ -1208,7 +1209,7 @@ func TestScheduledImportSyncsChatsWhenAccountLookupIsThrottled(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	st := testutil.NewSQLiteTestStore(t)
-	imp := NewImporter(st, NewClient(srv.URL, beepertest.Token, 10000))
+	imp := NewImporter(st, desktop.NewClient(srv.URL, beepertest.Token, 10000))
 	sum, err := imp.Import(t.Context(), ImportOptions{
 		AccountID: "account-a", NoMedia: true, StopAt: time.Now().Add(time.Minute),
 	})
@@ -1274,7 +1275,7 @@ func TestReanchorRequiredKeepsRoutesUnresolved(t *testing.T) {
 			t.Cleanup(srv.Close)
 
 			st := testutil.NewSQLiteTestStore(t)
-			imp := NewImporter(st, NewClient(srv.URL, beepertest.Token, 10000))
+			imp := NewImporter(st, desktop.NewClient(srv.URL, beepertest.Token, 10000))
 			_, err := imp.Import(t.Context(), ImportOptions{AccountID: "account-a", NoMedia: true})
 			requirements.NoError(err)
 			var peer int64
@@ -1348,7 +1349,7 @@ func TestResumedTailScanClearsProofForChatMissingSinceItsVisit(t *testing.T) {
 	visited.TailProbed = state.TailScanStarted
 	syncID, err := st.StartSync(source.ID, sourceTypeBeeper)
 	requirements.NoError(err)
-	imp := NewImporter(st, NewClient(srv.URL, beepertest.Token, 10000))
+	imp := NewImporter(st, desktop.NewClient(srv.URL, beepertest.Token, 10000))
 	chats, err := imp.enumerateChats(t.Context(), syncID, source.ID, ImportOptions{AccountID: "account-a", NoMedia: true},
 		state, now.Add(-reconcileWindow), true, &ImportSummary{})
 	requirements.NoError(err)
@@ -1418,7 +1419,7 @@ func TestThrottledMissingChatProbesDoNotBlockListedChats(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	st := testutil.NewSQLiteTestStore(t)
-	imp := NewImporter(st, NewClient(srv.URL, beepertest.Token, 10000))
+	imp := NewImporter(st, desktop.NewClient(srv.URL, beepertest.Token, 10000))
 	_, err := imp.Import(t.Context(), ImportOptions{AccountID: "account-a", NoMedia: true})
 	requirements.NoError(err)
 
@@ -1480,7 +1481,7 @@ func TestAppliedRosterRefreshesRouteAccountAndMerge(t *testing.T) {
 				requirements.NoError(err)
 				_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE sources SET last_sync_at=? WHERE id=?`), time.Now().UTC(), source.ID)
 				requirements.NoError(err)
-				listing, err := imp.client.SearchChats(t.Context(), SearchChatsParams{AccountID: "signal"})
+				listing, err := imp.client.SearchChats(t.Context(), desktop.SearchChatsParams{AccountID: "signal"})
 				requirements.NoError(err)
 				requirements.Len(listing.Items, 1)
 				detail := &listing.Items[0]

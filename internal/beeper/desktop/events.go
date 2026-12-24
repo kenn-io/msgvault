@@ -1,4 +1,4 @@
-package beeper
+package desktop
 
 import (
 	"context"
@@ -68,7 +68,7 @@ func resolveEventURL(baseURL, discovered string) (*url.URL, error) {
 }
 
 func (c *Client) eventHTTPClient() *http.Client {
-	client := *c.http
+	client := *c.HTTPClient
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return &client
 }
