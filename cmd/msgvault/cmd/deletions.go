@@ -457,7 +457,7 @@ func buildDeleteStagedPlan(opts deleteStagedPlanOptions) (deleteStagedPlan, erro
 				manifests = append(manifests, m)
 			}
 		}
-		manifests, err = filterDeleteStagedManifests(manifests, opts)
+		manifests, err = filterFailedDeletionRetries(manifests, opts)
 		if err != nil {
 			return deleteStagedPlan{}, err
 		}
@@ -598,6 +598,25 @@ func requireSingleDeletionSourceTuple(manifests []*deletion.Manifest, selectorSe
 	return nil
 }
 
+func filterFailedDeletionRetries(failed []*deletion.Manifest, opts deleteStagedPlanOptions) ([]*deletion.Manifest, error) {
+	scoped, err := filterDeleteStagedManifests(failed, opts)
+	if err != nil || opts.List {
+		return scoped, err
+	}
+	method := deleteStagedMethod(opts.Permanent)
+	var matches []*deletion.Manifest
+	for _, m := range scoped {
+		if m.Execution.Method == method {
+			matches = append(matches, m)
+		}
+	}
+	if len(matches) == 0 {
+		// Keep the mismatch so the planner can print the correct retry command.
+		return scoped, nil
+	}
+	return matches, nil
+}
+
 func filterDeleteStagedManifests(manifests []*deletion.Manifest, opts deleteStagedPlanOptions) ([]*deletion.Manifest, error) {
 	if len(opts.PlannedBatchIDs) > 0 {
 		// The daemon planner already selected these exact IDs against the
@@ -661,16 +680,20 @@ func deleteStagedRetryCommand(m *deletion.Manifest) string {
 	return cmd
 }
 
+func deleteStagedMethod(permanent bool) deletion.Method {
+	if permanent {
+		return deletion.MethodDelete
+	}
+	return deletion.MethodTrash
+}
+
 // assertDeleteStagedMethodMatchesFlag rejects a run whose --permanent flag
 // disagrees with the method a batch was already started with.
 // A resumed batch is executed with its persisted method (and the executor
 // refuses a mismatch outright), so continuing here would confirm one
 // operation and perform another.
 func assertDeleteStagedMethodMatchesFlag(manifests []*deletion.Manifest, permanent bool) error {
-	wantMethod := deletion.MethodTrash
-	if permanent {
-		wantMethod = deletion.MethodDelete
-	}
+	wantMethod := deleteStagedMethod(permanent)
 	for _, m := range manifests {
 		if m.Execution == nil {
 			continue

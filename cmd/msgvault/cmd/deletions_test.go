@@ -961,6 +961,36 @@ func TestDeleteStagedRetryFailures(t *testing.T) {
 	}
 }
 
+func TestDeleteStagedMixedFailedMethods(t *testing.T) {
+	dir := t.TempDir()
+	ctx := withStoreResolverConfig(t, lifecycleTestConfig(dir))
+	mgr, err := deletion.NewManager(filepath.Join(dir, "deletions"))
+	require.NoError(t, err)
+	opts := deleteStagedPlanOptions{Invocation: invocationFromContext(ctx), RemoteDeleteEnabled: true}
+	var ids []string
+	for _, method := range []deletion.Method{deletion.MethodTrash, deletion.MethodDelete} {
+		msg := string(method)
+		m := deletion.NewManifest(msg, []string{msg})
+		m.Filters.Account = "first@example.com"
+		m.Status = deletion.StatusFailed
+		m.Execution = &deletion.Execution{Method: method, Failed: 1, FailedIDs: m.GmailIDs, LastProcessedIndex: 1}
+		require.NoError(t, mgr.SaveManifest(m))
+		ids = append(ids, m.ID)
+	}
+	for i, id := range ids {
+		opts.Permanent = i == 1
+		for _, opts.DryRun = range []bool{false, true} {
+			plan, err := buildDeleteStagedPlan(opts)
+			if assert.NoError(t, err, "permanent=%t dry-run=%t", opts.Permanent, opts.DryRun) {
+				assert.Equal(t, []string{id}, plan.PlannedBatchIDs)
+			}
+		}
+	}
+	plan, err := buildDeleteStagedPlan(deleteStagedPlanOptions{Invocation: opts.Invocation, List: true})
+	require.NoError(t, err)
+	assert.ElementsMatch(t, ids, plan.PlannedBatchIDs)
+}
+
 func TestDeleteStagedPrioritizesNewWorkAndCancelsRetry(t *testing.T) {
 	dir := t.TempDir()
 	ctx := withStoreResolverConfig(t, lifecycleTestConfig(dir))
