@@ -1,6 +1,7 @@
 package fbmessenger
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -33,7 +34,9 @@ var errLimitReached = errors.New("fbmessenger: import limit reached")
 // a subsequent run can skip already-processed threads. RootDir is
 // recorded to guard against a resume attempt against a different export
 // directory. A resumed import reads ThreadIndex again from its first message,
-// so the counts cover only the threads before it.
+// so the counts cover only the threads before it. ThreadPrefix identifies those
+// threads: when the export no longer starts with them, ThreadIndex points at a
+// different thread and the import starts over.
 type fbmessengerCheckpoint struct {
 	MessagesProcessed int64  `json:"messages_processed"`
 	MessagesAdded     int64  `json:"messages_added"`
@@ -41,6 +44,7 @@ type fbmessengerCheckpoint struct {
 	UnreadDateExample string `json:"unread_date_example,omitempty"`
 	RootDir           string `json:"root_dir"`
 	ThreadIndex       int    `json:"thread_index"`
+	ThreadPrefix      string `json:"thread_prefix"`
 }
 
 // ImportOptions configures ImportDYI.
@@ -168,6 +172,8 @@ func ImportDYI(ctx context.Context, st *store.Store, opts ImportOptions) (*Impor
 		return nil, fmt.Errorf("fbmessenger: no Messenger threads in %s match format %q", absRoot, format)
 	}
 
+	prefixes := threadPrefixes(threads)
+
 	// Create source and start sync run.
 	source, err := st.GetOrCreateSource("facebook_messenger", opts.Me)
 	if err != nil {
@@ -194,25 +200,27 @@ func ImportDYI(ctx context.Context, st *store.Store, opts ImportOptions) (*Impor
 						prior.RootDir, absRoot,
 					)
 				}
-				// Treat any well-formed checkpoint as resumable. A
-				// checkpoint saved mid-way through the first thread
-				// has ThreadIndex == 0; the outer loop still starts
-				// at threadIdx=0 either way, but resuming lets us
-				// carry cumulative counters forward and emit the
-				// "resuming" log so a user-visible interrupt during
-				// thread 0 is reflected in the summary.
-				startThreadIdx = prior.ThreadIndex
-				summary.WasResumed = true
-				summary.UnreadDates = prior.UnreadDates
-				summary.UnreadDateExample = prior.UnreadDateExample
-				cp.MessagesUpdated = prev.MessagesUpdated
-				summary.MessagesProcessed = prior.MessagesProcessed
-				summary.MessagesAdded = prior.MessagesAdded
-				logger.Info("fbmessenger: resuming import",
-					"root", absRoot,
-					"thread_index", startThreadIdx,
-					"processed", summary.MessagesProcessed,
-				)
+				if prior.ThreadIndex >= len(prefixes) || prefixes[prior.ThreadIndex] != prior.ThreadPrefix {
+					// Reading a stored message again does not duplicate it.
+					logger.Warn("fbmessenger: saved position does not match the export's threads; reading every thread again",
+						"thread_index", prior.ThreadIndex, "threads", len(threads))
+				} else {
+					// A checkpoint saved during the first thread has
+					// ThreadIndex == 0. Resuming it skips nothing but keeps
+					// WasResumed accurate.
+					startThreadIdx = prior.ThreadIndex
+					summary.WasResumed = true
+					summary.UnreadDates = prior.UnreadDates
+					summary.UnreadDateExample = prior.UnreadDateExample
+					cp.MessagesUpdated = prev.MessagesUpdated
+					summary.MessagesProcessed = prior.MessagesProcessed
+					summary.MessagesAdded = prior.MessagesAdded
+					logger.Info("fbmessenger: resuming import",
+						"root", absRoot,
+						"thread_index", startThreadIdx,
+						"processed", summary.MessagesProcessed,
+					)
+				}
 			}
 		}
 	}
@@ -256,20 +264,6 @@ func ImportDYI(ctx context.Context, st *store.Store, opts ImportOptions) (*Impor
 	}
 	meLocal := StripDomain(opts.Me)
 
-	// Guard against a checkpoint that points past the current list
-	// (e.g. export shrunk); fall through to a full scan in that
-	// case since the source_message_id upsert will dedupe.
-	if startThreadIdx > len(threads) {
-		logger.Warn("fbmessenger: checkpoint thread_index out of range; restarting full scan",
-			"checkpoint", startThreadIdx, "threads", len(threads))
-		startThreadIdx = 0
-		summary.WasResumed = false
-		summary.MessagesProcessed = 0
-		summary.MessagesAdded = 0
-		summary.UnreadDates = 0
-		summary.UnreadDateExample = ""
-	}
-
 	// Threads written before a failure or cancel stay committed, so refresh
 	// their conversation statistics on every return from here, even when the
 	// import is stopping. This runs before the sync run is finalized.
@@ -307,7 +301,7 @@ func ImportDYI(ctx context.Context, st *store.Store, opts ImportOptions) (*Impor
 		summary.ThreadsProcessed++
 		skippedBefore := summary.MessagesSkipped
 		if !retry {
-			summary.resumeFrom = checkpointAt(threadIdx, summary)
+			summary.resumeFrom = checkpointAt(threadIdx, prefixes, summary)
 		}
 		err := importThread(ctx, st, source.ID, td, effective, format, opts, labelIDs, meLocal, logger, summary, syncID, absRoot, &cp)
 		retry = retry || err != nil || summary.MessagesSkipped > skippedBefore
@@ -337,7 +331,7 @@ func ImportDYI(ctx context.Context, st *store.Store, opts ImportOptions) (*Impor
 		// committed threads. Advance to threadIdx+1 because this thread
 		// is now fully processed.
 		if !retry {
-			summary.resumeFrom = checkpointAt(threadIdx+1, summary)
+			summary.resumeFrom = checkpointAt(threadIdx+1, prefixes, summary)
 		}
 		if !opts.NoResume {
 			_ = saveFbmessengerCheckpoint(st, syncID, absRoot, &cp, summary)
@@ -481,6 +475,32 @@ func importThread(
 	return nil
 }
 
+// separateRequestPeople gives the people of an archived request their own
+// contacts. Earlier versions matched every thread by name.
+func separateRequestPeople(ctx context.Context, st *store.Store, convID int64, td ThreadDir, me string) error {
+	if !isRequestSection(td.Section) {
+		return nil
+	}
+	people, err := st.ConversationPeopleContext(ctx, convID)
+	if err != nil {
+		return fmt.Errorf("separate request senders: %w", err)
+	}
+	for id, person := range people {
+		if person.Email == me || !strings.HasSuffix(person.Email, "@"+Domain) || strings.Contains(person.Email, requestMark) {
+			continue
+		}
+		separate := mime.Address{Name: person.Name, Email: requestEmail(td, person.Email), Domain: Domain}
+		ids, err := st.EnsureParticipantsBatch(ctx, []mime.Address{separate})
+		if err != nil {
+			return fmt.Errorf("separate request senders: %w", err)
+		}
+		if err := st.MoveConversationParticipantContext(ctx, convID, id, ids[separate.Email]); err != nil {
+			return fmt.Errorf("separate request senders: %w", err)
+		}
+	}
+	return nil
+}
+
 func writeThreadToStore(
 	ctx context.Context,
 	st *store.Store,
@@ -506,11 +526,15 @@ func writeThreadToStore(
 		return fmt.Errorf("ensure conversation: %w", err)
 	}
 
+	if err := separateRequestPeople(ctx, st, convID, td, opts.Me); err != nil {
+		return err
+	}
+
 	// Build participant address map for this thread.
 	addrs := make([]mime.Address, 0, len(thread.Participants)+1)
 	addrs = append(addrs, mime.Address{Name: "", Email: opts.Me, Domain: Domain})
 	for _, p := range thread.Participants {
-		addrs = append(addrs, Address(p.Name))
+		addrs = append(addrs, threadAddress(td, p.Name, meLocal))
 	}
 	partIDs, err := st.EnsureParticipantsBatch(ctx, addrs)
 	if err != nil {
@@ -522,7 +546,7 @@ func writeThreadToStore(
 	nameToID := make(map[string]int64)
 	nameToEmail := make(map[string]string)
 	for _, p := range thread.Participants {
-		addr := Address(p.Name)
+		addr := threadAddress(td, p.Name, meLocal)
 		nameToID[p.Name] = partIDs[addr.Email]
 		nameToEmail[p.Name] = addr.Email
 	}
@@ -552,7 +576,7 @@ func writeThreadToStore(
 
 	// participantID resolves a name the thread's participant list may lack.
 	participantID := func(name string) (int64, error) {
-		addr := Address(name)
+		addr := threadAddress(td, name, meLocal)
 		if id := partIDs[addr.Email]; id != 0 {
 			return id, nil
 		}
@@ -587,7 +611,7 @@ func writeThreadToStore(
 					return pendingMessage{}, fmt.Errorf("ensure conversation participant: %w", err)
 				}
 				nameToID[senderName] = id
-				nameToEmail[senderName] = Address(senderName).Email
+				nameToEmail[senderName] = threadAddress(td, senderName, meLocal).Email
 			}
 			senderID = sql.NullInt64{Int64: id, Valid: true}
 			if Slug(senderName) == meLocal {
@@ -830,11 +854,26 @@ func writeThreadToStore(
 	return ctx.Err()
 }
 
-func checkpointAt(threadIdx int, summary *ImportSummary) fbmessengerCheckpoint {
+// threadPrefixes returns a digest of the first i threads at each index i, from
+// none of them to all of them. It identifies a thread by path because two export
+// layouts under one root can hold threads with the same section and name.
+func threadPrefixes(threads []ThreadDir) []string {
+	h := sha256.New()
+	prefixes := make([]string, 0, len(threads)+1)
+	prefixes = append(prefixes, hex.EncodeToString(h.Sum(nil)))
+	for _, td := range threads {
+		h.Write([]byte(cmp.Or(td.FilePath, td.Path) + "\x00"))
+		prefixes = append(prefixes, hex.EncodeToString(h.Sum(nil)))
+	}
+	return prefixes
+}
+
+func checkpointAt(threadIdx int, prefixes []string, summary *ImportSummary) fbmessengerCheckpoint {
 	return fbmessengerCheckpoint{
 		MessagesProcessed: summary.MessagesProcessed,
 		MessagesAdded:     summary.MessagesAdded,
 		ThreadIndex:       threadIdx,
+		ThreadPrefix:      prefixes[threadIdx],
 		UnreadDates:       summary.UnreadDates,
 		UnreadDateExample: summary.UnreadDateExample,
 	}

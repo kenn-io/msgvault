@@ -938,6 +938,9 @@ func (s *Server) handleGetMessage(w http.ResponseWriter, r *http.Request) {
 				writeError(w, http.StatusNotFound, "not_found", "Message not found")
 				return
 			}
+			if s.refuseCalendarEvent(w, r, qMsg.MessageType) {
+				return
+			}
 			s.maskMessageDetail(r, qMsg)
 			detail := messageDetailFromQuery(qMsg)
 			detail.SenderAuth = s.senderAuth(r.Context(), id, qMsg.SourceID, qMsg.MessageType, detail.FromEmail)
@@ -972,6 +975,9 @@ func (s *Server) handleGetMessage(w http.ResponseWriter, r *http.Request) {
 
 	if !s.agentObjectSourceAllowed(r, msg.SourceID) {
 		writeError(w, http.StatusNotFound, "not_found", "Message not found")
+		return
+	}
+	if s.refuseCalendarEvent(w, r, msg.MessageType) {
 		return
 	}
 	s.maskStoreMessage(r, msg)
@@ -3008,6 +3014,10 @@ func (s *Server) handleSQLQuery(w http.ResponseWriter, r *http.Request, archiveO
 		}
 		if errors.Is(err, query.ErrQueryNotReadOnly) {
 			writeError(w, http.StatusBadRequest, "not_read_only", err.Error())
+			return
+		}
+		if errors.Is(err, query.ErrSQLResultTooLarge) {
+			writeError(w, http.StatusBadRequest, "result_too_large", query.ErrSQLResultTooLarge.Error())
 			return
 		}
 		writeError(w, http.StatusBadRequest, "query_error", err.Error())
