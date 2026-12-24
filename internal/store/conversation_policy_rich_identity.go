@@ -276,6 +276,19 @@ func (s *Store) ResolveConversationParticipantContext(ctx context.Context, room 
 			result = ConversationParticipantResolution{ParticipantID: previous, ByPhone: true}
 			return recordAdmittedObservations()
 		}
+		// An older export can repeat an alias retained by an earlier merge.
+		if previous != 0 && input.Phone == "" && input.Email != "" && input.Email != previousEmail {
+			var alias bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM participant_identifiers
+				WHERE participant_id=? AND identifier_type='email' AND LOWER(identifier_value)=?)`,
+				previous, input.Email).Scan(&alias); err != nil {
+				return err
+			}
+			if alias {
+				result.ParticipantID = previous
+				return recordAdmittedObservations()
+			}
+		}
 		target := previous
 		switch {
 		case input.Phone != "":
@@ -338,26 +351,39 @@ func (s *Store) ResolveConversationParticipantContext(ctx context.Context, room 
 		if err != nil {
 			return err
 		}
-		// A bare fallback can join an existing contact. An addressed contact
-		// can only gain a new number or follow its sole chat account to a
-		// new email. Check the actual insert in case another writer won it.
-		merge := previousEmail == "" || input.Phone != "" && target == 0
+		// Keep both email rows for future mail imports. Count past IDs too:
+		// the last account to leave a shared mailbox must not take its history.
 		if previous != 0 && previousEmail != "" && insertedEmail {
+			app := input.IdentifierType
+			if classification, ok := classifyParticipantIdentifier(input.IdentifierType, input.IdentifierValue); ok {
+				app = classification.ServiceSlug
+			}
+			var link bool
 			err = tx.QueryRowContext(ctx, `SELECT
 				NOT EXISTS (SELECT 1 FROM participant_identifiers
-					WHERE participant_id=? AND identifier_type <> 'email'
-					AND NOT (identifier_type=? AND identifier_value=?))
+					WHERE participant_id=? AND identifier_type=? AND identifier_value<>?)
+				AND (SELECT COUNT(DISTINCT o.provider_user_id)
+					FROM participant_contact_observations o JOIN sources src ON src.id=o.source_id
+					WHERE o.participant_id=? AND CASE src.source_type
+						WHEN 'slackdump' THEN 'slack'
+						WHEN 'discord_package' THEN 'discord'
+						ELSE src.source_type END=?) <= 1
 				AND NOT EXISTS (SELECT 1 FROM participant_identifiers
 					WHERE LOWER(identifier_value)=? AND participant_id<>?)
 				AND NOT EXISTS (SELECT 1 FROM participants
 					WHERE LOWER(email_address)=? AND id<>? AND id<>?)`,
-				previous, input.IdentifierType, input.IdentifierValue,
-				input.Email, previous, input.Email, previous, result.ParticipantID).Scan(&merge)
+				previous, input.IdentifierType, input.IdentifierValue, previous, app,
+				input.Email, previous, input.Email, previous, result.ParticipantID).Scan(&link)
 			if err != nil {
 				return err
 			}
-		}
-		if previous != 0 && previous != result.ParticipantID && previousPhone == "" && merge {
+			if link {
+				if _, _, err := s.linkParticipantsTx(ctx, tx, previous, result.ParticipantID, 0, nil, nil); err != nil {
+					return err
+				}
+			}
+		} else if previous != 0 && previous != result.ParticipantID && previousPhone == "" &&
+			(previousEmail == "" || input.Phone != "" && target == 0) {
 			if err = s.mergeParticipantsTx(ctx, tx, previous, result.ParticipantID); err != nil {
 				return err
 			}

@@ -248,16 +248,16 @@ func TestChatProfileChangesDoNotMergeExistingContacts(t *testing.T) {
 }
 
 func TestChatProfileNewEmail(t *testing.T) {
-	for _, shared := range []bool{false, true} {
-		name := "single account"
-		if shared {
-			name = "shared mailbox"
-		}
+	for _, name := range []string{"single account", "shared mailbox", "different apps", "older export"} {
 		t.Run(name, func(t *testing.T) {
 			require, assert := require.New(t), assert.New(t)
 			st := testutil.NewTestStore(t)
 			ctx := t.Context()
-			source, err := st.GetOrCreateSource("slack", "T1:UME")
+			sourceType := "slack"
+			if name == "shared mailbox" {
+				sourceType = "slackdump"
+			}
+			source, err := st.GetOrCreateSource(sourceType, "T1:UME")
 			require.NoError(err)
 			room, err := st.EnsureConversation(ctx, source.ID, "C1", "room")
 			require.NoError(err)
@@ -271,20 +271,44 @@ func TestChatProfileNewEmail(t *testing.T) {
 			}
 			const oldEmail, newEmail = "dana@old.example", "dana@new.example"
 			before := resolve("T1:UDANA", oldEmail)
-			if shared {
+			person, _, err := st.CreatePersonFromParticipant(before.ParticipantID)
+			require.NoError(err)
+			switch name {
+			case "shared mailbox":
 				require.Equal(before.ParticipantID, resolve("T1:UOTHER", oldEmail).ParticipantID)
-			}
-			after := resolve("T1:UDANA", newEmail)
-			if shared {
-				assert.Zero(after.MergedParticipantID)
-				assert.NotEqual(before.ParticipantID, after.ParticipantID)
-				assert.Equal(before.ParticipantID, resolve("T1:UOTHER", oldEmail).ParticipantID)
+			case "different apps":
+				teams, err := st.GetOrCreateSource("teams", "tenant")
+				require.NoError(err)
+				teamsRoom, err := st.EnsureConversation(ctx, teams.ID, "chat", "room")
+				require.NoError(err)
+				require.NoError(st.SetConversationPolicyOverride(ctx, teams.ID, "chat", conversationpolicy.Full))
+				other, err := st.ResolveConversationParticipantContext(ctx, teamsRoom, store.ConversationParticipantIdentity{
+					IdentifierType: "teams", IdentifierValue: "tenant:dana", Email: oldEmail,
+				})
+				require.NoError(err)
+				require.Equal(before.ParticipantID, other.ParticipantID)
+			case "older export":
+				require.NoError(st.SetParticipantIdentifier(before.ParticipantID, "email", "Dana@New.Example"))
+				assert.Equal(before.ParticipantID, resolve("T1:UDANA", newEmail).ParticipantID)
 				return
 			}
-			assert.Equal(before.ParticipantID, after.MergedParticipantID)
-			owner, _, err := st.ParticipantByIdentifier("email", oldEmail)
+			after := resolve("T1:UDANA", newEmail)
+			assert.Zero(after.MergedParticipantID)
+			assert.NotEqual(before.ParticipantID, after.ParticipantID)
+			if name == "shared mailbox" {
+				other := resolve("T1:UOTHER", "other@new.example")
+				assert.NotEqual(before.ParticipantID, other.ParticipantID)
+			}
+			saved, err := st.GetPerson(person.ID)
 			require.NoError(err)
-			assert.Equal(after.ParticipantID, owner)
+			if name == "shared mailbox" {
+				assert.Equal([]int64{before.ParticipantID}, saved.ParticipantIDs)
+				return
+			}
+			assert.ElementsMatch([]int64{before.ParticipantID, after.ParticipantID}, saved.ParticipantIDs)
+			owner, err := st.EnsureParticipant(oldEmail, "Dana", "old.example")
+			require.NoError(err)
+			assert.Equal(before.ParticipantID, owner)
 			assert.Equal(after.ParticipantID, resolve("T1:UDANA", newEmail).ParticipantID)
 		})
 	}
