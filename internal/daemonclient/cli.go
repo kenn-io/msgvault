@@ -21,6 +21,7 @@ import (
 	"go.kenn.io/msgvault/internal/accountops"
 	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/cacheops"
+	"go.kenn.io/msgvault/internal/clirun"
 	"go.kenn.io/msgvault/internal/collectionops"
 	"go.kenn.io/msgvault/internal/contentverify"
 	"go.kenn.io/msgvault/internal/deletion"
@@ -635,7 +636,10 @@ func (c *Client) RunCLICommand(
 		if c.localDaemonToken == "" {
 			return errors.New("grant preflight proof is unavailable for this daemon")
 		}
-		ctx = context.WithValue(ctx, grantDecisionContextKey{}, true)
+		ctx = context.WithValue(ctx, ownerProofContextKey{}, true)
+	}
+	if clirun.NeedsOwnerProof(req.Args) && c.localDaemonToken != "" {
+		ctx = context.WithValue(ctx, ownerProofContextKey{}, true)
 	}
 	body := generated.RunCLIBody{Args: req.Args, Env: req.Env, Cwd: optionalString(req.Cwd)}
 	if req.DrainOnCancel {

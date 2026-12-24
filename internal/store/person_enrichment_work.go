@@ -2120,6 +2120,10 @@ func (s *Store) LoadRequestInput(
 	input := personenrichment.RequestInput{
 		PersonID: person.ID, PersonRevision: person.Revision, Catalog: catalog, Trigger: lease.Trigger,
 	}
+	input.PersonUIDs, err = s.personUIDs(ctx, person)
+	if err != nil {
+		return input, err
+	}
 	if person.DisplayName != nil {
 		if value := strings.TrimSpace(*person.DisplayName); value != "" {
 			input.Names = append(input.Names, personenrichment.IdentityCandidate{
@@ -2227,6 +2231,27 @@ func (s *Store) LoadRequestInput(
 		})
 	}
 	return input, nil
+}
+
+// personUIDs returns the permanent ID of a person and every ID they had before.
+// A merge retires an ID, and a split gives the person a new one, so an opt-out
+// recorded under an earlier ID still applies.
+func (s *Store) personUIDs(ctx context.Context, person *Person) ([]string, error) {
+	uids := []string{person.VCardUID}
+	rows, err := s.db.QueryContext(ctx, `SELECT retired_uid FROM person_uid_aliases
+		WHERE surviving_person_id = ? ORDER BY retired_uid`, person.ID)
+	if err != nil {
+		return nil, fmt.Errorf("load retired person IDs: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var uid string
+		if err := rows.Scan(&uid); err != nil {
+			return nil, fmt.Errorf("scan retired person ID: %w", err)
+		}
+		uids = append(uids, uid)
+	}
+	return uids, rows.Err()
 }
 
 func valueEnvelopeActiveFrom(envelope ValueEnvelope) time.Time {

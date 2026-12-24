@@ -431,7 +431,7 @@ func parseRemoteResource(href, etag string, body []byte) (store.CardDAVRemoteRes
 			property.RawValue = decoded
 			value, uri, err := vcard.ContactPointValue(envelope.RenderMetadata.StoredVersion, property)
 			if err != nil {
-				return store.CardDAVRemoteResource{}, fmt.Errorf("decode CardDAV %s: %w", property.Name, err)
+				continue
 			}
 			if value != "" {
 				if strings.EqualFold(property.Name, "EMAIL") {

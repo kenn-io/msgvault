@@ -3010,6 +3010,10 @@ func (s *Server) handleSQLQuery(w http.ResponseWriter, r *http.Request, archiveO
 			writeError(w, http.StatusBadRequest, "not_read_only", err.Error())
 			return
 		}
+		if errors.Is(err, query.ErrSQLResultTooLarge) {
+			writeError(w, http.StatusBadRequest, "result_too_large", query.ErrSQLResultTooLarge.Error())
+			return
+		}
 		writeError(w, http.StatusBadRequest, "query_error", err.Error())
 		return
 	}
