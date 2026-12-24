@@ -362,6 +362,7 @@ function Install-Msgvault {
         Write-Info "Installation complete!"
         if ($previous) {
             Write-Warn "Close and reopen any running msgvault programs. If you run the daemon, also run: & '$($destPath.Replace("'", "''"))' daemon restart"
+            Write-Warn "The web UI's address can change on restart: close its open tabs and open the address msgvault daemon status shows."
         }
         Write-Host ""
 
@@ -377,8 +378,8 @@ function Install-Msgvault {
 
         # Get started instructions
         Write-Host "Get started:"
-        Write-Host "  msgvault init-db"
-        Write-Host "  msgvault add-account you@gmail.com"
+        Write-Host "  msgvault database init"
+        Write-Host "  msgvault source gmail add you@gmail.com"
         Write-Host "  msgvault sync-full you@gmail.com --limit 100"
         Write-Host "  msgvault tui"
 
