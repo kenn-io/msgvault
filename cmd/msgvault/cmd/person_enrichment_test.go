@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/personenrichment"
+	"go.kenn.io/msgvault/internal/personfacts"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
@@ -833,4 +834,42 @@ func TestPersonEnrichmentHistoryRejectsInvalidFiltersBeforeProxy(t *testing.T) {
 		_, _, err := executePersonEnrichmentCommand(t, deps, "", "history", flag)
 		require.ErrorContains(t, err, strings.Split(flag, "=")[0])
 	}
+}
+
+func TestPersonEnrichmentInvalidEndpoint(t *testing.T) {
+	f := storetest.New(t)
+	cfg := personEnrichmentCLIConfig("TEST_SUPPRESSION_KEY")
+	cfg.Providers[0].Endpoint = "https://user:secret@"
+	cfg.ApplyDefaults()
+	states, problem, err := personEnrichmentStates(t.Context(), f.Store, cfg, nil, nil)
+	require.NoError(t, err)
+	assert.Contains(t, problem, "invalid endpoint")
+	assert.NotContains(t, states[0].Notice, "secret")
+}
+
+func TestPersonEnrichmentDeepInputs(t *testing.T) {
+	f := storetest.New(t)
+	ctx := t.Context()
+	provider, _, target := scheduleWorkerProfile(t, f, "deep", "TEST_DEEP_KEY")
+	provider.Mode = "deep"
+	provider.AllowedIdentifiers = []personenrichment.IdentifierClass{personenrichment.IdentifierName, personenrichment.IdentifierCurrentCompany}
+	profile, err := provider.Profile(personfacts.Catalog{Targets: []personfacts.TargetDescriptor{target}})
+	require.NoError(t, err)
+	_, err = f.Store.EnsurePersonEnrichmentProfile(ctx, profile)
+	require.NoError(t, err)
+	_, _, err = f.Store.GrantPersonEnrichmentConsent(ctx, profile.Fingerprint, "test")
+	require.NoError(t, err)
+	person := scheduleTestPerson(t, f, "deep@example.test")
+	_, err = f.Store.AddPersonContactPointContext(ctx, person.ID, store.PersonContactPointInput{
+		AddressKind: store.ContactAddressURL, OriginalValue: "https://profiles.example.test/person",
+		Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+	})
+	require.NoError(t, err)
+	_, err = f.Store.SetPersonTrackingContext(ctx, person.ID, true)
+	require.NoError(t, err)
+	t.Setenv(provider.APIKeyEnv, "test-key")
+	deps := testPersonEnrichmentCommandDeps(t, personenrichment.Config{Enabled: true, SuppressionKeyEnv: "TEST_SUPPRESSION_KEY", Providers: []personenrichment.ProviderConfig{provider}}, f.Store)
+	out, _, err := executePersonEnrichmentCommand(t, deps, "", "run", "--person", strconv.FormatInt(person.ID, 10), "--provider", provider.Name, "--idempotency-key", "deep")
+	require.NoError(t, err)
+	assert.Contains(t, out, "public_profile_url")
 }

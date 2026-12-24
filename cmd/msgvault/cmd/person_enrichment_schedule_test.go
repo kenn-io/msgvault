@@ -333,6 +333,9 @@ func TestPersonEnrichmentScheduleRealWorkerPollsAndRetriesAcrossRestart(t *testi
 	require.NotNil(retryAttempt.NextActionAt)
 	futureRetry := *retryAttempt.NextActionAt
 	assert.True(futureRetry.After(now))
+	state, err := f.Store.PersonEnrichmentProviderStateContext(t.Context(), profile)
+	require.NoError(err)
+	assert.Equal(int64(1), state.Waiting)
 	for _, count := range polls {
 		assert.Equal(1, count)
 	}

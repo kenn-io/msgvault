@@ -1980,6 +1980,13 @@ it('drops a Telegram chat selection when a reload changes the chat lists', async
   expect(screen.getByRole('radio', { name: 'Only selected chats' })).toHaveProperty('checked', true);
 });
 
+it('shows duplicate-provider notices on both cards', async () => {
+  const provider = { ...primaryProvider, notice: 'Duplicate provider name' };
+  const { client, operationsController, onStatusChange } = fixture(settingsDoc({ person_enrichment_providers: [provider, { ...provider }] }));
+  render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'people_catalog' });
+  expect(await screen.findAllByText('Duplicate provider name')).toHaveLength(2);
+});
+
 it('saves provider fields by key and clears deleted fields', async () => {
   const doc = settingsDoc({ person_enrichment_providers: [{ ...primaryProvider, notice: 'Check fields', target_keys: ['deleted'] }] });
   const { client, operationsController, onStatusChange, seen } = fixture(doc);

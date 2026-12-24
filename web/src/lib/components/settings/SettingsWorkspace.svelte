@@ -837,7 +837,7 @@
                   <p class="fields-status" role="status">Loading fields…</p>
                 {/if}
                 <div class="provider-list">
-                  {#each providers as provider (provider.name)}
+                  {#each providers as provider, index (provider.name + ":" + index)}
                     <PersonEnrichmentProviderCard
                       {fields}
                       {fieldsReady}

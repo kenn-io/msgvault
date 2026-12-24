@@ -890,19 +890,19 @@ func enrichmentOutcome(a store.PersonEnrichmentAttempt, p personenrichment.Provi
 			if p.Kind == personenrichment.ProviderSixtyfour {
 				return "Not sent: needs a name and a current company"
 			}
-			if p.Mode == "people" {
-				link := slices.Contains(p.AllowedIdentifiers, personenrichment.IdentifierPublicProfileURL)
-				pair := slices.Contains(p.AllowedIdentifiers, personenrichment.IdentifierName) && slices.Contains(p.AllowedIdentifiers, personenrichment.IdentifierCurrentCompany)
-				switch {
-				case link && pair:
-					return "Not sent: needs a profile link, or a name and a current company"
-				case pair:
-					return "Not sent: needs a name and a current company"
-				case !link:
-					return `Not sent: "Details sent to the provider" must include public_profile_url, or both name and current_company`
-				}
+			people, link := p.Mode == "people", slices.Contains(p.AllowedIdentifiers, personenrichment.IdentifierPublicProfileURL)
+			pair := people && slices.Contains(p.AllowedIdentifiers, personenrichment.IdentifierName) && slices.Contains(p.AllowedIdentifiers, personenrichment.IdentifierCurrentCompany)
+			switch {
+			case link && pair:
+				return "Not sent: needs a profile link, or a name and a current company"
+			case pair:
+				return "Not sent: needs a name and a current company"
+			case link:
+				return "Not sent: needs a profile link"
+			case people:
+				return `Not sent: "Details sent to the provider" must include public_profile_url, or both name and current_company`
 			}
-			return "Not sent: needs a profile link"
+			return `Not sent: "Details sent to the provider" must include public_profile_url`
 		case personenrichment.FailureCredentialRejected:
 			return "Failed: the provider refused the API key"
 		case personenrichment.FailurePaymentRequired:
