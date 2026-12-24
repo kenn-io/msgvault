@@ -692,6 +692,7 @@ func TestFailedReplyRetryAndRepair(t *testing.T) {
 		check(status == "SUCCESS")
 	}
 	syncStatus("PENDING")
+	syncStatus("SUCCESS")
 	syncStatus("FAIL_PERMANENT")
 	syncStatus("")
 	syncStatus("FAIL_RETRIABLE")
