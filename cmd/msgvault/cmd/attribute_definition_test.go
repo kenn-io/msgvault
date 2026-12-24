@@ -240,5 +240,5 @@ func TestAttributeDefinitionDeleteWarnsEnrichmentProvider(t *testing.T) {
 	ctx := withStoreResolverConfig(t, &config.Config{Remote: config.RemoteConfig{URL: server.URL, AllowInsecure: true}})
 	out, err := runAttributeCommand(ctx, t, attributeDefinitionDeleteCmd, "3")
 	require.NoError(t, err)
-	assert.Contains(t, out, "primary uses the deleted field")
+	assert.Contains(t, out, `Provider "primary" still lists the deleted field "`)
 }

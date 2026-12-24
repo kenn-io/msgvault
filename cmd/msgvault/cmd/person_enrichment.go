@@ -196,11 +196,11 @@ func newPersonEnrichmentStatusCommand(deps personEnrichmentCommandDeps) *cobra.C
 				return json.MarshalEncode(jsontext.NewEncoder(command.OutOrStdout()), output, json.Deterministic(true))
 			}
 			if output.SetupError != "" {
-				fmt.Fprintf(command.OutOrStdout(), "Setup problem: %s\n", output.SetupError)
+				fmt.Fprintf(command.OutOrStdout(), "%s\n", output.SetupError)
 				output.Providers = nil
 			}
 			for _, state := range output.Providers {
-				if _, err := fmt.Fprintf(command.OutOrStdout(), "%s %s consent=%t paused=%t requests=%d/%d cost_usd_micros=%d waiting=%d %s\n", state.Name, state.Fingerprint, state.Consent, state.Paused, state.RequestsToday, state.MaxRequestsPerDay, state.CostUSDMicros, state.Waiting, state.Notice); err != nil {
+				if _, err := fmt.Fprintf(command.OutOrStdout(), "%s %s: consent %t, paused %t, requests today %d/%d, total cost %d millionths of a US dollar, people waiting %d. %s\n", state.Name, state.Fingerprint, state.Consent, state.Paused, state.RequestsToday, state.MaxRequestsPerDay, state.CostUSDMicros, state.Waiting, state.Notice); err != nil {
 					return err
 				}
 			}
@@ -736,7 +736,7 @@ func loadPersonEnrichmentSuppressionHasher(
 ) (*personenrichment.SuppressionHasher, error) {
 	key, ok := lookup(config.SuppressionKeyEnv)
 	if !ok || key == "" {
-		return nil, fmt.Errorf("enrichment can't run without its suppression key: %q is not set", config.SuppressionKeyEnv)
+		return nil, fmt.Errorf("the suppression key is missing; set %s in the daemon's environment", config.SuppressionKeyEnv)
 	}
 	keyBytes := []byte(key)
 	hasher, err := personenrichment.NewSuppressionHasher(keyBytes)
@@ -818,7 +818,7 @@ func personEnrichmentStates(ctx context.Context, st *store.Store, cfg personenri
 	_, profiles, err := preparePersonEnrichment(ctx, st, cfg, lookup)
 	var problem string
 	if err != nil {
-		problem = err.Error()
+		problem = "Lookups are off: " + err.Error()
 	}
 	var states []store.PersonEnrichmentProviderState
 	for _, p := range cfg.Providers {
@@ -872,9 +872,9 @@ func enrichmentRow(a store.PersonEnrichmentAttempt, p personenrichment.ProviderP
 func (row enrichmentHistoryRow) write(w io.Writer) error {
 	cost := "unknown"
 	if row.Cost != nil {
-		cost = fmt.Sprint(*row.Cost)
+		cost = fmt.Sprintf("%d millionths of a US dollar", *row.Cost)
 	}
-	_, err := fmt.Fprintf(w, "Run %d: %s person=%d provider=%s cost_usd_micros=%s %s\n", row.RunID, row.CreatedAt.Format(time.RFC3339), row.PersonID, row.Provider, cost, row.Outcome)
+	_, err := fmt.Fprintf(w, "Run %d: %s, person %d, provider %s, cost %s. %s\n", row.RunID, row.CreatedAt.Format(time.RFC3339), row.PersonID, row.Provider, cost, row.Outcome)
 	return err
 }
 
@@ -894,7 +894,7 @@ func enrichmentOutcome(a store.PersonEnrichmentAttempt, p personenrichment.Provi
 				case pair:
 					return "Not sent: needs a name and a current company"
 				case !link:
-					return "Not sent: the provider's allowed_identifiers must include a profile link, or a name and a current company"
+					return `Not sent: "Details sent to the provider" must include public_profile_url, or both name and current_company`
 				}
 			}
 			return "Not sent: needs a profile link"

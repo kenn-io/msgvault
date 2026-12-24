@@ -96,7 +96,7 @@ func (c ProviderConfig) ProviderNamespace() (string, error) {
 	endpoint := canonicalEndpoint(start)
 	pollEndpoint := ""
 	if c.PollEndpoint != "" {
-		poll, pollErr := validateHTTPSEndpoint("poll_endpoint", c.PollEndpoint)
+		poll, pollErr := validateHTTPSEndpoint("poll endpoint", c.PollEndpoint)
 		if pollErr != nil {
 			return "", pollErr
 		}
@@ -181,7 +181,7 @@ func (c ProviderConfig) Profile(catalog personfacts.Catalog) (ProviderProfile, e
 	endpoint := canonicalEndpoint(start)
 	pollEndpoint := ""
 	if c.PollEndpoint != "" {
-		poll, pollErr := validateHTTPSEndpoint("poll_endpoint", c.PollEndpoint)
+		poll, pollErr := validateHTTPSEndpoint("poll endpoint", c.PollEndpoint)
 		if pollErr != nil {
 			return ProviderProfile{}, pollErr
 		}
@@ -195,7 +195,7 @@ func (c ProviderConfig) Profile(catalog personfacts.Catalog) (ProviderProfile, e
 	if c.Kind == ProviderExa && c.Mode == "people" {
 		for _, target := range targets {
 			if _, err := exaPeopleCapabilityForTarget(target); err != nil {
-				return ProviderProfile{}, fmt.Errorf("unsupported field: %w", err)
+				return ProviderProfile{}, fmt.Errorf("unsupported field for Exa: %w", err)
 			}
 		}
 	}
@@ -203,7 +203,7 @@ func (c ProviderConfig) Profile(catalog personfacts.Catalog) (ProviderProfile, e
 		for _, target := range targets {
 			if _, err := sixtyfourStructValue(target); err != nil {
 				return ProviderProfile{}, fmt.Errorf(
-					"unsupported Sixtyfour field %q: %w", target.Slug, err)
+					"unsupported field %q for Sixtyfour: %w", target.Slug, err)
 			}
 		}
 	}
@@ -273,10 +273,10 @@ func expandTargets(
 	for _, key := range keys {
 		target, ok := byKey[key]
 		if !ok {
-			return nil, fmt.Errorf("field %q doesn't exist or was deleted; remove it from this provider's fields", key)
+			return nil, fmt.Errorf(`a field this provider fills in was deleted or never existed; clear "Deleted field" in Settings, or remove %q from config.toml`, key)
 		}
 		if target.Sensitive && !allowSensitive {
-			return nil, fmt.Errorf("field %q is sensitive; allow sensitive fields for this provider or remove it", target.Slug)
+			return nil, fmt.Errorf("field %q is sensitive; allow sensitive fields for this provider or remove the field", target.Slug)
 		}
 		if target.Revision == "" {
 			return nil, fmt.Errorf("field %q has no revision", target.Slug)

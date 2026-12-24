@@ -301,9 +301,9 @@ func TestProviderProfileValidatesPolicyWhenProviderIsDisabled(t *testing.T) {
 		{"empty kind", func(c *personenrichment.ProviderConfig) { c.Kind = "" }, "kind"},
 		{"unknown kind", func(c *personenrichment.ProviderConfig) { c.Kind = "unknown" }, "kind"},
 		{"invalid credential env", func(c *personenrichment.ProviderConfig) { c.APIKeyEnv = "BAD-NAME" }, "api_key_env"},
-		{"no identifiers", func(c *personenrichment.ProviderConfig) { c.AllowedIdentifiers = nil }, "allowed_identifiers"},
-		{"zero request cap", func(c *personenrichment.ProviderConfig) { c.MaxRequestsPerRun = 0 }, "max_requests_per_run"},
-		{"missing posture", func(c *personenrichment.ProviderConfig) { c.RetentionPosture = "" }, "retention_posture"},
+		{"no identifiers", func(c *personenrichment.ProviderConfig) { c.AllowedIdentifiers = nil }, "Details sent to the provider"},
+		{"zero request cap", func(c *personenrichment.ProviderConfig) { c.MaxRequestsPerRun = 0 }, "Requests per run"},
+		{"missing posture", func(c *personenrichment.ProviderConfig) { c.RetentionPosture = "" }, "how long the provider keeps data"},
 		{"invalid provider fields", func(c *personenrichment.ProviderConfig) { c.Mode = "quick" }, "mode"},
 	}
 	for _, test := range tests {

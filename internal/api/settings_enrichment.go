@@ -127,7 +127,7 @@ func (s *Server) handlePutPersonEnrichmentProviderSetting(w http.ResponseWriter,
 	}
 	updated, err := applyPersonEnrichmentProviderUpdate(base, request)
 	if err != nil {
-		writeError(w, http.StatusUnprocessableEntity, "validation_failed", err.Error())
+		writeError(w, http.StatusUnprocessableEntity, "validation_failed", "Can't save this provider: "+err.Error())
 		return
 	}
 	if ifMatch != snapshot.ETag {
@@ -145,7 +145,7 @@ func (s *Server) handlePutPersonEnrichmentProviderSetting(w http.ResponseWriter,
 			return
 		}
 		if _, err := updated.Profile(catalog); err != nil {
-			writeError(w, http.StatusUnprocessableEntity, "validation_failed", err.Error())
+			writeError(w, http.StatusUnprocessableEntity, "validation_failed", "Can't save this provider: "+err.Error())
 			return
 		}
 	}
@@ -228,19 +228,19 @@ func applyPersonEnrichmentProviderUpdate(
 	provider.TrainingPosture = request.TrainingPosture
 	var err error
 	if provider.RefreshInterval, err = time.ParseDuration(request.RefreshInterval); err != nil {
-		return personenrichment.ProviderConfig{}, fmt.Errorf("refresh_interval must be a duration such as 720h: %w", err)
+		return personenrichment.ProviderConfig{}, fmt.Errorf(`"Refresh every" must be a duration such as 720h: %w`, err)
 	}
 	if provider.RequestTimeout, err = time.ParseDuration(request.RequestTimeout); err != nil {
-		return personenrichment.ProviderConfig{}, fmt.Errorf("request_timeout must be a duration such as 1m: %w", err)
+		return personenrichment.ProviderConfig{}, fmt.Errorf(`"Request timeout" must be a duration such as 1m: %w`, err)
 	}
 	if request.PollInterval != "" {
 		if provider.PollInterval, err = time.ParseDuration(request.PollInterval); err != nil {
-			return personenrichment.ProviderConfig{}, fmt.Errorf("poll_interval must be a duration such as 30s: %w", err)
+			return personenrichment.ProviderConfig{}, fmt.Errorf(`"Check for results every" must be a duration such as 30s: %w`, err)
 		}
 	}
 	if request.MaxJobAge != "" {
 		if provider.MaxJobAge, err = time.ParseDuration(request.MaxJobAge); err != nil {
-			return personenrichment.ProviderConfig{}, fmt.Errorf("max_job_age must be a duration such as 15m: %w", err)
+			return personenrichment.ProviderConfig{}, fmt.Errorf(`"Give up after" must be a duration such as 15m: %w`, err)
 		}
 	}
 	provider.MaxRetries = request.MaxRetries

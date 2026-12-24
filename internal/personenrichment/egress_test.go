@@ -528,7 +528,7 @@ func TestSuppressionOnlyClassesCannotBeAllowedForEgressAndNameAloneCannotBeSuppr
 			provider := validProviderConfig(personenrichment.ProviderExa)
 			provider.AllowedIdentifiers = []personenrichment.IdentifierClass{class}
 			_, err := provider.Profile(profileCatalog())
-			require.ErrorContains(t, err, "allowed_identifiers")
+			require.ErrorContains(t, err, "Details sent to the provider")
 		})
 	}
 

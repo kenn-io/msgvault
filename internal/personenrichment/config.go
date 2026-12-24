@@ -86,7 +86,7 @@ func (c *Config) ApplyDefaults() {
 
 func (c Config) Validate() error {
 	if err := cronexpr.Validate(c.Schedule); err != nil {
-		return fmt.Errorf("invalid [people.enrichment] schedule %q: %w", c.Schedule, err)
+		return fmt.Errorf("the enrichment schedule %q isn't valid: %w", c.Schedule, err)
 	}
 	if c.BatchSize <= 0 {
 		return fmt.Errorf("invalid [people.enrichment] batch_size %d: must be positive", c.BatchSize)
@@ -127,7 +127,7 @@ func (c Config) Validate() error {
 		return errors.New("[people.enrichment] suppression_key_env is required when enrichment is enabled")
 	}
 	if enabled == 0 {
-		return errors.New("[people.enrichment] requires at least one enabled provider")
+		return errors.New("no enrichment provider is on; turn one on or turn enrichment off")
 	}
 	return nil
 }
@@ -190,16 +190,16 @@ func (c ProviderConfig) CredentialEndpoint() (string, error) {
 	switch c.Kind {
 	case ProviderExa:
 		if c.PollEndpoint != "" {
-			return "", errors.New("exa poll_endpoint must be empty")
+			return "", errors.New("remove the poll endpoint; Exa doesn't use one")
 		}
 	case ProviderSixtyfour:
-		pollEndpoint, err := validateHTTPSEndpoint("poll_endpoint", c.PollEndpoint)
+		pollEndpoint, err := validateHTTPSEndpoint("poll endpoint", c.PollEndpoint)
 		if err != nil {
 			return "", err
 		}
 		if !strings.EqualFold(endpoint.Scheme, pollEndpoint.Scheme) ||
 			!strings.EqualFold(endpoint.Host, pollEndpoint.Host) {
-			return "", errors.New("sixtyfour endpoint and poll_endpoint must use the same origin")
+			return "", errors.New("the Sixtyfour endpoint and poll endpoint must be on the same host and port")
 		}
 	default:
 		return "", fmt.Errorf("kind must be %q or %q", ProviderExa, ProviderSixtyfour)
@@ -209,7 +209,7 @@ func (c ProviderConfig) CredentialEndpoint() (string, error) {
 
 func (c ProviderConfig) validatePolicy(enforceGuaranteedCost bool) error {
 	if c.Name == "" || c.Name != strings.TrimSpace(c.Name) || !providerNamePattern.MatchString(c.Name) {
-		return errors.New("name must be a CLI-safe token using only letters, digits, '.', '_', ':', or '-'")
+		return errors.New("the provider name can use only letters, digits, '.', '_', ':', and '-'")
 	}
 	if c.Kind != ProviderExa && c.Kind != ProviderSixtyfour {
 		return fmt.Errorf("kind must be %q or %q", ProviderExa, ProviderSixtyfour)
@@ -226,33 +226,33 @@ func (c ProviderConfig) validatePolicy(enforceGuaranteedCost bool) error {
 	if err := validateTargetKeys(c.TargetKeys); err != nil {
 		return err
 	}
-	if err := validatePosture("retention", c.RetentionPosture); err != nil {
+	if err := validatePosture("how long the provider keeps data", c.RetentionPosture); err != nil {
 		return err
 	}
-	if err := validatePosture("training", c.TrainingPosture); err != nil {
+	if err := validatePosture("whether the provider trains on data", c.TrainingPosture); err != nil {
 		return err
 	}
 	for _, duration := range []struct {
 		name  string
 		value time.Duration
 	}{
-		{"refresh_interval", c.RefreshInterval},
-		{"request_timeout", c.RequestTimeout},
-		{"poll_interval", c.PollInterval},
-		{"max_job_age", c.MaxJobAge},
+		{"Refresh every", c.RefreshInterval},
+		{"Request timeout", c.RequestTimeout},
+		{"Check for results every", c.PollInterval},
+		{"Give up after", c.MaxJobAge},
 	} {
 		if duration.value <= 0 {
-			return fmt.Errorf("%s must be positive", duration.name)
+			return fmt.Errorf("%q must be longer than zero", duration.name)
 		}
 	}
 	if c.MaxRetries < 0 {
-		return errors.New("max_retries must be non-negative")
+		return errors.New(`"Retries" can't be negative`)
 	}
 	if c.MaxRequestsPerRun <= 0 {
-		return errors.New("max_requests_per_run must be positive")
+		return errors.New(`"Requests per run" must be at least 1`)
 	}
 	if c.MaxRequestsPerDay <= 0 {
-		return errors.New("max_requests_per_day must be positive")
+		return errors.New(`"Requests per day" must be at least 1`)
 	}
 	if c.MaxCostUSDMicrosPerPersonPerDay < 0 || c.MaxCostUSDMicrosPerRun < 0 ||
 		c.MaxCostUSDMicrosPerDay < 0 {
@@ -265,23 +265,23 @@ func (c ProviderConfig) validatePolicy(enforceGuaranteedCost bool) error {
 	switch c.Kind {
 	case ProviderExa:
 		if c.Mode != "people" && c.Mode != "deep" && c.Mode != "deep-reasoning" {
-			return fmt.Errorf("invalid Exa mode %q", c.Mode)
+			return fmt.Errorf("search mode %q isn't supported; use people, deep, or deep-reasoning", c.Mode)
 		}
 		if c.Tier != "" {
 			return errors.New("exa tier must be empty")
 		}
 		if c.NumResults != 1 {
-			return errors.New("exa num_results must be exactly 1")
+			return errors.New(`"Results per request" must be 1 for Exa`)
 		}
 	case ProviderSixtyfour:
 		if strings.TrimSpace(c.Tier) == "" {
-			return errors.New("sixtyfour tier is required")
+			return errors.New("enter a tier; Sixtyfour needs one")
 		}
 		if c.Mode != "" {
 			return errors.New("sixtyfour mode must be empty")
 		}
 		if !sixtyfourAllowedIdentifiersCanBindIdentity(c.AllowedIdentifiers) {
-			return errors.New("sixtyfour allowed_identifiers must include both name and current_company for verified response binding")
+			return errors.New(`"Details sent to the provider" must include both name and current_company for Sixtyfour`)
 		}
 	}
 	return nil
@@ -300,15 +300,15 @@ func providerGuaranteesChargeBound(_ string) bool {
 
 func validateAllowedIdentifiers(values []IdentifierClass) error {
 	if len(values) == 0 {
-		return errors.New("allowed_identifiers must not be empty")
+		return errors.New(`"Details sent to the provider" can't be empty`)
 	}
 	seen := make(map[IdentifierClass]struct{}, len(values))
 	for _, value := range values {
 		if !validIdentifierClass(value) {
-			return fmt.Errorf("allowed_identifiers contains unsupported class %q", value)
+			return fmt.Errorf(`"Details sent to the provider" can't include %q; use name, email, phone, current_company, or public_profile_url`, value)
 		}
 		if _, exists := seen[value]; exists {
-			return fmt.Errorf("allowed_identifiers contains duplicate %q", value)
+			return fmt.Errorf(`"Details sent to the provider" lists %q twice`, value)
 		}
 		seen[value] = struct{}{}
 	}
@@ -317,15 +317,15 @@ func validateAllowedIdentifiers(values []IdentifierClass) error {
 
 func validateTargetKeys(values []string) error {
 	if len(values) == 0 || len(values) > maxDurableAttemptTargets {
-		return fmt.Errorf("target_keys must list between 1 and %d fields", maxDurableAttemptTargets)
+		return fmt.Errorf("choose between 1 and %d fields for the provider to fill in", maxDurableAttemptTargets)
 	}
 	seen := make(map[string]struct{}, len(values))
 	for _, value := range values {
 		if strings.TrimSpace(value) == "" {
-			return errors.New("target_keys must contain non-empty keys")
+			return errors.New("one of the fields the provider may fill in is blank")
 		}
 		if _, exists := seen[value]; exists {
-			return fmt.Errorf("target_keys contains duplicate %q", value)
+			return fmt.Errorf("the fields the provider may fill in list %q twice", value)
 		}
 		seen[value] = struct{}{}
 	}
@@ -344,7 +344,7 @@ func sixtyfourAllowedIdentifiersCanBindIdentity(values []IdentifierClass) bool {
 
 func validatePosture(name, value string) error {
 	if strings.TrimSpace(value) == "" || strings.EqualFold(strings.TrimSpace(value), "unknown") {
-		return fmt.Errorf("%s_posture must be explicit", name)
+		return fmt.Errorf(`say %s; it can't be blank or "unknown"`, name)
 	}
 	return nil
 }

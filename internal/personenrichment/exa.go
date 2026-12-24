@@ -359,7 +359,7 @@ func exaPeopleCapabilityForTarget(target personfacts.TargetDescriptor) (exaPeopl
 		return exaCapabilityEmployment, nil
 	}
 	if target.Kind != personfacts.TargetAttribute || target.ValueType != personfacts.ValueText {
-		return "", fmt.Errorf("the people mode of Exa can't fill in %q", target.Slug)
+		return "", fmt.Errorf("search mode \"people\" can't fill in %q; remove the field or change the mode", target.Slug)
 	}
 	key := target.Slug
 	if key == "" {
@@ -377,7 +377,7 @@ func exaPeopleCapabilityForTarget(target personfacts.TargetDescriptor) (exaPeopl
 	case "education", "education_history":
 		return exaCapabilityEducation, nil
 	default:
-		return "", fmt.Errorf("the people mode of Exa can't fill in %q", target.Slug)
+		return "", fmt.Errorf("search mode \"people\" can't fill in %q; remove the field or change the mode", target.Slug)
 	}
 }
 

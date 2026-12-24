@@ -414,7 +414,7 @@ func (s *Store) PersonEnrichmentProviderStateContext(ctx context.Context, profil
 			for _, target := range profile.Targets {
 				for _, old := range prior[0].Targets {
 					if old.Key == target.Key && old.Description != target.Description {
-						state.Notice += "The description of " + target.Slug + " changed. "
+						state.Notice += "The description of the field " + strconv.Quote(target.Slug) + " changed. "
 						break
 					}
 				}

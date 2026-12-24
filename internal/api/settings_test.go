@@ -666,7 +666,7 @@ max_requests_per_day = 50
 	requirements.NoError(err)
 	empty := put(bytes.ReplaceAll(body, []byte(`"attribute:location"`), nil))
 	requirements.Equal(http.StatusUnprocessableEntity, empty.Code)
-	assertions.Contains(empty.Body.String(), "target_keys")
+	assertions.Contains(empty.Body.String(), "fields for the provider to fill in")
 	invalid := put(body)
 	requirements.Equal(http.StatusUnprocessableEntity, invalid.Code, invalid.Body.String())
 	after, err := os.ReadFile(path)

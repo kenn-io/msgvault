@@ -123,12 +123,14 @@ msgvault person enrichment run --person 7 --provider public-profile \
 If you retry that operation, reuse the same idempotency key. The command
 prints the outcome for that person and the cost the provider reported. A job
 waiting on a provider or retry delay can stay in progress, and the daemon
-resumes queued and running work on later scheduled wakes. Tracking, changed identity, expired claims, and the configured refresh
-interval can also create maintenance work.
+resumes queued and running work on later scheduled runs. Tracking, changed
+identity, expired claims, and the configured refresh interval can also create
+maintenance work.
 
 Any change to the consented policy creates a different fingerprint and requires
-new consent. Exa `people` lookups are the exception for field descriptions: Exa
-never receives them in that mode, so editing one keeps your consent.
+new consent. The exception is editing a field's description when you use Exa
+`people` lookups. Exa never receives descriptions in that mode, so your consent
+stays.
 Sweep-provider consent and semantic-embedding consent do not cover external
 enrichment.
 
@@ -150,11 +152,11 @@ reported none.
   enrichment lookups. Settings and `status` give the reason. Fix it, then restart
   the daemon.
 - **Failed lookup.** msgvault tries again after `refresh_interval`.
-- **Refused API key or empty balance.** The next scheduled run after an hour retries.
-  Run one person to try now.
+- **Refused API key or empty balance.** msgvault tries again at the first
+  scheduled run after an hour. Run a lookup for one person to try now.
 - **Request limit used up.** Lookups resume after 00:00 UTC.
-- **Nothing to send.** Add the identity details the provider needs to the
-  person's profile.
+- **Not sent.** The outcome says which details are missing. Add them to the
+  person's profile, or allow the provider to receive them.
 
 ## Stop lookups for a person or provider
 

@@ -319,7 +319,7 @@ func buildSixtyfourStruct(
 
 func sixtyfourStructValue(target personfacts.TargetDescriptor) (any, error) {
 	if target.Kind != personfacts.TargetAttribute {
-		return nil, errors.New("structured targets are unsupported by the Sixtyfour struct codec")
+		return nil, errors.New("it can't fill in work history; remove the field")
 	}
 	typeName := "str"
 	switch target.ValueType {
