@@ -21,6 +21,7 @@ import (
 // issue #748 gap directly: an add-only label merge leaves a label no
 // imap_message_memberships row backs.
 func TestRunRepairLabelsLocalDryRunApplyAndNoop(t *testing.T) {
+	useRealCacheRebuild(t)
 	cfg := testConfigValue()
 
 	assert := assert.New(t)
@@ -169,6 +170,7 @@ func (w *errAfterNWriter) Write(p []byte) (int, error) {
 // is that a real, already-committed change is not lost from the cache just
 // because the command as a whole reports an error.
 func TestRunRepairLabelsLocalRebuildsCacheDespitePartialFailure(t *testing.T) {
+	useRealCacheRebuild(t)
 	cfg := testConfigValue()
 
 	assert := assert.New(t)
