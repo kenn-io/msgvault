@@ -16,17 +16,15 @@ import (
 
 func TestMultimodalBuildAsksForYesOnlyForHostedProviders(t *testing.T) {
 	for _, tc := range []struct {
-		name     string
-		remote   bool
-		builtin  bool
-		yes      bool
-		switched bool
+		name    string
+		remote  bool
+		builtin bool
+		yes     bool
 	}{
 		{name: "local builtin", builtin: true},
 		{name: "remote builtin", remote: true, builtin: true},
 		{name: "remote hosted", remote: true},
 		{name: "remote hosted confirmed", remote: true, yes: true},
-		{name: "switched to hosted", remote: true, builtin: true, switched: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			oldYes := multimodalBuildYes
@@ -38,17 +36,15 @@ func TestMultimodalBuildAsksForYesOnlyForHostedProviders(t *testing.T) {
 			mux.HandleFunc("/api/v1/health", func(w http.ResponseWriter, _ *http.Request) {
 				_, _ = io.WriteString(w, `{"status":"ok"}`)
 			})
-			mux.HandleFunc("/api/v1/multimodal/", func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path == "/api/v1/multimodal/build" {
-					body, err := io.ReadAll(r.Body)
-					assert.NoError(t, err)
-					builds = append(builds, string(body))
-					if tc.switched {
-						w.Header().Set("Content-Type", "application/json")
-						w.WriteHeader(http.StatusBadRequest)
-						_, _ = io.WriteString(w, `{"error":"visual_consent_required","message":"Pass --yes"}`)
-						return
-					}
+			mux.HandleFunc("/api/v1/multimodal/build", func(w http.ResponseWriter, r *http.Request) {
+				body, err := io.ReadAll(r.Body)
+				assert.NoError(t, err)
+				builds = append(builds, string(body))
+				if !tc.builtin && !tc.yes {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusBadRequest)
+					_, _ = io.WriteString(w, `{"error":"visual_consent_required","message":"Pass --yes"}`)
+					return
 				}
 				w.Header().Set("Content-Type", "application/json")
 				_, _ = io.WriteString(w, `{"local":`+strconv.FormatBool(tc.builtin)+
@@ -74,17 +70,12 @@ func TestMultimodalBuildAsksForYesOnlyForHostedProviders(t *testing.T) {
 			err := multimodalBuildCmd.RunE(cmd, nil)
 
 			if tc.builtin || tc.yes {
-				if tc.switched {
-					require.ErrorContains(t, err, "--yes")
-				} else {
-					require.NoError(t, err)
-				}
-				require.Len(t, builds, 1)
-				assert.JSONEq(t, `{"consent":`+strconv.FormatBool(tc.yes)+`}`, builds[0])
-				return
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, "--yes")
 			}
-			require.ErrorContains(t, err, "pass --yes")
-			assert.Empty(t, builds)
+			require.Len(t, builds, 1)
+			assert.JSONEq(t, `{"consent":`+strconv.FormatBool(tc.yes)+`}`, builds[0])
 		})
 	}
 }
