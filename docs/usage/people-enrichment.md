@@ -148,9 +148,9 @@ msgvault person enrichment status
 Costs are in millionths of a US dollar, and `unknown` means the provider
 reported none.
 
-- **Wrong setting or deleted field.** msgvault still starts, without any
-  enrichment lookups. Settings and `status` give the reason. Fix it, then restart
-  the daemon.
+- **Wrong setting or deleted field.** Settings and `status` explain what to fix.
+  Other providers can keep running until you restart the daemon. If the problem
+  remains, msgvault starts without running any lookups. Fix it and restart the daemon.
 - **Failed lookup.** msgvault tries again after `refresh_interval`.
 - **Refused API key or empty balance.** msgvault tries again at the first
   scheduled run after an hour. Run a lookup for one person to try now.

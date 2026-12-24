@@ -2303,7 +2303,7 @@ func (s *Store) EnrichmentPauseReason(ctx context.Context, fingerprint string, s
 	var class personenrichment.FailureClass
 	err := s.db.QueryRowContext(ctx, `SELECT CASE WHEN state IN ('succeeded','identity_rejected') THEN '' ELSE failure_class END FROM person_enrichment_attempts WHERE profile_fingerprint=? AND completed_at>=?
  AND (state IN ('succeeded','identity_rejected') OR failure_class IN ('credential_rejected','payment_required'))
- ORDER BY completed_at DESC,id DESC LIMIT 1`, fingerprint, since).Scan(&class)
+ ORDER BY id DESC LIMIT 1`, fingerprint, since).Scan(&class)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}

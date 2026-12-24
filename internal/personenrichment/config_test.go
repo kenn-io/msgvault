@@ -270,18 +270,18 @@ func TestConfigRejectsUnsafeProviderPolicies(t *testing.T) {
 		{"http endpoint", func(c *personenrichment.ProviderConfig) { c.Endpoint = "http://api.example.test" }, "HTTPS"},
 		{"bad credential env", func(c *personenrichment.ProviderConfig) { c.APIKeyEnv = "BAD-NAME" }, "api_key_env"},
 		{"unsafe provider name", func(c *personenrichment.ProviderConfig) { c.Name = "exa default" }, "name"},
-		{"no identifiers", func(c *personenrichment.ProviderConfig) { c.AllowedIdentifiers = nil }, "Details sent to the provider"},
+		{"no identifiers", func(c *personenrichment.ProviderConfig) { c.AllowedIdentifiers = nil }, "allowed_identifiers"},
 		{"suppression-only identifier", func(c *personenrichment.ProviderConfig) {
 			c.AllowedIdentifiers = []personenrichment.IdentifierClass{"provider_person_id"}
-		}, "Details sent to the provider"},
+		}, "allowed_identifiers"},
 		{"no targets", func(c *personenrichment.ProviderConfig) { c.TargetKeys = nil }, "fields for the provider to fill in"},
-		{"no refresh", func(c *personenrichment.ProviderConfig) { c.RefreshInterval = 0 }, "Refresh every"},
-		{"no timeout", func(c *personenrichment.ProviderConfig) { c.RequestTimeout = 0 }, "Request timeout"},
-		{"no poll interval", func(c *personenrichment.ProviderConfig) { c.PollInterval = 0 }, "Check for results every"},
-		{"no max job age", func(c *personenrichment.ProviderConfig) { c.MaxJobAge = 0 }, "Give up after"},
+		{"no refresh", func(c *personenrichment.ProviderConfig) { c.RefreshInterval = 0 }, "refresh_interval"},
+		{"no timeout", func(c *personenrichment.ProviderConfig) { c.RequestTimeout = 0 }, "request_timeout"},
+		{"no poll interval", func(c *personenrichment.ProviderConfig) { c.PollInterval = 0 }, "poll_interval"},
+		{"no max job age", func(c *personenrichment.ProviderConfig) { c.MaxJobAge = 0 }, "max_job_age"},
 		{"negative retries", func(c *personenrichment.ProviderConfig) { c.MaxRetries = -1 }, "max_retries"},
-		{"no per run request cap", func(c *personenrichment.ProviderConfig) { c.MaxRequestsPerRun = 0 }, "Requests per run"},
-		{"no daily request cap", func(c *personenrichment.ProviderConfig) { c.MaxRequestsPerDay = 0 }, "Requests per day"},
+		{"no per run request cap", func(c *personenrichment.ProviderConfig) { c.MaxRequestsPerRun = 0 }, "max_requests_per_run"},
+		{"no daily request cap", func(c *personenrichment.ProviderConfig) { c.MaxRequestsPerDay = 0 }, "max_requests_per_day"},
 		{"negative cost cap", func(c *personenrichment.ProviderConfig) { c.MaxCostUSDMicrosPerRun = -1 }, "non-negative"},
 		{"exa bad mode", func(c *personenrichment.ProviderConfig) { c.Mode = "quick" }, "mode"},
 		{"exa poll endpoint", func(c *personenrichment.ProviderConfig) { c.PollEndpoint = "https://poll.example.test" }, "poll_endpoint"},
@@ -315,16 +315,16 @@ func TestConfigRejectsUnsafeProviderPolicies(t *testing.T) {
 	requirements.ErrorContains(sixtyfour.Validate(), "mode")
 	sixtyfour = validProviderConfig(personenrichment.ProviderSixtyfour)
 	sixtyfour.AllowedIdentifiers = []personenrichment.IdentifierClass{personenrichment.IdentifierPublicProfileURL}
-	requirements.ErrorContains(sixtyfour.Validate(), "Details sent to the provider")
+	requirements.ErrorContains(sixtyfour.Validate(), "allowed_identifiers")
 	sixtyfour = validProviderConfig(personenrichment.ProviderSixtyfour)
 	sixtyfour.AllowedIdentifiers = []personenrichment.IdentifierClass{personenrichment.IdentifierName}
-	requirements.ErrorContains(sixtyfour.Validate(), "Details sent to the provider")
+	requirements.ErrorContains(sixtyfour.Validate(), "allowed_identifiers")
 	sixtyfour = validProviderConfig(personenrichment.ProviderSixtyfour)
 	sixtyfour.AllowedIdentifiers = []personenrichment.IdentifierClass{personenrichment.IdentifierEmail}
-	requirements.ErrorContains(sixtyfour.Validate(), "Details sent to the provider")
+	requirements.ErrorContains(sixtyfour.Validate(), "allowed_identifiers")
 	sixtyfour = validProviderConfig(personenrichment.ProviderSixtyfour)
 	sixtyfour.AllowedIdentifiers = []personenrichment.IdentifierClass{personenrichment.IdentifierPhone}
-	requirements.ErrorContains(sixtyfour.Validate(), "Details sent to the provider")
+	requirements.ErrorContains(sixtyfour.Validate(), "allowed_identifiers")
 	sixtyfour = validProviderConfig(personenrichment.ProviderSixtyfour)
 	sixtyfour.AllowedIdentifiers = []personenrichment.IdentifierClass{
 		personenrichment.IdentifierName, personenrichment.IdentifierCurrentCompany,

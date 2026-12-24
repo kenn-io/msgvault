@@ -672,6 +672,27 @@ func TestPersonEnrichmentLeaseRejectsStaleWorkerAfterReclaim(t *testing.T) {
 	require.ErrorIs(err, store.ErrStaleLease)
 }
 
+func TestOlderEnrichmentJobFinishingDoesNotClearPaymentPause(t *testing.T) {
+	f := newEnrichmentWorkFixture(t)
+	run := f.startRun(t, "payment-pause")
+	_, err := f.store.DB().ExecContext(t.Context(), f.store.Rebind(`
+		INSERT INTO person_enrichment_attempts
+			(run_id, person_id, profile_fingerprint, trigger_kind, trigger_generation,
+			 person_revision, payload_hash, request_hash, state, failure_class, lease_fence,
+			 hard_cost_cap_enforced, reserved_cost_usd_micros, completed_at)
+		VALUES (?, ?, ?, 'tracked', 'older', ?, ?, ?, 'succeeded', NULL, 0, FALSE, 0, ?),
+		       (?, ?, ?, 'tracked', 'newer', ?, ?, ?, 'terminal', 'payment_required', 0, FALSE, 0, ?)`),
+		run.ID, f.person.ID, f.profile.Fingerprint, f.person.Revision,
+		strings.Repeat("a", 64), strings.Repeat("b", 64), f.now,
+		run.ID, f.person.ID, f.profile.Fingerprint, f.person.Revision,
+		strings.Repeat("c", 64), strings.Repeat("d", 64), f.now.Add(-time.Minute))
+	require.NoError(t, err)
+
+	class, err := f.store.EnrichmentPauseReason(t.Context(), f.profile.Fingerprint, f.now.Add(-time.Hour))
+	require.NoError(t, err)
+	assert.Equal(t, personenrichment.FailurePaymentRequired, class)
+}
+
 func TestPersonEnrichmentClaimReturnsBoundActiveAttempt(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)

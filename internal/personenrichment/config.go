@@ -226,33 +226,33 @@ func (c ProviderConfig) validatePolicy(enforceGuaranteedCost bool) error {
 	if err := validateTargetKeys(c.TargetKeys); err != nil {
 		return err
 	}
-	if err := validatePosture("how long the provider keeps data", c.RetentionPosture); err != nil {
+	if err := validatePosture("retention", c.RetentionPosture); err != nil {
 		return err
 	}
-	if err := validatePosture("whether the provider trains on data", c.TrainingPosture); err != nil {
+	if err := validatePosture("training", c.TrainingPosture); err != nil {
 		return err
 	}
 	for _, duration := range []struct {
 		name  string
 		value time.Duration
 	}{
-		{"Refresh every", c.RefreshInterval},
-		{"Request timeout", c.RequestTimeout},
-		{"Check for results every", c.PollInterval},
-		{"Give up after", c.MaxJobAge},
+		{"refresh_interval", c.RefreshInterval},
+		{"request_timeout", c.RequestTimeout},
+		{"poll_interval", c.PollInterval},
+		{"max_job_age", c.MaxJobAge},
 	} {
 		if duration.value <= 0 {
-			return fmt.Errorf("%q must be longer than zero", duration.name)
+			return fmt.Errorf("%s must be positive", duration.name)
 		}
 	}
 	if c.MaxRetries < 0 {
 		return errors.New("max_retries must be non-negative")
 	}
 	if c.MaxRequestsPerRun <= 0 {
-		return errors.New(`"Requests per run" must be at least 1`)
+		return errors.New("max_requests_per_run must be positive")
 	}
 	if c.MaxRequestsPerDay <= 0 {
-		return errors.New(`"Requests per day" must be at least 1`)
+		return errors.New("max_requests_per_day must be positive")
 	}
 	if c.MaxCostUSDMicrosPerPersonPerDay < 0 || c.MaxCostUSDMicrosPerRun < 0 ||
 		c.MaxCostUSDMicrosPerDay < 0 {
@@ -281,7 +281,7 @@ func (c ProviderConfig) validatePolicy(enforceGuaranteedCost bool) error {
 			return errors.New("sixtyfour mode must be empty")
 		}
 		if !sixtyfourAllowedIdentifiersCanBindIdentity(c.AllowedIdentifiers) {
-			return errors.New(`"Details sent to the provider" must include both name and current_company for Sixtyfour`)
+			return errors.New("sixtyfour allowed_identifiers must include both name and current_company for verified response binding")
 		}
 	}
 	return nil
@@ -300,15 +300,15 @@ func providerGuaranteesChargeBound(_ string) bool {
 
 func validateAllowedIdentifiers(values []IdentifierClass) error {
 	if len(values) == 0 {
-		return errors.New(`"Details sent to the provider" can't be empty`)
+		return errors.New("allowed_identifiers must not be empty")
 	}
 	seen := make(map[IdentifierClass]struct{}, len(values))
 	for _, value := range values {
 		if !validIdentifierClass(value) {
-			return fmt.Errorf(`"Details sent to the provider" can't include %q; use name, email, phone, current_company, or public_profile_url`, value)
+			return fmt.Errorf("allowed_identifiers contains unsupported class %q", value)
 		}
 		if _, exists := seen[value]; exists {
-			return fmt.Errorf(`"Details sent to the provider" lists %q twice`, value)
+			return fmt.Errorf("allowed_identifiers contains duplicate %q", value)
 		}
 		seen[value] = struct{}{}
 	}
@@ -344,7 +344,7 @@ func sixtyfourAllowedIdentifiersCanBindIdentity(values []IdentifierClass) bool {
 
 func validatePosture(name, value string) error {
 	if strings.TrimSpace(value) == "" || strings.EqualFold(strings.TrimSpace(value), "unknown") {
-		return fmt.Errorf(`say %s; it can't be blank or "unknown"`, name)
+		return fmt.Errorf("%s_posture must be explicit", name)
 	}
 	return nil
 }

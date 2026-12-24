@@ -228,19 +228,19 @@ func applyPersonEnrichmentProviderUpdate(
 	provider.TrainingPosture = request.TrainingPosture
 	var err error
 	if provider.RefreshInterval, err = time.ParseDuration(request.RefreshInterval); err != nil {
-		return personenrichment.ProviderConfig{}, fmt.Errorf(`"Refresh every" must be a duration such as 720h: %w`, err)
+		return personenrichment.ProviderConfig{}, fmt.Errorf("parse refresh interval: %w", err)
 	}
 	if provider.RequestTimeout, err = time.ParseDuration(request.RequestTimeout); err != nil {
-		return personenrichment.ProviderConfig{}, fmt.Errorf(`"Request timeout" must be a duration such as 1m: %w`, err)
+		return personenrichment.ProviderConfig{}, fmt.Errorf("parse request timeout: %w", err)
 	}
 	if request.PollInterval != "" {
 		if provider.PollInterval, err = time.ParseDuration(request.PollInterval); err != nil {
-			return personenrichment.ProviderConfig{}, fmt.Errorf(`"Check for results every" must be a duration such as 30s: %w`, err)
+			return personenrichment.ProviderConfig{}, fmt.Errorf("parse poll interval: %w", err)
 		}
 	}
 	if request.MaxJobAge != "" {
 		if provider.MaxJobAge, err = time.ParseDuration(request.MaxJobAge); err != nil {
-			return personenrichment.ProviderConfig{}, fmt.Errorf(`"Give up after" must be a duration such as 15m: %w`, err)
+			return personenrichment.ProviderConfig{}, fmt.Errorf("parse maximum job age: %w", err)
 		}
 	}
 	provider.MaxRetries = request.MaxRetries

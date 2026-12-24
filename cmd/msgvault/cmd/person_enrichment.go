@@ -820,7 +820,7 @@ func personEnrichmentStates(ctx context.Context, st *store.Store, cfg personenri
 	_, profiles, err := preparePersonEnrichment(ctx, st, cfg, lookup)
 	var problem string
 	if err != nil {
-		problem = "Lookups are off: " + err.Error()
+		problem = "No lookups will run after a restart until this is fixed: " + err.Error()
 	}
 	var states []store.PersonEnrichmentProviderState
 	for _, p := range cfg.Providers {

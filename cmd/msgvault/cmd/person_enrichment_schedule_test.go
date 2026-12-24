@@ -776,6 +776,7 @@ func TestPersonEnrichmentStopsAllProvidersAfterFieldDeletion(t *testing.T) {
 	assert.False(t, sched.IsJobScheduled(personEnrichmentJob))
 	states, problem, err := personEnrichmentStates(t.Context(), f.Store, cfg, deps.lookupEnv, nil)
 	require.NoError(t, err)
+	assert.True(t, strings.HasPrefix(problem, "No lookups will run after a restart until this is fixed: "), problem)
 	require.Contains(t, problem, "attribute:bio")
 	require.Len(t, states, 2)
 	for _, state := range states {
