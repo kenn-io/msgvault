@@ -214,6 +214,14 @@ func icsMessageRow(q boundQuerier, sourceID int64, messageID string) *sql.Row {
 	return q.QueryRow(`SELECT m.id,m.metadata,r.raw_format,m.source_message_id FROM messages m JOIN message_raw r ON r.message_id=m.id WHERE m.source_id=? AND m.id IN (SELECT id FROM messages WHERE source_id=? AND source_message_id=? UNION ALL SELECT message_id FROM source_merge_archive_only_messages WHERE original_source_message_id=?) ORDER BY CASE WHEN m.source_message_id=? THEN 0 ELSE 1 END, m.id LIMIT 1`, sourceID, sourceID, messageID, messageID, messageID)
 }
 
+// sharesICSID reports whether another event in the import has item's UID and
+// date under a different organizer, so the two are separate events.
+func sharesICSID(item PreparedICS, items []PreparedICS) bool {
+	return slices.ContainsFunc(items, func(p PreparedICS) bool {
+		return p.component.UID == item.component.UID && p.EventID() != item.EventID() && organizerlessICSID(p.component) == organizerlessICSID(item.component)
+	})
+}
+
 func organizerlessICSID(c calevent.ICSComponent) string {
 	var key string
 	if c.Event.Original != nil {
@@ -256,11 +264,10 @@ func (s *Store) persistICalendarWith(ctx context.Context, tx *loggedTx, sourceID
 		var format string
 		err := icsMessageRow(q, sourceID, e.ProviderEventID).Scan(&id, &metadata, &format, &sourceMessageID)
 		local := !item.fromEmail && !item.current && item.component.OrganizerEmail != ""
-		relinkSeries := false
-		if errors.Is(err, sql.ErrNoRows) && local {
+		organizerAdded := false
+		if errors.Is(err, sql.ErrNoRows) && local && !sharesICSID(item, items) {
 			err = scanOrganizerlessICS(q, sourceID, item, items, &id, &metadata, &format, &sourceMessageID)
-			// Keep a series and its edited dates under one organizer, even when only some have a newer revision.
-			relinkSeries = err == nil && (e.Original != nil || slices.ContainsFunc(items, func(p PreparedICS) bool { return p.EditedSeries() == e.ProviderEventID }))
+			organizerAdded = err == nil
 		}
 		exists := err == nil
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -274,7 +281,21 @@ func (s *Store) persistICalendarWith(ctx context.Context, tx *loggedTx, sourceID
 			if err := json.Unmarshal([]byte(metadata.String), &old); err != nil {
 				return fmt.Errorf("decode retained ICS metadata: %w", err)
 			}
+			if organizerAdded && old.Organizer != nil && *old.Organizer != "" && !strings.EqualFold(*old.Organizer, item.component.OrganizerEmail) {
+				// Another organizer already took over the saved event.
+				id, sourceMessageID, old = 0, e.ProviderEventID, calevent.ICSMetadata{}
+				exists, organizerAdded = false, false
+			}
 		}
+		// Keep a series and its edited dates under one organizer, even when only some have a newer revision.
+		organizer := old.Organizer
+		if exists && !item.fromEmail && !item.current && (organizerAdded || organizer != nil) {
+			if organizerAdded || e.Original == nil || slices.ContainsFunc(items, func(p PreparedICS) bool { return p.EventID() == item.EditedSeries() }) {
+				organizer = &item.component.OrganizerEmail
+			}
+		}
+		item.meta.Organizer = organizer
+		relink := organizer != nil && (old.Organizer == nil || !strings.EqualFold(*old.Organizer, *organizer)) && (e.Original != nil || slices.ContainsFunc(items, func(p PreparedICS) bool { return p.EditedSeries() == e.ProviderEventID }))
 		// Only the organizer's own email creates or changes an event under its ID.
 		if item.fromEmail && (item.sender == "" || !strings.EqualFold(item.sender, item.component.OrganizerEmail)) {
 			reason := "sender is not the organizer"
@@ -310,8 +331,8 @@ func (s *Store) persistICalendarWith(ctx context.Context, tx *loggedTx, sourceID
 			families[familyKey] = true
 		}
 		apply := !exists || item.current || icsRevisionNewer(item.component, old)
-		if relinkSeries && !apply && old.Organizer != item.component.OrganizerEmail {
-			old.Organizer = item.component.OrganizerEmail
+		if relink && !apply {
+			old.Organizer = organizer
 			if err := s.setICSMetadataWith(ctx, tx, id, old); err != nil {
 				return err
 			}
@@ -322,9 +343,7 @@ func (s *Store) persistICalendarWith(ctx context.Context, tx *loggedTx, sourceID
 		if apply && exists && e.Status == SyncStatusCancelled && !item.current {
 			old.Sequence, old.Stamp, old.Status = item.meta.Sequence, item.meta.Stamp, SyncStatusCancelled
 			old.Superseded = false
-			if relinkSeries {
-				old.Organizer = item.component.OrganizerEmail
-			}
+			old.Organizer = organizer
 			if err := s.setICSMetadataWith(ctx, tx, id, old); err != nil {
 				return err
 			}

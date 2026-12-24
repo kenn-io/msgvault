@@ -709,6 +709,77 @@ func TestICalendarAddGuestKeepsUnrevisedPartsLinked(t *testing.T) {
 	}
 }
 
+func TestICalendarRemoveGuestKeepsPartsLinked(t *testing.T) {
+	const organizer = "ORGANIZER:mailto:owner@example.com\r\nDTSTAMP:"
+	family := string(calendarFamilyDocument())
+	cancelled := strings.Replace(family, "RECURRENCE-ID:", "STATUS:CANCELLED\r\nRECURRENCE-ID:", 1)
+	for name, tc := range map[string]struct {
+		saved, revised, status string
+		hour                   int
+	}{
+		"cancelled date":            {cancelled, "", "cancelled", 12},
+		"moved date":                {family, "", "confirmed", 14},
+		"moved date, guest revised": {family, "SEQUENCE:1\r\n", "confirmed", 14},
+	} {
+		t.Run(name, func(t *testing.T) {
+			st := newRFC822IDBackfillBackendStore(t)
+			source := icsSource(t, st)
+			series, edit, ok := strings.Cut(tc.saved, "END:VEVENT\r\n")
+			require.True(t, ok)
+			revision := func(seriesProps, editProps, stamp string) string {
+				return strings.Replace(series, "DTSTAMP:", seriesProps+stamp, 1) + "END:VEVENT\r\n" + strings.Replace(edit, "DTSTAMP:", editProps+stamp, 1)
+			}
+			added := revision("SEQUENCE:1\r\n", tc.revised, organizer)
+			removed := revision("SEQUENCE:2\r\n", tc.revised, "DTSTAMP:")
+			for _, raw := range []string{tc.saved, added, removed, removed} {
+				_, err := importICalendarForTest(t, st, source, []byte(raw))
+				require.NoError(t, err)
+				from := time.Date(2027, 3, 2, 0, 0, 0, 0, time.UTC)
+				page, err := st.ListCalendarOccurrencesContext(t.Context(), from, from.AddDate(0, 0, 2))
+				require.NoError(t, err)
+				require.Empty(t, page.Unexpandable)
+				require.Len(t, page.Occurrences, 2)
+				assert.Equal(t, tc.status, page.Occurrences[1].Status)
+				assert.Equal(t, tc.hour, page.Occurrences[1].Start.UTC().Hour())
+			}
+			require.Len(t, emailEvents(t, st, source), 2)
+		})
+	}
+}
+
+func TestICalendarKeepsEventsSharingUID(t *testing.T) {
+	event := func(organizer, sequence, title string) string {
+		return "BEGIN:VEVENT\r\nUID:shared@example.com\r\n" + organizer + "SEQUENCE:" + sequence + "\r\nDTSTAMP:20270301T120000Z\r\nDTSTART:20270302T120000Z\r\nDURATION:PT1H\r\nSUMMARY:" + title + "\r\nEND:VEVENT\r\n"
+	}
+	plain := event("", "0", "Plain")
+	first := event("ORGANIZER:mailto:first@example.com\r\n", "1", "First")
+	second := event("ORGANIZER:mailto:second@example.com\r\n", "2", "Second")
+	for name, tc := range map[string]struct {
+		imports []string
+		want    []string
+	}{
+		"same file":                   {[]string{plain + first, plain + first}, []string{"First", "Plain"}},
+		"two organizers, later files": {[]string{plain, first, second, first}, []string{"First", "Second"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			st := newRFC822IDBackfillBackendStore(t)
+			source := icsSource(t, st)
+			for _, events := range tc.imports {
+				_, err := importICalendarForTest(t, st, source, []byte("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Example//EN\r\n"+events+"END:VCALENDAR\r\n"))
+				require.NoError(t, err)
+			}
+			from := time.Date(2027, 3, 2, 0, 0, 0, 0, time.UTC)
+			page, err := st.ListCalendarOccurrencesContext(t.Context(), from, from.AddDate(0, 0, 1))
+			require.NoError(t, err)
+			var titles []string
+			for _, occurrence := range page.Occurrences {
+				titles = append(titles, occurrence.Subject)
+			}
+			assert.ElementsMatch(t, tc.want, titles)
+		})
+	}
+}
+
 func TestICalendarCancelAfterAddingGuest(t *testing.T) {
 	for name, fields := range map[string]string{
 		"without start": "",

@@ -53,10 +53,10 @@ type ICSMetadata struct {
 	// keeping its series, or that a later emailed series update left without
 	// its occurrence. It stays archived but overrides nothing.
 	Superseded bool `json:"superseded,omitzero"`
-	// Organizer replaces the retained event's organizer in its IDs when a later
-	// import named one without replacing the event, so a series and its edited
-	// dates stay linked.
-	Organizer string `json:"organizer,omitempty"`
+	// Organizer replaces the retained event's organizer in its IDs once a later
+	// import added or removed one, so a series and its edited dates stay linked.
+	// It is empty when that import named no organizer.
+	Organizer *string `json:"organizer,omitzero"`
 }
 
 type ICSComponent struct {
@@ -105,8 +105,8 @@ func DecodeICS(raw, metadata []byte, calendarZone string) (Event, bool, error) {
 	}
 	e := components[0].Event
 	e.ICalUID = components[0].UID
-	if meta.Organizer != "" {
-		e.setICSIdentity(meta.Organizer, e.ICalUID)
+	if meta.Organizer != nil {
+		e.setICSIdentity(*meta.Organizer, e.ICalUID)
 	}
 	if meta.Status != "" {
 		e.Status = meta.Status
