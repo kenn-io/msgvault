@@ -35,13 +35,17 @@ func (s *Server) endWidenedGrants(from, into *store.Source, dryRun bool) (labels
 	if s.agentGrants == nil { // agent access is turned off
 		return nil, func(bool) {}
 	}
-	grants, restore := []agentgrant.Grant(nil), func() {}
+	restore := func() {}
+	var grants []agentgrant.Grant
 	if dryRun {
-		grants = slices.DeleteFunc(s.agentGrants.List(), func(grant agentgrant.Grant) bool { return !widened(grant) })
+		grants = s.agentGrants.List()
 	} else {
 		grants, restore = s.agentGrants.Suspend(widened)
 	}
 	for _, grant := range grants {
+		if !widened(grant) {
+			continue
+		}
 		labels = append(labels, grant.Label)
 	}
 	slices.Sort(labels)
