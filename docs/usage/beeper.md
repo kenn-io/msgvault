@@ -40,6 +40,12 @@ refuses merged chats and mismatched chat identities, and is not available to
 - A Beeper Desktop access token. To create one, open **Settings → Developer**
   in Beeper Desktop.
 
+Use this only on a computer whose users you trust. Beeper's local API uses plain
+HTTP and cannot prove that it is Beeper. While Beeper Desktop is closed, another
+user's program can listen on its port, and the next sync would send it your
+access token. If you share the computer, turn off scheduled Beeper syncs and sync
+only while Beeper Desktop is open. You can revoke a token in Beeper Desktop.
+
 ## Review identities across sources
 
 Beeper can expose the same person across several networks, or through both a

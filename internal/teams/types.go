@@ -247,4 +247,6 @@ type ChatMember struct {
 	UserID      string `json:"userId"`
 	Email       string `json:"email"`
 	DisplayName string `json:"displayName"`
+	// TenantID is the organization that manages the account.
+	TenantID string `json:"tenantId"`
 }
