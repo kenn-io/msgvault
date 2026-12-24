@@ -201,7 +201,7 @@ type foreignContactReader interface {
 // message, because only accounts outside the caller's sources provide them.
 func (s *Server) foreignContacts(ctx context.Context, ids ...int64) (map[int64][]string, error) {
 	if !sourcescope.Restricted(ctx) {
-		return nil, nil
+		return map[int64][]string{}, nil
 	}
 	reader, ok := s.store.(foreignContactReader)
 	if !ok {
