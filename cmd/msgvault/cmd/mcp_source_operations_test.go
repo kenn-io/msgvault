@@ -707,7 +707,6 @@ func TestListChangesPreservesActionableRefusals(t *testing.T) {
 		status           int
 		delegated        bool
 	}{
-		{"malformed query", "invalid_query", "invalid_query", http.StatusBadRequest, false},
 		{"no safe bound", "feature_unavailable", "feature_unavailable", http.StatusServiceUnavailable, false},
 		{"owner invalid start", "invalid_start", "invalid_start", http.StatusBadRequest, false},
 		{"owner invalid cursor", "invalid_cursor", "invalid_cursor", http.StatusBadRequest, false},

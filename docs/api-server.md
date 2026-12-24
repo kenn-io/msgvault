@@ -1671,8 +1671,9 @@ The response has `messages: []`, `count: 0`, and `has_more: false`. Save
 `next_cursor` and send it as `cursor` on later polls. Omit `start` and repeat
 the same filters. The cursor skips changes strictly before `complete_through`,
 a safe commit bound. It never skips a change that commits after the server
-takes this position. An open or just-finished writer can hold the bound behind
-the clock, so your first poll can include changes from before your request.
+takes this position. If a SQLite writer keeps the server from getting the write lock,
+the server starts at the last position it could verify. That position can be as old
+as the last time anyone read the feed, so your first poll can repeat earlier changes.
 On SQLite, changes that commit while the server waits for the write lock
 count as existing mail.
 Changes stamped at `complete_through` arrive once the feed's commit bound moves

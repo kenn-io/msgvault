@@ -221,8 +221,6 @@ func (d *PostgreSQLDialect) ReadWatermarkBounds(
 	if err != nil {
 		return WatermarkBounds{}, err
 	}
-	// The query looks once and never waits for a writer, so its bound is also a
-	// safe start.
 	return WatermarkBounds{Now: now.UTC(), CommitBound: floored}, nil
 }
 
