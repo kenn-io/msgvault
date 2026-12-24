@@ -73,7 +73,6 @@ type batchPriorMessageState struct {
 	bodyHTML              sql.NullString
 	hasAttachments        bool
 	attachmentCount       int64
-	isSent                bool
 	hasStoredFromEnvelope bool
 }
 

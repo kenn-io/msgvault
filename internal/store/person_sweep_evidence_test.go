@@ -751,3 +751,58 @@ func TestPersonSweepExclusions(t *testing.T) {
 		})
 	}
 }
+
+func TestPersonSweepJournalUnsentToSent(t *testing.T) {
+	for _, name := range []string{"single", "batch"} {
+		t.Run(name, func(t *testing.T) {
+			f := newPersonSweepJournalFixture(t, true, false)
+			after := latestPersonSweepSequence(t, f.store)
+			at := time.Now().UTC().Truncate(time.Second)
+			save := func(sent bool) int64 {
+				t.Helper()
+				data := &store.MessagePersistData{
+					Message: &store.Message{
+						SourceID: f.sourceID, ConversationID: f.conversationID,
+						SourceMessageID: "pending", MessageType: "chat",
+						SenderID: sql.NullInt64{Int64: f.aliceID, Valid: true},
+						SentAt:   sql.NullTime{Time: at, Valid: true},
+						IsSent:   sql.NullBool{Bool: sent, Valid: true},
+					},
+					BodyText:       sql.NullString{String: "Synthetic chat", Valid: true},
+					PreserveLabels: true,
+				}
+				if name == "single" {
+					id, err := f.store.PersistMessageContext(t.Context(), data)
+					require.NoError(t, err)
+					return id
+				}
+				// PostgreSQL batches need a second message. Keep it unsent throughout.
+				other := *data.Message
+				other.SourceMessageID = "still-pending"
+				other.IsSent.Bool = false
+				batch := []*store.MessagePersistData{data, {Message: &other, PreserveLabels: true}}
+				if f.store.IsPostgreSQL() {
+					require.True(t, f.store.CanBatchPersistMessages(batch))
+				}
+				ids, err := f.store.PersistMessagesContext(t.Context(), batch)
+				require.NoError(t, err)
+				return ids[0]
+			}
+
+			id := save(false)
+			pending := loadSweepWindow(t, f, peoplesweep.SourceConversationText, after)
+			require.NotEmpty(t, pending.Changes)
+			require.Empty(t, pending.Seeds)
+
+			require.Equal(t, id, save(true))
+			sent := loadSweepWindow(t, f, peoplesweep.SourceConversationText, pending.NextSequence)
+			assert.NotEmpty(t, sent.Changes, "sending the chat should append a sweep journal entry")
+			assert.Equal(t, []int64{id}, sweepMessageIDs(sent.Seeds))
+
+			require.Equal(t, id, save(true))
+			repeat := loadSweepWindow(t, f, peoplesweep.SourceConversationText, sent.NextSequence)
+			assert.Empty(t, repeat.Changes)
+			assert.Empty(t, repeat.Seeds)
+		})
+	}
+}

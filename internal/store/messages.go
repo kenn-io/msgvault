@@ -1836,6 +1836,7 @@ type bodylessMessageJournalState struct {
 	internalDate   sql.NullTime
 	senderID       sql.NullInt64
 	sourceIsFromMe bool
+	isSent         bool
 	subject        sql.NullString
 	journaled      bool
 	hasBody        bool
@@ -1850,14 +1851,14 @@ func upsertMessageWith(q querier, d Dialect, msg *Message) (int64, bool, string,
 	if journalCandidate {
 		err := q.QueryRow(`
 			SELECT m.id, m.message_type, m.conversation_id, m.sent_at, m.received_at, m.internal_date,
-			       m.sender_id, COALESCE(m.source_is_from_me, FALSE), m.subject,
+			       m.sender_id, COALESCE(m.source_is_from_me, FALSE), m.subject, COALESCE(m.is_sent, TRUE),
 			       EXISTS (SELECT 1 FROM embedding_changes ec WHERE ec.message_id = m.id),
 			       EXISTS (SELECT 1 FROM message_bodies mb WHERE mb.message_id = m.id),
 			       (m.deleted_at IS NOT NULL OR m.deleted_from_source_at IS NOT NULL)
 			FROM messages m WHERE m.source_id = ? AND m.source_message_id = ?`,
 			msg.SourceID, msg.SourceMessageID).Scan(
 			&prior.id, &prior.messageType, &prior.conversationID, &prior.sentAt, &prior.receivedAt,
-			&prior.internalDate, &prior.senderID, &prior.sourceIsFromMe, &prior.subject, &prior.journaled, &prior.hasBody, &prior.deleted)
+			&prior.internalDate, &prior.senderID, &prior.sourceIsFromMe, &prior.subject, &prior.isSent, &prior.journaled, &prior.hasBody, &prior.deleted)
 		switch {
 		case err == nil:
 			prior.found = true
@@ -1869,13 +1870,13 @@ func upsertMessageWith(q querier, d Dialect, msg *Message) (int64, bool, string,
 	if !journalCandidate {
 		err := q.QueryRow(`
 			SELECT m.id, m.message_type, m.conversation_id, m.sent_at, m.received_at, m.internal_date,
-			       m.sender_id, COALESCE(m.source_is_from_me, FALSE),
+			       m.sender_id, COALESCE(m.source_is_from_me, FALSE), COALESCE(m.is_sent, TRUE),
 			       EXISTS (SELECT 1 FROM message_bodies mb WHERE mb.message_id = m.id),
 			       (m.deleted_at IS NOT NULL OR m.deleted_from_source_at IS NOT NULL)
 			FROM messages m WHERE m.source_id=? AND m.source_message_id=?`,
 			msg.SourceID, msg.SourceMessageID).Scan(
 			&prior.id, &prior.messageType, &prior.conversationID, &prior.sentAt, &prior.receivedAt,
-			&prior.internalDate, &prior.senderID, &prior.sourceIsFromMe, &prior.hasBody, &prior.deleted)
+			&prior.internalDate, &prior.senderID, &prior.sourceIsFromMe, &prior.isSent, &prior.hasBody, &prior.deleted)
 		switch {
 		case err == nil:
 			prior.found = true
@@ -1970,8 +1971,8 @@ func upsertMessageWith(q querier, d Dialect, msg *Message) (int64, bool, string,
 }
 
 // applyExistingMessagePostEffects runs conversation-policy move cleanup,
-// bodyless embedding-change journaling, and activity-dirty detection for an
-// existing message row. Callers accumulate returned conversation IDs and flush
+// bodyless embedding-change journaling, sweep journaling of a newly sent
+// message, and activity-dirty detection for an existing message row. Callers accumulate returned conversation IDs and flush
 // them through markConversationPolicyActivitiesDirtyWith.
 func applyExistingMessagePostEffects(
 	q querier,
@@ -1991,20 +1992,33 @@ func applyExistingMessagePostEffects(
 		return nil, err
 	}
 	if runJournal {
-		if needsBodylessMessageJournal(prior, msg) {
-			if err := appendBodylessMessageChange(q, d, id, prior, msg); err != nil {
-				return nil, err
-			}
-			if err := coalesceLatestMessageChanges(q, d, id); err != nil {
-				return nil, err
-			}
-		} else if bodyEmbeddingChanged {
-			if err := coalesceLatestMessageChanges(q, d, id); err != nil {
-				return nil, err
-			}
+		if err := journalExistingMessageChange(q, d, id, prior, msg, bodyEmbeddingChanged); err != nil {
+			return nil, err
+		}
+	}
+	// is_sent is not a journaled content column, so no trigger reports a send.
+	if !prior.isSent && msg.IsSent.Valid && msg.IsSent.Bool {
+		if err := appendPersonSweepMessageInsert(q, d, id); err != nil {
+			return nil, err
 		}
 	}
 	return dirtyConvs, nil
+}
+
+func journalExistingMessageChange(
+	q querier, d Dialect, id int64, prior bodylessMessageJournalState, msg *Message,
+	bodyEmbeddingChanged bool,
+) error {
+	if needsBodylessMessageJournal(prior, msg) {
+		if err := appendBodylessMessageChange(q, d, id, prior, msg); err != nil {
+			return err
+		}
+		return coalesceLatestMessageChanges(q, d, id)
+	}
+	if bodyEmbeddingChanged {
+		return coalesceLatestMessageChanges(q, d, id)
+	}
+	return nil
 }
 
 func upsertMessageActivityChanged(prior bodylessMessageJournalState, msg *Message, sourceIsFromMe bool) bool {
