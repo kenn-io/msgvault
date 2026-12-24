@@ -527,10 +527,17 @@ func TestEmailCalendarChangedOrganizerCreatesEvent(t *testing.T) {
 
 func TestEmailCalendarRejectsOtherSenders(t *testing.T) {
 	t.Run("occurrence before series", func(t *testing.T) {
+		var logs bytes.Buffer
+		old := slog.Default()
+		slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+		t.Cleanup(func() { slog.SetDefault(old) })
 		r := require.New(t)
 		st := newRFC822IDBackfillBackendStore(t)
 		edit := calendarDocument("REQUEST", "RECURRENCE-ID:20270303T120000Z\r\nDTSTART:20270303T140000Z\r\nORGANIZER:mailto:organizer@example.com")
-		_, source := persistInviteEmail(t, st, "edit", emailFrom("attendee@example.org", edit))
+		id, source := persistInviteEmail(t, st, "edit", emailFrom("attendee@example.org", edit))
+		r.Contains(logs.String(), "calendar invite ignored")
+		r.Contains(logs.String(), fmt.Sprintf("message_id=%d", id))
+		r.Contains(logs.String(), "sender is not the organizer")
 		r.Empty(emailEvents(t, st, source))
 	})
 	t.Run("no sender or organizer", func(t *testing.T) {
