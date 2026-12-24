@@ -1749,7 +1749,7 @@ func (s *Store) restoreExistingPersonSplitRowTx(
 				restore = true
 			}
 		}
-		if !restore {
+		if !restore || (row.TableName == "carddav_resources" && column.Name == "local_hash") {
 			continue
 		}
 		assignments = append(assignments, personSplitIdentifier(column.Name)+" = ?")
