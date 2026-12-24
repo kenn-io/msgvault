@@ -695,8 +695,14 @@ func (s *Syncer) processBatchWithArchivedRows(
 	ctx context.Context, syncID, sourceID int64, listResp *gmail.MessageListResponse,
 	labelMap map[string]int64, checkpoint *store.Checkpoint, summary *gmail.SyncSummary,
 	archivedRows map[string]store.MessageWithRawMetadata,
-) (*batchResult, error) {
+) (_ *batchResult, err error) {
 	result := &batchResult{}
+	// Every update counted in result is already saved, so a stopped page keeps its count.
+	defer func() {
+		if err != nil {
+			checkpoint.MessagesUpdated += result.updated
+		}
+	}()
 
 	if len(listResp.Messages) == 0 {
 		return result, nil
@@ -771,7 +777,6 @@ func (s *Syncer) processBatchWithArchivedRows(
 				}
 				if groups.err != nil {
 					s.recordMissingGroups(syncID, &groups, checkpoint)
-					checkpoint.MessagesUpdated += result.updated
 					return nil, fmt.Errorf("fetch IMAP relocation messages: %w", groups.err)
 				}
 				messageIDs = ordinaryIDs
@@ -798,7 +803,6 @@ func (s *Syncer) processBatchWithArchivedRows(
 			}
 		}
 	}
-	var err error
 	existingMap := archivedRows
 	if existingMap == nil {
 		existingMap, err = s.store.MessageMetadataWithRawBatch(ctx, sourceID, lookupMessageIDs)
@@ -916,7 +920,6 @@ func (s *Syncer) processBatchWithArchivedRows(
 			if i >= len(labelResults) {
 				err := errors.New("label metadata missing from batch response")
 				if s.requireLabelRefresh || markedGmail {
-					checkpoint.MessagesUpdated += result.updated
 					return nil, fmt.Errorf("fetch labels for %s: %w", sourceMessageID, err)
 				}
 				s.logger.Warn("failed to fetch message labels",
@@ -937,7 +940,6 @@ func (s *Syncer) processBatchWithArchivedRows(
 			}
 			if labelResult.Err != nil {
 				if s.requireLabelRefresh || markedGmail {
-					checkpoint.MessagesUpdated += result.updated
 					return nil, fmt.Errorf("fetch labels for %s: %w", sourceMessageID, labelResult.Err)
 				}
 				s.logger.Warn("failed to fetch message labels",
@@ -949,7 +951,6 @@ func (s *Syncer) processBatchWithArchivedRows(
 
 			existing := existingMap[sourceMessageID]
 			if err := s.validateRefreshLabelCatalog(labelResult.LabelIDs, labelMap); err != nil {
-				checkpoint.MessagesUpdated += result.updated
 				return nil, fmt.Errorf("refresh labels for %s: %w", sourceMessageID, err)
 			}
 			labelIDs := labelIDsFor(labelResult.LabelIDs, labelMap)
@@ -1045,7 +1046,6 @@ func (s *Syncer) processBatchWithArchivedRows(
 			)
 			if err != nil {
 				if s.requireLabelRefresh || markedGmail {
-					checkpoint.MessagesUpdated += result.updated
 					return nil, fmt.Errorf("replace labels for %s: %w", sourceMessageID, err)
 				}
 				s.logger.Warn("failed to refresh existing message labels",
@@ -1057,7 +1057,6 @@ func (s *Syncer) processBatchWithArchivedRows(
 			if markedGmail {
 				cleared, err := s.clearRestoredGmailMessage(ctx, sourceID, sourceMessageID, labelResult.LabelIDs)
 				if err != nil {
-					checkpoint.MessagesUpdated += result.updated
 					return nil, fmt.Errorf(
 						"clear Gmail deletion mark for restored message %s: %w",
 						sourceMessageID, err,
@@ -1094,7 +1093,6 @@ func (s *Syncer) processBatchWithArchivedRows(
 			// A canceled page will be retried. Don't write a failure for
 			// every message still buffered or waiting to be fetched.
 			if err := ctx.Err(); err != nil {
-				checkpoint.MessagesUpdated += result.updated
 				return nil, err
 			}
 			sourceMessageID := fetchIDs[i]
@@ -1133,7 +1131,6 @@ func (s *Syncer) processBatchWithArchivedRows(
 				continue
 			}
 			if err := s.validateRefreshLabelCatalog(raw.LabelIDs, labelMap); err != nil {
-				checkpoint.MessagesUpdated += result.updated
 				return nil, fmt.Errorf("refresh labels for %s: %w", sourceMessageID, err)
 			}
 			if needsRawComparison && raw.Raw == nil {
@@ -1335,7 +1332,6 @@ func (s *Syncer) processBatchWithArchivedRows(
 			if ctx.Err() == nil {
 				s.recordMissingGroups(syncID, &groups, checkpoint)
 			}
-			checkpoint.MessagesUpdated += result.updated
 			return nil, fmt.Errorf("fetch messages: %w", groups.err)
 		}
 

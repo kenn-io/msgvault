@@ -997,6 +997,7 @@ diagnostics rather than the job's generic `error` field.
 
 A running import pauses when another change is waiting, then resumes under the same `job_id`.
 IMAP and `noresume` imports rescan from the start.
+If a pause interrupts recovery from expired Gmail history, the job's counts are approximate: a retry can count a change twice or omit work an earlier attempt saved.
 If other changes keep arriving faster than a rescan can finish, the import makes no progress until they stop.
 
 ### Disconnects, failures, and restarts
