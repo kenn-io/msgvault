@@ -533,7 +533,7 @@ func (s *Store) ListTimelinePersonMeetingsContext(
 						continue
 					}
 					end, known := recurrenceEnds[row.MessageID]
-					if !known || end.After(to) || (row.Event.Start != nil && row.Event.Start.Before(from)) {
+					if !known || end.After(to) || seriesStartsBefore(row, from) {
 						result.Truncated = true
 						break
 					}
@@ -873,4 +873,20 @@ func personCalendarExpansionWindow(fromDate, toDate string, loc *time.Location, 
 		return endDay.AddDate(-1, 0, 0).UTC(), endDay.AddDate(0, 0, 1).Add(24 * time.Hour).UTC()
 	}
 	return now.AddDate(-1, 0, 0).UTC(), now.AddDate(0, 0, 30).UTC()
+}
+
+func seriesStartsBefore(row CalendarEventRow, from time.Time) bool {
+	if row.Event.Start != nil && row.Event.Start.Before(from) {
+		return true
+	}
+	set, _, _, err := prepareCalendarRecurrence(row.Event)
+	if err != nil {
+		return false
+	}
+	for _, date := range set.RDates {
+		if start, err := meetingIdentityTime(date); err == nil && start.Before(from) {
+			return true
+		}
+	}
+	return false
 }

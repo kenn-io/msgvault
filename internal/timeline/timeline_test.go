@@ -5,6 +5,7 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 	_ "time/tzdata"
@@ -1400,7 +1401,9 @@ func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 		seed := func(key string, seriesStart time.Time, rule string) {
 			recurrence := ""
 			if rule != "" {
-				recurrence = fmt.Sprintf(`"recurrence":["RRULE:%s"],`, rule)
+				lines, err := json.Marshal(strings.Split("RRULE:"+rule, "\n"))
+				require.NoError(err)
+				recurrence = fmt.Sprintf(`"recurrence":%s,`, lines)
 			}
 			seriesEnd := seriesStart.Add(30 * time.Minute)
 			rawSeries := fmt.Sprintf(`{"id":%q,"status":"confirmed","start":{"dateTime":%q,"timeZone":"UTC"},"end":{"dateTime":%q,"timeZone":"UTC"},%s"attendees":[{"email":"former-colleague@example.test","displayName":"Former Colleague"}]}`,
@@ -1444,6 +1447,9 @@ func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 		assert.True(t, testSeries(t, "FREQ=MONTHLY", false, 0).Truncated)
 		assert.True(t, testSeries(t, "FREQ=MONTHLY;COUNT=24", false, 0).Truncated)
 		assert.False(t, testSeries(t, "FREQ=MONTHLY", true, 0).Truncated)
+	})
+	t.Run("extra date before the history window", func(t *testing.T) {
+		assert.True(t, testSeries(t, "FREQ=WEEKLY;COUNT=3\nRDATE:20210101T150000Z", false, 0).Truncated)
 	})
 	t.Run("future series do not crowd out an older lunch", func(t *testing.T) {
 		tl := testSeries(t, "", false, 201)
