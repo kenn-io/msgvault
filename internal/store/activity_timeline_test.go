@@ -143,6 +143,8 @@ func TestTimelineStoreBurstsScopeAndResolution(t *testing.T) {
 	require.NoError(err)
 	require.Len(scoped.Bursts, 1)
 	assert.Equal(f.Source.ID, scoped.Bursts[0].SourceID)
+	assert.Equal([]store.TimelineCounterpart{{ParticipantID: alice, DisplayName: "Alice", Address: "alice@example.test"}}, scoped.Bursts[0].Counterparts,
+		"a scoped caller sees who wrote the message, not the owner's profile")
 
 	// Person filter hits activity_event_persons directly.
 	byPerson, err := f.Store.ListTimelineBurstsContext(t.Context(), store.TimelineBurstQuery{
@@ -183,6 +185,9 @@ func TestTimelineStoreBurstsScopeAndResolution(t *testing.T) {
 	convC, err := f.Store.EnsureConversation(t.Context(), second.ID, "thread-c", "Private Alice")
 	require.NoError(err)
 	_ = insertEmail(second.ID, convC, "m-4", "Private Alice", "Hidden", alicePrivate, otherOwner, false, day.Add(2*time.Hour))
+	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE participants SET display_name = 'Alice Private' WHERE id = ?`), alice)
+	require.NoError(err)
+	_ = insertEmail(second.ID, convC, "m-5", "Private Alice", "Hidden", alice, otherOwner, false, day.Add(3*time.Hour))
 	_, err = projector.RunOnce(t.Context())
 	require.NoError(err)
 
@@ -193,8 +198,9 @@ func TestTimelineStoreBurstsScopeAndResolution(t *testing.T) {
 	require.NoError(err)
 	require.Len(scopedAfter.Bursts, 1)
 	require.Len(scopedAfter.Bursts[0].Counterparts, 1)
+	assert.Zero(scopedAfter.Bursts[0].Counterparts[0].PersonID)
 	assert.Equal("alice@example.test", scopedAfter.Bursts[0].Counterparts[0].Address)
-	assert.NotEqual("aaa.private@example.test", scopedAfter.Bursts[0].Counterparts[0].Address)
+	assert.Empty(scopedAfter.Bursts[0].Counterparts[0].DisplayName, "another account may have provided the name")
 
 	// Out-of-order ingestion: an older message backfilled AFTER a newer one gets
 	// a larger message_id, but the burst anchor must still be the newest occurred_at.

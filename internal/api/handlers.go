@@ -936,7 +936,9 @@ func (s *Server) handleGetMessage(w http.ResponseWriter, r *http.Request) {
 				writeError(w, http.StatusNotFound, "not_found", "Message not found")
 				return
 			}
-			s.maskMessageDetail(r, qMsg)
+			if !s.maskMessageDetail(w, r, qMsg) {
+				return
+			}
 			detail := messageDetailFromQuery(qMsg)
 			detail.SenderAuth = s.senderAuth(r.Context(), id, qMsg.SourceID, qMsg.MessageType, detail.FromEmail)
 			detail.Readout = s.senderClass(r.Context(), id, detail.FromEmail, detail.SenderAuth)
@@ -972,7 +974,9 @@ func (s *Server) handleGetMessage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "Message not found")
 		return
 	}
-	s.maskStoreMessage(r, msg)
+	if !s.maskStoreMessage(w, r, msg) {
+		return
+	}
 	detail := MessageDetail{
 		ImportedRecords:   msg.ImportedRecords,
 		LinkedMessageIDs:  msg.LinkedMessageIDs,

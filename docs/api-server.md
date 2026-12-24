@@ -4198,6 +4198,12 @@ two agent reads run at once; others wait, and a request that ends while waiting
 returns `503 agent_read_busy`. Unsupported routes stay owner-only, including
 SQL, exports, writes, configuration, and grant management.
 
+msgvault keeps one name and one phone number per contact, and any account can
+provide them. A read within granted sources leaves out a name or number that no
+granted source supports, and shows the address on the message instead. The
+timeline then lists the participants of each message without your saved profiles.
+Names in aggregate views are not checked this way.
+
 Delegated reads use the daemon's ordinary request deadline, normally 60 seconds.
 
 See [agent-token](cli-reference.md#agent-token) for grant lifetime, expiry,

@@ -1330,3 +1330,57 @@ func TestAgentCLISourceOnly(t *testing.T) {
 	w = get("q=Project&source_id=")
 	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
 }
+
+func TestAgentReadsLeaveOutContactDetailsOfOtherAccounts(t *testing.T) {
+	requirements := require.New(t)
+	st := testutil.NewTestStore(t)
+	granted, id, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "work@example.com", "message", "glacier", "body")
+	requirements.NoError(err)
+	private, privateID, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "home@example.com", "private", "other", "body")
+	requirements.NoError(err)
+	requirements.NotEqual(granted.ID, private.ID)
+	alice, err := st.EnsureParticipant("alice@example.net", "Alice Private", "example.net")
+	requirements.NoError(err)
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE participants SET phone_number = '+15550100' WHERE id = ?`), alice)
+	requirements.NoError(err)
+	for _, message := range []int64{id, privateID} {
+		_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET sender_id = ? WHERE id = ?`), alice, message)
+		requirements.NoError(err)
+		for _, role := range []string{"from", "to"} {
+			requirements.NoError(st.ReplaceMessageRecipients(message, role, []int64{alice}, nil))
+		}
+	}
+	cfg := &config.Config{HomeDir: t.TempDir(), Data: config.DataConfig{DataDir: t.TempDir()}, Server: config.ServerConfig{APIKey: "owner", AgentAccess: true}}
+	engine := query.NewEngine(st.DB(), st.IsPostgreSQL())
+	withEngine := NewServerWithOptions(ServerOptions{Config: cfg, Store: st, Engine: engine, Logger: testLogger()})
+	withStore := NewServerWithOptions(ServerOptions{Config: cfg, Store: st, Logger: testLogger()})
+	detail := fmt.Sprintf("/api/v1/messages/%d", id)
+	for _, tc := range []struct {
+		srv  *Server
+		path string
+	}{
+		{withEngine, detail}, {withStore, detail}, {withEngine, "/api/v1/messages"}, {withEngine, "/api/v1/messages/filter"},
+		{withEngine, "/api/v1/search?q=glacier"}, {withEngine, "/api/v1/search/fast?q=glacier"}, {withEngine, "/api/v1/cli/search?q=glacier"},
+		{withEngine, fmt.Sprintf("/api/v1/cli/message?id=%d", id)}, {withEngine, fmt.Sprintf("/api/v1/cli/message/thread?id=%d", id)},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			get := func(header, value string) string {
+				r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, tc.path, nil)
+				r.Header.Set(header, value)
+				w := httptest.NewRecorder()
+				tc.srv.Router().ServeHTTP(w, r)
+				require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+				return w.Body.String()
+			}
+			_, token, _, err := tc.srv.agentGrants.Issue("reader", []agentgrant.Permission{agentgrant.PermissionSearchRead, agentgrant.PermissionMessageRead}, []agentgrant.SourceRef{{ID: granted.ID, Type: granted.SourceType, Identifier: granted.Identifier}}, time.Time{})
+			require.NoError(t, err)
+			agent := get(apiprotocol.AgentTokenHeader, token)
+			assert.Contains(t, agent, "alice@example.net")
+			assert.NotContains(t, agent, "Alice Private")
+			assert.NotContains(t, agent, "15550100")
+			assert.Contains(t, get("X-Api-Key", "owner"), "Alice Private", "the owner still sees the name")
+		})
+	}
+	t.Cleanup(withEngine.agentGrants.Close)
+	t.Cleanup(withStore.agentGrants.Close)
+}

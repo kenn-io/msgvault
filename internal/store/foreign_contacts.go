@@ -1,0 +1,129 @@
+package store
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+
+	"go.kenn.io/msgvault/internal/sourcescope"
+)
+
+const phoneSourceTypes = `'apple_messages','imessage','whatsapp','sms','synctech-sms','synctech_sms','google_messages','google-messages','imazing_csv','google_voice','google-voice','signal','signal_export'`
+
+// foreignContact holds the shared name and phone number of a participant that no
+// source in the caller's scope supports. A value that is fine to show is empty.
+type foreignContact struct{ name, phone string }
+
+// foreignContactsContext finds, among participants, those whose shared name or
+// phone number can only have come from outside the caller's source scope. One row
+// describes a participant in all sources, so another account can fill it in.
+//
+// A participant that is only known from sources in scope is never reported. This
+// keeps the names of chats that do not store a name with each message.
+func (s *Store) foreignContactsContext(ctx context.Context, db chunkQuerier, participants []int64) (map[int64]foreignContact, error) {
+	found := make(map[int64]foreignContact)
+	scope := sourcescope.IDs(ctx)
+	if scope == nil || len(participants) == 0 {
+		return found, nil
+	}
+	granted, scopeArgs := "1=0", []any(nil)
+	if len(scope) > 0 {
+		granted, scopeArgs = messageExportInClause("id", scope)
+	}
+	inScope := func(alias string) string { return alias + ".source_id IN (SELECT id FROM granted)" }
+	elsewhere := `(EXISTS (SELECT 1 FROM messages m WHERE m.sender_id = p.id AND NOT ` + inScope("m") + `)
+		OR EXISTS (SELECT 1 FROM message_recipients mr JOIN messages m ON m.id = mr.message_id
+			WHERE mr.participant_id = p.id AND NOT ` + inScope("m") + `)
+		OR EXISTS (SELECT 1 FROM conversation_participants cp JOIN conversations c ON c.id = cp.conversation_id
+			WHERE cp.participant_id = p.id AND NOT ` + inScope("c") + `)
+		OR EXISTS (SELECT 1 FROM participant_contact_observations o
+			WHERE o.participant_id = p.id AND o.source_id IS NOT NULL AND NOT ` + inScope("o") + `))`
+	nameKnown := `(EXISTS (SELECT 1 FROM message_recipients mr JOIN messages m ON m.id = mr.message_id
+			WHERE mr.participant_id = p.id AND TRIM(mr.display_name) = TRIM(p.display_name) AND ` + inScope("m") + `)
+		OR EXISTS (SELECT 1 FROM participant_contact_observations o
+			WHERE o.participant_id = p.id AND o.address_kind = 'display_name' AND ` + inScope("o") + `
+			  AND TRIM(p.display_name) IN (o.normalized_value, TRIM(o.original_value))))`
+	// A phone number without an email address is how its source names the contact,
+	// and phone services know the number of everyone they carry.
+	phoneKnown := `(COALESCE(p.email_address, '') = '' OR EXISTS (SELECT 1 FROM participant_contact_observations o
+			WHERE o.participant_id = p.id AND o.address_kind = 'phone' AND ` + inScope("o") + `
+			  AND o.normalized_value = ` + StrippedPhoneSQL("p.phone_number") + `)
+		OR EXISTS (SELECT 1 FROM messages m JOIN sources src ON src.id = m.source_id
+			WHERE m.sender_id = p.id AND ` + inScope("m") + ` AND src.source_type IN (` + phoneSourceTypes + `))
+		OR EXISTS (SELECT 1 FROM conversation_participants cp JOIN conversations c ON c.id = cp.conversation_id
+			JOIN sources src ON src.id = c.source_id
+			WHERE cp.participant_id = p.id AND ` + inScope("c") + ` AND src.source_type IN (` + phoneSourceTypes + `)))`
+	query := `WITH granted AS (SELECT id FROM sources WHERE ` + granted + `)
+		SELECT p.id, COALESCE(p.display_name, ''), COALESCE(p.phone_number, ''),
+		COALESCE(p.display_name, '') = '' OR ` + nameKnown + `, COALESCE(p.phone_number, '') = '' OR ` + phoneKnown + `
+		FROM participants p WHERE ` + elsewhere + ` AND p.id IN (%s)`
+	err := queryInChunksContext(ctx, db, participants, scopeArgs, query, func(rows *loggedRows) error {
+		var id int64
+		var contact foreignContact
+		var nameOK, phoneOK bool
+		if err := rows.Scan(&id, &contact.name, &contact.phone, &nameOK, &phoneOK); err != nil {
+			return err
+		}
+		if nameOK {
+			contact.name = ""
+		}
+		if phoneOK {
+			contact.phone = ""
+		}
+		if contact != (foreignContact{}) {
+			found[id] = contact
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("check contact details against source scope: %w", err)
+	}
+	return found, nil
+}
+
+// ForeignContactValuesContext returns, for each message, the names and phone
+// numbers of its participants that the caller's source scope does not support.
+// Without a scope it returns nothing.
+func (s *Store) ForeignContactValuesContext(ctx context.Context, messageIDs []int64) (map[int64][]string, error) {
+	values := make(map[int64][]string)
+	if !sourcescope.Restricted(ctx) || len(messageIDs) == 0 {
+		return values, nil
+	}
+	messages := make(map[int64][]int64)
+	for _, query := range []string{
+		`SELECT m.sender_id, m.id FROM messages m WHERE m.sender_id IS NOT NULL AND m.id IN (%s)`,
+		`SELECT mr.participant_id, mr.message_id FROM message_recipients mr WHERE mr.message_id IN (%s)`,
+	} {
+		if err := queryInChunksContext(ctx, s.db, messageIDs, nil, query, func(rows *loggedRows) error {
+			var participant, message int64
+			if err := rows.Scan(&participant, &message); err != nil {
+				return err
+			}
+			messages[participant] = append(messages[participant], message)
+			return nil
+		}); err != nil {
+			return nil, fmt.Errorf("list message participants: %w", err)
+		}
+	}
+	participants := make([]int64, 0, len(messages))
+	for id := range messages {
+		participants = append(participants, id)
+	}
+	slices.Sort(participants)
+	foreign, err := s.foreignContactsContext(ctx, s.db, participants)
+	if err != nil {
+		return nil, err
+	}
+	for id, contact := range foreign {
+		for _, message := range messages[id] {
+			for _, value := range []string{strings.TrimSpace(contact.name), contact.phone} {
+				// The sender is usually also the "from" recipient.
+				if value != "" && !slices.Contains(values[message], value) {
+					values[message] = append(values[message], value)
+				}
+			}
+		}
+	}
+	return values, nil
+}
