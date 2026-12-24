@@ -591,15 +591,22 @@ func (a *storeAPIAdapter) messageHasVerificationContent(ctx context.Context, mes
 
 // answersVerificationMessage reports whether a mail draft replies to an archived
 // message with a sign-in code. The draft has the subject of that message, but
-// maybe not the words that show what a number in it means.
-func (a *storeAPIAdapter) answersVerificationMessage(ctx context.Context, sourceID int64, raw []byte) (bool, error) {
-	_, inReplyTo := mime.ParseMessageIDs(raw)
-	if inReplyTo == "" {
-		return false, nil
-	}
-	parentID, err := a.store.GetMessageIDByRFC822ID(ctx, sourceID, inReplyTo)
-	if err != nil || parentID == 0 {
+// maybe not the words that show what a number in it means. messageID is the
+// archived draft, whose link also finds a message of another account.
+func (a *storeAPIAdapter) answersVerificationMessage(ctx context.Context, sourceID, messageID int64, raw []byte) (bool, error) {
+	replyTo, err := a.store.GetMessageReplyToMessageIDContext(ctx, messageID)
+	if err != nil {
 		return false, err
+	}
+	parentID := replyTo.Int64
+	if !replyTo.Valid {
+		_, inReplyTo := mime.ParseMessageIDs(raw)
+		if inReplyTo == "" {
+			return false, nil
+		}
+		if parentID, err = a.store.GetMessageIDByRFC822ID(ctx, sourceID, inReplyTo); err != nil || parentID == 0 {
+			return false, err
+		}
 	}
 	return a.messageHasVerificationContent(ctx, parentID)
 }

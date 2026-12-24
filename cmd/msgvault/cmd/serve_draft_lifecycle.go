@@ -504,7 +504,7 @@ func (a *storeAPIAdapter) runCLIDraftLifecycle(
 			return draftReplyError("draft_read_failed", err)
 		}
 		if req.Grant != nil {
-			if err := a.authorizeDelegatedDraftOutput(ctx, intent, req.Grant, draft.SourceID, output.RawMIME, output.CandidateContent); err != nil {
+			if err := a.authorizeDelegatedDraftOutput(ctx, &intent, req.Grant, draft.SourceID, draft.CurrentMessageID, output.RawMIME, output.CandidateContent); err != nil {
 				return err
 			}
 		}
@@ -523,7 +523,7 @@ func (a *storeAPIAdapter) runCLIDraftLifecycle(
 				return draftReplyError("draft_read_failed", err)
 			}
 			if req.Grant != nil {
-				if err := a.authorizeDelegatedDraftOutput(ctx, intent, req.Grant, draft.SourceID, output.RawMIME, output.CandidateContent); err != nil {
+				if err := a.authorizeDelegatedDraftOutput(ctx, &intent, req.Grant, draft.SourceID, draft.CurrentMessageID, output.RawMIME, output.CandidateContent); err != nil {
 					return err
 				}
 			}
@@ -547,7 +547,7 @@ func (a *storeAPIAdapter) runCLIDraftLifecycle(
 			return draftReplyError("draft_read_failed", readErr)
 		}
 		if req.Grant != nil {
-			if _, err := a.authorizeDelegatedDraftContent(ctx, intent, req.Grant, source.ID, currentRaw); err != nil {
+			if _, err := a.authorizeDelegatedDraftContent(ctx, intent, req.Grant, source.ID, draft.CurrentMessageID, currentRaw); err != nil {
 				return err
 			}
 		}
@@ -968,33 +968,41 @@ func (a *storeAPIAdapter) authorizeDelegatedDraftLifecycle(
 	if err != nil {
 		return false, draftReplyNotPermitted(fmt.Errorf("load managed draft sender: %w", err))
 	}
-	return a.authorizeDelegatedDraftContent(ctx, intent, grant, sourceID, raw)
+	return a.authorizeDelegatedDraftContent(ctx, intent, grant, sourceID, currentMessageID, raw)
 }
 
 // authorizeDelegatedDraftOutput checks the snapshots actually returned. Sync
 // may replace current MIME while a pending edit still holds a different sender.
+// It limits intent to metadata if the agent may not read one of them.
 func (a *storeAPIAdapter) authorizeDelegatedDraftOutput(
 	ctx context.Context,
-	intent draftLifecycleIntent,
+	intent *draftLifecycleIntent,
 	grant *agentgrant.Grant,
-	sourceID int64,
+	sourceID, currentMessageID int64,
 	raw, candidate string,
 ) error {
-	canReadContent, err := a.authorizeDelegatedDraftContent(ctx, intent, grant, sourceID, []byte(raw))
-	if err != nil {
-		return err
+	snapshots := []string{raw}
+	if candidate != "" {
+		snapshots = append(snapshots, candidate)
 	}
-	if canReadContent && candidate != "" {
-		_, err = a.authorizeDelegatedDraftContent(ctx, intent, grant, sourceID, []byte(candidate))
+	for _, snapshot := range snapshots {
+		canReadContent, err := a.authorizeDelegatedDraftContent(ctx, *intent, grant, sourceID, currentMessageID, []byte(snapshot))
+		if err != nil {
+			return err
+		}
+		if !canReadContent {
+			intent.MetadataOnly = true
+			return nil
+		}
 	}
-	return err
+	return nil
 }
 
 func (a *storeAPIAdapter) authorizeDelegatedDraftContent(
 	ctx context.Context,
 	intent draftLifecycleIntent,
 	grant *agentgrant.Grant,
-	sourceID int64,
+	sourceID, currentMessageID int64,
 	raw []byte,
 ) (bool, error) {
 	source, err := a.store.GetSourceByIDContext(ctx, sourceID)
@@ -1015,7 +1023,7 @@ func (a *storeAPIAdapter) authorizeDelegatedDraftContent(
 		}
 		if grant.AllowsSender(permission, ref, senderKey) {
 			if !grant.HasPermission(agentgrant.PermissionVerificationRead) {
-				inherited, err := a.answersVerificationMessage(ctx, sourceID, raw)
+				inherited, err := a.answersVerificationMessage(ctx, sourceID, currentMessageID, raw)
 				if err != nil {
 					return false, draftReplyNotPermitted(errors.New("parent content classification is unavailable"))
 				}

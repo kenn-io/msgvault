@@ -710,10 +710,12 @@ func TestDelegatedDraftReplyNeedsAccessToTheParent(t *testing.T) {
 func TestDelegatedDraftAccessWithholdsSignInCodes(t *testing.T) {
 	const attachment = "Content-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\nContent-Type: text/plain\r\n\r\nSee below.\r\n" +
 		"--b\r\nContent-Type: text/html\r\nContent-Disposition: attachment; filename=note.html\r\n\r\n<p>Your login code is <b>482913</b></p>\r\n--b--\r\n"
+	const byLink, byHeader = "subject explained by the linked message", "subject explained by the message in the header"
 	for _, tc := range []struct{ name, raw string }{
 		{"subject", "Subject: Your login code is 482913\r\n\r\nThanks\r\n"},
 		{"subject explained by the text", "Subject: 482913\r\n\r\nYour login code:\r\n"},
-		{"subject explained by the answered message", "In-Reply-To: <parent@example.com>\r\nSubject: Re: 482913\r\n\r\nThanks\r\n"},
+		{byLink, "Subject: Re: 482913\r\n\r\nThanks\r\n"},
+		{byHeader, "In-Reply-To: <parent@example.com>\r\nSubject: Re: 482913\r\n\r\nThanks\r\n"},
 		{"attachment", "Subject: Note\r\nMIME-Version: 1.0\r\n" + attachment},
 		{"attachment explained by the subject", "Subject: Your login code:\r\nMIME-Version: 1.0\r\n" + strings.Replace(attachment, "Your login code is <b>482913</b>", "482913", 1)},
 		{"link explained by the subject", "Subject: Sign in\r\nMIME-Version: 1.0\r\n" + strings.Replace(attachment, "Your login code is <b>482913</b>",
@@ -729,8 +731,14 @@ func TestDelegatedDraftAccessWithholdsSignInCodes(t *testing.T) {
 			require.NoError(json.Unmarshal([]byte(events[0].Data), &created))
 			raw := []byte("From: " + testutil.IMAPTestUsername + "\r\nTo: sender@example.com\r\nMessage-ID: <draft@example.com>\r\n" + tc.raw)
 			require.NoError(f.store.UpsertMessageRaw(created.MessageID, raw))
-			require.NoError(f.store.UpsertMessageBodyContext(t.Context(), f.parentID,
-				sql.NullString{String: "Your login code is 482913", Valid: strings.Contains(tc.raw, "In-Reply-To")}, sql.NullString{}))
+			if tc.name == byLink || tc.name == byHeader {
+				require.NoError(f.store.UpsertMessageBodyContext(t.Context(), f.parentID,
+					sql.NullString{String: "Your login code is 482913", Valid: true}, sql.NullString{}))
+			}
+			if tc.name == byHeader {
+				_, err := f.store.DB().ExecContext(t.Context(), f.store.Rebind("UPDATE messages SET reply_to_message_id = NULL WHERE id = ?"), created.MessageID)
+				require.NoError(err)
+			}
 			ref := draftSourceRef(f.source)
 			ref.SenderKeys = []string{store.NormalizeIdentifierForCompare(testutil.IMAPTestUsername)}
 			run := func(permission agentgrant.Permission, args ...string) (string, error) {
@@ -757,6 +765,35 @@ func TestDelegatedDraftAccessWithholdsSignInCodes(t *testing.T) {
 			after, err := f.store.GetMessageRaw(created.MessageID)
 			require.NoError(err)
 			assert.Equal(raw, after)
+		})
+	}
+}
+
+func TestDelegatedDraftOutputHidesEitherVersion(t *testing.T) {
+	f := newDraftReplyFixture(t)
+	adapter := f.grantedAdapter()
+	require.NoError(t, f.store.UpsertMessageBodyContext(t.Context(), f.parentID,
+		sql.NullString{String: "Your login code is 482913", Valid: true}, sql.NullString{}))
+	ref := draftSourceRef(f.source)
+	ref.SenderKeys = []string{store.NormalizeIdentifierForCompare(testutil.IMAPTestUsername)}
+	grant := &agentgrant.Grant{Permissions: []agentgrant.Permission{agentgrant.PermissionDraftEdit}, Sources: []agentgrant.SourceRef{ref}}
+	const from = "From: " + testutil.IMAPTestUsername + "\r\nTo: sender@example.com\r\n"
+	const plain = from + "Subject: Lunch\r\n\r\nThanks\r\n"
+	const reply = from + "In-Reply-To: <parent@example.com>\r\nSubject: Re: 482913\r\n\r\nThanks\r\n"
+	for _, tc := range []struct {
+		name, raw, candidate string
+		hidden               bool
+	}{
+		{"ordinary draft", plain, plain, false},
+		{"stored version", reply, "", true},
+		{"stored version with a pending edit", reply, plain, true},
+		{"pending edit", plain, reply, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// The parent stands for a draft without a link of its own.
+			intent := draftLifecycleIntent{Operation: api.CLIRunDraftGetCommand}
+			require.NoError(t, adapter.authorizeDelegatedDraftOutput(t.Context(), &intent, grant, f.source.ID, f.parentID, tc.raw, tc.candidate))
+			assert.Equal(t, tc.hidden, intent.MetadataOnly)
 		})
 	}
 }
