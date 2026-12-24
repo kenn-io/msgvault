@@ -88,6 +88,8 @@ const (
 	ContainerIssueAPI            ContainerIssueKind = "api"
 	ContainerIssueForbidden      ContainerIssueKind = "forbidden"
 	ContainerIssueUnknownChannel ContainerIssueKind = "unknown_channel"
+	// ContainerIssueHistoryHidden has no status, because Discord reported no error.
+	ContainerIssueHistoryHidden ContainerIssueKind = "history_hidden"
 )
 
 // ContainerIssue is the sanitized access diagnostic for one skipped channel,
@@ -1339,6 +1341,9 @@ func (imp *Importer) recordChannelFailure(ctx context.Context, syncID int64, cha
 }
 
 func newContainerIssue(containerID string, err error) (ContainerIssue, bool) {
+	if errors.Is(err, errDiscordHistoryUnreadable) {
+		return ContainerIssue{ContainerID: containerID, Kind: ContainerIssueHistoryHidden}, true
+	}
 	var apiErr *APIError
 	if !errors.As(err, &apiErr) {
 		return ContainerIssue{}, false
