@@ -1063,7 +1063,7 @@ func senderAuthFromGenerated(v *generated.SenderAuthVerdict) *senderauth.Verdict
 
 func (c *Client) conversationsFromGenerated(ctx context.Context, rows []generated.ConversationHit) ([]query.ConversationHit, error) {
 	if rows == nil {
-		return nil, errors.New("daemon did not return grouped search results; upgrade the daemon to API schema 5.145.0 or newer")
+		return nil, errors.New("daemon did not return grouped search results; upgrade the daemon to API schema 5.146.0 or newer")
 	}
 	hits := make([]query.ConversationHit, len(rows))
 	for i, row := range rows {

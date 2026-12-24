@@ -639,8 +639,7 @@ func conversationProperty() *jsonschema.Schema {
 func searchMetadataDefinition(_ *handlers) toolDefinition {
 	searchIntro := "Search message metadata using a subset of Gmail query syntax (not full Gmail compatibility). " +
 		searchMetadataOperatorDoc + " " + searchMetadataFreeTextDoc + " "
-	queryDesc := "Search query (e.g. 'from:alice subject:meeting after:2024-01-01'). " +
-		"See tool description for supported operators and limitations."
+	queryDesc := "Search by sender address, subject, or date (e.g. 'from:alice@example.com subject:meeting after:2024-01-01')."
 	return readDefinition(
 		ToolSearchMetadata,
 		searchIntro+searchMetadataPaginationDoc+
