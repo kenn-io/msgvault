@@ -67,7 +67,7 @@ func (h *handlers) getPersonCard(ctx context.Context, req contract.Request) (*co
 		{"max_bytes", &opts.MaxBytes},
 	} {
 		if _, ok := args[field.name]; ok {
-			value, err := positiveInt64Arg(args, field.name)
+			value, err := contract.PositiveInt64Arg(args, field.name)
 			if err != nil {
 				return contract.ErrorResult(err.Error()), nil
 			}

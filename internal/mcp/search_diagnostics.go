@@ -84,9 +84,9 @@ func mcpSearchDeadlineSummary(code, origin string) string {
 
 func mcpCancellationOrigin(ctx context.Context, err error, daemonOrigin string, forwarded bool) string {
 	switch {
-	case errors.Is(context.Cause(ctx), errHTTPRequestDeadline):
+	case errors.Is(context.Cause(ctx), contract.ErrHTTPRequestDeadline):
 		return mcpCancelOriginCallerDeadline
-	case errors.Is(context.Cause(ctx), errHTTPRequestCanceled):
+	case errors.Is(context.Cause(ctx), contract.ErrHTTPRequestCanceled):
 		return mcpCancelOriginClientDisconnect
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
 		return mcpCancelOriginCallerDeadline

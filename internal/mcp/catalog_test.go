@@ -389,11 +389,14 @@ func TestCatalogSchemas(t *testing.T) {
 
 				byName := toolsByName(t, tools)
 
-				searchMessagesProperties := []string{"account", "limit", "offset", "query"}
+				for _, name := range []string{ToolSearchMetadata, ToolSearchMessageBodies} {
+					checks.Equal([]any{"conversation"}, toolInputProperty(t, byName[name], "group_by")["enum"])
+				}
+				searchMessagesProperties := []string{"account", "limit", "offset", "query", "source_id"}
 				semanticProperties := []string{"query"}
 				if shape.semantic {
 					searchMessagesProperties = append(searchMessagesProperties, "explain", "min_score", "mode")
-					semanticProperties = []string{"account", "explain", "limit", "min_score", "mode", "offset", "query"}
+					semanticProperties = []string{"account", "explain", "limit", "min_score", "mode", "offset", "query", "source_id"}
 				}
 				sort.Strings(searchMessagesProperties)
 				checks.Equal(searchMessagesProperties, toolPropertyNames(t, byName[ToolSearchMessages]))
@@ -411,7 +414,7 @@ func TestCatalogSchemas(t *testing.T) {
 				checks.Equal(searchInMessageProperties, toolPropertyNames(t, byName[ToolSearchInMessage]))
 				if shape.similar {
 					checks.Equal(
-						[]string{"account", "after", "before", "has_attachment", "limit", "message_id", "message_type"},
+						[]string{"account", "after", "before", "has_attachment", "limit", "message_id", "message_type", "source_id"},
 						toolPropertyNames(t, byName[ToolFindSimilarMessages]),
 					)
 				}
@@ -1112,4 +1115,12 @@ func TestGetMessageSegmentsSchema(t *testing.T) {
 	require.True(ok, "depth: %#v", fields)
 	assert.Equal("integer", depth["type"])
 	assert.NotContains(items["required"], "depth")
+}
+
+func TestSearchExclusionHelp(t *testing.T) {
+	for _, tool := range []toolDefinition{searchMetadataDefinition(nil), searchMessagesDefinition(nil, false), searchMessageBodiesDefinition(nil)} {
+		for _, example := range []string{"plan -annual", "list:", "message_type:", "conversation_id:"} {
+			assert.Contains(t, tool.description, example, tool.name)
+		}
+	}
 }

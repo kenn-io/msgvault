@@ -47,9 +47,9 @@ var stableIdentityScoringDefinitions = []toolDefinition{
 		ToolListIdentityJudgments,
 		"List bounded redacted scoring judgments for one candidate or across candidates. Scores are advisory; read current match evidence before any reviewed decision.",
 		closedObject(map[string]*jsonschema.Schema{
-			"candidate_id": boundedIntegerSchema("Candidate ID; omit or use 0 for all candidates", 0, maxJSONSafeInteger),
+			"candidate_id": boundedIntegerSchema("Candidate ID; omit or use 0 for all candidates", 0, contract.MaxJSONSafeInteger),
 			"limit":        boundedIntegerSchema("Maximum judgments (1-100; default 20)", 1, 100),
-			"before_id":    boundedIntegerSchema("Return older judgments with IDs below this cursor; use 0 for the first page", 0, maxJSONSafeInteger),
+			"before_id":    boundedIntegerSchema("Return older judgments with IDs below this cursor; use 0 for the first page", 0, contract.MaxJSONSafeInteger),
 		}),
 		outputSchemaFor[generated.PersonMatchJudgmentHistoryResponse](),
 		(*handlers).listIdentityJudgments,
@@ -64,7 +64,7 @@ func (h *handlers) getIdentityScoringStatus(ctx context.Context, _ contract.Requ
 func (h *handlers) scoreIdentityMatches(ctx context.Context, req contract.Request) (*contract.Result, error) {
 	var limit *int64
 	if _, present := req.GetArguments()["limit"]; present {
-		value, parseErr := positiveInt64Arg(req.GetArguments(), "limit")
+		value, parseErr := contract.PositiveInt64Arg(req.GetArguments(), "limit")
 		if parseErr != nil || value < 1 || value > 100 {
 			return contract.ErrorResult("limit must be an integer from 1 to 100"), nil //nolint:nilerr // MCP validation failures are tool results.
 		}
@@ -105,7 +105,7 @@ func (h *handlers) scoreIdentityMatches(ctx context.Context, req contract.Reques
 func (h *handlers) listIdentityJudgments(ctx context.Context, req contract.Request) (*contract.Result, error) {
 	var candidateID int64
 	if _, present := req.GetArguments()["candidate_id"]; present {
-		value, parseErr := nonnegativeInt64Arg(req.GetArguments(), "candidate_id")
+		value, parseErr := contract.NonnegativeInt64Arg(req.GetArguments(), "candidate_id")
 		if parseErr != nil {
 			return contract.ErrorResult("candidate_id must be a nonnegative safe integer"), nil //nolint:nilerr // MCP validation failures are tool results.
 		}
@@ -113,7 +113,7 @@ func (h *handlers) listIdentityJudgments(ctx context.Context, req contract.Reque
 	}
 	limit := int64(20)
 	if _, present := req.GetArguments()["limit"]; present {
-		value, parseErr := positiveInt64Arg(req.GetArguments(), "limit")
+		value, parseErr := contract.PositiveInt64Arg(req.GetArguments(), "limit")
 		if parseErr != nil || value < 1 || value > 100 {
 			return contract.ErrorResult("limit must be an integer from 1 to 100"), nil //nolint:nilerr // MCP validation failures are tool results.
 		}
@@ -121,7 +121,7 @@ func (h *handlers) listIdentityJudgments(ctx context.Context, req contract.Reque
 	}
 	var beforeID int64
 	if _, present := req.GetArguments()["before_id"]; present {
-		value, parseErr := nonnegativeInt64Arg(req.GetArguments(), "before_id")
+		value, parseErr := contract.NonnegativeInt64Arg(req.GetArguments(), "before_id")
 		if parseErr != nil {
 			return contract.ErrorResult("before_id must be a nonnegative safe integer"), nil //nolint:nilerr // MCP validation failures are tool results.
 		}

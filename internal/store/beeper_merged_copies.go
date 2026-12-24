@@ -520,6 +520,7 @@ func compareMergedDependents(ctx context.Context, q *loggedTx, owner, copyRow *m
 		{"reactions_mismatch", `SELECT EXISTS (SELECT participant_id,reaction_type,reaction_value,removed_at FROM reactions WHERE message_id=? EXCEPT SELECT participant_id,reaction_type,reaction_value,removed_at FROM reactions WHERE message_id=?)`},
 		{"mentions_mismatch", `SELECT EXISTS (SELECT participant_id,COUNT(*) FROM message_recipients WHERE message_id=? AND recipient_type='mention' GROUP BY participant_id EXCEPT SELECT participant_id,COUNT(*) FROM message_recipients WHERE message_id=? AND recipient_type='mention' GROUP BY participant_id)`},
 		{"transcripts_mismatch", `SELECT EXISTS (SELECT transcript_text,COUNT(*) FROM voice_transcripts WHERE message_id=? GROUP BY transcript_text EXCEPT SELECT transcript_text,COUNT(*) FROM voice_transcripts WHERE message_id=? GROUP BY transcript_text)`},
+		{"raw_history_mismatch", `SELECT EXISTS (SELECT raw_data,raw_format,compression,COUNT(*) FROM message_raw_history WHERE message_id=? GROUP BY raw_data,raw_format,compression EXCEPT SELECT raw_data,raw_format,compression,COUNT(*) FROM message_raw_history WHERE message_id=? GROUP BY raw_data,raw_format,compression)`},
 	}
 	for _, check := range checks {
 		args := []any{copyRow.MessageID, owner.MessageID}

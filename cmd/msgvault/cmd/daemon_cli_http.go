@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -61,8 +62,12 @@ func runDaemonCLICommandHTTPWithEnv(
 	requiresLocalFiles bool,
 	grantDecided bool,
 ) error {
+	mailImport := isMailImportCommand(args)
 	st, info, err := OpenHTTPStore(cmd.Context())
 	if err != nil {
+		if mailImport && errors.Is(err, context.Canceled) {
+			return reportMailImportInterrupt(cmd, false)
+		}
 		return err
 	}
 	defer func() { _ = st.Close() }()
@@ -75,16 +80,20 @@ func runDaemonCLICommandHTTPWithEnv(
 		cwd = ""
 	}
 
-	var draftFailureReported, paused bool
+	var draftFailureReported, paused, interrupted bool
+	var wroteStdout bool
 	isDraft := api.IsCLIRunDraftCreate(args) || api.IsCLIRunDraftLifecycle(args) || api.IsCLIRunDraftSendAs(args) || api.IsCLIRunMessageSend(args)
 	stderr := &childStderr{w: cmd.ErrOrStderr()}
 	runErr := st.RunCLICommand(cmd.Context(), daemonclient.CLIRunRequest{
 		Args: args, Env: env, Cwd: cwd, GrantDecided: grantDecided,
+		DrainOnCancel: mailImport,
 	}, func(stream, data string) error {
 		switch stream {
 		case "outcome":
 			paused = paused || data == "paused"
+			interrupted = interrupted || data == "interrupted"
 		case cliStreamStdout:
+			wroteStdout = wroteStdout || data != ""
 			if _, err := fmt.Fprint(cmd.OutOrStdout(), data); err != nil {
 				return fmt.Errorf("write CLI stdout: %w", err)
 			}
@@ -96,6 +105,9 @@ func runDaemonCLICommandHTTPWithEnv(
 		}
 		return nil
 	})
+	if mailImport && (interrupted || errors.Is(runErr, context.Canceled)) {
+		return reportMailImportInterrupt(cmd, interrupted && wroteStdout)
+	}
 	if runErr != nil && draftFailureReported {
 		// Draft stderr already contains the structured failure result or fixed code.
 		cmd.SilenceErrors = true
@@ -111,6 +123,13 @@ func runDaemonCLICommandHTTPWithEnv(
 		reportCLISyncFinished(cmd, st)
 	}
 	return runErr
+}
+
+func reportMailImportInterrupt(cmd *cobra.Command, reported bool) error {
+	if !reported {
+		_, _ = fmt.Fprintln(cmd.OutOrStdout(), mailImportInterruptedMessage)
+	}
+	return &mailImportInterruptedError{}
 }
 
 // errCLISubprocessProxied signals that a daemon-proxied CLI subprocess ran and

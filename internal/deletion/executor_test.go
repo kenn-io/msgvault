@@ -167,6 +167,16 @@ func TestExecutorValidationFailuresFinalizeClaimedManifest(t *testing.T) {
 				assert.Equal(StatusFailed, failed.Status)
 				require.NotNil(failed.Execution)
 				assert.NotNil(failed.Execution.CompletedAt)
+				failed.Execution.Failed = 1
+				failed.Execution.FailedIDs = []string{targetID}
+				failed.Execution.LastProcessedIndex = 1
+				require.NoError(tc.Mgr.SaveManifest(failed))
+				require.ErrorIs(method.run(tc, manifest.ID), testCase.wantErr)
+				rejected, _, err := tc.Mgr.GetManifest(manifest.ID)
+				require.NoError(err)
+				assert.Equal(1, rejected.Execution.Failed)
+				assert.Empty(rejected.Execution.FailedIDs)
+				assert.False(rejected.Retryable())
 				tc.AssertTrashCalls(0)
 				tc.AssertDeleteCalls(0)
 				assert.Empty(tc.MockAPI.BatchDeleteCalls)
@@ -588,7 +598,7 @@ func TestExecutor_Execute_Scenarios(t *testing.T) {
 			wantSucc: 2, wantFail: 1,
 			assertions: func(t *testing.T, ctx *TestContext, m *Manifest) {
 				t.Helper()
-				ctx.AssertCompletedCount(1)
+				ctx.AssertStopped(m.ID)
 				ctx.AssertManifestExecution(m.ID, 2, 1, "msg1")
 			},
 		},
@@ -602,7 +612,7 @@ func TestExecutor_Execute_Scenarios(t *testing.T) {
 			wantSucc: 0, wantFail: 2,
 			assertions: func(t *testing.T, ctx *TestContext, m *Manifest) {
 				t.Helper()
-				ctx.AssertFailedCount(1)
+				ctx.AssertStopped(m.ID)
 			},
 		},
 		{
@@ -947,7 +957,7 @@ func TestExecutor_Execute_ResumeRetryStillFailing(t *testing.T) {
 	require.NoError(t, tc.ExecuteWithOpts(manifest.ID, trashOpts(100)), "Execute()")
 
 	tc.AssertManifestExecution(manifest.ID, 4, 1, "msg1")
-	tc.AssertCompletedCount(1)
+	tc.AssertStopped(manifest.ID)
 }
 
 // TestExecutor_Finalize_TerminalFileCarriesFinalState verifies that the final
@@ -1140,9 +1150,8 @@ func TestExecutor_ExecuteBatch_Scenarios(t *testing.T) {
 			wantSucc: 0, wantFail: 2,
 			assertions: func(t *testing.T, ctx *TestContext, m *Manifest) {
 				t.Helper()
-				// Batch mode always marks as Completed even when all fail
-				ctx.AssertCompletedCount(1)
-				ctx.AssertFailedCount(0)
+				ctx.AssertStopped(m.ID)
+				ctx.AssertManifestExecution(m.ID, 0, 2, "msg0", "msg1")
 			},
 		},
 		{
@@ -1293,7 +1302,7 @@ func TestExecutor_ExecuteBatch_RetryPartialSuccess(t *testing.T) {
 
 	// msg2, msg4 succeed on retry; msg3 still fails
 	tc.AssertResult(4, 1)
-	tc.AssertCompletedCount(1)
+	tc.AssertStopped(manifest.ID)
 }
 
 // TestExecutor_ExecuteBatch_RetryScopeErrorAfterPartialSuccess verifies that
@@ -1327,6 +1336,7 @@ func TestExecutor_ExecuteBatch_RetryScopeErrorAfterPartialSuccess(t *testing.T) 
 	// Checkpoint should have: FailedIDs = [msg3, msg4] (current + unattempted)
 	m, _, err := tc.Mgr.GetManifest(manifest.ID)
 	require.NoError(err, "GetManifest()")
+	require.True(m.Retryable())
 	assert.Equal(3, m.Execution.Succeeded, "Succeeded (original 2 + msg2 retry)")
 	assert.Equal(2, m.Execution.Failed, "Failed (msg3 + msg4)")
 	require.Len(m.Execution.FailedIDs, 2)
@@ -1672,7 +1682,7 @@ func TestExecutor_Finalize_RefusesWhenDurablyCancelled(t *testing.T) {
 	inProgressPath := tc.Mgr.InProgressDir() + "/" + manifest.ID + ".json"
 	require.NoError(manifest.Save(inProgressPath), "resurrect in_progress file")
 
-	err := tc.Exec.finalizeExecution(manifest.ID, manifest, 3, 0, nil, true)
+	err := tc.Exec.finalizeExecution(manifest.ID, manifest, 3, 0, nil)
 	require.ErrorIs(err, ErrManifestCancelled, "finalizeExecution error")
 
 	tc.AssertCompletedCount(0)
@@ -1699,4 +1709,84 @@ func TestExecutor_PrepareExecution_PersistsInProgressState(t *testing.T) {
 	require.NoError(err, "reload in_progress manifest from disk")
 	assert.Equal(StatusInProgress, loaded.Status, "on-disk status must not still say pending")
 	require.NotNil(loaded.Execution, "on-disk Execution must be initialized")
+}
+
+func (c *TestContext) AssertStopped(id string) {
+	c.t.Helper()
+	m, status, err := c.Mgr.GetManifestWithStatus(id)
+	require.NoError(c.t, err)
+	assert.Equal(c.t, StatusFailed, status)
+	assert.True(c.t, m.Retryable())
+	assert.Contains(c.t, m.FormatSummary(), "Completed:")
+	if m.Execution.Succeeded == 0 {
+		assert.Equal(c.t, "failed (0 deleted, 2 failed)", m.StatusLabel())
+	}
+}
+
+func TestExecutor_RetryStoppedBatch(t *testing.T) {
+	for _, method := range []Method{MethodTrash, MethodDelete} {
+		t.Run(string(method), func(t *testing.T) {
+			tc := NewTestContext(t)
+			m := tc.CreateManifest("retry", msgIDs(3))
+			run := tc.Execute
+			if method == MethodDelete {
+				run = tc.ExecuteBatch
+				tc.SimulateBatchDeleteError()
+				tc.SimulateDeleteError("msg1")
+			} else {
+				tc.SimulateTrashError("msg1")
+			}
+			require.NoError(t, run(m.ID))
+
+			// Simulate a crash after publication but before journal removal.
+			stale := &Manifest{Execution: &Execution{LastProcessedIndex: 1, Succeeded: 1}}
+			path := filepath.Join(tc.Mgr.InProgressDir(), m.ID+".json")
+			require.NoError(t, appendCheckpoint(stale, path, 0))
+			tc.AssertStopped(m.ID)
+			tc.AssertManifestExecution(m.ID, 2, 1, "msg1")
+			tc.MockAPI.TrashCalls = nil
+			tc.MockAPI.DeleteCalls = nil
+			tc.MockAPI.BatchDeleteCalls = nil
+			clear(tc.MockAPI.TrashErrors)
+			clear(tc.MockAPI.DeleteErrors)
+			tc.MockAPI.BatchDeleteError = nil
+			check := func(id string) error {
+				running, _, err := tc.Mgr.GetManifest(m.ID)
+				require.NoError(t, err)
+				assert.False(t, running.Retryable())
+				assert.Nil(t, running.Execution.CompletedAt)
+				assert.Equal(t, 3, running.Execution.LastProcessedIndex)
+				return nil
+			}
+			tc.MockAPI.BeforeTrash = check
+			tc.MockAPI.BeforeDelete = check
+			require.NoError(t, run(m.ID))
+			assert.Empty(t, tc.MockAPI.BatchDeleteCalls)
+			if method == MethodDelete {
+				assert.Equal(t, []string{"msg1"}, tc.MockAPI.DeleteCalls)
+			} else {
+				assert.Equal(t, []string{"msg1"}, tc.MockAPI.TrashCalls)
+			}
+			tc.AssertManifestExecution(m.ID, 3, 0)
+			tc.AssertCompletedCount(1)
+		})
+	}
+}
+
+func TestExecutor_RetryBusySource(t *testing.T) {
+	tc := NewTestContext(t)
+	src, err := tc.Store.GetOrCreateSource("gmail", "busy@example.test")
+	require.NoError(t, err)
+	m := NewManifestForSource("busy", msgIDs(2), SourceReference{ID: src.ID, Type: src.SourceType, Identifier: src.Identifier})
+	require.NoError(t, tc.Mgr.SaveManifest(m))
+	tc.SimulateTrashError("msg1")
+	tc.SimulateTrashError("msg0")
+	require.NoError(t, tc.Execute(m.ID))
+	lock, err := tc.Store.AcquireSyncExecutionContext(t.Context(), src.ID)
+	require.NoError(t, err)
+	err = tc.Execute(m.ID)
+	require.NoError(t, lock.Release())
+	require.ErrorIs(t, err, store.ErrSyncAlreadyActive)
+	tc.AssertStopped(m.ID)
+	tc.AssertManifestExecution(m.ID, 0, 2, "msg0", "msg1")
 }

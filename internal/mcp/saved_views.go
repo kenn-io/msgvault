@@ -156,7 +156,7 @@ func (h *handlers) listSavedViews(ctx context.Context, _ contract.Request) (*con
 }
 
 func (h *handlers) getSavedView(ctx context.Context, req contract.Request) (*contract.Result, error) {
-	id, err := getIDArg(req.GetArguments(), "id")
+	id, err := contract.GetIDArg(req.GetArguments(), "id")
 	if err != nil {
 		return contract.ErrorResult(err.Error()), nil
 	}
@@ -170,7 +170,7 @@ func (h *handlers) getSavedView(ctx context.Context, req contract.Request) (*con
 
 func (h *handlers) runSavedView(ctx context.Context, req contract.Request) (*contract.Result, error) {
 	args := req.GetArguments()
-	id, err := getIDArg(args, "id")
+	id, err := contract.GetIDArg(args, "id")
 	if err != nil {
 		return contract.ErrorResult(err.Error()), nil
 	}
@@ -203,7 +203,7 @@ func (h *handlers) createSavedView(ctx context.Context, req contract.Request) (*
 	if err != nil {
 		return contract.ErrorResult(err.Error()), nil
 	}
-	version, err := getIDArg(args, "schema_version")
+	version, err := contract.GetIDArg(args, "schema_version")
 	if err != nil {
 		return contract.ErrorResult(err.Error()), nil
 	}
@@ -223,11 +223,11 @@ func (h *handlers) createSavedView(ctx context.Context, req contract.Request) (*
 
 func (h *handlers) updateSavedView(ctx context.Context, req contract.Request) (*contract.Result, error) {
 	args := req.GetArguments()
-	id, err := getIDArg(args, "id")
+	id, err := contract.GetIDArg(args, "id")
 	if err != nil {
 		return contract.ErrorResult(err.Error()), nil
 	}
-	revision, err := getIDArg(args, "revision")
+	revision, err := contract.GetIDArg(args, "revision")
 	if err != nil {
 		return contract.ErrorResult(err.Error()), nil
 	}
@@ -246,7 +246,7 @@ func (h *handlers) updateSavedView(ctx context.Context, req contract.Request) (*
 		patch.CanonicalState = &state
 	}
 	if _, present := args["schema_version"]; present {
-		version, err := getIDArg(args, "schema_version")
+		version, err := contract.GetIDArg(args, "schema_version")
 		if err != nil {
 			return contract.ErrorResult(err.Error()), nil
 		}
@@ -266,11 +266,11 @@ func (h *handlers) updateSavedView(ctx context.Context, req contract.Request) (*
 
 func (h *handlers) deleteSavedView(ctx context.Context, req contract.Request) (*contract.Result, error) {
 	args := req.GetArguments()
-	id, err := getIDArg(args, "id")
+	id, err := contract.GetIDArg(args, "id")
 	if err != nil {
 		return contract.ErrorResult(err.Error()), nil
 	}
-	revision, err := getIDArg(args, "revision")
+	revision, err := contract.GetIDArg(args, "revision")
 	if err != nil {
 		return contract.ErrorResult(err.Error()), nil
 	}
