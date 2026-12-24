@@ -107,6 +107,7 @@
   });
   const details = $derived.by(() => {
     const parts: string[] = [];
+    if (entry.meeting?.event_type === 'focusTime') parts.push('Focus time');
     if (entry.meeting?.status?.toLowerCase() === 'cancelled') parts.push('Cancelled');
     if (entry.burst) {
       parts.push(channelLabel(entry.burst.channel));

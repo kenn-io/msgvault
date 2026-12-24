@@ -566,6 +566,13 @@ describe('TimelineWorkspace', () => {
     expect(onOpenMeeting).not.toHaveBeenCalled();
   });
 
+  it('labels focus time', async () => {
+    const focus = { ...entries[0]!, meeting: { ...entries[0]!.meeting!, event_type: 'focusTime' } };
+    setup(() => Response.json(only({ history: [focus] })));
+    const link = await screen.findByRole('link', { name: 'Planning meeting' });
+    expect(link.closest('li')!.querySelector('.meta')!.textContent).toMatch(/^\s*Focus time/);
+  });
+
   it('shows an all-day meeting on its calendar date in a zone west of UTC', async () => {
     const allDayMeeting = {
       ...entries[0]!,

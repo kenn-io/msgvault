@@ -40,6 +40,8 @@ explains their defaults. Flags a parent command defines, such as
 Read a bounded timeline of archived messages, meetings, linked transcripts, open
 loops, person briefs, and daily notes through the selected daemon. Defaults to
 Markdown covering the last two days in `[activity].timezone`. If those days have no conversations, it also includes the latest older conversations.
+The timeline leaves out Google Calendar working locations, though
+`--around evt:<id>` still opens one, and labels focus time `[focus time]`.
 
 ```bash
 msgvault timeline

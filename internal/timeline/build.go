@@ -329,7 +329,7 @@ func buildDay(ctx context.Context, src Sources, req Request, loc *time.Location,
 		dayCounts := make(map[string]int, len(dates))
 		upcomingCount := 0
 		for _, occ := range occPage.Occurrences {
-			if strings.EqualFold(occ.Status, "cancelled") || occ.DeletedFromSource {
+			if omittedOccurrence(occ) {
 				continue
 			}
 			upcomingEligible := includeUpcoming && occurrenceEffectiveTime(occ, loc).After(now)
@@ -836,7 +836,7 @@ func buildAnchor(ctx context.Context, src Sources, req Request, loc *time.Locati
 			appendCalendarWarnings(out, occPage.Unexpandable)
 			filtered := make([]store.CalendarOccurrence, 0, len(occPage.Occurrences))
 			for _, occ := range occPage.Occurrences {
-				if strings.EqualFold(occ.Status, "cancelled") || occ.DeletedFromSource {
+				if omittedOccurrence(occ) {
 					continue
 				}
 				if anchorEntry != nil && anchorEntry.Kind == "meeting" && occ.Ref == anchorEntry.Ref {
@@ -1110,6 +1110,7 @@ func meetingToEntry(occ store.CalendarOccurrence, transcriptIDs []int64, scope S
 			StartDate:           startDate,
 			EndDate:             endDate,
 			Status:              occ.Status,
+			EventType:           occ.EventType,
 			Attendees:           attendees,
 			LinkedTranscriptIDs: transcriptIDs,
 		},
@@ -1398,6 +1399,13 @@ func appendCalendarWarnings(out *Timeline, unexpandable []store.CalendarUnexpand
 			Reason: u.Reason,
 		})
 	}
+}
+
+// omittedOccurrence reports whether a calendar occurrence is left out of
+// timeline lists: it is off, or it records where the owner works.
+func omittedOccurrence(occ store.CalendarOccurrence) bool {
+	return strings.EqualFold(occ.Status, "cancelled") || occ.DeletedFromSource ||
+		occ.EventType == store.CalendarEventTypeWorkingLocation
 }
 
 func displayFallback(name, address string) string {

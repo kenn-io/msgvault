@@ -197,6 +197,7 @@ type MeetingEntry struct {
 	StartDate           string        `json:"start_date,omitempty"`
 	EndDate             string        `json:"end_date,omitempty"`
 	Status              string        `json:"status,omitempty"`
+	EventType           string        `json:"event_type,omitempty"`
 	Attendees           []Person      `json:"attendees,omitempty"`
 	LinkedTranscriptIDs []int64       `json:"linked_transcript_ids,omitempty"`
 }

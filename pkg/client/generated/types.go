@@ -1222,6 +1222,7 @@ type CalendarOccurrence struct {
 	DeletedFromSource bool       `json:"deleted_from_source"`
 	End               time.Time  `json:"end" validate:"required"`
 	EndDate           string     `json:"end_date" validate:"omitempty"`
+	EventType         *string    `json:"event_type,omitzero"`
 	MessageID         int64      `json:"message_id"`
 	Ref               *string    `json:"ref,omitzero"`
 	SeriesMessageID   int64      `json:"series_message_id"`
@@ -19249,6 +19250,7 @@ type TimelineMeetingEntry struct {
 	Attendees           []TimelinePerson      `json:"attendees,omitempty"`
 	End                 time.Time             `json:"end" validate:"required"`
 	EndDate             *string               `json:"end_date,omitzero"`
+	EventType           *string               `json:"event_type,omitzero"`
 	LinkedTranscriptIds []int64               `json:"linked_transcript_ids,omitempty"`
 	Start               time.Time             `json:"start" validate:"required"`
 	StartDate           *string               `json:"start_date,omitzero"`

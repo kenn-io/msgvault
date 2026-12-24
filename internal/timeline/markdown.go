@@ -238,6 +238,9 @@ func writeEntry(b *strings.Builder, e Entry, loc *time.Location, showDate bool) 
 			extra = fmt.Sprintf(" [transcripts:%d]", len(m.LinkedTranscriptIDs))
 		}
 		label := "[meeting]"
+		if m.EventType == store.CalendarEventTypeFocusTime {
+			label = "[focus time]"
+		}
 		if strings.EqualFold(m.Status, "cancelled") {
 			label = "[meeting cancelled]"
 		}

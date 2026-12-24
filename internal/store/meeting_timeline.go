@@ -442,10 +442,18 @@ func (s *Store) ListTimelinePersonMeetingsContext(
 		singleArgs = append(singleArgs, upper, lower)
 	}
 
+	// Working locations are not meetings. Leave them out here so they cannot
+	// fill the candidate cap.
+	eventType := "m.metadata ->> 'event_type'"
+	if s.dialect.DriverName() != postgresDriverName {
+		eventType = "CASE WHEN json_valid(m.metadata) THEN m.metadata ->> 'event_type' END"
+	}
+
 	calWhere := []string{
 		"ae.ref_kind = 'meeting'",
 		"m.message_type = ?",
 		"m.deleted_from_source_at IS NULL",
+		"COALESCE(" + eventType + ", '') <> '" + CalendarEventTypeWorkingLocation + "'",
 		FullActivityEventWhere("ae"),
 		memberPred,
 		"((" + seriesCond + ") OR (" + excPred + ") OR (" + singleCond + "))",
@@ -685,7 +693,7 @@ func (s *Store) ListTimelinePersonMeetingsContext(
 
 		seenRefs := make(map[string]bool, len(page.Occurrences))
 		for _, occ := range page.Occurrences {
-			if strings.EqualFold(occ.Status, calendarCancelledStatus) || occ.DeletedFromSource {
+			if strings.EqualFold(occ.Status, calendarCancelledStatus) || occ.DeletedFromSource || occ.EventType == CalendarEventTypeWorkingLocation {
 				continue
 			}
 			if !personCalIDs[occ.MessageID] {

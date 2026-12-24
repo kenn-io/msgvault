@@ -22,6 +22,12 @@ const (
 	calendarSeriesWorkLimitReason = "request work limit reached; long-running series count their steps from their start"
 )
 
+// Google's event types that readers treat differently from a meeting.
+const (
+	CalendarEventTypeFocusTime       = "focusTime"
+	CalendarEventTypeWorkingLocation = "workingLocation"
+)
+
 type CalendarOccurrence struct {
 	row               CalendarEventRow
 	original          calrecur.Identity
@@ -38,6 +44,7 @@ type CalendarOccurrence struct {
 	StartDate         string              `json:"start_date"`
 	EndDate           string              `json:"end_date"`
 	Status            string              `json:"status"`
+	EventType         string              `json:"event_type,omitempty"`
 	DeletedFromSource bool                `json:"deleted_from_source"`
 	Attendees         []calevent.Attendee `json:"attendees"`
 }
@@ -138,12 +145,13 @@ func (s *Store) expandCalendarRows(ctx context.Context, rows []CalendarEventRow,
 		if seriesID != 0 && original != (calrecur.Identity{}) && (original.AllDay || original.Instant.Nanosecond() == 0) {
 			ref = OccurrenceRef{MessageID: seriesID, Identity: original}
 		}
-		page.Occurrences = append(page.Occurrences, CalendarOccurrence{row: row, original: original, originalStart: originalStart, SubjectOriginID: row.SubjectOriginID, Ref: formatMeetingOccurrence(ref), MessageID: row.MessageID, SeriesMessageID: seriesID, SourceID: row.SourceID, Subject: subject, Start: o.Start, End: o.End, AllDay: o.AllDay, StartDate: o.StartDate, EndDate: o.EndDate, Status: status, DeletedFromSource: row.DeletedFromSource, Attendees: attendees})
+		page.Occurrences = append(page.Occurrences, CalendarOccurrence{row: row, original: original, originalStart: originalStart, SubjectOriginID: row.SubjectOriginID, Ref: formatMeetingOccurrence(ref), MessageID: row.MessageID, SeriesMessageID: seriesID, SourceID: row.SourceID, Subject: subject, Start: o.Start, End: o.End, AllDay: o.AllDay, StartDate: o.StartDate, EndDate: o.EndDate, Status: status, EventType: row.EventType, DeletedFromSource: row.DeletedFromSource, Attendees: attendees})
 	}
 	addSeriesOccurrence := func(row CalendarEventRow, o calrecur.Occurrence) (err error) {
 		effective := row
 		if o.HasException {
 			effective = byID[o.ExceptionRef]
+			effective.EventType = cmp.Or(effective.EventType, row.EventType)
 			if effective.Event.ICalUID == "" {
 				effective.Event.ICalUID = row.Event.ICalUID
 			}

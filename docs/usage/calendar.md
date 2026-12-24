@@ -29,6 +29,9 @@ msgvault calendar events --from 2027-03-01 --to 2027-04-01
 msgvault calendar events --from 2027-03-01 --to 2027-04-01 --json
 ```
 
+For Google Calendar events, JSON output includes the event's type as
+`event_type`, such as `workingLocation` or `focusTime`.
+
 Repeating events expand into individual occurrences. Edited occurrences appear
 at their new times, cancelled occurrences show `cancelled`, and a deleted
 or cancelled series lists only its archived edited or cancelled occurrences,
