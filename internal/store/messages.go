@@ -9422,13 +9422,19 @@ func (s *Store) MessagesWithSlackAttachmentsContext(ctx context.Context, message
 // rows (source_attachment_id 'teams:inline:%'), whose URL-backed storage_path
 // records a durable pending/skipped/failed outcome, not a link attachment.
 func (s *Store) ReplaceMessageLinkAttachments(messageID int64, refs []AttachmentRef) error {
+	for _, ref := range refs {
+		if ref.StoragePath != "" && !IsURLStoragePath(ref.StoragePath) {
+			return errors.New("link attachment must have an http or https URL")
+		}
+	}
 	return s.withTx(func(tx *loggedTx) error {
 		before, err := readRecordingPointers(context.Background(), tx, messageID, "source_attachment_id, storage_path")
 		if err != nil {
 			return err
 		}
 		if err := s.replaceMessageAttachmentsWhereTx(tx, messageID,
-			`(storage_path LIKE 'http://%' OR storage_path LIKE 'https://%')
+			`(storage_path LIKE 'http://%' OR storage_path LIKE 'https://%'
+			  OR source_attachment_id LIKE 'teams:link:%' OR source_attachment_id LIKE 'teams:recording:%')
 			 AND COALESCE(source_attachment_id, '') NOT LIKE 'teams:inline:%'`, refs); err != nil {
 			return err
 		}

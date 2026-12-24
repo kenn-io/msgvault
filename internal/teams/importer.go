@@ -1313,7 +1313,9 @@ func (imp *Importer) persistMessage(ctx context.Context, convID, sourceID int64,
 	}
 	// Store attachment[] refs (reference/file/card) that carry a content URL.
 	for _, att := range gm.Attachments {
-		if att.ContentURL == "" {
+		// Senders choose this value. Anything but a web link would look like the
+		// path of an archived file.
+		if !store.IsURLStoragePath(att.ContentURL) {
 			continue
 		}
 		attachmentID := att.ID
