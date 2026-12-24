@@ -116,6 +116,19 @@ func TestImportKeepsSimultaneousTexts(t *testing.T) {
 		assert.Equal(imported, stored(t, st))
 	})
 
+	t.Run("a longer thread preserves the first text original", func(t *testing.T) {
+		st := testutil.NewTestStore(t)
+		importVoice(t, st, writeTexts(t, first), "")
+		id := slices.Collect(maps.Keys(stored(t, st)))[0]
+		importVoice(t, st, writeTexts(t, first, second), "")
+		raw, err := st.GetMessageRawContext(t.Context(), id)
+		require.NoError(t, err)
+		assert.Equal(t, textHTML(timestamp, first), string(raw))
+		msg, err := st.GetMessageContext(t.Context(), id)
+		require.NoError(t, err)
+		assert.Empty(t, msg.RawVersions)
+	})
+
 	// seedEarlier archives body as an earlier version did, under an ID hashing 50 body bytes.
 	seedEarlier := func(t *testing.T, st *store.Store, body string) int64 {
 		t.Helper()

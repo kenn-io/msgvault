@@ -57,7 +57,7 @@ func (s *Store) RestoreMIMEAttachmentRecordsContext(ctx context.Context, expecte
 		}
 		changed := false
 		for _, write := range writes {
-			write = write.normalized()
+			write = write.Normalized()
 			if err := write.validate(); err != nil {
 				return err
 			}

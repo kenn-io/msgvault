@@ -433,10 +433,17 @@ func TestEngine_OptIn_StagesOnlyWithinSameSourceID(t *testing.T) {
 	require.NotNil(pending[0].Source)
 	assert.Equal(deletion.SourceReference{ID: gmail.ID, Type: "gmail", Identifier: "test@example.com"}, *pending[0].Source)
 
+	retry := deletion.NewManifest("retry", []string{"g-3"})
+	retry.ID = "batch-opt-retry"
+	retry.Status = deletion.StatusFailed
+	retry.Execution = &deletion.Execution{CompletedAt: &retry.CreatedAt, Failed: 1, FailedIDs: retry.GmailIDs}
+	require.NoError(mgr.SaveManifest(retry))
+
 	restored, stillExec, err := eng.Undo(t.Context(), "batch-opt")
 	require.NoError(err, "Undo")
 	assert.Equal(int64(3), restored, "restored")
 	assert.Empty(stillExec, "stillExec")
+	assert.True(mgr.ManifestCancelled(retry.ID))
 	pending, err = mgr.ListPending()
 	require.NoError(err, "ListPending after undo")
 	assert.Empty(pending, "pending after undo")

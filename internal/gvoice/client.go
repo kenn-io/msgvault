@@ -381,13 +381,15 @@ func (c *Client) importTextEntry(
 		return 0, fmt.Errorf("upsert message body: %w", err)
 	}
 
-	// Store raw HTML
-	rawData, rErr := os.ReadFile(entry.FilePath)
-	if rErr == nil {
-		_ = s.UpsertMessageRawWithFormatContext(
-			ctx,
-			msgID, rawData, "gvoice_html",
-		)
+	// The HTML covers the whole thread. New texts don't change earlier originals.
+	existing, err := s.MessageExistsWithRawBatchContext(ctx, sourceID, []string{entry.ID})
+	if err != nil {
+		return 0, fmt.Errorf("check text original: %w", err)
+	}
+	if _, ok := existing[entry.ID]; !ok {
+		if rawData, err := os.ReadFile(entry.FilePath); err == nil {
+			_ = s.UpsertMessageRawWithFormatContext(ctx, msgID, rawData, "gvoice_html")
+		}
 	}
 
 	// Write message_recipients
