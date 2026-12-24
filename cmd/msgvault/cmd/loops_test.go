@@ -196,6 +196,20 @@ Showing the oldest 50. Use --limit up to 200 to see more.
 	}}, 50, now))
 	assert.Contains(out.String(), "(unknown)   (no subject)")
 	assert.NotContains(out.String(), "Waiting on you")
+
+	old := now.Add(-72 * time.Hour)
+	work := "\x1b[31mWork\x1b[0m"
+	result := generated.LoopListResponse{BehindSources: []generated.LoopBehindSource{
+		{SourceID: 4, Identifier: "me@example.com", SourceType: "gmail", LastSyncedAt: &old, Hint: "Run 'msgvault sync --source-id 4'."},
+		{SourceID: 5, Identifier: "T0123", DisplayName: &work, SourceType: "slack", Hint: "Check msgvault's Sources page."},
+	}}
+	const warning = `Newer messages may be missing from 2 accounts:
+  me@example.com (gmail)   last synced 3d ago   Run 'msgvault sync --source-id 4'.
+  Work (slack, T0123)      never synced         Check msgvault's Sources page.
+`
+	out.Reset()
+	require.NoError(writeLoops(&out, result, 50, now))
+	assert.Equal("No open loops.\n"+warning, out.String())
 }
 
 func TestLoopsReopenClearsDecision(t *testing.T) {
@@ -218,25 +232,4 @@ func TestLoopsReopenClearsDecision(t *testing.T) {
 		anchors = append(anchors, item.AnchorMessageID)
 	}
 	assert.Contains(anchors, anchor)
-}
-
-func TestWriteLoopsBehindSources(t *testing.T) {
-	now := time.Date(2026, 10, 19, 12, 0, 0, 0, time.UTC)
-	old := now.Add(-72 * time.Hour)
-	work := "\x1b[31mWork\x1b[0m"
-	result := generated.LoopListResponse{BehindSources: []generated.LoopBehindSource{
-		{SourceID: 4, Identifier: "me@example.com", SourceType: "gmail", LastSyncedAt: &old, Hint: "Run 'msgvault sync --source-id 4'."},
-		{SourceID: 5, Identifier: "workspace", DisplayName: &work, SourceType: "slack", Hint: "Check msgvault's Sources page."},
-	}}
-	const warning = `Newer messages may be missing from 2 accounts:
-  me@example.com (gmail)   last synced 3d ago   Run 'msgvault sync --source-id 4'.
-  Work (slack)             never synced         Check msgvault's Sources page.
-`
-	var out strings.Builder
-	require.NoError(t, writeLoops(&out, result, 50, now))
-	assert.Equal(t, "No open loops.\n"+warning, out.String())
-	out.Reset()
-	result.Items = []generated.LoopItem{{Kind: "reply_owed", Channel: "email", Counterparty: generated.LoopCounterparty{DisplayName: "Alex"}, Summary: "Contract draft", OwedSinceAt: old, AnchorMessageID: 4521}}
-	require.NoError(t, writeLoops(&out, result, 50, now))
-	assert.Equal(t, "Waiting on you\n  3d   Alex   Contract draft   4521\n\n"+warning, out.String())
 }

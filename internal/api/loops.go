@@ -447,7 +447,7 @@ func (s *Server) loopSource(src *store.Source, hasRun bool) bool {
 		})
 	case "synctech_sms":
 		for _, sms := range s.cfg.SynctechSMS.Sources {
-			if sms.Enabled && sms.OwnerPhone == src.Identifier {
+			if sms.Enabled && (sms.IncludeSMS || sms.IncludeMMS) && sms.OwnerPhone == src.Identifier {
 				return true
 			}
 		}

@@ -288,15 +288,18 @@ func writeLoopWarnings(sb *strings.Builder, result generated.LoopListResponse, n
 	rows := tabwriter.NewWriter(sb, 0, 0, 3, ' ', 0)
 	clean := func(s string) string { return strings.ReplaceAll(textutil.SanitizeTerminal(s), "\t", " ") }
 	for _, src := range result.BehindSources {
-		name := src.Identifier
-		if src.DisplayName != nil && *src.DisplayName != "" {
-			name = *src.DisplayName
+		name, detail := clean(src.Identifier), clean(src.SourceType)
+		if src.DisplayName != nil {
+			if display := clean(*src.DisplayName); display != "" && display != name {
+				detail += ", " + name
+				name = display
+			}
 		}
 		age := "never synced"
 		if src.LastSyncedAt != nil {
 			age = "last synced " + loopAge(now.Sub(*src.LastSyncedAt)) + " ago"
 		}
-		_, _ = fmt.Fprintf(rows, "  %s (%s)\t%s\t%s\n", clean(name), clean(src.SourceType), age, clean(src.Hint))
+		_, _ = fmt.Fprintf(rows, "  %s (%s)\t%s\t%s\n", name, detail, age, clean(src.Hint))
 	}
 	_ = rows.Flush() // strings.Builder cannot fail.
 }

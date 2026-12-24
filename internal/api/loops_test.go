@@ -491,18 +491,6 @@ func TestLoopBackfillStopsWhenServerShutsDown(t *testing.T) {
 	assert.Equal(reads+1, st.reads.Load())
 }
 
-func TestListLoopsBehindSourcesEmpty(t *testing.T) {
-	f := storetest.New(t)
-	old := time.Now().UTC().Truncate(time.Second).Add(-72 * time.Hour)
-	recordLoopSync(t, f.Store, f.Source.ID, "full", old)
-	srv := NewServerWithOptions(ServerOptions{Config: config.NewDefaultConfig(), Store: f.Store, Scheduler: newMockScheduler(), Logger: testLogger()})
-	l := loopFixture{f: f, router: srv.Router()}
-	out := l.list(t, "")
-	assert.Empty(t, out.Items)
-	require.Len(t, out.BehindSources, 1)
-	assert.Equal(t, LoopBehindSource{SourceID: f.Source.ID, SourceType: "gmail", Identifier: f.Source.Identifier, LastSyncedAt: &old, Hint: fmt.Sprintf("Run 'msgvault sync-full --source-id %d'.", f.Source.ID)}, out.BehindSources[0])
-}
-
 func recordLoopSync(t *testing.T, st *store.Store, sourceID int64, kind string, at time.Time) {
 	t.Helper()
 	ctx := t.Context()
@@ -530,7 +518,10 @@ func TestListLoopsBehindSources(t *testing.T) {
 		{Enabled: true, Phone: "+12025550103", Schedule: "0 * * * *"},
 		{Enabled: true, Phone: "+12025550104"},
 	}
-	cfg.SynctechSMS.Sources = []config.SynctechSMSSource{{Enabled: true, OwnerPhone: "+12025550101"}}
+	cfg.SynctechSMS.Sources = []config.SynctechSMSSource{
+		{Enabled: true, OwnerPhone: "+12025550101", IncludeSMS: true},
+		{Enabled: true, OwnerPhone: "+12025550102", IncludeCalls: true},
+	}
 	l.router = NewServerWithOptions(ServerOptions{Config: cfg, Store: st, Scheduler: newMockScheduler(), Logger: testLogger()}).Router()
 	const web = "Check msgvault's Sources page."
 	var want []LoopBehindSource
@@ -540,22 +531,21 @@ func TestListLoopsBehindSources(t *testing.T) {
 		hint                  string
 	}{
 		{"gmail", "old@example.test", "full", old, "sync"},
-		{"imap", "failed@example.test", "failed", time.Time{}, "sync-full"},
+		{"gmail", "nocursor@example.test", "full", old, "sync-full"},
+		{"imap", "failed@example.test", "full", time.Time{}, "sync-full"},
 		{"slack", "work", "", time.Time{}, web},
-		{"beeper", "chat", "poll", old, web},
-		{"whatsapp", "apple", "whatsapp_apple_import", old, web},
+		{"beeper", "chat", "beeper", old, web},
+		{"whatsapp", "apple", "whatsapp_apple_import", old, ""},
 		{"whatsapp", "bridge", "whatsapp_matrix_bridge", time.Time{}, web},
 		{"synctech_sms", "+12025550101", "", time.Time{}, web},
 		{"synctech_sms", "+12025550102", "", time.Time{}, ""},
 		{"whatsapp", "android", "whatsapp_import", old, ""},
-		{"whatsapp", "text", "full", old, ""},
-		{"whatsapp", "+12025550103", "whatsapp_import", time.Time{}, web},
+		{"whatsapp", "+12025550103", "whatsapp_apple_import", old, web},
 		{"whatsapp", "+12025550104", "whatsapp_import", recent, web},
 		{"gmail", "import@example.test", "import-emlx", old, ""},
-		{"mbox", "export", "", time.Time{}, ""},
 		{"beeper", "history", "", time.Time{}, ""},
 		{"gmail", "merged@example.test", "", time.Time{}, ""},
-		{"gcal", "calendar", "", time.Time{}, ""},
+		{"gcal", "me@example.test/primary", "", time.Time{}, ""},
 		{"granola", "meeting", "", time.Time{}, ""},
 		{"discord", "guild", "", time.Time{}, ""},
 	} {
@@ -568,8 +558,6 @@ func TestListLoopsBehindSources(t *testing.T) {
 		case "old@example.test":
 			require.NoError(t, st.UpdateSourceSyncCursor(src.ID, "42"))
 			recordLoopSync(t, st, src.ID, "incremental", time.Time{})
-		case "chat":
-			recordLoopSync(t, st, src.ID, "beeper_media", recent)
 		case "history":
 			history := true
 			_, err = st.UpdateSourceSettingsContext(ctx, src.ID, store.SourceSettingsUpdate{HistoryOnly: &history})

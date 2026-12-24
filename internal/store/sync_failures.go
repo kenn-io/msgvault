@@ -211,12 +211,14 @@ type SourceSync struct {
 // LastSourceSyncsContext follows the same run order as source failure alerts.
 // WhatsApp file imports share a source type with live accounts. Label refreshes
 // update existing Gmail messages without fetching missing mail.
+// An Apple import can refresh a live account but cannot establish one.
 func (s *Store) LastSourceSyncsContext(ctx context.Context) (map[int64]SourceSync, error) {
 	poll := pollingRun("r") + ` AND r.sync_type NOT LIKE 'import-%'
 		AND (src.source_type <> 'whatsapp' OR r.sync_type NOT IN ('', 'whatsapp_import', 'full'))`
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT src.id,
-		       EXISTS (SELECT 1 FROM sync_runs r WHERE r.source_id = src.id AND `+poll+`),
+		       EXISTS (SELECT 1 FROM sync_runs r WHERE r.source_id = src.id AND `+poll+`
+		               AND r.sync_type <> 'whatsapp_apple_import'),
 		       EXISTS (SELECT 1 FROM sync_runs r WHERE r.source_id = src.id AND r.sync_type LIKE 'import-%'),
 		       (SELECT r.completed_at FROM sync_runs r
 		         WHERE r.source_id = src.id AND r.status = 'completed' AND `+poll+`
