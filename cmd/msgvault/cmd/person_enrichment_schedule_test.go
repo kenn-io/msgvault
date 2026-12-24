@@ -788,3 +788,37 @@ func TestPersonEnrichmentStopsAllProvidersAfterFieldDeletion(t *testing.T) {
 	_, _, err = executePersonEnrichmentCommand(t, deps, "", "run", "--person", "1", "--provider", healthy.Name, "--idempotency-key", "blocked")
 	require.ErrorContains(t, err, "attribute:bio")
 }
+
+func TestScheduledEnrichmentCountsPersonWaitingImmediatelyAfterKeyRejection(t *testing.T) {
+	require := require.New(t)
+	f := storetest.New(t)
+	now := time.Now().UTC().Add(time.Minute).Truncate(time.Second)
+	config, profile, _ := scheduleWorkerProfile(t, f, "rejected", "REJECTED_PROVIDER_KEY")
+	_, _, err := f.Store.GrantPersonEnrichmentConsent(t.Context(), profile.Fingerprint, "test")
+	require.NoError(err)
+	person := scheduleTestPerson(t, f, "waiting@example.test")
+	_, err = f.Store.SetPersonTrackingContext(t.Context(), person.ID, true)
+	require.NoError(err)
+
+	worker := scheduleWorker(t, f.Store, now, map[string]personenrichment.ProviderFactory{
+		config.Name: func(personenrichment.ProviderConfig, string) (personenrichment.Provider, error) {
+			return &scheduleFunctionProvider{
+				start: func(context.Context, personenrichment.Request) (personenrichment.Attempt, error) {
+					return personenrichment.Attempt{}, &personenrichment.ProviderError{Class: personenrichment.FailureCredentialRejected, Status: 401}
+				},
+			}, nil
+		},
+	}, map[string]personenrichment.ProviderConfig{config.Name: config}, func(string) (string, bool) {
+		return "rejected-key", true
+	})
+	runner := &personEnrichmentSchedule{
+		Store: f.Store, Worker: worker, CatchUpLimit: 200,
+		ActiveProfileFingerprints: []string{profile.Fingerprint},
+	}
+	// A real schedule tick is never ahead of the store clock, which decides who is waiting.
+	require.NoError(runner.Wake(t.Context(), now.Add(-time.Minute)))
+	state, err := f.Store.PersonEnrichmentProviderStateContext(t.Context(), profile)
+	require.NoError(err)
+	require.True(state.Paused)
+	require.Equal(int64(1), state.Waiting)
+}

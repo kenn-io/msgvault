@@ -4815,17 +4815,27 @@ func (r *personEnrichmentSchedule) Wake(ctx context.Context, occurrence time.Tim
 	if run.State != "running" {
 		return nil
 	}
+	if err := r.catchUp(ctx, requestedAt); err != nil {
+		return err
+	}
+	if err := r.drainRun(ctx, run.ID); err != nil {
+		return err
+	}
+	// A rejected key drops the person's queue row; queue them again so status counts them.
+	return r.catchUp(ctx, requestedAt)
+}
+
+func (r *personEnrichmentSchedule) catchUp(ctx context.Context, now time.Time) error {
 	for {
 		count, err := r.Store.EnqueueDuePersonEnrichmentContext(
-			ctx, requestedAt, r.CatchUpLimit, r.ActiveProfileFingerprints)
+			ctx, now, r.CatchUpLimit, r.ActiveProfileFingerprints)
 		if err != nil {
 			return fmt.Errorf("catch up person enrichment work: %w", err)
 		}
 		if count < r.CatchUpLimit {
-			break
+			return nil
 		}
 	}
-	return r.drainRun(ctx, run.ID)
 }
 
 func (r *personEnrichmentSchedule) drainRun(ctx context.Context, runID int64) error {
