@@ -306,7 +306,7 @@ func (imp *Importer) ClearVerifiedReanchor(ctx context.Context, sourceID int64, 
 	if err != nil {
 		return err
 	}
-	matched, err := imp.verifyAnchorsReadOnly(ctx, sourceID, accountID, state)
+	matched, err := imp.verifyAnchorsReadOnly(context.WithValue(ctx, yieldRetriesKey{}, true), sourceID, accountID, state)
 	if err != nil {
 		return err
 	}

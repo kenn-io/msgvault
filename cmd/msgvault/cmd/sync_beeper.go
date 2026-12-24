@@ -416,7 +416,7 @@ func filterBeeperReanchorMarkedAccounts(
 					eligible = append(eligible, accountID)
 					continue
 				}
-				if !errors.Is(err, beeper.ErrNeedsReanchor) {
+				if !errors.Is(err, beeper.ErrNeedsReanchor) && !errors.Is(err, jobctx.ErrYieldedToWaiter) {
 					reason, hint = err.Error(), recoveryHint(err)
 				}
 			}

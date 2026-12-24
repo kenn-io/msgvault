@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -176,7 +177,15 @@ func TestFilterBeeperReanchorMarkedAccounts(t *testing.T) {
 	require.NoError(err)
 	require.NoError(st.CompleteSync(run, cursor))
 
+	retryCtx, queueWork := jobctx.WithPreemption(t.Context())
+	var attempts atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") == "Bearer busy" && attempts.Add(1) == 1 {
+			queueWork()
+			w.Header().Set("Retry-After", "1")
+			http.Error(w, "busy", http.StatusServiceUnavailable)
+			return
+		}
 		if r.Header.Get("Authorization") == "Bearer rejected" {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
@@ -209,6 +218,11 @@ func TestFilterBeeperReanchorMarkedAccounts(t *testing.T) {
 	ctx, requestPreemption := jobctx.WithPreemption(t.Context())
 	requestPreemption()
 	eligible, marked = filter(ctx, "valid")
+	assert.True(marked)
+	assert.Equal([]string{"ready"}, eligible)
+
+	eligible, marked = filter(retryCtx, "busy")
+	assert.Equal(int32(1), attempts.Load())
 	assert.True(marked)
 	assert.Equal([]string{"ready"}, eligible)
 
