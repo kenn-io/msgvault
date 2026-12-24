@@ -1643,20 +1643,15 @@ func (s *Server) executeHybridSearch(
 	reqCtx := r.Context()
 	freeText := strings.Join(parsed.TextTerms, " ")
 
-	subjectTerms := make([]string, 0, len(parsed.TextTerms))
-	for _, t := range parsed.TextTerms {
-		subjectTerms = append(subjectTerms, strings.ToLower(t))
-	}
-
 	fetchLimit := offset + pageSize + 1
 	maxPage := vectorCfg.Search.MaxPageSizeHybridClamp()
 	req := hybrid.SearchRequest{
-		Mode:         hybrid.Mode(mode),
-		FreeText:     freeText,
-		Filter:       filter,
-		Limit:        fetchLimit,
-		SubjectTerms: subjectTerms,
-		Explain:      explain,
+		Mode:     hybrid.Mode(mode),
+		FreeText: freeText,
+		Filter:   filter,
+		Limit:    fetchLimit,
+		Terms:    parsed.TextTerms,
+		Explain:  explain,
 	}
 
 	scoped := !filter.IsEmpty()

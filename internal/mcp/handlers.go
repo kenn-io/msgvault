@@ -1049,11 +1049,6 @@ func (h *handlers) searchMessageBodiesHybrid(
 		}
 	}
 
-	subjectTerms := make([]string, 0, len(parsed.TextTerms))
-	for _, t := range parsed.TextTerms {
-		subjectTerms = append(subjectTerms, strings.ToLower(t))
-	}
-
 	filter, err := h.hybridEngine.BuildFilter(ctx, parsed)
 	if err != nil {
 		if result, ok := searchDeadlineToolError(ctx, err, ToolSemanticSearchMessages, mode, account != "" || selection.sourceIDs != nil, limit, false, searchPhaseDiagnostics{
@@ -1092,12 +1087,12 @@ func (h *handlers) searchMessageBodiesHybrid(
 	}
 
 	req := hybrid.SearchRequest{
-		Mode:         hybrid.Mode(mode),
-		FreeText:     freeText,
-		Filter:       filter,
-		Limit:        fetchLimit,
-		SubjectTerms: subjectTerms,
-		Explain:      explain,
+		Mode:     hybrid.Mode(mode),
+		FreeText: freeText,
+		Filter:   filter,
+		Limit:    fetchLimit,
+		Terms:    parsed.TextTerms,
+		Explain:  explain,
 	}
 
 	hits, meta, err := h.hybridEngine.Search(ctx, req)

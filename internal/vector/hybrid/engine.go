@@ -5,10 +5,10 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"go.kenn.io/msgvault/internal/sqldialect"
 	"math"
 	"strings"
 	"time"
-	"unicode"
 
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/search"
@@ -32,13 +32,12 @@ const (
 
 // SearchRequest is the caller-facing input to Engine.Search.
 type SearchRequest struct {
-	Mode         Mode
-	FreeText     string
-	FTSQuery     string // optional override; defaults to FreeText
-	Filter       vector.Filter
-	Limit        int
-	SubjectTerms []string // lowercased terms for subject-boost check
-	Explain      bool     // reserved for future use; no-op in this task
+	Mode     Mode
+	FreeText string
+	Filter   vector.Filter
+	Limit    int
+	Terms    []string // parsed words and quoted phrases
+	Explain  bool     // reserved for future use; no-op in this task
 }
 
 // ResultMeta returns engine-level metadata alongside the hit list.
@@ -260,24 +259,7 @@ func (e *Engine) Search(ctx context.Context, req SearchRequest) ([]vector.FusedH
 	if !ok {
 		return nil, ResultMeta{}, errors.New("hybrid mode requires a FusingBackend; non-fusing fallback not wired in MVP")
 	}
-	// FusedRequest.FTSTerms carries dialect-neutral, already-tokenized
-	// and punctuation-filtered terms (see vector.FusedRequest); each
-	// backend renders them through its own query dialect's BuildFTSTerm,
-	// so PG and SQLite prefix-match the SAME term set instead of one
-	// backend consuming the other's pre-built FTS5 expression. We
-	// tokenize FreeText here (strings.Fields + drop punctuation-only
-	// terms the FTS5 tokenizer would discard); an empty result skips the
-	// BM25 leg (vector-only) rather than dispatching a malformed query.
-	// An explicit FTSQuery override is also tokenized, never passed
-	// through verbatim. Tokenizing here is what neutralizes FTS5/tsquery
-	// metacharacters in a natural-language query (",", "?", ...) before
-	// they reach either backend's parser (issue #366). Only the hybrid
-	// path needs this: --mode fts sanitizes via Store.SearchMessages and
-	// --mode vector has no BM25 branch at all.
-	terms := ftsTerms(req.FreeText)
-	if req.FTSQuery != "" {
-		terms = ftsTerms(req.FTSQuery)
-	}
+	terms := ftsTerms(req.Terms)
 	fReq := vector.FusedRequest{
 		FTSTerms:     terms,
 		QueryVec:     queryVec,
@@ -286,7 +268,7 @@ func (e *Engine) Search(ctx context.Context, req SearchRequest) ([]vector.FusedH
 		Limit:        req.Limit,
 		RRFK:         e.cfg.RRFK,
 		SubjectBoost: e.cfg.SubjectBoost,
-		SubjectTerms: req.SubjectTerms,
+		SubjectTerms: terms,
 		Filter:       req.Filter,
 	}
 	retrievalStarted := time.Now()
@@ -361,41 +343,13 @@ func vectorHitsToFused(hits []vector.Hit) []vector.FusedHit {
 	return out
 }
 
-// ftsTerms turns a raw free-text query into the dialect-neutral term
-// slice for the hybrid BM25 branch, mirroring the --mode fts path
-// (Store.SearchMessages → strings.Fields): each whitespace-separated
-// term is kept verbatim, except terms the FTS5/tsquery tokenizers would
-// drop entirely (punctuation-only) are skipped. Returns nil when
-// nothing usable remains, which the fused query treats as "skip BM25"
-// (vector-only) rather than dispatching a malformed query. Each backend
-// renders these raw terms through its own query dialect's BuildFTSTerm,
-// which quote-escapes / lexeme-splits them — that is what neutralizes
-// embedded metacharacters like "," and "?" per backend (#366).
-func ftsTerms(freeText string) []string {
-	terms := strings.Fields(freeText)
-	kept := terms[:0]
-	for _, t := range terms {
-		if hasFTSToken(t) {
-			kept = append(kept, t)
+// Keep quoted phrases intact and skip terms the full-text index can't match.
+func ftsTerms(terms []string) []string {
+	var kept []string
+	for _, term := range terms {
+		if sqldialect.HasFTSToken(term) {
+			kept = append(kept, strings.ToLower(term))
 		}
-	}
-	if len(kept) == 0 {
-		return nil
 	}
 	return kept
-}
-
-// hasFTSToken reports whether s contains a rune the default FTS5
-// tokenizer (unicode61) emits as part of a token — a Unicode letter or
-// digit. Punctuation-only terms tokenize to nothing, so a MATCH built
-// from them is a syntax error; callers drop them. Mirrors the helper of
-// the same name in internal/store (the two packages keep parallel
-// minimal abstractions rather than share a dependency).
-func hasFTSToken(s string) bool {
-	for _, r := range s {
-		if unicode.IsLetter(r) || unicode.IsDigit(r) {
-			return true
-		}
-	}
-	return false
 }

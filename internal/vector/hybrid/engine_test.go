@@ -5,6 +5,7 @@ package hybrid
 import (
 	"context"
 	"database/sql"
+	"go.kenn.io/msgvault/internal/search"
 	"math"
 	"path/filepath"
 	"testing"
@@ -103,8 +104,8 @@ CREATE TABLE message_recipients (
 		subject string
 		body    string
 	}{
-		{1, "meeting tomorrow", "Quarterly review at 10am."},
-		{2, "lunch plans", "Tacos near Ferry Building."},
+		{1, "meeting tomorrow", "Quarterly review at 10am. The annual plan."},
+		{2, "lunch plans", "Tacos near Ferry Building. The plan is annual."},
 		{3, "travel itinerary", "Flight confirmation attached."},
 	}
 	for _, r := range rows {
@@ -173,8 +174,8 @@ func TestEngine_Hybrid_HappyPath(t *testing.T) {
 
 	results, meta, err := f.Engine.Search(ctx, SearchRequest{
 		Mode:     ModeHybrid,
-		FreeText: "meeting",
-		Limit:    5,
+		FreeText: "meeting", Terms: search.Parse("meeting").TextTerms,
+		Limit: 5,
 	})
 	require.NoError(err, "Search")
 	require.NotEmpty(results, "empty results")
@@ -191,7 +192,7 @@ func TestEngine_SearchUsesEmbedQuery(t *testing.T) {
 	f.Engine.client = client
 
 	_, _, err := f.Engine.Search(ctx, SearchRequest{
-		Mode: ModeVector, FreeText: "find this", Limit: 5,
+		Mode: ModeVector, FreeText: "find this", Terms: search.Parse("find this").TextTerms, Limit: 5,
 	})
 	require.NoError(t, err)
 	assert.Equal(t, []string{"find this"}, client.queryCalls)
@@ -210,7 +211,7 @@ func TestEngine_VectorPoolSaturationComesFromBackendMetadata(t *testing.T) {
 	}
 
 	results, meta, err := f.Engine.Search(t.Context(), SearchRequest{
-		Mode: ModeVector, FreeText: "meeting", Limit: 10,
+		Mode: ModeVector, FreeText: "meeting", Terms: search.Parse("meeting").TextTerms, Limit: 10,
 	})
 	require.NoError(t, err)
 	require.Len(t, results, 1)
@@ -226,24 +227,24 @@ func TestEngine_ScopedIndexRequiresMatchingMessageTypeFilter(t *testing.T) {
 
 	_, _, err := f.Engine.Search(ctx, SearchRequest{
 		Mode:     ModeVector,
-		FreeText: "lunch",
-		Limit:    5,
+		FreeText: "lunch", Terms: search.Parse("lunch").TextTerms,
+		Limit: 5,
 	})
 	require.ErrorIs(t, err, vector.ErrIndexScopeMismatch)
 
 	_, _, err = f.Engine.Search(ctx, SearchRequest{
 		Mode:     ModeVector,
-		FreeText: "lunch",
-		Limit:    5,
-		Filter:   vector.Filter{MessageTypes: []string{"email"}},
+		FreeText: "lunch", Terms: search.Parse("lunch").TextTerms,
+		Limit:  5,
+		Filter: vector.Filter{MessageTypes: []string{"email"}},
 	})
 	require.ErrorIs(t, err, vector.ErrIndexScopeMismatch)
 
 	_, _, err = f.Engine.Search(ctx, SearchRequest{
 		Mode:     ModeVector,
-		FreeText: "lunch",
-		Limit:    5,
-		Filter:   vector.Filter{MessageTypes: []string{"sms"}},
+		FreeText: "lunch", Terms: search.Parse("lunch").TextTerms,
+		Limit:  5,
+		Filter: vector.Filter{MessageTypes: []string{"sms"}},
 	})
 	require.NoError(t, err)
 }
@@ -270,7 +271,7 @@ func TestFTSTerms(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, ftsTerms(tc.in))
+			assert.Equal(t, tc.want, ftsTerms(search.Parse(tc.in).TextTerms))
 		})
 	}
 }
@@ -295,8 +296,8 @@ func TestEngine_Hybrid_PunctuationQuery(t *testing.T) {
 	} {
 		_, _, err := f.Engine.Search(ctx, SearchRequest{
 			Mode:     ModeHybrid,
-			FreeText: q,
-			Limit:    5,
+			FreeText: q, Terms: search.Parse(q).TextTerms,
+			Limit: 5,
 		})
 		require.NoErrorf(err, "hybrid search must not raise an FTS5 syntax error for %q", q)
 	}
@@ -306,11 +307,12 @@ func TestEngine_Hybrid_PunctuationQuery(t *testing.T) {
 	// the BM25 branch.
 	results, _, err := f.Engine.Search(ctx, SearchRequest{
 		Mode:     ModeHybrid,
-		FreeText: "meeting, tomorrow?",
-		Limit:    5,
+		FreeText: "meeting, tomorrow?", Terms: search.Parse("meeting, tomorrow?").TextTerms,
+		Limit: 5,
 	})
 	require.NoError(err, "Search")
 	require.NotEmpty(results, "expected hits for 'meeting, tomorrow?'")
+	assert.False(math.IsNaN(results[0].BM25Score))
 	assert.Equal(int64(1), results[0].MessageID, "top hit")
 }
 
@@ -322,8 +324,8 @@ func TestEngine_Vector_HappyPath(t *testing.T) {
 
 	results, meta, err := f.Engine.Search(ctx, SearchRequest{
 		Mode:     ModeVector,
-		FreeText: "anything",
-		Limit:    5,
+		FreeText: "anything", Terms: search.Parse("anything").TextTerms,
+		Limit: 5,
 	})
 	require.NoError(err, "Search")
 	require.NotEmpty(results, "empty results")
@@ -350,7 +352,7 @@ func TestEngine_StaleIndexRejected(t *testing.T) {
 		SubjectBoost:        1.0,
 	})
 	_, _, err := badEng.Search(ctx, SearchRequest{
-		Mode: ModeHybrid, FreeText: "meeting", Limit: 5,
+		Mode: ModeHybrid, FreeText: "meeting", Terms: search.Parse("meeting").TextTerms, Limit: 5,
 	})
 	assert.ErrorIs(t, err, vector.ErrIndexStale)
 }
@@ -359,7 +361,7 @@ func TestEngine_FTSMode_Rejected(t *testing.T) {
 	ctx := t.Context()
 	f := newEngineFixture(t)
 	_, _, err := f.Engine.Search(ctx, SearchRequest{
-		Mode: ModeFTS, FreeText: "meeting", Limit: 5,
+		Mode: ModeFTS, FreeText: "meeting", Terms: search.Parse("meeting").TextTerms, Limit: 5,
 	})
 	assert.Error(t, err, "expected error for mode=fts")
 }
@@ -368,7 +370,7 @@ func TestEngine_EmptyFreeText_Rejected(t *testing.T) {
 	ctx := t.Context()
 	f := newEngineFixture(t)
 	_, _, err := f.Engine.Search(ctx, SearchRequest{
-		Mode: ModeHybrid, FreeText: "", Limit: 5,
+		Mode: ModeHybrid, FreeText: "", Terms: search.Parse("").TextTerms, Limit: 5,
 	})
 	assert.Error(t, err, "expected error for empty FreeText")
 }
@@ -377,7 +379,7 @@ func TestEngine_UnknownMode_Rejected(t *testing.T) {
 	ctx := t.Context()
 	f := newEngineFixture(t)
 	_, _, err := f.Engine.Search(ctx, SearchRequest{
-		Mode: "bogus", FreeText: "x", Limit: 5,
+		Mode: "bogus", FreeText: "x", Terms: search.Parse("x").TextTerms, Limit: 5,
 	})
 	assert.Error(t, err, "expected error for unknown mode")
 }
@@ -414,11 +416,12 @@ func TestEngine_PoolSaturated_WhenLimitBelowK(t *testing.T) {
 
 	results, meta, err := tightEng.Search(ctx, SearchRequest{
 		Mode:     ModeHybrid,
-		FreeText: "meeting",
-		Limit:    1, // intentionally below KPerSignal
+		FreeText: "meeting", Terms: search.Parse("meeting").TextTerms,
+		Limit: 1, // intentionally below KPerSignal
 	})
 	require.NoError(err, "Search")
 	require.Len(results, 1, "Limit=1")
+	assert.False(t, math.IsNaN(results[0].BM25Score))
 	assert.True(t, meta.PoolSaturated, "PoolSaturated should be true despite Limit(1) < KPerSignal(2)")
 }
 
@@ -432,7 +435,7 @@ func TestEngine_NoGenerations_ReturnsNotEnabled(t *testing.T) {
 	f := newEngineFixture(t)
 	require.NoError(t, f.Backend.RetireGeneration(ctx, f.GenID, true), "Retire")
 	_, _, err := f.Engine.Search(ctx, SearchRequest{
-		Mode: ModeHybrid, FreeText: "meeting", Limit: 5,
+		Mode: ModeHybrid, FreeText: "meeting", Terms: search.Parse("meeting").TextTerms, Limit: 5,
 	})
 	assert.ErrorIs(t, err, vector.ErrNotEnabled)
 }
@@ -453,7 +456,7 @@ func TestEngine_EmbedTimeout_WrappedAsErrEmbeddingTimeout(t *testing.T) {
 	})
 
 	_, _, err := timingOutEng.Search(ctx, SearchRequest{
-		Mode: ModeHybrid, FreeText: "meeting", Limit: 5,
+		Mode: ModeHybrid, FreeText: "meeting", Terms: search.Parse("meeting").TextTerms, Limit: 5,
 	})
 	require.ErrorIs(t, err, vector.ErrEmbeddingTimeout)
 	require.ErrorIs(t, err, context.DeadlineExceeded)
@@ -481,7 +484,18 @@ func TestEngine_BuildingOnly_ReturnsBuilding(t *testing.T) {
 	_, err := f.Backend.CreateGeneration(ctx, "fake-model", 4, "")
 	require.NoError(t, err, "CreateGeneration")
 	_, _, err = f.Engine.Search(ctx, SearchRequest{
-		Mode: ModeHybrid, FreeText: "meeting", Limit: 5,
+		Mode: ModeHybrid, FreeText: "meeting", Terms: search.Parse("meeting").TextTerms, Limit: 5,
 	})
 	assert.ErrorIs(t, err, vector.ErrIndexBuilding)
+}
+
+func TestEngineHybridQuotedPhrase(t *testing.T) {
+	f := newEngineFixture(t)
+	q := search.Parse(`"annual plan"`)
+	hits, _, err := f.Engine.Search(t.Context(), SearchRequest{Mode: ModeHybrid, FreeText: "annual plan", Terms: q.TextTerms, Limit: 5})
+	require.NoError(t, err)
+	require.Len(t, hits, 3)
+	for _, hit := range hits {
+		assert.Equal(t, hit.MessageID == 1, !math.IsNaN(hit.BM25Score))
+	}
 }
