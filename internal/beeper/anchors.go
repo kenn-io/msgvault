@@ -191,7 +191,7 @@ func (imp *Importer) verifyArchivedSample(ctx context.Context, sourceID int64, a
 		_, err := imp.client.GetAccount(ctx, accountID)
 		lookupErr = &err
 	}
-	if err := *lookupErr; errors.Is(err, ErrNotFound) {
+	if errors.Is(*lookupErr, ErrNotFound) {
 		page, err := imp.client.SearchChats(ctx, SearchChatsParams{AccountID: accountID})
 		if err != nil {
 			return false, err
@@ -203,8 +203,6 @@ func (imp *Importer) verifyArchivedSample(ctx context.Context, sourceID int64, a
 			}
 			return false, fmt.Errorf("%s %w", cmp.Or(strings.TrimPrefix(src.DisplayName.String, "Beeper "), accountID), ErrAccountNotConnected)
 		}
-	} else if err != nil {
-		return false, err
 	}
 	if len(refs) == 0 {
 		return false, nil

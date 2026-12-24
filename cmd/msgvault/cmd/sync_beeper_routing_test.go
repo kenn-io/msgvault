@@ -180,7 +180,7 @@ func TestFilterBeeperReanchorMarkedAccounts(t *testing.T) {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
-		fmt.Fprint(w, `{"id":"msg","timestamp":"2025-01-01T00:00:00Z"}`)
+		_, _ = fmt.Fprint(w, `{"id":"msg","timestamp":"2025-01-01T00:00:00Z"}`)
 	}))
 	defer server.Close()
 	filter := func(token string) ([]string, bool) {
