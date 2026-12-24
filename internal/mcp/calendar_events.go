@@ -21,7 +21,7 @@ func listCalendarEventsDefinition() toolDefinition {
 	}
 	d := readDefinition(
 		ToolListCalendarEvents,
-		untrustedCalendarContent+" List archived calendar occurrences. Pass each occurrence's ref to get_meeting_record for linked notes; windows exceeding series or exception limits return query_too_broad.",
+		"List archived calendar occurrences. Pass each occurrence's ref to get_meeting_record for linked notes. "+untrustedCalendarContent+" A range with too many series or exceptions returns query_too_broad.",
 		closedObject(properties, "from", "to"),
 		outputSchemaFor[store.CalendarOccurrencePage](),
 		(*handlers).listCalendarEvents,
