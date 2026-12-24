@@ -5,7 +5,9 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
+	msgmime "go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -47,4 +49,12 @@ func TestDifferentEmails(t *testing.T) {
 			assert.Equal(t, tc.different, differentEmails(tc.right, tc.left), "the order does not matter")
 		})
 	}
+}
+
+func TestUnreadableEmailHasNoText(t *testing.T) {
+	parsed, err := msgmime.ParseWithRecovery([]byte("Message-ID: <a@example.test>\nContent-Type: multipart mixed; boundary=outer\n\n--outer--\n"), "")
+	require.Error(t, err)
+	require.NotEmpty(t, parsed.BodyText)
+	unreadable := newMessageContent(time.Time{}, store.DuplicateContent{Text: parsed.BodyText})
+	assert.False(t, differentEmails(unreadable, newMessageContent(time.Time{}, store.DuplicateContent{Text: "Hello Bob"})))
 }

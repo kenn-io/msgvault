@@ -1,6 +1,7 @@
 package dedup
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"strings"
@@ -28,9 +29,19 @@ func (e *Engine) splitByContent(ctx context.Context, messages []DuplicateMessage
 		if known, ok := contents[message.ID]; ok {
 			return known, nil
 		}
-		stored, err := e.store.DuplicateContentContext(ctx, message.ID)
-		if err != nil {
-			return messageContent{}, fmt.Errorf("load duplicate content: %w", err)
+		var stored store.DuplicateContent
+		for _, other := range messages {
+			// The archive can lack parsed parts of a message. A message with the
+			// same raw content shows what they are.
+			if other.ID != message.ID && (message.normalizedHash == "" || other.normalizedHash != message.normalizedHash) {
+				continue
+			}
+			parsed, err := e.store.DuplicateContentContext(ctx, other.ID)
+			if err != nil {
+				return messageContent{}, fmt.Errorf("load duplicate content: %w", err)
+			}
+			stored.Text, stored.HTML = cmp.Or(stored.Text, parsed.Text), cmp.Or(stored.HTML, parsed.HTML)
+			stored.Attachments = append(stored.Attachments, parsed.Attachments...)
 		}
 		contents[message.ID] = newMessageContent(message.SentAt, stored)
 		return contents[message.ID], nil
@@ -43,7 +54,7 @@ next:
 			fits := true
 			for _, other := range copies {
 				if message.normalizedHash != "" && message.normalizedHash == other.normalizedHash {
-					break
+					continue
 				}
 				left, err := content(other)
 				if err != nil {
@@ -69,6 +80,9 @@ next:
 }
 
 func newMessageContent(sentAt time.Time, stored store.DuplicateContent) messageContent {
+	if msgmime.IsRecoveryPlaceholder(stored.Text) {
+		stored.Text = "" // an error message for an email that could not be read
+	}
 	content := messageContent{sentAt: sentAt, text: words(stored.Text), attachments: make(map[string]bool)}
 	if stored.HTML != "" {
 		content.html = words(msgmime.StripHTML(stored.HTML))

@@ -83,7 +83,8 @@ type DuplicateAttachment struct {
 	ContentHash, MimeType string
 }
 
-// DuplicateContentContext loads the parsed content of one message.
+// DuplicateContentContext loads the parsed content of one message. It leaves out
+// images that msgvault downloaded later, because they are not part of the email.
 func (s *Store) DuplicateContentContext(ctx context.Context, messageID int64) (DuplicateContent, error) {
 	var content DuplicateContent
 	err := s.db.QueryRowContext(ctx, s.Rebind(`SELECT COALESCE(body_text, ''), COALESCE(body_html, '')
@@ -92,7 +93,7 @@ func (s *Store) DuplicateContentContext(ctx context.Context, messageID int64) (D
 		return DuplicateContent{}, fmt.Errorf("read body of message %d: %w", messageID, err)
 	}
 	rows, err := s.db.QueryContext(ctx, s.Rebind(`SELECT COALESCE(content_hash, ''), COALESCE(mime_type, '')
-		FROM attachments WHERE message_id = ?`), messageID)
+		FROM attachments WHERE message_id = ? AND COALESCE(source_attachment_id, '') NOT LIKE 'remote-image:%'`), messageID)
 	if err != nil {
 		return DuplicateContent{}, fmt.Errorf("read attachments of message %d: %w", messageID, err)
 	}

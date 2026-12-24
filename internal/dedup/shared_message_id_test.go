@@ -2,6 +2,7 @@ package dedup_test
 
 import (
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -9,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/msgvault/internal/dedup"
+	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -76,4 +78,46 @@ func TestEngine_IncompleteCopyDoesNotJoinDifferentEmails(t *testing.T) {
 	assert.Len(t, copies, 2)
 	assert.Contains(t, copies, incomplete)
 	assert.False(t, slices.Contains(copies, first) && slices.Contains(copies, other), "these are different emails")
+}
+
+func TestEngine_IdenticalCopyShowsMissingAttachments(t *testing.T) {
+	f := storetest.New(t)
+	mail := func(name, header, hash string) int64 {
+		t.Helper()
+		raw := "Message-ID: <shared@example.test>\r\nSubject: Scan\r\nFrom: scanner@example.test\r\n" + header +
+			"Date: Mon, 02 Mar 2026 09:30:15 +0000\r\n\r\nScan attached\r\n"
+		id := ingestRawMessage(t, f.Store, f.Source, name, []byte(raw), time.Now())
+		if hash != "" {
+			require.NoError(t, f.Store.UpsertAttachment(t.Context(), id, "scan.pdf", "application/pdf", "", hash, 1))
+		}
+		return id
+	}
+	const first, second = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	original := mail("original", "", "") // its attachment was never extracted
+	other := mail("other", "X-Scan: 2\r\n", second)
+	identical := mail("identical", "", first)
+	report, err := dedup.NewEngine(f.Store, dedup.Config{AccountSourceIDs: []int64{f.Source.ID}}, nil).Scan(t.Context())
+	require.NoError(t, err)
+	require.Len(t, report.Groups, 1)
+	var copies []int64
+	for _, message := range report.Groups[0].Messages {
+		copies = append(copies, message.ID)
+	}
+	assert.ElementsMatch(t, []int64{original, identical}, copies)
+	assert.NotContains(t, copies, other)
+}
+
+func TestEngine_DownloadedImagesAreNoContent(t *testing.T) {
+	f := storetest.New(t)
+	for i, hash := range []string{"cccc", "dddd"} {
+		raw := "Message-ID: <shared@example.test>\r\nDate: Mon, 02 Mar 2026 09:30:15 +0000\r\n\r\nNews" + strings.Repeat(" Footer", i) + "\r\n"
+		id := ingestRawMessage(t, f.Store, f.Source, hash, []byte(raw), time.Now())
+		require.NoError(t, f.Store.UpsertRemoteImageAttachment(t.Context(), id, store.AttachmentWrite{
+			Filename: "image.png", MIMEType: "image/png", StoragePath: "cc/" + hash, ContentHash: strings.Repeat(hash, 16),
+			Size: 1, SourceAttachmentID: "remote-image:" + hash, SourcePartKey: "remote-image:" + hash,
+		}))
+	}
+	report, err := dedup.NewEngine(f.Store, dedup.Config{AccountSourceIDs: []int64{f.Source.ID}}, nil).Scan(t.Context())
+	require.NoError(t, err)
+	assert.Len(t, report.Groups, 1)
 }
