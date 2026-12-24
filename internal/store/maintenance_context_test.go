@@ -13,16 +13,18 @@ import (
 )
 
 type rollbackSignalConnector struct {
-	rolledBack chan struct{}
-	once       *sync.Once
-	commit     func() error
+	rolledBack  chan struct{}
+	once        *sync.Once
+	commit      func() error
+	rollbackErr error
 }
 
 func (c *rollbackSignalConnector) Connect(context.Context) (driver.Conn, error) {
 	return &rollbackSignalConn{
-		rolledBack: c.rolledBack,
-		once:       c.once,
-		commit:     c.commit,
+		rolledBack:  c.rolledBack,
+		once:        c.once,
+		commit:      c.commit,
+		rollbackErr: c.rollbackErr,
 	}, nil
 }
 
@@ -39,9 +41,10 @@ func (d *rollbackSignalDriver) Open(string) (driver.Conn, error) {
 }
 
 type rollbackSignalConn struct {
-	rolledBack chan struct{}
-	once       *sync.Once
-	commit     func() error
+	rolledBack  chan struct{}
+	once        *sync.Once
+	commit      func() error
+	rollbackErr error
 }
 
 func (c *rollbackSignalConn) Prepare(string) (driver.Stmt, error) {
@@ -54,9 +57,10 @@ func (c *rollbackSignalConn) Close() error {
 
 func (c *rollbackSignalConn) Begin() (driver.Tx, error) {
 	return &rollbackSignalTx{
-		rolledBack: c.rolledBack,
-		once:       c.once,
-		commit:     c.commit,
+		rolledBack:  c.rolledBack,
+		once:        c.once,
+		commit:      c.commit,
+		rollbackErr: c.rollbackErr,
 	}, nil
 }
 
@@ -65,9 +69,10 @@ func (c *rollbackSignalConn) BeginTx(context.Context, driver.TxOptions) (driver.
 }
 
 type rollbackSignalTx struct {
-	rolledBack chan struct{}
-	once       *sync.Once
-	commit     func() error
+	rolledBack  chan struct{}
+	once        *sync.Once
+	commit      func() error
+	rollbackErr error
 }
 
 func (tx *rollbackSignalTx) Commit() error {
@@ -81,7 +86,7 @@ func (tx *rollbackSignalTx) Rollback() error {
 	tx.once.Do(func() {
 		close(tx.rolledBack)
 	})
-	return nil
+	return tx.rollbackErr
 }
 
 func TestRunMaintenancePreservesCanceledContextAfterAsyncRollback(t *testing.T) {

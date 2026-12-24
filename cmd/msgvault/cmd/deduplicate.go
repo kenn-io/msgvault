@@ -158,7 +158,7 @@ func runDeduplicate(cmd *cobra.Command, _ []string) error {
 		for _, batchID := range dedupUndo {
 			restored, stillRunning, err := engine.Undo(cmd.Context(), batchID)
 			// Undo is best-effort: database rows may have been restored
-			// even if cancelling pending manifests failed. Always report
+			// even if cancelling deletion manifests failed. Always report
 			// the restored count and any still-running manifests before
 			// continuing so the user isn't left thinking the undo did
 			// nothing. Errors aggregate across batches so a failure on
@@ -168,7 +168,7 @@ func runDeduplicate(cmd *cobra.Command, _ []string) error {
 			allStillRunning = append(allStillRunning, stillRunning...)
 			if err != nil {
 				fmt.Fprintf(os.Stderr,
-					"\nError cancelling one or more pending manifests "+
+					"\nError cancelling one or more deletion manifests "+
 						"for batch %q:\n  %v\n", batchID, err)
 				undoErrs = append(undoErrs, fmt.Errorf("undo dedup %q: %w", batchID, err))
 			}
