@@ -25,6 +25,7 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/duckdbutil"
 	"go.kenn.io/msgvault/internal/inline"
+	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -38,6 +39,8 @@ func TestMain(m *testing.M) {
 	if os.Getenv("MSGVAULT_TEST_PLANNER_DB") != "" {
 		runPlannerRefreshChild()
 	}
+	// Commands open throwaway databases with production durability.
+	sqliteutil.SkipDiskSyncForTests()
 	// Port zero cannot reach Beeper Desktop. Explicit fixture URLs still win.
 	newBeeperClient = func(url string, token beeper.TokenFunc, qps float64) *beeper.Client {
 		return beeper.NewClient(cmp.Or(url, "http://127.0.0.1:0"), token, qps)

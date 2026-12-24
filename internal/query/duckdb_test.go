@@ -1865,10 +1865,7 @@ func TestSQLiteEngine_SearchMessageTypeEmailIncludesLegacyRows(t *testing.T) {
 
 	db, err := sql.Open("sqlite3", dbPath)
 	require.NoError(err, "open sqlite")
-	schema, err := os.ReadFile("../store/schema.sql")
-	require.NoError(err, "read schema")
-	_, err = db.ExecContext(t.Context(), string(schema))
-	require.NoError(err, "create schema")
+	createSQLiteSchema(t, db)
 	_, err = db.ExecContext(t.Context(), `
 		INSERT INTO sources (id, source_type, identifier) VALUES (1, 'gmail', 'test@example.com');
 		INSERT INTO conversations (id, source_id, source_conversation_id, conversation_type, title)
@@ -1964,10 +1961,7 @@ func TestDuckDBOffsetDateBoundsMatchSQLite(t *testing.T) {
 		db, err = sql.Open(sqliteutil.DriverName(), dbPath)
 		require.NoError(err)
 		t.Cleanup(func() { _ = db.Close() })
-		schema, err := os.ReadFile("../store/schema.sql")
-		require.NoError(err)
-		_, err = db.ExecContext(t.Context(), string(schema))
-		require.NoError(err)
+		createSQLiteSchema(t, db)
 		_, err = db.ExecContext(t.Context(), `
 		INSERT INTO sources (id, source_type, identifier) VALUES (1, 'gmail', 'offset@example.com');
 		INSERT INTO participants (id, email_address, display_name, domain)

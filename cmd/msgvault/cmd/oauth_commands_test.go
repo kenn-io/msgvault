@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -451,85 +452,70 @@ func TestCommandGrantDecisionReadsExactTokenOnce(t *testing.T) {
 
 func headlessNativeArgs(t *testing.T, shell, fixture, line string) []string {
 	t.Helper()
+	return headlessNativeArgLists(t, shell, fixture, line)[0]
+}
+
+// headlessNativeArgLists returns the arguments that shell passes for each line.
+// sh and pwsh run all lines in one process, because starting a shell is slow.
+func headlessNativeArgLists(t *testing.T, shell, fixture string, lines ...string) [][]string {
+	t.Helper()
 	path, err := exec.LookPath(shell)
 	if err != nil {
 		t.Skipf("native shell unavailable: %s", shell)
 	}
-	tail := strings.TrimPrefix(strings.TrimPrefix(line, "'msgvault' "), "msgvault ")
-	var command *exec.Cmd
-	switch shell {
-	case "cmd":
-		command = exec.CommandContext(t.Context(), path, "/d", "/c", ".\\"+filepath.Base(fixture)+" argv "+tail)
-		command.Dir = filepath.Dir(fixture)
-	case "pwsh":
-		command = exec.CommandContext(t.Context(), path, "-NoProfile", "-NonInteractive", "-Command", "& '"+strings.ReplaceAll(fixture, "'", "''")+"' argv "+tail)
-	case "sh":
-		command = exec.CommandContext(t.Context(), path, "-c", "exec \"$1\" argv "+tail, "sh", filepath.ToSlash(fixture))
+	var script strings.Builder
+	var output []byte
+	run := func(command *exec.Cmd) {
+		t.Helper()
+		data, err := command.CombinedOutput()
+		require.NoError(t, err, "%s", data)
+		output = append(output, data...)
 	}
-	data, err := command.CombinedOutput()
-	require.NoError(t, err, "%s", data)
-	var args []string
-	require.NoError(t, json.Unmarshal(data, &args))
-	return args
+	for _, line := range lines {
+		tail := strings.TrimPrefix(strings.TrimPrefix(line, "'msgvault' "), "msgvault ")
+		switch shell {
+		case "cmd":
+			command := exec.CommandContext(t.Context(), path, "/d", "/c", ".\\"+filepath.Base(fixture)+" argv "+tail)
+			command.Dir = filepath.Dir(fixture)
+			run(command)
+		case "pwsh":
+			script.WriteString("& '" + strings.ReplaceAll(fixture, "'", "''") + "' argv " + tail + "\n")
+		case "sh":
+			script.WriteString("\"$1\" argv " + tail + " || exit 1\n")
+		}
+	}
+	switch shell {
+	case "pwsh":
+		run(exec.CommandContext(t.Context(), path, "-NoProfile", "-NonInteractive", "-Command", script.String()))
+	case "sh":
+		run(exec.CommandContext(t.Context(), path, "-c", script.String(), "sh", filepath.ToSlash(fixture)))
+	}
+	var lists [][]string
+	decoder := jsontext.NewDecoder(bytes.NewReader(output))
+	for decoder.PeekKind() == '[' {
+		var args []string
+		require.NoError(t, json.UnmarshalDecode(decoder, &args), "%s", output)
+		lists = append(lists, args)
+	}
+	require.Len(t, lists, len(lines), "%s", output)
+	return lists
 }
 
 func TestHeadlessCommandsPreserveNativeArguments(t *testing.T) {
 	saveAddAccountFlags(t)
 	oldWrite, oldApp := calAddWrite, calAddOAuthApp
 	t.Cleanup(func() { calAddWrite, calAddOAuthApp = oldWrite, oldApp })
-	fixture := testutil.SecretCommand(t, "argv")[0]
-	for _, app := range []string{"work", "work team", "work's", "%PATH%", "$HOME", "work&team", "@work", "work\"team"} {
-		for _, flow := range []string{"browser", "server", "calendar"} {
-			t.Run(app+"/"+flow, func(t *testing.T) {
-				command := "add-account"
-				if flow == "calendar" {
-					command = "add-calendar"
-				}
-				want := oauth.HeadlessAccountArgs(command, "reader+tag@example.com", app, true, true)
-				if flow == "browser" {
-					want = append(want, "--force")
-				}
-				var out bytes.Buffer
-				oauth.PrintHeadlessCommand(&out, want...)
-				var lines []string
-				for line := range strings.SplitSeq(out.String(), "\n") {
-					if strings.HasPrefix(strings.TrimSpace(line), "msgvault ") {
-						lines = append(lines, strings.TrimSpace(line))
-					}
-				}
-				require.NotEmpty(t, lines)
-				for _, shell := range []string{"cmd", "sh", "pwsh"} {
-					if shell == "cmd" && len(lines) == 2 {
-						continue
-					}
-					t.Run(shell, func(t *testing.T) {
-						assert := assert.New(t)
-						require := require.New(t)
-						line := lines[0]
-						if shell == "pwsh" && len(lines) == 2 {
-							line = lines[1]
-						}
-						got := headlessNativeArgs(t, shell, fixture, line)
-						require.Equal(want[1:], got)
-						cmd := newAddAccountCmd()
-						if flow == "calendar" {
-							cmd = newAddCalendarCmd()
-						}
-						require.NoError(cmd.ParseFlags(got[1:]))
-						require.NoError(cmd.Args(cmd, cmd.Flags().Args()))
-						require.NoError(validateAddAccountArgs(cmd, cmd.Flags().Args()))
-						selected, err := cmd.Flags().GetString("oauth-app")
-						require.NoError(err)
-						assert.Equal(app, selected)
-					})
-				}
-			})
-		}
-	}
 	resetSyncFullFlagsForTest(t)
-	for _, identifier := range []string{"reader@example.com", "imap://reader$tag@host.example:143", "-reader@example.org"} {
+	fixture := testutil.SecretCommand(t, "argv")[0]
+	type nativeCase struct {
+		name, line string
+		check      func(*testing.T, []string)
+	}
+	cases := map[string][]nativeCase{}
+	// add files the printed command under each shell that it is meant for.
+	add := func(name string, args []string, shells []string, check func(*testing.T, []string)) {
 		var out bytes.Buffer
-		oauth.PrintHeadlessCommand(&out, oauth.HeadlessSyncArgs("sync-full", identifier)...)
+		oauth.PrintHeadlessCommand(&out, args...)
 		var lines []string
 		for line := range strings.SplitSeq(out.String(), "\n") {
 			if strings.HasPrefix(strings.TrimSpace(line), "msgvault ") {
@@ -537,32 +523,77 @@ func TestHeadlessCommandsPreserveNativeArguments(t *testing.T) {
 			}
 		}
 		require.NotEmpty(t, lines)
-		for _, shell := range []string{"sh", "pwsh"} {
-			t.Run("sync/"+identifier+"/"+shell, func(t *testing.T) {
-				line := lines[0]
-				if shell == "pwsh" && len(lines) == 2 {
+		for _, shell := range shells {
+			line := lines[0]
+			if len(lines) == 2 {
+				switch shell {
+				case "cmd":
+					continue
+				case "pwsh":
 					line = lines[1]
 				}
-				// Users extend the suggested command with flags such as --limit.
-				// After "--" only positional arguments follow, so the flag goes
-				// before it for an identifier that needs one.
-				got := headlessNativeArgs(t, shell, fixture, line)
-				if strings.HasPrefix(identifier, "-") {
-					require.Equal(t, []string{"sync-full", "--", identifier}, got)
-					got = slices.Insert(got, 1, "--limit", "100")
-				} else {
-					require.Equal(t, []string{"sync-full", identifier}, got)
-					got = append(got, "--limit", "100")
+			}
+			cases[shell] = append(cases[shell], nativeCase{name, line, check})
+		}
+	}
+	for _, app := range []string{"work", "work team", "work's", "%PATH%", "$HOME", "work&team", "@work", "work\"team"} {
+		for _, flow := range []string{"browser", "server", "calendar"} {
+			command := "add-account"
+			if flow == "calendar" {
+				command = "add-calendar"
+			}
+			want := oauth.HeadlessAccountArgs(command, "reader+tag@example.com", app, true, true)
+			if flow == "browser" {
+				want = append(want, "--force")
+			}
+			add(app+"/"+flow, want, []string{"cmd", "sh", "pwsh"}, func(t *testing.T, got []string) {
+				require := require.New(t)
+				require.Equal(want[1:], got)
+				cmd := newAddAccountCmd()
+				if flow == "calendar" {
+					cmd = newAddCalendarCmd()
 				}
-				syncLimit = 0
-				cmd := &cobra.Command{Use: syncFullCmd.Use, Args: syncFullCmd.Args}
-				cmd.Flags().IntVar(&syncLimit, "limit", 0, "")
-				require.NoError(t, cmd.ParseFlags(got[1:]))
-				require.NoError(t, cmd.Args(cmd, cmd.Flags().Args()))
-				assert.Equal(t, []string{identifier}, cmd.Flags().Args())
-				assert.Equal(t, 100, syncLimit)
+				require.NoError(cmd.ParseFlags(got[1:]))
+				require.NoError(cmd.Args(cmd, cmd.Flags().Args()))
+				require.NoError(validateAddAccountArgs(cmd, cmd.Flags().Args()))
+				selected, err := cmd.Flags().GetString("oauth-app")
+				require.NoError(err)
+				assert.Equal(t, app, selected)
 			})
 		}
+	}
+	for _, identifier := range []string{"reader@example.com", "imap://reader$tag@host.example:143", "-reader@example.org"} {
+		add("sync/"+identifier, oauth.HeadlessSyncArgs("sync-full", identifier), []string{"sh", "pwsh"}, func(t *testing.T, got []string) {
+			// Users extend the suggested command with flags such as --limit.
+			// After "--" only positional arguments follow, so the flag goes
+			// before it for an identifier that needs one.
+			if strings.HasPrefix(identifier, "-") {
+				require.Equal(t, []string{"sync-full", "--", identifier}, got)
+				got = slices.Insert(got, 1, "--limit", "100")
+			} else {
+				require.Equal(t, []string{"sync-full", identifier}, got)
+				got = append(got, "--limit", "100")
+			}
+			syncLimit = 0
+			cmd := &cobra.Command{Use: syncFullCmd.Use, Args: syncFullCmd.Args}
+			cmd.Flags().IntVar(&syncLimit, "limit", 0, "")
+			require.NoError(t, cmd.ParseFlags(got[1:]))
+			require.NoError(t, cmd.Args(cmd, cmd.Flags().Args()))
+			assert.Equal(t, []string{identifier}, cmd.Flags().Args())
+			assert.Equal(t, 100, syncLimit)
+		})
+	}
+	for _, shell := range []string{"cmd", "sh", "pwsh"} {
+		t.Run(shell, func(t *testing.T) {
+			var lines []string
+			for _, tc := range cases[shell] {
+				lines = append(lines, tc.line)
+			}
+			got := headlessNativeArgLists(t, shell, fixture, lines...)
+			for i, tc := range cases[shell] {
+				t.Run(tc.name, func(t *testing.T) { tc.check(t, got[i]) })
+			}
+		})
 	}
 }
 

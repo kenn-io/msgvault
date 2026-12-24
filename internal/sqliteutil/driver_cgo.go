@@ -30,6 +30,18 @@ const DefaultJournalSizeLimit int64 = 64 << 20
 
 var registerDriverOnce sync.Once
 
+// ApplyTestDiskSync turns off disk syncs on conn after SkipDiskSyncForTests.
+// Otherwise it does nothing.
+func ApplyTestDiskSync(conn *sqlite3.SQLiteConn) error {
+	if !skipDiskSync.Load() {
+		return nil
+	}
+	if _, err := conn.Exec("PRAGMA synchronous = OFF", nil); err != nil {
+		return fmt.Errorf("turn off disk syncs for tests: %w", err)
+	}
+	return nil
+}
+
 // RegisterUnicodeLower adds the deterministic Unicode-aware lowercasing
 // function used by metadata search to a SQLite connection.
 func RegisterUnicodeLower(conn *sqlite3.SQLiteConn) error {
@@ -58,6 +70,9 @@ func DriverName() string {
 	registerDriverOnce.Do(func() {
 		sql.Register(driverName, &sqlite3.SQLiteDriver{
 			ConnectHook: func(conn *sqlite3.SQLiteConn) error {
+				if err := ApplyTestDiskSync(conn); err != nil {
+					return err
+				}
 				if err := setJournalSizeLimit(conn, DefaultJournalSizeLimit); err != nil {
 					return err
 				}
