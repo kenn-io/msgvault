@@ -1030,6 +1030,7 @@ export * from "./savedView";
 export * from "./savedViewFilter";
 export * from "./savedViewFilterField";
 export * from "./savedViewFilterOperator";
+export * from "./savedViewScopeCount";
 export * from "./savedViewSort";
 export * from "./savedViewSortDirection";
 export * from "./savedViewSortField";

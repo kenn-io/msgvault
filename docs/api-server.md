@@ -235,12 +235,14 @@ limits, notification behavior, and reconciliation instructions.
 The API publishes its generated OpenAPI contract at `/openapi.json`.
 `msgvault openapi` prints the checked-in contract without starting a daemon or
 opening an archive. OpenAPI `info.version` is the **API schema version**;
-it is separate from the binary release version. The current schema is **5.142.0**.
+it is separate from the binary release version. The current schema is **5.143.0**.
 
-Schema 5.142.0 adds `retired`, which marks a source merged into another source, to two routes:
+Schema 5.143.0 adds `retired`, which marks a source merged into another source, to two routes:
 
 - `GET /api/v1/cli/accounts` returns `retired` as true or false on every account. It stays true when the reader cannot see the successor and `merged_into_source_id` is 0.
 - `GET /api/v1/sources/status` returns `retired: true` on merged sources and omits the field on others.
+
+Schema 5.142.0 adds `conversation_scope` to Explore and saved views and reports visible entry counts for each saved selector.
 
 Schema 5.138.0 returns `carddav_resource_ambiguous` with HTTP 409 when a person has more than one card in the address book you publish to.
 
@@ -3090,7 +3092,7 @@ Read sync status for all sources, or filter to one source type with
 deployments because it exposes active, latest, and last-successful
 sync runs without triggering a sync.
 
-Starting with schema 5.142.0, a source merged into another source has
+Starting with schema 5.143.0, a source merged into another source has
 `retired: true`. Other sources omit the field, including unmerged
 history-only sources.
 
@@ -3752,7 +3754,7 @@ Web UI and run by the API:
 |-------|-----------------|
 | `query` | Free text. Empty means no text search. |
 | `search_mode` | `full_text`, `semantic`, `hybrid`. Defaults to `full_text` when a query is present. |
-| `filters[].field` | An Explore filter dimension: `source`, `identity`, `participant`, `domain`, `mailing_list`, `message_type`, `kind`, `after`, `before`, `deletion`, `account`, `inbox_state`, `read_state`. The legacy aliases `source_id` and `participant_id` are accepted and executed as `source` and `participant`. |
+| `filters[].field` | One of `source`, `conversation_scope`, `identity`, `participant`, `domain`, `mailing_list`, `message_type`, `kind`, `after`, `before`, `deletion`, `account`, `inbox_state`, or `read_state`. The legacy aliases `source_id` and `participant_id` are accepted and executed as `source` and `participant`. |
 | `filters[].operator` | `eq` or `in`. |
 | `filters[].values` | One or more non-empty strings. Numeric identifiers are decimal strings so they survive JavaScript clients unchanged. |
 | `grouping` | A drill-down chain of Explore grouping dimensions: `source`, `participant`, `domain`, `message_type`, `mailing_list`, `kind`, `year`, `month`. |
@@ -3770,6 +3772,21 @@ RFC3339 timestamp each and appear at most once, `deletion` takes `active` or
 next to a matching single-value `source` filter, and at most one `sort` entry
 is allowed. The same vocabulary is published as enums in the OpenAPI document,
 so generated clients validate it before a request is sent.
+
+Use one `conversation_scope` filter to combine whole sources and exact
+conversations. For example, this view includes every visible entry from
+source 2 plus conversation 812 from another account.
+
+```json
+{"filters":[{"field":"conversation_scope","operator":"in","values":["source:2","conversation:812"]}]}
+```
+
+Each value takes a positive decimal ID from this archive. Use the local
+`conversation_id` for a room. A provider room ID or title won't match.
+The same values work with `"dimension":"conversation_scope"` in Explore.
+Other filters narrow the selection, so drilling into a source keeps only
+the selected entries from that source. Entries retain their original
+accounts. The view leaves other history in place and infers no network.
 
 Provider mailbox filters accept `inbox_state` values `inbox`, `outside`, or
 `unknown`, and `read_state` values `unread`, `read`, or `unknown`. Each dimension
@@ -3864,6 +3881,19 @@ match count. These pages report `candidate_snapshot_id` and reject an incomplete
 candidate pool. `search_deletion_scope` is `active` when a semantic search
 narrowed an unrestricted deletion context. `next_cursor` is present while more
 results remain.
+
+For a view with `conversation_scope`, the first page includes `scope_counts`
+when Explore can report an exact entry total. Each distinct value gets the
+number of visible entries matching the query and all filters before pagination.
+A chat counts as one entry, even in grouped and file views. An entry selected
+through its source and its conversation contributes to both counts and
+appears only once in results. Hidden, missing and filtered-out selections
+all report zero without titles or content. Semantic and hybrid searches and
+truncated candidate sets omit these counts.
+
+```json
+{"scope_counts":[{"value":"conversation:812","count":0},{"value":"source:2","count":17}]}
+```
 
 A missing view returns `404 saved_view_not_found`, and a stored definition the
 current daemon cannot execute, such as one written under another schema
