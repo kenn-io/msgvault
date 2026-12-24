@@ -454,6 +454,50 @@ func TestAttachmentsToDirWithOpenerRejectsCloseVerificationError(t *testing.T) {
 	assert.Empty(entries, "a stream that fails terminal verification must not leave exported content")
 }
 
+func TestAttachmentFilename(t *testing.T) {
+	a := strings.Repeat("a", 300)
+	tests := []struct {
+		name, input, want string
+	}{
+		{"short", "file:name.pdf", "file_name.pdf"},
+		{"directory", "dir/report.pdf", "report.pdf"},
+		{"at the limit", a[:236] + ".pdf", a[:236] + ".pdf"},
+		{"over the limit", a[:237] + ".pdf", a[:236] + ".pdf"},
+		{"no extension", a, a[:240]},
+		{"multi-byte", strings.Repeat("報", 100) + ".pdf", strings.Repeat("報", 78) + ".pdf"},
+		{"dot inside the text", "v1." + a, "v1." + a[:237]},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, AttachmentFilename(tt.input))
+		})
+	}
+}
+
+func TestAttachmentsToDirShortensLongNames(t *testing.T) {
+	root, out := t.TempDir(), t.TempDir()
+	first := createAttachmentFile(t, root, []byte("first"))
+	second := createAttachmentFile(t, root, []byte("second"))
+	long := strings.Repeat("報告", 150)
+
+	for range 2 {
+		result := AttachmentsToDir(out, root, []query.AttachmentInfo{
+			{Filename: long + " 1.pdf", ContentHash: first},
+			{Filename: long + " 2.pdf", ContentHash: second},
+		})
+		require.Empty(t, result.Errors)
+		require.Len(t, result.Files, 2)
+		for i, want := range []string{"first", "second"} {
+			path := result.Files[i].Path
+			assert.Equal(t, ".pdf", filepath.Ext(path))
+			assert.Contains(t, filepath.Base(path), "報告報告")
+			got, err := os.ReadFile(path)
+			require.NoError(t, err)
+			assert.Equal(t, want, string(got))
+		}
+	}
+}
+
 func TestAttachmentsToDir_FilePermissions(t *testing.T) {
 	attachDir := t.TempDir()
 	outputDir := t.TempDir()

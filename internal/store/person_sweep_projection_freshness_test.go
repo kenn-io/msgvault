@@ -14,6 +14,7 @@ import (
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/personfacts"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil/brieftest"
 )
 
 type capturingSweepRunner struct {
@@ -472,11 +473,11 @@ func TestPersonSweepDeletionAndBriefWithoutExtractionCommitsOneGeneration(t *tes
 	_, err := f.store.SetPersonBriefEnrollmentContext(t.Context(), f.alicePersonID, true, "test-owner", false)
 	require.NoError(err)
 	require.NoError(f.store.MarkMessageDeletedBySourceMessageID(t.Context(), f.sourceID, false, "M1"))
-	runner := &scriptedBriefRunner{t: t}
+	runner := &brieftest.Runner{T: t}
 	worker.Runner, worker.Brief, worker.Archive = runner, f.store, f.store
 	result := runFreshnessSweep(t, worker, f.alicePersonID)
-	assert.Equal(1, runner.briefRequests)
-	assert.Zero(runner.extractionRequests)
+	assert.Equal(1, runner.BriefRequests)
+	assert.Zero(runner.ExtractionRequests)
 	require.Len(result.People, 1)
 	assert.Positive(result.People[0].BriefVersion)
 	after, _, _ := freshnessGenerationCounts(t, f)
@@ -860,7 +861,7 @@ func TestPersonSweepForcedBriefChangedRangeReturnsDeferredError(t *testing.T) {
 	_, err := f.store.SetPersonBriefEnrollmentContext(t.Context(), f.alicePersonID, true, "test-owner", false)
 	require.NoError(err)
 	addFreshnessRetractionAndMessage(t, f, worker.Clock())
-	runner := &scriptedBriefRunner{t: t}
+	runner := &brieftest.Runner{T: t}
 	worker.Runner, worker.Brief, worker.Archive = runner, f.store, f.store
 	worker.Sink = hookedFreshnessSink{ClaimSink: f.store, after: func() {
 		messageID := f.insertMessage(t, "M3", "chat", f.aliceID, worker.Clock())
@@ -871,8 +872,8 @@ func TestPersonSweepForcedBriefChangedRangeReturnsDeferredError(t *testing.T) {
 		Limit: 1, Brief: peoplesweep.BriefModeForce,
 	})
 	require.ErrorIs(err, peoplesweep.ErrPersonSweepDeferred)
-	assert.Empty(runner.briefRequests, "a deferred forced brief must not report success without generating a version")
-	assert.Zero(runner.extractionRequests, "the changed range must not reach the provider")
+	assert.Empty(runner.BriefRequests, "a deferred forced brief must not report success without generating a version")
+	assert.Zero(runner.ExtractionRequests, "the changed range must not reach the provider")
 }
 
 func TestPersonSweepDeferralContinuesWithOtherPeople(t *testing.T) {
