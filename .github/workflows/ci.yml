@@ -945,6 +945,7 @@ jobs:
             "go.kenn.io/msgvault/internal/omi"
             "go.kenn.io/msgvault/internal/peoplesweep"
             "go.kenn.io/msgvault/internal/query"
+            "go.kenn.io/msgvault/internal/query/parquetviews"
             "go.kenn.io/msgvault/internal/rederive"
             "go.kenn.io/msgvault/internal/slack"
             "go.kenn.io/msgvault/internal/store"
@@ -1142,7 +1143,7 @@ jobs:
           - name: vector-sqlite
             job_timeout: 47
             package: ./internal/vector/sqlitevec
-            extra_packages: ./internal/query
+            extra_packages: ./internal/query ./internal/query/parquetviews
             timeout: 9m
     runs-on: windows-latest
     timeout-minutes: ${{ matrix.job_timeout }}

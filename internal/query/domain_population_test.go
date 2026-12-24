@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/msgvault/internal/identityindex"
+	"go.kenn.io/msgvault/internal/query/parquetviews"
 )
 
 type domainPopulationProfile struct {
@@ -331,7 +332,7 @@ func TestDomainMembersMatchLivePredicate(t *testing.T) {
 		live, liveArgs := buildExploreConditions(request)
 		assert.Equal(t, ids(live, liveArgs...), ids(cached, cachedArgs...), "%+v", request.Context)
 	}
-	activity := quoteIdentitySQLPath(engine.parquetPath(identityindex.DatasetActivity))
+	activity := parquetviews.QuotePath(engine.parquetPath(identityindex.DatasetActivity))
 	for _, domain := range []string{"sender.test", "recipient.test", "mixed.test", "Mixed.Test", "roster.test", "missing.test"} {
 		live := `message_id IN (SELECT message_id FROM read_parquet('` + activity + `') WHERE is_direct AND participant_domain = ?)
 			OR conversation_id IN (SELECT conversation_id FROM read_parquet('` + activity + `') WHERE is_direct AND participant_domain = ?)

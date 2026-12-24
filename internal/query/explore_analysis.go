@@ -11,6 +11,7 @@ import (
 	"cloud.google.com/go/civil"
 	"go.kenn.io/kit/civiltime"
 	"go.kenn.io/msgvault/internal/identityindex"
+	"go.kenn.io/msgvault/internal/query/parquetviews"
 )
 
 type civilDayCorrection struct {
@@ -118,7 +119,7 @@ func (e *DuckDBEngine) exploreGroups(ctx context.Context, request ExploreGroupRe
 	}
 	spec, err := exploreGroupExpressions(request.Dimension,
 		e.parquetPath(identityindex.DatasetPeople), e.parquetPath(identityindex.DatasetActivity),
-		e.parquetPath(datasetParticipantClusters), e.parquetPath(datasetParticipants), e.parquetPath(datasetPersonDisplayNames), day)
+		e.parquetPath(parquetviews.DatasetParticipantClusters), e.parquetPath(parquetviews.DatasetParticipants), e.parquetPath(parquetviews.DatasetPersonDisplayNames), day)
 	if err != nil {
 		return nil, err
 	}
@@ -141,7 +142,7 @@ func (e *DuckDBEngine) exploreGroups(ctx context.Context, request ExploreGroupRe
 		queryText = `WITH grouped AS (
  SELECT group_value AS group_key, TRY_CAST(group_value AS BIGINT) AS person_id,
  group_count, estimated_bytes, latest_at
- FROM read_parquet('` + quoteIdentitySQLPath(e.parquetPath(identityindex.DatasetExploreGroupTotals)) + `')
+ FROM read_parquet('` + parquetviews.QuotePath(e.parquetPath(identityindex.DatasetExploreGroupTotals)) + `')
  WHERE dimension = ?
 ), counted AS (
  SELECT *, ` + label + ` AS group_label, COUNT(*) OVER () AS total_count,
@@ -269,7 +270,7 @@ func (e *DuckDBEngine) exploreGroupPeopleSQL(spec groupExpressions, dimension st
 	if dimension == "participant" {
 		restriction += " AND CAST(a.canonical_id AS VARCHAR) <> group_key"
 	}
-	label := "COALESCE(" + sqlIndexedPersonGroupLabelExpr(e.parquetPath(identityindex.DatasetPeople)) + ", " + sqlPersonGroupLabelExpr(e.parquetPath(datasetParticipants), e.parquetPath(datasetParticipantClusters), e.parquetPath(datasetPersonDisplayNames)) + ")"
+	label := "COALESCE(" + sqlIndexedPersonGroupLabelExpr(e.parquetPath(identityindex.DatasetPeople)) + ", " + sqlPersonGroupLabelExpr(e.parquetPath(parquetviews.DatasetParticipants), e.parquetPath(parquetviews.DatasetParticipantClusters), e.parquetPath(parquetviews.DatasetPersonDisplayNames)) + ")"
 	return `WITH selected_entries AS (
  SELECT entry_key FROM ` + spec.source + spec.fromSuffix + ` WHERE ` + spec.groupBy + ` = selected_group_value
  ), edges AS (` + sqlActivityEntryEdges("a.canonical_id AS person_id", "a.is_direct AND "+restriction, "(a.is_direct OR a.is_conversation_member) AND "+restriction) + `
@@ -395,7 +396,7 @@ func sqlPersonGroupLabelExpr(participantsGlob, clustersGlob, personDisplayNamesG
 // Both exploreGroupExpressions and fileGroupExpressions must use this so the
 // two group surfaces cannot drift.
 func sqlMessageTypeGroupExpr() string {
-	return "COALESCE(NULLIF(" + messageTypeDimension + ", ''), '" + messageTypeEmail + "')"
+	return "COALESCE(NULLIF(" + parquetviews.MessageTypeDimension + ", ''), '" + messageTypeEmail + "')"
 }
 
 // exploreGroupExpressions maps a grouping dimension onto the grouped
@@ -442,7 +443,7 @@ func exploreGroupExpressions(
 			cte:     exploreGroupMembershipCTE(dimension, activityGlob, clustersGlob),
 			source:  "group_entries",
 		}, nil
-	case messageTypeDimension:
+	case parquetviews.MessageTypeDimension:
 		return simple(sqlMessageTypeGroupExpr()), nil
 	case "mailing_list":
 		return groupExpressions{
@@ -467,8 +468,8 @@ func exploreGroupExpressions(
 }
 
 func exploreGroupMembershipCTE(dimension, activityGlob, clustersGlob string) string {
-	activity := "read_parquet('" + quoteIdentitySQLPath(activityGlob) + "', hive_partitioning=true, union_by_name=true)"
-	clusters := "read_parquet('" + quoteIdentitySQLPath(clustersGlob) + "')"
+	activity := "read_parquet('" + parquetviews.QuotePath(activityGlob) + "', hive_partitioning=true, union_by_name=true)"
+	clusters := "read_parquet('" + parquetviews.QuotePath(clustersGlob) + "')"
 	return identityindex.ExploreGroupMembershipSQL(dimension, activity, clusters)
 }
 
@@ -587,7 +588,7 @@ SELECT DISTINCT member_id FROM (
 	SELECT c.participant_id AS member_id FROM clusters c
 	WHERE c.canonical_id IN (SELECT canonical_id FROM requested)
 )
-ORDER BY member_id`, e.parquetPath(datasetParticipantClusters), strings.Join(placeholders, ","))
+ORDER BY member_id`, e.parquetPath(parquetviews.DatasetParticipantClusters), strings.Join(placeholders, ","))
 	rows, err := e.db.QueryContext(ctx, queryText, args...)
 	if err != nil {
 		return nil, fmt.Errorf("expand participant filter clusters: %w", err)

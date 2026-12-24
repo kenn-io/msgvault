@@ -19,6 +19,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/duckdbutil"
 	"go.kenn.io/msgvault/internal/identityindex"
+	"go.kenn.io/msgvault/internal/query/parquetviews"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -278,23 +279,23 @@ func newDuckDBEngine(ctx context.Context, analyticsDir string, sqliteDB *sql.DB,
 	// Probe Parquet schemas for optional columns added in PR #160 (WhatsApp import).
 	// Old cache files may lack these columns; we'll supply defaults in parquetCTEs().
 	engine.optionalCols, engine.cacheFP, err = stableOptionalColumns(ctx, engine.cacheFingerprint, func() (map[string]map[string]bool, error) {
-		return probeAllOptionalColumns(ctx, db, analyticsDir)
+		return parquetviews.ProbeAllOptionalColumns(ctx, db, analyticsDir)
 	})
 	if err != nil {
 		return nil, errors.Join(err, engine.Close())
 	}
 	var missing []string
 	for _, col := range []struct{ table, col string }{
-		{datasetParticipants, "phone_number"},
-		{datasetMessages, "attachment_count"},
-		{datasetMessages, "sender_id"},
-		{datasetMessages, "owner_participant_id"},
-		{datasetMessages, messageTypeDimension},
-		{datasetMessages, "list_id"},
-		{datasetMessages, "account_address"},
-		{datasetMessages, "account_path"},
-		{datasetConversations, "title"},
-		{datasetConversations, "conversation_type"},
+		{parquetviews.DatasetParticipants, "phone_number"},
+		{parquetviews.DatasetMessages, "attachment_count"},
+		{parquetviews.DatasetMessages, "sender_id"},
+		{parquetviews.DatasetMessages, "owner_participant_id"},
+		{parquetviews.DatasetMessages, parquetviews.MessageTypeDimension},
+		{parquetviews.DatasetMessages, "list_id"},
+		{parquetviews.DatasetMessages, "account_address"},
+		{parquetviews.DatasetMessages, "account_path"},
+		{parquetviews.DatasetConversations, "title"},
+		{parquetviews.DatasetConversations, "conversation_type"},
 		{"sources", "source_type"},
 	} {
 		if !engine.optionalCols[col.table][col.col] {
@@ -305,21 +306,21 @@ func newDuckDBEngine(ctx context.Context, analyticsDir string, sqliteDB *sql.DB,
 		log.Printf("[warn] Parquet cache missing columns %v — run 'msgvault build-cache --full-rebuild' to update", missing)
 	}
 	if !engine.archiveOnly {
-		if err := refreshRelationshipQuerySets(ctx, db, analyticsDir); err != nil {
+		if err := parquetviews.RefreshRelationshipQuerySets(ctx, db, analyticsDir); err != nil {
 			return nil, errors.Join(err, engine.Close())
 		}
 	}
 	// Register SQL views over Parquet files for raw SQL access.
 	// Pass the already-probed optionalCols to avoid a redundant schema probe.
 	if !engine.disableLegacyAnalyticalViews {
-		if err := RegisterViewsWithColumns(ctx, db, analyticsDir, engine.optionalCols); err != nil {
+		if err := parquetviews.RegisterViewsWithColumns(ctx, db, analyticsDir, engine.optionalCols); err != nil {
 			if ctx.Err() != nil {
 				return nil, errors.Join(ctx.Err(), engine.Close())
 			}
 			log.Printf("[warn] failed to register SQL views: %v", err)
 			// Non-fatal: existing CTE-based queries still work.
 		}
-	} else if err := createRelationshipActivityView(ctx, db, analyticsDir); err != nil {
+	} else if err := parquetviews.CreateRelationshipActivityView(ctx, db, analyticsDir); err != nil {
 		if ctx.Err() != nil {
 			return nil, errors.Join(ctx.Err(), engine.Close())
 		}
@@ -627,7 +628,7 @@ func (e *DuckDBEngine) cacheValidationHitLocked(marker []byte, statSig string) b
 
 // parquetGlob returns the glob pattern for reading message Parquet files.
 func (e *DuckDBEngine) parquetGlob() string {
-	return filepath.Join(e.analyticsDir, datasetMessages, "**", "*.parquet")
+	return filepath.Join(e.analyticsDir, parquetviews.DatasetMessages, "**", "*.parquet")
 }
 
 // parquetPath returns the path pattern for a specific Parquet table.
@@ -684,7 +685,7 @@ func (e *DuckDBEngine) cacheFingerprintGlobs() []string {
 		globs = append(globs, filepath.Join(e.analyticsDir, dir, "*.parquet"))
 	}
 	for _, dir := range RequiredParquetDirs {
-		if dir == datasetMessages {
+		if dir == parquetviews.DatasetMessages {
 			globs = append(globs, filepath.Join(e.analyticsDir, dir, "*", "*.parquet"))
 			continue
 		}
@@ -754,13 +755,13 @@ func (e *DuckDBEngine) ensureFreshOptionalCols(ctx context.Context, fp string) e
 	}
 
 	newCols, fp, err := stableOptionalColumns(ctx, e.cacheFingerprint, func() (map[string]map[string]bool, error) {
-		return probeAllOptionalColumns(ctx, e.db, e.analyticsDir)
+		return parquetviews.ProbeAllOptionalColumns(ctx, e.db, e.analyticsDir)
 	})
 	if err != nil {
 		return err
 	}
 	if !e.archiveOnly {
-		err = refreshRelationshipQuerySets(ctx, e.db, e.analyticsDir)
+		err = parquetviews.RefreshRelationshipQuerySets(ctx, e.db, e.analyticsDir)
 	}
 	e.optColsMu.Lock()
 	e.unsentRefreshErr = err
@@ -771,13 +772,13 @@ func (e *DuckDBEngine) ensureFreshOptionalCols(ctx context.Context, fp string) e
 		return ctx.Err()
 	}
 	if !e.disableLegacyAnalyticalViews {
-		if err := RegisterViewsWithColumns(ctx, e.db, e.analyticsDir, newCols); err != nil {
+		if err := parquetviews.RegisterViewsWithColumns(ctx, e.db, e.analyticsDir, newCols); err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
 			log.Printf("[warn] re-register views after analytics cache change: %v", err)
 		}
-	} else if err := createRelationshipActivityView(ctx, e.db, e.analyticsDir); err != nil {
+	} else if err := parquetviews.CreateRelationshipActivityView(ctx, e.db, e.analyticsDir); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -845,45 +846,45 @@ func (e *DuckDBEngine) parquetCTEsWithTierFilter(tierFilter string) string {
 		"CAST(archive_only AS BOOLEAN) AS archive_only",
 	}
 	var msgExtra []string
-	if e.hasCol(datasetMessages, "attachment_count") {
+	if e.hasCol(parquetviews.DatasetMessages, "attachment_count") {
 		msgReplace = append(msgReplace, "COALESCE(TRY_CAST(attachment_count AS INTEGER), 0) AS attachment_count")
 	} else {
 		msgExtra = append(msgExtra, "0 AS attachment_count")
 	}
-	if e.hasCol(datasetMessages, "sender_id") {
+	if e.hasCol(parquetviews.DatasetMessages, "sender_id") {
 		msgReplace = append(msgReplace, "TRY_CAST(sender_id AS BIGINT) AS sender_id")
 	} else {
 		msgExtra = append(msgExtra, "NULL::BIGINT AS sender_id")
 	}
-	if e.hasCol(datasetMessages, "owner_participant_id") {
+	if e.hasCol(parquetviews.DatasetMessages, "owner_participant_id") {
 		msgReplace = append(msgReplace, "TRY_CAST(owner_participant_id AS BIGINT) AS owner_participant_id")
 	} else {
 		msgExtra = append(msgExtra, "NULL::BIGINT AS owner_participant_id")
 	}
-	if e.hasCol(datasetMessages, messageTypeDimension) {
+	if e.hasCol(parquetviews.DatasetMessages, parquetviews.MessageTypeDimension) {
 		msgReplace = append(msgReplace, "COALESCE(CAST(message_type AS VARCHAR), '') AS message_type")
 	} else {
 		msgExtra = append(msgExtra, "'' AS message_type")
 	}
-	if e.hasCol(datasetMessages, "list_id") {
+	if e.hasCol(parquetviews.DatasetMessages, "list_id") {
 		msgReplace = append(msgReplace, "CAST(list_id AS VARCHAR) AS list_id")
 	} else {
 		msgExtra = append(msgExtra, "NULL::VARCHAR AS list_id")
 	}
 	for _, col := range []string{"account_address", "account_path"} {
-		if e.hasCol(datasetMessages, col) {
+		if e.hasCol(parquetviews.DatasetMessages, col) {
 			msgReplace = append(msgReplace, "CAST("+col+" AS VARCHAR) AS "+col)
 		} else {
 			msgExtra = append(msgExtra, "NULL::VARCHAR AS "+col)
 		}
 	}
-	if e.hasCol(datasetMessages, "deleted_at") {
+	if e.hasCol(parquetviews.DatasetMessages, "deleted_at") {
 		msgReplace = append(msgReplace, "TRY_CAST(deleted_at AS TIMESTAMP) AS deleted_at")
 	} else {
 		msgExtra = append(msgExtra, "NULL::TIMESTAMP AS deleted_at")
 	}
 	for _, col := range []string{"is_from_me", "hidden_text_present"} {
-		if e.hasCol(datasetMessages, col) {
+		if e.hasCol(parquetviews.DatasetMessages, col) {
 			msgReplace = append(msgReplace, "COALESCE(TRY_CAST("+col+" AS BOOLEAN), false) AS "+col)
 		} else {
 			msgExtra = append(msgExtra, "false AS "+col)
@@ -894,7 +895,7 @@ func (e *DuckDBEngine) parquetCTEsWithTierFilter(tierFilter string) string {
 		msgCTE += ", " + strings.Join(msgExtra, ", ")
 	}
 	msgCTE += fmt.Sprintf(" FROM read_parquet('%s', hive_partitioning=true, union_by_name=true)", e.parquetGlob())
-	if tierFilter != "" && e.hasCol(datasetMessages, "conversation_tier") {
+	if tierFilter != "" && e.hasCol(parquetviews.DatasetMessages, "conversation_tier") {
 		msgCTE += " WHERE " + tierFilter
 	}
 
@@ -906,7 +907,7 @@ func (e *DuckDBEngine) parquetCTEsWithTierFilter(tierFilter string) string {
 		"CAST(display_name AS VARCHAR) AS display_name",
 	}
 	var pExtra []string
-	if e.hasCol(datasetParticipants, "phone_number") {
+	if e.hasCol(parquetviews.DatasetParticipants, "phone_number") {
 		pReplace = append(pReplace, "COALESCE(CAST(phone_number AS VARCHAR), '') AS phone_number")
 	} else {
 		pExtra = append(pExtra, "'' AS phone_number")
@@ -915,7 +916,7 @@ func (e *DuckDBEngine) parquetCTEsWithTierFilter(tierFilter string) string {
 	if len(pExtra) > 0 {
 		pCTE += ", " + strings.Join(pExtra, ", ")
 	}
-	pCTE += fmt.Sprintf(" FROM read_parquet('%s')", e.parquetPath(datasetParticipants))
+	pCTE += fmt.Sprintf(" FROM read_parquet('%s')", e.parquetPath(parquetviews.DatasetParticipants))
 
 	// --- conversations CTE ---
 	convReplace := []string{
@@ -923,12 +924,12 @@ func (e *DuckDBEngine) parquetCTEsWithTierFilter(tierFilter string) string {
 		"CAST(source_conversation_id AS VARCHAR) AS source_conversation_id",
 	}
 	var convExtra []string
-	if e.hasCol(datasetConversations, "title") {
+	if e.hasCol(parquetviews.DatasetConversations, "title") {
 		convReplace = append(convReplace, "COALESCE(CAST(title AS VARCHAR), '') AS title")
 	} else {
 		convExtra = append(convExtra, "'' AS title")
 	}
-	if e.hasCol(datasetConversations, "conversation_type") {
+	if e.hasCol(parquetviews.DatasetConversations, "conversation_type") {
 		convReplace = append(convReplace, "COALESCE(CAST(conversation_type AS VARCHAR), 'email') AS conversation_type")
 	} else {
 		convExtra = append(convExtra, "'email' AS conversation_type")
@@ -937,7 +938,7 @@ func (e *DuckDBEngine) parquetCTEsWithTierFilter(tierFilter string) string {
 	if len(convExtra) > 0 {
 		convCTE += ", " + strings.Join(convExtra, ", ")
 	}
-	convCTE += fmt.Sprintf(" FROM read_parquet('%s')", e.parquetPath(datasetConversations))
+	convCTE += fmt.Sprintf(" FROM read_parquet('%s')", e.parquetPath(parquetviews.DatasetConversations))
 
 	// --- sources CTE ---
 	srcReplace := []string{
@@ -1009,7 +1010,7 @@ func (e *DuckDBEngine) parquetCTEsWithTierFilter(tierFilter string) string {
 		e.parquetPath("attachments"),
 		srcCTE,
 		convCTE,
-		e.parquetPath(datasetConversationParticipants))
+		e.parquetPath(parquetviews.DatasetConversationParticipants))
 }
 
 // duckDBMessageTypeCondition builds a message_type predicate for the parquet
@@ -1034,7 +1035,7 @@ func duckDBMessageTypeCondition(alias string, messageTypes []string) (string, []
 		exact = append(exact, typ)
 	}
 
-	col := messageTypeDimension
+	col := parquetviews.MessageTypeDimension
 	if alias != "" {
 		col = alias + ".message_type"
 	}
@@ -1412,7 +1413,7 @@ func (e *DuckDBEngine) buildStatsSearchConditions(q *search.Query, groupBy ViewT
 			nullGuard = "p_rs.email_address IS NOT NULL"
 			keyColumns = []string{"p_rs.email_address", "p_rs.display_name"}
 		} else {
-			nullGuard = recipientNameExpr("mr_rs", "p_rs") + " != ''"
+			nullGuard = parquetviews.RecipientNameExpr("mr_rs", "p_rs") + " != ''"
 			keyColumns = aggregateNameKeyColumns("mr_rs", "p_rs")
 		}
 		var rowConditions []string
@@ -1566,7 +1567,7 @@ func getViewDef(view ViewType, granularity TimeGranularity, tablePrefix string) 
 			nullGuard:  identityindex.SenderAddressExpr(mrAlias, pAlias) + " IS NOT NULL",
 		}, nil
 	case ViewSenderNames:
-		nameExpr := recipientNameExpr(mrAlias, pAlias)
+		nameExpr := parquetviews.RecipientNameExpr(mrAlias, pAlias)
 		return aggViewDef{
 			keyExpr:    nameExpr,
 			joinClause: fmt.Sprintf("JOIN mr %s ON %s.message_id = msg.id AND %s.recipient_type = 'from'\n\t\t\t\tJOIN p %s ON %s.id = %s.participant_id", mrAlias, mrAlias, mrAlias, pAlias, pAlias, mrAlias),
@@ -1588,7 +1589,7 @@ func getViewDef(view ViewType, granularity TimeGranularity, tablePrefix string) 
 			keyColumns: []string{pAlias + ".email_address", pAlias + ".display_name"},
 		}, nil
 	case ViewRecipientNames:
-		nameExpr := recipientNameExpr(mrAlias, pAlias)
+		nameExpr := parquetviews.RecipientNameExpr(mrAlias, pAlias)
 		return aggViewDef{
 			keyExpr:    nameExpr,
 			joinClause: fmt.Sprintf("JOIN mr %s ON %s.message_id = msg.id AND %s.recipient_type IN ('to', 'cc', 'bcc')\n\t\t\t\tJOIN p %s ON %s.id = %s.participant_id", mrAlias, mrAlias, mrAlias, pAlias, pAlias, mrAlias),
@@ -1775,7 +1776,7 @@ func (e *DuckDBEngine) buildFilterConditions(filter MessageFilter) (string, []an
 		senderArgs := []any{strings.ToLower(filter.Sender), filter.Sender, filter.Sender}
 		directArgs := []any{filter.Sender, filter.Sender}
 		if filter.SenderName != "" {
-			fromName = " AND " + recipientNameExpr("mr", "p") + " = ?"
+			fromName = " AND " + parquetviews.RecipientNameExpr("mr", "p") + " = ?"
 			directName = " AND " + participantNameExpr("p") + " = ?"
 			senderArgs = append(senderArgs, filter.SenderName)
 			directArgs = append(directArgs, filter.SenderName)
@@ -1812,7 +1813,7 @@ func (e *DuckDBEngine) buildFilterConditions(filter MessageFilter) (string, []an
 			SELECT 1 FROM p
 			WHERE p.id = msg.sender_id
 			  AND %s = ?
-		))`, recipientNameExpr("mr", "p"), participantNameExpr("p")))
+		))`, parquetviews.RecipientNameExpr("mr", "p"), participantNameExpr("p")))
 		args = append(args, filter.SenderName, filter.SenderName)
 	} else if filter.SenderName == "" && filter.MatchesEmpty(ViewSenderNames) {
 		// A message has an "empty sender name" only if it has no from-recipient name AND no direct sender_id with a name.
@@ -1826,7 +1827,7 @@ func (e *DuckDBEngine) buildFilterConditions(filter MessageFilter) (string, []an
 			SELECT 1 FROM p
 			WHERE p.id = msg.sender_id
 			  AND %s IS NOT NULL
-		))`, recipientNameExpr("mr", "p"), participantNameExpr("p")))
+		))`, parquetviews.RecipientNameExpr("mr", "p"), participantNameExpr("p")))
 	}
 
 	// Recipient + recipient-name filters - use EXISTS subquery (becomes
@@ -1843,7 +1844,7 @@ func (e *DuckDBEngine) buildFilterConditions(filter MessageFilter) (string, []an
 			  AND mr.recipient_type IN ('to', 'cc', 'bcc')
 			  AND (p.email_address = ? OR p.phone_number = ?)
 			  AND %s = ?
-		)`, recipientNameExpr("mr", "p")))
+		)`, parquetviews.RecipientNameExpr("mr", "p")))
 		args = append(args, filter.Recipient, filter.Recipient, filter.RecipientName)
 	} else if filter.Recipient != "" {
 		conditions = append(conditions, `EXISTS (
@@ -1868,7 +1869,7 @@ func (e *DuckDBEngine) buildFilterConditions(filter MessageFilter) (string, []an
 			WHERE mr.message_id = msg.id
 			  AND mr.recipient_type IN ('to', 'cc', 'bcc')
 			  AND %s = ?
-		)`, recipientNameExpr("mr", "p")))
+		)`, parquetviews.RecipientNameExpr("mr", "p")))
 		args = append(args, filter.RecipientName)
 	} else if filter.RecipientName == "" && filter.MatchesEmpty(ViewRecipientNames) {
 		conditions = append(conditions, fmt.Sprintf(`NOT EXISTS (
@@ -1877,7 +1878,7 @@ func (e *DuckDBEngine) buildFilterConditions(filter MessageFilter) (string, []an
 			WHERE mr.message_id = msg.id
 			  AND mr.recipient_type IN ('to', 'cc', 'bcc')
 			  AND %s != ''
-		)`, recipientNameExpr("mr", "p")))
+		)`, parquetviews.RecipientNameExpr("mr", "p")))
 	}
 
 	// Domain filter - use EXISTS subquery (becomes semi-join)
@@ -2344,7 +2345,7 @@ func (e *DuckDBEngine) fetchParticipantsForMessages(ctx context.Context, message
 		WHERE mr.message_id IN (%s)
 		  AND mr.recipient_type IN ('to', 'cc', 'bcc')
 		ORDER BY mr.message_id
-	`, e.parquetCTEs(), recipientNameExpr("mr", "p"), strings.Join(placeholders, ",")), ids...)
+	`, e.parquetCTEs(), parquetviews.RecipientNameExpr("mr", "p"), strings.Join(placeholders, ",")), ids...)
 	if err != nil {
 		return err
 	}
@@ -2639,19 +2640,19 @@ func (e *DuckDBEngine) deletionTargetsForMessageIDChunk(ctx context.Context, ids
 // Shared between the cache builder, TUI, and MCP startup paths.
 var RequiredParquetDirs = []string{
 	"mailbox_state",
-	datasetMessages,
+	parquetviews.DatasetMessages,
 	"sources",
-	datasetParticipants,
-	datasetParticipantIdentifiers,
+	parquetviews.DatasetParticipants,
+	parquetviews.DatasetParticipantIdentifiers,
 	"message_recipients",
 	"labels",
 	"message_labels",
 	"attachments",
-	datasetConversations,
-	datasetConversationParticipants,
-	datasetOwnerParticipants,
-	datasetParticipantClusters,
-	datasetPersonDisplayNames,
+	parquetviews.DatasetConversations,
+	parquetviews.DatasetConversationParticipants,
+	parquetviews.DatasetOwnerParticipants,
+	parquetviews.DatasetParticipantClusters,
+	parquetviews.DatasetPersonDisplayNames,
 	identityindex.DatasetActivity,
 	identityindex.DatasetPeople,
 	identityindex.DatasetDomains,
@@ -2665,7 +2666,7 @@ var RequiredParquetDirs = []string{
 
 // OptionalParquetDirs are published by current builders but may be absent
 // from older caches and fixtures; their views fall back to an empty schema.
-var OptionalParquetDirs = []string{datasetMessageRecords}
+var OptionalParquetDirs = []string{parquetviews.DatasetMessageRecords}
 
 // duckDBSenderCTEs reconstructs sender fields, optionally for a set of message IDs.
 func duckDBSenderCTEs(scope string) string {
@@ -2677,7 +2678,7 @@ func duckDBSenderCTEs(scope string) string {
 	return `msg_sender AS (
 			SELECT mr.message_id,
 				   FIRST(` + identityindex.SenderAddressExpr("mr", "p") + `) as from_email,
-				   FIRST(` + recipientNameExpr("mr", "p") + `) as from_name,
+				   FIRST(` + parquetviews.RecipientNameExpr("mr", "p") + `) as from_name,
 				   FIRST(COALESCE(p.phone_number, '')) as from_phone
 			FROM mr
 			JOIN p ON p.id = mr.participant_id
@@ -2687,7 +2688,7 @@ func duckDBSenderCTEs(scope string) string {
 		direct_sender AS (
 			SELECT msg.id as message_id,
 				   COALESCE(p.email_address, '') as from_email,
-				   ` + directSenderNameExpr() + ` as from_name,
+				   ` + parquetviews.DirectSenderNameExpr() + ` as from_name,
 				   COALESCE(p.phone_number, '') as from_phone
 			FROM msg
 			JOIN p ON p.id = msg.sender_id
@@ -2763,7 +2764,7 @@ func (e *DuckDBEngine) SearchFast(ctx context.Context, q *search.Query, filter M
 		msg_sender AS (
 			SELECT mr.message_id,
 				   FIRST(`+identityindex.SenderAddressExpr("mr", "p")+`) as from_email,
-				   FIRST(`+recipientNameExpr("mr", "p")+`) as from_name,
+				   FIRST(`+parquetviews.RecipientNameExpr("mr", "p")+`) as from_name,
 				   FIRST(COALESCE(p.phone_number, '')) as from_phone
 			FROM mr
 			JOIN p ON p.id = mr.participant_id
@@ -2773,7 +2774,7 @@ func (e *DuckDBEngine) SearchFast(ctx context.Context, q *search.Query, filter M
 		direct_sender AS (
 			SELECT msg.id as message_id,
 				   COALESCE(p.email_address, '') as from_email,
-				   `+directSenderNameExpr()+` as from_name,
+				   `+parquetviews.DirectSenderNameExpr()+` as from_name,
 				   COALESCE(p.phone_number, '') as from_phone
 			FROM msg
 			JOIN p ON p.id = msg.sender_id
@@ -2896,7 +2897,7 @@ func (e *DuckDBEngine) SearchFastCount(ctx context.Context, q *search.Query, fil
 		msg_sender AS (
 			SELECT mr.message_id,
 				   FIRST(`+identityindex.SenderAddressExpr("mr", "p")+`) as from_email,
-				   FIRST(`+recipientNameExpr("mr", "p")+`) as from_name,
+				   FIRST(`+parquetviews.RecipientNameExpr("mr", "p")+`) as from_name,
 				   FIRST(COALESCE(p.phone_number, '')) as from_phone
 			FROM mr
 			JOIN p ON p.id = mr.participant_id
@@ -2906,7 +2907,7 @@ func (e *DuckDBEngine) SearchFastCount(ctx context.Context, q *search.Query, fil
 		direct_sender AS (
 			SELECT msg.id as message_id,
 				   COALESCE(p.email_address, '') as from_email,
-				   `+directSenderNameExpr()+` as from_name,
+				   `+parquetviews.DirectSenderNameExpr()+` as from_name,
 				   COALESCE(p.phone_number, '') as from_phone
 			FROM msg
 			JOIN p ON p.id = msg.sender_id
@@ -3283,7 +3284,7 @@ func (e *DuckDBEngine) SearchFastWithStats(ctx context.Context, q *search.Query,
 func (e *DuckDBEngine) buildSearchConditions(q *search.Query, filter MessageFilter) ([]string, []any) {
 	filterWhere, filterArgs := e.buildFilterConditions(filter)
 	conditions, args := e.buildSearchCriteria(q)
-	if e.hasCol(datasetMessages, "conversation_tier") {
+	if e.hasCol(parquetviews.DatasetMessages, "conversation_tier") {
 		if q.IncludeCold {
 			conditions = append(conditions, "msg.conversation_tier IN ('full','cold')")
 		} else {

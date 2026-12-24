@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/identityindex"
+	"go.kenn.io/msgvault/internal/query/parquetviews"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/store"
@@ -788,7 +789,7 @@ func sqliteMessageTypeCondition(alias string, messageTypes []string) (string, []
 		exact = append(exact, typ)
 	}
 
-	col := messageTypeDimension
+	col := parquetviews.MessageTypeDimension
 	if alias != "" {
 		col = alias + ".message_type"
 	}

@@ -15,7 +15,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/mailrecords"
-	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/parquetviews"
 	"go.kenn.io/msgvault/internal/textutil"
 	"go.kenn.io/msgvault/internal/verification"
 )
@@ -62,7 +62,7 @@ func stageMailRecords(ctx context.Context, snapshot *cacheSourceSnapshot, analyt
 	refresh mailRecordsRefresh, through int64,
 ) (changedAny bool, err error) {
 	db := snapshot.DuckDB()
-	if _, err := db.ExecContext(ctx, "CREATE TEMP TABLE tmp_message_records AS "+query.MessageRecordsSchemaSQL); err != nil {
+	if _, err := db.ExecContext(ctx, "CREATE TEMP TABLE tmp_message_records AS "+parquetviews.MessageRecordsSchemaSQL); err != nil {
 		return false, fmt.Errorf("create message records: %w", err)
 	}
 	var bodies int

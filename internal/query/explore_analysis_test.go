@@ -8,6 +8,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/msgvault/internal/query/parquetviews"
 )
 
 func TestExploreGroupsAggregatesCompleteLogicalPopulation(t *testing.T) {
@@ -292,7 +294,7 @@ func TestExploreGroupsMessageTypeCollapsesLegacyRowsIntoEmail(t *testing.T) {
 	engine := b.BuildEngine()
 
 	result, err := engine.ExploreGroups(t.Context(), ExploreGroupRequest{
-		Explore: ExploreRequest{}, Dimension: messageTypeDimension,
+		Explore: ExploreRequest{}, Dimension: parquetviews.MessageTypeDimension,
 		Sort: SortSpec{Field: "count", Direction: "desc"}, Page: PageSpec{Limit: 10},
 	})
 	requirements.NoError(err)
@@ -322,7 +324,7 @@ func TestExploreMessageTypeGroupsUseLatestConversationMessage(t *testing.T) {
 	engine := b.BuildEngine()
 
 	groups, err := engine.ExploreGroups(t.Context(), ExploreGroupRequest{
-		Explore: ExploreRequest{}, Dimension: messageTypeDimension, Page: PageSpec{Limit: 50},
+		Explore: ExploreRequest{}, Dimension: parquetviews.MessageTypeDimension, Page: PageSpec{Limit: 50},
 	})
 	require.NoError(err)
 	require.Len(groups.Rows, 1)

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"go.kenn.io/msgvault/internal/identityindex"
+	"go.kenn.io/msgvault/internal/query/parquetviews"
 	"go.kenn.io/msgvault/internal/search"
 )
 
@@ -545,7 +546,7 @@ func (e *DuckDBEngine) searchPeople(
 func (e *DuckDBEngine) identityPeopleCandidatesSQL(
 	searchText string,
 ) (string, []any) {
-	directory := quoteIdentitySQLPath(
+	directory := parquetviews.QuotePath(
 		e.parquetPath(identityindex.DatasetPeople),
 	)
 	searchText = strings.TrimSpace(searchText)
@@ -607,7 +608,7 @@ person_stats AS (
 	       min(p.occurred_at)::TIMESTAMP AS first_at,
 	       max(p.occurred_at)::TIMESTAMP AS last_at
 	FROM person_flags p
-	LEFT JOIN read_parquet('` + quoteIdentitySQLPath(e.parquetPath(identityindex.DatasetMeetingGroups)) + `') g ON g.message_id = p.entry_num
+	LEFT JOIN read_parquet('` + parquetviews.QuotePath(e.parquetPath(identityindex.DatasetMeetingGroups)) + `') g ON g.message_id = p.entry_num
 	GROUP BY p.canonical_id, p.source_type
 ), person_totals AS (
 	SELECT canonical_id,
@@ -702,11 +703,11 @@ func (e *DuckDBEngine) sourceFilteredPeopleSQL(
 }
 
 func (e *DuckDBEngine) peoplePageSelectSQL() string {
-	identifiers := quoteIdentitySQLPath(
-		e.parquetPath(datasetParticipantIdentifiers),
+	identifiers := parquetviews.QuotePath(
+		e.parquetPath(parquetviews.DatasetParticipantIdentifiers),
 	)
-	participants := quoteIdentitySQLPath(
-		e.parquetPath(datasetParticipants),
+	participants := parquetviews.QuotePath(
+		e.parquetPath(parquetviews.DatasetParticipants),
 	)
 	return `
 SELECT p.person_id,
@@ -837,7 +838,7 @@ func identityDomainWhere(searchText string) (string, []any) {
 }
 
 func (e *DuckDBEngine) unfilteredDomainsSQL(domainWhere, order string) string {
-	rollups := quoteIdentitySQLPath(
+	rollups := parquetviews.QuotePath(
 		e.parquetPath(identityindex.DatasetDomains),
 	)
 	return `
@@ -907,10 +908,6 @@ SELECT domain, activity_count, person_count, file_count,
        first_at, last_at, total_count
 FROM counted
 ORDER BY ` + order + ` LIMIT ? OFFSET ?`
-}
-
-func quoteIdentitySQLPath(value string) string {
-	return strings.ReplaceAll(value, "'", "''")
 }
 
 // SharedProfileRows checks peers against the full list before search or paging.

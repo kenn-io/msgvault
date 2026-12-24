@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"go.kenn.io/msgvault/internal/query/parquetviews"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -477,7 +478,7 @@ func (e *DuckDBEngine) listConversationMessages(
 		msg_sender AS (
 			SELECT mr.message_id,
 				FIRST(p.email_address) AS from_email,
-				FIRST(`+recipientNameExpr("mr", "p")+`) AS from_name,
+				FIRST(`+parquetviews.RecipientNameExpr("mr", "p")+`) AS from_name,
 				FIRST(COALESCE(p.phone_number, '')) AS from_phone
 			FROM mr
 			JOIN p ON p.id = mr.participant_id
@@ -488,7 +489,7 @@ func (e *DuckDBEngine) listConversationMessages(
 		direct_sender AS (
 			SELECT msg.id AS message_id,
 				COALESCE(p.email_address, '') AS from_email,
-				`+directSenderNameExpr()+` AS from_name,
+				`+parquetviews.DirectSenderNameExpr()+` AS from_name,
 				COALESCE(p.phone_number, '') AS from_phone
 			FROM msg
 			JOIN filtered_msgs fm ON fm.id = msg.id

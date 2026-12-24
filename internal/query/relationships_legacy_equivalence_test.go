@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/identityindex"
+	"go.kenn.io/msgvault/internal/query/parquetviews"
 )
 
 // buildLegacyRelationshipsSQLForEquivalence is the pre-index relationship
@@ -110,8 +111,8 @@ func legacyRelationshipRowsForEquivalence(
 	conditions, args := buildExploreConditions(explore)
 	queryText := buildLegacyRelationshipsSQLForEquivalence(
 		conditions,
-		engine.parquetPath(datasetParticipantClusters),
-		engine.parquetPath(datasetOwnerParticipants),
+		engine.parquetPath(parquetviews.DatasetParticipantClusters),
+		engine.parquetPath(parquetviews.DatasetOwnerParticipants),
 	)
 	args = append(args, identityindex.RelationshipDecayRate, duckDBDateParam(now))
 

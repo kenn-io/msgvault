@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/query/parquetviews"
 	"go.kenn.io/msgvault/internal/testutil/dbtest"
 )
 
@@ -702,7 +703,7 @@ func TestGroupFilesMessageTypeCollapsesLegacyRowsIntoEmail(t *testing.T) {
 	engine := b.BuildEngine()
 
 	result, err := engine.GroupFiles(t.Context(), FileGroupRequest{
-		Dimension: messageTypeDimension,
+		Dimension: parquetviews.MessageTypeDimension,
 		Sort:      SortSpec{Field: "count", Direction: "desc"}, Page: PageSpec{Limit: 10},
 	})
 	requirements.NoError(err)

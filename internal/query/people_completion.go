@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"go.kenn.io/msgvault/internal/identityindex"
+	"go.kenn.io/msgvault/internal/query/parquetviews"
 )
 
 const (
@@ -92,7 +93,7 @@ func (e *DuckDBEngine) CompletePeople(
 	normalized := NormalizePeopleCompletionText(queryText)
 	normalizedUsername := normalizePeopleCompletionUsernameText(queryText)
 	digits := peopleCompletionDigits(queryText)
-	directory := quoteIdentitySQLPath(e.parquetPath(identityindex.DatasetPeople))
+	directory := parquetviews.QuotePath(e.parquetPath(identityindex.DatasetPeople))
 	rows, err := e.db.QueryContext(ctx, `
 		WITH params AS (
 			SELECT ?::VARCHAR AS query_text, ?::VARCHAR AS query_username,

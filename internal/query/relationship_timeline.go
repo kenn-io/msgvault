@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"go.kenn.io/msgvault/internal/query/parquetviews"
 )
 
 const (
@@ -143,8 +145,8 @@ func (e *DuckDBEngine) RelationshipTimeline(ctx context.Context, request Relatio
 	queryText := buildRelationshipTimelineSQL(
 		conditions,
 		len(owners)+1,
-		quoteIdentitySQLPath(e.parquetGlob()),
-		quoteIdentitySQLPath(e.parquetPath(datasetConversations)),
+		parquetviews.QuotePath(e.parquetGlob()),
+		parquetviews.QuotePath(e.parquetPath(parquetviews.DatasetConversations)),
 	)
 	rows, err := e.db.QueryContext(ctx, queryText, args...)
 	if err != nil {
@@ -201,7 +203,7 @@ func (e *DuckDBEngine) ResolveCanonicalParticipant(ctx context.Context, particip
 	}
 	defer release()
 
-	queryText := fmt.Sprintf("SELECT canonical_id FROM read_parquet('%s') WHERE participant_id = ?", e.parquetPath(datasetParticipantClusters))
+	queryText := fmt.Sprintf("SELECT canonical_id FROM read_parquet('%s') WHERE participant_id = ?", e.parquetPath(parquetviews.DatasetParticipantClusters))
 	var canonicalID int64
 	err = e.db.QueryRowContext(ctx, queryText, participantID).Scan(&canonicalID)
 	switch {

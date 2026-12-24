@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/identityindex"
+	"go.kenn.io/msgvault/internal/query/parquetviews"
 	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -504,7 +505,7 @@ func (e *SQLiteEngine) fillThreadParticipants(ctx context.Context, messages []Th
 			  )
 		) participants
 		ORDER BY message_id, recipient_id
-	`, recipientNameExpr("mr", "p"), strings.Join(placeholders, ","), participantNameExpr("p")), slices.Concat(ids, ids)...)
+	`, parquetviews.RecipientNameExpr("mr", "p"), strings.Join(placeholders, ","), participantNameExpr("p")), slices.Concat(ids, ids)...)
 	if err != nil {
 		return fmt.Errorf("fetch thread participants: %w", err)
 	}

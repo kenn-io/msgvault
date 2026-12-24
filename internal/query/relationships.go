@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/identityindex"
+	"go.kenn.io/msgvault/internal/query/parquetviews"
 )
 
 const (
@@ -292,14 +293,14 @@ func modalitiesFromMask(mask uint8) int {
 }
 
 func (e *DuckDBEngine) relationshipPeopleFromSQL(join, relationships string) string {
-	people := quoteIdentitySQLPath(e.parquetPath(identityindex.DatasetPeople))
+	people := parquetviews.QuotePath(e.parquetPath(identityindex.DatasetPeople))
 	return `FROM read_parquet('` + people + `') p
 ` + join + ` ` + relationships + ` r USING (canonical_id)
 WHERE NOT p.is_owner`
 }
 
 func (e *DuckDBEngine) relationshipDailySQL() string {
-	return "read_parquet('" + quoteIdentitySQLPath(e.parquetPath(identityindex.DatasetRelationshipDaily)) + "')"
+	return "read_parquet('" + parquetviews.QuotePath(e.parquetPath(identityindex.DatasetRelationshipDaily)) + "')"
 }
 
 func (e *DuckDBEngine) buildRelationshipRollupSQL(now time.Time) (string, []any) {
@@ -351,16 +352,16 @@ func (e *DuckDBEngine) buildFilteredRelationshipsSQL(
 	if err != nil {
 		return "", nil, err
 	}
-	directory := quoteIdentitySQLPath(
+	directory := parquetviews.QuotePath(
 		e.parquetPath(identityindex.DatasetPeople),
 	)
 	queryText := logicalSQL + `,
 meeting_owners AS (
-	` + identityindex.MeetingOwnerGroupsSQL("(SELECT entry_num AS message_id FROM logical_people WHERE NOT is_owner AND message_type = 'meeting_transcript')", "relationship_activity_expanded", "read_parquet('"+quoteIdentitySQLPath(e.parquetPath(identityindex.DatasetMeetingGroups))+"')") + `
+	` + identityindex.MeetingOwnerGroupsSQL("(SELECT entry_num AS message_id FROM logical_people WHERE NOT is_owner AND message_type = 'meeting_transcript')", "relationship_activity_expanded", "read_parquet('"+parquetviews.QuotePath(e.parquetPath(identityindex.DatasetMeetingGroups))+"')") + `
 ), relationship_ranked AS (
 	SELECT p.*, ` + identityindex.MeetingCopyRank("p.canonical_id", "p.entry_num", "p.message_type", "p.occurred_at") + ` AS meeting_rank
 	FROM logical_people p
-	LEFT JOIN read_parquet('` + quoteIdentitySQLPath(e.parquetPath(identityindex.DatasetMeetingGroups)) + `') g ON g.message_id = p.entry_num
+	LEFT JOIN read_parquet('` + parquetviews.QuotePath(e.parquetPath(identityindex.DatasetMeetingGroups)) + `') g ON g.message_id = p.entry_num
 	WHERE NOT p.is_owner AND (p.entry_kind NOT IN ('event','meeting')
 	    OR (p.message_type = 'meeting_transcript'
 	        AND EXISTS (SELECT 1 FROM meeting_owners o WHERE o.meeting_group = coalesce(g.group_id, p.entry_num)))

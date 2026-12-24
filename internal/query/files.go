@@ -10,6 +10,7 @@ import (
 	"go.kenn.io/msgvault/internal/filemeta"
 	"go.kenn.io/msgvault/internal/identityindex"
 	"go.kenn.io/msgvault/internal/personscope"
+	"go.kenn.io/msgvault/internal/query/parquetviews"
 )
 
 const maxFileSearchLimit = 500
@@ -285,8 +286,8 @@ func (e *DuckDBEngine) GroupFiles(ctx context.Context, request FileGroupRequest)
 		return nil, err
 	}
 	spec, err := fileGroupExpressions(request.Dimension,
-		e.parquetPath(identityindex.DatasetPeople), e.parquetPath(datasetParticipants),
-		e.parquetPath(datasetParticipantClusters), e.parquetPath(datasetPersonDisplayNames))
+		e.parquetPath(identityindex.DatasetPeople), e.parquetPath(parquetviews.DatasetParticipants),
+		e.parquetPath(parquetviews.DatasetParticipantClusters), e.parquetPath(parquetviews.DatasetPersonDisplayNames))
 	if err != nil {
 		return nil, err
 	}
@@ -598,7 +599,7 @@ func fileGroupExpressions(
 )`,
 			source: "domain_files",
 		}, nil
-	case messageTypeDimension:
+	case parquetviews.MessageTypeDimension:
 		return simple(sqlMessageTypeGroupExpr()), nil
 	case "mailing_list":
 		return groupExpressions{
@@ -670,7 +671,7 @@ WITH selected AS (
 // It carries only scalar entry metadata through the attachment sort; page_facts
 // adds participant lists after LIMIT/OFFSET has bounded the rows.
 func fileNarrowFilteredCTE(exploreConditions, fileConditions string) string {
-	return "WITH " + buildNarrowFileEntriesCTE("entry_core") + `,
+	return "WITH " + parquetviews.BuildNarrowFileEntriesCTE("entry_core") + `,
 selected AS (
 	SELECT * FROM entry_core AS analytical_entries WHERE ` + exploreConditions + `
 ), classified AS (
@@ -702,7 +703,7 @@ func fileSearchSQL(population, order string) string {
 ), page AS MATERIALIZED (
     SELECT * FROM counted ORDER BY ` + order + ` LIMIT ? OFFSET ?
 ), page_senders AS (
-    ` + sqlPageSenderLabels("SELECT message_id FROM page") + `
+    ` + parquetviews.SQLPageSenderLabels("SELECT message_id FROM page") + `
 )
 SELECT
 	attachment_id,
@@ -729,7 +730,7 @@ func personFileSearchSQL(population, order string) string {
 ), page AS MATERIALIZED (
     SELECT * FROM counted ORDER BY ` + order + ` LIMIT ? OFFSET ?
 ), page_senders AS (
-    ` + sqlPageSenderLabels("SELECT message_id FROM page") + `
+    ` + parquetviews.SQLPageSenderLabels("SELECT message_id FROM page") + `
 )
 SELECT
 	attachment_id,
@@ -781,7 +782,7 @@ func buildFileSearchFastSQL(exploreConditions, fileConditions, order string) str
 		JOIN attachments a ON a.message_id = s.message_id
 	) WHERE ` + fileConditions + `
 ), page_senders AS (
-    ` + sqlPageSenderLabels("SELECT message_id FROM page") + `
+    ` + parquetviews.SQLPageSenderLabels("SELECT message_id FROM page") + `
 ), page_ids AS (
 	SELECT DISTINCT message_id, conversation_id FROM page
 ), page_links AS (
@@ -797,7 +798,7 @@ func buildFileSearchFastSQL(exploreConditions, fileConditions, order string) str
 ), page_facts AS (
 	SELECT links.message_id,
 		list_sort(list_distinct(list(links.participant_id))) AS file_participant_ids,
-		list_sort(list_distinct(list(` + sqlAnalyticalEntriesParticipantLabel("pt") + `))) AS file_participant_labels,
+		list_sort(list_distinct(list(` + parquetviews.SQLAnalyticalEntriesParticipantLabel("pt") + `))) AS file_participant_labels,
 		list_sort(list_distinct(list(COALESCE(pt.domain, '')))) AS file_participant_domains
 	FROM page_links links
 	JOIN participants pt ON pt.id = links.participant_id
@@ -828,7 +829,7 @@ FROM enriched ORDER BY ` + order
 // on scalar entry rows. Participant lists are assembled only after pagination
 // has bounded the set of messages that need enrichment.
 func buildPersonFileSearchFastSQL(personCTEs, exploreConditions, fileConditions, order string) string {
-	return "WITH " + personCTEs + ", " + buildNarrowFileEntriesCTE("entry_core") + `,
+	return "WITH " + personCTEs + ", " + parquetviews.BuildNarrowFileEntriesCTE("entry_core") + `,
 selected AS (
 	SELECT analytical_entries.*, person_matches.person_participant_ids,
 		person_matches.has_from, person_matches.has_to, person_matches.has_cc,
@@ -852,7 +853,7 @@ selected AS (
 ), total AS (
 	SELECT COUNT(*) AS total_count FROM filtered
 ), page_senders AS (
-    ` + sqlPageSenderLabels("SELECT message_id FROM page") + `
+    ` + parquetviews.SQLPageSenderLabels("SELECT message_id FROM page") + `
 ), page_ids AS (
 	SELECT DISTINCT message_id, conversation_id FROM page
 ), page_links AS (
@@ -868,7 +869,7 @@ selected AS (
 ), page_facts AS (
 	SELECT links.message_id,
 		list_sort(list_distinct(list(links.participant_id))) AS file_participant_ids,
-		list_sort(list_distinct(list(` + sqlAnalyticalEntriesParticipantLabel("pt") + `))) AS file_participant_labels,
+		list_sort(list_distinct(list(` + parquetviews.SQLAnalyticalEntriesParticipantLabel("pt") + `))) AS file_participant_labels,
 		list_sort(list_distinct(list(COALESCE(pt.domain, '')))) AS file_participant_domains
 	FROM page_links links
 	JOIN participants pt ON pt.id = links.participant_id

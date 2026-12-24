@@ -13,6 +13,7 @@ import (
 	"cloud.google.com/go/civil"
 	"go.kenn.io/kit/civiltime"
 	"go.kenn.io/msgvault/internal/identityindex"
+	"go.kenn.io/msgvault/internal/query/parquetviews"
 )
 
 var (
@@ -146,7 +147,7 @@ func (e *DuckDBEngine) relationshipTemperatureSummary(
 	ctx context.Context,
 	canonicalID int64,
 ) (*RelationshipCalendarResponse, time.Time, error) {
-	directory := quoteIdentitySQLPath(e.parquetPath(identityindex.DatasetPeople))
+	directory := parquetviews.QuotePath(e.parquetPath(identityindex.DatasetPeople))
 	var response RelationshipCalendarResponse
 	var effectiveDate time.Time
 	var annualJSON string
@@ -272,7 +273,7 @@ func (e *DuckDBEngine) relationshipCalendarDays(
 	// the activity view at every textual reference. Naming the window and the
 	// transcript rows once as CTEs keeps planning from repeating that work.
 	// Owner meeting evidence reads only transcript rows.
-	facts := identityindex.RelationshipTemperatureFactsSQL("calendar_activity", "calendar_transcripts", "read_parquet('"+quoteIdentitySQLPath(e.parquetPath(identityindex.DatasetMeetingGroups))+"')", cutoff)
+	facts := identityindex.RelationshipTemperatureFactsSQL("calendar_activity", "calendar_transcripts", "read_parquet('"+parquetviews.QuotePath(e.parquetPath(identityindex.DatasetMeetingGroups))+"')", cutoff)
 	rows, err := e.db.QueryContext(ctx, `
 		WITH calendar_activity AS MATERIALIZED `+activity+`,
 		calendar_transcripts AS (

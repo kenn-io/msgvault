@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/identityindex"
+	"go.kenn.io/msgvault/internal/query/parquetviews"
 	"go.kenn.io/msgvault/internal/search"
 )
 
@@ -71,7 +72,7 @@ func (e *DuckDBEngine) Explore(ctx context.Context, request ExploreRequest) (*Ex
 			}
 		}
 		queryText = buildExploreFastListingSQL(conditions, candidateRankExpression,
-			e.parquetPath(datasetParticipantClusters), e.parquetPath(datasetOwnerParticipants), shareFilteredPopulation,
+			e.parquetPath(parquetviews.DatasetParticipantClusters), e.parquetPath(parquetviews.DatasetOwnerParticipants), shareFilteredPopulation,
 			exploreEntryOrder(request, "", "occurred_at"))
 		if !shareFilteredPopulation {
 			args = append(args, conditionArgs...) // membership rescan
@@ -79,7 +80,7 @@ func (e *DuckDBEngine) Explore(ctx context.Context, request ExploreRequest) (*Ex
 		}
 	} else {
 		queryText = buildExploreSQL(conditions, candidateRankExpression,
-			e.parquetPath(datasetParticipantClusters), e.parquetPath(datasetOwnerParticipants), exploreEntryOrder(request, "", "occurred_at"))
+			e.parquetPath(parquetviews.DatasetParticipantClusters), e.parquetPath(parquetviews.DatasetOwnerParticipants), exploreEntryOrder(request, "", "occurred_at"))
 	}
 
 	rows, err := e.db.QueryContext(ctx, withCounterpartLabel(queryText, exploreEntryOrder(request, "page_rows.", "occurred_at")), args...)
@@ -317,7 +318,7 @@ func duckDBExploreDialect() exploreConditionDialect {
 }
 
 func (e *DuckDBEngine) domainMessagesSQL(query identityindex.DomainQuery, value string) string {
-	members := `read_parquet('` + quoteIdentitySQLPath(e.parquetPath(identityindex.DatasetDomainMembers)) + `')`
+	members := `read_parquet('` + parquetviews.QuotePath(e.parquetPath(identityindex.DatasetDomainMembers)) + `')`
 	return identityindex.DomainMessagesSQL(query, members, "messages", value)
 }
 
@@ -690,7 +691,7 @@ FROM page
 LEFT JOIN page_senders senders ON senders.sender_message_id = page.anchor_message_id
 LEFT JOIN mailbox_state mailbox ON mailbox.message_id = page.anchor_message_id
 `,
-		sqlPageSenderLabels("SELECT anchor_message_id FROM page"), clustersGlob, ownersGlob, identityindex.CanonicalParticipantsSQL("participants", "clusters"))
+		parquetviews.SQLPageSenderLabels("SELECT anchor_message_id FROM page"), clustersGlob, ownersGlob, identityindex.CanonicalParticipantsSQL("participants", "clusters"))
 }
 
 func buildExploreCountSQL(conditions, candidateRankExpression string) string {
@@ -890,8 +891,8 @@ LEFT JOIN mailbox_state mailbox ON mailbox.message_id = p.anchor_message_id
 LEFT JOIN page_participant_facts f ON f.entry_key = p.entry_key
 `,
 		population, populationConditions, sqlIsChatPredicate("message_type", "conversation_type"),
-		sqlPageSenderLabels("SELECT anchor_message_id FROM page"),
-		sqlAnalyticalEntriesParticipantLabel("pt"),
+		parquetviews.SQLPageSenderLabels("SELECT anchor_message_id FROM page"),
+		parquetviews.SQLAnalyticalEntriesParticipantLabel("pt"),
 		sqlIsChatPredicate("message_type", "conversation_type"), population, populationConditions,
 		clustersGlob, ownersGlob, identityindex.CanonicalParticipantsSQL("participants", "clusters"))
 }
@@ -902,7 +903,7 @@ LEFT JOIN page_participant_facts f ON f.entry_key = p.entry_key
 // client cannot pair them to name the other side of an entry itself.
 // The outer ORDER BY preserves page order after the join.
 func withCounterpartLabel(pageSQL, order string) string {
-	return "SELECT page_rows.*, CASE WHEN page_rows.entry_kind <> 'conversation' OR cp.id IS NULL THEN '' ELSE " + sqlAnalyticalEntriesParticipantLabel("cp") + ` END AS counterpart_label
+	return "SELECT page_rows.*, CASE WHEN page_rows.entry_kind <> 'conversation' OR cp.id IS NULL THEN '' ELSE " + parquetviews.SQLAnalyticalEntriesParticipantLabel("cp") + ` END AS counterpart_label
 FROM (
 ` + pageSQL + `
 ) page_rows
@@ -960,7 +961,7 @@ WITH filtered AS (
 // qualification without forcing participant-list aggregation.
 func buildExploreNarrowFilteredClassifiedCTE(conditions, candidateRankExpression string) string {
 	// The empty-domain fallback reads sender_domain.
-	return "WITH " + buildNarrowAnalyticalEntriesCTE("entry_core", strings.Contains(conditions, "sender_domain")) + `,
+	return "WITH " + parquetviews.BuildNarrowAnalyticalEntriesCTE("entry_core", strings.Contains(conditions, "sender_domain")) + `,
 filtered AS (
 	SELECT * FROM entry_core AS analytical_entries WHERE ` + conditions + `
 ), classified AS (
