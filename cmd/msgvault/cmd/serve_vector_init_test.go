@@ -739,6 +739,16 @@ func TestVisualHTTPBuiltinBuildWithoutUploadConsent(t *testing.T) {
 		vf.PolicyFingerprint = "builtin-policy"
 	})
 	router := srv.Router()
+	for _, body := range []string{`{}`, `null`, `{"consent":null}`} {
+		response := serveVisualOperationRequest(t, router, "/api/v1/multimodal/build", body)
+		require.Equal(t, http.StatusBadRequest, response.Code, body)
+		assert.Contains(t, response.Body.String(), "visual_consent_required")
+		assert.Empty(t, visualOperationRuns(t, st))
+		generation, err := st.BuildingVisualGeneration(t.Context())
+		require.NoError(t, err)
+		assert.False(t, generation.Consented)
+	}
+
 	response := serveVisualOperationRequest(t, router, "/api/v1/multimodal/build", `{"consent":false}`)
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 	assert.Len(t, visualOperationRuns(t, st), 1)

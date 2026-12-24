@@ -123,16 +123,18 @@ func (s *Server) handleVisualRun(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleVisualBuild(w http.ResponseWriter, r *http.Request) {
-	var request visualBuildRequest
+	var request struct {
+		Consent *bool `json:"consent"`
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, 4<<10)
-	if err := json.UnmarshalRead(r.Body, &request); err != nil {
+	if err := json.UnmarshalRead(r.Body, &request); err != nil || request.Consent == nil {
 		writeError(w, http.StatusBadRequest, "visual_consent_required", "Set consent to true or false")
 		return
 	}
 	s.vectorMu.RLock()
 	build, statusFn := s.visualBuild, s.visualStatus
 	s.vectorMu.RUnlock()
-	if !request.Consent && statusFn != nil {
+	if !*request.Consent && statusFn != nil {
 		status, err := statusFn(r.Context(), false)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "visual_status_failed", err.Error())
