@@ -421,3 +421,33 @@ func TestRichDraftFormattingMarkers(t *testing.T) {
 	_, err = editDraftHTML("<ul><li>pears</li></ul>", "- pears", "- pears\n- plums")
 	require.ErrorContains(t, err, "adding a list item")
 }
+
+func TestRichDraftDeleteParagraph(t *testing.T) {
+	const gap = "<div><br></div>"
+	for _, tc := range []struct{ open, close, sep string }{{"<div>", "</div>", gap}, {"<p>", "</p>", ""}} {
+		block := func(text string) string { return tc.open + text + tc.close }
+		a, b, c := block("Hi"), block("Meet"), block("More")
+		for _, edit := range []struct{ body, want string }{
+			{"Meet\n\nMore", b + tc.sep + c}, {"Hi\n\nMore", a + tc.sep + c}, {"Hi\n\nMeet", a + tc.sep + b + tc.sep},
+		} {
+			got, err := editDraftHTML(a+tc.sep+b+tc.sep+c, "Hi\n\nMeet\n\nMore", edit.body)
+			require.NoError(t, err)
+			require.Equal(t, edit.want, got)
+		}
+	}
+	for _, tc := range []struct{ markup, plain, edit, want string }{
+		{"<h2>Meet</h2><p>More</p>", "Meet\nMore", "More", "<p>More</p>"},
+		{"<p>Hi</p><blockquote>More</blockquote>", "Hi\n\n> More", "Hi", "<p>Hi</p>"},
+		{"<div><b>Hi</b></div><p>More</p>", "*Hi*\nMore", "More", "<p>More</p>"},
+		{`<p><a href="https://example.org">https://example.org</a></p><p>More</p>`, "https://example.org\nMore", "More", "<p>More</p>"},
+		{"<ul><li>One</li><li>Two</li></ul>", "- One\n- Two", "- Two", "<ul><li>Two</li></ul>"},
+		{"<table><tr><td><p>Hi</p></td></tr></table><p>More</p>", "Hi\nMore", "More", "<table><tr><td></td></tr></table><p>More</p>"},
+		{"A<br><br>B", "A\n\nB", "A\nB", "A<br>B"},
+	} {
+		got, err := editDraftHTML(tc.markup, tc.plain, tc.edit)
+		require.NoError(t, err, tc.markup)
+		require.Equal(t, tc.want, got)
+	}
+	_, err := editDraftHTML("<div>Hi<img></div><p>More</p>", "Hi [image: logo]\nMore", "More")
+	require.ErrorContains(t, err, "mail client")
+}
