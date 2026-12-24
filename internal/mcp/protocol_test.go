@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -24,6 +23,7 @@ import (
 	"go.kenn.io/kit/stacktest"
 	"go.kenn.io/msgvault/internal/deletion"
 	"go.kenn.io/msgvault/internal/mcp/contract"
+	"go.kenn.io/msgvault/internal/mcp/mcptest"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/querytest"
 	"go.kenn.io/msgvault/internal/vector/visual"
@@ -220,15 +220,6 @@ func task6PostHandlerFailureServer(sentinel string) *sdkmcp.Server {
 	return server
 }
 
-func task6CaptureLogs(t *testing.T) *bytes.Buffer {
-	t.Helper()
-	previousLogger := slog.Default()
-	logs := &bytes.Buffer{}
-	slog.SetDefault(slog.New(slog.NewTextHandler(logs, nil)))
-	t.Cleanup(func() { slog.SetDefault(previousLogger) })
-	return logs
-}
-
 func task6AssertPostHandlerFailureIsPrivate(
 	t *testing.T,
 	response task3RPCResponse,
@@ -244,7 +235,7 @@ func task6AssertPostHandlerFailureIsPrivate(
 
 func TestMCPPostHandlerErrorIsolationModernHTTP(t *testing.T) {
 	const sentinel = "task6-http-private-output"
-	logs := task6CaptureLogs(t)
+	logs := mcptest.CaptureLogs(t)
 	handler := sdkmcp.NewStreamableHTTPHandler(
 		func(*http.Request) *sdkmcp.Server {
 			return task6PostHandlerFailureServer(sentinel)
@@ -267,7 +258,7 @@ func TestMCPPostHandlerErrorIsolationModernHTTP(t *testing.T) {
 
 func TestMCPPostHandlerErrorIsolationModernStdio(t *testing.T) {
 	const sentinel = "task6-stdio-private-output"
-	logs := task6CaptureLogs(t)
+	logs := mcptest.CaptureLogs(t)
 	peer := newTask5RawStdioPeerWithServer(t, task6PostHandlerFailureServer(sentinel))
 	response, raw := peer.callRaw(
 		t,

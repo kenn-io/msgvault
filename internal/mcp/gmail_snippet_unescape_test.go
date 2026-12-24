@@ -17,6 +17,7 @@ import (
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/gmail"
+	"go.kenn.io/msgvault/internal/mcp/mcptest"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
 	msync "go.kenn.io/msgvault/internal/sync"
@@ -127,12 +128,12 @@ func TestGmailSnippetsUnescapedAcrossHTTPAPIAndMCP(t *testing.T) {
 		Data []mcpMsg `json:"data"`
 	}
 
-	gotSearch := runTool[mcpList](t, "search_messages", h.searchMessages, map[string]any{"query": "vendor"})
+	gotSearch := mcptest.RunTool[mcpList](t, "search_messages", h.searchMessages, map[string]any{"query": "vendor"})
 	require.Len(gotSearch.Data, 1)
 	assert.Equal(legacyMsgID, gotSearch.Data[0].ID)
 	assert.Equal(wantLegacy, gotSearch.Data[0].Snippet)
 
-	gotMeta := runTool[mcpList](t, ToolSearchMetadata, h.searchMetadata, map[string]any{"query": `Sam's`})
+	gotMeta := mcptest.RunTool[mcpList](t, ToolSearchMetadata, h.searchMetadata, map[string]any{"query": `Sam's`})
 	require.Len(gotMeta.Data, 2)
 	byID := map[int64]string{}
 	for _, item := range gotMeta.Data {
@@ -141,6 +142,6 @@ func TestGmailSnippetsUnescapedAcrossHTTPAPIAndMCP(t *testing.T) {
 	assert.Equal(wantLegacy, byID[legacyMsgID])
 	assert.Equal(wantNew, byID[newMsgID])
 
-	gotDetail := runTool[mcpMsg](t, "get_message", h.getMessage, map[string]any{"id": float64(newMsgID)})
+	gotDetail := mcptest.RunTool[mcpMsg](t, "get_message", h.getMessage, map[string]any{"id": float64(newMsgID)})
 	assert.Equal(wantNew, gotDetail.Snippet)
 }

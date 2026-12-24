@@ -20,6 +20,7 @@ import (
 	"go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/mcp/contract"
 	"go.kenn.io/msgvault/internal/mcp/download"
+	"go.kenn.io/msgvault/internal/mcp/searchapi"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/msgsegment"
 	"go.kenn.io/msgvault/internal/peoplebrowser"
@@ -36,7 +37,6 @@ import (
 	"go.kenn.io/msgvault/internal/vector/embed"
 	"go.kenn.io/msgvault/internal/vector/hybrid"
 	"go.kenn.io/msgvault/internal/vector/visual"
-	"go.kenn.io/msgvault/pkg/client/generated"
 )
 
 const (
@@ -151,11 +151,11 @@ type handlers struct {
 	attachmentsDir       string
 	attachmentReader     AttachmentReader
 	manifestSaver        DeletionManifestSaver
-	hybridSearcher       HybridSearcher
-	similarSearcher      SimilarSearcher
+	hybridSearcher       searchapi.HybridSearcher
+	similarSearcher      searchapi.SimilarSearcher
 	dataDir              string
 	mediaSearcher        MediaSearcher
-	personFileSearcher   PersonFileSearcher
+	personFileSearcher   searchapi.PersonFileSearcher
 	peopleBackend        peoplebrowser.Backend
 	directoryBackend     peoplebrowser.DirectoryLister
 	semanticPeople       peoplebrowser.SemanticPeopleSearcher
@@ -191,7 +191,7 @@ type handlers struct {
 	hybridEngine   *hybrid.Engine
 	vectorCfg      vector.Config
 	backend        vector.Backend
-	visualSearcher VisualSearcher
+	visualSearcher searchapi.VisualSearcher
 }
 
 // ArchiveSQLQuerier executes SQL confined to published archive analytics data.
@@ -220,26 +220,6 @@ func (h *handlers) querySQL(ctx context.Context, req contract.Request) (*contrac
 		return contract.JSONResult(accepted)
 	}
 	return contract.JSONResult(result)
-}
-
-type VisualSearcher interface {
-	SearchVisualAttachments(ctx context.Context, request VisualSearchRequest) (*visual.SearchResponse, error)
-}
-
-type VisualSearchRequest struct {
-	Text           string
-	Image          []byte
-	Limit          int
-	Cursor         string
-	SenderPersonID int64
-	PersonID       int64
-	ParticipantID  int64
-	Directions     []personscope.Direction
-	SourceID       int64
-	MessageID      int64
-	Filename       string
-	MIMEPrefix     string
-	After, Before  *time.Time
 }
 
 func (h *handlers) searchVisualAttachments(ctx context.Context, req contract.Request) (*contract.Result, error) {
@@ -337,7 +317,7 @@ func (h *handlers) searchVisualAttachments(ctx context.Context, req contract.Req
 		}
 		image = decoded
 	}
-	response, err := h.visualSearcher.SearchVisualAttachments(ctx, VisualSearchRequest{
+	response, err := h.visualSearcher.SearchVisualAttachments(ctx, searchapi.VisualSearchRequest{
 		Text: text, Image: image, Limit: limit, Cursor: cursor, SenderPersonID: senderPersonID,
 		PersonID: personID, ParticipantID: participantID, Directions: directions,
 		SourceID: sourceID, MessageID: messageID, Filename: filename, MIMEPrefix: mimePrefix,
@@ -350,21 +330,6 @@ func (h *handlers) searchVisualAttachments(ctx context.Context, req contract.Req
 		return contract.ErrorResult("visual_search_failed: " + err.Error()), nil
 	}
 	return contract.JSONResult(response)
-}
-
-type PersonFileSearcher interface {
-	SearchPersonFiles(ctx context.Context, request PersonFileSearchRequest) (generated.PersonFileSearchHTTPResponse, error)
-}
-
-type PersonFileSearchRequest struct {
-	PersonID     int64
-	Directions   []personscope.Direction
-	After        *time.Time
-	Before       *time.Time
-	Filename     string
-	MIMEFamilies []query.FileMIMEFamily
-	Limit        int
-	Cursor       string
 }
 
 func (h *handlers) searchPersonFiles(ctx context.Context, req contract.Request) (*contract.Result, error) {
@@ -430,7 +395,7 @@ func (h *handlers) searchPersonFiles(ctx context.Context, req contract.Request) 
 	}
 	filename, _ := args["filename"].(string)
 	cursor, _ := args[toolArgCursor].(string)
-	response, err := h.personFileSearcher.SearchPersonFiles(ctx, PersonFileSearchRequest{
+	response, err := h.personFileSearcher.SearchPersonFiles(ctx, searchapi.PersonFileSearchRequest{
 		PersonID: personID, Directions: directions, After: after, Before: before,
 		Filename: strings.TrimSpace(filename), MIMEFamilies: families, Limit: limit, Cursor: cursor,
 	})
@@ -452,90 +417,6 @@ type AttachmentReader interface {
 // servers save through the selected daemon.
 type DeletionManifestSaver interface {
 	SaveManifest(ctx context.Context, manifest *deletion.Manifest) error
-}
-
-// HybridSearcher runs vector/hybrid searches outside the MCP process. The
-// daemon-backed CLI uses this so MCP does not open local vector stores.
-type HybridSearcher interface {
-	SearchHybrid(ctx context.Context, req HybridSearchRequest) (*HybridSearchResult, error)
-}
-
-type HybridSearchRequest struct {
-	Query          string
-	Mode           string
-	Account        string
-	AccountScopes  []search.AccountScope
-	Collection     string
-	Limit          int
-	Offset         int
-	IncludeMatches bool
-	MinScore       float64
-}
-
-type HybridSearchMatch struct {
-	CharOffset *int
-	Snippet    string
-	Line       *int
-	Score      float64
-}
-
-type HybridSearchHit struct {
-	ID               int64
-	Summary          *query.MessageSummary
-	RRFScore         *float64
-	BM25Score        *float64
-	VectorScore      *float64
-	SubjectBoosted   bool
-	Matches          []HybridSearchMatch
-	MatchesTruncated bool
-}
-
-type HybridSearchResult struct {
-	Hits          []HybridSearchHit
-	PoolSaturated bool
-	Accelerator   string
-	Generation    HybridGeneration
-	HasMore       bool
-	TookMS        int64
-	Timings       HybridSearchTimings
-}
-
-type HybridSearchTimings struct {
-	QueryEmbeddingMS   int64 `json:"query_embedding_ms"`
-	RetrievalMS        int64 `json:"retrieval_ms"`
-	HydrationMS        int64 `json:"hydration_ms"`
-	DaemonForwardingMS int64 `json:"daemon_forwarding_ms,omitzero"`
-}
-
-type SimilarSearchTimings struct {
-	SeedLookupMS       int64 `json:"seed_lookup_ms"`
-	RetrievalMS        int64 `json:"retrieval_ms"`
-	HydrationMS        int64 `json:"hydration_ms"`
-	DaemonForwardingMS int64 `json:"daemon_forwarding_ms,omitzero"`
-}
-
-type SimilarSearcher interface {
-	FindSimilar(ctx context.Context, req SimilarSearchRequest) (*SimilarSearchResult, error)
-}
-
-type SimilarSearchRequest struct {
-	AccountScopes []search.AccountScope
-	MessageID     int64
-	Limit         int
-	Account       string
-	MessageType   string
-	After         *time.Time
-	Before        *time.Time
-	HasAttachment *bool
-}
-
-type SimilarSearchResult struct {
-	SeedMessageID int64
-	Accelerator   string
-	Generation    HybridGeneration
-	TookMS        int64
-	Timings       SimilarSearchTimings
-	Messages      []query.MessageSummary
 }
 
 type expectedHandlerError struct {
@@ -754,9 +635,9 @@ type searchMessageItem struct {
 
 	// MatchesTruncated is true when more than maxContextSnippets (5) match
 	// excerpts were found; only the first 5 are returned.
-	Matches          []messageMatch        `json:"matches,omitempty"`
-	MatchesTruncated bool                  `json:"matches_truncated,omitzero"`
-	Score            *hybridScoreBreakdown `json:"score,omitzero"`
+	Matches          []searchapi.MessageMatch `json:"matches,omitempty"`
+	MatchesTruncated bool                     `json:"matches_truncated,omitzero"`
+	Score            *hybridScoreBreakdown    `json:"score,omitzero"`
 }
 
 // searchMessages preserves the legacy combined search tool while clients
@@ -966,31 +847,19 @@ type hybridScoreBreakdown struct {
 	SubjectBoosted bool     `json:"subject_boosted,omitzero"`
 }
 
-// HybridGeneration describes the active vector-index generation used to answer
-// a hybrid/vector query.
-type HybridGeneration struct {
-	ID          int64  `json:"id"`
-	Model       string `json:"model"`
-	Dimension   int    `json:"dimension"`
-	Fingerprint string `json:"fingerprint"`
-	State       string `json:"state"`
-}
-
-type hybridGenerationSummary = HybridGeneration
-
 // searchMessageBodiesResponse is the paginated body for search_message_bodies.
 // It is returned for all modes (keyword, vector, hybrid); Mode/PoolSaturated/Generation
 // are only meaningful for vector/hybrid.
 type searchMessageBodiesResponse struct {
 	paginatedResponse[searchMessageItem]
 
-	IndexState    string                  `json:"index_state,omitempty"`
-	Mode          string                  `json:"mode"`
-	PoolSaturated bool                    `json:"pool_saturated"`
-	Accelerator   string                  `json:"accelerator,omitempty"`
-	Generation    hybridGenerationSummary `json:"generation"`
-	TookMS        int64                   `json:"took_ms"`
-	Timings       HybridSearchTimings     `json:"timings"`
+	IndexState    string                        `json:"index_state,omitempty"`
+	Mode          string                        `json:"mode"`
+	PoolSaturated bool                          `json:"pool_saturated"`
+	Accelerator   string                        `json:"accelerator,omitempty"`
+	Generation    searchapi.HybridGeneration    `json:"generation"`
+	TookMS        int64                         `json:"took_ms"`
+	Timings       searchapi.HybridSearchTimings `json:"timings"`
 }
 
 // searchMessageBodiesHybrid runs vector or hybrid search via the configured
@@ -1210,7 +1079,7 @@ func (h *handlers) searchMessageBodiesHybrid(
 		Mode:              mode,
 		PoolSaturated:     meta.PoolSaturated,
 		Accelerator:       meta.Accelerator,
-		Generation: hybridGenerationSummary{
+		Generation: searchapi.HybridGeneration{
 			ID:          int64(meta.Generation.ID),
 			Model:       meta.Generation.Model,
 			Dimension:   meta.Generation.Dimension,
@@ -1218,7 +1087,7 @@ func (h *handlers) searchMessageBodiesHybrid(
 			State:       string(meta.Generation.State),
 		},
 		TookMS: time.Since(started).Milliseconds(),
-		Timings: HybridSearchTimings{
+		Timings: searchapi.HybridSearchTimings{
 			QueryEmbeddingMS: meta.QueryEmbeddingDuration.Milliseconds(),
 			RetrievalMS:      meta.RetrievalDuration.Milliseconds(),
 			HydrationMS:      hydrationDuration.Milliseconds(),
@@ -1254,7 +1123,7 @@ func (h *handlers) searchMessageBodiesHybridViaSearcher(
 	}
 	scoped := account != "" || len(accountScopes) > 0 || collection != ""
 	forwardStarted := time.Now()
-	result, err := h.hybridSearcher.SearchHybrid(ctx, HybridSearchRequest{
+	result, err := h.hybridSearcher.SearchHybrid(ctx, searchapi.HybridSearchRequest{
 		Query:          queryStr,
 		Mode:           mode,
 		Account:        account,
@@ -1277,7 +1146,7 @@ func (h *handlers) searchMessageBodiesHybridViaSearcher(
 		return dependencyError("search daemon semantic index", err)
 	}
 	if result == nil {
-		result = &HybridSearchResult{}
+		result = &searchapi.HybridSearchResult{}
 	}
 
 	hits := result.Hits
@@ -1333,10 +1202,10 @@ func (h *handlers) searchMessageBodiesHybridViaSearcher(
 			}
 		}
 		if len(hit.Matches) > 0 {
-			item.Matches = make([]messageMatch, len(hit.Matches))
+			item.Matches = make([]searchapi.MessageMatch, len(hit.Matches))
 			for i, match := range hit.Matches {
 				score := match.Score
-				item.Matches[i] = messageMatch{
+				item.Matches[i] = searchapi.MessageMatch{
 					CharOffset: match.CharOffset,
 					Snippet:    match.Snippet,
 					Line:       match.Line,
@@ -1370,13 +1239,13 @@ func (h *handlers) searchMessageBodiesHybridViaSearcher(
 // similarMessagesResponse is the full response body for
 // find_similar_messages.
 type similarMessagesResponse struct {
-	SeedMessageID int64                   `json:"seed_message_id"`
-	Returned      int                     `json:"returned"`
-	Accelerator   string                  `json:"accelerator,omitempty"`
-	Generation    hybridGenerationSummary `json:"generation"`
-	TookMS        int64                   `json:"took_ms"`
-	Timings       SimilarSearchTimings    `json:"timings"`
-	Messages      []query.MessageSummary  `json:"messages"`
+	SeedMessageID int64                          `json:"seed_message_id"`
+	Returned      int                            `json:"returned"`
+	Accelerator   string                         `json:"accelerator,omitempty"`
+	Generation    searchapi.HybridGeneration     `json:"generation"`
+	TookMS        int64                          `json:"took_ms"`
+	Timings       searchapi.SimilarSearchTimings `json:"timings"`
+	Messages      []query.MessageSummary         `json:"messages"`
 }
 
 // findSimilarMessages returns nearest-neighbour messages to a seed
@@ -1513,7 +1382,7 @@ func (h *handlers) findSimilarMessages(ctx context.Context, req contract.Request
 		SeedMessageID: seedID,
 		Returned:      len(messages),
 		Accelerator:   searchMeta.Accelerator,
-		Generation: hybridGenerationSummary{
+		Generation: searchapi.HybridGeneration{
 			ID:          int64(active.ID),
 			Model:       active.Model,
 			Dimension:   active.Dimension,
@@ -1521,7 +1390,7 @@ func (h *handlers) findSimilarMessages(ctx context.Context, req contract.Request
 			State:       string(active.State),
 		},
 		TookMS: time.Since(started).Milliseconds(),
-		Timings: SimilarSearchTimings{
+		Timings: searchapi.SimilarSearchTimings{
 			SeedLookupMS: seedLookupDuration.Milliseconds(),
 			RetrievalMS:  retrievalDuration.Milliseconds(),
 			HydrationMS:  hydrationDuration.Milliseconds(),
@@ -1570,7 +1439,7 @@ func (h *handlers) findSimilarMessagesViaSearcher(ctx context.Context, req contr
 	scoped := account != "" || len(accountScopes) > 0 || messageType != "" || after != nil || before != nil || hasAttachment != nil
 
 	forwardStarted := time.Now()
-	result, err := h.similarSearcher.FindSimilar(ctx, SimilarSearchRequest{
+	result, err := h.similarSearcher.FindSimilar(ctx, searchapi.SimilarSearchRequest{
 		AccountScopes: accountScopes,
 		MessageID:     seedID,
 		Limit:         limit,
@@ -1592,7 +1461,7 @@ func (h *handlers) findSimilarMessagesViaSearcher(ctx context.Context, req contr
 		return dependencyError("search daemon similar messages", err)
 	}
 	if result == nil {
-		result = &SimilarSearchResult{SeedMessageID: seedID}
+		result = &searchapi.SimilarSearchResult{SeedMessageID: seedID}
 	}
 	if result.SeedMessageID == 0 {
 		result.SeedMessageID = seedID
@@ -2012,7 +1881,7 @@ func (h *handlers) vectorMatchesInMessage(
 	total := int64(len(allMatches))
 	if offset >= len(allMatches) {
 		return contract.JSONResult(searchInMessageResponse{
-			paginatedResponse: newPaginatedResponse([]messageMatch{}, total, offset),
+			paginatedResponse: newPaginatedResponse([]searchapi.MessageMatch{}, total, offset),
 			HiddenTextPresent: msg.HiddenTextPresent,
 		})
 	}
@@ -2088,8 +1957,8 @@ func automaticMessageBody(msg *query.MessageDetail) (string, string) {
 // case folding, so offsets, lines, and snippets point at the original bytes
 // and every sigma form (Σ, σ, ς) matches the others. It returns up to limit
 // matches starting at offset, and counts all of them.
-func findTermMatches(ctx context.Context, body, term string, offset, limit int) ([]messageMatch, int64, error) {
-	page := []messageMatch{}
+func findTermMatches(ctx context.Context, body, term string, offset, limit int) ([]searchapi.MessageMatch, int64, error) {
+	page := []searchapi.MessageMatch{}
 	total, line := 0, 1
 	for pos, nextCheck := 0, 0; pos < len(body); {
 		if pos >= nextCheck {
@@ -2102,7 +1971,7 @@ func findTermMatches(ctx context.Context, body, term string, offset, limit int) 
 			if total >= offset && len(page) < limit {
 				start, end := contextWindow(len(body), pos, n, searchContextChars)
 				charOffset, matchLine := pos, line
-				page = append(page, messageMatch{
+				page = append(page, searchapi.MessageMatch{
 					CharOffset: &charOffset,
 					Snippet:    bodyByteSlice(body, start, end),
 					Line:       &matchLine,

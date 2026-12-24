@@ -16,6 +16,8 @@ import (
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/mcp/mcptest"
+	"go.kenn.io/msgvault/internal/mcp/searchapi"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/querytest"
 	"go.kenn.io/msgvault/internal/search"
@@ -234,13 +236,13 @@ func TestMCPModernDiscovery(t *testing.T) {
 }
 
 func TestCatalogSchemaPointersStableAcrossServerConstruction(t *testing.T) {
-	backend := &fakeBackend{}
-	localHybrid := hybrid.NewEngine(backend, nil, stubEmbedder{}, hybrid.Config{})
-	remoteHybrid := hybridSearcherFunc(func(context.Context, HybridSearchRequest) (*HybridSearchResult, error) {
-		return &HybridSearchResult{}, nil
+	backend := &mcptest.FakeBackend{}
+	localHybrid := hybrid.NewEngine(backend, nil, mcptest.StubEmbedder{}, hybrid.Config{})
+	remoteHybrid := mcptest.HybridSearcherFunc(func(context.Context, searchapi.HybridSearchRequest) (*searchapi.HybridSearchResult, error) {
+		return &searchapi.HybridSearchResult{}, nil
 	})
-	remoteSimilar := similarSearcherFunc(func(context.Context, SimilarSearchRequest) (*SimilarSearchResult, error) {
-		return &SimilarSearchResult{}, nil
+	remoteSimilar := mcptest.SimilarSearcherFunc(func(context.Context, searchapi.SimilarSearchRequest) (*searchapi.SimilarSearchResult, error) {
+		return &searchapi.SimilarSearchResult{}, nil
 	})
 
 	shapes := []struct {
@@ -300,13 +302,13 @@ func TestOperationCatalogCacheBuildsOnlyRequestedCapabilities(t *testing.T) {
 }
 
 func TestCatalogSchemas(t *testing.T) {
-	backend := &fakeBackend{}
-	localHybrid := hybrid.NewEngine(backend, nil, stubEmbedder{}, hybrid.Config{})
-	remoteHybrid := hybridSearcherFunc(func(context.Context, HybridSearchRequest) (*HybridSearchResult, error) {
-		return &HybridSearchResult{}, nil
+	backend := &mcptest.FakeBackend{}
+	localHybrid := hybrid.NewEngine(backend, nil, mcptest.StubEmbedder{}, hybrid.Config{})
+	remoteHybrid := mcptest.HybridSearcherFunc(func(context.Context, searchapi.HybridSearchRequest) (*searchapi.HybridSearchResult, error) {
+		return &searchapi.HybridSearchResult{}, nil
 	})
-	remoteSimilar := similarSearcherFunc(func(context.Context, SimilarSearchRequest) (*SimilarSearchResult, error) {
-		return &SimilarSearchResult{}, nil
+	remoteSimilar := mcptest.SimilarSearcherFunc(func(context.Context, searchapi.SimilarSearchRequest) (*searchapi.SimilarSearchResult, error) {
+		return &searchapi.SimilarSearchResult{}, nil
 	})
 	savedViews := &savedViewServiceFixture{}
 
@@ -570,12 +572,12 @@ func TestCatalogSchemas(t *testing.T) {
 			MockEngine: &querytest.MockEngine{},
 			calls:      &calls,
 		}
-		countingHybrid := hybridSearcherFunc(func(context.Context, HybridSearchRequest) (*HybridSearchResult, error) {
+		countingHybrid := mcptest.HybridSearcherFunc(func(context.Context, searchapi.HybridSearchRequest) (*searchapi.HybridSearchResult, error) {
 			calls.Add(1)
-			return &HybridSearchResult{}, nil
+			return &searchapi.HybridSearchResult{}, nil
 		})
-		backend := &fakeBackend{}
-		localHybrid := hybrid.NewEngine(backend, nil, stubEmbedder{}, hybrid.Config{})
+		backend := &mcptest.FakeBackend{}
+		localHybrid := hybrid.NewEngine(backend, nil, mcptest.StubEmbedder{}, hybrid.Config{})
 		opts := ServeOptions{
 			Engine: engine, HybridSearcher: countingHybrid,
 			HybridEngine: localHybrid, Backend: backend,
@@ -600,11 +602,11 @@ func TestCatalogSchemas(t *testing.T) {
 		for _, test := range cases {
 			t.Run(test.name, func(t *testing.T) {
 				calls.Store(0)
-				backend.activeCalls = 0
+				backend.ActiveCalls = 0
 				result := rawCallTool(t, opts, test.tool, test.args)
 				assert.Equal(t, true, result["isError"], "result: %#v", result)
 				assert.Equal(t, int64(0), calls.Load())
-				assert.Equal(t, 0, backend.activeCalls)
+				assert.Equal(t, 0, backend.ActiveCalls)
 			})
 		}
 	})
@@ -690,18 +692,18 @@ func (e *numericCaptureEngine) SearchByDomains(
 
 func testNumericCompatibility(t *testing.T) {
 	engine := newNumericCaptureEngine()
-	var hybridRequest HybridSearchRequest
-	var similarRequest SimilarSearchRequest
+	var hybridRequest searchapi.HybridSearchRequest
+	var similarRequest searchapi.SimilarSearchRequest
 	vectorCap := 7
 	opts := ServeOptions{
 		Engine: engine,
-		HybridSearcher: hybridSearcherFunc(func(_ context.Context, req HybridSearchRequest) (*HybridSearchResult, error) {
+		HybridSearcher: mcptest.HybridSearcherFunc(func(_ context.Context, req searchapi.HybridSearchRequest) (*searchapi.HybridSearchResult, error) {
 			hybridRequest = req
-			return &HybridSearchResult{Hits: []HybridSearchHit{}}, nil
+			return &searchapi.HybridSearchResult{Hits: []searchapi.HybridSearchHit{}}, nil
 		}),
-		SimilarSearcher: similarSearcherFunc(func(_ context.Context, req SimilarSearchRequest) (*SimilarSearchResult, error) {
+		SimilarSearcher: mcptest.SimilarSearcherFunc(func(_ context.Context, req searchapi.SimilarSearchRequest) (*searchapi.SimilarSearchResult, error) {
 			similarRequest = req
-			return &SimilarSearchResult{SeedMessageID: req.MessageID, Messages: []query.MessageSummary{}}, nil
+			return &searchapi.SimilarSearchResult{SeedMessageID: req.MessageID, Messages: []query.MessageSummary{}}, nil
 		}),
 		VectorCfg: vector.Config{Search: vector.SearchConfig{MaxPageSizeHybrid: &vectorCap}},
 	}
@@ -727,7 +729,7 @@ func testNumericCompatibility(t *testing.T) {
 		for _, variant := range variants {
 			t.Run(toolName+"/"+variant.name, func(t *testing.T) {
 				engine.limit, engine.offset = -1, -1
-				hybridRequest = HybridSearchRequest{Limit: -1, Offset: -1}
+				hybridRequest = searchapi.HybridSearchRequest{Limit: -1, Offset: -1}
 				args := map[string]any{}
 				maps.Copy(args, variant.arguments)
 				if toolName != ToolListMessages {
@@ -864,17 +866,17 @@ func testNumericCompatibility(t *testing.T) {
 		}
 	}
 
-	vectorCfg := testSimilarVectorConfig()
-	vectorBackend := &fakeBackend{
-		active: testSimilarActiveGeneration(vectorCfg),
-		chunkHits: map[int64][]vector.ChunkHit{
+	vectorCfg := mcptest.SimilarVectorConfig()
+	vectorBackend := &mcptest.FakeBackend{
+		Active: mcptest.SimilarActiveGeneration(vectorCfg),
+		ChunkHits: map[int64][]vector.ChunkHit{
 			1: {
 				{ChunkCharStart: 0, ChunkCharEnd: 3, Score: 0.25},
 				{ChunkCharStart: 4, ChunkCharEnd: 8, Score: 0.9},
 			},
 		},
 	}
-	vectorEngine := hybrid.NewEngine(vectorBackend, nil, realEmbedder{dim: 4}, hybrid.Config{
+	vectorEngine := hybrid.NewEngine(vectorBackend, nil, mcptest.RealEmbedder{Dim: 4}, hybrid.Config{
 		ExpectedFingerprint: vectorCfg.GenerationFingerprint(), RRFK: 60, KPerSignal: 10,
 	})
 	vectorOpts := ServeOptions{

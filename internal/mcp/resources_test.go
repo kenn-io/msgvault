@@ -24,6 +24,8 @@ import (
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/deletion"
 	"go.kenn.io/msgvault/internal/mcp/contract"
+	"go.kenn.io/msgvault/internal/mcp/mcptest"
+	"go.kenn.io/msgvault/internal/mcp/searchapi"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/querytest"
 	"go.kenn.io/msgvault/internal/vector"
@@ -383,7 +385,7 @@ func TestMCPTracePropagationCreatesServerSpanAndReachesDaemon(t *testing.T) {
 
 	opts := ServeOptions{
 		Engine: &querytest.MockEngine{},
-		HybridSearcher: hybridSearcherFunc(func(ctx context.Context, _ HybridSearchRequest) (*HybridSearchResult, error) {
+		HybridSearcher: mcptest.HybridSearcherFunc(func(ctx context.Context, _ searchapi.HybridSearchRequest) (*searchapi.HybridSearchResult, error) {
 			resp, requestErr := client.DoGeneratedRequestWithContext(
 				ctx,
 				http.MethodGet,
@@ -393,7 +395,7 @@ func TestMCPTracePropagationCreatesServerSpanAndReachesDaemon(t *testing.T) {
 			if resp != nil {
 				_ = resp.Body.Close()
 			}
-			return &HybridSearchResult{}, requestErr
+			return &searchapi.HybridSearchResult{}, requestErr
 		}),
 	}
 	response, raw := task4RawRequest(
@@ -460,8 +462,8 @@ type task4DaemonHybridErrorSearcher struct {
 
 func (s task4DaemonHybridErrorSearcher) SearchHybrid(
 	ctx context.Context,
-	req HybridSearchRequest,
-) (*HybridSearchResult, error) {
+	req searchapi.HybridSearchRequest,
+) (*searchapi.HybridSearchResult, error) {
 	_, err := s.client.GetCLIHybridSearch(ctx, daemonclient.CLIHybridSearchRequest{
 		Query:          req.Query,
 		Account:        req.Account,
@@ -480,8 +482,8 @@ type task4DaemonSimilarErrorSearcher struct {
 
 func (s task4DaemonSimilarErrorSearcher) FindSimilar(
 	ctx context.Context,
-	req SimilarSearchRequest,
-) (*SimilarSearchResult, error) {
+	req searchapi.SimilarSearchRequest,
+) (*searchapi.SimilarSearchResult, error) {
 	_, err := s.client.FindSimilarMessages(ctx, daemonclient.SimilarSearchRequest{
 		MessageID:     req.MessageID,
 		Limit:         req.Limit,
@@ -500,7 +502,7 @@ type task4DaemonVisualErrorSearcher struct {
 
 func (s task4DaemonVisualErrorSearcher) SearchVisualAttachments(
 	ctx context.Context,
-	req VisualSearchRequest,
+	req searchapi.VisualSearchRequest,
 ) (*visual.SearchResponse, error) {
 	_, err := s.client.SearchVisualAttachmentsFiltered(ctx, daemonclient.VisualSearchOptions{
 		Text: req.Text, Image: req.Image, Limit: req.Limit, Cursor: req.Cursor,
@@ -778,7 +780,7 @@ func TestMCPDaemonRequestErrorsBecomeSafeToolResults(t *testing.T) {
 
 func TestMCPDaemonBodySearchUnknownCodeStaysPrivate(t *testing.T) {
 	const privateMessage = "daemon-private-body-search-failure"
-	logs := task6CaptureLogs(t)
+	logs := mcptest.CaptureLogs(t)
 	client := task4DaemonErrorClient(
 		t,
 		"/api/v1/search/deep",
@@ -1036,7 +1038,7 @@ func TestMCPInternalErrorIsolationCoversEveryDependencyClass(t *testing.T) {
 			opts: func(failure error) ServeOptions {
 				return ServeOptions{
 					Engine: &querytest.MockEngine{},
-					HybridSearcher: hybridSearcherFunc(func(context.Context, HybridSearchRequest) (*HybridSearchResult, error) {
+					HybridSearcher: mcptest.HybridSearcherFunc(func(context.Context, searchapi.HybridSearchRequest) (*searchapi.HybridSearchResult, error) {
 						return nil, failure
 					}),
 				}
@@ -1049,7 +1051,7 @@ func TestMCPInternalErrorIsolationCoversEveryDependencyClass(t *testing.T) {
 			opts: func(failure error) ServeOptions {
 				return ServeOptions{
 					Engine: &querytest.MockEngine{},
-					SimilarSearcher: similarSearcherFunc(func(context.Context, SimilarSearchRequest) (*SimilarSearchResult, error) {
+					SimilarSearcher: mcptest.SimilarSearcherFunc(func(context.Context, searchapi.SimilarSearchRequest) (*searchapi.SimilarSearchResult, error) {
 						return nil, failure
 					}),
 				}
@@ -1060,10 +1062,10 @@ func TestMCPInternalErrorIsolationCoversEveryDependencyClass(t *testing.T) {
 			tool: ToolFindSimilarMessages,
 			args: map[string]any{"message_id": 1},
 			opts: func(failure error) ServeOptions {
-				cfg := testSimilarVectorConfig()
+				cfg := mcptest.SimilarVectorConfig()
 				return ServeOptions{
 					Engine:    &querytest.MockEngine{},
-					Backend:   &fakeBackend{active: testSimilarActiveGeneration(cfg), loadErr: failure},
+					Backend:   &mcptest.FakeBackend{Active: mcptest.SimilarActiveGeneration(cfg), LoadErr: failure},
 					VectorCfg: cfg,
 				}
 			},
@@ -1141,12 +1143,12 @@ func TestMCPInternalErrorIsolationPreservesSafeControls(t *testing.T) {
 	checks.Equal(true, notFound.Result["isError"])
 	checks.Contains(notFoundRaw, "attachment not found")
 
-	cfg := testSimilarVectorConfig()
+	cfg := mcptest.SimilarVectorConfig()
 	vectorSentinel, vectorRaw := task4RawRequest(
 		t,
 		newMCPHTTPServer(ServeOptions{
 			Engine:    &querytest.MockEngine{},
-			Backend:   &fakeBackend{activeErr: vector.ErrNoActiveGeneration},
+			Backend:   &mcptest.FakeBackend{ActiveErr: vector.ErrNoActiveGeneration},
 			VectorCfg: cfg,
 		}, HTTPOptions{}).Handler,
 		"tools/call",

@@ -30,6 +30,8 @@ import (
 	"go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/mcp/contract"
 	"go.kenn.io/msgvault/internal/mcp/download"
+	"go.kenn.io/msgvault/internal/mcp/mcptest"
+	"go.kenn.io/msgvault/internal/mcp/searchapi"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/msgsegment"
 	"go.kenn.io/msgvault/internal/personscope"
@@ -44,35 +46,11 @@ import (
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
 
-// stubEmbedder is an EmbeddingClient placeholder for tests where the
-// engine never reaches the embed step (e.g. ResolveActiveForFingerprint
-// fails first). Calling Embed signals a test bug.
-type stubEmbedder struct{}
-
-func (stubEmbedder) Embed(_ context.Context, _ []string) ([][]float32, error) {
-	return nil, errors.New("stubEmbedder.Embed should not be called in this test")
-}
-
 type attachmentReaderFunc func(context.Context, string) ([]byte, error)
 
 func (f attachmentReaderFunc) ReadAttachment(ctx context.Context, contentHash string) ([]byte, error) {
 	return f(ctx, contentHash)
 }
-
-type hybridSearcherFunc func(context.Context, HybridSearchRequest) (*HybridSearchResult, error)
-
-func (f hybridSearcherFunc) SearchHybrid(ctx context.Context, req HybridSearchRequest) (*HybridSearchResult, error) {
-	return f(ctx, req)
-}
-
-type similarSearcherFunc func(context.Context, SimilarSearchRequest) (*SimilarSearchResult, error)
-
-func (f similarSearcherFunc) FindSimilar(ctx context.Context, req SimilarSearchRequest) (*SimilarSearchResult, error) {
-	return f(ctx, req)
-}
-
-// toolHandler is the function signature for MCP tool handler methods.
-type toolHandler func(context.Context, contract.Request) (*contract.Result, error)
 
 // Response types for runTool generic calls.
 type statsResponse struct {
@@ -91,14 +69,6 @@ type dataResponse[T any] struct {
 	Data []T `json:"data"`
 }
 
-type paginatedSearchMessages struct {
-	Data     []searchMessageRow `json:"data"`
-	Total    int64              `json:"total"`
-	Returned int                `json:"returned"`
-	Offset   int                `json:"offset"`
-	HasMore  bool               `json:"has_more"`
-}
-
 func withBodySearchContext(
 	message query.MessageSummary,
 	snippets []string,
@@ -107,13 +77,6 @@ func withBodySearchContext(
 	message.BodyContextSnippets = snippets
 	message.BodyContextSnippetsTruncated = truncated
 	return message
-}
-
-type searchMessageRow struct {
-	query.MessageSummary
-
-	Matches          []messageMatch `json:"matches"`
-	MatchesTruncated bool           `json:"matches_truncated"`
 }
 
 type getMessageResp struct {
@@ -128,14 +91,6 @@ type getMessageResp struct {
 	Offset         int             `json:"offset"`
 	HasMore        bool            `json:"has_more"`
 	ConversationID int64           `json:"conversation_id"`
-}
-
-type paginatedInMessageMatches struct {
-	Data     []messageMatch `json:"data"`
-	Total    int64          `json:"total"`
-	Returned int            `json:"returned"`
-	Offset   int            `json:"offset"`
-	HasMore  bool           `json:"has_more"`
 }
 
 type paginatedListMessages struct {
@@ -160,39 +115,6 @@ type listAccountsTrackingEngine struct {
 func (e *listAccountsTrackingEngine) ListAccounts(ctx context.Context) ([]query.AccountInfo, error) {
 	e.listAccountsCalled = true
 	return e.MockEngine.ListAccounts(ctx)
-}
-
-// callToolDirect invokes a handler directly with the given arguments and returns the raw result.
-func callToolDirect(t *testing.T, name string, fn toolHandler, args map[string]any) *contract.Result {
-	t.Helper()
-	req := contract.Request{Arguments: args}
-	result, err := fn(t.Context(), req)
-	require.NoError(t, err, "%s handler returned error", name)
-	return result
-}
-
-func resultText(t *testing.T, r *contract.Result) string {
-	t.Helper()
-	require.NotEmpty(t, r.Text, "empty content")
-	return r.Text
-}
-
-// runTool invokes a handler, asserts no error, and unmarshals the JSON result into T.
-func runTool[T any](t *testing.T, name string, fn toolHandler, args map[string]any) T {
-	t.Helper()
-	r := callToolDirect(t, name, fn, args)
-	require.False(t, r.IsError, "unexpected error: %s", resultText(t, r))
-	var out T
-	require.NoError(t, json.Unmarshal([]byte(resultText(t, r)), &out), "unmarshal failed")
-	return out
-}
-
-// runToolExpectError invokes a handler and asserts it returns an error result.
-func runToolExpectError(t *testing.T, name string, fn toolHandler, args map[string]any) *contract.Result {
-	t.Helper()
-	r := callToolDirect(t, name, fn, args)
-	require.True(t, r.IsError, "expected error result")
-	return r
 }
 
 func TestToolErrorHasNoStructuredOutput(t *testing.T) {
@@ -256,7 +178,7 @@ func TestErrorIsolationMiddlewarePreservesWrappedJSONRPCErrors(t *testing.T) {
 func TestSearchMetadata(t *testing.T) {
 	eng := &querytest.MockEngine{
 		SearchFastResults: []query.MessageSummary{
-			NewMessageSummary(1).WithSubject("Hello").WithFromEmail("alice@example.com").WithSourceConversationID("thread-abc").WithConversationID(99).Build(),
+			mcptest.NewMessageSummary(1).WithSubject("Hello").WithFromEmail("alice@example.com").WithSourceConversationID("thread-abc").WithConversationID(99).Build(),
 		},
 	}
 	h := newTestHandlers(eng)
@@ -264,7 +186,7 @@ func TestSearchMetadata(t *testing.T) {
 	t.Run("valid query", func(t *testing.T) {
 		require := require.New(t)
 		assert := assert.New(t)
-		resp := runTool[paginatedSearchMessages](t, "search_metadata", h.searchMetadata, map[string]any{"query": "from:alice"})
+		resp := mcptest.RunTool[mcptest.PaginatedSearchMessages](t, "search_metadata", h.searchMetadata, map[string]any{"query": "from:alice"})
 		require.Len(resp.Data, 1, "data")
 		assert.Equal("Hello", resp.Data[0].Subject, "subject")
 		assert.Equal("thread-abc", resp.Data[0].SourceConversationID, "SourceConversationID")
@@ -273,7 +195,7 @@ func TestSearchMetadata(t *testing.T) {
 	})
 
 	t.Run("missing query", func(t *testing.T) {
-		runToolExpectError(t, "search_metadata", h.searchMetadata, map[string]any{})
+		mcptest.RunToolExpectError(t, "search_metadata", h.searchMetadata, map[string]any{})
 	})
 
 	t.Run("delegated pagination", func(t *testing.T) {
@@ -304,7 +226,7 @@ func TestSearchMetadata(t *testing.T) {
 				}
 				h := newTestHandlers(eng)
 				h.delegatedOnly = true
-				resp := runTool[searchMetadataResponse](t, "search_metadata", h.searchMetadata, map[string]any{
+				resp := mcptest.RunTool[searchMetadataResponse](t, "search_metadata", h.searchMetadata, map[string]any{
 					"query": "from:alice", "limit": float64(2), "offset": float64(4),
 				})
 				checks.Len(resp.Data, tc.returned)
@@ -333,11 +255,11 @@ func TestSearchMetadata(t *testing.T) {
 				SearchFastWithStatsFunc: func(_ context.Context, q *search.Query, _ string, _ query.MessageFilter, group query.ViewType, _, _ int) (*query.SearchFastResult, error) {
 					assert.Equal(query.ViewNoStats, group)
 					got = q
-					return &query.SearchFastResult{Messages: []query.MessageSummary{NewMessageSummary(1).Build()}, TotalCount: 1}, nil
+					return &query.SearchFastResult{Messages: []query.MessageSummary{mcptest.NewMessageSummary(1).Build()}, TotalCount: 1}, nil
 				},
 			}
 
-			resp := runTool[paginatedSearchMessages](t, "search_metadata", newTestHandlers(eng).searchMetadata, map[string]any{"query": tc.query})
+			resp := mcptest.RunTool[mcptest.PaginatedSearchMessages](t, "search_metadata", newTestHandlers(eng).searchMetadata, map[string]any{"query": tc.query})
 			require.Len(resp.Data, 1, "search_metadata result")
 			require.NotNil(got, "search_metadata must call local metadata search")
 			assert.Equal([]string{"alerts.example.test"}, got.ListIDs, "forwarded List-Id filter")
@@ -346,17 +268,17 @@ func TestSearchMetadata(t *testing.T) {
 	}
 
 	t.Run("parenthesized list syntax rejected", func(t *testing.T) {
-		r := runToolExpectError(t, "search_metadata", h.searchMetadata,
+		r := mcptest.RunToolExpectError(t, "search_metadata", h.searchMetadata,
 			map[string]any{"query": "list:(alerts.example.test)"})
-		assert.Contains(t, resultText(t, r), "parenthesized values are not supported")
+		assert.Contains(t, mcptest.ResultText(t, r), "parenthesized values are not supported")
 	})
 }
 
-type recordingVisualSearcher struct{ request VisualSearchRequest }
+type recordingVisualSearcher struct{ request searchapi.VisualSearchRequest }
 
 func (s *recordingVisualSearcher) SearchVisualAttachments(
 	_ context.Context,
-	request VisualSearchRequest,
+	request searchapi.VisualSearchRequest,
 ) (*visual.SearchResponse, error) {
 	s.request = request
 	return &visual.SearchResponse{Results: []visual.AttachmentSearchResult{}}, nil
@@ -365,7 +287,7 @@ func (s *recordingVisualSearcher) SearchVisualAttachments(
 func TestSearchVisualAttachmentsPreservesSharedPersonScope(t *testing.T) {
 	searcher := &recordingVisualSearcher{}
 	h := &handlers{visualSearcher: searcher}
-	runTool[visual.SearchResponse](t, ToolSearchVisualAttachments, h.searchVisualAttachments, map[string]any{
+	mcptest.RunTool[visual.SearchResponse](t, ToolSearchVisualAttachments, h.searchVisualAttachments, map[string]any{
 		"text": "inspection diagram", "person_id": float64(40),
 		"directions": []any{"to_person", "group"},
 	})
@@ -373,70 +295,47 @@ func TestSearchVisualAttachmentsPreservesSharedPersonScope(t *testing.T) {
 	assert.Equal(t, []personscope.Direction{personscope.ToPerson, personscope.Group}, searcher.request.Directions)
 }
 
-type recordingPersonFileSearcher struct {
-	request PersonFileSearchRequest
-}
-
-func (s *recordingPersonFileSearcher) SearchPersonFiles(
-	_ context.Context,
-	request PersonFileSearchRequest,
-) (generated.PersonFileSearchHTTPResponse, error) {
-	s.request = request
-	filename, mimeType := "inspection.png", "image/png"
-	return generated.PersonFileSearchHTTPResponse{
-		Files: []generated.PersonFileSearchRow{{
-			ID: 17, MessageID: 18, ConversationID: 19, SourceID: 20,
-			SourceIdentifier: "synthetic-source", Filename: &filename, MimeType: &mimeType,
-			PersonProvenance: generated.PersonFileProvenance{
-				ParticipantIds: []int64{4}, Roles: []generated.PersonFileProvenanceRoles{generated.From},
-				Directions: []generated.PersonFileProvenanceDirections{generated.FromPerson},
-			},
-		}},
-		TotalCount: 1, CacheRevision: "synthetic-revision",
-	}, nil
-}
-
 func TestSearchPersonFilesPreservesScopeAndProvenance(t *testing.T) {
 	assertions := assert.New(t)
-	searcher := &recordingPersonFileSearcher{}
+	searcher := &mcptest.RecordingPersonFileSearcher{}
 	h := &handlers{personFileSearcher: searcher}
-	response := runTool[generated.PersonFileSearchHTTPResponse](t, ToolSearchPersonFiles,
+	response := mcptest.RunTool[generated.PersonFileSearchHTTPResponse](t, ToolSearchPersonFiles,
 		h.searchPersonFiles, map[string]any{
 			"person_id": float64(40), "directions": []any{"from_person", "group"},
 			"after": "2026-08-01", "before": "2026-08-20", "filename": "inspection",
 			"mime_families": []any{"image", "pdf"}, "limit": float64(25), "cursor": "opaque",
 		})
 
-	assertions.Equal(int64(40), searcher.request.PersonID)
-	assertions.Equal([]personscope.Direction{personscope.FromPerson, personscope.Group}, searcher.request.Directions)
-	assertions.Equal("2026-08-01", searcher.request.After.Format("2006-01-02"))
-	assertions.Equal("2026-08-20", searcher.request.Before.Format("2006-01-02"))
-	assertions.Equal("inspection", searcher.request.Filename)
-	assertions.Equal([]query.FileMIMEFamily{query.FileMIMEImage, query.FileMIMEPDF}, searcher.request.MIMEFamilies)
-	assertions.Equal(25, searcher.request.Limit)
-	assertions.Equal("opaque", searcher.request.Cursor)
+	assertions.Equal(int64(40), searcher.Request.PersonID)
+	assertions.Equal([]personscope.Direction{personscope.FromPerson, personscope.Group}, searcher.Request.Directions)
+	assertions.Equal("2026-08-01", searcher.Request.After.Format("2006-01-02"))
+	assertions.Equal("2026-08-20", searcher.Request.Before.Format("2006-01-02"))
+	assertions.Equal("inspection", searcher.Request.Filename)
+	assertions.Equal([]query.FileMIMEFamily{query.FileMIMEImage, query.FileMIMEPDF}, searcher.Request.MIMEFamilies)
+	assertions.Equal(25, searcher.Request.Limit)
+	assertions.Equal("opaque", searcher.Request.Cursor)
 	require.Len(t, response.Files, 1)
 	assertions.Equal(int64(18), response.Files[0].MessageID)
 	assertions.Equal([]generated.PersonFileProvenanceRoles{generated.From}, response.Files[0].PersonProvenance.Roles)
 }
 
 func TestSearchPersonFilesRejectsInvalidScopeBeforeDispatch(t *testing.T) {
-	searcher := &recordingPersonFileSearcher{}
+	searcher := &mcptest.RecordingPersonFileSearcher{}
 	h := &handlers{personFileSearcher: searcher}
-	result := runToolExpectError(t, ToolSearchPersonFiles, h.searchPersonFiles, map[string]any{
+	result := mcptest.RunToolExpectError(t, ToolSearchPersonFiles, h.searchPersonFiles, map[string]any{
 		"person_id": float64(40), "directions": []any{"sideways"},
 	})
-	assert.Contains(t, resultText(t, result), "unknown person file direction")
-	assert.Zero(t, searcher.request.PersonID)
+	assert.Contains(t, mcptest.ResultText(t, result), "unknown person file direction")
+	assert.Zero(t, searcher.Request.PersonID)
 }
 
 func TestSearchPersonFilesPreservesOmittedDirectionDefault(t *testing.T) {
-	searcher := &recordingPersonFileSearcher{}
+	searcher := &mcptest.RecordingPersonFileSearcher{}
 	h := &handlers{personFileSearcher: searcher}
-	runTool[generated.PersonFileSearchHTTPResponse](t, ToolSearchPersonFiles,
+	mcptest.RunTool[generated.PersonFileSearchHTTPResponse](t, ToolSearchPersonFiles,
 		h.searchPersonFiles, map[string]any{"person_id": float64(40)})
 
-	assert.Nil(t, searcher.request.Directions,
+	assert.Nil(t, searcher.Request.Directions,
 		"an omitted direction must let the metadata route include unclassified roster rows")
 }
 
@@ -464,21 +363,21 @@ func TestSearchRejectsInvalidQueryBeforeDispatch(t *testing.T) {
 				h := &handlers{engine: engine}
 				toolName := "search_message_bodies"
 				handler := h.searchMessageBodies
-				var localBackend *fakeBackend
+				var localBackend *mcptest.FakeBackend
 				args := map[string]any{
 					"query":   queryCase.text,
 					"account": "alice@example.com",
 				}
 				switch path {
 				case "local hybrid":
-					localBackend = &fakeBackend{}
+					localBackend = &mcptest.FakeBackend{}
 					h = newHybridHandlersForErrorTest(localBackend)
 					h.engine = engine
 					args["mode"] = searchModeHybrid
 					toolName = "semantic_search_messages"
 					handler = h.semanticSearchMessages
 				case "daemon hybrid":
-					h.hybridSearcher = hybridSearcherFunc(func(context.Context, HybridSearchRequest) (*HybridSearchResult, error) {
+					h.hybridSearcher = mcptest.HybridSearcherFunc(func(context.Context, searchapi.HybridSearchRequest) (*searchapi.HybridSearchResult, error) {
 						backendCalled = true
 						return nil, errors.New("unexpected daemon hybrid search")
 					})
@@ -487,16 +386,16 @@ func TestSearchRejectsInvalidQueryBeforeDispatch(t *testing.T) {
 					handler = h.semanticSearchMessages
 				}
 
-				result := runToolExpectError(t, toolName, handler, args)
-				text := resultText(t, result)
+				result := mcptest.RunToolExpectError(t, toolName, handler, args)
+				text := mcptest.ResultText(t, result)
 				for _, want := range queryCase.want {
 					assert.Contains(text, want)
 				}
 				assert.False(engine.listAccountsCalled, "invalid query must not resolve account filters")
 				assert.False(backendCalled, "invalid query must not reach metadata or daemon search")
 				if localBackend != nil {
-					assert.Zero(localBackend.activeCalls, "invalid query must not resolve a vector generation")
-					assert.Zero(localBackend.fusedCalls, "invalid query must not run local hybrid search")
+					assert.Zero(localBackend.ActiveCalls, "invalid query must not resolve a vector generation")
+					assert.Zero(localBackend.FusedCalls, "invalid query must not run local hybrid search")
 				}
 			})
 		}
@@ -511,17 +410,17 @@ func TestSearchMetadata_MetadataOnly(t *testing.T) {
 
 	eng := &querytest.MockEngine{
 		SearchFastResults: []query.MessageSummary{
-			NewMessageSummary(3).WithSubject("Fast only").Build(),
+			mcptest.NewMessageSummary(3).WithSubject("Fast only").Build(),
 		},
 		// SearchResults would be returned by FTS body search — we set it to
 		// confirm search_metadata never touches it.
 		SearchResults: []query.MessageSummary{
-			NewMessageSummary(2).WithSubject("Body match").WithFromEmail("bob@example.com").Build(),
+			mcptest.NewMessageSummary(2).WithSubject("Body match").WithFromEmail("bob@example.com").Build(),
 		},
 	}
 	h := newTestHandlers(eng)
 
-	resp := runTool[paginatedSearchMessages](t, "search_metadata", h.searchMetadata, map[string]any{"query": "important meeting notes"})
+	resp := mcptest.RunTool[mcptest.PaginatedSearchMessages](t, "search_metadata", h.searchMetadata, map[string]any{"query": "important meeting notes"})
 	require.Len(resp.Data, 1, "metadata-only results")
 	// Must return the fast result (ID 3), not the FTS result (ID 2).
 	assert.Equal(int64(3), resp.Data[0].ID, "metadata result ID")
@@ -542,12 +441,12 @@ func TestSearchMetadata_NonPositiveLimitUsesDefault(t *testing.T) {
 					assert.Equal(query.ViewNoStats, group)
 					assert.Equal(defaultSearchLimit+1, gotLimit, "limit")
 					assert.Equal(0, offset, "offset")
-					return &query.SearchFastResult{Messages: []query.MessageSummary{NewMessageSummary(1).WithSubject("Hello").Build()}, TotalCount: 1}, nil
+					return &query.SearchFastResult{Messages: []query.MessageSummary{mcptest.NewMessageSummary(1).WithSubject("Hello").Build()}, TotalCount: 1}, nil
 				},
 			}
 			h := newTestHandlers(eng)
 
-			resp := runTool[paginatedSearchMessages](t, "search_metadata", h.searchMetadata, map[string]any{
+			resp := mcptest.RunTool[mcptest.PaginatedSearchMessages](t, "search_metadata", h.searchMetadata, map[string]any{
 				"query": "hello",
 				"limit": tt.limit,
 			})
@@ -560,12 +459,12 @@ func TestSearchMetadata_NonPositiveLimitUsesDefault(t *testing.T) {
 func TestSearchMessagesCompatibilityDispatchesMetadata(t *testing.T) {
 	eng := &querytest.MockEngine{
 		SearchFastResults: []query.MessageSummary{
-			NewMessageSummary(3).WithSubject("legacy metadata result").Build(),
+			mcptest.NewMessageSummary(3).WithSubject("legacy metadata result").Build(),
 		},
 	}
 	h := newTestHandlers(eng)
 
-	resp := runTool[paginatedSearchMessages](t, "search_messages", h.searchMessages, map[string]any{"query": "meeting"})
+	resp := mcptest.RunTool[mcptest.PaginatedSearchMessages](t, "search_messages", h.searchMessages, map[string]any{"query": "meeting"})
 	require.Len(t, resp.Data, 1)
 	assert.Equal(t, int64(3), resp.Data[0].ID)
 	assert.Equal(t, int64(1), resp.Total)
@@ -575,14 +474,14 @@ func TestSearchMessagesCompatibilityDispatchesSemanticMode(t *testing.T) {
 	called := false
 	h := &handlers{
 		engine: &querytest.MockEngine{},
-		hybridSearcher: hybridSearcherFunc(func(_ context.Context, req HybridSearchRequest) (*HybridSearchResult, error) {
+		hybridSearcher: mcptest.HybridSearcherFunc(func(_ context.Context, req searchapi.HybridSearchRequest) (*searchapi.HybridSearchResult, error) {
 			called = true
 			assert.Equal(t, searchModeHybrid, req.Mode)
-			return &HybridSearchResult{Generation: HybridGeneration{State: "active"}}, nil
+			return &searchapi.HybridSearchResult{Generation: searchapi.HybridGeneration{State: "active"}}, nil
 		}),
 	}
 
-	resp := runTool[searchMessageBodiesResponse](t, "search_messages", h.searchMessages, map[string]any{
+	resp := mcptest.RunTool[searchMessageBodiesResponse](t, "search_messages", h.searchMessages, map[string]any{
 		"query": "semantic terms",
 		"mode":  searchModeHybrid,
 	})
@@ -597,19 +496,19 @@ func TestSearchMessageBodies(t *testing.T) {
 		SearchFunc: func(context.Context, *search.Query, int, int) ([]query.MessageSummary, error) {
 			genericCalled = true
 			return []query.MessageSummary{
-				NewMessageSummary(99).WithSubject("Generic false positive").Build(),
+				mcptest.NewMessageSummary(99).WithSubject("Generic false positive").Build(),
 			}, nil
 		},
 		SearchMessageBodiesFunc: func(context.Context, *search.Query, int, int) ([]query.MessageSummary, error) {
 			return []query.MessageSummary{
 				withBodySearchContext(
-					NewMessageSummary(2).WithSubject("Body match").WithFromEmail("bob@example.com").Build(),
+					mcptest.NewMessageSummary(2).WithSubject("Body match").WithFromEmail("bob@example.com").Build(),
 					[]string{"The resistor value should be 5.1k ohms."}, false,
 				),
 			}, nil
 		},
 		Messages: map[int64]*query.MessageDetail{
-			2: NewMessageDetail(2).WithBodyText("The resistor value should be 5.1k ohms.").BuildPtr(),
+			2: mcptest.NewMessageDetail(2).WithBodyText("The resistor value should be 5.1k ohms.").BuildPtr(),
 		},
 	}
 	h := newTestHandlers(eng)
@@ -617,7 +516,7 @@ func TestSearchMessageBodies(t *testing.T) {
 	t.Run("returns FTS results with matches", func(t *testing.T) {
 		require := require.New(t)
 		assert := assert.New(t)
-		resp := runTool[paginatedSearchMessages](t, "search_message_bodies", h.searchMessageBodies, map[string]any{"query": "5.1k ohms"})
+		resp := mcptest.RunTool[mcptest.PaginatedSearchMessages](t, "search_message_bodies", h.searchMessageBodies, map[string]any{"query": "5.1k ohms"})
 		require.Len(resp.Data, 1, "data")
 		assert.Equal(int64(2), resp.Data[0].ID)
 		require.NotEmpty(resp.Data[0].Matches, "matches")
@@ -636,21 +535,21 @@ func TestSearchMessageBodies(t *testing.T) {
 		eng := &querytest.MockEngine{
 			SearchMessageBodiesFunc: func(context.Context, *search.Query, int, int) ([]query.MessageSummary, error) {
 				return []query.MessageSummary{withBodySearchContext(
-					NewMessageSummary(3).WithSubject("Many hits").Build(),
+					mcptest.NewMessageSummary(3).WithSubject("Many hits").Build(),
 					snippets, false,
 				)}, nil
 			},
 		}
 		h := newTestHandlers(eng)
-		resp := runTool[paginatedSearchMessages](t, "search_message_bodies", h.searchMessageBodies, map[string]any{"query": "needle"})
+		resp := mcptest.RunTool[mcptest.PaginatedSearchMessages](t, "search_message_bodies", h.searchMessageBodies, map[string]any{"query": "needle"})
 		require.Len(resp.Data, 1)
 		assert.Len(resp.Data[0].Matches, maxContextSnippets)
 		assert.True(resp.Data[0].MatchesTruncated)
 	})
 
 	t.Run("requires free-text term", func(t *testing.T) {
-		r := runToolExpectError(t, "search_message_bodies", h.searchMessageBodies, map[string]any{"query": "from:alice"})
-		txt := resultText(t, r)
+		r := mcptest.RunToolExpectError(t, "search_message_bodies", h.searchMessageBodies, map[string]any{"query": "from:alice"})
+		txt := mcptest.ResultText(t, r)
 		assert := assert.New(t)
 		assert.Contains(txt, "free-text term")
 		assert.Contains(txt, "metadata filters")
@@ -678,10 +577,10 @@ func TestSearchMessageBodies(t *testing.T) {
 						},
 					},
 				}
-				r := runToolExpectError(t, "search_message_bodies",
+				r := mcptest.RunToolExpectError(t, "search_message_bodies",
 					newTestHandlers(invalid).searchMessageBodies,
 					map[string]any{"query": tc.query, "account": "alice@example.com"})
-				txt := resultText(t, r)
+				txt := mcptest.ResultText(t, r)
 				assert.Contains(txt, "invalid value")
 				assert.Contains(txt, tc.op)
 				assert.False(invalid.listAccountsCalled, "invalid query must not resolve account filters")
@@ -691,7 +590,7 @@ func TestSearchMessageBodies(t *testing.T) {
 	})
 
 	t.Run("missing query", func(t *testing.T) {
-		runToolExpectError(t, "search_message_bodies", h.searchMessageBodies, map[string]any{})
+		mcptest.RunToolExpectError(t, "search_message_bodies", h.searchMessageBodies, map[string]any{})
 	})
 
 	t.Run("fails when a hit cannot provide body context", func(t *testing.T) {
@@ -704,9 +603,9 @@ func TestSearchMessageBodies(t *testing.T) {
 			},
 		}
 		brokenHandlers := newTestHandlers(broken)
-		r := runToolExpectError(t, "search_message_bodies", brokenHandlers.searchMessageBodies,
+		r := mcptest.RunToolExpectError(t, "search_message_bodies", brokenHandlers.searchMessageBodies,
 			map[string]any{"query": "needle"})
-		assert.Contains(t, resultText(t, r), "body context")
+		assert.Contains(t, mcptest.ResultText(t, r), "body context")
 	})
 
 	t.Run("forwards bounded fallback context from the search backend", func(t *testing.T) {
@@ -724,7 +623,7 @@ func TestSearchMessageBodies(t *testing.T) {
 				return nil, errors.New("GetMessage must not be called for backend-provided snippets")
 			},
 		}
-		resp := runTool[paginatedSearchMessages](t, "search_message_bodies",
+		resp := mcptest.RunTool[mcptest.PaginatedSearchMessages](t, "search_message_bodies",
 			newTestHandlers(fallback).searchMessageBodies, map[string]any{"query": "mismatchneedle"})
 		require.Len(resp.Data, 1, "fallback hit")
 		require.Len(resp.Data[0].Matches, 1, "fallback context")
@@ -746,7 +645,7 @@ func TestSearchMessageBodies(t *testing.T) {
 				)}, nil
 			},
 		}
-		resp := runTool[paginatedSearchMessages](t, "search_message_bodies",
+		resp := mcptest.RunTool[mcptest.PaginatedSearchMessages](t, "search_message_bodies",
 			newTestHandlers(dense).searchMessageBodies, map[string]any{"query": "a"})
 		require.Len(resp.Data, 1, "dense-match hit")
 		require.NotEmpty(resp.Data[0].Matches, "dense-match context")
@@ -762,17 +661,17 @@ func TestSearchMessageBodies(t *testing.T) {
 				return []query.MessageSummary{{ID: 79, Subject: "missing context"}}, nil
 			},
 		}
-		r := runToolExpectError(t, "search_message_bodies",
+		r := mcptest.RunToolExpectError(t, "search_message_bodies",
 			newTestHandlers(empty).searchMessageBodies, map[string]any{"query": "needle"})
-		assert.Contains(t, resultText(t, r), "returned no context")
+		assert.Contains(t, mcptest.ResultText(t, r), "returned no context")
 	})
 
 	t.Run("fails closed when capability is unavailable", func(t *testing.T) {
 		withoutCapability := struct{ query.Engine }{Engine: &querytest.MockEngine{}}
 		unsupportedHandlers := newTestHandlers(withoutCapability)
-		r := runToolExpectError(t, "search_message_bodies", unsupportedHandlers.searchMessageBodies,
+		r := mcptest.RunToolExpectError(t, "search_message_bodies", unsupportedHandlers.searchMessageBodies,
 			map[string]any{"query": "needle"})
-		assert.Contains(t, resultText(t, r), "does not support exact body-only search")
+		assert.Contains(t, mcptest.ResultText(t, r), "does not support exact body-only search")
 	})
 }
 
@@ -796,16 +695,16 @@ func TestSearchTools_RealEngineScopeIsolation(t *testing.T) {
 	}
 	h := newTestHandlers(engine)
 
-	metadata := runTool[paginatedSearchMessages](t, "search_metadata", h.searchMetadata,
+	metadata := mcptest.RunTool[mcptest.PaginatedSearchMessages](t, "search_metadata", h.searchMetadata,
 		map[string]any{"query": "bodyonlyterm"})
 	assert.Empty(metadata.Data, "body-only term must not cross into metadata search")
 	assert.Equal(int64(0), metadata.Total, "metadata count")
 
-	bodyMetadata := runTool[paginatedSearchMessages](t, "search_message_bodies", h.searchMessageBodies,
+	bodyMetadata := mcptest.RunTool[mcptest.PaginatedSearchMessages](t, "search_message_bodies", h.searchMessageBodies,
 		map[string]any{"query": "metadataonlyterm"})
 	assert.Empty(bodyMetadata.Data, "metadata-only term must not cross into body search")
 
-	body := runTool[paginatedSearchMessages](t, "search_message_bodies", h.searchMessageBodies,
+	body := mcptest.RunTool[mcptest.PaginatedSearchMessages](t, "search_message_bodies", h.searchMessageBodies,
 		map[string]any{"query": "bodyonlyterm"})
 	require.Len(body.Data, 1, "body hit")
 	assert.Equal(messageID, body.Data[0].ID, "body hit ID")
@@ -894,7 +793,7 @@ func TestSearchMessageBodies_RealEngineFTSNormalizedContext(t *testing.T) {
 				engine = query.NewEngineWithDialect(f.Store.DB(), query.PostgreSQLQueryDialect{})
 			}
 			h := newTestHandlers(engine)
-			resp := runTool[paginatedSearchMessages](t, "search_message_bodies", h.searchMessageBodies,
+			resp := mcptest.RunTool[mcptest.PaginatedSearchMessages](t, "search_message_bodies", h.searchMessageBodies,
 				map[string]any{"query": tc.query})
 
 			require.Len(resp.Data, 1, "body hit")
@@ -927,7 +826,7 @@ func TestSearchMessageBodies_ContextIgnoresFullFoldExpansionLookalikes(t *testin
 	require.NoError(err, "BackfillFTS")
 
 	engine := query.NewEngine(f.Store.DB(), f.Store.IsPostgreSQL())
-	resp := runTool[paginatedSearchMessages](t, "search_message_bodies",
+	resp := mcptest.RunTool[mcptest.PaginatedSearchMessages](t, "search_message_bodies",
 		newTestHandlers(engine).searchMessageBodies, map[string]any{"query": "strasse"})
 	require.Len(resp.Data, 1, "body hit")
 	assert.Equal(messageID, resp.Data[0].ID, "body hit ID")
@@ -975,7 +874,7 @@ func TestSearchMessageBodies_SQLiteContextPreservesUnicode61Diacritics(t *testin
 			require.NoError(err, "BackfillFTS")
 
 			engine := query.NewEngine(f.Store.DB(), false)
-			resp := runTool[paginatedSearchMessages](t, "search_message_bodies",
+			resp := mcptest.RunTool[mcptest.PaginatedSearchMessages](t, "search_message_bodies",
 				newTestHandlers(engine).searchMessageBodies, map[string]any{"query": tc.query})
 			require.Len(resp.Data, 1, "body hit")
 			assert.Equal(messageID, resp.Data[0].ID, "body hit ID")
@@ -1010,7 +909,7 @@ func TestSearchMessageBodies_PhraseContextSurvivesSnippetCap(t *testing.T) {
 	require.NoError(err, "BackfillFTS")
 
 	engine := query.NewEngine(f.Store.DB(), f.Store.IsPostgreSQL())
-	resp := runTool[paginatedSearchMessages](t, "search_message_bodies",
+	resp := mcptest.RunTool[mcptest.PaginatedSearchMessages](t, "search_message_bodies",
 		newTestHandlers(engine).searchMessageBodies, map[string]any{"query": `"alpha beta"`})
 	require.Len(resp.Data, 1, "phrase hit")
 	assert.Equal(messageID, resp.Data[0].ID, "phrase hit ID")
@@ -1039,7 +938,7 @@ func TestSearchMessageBodies_WidePhrasePreservesMatchedEndpoint(t *testing.T) {
 	_, err := f.Store.BackfillFTS(nil)
 	require.NoError(err, "BackfillFTS")
 
-	response := runTool[paginatedSearchMessages](t, "search_message_bodies",
+	response := mcptest.RunTool[mcptest.PaginatedSearchMessages](t, "search_message_bodies",
 		newTestHandlers(query.NewEngine(f.Store.DB(), f.Store.IsPostgreSQL())).searchMessageBodies,
 		map[string]any{"query": `"alpha beta"`})
 	require.Len(response.Data, 1, "wide phrase hit")
@@ -1096,7 +995,7 @@ func TestSearchMessageBodies_LongBodyOutsideContextBudgetIsExplicitlyTruncated(t
 	_, err := f.Store.BackfillFTS(nil)
 	require.NoError(err, "BackfillFTS")
 
-	response := runTool[paginatedSearchMessages](t, "search_message_bodies",
+	response := mcptest.RunTool[mcptest.PaginatedSearchMessages](t, "search_message_bodies",
 		newTestHandlers(query.NewEngine(f.Store.DB(), false)).searchMessageBodies,
 		map[string]any{"query": "needle"})
 	require.Len(response.Data, 1, "body hit")
@@ -1124,7 +1023,7 @@ func TestSearchMessageBodies_SQLiteOversizedLexemeDoesNotEscapeContextBudget(t *
 	_, err := f.Store.BackfillFTS(nil)
 	require.NoError(err, "BackfillFTS")
 
-	response := runTool[paginatedSearchMessages](t, "search_message_bodies",
+	response := mcptest.RunTool[mcptest.PaginatedSearchMessages](t, "search_message_bodies",
 		newTestHandlers(query.NewEngine(f.Store.DB(), false)).searchMessageBodies,
 		map[string]any{"query": "a"})
 	require.Len(response.Data, 1, "body hit")
@@ -1148,7 +1047,7 @@ func TestSearchMessageBodies_DenseNativeMarkersStayBounded(t *testing.T) {
 	_, err := f.Store.BackfillFTS(nil)
 	require.NoError(err, "BackfillFTS")
 
-	response := runTool[paginatedSearchMessages](t, "search_message_bodies",
+	response := mcptest.RunTool[mcptest.PaginatedSearchMessages](t, "search_message_bodies",
 		newTestHandlers(query.NewEngine(f.Store.DB(), f.Store.IsPostgreSQL())).searchMessageBodies,
 		map[string]any{"query": "a"})
 	require.Len(response.Data, 1, "dense body hit")
@@ -1165,11 +1064,11 @@ func TestSearchMessageBodies_HybridModeNotConfigured(t *testing.T) {
 	// mode=hybrid (and mode=vector) with a vector_not_enabled error.
 	h := newTestHandlers(&querytest.MockEngine{})
 
-	r := runToolExpectError(t, "semantic_search_messages", h.semanticSearchMessages, map[string]any{
+	r := mcptest.RunToolExpectError(t, "semantic_search_messages", h.semanticSearchMessages, map[string]any{
 		"query": "meeting notes",
 		"mode":  searchModeHybrid,
 	})
-	txt := resultText(t, r)
+	txt := mcptest.ResultText(t, r)
 	assert.Contains(t, txt, "vector_not_enabled", "expected 'vector_not_enabled' error, got: %s")
 }
 
@@ -1180,10 +1079,10 @@ func TestSearchMessageBodies_HybridModeNotConfigured(t *testing.T) {
 func TestSemanticSearchMessages_DefaultsToHybrid(t *testing.T) {
 	h := newTestHandlers(&querytest.MockEngine{})
 
-	r := runToolExpectError(t, "semantic_search_messages", h.semanticSearchMessages, map[string]any{
+	r := mcptest.RunToolExpectError(t, "semantic_search_messages", h.semanticSearchMessages, map[string]any{
 		"query": "meeting notes",
 	})
-	txt := resultText(t, r)
+	txt := mcptest.ResultText(t, r)
 	assert.Contains(t, txt, "vector_not_enabled",
 		"no-mode semantic search must default to hybrid and require vector, got: %s", txt)
 }
@@ -1194,11 +1093,11 @@ func TestSearchMessageBodies_RejectsVectorHybridMode(t *testing.T) {
 	h := newTestHandlers(&querytest.MockEngine{})
 
 	for _, mode := range []string{searchModeVector, searchModeHybrid} {
-		r := runToolExpectError(t, "search_message_bodies", h.searchMessageBodies, map[string]any{
+		r := mcptest.RunToolExpectError(t, "search_message_bodies", h.searchMessageBodies, map[string]any{
 			"query": "notes",
 			"mode":  mode,
 		})
-		txt := resultText(t, r)
+		txt := mcptest.ResultText(t, r)
 		assert.Contains(t, txt, "keyword-only", "mode=%s should be rejected as keyword-only, got: %s", mode, txt)
 		assert.Contains(t, txt, "semantic_search_messages", "rejection should point to semantic tool, got: %s", txt)
 	}
@@ -1208,38 +1107,38 @@ func TestSearchMessageBodies_HybridUsesDaemonSearcher(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		require := require.New(t)
 		assert := assert.New(t)
-		var gotReq HybridSearchRequest
+		var gotReq searchapi.HybridSearchRequest
 		rrf := 0.42
 		engine := &querytest.MockEngine{
 			Accounts: []query.AccountInfo{{ID: 1, Identifier: "alice@example.com"}},
 			GetMessageSummariesByIDsFunc: func(_ context.Context, ids []int64) ([]query.MessageSummary, error) {
 				assert.Equal([]int64{102}, ids, "hydrated ids")
 				return []query.MessageSummary{
-					NewMessageSummary(102).WithSubject("Second").Build(),
+					mcptest.NewMessageSummary(102).WithSubject("Second").Build(),
 				}, nil
 			},
 		}
 		h := &handlers{
 			engine: engine,
-			hybridSearcher: hybridSearcherFunc(func(_ context.Context, req HybridSearchRequest) (*HybridSearchResult, error) {
+			hybridSearcher: mcptest.HybridSearcherFunc(func(_ context.Context, req searchapi.HybridSearchRequest) (*searchapi.HybridSearchResult, error) {
 				gotReq = req
-				return &HybridSearchResult{
-					Hits: []HybridSearchHit{
+				return &searchapi.HybridSearchResult{
+					Hits: []searchapi.HybridSearchHit{
 						{
 							ID: 102, RRFScore: &rrf, SubjectBoosted: true,
-							Matches: []HybridSearchMatch{{Snippet: "quarterly plan", Score: 0.88}},
+							Matches: []searchapi.HybridSearchMatch{{Snippet: "quarterly plan", Score: 0.88}},
 						},
 					},
 					HasMore:       true,
 					PoolSaturated: true,
 					Accelerator:   "vec1_ivf_opq",
 					TookMS:        12,
-					Timings: HybridSearchTimings{
+					Timings: searchapi.HybridSearchTimings{
 						QueryEmbeddingMS: 2,
 						RetrievalMS:      7,
 						HydrationMS:      3,
 					},
-					Generation: hybridGenerationSummary{
+					Generation: searchapi.HybridGeneration{
 						ID:          7,
 						Model:       "fake",
 						Dimension:   4,
@@ -1250,7 +1149,7 @@ func TestSearchMessageBodies_HybridUsesDaemonSearcher(t *testing.T) {
 			}),
 		}
 
-		resp := runTool[searchMessageBodiesResponse](t, "semantic_search_messages", h.semanticSearchMessages, map[string]any{
+		resp := mcptest.RunTool[searchMessageBodiesResponse](t, "semantic_search_messages", h.semanticSearchMessages, map[string]any{
 			"query":     "quarterly plan",
 			"mode":      searchModeHybrid,
 			"account":   "alice@example.com",
@@ -1281,7 +1180,7 @@ func TestSearchMessageBodies_HybridUsesDaemonSearcher(t *testing.T) {
 		assert.InDelta(0.88, *resp.Data[0].Matches[0].Score, 0.001, "match score")
 		assert.Equal(int64(7), resp.Generation.ID, "generation")
 		assert.Equal(int64(12), resp.TookMS, "total timing")
-		assert.Equal(HybridSearchTimings{
+		assert.Equal(searchapi.HybridSearchTimings{
 			QueryEmbeddingMS: 2,
 			RetrievalMS:      7,
 			HydrationMS:      3,
@@ -1297,32 +1196,32 @@ func TestSearchMessageBodies_HybridViaSearcherAccumulatesLocalTimings(t *testing
 				GetMessageSummariesByIDsFunc: func(_ context.Context, ids []int64) ([]query.MessageSummary, error) {
 					synctest.Sleep(9 * time.Millisecond)
 					return []query.MessageSummary{
-						NewMessageSummary(ids[0]).WithSubject("Hydrated").Build(),
+						mcptest.NewMessageSummary(ids[0]).WithSubject("Hydrated").Build(),
 					}, nil
 				},
 			},
-			hybridSearcher: hybridSearcherFunc(func(_ context.Context, _ HybridSearchRequest) (*HybridSearchResult, error) {
+			hybridSearcher: mcptest.HybridSearcherFunc(func(_ context.Context, _ searchapi.HybridSearchRequest) (*searchapi.HybridSearchResult, error) {
 				synctest.Sleep(5 * time.Millisecond)
-				return &HybridSearchResult{
-					Hits:   []HybridSearchHit{{ID: 102}},
+				return &searchapi.HybridSearchResult{
+					Hits:   []searchapi.HybridSearchHit{{ID: 102}},
 					TookMS: 12,
-					Timings: HybridSearchTimings{
+					Timings: searchapi.HybridSearchTimings{
 						QueryEmbeddingMS: 2,
 						RetrievalMS:      7,
 						HydrationMS:      3,
 					},
-					Generation: hybridGenerationSummary{ID: 7, State: "active"},
+					Generation: searchapi.HybridGeneration{ID: 7, State: "active"},
 				}, nil
 			}),
 		}
 
-		resp := runTool[searchMessageBodiesResponse](t, "semantic_search_messages", h.semanticSearchMessages, map[string]any{
+		resp := mcptest.RunTool[searchMessageBodiesResponse](t, "semantic_search_messages", h.semanticSearchMessages, map[string]any{
 			"query": "quarterly plan",
 			"mode":  searchModeHybrid,
 		})
 
 		assert.Equal(int64(14), resp.TookMS, "total timing reflects local elapsed time")
-		assert.Equal(HybridSearchTimings{
+		assert.Equal(searchapi.HybridSearchTimings{
 			QueryEmbeddingMS:   2,
 			RetrievalMS:        7,
 			HydrationMS:        12,
@@ -1335,18 +1234,18 @@ func TestSemanticSearchMessages_DaemonIndexStaleKeepsRebuildAdvice(t *testing.T)
 	const advice = "the vector index does not match configured embedding settings; run `msgvault embeddings build --full-rebuild`"
 	h := &handlers{
 		engine: &querytest.MockEngine{},
-		hybridSearcher: hybridSearcherFunc(func(context.Context, HybridSearchRequest) (*HybridSearchResult, error) {
+		hybridSearcher: mcptest.HybridSearcherFunc(func(context.Context, searchapi.HybridSearchRequest) (*searchapi.HybridSearchResult, error) {
 			return nil, fmt.Errorf("search daemon: %w", &daemonclient.APIError{
 				Status: http.StatusServiceUnavailable, Code: "index_stale", Message: advice,
 			})
 		}),
 	}
 
-	r := runToolExpectError(t, "semantic_search_messages", h.semanticSearchMessages, map[string]any{
+	r := mcptest.RunToolExpectError(t, "semantic_search_messages", h.semanticSearchMessages, map[string]any{
 		"query": "semantic terms",
 		"mode":  searchModeHybrid,
 	})
-	text := resultText(t, r)
+	text := mcptest.ResultText(t, r)
 	assert.Equal(t, "index_stale: "+advice, text)
 	assert.NotContains(t, text, "restart that daemon")
 }
@@ -1355,17 +1254,17 @@ func TestSearchMessageBodies_HybridDaemonFilterOnlyGuidance(t *testing.T) {
 	searcherCalled := false
 	h := &handlers{
 		engine: &querytest.MockEngine{},
-		hybridSearcher: hybridSearcherFunc(func(context.Context, HybridSearchRequest) (*HybridSearchResult, error) {
+		hybridSearcher: mcptest.HybridSearcherFunc(func(context.Context, searchapi.HybridSearchRequest) (*searchapi.HybridSearchResult, error) {
 			searcherCalled = true
 			return nil, errors.New("unexpected hybrid search")
 		}),
 	}
 
-	r := runToolExpectError(t, "semantic_search_messages", h.semanticSearchMessages, map[string]any{
+	r := mcptest.RunToolExpectError(t, "semantic_search_messages", h.semanticSearchMessages, map[string]any{
 		"query": "from:alice@example.com",
 		"mode":  searchModeHybrid,
 	})
-	text := resultText(t, r)
+	text := mcptest.ResultText(t, r)
 	assert.Contains(t, text, "search_metadata", "filter-only guidance")
 	assert.NotContains(t, text, "mode=fts", "mode=fts is not a valid mode for search_message_bodies")
 	assert.False(t, searcherCalled, "filter-only query must fail before remote search")
@@ -1376,30 +1275,30 @@ func TestSearchMessageBodies_HybridResponseIncludesPhaseTimings(t *testing.T) {
 	require := require.New(t)
 	h := &handlers{
 		engine: &querytest.MockEngine{},
-		hybridSearcher: hybridSearcherFunc(func(context.Context, HybridSearchRequest) (*HybridSearchResult, error) {
-			return &HybridSearchResult{Generation: HybridGeneration{State: "active"}}, nil
+		hybridSearcher: mcptest.HybridSearcherFunc(func(context.Context, searchapi.HybridSearchRequest) (*searchapi.HybridSearchResult, error) {
+			return &searchapi.HybridSearchResult{Generation: searchapi.HybridGeneration{State: "active"}}, nil
 		}),
 	}
 
-	result := callToolDirect(t, "semantic_search_messages", h.semanticSearchMessages, map[string]any{
+	result := mcptest.CallToolDirect(t, "semantic_search_messages", h.semanticSearchMessages, map[string]any{
 		"query": "semantic terms",
 		"mode":  searchModeHybrid,
 	})
-	require.False(result.IsError, "unexpected error: %s", resultText(t, result))
+	require.False(result.IsError, "unexpected error: %s", mcptest.ResultText(t, result))
 	var payload map[string]json.RawMessage
-	require.NoError(json.Unmarshal([]byte(resultText(t, result)), &payload))
+	require.NoError(json.Unmarshal([]byte(mcptest.ResultText(t, result)), &payload))
 	assert.Contains(payload, "took_ms")
 	assert.Contains(payload, "timings")
 }
 
 func TestAttachVectorChunkMatches_HTMLOnlyUsesEmbeddingCorpus(t *testing.T) {
 	const messageID = int64(42)
-	backend := &fakeBackend{chunkHits: map[int64][]vector.ChunkHit{
+	backend := &mcptest.FakeBackend{ChunkHits: map[int64][]vector.ChunkHit{
 		messageID: {{ChunkCharStart: 0, ChunkCharEnd: len("semantic needle"), Score: 0.9}},
 	}}
 	h := &handlers{
 		engine: &querytest.MockEngine{Messages: map[int64]*query.MessageDetail{
-			messageID: NewMessageDetail(messageID).
+			messageID: mcptest.NewMessageDetail(messageID).
 				WithSubject("").
 				WithBodyText("").
 				WithBodyHTML("<p>semantic <strong>needle</strong></p>").BuildPtr(),
@@ -1420,7 +1319,7 @@ func TestAttachVectorChunkMatches_HTMLOnlyUsesEmbeddingCorpus(t *testing.T) {
 // sentinel-error translation. mainDB is nil because the test query has
 // no operators, so BuildFilter never touches it.
 func newHybridHandlersForErrorTest(backend vector.Backend) *handlers {
-	engine := hybrid.NewEngine(backend, nil, stubEmbedder{}, hybrid.Config{
+	engine := hybrid.NewEngine(backend, nil, mcptest.StubEmbedder{}, hybrid.Config{
 		ExpectedFingerprint: "nomic-embed:768",
 		RRFK:                60,
 		KPerSignal:          10,
@@ -1443,16 +1342,16 @@ func TestSearchMessageBodies_HybridErrIndexBuilding(t *testing.T) {
 	}
 	// activeErr drives ResolveActiveForFingerprint to consult the
 	// building generation; with one present the result is ErrIndexBuilding.
-	h := newHybridHandlersForErrorTest(&fakeBackend{
-		activeErr: vector.ErrNoActiveGeneration,
-		building:  building,
+	h := newHybridHandlersForErrorTest(&mcptest.FakeBackend{
+		ActiveErr: vector.ErrNoActiveGeneration,
+		Building:  building,
 	})
 
-	r := runToolExpectError(t, "semantic_search_messages", h.semanticSearchMessages, map[string]any{
+	r := mcptest.RunToolExpectError(t, "semantic_search_messages", h.semanticSearchMessages, map[string]any{
 		"query": "anything",
 		"mode":  searchModeHybrid,
 	})
-	txt := resultText(t, r)
+	txt := mcptest.ResultText(t, r)
 	assert.Contains(t, txt, "index_building", "expected 'index_building' error, got: %s")
 }
 
@@ -1463,26 +1362,26 @@ func TestSearchMessageBodies_HybridErrIndexBuilding(t *testing.T) {
 func TestSearchMessageBodies_HybridErrNotEnabled(t *testing.T) {
 	// fakeBackend.activeErr=ErrNoActiveGeneration + building=nil
 	// drives ResolveActiveForFingerprint into the ErrNotEnabled branch.
-	h := newHybridHandlersForErrorTest(&fakeBackend{
-		activeErr: vector.ErrNoActiveGeneration,
+	h := newHybridHandlersForErrorTest(&mcptest.FakeBackend{
+		ActiveErr: vector.ErrNoActiveGeneration,
 	})
 
-	r := runToolExpectError(t, "semantic_search_messages", h.semanticSearchMessages, map[string]any{
+	r := mcptest.RunToolExpectError(t, "semantic_search_messages", h.semanticSearchMessages, map[string]any{
 		"query": "anything",
 		"mode":  searchModeHybrid,
 	})
-	txt := resultText(t, r)
+	txt := mcptest.ResultText(t, r)
 	assert.Contains(t, txt, "vector_not_enabled", "expected 'vector_not_enabled' error, got: %s")
 }
 
 func TestSearchMessageBodies_HybridErrIndexScopeMismatch(t *testing.T) {
-	backend := &fakeBackend{
-		active: vector.Generation{
+	backend := &mcptest.FakeBackend{
+		Active: vector.Generation{
 			ID: 1, Model: "fake", Dimension: 4,
 			Fingerprint: "fake:4:scope=mt-sms", State: vector.GenerationActive,
 		},
 	}
-	engine := hybrid.NewEngine(backend, nil, realEmbedder{dim: 4}, hybrid.Config{
+	engine := hybrid.NewEngine(backend, nil, mcptest.RealEmbedder{Dim: 4}, hybrid.Config{
 		ExpectedFingerprint: "fake:4:scope=mt-sms",
 		RRFK:                60,
 		KPerSignal:          10,
@@ -1494,29 +1393,12 @@ func TestSearchMessageBodies_HybridErrIndexScopeMismatch(t *testing.T) {
 		backend:      backend,
 	}
 
-	r := runToolExpectError(t, "semantic_search_messages", h.semanticSearchMessages, map[string]any{
+	r := mcptest.RunToolExpectError(t, "semantic_search_messages", h.semanticSearchMessages, map[string]any{
 		"query": "anything",
 		"mode":  searchModeVector,
 	})
-	txt := resultText(t, r)
+	txt := mcptest.ResultText(t, r)
 	assert.Contains(t, txt, "index_scope_mismatch", "expected 'index_scope_mismatch' error, got: %s")
-}
-
-// realEmbedder returns a deterministic vector. Used for end-to-end
-// MCP hybrid tests that exercise the engine's embed → backend.Search
-// path; pickEmbedGeneration tests use stubEmbedder instead.
-type realEmbedder struct {
-	dim int
-}
-
-func (e realEmbedder) Embed(_ context.Context, inputs []string) ([][]float32, error) {
-	out := make([][]float32, len(inputs))
-	for i := range inputs {
-		v := make([]float32, e.dim)
-		v[0] = 1
-		out[i] = v
-	}
-	return out, nil
 }
 
 // TestSearchMessages_HybridFilterOnlyReturnsMissingFreeText
@@ -1529,13 +1411,13 @@ func TestSearchMessageBodies_HybridFilterOnlyReturnsMissingFreeText(t *testing.T
 	// A real engine wired to a backend with an active generation —
 	// stubEmbedder keeps us safe if the handler ever forgets to
 	// short-circuit (Embed will return an error, exposing the bug).
-	backend := &fakeBackend{
-		active: vector.Generation{
+	backend := &mcptest.FakeBackend{
+		Active: vector.Generation{
 			ID: 1, Model: "fake", Dimension: 4,
 			Fingerprint: "fake:4", State: vector.GenerationActive,
 		},
 	}
-	engine := hybrid.NewEngine(backend, nil, stubEmbedder{}, hybrid.Config{
+	engine := hybrid.NewEngine(backend, nil, mcptest.StubEmbedder{}, hybrid.Config{
 		ExpectedFingerprint: "fake:4", RRFK: 60, KPerSignal: 10,
 	})
 	h := &handlers{
@@ -1544,11 +1426,11 @@ func TestSearchMessageBodies_HybridFilterOnlyReturnsMissingFreeText(t *testing.T
 		backend:      backend,
 	}
 
-	r := runToolExpectError(t, "semantic_search_messages", h.semanticSearchMessages, map[string]any{
+	r := mcptest.RunToolExpectError(t, "semantic_search_messages", h.semanticSearchMessages, map[string]any{
 		"query": "from:alice@example.com",
 		"mode":  searchModeVector,
 	})
-	txt := resultText(t, r)
+	txt := mcptest.ResultText(t, r)
 	assert.Contains(t, txt, "missing_free_text", "expected 'missing_free_text' error, got: %s")
 }
 
@@ -1559,15 +1441,15 @@ func TestSearchMessageBodies_HybridFilterOnlyReturnsMissingFreeText(t *testing.T
 // "saturated vs not" would break.
 func TestSearchMessageBodies_HybridPoolSaturatedAlwaysEmitted(t *testing.T) {
 	require := require.New(t)
-	backend := &fakeBackend{
-		active: vector.Generation{
+	backend := &mcptest.FakeBackend{
+		Active: vector.Generation{
 			ID: 1, Model: "fake", Dimension: 4,
 			Fingerprint: "fake:4", State: vector.GenerationActive,
 		},
 		// No hits → pool_saturated computes to false (len(hits) < limit).
-		searchHits: nil,
+		SearchHits: nil,
 	}
-	engine := hybrid.NewEngine(backend, nil, realEmbedder{dim: 4}, hybrid.Config{
+	engine := hybrid.NewEngine(backend, nil, mcptest.RealEmbedder{Dim: 4}, hybrid.Config{
 		ExpectedFingerprint: "fake:4", RRFK: 60, KPerSignal: 10,
 	})
 	h := &handlers{
@@ -1576,39 +1458,39 @@ func TestSearchMessageBodies_HybridPoolSaturatedAlwaysEmitted(t *testing.T) {
 		backend:      backend,
 	}
 
-	r := callToolDirect(t, "semantic_search_messages", h.semanticSearchMessages, map[string]any{
+	r := mcptest.CallToolDirect(t, "semantic_search_messages", h.semanticSearchMessages, map[string]any{
 		"query": "hello world",
 		"mode":  searchModeVector,
 	})
-	require.False(r.IsError, "unexpected error: %s", resultText(t, r))
+	require.False(r.IsError, "unexpected error: %s", mcptest.ResultText(t, r))
 	var raw map[string]json.RawMessage
-	require.NoError(json.Unmarshal([]byte(resultText(t, r)), &raw), "unmarshal")
+	require.NoError(json.Unmarshal([]byte(mcptest.ResultText(t, r)), &raw), "unmarshal")
 	val, exists := raw["pool_saturated"]
-	require.True(exists, "pool_saturated key missing from successful response (raw=%s)", resultText(t, r))
+	require.True(exists, "pool_saturated key missing from successful response (raw=%s)", mcptest.ResultText(t, r))
 	assert.Equal(t, "false", string(val), "pool_saturated")
 }
 
 func TestSearchMessageBodies_HybridModePagination(t *testing.T) {
 	const msgID = int64(77)
-	backend := &fakeBackend{
-		active: vector.Generation{
+	backend := &mcptest.FakeBackend{
+		Active: vector.Generation{
 			ID: 1, Model: "fake", Dimension: 4,
 			Fingerprint: "fake:4", State: vector.GenerationActive,
 		},
-		searchHits: []vector.Hit{
+		SearchHits: []vector.Hit{
 			{MessageID: 10, Score: 0.9},
 			{MessageID: 20, Score: 0.8},
 			{MessageID: msgID, Score: 0.7},
 		},
 	}
-	engine := hybrid.NewEngine(backend, nil, realEmbedder{dim: 4}, hybrid.Config{
+	engine := hybrid.NewEngine(backend, nil, mcptest.RealEmbedder{Dim: 4}, hybrid.Config{
 		ExpectedFingerprint: "fake:4", RRFK: 60, KPerSignal: 10,
 	})
 	mockEng := &querytest.MockEngine{
 		Messages: map[int64]*query.MessageDetail{
-			10: NewMessageDetail(10).WithBodyText("first hit").BuildPtr(),
-			20: NewMessageDetail(20).WithBodyText("second hit").BuildPtr(),
-			77: NewMessageDetail(msgID).WithBodyText("third hit").BuildPtr(),
+			10: mcptest.NewMessageDetail(10).WithBodyText("first hit").BuildPtr(),
+			20: mcptest.NewMessageDetail(20).WithBodyText("second hit").BuildPtr(),
+			77: mcptest.NewMessageDetail(msgID).WithBodyText("third hit").BuildPtr(),
 		},
 	}
 	h := &handlers{
@@ -1627,7 +1509,7 @@ func TestSearchMessageBodies_HybridModePagination(t *testing.T) {
 		Total    int64 `json:"total"`
 		HasMore  bool  `json:"has_more"`
 	}
-	resp := runTool[hybridPage](t, "semantic_search_messages", h.semanticSearchMessages, map[string]any{
+	resp := mcptest.RunTool[hybridPage](t, "semantic_search_messages", h.semanticSearchMessages, map[string]any{
 		"query":  "hit",
 		"mode":   searchModeVector,
 		"offset": float64(1),
@@ -1653,16 +1535,16 @@ func TestSearchMessageBodies_HybridPagination_NoUnreachableHasMore(t *testing.T)
 	for i := range maxPage {
 		id := int64(i + 1)
 		hits[i] = vector.Hit{MessageID: id, Score: 1.0 - float64(i)*0.01}
-		msgs[id] = NewMessageDetail(id).WithBodyText("hit").BuildPtr()
+		msgs[id] = mcptest.NewMessageDetail(id).WithBodyText("hit").BuildPtr()
 	}
-	backend := &fakeBackend{
-		active: vector.Generation{
+	backend := &mcptest.FakeBackend{
+		Active: vector.Generation{
 			ID: 1, Model: "fake", Dimension: 4,
 			Fingerprint: "fake:4", State: vector.GenerationActive,
 		},
-		searchHits: hits,
+		SearchHits: hits,
 	}
-	engine := hybrid.NewEngine(backend, nil, realEmbedder{dim: 4}, hybrid.Config{
+	engine := hybrid.NewEngine(backend, nil, mcptest.RealEmbedder{Dim: 4}, hybrid.Config{
 		ExpectedFingerprint: "fake:4", RRFK: 60, KPerSignal: 10,
 	})
 	h := &handlers{
@@ -1679,7 +1561,7 @@ func TestSearchMessageBodies_HybridPagination_NoUnreachableHasMore(t *testing.T)
 		Total   int64 `json:"total"`
 		HasMore bool  `json:"has_more"`
 	}
-	resp := runTool[hybridPage](t, "semantic_search_messages", h.semanticSearchMessages, map[string]any{
+	resp := mcptest.RunTool[hybridPage](t, "semantic_search_messages", h.semanticSearchMessages, map[string]any{
 		"query":  "hit",
 		"mode":   searchModeVector,
 		"offset": float64(40),
@@ -1691,13 +1573,13 @@ func TestSearchMessageBodies_HybridPagination_NoUnreachableHasMore(t *testing.T)
 	assert.Equal(int64(totalCountUnknown), resp.Total, "total")
 	assert.False(resp.HasMore, "has_more")
 
-	r := runToolExpectError(t, "semantic_search_messages", h.semanticSearchMessages, map[string]any{
+	r := mcptest.RunToolExpectError(t, "semantic_search_messages", h.semanticSearchMessages, map[string]any{
 		"query":  "hit",
 		"mode":   searchModeVector,
 		"offset": float64(60),
 		"limit":  float64(20),
 	})
-	assert.Contains(resultText(t, r), "pagination_limit")
+	assert.Contains(mcptest.ResultText(t, r), "pagination_limit")
 }
 
 func TestSearchMessageBodies_HybridPagination_NoHasMoreAtMaxPageBoundary(t *testing.T) {
@@ -1711,16 +1593,16 @@ func TestSearchMessageBodies_HybridPagination_NoHasMoreAtMaxPageBoundary(t *test
 	for i := range hitCount {
 		id := int64(i + 1)
 		hits[i] = vector.Hit{MessageID: id, Score: 1.0 - float64(i)*0.01}
-		msgs[id] = NewMessageDetail(id).WithBodyText("hit").BuildPtr()
+		msgs[id] = mcptest.NewMessageDetail(id).WithBodyText("hit").BuildPtr()
 	}
-	backend := &fakeBackend{
-		active: vector.Generation{
+	backend := &mcptest.FakeBackend{
+		Active: vector.Generation{
 			ID: 1, Model: "fake", Dimension: 4,
 			Fingerprint: "fake:4", State: vector.GenerationActive,
 		},
-		searchHits: hits,
+		SearchHits: hits,
 	}
-	engine := hybrid.NewEngine(backend, nil, realEmbedder{dim: 4}, hybrid.Config{
+	engine := hybrid.NewEngine(backend, nil, mcptest.RealEmbedder{Dim: 4}, hybrid.Config{
 		ExpectedFingerprint: "fake:4", RRFK: 60, KPerSignal: 10,
 	})
 	h := &handlers{
@@ -1737,7 +1619,7 @@ func TestSearchMessageBodies_HybridPagination_NoHasMoreAtMaxPageBoundary(t *test
 		Total   int64 `json:"total"`
 		HasMore bool  `json:"has_more"`
 	}
-	resp := runTool[hybridPage](t, "semantic_search_messages", h.semanticSearchMessages, map[string]any{
+	resp := mcptest.RunTool[hybridPage](t, "semantic_search_messages", h.semanticSearchMessages, map[string]any{
 		"query":  "hit",
 		"mode":   searchModeVector,
 		"offset": float64(30),
@@ -1749,13 +1631,13 @@ func TestSearchMessageBodies_HybridPagination_NoHasMoreAtMaxPageBoundary(t *test
 	assert.Equal(int64(totalCountUnknown), resp.Total, "total")
 	assert.False(resp.HasMore, "has_more")
 
-	r := runToolExpectError(t, "semantic_search_messages", h.semanticSearchMessages, map[string]any{
+	r := mcptest.RunToolExpectError(t, "semantic_search_messages", h.semanticSearchMessages, map[string]any{
 		"query":  "hit",
 		"mode":   searchModeVector,
 		"offset": float64(50),
 		"limit":  float64(20),
 	})
-	assert.Contains(resultText(t, r), "pagination_limit")
+	assert.Contains(mcptest.ResultText(t, r), "pagination_limit")
 }
 
 func TestSearchMessageBodies_HybridPagination_ProbeRowDetectsMore(t *testing.T) {
@@ -1768,16 +1650,16 @@ func TestSearchMessageBodies_HybridPagination_ProbeRowDetectsMore(t *testing.T) 
 	for i := range hitCount {
 		id := int64(i + 1)
 		hits[i] = vector.Hit{MessageID: id, Score: 1.0 - float64(i)*0.01}
-		msgs[id] = NewMessageDetail(id).WithBodyText("hit").BuildPtr()
+		msgs[id] = mcptest.NewMessageDetail(id).WithBodyText("hit").BuildPtr()
 	}
-	backend := &fakeBackend{
-		active: vector.Generation{
+	backend := &mcptest.FakeBackend{
+		Active: vector.Generation{
 			ID: 1, Model: "fake", Dimension: 4,
 			Fingerprint: "fake:4", State: vector.GenerationActive,
 		},
-		searchHits: hits,
+		SearchHits: hits,
 	}
-	engine := hybrid.NewEngine(backend, nil, realEmbedder{dim: 4}, hybrid.Config{
+	engine := hybrid.NewEngine(backend, nil, mcptest.RealEmbedder{Dim: 4}, hybrid.Config{
 		ExpectedFingerprint: "fake:4", RRFK: 60, KPerSignal: 50,
 	})
 	h := &handlers{
@@ -1793,7 +1675,7 @@ func TestSearchMessageBodies_HybridPagination_ProbeRowDetectsMore(t *testing.T) 
 		} `json:"data"`
 		HasMore bool `json:"has_more"`
 	}
-	resp := runTool[hybridPage](t, "semantic_search_messages", h.semanticSearchMessages, map[string]any{
+	resp := mcptest.RunTool[hybridPage](t, "semantic_search_messages", h.semanticSearchMessages, map[string]any{
 		"query": "hit",
 		"mode":  searchModeVector,
 		"limit": float64(20),
@@ -1803,7 +1685,7 @@ func TestSearchMessageBodies_HybridPagination_ProbeRowDetectsMore(t *testing.T) 
 	require.Len(resp.Data, 20, "data")
 	assert.True(resp.HasMore, "has_more")
 
-	resp2 := runTool[hybridPage](t, "semantic_search_messages", h.semanticSearchMessages, map[string]any{
+	resp2 := mcptest.RunTool[hybridPage](t, "semantic_search_messages", h.semanticSearchMessages, map[string]any{
 		"query":  "hit",
 		"mode":   searchModeVector,
 		"offset": float64(20),
@@ -1864,11 +1746,11 @@ func TestBodyByteSlice(t *testing.T) {
 func TestSearchMessageBodies_UnknownMode(t *testing.T) {
 	h := newTestHandlers(&querytest.MockEngine{})
 
-	r := runToolExpectError(t, "search_message_bodies", h.searchMessageBodies, map[string]any{
+	r := mcptest.RunToolExpectError(t, "search_message_bodies", h.searchMessageBodies, map[string]any{
 		"query": "meeting notes",
 		"mode":  "bogus",
 	})
-	txt := resultText(t, r)
+	txt := mcptest.ResultText(t, r)
 	assert.Contains(t, txt, "invalid mode", "expected 'invalid mode' error, got: %s")
 }
 
@@ -1891,12 +1773,12 @@ func TestGetMessage(t *testing.T) {
 			{"scan limit", strings.Repeat("a", msgsegment.MaxBodyBytes+1), "email", "", nil, []msgsegment.Segment{{Kind: msgsegment.Authored, Start: 0, End: msgsegment.MaxBodyBytes + 1}}, true},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				message := NewMessageDetail(42).WithBodyText(tc.body).WithBodyHTML(tc.html).BuildPtr()
+				message := mcptest.NewMessageDetail(42).WithBodyText(tc.body).WithBodyHTML(tc.html).BuildPtr()
 				message.MessageType = tc.messageType
 				h := newTestHandlers(&querytest.MockEngine{Messages: map[int64]*query.MessageDetail{42: message}})
 				args := map[string]any{"id": float64(42), "include_segments": true}
 				maps.Copy(args, tc.args)
-				got := runTool[getMessageResponse](t, ToolGetMessage, h.getMessage, args)
+				got := mcptest.RunTool[getMessageResponse](t, ToolGetMessage, h.getMessage, args)
 				assert.Equal(t, tc.want, got.Segments)
 				assert.Equal(t, tc.truncated, got.SegmentsTruncated)
 				if got.BodyFormat == bodyFormatHTML {
@@ -1926,9 +1808,9 @@ func TestGetMessage(t *testing.T) {
 		t.Run("stored text", func(t *testing.T) {
 			assert := assert.New(t)
 			h := newTestHandlers(&querytest.MockEngine{Messages: map[int64]*query.MessageDetail{
-				42: NewMessageDetail(42).WithBodyText(text).WithBodyHTML(parsed.BodyHTML).BuildPtr(),
+				42: mcptest.NewMessageDetail(42).WithBodyText(text).WithBodyHTML(parsed.BodyHTML).BuildPtr(),
 			}})
-			got := runTool[getMessageResponse](t, ToolGetMessage, h.getMessage, map[string]any{"id": float64(42), "include_segments": true, "full_body": true})
+			got := mcptest.RunTool[getMessageResponse](t, ToolGetMessage, h.getMessage, map[string]any{"id": float64(42), "include_segments": true, "full_body": true})
 			assert.Equal(bodyFormatText, got.BodyFormat)
 			assert.Equal(msgsegment.Version, got.SegmentsVersion)
 			assert.Equal(want, got.Segments)
@@ -1937,20 +1819,20 @@ func TestGetMessage(t *testing.T) {
 		t.Run("no stored text", func(t *testing.T) {
 			assert := assert.New(t)
 			h := newTestHandlers(&querytest.MockEngine{Messages: map[int64]*query.MessageDetail{
-				42: NewMessageDetail(42).WithBodyText("").WithBodyHTML(parsed.BodyHTML).BuildPtr(),
+				42: mcptest.NewMessageDetail(42).WithBodyText("").WithBodyHTML(parsed.BodyHTML).BuildPtr(),
 			}})
-			got := runTool[getMessageResponse](t, ToolGetMessage, h.getMessage, map[string]any{"id": float64(42), "include_segments": true, "full_body": true})
+			got := mcptest.RunTool[getMessageResponse](t, ToolGetMessage, h.getMessage, map[string]any{"id": float64(42), "include_segments": true, "full_body": true})
 			assert.Equal(bodyFormatHTMLText, got.BodyFormat)
 			assert.Equal(text, got.BodyText)
 			assert.Empty(got.BodyHTML)
 			assert.Equal(len(text), got.BodyLength)
 			assert.Equal(want, got.Segments)
 
-			page := runTool[getMessageResponse](t, ToolGetMessage, h.getMessage, map[string]any{"id": float64(42), "include_segments": true, "offset": float64(historyStart), "max_chars": float64(5)})
+			page := mcptest.RunTool[getMessageResponse](t, ToolGetMessage, h.getMessage, map[string]any{"id": float64(42), "include_segments": true, "offset": float64(historyStart), "max_chars": float64(5)})
 			assert.Equal("From:", page.BodyText)
 			assert.Equal(want[1:], page.Segments)
 
-			raw := runTool[getMessageResponse](t, ToolGetMessage, h.getMessage, map[string]any{"id": float64(42), "full_body": true})
+			raw := mcptest.RunTool[getMessageResponse](t, ToolGetMessage, h.getMessage, map[string]any{"id": float64(42), "full_body": true})
 			assert.Equal(bodyFormatHTML, raw.BodyFormat)
 			assert.Equal(parsed.BodyHTML, raw.BodyHTML)
 			assert.Empty(raw.Segments)
@@ -1961,22 +1843,22 @@ func TestGetMessage(t *testing.T) {
 		assert := assert.New(t)
 		body := strings.Repeat("a\n> b\n", 70000)
 		h := newTestHandlers(&querytest.MockEngine{Messages: map[int64]*query.MessageDetail{
-			42: NewMessageDetail(42).WithBodyText(body).BuildPtr(),
+			42: mcptest.NewMessageDetail(42).WithBodyText(body).BuildPtr(),
 		}})
-		page := runTool[getMessageResponse](t, ToolGetMessage, h.getMessage, map[string]any{"id": float64(42), "include_segments": true, "max_chars": float64(4)})
+		page := mcptest.RunTool[getMessageResponse](t, ToolGetMessage, h.getMessage, map[string]any{"id": float64(42), "include_segments": true, "max_chars": float64(4)})
 		assert.Equal([]msgsegment.Segment{{Kind: msgsegment.Authored, Start: 0, End: 2}, {Kind: msgsegment.Quoted, Start: 2, End: 6, Depth: 1}}, page.Segments)
 		assert.False(page.SegmentsTruncated)
-		late := runTool[getMessageResponse](t, ToolGetMessage, h.getMessage, map[string]any{"id": float64(42), "include_segments": true, "offset": float64(419996), "max_chars": float64(4)})
+		late := mcptest.RunTool[getMessageResponse](t, ToolGetMessage, h.getMessage, map[string]any{"id": float64(42), "include_segments": true, "offset": float64(419996), "max_chars": float64(4)})
 		assert.Equal([]msgsegment.Segment{{Kind: msgsegment.Quoted, Start: 419996, End: 420000, Depth: 1}}, late.Segments)
 		assert.False(late.SegmentsTruncated)
 	})
 
 	t.Run("segment flag off", func(t *testing.T) {
 		h := newTestHandlers(&querytest.MockEngine{Messages: map[int64]*query.MessageDetail{
-			42: NewMessageDetail(42).WithBodyText("New\n> Old\n").BuildPtr(),
+			42: mcptest.NewMessageDetail(42).WithBodyText("New\n> Old\n").BuildPtr(),
 		}})
 		for _, args := range []map[string]any{{"id": float64(42)}, {"id": float64(42), "include_segments": false}} {
-			got := runTool[map[string]any](t, ToolGetMessage, h.getMessage, args)
+			got := mcptest.RunTool[map[string]any](t, ToolGetMessage, h.getMessage, args)
 			for _, key := range []string{"segments", "segments_version", "segments_truncated", "segments_unavailable"} {
 				assert.NotContains(t, got, key)
 			}
@@ -1987,8 +1869,8 @@ func TestGetMessage(t *testing.T) {
 		assert := assert.New(t)
 		require := require.New(t)
 		eng := &querytest.MockEngine{Messages: map[int64]*query.MessageDetail{
-			42: NewMessageDetail(42).WithBodyText("New\n> Old\n").BuildPtr(),
-			43: NewMessageDetail(43).WithBodyText("New\n> Old\n>> Older\n-- \nSender\nBegin forwarded message:\nOld").BuildPtr(),
+			42: mcptest.NewMessageDetail(42).WithBodyText("New\n> Old\n").BuildPtr(),
+			43: mcptest.NewMessageDetail(43).WithBodyText("New\n> Old\n>> Older\n-- \nSender\nBegin forwarded message:\nOld").BuildPtr(),
 		}}
 		ctx := t.Context()
 		session := task5ConnectClient(t, ServeOptions{Engine: eng}, false)
@@ -2016,14 +1898,14 @@ func TestGetMessage(t *testing.T) {
 
 	eng := &querytest.MockEngine{
 		Messages: map[int64]*query.MessageDetail{
-			42: NewMessageDetail(42).WithSubject("Test Message").WithBodyText("Hello world").WithSourceConversationID("thread-xyz").BuildPtr(),
+			42: mcptest.NewMessageDetail(42).WithSubject("Test Message").WithBodyText("Hello world").WithSourceConversationID("thread-xyz").BuildPtr(),
 		},
 	}
 	h := newTestHandlers(eng)
 
 	t.Run("found", func(t *testing.T) {
 		assert := assert.New(t)
-		msg := runTool[getMessageResp](t, "get_message", h.getMessage, map[string]any{"id": float64(42)})
+		msg := mcptest.RunTool[getMessageResp](t, "get_message", h.getMessage, map[string]any{"id": float64(42)})
 		assert.Equal("Test Message", msg.Subject, "subject")
 		assert.Equal("Hello world", msg.BodyText, "body_text")
 		assert.Empty(msg.BodyHTML, "body_html stripped")
@@ -2036,7 +1918,7 @@ func TestGetMessage(t *testing.T) {
 	t.Run("sender authentication", func(t *testing.T) {
 		verdict := &senderauth.Verdict{Verified: true, Domain: "example.test", AuthservID: "mx.google.com", DMARC: "pass"}
 		handlers := newTestHandlers(&querytest.MockEngine{Messages: map[int64]*query.MessageDetail{42: {ID: 42, BodyText: "Archived body", SenderAuth: verdict}}})
-		got := runTool[getMessageResponse](t, "get_message", handlers.getMessage, map[string]any{"id": float64(42)})
+		got := mcptest.RunTool[getMessageResponse](t, "get_message", handlers.getMessage, map[string]any{"id": float64(42)})
 		assert.Equal(t, verdict, got.SenderAuth)
 	})
 
@@ -2058,7 +1940,7 @@ func TestGetMessage(t *testing.T) {
 				_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET hidden_text_present = ? WHERE id = ?`), tc.hidden, messageID)
 				require.NoError(t, err)
 				handlers := newTestHandlers(query.NewEngine(f.Store.DB(), f.Store.IsPostgreSQL()))
-				msg := runTool[map[string]any](t, "get_message", handlers.getMessage, map[string]any{"id": float64(messageID)})
+				msg := mcptest.RunTool[map[string]any](t, "get_message", handlers.getMessage, map[string]any{"id": float64(messageID)})
 				assert.Equal(t, tc.hidden, msg["hidden_text_present"])
 				assert.Equal(t, "Previously archived text", msg["body_text"])
 			})
@@ -2078,7 +1960,7 @@ func TestGetMessage(t *testing.T) {
 		require.NoError(t, err, "set direct sender")
 
 		realHandlers := newTestHandlers(query.NewEngine(f.Store.DB(), f.Store.IsPostgreSQL()))
-		msg := runTool[getMessageResp](t, "get_message", realHandlers.getMessage, map[string]any{"id": float64(messageID)})
+		msg := mcptest.RunTool[getMessageResp](t, "get_message", realHandlers.getMessage, map[string]any{"id": float64(messageID)})
 		assert.Equal(t, []query.Address{{Email: "sender@example.com", Name: "Test Sender"}}, msg.From)
 	})
 
@@ -2087,11 +1969,11 @@ func TestGetMessage(t *testing.T) {
 		htmlBody := "<p>Hello <strong>world</strong></p>"
 		eng2 := &querytest.MockEngine{
 			Messages: map[int64]*query.MessageDetail{
-				57: NewMessageDetail(57).WithBodyText("").WithBodyHTML(htmlBody).BuildPtr(),
+				57: mcptest.NewMessageDetail(57).WithBodyText("").WithBodyHTML(htmlBody).BuildPtr(),
 			},
 		}
 		h2 := newTestHandlers(eng2)
-		msg := runTool[getMessageResp](t, "get_message", h2.getMessage, map[string]any{"id": float64(57)})
+		msg := mcptest.RunTool[getMessageResp](t, "get_message", h2.getMessage, map[string]any{"id": float64(57)})
 		assert.Empty(msg.BodyText, "body_text")
 		assert.Equal(htmlBody, msg.BodyHTML, "body_html")
 		assert.Equal("html", msg.BodyFormat, "body_format")
@@ -2105,14 +1987,14 @@ func TestGetMessage(t *testing.T) {
 		htmlBody := "<p>Hello <strong>HTML</strong></p>"
 		eng2 := &querytest.MockEngine{
 			Messages: map[int64]*query.MessageDetail{
-				58: NewMessageDetail(58).
+				58: mcptest.NewMessageDetail(58).
 					WithBodyText("Hello text").
 					WithBodyHTML(htmlBody).
 					BuildPtr(),
 			},
 		}
 		h2 := newTestHandlers(eng2)
-		msg := runTool[getMessageResp](t, "get_message", h2.getMessage, map[string]any{
+		msg := mcptest.RunTool[getMessageResp](t, "get_message", h2.getMessage, map[string]any{
 			"id":          float64(58),
 			"body_format": "html",
 		})
@@ -2129,11 +2011,11 @@ func TestGetMessage(t *testing.T) {
 		longBody := strings.Repeat("x", 5000)
 		eng2 := &querytest.MockEngine{
 			Messages: map[int64]*query.MessageDetail{
-				50: NewMessageDetail(50).WithBodyText(longBody).BuildPtr(),
+				50: mcptest.NewMessageDetail(50).WithBodyText(longBody).BuildPtr(),
 			},
 		}
 		h2 := newTestHandlers(eng2)
-		msg := runTool[getMessageResp](t, "get_message", h2.getMessage, map[string]any{"id": float64(50)})
+		msg := mcptest.RunTool[getMessageResp](t, "get_message", h2.getMessage, map[string]any{"id": float64(50)})
 		assert.Equal(5000, msg.BodyLength, "body_length")
 		assert.Equal(2000, msg.BodyReturned, "body_returned")
 		assert.Len(msg.BodyText, 2000, "truncated body_text")
@@ -2145,11 +2027,11 @@ func TestGetMessage(t *testing.T) {
 		longBody := strings.Repeat("x", 5000)
 		eng2 := &querytest.MockEngine{
 			Messages: map[int64]*query.MessageDetail{
-				59: NewMessageDetail(59).WithBodyText(longBody).BuildPtr(),
+				59: mcptest.NewMessageDetail(59).WithBodyText(longBody).BuildPtr(),
 			},
 		}
 		h2 := newTestHandlers(eng2)
-		msg := runTool[getMessageResp](t, "get_message", h2.getMessage, map[string]any{
+		msg := mcptest.RunTool[getMessageResp](t, "get_message", h2.getMessage, map[string]any{
 			"id":        float64(59),
 			"full_body": true,
 			"max_chars": float64(10),
@@ -2169,11 +2051,11 @@ func TestGetMessage(t *testing.T) {
 		body := strings.Repeat("a", 3000)
 		eng2 := &querytest.MockEngine{
 			Messages: map[int64]*query.MessageDetail{
-				51: NewMessageDetail(51).WithBodyText(body).BuildPtr(),
+				51: mcptest.NewMessageDetail(51).WithBodyText(body).BuildPtr(),
 			},
 		}
 		h2 := newTestHandlers(eng2)
-		msg := runTool[getMessageResp](t, "get_message", h2.getMessage, map[string]any{
+		msg := mcptest.RunTool[getMessageResp](t, "get_message", h2.getMessage, map[string]any{
 			"id":     float64(51),
 			"offset": float64(2000),
 		})
@@ -2189,11 +2071,11 @@ func TestGetMessage(t *testing.T) {
 		matchOffset := 1000
 		eng2 := &querytest.MockEngine{
 			Messages: map[int64]*query.MessageDetail{
-				52: NewMessageDetail(52).WithBodyText(body).BuildPtr(),
+				52: mcptest.NewMessageDetail(52).WithBodyText(body).BuildPtr(),
 			},
 		}
 		h2 := newTestHandlers(eng2)
-		msg := runTool[getMessageResp](t, "get_message", h2.getMessage, map[string]any{
+		msg := mcptest.RunTool[getMessageResp](t, "get_message", h2.getMessage, map[string]any{
 			"id":        float64(52),
 			"center_at": float64(matchOffset),
 			"max_chars": float64(200),
@@ -2208,11 +2090,11 @@ func TestGetMessage(t *testing.T) {
 		body := "KEYWORD" + strings.Repeat("z", 1000)
 		eng2 := &querytest.MockEngine{
 			Messages: map[int64]*query.MessageDetail{
-				53: NewMessageDetail(53).WithBodyText(body).BuildPtr(),
+				53: mcptest.NewMessageDetail(53).WithBodyText(body).BuildPtr(),
 			},
 		}
 		h2 := newTestHandlers(eng2)
-		msg := runTool[getMessageResp](t, "get_message", h2.getMessage, map[string]any{
+		msg := mcptest.RunTool[getMessageResp](t, "get_message", h2.getMessage, map[string]any{
 			"id":        float64(53),
 			"center_at": float64(0),
 			"max_chars": float64(200),
@@ -2226,11 +2108,11 @@ func TestGetMessage(t *testing.T) {
 		longBody := strings.Repeat("x", 5000)
 		eng2 := &querytest.MockEngine{
 			Messages: map[int64]*query.MessageDetail{
-				54: NewMessageDetail(54).WithBodyText(longBody).BuildPtr(),
+				54: mcptest.NewMessageDetail(54).WithBodyText(longBody).BuildPtr(),
 			},
 		}
 		h2 := newTestHandlers(eng2)
-		msg := runTool[getMessageResp](t, "get_message", h2.getMessage, map[string]any{
+		msg := mcptest.RunTool[getMessageResp](t, "get_message", h2.getMessage, map[string]any{
 			"id":        float64(54),
 			"max_chars": float64(5000),
 		})
@@ -2244,11 +2126,11 @@ func TestGetMessage(t *testing.T) {
 		longBody := strings.Repeat("x", 5000)
 		eng2 := &querytest.MockEngine{
 			Messages: map[int64]*query.MessageDetail{
-				55: NewMessageDetail(55).WithBodyText(longBody).BuildPtr(),
+				55: mcptest.NewMessageDetail(55).WithBodyText(longBody).BuildPtr(),
 			},
 		}
 		h2 := newTestHandlers(eng2)
-		msg := runTool[getMessageResp](t, "get_message", h2.getMessage, map[string]any{
+		msg := mcptest.RunTool[getMessageResp](t, "get_message", h2.getMessage, map[string]any{
 			"id":        float64(55),
 			"max_chars": float64(0),
 		})
@@ -2259,8 +2141,8 @@ func TestGetMessage(t *testing.T) {
 
 	t.Run("nil message without error", func(t *testing.T) {
 		h2 := newTestHandlers(&querytest.MockEngine{})
-		r := runToolExpectError(t, "get_message", h2.getMessage, map[string]any{"id": float64(42)})
-		assert.Equal(t, "message not found", resultText(t, r))
+		r := mcptest.RunToolExpectError(t, "get_message", h2.getMessage, map[string]any{"id": float64(42)})
+		assert.Equal(t, "message not found", mcptest.ResultText(t, r))
 	})
 
 	t.Run("utf8 sequential paging", func(t *testing.T) {
@@ -2268,7 +2150,7 @@ func TestGetMessage(t *testing.T) {
 		body := strings.Repeat("a", 10) + "😀" + strings.Repeat("b", 10)
 		eng2 := &querytest.MockEngine{
 			Messages: map[int64]*query.MessageDetail{
-				56: NewMessageDetail(56).WithBodyText(body).BuildPtr(),
+				56: mcptest.NewMessageDetail(56).WithBodyText(body).BuildPtr(),
 			},
 		}
 		h2 := newTestHandlers(eng2)
@@ -2276,7 +2158,7 @@ func TestGetMessage(t *testing.T) {
 		var parts []string
 		offset := 0
 		for {
-			msg := runTool[getMessageResp](t, "get_message", h2.getMessage, map[string]any{
+			msg := mcptest.RunTool[getMessageResp](t, "get_message", h2.getMessage, map[string]any{
 				"id":        float64(56),
 				"offset":    float64(offset),
 				"max_chars": float64(5),
@@ -2302,7 +2184,7 @@ func TestGetMessage(t *testing.T) {
 	}
 	for _, tt := range errorCases {
 		t.Run(tt.name, func(t *testing.T) {
-			runToolExpectError(t, "get_message", h.getMessage, tt.args)
+			mcptest.RunToolExpectError(t, "get_message", h.getMessage, tt.args)
 		})
 	}
 }
@@ -2323,7 +2205,7 @@ func TestGetStats_VectorDisabled(t *testing.T) {
 	// newTestHandlers leaves backend nil, mirroring a non-vector install.
 	h := newTestHandlers(eng)
 
-	resp := runTool[statsResponse](t, "get_stats", h.getStats, map[string]any{})
+	resp := mcptest.RunTool[statsResponse](t, "get_stats", h.getStats, map[string]any{})
 
 	assert.Equal(int64(1000), resp.Stats.MessageCount, "message count")
 	assert.Len(resp.Accounts, 2, "accounts")
@@ -2332,9 +2214,9 @@ func TestGetStats_VectorDisabled(t *testing.T) {
 	// Also confirm the JSON payload omits the key entirely, so clients
 	// that type-check the wire format see a clean absence rather than
 	// a null value.
-	r := callToolDirect(t, "get_stats", h.getStats, map[string]any{})
+	r := mcptest.CallToolDirect(t, "get_stats", h.getStats, map[string]any{})
 	var raw map[string]json.RawMessage
-	require.NoError(t, json.Unmarshal([]byte(resultText(t, r)), &raw), "unmarshal raw")
+	require.NoError(t, json.Unmarshal([]byte(mcptest.ResultText(t, r)), &raw), "unmarshal raw")
 	assert.NotContains(raw, "vector_search", "expected 'vector_search' to be absent from JSON when backend is nil")
 }
 
@@ -2351,8 +2233,8 @@ func TestGetStats_VectorEnabled(t *testing.T) {
 		},
 	}
 	activatedAt := time.Date(2025, 3, 1, 12, 0, 0, 0, time.UTC)
-	fb := &fakeBackend{
-		active: vector.Generation{
+	fb := &mcptest.FakeBackend{
+		Active: vector.Generation{
 			ID:          5,
 			Model:       "nomic-embed",
 			Dimension:   768,
@@ -2360,14 +2242,14 @@ func TestGetStats_VectorEnabled(t *testing.T) {
 			State:       vector.GenerationActive,
 			ActivatedAt: &activatedAt,
 		},
-		stats: map[vector.GenerationID]vector.Stats{
+		GenerationStats: map[vector.GenerationID]vector.Stats{
 			5: {EmbeddingCount: 100, PendingCount: 3},
 		},
 	}
 
 	h := &handlers{engine: eng, backend: fb}
 
-	resp := runTool[statsResponse](t, "get_stats", h.getStats, map[string]any{})
+	resp := mcptest.RunTool[statsResponse](t, "get_stats", h.getStats, map[string]any{})
 
 	require.NotNil(resp.VectorSearch, "expected vector_search sub-object")
 	assert.True(resp.VectorSearch.Enabled, "vector_search.enabled")
@@ -2384,7 +2266,7 @@ func TestGetStats_VectorStatsFailureReturnsPartialResponse(t *testing.T) {
 	const sentinel = "private vector stats failure"
 	checks := assert.New(t)
 	must := require.New(t)
-	logs := task6CaptureLogs(t)
+	logs := mcptest.CaptureLogs(t)
 	eng := &querytest.MockEngine{
 		Stats: &query.TotalStats{
 			MessageCount: 17,
@@ -2396,13 +2278,13 @@ func TestGetStats_VectorStatsFailureReturnsPartialResponse(t *testing.T) {
 	}
 	h := &handlers{
 		engine: eng,
-		backend: &fakeBackend{
-			active:   vector.Generation{ID: 5, State: vector.GenerationActive},
-			statsErr: errors.New(sentinel),
+		backend: &mcptest.FakeBackend{
+			Active:   vector.Generation{ID: 5, State: vector.GenerationActive},
+			StatsErr: errors.New(sentinel),
 		},
 	}
 
-	resp := runTool[statsResponse](t, "get_stats", h.getStats, map[string]any{})
+	resp := mcptest.RunTool[statsResponse](t, "get_stats", h.getStats, map[string]any{})
 
 	checks.Equal(int64(17), resp.Stats.MessageCount)
 	checks.Len(resp.Accounts, 1)
@@ -2430,7 +2312,7 @@ func TestAggregate(t *testing.T) {
 
 	for _, groupBy := range []string{"sender", "recipient", "domain", "label", "list", "time"} {
 		t.Run(groupBy, func(t *testing.T) {
-			response := runTool[dataResponse[query.AggregateRow]](t, "aggregate", h.aggregate, map[string]any{"group_by": groupBy})
+			response := mcptest.RunTool[dataResponse[query.AggregateRow]](t, "aggregate", h.aggregate, map[string]any{"group_by": groupBy})
 			assert.Len(t, response.Data, 2, "rows")
 		})
 	}
@@ -2443,7 +2325,7 @@ func TestAggregate(t *testing.T) {
 		require.NoError(t, err)
 		realHandlers := newTestHandlers(query.NewEngine(f.Store.DB(), f.Store.IsPostgreSQL()))
 
-		response := runTool[dataResponse[query.AggregateRow]](t, "aggregate", realHandlers.aggregate,
+		response := mcptest.RunTool[dataResponse[query.AggregateRow]](t, "aggregate", realHandlers.aggregate,
 			map[string]any{"group_by": "list"})
 		require.Len(t, response.Data, 1)
 		assert.Equal(t, "<announce.example.test>", response.Data[0].Key)
@@ -2458,7 +2340,7 @@ func TestAggregate(t *testing.T) {
 	}
 	for _, tt := range errorCases {
 		t.Run(tt.name, func(t *testing.T) {
-			runToolExpectError(t, "aggregate", h.aggregate, tt.args)
+			mcptest.RunToolExpectError(t, "aggregate", h.aggregate, tt.args)
 		})
 	}
 }
@@ -2466,13 +2348,13 @@ func TestAggregate(t *testing.T) {
 func TestListMessages(t *testing.T) {
 	eng := &querytest.MockEngine{
 		ListResults: []query.MessageSummary{
-			NewMessageSummary(1).WithSubject("Test").WithFromEmail("alice@example.com").WithSourceConversationID("thread-list").Build(),
+			mcptest.NewMessageSummary(1).WithSubject("Test").WithFromEmail("alice@example.com").WithSourceConversationID("thread-list").Build(),
 		},
 	}
 	h := newTestHandlers(eng)
 
 	t.Run("valid filters", func(t *testing.T) {
-		resp := runTool[paginatedListMessages](t, "list_messages", h.listMessages, map[string]any{
+		resp := mcptest.RunTool[paginatedListMessages](t, "list_messages", h.listMessages, map[string]any{
 			"from":  "alice@example.com",
 			"after": "2024-01-01",
 			"limit": float64(10),
@@ -2491,7 +2373,7 @@ func TestListMessages(t *testing.T) {
 	}
 	for _, tt := range errorCases {
 		t.Run(tt.name, func(t *testing.T) {
-			runToolExpectError(t, "list_messages", h.listMessages, tt.args)
+			mcptest.RunToolExpectError(t, "list_messages", h.listMessages, tt.args)
 		})
 	}
 }
@@ -2508,7 +2390,7 @@ func TestListMessages_TotalUnknownWithoutCount(t *testing.T) {
 	}
 	h := newTestHandlers(eng)
 
-	resp := runTool[paginatedListMessages](t, "list_messages", h.listMessages, map[string]any{
+	resp := mcptest.RunTool[paginatedListMessages](t, "list_messages", h.listMessages, map[string]any{
 		"offset": float64(1000),
 	})
 	assert.Empty(resp.Data, "data")
@@ -2529,7 +2411,7 @@ func TestAggregateInvalidDates(t *testing.T) {
 	}
 	for _, tt := range errorCases {
 		t.Run(tt.name, func(t *testing.T) {
-			runToolExpectError(t, "aggregate", h.aggregate, tt.args)
+			mcptest.RunToolExpectError(t, "aggregate", h.aggregate, tt.args)
 		})
 	}
 }
@@ -2559,11 +2441,11 @@ func TestGetAttachment(t *testing.T) {
 	t.Run("valid", func(t *testing.T) {
 		require := require.New(t)
 		assert := assert.New(t)
-		r := callToolDirect(t, "get_attachment", h.getAttachment, map[string]any{"attachment_id": float64(10)})
-		require.False(r.IsError, "unexpected error: %s", resultText(t, r))
+		r := mcptest.CallToolDirect(t, "get_attachment", h.getAttachment, map[string]any{"attachment_id": float64(10)})
+		require.False(r.IsError, "unexpected error: %s", mcptest.ResultText(t, r))
 
 		var meta attachmentMeta
-		require.NoError(json.Unmarshal([]byte(resultText(t, r)), &meta), "unmarshal metadata")
+		require.NoError(json.Unmarshal([]byte(mcptest.ResultText(t, r)), &meta), "unmarshal metadata")
 		assert.Equal("report.pdf", meta.Filename, "filename")
 		assert.Equal("application/pdf", meta.MimeType, "mime_type")
 		assert.Equal(int64(len(content)), meta.Size, "size")
@@ -2591,11 +2473,11 @@ func TestGetAttachment(t *testing.T) {
 			},
 			attachmentsDir: tmpDir,
 		}
-		r := callToolDirect(t, "get_attachment", h2.getAttachment, map[string]any{"attachment_id": float64(50)})
-		require.False(r.IsError, "unexpected error: %s", resultText(t, r))
+		r := mcptest.CallToolDirect(t, "get_attachment", h2.getAttachment, map[string]any{"attachment_id": float64(50)})
+		require.False(r.IsError, "unexpected error: %s", mcptest.ResultText(t, r))
 
 		var meta attachmentMeta
-		require.NoError(json.Unmarshal([]byte(resultText(t, r)), &meta), "unmarshal metadata")
+		require.NoError(json.Unmarshal([]byte(mcptest.ResultText(t, r)), &meta), "unmarshal metadata")
 		assert.Equal("application/octet-stream", meta.MimeType, "default mime_type")
 
 		require.NotNil(r.EmbeddedResource, "embedded resource")
@@ -2617,8 +2499,8 @@ func TestGetAttachment(t *testing.T) {
 				return []byte("remote bytes"), nil
 			}),
 		}
-		r := callToolDirect(t, "get_attachment", h2.getAttachment, map[string]any{"attachment_id": float64(52)})
-		require.False(r.IsError, "unexpected error: %s", resultText(t, r))
+		r := mcptest.CallToolDirect(t, "get_attachment", h2.getAttachment, map[string]any{"attachment_id": float64(52)})
+		require.False(r.IsError, "unexpected error: %s", mcptest.ResultText(t, r))
 
 		assert.Equal(hash, gotHash, "content hash")
 		require.NotNil(r.EmbeddedResource, "embedded resource")
@@ -2642,12 +2524,12 @@ func TestGetAttachment(t *testing.T) {
 			},
 			attachmentsDir: tmpDir,
 		}
-		r := callToolDirect(t, "get_attachment", h2.getAttachment, map[string]any{"attachment_id": float64(51)})
-		require.False(r.IsError, "unexpected error: %s", resultText(t, r))
+		r := mcptest.CallToolDirect(t, "get_attachment", h2.getAttachment, map[string]any{"attachment_id": float64(51)})
+		require.False(r.IsError, "unexpected error: %s", mcptest.ResultText(t, r))
 
 		// Metadata JSON must be valid and preserve the filename exactly.
 		var meta attachmentMeta
-		require.NoError(json.Unmarshal([]byte(resultText(t, r)), &meta), "metadata is not valid JSON")
+		require.NoError(json.Unmarshal([]byte(mcptest.ResultText(t, r)), &meta), "metadata is not valid JSON")
 		assert.Equal("report 2024✓.pdf", meta.Filename, "filename")
 
 		// The resource URI is opaque and must not disclose the filename.
@@ -2669,7 +2551,7 @@ func TestGetAttachment(t *testing.T) {
 	}
 	for _, tt := range sharedErrorCases {
 		t.Run(tt.name, func(t *testing.T) {
-			runToolExpectError(t, "get_attachment", h.getAttachment, tt.args)
+			mcptest.RunToolExpectError(t, "get_attachment", h.getAttachment, tt.args)
 		})
 	}
 
@@ -2713,9 +2595,9 @@ func TestGetAttachment(t *testing.T) {
 				engine:         &querytest.MockEngine{Attachments: tt.attachments},
 				attachmentsDir: tt.attDir,
 			}
-			r := runToolExpectError(t, "get_attachment", h2.getAttachment, tt.args)
+			r := mcptest.RunToolExpectError(t, "get_attachment", h2.getAttachment, tt.args)
 			if tt.errContains != "" {
-				assert.Contains(t, resultText(t, r), tt.errContains, "error message")
+				assert.Contains(t, mcptest.ResultText(t, r), tt.errContains, "error message")
 			}
 		})
 	}
@@ -2734,8 +2616,8 @@ func TestGetAttachment(t *testing.T) {
 			},
 			attachmentsDir: tmpDir,
 		}
-		r := runToolExpectError(t, "get_attachment", h2.getAttachment, map[string]any{"attachment_id": float64(40)})
-		assert.Contains(t, resultText(t, r), "too large", "error message")
+		r := mcptest.RunToolExpectError(t, "get_attachment", h2.getAttachment, map[string]any{"attachment_id": float64(40)})
+		assert.Contains(t, mcptest.ResultText(t, r), "too large", "error message")
 	})
 }
 
@@ -2755,7 +2637,7 @@ func TestExportAttachment(t *testing.T) {
 	t.Run("export to custom destination", func(t *testing.T) {
 		assert := assert.New(t)
 		destDir := t.TempDir()
-		resp := runTool[exportAttachmentResponse](t, "export_attachment", h.exportAttachment, map[string]any{
+		resp := mcptest.RunTool[exportAttachmentResponse](t, "export_attachment", h.exportAttachment, map[string]any{
 			"attachment_id": float64(10),
 			"destination":   destDir,
 		})
@@ -2772,7 +2654,7 @@ func TestExportAttachment(t *testing.T) {
 		previous := markUntrusted
 		markUntrusted = func(string) error { return errors.New("not supported here") }
 		t.Cleanup(func() { markUntrusted = previous })
-		resp := runTool[exportAttachmentResponse](t, "export_attachment", h.exportAttachment, map[string]any{
+		resp := mcptest.RunTool[exportAttachmentResponse](t, "export_attachment", h.exportAttachment, map[string]any{
 			"attachment_id": float64(10),
 			"destination":   t.TempDir(),
 		})
@@ -2785,7 +2667,7 @@ func TestExportAttachment(t *testing.T) {
 		destDir := t.TempDir()
 		// Create existing file to force collision.
 		require.NoError(t, os.WriteFile(filepath.Join(destDir, "report.pdf"), []byte("old"), 0644), "WriteFile")
-		resp := runTool[exportAttachmentResponse](t, "export_attachment", h.exportAttachment, map[string]any{
+		resp := mcptest.RunTool[exportAttachmentResponse](t, "export_attachment", h.exportAttachment, map[string]any{
 			"attachment_id": float64(10),
 			"destination":   destDir,
 		})
@@ -2799,7 +2681,7 @@ func TestExportAttachment(t *testing.T) {
 		destDir := t.TempDir()
 		// Create a directory with the same name as the attachment.
 		require.NoError(t, os.Mkdir(filepath.Join(destDir, "report.pdf"), 0755), "Mkdir")
-		resp := runTool[exportAttachmentResponse](t, "export_attachment", h.exportAttachment, map[string]any{
+		resp := mcptest.RunTool[exportAttachmentResponse](t, "export_attachment", h.exportAttachment, map[string]any{
 			"attachment_id": float64(10),
 			"destination":   destDir,
 		})
@@ -2813,25 +2695,25 @@ func TestExportAttachment(t *testing.T) {
 		downloads := filepath.Join(home, "Downloads")
 		require.NoError(t, os.Mkdir(downloads, 0755), "Mkdir Downloads")
 
-		resp := runTool[exportAttachmentResponse](t, "export_attachment", h.exportAttachment, map[string]any{
+		resp := mcptest.RunTool[exportAttachmentResponse](t, "export_attachment", h.exportAttachment, map[string]any{
 			"attachment_id": float64(10),
 		})
 		assert.True(t, strings.HasPrefix(resp.Path, downloads), "expected path under ~/Downloads, got %s", resp.Path)
 	})
 
 	t.Run("invalid destination", func(t *testing.T) {
-		runToolExpectError(t, "export_attachment", h.exportAttachment, map[string]any{
+		mcptest.RunToolExpectError(t, "export_attachment", h.exportAttachment, map[string]any{
 			"attachment_id": float64(10),
 			"destination":   "/nonexistent/path/that/does/not/exist",
 		})
 	})
 
 	t.Run("missing attachment_id", func(t *testing.T) {
-		runToolExpectError(t, "export_attachment", h.exportAttachment, map[string]any{})
+		mcptest.RunToolExpectError(t, "export_attachment", h.exportAttachment, map[string]any{})
 	})
 
 	t.Run("attachment not found", func(t *testing.T) {
-		runToolExpectError(t, "export_attachment", h.exportAttachment, map[string]any{
+		mcptest.RunToolExpectError(t, "export_attachment", h.exportAttachment, map[string]any{
 			"attachment_id": float64(999),
 		})
 	})
@@ -2893,7 +2775,7 @@ func TestExportAttachment_EdgeFilenames(t *testing.T) {
 				},
 				attachmentsDir: srcDir,
 			}
-			resp := runTool[exportAttachmentResponse](t, "export_attachment", h.exportAttachment, map[string]any{
+			resp := mcptest.RunTool[exportAttachmentResponse](t, "export_attachment", h.exportAttachment, map[string]any{
 				"attachment_id": float64(1),
 				"destination":   destDir,
 			})
@@ -2926,10 +2808,10 @@ func TestGetAttachment_RejectsOversizedBeforeFileIO(t *testing.T) {
 	}
 
 	// getAttachment should reject based on metadata size, not file I/O error
-	r := runToolExpectError(t, "get_attachment", h.getAttachment, map[string]any{
+	r := mcptest.RunToolExpectError(t, "get_attachment", h.getAttachment, map[string]any{
 		"attachment_id": float64(99),
 	})
-	txt := resultText(t, r)
+	txt := mcptest.ResultText(t, r)
 	assert.Contains(t, txt, "too large", "expected 'too large' rejection from metadata check, got: %s")
 }
 
@@ -2949,11 +2831,11 @@ func TestExportAttachment_RejectsOversizedBeforeFileIO(t *testing.T) {
 		attachmentsDir: t.TempDir(),
 	}
 
-	r := runToolExpectError(t, "export_attachment", h.exportAttachment, map[string]any{
+	r := mcptest.RunToolExpectError(t, "export_attachment", h.exportAttachment, map[string]any{
 		"attachment_id": float64(99),
 		"destination":   t.TempDir(),
 	})
-	txt := resultText(t, r)
+	txt := mcptest.ResultText(t, r)
 	assert.Contains(t, txt, "too large", "expected 'too large' rejection from metadata check, got: %s")
 }
 
@@ -2987,10 +2869,10 @@ func TestAccountFilter(t *testing.T) {
 			{ID: 2, Identifier: "bob@gmail.com"},
 		},
 		SearchFastResults: []query.MessageSummary{
-			NewMessageSummary(1).WithSubject("Test").WithFromEmail("alice@gmail.com").Build(),
+			mcptest.NewMessageSummary(1).WithSubject("Test").WithFromEmail("alice@gmail.com").Build(),
 		},
 		ListResults: []query.MessageSummary{
-			NewMessageSummary(2).WithSubject("List Test").WithFromEmail("bob@gmail.com").Build(),
+			mcptest.NewMessageSummary(2).WithSubject("List Test").WithFromEmail("bob@gmail.com").Build(),
 		},
 		AggregateRows: []query.AggregateRow{
 			{Key: "alice@gmail.com", Count: 100},
@@ -2999,7 +2881,7 @@ func TestAccountFilter(t *testing.T) {
 	h := newTestHandlers(eng)
 
 	t.Run("search with valid account", func(t *testing.T) {
-		resp := runTool[paginatedSearchMessages](t, "search_metadata", h.searchMetadata, map[string]any{
+		resp := mcptest.RunTool[mcptest.PaginatedSearchMessages](t, "search_metadata", h.searchMetadata, map[string]any{
 			"query":   "test",
 			"account": "alice@gmail.com",
 		})
@@ -3007,31 +2889,31 @@ func TestAccountFilter(t *testing.T) {
 	})
 
 	t.Run("search with invalid account", func(t *testing.T) {
-		r := runToolExpectError(t, "search_message_bodies", h.searchMessageBodies, map[string]any{
+		r := mcptest.RunToolExpectError(t, "search_message_bodies", h.searchMessageBodies, map[string]any{
 			"query":   "test",
 			"account": "unknown-account",
 		})
-		txt := resultText(t, r)
+		txt := mcptest.ResultText(t, r)
 		assert.Contains(t, txt, "account not found", "expected 'account not found' error, got: %s")
 	})
 
 	t.Run("list with valid account", func(t *testing.T) {
-		resp := runTool[paginatedListMessages](t, "list_messages", h.listMessages, map[string]any{
+		resp := mcptest.RunTool[paginatedListMessages](t, "list_messages", h.listMessages, map[string]any{
 			"account": "bob@gmail.com",
 		})
 		assert.Len(t, resp.Data, 1, "data")
 	})
 
 	t.Run("list with invalid account", func(t *testing.T) {
-		r := runToolExpectError(t, "list_messages", h.listMessages, map[string]any{
+		r := mcptest.RunToolExpectError(t, "list_messages", h.listMessages, map[string]any{
 			"account": "unknown-account",
 		})
-		txt := resultText(t, r)
+		txt := mcptest.ResultText(t, r)
 		assert.Contains(t, txt, "account not found", "expected 'account not found' error, got: %s")
 	})
 
 	t.Run("aggregate with valid account", func(t *testing.T) {
-		response := runTool[dataResponse[query.AggregateRow]](t, "aggregate", h.aggregate, map[string]any{
+		response := mcptest.RunTool[dataResponse[query.AggregateRow]](t, "aggregate", h.aggregate, map[string]any{
 			"group_by": "sender",
 			"account":  "alice@gmail.com",
 		})
@@ -3039,17 +2921,17 @@ func TestAccountFilter(t *testing.T) {
 	})
 
 	t.Run("aggregate with invalid account", func(t *testing.T) {
-		r := runToolExpectError(t, "aggregate", h.aggregate, map[string]any{
+		r := mcptest.RunToolExpectError(t, "aggregate", h.aggregate, map[string]any{
 			"group_by": "sender",
 			"account":  "unknown-account",
 		})
-		txt := resultText(t, r)
+		txt := mcptest.ResultText(t, r)
 		assert.Contains(t, txt, "account not found", "expected 'account not found' error, got: %s")
 	})
 
 	t.Run("empty account means no filter", func(t *testing.T) {
 		// Empty string should not filter - return all results
-		resp := runTool[paginatedSearchMessages](t, "search_metadata", h.searchMetadata, map[string]any{
+		resp := mcptest.RunTool[mcptest.PaginatedSearchMessages](t, "search_metadata", h.searchMetadata, map[string]any{
 			"query":   "test",
 			"account": "",
 		})
@@ -3081,20 +2963,20 @@ func TestSearchInMessageHiddenHTMLText(t *testing.T) {
 			require.NoError(err)
 			h := newTestHandlers(query.NewEngine(f.Store.DB(), f.Store.IsPostgreSQL()))
 			if tc.mode == searchModeVector {
-				h.vectorCfg = testSimilarVectorConfig()
-				backend := &fakeBackend{
-					active: testSimilarActiveGeneration(h.vectorCfg),
-					chunkHits: map[int64][]vector.ChunkHit{
+				h.vectorCfg = mcptest.SimilarVectorConfig()
+				backend := &mcptest.FakeBackend{
+					Active: mcptest.SimilarActiveGeneration(h.vectorCfg),
+					ChunkHits: map[int64][]vector.ChunkHit{
 						id: {{ChunkCharStart: 0, ChunkCharEnd: len("semantic body"), Score: 0.9}},
 					},
 				}
 				h.backend = backend
-				h.hybridEngine = hybrid.NewEngine(backend, nil, realEmbedder{dim: 4}, hybrid.Config{
+				h.hybridEngine = hybrid.NewEngine(backend, nil, mcptest.RealEmbedder{Dim: 4}, hybrid.Config{
 					ExpectedFingerprint: h.vectorCfg.GenerationFingerprint(), RRFK: 60, KPerSignal: 10,
 				})
 			}
-			resp := runTool[struct {
-				paginatedInMessageMatches
+			resp := mcptest.RunTool[struct {
+				mcptest.PaginatedInMessageMatches
 
 				HiddenTextPresent *bool `json:"hidden_text_present"`
 			}](t, "search_in_message", h.searchInMessage, map[string]any{
@@ -3114,12 +2996,12 @@ func TestSearchInMessage(t *testing.T) {
 		body := "line one\nline two has the resistor value should be 5.1k ohms\nline three"
 		eng := &querytest.MockEngine{
 			Messages: map[int64]*query.MessageDetail{
-				10: NewMessageDetail(10).WithBodyText(body).BuildPtr(),
+				10: mcptest.NewMessageDetail(10).WithBodyText(body).BuildPtr(),
 			},
 		}
 		h := newTestHandlers(eng)
 
-		resp := runTool[paginatedInMessageMatches](t, "search_in_message", h.searchInMessage, map[string]any{
+		resp := mcptest.RunTool[mcptest.PaginatedInMessageMatches](t, "search_in_message", h.searchInMessage, map[string]any{
 			"id":    float64(10),
 			"query": "resistor",
 		})
@@ -3134,12 +3016,12 @@ func TestSearchInMessage(t *testing.T) {
 		require := require.New(t)
 		eng := &querytest.MockEngine{
 			Messages: map[int64]*query.MessageDetail{
-				12: NewMessageDetail(12).WithBodyText("ohm\nohm ohm\n\nohm\nohm").BuildPtr(),
+				12: mcptest.NewMessageDetail(12).WithBodyText("ohm\nohm ohm\n\nohm\nohm").BuildPtr(),
 			},
 		}
 		h := newTestHandlers(eng)
 
-		resp := runTool[paginatedInMessageMatches](t, "search_in_message", h.searchInMessage, map[string]any{
+		resp := mcptest.RunTool[mcptest.PaginatedInMessageMatches](t, "search_in_message", h.searchInMessage, map[string]any{
 			"id": float64(12), "query": "ohm", "offset": float64(2), "limit": float64(2),
 		})
 		assert.Equal(int64(5), resp.Total)
@@ -3162,12 +3044,12 @@ func TestSearchInMessage(t *testing.T) {
 		body := "See below:\n" + quoted + "\nThe actual answer is 5.1k ohms."
 		eng := &querytest.MockEngine{
 			Messages: map[int64]*query.MessageDetail{
-				11: NewMessageDetail(11).WithBodyText(body).BuildPtr(),
+				11: mcptest.NewMessageDetail(11).WithBodyText(body).BuildPtr(),
 			},
 		}
 		h := newTestHandlers(eng)
 
-		resp := runTool[paginatedInMessageMatches](t, "search_in_message", h.searchInMessage, map[string]any{
+		resp := mcptest.RunTool[mcptest.PaginatedInMessageMatches](t, "search_in_message", h.searchInMessage, map[string]any{
 			"id":    float64(11),
 			"query": "5.1k",
 		})
@@ -3179,11 +3061,11 @@ func TestSearchInMessage(t *testing.T) {
 
 	t.Run("nil message without error", func(t *testing.T) {
 		h := newTestHandlers(&querytest.MockEngine{})
-		r := runToolExpectError(t, "search_in_message", h.searchInMessage, map[string]any{
+		r := mcptest.RunToolExpectError(t, "search_in_message", h.searchInMessage, map[string]any{
 			"id":    float64(42),
 			"query": "resistor",
 		})
-		assert.Equal(t, "message not found", resultText(t, r))
+		assert.Equal(t, "message not found", mcptest.ResultText(t, r))
 	})
 }
 
@@ -3194,7 +3076,7 @@ func TestMessageLookupPreservesOperationalError(t *testing.T) {
 			return nil, cause
 		},
 	})
-	for name, handler := range map[string]toolHandler{
+	for name, handler := range map[string]mcptest.ToolHandler{
 		ToolGetMessage: h.getMessage, ToolSearchInMessage: h.searchInMessage,
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -3211,11 +3093,11 @@ func TestMessageLookupPreservesOperationalError(t *testing.T) {
 // vector-mode search_in_message for a missing message must return "message not
 // found" (matching keyword mode) instead of panicking on msg.Subject/msg.BodyText.
 func TestSearchInMessage_VectorNilMessage(t *testing.T) {
-	cfg := testSimilarVectorConfig()
-	backend := &fakeBackend{
-		active: testSimilarActiveGeneration(cfg),
+	cfg := mcptest.SimilarVectorConfig()
+	backend := &mcptest.FakeBackend{
+		Active: mcptest.SimilarActiveGeneration(cfg),
 	}
-	engine := hybrid.NewEngine(backend, nil, realEmbedder{dim: 4}, hybrid.Config{
+	engine := hybrid.NewEngine(backend, nil, mcptest.RealEmbedder{Dim: 4}, hybrid.Config{
 		ExpectedFingerprint: cfg.GenerationFingerprint(), RRFK: 60, KPerSignal: 10,
 	})
 	eng := &querytest.MockEngine{}
@@ -3225,53 +3107,53 @@ func TestSearchInMessage_VectorNilMessage(t *testing.T) {
 		backend:      backend,
 		vectorCfg:    cfg,
 	}
-	r := runToolExpectError(t, "search_in_message", h.searchInMessage, map[string]any{
+	r := mcptest.RunToolExpectError(t, "search_in_message", h.searchInMessage, map[string]any{
 		"id":    float64(42),
 		"query": "resistor",
 		"mode":  searchModeVector,
 	})
-	assert.Contains(t, resultText(t, r), "message not found")
+	assert.Contains(t, mcptest.ResultText(t, r), "message not found")
 }
 
 func TestSearchInMessage_VectorScoresResolvedGeneration(t *testing.T) {
-	cfg := testSimilarVectorConfig()
-	first := testSimilarActiveGeneration(cfg)
+	cfg := mcptest.SimilarVectorConfig()
+	first := mcptest.SimilarActiveGeneration(cfg)
 	second := first
 	second.ID++
-	backend := &fakeBackend{
-		activeSequence: []vector.Generation{first, second},
+	backend := &mcptest.FakeBackend{
+		ActiveSequence: []vector.Generation{first, second},
 	}
-	engine := hybrid.NewEngine(backend, nil, realEmbedder{dim: 4}, hybrid.Config{
+	engine := hybrid.NewEngine(backend, nil, mcptest.RealEmbedder{Dim: 4}, hybrid.Config{
 		ExpectedFingerprint: cfg.GenerationFingerprint(), RRFK: 60, KPerSignal: 10,
 	})
 	h := &handlers{
 		engine: &querytest.MockEngine{Messages: map[int64]*query.MessageDetail{
-			42: NewMessageDetail(42).WithBodyText("semantic body").BuildPtr(),
+			42: mcptest.NewMessageDetail(42).WithBodyText("semantic body").BuildPtr(),
 		}},
 		hybridEngine: engine,
 		backend:      backend,
 		vectorCfg:    cfg,
 	}
 
-	runTool[paginatedInMessageMatches](t, "search_in_message", h.searchInMessage, map[string]any{
+	mcptest.RunTool[mcptest.PaginatedInMessageMatches](t, "search_in_message", h.searchInMessage, map[string]any{
 		"id":    float64(42),
 		"query": "semantic",
 		"mode":  searchModeVector,
 	})
 
-	assert.Equal(t, 1, backend.activeCalls, "active generation must be resolved once")
-	assert.Equal(t, backend.lastActive.ID, backend.chunkGen, "chunk scoring generation")
+	assert.Equal(t, 1, backend.ActiveCalls, "active generation must be resolved once")
+	assert.Equal(t, backend.LastActive.ID, backend.ChunkGen, "chunk scoring generation")
 }
 
 func TestSearchInMessage_VectorClassifiesInitialBuild(t *testing.T) {
-	cfg := testSimilarVectorConfig()
-	building := testSimilarActiveGeneration(cfg)
+	cfg := mcptest.SimilarVectorConfig()
+	building := mcptest.SimilarActiveGeneration(cfg)
 	building.State = vector.GenerationBuilding
-	backend := &fakeBackend{
-		activeErr: vector.ErrNoActiveGeneration,
-		building:  &building,
+	backend := &mcptest.FakeBackend{
+		ActiveErr: vector.ErrNoActiveGeneration,
+		Building:  &building,
 	}
-	engine := hybrid.NewEngine(backend, nil, realEmbedder{dim: 4}, hybrid.Config{
+	engine := hybrid.NewEngine(backend, nil, mcptest.RealEmbedder{Dim: 4}, hybrid.Config{
 		ExpectedFingerprint: cfg.GenerationFingerprint(), RRFK: 60, KPerSignal: 10,
 	})
 	h := &handlers{
@@ -3281,13 +3163,13 @@ func TestSearchInMessage_VectorClassifiesInitialBuild(t *testing.T) {
 		vectorCfg:    cfg,
 	}
 
-	r := runToolExpectError(t, "search_in_message", h.searchInMessage, map[string]any{
+	r := mcptest.RunToolExpectError(t, "search_in_message", h.searchInMessage, map[string]any{
 		"id":    float64(42),
 		"query": "semantic",
 		"mode":  searchModeVector,
 	})
 
-	assert.Contains(t, resultText(t, r), "index_building")
+	assert.Contains(t, mcptest.ResultText(t, r), "index_building")
 }
 
 func TestListMessagesConversationID(t *testing.T) {
@@ -3300,7 +3182,7 @@ func TestListMessagesConversationID(t *testing.T) {
 	}
 	h := newTestHandlers(eng)
 
-	runTool[paginatedListMessages](t, "list_messages", h.listMessages, map[string]any{
+	mcptest.RunTool[paginatedListMessages](t, "list_messages", h.listMessages, map[string]any{
 		"conversation_id": float64(42),
 	})
 	require.NotNil(t, captured.ConversationID, "conversation_id filter")
@@ -3334,7 +3216,7 @@ func TestStageDeletion(t *testing.T) {
 		dataDir := t.TempDir()
 		h := &handlers{engine: eng, dataDir: dataDir}
 
-		resp := runTool[stageDeletionResponse](
+		resp := mcptest.RunTool[stageDeletionResponse](
 			t, "stage_deletion", h.stageDeletion,
 			map[string]any{"from": "news@example.com"},
 		)
@@ -3349,7 +3231,7 @@ func TestStageDeletion(t *testing.T) {
 		saver := &captureDeletionManifestSaver{}
 		h := &handlers{engine: eng, dataDir: dataDir, manifestSaver: saver}
 
-		resp := runTool[stageDeletionResponse](
+		resp := mcptest.RunTool[stageDeletionResponse](
 			t, "stage_deletion", h.stageDeletion,
 			map[string]any{"query": "from:news"},
 		)
@@ -3366,11 +3248,11 @@ func TestStageDeletion(t *testing.T) {
 		dataDir := t.TempDir()
 		h := &handlers{engine: eng, dataDir: dataDir}
 
-		r := runToolExpectError(
+		r := mcptest.RunToolExpectError(
 			t, "stage_deletion", h.stageDeletion,
 			map[string]any{"query": "   "},
 		)
-		txt := resultText(t, r)
+		txt := mcptest.ResultText(t, r)
 		assert.Contains(t, txt, "must provide", "expected validation error, got: %s")
 	})
 
@@ -3378,14 +3260,14 @@ func TestStageDeletion(t *testing.T) {
 		dataDir := t.TempDir()
 		h := &handlers{engine: eng, dataDir: dataDir}
 
-		r := runToolExpectError(
+		r := mcptest.RunToolExpectError(
 			t, "stage_deletion", h.stageDeletion,
 			map[string]any{
 				"query": "from:alice",
 				"from":  "alice@example.com",
 			},
 		)
-		txt := resultText(t, r)
+		txt := mcptest.ResultText(t, r)
 		assert.Contains(t, txt, "not both", "expected mutual exclusion error, got: %s")
 	})
 
@@ -3393,11 +3275,11 @@ func TestStageDeletion(t *testing.T) {
 		dataDir := t.TempDir()
 		h := &handlers{engine: eng, dataDir: dataDir}
 
-		r := runToolExpectError(
+		r := mcptest.RunToolExpectError(
 			t, "stage_deletion", h.stageDeletion,
 			map[string]any{},
 		)
-		txt := resultText(t, r)
+		txt := mcptest.ResultText(t, r)
 		assert.Contains(t, txt, "must provide", "expected validation error, got: %s")
 	})
 
@@ -3409,11 +3291,11 @@ func TestStageDeletion(t *testing.T) {
 		}
 		h := &handlers{engine: emptyEng, dataDir: dataDir}
 
-		r := runToolExpectError(
+		r := mcptest.RunToolExpectError(
 			t, "stage_deletion", h.stageDeletion,
 			map[string]any{"from": "nobody@example.com"},
 		)
-		txt := resultText(t, r)
+		txt := mcptest.ResultText(t, r)
 		assert.Contains(t, txt, "no messages match", "expected no-match error, got: %s")
 	})
 
@@ -3434,7 +3316,7 @@ func TestStageDeletion(t *testing.T) {
 		}
 		h := &handlers{engine: eng, dataDir: dataDir}
 
-		runTool[stageDeletionResponse](
+		mcptest.RunTool[stageDeletionResponse](
 			t, "stage_deletion", h.stageDeletion,
 			map[string]any{
 				"account": "alice@example.com",
@@ -3449,14 +3331,14 @@ func TestStageDeletion(t *testing.T) {
 		dataDir := t.TempDir()
 		h := &handlers{engine: eng, dataDir: dataDir}
 
-		r := runToolExpectError(
+		r := mcptest.RunToolExpectError(
 			t, "stage_deletion", h.stageDeletion,
 			map[string]any{
 				"account": "unknown-account",
 				"from":    "news@example.com",
 			},
 		)
-		txt := resultText(t, r)
+		txt := mcptest.ResultText(t, r)
 		assert.Contains(t, txt, "account not found", "expected account error, got: %s")
 	})
 
@@ -3470,14 +3352,14 @@ func TestStageDeletion(t *testing.T) {
 		}
 		h := &handlers{engine: ambiguous, dataDir: dataDir}
 
-		r := runToolExpectError(
+		r := mcptest.RunToolExpectError(
 			t, "stage_deletion", h.stageDeletion,
 			map[string]any{
 				"account": "shared@example.invalid",
 				"from":    "news@example.invalid",
 			},
 		)
-		assert.Contains(t, resultText(t, r), "matches multiple sources")
+		assert.Contains(t, mcptest.ResultText(t, r), "matches multiple sources")
 	})
 
 	t.Run("selection over the limit is refused without a batch", func(t *testing.T) {
@@ -3488,8 +3370,8 @@ func TestStageDeletion(t *testing.T) {
 			return nil, 100001, nil
 		}}
 		h := &handlers{engine: engine, manifestSaver: saver}
-		result := runToolExpectError(t, "stage_deletion", h.stageDeletion, map[string]any{"query": "from:news"})
-		assert.Contains(t, resultText(t, result), "before:/after: or account")
+		result := mcptest.RunToolExpectError(t, "stage_deletion", h.stageDeletion, map[string]any{"query": "from:news"})
+		assert.Contains(t, mcptest.ResultText(t, result), "before:/after: or account")
 		assert.Nil(t, saver.manifest)
 	})
 	t.Run("structured selection over the limit is refused without a batch", func(t *testing.T) {
@@ -3499,8 +3381,8 @@ func TestStageDeletion(t *testing.T) {
 			return make([]query.DeletionTarget, 100001), nil
 		}}
 		h := &handlers{engine: engine, manifestSaver: saver}
-		result := runToolExpectError(t, "stage_deletion", h.stageDeletion, map[string]any{"domain": "example.com"})
-		assert.Contains(t, resultText(t, result), "before:/after: or account")
+		result := mcptest.RunToolExpectError(t, "stage_deletion", h.stageDeletion, map[string]any{"domain": "example.com"})
+		assert.Contains(t, mcptest.ResultText(t, result), "before:/after: or account")
 		assert.Nil(t, saver.manifest)
 	})
 	for _, tc := range []struct {
@@ -3521,12 +3403,12 @@ func TestStageDeletion(t *testing.T) {
 			}}
 			h := &handlers{engine: engine, manifestSaver: saver}
 			if len(tc.targets) == 0 {
-				result := runToolExpectError(t, "stage_deletion", h.stageDeletion, map[string]any{"query": "archive"})
-				assert.Contains(resultText(t, result), "3 messages match, but none can be deleted from their source")
+				result := mcptest.RunToolExpectError(t, "stage_deletion", h.stageDeletion, map[string]any{"query": "archive"})
+				assert.Contains(mcptest.ResultText(t, result), "3 messages match, but none can be deleted from their source")
 				assert.Nil(saver.manifest)
 				return
 			}
-			resp := runTool[stageDeletionResponse](t, "stage_deletion", h.stageDeletion, map[string]any{"query": "archive"})
+			resp := mcptest.RunTool[stageDeletionResponse](t, "stage_deletion", h.stageDeletion, map[string]any{"query": "archive"})
 			assert.Equal(2, resp.MessageCount)
 			assert.Equal("pending", resp.Status)
 			assert.NotEmpty(resp.BatchID)
@@ -3560,7 +3442,7 @@ func TestStageDeletionRejectsInvalidOrEmptyParsedQuery(t *testing.T) {
 			saver := &captureDeletionManifestSaver{}
 			h.manifestSaver = saver
 
-			result := callToolDirect(t, "stage_deletion", h.stageDeletion,
+			result := mcptest.CallToolDirect(t, "stage_deletion", h.stageDeletion,
 				map[string]any{"query": queryText})
 
 			assert.True(t, result.IsError, "invalid query must be rejected")
@@ -3569,125 +3451,6 @@ func TestStageDeletionRejectsInvalidOrEmptyParsedQuery(t *testing.T) {
 		})
 	}
 }
-
-// fakeBackend is a minimal vector.Backend used to exercise
-// find_similar_messages and get_stats without standing up a real
-// sqlitevec backend. LoadVector/ActiveGeneration/Search are driven
-// by their dedicated fields; BuildingGeneration and Stats expose
-// optional fields so the get_stats tests can populate them. Methods
-// not otherwise configured return errors and should not be called.
-type fakeBackend struct {
-	loadVec        []float32
-	loadErr        error
-	loadCalls      int
-	active         vector.Generation
-	activeErr      error
-	activeCalls    int
-	activeSequence []vector.Generation
-	lastActive     vector.Generation
-	searchHits     []vector.Hit
-	searchErr      error
-	searchCalls    int
-	searchGen      vector.GenerationID
-	searchFilter   vector.Filter
-	fusedHits      []vector.FusedHit
-	fusedErr       error
-	fusedCalls     int
-	building       *vector.Generation
-	buildingErr    error
-	stats          map[vector.GenerationID]vector.Stats
-	statsErr       error
-	chunkHits      map[int64][]vector.ChunkHit
-	chunkErr       error
-	chunkGen       vector.GenerationID
-}
-
-func (f *fakeBackend) LoadVector(_ context.Context, _ int64) ([]float32, error) {
-	f.loadCalls++
-	return f.loadVec, f.loadErr
-}
-func (f *fakeBackend) ResetWatermarkBelow(_ context.Context, _ int64) error {
-	return nil
-}
-func (f *fakeBackend) EmbeddedMessageCount(_ context.Context, _ vector.GenerationID) (int64, error) {
-	return 0, errors.New("not implemented")
-}
-func (f *fakeBackend) ActiveGeneration(_ context.Context) (vector.Generation, error) {
-	call := f.activeCalls
-	f.activeCalls++
-	if call < len(f.activeSequence) {
-		f.lastActive = f.activeSequence[call]
-		return f.lastActive, nil
-	}
-	f.lastActive = f.active
-	return f.active, f.activeErr
-}
-func (f *fakeBackend) Search(_ context.Context, gen vector.GenerationID, _ []float32, _ int, filter vector.Filter) ([]vector.Hit, error) {
-	f.searchCalls++
-	f.searchGen = gen
-	f.searchFilter = filter
-	return f.searchHits, f.searchErr
-}
-func (f *fakeBackend) ScoreMessageChunks(_ context.Context, gen vector.GenerationID, messageID int64, _ []float32) ([]vector.ChunkHit, error) {
-	f.chunkGen = gen
-	if f.chunkErr != nil {
-		return nil, f.chunkErr
-	}
-	if f.chunkHits != nil {
-		return f.chunkHits[messageID], nil
-	}
-	return nil, nil
-}
-func (f *fakeBackend) FusedSearch(_ context.Context, req vector.FusedRequest) ([]vector.FusedHit, vector.SearchMetadata, error) {
-	f.fusedCalls++
-	if f.fusedErr != nil {
-		return nil, vector.SearchMetadata{}, f.fusedErr
-	}
-	hits := f.fusedHits
-	if hits == nil {
-		hits = make([]vector.FusedHit, len(f.searchHits))
-		for i, h := range f.searchHits {
-			hits[i] = vector.FusedHit{
-				MessageID:   h.MessageID,
-				VectorScore: h.Score,
-				RRFScore:    h.Score,
-				BM25Score:   math.NaN(),
-			}
-		}
-	}
-	return hits, vector.SearchMetadata{PoolSaturated: len(hits) >= req.Limit}, nil
-}
-func (f *fakeBackend) CreateGeneration(_ context.Context, _ string, _ int, _ string) (vector.GenerationID, error) {
-	return 0, errors.New("not implemented")
-}
-func (f *fakeBackend) ActivateGeneration(_ context.Context, _ vector.GenerationID, _ bool) error {
-	return errors.New("not implemented")
-}
-func (f *fakeBackend) RetireGeneration(_ context.Context, _ vector.GenerationID, _ bool) error {
-	return errors.New("not implemented")
-}
-func (f *fakeBackend) BuildingGeneration(_ context.Context) (*vector.Generation, error) {
-	return f.building, f.buildingErr
-}
-func (f *fakeBackend) Upsert(_ context.Context, _ vector.GenerationID, _ []vector.Chunk) error {
-	return errors.New("not implemented")
-}
-func (f *fakeBackend) Delete(_ context.Context, _ vector.GenerationID, _ []int64) error {
-	return errors.New("not implemented")
-}
-func (f *fakeBackend) Stats(_ context.Context, gen vector.GenerationID) (vector.Stats, error) {
-	if f.statsErr != nil {
-		return vector.Stats{}, f.statsErr
-	}
-	return f.stats[gen], nil
-}
-func (f *fakeBackend) Close() error { return nil }
-
-var (
-	_ vector.Backend             = (*fakeBackend)(nil)
-	_ vector.FusingBackend       = (*fakeBackend)(nil)
-	_ vector.ChunkScoringBackend = (*fakeBackend)(nil)
-)
 
 // similarResponse matches the JSON response shape of find_similar_messages.
 type similarResponse struct {
@@ -3705,52 +3468,29 @@ type generationSummary struct {
 	State       string `json:"state"`
 }
 
-func testSimilarVectorConfig(messageTypes ...string) vector.Config {
-	return vector.Config{
-		Embeddings: vector.EmbeddingsConfig{
-			Model:         "nomic-embed",
-			Dimension:     4,
-			MaxInputChars: 6000,
-		},
-		Embed: vector.EmbedConfig{
-			Scope: vector.EmbedScopeConfig{MessageTypes: messageTypes},
-		},
-	}
-}
-
-func testSimilarActiveGeneration(cfg vector.Config) vector.Generation {
-	return vector.Generation{
-		ID:          7,
-		Model:       cfg.Embeddings.Model,
-		Dimension:   cfg.Embeddings.Dimension,
-		Fingerprint: cfg.GenerationFingerprint(),
-		State:       vector.GenerationActive,
-	}
-}
-
 func TestFindSimilarMessages_VectorNotEnabled(t *testing.T) {
 	h := newTestHandlers(&querytest.MockEngine{})
 
-	r := runToolExpectError(t, "find_similar_messages", h.findSimilarMessages, map[string]any{
+	r := mcptest.RunToolExpectError(t, "find_similar_messages", h.findSimilarMessages, map[string]any{
 		"message_id": float64(1),
 	})
-	txt := resultText(t, r)
+	txt := mcptest.ResultText(t, r)
 	assert.Contains(t, txt, "vector_not_enabled", "expected 'vector_not_enabled' error, got: %s")
 }
 
 func TestFindSimilarMessages_UsesDaemonSearcher(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	var gotReq SimilarSearchRequest
+	var gotReq searchapi.SimilarSearchRequest
 	hasAttachment := true
 	after := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
 	h := &handlers{
 		engine: &querytest.MockEngine{Accounts: []query.AccountInfo{{ID: 1, Identifier: "alice@example.com"}}},
-		similarSearcher: similarSearcherFunc(func(_ context.Context, req SimilarSearchRequest) (*SimilarSearchResult, error) {
+		similarSearcher: mcptest.SimilarSearcherFunc(func(_ context.Context, req searchapi.SimilarSearchRequest) (*searchapi.SimilarSearchResult, error) {
 			gotReq = req
-			return &SimilarSearchResult{
+			return &searchapi.SimilarSearchResult{
 				SeedMessageID: req.MessageID,
-				Generation: HybridGeneration{
+				Generation: searchapi.HybridGeneration{
 					ID:          7,
 					Model:       "fake",
 					Dimension:   4,
@@ -3758,13 +3498,13 @@ func TestFindSimilarMessages_UsesDaemonSearcher(t *testing.T) {
 					State:       "active",
 				},
 				Messages: []query.MessageSummary{
-					NewMessageSummary(102).WithSubject("Similar").Build(),
+					mcptest.NewMessageSummary(102).WithSubject("Similar").Build(),
 				},
 			}, nil
 		}),
 	}
 
-	resp := runTool[similarResponse](t, "find_similar_messages", h.findSimilarMessages, map[string]any{
+	resp := mcptest.RunTool[similarResponse](t, "find_similar_messages", h.findSimilarMessages, map[string]any{
 		"message_id":     float64(101),
 		"limit":          float64(3),
 		"account":        "alice@example.com",
@@ -3865,11 +3605,11 @@ func TestSearchInMessageTool_AdvertisesVectorModeWhenConfigured(t *testing.T) {
 func TestFindSimilarMessages_MissingID(t *testing.T) {
 	h := &handlers{
 		engine:  &querytest.MockEngine{},
-		backend: &fakeBackend{},
+		backend: &mcptest.FakeBackend{},
 	}
 
-	r := runToolExpectError(t, "find_similar_messages", h.findSimilarMessages, map[string]any{})
-	txt := resultText(t, r)
+	r := mcptest.RunToolExpectError(t, "find_similar_messages", h.findSimilarMessages, map[string]any{})
+	txt := mcptest.ResultText(t, r)
 	assert.Contains(t, txt, "message_id", "expected error mentioning 'message_id', got: %s")
 }
 
@@ -3879,11 +3619,11 @@ func TestFindSimilarMessages_HappyPath(t *testing.T) {
 	for i := range seed {
 		seed[i] = float32(i)
 	}
-	cfg := testSimilarVectorConfig()
-	fb := &fakeBackend{
-		loadVec: seed,
-		active:  testSimilarActiveGeneration(cfg),
-		searchHits: []vector.Hit{
+	cfg := mcptest.SimilarVectorConfig()
+	fb := &mcptest.FakeBackend{
+		LoadVec: seed,
+		Active:  mcptest.SimilarActiveGeneration(cfg),
+		SearchHits: []vector.Hit{
 			{MessageID: 100, Score: 0.99, Rank: 1}, // seed — must be filtered out
 			{MessageID: 200, Score: 0.95, Rank: 2},
 			{MessageID: 300, Score: 0.90, Rank: 3},
@@ -3892,14 +3632,14 @@ func TestFindSimilarMessages_HappyPath(t *testing.T) {
 
 	eng := &querytest.MockEngine{
 		Messages: map[int64]*query.MessageDetail{
-			200: NewMessageDetail(200).WithSubject("related one").BuildPtr(),
-			300: NewMessageDetail(300).WithSubject("related two").BuildPtr(),
+			200: mcptest.NewMessageDetail(200).WithSubject("related one").BuildPtr(),
+			300: mcptest.NewMessageDetail(300).WithSubject("related two").BuildPtr(),
 		},
 	}
 
 	h := &handlers{engine: eng, backend: fb, vectorCfg: cfg}
 
-	resp := runTool[similarResponse](t, "find_similar_messages", h.findSimilarMessages, map[string]any{
+	resp := mcptest.RunTool[similarResponse](t, "find_similar_messages", h.findSimilarMessages, map[string]any{
 		"message_id": float64(100),
 		"limit":      float64(20),
 	})
@@ -3925,9 +3665,9 @@ func TestFindSimilarMessages_RejectsStaleActiveGeneration(t *testing.T) {
 			MaxInputChars: 6000,
 		},
 	}
-	fb := &fakeBackend{
-		loadVec: []float32{0, 1, 2, 3},
-		active: vector.Generation{
+	fb := &mcptest.FakeBackend{
+		LoadVec: []float32{0, 1, 2, 3},
+		Active: vector.Generation{
 			ID:          7,
 			Model:       "old-model",
 			Dimension:   4,
@@ -3937,68 +3677,68 @@ func TestFindSimilarMessages_RejectsStaleActiveGeneration(t *testing.T) {
 	}
 	h := &handlers{engine: &querytest.MockEngine{}, backend: fb, vectorCfg: cfg}
 
-	r := runToolExpectError(t, "find_similar_messages", h.findSimilarMessages, map[string]any{
+	r := mcptest.RunToolExpectError(t, "find_similar_messages", h.findSimilarMessages, map[string]any{
 		"message_id": float64(100),
 	})
-	txt := resultText(t, r)
+	txt := mcptest.ResultText(t, r)
 	assert.Contains(txt, "index_stale", "expected stale-index error, got: %s", txt)
 	assert.Contains(txt, "if the embedding settings on the archive host changed since its daemon started, restart that daemon")
-	assert.Equal(0, fb.searchCalls, "backend search calls")
-	assert.Equal(0, fb.loadCalls, "seed vector load calls")
+	assert.Equal(0, fb.SearchCalls, "backend search calls")
+	assert.Equal(0, fb.LoadCalls, "seed vector load calls")
 }
 
 func TestFindSimilarMessages_ScopedIndexRequiresMatchingMessageTypeFilter(t *testing.T) {
 	seed := []float32{0, 1, 2, 3}
-	cfg := testSimilarVectorConfig("sms")
-	active := testSimilarActiveGeneration(cfg)
+	cfg := mcptest.SimilarVectorConfig("sms")
+	active := mcptest.SimilarActiveGeneration(cfg)
 
 	t.Run("rejects unscoped request", func(t *testing.T) {
-		fb := &fakeBackend{loadVec: seed, active: active}
+		fb := &mcptest.FakeBackend{LoadVec: seed, Active: active}
 		h := &handlers{
 			engine:    &querytest.MockEngine{},
 			backend:   fb,
 			vectorCfg: cfg,
 		}
 
-		r := runToolExpectError(t, "find_similar_messages", h.findSimilarMessages, map[string]any{
+		r := mcptest.RunToolExpectError(t, "find_similar_messages", h.findSimilarMessages, map[string]any{
 			"message_id": float64(100),
 		})
-		txt := resultText(t, r)
+		txt := mcptest.ResultText(t, r)
 		assert.Contains(t, txt, "index_scope_mismatch", "expected scoped-index error, got: %s", txt)
-		assert.Equal(t, 0, fb.searchCalls, "backend search calls")
+		assert.Equal(t, 0, fb.SearchCalls, "backend search calls")
 	})
 
 	t.Run("passes matching message type filter to backend", func(t *testing.T) {
-		fb := &fakeBackend{loadVec: seed, active: active}
+		fb := &mcptest.FakeBackend{LoadVec: seed, Active: active}
 		h := &handlers{
 			engine:    &querytest.MockEngine{},
 			backend:   fb,
 			vectorCfg: cfg,
 		}
 
-		runTool[similarResponse](t, "find_similar_messages", h.findSimilarMessages, map[string]any{
+		mcptest.RunTool[similarResponse](t, "find_similar_messages", h.findSimilarMessages, map[string]any{
 			"message_id":   float64(100),
 			"message_type": " SMS ",
 		})
-		assert.Equal(t, 1, fb.searchCalls, "backend search calls")
-		assert.Equal(t, []string{"sms"}, fb.searchFilter.MessageTypes, "MessageTypes")
+		assert.Equal(t, 1, fb.SearchCalls, "backend search calls")
+		assert.Equal(t, []string{"sms"}, fb.SearchFilter.MessageTypes, "MessageTypes")
 	})
 
 	t.Run("rejects conflicting message type filter", func(t *testing.T) {
-		fb := &fakeBackend{loadVec: seed, active: active}
+		fb := &mcptest.FakeBackend{LoadVec: seed, Active: active}
 		h := &handlers{
 			engine:    &querytest.MockEngine{},
 			backend:   fb,
 			vectorCfg: cfg,
 		}
 
-		r := runToolExpectError(t, "find_similar_messages", h.findSimilarMessages, map[string]any{
+		r := mcptest.RunToolExpectError(t, "find_similar_messages", h.findSimilarMessages, map[string]any{
 			"message_id":   float64(100),
 			"message_type": "email",
 		})
-		txt := resultText(t, r)
+		txt := mcptest.ResultText(t, r)
 		assert.Contains(t, txt, "index_scope_mismatch", "expected scoped-index error, got: %s", txt)
-		assert.Equal(t, 0, fb.searchCalls, "backend search calls")
+		assert.Equal(t, 0, fb.SearchCalls, "backend search calls")
 	})
 }
 
@@ -4008,9 +3748,9 @@ func TestFindSimilarMessages_ReportsStaleIndexBeforeMissingSeed(t *testing.T) {
 	cfg.Embeddings.Model = "nomic-embed"
 	cfg.Embeddings.Dimension = 4
 	cfg.Embed.Scope.MessageTypes = []string{"sms"}
-	fb := &fakeBackend{
-		loadErr: errors.New("seed vector missing"),
-		active: vector.Generation{
+	fb := &mcptest.FakeBackend{
+		LoadErr: errors.New("seed vector missing"),
+		Active: vector.Generation{
 			ID:          7,
 			Model:       "nomic-embed",
 			Dimension:   4,
@@ -4020,62 +3760,62 @@ func TestFindSimilarMessages_ReportsStaleIndexBeforeMissingSeed(t *testing.T) {
 	}
 	h := &handlers{engine: &querytest.MockEngine{}, backend: fb, vectorCfg: cfg}
 
-	r := runToolExpectError(t, "find_similar_messages", h.findSimilarMessages, map[string]any{
+	r := mcptest.RunToolExpectError(t, "find_similar_messages", h.findSimilarMessages, map[string]any{
 		"message_id": float64(100),
 	})
-	txt := resultText(t, r)
+	txt := mcptest.ResultText(t, r)
 
 	assert.Contains(txt, "index_stale", "expected stale index to be reported before seed lookup, got: %s", txt)
-	assert.Equal(0, fb.loadCalls, "LoadVector should not run before stale-index validation")
+	assert.Equal(0, fb.LoadCalls, "LoadVector should not run before stale-index validation")
 }
 
 func TestFindSimilarMessages_NoGenerations(t *testing.T) {
 	assert := assert.New(t)
-	fb := &fakeBackend{
-		activeErr: vector.ErrNoActiveGeneration,
+	fb := &mcptest.FakeBackend{
+		ActiveErr: vector.ErrNoActiveGeneration,
 	}
 	h := &handlers{engine: &querytest.MockEngine{}, backend: fb}
 
-	r := runToolExpectError(t, "find_similar_messages", h.findSimilarMessages, map[string]any{
+	r := mcptest.RunToolExpectError(t, "find_similar_messages", h.findSimilarMessages, map[string]any{
 		"message_id": float64(1),
 	})
-	txt := resultText(t, r)
+	txt := mcptest.ResultText(t, r)
 	assert.Contains(txt, "vector_not_enabled", "expected 'vector_not_enabled' error, got: %s", txt)
-	assert.Equal(0, fb.loadCalls, "LoadVector should not run without an active generation")
+	assert.Equal(0, fb.LoadCalls, "LoadVector should not run without an active generation")
 }
 
 func TestSearchByDomains(t *testing.T) {
 	eng := &querytest.MockEngine{
 		SearchResults: []query.MessageSummary{
-			NewMessageSummary(1).WithSubject("From Acme").WithFromEmail("alice@acme.com").Build(),
-			NewMessageSummary(2).WithSubject("To Acme").WithFromEmail("bob@example.com").Build(),
+			mcptest.NewMessageSummary(1).WithSubject("From Acme").WithFromEmail("alice@acme.com").Build(),
+			mcptest.NewMessageSummary(2).WithSubject("To Acme").WithFromEmail("bob@example.com").Build(),
 		},
 	}
 	h := newTestHandlers(eng)
 
 	t.Run("valid domains", func(t *testing.T) {
-		response := runTool[dataResponse[query.MessageSummary]](t, "search_by_domains", h.searchByDomains,
+		response := mcptest.RunTool[dataResponse[query.MessageSummary]](t, "search_by_domains", h.searchByDomains,
 			map[string]any{"domains": "acme.com,example.com"})
 		assert.Len(t, response.Data, 2, "msgs")
 	})
 
 	t.Run("domains with whitespace", func(t *testing.T) {
-		response := runTool[dataResponse[query.MessageSummary]](t, "search_by_domains", h.searchByDomains,
+		response := mcptest.RunTool[dataResponse[query.MessageSummary]](t, "search_by_domains", h.searchByDomains,
 			map[string]any{"domains": " acme.com , example.com "})
 		assert.Len(t, response.Data, 2, "msgs")
 	})
 
 	t.Run("missing domains", func(t *testing.T) {
-		runToolExpectError(t, "search_by_domains", h.searchByDomains, map[string]any{})
+		mcptest.RunToolExpectError(t, "search_by_domains", h.searchByDomains, map[string]any{})
 	})
 
 	t.Run("empty domains string", func(t *testing.T) {
-		runToolExpectError(t, "search_by_domains", h.searchByDomains,
+		mcptest.RunToolExpectError(t, "search_by_domains", h.searchByDomains,
 			map[string]any{"domains": ""})
 	})
 
 	t.Run("whitespace-only domains", func(t *testing.T) {
-		runToolExpectError(t, "search_by_domains", h.searchByDomains,
+		mcptest.RunToolExpectError(t, "search_by_domains", h.searchByDomains,
 			map[string]any{"domains": "  ,  , "})
 	})
 
@@ -4092,7 +3832,7 @@ func TestSearchByDomains(t *testing.T) {
 				assert.NotNil(before, "expected before to be set")
 				return query.DomainSearchResult{
 					Messages: []query.MessageSummary{
-						NewMessageSummary(1).WithSubject("Match").Build(),
+						mcptest.NewMessageSummary(1).WithSubject("Match").Build(),
 					},
 					HasMore: true,
 				}, nil
@@ -4100,7 +3840,7 @@ func TestSearchByDomains(t *testing.T) {
 		}
 		h := newTestHandlers(eng)
 
-		response := runTool[searchByDomainsResponse](t, "search_by_domains", h.searchByDomains,
+		response := mcptest.RunTool[searchByDomainsResponse](t, "search_by_domains", h.searchByDomains,
 			map[string]any{
 				"domains": "acme.com,globex.com",
 				"limit":   float64(1),
@@ -4129,7 +3869,7 @@ func TestSearchByDomains(t *testing.T) {
 		}
 		h := newTestHandlers(eng)
 
-		runTool[searchByDomainsResponse](t, "search_by_domains", h.searchByDomains,
+		mcptest.RunTool[searchByDomainsResponse](t, "search_by_domains", h.searchByDomains,
 			map[string]any{"domains": "acme.com"})
 		assert.Equal(t, 1, calls, "one engine call per page")
 		assert.Equal(t, 100, capturedLimit, "default limit")
@@ -4405,7 +4145,7 @@ func TestMCPHTTPServerMountsProtectedEndpoint(t *testing.T) {
 func TestGetMessagePreservesBrowserURLAndRelatedID(t *testing.T) {
 	const link = "https://archive.example/?explore=%7B%22workspace%22%3A%22everything%22%2C%22selectedRow%22%3A%22message%3A42%22%7D"
 	h := newTestHandlers(&querytest.MockEngine{Messages: map[int64]*query.MessageDetail{42: {ID: 42, WebURL: link, ReplyToMessageID: new(int64(41)), RelatedMessageID: new(int64(43))}}})
-	result := runTool[map[string]any](t, "get_message", h.getMessage, map[string]any{"id": float64(42)})
+	result := mcptest.RunTool[map[string]any](t, "get_message", h.getMessage, map[string]any{"id": float64(42)})
 	assert.Equal(t, link, result["web_url"])
 	assert.InDelta(t, 41, result["reply_to_message_id"], 0)
 	assert.InDelta(t, 43, result["related_message_id"], 0)
@@ -4422,11 +4162,11 @@ func TestGetStats_AccountLastSyncAt(t *testing.T) {
 			{ID: 2, Identifier: "never@example.com"},
 		},
 	}
-	r := callToolDirect(t, "get_stats", newTestHandlers(eng).getStats, map[string]any{})
+	r := mcptest.CallToolDirect(t, "get_stats", newTestHandlers(eng).getStats, map[string]any{})
 	var raw struct {
 		Accounts []map[string]json.RawMessage `json:"accounts"`
 	}
-	must.NoError(json.Unmarshal([]byte(resultText(t, r)), &raw))
+	must.NoError(json.Unmarshal([]byte(mcptest.ResultText(t, r)), &raw))
 	must.Len(raw.Accounts, 2)
 	checks.JSONEq(`"2026-03-04T05:06:07Z"`, string(raw.Accounts[0]["LastSyncAt"]))
 	checks.NotContains(raw.Accounts[1], "LastSyncAt", "unknown sync time is omitted, not null")
@@ -4467,7 +4207,7 @@ func TestStageDeletionPipeORUsesSearch(t *testing.T) {
 			if tc.account != "" {
 				args["account"] = tc.account
 			}
-			resp := runTool[stageDeletionResponse](t, "stage_deletion", h.stageDeletion, args)
+			resp := mcptest.RunTool[stageDeletionResponse](t, "stage_deletion", h.stageDeletion, args)
 			require.NotNil(saver.manifest)
 			assert.Equal([]string{"gmail-alpha", "gmail-gamma"}, saver.manifest.GmailIDs)
 			assert.Equal(2, resp.MessageCount)
@@ -4498,16 +4238,12 @@ func TestMetadataSearchLiteralORWarning(t *testing.T) {
 		{"WORD", false},
 	} {
 		t.Run(tc.query, func(t *testing.T) {
-			for _, handler := range []toolHandler{h.searchMetadata, h.searchMessages} {
-				result := runTool[searchMetadataResponse](t, "search_metadata", handler, map[string]any{"query": tc.query})
+			for _, handler := range []mcptest.ToolHandler{h.searchMetadata, h.searchMessages} {
+				result := mcptest.RunTool[searchMetadataResponse](t, "search_metadata", handler, map[string]any{"query": tc.query})
 				assert.Equal(t, tc.warn, len(result.Warnings) > 0)
 			}
 		})
 	}
-}
-
-func (*fakeBackend) EmbeddingCheckpoints() vector.EmbeddingCheckpoints {
-	return vector.EmbeddingCheckpoints{}
 }
 
 func TestHTTPCallsSkipFamilyDiscovery(t *testing.T) {

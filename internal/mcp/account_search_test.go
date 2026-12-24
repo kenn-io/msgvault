@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/msgvault/internal/mcp/mcptest"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/querytest"
 	"go.kenn.io/msgvault/internal/search"
@@ -28,7 +29,7 @@ func TestSearchMetadataFindsMailByReceivingAccount(t *testing.T) {
 	if f.Store.IsPostgreSQL() {
 		engine = query.NewEngineWithDialect(f.Store.DB(), query.PostgreSQLQueryDialect{})
 	}
-	resp := runTool[paginatedSearchMessages](t, "search_metadata", newTestHandlers(engine).searchMetadata,
+	resp := mcptest.RunTool[mcptest.PaginatedSearchMessages](t, "search_metadata", newTestHandlers(engine).searchMetadata,
 		map[string]any{"query": "received:work@example.org"})
 	require.Len(resp.Data, 1)
 	assert.Equal(forwarded, resp.Data[0].ID)
@@ -51,7 +52,7 @@ func TestAccountArgumentSelectsVirtualAccounts(t *testing.T) {
 	}
 	h := newTestHandlers(engine)
 	ids := func(account string) []int64 {
-		resp := runTool[paginatedSearchMessages](t, "search_metadata", h.searchMetadata,
+		resp := mcptest.RunTool[mcptest.PaginatedSearchMessages](t, "search_metadata", h.searchMetadata,
 			map[string]any{"query": "subject:invoice", "account": account})
 		out := make([]int64, 0, len(resp.Data))
 		for _, row := range resp.Data {
@@ -66,7 +67,7 @@ func TestAccountArgumentSelectsVirtualAccounts(t *testing.T) {
 	require.ErrorContains(err, "account not found", "a mistyped address keeps the old error")
 	assert.ElementsMatch([]int64{forwarded, conflict}, ids(f.Source.Identifier), "a source identifier keeps its old meaning")
 
-	stats := runTool[getStatsResponse](t, "get_stats", h.getStats, map[string]any{})
+	stats := mcptest.RunTool[getStatsResponse](t, "get_stats", h.getStats, map[string]any{})
 	require.Len(stats.Accounts, 1)
 	keys := make([]string, 0, len(stats.Accounts[0].VirtualAccounts))
 	for _, v := range stats.Accounts[0].VirtualAccounts {
@@ -151,7 +152,7 @@ func TestGetStatsKeepsLastKnownVirtualAccounts(t *testing.T) {
 	h := &handlers{engine: unavailableCatalogEngine{MockEngine: &querytest.MockEngine{
 		Accounts: []query.AccountInfo{{ID: 1, Identifier: "alice@example.com", VirtualAccounts: known}},
 	}}}
-	resp := runTool[getStatsResponse](t, ToolGetStats, h.getStats, map[string]any{})
+	resp := mcptest.RunTool[getStatsResponse](t, ToolGetStats, h.getStats, map[string]any{})
 	require.Len(t, resp.Accounts, 1)
 	assert.Equal(t, known, resp.Accounts[0].VirtualAccounts)
 }
@@ -176,8 +177,8 @@ func TestUnattributedAccountNarrowsTextQueries(t *testing.T) {
 	h := &handlers{engine: engine, dataDir: t.TempDir()}
 	key := store.VirtualUnattributedKey(1)
 
-	runTool[paginatedSearchMessages](t, "search_message_bodies", h.searchMessageBodies, map[string]any{"query": "invoice", "account": key})
-	runTool[stageDeletionResponse](t, "stage_deletion", h.stageDeletion, map[string]any{"query": "invoice", "account": key})
+	mcptest.RunTool[mcptest.PaginatedSearchMessages](t, "search_message_bodies", h.searchMessageBodies, map[string]any{"query": "invoice", "account": key})
+	mcptest.RunTool[stageDeletionResponse](t, "stage_deletion", h.stageDeletion, map[string]any{"query": "invoice", "account": key})
 
 	want := []search.AccountScope{{SourceID: &source, Unattributed: true}}
 	if assert.NotNil(bodyQuery) {

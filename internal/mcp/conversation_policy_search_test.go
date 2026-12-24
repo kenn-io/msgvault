@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"go.kenn.io/msgvault/internal/mcp/mcptest"
+	"go.kenn.io/msgvault/internal/mcp/searchapi"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/querytest"
 	"go.kenn.io/msgvault/internal/search"
@@ -13,12 +15,12 @@ import (
 func TestConversationPolicyIncludeColdNeverReranksCold(t *testing.T) {
 	calls := 0
 	h := newTestHandlers(&querytest.MockEngine{})
-	h.hybridSearcher = hybridSearcherFunc(func(context.Context, HybridSearchRequest) (*HybridSearchResult, error) {
+	h.hybridSearcher = mcptest.HybridSearcherFunc(func(context.Context, searchapi.HybridSearchRequest) (*searchapi.HybridSearchResult, error) {
 		calls++
-		return &HybridSearchResult{}, nil
+		return &searchapi.HybridSearchResult{}, nil
 	})
-	r := runToolExpectError(t, "semantic_search_messages", h.semanticSearchMessages, map[string]any{"query": "needle include:cold"})
-	assert.Contains(t, resultText(t, r), "lexical")
+	r := mcptest.RunToolExpectError(t, "semantic_search_messages", h.semanticSearchMessages, map[string]any{"query": "needle include:cold"})
+	assert.Contains(t, mcptest.ResultText(t, r), "lexical")
 	assert.Zero(t, calls)
 }
 
@@ -31,6 +33,6 @@ func TestConversationPolicyIncludeColdRemoteRoundTrip(t *testing.T) {
 		return &query.SearchFastResult{Messages: []query.MessageSummary{}, TotalCount: 0}, nil
 	}}
 	h := newTestHandlers(engine)
-	runTool[searchMetadataResponse](t, "search_metadata", h.searchMetadata, map[string]any{"query": "subject:needle | subject:other include:cold"})
+	mcptest.RunTool[searchMetadataResponse](t, "search_metadata", h.searchMetadata, map[string]any{"query": "subject:needle | subject:other include:cold"})
 	assert.Equal(t, 1, calls)
 }
