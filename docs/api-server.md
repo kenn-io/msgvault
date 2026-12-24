@@ -235,9 +235,9 @@ limits, notification behavior, and reconciliation instructions.
 The API publishes its generated OpenAPI contract at `/openapi.json`.
 `msgvault openapi` prints the checked-in contract without starting a daemon or
 opening an archive. OpenAPI `info.version` is the **API schema version**;
-it is separate from the binary release version. The current schema is **5.144.0**.
+it is separate from the binary release version. The current schema is **5.145.0**.
 
-Schema 5.144.0 adds `behind_sources` to the [open loops list](#open-loops).
+Schema 5.145.0 adds `behind_sources` to the [open loops list](#open-loops).
 
 Schema 5.143.0 adds `raw_versions` to `GET /api/v1/messages/{id}` when
 a message has earlier raw payloads. Each entry contains only `replaced_at`
@@ -4080,7 +4080,9 @@ token is validated but not consumed.
 
 Lists deletion manifests, newest first. The optional `status` parameter
 filters by one of `pending`, `in_progress`, `completed`, `failed`, or
-`cancelled`; omitting it returns all statuses.
+`cancelled`; omitting it returns all statuses. A failed manifest can include
+`succeeded`, the number of messages deleted before the batch stopped with
+failures.
 
 **Response:**
 
@@ -4106,9 +4108,9 @@ filters by one of `pending`, `in_progress`, `completed`, `failed`, or
 
 **Endpoint:** `DELETE /api/v1/deletions/{id}`
 
-Cancels (unstages) a pending or in-progress deletion manifest. Returns `404`
-for an unknown manifest ID and `409 not_cancellable` for manifests that are
-already completed, failed, or cancelled.
+Cancels a pending, in-progress, or failed deletion manifest. Messages already
+deleted at the source stay deleted. Returns `404` for an unknown manifest ID and
+`409 not_cancellable` for manifests that are already completed or cancelled.
 
 **Response:**
 

@@ -1533,7 +1533,7 @@ func dedupStrings(in []string) []string {
 }
 
 // Undo restores every message with the given batch ID and cancels any
-// pending deletion manifests that dedup created for that batch.
+// pending or retryable deletion manifests that dedup created for that batch.
 //
 // Manifest cancellation is best-effort: if cancelling one manifest
 // fails, the remaining manifests are still attempted, and any errors
@@ -1577,6 +1577,15 @@ func (e *Engine) Undo(ctx context.Context, batchID string) (int64, []string, err
 		return restored, nil, fmt.Errorf("list in-progress: %w", err)
 	}
 
+	failed, err := mgr.ListFailed()
+	if err != nil {
+		return restored, nil, fmt.Errorf("list failed: %w", err)
+	}
+	for _, m := range failed {
+		if m.Retryable() {
+			pending = append(pending, m)
+		}
+	}
 	var stillExecuting []string
 	var cancelErrs []error
 	cancelled := 0
