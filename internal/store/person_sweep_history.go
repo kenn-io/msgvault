@@ -596,8 +596,8 @@ func (s *Store) readPersonSweepProjectionTx(ctx context.Context, tx *loggedTx, p
 			return nil
 		}
 		if row.SourceRef == nil || *row.SourceRef != sourceRef {
-			p.State = "superseded"
-			return s.sweepSuccessorTx(ctx, tx, personID, row.SourceRef, row.Source, p)
+			out.ReplacedReason = "no_predecessor_link"
+			return s.sweepJobSuccessorTx(ctx, tx, personID, row, decisionKey, p)
 		}
 		// An owner can edit the job without changing its source reference.
 		if row.Revision > 1 {
@@ -644,6 +644,24 @@ func (s *Store) readPersonSweepProjectionTx(ctx context.Context, tx *loggedTx, p
 		p.State = "current"
 	}
 	return nil
+}
+
+// The job's source reference names only its latest write, so look for the first
+// later decision on the job before falling back to it.
+func (s *Store) sweepJobSuccessorTx(ctx context.Context, tx *loggedTx, personID int64, row *Employment, decisionKey string, p *peoplesweep.AttemptProjection) error {
+	p.State = "superseded"
+	var next string
+	err := tx.QueryRowContext(ctx, `SELECT decision_key FROM person_fact_decisions
+		WHERE person_id = ? AND projection_kind = 'employment' AND projection_row_id = ?
+		AND id > (SELECT id FROM person_fact_decisions WHERE person_id = ? AND decision_key = ?)
+		ORDER BY id LIMIT 1`, personID, row.ID, personID, decisionKey).Scan(&next)
+	if errors.Is(err, sql.ErrNoRows) {
+		return s.sweepSuccessorTx(ctx, tx, personID, row.SourceRef, row.Source, p)
+	}
+	if err != nil {
+		return fmt.Errorf("find next sweep employment decision: %w", err)
+	}
+	return s.sweepDecisionAttemptTx(ctx, tx, personID, p, "d.decision_key = ?", next)
 }
 
 func personSweepEmploymentDecisionTx(ctx context.Context, tx *loggedTx, personID int64, decisionKey string) (int64, time.Time, error) {

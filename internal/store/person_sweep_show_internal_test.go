@@ -213,7 +213,7 @@ func TestPersonSweepShowEndedJob(t *testing.T) {
 	first := decision("initial")
 	assert.Equal(t, "superseded", first.Projection.State)
 	assert.Equal(t, f.attemptID, first.Projection.SupersededByAttemptID)
-	assert.Empty(t, first.ReplacedReason)
+	assert.Equal(t, "no_predecessor_link", first.ReplacedReason)
 
 	row, err := f.store.GetEmploymentContext(ctx, ended.Projection.RowID)
 	require.NoError(t, err)
@@ -223,6 +223,36 @@ func TestPersonSweepShowEndedJob(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Equal(t, "superseded", decision(f.attemptID).Projection.State)
+}
+
+func TestPersonSweepShowJobSupersededByNextAttempt(t *testing.T) {
+	f := newPersonSweepApplyFixture(t, "next-job", true)
+	ctx := t.Context()
+	target := projectionTargetBySlug(t, f.store, "employment")
+	apply := func(key, title string, score int) int64 {
+		t.Helper()
+		claim := personFactProjectionClaim(f.personID, target,
+			`{"organization":{"name":"Example","domain":"company.example"},"title":"Engineer","department":"`+title+`"}`, key)
+		claim.Confidence.ReportedScore = score
+		input := personFactProjectionInput(f.personID, key, []personfacts.ProposedClaim{claim}, nil)
+		input.ResolvedAt = personFactLedgerNow.Add(time.Duration(score) * time.Second)
+		result, err := f.store.ApplyPersonFactGenerationContext(ctx, input, nil)
+		require.NoError(t, err)
+		require.Len(t, result.Projections, 1)
+		return result.GenerationID
+	}
+	for i, id := range []string{"first", "next", "latest"} {
+		copySweepAttempt(t, f, id, apply(id, id, 500+i*200))
+	}
+	_, err := f.store.DB().ExecContext(ctx, "UPDATE person_sweep_attempts SET projected_write_count = 1")
+	require.NoError(t, err)
+
+	got, err := f.store.GetPersonSweepAttemptChangesContext(ctx, "first")
+	require.NoError(t, err)
+	projection := got.Targets[0].Decisions[0].Projection
+	require.NotNil(t, projection)
+	assert.Equal(t, "superseded", projection.State)
+	assert.Equal(t, "next", projection.SupersededByAttemptID)
 }
 
 func TestPersonSweepShowReplay(t *testing.T) {

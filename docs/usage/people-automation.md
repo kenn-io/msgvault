@@ -319,8 +319,9 @@ value. If more than one row could be the match, `show` reports none of them.
 For a job’s first edit, `show` can report the previous value if a saved decision records it.
 `replaced` is left out when a
 sweep didn't replace anything, and reads as unknown when the earlier value can't
-be traced. A job can also read as unknown after you change which job is primary,
-even if the sweep created it and replaced nothing.
+be traced. A job can also read as unknown after it changes later, such as by a
+newer sweep or your own edit, or after you change which job is primary, even if
+the sweep created it and replaced nothing.
 
 For visible messages, `show` includes the local message ID.
 For evidence from archived messages, `show` withholds the excerpt and reports
