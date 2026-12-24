@@ -2737,7 +2737,7 @@ func (h *handlers) stageDeletion(ctx context.Context, req toolRequest) (*toolRes
 	}
 	source, sourceErr := deletion.SourceReferenceForTargets(targets)
 	if errors.Is(sourceErr, deletion.ErrMultipleDeletionSources) {
-		return toolErrorResult("selected messages span multiple sources; set account or source_id and stage each source separately"), nil
+		return toolErrorResult("selected messages span multiple sources; stage each source separately with source_id"), nil
 	}
 	if errors.Is(sourceErr, deletion.ErrIncompleteDeletionSource) {
 		return toolErrorResult("selected message has incomplete source metadata"), nil
