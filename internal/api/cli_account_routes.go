@@ -3,9 +3,11 @@ package api
 import (
 	"context"
 	"net/http"
+	"slices"
 
 	"github.com/danielgtaylor/huma/v2"
 	"go.kenn.io/msgvault/internal/accountops"
+	"go.kenn.io/msgvault/internal/agentgrant"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -18,7 +20,37 @@ type cliAccountUpdateOutput struct {
 }
 
 type cliAccountMergeInput struct{ Body accountops.MergeRequest }
-type cliAccountMergeOutput struct{ Body store.SourceMergeResult }
+type cliAccountMergeOutput struct{ Body accountops.AccountMergeResult }
+
+// endWidenedGrants stops the agent tokens that a merge would widen, before the
+// merge starts, so that no request reads the moved messages with them. finish
+// puts them back unless the merge happened. A dry run only names them.
+func (s *Server) endWidenedGrants(from, into *store.Source, dryRun bool) (labels []string, finish func(merged bool)) {
+	widened := func(grant agentgrant.Grant) bool {
+		return grant.WidenedByMerge(
+			agentgrant.SourceRef{Type: from.SourceType, Identifier: from.Identifier},
+			agentgrant.SourceRef{Type: into.SourceType, Identifier: into.Identifier},
+		)
+	}
+	if s.agentGrants == nil { // agent access is turned off
+		return nil, func(bool) {}
+	}
+	grants, restore := []agentgrant.Grant(nil), func() {}
+	if dryRun {
+		grants = slices.DeleteFunc(s.agentGrants.List(), func(grant agentgrant.Grant) bool { return !widened(grant) })
+	} else {
+		grants, restore = s.agentGrants.Suspend(widened)
+	}
+	for _, grant := range grants {
+		labels = append(labels, grant.Label)
+	}
+	slices.Sort(labels)
+	return labels, func(merged bool) {
+		if !merged {
+			restore()
+		}
+	}
+}
 
 func registerCLIAccountHumaRoutes(api huma.API) {
 	huma.Register(api, withAPIKeySecurity(huma.Operation{
@@ -31,7 +63,7 @@ func registerCLIAccountHumaRoutes(api huma.API) {
 		if !ok {
 			return nil, huma.Error503ServiceUnavailable("Source maintenance is unavailable")
 		}
-		result, err := accountops.MergeAccounts(ctx, st, input.Body)
+		result, err := accountops.MergeAccounts(ctx, st, input.Body, s.endWidenedGrants)
 		if err != nil {
 			return nil, s.operationError(err, accountOperationErrorPolicy, "Failed to merge accounts")
 		}

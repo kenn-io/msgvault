@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -102,6 +103,25 @@ func (g Grant) AllowsSender(p Permission, src SourceRef, senderKey string) bool 
 	}
 	source, ok := g.MatchingSource(src)
 	return ok && slices.Contains(source.SenderKeys, senderKey)
+}
+
+// WidenedByMerge reports whether moving the messages of from into another granted
+// source would let the grant read messages that it cannot read before the move.
+func (g Grant) WidenedByMerge(from, into SourceRef) bool {
+	after, ok := g.MatchingSource(into)
+	if !ok {
+		return false
+	}
+	before, ok := g.MatchingSource(from)
+	if !ok {
+		return true
+	}
+	if len(before.IncomingSenderKeys) == 0 {
+		return false
+	}
+	return len(after.IncomingSenderKeys) == 0 || slices.ContainsFunc(after.IncomingSenderKeys, func(key string) bool {
+		return !slices.Contains(before.IncomingSenderKeys, key)
+	})
 }
 
 func cloneGrant(g Grant) Grant {
@@ -247,6 +267,26 @@ func (r *Registry) Revoke(id string) bool {
 	_, ok := r.entries[id]
 	delete(r.entries, id)
 	return ok
+}
+
+// Suspend stops the grants that match selects. It returns them, and a function
+// that puts them back.
+func (r *Registry) Suspend(match func(Grant) bool) (stopped []Grant, restore func()) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	entries := make(map[string]entry)
+	for id, e := range r.entries {
+		if match(cloneGrant(e.grant)) {
+			entries[id] = e
+			stopped = append(stopped, cloneGrant(e.grant))
+			delete(r.entries, id)
+		}
+	}
+	return stopped, func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		maps.Copy(r.entries, entries)
+	}
 }
 
 func (r *Registry) Close() {

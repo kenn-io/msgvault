@@ -294,3 +294,25 @@ func TestGrantWithNoSenderKeysHasNoSenderAuthority(t *testing.T) {
 	}
 	assert.False(t, g.AllowsSender(PermissionDraftCreate, SourceRef{Type: "imap", Identifier: "imap://alice@example.com"}, "alice@example.com"))
 }
+
+func TestGrantWidenedByMerge(t *testing.T) {
+	from, into := SourceRef{Type: "imap", Identifier: "old"}, SourceRef{Type: "imap", Identifier: "live"}
+	limited := func(source SourceRef, senders ...string) SourceRef {
+		source.IncomingSenderKeys = senders
+		return source
+	}
+	for name, tc := range map[string]struct {
+		sources []SourceRef
+		want    bool
+	}{
+		"destination only":            {[]SourceRef{into}, true},
+		"history only":                {[]SourceRef{from}, false},
+		"both":                        {[]SourceRef{from, into}, false},
+		"history limited to a sender": {[]SourceRef{limited(from, "a@example.com"), into}, true},
+		"same senders":                {[]SourceRef{limited(from, "a@example.com"), limited(into, "a@example.com")}, false},
+		"more senders on destination": {[]SourceRef{limited(from, "a@example.com"), limited(into, "a@example.com", "b@example.com")}, true},
+		"history without a limit":     {[]SourceRef{from, limited(into, "a@example.com")}, false},
+	} {
+		assert.Equal(t, tc.want, Grant{Sources: tc.sources}.WidenedByMerge(from, into), name)
+	}
+}
