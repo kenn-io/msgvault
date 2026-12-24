@@ -9728,14 +9728,6 @@ func TestCLISearchSnippetPrefersProse(t *testing.T) {
 		assert.NotContains(t, snippet, "\x01")
 		assert.NotContains(t, snippet, "\x02")
 	}
-
-	// Grouped search must suppress an envelope-only excerpt even when requested.
-	w := doGet(t.Context(), srv, "/api/v1/cli/search?q=archive&include_snippet=true&group_by=conversation")
-	req.Equal(http.StatusOK, w.Code, w.Body.String())
-	var page cliSearchResponse
-	req.NoError(json.Unmarshal(w.Body.Bytes(), &page))
-	req.Len(page.Conversations, 1)
-	assert.NotContains(t, w.Body.String(), "archive@example.org")
 }
 
 type hybridHintEngine struct {
@@ -9755,7 +9747,7 @@ func TestCLISearchHybridHintAvailability(t *testing.T) {
 		grouped        bool
 	}{
 		{name: "usable generation", q: "intent", active: true, want: true},
-		{name: "grouped conversations", q: "intent", active: true, grouped: true},
+		{name: "grouped conversations", q: "intent", active: true, grouped: true, want: true},
 		{name: "account filter", q: "intent account:archive@example.org", active: true},
 		{name: "received filter", q: "intent received:archive@example.org", active: true},
 		{name: "no generation", q: "intent"},

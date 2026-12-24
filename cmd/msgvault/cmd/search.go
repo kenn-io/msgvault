@@ -487,6 +487,9 @@ func searchResultJSONRow(msg query.MessageSummary) map[string]any {
 		"attachment_count":       msg.AttachmentCount,
 		"labels":                 msg.Labels,
 	}
+	if msg.MessageType != "" {
+		row["message_type"] = msg.MessageType
+	}
 	if msg.FromPhone != "" {
 		row["from_phone"] = msg.FromPhone
 	}

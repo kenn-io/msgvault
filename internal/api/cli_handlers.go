@@ -2615,7 +2615,7 @@ func (s *Server) handleCLISearch(w http.ResponseWriter, r *http.Request) {
 	} else {
 		resp.Results = results
 	}
-	if grouped == nil && !scoped && len(results) == 0 && offset == 0 && len(parsed.TextTerms) > 0 &&
+	if !scoped && len(results) == 0 && offset == 0 && len(parsed.TextTerms) > 0 &&
 		len(parsed.AccountAddrs) == 0 && len(parsed.ReceivedAddrs) == 0 &&
 		parsed.DeletionScope != search.DeletionScopeDeleted && parsed.DeletionScope != search.DeletionScopeAny {
 		resp.HybridAvailable = s.hybridHintAvailable(r.Context(), parsed.MessageTypes)

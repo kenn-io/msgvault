@@ -133,13 +133,14 @@ func (e *SQLiteEngine) conversationSearchSQL(join, where, rank, visibility strin
 			SELECT *, COUNT(*) OVER () > ? AS more FROM candidates
 			ORDER BY instant DESC NULLS LAST, id DESC LIMIT ?
 		), members AS (
-			SELECT page.*, m.id AS message_id, m.sender_id,
+			SELECT page.*, m.id AS message_id, m.sender_id, m.is_from_me,
 				COUNT(*) OVER (PARTITION BY page.cid) AS n,
 				ROW_NUMBER() OVER (PARTITION BY page.cid ORDER BY %s DESC NULLS LAST, m.id DESC) AS rn
 			FROM page JOIN messages m ON m.conversation_id = page.cid
 			WHERE %s
 		), occurrences AS (
 			SELECT page.id, page.instant, page.rep, page.n, page.more, page.rn, roles.priority,
+				CASE WHEN roles.kind = 'from' AND page.is_from_me THEN 1 ELSE 0 END AS sent_by_me,
 				COALESCE(mr.participant_id, page.sender_id) AS participant_id,
 				CASE WHEN roles.kind = 'from' AND mr.is_relayed THEN COALESCE(TRIM(mr.email_address), '') END AS relay_address,
 				CASE WHEN NULLIF(TRIM(mr.email_address), '') IS NOT NULL AND %s THEN TRIM(mr.email_address) END AS occurrence_address,
@@ -151,7 +152,7 @@ func (e *SQLiteEngine) conversationSearchSQL(join, where, rank, visibility strin
 		), actors AS (
 			SELECT id, instant, rep, n, more, participant_id, relay_address,
 				MIN(occurrence_address) AS occurrence_address, MIN(occurrence_name) AS occurrence_name,
-				MIN(rn) AS first_seen, MIN(priority) AS priority
+				MAX(sent_by_me) AS sent_by_me, MIN(rn) AS first_seen, MIN(priority) AS priority
 			FROM occurrences GROUP BY id, instant, rep, n, more, participant_id, relay_address
 		)
 		SELECT a.rep, a.n, a.more, newest.sent_at,
@@ -159,7 +160,7 @@ func (e *SQLiteEngine) conversationSearchSQL(join, where, rank, visibility strin
 				ELSE COALESCE(a.occurrence_address, NULLIF(%s, ''), NULLIF(%s, ''), a.occurrence_name, '') END
 		FROM actors a JOIN messages newest ON newest.id = a.id
 		LEFT JOIN participants p ON p.id = a.participant_id
-		ORDER BY a.instant DESC NULLS LAST, a.id DESC, a.first_seen, a.priority, a.participant_id, a.relay_address`,
+		ORDER BY a.instant DESC NULLS LAST, a.id DESC, a.sent_by_me, a.first_seen, a.priority, a.participant_id, a.relay_address`,
 		instant, rank, join, where, representative, instant, visibility,
 		store.FullParticipantValueWhere("mr.participant_id", "'email'", "mr.email_address"),
 		store.FullParticipantNameWhere("mr.participant_id", "mr.display_name"),

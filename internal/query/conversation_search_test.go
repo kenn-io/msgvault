@@ -65,7 +65,7 @@ func TestConversationSearchPagesAllMatches(t *testing.T) {
 		}
 	}
 	f.PersistEmail(storetest.EmailSpec{Thread: "thread-0", Subject: "other", Body: "unrelated",
-		From: "other@example.com", SentAt: time.Unix(2000, 0).UTC()})
+		From: storetest.OwnerAddress, SentAt: time.Unix(2000, 0).UTC()})
 	_, err := f.Store.BackfillFTS(nil)
 	require.NoError(t, err)
 	counts[0]++
@@ -91,7 +91,7 @@ func TestConversationSearchPagesAllMatches(t *testing.T) {
 				assert.Equal(t, int64(counts[i]), hit.MessageCount)
 				want := []string{"author@example.com", "reader@example.com"}
 				if i == 0 {
-					want = append([]string{"other@example.com"}, append(want, "copy@example.com")...)
+					want = append(want, "copy@example.com", storetest.OwnerAddress)
 				}
 				assert.Equal(t, want, hit.Participants)
 				assert.Equal(t, "author@example.com", hit.FromEmail)

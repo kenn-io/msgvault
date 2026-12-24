@@ -31,7 +31,6 @@ var ErrNotImplemented = errors.New("query: method not implemented for this engin
 // silently sending SQLite SQL to PostgreSQL at runtime.
 type pgEngine struct {
 	Engine
-	direct *SQLiteEngine
 }
 
 var _ MessageBodySearcher = (*pgEngine)(nil)
@@ -93,15 +92,27 @@ func (e *pgEngine) GetDeletionTargetsByAggregateSearch(
 }
 
 func (e *pgEngine) SearchBodyConversations(ctx context.Context, q *search.Query, limit, offset int) (*SearchFastResult, error) {
-	return e.direct.SearchBodyConversations(ctx, q, limit, offset)
+	grouped, ok := e.Engine.(ConversationSearcher)
+	if !ok {
+		return nil, ErrConversationSearchUnavailable
+	}
+	return grouped.SearchBodyConversations(ctx, q, limit, offset)
 }
 
 func (e *pgEngine) SearchFastConversations(ctx context.Context, q *search.Query, filter MessageFilter, limit, offset int) (*SearchFastResult, error) {
-	return e.direct.SearchFastConversations(ctx, q, filter, limit, offset)
+	grouped, ok := e.Engine.(ConversationSearcher)
+	if !ok {
+		return nil, ErrConversationSearchUnavailable
+	}
+	return grouped.SearchFastConversations(ctx, q, filter, limit, offset)
 }
 
 func (e *pgEngine) SearchConversations(ctx context.Context, q *search.Query, limit, offset int) (*SearchFastResult, error) {
-	return e.direct.SearchConversations(ctx, q, limit, offset)
+	grouped, ok := e.Engine.(CompositeConversationSearcher)
+	if !ok {
+		return nil, ErrConversationSearchUnavailable
+	}
+	return grouped.SearchConversations(ctx, q, limit, offset)
 }
 
 // SearchMessageBodies forwards exact body-only search through the PostgreSQL
@@ -126,8 +137,7 @@ func (e *pgEngine) SearchMessageBodies(
 // *SQLiteEngine) so the SQLite-specific TextEngine implementation is
 // hidden from type assertions on the PG path.
 func NewPostgreSQLEngine(db *sql.DB) Engine {
-	direct := NewEngineWithDialect(db, PostgreSQLQueryDialect{})
-	return &pgEngine{Engine: direct, direct: direct}
+	return &pgEngine{Engine: NewEngineWithDialect(db, PostgreSQLQueryDialect{})}
 }
 
 // NewEngine picks the appropriate engine for the given database. isPostgres
