@@ -158,10 +158,10 @@ failures, pass the same global options, such as `--local`.
 - Contact names. When you save or rename a contact, the new name replaces the
   phone number or the earlier name from the same Beeper account, on old messages
   too. A name from your imported address book stays.
-- Whether Beeper sent your message. If your reply is still sending or failed to
-  send, the question it answers stays in `msgvault loops list`. Each sync
-  rechecks messages from the last 24 hours. If an older reply has gone through
-  since, run `msgvault source beeper sync --full` to update it.
+- Whether your message failed to send. If your reply failed, the question it
+  answers stays in `msgvault loops list`. Each sync rechecks messages from the
+  last 24 hours. If an older reply has failed or gone through since, run
+  `msgvault source beeper sync --full` to update it.
 - Voice-note transcriptions, when Beeper has them, appended to the message body
   so they are searchable.
 - Attachment metadata and eligible downloaded photos, videos, voice notes, and
@@ -527,7 +527,10 @@ sources appears twice in search. To search one copy, see
 
 - **Disconnected accounts.** If you log an account out of Beeper, sync reports
   that it "is not connected in Beeper". Reconnect it in Beeper Desktop, and
-  scheduled sync resumes.
+  scheduled sync resumes. If Sources shows `Re-anchor required` for the account,
+  for example because an earlier version paused it, reconnect it and run
+  `msgvault sync-beeper --account <id>` once. Sync resumes if the saved message
+  IDs still match Beeper. Otherwise, re-anchor the account as described below.
 - **Reinstalling Beeper Desktop.** Beeper's message IDs are stable only per
   installation. On every run, msgvault verifies several anchor messages across
   distinct chats. Ordinary churn, such as deleting an anchored chat, is
@@ -542,9 +545,10 @@ sources appears twice in search. To search one copy, see
   the live head and skips existing unarchived live messages in normal syncs,
   while `backfill` imports live history and may duplicate unmatched archived
   messages), and apply with `--yes`.
-  Scheduled sync resumes after you re-anchor. It also resumes if you restore the
-  original Beeper Desktop database, once a saved message matches. To sync right
-  away, run `msgvault sync-beeper --account <id>`.
+  Scheduled sync resumes after you apply the re-anchor. If you restore the
+  original Beeper Desktop database instead, run
+  `msgvault sync-beeper --account <id>` once. Scheduled sync then resumes if the
+  saved message IDs match.
 - **Remote daemons.** The Beeper API is loopback-only, so the msgvault daemon
   must run on the same machine as Beeper Desktop.
 - **iMessage.** Beeper carries iMessage only on macOS, so archiving it this way
