@@ -357,8 +357,8 @@ describe('SourcesWorkspace', () => {
     ])) });
     await screen.findByRole('button', { name: 'Details for Takeout' });
     expect(screen.getAllByText(/^To resume,/).map(line => line.textContent)).toEqual([
-      'To resume, import the file you were importing again, with reader1@example.com.',
-      'To resume, import the file you were importing again, with reader2@example.com.',
+      'To resume, import the cancelled file again with reader1@example.com.',
+      'To resume, import the cancelled file again with reader2@example.com.',
     ]);
   });
 

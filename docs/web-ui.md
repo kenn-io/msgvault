@@ -757,9 +757,9 @@ email address it belongs to, then select **Import**; it runs
 
 A notice at the top of Sources follows the import while you use other pages.
 Select **Cancel** to stop it; importing the same file again resumes where it
-stopped. Reloading or closing the page also stops the import, and the browser
-asks before you leave. The source's row then shows how to resume, with the email
-address to use. When the import ends, the notice shows the importer's summary, or
+stopped. Reloading or closing the page also stops the import, so the browser
+asks first. If you leave, the source's row then says how to resume, including
+which email address to use. When the import ends, the notice shows the importer's summary, or
 its error with what it imported before failing, and Sources reloads. After a
 failure, select **Add source** to reopen the form with the file and address filled in.
 
