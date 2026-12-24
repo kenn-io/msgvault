@@ -189,7 +189,7 @@ func TestDraftThreadExcludesInactiveReplies(t *testing.T) {
 	conv := conversationOf(t, f, target)
 	for _, marker := range []string{"deleted_at = sent_at", "draft_authored = TRUE", "is_sent = FALSE"} {
 		id := f.PersistEmail(storetest.EmailSpec{From: loopOwner, To: []string{loopAlex}, SentAt: loopNow})
-		_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind("UPDATE messages SET "+marker+", sent_at = NULL WHERE id = ?"), id)
+		_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind("UPDATE messages SET "+marker+" WHERE id = ?"), id)
 		require.NoError(t, err)
 	}
 	facts, err := f.Store.DraftThreadFactsContext(t.Context(), f.Source.ID, conv, target, nil)

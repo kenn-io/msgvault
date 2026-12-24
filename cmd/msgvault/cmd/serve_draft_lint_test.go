@@ -734,6 +734,22 @@ func TestDraftReplyMalformedFirstCc(t *testing.T) {
 	assert.Contains(t, events[0].Data, "cc_only")
 }
 
+func TestDraftReplyMalformedParentBody(t *testing.T) {
+	f := newDraftReplyFixture(t)
+	setDraftParentRecipient(t, f.store, f.parentID, "to")
+	raw, err := f.store.GetMessageRaw(f.parentID)
+	require.NoError(t, err)
+	headers, _, found := bytes.Cut(raw, []byte("\r\n\r\n"))
+	require.True(t, found)
+	raw = append([]byte("MIME-Version: 1.0\r\nContent-Type: multipart/mixed\r\n"), headers...)
+	raw = append(raw, "\r\n\r\nno boundary\r\n"...)
+	_, err = msgmime.ParseWithRecovery(raw, "")
+	require.Error(t, err)
+	require.NoError(t, f.store.UpsertMessageRaw(f.parentID, raw))
+	_, err = f.runAs(t, f.grantedAdapter(), nil, "--body", "Thanks", "--json")
+	require.NoError(t, err)
+}
+
 func TestGmailDraftReplyCcOnly(t *testing.T) {
 	f := newGmailDraftTestFixture(t)
 	require.NoError(t, f.store.AddAccountIdentity(f.source.ID, "SHOP@example.test", "manual"))

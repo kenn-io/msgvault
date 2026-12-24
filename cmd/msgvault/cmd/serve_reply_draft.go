@@ -424,10 +424,7 @@ func (a *storeAPIAdapter) resolveDraftTarget(
 		if err != nil {
 			return draftReplyTarget{}, "", nil, draftReplyError("invalid_parent", fmt.Errorf("load raw MIME for message %d: %w", *parentID, err))
 		}
-		parentRecipients, err = draftHeaderRecipients(raw, parentRecipients, &email)
-		if err != nil {
-			return draftReplyTarget{}, "", nil, err
-		}
+		parentRecipients = draftHeaderRecipients(raw, parentRecipients, &email)
 	}
 	from, selfAddresses, err := a.selectDraftSender(identities, parentRecipients, requestedFrom, grant, source)
 	if err != nil {
@@ -489,11 +486,10 @@ func (a *storeAPIAdapter) resolveDraftTarget(
 	return target, from, selfAddresses, nil
 }
 
-func draftHeaderRecipients(raw []byte, recipients []store.MessageRecipient, email *store.DraftEmailAddresses) ([]store.MessageRecipient, error) {
-	message, err := mime.ParseWithRecovery(raw, "")
-	if err != nil {
-		return nil, draftReplyError("invalid_parent", fmt.Errorf("read parent headers: %w", err))
-	}
+func draftHeaderRecipients(raw []byte, recipients []store.MessageRecipient, email *store.DraftEmailAddresses) []store.MessageRecipient {
+	// A malformed body still yields its headers. BuildReplyWithOptions rejects
+	// a parent whose headers can't be read.
+	message, _ := mime.ParseWithRecovery(raw, "")
 	for _, address := range message.To {
 		recipients = append(recipients, store.MessageRecipient{EnvelopeAddress: address.Email})
 		email.To = append(email.To, address.Email)
@@ -502,7 +498,7 @@ func draftHeaderRecipients(raw []byte, recipients []store.MessageRecipient, emai
 		recipients = append(recipients, store.MessageRecipient{EnvelopeAddress: address.Email})
 		email.Cc = append(email.Cc, address.Email)
 	}
-	return recipients, nil
+	return recipients
 }
 
 func (a *storeAPIAdapter) runCLIReplyDraft(
