@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/beeper/wire"
 	"go.kenn.io/msgvault/internal/beeperidentity"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -24,7 +25,7 @@ func TestResolveUserPhoneRungDedupesAcrossSources(t *testing.T) {
 	existing, err := st.EnsureParticipantByPhone(t.Context(), "+15550100001", "Alice Native", "whatsapp")
 	require.NoError(err)
 
-	pid, err := r.resolveUser(t.Context(), &User{
+	pid, err := r.resolveUser(t.Context(), &wire.User{
 		ID:          "@15550100001:local-whatsapp.localhost",
 		PhoneNumber: "+15550100001",
 		FullName:    "Alice",
@@ -43,7 +44,7 @@ func TestResolveUserEmailRung(t *testing.T) {
 	existing, err := st.EnsureParticipant("bob@example.com", "Bob Mail", "example.com")
 	require.NoError(err)
 
-	pid, err := r.resolveUser(t.Context(), &User{
+	pid, err := r.resolveUser(t.Context(), &wire.User{
 		ID:       "@linkedin_bob:beeper.local",
 		Email:    "Bob@Example.com",
 		FullName: "Bob",
@@ -59,7 +60,7 @@ func TestResolveUserIdentifierFallback(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	r := newParticipantResolver(st, "account-a")
 
-	pid, err := r.resolveUser(t.Context(), &User{ID: "@signal_uuid:beeper.local", FullName: "Carol"})
+	pid, err := r.resolveUser(t.Context(), &wire.User{ID: "@signal_uuid:beeper.local", FullName: "Carol"})
 	require.NoError(err)
 	require.NotZero(pid)
 
@@ -148,7 +149,7 @@ func TestResolveUserLadderIsExclusive(t *testing.T) {
 	// A phone-resolvable user resolves through the phone rung (phone wins
 	// over email), and the Beeper user ID is persisted as an identifier of
 	// that same participant so later runs cannot fork the person.
-	pid, err := r.resolveUser(t.Context(), &User{
+	pid, err := r.resolveUser(t.Context(), &wire.User{
 		ID:          "@15550100002:local-whatsapp.localhost",
 		PhoneNumber: "+15550100002",
 		Email:       "dave@example.com", // phone wins over email
@@ -185,7 +186,7 @@ func TestResolveUserCache(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	r := newParticipantResolver(st)
 
-	u := &User{ID: "@x:beeper.local", FullName: "X"}
+	u := &wire.User{ID: "@x:beeper.local", FullName: "X"}
 	first, err := r.resolveUser(t.Context(), u)
 	require.NoError(err)
 	second, err := r.resolveUser(t.Context(), u)
@@ -201,7 +202,7 @@ func TestResolveIDHitsSeededCache(t *testing.T) {
 	r := newParticipantResolver(st)
 
 	// Seeding from the chat participant list (phone rung)…
-	seeded, err := r.resolveUser(t.Context(), &User{
+	seeded, err := r.resolveUser(t.Context(), &wire.User{
 		ID:          "@15550100003:local-whatsapp.localhost",
 		PhoneNumber: "+15550100003",
 		FullName:    "Eve",
@@ -232,7 +233,7 @@ func TestResolveUserUpgradesBareIDFallback(t *testing.T) {
 	native, err := st.EnsureParticipantByPhone(t.Context(), "+15550100004", "Fay Native", "imessage")
 	require.NoError(err)
 
-	rich, err := r.resolveUser(t.Context(), &User{
+	rich, err := r.resolveUser(t.Context(), &wire.User{
 		ID:          "@15550100004:local-whatsapp.localhost",
 		PhoneNumber: "+15550100004",
 		FullName:    "Fay",
@@ -253,7 +254,7 @@ func TestRichResolutionPersistsAcrossRuns(t *testing.T) {
 	assert := assert.New(t)
 	st := testutil.NewTestStore(t)
 
-	for _, user := range []User{
+	for _, user := range []wire.User{
 		{ID: "@15550100005:local-whatsapp.localhost", PhoneNumber: "+15550100005", FullName: "Gil"},
 		{ID: "@reader:beeper.local", Email: "reader@example.org", FullName: "Reader"},
 	} {
@@ -273,7 +274,7 @@ func TestRichResolutionPersistsAcrossRuns(t *testing.T) {
 	r4 := newParticipantResolver(st, "account-a")
 	native, err := st.EnsureParticipantByPhone(t.Context(), "+15550100006", "Hana Native", "imessage")
 	require.NoError(err)
-	upgraded, err := r4.resolveUser(t.Context(), &User{
+	upgraded, err := r4.resolveUser(t.Context(), &wire.User{
 		ID:          "@15550100006:beeper.local",
 		PhoneNumber: "+15550100006",
 		FullName:    "Hana",
@@ -316,7 +317,7 @@ func TestRichUpgradeMergesWeakHistory(t *testing.T) {
 	// Run 2: the same user appears with a phone number. The weak history must
 	// fold into the rich participant, not stay split.
 	r2 := newParticipantResolver(st)
-	rich, err := r2.resolveUser(t.Context(), &User{
+	rich, err := r2.resolveUser(t.Context(), &wire.User{
 		ID:          "@15550100007:beeper.local",
 		PhoneNumber: "+15550100007",
 		FullName:    "Ida",
@@ -358,7 +359,7 @@ func TestPhoneUpgradesEmailResolution(t *testing.T) {
 	r := newParticipantResolver(st)
 
 	// First seen with only an email (e.g. a LinkedIn chat)…
-	emailPID, err := r.resolveUser(t.Context(), &User{
+	emailPID, err := r.resolveUser(t.Context(), &wire.User{
 		ID:       "@15550100008:beeper.local",
 		Email:    "kim@example.com",
 		FullName: "Kim",
@@ -370,7 +371,7 @@ func TestPhoneUpgradesEmailResolution(t *testing.T) {
 	// SMS archive, and the email participant's history folds into it.
 	native, err := st.EnsureParticipantByPhone(t.Context(), "+15550100008", "Kim Native", "imessage")
 	require.NoError(err)
-	phonePID, err := r.resolveUser(t.Context(), &User{
+	phonePID, err := r.resolveUser(t.Context(), &wire.User{
 		ID:          "@15550100008:beeper.local",
 		PhoneNumber: "+15550100008",
 		Email:       "kim@example.com",
@@ -390,7 +391,7 @@ func TestPhoneUpgradesEmailResolution(t *testing.T) {
 	assert.Equal("example.com", domain)
 
 	// Cache and identifier now both point at the phone participant.
-	again, err := r.resolveUser(t.Context(), &User{ID: "@15550100008:beeper.local", Email: "kim@example.com"})
+	again, err := r.resolveUser(t.Context(), &wire.User{ID: "@15550100008:beeper.local", Email: "kim@example.com"})
 	require.NoError(err)
 	assert.Equal(phonePID, again)
 	pid, err := r.resolveID(t.Context(), "@15550100008:beeper.local", "Kim")
@@ -405,7 +406,7 @@ func TestPhoneUpgradeSkipsMergeAcrossDurablePersons(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	r := newParticipantResolver(st)
 
-	emailPID, err := r.resolveUser(t.Context(), &User{
+	emailPID, err := r.resolveUser(t.Context(), &wire.User{
 		ID:       "@user:beeper.local",
 		Email:    "user@example.com",
 		FullName: "Alice",
@@ -419,7 +420,7 @@ func TestPhoneUpgradeSkipsMergeAcrossDurablePersons(t *testing.T) {
 	phonePerson, _, err := st.CreatePersonFromParticipant(phonePID)
 	require.NoError(err)
 
-	resolved, err := r.resolveUser(t.Context(), &User{
+	resolved, err := r.resolveUser(t.Context(), &wire.User{
 		ID:          "@user:beeper.local",
 		PhoneNumber: "+15550100020",
 		FullName:    "Alice",
@@ -455,7 +456,7 @@ func TestPhoneUpgradesEmailResolutionAcrossRuns(t *testing.T) {
 	// Run 1 sees the user with only an email; the Beeper ID lands on the
 	// email participant.
 	r1 := newParticipantResolver(st)
-	emailPID, err := r1.resolveUser(t.Context(), &User{
+	emailPID, err := r1.resolveUser(t.Context(), &wire.User{
 		ID:       "@15550100013:beeper.local",
 		Email:    "mia@example.com",
 		FullName: "Mia",
@@ -466,7 +467,7 @@ func TestPhoneUpgradesEmailResolutionAcrossRuns(t *testing.T) {
 	// Beeper user with weaker metadata — its history must fold into the
 	// phone-deduped participant, not stay split.
 	r2 := newParticipantResolver(st)
-	phonePID, err := r2.resolveUser(t.Context(), &User{
+	phonePID, err := r2.resolveUser(t.Context(), &wire.User{
 		ID:          "@15550100013:beeper.local",
 		PhoneNumber: "+15550100013",
 		FullName:    "Mia",
@@ -486,7 +487,7 @@ func TestPhoneUpgradesEmailResolutionAcrossRuns(t *testing.T) {
 	// And the reverse across runs: an email-only sighting must not downgrade
 	// a phone-resolved identity.
 	r3 := newParticipantResolver(st)
-	again, err := r3.resolveUser(t.Context(), &User{
+	again, err := r3.resolveUser(t.Context(), &wire.User{
 		ID:       "@15550100013:beeper.local",
 		Email:    "mia@example.com",
 		FullName: "Mia",
@@ -510,7 +511,7 @@ func TestRichUpgradeDoesNotAbsorbContactOwner(t *testing.T) {
 	// Resolving the same Beeper ID with a different phone must re-point the
 	// identifier, but never destructively merge a contact-bearing row.
 	r := newParticipantResolver(st)
-	pid, err := r.resolveUser(t.Context(), &User{
+	pid, err := r.resolveUser(t.Context(), &wire.User{
 		ID:          "@lea:beeper.local",
 		PhoneNumber: "+15550100012",
 		FullName:    "Lea",
@@ -535,7 +536,7 @@ func TestPhoneUpgradeKeepsEmailResolutionOnAliasConflict(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	r := newParticipantResolver(st)
 
-	emailPID, err := r.resolveUser(t.Context(), &User{ID: "@user:beeper.local", Email: "user@example.com"})
+	emailPID, err := r.resolveUser(t.Context(), &wire.User{ID: "@user:beeper.local", Email: "user@example.com"})
 	require.NoError(err)
 	third, err := st.EnsureParticipant("other@example.com", "Other", "example.com")
 	require.NoError(err)
@@ -546,7 +547,7 @@ func TestPhoneUpgradeKeepsEmailResolutionOnAliasConflict(t *testing.T) {
 	require.NoError(err)
 	require.NoError(st.MergeParticipantsContext(t.Context(), phoneEmail, phonePID))
 
-	resolved, err := r.resolveUser(t.Context(), &User{ID: "@user:beeper.local", PhoneNumber: "+15550100021"})
+	resolved, err := r.resolveUser(t.Context(), &wire.User{ID: "@user:beeper.local", PhoneNumber: "+15550100021"})
 	require.NoError(err)
 	assert.Equal(emailPID, resolved)
 	again, err := newParticipantResolver(st).resolveID(t.Context(), "@user:beeper.local", "User")
@@ -571,10 +572,10 @@ func TestSharedEmailMergeKeepsResolverCacheCurrent(t *testing.T) {
 				ids[0], ids[1] = ids[1], ids[0]
 			}
 			for _, id := range ids {
-				_, err := r.resolveUser(t.Context(), &User{ID: id, Email: "shared@example.test"})
+				_, err := r.resolveUser(t.Context(), &wire.User{ID: id, Email: "shared@example.test"})
 				require.NoError(err)
 			}
-			phone, err := r.resolveUser(t.Context(), &User{ID: tc.upgraded, Email: "shared@example.test", PhoneNumber: "+12025550177"})
+			phone, err := r.resolveUser(t.Context(), &wire.User{ID: tc.upgraded, Email: "shared@example.test", PhoneNumber: "+12025550177"})
 			require.NoError(err)
 			for _, id := range []string{tc.upgraded, tc.other} {
 				owner, err := r.resolveID(t.Context(), id, "")

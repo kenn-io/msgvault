@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"go.kenn.io/msgvault/internal/beeper/wire"
 	"go.kenn.io/msgvault/internal/beeperidentity"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -86,7 +87,7 @@ func newObservationRecorder(s *store.Store) *observationRecorder {
 // A partial slice is returned alongside an error: what was written stays
 // written.
 func (r *observationRecorder) capture(
-	ctx context.Context, participantID int64, u *User, cc captureContext,
+	ctx context.Context, participantID int64, u *wire.User, cc captureContext,
 ) ([]*store.RecordContactObservationResult, error) {
 	if participantID == 0 || u == nil || strings.TrimSpace(u.ID) == "" {
 		return nil, nil
@@ -355,7 +356,7 @@ func (r *observationRecorder) classifyAnchor(
 // provider_user_id still drives matching, while the synthetic address kind
 // prevents the internal anchor from being promoted into an exportable contact
 // point.
-func observedAddresses(u *User, providerIdentity string) []observedAddress {
+func observedAddresses(u *wire.User, providerIdentity string) []observedAddress {
 	var addresses []observedAddress
 	for _, candidate := range []observedAddress{
 		{Kind: store.ContactAddressPhone, Value: u.PhoneNumber},

@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"time"
 
+	"go.kenn.io/msgvault/internal/beeper/wire"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -242,7 +243,7 @@ func (imp *Importer) rearmAnchors(ctx context.Context, accountID string, chats [
 
 // armAnchorFromPage adds an anchor probe from a page of messages when the
 // anchor set is below target and the chat is not already anchored.
-func armAnchorFromPage(state *SyncState, chatID string, merged bool, accountID string, items []Message) {
+func armAnchorFromPage(state *SyncState, chatID string, merged bool, accountID string, items []wire.Message) {
 	if len(state.Anchors) >= maxAnchors {
 		return
 	}
@@ -259,8 +260,8 @@ func armAnchorFromPage(state *SyncState, chatID string, merged bool, accountID s
 // anchorFrom picks a stable anchor message from a page: a regular content
 // message belonging to accountID (not a reaction, tombstone, hidden event, or
 // another member account's message in a merge container), preferring the newest.
-func anchorFrom(chatID string, merged bool, accountID string, items []Message) *AnchorProbe {
-	var best *Message
+func anchorFrom(chatID string, merged bool, accountID string, items []wire.Message) *AnchorProbe {
+	var best *wire.Message
 	for i := range items {
 		m := &items[i]
 		if !messageBelongsToAccount(merged, accountID, m) || !persistsMessageRow(m) {

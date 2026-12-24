@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"go.kenn.io/msgvault/internal/beeper/wire"
 	"go.kenn.io/msgvault/internal/httpretry"
 	"golang.org/x/time/rate"
 )
@@ -269,8 +270,8 @@ func (c *Client) getJSON(ctx context.Context, path string, out any) error {
 }
 
 // ListAccounts returns the chat accounts connected to Beeper Desktop.
-func (c *Client) ListAccounts(ctx context.Context) ([]Account, error) {
-	var out []Account
+func (c *Client) ListAccounts(ctx context.Context) ([]wire.Account, error) {
+	var out []wire.Account
 	if err := c.getJSON(ctx, "/v1/accounts", &out); err != nil {
 		return nil, err
 	}
@@ -278,12 +279,12 @@ func (c *Client) ListAccounts(ctx context.Context) ([]Account, error) {
 }
 
 // GetAccount reads authoritative bridge metadata with a bounded response.
-func (c *Client) GetAccount(ctx context.Context, accountID string) (*Account, error) {
+func (c *Client) GetAccount(ctx context.Context, accountID string) (*wire.Account, error) {
 	body, err := c.fetch(ctx, "/v1/accounts/"+url.PathEscape(accountID), 64<<10, false)
 	if err != nil {
 		return nil, err
 	}
-	var account Account
+	var account wire.Account
 	if err := json.Unmarshal(body, &account); err != nil {
 		return nil, err
 	}
@@ -300,7 +301,7 @@ type SearchChatsParams struct {
 // SearchChats fetches one page of chats for an account, ordered by last
 // activity (most recent first). Page onward with direction=before using
 // OldestCursor.
-func (c *Client) SearchChats(ctx context.Context, p SearchChatsParams) (*SearchChatsOutput, error) {
+func (c *Client) SearchChats(ctx context.Context, p SearchChatsParams) (*wire.SearchChatsOutput, error) {
 	q := url.Values{}
 	q.Set("limit", "200")
 	q.Set("type", "any")
@@ -314,7 +315,7 @@ func (c *Client) SearchChats(ctx context.Context, p SearchChatsParams) (*SearchC
 	if !p.LastActivityAfter.IsZero() {
 		q.Set("lastActivityAfter", p.LastActivityAfter.UTC().Format(time.RFC3339))
 	}
-	var out SearchChatsOutput
+	var out wire.SearchChatsOutput
 	if err := c.getJSON(ctx, "/v1/chats/search?"+q.Encode(), &out); err != nil {
 		return nil, err
 	}
@@ -322,7 +323,7 @@ func (c *Client) SearchChats(ctx context.Context, p SearchChatsParams) (*SearchC
 }
 
 // AllChats pages through every chat matching p, invoking fn per chat.
-func (c *Client) AllChats(ctx context.Context, p SearchChatsParams, fn func(Chat) error) error {
+func (c *Client) AllChats(ctx context.Context, p SearchChatsParams, fn func(wire.Chat) error) error {
 	for {
 		page, err := c.SearchChats(ctx, p)
 		if err != nil {
@@ -342,8 +343,8 @@ func (c *Client) AllChats(ctx context.Context, p SearchChatsParams, fn func(Chat
 
 // GetChat fetches one chat with its full participant list
 // (maxParticipantCount=-1 returns all members).
-func (c *Client) GetChat(ctx context.Context, chatID string) (*Chat, error) {
-	var out Chat
+func (c *Client) GetChat(ctx context.Context, chatID string) (*wire.Chat, error) {
+	var out wire.Chat
 	path := "/v1/chats/" + url.PathEscape(chatID) + "?maxParticipantCount=-1"
 	if err := c.getJSON(ctx, path, &out); err != nil {
 		return nil, err
@@ -355,7 +356,7 @@ func (c *Client) GetChat(ctx context.Context, chatID string) (*Chat, error) {
 // is opaque; direction is "before" (older) or "after" (newer). Both empty
 // fetch the newest page. Page-at-a-time is deliberate: the importer owns the
 // loop so it can checkpoint between pages.
-func (c *Client) ListMessagesPage(ctx context.Context, chatID, cursor, direction string) (*ListMessagesOutput, error) {
+func (c *Client) ListMessagesPage(ctx context.Context, chatID, cursor, direction string) (*wire.ListMessagesOutput, error) {
 	q := url.Values{}
 	if cursor != "" {
 		q.Set("cursor", cursor)
@@ -367,7 +368,7 @@ func (c *Client) ListMessagesPage(ctx context.Context, chatID, cursor, direction
 	if enc := q.Encode(); enc != "" {
 		path += "?" + enc
 	}
-	var out ListMessagesOutput
+	var out wire.ListMessagesOutput
 	if err := c.getJSON(ctx, path, &out); err != nil {
 		return nil, err
 	}
@@ -383,8 +384,8 @@ func (c *Client) GetAssetBytes(ctx context.Context, assetURL string, maxBytes in
 
 // GetMessage fetches a single message by ID (used to refresh reaction targets
 // and to verify the sync-state anchor probe).
-func (c *Client) GetMessage(ctx context.Context, chatID, messageID string) (*Message, error) {
-	var out Message
+func (c *Client) GetMessage(ctx context.Context, chatID, messageID string) (*wire.Message, error) {
+	var out wire.Message
 	path := "/v1/chats/" + url.PathEscape(chatID) + "/messages/" + url.PathEscape(messageID)
 	if err := c.getJSON(ctx, path, &out); err != nil {
 		return nil, err

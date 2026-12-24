@@ -8,6 +8,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/agentgrant"
 	"go.kenn.io/msgvault/internal/beeper"
+	"go.kenn.io/msgvault/internal/beeper/wire"
 	"go.kenn.io/msgvault/internal/emailtags"
 )
 
@@ -38,7 +39,7 @@ func (a *storeAPIAdapter) archiveBeeperChat(ctx context.Context, id int64, chang
 		return nil, emailtags.Failure("provider_unavailable", "Cannot connect to Beeper", nil, err)
 	}
 	client := beeperClient(a.config, token)
-	read := func() (*beeper.Chat, error) {
+	read := func() (*wire.Chat, error) {
 		chat, err := client.GetChat(ctx, chatID)
 		if err != nil {
 			return nil, emailtags.Failure("provider_unavailable", "Cannot read Beeper chat", nil, err)

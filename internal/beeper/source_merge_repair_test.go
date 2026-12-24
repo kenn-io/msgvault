@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/beeper/wire"
 	"go.kenn.io/msgvault/internal/rederive"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -133,7 +134,7 @@ func TestMergeSourcesRestartsBeeperRepairForMovedHistory(t *testing.T) {
 			// Older Beeper repair versions retained plain text without HTML link targets.
 			historicalID, err := st.UpsertMessage(&store.Message{SourceID: history.ID, ConversationID: historyConv, SourceMessageID: "history-message", MessageType: "beeper", SentAt: sql.NullTime{Time: timestamp, Valid: true}})
 			require.NoError(err)
-			raw, err := json.Marshal(Message{ID: "history-message", Text: historicalHTML, SenderName: "Example Sender", Timestamp: timestamp})
+			raw, err := json.Marshal(wire.Message{ID: "history-message", Text: historicalHTML, SenderName: "Example Sender", Timestamp: timestamp})
 			require.NoError(err)
 			require.NoError(st.UpsertMessageRawWithFormat(historicalID, raw, rawArchiveFormat))
 			require.NoError(st.UpsertMessageBody(historicalID, sql.NullString{String: "visit link", Valid: true}, sql.NullString{}))

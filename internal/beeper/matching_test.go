@@ -12,6 +12,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/beeper/wire"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/personmatch"
 	"go.kenn.io/msgvault/internal/personmatchpolicy"
@@ -27,7 +28,7 @@ func captureAndMatch(
 	recorder *observationRecorder,
 	matcher *identityMatcher,
 	participantID int64,
-	u *User,
+	u *wire.User,
 	cc captureContext,
 ) matchOutcome {
 	t.Helper()
@@ -80,11 +81,11 @@ func TestRepeatedStableProviderIDResolvesToTheSameParticipant(t *testing.T) {
 		participantIdentifierType, "@telegram2_alice:beeper.local", "Alice Example")
 	require.NoError(err, "ensure the second sighting")
 
-	captureAndMatch(t, recorder, matcher, alice, &User{
+	captureAndMatch(t, recorder, matcher, alice, &wire.User{
 		ID: "@telegram_alice:beeper.local", Username: "@alice",
 		Raw: []byte(`{"id":"@telegram_alice:beeper.local","providerID":"tg-alice-1"}`),
 	}, firstAccount)
-	outcome := captureAndMatch(t, recorder, matcher, alsoAlice, &User{
+	outcome := captureAndMatch(t, recorder, matcher, alsoAlice, &wire.User{
 		ID: "@telegram2_alice:beeper.local", Username: "@alice",
 		Raw: []byte(`{"id":"@telegram2_alice:beeper.local","providerID":"tg-alice-1"}`),
 	}, secondAccount)
@@ -123,7 +124,7 @@ func TestStableMatchRetainsEverySupportingObservationSource(t *testing.T) {
 		participantIdentifierType, "@source-right:beeper.local", "Right User",
 	)
 	require.NoError(err)
-	leftResults, err := captureFullTestObservations(t.Context(), t, recorder, left, &User{
+	leftResults, err := captureFullTestObservations(t.Context(), t, recorder, left, &wire.User{
 		ID:  "@source-left:beeper.local",
 		Raw: []byte(`{"id":"@source-left:beeper.local","providerID":"shared-source-id"}`),
 	}, captureContext{SourceID: firstSource, AccountID: "account-a", Network: "Telegram"})
@@ -132,7 +133,7 @@ func TestStableMatchRetainsEverySupportingObservationSource(t *testing.T) {
 	require.NotNil(leftResults[0].Observation.ProviderUserID)
 	_, err = matcher.match(t.Context(), left, leftResults[0])
 	require.NoError(err)
-	rightResults, err := captureFullTestObservations(t.Context(), t, recorder, right, &User{
+	rightResults, err := captureFullTestObservations(t.Context(), t, recorder, right, &wire.User{
 		ID:  "@source-right:beeper.local",
 		Raw: []byte(`{"id":"@source-right:beeper.local","providerID":"shared-source-id"}`),
 	}, captureContext{SourceID: secondSource, AccountID: "account-a", Network: "Telegram"})
@@ -193,7 +194,7 @@ func TestStableMatchRecordsIndependentAssertionsForTheSamePair(t *testing.T) {
 		sourceID := newBeeperTestSource(t, st, accountID)
 		recorder := newObservationRecorder(st)
 		capture := func(participantID int64, userID string) *store.RecordContactObservationResult {
-			results, captureErr := captureFullTestObservations(t.Context(), t, recorder, participantID, &User{
+			results, captureErr := captureFullTestObservations(t.Context(), t, recorder, participantID, &wire.User{
 				ID:  userID,
 				Raw: []byte(`{"id":"` + userID + `","providerID":"` + providerID + `"}`),
 			}, captureContext{
@@ -247,7 +248,7 @@ func TestStableMatchRetainsAlternateCompleteObservationPair(t *testing.T) {
 	require.NoError(err)
 
 	for _, sourceID := range leftSources {
-		results, captureErr := captureFullTestObservations(t.Context(), t, recorder, left, &User{
+		results, captureErr := captureFullTestObservations(t.Context(), t, recorder, left, &wire.User{
 			ID:  "@alternate-left:beeper.local",
 			Raw: []byte(`{"id":"@alternate-left:beeper.local","providerID":"alternate-shared-id"}`),
 		}, captureContext{SourceID: sourceID, AccountID: "account-a", Network: "Telegram"})
@@ -256,7 +257,7 @@ func TestStableMatchRetainsAlternateCompleteObservationPair(t *testing.T) {
 		_, matchErr := matcher.match(t.Context(), left, results[0])
 		require.NoError(matchErr)
 	}
-	rightResults, err := captureFullTestObservations(t.Context(), t, recorder, right, &User{
+	rightResults, err := captureFullTestObservations(t.Context(), t, recorder, right, &wire.User{
 		ID:  "@alternate-right:beeper.local",
 		Raw: []byte(`{"id":"@alternate-right:beeper.local","providerID":"alternate-shared-id"}`),
 	}, captureContext{SourceID: rightSource, AccountID: "account-a", Network: "Telegram"})
@@ -284,7 +285,7 @@ func TestIDOnlyUsersProduceNonExportableStableEvidenceAndMatch(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	recorder := newObservationRecorder(st)
 	matcher := newIdentityMatcher(st)
-	idOnlyUser := &User{
+	idOnlyUser := &wire.User{
 		ID:  "@telegram_id_only_left:beeper.local",
 		Raw: []byte(`{"id":"@telegram_id_only_left:beeper.local","providerID":"native-id-only"}`),
 	}
@@ -305,7 +306,7 @@ func TestIDOnlyUsersProduceNonExportableStableEvidenceAndMatch(t *testing.T) {
 
 	leftResults, err := captureFullTestObservations(t.Context(), t, recorder, left, idOnlyUser, cc)
 	require.NoError(err, "capture left")
-	rightResults, err := captureFullTestObservations(t.Context(), t, recorder, right, &User{
+	rightResults, err := captureFullTestObservations(t.Context(), t, recorder, right, &wire.User{
 		ID:  "@telegram_id_only_right:beeper.local",
 		Raw: []byte(`{"id":"@telegram_id_only_right:beeper.local","providerID":"native-id-only"}`),
 	}, cc)
@@ -362,12 +363,12 @@ func TestProviderIdentityIsScopedByAccountForScopedServices(t *testing.T) {
 		participantIdentifierType, "@slack_scope_right:beeper.local", "Test User")
 	require.NoError(err, "ensure right participant")
 
-	leftResults, err := captureFullTestObservations(t.Context(), t, recorder, left, &User{
+	leftResults, err := captureFullTestObservations(t.Context(), t, recorder, left, &wire.User{
 		ID:  "@slack_scope_left:beeper.local",
 		Raw: []byte(`{"id":"@slack_scope_left:beeper.local","providerID":"same-native-id"}`),
 	}, leftContext)
 	require.NoError(err, "capture left")
-	rightResults, err := captureFullTestObservations(t.Context(), t, recorder, right, &User{
+	rightResults, err := captureFullTestObservations(t.Context(), t, recorder, right, &wire.User{
 		ID:  "@slack_scope_right:beeper.local",
 		Raw: []byte(`{"id":"@slack_scope_right:beeper.local","providerID":"same-native-id"}`),
 	}, rightContext)
@@ -408,12 +409,12 @@ func TestProviderIdentityIsScopedByAccountForUnscopedServices(t *testing.T) {
 	right, err := st.EnsureParticipantByIdentifier(
 		participantIdentifierType, "@telegram_unscoped_right:beeper.local", "Test User")
 	require.NoError(err, "ensure right participant")
-	leftResults, err := captureFullTestObservations(t.Context(), t, recorder, left, &User{
+	leftResults, err := captureFullTestObservations(t.Context(), t, recorder, left, &wire.User{
 		ID:  "@telegram_unscoped_left:beeper.local",
 		Raw: []byte(`{"id":"@telegram_unscoped_left:beeper.local","providerID":"same-native-id"}`),
 	}, leftContext)
 	require.NoError(err, "capture left")
-	rightResults, err := captureFullTestObservations(t.Context(), t, recorder, right, &User{
+	rightResults, err := captureFullTestObservations(t.Context(), t, recorder, right, &wire.User{
 		ID:  "@telegram_unscoped_right:beeper.local",
 		Raw: []byte(`{"id":"@telegram_unscoped_right:beeper.local","providerID":"same-native-id"}`),
 	}, rightContext)
@@ -449,12 +450,12 @@ func TestUndocumentedProviderFieldsCannotCreateAutomaticLink(t *testing.T) {
 	right, err := st.EnsureParticipantByIdentifier(
 		participantIdentifierType, "@telegram_undocumented_right:beeper.local", "Test User")
 	require.NoError(err, "ensure right participant")
-	leftResults, err := captureFullTestObservations(t.Context(), t, recorder, left, &User{
+	leftResults, err := captureFullTestObservations(t.Context(), t, recorder, left, &wire.User{
 		ID:  "@telegram_undocumented_left:beeper.local",
 		Raw: []byte(`{"id":"@telegram_undocumented_left:beeper.local","remoteUserID":"same-remote-id","providerUserID":"same-provider-id"}`),
 	}, cc)
 	require.NoError(err, "capture left")
-	rightResults, err := captureFullTestObservations(t.Context(), t, recorder, right, &User{
+	rightResults, err := captureFullTestObservations(t.Context(), t, recorder, right, &wire.User{
 		ID:  "@telegram_undocumented_right:beeper.local",
 		Raw: []byte(`{"id":"@telegram_undocumented_right:beeper.local","remoteUserID":"same-remote-id","providerUserID":"same-provider-id"}`),
 	}, cc)
@@ -493,11 +494,11 @@ func TestBeeperFallbackIdentityIsScopedByAccount(t *testing.T) {
 	right, err := st.EnsureParticipantByIdentifier(
 		participantIdentifierType, "@same-id-b:beeper.local", "Test User")
 	require.NoError(err, "ensure right participant")
-	leftResults, err := captureFullTestObservations(t.Context(), t, recorder, left, &User{
+	leftResults, err := captureFullTestObservations(t.Context(), t, recorder, left, &wire.User{
 		ID: "@same-id:beeper.local",
 	}, leftContext)
 	require.NoError(err, "capture left")
-	rightResults, err := captureFullTestObservations(t.Context(), t, recorder, right, &User{
+	rightResults, err := captureFullTestObservations(t.Context(), t, recorder, right, &wire.User{
 		ID: "@same-id:beeper.local",
 	}, rightContext)
 	require.NoError(err, "capture right")
@@ -536,12 +537,12 @@ func TestManyObservationsSharingOneAnchorProduceOneCandidatePerPair(t *testing.T
 	// Three addresses on one user all carry the same anchor, so the anchor
 	// lookup returns several rows per participant. The matcher must fan out
 	// per participant, not per row.
-	captureAndMatch(t, recorder, matcher, alice, &User{
+	captureAndMatch(t, recorder, matcher, alice, &wire.User{
 		ID: "@telegram_alice:beeper.local", Username: "@alice",
 		PhoneNumber: "+12025550123", Email: "alice@example.com",
 		Raw: []byte(`{"id":"@telegram_alice:beeper.local","providerID":"tg-alice-1"}`),
 	}, cc)
-	outcome := captureAndMatch(t, recorder, matcher, alsoAlice, &User{
+	outcome := captureAndMatch(t, recorder, matcher, alsoAlice, &wire.User{
 		ID: "@telegram_alice2:beeper.local", Username: "@alice2",
 		PhoneNumber: "+12025550124",
 		Raw:         []byte(`{"id":"@telegram_alice2:beeper.local","providerID":"tg-alice-1"}`),
@@ -574,13 +575,13 @@ func TestStableProviderMatchRetriesMissingLinkAfterSameRunFailure(t *testing.T) 
 		participantIdentifierType, "@telegram_retry_b:beeper.local", "Test User")
 	require.NoError(err, "ensure second participant")
 
-	captureAndMatch(t, recorder, matcher, alice, &User{
+	captureAndMatch(t, recorder, matcher, alice, &wire.User{
 		ID:          "@telegram_retry_a:beeper.local",
 		Username:    "@retry-a",
 		PhoneNumber: "+12025550121",
 		Raw:         []byte(`{"providerID":"tg-retry-shared"}`),
 	}, cc)
-	results, err := captureFullTestObservations(ctx, t, recorder, alsoAlice, &User{
+	results, err := captureFullTestObservations(ctx, t, recorder, alsoAlice, &wire.User{
 		ID:          "@telegram_retry_b:beeper.local",
 		Username:    "@retry-b",
 		PhoneNumber: "+12025550122",
@@ -637,7 +638,7 @@ func TestStableProviderMatchContinuesAfterStaleReviewedAcceptance(t *testing.T) 
 		participant, err := st.EnsureParticipantByIdentifier(participantIdentifierType, id, "Stale Example")
 		require.NoError(err)
 		participants = append(participants, participant)
-		results, err := captureFullTestObservations(ctx, t, recorder, participant, &User{
+		results, err := captureFullTestObservations(ctx, t, recorder, participant, &wire.User{
 			ID: id, Username: "@stale-" + name, Raw: []byte(`{"providerID":"stale-shared"}`),
 		}, cc)
 		require.NoError(err)
@@ -827,11 +828,11 @@ func TestRejectedStableProviderIDCandidateIsNotRevived(t *testing.T) {
 	// The importer observes the stable ID. The rejection must hold.
 	nextRun := newIdentityMatcher(st)
 	nextRecorder := newObservationRecorder(st)
-	captureAndMatch(t, nextRecorder, nextRun, alice, &User{
+	captureAndMatch(t, nextRecorder, nextRun, alice, &wire.User{
 		ID: "@telegram_alice:beeper.local", Username: "@alice",
 		Raw: []byte(`{"providerID":"tg-shared"}`),
 	}, cc)
-	again := captureAndMatch(t, nextRecorder, nextRun, other, &User{
+	again := captureAndMatch(t, nextRecorder, nextRun, other, &wire.User{
 		ID: "@telegram_other:beeper.local", Username: "@other",
 		Raw: []byte(`{"providerID":"tg-shared"}`),
 	}, cc)
@@ -865,11 +866,11 @@ func TestAutoResolveAcrossDurablePersonsIsRecordedAsAConflict(t *testing.T) {
 
 	recorder := newObservationRecorder(st)
 	matcher := newIdentityMatcher(st)
-	captureAndMatch(t, recorder, matcher, alice, &User{
+	captureAndMatch(t, recorder, matcher, alice, &wire.User{
 		ID: "@telegram_alice:beeper.local", Username: "@alice",
 		Raw: []byte(`{"providerID":"tg-shared"}`),
 	}, cc)
-	outcome := captureAndMatch(t, recorder, matcher, bob, &User{
+	outcome := captureAndMatch(t, recorder, matcher, bob, &wire.User{
 		ID: "@telegram_bob:beeper.local", Username: "@bob",
 		Raw: []byte(`{"providerID":"tg-shared"}`),
 	}, cc)
@@ -1079,10 +1080,10 @@ func TestCrossScopeUsernameBecomesAReviewCandidateNotALink(t *testing.T) {
 		participantIdentifierType, "@slack2_alice:beeper.local", "A. Example")
 	require.NoError(err, "ensure the other alice")
 
-	captureAndMatch(t, recorder, matcher, alice, &User{
+	captureAndMatch(t, recorder, matcher, alice, &wire.User{
 		ID: "@slack_alice:beeper.local", Username: "alice",
 	}, firstWorkspace)
-	outcome := captureAndMatch(t, recorder, matcher, someoneElse, &User{
+	outcome := captureAndMatch(t, recorder, matcher, someoneElse, &wire.User{
 		ID: "@slack2_alice:beeper.local", Username: "alice",
 	}, secondWorkspace)
 
@@ -1363,12 +1364,12 @@ func TestSameUsernameOnDifferentServicesIsNeverMatched(t *testing.T) {
 		participantIdentifierType, "@x_alice:beeper.local", "Someone Else")
 	require.NoError(err, "ensure stranger")
 
-	captureAndMatch(t, recorder, matcher, alice, &User{
+	captureAndMatch(t, recorder, matcher, alice, &wire.User{
 		ID: "@telegram_alice:beeper.local", Username: "@alice",
 	}, captureContext{
 		SourceID: newBeeperTestSource(t, st, "telegram"), AccountID: "telegram", Network: "Telegram",
 	})
-	outcome := captureAndMatch(t, recorder, matcher, stranger, &User{
+	outcome := captureAndMatch(t, recorder, matcher, stranger, &wire.User{
 		ID: "@x_alice:beeper.local", Username: "@alice",
 	}, captureContext{
 		SourceID: newBeeperTestSource(t, st, "x"), AccountID: "x", Network: "X",
@@ -1417,11 +1418,11 @@ func TestPhoneEmailNameAndMembershipOnlyAddEvidence(t *testing.T) {
 	require.NoError(st.EnsureConversationParticipant(convID, alsoAlice, "member"), "add the second alice")
 	addMatchingNameEnvelope(t, st, conversationSource.ID, convID, "shared-names", []int64{alice, alsoAlice}, []string{"Alice Example", "Alice Example"})
 
-	captureAndMatch(t, recorder, matcher, alice, &User{
+	captureAndMatch(t, recorder, matcher, alice, &wire.User{
 		ID: "@slack_alice:beeper.local", Username: "alice",
 		PhoneNumber: "+12025550123", Email: "alice@example.com",
 	}, firstWorkspace)
-	outcome := captureAndMatch(t, recorder, matcher, alsoAlice, &User{
+	outcome := captureAndMatch(t, recorder, matcher, alsoAlice, &wire.User{
 		ID: "@slack2_alice:beeper.local", Username: "alice",
 		PhoneNumber: "+12025550123", Email: "Alice@Example.com",
 	}, secondWorkspace)
@@ -1493,10 +1494,10 @@ func TestEvidenceIsNotDuplicatedAcrossRuns(t *testing.T) {
 
 	first := newObservationRecorder(st)
 	firstMatcher := newIdentityMatcher(st)
-	captureAndMatch(t, first, firstMatcher, alice, &User{
+	captureAndMatch(t, first, firstMatcher, alice, &wire.User{
 		ID: "@slack_alice:beeper.local", Username: "alice", PhoneNumber: "+12025550123",
 	}, firstWorkspace)
-	outcome := captureAndMatch(t, first, firstMatcher, alsoAlice, &User{
+	outcome := captureAndMatch(t, first, firstMatcher, alsoAlice, &wire.User{
 		ID: "@slack2_alice:beeper.local", Username: "alice", PhoneNumber: "+12025550123",
 	}, secondWorkspace)
 	require.NotEmpty(outcome.Suggested)
@@ -1506,7 +1507,7 @@ func TestEvidenceIsNotDuplicatedAcrossRuns(t *testing.T) {
 	// A later run, fresh caches: the store must converge the same evidence row.
 	second := newObservationRecorder(st)
 	secondMatcher := newIdentityMatcher(st)
-	captureAndMatch(t, second, secondMatcher, alsoAlice, &User{
+	captureAndMatch(t, second, secondMatcher, alsoAlice, &wire.User{
 		ID: "@slack2_alice:beeper.local", Username: "alice", PhoneNumber: "+12025550123",
 	}, secondWorkspace)
 
@@ -1563,10 +1564,10 @@ func TestConversationMembershipEvidenceTracksConversationSources(t *testing.T) {
 
 	recorder := newObservationRecorder(st)
 	matcher := newIdentityMatcher(st)
-	captureAndMatch(t, recorder, matcher, alice, &User{
+	captureAndMatch(t, recorder, matcher, alice, &wire.User{
 		ID: "@membership_alice:beeper.local", Username: "alice",
 	}, firstWorkspace)
-	outcome := captureAndMatch(t, recorder, matcher, alsoAlice, &User{
+	outcome := captureAndMatch(t, recorder, matcher, alsoAlice, &wire.User{
 		ID: "@membership_alice2:beeper.local", Username: "alice",
 	}, secondWorkspace)
 	require.NotEmpty(outcome.Suggested)
@@ -1599,7 +1600,7 @@ func TestConversationMembershipEvidenceTracksConversationSources(t *testing.T) {
 	thirdConversation := addSharedConversation("membership-conversation-3", "!shared-3")
 	secondRecorder := newObservationRecorder(st)
 	secondMatcher := newIdentityMatcher(st)
-	captureAndMatch(t, secondRecorder, secondMatcher, alsoAlice, &User{
+	captureAndMatch(t, secondRecorder, secondMatcher, alsoAlice, &wire.User{
 		ID: "@membership_alice2:beeper.local", Username: "alice",
 	}, secondWorkspace)
 	wantAll := []string{firstConversation.ref, secondConversation.ref, thirdConversation.ref}
@@ -1633,10 +1634,10 @@ func TestConflictCandidateGainsEvidenceButNeverAccepts(t *testing.T) {
 		participantIdentifierType, "@telegram_impostor:beeper.local", "Alice Example")
 	require.NoError(err, "ensure the impostor")
 
-	captureAndMatch(t, recorder, matcher, alice, &User{
+	captureAndMatch(t, recorder, matcher, alice, &wire.User{
 		ID: "@telegram_alice:beeper.local", Username: "@alice", PhoneNumber: "+12025550123",
 	}, cc)
-	outcome := captureAndMatch(t, recorder, matcher, impostor, &User{
+	outcome := captureAndMatch(t, recorder, matcher, impostor, &wire.User{
 		ID: "@telegram_impostor:beeper.local", Username: "@alice", PhoneNumber: "+12025550123",
 	}, cc)
 
@@ -1730,7 +1731,7 @@ func TestScoringBlocksOversizedBeeperServiceSlugs(t *testing.T) {
 			firstSource := newBeeperTestSource(t, st, account)
 			secondSource, err := st.GetOrCreateSource("gmail", "service-size@example.test")
 			require.NoError(err)
-			user := &User{ID: "@example:example.test", FullName: "Synthetic Person"}
+			user := &wire.User{ID: "@example:example.test", FullName: "Synthetic Person"}
 			left, err := newParticipantResolver(st, account).resolveUser(t.Context(), user)
 			require.NoError(err)
 			_, err = captureFullTestObservations(ctx, t, newObservationRecorder(st), left, user, captureContext{
@@ -1796,8 +1797,8 @@ func TestLateSharedEmailExplainsExistingSuggestion(t *testing.T) {
 			firstScope := captureContext{SourceID: newBeeperTestSource(t, st, "slack"), AccountID: "slack", Network: "Slack"}
 			secondScope := captureContext{SourceID: newBeeperTestSource(t, st, "slack2"), AccountID: "slack2", Network: "Slack"}
 			matcher := newIdentityMatcher(st)
-			captureAndMatch(t, newObservationRecorder(st), matcher, first, &User{ID: "@slack_sam:beeper.local", Username: "sam", PhoneNumber: "+12025550141"}, firstScope)
-			outcome := captureAndMatch(t, newObservationRecorder(st), matcher, second, &User{ID: "@slack2_sam:beeper.local", Username: "sam", PhoneNumber: "+12025550142", Email: "sam@example.test"}, secondScope)
+			captureAndMatch(t, newObservationRecorder(st), matcher, first, &wire.User{ID: "@slack_sam:beeper.local", Username: "sam", PhoneNumber: "+12025550141"}, firstScope)
+			outcome := captureAndMatch(t, newObservationRecorder(st), matcher, second, &wire.User{ID: "@slack2_sam:beeper.local", Username: "sam", PhoneNumber: "+12025550142", Email: "sam@example.test"}, secondScope)
 			require.Len(outcome.Suggested, 1)
 			id := outcome.Suggested[0]
 			evidence := func() []store.IdentityMatchEvidence {
@@ -1813,7 +1814,7 @@ func TestLateSharedEmailExplainsExistingSuggestion(t *testing.T) {
 				return found
 			}
 			require.Empty(evidence())
-			user := &User{ID: "@slack_sam:beeper.local", PhoneNumber: "+12025550141", Email: "sam@example.test"}
+			user := &wire.User{ID: "@slack_sam:beeper.local", PhoneNumber: "+12025550141", Email: "sam@example.test"}
 			if recorded {
 				_, err = newObservationRecorder(st).capture(t.Context(), first, user, firstScope)
 				require.NoError(err)

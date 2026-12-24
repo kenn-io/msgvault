@@ -5,47 +5,9 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/msgvault/internal/beeper/wire"
 )
-
-// TestParticipantDecodeKeepsIsAdminAndCapturesRawUser pins the promotion
-// hazard: Participant embeds User, so a User.UnmarshalJSON is promoted to
-// Participant and would decode only the User fields, silently dropping
-// isAdmin. Participant must declare its own decoder.
-func TestParticipantDecodeKeepsIsAdminAndCapturesRawUser(t *testing.T) {
-	t.Parallel()
-	require := require.New(t)
-	assert := assert.New(t)
-
-	payload := "{\n  \"providerID\": \"alice-uuid\", \"isAdmin\": true,\n" +
-		"  \"id\": \"@signal_alice-uuid:beeper.local\", \"fullName\": \"Alice Example\",\n" +
-		"  \"username\": \"@Alice\", \"phoneNumber\": \"+12025550123\",\n" +
-		"  \"email\": \"Alice@Example.com\", \"isSelf\": false\n}"
-
-	var participant Participant
-	require.NoError(json.Unmarshal([]byte(payload), &participant), "decode participant")
-	assert.True(participant.IsAdmin, "isAdmin must survive the embedded User decoder")
-	assert.Equal("@signal_alice-uuid:beeper.local", participant.ID)
-	assert.Equal("+12025550123", participant.PhoneNumber)
-	assert.Equal(payload, string(participant.Raw),
-		"Raw must preserve the exact source bytes, including key order and whitespace")
-}
-
-func TestUserDecodeCapturesRawAndAccountUserStillDecodes(t *testing.T) {
-	t.Parallel()
-	require := require.New(t)
-	assert := assert.New(t)
-
-	var account Account
-	require.NoError(json.Unmarshal([]byte(
-		`{"accountID":"signal","network":"Signal",`+
-			`"user":{"id":"@me:beeper.local","isSelf":true,"providerID":"me-uuid"}}`,
-	), &account), "decode account")
-	assert.Equal("signal", account.AccountID)
-	assert.Equal("@me:beeper.local", account.User.ID)
-	assert.True(account.User.IsSelf)
-	assert.Contains(string(account.User.Raw), `"providerID":"me-uuid"`)
-}
 
 func TestProviderUserIDNamespacesEveryForm(t *testing.T) {
 	t.Parallel()
@@ -55,14 +17,14 @@ func TestProviderUserIDNamespacesEveryForm(t *testing.T) {
 		accountID   string
 		scopeKind   *string
 		scopeValue  *string
-		user        *User
+		user        *wire.User
 		want        string
 	}{
 		{
 			name:        "provider native id wins and is service namespaced",
 			serviceSlug: "signal",
 			accountID:   "signal",
-			user: &User{
+			user: &wire.User{
 				ID:  "@signal_alice-uuid:beeper.local",
 				Raw: json.RawMessage(`{"id":"@signal_alice-uuid:beeper.local","providerID":"alice-uuid"}`),
 			},
@@ -72,14 +34,14 @@ func TestProviderUserIDNamespacesEveryForm(t *testing.T) {
 			name:        "beeper user id is the fallback anchor",
 			serviceSlug: "signal",
 			accountID:   "signal-account",
-			user:        &User{ID: "@signal_alice-uuid:beeper.local"},
+			user:        &wire.User{ID: "@signal_alice-uuid:beeper.local"},
 			want:        "beeper:14:signal-account:31:@signal_alice-uuid:beeper.local",
 		},
 		{
 			name:        "unclassified service falls back rather than emitting a bare id",
 			serviceSlug: "",
 			accountID:   "mystery-account",
-			user: &User{
+			user: &wire.User{
 				ID:  "@alice:beeper.local",
 				Raw: json.RawMessage(`{"id":"@alice:beeper.local","providerID":"alice-uuid"}`),
 			},
@@ -89,7 +51,7 @@ func TestProviderUserIDNamespacesEveryForm(t *testing.T) {
 			name:        "blank native id is ignored",
 			serviceSlug: "signal",
 			accountID:   "signal-account",
-			user: &User{
+			user: &wire.User{
 				ID:  "@alice:beeper.local",
 				Raw: json.RawMessage(`{"providerID":"   "}`),
 			},
@@ -99,14 +61,14 @@ func TestProviderUserIDNamespacesEveryForm(t *testing.T) {
 			name:        "non-string native id is ignored",
 			serviceSlug: "signal",
 			accountID:   "signal-account",
-			user: &User{
+			user: &wire.User{
 				ID:  "@alice:beeper.local",
 				Raw: json.RawMessage(`{"providerID":42}`),
 			},
 			want: "beeper:14:signal-account:19:@alice:beeper.local",
 		},
 		{name: "nil user has no anchor", serviceSlug: "signal", user: nil, want: ""},
-		{name: "empty id has no anchor", serviceSlug: "signal", user: &User{}, want: ""},
+		{name: "empty id has no anchor", serviceSlug: "signal", user: &wire.User{}, want: ""},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -120,7 +82,7 @@ func TestProviderUserIDNamespacesEveryForm(t *testing.T) {
 func TestProviderUserIDUsesOnlyDocumentedProviderID(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
-	user := &User{
+	user := &wire.User{
 		ID:  "@slack_alice:beeper.local",
 		Raw: json.RawMessage(`{"providerUserID":"wrong-key","networkUserID":"also-wrong"}`),
 	}
@@ -132,7 +94,7 @@ func TestProviderUserIDUsesOnlyDocumentedProviderID(t *testing.T) {
 func TestProviderUserIDNamespacesNativeIDByObservedScope(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
-	user := &User{
+	user := &wire.User{
 		ID:  "@slack_alice:beeper.local",
 		Raw: json.RawMessage(`{"providerID":"same-native-id"}`),
 	}
@@ -181,7 +143,7 @@ func TestTelegramSharedKey(t *testing.T) {
 		{"other service", "discord", "@telegram_482111:beeper.local", `{"providerID":"482111"}`, ""},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			assert.Equal(t, test.want, telegramSharedKey(test.service, &User{ID: test.id, Raw: []byte(test.raw)}))
+			assert.Equal(t, test.want, telegramSharedKey(test.service, &wire.User{ID: test.id, Raw: []byte(test.raw)}))
 		})
 	}
 	for _, localpart := range []string{"-2", "2:server", "２"} {

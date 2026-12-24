@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/msgvault/internal/beeper/wire"
 )
 
 func TestImportDefersRosterAndContinues(t *testing.T) {
@@ -48,7 +50,7 @@ func testImportDefersTruncatedRoster(t *testing.T, incomplete, omitted, bare boo
 	t.Cleanup(func() { require.NoError(st.Close()) })
 	opts := ImportOptions{AccountID: "signal", NoMedia: true, Scheduled: true}
 	if bare {
-		_, err := newParticipantResolver(st, "signal").resolveUser(t.Context(), &User{ID: "@signal_user:example.test", PhoneNumber: "+12025550123"})
+		_, err := newParticipantResolver(st, "signal").resolveUser(t.Context(), &wire.User{ID: "@signal_user:example.test", PhoneNumber: "+12025550123"})
 		require.NoError(err)
 	}
 	sum, err := imp.Import(t.Context(), opts)

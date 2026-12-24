@@ -3,6 +3,7 @@ package beeper
 import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/beeper/wire"
 	"go.kenn.io/msgvault/internal/beeperidentity"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -33,7 +34,7 @@ func TestResolveUserRejectsStaleFullOrigin(t *testing.T) {
 			requirements.NoError(err)
 			requirements.True(full)
 			requirements.NoError(st.SetConversationPolicyOverride(t.Context(), source.ID, "!origin:example.test", conversationpolicy.Cold))
-			user := &User{ID: "@synthetic:example.test", FullName: "Cold directory name", Email: "cold-only@example.test"}
+			user := &wire.User{ID: "@synthetic:example.test", FullName: "Cold directory name", Email: "cold-only@example.test"}
 			if phone {
 				user.PhoneNumber = "+15550100991"
 			}
@@ -65,7 +66,7 @@ func TestBeeperRosterDemotionPreservesText(t *testing.T) {
 	conversationID, _, _, err := imp.ensureConversation(t.Context(), 0, sourceID, chat, ImportOptions{AccountID: "retained-account"}, sum)
 	requirements.NoError(err)
 	assertions.Equal(room, conversationID)
-	requirements.NoError(imp.persistMessage(t.Context(), &chatScope{convID: room, sourceID: sourceID, cs: &ChatState{}}, &Message{ID: "retained-message", SenderID: "message-only-user", SenderName: "Cold message name", Text: "Retained synthetic text"}, nil, sum))
+	requirements.NoError(imp.persistMessage(t.Context(), &chatScope{convID: room, sourceID: sourceID, cs: &ChatState{}}, &wire.Message{ID: "retained-message", SenderID: "message-only-user", SenderName: "Cold message name", Text: "Retained synthetic text"}, nil, sum))
 	var rich int
 	requirements.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM participants WHERE email_address='retained@example.test' OR display_name IN ('Retained directory name','Cold message name')`).Scan(&rich))
 	assertions.Zero(rich)
@@ -93,17 +94,17 @@ func TestColdRoomMentionsAndReactionsStayBare(t *testing.T) {
 			requirements.NoError(st.SetConversationPolicyOverride(t.Context(), source.ID, "cold", conversationpolicy.Cold))
 			existing, err := st.EnsureParticipantByPhone(t.Context(), "+12025550130", "Independent Contact", "sms")
 			requirements.NoError(err)
-			chat := &Chat{ID: "cold", AccountID: "account", Network: "Signal", Type: "group"}
-			chat.Participants.Items = []Participant{{ID: "member", PhoneNumber: "+12025550130"}}
+			chat := &wire.Chat{ID: "cold", AccountID: "account", Network: "Signal", Type: "group"}
+			chat.Participants.Items = []wire.Participant{{ID: "member", PhoneNumber: "+12025550130"}}
 			chat.Participants.HasMore = true
 			imp := NewImporter(st, nil)
 			imp.res.accountID = "account"
 			requirements.NoError(imp.res.useMessageRoster(t.Context(), source.ID, chat, true, true))
-			message := &Message{ID: kind + "-message", SenderID: "sender", Text: "Synthetic text"}
+			message := &wire.Message{ID: kind + "-message", SenderID: "sender", Text: "Synthetic text"}
 			if kind == "mention" {
 				message.Mentions = []string{"member"}
 			} else {
-				message.Reactions = []Reaction{{ID: "reaction", ReactionKey: "👍", ParticipantID: "member", Emoji: true}}
+				message.Reactions = []wire.Reaction{{ID: "reaction", ReactionKey: "👍", ParticipantID: "member", Emoji: true}}
 			}
 			requirements.NoError(imp.persistMessage(t.Context(), &chatScope{convID: room, sourceID: source.ID, cs: &ChatState{}}, message, nil, &ImportSummary{}))
 			member, _, err := st.ParticipantByIdentifier("beeper", beeperidentity.Fallback("account", "member"))

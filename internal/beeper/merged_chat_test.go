@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/beeper/wire"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -55,7 +56,7 @@ func TestMergedChatMessagesArchivedOncePerAccount(t *testing.T) {
 		ID:               "!merged-container:example.test",
 		AccountID:        "beeper",
 		MemberAccountIDs: []string{"whatsapp", "signal", "telegram"},
-		Merge: &ChatMerge{
+		Merge: &wire.ChatMerge{
 			ChatIDs:       []string{"!wa-member:example.test", "!sig-member:example.test", "!tg-member:example.test"},
 			DefaultChatID: "!wa-member:example.test",
 		},
@@ -167,7 +168,7 @@ func TestMergedChatKeepsMessageWithoutAccountID(t *testing.T) {
 		ID:               "!merged-missing-acct:example.test",
 		AccountID:        "beeper",
 		MemberAccountIDs: []string{"whatsapp"},
-		Merge: &ChatMerge{
+		Merge: &wire.ChatMerge{
 			ChatIDs: []string{"!wa-member:example.test"},
 		},
 		Network:      "Beeper",
@@ -218,7 +219,7 @@ func TestMergedChatBackfillWalksPastOtherAccountPages(t *testing.T) {
 		ID:               "!merged-paged:example.test",
 		AccountID:        "beeper",
 		MemberAccountIDs: []string{"whatsapp", "signal"},
-		Merge: &ChatMerge{
+		Merge: &wire.ChatMerge{
 			ChatIDs: []string{"!wa-paged:example.test", "!sig-paged:example.test"},
 		},
 		Network:      "Beeper",
@@ -277,7 +278,7 @@ func TestMergedChatIncrementalReconcileAndReactions(t *testing.T) {
 		ID:               chatID,
 		AccountID:        "beeper",
 		MemberAccountIDs: []string{"whatsapp", "signal"},
-		Merge: &ChatMerge{
+		Merge: &wire.ChatMerge{
 			ChatIDs: []string{"!wa-inc:example.test", "!sig-inc:example.test"},
 		},
 		Network:      "Beeper",
@@ -409,7 +410,7 @@ func TestMergedChatTailScanIgnoresOtherAccountHistory(t *testing.T) {
 		ID:               chatID,
 		AccountID:        "beeper",
 		MemberAccountIDs: []string{"whatsapp", "signal"},
-		Merge: &ChatMerge{
+		Merge: &wire.ChatMerge{
 			ChatIDs: []string{"!wa-tail:example.test", "!sig-tail:example.test"},
 		},
 		Network:       "Beeper",
@@ -488,7 +489,7 @@ func TestMergedChatReanchorMatchesAccountMessagesOnly(t *testing.T) {
 		ID:               chatID,
 		AccountID:        "beeper",
 		MemberAccountIDs: []string{"whatsapp", "signal"},
-		Merge: &ChatMerge{
+		Merge: &wire.ChatMerge{
 			ChatIDs: []string{"!wa-reanchor:example.test", "!sig-reanchor:example.test"},
 		},
 		Network:      "Beeper",
@@ -588,7 +589,7 @@ func TestMergedChatQuietRunDoesNotArmOtherAccountAnchor(t *testing.T) {
 		ID:               quietChatID,
 		AccountID:        "beeper",
 		MemberAccountIDs: []string{"whatsapp"},
-		Merge:            &ChatMerge{ChatIDs: []string{"!wa-quiet:example.test"}},
+		Merge:            &wire.ChatMerge{ChatIDs: []string{"!wa-quiet:example.test"}},
 		Network:          "Beeper",
 		Title:            "Quiet Merge",
 		Type:             "single",
@@ -609,7 +610,7 @@ func TestMergedChatQuietRunDoesNotArmOtherAccountAnchor(t *testing.T) {
 		ID:               activeChatID,
 		AccountID:        "beeper",
 		MemberAccountIDs: []string{"signal"},
-		Merge:            &ChatMerge{ChatIDs: []string{"!sig-active:example.test"}},
+		Merge:            &wire.ChatMerge{ChatIDs: []string{"!sig-active:example.test"}},
 		Network:          "Beeper",
 		Title:            "Active Merge",
 		Type:             "single",

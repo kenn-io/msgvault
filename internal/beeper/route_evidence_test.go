@@ -16,6 +16,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/beeper/wire"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -778,9 +779,9 @@ func TestMessagingRouteRefreshInvalidatesIncompleteRoster(t *testing.T) {
 	_, err = st.DB().ExecContext(t.Context(), `UPDATE sources SET last_sync_at=CURRENT_TIMESTAMP WHERE id=?`, source.ID)
 	requirements.NoError(err)
 	imp := NewImporter(st, NewClient(srv.URL, testToken, 10000))
-	opts := ImportOptions{AccountID: "account-a", routeAccount: &Account{AccountID: "account-a", Bridge: &AccountBridge{Type: "whatsapp"}, Status: "connected"}}
-	ch := &Chat{ID: "!refresh:example.test", AccountID: "account-a", Type: "single"}
-	ch.Participants.Items = []Participant{{ID: "@self:example.test", IsSelf: true}, {ID: "@avery:example.test", FullName: "Avery Example"}}
+	opts := ImportOptions{AccountID: "account-a", routeAccount: &wire.Account{AccountID: "account-a", Bridge: &wire.AccountBridge{Type: "whatsapp"}, Status: "connected"}}
+	ch := &wire.Chat{ID: "!refresh:example.test", AccountID: "account-a", Type: "single"}
+	ch.Participants.Items = []wire.Participant{{ID: "@self:example.test", IsSelf: true}, {ID: "@avery:example.test", FullName: "Avery Example"}}
 	ch.Participants.Total = 2
 	fake := &fakeChat{ID: ch.ID, AccountID: ch.AccountID, Type: ch.Type, Participants: []map[string]any{{"id": "@self:example.test", "isSelf": true}, {"id": "@avery:example.test", "fullName": "Avery Example"}}}
 	f.addChat(fake)
@@ -856,10 +857,10 @@ func TestUnfinishedChatRosterFetchInterruptionInvalidatesMessagingRoute(t *testi
 				requirements.NoError(err)
 				opts := ImportOptions{
 					AccountID:    "account-a",
-					routeAccount: &Account{AccountID: "account-a", Bridge: &AccountBridge{Type: "whatsapp"}, Status: "connected"},
+					routeAccount: &wire.Account{AccountID: "account-a", Bridge: &wire.AccountBridge{Type: "whatsapp"}, Status: "connected"},
 				}
-				ch := &Chat{ID: "!roster-interruption:example.test", AccountID: "account-a", Type: "single"}
-				ch.Participants.Items = []Participant{
+				ch := &wire.Chat{ID: "!roster-interruption:example.test", AccountID: "account-a", Type: "single"}
+				ch.Participants.Items = []wire.Participant{
 					{ID: "@self:example.test", IsSelf: true},
 					{ID: "@avery:example.test", FullName: "Avery Example"},
 				}
@@ -1088,8 +1089,8 @@ func TestRouteEvidenceUsesServiceNetworkForBeeperBridgeTypes(t *testing.T) {
 		{bridgeType: " Telegram ", want: "telegram"},
 	} {
 		t.Run(test.bridgeType, func(t *testing.T) {
-			account := &Account{AccountID: "account-a", Bridge: &AccountBridge{Type: test.bridgeType}, Status: "connected"}
-			e := routeEvidenceFor(&Chat{ID: "!chat:example.test", AccountID: "account-a", Type: "single"},
+			account := &wire.Account{AccountID: "account-a", Bridge: &wire.AccountBridge{Type: test.bridgeType}, Status: "connected"}
+			e := routeEvidenceFor(&wire.Chat{ID: "!chat:example.test", AccountID: "account-a", Type: "single"},
 				ImportOptions{AccountID: "account-a", routeAccount: account})
 			assert.Equal(t, test.want, e.Network)
 			assert.Empty(t, e.Failure)
@@ -1482,7 +1483,7 @@ func TestAppliedRosterRefreshesRouteAccountAndMerge(t *testing.T) {
 				requirements.NoError(err)
 				requirements.Len(listing.Items, 1)
 				detail := &listing.Items[0]
-				opts := ImportOptions{AccountID: "signal", NoMedia: true, ShouldStop: func() bool { return false }, routeAccount: &Account{AccountID: "signal", Bridge: &AccountBridge{Type: "signal"}, Status: "connected"}}
+				opts := ImportOptions{AccountID: "signal", NoMedia: true, ShouldStop: func() bool { return false }, routeAccount: &wire.Account{AccountID: "signal", Bridge: &wire.AccountBridge{Type: "signal"}, Status: "connected"}}
 				state := NewSyncState()
 				_, _, err = imp.syncChat(t.Context(), 0, source.ID, detail, opts, state, time.Time{}, false, false, &ImportSummary{})
 				requirements.NoError(err)
@@ -1536,7 +1537,7 @@ func TestAppliedRosterRefreshesRouteAccountAndMerge(t *testing.T) {
 				} else {
 					state.Chats[chat.ID].RosterWork.MemberFirst = false
 					detail.MergedIntoChatID = "!destination:example.test"
-					detail.Merge = &ChatMerge{ChatIDs: []string{"!underlying:example.test"}}
+					detail.Merge = &wire.ChatMerge{ChatIDs: []string{"!underlying:example.test"}}
 					f.mu.Lock()
 					chat.MergedIntoChatID = detail.MergedIntoChatID
 					chat.Merge = detail.Merge
@@ -1587,7 +1588,7 @@ func TestImportMergedRouteFindsSender(t *testing.T) {
 		ch := budgetTestChat(id, 1, at)
 		ch.AccountID = "beeper"
 		ch.MemberAccountIDs = []string{"signal", "whatsapp"}
-		ch.Merge = &ChatMerge{ChatIDs: []string{"!signal:example.test", "!whatsapp:example.test"}}
+		ch.Merge = &wire.ChatMerge{ChatIDs: []string{"!signal:example.test", "!whatsapp:example.test"}}
 		ch.Msgs[0].AccountID = "signal"
 		ch.Msgs[0].ChatID = ch.Merge.ChatIDs[0]
 		return ch

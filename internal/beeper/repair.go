@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"time"
 
+	"go.kenn.io/msgvault/internal/beeper/wire"
 	"go.kenn.io/msgvault/internal/rederive"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -169,7 +170,7 @@ func (imp *Importer) RepairSource(ctx context.Context, sourceID int64, progress 
 // classification. Per-message failures are counted rather than fatal: one
 // unreadable payload must not abandon the rest of the archive.
 func (imp *Importer) repairMessage(ctx context.Context, item *store.ArchivedRawMessage, sourceID int64, sum *rederive.Summary) {
-	var m Message
+	var m wire.Message
 	if err := json.Unmarshal(item.RawData, &m); err != nil {
 		sum.Undecodable++
 		return
@@ -208,11 +209,11 @@ func (imp *Importer) repairMessage(ctx context.Context, item *store.ArchivedRawM
 	isPreview := sharedLink(&m) != ""
 	for i := range m.Attachments {
 		att := &m.Attachments[i]
-		ref := assetRef(att)
+		ref := wire.AssetRef(att)
 		if ref == "" {
 			continue
 		}
-		classifications[beeperAttachmentID(ref)] = store.BeeperAttachmentClassification{
+		classifications[wire.AttachmentID(ref)] = store.BeeperAttachmentClassification{
 			Metadata:  attachmentMetadataJSON(&m, att),
 			IsPreview: isPreview,
 			IsSticker: att.IsSticker,

@@ -8,19 +8,21 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/msgvault/internal/beeper/wire"
 )
 
 func TestMapMessageSizeEstimate(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		name string
-		msg  Message
+		msg  wire.Message
 		add  int64
 	}{
-		{"text uses UTF-8 body bytes", Message{ID: "1", Type: "TEXT", Text: "привет"}, 0},
-		{"video includes declared size", Message{ID: "2", Type: "VIDEO", Text: "watch this", Attachments: []Attachment{{FileName: "clip.mp4", FileSize: 6_600_000}}}, 6_600_000},
-		{"missing and negative sizes ignored", Message{ID: "3", Type: "FILE", Attachments: []Attachment{{FileName: "a.bin"}, {FileName: "b.bin", FileSize: -5}}}, 0},
-		{"NaN and oversized sizes ignored", Message{ID: "4", Type: "FILE", Attachments: []Attachment{{FileName: "a.bin", FileSize: math.NaN()}, {FileName: "b.bin", FileSize: math.MaxFloat64}}}, 0},
+		{"text uses UTF-8 body bytes", wire.Message{ID: "1", Type: "TEXT", Text: "привет"}, 0},
+		{"video includes declared size", wire.Message{ID: "2", Type: "VIDEO", Text: "watch this", Attachments: []wire.Attachment{{FileName: "clip.mp4", FileSize: 6_600_000}}}, 6_600_000},
+		{"missing and negative sizes ignored", wire.Message{ID: "3", Type: "FILE", Attachments: []wire.Attachment{{FileName: "a.bin"}, {FileName: "b.bin", FileSize: -5}}}, 0},
+		{"NaN and oversized sizes ignored", wire.Message{ID: "4", Type: "FILE", Attachments: []wire.Attachment{{FileName: "a.bin", FileSize: math.NaN()}, {FileName: "b.bin", FileSize: math.MaxFloat64}}}, 0},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -36,22 +38,22 @@ func TestBodyText(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		name string
-		msg  Message
+		msg  wire.Message
 		want string
 	}{
-		{"plain text", Message{Type: "TEXT", Text: "hello"}, "hello"},
-		{"image placeholder", Message{Type: typeImage}, "[image]"},
-		{"video placeholder", Message{Type: "VIDEO"}, "[video]"},
-		{"voice placeholder", Message{Type: "VOICE"}, "[voice message]"},
-		{"sticker placeholder", Message{Type: "STICKER"}, "[sticker]"},
-		{"location placeholder", Message{Type: "LOCATION"}, "[location]"},
-		{"location with text keeps text", Message{Type: "LOCATION", Text: "123 Main St"}, "123 Main St"},
-		{"file with name", Message{Type: "FILE", Attachments: []Attachment{{FileName: "report.pdf"}}}, "[file: report.pdf]"},
-		{"file without name", Message{Type: "FILE"}, "[file]"},
-		{"media with caption keeps caption", Message{Type: typeImage, Text: "look at this"}, "look at this"},
+		{"plain text", wire.Message{Type: "TEXT", Text: "hello"}, "hello"},
+		{"image placeholder", wire.Message{Type: typeImage}, "[image]"},
+		{"video placeholder", wire.Message{Type: "VIDEO"}, "[video]"},
+		{"voice placeholder", wire.Message{Type: "VOICE"}, "[voice message]"},
+		{"sticker placeholder", wire.Message{Type: "STICKER"}, "[sticker]"},
+		{"location placeholder", wire.Message{Type: "LOCATION"}, "[location]"},
+		{"location with text keeps text", wire.Message{Type: "LOCATION", Text: "123 Main St"}, "123 Main St"},
+		{"file with name", wire.Message{Type: "FILE", Attachments: []wire.Attachment{{FileName: "report.pdf"}}}, "[file: report.pdf]"},
+		{"file without name", wire.Message{Type: "FILE"}, "[file]"},
+		{"media with caption keeps caption", wire.Message{Type: typeImage, Text: "look at this"}, "look at this"},
 		{
 			"voice transcription appended",
-			Message{Type: "VOICE", Attachments: []Attachment{{IsVoiceNote: true, Transcription: &Transcription{Transcription: "call me back"}}}},
+			wire.Message{Type: "VOICE", Attachments: []wire.Attachment{{IsVoiceNote: true, Transcription: &wire.Transcription{Transcription: "call me back"}}}},
 			"[voice message]\n🎤 transcript: call me back",
 		},
 	}
@@ -64,7 +66,7 @@ func TestBodyText(t *testing.T) {
 
 func TestMessageHTML(t *testing.T) {
 	t.Parallel()
-	attachments := []Attachment{{Transcription: &Transcription{Transcription: "<b>quoted</b> & plain\nsecond line"}}}
+	attachments := []wire.Attachment{{Transcription: &wire.Transcription{Transcription: "<b>quoted</b> & plain\nsecond line"}}}
 	for _, tc := range []struct {
 		name, text, want string
 	}{
@@ -72,7 +74,7 @@ func TestMessageHTML(t *testing.T) {
 		{"plain text", "source words", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, MessageHTML(&Message{Text: tc.text, Attachments: attachments}))
+			assert.Equal(t, tc.want, MessageHTML(&wire.Message{Text: tc.text, Attachments: attachments}))
 		})
 	}
 }
@@ -133,7 +135,7 @@ func TestBodyTextHTML(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, bodyText(&Message{Type: "TEXT", Text: tt.text}))
+			assert.Equal(t, tt.want, bodyText(&wire.Message{Type: "TEXT", Text: tt.text}))
 		})
 	}
 }
@@ -141,7 +143,7 @@ func TestBodyTextHTML(t *testing.T) {
 func TestMapMessageDropsMatrixReplyFallbackFromSnippet(t *testing.T) {
 	t.Parallel()
 	formatted := `<mx-reply><blockquote>quoted parent text</blockquote></mx-reply><p>fresh reply</p>`
-	msg, body := mapMessage(&Message{ID: "reply", Type: "TEXT", Text: formatted}, 1, 1)
+	msg, body := mapMessage(&wire.Message{ID: "reply", Type: "TEXT", Text: formatted}, 1, 1)
 	assert.Equal(t, "fresh reply", body)
 	assert.Equal(t, "fresh reply", msg.Snippet.String)
 }
@@ -150,29 +152,29 @@ func TestMapMessageDropsMatrixReplyFallbackFromSnippet(t *testing.T) {
 // sender composed: the share's whole body is the URL it previews.
 func TestSharedLink(t *testing.T) {
 	t.Parallel()
-	att := []Attachment{{FileName: "image.jpg"}}
+	att := []wire.Attachment{{FileName: "image.jpg"}}
 	tests := []struct {
 		name string
-		msg  Message
+		msg  wire.Message
 		want string
 	}{
 		{
 			"instagram reel share",
-			Message{Type: typeImage, Text: `<a href="https://www.instagram.com/p/ABC/">https://www.instagram.com/p/ABC/</a>`, Attachments: att},
+			wire.Message{Type: typeImage, Text: `<a href="https://www.instagram.com/p/ABC/">https://www.instagram.com/p/ABC/</a>`, Attachments: att},
 			"https://www.instagram.com/p/ABC/",
 		},
 		{
 			"plain url share",
-			Message{Type: typeImage, Text: "https://github.com/example/repo", Attachments: att},
+			wire.Message{Type: typeImage, Text: "https://github.com/example/repo", Attachments: att},
 			"https://github.com/example/repo",
 		},
-		{"photo with no text is not a share", Message{Type: typeImage, Attachments: att}, ""},
+		{"photo with no text is not a share", wire.Message{Type: typeImage, Attachments: att}, ""},
 		{
 			"url with commentary is the sender's own message",
-			Message{Type: typeImage, Text: "look at this https://www.instagram.com/p/ABC/", Attachments: att},
+			wire.Message{Type: typeImage, Text: "look at this https://www.instagram.com/p/ABC/", Attachments: att},
 			"",
 		},
-		{"link without media is not a share", Message{Type: "TEXT", Text: "https://example.com"}, ""},
+		{"link without media is not a share", wire.Message{Type: "TEXT", Text: "https://example.com"}, ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -184,14 +186,14 @@ func TestSharedLink(t *testing.T) {
 func TestShareMetadata(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
-	att := []Attachment{{FileName: "image.jpg"}}
-	assert.Empty(attachmentMetadataJSON(&Message{Type: typeImage, Attachments: att}, &att[0]))
+	att := []wire.Attachment{{FileName: "image.jpg"}}
+	assert.Empty(attachmentMetadataJSON(&wire.Message{Type: typeImage, Attachments: att}, &att[0]))
 	assert.JSONEq(
 		`{"shared_url":"https://www.instagram.com/p/ABC/"}`,
-		attachmentMetadataJSON(&Message{Type: typeImage, Text: "https://www.instagram.com/p/ABC/", Attachments: att}, &att[0]),
+		attachmentMetadataJSON(&wire.Message{Type: typeImage, Text: "https://www.instagram.com/p/ABC/", Attachments: att}, &att[0]),
 	)
 	// A URL carrying a quote must not be able to break out of the JSON value.
-	meta := attachmentMetadataJSON(&Message{Type: typeImage, Text: `https://x.example/"+evil`, Attachments: att}, &att[0])
+	meta := attachmentMetadataJSON(&wire.Message{Type: typeImage, Text: `https://x.example/"+evil`, Attachments: att}, &att[0])
 	assert.NotEmpty(meta)
 	assert.JSONEq(`{"shared_url":"https://x.example/\"+evil"}`, meta)
 }
@@ -201,13 +203,13 @@ func TestMapMessage(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	ts := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
-	m := Message{
+	m := wire.Message{
 		ID:        "12345",
 		Timestamp: ts,
 		Type:      "TEXT",
 		Text:      "hello world",
 		IsSender:  true,
-		Attachments: []Attachment{
+		Attachments: []wire.Attachment{
 			{FileName: "a.png"}, {FileName: "b.png"},
 		},
 	}
@@ -230,7 +232,7 @@ func TestMapMessage(t *testing.T) {
 func TestMapMessageSnippetTruncation(t *testing.T) {
 	t.Parallel()
 	long := strings.Repeat("é", 150)
-	msg, _ := mapMessage(&Message{ID: "1", Timestamp: time.Now(), Text: long}, 1, 1)
+	msg, _ := mapMessage(&wire.Message{ID: "1", Timestamp: time.Now(), Text: long}, 1, 1)
 	assert.Len(t, []rune(msg.Snippet.String), 100)
 }
 

@@ -5,6 +5,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/beeper/wire"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -23,7 +24,7 @@ func TestPersonMatchBlockingPreservesBeeperConflictAndAdvances(t *testing.T) {
 	} {
 		participant, err := st.EnsureParticipantByIdentifier(participantIdentifierType, item.user, "Synthetic Example")
 		require.NoError(err)
-		captureAndMatch(t, recorder, matcher, participant, &User{ID: item.user, Email: item.email}, captureContext{
+		captureAndMatch(t, recorder, matcher, participant, &wire.User{ID: item.user, Email: item.email}, captureContext{
 			SourceID: newBeeperTestSource(t, st, item.account), AccountID: item.account, Network: item.network,
 		})
 	}

@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 
+	"go.kenn.io/msgvault/internal/beeper/wire"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -37,7 +38,7 @@ func shortDigest(data []byte) string {
 	return hex.EncodeToString(sum[:16])
 }
 
-func rosterSignature(ch *Chat, accountID string) string {
+func rosterSignature(ch *wire.Chat, accountID string) string {
 	type member struct {
 		ID, Username, Phone, Email, Name, Native string
 		Self, Admin                              bool
@@ -59,7 +60,7 @@ func rosterSignature(ch *Chat, accountID string) string {
 	return shortDigest(data)
 }
 
-func rosterMemberSignature(u *User, ch *Chat, accountID, bridgePrefix string) string {
+func rosterMemberSignature(u *wire.User, ch *wire.Chat, accountID, bridgePrefix string) string {
 	native, _ := providerNativeUserID(u.Raw)
 	projection := struct {
 		ID, Username, Phone, Email, Name, Native, Network, Account, Bridge string
@@ -74,7 +75,7 @@ func rosterProvider(chatID string) string {
 }
 
 // matchRosterMembers records failures separately from the resumable scan.
-func (imp *Importer) matchRosterMembers(ctx context.Context, sourceID, convID int64, provider string, detail *Chat, items []Participant, opts ImportOptions, bridgePrefix string, work *rosterWork, sum *ImportSummary) error {
+func (imp *Importer) matchRosterMembers(ctx context.Context, sourceID, convID int64, provider string, detail *wire.Chat, items []wire.Participant, opts ImportOptions, bridgePrefix string, work *rosterWork, sum *ImportSummary) error {
 	receipts, err := imp.store.BeeperRosterReceiptsContext(ctx, sourceID, provider)
 	if err != nil {
 		return err
@@ -134,7 +135,7 @@ func (imp *Importer) matchRosterMembers(ctx context.Context, sourceID, convID in
 }
 
 // replaceRosterMembership repairs changed owners before removing stale members.
-func (imp *Importer) replaceRosterMembership(ctx context.Context, sourceID, convID int64, provider string, keys []string, items []Participant, opts ImportOptions) (map[string]int64, error) {
+func (imp *Importer) replaceRosterMembership(ctx context.Context, sourceID, convID int64, provider string, keys []string, items []wire.Participant, opts ImportOptions) (map[string]int64, error) {
 	owners, err := imp.store.BeeperRosterOwnersContext(ctx, keys)
 	if err != nil {
 		return nil, err
@@ -225,7 +226,7 @@ func (imp *Importer) cleanRosterReceipts(ctx context.Context, sourceID int64, pr
 	return nil
 }
 
-func (imp *Importer) resolveRosterMembers(ctx context.Context, sourceID, convID int64, provider string, detail *Chat, items []Participant, keys []string, opts ImportOptions, bridgePrefix string, full bool) error {
+func (imp *Importer) resolveRosterMembers(ctx context.Context, sourceID, convID int64, provider string, detail *wire.Chat, items []wire.Participant, keys []string, opts ImportOptions, bridgePrefix string, full bool) error {
 	receipts, err := imp.store.BeeperRosterReceiptsContext(ctx, sourceID, provider)
 	if err != nil {
 		return err
@@ -269,7 +270,7 @@ func (imp *Importer) resolveRosterMembers(ctx context.Context, sourceID, convID 
 // verifyRosterMembers rereads a complete roster after its member writes. A
 // yield requested during the last write stops before the request, so the next
 // visit skips the committed members and verifies.
-func (imp *Importer) verifyRosterMembers(ctx context.Context, chatID string, complete bool, opts ImportOptions) (*Chat, error) {
+func (imp *Importer) verifyRosterMembers(ctx context.Context, chatID string, complete bool, opts ImportOptions) (*wire.Chat, error) {
 	if !complete {
 		return nil, errors.New("beeper roster is incomplete")
 	}
@@ -285,7 +286,7 @@ func (imp *Importer) verifyRosterMembers(ctx context.Context, chatID string, com
 	return verified, opts.budgetError(ctx, err)
 }
 
-func (imp *Importer) rosterKeys(items []Participant) []string {
+func (imp *Importer) rosterKeys(items []wire.Participant) []string {
 	keys := make([]string, len(items))
 	for i := range items {
 		keys[i] = imp.res.identifierForUser(items[i].ID)
@@ -293,7 +294,7 @@ func (imp *Importer) rosterKeys(items []Participant) []string {
 	return keys
 }
 
-func (imp *Importer) publishRosterEvidence(ctx context.Context, convID int64, evidence store.MessagingRouteEvidence, items []Participant, keys []string, owners map[string]int64, membership chatMembership) error {
+func (imp *Importer) publishRosterEvidence(ctx context.Context, convID int64, evidence store.MessagingRouteEvidence, items []wire.Participant, keys []string, owners map[string]int64, membership chatMembership) error {
 	evidence.MembershipComplete = membership.known && len(owners) == membership.count
 	for i, key := range keys {
 		if id := owners[key]; id != 0 {
@@ -306,7 +307,7 @@ func (imp *Importer) publishRosterEvidence(ctx context.Context, convID int64, ev
 	return imp.store.SetConversationMessagingRouteEvidence(ctx, convID, evidence)
 }
 
-func (imp *Importer) refreshRosterProof(ctx context.Context, sourceID, convID int64, provider string, detail *Chat, items []Participant, keys []string, accountID string, evidence store.MessagingRouteEvidence, membership chatMembership, work *rosterWork) (bool, error) {
+func (imp *Importer) refreshRosterProof(ctx context.Context, sourceID, convID int64, provider string, detail *wire.Chat, items []wire.Participant, keys []string, accountID string, evidence store.MessagingRouteEvidence, membership chatMembership, work *rosterWork) (bool, error) {
 	owners, err := imp.store.BeeperRosterOwnersContext(ctx, keys)
 	if err != nil {
 		return false, err
@@ -370,7 +371,7 @@ const rosterInputsRevision = ":r1"
 // rosterMemberInputs names what one member's resolution consumed. A cold room
 // resolves members without their phone or email, so its receipts differ from
 // a Full room's, and a tier change resolves each member again.
-func rosterMemberInputs(p *Participant, detail *Chat, accountID, bridgePrefix string, cold bool) string {
+func rosterMemberInputs(p *wire.Participant, detail *wire.Chat, accountID, bridgePrefix string, cold bool) string {
 	role := "member"
 	if p.IsAdmin {
 		role = "admin"
