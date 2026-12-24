@@ -1771,14 +1771,10 @@ func (b *Backend) filteredMessageIDsLimit(ctx context.Context, f vector.Filter, 
 		clauses = append(clauses, "m.has_attachments = ?")
 		args = append(args, *f.HasAttachment)
 	}
-	if f.After != nil {
-		clauses = append(clauses, "julianday(m.sent_at) >= julianday(?)")
-		args = append(args, f.After.UTC().Format(time.RFC3339Nano))
-	}
-	if f.Before != nil {
-		clauses = append(clauses, "julianday(m.sent_at) < julianday(?)")
-		args = append(args, f.Before.UTC().Format(time.RFC3339Nano))
-	}
+	clauses = append(clauses, search.DateConditions(f.After, f.Before, f.TimedAfter, f.TimedBefore, "julianday(m.sent_at)", false, func(t time.Time) string {
+		args = append(args, t.UTC().Format(time.RFC3339Nano))
+		return "julianday(?)"
+	})...)
 	if f.LargerThan != nil {
 		clauses = append(clauses, "m.size_estimate > ?")
 		args = append(args, *f.LargerThan)

@@ -1132,26 +1132,12 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 	}
 }
 
-// searchDateConditions builds the conditions for after:, before:, and the
-// narrower bounds that all-day calendar events are exempt from.
 func (s *Store) searchDateConditions(q *search.Query, timestampExpr, boundExpr string) ([]string, []any) {
-	allDay := "CASE WHEN json_valid(m.metadata) THEN m.metadata ->> 'all_day' = 1 END"
-	if s.IsPostgreSQL() {
-		allDay = "m.metadata ->> 'all_day' = 'true'"
-	}
-	exempt := "(m.message_type = 'calendar_event' AND " + allDay + ") OR "
-	var conditions []string
 	var args []any
-	add := func(bound *time.Time, prefix, comparison string) {
-		if bound != nil {
-			conditions = append(conditions, "("+prefix+timestampExpr+comparison+boundExpr+")")
-			args = append(args, bound.UTC())
-		}
-	}
-	add(q.AfterDate, "", " >= ")
-	add(q.BeforeDate, "", " < ")
-	add(q.TimedAfterDate, exempt, " >= ")
-	add(q.TimedBeforeDate, exempt, " < ")
+	conditions := search.DateConditions(q.AfterDate, q.BeforeDate, q.TimedAfterDate, q.TimedBeforeDate, timestampExpr, s.IsPostgreSQL(), func(t time.Time) string {
+		args = append(args, t.UTC())
+		return boundExpr
+	})
 	return conditions, args
 }
 

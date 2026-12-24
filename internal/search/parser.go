@@ -51,8 +51,8 @@ type Query struct {
 	// Alternatives holds parsed terms; parent criteria apply to every alternative.
 	Alternatives []*Query `json:",omitempty"`
 
-	// TimedAfterDate and TimedBeforeDate narrow the Store path's date range for
-	// everything except all-day calendar events. The parser never populates them.
+	// When set, these bounds replace the corresponding date bounds for
+	// everything except all-day calendar events.
 	TimedAfterDate  *time.Time `json:",omitempty"`
 	TimedBeforeDate *time.Time `json:",omitempty"`
 

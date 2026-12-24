@@ -265,6 +265,8 @@ type Filter struct {
 	LabelGroups        [][]int64 // one inner slice per `label:` token; AND across, OR within
 	HasAttachment      *bool
 	After, Before      *time.Time
+	TimedAfter         *time.Time
+	TimedBefore        *time.Time
 	LargerThan         *int64   // `larger:` — strictly greater than
 	SmallerThan        *int64   // `smaller:` — strictly less than
 	SubjectSubstrings  []string // one per `subject:` term (ANDed)
@@ -339,8 +341,8 @@ func (f Filter) IsEmpty() bool {
 		len(f.BccGroups) == 0 &&
 		len(f.LabelGroups) == 0 &&
 		f.HasAttachment == nil &&
-		f.After == nil &&
-		f.Before == nil &&
+		f.After == nil && f.TimedAfter == nil &&
+		f.Before == nil && f.TimedBefore == nil &&
 		f.LargerThan == nil &&
 		f.SmallerThan == nil &&
 		len(f.SubjectSubstrings) == 0 &&

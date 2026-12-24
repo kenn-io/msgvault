@@ -1683,26 +1683,27 @@ func applyLexicalFilterPushdown(parsed *search.Query, filters query.Context) boo
 	return true
 }
 
-// Search stores all-day dates at UTC midnight, so in other zones the date range
-// widens to keep them. The exact range still applies to everything else.
 func applyLexicalDateBounds(parsed *search.Query, filters query.Context) {
 	if filters.Timezone != "" && filters.Timezone != "UTC" {
-		parsed.TimedAfterDate, parsed.TimedBeforeDate = filters.After, filters.Before
-		includeAllDaySearchDates(&filters)
+		parsed.TimedAfterDate, parsed.TimedBeforeDate = intersectSearchDates(parsed, filters)
+		allDaySearchDates(&filters)
 	}
-	if filters.After != nil && (parsed.AfterDate == nil || filters.After.After(*parsed.AfterDate)) {
-		bound := *filters.After
-		parsed.AfterDate = &bound
-	}
-	if filters.Before != nil && (parsed.BeforeDate == nil || filters.Before.Before(*parsed.BeforeDate)) {
-		bound := *filters.Before
-		parsed.BeforeDate = &bound
-	}
+	parsed.AfterDate, parsed.BeforeDate = intersectSearchDates(parsed, filters)
 }
 
-// Search stores all-day dates at UTC midnight. Extend the interval only
-// enough to include those dates before search limits the candidate count.
-func includeAllDaySearchDates(filters *query.Context) {
+func intersectSearchDates(parsed *search.Query, filters query.Context) (*time.Time, *time.Time) {
+	after, before := parsed.AfterDate, parsed.BeforeDate
+	if filters.After != nil && (after == nil || filters.After.After(*after)) {
+		after = filters.After
+	}
+	if filters.Before != nil && (before == nil || filters.Before.Before(*before)) {
+		before = filters.Before
+	}
+	return after, before
+}
+
+// All-day events are stored at UTC midnight on their calendar date.
+func allDaySearchDates(filters *query.Context) {
 	loc, err := time.LoadLocation(filters.Timezone)
 	if err != nil {
 		return
@@ -1712,16 +1713,10 @@ func includeAllDaySearchDates(filters *query.Context) {
 		return time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
 	}
 	if filters.After != nil {
-		if start := midnight(*filters.After); start.Before(*filters.After) {
-			filters.After = &start
-		}
+		filters.After = new(midnight(*filters.After))
 	}
 	if filters.Before != nil {
-		// The upper bound is exclusive and search uses whole seconds.
-		end := midnight(filters.Before.Add(-time.Nanosecond)).Add(time.Second)
-		if end.After(*filters.Before) {
-			filters.Before = &end
-		}
+		filters.Before = new(midnight(filters.Before.Add(-time.Nanosecond)).AddDate(0, 0, 1))
 	}
 }
 
