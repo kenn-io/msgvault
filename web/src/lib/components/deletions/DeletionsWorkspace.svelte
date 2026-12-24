@@ -10,7 +10,9 @@
     cancelled: { label: 'Cancelled', tone: 'muted' },
   };
 
-  function batchStatus(status: string): { label: string; tone: ChipTone } {
+  function batchStatus(status: string, succeeded?: number): { label: string; tone: ChipTone } {
+    // The list sends a success count only for failed batches.
+    if (status === 'failed' && succeeded) return { label: 'Partly failed', tone: 'warning' };
     return Object.hasOwn(BATCH_STATUS, status)
       ? BATCH_STATUS[status]!
       : { label: sentenceCase(status), tone: 'neutral' };
@@ -60,9 +62,9 @@
   onMount(() => void load());
   async function load(): Promise<void> { await controller.refresh(); }
   const selectedBatch = $derived(batches.find(batch => batch.id === selectedID));
-  const selectedStatus = $derived(selectedBatch?.status);
+  const selectedState = $derived(selectedBatch && `${selectedBatch.status} ${selectedBatch.succeeded}`);
   $effect(() => {
-    if (selectedID && selectedStatus) void readDetail(selectedID);
+    if (selectedID && selectedState) void readDetail(selectedID);
   });
   function open(batch: Batch): void {
     if (selectedID === batch.id) { close(); return; }
@@ -101,7 +103,13 @@
     } finally { cancelling = false; }
   }
 
-  const cancellable = (status: string): boolean => status === 'pending' || status === 'in_progress';
+  function cancelPrompt(batch: Batch): string {
+    return batch.succeeded
+      ? `Cancel deletion of the remaining ${messageCount(batch.message_count - batch.succeeded)}? Messages already deleted stay deleted.`
+      : `Cancel deletion of ${messageCount(batch.message_count)} from the source?`;
+  }
+
+  const cancellable = (status: string): boolean => ['pending', 'in_progress', 'failed'].includes(status);
 </script>
 
 <main class="deletions touch-controls" aria-label="Staged deletions">
@@ -133,7 +141,7 @@
         <TableHeaderCell label="Status" />
       {/snippet}
       {#each rows as batch (batch.id)}
-        {@const chip = batchStatus(batch.status)}
+        {@const chip = batchStatus(batch.status, batch.succeeded)}
         <tr class:selected={selectedID === batch.id} aria-selected={selectedID === batch.id} onclick={() => void open(batch)}>
           <td>
             <button
@@ -170,7 +178,7 @@
 
 {#if selectedID && selectedBatch}
   {@const status = panelDetail?.status ?? selectedBatch.status}
-  {@const chip = batchStatus(status)}
+  {@const chip = batchStatus(status, panelDetail?.execution?.succeeded ?? selectedBatch.succeeded)}
   <SidePanel
     title={`Staged ${formatDateTime(selectedBatch.created_at)}`}
     onclose={close}
@@ -220,7 +228,7 @@
 
 {#if confirmCancel}
   <Dialog title="Cancel deletion batch?" onclose={() => { if (!cancelling) confirmCancel = undefined; }} cancelLabel="Keep staged" cancelDisabled={cancelling} primaryLabel={cancelling ? 'Cancelling…' : 'Cancel batch'} primaryDisabled={cancelling} onprimary={() => void cancelManifest()}>
-    <p>Cancel deletion of {messageCount(confirmCancel.message_count)} from the source?</p>
+    <p>{cancelPrompt(confirmCancel)}</p>
     {#if cancelError}<p role="alert">{cancelError}</p>{/if}
   </Dialog>
 {/if}
