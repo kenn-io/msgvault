@@ -87,6 +87,11 @@ verify_checksum() {
 
 
 install_release() {
+    trim_slashes "$install_dir"
+    if [ -e "$trimmed" ] && [ ! -d "$trimmed" ]; then
+        printf 'Cannot install: %s is not a directory. Move or delete it, then try again.\n' "$install_dir" >&2
+        return 1
+    fi
     tmpdir=$(mktemp -d) || return 1
     version=
     if [ -z "$version" ]; then
@@ -102,8 +107,8 @@ install_release() {
     verify_checksum || return 1
     program="$tmpdir/$binary"
         entries=$(tar -tzf "$archive") || return 1
-    layout=$(printf '%s\n' "$entries" | LC_ALL=C sort)
-    if [ "$layout" != "$binary" ]; then
+    expected=$binary
+    if [ "$entries" != "$expected" ]; then
         printf '%s must contain only %s\n' "$filename" "$binary" >&2
         return 1
     fi
@@ -120,6 +125,11 @@ install_release() {
     $sudo chmod 755 "$staged" || return 1
     if [ "$os" = darwin ] && command -v codesign >/dev/null 2>&1; then
         $sudo codesign -s - "$staged" >/dev/null 2>&1 || true
+    fi
+    # Run as the caller from the install directory: temporary storage may be noexec.
+    if [ ! -s "$staged" ] || ! "$staged" --help </dev/null >/dev/null; then
+        echo "The downloaded msgvault cannot run on this computer, so it was not installed." >&2
+        return 1
     fi
     $sudo mv -f "$staged" "$dest" || return 1
     staged=
@@ -160,6 +170,10 @@ configure_path() {
         *) printf 'Add msgvault to PATH in your shell startup file. For POSIX shells, add:\n  %s\n' "$line"; return 0 ;;
     esac
     manual=
+    if [ -z "$HOME" ]; then
+        manual=1
+        set --
+    fi
     for profile do
         if [ "$(tail -n 1 "$profile" 2>/dev/null)" = "$line" ]; then continue; fi
         if enabled "${MSGVAULT_NO_MODIFY_PATH:-}"; then
