@@ -5,6 +5,7 @@ import (
 	"iter"
 
 	"go.kenn.io/msgvault/internal/gmail"
+	"go.kenn.io/msgvault/internal/store"
 )
 
 // maxHeldMessages bounds the complete messages that a sync holds in memory. A
@@ -33,11 +34,22 @@ func (g *rawMessageGroups) all(ctx context.Context) iter.Seq2[int, gmail.RawMess
 				g.err, g.missing = err, g.messageIDs[start:]
 				return
 			}
-			for i, result := range results {
+			for i := range end - start {
+				result := gmail.RawMessageBatchResult{ID: g.messageIDs[start+i], Err: errRawBatchMissing}
+				if i < len(results) {
+					result = results[i]
+				}
 				if !yield(start+i, result) {
 					return
 				}
 			}
 		}
 	}
+}
+
+func (s *Syncer) recordMissingGroups(syncID int64, groups *rawMessageGroups, checkpoint *store.Checkpoint) {
+	for _, id := range groups.missing {
+		s.recordSyncItem(syncID, id, syncItemPhaseFetch, store.SyncRunItemStatusError, syncItemKindBatchFetchError, groups.err)
+	}
+	checkpoint.ErrorsCount += int64(len(groups.missing))
 }

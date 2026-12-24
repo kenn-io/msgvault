@@ -6,11 +6,14 @@ import (
 	"fmt"
 	"testing"
 
+	imapv2 "github.com/emersion/go-imap/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/msgvault/internal/gmail"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil"
+	testemail "go.kenn.io/msgvault/internal/testutil/email"
 )
 
 // groupRecorder records the size of each fetch and how many messages were in the
@@ -80,4 +83,54 @@ func TestSyncStoresMessagesBeforeItFetchesMore(t *testing.T) {
 			})
 		}
 	}
+}
+
+// relocationRecorder records the size of each fetch from an IMAP server.
+type relocationRecorder struct {
+	*immediateLabelIMAPClient
+
+	sizes []int
+}
+
+func (r *relocationRecorder) GetMessagesRawBatchWithErrors(ctx context.Context, ids []string) ([]gmail.RawMessageBatchResult, error) {
+	r.sizes = append(r.sizes, len(ids))
+	return r.immediateLabelIMAPClient.GetMessagesRawBatchWithErrors(ctx, ids)
+}
+
+func TestIMAPRelocationFetchesMessagesInGroups(t *testing.T) {
+	const total = maxHeldMessages + 5
+	env := newTestEnv(t)
+	opts := DefaultOptions()
+	opts.SourceType = sourceTypeIMAP
+	addr, user := testutil.StartIMAPMemServerWithSpecialUse(t, map[string]int{"Archive": 0, "INBOX": 0}, nil)
+	for i := range total {
+		raw := testemail.NewMessage().Subject("Moved").
+			Header("Message-ID", fmt.Sprintf("<moved-%d@example.test>", i)).Body("text").CRLF().Bytes()
+		testutil.AppendIMAPRawMessage(t, user, "INBOX", raw)
+		testutil.AppendIMAPRawMessage(t, user, "Archive", raw)
+	}
+	inFolder := func(folder string) (count int) {
+		t.Helper()
+		require.NoError(t, env.Store.DB().QueryRowContext(t.Context(),
+			`SELECT COUNT(*) FROM messages WHERE source_message_id LIKE ?`, folder+"|%").Scan(&count))
+		return count
+	}
+	first := newSyncTestIMAPClient(t, addr)
+	env.Syncer = New(first, env.Store, opts)
+	runFullSync(t, env)
+	require.NoError(t, first.Close())
+	from, to := "Archive", "INBOX"
+	if inFolder(from) == 0 {
+		from, to = to, from
+	}
+	require.Equal(t, total, inFolder(from))
+
+	for uid := range total {
+		testutil.ExpungeIMAPMessage(t, addr, from, imapv2.UID(uid+1))
+	}
+	client := &relocationRecorder{immediateLabelIMAPClient: newSyncTestIMAPClient(t, addr)}
+	env.Syncer = New(client, env.Store, opts)
+	runFullSync(t, env)
+	assert.Equal(t, total, inFolder(to))
+	assert.Equal(t, []int{maxHeldMessages, 5}, client.sizes)
 }
