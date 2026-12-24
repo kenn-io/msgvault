@@ -253,11 +253,17 @@ details in them. For the matching CLI and token-guarded API, see the
 ### Link Beeper participants across bridges
 
 After you move a chat network to a different Beeper bridge, the same contact can
-appear as two participants. Preview the matches, then apply them with the token
-the preview prints. Both steps use only your archive and make no provider or
-model calls.
+appear as two participants. First run a full Beeper sync, which re-fetches every
+message. Chats that have been quiet since before August 2026 may lack the
+account and service records that matching needs, and a regular sync can miss
+them. A full sync can't add records for chats that are no longer in Beeper.
+
+Then preview the matches and apply them with the token the preview prints. The
+preview and apply steps use only your archive and make no provider or model
+calls.
 
 ```bash
+msgvault sync-beeper --full
 msgvault identity matches link-beeper --dry-run
 msgvault identity matches link-beeper --review-token <token>
 ```

@@ -4774,8 +4774,9 @@ group for one of these reasons:
 | Reason | What it means |
 |---|---|
 | `no_account` | The archived ID doesn't say which Beeper account it came from. |
-| `account_unproven` | No current record from a conversation set to Full confirms the account. |
-| `service_unverified`, `service_mismatch` | The chat service is unknown, or it disagrees with the bridge. |
+| `account_unproven` | No current record from a conversation set to Full confirms the account. If the chat has been quiet, run `msgvault sync-beeper --full`, then preview again. |
+| `service_unverified` | The chat service is unknown. If the chat has been quiet, run `msgvault sync-beeper --full`, then preview again. |
+| `service_mismatch` | The chat service disagrees with the bridge. |
 | `native_id_disagrees` | The recorded provider ID disagrees with the Beeper ID. |
 | `unsupported_network`, `unparsed` | The bridge isn't supported, or the ID has an unexpected format. |
 | `phone_based` | The ID is a phone number, as in iMessage and some Signal IDs. |
