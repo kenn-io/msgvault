@@ -231,9 +231,13 @@ func applyMetaWebhook(ctx context.Context, work scheduler.WorkTracker, apply fun
 }
 
 // metaWebhookError marks a change that cannot be decoded or names an invalid
-// object as one retrying cannot apply. Every other error is retried until the
-// delivery's deadline.
+// object as one retrying cannot apply, and a change to an object Meta does not
+// have as one that is retried only briefly. Every other error is retried until
+// the delivery's deadline.
 func metaWebhookError(err error) error {
+	if meta.ObjectMissing(err) {
+		return fmt.Errorf("%w: %w", metawebhook.ErrMissing, err)
+	}
 	if errors.Is(err, meta.ErrInvalidChange) {
 		return fmt.Errorf("%w: %w", metawebhook.ErrUnrecoverable, err)
 	}

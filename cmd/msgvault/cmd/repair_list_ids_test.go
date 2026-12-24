@@ -21,6 +21,7 @@ import (
 // cache revision for an already-current archive. The fixture uses the archive's
 // real zlib MIME rows rather than a repair stub.
 func TestRunRepairListIDsLocalDryRunApplyAndNoop(t *testing.T) {
+	useRealCacheRebuild(t)
 	cfg := testConfigValue()
 
 	assert := assert.New(t)
@@ -89,6 +90,7 @@ func TestRunRepairListIDsLocalDryRunApplyAndNoop(t *testing.T) {
 }
 
 func TestRunRepairListIDsLocalApplySurfacesCacheRefreshFailure(t *testing.T) {
+	useRealCacheRebuild(t)
 	cfg := testConfigValue()
 
 	assert := assert.New(t)

@@ -110,7 +110,8 @@ msgvault sync-inline
 ```
 
 Use `--cli-path` to select the executable the daemon runs, providing an
-absolute path if it is outside the daemon's `PATH`. Inline's CLI keeps its own
+absolute path if it is outside the daemon's `PATH`. Without a server API key,
+the daemon accepts this option only from `msgvault` running on its own host. Inline's CLI keeps its own
 authentication, and msgvault does not copy or inspect its credentials. Because
 each read launches a separate CLI process, keep it signed in to the same
 account throughout the run.
