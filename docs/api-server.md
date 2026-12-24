@@ -235,12 +235,17 @@ limits, notification behavior, and reconciliation instructions.
 The API publishes its generated OpenAPI contract at `/openapi.json`.
 `msgvault openapi` prints the checked-in contract without starting a daemon or
 opening an archive. OpenAPI `info.version` is the **API schema version**;
-it is separate from the binary release version. The current schema is **5.143.0**.
+it is separate from the binary release version. The current schema is **5.144.0**.
 
-Schema 5.143.0 adds `retired`, which marks a source merged into another source, to two routes:
+Schema 5.144.0 adds `retired`, which marks a source merged into another source, to two routes:
 
 - `GET /api/v1/cli/accounts` returns `retired` as true or false on every account. It stays true when the reader cannot see the successor and `merged_into_source_id` is 0.
 - `GET /api/v1/sources/status` returns `retired: true` on merged sources and omits the field on others.
+
+Schema 5.143.0 adds `raw_versions` to `GET /api/v1/messages/{id}` when
+a message has earlier raw payloads. Each entry contains only `replaced_at`
+and `raw_format`, oldest first. The saved bytes are unavailable through
+the API.
 
 Schema 5.142.0 adds `conversation_scope` to Explore and saved views and reports visible entry counts for each saved selector.
 
@@ -3092,7 +3097,7 @@ Read sync status for all sources, or filter to one source type with
 deployments because it exposes active, latest, and last-successful
 sync runs without triggering a sync.
 
-Starting with schema 5.143.0, a source merged into another source has
+Starting with schema 5.144.0, a source merged into another source has
 `retired: true`. Other sources omit the field, including unmerged
 history-only sources.
 
