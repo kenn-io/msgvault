@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -77,6 +78,33 @@ func (s *Service) selectScope(ctx context.Context, cal gcal.Calendar, event gcal
 	}
 	return nil, invalid("instance lookup exceeds 100 pages")
 }
+
+// occurrencesHaveGuests reports whether any occurrence of a series has guests.
+func (s *Service) occurrencesHaveGuests(ctx context.Context, calendarID, seriesID string) (bool, error) {
+	token := ""
+	seen := map[string]bool{}
+	for range 100 {
+		page, err := s.Client.ListInstances(ctx, calendarID, seriesID, gcal.EventsListParams{PageToken: token})
+		if err != nil {
+			return false, fmt.Errorf("check the guests of the series: %w", err)
+		}
+		if page == nil {
+			return false, errors.New("empty instance response")
+		}
+		if slices.ContainsFunc(page.Items, func(event gcal.Event) bool { return hasGuestAttendee(event.Attendees) }) {
+			return true, nil
+		}
+		if token = page.NextPageToken; token == "" {
+			return false, nil
+		}
+		if seen[token] {
+			return false, errors.New("repeated instance page token")
+		}
+		seen[token] = true
+	}
+	return false, invalid("guest check exceeds 100 pages; edit the series manually")
+}
+
 func parseOriginal(value string, start gcal.EventDateTime) (gcal.EventDateTime, error) {
 	if start.IsAllDay() {
 		if _, err := time.Parse("2006-01-02", value); err != nil {

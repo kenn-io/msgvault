@@ -4190,7 +4190,8 @@ alongside the live source
 identity. Unscoped reads return only granted sources, and explicit accounts,
 collections, and source ID sets must fit entirely inside the grant. The
 message change feed requires `search.read` and applies the same source scope;
-`GET /api/v1/calendar/events` requires `calendar.event.read`. A missing
+`GET /api/v1/calendar/events` requires `calendar.event.read`, and message and
+thread reads of a calendar event require it in addition to `message.read`. A missing
 permission or an account selector outside the grant returns
 `403 permission_denied` naming the permission, while a message, thread, or
 attachment outside the grant returns the same `404` as a missing one. At most
