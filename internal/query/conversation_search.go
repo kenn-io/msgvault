@@ -176,7 +176,7 @@ func (e *SQLiteEngine) searchConversations(ctx context.Context, conditions []str
 	visible, scopeArgs = e.appendIncomingScope(ctx, visible, scopeArgs)
 	query := e.conversationSearchSQL(join, strings.Join(conditions, " AND "), rank, strings.Join(visible, " AND "))
 	args = append(args, relevance, limit+1, offset, limit, limit)
-	rows, err := e.queryContext(ctx, query, append(args, scopeArgs...)...)
+	rows, err := e.QueryContext(ctx, query, append(args, scopeArgs...)...)
 	if err != nil {
 		return nil, fmt.Errorf("group search by conversation: %w", err)
 	}

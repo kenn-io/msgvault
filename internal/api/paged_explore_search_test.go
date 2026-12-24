@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/analytics"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/vector"
 	"go.kenn.io/msgvault/internal/vector/hybrid"
@@ -19,11 +20,11 @@ import (
 // morePagesEngine reports one more row than each page holds so every paged
 // endpoint issues a next cursor from the small explore fixture.
 type morePagesEngine struct {
-	*query.DuckDBEngine
+	*analytics.Engine
 }
 
 func (e morePagesEngine) ExploreGroups(ctx context.Context, request query.ExploreGroupRequest) (*query.ExploreGroupResponse, error) {
-	result, err := e.DuckDBEngine.ExploreGroups(ctx, request)
+	result, err := e.Engine.ExploreGroups(ctx, request)
 	if err == nil {
 		result.TotalCount = int64(request.Page.Offset+len(result.Rows)) + 1
 	}
@@ -31,7 +32,7 @@ func (e morePagesEngine) ExploreGroups(ctx context.Context, request query.Explor
 }
 
 func (e morePagesEngine) ExploreFiles(ctx context.Context, request query.ExploreFilesRequest) (*query.ExploreFilesResponse, error) {
-	result, err := e.DuckDBEngine.ExploreFiles(ctx, request)
+	result, err := e.Engine.ExploreFiles(ctx, request)
 	if err == nil {
 		result.TotalCount = int64(request.Page.Offset+len(result.Files)) + 1
 	}
@@ -39,7 +40,7 @@ func (e morePagesEngine) ExploreFiles(ctx context.Context, request query.Explore
 }
 
 func (e morePagesEngine) GroupFiles(ctx context.Context, request query.FileGroupRequest) (*query.ExploreGroupResponse, error) {
-	result, err := e.DuckDBEngine.GroupFiles(ctx, request)
+	result, err := e.Engine.GroupFiles(ctx, request)
 	if err == nil {
 		result.TotalCount = int64(request.Page.Offset+len(result.Rows)) + 1
 	}
@@ -47,7 +48,7 @@ func (e morePagesEngine) GroupFiles(ctx context.Context, request query.FileGroup
 }
 
 func (e morePagesEngine) SearchFiles(ctx context.Context, request query.FileSearchRequest) (*query.FileSearchResponse, error) {
-	result, err := e.DuckDBEngine.SearchFiles(ctx, request)
+	result, err := e.Engine.SearchFiles(ctx, request)
 	if err == nil {
 		result.TotalCount = int64(request.Page.Offset+len(result.Files)) + 1
 	}
@@ -55,7 +56,7 @@ func (e morePagesEngine) SearchFiles(ctx context.Context, request query.FileSear
 }
 
 func (e morePagesEngine) SearchPeople(ctx context.Context, request query.PersonSearchRequest) (*query.PersonSearchResponse, error) {
-	result, err := e.DuckDBEngine.SearchPeople(ctx, request)
+	result, err := e.Engine.SearchPeople(ctx, request)
 	if err == nil {
 		result.TotalCount = int64(request.Page.Offset+len(result.Rows)) + 1
 	}

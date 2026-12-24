@@ -30,6 +30,9 @@ import (
 	"go.kenn.io/msgvault/internal/oauth"
 	"go.kenn.io/msgvault/internal/personscope/resolver"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/bodycontext"
+	"go.kenn.io/msgvault/internal/query/cachepub"
+	"go.kenn.io/msgvault/internal/query/readonly"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/senderauth"
@@ -637,7 +640,7 @@ func contextAPIHTTPError(err error) *apiHTTPError {
 		return newAPIHTTPError(http.StatusServiceUnavailable, "query_timeout", "the query exceeded the server time limit; narrow the query and retry")
 	case errors.Is(err, context.Canceled):
 		return newAPIHTTPError(http.StatusServiceUnavailable, "query_canceled", "the query was canceled before it completed")
-	case errors.Is(err, query.ErrCacheUnavailable):
+	case errors.Is(err, cachepub.ErrCacheUnavailable):
 		return newAPIHTTPError(http.StatusServiceUnavailable, "analytical_cache_unavailable", "The committed analytical cache is unavailable")
 	default:
 		return nil
@@ -820,7 +823,7 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
 		vectorTimedOut = errors.Is(vectorCtx.Err(), context.DeadlineExceeded)
 	})
 
-	stats, asOf, stale, err := s.statsSnapshots.get(
+	stats, asOf, stale, err := s.statsSnapshots.Get(
 		r.Context(), s.importContext, "", s.statsSnapshotWait, s.getStats,
 	)
 	if err != nil {
@@ -2970,7 +2973,7 @@ func (s *Server) handleSQLQuery(w http.ResponseWriter, r *http.Request, archiveO
 	// enforces this too (for in-process callers), but checking here guarantees
 	// the endpoint contract and returns a clear 400 without touching the query
 	// runner.
-	if err := query.EnsureReadOnly(req.SQL); err != nil {
+	if err := readonly.EnsureReadOnly(req.SQL); err != nil {
 		writeError(w, http.StatusBadRequest, "not_read_only", err.Error())
 		return
 	}
@@ -3030,7 +3033,7 @@ func (s *Server) handleSQLQuery(w http.ResponseWriter, r *http.Request, archiveO
 		if s.writeIfContextError(w, err) {
 			return
 		}
-		if errors.Is(err, query.ErrQueryNotReadOnly) {
+		if errors.Is(err, readonly.ErrQueryNotReadOnly) {
 			writeError(w, http.StatusBadRequest, "not_read_only", err.Error())
 			return
 		}
@@ -5171,12 +5174,12 @@ func (s *Server) handleDeepSearch(w http.ResponseWriter, r *http.Request) {
 		if s.writeIfSearchUnavailable(w, err) {
 			return
 		}
-		if scope == bodyScope && errors.Is(err, query.ErrMessageBodySearchInvalidQuery) {
+		if scope == bodyScope && errors.Is(err, bodycontext.ErrInvalidQuery) {
 			writeError(w, http.StatusBadRequest, "invalid_query", err.Error())
 			return
 		}
 		if scope == bodyScope && (errors.Is(err, query.ErrMessageBodySearchUnavailable) ||
-			errors.Is(err, query.ErrMessageBodySearchIndexStale)) {
+			errors.Is(err, bodycontext.ErrIndexStale)) {
 			writeError(w, http.StatusServiceUnavailable, "body_search_index_unavailable", err.Error())
 			return
 		}

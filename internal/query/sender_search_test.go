@@ -6,6 +6,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/query/parquettest"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil/dbtest"
@@ -77,14 +78,14 @@ func TestSenderSearch(t *testing.T) {
 }
 
 func TestDuckDBSenderSearch(t *testing.T) {
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	b.AddSource("reader@example.org")
 	alex := b.AddParticipant("alex@example.com", "example.com", "Alex Kim")
 	bob := b.AddParticipant("jimbob@example.com", "example.com", "Jim Bob")
 	decoy := b.AddParticipant("alex@example.company", "example.company", "Decoy")
 	header := b.AddParticipant("other@elsewhere.test", "elsewhere.test", "Élodie Participant 李Zoë")
 	for i, sender := range []int64{alex, bob, decoy, header, header} {
-		id := b.AddMessage(MessageOpt{Subject: "senderfixture"})
+		id := b.AddMessage(parquettest.MessageOpt{Subject: "senderfixture"})
 		name := ""
 		if i == 3 {
 			name = "Álvaro Header"
@@ -92,8 +93,8 @@ func TestDuckDBSenderSearch(t *testing.T) {
 		b.AddFrom(id, sender, name)
 	}
 	chat := b.AddPhoneParticipant("+12025550999", "Alex Chat")
-	b.AddMessage(MessageOpt{SenderID: &chat, Subject: "senderfixture"})
-	engine := b.BuildEngine()
+	b.AddMessage(parquettest.MessageOpt{SenderID: &chat, Subject: "senderfixture"})
+	engine := BuildEngine(b)
 	for _, tc := range []struct {
 		input string
 		want  []int64
@@ -262,7 +263,7 @@ func TestDottedAddressSearch(t *testing.T) {
 	f := storetest.New(t)
 	engine := NewEngine(f.Store.DB(), f.Store.IsPostgreSQL())
 	ids := f.CreateMessages(4)
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	b.AddSource("reader@example.org")
 	for i, email := range []string{"wei.wu@example.org", "x.wei.wu@example.org", "bob@wei.wu", "bob@mail.wei.wu"} {
 		pid := f.EnsureParticipant(email, "", strings.Split(email, "@")[1])
@@ -270,11 +271,11 @@ func TestDottedAddressSearch(t *testing.T) {
 			require.NoError(t, f.Store.ReplaceMessageRecipients(ids[i], kind, []int64{pid}, nil))
 		}
 		pid = b.AddParticipant(email, strings.Split(email, "@")[1], "")
-		id := b.AddMessage(MessageOpt{Subject: "dottedfixture"})
+		id := b.AddMessage(parquettest.MessageOpt{Subject: "dottedfixture"})
 		b.AddFrom(id, pid, "")
 		b.AddTo(id, pid, "")
 	}
-	duck := b.BuildEngine()
+	duck := BuildEngine(b)
 	for _, op := range []string{"from", "to", "-from", "-to"} {
 		q := search.Parse(op + ":wei.wu")
 		rows, err := engine.Search(t.Context(), q, 10, 0)
