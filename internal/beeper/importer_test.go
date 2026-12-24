@@ -1043,6 +1043,7 @@ func TestImportResumeAfterLimit(t *testing.T) {
 	assert := assert.New(t)
 
 	f := beepertest.New(t)
+	f.PageSize = 2
 	base := time.Now().Add(-60 * 24 * time.Hour).UTC().Truncate(time.Second)
 	ch := &beepertest.Chat{
 		ID: "!big:beeper.local", AccountID: "signal", Network: "Signal", Title: "Big", Type: "single",
@@ -1051,15 +1052,15 @@ func TestImportResumeAfterLimit(t *testing.T) {
 			{"id": "@signal_ann:beeper.local", "fullName": "Ann"},
 		},
 	}
-	for i := range 100 {
+	for i := range 8 {
 		m := beepertest.Message{
 			ID: "b" + strconv.Itoa(i), SortKey: i,
 			Timestamp: base.Add(time.Duration(i) * time.Minute),
 			Text:      "bulk " + strconv.Itoa(i),
 			SenderID:  "@signal_ann:beeper.local", SenderName: "Ann",
 		}
-		if i == 99 {
-			m.LinkedMessageID = "b5" // parent only reached by the resumed run
+		if i == 7 {
+			m.LinkedMessageID = "b1" // parent only reached by the resumed run
 		}
 		ch.Msgs = append(ch.Msgs, m)
 	}
@@ -1069,12 +1070,12 @@ func TestImportResumeAfterLimit(t *testing.T) {
 	defer done()
 
 	// Run 1: limited — backfill stops early but stays resumable.
-	_, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal", Limit: 30})
+	_, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal", Limit: 3})
 	require.NoError(err)
 
 	var afterRun1 int
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages WHERE message_type='beeper'`).Scan(&afterRun1))
-	require.Less(afterRun1, 100)
+	require.Equal(4, afterRun1, "stop after the page crossing the limit")
 
 	src, err := st.GetOrCreateSource("beeper", "signal")
 	require.NoError(err)
@@ -1083,6 +1084,7 @@ func TestImportResumeAfterLimit(t *testing.T) {
 	state, err := LoadSyncState(run.CursorAfter.String)
 	require.NoError(err)
 	require.NotNil(state.Chats["!big:beeper.local"])
+	assert.Contains(state.Chats["!big:beeper.local"].PendingReplies, [2]string{"b7", "b1"})
 	assert.False(state.Chats["!big:beeper.local"].Done, "limited backfill must stay resumable")
 
 	// Run 2: unlimited — resumes from the stored cursor without refetching.
@@ -1092,7 +1094,7 @@ func TestImportResumeAfterLimit(t *testing.T) {
 
 	var total int
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages WHERE message_type='beeper'`).Scan(&total))
-	assert.Equal(100, total)
+	assert.Equal(8, total)
 
 	for _, req := range f.Requests() {
 		if strings.Contains(req, "/messages?") && strings.Contains(req, "direction=before") {
@@ -1111,10 +1113,10 @@ func TestImportResumeAfterLimit(t *testing.T) {
 	// survived the interruption and linked once the resumed run archived it.
 	var parentID int64
 	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(
-		`SELECT id FROM messages WHERE source_message_id = ?`), "b5").Scan(&parentID))
+		`SELECT id FROM messages WHERE source_message_id = ?`), "b1").Scan(&parentID))
 	var linked sql.NullInt64
 	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(
-		`SELECT reply_to_message_id FROM messages WHERE source_message_id = ?`), "b99").Scan(&linked))
+		`SELECT reply_to_message_id FROM messages WHERE source_message_id = ?`), "b7").Scan(&linked))
 	require.True(linked.Valid, "reply pairs must survive a resumed backfill")
 	assert.Equal(parentID, linked.Int64)
 }

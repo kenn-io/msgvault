@@ -404,49 +404,55 @@ func TestRosterVerificationRechecksChangedSnapshot(t *testing.T) {
 }
 
 func TestRosterCheckpointStaysCompact(t *testing.T) {
-	t.Run("in progress", func(t *testing.T) {
-		size := 250
-		assert, require := assert.New(t), require.New(t)
+	base := time.Now().UTC().Truncate(time.Second)
+	checkpoint := func(t *testing.T, size int, stop bool) int {
+		t.Helper()
+		must := require.New(t)
 		f := beepertest.New(t)
-		chat := budgetTestChat("!roster-budget:example.test", 2, time.Now().Add(-48*time.Hour))
-		chat.Type = "group"
-		for i := 2; i < size; i++ {
-			chat.Participants = append(chat.Participants, map[string]any{"id": fmt.Sprintf("@signal_member%05d:example.test", i)})
+		rooms := 3
+		opts := ImportOptions{AccountID: "signal", NoMedia: true}
+		if stop {
+			rooms = 1
+			polls := 0
+			opts.Scheduled = true
+			opts.ShouldStop = func() bool { polls++; return polls >= 10 }
 		}
-		f.AddChat(chat)
-		imp, st := newHandlerTestImporter(t, f)
-		t.Cleanup(func() { require.NoError(st.Close()) })
-		polls := 0
-		sum, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal", NoMedia: true, Scheduled: true, ShouldStop: func() bool { polls++; return polls >= 25 }})
-		require.NoError(err)
-		require.True(sum.Stopped)
-
-		var runBytes int
-		require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT LENGTH(cursor_after) FROM sync_runs WHERE source_id = ? ORDER BY id DESC LIMIT 1`), sum.SourceID).Scan(&runBytes))
-		assert.Less(runBytes, 4096)
-	})
-	t.Run("done", func(t *testing.T) {
-		assert, require := assert.New(t), require.New(t)
-		f := beepertest.New(t)
-		for room := range 3 {
-			chat := budgetTestChat(fmt.Sprintf("!compact-%d:example.test", room), 2, time.Now())
-			for member := 2; member < 64; member++ {
-				chat.Participants = append(chat.Participants, map[string]any{"id": fmt.Sprintf("@member-%d:example.test", member)})
+		for room := range rooms {
+			chat := budgetTestChat(fmt.Sprintf("!compact-%d:example.test", room), 2, base.Add(-48*time.Hour))
+			if stop {
+				chat.Type = "group"
+			}
+			for i := 2; i < size; i++ {
+				chat.Participants = append(chat.Participants, map[string]any{"id": fmt.Sprintf("@signal_member%05d:example.test", i)})
 			}
 			f.AddChat(chat)
 		}
 		imp, st := newHandlerTestImporter(t, f)
-		t.Cleanup(func() { require.NoError(st.Close()) })
-		sum, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal", NoMedia: true})
-		require.NoError(err)
-		state := latestBeeperState(t, imp)
+		t.Cleanup(func() { require.NoError(t, st.Close()) })
+		sum, err := imp.Import(t.Context(), opts)
+		must.NoError(err)
+		must.Equal(stop, sum.Stopped)
+		var saved string
+		must.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT cursor_after FROM sync_runs WHERE source_id = ? ORDER BY id DESC LIMIT 1`), sum.SourceID).Scan(&saved))
+		assert.Less(t, len(saved), 4096)
+		state, err := LoadSyncState(saved)
+		must.NoError(err)
+		must.Len(state.Chats, rooms)
 		for _, chat := range state.Chats {
-			require.NotNil(chat.RosterWork)
-			assert.Equal("done", chat.RosterWork.Phase)
+			must.NotNil(chat.RosterWork)
+			if stop {
+				must.Equal(rosterPhaseMembers, chat.RosterWork.Phase)
+			} else {
+				must.Equal("done", chat.RosterWork.Phase)
+			}
 		}
-		var runBytes int
-		require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT LENGTH(cursor_after) FROM sync_runs WHERE source_id = ? ORDER BY id DESC LIMIT 1`), sum.SourceID).Scan(&runBytes))
-		assert.Less(runBytes, 4096)
+		return len(saved)
+	}
+	t.Run("in progress", func(t *testing.T) {
+		assert.Equal(t, checkpoint(t, 8, true), checkpoint(t, 16, true))
+	})
+	t.Run("done", func(t *testing.T) {
+		assert.Equal(t, checkpoint(t, 4, false), checkpoint(t, 8, false))
 	})
 }
 
