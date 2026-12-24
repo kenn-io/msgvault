@@ -2733,5 +2733,5 @@ func TestImportDisconnectedEmptyAccount(t *testing.T) {
 	require.NoError(t, st.SetArchiveMarker(t.Context(), store.BeeperReanchorMarkerKey(src.ID), "paused"))
 	_, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.ErrorIs(t, err, ErrAccountNotConnected)
-	require.ErrorContains(t, err, "msgvault sync-beeper --account signal")
+	require.ErrorContains(t, err, "msgvault source beeper sync --account signal")
 }

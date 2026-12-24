@@ -347,7 +347,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 			return sum, nil
 		}
 		if errors.Is(verifyErr, ErrAccountNotConnected) {
-			return sum, fmt.Errorf("%w, then run msgvault sync-beeper --account %s to resume sync", verifyErr, opts.AccountID)
+			return sum, fmt.Errorf("%w, then run msgvault source beeper sync --account %s to resume sync", verifyErr, opts.AccountID)
 		}
 		if verifyErr != nil {
 			return sum, verifyErr

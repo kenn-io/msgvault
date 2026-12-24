@@ -186,7 +186,7 @@ failures, pass the same global options, such as `--local`.
   Earlier versions could move merged messages back to the original chats. To
   regroup them, run `msgvault source beeper sync --full` once.
   When Beeper merges chats that are already archived, earlier messages can stay
-  in the original chats; `msgvault sync-beeper --full` regroups them.
+  in the original chats; `msgvault source beeper sync --full` regroups them.
 
 ### Media downloads and retries
 
@@ -536,7 +536,7 @@ sources appears twice in search. To search one copy, see
   that it "is not connected in Beeper". Reconnect it in Beeper Desktop, and
   scheduled sync resumes. If Sources shows `Re-anchor required` for the account,
   for example because an earlier version paused it, reconnect it and run
-  `msgvault sync-beeper --account <id>` once. Sync resumes if the saved message
+  `msgvault source beeper sync --account <id>` once. Sync resumes if the saved message
   IDs still match Beeper. Otherwise, re-anchor the account as described below.
 - **Reinstalling Beeper Desktop.** Beeper's message IDs are stable only per
   installation. On every run, msgvault verifies several anchor messages across
@@ -554,7 +554,7 @@ sources appears twice in search. To search one copy, see
   messages), and apply with `--yes`.
   Scheduled sync resumes after you apply the re-anchor. If you restore the
   original Beeper Desktop database instead, run
-  `msgvault sync-beeper --account <id>` once. Scheduled sync then resumes if the
+  `msgvault source beeper sync --account <id>` once. Scheduled sync then resumes if the
   saved message IDs match.
 - **Remote daemons.** The Beeper API is loopback-only, so the msgvault daemon
   must run on the same machine as Beeper Desktop.
