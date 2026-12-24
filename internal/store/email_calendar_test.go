@@ -709,7 +709,18 @@ func TestEmailCalendarFailedSenderCheckKeepsEvent(t *testing.T) {
 	}
 	t.Run("new event", func(t *testing.T) {
 		st := newRFC822IDBackfillBackendStore(t)
-		_, source := persistInviteEmail(t, st, "forwarded", withResults(failed, original))
+		raw := withResults(failed, original)
+		id, source := persistInviteEmail(t, st, "forwarded", raw)
+		require.Len(t, emailEvents(t, st, source), 1)
+
+		var logs bytes.Buffer
+		previous := slog.Default()
+		slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+		t.Cleanup(func() { slog.SetDefault(previous) })
+		parsed, err := mime.Parse(raw)
+		require.NoError(t, err)
+		require.NoError(t, st.refreshCommittedEmailCalendar(t.Context(), id, raw, parsed))
+		require.NotContains(t, logs.String(), "calendar invite ignored")
 		require.Len(t, emailEvents(t, st, source), 1)
 	})
 }
