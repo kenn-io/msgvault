@@ -15,7 +15,7 @@ var ErrNotRegularFile = errors.New("not a regular file")
 func OpenRegularInDir(dir, name string) (*os.File, os.FileInfo, error) {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
-		return nil, nil, err //nolint:wrapcheck // The path error names the folder.
+		return nil, nil, err
 	}
 	defer func() { _ = root.Close() }()
 	// Opening a pipe that has no writer would block, so check the type first.
@@ -28,14 +28,14 @@ func OpenRegularInDir(dir, name string) (*os.File, os.FileInfo, error) {
 		}
 	}
 	if err != nil {
-		return nil, nil, err //nolint:wrapcheck // The path error names the file.
+		return nil, nil, err
 	}
 	if !info.Mode().IsRegular() {
 		return nil, nil, &os.PathError{Op: "open", Path: name, Err: ErrNotRegularFile}
 	}
 	file, err := root.Open(name)
 	if err != nil {
-		return nil, nil, err //nolint:wrapcheck // The path error names the file.
+		return nil, nil, err
 	}
 	info, err = file.Stat()
 	if err == nil && !info.Mode().IsRegular() {

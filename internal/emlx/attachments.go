@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -358,7 +359,7 @@ func resolveAttachment(attDir, partID, name string) (string, int64, error) {
 		if errors.Is(err, os.ErrNotExist) {
 			return "", 0, nil
 		}
-		return "", 0, err
+		return "", 0, fmt.Errorf("list cached attachments: %w", err)
 	}
 	var files []os.DirEntry
 	for _, e := range entries {

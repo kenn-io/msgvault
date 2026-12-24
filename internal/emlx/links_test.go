@@ -20,7 +20,7 @@ func TestParseFileDoesNotFollowLinksOutOfTheMailbox(t *testing.T) {
 			t.Skipf("symbolic links are not available: %v", err)
 		}
 	}
-	for name, make := range map[string]func(t *testing.T, root string){
+	for name, add := range map[string]func(t *testing.T, root string){
 		"file": func(t *testing.T, root string) {
 			t.Helper()
 			link(t, filepath.Join(outside, "invoice.pdf"), filepath.Join(root, "Attachments", "1", "2", "invoice.pdf"))
@@ -42,7 +42,7 @@ func TestParseFileDoesNotFollowLinksOutOfTheMailbox(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			root := t.TempDir()
 			path := writePartial(t, root, 1, placeholderMIME("\n", "b", "invoice.pdf", len(secret)), nil)
-			make(t, root)
+			add(t, root)
 			msg, err := ParseFile(path, 1<<20)
 			require.NoError(t, err)
 			assert.Zero(t, msg.RestoredAttachments)
