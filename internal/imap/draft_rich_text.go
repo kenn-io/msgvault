@@ -8,6 +8,7 @@ import (
 	"html"
 	"io"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -74,6 +75,39 @@ func paragraphBreak(gap, leftBlock, rightBlock string) bool {
 		}
 	}
 	return true
+}
+
+var (
+	draftLeadingBoldEnds    = regexp.MustCompile(`(?i)^(?:\s*</(?:b|strong)\s*>)*`)
+	draftTrailingBoldStarts = regexp.MustCompile(`(?i)(?:<(?:b|strong)(?:\s[^<>]*)?>\s*)*$`)
+)
+
+// appendDraftBreak adds a layout span for the newlines between the last text
+// span and the text at the end of plain, where before is the HTML preceding that
+// text. Bold markers in plain and bold tags in the HTML stay outside the span.
+func appendDraftBreak(spans []draftTextSpan, before, plain string, from int, block string) []draftTextSpan {
+	gap := strings.TrimLeft(plain[from:], "*")
+	from = len(plain) - len(gap)
+	gap = strings.TrimRight(gap, "*")
+	if len(spans) == 0 || !strings.Contains(gap, "\n") || strings.TrimSpace(gap) != "" {
+		return spans
+	}
+	prev := spans[len(spans)-1]
+	markup := before[prev.htmlEnd:]
+	start := len(draftLeadingBoldEnds.FindString(markup))
+	end := draftTrailingBoldStarts.FindStringIndex(markup)[0]
+	if !paragraphBreak(markup[start:end], prev.block, block) {
+		return spans
+	}
+	return append(spans, draftTextSpan{start: from, end: from + len(gap), htmlStart: prev.htmlEnd + start, htmlEnd: prev.htmlEnd + end, value: gap, layout: true})
+}
+
+// draftDeletesBlankAfter reports whether the deletion covering the text that
+// ends at offset at also removes a blank line after it.
+func draftDeletesBlankAfter(plain string, at int, edits []udiff.Edit) bool {
+	return slices.ContainsFunc(edits, func(e udiff.Edit) bool {
+		return e.Start < at && at <= e.End && strings.Contains(plain[at:e.End], "\n\n")
+	})
 }
 
 // terminalDraftBreak finds a single trailing break without removing its wrappers.
@@ -476,13 +510,7 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 			}
 			boldGap, listGap = false, false
 			block := currentBlock()
-			if gap := plain[plainAt:at]; len(spans) > 0 && strings.Contains(gap, "\n") && strings.TrimSpace(gap) == "" {
-				prev := spans[len(spans)-1]
-				base := prev.htmlEnd
-				if paragraphBreak(original[base:start], prev.block, block) {
-					spans = append(spans, draftTextSpan{start: plainAt, end: at, htmlStart: base, htmlEnd: start, value: gap, layout: true})
-				}
-			}
+			spans = appendDraftBreak(spans, original[:start], plain[:at], plainAt, block)
 			span := draftTextSpan{start: at, end: at + len(positions) - 1, positions: positions, htmlStart: start, htmlEnd: htmlAt, value: decoded, block: block, inList: listDepth > 0}
 			if decoded != value {
 				for offset, r := range decoded {
@@ -626,7 +654,7 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 			continue
 		}
 		if deletingLines && len(span.edits) == 1 && span.edits[0].Start == 0 && span.edits[0].End == span.end-span.start {
-			marks[result.Len()] = true
+			marks[result.Len()] = draftDeletesBlankAfter(plain, span.end, edits)
 		}
 		pos := 0
 		for _, e := range span.edits {
@@ -682,21 +710,22 @@ func draftEdits(plain, edited string) ([]udiff.Edit, bool) {
 	return udiff.Strings(plain, edited), false
 }
 
-// Marks are byte offsets where a complete text token disappeared. Keep the
+// Marks are byte offsets where a complete text token disappeared, true when a
+// following blank line was deleted with it. Keep the
 // original bytes of every surviving block, including whitespace and attributes.
 func cleanDeletedBlocks(raw string, marks map[int]bool) string {
 	type block struct {
-		tag                                string
-		output                             int
-		marked, content, br, afterDeletion bool
+		tag                                       string
+		output                                    int
+		marked, blank, content, br, afterDeletion bool
 	}
 	stack := []block{{}}
 	tok := xhtml.NewTokenizer(strings.NewReader(raw))
 	var out []byte
 	for at := 0; at < len(raw); {
 		parent := &stack[len(stack)-1]
-		if marks[at] {
-			parent.marked = true
+		if blank, ok := marks[at]; ok {
+			parent.marked, parent.blank = true, blank
 		}
 		kind := tok.Next()
 		if kind == xhtml.ErrorToken {
@@ -726,10 +755,10 @@ func cleanDeletedBlocks(raw string, marks map[int]bool) string {
 					child := *parent
 					stack = stack[:len(stack)-1]
 					parent = &stack[len(stack)-1]
-					parent.marked = parent.marked || child.marked
+					parent.marked, parent.blank = parent.marked || child.marked, parent.blank || child.blank
 					parent.content = parent.content || child.content
 					drop := !child.content && (child.marked || parent.afterDeletion && child.br)
-					parent.afterDeletion = drop && child.marked
+					parent.afterDeletion = drop && child.blank
 					if drop {
 						out = out[:child.output]
 						continue

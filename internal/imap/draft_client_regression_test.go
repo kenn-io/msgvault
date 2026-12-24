@@ -452,6 +452,18 @@ func TestRichDraftDeleteParagraph(t *testing.T) {
 	require.ErrorContains(t, err, "mail client")
 }
 
+func TestRichDraftKeepBlankLine(t *testing.T) {
+	got, err := editDraftHTML("<div>A</div><div>B</div><div><br></div><div>C</div>", "A\nB\n\nC", "A\n\nC")
+	require.NoError(t, err)
+	require.Equal(t, "<div>A</div><div><br></div><div>C</div>", got)
+}
+
+func TestRichDraftDeleteBoldLine(t *testing.T) {
+	got, err := editDraftHTML("Hi<br><b>drop me</b><br>Bye", "Hi\n*drop me*\nBye", "Hi\nBye")
+	require.NoError(t, err)
+	require.Equal(t, "Hi<br><b></b>Bye", got)
+}
+
 func TestRichDraftSignOffAfterList(t *testing.T) {
 	_, err := editDraftHTML("<ul><li>pears</li></ul>", "- pears", "- pears\nThanks")
 	require.Error(t, err)
