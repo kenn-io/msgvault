@@ -207,7 +207,7 @@ func TestChatHandleEvidence(t *testing.T) {
 	require.NoError(t, st.SetCardDAVBookRolesContext(ctx, books[0].ID, roles, nil))
 	assert.Equal(t, off.Fingerprint, snapshot().Fingerprint)
 
-	// Different usernames can normalize to the same digits on phone-first services.
+	// Older records reduced different usernames to the same digits on phone-first services.
 	// Replacing the first observation with its duplicate only changes the order.
 	var first, observation int64
 	for i, name := range []string{"_12345.67", "__12345.67", "_12345.67"} {
@@ -216,6 +216,9 @@ func TestChatHandleEvidence(t *testing.T) {
 		_, err = st.LinkParticipants(pid, peer)
 		require.NoError(t, err)
 		observed := observedChatUsername(t, st, peer, "signal", name)
+		_, err = st.DB().ExecContext(ctx, st.Rebind("UPDATE participant_contact_observations SET normalization = ?, normalized_value = ? WHERE id = ?"),
+			store.NormalizationPhoneE164, "+1234567", observed)
+		require.NoError(t, err)
 		if i == 0 {
 			first, observation = peer, observed
 		}
