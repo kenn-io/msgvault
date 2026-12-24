@@ -27,6 +27,7 @@ function clientFor(
   truncated = false,
   skipped = 0,
   coverageIncomplete = false,
+  behindSources: object[] = [],
 ) {
   const fetcher = vi.fn<typeof fetch>(async () =>
     Response.json({
@@ -34,6 +35,7 @@ function clientFor(
       truncated,
       skipped_unparseable: skipped,
       coverage_incomplete: coverageIncomplete,
+      behind_sources: behindSources,
     }),
   );
   return { client: createAPIClient(fetcher), fetcher };
@@ -58,6 +60,7 @@ describe("PersonOpenLoops", () => {
     expect(screen.getAllByText("2d")).toHaveLength(2);
     expect(screen.getByText("2 open")).toBeDefined();
     expect(screen.queryByText(/could not be read/)).toBeNull();
+    expect(screen.queryByText(/may be missing/)).toBeNull();
     const request = fetcher.mock.calls[0]?.[0];
     const url = new URL(
       request instanceof Request ? request.url : String(request),
@@ -99,6 +102,39 @@ describe("PersonOpenLoops", () => {
       ),
     ).toBeDefined();
     expect(screen.queryByText(/open$/)).toBeNull();
+  });
+
+  it("names the accounts that are behind, with or without loops", async () => {
+    const behind = [
+      {
+        source_id: 4,
+        source_type: "gmail",
+        identifier: "me@example.com",
+        last_synced_at: new Date(Date.now() - 3 * 86400_000).toISOString(),
+        hint: "Run 'msgvault sync --source-id 4'.",
+      },
+      {
+        source_id: 5,
+        source_type: "slack",
+        identifier: "T0EXAMPLE",
+        display_name: "Work",
+        hint: "Open Sources in the Web UI.",
+      },
+    ];
+    for (const items of [[loop()], []]) {
+      const { client } = clientFor(items, false, 0, false, behind);
+      const view = render(PersonOpenLoops, { client, personID: 7 });
+      expect(
+        await screen.findByText("Newer messages may be missing from:"),
+      ).toBeDefined();
+      expect(
+        screen.getByText("me@example.com · Gmail · last synced 3 days ago"),
+      ).toBeDefined();
+      expect(screen.getByText("Run 'msgvault sync --source-id 4'.")).toBeDefined();
+      expect(screen.getByText("Work · Slack · never synced")).toBeDefined();
+      expect(screen.getByText("Open Sources in the Web UI.")).toBeDefined();
+      view.unmount();
+    }
   });
 
   it("warns when the scan could not cover all stored originals", async () => {
