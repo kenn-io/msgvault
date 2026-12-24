@@ -100,30 +100,22 @@ func (e *Engine) SearchSemanticMessages(
 	if parsedQuery.IncludeCold {
 		return nil, fmt.Errorf("%w: use Fast or Deep search with include:cold", query.ErrSemanticSearchRefused)
 	}
-	parseErr := parsedQuery.Err()
-	queryMessageTypes := parsedQuery.MessageTypes
-	if parseErr != nil {
-		// Semantic input is natural language. Quote the complete input so the
-		// daemon parser treats operator-shaped text literally instead of
-		// rejecting it before hybrid search can embed it.
-		transportQuery = search.Format(&search.Query{TextTerms: []string{transportQuery}})
-		queryMessageTypes = nil
+	if err := parsedQuery.Err(); err != nil {
+		return nil, fmt.Errorf("%w: %w", query.ErrSemanticSearchRefused, err)
 	}
 
-	messageTypes, noMessageTypeMatches := query.ScopedMessageTypes(queryMessageTypes, filter.MessageType)
+	messageTypes, noMessageTypeMatches := query.ScopedMessageTypes(parsedQuery.MessageTypes, filter.MessageType)
 	if noMessageTypeMatches {
 		return &query.SemanticMessageSearchResult{}, nil
 	}
-	if parseErr == nil && len(parsedQuery.TextTerms) == 0 {
+	if len(parsedQuery.TextTerms) == 0 {
 		return nil, fmt.Errorf("%w: semantic search requires free text", query.ErrSemanticSearchRefused)
 	}
-	if parseErr == nil {
-		// Carry message types through the structured API parameter after
-		// intersecting them with the TUI view. Removing them from q prevents
-		// the daemon from combining the query and view scopes as a union.
-		parsedQuery.MessageTypes = nil
-		transportQuery = search.Format(parsedQuery)
-	}
+	// Carry message types through the structured API parameter after
+	// intersecting them with the TUI view. Removing them from q prevents
+	// the daemon from combining the query and view scopes as a union.
+	parsedQuery.MessageTypes = nil
+	transportQuery = search.Format(parsedQuery)
 
 	response, err := e.store.GetCLIHybridSearch(ctx, CLIHybridSearchRequest{
 		Query:        transportQuery,

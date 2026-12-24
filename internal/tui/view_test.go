@@ -84,6 +84,10 @@ func TestExtractSearchTermsPipeOR(t *testing.T) {
 	assert.Equal(t, []string{"alpha", "gamma"}, extractSearchTerms("alpha | gamma"))
 }
 
+func TestSemanticInvalidDate(t *testing.T) {
+	assert.Error(t, (Model{searchMode: searchModeSemantic}).searchInputValidationError("after:02/05/2026 budget"))
+}
+
 func TestSemanticSearchPipeLiteralValidation(t *testing.T) {
 	assert.NoError(t, (Model{searchMode: searchModeSemantic}).searchInputValidationError("alpha | gamma"))
 }

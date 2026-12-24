@@ -2496,7 +2496,7 @@ func (e *SQLiteEngine) appendSQLiteAddressCondition(
 func (e *SQLiteEngine) Search(ctx context.Context, q *search.Query, limit, offset int) ([]MessageSummary, error) {
 	conditions, args, ftsJoin := e.buildSearchQueryParts(ctx, q)
 	var term string
-	if q.SortRelevance && len(q.TextTerms) > 0 && !q.HasOR() && e.hasFTSTable(ctx) {
+	if q.SortRelevance && len(q.TextTerms) > 0 && !q.HasOR() && ftsJoin == e.dialect.FTSJoin() {
 		_, term = e.dialect.BuildFTSTerm(q.TextTerms)
 	}
 	rank := ""

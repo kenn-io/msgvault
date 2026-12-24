@@ -148,7 +148,7 @@ Put `|` between complete searches, for example `alpha beta | gamma`, to match me
 
 To search for a literal pipe, quote it as `"a | b"`, `'a | b'`, `subject:"a|b"`, or `label:"a|b"`. Every branch must contain search criteria, and a leading or trailing ` | `, such as `| foo` or `foo |`, returns an error. A query can have up to 8 branches, and OR results sort by date. DuckDB search needs direct access to SQLite to run pipe OR; its scanner fallback cannot run these queries.
 
-Pipe OR works in CLI `--mode=fts`, Web Explore full-text search, TUI fast and deep search, MCP `search_metadata`, HTTP message search and aggregates, and search-based deletion staging. Texts, including TUI Texts mode and the `/api/v1/text/*` endpoints, keep pipes as literal text. Vector, hybrid, semantic, and exact body-only search also read pipes as text.
+Pipe OR works in CLI `--mode=fts`, Web Explore full-text search, TUI fast and deep search, MCP `search_metadata`, HTTP message search and aggregates, and search-based deletion staging. Texts, including TUI Texts mode and the `/api/v1/text/*` endpoints, keep pipes as literal text. Vector, hybrid, semantic, and exact body-only search also read pipes as text. TUI semantic search reports invalid filters instead of searching for them as plain text.
 
 See [staged deletion with MCP](https://msgvault.io/docs/usage/chat/#staged-deletion-via-mcp) for search modes, supported sources, skipped matches, and selection limits.
 

@@ -1118,6 +1118,12 @@ func TestLiteralQuoteRoundTrip(t *testing.T) {
 	}
 }
 
+func TestUnpairedCurlyQuoteBeforeFilter(t *testing.T) {
+	q := Parse("‘26 -from:‘Alice Smith’")
+	assert.Equal(t, []string{"alice smith"}, q.Exclude.FromAddrs)
+	assert.Equal(t, []string{"‘26"}, q.TextTerms)
+}
+
 func TestSingleQuoteBoundaries(t *testing.T) {
 	for _, input := range []string{"subject:'2026 | budget'", "subject:‘2026 | budget’"} {
 		q := ParseOR(input)

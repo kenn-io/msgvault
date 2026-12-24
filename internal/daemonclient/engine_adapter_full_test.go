@@ -178,35 +178,16 @@ func TestEngineSemanticSearchRejectsScopesItCannotPreserve(t *testing.T) {
 	}
 }
 
-func TestEngineSemanticSearchQuotesInvalidOperatorsForDaemon(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	var requests int
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests++
-		assert.Equal("email", r.URL.Query().Get("message_type"))
-		assert.Equal(`"before:not-a-date message_type:sms invoice"`, r.URL.Query().Get("q"))
-		assert.NoError(search.Parse(r.URL.Query().Get("q")).Err())
-		writeJSONResponse(t, w, map[string]any{
-			"query": "before:not-a-date message_type:sms invoice", "mode": "hybrid", "returned": 0,
-			"pool_saturated": false, "has_more": false, "took_ms": 1,
-			"generation": map[string]any{
-				"id": 9, "model": "test-model", "dimension": 4,
-				"fingerprint": "test:4", "state": "active",
-			},
-			"results": []any{},
-		})
+func TestEngineSemanticSearchRejectsInvalidOperators(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "unexpected request", http.StatusBadRequest)
 	}))
 	t.Cleanup(srv.Close)
-
 	engine := NewEngineAdapter(newTestStore(srv, ""))
-	result, err := engine.SearchSemanticMessages(t.Context(), query.SemanticMessageSearchRequest{
-		Query:  "before:not-a-date message_type:sms invoice",
-		Filter: query.MessageFilter{MessageType: "email"},
-	})
-	require.NoError(err)
-	assert.Empty(result.Messages)
-	assert.Equal(1, requests)
+	for _, input := range []string{"after:02/05/2026 budget", "before:not-a-date message_type:sms invoice"} {
+		_, err := engine.SearchSemanticMessages(t.Context(), query.SemanticMessageSearchRequest{Query: input})
+		assert.ErrorIs(t, err, query.ErrSemanticSearchRefused)
+	}
 }
 
 func TestEngineSemanticSearchIntersectsQueryAndViewMessageTypes(t *testing.T) {
