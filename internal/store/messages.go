@@ -2346,15 +2346,33 @@ const discordRawFormat = "discord_json"
 var discordSignedLinkRE = regexp.MustCompile(
 	`("(?:proxy_)?(?:icon_)?url"\s*:\s*"https://(?:cdn\.discordapp\.com|media\.discordapp\.net)/(?:ephemeral-)?attachments/[^"?#\\]+)\?([^"#\\]*(?:\\.[^"#\\]*)*)((?:#(?:[^"\\]|\\.)*)?")`)
 
-func stripDiscordSignatureParams(raw []byte) []byte {
-	return discordSignedLinkRE.ReplaceAllFunc(raw, func(match []byte) []byte {
-		parts := discordSignedLinkRE.FindSubmatch(match)
-		query := bytes.Split(parts[2], []byte("&"))
+// Other providers re-sign these media links without an edit.
+var signedMediaLinkREs = map[string]*regexp.Regexp{
+	"inline_cli_json": mediaLinkRE(`cdn_url`),
+	"inline_mcp_json": mediaLinkRE(`url`),
+	"chatwoot_json":   mediaLinkRE(`(?:data|recording)_url`),
+	"circleback_json": mediaLinkRE(`recordingUrl`),
+}
+
+func mediaLinkRE(field string) *regexp.Regexp {
+	return regexp.MustCompile(`("` + field + `"\s*:\s*"https://[^"?#\\]+)\?([^"#\\]*(?:\\.[^"#\\]*)*)((?:#(?:[^"\\]|\\.)*)?")`)
+}
+
+func mediaPayloadChanged(old, plain []byte, format string) bool {
+	re := signedMediaLinkREs[format]
+	return re == nil || !bytes.Equal(stripSignatureParams(re, old, "signature"), stripSignatureParams(re, plain, "signature"))
+}
+
+func stripSignatureParams(re *regexp.Regexp, raw []byte, signatureKeys ...string) []byte {
+	return re.ReplaceAllFunc(raw, func(match []byte) []byte {
+		parts := re.FindSubmatch(match)
+		// Some encoders write & as \u0026.
+		query := bytes.Split(bytes.ReplaceAll(parts[2], []byte(`\u0026`), []byte("&")), []byte("&"))
 		kept := make([][]byte, 0, len(query))
 		droppedSig := false
 		for _, param := range query {
 			key, _, _ := bytes.Cut(param, []byte("="))
-			if bytes.Equal(key, []byte("ex")) || bytes.Equal(key, []byte("is")) || bytes.Equal(key, []byte("hm")) {
+			if slices.Contains(signatureKeys, string(key)) {
 				droppedSig = true
 				continue
 			}
@@ -2402,9 +2420,10 @@ func rawPayloadChanged(stored []byte, compression sql.NullString, plain []byte, 
 		if previous.Canonicalize() != nil || current.Canonicalize() != nil {
 			return true
 		}
-		return !bytes.Equal(stripDiscordSignatureParams(previous), stripDiscordSignatureParams(current))
+		return !bytes.Equal(stripSignatureParams(discordSignedLinkRE, previous, "ex", "is", "hm"),
+			stripSignatureParams(discordSignedLinkRE, current, "ex", "is", "hm"))
 	default:
-		return true
+		return mediaPayloadChanged(old, plain, format)
 	}
 }
 
