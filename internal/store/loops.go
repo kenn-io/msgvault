@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -14,6 +15,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gotd/td/bin"
+	"github.com/gotd/td/tg"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/sqliteutil"
 )
@@ -70,6 +73,7 @@ type LoopMessage struct {
 	Snippet     string
 	// HasFileAttachment is true only when the archive confirms a non-inline file.
 	HasFileAttachment bool
+	Forwarded         bool
 }
 
 // LoopConversation is an email thread or direct chat with its newest messages.
@@ -578,19 +582,26 @@ const loopMessageDetailsSQL = `SELECT m.id, COALESCE(m.sender_id, 0), COALESCE(m
 				) ELSE '' END,
 				''),
 			EXISTS (SELECT 1 FROM attachments a WHERE a.message_id = m.id
-				AND a.attachment_role = 'standalone')
+				AND a.attachment_role = 'standalone'),
+			CASE WHEN m.message_type = 'telegram' THEN CAST(m.metadata AS TEXT) END
 		FROM messages m WHERE m.id IN (%s)`
 
 func (s *Store) loopMessageDetails(ctx context.Context, messageIDs []int64) (map[int64]LoopMessage, error) {
 	out := make(map[int64]LoopMessage, len(messageIDs))
+	var forwarded []int64
 	err := queryInChunksContext(ctx, s.db, messageIDs, nil,
 		loopMessageDetailsSQL,
 		func(rows *loggedRows) error {
 			var id int64
 			var m LoopMessage
+			var metadata []byte
 			if err := rows.Scan(&id, &m.Sender.ParticipantID, &m.Subject, &m.Snippet, &m.ListID,
-				&m.FromAddress, &m.HasFileAttachment); err != nil {
+				&m.FromAddress, &m.HasFileAttachment, &metadata); err != nil {
 				return err
+			}
+			if hasTelegramForward(metadata) {
+				m.Forwarded = true
+				forwarded = append(forwarded, id)
 			}
 			out[id] = m
 			return nil
@@ -598,7 +609,32 @@ func (s *Store) loopMessageDetails(ctx context.Context, messageIDs []int64) (map
 	if err != nil {
 		return nil, fmt.Errorf("load loop message details: %w", err)
 	}
-	return out, nil
+	return out, s.restoreImportedTelegramQuestions(ctx, forwarded, out)
+}
+
+func hasTelegramForward(metadata []byte) bool {
+	var telegram struct {
+		ForwardedFrom string `json:"forwarded_from"`
+	}
+	return len(metadata) > 0 && json.Unmarshal(metadata, &telegram) == nil && telegram.ForwardedFrom != ""
+}
+
+// Older syncs also stored the original author's name in forwarded_from
+// for imported history. Only the archived Telegram header distinguishes it.
+func (s *Store) restoreImportedTelegramQuestions(ctx context.Context, ids []int64, messages map[int64]LoopMessage) error {
+	raws, err := s.GetMessageRawsContext(ctx, ids)
+	if err != nil {
+		return err
+	}
+	for id, raw := range raws {
+		var msg tg.Message
+		if msg.Decode(&bin.Buffer{Buf: raw}) == nil && msg.FwdFrom.Imported {
+			m := messages[id]
+			m.Forwarded = false
+			messages[id] = m
+		}
+	}
+	return nil
 }
 
 func (s *Store) loopParticipants(ctx context.Context, candidates []ActivityCandidate) (map[int64]LoopParticipant, error) {
@@ -776,6 +812,31 @@ func (s *Store) CachedLoopMessageEvidenceContext(ctx context.Context, id int64, 
 	return e, err == nil, err
 }
 
+// Loop evidence can be rebuilt. Avoid flushing the WAL for each message,
+// but never relax durability for other writes on the same connection.
+func (s *Store) writeSQLiteLoopEvidence(ctx context.Context, query string, args ...any) error {
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.Close() }()
+	var previous int
+	if err := conn.QueryRowContext(ctx, "PRAGMA synchronous").Scan(&previous); err != nil {
+		return err
+	}
+	// Restore the pooled connection even when the scan was canceled.
+	defer func() {
+		if _, err := conn.ExecContext(context.WithoutCancel(ctx), "PRAGMA synchronous = "+strconv.Itoa(previous)); err != nil {
+			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+		}
+	}()
+	if _, err := conn.ExecContext(ctx, "PRAGMA synchronous = NORMAL"); err != nil {
+		return err
+	}
+	_, err = conn.ExecContext(ctx, query, args...)
+	return err
+}
+
 // LoopMessageEvidenceContext returns cached facts only for the requested rules.
 // A version mismatch replaces derived evidence so every reader can make progress.
 func (s *Store) LoopMessageEvidenceContext(ctx context.Context, id int64, version int) (LoopMessageEvidence, string, bool, error) {
@@ -792,15 +853,20 @@ func (s *Store) LoopMessageEvidenceContext(ctx context.Context, id int64, versio
 		return e, "", false, err
 	}
 	token = rand.Text()
-	err = s.withSourceMaintenanceGateContext(ctx, func(tx *loggedTx) error {
-		_, err := tx.ExecContext(ctx, `INSERT INTO loop_message_evidence(message_id,rule_version,token,facts)
+	const reserve = `INSERT INTO loop_message_evidence(message_id,rule_version,token,facts)
  SELECT id, ?, ?, NULL FROM messages WHERE id = ?
  ON CONFLICT(message_id) DO UPDATE SET
   rule_version = excluded.rule_version,
   token = CASE WHEN loop_message_evidence.rule_version <> excluded.rule_version THEN excluded.token ELSE loop_message_evidence.token END,
-  facts = CASE WHEN loop_message_evidence.rule_version <> excluded.rule_version THEN NULL ELSE loop_message_evidence.facts END`, version, token, id)
-		return err
-	})
+  facts = CASE WHEN loop_message_evidence.rule_version <> excluded.rule_version THEN NULL ELSE loop_message_evidence.facts END`
+	if s.IsPostgreSQL() {
+		err = s.withSourceMaintenanceGateContext(ctx, func(tx *loggedTx) error {
+			_, err := tx.ExecContext(ctx, reserve, version, token, id)
+			return err
+		})
+	} else {
+		err = s.writeSQLiteLoopEvidence(ctx, reserve, version, token, id)
+	}
 	if err != nil {
 		return e, "", false, err
 	}
@@ -826,7 +892,11 @@ func (s *Store) SaveLoopMessageEvidenceContext(ctx context.Context, id int64, ve
 	if err != nil {
 		return err
 	}
-	_, err = s.db.ExecContext(ctx, `UPDATE loop_message_evidence SET facts = ?
- WHERE message_id = ? AND rule_version = ? AND token = ?`, string(facts), id, version, token)
-	return err
+	const save = `UPDATE loop_message_evidence SET facts = ?
+ WHERE message_id = ? AND rule_version = ? AND token = ?`
+	if s.IsPostgreSQL() {
+		_, err = s.db.ExecContext(ctx, save, string(facts), id, version, token)
+		return err
+	}
+	return s.writeSQLiteLoopEvidence(ctx, save, string(facts), id, version, token)
 }

@@ -24,6 +24,7 @@ import (
 	"go.kenn.io/msgvault/internal/attachmentstore"
 	"go.kenn.io/msgvault/internal/docbankmedia"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/packcatalog"
 	"go.kenn.io/msgvault/internal/testutil/docbanktest"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
@@ -47,7 +48,7 @@ func newMirrorRig(t *testing.T) *mirrorRig {
 	require := require.New(t)
 	assert := assert.New(t)
 	r := &mirrorRig{processing: docbanktest.NewProcessingHandler(t), t: t, f: storetest.New(t), dir: t.TempDir(), UploadHandler: docbanktest.NewUploadHandler(t)}
-	blobs, err := attachmentstore.New(store.NewPackCatalog(r.f.Store), r.dir)
+	blobs, err := attachmentstore.New(packcatalog.New(r.f.Store), r.dir)
 	require.NoError(err)
 	t.Cleanup(func() { assert.NoError(blobs.Close()) })
 	srv := httptest.NewServer(http.HandlerFunc(r.serve))

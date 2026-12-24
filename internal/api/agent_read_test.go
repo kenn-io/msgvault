@@ -643,6 +643,31 @@ func TestAgentTokenSelf(t *testing.T) {
 	assertions.Equal(http.StatusUnauthorized, get(apiprotocol.AgentTokenHeader, "not-a-token").Code)
 }
 
+func TestAgentReadRetiredAccountWithoutSuccessor(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	old, err := st.GetOrCreateSource("beeper", "old-bridge")
+	require.NoError(t, err)
+	current, err := st.GetOrCreateSource("beeper", "current-bridge")
+	require.NoError(t, err)
+	_, err = st.MergeSourcesContext(t.Context(), store.MergeSourcesRequest{FromSourceID: old.ID, IntoSourceID: current.ID})
+	require.NoError(t, err)
+	srv := NewServerWithOptions(ServerOptions{Config: &config.Config{Server: config.ServerConfig{APIKey: "owner", AgentAccess: true}}, Store: st, Logger: testLogger()})
+	t.Cleanup(func() { require.NoError(t, srv.Shutdown(context.WithoutCancel(t.Context()))) })
+	_, reader, _, err := srv.agentGrants.Issue("reader", []agentgrant.Permission{agentgrant.PermissionSearchRead}, []agentgrant.SourceRef{{ID: old.ID, Type: old.SourceType, Identifier: old.Identifier}}, time.Time{})
+	require.NoError(t, err)
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/cli/accounts", nil)
+	r.Header.Set(apiprotocol.AgentTokenHeader, reader)
+	w := httptest.NewRecorder()
+	srv.Router().ServeHTTP(w, r)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var accounts cliAccountsResponse
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &accounts))
+	require.Len(t, accounts.Accounts, 1)
+	assert.Equal(t, old.ID, accounts.Accounts[0].ID)
+	assert.True(t, accounts.Accounts[0].Retired)
+	assert.Zero(t, accounts.Accounts[0].MergedIntoSourceID)
+}
+
 func TestAgentReadScopeCounts(t *testing.T) {
 	assertions := assert.New(t)
 	requirements := require.New(t)

@@ -57,12 +57,9 @@ gotestsum = go tool gotestsum --format pkgname-and-test-fails --format-icons tex
 # pgvector lane in .github/workflows/ci.yml carries the same value inline.
 PG_TEST_PARALLEL ?= 4
 
-# Packages whose tests CI runs as shards in their own jobs
-# (scripts/test-package-shards.sh): each is a few thousand tests that run one
-# at a time inside one binary, so left whole it sets the wall clock of the
-# whole lane. The *-unsharded targets run everything else and exist for CI;
-# `make test` and `make test-pg-shipped` still run every package.
-SHARDED_TEST_PKGS := ./cmd/msgvault/cmd ./internal/store ./internal/api
+# The CLI job runs both the command and cache builder shards. The
+# *-unsharded targets run all remaining packages.
+SHARDED_TEST_PKGS := ./cmd/msgvault/cmd ./internal/cachebuild ./internal/store ./internal/api
 TEST_SHARDS ?= 4
 TEST_PROFILE ?= auto
 # Only the automatic SQLite profile adds query and overlaps package jobs.
@@ -124,6 +121,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/backupapp \
 	./internal/beeper \
 	./internal/bland \
+	./internal/cachebuild \
 	./internal/cacheops \
 	./internal/calcontrol \
 	./internal/caldav \
@@ -204,6 +202,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/slack \
 	./internal/sourceops \
 	./internal/store \
+	./internal/store/packcatalog \
 	./internal/timeline \
 	./internal/sync \
 	./internal/synctechsms \
@@ -212,7 +211,10 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/telegramsync \
 	./internal/telemetry \
 	./internal/testutil \
+	./internal/testutil/brieftest \
+	./internal/testutil/cachetest \
 	./internal/testutil/storetest \
+	./internal/testutil/msginspect \
 	./internal/textimport \
 	./internal/textutil \
 	./internal/tiktokexport \
@@ -416,7 +418,7 @@ test-pg-nocgo: require-test-db
 #
 # Run the unsharded remainder first, then the large packages as shards. The
 # steps stay sequential here so at most TEST_SHARDS test processes share the
-# configured PostgreSQL server; CI gives each package its own job and server.
+# configured PostgreSQL server; the CLI job shares its server with the cache builder.
 test-pg-shipped: require-test-db
 	$(MAKE) test-pg-shipped-unsharded
 	$(MAKE) test-shards

@@ -17,6 +17,7 @@ export interface CliAccountResponse {
   message_count: number;
   oauth_app?: string;
   reanchor_required: boolean;
+  retired: boolean;
   source_deleted_count: number;
   type: string;
   virtual_accounts?: VirtualAccount[];

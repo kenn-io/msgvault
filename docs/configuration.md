@@ -30,9 +30,10 @@ Those daemon-only settings are `[server]`, `MSGVAULT_API_PORT`, and
 `daemon_auto_restart`, and the other `MSGVAULT_*` overrides), `[web]`,
 `[integrations.*]`, `[carddav]`, `[carddav_connections]`,
 `[people.identity_scoring]`, `[people.tiers]`, `[sync]`
-(`imap_max_commands_per_minute` and `imap_skip_folders`), the `phone` of
-enabled `[[whatsapp_apple]]` entries, `[[imap.drafts]]`, `[[gmail.drafts]]`,
-`[[beeper.drafts]]`, and `[[fastmail]]`.
+(`imap_max_commands_per_minute` and `imap_skip_folders`), the `schedule` of
+enabled `[[accounts]]` entries, the `phone` of enabled `[[whatsapp_apple]]`
+entries, `[[imap.drafts]]`, `[[gmail.drafts]]`, `[[beeper.drafts]]`, and
+`[[fastmail]]`.
 
 When a command encounters an invalid value in one of those daemon-only settings,
 it still runs and prints `Warning: invalid daemon config: ...` to stderr after
@@ -359,9 +360,22 @@ we talked" brief and how much text each generation uses. Briefs use your
 selected sweep provider and share its budgets. Your provider profile must allow
 sensitive content and include `conversation_text` in `allowed_sources`.
 
-Only supported chat and text-message sources supply brief evidence. Email,
-meeting transcripts, documents, and your own replies are excluded. For supported
-sources and enrollment steps, see the [brief guide](usage/people-briefs.md).
+By default, briefs use the person's own chat and text messages. You can also
+include verified email. Meeting transcripts, documents, and your own replies
+stay excluded. See the [brief guide](usage/people-briefs.md) for enrollment.
+
+To include email, set `verified_email = true` and
+[pin the receiving server](#sender-authentication) for each trusted email
+source. The receiver must report a DMARC pass for the sender's domain.
+The message's `From` address must also match the archived sender's address.
+Briefs ignore differences in letter case but keep plus tags distinct.
+**DMARC verifies the domain only.** Another sender on a shared domain could
+pass this check while using the person's address. Only enable this option if
+you trust other senders on those domains.
+
+Even if a single-message read reports `sender_auth.verified` as `true`,
+briefs exclude email with malformed headers or a MIME error placeholder
+in place of the body.
 
 Brief generation is enabled here by default, though you still enroll each person
 individually. These settings apply globally without per-person overrides.
@@ -370,6 +384,7 @@ Restart the daemon after changing them.
 ```toml
 [people.sweep.brief]
 enabled = true
+verified_email = false
 min_interval = "168h"
 pre_call_window = "72h"
 max_items = 40
@@ -382,7 +397,8 @@ max_rendered_runes = 560
 | Key | Default | Description |
 |---|---|---|
 | `enabled` | `true` | Generate briefs for enrolled people when the sweep runs. `false` stops generation for everyone without removing enrollments. |
-| `min_interval` | `168h` | Minimum age of the current version before a scheduled run regenerates it. A rejected current version counts as no brief and is replaced on the next eligible run. `msgvault person brief generate` bypasses this. Must be positive. |
+| `verified_email` | `false` | Include email the person sent when a pinned receiver verified the sender domain. This setting applies only to briefs. |
+| `min_interval` | `168h` | Minimum age of the current version before a scheduled run regenerates it. A rejected current version counts as no brief and is replaced on the next eligible run. Manual generation and [replacement after an email citation loses support](usage/people-briefs.md#when-briefs-refresh) bypass this interval. Must be positive. |
 | `pre_call_window` | `72h` | Regenerate this far ahead of a due contact cadence, so the brief is current before you reach out. Must be positive. |
 | `max_items` | `40` | Maximum archive items admitted to one brief window. Must be positive. |
 | `max_bytes` | `65536` | Maximum packet size for one brief window. Must be positive. |
@@ -1291,7 +1307,7 @@ messages only. See
 ### `[integrations.tasks]`
 
 Configure an optional, provider-neutral integration for linking messages to
-tasks. Person agendas use the separate `[integrations.kata]` connection below.
+tasks. To link messages to Kata issues, use `[integrations.kata]` instead.
 
 | Key | Default | Description |
 |---|---|---|
@@ -1316,16 +1332,20 @@ This integration targets Kata v0.18.0 and requires Kata API schema version
 | Key | Default | Description |
 |---|---|---|
 | `enabled` | `false` | Enable Kata person agendas and evidence issues |
-| `endpoint` | — | Leave blank to find Kata on this computer on macOS or Linux, or enter an HTTPS URL, loopback HTTP URL, or Unix socket URL |
+| `endpoint` | — | Leave blank to find Kata on this computer, or enter an HTTPS URL, loopback HTTP URL, or Unix socket URL. HTTP URLs also need `api_key` |
 | `trust_private_network` | `false` | Also allow HTTP to DNS names and private, link-local, unspecified or CGNAT addresses on a network you trust; public literal IPs stay refused |
 | `api_key` | — | Bearer credential sent by the daemon to Kata; Settings returns only its configured state and a masked hint |
 | `default_project` | `msgvault` | Active Kata project used for person agendas and evidence issues |
 
-On macOS or Linux, enable Kata and leave the endpoint blank to use the Kata
-running on the same computer. msgvault creates the default `msgvault` project
-when it first connects if it does not exist. Other projects must already exist.
-On Windows, enter the address and API key. For a configured address, create the
-project in Kata first, then configure the connection on the daemon:
+To use Kata on the same computer, start Kata, set `enabled = true`, and leave
+`endpoint` blank. Leave `api_key` blank too, and clear any made-up key you saved,
+unless Kata uses auth tokens. If you enter an HTTP address, even
+`http://127.0.0.1`, msgvault refuses it without an API key. msgvault creates the
+default `msgvault` project when it first connects if it does not exist. Other
+projects must already exist.
+
+To use Kata at another address, create the project in Kata first, then configure
+the connection on the daemon:
 
 ```toml
 [integrations.kata]
@@ -1345,8 +1365,8 @@ network. Without `trust_private_network = true`, non-loopback HTTP is rejected.
 Local discovery reads `KATA_HOME`, `KATA_DSN`, and `KATA_DB` from msgvault's
 environment and `[storage].dsn` from Kata's `config.toml`. It defaults to
 `kata.db` in `KATA_HOME`. If Kata was launched with different environment
-variables, enter its address explicitly. Enter an address if Kata uses PostgreSQL,
-and an API key if Kata uses auth tokens.
+variables, give msgvault the same ones, or enter Kata's address. Also enter an
+address if Kata uses PostgreSQL. An HTTP address also needs an API key.
 `[integrations.tasks]` does not configure person agendas.
 
 Each Kata task can belong to one person. The scalar metadata value

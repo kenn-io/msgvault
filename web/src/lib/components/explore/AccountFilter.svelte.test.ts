@@ -20,24 +20,6 @@ function pendingCatalog(count: number) {
 }
 
 describe('AccountFilter', () => {
-  it('omits merged accounts and their repair prompts but keeps unmerged history', async () => {
-    const accounts = [
-      { id: 7, email: 'history@example.net', history_only: true, merged_into_source_id: 0, virtual_accounts: [
-        { key: 'identity:7', source_id: 7, account_address: 'history@example.net', message_count: 3, source_deleted_count: 0 },
-      ] },
-      { id: 8, email: 'old@example.net', history_only: true, merged_into_source_id: 7, virtual_accounts: [
-        { key: 'unattributed:8', source_id: 8, unattributed: true, message_count: 0, source_deleted_count: 0, pending_count: 1 },
-      ] },
-    ];
-    const fetchFn = vi.fn<typeof fetch>(async () => Response.json({ accounts }));
-    render(AccountFilter, { client: createAPIClient(fetchFn), filters: [], onChange: vi.fn(), showSingleMailbox: true });
-    const select = await screen.findByRole('combobox', { name: /^Account:/ });
-    await waitFor(() => expect(select).toHaveProperty('disabled', false));
-    await fireEvent.click(select);
-    await screen.findByRole('option', { name: /history@example\.net/ });
-    expect(screen.queryAllByText(/old@example\.net/)).toHaveLength(0);
-  });
-
   it('offers the unattributed bucket when only the inbox identity has mail', async () => {
     const fetchFn = accountsResponse([
       { key: 'identity:7:aW5ib3hAZXhhbXBsZS5uZXQ', source_id: 7, account_address: 'inbox@example.net', message_count: 3, source_deleted_count: 0 },

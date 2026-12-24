@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/carddav"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/query"
@@ -67,7 +68,7 @@ func TestCardDAVIdentityRefreshRunsWithCurrentCacheAndQueuesRepairOnFailure(t *t
 	req.NoError(err)
 	second, err := st.EnsureParticipant("second@example.test", "Second", "example.test")
 	req.NoError(err)
-	_, err = buildCache(t.Context(), dbPath, analyticsDir, true)
+	_, err = cachebuild.Build(t.Context(), dbPath, analyticsDir, true)
 	req.NoError(err)
 	before, err := query.ReadCacheSyncState(analyticsDir)
 	req.NoError(err)
@@ -81,7 +82,7 @@ func TestCardDAVIdentityRefreshRunsWithCurrentCacheAndQueuesRepairOnFailure(t *t
 	runDerivedCacheSubprocess = func(context.Context, string) error { return refreshErr }
 	repaired := make(chan struct{}, 1)
 	runScheduledBuildCacheSubprocess = func(ctx context.Context) error {
-		_, err := buildCacheDerivedOnly(ctx, dbPath, analyticsDir)
+		_, err := cachebuild.BuildDerivedOnly(ctx, dbPath, analyticsDir)
 		if err == nil {
 			repaired <- struct{}{}
 		}
@@ -101,7 +102,7 @@ func TestCardDAVIdentityRefreshRunsWithCurrentCacheAndQueuesRepairOnFailure(t *t
 	revision, err := st.IdentityRevision()
 	req.NoError(err)
 	checks.Greater(revision, before.IdentityRevision)
-	req.True(cacheNeedsBuildForScheduledRefresh(t.Context(), dbPath, analyticsDir).NeedsBuild)
+	req.True(cachebuild.NeedsBuildForScheduledRefresh(t.Context(), dbPath, analyticsDir).NeedsBuild)
 
 	refresher := newBackgroundCacheRefresher(adapter.invocationContext(t.Context()), nil, nil)
 	oldRefresher := daemonCacheRefresher
@@ -120,7 +121,7 @@ func TestCardDAVIdentityRefreshRunsWithCurrentCacheAndQueuesRepairOnFailure(t *t
 	after, err := query.ReadCacheSyncState(analyticsDir)
 	req.NoError(err)
 	checks.Equal(revision, after.IdentityRevision)
-	checks.False(cacheNeedsBuildForScheduledRefresh(t.Context(), dbPath, analyticsDir).NeedsBuild)
+	checks.False(cachebuild.NeedsBuildForScheduledRefresh(t.Context(), dbPath, analyticsDir).NeedsBuild)
 }
 
 func TestRefreshIdentityDatasetsDoesNotQueueRecoveryOnCanceledContext(t *testing.T) {

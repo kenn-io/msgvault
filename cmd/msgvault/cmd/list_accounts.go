@@ -53,7 +53,7 @@ func listHTTPAccounts(cmd *cobra.Command) error {
 	}
 	if !invocationBoolFlag(cmd.Flags(), flagIncludeRetired) {
 		accounts = slices.DeleteFunc(accounts, func(a daemonclient.CLIAccount) bool {
-			return a.MergedIntoSourceID != 0
+			return a.Retired
 		})
 	}
 	return outputAccountStats(daemonAccountsToStats(accounts))
@@ -81,6 +81,7 @@ func daemonAccountsToStats(accounts []daemonclient.CLIAccount) []accountStats {
 			Identifier:         account.Identifier,
 			Alias:              account.Alias,
 			HistoryOnly:        account.HistoryOnly,
+			Retired:            account.Retired,
 			ReanchorRequired:   account.ReanchorRequired,
 			MergedIntoSourceID: account.MergedIntoSourceID,
 			Email:              account.Email,
@@ -103,7 +104,7 @@ func outputAccountsTable(stats []accountStats) {
 		names = make(map[int64]string, len(stats))
 		label := func(s string) string { return strings.TrimSpace(textutil.SanitizeTerminal(s)) }
 		for _, s := range stats {
-			names[s.ID] = cmp.Or(label(s.DisplayName), label(s.Email), label(s.Identifier))
+			names[s.ID] = cmp.Or(label(s.DisplayName), label(s.Email))
 		}
 	}
 	for _, s := range stats {
@@ -166,6 +167,7 @@ type accountStats struct {
 	Identifier         string
 	Alias              string
 	HistoryOnly        bool
+	Retired            bool
 	ReanchorRequired   bool
 	MergedIntoSourceID int64
 	ID                 int64
@@ -186,11 +188,12 @@ func init() {
 const accountStateActive = "active"
 
 func accountState(s accountStats, names map[int64]string) string {
-	if id := s.MergedIntoSourceID; id != 0 {
+	if s.Retired {
+		id := s.MergedIntoSourceID
 		if name := names[id]; name != "" {
 			return fmt.Sprintf("retired (merged into %s, ID %d)", name, id)
 		}
-		return fmt.Sprintf("retired (merged into ID %d)", id)
+		return "retired"
 	}
 	state := accountStateActive
 	if s.HistoryOnly {

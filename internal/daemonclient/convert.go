@@ -514,6 +514,7 @@ func cliAccountsFromGenerated(resp *generated.ListCLIAccountsResponse) []CLIAcco
 	for i, account := range resp.Accounts {
 		out[i] = CLIAccount{
 			ID:         account.ID,
+			Retired:    account.Retired,
 			Identifier: account.Identifier, Alias: stringValue(account.Alias), HistoryOnly: account.HistoryOnly, ReanchorRequired: account.ReanchorRequired, MergedIntoSourceID: account.MergedIntoSourceID,
 			Email:              account.Email,
 			Type:               account.Type,

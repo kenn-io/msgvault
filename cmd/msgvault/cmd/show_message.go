@@ -150,7 +150,7 @@ func outputMessageText(w io.Writer, msg *query.MessageDetail) error {
 	_, _ = fmt.Fprintf(output, "Subject: %s\n", msg.Subject)
 
 	// Date
-	_, _ = fmt.Fprintf(output, "Date:    %s\n", msg.SentAt.Format(time.RFC1123))
+	_, _ = fmt.Fprintf(output, "Date:    %s\n", textutil.FormatMessageDate(msg.SentAt, time.RFC1123))
 
 	// Size
 	_, _ = fmt.Fprintf(output, "Size:    %s\n", formatSize(msg.SizeEstimate))
@@ -240,7 +240,7 @@ func messageJSONValue(msg *query.MessageDetail) map[string]any {
 		"source_conversation_id": msg.SourceConversationID,
 		"subject":                msg.Subject,
 		"snippet":                msg.Snippet,
-		"sent_at":                msg.SentAt.Format(time.RFC3339),
+		"sent_at":                msg.SentAt.Format(time.RFC3339Nano),
 		"size_estimate":          msg.SizeEstimate,
 		"has_attachments":        msg.HasAttachments,
 		"from":                   fromAddrs,
@@ -254,6 +254,9 @@ func messageJSONValue(msg *query.MessageDetail) map[string]any {
 		"hidden_text_present":    msg.HiddenTextPresent,
 	}
 
+	if msg.MessageType != "" {
+		output["message_type"] = msg.MessageType
+	}
 	if msg.SenderAuth != nil {
 		output["sender_auth"] = msg.SenderAuth
 	}

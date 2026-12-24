@@ -90,7 +90,6 @@
     const pendingCounts: { id: number; email: string; count: number }[] = [];
     const all = new Map<string, Option>();
     const read = accounts.flatMap((account) => {
-      if (account.merged_into_source_id) return [];
       const children = account.virtual_accounts ?? [];
       const count = children.reduce((total, child) => total + (child.pending_count ?? 0), 0);
       if (count > 0) pendingCounts.push({ id: account.id, email: account.email, count });

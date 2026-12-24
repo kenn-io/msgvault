@@ -586,7 +586,13 @@ func TestCardDAVParticipantBindingCandidateOwnership(t *testing.T) {
 				st, account, book := newCardDAVResourceStore(t)
 				a, err := st.EnsureParticipant("alex@example.test", "Alex Example", "example.test")
 				require.NoError(err)
+				other, err := st.EnsureParticipant("work@example.test", "Alex Example", "example.test")
+				require.NoError(err)
+				_, err = st.LinkParticipants(a, other)
+				require.NoError(err)
 				person, _, err := st.CreatePersonFromParticipant(a)
+				require.NoError(err)
+				_, err = st.UnlinkParticipants(a, other)
 				require.NoError(err)
 				b, err := st.EnsureParticipant("alias@example.test", "Alex Example", "example.test")
 				require.NoError(err)
@@ -614,11 +620,15 @@ func TestCardDAVParticipantBindingCandidateOwnership(t *testing.T) {
 				require.NoError(err)
 				if actor == "system" {
 					assert.Equal(1, result.ParticipantsUnbound)
-					assert.Equal([]int64{a}, bindingCardPerson(t, st, book, card.Href).ParticipantIDs)
+					assert.True(linkedPair(t, st, a, b))
+					assert.ElementsMatch([]int64{a, other}, bindingCardPerson(t, st, book, card.Href).ParticipantIDs)
 				} else {
 					assert.Zero(result.ParticipantsUnbound)
-					assert.ElementsMatch([]int64{a, b}, bindingCardPerson(t, st, book, card.Href).ParticipantIDs)
+					assert.ElementsMatch([]int64{a, b, other}, bindingCardPerson(t, st, book, card.Href).ParticipantIDs)
 				}
+				shared, err := st.ProfilePeersContext(t.Context(), []int64{b})
+				require.NoError(err)
+				assert.Equal([]int64{other}, shared[b], "the linked alias represents a profile shared with the work address")
 			})
 		}
 	})
@@ -1289,7 +1299,7 @@ func TestCardDAVParticipantBindingIndirectCandidateAfterUndo(t *testing.T) {
 	assert.Greater(identityAfter, identityBefore)
 	var links int
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM participant_links`).Scan(&links))
-	assert.Equal(2, links)
+	assert.Equal(3, links)
 	var lineage int
 	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM person_merge_participants WHERE merge_id = ? AND participant_id IN (?, ?)`), merged.Merge.ID, b, c).Scan(&lineage))
 	assert.Equal(2, lineage)

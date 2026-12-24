@@ -296,6 +296,7 @@ type CLIAccount struct {
 	Alias              string     `json:"alias"`
 	HistoryOnly        bool       `json:"history_only"`
 	ReanchorRequired   bool       `json:"reanchor_required"`
+	Retired            bool       `json:"retired"`
 	MergedIntoSourceID int64      `json:"merged_into_source_id"`
 	ID                 int64      `json:"id"`
 	Email              string     `json:"email"`

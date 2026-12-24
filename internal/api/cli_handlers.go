@@ -879,6 +879,7 @@ type cliAccountResponse struct {
 	Alias              string                 `json:"alias"`
 	HistoryOnly        bool                   `json:"history_only"`
 	ReanchorRequired   bool                   `json:"reanchor_required"`
+	Retired            bool                   `json:"retired"`
 	MergedIntoSourceID int64                  `json:"merged_into_source_id"`
 }
 
@@ -2920,6 +2921,7 @@ func (s *Server) handleCLIAccounts(w http.ResponseWriter, r *http.Request) {
 func newCLIAccountResponse(src *store.Source, count, sourceDeleted int64) cliAccountResponse {
 	account := cliAccountResponse{
 		Identifier: src.Identifier, Alias: src.Alias, HistoryOnly: src.HistoryOnly,
+		Retired:          src.MergedIntoSourceID != 0,
 		ReanchorRequired: src.ReanchorRequired, MergedIntoSourceID: src.MergedIntoSourceID,
 		ID:                 src.ID,
 		Email:              src.Identifier,

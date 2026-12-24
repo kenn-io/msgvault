@@ -83,6 +83,7 @@ func TestListAccountsRetired(t *testing.T) {
 
 	table := run("list-accounts")
 	assert.NotContains(t, table, "old@example.com")
+	assert.NotContains(t, table, "restricted@example.com")
 	assert.Contains(t, table, "history@example.com")
 	assert.Contains(t, table, "history-only")
 
@@ -93,9 +94,10 @@ func TestListAccountsRetired(t *testing.T) {
 	assert.True(t, accounts[2].HistoryOnly)
 
 	table = run("account", "list", "--include-retired")
+	assert.Regexp(t, `(?m)^11\s+restricted@example\.com\s+.*\sretired$`, table)
 	assert.Regexp(t, `(?m)^9\s+old@example\.com\s+.*retired.*Alice.*7`, table)
 	require.NoError(t, json.Unmarshal([]byte(run("list-accounts", "--json", "--include-retired")), &accounts))
-	require.Len(t, accounts, 4)
+	require.Len(t, accounts, 5)
 	assert.Equal(t, int64(7), accounts[2].MergedIntoSourceID)
 	assert.True(t, accounts[2].HistoryOnly)
 }
@@ -103,7 +105,7 @@ func TestListAccountsRetired(t *testing.T) {
 func TestListAccountsRetiredFallsBackToSuccessorEmail(t *testing.T) {
 	done := captureStdout(t)
 	outputAccountsTable([]accountStats{
-		{ID: 6, Email: "old@example.com", MergedIntoSourceID: 7},
+		{ID: 6, Email: "old@example.com", Retired: true, MergedIntoSourceID: 7},
 		{ID: 7, Email: "current@example.com", DisplayName: "\x1b[0m"},
 	})
 	assert.Contains(t, done(), "retired (merged into current@example.com, ID 7)")
@@ -144,12 +146,20 @@ func accountsHTTPDaemon(t *testing.T) (*httptest.Server, *atomic.Int32) {
 				"email": "old@example.com",
 				"type": "gmail",
 				"history_only": true,
+				"retired": true,
 				"merged_into_source_id": 7
 			}, {
 				"id": 10,
 				"email": "history@example.com",
 				"type": "beeper",
 				"history_only": true,
+				"merged_into_source_id": 0
+			}, {
+				"id": 11,
+				"email": "restricted@example.com",
+				"type": "beeper",
+				"history_only": true,
+				"retired": true,
 				"merged_into_source_id": 0
 			}]
 		}`))

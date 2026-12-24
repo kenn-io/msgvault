@@ -728,7 +728,7 @@ func messageDetailFromQuery(qMsg *query.MessageDetail) MessageDetail {
 		To:                toAddrs,
 		Cc:                ccAddrs,
 		Bcc:               bccAddrs,
-		SentAt:            qMsg.SentAt.UTC().Format(time.RFC3339),
+		SentAt:            qMsg.SentAt.UTC().Format(time.RFC3339Nano),
 		DeletedAt:         formatDeletedAt(qMsg.DeletedAt),
 		Snippet:           qMsg.Snippet,
 		Labels:            labels,
@@ -768,7 +768,7 @@ func toMessageSummary(m APIMessage) MessageSummary {
 		To:                to,
 		Cc:                m.Cc,
 		Bcc:               m.Bcc,
-		SentAt:            m.SentAt.UTC().Format(time.RFC3339),
+		SentAt:            m.SentAt.UTC().Format(time.RFC3339Nano),
 		DeletedAt:         formatDeletedAt(m.DeletedAt),
 		Snippet:           m.Snippet,
 		Labels:            labels,
@@ -2995,9 +2995,11 @@ func (s *Server) handleSQLQuery(w http.ResponseWriter, r *http.Request, archiveO
 			return
 		}
 		if errors.Is(err, ErrSQLQueryEngineUnavailable) {
-			writeError(w, http.StatusServiceUnavailable,
-				"engine_unavailable",
-				ErrSQLQueryEngineUnavailable.Error())
+			message := ErrSQLQueryEngineUnavailable.Error()
+			if s.analyticsModeForContext(r.Context()) == AnalyticsModePostgres {
+				message = "SQL queries require a SQLite archive; this archive uses PostgreSQL"
+			}
+			writeError(w, http.StatusServiceUnavailable, "engine_unavailable", message)
 			return
 		}
 		if s.writeIfContextError(w, err) {
@@ -3747,7 +3749,7 @@ func toMessageSummaryFromQuery(m query.MessageSummary) MessageSummary {
 		To:                formatQueryAddresses(m.To),
 		Cc:                formatQueryAddresses(m.Cc),
 		Bcc:               formatQueryAddresses(m.Bcc),
-		SentAt:            m.SentAt.UTC().Format(time.RFC3339),
+		SentAt:            m.SentAt.UTC().Format(time.RFC3339Nano),
 		DeletedAt:         formatDeletedAt(m.DeletedAt),
 		Snippet:           m.Snippet,
 		Labels:            labels,

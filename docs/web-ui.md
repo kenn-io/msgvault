@@ -664,7 +664,7 @@ sign-in, Paused, Queued, Cancelled, or Never synced. Contacts accounts appear in
 group. Sources stays usable while contacts status loads, and contacts-only runs
 keep polling.
 
-The Sources table and Account picker hide sources retired by a merge.
+The Sources table hides sources retired by a merge.
 Unmerged history-only sources stay visible. To inspect merge history, run
 [`msgvault account list --include-retired`](cli-reference.md#list-accounts).
 
@@ -797,7 +797,7 @@ Select a run to inspect its timestamps, counters, error, related status, and
 advertised actions, then select **All runs** to return to the list. Related
 status opens Sources, Contacts settings, or live visual index counts. **Start
 CardDAV sync**, **Build visual index**, and **Resume visual index** appear only
-when the daemon advertises them. Sources keeps **Sync now** and opens filtered
+when the daemon advertises them. With a hosted provider, Past runs warns that building the visual index sends it attachments and, for Voyage, part of the message text. Sources keeps **Sync now** and opens filtered
 history through **Sync history**, while Contacts settings opens filtered
 history through **View CardDAV operations**.
 
@@ -884,7 +884,7 @@ Settings opens on **Overview**, showing status and setup or build actions for
 background features. The **Settings** heading sits in the category rail, with
 **Refresh feature status** beside the **Overview** heading to update status
 after background work changes. **Build index** appears when the daemon offers
-it and asks for confirmation before starting a full rebuild.
+it and asks for confirmation before building.
 
 Settings is organized into eight categories: **Overview**, **Appearance**,
 **Search by meaning**, **People**, **Connections**, **Contacts**, **Sources**,
