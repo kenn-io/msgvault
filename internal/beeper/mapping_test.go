@@ -88,9 +88,12 @@ func TestBodyTextHTML(t *testing.T) {
 		want string
 	}{
 		{
+			"typed lines", "<b>one</b>\ntwo", "one\ntwo",
+		},
+		{
 			"matrix formatted message with mention link",
 			`<p><a href="https://matrix.to/#/@bob:beeper.com" rel="noopener noreferrer" target="_blank">@bob</a>, good to know.</p>`,
-			"@bob, good to know.",
+			"@bob (https://matrix.to/#/@bob:beeper.com), good to know.",
 		},
 		{
 			"matrix reply fallback is excluded",

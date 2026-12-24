@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -114,6 +115,12 @@ func TestLoopConversationWalksNewestFirstAcrossPages(t *testing.T) {
 	labels := f.EnsureLabels(map[string]string{"DRAFT": "Draft"}, "system")
 	requirements.NoError(f.Store.LinkMessageLabel(t.Context(), draft, labels["DRAFT"]))
 
+	older := make([]int64, 16)
+	for i := len(older) - 1; i >= 0; i-- {
+		// Messages 20 and 21 share a timestamp across the page boundary.
+		sentAt := loopAgo(time.Duration(80+min(i, 14)) * time.Hour)
+		older[i] = f.PersistEmail(storetest.EmailSpec{From: loopAlex, To: []string{loopOwner}, Body: "Earlier update.", SentAt: sentAt})
+	}
 	var got []store.LoopMessage
 	var first, seen int
 	for conv, err := range f.Store.LoopConversationsContext(t.Context(), store.LoopQuery{ConversationID: conversationOf(t, f, in)}) {
@@ -126,9 +133,13 @@ func TestLoopConversationWalksNewestFirstAcrossPages(t *testing.T) {
 		}
 	}
 	requirements.Equal(1, seen)
-	assertions.Equal(4, first, "the conversation comes with its newest four")
-	requirements.Len(got, 5, "locally deleted messages and a draft stay out; upstream-deleted questions and answers remain")
-	assertions.Equal([]int64{more, between, tie, out, in}, []int64{got[0].ID, got[1].ID, got[2].ID, got[3].ID, got[4].ID}, "newest first across the page boundary, ties by ID")
+	assertions.Equal(20, first)
+	requirements.Len(got, 21, "locally deleted messages and a draft stay out; upstream-deleted questions and answers remain")
+	var ids []int64
+	for _, m := range got {
+		ids = append(ids, m.ID)
+	}
+	assertions.Equal(append([]int64{more, between, tie, out, in}, older...), ids, "newest first across the page boundary, ties by ID")
 	assertions.Equal(store.DirectionObserved, got[1].Direction, "mail between two other people")
 	assertions.Equal(store.DirectionOutbound, got[3].Direction)
 	assertions.Equal(store.DirectionInbound, got[4].Direction)
@@ -385,6 +396,22 @@ func TestLoopIgnoresAddressesLinkedToTheOwner(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestLoopDirectChatWalksPastFirstPage(t *testing.T) {
+	f := storetest.New(t)
+	ids := persistLoopDirectChat(t, f, "long-chat", make([]loopChatMessage, 9))
+	var got []int64
+	for conv, err := range f.Store.LoopConversationsContext(t.Context(), store.LoopQuery{ConversationID: conversationOf(t, f, ids[0])}) {
+		require.NoError(t, err)
+		assert.Len(t, conv.Messages, 4)
+		for m, err := range conv.Walk() {
+			require.NoError(t, err)
+			got = append(got, m.ID)
+		}
+	}
+	slices.Reverse(ids)
+	assert.Equal(t, ids, got)
 }
 
 func TestLoopDirectChatStopsAtSubstantiveBoundaryAcrossPages(t *testing.T) {

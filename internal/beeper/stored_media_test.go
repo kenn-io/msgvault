@@ -20,6 +20,7 @@ import (
 	"go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/packcatalog"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/whatsapp"
 )
@@ -985,7 +986,7 @@ func TestBeeperMediaSurvivesReanchorForRetainedAndUnprocessedAudio(t *testing.T)
 	_, err := imp.Import(ctx, ImportOptions{AccountID: "signal", AttachmentsDir: attDir})
 	require.NoError(err)
 
-	blobs, err := attachmentstore.New(store.NewPackCatalog(st), attDir)
+	blobs, err := attachmentstore.New(packcatalog.New(st), attDir)
 	require.NoError(err)
 	docbank := newFakeDocbank(t)
 	server := newTestDocbankServer(t, docbank)

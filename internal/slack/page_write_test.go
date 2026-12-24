@@ -26,6 +26,8 @@ func TestFailedPageRollsBackMessagesAndIdentity(t *testing.T) {
 	var before int64
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT sender_id FROM messages WHERE source_id = ? AND source_message_id = ?`), source.ID, "C01:100.000001").Scan(&before))
 	imp = NewImporter(st, nil, "T01")
+	// Keep the page in one transaction even when writes exceed the batch budget.
+	imp.now = func() time.Time { return tsBase }
 	imp.res.users["UA"] = User{ID: "UA", Profile: UserProfile{Email: "user@example.com"}}
 	added := Message{Type: "message", TS: "101.000001", Raw: []byte(`{"type":"message"}`)}
 	bad := Message{Type: "message", TS: "102.000001", Raw: []byte(`{"type":"message"}`), Files: []File{{ID: "F01", URLPrivate: "https://files.slack.com/files-pri/F01"}}}

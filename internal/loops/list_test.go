@@ -4,11 +4,14 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"iter"
 	"strconv"
 	"testing"
 	"time"
 
+	"github.com/gotd/td/bin"
+	"github.com/gotd/td/tg"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/loops"
@@ -783,6 +786,34 @@ func persistChatQuestion(t *testing.T, f *storetest.Fixture, provider, replyBody
 	return question, reply
 }
 
+func addChatQuestion(t *testing.T, f *storetest.Fixture, id, kind string, outgoing bool, metadata string) int64 {
+	t.Helper()
+	require := require.New(t)
+
+	require.NoError(f.Store.AddAccountIdentity(f.Source.ID, me, "manual"))
+	owner := f.EnsureParticipant(me, "", "example.com")
+	friend := f.EnsureParticipant(alex, "", "example.test")
+
+	chat, err := f.Store.EnsureConversationWithType(f.Source.ID, id, "direct_chat", id)
+	require.NoError(err)
+	require.NoError(f.Store.EnsureConversationParticipant(chat, owner, "member"))
+	require.NoError(f.Store.EnsureConversationParticipant(chat, friend, "member"))
+	sender := friend
+	if outgoing {
+		sender = owner
+	}
+	message, err := f.Store.PersistMessageContext(t.Context(), &store.MessagePersistData{
+		Message: &store.Message{
+			SourceID: f.Source.ID, ConversationID: chat, MessageType: kind, SourceMessageID: id,
+			SenderID: sql.NullInt64{Int64: sender, Valid: true}, SentAt: sql.NullTime{Time: ago(5 * day), Valid: true},
+		},
+		BodyText: sql.NullString{String: "Can you send me your bank details today?", Valid: true},
+		Metadata: &sql.NullString{String: metadata, Valid: true},
+	})
+	require.NoError(err)
+	return message
+}
+
 func TestListChatDoesNotReadMIMEOriginal(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
@@ -845,4 +876,31 @@ func TestListChatDeletionMarker(t *testing.T) {
 			assert.Equal(question, result.Loops[0].Anchor.ID)
 		})
 	}
+}
+
+func TestListPriorImportedTelegramHistory(t *testing.T) {
+	f := storetest.New(t)
+	id := addChatQuestion(t, f, "imported", "telegram", false, `{"forwarded_from":"Ann"}`)
+	msg := tg.Message{ID: 1, PeerID: &tg.PeerUser{UserID: 2}, Message: "Can you send me your bank details today?"}
+	msg.SetFwdFrom(tg.MessageFwdHeader{Imported: true, FromName: "Ann"})
+	var buf bin.Buffer
+	require.NoError(t, msg.Encode(&buf))
+	require.NoError(t, f.Store.UpsertMessageRawWithFormat(id, buf.Raw(), fmt.Sprintf("telegram_tl_layer_%d", tg.Layer)))
+
+	result := list(t, f, loops.Options{})
+	require.Len(t, result.Loops, 1)
+	assert.Equal(t, id, result.Loops[0].Anchor.ID)
+}
+
+func TestListIgnoresForwardedTelegramQuestions(t *testing.T) {
+	require := require.New(t)
+	f := storetest.New(t)
+	const forwarded = `{"forwarded_from":"Channel"}`
+	addChatQuestion(t, f, "incoming", "telegram", false, forwarded)
+	addChatQuestion(t, f, "outgoing", "telegram", true, forwarded)
+	direct := addChatQuestion(t, f, "direct", "telegram", false, "{}")
+
+	result := list(t, f, loops.Options{})
+	require.Len(result.Loops, 1)
+	assert.Equal(t, direct, result.Loops[0].Anchor.ID)
 }
