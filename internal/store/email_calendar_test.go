@@ -895,29 +895,3 @@ func TestEmailCalendarRetimedSeries(t *testing.T) {
 		})
 	}
 }
-
-func TestEmailCalendarRestoredSeriesDeliveryOrder(t *testing.T) {
-	series := "DTSTART:20270302T120000Z\r\nDURATION:PT1H\r\nRRULE:FREQ=WEEKLY;COUNT=3"
-	mail := []string{
-		series + "\r\nDTSTAMP:20270201T120000Z",
-		"RECURRENCE-ID:20270309T120000Z\r\nDTSTART:20270310T120000Z\r\nDURATION:PT1H\r\nDTSTAMP:20270202T120000Z",
-		strings.Replace(series, "T120000Z", "T150000Z", 1) + "\r\nSEQUENCE:2\r\nDTSTAMP:20270203T120000Z",
-		series + "\r\nSEQUENCE:3\r\nDTSTAMP:20270204T120000Z",
-	}
-	for name, order := range map[string][]int{"oldest first": {0, 1, 2, 3}, "newest first": {3, 2, 1, 0}} {
-		t.Run(name, func(t *testing.T) {
-			st := newRFC822IDBackfillBackendStore(t)
-			for _, i := range order {
-				persistInviteEmail(t, st, strconv.Itoa(i), inviteEmail(emailCalendarDocument(mail[i])))
-			}
-			start := time.Date(2027, 3, 1, 0, 0, 0, 0, time.UTC)
-			page, err := st.ListCalendarOccurrencesContext(t.Context(), start, start.AddDate(0, 1, 0))
-			require.NoError(t, err)
-			var days []int
-			for _, occurrence := range page.Occurrences {
-				days = append(days, occurrence.Start.UTC().Day())
-			}
-			assert.Equal(t, []int{2, 9, 16}, days)
-		})
-	}
-}

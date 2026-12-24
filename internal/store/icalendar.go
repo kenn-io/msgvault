@@ -264,8 +264,15 @@ func (s *Store) persistICalendarWith(ctx context.Context, tx *loggedTx, sourceID
 			families[familyKey] = true
 		}
 		apply := !exists || item.current || icsRevisionNewer(item.component, old)
-		if err := s.writeICSRevision(ctx, tx, sourceID, sourceMessageID, familyKey, id, exists, apply, old, item); err != nil {
-			return err
+		if apply && exists && e.Status == SyncStatusCancelled && !item.current {
+			old.Sequence, old.Stamp, old.Status = item.meta.Sequence, item.meta.Stamp, SyncStatusCancelled
+			if err := s.setICSMetadataWith(ctx, tx, id, old); err != nil {
+				return err
+			}
+		} else if apply {
+			if err := s.persistICSDetailsWith(ctx, tx, sourceID, sourceMessageID, familyKey, item); err != nil {
+				return err
+			}
 		}
 		if apply {
 			if exists {
@@ -336,8 +343,13 @@ func (s *Store) reconcileEmailSeries(ctx context.Context, tx *loggedTx, sourceID
 	for _, edit := range edits {
 		meta := edit.item.meta
 		// Only a new revision of the edit can restore a superseded move.
-		if meta.Superseded || !icsEditDropped(ctx, *series, edit.item) {
+		if meta.Superseded || meta.Stamp.IsZero() || !series.meta.Stamp.After(meta.Stamp) {
 			continue
+		}
+		if series.component.Event.Kind == calendarSeriesKind {
+			if generated, known := calendarSeriesGenerates(ctx, *series, edit.item); !known || generated {
+				continue
+			}
 		}
 		meta.Superseded = true
 		if err := s.setICSMetadataWith(ctx, tx, edit.id, meta); err != nil {
@@ -346,57 +358,6 @@ func (s *Store) reconcileEmailSeries(ctx context.Context, tx *loggedTx, sourceID
 		summary.Changed++
 	}
 	return ctx.Err()
-}
-
-// writeICSRevision stores an accepted revision. An outdated one only adds its
-// timing to the retained event.
-func (s *Store) writeICSRevision(ctx context.Context, tx *loggedTx, sourceID int64, sourceMessageID, familyKey string, id int64, exists, apply bool, old calevent.ICSMetadata, item PreparedICS) error {
-	added := addICSSchedule(&old, item)
-	switch {
-	case !apply && !added:
-		return nil
-	case apply && exists && item.component.Event.Status == SyncStatusCancelled && !item.current:
-		old.Sequence, old.Stamp, old.Status = item.meta.Sequence, item.meta.Stamp, SyncStatusCancelled
-	case apply:
-		item.meta.Schedules = old.Schedules
-		return s.persistICSDetailsWith(ctx, tx, sourceID, sourceMessageID, familyKey, item)
-	}
-	return s.setICSMetadataWith(ctx, tx, id, old)
-}
-
-// addICSSchedule records the timing of an emailed event revision and reports
-// whether it was new.
-func addICSSchedule(meta *calevent.ICSMetadata, item PreparedICS) bool {
-	c := item.component
-	if !item.fromEmail || c.Event.Kind == calendarExceptionKind || c.Event.Status == SyncStatusCancelled || c.Stamp.IsZero() {
-		return false
-	}
-	if slices.ContainsFunc(meta.Schedules, func(r calevent.ICSSchedule) bool {
-		return r.Sequence == c.Sequence && r.Stamp.Equal(c.Stamp)
-	}) {
-		return false
-	}
-	event := c.Event
-	event.Attendees = nil
-	meta.Schedules = append(meta.Schedules, calevent.ICSSchedule{Sequence: c.Sequence, Stamp: c.Stamp, Event: event})
-	return true
-}
-
-// icsEditDropped reports whether any series revision stamped after the edit no
-// longer generates its occurrence. Outdated revisions count too, so delivery
-// order does not change the result.
-func icsEditDropped(ctx context.Context, series, edit PreparedICS) bool {
-	latest := calevent.ICSSchedule{Stamp: series.meta.Stamp, Event: series.component.Event}
-	return !edit.meta.Stamp.IsZero() && slices.ContainsFunc(append(series.meta.Schedules, latest), func(r calevent.ICSSchedule) bool {
-		if !r.Stamp.After(edit.meta.Stamp) {
-			return false
-		}
-		if r.Event.Kind != calendarSeriesKind {
-			return true
-		}
-		generated, known := calendarSeriesGenerates(ctx, PreparedICS{component: calevent.ICSComponent{Event: r.Event}}, edit)
-		return known && !generated
-	})
 }
 
 const icsFamilyQuery = `SELECT COALESCE(

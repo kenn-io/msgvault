@@ -53,16 +53,6 @@ type ICSMetadata struct {
 	// keeping its series, or that a later emailed series update left without
 	// its occurrence. It stays archived but overrides nothing.
 	Superseded bool `json:"superseded,omitzero"`
-	// Schedules lists when each emailed revision of an event met, including
-	// revisions that were already outdated when they arrived.
-	Schedules []ICSSchedule `json:"schedules,omitempty"`
-}
-
-// ICSSchedule is the timing of one revision.
-type ICSSchedule struct {
-	Sequence int64     `json:"sequence"`
-	Stamp    time.Time `json:"stamp"`
-	Event    Event     `json:"event"`
 }
 
 type ICSComponent struct {
