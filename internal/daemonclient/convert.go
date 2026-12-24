@@ -1070,7 +1070,7 @@ func (c *Client) conversationsFromGenerated(ctx context.Context, rows []generate
 		msg := queryMessageSummaryFromGenerated(row.Message)
 		msg.WebURL = c.messageWebURL(ctx, msg.ID)
 		hits[i] = query.ConversationHit{
-			MessageSummary: msg, NewestMatchAt: row.NewestMatchAt,
+			MessageSummary: msg, NewestAt: row.NewestAt,
 			MessageCount: row.MessageCount, Participants: row.Participants,
 		}
 	}

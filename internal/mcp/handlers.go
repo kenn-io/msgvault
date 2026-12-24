@@ -760,9 +760,9 @@ type searchMessageItem struct {
 // Only the two keyword tools advertise the optional grouping fields. Keep
 // the legacy and semantic schemas on their original message item types.
 type conversationFields struct {
-	NewestMatchAt string   `json:"newest_match_at,omitzero"`
-	MessageCount  int64    `json:"message_count,omitzero"`
-	Participants  []string `json:"participants,omitzero"`
+	NewestAt     string   `json:"newest_at,omitzero"`
+	MessageCount int64    `json:"message_count,omitzero"`
+	Participants []string `json:"participants,omitzero"`
 }
 
 type metadataItem struct {
@@ -955,7 +955,7 @@ func (h *handlers) searchMessageBodies(ctx context.Context, req toolRequest) (*t
 			hit := result.Conversations[i]
 			item.MessageSummary = hit.MessageSummary
 			// An undated group still has a timestamp, unlike an ungrouped row.
-			item.NewestMatchAt = hit.NewestMatchAt.Format(time.RFC3339Nano)
+			item.NewestAt = hit.NewestAt.Format(time.RFC3339Nano)
 			item.MessageCount, item.Participants = hit.MessageCount, hit.Participants
 		} else {
 			item.MessageSummary = result.Messages[i]

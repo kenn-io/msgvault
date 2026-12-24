@@ -6,7 +6,7 @@ import type { CLIQueryMessageSummary } from "./cLIQueryMessageSummary";
 export interface ConversationHit {
   message: CLIQueryMessageSummary;
   message_count: number;
-  newest_match_at: string;
+  newest_at: string;
   participants: string[];
   [key: string]: unknown;
 }

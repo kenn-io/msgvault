@@ -15,14 +15,14 @@ import (
 	"go.kenn.io/msgvault/internal/store"
 )
 
-// ConversationHit represents the best-ranked match. Counts and participants
+// ConversationHit represents the best-ranked match. Dates, counts, and participants
 // cover every visible message in the conversation.
 type ConversationHit struct {
 	MessageSummary
 
-	NewestMatchAt time.Time `json:"newest_match_at"`
-	MessageCount  int64     `json:"message_count"`
-	Participants  []string  `json:"participants"`
+	NewestAt     time.Time `json:"newest_at"`
+	MessageCount int64     `json:"message_count"`
+	Participants []string  `json:"participants"`
 }
 
 var ErrConversationSearchUnavailable = errors.New("conversation search requires a direct SQL engine")
@@ -135,11 +135,11 @@ func (e *SQLiteEngine) conversationSearchSQL(join, where, rank, visibility strin
 		), members AS (
 			SELECT page.*, m.id AS message_id, m.sender_id, m.is_from_me,
 				COUNT(*) OVER (PARTITION BY page.cid) AS n,
-				ROW_NUMBER() OVER (PARTITION BY page.cid ORDER BY %s DESC NULLS LAST, m.id DESC) AS rn
-			FROM page JOIN messages m ON m.conversation_id = page.cid
-			WHERE %s
+				ROW_NUMBER() OVER chronology AS rn, FIRST_VALUE(m.id) OVER chronology AS newest_id
+			FROM page JOIN messages m ON m.conversation_id = page.cid WHERE %s
+			WINDOW chronology AS (PARTITION BY page.cid ORDER BY %s DESC NULLS LAST, m.id DESC)
 		), occurrences AS (
-			SELECT page.id, page.instant, page.rep, page.n, page.more, page.rn, roles.priority,
+			SELECT page.id, page.newest_id, page.instant, page.rep, page.n, page.more, page.rn, roles.priority,
 				CASE WHEN roles.kind = 'from' AND page.is_from_me THEN 1 ELSE 0 END AS sent_by_me,
 				COALESCE(mr.participant_id, page.sender_id) AS participant_id,
 				CASE WHEN roles.kind = 'from' AND mr.is_relayed THEN COALESCE(TRIM(mr.email_address), '') END AS relay_address,
@@ -150,18 +150,18 @@ func (e *SQLiteEngine) conversationSearchSQL(join, where, rank, visibility strin
 			LEFT JOIN message_recipients mr ON mr.message_id = page.message_id AND mr.recipient_type = roles.kind
 			WHERE roles.kind = 'from' OR mr.participant_id IS NOT NULL
 		), actors AS (
-			SELECT id, instant, rep, n, more, participant_id, relay_address,
+			SELECT id, newest_id, instant, rep, n, more, participant_id, relay_address,
 				MIN(occurrence_address) AS occurrence_address, MIN(occurrence_name) AS occurrence_name,
 				MAX(sent_by_me) AS sent_by_me, MIN(rn) AS first_seen, MIN(priority) AS priority
-			FROM occurrences GROUP BY id, instant, rep, n, more, participant_id, relay_address
+			FROM occurrences GROUP BY id, newest_id, instant, rep, n, more, participant_id, relay_address
 		)
 		SELECT a.rep, a.n, a.more, newest.sent_at,
 			CASE WHEN a.relay_address IS NOT NULL THEN COALESCE(NULLIF(a.relay_address, ''), a.occurrence_name, '')
 				ELSE COALESCE(a.occurrence_address, NULLIF(%s, ''), NULLIF(%s, ''), a.occurrence_name, '') END
-		FROM actors a JOIN messages newest ON newest.id = a.id
+		FROM actors a JOIN messages newest ON newest.id = a.newest_id
 		LEFT JOIN participants p ON p.id = a.participant_id
 		ORDER BY a.instant DESC NULLS LAST, a.id DESC, a.sent_by_me, a.first_seen, a.priority, a.participant_id, a.relay_address`,
-		instant, rank, join, where, representative, instant, visibility,
+		instant, rank, join, where, representative, visibility, instant,
 		store.FullParticipantValueWhere("mr.participant_id", "'email'", "mr.email_address"),
 		store.FullParticipantNameWhere("mr.participant_id", "mr.display_name"),
 		eligibleParticipantEmailExpr("p"), eligibleParticipantNameExpr("p"))
@@ -194,7 +194,7 @@ func (e *SQLiteEngine) searchConversations(ctx context.Context, conditions []str
 		if _, ok := byID[id]; !ok {
 			byID[id] = len(result.Conversations)
 			ids = append(ids, id)
-			hit := ConversationHit{NewestMatchAt: newest.Time, MessageCount: count, Participants: []string{}}
+			hit := ConversationHit{NewestAt: newest.Time, MessageCount: count, Participants: []string{}}
 			result.Conversations = append(result.Conversations, hit)
 		}
 		if strings.TrimSpace(label) != "" {

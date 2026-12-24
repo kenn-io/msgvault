@@ -41,17 +41,13 @@ func writeConversationSearchTableWidth(out io.Writer, hits []query.ConversationH
 	headers = append(headers, "SNIPPET")
 	rows := make([][]searchTableCell, 0, len(hits))
 	for i, hit := range hits {
-		date := "undated"
-		if !hit.NewestMatchAt.IsZero() {
-			date = hit.NewestMatchAt.Format("2006-01-02")
-		}
 		snippet := searchSnippetText(hit.MatchSnippet)
 		if snippet == "" {
 			snippet = searchSnippetText(hit.Snippet)
 		}
 		row := []searchTableCell{
 			{text: strconv.FormatInt(hit.ID, 10)},
-			{text: date},
+			{text: formatSummaryDate(hit.NewestAt)},
 			{text: normalizeSearchTableText(strings.Join(hit.Participants, ", "))},
 			{text: summaryTableText(hit.Subject, hit.ConversationTitle, hit.Snippet)},
 			{text: strconv.FormatInt(hit.MessageCount, 10)},

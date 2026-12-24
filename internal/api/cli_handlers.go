@@ -2608,12 +2608,12 @@ func (s *Server) handleCLISearch(w http.ResponseWriter, r *http.Request) {
 	}
 	if releaseSnapshot != nil {
 		releaseSnapshot()
+		r = r.WithContext(store.WithoutReadSnapshotContext(r.Context()))
 	}
+	resp.Results = results
 	if grouped != nil {
 		resp.Conversations = conversationHits(hits, results)
 		resp.Results = []query.MessageSummary{}
-	} else {
-		resp.Results = results
 	}
 	if !scoped && len(results) == 0 && offset == 0 && len(parsed.TextTerms) > 0 &&
 		len(parsed.AccountAddrs) == 0 && len(parsed.ReceivedAddrs) == 0 &&

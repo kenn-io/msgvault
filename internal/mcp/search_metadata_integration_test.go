@@ -366,7 +366,7 @@ func TestConversationSearchTools(t *testing.T) {
 						continue
 					}
 					if page.offset == 1 {
-						assert.Equal(t, "0001-01-01T00:00:00Z", result.Data[0].NewestMatchAt)
+						assert.Equal(t, "0001-01-01T00:00:00Z", result.Data[0].NewestAt)
 						continue
 					}
 					hit := result.Data[0]
@@ -375,7 +375,7 @@ func TestConversationSearchTools(t *testing.T) {
 					assert.Equal(t, want.SourceConversationID, hit.SourceConversationID)
 					assert.Equal(t, want.ID, hit.ID)
 					assert.Equal(t, want.Subject, hit.Subject)
-					assert.Equal(t, want.NewestMatchAt.Format(time.RFC3339Nano), hit.NewestMatchAt)
+					assert.Equal(t, want.NewestAt.Format(time.RFC3339Nano), hit.NewestAt)
 					assert.Equal(t, want.SentAt.UTC(), hit.SentAt.UTC())
 					if name == ToolSearchMessageBodies {
 						require.NotEmpty(t, want.BodyContextSnippets)

@@ -9730,6 +9730,19 @@ func TestCLISearchSnippetPrefersProse(t *testing.T) {
 	}
 }
 
+type hybridHintBackend struct {
+	fakeVectorBackend
+	db *sql.DB
+}
+
+func (b *hybridHintBackend) ActiveGeneration(ctx context.Context) (vector.Generation, error) {
+	var one int
+	if err := store.ReadDBContext(ctx, b.db).QueryRowContext(ctx, "SELECT 1").Scan(&one); err != nil {
+		return vector.Generation{}, err
+	}
+	return b.fakeVectorBackend.ActiveGeneration(ctx)
+}
+
 type hybridHintEngine struct {
 	querytest.MockEngine
 }
@@ -9759,7 +9772,8 @@ func TestCLISearchHybridHintAvailability(t *testing.T) {
 		{name: "scoped index with matching type", q: "intent message_type:sms", active: true, scoped: true, want: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			backend := &fakeVectorBackend{}
+			f := storetest.New(t)
+			backend := &hybridHintBackend{db: f.Store.DB()}
 			vectorCfg := vector.Config{}
 			if tc.scoped {
 				vectorCfg.Embed.Scope.MessageTypes = []string{"sms"}
@@ -9772,7 +9786,7 @@ func TestCLISearchHybridHintAvailability(t *testing.T) {
 				backend.active = &vector.Generation{ID: 1, State: vector.GenerationActive, Fingerprint: fingerprint}
 			}
 			engine := hybrid.NewEngine(backend, nil, stubEmbedder{}, hybrid.Config{})
-			srv := NewServerWithOptions(ServerOptions{Config: &config.Config{}, Store: &mockStore{}, Engine: &hybridHintEngine{}, HybridEngine: engine, Backend: backend, VectorCfg: vectorCfg, Logger: testLogger()})
+			srv := NewServerWithOptions(ServerOptions{Config: &config.Config{}, Store: f.Store, Engine: &hybridHintEngine{}, HybridEngine: engine, Backend: backend, VectorCfg: vectorCfg, Logger: testLogger()})
 			// Cleanup runs after t.Context() is canceled.
 			t.Cleanup(func() { require.NoError(t, srv.Shutdown(context.WithoutCancel(t.Context()))) })
 			path := "/api/v1/cli/search?q=" + url.QueryEscape(tc.q) + "&deletion_scope=" + tc.scope + "&offset=" + strconv.Itoa(tc.offset)

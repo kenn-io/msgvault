@@ -3751,7 +3751,7 @@ components:
         message_count:
           format: int64
           type: integer
-        newest_match_at:
+        newest_at:
           format: date-time
           type: string
         participants:
@@ -3760,7 +3760,7 @@ components:
           type: array
       required:
         - message
-        - newest_match_at
+        - newest_at
         - message_count
         - participants
       type: object

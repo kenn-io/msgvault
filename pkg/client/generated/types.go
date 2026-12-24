@@ -3502,10 +3502,10 @@ func (c ContextPassage) Validate() error {
 }
 
 type ConversationHit struct {
-	Message       CLIQueryMessageSummary `json:"message"`
-	MessageCount  int64                  `json:"message_count"`
-	NewestMatchAt time.Time              `json:"newest_match_at" validate:"required"`
-	Participants  []string               `json:"participants" validate:"required"`
+	Message      CLIQueryMessageSummary `json:"message"`
+	MessageCount int64                  `json:"message_count"`
+	NewestAt     time.Time              `json:"newest_at" validate:"required"`
+	Participants []string               `json:"participants" validate:"required"`
 }
 
 func (c ConversationHit) Validate() error {
@@ -3515,8 +3515,8 @@ func (c ConversationHit) Validate() error {
 			errors = errors.Append("Message", err)
 		}
 	}
-	if err := typesValidator.Var(c.NewestMatchAt, "required"); err != nil {
-		errors = errors.Append("NewestMatchAt", err)
+	if err := typesValidator.Var(c.NewestAt, "required"); err != nil {
+		errors = errors.Append("NewestAt", err)
 	}
 	if err := typesValidator.Var(c.Participants, "required"); err != nil {
 		errors = errors.Append("Participants", err)

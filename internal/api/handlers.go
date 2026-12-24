@@ -364,10 +364,10 @@ type GmailIDsResponse struct {
 
 // ConversationHit keeps all message-level fields on the same representative.
 type ConversationHit struct {
-	Message       query.MessageSummary `json:"message"`
-	NewestMatchAt time.Time            `json:"newest_match_at"`
-	MessageCount  int64                `json:"message_count"`
-	Participants  []string             `json:"participants"`
+	Message      query.MessageSummary `json:"message"`
+	NewestAt     time.Time            `json:"newest_at"`
+	MessageCount int64                `json:"message_count"`
+	Participants []string             `json:"participants"`
 }
 
 type DeepSearchResponse struct {
@@ -4905,7 +4905,7 @@ func representatives(hits []query.ConversationHit) []query.MessageSummary {
 func conversationHits(hits []query.ConversationHit, masked []query.MessageSummary) []ConversationHit {
 	rows := make([]ConversationHit, len(hits))
 	for i, hit := range hits {
-		rows[i] = ConversationHit{Message: masked[i], NewestMatchAt: hit.NewestMatchAt, MessageCount: hit.MessageCount, Participants: hit.Participants}
+		rows[i] = ConversationHit{Message: masked[i], NewestAt: hit.NewestAt, MessageCount: hit.MessageCount, Participants: hit.Participants}
 	}
 	return rows
 }

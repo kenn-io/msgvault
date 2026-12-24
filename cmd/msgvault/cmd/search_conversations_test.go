@@ -15,14 +15,14 @@ import (
 func conversationTestHits() []query.ConversationHit {
 	return []query.ConversationHit{
 		{
-			ID:            9001,
-			SentAt:        time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC),
-			Subject:       "Budget " + strings.Repeat("review ", 20),
-			Snippet:       "stored snippet",
-			MatchSnippet:  "Revised estimate " + strings.Repeat("details ", 30),
-			NewestMatchAt: time.Date(2026, 11, 12, 0, 0, 0, 0, time.UTC),
-			MessageCount:  4242,
-			Participants:  []string{"Alice " + strings.Repeat("Longname", 6), "Sam", "bob@example.com"},
+			ID:           9001,
+			SentAt:       time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC),
+			Subject:      "Budget " + strings.Repeat("review ", 20),
+			Snippet:      "stored snippet",
+			MatchSnippet: "Revised estimate " + strings.Repeat("details ", 30),
+			NewestAt:     time.Date(2026, 11, 12, 0, 0, 0, 0, time.UTC),
+			MessageCount: 4242,
+			Participants: []string{"Alice " + strings.Repeat("Longname", 6), "Sam", "bob@example.com"},
 		},
 		{
 			ID:           5,
@@ -52,7 +52,7 @@ func TestConversationSearchTable(t *testing.T) {
 	assertTableColumn(t, lines[0], "DATE", lines[2], "2026-11-12")
 	assertTableColumn(t, lines[0], "MESSAGES", lines[2], "4242")
 	assertTableColumn(t, lines[0], "STATE", lines[2], "SENT")
-	assertTableColumn(t, lines[0], "DATE", lines[3], "undated")
+	assertTableColumn(t, lines[0], "DATE", lines[3], "unknown")
 	assertTableColumn(t, lines[0], "SUBJECT", lines[3], "Lunch")
 	assertTableColumn(t, lines[0], "MESSAGES", lines[3], "31337")
 	assertTableColumn(t, lines[0], "STATE", lines[3], "DRAFT,TRASH")
