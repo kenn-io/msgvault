@@ -91,17 +91,12 @@ func mapMediaType(waMessageType int) string {
 	}
 }
 
-// isMediaType returns true if the WhatsApp message_type represents media.
-func isMediaType(waMessageType int) bool {
-	return mapMediaType(waMessageType) != ""
-}
-
 // isSkippedType returns true if the message type should be skipped during import.
 func isSkippedType(waMessageType int) bool {
 	switch waMessageType {
 	case 7: // system message
 		return true
-	case 10, 90: // missed call or call
+	case 10: // missed call
 		return true
 	case 15: // deleted message
 		return true

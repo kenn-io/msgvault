@@ -319,7 +319,7 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 
 				// Build and upsert the message.
 				msg := mapMessage(waMsg, mediaMap[waMsg.RowID].MediaCaption, conversationID, source.ID, senderID)
-				messageID, err := imp.store.UpsertMessageContext(ctx, &msg)
+				messageID, inserted, err := imp.store.UpsertMessageWithInsertStatusContext(ctx, &msg)
 				if err != nil {
 					summary.Errors++
 					imp.progress.OnError(fmt.Errorf("upsert message %s: %w", waMsg.KeyID, err))
@@ -376,9 +376,8 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 				}
 
 				// Handle media/attachments.
-				media, hasMedia := mediaMap[waMsg.RowID]
-				recount := hasMedia || isMediaType(waMsg.MessageType) || waMsg.MessageType == 4 || waMsg.MessageType == 5
-				if hasMedia {
+				recount := true
+				if media, ok := mediaMap[waMsg.RowID]; ok {
 					summary.AttachmentsFound++
 					write := mediaMetadata(waMsg.MessageType, media)
 					write.StoragePath, write.ContentHash, write.Size = imp.handleMediaFile(ctx, media, opts, summary)
@@ -386,7 +385,6 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 						summary.MediaCopied++
 					}
 					if write.ContentHash != "" {
-						recount = false
 						if write.StoragePath == "" && media.FileSize.Valid {
 							write.Size = media.FileSize.Int64
 						}
@@ -396,16 +394,12 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 						if media.FilePath.Valid {
 							write.Filename = filepath.Base(media.FilePath.String)
 						}
-						write.Role = store.AttachmentRoleStandalone
-						write.RoleSource = store.AttachmentRoleSourceImporterSemantics
-						if write.MediaType == "sticker" {
-							write.Role = store.AttachmentRoleSticker
-							write.RoleSource = store.AttachmentRoleSourceProviderExplicit
-						}
-						if err := imp.store.UpsertAttachmentRecordWithStats(ctx, messageID, write, true); err != nil {
+						updated, err := imp.storeMedia(ctx, messageID, write, inserted)
+						if err != nil {
 							summary.Errors++
 							imp.progress.OnError(fmt.Errorf("upsert attachment for message %s: %w", waMsg.KeyID, err))
 						}
+						recount = !updated
 					} else if err := imp.store.UpdateAttachmentMediaMetadataContext(ctx, messageID, write); err != nil {
 						summary.Errors++
 						imp.progress.OnError(fmt.Errorf("update attachment metadata for message %s: %w", waMsg.KeyID, err))
@@ -413,7 +407,7 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 				}
 
 				if recount {
-					if err := imp.store.RecomputeMessageAttachmentStatsContext(ctx, messageID); err != nil {
+					if err := imp.store.RepairMessageAttachmentStatsContext(ctx, messageID); err != nil {
 						summary.Errors++
 						imp.progress.OnError(fmt.Errorf("recompute attachment stats for message %s: %w", waMsg.KeyID, err))
 					}
@@ -632,8 +626,36 @@ func (imp *Importer) handleMediaFile(ctx context.Context, media waMedia, opts Im
 	return relStoragePath, contentHash, storedSize
 }
 
+// storeMedia reports whether the file and its message counts were written together.
+func (imp *Importer) storeMedia(ctx context.Context, messageID int64, write store.AttachmentWrite, inserted bool) (bool, error) {
+	if !inserted {
+		previous, err := imp.store.MessageAttachmentsByPartKeyContext(ctx, messageID, write.SourcePartKey)
+		if err != nil {
+			return false, err
+		}
+		if len(previous) == 1 && matchesMedia(previous[0], write) {
+			return false, nil
+		}
+	}
+	err := imp.store.UpsertAttachmentRecordWithStats(ctx, messageID, write, !inserted)
+	return err == nil, err
+}
+
+func matchesMedia(ref store.AttachmentRef, write store.AttachmentWrite) bool {
+	return ref.Filename == write.Filename && ref.MimeType == write.MIMEType &&
+		ref.StoragePath == write.StoragePath && ref.ContentHash == write.ContentHash && int64(ref.Size) == write.Size &&
+		ref.MediaType == write.MediaType && ref.Width == write.Width && ref.Height == write.Height &&
+		ref.DurationMS == write.DurationMS && ref.Role == write.Role && ref.RoleSource == write.RoleSource
+}
+
 func mediaMetadata(messageType int, media waMedia) store.AttachmentWrite {
 	write := store.AttachmentWrite{SourcePartKey: "whatsapp:media", MediaType: mapMediaType(messageType)}
+	write.Role = store.AttachmentRoleStandalone
+	write.RoleSource = store.AttachmentRoleSourceImporterSemantics
+	if write.MediaType == "sticker" {
+		write.Role = store.AttachmentRoleSticker
+		write.RoleSource = store.AttachmentRoleSourceProviderExplicit
+	}
 	if media.Width.Valid && media.Width.Int64 > 0 {
 		write.Width = media.Width.Int64
 	}

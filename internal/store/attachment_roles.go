@@ -228,19 +228,40 @@ func (s *Store) UpsertAttachmentRecordWithStats(
 	})
 }
 
-// UpdateAttachmentMediaMetadataContext repairs one stored occurrence without replacing its file.
+// UpdateAttachmentMediaMetadataContext repairs keyed and legacy media without replacing its file.
 func (s *Store) UpdateAttachmentMediaMetadataContext(
 	ctx context.Context,
 	messageID int64,
 	write AttachmentWrite,
 ) error {
-	return s.withSyncMessageWriteContext(ctx, messageID, func(q querier) error {
-		_, err := q.Exec(`
-			UPDATE attachments SET media_type = ?, width = ?, height = ?, duration_ms = ?
-			WHERE message_id = ? AND source_part_key = ?
-		`, nullIfEmpty(write.MediaType), nullIfZero(write.Width), nullIfZero(write.Height), nullIfZero(write.DurationMS), messageID, write.SourcePartKey)
-		return err
+	write = write.normalized()
+	return s.withSourceMaintenanceGateContext(ctx, func(tx *loggedTx) error {
+		q := boundQuerier{ctx: ctx, q: tx}
+		if err := s.requireSyncMessageSourceTx(q, messageID); err != nil {
+			return err
+		}
+		mediaType, width, height, duration := nullIfEmpty(write.MediaType), nullIfZero(write.Width), nullIfZero(write.Height), nullIfZero(write.DurationMS)
+		result, err := q.Exec(`
+			UPDATE attachments SET media_type = ?, width = ?, height = ?, duration_ms = ?,
+				attachment_role = ?, role_source = ?
+			WHERE message_id = ? AND (source_part_key = ? OR source_part_key IS NULL)
+			  AND (media_type IS DISTINCT FROM ? OR width IS DISTINCT FROM ? OR height IS DISTINCT FROM ?
+			       OR duration_ms IS DISTINCT FROM ? OR attachment_role IS DISTINCT FROM ? OR role_source IS DISTINCT FROM ?)
+		`, mediaType, width, height, duration, write.Role, write.RoleSource, messageID, write.SourcePartKey,
+			mediaType, width, height, duration, write.Role, write.RoleSource)
+		if err != nil {
+			return err
+		}
+		return s.invalidateChangedAttachments(ctx, tx, result)
 	})
+}
+
+func (s *Store) invalidateChangedAttachments(ctx context.Context, tx *loggedTx, result sql.Result) error {
+	n, err := result.RowsAffected()
+	if err != nil || n == 0 {
+		return err
+	}
+	return s.bumpDerivedDataRevisionContext(ctx, tx)
 }
 
 // DeleteLegacyHashlessAttachmentsContext removes obsolete unstored rows that

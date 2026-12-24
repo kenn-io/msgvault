@@ -158,7 +158,7 @@ func createStoredMediaFixture(t *testing.T) (string, ImportOptions) {
 		INSERT INTO message VALUES
 			(100, 10, 1, 'document-message', NULL, 1000, 9, NULL, 0, 0),
 			(101, 10, 1, 'sticker-message', NULL, 2000, 20, NULL, 0, 0),
-			(103, 10, 1, 'missing-media', NULL, 4000, 1, 'Receipt', 0, 0);
+			(103, 10, 1, 'missing-media', NULL, 4000, 90, 'Receipt', 0, 0);
 		INSERT INTO message_media VALUES
 			(100, 'application/pdf', 0, 'Media/WhatsApp Documents/report.pdf', NULL, NULL, NULL, 'Signed lease'),
 			(101, 'image/webp', 999, 'sticker.webp', 64, 48, NULL, NULL);
@@ -253,19 +253,26 @@ func TestImportClassifiesStoredMediaAttachments(t *testing.T) {
 
 	// Older imports left stored stickers unlabelled.
 	_, err = st.DB().ExecContext(t.Context(), `
-		UPDATE attachments SET media_type = ''
+		UPDATE attachments SET media_type = '', width = NULL, height = NULL, source_part_key = NULL,
+			attachment_role = 'standalone', role_source = 'importer_semantics'
 		WHERE filename = 'sticker.webp'`)
 	require.NoError(err)
-	// Older imports counted images even when no file was stored.
+	// Older imports counted type 90 messages even when no file was stored.
 	_, err = st.DB().ExecContext(t.Context(), `
 		UPDATE messages SET has_attachments = TRUE, attachment_count = 1
 		WHERE source_message_id = 'missing-media'`)
 	require.NoError(err)
 	_, err = imp.Import(t.Context(), waDBPath, ImportOptions{Phone: "+15555550100"})
 	require.NoError(err)
-	var mediaType string
+	var mediaType, role, roleSource string
+	var width, height int
 	require.NoError(st.DB().QueryRowContext(t.Context(), `
-		SELECT media_type FROM attachments WHERE filename = 'sticker.webp'`).Scan(&mediaType))
+		SELECT media_type, attachment_role, role_source, width, height FROM attachments
+		WHERE filename = 'sticker.webp'`).Scan(&mediaType, &role, &roleSource, &width, &height))
+	assert.Equal(string(store.AttachmentRoleSticker), role)
+	assert.Equal(string(store.AttachmentRoleSourceProviderExplicit), roleSource)
+	assert.Equal(64, width)
+	assert.Equal(48, height)
 	assert.Equal("sticker", mediaType)
 	var hasAttachments bool
 	var count int
@@ -367,4 +374,37 @@ func TestImportMediaCaptionSnippet(t *testing.T) {
 	_, err := st.DB().ExecContext(ctx, "UPDATE messages SET snippet = NULL WHERE source_message_id = 'message-incoming'")
 	require.NoError(t, err)
 	check()
+}
+
+func TestImportMediaCacheRevision(t *testing.T) {
+	ctx := t.Context()
+	path, opts := createStoredMediaFixture(t)
+	st := testutil.NewTestStore(t)
+	imp := NewImporter(st, nil)
+	revision := func() int64 {
+		t.Helper()
+		n, err := st.DerivedDataRevisionContext(ctx)
+		require.NoError(t, err)
+		return n
+	}
+	run := func() int64 {
+		t.Helper()
+		summary, err := imp.Import(ctx, path, opts)
+		require.NoError(t, err)
+		require.Zero(t, summary.Errors)
+		return revision()
+	}
+	initial := revision()
+	assert.Equal(t, initial, run())
+	assert.Equal(t, initial, run())
+	_, err := st.DB().ExecContext(ctx, "UPDATE messages SET attachment_count = 0 WHERE source_message_id = 'document-message'")
+	require.NoError(t, err)
+	repaired := run()
+	assert.Greater(t, repaired, initial)
+	opts.MediaDir = ""
+	_, err = st.DB().ExecContext(ctx, "UPDATE attachments SET media_type = 'gif' WHERE filename = 'sticker.webp'")
+	require.NoError(t, err)
+	relabelled := run()
+	assert.Greater(t, relabelled, repaired)
+	assert.Equal(t, relabelled, run())
 }
