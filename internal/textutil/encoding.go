@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/gogs/chardet"
+	"go.kenn.io/kit/tui/termtext"
 	"golang.org/x/text/encoding"
 	"golang.org/x/text/encoding/charmap"
 	"golang.org/x/text/encoding/japanese"
@@ -195,108 +196,16 @@ func FirstLine(s string) string {
 	return TruncateRunes(s, 200)
 }
 
-// SanitizeTerminal strips ANSI escape sequences and C0/C1 control characters
-// from a string, preventing terminal injection via untrusted data (e.g.,
-// WhatsApp chat names, message snippets). Preserves printable characters
-// and tabs. Replaces \r and \n with spaces to prevent line overwrite/break
-// attacks in single-line contexts (TUI rows, progress output).
-//
-// C1 control characters (U+0080–U+009F) are checked on the decoded rune, not
-// the raw leading byte, so that UTF-8 encoded C1 chars (e.g., U+009B CSI
-// encoded as 0xC2 0x9B) are correctly stripped.
+// SanitizeTerminal keeps tabs but replaces each line break with a space.
 func SanitizeTerminal(s string) string {
-	return sanitizeTerminal(s, false)
+	s = strings.ReplaceAll(s, "\r", " ")
+	return strings.ReplaceAll(SanitizeTerminalMultiline(s), "\n", " ")
 }
 
-// SanitizeTerminalMultiline strips ANSI escape sequences and C0/C1 control
-// characters while preserving line feeds. Carriage returns are discarded so
-// untrusted text cannot overwrite terminal output, and CRLF is normalized to
-// LF. Use SanitizeTerminal for single-line terminal output.
+// SanitizeTerminalMultiline preserves tabs and line feeds, dropping invalid
+// bytes and carriage returns along with terminal escapes and direction controls.
 func SanitizeTerminalMultiline(s string) string {
-	return sanitizeTerminal(s, true)
-}
-
-func sanitizeTerminal(s string, multiline bool) string {
-	var b strings.Builder
-	b.Grow(len(s))
-	i := 0
-	for i < len(s) {
-		c := s[i]
-		// Strip ESC-initiated sequences (CSI, OSC, etc.).
-		if c == 0x1b && i+1 < len(s) {
-			next := s[i+1]
-			switch next {
-			case '[': // CSI sequence: ESC [ ... <final byte 0x40-0x7E>
-				i += 2
-				for i < len(s) && (s[i] < 0x40 || s[i] > 0x7E) {
-					i++
-				}
-				if i < len(s) {
-					i++ // skip final byte
-				}
-				continue
-			case ']': // OSC sequence: ESC ] ... (ST or BEL)
-				i += 2
-				for i < len(s) {
-					if s[i] == 0x07 { // BEL terminates OSC
-						i++
-						break
-					}
-					if s[i] == 0x1b && i+1 < len(s) && s[i+1] == '\\' { // ST terminates OSC
-						i += 2
-						break
-					}
-					i++
-				}
-				continue
-			default: // Other ESC sequences (2-byte): skip both
-				i += 2
-				continue
-			}
-		}
-
-		// Decode the full rune so we can check C1 control characters that
-		// span multiple bytes in UTF-8 (e.g., U+009B is 0xC2 0x9B).
-		r, size := utf8.DecodeRuneInString(s[i:])
-		if r == utf8.RuneError && size == 1 {
-			// Invalid UTF-8 byte — skip it.
-			i++
-			continue
-		}
-
-		// Allow tab. Multiline output keeps LF but always discards CR so an
-		// untrusted value cannot return the cursor to the start of a line.
-		if r == '\t' {
-			b.WriteRune(r)
-			i += size
-			continue
-		}
-		if r == '\n' {
-			if multiline {
-				b.WriteByte('\n')
-			} else {
-				b.WriteByte(' ')
-			}
-			i += size
-			continue
-		}
-		if r == '\r' {
-			if !multiline {
-				// Replace with space to preserve word boundaries.
-				b.WriteByte(' ')
-			}
-			i += size
-			continue
-		}
-		if r < 0x20 || (r >= 0x7f && r <= 0x9f) {
-			i += size
-			continue
-		}
-
-		b.WriteString(s[i : i+size])
-		i += size
-	}
-	return b.String()
+	return termtext.SanitizeBlock(strings.ToValidUTF8(s, ""))
 }
 
 // RuneSlice returns s from rune startRune up to endRune, and false when that

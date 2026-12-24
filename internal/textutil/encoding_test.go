@@ -447,6 +447,8 @@ func TestSanitizeTerminal(t *testing.T) {
 	}{
 		{"plain text", "Hello World", "Hello World"},
 		{"preserves tabs", "col1\tcol2", "col1\tcol2"},
+		{"strips direction overrides", "report\u202egnp.exe\u202c", "reportgnp.exe"},
+		{"preserves joined emoji", "👩‍💻", "👩‍💻"},
 		{"replaces newlines with spaces", "line1\nline2", "line1 line2"},
 		{"replaces CR with space", "over\rwrite", "over write"},
 		{"strips CSI color", "\x1b[31mred\x1b[0m", "red"},
@@ -478,6 +480,7 @@ func TestSanitizeTerminalMultiline(t *testing.T) {
 		want  string
 	}{
 		{"preserves newlines", "line1\nline2", "line1\nline2"},
+		{"strips direction isolates but keeps shaping", "\u2067می\u200cروم\u2069\n\t👩‍💻", "می\u200cروم\n\t👩‍💻"},
 		{"normalizes CRLF", "line1\r\nline2", "line1\nline2"},
 		{"strips carriage returns", "over\rwrite", "overwrite"},
 		{"strips OSC while preserving surrounding lines", "before\n\x1b]52;c;evil\x07after", "before\nafter"},
