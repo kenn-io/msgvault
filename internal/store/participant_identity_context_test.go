@@ -252,7 +252,7 @@ func TestChatProfileChangesDoNotMergeExistingContacts(t *testing.T) {
 }
 
 func TestChatProfileNewEmail(t *testing.T) {
-	for _, name := range []string{"single account", "shared mailbox", "different apps", "older export", "CardDAV", "own card", "other card", "other observation", "Matrix card", "Matrix observation"} {
+	for _, name := range []string{"single account", "shared mailbox", "different apps", "older export", "CardDAV", "own card", "other card", "other observation", "Matrix card", "Matrix observation", "linked observation"} {
 		t.Run(name, func(t *testing.T) {
 			require, assert := require.New(t), assert.New(t)
 			f := storetest.New(t)
@@ -270,6 +270,7 @@ func TestChatProfileNewEmail(t *testing.T) {
 			}
 			const oldEmail, newEmail = "dana@old.example", "dana@new.example"
 			before := resolve("T1:UDANA", oldEmail)
+			expected := []int64{before.ParticipantID}
 			person, _, err := st.CreatePersonFromParticipant(before.ParticipantID)
 			require.NoError(err)
 			switch name {
@@ -299,9 +300,14 @@ func TestChatProfileNewEmail(t *testing.T) {
 				matrixCuratedContact(f, store.ContactAddressEmail, "Dana@New.Example")
 			case "Matrix observation":
 				matrixObservedContact(f, store.ContactAddressEmail, "Dana@New.Example")
-			case "other observation":
+			case "other observation", "linked observation":
 				id, err := st.EnsureParticipant("other@example.org", "Other", "example.org")
 				require.NoError(err)
+				if name == "linked observation" {
+					_, err = st.LinkParticipants(before.ParticipantID, id)
+					require.NoError(err)
+					expected = append(expected, id)
+				}
 				_, err = st.RecordContactObservationContext(ctx, id, store.ParticipantContactObservationInput{
 					SourceID: &source.ID, ConversationID: &room, AddressKind: store.ContactAddressEmail, OriginalValue: newEmail,
 					Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceArchiveObservation},
@@ -322,7 +328,7 @@ func TestChatProfileNewEmail(t *testing.T) {
 				assert.Equal([]int64{before.ParticipantID}, saved.ParticipantIDs)
 				return
 			}
-			assert.ElementsMatch([]int64{before.ParticipantID, after.ParticipantID}, saved.ParticipantIDs)
+			assert.ElementsMatch(append(expected, after.ParticipantID), saved.ParticipantIDs)
 			if name == "CardDAV" {
 				assert.True(bindingOwned(t, st, before.ParticipantID))
 				assert.True(bindingOwned(t, st, after.ParticipantID))

@@ -377,26 +377,34 @@ func (s *Store) ResolveConversationParticipantContext(ctx context.Context, room 
 	return result, nil
 }
 
+// linkedParticipantsCTE selects two participants and everyone linked to them.
+const linkedParticipantsCTE = `WITH RECURSIVE linked(id) AS (
+	SELECT id FROM participants WHERE id IN (?, ?)
+	UNION
+	SELECT CASE WHEN l.participant_a=linked.id THEN l.participant_b ELSE l.participant_a END
+	FROM linked JOIN participant_links l ON l.participant_a=linked.id OR l.participant_b=linked.id
+) `
+
 func canLinkChatEmailTx(ctx context.Context, tx *loggedTx, input ConversationParticipantIdentity, previous, next int64) (bool, error) {
 	var link bool
-	err := tx.QueryRowContext(ctx, `SELECT
+	err := tx.QueryRowContext(ctx, linkedParticipantsCTE+`SELECT
 		NOT EXISTS (SELECT 1 FROM participant_identifiers peer
 			WHERE peer.participant_id=incoming.participant_id AND peer.identifier_type=incoming.identifier_type
 			AND peer.id<>incoming.id AND COALESCE(peer.service_id,0)=COALESCE(incoming.service_id,0))
 		AND NOT EXISTS (SELECT 1 FROM participant_identifiers
-			WHERE LOWER(identifier_value)=? AND participant_id<>incoming.participant_id)
+			WHERE LOWER(identifier_value)=? AND participant_id NOT IN (SELECT id FROM linked))
 		AND NOT EXISTS (SELECT 1 FROM participants
-			WHERE LOWER(email_address)=? AND id NOT IN (incoming.participant_id,?))
+			WHERE LOWER(email_address)=? AND id NOT IN (SELECT id FROM linked))
 		AND NOT EXISTS (SELECT 1 FROM person_contact_points cp
 			WHERE cp.address_kind='email' AND LOWER(cp.normalized_value)=? AND cp.active_until IS NULL AND cp.superseded_at IS NULL
 			AND NOT EXISTS (SELECT 1 FROM person_participants pp
 				WHERE pp.person_id=cp.person_id AND pp.participant_id=incoming.participant_id))
 		AND NOT EXISTS (SELECT 1 FROM participant_contact_observations
 			WHERE address_kind='email' AND LOWER(normalized_value)=? AND active_until IS NULL AND superseded_at IS NULL
-			AND participant_id NOT IN (incoming.participant_id,?))
+			AND participant_id NOT IN (SELECT id FROM linked))
 		FROM participant_identifiers incoming
 		WHERE incoming.participant_id=? AND incoming.identifier_type=? AND incoming.identifier_value=?`,
-		input.Email, input.Email, next, input.Email, input.Email, next,
+		previous, next, input.Email, input.Email, input.Email, input.Email,
 		previous, input.IdentifierType, input.IdentifierValue).Scan(&link)
 	return link, err
 }
