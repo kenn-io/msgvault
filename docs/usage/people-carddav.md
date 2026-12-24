@@ -322,8 +322,7 @@ msgvault carddav books set-role 3 --write-target --subscribed --lookup-source --
 ```
 
 Omit `--lookup-source` if that role is off. Use `--chat-handles=false` with
-the same roles to stop sharing handles. Finish pending writes first, except
-new cards that carry no handles. Omitting
+the same roles to stop sharing handles. Finish pending writes first. Omitting
 `--chat-handles` keeps the setting while the book remains the write target.
 Removing the role or switching targets clears consent on the former target.
 You must opt in again if you switch back. Enabling handles requires both

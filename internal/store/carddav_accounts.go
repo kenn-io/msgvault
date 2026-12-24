@@ -449,8 +449,8 @@ func checkCardDAVWritePrivileges(canCreate, canUpdate, canDelete sql.NullBool) e
 	return nil
 }
 
-// checkCardDAVRoleChangeTx names blocking work. pendingOnly ignores settled
-// publications, unqueued conflicts, and creates without generated chat handles.
+// checkCardDAVRoleChangeTx names the work that blocks a role change. pendingOnly
+// ignores settled publications and conflicts that have no queued write.
 func checkCardDAVRoleChangeTx(
 	ctx context.Context, tx *loggedTx, bookID int64, includeCurrentWriteTarget, pendingOnly bool,
 ) error {
@@ -463,13 +463,13 @@ func checkCardDAVRoleChangeTx(
 		EXISTS (SELECT 1 FROM carddav_publications
 			WHERE address_book_id IN (SELECT id FROM affected_books) AND pending_operation IS NULL),
 		EXISTS (SELECT 1 FROM carddav_publications
-			WHERE address_book_id IN (SELECT id FROM affected_books) AND pending_operation IS NOT NULL AND (NOT ? OR pending_operation <> 'create' OR outgoing_envelope_metadata IS NULL OR outgoing_envelope_metadata LIKE ?)),
+			WHERE address_book_id IN (SELECT id FROM affected_books) AND pending_operation IS NOT NULL),
 		EXISTS (SELECT 1 FROM carddav_conflicts
 			WHERE address_book_id IN (SELECT id FROM affected_books) AND status = 'unresolved'),
 		EXISTS (SELECT 1 FROM carddav_conflicts
 			WHERE address_book_id IN (SELECT id FROM affected_books)
 			  AND (pending_operation IS NOT NULL OR local_mutation_intent IS NOT NULL))`,
-		bookID, includeCurrentWriteTarget, pendingOnly, []byte("%participant_contact_observations%")).Scan(&settledPublications, &pendingPublications, &conflicts, &pendingConflictWork); err != nil {
+		bookID, includeCurrentWriteTarget).Scan(&settledPublications, &pendingPublications, &conflicts, &pendingConflictWork); err != nil {
 		return fmt.Errorf("check CardDAV address book protected state: %w", err)
 	}
 	var reasons []string

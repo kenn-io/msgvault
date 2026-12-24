@@ -638,18 +638,3 @@ func TestChatHandleKeepsRemoteProfile(t *testing.T) {
 		})
 	}
 }
-
-func TestChatHandleOptOutDuringPlainCreate(t *testing.T) {
-	ctx := t.Context()
-	service, st, personID, book := seededMutationService(t, &mutationFixture{putFailures: 1, exactGet: true})
-	roles := BookRoles{WriteTarget: true, Subscribed: true, ChatHandles: new(true)}
-	require.NoError(t, service.SetBookRoles(ctx, book.ID, roles))
-	require.Error(t, service.PublishPerson(ctx, personID))
-	pending, err := st.GetCardDAVPublicationContext(ctx, personID)
-	require.NoError(t, err)
-	require.Equal(t, store.CardDAVMutationCreate, pending.PendingOperation)
-	require.NotContains(t, string(pending.OutgoingBody), "SOCIALPROFILE")
-	roles.ChatHandles = new(false)
-	require.NoError(t, service.SetBookRoles(ctx, book.ID, roles))
-	require.NoError(t, service.ReconcilePublications(ctx))
-}
