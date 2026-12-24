@@ -51,7 +51,7 @@ type ScopeValue struct {
 func ParseConversationScope(values []string) ([]ScopeValue, error) {
 	scope := make([]ScopeValue, 0, len(values))
 	for _, value := range values {
-		kind, raw, _ := strings.Cut(value, ":")
+		kind, raw, _ := strings.Cut(strings.TrimSpace(value), ":")
 		id, err := strconv.ParseInt(raw, 10, 64)
 		if err != nil || id < 1 || (kind != "source" && kind != "conversation") {
 			return nil, errors.New("conversation_scope requires source:<id> or conversation:<id> with a positive integer ID")
