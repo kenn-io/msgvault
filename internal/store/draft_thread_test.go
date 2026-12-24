@@ -134,27 +134,25 @@ func TestDraftThreadDiscord(t *testing.T) {
 	}
 	require.NoError(t, st.SetMessageReplyContext(t.Context(), answer, target))
 	for _, tc := range []struct {
-		name            string
-		channel         string
-		replyTo         int64
-		question, reply string
-		partial         bool
+		name     string
+		channel  string
+		replyTo  int64
+		question string
+		partial  bool
 	}{
-		{"target gap", `{"discord_channel_type":0}`, target, "missing", "question", true},
-		{"ancestor gap", `{"discord_channel_type":0}`, answer, "missing", "question", true},
-		{"stale descendant link", `{"discord_channel_type":0}`, target, "", "missing", true},
-		{"resolved", `{"discord_channel_type":0}`, target, "", "question", false},
-		{"native target gap", `{"discord_channel_type":11}`, answer, "", "missing", true},
-		{"native thread", `{"discord_channel_type":11}`, answer, "missing", "question", false},
+		{"target gap", `{"discord_channel_type":0}`, target, "missing", true},
+		{"ancestor gap", `{"discord_channel_type":0}`, answer, "missing", true},
+		{"resolved", `{"discord_channel_type":0}`, target, "", false},
+		{"native target gap", `{"discord_channel_type":11}`, target, "missing", true},
+		{"native thread", `{"discord_channel_type":11}`, answer, "missing", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			require.NoError(t, st.SetConversationMetadataContext(t.Context(), conv, sql.NullString{String: tc.channel, Valid: true}))
-			for id, ref := range map[int64]string{target: tc.question, answer: tc.reply} {
-				require.NoError(t, st.SetMessageMetadata(id, sql.NullString{String: `{"referenced_message_id":"` + ref + `"}`, Valid: true}))
-			}
+			require.NoError(t, st.SetMessageMetadata(target, sql.NullString{String: `{"referenced_message_id":"` + tc.question + `"}`, Valid: true}))
 			facts, err := st.DraftThreadFactsContext(t.Context(), src.ID, conv, tc.replyTo, nil)
 			require.NoError(t, err)
 			assert.Equal(t, tc.partial, facts.MissingThread)
+			assert.Equal(t, tc.replyTo == target && tc.question != "", facts.MissingParent)
 			assert.True(t, facts.LatestMine, "still check visible replies")
 		})
 	}

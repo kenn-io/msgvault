@@ -1168,7 +1168,10 @@ func TestDraftChatUnknownIdentity(t *testing.T) {
 	require.NoError(t, err)
 	id, err := st.EnsureConversationWithType(src.ID, "group", "group_chat", "Group")
 	require.NoError(t, err)
-	target, err := st.UpsertMessage(&store.Message{SourceID: src.ID, ConversationID: id, SourceMessageID: "chat:group:1", MessageType: "teams", SentAt: sql.NullTime{Time: time.Now(), Valid: true}})
+	peer, err := st.EnsureParticipantByIdentifier("teams", "peer-id", "Peer")
+	require.NoError(t, err)
+	target, err := st.UpsertMessage(&store.Message{SourceID: src.ID, ConversationID: id, SourceMessageID: "chat:group:1", MessageType: "teams",
+		SenderID: sql.NullInt64{Int64: peer, Valid: true}, SentAt: sql.NullTime{Time: time.Now(), Valid: true}})
 	require.NoError(t, err)
 	a := &storeAPIAdapter{store: st}
 	events, err := lintRun(t, a, nil, "draft-compose", "--conversation", strconv.FormatInt(id, 10),

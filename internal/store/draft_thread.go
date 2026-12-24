@@ -43,7 +43,8 @@ func (s *Store) DraftThreadFactsContext(ctx context.Context, sourceID, conversat
 	var parentID int64
 	var hasParent bool
 	err = s.db.QueryRowContext(ctx, `
-		SELECT c.conversation_type, src.source_type, src.identifier, COALESCE(c.metadata, '{}'), COALESCE(p.id, 0), m.reply_to_message_id IS NOT NULL
+		SELECT c.conversation_type, src.source_type, src.identifier, COALESCE(c.metadata, '{}'), COALESCE(p.id, 0),
+			m.reply_to_message_id IS NOT NULL OR (src.source_type = 'discord' AND NULLIF(`+s.draftThreadMetadataSQL("m", "referenced_message_id")+`, '') IS NOT NULL)
 		FROM messages m JOIN sources src ON src.id = m.source_id
 		JOIN conversations c ON c.id = m.conversation_id AND c.source_id = m.source_id
 		LEFT JOIN messages p ON p.id = m.reply_to_message_id AND p.conversation_id = m.conversation_id
@@ -80,7 +81,7 @@ func (s *Store) DraftThreadFactsContext(ctx context.Context, sourceID, conversat
 		}
 		linked = container != MessageExportConversationThread
 	}
-	latestID, fromMe, incomplete, err := s.latestDraftThreadMessage(ctx, sourceID, conversationID, targetID, parentID, sourceType, linked)
+	latestID, fromMe, incomplete, err := s.latestDraftThreadMessage(ctx, sourceID, conversationID, targetID, sourceType, linked)
 	if err != nil {
 		return DraftThreadFacts{}, err
 	}
@@ -88,6 +89,9 @@ func (s *Store) DraftThreadFactsContext(ctx context.Context, sourceID, conversat
 		LatestMine: fromMe, MissingLatest: latestID == 0, MissingThread: incomplete,
 		MissingParent: hasParent && parentID == 0,
 		Group:         kind == "group_chat" || kind == "channel",
+	}
+	if sourceType == sourceTypeDiscord && facts.MissingParent {
+		facts.MissingThread = true
 	}
 	if envelope != nil || kind == "email_thread" {
 		err = s.draftEmailRoles(ctx, &facts, sourceID, targetID, latestID, envelope)
@@ -236,32 +240,21 @@ func (s *Store) draftThreadMessageSQL(m string) string {
 // draftThreadGapSQL flags a linked parent that the scoped walk did not reach,
 // whether it is deleted, outside the grant, or missing. All three look the
 // same, so nothing about hidden messages leaks. A gap anywhere in the chain can
-// disconnect newer siblings. Discord also compares its referenced message ID
-// with the linked parent, including pre-merge IDs.
-func (s *Store) draftThreadGapSQL(sourceType string, linked bool) string {
-	if sourceType != sourceTypeDiscord {
-		return `EXISTS (
-			SELECT 1 FROM thread t LEFT JOIN thread p ON p.id = t.parent
-			WHERE t.parent IS NOT NULL AND p.id IS NULL
-		)`
-	}
-	filter := ""
-	if !linked {
-		filter = "t.id = ? AND "
+// disconnect newer siblings.
+func (s *Store) draftThreadGapSQL(sourceType string) string {
+	join, reference := "", ""
+	if sourceType == sourceTypeDiscord {
+		join = "JOIN messages child ON child.id = t.id"
+		reference = " OR NULLIF(" + s.draftThreadMetadataSQL("child", "referenced_message_id") + ", '') IS NOT NULL"
 	}
 	return `EXISTS (
-		SELECT 1 FROM thread t
-		JOIN messages child ON child.id = t.id
+		SELECT 1 FROM thread t ` + join + `
 		LEFT JOIN thread p ON p.id = t.parent
-		LEFT JOIN messages parent ON parent.id = p.id
-		LEFT JOIN source_merge_archive_only_messages original ON original.message_id = p.id
-		WHERE ` + filter + `((t.parent IS NOT NULL AND p.id IS NULL)
-			OR NULLIF(` + s.draftThreadMetadataSQL("child", "referenced_message_id") + `, '') <>
-				COALESCE(NULLIF(original.original_source_message_id, ''), parent.source_message_id, ''))
+		WHERE p.id IS NULL AND (t.parent IS NOT NULL` + reference + `)
 	)`
 }
 
-func (s *Store) latestDraftThreadMessage(ctx context.Context, sourceID, conversationID, targetID, parentID int64, sourceType string, linked bool) (int64, bool, bool, error) {
+func (s *Store) latestDraftThreadMessage(ctx context.Context, sourceID, conversationID, targetID int64, sourceType string, linked bool) (int64, bool, bool, error) {
 	scope, senderArgs := s.incomingScopeClause(ctx, "m.id", "m.source_id")
 	where := "m.source_id = ? AND m.conversation_id = ? AND " + s.draftThreadMessageSQL("m") + scope
 	args := append([]any{sourceID, conversationID}, senderArgs...)
@@ -283,19 +276,9 @@ func (s *Store) latestDraftThreadMessage(ctx context.Context, sourceID, conversa
 		) `
 		args = append([]any{targetID}, args...)
 		where = "m.id IN (SELECT id FROM thread)"
+		incompleteSQL = s.draftThreadGapSQL(sourceType)
 	} else if sourceType == sourceTypeSlack || sourceType == sourceTypeSlackdump {
 		where += " AND m.reply_to_message_id IS NULL"
-	} else if sourceType == sourceTypeDiscord {
-		// Native threads use the full timeline, but addressing still depends
-		// on the target's own reference. Include only its visible parent.
-		prefix = `WITH thread(id, parent) AS (
-			SELECT id, reply_to_message_id FROM messages WHERE id = ?
-			UNION ALL SELECT id, NULL FROM messages WHERE id = ?
-		) `
-		args = append([]any{targetID, parentID, targetID}, args...)
-	}
-	if prefix != "" {
-		incompleteSQL = s.draftThreadGapSQL(sourceType, linked)
 	}
 	// An undated live message makes the newest message unverifiable. Sort
 	// those rows first to detect this without walking the thread twice.
