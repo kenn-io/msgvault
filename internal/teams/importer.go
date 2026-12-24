@@ -276,7 +276,7 @@ func (imp *Importer) syncChats(ctx context.Context, sourceID, syncID int64, opts
 		if _, err := imp.store.RefreshConversationPolicyIfNeeded(ctx, []int64{convID}, time.Now()); err != nil {
 			return err
 		}
-		wasFull, err := imp.store.ConversationFullEligibleContext(ctx, convID)
+		retention, err := imp.store.ConversationTier(ctx, convID)
 		if err != nil {
 			return err
 		}
@@ -306,10 +306,6 @@ func (imp *Importer) syncChats(ctx context.Context, sourceID, syncID int64, opts
 			ParticipantCount: roster.policyCount(opts.MediaPolicy),
 		}
 
-		retention, err := imp.store.ConversationTier(ctx, convID)
-		if err != nil {
-			return err
-		}
 		if retention == conversationpolicy.Skip {
 			continue
 		}
@@ -406,7 +402,7 @@ func (imp *Importer) syncChats(ctx context.Context, sourceID, syncID int64, opts
 		if err != nil {
 			return err
 		}
-		if !wasFull && full && merr == nil {
+		if retention != conversationpolicy.Full && full && merr == nil {
 			imp.resolveRosterMembers(ctx, convID, members)
 		}
 		if chatComplete && !pageTruncated && !maxTime.IsZero() {
@@ -597,7 +593,7 @@ func (imp *Importer) syncChannels(ctx context.Context, sourceID, syncID int64, o
 			if _, err := imp.store.RefreshConversationPolicyIfNeeded(ctx, []int64{convID}, time.Now()); err != nil {
 				return err
 			}
-			wasFull, err := imp.store.ConversationFullEligibleContext(ctx, convID)
+			retention, err := imp.store.ConversationTier(ctx, convID)
 			if err != nil {
 				return err
 			}
@@ -607,10 +603,6 @@ func (imp *Importer) syncChannels(ctx context.Context, sourceID, syncID int64, o
 				}
 			}
 
-			retention, err := imp.store.ConversationTier(ctx, convID)
-			if err != nil {
-				return err
-			}
 			if retention == conversationpolicy.Skip {
 				continue
 			}
@@ -850,7 +842,7 @@ func (imp *Importer) syncChannels(ctx context.Context, sourceID, syncID int64, o
 			if err != nil {
 				return err
 			}
-			if !wasFull && full && roster.err == nil {
+			if retention != conversationpolicy.Full && full && roster.err == nil {
 				imp.resolveRosterMembers(ctx, convID, roster.members)
 			}
 

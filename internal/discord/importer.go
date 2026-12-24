@@ -58,8 +58,6 @@ type ImportOptions struct {
 // ImportSummary reports automatic archive repair, durable core work, and
 // best-effort media outcomes.
 type ImportSummary struct {
-	owners                  map[string]bool
-	retention               conversationpolicy.Tier
 	Duration                time.Duration
 	SourceID                int64
 	SyncRunID               int64
@@ -113,6 +111,8 @@ type Importer struct {
 	now      func() time.Time
 	// channelNames holds the current run's guild channel names by ID.
 	channelNames map[string]string
+	owners       map[string]bool
+	retention    conversationpolicy.Tier
 	// resumeLoaded is a test hook run after resume state loads and before
 	// the run starts, where a concurrent purge must not interleave.
 	resumeLoaded func(sourceID int64)
@@ -286,6 +286,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (summary *I
 		return summary, fmt.Errorf("discover Discord catalog: %w", catalogErr)
 	}
 	imp.channelNames = catalog.channelNames
+	imp.owners = nil
 
 	var media *MediaArchiver
 	if opts.AttachmentsDir != "" {
@@ -801,7 +802,7 @@ func (imp *Importer) importContainer(
 	}
 
 	var err error
-	summary.retention, err = imp.store.ConversationTier(ctx, conversationID)
+	imp.retention, err = imp.store.ConversationTier(ctx, conversationID)
 	if err != nil {
 		return err
 	}
@@ -817,22 +818,22 @@ func (imp *Importer) importContainer(
 		state.Containers[container.Channel.ID] = containerState
 		return nil
 	}
-	if summary.retention == conversationpolicy.Skip {
+	if imp.retention == conversationpolicy.Skip {
 		return finish()
 	}
 	// Publish the retry bit before the first remote probe. It survives process
 	// interruption and unclassified transient errors, then clears only after
 	// forward and repair both complete.
 	containerState.RetryRequired = true
-	if summary.retention == conversationpolicy.Stub && summary.owners == nil {
+	if imp.retention == conversationpolicy.Stub && imp.owners == nil {
 		identities, err := imp.store.ConversationOwnerIDs(ctx, sourceID, discordUserIdentifier)
 		if err != nil {
 			return err
 		}
-		summary.owners = map[string]bool{}
+		imp.owners = map[string]bool{}
 		for identity := range identities {
 			if id, err := ParseSnowflake(identity); err == nil && id != 0 {
-				summary.owners[identity] = true
+				imp.owners[identity] = true
 			}
 		}
 	}
@@ -844,7 +845,7 @@ func (imp *Importer) importContainer(
 	if err := imp.saveCheckpoint(ctx, syncID, state, summary); err != nil {
 		return err
 	}
-	if summary.retention == conversationpolicy.Stub && len(summary.owners) == 0 {
+	if imp.retention == conversationpolicy.Stub && len(imp.owners) == 0 {
 		summary.ContainerIssues = append(summary.ContainerIssues, ContainerIssue{
 			ContainerID: container.Channel.ID, Name: container.Channel.Name, Kind: ContainerIssueOwnerIDMissing,
 		})
@@ -1857,10 +1858,10 @@ func (imp *Importer) persistPage(
 			}
 			_, existed := existing[message.ID]
 			recipients, senderID, fromLabel, mentionLabels := pageRecipients(current.Recipients, participants)
-			if summary.retention == conversationpolicy.Stub && !existed && !summary.owners[message.Author.ID] {
-				keep := message.Type == 19 && (message.ReferencedMessage == nil || summary.owners[message.ReferencedMessage.Author.ID])
+			if imp.retention == conversationpolicy.Stub && !existed && !imp.owners[message.Author.ID] {
+				keep := message.Type == 19 && (message.ReferencedMessage == nil || imp.owners[message.ReferencedMessage.Author.ID])
 				for _, mention := range message.Mentions {
-					keep = keep || summary.owners[mention.ID]
+					keep = keep || imp.owners[mention.ID]
 				}
 				if !keep {
 					continue
