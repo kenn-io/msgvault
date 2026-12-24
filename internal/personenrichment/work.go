@@ -57,6 +57,7 @@ type WorkStore interface {
 }
 
 type ClaimOptions struct {
+	Paused             bool
 	ProfileFingerprint string
 	RunID              int64
 	Owner              string

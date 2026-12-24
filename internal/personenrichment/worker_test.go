@@ -268,8 +268,8 @@ func TestWorkerResumesExactBoundAsyncAttemptAfterRestart(t *testing.T) {
 		INSERT INTO person_enrichment_attempts
 			(run_id, person_id, profile_fingerprint, trigger_kind, trigger_generation,
 			 person_revision, payload_hash, request_hash, state, lease_fence,
-			 hard_cost_cap_enforced, reserved_cost_usd_micros, completed_at)
-		VALUES (?, ?, ?, 'tracked', 'diagnostic', ?, ?, ?, 'terminal', 0, FALSE, 0, ?)`),
+			 hard_cost_cap_enforced, reserved_cost_usd_micros, failure_class, completed_at)
+		VALUES (?, ?, ?, 'tracked', 'diagnostic', ?, ?, ?, 'terminal', 0, FALSE, 0, 'credential_rejected', ?)`),
 		f.run.ID, f.person.ID, f.profile.Fingerprint, f.person.Revision,
 		strings.Repeat("b", 64), strings.Repeat("c", 64), time.Now().UTC())
 	requirements.NoError(err)

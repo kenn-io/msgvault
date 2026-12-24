@@ -436,8 +436,8 @@ func (s *Store) enrichmentUsage(ctx context.Context, state *PersonEnrichmentProv
  FROM person_enrichment_day_counters d JOIN person_enrichment_profiles p ON p.fingerprint=d.profile_fingerprint
  WHERE p.provider_name=?),
  (SELECT COUNT(*) FROM person_enrichment_work w WHERE w.profile_fingerprint=? AND
- w.due_at<=?)
- FROM person_enrichment_day_counters WHERE profile_fingerprint=?`, now.Format(time.DateOnly), state.Name, state.Fingerprint, now.Truncate(24*time.Hour).Add(24*time.Hour), state.Fingerprint).Scan(&state.RequestsToday, &state.CostUSDMicros, &state.Waiting)
+ (w.due_at<=? OR (w.due_at=? AND EXISTS (SELECT 1 FROM person_enrichment_day_counters c WHERE c.profile_fingerprint=w.profile_fingerprint AND c.utc_day=? AND c.requests_started>=?))))
+ FROM person_enrichment_day_counters WHERE profile_fingerprint=?`, now.Format(time.DateOnly), state.Name, state.Fingerprint, now, now.Truncate(24*time.Hour).Add(24*time.Hour), now.Format(time.DateOnly), state.MaxRequestsPerDay, state.Fingerprint).Scan(&state.RequestsToday, &state.CostUSDMicros, &state.Waiting)
 	if err != nil {
 		return err
 	}

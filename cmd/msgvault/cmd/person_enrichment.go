@@ -434,7 +434,6 @@ func runPersonEnrichmentManual(
 	if err != nil {
 		return err
 	}
-	// A run can also drain queued work. Report only the requested lookup.
 	attempts, err := st.ListPersonEnrichmentAttemptsContext(command.Context(), store.PersonEnrichmentAttemptFilter{
 		RunID: stored.ID, PersonID: personID, ProfileFingerprint: profile.Fingerprint, Limit: 1,
 	})

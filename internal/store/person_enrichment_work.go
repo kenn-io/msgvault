@@ -349,9 +349,9 @@ func (s *Store) claimWorkOnce(
 	leaseUntil := options.Now.Add(options.LeaseDuration)
 	var lease *personenrichment.WorkLease
 	err := s.withTxContext(ctx, func(tx *loggedTx) error {
-		var runState string
-		if err := tx.QueryRowContext(ctx, `SELECT state FROM person_enrichment_runs WHERE id = ?`+
-			s.dialect.SelectForUpdate(), options.RunID).Scan(&runState); err != nil {
+		var runState, runKind string
+		if err := tx.QueryRowContext(ctx, `SELECT state, kind FROM person_enrichment_runs WHERE id = ?`+
+			s.dialect.SelectForUpdate(), options.RunID).Scan(&runState, &runKind); err != nil {
 			return fmt.Errorf("lock person enrichment run for claim: %w", err)
 		}
 		if s.personEnrichmentRunBarrier != nil {
@@ -369,9 +369,9 @@ func (s *Store) claimWorkOnce(
 			FROM person_enrichment_work w
 			JOIN person_enrichment_profiles p ON p.fingerprint = w.profile_fingerprint
 			WHERE p.provider_name = ? AND w.profile_fingerprint = ?
-			  AND (w.run_id = ? OR w.run_id IS NULL)
-			  AND w.due_at <= ?
-			  AND (w.lease_owner IS NULL OR w.lease_until <= ?)
+			  AND (w.run_id = ? OR (? AND w.run_id IS NULL))
+			  AND (NOT ? OR EXISTS (SELECT 1 FROM person_enrichment_attempts a WHERE a.id = w.active_attempt_id AND a.provider_job_id IS NOT NULL))
+			  AND w.due_at <= ? AND (w.lease_owner IS NULL OR w.lease_until <= ?)
 			ORDER BY CASE WHEN w.run_id = ? THEN 0 ELSE 1 END, w.due_at, w.person_id
 			LIMIT 1` + lock + `
 		)
@@ -391,7 +391,7 @@ func (s *Store) claimWorkOnce(
 			until                               nullableTimestamp
 		)
 		err := tx.QueryRowContext(ctx, query,
-			options.ProviderName, options.ProfileFingerprint, options.RunID, options.Now, options.Now, options.RunID,
+			options.ProviderName, options.ProfileFingerprint, options.RunID, runKind != "manual", options.Paused, options.Now, options.Now, options.RunID,
 			options.RunID, options.Owner, leaseUntil).Scan(
 			&personID, &fingerprint, &triggerMask, &generation, &runID, &activeID, &fence, &until)
 		if errors.Is(err, sql.ErrNoRows) {

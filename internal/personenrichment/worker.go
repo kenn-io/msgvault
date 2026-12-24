@@ -175,11 +175,8 @@ func (w *Worker) RunOnce(ctx context.Context, runID int64) (processed bool, err 
 		if err != nil {
 			return false, err
 		}
-		if paused {
-			continue
-		}
 		lease, claimErr := w.work.ClaimWork(ctx, ClaimOptions{
-			RunID: runID, Owner: w.options.Owner, ProviderName: providerName,
+			RunID: runID, Owner: w.options.Owner, ProviderName: providerName, Paused: paused,
 			ProfileFingerprint: w.options.ProviderFingerprints[providerName],
 			Now:                now, LeaseDuration: w.options.LeaseDuration,
 		})

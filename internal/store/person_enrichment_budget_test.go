@@ -54,7 +54,7 @@ func newBudgetClaims(t *testing.T, profile personenrichment.ProviderProfile) (*s
 	now := time.Date(2026, 8, 22, 12, 0, 0, 0, time.UTC)
 	store.SetPersonEnrichmentClockForTest(fixture.Store, func() time.Time { return now })
 	run, _, err := fixture.Store.StartRun(t.Context(), personenrichment.RunStart{
-		Kind: "manual", RequestedBy: "budget-run", RequestedAt: now,
+		Kind: "scheduled", RequestedBy: "budget-run", RequestedAt: now,
 	})
 	require.NoError(t, err)
 	claims := make([]budgetClaim, 0, 2)
@@ -173,7 +173,7 @@ func TestPersonEnrichmentGuaranteedCostChecksOnlyConfiguredCaps(t *testing.T) {
 			assert.True(t, created)
 			if tt.personCost > 0 {
 				run, _, runErr := st.StartRun(t.Context(), personenrichment.RunStart{
-					Kind: "manual", RequestedBy: "single-person-cap", RequestedAt: time.Date(2026, 8, 22, 12, 0, 0, 0, time.UTC),
+					Kind: "scheduled", RequestedBy: "single-person-cap", RequestedAt: time.Date(2026, 8, 22, 12, 0, 0, 0, time.UTC),
 				})
 				requirements.NoError(runErr)
 				second := claims[0].start
@@ -206,7 +206,7 @@ func TestPersonEnrichmentPersonDayBudgetContentionUsesProductionReservation(t *t
 	starts := make([]personenrichment.AttemptStart, 0, 2)
 	for i := range 2 {
 		run, _, startErr := fixture.Store.StartRun(t.Context(), personenrichment.RunStart{
-			Kind: "manual", RequestedBy: "person-day-contention-" + string(rune('a'+i)), RequestedAt: now,
+			Kind: "scheduled", RequestedBy: "person-day-contention-" + string(rune('a'+i)), RequestedAt: now,
 		})
 		requirements.NoError(startErr)
 		starts = append(starts, personenrichment.AttemptStart{
