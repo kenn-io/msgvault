@@ -127,6 +127,7 @@ func generatedDetailToAPIMessage(m *generated.MessageDetail) *store.APIMessage {
 		RelatedMessageID:  m.RelatedMessageID,
 		ImportedRecords:   importedRecordsFromGenerated(m.ImportedRecords),
 		LinkedMessageIDs:  m.LinkedMessageIds,
+		RawVersions:       rawVersionsFromGenerated(m.RawVersions),
 		ConversationTitle: stringValue(m.ConversationTitle),
 
 		ID:                m.ID,
