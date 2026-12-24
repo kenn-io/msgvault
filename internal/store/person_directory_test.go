@@ -656,3 +656,21 @@ func TestDirectoryGivenNames(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, page.People)
 }
+
+func TestDirectoryNameCollation(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	var ids []int64
+	for i, name := range []string{"Émilie", "Øyvind", "Zoë", "李小龙"} {
+		person := createDirectoryPerson(t, st, name, fmt.Sprintf("test%d@example.test", i), "friend", "active", "Acme")
+		ids = append(ids, person.ID)
+	}
+	q := store.DirectoryPeopleQuery{Limit: 1, Sort: "name"}
+	for _, id := range ids {
+		page, err := st.DirectoryPeoplePageContext(t.Context(), q)
+		require.NoError(t, err)
+		require.Len(t, page.People, 1)
+		assert.Equal(t, id, page.People[0].ID)
+		q.Cursor = page.NextCursor
+	}
+	assert.Empty(t, q.Cursor)
+}

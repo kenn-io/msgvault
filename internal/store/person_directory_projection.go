@@ -14,6 +14,8 @@ import (
 
 	"go.kenn.io/msgvault/internal/textutil"
 	"golang.org/x/text/cases"
+	"golang.org/x/text/collate"
+	"golang.org/x/text/language"
 	"golang.org/x/text/unicode/norm"
 )
 
@@ -469,7 +471,7 @@ func (s *Store) refreshDirectoryPersonTx(ctx context.Context, tx *loggedTx, pers
 	orderKey := directoryKey("")
 	if displayName.Valid {
 		name := normalizeDirectoryText(textutil.PrefixBytes(displayName.String, maxDirectoryValueBytes))
-		orderKey = directoryKey(textutil.PrefixRunes(name, maxDirectoryQueryRunes))
+		orderKey = directoryOrderKey(name)
 	}
 	if err := s.deleteDirectoryProjectionPersonTx(ctx, tx, personID); err != nil {
 		return err
@@ -610,4 +612,14 @@ func directoryFuzzyTokenKeys(token string) []string {
 		}
 	}
 	return keys
+}
+
+// Keep the hex key within the same PostgreSQL index budget as 256 UTF-8 runes.
+func directoryOrderKey(name string) string {
+	if name == "" {
+		return ""
+	}
+	var buf collate.Buffer
+	key := collate.New(language.Und).KeyFromString(&buf, name)
+	return hex.EncodeToString(key[:min(len(key), 1024)])
 }
