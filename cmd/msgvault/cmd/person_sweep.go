@@ -541,14 +541,18 @@ func writePersonSweepChanges(w io.Writer, a *peoplesweep.AttemptChanges) error {
 			fmt.Fprintf(&b, "  reason: %s  outcome: %s\n    claim: %s  competing claim: %s\n",
 				d.Reason, outcome, clean(d.ClaimKey), dashIfEmpty(clean(d.CompetingClaimKey)))
 			if p := d.Projection; p != nil {
+				state := p.State
 				if d.Outcome != nil && *d.Outcome == personfacts.OutcomeValueRetired {
-					if p.Kind == "employment" {
-						b.WriteString("    this sweep ended this job\n")
-					} else {
-						b.WriteString("    this sweep removed this value\n")
+					done, still := "ended this job", "still ended"
+					if p.Kind != "employment" {
+						done, still = "removed this value", "still removed"
+					}
+					fmt.Fprintf(&b, "    this sweep %s\n", done)
+					if state == "current" {
+						state = still
 					}
 				}
-				fmt.Fprintf(&b, "    %s row %d: %s", clean(p.Kind), p.RowID, p.State)
+				fmt.Fprintf(&b, "    %s row %d: %s", clean(p.Kind), p.RowID, state)
 				if p.State == "superseded" {
 					if p.SuccessorValue != "" {
 						fmt.Fprintf(&b, "  replaced with: %s", clean(p.SuccessorValue))

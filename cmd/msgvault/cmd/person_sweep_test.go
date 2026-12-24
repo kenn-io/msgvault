@@ -467,10 +467,10 @@ func TestPersonSweepShowTextRetirement(t *testing.T) {
 	}
 
 	ended := render(decision("employment", job, job))
-	assert.Contains(t, ended, "    this sweep ended this job\n    employment row 1: current\n")
+	assert.Contains(t, ended, "    this sweep ended this job\n    employment row 1: still ended\n")
 	assert.NotContains(t, ended, "replaced:")
 	removed := render(decision("person_attribute", `"chat"`, `"chat"`))
-	assert.Contains(t, removed, "    this sweep removed this value\n")
+	assert.Contains(t, removed, "    this sweep removed this value\n    person_attribute row 1: still removed\n")
 	assert.NotContains(t, removed, "replaced:")
 	earlier := render(decision("employment", job, `{"organization":{"name":"Example"},"title":"Analyst"}`))
 	assert.Contains(t, earlier, `replaced: {"organization":{"name":"Example"},"title":"Analyst"}`)
