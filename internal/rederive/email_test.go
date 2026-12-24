@@ -147,7 +147,8 @@ func TestEmailFirstSyncBoundsReadQueries(t *testing.T) {
 	reads := strings.Count(logs.String(), `"kind":"query`)
 	// Each row needs its MIME/envelope scan and FTS comparison. Fixed reads
 	// cover the pending sweep, completion, retry phase, and scan exhaustion.
-	require.LessOrEqual(reads, 2*32+5, "first-sync repair must share stored-envelope reads with the bounded MIME scan")
+	// The one-time calendar text rebuild adds a completion lookup and a scan.
+	require.LessOrEqual(reads, 2*32+7, "first-sync repair must share stored-envelope reads with the bounded MIME scan")
 }
 
 func TestEmailPreservesProviderSnippets(t *testing.T) {

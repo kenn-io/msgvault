@@ -68,6 +68,15 @@ func eventRaw(ev gcal.Event) ([]byte, error) {
 // plus the metadata helper, and indexes it for FTS/embeddings. It is idempotent
 // via UpsertMessage's ON CONFLICT(source_id, source_message_id).
 func (s *Syncer) ingestEvent(ctx context.Context, sourceID int64, cal gcal.Calendar, ev gcal.Event) (int64, error) {
+	raw, err := eventRaw(ev)
+	if err != nil {
+		return 0, err
+	}
+	ev.Raw = raw
+	return s.ingestPreparedEvent(ctx, sourceID, cal, ev)
+}
+
+func (s *Syncer) ingestPreparedEvent(ctx context.Context, sourceID int64, cal gcal.Calendar, ev gcal.Event) (int64, error) {
 	smid := deriveSourceMessageID(ev)
 	ev.Organizer.Email = gcalmodel.NormalizeParticipantEmail(ev.Organizer.Email)
 	for i := range ev.Attendees {
@@ -153,11 +162,7 @@ func (s *Syncer) ingestEvent(ctx context.Context, sourceID int64, cal gcal.Calen
 		return 0, fmt.Errorf("upsert body: %w", err)
 	}
 
-	raw, err := eventRaw(ev)
-	if err != nil {
-		return 0, err
-	}
-	if err := s.store.UpsertMessageRawWithFormatContext(ctx, msgID, raw, gcal.RawFormat); err != nil {
+	if err := s.store.UpsertMessageRawWithFormatContext(ctx, msgID, ev.Raw, gcal.RawFormat); err != nil {
 		return 0, fmt.Errorf("upsert raw: %w", err)
 	}
 
@@ -195,7 +200,7 @@ func (s *Syncer) ingestEvent(ctx context.Context, sourceID int64, cal gcal.Calen
 // every other stored field (a cancellation delta usually arrives with empty
 // summary/start, so re-upserting would wipe the archived event). If the row was
 // never seen, it inserts a minimal tombstone whose metadata records the
-// cancellation. Returns (messageID, insertedNew).
+// cancellation. The bool reports a new tombstone or a status change.
 func (s *Syncer) flagCancelled(ctx context.Context, sourceID int64, cal gcal.Calendar, ev gcal.Event) (int64, bool, error) {
 	smid := deriveSourceMessageID(ev)
 	existing, err := s.store.MessageExistsBatchContext(ctx, sourceID, []string{smid})
@@ -203,14 +208,26 @@ func (s *Syncer) flagCancelled(ctx context.Context, sourceID int64, cal gcal.Cal
 		return 0, false, fmt.Errorf("lookup existing event: %w", err)
 	}
 	if id, ok := existing[smid]; ok {
-		merged, err := mergeStatusCancelled(ctx, s.store, id)
+		existing, err := s.store.GetMessageMetadataContext(ctx, id)
 		if err != nil {
-			return 0, false, err
+			return 0, false, fmt.Errorf("read metadata: %w", err)
 		}
-		if err := s.store.SetMessageMetadataContext(ctx, id, merged); err != nil {
+		var m map[string]any
+		if err := json.Unmarshal([]byte(existing.String), &m); err != nil || m == nil {
+			m = map[string]any{}
+		}
+		if m["status"] == gcal.StatusCancelled {
+			return id, false, nil
+		}
+		m["status"] = gcal.StatusCancelled
+		b, err := json.Marshal(m, json.Deterministic(true))
+		if err != nil {
+			return 0, false, fmt.Errorf("marshal merged metadata: %w", err)
+		}
+		if err := s.store.SetMessageMetadataContext(ctx, id, sql.NullString{String: string(b), Valid: true}); err != nil {
 			return 0, false, fmt.Errorf("flag cancelled metadata: %w", err)
 		}
-		return id, false, nil
+		return id, true, nil
 	}
 	// Never-seen cancellation: record it as a tombstone via the normal path.
 	// ev.Status == "cancelled" flows into metadata.status.
@@ -219,28 +236,6 @@ func (s *Syncer) flagCancelled(ctx context.Context, sourceID int64, cal gcal.Cal
 		return 0, false, err
 	}
 	return id, true, nil
-}
-
-// mergeStatusCancelled reads a message's existing metadata, sets status to
-// "cancelled", and returns the merged JSON, preserving all other keys.
-func mergeStatusCancelled(ctx context.Context, st *store.Store, messageID int64) (sql.NullString, error) {
-	existing, err := st.GetMessageMetadataContext(ctx, messageID)
-	if err != nil {
-		return sql.NullString{}, fmt.Errorf("read metadata: %w", err)
-	}
-	m := map[string]any{}
-	if existing.Valid && existing.String != "" {
-		if err := json.Unmarshal([]byte(existing.String), &m); err != nil {
-			// Corrupt/absent metadata shouldn't block the cancellation flag.
-			m = map[string]any{}
-		}
-	}
-	m["status"] = gcal.StatusCancelled
-	b, err := json.Marshal(m, json.Deterministic(true))
-	if err != nil {
-		return sql.NullString{}, fmt.Errorf("marshal merged metadata: %w", err)
-	}
-	return sql.NullString{String: string(b), Valid: true}, nil
 }
 
 // deriveSourceMessageID is the idempotency key: a standalone event or series

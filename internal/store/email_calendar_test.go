@@ -853,6 +853,14 @@ func TestEmailCalendarRetimedSeries(t *testing.T) {
 				want = []int{15, 14, 15, 15}
 			}
 			assert.Equal(t, want, hours)
+			if !tc.keep && !tc.unstamped {
+				restore := series + "\r\nSEQUENCE:3\r\nDTSTAMP:20270204T120000Z"
+				persistInviteEmail(t, st, "restore", inviteEmail(emailCalendarDocument(restore)))
+				page, err = st.ListCalendarOccurrencesContext(t.Context(), start, start.AddDate(0, 1, 0))
+				require.NoError(t, err)
+				require.Len(t, page.Occurrences, 3)
+				assert.Equal(t, 12, page.Occurrences[1].Start.UTC().Hour())
+			}
 		})
 	}
 }

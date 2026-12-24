@@ -403,15 +403,15 @@ func decodeCalendarFullCheckpoint(raw sql.NullString) (string, bool) {
 // run result. Returns (added, updated or cancelled).
 func (s *Syncer) persistOne(ctx context.Context, sourceID int64, cal gcal.Calendar, ev gcal.Event, result *Result) (bool, bool, error) {
 	if ev.IsCancelled() {
-		id, inserted, err := s.flagCancelled(ctx, sourceID, cal, ev)
+		id, changed, err := s.flagCancelled(ctx, sourceID, cal, ev)
 		if err != nil {
 			return false, false, err
 		}
-		result.EventsCancelled++
-		if id != 0 {
+		if changed {
+			result.EventsCancelled++
 			result.InsertedIDs = append(result.InsertedIDs, id)
 		}
-		return inserted, true, nil
+		return false, changed, nil
 	}
 	key := deriveSourceMessageID(ev)
 	stored, err := s.store.StoredMessagesContext(ctx, sourceID, gcal.RawFormat, []string{key})
@@ -422,7 +422,7 @@ func (s *Syncer) persistOne(ctx context.Context, sourceID int64, cal gcal.Calend
 	if err != nil {
 		return false, false, err
 	}
-	id, err := s.ingestEvent(ctx, sourceID, cal, ev)
+	id, err := s.ingestPreparedEvent(ctx, sourceID, cal, ev)
 	if err != nil {
 		return false, false, err
 	}

@@ -1064,9 +1064,9 @@ func TestCancellationPreservesEmptyExceptionSnapshot(t *testing.T) {
 		if cancelled {
 			ev, err := gcalmodel.DecodeEvent([]byte(`{"id":"exception","recurringEventId":"master","originalStartTime":{"dateTime":"2027-03-09T09:00:00Z"},"status":"cancelled"}`))
 			requirements.NoError(err)
-			_, inserted, err := s.flagCancelled(t.Context(), src.ID, cal, ev)
+			_, changed, err := s.flagCancelled(t.Context(), src.ID, cal, ev)
 			requirements.NoError(err)
-			assertions.False(inserted)
+			assertions.True(changed)
 		}
 		page, err := st.ListCalendarOccurrencesContext(t.Context(), from, from.AddDate(0, 0, 1))
 		requirements.NoError(err)
@@ -1141,9 +1141,9 @@ func TestOffsetFreeExceptionResyncAndSparseCancellationReuseRow(t *testing.T) {
 
 	ev, err = gcalmodel.DecodeEvent([]byte(exceptionJSON("cancelled", "", original)))
 	requirements.NoError(err)
-	id, inserted, err := s.flagCancelled(t.Context(), src.ID, cal, ev)
+	id, changed, err := s.flagCancelled(t.Context(), src.ID, cal, ev)
 	requirements.NoError(err)
-	assertions.False(inserted)
+	assertions.True(changed)
 	assertions.Equal(first, id)
 	assertions.Equal(1, countMessages(t, st, src.ID))
 	row, ok = getMsg(t, st, src.ID, "instance-example")
@@ -1251,7 +1251,7 @@ func TestFull_CancelledAllDayOccurrence(t *testing.T) {
 func TestFullCountsChanges(t *testing.T) {
 	m := gcal.NewMockAPI()
 	m.Calendars = []gcal.Calendar{{ID: "primary", Primary: true, AccessRole: "owner", TimeZone: "UTC"}}
-	m.FullEvents["primary"] = [][]gcal.Event{{timedEvent("one", "Class")}}
+	m.FullEvents["primary"] = [][]gcal.Event{{timedEvent("one", "Class"), {ID: "gone", Status: gcal.StatusCancelled}}}
 	m.FullSyncToken["primary"] = "TOKEN"
 	s, _ := newSyncer(t, m, Options{})
 	for i, title := range []string{"Class", "Class", "Lesson"} {
@@ -1260,5 +1260,6 @@ func TestFullCountsChanges(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, []int{1, 0, 0}[i], res.EventsAdded)
 		assert.Equal(t, []int{0, 0, 1}[i], res.EventsUpdated)
+		assert.Equal(t, []int{1, 0, 0}[i], res.EventsCancelled)
 	}
 }

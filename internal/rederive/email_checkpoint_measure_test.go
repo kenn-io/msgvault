@@ -59,7 +59,8 @@ func TestEmailFullWalkCheckpointWork(t *testing.T) {
 		var after int64
 		require.NoError(st.DB().QueryRowContext(t.Context(), "SELECT total_changes()").Scan(&after))
 		t.Logf("SQLite row changes during current-text repair: %d", after-before)
-		assert.LessOrEqual(after-before, int64(4), "two batched cursor writes, one old-cursor deletion, and completion")
+		// The one-time calendar text rebuild writes its own completion mark.
+		assert.LessOrEqual(after-before, int64(5), "two batched cursor writes, one old-cursor deletion, and two completion marks")
 	}
 	logs.Reset()
 	_, ran, err := RunIfStale(t.Context(), st, src.SourceType, src.Identifier, src.ID, nil)

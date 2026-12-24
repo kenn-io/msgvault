@@ -338,15 +338,14 @@ func (s *Store) reconcileEmailSeries(ctx context.Context, tx *loggedTx, sourceID
 	}
 	for _, edit := range edits {
 		meta := edit.item.meta
-		generated, known := calendarSeriesGenerates(ctx, series, edit.item)
-		if !known {
+		// Only a new revision of the edit can restore a superseded move.
+		if meta.Superseded || meta.Stamp.IsZero() || !series.meta.Stamp.After(meta.Stamp) {
 			continue
 		}
-		hide := !generated && !meta.Stamp.IsZero() && series.meta.Stamp.After(meta.Stamp)
-		if meta.Superseded == hide {
+		if generated, known := calendarSeriesGenerates(ctx, series, edit.item); !known || generated {
 			continue
 		}
-		meta.Superseded = hide
+		meta.Superseded = true
 		if err := s.setICSMetadataWith(ctx, tx, edit.id, meta); err != nil {
 			return err
 		}
