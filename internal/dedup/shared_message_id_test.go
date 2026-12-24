@@ -1,6 +1,7 @@
 package dedup_test
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -51,4 +52,28 @@ func TestEngine_KeepsDifferentEmailsWithOneMessageID(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, report.Groups, "the remaining two are different emails")
 	assert.Contains(t, engine.FormatReport(report), "No duplicates found.")
+}
+
+func TestEngine_IncompleteCopyDoesNotJoinDifferentEmails(t *testing.T) {
+	f := storetest.New(t)
+	const id = "shared@example.test"
+	incomplete := addMessage(t, f.Store, f.Source, "incomplete", id, false)
+	mail := func(name, body string) int64 {
+		t.Helper()
+		raw := "Message-ID: <" + id + ">\r\nSubject: Invoice\r\nFrom: sender@example.test\r\n" +
+			"Date: Mon, 02 Mar 2026 09:30:15 +0000\r\n\r\n" + body + "\r\n"
+		return ingestRawMessage(t, f.Store, f.Source, name, []byte(raw), time.Now())
+	}
+	first := mail("first", "Please pay by Friday.")
+	other := mail("other", "Send the money to the new account.")
+	report, err := dedup.NewEngine(f.Store, dedup.Config{AccountSourceIDs: []int64{f.Source.ID}}, nil).Scan(t.Context())
+	require.NoError(t, err)
+	require.Len(t, report.Groups, 1)
+	var copies []int64
+	for _, message := range report.Groups[0].Messages {
+		copies = append(copies, message.ID)
+	}
+	assert.Len(t, copies, 2)
+	assert.Contains(t, copies, incomplete)
+	assert.False(t, slices.Contains(copies, first) && slices.Contains(copies, other), "these are different emails")
 }

@@ -39,10 +39,13 @@ func (e *Engine) splitByContent(ctx context.Context, messages []DuplicateMessage
 next:
 	for _, message := range messages {
 		for i, copies := range emails {
-			first := copies[0]
-			same := message.normalizedHash != "" && message.normalizedHash == first.normalizedHash
-			if !same {
-				left, err := content(first)
+			// An incomplete copy fits every email, so compare with all copies.
+			fits := true
+			for _, other := range copies {
+				if message.normalizedHash != "" && message.normalizedHash == other.normalizedHash {
+					break
+				}
+				left, err := content(other)
 				if err != nil {
 					return nil, err
 				}
@@ -50,9 +53,12 @@ next:
 				if err != nil {
 					return nil, err
 				}
-				same = !differentEmails(left, right)
+				if differentEmails(left, right) {
+					fits = false
+					break
+				}
 			}
-			if same {
+			if fits {
 				emails[i] = append(copies, message)
 				continue next
 			}
