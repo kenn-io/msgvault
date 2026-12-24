@@ -8879,6 +8879,15 @@ func (s *Store) ScanArchivedRawMessages(sourceID int64, format string, afterID i
 
 // ScanArchivedRawMessagesContext honors cancellation during ScanArchivedRawMessages.
 func (s *Store) ScanArchivedRawMessagesContext(ctx context.Context, sourceID int64, format string, afterID int64, limit int) ([]ArchivedRawMessage, error) {
+	return s.scanArchivedRawMessages(ctx, sourceID, format, afterID, limit, false)
+}
+
+// ScanArchivedICSForRepairContext returns corrupt events with RawDecodeError so repair can count them.
+func (s *Store) ScanArchivedICSForRepairContext(ctx context.Context, sourceID, afterID int64, limit int) ([]ArchivedRawMessage, error) {
+	return s.scanArchivedRawMessages(ctx, sourceID, "ics", afterID, limit, true)
+}
+
+func (s *Store) scanArchivedRawMessages(ctx context.Context, sourceID int64, format string, afterID int64, limit int, tolerateCorruption bool) ([]ArchivedRawMessage, error) {
 	rows, err := s.db.QueryContext(ctx, s.Rebind(archivedRawScanSQL), sourceID, afterID, format, limit)
 	if err != nil {
 		return nil, fmt.Errorf("scan archived raw messages: %w", err)
@@ -8892,8 +8901,8 @@ func (s *Store) ScanArchivedRawMessagesContext(ctx context.Context, sourceID int
 		if err := rows.Scan(&item.MessageID, &item.ConversationID, &item.SourceMessageID, &raw, &compression, &item.BodyText, &item.Snippet); err != nil {
 			return nil, err
 		}
-		if item.RawData, err = decompressArchivedRaw(item.MessageID, raw, compression); err != nil {
-			return nil, err
+		if item.RawData, item.RawDecodeError = decompressArchivedRaw(item.MessageID, raw, compression); item.RawDecodeError != nil && !tolerateCorruption {
+			return nil, item.RawDecodeError
 		}
 		out = append(out, item)
 	}

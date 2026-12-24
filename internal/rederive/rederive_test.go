@@ -255,3 +255,27 @@ func TestRepairCalDAVFloatingDuration(t *testing.T) {
 	require.EqualValues(t, 1, sum.MessagesScanned)
 	assert.Zero(t, sum.BodiesRewritten)
 }
+
+func TestICSTextContinuesAfterCorruptPayload(t *testing.T) {
+	ctx := t.Context()
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource("ics", "archive")
+	require.NoError(t, err)
+	for _, uid := range []string{"broken", "readable"} {
+		items, err := store.PrepareICalendar([]byte("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Example//EN\r\nBEGIN:VEVENT\r\nDTSTAMP:20270101T000000Z\r\nUID:" + uid + "\r\nDTSTART:20270105T150000Z\r\nSUMMARY:Workshop\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"))
+		require.NoError(t, err)
+		_, err = st.PersistICalendarContext(ctx, src.ID, items)
+		require.NoError(t, err)
+	}
+	rows, err := st.ScanArchivedRawMessagesContext(ctx, src.ID, "ics", 0, 2)
+	require.NoError(t, err)
+	require.Len(t, rows, 2)
+	_, err = st.DB().ExecContext(ctx, st.Rebind("UPDATE message_raw SET raw_data = ?, compression = 'zlib' WHERE message_id = ?"), []byte("invalid zlib"), rows[0].MessageID)
+	require.NoError(t, err)
+	require.NoError(t, st.RepairMessageBodyContext(ctx, rows[1].MessageID, sql.NullString{}, sql.NullString{}))
+
+	sum, err := icsText(ctx, st, src.ID, nil)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, sum.Undecodable)
+	assert.EqualValues(t, 1, sum.BodiesRewritten)
+}

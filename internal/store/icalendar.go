@@ -527,7 +527,7 @@ func (s *Store) CalendarZoneContext(ctx context.Context, sourceID int64) (string
 // RepairICSTextContext rebuilds search text without replacing invitation metadata.
 func (s *Store) RepairICSTextContext(ctx context.Context, item ArchivedRawMessage, zone string) (changed, unreadable bool, err error) {
 	items, err := PrepareCalendarResource(item.RawData, zone)
-	if err != nil || len(items) != 1 {
+	if item.RawDecodeError != nil || err != nil || len(items) != 1 {
 		return false, true, nil //nolint:nilerr // Count unreadable invitations and continue repairing the archive.
 	}
 	body := icsBody(items[0].component)
