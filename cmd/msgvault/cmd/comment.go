@@ -93,6 +93,9 @@ func newCommentReplyCmd() *cobra.Command {
 			return runCommentCommand(cmd, args, meta.ActionReply, func(c commentCommand) (string, error) {
 				switch {
 				case dryRun:
+					if err := meta.CheckReplyDelivery(cmd.Context(), c.st, c.target.SourceID); err != nil {
+						return "", metaSourceStateError(err, c.profile.command)
+					}
 					return fmt.Sprintf("Would reply to %s: %s\nReply: %s", c.description, textutil.SanitizeTerminal(c.target.Text), textutil.SanitizeTerminal(body)), nil
 				case clearUnknown:
 					if err := meta.ClearUnknownReply(cmd.Context(), c.st, c.target, body); err != nil {

@@ -645,7 +645,7 @@ func fileSearchOrder(sort SortSpec) (string, error) {
 // mapping for attachment alias a. Shared by the population
 // CTE and the fast-path count scan so classifications cannot drift.
 func sqlFileMIMEFamilyExpr() string {
-	return filemeta.MIMEFamilySQL("a.mime_type")
+	return filemeta.MIMEFamilySQL("a.mime_type", "a.filename")
 }
 
 // fileFilteredCTE renders the selected → classified → filtered CTE chain
