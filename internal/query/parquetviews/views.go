@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log"
 	"path/filepath"
 	"strings"
 
@@ -879,4 +880,30 @@ func SQLPageSenderLabels(messageIDs string) string {
 	` + sqlMessageSenderJoinsStart + " AND mr.message_id IN (" + messageIDs + ")" +
 		sqlMessageSenderJoinsMiddle + " AND msg.id IN (" + messageIDs + ")" + sqlMessageSenderJoinsEnd + `
 	WHERE m.id IN (` + messageIDs + `)`
+}
+
+// StableOptionalColumns retries a schema probe if the cache changes while it runs.
+func StableOptionalColumns(
+	ctx context.Context,
+	cacheFingerprint func() string,
+	probe func() (map[string]map[string]bool, error),
+) (map[string]map[string]bool, string, error) {
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, "", err
+		}
+		before := cacheFingerprint()
+		cols, err := probe()
+		if err != nil {
+			return nil, "", err
+		}
+		after := cacheFingerprint()
+		if err := ctx.Err(); err != nil {
+			return nil, "", err
+		}
+		if before == after {
+			return cols, after, nil
+		}
+		log.Printf("[info] analytics cache changed during Parquet schema probe — retrying")
+	}
 }

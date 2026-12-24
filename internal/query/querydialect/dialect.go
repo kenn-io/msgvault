@@ -112,6 +112,7 @@ type Dialect interface {
 	// SQLite delegates to a deterministic Go scalar registered on every
 	// connection; PostgreSQL uses its collation-aware LOWER implementation.
 	UnicodeLowerExpression(expr string) string
+	FoldExpression(expr string) string
 
 	// DateParam normalizes an instant for the backend timestamp representation.
 	DateParam(value time.Time) any
@@ -141,6 +142,10 @@ func (SQLite) BoolTrueExpr(col string) string { return col + " = 1" }
 
 func (SQLite) UnicodeLowerExpression(expr string) string {
 	return sqliteutil.UnicodeLowerFunction + "(" + expr + ")"
+}
+
+func (SQLite) FoldExpression(expr string) string {
+	return (&store.SQLiteDialect{}).FoldExpression(expr)
 }
 
 func (SQLite) DateParam(value time.Time) any {
@@ -237,6 +242,10 @@ func (PostgreSQL) BoolTrueExpr(col string) string { return col }
 
 func (PostgreSQL) UnicodeLowerExpression(expr string) string {
 	return "LOWER(" + expr + ")"
+}
+
+func (PostgreSQL) FoldExpression(expr string) string {
+	return (&store.PostgreSQLDialect{}).FoldExpression(expr)
 }
 
 func (PostgreSQL) DateParam(value time.Time) any {
