@@ -592,7 +592,8 @@ func validateMergeBeeperFamilies(ctx context.Context, tx *loggedTx, from, into i
 	// A true value marks an observation consistent with conversation metadata.
 	read := func(sourceID int64, evidence *bridgeEvidence) (map[string]bool, error) {
 		families := map[string]bool{}
-		rows, err := tx.QueryContext(ctx, `SELECT CAST(metadata AS TEXT) FROM conversations WHERE source_id = ? AND metadata IS NOT NULL`, sourceID)
+		// Merged shared chats keep their evidence on the retired source's row.
+		rows, err := tx.QueryContext(ctx, `SELECT CAST(metadata AS TEXT) FROM conversations WHERE metadata IS NOT NULL AND (source_id = ? OR id IN (SELECT m.conversation_id FROM source_merge_conversations m JOIN conversations d ON d.id = m.destination_conversation_id WHERE d.source_id = ?))`, sourceID, sourceID)
 		if err != nil {
 			return nil, err
 		}

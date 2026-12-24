@@ -914,6 +914,44 @@ func TestMergeSourcesBeeperObservationFamilies(t *testing.T) {
 	}
 }
 
+func TestMergeSourcesKeepsBridgeTypeFromSharedRoom(t *testing.T) {
+	require := require.New(t)
+	st := testutil.NewTestStore(t)
+	participant, err := st.EnsureParticipant("owner@example.test", "Example Owner", "example.test")
+	require.NoError(err)
+	source := func(identifier, slug, chat string) (int64, int64) {
+		s, err := st.GetOrCreateSource("beeper", identifier)
+		require.NoError(err)
+		_, room := mergeFixtureMessage(t, st, s.ID, chat, identifier, identifier+" body", 1)
+		_, _, err = st.EnsureCommunicationServiceContext(t.Context(), store.CommunicationServiceInput{
+			Slug: slug, DisplayLabel: slug, ScopePolicy: store.ScopePolicyNone,
+			Normalization: store.NormalizationLower, NormalizationVersion: 1,
+		})
+		require.NoError(err)
+		ref := "beeper:example:" + identifier
+		_, err = st.RecordContactObservationContext(t.Context(), participant, store.ParticipantContactObservationInput{
+			SourceID: &s.ID, AddressKind: store.ContactAddressPhone, ServiceSlug: &slug, OriginalValue: "+12025550123",
+			Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceArchiveObservation, SourceRef: &ref},
+		})
+		require.NoError(err)
+		return s.ID, room
+	}
+	selfHosted, selfHostedRoom := source("self-hosted-example", "sh-meta", "shared-room")
+	legacy, _ := source("legacy-example", "facebookgo", "shared-room")
+	older, _ := source("older-example", "facebookgo", "older-room")
+	require.NoError(st.SetConversationMessagingRouteEvidence(t.Context(), selfHostedRoom, store.MessagingRouteEvidence{Network: "facebookgo"}))
+	_, err = st.MergeSourcesContext(t.Context(), store.MergeSourcesRequest{FromSourceID: selfHosted, IntoSourceID: legacy})
+	require.NoError(err)
+
+	for _, req := range []store.MergeSourcesRequest{
+		{FromSourceID: older, IntoSourceID: legacy, DryRun: true},
+		{FromSourceID: legacy, IntoSourceID: older, DryRun: true},
+	} {
+		_, err = st.MergeSourcesContext(t.Context(), req)
+		require.NoError(err)
+	}
+}
+
 func TestMergeSourcesCanConsolidatePreviouslyMergedHistory(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
