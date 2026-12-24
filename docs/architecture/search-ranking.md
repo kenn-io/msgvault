@@ -87,12 +87,45 @@ Full-text query parsing also differs:
 |---|---|
 | SQLite FTS | FTS5 `MATCH` |
 | PostgreSQL FTS | Ordered phrases with a prefix on the final token |
-| PostgreSQL hybrid FTS signal | Ordered phrases with a prefix on the final token |
+| SQLite hybrid FTS signal | FTS5 `MATCH` for any term, requiring every quoted phrase |
+| PostgreSQL hybrid FTS signal | Any term, requiring every quoted phrase |
 
-Both modes filter for ordered phrases with a prefix on the final token. Their
-ranking queries use unordered terms. Plain FTS uses `ts_rank()`; hybrid uses
-cover-density `ts_rank_cd(..., 32)` before RRF combines it with vector similarity.
-They can order the same matches differently.
+Plain FTS requires every term. On PostgreSQL, it filters for ordered phrases with
+a prefix on the final token, then ranks with `ts_rank()` over unordered terms.
+
+## Hybrid Keyword Signal
+
+Hybrid search builds its keyword signal the same way on both backends:
+
+- A message matches if it contains any term. The final token of each term can
+  match a prefix.
+- If the query has quoted phrases of two or more words, a message must contain
+  all of them. The other terms only affect rank.
+- Common English words such as "a", "is", and "the" are dropped, unless the query
+  has nothing else.
+
+These rules decide which messages get a keyword score. A message without one can
+still rank through vector similarity.
+
+The backends then rank rare terms higher in different ways:
+
+| Backend | Keyword rank |
+|---|---|
+| SQLite | FTS5 BM25, which already weighs rare terms higher, without the field weights above |
+| PostgreSQL | Rarity first, then `ts_rank_cd(..., 32)` with the field weights above |
+
+PostgreSQL's `ts_rank_cd()` ignores how rare a term is across messages. msgvault
+adds up `ln(1 + matched / matched_with_term)` for each term a message contains.
+`matched` counts the messages that match the query and its filters, and
+`matched_with_term` counts those that contain the term. For `there zebra`, one
+mention of "zebra" outranks many of "there", even in the subject. The `bm25`
+score that `--explain` shows is the `ts_rank_cd()` value alone, so it can
+disagree with the order.
+
+RRF combines the keyword and vector ranks. Then `subject_boost` multiplies the
+score of each message whose subject contains a query term as a whole word or
+phrase. "a" does not boost "Forecast". The boost applies once per message, and
+dropped common words never earn it.
 
 ## Vector Ranking
 

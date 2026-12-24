@@ -345,6 +345,7 @@ func vectorHitsToFused(hits []vector.Hit) []vector.FusedHit {
 }
 
 // Keep quoted phrases intact and skip terms the full-text index can't match.
+// Drop stop words unless nothing else is left; they never boost subjects.
 func ftsTerms(terms []string) (matches, subjectTerms []string) {
 	var kept, content []string
 	for _, term := range terms {
