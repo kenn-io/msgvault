@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 // Query represents a parsed search query with all supported filters.
@@ -847,6 +849,20 @@ func IsStandalonePipe(query string, i int) bool {
 	return query[i] == '|' && (i == 0 || query[i-1] == ' ') && (i+1 == len(query) || query[i+1] == ' ')
 }
 
+func singleQuoteEnd(s string) int {
+	escaped := false
+	for i, r := range s {
+		if !escaped && r == '\'' {
+			next, _ := utf8.DecodeRuneInString(s[i+1:])
+			if !unicode.IsLetter(next) && !unicode.IsDigit(next) {
+				return i
+			}
+		}
+		escaped = !escaped && r == '\\'
+	}
+	return -1
+}
+
 // tokenize splits a query string, preserving quoted phrases and operator:value pairs.
 // Handles cases like subject:"foo bar" where the operator and quoted value should stay together.
 func tokenize(queryStr string, pipeOR bool) ([]string, []int, bool) {
@@ -856,6 +872,7 @@ func tokenize(queryStr string, pipeOR bool) ([]string, []int, bool) {
 	var current strings.Builder
 	inQuotes := false
 	quoteChar := rune(0)
+	singleEnd := -1
 	// Track if we just saw a colon (for op:"value" handling)
 	afterColon := false
 	// Track if this quoted section started as op:"value" (quote immediately after colon)
@@ -876,6 +893,15 @@ func tokenize(queryStr string, pipeOR bool) ([]string, []int, bool) {
 			if char == '\'' && !afterColon && currentToken != "" && currentToken != "-" {
 				current.WriteRune(char)
 				continue
+			}
+			if char == '\'' {
+				end := singleQuoteEnd(queryStr[i+1:])
+				if end < 0 {
+					current.WriteRune(char)
+					afterColon = false
+					continue
+				}
+				singleEnd = i + 1 + end
 			}
 			// Start of quoted section
 			inQuotes = true
@@ -898,24 +924,16 @@ func tokenize(queryStr string, pipeOR bool) ([]string, []int, bool) {
 			}
 			// Include the quote in the token for op:"value" case
 			if afterColon {
-				if char == '\'' {
-					current.WriteRune(char)
-				} else {
-					current.WriteByte('"')
-				}
+				current.WriteByte('"')
 			}
 			afterColon = false
-		} else if inQuotes && (char == quoteChar || quoteChar == '„' && (char == '“' || char == '”')) {
+		} else if inQuotes && (char == quoteChar && (char != '\'' || i == singleEnd) || quoteChar == '„' && (char == '“' || char == '”')) {
 			// End of quoted section
 			inQuotes = false
 			// Check if this was an op:"value" case (quote started after colon)
 			if opQuoted {
 				// Include the closing quote and save the whole token
-				if char == '\'' {
-					current.WriteRune(char)
-				} else {
-					current.WriteByte('"')
-				}
+				current.WriteByte('"')
 				tokens = append(tokens, current.String())
 				current.Reset()
 			} else if negQuoted {

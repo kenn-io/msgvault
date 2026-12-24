@@ -29,19 +29,19 @@ func TestParseQuotedAddressRegression(t *testing.T) {
 		q := ParseOR("from:'a | b'")
 		require.NoError(t, q.Err())
 		assert.Empty(t, q.Alternatives)
-		assert.Equal(t, []string{"'a | b'"}, q.FromAddrs)
+		assert.Equal(t, []string{"a | b"}, q.FromAddrs)
 	})
 	t.Run("quoted address before pipe", func(t *testing.T) {
 		q := ParseOR("from:'Dana Smith' | subject:Budget")
 		require.NoError(t, q.Err())
 		require.Len(t, q.Alternatives, 2)
-		assert.Equal(t, []string{"'dana smith'"}, q.Alternatives[0].FromAddrs)
+		assert.Equal(t, []string{"dana smith"}, q.Alternatives[0].FromAddrs)
 		assert.Equal(t, []string{"Budget"}, q.Alternatives[1].SubjectTerms)
 	})
 	t.Run("negated address before subject", func(t *testing.T) {
 		q := Parse("-from:'Dana Smith' subject:Minutes")
 		require.NoError(t, q.Err())
-		assert.Equal(t, []string{"'dana smith'"}, q.Exclude.FromAddrs)
+		assert.Equal(t, []string{"dana smith"}, q.Exclude.FromAddrs)
 		assert.Equal(t, []string{"Minutes"}, q.SubjectTerms)
 	})
 }
@@ -1109,4 +1109,11 @@ func TestTypographicQuotes(t *testing.T) {
 		assert.Equal(t, []string{"annual | plan"}, ParseOR(phrase).TextTerms)
 		assert.Equal(t, []string{"annual | plan"}, ParseOR("from:"+phrase).FromAddrs)
 	}
+}
+
+func TestSingleQuoteBoundaries(t *testing.T) {
+	assert.Equal(t, []string{"the", "'26", "plan"}, Parse("the '26 plan").TextTerms)
+	assert.Equal(t, []string{"rock", "n", "roll"}, Parse("rock 'n' roll").TextTerms)
+	assert.Equal(t, []string{"o'neil smith"}, Parse("-from:'O'Neil Smith'").Exclude.FromAddrs)
+	assert.Equal(t, []string{"annual plan"}, Parse("subject:'annual plan'").SubjectTerms)
 }
