@@ -691,6 +691,36 @@ func TestDraftReplyPartialCheck(t *testing.T) {
 	assert.Equal(t, "warn", receipt.Warnings[0].Severity)
 }
 
+func TestGmailDraftReplyRepeatedRecipients(t *testing.T) {
+	for _, role := range []string{"Cc", "To"} {
+		t.Run(role, func(t *testing.T) {
+			f := newGmailDraftTestFixture(t)
+			require.NoError(t, f.store.AddAccountIdentity(f.source.ID, "alias@example.test", "manual"))
+			setDraftParentRecipient(t, f.store, f.parentID, "cc")
+			raw, err := f.store.GetMessageRaw(f.parentID)
+			require.NoError(t, err)
+			headers := "To: peer@example.test\r\nCc: shop@example.test\r\nCc: owner@example.test"
+			if role == "To" {
+				headers = "To: peer@example.test\r\nTo: alias@example.test\r\nCc: owner@example.test"
+				_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind("UPDATE message_recipients SET email_address = ? WHERE message_id = ? AND recipient_type = 'cc'"), f.source.Identifier, f.parentID)
+				require.NoError(t, err)
+			}
+			require.NoError(t, f.store.UpsertMessageRaw(f.parentID, bytes.Replace(raw, []byte("Cc: shop@example.test"), []byte(headers), 1)))
+			_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind("UPDATE messages SET sent_at = ? WHERE id = ?"), time.Now(), f.parentID)
+			require.NoError(t, err)
+			events, err := lintRun(t, f.adapter, nil, "draft-reply", strconv.FormatInt(f.parentID, 10), "--from", f.source.Identifier, "--body", "Thanks", "--json", "--strict")
+			if role == "Cc" {
+				require.EqualError(t, err, "draft_lint_failed")
+				assert.Contains(t, events[0].Data, "cc_only")
+				assert.Zero(t, f.client.createCalls)
+			} else {
+				require.NoError(t, err)
+				assert.Equal(t, 1, f.client.createCalls)
+			}
+		})
+	}
+}
+
 func TestGmailDraftReplyCcOnly(t *testing.T) {
 	f := newGmailDraftTestFixture(t)
 	require.NoError(t, f.store.AddAccountIdentity(f.source.ID, "SHOP@example.test", "manual"))

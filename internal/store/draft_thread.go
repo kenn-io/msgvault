@@ -20,8 +20,28 @@ type DraftThreadFacts struct {
 	Group, Mentioned, ReplyToMine                 bool
 }
 
+// DraftEmailAddresses supplements archived rows that kept only the first To and Cc headers.
+type DraftEmailAddresses struct {
+	Self, To, Cc []string
+}
+
+func (email *DraftEmailAddresses) addTo(owners *storedIdentityIndex, target *messageIdentityCandidates) {
+	if email == nil {
+		return
+	}
+	for _, address := range email.Self {
+		owners.add(address)
+	}
+	for _, address := range email.To {
+		target.to.shape[NormalizeIdentifierForCompare(address)] = struct{}{}
+	}
+	for _, address := range email.Cc {
+		target.cc.shape[NormalizeIdentifierForCompare(address)] = struct{}{}
+	}
+}
+
 // DraftThreadFactsContext checks the reply target and visible thread.
-func (s *Store) DraftThreadFactsContext(ctx context.Context, sourceID, conversationID, targetID int64, selfAddresses []string) (DraftThreadFacts, error) {
+func (s *Store) DraftThreadFactsContext(ctx context.Context, sourceID, conversationID, targetID int64, email *DraftEmailAddresses) (DraftThreadFacts, error) {
 	scope, args := s.incomingScopeClause(ctx, "m.id", "m.source_id")
 	parentScope, parentArgs := s.incomingScopeClause(ctx, "p.id", "p.source_id")
 	parentArgs = append(parentArgs, sourceID, conversationID, targetID)
@@ -80,8 +100,8 @@ func (s *Store) DraftThreadFactsContext(ctx context.Context, sourceID, conversat
 		LatestMine: fromMe, MissingLatest: latestID == 0,
 		Group: kind == "group_chat" || kind == "channel",
 	}
-	if selfAddresses != nil || kind == "email_thread" {
-		err = s.draftEmailRoles(ctx, &facts, sourceID, targetID, latestID, selfAddresses)
+	if email != nil || kind == "email_thread" {
+		err = s.draftEmailRoles(ctx, &facts, sourceID, targetID, latestID, email)
 		return facts, err
 	}
 
@@ -144,7 +164,7 @@ func (s *Store) draftThreadSelf(ctx context.Context, sourceID int64, sourceType,
 	return self, !bound, nil
 }
 
-func (s *Store) draftEmailRoles(ctx context.Context, facts *DraftThreadFacts, sourceID, targetID, latestID int64, selfAddresses []string) error {
+func (s *Store) draftEmailRoles(ctx context.Context, facts *DraftThreadFacts, sourceID, targetID, latestID int64, email *DraftEmailAddresses) error {
 	var addresses map[string]struct{}
 	var err error
 	if sourcescope.IncomingRestricted(ctx) {
@@ -171,9 +191,7 @@ func (s *Store) draftEmailRoles(ctx context.Context, facts *DraftThreadFacts, so
 		return err
 	}
 	target := candidates[targetID]
-	for _, address := range selfAddresses {
-		owners.add(address)
-	}
+	email.addTo(owners, target)
 	facts.OnTo = len(intersectStoredIdentities(owners, target.to)) > 0
 	facts.OnCc = len(intersectStoredIdentities(owners, target.cc)) > 0
 	if latest := candidates[latestID]; latestID != 0 && latest != nil {
