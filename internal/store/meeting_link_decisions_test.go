@@ -1248,16 +1248,14 @@ func TestMeetingDecisionResetAfterSeriesUpdate(t *testing.T) {
 			r := require.New(t)
 			st := newRFC822IDBackfillBackendStore(t)
 			data, survivor := calendarFixture(t, st, "reset-survivor", tc.initial)
-			duplicateData, duplicate := calendarFixture(t, st, "reset-duplicate", tc.initial, "duplicate@example.com")
+			duplicateRaw := tc.initial
+			if tc.dateDuplicate {
+				duplicateRaw = `{"id":"event","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"}}`
+			}
+			_, duplicate := calendarFixture(t, st, "reset-duplicate", duplicateRaw, "duplicate@example.com")
 			_, note := projectionFixture(t, st, "reset-note", "meeting_json", `{}`)
 			noteRef := MeetingLinkRef{Kind: "msg", MessageID: note}
-			var err error
-			if tc.dateDuplicate {
-				duplicateData.RawMIME = []byte(`{"id":"event","start":{"dateTime":"2027-03-14T10:00:00Z"},"end":{"dateTime":"2027-03-14T11:00:00Z"}}`)
-				_, err = st.PersistMessage(duplicateData)
-				r.NoError(err)
-			}
-			_, err = st.DecideMeetingLinkContext(t.Context(), MeetingLinkRef{Kind: "evt", MessageID: duplicate}, noteRef, "link")
+			_, err := st.DecideMeetingLinkContext(t.Context(), MeetingLinkRef{Kind: "evt", MessageID: duplicate}, noteRef, "link")
 			r.NoError(err)
 			_, err = st.MergeDuplicates(t.Context(), survivor, []int64{duplicate}, "reset-series")
 			r.NoError(err)

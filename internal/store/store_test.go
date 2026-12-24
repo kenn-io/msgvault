@@ -1033,7 +1033,7 @@ func TestStore_UpsertMessageRaw_DiscordSignedLinks(t *testing.T) {
 		{"fragment added", original, payload("hello", "a.png", "?ex=67000000&is=66ffffff&hm=bbbb&#section"), "discord_json", 1},
 		{"content edit", original, payload("hello again", "a.png", "?ex=67000000&is=66ffffff&hm=bbbb&"), "discord_json", 1},
 		{"attachment replaced", original, payload("hello", "b.png", oldSignature), "discord_json", 1},
-		{"link in content", original, payload("https://cdn.discordapp.com/attachments/1/2/c.png?ex=1", "a.png", oldSignature), "discord_json", 1},
+		{"link in content", payload("https://cdn.discordapp.com/attachments/1/2/c.png?ex=2", "a.png", oldSignature), payload("https://cdn.discordapp.com/attachments/1/2/c.png?ex=1", "a.png", oldSignature), "discord_json", 1},
 		{"other site query", original, bytes.Replace(original, []byte("page?id=1"), []byte("page?id=2"), 1), "discord_json", 1},
 		{"other format", original, payload("hello", "a.png", "?ex=67000000&is=66ffffff&hm=bbbb&"), "chat_json", 1},
 	} {

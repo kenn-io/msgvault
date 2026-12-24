@@ -718,13 +718,14 @@ func TestDeduplicatePlanFingerprintChangesWhenRemoteDeletionTargetsChange(t *tes
 
 	changedRaw := []byte("Message-ID: <remote-target-change@example.test>\r\n" +
 		"From: sender@example.test\r\nSubject: Different message\r\n\r\nDifferent body")
-	require.NoError(f.Store.UpsertMessageRaw(messageIDs[1], changedRaw), "change duplicate raw MIME")
+	require.Len(confirmedReport.Groups, 1, "confirmed duplicate groups")
+	group := confirmedReport.Groups[0]
+	require.NoError(f.Store.UpsertMessageRaw(group.Messages[group.Survivor].ID, changedRaw), "change survivor raw MIME")
 	changedReport, err := engine.Scan(t.Context())
 	require.NoError(err, "rescan changed plan")
 	changedFingerprint, err := deduplicatePlanFingerprint(t.Context(), cfg, changedReport)
 	require.NoError(err, "fingerprint changed plan")
 
-	require.Len(confirmedReport.Groups, 1, "confirmed duplicate groups")
 	require.Len(changedReport.Groups, 1, "changed duplicate groups")
 	assert.Equal(
 		confirmedReport.Groups[0].Messages[confirmedReport.Groups[0].Survivor].ID,
