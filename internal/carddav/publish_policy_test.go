@@ -1,6 +1,7 @@
 package carddav
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"testing"
@@ -31,6 +32,29 @@ func policyPerson(t *testing.T, st *store.Store, name string) *store.Person {
 	person, err := st.CreateStandalonePersonContext(t.Context(), store.PersonCreateInput{Name: name, Source: store.ProvenanceUser})
 	require.NoError(t, err)
 	return person
+}
+
+type slowPolicyRemote struct{ *memoryRemote }
+
+func (r slowPolicyRemote) Put(ctx context.Context, href string, body []byte, etag string, create bool) error {
+	time.Sleep(40 * time.Second)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return r.memoryRemote.Put(ctx, href, body, etag, create)
+}
+
+func TestPublishPolicyTimeoutPerPerson(t *testing.T) {
+	svc, remote, book := newPolicyService(t)
+	svc.remote = slowPolicyRemote{remote}
+	setPublishPolicy(t, svc, book.ID, "all")
+	policyPerson(t, svc.store, "Alice")
+	policyPerson(t, svc.store, "Bob")
+	synctest.Test(t, func(t *testing.T) {
+		_, err := svc.Sync(t.Context(), SyncOptions{})
+		require.NoError(t, err)
+		assert.Equal(t, 2, remote.puts)
+	})
 }
 
 func TestPublishPolicySyncNewPeople(t *testing.T) {

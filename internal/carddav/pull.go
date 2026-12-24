@@ -179,16 +179,16 @@ func (s *Service) sync(ctx context.Context, options SyncOptions) (SyncResult, er
 			return total, errors.Join(failures...)
 		}
 	}
+	if _, err := s.store.SweepResolvedCardDAVConflictsContext(operationCtx, time.Now()); err != nil {
+		failures = append(failures, err)
+	}
 	if pulledTarget.ID != 0 {
-		if err := s.publishByPolicy(operationCtx, pulledTarget); err != nil {
+		if err := s.publishByPolicy(ctx, pulledTarget); err != nil {
 			failures = append(failures, err)
-			if isGlobalSyncFailure(operationCtx, err) {
+			if isGlobalSyncFailure(ctx, err) {
 				return total, errors.Join(failures...)
 			}
 		}
-	}
-	if _, err := s.store.SweepResolvedCardDAVConflictsContext(operationCtx, time.Now()); err != nil {
-		failures = append(failures, err)
 	}
 	return total, errors.Join(failures...)
 }

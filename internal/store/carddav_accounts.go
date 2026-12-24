@@ -360,9 +360,8 @@ func (s *Store) ReplaceCardDAVDiscoveryContext(
 		var protected bool
 		if err := logged.QueryRowContext(ctx, `SELECT
 			EXISTS (SELECT 1 FROM carddav_publications WHERE address_book_id = ?)
-			OR EXISTS (SELECT 1 FROM carddav_conflicts WHERE address_book_id = ?)
-			OR EXISTS (SELECT 1 FROM carddav_publication_optouts WHERE address_book_id = ?)`,
-			stale.ID, stale.ID, stale.ID).Scan(&protected); err != nil {
+			OR EXISTS (SELECT 1 FROM carddav_conflicts WHERE address_book_id = ?)`,
+			stale.ID, stale.ID).Scan(&protected); err != nil {
 			return nil, nil, fmt.Errorf("check CardDAV address book protected state: %w", err)
 		}
 		if protected {

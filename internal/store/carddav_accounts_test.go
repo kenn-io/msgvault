@@ -1949,8 +1949,8 @@ func TestCardDAVPublishPolicyFollowsBookRoles(t *testing.T) {
 	input.Books = input.Books[1:]
 	_, books, err = st.ReplaceCardDAVDiscoveryContext(ctx, input)
 	require.NoError(t, err)
-	require.Len(t, books, 2)
-	assert.Equal(t, first, books[0].ID)
+	require.Len(t, books, 1)
+	assert.Equal(t, second, books[0].ID)
 	ids, err := st.ListCardDAVAutoPublishPersonIDsContext(ctx, account.ID)
 	require.NoError(t, err)
 	assert.Empty(t, ids)
@@ -1963,5 +1963,4 @@ func TestCardDAVPublishPolicyFollowsBookRoles(t *testing.T) {
 	books, err = st.ListCardDAVAddressBooksContext(ctx, account.ID)
 	require.NoError(t, err)
 	assert.Equal(t, "manual", books[0].PublishPolicy)
-	assert.Equal(t, "manual", books[1].PublishPolicy)
 }

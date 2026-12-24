@@ -205,13 +205,8 @@ func (s *Store) prepareCardDAVPublicationTx(ctx context.Context, tx *loggedTx, p
 		} else if plan.Desired && !plan.ExplicitPublish {
 			// A source-book conflict can arise after enrollment without
 			// changing the target's review fence.
-			var held bool
-			if err := tx.QueryRowContext(ctx, `SELECT (`+cardDAVPublicationHeld+`)
-				FROM persons p WHERE p.id = ?`, plan.PersonID).Scan(&held); err != nil {
+			if err := checkCardDAVPublicationHold(ctx, tx, plan.PersonID); err != nil {
 				return err
-			}
-			if held {
-				return ErrCardDAVPublicationHeld
 			}
 		}
 		inference, err := s.getCardDAVInferenceExportStateTx(ctx, tx, plan.PersonID)
@@ -1054,6 +1049,18 @@ const cardDAVPublicationHeld = `EXISTS (
 func (s *Store) ListCardDAVAutoPublishPersonIDsContext(ctx context.Context, accountID int64) ([]int64, error) {
 	return s.cardDAVPersonIDs(ctx, nil, `SELECT p.id`+cardDAVAutoPublishCandidates+`
 		AND b.account_id = ? AND NOT (`+cardDAVPublicationHeld+`) ORDER BY p.id`, accountID)
+}
+
+func checkCardDAVPublicationHold(ctx context.Context, q contextRowQuerier, personID int64) error {
+	var held bool
+	if err := q.QueryRowContext(ctx, `SELECT (`+cardDAVPublicationHeld+`)
+		FROM persons p WHERE p.id = ?`, personID).Scan(&held); err != nil {
+		return err
+	}
+	if held {
+		return ErrCardDAVPublicationHeld
+	}
+	return nil
 }
 
 func cardDAVAutoPublishEligible(ctx context.Context, q contextRowQuerier, bookID, personID int64) (bool, error) {
