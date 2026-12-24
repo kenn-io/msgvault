@@ -157,9 +157,11 @@ failures, pass the same global options, such as `--local`.
   Groups keep their member lists and admin roles.
 - Reactions, reply relationships, mentions, and edit or deletion markers. Any
   content archived before a deletion stays archived.
-- Contact names. When you save or rename a contact, the new name replaces the
-  phone number or the earlier name from the same Beeper account, on old messages
-  too. A name from your imported address book stays.
+- Contact names. When you save or rename a contact, the new name replaces a
+  phone number, an internal ID, or an earlier name that msgvault recorded from
+  the same chat on the same Beeper account, on old messages too. A name from your
+  imported address book stays. So does a name stored before msgvault recorded
+  where names came from, or recorded only in a chat that no longer syncs.
 - Whether your message failed to send. If your reply failed, the question it
   answers stays in `msgvault loops list`. Each sync rechecks messages from the
   last 24 hours, or further back after a gap between syncs, up to 50 pages per chat.
@@ -183,6 +185,8 @@ failures, pass the same global options, such as `--local`.
   Copies without sufficient matching evidence remain visible.
   Earlier versions could move merged messages back to the original chats. To
   regroup them, run `msgvault source beeper sync --full` once.
+  When Beeper merges chats that are already archived, earlier messages can stay
+  in the original chats; `msgvault sync-beeper --full` regroups them.
 
 ### Media downloads and retries
 
