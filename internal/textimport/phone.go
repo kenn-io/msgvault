@@ -32,8 +32,12 @@ func NormalizePhone(raw string) (string, error) {
 			leadingPlus = true
 		case r == '+':
 			return "", fmt.Errorf("embedded '+' in phone number: %q", raw)
-		case unicode.IsDigit(r):
+		case r >= '0' && r <= '9':
 			b.WriteRune(r)
+		case unicode.IsDigit(r) || unicode.IsLetter(r):
+			// A sender can choose a name such as "X5551234567". Without the
+			// letter it would be somebody's number.
+			return "", fmt.Errorf("not a phone number: %q", raw)
 		}
 	}
 	justDigits := b.String()

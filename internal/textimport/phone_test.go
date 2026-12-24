@@ -44,6 +44,13 @@ func TestNormalizePhone(t *testing.T) {
 		{"+44 (0)7700 900000", "+447700900000", false},
 		// Embedded + (invalid)
 		{"1+5551234567", "", true},
+		// Sender names that contain a number
+		{"X5551234567", "", true},
+		{"+15551234567x", "", true},
+		{"Bank 555 123 4567", "", true},
+		{"urn:biz:5551234567", "", true},
+		// Digits of other scripts have no place in E.164
+		{"+\u0661\u0665\u0665\u0665\u0661\u0662\u0663", "", true},
 		// Too long (>15 digits)
 		{"+1234567890123456", "", true},
 	}
