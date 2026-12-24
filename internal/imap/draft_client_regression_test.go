@@ -419,7 +419,7 @@ func TestRichDraftFormattingMarkers(t *testing.T) {
 	_, err = editDraftHTML("<p>One</p>", "*One*", "*Two*")
 	require.Error(t, err)
 	_, err = editDraftHTML("<ul><li>pears</li></ul>", "- pears", "- pears\n- plums")
-	require.ErrorContains(t, err, "adding a list item")
+	require.ErrorContains(t, err, "adding lines in or after a list item")
 }
 
 func TestRichDraftDeleteParagraph(t *testing.T) {
@@ -450,4 +450,9 @@ func TestRichDraftDeleteParagraph(t *testing.T) {
 	}
 	_, err := editDraftHTML("<div>Hi<img></div><p>More</p>", "Hi [image: logo]\nMore", "More")
 	require.ErrorContains(t, err, "mail client")
+}
+
+func TestRichDraftSignOffAfterList(t *testing.T) {
+	_, err := editDraftHTML("<ul><li>pears</li></ul>", "- pears", "- pears\nThanks")
+	require.Error(t, err)
 }

@@ -634,7 +634,7 @@ func StripAddressDecorations(value string) (string, bool) {
 		switch r {
 		case '"':
 			quoted = true
-			stripped.WriteByte(' ')
+			stripped.WriteByte('"')
 		case '(':
 			commentDepth = 1
 			stripped.WriteByte(' ')

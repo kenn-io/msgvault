@@ -596,8 +596,8 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 			newText := ""
 			if pos == edit.Start {
 				newText = edit.New
-				if span.inList && draftNewListItem.MatchString(newText) {
-					return "", errors.New("adding a list item to a formatted draft is not supported; add it in your mail client")
+				if span.inList && strings.Contains(newText, "\n") {
+					return "", errors.New("adding lines in or after a list item in a formatted draft is not supported; add it in your mail client")
 				}
 			}
 			span.edits = append(span.edits, udiff.Edit{Start: pos - span.start, End: end - span.start, New: newText})

@@ -202,6 +202,8 @@ func TestReplyAllDamagedHeaders(t *testing.T) {
 		{"Bob <bob@example.org> Carl <carl@example.org>", true},
 		{"bob@example.org Carl <carl@example.org>", true},
 		{"b@example.org; Carl", true},
+		{`bob@example.org; "Carl"`, true},
+		{`"Bob" <a@example.org>; b@example.org`, false},
 		{"Doe, John <john@example.org>", true},
 		{"a@example.org; wrong@example.org (work) <b@example.org>;", false},
 	} {
@@ -224,6 +226,7 @@ func TestReplyToSentMessage(t *testing.T) {
 	for _, tc := range []struct{ to, replyTo, want string }{
 		{"me@example.org; friend@example.org", "", "friend@example.org"},
 		{"me@example.org", "", "me@example.org"},
+		{"<>", "", "me@example.org"},
 		{"friend@example.org", "Reply-To: team@example.org\r\n", "team@example.org"},
 	} {
 		raw := "From: me@example.org\r\nTo: " + tc.to + "\r\n" + tc.replyTo + "\r\nbody"

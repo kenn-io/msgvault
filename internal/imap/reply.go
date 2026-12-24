@@ -142,7 +142,7 @@ func HeaderAddresses(header mail.Header, name string) ([]*mail.Address, error) {
 	var result []*mail.Address
 	invalid := fmt.Errorf("the original message's %s line has an entry that is not a readable email address", name)
 	for _, value := range headerValues(header, name) {
-		if strings.TrimSpace(value) == "" {
+		if value = strings.TrimSpace(value); value == "" || name == "To" && value == "<>" {
 			continue
 		}
 		addresses, err := parentAddressParser.ParseList(value)
