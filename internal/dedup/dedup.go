@@ -1532,51 +1532,42 @@ func (e *Engine) Undo(ctx context.Context, batchID string) (int64, []string, err
 		return 0, nil, err
 	}
 
-	if e.config.DeletionsDir == "" {
-		e.logger.Info("dedup undo done",
-			"batch", batchID,
-			"restored", restored,
-			"manifests_cancelled", 0,
-			"manifests_still_running", 0,
-			"duration_ms", time.Since(started).Milliseconds(),
-		)
-		return restored, nil, nil
-	}
-
-	mgr, err := deletion.NewManager(e.config.DeletionsDir)
-	if err != nil {
-		return restored, nil, fmt.Errorf("open deletion manager: %w", err)
-	}
-	pending, err := mgr.ListPending()
-	if err != nil {
-		return restored, nil, fmt.Errorf("list pending: %w", err)
-	}
-	inProgress, err := mgr.ListInProgress()
-	if err != nil {
-		return restored, nil, fmt.Errorf("list in-progress: %w", err)
-	}
-
 	var stillExecuting []string
 	var cancelErrs []error
 	cancelled := 0
-	description := manifestDescription(batchID)
-	for _, m := range pending {
-		if m.CreatedBy != "dedup" || m.Description != description {
-			continue
+	if e.config.DeletionsDir != "" {
+		mgr, err := deletion.NewManager(e.config.DeletionsDir)
+		if err != nil {
+			return restored, nil, fmt.Errorf("open deletion manager: %w", err)
 		}
-		if err := mgr.CancelManifest(m.ID); err != nil {
-			cancelErrs = append(cancelErrs, fmt.Errorf(
-				"cancel manifest %s: %w", m.ID, err,
-			))
-			continue
+		pending, err := mgr.ListPending()
+		if err != nil {
+			return restored, nil, fmt.Errorf("list pending: %w", err)
 		}
-		cancelled++
-	}
-	for _, m := range inProgress {
-		if m.CreatedBy != "dedup" || m.Description != description {
-			continue
+		inProgress, err := mgr.ListInProgress()
+		if err != nil {
+			return restored, nil, fmt.Errorf("list in-progress: %w", err)
 		}
-		stillExecuting = append(stillExecuting, m.ID)
+
+		description := manifestDescription(batchID)
+		for _, m := range pending {
+			if m.CreatedBy != "dedup" || m.Description != description {
+				continue
+			}
+			if err := mgr.CancelManifest(m.ID); err != nil {
+				cancelErrs = append(cancelErrs, fmt.Errorf(
+					"cancel manifest %s: %w", m.ID, err,
+				))
+				continue
+			}
+			cancelled++
+		}
+		for _, m := range inProgress {
+			if m.CreatedBy != "dedup" || m.Description != description {
+				continue
+			}
+			stillExecuting = append(stillExecuting, m.ID)
+		}
 	}
 	e.logger.Info("dedup undo done",
 		"batch", batchID,

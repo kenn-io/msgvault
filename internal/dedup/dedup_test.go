@@ -1983,6 +1983,13 @@ func TestEngine_ContentHashSkipsGoogleVoiceExchange(t *testing.T) {
 	assert.Zero(t, report.DuplicateGroups)
 }
 
+func TestEngine_UndoUnknownBatchWithoutDeletionsDir(t *testing.T) {
+	f := storetest.New(t)
+	engine := dedup.NewEngine(f.Store, dedup.Config{}, nil)
+	_, _, err := engine.Undo(t.Context(), "missing")
+	assert.ErrorIs(t, err, dedup.ErrNoSuchBatch)
+}
+
 func TestEngine_UndoTruncatedBatchID(t *testing.T) {
 	f := storetest.New(t)
 	dir := t.TempDir()
