@@ -504,10 +504,6 @@ func TestExploreHybridLexicalBranchResolvesWithFilters(t *testing.T) {
 	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	allIDs := make([]int64, query.MaxExploreCandidateMessageIDs+1)
-	for i := range allIDs {
-		allIDs[i] = int64(i + 1)
-	}
 	backend := &fakeFusingBackend{
 		fakeVectorBackend: &fakeVectorBackend{
 			active: &vector.Generation{ID: 7, Model: "test", Dimension: 2, Fingerprint: "test:2", State: vector.GenerationActive},
@@ -516,12 +512,13 @@ func TestExploreHybridLexicalBranchResolvesWithFilters(t *testing.T) {
 	}
 	hybridEngine := hybrid.NewEngine(backend, nil, realEmbedder{dim: 2}, hybrid.Config{ExpectedFingerprint: "test:2"})
 	store := &mockStore{stats: &StoreStats{}}
-	store.searchMessagesQueryFunc = filteredCandidateMockSearch(allIDs, []int64{1, 2}, 1)
+	store.searchMessagesQueryFunc = filteredCandidateMockSearch([]int64{1, 2, 3}, []int64{1, 2}, 1)
 	srv := NewServerWithOptions(ServerOptions{
 		Config: &config.Config{Server: config.ServerConfig{APIPort: 8080}},
 		Store:  store, Engine: newExploreDuckDBFixture(t),
 		HybridEngine: hybridEngine, Backend: backend, Logger: testLogger(),
 	})
+	srv.lexicalCandidateCap = 2
 
 	response := postExploreJSON(t, srv, "/api/v1/explore", `{
 		"query":"is there a zebra parcel","search_mode":"hybrid","limit":10,
