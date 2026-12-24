@@ -10,7 +10,7 @@ env:
   # Compile without absolute source paths, like the Makefile does.
   GOFLAGS: -trimpath
   PG_MOVED_PKGS: ./internal/matrix ./internal/beeper ./internal/rederive ./internal/chatwoot
-  API_CONTRACT_BASE_REF: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.before) || '' }}
+  API_CONTRACT_BASE_REF: ${{ github.event.merge_group.base_sha || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.before) || '' }}
   API_CONTRACT_MERGE_MAIN: ${{ github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/') && github.ref != 'refs/heads/main' }}
 
 on:
@@ -494,7 +494,11 @@ jobs:
         if: ${{ matrix.name == 'api' }}
         shell: bash
         run: &set-api-contract-base |
-          if [ -z "$API_CONTRACT_BASE_REF" ]; then
+          # The PR event can name an older base than the merge under test.
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            kit-retry 3 5 git fetch --no-tags --depth=2 origin "$GITHUB_SHA"
+            BASE_SHA=$(git rev-parse HEAD^1)
+          elif [ -z "$API_CONTRACT_BASE_REF" ]; then
             kit-retry 3 5 git fetch --no-tags --unshallow origin +refs/heads/main:refs/remotes/origin/main
             if [ "$API_CONTRACT_MERGE_MAIN" = true ]; then
               git -c user.name='CI' -c user.email='ci@example.com' merge --no-commit --no-ff refs/remotes/origin/main
