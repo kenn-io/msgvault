@@ -1783,7 +1783,7 @@ func TestProjectorCompletesDespiteAnImpossibleMessageDate(t *testing.T) {
 			require.NoError(err)
 			result, err := projector.RunOnce(t.Context())
 			require.NoError(err)
-			assert.EqualValues(t, 1, result.EventsWritten)
+			assert.Equal(t, 1, result.EventsWritten)
 			queued, err := f.Store.ListActivityProjectionQueueContext(t.Context(), 10)
 			require.NoError(err)
 			assert.Empty(t, queued)
