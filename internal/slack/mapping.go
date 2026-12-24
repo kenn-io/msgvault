@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/textutil"
@@ -63,24 +64,18 @@ func (m *Message) rendersPayload(text string) bool {
 
 // renderText converts raw Slack mrkdwn to plain text for FTS and display:
 // mention/channel/link tokens are resolved to readable forms and HTML
-// entities unescaped. lookupName resolves a user ID to a display name (may
-// return "").
-func renderText(raw string, lookupName func(userID string) string) string {
+// entities unescaped. lookupName returns a user or channel name, or "" if unknown.
+func renderText(raw string, lookupName func(mention string) string) string {
 	text := tokenRe.ReplaceAllStringFunc(raw, func(tok string) string {
 		inner := tok[1 : len(tok)-1]
 		body, label, hasLabel := strings.Cut(inner, "|")
 		switch {
-		case strings.HasPrefix(body, "@"):
-			if hasLabel && label != "" {
-				return "@" + label
+		case strings.HasPrefix(body, "@"), strings.HasPrefix(body, "#"):
+			if label != "" {
+				return body[:1] + label
 			}
-			if name := lookupName(strings.TrimPrefix(body, "@")); name != "" {
-				return "@" + name
-			}
-			return "@" + strings.TrimPrefix(body, "@")
-		case strings.HasPrefix(body, "#"):
-			if hasLabel && label != "" {
-				return "#" + label
+			if name := lookupName(body); name != "" {
+				return body[:1] + name
 			}
 			return body
 		case strings.HasPrefix(body, "!"):
@@ -121,8 +116,7 @@ func placeholderBody(m *Message) string {
 
 // payloadText extracts searchable text from legacy attachments and Block Kit
 // blocks — where bots and integrations often carry their entire content
-// while the message text stays empty. An attachment field is left out when the
-// attachment's fallback summary already states it.
+// while the message text stays empty. Skip details already in the summary.
 func payloadText(m *Message, lookupName func(string) string) string {
 	var parts []string
 	for _, src := range payloadSources(m) {
@@ -145,8 +139,8 @@ func payloadText(m *Message, lookupName func(string) string) string {
 }
 
 // payloadSource is one raw text of a message's payload with its Slack text
-// type. Attachment fields also carry their title as a literal label, and the
-// fallback summary that may already state them.
+// type. Attachment details carry the fallback summary that may already
+// state them, and fields carry their title as a literal label.
 type payloadSource struct {
 	BlockText
 
@@ -154,45 +148,148 @@ type payloadSource struct {
 	fallback string
 }
 
-// payloadSources returns the raw texts of a message's legacy attachments and
-// Block Kit blocks, in body order. Per attachment, the mandatory fallback
-// summary replaces the individual parts except the fields. Slack defines the
-// fallback and field titles as plain text, and field values as mrkdwn only
-// when mrkdwn_in lists "fields". rich_text blocks are skipped (they duplicate
-// the message text field).
+// richTextLines converts rich text to mrkdwn, keeping sections and list items
+// on separate lines.
+func richTextLines(elements []BlockElement) string {
+	var lines []string
+	var line strings.Builder
+	flush := func() {
+		if line.Len() > 0 {
+			lines = append(lines, line.String())
+			line.Reset()
+		}
+	}
+	for _, e := range elements {
+		if len(e.Elements) > 0 {
+			flush()
+			lines = append(lines, richTextLines(e.Elements))
+			continue
+		}
+		line.WriteString(richTextInline(&e))
+	}
+	flush()
+	return strings.Join(lines, "\n")
+}
+
+// mrkdwnEscaper keeps literal text from being read as Slack tokens.
+var mrkdwnEscaper = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
+
+// richTextInline converts one inline rich text element to mrkdwn.
+func richTextInline(e *BlockElement) string {
+	switch e.Type {
+	case "text":
+		return mrkdwnEscaper.Replace(e.Text)
+	case "link":
+		url := mrkdwnEscaper.Replace(e.URL)
+		if e.Text == "" {
+			return url
+		}
+		// A bare "|" would end the URL part of the token.
+		return "<" + strings.ReplaceAll(url, "|", "%7C") + "|" + mrkdwnEscaper.Replace(e.Text) + ">"
+	case "user":
+		return "<@" + e.UserID + ">"
+	case "channel":
+		return "<#" + e.ChannelID + ">"
+	case "broadcast":
+		return "<!" + e.Range + ">"
+	case "usergroup":
+		return "<!subteam^" + e.UsergroupID + ">"
+	case "emoji":
+		return ":" + e.Name + ":"
+	case "date":
+		return mrkdwnEscaper.Replace(dateText(e))
+	default:
+		return ""
+	}
+}
+
+// dateText is a date element's fallback, or its timestamp in UTC without one.
+func dateText(e *BlockElement) string {
+	if e.Fallback != "" || e.Timestamp == 0 {
+		return e.Fallback
+	}
+	return time.Unix(e.Timestamp, 0).UTC().Format("2006-01-02 15:04 UTC")
+}
+
+// payloadSources keeps attachment summaries alongside blocks. Top-level
+// rich text duplicates the message body, but attachment rich text can be unique.
 func payloadSources(m *Message) []payloadSource {
 	var src []payloadSource
-	add := func(textType, text string) {
-		src = append(src, payloadSource{Type: textType, Text: text})
-	}
 	for i := range m.Attachments {
-		a := &m.Attachments[i]
-		if a.Fallback != "" {
-			add("plain_text", a.Fallback)
-		} else {
-			add("mrkdwn", a.Pretext)
-			add("mrkdwn", a.Title)
+		src = append(src, attachmentSources(&m.Attachments[i])...)
+	}
+	return append(src, blockSources(m.Blocks, false)...)
+}
+
+// attachmentSources returns one attachment's text in display order.
+func attachmentSources(a *LegacyAttachment) []payloadSource {
+	src := blockSources(a.Blocks, true)
+	add := func(textType, text string) {
+		src = appendSource(src, textType, text)
+	}
+	fallback := a.Fallback
+	placeholder := fallback == "[no preview available]"
+	if placeholder {
+		fallback = ""
+	}
+	for i := range src {
+		src[i].fallback = fallback
+	}
+	if fallback == "" {
+		add("mrkdwn", a.Pretext)
+		add("mrkdwn", a.Title)
+		add("mrkdwn", a.Text)
+	} else {
+		add("plain_text", fallback)
+		start := len(src)
+		add("plain_text", a.Title)
+		if slices.Contains(a.MrkdwnIn, "text") {
 			add("mrkdwn", a.Text)
+		} else {
+			add("plain_text", a.Text)
 		}
-		valueType := "plain_text"
-		if slices.Contains(a.MrkdwnIn, "fields") {
-			valueType = "mrkdwn"
-		}
-		for _, f := range a.Fields {
-			src = append(src, payloadSource{
-				Type:     valueType,
-				Text:     f.Value,
-				label:    f.Title,
-				fallback: a.Fallback,
-			})
-		}
-		if a.Fallback == "" {
-			add("mrkdwn", a.Footer)
+		for i := start; i < len(src); i++ {
+			src[i].fallback = fallback
 		}
 	}
-	for i := range m.Blocks {
-		b := &m.Blocks[i]
+	valueType := "plain_text"
+	if slices.Contains(a.MrkdwnIn, "fields") {
+		valueType = "mrkdwn"
+	}
+	for _, f := range a.Fields {
+		if strings.TrimSpace(f.Title) == "" && strings.TrimSpace(f.Value) == "" {
+			continue
+		}
+		src = append(src, payloadSource{
+			Type:     valueType,
+			Text:     f.Value,
+			label:    f.Title,
+			fallback: fallback,
+		})
+	}
+	if fallback == "" {
+		add("mrkdwn", a.Footer)
+	}
+	if placeholder && len(src) == 0 {
+		add("plain_text", a.Fallback)
+	}
+	return src
+}
+
+// blockSources returns the texts of Block Kit blocks. Rich text, markdown,
+// image, and table blocks are read only inside attachments.
+func blockSources(blocks []Block, attachment bool) []payloadSource {
+	var src []payloadSource
+	add := func(textType, text string) {
+		src = appendSource(src, textType, text)
+	}
+	for i := range blocks {
+		b := &blocks[i]
 		switch b.Type {
+		case "rich_text", "markdown", "image", "table":
+			if attachment {
+				src = appendCardSource(src, b)
+			}
 		case "section", "header":
 			if b.Text != nil {
 				add(b.Text.Type, b.Text.Text)
@@ -209,6 +306,47 @@ func payloadSources(m *Message) []payloadSource {
 	return src
 }
 
+// appendCardSource adds the text of a block read only inside attachments.
+func appendCardSource(src []payloadSource, b *Block) []payloadSource {
+	switch {
+	case b.Type == "rich_text":
+		return appendSource(src, "mrkdwn", richTextLines(b.Elements))
+	case b.Type == "markdown" && b.Text != nil:
+		return appendSource(src, "plain_text", b.Text.Text)
+	case b.Type == "image" && b.Title != nil:
+		return appendSource(src, b.Title.Type, b.Title.Text)
+	case b.Type == "table":
+		for _, row := range b.Rows {
+			src = appendSource(src, "mrkdwn", tableRowText(row))
+		}
+	}
+	return src
+}
+
+// tableRowText joins a table row's cells, which are raw or rich text. Blank
+// cells keep their place unless the whole row is blank.
+func tableRowText(row []BlockElement) string {
+	cells := make([]string, len(row))
+	for i := range row {
+		cells[i] = mrkdwnEscaper.Replace(row[i].Text)
+		if row[i].Type == "rich_text" {
+			cells[i] = richTextLines(row[i].Elements)
+		}
+	}
+	if strings.TrimSpace(strings.Join(cells, "")) == "" {
+		return ""
+	}
+	return strings.Join(cells, " | ")
+}
+
+// appendSource adds a text to src unless it is blank.
+func appendSource(src []payloadSource, textType, text string) []payloadSource {
+	if strings.TrimSpace(text) == "" {
+		return src
+	}
+	return append(src, payloadSource{Type: textType, Text: text})
+}
+
 // containsWords reports whether text contains the non-blank phrase as a run of
 // whole words, ignoring spacing. The phrase must match exactly, so "[1, 5]" is
 // not found in "[1, 5)", but text may put brackets or sentence punctuation
@@ -216,15 +354,26 @@ func payloadSources(m *Message) []payloadSource {
 func containsWords(text, phrase string) bool {
 	text = " " + strings.Join(strings.Fields(text), " ") + " "
 	phrase = strings.Join(strings.Fields(phrase), " ")
+	// wordStart reports whether only opening brackets separate text[scanned]
+	// from the space before it. It moves forward with start, so a long run of
+	// brackets is read once.
+	wordStart, scanned := false, 0
 	for start := 0; ; start++ {
 		i := strings.Index(text[start:], phrase)
 		if i < 0 {
 			return false
 		}
 		start += i
-		before := strings.TrimRight(text[:start], "([")
-		after := strings.TrimLeft(text[start+len(phrase):], ".,;)]")
-		if strings.HasSuffix(before, " ") && strings.HasPrefix(after, " ") {
+		for ; scanned < start; scanned++ {
+			switch text[scanned] {
+			case ' ':
+				wordStart = true
+			case '(', '[':
+			default:
+				wordStart = false
+			}
+		}
+		if wordStart && strings.HasPrefix(strings.TrimLeft(text[start+len(phrase):], ".,;)]"), " ") {
 			return true
 		}
 	}

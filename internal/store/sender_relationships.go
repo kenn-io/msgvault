@@ -10,18 +10,28 @@ import (
 	"unicode"
 )
 
-// Raw email imports can carry historical address-derived ownership. Source
-// merges rewrite provider IDs, so inspect their preserved original ID too.
+// rawEmailImportSQL is true when an importer read message m from an email file.
+// Source merges rewrite provider IDs, so inspect their preserved original ID too.
 // Importer-generated IDs never contain the native IMAP mailbox|uid separator.
-func (s *Store) senderNativeOwnershipSQL() string {
+func rawEmailImportSQL(m string) string {
 	original := `COALESCE(NULLIF((SELECT p.original_source_message_id
-  FROM source_merge_archive_only_messages p WHERE p.message_id=m.id), ''), m.source_message_id)`
-	providerSent := `(src.source_type IN ('gmail','imap') AND ` + sentConfirmedSQL(s.dialect, "", "m", "src") + `)`
-	return `(COALESCE(m.source_is_from_me,FALSE) OR ` + providerSent + `) AND NOT (
-  COALESCE(NULLIF(m.message_type,''),'email')='email' AND ` + original + ` NOT LIKE '%|%' AND (
+  FROM source_merge_archive_only_messages p WHERE p.message_id=` + m + `.id), ''), ` + m + `.source_message_id)`
+	return `(COALESCE(NULLIF(` + m + `.message_type,''),'email')='email' AND ` + original + ` NOT LIKE '%|%' AND (
   ` + original + ` LIKE 'mbox-%' OR ` + original + ` LIKE 'eml-%' OR
   ` + original + ` LIKE 'maildir-%' OR ` + original + ` LIKE 'emlx-%' OR
   ` + original + ` LIKE 'pst-%'))`
+}
+
+// senderNativeOwnershipSQL is true when the source itself marks message m as the
+// owner's. Raw email imports can carry historical address-derived ownership.
+func (s *Store) senderNativeOwnershipSQL() string {
+	sent := sentConfirmedSQL(s.dialect, "", "m", "src")
+	// Microsoft mail sets the flag for every message with the owner's address in
+	// From, which its sender chooses. Only the Sent Items and Drafts folders count.
+	return `(CASE src.source_type WHEN 'msmail' THEN ` + sent + ` OR ` + outboundEvidenceExistsSQL("m") + `
+  WHEN 'gmail' THEN COALESCE(m.source_is_from_me,FALSE) OR ` + sent + `
+  WHEN 'imap' THEN COALESCE(m.source_is_from_me,FALSE) OR ` + sent + `
+  ELSE COALESCE(m.source_is_from_me,FALSE) END) AND NOT ` + rawEmailImportSQL("m")
 }
 
 const (

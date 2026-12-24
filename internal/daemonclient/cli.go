@@ -20,6 +20,7 @@ import (
 	"go.kenn.io/msgvault/internal/accountops"
 	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/cacheops"
+	"go.kenn.io/msgvault/internal/clirun"
 	"go.kenn.io/msgvault/internal/collectionops"
 	"go.kenn.io/msgvault/internal/contentverify"
 	"go.kenn.io/msgvault/internal/deletion"
@@ -171,6 +172,7 @@ type CLIInitDB struct {
 }
 
 type CLISearchRequest struct {
+	SourceID       int64
 	IncludeSnippet bool
 	Query          string
 	Account        string
@@ -633,7 +635,10 @@ func (c *Client) RunCLICommand(
 		if c.localDaemonToken == "" {
 			return errors.New("grant preflight proof is unavailable for this daemon")
 		}
-		ctx = context.WithValue(ctx, grantDecisionContextKey{}, true)
+		ctx = context.WithValue(ctx, ownerProofContextKey{}, true)
+	}
+	if clirun.NeedsOwnerProof(req.Args) && c.localDaemonToken != "" {
+		ctx = context.WithValue(ctx, ownerProofContextKey{}, true)
 	}
 	body := generated.RunCLIBody{Args: req.Args, Env: req.Env, Cwd: optionalString(req.Cwd)}
 	return c.runCLIStream(ctx, "/api/v1/cli/run", "run", &generated.RunCLIRequestOptions{Body: &body}, output)
@@ -890,10 +895,12 @@ func (c *Client) GetCLIStats(
 	ctx context.Context,
 	account string,
 	collection string,
+	sourceID int64,
 ) (*CLIStats, error) {
 	resp, err := APIResponse(c, func(client *apiclient.Client) (*generated.GetCLIStatsResp, error) {
 		return client.GetCLIStatsWithResponse(ctx, &generated.GetCLIStatsRequestOptions{
 			Query: &generated.GetCLIStatsQuery{
+				SourceID:   optionalPositiveInt64Value(sourceID),
 				Account:    optionalString(account),
 				Collection: optionalString(collection),
 			},
@@ -912,6 +919,7 @@ func (c *Client) GetCLISearch(ctx context.Context, req CLISearchRequest) (*CLISe
 	resp, err := APIResponse(c, func(client *apiclient.Client) (*generated.SearchCLIResp, error) {
 		return client.SearchCLIWithResponse(ctx, &generated.SearchCLIRequestOptions{
 			Query: &generated.SearchCLIQuery{
+				SourceID:       optionalPositiveInt64Value(req.SourceID),
 				Q:              req.Query,
 				IncludeSnippet: optionalBool(req.IncludeSnippet),
 				Account:        optionalString(req.Account),

@@ -328,6 +328,64 @@ func TestReincludedDMRepaysThreadDebt(t *testing.T) {
 	assertions.Equal(1, replies)
 }
 
+func TestImportMissingDirectoryUsers(t *testing.T) {
+	t.Parallel()
+	f := testWorkspace(t)
+	f.userInfo = map[string]map[string]any{"UALICE": f.users[1]}
+	f.users = f.users[:1]
+	f.convs = []*fakeConv{f.convs[3], {
+		ID: "C01", Name: "shared", Kind: "public", Members: []string{"UME", "UBOB"},
+		Msgs: []fakeMsg{{TS: ts(1), User: "UEXT", Text: "hi"}, {TS: ts(2), User: "UEXT", Text: "again"}},
+	}}
+	imp, opts := testImporter(t, f)
+	_, err := imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{"UALICE", "UBOB", "UEXT"}, f.infoCalls)
+	var title, name, email sql.NullString
+	require.NoError(t, imp.store.DB().QueryRowContext(t.Context(), `
+		SELECT c.title, p.display_name, p.email_address FROM conversations c
+		JOIN messages m ON m.conversation_id = c.id JOIN participants p ON p.id = m.sender_id
+		WHERE c.source_conversation_id = 'D01'`).Scan(&title, &name, &email))
+	assert.Equal(t, "Alice", title.String)
+	assert.Equal(t, "Alice", name.String)
+	assert.Equal(t, "alice@example.com", email.String)
+}
+
+func TestImportKeepsGuestNameAfterFailedRefresh(t *testing.T) {
+	t.Parallel()
+	f := testWorkspace(t)
+	f.userInfo = map[string]map[string]any{"UALICE": f.users[1], "UBOB": f.users[2]}
+	f.users = f.users[:1]
+	f.convs = []*fakeConv{f.convs[3], {
+		ID: "D02", Kind: "im", IMUser: "UBOB",
+		Msgs: []fakeMsg{{TS: ts(21), User: "UBOB", Text: "hello"}},
+	}}
+	imp, opts := testImporter(t, f)
+	_, err := imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+
+	f.mu.Lock()
+	f.userInfo = nil
+	for i, dm := range f.convs {
+		dm.Msgs = append(dm.Msgs, fakeMsg{TS: tsFresh(i), User: dm.IMUser, Text: "follow-up"})
+	}
+	f.mu.Unlock()
+	imp.now = func() time.Time { return time.Now().Add(time.Minute) }
+	_, err = imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{"UALICE", "UBOB", "UALICE", "UBOB"}, f.infoCalls)
+	for id, want := range map[string]string{"D01": "Alice", "D02": "Bob Example"} {
+		var count int
+		require.NoError(t, imp.store.DB().QueryRowContext(t.Context(), imp.store.Rebind(`
+			SELECT COUNT(*) FROM conversations c
+			JOIN messages m ON m.conversation_id = c.id
+			JOIN message_recipients mr ON mr.message_id = m.id
+			WHERE c.source_conversation_id = ? AND c.title = ?
+			AND mr.recipient_type = 'from' AND mr.display_name = ?`), id, want, want).Scan(&count))
+		assert.Equal(t, 2, count, id)
+	}
+}
+
 func TestImportEndToEnd(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
@@ -465,12 +523,14 @@ func TestImportKeepsSlackIdentityWhenEmailMergeConflicts(t *testing.T) {
 	f := testWorkspace(t)
 	imp, opts := testImporter(t, f)
 	st := imp.store
-	previous, err := st.EnsureParticipant("previous@example.test", "Alice", "example.test")
+	previous, err := st.EnsureParticipantByIdentifierContext(t.Context(), "slack", "T01:UALICE", "Alice")
 	require.NoError(t, err)
-	require.NoError(t, st.SetParticipantIdentifier(previous, "slack", "T01:UALICE"))
-	third, err := st.EnsureParticipant("third@example.test", "Third", "example.test")
+	byEmail, err := st.EnsureParticipant("alice@example.com", "Alice", "example.com")
 	require.NoError(t, err)
-	require.NoError(t, st.SetParticipantIdentifier(third, "email", "previous@example.test"))
+	for _, participant := range []int64{previous, byEmail} { // the owner keeps two profiles
+		_, _, err = st.CreatePersonFromParticipant(participant)
+		require.NoError(t, err)
+	}
 
 	summary, err := imp.Import(t.Context(), opts)
 	require.NoError(t, err)
@@ -4169,4 +4229,153 @@ func TestIdleSyncRetainsOnlyNeededCursors(t *testing.T) {
 	state, err := imp.loadResumeState(t.Context(), src.ID)
 	require.NoError(t, err)
 	assert.Len(t, state.Conversations, 3)
+}
+
+func TestFullSyncRetriesMissingMessages(t *testing.T) {
+	testutil.SkipIfPostgres(t, "uses a SQLite trigger to fail deletion marking")
+	f := testWorkspace(t)
+	imp, opts := testImporter(t, f)
+	_, err := imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	c := f.conv("C01")
+	f.mu.Lock()
+	c.Msgs = c.Msgs[1:]
+	f.mu.Unlock()
+
+	db := imp.store.DB()
+	_, err = db.ExecContext(t.Context(), `CREATE TRIGGER fail_mark BEFORE UPDATE OF deleted_from_source_at ON messages
+		WHEN NEW.deleted_from_source_at IS NOT NULL
+		BEGIN SELECT RAISE(ABORT, 'failed deletion mark'); END`)
+	require.NoError(t, err)
+	opts.Full = true
+	_, err = imp.Import(t.Context(), opts)
+	require.ErrorContains(t, err, "failed deletion mark")
+	_, err = db.ExecContext(t.Context(), "DROP TRIGGER fail_mark")
+	require.NoError(t, err)
+	_, err = imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+
+	var marked sql.NullTime
+	require.NoError(t, db.QueryRowContext(t.Context(), "SELECT deleted_from_source_at FROM messages WHERE source_message_id = ?", "C01:"+ts(0)).Scan(&marked))
+	assert.True(t, marked.Valid)
+}
+
+func TestFullSyncMarksMessagesMissingFromSlack(t *testing.T) {
+	t.Parallel()
+	f := testWorkspace(t)
+	f.convs = f.convs[:1]
+	c := f.conv("C01")
+	c.Msgs[2].Replies = []fakeMsg{{TS: ts(102), ThreadTS: ts(2), User: "UME", Text: "only reply"}}
+	imp, opts := testImporter(t, f)
+	sync := func() {
+		t.Helper()
+		_, err := imp.Import(t.Context(), opts)
+		require.NoError(t, err)
+	}
+	sync()
+	f.mu.Lock()
+	c.Msgs[2].Replies = nil
+	c.Msgs[5].Replies = c.Msgs[5].Replies[1:]
+	removed := c.Msgs[0]
+	c.Msgs = c.Msgs[1:]
+	f.mu.Unlock()
+	opts.Full = true
+	sync()
+
+	check := func(offset int, wantBody string, deleted bool) {
+		t.Helper()
+		var body string
+		var marked sql.NullTime
+		require.NoError(t, imp.store.DB().QueryRowContext(t.Context(), imp.store.Rebind(`
+ SELECT mb.body_text, m.deleted_from_source_at FROM messages m
+ JOIN message_bodies mb ON mb.message_id = m.id
+ WHERE m.source_message_id = ?`), "C01:"+ts(offset)).Scan(&body, &marked))
+		assert.Equal(t, wantBody, body)
+		assert.Equal(t, deleted, marked.Valid, "message %d", offset)
+	}
+	check(0, "hello 0", true)
+	check(100, "reply one", true)
+	check(102, "only reply", true)
+	check(101, "reply two", false)
+	check(2, "hello 2", false)
+	check(5, "hello 5", false)
+	check(7, "hello 7", false)
+	f.mu.Lock()
+	c.Msgs = append([]fakeMsg{removed}, c.Msgs...)
+	f.mu.Unlock()
+	sync()
+	check(0, "hello 0", false)
+
+	f.mu.Lock()
+	c.Msgs = append(c.Msgs[:6], c.Msgs[7:]...)
+	f.mu.Unlock()
+	imp.now = func() time.Time { return tsTime(ts(6)) }
+	sync()
+	check(6, "hello 6", true)
+	check(7, "hello 7", false)
+}
+
+func TestIncompleteFullSyncDoesNotMarkMissingMessages(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		wantErr bool
+	}{
+		{"history failure", true},
+		{"reply failure", true},
+		{"unreadable", false},
+		{"limit", false},
+		{"no threads", false},
+		{"limited history", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := testWorkspace(t)
+			f.convs = f.convs[:1]
+			imp, opts := testImporter(t, f)
+			_, err := imp.Import(t.Context(), opts)
+			require.NoError(t, err)
+			opts.Full = true
+			f.mu.Lock()
+			c := f.conv("C01")
+			c.Msgs = c.Msgs[1:]
+			switch tc.name {
+			case "history failure":
+				f.failHistoryContinuations = true
+			case "reply failure":
+				f.pageSize = len(c.Msgs)
+				f.failReplies[ts(5)] = true
+			case "unreadable":
+				f.handleGhost(c)
+			case "limit":
+				opts.Limit = 2
+			case "no threads":
+				opts.NoThreads = true
+			case "limited history":
+				f.historyLimited = true
+			}
+			f.mu.Unlock()
+			checkActive := func() {
+				t.Helper()
+				var n int
+				require.NoError(t, imp.store.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages WHERE deleted_from_source_at IS NOT NULL`).Scan(&n))
+				assert.Zero(t, n)
+			}
+			_, err = imp.Import(t.Context(), opts)
+			if tc.wantErr {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
+			checkActive()
+			if tc.name == "history failure" {
+				f.mu.Lock()
+				f.failHistoryContinuations = false
+				f.mu.Unlock()
+				_, err = imp.Import(t.Context(), opts)
+				require.NoError(t, err)
+				checkActive()
+			}
+		})
+	}
 }

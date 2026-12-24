@@ -41,6 +41,7 @@ type scriptedGmailDraftClient struct {
 	createCalls int
 	getCalls    int
 	updateCalls int
+	updateRaw   []byte
 	deleteCalls int
 	listCalls   int
 }
@@ -77,8 +78,9 @@ func (c *scriptedGmailDraftClient) GetDraft(context.Context, string) (*gmail.Dra
 	return c.getDraft, nil
 }
 
-func (c *scriptedGmailDraftClient) UpdateDraft(context.Context, string, []byte, string) (*gmail.Draft, error) {
+func (c *scriptedGmailDraftClient) UpdateDraft(_ context.Context, _ string, raw []byte, _ string) (*gmail.Draft, error) {
 	c.updateCalls++
+	c.updateRaw = append([]byte(nil), raw...)
 	if c.updateHook != nil {
 		c.updateHook()
 	}

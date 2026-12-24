@@ -23,6 +23,7 @@ import (
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/querytest"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/packcatalog"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 	"go.kenn.io/msgvault/internal/vector/visual"
@@ -951,7 +952,7 @@ func TestSavedMessageAndAttachmentReadsFollowDedupVisibility(t *testing.T) {
 	require.NoError(t, f.Store.UpsertAttachment(ctx, id, "drop.txt", "text/plain", hash[:2]+"/"+hash, strings.ToUpper(hash), len(content)))
 	require.NoError(t, f.Store.UpsertMessageRaw(id, rawMIMEWithInlineImage("logo", "image/png", []byte("logo"))))
 	attachmentID := apiSingleAttachmentID(t, f, id)
-	blobs, err := attachmentstore.New(store.NewPackCatalog(f.Store), cfg.AttachmentsDir())
+	blobs, err := attachmentstore.New(packcatalog.New(f.Store), cfg.AttachmentsDir())
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, blobs.Close()) })
 	probe := &countingFileBlobStore{}

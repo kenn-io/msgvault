@@ -62,16 +62,16 @@ type PersonAgendaUpdateRequest struct {
 	List *string `json:"list" nullable:"false"`
 }
 
-func (s *Server) registerPersonAgendaRoutes(api huma.API) {
+func registerPersonAgendaRoutes(api huma.API) {
 	registerAPIV1RawHumaJSONRoute[TaskIntegrationStatusResponse](api,
 		"getKataIntegrationStatus", http.MethodGet, "/integrations/kata/status",
-		"Get Kata person agenda availability", s.handleKataIntegrationStatus)
+		"Get Kata person agenda availability", withServer((*Server).handleKataIntegrationStatus))
 
 	list := rawAPIV1Operation("listPersonAgenda", http.MethodGet, "/people/{id}/agenda", "List a person's live Kata agenda")
 	addPersonIDParameter(&list)
 	list.Responses = jsonResponsesFor[PersonAgendaResult](api)
 	addErrorResponses(api, list.Responses, http.StatusUnauthorized, http.StatusNotFound, http.StatusConflict, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, list, s.handleListPersonAgenda)
+	registerRawHumaRoute(api, list, withServer((*Server).handleListPersonAgenda))
 
 	create := rawAPIV1Operation("createPersonAgendaItem", http.MethodPost, "/people/{id}/agenda", "Create a live Kata item for a person")
 	addPersonIDParameter(&create)
@@ -79,14 +79,14 @@ func (s *Server) registerPersonAgendaRoutes(api huma.API) {
 	create.RequestBody = jsonRequestBodyFor[PersonAgendaCreateRequest](api)
 	create.Responses = jsonResponsesFor[PersonAgendaMutationResponse](api, http.StatusCreated)
 	addErrorResponses(api, create.Responses, http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound, http.StatusConflict, http.StatusPreconditionRequired, http.StatusUnprocessableEntity, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, create, s.handleCreatePersonAgendaItem)
+	registerRawHumaRoute(api, create, withServer((*Server).handleCreatePersonAgendaItem))
 
 	link := rawAPIV1Operation("linkPersonAgendaItem", http.MethodPost, "/people/{id}/agenda/links", "Link an existing Kata item to a person")
 	addPersonIDParameter(&link)
 	link.RequestBody = jsonRequestBodyFor[PersonAgendaLinkRequest](api)
 	link.Responses = jsonResponsesFor[PersonAgendaMutationResponse](api, http.StatusCreated)
 	addErrorResponses(api, link.Responses, http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound, http.StatusConflict, http.StatusUnprocessableEntity, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, link, s.handleLinkPersonAgendaItem)
+	registerRawHumaRoute(api, link, withServer((*Server).handleLinkPersonAgendaItem))
 
 	update := rawAPIV1Operation("updatePersonAgendaItem", http.MethodPatch, "/people/{id}/agenda/{ref}", "Move a linked Kata item to another list")
 	addPersonIDParameter(&update)
@@ -94,14 +94,14 @@ func (s *Server) registerPersonAgendaRoutes(api huma.API) {
 	update.RequestBody = jsonRequestBodyFor[PersonAgendaUpdateRequest](api)
 	update.Responses = jsonResponsesFor[PersonAgendaMutationResponse](api)
 	addErrorResponses(api, update.Responses, http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound, http.StatusConflict, http.StatusUnprocessableEntity, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, update, s.handleUpdatePersonAgendaItem)
+	registerRawHumaRoute(api, update, withServer((*Server).handleUpdatePersonAgendaItem))
 
 	unlink := rawAPIV1Operation("unlinkPersonAgendaItem", http.MethodDelete, "/people/{id}/agenda/{ref}", "Unlink a live Kata item from a person")
 	addPersonIDParameter(&unlink)
 	unlink.Parameters = append(unlink.Parameters, &huma.Param{Name: "ref", In: pathKey, Required: true, Description: "Kata issue ref or canonical UID", Schema: &huma.Schema{Type: huma.TypeString}})
 	unlink.Responses = jsonResponsesFor[PersonAgendaMutationResponse](api)
 	addErrorResponses(api, unlink.Responses, http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound, http.StatusConflict, http.StatusServiceUnavailable)
-	registerRawHumaRoute(api, unlink, s.handleUnlinkPersonAgendaItem)
+	registerRawHumaRoute(api, unlink, withServer((*Server).handleUnlinkPersonAgendaItem))
 }
 
 func (s *Server) handleListPersonAgenda(w http.ResponseWriter, r *http.Request) {

@@ -29,6 +29,8 @@ func TestAddSynctechSMSDriveWritesConfigWithoutSecrets(t *testing.T) {
 	testCtx := testInvocationContext(t.Context(), cfg, invocationOptions{})
 	cfg.HomeDir = home
 	cfg.Data.DataDir = home
+	const original = "# My archive\n# [[accounts]]\n[logging]\nlevel = \"info\" # keep this\n"
+	require.NoError(os.WriteFile(filepath.Join(home, "config.toml"), []byte(original+"[synctech_sms]\nsources = []\n"), 0600))
 	cmd := newTestRootCmd()
 	cmd.SetContext(testCtx)
 	cmd.AddCommand(newAddSynctechSMSDriveCmd())
@@ -45,6 +47,7 @@ func TestAddSynctechSMSDriveWritesConfigWithoutSecrets(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join(home, "config.toml"))
 	require.NoError(err, "read config")
 	text := string(data)
+	require.True(strings.HasPrefix(text, original), "existing config changed")
 	for _, want := range []string{`[[synctech_sms.sources]]`, `name = "pixel"`, `backend = "drive"`, `folder_id = "drive-folder-id"`, `google_account = "user@example.com"`, `owner_phone = "+15550000001"`} {
 		require.Contains(text, want, "config missing %q", want)
 	}

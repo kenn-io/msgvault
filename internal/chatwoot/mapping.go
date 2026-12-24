@@ -43,7 +43,7 @@ func messageBody(m Message) string {
 		HTMLContent map[string]string `json:"html_content"`
 	}
 	if json.Unmarshal(m.ContentAttributes["email"], &email) == nil && len(email.HTMLContent) > 0 && !hasPlainText(email.TextContent) {
-		content = mime.StripHTML(content)
+		content = mime.HTMLBodyText(content)
 	}
 	return strings.TrimSpace(strings.Join([]string{content, attachmentTranscript(m.Attachments)}, "\n\n"))
 }
@@ -71,7 +71,7 @@ func (imp *Importer) persistMessage(ctx context.Context, sourceID int64, c Conve
 			sender.Email = enriched.Email
 		}
 	}
-	senderID, err := imp.resolveActor(ctx, sourceID, sender)
+	senderID, err := imp.resolveActor(ctx, sourceID, sender, c.Meta.Channel)
 	if err != nil {
 		return 0, err
 	}
@@ -79,14 +79,14 @@ func (imp *Importer) persistMessage(ctx context.Context, sourceID int64, c Conve
 	if contact.Type == "" {
 		contact.Type = "contact"
 	}
-	contactID, err := imp.resolveActor(ctx, sourceID, contact)
+	contactID, err := imp.resolveActor(ctx, sourceID, contact, c.Meta.Channel)
 	if err != nil {
 		return 0, err
 	}
 	var recipients []store.RecipientSet
 	var members []store.ConversationParticipantRef
 	if senderID > 0 {
-		recipients = append(recipients, store.RecipientSet{Type: "from", ParticipantIDs: []int64{senderID}, DisplayNames: []string{actorName(sender)}, EmailAddresses: []string{envelopeEmail(sender)}})
+		recipients = append(recipients, store.RecipientSet{Type: "from", ParticipantIDs: []int64{senderID}, DisplayNames: []string{actorName(sender)}, EmailAddresses: []string{envelopeEmail(sender, c.Meta.Channel)}})
 		members = append(members, store.ConversationParticipantRef{ParticipantID: senderID, Role: "member"})
 	}
 	if m.Private || m.MessageType == 0 {
@@ -106,7 +106,7 @@ func (imp *Importer) persistMessage(ctx context.Context, sourceID int64, c Conve
 		recipients = append(recipients, addressed...)
 		named := slices.ContainsFunc(addressed, func(set store.RecipientSet) bool { return set.Type == "to" })
 		if !named && contactID > 0 && contactID != senderID {
-			recipients = append(recipients, store.RecipientSet{Type: "to", ParticipantIDs: []int64{contactID}, DisplayNames: []string{actorName(contact)}, EmailAddresses: []string{contact.Email}})
+			recipients = append(recipients, store.RecipientSet{Type: "to", ParticipantIDs: []int64{contactID}, DisplayNames: []string{actorName(contact)}, EmailAddresses: []string{envelopeEmail(contact, c.Meta.Channel)}})
 		}
 	}
 	// Every role is written, so a refreshed message drops recipients it lost.
@@ -172,7 +172,7 @@ func (imp *Importer) persistMessage(ctx context.Context, sourceID int64, c Conve
 			Subject: sql.NullString{String: subject, Valid: true}, Snippet: sql.NullString{String: meetingarchive.Snippet(body), Valid: body != ""}, SizeEstimate: int64(len(body)), PreserveAttachmentStats: true},
 		Conversation: &store.ConversationPersistData{SourceConversationID: strconv.FormatInt(c.ID, 10), ConversationType: "direct_chat", Title: title, Participants: members, PreserveExistingParticipants: true},
 		Metadata:     &meta, BodyText: sql.NullString{String: body, Valid: body != ""}, RawMIME: raw, RawFormat: "chatwoot_json", Recipients: recipients, PreserveLabels: true,
-		FTS: &store.FTSDoc{Subject: subject, Body: body, FromAddr: envelopeEmail(sender), ToAddrs: strings.Join(toEmails, " "), CcAddrs: strings.Join(ccEmails, " ")},
+		FTS: &store.FTSDoc{Subject: subject, Body: body, FromAddr: envelopeEmail(sender, c.Meta.Channel), ToAddrs: strings.Join(toEmails, " "), CcAddrs: strings.Join(ccEmails, " ")},
 	}
 	var messageID int64
 	unchanged := false

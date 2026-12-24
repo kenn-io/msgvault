@@ -132,11 +132,11 @@ func (e *SQLiteEngine) ReadOriginalMessage(ctx context.Context, ref MessageRef, 
 	var compressed []byte
 	var format, compression sql.NullString
 	var storedBytes int64
-	rawColumn, rawSize := messageRawColumns("", maxBytes)
+	rawColumn := messageRawColumn(maxBytes)
 	err = e.queryRowContext(ctx, fmt.Sprintf(`
 		SELECT %s, mr.raw_format, mr.compression, %s
 		FROM message_raw mr WHERE mr.message_id = ?
-	`, rawColumn, rawSize), record.MessageID).Scan(&compressed, &format, &compression, &storedBytes)
+	`, rawColumn, messageRawSizeSQL), record.MessageID).Scan(&compressed, &format, &compression, &storedBytes)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && format.String != "mime") {
 		return nil, fmt.Errorf("message %d: %w", record.MessageID, ErrOriginalMIMEUnavailable)
 	}
@@ -322,6 +322,7 @@ type ThreadQuery struct {
 type ThreadMessage struct {
 	ID                  int64      `json:"id"`
 	SourceMessageID     string     `json:"source_message_id"`
+	MessageType         string     `json:"-"`
 	Subject             string     `json:"subject"`
 	SentAt              *time.Time `json:"sent_at,omitzero"`
 	From                []Address  `json:"from"`
@@ -392,7 +393,7 @@ func (e *SQLiteEngine) ListThread(ctx context.Context, q ThreadQuery) (*ThreadPa
 	}
 
 	statement := `
-		SELECT m.id, COALESCE(m.source_message_id, ''), COALESCE(m.subject, ''), m.sent_at,
+		SELECT m.id, COALESCE(m.source_message_id, ''), COALESCE(m.message_type, ''), COALESCE(m.subject, ''), m.sent_at,
 		       COALESCE(m.attachment_count, 0), m.deleted_from_source_at,
 		       CASE WHEN EXISTS (
 		           SELECT 1 FROM message_raw mr
@@ -417,7 +418,7 @@ func (e *SQLiteEngine) ListThread(ctx context.Context, q ThreadQuery) (*ThreadPa
 		var msg ThreadMessage
 		var sentAt, deletedAt sql.NullTime
 		var hasRaw int
-		if err := rows.Scan(&msg.ID, &msg.SourceMessageID, &msg.Subject, &sentAt,
+		if err := rows.Scan(&msg.ID, &msg.SourceMessageID, &msg.MessageType, &msg.Subject, &sentAt,
 			&msg.AttachmentCount, &deletedAt, &hasRaw); err != nil {
 			return nil, fmt.Errorf("scan thread message: %w", err)
 		}

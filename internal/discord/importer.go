@@ -88,6 +88,8 @@ const (
 	ContainerIssueAPI            ContainerIssueKind = "api"
 	ContainerIssueForbidden      ContainerIssueKind = "forbidden"
 	ContainerIssueUnknownChannel ContainerIssueKind = "unknown_channel"
+	// ContainerIssueHistoryHidden has no status, because Discord reported no error.
+	ContainerIssueHistoryHidden ContainerIssueKind = "history_hidden"
 )
 
 // ContainerIssue is the sanitized access diagnostic for one skipped channel,
@@ -107,6 +109,8 @@ type Importer struct {
 	api      API
 	pageSize int
 	now      func() time.Time
+	// channelNames holds the current run's guild channel names by ID.
+	channelNames map[string]string
 	// resumeLoaded is a test hook run after resume state loads and before
 	// the run starts, where a concurrent purge must not interleave.
 	resumeLoaded func(sourceID int64)
@@ -279,6 +283,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (summary *I
 	if catalogErr != nil {
 		return summary, fmt.Errorf("discover Discord catalog: %w", catalogErr)
 	}
+	imp.channelNames = catalog.channelNames
 
 	var media *MediaArchiver
 	if opts.AttachmentsDir != "" {
@@ -660,7 +665,7 @@ func (imp *Importer) importerContainers(ctx context.Context,
 	// malformed or absent metadata is included only when filters cannot depend
 	// on the unknown parent or explicitly name the container itself.
 	for _, containerID := range storedIDs {
-		if !storedContainerIncluded(guildConfig, containerID, storedMetadata[containerID]) {
+		if !StoredContainerIncluded(guildConfig, containerID, storedMetadata[containerID]) {
 			continue
 		}
 		needsImport, err := storedContainerNeedsImport(
@@ -723,7 +728,10 @@ func storedContainerNeedsImport(
 	return snowflakeAfter(state.HighWater, repairLower)
 }
 
-func storedContainerIncluded(
+// StoredContainerIncluded reports whether an archived channel, thread, or forum
+// post passes a guild's filters. A thread's parent comes from its archived
+// metadata; when filters depend on a parent that is unknown, it is left out.
+func StoredContainerIncluded(
 	guildConfig config.DiscordGuildConfig, containerID string, metadata sql.NullString,
 ) bool {
 	if slices.Contains(guildConfig.Exclude, containerID) {
@@ -1069,6 +1077,11 @@ func (imp *Importer) reconcile(
 		}
 		remoteHead = head[0].ID
 	}
+	if remoteHead == "" && localUpper != "" {
+		if err := imp.confirmEmptyHistory(ctx, containerID, localUpper); err != nil {
+			return err
+		}
+	}
 	upper := localUpper
 	if remoteHead != "" {
 		upper, err = maximumSnowflake(upper, remoteHead)
@@ -1328,6 +1341,9 @@ func (imp *Importer) recordChannelFailure(ctx context.Context, syncID int64, cha
 }
 
 func newContainerIssue(containerID string, err error) (ContainerIssue, bool) {
+	if errors.Is(err, errDiscordHistoryUnreadable) {
+		return ContainerIssue{ContainerID: containerID, Kind: ContainerIssueHistoryHidden}, true
+	}
 	var apiErr *APIError
 	if !errors.As(err, &apiErr) {
 		return ContainerIssue{}, false
@@ -1354,7 +1370,31 @@ func newContainerIssue(containerID string, err error) (ContainerIssue, bool) {
 	return ContainerIssue{}, false
 }
 
+// errDiscordHistoryUnreadable reports a channel that lists no messages although
+// an archived message is still there.
+var errDiscordHistoryUnreadable = errors.New("discord lists no messages, but an archived message still exists")
+
+// confirmEmptyHistory checks that a channel without messages was really emptied.
+// If the bot may see a channel but not read its history, Discord lists no
+// messages and reports no error. A request for one message is refused then.
+func (imp *Importer) confirmEmptyHistory(ctx context.Context, containerID, archivedID string) error {
+	_, err := imp.api.Message(ctx, containerID, archivedID)
+	if err == nil {
+		return errDiscordHistoryUnreadable
+	}
+	var apiErr *APIError
+	if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound && apiErr.Code == discordUnknownMessage {
+		return nil
+	}
+	return fmt.Errorf("confirm empty Discord history: %w", err)
+}
+
+const discordUnknownMessage = 10008
+
 func containerAccessMarker(err error) (marker, reason string, ok bool) {
+	if errors.Is(err, errDiscordHistoryUnreadable) {
+		return "container_inaccessible_since", "", true
+	}
 	var apiErr *APIError
 	if !errors.As(err, &apiErr) {
 		return "", "", false
@@ -1472,8 +1512,9 @@ func mergeCatalogMetadata(
 
 // filterChangedReconcileMessages skips messages that are already archived with
 // the exact same raw payload, no attachments on either side, no source
-// tombstone, and no unlinked reply reference. Callers still stage every remote
-// ID so unchanged messages are never tombstoned.
+// tombstone, no unlinked reply reference, and no pin notice linked as a reply
+// by an earlier version. Callers still stage every remote ID so unchanged
+// messages are never tombstoned.
 func (imp *Importer) filterChangedReconcileMessages(
 	ctx context.Context, sourceID, conversationID int64, eligible []Message,
 ) ([]Message, error) {
@@ -1497,7 +1538,8 @@ func (imp *Importer) filterChangedReconcileMessages(
 			prior.DeletedFromSourceAt.Valid ||
 			len(message.Attachments) > 0 ||
 			prior.HasAttachments ||
-			(message.MessageReference != nil && message.MessageReference.MessageID != "" && !prior.ReplyToMessageID.Valid) {
+			(message.MessageReference != nil && message.MessageReference.MessageID != "" &&
+				prior.ReplyToMessageID.Valid == (message.Type == store.DiscordPinNoticeType)) {
 			changed = append(changed, *message)
 			continue
 		}
@@ -1762,7 +1804,7 @@ func (imp *Importer) persistPage(
 	for i := range page {
 		ids = append(ids, page[i].ID)
 		var err error
-		mapped[i], err = mapMessage(&page[i], conversationID, sourceID)
+		mapped[i], err = mapMessage(&page[i], conversationID, sourceID, imp.channelNames)
 		if err != nil {
 			return err
 		}
@@ -1901,7 +1943,13 @@ func (imp *Importer) persistPage(
 				}
 			}
 
-			if reference := message.MessageReference; reference != nil && reference.MessageID != "" {
+			if message.Type == store.DiscordPinNoticeType {
+				// The pinned message stays in metadata. Drop the reply link that
+				// earlier versions stored for it.
+				if err := imp.store.ClearMessageRepliesContext(ctx, sourceID, []int64{messageID}); err != nil {
+					return fmt.Errorf("clear Discord pin notice %s reply link: %w", message.ID, err)
+				}
+			} else if reference := message.MessageReference; reference != nil && reference.MessageID != "" {
 				if err := imp.store.SetReplyToContext(ctx, sourceID, message.ID, reference.MessageID); err != nil {
 					return fmt.Errorf("link Discord reply %s: %w", message.ID, err)
 				}

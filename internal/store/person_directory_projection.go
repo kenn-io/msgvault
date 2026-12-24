@@ -10,7 +10,9 @@ import (
 	"sort"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
+	"go.kenn.io/msgvault/internal/textutil"
 	"golang.org/x/text/cases"
 	"golang.org/x/text/unicode/norm"
 )
@@ -384,6 +386,14 @@ func (s *Store) refreshDirectoryProjectionIDsTx(ctx context.Context, tx *loggedT
 	return nil
 }
 
+// A name or address in the directory index is cut to maxDirectoryValueBytes. Only
+// words of up to maxDirectoryTypoRunes characters match a misspelled search,
+// because that needs one row, about as long as the word, for each character.
+const (
+	maxDirectoryValueBytes = 4 << 10
+	maxDirectoryTypoRunes  = 64
+)
+
 func (s *Store) refreshDirectoryPersonTx(ctx context.Context, tx *loggedTx, personID int64) error {
 	var displayName sql.NullString
 	err := tx.QueryRowContext(ctx, `SELECT display_name FROM persons WHERE id = ?`, personID).Scan(&displayName)
@@ -458,7 +468,8 @@ func (s *Store) refreshDirectoryPersonTx(ctx context.Context, tx *loggedTx, pers
 	}
 	orderKey := directoryKey("")
 	if displayName.Valid {
-		orderKey = directoryKey(normalizeDirectoryText(displayName.String))
+		name := normalizeDirectoryText(textutil.PrefixBytes(displayName.String, maxDirectoryValueBytes))
+		orderKey = directoryKey(textutil.PrefixRunes(name, maxDirectoryQueryRunes))
 	}
 	if err := s.deleteDirectoryProjectionPersonTx(ctx, tx, personID); err != nil {
 		return err
@@ -469,8 +480,9 @@ func (s *Store) refreshDirectoryPersonTx(ctx context.Context, tx *loggedTx, pers
 	}
 	tokens := make(map[string]struct{})
 	for _, value := range values {
-		for _, token := range directoryTokens(value) {
-			tokens[token] = struct{}{}
+		for _, token := range directoryTokens(textutil.PrefixBytes(value, maxDirectoryValueBytes)) {
+			// A search is never longer than this, so the rest cannot matter.
+			tokens[textutil.PrefixRunes(token, maxDirectoryQueryRunes)] = struct{}{}
 		}
 	}
 	for token := range tokens {
@@ -480,6 +492,9 @@ func (s *Store) refreshDirectoryPersonTx(ctx context.Context, tx *loggedTx, pers
 	}
 	deleteKeys := make(map[string]struct{})
 	for token := range tokens {
+		if utf8.RuneCountInString(token) > maxDirectoryTypoRunes {
+			continue
+		}
 		for _, key := range directoryDeleteKeys(token) {
 			deleteKeys[key] = struct{}{}
 		}
@@ -566,13 +581,14 @@ func directoryKey(value string) string {
 func directoryDeleteKeys(value string) []string {
 	runes := []rune(value)
 	keys := make([]string, 0, len(runes))
-	seen := make(map[string]struct{}, len(runes))
 	for index := range runes {
-		key := string(append(append([]rune{}, runes[:index]...), runes[index+1:]...))
-		if _, exists := seen[key]; !exists {
-			seen[key] = struct{}{}
-			keys = append(keys, key)
+		// Dropping any rune of an equal run gives the same key, and no other
+		// two deletions do. Skipping repeats here avoids building long keys
+		// only to discard them.
+		if index > 0 && runes[index] == runes[index-1] {
+			continue
 		}
+		keys = append(keys, string(runes[:index])+string(runes[index+1:]))
 	}
 	return keys
 }

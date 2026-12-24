@@ -49,13 +49,13 @@ type RelationshipCalendarHTTPResponse struct {
 	ParticipantID int64 `json:"participant_id"`
 }
 
-func (s *Server) registerRelationshipRoutes(api huma.API) {
+func registerRelationshipRoutes(api huma.API) {
 	registerExploreRoute[RelationshipsHTTPRequest, RelationshipsHTTPResponse](
-		api, "listRelationships", "/relationships", "Rank counterparts by reciprocity-weighted interaction", s.handleRelationships,
+		api, "listRelationships", "/relationships", "Rank counterparts by reciprocity-weighted interaction", withServer((*Server).handleRelationships),
 	)
 	registerExploreRoute[RelationshipTimelineHTTPRequest, RelationshipTimelineHTTPResponse](
 		api, "getRelationshipTimeline", "/relationships/{id}/timeline",
-		"Get one counterpart's interaction timeline, with chat grouped into local-day bursts", s.handleRelationshipTimeline,
+		"Get one counterpart's interaction timeline, with chat grouped into local-day bursts", withServer((*Server).handleRelationshipTimeline),
 	)
 	calendar := rawAPIV1Operation("getRelationshipCalendar", http.MethodPost,
 		"/relationships/{id}/calendar",
@@ -66,7 +66,7 @@ func (s *Server) registerRelationshipRoutes(api huma.API) {
 	addErrorResponses(api, calendar.Responses, http.StatusBadRequest,
 		http.StatusNotFound, http.StatusServiceUnavailable)
 	calendar.Responses[httpStatusKey(http.StatusServiceUnavailable)] = exploreUnavailableResponseFor(api)
-	registerRawHumaRoute(api, calendar, s.handleRelationshipCalendar)
+	registerRawHumaRoute(api, calendar, withServer((*Server).handleRelationshipCalendar))
 }
 
 func (s *Server) handleRelationshipCalendar(w http.ResponseWriter, r *http.Request) {
@@ -220,6 +220,14 @@ func (s *Server) handleRelationships(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	ids := make([]int64, len(result.Rows))
+	for index, row := range result.Rows {
+		ids[index] = row.CanonicalID
+	}
+	shared := s.sharedProfiles(r.Context(), ids, true)
+	for index := range result.Rows {
+		result.Rows[index].SharedProfile = shared[result.Rows[index].CanonicalID]
+	}
 	response := RelationshipsHTTPResponse{
 		Rows: result.Rows, TotalCount: result.TotalCount,
 		CacheRevision: result.CacheRevision, IdentityRevision: result.IdentityRevision,
@@ -244,6 +252,37 @@ type relationshipDirectoryStore interface {
 	DirectoryPeopleForParticipantsAtContext(
 		ctx context.Context, participantIDs []int64, evaluatedAt time.Time,
 	) (map[int64]store.DirectoryPersonSummary, error)
+}
+
+// sharedProfileStore is optional for the same reason as
+// relationshipDirectoryStore.
+type sharedProfileStore interface {
+	ProfilePeersContext(ctx context.Context, participantIDs []int64) (map[int64][]int64, error)
+}
+
+// sharedProfiles returns the listed participants whose saved profile also
+// covers another People row. A lookup failure only drops the row mark.
+func (s *Server) sharedProfiles(ctx context.Context, participantIDs []int64, ranked bool) map[int64]bool {
+	lookup, ok := s.store.(sharedProfileStore)
+	if !ok || len(participantIDs) == 0 {
+		return nil
+	}
+	index, ok := s.queryEngineForContext(ctx).(interface {
+		SharedProfileRows(ctx context.Context, peers map[int64][]int64, ranked bool) (map[int64]bool, error)
+	})
+	if !ok {
+		return nil
+	}
+	peers, err := lookup.ProfilePeersContext(ctx, participantIDs)
+	var shared map[int64]bool
+	if err == nil && len(peers) > 0 {
+		shared, err = index.SharedProfileRows(ctx, peers, ranked)
+	}
+	if err != nil {
+		s.logger.Warn("omitting shared profile marks after lookup error", "error", err)
+		return nil
+	}
+	return shared
 }
 
 type relationshipDirectoryError struct{ err error }

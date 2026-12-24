@@ -88,65 +88,17 @@ func Build(
 	db sqlExecutor,
 	opts BuildOptions,
 ) (result BuildResult, resultErr error) {
-	if db == nil {
-		return BuildResult{}, errors.New("build relationship index: nil database")
-	}
-	if err := validateBuildOptions(opts); err != nil {
+	b, err := newBuilder(db, opts)
+	if err != nil {
 		return BuildResult{}, err
 	}
-	if opts.Mode > ModeAppendRepair {
-		return BuildResult{}, fmt.Errorf("build relationship index: unknown mode %d", opts.Mode)
-	}
-
-	b := builder{db: db, opts: opts}
 	defer func() {
 		// Drop the build tables even when ctx was canceled mid-build.
 		resultErr = errors.Join(resultErr, b.dropBuildTables(context.WithoutCancel(ctx)))
 	}()
 
-	for _, dataset := range baseIdentityDatasets {
-		root := opts.StagedBaseRoot
-		if opts.Mode == ModeIndexOnly &&
-			!datasetContainsParquet(opts.StagedBaseRoot, dataset) {
-			root = opts.CommittedRoot
-		}
-		if err := requireParquetDataset(root, dataset); err != nil {
-			return BuildResult{}, fmt.Errorf("build relationship index in mode %d: %w", opts.Mode, err)
-		}
-	}
-	if opts.Mode == ModeIncremental {
-		if err := requireParquetDataset(opts.CommittedRoot, DatasetActivity); err != nil {
-			return BuildResult{}, fmt.Errorf("build incremental relationship index: %w", err)
-		}
-	}
-	// Standalone legacy fixtures may omit the optional policy projection. A
-	// current cache export always supplies it; inspect once before building facts.
-	columns, err := func() ([]string, error) {
-		rows, err := db.QueryContext(ctx, "SELECT * FROM "+b.messageRelation()+" LIMIT 0")
-		if err != nil {
-			return nil, fmt.Errorf("inspect message policy projection: %w", err)
-		}
-		defer func() { _ = rows.Close() }()
-		columns, columnsErr := rows.Columns()
-		rowsErr := rows.Err()
-		closeErr := rows.Close()
-		return columns, errors.Join(columnsErr, rowsErr, closeErr)
-	}()
+	b, err = b.buildActivity(ctx)
 	if err != nil {
-		return BuildResult{}, err
-	}
-	for _, column := range columns {
-		if column == "conversation_tier" {
-			b.hasConversationTier = true
-		}
-	}
-	for _, dataset := range RequiredDatasets {
-		if err := resetOutputDataset(opts.OutputRoot, dataset); err != nil {
-			return BuildResult{}, err
-		}
-	}
-
-	if err := b.copyRelationshipActivity(ctx); err != nil {
 		return BuildResult{}, err
 	}
 	activity := b.activityRelation()
@@ -225,6 +177,78 @@ func Build(
 		Stats:                               stats,
 		Activity:                            activityStats,
 	}, nil
+}
+
+// BuildActivity derives only the relationship activity dataset, the first step
+// of Build. The other derived datasets are removed from the output.
+func BuildActivity(ctx context.Context, db sqlExecutor, opts BuildOptions) error {
+	b, err := newBuilder(db, opts)
+	if err != nil {
+		return err
+	}
+	_, err = b.buildActivity(ctx)
+	return err
+}
+
+func newBuilder(db sqlExecutor, opts BuildOptions) (builder, error) {
+	if db == nil {
+		return builder{}, errors.New("build relationship index: nil database")
+	}
+	if err := validateBuildOptions(opts); err != nil {
+		return builder{}, err
+	}
+	if opts.Mode > ModeAppendRepair {
+		return builder{}, fmt.Errorf("build relationship index: unknown mode %d", opts.Mode)
+	}
+	return builder{db: db, opts: opts}, nil
+}
+
+// buildActivity returns the builder with what it learned about the base data.
+func (b builder) buildActivity(ctx context.Context) (builder, error) {
+	db, opts := b.db, b.opts
+	for _, dataset := range baseIdentityDatasets {
+		root := opts.StagedBaseRoot
+		if opts.Mode == ModeIndexOnly &&
+			!datasetContainsParquet(opts.StagedBaseRoot, dataset) {
+			root = opts.CommittedRoot
+		}
+		if err := requireParquetDataset(root, dataset); err != nil {
+			return b, fmt.Errorf("build relationship index in mode %d: %w", opts.Mode, err)
+		}
+	}
+	if opts.Mode == ModeIncremental {
+		if err := requireParquetDataset(opts.CommittedRoot, DatasetActivity); err != nil {
+			return b, fmt.Errorf("build incremental relationship index: %w", err)
+		}
+	}
+	// Standalone legacy fixtures may omit the optional policy projection. A
+	// current cache export always supplies it; inspect once before building facts.
+	columns, err := func() ([]string, error) {
+		rows, err := db.QueryContext(ctx, "SELECT * FROM "+b.messageRelation()+" LIMIT 0")
+		if err != nil {
+			return nil, fmt.Errorf("inspect message policy projection: %w", err)
+		}
+		defer func() { _ = rows.Close() }()
+		columns, columnsErr := rows.Columns()
+		rowsErr := rows.Err()
+		closeErr := rows.Close()
+		return columns, errors.Join(columnsErr, rowsErr, closeErr)
+	}()
+	if err != nil {
+		return b, err
+	}
+	for _, column := range columns {
+		if column == "conversation_tier" {
+			b.hasConversationTier = true
+		}
+	}
+	for _, dataset := range RequiredDatasets {
+		if err := resetOutputDataset(opts.OutputRoot, dataset); err != nil {
+			return b, err
+		}
+	}
+
+	return b, b.copyRelationshipActivity(ctx)
 }
 
 var baseIdentityDatasets = []string{
@@ -652,8 +676,8 @@ SELECT
 	(SELECT count(DISTINCT domain) FROM senders),
 	(SELECT min(year(sent_at)) FROM messages),
 	(SELECT max(year(sent_at)) FROM messages),
-	(SELECT coalesce(sum(size_estimate), 0) FROM messages),
-	(SELECT coalesce(sum(try_cast(a.size AS BIGINT)), 0) FROM %s a WHERE EXISTS (SELECT 1 FROM messages m WHERE m.id=a.message_id))`,
+	(SELECT `+SaturatedSumSQL("size_estimate")+` FROM messages),
+	(SELECT `+SaturatedSumSQL("try_cast(a.size AS BIGINT)")+` FROM %s a WHERE EXISTS (SELECT 1 FROM messages m WHERE m.id=a.message_id))`,
 		inputs.messages,
 		SenderAddressExpr("mr", "p"),
 		SenderDomainExpr("mr", "p"),

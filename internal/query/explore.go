@@ -20,6 +20,7 @@ var ErrInvalidExploreRequest = errors.New("invalid exploration request")
 
 const defaultExploreLimit = 100
 const maxExploreLimit = 1000
+const maxExploreEntryLimit = 5000
 
 // Explore projects the committed analytical cache into modality-neutral row
 // units. It never consults the transactional database.
@@ -320,11 +321,15 @@ func duckDBExploreDialect() exploreConditionDialect {
 	}
 }
 
+func (e *DuckDBEngine) domainMessagesSQL(query identityindex.DomainQuery, value string) string {
+	members := `read_parquet('` + quoteIdentitySQLPath(e.parquetPath(identityindex.DatasetDomainMembers)) + `')`
+	return identityindex.DomainMessagesSQL(query, members, "messages", value)
+}
+
 func (e *DuckDBEngine) exploreConditions(request ExploreRequest) (string, []any) {
 	dialect := duckDBExploreDialect()
 	dialect.domainMembers = func(value string) (string, []any) {
-		path := quoteIdentitySQLPath(e.parquetPath(identityindex.DatasetDomainMembers))
-		return `message_id IN (SELECT id FROM read_parquet('` + path + `') WHERE kind = 0 AND domain = lower(?))`, []any{value}
+		return `message_id IN (` + e.domainMessagesSQL(identityindex.DomainFilter, "lower(?)") + `)`, []any{value, value}
 	}
 	return buildExploreConditionsWithDialect(request, dialect)
 }
@@ -682,7 +687,7 @@ SELECT
                         OR (page.entry_kind <> 'conversation' AND message_owner.message_id = page.anchor_message_id))
                 ))
     END AS counterpart_participant_id,
-    COALESCE(senders.sender_label, '') AS sender_label
+    COALESCE(senders.sender_label, '') AS sender_label, senders.sender_participant_id
 FROM page
 LEFT JOIN page_senders senders ON senders.sender_message_id = page.anchor_message_id
 LEFT JOIN mailbox_state mailbox ON mailbox.message_id = page.anchor_message_id
@@ -880,7 +885,7 @@ SELECT
                         OR (p.entry_kind <> 'conversation' AND message_owner.message_id = p.anchor_message_id))
                 ))
     END AS counterpart_participant_id,
-    COALESCE(senders.sender_label, '') AS sender_label
+    COALESCE(senders.sender_label, '') AS sender_label, senders.sender_participant_id
 FROM page p
 LEFT JOIN page_senders senders ON senders.sender_message_id = p.anchor_message_id
 LEFT JOIN mailbox_state mailbox ON mailbox.message_id = p.anchor_message_id
@@ -1116,7 +1121,7 @@ func validateExploreRequest(request ExploreRequest) (SearchProvenance, error) {
 	if err := search.ValidateAccountScopes(request.Context.AccountScopes); err != nil {
 		return SearchProvenance{}, fmt.Errorf("%w: %w", ErrInvalidExploreRequest, err)
 	}
-	if request.Page.Offset < 0 || request.Page.Limit < 0 || request.Page.Limit > maxExploreLimit {
+	if request.Page.Offset < 0 || request.Page.Limit < 0 || request.Page.Limit > maxExploreEntryLimit {
 		return SearchProvenance{}, fmt.Errorf("%w: page is outside the supported range", ErrInvalidExploreRequest)
 	}
 	if request.Context.Deletion != DeletionAny &&
@@ -1149,7 +1154,7 @@ func scanExploreRows(rows *sql.Rows, response *ExploreResponse) error {
 			&participantIDsJSON, &participantLabelsJSON, &strongestMatchedMessageID, &row.MessageCount,
 			&row.HasAttachments, &row.AttachmentCount, &row.AttachmentSize,
 			&row.InboxState, &row.ReadState, &row.DeletedFromSource, &response.TotalCount, &counterpartParticipantID, &row.SenderLabel,
-			&row.CounterpartLabel,
+			&row.SenderParticipantID, &row.CounterpartLabel,
 		); err != nil {
 			return fmt.Errorf("scan analytical entry: %w", err)
 		}

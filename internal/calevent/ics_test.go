@@ -1,6 +1,7 @@
 package calevent
 
 import (
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -9,6 +10,13 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestICSCancelRejectsDateOnlyDTSTAMP(t *testing.T) {
+	raw := strings.Replace(icsExample, "METHOD:REQUEST", "METHOD:CANCEL", 1)
+	raw = strings.Replace(raw, "DTSTAMP:20270301T120000Z", "DTSTAMP:20270302", 1)
+	_, err := ParseICS([]byte(raw), "", "")
+	require.ErrorContains(t, err, "DTSTAMP")
+}
 
 func TestICSUTF8BOM(t *testing.T) {
 	raw := append([]byte{0xef, 0xbb, 0xbf}, []byte(icsExample)...)
@@ -381,6 +389,8 @@ func TestICSRetainsEachEventWithItsTimeZones(t *testing.T) {
 
 func TestICSRecurrenceAndBounds(t *testing.T) {
 	for _, tt := range []struct{ name, props, kind, end, original string }{
+		{"bare dates", "DTSTART:20270314\r\nDTEND:20270315", "single", "2027-03-15T04:00:00Z", ""},
+		{"bare exception", "RECURRENCE-ID:20270314\r\nSTATUS:CANCELLED", "exception", "", "20270314"},
 		{"all day default", "DTSTART;VALUE=DATE:20270314", "single", "2027-03-15T04:00:00Z", ""},
 		{"all day duration", "DTSTART;VALUE=DATE:20270314\r\nDURATION:P2D", "single", "2027-03-16T04:00:00Z", ""},
 		{"civil duration", "DTSTART;TZID=America/New_York:20270313T090000\r\nDURATION:P1D", "single", "2027-03-14T13:00:00Z", ""},
@@ -397,6 +407,9 @@ func TestICSRecurrenceAndBounds(t *testing.T) {
 			requirements.NoError(err)
 			requirements.True(ok)
 			assertions.Equal(tt.kind, e.Kind)
+			if tt.name == "bare dates" {
+				assertions.True(e.AllDay)
+			}
 			if tt.end != "" {
 				requirements.NotNil(e.End)
 				assertions.Equal(tt.end, e.End.Format(time.RFC3339))
@@ -409,6 +422,8 @@ func TestICSRecurrenceAndBounds(t *testing.T) {
 	}
 
 	for _, tc := range []struct{ name, props, line string }{
+		{"bare inclusions", "DTSTART:20270314\r\nRDATE:20270316,20270317", "RDATE;VALUE=DATE:20270316,20270317"},
+		{"bare exclusion", "DTSTART:20270314\r\nEXDATE:20270315", "EXDATE;VALUE=DATE:20270315"},
 		{"nominal duration", "DTSTART;TZID=America/New_York:20270313T090000\r\nDURATION:P1D", "DURATION:P1D"},
 		{"zero nominal duration", "DTSTART;TZID=America/New_York:20270313T090000\r\nDURATION:P0D", "DURATION:P0D"},
 		{"spring gap", "DTSTART;TZID=America/New_York:20270314T023000", "DTSTART;TZID=America/New_York:20270314T023000"},
@@ -440,7 +455,7 @@ func TestICSRejectMalformed(t *testing.T) {
 		{"unknown zone", strings.ReplaceAll(icsExample, "America/New_York", "Unknown/Zone"), `load time zone "Unknown/Zone"`},
 		{"negative sequence", strings.Replace(icsExample, "SEQUENCE:2", "SEQUENCE:-1", 1), "invalid SEQUENCE"},
 		{"missing UID", strings.Replace(icsExample, "UID:invite@example.com\r\n", "", 1), "event has no UID"},
-		{"ends after year 9999", strings.NewReplacer("DTSTART;TZID=America/New_York:20270314T090000", "DTSTART:99991231T230000Z", "DTEND;TZID=America/New_York:20270314T100000", "DURATION:PT2H").Replace(icsExample), "outside years 0 to 9999"},
+		{"ends after year 9999", strings.NewReplacer("DTSTART;TZID=America/New_York:20270314T090000", "DTSTART:99991231T230000Z", "DTEND;TZID=America/New_York:20270314T100000", "DURATION:PT2H").Replace(icsExample), "outside years 1 to 9999"},
 		{"empty DURATION", strings.Replace(icsExample, "DTEND;TZID=America/New_York:20270314T100000", "DURATION:P", 1), "invalid calendar DURATION"},
 		{"empty time DURATION", strings.Replace(icsExample, "DTEND;TZID=America/New_York:20270314T100000", "DURATION:PT", 1), "invalid calendar DURATION"},
 		{"all-day DURATION with time", strings.NewReplacer("DTSTART;TZID=America/New_York:20270314T090000", "DTSTART;VALUE=DATE:20270314", "DTEND;TZID=America/New_York:20270314T100000", "DURATION:P1DT12H").Replace(icsExample), "all-day DURATION must be whole days"},
@@ -475,4 +490,45 @@ func TestParseICSCustomizedZone(t *testing.T) {
 		require.Len(t, components, 1)
 		assert.Equal(t, "valid@example.com", components[0].UID)
 	})
+}
+
+func TestICSEventTextCommas(t *testing.T) {
+	raw := "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:dinner@example.com\r\nDTSTART:20270301T180000Z\r\n" +
+		"SUMMARY:Dinner with Ann, Bob and Carol\r\nLOCATION:Room 1, West Wing\r\nDESCRIPTION:First\\, second, third\\nFourth\r\n" +
+		"END:VEVENT\r\nEND:VCALENDAR\r\n"
+	components, err := ParseICS([]byte(raw), "", "")
+	require.NoError(t, err)
+	require.Len(t, components, 1)
+	assert.Equal(t, "Dinner with Ann, Bob and Carol", components[0].Summary)
+	assert.Equal(t, "Room 1, West Wing", components[0].Location)
+	assert.Equal(t, "First, second, third\nFourth", components[0].Description)
+}
+
+func TestParseICSLimitsRepeatedCalendarLines(t *testing.T) {
+	previous := maxRetainedICSBytes
+	maxRetainedICSBytes = 4096
+	t.Cleanup(func() { maxRetainedICSBytes = previous })
+	event := "BEGIN:VEVENT\r\nUID:%d@example.com\r\nDTSTAMP:20270301T120000Z\r\nDTSTART:20270302T120000Z\r\nEND:VEVENT\r\n"
+	calendar := func(shared string, events int) []byte {
+		var b strings.Builder
+		b.WriteString("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Example//EN\r\nX-NOTE:" + shared + "\r\n")
+		for i := range events {
+			fmt.Fprintf(&b, event, i)
+		}
+		b.WriteString("END:VCALENDAR\r\n")
+		return []byte(b.String())
+	}
+
+	components, err := ParseICS(calendar("short", 3), "", "")
+	require.NoError(t, err)
+	assert.Len(t, components, 3)
+
+	_, err = ParseICS(calendar(strings.Repeat("x", 1500), 3), "", "")
+	require.ErrorContains(t, err, "calendar is too large")
+}
+
+func TestParseICSRejectsYearZero(t *testing.T) {
+	raw := strings.Replace(icsExample, "SUMMARY:", "RECURRENCE-ID;VALUE=DATE:00000101\r\nSUMMARY:", 1)
+	_, err := ParseICS([]byte(raw), "", "")
+	require.ErrorContains(t, err, "outside years 1 to 9999")
 }

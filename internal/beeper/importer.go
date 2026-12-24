@@ -502,6 +502,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 	// A tail scan must see every chat, not just recently-active ones: a chat
 	// gains backfilled history without its lastActivity moving, so the usual
 	// enumeration filter would skip exactly the chats worth probing.
+	discardFutureWatermarks(state, start)
 	tailScan := opts.Full || state.TailScanStarted != "" || tailScanDue(state.LastTailScan, start)
 	if tailScan && state.TailScanStarted == "" {
 		state.TailScanStarted = tailScanCycleID(start)
@@ -542,6 +543,10 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 			if ch.LastActivity.After(maxActivity) {
 				maxActivity = ch.LastActivity
 			}
+		}
+		// A sender's clock can be wrong. A later time would hide quiet chats.
+		if maxActivity.After(start) {
+			maxActivity = start
 		}
 		if !maxActivity.IsZero() {
 			state.CycleWatermark = formatWatermark(maxActivity)
@@ -743,6 +748,14 @@ func orderTailsFirst(chats []chatVisit, state *SyncState) {
 	})
 }
 
+func (imp *Importer) markChatGone(ctx context.Context, sourceID int64, chatID string, cs *ChatState) error {
+	if err := imp.store.MarkSourceConversationMessagingRouteGoneContext(ctx, sourceID, chatID); err != nil {
+		return fmt.Errorf("mark missing Beeper chat %q: %w", chatID, err)
+	}
+	cs.Gone = true
+	return nil
+}
+
 // enumerateChats lists the chats this run must visit: every chat active in
 // the discovery overlap or reconciliation window (all chats on first/full
 // runs), plus any chat whose backfill is unfinished even without new activity.
@@ -753,17 +766,27 @@ func (imp *Importer) enumerateChats(ctx context.Context, syncID, sourceID int64,
 	if !tailScan {
 		params.LastActivityAfter = activityCutoff
 	}
+	retired, err := imp.store.RetiredSourceConversationIDs(ctx, sourceID)
+	if err != nil {
+		return nil, fmt.Errorf("read retired Beeper chats: %w", err)
+	}
 	var chats []chatVisit
 	probeTimedOut := false
 	seen := map[string]bool{}
 	requestCtx, cancel := opts.requestContext(ctx)
 	defer cancel()
-	err := imp.client.AllChats(requestCtx, params, func(ch Chat) error {
+	err = imp.client.AllChats(requestCtx, params, func(ch Chat) error {
 		if opts.stopRequested() {
 			sum.Stopped = true
 			return errBeeperEnumerationStopped
 		}
 		seen[ch.ID] = true
+		// Media backfill can observe a 404 independently of the checkpoint.
+		if retired[ch.ID] {
+			if err := imp.store.ClearSourceConversationMessagingRouteGoneContext(ctx, sourceID, ch.ID); err != nil {
+				return fmt.Errorf("clear retirement for relisted Beeper chat %q: %w", ch.ID, err)
+			}
+		}
 		if cs := state.Chats[ch.ID]; cs != nil {
 			cs.Gone = false
 		}
@@ -813,6 +836,9 @@ func (imp *Importer) enumerateChats(ctx context.Context, syncID, sourceID int64,
 		// A resumed scan must not spend its budget re-probing chats whose
 		// disappearance is already confirmed or checked in this tail scan.
 		if cs.Done && cs.Gone {
+			if err := imp.markChatGone(ctx, sourceID, chatID, cs); err != nil {
+				return nil, err
+			}
 			continue
 		}
 		if cs.Done && state.TailScanStarted != "" && cs.TailProbed == state.TailScanStarted {
@@ -861,11 +887,10 @@ func (imp *Importer) enumerateChats(ctx context.Context, syncID, sourceID int64,
 			// The chat no longer exists in Beeper (left/deleted); there is
 			// nothing more to fetch. Mark it complete so it stops pinning the
 			// discovery watermark; the archived messages are kept.
-			if err := imp.store.InvalidateSourceConversationMessagingRouteEvidenceContext(ctx, sourceID, chatID); err != nil {
-				return nil, fmt.Errorf("invalidate route evidence for missing Beeper chat %q: %w", chatID, err)
+			if err := imp.markChatGone(ctx, sourceID, chatID, cs); err != nil {
+				return nil, err
 			}
 			cs.Done = true
-			cs.Gone = true
 			cs.OldestUncertain = false
 			cs.UnverifiedBackfillCursor = ""
 			imp.recordItem(syncID, chatID, "fetch", store.SyncRunItemStatusSkipped, "beeper_chat_gone", gerr)
@@ -889,6 +914,27 @@ func (imp *Importer) enumerateChats(ctx context.Context, syncID, sourceID int64,
 		chats = append(chats, chatVisit{Chat: *detail})
 	}
 	return chats, nil
+}
+
+// discardFutureWatermarks forgets a saved discovery time that lies ahead of now.
+// Chats that were active since the last sync could be older than it, so this
+// run lists every chat again. An interrupted cycle starts over as well: the
+// chats it had visited can have new messages by now, and the new boundary would
+// move past them.
+func discardFutureWatermarks(state *SyncState, now time.Time) {
+	listed := parseWatermark(state.ListWatermark).After(now)
+	if !listed && !parseWatermark(state.CycleWatermark).After(now) {
+		return
+	}
+	slog.Warn("saved Beeper activity time is in the future; checking chats again",
+		"saved", state.ListWatermark, "cycle", state.CycleWatermark)
+	if listed {
+		state.ListWatermark = ""
+	}
+	state.CycleWatermark = ""
+	for _, cs := range state.Chats {
+		cs.Visited = false
+	}
 }
 
 // chatActivityCutoff returns the filter a normal incremental run would send

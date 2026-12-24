@@ -206,7 +206,7 @@ func TestFusedSearch_MainFileURIWithQuery(t *testing.T) {
 		Path:     uriPath,
 		RawQuery: "cache=shared",
 	}).String()
-	b, err := Open(ctx, Options{
+	b, err := openFixtureBackend(ctx, Options{
 		Path:      filepath.Join(t.TempDir(), "vectors.db"),
 		MainPath:  mainDSN,
 		Dimension: 768,
@@ -342,7 +342,7 @@ func TestFusedSearch_BM25TopKRespectsRank(t *testing.T) {
 	}
 
 	vecPath := filepath.Join(dir, "vectors.db")
-	b, err := Open(ctx, Options{
+	b, err := openFixtureBackend(ctx, Options{
 		Path:      vecPath,
 		MainPath:  mainPath,
 		Dimension: 768,
@@ -414,7 +414,7 @@ func TestFusedSearch_BM25TopKRespectsRank(t *testing.T) {
 func openFusedMainWithSchema(t *testing.T, path string) *sql.DB {
 	t.Helper()
 	testutil.SkipIfPostgres(t, "SQLite fixtures require SQLite")
-	db, err := sql.Open("sqlite3", path)
+	db, err := sql.Open("sqlite3", path+"?_synchronous=OFF")
 	require.NoError(t, err, "open main")
 	t.Cleanup(func() { _ = db.Close() })
 	// sent_at is DATETIME (text) to match the production schema.
@@ -452,7 +452,7 @@ CREATE TABLE message_recipients (
 func openFusedMainWithoutMessageType(t *testing.T, path string) *sql.DB {
 	t.Helper()
 	testutil.SkipIfPostgres(t, "SQLite fixtures require SQLite")
-	db, err := sql.Open("sqlite3", path)
+	db, err := sql.Open("sqlite3", path+"?_synchronous=OFF")
 	require.NoError(t, err, "open main")
 	t.Cleanup(func() { _ = db.Close() })
 	schema := `
@@ -595,7 +595,7 @@ func TestFusedSearch_AfterBeforeBoundaries_TextDate(t *testing.T) {
 		require.NoErrorf(err, "insert fts %d", r.id)
 	}
 
-	b, err := Open(ctx, Options{
+	b, err := openFixtureBackend(ctx, Options{
 		Path:      filepath.Join(dir, "vectors.db"),
 		MainPath:  mainPath,
 		Dimension: 768,
@@ -685,7 +685,7 @@ func TestFusedSearch_MessageTypeFilter(t *testing.T) {
 		require.NoErrorf(err, "insert fts %d", r.id)
 	}
 
-	b, err := Open(ctx, Options{
+	b, err := openFixtureBackend(ctx, Options{
 		Path:      filepath.Join(dir, "vectors.db"),
 		MainPath:  mainPath,
 		Dimension: 768,
@@ -745,7 +745,7 @@ func TestFusedSearch_LegacySchemaWithoutMessageType(t *testing.T) {
 		1, "legacy topic", "topic body")
 	require.NoError(err, "insert fts")
 
-	b, err := Open(ctx, Options{
+	b, err := openFixtureBackend(ctx, Options{
 		Path:      filepath.Join(dir, "vectors.db"),
 		MainPath:  mainPath,
 		Dimension: 768,
@@ -816,7 +816,7 @@ func TestFusedSearch_SenderMatchesFromRecipientOnly(t *testing.T) {
 		require.NoErrorf(err, "insert fts %d", id)
 	}
 
-	b, err := Open(ctx, Options{
+	b, err := openFixtureBackend(ctx, Options{
 		Path:      filepath.Join(dir, "vectors.db"),
 		MainPath:  mainPath,
 		Dimension: 768,
@@ -1206,15 +1206,7 @@ func TestFusedSearch_SubjectBoostPromotesDeepRankHit(t *testing.T) {
 	assert.Truef(found, "hits=%+v, want msg %d (deep-rank boost-eligible) in top page", hits, target)
 }
 
-// TestFusedSearch_NullSubjectExcludedBySubjectFilter pins down the
-// intentional behavior in fused.go's filtered CTE: when a SubjectSubstrings
-// filter is supplied, messages with NULL subject are dropped even if the
-// body matches FTS. The same rule applies to the Search path in
-// backend.go's collectFilterClauses (`m.subject LIKE ?` returns NULL on
-// NULL subject, which SQLite treats as not-true). The test guards the
-// shared semantics so a future change has to update both paths together
-// instead of silently surfacing legacy NULL-subject imports for
-// subject-only queries.
+// Both paths must match accented letters regardless of case and reject NULL subjects.
 func TestFusedSearch_NullSubjectExcludedBySubjectFilter(t *testing.T) {
 	require := require.New(t)
 	b, ctx := newFusedBackendForTest(t)
@@ -1223,9 +1215,9 @@ func TestFusedSearch_NullSubjectExcludedBySubjectFilter(t *testing.T) {
 		`DELETE FROM messages; DELETE FROM messages_fts`)
 	require.NoError(err, "reset")
 	// Two messages with the same body. Msg 1 has NULL subject, msg 2
-	// has a subject containing "report".
+	// matches the accented subject filter.
 	_, err = b.mainDB.ExecContext(ctx,
-		`INSERT INTO messages (id, subject) VALUES (1, NULL), (2, 'Quarterly report')`)
+		`INSERT INTO messages (id, subject) VALUES (1, NULL), (2, 'Réunion Élysée')`)
 	require.NoError(err, "insert msgs")
 	for _, id := range []int64{1, 2} {
 		_, err := b.mainDB.ExecContext(ctx,
@@ -1244,7 +1236,7 @@ func TestFusedSearch_NullSubjectExcludedBySubjectFilter(t *testing.T) {
 		QueryVec:   unitVec(768, 0),
 		Generation: gid,
 		FTSTerms:   []string{"report"},
-		Filter:     vector.Filter{SubjectSubstrings: []string{"report"}},
+		Filter:     vector.Filter{SubjectSubstrings: []string{"ÉLYSÉE"}},
 		KPerSignal: 10, Limit: 10, RRFK: 60,
 	})
 	require.NoError(err, "FusedSearch")
@@ -1253,7 +1245,7 @@ func TestFusedSearch_NullSubjectExcludedBySubjectFilter(t *testing.T) {
 
 	// And confirm the same for Backend.Search (the non-fused path).
 	searchHits, err := b.Search(ctx, gid, unitVec(768, 0), 10,
-		vector.Filter{SubjectSubstrings: []string{"report"}})
+		vector.Filter{SubjectSubstrings: []string{"élysée"}})
 	require.NoError(err, "Search")
 	require.Lenf(searchHits, 1, "Search hits should only contain msg 2; got %+v", searchHits)
 	require.Equal(int64(2), searchHits[0].MessageID)

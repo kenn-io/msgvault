@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/export"
+	"go.kenn.io/msgvault/internal/fileutil"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -123,6 +124,7 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 	// Scoped per chat to bound memory; cross-chat quotes won't thread
 	// but that's rare and the quoted text is still in the message body.
 	keyIDToMsgID := make(map[string]int64)
+	shared := make(sharedIDs)
 
 	totalLimit := opts.Limit
 	totalAdded := int64(0)
@@ -156,23 +158,24 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 
 		imp.progress.OnChatStart(chat.RawString, chatTitle(chat), 0)
 
-		// For direct chats: add the remote participant. Skip non-phone JIDs
-		// (e.g. lid:..., broadcast) — NormalizePhone returns "" for those.
-		if !isGroupChat(chat) && chat.User != "" {
-			if phone := NormalizePhone(chat.User, chat.Server); phone != "" {
-				if participantID, err := imp.store.EnsureParticipantByPhone(ctx, phone, "", "whatsapp"); err != nil {
+		var peerID sql.NullInt64
+		var peerPhone string
+		if !isGroupChat(chat) {
+			peerPhone = NormalizePhone(chat.User, chat.Server)
+			if chat.Server == "lid" {
+				peerPhone = resolveLidSender(sql.NullInt64{Int64: chat.JIDRowID, Valid: true}, chat.Server, lidMap)
+			}
+			if peerPhone != "" {
+				if participantID, err := imp.store.EnsureParticipantByPhone(ctx, peerPhone, "", "whatsapp"); err != nil {
 					summary.Errors++
-					imp.progress.OnError(fmt.Errorf("ensure participant %s: %w", phone, err))
+					imp.progress.OnError(fmt.Errorf("ensure participant %s: %w", peerPhone, err))
 				} else {
-					summary.Participants++
+					peerID = sql.NullInt64{Int64: participantID, Valid: true}
 					_ = imp.store.EnsureConversationParticipantContext(ctx, conversationID, participantID, "member")
-					_ = imp.store.EnsureConversationParticipantContext(ctx, conversationID, selfParticipantID, "member")
+					summary.Participants++
 				}
 			}
-		}
-
-		// For group chats: add all group participants.
-		if isGroupChat(chat) {
+		} else {
 			members, err := fetchGroupParticipants(ctx, waDB, chat.RawString)
 			if err != nil {
 				summary.Errors++
@@ -180,6 +183,9 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 			} else {
 				for _, member := range members {
 					phone := NormalizePhone(member.MemberUser, member.MemberServer)
+					if member.MemberServer == "lid" {
+						phone = resolveLidSender(member.MemberJIDRowID, member.MemberServer, lidMap)
+					}
 					if phone == "" {
 						continue // Non-phone JID — skip.
 					}
@@ -235,8 +241,15 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 
 			// Collect message row IDs for batch media/reaction/quote lookups.
 			msgRowIDs := make([]int64, len(messages))
+			keyIDs := make([]string, len(messages))
 			for i, m := range messages {
 				msgRowIDs[i] = m.RowID
+				keyIDs[i] = m.KeyID
+			}
+			stored, err := imp.store.StoredMessagesContext(ctx, source.ID, "whatsapp_json", keyIDs)
+			if err != nil {
+				syncErr = err
+				return nil, fmt.Errorf("load stored messages: %w", err)
 			}
 
 			// Batch-fetch media, reactions, and quotes.
@@ -283,9 +296,6 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 				if waMsg.FromMe == 1 {
 					senderID = sql.NullInt64{Int64: selfParticipantID, Valid: true}
 				} else if waMsg.SenderServer.Valid && waMsg.SenderServer.String == "lid" {
-					// Lid JID — resolve via jid_map before trying NormalizePhone,
-					// because lid user strings can be 15 digits and pass E.164
-					// validation despite not being real phone numbers.
 					phone := resolveLidSender(waMsg.SenderJIDRowID, waMsg.SenderServer.String, lidMap)
 					if phone != "" {
 						pid, err := imp.store.EnsureParticipantByPhone(ctx, phone, "", "whatsapp")
@@ -307,15 +317,8 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 							senderID = sql.NullInt64{Int64: pid, Valid: true}
 						}
 					}
-				} else if !isGroupChat(chat) && waMsg.FromMe == 0 {
-					// In a direct chat, the other person is the sender.
-					phone := NormalizePhone(chat.User, chat.Server)
-					if phone != "" {
-						pid, err := imp.store.EnsureParticipantByPhone(ctx, phone, "", "whatsapp")
-						if err == nil {
-							senderID = sql.NullInt64{Int64: pid, Valid: true}
-						}
-					}
+				} else if waMsg.FromMe == 0 {
+					senderID = peerID
 				}
 
 				// Track sender for participant fallback.
@@ -324,7 +327,12 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 				}
 
 				// Build and upsert the message.
-				msg := mapMessage(waMsg, conversationID, source.ID, senderID)
+				msg := mapMessage(waMsg, mediaMap[waMsg.RowID].MediaCaption, conversationID, source.ID, senderID)
+				owner, exists := stored[waMsg.KeyID]
+				reused := exists && !SameMessage(owner, &msg)
+				if reused {
+					msg.SourceMessageID = ReusedMessageID(waMsg.KeyID, msg.SentAt.Time)
+				}
 				messageID, err := imp.store.UpsertMessageContext(ctx, &msg)
 				if err != nil {
 					summary.Errors++
@@ -333,7 +341,12 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 				}
 
 				// Track for reply threading.
-				keyIDToMsgID[waMsg.KeyID] = messageID
+				if reused {
+					shared.add(waMsg.KeyID, owner, storedIdentity(messageID, &msg))
+				} else {
+					stored[waMsg.KeyID] = storedIdentity(messageID, &msg)
+					keyIDToMsgID[waMsg.KeyID] = messageID
+				}
 
 				summary.MessagesAdded++
 				chatAdded++
@@ -386,7 +399,7 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 					summary.AttachmentsFound++
 					mediaType := mapMediaType(waMsg.MessageType)
 
-					storagePath, contentHash, storedSize := imp.handleMediaFile(ctx, media, opts)
+					storagePath, contentHash, storedSize := imp.handleMediaFile(ctx, media, opts, summary)
 					if storagePath != "" {
 						summary.MediaCopied++
 					}
@@ -456,14 +469,19 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 
 				// Handle quoted/reply messages.
 				if quoted, ok := quotedMap[waMsg.RowID]; ok {
-					if replyToMsgID, found := keyIDToMsgID[quoted.QuotedKeyID]; found {
-						if err := imp.setReplyTo(ctx, messageID, replyToMsgID); err != nil {
-							syncErr = err
-							return nil, fmt.Errorf("link reply: %w", err)
+					// The target is 0 if two messages have the ID and the quoted one is not certain.
+					replyToMsgID, found := shared.target(quoted.QuotedKeyID, conversationID)
+					if !found {
+						replyToMsgID, found = keyIDToMsgID[quoted.QuotedKeyID]
+					}
+					if !found {
+						// It can be in the archive from a previous import run or another chat.
+						if dbMsgID, lookupErr := imp.lookupMessageByKeyID(ctx, source.ID, quoted.QuotedKeyID); lookupErr == nil {
+							replyToMsgID = dbMsgID
 						}
-					} else if dbMsgID, lookupErr := imp.lookupMessageByKeyID(ctx, source.ID, quoted.QuotedKeyID); lookupErr == nil && dbMsgID > 0 {
-						// Found in DB from a previous import run or another chat.
-						if err := imp.setReplyTo(ctx, messageID, dbMsgID); err != nil {
+					}
+					if replyToMsgID > 0 {
+						if err := imp.setReplyTo(ctx, messageID, replyToMsgID); err != nil {
 							syncErr = err
 							return nil, fmt.Errorf("link reply: %w", err)
 						}
@@ -478,33 +496,34 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 							continue
 						}
 
-						var reactorID int64
-						if r.SenderServer.Valid && r.SenderServer.String == "lid" {
-							// Lid JID — resolve via jid_map first.
-							phone := resolveLidSender(r.SenderJIDRowID, r.SenderServer.String, lidMap)
+						reactorID := selfParticipantID
+						if r.FromMe != 1 {
+							var phone string
+							if r.SenderServer.String == "lid" {
+								phone = resolveLidSender(r.SenderJIDRowID, r.SenderServer.String, lidMap)
+							} else {
+								phone = NormalizePhone(r.SenderUser.String, r.SenderServer.String)
+							}
+							if phone == "" && r.FromMe == 0 && !isGroupChat(chat) {
+								switch chat.Server {
+								case "lid":
+									phone = resolveLidSender(sql.NullInt64{Int64: chat.JIDRowID, Valid: true}, chat.Server, lidMap)
+								case "s.whatsapp.net":
+									phone = NormalizePhone(chat.User, chat.Server)
+								}
+							}
 							if phone == "" {
+								summary.Errors++
+								imp.progress.OnError(fmt.Errorf("skipped reaction on message %d: unknown sender", r.MessageRowID))
 								continue
 							}
 							pid, err := imp.store.EnsureParticipantByPhone(ctx, phone, "", "whatsapp")
 							if err != nil {
 								summary.Errors++
+								imp.progress.OnError(fmt.Errorf("ensure reaction sender: %w", err))
 								continue
 							}
 							reactorID = pid
-						} else if r.SenderUser.Valid && r.SenderUser.String != "" {
-							phone := NormalizePhone(r.SenderUser.String, r.SenderServer.String)
-							if phone == "" {
-								continue // Non-phone JID — skip reaction.
-							}
-							pid, err := imp.store.EnsureParticipantByPhone(ctx, phone, "", "whatsapp")
-							if err != nil {
-								summary.Errors++
-								continue
-							}
-							reactorID = pid
-						} else {
-							// Self reaction.
-							reactorID = selfParticipantID
 						}
 
 						createdAt := time.Unix(r.Timestamp/1000, 0).UTC()
@@ -519,12 +538,12 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 
 				// FTS indexing.
 				if bodyText.Valid {
-					senderAddr := ""
+					senderAddr := peerPhone
 					if waMsg.FromMe == 1 {
 						senderAddr = opts.Phone
 					} else if waMsg.SenderServer.Valid && waMsg.SenderServer.String == "lid" {
 						senderAddr = resolveLidSender(waMsg.SenderJIDRowID, waMsg.SenderServer.String, lidMap)
-					} else if waMsg.SenderUser.Valid {
+					} else if waMsg.SenderUser.Valid && waMsg.SenderUser.String != "" {
 						senderAddr = NormalizePhone(waMsg.SenderUser.String, waMsg.SenderServer.String)
 					}
 					if err := imp.store.UpsertFTSContext(ctx, messageID, "", bodyText.String, senderAddr, "", ""); err != nil {
@@ -552,11 +571,10 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 		// Participant fallback: ensure every resolved sender is a conversation
 		// participant. Covers groups where group_participants is empty (newer
 		// WhatsApp versions) and any senders discovered via lid resolution.
+		chatSenderIDs[selfParticipantID] = struct{}{}
 		for pid := range chatSenderIDs {
 			_ = imp.store.EnsureConversationParticipantContext(ctx, conversationID, pid, "member")
 		}
-		// Always include self as participant.
-		_ = imp.store.EnsureConversationParticipantContext(ctx, conversationID, selfParticipantID, "member")
 
 		imp.progress.OnChatComplete(chat.RawString, chatAdded)
 	}
@@ -583,57 +601,41 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 // handleMediaFile attempts to find and copy a media file to content-addressed storage.
 // Returns (storagePath, contentHash, storedSize). All are empty or zero if the
 // file is not found.
-func (imp *Importer) handleMediaFile(ctx context.Context, media waMedia, opts ImportOptions) (string, string, int64) {
+func (imp *Importer) handleMediaFile(ctx context.Context, media waMedia, opts ImportOptions, summary *ImportSummary) (string, string, int64) {
 	if opts.MediaDir == "" || opts.AttachmentsDir == "" || !media.FilePath.Valid || media.FilePath.String == "" {
 		return "", "", 0
 	}
 
-	mediaDir := opts.MediaDir
-
-	// Sanitize the path from the WhatsApp DB (untrusted data).
+	// The path comes from the backup, so it is only looked up inside the media
+	// folder.
 	relPath := filepath.Clean(media.FilePath.String)
-
-	// Reject absolute paths — the DB should only contain relative paths.
-	if filepath.IsAbs(relPath) {
+	if !filepath.IsLocal(relPath) {
 		relPath = filepath.Base(relPath)
 	}
-
-	// Reject directory traversal.
-	if relPath == ".." || strings.HasPrefix(relPath, ".."+string(filepath.Separator)) {
-		relPath = filepath.Base(relPath)
-	}
-
-	// Build candidate path and verify it stays within mediaDir.
-	fullPath := filepath.Join(mediaDir, relPath)
-	absMediaDir, err := filepath.Abs(mediaDir)
-	if err != nil {
-		return "", "", 0
-	}
-	absFullPath, err := filepath.Abs(fullPath)
-	if err != nil {
-		return "", "", 0
-	}
-	if !strings.HasPrefix(absFullPath, absMediaDir+string(filepath.Separator)) && absFullPath != absMediaDir {
-		// Path escapes mediaDir — fall back to base filename only.
-		fullPath = filepath.Join(mediaDir, filepath.Base(relPath))
-		absFullPath, _ = filepath.Abs(fullPath)
-		if !strings.HasPrefix(absFullPath, absMediaDir+string(filepath.Separator)) {
-			return "", "", 0
+	candidates := []string{relPath}
+	// Android stores paths relative to the parent of Media, but --media-dir
+	// can point directly at Media. Prefer the original path when both exist.
+	if absMediaDir, err := filepath.Abs(opts.MediaDir); err == nil && strings.EqualFold(filepath.Base(absMediaDir), "Media") {
+		if subpath, ok := strings.CutPrefix(relPath, "Media"+string(filepath.Separator)); ok {
+			candidates = append(candidates, subpath)
 		}
 	}
+	candidates = append(candidates, filepath.Base(relPath))
 
-	// Check file exists.
-	info, err := os.Stat(fullPath)
-	if err != nil {
-		// Try just the filename as fallback.
-		fullPath = filepath.Join(mediaDir, filepath.Base(relPath))
-		info, err = os.Stat(fullPath)
-		if err != nil {
-			return "", "", 0
+	var file *os.File
+	var info os.FileInfo
+	var err error
+	for _, candidate := range candidates {
+		if file, info, err = fileutil.OpenRegularInDir(opts.MediaDir, candidate); err == nil {
+			break
 		}
 	}
+	if err != nil {
+		summary.MediaMissing++
+		return "", "", 0
+	}
+	defer func() { _ = file.Close() }()
 
-	// Enforce max file size to prevent OOM.
 	maxSize := opts.MaxMediaFileSize
 	if maxSize <= 0 {
 		maxSize = 100 * 1024 * 1024 // 100MB default
@@ -642,9 +644,7 @@ func (imp *Importer) handleMediaFile(ctx context.Context, media waMedia, opts Im
 		return "", "", 0
 	}
 
-	relStoragePath, contentHash, storedSize, err := export.StoreAttachmentFromPath(
-		ctx,
-		opts.AttachmentsDir, fullPath, maxSize)
+	relStoragePath, contentHash, storedSize, err := export.StoreAttachmentFromFile(ctx, opts.AttachmentsDir, file, maxSize)
 	if err != nil {
 		// contentHash is non-empty when hashing succeeded but storage failed;
 		// callers use it to attach metadata to the unstored attachment row.

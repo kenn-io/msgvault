@@ -1,12 +1,15 @@
 package fbmessenger
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -28,15 +31,15 @@ func importFixture(t *testing.T, st *store.Store, rootDir string) *ImportSummary
 	return summary
 }
 
-func countMessages(t *testing.T, st *store.Store, where string) int {
-	t.Helper()
+func countMessages(tb testing.TB, st *store.Store, where string) int {
+	tb.Helper()
 	var n int
 	q := "SELECT COUNT(*) FROM messages"
 	if where != "" {
 		q += " WHERE " + where
 	}
-	err := st.DB().QueryRowContext(t.Context(), q).Scan(&n)
-	require.NoError(t, err, "count query")
+	err := st.DB().QueryRowContext(tb.Context(), q).Scan(&n)
+	require.NoError(tb, err, "count query")
 	return n
 }
 
@@ -958,19 +961,42 @@ func TestImportDYI_LabelTaxonomy(t *testing.T) {
 	assert.Equal(1, n, "archived labels on zoe msgs")
 }
 
+func TestImportDYI_WrongRoot(t *testing.T) {
+	path := filepath.Join(writeMultiThreadFixture(t, 1), "your_activity_across_facebook", "messages")
+	for _, tc := range []struct {
+		name, root, format, want string
+	}{
+		{"wrong root", path, "", "no Messenger threads found in " + path},
+		{"json", "testdata/html_simple", "json", "match format"},
+		{"html", "testdata/json_simple", "html", "match format"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := testutil.NewTestStore(t)
+			_, err := ImportDYI(t.Context(), st, ImportOptions{Me: Address("Bob").Email, RootDir: tc.root, Format: tc.format})
+			require.ErrorContains(t, err, tc.want)
+			require.ErrorContains(t, err, filepath.Base(tc.root))
+			sources, err := st.ListSourcesContext(t.Context(), "facebook_messenger")
+			require.NoError(t, err)
+			assert.Empty(t, sources)
+		})
+	}
+}
+
 func TestImportDYI_SelfParticipantSeeded(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	st := testutil.NewTestStore(t)
 	tmp := t.TempDir()
-	// Empty DYI tree with just messages/inbox/.
-	require.NoError(os.MkdirAll(filepath.Join(tmp, "your_activity_across_facebook", "messages", "inbox"), 0755))
+	dir := filepath.Join(tmp, "your_activity_across_facebook", "messages", "inbox", "ann_1")
+	require.NoError(os.MkdirAll(dir, 0755))
+	require.NoError(os.WriteFile(filepath.Join(dir, "message_1.json"), []byte("{"), 0600))
 	summary, err := ImportDYI(t.Context(), st, ImportOptions{
 		Me:             "test.user@facebook.messenger",
 		RootDir:        tmp,
 		AttachmentsDir: t.TempDir(),
 	})
 	require.NoError(err)
+	assert.Equal(int64(1), summary.ThreadsSkipped)
 	assert.Equal(int64(0), summary.MessagesProcessed, "MessagesProcessed")
 	assert.False(summary.HardErrors, "HardErrors")
 	var n int
@@ -1003,50 +1029,60 @@ func TestImportDYI_MeDomainValidation(t *testing.T) {
 	assert.Equal(0, n, "sources")
 }
 
-// largeFixtureSize is the number of messages in BenchmarkImportDYI's
-// generated single-thread fixture.
-const largeFixtureSize = 150
+const (
+	benchThreads           = 20
+	benchMessagesPerThread = 250
+)
 
-// Procedurally-generated single-thread fixture for BenchmarkImportDYI.
-func writeLargeFixture(tb testing.TB) string {
-	tb.Helper()
-	tmp := tb.TempDir()
-	threadPath := filepath.Join(tmp, "your_activity_across_facebook", "messages", "inbox", "big_BIG")
-	require.NoError(tb, os.MkdirAll(threadPath, 0755))
-	type rawMsg struct {
-		SenderName  string `json:"sender_name"`
-		TimestampMs int64  `json:"timestamp_ms"`
-		Content     string `json:"content"`
-		Type        string `json:"type"`
-	}
-	type rawPart struct {
-		Name string `json:"name"`
-	}
-	type rawExport struct {
-		Participants []rawPart `json:"participants"`
-		Messages     []rawMsg  `json:"messages"`
-		Title        string    `json:"title"`
-	}
-	exp := rawExport{
-		Participants: []rawPart{{Name: "Test User"}, {Name: "Big Friend"}},
-		Title:        "Big Friend",
-	}
-	for i := range largeFixtureSize {
-		sender := "Test User"
-		if i%2 == 1 {
-			sender = "Big Friend"
+// writeBenchExport generates BenchmarkImportDYI's export: direct and group
+// threads with a photo on every 12th message, a reaction on every 5th, and
+// some messages from someone who is no longer in the thread.
+func writeBenchExport(b *testing.B) string {
+	b.Helper()
+	const inbox = "your_activity_across_facebook/messages/inbox"
+	words := strings.Fields("lunch tomorrow maybe the garden train ticket photo river meeting late sorry great thanks dinner movie weekend")
+	root := b.TempDir()
+	for thread := range benchThreads {
+		slug := fmt.Sprintf("thread_%03d", thread)
+		photos := filepath.Join(root, inbox, slug, "photos")
+		require.NoError(b, os.MkdirAll(photos, 0755))
+
+		members := []string{"Test User", fmt.Sprintf("Friend %d", thread)}
+		if thread%4 == 0 {
+			members = append(members, "Alice", "Bob", "Carol", "Dave")
 		}
-		exp.Messages = append(exp.Messages, rawMsg{
-			SenderName:  sender,
-			TimestampMs: 1600000000000 + int64(i)*60000,
-			Content:     fmt.Sprintf("Message %d", i),
-			Type:        "Generic",
-		})
+		participants := make([]map[string]any, len(members))
+		for i, name := range members {
+			participants[i] = map[string]any{"name": name}
+		}
+		messages := make([]map[string]any, benchMessagesPerThread)
+		for i := range messages {
+			sender := members[i%len(members)]
+			if thread%5 == 0 && i%50 == 49 {
+				sender = "Departed Member"
+			}
+			message := map[string]any{
+				"sender_name":  sender,
+				"timestamp_ms": 1600000000000 + int64(thread)*1e9 + int64(i)*60000,
+				"content":      fmt.Sprintf("%d %s", i, strings.Join(words[i%len(words):], " ")),
+				"type":         "Generic",
+			}
+			if i%5 == 0 {
+				message["reactions"] = []map[string]any{{"reaction": "+1", "actor": members[(i+1)%len(members)]}}
+			}
+			if i%12 == 0 {
+				name := fmt.Sprintf("photo_%d.jpg", i)
+				content := bytes.Repeat(fmt.Appendf(nil, "%s %s\n", slug, name), 1500)
+				require.NoError(b, os.WriteFile(filepath.Join(photos, name), content, 0644))
+				message["photos"] = []map[string]any{{"uri": path.Join(inbox, slug, "photos", name)}}
+			}
+			messages[i] = message
+		}
+		data, err := json.Marshal(map[string]any{"title": slug, "participants": participants, "messages": messages})
+		require.NoError(b, err)
+		require.NoError(b, os.WriteFile(filepath.Join(root, inbox, slug, "message_1.json"), data, 0644))
 	}
-	data, err := json.Marshal(exp)
-	require.NoError(tb, err)
-	require.NoError(tb, os.WriteFile(filepath.Join(threadPath, "message_1.json"), data, 0644))
-	return tmp
+	return root
 }
 
 // writeMultiThreadFixture lays out `n` inbox threads under a DYI root
@@ -1068,6 +1104,27 @@ func writeMultiThreadFixture(t *testing.T, n int) string {
 		require.NoError(t, os.WriteFile(filepath.Join(threadPath, "message_1.json"), []byte(body), 0644))
 	}
 	return tmp
+}
+
+// seedInterruptedImport records a stopped import that saved the given position.
+// Unless saved names a root, it gets root and the threads root holds now.
+func seedInterruptedImport(t *testing.T, st *store.Store, root string, saved fbmessengerCheckpoint) {
+	t.Helper()
+	require := require.New(t)
+	if saved.RootDir == "" {
+		threads, err := Discover(root)
+		require.NoError(err)
+		saved.RootDir = root
+		saved.ThreadPrefix = threadPrefixes(threads)[saved.ThreadIndex]
+	}
+	src, err := st.GetOrCreateSource("facebook_messenger", "test.user@facebook.messenger")
+	require.NoError(err)
+	syncID, err := st.StartSync(src.ID, "import-messenger")
+	require.NoError(err)
+	token, err := json.Marshal(saved)
+	require.NoError(err)
+	require.NoError(st.UpdateSyncCheckpoint(syncID, &store.Checkpoint{PageToken: string(token)}))
+	require.NoError(st.FailSync(syncID, "context canceled"))
 }
 
 // TestImportDYI_ResumeFromCheckpoint seeds a failed sync with a prior
@@ -1092,24 +1149,9 @@ func TestImportDYI_ResumeFromCheckpoint(t *testing.T) {
 
 	// Simulate an interrupted run with a checkpoint whose ThreadIndex == 2
 	// (two threads already done).
-	src, err := st.GetOrCreateSource("facebook_messenger", "test.user@facebook.messenger")
-	require.NoError(err)
-	syncID, err := st.StartSync(src.ID, "import-messenger")
-	require.NoError(err)
-	absRoot, err := filepath.Abs(root)
-	require.NoError(err)
-	cpJSON, err := json.Marshal(fbmessengerCheckpoint{
-		RootDir:          absRoot,
-		ThreadIndex:      2,
-		LastMessageIndex: 0,
+	seedInterruptedImport(t, st, root, fbmessengerCheckpoint{
+		ThreadIndex: 2, UnreadDates: 3, UnreadDateExample: "Jan 06, 2025 10:00:15 am",
 	})
-	require.NoError(err)
-	require.NoError(st.UpdateSyncCheckpoint(syncID, &store.Checkpoint{
-		PageToken:         string(cpJSON),
-		MessagesProcessed: 2,
-		MessagesAdded:     2,
-	}))
-	require.NoError(st.FailSync(syncID, "worker stopped"))
 
 	// Second run: should detect the active checkpoint and resume,
 	// processing only the 3rd thread.
@@ -1117,6 +1159,8 @@ func TestImportDYI_ResumeFromCheckpoint(t *testing.T) {
 	second := importFixture(t, st, root)
 	after := snapshotRowCounts(t, st)
 
+	assert.Equal(3, second.UnreadDates)
+	assert.Equal("Jan 06, 2025 10:00:15 am", second.UnreadDateExample)
 	assert.True(second.WasResumed, "second run WasResumed")
 	assert.Equal(1, second.ThreadsProcessed, "second run ThreadsProcessed (only last thread)")
 	// Idempotence: row counts must not change (source_message_id
@@ -1127,7 +1171,7 @@ func TestImportDYI_ResumeFromCheckpoint(t *testing.T) {
 	}
 	// All three threads must still be present.
 	var n int
-	err = st.DB().QueryRowContext(
+	err := st.DB().QueryRowContext(
 		t.Context(),
 		`SELECT COUNT(*) FROM conversations WHERE source_conversation_id LIKE 'inbox/thread_%_OK'`,
 	).Scan(&n)
@@ -1142,20 +1186,9 @@ func TestImportDYI_ResumeWrongRootRejected(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	root := writeMultiThreadFixture(t, 2)
 
-	src, err := st.GetOrCreateSource("facebook_messenger", "test.user@facebook.messenger")
-	require.NoError(err)
-	syncID, err := st.StartSync(src.ID, "import-messenger")
-	require.NoError(err)
-	cpJSON, err := json.Marshal(fbmessengerCheckpoint{
-		RootDir:     "/some/other/dir",
-		ThreadIndex: 1,
-	})
-	require.NoError(err)
-	require.NoError(st.UpdateSyncCheckpoint(syncID, &store.Checkpoint{
-		PageToken: string(cpJSON),
-	}))
+	seedInterruptedImport(t, st, root, fbmessengerCheckpoint{RootDir: "/some/other/dir", ThreadIndex: 1})
 
-	_, err = ImportDYI(t.Context(), st, ImportOptions{
+	_, err := ImportDYI(t.Context(), st, ImportOptions{
 		Me:             "test.user@facebook.messenger",
 		RootDir:        root,
 		AttachmentsDir: t.TempDir(),
@@ -1180,24 +1213,7 @@ func TestImportDYI_ResumeFromFailedSync(t *testing.T) {
 	// Simulate a failed (interrupted) sync: create a sync run, save a
 	// checkpoint, then mark it failed — mimicking what happens when the
 	// user hits Ctrl-C.
-	src, err := st.GetOrCreateSource("facebook_messenger", "test.user@facebook.messenger")
-	require.NoError(err)
-	syncID, err := st.StartSync(src.ID, "import-messenger")
-	require.NoError(err)
-	absRoot, err := filepath.Abs(root)
-	require.NoError(err)
-	cpJSON, err := json.Marshal(fbmessengerCheckpoint{
-		RootDir:     absRoot,
-		ThreadIndex: 2,
-	})
-	require.NoError(err)
-	require.NoError(st.UpdateSyncCheckpoint(syncID, &store.Checkpoint{
-		PageToken:         string(cpJSON),
-		MessagesProcessed: 2,
-		MessagesAdded:     2,
-	}))
-	// Mark the sync as failed, simulating a graceful interrupt.
-	require.NoError(st.FailSync(syncID, "context canceled"))
+	seedInterruptedImport(t, st, root, fbmessengerCheckpoint{ThreadIndex: 2})
 
 	// The next run must find the failed sync's checkpoint and resume.
 	second := importFixture(t, st, root)
@@ -1213,36 +1229,18 @@ func TestImportDYI_ResumeFromFailedSync(t *testing.T) {
 // forward) so a user-visible interrupt during thread 0 is reflected in
 // the next run's summary.
 func TestImportDYI_ResumeFromFirstThreadCheckpoint(t *testing.T) {
-	require := require.New(t)
 	assert := assert.New(t)
 	st := testutil.NewTestStore(t)
 	root := writeMultiThreadFixture(t, 2)
 
 	// Seed a failed sync whose checkpoint is mid-first-thread.
-	src, err := st.GetOrCreateSource("facebook_messenger", "test.user@facebook.messenger")
-	require.NoError(err)
-	syncID, err := st.StartSync(src.ID, "import-messenger")
-	require.NoError(err)
-	absRoot, err := filepath.Abs(root)
-	require.NoError(err)
-	cpJSON, err := json.Marshal(fbmessengerCheckpoint{
-		RootDir:          absRoot,
-		ThreadIndex:      0,
-		LastMessageIndex: 0,
-	})
-	require.NoError(err)
-	require.NoError(st.UpdateSyncCheckpoint(syncID, &store.Checkpoint{
-		PageToken:         string(cpJSON),
-		MessagesProcessed: 1,
-		MessagesAdded:     1,
-	}))
-	require.NoError(st.FailSync(syncID, "context canceled"))
+	seedInterruptedImport(t, st, root, fbmessengerCheckpoint{MessagesProcessed: 1, MessagesAdded: 1})
 
 	summary := importFixture(t, st, root)
 	assert.True(summary.WasResumed, "WasResumed should be true for first-thread checkpoint")
 	// Cumulative counters must carry over from the prior run.
-	assert.GreaterOrEqual(summary.MessagesProcessed, int64(1),
-		"MessagesProcessed should carry-over from prior run")
+	assert.Equal(int64(3), summary.MessagesProcessed, "one carried over and two processed now")
+	assert.Equal(int64(3), summary.MessagesAdded, "one carried over and two added now")
 }
 
 func TestImportDYI_InvalidFormatRejected(t *testing.T) {
@@ -1256,6 +1254,44 @@ func TestImportDYI_InvalidFormatRejected(t *testing.T) {
 	})
 	require.Error(t, err, "expected error for invalid format")
 	assert.Contains(t, err.Error(), "unknown --format")
+}
+
+// An import that cannot use the saved position reads the export from the start,
+// so the saved totals must not be added to its own or use up its limit.
+func TestImportDYI_UnusablePositionRestartsTotals(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		seed func(t *testing.T, st *store.Store, root string)
+	}{
+		{"position past the end of a shrunken export", func(t *testing.T, st *store.Store, root string) {
+			t.Helper()
+			extra := filepath.Join(root, "your_activity_across_facebook/messages/inbox/thread_02_OK")
+			require.NoError(t, os.Mkdir(extra, 0o755))
+			writeMessengerFile(t, extra, messengerJSON(""))
+			seedInterruptedImport(t, st, root, fbmessengerCheckpoint{ThreadIndex: 3, MessagesProcessed: 2, MessagesAdded: 2})
+			require.NoError(t, os.RemoveAll(extra))
+		}},
+		{"position saved without its threads by an earlier version", func(t *testing.T, st *store.Store, root string) {
+			t.Helper()
+			seedInterruptedImport(t, st, root, fbmessengerCheckpoint{RootDir: root, MessagesProcessed: 2, MessagesAdded: 2})
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert, require := assert.New(t), require.New(t)
+			st := testutil.NewTestStore(t)
+			root := writeMultiThreadFixture(t, 2)
+			tc.seed(t, st, root)
+
+			summary, err := ImportDYI(t.Context(), st, ImportOptions{
+				Me: "test.user@facebook.messenger", RootDir: root, AttachmentsDir: t.TempDir(), Limit: 2,
+			})
+			require.NoError(err)
+			assert.False(summary.WasResumed)
+			assert.Equal(int64(2), summary.MessagesProcessed)
+			assert.Equal(int64(2), summary.MessagesAdded)
+			assert.Equal([]string{"hello from 0", "hello from 1"}, storedBodies(t, st))
+		})
+	}
 }
 
 // TestImportDYI_StaleFailedCheckpointIgnoredAfterCompletion verifies that a
@@ -1272,18 +1308,7 @@ func TestImportDYI_StaleFailedCheckpointIgnoredAfterCompletion(t *testing.T) {
 	root := writeMultiThreadFixture(t, 3)
 
 	// Seed a failed sync with a checkpoint pointing past thread 0.
-	src, err := st.GetOrCreateSource("facebook_messenger", "test.user@facebook.messenger")
-	require.NoError(err)
-	failID, err := st.StartSync(src.ID, "import-messenger")
-	require.NoError(err)
-	absRoot, err := filepath.Abs(root)
-	require.NoError(err)
-	cpJSON, err := json.Marshal(fbmessengerCheckpoint{RootDir: absRoot, ThreadIndex: 2})
-	require.NoError(err)
-	require.NoError(st.UpdateSyncCheckpoint(failID, &store.Checkpoint{
-		PageToken: string(cpJSON), MessagesProcessed: 2, MessagesAdded: 2,
-	}))
-	require.NoError(st.FailSync(failID, "context canceled"))
+	seedInterruptedImport(t, st, root, fbmessengerCheckpoint{ThreadIndex: 2, MessagesProcessed: 2, MessagesAdded: 2})
 
 	// Run a successful import after the failed run. This becomes the
 	// latest sync, so a future re-import must NOT resume from the older
@@ -1593,24 +1618,107 @@ func TestImportDYI_ReimportRepairsConversationParticipant(t *testing.T) {
 	assert.Equal(t, 1, n, "conversation_participants not repaired on re-import")
 }
 
+// BenchmarkImportDYI times one import of a generated export into an empty
+// SQLite archive, and a repeat of that import into the same archive.
 func BenchmarkImportDYI(b *testing.B) {
-	root := writeLargeFixture(b)
-	for b.Loop() {
-		b.StopTimer()
-		st, err := store.OpenForTest(b.Context(), filepath.Join(b.TempDir(), "archive.db"))
-		require.NoError(b, err)
-		require.NoError(b, st.InitSchema())
-		attachmentsDir := b.TempDir()
-		b.StartTimer()
-		summary, err := ImportDYI(b.Context(), st, ImportOptions{
-			Me:             "test.user@facebook.messenger",
-			RootDir:        root,
-			AttachmentsDir: attachmentsDir,
+	root := writeBenchExport(b)
+	for _, bc := range []struct {
+		name   string
+		repeat bool
+	}{{name: "First"}, {name: "Repeat", repeat: true}} {
+		b.Run(bc.name, func(b *testing.B) {
+			for b.Loop() {
+				b.StopTimer()
+				st, err := store.OpenForTest(b.Context(), filepath.Join(b.TempDir(), "archive.db"))
+				require.NoError(b, err)
+				require.NoError(b, st.InitSchema())
+				opts := ImportOptions{Me: "test.user@facebook.messenger", RootDir: root, AttachmentsDir: b.TempDir()}
+				if bc.repeat {
+					_, err := ImportDYI(b.Context(), st, opts)
+					require.NoError(b, err)
+				}
+				b.StartTimer()
+				summary, err := ImportDYI(b.Context(), st, opts)
+				b.StopTimer()
+				require.NoError(b, err)
+				assert.Zero(b, summary.Errors)
+				assert.Equal(b, int64(benchThreads*benchMessagesPerThread), summary.MessagesProcessed)
+				assert.Equal(b, benchThreads*benchMessagesPerThread, countMessages(b, st, ""))
+				require.NoError(b, st.Close())
+				b.StartTimer()
+			}
 		})
-		b.StopTimer()
-		require.NoError(b, st.Close())
-		require.NoError(b, err)
-		assert.Equal(b, int64(largeFixtureSize), summary.MessagesAdded, "MessagesAdded")
-		b.StartTimer()
 	}
+}
+
+func TestImportDYI_MessageRequestIsNotTheContactOfThatName(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	root := t.TempDir()
+	write := func(thread string) {
+		t.Helper()
+		reaction := ""
+		if thread == "message_requests/alice_3" {
+			reaction = `,"reactions":[{"reaction":"x","actor":"Alice Example"},{"reaction":"y","actor":"Bob Unlisted"}]`
+		}
+		dir := filepath.Join(root, "your_activity_across_facebook", "messages", thread)
+		require.NoError(t, os.MkdirAll(dir, 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "message_1.json"), []byte(`{"participants":[{"name":"Test User"},{"name":"Alice Example"}],
+			"messages":[{"sender_name":"Test User","timestamp_ms":1600000060000,"content":"Who is this?","type":"Generic"`+reaction+`},
+				{"sender_name":"Alice Example","timestamp_ms":1600000000000,"content":"Hello","type":"Generic"}],"title":"Alice Example"}`), 0o600))
+	}
+	threads := []string{"inbox/alice_1", "archived_threads/alice_2", "message_requests/alice_3", "filtered_threads/alice_4"}
+	for _, thread := range threads {
+		write(thread)
+	}
+	importFixture(t, st, root)
+	senders := func(index int) []int64 {
+		ids := make([]int64, len(threads))
+		for i, thread := range threads {
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT sender_id FROM messages WHERE id = ?`), messageIDAt(t, st, thread, index)).Scan(&ids[i]))
+		}
+		return ids
+	}
+	alice, me := senders(0), senders(1)
+	assert.Equal(t, alice[0], alice[1], "the same contact")
+	assert.NotEqual(t, alice[0], alice[2])
+	assert.NotEqual(t, alice[0], alice[3])
+	assert.NotEqual(t, alice[2], alice[3])
+	assert.Equal(t, []int64{me[0], me[0], me[0], me[0]}, me, "the owner is the same in every thread")
+	importFixture(t, st, root)
+	assert.Equal(t, alice, senders(0), "a second import finds the same contacts")
+
+	// An archive of an earlier version, which gave the request to the contact.
+	// The export no longer has the first message.
+	request := messageIDAt(t, st, threads[2], 0)
+	for _, query := range []string{
+		`UPDATE messages SET sender_id = ? WHERE sender_id = ?`,
+		`UPDATE message_recipients SET participant_id = ? WHERE participant_id = ?`,
+		`UPDATE conversation_participants SET participant_id = ? WHERE participant_id = ?`,
+		`UPDATE reactions SET participant_id = ? WHERE participant_id = ?`,
+	} {
+		_, err := st.DB().ExecContext(t.Context(), st.Rebind(query), alice[0], alice[2])
+		require.NoError(t, err)
+	}
+	bob, err := st.EnsureParticipant("bob.unlisted@"+Domain, "Bob, renamed", Domain)
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE reactions SET participant_id = ? WHERE reaction_value = 'y'`), bob)
+	require.NoError(t, err)
+	dir := filepath.Join(root, "your_activity_across_facebook", "messages", threads[2])
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "message_1.json"), []byte(`{"participants":[{"name":"Test User"},{"name":"Alice Example"}],
+		"messages":[{"sender_name":"Test User","timestamp_ms":1600000060000,"content":"Who is this?","type":"Generic","reactions":[{"reaction":"x","actor":"Alice Example"},{"reaction":"y","actor":"Bob Unlisted"}]}],"title":"Alice Example"}`), 0o600))
+	importFixture(t, st, root)
+	assert.Equal(t, alice, senders(0))
+	count := func(query string, args ...any) int {
+		var n int
+		require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(query), args...).Scan(&n))
+		return n
+	}
+	for _, table := range []string{"message_recipients", "reactions"} {
+		assert.Zero(t, count(`SELECT COUNT(*) FROM `+table+` x JOIN messages m ON m.id = x.message_id WHERE x.participant_id = ?
+			AND m.conversation_id = (SELECT conversation_id FROM messages WHERE id = ?)`, alice[0], request), table)
+	}
+	assert.Equal(t, 2, count(`SELECT COUNT(*) FROM reactions`), "each reaction is there once")
+	assert.Zero(t, count(`SELECT COUNT(*) FROM reactions WHERE participant_id = ?`, bob), "also from people the thread does not list")
+	assert.Equal(t, 2, count(`SELECT COUNT(*) FROM conversation_participants WHERE participant_id = ?`, alice[0]), "the contact keeps their own two chats")
+	assert.Equal(t, 1, count(`SELECT COUNT(*) FROM conversation_participants WHERE participant_id = ?`, alice[2]))
 }

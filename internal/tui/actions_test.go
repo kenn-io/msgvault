@@ -683,7 +683,7 @@ func TestExportAttachments_FullSuccess(t *testing.T) {
 
 	detail := &query.MessageDetail{
 		ID:      1,
-		Subject: "Test",
+		Subject: strings.Repeat("日", 29),
 		Attachments: []query.AttachmentInfo{
 			{ID: 1, Filename: "valid.pdf", ContentHash: validHash},
 		},
@@ -699,7 +699,7 @@ func TestExportAttachments_FullSuccess(t *testing.T) {
 
 	require.NoError(result.Err, "expected Err to be nil for full success")
 	assert.NotEmpty(result.Result)
-	assert.FileExists(filepath.Join(outputDir, "Test_1.zip"))
+	assert.FileExists(filepath.Join(outputDir, strings.Repeat("日", 16)+"_1.zip"))
 }
 
 func TestExportAttachments_UsesInjectedAttachmentReader(t *testing.T) {
@@ -805,7 +805,7 @@ func TestDownloadAttachmentDefaultsToPrivateDataDirectory(t *testing.T) {
 	result, ok := msg.(ExportResultMsg)
 	require.True(ok, "expected ExportResultMsg, got %T", msg)
 	require.NoError(result.Err)
-	downloadPath := filepath.Join(dataDir, "exports", ".zshenv")
+	downloadPath := filepath.Join(dataDir, "exports", "_zshenv")
 	assert.Contains(result.Result, downloadPath)
 	assert.FileExists(downloadPath)
 	if runtime.GOOS != "windows" {

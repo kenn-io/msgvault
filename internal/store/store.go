@@ -22,6 +22,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
 	"go.kenn.io/kit/atomicfile"
+	"go.kenn.io/msgvault/internal/identityindex"
 	"go.kenn.io/msgvault/internal/sqliteutil"
 )
 
@@ -170,6 +171,21 @@ type Store struct {
 // Cache statements per connection; reset entries hold no transactions or locks.
 // 128 fits ~33-64 statements plus recipient variants; larger caches were no faster and use more memory.
 const sqliteStmtCacheParams = "&_stmt_cache_size=128"
+
+// Placeholders for SQL that runs for every saved message. SQLite lets the value
+// bound to a bare "column = ?" influence the plan when the query has a join or
+// ORDER BY, or when a partial index compares that column to a constant. The
+// driver clears bindings before each reuse, which expires such a statement and
+// recompiles it, with all its triggers, on every call. The planner does not look
+// inside a cast, so these keep the cached statement usable.
+//
+// The cast also hides the value when it could pick a better plan. Go back to a
+// bare "?" in a query that should use a partial index on the compared column,
+// and review every use before building SQLite with STAT4 statistics.
+const (
+	bigintParam = "CAST(? AS BIGINT)"
+	textParam   = "CAST(? AS TEXT)"
+)
 
 // synchronous=FULL + fullfsync=true protects WAL writes against OS/power crashes
 // (NORMAL only protects against process crashes). msgvault is commonly run as a
@@ -374,7 +390,7 @@ func OpenPostgresContext(ctx context.Context, dbURL string) (*Store, error) {
 	}
 
 	s := &Store{
-		db:                 newLoggedDB(db, dialect.Rebind),
+		db:                 newPostgresLoggedDB(db, dialect.Rebind),
 		dbPath:             dbURL,
 		dialect:            dialect,
 		closeCleanup:       cleanup,
@@ -524,7 +540,7 @@ func openPostgresReadOnly(ctx context.Context, dbURL string) (*Store, error) {
 	}
 
 	s := &Store{
-		db:                 newLoggedDB(db, dialect.Rebind),
+		db:                 newPostgresLoggedDB(db, dialect.Rebind),
 		dbPath:             dbURL,
 		dialect:            dialect,
 		readOnly:           true,
@@ -698,10 +714,12 @@ func (s *Store) sqlitePlannerStatisticsWithin(ctx context.Context, timeout time.
 		}
 		defer s.sqliteOptimizeMu.Unlock()
 	}
-	// Hold every pool slot to reload each connection's in-memory statistics.
-	// Connections opened later load the persistent statistics with the schema.
-	poolSize := max(1, s.db.Stats().MaxOpenConnections)
-	connections := make([]*sql.Conn, 0, poolSize)
+	// Reload the in-memory statistics of every open connection. A connection
+	// opened later loads the persistent statistics with the schema, so do not
+	// open any for this. The pool hands out idle connections first. It opens
+	// more only while a caller holds one, and at its limit waits for that caller.
+	var connections []*sql.Conn
+	unreserved := func() bool { return len(connections) < max(1, s.db.Stats().OpenConnections) }
 	defer func() {
 		for _, conn := range connections {
 			_ = conn.Close()
@@ -721,7 +739,7 @@ func (s *Store) sqlitePlannerStatisticsWithin(ctx context.Context, timeout time.
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	for len(connections) < poolSize {
+	for unreserved() {
 		conn, err := s.db.Conn(ctx)
 		if err != nil {
 			if reloadOnly {
@@ -747,6 +765,15 @@ func (s *Store) sqlitePlannerStatisticsWithin(ctx context.Context, timeout time.
 	}
 	if err := optimizeSQLiteStatistics(ctx, connections[0]); err != nil {
 		result = errors.Join(result, fmt.Errorf("optimize SQLite planner statistics: %w", err))
+	}
+	// A connection opened since the first reservation may hold the old statistics.
+	for unreserved() {
+		conn, err := s.db.Conn(ctx)
+		if err != nil {
+			result = errors.Join(result, fmt.Errorf("reserve SQLite connection opened during planner maintenance: %w", err))
+			break
+		}
+		connections = append(connections, conn)
 	}
 	for _, conn := range connections {
 		if err := reloadSQLiteConnection(ctx, conn); err != nil {
@@ -873,6 +900,17 @@ func logSQLiteOptimizeError(trigger string, err error) {
 		"trigger", trigger,
 		"error", err.Error(),
 	)
+}
+
+// LoggedReader exposes the store's query methods with placeholder rebinding
+// and SQL logging, without exposing the connection or transaction methods.
+type LoggedReader interface {
+	Query(query string, args ...any) (*loggedRows, error)
+	QueryRow(query string, args ...any) *sql.Row
+}
+
+func (s *Store) LoggedReader() LoggedReader {
+	return s.db
 }
 
 // DB returns the underlying *sql.DB for consumers that need to
@@ -1384,6 +1422,10 @@ func (s *Store) buildLargeIndexesConcurrently(ctx context.Context) {
 		{"idx_calendar_events_series_id", "ON calendar_events(series_provider_id, message_id)"},
 		{"idx_calendar_events_ical_uid", "ON calendar_events(ical_uid)"},
 		{"idx_meeting_details_link_key", "ON meeting_details(link_key) WHERE link_key IS NOT NULL"},
+		{"idx_imap_message_memberships_message", "ON imap_message_memberships(message_id)"},
+		{"idx_reactions_participant", "ON reactions(participant_id)"},
+		{"idx_visual_publications_current_token", "ON visual_publications(current_vector_token) WHERE current_vector_token IS NOT NULL"},
+		{"idx_visual_publications_pending_token", "ON visual_publications(pending_vector_token) WHERE pending_vector_token IS NOT NULL"},
 	}
 	for _, index := range concurrentIndexes {
 		if ctx.Err() != nil {
@@ -2243,6 +2285,14 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 	if err := runOrDefer(func(ctx context.Context) error {
 		if err := s.ensureRecipientEnvelopeUniqueIndex(ctx); err != nil {
 			return fmt.Errorf("ensure idx_message_recipients_envelope unique: %w", err)
+		}
+		// Legacy archives gain is_relayed before the envelope table rebuild.
+		if !s.IsPostgreSQL() {
+			if _, err := s.db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_message_recipients_relayed_domain
+				ON message_recipients(`+identityindex.SenderEnvelopeDomainExpr("email_address")+`, message_id) WHERE is_relayed;
+				CREATE INDEX IF NOT EXISTS idx_participants_domain_lower ON participants(LOWER(domain))`); err != nil {
+				return fmt.Errorf("index recipient domains: %w", err)
+			}
 		}
 		return nil
 	}); err != nil {
@@ -3180,6 +3230,36 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 		return fmt.Errorf("backfill message import sender evidence: %w", err)
 	}
 
+	// The old importer recorded a To recipient only for an incoming message
+	// from a verified peer. For outgoing-only DMs, use the saved membership.
+	if err := s.runOnceMigration(ctx, migrationGoogleChatDirect, 1, false, func(ctx context.Context) error {
+		_, err := s.db.ExecContext(ctx, `UPDATE conversations SET conversation_type = 'direct_chat'
+			WHERE conversation_type = 'chat' AND source_conversation_id LIKE 'DM %'
+			  AND source_id IN (SELECT id FROM sources WHERE source_type = 'google_chat')
+			  AND (EXISTS (
+				SELECT 1 FROM messages m
+				JOIN message_recipients r ON r.message_id = m.id
+				WHERE m.conversation_id = conversations.id AND r.recipient_type = 'to'
+			  ) OR EXISTS (
+				SELECT 1 FROM conversation_participants cp
+				JOIN participants p ON p.id = cp.participant_id
+				JOIN sources s ON s.id = conversations.source_id
+				WHERE cp.conversation_id = conversations.id
+				  AND NOT EXISTS (
+					SELECT 1 FROM messages m WHERE m.conversation_id = conversations.id AND m.is_from_me = FALSE
+				  )
+				GROUP BY cp.conversation_id
+				HAVING COUNT(*) = 2 AND SUM(CASE WHEN LOWER(p.email_address) = LOWER(s.identifier) OR EXISTS (
+					SELECT 1 FROM participant_identifiers pi
+					WHERE pi.participant_id = p.id AND pi.identifier_type = 'email'
+					  AND LOWER(pi.identifier_value) = LOWER(s.identifier)
+				) THEN 1 ELSE 0 END) = 1
+			  ))`)
+		return err
+	}); err != nil {
+		return fmt.Errorf("classify Google Chat direct messages: %w", err)
+	}
+
 	// Reconcile the system relationship type catalog on every open: insert
 	// missing seeds, repair structural drift, and leave user-owned labels,
 	// vCard mappings, colours, icons, and descriptions alone. See
@@ -3640,6 +3720,7 @@ func (s *Store) GetStatsForScopeContext(ctx context.Context, sourceIDs []int64) 
 		return stats, nil
 	}
 
+	labelCount := "COUNT(DISTINCT " + s.dialect.UnicodeLowerExpression("l.name") + ")"
 	var queries []struct {
 		query string
 		args  []any
@@ -3680,7 +3761,7 @@ func (s *Store) GetStatsForScopeContext(ctx context.Context, sourceIDs []int64) 
 				&stats.AttachmentCount,
 			},
 			{
-				"SELECT COUNT(*) FROM labels l WHERE EXISTS (" +
+				"SELECT " + labelCount + " FROM labels l WHERE EXISTS (" +
 					"SELECT 1 FROM message_labels ml JOIN messages m ON m.id = ml.message_id WHERE ml.label_id = l.id AND " + LiveMessagesWhere("m", true) +
 					")",
 				nil,
@@ -3742,7 +3823,8 @@ func (s *Store) GetStatsForScopeContext(ctx context.Context, sourceIDs []int64) 
 				&stats.AttachmentCount,
 			},
 			{
-				"SELECT COUNT(DISTINCT ml.label_id) FROM message_labels ml " +
+				"SELECT " + labelCount + " FROM message_labels ml " +
+					"JOIN labels l ON l.id = ml.label_id " +
 					"JOIN messages m ON m.id = ml.message_id WHERE " + LiveMessagesWhere("m", true) +
 					" AND m." + inClause + messageScope,
 				withScope(messageArgs),

@@ -37,17 +37,31 @@ var (
 	// private, loopback or reserved address, usually through a redirect.
 	ErrPrivateDestination = errors.New("feed leads to a private or reserved address")
 	errTooManyRedirects   = errors.New("feed redirects too many times")
+	errRedirectTooLong    = fmt.Errorf("feed redirects to an address longer than %d characters", maxURLChars)
 )
 
 // Validators are the HTTP cache validators of the last fetched copy. Sending
 // them back lets an unchanged feed answer 304 Not Modified.
 type Validators struct {
+	URL          string
 	ETag         string
 	LastModified string
 }
 
-func (v Validators) empty() bool {
-	return v.ETag == "" && v.LastModified == ""
+// Redirects inherit headers from the original request. Only the document
+// that supplied a validator can answer a conditional request for it.
+func (v Validators) apply(req *http.Request) {
+	req.Header.Del("If-None-Match")
+	req.Header.Del("If-Modified-Since")
+	if req.URL.String() != v.URL {
+		return
+	}
+	if v.ETag != "" {
+		req.Header.Set("If-None-Match", v.ETag)
+	}
+	if v.LastModified != "" {
+		req.Header.Set("If-Modified-Since", v.LastModified)
+	}
 }
 
 // Fetched is one fetch's outcome. Feed is nil when NotModified. URL is the
@@ -98,13 +112,8 @@ func (f *Fetcher) Fetch(ctx context.Context, feedURL string, validators Validato
 	if f.UserAgent != "" {
 		req.Header.Set("User-Agent", f.UserAgent)
 	}
-	if validators.ETag != "" {
-		req.Header.Set("If-None-Match", validators.ETag)
-	}
-	if validators.LastModified != "" {
-		req.Header.Set("If-Modified-Since", validators.LastModified)
-	}
-	resp, err := f.client(privateHost(req.URL.Hostname())).Do(req)
+	validators.apply(req)
+	resp, err := f.client(privateHost(req.URL.Hostname()), validators).Do(req)
 	if err != nil {
 		return Fetched{}, fmt.Errorf("fetch feed: %w", withoutFeedURL(err, feedURL))
 	}
@@ -112,7 +121,7 @@ func (f *Fetcher) Fetch(ctx context.Context, feedURL string, validators Validato
 
 	if resp.StatusCode == http.StatusNotModified {
 		// Without validators there is no copy the answer could refer to.
-		if validators.empty() {
+		if resp.Request.Header.Get("If-None-Match") == "" && resp.Request.Header.Get("If-Modified-Since") == "" {
 			return Fetched{}, fmt.Errorf("%w %d to an unconditional request", errUnexpectedHTTP, resp.StatusCode)
 		}
 		return Fetched{NotModified: true, Validators: responseValidators(resp, validators)}, nil
@@ -131,7 +140,7 @@ func (f *Fetcher) Fetch(ctx context.Context, feedURL string, validators Validato
 	if int64(len(body)) > maxBytes {
 		return Fetched{}, ErrFeedTooLarge
 	}
-	if err := checkBaseExpansion(body); err != nil {
+	if err := checkFeedDocument(body); err != nil {
 		return Fetched{}, err
 	}
 	feed, err := parseFeed(body)
@@ -145,7 +154,7 @@ func (f *Fetcher) Fetch(ctx context.Context, feedURL string, validators Validato
 // is checked against the feed's network. It uses no proxy and no cookies,
 // and closes each connection after its response, since the client is
 // built for one fetch and nothing would reuse or close an idle one.
-func (f *Fetcher) client(allowPrivate bool) *http.Client {
+func (f *Fetcher) client(allowPrivate bool, validators Validators) *http.Client {
 	timeout := f.Timeout
 	if timeout <= 0 {
 		timeout = defaultTimeout
@@ -157,10 +166,15 @@ func (f *Fetcher) client(allowPrivate bool) *http.Client {
 			TLSHandshakeTimeout: dialTimeout,
 			DisableKeepAlives:   true,
 		},
-		CheckRedirect: func(_ *http.Request, via []*http.Request) error {
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= maxRedirects {
 				return errTooManyRedirects
 			}
+			// Relative links in every item are resolved against this address.
+			if len(req.URL.String()) > maxURLChars {
+				return errRedirectTooLong
+			}
+			validators.apply(req)
 			return nil
 		},
 	}
@@ -246,6 +260,7 @@ func withoutFeedURL(err error, feedURL string) error {
 // falls back to the sent one when a 304 omits it.
 func responseValidators(resp *http.Response, sent Validators) Validators {
 	out := sent
+	out.URL = resp.Request.URL.String()
 	if etag := strings.TrimSpace(resp.Header.Get("ETag")); etag != "" {
 		out.ETag = etag
 	}

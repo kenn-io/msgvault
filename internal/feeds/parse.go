@@ -5,7 +5,9 @@ import (
 	"encoding/xml"
 	"fmt"
 	"net/url"
+	"regexp"
 	"strings"
+	"time"
 
 	"github.com/mmcdole/gofeed"
 	"github.com/mmcdole/gofeed/atom"
@@ -17,6 +19,7 @@ import (
 // each is HTML or plain text. parseFeed records plain text in the item's
 // Custom map under these keys, so plain text isn't stripped as HTML.
 const (
+	customTitleIsHTML       = "msgvault.title_is_html"
 	customContentIsText     = "msgvault.content_is_text"
 	customDescriptionIsText = "msgvault.description_is_text"
 )
@@ -33,9 +36,22 @@ func parseFeed(body []byte) (*gofeed.Feed, error) {
 	switch original := feed.OriginalFeed().(type) {
 	case *atom.Feed:
 		markAtomTextContent(original, feed)
-		markAtomTextSummaries(body, feed)
+		markAtomTextTypes(body, feed)
 	case *gofeedjson.Feed:
 		normalizeJSONItems(original, feed)
+	}
+	// Parse each field independently: gofeed can pair an unreadable pubDate
+	// with the time from dc:date. Keep that fallback only if parsing fails.
+	for _, item := range feed.Items {
+		if item == nil {
+			continue
+		}
+		if published, ok := parseDate(item.Published); ok {
+			item.PublishedParsed = published
+		}
+		if updated, ok := parseDate(item.Updated); ok {
+			item.UpdatedParsed = updated
+		}
 	}
 	return feed, nil
 }
@@ -56,6 +72,9 @@ const (
 	// maxBaseExpansionBytes bounds what resolving a document's URLs against
 	// its xml:base may cost while gofeed parses it.
 	maxBaseExpansionBytes = 8 * DefaultMaxFeedBytes
+	// maxElementDepth is far deeper than any real feed. gofeed calls itself for
+	// each nested element, and running out of stack ends the whole daemon.
+	maxElementDepth = 1000
 )
 
 // baseResolvedAttributes are the attributes gofeed resolves against
@@ -66,8 +85,9 @@ var baseResolvedAttributes = map[string]bool{
 	"scheme": true, "src": true, "uri": true, "usemap": true,
 }
 
-// checkBaseExpansion refuses a document whose xml:base would make gofeed
-// allocate more than maxBaseExpansionBytes. While it parses, before any
+// checkFeedDocument refuses a document that is nested too deeply, or whose
+// xml:base would make gofeed allocate more than maxBaseExpansionBytes. While
+// it parses, before any
 // limit of ours applies, gofeed resolves against the xml:base in scope each
 // URI attribute, each URI element's text, and each URL attribute of HTML in
 // an element's text. A long base and many short references can turn a small
@@ -75,7 +95,7 @@ var baseResolvedAttributes = map[string]bool{
 // at most as long as its base and its reference together, and each '<' in
 // an element's text starts at most one HTML tag, which resolves at most one
 // URL per attribute name.
-func checkBaseExpansion(body []byte) error {
+func checkFeedDocument(body []byte) error {
 	d := newFeedDecoder(body)
 	bases := []int{0} // per open element, the length bound of its xml:base
 	total := int64(0)
@@ -94,7 +114,9 @@ func checkBaseExpansion(body []byte) error {
 					base += len(attr.Value)
 				}
 			}
-			bases = append(bases, base)
+			if bases = append(bases, base); len(bases) > maxElementDepth {
+				return fmt.Errorf("%w: elements are nested more than %d deep", ErrFeedTooLarge, maxElementDepth)
+			}
 			if base == 0 {
 				continue
 			}
@@ -121,25 +143,51 @@ func checkBaseExpansion(body []byte) error {
 	return nil
 }
 
-// atomSummaryTypes reads each Atom entry's summary type, which gofeed's
+// atomTextTypes reads Atom title and summary types, which gofeed's
 // atom.Entry doesn't keep.
-type atomSummaryTypes struct {
+type atomTextTypes struct {
+	Title   atomTitleType `xml:"title"`
 	Entries []struct {
+		Title   atomTitleType `xml:"title"`
 		Summary *struct {
 			Type string `xml:"type,attr"`
 		} `xml:"summary"`
 	} `xml:"entry"`
 }
 
-// markAtomTextSummaries marks summaries whose type is text (RFC 4287
-// §3.1.1: the type defaults to text). A document gofeed's decoder can't read
-// leaves summaries as HTML.
-func markAtomTextSummaries(body []byte, feed *gofeed.Feed) {
-	var doc atomSummaryTypes
+type atomTitleType struct {
+	Type string `xml:"type,attr"`
+}
+
+func (title *atomTitleType) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
+	var err error
+	switch start.Name.Space {
+	case "", "http://www.w3.org/2005/Atom", "http://purl.org/atom/ns#":
+		type rawTitle atomTitleType
+		err = d.DecodeElement((*rawTitle)(title), &start)
+	default:
+		err = d.Skip()
+	}
+	if err != nil {
+		return fmt.Errorf("read Atom title: %w", err)
+	}
+	return nil
+}
+
+// markAtomTextTypes converts the feed title to text and marks entries
+// with HTML titles or plain text summaries. Atom defaults to plain text.
+func markAtomTextTypes(body []byte, feed *gofeed.Feed) {
+	var doc atomTextTypes
 	if err := newFeedDecoder(body).Decode(&doc); err != nil || len(doc.Entries) != len(feed.Items) {
 		return
 	}
+	if !atomTextType(doc.Title.Type) {
+		feed.Title = plainTitle(feed.Title)
+	}
 	for i, entry := range doc.Entries {
+		if !atomTextType(entry.Title.Type) {
+			markText(feed.Items[i], customTitleIsHTML)
+		}
 		if entry.Summary != nil && atomTextType(entry.Summary.Type) {
 			markText(feed.Items[i], customDescriptionIsText)
 		}
@@ -193,6 +241,21 @@ func normalizeJSONItems(source *gofeedjson.Feed, feed *gofeed.Feed) {
 			}
 		}
 	}
+}
+
+var september = regexp.MustCompile(`(?i)\bSept\b`)
+
+// Use the JSON translator to reach gofeed's date parser. Correct Sept on
+// a copy because itemKey hashes the raw strings.
+func parseDate(raw string) (*time.Time, bool) {
+	raw = september.ReplaceAllString(raw, "Sep")
+	translator := gofeed.DefaultJSONTranslator{}
+	feed, err := translator.Translate(&gofeedjson.Feed{Items: []*gofeedjson.Item{{DatePublished: raw}}})
+	if err != nil {
+		return nil, false
+	}
+	date := feed.Items[0].PublishedParsed
+	return date, date != nil
 }
 
 func markText(item *gofeed.Item, key string) {

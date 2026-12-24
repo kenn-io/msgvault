@@ -18,8 +18,9 @@ import (
 	extOAuth2 "golang.org/x/oauth2"
 )
 
-func TestSanitizeArgsDraftBody(t *testing.T) {
+func TestSanitizeArgs(t *testing.T) {
 	assert.Equal(t, []string{"draft-reply", "42", "--body", "<redacted>", "--body=<redacted>"}, sanitizeArgs([]string{"draft-reply", "42", "--body", "body-secret-731", "--body=body-secret-731"}))
+	assert.Equal(t, []string{"import-whatsapp", "--key-file", "<redacted>"}, sanitizeArgs([]string{"import-whatsapp", "--key-file", "secret"}))
 }
 
 func TestErrOAuthNotConfigured(t *testing.T) {

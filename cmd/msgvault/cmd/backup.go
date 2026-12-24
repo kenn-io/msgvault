@@ -20,10 +20,12 @@ import (
 	"go.kenn.io/kit/packstore"
 	"go.kenn.io/msgvault/internal/attachmentstore"
 	"go.kenn.io/msgvault/internal/backupapp"
+	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/store/packcatalog"
 )
 
 var (
@@ -273,11 +275,11 @@ func runBackupRestore(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	if backupRestorePermissionsOnly {
-		count, err := secureRestoredTokens(cmd.Context(), r, args[0], backupRestoreTarget, backupRestoreForceUnlock)
+		files, err := secureRestoredTokens(cmd.Context(), r, args[0], backupRestoreTarget, backupRestoreForceUnlock)
 		if err != nil {
 			return fmt.Errorf("securing restored credentials: %w", err)
 		}
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "secured token files: %d\n", count)
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "secured credential files: %d\n", len(files))
 		return nil
 	}
 	if backupRestoreAfterDaemonPreflight != nil {
@@ -315,16 +317,23 @@ func runBackupRestore(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return fmt.Errorf("restoring snapshot: %w", err)
 	}
-	if _, err := secureRestoredTokens(cmd.Context(), r, res.SnapshotID, backupRestoreTarget, false); err != nil {
-		renderer.finish()
-		summaryErr := printBackupRestoreSummary(cmd.OutOrStdout(), backupRestoreTarget, res, looseAttachments)
-		permissionErr := fmt.Errorf("securing restored credentials failed: %w; retry in PowerShell with: msgvault backup restore %s --repo %s --target %s --permissions-only", err, escapeRestoreArg(res.SnapshotID), escapeRestoreArg(repo), escapeRestoreArg(backupRestoreTarget))
+	restored, err := secureRestoredTokens(cmd.Context(), r, res.SnapshotID, backupRestoreTarget, false)
+	renderer.finish()
+	summaryErr := printBackupRestoreSummary(cmd.OutOrStdout(), backupRestoreTarget, res, looseAttachments)
+	if slices.Contains(restored, restoredConfigName) {
+		summaryErr = errors.Join(summaryErr, printRestoredConfigNotice(cmd.OutOrStdout(), backupRestoreTarget))
+	}
+	if err != nil {
+		permissionErr := fmt.Errorf("securing restored credentials failed: %w", err)
+		if runtime.GOOS == "windows" {
+			permissionErr = fmt.Errorf("%w; retry in PowerShell with: msgvault backup restore %s --repo %s --target %s --permissions-only", permissionErr, escapeRestoreArg(res.SnapshotID), escapeRestoreArg(repo), escapeRestoreArg(backupRestoreTarget))
+		}
 		if summaryErr != nil {
 			permissionErr = fmt.Errorf("snapshot %s was restored to %s, but %w", res.SnapshotID, backupRestoreTarget, permissionErr)
 		}
 		return errors.Join(summaryErr, permissionErr)
 	}
-	return printBackupRestoreSummary(cmd.OutOrStdout(), backupRestoreTarget, res, looseAttachments)
+	return summaryErr
 }
 
 func removeSQLiteVectorBackendPath(path string) error {
@@ -567,7 +576,7 @@ func (l *daemonRestoreTargetLease) invalidateRestoreCache(ctx context.Context, r
 	// A first build stages beside analytics and creates it only at publication.
 	// Leave fresh targets empty only when there's no builder to wait for either.
 	if _, err := root.Lstat(cache); errors.Is(err, os.ErrNotExist) {
-		if _, err := root.Lstat(cacheBuilderLockPath(cache)); errors.Is(err, os.ErrNotExist) {
+		if _, err := root.Lstat(cachebuild.CacheBuilderLockPath(cache)); errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
 	}
@@ -586,7 +595,7 @@ func (l *daemonRestoreTargetLease) invalidateRestoreCache(ctx context.Context, r
 
 	// Lock files are siblings of analytics. Create them through the pinned
 	// root and verify the path-based flock acquired the same inodes.
-	for _, name := range []string{cacheBuilderLockPath(cache), query.CacheBuildLockPath(cache)} {
+	for _, name := range []string{cachebuild.CacheBuilderLockPath(cache), query.CacheBuildLockPath(cache)} {
 		f, err := root.OpenFile(name, os.O_CREATE|os.O_RDWR, 0600)
 		if err != nil {
 			return fmt.Errorf("open pinned cache lock: %w", err)
@@ -596,12 +605,12 @@ func (l *daemonRestoreTargetLease) invalidateRestoreCache(ctx context.Context, r
 		}
 	}
 	analyticsDir := filepath.Join(root.Name(), cache)
-	builder, err := acquireCacheBuildLock(ctx, analyticsDir)
+	builder, err := cachebuild.AcquireCacheBuildLock(ctx, analyticsDir)
 	if err != nil {
 		return err
 	}
 	l.cacheBuilders = append(l.cacheBuilders, builder)
-	return invalidateCacheWithPublicationLock(ctx, analyticsDir, func(publication *flock.Flock) error {
+	return cachebuild.InvalidateCacheWithPublicationLock(ctx, analyticsDir, func(publication *flock.Flock) error {
 		for _, lock := range []*flock.Flock{builder, publication} {
 			name := filepath.Base(lock.Path())
 			pinned, err := root.Stat(name)
@@ -1112,7 +1121,7 @@ func runBackupCreateLocal(cmd *cobra.Command) error {
 		return fmt.Errorf("open archive for backup content reads: %w", err)
 	}
 	defer func() { _ = roStore.Close() }()
-	blobs, err := attachmentstore.New(store.NewPackCatalog(roStore), cfg.AttachmentsDir())
+	blobs, err := attachmentstore.New(packcatalog.New(roStore), cfg.AttachmentsDir())
 	if err != nil {
 		return fmt.Errorf("open attachment content store for backup: %w", err)
 	}
@@ -1192,9 +1201,11 @@ func newBackupFreezer(ctx context.Context, cfg *config.Config) (backup.FreezeCoo
 	// values on the client root without letting command cancellation poison the
 	// cleanup request that releases an already-open freeze window.
 	client, err := newDaemonCLIClient(context.WithoutCancel(ctx), daemonclient.Config{
-		URL:           urlFromDaemonRuntime(rt),
-		APIKey:        cfg.Server.AuthenticationKey(),
-		AllowInsecure: true,
+		URL:              urlFromDaemonRuntime(rt),
+		APIKey:           cfg.Server.AuthenticationKey(),
+		LocalDaemonToken: rt.Record.Metadata[runtimeShutdownToken],
+		AllowInsecure:    true,
+		HTTPClient:       provedDaemonHTTPClient(currentDaemonRecords(cfg.Data.DataDir, rt.Record)),
 	})
 	if err != nil {
 		return nil, func() {}, fmt.Errorf("backup create: connecting to daemon: %w", err)

@@ -137,6 +137,9 @@ type PersonMerge struct {
 // PersonMergeReviewCandidate retains both sides of a conflicting
 // single-cardinality attribute until a user accepts or rejects the candidate.
 type PersonMergeReviewCandidate struct {
+	FieldLabel        string     `json:"field_label,omitempty" doc:"Field name returned by merge detail and merge creation, omitted from candidate decisions."`
+	SurvivorValue     string     `json:"survivor_value,omitempty" doc:"Survivor value returned only by the merge detail read."`
+	AbsorbedValue     string     `json:"absorbed_value,omitempty" doc:"Absorbed value returned only by the merge detail read."`
 	ID                int64      `json:"id"`
 	MergeID           int64      `json:"merge_id"`
 	PersonID          int64      `json:"person_id"`
@@ -357,6 +360,11 @@ func (s *Store) mergePersonsOnce(
 			return err
 		}
 
+		cleanCards, err := s.cleanCardDAVResourcesTx(ctx, tx, 0, survivor.ID, absorbed.ID)
+		if err != nil {
+			return err
+		}
+
 		restrictedMailboxes, err := s.endAbsorbedDeliveryPoliciesTx(ctx, tx, absorbed, request.Actor)
 		if err != nil {
 			return err
@@ -367,7 +375,7 @@ func (s *Store) mergePersonsOnce(
 			return err
 		}
 		for _, person := range []*Person{survivor, absorbed} {
-			if err := confirmCardDAVParticipantBindingsTx(ctx, tx, person.ID, person.ParticipantIDs); err != nil {
+			if err := confirmPersonMembersTx(ctx, tx, person.ID, person.ParticipantIDs); err != nil {
 				return err
 			}
 		}
@@ -397,6 +405,9 @@ func (s *Store) mergePersonsOnce(
 		if err := s.moveCorePersonProfileTx(
 			ctx, tx, mergeID, survivor.ID, absorbed.ID, survivor.VCardUID,
 		); err != nil {
+			return err
+		}
+		if err := s.linkMergedParticipantsTx(ctx, tx, survivor.ParticipantIDs, absorbed.ParticipantIDs); err != nil {
 			return err
 		}
 		projectionIDs := []int64{}
@@ -504,6 +515,9 @@ func (s *Store) mergePersonsOnce(
 		if err := s.invalidateInferenceExportChangesTx(ctx, tx, inferenceBefore); err != nil {
 			return err
 		}
+		if err := s.refreshCardDAVLocalHashesTx(ctx, tx, cleanCards); err != nil {
+			return err
+		}
 		if err := s.recordPersonMergePostRowsTx(
 			ctx, tx, mergeID, absorbed.ID, snapshot,
 		); err != nil {
@@ -534,6 +548,31 @@ func (s *Store) mergePersonsOnce(
 		return nil, err
 	}
 	return result, nil
+}
+
+func (s *Store) linkMergedParticipantsTx(ctx context.Context, tx *loggedTx, survivor, absorbed []int64) error {
+	for _, a := range survivor {
+		for _, b := range absorbed {
+			if err := s.linkSeparateParticipantsTx(ctx, tx, a, b); err != nil {
+				return fmt.Errorf("link merged participants: %w", err)
+			}
+		}
+	}
+	return nil
+}
+
+// linkSeparateParticipantsTx keeps the links loop-free, so removing one always separates its two sides.
+func (s *Store) linkSeparateParticipantsTx(ctx context.Context, tx *loggedTx, a, b int64) error {
+	edges, err := s.loadComponentEdgesTxContext(ctx, tx, a, b)
+	if err != nil {
+		return err
+	}
+	if _, connected := componentOf(a, edges)[b]; connected {
+		return nil
+	}
+	lo, hi := normalizeEdge(a, b)
+	_, err = tx.ExecContext(ctx, `INSERT INTO participant_links (participant_a, participant_b) VALUES (?, ?)`, lo, hi)
+	return err
 }
 
 func (s *Store) markAbsorbedPersonFactPinEventsDeletedTx(
@@ -2313,10 +2352,12 @@ func listPersonMergeReviewCandidatesTx(
 	ctx context.Context, tx *loggedTx, mergeID int64,
 ) ([]PersonMergeReviewCandidate, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT
-		id, merge_id, survivor_person_id, definition_id,
-		survivor_value_id, absorbed_value_id, state, resolution_value_id,
-		reviewed_by, reviewed_at, created_at
-		FROM person_merge_review_candidates WHERE merge_id = ? ORDER BY id`, mergeID)
+		c.id, c.merge_id, c.survivor_person_id, c.definition_id,
+		c.survivor_value_id, c.absorbed_value_id, c.state, c.resolution_value_id,
+		c.reviewed_by, c.reviewed_at, c.created_at, d.label
+		FROM person_merge_review_candidates c
+		JOIN attribute_definitions d ON d.id = c.definition_id
+		WHERE c.merge_id = ? ORDER BY c.id`, mergeID)
 	if err != nil {
 		return nil, fmt.Errorf("list person merge review candidates: %w", err)
 	}
@@ -2333,7 +2374,7 @@ func listPersonMergeReviewCandidatesTx(
 			&candidate.ID, &candidate.MergeID, &candidate.PersonID,
 			&candidate.DefinitionID, &candidate.SurvivorValueID,
 			&candidate.AbsorbedValueID, &candidate.State, &resolution,
-			&reviewedBy, &reviewedAt, &candidate.CreatedAt,
+			&reviewedBy, &reviewedAt, &candidate.CreatedAt, &candidate.FieldLabel,
 		); err != nil {
 			return nil, fmt.Errorf("scan person merge review candidate: %w", err)
 		}

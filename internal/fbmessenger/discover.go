@@ -150,11 +150,11 @@ func discoverE2EEFlat(dir string) []ThreadDir {
 		full := filepath.Join(dir, name)
 		// Probe the top-level JSON shape via a streaming decoder so
 		// only actual threads enter the indexed list. Keeping the list
-		// stable across runs matters because per-thread checkpoints
-		// resume by index — if metadata files joined the list one run
-		// and dropped the next (e.g. after a Facebook DYI schema change
-		// or an allowlist update) the saved index would point past the
-		// next real thread. On any I/O or JSON error we fall through
+		// stable across runs matters because an interrupted import
+		// starts over when the threads before its saved position
+		// change, which a metadata file joining or leaving the list
+		// (e.g. after a Facebook DYI schema change or an allowlist
+		// update) would cause. On any I/O or JSON error we fall through
 		// and include the file so ParseE2EEJSONFile can classify it
 		// (corrupt files still raise ErrCorruptJSON instead of being
 		// silently dropped at discovery).

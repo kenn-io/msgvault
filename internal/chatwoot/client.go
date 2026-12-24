@@ -23,13 +23,20 @@ import (
 
 const maxAPIBytes = 32 << 20
 
+// defaultListingBytes bounds a page of conversations and the details of one.
+// Chatwoot puts the newest message of each conversation in them twice, with the
+// whole text of an email. There is no smaller response to ask for, so these get
+// more room than others. They are decoded as they arrive, without keeping those
+// texts.
+const defaultListingBytes = 8 * maxAPIBytes
+
 const (
 	maxMediaRedirects = 10
 )
 
 var ErrNotFound = errors.New("chatwoot object not found")
 var ErrUnauthorized = errors.New("chatwoot API HTTP 401")
-var ErrResponseTooLarge = errors.New("chatwoot API response exceeds 32 MiB; a single message must fit within this limit")
+var ErrResponseTooLarge = errors.New("chatwoot API response is too large; a single message must fit within 32 MiB")
 
 // Client has separate authenticated API and credential-free media transports.
 type Client struct {
@@ -37,6 +44,8 @@ type Client struct {
 	baseOrigin           *url.URL
 	accountID            int64
 	token                string
+	responseBytes        int64
+	listingBytes         int64
 	api                  *http.Client
 	limiter              *rate.Limiter
 	lookupMediaIP        func(context.Context, string) ([]netip.Addr, error)
@@ -144,10 +153,42 @@ func NewClient(baseURL string, accountID int64, token string) (*Client, error) {
 			return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
 		},
 		dialMedia: dialer.DialContext, mediaTransferTimeout: attachmentpolicy.DownloadTimeout, messageRangeCap: 1000,
+		responseBytes: maxAPIBytes, listingBytes: defaultListingBytes,
 	}, nil
 }
 
+// WithoutRateLimit removes the request pacing, for tests that call a local
+// server instead of Chatwoot.
+func (c *Client) WithoutRateLimit() *Client {
+	c.limiter = rate.NewLimiter(rate.Inf, 1)
+	return c
+}
+
 func (c *Client) get(ctx context.Context, path string, query url.Values, out any) error {
+	return c.getUpTo(ctx, c.responseBytes, path, query, out)
+}
+
+// limitedBody reads at most one byte past its limit and keeps the read error,
+// which a JSON decoder would otherwise hide.
+type limitedBody struct {
+	body      io.Reader
+	remaining int64
+	err       error
+}
+
+func (b *limitedBody) Read(p []byte) (int, error) {
+	if b.remaining < 0 {
+		return 0, io.EOF
+	}
+	n, err := b.body.Read(p[:min(int64(len(p)), b.remaining+1)])
+	b.remaining -= int64(n)
+	if err != nil && !errors.Is(err, io.EOF) {
+		b.err = err
+	}
+	return n, err
+}
+
+func (c *Client) getUpTo(ctx context.Context, maxBytes int64, path string, query url.Values, out any) error {
 	endpoint := fmt.Sprintf("%s/api/v1/accounts/%d%s", c.baseURL, c.accountID, path)
 	if len(query) > 0 {
 		endpoint += "?" + query.Encode()
@@ -169,15 +210,21 @@ func (c *Client) get(ctx context.Context, path string, query url.Values, out any
 	if err != nil {
 		return safeHTTPError(ctx, "Chatwoot API request", err)
 	}
-	body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxAPIBytes+1))
+	body := &limitedBody{body: resp.Body, remaining: maxBytes}
+	var decodeErr error
+	if resp.StatusCode == http.StatusOK {
+		decodeErr = json.UnmarshalRead(body, out)
+	}
+	// Reading to the end lets the connection be used again.
+	_, _ = io.Copy(io.Discard, body)
 	closeErr := resp.Body.Close()
-	if readErr != nil {
-		return safeHTTPError(ctx, "read Chatwoot API response", readErr)
+	if body.err != nil {
+		return safeHTTPError(ctx, "read Chatwoot API response", body.err)
 	}
 	if closeErr != nil {
 		return safeHTTPError(ctx, "close Chatwoot API response", closeErr)
 	}
-	if len(body) > maxAPIBytes {
+	if body.remaining < 0 {
 		return ErrResponseTooLarge
 	}
 	if resp.StatusCode == http.StatusNotFound {
@@ -189,7 +236,7 @@ func (c *Client) get(ctx context.Context, path string, query url.Values, out any
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("chatwoot API HTTP %d", resp.StatusCode)
 	}
-	if err := json.Unmarshal(body, out); err != nil {
+	if decodeErr != nil {
 		return errors.New("invalid Chatwoot API JSON response")
 	}
 	return nil
@@ -238,7 +285,7 @@ func (c *Client) ListConversations(ctx context.Context, page int, inboxID int64,
 	}
 	query := url.Values{"status": {"all"}, "assignee_type": {"all"}, "sort_by": {sortBy}, "page": {strconv.Itoa(page)}}
 	query.Set("inbox_id", strconv.FormatInt(inboxID, 10))
-	if err := c.get(ctx, "/conversations", query, &result); err != nil {
+	if err := c.getUpTo(ctx, c.listingBytes, "/conversations", query, &result); err != nil {
 		return nil, err
 	}
 	if result.Data.Payload == nil {
@@ -253,7 +300,7 @@ func (c *Client) GetConversation(ctx context.Context, conversationID int64) (Con
 		return Conversation{}, errors.New("invalid Chatwoot conversation ID")
 	}
 	var result Conversation
-	if err := c.get(ctx, fmt.Sprintf("/conversations/%d", conversationID), nil, &result); err != nil {
+	if err := c.getUpTo(ctx, c.listingBytes, fmt.Sprintf("/conversations/%d", conversationID), nil, &result); err != nil {
 		return result, err
 	}
 	if result.ID != conversationID {

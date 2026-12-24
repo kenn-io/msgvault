@@ -567,6 +567,25 @@ func TestStore_RFC822IDBackfillHandlesNULByBackend(t *testing.T) {
 	}
 }
 
+func TestStore_RFC822IDBackfillSkipsOversizedID(t *testing.T) {
+	require := require.New(t)
+	f := storetest.New(t)
+	messageID := newRFC822Message(t, f, "oversized", "")
+	other := newRFC822Message(t, f, "other", "")
+	// Hashes do not compress, so PostgreSQL cannot fit this ID in an index entry.
+	require.NoError(f.Store.UpsertMessageRaw(messageID, []byte("Message-ID: <"+unindexableText("id")+">\r\n\r\nBody")))
+	require.NoError(f.Store.UpsertMessageRaw(other, []byte("Message-ID: <other@example.test>\r\n\r\nBody")))
+
+	plan, err := f.Store.PlanRFC822IDBackfill(t.Context(), []int64{f.Source.ID})
+	require.NoError(err)
+	require.Equal(int64(1), plan.Failed)
+	updated, err := f.Store.ApplyRFC822IDBackfill(t.Context(), []int64{f.Source.ID}, plan, nil)
+	require.NoError(err)
+	require.Equal(int64(1), updated)
+	require.Empty(storedRFC822ID(t, f.Store, messageID))
+	require.Equal("other@example.test", storedRFC822ID(t, f.Store, other))
+}
+
 func TestStore_ApplyRFC822IDBackfillCommitsSanitizedInvalidUTF8ID(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
@@ -1293,4 +1312,146 @@ func TestDedupCandidatesUseRelayedFrom(t *testing.T) {
 	requirements.NoError(err)
 	requirements.Len(candidates, 1)
 	assertions.Equal("relay@relay.test", candidates[0].FromEmail)
+}
+
+func TestRemoveSourceHiddenCopies(t *testing.T) {
+	f := storetest.New(t)
+	ctx := t.Context()
+	kept := newRFC822Message(t, f, "kept", "<invoice@example.test>")
+	other, err := f.Store.GetOrCreateSource("gmail", "other@example.test")
+	require.NoError(t, err)
+	conv, err := f.Store.EnsureConversation(ctx, other.ID, "other", "Invoice")
+	require.NoError(t, err)
+	msg := storetest.NewMessage(other.ID, conv).Build()
+	msg.RFC822MessageID = sql.NullString{String: "invoice@example.test", Valid: true}
+	hidden, err := f.Store.UpsertMessage(msg)
+	require.NoError(t, err)
+	_, err = f.Store.MergeDuplicates(ctx, kept, []int64{hidden}, "batch-test")
+	require.NoError(t, err)
+
+	const undo = "msgvault deduplicate --undo batch-test"
+	require.ErrorContains(t, f.Store.RemoveSource(f.Source.ID), undo)
+	_, _, err = f.Store.RemoveSourceSerialized(ctx, f.Source.ID)
+	require.ErrorContains(t, err, undo)
+
+	restored, err := f.Store.UndoDedup(ctx, "batch-test")
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, restored)
+	require.NoError(t, f.Store.RemoveSource(f.Source.ID))
+}
+
+func TestRemoveSourceHiddenCopiesWithLegacyID(t *testing.T) {
+	f := storetest.New(t)
+	ctx := t.Context()
+	kept := newRFC822Message(t, f, "kept", "")
+	const raw = "Message-ID: <<legacy@example.test>>\r\n\r\nBody"
+	require.NoError(t, f.Store.UpsertMessageRaw(kept, []byte(raw)))
+
+	// A legacy backfill stripped both pairs of brackets from the hidden
+	// copy's ID. Unrelated mail in its account has that stored ID.
+	add := func(account, body string) int64 {
+		t.Helper()
+		src, err := f.Store.GetOrCreateSource("gmail", account)
+		require.NoError(t, err)
+		conv, err := f.Store.EnsureConversation(ctx, src.ID, "other", "Invoice")
+		require.NoError(t, err)
+		msg := storetest.NewMessage(src.ID, conv).Build()
+		msg.RFC822MessageID = sql.NullString{String: "legacy@example.test", Valid: true}
+		id, err := f.Store.UpsertMessage(msg)
+		require.NoError(t, err)
+		require.NoError(t, f.Store.UpsertMessageRaw(id, []byte(body)))
+		return id
+	}
+	hidden := add("other@example.test", raw)
+	_, err := f.Store.MergeDuplicates(ctx, kept, []int64{hidden}, "batch-legacy")
+	require.NoError(t, err)
+	add("other@example.test", "Message-ID: <legacy@example.test>\r\n\r\nUnrelated")
+
+	_, _, err = f.Store.RemoveSourceSerialized(ctx, f.Source.ID)
+	require.ErrorContains(t, err, "msgvault deduplicate --undo batch-legacy")
+}
+
+func TestRemoveSourceBlocksSameAccountDedup(t *testing.T) {
+	f := storetest.New(t)
+	ctx := t.Context()
+	newRFC822Message(t, f, "overlap", "<invoice@example.test>")
+	other, err := f.Store.GetOrCreateSource("gmail", "other@example.test")
+	require.NoError(t, err)
+	conv, err := f.Store.EnsureConversation(ctx, other.ID, "other", "Invoice")
+	require.NoError(t, err)
+	add := func() int64 {
+		t.Helper()
+		msg := storetest.NewMessage(other.ID, conv).Build()
+		msg.RFC822MessageID = sql.NullString{String: "invoice@example.test", Valid: true}
+		id, err := f.Store.UpsertMessage(msg)
+		require.NoError(t, err)
+		return id
+	}
+	_, err = f.Store.MergeDuplicates(ctx, add(), []int64{add()}, "batch-local")
+	require.NoError(t, err)
+	require.ErrorContains(t, f.Store.RemoveSource(f.Source.ID), "msgvault deduplicate --undo batch-local")
+}
+
+func TestRemoveSourceNamesEveryHiddenBatch(t *testing.T) {
+	f := storetest.New(t)
+	ctx := t.Context()
+	other, err := f.Store.GetOrCreateSource("gmail", "other@example.test")
+	require.NoError(t, err)
+	conv, err := f.Store.EnsureConversation(ctx, other.ID, "other", "Invoice")
+	require.NoError(t, err)
+	hide := func(kept int64, messageID, raw, batch string) {
+		t.Helper()
+		msg := storetest.NewMessage(other.ID, conv).Build()
+		msg.RFC822MessageID = sql.NullString{String: messageID, Valid: messageID != ""}
+		hidden, err := f.Store.UpsertMessage(msg)
+		require.NoError(t, err)
+		if raw != "" {
+			require.NoError(t, f.Store.UpsertMessageRaw(hidden, []byte(raw)))
+		}
+		_, err = f.Store.MergeDuplicates(ctx, kept, []int64{hidden}, batch)
+		require.NoError(t, err)
+	}
+	archived := newRFC822Message(t, f, "one", "<one@example.test>")
+	hide(archived, "one@example.test", "", "batch-c")
+	hide(newRFC822Message(t, f, "two", "<two@example.test>"), "two@example.test", "", "batch-a")
+	const raw = "Subject: Invoice\n\nBody"
+	kept := newRFC822Message(t, f, "three", "")
+	require.NoError(t, f.Store.UpsertMessageRaw(kept, []byte(raw)))
+	hide(kept, "", raw, "batch-b")
+	hide(kept, "", raw, "batch-d")
+	setDeletedFromSource(ctx, f, kept)
+	setDeletedFromSource(ctx, f, archived)
+
+	require.EqualError(t, f.Store.CheckSourceRemovalAllowedContext(ctx, f.Source.ID),
+		"deduplicate hid copies of this account's messages in other accounts\n"+
+			"To make those copies visible again, run:\n"+
+			"  msgvault deduplicate --undo batch-a --undo batch-b --undo batch-c --undo batch-d\n"+
+			"Then remove this account again")
+	for _, batch := range []string{"batch-a", "batch-b", "batch-c", "batch-d"} {
+		_, err := f.Store.UndoDedup(ctx, batch)
+		require.NoError(t, err)
+	}
+	require.NoError(t, f.Store.RemoveSource(f.Source.ID))
+}
+
+func TestRemoveSourceHiddenCopiesWithDifferentStoredID(t *testing.T) {
+	const raw = "Message-ID: <invoice@example.test>\r\n\r\nBody"
+	for name, stored := range map[string]string{"missing": "", "conflicting": "unrelated@example.test"} {
+		t.Run(name, func(t *testing.T) {
+			f := storetest.New(t)
+			ctx := t.Context()
+			kept := newRFC822Message(t, f, "kept", stored)
+			require.NoError(t, f.Store.UpsertMessageRaw(kept, []byte(raw)))
+			other, err := f.Store.GetOrCreateSource("gmail", "other@example.test")
+			require.NoError(t, err)
+			conv, err := f.Store.EnsureConversation(ctx, other.ID, "other", "Invoice")
+			require.NoError(t, err)
+			hidden, err := f.Store.UpsertMessage(storetest.NewMessage(other.ID, conv).Build())
+			require.NoError(t, err)
+			require.NoError(t, f.Store.UpsertMessageRaw(hidden, []byte(raw)))
+			_, err = f.Store.MergeDuplicates(ctx, kept, []int64{hidden}, "batch-content")
+			require.NoError(t, err)
+			require.ErrorContains(t, f.Store.RemoveSource(f.Source.ID), "msgvault deduplicate --undo batch-content")
+		})
+	}
 }

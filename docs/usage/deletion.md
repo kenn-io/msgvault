@@ -38,6 +38,8 @@ msgvault stage-delete 'label:Newsletters' --source-id 3 --dry-run
 
 MCP query staging also includes IMAP mail; see [staged deletion via MCP](chat.md#staged-deletion-via-mcp).
 
+Staging by words in message text needs a complete full-text index. While msgvault checks or rebuilds the index, it refuses and asks you to try again.
+
 If you already have internal message IDs, stage them directly:
 
 ```bash
@@ -60,7 +62,7 @@ You can review and stage deletions directly from the **Messages** view:
 
 The **Staged deletions** workspace lists batches by date, message count, and status. Select a row to inspect its account, description, and failed message IDs. If the account cannot be read, the panel shows "Account unavailable". Select **Cancel batch** and confirm to cancel the batch immediately. The sidebar shows **Staged deletions** while a listed batch is pending, running, or failed, and **Go to Staged deletions** in the command palette always opens the history. Executing a staged batch still requires the CLI command described below.
 
-Preflight validates that your selection still matches and that the cache or search revision has not moved, but it does not check which accounts the matched messages belong to. Because each deletion manifest executes against exactly one mailbox, staging "all matching" across an unfiltered or multi-account view fails with a `multi_account_selection` error even after preflight succeeds. Before you stage an all-matching selection that could span more than one account, filter to a single source or account using `A` in the TUI or the source filter in the Web UI.
+Each batch deletes mail from one account, so you can't stage a selection that holds Gmail or Microsoft mail from two or more. The review dialog names the accounts and disables **Stage N messages**. Changing the account filter clears your selection. In the TUI, press `A` to choose one account before you stage.
 
 ## Stage bulk deletions from aggregate groups
 
@@ -130,6 +132,12 @@ By default, Gmail and IMAP move messages to Trash. Gmail keeps trash for 30 days
 For IMAP messages without a Message-ID, a restored copy is ingested as a new message and the original remains marked.
 
 Pass `--permanent` to request irreversible deletion. Gmail uses its batch API, and IMAP runs `UID STORE \Deleted` followed by `UID EXPUNGE` for each message. Permanent IMAP deletion requires UIDPLUS and is refused when the server lacks it. Microsoft Graph mail calls `permanentDelete` for each message, and you cannot restore those messages in Outlook. Dry-run mode works for all providers.
+
+Moving IMAP mail to Trash needs a server that supports MOVE or UIDPLUS. Without either, msgvault refuses rather than risk removing other messages.
+
+An IMAP batch works only while each mailbox keeps the message numbering it had at your last sync. If the server renumbers a mailbox after you stage a batch, msgvault leaves its messages alone and records the failure. Batches staged by a version that did not record the numbering are refused too. In both cases, sync the account and stage the messages again.
+
+Before msgvault moves or deletes an IMAP message, it checks that the message is still in the folder where you staged it. If you moved or deleted it in the meantime, msgvault leaves the archive as it is and counts the message as failed. The next sync shows where the message is.
 
 ## Enable remote deletion
 

@@ -3,6 +3,7 @@ package sync
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -125,6 +126,8 @@ type Syncer struct {
 	pendingAcquisitions       map[string]struct{}
 	pendingAttachmentRepairs  map[string]materializationWork
 	deferredAttachmentRepairs map[string]int
+	// imageReplayTime is what this run has spent on images of earlier runs.
+	imageReplayTime time.Duration
 
 	// failedRelocationGuards holds run-scoped protection for forced
 	// relocation targets that failed this run. It is set only on the scoped
@@ -709,21 +712,11 @@ func (s *Syncer) processBatchWithArchivedRows(
 				}
 			}
 			if len(forcedIDs) > 0 {
-				rawMessages, err := s.getMessagesRawBatchWithDiagnostics(ctx, forcedIDs)
-				if err != nil {
-					for _, id := range forcedIDs {
-						s.recordSyncItem(syncID, id, syncItemPhaseFetch, store.SyncRunItemStatusError, syncItemKindBatchFetchError, err)
-					}
-					checkpoint.ErrorsCount += int64(len(forcedIDs))
-					return nil, fmt.Errorf("fetch IMAP relocation messages: %w", err)
-				}
-				for i, id := range forcedIDs {
+				groups := rawMessageGroups{syncer: s, messageIDs: forcedIDs}
+				for i, fetch := range groups.all(ctx) {
+					id := forcedIDs[i]
 					if err := ctx.Err(); err != nil {
 						return nil, fmt.Errorf("relocate IMAP message %q: %w", id, err)
-					}
-					fetch := gmail.RawMessageBatchResult{Err: errRawBatchMissing}
-					if i < len(rawMessages) {
-						fetch = rawMessages[i]
 					}
 					phase, kind := syncItemPhaseIngest, syncItemKindIngestError
 					err := fetch.Err
@@ -756,6 +749,11 @@ func (s *Syncer) processBatchWithArchivedRows(
 					result.updated++
 					result.acknowledged = append(result.acknowledged, id)
 					summary.BytesDownloaded += int64(len(fetch.Message.Raw))
+				}
+				if groups.err != nil {
+					s.recordMissingGroups(syncID, &groups, checkpoint)
+					checkpoint.MessagesUpdated += result.updated
+					return nil, fmt.Errorf("fetch IMAP relocation messages: %w", groups.err)
 				}
 				messageIDs = ordinaryIDs
 			}
@@ -1059,17 +1057,21 @@ func (s *Syncer) processBatchWithArchivedRows(
 	// Raw MIME is needed for new messages and as a compatibility fallback for
 	// incomplete snapshots whose client cannot fetch labels separately.
 	if len(fetchIDs) > 0 {
-		rawMessages, err := s.getMessagesRawBatchWithIdentityValidation(
-			ctx, fetchIDs, inconclusiveRefreshes)
-		if err != nil {
-			for _, id := range fetchIDs {
-				s.recordSyncItem(syncID, id, syncItemPhaseFetch, store.SyncRunItemStatusError, syncItemKindBatchFetchError, err)
+		// Messages that need identity validation come first, because their
+		// Message-IDs turn later copies into dedup stubs.
+		slices.SortStableFunc(fetchIDs, func(a, b string) int {
+			_, validateA := inconclusiveRefreshes[a]
+			_, validateB := inconclusiveRefreshes[b]
+			switch {
+			case validateA == validateB:
+				return 0
+			case validateA:
+				return -1
 			}
-			checkpoint.ErrorsCount += int64(len(fetchIDs))
-			return nil, fmt.Errorf("fetch messages: %w", err)
-		}
-
-		for i, fetch := range rawMessages {
+			return 1
+		})
+		groups := rawMessageGroups{syncer: s, messageIDs: fetchIDs, validationIDs: inconclusiveRefreshes}
+		for i, fetch := range groups.all(ctx) {
 			sourceMessageID := fetchIDs[i]
 			existing, alreadyExists := existingMap[sourceMessageID]
 			pendingRefresh, needsRawComparison :=
@@ -1301,6 +1303,12 @@ func (s *Syncer) processBatchWithArchivedRows(
 			result.added++
 			result.acknowledged = append(result.acknowledged, sourceMessageID)
 			summary.BytesDownloaded += int64(len(raw.Raw))
+		}
+		if groups.err != nil {
+			s.recordMissingGroups(syncID, &groups, checkpoint)
+			checkpoint.MessagesAdded += result.added
+			checkpoint.MessagesUpdated += result.updated
+			return nil, fmt.Errorf("fetch messages: %w", groups.err)
 		}
 
 		// Newly-persisted messages get embed_gen = NULL by column default,
@@ -2129,10 +2137,8 @@ func (s *Syncer) prepareMessage(
 
 	// Build message record
 	rfc822ID := sql.NullString{}
-	if parsed.MessageID != "" {
-		rfc822ID = sql.NullString{
-			String: parsed.MessageID, Valid: true,
-		}
+	if id := mime.StorableMessageID(parsed.MessageID); id != "" {
+		rfc822ID = sql.NullString{String: id, Valid: true}
 	}
 	listID := sql.NullString{}
 	if parsed.ListID != "" {
@@ -2349,6 +2355,9 @@ func (s *Syncer) persistMessage(ctx context.Context, data *messageData, labelMap
 	if work&archiveRemoteImages != 0 {
 		imageErr := s.archiveMessageRemoteImages(ctx, messageID, data.bodyHTML, mimeIncomplete || attachmentErr != nil)
 		if gmailMaterialization {
+			if imageErr == nil && attachmentErr != nil {
+				s.finishImageWork(data.message.SourceMessageID)
+			}
 			attachmentErr = errors.Join(attachmentErr, imageErr)
 		}
 	}
@@ -2407,7 +2416,7 @@ func (s *Syncer) ingestMessage(
 	// snapshot completeness. Completeness controls only whether reconciled
 	// labels replace the stored memberships or merge with them.
 	if s.opts.SourceType == sourceTypeIMAP &&
-		data.message.RFC822MessageID.Valid {
+		data.message.RFC822MessageID.Valid && s.matchesByMessageID(data.message) {
 		existingID, err := s.store.GetMessageIDByRFC822ID(
 			ctx,
 			sourceID, data.message.RFC822MessageID.String)
@@ -2817,6 +2826,14 @@ func deriveThreadKey(parsed *mime.Message) string {
 		}
 	}
 	return ""
+}
+
+// matchesByMessageID reports whether an IMAP copy may join an archived row by
+// Message-ID. A value folder reads cannot parse proves nothing: the IMAP client
+// joins such copies to \All mail only when their raw bytes match unambiguously.
+func (s *Syncer) matchesByMessageID(msg *store.Message) bool {
+	id := msg.RFC822MessageID.String
+	return cmp.Or(mime.NormalizeMessageID(id), mime.NormalizeLegacyMessageID(id)) != ""
 }
 
 // parseMsgIDList extracts angle-bracketed message-IDs from a

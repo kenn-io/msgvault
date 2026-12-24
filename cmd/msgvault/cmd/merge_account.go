@@ -4,9 +4,12 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/accountops"
+	"go.kenn.io/msgvault/internal/textutil"
+	"go.kenn.io/msgvault/pkg/client/generated"
 )
 
 func newMergeAccountCmd() *cobra.Command {
@@ -48,6 +51,33 @@ func newMergeAccountCmd() *cobra.Command {
 			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Source %d into %d: %d messages moved, %d duplicates hidden, %d ambiguous matches preserved (dry-run: %t, already merged: %t)\n", result.FromSourceID, result.IntoSourceID, result.MessagesMoved, result.DuplicatesHidden, result.AmbiguousMatches, result.DryRun, result.AlreadyMerged)
 			if err != nil {
 				return fmt.Errorf("write merge report: %w", err)
+			}
+			if len(result.AgentTokensEnded) > 0 {
+				notice := "Ended agent tokens that would have gained the merged messages: %s. Issue new ones to allow that.\n"
+				if result.DryRun {
+					notice = "The merge will end these agent tokens, because it would give them more messages: %s\n"
+				}
+				if _, err := fmt.Fprintf(cmd.OutOrStdout(), notice, textutil.SanitizeTerminal(strings.Join(result.AgentTokensEnded, ", "))); err != nil {
+					return fmt.Errorf("write merge report: %w", err)
+				}
+			}
+			if !result.DryRun && !result.AlreadyMerged && result.MessagesMoved > 0 {
+				client, lookupErr := st.GeneratedClient()
+				if lookupErr == nil {
+					response, lookupErr := client.ListSourceStatusWithResponse(cmd.Context(), &generated.ListSourceStatusRequestOptions{})
+					if lookupErr == nil && response.JSON200 != nil {
+						for _, source := range response.JSON200.Sources {
+							if source.ID != result.IntoSourceID || source.SourceType != sourceTypeBeeper {
+								continue
+							}
+							_, err = fmt.Fprintf(cmd.OutOrStdout(), "Later backfill can repeat merged chat history. Preview with: msgvault deduplicate --account %s --across-conversations --dry-run\n", shellQuoteBeeperArg(textutil.SanitizeTerminal(source.Identifier)))
+							if err != nil {
+								return fmt.Errorf("write merge notice: %w", err)
+							}
+							break
+						}
+					}
+				}
 			}
 			return nil
 		},
