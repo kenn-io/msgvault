@@ -467,7 +467,7 @@ func (s *Store) PersonEnrichmentProviderStateContext(ctx context.Context, profil
 		if !status.ProfileExists {
 			state.Notice += "Restart msgvault with enrichment on, then give this provider consent."
 		} else {
-			state.Notice += "Needs consent. Run: msgvault person enrichment consent " + profile.Fingerprint + ", then restart msgvault."
+			state.Notice += "Needs consent. Restart msgvault after running: msgvault person enrichment consent " + profile.Fingerprint
 		}
 	}
 	return state, nil

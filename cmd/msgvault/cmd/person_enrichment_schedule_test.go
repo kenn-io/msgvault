@@ -746,7 +746,7 @@ func TestPersonEnrichmentDescriptionChange(t *testing.T) {
 	states, _, err = personEnrichmentStates(ctx, f.Store, deps.config(), deps.lookupEnv, nil)
 	require.NoError(t, err)
 	require.Len(t, states, 1)
-	assert.Contains(t, states[0].Notice, "Needs consent. Run: msgvault person enrichment consent "+states[0].Fingerprint+", then restart msgvault.")
+	assert.True(t, strings.HasSuffix(states[0].Notice, "Needs consent. Restart msgvault after running: msgvault person enrichment consent "+states[0].Fingerprint), states[0].Notice)
 	cfg := personenrichment.Config{Enabled: true, SuppressionKeyEnv: "TEST_SUPPRESSION_KEY", Providers: []personenrichment.ProviderConfig{provider}}
 	cfg.ApplyDefaults()
 	lookup := func(string) (string, bool) { return strings.Repeat("s", 32), true }
