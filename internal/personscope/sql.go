@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"go.kenn.io/msgvault/internal/identityindex"
 )
 
 // Validate checks an internal person constraint. The public resolver rejects
@@ -115,4 +117,36 @@ func placeholders(count int) string {
 		return "NULL"
 	}
 	return strings.TrimSuffix(strings.Repeat("?,", count), ",")
+}
+
+// DomainPredicate follows the filter rows in identityindex.buildDomainMembersSQL.
+// A relayed From address replaces the linked author's domain.
+func DomainPredicate(domains []string, message string) (string, []any) {
+	list := " IN (" + placeholders(len(domains)) + ")"
+	var args []any
+	for range 4 {
+		for _, d := range domains {
+			args = append(args, strings.ToLower(d))
+		}
+	}
+	// Resolve domains once, rather than probing participants for every text hit.
+	// Relayed From rows already supply their domain through the recipient arm;
+	// only fall back to the linked sender when the relay has no domain.
+	relay := identityindex.RelayAddressSubquery(message+".id", "message_recipients")
+	relayDomain := identityindex.RelaySenderDomainExpr(relay, "''")
+	return `((` + message + `.sender_id IN (SELECT id FROM participants WHERE LOWER(domain)` + list + `)
+ AND ` + relayDomain + ` = '') OR ` + message + `.id IN (
+ SELECT r.message_id FROM message_recipients r
+ WHERE NOT r.is_relayed AND r.participant_id IN (SELECT id FROM participants WHERE domain` + list + `)
+ UNION ALL
+ SELECT r.message_id FROM message_recipients r JOIN participants p ON p.id = r.participant_id
+ WHERE r.is_relayed AND ` + identityindex.SenderDomainExpr("r", "p") + list + `
+ ) OR ` + message + `.conversation_id IN (
+ SELECT cp.conversation_id FROM conversation_participants cp JOIN participants p ON p.id = cp.participant_id
+ WHERE p.domain` + list + `))`, args
+}
+
+// MembershipScope includes every role in which a participant can appear.
+func MembershipScope(ids []int64) Scope {
+	return Scope{ParticipantIDs: ids, Directions: []Direction{FromPerson, ToPerson, Group}, ParticipantMembership: true}
 }

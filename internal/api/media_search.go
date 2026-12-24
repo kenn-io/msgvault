@@ -59,19 +59,32 @@ type participantClusterExpander interface {
 	ExpandParticipantClusterMembers(ctx context.Context, ids []int64) ([]int64, error)
 }
 
+func (s *Server) expandParticipantGroup(ctx context.Context, st ClusterLookupStore, ids []int64) ([]int64, error) {
+	if clusters, ok := s.queryEngineForContext(ctx).(participantClusterExpander); ok {
+		return clusters.ExpandParticipantClusterMembers(ctx, ids)
+	}
+	if st == nil {
+		return ids, nil
+	}
+	var members []int64
+	for _, id := range ids {
+		linked, err := st.ClusterMembers(id)
+		if err != nil {
+			return nil, err
+		}
+		members = append(members, linked...)
+	}
+	slices.Sort(members)
+	return slices.Compact(members), nil
+}
+
 // participantScope selects participantID's identity cluster with the
 // membership Explore's Person filter matches unless directions narrow it.
 // Engines without committed clusters fall back to the archive's current links.
 func (s *Server) participantScope(
 	ctx context.Context, st *store.Store, participantID int64, directions []personscope.Direction,
 ) (*personscope.Scope, error) {
-	var members []int64
-	var err error
-	if clusters, ok := s.queryEngineForContext(ctx).(participantClusterExpander); ok {
-		members, err = clusters.ExpandParticipantClusterMembers(ctx, []int64{participantID})
-	} else {
-		members, err = st.ClusterMembers(participantID)
-	}
+	members, err := s.expandParticipantGroup(ctx, st, []int64{participantID})
 	if err != nil {
 		return nil, fmt.Errorf("expand participant %d identity cluster: %w", participantID, err)
 	}

@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 	"go.kenn.io/msgvault/internal/vector"
 	"go.kenn.io/msgvault/internal/vector/sqlitevec"
 )
@@ -409,4 +410,50 @@ func TestParity_HybridFTSTermsMatchAcrossBackends(t *testing.T) {
 	pSet := idSet(pHits)
 	assert.Truef(t, pSet[1] && pSet[4],
 		"pgvector prefix 'invoic' must match invoice(1) and invoices(4); got %v", idSeq(pHits))
+}
+
+func TestIdentityGroupsFilterVectorAndFusedSearch(t *testing.T) {
+	ctx := t.Context()
+	f := storetest.New(t)
+	db := f.Store.DB()
+	person := f.EnsureParticipant("ann@example.com", "Ann", "example.com")
+	other := f.EnsureParticipant("bob@example.org", "Bob", "example.org")
+	ids := f.CreateMessages(3)
+	for _, id := range ids {
+		require.NoError(t, f.Store.UpsertFTS(id, "meeting", "meeting", "", "", ""))
+	}
+	require.NoError(t, f.Store.ReplaceMessageRecipients(ids[0], "to", []int64{person}, nil))
+	require.NoError(t, f.Store.ReplaceMessageRecipients(ids[1], "to", []int64{person, other}, nil))
+	require.NoError(t, f.Store.ReplaceMessageRecipients(ids[2], "to", []int64{other}, nil))
+	var b vector.Backend
+	var err error
+	if f.Store.IsPostgreSQL() {
+		b, err = Open(ctx, Options{DB: db, Dimension: 4})
+	} else {
+		var seq int
+		var name, path string
+		require.NoError(t, db.QueryRowContext(ctx, "PRAGMA database_list").Scan(&seq, &name, &path))
+		b, err = sqlitevec.Open(ctx, sqlitevec.Options{Path: filepath.Join(t.TempDir(), "vectors.db"), MainPath: path, MainDB: db, Dimension: 4})
+	}
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, b.Close()) })
+	gen, err := b.CreateGeneration(ctx, "test", 4, "")
+	require.NoError(t, err)
+	for i, id := range ids {
+		require.NoError(t, b.Upsert(ctx, gen, []vector.Chunk{{MessageID: id, Vector: unitVec(4, i)}}))
+	}
+	for _, filter := range []vector.Filter{
+		{ParticipantGroups: [][]int64{{person}, {other}}},
+		{DomainGroups: [][]string{{"example.com"}, {"example.org"}}},
+		{ParticipantGroups: [][]int64{{person}}, DomainGroups: [][]string{{"example.org"}}},
+	} {
+		hits, err := b.Search(ctx, gen, unitVec(4, 0), 1, filter)
+		require.NoError(t, err)
+		require.Len(t, hits, 1)
+		assert.Equal(t, ids[1], hits[0].MessageID)
+		fused, _, err := b.(vector.FusingBackend).FusedSearch(ctx, vector.FusedRequest{Generation: gen, QueryVec: unitVec(4, 0), FTSTerms: []string{"meeting"}, KPerSignal: 1, Limit: 1, RRFK: 60, Filter: filter})
+		require.NoError(t, err)
+		require.Len(t, fused, 1)
+		assert.Equal(t, ids[1], fused[0].MessageID)
+	}
 }

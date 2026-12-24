@@ -118,9 +118,7 @@ func NormalizeDirections(
 	directions []personscope.Direction,
 ) ([]personscope.Direction, bool, error) {
 	if len(directions) == 0 {
-		return []personscope.Direction{
-			personscope.FromPerson, personscope.ToPerson, personscope.Group,
-		}, true, nil
+		return personscope.MembershipScope(nil).Directions, true, nil
 	}
 	selected := make(map[personscope.Direction]struct{}, len(directions))
 	for _, raw := range directions {

@@ -1633,7 +1633,7 @@ func (b *Backend) filteredMessageIDsLimit(ctx context.Context, f vector.Filter, 
 	}
 	liveWhere := b.liveMessageWhere("m")
 	clauses := []string{liveWhere}
-	accountClauses, args := search.AccountScopeConditions(f.AccountScopes, "m")
+	accountClauses, args := search.CandidateConditions(f.AccountScopes, f.ParticipantGroups, f.DomainGroups, "m")
 	clauses = append(clauses, accountClauses...)
 	if len(f.MessageIDs) > 0 {
 		clauses = append(clauses, inClause("m.id", f.MessageIDs))

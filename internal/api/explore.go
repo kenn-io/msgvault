@@ -1603,6 +1603,10 @@ func (s *Server) resolveExploreSearchWith(
 	ids := make([]int64, 0)
 	var reportedTotal int64
 	if matchable {
+		if err := s.expandSearchParticipants(ctx, parsed); err != nil {
+			writeError(w, http.StatusServiceUnavailable, "search_filter_unavailable", "The participant filter could not be resolved")
+			return query.SearchSpec{}, "", false
+		}
 		started := time.Now()
 		searchIDs := s.store.SearchMessageIDsQueryContext
 		if requireIndex && parsed.HasAnyTextTerms() {
@@ -1632,10 +1636,31 @@ func (s *Server) resolveExploreSearchWith(
 	}, "", true
 }
 
+func (s *Server) expandSearchParticipants(ctx context.Context, parsed *search.Query) error {
+	st, _ := s.store.(ClusterLookupStore)
+	for i, ids := range parsed.ParticipantGroups {
+		members, err := s.expandParticipantGroup(ctx, st, ids)
+		if err != nil {
+			return err
+		}
+		parsed.ParticipantGroups[i] = members
+	}
+	return nil
+}
+
 // applyLexicalFilterPushdown intersects supported filters with query operators
 // before the lexical and vector candidate caps. All filters still apply in
 // the analytical query. An empty intersection lets us skip the index.
 func applyLexicalFilterPushdown(parsed *search.Query, filters query.Context) bool {
+	if len(filters.ParticipantIDs) > 0 {
+		parsed.ParticipantGroups = append(parsed.ParticipantGroups, filters.ParticipantIDs)
+	}
+	parsed.ParticipantGroups = append(parsed.ParticipantGroups, filters.AdditionalParticipantGroups...)
+	for _, group := range append([][]string{filters.Domains}, filters.AdditionalDomainGroups...) {
+		if len(group) > 0 && !slices.Contains(group, "") {
+			parsed.DomainGroups = append(parsed.DomainGroups, group)
+		}
+	}
 	parsed.AccountScopes = append(parsed.AccountScopes, search.CloneAccountScopes(filters.AccountScopes)...)
 	if len(filters.SourceIDs) > 0 {
 		if len(parsed.AccountIDs) == 0 {
@@ -1772,16 +1797,7 @@ func (s *Server) resolveExploreVectorSearch(
 		writeError(w, http.StatusBadRequest, failure.code, failure.message)
 		return query.SearchSpec{}, "", false
 	}
-	// Participant and domain filters are absent from the vector filter
-	// vocabulary (vector.Filter has directional from:/to: groups but no
-	// "involves this person or domain in any role" dimension), so they are
-	// never pushed into the ranking predicate. They still apply: the
-	// analytical context carries them into DuckDB, which narrows the ranked
-	// candidate set post-ranking — exact within the pool, whose completeness
-	// CandidatePoolSaturated already reports. Identity-scoped explore
-	// endpoints apply their participant/domain scope over semantic
-	// candidates the same way (see applyIdentityScope in
-	// handleExploreWithScope).
+	// Only request filters reach ranking. Identity page scopes still apply afterward.
 	var lexicalSpec query.SearchSpec
 	if request.SearchMode == exploreSearchModeHybrid {
 		var ok bool
@@ -1811,6 +1827,10 @@ func (s *Server) resolveExploreVectorSearch(
 	// entirely instead of running a broadened query.
 	if !applyLexicalFilterPushdown(parsed, exploreCtx) {
 		return s.resolveEmptyVectorCandidates(ctx, w, request, state, requestHash, lexicalSpec)
+	}
+	if err := s.expandSearchParticipants(ctx, parsed); err != nil {
+		writeError(w, http.StatusServiceUnavailable, "search_filter_unavailable", "The participant filter could not be resolved")
+		return query.SearchSpec{}, "", false
 	}
 	filter, err := hybridEngine.BuildFilter(ctx, parsed)
 	if err != nil {

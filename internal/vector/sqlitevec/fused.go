@@ -484,7 +484,7 @@ func (b *Backend) fusedSearchExact(ctx context.Context, req vector.FusedRequest,
 		)`
 	}
 	var accountArgs []any
-	if clauses := search.AccountScopeConditionsBound(req.Filter.AccountScopes, "m", func(v any) string {
+	if clauses := search.CandidateConditionsBound(req.Filter.AccountScopes, req.Filter.ParticipantGroups, req.Filter.DomainGroups, "m", func(v any) string {
 		name := fmt.Sprintf("account_scope_%d", len(accountArgs))
 		accountArgs = append(accountArgs, sql.Named(name, v))
 		return ":" + name

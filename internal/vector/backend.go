@@ -247,6 +247,9 @@ type Chunk struct {
 //     `>= After` and `< Before`.
 //   - LargerThan/SmallerThan compare against m.size_estimate.
 type Filter struct {
+	// Match any value within each group and require every group.
+	ParticipantGroups [][]int64
+	DomainGroups      [][]string
 	// AccountScopes intersect; each matches its addresses or unattributed rows.
 	AccountScopes     []search.AccountScope
 	ConversationScope search.ConversationScope
@@ -326,7 +329,7 @@ func (e FilterExclusions) IsEmpty() bool {
 // IsEmpty reports whether the filter has no restrictions. A zero-value
 // Filter is empty and backends should skip filter resolution entirely.
 func (f Filter) IsEmpty() bool {
-	return len(f.ConversationScope) == 0 && len(f.AccountScopes) == 0 && len(f.MessageIDs) == 0 &&
+	return len(f.ConversationScope) == 0 && len(f.ParticipantGroups) == 0 && len(f.DomainGroups) == 0 && len(f.AccountScopes) == 0 && len(f.MessageIDs) == 0 &&
 		len(f.SourceIDs) == 0 &&
 		len(f.ConversationIDs) == 0 &&
 		len(f.SenderTerms) == 0 &&
@@ -609,13 +612,8 @@ type FusingBackend interface {
 
 // FusedRequest is the parameter bundle for a single-query fused hybrid search.
 type FusedRequest struct {
-	// FTSTerms are dialect-neutral, already-tokenized and
-	// punctuation-filtered search terms. An empty/nil slice skips the
-	// BM25 leg (vector-only). Each FusingBackend renders the terms via
-	// its own query dialect's BuildFTSTerm (SQLite FTS5 MATCH;
-	// PostgreSQL to_tsquery with :* prefix lexemes), so both backends
-	// prefix-match the SAME term set rather than diverging on a
-	// pre-built dialect-specific expression.
+	// FTSTerms holds prefix terms for lexical ranking. Require every phrase
+	// and let other words contribute independently. An empty slice skips FTS.
 	FTSTerms     []string
 	QueryVec     []float32 // query embedding; nil skips ANN
 	Generation   GenerationID

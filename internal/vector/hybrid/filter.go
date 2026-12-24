@@ -32,6 +32,8 @@ func BuildFilter(ctx context.Context, db store.SQLReader, rebind func(string) st
 	}
 	f.SenderTerms = append([]string(nil), q.FromAddrs...)
 	f.ConversationScope = q.ConversationScope
+	f.ParticipantGroups = q.ParticipantGroups
+	f.DomainGroups = q.DomainGroups
 	f.AccountScopes = append(search.AccountScopesFromQuery(q), search.CloneAccountScopes(q.AccountScopes)...)
 	if rebind == nil {
 		rebind = identityRebind

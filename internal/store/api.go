@@ -819,7 +819,7 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 		args = append(args, accountArgs...)
 	}
 	// Structured scopes narrow candidates before any limit applies.
-	if scopeConditions, scopeArgs := search.AccountScopeConditions(q.AccountScopes, "m"); len(scopeConditions) > 0 {
+	if scopeConditions, scopeArgs := search.CandidateConditions(q.AccountScopes, q.ParticipantGroups, q.DomainGroups, "m"); len(scopeConditions) > 0 {
 		conditions = append(conditions, scopeConditions...)
 		args = append(args, scopeArgs...)
 	}

@@ -25,6 +25,7 @@ import (
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 	"go.kenn.io/msgvault/internal/vector"
 	"go.kenn.io/msgvault/internal/vector/hybrid"
 )
@@ -812,10 +813,10 @@ func TestApplyLexicalFilterPushdown(t *testing.T) {
 			},
 		},
 		{
-			name:      "participant and domain filters stay analytical",
+			name:      "participant and domain filters constrain candidates",
 			filters:   query.Context{ParticipantIDs: []int64{5}, Domains: []string{"example.com"}, Deletion: query.DeletionDeleted},
 			matchable: true,
-			want:      search.Query{},
+			want:      search.Query{ParticipantGroups: [][]int64{{5}}, DomainGroups: [][]string{{"example.com"}}},
 		},
 	}
 	for _, tt := range tests {
@@ -1154,8 +1155,12 @@ func TestExploreSemanticParticipantAndDomainFiltersNarrowRankedCandidates(t *tes
 			requirements.NotNil(body.SearchProvenance.VectorGeneration)
 			assertions.Equal(int64(7), *body.SearchProvenance.VectorGeneration)
 			assertions.NotEmpty(body.CandidateSnapshotID)
-			assertions.True(backend.searchFilter.IsEmpty(), "participant and domain filters must stay out of the vector ranking predicate")
-			assertions.Equal(exploreMaxLimit, backend.searchLimit, "the vector query still ranks the unnarrowed population")
+			if tt.name == "participant filter" {
+				assertions.Equal([][]int64{{2}}, backend.searchFilter.ParticipantGroups)
+			} else {
+				assertions.Equal([][]string{{"members.example"}}, backend.searchFilter.DomainGroups)
+			}
+			assertions.Equal(exploreMaxLimit, backend.searchLimit)
 		})
 	}
 }
@@ -1232,7 +1237,9 @@ func TestExploreHybridParticipantFilterNarrowsFusedCandidates(t *testing.T) {
 	requirements.NotNil(body.SearchProvenance.VectorGeneration)
 	assertions.Equal(int64(7), *body.SearchProvenance.VectorGeneration)
 	assertions.NotEmpty(body.SearchProvenance.LexicalIndexRevision)
-	assertions.Equal(1, backend.fusedCalls, "the fused ranking runs once, unnarrowed by the participant filter")
+	assertions.Equal(1, backend.fusedCalls)
+	requirements.NotNil(backend.fusedLast)
+	assertions.Equal([][]int64{{2}}, backend.fusedLast.Filter.ParticipantGroups)
 }
 
 func TestExploreHybridMatchCountsUseCompleteLexicalMembership(t *testing.T) {
@@ -1999,4 +2006,32 @@ func TestExplorePipeORCountsAndPagination(t *testing.T) {
 	assert.Equal(int64(1), *page.Rows[0].AnchorMessageID)
 	assert.NotEqual(firstKey, page.Rows[0].Key)
 	assert.Empty(page.NextCursor)
+}
+
+func TestExploreFullTextIdentityBeforeCap(t *testing.T) {
+	f := storetest.New(t)
+	person := f.EnsureParticipant("ines@example.com", "Ines", "example.com")
+	alias := f.EnsureParticipant("ines@other.example", "Ines", "other.example")
+	_, err := f.Store.LinkParticipants(person, alias)
+	require.NoError(t, err)
+	var oldest int64
+	for i := range 3 {
+		id := f.NewMessage().WithSubject("alpha").WithSentAt(time.Unix(int64(i+1), 0)).Create(t, f.Store)
+		if i == 0 {
+			oldest = id
+			_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind("UPDATE messages SET sender_id=? WHERE id=?"), person, id)
+			require.NoError(t, err)
+		}
+	}
+	_, err = f.Store.BackfillFTS(nil)
+	require.NoError(t, err)
+	srv := NewServerWithOptions(ServerOptions{Config: &config.Config{}, Store: f.Store, Logger: testLogger()})
+	srv.lexicalCandidateCap = 2
+	for _, filter := range []ExploreFilter{{Dimension: "participant", Values: []string{fmt.Sprint(person)}}, {Dimension: "participant", Values: []string{fmt.Sprint(alias)}}, {Dimension: "domain", Values: []string{"example.com"}}} {
+		w := httptest.NewRecorder()
+		spec, _, ok := srv.resolveExploreSearch(t.Context(), w, ExploreHTTPRequest{Query: "alpha", SearchMode: exploreSearchModeFullText, Filters: []ExploreFilter{filter}})
+		require.True(t, ok, w.Body.String())
+		assert.Equal(t, []int64{oldest}, spec.CandidateMessageIDs)
+		assert.False(t, spec.CandidatePoolSaturated)
+	}
 }
