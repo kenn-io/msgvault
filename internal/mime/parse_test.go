@@ -289,6 +289,9 @@ func TestParseWithRecovery_FatalMultipartSalvagesHeaders(t *testing.T) {
 	assert.Equal([]string{"root@example.test", "parent@example.test"}, msg.References)
 	assert.Contains(msg.BodyText, "MIME parsing failed")
 	assert.Contains(msg.BodyText, "Raw MIME data is preserved")
+	assert.True(IsRecoveryPlaceholder(msg.BodyText))
+	assert.False(IsRecoveryPlaceholder(msg.BodyText + "\nWhat does this mean?"))
+	assert.False(IsRecoveryPlaceholder("The error was:\n" + msg.BodyText))
 	assert.Empty(msg.BodyHTML)
 	assert.Empty(msg.Attachments)
 }

@@ -880,7 +880,7 @@ Settings opens on **Overview**, showing status and setup or build actions for
 background features. The **Settings** heading sits in the category rail, with
 **Refresh feature status** beside the **Overview** heading to update status
 after background work changes. **Build index** appears when the daemon offers
-it and asks for confirmation before starting a full rebuild.
+it and asks for confirmation before building.
 
 Settings is organized into eight categories: **Overview**, **Appearance**,
 **Search by meaning**, **People**, **Connections**, **Contacts**, **Sources**,

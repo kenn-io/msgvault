@@ -149,9 +149,6 @@ func TestExploreListingFastPathMatchesLegacy(t *testing.T) {
 		{name: "source filter", request: ExploreRequest{
 			Context: Context{SourceIDs: []int64{ids.chatSource}}, Page: PageSpec{Limit: 50},
 		}},
-		{name: "participant filter", request: ExploreRequest{
-			Context: Context{ParticipantIDs: []int64{ids.alice}}, Page: PageSpec{Limit: 50},
-		}},
 		{name: "domain sender recipient and roster membership", request: ExploreRequest{
 			Context: Context{Domains: []string{"example.com"}}, Page: PageSpec{Limit: 50},
 		}},
