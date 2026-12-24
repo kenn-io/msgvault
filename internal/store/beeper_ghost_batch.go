@@ -277,29 +277,35 @@ func (s *Store) undoBeeperGhostLinksTx(ctx context.Context, tx *loggedTx, result
 	return err
 }
 
-func (s *Store) releaseGhostMembersTx(ctx context.Context, tx *loggedTx, result *BeeperGhostLinkResult, remaining map[int64]int64, split, retained map[int64]bool, dryRun bool) error {
-	if len(split) == 0 {
-		return nil
-	}
+func ghostSplitMembers(remaining map[int64]int64, split map[int64]bool) []int64 {
 	affected := maps.Clone(split)
 	for id, root := range remaining {
 		if split[root] {
 			affected[id] = true
 		}
 	}
+	return slices.Sorted(maps.Keys(affected))
+}
+
+func (s *Store) releaseGhostMembersTx(ctx context.Context, tx *loggedTx, result *BeeperGhostLinkResult, remaining map[int64]int64, split, retained map[int64]bool, dryRun bool) error {
+	if len(split) == 0 {
+		return nil
+	}
 	people := cardDAVPersonSet{}
 	var remove []cardDAVParticipantBinding
-	err := queryInChunksContext(ctx, tx, slices.Sorted(maps.Keys(affected)), []any{result.BatchID},
-		`SELECT p.person_id,p.participant_id,m.batch_id IS NOT NULL FROM person_participants p
-		LEFT JOIN beeper_ghost_link_members m ON m.participant_id=p.participant_id AND m.person_id=p.person_id AND m.batch_id=?
+	err := queryInChunksContext(ctx, tx, ghostSplitMembers(remaining, split), nil,
+		`SELECT p.person_id,p.participant_id,COALESCE(m.batch_id,0) FROM person_participants p
+		LEFT JOIN beeper_ghost_link_members m ON m.participant_id=p.participant_id AND m.person_id=p.person_id
 		WHERE p.participant_id IN (%s)`, func(rows *loggedRows) error {
 			var b cardDAVParticipantBinding
-			var added bool
-			if err := rows.Scan(&b.personID, &b.participantID, &added); err != nil {
+			var batchID int64
+			if err := rows.Scan(&b.personID, &b.participantID, &batchID); err != nil {
 				return err
 			}
 			people[b.personID] = struct{}{}
-			if added && !retained[ghostComponent(remaining, b.participantID)] {
+			if batchID == 0 {
+				retained[ghostComponent(remaining, b.participantID)] = true
+			} else if batchID == result.BatchID {
 				remove = append(remove, b)
 			}
 			return nil
@@ -307,6 +313,9 @@ func (s *Store) releaseGhostMembersTx(ctx context.Context, tx *loggedTx, result 
 	if err != nil {
 		return err
 	}
+	remove = slices.DeleteFunc(remove, func(b cardDAVParticipantBinding) bool {
+		return retained[ghostComponent(remaining, b.participantID)]
+	})
 	result.Memberships = len(remove)
 	if dryRun {
 		return nil

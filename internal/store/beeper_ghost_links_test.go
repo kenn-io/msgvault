@@ -310,6 +310,46 @@ func TestBeeperGhostLinksGeneratedPeerConflicts(t *testing.T) {
 	}
 }
 
+func TestBeeperGhostLinksUndoKeepsManualGroup(t *testing.T) {
+	s, a, b := twitterGhosts(t)
+	ctx := t.Context()
+	person, _, err := s.CreatePersonFromParticipantContext(ctx, a.id)
+	require.NoError(t, err)
+	batch := ghostApply(t, s)
+	peer, err := s.EnsureParticipant("peer@example.test", "Peer", "example.test")
+	require.NoError(t, err)
+	_, err = s.LinkParticipants(b.id, peer)
+	require.NoError(t, err)
+
+	assert.Zero(t, ghostUndo(t, s, batch).Memberships)
+	assert.False(t, linkedPair(t, s, a.id, b.id))
+	assert.True(t, linkedPair(t, s, b.id, peer))
+	p, err := s.GetPersonContext(ctx, person.ID)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []int64{a.id, b.id, peer}, p.ParticipantIDs)
+}
+
+func TestBeeperGhostLinksUndoKeepsMergeSurvivor(t *testing.T) {
+	s, a, b := twitterGhosts(t)
+	ctx := t.Context()
+	person, _, err := s.CreatePersonFromParticipantContext(ctx, a.id)
+	require.NoError(t, err)
+	batch := ghostApply(t, s)
+	person, err = s.GetPersonContext(ctx, person.ID)
+	require.NoError(t, err)
+	other := mustPromotedPerson(ctx, t, s, "other@example.test", "Other")
+	_, err = s.MergePersonsContext(ctx, store.PersonMergeRequest{
+		SurvivorID: person.ID, AbsorbedID: other.ID, ExpectedSurvivorRevision: person.Revision,
+		ExpectedAbsorbedRevision: other.Revision, IdempotencyKey: "ghost-merge", Actor: "test"})
+	require.NoError(t, err)
+
+	assert.Zero(t, ghostUndo(t, s, batch).Memberships)
+	assert.False(t, linkedPair(t, s, a.id, b.id))
+	p, err := s.GetPersonContext(ctx, person.ID)
+	require.NoError(t, err)
+	assert.Contains(t, p.ParticipantIDs, b.id)
+}
+
 func TestBeeperGhostLinksUndoPreservesLaterDecisions(t *testing.T) {
 	for _, action := range []string{"confirm", "accept", "promote", "merge", "replace", "reconnect", "reinsert"} {
 		t.Run(action, func(t *testing.T) {
@@ -664,12 +704,12 @@ func TestBeeperGhostLinksUndoAutomaticSameAccountLink(t *testing.T) {
 
 	actual := ghostUndo(t, s, batch)
 	assert.Equal(t, 1, actual.Links)
-	assert.Equal(t, 1, actual.Memberships)
+	assert.Zero(t, actual.Memberships)
 	assert.False(t, linkedPair(t, s, a.id, b.id))
 	assert.True(t, linkedPair(t, s, b.id, c.id))
 	after, err := s.GetPersonContext(ctx, person.ID)
 	require.NoError(t, err)
-	assert.Equal(t, []int64{a.id, c.id}, after.ParticipantIDs)
+	assert.ElementsMatch(t, before.ParticipantIDs, after.ParticipantIDs)
 }
 
 func TestBeeperGhostLinksAssignedAfterBatch(t *testing.T) {
@@ -742,11 +782,8 @@ func TestBeeperGhostLinksUndoParticipantMerge(t *testing.T) {
 			require.Equal(t, 3, tableRowCount(t, s, "person_participants"))
 			undo.DryRun = false
 			assertGhostUndo(t, s, preview, ghostRun(t, s, undo))
-			want := []int64{a.id, peer}
-			if tc.independent {
-				want = append(want, survivor)
-			}
-			assert.Equal(t, 3-len(want), preview.Memberships)
+			want := []int64{a.id, peer, survivor}
+			assert.Zero(t, preview.Memberships)
 			got, err := s.GetPersonContext(ctx, person.ID)
 			require.NoError(t, err)
 			assert.ElementsMatch(t, want, got.ParticipantIDs)

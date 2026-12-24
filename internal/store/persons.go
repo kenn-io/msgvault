@@ -159,10 +159,7 @@ func (s *Store) createPersonFromComponentTx(
 	} else {
 		personID = personIDs[0]
 	}
-	if err := execInChunksContext(ctx, tx, members, nil, "DELETE FROM beeper_ghost_link_members WHERE participant_id IN (%s)"); err != nil {
-		return nil, false, err
-	}
-	if err := confirmCardDAVParticipantBindingsTx(ctx, tx, personID, members); err != nil {
+	if err := confirmPersonMembershipsTx(ctx, tx, personID, members); err != nil {
 		return nil, false, err
 	}
 	bindingsChanged, err := s.bindPersonParticipantsTx(ctx, tx, personID, members)
@@ -193,6 +190,13 @@ func (s *Store) createPersonFromComponentTx(
 		return nil, false, err
 	}
 	return person, created, nil
+}
+
+func confirmPersonMembershipsTx(ctx context.Context, tx *loggedTx, personID int64, members []int64) error {
+	if err := execInChunksContext(ctx, tx, members, nil, "DELETE FROM beeper_ghost_link_members WHERE participant_id IN (%s)"); err != nil {
+		return err
+	}
+	return confirmCardDAVParticipantBindingsTx(ctx, tx, personID, members)
 }
 
 // observedPersonDisplayNameTx follows the observed cluster label's name tier:
