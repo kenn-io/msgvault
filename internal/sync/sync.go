@@ -712,21 +712,11 @@ func (s *Syncer) processBatchWithArchivedRows(
 				}
 			}
 			if len(forcedIDs) > 0 {
-				rawMessages, err := s.getMessagesRawBatchWithDiagnostics(ctx, forcedIDs)
-				if err != nil {
-					for _, id := range forcedIDs {
-						s.recordSyncItem(syncID, id, syncItemPhaseFetch, store.SyncRunItemStatusError, syncItemKindBatchFetchError, err)
-					}
-					checkpoint.ErrorsCount += int64(len(forcedIDs))
-					return nil, fmt.Errorf("fetch IMAP relocation messages: %w", err)
-				}
-				for i, id := range forcedIDs {
+				groups := rawMessageGroups{syncer: s, messageIDs: forcedIDs}
+				for i, fetch := range groups.all(ctx) {
+					id := forcedIDs[i]
 					if err := ctx.Err(); err != nil {
 						return nil, fmt.Errorf("relocate IMAP message %q: %w", id, err)
-					}
-					fetch := gmail.RawMessageBatchResult{Err: errRawBatchMissing}
-					if i < len(rawMessages) {
-						fetch = rawMessages[i]
 					}
 					phase, kind := syncItemPhaseIngest, syncItemKindIngestError
 					err := fetch.Err
@@ -759,6 +749,11 @@ func (s *Syncer) processBatchWithArchivedRows(
 					result.updated++
 					result.acknowledged = append(result.acknowledged, id)
 					summary.BytesDownloaded += int64(len(fetch.Message.Raw))
+				}
+				if groups.err != nil {
+					s.recordMissingGroups(syncID, &groups, checkpoint)
+					checkpoint.MessagesUpdated += result.updated
+					return nil, fmt.Errorf("fetch IMAP relocation messages: %w", groups.err)
 				}
 				messageIDs = ordinaryIDs
 			}
@@ -1062,17 +1057,21 @@ func (s *Syncer) processBatchWithArchivedRows(
 	// Raw MIME is needed for new messages and as a compatibility fallback for
 	// incomplete snapshots whose client cannot fetch labels separately.
 	if len(fetchIDs) > 0 {
-		rawMessages, err := s.getMessagesRawBatchWithIdentityValidation(
-			ctx, fetchIDs, inconclusiveRefreshes)
-		if err != nil {
-			for _, id := range fetchIDs {
-				s.recordSyncItem(syncID, id, syncItemPhaseFetch, store.SyncRunItemStatusError, syncItemKindBatchFetchError, err)
+		// Messages that need identity validation come first, because their
+		// Message-IDs turn later copies into dedup stubs.
+		slices.SortStableFunc(fetchIDs, func(a, b string) int {
+			_, validateA := inconclusiveRefreshes[a]
+			_, validateB := inconclusiveRefreshes[b]
+			switch {
+			case validateA == validateB:
+				return 0
+			case validateA:
+				return -1
 			}
-			checkpoint.ErrorsCount += int64(len(fetchIDs))
-			return nil, fmt.Errorf("fetch messages: %w", err)
-		}
-
-		for i, fetch := range rawMessages {
+			return 1
+		})
+		groups := rawMessageGroups{syncer: s, messageIDs: fetchIDs, validationIDs: inconclusiveRefreshes}
+		for i, fetch := range groups.all(ctx) {
 			sourceMessageID := fetchIDs[i]
 			existing, alreadyExists := existingMap[sourceMessageID]
 			pendingRefresh, needsRawComparison :=
@@ -1304,6 +1303,12 @@ func (s *Syncer) processBatchWithArchivedRows(
 			result.added++
 			result.acknowledged = append(result.acknowledged, sourceMessageID)
 			summary.BytesDownloaded += int64(len(raw.Raw))
+		}
+		if groups.err != nil {
+			s.recordMissingGroups(syncID, &groups, checkpoint)
+			checkpoint.MessagesAdded += result.added
+			checkpoint.MessagesUpdated += result.updated
+			return nil, fmt.Errorf("fetch messages: %w", groups.err)
 		}
 
 		// Newly-persisted messages get embed_gen = NULL by column default,

@@ -22,6 +22,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
 	"go.kenn.io/kit/atomicfile"
+	"go.kenn.io/msgvault/internal/identityindex"
 	"go.kenn.io/msgvault/internal/sqliteutil"
 )
 
@@ -1840,6 +1841,11 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 		freshPostgreSQLSchema = !messagesTableExists
 	}
 
+	if !s.IsPostgreSQL() && writableSnapshot(ctx, s.db.DB) == nil {
+		if err := s.migrateConversationIDs(ctx); err != nil {
+			return fmt.Errorf("preserve conversation IDs: %w", err)
+		}
+	}
 	if err := s.prepareCardDAVSyncRunAccountColumn(ctx); err != nil {
 		return err
 	}
@@ -2284,6 +2290,14 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 	if err := runOrDefer(func(ctx context.Context) error {
 		if err := s.ensureRecipientEnvelopeUniqueIndex(ctx); err != nil {
 			return fmt.Errorf("ensure idx_message_recipients_envelope unique: %w", err)
+		}
+		// Legacy archives gain is_relayed before the envelope table rebuild.
+		if !s.IsPostgreSQL() {
+			if _, err := s.db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_message_recipients_relayed_domain
+				ON message_recipients(`+identityindex.SenderEnvelopeDomainExpr("email_address")+`, message_id) WHERE is_relayed;
+				CREATE INDEX IF NOT EXISTS idx_participants_domain_lower ON participants(LOWER(domain))`); err != nil {
+				return fmt.Errorf("index recipient domains: %w", err)
+			}
 		}
 		return nil
 	}); err != nil {

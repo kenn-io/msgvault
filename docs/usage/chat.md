@@ -399,8 +399,8 @@ require daemon API schema 3.9.0 or newer. Upgrade the daemon when the bridge
 requests it.
 
 With optional write flags off, the default stdio `tools/list` response budget
-(including output schemas) is capped in tests at 327,710 bytes for an mbox-only
-archive and 392,710 bytes with every family available.
+(including output schemas) is capped in tests at 328,131 bytes for an mbox-only
+archive and 393,131 bytes with every family available.
 
 ### Claude Desktop configuration
 
@@ -557,7 +557,8 @@ variable holding the key. Both flags require `--http`, and the file flag takes
 priority over the environment variable. If the selected source is empty,
 missing, or unreadable, the command fails before connecting to the backend.
 When you pass neither flag, the effective `[server]` key remains the inbound
-credential. See [Configuration](../configuration.md#server) for file security
+credential. If you replace that key and restart the daemon, the MCP server
+stops, because it would still accept the old key. Start it again. See [Configuration](../configuration.md#server) for file security
 and remote backend environment controls. You can also set `MSGVAULT_REMOTE_URL`,
 `MSGVAULT_REMOTE_API_KEY_FILE`, and `MSGVAULT_REMOTE_ALLOW_INSECURE` to select
 a backend without config seeding.
@@ -815,7 +816,9 @@ message-type filtering.
 `get_message_records` parses up to 20 schema.org Order, ParcelDelivery,
 Invoice, FlightReservation, LodgingReservation, or EventReservation records
 from one message's HTML. It makes no provider calls and stores nothing, and
-malformed or oversized HTML returns no records. Records represent sender
+malformed or oversized HTML returns no records. Local fragment links such as
+`#outbound` resolve only when the extractor can check the entire JSON-LD graph
+in that script and find a single definition. Records represent sender
 claims: `typed` trust means the syntax passed validation, while `markup_only`
 flags values that do not appear in the visible text. Because markup does not
 identify who wrote it, field origin is `unknown`. For email sources with

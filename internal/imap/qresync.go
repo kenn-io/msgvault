@@ -24,6 +24,34 @@ type MailboxDelta struct {
 
 type protocolDeltaCapture struct {
 	vanished []imap.UID
+	err      error
+}
+
+// maxMailboxUIDs bounds the UIDs that one server response can name. A few bytes
+// can name every possible UID as a range, which needs 16 GiB as a list.
+const maxMailboxUIDs = 10_000_000
+
+// expandUIDs lists the UIDs of a set that a server sent. Do not use Nums for
+// such a set: it has no limit, and it never ends if a range includes the highest
+// 32-bit number.
+func expandUIDs(set imap.UIDSet, limit int) ([]imap.UID, error) {
+	total := uint64(0)
+	for _, r := range set {
+		if r.Start == 0 || r.Stop < r.Start {
+			return nil, fmt.Errorf("server sent an open UID range %v", set)
+		}
+		if total += uint64(r.Stop-r.Start) + 1; total > uint64(max(limit, 0)) {
+			return nil, fmt.Errorf("server named more than %d UIDs", limit)
+		}
+	}
+	uids := make([]imap.UID, 0, total)
+	for _, r := range set {
+		for offset := range r.Stop - r.Start {
+			uids = append(uids, r.Start+offset)
+		}
+		uids = append(uids, r.Stop)
+	}
+	return uids, nil
 }
 
 // ObservedMailboxDeltas returns a defensive snapshot of mailbox changes from
@@ -217,7 +245,11 @@ func (c *Client) collectQresyncMailbox(
 				changedSet[msg.UID] = struct{}{}
 			}
 		}
-		for _, uid := range c.snapshotQresyncCapture().vanished {
+		capture := c.snapshotQresyncCapture()
+		if capture.err != nil {
+			return MailboxDelta{}, fmt.Errorf("QRESYNC VANISHED in %q: %w", mailbox, capture.err)
+		}
+		for _, uid := range capture.vanished {
 			vanishedSet[uid] = struct{}{}
 		}
 	}
@@ -429,19 +461,23 @@ func (c *Client) snapshotQresyncCapture() protocolDeltaCapture {
 	}
 	return protocolDeltaCapture{
 		vanished: append([]imap.UID(nil), c.qresyncCapture.vanished...),
+		err:      c.qresyncCapture.err,
 	}
 }
 
 func (c *Client) captureQresyncVanished(set imap.UIDSet, _ bool) {
-	uids, ok := set.Nums()
-	if !ok {
+	c.qresyncCaptureMu.Lock()
+	defer c.qresyncCaptureMu.Unlock()
+	capture := c.qresyncCapture
+	if capture == nil || capture.err != nil {
 		return
 	}
-	c.qresyncCaptureMu.Lock()
-	if c.qresyncCapture != nil {
-		c.qresyncCapture.vanished = append(c.qresyncCapture.vanished, uids...)
+	uids, err := expandUIDs(set, maxMailboxUIDs-len(capture.vanished))
+	if err != nil {
+		*capture = protocolDeltaCapture{err: err}
+		return
 	}
-	c.qresyncCaptureMu.Unlock()
+	capture.vanished = append(capture.vanished, uids...)
 }
 
 func uidsToUint32(uids []imap.UID) []uint32 {

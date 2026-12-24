@@ -6,7 +6,9 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -14,6 +16,8 @@ import (
 	"strings"
 
 	"github.com/jhillyerd/enmime/v2/mediatype"
+
+	"go.kenn.io/msgvault/internal/fileutil"
 )
 
 // applePlaceholderHeader marks an attachment part whose body Apple Mail did
@@ -115,7 +119,7 @@ func restoreSelectedAttachments(raw []byte, messagePath string, maxBytes int64, 
 		cost := attachmentBodySize(size, cr)
 		var content []byte
 		if err == nil && file != "" && cost <= budget {
-			content, err = readAttachment(file, budget)
+			content, err = readAttachment(attDir, file, budget)
 			cost = attachmentBodySize(int64(len(content)), cr)
 		}
 		missing := file == "" || (len(content) == 0 && (size == 0 || cost <= budget) && headerValue(unfold(header), "X-Apple-Content-Length") != "0")
@@ -188,8 +192,13 @@ func withoutEncodingHeaders(header []string) []string {
 
 // readAttachment reads at most maxBytes+1 bytes. The extra byte ensures that
 // truncating an oversized file cannot make its encoded content fit the budget.
-func readAttachment(path string, maxBytes int64) ([]byte, error) {
-	f, err := os.Open(path)
+func readAttachment(attDir, path string, maxBytes int64) ([]byte, error) {
+	mailbox := mailboxOf(attDir)
+	rel, err := filepath.Rel(mailbox, path)
+	if err != nil {
+		return nil, err
+	}
+	f, _, err := fileutil.OpenRegularInDir(mailbox, rel)
 	if err != nil {
 		return nil, err
 	}
@@ -307,24 +316,40 @@ func findFilename(header []string) string {
 // Apple Mail stores one file per part and may have decoded the name differently
 // than the raw header spells it. name must already have passed findFilename's validation.
 func resolveAttachment(attDir, partID, name string) (string, int64, error) {
+	base := mailboxOf(attDir)
+	mailbox, err := os.OpenRoot(base)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", 0, nil
+		}
+		return "", 0, err
+	}
+	defer func() { _ = mailbox.Close() }()
 	dir := filepath.Join(attDir, partID)
+	rel := filepath.Join("Attachments", filepath.Base(attDir), partID)
+	// Root refuses absolute links, also those that stay in the mailbox.
+	resolved := func(name string) string {
+		if target, ok := fileutil.ResolveInDir(base, name); ok {
+			return target
+		}
+		return name
+	}
 	var nameErr error
 	if name != "" {
-		full := filepath.Join(dir, name)
-		if fi, err := os.Stat(full); err == nil && fi.Mode().IsRegular() {
-			return full, fi.Size(), nil
+		if fi, err := mailbox.Stat(resolved(filepath.Join(rel, name))); err == nil && fi.Mode().IsRegular() {
+			return filepath.Join(dir, name), fi.Size(), nil
 		} else if err != nil && !errors.Is(err, os.ErrNotExist) {
 			// Encoded header names can be invalid on the local filesystem.
 			// Try the cached filename before reporting this lookup failure.
 			nameErr = err
 		}
 	}
-	entries, err := os.ReadDir(dir)
+	entries, err := fs.ReadDir(mailbox.FS(), filepath.ToSlash(resolved(rel)))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return "", 0, nil
 		}
-		return "", 0, err
+		return "", 0, fmt.Errorf("list cached attachments: %w", err)
 	}
 	var files []os.DirEntry
 	for _, e := range entries {
@@ -335,13 +360,16 @@ func resolveAttachment(attDir, partID, name string) (string, int64, error) {
 	if len(files) != 1 {
 		return "", 0, nameErr
 	}
-	full := filepath.Join(dir, files[0].Name())
-	fi, err := os.Stat(full)
+	fi, err := mailbox.Stat(resolved(filepath.Join(rel, files[0].Name())))
 	if err != nil || !fi.Mode().IsRegular() {
 		return "", 0, err
 	}
-	return full, fi.Size(), nil
+	return filepath.Join(dir, files[0].Name()), fi.Size(), nil
 }
+
+// mailboxOf returns the folder that holds Messages and Attachments. Links in
+// Attachments are followed only within it.
+func mailboxOf(attDir string) string { return filepath.Dir(filepath.Dir(attDir)) }
 
 // isFinderMetadata reports whether name is a file macOS writes beside documents:
 // a .DS_Store or an AppleDouble "._" companion.
