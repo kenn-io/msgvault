@@ -481,6 +481,32 @@ func importThread(
 	return nil
 }
 
+// separateRequestPeople gives the people of an archived request their own
+// contacts. Earlier versions matched every thread by name.
+func separateRequestPeople(ctx context.Context, st *store.Store, convID int64, td ThreadDir, me string) error {
+	if !isRequestSection(td.Section) {
+		return nil
+	}
+	people, err := st.ConversationPeopleContext(ctx, convID)
+	if err != nil {
+		return fmt.Errorf("separate request senders: %w", err)
+	}
+	for id, person := range people {
+		if person.Email == me || !strings.HasSuffix(person.Email, "@"+Domain) || strings.Contains(person.Email, requestMark) {
+			continue
+		}
+		separate := mime.Address{Name: person.Name, Email: requestEmail(td, person.Email), Domain: Domain}
+		ids, err := st.EnsureParticipantsBatch(ctx, []mime.Address{separate})
+		if err != nil {
+			return fmt.Errorf("separate request senders: %w", err)
+		}
+		if err := st.MoveConversationParticipantContext(ctx, convID, id, ids[separate.Email]); err != nil {
+			return fmt.Errorf("separate request senders: %w", err)
+		}
+	}
+	return nil
+}
+
 func writeThreadToStore(
 	ctx context.Context,
 	st *store.Store,
@@ -506,6 +532,10 @@ func writeThreadToStore(
 		return fmt.Errorf("ensure conversation: %w", err)
 	}
 
+	if err := separateRequestPeople(ctx, st, convID, td, opts.Me); err != nil {
+		return err
+	}
+
 	// Build participant address map for this thread.
 	addrs := make([]mime.Address, 0, len(thread.Participants)+1)
 	addrs = append(addrs, mime.Address{Name: "", Email: opts.Me, Domain: Domain})
@@ -525,14 +555,6 @@ func writeThreadToStore(
 		addr := threadAddress(td, p.Name, meLocal)
 		nameToID[p.Name] = partIDs[addr.Email]
 		nameToEmail[p.Name] = addr.Email
-	}
-	// Earlier versions matched every thread by name.
-	for name, id := range nameToID {
-		if old := Address(name).Email; old != nameToEmail[name] {
-			if err := st.MoveConversationParticipantContext(ctx, convID, old, id); err != nil {
-				return fmt.Errorf("separate request sender: %w", err)
-			}
-		}
 	}
 	meID := partIDs[opts.Me]
 	// Ensure all participants (incl. self) are linked to the conversation.

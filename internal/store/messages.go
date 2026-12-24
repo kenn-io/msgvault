@@ -7727,23 +7727,40 @@ func (s *Store) ReplaceConversationParticipantsContext(ctx context.Context, conv
 	})
 }
 
-// MoveConversationParticipantContext gives everything that the participant with
-// the address fromEmail has in one conversation to another participant. It does
-// nothing if that participant is not a member.
-func (s *Store) MoveConversationParticipantContext(ctx context.Context, conversationID int64, fromEmail string, to int64) error {
+// ConversationPeopleContext lists everybody who is a member of a conversation,
+// or who wrote or reacted in it, with the shared name and address.
+func (s *Store) ConversationPeopleContext(ctx context.Context, conversationID int64) (map[int64]mime.Address, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, COALESCE(display_name, ''), COALESCE(email_address, '') FROM participants
+		WHERE id IN (SELECT participant_id FROM conversation_participants WHERE conversation_id = ?
+			UNION SELECT sender_id FROM messages WHERE conversation_id = ?
+			UNION SELECT participant_id FROM reactions WHERE message_id IN (SELECT id FROM messages WHERE conversation_id = ?))`,
+		conversationID, conversationID, conversationID)
+	if err != nil {
+		return nil, fmt.Errorf("list people of conversation: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	people := make(map[int64]mime.Address)
+	for rows.Next() {
+		var id int64
+		var person mime.Address
+		if err := rows.Scan(&id, &person.Name, &person.Email); err != nil {
+			return nil, fmt.Errorf("scan person of conversation: %w", err)
+		}
+		people[id] = person
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list people of conversation: %w", err)
+	}
+	return people, nil
+}
+
+// MoveConversationParticipantContext gives everything that one participant has in
+// a conversation to another.
+func (s *Store) MoveConversationParticipantContext(ctx context.Context, conversationID, from, to int64) error {
 	return s.withTxContext(ctx, func(tx *loggedTx) error {
 		q := boundQuerier{ctx: ctx, q: tx}
 		if err := s.requireSyncConversationSourceTx(q, conversationID); err != nil {
 			return err
-		}
-		var from int64
-		err := q.QueryRow(`SELECT p.id FROM participants p JOIN conversation_participants cp ON cp.participant_id = p.id
-			WHERE cp.conversation_id = ? AND p.email_address = ?`, conversationID, fromEmail).Scan(&from)
-		if errors.Is(err, sql.ErrNoRows) || err == nil && from == to {
-			return nil
-		}
-		if err != nil {
-			return fmt.Errorf("find conversation member: %w", err)
 		}
 		rows, err := tx.QueryContext(ctx, `SELECT participant_id, COALESCE(role, 'member') FROM conversation_participants WHERE conversation_id = ?`, conversationID)
 		if err != nil {
