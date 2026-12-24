@@ -113,7 +113,7 @@ func TestPeopleContactNotFoundReturnsToRefreshedDirectoryAndRejectsStaleResults(
 	model = sendMsg(t, model, peopleLoadedMessage(t, directory))
 	require.Len(model.peopleState.rows, 1)
 	assert.Equal(replacement.ID, model.peopleState.rows[0].ID)
-	assert.Contains(stripANSI(model.renderPeopleView()), "no longer available")
+	assert.Contains(tuitest.StripANSI(model.renderPeopleView()), "no longer available")
 	assert.Equal([]int64{contact.ID}, backend.contactRequests, "the missing contact is not reloaded in a loop")
 }
 
@@ -752,7 +752,7 @@ func TestPeopleSecondPaginationDriftPausesUntilExplicitRetry(t *testing.T) {
 		requestID: 9, presentationGeneration: 5,
 	})
 	require.Error(model.peopleState.err)
-	view := stripANSI(model.renderView())
+	view := tuitest.StripANSI(model.renderView())
 	assert.Contains(view, "Partial Person")
 	assert.Contains(view, "people directory changed")
 	assert.Contains(view, "r retry")

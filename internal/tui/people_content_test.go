@@ -166,13 +166,13 @@ func TestPeopleContactStatusUsesOnlyActiveContentTab(t *testing.T) {
 
 	model.peopleState.tab = peopleTabFiles
 	model.peopleState.filesErr = errors.New("active files failure")
-	view := stripANSI(model.renderPeopleView())
+	view := tuitest.StripANSI(model.renderPeopleView())
 	assert.Contains(view, "active files failure")
 	assert.NotContains(view, "old meetings failure")
 
 	model.peopleState.filesErr = nil
 	model.peopleState.filesLoading = true
-	view = stripANSI(model.renderPeopleView())
+	view = tuitest.StripANSI(model.renderPeopleView())
 	assert.Contains(view, "Loading received files")
 	assert.NotContains(view, "old meetings failure")
 
@@ -184,13 +184,13 @@ func TestPeopleContactStatusUsesOnlyActiveContentTab(t *testing.T) {
 
 	model.peopleState.tab = peopleTabActivity
 	model.peopleState.activityErr = errors.New("active activity failure")
-	view = stripANSI(model.renderPeopleView())
+	view = tuitest.StripANSI(model.renderPeopleView())
 	assert.Contains(view, "active activity failure")
 	assert.NotContains(view, "old meetings failure")
 
 	model.peopleState.activityErr = nil
 	model.peopleState.activityLoading = true
-	view = stripANSI(model.renderPeopleView())
+	view = tuitest.StripANSI(model.renderPeopleView())
 	assert.Contains(view, "Loading contact activity")
 	assert.NotContains(view, "old meetings failure")
 }
@@ -217,15 +217,15 @@ func TestPeopleContentDetailErrorsRetryTheSelectedItem(t *testing.T) {
 		model = sendMsg(t, model, tuitest.CommandMessage[peopleMeetingsLoadedMsg](t, cmd))
 		model, cmd = sendKey(t, model, keyEnter())
 		model = sendMsg(t, model, tuitest.CommandMessage[peopleMeetingLoadedMsg](t, cmd))
-		assert.Contains(stripANSI(model.renderPeopleView()), "meeting detail failed")
-		assert.Contains(stripANSI(model.renderPeopleView()), "r retry")
+		assert.Contains(tuitest.StripANSI(model.renderPeopleView()), "meeting detail failed")
+		assert.Contains(tuitest.StripANSI(model.renderPeopleView()), "r retry")
 
 		model, cmd = sendKey(t, model, key('r'))
 		retried := tuitest.CommandMessage[peopleMeetingLoadedMsg](t, cmd)
 		model = sendMsg(t, model, retried)
 		assert.Equal(peopleLevelMeetingDetail, model.peopleState.level)
 		assert.Equal(messageID, model.peopleState.selectedContentMessage)
-		assert.Contains(stripANSI(model.renderPeopleView()), "Recovered transcript")
+		assert.Contains(tuitest.StripANSI(model.renderPeopleView()), "Recovered transcript")
 		assert.Equal([]int64{messageID, messageID}, backend.detailRequests)
 	})
 
@@ -248,15 +248,15 @@ func TestPeopleContentDetailErrorsRetryTheSelectedItem(t *testing.T) {
 		model = sendMsg(t, model, tuitest.CommandMessage[peopleActivityLoadedMsg](t, cmd))
 		model, cmd = sendKey(t, model, keyEnter())
 		model = sendMsg(t, model, tuitest.CommandMessage[peopleActivityMessageLoadedMsg](t, cmd))
-		assert.Contains(stripANSI(model.renderPeopleView()), "activity detail failed")
-		assert.Contains(stripANSI(model.renderPeopleView()), "r retry")
+		assert.Contains(tuitest.StripANSI(model.renderPeopleView()), "activity detail failed")
+		assert.Contains(tuitest.StripANSI(model.renderPeopleView()), "r retry")
 
 		model, cmd = sendKey(t, model, key('r'))
 		retried := tuitest.CommandMessage[peopleActivityMessageLoadedMsg](t, cmd)
 		model = sendMsg(t, model, retried)
 		assert.Equal(peopleLevelActivityMessage, model.peopleState.level)
 		assert.Equal(messageID, model.peopleState.selectedContentMessage)
-		assert.Contains(stripANSI(model.renderPeopleView()), "Recovered message")
+		assert.Contains(tuitest.StripANSI(model.renderPeopleView()), "Recovered message")
 		assert.Equal([]int64{messageID, messageID}, backend.detailRequests)
 	})
 
@@ -294,8 +294,8 @@ func TestPeopleContentDetailErrorsRetryTheSelectedItem(t *testing.T) {
 		model = sendMsg(t, model, tuitest.CommandMessage[peopleFilesLoadedMsg](t, cmd))
 		model, cmd = sendKey(t, model, keyEnter())
 		model = sendMsg(t, model, tuitest.CommandMessage[peopleFileMessageLoadedMsg](t, cmd))
-		assert.Contains(stripANSI(model.renderPeopleView()), "file detail failed")
-		assert.Contains(stripANSI(model.renderPeopleView()), "r retry")
+		assert.Contains(tuitest.StripANSI(model.renderPeopleView()), "file detail failed")
+		assert.Contains(tuitest.StripANSI(model.renderPeopleView()), "r retry")
 
 		model, cmd = sendKey(t, model, key('r'))
 		retried := tuitest.CommandMessage[peopleFileMessageLoadedMsg](t, cmd)
@@ -334,8 +334,8 @@ func TestPeopleFileFailureDoesNotFollowCursorToAnotherFile(t *testing.T) {
 
 	model, cmd = sendKey(t, model, keyEnter())
 	model = sendMsg(t, model, tuitest.CommandMessage[peopleFileMessageLoadedMsg](t, cmd))
-	assert.Contains(stripANSI(model.renderPeopleView()), "file A failed")
-	assert.Contains(stripANSI(model.renderPeopleView()), "r retry")
+	assert.Contains(tuitest.StripANSI(model.renderPeopleView()), "file A failed")
+	assert.Contains(tuitest.StripANSI(model.renderPeopleView()), "r retry")
 
 	model, _ = sendKey(t, model, keyDown())
 	assert.Equal(1, model.peopleState.cursor)
@@ -343,7 +343,7 @@ func TestPeopleFileFailureDoesNotFollowCursorToAnotherFile(t *testing.T) {
 	assert.False(model.peopleState.fileOpenFailed)
 	assert.Zero(model.peopleState.selectedContentFile)
 	assert.Zero(model.peopleState.selectedContentMessage)
-	view := stripANSI(model.renderPeopleView())
+	view := tuitest.StripANSI(model.renderPeopleView())
 	assert.NotContains(view, "file A failed")
 	assert.NotContains(view, "r retry")
 
@@ -411,7 +411,7 @@ func TestPeopleMeetingsUseExactParticipantAndExistingTranscriptReader(t *testing
 
 	assert.Equal([]int64{802}, backend.detailRequests)
 	assert.Equal(peopleLevelMeetingDetail, model.peopleState.level)
-	assert.Contains(stripANSI(model.renderPeopleView()), "needle in transcript")
+	assert.Contains(tuitest.StripANSI(model.renderPeopleView()), "needle in transcript")
 
 	model, _ = sendKey(t, model, key('/'))
 	assert.True(model.meetingState.detailSearchActive)
@@ -713,8 +713,8 @@ func TestPeoplePromotionSettlesPendingFileExport(t *testing.T) {
 	assert.False(model.loading)
 	assert.False(model.peopleState.fileOpening)
 	require.Len(model.peopleState.files, 1)
-	assert.Contains(stripANSI(model.renderPeopleView()), "promotion.txt")
-	assert.NotContains(stripANSI(model.renderPeopleView()), "Loading received files")
+	assert.Contains(tuitest.StripANSI(model.renderPeopleView()), "promotion.txt")
+	assert.NotContains(tuitest.StripANSI(model.renderPeopleView()), "Loading received files")
 	assert.Equal([]int64{contact.ID}, backend.promoteRequests)
 	assert.Equal([]int64{51}, backend.attributeRequests)
 
@@ -789,7 +789,7 @@ func TestPeopleMeetingDetailPreservesStandaloneMeetingReader(t *testing.T) {
 	assert.Equal("standalone needle", model.meetingState.detailSearchQuery)
 	assert.Equal("standalone needle", model.meetingState.detailSearchInput.Value())
 	assert.Equal([]int{4}, model.meetingState.detailSearchMatches)
-	assert.Contains(stripANSI(model.renderMeetingView()), "Standalone transcript")
+	assert.Contains(tuitest.StripANSI(model.renderMeetingView()), "Standalone transcript")
 
 	reentered, _, handled := model.handleGlobalKeys(key('m'))
 	require.True(handled)
@@ -830,7 +830,7 @@ func TestPeopleContentTabsAdvertiseImplementedNavigation(t *testing.T) {
 		case peopleTabOverview, peopleTabAttributes, peopleTabInboxes, peopleTabCount:
 		}
 
-		wide := stripANSI(model.peopleFooterView())
+		wide := tuitest.StripANSI(model.peopleFooterView())
 		assert.Contains(wide, helpLabelVertical)
 		assert.Contains(wide, "PgUp/PgDn")
 		assert.Contains(wide, helpLabelEnter)
@@ -838,7 +838,7 @@ func TestPeopleContentTabsAdvertiseImplementedNavigation(t *testing.T) {
 		assert.Contains(wide, "Tab")
 
 		model.width = 44
-		narrow := stripANSI(model.peopleFooterView())
+		narrow := tuitest.StripANSI(model.peopleFooterView())
 		assert.Contains(narrow, helpLabelVertical)
 		assert.Contains(narrow, "Pg")
 		assert.Contains(narrow, helpLabelEnter)
@@ -1367,7 +1367,7 @@ func TestPeopleActivitySelectionRemainsVisibleAtConstrainedHeight(t *testing.T) 
 	model, _ = sendKey(t, model, key('G'))
 
 	assert.Equal(t, 7, model.peopleState.cursor)
-	view := stripANSI(model.renderPeopleView())
+	view := tuitest.StripANSI(model.renderPeopleView())
 	assert.Regexp(t, `(?m)^.*▶ ● .*Activity 7`, view)
 }
 

@@ -51,7 +51,7 @@ func TestCollectionScopeSelectorReproduction(t *testing.T) {
 	model = sendMsg(t, model, scopesMsg)
 	model.openAccountSelector()
 
-	modal := stripANSI(model.renderAccountSelectorModal())
+	modal := tuitest.StripANSI(model.renderAccountSelectorModal())
 	assertions.Contains(modal, "Work")
 
 	model, _ = sendKey(t, model, keyDown())

@@ -20,6 +20,7 @@ import (
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/tui/actions"
+	"go.kenn.io/msgvault/internal/tui/render"
 	"go.kenn.io/msgvault/internal/update"
 	"go.kenn.io/msgvault/internal/vector"
 )
@@ -424,8 +425,8 @@ type Model struct {
 	remoteDaemon    bool
 
 	// Terminal-dependent styles
-	styles        tuiStyles
-	markdownCache *markdownCache
+	styles        render.Styles
+	markdownCache *render.MarkdownCache
 
 	// Update notification
 	updateAvailable  string // Latest version if update available
@@ -630,8 +631,8 @@ func New(engine query.Engine, opts Options) Model {
 		pageSize:      20,
 		loading:       true,
 		spinnerActive: true,
-		styles:        newStyles(false),
-		markdownCache: newMarkdownCache(false, noColorRequested()),
+		styles:        render.NewStyles(false),
+		markdownCache: render.NewMarkdownCache(false, render.NoColorRequested()),
 		searchInput:   ti,
 		searchMode:    actions.SearchModeFast,
 	}
@@ -1490,8 +1491,8 @@ func (m Model) Update(msg tea.Msg) (result tea.Model, command tea.Cmd) {
 	case tea.KeyPressMsg:
 		return m.handleKeyPress(msg)
 	case tea.BackgroundColorMsg:
-		m.styles = newStyles(msg.IsDark())
-		m.markdownCache.setDark(msg.IsDark())
+		m.styles = render.NewStyles(msg.IsDark())
+		m.markdownCache.SetDark(msg.IsDark())
 		return m, nil
 	case tea.WindowSizeMsg:
 		return m.handleWindowSize(msg)

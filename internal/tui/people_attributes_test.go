@@ -191,7 +191,7 @@ func TestPeoplePromotionIsExplicitAndKeepsContactTab(t *testing.T) {
 	assert.Empty(backend.promoteRequests)
 	assert.Equal(peopleOverlayNone, model.peopleState.form.overlay)
 	assert.Contains(model.peopleState.attributesNotice, "p")
-	assert.Contains(stripANSI(model.renderView()), "Press p")
+	assert.Contains(tuitest.StripANSI(model.renderView()), "Press p")
 
 	model, cmd = sendKey(t, model, keyEnter())
 	assert.Nil(cmd)
@@ -333,7 +333,7 @@ func TestPeopleNewFieldFormContainsOnlyUserFacingFields(t *testing.T) {
 	assert.Equal(peopleFieldFocusName, model.peopleState.form.fieldFocus)
 	assert.True(model.peopleState.form.nameInput.Focused())
 
-	view := stripANSI(model.renderView())
+	view := tuitest.StripANSI(model.renderView())
 	assert.Contains(view, "Name")
 	assert.Contains(view, "Type")
 	assert.Contains(view, "Cardinality")
@@ -384,7 +384,7 @@ func TestPeopleNewFieldSelectsEverySupportedTypeAndCardinality(t *testing.T) {
 			model, _ = sendKey(t, model, keyRight())
 		}
 		assert.Equal(want.kind, model.peopleState.form.fieldKind())
-		assert.Contains(stripANSI(model.renderView()), "Type: ‹ "+want.label+" ›")
+		assert.Contains(tuitest.StripANSI(model.renderView()), "Type: ‹ "+want.label+" ›")
 	}
 	model, _ = sendKey(t, model, keyRight())
 	assert.Equal(peoplebrowser.FieldKindText, model.peopleState.form.fieldKind(),
@@ -597,7 +597,7 @@ func TestPeopleAttributeUnsupportedDefinitionStaysReadOnly(t *testing.T) {
 	assert.Nil(cmd)
 	assert.Equal(peopleOverlayNone, model.peopleState.form.overlay)
 	assert.Contains(model.peopleState.attributesNotice, "read-only")
-	assert.Contains(stripANSI(model.renderView()), "read-only")
+	assert.Contains(tuitest.StripANSI(model.renderView()), "read-only")
 }
 
 func TestPeopleAttributeEditUsesCASAndReloadsWithoutDirectMutation(t *testing.T) {
@@ -691,9 +691,9 @@ func TestPeopleAttributeStaleConflictKeepsDraftAndRequiresResubmit(t *testing.T)
 	assert.True(model.peopleState.form.staleReloadPending)
 	assert.Empty(model.peopleState.form.serverValue)
 	assert.Contains(model.peopleState.form.notice, "changed")
-	assert.Contains(stripANSI(model.renderView()), "new draft")
-	assert.NotContains(stripANSI(model.renderView()), "old server value")
-	assert.NotContains(stripANSI(model.renderView()), "Server:")
+	assert.Contains(tuitest.StripANSI(model.renderView()), "new draft")
+	assert.NotContains(tuitest.StripANSI(model.renderView()), "old server value")
+	assert.NotContains(tuitest.StripANSI(model.renderView()), "Server:")
 	assert.Len(backend.setRequests, 1)
 	requestID := model.peopleState.requestID
 
@@ -708,8 +708,8 @@ func TestPeopleAttributeStaleConflictKeepsDraftAndRequiresResubmit(t *testing.T)
 	assert.Equal("current server value", model.peopleState.form.serverValue)
 	assert.Equal(int64(43), model.peopleState.form.expectedValueID)
 	assert.False(model.peopleState.form.staleReloadPending)
-	assert.Contains(stripANSI(model.renderView()), "Server: current server value")
-	assert.Contains(stripANSI(model.renderView()), "Draft:  new draft")
+	assert.Contains(tuitest.StripANSI(model.renderView()), "Server: current server value")
+	assert.Contains(tuitest.StripANSI(model.renderView()), "Draft:  new draft")
 	assert.Len(backend.setRequests, 1, "reload must not resubmit the preserved draft")
 
 	model, secondSubmit := sendKey(t, model, keyEnter())
@@ -749,7 +749,7 @@ func TestPeopleAttributeStaleConflictRendersEmptyServerValue(t *testing.T) {
 	loaded := tuitest.CommandMessage[peopleAttributesLoadedMsg](t, reload)
 	model = sendMsg(t, model, loaded)
 
-	view := stripANSI(model.peopleAttributeValueFormView())
+	view := tuitest.StripANSI(model.peopleAttributeValueFormView())
 	assert.Contains(t, view, "Server: \nDraft:  preserved draft")
 	assert.Equal(t, "preserved draft", model.peopleState.form.draft)
 	assert.False(t, model.peopleState.form.staleReloadPending)
@@ -867,7 +867,7 @@ func TestPeopleLongTextEditorAcceptsNewlinesAndUsesControlSToSave(t *testing.T) 
 	_ = tuitest.CommandMessage[peopleAttributeSetMsg](t, save)
 	require.Len(backend.setRequests, 1)
 	assert.Equal("line1\nline2", *backend.setRequests[0].Value.Text)
-	assert.Contains(stripANSI(model.peopleAttributeValueFormView()), "Ctrl+S saves")
+	assert.Contains(tuitest.StripANSI(model.peopleAttributeValueFormView()), "Ctrl+S saves")
 }
 
 func TestPeopleLongTextEditPreservesMultilineDraftAcrossStaleReload(t *testing.T) {

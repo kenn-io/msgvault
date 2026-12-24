@@ -62,7 +62,7 @@ func TestTextTimelineOpensMessageDetail(t *testing.T) {
 	model = sendMsg(t, model, cmd())
 	assert.Equal([]int64{42}, *requested)
 	assert.NotEqual(textLevelTimeline, model.textState.level)
-	view := stripANSI(model.renderTextView())
+	view := tuitest.StripANSI(model.renderTextView())
 	assert.Contains(view, "distinct full body needle")
 	assert.NotContains(view, "short preview")
 
@@ -265,7 +265,7 @@ func TestGlobalTextSearchReverseKeepsHits(t *testing.T) {
 	assert.True(model.textState.globalSearchTimeline)
 	assert.False(model.loading)
 	assert.Zero(model.textState.cursor)
-	view := stripANSI(model.renderTextView())
+	view := tuitest.StripANSI(model.renderTextView())
 	assert.Contains(view, "Itinerary older")
 	assert.Contains(view, "Itinerary newer")
 	assert.Contains(model.textBreadcrumb(), "oldest first")
@@ -343,7 +343,7 @@ func TestGlobalTextSearchShowsConversationTitles(t *testing.T) {
 	require.True(model.textState.globalSearchTimeline)
 	require.Len(model.textState.messages, 5)
 
-	view := stripANSI(model.renderTextView())
+	view := tuitest.StripANSI(model.renderTextView())
 	assert.Contains(lineContaining(t, view, "Ana"), "Ana · Garden club")
 	assert.Contains(lineContaining(t, view, "Ben"), "Ben · School council")
 	assert.Contains(view, "Budget vote 0")
@@ -377,7 +377,7 @@ func TestConversationTimelineSenderLineOmitsConversationTitle(t *testing.T) {
 	model.textState.cursor = 0
 	model.textState.scrollOffset = 0
 
-	view := stripANSI(model.renderTextView())
+	view := tuitest.StripANSI(model.renderTextView())
 	sender := lineContaining(t, view, "Ana")
 	assert.NotContains(sender, "Garden club")
 	assert.Contains(sender, "2026-08-20 12:30")

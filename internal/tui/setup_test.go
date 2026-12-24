@@ -3,7 +3,6 @@ package tui
 import (
 	"context"
 	"fmt"
-	"regexp"
 	"strings"
 	"testing"
 
@@ -15,21 +14,6 @@ import (
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/tui/actions"
 )
-
-// ansiStart is the escape sequence prefix found in styled terminal output.
-const ansiStart = "\x1b["
-
-// forceColorProfile is kept for tests that need styled output. Lip Gloss v2
-// no longer uses a global color profile; rendered content is deterministic.
-func forceColorProfile(t *testing.T) {
-	t.Helper()
-}
-
-var ansiPattern = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
-
-func stripANSI(s string) string {
-	return ansiPattern.ReplaceAllString(s, "")
-}
 
 // MockConfig holds configuration for creating a mock engine in tests.
 // Using a struct instead of positional arguments makes tests more readable

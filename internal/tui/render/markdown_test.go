@@ -1,4 +1,4 @@
-package tui
+package render
 
 import (
 	"strings"
@@ -7,15 +7,8 @@ import (
 	xansi "github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/tui/tuitest"
 )
-
-func plainMarkdownLines(lines []string) []string {
-	plain := make([]string, len(lines))
-	for i, line := range lines {
-		plain[i] = strings.TrimSpace(stripANSI(line))
-	}
-	return plain
-}
 
 func TestRenderMarkdownLinesFormatsStructuredMeetingNotes(t *testing.T) {
 	assert := assert.New(t)
@@ -23,7 +16,7 @@ func TestRenderMarkdownLinesFormatsStructuredMeetingNotes(t *testing.T) {
 		"### Decisions\n\n- Keep **one archive**\n- Ship `today`\n\nTranscript:\n[00:00] Speaker A: Hello",
 		80, true, true,
 	)
-	plain := plainMarkdownLines(lines)
+	plain := tuitest.PlainMarkdownLines(lines)
 	joined := strings.Join(plain, "\n")
 
 	assert.Contains(plain, "### Decisions")
@@ -45,7 +38,7 @@ func TestRenderMarkdownLinesPreservesPlainTranscriptLines(t *testing.T) {
 		"[00:00] Speaker A: First line\n[00:05] Speaker B: Second line\n[00:09] Speaker A: Third line",
 		80, true, true,
 	)
-	plain := plainMarkdownLines(lines)
+	plain := tuitest.PlainMarkdownLines(lines)
 
 	assert.Contains(t, plain, "[00:00] Speaker A: First line")
 	assert.Contains(t, plain, "[00:05] Speaker B: Second line")
@@ -110,7 +103,7 @@ func TestRenderMarkdownLinesRejectsSourceProvidedSGR(t *testing.T) {
 	lines := renderMarkdownLines("before \x1b[31mINJECTED\x1b[0m after", 80, true, false)
 	joined := strings.Join(lines, "\n")
 
-	assert.Contains(t, stripANSI(joined), "before INJECTED after")
+	assert.Contains(t, tuitest.StripANSI(joined), "before INJECTED after")
 	assert.NotContains(t, joined, "\x1b[31mINJECTED")
 }
 
@@ -122,8 +115,8 @@ func TestRenderMarkdownLinesRejectsEntityEncodedInterleavedTerminalCommand(t *te
 	)
 	joined := strings.Join(lines, "\n")
 
-	assert.Contains(stripANSI(joined), "before")
-	assert.Contains(stripANSI(joined), "after")
+	assert.Contains(tuitest.StripANSI(joined), "before")
+	assert.Contains(tuitest.StripANSI(joined), "after")
 	assert.NotContains(joined, "\x1b[2J")
 	assert.NotContains(markdownAllSGR.ReplaceAllString(joined, ""), "\x1b")
 	for _, r := range joined {
@@ -135,18 +128,18 @@ func TestRenderMarkdownLinesRejectsEntityEncodedInterleavedTerminalCommand(t *te
 func TestMeetingMarkdownCacheInvalidatesOnContentAndWidth(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	cache := newMarkdownCache(true, true)
-	first := cache.meetingLinesFor(1, "# First", 80)
-	same := cache.meetingLinesFor(1, "# First", 80)
+	cache := NewMarkdownCache(true, true)
+	first := cache.MeetingLinesFor(1, "# First", 80)
+	same := cache.MeetingLinesFor(1, "# First", 80)
 	require.NotEmpty(first)
 	require.NotEmpty(same)
 	assert.Same(&first[0], &same[0])
 
-	changedText := cache.meetingLinesFor(1, "# Second", 80)
+	changedText := cache.MeetingLinesFor(1, "# Second", 80)
 	require.NotEmpty(changedText)
 	assert.NotSame(&first[0], &changedText[0])
 
-	changedWidth := cache.meetingLinesFor(1, "# Second", 40)
+	changedWidth := cache.MeetingLinesFor(1, "# Second", 40)
 	require.NotEmpty(changedWidth)
 	assert.NotSame(&changedText[0], &changedWidth[0])
 }

@@ -13,6 +13,7 @@ import (
 	"go.kenn.io/msgvault/internal/query/querytest"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/tui/actions"
+	"go.kenn.io/msgvault/internal/tui/render"
 	"go.kenn.io/msgvault/internal/tui/tuitest"
 )
 
@@ -141,9 +142,9 @@ func TestPlaudMeetingSourceIsSelectableAndLabeled(t *testing.T) {
 
 	assert.Equal([]query.AccountInfo{account}, model.selectableAccounts())
 	assert.Equal("Plaud", model.meetingSourceLabel(account.ID))
-	assert.NotContains(stripANSI(model.renderView()), "No meeting sources configured")
+	assert.NotContains(tuitest.StripANSI(model.renderView()), "No meeting sources configured")
 	model.openAccountSelector()
-	assert.Contains(stripANSI(model.renderAccountSelectorModal()), "personal")
+	assert.Contains(tuitest.StripANSI(model.renderAccountSelectorModal()), "personal")
 }
 
 func TestMeetingAccountSelectorUsesMeetingSources(t *testing.T) {
@@ -160,7 +161,7 @@ func TestMeetingAccountSelectorUsesMeetingSources(t *testing.T) {
 	model.openAccountSelector()
 
 	assert.Equal(2, model.modalCursor, "selected meeting source follows All Sources")
-	view := stripANSI(model.renderAccountSelectorModal())
+	view := tuitest.StripANSI(model.renderAccountSelectorModal())
 	assert.Contains(view, "Select Source")
 	assert.Contains(view, "All Sources")
 	assert.Contains(view, "work-notes")
@@ -1333,7 +1334,7 @@ func TestMeetingDetailResizeClampsScrollAndRecomputesFindMatches(t *testing.T) {
 	model.meetingState.detailScroll = 1000
 
 	resized := resizeModel(t, model, 28, 12)
-	lines := plainMarkdownLines(resized.meetingDetailLines())
+	lines := tuitest.PlainMarkdownLines(resized.meetingDetailLines())
 	expectedMatches := make([]int, 0, 1)
 	for index, line := range lines {
 		if strings.Contains(strings.ToLower(line), "needle") {
@@ -1348,7 +1349,7 @@ func TestMeetingDetailResizeClampsScrollAndRecomputesFindMatches(t *testing.T) {
 }
 
 func TestMeetingDetailFindIgnoresMarkdownANSISequences(t *testing.T) {
-	forceColorProfile(t)
+	tuitest.ForceColorProfile(t)
 	model := NewBuilder().WithSize(80, 12).Build()
 	model.mode = modeMeetings
 	model.meetingState.level = meetingLevelDetail
@@ -1356,7 +1357,7 @@ func TestMeetingDetailFindIgnoresMarkdownANSISequences(t *testing.T) {
 		Subject:  "Planning",
 		BodyText: "alpha\n\nbeta",
 	}
-	model.markdownCache = newMarkdownCache(true, false)
+	model.markdownCache = render.NewMarkdownCache(true, false)
 	model.meetingState.detailSearchQuery = "38"
 
 	model.findMeetingDetailMatches()
@@ -1412,5 +1413,5 @@ func TestOmiMeetingAccounts(t *testing.T) {
 	assert.Equal("Omi", model.meetingSourceLabel(11))
 	sourceID := int64(11)
 	model.meetingState.sourceID = &sourceID
-	assert.Contains(stripANSI(model.meetingHeaderView()), "[Meetings] - Omi")
+	assert.Contains(tuitest.StripANSI(model.meetingHeaderView()), "[Meetings] - Omi")
 }

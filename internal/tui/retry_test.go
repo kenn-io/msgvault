@@ -50,7 +50,7 @@ func TestErrorBoxRetryReloadsAFailedList(t *testing.T) {
 		model = sendMsg(t, model, msg)
 	}
 	require.Equal(modalError, model.modal)
-	assert.Contains(stripANSI(model.renderErrorModal()), "[r] Retry")
+	assert.Contains(tuitest.StripANSI(model.renderErrorModal()), "[r] Retry")
 
 	dismissed, cmd := sendKey(t, model, keyEnter())
 	assert.Nil(cmd, "other keys dismiss without retrying")
@@ -84,7 +84,7 @@ func TestStagingFailureKeepsTheBatchForRetry(t *testing.T) {
 
 	model, _ = sendKey(t, model, key('y'))
 	require.Equal(modalDeleteResult, model.modal)
-	assert.Contains(stripANSI(model.renderDeleteResultModal()), "[r] Retry")
+	assert.Contains(tuitest.StripANSI(model.renderDeleteResultModal()), "[r] Retry")
 
 	saver.Err = nil
 	model, _ = sendKey(t, model, key('r'))
@@ -92,7 +92,7 @@ func TestStagingFailureKeepsTheBatchForRetry(t *testing.T) {
 	assert.Same(manifest, saver.Manifest)
 	assert.Nil(model.pendingManifest)
 	assert.Contains(model.modalResult, "Staged 1 messages")
-	assert.NotContains(stripANSI(model.renderDeleteResultModal()), "[r] Retry")
+	assert.NotContains(tuitest.StripANSI(model.renderDeleteResultModal()), "[r] Retry")
 }
 
 func TestPeopleBriefCommandFailureRetriesWithR(t *testing.T) {
@@ -265,7 +265,7 @@ func TestNotesSaveFailureWrapsInsideTheTerminal(t *testing.T) {
 				require.Contains(t, model.peopleState.form.notice, tc.key+" to retry.")
 			}
 
-			view := stripANSI(model.View().Content)
+			view := tuitest.StripANSI(model.View().Content)
 			assert.Contains(t, view, "retry.")
 			for line := range strings.SplitSeq(view, "\n") {
 				assert.LessOrEqual(t, lipgloss.Width(line), 80)
@@ -428,10 +428,10 @@ func TestDeletionPreparationRetry(t *testing.T) {
 			}
 			require.Equal(modalDeleteResult, model.modal)
 			if tc.refused {
-				assert.NotContains(stripANSI(model.renderDeleteResultModal()), "[r] Retry")
+				assert.NotContains(tuitest.StripANSI(model.renderDeleteResultModal()), "[r] Retry")
 				return
 			}
-			assert.Contains(stripANSI(model.renderDeleteResultModal()), "[r] Retry")
+			assert.Contains(tuitest.StripANSI(model.renderDeleteResultModal()), "[r] Retry")
 
 			model, cmd := sendKey(t, model, key('r'))
 			if tc.allMatches {
@@ -457,7 +457,7 @@ func TestErrorModalWrapsItsMessageInsideTheTerminal(t *testing.T) {
 		"narrow the query and retry"
 	model.modalRetry = func(*Model) tea.Cmd { return nil }
 
-	box := stripANSI(model.overlayModal(strings.Repeat("\n", 27)))
+	box := tuitest.StripANSI(model.overlayModal(strings.Repeat("\n", 27)))
 	var text strings.Builder
 	for line := range strings.SplitSeq(box, "\n") {
 		assert.LessOrEqual(t, lipgloss.Width(line), 80, line)
