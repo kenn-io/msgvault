@@ -31,15 +31,16 @@ var tokenRe = regexp.MustCompile(`<([^<>]+)>`)
 
 // MentionedUserIDs returns the user IDs mentioned in the message text and
 // in the mrkdwn attachment/block text rendered into its body (deduped, in
-// first-appearance order).
+// first-appearance order), excluding forwards under user comments.
 func (m *Message) MentionedUserIDs() []string {
 	sources := []string{m.Text}
 	noName := func(string) string { return "" }
-	text := strings.TrimSpace(renderText(m.Text, noName))
-	for _, src := range payloadSources(m, text) {
-		// Slack shows <@U123> in plain_text literally, so it mentions no one.
-		if src.Type == "mrkdwn" {
-			sources = append(sources, src.Text)
+	if m.rendersPayload(strings.TrimSpace(renderText(m.Text, noName))) {
+		for _, src := range payloadSources(m) {
+			// Slack shows <@U123> in plain_text literally, so it mentions no one.
+			if src.Type == "mrkdwn" {
+				sources = append(sources, src.Text)
+			}
 		}
 	}
 	var ids []string
@@ -53,6 +54,13 @@ func (m *Message) MentionedUserIDs() []string {
 		}
 	}
 	return ids
+}
+
+// rendersPayload reports whether the message body includes attachment and
+// block text: always for bots, and for anyone whose rendered, trimmed message
+// text is empty.
+func (m *Message) rendersPayload(text string) bool {
+	return m.BotID != "" || text == ""
 }
 
 // renderText converts raw Slack mrkdwn to plain text for FTS and display:
@@ -110,9 +118,9 @@ func placeholderBody(m *Message) string {
 // payloadText extracts searchable text from legacy attachments and Block Kit
 // blocks — where bots and integrations often carry their entire content
 // while the message text stays empty. Skip details already in the summary.
-func payloadText(m *Message, text string, lookupName func(string) string) string {
+func payloadText(m *Message, lookupName func(string) string) string {
 	var parts []string
-	for _, src := range payloadSources(m, text) {
+	for _, src := range payloadSources(m) {
 		var s string
 		if src.Type == "plain_text" {
 			s = unescapeEntities(src.Text) // <…> is literal here, not a token
@@ -208,8 +216,9 @@ func dateText(e *BlockElement) string {
 // rendered text. With a user comment, keep only forwards so link previews
 // and top-level blocks stay out of the body and mention list.
 // A plain-text separator starts each nonempty forward under a user's comment.
-func payloadSources(m *Message, text string) []payloadSource {
-	full := m.BotID != "" || text == ""
+func payloadSources(m *Message) []payloadSource {
+	noName := func(string) string { return "" }
+	full := m.rendersPayload(strings.TrimSpace(renderText(m.Text, noName)))
 	var src []payloadSource
 	for i := range m.Attachments {
 		a := &m.Attachments[i]
@@ -381,7 +390,7 @@ func containsWords(text, phrase string) bool {
 // in the payload is not repeated.
 func mapMessage(m *Message, channelID string, conversationID, storeSourceID int64, isFromMe bool, lookupName func(string) string) (store.Message, string) {
 	text := strings.TrimSpace(renderText(m.Text, lookupName))
-	if extra := payloadText(m, text, lookupName); extra != "" {
+	if extra := payloadText(m, lookupName); extra != "" {
 		if text == "" || m.BotID != "" && strings.Contains("\n"+extra+"\n", "\n"+text+"\n") {
 			text = extra
 		} else {
