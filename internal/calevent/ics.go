@@ -80,7 +80,7 @@ func DecodeICS(raw, metadata []byte, calendarZone string) (Event, bool, error) {
 		return Event{}, false, nil
 	}
 	// A MIME-only cancellation can omit both METHOD and DTSTART in retained raw.
-	components, err := parseICS(raw, raw, "", calendarZone, meta.Status == "cancelled")
+	components, err := parseICS(raw, "", calendarZone, meta.Status == "cancelled")
 	if err != nil {
 		return Event{}, false, err
 	}
@@ -123,15 +123,10 @@ func encodeICSEvent(cal *ical.Calendar, zones []*ical.Component, event *ical.Com
 // byte for byte; each event of a larger file keeps its own VEVENT and the
 // shared calendar lines. An unsupported zone rejects the calendar.
 func ParseICS(raw []byte, method, calendarZone string) ([]ICSComponent, error) {
-	return ParseICSText(raw, raw, method, calendarZone)
+	return parseICS(raw, method, calendarZone, false)
 }
 
-// ParseICSText parses MIME-decoded text while retaining the original single-event file.
-func ParseICSText(raw, text []byte, method, calendarZone string) ([]ICSComponent, error) {
-	return parseICS(raw, text, method, calendarZone, false)
-}
-
-func parseICS(raw, text []byte, method, calendarZone string, retainedCancellation bool) (out []ICSComponent, err error) {
+func parseICS(raw []byte, method, calendarZone string, retainedCancellation bool) (out []ICSComponent, err error) {
 	defer func() {
 		if recover() != nil {
 			out = nil
@@ -141,6 +136,7 @@ func parseICS(raw, text []byte, method, calendarZone string, retainedCancellatio
 	// RFC 5545 requires UTF-8, but some producers write another charset
 	// without declaring it. Convert it as email text is; the caller still
 	// retains the original bytes.
+	text := raw
 	if !utf8.Valid(text) {
 		decoded, name := textutil.DecodeDeclared(text, "", false)
 		if name == "" {

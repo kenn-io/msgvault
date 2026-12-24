@@ -74,7 +74,6 @@ type Message struct {
 
 // CalendarPart is decoded calendar evidence from a physical MIME part.
 type CalendarPart struct {
-	Text    []byte // Decoded invite for parsing; Content is retained for the event.
 	Content []byte
 	Method  string
 }
@@ -940,14 +939,11 @@ func calendarParts(root *enmime.Part, calendars map[*enmime.Part][]byte) []Calen
 		}
 		if isCalendarPart(part) {
 			_, params, _, _ := parseMediaTypeLenient(part.Header.Get("Content-Type"))
-			content := part.Content
-			text := calendars[part]
-			if text == nil {
-				text = content
-			} else if strings.EqualFold(part.ContentType, "text/calendar") {
-				content = text
+			content := calendars[part]
+			if content == nil {
+				content = part.Content
 			}
-			out = append(out, CalendarPart{Content: content, Text: text, Method: strings.ToUpper(params["method"])})
+			out = append(out, CalendarPart{Content: content, Method: strings.ToUpper(params["method"])})
 		}
 		for child := part.FirstChild; child != nil; child = child.NextSibling {
 			walk(child)

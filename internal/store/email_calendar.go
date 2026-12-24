@@ -197,7 +197,7 @@ func prepareEmailCalendarParts(ctx context.Context, parts []mime.CalendarPart) (
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
 		}
-		items, err := prepareICalendarIn(part.Content, part.Text, part.Method, "", true)
+		items, err := prepareICalendar(part.Content, part.Method, true)
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, nil, ctx.Err()

@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/calevent"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/search"
 )
@@ -808,7 +810,7 @@ func TestEmailedSeriesMakeRoomForMovedOccurrence(t *testing.T) {
 }
 
 func TestEmailCalendarDeclaredCharset(t *testing.T) {
-	calendar := emailCalendarDocument("DTSTART:20270302T120000Z\r\nSUMMARY:\xbf\xe0\xd8\xd2\xd5\xe2")
+	calendar := emailCalendarDocument("DTSTART:20270302T120000Z\r\nSUMMARY:\xbf\xe0\xd8\xd2\xd5\xe2\r\nATTENDEE;CN=\xbf\xe0\xd8\xd2\xd5\xe2:mailto:guest@example.com")
 	for _, tc := range []struct{ kind, disposition string }{
 		{"text/calendar", ""},
 		{"text/calendar", "attachment"},
@@ -832,11 +834,14 @@ func TestEmailCalendarDeclaredCharset(t *testing.T) {
 			require.Empty(t, diagnostics)
 			require.Len(t, items, 1)
 			assert.Equal(t, "Привет", items[0].component.Summary)
-			if tc.kind != "text/calendar" {
-				assert.Equal(t, calendar, items[0].Raw())
-			} else {
-				assert.Contains(t, string(items[0].Raw()), "SUMMARY:Привет")
-			}
+			meta, err := json.Marshal(items[0].meta)
+			require.NoError(t, err)
+			event, ok, err := calevent.DecodeICS(items[0].Raw(), meta, "")
+			require.NoError(t, err)
+			require.True(t, ok)
+			require.NotEmpty(t, event.Attendees)
+			assert.Equal(t, "Привет", event.Attendees[0].DisplayName)
+			assert.Equal(t, strings.ReplaceAll(string(calendar), "\xbf\xe0\xd8\xd2\xd5\xe2", "Привет"), string(items[0].Raw()))
 		})
 	}
 }
