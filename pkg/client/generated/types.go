@@ -9175,13 +9175,14 @@ type MessageDetail struct {
 	SenderClassBasis *MessageDetailSenderClassBasis `json:"sender_class_basis,omitempty"`
 
 	// SenderRelationship Exact-mailbox relationship to the archive owner, independent of authentication. Omitted when evidence is unavailable.
-	SenderRelationship *MessageDetailSenderRelationship `json:"sender_relationship,omitempty"`
-	SentAt             string                           `json:"sent_at" validate:"required"`
-	SizeBytes          int64                            `json:"size_bytes"`
-	Snippet            string                           `json:"snippet" validate:"required"`
-	SourceID           *int64                           `json:"source_id,omitempty"`
-	SourceMessageID    *string                          `json:"source_message_id,omitzero"`
-	Subject            string                           `json:"subject" validate:"required"`
+	SenderRelationship   *MessageDetailSenderRelationship `json:"sender_relationship,omitempty"`
+	SentAt               string                           `json:"sent_at" validate:"required"`
+	SizeBytes            int64                            `json:"size_bytes"`
+	Snippet              string                           `json:"snippet" validate:"required"`
+	SourceConversationID *string                          `json:"source_conversation_id,omitzero"`
+	SourceID             *int64                           `json:"source_id,omitempty"`
+	SourceMessageID      *string                          `json:"source_message_id,omitzero"`
+	Subject              string                           `json:"subject" validate:"required"`
 
 	// TabTitle Title suitable for a browser tab; empty when unavailable.
 	TabTitle string   `json:"tab_title" validate:"omitempty"`

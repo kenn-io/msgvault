@@ -57,6 +57,7 @@ export interface MessageDetail {
   sent_at: string;
   size_bytes: number;
   snippet: string;
+  source_conversation_id?: string;
   source_id?: number;
   source_message_id?: string;
   subject: string;

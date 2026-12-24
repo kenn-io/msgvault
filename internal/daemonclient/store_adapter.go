@@ -123,11 +123,12 @@ func generatedDetailToAPIMessage(m *generated.MessageDetail) *store.APIMessage {
 		}
 	}
 	msg := &store.APIMessage{
-		ReplyToMessageID:  m.ReplyToMessageID,
-		RelatedMessageID:  m.RelatedMessageID,
-		ImportedRecords:   importedRecordsFromGenerated(m.ImportedRecords),
-		LinkedMessageIDs:  m.LinkedMessageIds,
-		ConversationTitle: stringValue(m.ConversationTitle),
+		ReplyToMessageID:     m.ReplyToMessageID,
+		RelatedMessageID:     m.RelatedMessageID,
+		ImportedRecords:      importedRecordsFromGenerated(m.ImportedRecords),
+		LinkedMessageIDs:     m.LinkedMessageIds,
+		SourceConversationID: stringValue(m.SourceConversationID),
+		ConversationTitle:    stringValue(m.ConversationTitle),
 
 		ID:                m.ID,
 		IsFromMe:          boolValue(m.IsFromMe),

@@ -357,12 +357,8 @@ func cliHybridSearchResultFromGenerated(item generated.HybridSearchItem) (CLIHyb
 			}
 		}
 	}
-	if out.FromEmail == "" {
-		out.FromEmail = item.From
-	}
-	if out.Message.FromEmail == "" {
-		out.Message.FromEmail = item.From
-	}
+	out.FromEmail = senderEmail(out.FromEmail, out.Message.FromName, item.From)
+	out.Message.FromEmail = out.FromEmail
 	if item.Score != nil {
 		out.RRFScore = item.Score.Rrf
 		out.BM25Score = item.Score.Bm25
