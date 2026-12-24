@@ -3,6 +3,7 @@ package store_test
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -251,13 +252,13 @@ func TestChatProfileChangesDoNotMergeExistingContacts(t *testing.T) {
 }
 
 func TestChatProfileNewEmail(t *testing.T) {
-	for _, name := range []string{"single account", "shared mailbox", "different apps", "older export", "CardDAV", "own card", "other card", "other observation"} {
+	for _, name := range []string{"single account", "shared mailbox", "shared mailbox without sightings", "different apps", "older export", "CardDAV", "own card", "other card", "other observation"} {
 		t.Run(name, func(t *testing.T) {
 			require, assert := require.New(t), assert.New(t)
 			st := testutil.NewTestStore(t)
 			ctx := t.Context()
 			sourceType := "slack"
-			if name == "shared mailbox" {
+			if strings.HasPrefix(name, "shared mailbox") {
 				sourceType = "slackdump"
 			}
 			source, err := st.GetOrCreateSource(sourceType, "T1:UME")
@@ -279,6 +280,12 @@ func TestChatProfileNewEmail(t *testing.T) {
 			switch name {
 			case "shared mailbox":
 				require.Equal(before.ParticipantID, resolve("T1:UOTHER", oldEmail).ParticipantID)
+			case "shared mailbox without sightings":
+				require.Equal(before.ParticipantID, resolve("T1:UOTHER", oldEmail).ParticipantID)
+				// Archives synced by older versions have no provider-identity sightings.
+				_, err := st.DB().ExecContext(ctx, st.Rebind(`DELETE FROM participant_contact_observations WHERE address_kind=?`),
+					store.ContactAddressProviderIdentity)
+				require.NoError(err)
 			case "different apps":
 				teams, err := st.GetOrCreateSource("teams", "tenant")
 				require.NoError(err)
@@ -318,13 +325,13 @@ func TestChatProfileNewEmail(t *testing.T) {
 			after := resolve("T1:UDANA", newEmail)
 			assert.Zero(after.MergedParticipantID)
 			assert.NotEqual(before.ParticipantID, after.ParticipantID)
-			if name == "shared mailbox" {
+			if strings.HasPrefix(name, "shared mailbox") {
 				other := resolve("T1:UOTHER", "other@new.example")
 				assert.NotEqual(before.ParticipantID, other.ParticipantID)
 			}
 			saved, err := st.GetPerson(person.ID)
 			require.NoError(err)
-			if name == "shared mailbox" || name == "other card" || name == "other observation" {
+			if strings.HasPrefix(name, "shared mailbox") || name == "other card" || name == "other observation" {
 				assert.Equal([]int64{before.ParticipantID}, saved.ParticipantIDs)
 				return
 			}

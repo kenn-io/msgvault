@@ -204,12 +204,12 @@ func (s *Store) ResolveConversationParticipantContext(ctx context.Context, room 
 		if !full {
 			return ErrConversationPolicyStale
 		}
+		var sourceID int64
+		var sourceType string
+		if err := tx.QueryRowContext(ctx, `SELECT c.source_id,src.source_type FROM conversations c JOIN sources src ON src.id=c.source_id WHERE c.id=?`, room).Scan(&sourceID, &sourceType); err != nil {
+			return err
+		}
 		recordAdmittedObservations := func() error {
-			var sourceID int64
-			var sourceType string
-			if err := tx.QueryRowContext(ctx, `SELECT c.source_id,src.source_type FROM conversations c JOIN sources src ON src.id=c.source_id WHERE c.id=?`, room).Scan(&sourceID, &sourceType); err != nil {
-				return err
-			}
 			if input.Email != "" {
 				if err := s.recordProviderEmailObservationTx(ctx, tx, result.ParticipantID, sourceID, room, input.Email); err != nil {
 					return err
@@ -233,21 +233,8 @@ func (s *Store) ResolveConversationParticipantContext(ctx context.Context, room 
 					return err
 				}
 			}
-			if input.IdentifierType != sourceTypeBeeper {
-				var serviceSlug *string
-				var scopeKind, scopeValue *string
-				if classification, ok := classifyParticipantIdentifier(input.IdentifierType, input.IdentifierValue); ok {
-					serviceSlug = &classification.ServiceSlug
-					scopeKind = classification.ScopeKind
-					scopeValue = classification.ScopeValue
-				}
-				if err := s.recordConversationPolicyParticipantObservationTx(
-					ctx, tx, result.ParticipantID, sourceID, room,
-					ContactAddressProviderIdentity, serviceSlug, scopeKind, scopeValue,
-					&input.IdentifierValue, input.IdentifierValue,
-				); err != nil {
-					return err
-				}
+			if err := s.recordProviderIdentitySightingTx(ctx, tx, result.ParticipantID, sourceID, room, input); err != nil {
+				return err
 			}
 			if input.DisplayName != "" {
 				var displayName sql.NullString
@@ -340,6 +327,12 @@ func (s *Store) ResolveConversationParticipantContext(ctx context.Context, room 
 		}
 		// Keep both email rows for future mail imports. Count past IDs too:
 		// the last account to leave a shared mailbox must not take its history.
+		// Older archives lack sightings, so record one before the identifier moves.
+		if previous != 0 && previousEmail != "" && previous != result.ParticipantID {
+			if err := s.recordProviderIdentitySightingTx(ctx, tx, previous, sourceID, room, input); err != nil {
+				return err
+			}
+		}
 		if previous != 0 && previousEmail != "" && insertedEmail {
 			link, err := canLinkChatEmailTx(ctx, tx, input, previous, result.ParticipantID)
 			if err != nil {
@@ -366,6 +359,27 @@ func (s *Store) ResolveConversationParticipantContext(ctx context.Context, room 
 		return ConversationParticipantResolution{}, err
 	}
 	return result, nil
+}
+
+// recordProviderIdentitySightingTx records that the chat account in input was
+// seen on the participant. Beeper records its own, account-scoped sightings.
+func (s *Store) recordProviderIdentitySightingTx(
+	ctx context.Context, tx *loggedTx, participantID, sourceID, room int64, input ConversationParticipantIdentity,
+) error {
+	if input.IdentifierType == sourceTypeBeeper {
+		return nil
+	}
+	var serviceSlug, scopeKind, scopeValue *string
+	if classification, ok := classifyParticipantIdentifier(input.IdentifierType, input.IdentifierValue); ok {
+		serviceSlug = &classification.ServiceSlug
+		scopeKind = classification.ScopeKind
+		scopeValue = classification.ScopeValue
+	}
+	return s.recordConversationPolicyParticipantObservationTx(
+		ctx, tx, participantID, sourceID, room,
+		ContactAddressProviderIdentity, serviceSlug, scopeKind, scopeValue,
+		&input.IdentifierValue, input.IdentifierValue,
+	)
 }
 
 func canLinkChatEmailTx(ctx context.Context, tx *loggedTx, input ConversationParticipantIdentity, previous, next int64) (bool, error) {
