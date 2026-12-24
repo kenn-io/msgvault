@@ -11,6 +11,24 @@ export function shortPagesPDF(pageCount: number, { height = 200, text = 'Fixture
     `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`,
     '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'
   ];
+  return buildPDF(objects);
+}
+
+export function japaneseInvoicePDF(): Buffer {
+  // 御請求書 in Shift JIS. The reader must supply the named character map.
+  const stream = 'BT /F1 28 Tf 30 100 Td <8ce490bf8b818f91> Tj ET';
+  return buildPDF([
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 200] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>',
+    `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`,
+    '<< /Type /Font /Subtype /Type0 /BaseFont /HeiseiMin-W3 /Encoding /90ms-RKSJ-H /DescendantFonts [6 0 R] >>',
+    '<< /Type /Font /Subtype /CIDFontType0 /BaseFont /HeiseiMin-W3 /CIDSystemInfo << /Registry (Adobe) /Ordering (Japan1) /Supplement 2 >> /FontDescriptor 7 0 R >>',
+    '<< /Type /FontDescriptor /FontName /HeiseiMin-W3 /Flags 6 /FontBBox [0 -200 1000 900] /ItalicAngle 0 /Ascent 800 /Descent -200 /CapHeight 700 /StemV 80 >>'
+  ]);
+}
+
+function buildPDF(objects: string[]): Buffer {
   let source = '%PDF-1.4\n';
   const offsets: number[] = [];
   objects.forEach((object, index) => {

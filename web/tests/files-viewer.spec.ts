@@ -1,7 +1,7 @@
 import { setKitTheme, stubOperationStatus } from './kit-ui';
 import { expect, test, type Page } from '@playwright/test';
 import { exploreHistoryState } from './explore-state';
-import { shortPagesPDF } from './pdf-fixture';
+import { japaneseInvoicePDF, shortPagesPDF } from './pdf-fixture';
 
 function exploreURLState() {
   return {
@@ -261,6 +261,12 @@ test('a phone opens a message from Files and returns to results', async ({ page,
   await reader.getByRole('button', { name: 'Back to results' }).click();
   await expect(messages).toBeVisible();
   await expect(messages.getByText('Containing item', { exact: true })).toBeVisible();
+});
+
+test('PDF preview decodes text with a Japanese character map', async ({ page, baseURL }) => {
+  await prepare(page, baseURL, file('invoice.pdf', 'application/pdf', 'pdf'), japaneseInvoicePDF());
+  await page.getByText('invoice.pdf', { exact: true }).click();
+  await expect(page.locator('.textLayer')).toContainText('御請求書');
 });
 
 test('PDF reading preserves selection, page tracking, shortcuts, and focus', async ({ page, baseURL }) => {
