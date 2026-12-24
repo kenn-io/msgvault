@@ -268,7 +268,7 @@ func TestChatProfileNewEmail(t *testing.T) {
 				require.NoError(err)
 				return result
 			}
-			const oldEmail, newEmail = "dana@old.example", "dana@new.example"
+			const oldEmail, newEmail = "dana@old.example", "dana@bücher.example"
 			before := resolve("T1:UDANA", oldEmail)
 			expected := []int64{before.ParticipantID}
 			person, _, err := st.CreatePersonFromParticipant(before.ParticipantID)
@@ -297,9 +297,9 @@ func TestChatProfileNewEmail(t *testing.T) {
 					(person_id,address_kind,original_value,normalized_value,source) VALUES (?,'email',?,?,'user')`), owner.ID, newEmail, newEmail)
 				require.NoError(err)
 			case "Matrix card":
-				matrixCuratedContact(f, store.ContactAddressEmail, "Dana@New.Example")
+				matrixCuratedContact(f, store.ContactAddressEmail, "Dana@BÜCHER.Example")
 			case "Matrix observation":
-				matrixObservedContact(f, store.ContactAddressEmail, "Dana@New.Example")
+				matrixObservedContact(f, store.ContactAddressEmail, "Dana@BÜCHER.Example")
 			case "other observation", "linked observation":
 				id, err := st.EnsureParticipant("other@example.org", "Other", "example.org")
 				require.NoError(err)
@@ -314,7 +314,7 @@ func TestChatProfileNewEmail(t *testing.T) {
 				})
 				require.NoError(err)
 			case "older export":
-				require.NoError(st.SetParticipantIdentifier(before.ParticipantID, "email", "Dana@New.Example"))
+				require.NoError(st.SetParticipantIdentifier(before.ParticipantID, "email", "Dana@BÜCHER.Example"))
 			case "CardDAV":
 				_, err := st.DB().ExecContext(ctx, st.Rebind(`UPDATE person_participants SET carddav_owned=TRUE WHERE participant_id=?`), before.ParticipantID)
 				require.NoError(err)
