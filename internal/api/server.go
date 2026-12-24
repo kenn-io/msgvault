@@ -1738,6 +1738,10 @@ func (s *Server) handleDaemonShutdown(w http.ResponseWriter, r *http.Request) {
 	go s.shutdownFunc()
 }
 
+// RuntimeToken returns the private token of this run of the daemon. It lets the
+// daemon's own clients show that they are local.
+func (s *Server) RuntimeToken() string { return s.shutdownToken }
+
 func (s *Server) handleDaemonIdentity(w http.ResponseWriter, r *http.Request) {
 	if s.shutdownToken == "" {
 		writeError(w, http.StatusNotFound, "identity_unavailable", "Daemon identity proof is not available")

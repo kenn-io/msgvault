@@ -37,7 +37,7 @@ func startSearchStatus(ctx context.Context, prefix string, info HTTPStoreInfo) f
 				return state.cfg
 			}
 			return nil
-		}())),
+		}()), info.localToken),
 		start: time.Now(),
 	}
 	_, _ = fmt.Fprint(line.out, prefix)
@@ -109,9 +109,9 @@ func formatSearchStatus(prefix string, elapsed time.Duration, op *api.OperationH
 
 // daemonOperationFetcher reports what the daemon is working on, best-effort:
 // nil when the daemon is idle, unreachable, or predates operation reporting.
-func daemonOperationFetcher(baseURL, apiKey string) func(context.Context) *api.OperationHealth {
+func daemonOperationFetcher(baseURL, apiKey, runtimeToken string) func(context.Context) *api.OperationHealth {
 	return func(ctx context.Context) *api.OperationHealth {
-		health := fetchDaemonHealthWithAPIKey(ctx, baseURL, apiKey)
+		health := fetchDaemonHealthWithAPIKey(ctx, baseURL, apiKey, runtimeToken)
 		if health == nil {
 			return nil
 		}

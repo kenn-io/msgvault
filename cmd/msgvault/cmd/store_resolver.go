@@ -16,9 +16,7 @@ import (
 	"github.com/gofrs/flock"
 	"github.com/spf13/cobra"
 
-	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/config"
-	"go.kenn.io/msgvault/internal/daemonauth"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/textutil"
@@ -202,6 +200,9 @@ type HTTPStoreInfo struct {
 	StartedLocalDaemon       bool
 	DaemonLogPath            string
 	StartupCacheBuildOutcome startupCacheBuildOutcome
+
+	// localToken is the private runtime token of the local daemon.
+	localToken string
 }
 
 // IsRemoteMode returns true when CLI requests should target the configured
@@ -295,6 +296,7 @@ func openHTTPStoreWithStartupCacheIntent(
 		StartedLocalDaemon:       startup.Started,
 		DaemonLogPath:            startup.LogPath,
 		StartupCacheBuildOutcome: startup.Outcome,
+		localToken:               rt.Record.Metadata[runtimeShutdownToken],
 	}, nil
 }
 
@@ -1056,16 +1058,13 @@ func probeLocalDaemonAuth(ctx context.Context, rt *DaemonRuntime, c *config.Conf
 	probeCtx, cancel := context.WithTimeout(ctx, localDaemonAuthProbeTimeout)
 	defer cancel()
 
-	client, err := localDaemonAPIClient(url, c.Server.AuthenticationKey())
+	client, err := localDaemonAPIClient(url, c.Server.AuthenticationKey(), rt.Record.Metadata[runtimeShutdownToken])
 	if err != nil {
 		return fmt.Errorf("create local daemon auth probe: %w", err)
 	}
 	resp, err := client.GetHealthWithResponse(probeCtx, func(_ context.Context, req *http.Request) error {
 		req.Header.Set("Accept", "application/json")
 		req.Header.Set(localDaemonAuthProbeHeader, localDaemonAuthProbeValue)
-		if proof, err := daemonauth.ClientProof(rt.Record.Metadata[runtimeShutdownToken]); err == nil {
-			req.Header.Set(apiprotocol.LocalClientProofHeader, proof)
-		}
 		return nil
 	})
 	// Readiness only needs the status, including an empty successful probe body.

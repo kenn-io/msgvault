@@ -12,11 +12,13 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/daemon"
@@ -26,6 +28,7 @@ import (
 	"go.kenn.io/msgvault/internal/daemonauth"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/providercredentials"
+	"go.kenn.io/msgvault/internal/query/querytest"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -1534,7 +1537,7 @@ func TestLocalCommandWorksWhileOthersGuessTheKey(t *testing.T) {
 	cfg.Server.APIKey, cfg.Server.RateLimitRPS, cfg.Server.RateLimitBurst = key, 0.001, 2
 	st := testutil.NewTestStore(t)
 	apiServer := api.NewServerWithOptions(api.ServerOptions{
-		Config: cfg, Store: &storeAPIAdapter{store: st}, Logger: slog.New(slog.DiscardHandler), ShutdownToken: token,
+		Config: cfg, Store: &storeAPIAdapter{store: st}, Engine: &querytest.MockEngine{}, Logger: slog.New(slog.DiscardHandler), ShutdownToken: token,
 	})
 	t.Cleanup(func() { require.NoError(t, apiServer.Shutdown(context.WithoutCancel(t.Context()))) })
 	server := httptest.NewServer(apiServer.Router())
@@ -1556,4 +1559,28 @@ func TestLocalCommandWorksWhileOthersGuessTheKey(t *testing.T) {
 	t.Cleanup(func() { _ = client.Close() })
 	_, err = client.GetStats()
 	require.NoError(t, err)
+	health := fetchDaemonHealthEndpoint(t.Context(), server.URL, key, token, false)
+	require.NotNil(t, health, "the status command keeps its details")
+	recovered, err := daemonclient.New(daemonclient.Config{URL: server.URL, APIKey: key, LocalDaemonToken: token, AllowInsecure: true})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = recovered.Close() })
+	recovered.EnableLocalDaemonRecovery(func(context.Context) (daemonclient.LocalDaemonEndpoint, error) {
+		return daemonclient.LocalDaemonEndpoint{}, errors.New("unexpected discovery")
+	})
+	_, err = recovered.GetStats()
+	require.NoError(t, err, "a client that can follow a restart still proves itself before one")
+
+	command := &cobra.Command{Use: "serve"}
+	addServeConfigFlags(command)
+	require.NoError(t, installServeMCP(t.Context(), command, apiServer, &invocation{cfg: cfg}))
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_stats","arguments":{}}}`))
+	request.RemoteAddr = "192.0.2.7:4321"
+	request.Header.Set("Authorization", "Bearer "+key)
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Accept", "application/json, text/event-stream")
+	request.Header.Set("Mcp-Protocol-Version", "2025-11-25")
+	response := httptest.NewRecorder()
+	apiServer.Router().ServeHTTP(response, request)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	assert.Contains(t, response.Body.String(), `"result":`)
 }

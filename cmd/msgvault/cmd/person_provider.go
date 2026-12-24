@@ -1128,7 +1128,7 @@ func removePersonProviderWithDaemon(ctx context.Context, name, ifMatch string) e
 	if err := probeLocalDaemonAuth(ctx, runtime, currentCfg); err != nil {
 		return err
 	}
-	client, err := localDaemonAPIClient(urlFromDaemonRuntime(runtime), currentCfg.Server.AuthenticationKey())
+	client, err := localDaemonAPIClient(urlFromDaemonRuntime(runtime), currentCfg.Server.AuthenticationKey(), runtime.Record.Metadata[runtimeShutdownToken])
 	if err != nil {
 		return err
 	}

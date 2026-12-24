@@ -48,7 +48,7 @@ func TestClientProof(t *testing.T) {
 	for _, value := range []string{"", ":", "nonce", "nonce:"} {
 		assert.False(t, VerifyClientProof("secret", value), value)
 	}
-	assert.False(t, VerifyClientProof("", ":"+clientMAC("", "")), "a daemon without a secret trusts nobody")
+	assert.False(t, VerifyClientProof("", "nonce:"+clientMAC("", "nonce")), "a daemon without a secret trusts nobody")
 
 	// Anyone can ask the daemon to answer an identity challenge.
 	challenge, err := NewChallenge()

@@ -154,7 +154,7 @@ func runServeStatusWithAPIKey(cmd *cobra.Command, dataDir string, apiKey string)
 	out := cmd.OutOrStdout()
 	if rt := findDaemonRuntime(cmd.Context(), dataDir); rt != nil {
 		lines := serveStatusLines(rt)
-		if health := fetchDaemonHealthWithAPIKey(cmd.Context(), urlFromDaemonRuntime(rt), apiKey); health != nil {
+		if health := fetchDaemonHealthWithAPIKey(cmd.Context(), urlFromDaemonRuntime(rt), apiKey, rt.Record.Metadata[runtimeShutdownToken]); health != nil {
 			lines = append(lines, vectorStatusLines(health.Vector)...)
 			lines = append(lines, operationStatusLines(health.Operation)...)
 			lines = append(lines, failingSourceStatusLines(health)...)
@@ -213,25 +213,25 @@ func serveStatusLines(rt *DaemonRuntime) []string {
 // transport/decode failure returns nil and callers simply omit the health
 // details.
 func fetchDaemonHealth(ctx context.Context, baseURL string) *api.HealthResponse {
-	return fetchDaemonHealthWithAPIKey(ctx, baseURL, "")
+	return fetchDaemonHealthWithAPIKey(ctx, baseURL, "", "")
 }
 
 // fetchDaemonHealthWithAPIKey prefers the authenticated health endpoint so
 // local lifecycle commands can show detailed operation status when they have
 // the daemon's configured API key. It falls back to public /health for older
 // daemons, keyless callers, or auth mismatch.
-func fetchDaemonHealthWithAPIKey(ctx context.Context, baseURL string, apiKey string) *api.HealthResponse {
+func fetchDaemonHealthWithAPIKey(ctx context.Context, baseURL, apiKey, runtimeToken string) *api.HealthResponse {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 
-	if health := fetchDaemonHealthEndpoint(ctx, baseURL, apiKey, false); health != nil {
+	if health := fetchDaemonHealthEndpoint(ctx, baseURL, apiKey, runtimeToken, false); health != nil {
 		return health
 	}
-	return fetchDaemonHealthEndpoint(ctx, baseURL, "", true)
+	return fetchDaemonHealthEndpoint(ctx, baseURL, "", "", true)
 }
 
-func fetchDaemonHealthEndpoint(ctx context.Context, baseURL, apiKey string, public bool) *api.HealthResponse {
-	client, err := localDaemonAPIClient(baseURL, apiKey)
+func fetchDaemonHealthEndpoint(ctx context.Context, baseURL, apiKey, runtimeToken string, public bool) *api.HealthResponse {
+	client, err := localDaemonAPIClient(baseURL, apiKey, runtimeToken)
 	if err != nil {
 		return nil
 	}
@@ -788,7 +788,7 @@ func fetchDaemonOperation(rec daemon.RuntimeRecord, apiKey string) *api.Operatio
 	if url == "" {
 		return nil
 	}
-	health := fetchDaemonHealthWithAPIKey(context.Background(), url, apiKey)
+	health := fetchDaemonHealthWithAPIKey(context.Background(), url, apiKey, rec.Metadata[runtimeShutdownToken])
 	if health == nil {
 		return nil
 	}
@@ -886,7 +886,7 @@ func requestDaemonShutdown(rec daemon.RuntimeRecord) (bool, error) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	client, err := localDaemonAPIClient(url, "")
+	client, err := localDaemonAPIClient(url, "", "")
 	if err != nil {
 		return false, fmt.Errorf("create shutdown client: %w", err)
 	}
