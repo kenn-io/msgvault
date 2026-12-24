@@ -4026,6 +4026,7 @@ msgvault search <query> [flags]
 | Flag | Description |
 |---|---|
 | `-n`, `--limit N` | Maximum number of results (default: 50) |
+| `--group-by conversation` | Show one row per matching conversation, including the excerpt. Requires `--mode fts`. |
 | `--offset N` | Skip first N results (only valid for `--mode fts`) |
 | `--json` | Output results as JSON |
 | `--account` | Limit results to a specific account |
@@ -4038,6 +4039,12 @@ msgvault search <query> [flags]
 | `--explain` | Include per-signal scores (RRF, BM25, vector) in the output. Only applies to `--mode vector` and `--mode hybrid`. |
 | `--snippet` | Add a bounded match-context column. |
 | `--sort date` | Display the retrieved vector/hybrid page newest first; requires `--mode vector` or `--mode hybrid`. |
+
+On newer `main` builds, `--group-by conversation` makes `--limit` and
+`--offset` count conversations. JSON adds `newest_at`, `message_count`,
+`participants` and, when available, `conversation_title` to the best matching
+message. A chat can have a title even when its `subject` is empty. See
+[Find conversations](usage/searching.md#find-conversations) for an example.
 
 Both `search` and `stats` reject an explicitly empty collection with
 `empty_scope` for owners and agents.
@@ -5652,12 +5659,20 @@ daemon even when a remote is configured.
 
 ```bash
 msgvault collection create <name> --accounts <account1,account2,...>
-msgvault collection list
-msgvault collection show <name>
+msgvault collection list [--json]
+msgvault collection show <name> [--json]
+msgvault collection rename <name> <new-name>
 msgvault collection add <name> --accounts <account1,account2,...>
 msgvault collection remove <name> --accounts <account1,account2,...>
 msgvault collection delete <name>
 ```
+
+Renaming keeps the collection's ID, description, members, and creation time.
+Choose an unused name. You can't rename the automatic `All` collection or use
+`All` as the new name. Update scripts that refer to the old name.
+
+With `--json`, `list` returns an array and `show` returns a single object.
+Both include source IDs, member details, and message counts.
 
 Deleting a collection leaves its sources and messages intact.
 
