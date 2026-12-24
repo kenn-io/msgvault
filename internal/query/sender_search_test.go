@@ -282,7 +282,7 @@ func TestSenderSearchIndexedFragments(t *testing.T) {
 				return
 			}
 			assert.Contains(plan, "recipients_metadata_fts VIRTUAL TABLE INDEX")
-			assert.NotRegexp(`(?m)^SCAN (?:mr2|p2)\b`, plan)
+			assert.NotRegexp(`(?m)^SCAN (?:mr2|p2|participants)\b`, plan)
 		})
 	}
 }

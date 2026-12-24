@@ -97,7 +97,6 @@ func SenderLookup(value string, lower func(string) string, messages, recipients,
 func SenderMatching(value string, lower func(string) string, messages, recipients, participants string, index SenderIndex, eligible SenderEligibility) (matching string, args []any) {
 	operator, pattern, metadata := AddressMatch(value)
 	participant, participantArgs := senderCondition(operator, pattern, metadata, lower, eligible)
-	envelope := senderEnvelope(participants, operator, lower)
 	if metadata && index != nil {
 		if recipientIDs, participantIDs, arg, ok := index(normalizeAddr(value)); ok {
 			participant = `p2.id IN (` + participantIDs + `) AND ` + participant
@@ -105,12 +104,9 @@ func SenderMatching(value string, lower func(string) string, messages, recipient
 			// Participant names cover relayed rows in the last arm; the second covers the rest.
 			name := lower("COALESCE(mr2.display_name, '')") + ` LIKE ? ESCAPE '\'`
 			participantName := eligible.wrap(lower("COALESCE(p2.display_name, '')")+` LIKE ? ESCAPE '\'`, "p2.display_name", "name")
-			// A recorded From name is eligible through its participant, so
-			// that comparison joins the participant row when eligibility applies.
-			rows := `SELECT mr2.message_id FROM ` + recipients + ` mr2 WHERE mr2.id IN (` + recipientIDs + `) AND mr2.recipient_type = 'from' AND (` + envelope + ` OR ` + name + `)`
-			if eligible != nil {
-				rows = `SELECT mr2.message_id FROM ` + recipients + ` mr2 LEFT JOIN ` + participants + ` p2 ON p2.id = mr2.participant_id WHERE mr2.id IN (` + recipientIDs + `) AND mr2.recipient_type = 'from' AND (` + envelope + ` OR ` + eligible.wrap(name, "mr2.display_name", "name") + `)`
-			}
+			// Check only indexed candidates. Relayed rows need no participant.
+			envelope := senderEnvelopeLike("p2.id IS NOT NULL AND COALESCE(p2.email_address, '') = ''", lower)
+			rows := `SELECT mr2.message_id FROM ` + recipients + ` mr2 LEFT JOIN ` + participants + ` p2 ON p2.id = mr2.participant_id WHERE mr2.id IN (` + recipientIDs + `) AND mr2.recipient_type = 'from' AND (` + envelope + ` OR ` + eligible.wrap(name, "mr2.display_name", "name") + `)`
 			matching = rows + `
 UNION ` + senderParticipantRows(recipients, participants, participant) + `
 UNION SELECT mr2.message_id FROM ` + recipients + ` mr2 WHERE mr2.recipient_type = 'from' AND mr2.is_relayed
@@ -120,6 +116,7 @@ UNION SELECT mr2.message_id FROM ` + recipients + ` mr2 WHERE mr2.recipient_type
 			return senderDirect(matching, args, messages, recipients, participants, participant, participantArgs)
 		}
 	}
+	envelope := senderEnvelope(participants, operator, lower)
 	matching = `SELECT mr2.message_id FROM ` + recipients + ` mr2 WHERE mr2.recipient_type = 'from' AND ` + envelope + ` UNION ` + senderParticipantRows(recipients, participants, participant)
 	args = append([]any{pattern}, participantArgs...)
 	if metadata {
@@ -147,7 +144,11 @@ func senderEnvelope(participants, operator string, lower func(string) string) st
 		return "(mr2.is_relayed OR " + MissingEmail(participants, "mr2.participant_id") +
 			") AND mr2.email_address IS NOT NULL AND TRIM(mr2.email_address) <> '' AND LOWER(TRIM(mr2.email_address)) = ?"
 	}
-	return "(mr2.is_relayed OR " + MissingEmailSet(participants, "mr2.participant_id") +
+	return senderEnvelopeLike(MissingEmailSet(participants, "mr2.participant_id"), lower)
+}
+
+func senderEnvelopeLike(missing string, lower func(string) string) string {
+	return "(mr2.is_relayed OR " + missing +
 		") AND " + lower("COALESCE(TRIM(mr2.email_address), '')") + ` LIKE ? ESCAPE '\'`
 }
 
