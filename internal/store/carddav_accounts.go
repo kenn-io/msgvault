@@ -146,7 +146,7 @@ func (s *Store) ReplaceCardDAVDiscoveryContext(
 			_ = tx.Rollback()
 		}
 	}()
-	logged := &loggedTx{Tx: tx, rebind: s.Rebind}
+	logged := &loggedTx{Tx: tx, rebind: s.Rebind, postgres: s.IsPostgreSQL()}
 	if err := lockCardDAVDiscoveryReplacement(ctx, tx, s.Rebind, s.IsPostgreSQL()); err != nil {
 		return nil, nil, err
 	}

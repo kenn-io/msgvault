@@ -293,6 +293,7 @@ type ThreadQuery struct {
 type ThreadMessage struct {
 	ID                  int64      `json:"id"`
 	SourceMessageID     string     `json:"source_message_id"`
+	MessageType         string     `json:"-"`
 	Subject             string     `json:"subject"`
 	SentAt              *time.Time `json:"sent_at,omitzero"`
 	From                []Address  `json:"from"`
@@ -363,7 +364,7 @@ func (e *SQLiteEngine) ListThread(ctx context.Context, q ThreadQuery) (*ThreadPa
 	}
 
 	statement := `
-		SELECT m.id, COALESCE(m.source_message_id, ''), COALESCE(m.subject, ''), m.sent_at,
+		SELECT m.id, COALESCE(m.source_message_id, ''), COALESCE(m.message_type, ''), COALESCE(m.subject, ''), m.sent_at,
 		       COALESCE(m.attachment_count, 0), m.deleted_from_source_at,
 		       CASE WHEN EXISTS (
 		           SELECT 1 FROM message_raw mr
@@ -388,7 +389,7 @@ func (e *SQLiteEngine) ListThread(ctx context.Context, q ThreadQuery) (*ThreadPa
 		var msg ThreadMessage
 		var sentAt, deletedAt sql.NullTime
 		var hasRaw int
-		if err := rows.Scan(&msg.ID, &msg.SourceMessageID, &msg.Subject, &sentAt,
+		if err := rows.Scan(&msg.ID, &msg.SourceMessageID, &msg.MessageType, &msg.Subject, &sentAt,
 			&msg.AttachmentCount, &deletedAt, &hasRaw); err != nil {
 			return nil, fmt.Errorf("scan thread message: %w", err)
 		}

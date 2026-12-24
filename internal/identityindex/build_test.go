@@ -1181,3 +1181,29 @@ func TestBuildAppendRepairDatasetsMatchFullBuild(t *testing.T) {
 	require.NoError(t, err)
 	assertIncrementalDatasetsMatchFullBuild(t, db, committedRoot, stagedRoot, time.Date(2027, 7, 21, 10, 30, 0, 0, time.UTC))
 }
+
+func TestBuildAcceptsValuesFarOutsideTheOrdinaryRange(t *testing.T) {
+	for _, messageType := range []string{"email", "matrix"} {
+		t.Run(messageType, func(t *testing.T) {
+			requirements := require.New(t)
+			root, db := writeRelationshipBaseFixture(t, false)
+			_, err := db.ExecContext(t.Context(), `CREATE TEMP TABLE far_messages AS
+				SELECT * FROM read_parquet(?) UNION ALL
+				SELECT * REPLACE (101::BIGINT AS id, 'far' AS source_message_id, ? AS message_type,
+					TIMESTAMP '40000-01-01 00:00:00' AS sent_at, 40000::INTEGER AS year) FROM read_parquet(?)`,
+				parquetDatasetGlob(root, "messages"), messageType, parquetDatasetGlob(root, "messages"))
+			requirements.NoError(err)
+			replaceRelationshipParquet(t, db, root, "messages", "SELECT * FROM far_messages")
+			replaceRelationshipParquet(t, db, root, "attachments", `
+				SELECT * FROM (VALUES
+					(1::BIGINT, 101::BIGINT, 9223372036854775807::BIGINT, 'a'::VARCHAR, ''::VARCHAR),
+					(2::BIGINT, 101::BIGINT, 9223372036854775807::BIGINT, 'b'::VARCHAR, ''::VARCHAR)
+				) AS t(attachment_id, message_id, size, filename, mime_type)`)
+
+			result, err := Build(t.Context(), db, BuildOptions{Mode: ModeFull, StagedBaseRoot: root, OutputRoot: root})
+			requirements.NoError(err)
+			assert.Equal(t, int64(math.MaxInt64), result.Stats.AttachmentSizeBytes)
+			assert.FileExists(t, filepath.Join(root, DatasetActivity, "occurred_year=40000", "data_0.parquet"))
+		})
+	}
+}
