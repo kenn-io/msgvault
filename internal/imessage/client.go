@@ -685,8 +685,9 @@ func (c *Client) importMessage(
 		labels = append(labels, labelID)
 	}
 	msgID, err := s.PersistMessageContext(ctx, &store.MessagePersistData{
-		Edited:  edited,
-		Message: message, BodyText: sql.NullString{String: bodyText, Valid: true},
+		Edited:          edited,
+		ClearRawHistory: rev.hasNewRetraction(existing.Raw),
+		Message:         message, BodyText: sql.NullString{String: bodyText, Valid: true},
 		RawMIME: raw, RawFormat: rawFormatIMessage, Recipients: recipients,
 		LabelIDs: labels,
 	})
@@ -852,6 +853,25 @@ func archivedMessageBody(raw []byte, storedText string) string {
 		return payload.Body
 	}
 	return storedText
+}
+
+func (rev revisions) hasNewRetraction(raw []byte) bool {
+	if len(rev.retracted) == 0 {
+		return false
+	}
+	var stored struct {
+		SummaryInfo []byte `json:"message_summary_info"`
+	}
+	if json.Unmarshal(raw, &stored) != nil {
+		return true
+	}
+	before := parseRevisions(stored.SummaryInfo)
+	for part := range rev.retracted {
+		if !before.retracted[part] {
+			return true
+		}
+	}
+	return false
 }
 
 // marshalMessageRaw serializes the source message for comparison and storage.

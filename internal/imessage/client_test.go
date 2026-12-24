@@ -1500,3 +1500,79 @@ func TestImportOutgoingFirstDirectChatTitle(t *testing.T) {
 		assert.Equal(t, "peer@example.test", title)
 	}
 }
+
+func TestImportRetractionClearsRawHistory(t *testing.T) {
+	parts := originalParts{"0": {"lo": 0, "le": 3}, "1": {"lo": 3, "le": 6}}
+	for _, tc := range []struct {
+		name      string
+		edit      bool
+		retracted []int
+	}{
+		{"full", false, []int{0, 1}},
+		{"partial", false, []int{0}},
+		{"after edit", true, []int{0}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			db, st, run := revisionFixture(t)
+			addRevisionColumns(t, db)
+			_, err := db.ExecContext(ctx, "UPDATE message SET text = 'oldmarker'")
+			require.NoError(t, err)
+			run()
+			checkHistory := func(want int) {
+				t.Helper()
+				var count int
+				require.NoError(t, st.DB().QueryRowContext(ctx, "SELECT COUNT(*) FROM message_raw_history").Scan(&count))
+				require.Equal(t, want, count)
+			}
+			if tc.edit {
+				edit := revisionBlob(t, parts, editHistory{"0": {{"t": makeStreamtypedBlob("new")}}})
+				_, err = db.ExecContext(ctx, "UPDATE message SET message_summary_info = ?", edit)
+				require.NoError(t, err)
+				run()
+				checkHistory(1)
+			}
+			_, err = db.ExecContext(ctx, "UPDATE message SET message_summary_info = ?", revisionBlob(t, parts, nil, tc.retracted...))
+			require.NoError(t, err)
+			run()
+			checkHistory(0)
+		})
+	}
+}
+
+func TestImportRetractionKeepsLaterEdits(t *testing.T) {
+	ctx := t.Context()
+	db, st, run := revisionFixture(t)
+	addRevisionColumns(t, db)
+	parts := originalParts{"0": {"lo": 0, "le": 3}, "1": {"lo": 3, "le": 6}}
+	_, err := db.ExecContext(ctx, "UPDATE message SET text = 'oldmarker'")
+	require.NoError(t, err)
+	run()
+	edits := editHistory{}
+	for _, text := range []string{"", "first", "second"} {
+		if text != "" {
+			edits["1"] = append(edits["1"], map[string]any{"t": makeStreamtypedBlob(text)})
+		}
+		_, err = db.ExecContext(ctx, "UPDATE message SET message_summary_info = ?", revisionBlob(t, parts, edits, 0))
+		require.NoError(t, err)
+		run()
+	}
+	var count int
+	require.NoError(t, st.DB().QueryRowContext(ctx, "SELECT COUNT(*) FROM message_raw_history").Scan(&count))
+	require.Equal(t, 2, count)
+}
+
+func TestImportRetractionSwitchesParts(t *testing.T) {
+	ctx := t.Context()
+	db, st, run := revisionFixture(t)
+	addRevisionColumns(t, db)
+	parts := originalParts{"0": {"lo": 0, "le": 3}, "1": {"lo": 3, "le": 6}}
+	for _, part := range []int{0, 1} {
+		_, err := db.ExecContext(ctx, "UPDATE message SET text = 'oldmarker', message_summary_info = ?", revisionBlob(t, parts, nil, part))
+		require.NoError(t, err)
+		run()
+	}
+	var count int
+	require.NoError(t, st.DB().QueryRowContext(ctx, "SELECT COUNT(*) FROM message_raw_history").Scan(&count))
+	require.Zero(t, count)
+}

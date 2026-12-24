@@ -555,7 +555,7 @@ func getMessageByQueryShared(ctx context.Context, db store.SQLReader, rebind reb
 		&deletedAt,
 		&metadata, &originalDate, &msg.ReplyToMessageID,
 	)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil //nolint:nilnil // Engine.GetMessage/GetMessageBySourceID use (nil, nil) for not-found; callers chain fallback lookups on the nil result
 	}
 	if err != nil {
@@ -609,7 +609,7 @@ func getMessageByQueryShared(ctx context.Context, db store.SQLReader, rebind reb
 		if bodyHTML.Valid {
 			msg.BodyHTML = bodyHTML.String
 		}
-	} else if err != sql.ErrNoRows {
+	} else if !errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("get message body: %w", err)
 	}
 
@@ -637,6 +637,11 @@ func getMessageByQueryShared(ctx context.Context, db store.SQLReader, rebind reb
 		return nil, fmt.Errorf("fetch attachments: %w", err)
 	}
 
+	// Read history last so an edit observed in the body includes its predecessor.
+	msg.RawVersions, err = store.MessageRawVersionsContext(ctx, db, rebind, msg.ID)
+	if err != nil {
+		return nil, err
+	}
 	return &msg, nil
 }
 
