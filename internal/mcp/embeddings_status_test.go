@@ -42,11 +42,12 @@ func TestEmbeddingStatusToolMapsDaemonErrors(t *testing.T) {
 			result := rawCallTool(t, ServeOptions{EmbeddingStatus: client}, ToolGetEmbeddingStatus, map[string]any{"source_id": float64(7)})
 			require.Equal(t, true, result["isError"])
 			text := toolErrorTextFromResult(t, result)
-			if tt.code == "operation_in_progress" {
+			switch tt.code {
+			case "operation_in_progress":
 				assert.Equal("daemon busy: "+tt.message+"; retry later", text)
-			} else if tt.code == "internal_error" {
+			case "internal_error":
 				assert.NotContains(text, tt.message)
-			} else {
+			default:
 				assert.Contains(text, tt.code)
 				assert.Contains(text, tt.message)
 			}
