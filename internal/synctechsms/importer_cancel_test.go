@@ -25,7 +25,11 @@ func TestImportPathCancelAfterMessageCommitRecomputesStats(t *testing.T) {
 	dir := t.TempDir()
 	var xml strings.Builder
 	xml.WriteString(`<smses count="51">`)
-	for j := range 51 {
+	// Text-only MMS share the SMS batch even with attachment capture on.
+	for j := range 2 {
+		fmt.Fprintf(&xml, `<mms date="1717214460000" msg_box="2" m_id="mms-%d"><parts><part ct="text/plain" text="body" /></parts><addrs><addr address="+15551234567" type="151" /></addrs></mms>`, j)
+	}
+	for j := range 49 {
 		fmt.Fprintf(&xml, `<sms address="+15551234567" date="1717214400000" type="1" body="message %d" read="1" status="-1" contact_name="Alice" />`, j)
 	}
 	xml.WriteString("</smses>")
@@ -40,7 +44,7 @@ func TestImportPathCancelAfterMessageCommitRecomputesStats(t *testing.T) {
 		return count > 0
 	})
 
-	imp := NewImporter(f.Store, ImportOptions{OwnerPhone: "+15550000001", IncludeSMS: true})
+	imp := NewImporter(f.Store, ImportOptions{OwnerPhone: "+15550000001", IncludeSMS: true, IncludeMMS: true, IncludeAttachments: true, AttachmentsDir: t.TempDir()})
 	_, err := imp.ImportPath(ctx, dir)
 	require.ErrorIs(err, context.Canceled)
 	require.True(canceled(), "the cancel must land after the message commits")

@@ -746,9 +746,6 @@ func (c *Client) importMessage(
 			return fmt.Errorf("compare message recipients: %w", err)
 		}
 		if matches && storedBody == bodyText {
-			if err := s.IndexStoredMessageContext(ctx, existing.ID); err != nil {
-				c.logger.Warn("failed to index message for search", "message_id", existing.ID, "error", err)
-			}
 			summary.MessagesImported++
 			return c.finishMessageAttachments(ctx, s, existing.ID, msg, summary, true, true)
 		}
@@ -765,7 +762,7 @@ func (c *Client) importMessage(
 		ClearRawHistory: rev.hasNewRetraction(existing.Raw),
 		Message:         message, BodyText: sql.NullString{String: bodyText, Valid: true},
 		RawMIME: raw, RawFormat: rawFormatIMessage, Recipients: recipients,
-		LabelIDs: labels, IndexStoredFTS: true,
+		LabelIDs: labels, IndexStoredFTS: !s.IsPostgreSQL(),
 		OnFTSError: func(err error) error {
 			c.logger.Warn("failed to index message for search", "rowid", msg.ROWID, "error", err)
 			return nil
@@ -792,6 +789,13 @@ func (c *Client) importMessage(
 }
 
 func (c *Client) finishMessageAttachments(ctx context.Context, s *store.Store, msgID int64, msg *messageRow, summary *ImportSummary, existing, countUpdate bool) error {
+	// PostgreSQL aborts the whole transaction on an index error. Index
+	// after commit there, and repair unchanged messages on either backend.
+	if countUpdate || s.IsPostgreSQL() {
+		if err := s.IndexStoredMessageContext(ctx, msgID); err != nil {
+			c.logger.Warn("failed to index message for search", "message_id", msgID, "error", err)
+		}
+	}
 	changed, err := c.importAttachments(ctx, s, msgID, msg, summary, existing)
 	if countUpdate && changed {
 		summary.MessagesUpdated++

@@ -17,7 +17,6 @@ import (
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/store/packcatalog"
-	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -190,10 +189,13 @@ func TestImporterRejectsMissingOwnerPhone(t *testing.T) {
 }
 
 func TestImporterContinuesWhenFTSUpsertFails(t *testing.T) {
-	testutil.SkipIfPostgres(t, "drops SQLite's messages_fts virtual table; PostgreSQL FTS is a messages.search_fts column")
 	f := storetest.New(t)
 	var ftsSchema string
-	if f.Store.FTS5Available() {
+	if f.Store.IsPostgreSQL() {
+		_, err := f.Store.DB().ExecContext(t.Context(), `ALTER TABLE messages ADD CONSTRAINT fail_index CHECK (search_fts IS NULL)`)
+		require.NoError(t, err)
+		ftsSchema = "ALTER TABLE messages DROP CONSTRAINT fail_index"
+	} else if f.Store.FTS5Available() {
 		require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), `SELECT sql FROM sqlite_master WHERE name = 'messages_fts'`).Scan(&ftsSchema))
 		_, err := f.Store.DB().ExecContext(t.Context(), `DROP TABLE messages_fts`)
 		require.NoError(t, err, "drop FTS table")
@@ -768,4 +770,30 @@ func TestImporterKeepsSenderNameApartFromPhoneNumber(t *testing.T) {
 	var got int64
 	require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), `SELECT sender_id FROM messages WHERE snippet = 'from a name'`).Scan(&got))
 	assert.Equal(t, sender, got)
+}
+
+func TestImporterKeepsMessagesBeforeDamagedRecord(t *testing.T) {
+	f := storetest.New(t)
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "messages.xml"), `<smses><sms address="+15551234567" date="1717214400000" type="1" body="saved" /><sms address="`)
+	imp := NewImporter(f.Store, ImportOptions{OwnerPhone: "+15550000001", IncludeSMS: true})
+	summary, err := imp.ImportPath(t.Context(), dir)
+	require.Error(t, err)
+	assert.Zero(t, summary.FilesImported)
+	assert.Equal(t, 1, summary.SMSImported)
+	assertMessageCount(t, f.Store, 1)
+}
+
+func TestImporterRepeatedMMSWithoutID(t *testing.T) {
+	f := storetest.New(t)
+	dir := t.TempDir()
+	const mms = `<mms date="1717214460000" msg_box="2"><parts><part ct="text/plain" text="body" /></parts><addrs><addr address="+15551234567" type="151" /></addrs></mms>`
+	writeFile(t, filepath.Join(dir, "messages.xml"), "<smses>"+mms+mms+"</smses>")
+	imp := NewImporter(f.Store, ImportOptions{OwnerPhone: "+15550000001", IncludeMMS: true})
+	summary, err := imp.ImportPath(t.Context(), dir)
+	require.NoError(t, err)
+	assert.Equal(t, 2, summary.RecordsProcessed)
+	assert.Equal(t, 1, summary.MMSImported)
+	assert.Len(t, summary.MessageIDs, 1)
+	assertMessageCount(t, f.Store, 1)
 }

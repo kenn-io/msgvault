@@ -124,9 +124,7 @@ func (i *Importer) ImportFilesIntoSource(ctx context.Context, sourceID int64, fi
 			return i.importRecord(ctx, sourceID, record, batch)
 		})
 		_ = rc.Close()
-		if err == nil {
-			err = batch.flush(ctx, i.store)
-		}
+		err = errors.Join(err, batch.flush(ctx, i.store))
 		if err != nil {
 			return summary, fmt.Errorf("import backup file %s: %w", file.Name, err)
 		}
@@ -146,9 +144,24 @@ func (b *recordBatch) flush(ctx context.Context, st *store.Store) error {
 	if len(b.writes) == 0 {
 		return nil
 	}
+	// A failed index update aborts a PostgreSQL transaction. Keep search
+	// best effort there by indexing only after the messages commit.
+	if st.IsPostgreSQL() {
+		for _, write := range b.writes {
+			write.FTS = nil
+		}
+	}
 	ids, err := st.PersistMessagesContext(ctx, b.writes)
 	if err != nil {
 		return err
+	}
+	if st.IsPostgreSQL() {
+		for j, id := range ids {
+			msg := b.writes[j].Message
+			if err := st.UpsertFTSContext(context.WithoutCancel(ctx), id, msg.Subject.String, msg.Snippet.String, "", "", ""); err != nil {
+				_ = b.writes[j].OnFTSError(err)
+			}
+		}
 	}
 	b.summary.MessageIDs = append(b.summary.MessageIDs, ids...)
 	b.summary.RecordsProcessed += len(ids)
@@ -195,7 +208,7 @@ func (i *Importer) importRecord(ctx context.Context, sourceID int64, record Reco
 			batch.added.CallsImported++
 		}
 	}
-	if record.Kind == RecordMMS && i.opts.IncludeAttachments {
+	if data.Message.HasAttachments {
 		if err := batch.flush(ctx, i.store); err != nil {
 			return err
 		}
@@ -205,7 +218,12 @@ func (i *Importer) importRecord(ctx context.Context, sourceID int64, record Reco
 		}
 		return err
 	}
-	if len(batch.writes) == 50 {
+	// Raw MMS records include media even when attachment import is off.
+	var rawBytes int
+	for _, write := range batch.writes {
+		rawBytes += len(write.RawMIME)
+	}
+	if len(batch.writes) >= 50 || rawBytes >= 32<<20 {
 		return batch.flush(ctx, i.store)
 	}
 	return nil
@@ -248,7 +266,11 @@ func (i *Importer) importSMS(ctx context.Context, sourceID int64, input SMS, bat
 	if smsOutgoingStage(input.Type) > 0 {
 		expected.IsSent.Bool = expected.IsSent.Bool || (preloaded != nil && preloaded.IsSent.Valid && preloaded.IsSent.Bool)
 	}
-	unchanged, isNew, err := i.unchangedRecord(ctx, expected, sms, recipients, nil, nil, preloaded)
+	data, err := textSnapshot(expected, recipients, sms)
+	if err != nil {
+		return nil, false, err
+	}
+	unchanged, isNew, err := i.unchangedRecord(ctx, data, nil, nil, preloaded)
 	if err != nil {
 		return nil, isNew, err
 	}
@@ -274,8 +296,7 @@ func (i *Importer) importSMS(ctx context.Context, sourceID int64, input SMS, bat
 		return nil, false, err
 	}
 	batch.keys[key] = true
-	data, err := textSnapshot(expected, recipients, sms)
-	return data, isNew, err
+	return data, isNew, nil
 }
 
 func (i *Importer) importMMS(ctx context.Context, sourceID int64, mms MMS, batch *recordBatch) (*store.MessagePersistData, bool, error) {
@@ -315,11 +336,16 @@ func (i *Importer) importMMS(ctx context.Context, sourceID int64, mms MMS, batch
 		if err := batch.flush(ctx, i.store); err != nil {
 			return nil, false, err
 		}
+		preloaded = nil
 	}
 	attachmentCount := countImportableAttachments(mms, i.opts.IncludeAttachments)
 	// Unsent messages belong to the owner, as in importSMS.
 	expected := textMessage(sourceID, msgID, "mms", senderID, MMSFromOwner(mms.MessageBox), !MMSUnsent(mms.MessageBox), mms.Timestamp, body, mms.Subject.String, attachmentCount)
-	unchanged, isNew, err := i.unchangedRecord(ctx, expected, mms, recipients, &mms, nil, preloaded)
+	data, err := textSnapshot(expected, recipients, mms)
+	if err != nil {
+		return nil, false, err
+	}
+	unchanged, isNew, err := i.unchangedRecord(ctx, data, &mms, nil, preloaded)
 	if err != nil || unchanged {
 		return nil, isNew, err
 	}
@@ -333,8 +359,7 @@ func (i *Importer) importMMS(ctx context.Context, sourceID int64, mms MMS, batch
 		}
 	}
 	expected.ConversationID = convID
-	data, err := textSnapshot(expected, recipients, mms)
-	return data, isNew, err
+	return data, isNew, nil
 }
 
 func (i *Importer) importCall(ctx context.Context, sourceID int64, call Call, batch *recordBatch) (*store.MessagePersistData, bool, error) {
@@ -369,7 +394,11 @@ func (i *Importer) importCall(ctx context.Context, sourceID int64, call Call, ba
 		connected = call.DurationSeconds
 	}
 	expected := textMessage(sourceID, msgID, store.MessageTypeSynctechCall, senderID, fromMe, true, call.Timestamp, body, body, 0)
-	unchanged, isNew, err := i.unchangedRecord(ctx, expected, call, recipients, nil, &connected, nil)
+	data, err := textSnapshot(expected, recipients, call)
+	if err != nil {
+		return nil, false, err
+	}
+	unchanged, isNew, err := i.unchangedRecord(ctx, data, nil, &connected, nil)
 	if err != nil {
 		return nil, isNew, err
 	}
@@ -390,12 +419,9 @@ func (i *Importer) importCall(ctx context.Context, sourceID int64, call Call, ba
 	if err := i.recordNativeContactName(ctx, sourceID, convID, remoteID, call.ContactName.String); err != nil {
 		return nil, false, err
 	}
-	data, err := textSnapshot(expected, recipients, call)
-	if err == nil {
-		metadata := store.CallConnectedMetadata(connected)
-		data.Metadata = &metadata
-	}
-	return data, isNew, err
+	metadata := store.CallConnectedMetadata(connected)
+	data.Metadata = &metadata
+	return data, isNew, nil
 }
 
 func (i *Importer) recordNativeContactName(ctx context.Context, sourceID, conversationID, participantID int64, value string) error {
@@ -455,11 +481,8 @@ func textMessage(sourceID int64, sourceMessageID, messageType string, senderID i
 	}
 }
 
-func (i *Importer) unchangedRecord(ctx context.Context, expected *store.Message, raw any, recipients []store.RecipientSet, mms *MMS, connected *int, preloaded *store.StoredMessage) (bool, bool, error) {
-	rawJSON, err := json.Marshal(raw, json.Deterministic(true))
-	if err != nil {
-		return false, false, fmt.Errorf("marshal raw record: %w", err)
-	}
+func (i *Importer) unchangedRecord(ctx context.Context, data *store.MessagePersistData, mms *MMS, connected *int, preloaded *store.StoredMessage) (bool, bool, error) {
+	expected, rawJSON := data.Message, data.RawMIME
 	var stored store.StoredMessage
 	if preloaded != nil {
 		stored = *preloaded
@@ -472,7 +495,7 @@ func (i *Importer) unchangedRecord(ctx context.Context, expected *store.Message,
 	}
 	expected.ConversationID = stored.ConversationID
 	if !bytes.Equal(stored.Raw, rawJSON) && stored.Raw != nil {
-		oldRaw, newRaw := jsontext.Value(bytes.Clone(stored.Raw)), jsontext.Value(rawJSON)
+		oldRaw, newRaw := jsontext.Value(bytes.Clone(stored.Raw)), jsontext.Value(bytes.Clone(rawJSON))
 		if oldRaw.Canonicalize(jsontext.CanonicalizeRawInts(false), jsontext.CanonicalizeRawFloats(false)) == nil && newRaw.Canonicalize(jsontext.CanonicalizeRawInts(false), jsontext.CanonicalizeRawFloats(false)) == nil && bytes.Equal(oldRaw, newRaw) {
 			rawJSON = stored.Raw
 		}
@@ -481,7 +504,7 @@ func (i *Importer) unchangedRecord(ctx context.Context, expected *store.Message,
 	if !stored.Matches(expected, rawJSON) || stored.HasAttachments != expected.HasAttachments {
 		return false, isNew, nil
 	}
-	complete, err := i.completeRecord(ctx, stored, expected, recipients, mms, connected)
+	complete, err := i.completeRecord(ctx, stored, expected, data.Recipients, mms, connected)
 	return complete, isNew, err
 }
 
