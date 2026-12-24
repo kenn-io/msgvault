@@ -187,35 +187,20 @@ var multimodalStatusCmd = &cobra.Command{
 var multimodalBuildCmd = &cobra.Command{
 	Use: multimodalBuildSubcommand, Short: "Consent and build visual attachment embeddings", Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, _ []string) error {
-		local := false
-		// A local daemon's provider is in this config, so a hosted one is refused
-		// without contacting or starting it. A remote daemon has to be asked.
 		state := invocationFromCommand(cmd)
-		if !multimodalBuildYes && (IsRemoteMode(state) || state.cfg.Vector.Multimodal.Provider == "builtin") {
-			client, _, err := OpenHTTPStore(cmd.Context())
-			if err != nil {
-				return err
-			}
-			defer func() { _ = client.Close() }()
-			status, err := client.VisualStatus(cmd.Context())
-			if err != nil {
-				return err
-			}
-			local = status.Local
-		}
-		if !multimodalBuildYes && !local {
+		if !multimodalBuildYes && !IsRemoteMode(state) && state.cfg.Vector.Multimodal.Provider != "builtin" {
 			return usageErr(cmd, errors.New("hosted visual processing sends eligible attachment bytes and, with Voyage, bounded message context to the configured provider; pass --yes to continue"))
 		}
-		return runVisualBuildLoop(cmd, true)
+		return runVisualBuildLoop(cmd, true, multimodalBuildYes)
 	},
 }
 
 var multimodalResumeCmd = &cobra.Command{
 	Use: cmdUseResume, Short: "Resume a consented visual attachment build", Args: cobra.NoArgs,
-	RunE: func(cmd *cobra.Command, _ []string) error { return runVisualBuildLoop(cmd, false) },
+	RunE: func(cmd *cobra.Command, _ []string) error { return runVisualBuildLoop(cmd, false, false) },
 }
 
-func runVisualBuildLoop(cmd *cobra.Command, consent bool) error {
+func runVisualBuildLoop(cmd *cobra.Command, start, confirmed bool) error {
 	client, _, err := OpenHTTPStore(cmd.Context())
 	if err != nil {
 		return err
@@ -224,8 +209,8 @@ func runVisualBuildLoop(cmd *cobra.Command, consent bool) error {
 	first := true
 	for {
 		var status *visual.Status
-		if first && consent {
-			status, err = client.ConsentVisualBuildPass(cmd.Context())
+		if first && start {
+			status, err = client.StartVisualBuildPass(cmd.Context(), confirmed)
 		} else {
 			status, err = client.RunVisualBuildPass(cmd.Context())
 		}

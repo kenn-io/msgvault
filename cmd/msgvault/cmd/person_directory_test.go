@@ -277,7 +277,6 @@ func personDirectoryLocalTestDaemon(t *testing.T, handler http.HandlerFunc) *con
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
 	runtime := daemonRuntimeForHTTPServer(t, server, daemonAPIKeyFingerprint(localCfg.Server.APIKey))
-	runtime.Record.Metadata[runtimeShutdownToken] = "local-directory-runtime-token"
 	_, err := daemonRuntimeStore(localCfg.Data.DataDir).Write(runtime.Record)
 	require.NoError(t, err)
 	return localCfg

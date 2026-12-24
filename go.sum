@@ -546,12 +546,12 @@ go.duckdb.org/libduckdb/linux-arm64 v0.20001.0 h1:ZhiKCwn6WVUc5yzKBLZImd1gLoUiNw
 go.duckdb.org/libduckdb/linux-arm64 v0.20001.0/go.mod h1:6M2OstXvJldvfXMYleJHkJjx7HM1R9cjElMB2cCffAw=
 go.duckdb.org/libduckdb/windows-amd64 v0.20001.0 h1:Lh/jDl3JPP6xogVLSYHi2kc+abkEDfBvKZgVy4YIM/4=
 go.duckdb.org/libduckdb/windows-amd64 v0.20001.0/go.mod h1:2SrAepeNwMN8CZux9TKF1sKdKs2sy2ESpcauEE0Mzx0=
-go.kenn.io/docbank v0.22.1-0.20261223160203-f5839e52094c h1:sp2+VtzNdeVuxMtsiOCL7KsJctkwLp0Od8sO+pOdnn4=
-go.kenn.io/docbank v0.22.1-0.20261223160203-f5839e52094c/go.mod h1:J96X7Pugpx5cCFFL+8NQgeQMbaHTdrW9zClqUHHZh3k=
+go.kenn.io/docbank v0.22.1-0.20261224064942-57239303c5dc h1:guEF8iI2ZCbEs1Sca3vQ6Xm+smYgOvC0qFJBj7LREM4=
+go.kenn.io/docbank v0.22.1-0.20261224064942-57239303c5dc/go.mod h1:BEckPJIryFW/V0KQR/IgH1gztMs9gQCNOE2WrURmzcs=
 go.kenn.io/kata v0.28.0 h1:NlxV0zGX3XlWHrELEKelA/PLLRzPfOYVFGXnWDKbOt0=
 go.kenn.io/kata v0.28.0/go.mod h1:Ir7u2yEj3waNBu40dbbcnxHw/BsnTLWh7m6Vfp6TPZo=
-go.kenn.io/kit v0.71.1-0.20261223161645-6c1c8f9f8362 h1:s+j3kYgkys4QS7L0rChhOWMC8wDCjlGO8fOKG2igxyE=
-go.kenn.io/kit v0.71.1-0.20261223161645-6c1c8f9f8362/go.mod h1:wi5ZOG9MA7pMtzKc7x048GjW8FaD18yopMstsrusbv8=
+go.kenn.io/kit v0.72.0 h1:fYfoRxeWfdzzb2s+NXDpQ5OBQFUBTSodt2cucfnBGds=
+go.kenn.io/kit v0.72.0/go.mod h1:wi5ZOG9MA7pMtzKc7x048GjW8FaD18yopMstsrusbv8=
 go.mau.fi/util v0.11.0 h1:JNEpkVRxfTdJUC0DIGKiRlLKzl4G/qLX/eVzoP7QuwY=
 go.mau.fi/util v0.11.0/go.mod h1:04AEFVsc4zNdIkDC1gkdqbg/nZFolHY50pyXh2DSy7s=
 go.mongodb.org/mongo-driver/v2 v2.10.0 h1:BYJLuVSu3/xDvToG+VQyoTPS+jxq9tuQDf+1nAlFKSE=

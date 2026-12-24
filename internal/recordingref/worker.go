@@ -55,6 +55,10 @@ func (w *Worker) gated(ctx context.Context, fn func() error) error {
 	return fn()
 }
 
+// maxMessageRefs bounds the recordings followed from one message. Each one is
+// delivered separately, so a page of links would hold up every other message.
+var maxMessageRefs = 256
+
 func messageRefs(m store.RecordingMessage, allowed map[string]bool) []Ref {
 	var refs []Ref
 	seen := make(map[string]bool)
@@ -80,7 +84,7 @@ func messageRefs(m store.RecordingMessage, allowed map[string]bool) []Ref {
 			seen[r.RouteKey] = true
 		}
 	}
-	return refs
+	return refs[:min(len(refs), maxMessageRefs)]
 }
 
 func (w *Worker) readMessage(ctx context.Context, id int64) (store.RecordingMessage, bool, error) {

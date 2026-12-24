@@ -80,6 +80,14 @@ func TestEstimateSweepCostRejectsOverflow(t *testing.T) {
 	}, peoplesweep.BudgetConfig{InputCostMicroUSDPerMillionTokens: math.MaxInt64})
 	requirements.ErrorIs(err, peoplesweep.ErrBudgetOverflow)
 
+	free := peoplesweep.BudgetConfig{}
+	_, err = peoplesweep.EstimateCostMicroUSD(peoplesweep.TokenUsage{InputTokens: 1 << 40, OutputTokens: 1 << 40}, free)
+	requirements.NoError(err)
+	for _, usage := range []peoplesweep.TokenUsage{{InputTokens: 1<<40 + 1}, {OutputTokens: 1<<40 + 1}} {
+		_, err = peoplesweep.EstimateCostMicroUSD(usage, free)
+		requirements.ErrorIs(err, peoplesweep.ErrBudgetOverflow, "free tokens still add up")
+	}
+
 	_, err = peoplesweep.EstimateCostMicroUSD(peoplesweep.TokenUsage{InputTokens: -1}, budget)
 	requirements.Error(err)
 }

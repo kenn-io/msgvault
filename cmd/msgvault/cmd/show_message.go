@@ -118,6 +118,9 @@ func outputMessageText(w io.Writer, msg *query.MessageDetail) error {
 	// Header section
 	_, _ = fmt.Fprintln(output, "═══════════════════════════════════════════════════════════════════════════════")
 	_, _ = fmt.Fprintf(output, "Message ID: %d (Source ID: %s)\n", msg.ID, msg.SourceMessageID)
+	if msg.ReplyToMessageID != nil {
+		_, _ = fmt.Fprintf(output, "In reply to: %d (show-message %d)\n", *msg.ReplyToMessageID, *msg.ReplyToMessageID)
+	}
 	if msg.RelatedMessageID != nil {
 		_, _ = fmt.Fprintf(output, "Related message: %d (show-message %d)\n", *msg.RelatedMessageID, *msg.RelatedMessageID)
 	}
@@ -240,7 +243,7 @@ func messageJSONValue(msg *query.MessageDetail) map[string]any {
 		"source_conversation_id": msg.SourceConversationID,
 		"subject":                msg.Subject,
 		"snippet":                msg.Snippet,
-		"sent_at":                msg.SentAt.Format(time.RFC3339),
+		"sent_at":                msg.SentAt.Format(time.RFC3339Nano),
 		"size_estimate":          msg.SizeEstimate,
 		"has_attachments":        msg.HasAttachments,
 		"from":                   fromAddrs,
@@ -254,6 +257,9 @@ func messageJSONValue(msg *query.MessageDetail) map[string]any {
 		"hidden_text_present":    msg.HiddenTextPresent,
 	}
 
+	if msg.MessageType != "" {
+		output["message_type"] = msg.MessageType
+	}
 	if msg.SenderAuth != nil {
 		output["sender_auth"] = msg.SenderAuth
 	}
@@ -266,6 +272,9 @@ func messageJSONValue(msg *query.MessageDetail) map[string]any {
 	}
 	if msg.SenderRelationship != "" {
 		output["sender_relationship"] = msg.SenderRelationship
+	}
+	if msg.ReplyToMessageID != nil {
+		output["reply_to_message_id"] = *msg.ReplyToMessageID
 	}
 	if msg.RelatedMessageID != nil {
 		output["related_message_id"] = *msg.RelatedMessageID

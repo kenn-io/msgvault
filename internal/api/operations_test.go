@@ -1043,13 +1043,13 @@ func TestOperationActionsKeepExistingMutationBoundaries(t *testing.T) {
 		assert.Equal(http.StatusUnauthorized, response.Code, target)
 	}
 
-	request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/multimodal/build", strings.NewReader(`{}`))
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/multimodal/build", strings.NewReader(`{"consent":false}`))
 	request.Header.Set("X-Api-Key", apiKey)
 	request.Header.Set("Content-Type", "application/json")
 	response := httptest.NewRecorder()
 	srv.Router().ServeHTTP(response, request)
-	assert.Equal(http.StatusBadRequest, response.Code)
-	assert.Equal("visual_consent_required", decodeErrorEnvelope(t, response).Error)
+	assert.Equal(http.StatusServiceUnavailable, response.Code)
+	assert.Equal("visual_search_not_ready", decodeErrorEnvelope(t, response).Error)
 
 	for _, target := range []string{
 		"/api/v1/operations/runs/opaque/retry",
