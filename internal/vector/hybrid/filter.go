@@ -477,15 +477,15 @@ func resolveLabelIDs(ctx context.Context, db store.SQLReader, rebind func(string
 	if len(labels) == 0 {
 		return nil, nil
 	}
-	name := (&store.SQLiteDialect{}).UnicodeLowerExpression("name")
+	fold := (&store.SQLiteDialect{}).FoldExpression
 	if rebind("?") == "$1" {
-		name = (&store.PostgreSQLDialect{}).UnicodeLowerExpression("name")
+		fold = (&store.PostgreSQLDialect{}).FoldExpression
 	}
 	parts := make([]string, 0, len(labels))
 	args := make([]any, 0, len(labels))
 	for _, l := range labels {
-		parts = append(parts, name+` LIKE ? ESCAPE '\'`)
-		args = append(args, "%"+escapeLike(strings.ToLower(l))+"%")
+		parts = append(parts, fold("name")+` LIKE `+fold("?")+` ESCAPE '\'`)
+		args = append(args, "%"+escapeLike(l)+"%")
 	}
 	q := rebind("SELECT id FROM labels WHERE " + strings.Join(parts, " OR "))
 	rows, err := db.QueryContext(ctx, q, args...)

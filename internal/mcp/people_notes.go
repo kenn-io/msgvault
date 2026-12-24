@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/msgvault/internal/peoplebrowser"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/textutil"
 )
 
 // NamedPersonPromoter is optional. Legacy embedders retain the original
@@ -385,16 +386,16 @@ func profileDisplayLabel(profile store.Person) string {
 }
 
 func profileMatchesPeopleQuery(profile store.Person, queryText string) bool {
-	queryText = strings.ToLower(strings.TrimSpace(queryText))
+	queryText = textutil.FoldAccents(strings.TrimSpace(queryText))
 	if queryText == "" {
 		return true
 	}
-	return strings.Contains(strings.ToLower(profileDisplayLabel(profile)), queryText) ||
-		strings.Contains(strings.ToLower(profile.VCardUID), queryText)
+	return strings.Contains(textutil.FoldAccents(profileDisplayLabel(profile)), queryText) ||
+		strings.Contains(textutil.FoldAccents(profile.VCardUID), queryText)
 }
 
 func personSummaryMatchesPeopleQuery(summary query.PersonSummary, queryText string) bool {
-	queryText = strings.ToLower(strings.TrimSpace(queryText))
+	queryText = textutil.FoldAccents(strings.TrimSpace(queryText))
 	if queryText == "" {
 		return true
 	}
@@ -403,7 +404,7 @@ func personSummaryMatchesPeopleQuery(summary query.PersonSummary, queryText stri
 		values = append(values, identifier.Value, identifier.DisplayValue)
 	}
 	for _, value := range values {
-		if strings.Contains(strings.ToLower(value), queryText) {
+		if strings.Contains(textutil.FoldAccents(value), queryText) {
 			return true
 		}
 	}

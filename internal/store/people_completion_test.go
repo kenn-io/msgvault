@@ -22,7 +22,7 @@ func TestCompletePersonProfilesReturnsOnlyCurrentCuratedPrimitives(t *testing.T)
 
 	for _, input := range []store.PersonNameInput{
 		{NameKind: store.PersonNameFormatted, Formatted: new("Alice Example"), Envelope: completionEnvelope()},
-		{NameKind: store.PersonNameNickname, Formatted: new("Ally"), Envelope: completionEnvelope()},
+		{NameKind: store.PersonNameNickname, Formatted: new("Allý"), Envelope: completionEnvelope()},
 		{NameKind: store.PersonNamePhonetic, Formatted: new("Arisu"), Envelope: completionEnvelope()},
 		{NameKind: store.PersonNameNickname, Formatted: new("Percent% Name"), Envelope: completionEnvelope()},
 		{NameKind: store.PersonNameNickname, Formatted: new("Under_score"), Envelope: completionEnvelope()},
@@ -67,7 +67,7 @@ func TestCompletePersonProfilesReturnsOnlyCurrentCuratedPrimitives(t *testing.T)
 		query string
 		want  []store.PersonCompletion
 	}{
-		{"ally", []store.PersonCompletion{{ParticipantID: participantID, DisplayLabel: "Alice Profile", Kind: "name", Value: "Ally", MatchValue: "ally", Source: "nickname"}}},
+		{"álly", []store.PersonCompletion{{ParticipantID: participantID, DisplayLabel: "Alice Profile", Kind: "name", Value: "Allý", MatchValue: "ally", Source: "nickname"}}},
 		{"arisu", []store.PersonCompletion{{ParticipantID: participantID, DisplayLabel: "Alice Profile", Kind: "name", Value: "Arisu", MatchValue: "arisu", Source: "phonetic"}}},
 		{"%", []store.PersonCompletion{{ParticipantID: participantID, DisplayLabel: "Alice Profile", Kind: "name", Value: "Percent% Name", MatchValue: "percent% name", Source: "nickname"}}},
 		{"_", []store.PersonCompletion{{ParticipantID: participantID, DisplayLabel: "Alice Profile", Kind: "name", Value: "Under_score", MatchValue: "under_score", Source: "nickname"}}},

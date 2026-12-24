@@ -386,7 +386,7 @@ func TestVectorSenderTermsBeforeRanking(t *testing.T) {
  INSERT INTO participants(id,email_address,phone_number,display_name) VALUES(1000,'alex@example.com',NULL,'Élodie Kim');
  INSERT INTO message_recipients(message_id,participant_id,recipient_type,display_name) VALUES(1,1000,'from','Álvaro Header'),(2,1000,'from','Other');`)
 	require.NoError(err)
-	filter := vector.Filter{SenderTerms: []string{"kim", "header"}}
+	filter := vector.Filter{SenderTerms: []string{"elodie", "alvaro"}}
 	hits, err := f.b.Search(f.ctx, f.gen, unitVec(4, 0), 10, filter)
 	require.NoError(err)
 	ids := make([]int64, 0, len(hits))

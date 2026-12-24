@@ -172,3 +172,17 @@ func TestPeopleCompletionUsesTemperatureBeforeRecencyForEqualTextMatches(t *test
 		"temperature breaks equal-quality matches before newer activity")
 	assert.Equal(coldID, response.Rows[1].ParticipantID)
 }
+
+func TestPeopleCompletionFoldsAccents(t *testing.T) {
+	t.Parallel()
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	source := b.AddSourceWithType("archive@example.test", "gmail")
+	person := b.AddParticipant("person@example.test", "example.test", "Zoë")
+	b.AddFrom(b.AddMessage(MessageOpt{SourceID: source, SentAt: time.Now()}), person, "Zoë")
+	engine := b.BuildEngine()
+	response, err := engine.CompletePeople(t.Context(), PeopleCompletionRequest{Query: "zóe"})
+	require.NoError(t, err)
+	require.Len(t, response.Rows, 1)
+	assert.Equal(t, "Zoë", response.Rows[0].Value)
+	assert.Equal(t, "zoe", response.Rows[0].MatchValue)
+}

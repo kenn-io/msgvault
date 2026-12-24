@@ -778,8 +778,8 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 			continue
 		}
 		conditions = append(conditions, fmt.Sprintf(`%s LIKE %s ESCAPE '\'`,
-			s.dialect.UnicodeLowerExpression("COALESCE(m.subject, '')"), s.dialect.UnicodeLowerExpression("?")))
-		args = append(args, "%"+escapeLike(strings.ToLower(term))+"%")
+			s.dialect.FoldExpression("COALESCE(m.subject, '')"), s.dialect.FoldExpression("?")))
+		args = append(args, "%"+escapeLike(term)+"%")
 	}
 
 	// list: / list-id: filters. Each predicate is separate so repeated
@@ -795,7 +795,7 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 	}
 	for _, filename := range q.Filenames {
 		conditions = append(conditions, fmt.Sprintf(`EXISTS (SELECT 1 FROM attachments fa WHERE fa.message_id = m.id AND %s LIKE %s ESCAPE '\')`,
-			s.dialect.UnicodeLowerExpression("COALESCE(fa.filename, '')"), s.dialect.UnicodeLowerExpression("?")))
+			s.dialect.FoldExpression("COALESCE(fa.filename, '')"), s.dialect.FoldExpression("?")))
 		args = append(args, "%"+escapeLike(filename)+"%")
 	}
 	// Structured Explore mailing-list filters use exact membership. Each
@@ -930,7 +930,7 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 	// already narrowed by another filter.
 	var operators []searchOperator
 	for _, address := range q.FromAddrs {
-		condition, matching, senderArgs := search.SenderLookup(address, s.dialect.UnicodeLowerExpression, "messages", "message_recipients", "participants", "m", SenderEligibility)
+		condition, matching, senderArgs := search.SenderLookup(address, s.dialect.UnicodeLowerExpression, s.dialect.FoldExpression, "messages", "message_recipients", "participants", "m", SenderEligibility)
 		if !rowIDs {
 			operators = append(operators, searchOperator{condition: len(conditions), matching: matching, args: senderArgs})
 		}
@@ -960,9 +960,9 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 			args = append(args, arg)
 		}
 	}
-	labelMatch := `ml2.label_id IN (SELECT l2.id FROM labels l2 WHERE ` + s.dialect.UnicodeLowerExpression("l2.name") + ` LIKE ? ESCAPE '\')`
+	labelMatch := `ml2.label_id IN (SELECT l2.id FROM labels l2 WHERE ` + s.dialect.FoldExpression("l2.name") + ` LIKE ` + s.dialect.FoldExpression("?") + ` ESCAPE '\')`
 	for _, lbl := range q.Labels {
-		arg := "%" + escapeLike(strings.ToLower(lbl)) + "%"
+		arg := "%" + escapeLike(lbl) + "%"
 		if !rowIDs {
 			operators = append(operators, searchOperator{condition: len(conditions), matching: `SELECT ml2.message_id FROM message_labels ml2
 				WHERE ` + labelMatch, args: []any{arg}})
@@ -1011,8 +1011,8 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 			continue
 		}
 		conditions = append(conditions, fmt.Sprintf(`NOT (%s LIKE %s ESCAPE '\')`,
-			s.dialect.UnicodeLowerExpression("COALESCE(m.subject, '')"), s.dialect.UnicodeLowerExpression("?")))
-		args = append(args, "%"+escapeLike(strings.ToLower(term))+"%")
+			s.dialect.FoldExpression("COALESCE(m.subject, '')"), s.dialect.FoldExpression("?")))
+		args = append(args, "%"+escapeLike(term)+"%")
 	}
 	for _, listID := range q.Exclude.ListIDs {
 		if strings.TrimSpace(listID) == "" {
@@ -1025,7 +1025,7 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 	}
 	for _, filename := range q.Exclude.Filenames {
 		conditions = append(conditions, fmt.Sprintf(`NOT EXISTS (SELECT 1 FROM attachments fa WHERE fa.message_id = m.id AND %s LIKE %s ESCAPE '\')`,
-			s.dialect.UnicodeLowerExpression("COALESCE(fa.filename, '')"), s.dialect.UnicodeLowerExpression("?")))
+			s.dialect.FoldExpression("COALESCE(fa.filename, '')"), s.dialect.FoldExpression("?")))
 		args = append(args, "%"+escapeLike(filename)+"%")
 	}
 	if exclAccountConds, exclAccountArgs := search.ExcludedAccountConditions(q, "m"); len(exclAccountConds) > 0 {
@@ -1084,7 +1084,7 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 		args = append(args, q.Exclude.BeforeDate.UTC())
 	}
 	for _, address := range q.Exclude.FromAddrs {
-		condition, _, senderArgs := search.SenderLookup(address, s.dialect.UnicodeLowerExpression, "messages", "message_recipients", "participants", "m", SenderEligibility)
+		condition, _, senderArgs := search.SenderLookup(address, s.dialect.UnicodeLowerExpression, s.dialect.FoldExpression, "messages", "message_recipients", "participants", "m", SenderEligibility)
 		conditions = append(conditions, "NOT ("+condition+")")
 		args = append(args, senderArgs...)
 	}
@@ -1106,7 +1106,7 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 		}
 	}
 	for _, lbl := range q.Exclude.Labels {
-		arg := "%" + escapeLike(strings.ToLower(lbl)) + "%"
+		arg := "%" + escapeLike(lbl) + "%"
 		conditions = append(conditions, `NOT EXISTS (
 			SELECT 1 FROM message_labels ml2
 			WHERE ml2.message_id = m.id

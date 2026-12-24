@@ -433,7 +433,7 @@ func TestBuildFilterUnicodeLabels(t *testing.T) {
 	db := newFilterTestDB(t)
 	_, err := db.ExecContext(t.Context(), `INSERT INTO labels (name) VALUES ('Été')`)
 	require.NoError(t, err)
-	f, err := BuildFilter(t.Context(), db, nil, search.Parse("label:ét -label:été"))
+	f, err := BuildFilter(t.Context(), db, nil, search.Parse("label:et -label:ete"))
 	require.NoError(t, err)
 	assert.Equal(t, [][]int64{{4}}, f.LabelGroups)
 	assert.Equal(t, [][]int64{{4}}, f.Exclude.LabelGroups)

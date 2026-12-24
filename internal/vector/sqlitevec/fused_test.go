@@ -1236,7 +1236,7 @@ func TestFusedSearch_NullSubjectExcludedBySubjectFilter(t *testing.T) {
 		QueryVec:   unitVec(768, 0),
 		Generation: gid,
 		FTSTerms:   []string{"report"},
-		Filter:     vector.Filter{SubjectSubstrings: []string{"ÉLYSÉE"}},
+		Filter:     vector.Filter{SubjectSubstrings: []string{"ELYSEE"}},
 		KPerSignal: 10, Limit: 10, RRFK: 60,
 	})
 	require.NoError(err, "FusedSearch")

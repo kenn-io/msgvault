@@ -15,6 +15,7 @@ import (
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/textutil"
 )
 
 // SQLiteEngine implements Engine using direct SQL queries.
@@ -839,7 +840,7 @@ func (e *SQLiteEngine) buildAggregateSearchParts(
 	if groupBy == ViewLabels && len(q.Labels) > 0 {
 		var labelParts []string
 		for _, label := range q.Labels {
-			labelParts = append(labelParts, metadataContainsExpression(e.dialect, "l.name"))
+			labelParts = append(labelParts, foldedContainsExpression(e.dialect, "l.name"))
 			args = append(args,
 				"%"+escapeSQLiteLike(label)+"%")
 		}
@@ -975,7 +976,7 @@ func (e *SQLiteEngine) buildAggregateStatsSearchParts(
 		var labelRowArgs []any
 		labelParts := make([]string, 0, len(q.Labels))
 		for _, label := range q.Labels {
-			labelParts = append(labelParts, keyCondition)
+			labelParts = append(labelParts, foldedContainsExpression(e.dialect, "l_key.name"))
 			labelRowArgs = append(labelRowArgs, "%"+escapeSQLiteLike(label)+"%")
 		}
 		if len(labelParts) > 0 {
@@ -2230,7 +2231,7 @@ func (e *SQLiteEngine) buildSearchCriteria(ctx context.Context, q *search.Query,
 			JOIN labels l_lbl ON l_lbl.id = ml_lbl.label_id
 			WHERE ml_lbl.message_id = m.id
 			  AND %s
-		)`, metadataContainsExpression(e.dialect, "l_lbl.name")))
+		)`, foldedContainsExpression(e.dialect, "l_lbl.name")))
 		args = append(args, "%"+escapeSQLiteLike(label)+"%")
 	}
 	for _, label := range q.ExactLabels {
@@ -2247,7 +2248,7 @@ func (e *SQLiteEngine) buildSearchCriteria(ctx context.Context, q *search.Query,
 	// SQLite and PostgreSQL retain the same case-insensitive substring contract.
 	if len(q.SubjectTerms) > 0 {
 		for _, term := range q.SubjectTerms {
-			conditions = append(conditions, metadataContainsExpression(e.dialect, "m.subject"))
+			conditions = append(conditions, foldedContainsExpression(e.dialect, "m.subject"))
 			args = append(args, "%"+escapeSQLiteLike(term)+"%")
 		}
 	}
@@ -2269,7 +2270,7 @@ func (e *SQLiteEngine) buildSearchCriteria(ctx context.Context, q *search.Query,
 	conditions, args = appendAccountScopeConditions(conditions, args, q.AccountScopes, "m")
 
 	for _, filename := range q.Filenames {
-		conditions = append(conditions, "EXISTS (SELECT 1 FROM attachments fa WHERE fa.message_id = m.id AND "+metadataContainsExpression(e.dialect, "fa.filename")+")")
+		conditions = append(conditions, "EXISTS (SELECT 1 FROM attachments fa WHERE fa.message_id = m.id AND "+foldedContainsExpression(e.dialect, "fa.filename")+")")
 		args = append(args, "%"+escapeSQLiteLike(filename)+"%")
 	}
 
@@ -2371,11 +2372,11 @@ func (e *SQLiteEngine) appendSQLiteExclusionConditions(
 			JOIN labels l_lbl ON l_lbl.id = ml_lbl.label_id
 			WHERE ml_lbl.message_id = m.id
 			  AND %s
-		)`, metadataContainsExpression(e.dialect, "l_lbl.name")))
+		)`, foldedContainsExpression(e.dialect, "l_lbl.name")))
 		args = append(args, "%"+escapeSQLiteLike(label)+"%")
 	}
 	for _, term := range excl.SubjectTerms {
-		conditions = append(conditions, "NOT ("+metadataContainsExpression(e.dialect, "m.subject")+")")
+		conditions = append(conditions, "NOT ("+foldedContainsExpression(e.dialect, "m.subject")+")")
 		args = append(args, "%"+escapeSQLiteLike(term)+"%")
 	}
 	for _, listID := range excl.ListIDs {
@@ -2390,7 +2391,7 @@ func (e *SQLiteEngine) appendSQLiteExclusionConditions(
 		args = append(args, exclAccountArgs...)
 	}
 	for _, filename := range excl.Filenames {
-		conditions = append(conditions, "NOT EXISTS (SELECT 1 FROM attachments fa WHERE fa.message_id = m.id AND "+metadataContainsExpression(e.dialect, "fa.filename")+")")
+		conditions = append(conditions, "NOT EXISTS (SELECT 1 FROM attachments fa WHERE fa.message_id = m.id AND "+foldedContainsExpression(e.dialect, "fa.filename")+")")
 		args = append(args, "%"+escapeSQLiteLike(filename)+"%")
 	}
 	if len(excl.MessageTypes) > 0 {
@@ -2461,7 +2462,7 @@ func (e *SQLiteEngine) appendSQLiteExcludeAddressCondition(
 	}
 	if recipientType == "from" {
 		for _, address := range addresses {
-			matching, senderArgs := search.SenderMatching(address, e.dialect.UnicodeLowerExpression, "messages", "message_recipients", "participants", e.senderIndex(ctx), store.SenderEligibility)
+			matching, senderArgs := search.SenderMatching(address, e.dialect.UnicodeLowerExpression, e.dialect.FoldExpression, "messages", "message_recipients", "participants", e.senderIndex(ctx), store.SenderEligibility)
 			conditions = append(conditions, "m.id NOT IN ("+matching+")")
 			args = append(args, senderArgs...)
 		}
@@ -2508,7 +2509,7 @@ func (e *SQLiteEngine) appendSQLiteAddressCondition(
 	}
 	if recipientType == "from" {
 		for _, address := range addresses {
-			matching, senderArgs := search.SenderMatching(address, e.dialect.UnicodeLowerExpression, "messages", "message_recipients", "participants", e.senderIndex(ctx), store.SenderEligibility)
+			matching, senderArgs := search.SenderMatching(address, e.dialect.UnicodeLowerExpression, e.dialect.FoldExpression, "messages", "message_recipients", "participants", e.senderIndex(ctx), store.SenderEligibility)
 			conditions = append(conditions, "m.id IN ("+matching+")")
 			args = append(args, senderArgs...)
 		}
@@ -2655,16 +2656,20 @@ func (e *SQLiteEngine) SearchMessageBodies(ctx context.Context, q *search.Query,
 	return &SearchFastResult{Messages: results}, nil
 }
 
-// buildMetadataSearchQueryParts builds the metadata-only predicate shared by
-// SearchFast and SearchFastCount. Structured operators retain the generic
-// Search semantics, while free text is deliberately kept off the composite
-// body FTS index.
+func foldedContainsExpression(d Dialect, column string) string {
+	return d.FoldExpression("COALESCE("+column+", '')") + ` LIKE ` + d.FoldExpression("?") + ` ESCAPE '\'`
+}
+
 func metadataContainsExpression(d Dialect, column string) string {
 	value := d.UnicodeLowerExpression("COALESCE(" + column + ", '')")
 	pattern := d.UnicodeLowerExpression("?")
 	return fmt.Sprintf(`%s LIKE %s ESCAPE '\'`, value, pattern)
 }
 
+// buildMetadataSearchQueryParts builds the metadata-only predicate shared by
+// SearchFast and SearchFastCount. Structured operators retain the generic
+// Search semantics, while free text is deliberately kept off the composite
+// body FTS index.
 func (e *SQLiteEngine) buildMetadataSearchQueryParts(ctx context.Context, q *search.Query) (conditions []string, args []any, ftsJoin string) {
 	conditions, args, ftsJoin = e.buildMetadataSearchCriteria(ctx, q)
 	return append([]string{store.LiveMessagesWhere("m", q.HideDeleted), store.LexicalMessageWhere("m", q.IncludeCold)}, conditions...), args, ftsJoin
@@ -2763,10 +2768,12 @@ func (e *SQLiteEngine) buildFilteredMetadataSearchQueryParts(
 	if len(q.TextTerms) > 0 && !metadataSearchScoped(q, filter) && e.hasMetadataFTS(ctx) {
 		for _, term := range q.TextTerms {
 			if candidate, ok := metadataTermCandidate(term); ok {
-				conditions = append(conditions, metadataCandidateSQL)
-				for range 4 {
-					args = append(args, candidate)
+				folded, ok := metadataTermCandidate(textutil.FoldAccents(term))
+				if !ok {
+					continue
 				}
+				conditions = append(conditions, metadataCandidateSQL)
+				args = append(args, candidate, folded, folded, folded)
 			}
 		}
 	}

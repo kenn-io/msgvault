@@ -68,7 +68,7 @@ func buildPGFilterClauses(f vector.Filter, bind func(any) string, eligible searc
 		clauses = append(clauses, "("+strings.Join(parts, " OR ")+")")
 	}
 	for _, term := range f.SenderTerms {
-		predicate, _, senderArgs := search.SenderLookup(term, (&store.PostgreSQLDialect{}).UnicodeLowerExpression, "messages", "message_recipients", "participants", "m", eligible)
+		predicate, _, senderArgs := search.SenderLookup(term, (&store.PostgreSQLDialect{}).UnicodeLowerExpression, (&store.PostgreSQLDialect{}).FoldExpression, "messages", "message_recipients", "participants", "m", eligible)
 		for _, arg := range senderArgs {
 			predicate = strings.Replace(predicate, "?", bind(arg), 1)
 		}
@@ -160,15 +160,12 @@ func buildPGFilterClauses(f vector.Filter, bind func(any) string, eligible searc
 		clauses = append(clauses, "m.size_estimate < "+bind(*f.SmallerThan))
 	}
 	for _, term := range f.SubjectSubstrings {
-		// Case-insensitive to match SQLite's default ASCII-insensitive
-		// LIKE and the store/query PostgreSQL search path. LOWER on both
-		// sides keeps ESCAPE semantics intact (escape chars are ASCII).
 		clauses = append(clauses, fmt.Sprintf(
-			`LOWER(m.subject) LIKE LOWER(%s) ESCAPE '\'`,
-			bind("%"+escapeLikeSubject(term)+"%")))
+			(&store.PostgreSQLDialect{}).FoldExpression("m.subject")+` LIKE %s ESCAPE '\'`,
+			(&store.PostgreSQLDialect{}).FoldExpression(bind("%"+escapeLikeSubject(term)+"%"))))
 	}
 	for _, filename := range f.FilenameSubstrings {
-		clauses = append(clauses, fmt.Sprintf(`EXISTS (SELECT 1 FROM attachments fa WHERE fa.message_id = m.id AND LOWER(fa.filename) LIKE LOWER(%s) ESCAPE '\')`, bind("%"+escapeLikeSubject(filename)+"%")))
+		clauses = append(clauses, fmt.Sprintf(`EXISTS (SELECT 1 FROM attachments fa WHERE fa.message_id = m.id AND `+(&store.PostgreSQLDialect{}).FoldExpression("fa.filename")+` LIKE %s ESCAPE '\')`, (&store.PostgreSQLDialect{}).FoldExpression(bind("%"+escapeLikeSubject(filename)+"%"))))
 	}
 	for _, term := range f.ListIDSubstrings {
 		clauses = append(clauses, fmt.Sprintf(
@@ -223,7 +220,7 @@ func buildPGExclusionClauses(excl vector.FilterExclusions, bind func(any) string
 		clauses = append(clauses, "NOT ("+strings.Join(parts, " OR ")+")")
 	}
 	for _, term := range excl.SenderTerms {
-		predicate, _, senderArgs := search.SenderLookup(term, (&store.PostgreSQLDialect{}).UnicodeLowerExpression, "messages", "message_recipients", "participants", "m", eligible)
+		predicate, _, senderArgs := search.SenderLookup(term, (&store.PostgreSQLDialect{}).UnicodeLowerExpression, (&store.PostgreSQLDialect{}).FoldExpression, "messages", "message_recipients", "participants", "m", eligible)
 		for _, arg := range senderArgs {
 			predicate = strings.Replace(predicate, "?", bind(arg), 1)
 		}
@@ -274,11 +271,11 @@ func buildPGExclusionClauses(excl vector.FilterExclusions, bind func(any) string
 	}
 	for _, term := range excl.SubjectSubstrings {
 		clauses = append(clauses, fmt.Sprintf(
-			`NOT (LOWER(COALESCE(m.subject, '')) LIKE LOWER(%s) ESCAPE '\')`,
-			bind("%"+escapeLikeSubject(term)+"%")))
+			`NOT (`+(&store.PostgreSQLDialect{}).FoldExpression("COALESCE(m.subject, '')")+` LIKE %s ESCAPE '\')`,
+			(&store.PostgreSQLDialect{}).FoldExpression(bind("%"+escapeLikeSubject(term)+"%"))))
 	}
 	for _, filename := range excl.FilenameSubstrings {
-		clauses = append(clauses, fmt.Sprintf(`NOT EXISTS (SELECT 1 FROM attachments fa WHERE fa.message_id = m.id AND LOWER(COALESCE(fa.filename, '')) LIKE LOWER(%s) ESCAPE '\')`, bind("%"+escapeLikeSubject(filename)+"%")))
+		clauses = append(clauses, fmt.Sprintf(`NOT EXISTS (SELECT 1 FROM attachments fa WHERE fa.message_id = m.id AND `+(&store.PostgreSQLDialect{}).FoldExpression("COALESCE(fa.filename, '')")+` LIKE %s ESCAPE '\')`, (&store.PostgreSQLDialect{}).FoldExpression(bind("%"+escapeLikeSubject(filename)+"%"))))
 	}
 	for _, term := range excl.ListIDSubstrings {
 		clauses = append(clauses, fmt.Sprintf(

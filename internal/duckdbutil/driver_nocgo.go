@@ -3,6 +3,7 @@
 package duckdbutil
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 )
@@ -19,4 +20,9 @@ func MapEntries(any) (keys, values []any, ok bool) { return nil, nil, false }
 // ClassifyStatement fails because this build has no DuckDB driver.
 func ClassifyStatement(*sql.Conn, string) (StatementKind, error) {
 	return StatementOther, errors.New("this build does not include DuckDB")
+}
+
+// RegisterFold fails because this build has no DuckDB driver.
+func RegisterFold(context.Context, *sql.DB) error {
+	return errors.New("this build does not include DuckDB")
 }

@@ -1455,3 +1455,15 @@ func TestObservedAddressesDeduplicateWithinMember(t *testing.T) {
 		assert.ElementsMatch(t, want, detail.Identifiers)
 	}
 }
+
+func TestSearchPeopleLatinAccents(t *testing.T) {
+	t.Parallel()
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	source := b.AddSourceWithType("archive@example.test", "gmail")
+	person := b.AddParticipant("name@example.test", "example.test", "李Zoë")
+	b.AddFrom(b.AddMessage(MessageOpt{SourceID: source}), person, "")
+	page, err := b.BuildEngine().SearchPeople(t.Context(), PersonSearchRequest{Query: "李zoe", Page: PageSpec{Limit: 10}})
+	require.NoError(t, err)
+	require.Len(t, page.Rows, 1)
+	assert.Equal(t, person, page.Rows[0].ID)
+}

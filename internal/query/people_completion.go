@@ -95,12 +95,13 @@ func (e *DuckDBEngine) CompletePeople(
 	directory := quoteIdentitySQLPath(e.parquetPath(identityindex.DatasetPeople))
 	rows, err := e.db.QueryContext(ctx, `
 		WITH params AS (
-			SELECT ?::VARCHAR AS query_text, ?::VARCHAR AS query_username,
+			SELECT msgvault_fold(?::VARCHAR) AS query_text, msgvault_fold(?::VARCHAR) AS query_username,
 			       ?::VARCHAR AS query_digits
 		), matched AS (
 			SELECT d.canonical_id, d.display_label, d.current_temperature, d.last_at,
 			       params.*,
-			       unnest(list_filter(d.search_primitives, lambda primitive:
+			       unnest(list_filter(list_transform(d.search_primitives, lambda item:
+			           struct_update(item, match_value := `+duckFold("item.match_value")+`)), lambda primitive:
 			           -- CASE keeps regexp_replace off non-phone primitives.
 			           CASE
 			               WHEN primitive.kind = 'username' THEN

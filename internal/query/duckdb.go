@@ -254,6 +254,10 @@ func newDuckDBEngine(ctx context.Context, analyticsDir string, sqliteDB *sql.DB,
 		archiveOnly:                  archiveOnly,
 		disableLegacyAnalyticalViews: opt.DisableLegacyAnalyticalViews,
 	}
+	if err := duckdbutil.RegisterFold(ctx, db); err != nil {
+		_ = engine.Close()
+		return nil, fmt.Errorf("register msgvault_fold: %w", err)
+	}
 	var releaseInitialCacheRead func()
 	if analyticsDir != "" {
 		releaseInitialCacheRead, err = engine.acquirePolicyCacheRead(ctx)
@@ -641,7 +645,7 @@ func (e *DuckDBEngine) parquetPath(table string) string {
 // filenameCondition matches msg rows with an attachment name ILIKE the bound pattern.
 // It reads the cached Parquet.
 func (e *DuckDBEngine) filenameCondition() string {
-	return fmt.Sprintf(`EXISTS (SELECT 1 FROM read_parquet('%s') fa WHERE CAST(fa.message_id AS BIGINT) = msg.id AND CAST(fa.filename AS VARCHAR) ILIKE ? ESCAPE '\')`, e.parquetPath("attachments"))
+	return fmt.Sprintf(`EXISTS (SELECT 1 FROM read_parquet('%s') fa WHERE CAST(fa.message_id AS BIGINT) = msg.id AND `+duckFold("CAST(fa.filename AS VARCHAR)")+` LIKE msgvault_fold(?) ESCAPE '\')`, e.parquetPath("attachments"))
 }
 
 // hasCol returns true if the named column exists in the Parquet schema for the given table.
@@ -1163,7 +1167,7 @@ func (e *DuckDBEngine) buildNonTextSearchConditions(q *search.Query, keyColumns 
 	// subject: filter
 	for _, subj := range q.SubjectTerms {
 		subjPattern := "%" + escapeILIKE(subj) + "%"
-		conditions = append(conditions, "msg.subject ILIKE ? ESCAPE '\\'")
+		conditions = append(conditions, duckFold("msg.subject")+" LIKE msgvault_fold(?) ESCAPE '\\'")
 		args = append(args, subjPattern)
 	}
 
@@ -1204,7 +1208,7 @@ func (e *DuckDBEngine) buildNonTextSearchConditions(q *search.Query, keyColumns 
 		// Use OR so label:arrow label:inbox shows both matching labels.
 		var labelParts []string
 		for _, label := range q.Labels {
-			labelParts = append(labelParts, labelKeyCol+` ILIKE ? ESCAPE '\'`)
+			labelParts = append(labelParts, duckFold(labelKeyCol)+` LIKE msgvault_fold(?) ESCAPE '\'`)
 			args = append(args, "%"+escapeILIKE(label)+"%")
 		}
 		conditions = append(conditions, "("+strings.Join(labelParts, " OR ")+")")
@@ -1215,7 +1219,7 @@ func (e *DuckDBEngine) buildNonTextSearchConditions(q *search.Query, keyColumns 
 				SELECT 1 FROM ml ml_label
 				JOIN lbl l_label ON l_label.id = ml_label.label_id
 				WHERE ml_label.message_id = msg.id
-				  AND l_label.name ILIKE ? ESCAPE '\'
+				  AND `+duckFold("l_label.name")+` LIKE msgvault_fold(?) ESCAPE '\'
 			)`)
 			args = append(args, "%"+escapeILIKE(label)+"%")
 		}
@@ -1286,7 +1290,7 @@ func (e *DuckDBEngine) appendDuckDBExclusionConditions(conditions []string, args
 	conditions, args = appendDuckDBExcludeRecipientSearchCondition(conditions, args, excl.BccAddrs, "bcc")
 
 	for _, subj := range excl.SubjectTerms {
-		conditions = append(conditions, `NOT (COALESCE(msg.subject, '') ILIKE ? ESCAPE '\')`)
+		conditions = append(conditions, `NOT (`+duckFold("COALESCE(msg.subject, '')")+` LIKE msgvault_fold(?) ESCAPE '\')`)
 		args = append(args, "%"+escapeILIKE(subj)+"%")
 	}
 	for _, listID := range excl.ListIDs {
@@ -1309,7 +1313,7 @@ func (e *DuckDBEngine) appendDuckDBExclusionConditions(conditions []string, args
 			SELECT 1 FROM ml ml_label
 			JOIN lbl l_label ON l_label.id = ml_label.label_id
 			WHERE ml_label.message_id = msg.id
-			  AND l_label.name ILIKE ? ESCAPE '\'
+			  AND `+duckFold("l_label.name")+` LIKE msgvault_fold(?) ESCAPE '\'
 		)`)
 		args = append(args, "%"+escapeILIKE(label)+"%")
 	}
@@ -1358,7 +1362,7 @@ func (e *DuckDBEngine) buildStatsSearchConditions(q *search.Query, groupBy ViewT
 		if len(q.Labels) > 0 {
 			labelParts := make([]string, 0, len(q.Labels))
 			for _, label := range q.Labels {
-				labelParts = append(labelParts, `lbl_rs.name ILIKE ? ESCAPE '\'`)
+				labelParts = append(labelParts, duckFold("lbl_rs.name")+` LIKE msgvault_fold(?) ESCAPE '\'`)
 				labelRowArgs = append(labelRowArgs, "%"+escapeILIKE(label)+"%")
 			}
 			labelRowConditions = append(labelRowConditions,
@@ -3352,7 +3356,7 @@ func (e *DuckDBEngine) buildSearchCriteria(q *search.Query) ([]string, []any) {
 	// Subject filter
 	if len(q.SubjectTerms) > 0 {
 		for _, term := range q.SubjectTerms {
-			conditions = append(conditions, "msg.subject ILIKE ? ESCAPE '\\'")
+			conditions = append(conditions, duckFold("msg.subject")+" LIKE msgvault_fold(?) ESCAPE '\\'")
 			args = append(args, "%"+escapeILIKE(term)+"%")
 		}
 	}
@@ -3383,7 +3387,7 @@ func (e *DuckDBEngine) buildSearchCriteria(q *search.Query) ([]string, []any) {
 			conditions = append(conditions, `EXISTS (
 				SELECT 1 FROM ml
 				JOIN lbl ON lbl.id = ml.label_id
-				WHERE ml.message_id = msg.id AND lbl.name ILIKE ? ESCAPE '\'
+				WHERE ml.message_id = msg.id AND `+duckFold("lbl.name")+` LIKE msgvault_fold(?) ESCAPE '\'
 			)`)
 			args = append(args, "%"+escapeILIKE(label)+"%")
 		}
@@ -3541,7 +3545,7 @@ func appendDuckDBExcludeRecipientSearchCondition(
 
 func appendDuckDBSenderConditions(conditions []string, args []any, addresses []string) ([]string, []any) {
 	for _, address := range addresses {
-		condition, _, senderArgs := search.SenderLookup(address, func(column string) string { return "LOWER(" + column + ")" }, "msg", "mr", "p", "msg", nil)
+		condition, _, senderArgs := search.SenderLookup(address, func(column string) string { return "LOWER(" + column + ")" }, duckFold, "msg", "mr", "p", "msg", nil)
 		conditions = append(conditions, condition)
 		args = append(args, senderArgs...)
 	}
@@ -3550,9 +3554,11 @@ func appendDuckDBSenderConditions(conditions []string, args []any, addresses []s
 
 func appendDuckDBExcludeSenderConditions(conditions []string, args []any, addresses []string) ([]string, []any) {
 	for _, address := range addresses {
-		condition, _, senderArgs := search.SenderLookup(address, func(column string) string { return "LOWER(" + column + ")" }, "msg", "mr", "p", "msg", nil)
+		condition, _, senderArgs := search.SenderLookup(address, func(column string) string { return "LOWER(" + column + ")" }, duckFold, "msg", "mr", "p", "msg", nil)
 		conditions = append(conditions, "NOT ("+condition+")")
 		args = append(args, senderArgs...)
 	}
 	return conditions, args
 }
+
+func duckFold(column string) string { return "msgvault_fold(" + column + ")" }

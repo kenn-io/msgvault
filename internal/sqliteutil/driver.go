@@ -6,5 +6,6 @@ package sqliteutil
 const (
 	driverName           = "msgvault_sqlite3"
 	importDriverName     = "msgvault_sqlite3_import"
+	FoldFunction         = "msgvault_fold"
 	UnicodeLowerFunction = "msgvault_unicode_lower"
 )

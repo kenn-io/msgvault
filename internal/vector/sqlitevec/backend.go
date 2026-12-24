@@ -1682,7 +1682,7 @@ func (b *Backend) filteredMessageIDsLimit(ctx context.Context, f vector.Filter, 
 		clauses = append(clauses, "("+strings.Join(messageTypeClauses, " OR ")+")")
 	}
 	for _, term := range f.SenderTerms {
-		predicate, _, senderArgs := search.SenderLookup(term, (&store.SQLiteDialect{}).UnicodeLowerExpression, "messages", "message_recipients", "participants", "m", b.senderEligibility())
+		predicate, _, senderArgs := search.SenderLookup(term, (&store.SQLiteDialect{}).UnicodeLowerExpression, (&store.SQLiteDialect{}).FoldExpression, "messages", "message_recipients", "participants", "m", b.senderEligibility())
 		clauses = append(clauses, predicate)
 		args = append(args, senderArgs...)
 	}
@@ -1788,11 +1788,11 @@ func (b *Backend) filteredMessageIDsLimit(ctx context.Context, f vector.Filter, 
 		args = append(args, *f.SmallerThan)
 	}
 	for _, term := range f.SubjectSubstrings {
-		clauses = append(clauses, `m.subject IS NOT NULL AND `+sqliteutil.UnicodeLowerFunction+`(m.subject) LIKE `+sqliteutil.UnicodeLowerFunction+`(?) ESCAPE '\'`)
+		clauses = append(clauses, `m.subject IS NOT NULL AND `+sqliteutil.FoldFunction+`(m.subject) LIKE `+sqliteutil.FoldFunction+`(?) ESCAPE '\'`)
 		args = append(args, "%"+escapeLikeSubject(term)+"%")
 	}
 	for _, filename := range f.FilenameSubstrings {
-		clauses = append(clauses, `EXISTS (SELECT 1 FROM attachments fa WHERE fa.message_id = m.id AND `+sqliteutil.UnicodeLowerFunction+`(fa.filename) LIKE `+sqliteutil.UnicodeLowerFunction+`(?) ESCAPE '\')`)
+		clauses = append(clauses, `EXISTS (SELECT 1 FROM attachments fa WHERE fa.message_id = m.id AND `+sqliteutil.FoldFunction+`(fa.filename) LIKE `+sqliteutil.FoldFunction+`(?) ESCAPE '\')`)
 		args = append(args, "%"+escapeLikeSubject(filename)+"%")
 	}
 	for _, term := range f.ListIDSubstrings {
@@ -1901,7 +1901,7 @@ func (b *Backend) buildSQLiteExclusionClauses(excl vector.FilterExclusions, bind
 		clauses = append(clauses, "NOT ("+strings.Join(parts, " OR ")+")")
 	}
 	for _, term := range excl.SenderTerms {
-		predicate, _, senderArgs := search.SenderLookup(term, (&store.SQLiteDialect{}).UnicodeLowerExpression, "messages", "message_recipients", "participants", "m", b.senderEligibility())
+		predicate, _, senderArgs := search.SenderLookup(term, (&store.SQLiteDialect{}).UnicodeLowerExpression, (&store.SQLiteDialect{}).FoldExpression, "messages", "message_recipients", "participants", "m", b.senderEligibility())
 		for _, arg := range senderArgs {
 			predicate = strings.Replace(predicate, "?", bind(arg), 1)
 		}
@@ -1949,10 +1949,10 @@ func (b *Backend) buildSQLiteExclusionClauses(excl vector.FilterExclusions, bind
 		clauses = append(clauses, "(m.size_estimate IS NULL OR m.size_estimate >= "+bind(*excl.SmallerThan)+")")
 	}
 	for _, term := range excl.SubjectSubstrings {
-		clauses = append(clauses, `NOT (`+sqliteutil.UnicodeLowerFunction+`(COALESCE(m.subject, '')) LIKE `+sqliteutil.UnicodeLowerFunction+`(`+bind("%"+escapeLikeSubject(term)+"%")+`) ESCAPE '\')`)
+		clauses = append(clauses, `NOT (`+sqliteutil.FoldFunction+`(COALESCE(m.subject, '')) LIKE `+sqliteutil.FoldFunction+`(`+bind("%"+escapeLikeSubject(term)+"%")+`) ESCAPE '\')`)
 	}
 	for _, filename := range excl.FilenameSubstrings {
-		clauses = append(clauses, `NOT EXISTS (SELECT 1 FROM attachments fa WHERE fa.message_id = m.id AND `+sqliteutil.UnicodeLowerFunction+`(COALESCE(fa.filename, '')) LIKE `+sqliteutil.UnicodeLowerFunction+`(`+bind("%"+escapeLikeSubject(filename)+"%")+`) ESCAPE '\')`)
+		clauses = append(clauses, `NOT EXISTS (SELECT 1 FROM attachments fa WHERE fa.message_id = m.id AND `+sqliteutil.FoldFunction+`(COALESCE(fa.filename, '')) LIKE `+sqliteutil.FoldFunction+`(`+bind("%"+escapeLikeSubject(filename)+"%")+`) ESCAPE '\')`)
 	}
 	for _, term := range excl.ListIDSubstrings {
 		clauses = append(clauses, `NOT (`+sqliteutil.UnicodeLowerFunction+`(COALESCE(m.list_id, '')) LIKE `+sqliteutil.UnicodeLowerFunction+`(`+bind("%"+escapeLikeSubject(term)+"%")+`) ESCAPE '\')`)

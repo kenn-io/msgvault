@@ -66,7 +66,7 @@ func TestMetadataSearchIndexedPlan(t *testing.T) {
 			assert.Contains(plan, "source_id=? AND rowid=?")
 		}
 	}
-	for _, q := range []*search.Query{search.Parse("after:2024-01-01 needle"), search.Parse("from:contact@example.org needle"), search.Parse("conversation_id:1 needle"), {TextTerms: []string{"ee"}}} {
+	for _, q := range []*search.Query{search.Parse("after:2024-01-01 needle"), search.Parse("from:contact@example.org needle"), search.Parse("conversation_id:1 needle"), {TextTerms: []string{"ee"}}, {TextTerms: []string{"e\u0301x"}}} {
 		assert.NotContains(metadataPlan(t, e, q), "messages_metadata_fts VIRTUAL TABLE INDEX")
 	}
 }

@@ -3059,7 +3059,7 @@ func TestBuildWhereClause_SearchOperators(t *testing.T) {
 		{
 			name:        "subject operator",
 			searchQuery: "subject:urgent",
-			wantClauses: []string{"msg.subject ILIKE"},
+			wantClauses: []string{"msgvault_fold(msg.subject) LIKE msgvault_fold(?)"},
 		},
 		{
 			name:        "has attachment",
@@ -3069,14 +3069,14 @@ func TestBuildWhereClause_SearchOperators(t *testing.T) {
 		{
 			name:        "label operator",
 			searchQuery: "label:INBOX",
-			wantClauses: []string{"l_label.name ILIKE ? ESCAPE"}, // Case-insensitive match
+			wantClauses: []string{"msgvault_fold(l_label.name) LIKE msgvault_fold(?) ESCAPE"}, // Case-insensitive match
 		},
 		{
 			name:        "combined operators",
 			searchQuery: "from:alice subject:meeting has:attachment",
 			wantClauses: []string{
 				"recipient_type = 'from'",
-				"msg.subject ILIKE",
+				"msgvault_fold(msg.subject) LIKE msgvault_fold(?)",
 				"msg.has_attachments = 1",
 			},
 		},
@@ -3283,7 +3283,7 @@ func TestBuildSearchConditions_EscapedWildcards(t *testing.T) {
 			query: &search.Query{
 				SubjectTerms: []string{"50%_discount"},
 			},
-			wantClauses: []string{"msg.subject ILIKE", "ESCAPE"},
+			wantClauses: []string{"msgvault_fold(msg.subject) LIKE msgvault_fold(?)", "ESCAPE"},
 			wantInArgs:  []string{"50\\%\\_discount"},
 		},
 	}
@@ -4886,4 +4886,24 @@ func TestDuckDBLabelAggregateMergedMessages(t *testing.T) {
 	rows, err = engine.TextAggregate(t.Context(), TextViewLabels, TextAggregateOptions{})
 	require.NoError(t, err)
 	assertAggregateCounts(t, rows, map[string]int64{"Work": 1})
+}
+
+func TestDuckDBAccentFilters(t *testing.T) {
+	t.Parallel()
+	b := NewTestDataBuilder(t)
+	b.AddSource("archive@example.test")
+	id := b.AddMessage(MessageOpt{Subject: "Café menú"})
+	b.AddFrom(id, b.AddParticipant("zq@example.test", "example.test", "Zoë Quill"), "")
+	b.AddAttachment(id, 10, "Résumé.pdf")
+	b.AddMessageLabel(id, b.AddLabel("Büro"))
+	engine := b.BuildEngine()
+	for _, term := range []string{"subject:cafe", "label:buro", "filename:resume", "from:zoe"} {
+		rows, err := engine.SearchFast(t.Context(), search.Parse(term), MessageFilter{}, 10, 0)
+		require.NoError(t, err)
+		require.Len(t, rows, 1, term)
+		assert.Equal(t, id, rows[0].ID)
+		rows, err = engine.SearchFast(t.Context(), search.Parse("-"+term), MessageFilter{}, 10, 0)
+		require.NoError(t, err)
+		assert.Empty(t, rows, term)
+	}
 }

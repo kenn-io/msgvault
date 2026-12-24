@@ -3,11 +3,14 @@
 package duckdbutil
 
 import (
+	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 
 	"github.com/duckdb/duckdb-go/v2"
+	"go.kenn.io/msgvault/internal/textutil"
 
 	// Exit with a message instead of crashing on CPUs DuckDB cannot run on.
 	_ "go.kenn.io/msgvault/internal/cpucheck"
@@ -66,4 +69,30 @@ func ClassifyStatement(conn *sql.Conn, query string) (StatementKind, error) {
 		return nil
 	})
 	return kind, err
+}
+
+type duckAccentFold struct{ varchar duckdb.TypeInfo }
+
+func (f duckAccentFold) Config() duckdb.ScalarFuncConfig {
+	return duckdb.ScalarFuncConfig{InputTypeInfos: []duckdb.TypeInfo{f.varchar}, ResultTypeInfo: f.varchar}
+}
+
+func (duckAccentFold) Executor() duckdb.ScalarFuncExecutor {
+	return duckdb.ScalarFuncExecutor{RowExecutor: func(values []driver.Value) (any, error) {
+		return textutil.FoldAccents(values[0].(string)), nil
+	}}
+}
+
+// RegisterFold installs the same Latin accent folding used by SQLite.
+func RegisterFold(ctx context.Context, db *sql.DB) error {
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.Close() }()
+	varchar, err := duckdb.NewTypeInfo(duckdb.TYPE_VARCHAR)
+	if err != nil {
+		return err
+	}
+	return duckdb.RegisterScalarUDF(conn, "msgvault_fold", duckAccentFold{varchar})
 }

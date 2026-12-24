@@ -44,6 +44,14 @@ func (d *PostgreSQLDialect) UnicodeLowerExpression(expr string) string {
 	return "LOWER(" + expr + ")"
 }
 
+func (d *PostgreSQLDialect) FoldExpression(expr string) string {
+	folded := "regexp_replace(normalize(LOWER(" + expr + "), NFD), '([a-zß-ɏ])[\u0300-\u036f]+', '\\1', 'g')"
+	if expr == "?" || strings.HasPrefix(expr, "$") {
+		return folded
+	}
+	return "CASE WHEN octet_length(" + expr + ") = char_length(" + expr + ") THEN LOWER(" + expr + ") ELSE " + folded + " END"
+}
+
 func (d *PostgreSQLDialect) BlobPrefixSQL(column string) string {
 	return "SUBSTRING(" + column + " FROM 1 FOR ?)"
 }

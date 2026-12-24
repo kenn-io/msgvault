@@ -299,7 +299,7 @@ func (b *Backend) fusedSearchExact(ctx context.Context, req vector.FusedRequest,
 	if len(req.Filter.SubjectSubstrings) > 0 {
 		patterns := make([]string, len(req.Filter.SubjectSubstrings))
 		for i, term := range req.Filter.SubjectSubstrings {
-			patterns[i] = "%" + strings.ToLower(escapeLikeSubject(term)) + "%"
+			patterns[i] = "%" + escapeLikeSubject(term) + "%"
 		}
 		buf, err := json.Marshal(patterns, json.Deterministic(true))
 		if err != nil {
@@ -395,7 +395,7 @@ func (b *Backend) fusedSearchExact(ctx context.Context, req vector.FusedRequest,
 			return nil, false, fmt.Errorf("encode filename filters: %w", err)
 		}
 		filenamePatterns = string(buf)
-		filenameSQL = fmt.Sprintf(`AND NOT EXISTS (SELECT 1 FROM json_each(:filename_patterns) fp WHERE NOT EXISTS (SELECT 1 FROM attachments fa WHERE fa.message_id = m.id AND %s(fa.filename) LIKE %s(fp.value) ESCAPE '\'))`, sqliteutil.UnicodeLowerFunction, sqliteutil.UnicodeLowerFunction)
+		filenameSQL = fmt.Sprintf(`AND NOT EXISTS (SELECT 1 FROM json_each(:filename_patterns) fp WHERE NOT EXISTS (SELECT 1 FROM attachments fa WHERE fa.message_id = m.id AND %s(fa.filename) LIKE %s(fp.value) ESCAPE '\'))`, sqliteutil.FoldFunction, sqliteutil.FoldFunction)
 	}
 
 	filterWhere := fmt.Sprintf(`%s
@@ -416,12 +416,12 @@ func (b *Backend) fusedSearchExact(ctx context.Context, req vector.FusedRequest,
        AND (:smaller_than IS NULL OR m.size_estimate < :smaller_than)
        AND (:subject_patterns IS NULL OR NOT EXISTS (
              SELECT 1 FROM json_each(:subject_patterns) sp
-              WHERE m.subject IS NULL OR %s(m.subject) NOT LIKE sp.value ESCAPE '\'))
+              WHERE m.subject IS NULL OR %s(m.subject) NOT LIKE %s(sp.value) ESCAPE '\'))
 	   %s
 	   %s`,
 		b.liveMessageWhere("m"), conversationSQL, messageTypeSQL, senderGroupSQL, senderExactGroupSQL,
 		recipientAnyGroupSQL, toGroupSQL, ccGroupSQL, bccGroupSQL,
-		sqliteutil.UnicodeLowerFunction, labelGroupSQL, listIDSQL+"\n"+filenameSQL)
+		sqliteutil.FoldFunction, sqliteutil.FoldFunction, labelGroupSQL, listIDSQL+"\n"+filenameSQL)
 	var senderArgs []any
 	// Resolve sender terms before building the fused query, and bind at most one
 	// ID set per direction. SQLite expands the filtered CTE at each reference,
@@ -859,7 +859,7 @@ SELECT message_id, rrf_score, bm25_score, vector_score,
 
 // senderTermMessageIDs returns the ids of messages that match one from: value.
 func (b *Backend) senderTermMessageIDs(ctx context.Context, conn *sql.DB, term string) (map[int64]struct{}, error) {
-	matching, args := search.SenderMatching(term, (&store.SQLiteDialect{}).UnicodeLowerExpression,
+	matching, args := search.SenderMatching(term, (&store.SQLiteDialect{}).UnicodeLowerExpression, (&store.SQLiteDialect{}).FoldExpression,
 		"messages", "message_recipients", "participants", nil, b.senderEligibility())
 	rows, err := conn.QueryContext(ctx, matching, args...)
 	if err != nil {

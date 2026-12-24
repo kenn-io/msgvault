@@ -47,7 +47,7 @@ func TestMetadataTrigramLifecycle(t *testing.T) {
 	st := metadataTrigramStore(t)
 	require.NoError(st.InitSchema())
 	assert.Equal(1, metadataTrigramCount(t, st, "messages_metadata_fts", "eedle"))
-	assert.Equal(1, metadataTrigramCount(t, st, "participants_metadata_fts", "école"))
+	assert.Equal(1, metadataTrigramCount(t, st, "participants_metadata_fts", "ecole"))
 	assert.Equal(1, metadataTrigramCount(t, st, "participants_metadata_fts", "00011"))
 	assert.Equal(1, metadataTrigramCount(t, st, "recipients_metadata_fts", "rrence"))
 	require.NoError(st.InitSchema(), "reopen does not duplicate index entries")
@@ -58,7 +58,7 @@ func TestMetadataTrigramLifecycle(t *testing.T) {
 	require.NoError(err)
 	assert.Zero(metadataTrigramCount(t, st, "messages_metadata_fts", "eedle"))
 	assert.Equal(1, metadataTrigramCount(t, st, "messages_metadata_fts", "her-mark"))
-	assert.Zero(metadataTrigramCount(t, st, "participants_metadata_fts", "école"))
+	assert.Zero(metadataTrigramCount(t, st, "participants_metadata_fts", "ecole"))
 	assert.Equal(1, metadataTrigramCount(t, st, "participants_metadata_fts", "named"))
 	assert.Zero(metadataTrigramCount(t, st, "recipients_metadata_fts", "rrence"))
 	assert.Equal(1, metadataTrigramCount(t, st, "recipients_metadata_fts", "placed"))
@@ -92,25 +92,24 @@ func TestMetadataTrigramUpgrade(t *testing.T) {
 			requirements := require.New(t)
 			st := metadataTrigramStore(t)
 			requirements.NoError(st.InitSchema())
-			metadataTrigramVersionOne(t, st)
 			var err error
 			switch scenario {
 			case "preserve":
 				_, err = st.DB().ExecContext(t.Context(), `UPDATE messages SET subject='preserved message' WHERE id=1;
- UPDATE participants SET display_name='preserved participant' WHERE id=1;
+ UPDATE archive_metadata SET value='2' WHERE key='metadata_fts_version';
+ UPDATE participants SET display_name='École participant' WHERE id=1;
+ DELETE FROM participants_metadata_fts WHERE rowid=1;
+ INSERT INTO participants_metadata_fts(rowid, display_name) VALUES(1, 'école participant');
  UPDATE message_recipients SET email_address='relay@example.test' WHERE id=1;`)
 				requirements.NoError(err)
-				var messageData, participantData string
+				var messageData string
 				requirements.NoError(st.DB().QueryRowContext(t.Context(), `SELECT group_concat(hex(block), ',') FROM (SELECT block FROM messages_metadata_fts_data ORDER BY id)`).Scan(&messageData))
-				requirements.NoError(st.DB().QueryRowContext(t.Context(), `SELECT group_concat(hex(block), ',') FROM (SELECT block FROM participants_metadata_fts_data ORDER BY id)`).Scan(&participantData))
 				requirements.NoError(st.ensureMetadataFTS(t.Context(), true))
-				var afterMessageData, afterParticipantData string
+				var afterMessageData string
 				requirements.NoError(st.DB().QueryRowContext(t.Context(), `SELECT group_concat(hex(block), ',') FROM (SELECT block FROM messages_metadata_fts_data ORDER BY id)`).Scan(&afterMessageData))
-				requirements.NoError(st.DB().QueryRowContext(t.Context(), `SELECT group_concat(hex(block), ',') FROM (SELECT block FROM participants_metadata_fts_data ORDER BY id)`).Scan(&afterParticipantData))
 				assert.Equal(t, messageData, afterMessageData)
-				assert.Equal(t, participantData, afterParticipantData)
 				assert.Equal(t, 1, metadataTrigramCount(t, st, "messages_metadata_fts", "preserved message"))
-				assert.Equal(t, 1, metadataTrigramCount(t, st, "participants_metadata_fts", "preserved participant"))
+				assert.Equal(t, 1, metadataTrigramCount(t, st, "participants_metadata_fts", "ecole"))
 				assert.Equal(t, 1, metadataTrigramCount(t, st, "recipients_metadata_fts", "relay@example.test"))
 				_, err = st.DB().ExecContext(t.Context(), `UPDATE messages SET subject='updated message' WHERE id=1;
  UPDATE participants SET display_name='updated participant' WHERE id=1;
