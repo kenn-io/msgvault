@@ -1531,6 +1531,19 @@ jobs:
           SHARD_TIMEOUT: ${{ matrix.name == 'store' && '71m' || matrix.name == 'cli' && '18m' || '8m' }}
         run: scripts/test-package-shards.sh "$SHARD_PACKAGE" 4 "fts5 sqlite_vec" "$SHARD_TIMEOUT" "postgres-sharded-${{ matrix.name }}"
 
+      # Merge groups skip the unsharded PostgreSQL job that normally runs these tests.
+      - name: Test store integration with providers (PostgreSQL)
+        if: github.event_name == 'merge_group' && matrix.name == 'store'
+        run: |
+          tests=(
+            TestPersonSweepAttributesImazingCSVOutgoingMessagesToPerson
+            TestSenderRelationshipsRawImportOwnershipSurvivesSourceMerge
+            TestListConversationSummaries
+          )
+          IFS='|'
+          go test -tags "fts5 sqlite_vec" -count=1 -run "^(${tests[*]})$" \
+            ./internal/imazingcsv ./internal/importer ./internal/telegram
+
       - name: Test cache builder in isolated shards (PostgreSQL)
         if: ${{ !cancelled() && matrix.name == 'cli' }}
         run: scripts/test-package-shards.sh ./internal/cachebuild 4 "fts5 sqlite_vec" 18m postgres-sharded-cachebuild

@@ -959,17 +959,17 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 			args = append(args, matchArgs...)
 		}
 	}
+	labelMatch := `ml2.label_id IN (SELECT l2.id FROM labels l2 WHERE ` + s.dialect.UnicodeLowerExpression("l2.name") + ` LIKE ? ESCAPE '\')`
 	for _, lbl := range q.Labels {
 		arg := "%" + escapeLike(strings.ToLower(lbl)) + "%"
 		if !rowIDs {
 			operators = append(operators, searchOperator{condition: len(conditions), matching: `SELECT ml2.message_id FROM message_labels ml2
-				WHERE ml2.label_id IN (SELECT l2.id FROM labels l2 WHERE LOWER(l2.name) LIKE ? ESCAPE '\')`, args: []any{arg}})
+				WHERE ` + labelMatch, args: []any{arg}})
 		}
 		conditions = append(conditions, `EXISTS (
 			SELECT 1 FROM message_labels ml2
-			JOIN labels l2 ON l2.id = ml2.label_id
 			WHERE ml2.message_id = m.id
-			AND LOWER(l2.name) LIKE ? ESCAPE '\'
+			AND `+labelMatch+`
 		)`)
 		args = append(args, arg)
 	}
@@ -1110,9 +1110,8 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 		arg := "%" + escapeLike(strings.ToLower(lbl)) + "%"
 		conditions = append(conditions, `NOT EXISTS (
 			SELECT 1 FROM message_labels ml2
-			JOIN labels l2 ON l2.id = ml2.label_id
 			WHERE ml2.message_id = m.id
-			AND LOWER(l2.name) LIKE ? ESCAPE '\'
+			AND `+labelMatch+`
 		)`)
 		args = append(args, arg)
 	}

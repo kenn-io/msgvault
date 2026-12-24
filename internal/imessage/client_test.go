@@ -20,6 +20,7 @@ import (
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	internalmime "go.kenn.io/msgvault/internal/mime"
+	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -565,6 +566,60 @@ func TestImportFTSFailureContinues(t *testing.T) {
 	assert.Equal(1, labels)
 }
 
+func TestImportIgnoresOwnerName(t *testing.T) {
+	f := newChatFixture(t)
+	f.addChatMessage(t, 1)
+	_, err := f.chat.ExecContext(t.Context(), "UPDATE message SET is_from_me=1")
+	require.NoError(t, err)
+	f.importChat(t, f.client(t, WithOwnerHandle("Rod")))
+	var missing bool
+	require.NoError(t, f.st.DB().QueryRowContext(t.Context(), "SELECT sender_id IS NULL FROM messages").Scan(&missing))
+	assert.True(t, missing)
+}
+
+func TestImportShortCodeAndNamedSenders(t *testing.T) {
+	for _, handle := range []string{"72404", "ParcelDesk"} {
+		t.Run(handle, func(t *testing.T) {
+			ctx := t.Context()
+			f := newChatFixture(t)
+			f.addChatMessage(t, 1)
+			_, err := f.chat.ExecContext(ctx, "UPDATE handle SET id=?", handle)
+			require.NoError(t, err)
+			_, err = f.chat.ExecContext(ctx, `INSERT INTO chat SELECT 'SMS;-;' || id, '', id FROM handle;
+				INSERT INTO chat_message_join VALUES (1,1);
+				INSERT INTO chat_handle_join VALUES (1,1);`)
+			require.NoError(t, err)
+			var dialect query.Dialect = query.SQLiteQueryDialect{}
+			if store.IsPostgresURL(os.Getenv("MSGVAULT_TEST_DB")) {
+				dialect = query.PostgreSQLQueryDialect{}
+			}
+			engine := query.NewEngineWithDialect(f.st.DB(), dialect)
+			for range 2 {
+				f.importChat(t, f.client(t))
+
+				var messageID int64
+				var name string
+				require.NoError(t, f.st.DB().QueryRowContext(ctx, f.st.Rebind(`
+				SELECT m.id, p.display_name FROM messages m
+				JOIN participants p ON p.id=m.sender_id
+				JOIN conversation_participants cp ON cp.conversation_id=m.conversation_id AND cp.participant_id=p.id
+				WHERE m.source_id=?`), f.srcID).Scan(&messageID, &name))
+				assert.Equal(t, handle, name)
+
+				rows, err := engine.TextAggregate(ctx, query.TextViewContactNames, query.TextAggregateOptions{})
+				require.NoError(t, err)
+				require.Len(t, rows, 1)
+				assert.Equal(t, handle, rows[0].Key)
+				assert.Equal(t, int64(1), rows[0].Count)
+
+				ids, _, err := f.st.SearchMessageIDsQueryContext(ctx, search.Parse("from:"+handle), 10)
+				require.NoError(t, err)
+				assert.Equal(t, []int64{messageID}, ids)
+			}
+		})
+	}
+}
+
 func TestImportEmailHandlesKeepSourceEvidenceAndRecipientAddresses(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
@@ -1065,6 +1120,55 @@ func TestImportRevisionText(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, body)
 		})
+	}
+}
+
+func TestImportRCS(t *testing.T) {
+	ctx := t.Context()
+	db, st, run := revisionFixture(t)
+	_, err := db.ExecContext(ctx, `UPDATE message SET service = 'RCS'`)
+	require.NoError(t, err)
+	require.Equal(t, 1, run().MessagesAdded)
+	var id, sourceID int64
+	var typ string
+	require.NoError(t, st.DB().QueryRowContext(ctx, `SELECT id, source_id, message_type FROM messages`).Scan(&id, &sourceID, &typ))
+	assert.Equal(t, "rcs", typ)
+	rcs, err := st.EnsureLabel(ctx, sourceID, "RCS", "RCS", "user")
+	require.NoError(t, err)
+	labels, err := st.MessageLabelIDsContext(ctx, id)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []int64{rcs}, labels)
+
+	// Recreate an older import with the correct raw service but the wrong type and label.
+	_, err = st.DB().ExecContext(ctx, st.Rebind(`UPDATE messages SET message_type = 'imessage' WHERE id = ?`), id)
+	require.NoError(t, err)
+	require.NoError(t, st.RemoveMessageLabels(ctx, id, []int64{rcs}))
+	old, err := st.EnsureLabel(ctx, sourceID, "iMessage", "iMessage", "user")
+	require.NoError(t, err)
+	require.NoError(t, st.LinkMessageLabel(ctx, id, old))
+	custom, err := st.EnsureLabel(ctx, sourceID, "custom", "custom", "user")
+	require.NoError(t, err)
+	require.NoError(t, st.LinkMessageLabel(ctx, id, custom))
+	assert.Equal(t, 1, run().MessagesUpdated)
+	require.NoError(t, st.DB().QueryRowContext(ctx, st.Rebind(`SELECT message_type FROM messages WHERE id = ?`), id).Scan(&typ))
+	assert.Equal(t, "rcs", typ)
+	labels, err = st.MessageLabelIDsContext(ctx, id)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []int64{rcs, custom}, labels)
+	assert.Zero(t, run().MessagesUpdated)
+
+	sms, err := st.EnsureLabel(ctx, sourceID, "SMS", "SMS", "user")
+	require.NoError(t, err)
+	for _, change := range []struct {
+		service string
+		label   int64
+	}{{"SMS", sms}, {"RCS", rcs}} {
+		_, err = db.ExecContext(ctx, `UPDATE message SET service = ?`, change.service)
+		require.NoError(t, err)
+		require.Equal(t, 1, run().MessagesUpdated)
+		labels, err = st.MessageLabelIDsContext(ctx, id)
+		require.NoError(t, err)
+		assert.ElementsMatch(t, []int64{change.label, custom}, labels)
 	}
 }
 

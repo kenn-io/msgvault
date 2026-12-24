@@ -442,18 +442,19 @@ func resolveParticipantIDs(ctx context.Context, db store.SQLReader, rebind func(
 }
 
 // resolveLabelIDs returns labels whose name contains any of the
-// supplied tokens as a case-insensitive substring. Mirrors the
-// `label:` behavior in internal/store/api.go (LOWER(l.name) LIKE
-// '%token%' ESCAPE '\') so vector/hybrid search agrees with the FTS
-// path on which label matches a user-supplied token.
+// supplied tokens as a case-insensitive substring, like label: in store search.
 func resolveLabelIDs(ctx context.Context, db store.SQLReader, rebind func(string) string, labels []string) ([]int64, error) {
 	if len(labels) == 0 {
 		return nil, nil
 	}
+	name := (&store.SQLiteDialect{}).UnicodeLowerExpression("name")
+	if rebind("?") == "$1" {
+		name = (&store.PostgreSQLDialect{}).UnicodeLowerExpression("name")
+	}
 	parts := make([]string, 0, len(labels))
 	args := make([]any, 0, len(labels))
 	for _, l := range labels {
-		parts = append(parts, `LOWER(name) LIKE ? ESCAPE '\'`)
+		parts = append(parts, name+` LIKE ? ESCAPE '\'`)
 		args = append(args, "%"+escapeLike(strings.ToLower(l))+"%")
 	}
 	q := rebind("SELECT id FROM labels WHERE " + strings.Join(parts, " OR "))

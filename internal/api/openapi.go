@@ -519,8 +519,11 @@ import (
 // 5.127.0 adds the telegram.media and telegram.max_media_mb settings.
 // 5.128.0 validates attachments_only and hide_deleted consistently across message filters.
 // 5.129.0 adds the sender's participant ID to activity entries.
-// 5.130.0 resolves from:me, to:me, cc:me, and bcc:me using sent attribution and owner identities.
-const APISchemaVersion = "5.130.0"
+// 5.130.0 reports multiple deletion accounts during Explore preflight.
+// 5.131.0 reports in visual status whether the built-in model runs locally.
+// 5.132.0 reports matched and skipped counts when staging deletions by message ID.
+// 5.133.0 resolves from:me, to:me, cc:me, and bcc:me using sent attribution and owner identities.
+const APISchemaVersion = "5.133.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.
