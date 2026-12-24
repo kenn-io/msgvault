@@ -320,6 +320,7 @@ func TestSQLiteExploreRefusesCacheOperations(t *testing.T) {
 	assert := assert.New(t)
 	live := liveExploreFixture(t).live
 	for name, request := range map[string]ExploreRequest{
+		"timezone":                {Context: Context{Timezone: "America/New_York"}},
 		"participant":             {Context: Context{ParticipantIDs: []int64{1}}},
 		"participant conjunction": {Context: Context{AdditionalParticipantGroups: [][]int64{{1}}}},
 		"sent only":               {SentOnly: true}, "person interactions": {PersonInteractionsOnly: true},

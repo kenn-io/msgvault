@@ -125,6 +125,7 @@ type ExploreHTTPRequest struct {
 	Cursor              string                  `json:"cursor,omitempty"`
 	Limit               int                     `json:"limit,omitzero" minimum:"0" maximum:"5000"`
 	CandidateSnapshotID string                  `json:"candidate_snapshot_id,omitempty"`
+	Timezone            string                  `json:"timezone,omitempty" doc:"IANA timezone of the after and before filters; all-day calendar events then match by their own date"`
 }
 
 type ExploreHTTPResponse struct {
@@ -936,7 +937,7 @@ func (s *Server) prepareExploreRequest(w http.ResponseWriter, r *http.Request, r
 		writeError(w, http.StatusBadRequest, "invalid_sort", err.Error())
 		return explorePrepared{}, false
 	}
-	ctx, err := exploreContext(request.Filters)
+	ctx, err := request.exploreContext()
 	if err != nil {
 		s.writeExploreFilterError(w, err, "invalid_filter")
 		return explorePrepared{}, false
@@ -1131,6 +1132,12 @@ func sameDomainSet(a, b []string) bool {
 		return result
 	}
 	return slices.Equal(normalize(a), normalize(b))
+}
+
+func (r ExploreHTTPRequest) exploreContext() (query.Context, error) {
+	c, err := exploreContext(r.Filters)
+	c.Timezone = r.Timezone
+	return c, err
 }
 
 // exploreContext parses the filter list into a query.Context. Repeated
@@ -1497,7 +1504,7 @@ func prepareExplorePredicate(request ExploreHTTPRequest) (explorePrepared, error
 	if err := validateExploreEntrySort(&request); err != nil {
 		return explorePrepared{}, err
 	}
-	ctx, err := exploreContext(request.Filters)
+	ctx, err := request.exploreContext()
 	if err != nil {
 		return explorePrepared{}, err
 	}
@@ -1579,7 +1586,7 @@ func (s *Server) resolveExploreSearchWith(
 		writeError(w, http.StatusServiceUnavailable, "lexical_index_unavailable", "The full-text index is unavailable")
 		return query.SearchSpec{}, "", false
 	}
-	filters, err := exploreContext(request.Filters)
+	filters, err := request.exploreContext()
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_filter", err.Error())
 		return query.SearchSpec{}, "", false
@@ -1672,6 +1679,23 @@ func applyLexicalFilterPushdown(parsed *search.Query, filters query.Context) boo
 	for _, group := range filters.AdditionalMailingListGroups {
 		appendListGroup(group)
 	}
+	// Search sees stored UTC midnights. Keep candidates for the exact
+	// viewer-time comparison in Explore without widening query operators.
+	if filters.Timezone != "" {
+		loc, err := time.LoadLocation(filters.Timezone)
+		if err == nil {
+			if filters.After != nil {
+				_, offset := filters.After.In(loc).Zone()
+				after := filters.After.Add(time.Duration(min(offset, 0)) * time.Second)
+				filters.After = &after
+			}
+			if filters.Before != nil {
+				_, offset := filters.Before.In(loc).Zone()
+				before := filters.Before.Add(time.Duration(max(offset, 0)) * time.Second)
+				filters.Before = &before
+			}
+		}
+	}
 	if filters.After != nil && (parsed.AfterDate == nil || filters.After.After(*parsed.AfterDate)) {
 		bound := *filters.After
 		parsed.AfterDate = &bound
@@ -1762,7 +1786,7 @@ func (s *Server) resolveExploreVectorSearch(
 		writeError(w, http.StatusServiceUnavailable, "vector_not_enabled", "Vector search is not configured")
 		return query.SearchSpec{}, "", false
 	}
-	exploreCtx, err := exploreContext(request.Filters)
+	exploreCtx, err := request.exploreContext()
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_filter", err.Error())
 		return query.SearchSpec{}, "", false
@@ -1795,7 +1819,7 @@ func (s *Server) resolveExploreVectorSearch(
 		// scope. deletion:deleted never reaches here — it was rejected above.
 		lexicalSpec, _, ok = s.resolveExploreSearch(ctx, w, ExploreHTTPRequest{
 			Query: search.Format(parsed), SearchMode: exploreSearchModeFullText,
-			Filters: withActiveDeletionFilter(request.Filters),
+			Filters: withActiveDeletionFilter(request.Filters), Timezone: request.Timezone,
 		})
 		if !ok {
 			return query.SearchSpec{}, "", false
@@ -1996,7 +2020,7 @@ func lexicalDeletionScope(deletion query.DeletionFilter) search.DeletionScope {
 
 func exploreSnapshotRequestHash(request ExploreHTTPRequest) string {
 	candidateRequest := ExploreHTTPRequest{
-		Filters: request.Filters, Query: request.Query, SearchMode: request.SearchMode,
+		Filters: request.Filters, Query: request.Query, SearchMode: request.SearchMode, Timezone: request.Timezone,
 	}
 	canonicalizeExploreRequest(&candidateRequest)
 	return hashCanonicalValue(candidateRequest, false)

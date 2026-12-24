@@ -235,7 +235,10 @@ limits, notification behavior, and reconciliation instructions.
 The API publishes its generated OpenAPI contract at `/openapi.json`.
 `msgvault openapi` prints the checked-in contract without starting a daemon or
 opening an archive. OpenAPI `info.version` is the **API schema version**;
-it is separate from the binary release version. The current schema is **5.144.0**.
+it is separate from the binary release version. The current schema is **5.145.0**.
+
+Schema 5.145.0 adds calendar event types, timeline chat names, and an optional
+timezone for Explore date filters.
 
 Schema 5.143.0 adds `raw_versions` to `GET /api/v1/messages/{id}` when
 a message has earlier raw payloads. Each entry contains only `replaced_at`
@@ -3609,6 +3612,10 @@ or the replacement cache publishes; restart pagination after
 ### Participant and domain timelines
 
 `POST /api/v1/participants/{id}/timeline` and `POST /api/v1/domains/{domain}/timeline` omit drafts and unsent items. Participant timelines include events and meetings only when the archive owner participated. These rules apply to every caller, including CLI and MCP clients.
+
+`POST /api/v1/explore` and both timeline routes accept `timezone`, the IANA zone
+behind the `after` and `before` filters. With it, all-day calendar events match
+those filters by their own date, and other items still match by instant.
 
 ### Group analytical results
 

@@ -17,7 +17,10 @@ import (
 	_ "github.com/duckdb/duckdb-go/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/cachebuild"
+	"go.kenn.io/msgvault/internal/calsync"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/gcal"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/querytest"
 	"go.kenn.io/msgvault/internal/store"
@@ -1232,4 +1235,121 @@ func TestExploreConversationsPresentation(t *testing.T) {
 	var groupPage ExploreGroupsHTTPResponse
 	require.NoError(t, json.Unmarshal(groups.Body.Bytes(), &groupPage))
 	require.NotEmpty(t, groupPage.NextCursor)
+}
+
+func TestRelationshipCalendarAllDayDates(t *testing.T) {
+	r := require.New(t)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "msgvault.db")
+	st := testutil.NewSQLiteTestStoreAt(t, path)
+	mock := gcal.NewMockAPI()
+	mock.Calendars = []gcal.Calendar{{ID: "primary", AccessRole: "owner"}}
+	midnight := time.Date(2024, 4, 3, 0, 0, 0, 0, time.UTC)
+	events := []gcal.Event{
+		{ID: "offsite", Start: gcal.EventDateTime{Date: "2024-04-01"}, End: gcal.EventDateTime{Date: "2024-04-02"}},
+		{ID: "newyear", Start: gcal.EventDateTime{Date: "2024-01-01"}, End: gcal.EventDateTime{Date: "2024-01-02"}},
+		{ID: "timed", Start: gcal.EventDateTime{DateTime: midnight}, End: gcal.EventDateTime{DateTime: midnight.Add(time.Hour)}},
+	}
+	for i := range events {
+		events[i].Status = gcal.StatusConfirmed
+		events[i].Summary = events[i].ID
+		events[i].Organizer = gcal.Person{Email: "owner@example.com"}
+		events[i].Attendees = []gcal.Attendee{{Email: "guest@example.com"}}
+	}
+	mock.FullEvents["primary"] = [][]gcal.Event{events}
+	mock.FullSyncToken["primary"] = "T1"
+	_, err := calsync.New(mock, st, calsync.Options{AccountEmail: "owner@example.com"}).Full(t.Context())
+	r.NoError(err)
+	id, err := st.EnsureParticipant("guest@example.com", "", "example.com")
+	r.NoError(err)
+	cache := filepath.Join(dir, "analytics")
+	_, err = cachebuild.Build(t.Context(), path, cache, false)
+	r.NoError(err)
+	engine, err := query.NewDuckDBEngine(t.Context(), cache, "", st.DB(), query.DuckDBOptions{PolicyStore: st})
+	r.NoError(err)
+	defer func() { _ = engine.Close() }()
+	var offsite int64
+	r.NoError(st.DB().QueryRowContext(t.Context(), "SELECT id FROM messages WHERE subject = 'offsite'").Scan(&offsite))
+	backend := &fakeFusingBackend{
+		fakeVectorBackend: &fakeVectorBackend{active: &vector.Generation{ID: 7, Model: "test", Dimension: 2, Fingerprint: "test:2", State: vector.GenerationActive}},
+		fusedHits:         []vector.FusedHit{{MessageID: offsite, RRFScore: .9, VectorScore: .9}},
+	}
+	srv := NewServerWithOptions(ServerOptions{
+		Config: &config.Config{Server: config.ServerConfig{APIPort: 8080}},
+		Store:  st, Engine: engine, Backend: backend,
+		HybridEngine: hybrid.NewEngine(backend, nil, realEmbedder{dim: 2}, hybrid.Config{ExpectedFingerprint: "test:2"}), Logger: testLogger(),
+	})
+	for _, zone := range []string{"America/New_York", "UTC", "Asia/Tokyo"} {
+		cal, err := engine.RelationshipCalendar(t.Context(), query.RelationshipCalendarRequest{CanonicalID: id, Year: 2024, Timezone: zone})
+		r.NoError(err)
+		var dates []string
+		for _, day := range cal.Days {
+			if day.Meetings > 0 {
+				dates = append(dates, day.Date)
+			}
+		}
+		timed := "2024-04-03"
+		if zone == "America/New_York" {
+			timed = "2024-04-02"
+		}
+		assert.Equal(t, []string{"2024-01-01", "2024-04-01", timed}, dates, zone)
+
+		// Listing a day returns what the calendar marked on it.
+		location, err := time.LoadLocation(zone)
+		r.NoError(err)
+		list := func(date, mode string, hour int) []string {
+			start, err := time.ParseInLocation(time.DateOnly, date, location)
+			r.NoError(err)
+			end := start.AddDate(0, 0, 1)
+			if hour != 0 {
+				start = start.Add(time.Duration(hour) * time.Hour)
+				end = start.Add(time.Hour)
+			}
+			request := ExploreHTTPRequest{Timezone: zone, Filters: []ExploreFilter{
+				{Dimension: "after", Values: []string{start.Format(time.RFC3339)}},
+				{Dimension: "before", Values: []string{end.Format(time.RFC3339)}},
+			}}
+			if mode != "" {
+				request.Query = "offsite"
+				request.SearchMode = mode
+			}
+			data, err := json.Marshal(request)
+			r.NoError(err)
+			response := postExploreJSON(t, srv, fmt.Sprintf("/api/v1/participants/%d/timeline", id), string(data))
+			r.Equal(http.StatusOK, response.Code, response.Body.String())
+			var result ExploreHTTPResponse
+			r.NoError(json.Unmarshal(response.Body.Bytes(), &result))
+			if mode == "hybrid" {
+				snapshot, ok := srv.exploreState.snapshot(result.CandidateSnapshotID, exploreSnapshotRequestHash(request))
+				r.True(ok)
+				assert.Equal(t, []int64{offsite}, snapshot.LexicalIDs)
+				request.Timezone = "Europe/London"
+				_, ok = srv.exploreState.snapshot(result.CandidateSnapshotID, exploreSnapshotRequestHash(request))
+				assert.False(t, ok)
+			}
+			var titles []string
+			for _, row := range result.Rows {
+				titles = append(titles, row.Title)
+				if row.Title == "offsite" {
+					r.NotNil(row.AnchorMessageID)
+					r.Equal(offsite, *row.AnchorMessageID)
+				}
+			}
+			return titles
+		}
+		listed := func(date string) []string { return list(date, "", 0) }
+		for _, mode := range []string{"full_text", "hybrid"} {
+			assert.Equal(t, []string{"offsite"}, list("2024-04-01", mode, 0), zone, mode)
+		}
+		assert.Empty(t, list("2024-04-01", "", 15), zone)
+		assert.Equal(t, []string{"newyear"}, listed("2024-01-01"), zone)
+		assert.Equal(t, []string{"offsite"}, listed("2024-04-01"), zone)
+		assert.Equal(t, []string{"timed"}, listed(timed), zone)
+		assert.Empty(t, listed("2024-03-31"), zone)
+		assert.Empty(t, listed("2023-12-31"), zone)
+	}
+	w := httptest.NewRecorder()
+	srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf("/api/v1/messages/%d", offsite), nil))
+	r.Equal(http.StatusOK, w.Code, w.Body.String())
+	r.Contains(w.Body.String(), "2024-04-01")
 }

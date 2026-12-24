@@ -251,8 +251,13 @@ func (e *DuckDBEngine) relationshipCalendarDays(
 		canonicalIDs = append(canonicalIDs, strconv.FormatInt(owner, 10))
 	}
 	cutoff := effectiveAt.UTC()
+	bounds := Context{After: &startUTC, Before: &endUTC, Timezone: request.Timezone}
+	bounds.allDayIDs, err = e.allDayIDs(ctx, bounds)
+	if err != nil {
+		return nil, err
+	}
 	activity := fmt.Sprintf(`(
-		SELECT * FROM relationship_activity_expanded
+		SELECT * FROM (SELECT * REPLACE (%s AS occurred_at) FROM relationship_activity_expanded)
 		WHERE occurred_year IN (%s)
 		  AND occurred_at >= TIMESTAMP '%s'
 		  AND occurred_at < TIMESTAMP '%s'
@@ -262,6 +267,7 @@ func (e *DuckDBEngine) relationshipCalendarDays(
 		    WHERE canonical_id = %d AND occurred_year IN (%s)
 		  )
 	)`,
+		bounds.viewerTime("message_id", "occurred_at"),
 		strings.Join(years, ","),
 		startUTC.Format("2006-01-02 15:04:05.999999999"),
 		endUTC.Format("2006-01-02 15:04:05.999999999"),

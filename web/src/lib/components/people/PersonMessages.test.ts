@@ -12,7 +12,7 @@ const at = '2026-07-18T10:00:00Z';
 const saved = { key: 'message:2', kind: 'email', title: 'Saved message', occurred_at: at, first_at: at, message_type: 'email', conversation_type: 'email', source_id: 1, source_type: 'gmail', source_identifier: 'owner@example.com', participant_labels: [], participant_ids: [], attachment_count: 0, attachment_size: 0, message_count: 1, deleted_from_source: false, conversation_id: 2, anchor_message_id: 2, match: {} };
 const first = { ...saved, key: 'message:1', title: 'First page message', conversation_id: 1, anchor_message_id: 1 };
 afterEach(() => window.history.replaceState(null, '', '/'));
-function setup(paged: boolean, row = saved) {
+function setup(paged: boolean, row: typeof saved & { all_day_date?: string } = saved) {
   const requests: Request[] = [];
   const client = createAPIClient(async input => {
     const request = input instanceof Request ? input : new Request(input);
@@ -86,6 +86,19 @@ it('clears the previous reader on a period change and opens the first clicked co
   } finally { view.unmount(); }
 });
 
+it('opens an all-day event from its selected day without cutting it off at local midnight', async () => {
+  const { props, requests } = setup(false, { ...saved, kind: 'event', message_type: 'calendar_event', conversation_type: 'calendar', all_day_date: '2026-07-18' });
+  const view = render(PersonMessages, { props: { ...props, period: { after: '2026-07-18T04:00:00.000Z', before: '2026-07-19T04:00:00.000Z' } } });
+  try {
+    const grid = await screen.findByRole('grid', { name: 'Messages results' });
+    await fireEvent.click(await within(grid).findByText('Saved message'));
+    await screen.findByText('Restored body');
+    const conversation = requests.find(request => new URL(request.url).pathname === '/api/v1/conversations/2')!;
+    expect(new URL(conversation.url).searchParams.get('start')).toBeNull();
+    expect(new URL(conversation.url).searchParams.get('end')).toBeNull();
+  } finally { view.unmount(); }
+});
+
 it('Escape dismisses the message filter before closing the reader', async () => {
   const { props } = setup(false);
   const view = render(PersonMessages, { props });
@@ -144,18 +157,20 @@ it.each([
   { name: 'domain', identityScope: { kind: 'domain' as const, domain: 'exact.example' }, target: 'domain:exact.example', predicate: { query: 'stale URL text', search_mode: 'hybrid' as const, filters: [{ dimension: 'source' as const, values: ['2'] }, { dimension: 'after' as const, values: ['2026-01-01T00:00:00Z'] }] }, period: undefined, scope: { domains: ['exact.example'], source_ids: [2], after: '2026-01-01T00:00:00Z' } },
 ])('exposes meeting activity for a $name with its scope', async ({ identityScope, target, predicate, period, scope }) => {
   const metrics: MeetingMetricsRequest[] = [];
+  const timelines: { timezone?: string }[] = [];
   const client = createAPIClient(async input => {
     const request = input instanceof Request ? input : new Request(input);
     const path = new URL(request.url).pathname;
     if (path.endsWith('/meetings/metrics')) { metrics.push(await request.clone().json()); return Response.json(meetingMetrics()); }
     if (path.endsWith('/meetings/actions')) return Response.json(meetingActions());
-    if (path.endsWith('/timeline')) return Response.json({ rows: [], total_count: 0, cache_revision: 'scope-cache', search_provenance: {} });
+    if (path.endsWith('/timeline')) { timelines.push(await request.clone().json()); return Response.json({ rows: [], total_count: 0, cache_revision: 'scope-cache', search_provenance: {} }); }
     return meetingFixtureResponse(path) ?? Response.json({ rows: [] });
   });
   const view = render(PersonMessages, { props: { client, identityScope, target, predicate, period, onFiltersChange: vi.fn(), onClearPeriod: vi.fn(), onOpenFiles: vi.fn() } });
   try {
     await screen.findByText(/^4 meetings(?: ·|$)/);
     expect(metrics[0]).toEqual({ scope });
+    expect(timelines[0]?.timezone).toBe(period ? Intl.DateTimeFormat().resolvedOptions().timeZone : undefined);
   } finally { view.unmount(); }
 });
 

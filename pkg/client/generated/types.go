@@ -5526,6 +5526,9 @@ type ExploreHTTPRequest struct {
 	// SearchMode Search mode; pipe OR is full_text only
 	SearchMode *ExploreHTTPRequestSearchMode `json:"search_mode,omitempty"`
 	Sort       []ExploreSort                 `json:"sort,omitempty"`
+
+	// Timezone IANA timezone of the after and before filters; all-day calendar events then match by their own date
+	Timezone *string `json:"timezone,omitzero"`
 }
 
 func (e ExploreHTTPRequest) Validate() error {

@@ -400,12 +400,13 @@ func buildIdentityFactConditions(request ExploreRequest) (string, []any) {
 		}
 		conditions = append(conditions, "(CASE WHEN f.is_chat THEN 'conversation' ELSE f.entry_kind END) IN ("+strings.Join(placeholders, ",")+")")
 	}
+	occurredAt := request.Context.viewerTime("f.message_id", "f.occurred_at")
 	if request.Context.After != nil {
-		conditions = append(conditions, "f.occurred_at >= CAST(? AS TIMESTAMP)")
+		conditions = append(conditions, occurredAt+" >= CAST(? AS TIMESTAMP)")
 		args = append(args, duckDBDateParam(*request.Context.After))
 	}
 	if request.Context.Before != nil {
-		conditions = append(conditions, "f.occurred_at < CAST(? AS TIMESTAMP)")
+		conditions = append(conditions, occurredAt+" < CAST(? AS TIMESTAMP)")
 		args = append(args, duckDBDateParam(*request.Context.Before))
 	}
 	switch request.Context.Deletion {

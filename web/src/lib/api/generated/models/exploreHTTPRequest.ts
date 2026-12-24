@@ -23,4 +23,6 @@ export interface ExploreHTTPRequest {
   /** Search mode; pipe OR is full_text only */
   search_mode?: ExploreHTTPRequestSearchMode;
   sort?: ExploreSort[];
+  /** IANA timezone of the after and before filters; all-day calendar events then match by their own date */
+  timezone?: string;
 }
