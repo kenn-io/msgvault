@@ -155,6 +155,10 @@ func TestCalendarControlDaemonClientArchiveAndDelegatedGrants(t *testing.T) {
 					const account, calendar = "person@example.com", "team@example.com"
 					st := testutil.NewTestStore(t)
 					kind, identifier := sourceTypeCalendar, account+"/"+calendar
+					if scope == "calendar config" {
+						// Older calendars keep a mixed-case identifier, so only their config matches.
+						identifier = "Person@Example.COM/Team@Example.COM"
+					}
 					if scope == "Gmail after sync" {
 						_, err := st.GetOrCreateSourceContext(t.Context(), kind, identifier)
 						require.NoError(t, err)
