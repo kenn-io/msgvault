@@ -2144,6 +2144,11 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 			return err
 		}
 	}
+	if !s.IsPostgreSQL() {
+		if err := s.runOnceMigration(ctx, "source_ids", 1, false, s.migrateSourceIDs); err != nil {
+			return fmt.Errorf("migrate source IDs: %w", err)
+		}
+	}
 	if err := s.runOnceMigration(ctx, "attribute_value_json", 1, false, s.migrateAttributeValueJSON); err != nil {
 		return err
 	}

@@ -1385,3 +1385,17 @@ func TestRemoveSourceSerializedReportsMissingSource(t *testing.T) {
 	_, _, err := st.RemoveSourceSerialized(t.Context(), 99999)
 	require.ErrorIs(t, err, store.ErrSourceNotFound)
 }
+
+func TestSourceIDsSurviveRemoval(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	var last *store.Source
+	for _, name := range []string{"a", "b", "c"} {
+		src, err := st.GetOrCreateSource("mbox", name)
+		require.NoError(t, err)
+		last = src
+	}
+	require.NoError(t, st.RemoveSource(last.ID))
+	next, err := st.GetOrCreateSource("mbox", "d")
+	require.NoError(t, err)
+	assert.Greater(t, next.ID, last.ID)
+}
