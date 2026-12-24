@@ -4120,6 +4120,11 @@ cors_credentials = true
 cors_max_age = 3600
 ```
 
+Without an API key, the daemon answers reads from web pages of other sites only
+if `cors_origins` lists their exact origin. The entry `"*"` allows any site to
+call the API with a key, but opens nothing on a daemon that has no key. Changes
+from other sites always need a key.
+
 ## Scheduled sync
 
 The server can sync Gmail, IMAP, Microsoft Teams, and registered Discord guild
