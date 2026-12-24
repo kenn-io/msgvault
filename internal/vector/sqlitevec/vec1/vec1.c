@@ -2006,7 +2006,7 @@ static void vec1PqBestMatchN(
   /* Initialize best distances and indexes */
   for(jj=0; jj<N; jj++){
     afBestDist[jj] = INFINITY;
-    aiBest[jj] = -1;
+    aiBest[jj] = 0;               /* In case every distance is infinite */
   }
 
 
@@ -2995,6 +2995,12 @@ static void vec1TrainStep(
     sqlite3_result_error(pCtx, 
         "vec1_train: non-finite value not allowed in vector", -1
     );
+    return;
+  }
+  if( !(vec1VectorNorm2((const float*)a, (n/sizeof_f32))<=1e30f) ){
+    /* The distance between two such vectors can overflow a float. K-means
+    ** then finds no closest centroid, and its initialization never ends. */
+    sqlite3_result_error(pCtx, "vec1_train: vector is too large", -1);
     return;
   }
 
@@ -4517,6 +4523,12 @@ static int vec1DecodeModel(
   }
 
   nCodebook = pMod->hdr.nCodebook;
+  if( (nCodebook==0 && (pMod->hdr.flags & VEC1_MODEL_BITQUANT))
+   || (pMod->hdr.nBucket==0 && (pMod->hdr.flags & VEC1_MODEL_RESIDUAL))
+  ){
+    *pzErr = sqlite3_mprintf("vec1: model is corrupt");
+    return SQLITE_ERROR;
+  }
   if( nCodebook>0 ){
     if( (pMod->hdr.flags & VEC1_MODEL_BITQUANT)==0 ){
       pMod->nCodeElem = (pMod->hdr.nElem + nCodebook-1)/nCodebook;
@@ -5403,7 +5415,6 @@ static int vec1CreateConnect(
   assert( *ppVtab==0 );
 
   sqlite3_vtab_config(db, SQLITE_VTAB_CONSTRAINT_SUPPORT, 1);
-  sqlite3_vtab_config(db, SQLITE_VTAB_INNOCUOUS, 1);
 
   pTab = sqlite3_malloc(sizeof(*pTab));
   if( pTab==0 ){
@@ -11882,7 +11893,7 @@ static int initExtension(
   /* Create the scalar functions */
   for(ii=0; rc==SQLITE_OK && ii<size_of_array(aFunc); ii++){
     rc = sqlite3_create_function(
-        db, aFunc[ii].zName, aFunc[ii].nArg, SQLITE_UTF8|SQLITE_INNOCUOUS, 
+        db, aFunc[ii].zName, aFunc[ii].nArg, SQLITE_UTF8, 
         (void*)pList, aFunc[ii].x, 0, 0
     );
   }
@@ -11891,7 +11902,7 @@ static int initExtension(
   for(ii=0; rc==SQLITE_OK && ii<size_of_array(aAgg); ii++){
     struct AggFunc *p = &aAgg[ii];
     rc = sqlite3_create_function(
-        db, p->zName, p->nArg, SQLITE_UTF8|SQLITE_INNOCUOUS, (void*)pList, 0, 
+        db, p->zName, p->nArg, SQLITE_UTF8, (void*)pList, 0, 
         p->xStep, p->xFinal
     );
   }

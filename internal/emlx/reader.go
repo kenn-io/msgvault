@@ -14,10 +14,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
+
+	"go.kenn.io/msgvault/internal/fileutil"
 )
 
 // Message represents a parsed .emlx file.
@@ -70,7 +72,7 @@ func Parse(data []byte) (*Message, error) {
 	// range error.
 	byteCount, err := strconv.ParseInt(countStr, 10, 0)
 	if err != nil {
-		return nil, fmt.Errorf("emlx: invalid byte count %q: %w", countStr, err)
+		return nil, errors.New("emlx: invalid byte count")
 	}
 	if byteCount < 0 {
 		return nil, fmt.Errorf("emlx: negative byte count %d", byteCount)
@@ -107,13 +109,13 @@ func Parse(data []byte) (*Message, error) {
 // For a Messages/<num>.partial.emlx file, Apple Mail keeps attachment bytes
 // out of the MIME payload and stores them in a sibling Attachments/<num>/
 // directory instead, leaving an X-Apple-Content-Length placeholder in the
-// part header. ParseFile restores top-level attachment parts into Raw as
-// base64. Nested attachments keep their placeholders.
+// part header. ParseFile restores attachment parts into Raw as
+// base64.
 // Attachments are only restored while the message, with the
 // restored parts base64-encoded, stays within maxBytes; a part that would
 // exceed the remaining budget keeps its placeholder.
 func ParseFile(path string, maxBytes int64) (*Message, error) {
-	f, err := os.Open(path)
+	f, _, err := fileutil.OpenRegularInDir(filepath.Dir(path), filepath.Base(path))
 	if err != nil {
 		return nil, fmt.Errorf("emlx: open %q: %w", path, err)
 	}

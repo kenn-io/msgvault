@@ -30,9 +30,10 @@ Those daemon-only settings are `[server]`, `MSGVAULT_API_PORT`, and
 `daemon_auto_restart`, and the other `MSGVAULT_*` overrides), `[web]`,
 `[integrations.*]`, `[carddav]`, `[carddav_connections]`,
 `[people.identity_scoring]`, `[people.tiers]`, `[sync]`
-(`imap_max_commands_per_minute` and `imap_skip_folders`), the `phone` of
-enabled `[[whatsapp_apple]]` entries, `[[imap.drafts]]`, `[[gmail.drafts]]`,
-`[[beeper.drafts]]`, and `[[fastmail]]`.
+(`imap_max_commands_per_minute` and `imap_skip_folders`), the `schedule` of
+enabled `[[accounts]]` entries, the `phone` of enabled `[[whatsapp_apple]]`
+entries, `[[imap.drafts]]`, `[[gmail.drafts]]`, `[[beeper.drafts]]`, and
+`[[fastmail]]`.
 
 When a command encounters an invalid value in one of those daemon-only settings,
 it still runs and prints `Warning: invalid daemon config: ...` to stderr after
@@ -883,6 +884,9 @@ msgvault policy list
 msgvault policy set 1 example-room cold
 msgvault policy reset 1 example-room
 ```
+
+If you merge two accounts, or an Outlook file import joins two mail threads, the
+result is `cold` if one of the two was set to `cold`.
 
 `list` prints JSON with source IDs, provider room IDs, roster status, effective
 tiers and selected overrides. Use its source ID and provider ID with `set` or

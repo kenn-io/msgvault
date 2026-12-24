@@ -6,6 +6,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/store"
 )
 
 func TestScan(t *testing.T) {
@@ -45,6 +46,8 @@ func TestScan(t *testing.T) {
 		{"different URL label", "[https://loom.com/share/label](https://cap.so/s/target?token=a_b!)", nil, []string{"https://cap.so/s/target?token=a_b!"}},
 		{"URL label with title", `[https://loom.com/share/label](https://cap.so/s/target "title") https://loom.com/share/other`, nil, []string{"https://cap.so/s/target", "https://loom.com/share/other"}},
 		{"IPv6 URL label", "[https://[2001:db8::1]:8443/s/label](https://[2001:db8::1]:8443/s/abc?token=(one))", []string{"https://[2001:db8::1]:8443"}, []string{"https://[2001:db8::1]:8443/s/abc?token=(one)"}},
+		{"marker run", strings.Repeat("*", 40) + " **__~~https://loom.com/share/abc.~~__**", nil, []string{"https://loom.com/share/abc"}},
+		{"more markers than any nesting", strings.Repeat("***", 9) + "https://loom.com/share/abc" + strings.Repeat("***", 9), nil, []string{"https://loom.com/share/abc***"}},
 		{"literal query", "https://cap.so/s/abc?token=keep_*_~", nil, []string{"https://cap.so/s/abc?token=keep_*_~"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -119,4 +122,14 @@ func TestScanHTML(t *testing.T) {
 	}
 	refs, _ := scanHTML(`<a href="prefix https://cap.so/s/abc">Watch</a>`, originSet(nil))
 	assert.Empty(t, refs)
+}
+
+func TestMessageRefsAreLimited(t *testing.T) {
+	previous := maxMessageRefs
+	maxMessageRefs = 2
+	t.Cleanup(func() { maxMessageRefs = previous })
+	refs := messageRefs(store.RecordingMessage{Body: "https://loom.com/share/a https://loom.com/share/b https://loom.com/share/c"}, originSet(nil))
+	require.Len(t, refs, 2)
+	assert.Equal(t, "https://loom.com/share/a", refs[0].Reference)
+	assert.Equal(t, "https://loom.com/share/b", refs[1].Reference)
 }

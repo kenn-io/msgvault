@@ -12,6 +12,9 @@ const (
 	// DaemonRuntimeTokenHeader is an HTTP header name, not a credential.
 	// #nosec G101
 	DaemonRuntimeTokenHeader = "X-Msgvault-Daemon-Token"
+	// LocalClientProofHeader shows that the client can read the daemon's runtime
+	// token, without sending it.
+	LocalClientProofHeader = "X-Msgvault-Local-Client"
 	// AgentTokenHeader carries a restricted agent grant secret. Header name, not a credential.
 	// #nosec G101
 	AgentTokenHeader = "X-Msgvault-Agent-Token"

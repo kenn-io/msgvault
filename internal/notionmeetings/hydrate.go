@@ -442,6 +442,13 @@ func renderTree(tree blockTree) string {
 	lines := make([]string, 0, len(tree.Blocks))
 	for _, block := range tree.Blocks {
 		text := strings.TrimSpace(block.PlainText())
+		if checked := block.content.Checked; block.Type == "to_do" && checked != nil {
+			marker := "- [ ]"
+			if *checked {
+				marker = "- [x]"
+			}
+			text = strings.TrimSpace(marker + " " + text)
+		}
 		if text == "" {
 			continue
 		}

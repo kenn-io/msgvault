@@ -58,6 +58,7 @@ type agentReadGateTestStore interface {
 	agentGrantIdentityResolver
 	operationSourceLister
 	archivedRemoteImageReader
+	foreignContactReader
 	BeginChangedMessagesReadSnapshotContext(ctx context.Context) (context.Context, func(), error)
 	PersonInSources(ctx context.Context, participantIDs, sourceIDs []int64) (bool, error)
 }

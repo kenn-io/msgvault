@@ -177,6 +177,7 @@
               <h4>Review archive disclosure</h4>
               <p>Source classes: {disclosure.allowed_sources.join(', ') || 'None'}</p>
               <p>Date bounds: {disclosure.source_since || 'Unbounded'} to {disclosure.source_until || 'Unbounded'}</p>
+              <p>Known facts: facts you entered, imported from contacts, or got from enrichment are sent with every request. The source and date limits do not apply to them.</p>
               <p>Sensitive content: {disclosure.allow_sensitive ? 'Allowed' : 'Excluded'}</p>
               <p>Provider endpoint: {disclosure.endpoint}</p>
               <p>Retention: {disclosure.retention_posture}</p>

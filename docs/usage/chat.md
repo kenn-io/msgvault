@@ -545,7 +545,8 @@ variable holding the key. Both flags require `--http`, and the file flag takes
 priority over the environment variable. If the selected source is empty,
 missing, or unreadable, the command fails before connecting to the backend.
 When you pass neither flag, the effective `[server]` key remains the inbound
-credential. See [Configuration](../configuration.md#server) for file security
+credential. If you replace that key and restart the daemon, the MCP server
+stops, because it would still accept the old key. Start it again. See [Configuration](../configuration.md#server) for file security
 and remote backend environment controls. You can also set `MSGVAULT_REMOTE_URL`,
 `MSGVAULT_REMOTE_API_KEY_FILE`, and `MSGVAULT_REMOTE_ALLOW_INSECURE` to select
 a backend without config seeding.
@@ -800,7 +801,9 @@ message-type filtering.
 `get_message_records` parses up to 20 schema.org Order, ParcelDelivery,
 Invoice, FlightReservation, LodgingReservation, or EventReservation records
 from one message's HTML. It makes no provider calls and stores nothing, and
-malformed or oversized HTML returns no records. Records represent sender
+malformed or oversized HTML returns no records. Local fragment links such as
+`#outbound` resolve only when the extractor can check the entire JSON-LD graph
+in that script and find a single definition. Records represent sender
 claims: `typed` trust means the syntax passed validation, while `markup_only`
 flags values that do not appear in the visible text. Because markup does not
 identify who wrote it, field origin is `unknown`. For email sources with
@@ -875,6 +878,12 @@ store a `sequence` of 0, a `null` sequence usually means 0.
 
 `get_message` returns `is_from_me`, which is true when the archive attributes
 the message to the account owner or a confirmed alias.
+
+For a reply, `get_message` returns `reply_to_message_id`. Pass it to
+`get_message` as `id` to read the parent message, such as the question
+behind a "Yes please". The field is left out when no parent is linked or the
+parent is not visible to you; see
+[message details](../api-server.md#get-apiv1messagesid).
 
 `get_message` and `search_in_message` include a best-effort
 `hidden_text_present` flag. True means the stored HTML likely hides readable
