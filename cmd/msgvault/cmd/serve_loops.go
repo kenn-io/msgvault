@@ -46,12 +46,12 @@ func (a *storeAPIAdapter) ClearLoopDecisionContext(ctx context.Context, messageI
 	return a.store.ClearLoopDecisionContext(ctx, messageID)
 }
 
-func (a *storeAPIAdapter) LoopMessageEvidenceContext(ctx context.Context, id int64, version int) (store.LoopMessageEvidence, string, bool, error) {
-	return a.store.LoopMessageEvidenceContext(ctx, id, version)
+func (a *storeAPIAdapter) LoopMessageEvidenceContext(ctx context.Context, id int64, version int, page ...int64) (store.LoopMessageEvidence, string, bool, error) {
+	return a.store.LoopMessageEvidenceContext(ctx, id, version, page...)
 }
 
-func (a *storeAPIAdapter) SaveLoopMessageEvidenceContext(ctx context.Context, id int64, version int, token string, evidence store.LoopMessageEvidence) error {
-	return a.store.SaveLoopMessageEvidenceContext(ctx, id, version, token, evidence)
+func (a *storeAPIAdapter) SaveLoopEvidenceBatchContext(ctx context.Context, version int, batch []store.LoopEvidenceWrite) error {
+	return a.store.SaveLoopEvidenceBatchContext(ctx, version, batch)
 }
 
 func (a *storeAPIAdapter) CachedLoopMessageEvidenceContext(ctx context.Context, id int64, version int) (store.LoopMessageEvidence, bool, error) {

@@ -72,9 +72,9 @@ type Store interface {
 	LoopMarksContext(ctx context.Context) (map[int64]store.LoopMark, error)
 	GetMessageBodyText(ctx context.Context, messageID int64) (string, error)
 	LoopOriginalEvidenceContext(ctx context.Context, messageID int64) (signals mime.AutomationSignals, hasFileAttachment bool, unreadable bool, err error)
-	LoopMessageEvidenceContext(ctx context.Context, messageID int64, version int) (store.LoopMessageEvidence, string, bool, error)
+	LoopMessageEvidenceContext(ctx context.Context, messageID int64, version int, page ...int64) (store.LoopMessageEvidence, string, bool, error)
 	CachedLoopMessageEvidenceContext(ctx context.Context, messageID int64, version int) (store.LoopMessageEvidence, bool, error)
-	SaveLoopMessageEvidenceContext(ctx context.Context, messageID int64, version int, token string, evidence store.LoopMessageEvidence) error
+	SaveLoopEvidenceBatchContext(ctx context.Context, version int, batch []store.LoopEvidenceWrite) error
 	MessageConversation(ctx context.Context, messageID int64) (store.MessageConversationRef, error)
 	MarkLoopDoneContext(ctx context.Context, anchorID int64, questions []store.LoopMessage) (store.LoopDecision, error)
 	SnoozeLoopContext(ctx context.Context, anchorID int64, until time.Time, questions []store.LoopMessage) (store.LoopDecision, error)
@@ -82,10 +82,11 @@ type Store interface {
 }
 
 type storeReader struct {
-	ctx  context.Context
-	st   Store
-	left int
-	chat bool
+	ctx     context.Context
+	st      Store
+	left    int
+	chat    bool
+	pending []store.LoopEvidenceWrite
 }
 
 // in points the reader at one conversation's messages.
@@ -103,8 +104,9 @@ func (r *storeReader) original(id int64) (mime.AutomationSignals, bool, bool, er
 	return r.st.LoopOriginalEvidenceContext(r.ctx, id)
 }
 
-func (r *storeReader) Evidence(id int64) (store.LoopMessageEvidence, error) {
-	e, token, hit, err := r.st.LoopMessageEvidenceContext(r.ctx, id, evidenceVersion)
+func (r *storeReader) Evidence(m store.LoopMessage) (store.LoopMessageEvidence, error) {
+	id := m.ID
+	e, token, hit, err := r.st.LoopMessageEvidenceContext(r.ctx, id, evidenceVersion, m.EvidencePage...)
 	if err != nil || hit {
 		return e, err
 	}
@@ -121,7 +123,22 @@ func (r *storeReader) Evidence(id int64) (store.LoopMessageEvidence, error) {
 		return e, err
 	}
 	e = classify(body, signals, attachment, unreadable, r.chat)
-	return e, r.st.SaveLoopMessageEvidenceContext(r.ctx, id, evidenceVersion, token, e)
+	if token != "" {
+		r.pending = append(r.pending, store.LoopEvidenceWrite{MessageID: id, Token: token, Facts: e})
+		if len(r.pending) == 128 {
+			return e, r.flush()
+		}
+	}
+	return e, nil
+}
+
+func (r *storeReader) flush() error {
+	if len(r.pending) == 0 {
+		return nil
+	}
+	err := r.st.SaveLoopEvidenceBatchContext(r.ctx, evidenceVersion, r.pending)
+	r.pending = r.pending[:0]
+	return err
 }
 
 // find derives loops only from conversations whose detection completed. It
@@ -135,6 +152,11 @@ func find(ctx context.Context, st Store, q store.LoopQuery, now time.Time, marks
 			return unparsed, err
 		}
 		detection, err := Detect(conv, reader.in(conv))
+		if errors.Is(err, ErrEvidenceIncomplete) {
+			if saveErr := reader.flush(); saveErr != nil {
+				return unparsed, saveErr
+			}
+		}
 		if err != nil {
 			return unparsed, err
 		}
@@ -147,7 +169,7 @@ func find(ctx context.Context, st Store, q store.LoopQuery, now time.Time, marks
 			}
 		}
 	}
-	return unparsed, nil
+	return unparsed, reader.flush()
 }
 
 // Warm prepares evidence for a person, or all conversations when personID is zero.
@@ -161,7 +183,7 @@ func Warm(ctx context.Context, st Store, personID int64) error {
 			return err
 		}
 	}
-	return nil
+	return reader.flush()
 }
 
 // graceElapsed is whether a question has waited long enough to list: a reply

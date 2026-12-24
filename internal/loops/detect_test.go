@@ -125,7 +125,8 @@ type fakeReader struct {
 	parses   int
 }
 
-func (f *fakeReader) Evidence(id int64) (store.LoopMessageEvidence, error) {
+func (f *fakeReader) Evidence(m store.LoopMessage) (store.LoopMessageEvidence, error) {
+	id := m.ID
 	if f.reads != nil {
 		f.reads[id]++
 	}

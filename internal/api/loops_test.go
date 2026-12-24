@@ -487,5 +487,6 @@ func TestLoopBackfillStopsWhenServerShutsDown(t *testing.T) {
 	require.Len(result.Items, 2)
 	assert.Equal(first, result.Items[0].AnchorMessageID)
 	assert.Equal(second, result.Items[1].AnchorMessageID)
-	assert.Equal(reads+1, st.reads.Load())
+	// Shutdown interrupted the batch before either result could be saved.
+	assert.Equal(reads+2, st.reads.Load())
 }

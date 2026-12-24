@@ -184,11 +184,12 @@ func (w *walker) isSettledParticipantMessage(m store.LoopMessage) bool {
 	}
 }
 
-func (w *walker) facts(id int64) (store.LoopMessageEvidence, error) {
+func (w *walker) facts(m store.LoopMessage) (store.LoopMessageEvidence, error) {
+	id := m.ID
 	if e, ok := w.evidence[id]; ok {
 		return e, nil
 	}
-	e, err := w.r.Evidence(id)
+	e, err := w.r.Evidence(m)
 	if err != nil {
 		return e, err
 	}
@@ -220,7 +221,7 @@ func (w *walker) neutral(m store.LoopMessage) (bool, error) {
 		return true, nil
 	}
 	if !m.HasFileAttachment {
-		evidence, err := w.facts(m.ID)
+		evidence, err := w.facts(m)
 		if err != nil {
 			return false, err
 		}
@@ -245,7 +246,7 @@ func (w *walker) vouched(m store.LoopMessage) (bool, error) {
 	if !w.email {
 		return true, nil
 	}
-	evidence, err := w.facts(m.ID)
+	evidence, err := w.facts(m)
 	if err != nil {
 		return false, err
 	}
@@ -259,7 +260,7 @@ func (w *walker) opens(m store.LoopMessage) (kind string, counterparty store.Loo
 	if w.answered[m.ID] || (m.Direction == store.DirectionInbound && !w.addressedToOwner(m)) {
 		return "", store.LoopParticipant{}, false, nil
 	}
-	evidence, err := w.facts(m.ID)
+	evidence, err := w.facts(m)
 	if err != nil || !evidence.Asks {
 		return "", store.LoopParticipant{}, false, err
 	}

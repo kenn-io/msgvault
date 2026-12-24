@@ -593,12 +593,18 @@ func TestListCountsUnreadableOriginals(t *testing.T) {
 	assert.Equal(1, result.SkippedUnparseable, "the list says one original could not be read")
 }
 
-// countingStore counts the originals List parses.
+// countingStore counts the reads and writes List makes.
 type countingStore struct {
 	loops.Store
 
 	originals int
 	bodies    int
+	batches   int
+}
+
+func (c *countingStore) SaveLoopEvidenceBatchContext(ctx context.Context, version int, batch []store.LoopEvidenceWrite) error {
+	c.batches++
+	return c.Store.SaveLoopEvidenceBatchContext(ctx, version, batch)
 }
 
 func (c *countingStore) GetMessageBodyText(ctx context.Context, messageID int64) (string, error) {
@@ -714,6 +720,7 @@ func TestListRetainsEvidenceAcrossAnInterruptedConversation(t *testing.T) {
 	assert.Equal(current, first.Loops[0].Anchor.ID)
 	assert.Equal(listTestEvidenceBudget, counted.bodies)
 	assert.Equal(listTestEvidenceBudget, counted.originals)
+	assert.Equal(1, counted.batches, "save the partial conversation together before returning")
 	counted.bodies, counted.originals = 0, 0
 	second, err := loops.List(t.Context(), counted, loops.Options{}, now)
 	require.NoError(err)
@@ -730,6 +737,7 @@ func TestListRetainsEvidenceAcrossAnInterruptedConversation(t *testing.T) {
 	assert.Equal(second.Loops, third.Loops)
 	assert.Zero(counted.bodies)
 	assert.Zero(counted.originals)
+	assert.Equal(2, counted.batches, "the warm scan needs no more writes")
 }
 
 func TestColdListIncludesOldestEligibleLoopBeforeEvidenceCap(t *testing.T) {
