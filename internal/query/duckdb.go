@@ -1674,6 +1674,8 @@ func (e *DuckDBEngine) runAggregation(ctx context.Context, def aggViewDef, where
 }
 
 // sortClause returns ORDER BY clause for aggregates.
+// Always includes a secondary sort by key to ensure deterministic ordering when
+// primary sort values are equal, matching SQLite.
 func (e *DuckDBEngine) sortClause(opts AggregateOptions) string {
 	field := sortFieldCount
 	switch opts.SortField {
@@ -1692,7 +1694,10 @@ func (e *DuckDBEngine) sortClause(opts AggregateOptions) string {
 		dir = "ASC"
 	}
 
-	return fmt.Sprintf("ORDER BY %s %s", field, dir)
+	if field == sortFieldKey {
+		return fmt.Sprintf("ORDER BY %s %s", field, dir)
+	}
+	return fmt.Sprintf("ORDER BY %s %s, key ASC", field, dir)
 }
 
 // aggregateByView is the generic implementation for all AggregateBy* methods.
@@ -2343,7 +2348,7 @@ func (e *DuckDBEngine) fetchParticipantsForMessages(ctx context.Context, message
 		JOIN p ON p.id = mr.participant_id
 		WHERE mr.message_id IN (%s)
 		  AND mr.recipient_type IN ('to', 'cc', 'bcc')
-		ORDER BY mr.message_id
+		ORDER BY mr.message_id, mr.recipient_type, mr.participant_id
 	`, e.parquetCTEs(), recipientNameExpr("mr", "p"), strings.Join(placeholders, ",")), ids...)
 	if err != nil {
 		return err

@@ -4887,3 +4887,63 @@ func TestDuckDBLabelAggregateMergedMessages(t *testing.T) {
 	require.NoError(t, err)
 	assertAggregateCounts(t, rows, map[string]int64{"Work": 1})
 }
+
+func TestDuckDBAggregateDeterministicTieOrder(t *testing.T) {
+	t.Parallel()
+	require := require.New(t)
+	assert := assert.New(t)
+
+	b := NewTestDataBuilder(t)
+	b.AddSource("archive@example.com")
+	// Insert senders out of alphabetical order with identical count, message size,
+	// and attachment size so every non-name sort depends on the key ASC tiebreaker.
+	zara := b.AddParticipant("zara@example.com", "example.com", "Zara")
+	mike := b.AddParticipant("mike@example.com", "example.com", "Mike")
+	anna := b.AddParticipant("anna@example.com", "example.com", "Anna")
+	for _, sender := range []struct {
+		id  int64
+		day int
+	}{
+		{zara, 1},
+		{mike, 2},
+		{anna, 3},
+	} {
+		msg := b.AddMessage(MessageOpt{
+			Subject:      "Tied",
+			SentAt:       time.Date(2024, 6, sender.day, 12, 0, 0, 0, time.UTC),
+			SizeEstimate: 4096,
+		})
+		b.AddFrom(msg, sender.id, "")
+		b.AddAttachment(msg, 512, "file.bin")
+	}
+
+	engine := b.BuildEngine()
+	ctx := t.Context()
+
+	expectedAsc := []string{"anna@example.com", "mike@example.com", "zara@example.com"}
+	for _, sortField := range []SortField{SortByCount, SortBySize, SortByAttachmentSize} {
+		for _, dir := range []SortDirection{SortDesc, SortAsc} {
+			opts := DefaultAggregateOptions()
+			opts.SortField = sortField
+			opts.SortDirection = dir
+			rows, err := engine.Aggregate(ctx, ViewSenders, opts)
+			require.NoError(err)
+			keys := make([]string, len(rows))
+			for i, row := range rows {
+				keys[i] = row.Key
+			}
+			assert.Equal(expectedAsc, keys, "ties for sortField=%v dir=%v should order by key ASC", sortField, dir)
+		}
+	}
+
+	nameDesc := DefaultAggregateOptions()
+	nameDesc.SortField = SortByName
+	nameDesc.SortDirection = SortDesc
+	rows, err := engine.Aggregate(ctx, ViewSenders, nameDesc)
+	require.NoError(err)
+	keys := make([]string, len(rows))
+	for i, row := range rows {
+		keys[i] = row.Key
+	}
+	assert.Equal([]string{"zara@example.com", "mike@example.com", "anna@example.com"}, keys)
+}

@@ -33,6 +33,8 @@ home_dir="$scratch/home"
 mkdir -p "$home_dir" "$scratch/output"
 # --home and MSGVAULT_HOME confine the archive, config, credentials, and daemon
 # runtime record. Keep the host home and caches so toolchain shims still work.
+export TZ=UTC
+export LC_ALL=C.UTF-8
 export MSGVAULT_HOME="$home_dir"
 export MSGVAULT_DATA_DIR="$home_dir"
 if [[ -z "${PLAYWRIGHT_BROWSERS_PATH:-}" && -d /ms-playwright ]]; then
@@ -54,13 +56,17 @@ EOF
 
 (cd "$repo_root" && make web-embed >/dev/null)
 binary="$scratch/msgvault"
-CGO_ENABLED=1 go build -buildvcs=false -tags "fts5 sqlite_vec" -trimpath -o "$binary" "$repo_root/cmd/msgvault"
+# The screenshots tag lets this binary read a fixed time from the environment.
+# Shipped builds leave the tag out and always use the real clock.
+CGO_ENABLED=1 go build -buildvcs=false -tags "fts5 sqlite_vec screenshots" -trimpath -o "$binary" "$repo_root/cmd/msgvault"
 plain_mbox="$scratch/enron-web-fixture.mbox"
 gzip -dc "$fixture_dir/enron-web-fixture.mbox.gz" > "$plain_mbox"
 owner_identifier="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["fixture"]["owner_identifier"])' "$fixture_dir/manifest.json")"
 MSGVAULT_DAEMON_CLI_PARENT_PID="$$" "$binary" --home "$home_dir" --local import-mbox "$owner_identifier" "$plain_mbox" --no-attachments >/dev/null
 MSGVAULT_DAEMON_BUILD_CACHE_PARENT_PID="$$" "$binary" --home "$home_dir" --local build-cache --full-rebuild >/dev/null
-"$binary" --home "$home_dir" serve > "$scratch/serve.log" 2>&1 &
+# Pin the daemon's analytical clock to a fixed constant instant so date-relative
+# relationship ranking never drifts across commits or calendar days.
+MSGVAULT_SCREENSHOT_CLOCK="2026-01-15T12:00:00Z" "$binary" --home "$home_dir" serve > "$scratch/serve.log" 2>&1 &
 daemon_pid=$!
 
 base_url=""
@@ -75,7 +81,9 @@ for _ in $(seq 1 180); do
 done
 [[ -n "$base_url" && -s "$scratch/session.json" ]] || { sed -n '1,240p' "$scratch/serve.log" >&2; exit 1; }
 
-(cd "$repo_root/web" && MSGVAULT_DOCS_BASE_URL="$base_url" MSGVAULT_DOCS_SCREENSHOT_OUTPUT="$scratch/output" bunx playwright test tests/docs-fixture-screenshots.spec.ts --config "$repo_root/docs/screenshots/playwright-fixture.config.ts")
+# --bun: kit-ui ships its Playwright helpers as TypeScript, which Node refuses to
+# load from node_modules.
+(cd "$repo_root/web" && MSGVAULT_DOCS_BASE_URL="$base_url" MSGVAULT_DOCS_SCREENSHOT_OUTPUT="$scratch/output" bunx --bun playwright test tests/docs-fixture-screenshots.spec.ts --config "$repo_root/docs/screenshots/playwright-fixture.config.ts")
 
 expected=(
   messages-dark-comfortable.png

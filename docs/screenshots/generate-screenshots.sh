@@ -10,10 +10,34 @@ DARK_BACKGROUND_RESPONSE=$'\033]11;rgb:1a1a/1b1b/2626\033\\'
 
 mkdir -p "$OUTPUT_DIR"
 
+# Helper: wait until two consecutive ANSI captures match and show no loading
+# spinner, so no pending query or partial redraw lands in an SVG. Some loads
+# draw a spinner that never advances, so matching captures alone can be stale.
+wait_stable() {
+    local timeout="${1:-15}"
+    local elapsed=0
+    local prev=""
+    local cur=""
+    while true; do
+        cur="$(tmux capture-pane -pet "$SESSION")"
+        if [[ -n "$prev" && "$cur" == "$prev" && ! "$cur" =~ [⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] ]]; then
+            return 0
+        fi
+        prev="$cur"
+        sleep 0.25
+        elapsed=$((elapsed + 1))
+        if [[ $elapsed -ge $((timeout * 4)) ]]; then
+            echo "  WARNING: tmux pane did not stabilize within ${timeout}s" >&2
+            return 1
+        fi
+    done
+}
+
 # Helper: capture current tmux pane to SVG via freeze
 capture() {
     local name="$1"
     local output_path="$OUTPUT_DIR/${name}.svg"
+    wait_stable
     tmux capture-pane -pet "$SESSION" | freeze -o "$output_path" --language ansi -c "$FREEZE_CFG"
     sed -i "s/font-family=\"Liberation Mono\"/font-family=\"$SVG_FONT_FAMILY\"/g" "$output_path"
     echo "  captured $name.svg"
@@ -24,12 +48,14 @@ send() {
     tmux send-keys -t "$SESSION" "$@"
 }
 
-# Helper: poll tmux pane (plain text, no ANSI) until a pattern appears (or timeout)
+# Helper: poll tmux pane until a pattern appears (or timeout). Matches plain
+# text by default; pass -pet as the third argument to match ANSI output.
 wait_until() {
     local pattern="$1"
     local timeout="${2:-30}"
+    local flags="${3:--pt}"
     local elapsed=0
-    while ! tmux capture-pane -pt "$SESSION" | grep -q "$pattern"; do
+    while ! tmux capture-pane "$flags" "$SESSION" | grep -Eq "$pattern"; do
         sleep 0.5
         elapsed=$((elapsed + 1))
         if [[ $elapsed -ge $((timeout * 2)) ]]; then
@@ -45,7 +71,7 @@ wait_until() {
 tmux -f /dev/null set-option -g default-terminal "tmux-256color" \; \
     set-option -ga terminal-overrides ",*:Tc" \; \
     new-session -d -s "$SESSION" -x 120 -y 40
-tmux send-keys -t "$SESSION" "export COLORTERM=truecolor" Enter
+tmux send-keys -t "$SESSION" "export COLORTERM=truecolor TZ=UTC LC_ALL=C.UTF-8" Enter
 sleep 0.3
 
 # =====================
@@ -60,6 +86,9 @@ wait_until "Sender"
 # adaptive TUI styles select their dark palette before any capture.
 send -l "$DARK_BACKGROUND_RESPONSE"
 wait_until "alex.chen@gmail.com"
+# Confirm the dark title bar background (#333333 -> 48;2;51;51;51 or 256-color 48;5;236)
+# has rendered before taking any screenshot.
+wait_until '48;(2;51;51;51|5;236)[;m]' 30 -pet
 
 # 1. Senders view (default)
 sleep 0.5
@@ -117,7 +146,7 @@ sleep 0.5
 
 # Find the Infrastructure Migration thread and open it
 send "T"
-sleep 1
+wait_until "Thread \(10 messages\)"
 capture "tui-thread"
 
 # Go back to top-level senders
@@ -181,8 +210,9 @@ capture "tui-search-drilldown"
 send "/"
 sleep 0.5
 send -l "migration"
-sleep 1.5
 wait_until "> migration"
+wait_until "Search Results"
+wait_until "4 msgs"
 capture "tui-search-subject"
 
 # Clear search and return to top-level Senders
@@ -234,12 +264,12 @@ capture "tui-time-monthly"
 
 # Cycle to daily
 send "t"
-sleep 0.5
+wait_until "Time \(Day\)"
 capture "tui-time-daily"
 
 # Cycle to yearly
 send "t"
-sleep 0.5
+wait_until "Time \(Year\)"
 capture "tui-time-yearly"
 
 # 6. Multi-row selection (back to Sender first)
@@ -298,16 +328,16 @@ sleep 0.5
 
 # 8. stats
 send "msgvault stats" Enter
-wait_until "Database:"
-sleep 0.5
+wait_until "Size:"
+wait_until '^\$[[:space:]]*$'
 capture "stats"
 
 # 9. list-senders
 send "clear" Enter
 sleep 0.5
 send "msgvault list-senders --limit 15" Enter
-wait_until "SENDER"
-sleep 0.5
+wait_until "Showing 15 results"
+wait_until '^\$[[:space:]]*$'
 capture "list-senders"
 
 # Cleanup

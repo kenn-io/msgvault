@@ -25,6 +25,7 @@ import (
 
 	"github.com/cenkalti/backoff/v7"
 	"github.com/spf13/cobra"
+	"go.kenn.io/kit/clock"
 	"go.kenn.io/kit/embedlocal"
 	"go.kenn.io/kit/telemetry/posthog"
 	"go.kenn.io/msgvault/internal/api"
@@ -1401,6 +1402,12 @@ func runServe(cmd *cobra.Command, args []string) error {
 			apiOpts.MCPEvents = eventsService
 		}
 	}
+	// Only builds with the screenshots tag read this variable.
+	apiClock, err := clock.FromScreenshotsEnv("MSGVAULT_SCREENSHOT_CLOCK")
+	if err != nil {
+		return fmt.Errorf("read screenshot clock: %w", err)
+	}
+	apiOpts.Clock = apiClock.Now
 	apiServer = api.NewServerWithOptions(apiOpts)
 	if finishUpgrade != nil {
 		upgradeDone := startArchiveUpgrade(ctx, finishUpgrade, s.SchemaWriteReady, operationGate, upgradeRelease, idleTracker, &upgradePending, &upgradeFailed, upgradeReady, logger)
