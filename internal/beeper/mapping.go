@@ -12,6 +12,7 @@ import (
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/textutil"
+	xhtml "golang.org/x/net/html"
 )
 
 // messageType is the msgvault message_type for all Beeper-archived messages.
@@ -43,10 +44,47 @@ func previewLines(m *wire.Message) []string {
 	return lines
 }
 
+// isHTML reports whether text is HTML, as opposed to typed text that mentions
+// tags. HTML escapes a typed "<", so a tag without its partner, such as the
+// ones in "a <div> and a <span>" or "a <b and c> d", was typed by a person.
+func isHTML(text string) bool {
+	if !mime.HasHTMLTag(text) {
+		return false
+	}
+	open, total := map[string]int{}, 0
+	z := xhtml.NewTokenizer(strings.NewReader(text))
+	for {
+		kind := z.Next()
+		tag, hasAttr := z.TagName()
+		name := string(tag)
+		switch {
+		case kind == xhtml.ErrorToken:
+			// A tag that never reaches its ">" is left over at the end.
+			return total == 0 && len(z.Raw()) == 0
+		case name == "" || name == "br" || name == "wbr" || name == "hr":
+		case name == "img":
+			// An image without a source shows nothing, so only prose has one.
+			if !hasAttr {
+				return false
+			}
+		case kind == xhtml.EndTagToken:
+			if open[name] == 0 {
+				return false
+			}
+			open[name]--
+			total--
+		default:
+			// This includes "<div/>": HTML ignores the slash.
+			open[name]++
+			total++
+		}
+	}
+}
+
 // MessageHTML retains message links and escaped transcripts outside quoted replies.
 func MessageHTML(m *wire.Message) string {
 	text := mxReplyFallbackRe.ReplaceAllString(m.Text, "")
-	if !mime.HasHTMLTag(text) {
+	if !isHTML(text) {
 		return ""
 	}
 	var body strings.Builder
@@ -77,9 +115,13 @@ func MessageHTML(m *wire.Message) string {
 func plainText(s string) string {
 	s = mxReplyFallbackRe.ReplaceAllString(s, "")
 	var text string
-	if mime.HasHTMLTag(s) {
+	switch {
+	case isHTML(s):
 		text = mime.HTMLBodyText(mime.PreserveTextLines(s))
-	} else {
+	case mime.HasHTMLTag(s):
+		// The text was not escaped, so its entities were typed as well.
+		text = s
+	default:
 		text = mime.DecodeEntities(s)
 	}
 	return textutil.StripImportControls(text)

@@ -74,6 +74,7 @@ func TestMessageHTML(t *testing.T) {
 	}{
 		{"reply and transcript", `<mx-reply><a href="https://loom.com/share/parent">Parent</a></mx-reply><a href="https://loom.com/share/abc">Watch recording</a>`, `<a href="https://loom.com/share/abc">Watch recording</a><br>🎤 transcript: &lt;b&gt;quoted&lt;/b&gt; &amp; plain<br>second line`},
 		{"plain text", "source words", ""},
+		{"typed tag", "put it inside a <div>", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert.Equal(t, tc.want, MessageHTML(&wire.Message{Text: tc.text, Attachments: attachments}))
@@ -134,10 +135,70 @@ func TestBodyTextHTML(t *testing.T) {
 		{"bare ampersand is left alone", "Settings, Help & About", "Settings, Help & About"},
 		{"comparison is not a tag", "confirmed a < b for all inputs", "confirmed a < b for all inputs"},
 		{"emoticon is not a tag", "nice work <3", "nice work <3"},
+		{
+			"formatting, escaped tags, and entities",
+			`<p>use <strong>bold</strong> &amp; <code>&lt;div&gt;</code></p>`,
+			"use bold & <div>",
+		},
+		{
+			"repeated and nested elements",
+			`<div><div>one</div><div>two</div></div>`,
+			"one\ntwo",
+		},
+		{
+			"elements closed in the wrong order",
+			"<b><i>one</b></i> two",
+			"one two",
+		},
+		{
+			"table sections",
+			"<table><thead><tr><th>day</th></tr></thead><tbody><tr><td>Monday</td></tr></tbody></table>",
+			"day\nMonday",
+		},
+		{
+			"rules and self-closed line breaks",
+			"<P>one<br/>two</P><hr><p>three</p>",
+			"one\ntwo\n\nthree",
+		},
+		{
+			"angle bracket inside an attribute",
+			`<a href="https://example.com/" title="a > b <i>">link</a>`,
+			"link (https://example.com/)",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			assert.Equal(t, tt.want, bodyText(&wire.Message{Type: "TEXT", Text: tt.text}))
+		})
+	}
+}
+
+// TestBodyTextKeepsTypedTags covers people writing about tags or comparing
+// values. Each text must come back exactly as it was typed.
+func TestBodyTextKeepsTypedTags(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		text string
+	}{
+		{"opening tags", "put it inside a <div> and a <span>, not a <p> tag"},
+		{"comparison", "if a <b and c> d then"},
+		{"closing tag", "you forgot the </div> here"},
+		{"closing tag before opening tag", "swap </b> and <b> around"},
+		{"more opening than closing tags", "<div><div>one</div>"},
+		{"self-closing tag", "render <div/> instead"},
+		{"tag with attributes", `add <a href="https://example.com"> before it`},
+		{"image without a source", "put the <img> first"},
+		{"unfinished tag", `the quote in <a href="x> breaks the <br> after it`},
+		{"typed tag next to a pair", "<b>bold</b> works, <div> does not"},
+		{"typed tag next to a line break tag", "put a <br> after the <div>"},
+		{"address next to a pair", "<b>Bob</b> <bob@example.com> wrote"},
+		{"entity next to a typed tag", "use &nbsp; in the <div>"},
+		{"several lines", "one <div>\ntwo  <span>"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.text, bodyText(&Message{Type: "TEXT", Text: tt.text}))
 		})
 	}
 }
