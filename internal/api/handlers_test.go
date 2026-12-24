@@ -4760,6 +4760,7 @@ func TestHandleGetMessage(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	srv, mock := newTestServerWithMockStore(t)
+	mock.messages[0].ReplyToMessageID = new(int64(41))
 	mock.messages[0].RelatedMessageID = new(int64(43))
 	mock.messages[0].ConversationTitle = "Team chat"
 	mock.messages[0].HiddenTextPresent = true
@@ -4775,6 +4776,7 @@ func TestHandleGetMessage(t *testing.T) {
 	require.NoError(t, json.NewDecoder(w.Body).Decode(&resp), "failed to decode response")
 
 	assert.Equal(int64(1), resp.ID, "id")
+	assert.Equal(new(int64(41)), resp.ReplyToMessageID)
 	assert.Equal(new(int64(43)), resp.RelatedMessageID)
 	assert.Equal("Test Subject", resp.Subject, "subject")
 	assert.Equal("Team chat", resp.ConversationTitle, "conversation title")
@@ -4814,6 +4816,7 @@ func TestHandleGetMessage_EngineBodyHTMLAndRelatedID(t *testing.T) {
 		Messages: map[int64]*query.MessageDetail{
 			42: {
 				ID:                42,
+				ReplyToMessageID:  new(int64(41)),
 				RelatedMessageID:  new(int64(43)),
 				SourceMessageID:   "source-42",
 				Subject:           "HTML Email",
@@ -4845,6 +4848,7 @@ func TestHandleGetMessage_EngineBodyHTMLAndRelatedID(t *testing.T) {
 	assert.Equal("HTML Email", resp["subject"], "subject")
 	assert.Equal("Sender <sender@example.com>", resp["from"], "from")
 	assert.Equal(true, resp["is_from_me"], "is_from_me")
+	assert.InDelta(41, resp["reply_to_message_id"], 0)
 	assert.InDelta(43, resp["related_message_id"], 0)
 	assert.NotContains(resp, "deleted_at", "deleted_at should be omitted for live message")
 }

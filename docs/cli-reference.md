@@ -6844,6 +6844,11 @@ On newer `main` builds, text output (including `--body-only`) shows
 For iMessage, SMS, or MMS imports with attachments but no text, it shows `[attachment]` once.
 JSON keeps the stored body.
 
+For a reply, text output shows an `In reply to` line with the parent message's
+ID, and JSON output includes it as `reply_to_message_id`. Both are left out when
+no parent is linked or the parent is not visible; see
+[message details](api-server.md#get-apiv1messagesid).
+
 JSON output includes `web_url` when the selected daemon can provide a browser
 link. JSON output also includes the best-effort `hidden_text_present` flag. A
 `true` value means stored HTML likely hides readable text. The check uses
