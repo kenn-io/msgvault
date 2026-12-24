@@ -4,6 +4,7 @@ package textutil
 import (
 	"bufio"
 	"io"
+	"regexp"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -209,10 +210,13 @@ func SanitizeTerminalMultiline(s string) string {
 	return termtext.SanitizeBlock(strings.ToValidUTF8(s, ""))
 }
 
+// terminatedString matches OSC, DCS, SOS, PM, and APC sequences that have an end.
+var terminatedString = regexp.MustCompile(`\x1b(?:\][^\x07\x18\x1a\x1b]*(?:\x07|\x1b\\)|[P_^X][^\x18\x1a\x1b]*\x1b\\)`)
+
 // StripImportControls keeps Unicode formatting in archived text and match keys.
 func StripImportControls(s string) string {
 	// An unterminated escape must not consume subsequent lines.
-	lines := strings.Split(strings.ToValidUTF8(s, ""), "\n")
+	lines := strings.Split(terminatedString.ReplaceAllString(strings.ToValidUTF8(s, ""), ""), "\n")
 	for i, line := range lines {
 		lines[i] = termtext.StripANSI(line)
 	}
