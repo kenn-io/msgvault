@@ -236,3 +236,25 @@ func TestEngine_SharedIDKeepsEvidenceForLaterRuns(t *testing.T) {
 	}
 	assert.Equal(t, 1, hidden, "equal copies are still merged")
 }
+
+func TestEngine_SharedIDComparesHowAttachmentsAreStored(t *testing.T) {
+	f := storetest.New(t)
+	mail := func(name string, sent bool, hash, mimeType string) int64 {
+		t.Helper()
+		id := addMessage(t, f.Store, f.Source, name, "shared@example.test", sent)
+		require.NoError(t, f.Store.UpsertAttachment(t.Context(), id, "scan", mimeType, "", strings.Repeat(hash, 64), 1))
+		return id
+	}
+	mail("sent", true, "a", "text/plain")
+	copied := mail("copied", false, "a", "application/pdf")
+	other := mail("other", false, "b", "application/pdf")
+	engine := dedup.NewEngine(f.Store, dedup.Config{AccountSourceIDs: []int64{f.Source.ID}}, nil)
+	for _, batch := range []string{"run-1", "run-2"} {
+		report, err := engine.Scan(t.Context())
+		require.NoError(t, err)
+		_, err = engine.Execute(t.Context(), report, batch)
+		require.NoError(t, err)
+	}
+	assertSoftDeleted(t, f.Store, copied, false)
+	assertSoftDeleted(t, f.Store, other, false)
+}

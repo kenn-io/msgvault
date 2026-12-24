@@ -163,7 +163,9 @@ func sameContent(ctx context.Context, reader *contentReader, messages []Duplicat
 		content := newMessageContent(message.SentAt, own)
 		files := make([]string, 0, len(own.Attachments))
 		for _, attachment := range own.Attachments {
-			files = append(files, attachment.ContentHash)
+			// A file can be stored as text in one copy and not in another, and
+			// only one that is not text tells emails apart.
+			files = append(files, fmt.Sprintf("%s %t", attachment.ContentHash, content.attachments[attachment.ContentHash]))
 		}
 		slices.Sort(files)
 		key := fmt.Sprintf("%d\x00%s\x00%s\x00%s",
