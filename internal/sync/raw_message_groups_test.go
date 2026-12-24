@@ -1,0 +1,83 @@
+package sync
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/msgvault/internal/gmail"
+	"go.kenn.io/msgvault/internal/store"
+)
+
+// groupRecorder records the size of each fetch and how many messages were in the
+// archive before it.
+type groupRecorder struct {
+	*gmail.MockAPI
+
+	store    *store.Store
+	sourceID int64
+	failAt   int
+	sizes    []int
+	stored   []int64
+}
+
+var errGroupFetch = errors.New("synthetic fetch failure")
+
+func (g *groupRecorder) GetMessagesRawBatchWithErrors(ctx context.Context, ids []string) ([]gmail.RawMessageBatchResult, error) {
+	stored, err := g.store.CountMessagesForSource(g.sourceID)
+	if err != nil {
+		return nil, err
+	}
+	g.sizes, g.stored = append(g.sizes, len(ids)), append(g.stored, stored)
+	if len(g.sizes) == g.failAt {
+		return nil, errGroupFetch
+	}
+	return g.MockAPI.GetMessagesRawBatchWithErrors(ctx, ids)
+}
+
+func TestSyncStoresMessagesBeforeItFetchesMore(t *testing.T) {
+	const total = 2*maxHeldMessages + 10
+	for _, incremental := range []bool{false, true} {
+		for _, failAt := range []int{0, 2} {
+			t.Run(fmt.Sprintf("incremental %t, failure %d", incremental, failAt), func(t *testing.T) {
+				env := newTestEnv(t)
+				source := env.CreateSourceWithHistory(t, "100")
+				ids := make([]string, total)
+				var added []gmail.HistoryMessage
+				for i := range ids {
+					ids[i] = fmt.Sprintf("message-%02d", i)
+					added = append(added, gmail.HistoryMessage{Message: gmail.MessageID{ID: ids[i], ThreadID: "thread"}})
+				}
+				seedMessages(env, total, 200, ids...)
+				env.SetHistory(200, gmail.HistoryRecord{ID: 150, MessagesAdded: added})
+				client := &groupRecorder{MockAPI: env.Mock, store: env.Store, sourceID: source.ID, failAt: failAt}
+				syncer := New(client, env.Store, nil)
+				var err error
+				if incremental {
+					_, err = syncer.Incremental(t.Context(), source)
+				} else {
+					_, err = syncer.Full(t.Context(), source.Identifier)
+				}
+				stored, countErr := env.Store.CountMessagesForSource(source.ID)
+				require.NoError(t, countErr)
+				if failAt == 0 {
+					require.NoError(t, err)
+					assert.Equal(t, []int{maxHeldMessages, maxHeldMessages, 10}, client.sizes)
+					assert.Equal(t, []int64{0, maxHeldMessages, 2 * maxHeldMessages}, client.stored)
+					assert.EqualValues(t, total, stored)
+					return
+				}
+				assert.EqualValues(t, maxHeldMessages, stored, "the first group stays in the archive")
+				var recordedAdded, recordedErrors int64
+				require.NoError(t, env.Store.DB().QueryRowContext(t.Context(), `SELECT messages_added, errors_count
+					FROM sync_runs WHERE source_id = ? ORDER BY id DESC LIMIT 1`, source.ID).Scan(&recordedAdded, &recordedErrors))
+				assert.EqualValues(t, maxHeldMessages, recordedAdded)
+				assert.EqualValues(t, total-maxHeldMessages, recordedErrors)
+			})
+		}
+	}
+}

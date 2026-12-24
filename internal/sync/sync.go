@@ -1060,17 +1060,21 @@ func (s *Syncer) processBatchWithArchivedRows(
 	// Raw MIME is needed for new messages and as a compatibility fallback for
 	// incomplete snapshots whose client cannot fetch labels separately.
 	if len(fetchIDs) > 0 {
-		rawMessages, err := s.getMessagesRawBatchWithIdentityValidation(
-			ctx, fetchIDs, inconclusiveRefreshes)
-		if err != nil {
-			for _, id := range fetchIDs {
-				s.recordSyncItem(syncID, id, syncItemPhaseFetch, store.SyncRunItemStatusError, syncItemKindBatchFetchError, err)
+		// Messages that need identity validation come first, because their
+		// Message-IDs turn later copies into dedup stubs.
+		slices.SortStableFunc(fetchIDs, func(a, b string) int {
+			_, validateA := inconclusiveRefreshes[a]
+			_, validateB := inconclusiveRefreshes[b]
+			switch {
+			case validateA == validateB:
+				return 0
+			case validateA:
+				return -1
 			}
-			checkpoint.ErrorsCount += int64(len(fetchIDs))
-			return nil, fmt.Errorf("fetch messages: %w", err)
-		}
-
-		for i, fetch := range rawMessages {
+			return 1
+		})
+		groups := rawMessageGroups{syncer: s, messageIDs: fetchIDs, validationIDs: inconclusiveRefreshes}
+		for i, fetch := range groups.all(ctx) {
 			sourceMessageID := fetchIDs[i]
 			existing, alreadyExists := existingMap[sourceMessageID]
 			pendingRefresh, needsRawComparison :=
@@ -1302,6 +1306,15 @@ func (s *Syncer) processBatchWithArchivedRows(
 			result.added++
 			result.acknowledged = append(result.acknowledged, sourceMessageID)
 			summary.BytesDownloaded += int64(len(raw.Raw))
+		}
+		if groups.err != nil {
+			for _, id := range groups.missing {
+				s.recordSyncItem(syncID, id, syncItemPhaseFetch, store.SyncRunItemStatusError, syncItemKindBatchFetchError, groups.err)
+			}
+			checkpoint.ErrorsCount += int64(len(groups.missing))
+			checkpoint.MessagesAdded += result.added
+			checkpoint.MessagesUpdated += result.updated
+			return nil, fmt.Errorf("fetch messages: %w", groups.err)
 		}
 
 		// Newly-persisted messages get embed_gen = NULL by column default,
