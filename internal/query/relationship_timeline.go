@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/query/parquetviews"
 )
 
@@ -81,7 +82,7 @@ type RelationshipTimelineResponse struct {
 // TestRelationshipTimelineBurstsChatByLocalDay for local-day grouping.
 func (e *DuckDBEngine) RelationshipTimeline(ctx context.Context, request RelationshipTimelineRequest) (*RelationshipTimelineResponse, error) {
 	if e.analyticsDir == "" {
-		return nil, &CacheUnavailableError{Readiness: CacheAbsent}
+		return nil, &cachepub.CacheUnavailableError{Readiness: cachepub.CacheAbsent}
 	}
 	if err := validateRelationshipTimelineRequest(request); err != nil {
 		return nil, err
@@ -91,7 +92,7 @@ func (e *DuckDBEngine) RelationshipTimeline(ctx context.Context, request Relatio
 		return nil, err
 	}
 	defer release()
-	state, err := ReadCacheSyncState(e.analyticsDir)
+	state, err := cachepub.ReadCacheSyncState(e.analyticsDir)
 	if err != nil {
 		return nil, fmt.Errorf("read committed cache state: %w", err)
 	}
@@ -195,7 +196,7 @@ func (e *DuckDBEngine) RelationshipTimeline(ctx context.Context, request Relatio
 // is its own single-member canonical ID.
 func (e *DuckDBEngine) ResolveCanonicalParticipant(ctx context.Context, participantID int64) (int64, error) {
 	if e.analyticsDir == "" {
-		return 0, &CacheUnavailableError{Readiness: CacheAbsent}
+		return 0, &cachepub.CacheUnavailableError{Readiness: cachepub.CacheAbsent}
 	}
 	release, err := e.acquireQuerySlot(ctx)
 	if err != nil {

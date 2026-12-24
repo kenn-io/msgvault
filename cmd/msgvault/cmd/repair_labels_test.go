@@ -10,7 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/config"
-	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -37,7 +37,7 @@ func TestRunRepairLabelsLocalDryRunApplyAndNoop(t *testing.T) {
 	_, err := cachebuild.Build(t.Context(), cfg.DatabaseDSN(), cfg.AnalyticsDir(), true)
 	require.NoError(err)
 	beforeRevision := labelRepairArchiveRevision(t, cfg)
-	beforeCacheState, err := query.ReadCacheSyncState(cfg.AnalyticsDir())
+	beforeCacheState, err := cachepub.ReadCacheSyncState(cfg.AnalyticsDir())
 	require.NoError(err)
 	assert.Equal(beforeRevision, beforeCacheState.DerivedDataRevision)
 
@@ -65,7 +65,7 @@ func TestRunRepairLabelsLocalDryRunApplyAndNoop(t *testing.T) {
 		applyOut.String())
 	assert.Equal([]string{"INBOX"}, labelRepairArchiveLabels(t, messageID, cfg))
 	assert.Equal(beforeRevision+1, labelRepairArchiveRevision(t, cfg))
-	afterCacheState, err := query.ReadCacheSyncState(cfg.AnalyticsDir())
+	afterCacheState, err := cachepub.ReadCacheSyncState(cfg.AnalyticsDir())
 	require.NoError(err)
 	assert.Equal(beforeRevision+1, afterCacheState.DerivedDataRevision)
 
@@ -202,7 +202,7 @@ func TestRunRepairLabelsLocalRebuildsCacheDespitePartialFailure(t *testing.T) {
 	// bumping the revision twice, and the cache rebuild ran anyway and
 	// caught up to it — despite the command itself returning an error.
 	assert.Equal(beforeRevision+2, labelRepairArchiveRevision(t, cfg))
-	cacheState, err := query.ReadCacheSyncState(cfg.AnalyticsDir())
+	cacheState, err := cachepub.ReadCacheSyncState(cfg.AnalyticsDir())
 	require.NoError(err)
 	assert.Equal(beforeRevision+2, cacheState.DerivedDataRevision)
 }

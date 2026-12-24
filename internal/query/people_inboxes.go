@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/query/parquetviews"
 )
 
@@ -38,7 +39,7 @@ type PersonInboxResponse struct {
 // activity before computing directional message totals.
 func (e *DuckDBEngine) ListPersonInboxes(ctx context.Context, request PersonInboxRequest) (*PersonInboxResponse, error) {
 	if e.analyticsDir == "" {
-		return nil, &CacheUnavailableError{Readiness: CacheAbsent}
+		return nil, &cachepub.CacheUnavailableError{Readiness: cachepub.CacheAbsent}
 	}
 	if request.CanonicalID < 1 {
 		return nil, fmt.Errorf("%w: canonical participant ID must be positive", ErrInvalidExploreRequest)
@@ -49,7 +50,7 @@ func (e *DuckDBEngine) ListPersonInboxes(ctx context.Context, request PersonInbo
 	}
 	defer release()
 
-	state, err := ReadCacheSyncState(e.analyticsDir)
+	state, err := cachepub.ReadCacheSyncState(e.analyticsDir)
 	if err != nil {
 		return nil, fmt.Errorf("read committed cache state: %w", err)
 	}

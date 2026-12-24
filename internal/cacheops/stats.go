@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"time"
 
-	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 )
 
 const (
@@ -38,32 +38,32 @@ func CollectStats(ctx context.Context, analyticsDir string) (*CacheStats, error)
 	// Hold the shared cache lock across file discovery, DuckDB queries, and
 	// the sync-state read so a concurrent rebuild cannot remove files
 	// mid-collection.
-	release, err := query.AcquireCacheReadLock(ctx, analyticsDir)
+	release, err := cachepub.AcquireCacheReadLock(ctx, analyticsDir)
 	if err != nil {
 		return nil, fmt.Errorf("lock analytics cache for stats: %w", err)
 	}
 	defer release()
 
-	readiness, err := query.InspectCacheReadiness(analyticsDir)
+	readiness, err := cachepub.InspectCacheReadiness(analyticsDir)
 	if err != nil {
 		return nil, fmt.Errorf("inspect analytics cache readiness: %w", err)
 	}
 	switch readiness {
-	case query.CacheAbsent:
+	case cachepub.CacheAbsent:
 		return &CacheStats{Status: StatusNoCacheFiles}, nil
-	case query.CacheInterrupted:
+	case cachepub.CacheInterrupted:
 		return &CacheStats{Status: StatusInterrupted}, nil
-	case query.CacheStaleSchema:
+	case cachepub.CacheStaleSchema:
 		return &CacheStats{Status: StatusStaleSchema}, nil
-	case query.CacheDrifted:
+	case cachepub.CacheDrifted:
 		return &CacheStats{Status: StatusDrifted}, nil
-	case query.CacheReady:
+	case cachepub.CacheReady:
 		// Continue while holding the same shared lock through all Parquet reads.
 	default:
 		return nil, fmt.Errorf("unknown analytics cache readiness %q", readiness)
 	}
 
-	state, err := query.ReadCacheSyncState(analyticsDir)
+	state, err := cachepub.ReadCacheSyncState(analyticsDir)
 	if err != nil {
 		return nil, fmt.Errorf("read analytics cache state: %w", err)
 	}

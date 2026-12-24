@@ -11,6 +11,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -82,7 +83,7 @@ func (s *Server) handleCompleteParticipants(w http.ResponseWriter, r *http.Reque
 
 	completer, ok := s.queryEngineForContext(r.Context()).(query.PeopleCompleter)
 	if !ok {
-		s.writeExploreUnavailable(r.Context(), w, query.CacheAbsent)
+		s.writeExploreUnavailable(r.Context(), w, cachepub.CacheAbsent)
 		return
 	}
 	profiles, ok := s.store.(PersonCompletionStore)

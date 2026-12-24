@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -144,7 +145,7 @@ func TestExploreUnavailableReturnsNamedReadinessAndRecovery(t *testing.T) {
 	var body ExploreCacheUnavailableResponse
 	requirements.NoError(json.Unmarshal(response.Body.Bytes(), &body))
 	assertions.Equal("analytical_cache_unavailable", body.Error)
-	assertions.Equal(query.CacheAbsent, body.Readiness)
+	assertions.Equal(cachepub.CacheAbsent, body.Readiness)
 	assertions.NotEmpty(body.RecoveryAction)
 }
 
@@ -161,7 +162,7 @@ func TestExploreReportsTransientCacheInitialization(t *testing.T) {
 	var body ExploreCacheUnavailableResponse
 	requirements.NoError(json.Unmarshal(response.Body.Bytes(), &body))
 	assertions.Equal("analytical_cache_unavailable", body.Error)
-	assertions.Equal(query.CacheReadiness("building"), body.Readiness)
+	assertions.Equal(cachepub.CacheReadiness("building"), body.Readiness)
 	assertions.Equal("The analytical cache is being prepared", body.Message)
 	assertions.Empty(body.RecoveryAction, "an in-progress automatic build must not prescribe a manual rebuild")
 	var generatedBody generated.ExploreCacheUnavailableResponse
@@ -503,12 +504,12 @@ func TestExploreUnavailableUsesRequestInitializationSnapshot(t *testing.T) {
 
 	response := httptest.NewRecorder()
 	ctx := context.WithValue(t.Context(), analyticsEngineContextKey{}, snapshot)
-	srv.writeExploreUnavailable(ctx, response, query.CacheAbsent)
+	srv.writeExploreUnavailable(ctx, response, cachepub.CacheAbsent)
 
 	requirements.Equal(http.StatusServiceUnavailable, response.Code, response.Body.String())
 	var body ExploreCacheUnavailableResponse
 	requirements.NoError(json.Unmarshal(response.Body.Bytes(), &body))
-	assertions.Equal(query.CacheReadiness("building"), body.Readiness)
+	assertions.Equal(cachepub.CacheReadiness("building"), body.Readiness)
 }
 
 func TestExploreServerStateBoundsAndExpiresTransientCapabilities(t *testing.T) {

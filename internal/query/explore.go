@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/identityindex"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/query/parquetviews"
 	"go.kenn.io/msgvault/internal/search"
 )
@@ -26,7 +27,7 @@ const maxExploreEntryLimit = 5000
 // units. It never consults the transactional database.
 func (e *DuckDBEngine) Explore(ctx context.Context, request ExploreRequest) (*ExploreResponse, error) {
 	if e.analyticsDir == "" {
-		return nil, &CacheUnavailableError{Readiness: CacheAbsent}
+		return nil, &cachepub.CacheUnavailableError{Readiness: cachepub.CacheAbsent}
 	}
 	release, err := e.acquireQuerySlot(ctx)
 	if err != nil {
@@ -39,7 +40,7 @@ func (e *DuckDBEngine) Explore(ctx context.Context, request ExploreRequest) (*Ex
 		return nil, err
 	}
 
-	state, err := ReadCacheSyncState(e.analyticsDir)
+	state, err := cachepub.ReadCacheSyncState(e.analyticsDir)
 	if err != nil {
 		return nil, fmt.Errorf("read committed cache state: %w", err)
 	}
@@ -128,7 +129,7 @@ func (e *DuckDBEngine) ExploreCoverage(
 	visit func(messageIDs []int64) error,
 ) (*ExploreCoverageResult, error) {
 	if e.analyticsDir == "" {
-		return nil, &CacheUnavailableError{Readiness: CacheAbsent}
+		return nil, &cachepub.CacheUnavailableError{Readiness: cachepub.CacheAbsent}
 	}
 	release, err := e.acquireQuerySlot(ctx)
 	if err != nil {
@@ -147,7 +148,7 @@ func (e *DuckDBEngine) ExploreCoverage(
 	if batchSize < 1 || batchSize > maxExploreCoverageBatchSize {
 		return nil, fmt.Errorf("%w: coverage batch size must be between 1 and %d", ErrInvalidExploreRequest, maxExploreCoverageBatchSize)
 	}
-	state, err := ReadCacheSyncState(e.analyticsDir)
+	state, err := cachepub.ReadCacheSyncState(e.analyticsDir)
 	if err != nil {
 		return nil, fmt.Errorf("read committed cache state: %w", err)
 	}

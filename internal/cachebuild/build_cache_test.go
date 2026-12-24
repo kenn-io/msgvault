@@ -23,6 +23,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/identityindex"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil/cachetest"
@@ -151,7 +152,7 @@ func TestBuildCacheFailedIncrementalStaysServableAndRebuildsCleanly(t *testing.T
 
 	_, err := Build(t.Context(), dbPath, analyticsDir, false)
 	require.NoError(err, "initial build")
-	stateBefore, err := os.ReadFile(query.CacheStatePath(analyticsDir))
+	stateBefore, err := os.ReadFile(cachepub.CacheStatePath(analyticsDir))
 	require.NoError(err, "read committed state")
 	filesBefore := snapshotCacheParquet(t, analyticsDir)
 	insertSixthMessage(t, dbPath)
@@ -162,10 +163,10 @@ func TestBuildCacheFailedIncrementalStaysServableAndRebuildsCleanly(t *testing.T
 	BuildCacheBeforeMessagesExportHook = nil
 	require.ErrorIs(err, exportFailure, "incremental build must surface the export failure")
 
-	readiness, readyErr := query.InspectCacheReadiness(analyticsDir)
+	readiness, readyErr := cachepub.InspectCacheReadiness(analyticsDir)
 	require.NoError(readyErr)
-	assert.Equal(query.CacheReady, readiness)
-	stateAfter, readErr := os.ReadFile(query.CacheStatePath(analyticsDir))
+	assert.Equal(cachepub.CacheReady, readiness)
+	stateAfter, readErr := os.ReadFile(cachepub.CacheStatePath(analyticsDir))
 	require.NoError(readErr)
 	assert.Equal(stateBefore, stateAfter, "failed staging must preserve committed state")
 	assert.Equal(filesBefore, snapshotCacheParquet(t, analyticsDir),
@@ -198,7 +199,7 @@ func TestBuildCacheDefaultRetryRepairsFailedDeletionRebuild(t *testing.T) {
 
 	_, err := Build(t.Context(), dbPath, analyticsDir, false)
 	require.NoError(err, "initial build")
-	committedState, err := query.ReadCacheSyncState(analyticsDir)
+	committedState, err := cachepub.ReadCacheSyncState(analyticsDir)
 	require.NoError(err, "read committed state")
 
 	db, err := sql.Open("sqlite3", dbPath)
@@ -259,9 +260,9 @@ func TestBuildCachePublishInterruptionKeepsCommittedCacheReadable(t *testing.T) 
 	_, err = Build(t.Context(), dbPath, analyticsDir, false)
 	require.ErrorIs(err, publishErr)
 
-	readiness, inspectErr := query.InspectCacheReadiness(analyticsDir)
+	readiness, inspectErr := cachepub.InspectCacheReadiness(analyticsDir)
 	require.NoError(inspectErr)
-	assert.Equal(t, query.CacheReady, readiness)
+	assert.Equal(t, cachepub.CacheReady, readiness)
 	_, err = engine.Aggregate(t.Context(), query.ViewSenders, query.DefaultAggregateOptions())
 	require.NoError(err)
 }
@@ -287,15 +288,15 @@ func TestBuildCacheEmptyStatelessReplacesStaleShards(t *testing.T) {
 	`)
 	require.NoError(err)
 	require.NoError(db.Close())
-	require.NoError(os.Remove(query.CacheStatePath(analyticsDir)))
+	require.NoError(os.Remove(cachepub.CacheStatePath(analyticsDir)))
 
 	result, err := Build(t.Context(), dbPath, analyticsDir, false)
 	require.NoError(err)
 	assert.False(result.Skipped)
 	assert.Zero(result.ExportedCount)
-	readiness, inspectErr := query.InspectCacheReadiness(analyticsDir)
+	readiness, inspectErr := cachepub.InspectCacheReadiness(analyticsDir)
 	require.NoError(inspectErr)
-	assert.Equal(query.CacheReady, readiness)
+	assert.Equal(cachepub.CacheReady, readiness)
 	assert.Zero(cachetest.CountCachedMessages(t, analyticsDir, 0))
 }
 
@@ -390,7 +391,7 @@ func TestBuildCacheFailedStateWriteLeavesIncrementalDrift(t *testing.T) {
 
 	_, err := Build(t.Context(), dbPath, analyticsDir, false)
 	require.NoError(err, "initial build")
-	stateBefore, err := os.ReadFile(query.CacheStatePath(analyticsDir))
+	stateBefore, err := os.ReadFile(cachepub.CacheStatePath(analyticsDir))
 	require.NoError(err)
 	insertSixthMessage(t, dbPath)
 
@@ -402,12 +403,12 @@ func TestBuildCacheFailedStateWriteLeavesIncrementalDrift(t *testing.T) {
 	require.ErrorContains(err, "simulated state write failure",
 		"incremental build must fail when the sync state cannot be persisted")
 
-	stateAfter, err := os.ReadFile(query.CacheStatePath(analyticsDir))
+	stateAfter, err := os.ReadFile(cachepub.CacheStatePath(analyticsDir))
 	require.NoError(err)
 	assert.Equal(stateBefore, stateAfter)
 	assert.Equal(1, cachetest.CountCachedMessages(t, analyticsDir, 6),
 		"dataset moves precede the marker commit")
-	assert.Equal(query.CacheDrifted, cachetest.MustInspectCacheReadiness(t, analyticsDir))
+	assert.Equal(cachepub.CacheDrifted, cachetest.MustInspectCacheReadiness(t, analyticsDir))
 
 	_, err = Build(t.Context(), dbPath, analyticsDir, false)
 	require.NoError(err, "retry build")
@@ -424,7 +425,7 @@ func TestBuildCacheFailedStateWriteLeavesFullRebuildDrift(t *testing.T) {
 	dbPath := filepath.Join(tmpDir, "test.db")
 	analyticsDir := filepath.Join(tmpDir, "analytics")
 	seedCacheForInspection(t, dbPath, analyticsDir)
-	stateBefore, err := os.ReadFile(query.CacheStatePath(analyticsDir))
+	stateBefore, err := os.ReadFile(cachepub.CacheStatePath(analyticsDir))
 	require.NoError(err)
 	insertSixthMessage(t, dbPath)
 
@@ -436,12 +437,12 @@ func TestBuildCacheFailedStateWriteLeavesFullRebuildDrift(t *testing.T) {
 	require.ErrorContains(err, "simulated state write failure",
 		"full rebuild must fail when the sync state cannot be persisted")
 
-	stateAfter, err := os.ReadFile(query.CacheStatePath(analyticsDir))
+	stateAfter, err := os.ReadFile(cachepub.CacheStatePath(analyticsDir))
 	require.NoError(err)
 	assert.Equal(stateBefore, stateAfter)
 	assert.Equal(1, cachetest.CountCachedMessages(t, analyticsDir, 6),
 		"dataset replacement precedes the marker commit")
-	assert.Equal(query.CacheDrifted, cachetest.MustInspectCacheReadiness(t, analyticsDir))
+	assert.Equal(cachepub.CacheDrifted, cachetest.MustInspectCacheReadiness(t, analyticsDir))
 
 	_, err = Build(t.Context(), dbPath, analyticsDir, false)
 	require.NoError(err, "retry build")
@@ -538,7 +539,7 @@ func TestInvalidateSyncStateFileFallsBackToOverwrite(t *testing.T) {
 		return // unlink worked after all (e.g. running as root) — also valid
 	}
 	require.NoError(err, "read state file")
-	var state query.CacheSyncState
+	var state cachepub.CacheSyncState
 	require.Error(json.Unmarshal(data, &state),
 		"fallback content must not parse as a valid sync state")
 }
@@ -578,7 +579,7 @@ func TestBuildCacheScheduledReevaluatesIntervalUnderLock(t *testing.T) {
 	first, err := Build(t.Context(), dbPath, analyticsDir, true)
 	requirements.NoError(err)
 	requirements.False(first.Skipped)
-	state, err := query.ReadCacheSyncState(analyticsDir)
+	state, err := cachepub.ReadCacheSyncState(analyticsDir)
 	requirements.NoError(err)
 
 	db, err := sql.Open("sqlite3", dbPath)
@@ -602,7 +603,7 @@ func TestBuildCacheScheduledReevaluatesIntervalUnderLock(t *testing.T) {
 	assertions.True(result.Skipped,
 		"a scheduled waiter must recheck the interval after acquiring the build lock")
 
-	after, err := query.ReadCacheSyncState(analyticsDir)
+	after, err := cachepub.ReadCacheSyncState(analyticsDir)
 	requirements.NoError(err)
 	assertions.Equal(state.PublishedAt, after.PublishedAt)
 
@@ -685,7 +686,7 @@ func TestBuildCache_BasicExport(t *testing.T) {
 	assert.Equal(int64(5), result.ExportedCount, "exported messages")
 
 	// Verify all Parquet directories/files were created
-	for _, dir := range query.RequiredParquetDirs {
+	for _, dir := range cachepub.RequiredParquetDirs {
 		path := filepath.Join(analyticsDir, dir)
 		_, err := os.Stat(path)
 		assert.False(os.IsNotExist(err), "expected directory %s to exist", dir)
@@ -696,7 +697,7 @@ func TestBuildCache_BasicExport(t *testing.T) {
 	_, err = os.Stat(stateFile)
 	require.False(os.IsNotExist(err), "expected _last_sync.json to exist")
 
-	var state query.CacheSyncState
+	var state cachepub.CacheSyncState
 	data, _ := os.ReadFile(stateFile)
 	require.NoError(json.Unmarshal(data, &state), "parse sync state")
 
@@ -1155,7 +1156,7 @@ func TestBuildCache_IncrementalExport(t *testing.T) {
 		"partitioned message shards must retain the year directory and gain a build ID")
 
 	// Verify sync state was updated
-	var state query.CacheSyncState
+	var state cachepub.CacheSyncState
 	data, _ := os.ReadFile(filepath.Join(analyticsDir, "_last_sync.json"))
 	_ = json.Unmarshal(data, &state)
 
@@ -1337,9 +1338,9 @@ func copyPublishedCacheFixture(t *testing.T, source string) string {
 	tmp := t.TempDir()
 	require.NoError(t, os.CopyFS(tmp, os.DirFS(source)))
 	dir := filepath.Join(tmp, "analytics")
-	state, err := query.ReadCacheSyncState(dir)
+	state, err := cachepub.ReadCacheSyncState(dir)
 	require.NoError(t, err)
-	state.DatasetFingerprint, err = query.CacheDatasetFingerprint(dir)
+	state.DatasetFingerprint, err = cachepub.CacheDatasetFingerprint(dir)
 	require.NoError(t, err)
 	cachetest.WriteTestCacheState(t, dir, state)
 	return tmp
@@ -1356,7 +1357,7 @@ func TestBuildCache_PublishesSnapshotWhenTerminalAdditionLandsDuringExport(t *te
 			tmpDir := copyPublishedCacheFixture(t, seed)
 			dbPath := filepath.Join(tmpDir, "test.db")
 			analyticsDir := filepath.Join(tmpDir, "analytics")
-			stateBefore, err := os.ReadFile(query.CacheStatePath(analyticsDir))
+			stateBefore, err := os.ReadFile(cachepub.CacheStatePath(analyticsDir))
 			require.NoError(err)
 			filesBefore := snapshotCacheParquet(t, analyticsDir)
 
@@ -1414,12 +1415,12 @@ func TestBuildCache_PublishesSnapshotWhenTerminalAdditionLandsDuringExport(t *te
 			_, err = Build(t.Context(), dbPath, analyticsDir, false)
 			require.NoError(err, "a counter change during export publishes the snapshot")
 			buildCacheBeforeStateWriteHook = nil
-			stateAfter, readErr := os.ReadFile(query.CacheStatePath(analyticsDir))
+			stateAfter, readErr := os.ReadFile(cachepub.CacheStatePath(analyticsDir))
 			require.NoError(readErr)
 			assert.NotEqual(stateBefore, stateAfter, "snapshot publication replaces committed state")
 			assert.NotEqual(filesBefore, snapshotCacheParquet(t, analyticsDir),
 				"snapshot publication includes the parent message")
-			published, readErr := query.ReadCacheSyncState(analyticsDir)
+			published, readErr := cachepub.ReadCacheSyncState(analyticsDir)
 			require.NoError(readErr)
 			assert.True(published.FullRebuildRequired, "partial snapshot forces the next build to be full")
 			stale := NeedsBuild(dbPath, analyticsDir)
@@ -1455,7 +1456,7 @@ func TestBuildCache_PublishesSnapshotWhenTerminalAdditionLandsDuringExport(t *te
 			require.NoError(err)
 			fresh := NeedsBuild(dbPath, analyticsDir)
 			require.False(fresh.NeedsBuild, "retry must capture the terminal addition: %+v", fresh)
-			repaired, err := query.ReadCacheSyncState(analyticsDir)
+			repaired, err := cachepub.ReadCacheSyncState(analyticsDir)
 			require.NoError(err)
 			assert.Equal(int64(1), repaired.LastCacheAdditionCount)
 
@@ -2716,9 +2717,9 @@ func TestBuildCache_EmptyDatabase(t *testing.T) {
 	assert.False(result.Skipped, "an empty stateless database must publish an empty cache")
 	assert.Zero(result.ExportedCount)
 
-	readiness, err := query.InspectCacheReadiness(analyticsDir)
+	readiness, err := cachepub.InspectCacheReadiness(analyticsDir)
 	require.NoError(err, "inspect empty cache")
-	assert.Equal(query.CacheReady, readiness)
+	assert.Equal(cachepub.CacheReady, readiness)
 
 	duckDB, err := sql.Open("duckdb", "")
 	require.NoError(err, "open DuckDB")
@@ -3137,8 +3138,8 @@ func TestOpenCacheSourceSnapshotPlatformPolicy(t *testing.T) {
 			}
 			require.NoError(rows.Err())
 
-			counts := make(map[string]int64, len(query.RequiredParquetDirs))
-			for _, dataset := range query.RequiredParquetDirs {
+			counts := make(map[string]int64, len(cachepub.RequiredParquetDirs))
+			for _, dataset := range cachepub.RequiredParquetDirs {
 				var count int64
 				err := filepath.Walk(filepath.Join(analyticsDir, dataset),
 					func(path string, info os.FileInfo, walkErr error) error {
@@ -3744,11 +3745,11 @@ func TestCacheNeedsBuild_UpdatedSyncCompletionOrderAndFailure(t *testing.T) {
 			analyticsDir := filepath.Join(tmpDir, "analytics")
 			stateTime := time.Date(2026, 3, 18, 12, 0, 0, 0, time.UTC)
 			require.NoError(os.MkdirAll(analyticsDir, 0755))
-			state := query.CacheSyncState{
+			state := cachepub.CacheSyncState{
 				LastMessageID:          0,
 				LastSyncAt:             stateTime,
 				LastCompletedSyncRunID: 11,
-				SchemaVersion:          query.CacheSchemaVersion,
+				SchemaVersion:          cachepub.CacheSchemaVersion,
 			}
 			data, err := json.Marshal(state)
 			require.NoError(err)
@@ -3793,9 +3794,9 @@ func TestCacheNeedsBuild_UpdateCounterDecreaseRequiresRebuild(t *testing.T) {
 	dbPath := filepath.Join(tmpDir, "test.db")
 	analyticsDir := filepath.Join(tmpDir, "analytics")
 	require.NoError(os.MkdirAll(analyticsDir, 0755))
-	state := query.CacheSyncState{
+	state := cachepub.CacheSyncState{
 		LastSyncAt:           time.Now(),
-		SchemaVersion:        query.CacheSchemaVersion,
+		SchemaVersion:        cachepub.CacheSchemaVersion,
 		LastCacheUpdateCount: 2,
 	}
 	data, err := json.Marshal(state)
@@ -3840,12 +3841,12 @@ func TestCacheNeedsBuild_IgnoresAlreadyProcessedUpdatedSyncRun(t *testing.T) {
 
 	stateTime := time.Date(2026, 3, 18, 12, 0, 0, 0, time.UTC)
 	require.NoError(os.MkdirAll(analyticsDir, 0755), "MkdirAll analytics")
-	state := query.CacheSyncState{
+	state := cachepub.CacheSyncState{
 		LastMessageID:                       5,
 		LastSyncAt:                          stateTime,
 		LastCompletedSyncRunID:              7,
 		LastCacheUpdateCount:                2,
-		SchemaVersion:                       query.CacheSchemaVersion,
+		SchemaVersion:                       cachepub.CacheSchemaVersion,
 		ConversationParticipantsFingerprint: "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
 		ConversationTypesFingerprint:        "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
 		UnsentFingerprint:                   "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
@@ -3899,7 +3900,7 @@ func TestCacheNeedsBuild_IgnoresAlreadyProcessedUpdatedSyncRun(t *testing.T) {
 // schema version other than the current one now forces a full rebuild.
 func TestCacheNeedsBuild_SchemaVersionMismatch(t *testing.T) {
 	require := require.New(t)
-	require.Equal(query.CacheSchemaVersion, cacheSchemaVersion, "cache schema version must mirror query")
+	require.Equal(cachepub.CacheSchemaVersion, cacheSchemaVersion, "cache schema version must mirror query")
 	tmpDir := cachetest.SetupSQLiteEmpty(t)
 
 	dbPath := filepath.Join(tmpDir, "test.db")
@@ -3914,7 +3915,7 @@ func TestCacheNeedsBuild_SchemaVersionMismatch(t *testing.T) {
 	// State matches the DB (id 10) and every required parquet exists, so the
 	// only staleness signal is the outdated schema version.
 	require.NoError(os.MkdirAll(analyticsDir, 0755), "MkdirAll analytics")
-	state := query.CacheSyncState{
+	state := cachepub.CacheSyncState{
 		LastMessageID: 10,
 		LastSyncAt:    time.Now(),
 		SchemaVersion: 11,
@@ -3932,9 +3933,9 @@ func TestCacheNeedsBuild_SchemaVersionMismatch(t *testing.T) {
 	result, err := Build(t.Context(), dbPath, analyticsDir, false)
 	require.NoError(err, "upgrade v11 cache through normal build")
 	require.False(result.Skipped, "schema mismatch must execute a full rebuild")
-	upgraded, err := query.ReadCacheSyncState(analyticsDir)
+	upgraded, err := cachepub.ReadCacheSyncState(analyticsDir)
 	require.NoError(err, "read upgraded cache state")
-	require.Equal(query.CacheSchemaVersion, upgraded.SchemaVersion)
+	require.Equal(cachepub.CacheSchemaVersion, upgraded.SchemaVersion)
 	require.NoFileExists(filepath.Join(analyticsDir, tableParticipantIdentifiers, "data.parquet"),
 		"full rebuild must replace rather than extend the v11 identifier dataset")
 	identifierParquet := filepath.Join(analyticsDir, tableParticipantIdentifiers, "participant_identifiers.parquet")
@@ -4038,7 +4039,7 @@ func TestBuildCache_RecordsLastCompletedSyncRunID(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join(analyticsDir, "_last_sync.json"))
 	require.NoError(err, "read sync state")
 
-	var state query.CacheSyncState
+	var state cachepub.CacheSyncState
 	require.NoError(json.Unmarshal(data, &state), "unmarshal sync state")
 	require.Equal(int64(11), state.LastCompletedSyncRunID, "LastCompletedSyncRunID")
 }
@@ -4121,7 +4122,7 @@ func BenchmarkBuildCacheIncremental(b *testing.B) {
 	for range b.N {
 		// Reset sync state to re-trigger incremental export
 		stateFile := filepath.Join(analyticsDir, "_last_sync.json")
-		state := query.CacheSyncState{LastMessageID: 10000, LastSyncAt: time.Now(), SchemaVersion: query.CacheSchemaVersion}
+		state := cachepub.CacheSyncState{LastMessageID: 10000, LastSyncAt: time.Now(), SchemaVersion: cachepub.CacheSchemaVersion}
 		data, err := json.Marshal(state)
 		if err != nil {
 			b.Fatalf("marshal sync state: %v", err)

@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -326,7 +327,7 @@ func TestSQLiteExploreRefusesCacheOperations(t *testing.T) {
 		"semantic": {Search: SearchSpec{Mode: SearchSemantic}}, "hybrid": {Search: SearchSpec{Mode: SearchHybrid}},
 	} {
 		_, err := live.Explore(t.Context(), request)
-		var unavailable *CacheUnavailableError
+		var unavailable *cachepub.CacheUnavailableError
 		assert.ErrorAs(err, &unavailable, name)
 	}
 }

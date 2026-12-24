@@ -15,7 +15,7 @@ import (
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/gcal"
 	"go.kenn.io/msgvault/internal/identityindex"
-	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/cachetest"
 )
@@ -164,7 +164,7 @@ func cacheParquetFiles(tb testing.TB, dir string) map[string]os.FileInfo {
 func checkCacheAgainstFull(t *testing.T, dbPath, dir string) string {
 	t.Helper()
 	fresh := filepath.Join(t.TempDir(), "fresh")
-	got, err := query.ReadCacheSyncState(dir)
+	got, err := cachepub.ReadCacheSyncState(dir)
 	require.NoError(t, err)
 	// Compare every column, including time-dependent scores, at one cutoff.
 	now := CacheExportNow
@@ -178,15 +178,15 @@ func checkCacheAgainstFull(t *testing.T, dbPath, dir string) string {
 
 func assertSameCacheDatasets(t *testing.T, dir, fresh string) {
 	t.Helper()
-	got, err := query.ReadCacheSyncState(dir)
+	got, err := cachepub.ReadCacheSyncState(dir)
 	require.NoError(t, err)
-	want, err := query.ReadCacheSyncState(fresh)
+	want, err := cachepub.ReadCacheSyncState(fresh)
 	require.NoError(t, err)
 	assert.Equal(t, want.Stats, got.Stats)
 	db, err := sql.Open("duckdb", "?threads=1&async_threads=1")
 	require.NoError(t, err)
 	defer func() { require.NoError(t, db.Close()) }()
-	for _, ds := range query.RequiredParquetDirs {
+	for _, ds := range cachepub.RequiredParquetDirs {
 		selectRows := func(root string) string {
 			return "SELECT * FROM read_parquet('" + quoteCacheSQL(filepath.Join(root, ds, "**", "*.parquet")) + "',union_by_name=true)"
 		}
@@ -212,7 +212,7 @@ func TestCacheReuseInterruptionAndRetry(t *testing.T) {
 	require.NoError(err)
 	_, err = Build(t.Context(), path, dir, true)
 	require.NoError(err)
-	before, err := query.ReadCacheSyncState(dir)
+	before, err := cachepub.ReadCacheSyncState(dir)
 	require.NoError(err)
 	_, err = st.DB().ExecContext(t.Context(), `UPDATE messages SET subject='Updated',hidden_text_present=1 WHERE id=2`)
 	require.NoError(err)
@@ -223,13 +223,13 @@ func TestCacheReuseInterruptionAndRetry(t *testing.T) {
 	_, err = BuildAuto(t.Context(), path, dir)
 	require.ErrorIs(err, interrupted)
 	buildCacheBeforePublicationMovesHook = nil
-	after, err := query.ReadCacheSyncState(dir)
+	after, err := cachepub.ReadCacheSyncState(dir)
 	require.NoError(err)
 	assert.Equal(before, after)
 	assert.Empty(cacheStagingPaths(t, dir))
-	ready, err := query.InspectCacheReadiness(dir)
+	ready, err := cachepub.InspectCacheReadiness(dir)
 	require.NoError(err)
-	require.Equal(query.CacheReady, ready)
+	require.Equal(cachepub.CacheReady, ready)
 	assert.True(NeedsBuild(path, dir).NeedsBuild, "failed publication must retain pending edits")
 	cachePublicationAfterMoveHook = func(dataset string) error {
 		if dataset == TableMessages {
@@ -240,9 +240,9 @@ func TestCacheReuseInterruptionAndRetry(t *testing.T) {
 	_, err = BuildAuto(t.Context(), path, dir)
 	require.ErrorIs(err, interrupted)
 	cachePublicationAfterMoveHook = nil
-	ready, err = query.InspectCacheReadiness(dir)
+	ready, err = cachepub.InspectCacheReadiness(dir)
 	require.NoError(err)
-	assert.NotEqual(query.CacheReady, ready)
+	assert.NotEqual(cachepub.CacheReady, ready)
 	_, err = BuildAuto(t.Context(), path, dir)
 	require.NoError(err)
 	assert.False(NeedsBuild(path, dir).NeedsBuild)
@@ -287,7 +287,7 @@ func TestCacheReuseChecksEnvelopeAndRecoversMissingShard(t *testing.T) {
 
 			// Only the sync counter changes below. Keep the same scoring
 			// cutoff so the full export also checks the recovered generation.
-			state, err := query.ReadCacheSyncState(fresh)
+			state, err := cachepub.ReadCacheSyncState(fresh)
 			require.NoError(err)
 			now := CacheExportNow
 			CacheExportNow = func() time.Time { return state.LastSyncAt }

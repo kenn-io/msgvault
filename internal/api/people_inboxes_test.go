@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/query/querytest"
 )
 
@@ -146,7 +147,7 @@ func TestParticipantInboxesMapsCommittedCacheFailure(t *testing.T) {
 			MockEngine: &querytest.MockEngine{}, person: &query.PersonSummary{ID: 7},
 		},
 		canonicalID: 7,
-		inboxErr:    &query.CacheUnavailableError{Readiness: query.CacheStaleSchema},
+		inboxErr:    &cachepub.CacheUnavailableError{Readiness: cachepub.CacheStaleSchema},
 	}
 	response := httptest.NewRecorder()
 	newTestServerWithEngine(t, engine).Router().ServeHTTP(response, httptest.NewRequestWithContext(

@@ -13,7 +13,7 @@ import (
 	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/duckdbutil"
-	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 )
 
 func TestDaemonArchiveSQLUsesRestrictedEngine(t *testing.T) {
@@ -129,7 +129,7 @@ func TestDaemonArchiveSQLRejectsLivePolicyDrift(t *testing.T) {
 	requirements.NoError(err)
 	requirements.NoError(s.SetConversationPolicyOverride(t.Context(), 1, "room", conversationpolicy.Cold))
 	_, err = e.QuerySQL(t.Context(), "SELECT COUNT(*) FROM messages")
-	requirements.ErrorIs(err, query.ErrCacheUnavailable)
+	requirements.ErrorIs(err, cachepub.ErrCacheUnavailable)
 	_, _, err = runDaemonSQLQueryWithJobs(t.Context(), c, s, e, "SELECT COUNT(*) FROM messages", daemonSQLQueryOptions{archiveOnly: true}, jobs)
 	requirements.ErrorIs(err, api.ErrSQLQueryEngineUnavailable)
 }

@@ -24,6 +24,7 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/query/querytest"
 )
 
@@ -124,7 +125,7 @@ func TestQuerySQLToolConfinesDaemonOwnerCredentialsToArchive(t *testing.T) {
 	t.Cleanup(func() { require.NoError(fixtureDB.Close()) })
 	// View schemas are exercised by query's engine tests. This transport fixture
 	// needs committed Parquet data to query through the native archive boundary.
-	for _, dataset := range query.RequiredParquetDirs {
+	for _, dataset := range cachepub.RequiredParquetDirs {
 		dir := filepath.Join(analyticsDir, dataset)
 		require.NoError(os.MkdirAll(dir, 0o700))
 		path := strings.ReplaceAll(filepath.ToSlash(filepath.Join(dir, "rows.parquet")), "'", "''")
@@ -135,14 +136,14 @@ func TestQuerySQLToolConfinesDaemonOwnerCredentialsToArchive(t *testing.T) {
 		_, err := fixtureDB.ExecContext(t.Context(), "COPY ("+rows+") TO '"+path+"' (FORMAT PARQUET)")
 		require.NoError(err)
 	}
-	fingerprint, err := query.CacheDatasetFingerprint(analyticsDir)
+	fingerprint, err := cachepub.CacheDatasetFingerprint(analyticsDir)
 	require.NoError(err)
-	state, err := json.Marshal(query.CacheSyncState{
+	state, err := json.Marshal(cachepub.CacheSyncState{
 		LastSyncAt: time.Now().UTC(), PublishedAt: time.Now().UTC(),
-		SchemaVersion: query.CacheSchemaVersion, DatasetFingerprint: fingerprint,
+		SchemaVersion: cachepub.CacheSchemaVersion, DatasetFingerprint: fingerprint,
 	})
 	require.NoError(err)
-	require.NoError(os.WriteFile(query.CacheStatePath(analyticsDir), state, 0o600))
+	require.NoError(os.WriteFile(cachepub.CacheStatePath(analyticsDir), state, 0o600))
 	options := query.DuckDBOptions{DisableLegacyAnalyticalViews: true}
 	owner, err := query.NewDuckDBEngine(t.Context(), analyticsDir, "", nil, options)
 	require.NoError(err)

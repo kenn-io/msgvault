@@ -13,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 )
 
 func TestExploreDayGroupsHeatLevelsRequireCompletePage(t *testing.T) {
@@ -1244,10 +1245,10 @@ func TestExploreEmptyAnalyticsDirReturnsTypedAbsentCache(t *testing.T) {
 	assert := assert.New(t)
 	_, err := (&DuckDBEngine{}).Explore(t.Context(), ExploreRequest{})
 	require.Error(err)
-	require.ErrorIs(err, ErrCacheUnavailable)
-	var unavailable *CacheUnavailableError
+	require.ErrorIs(err, cachepub.ErrCacheUnavailable)
+	var unavailable *cachepub.CacheUnavailableError
 	require.ErrorAs(err, &unavailable)
-	assert.Equal(CacheAbsent, unavailable.Readiness)
+	assert.Equal(cachepub.CacheAbsent, unavailable.Readiness)
 }
 
 func TestExploreRejectsUnresolvedSearchCandidatesAndProvenance(t *testing.T) {

@@ -30,6 +30,7 @@ import (
 	"go.kenn.io/msgvault/internal/oauth"
 	"go.kenn.io/msgvault/internal/personscope/resolver"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/query/readonly"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/search"
@@ -627,7 +628,7 @@ func contextAPIHTTPError(err error) *apiHTTPError {
 		return newAPIHTTPError(http.StatusServiceUnavailable, "query_timeout", "the query exceeded the server time limit; narrow the query and retry")
 	case errors.Is(err, context.Canceled):
 		return newAPIHTTPError(http.StatusServiceUnavailable, "query_canceled", "the query was canceled before it completed")
-	case errors.Is(err, query.ErrCacheUnavailable):
+	case errors.Is(err, cachepub.ErrCacheUnavailable):
 		return newAPIHTTPError(http.StatusServiceUnavailable, "analytical_cache_unavailable", "The committed analytical cache is unavailable")
 	default:
 		return nil

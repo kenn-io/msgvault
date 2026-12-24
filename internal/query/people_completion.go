@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"go.kenn.io/msgvault/internal/identityindex"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/query/parquetviews"
 )
 
@@ -78,14 +79,14 @@ func (e *DuckDBEngine) CompletePeople(
 		return nil, err
 	}
 	if e.analyticsDir == "" {
-		return nil, &CacheUnavailableError{Readiness: CacheAbsent}
+		return nil, &cachepub.CacheUnavailableError{Readiness: cachepub.CacheAbsent}
 	}
 	release, err := e.acquireCacheRead(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer release()
-	state, err := ReadCacheSyncState(e.analyticsDir)
+	state, err := cachepub.ReadCacheSyncState(e.analyticsDir)
 	if err != nil {
 		return nil, fmt.Errorf("read committed cache state: %w", err)
 	}

@@ -19,6 +19,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/duckdbutil"
 	"go.kenn.io/msgvault/internal/identityindex"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/query/parquetviews"
 	"go.kenn.io/msgvault/internal/query/readonly"
 	"go.kenn.io/msgvault/internal/search"
@@ -399,7 +400,7 @@ func (e *DuckDBEngine) QuerySQL(
 	defer release()
 	var cache *CacheFreshness
 	if e.analyticsDir != "" {
-		state, err := ReadCacheSyncState(e.analyticsDir)
+		state, err := cachepub.ReadCacheSyncState(e.analyticsDir)
 		if err != nil {
 			return nil, fmt.Errorf("read analytics publication for query: %w", err)
 		}
@@ -485,7 +486,7 @@ func (e *DuckDBEngine) acquireQuerySlot(ctx context.Context) (func(), error) {
 }
 
 func (e *DuckDBEngine) useLiveSQL(err error) bool {
-	return e.liveSQLWhenCacheUnavailable && e.sqliteEngine != nil && errors.Is(err, ErrCacheUnavailable)
+	return e.liveSQLWhenCacheUnavailable && e.sqliteEngine != nil && errors.Is(err, cachepub.ErrCacheUnavailable)
 }
 
 // acquireCacheRead holds the policy fence and shared cache lock for one query
@@ -542,7 +543,7 @@ func (e *DuckDBEngine) acquirePolicyCacheRead(ctx context.Context) (func(), erro
 	}
 	cacheReadLock := e.cacheReadLock
 	if cacheReadLock == nil {
-		cacheReadLock = AcquireCacheReadLock
+		cacheReadLock = cachepub.AcquireCacheReadLock
 	}
 	releaseCache, err := cacheReadLock(ctx, e.analyticsDir)
 	if err != nil {
@@ -562,12 +563,12 @@ func (e *DuckDBEngine) validateLiveConversationPolicy(ctx context.Context) error
 	if err != nil {
 		return fmt.Errorf("read live conversation policy: %w", err)
 	}
-	state, err := ReadCacheSyncState(e.analyticsDir)
+	state, err := cachepub.ReadCacheSyncState(e.analyticsDir)
 	if err != nil {
 		return err
 	}
 	if state.ConversationPolicyRevision != live {
-		return &CacheUnavailableError{Readiness: CacheDrifted}
+		return &cachepub.CacheUnavailableError{Readiness: cachepub.CacheDrifted}
 	}
 	return nil
 }
@@ -589,7 +590,7 @@ func (e *DuckDBEngine) validateLiveConversationPolicy(ctx context.Context) error
 // detected at the next publication, engine startup, or explicit
 // InspectCacheReadiness call instead of the next query.
 func (e *DuckDBEngine) validateCommittedCache(statSig string) error {
-	marker, markerErr := os.ReadFile(CacheStatePath(e.analyticsDir))
+	marker, markerErr := os.ReadFile(cachepub.CacheStatePath(e.analyticsDir))
 	if markerErr == nil {
 		e.cacheValidMu.RLock()
 		hit := e.cacheValidationHitLocked(marker, statSig)
@@ -605,12 +606,12 @@ func (e *DuckDBEngine) validateCommittedCache(statSig string) error {
 		return nil
 	}
 	e.validatedMarker = nil
-	readiness, err := InspectCacheReadiness(e.analyticsDir)
+	readiness, err := cachepub.InspectCacheReadiness(e.analyticsDir)
 	if err != nil {
 		return err
 	}
-	if readiness != CacheReady {
-		return &CacheUnavailableError{Readiness: readiness}
+	if readiness != cachepub.CacheReady {
+		return &cachepub.CacheUnavailableError{Readiness: readiness}
 	}
 	if markerErr == nil {
 		e.validatedMarker = marker
@@ -681,11 +682,11 @@ func (e *DuckDBEngine) cacheFingerprint() string {
 }
 
 func (e *DuckDBEngine) cacheFingerprintGlobs() []string {
-	globs := make([]string, 0, len(RequiredParquetDirs)+len(OptionalParquetDirs)+2)
-	for _, dir := range OptionalParquetDirs {
+	globs := make([]string, 0, len(cachepub.RequiredParquetDirs)+len(cachepub.OptionalParquetDirs)+2)
+	for _, dir := range cachepub.OptionalParquetDirs {
 		globs = append(globs, filepath.Join(e.analyticsDir, dir, "*.parquet"))
 	}
-	for _, dir := range RequiredParquetDirs {
+	for _, dir := range cachepub.RequiredParquetDirs {
 		if dir == parquetviews.DatasetMessages {
 			globs = append(globs, filepath.Join(e.analyticsDir, dir, "*", "*.parquet"))
 			continue
@@ -2636,39 +2637,6 @@ func (e *DuckDBEngine) deletionTargetsForMessageIDChunk(ctx context.Context, ids
 	return collectDeletionTargetRows(rows)
 }
 
-// RequiredParquetDirs lists the analytics subdirectories that must each
-// contain at least one .parquet file for the cache to be considered complete.
-// Shared between the cache builder, TUI, and MCP startup paths.
-var RequiredParquetDirs = []string{
-	"mailbox_state",
-	parquetviews.DatasetMessages,
-	"sources",
-	parquetviews.DatasetParticipants,
-	parquetviews.DatasetParticipantIdentifiers,
-	"message_recipients",
-	"labels",
-	"message_labels",
-	"attachments",
-	parquetviews.DatasetConversations,
-	parquetviews.DatasetConversationParticipants,
-	parquetviews.DatasetOwnerParticipants,
-	parquetviews.DatasetParticipantClusters,
-	parquetviews.DatasetPersonDisplayNames,
-	identityindex.DatasetActivity,
-	identityindex.DatasetPeople,
-	identityindex.DatasetDomains,
-	identityindex.DatasetExploreGroupTotals,
-	identityindex.DatasetDomainMembers,
-	identityindex.DatasetRelationshipDaily,
-	identityindex.DatasetLogicalContributions,
-	identityindex.DatasetTemperatureContributions,
-	identityindex.DatasetMeetingGroups,
-}
-
-// OptionalParquetDirs are published by current builders but may be absent
-// from older caches and fixtures; their views fall back to an empty schema.
-var OptionalParquetDirs = []string{parquetviews.DatasetMessageRecords}
-
 // duckDBSenderCTEs reconstructs sender fields, optionally for a set of message IDs.
 func duckDBSenderCTEs(scope string) string {
 	recipientScope, directScope := "", ""
@@ -2699,13 +2667,13 @@ func duckDBSenderCTEs(scope string) string {
 }
 
 // fastSearchPublication checks whether message visibility changed after publication.
-func (e *DuckDBEngine) fastSearchPublication(ctx context.Context) (CacheSyncState, bool, error) {
+func (e *DuckDBEngine) fastSearchPublication(ctx context.Context) (cachepub.CacheSyncState, bool, error) {
 	if e.analyticsDir == "" {
-		return CacheSyncState{}, false, nil
+		return cachepub.CacheSyncState{}, false, nil
 	}
-	state, err := ReadCacheSyncState(e.analyticsDir)
-	if errors.Is(err, os.ErrNotExist) || errors.Is(err, errInvalidCacheState) {
-		return state, false, &CacheUnavailableError{Readiness: CacheInterrupted}
+	state, err := cachepub.ReadCacheSyncState(e.analyticsDir)
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, cachepub.ErrInvalidCacheState) {
+		return state, false, &cachepub.CacheUnavailableError{Readiness: cachepub.CacheInterrupted}
 	}
 	if err != nil {
 		return state, false, fmt.Errorf("read search cache revision: %w", err)
@@ -2718,7 +2686,7 @@ func (e *DuckDBEngine) fastSearchPublication(ctx context.Context) (CacheSyncStat
 		return state, false, err
 	}
 	if invalid && e.sqliteEngine == nil {
-		return state, false, &CacheUnavailableError{Readiness: CacheDrifted}
+		return state, false, &cachepub.CacheUnavailableError{Readiness: cachepub.CacheDrifted}
 	}
 	return state, invalid, nil
 }
@@ -3186,7 +3154,7 @@ func (e *DuckDBEngine) SearchFastWithStats(ctx context.Context, q *search.Query,
 	// so it decides whether the already materialized temp table still
 	// represents the current Parquet data.
 	if e.analyticsDir == "" {
-		return nil, &CacheUnavailableError{Readiness: CacheInterrupted}
+		return nil, &cachepub.CacheUnavailableError{Readiness: cachepub.CacheInterrupted}
 	}
 	cacheKey := searchCacheKeyFor(conditions, args, e.currentCacheFingerprint()+"|"+state.Revision())
 	if cacheKey == e.searchCacheKey && e.searchCacheTable != "" {

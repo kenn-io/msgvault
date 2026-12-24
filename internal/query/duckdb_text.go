@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/query/parquetviews"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
@@ -36,7 +37,7 @@ func (e *DuckDBEngine) TextSnapshotRevision(
 }
 
 func (e *DuckDBEngine) textCacheRevision() (string, error) {
-	state, err := ReadCacheSyncState(e.analyticsDir)
+	state, err := cachepub.ReadCacheSyncState(e.analyticsDir)
 	if err != nil {
 		return "", fmt.Errorf("read text snapshot revision: %w", err)
 	}

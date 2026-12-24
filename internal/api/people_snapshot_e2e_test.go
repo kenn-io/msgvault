@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/vector"
 	"go.kenn.io/msgvault/internal/vector/hybrid"
@@ -341,14 +342,14 @@ func newIdentityScopeDuckDBFixture(t *testing.T) *query.DuckDBEngine {
 		require.NoError(t, err, "write %s", table.dir)
 	}
 	ensureIdentityCacheFixtureDatasets(t, db, analyticsDir, identityCacheFixtureOptions{})
-	fingerprint, err := query.CacheDatasetFingerprint(analyticsDir)
+	fingerprint, err := cachepub.CacheDatasetFingerprint(analyticsDir)
 	require.NoError(t, err)
-	state, err := json.Marshal(query.CacheSyncState{
-		LastMessageID: 2, LastSyncAt: time.Date(2026, 7, 18, 12, 0, 0, 0, time.UTC), SchemaVersion: query.CacheSchemaVersion,
+	state, err := json.Marshal(cachepub.CacheSyncState{
+		LastMessageID: 2, LastSyncAt: time.Date(2026, 7, 18, 12, 0, 0, 0, time.UTC), SchemaVersion: cachepub.CacheSchemaVersion,
 		PublishedAt: time.Date(2026, 7, 18, 12, 1, 0, 0, time.UTC), DatasetFingerprint: fingerprint,
 	})
 	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(query.CacheStatePath(analyticsDir), state, 0o600))
+	require.NoError(t, os.WriteFile(cachepub.CacheStatePath(analyticsDir), state, 0o600))
 	engine, err := query.NewDuckDBEngine(t.Context(), analyticsDir, "", nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, engine.Close()) })

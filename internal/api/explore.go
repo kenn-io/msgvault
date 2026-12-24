@@ -22,6 +22,7 @@ import (
 	"go.kenn.io/msgvault/internal/duckdbutil"
 	"go.kenn.io/msgvault/internal/explorecatalog"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/vector"
@@ -337,7 +338,7 @@ func (s *Server) handleExploreWithScope(w http.ResponseWriter, r *http.Request, 
 	reader, live := engine.(*query.LiveExploreEngine)
 	upgradeRevision := s.archiveUpgradeExploreRevision(r.Context())
 	if live && (request.SearchMode == exploreSearchModeSemantic || request.SearchMode == exploreSearchModeHybrid) {
-		s.writeExploreUnavailable(r.Context(), w, query.CacheAbsent)
+		s.writeExploreUnavailable(r.Context(), w, cachepub.CacheAbsent)
 		return
 	}
 	var releaseSnapshot func()
@@ -397,7 +398,7 @@ func (s *Server) handleExploreWithScope(w http.ResponseWriter, r *http.Request, 
 		prepared.query.Page.Limit = min(prepared.query.Page.Limit, 50)
 	}
 	if entries == nil {
-		s.writeExploreUnavailable(r.Context(), w, query.CacheAbsent)
+		s.writeExploreUnavailable(r.Context(), w, cachepub.CacheAbsent)
 		return
 	}
 	projectionStarted := time.Now()
@@ -648,7 +649,7 @@ func (s *Server) handleExploreGroups(w http.ResponseWriter, r *http.Request) {
 	}
 	analyzer, ok := s.queryEngineForContext(r.Context()).(query.Explorer)
 	if !ok {
-		s.writeExploreUnavailable(r.Context(), w, query.CacheAbsent)
+		s.writeExploreUnavailable(r.Context(), w, cachepub.CacheAbsent)
 		return
 	}
 	groupingStarted := time.Now()
@@ -727,7 +728,7 @@ func (s *Server) handleExplorePreflight(w http.ResponseWriter, r *http.Request) 
 	engine := s.queryEngineForContext(r.Context())
 	analyzer, ok := engine.(query.Explorer)
 	if !ok || s.analyticsProvisionalForContext(r.Context()) {
-		s.writeExploreUnavailable(r.Context(), w, query.CacheAbsent)
+		s.writeExploreUnavailable(r.Context(), w, cachepub.CacheAbsent)
 		return
 	}
 	stats, err := analyzer.ExploreSelectionStats(r.Context(), selectionRequest)
@@ -844,7 +845,7 @@ func (s *Server) handleExploreMatchCounts(w http.ResponseWriter, r *http.Request
 	request.RowKeys = slices.Compact(request.RowKeys)
 	analyzer, ok := s.queryEngineForContext(r.Context()).(query.Explorer)
 	if !ok {
-		s.writeExploreUnavailable(r.Context(), w, query.CacheAbsent)
+		s.writeExploreUnavailable(r.Context(), w, cachepub.CacheAbsent)
 		return
 	}
 	state := s.exploreState
@@ -2175,9 +2176,9 @@ func decodeExploreJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
 }
 
 func (s *Server) writeExploreError(ctx context.Context, w http.ResponseWriter, err error) {
-	var unavailable *query.CacheUnavailableError
-	if errors.As(err, &unavailable) || errors.Is(err, query.ErrCacheUnavailable) {
-		readiness := query.CacheInterrupted
+	var unavailable *cachepub.CacheUnavailableError
+	if errors.As(err, &unavailable) || errors.Is(err, cachepub.ErrCacheUnavailable) {
+		readiness := cachepub.CacheInterrupted
 		if unavailable != nil {
 			readiness = unavailable.Readiness
 		}
@@ -2204,21 +2205,21 @@ func (s *Server) writeExploreError(ctx context.Context, w http.ResponseWriter, e
 }
 
 type ExploreCacheUnavailableResponse struct {
-	Error          string               `json:"error"`
-	Message        string               `json:"message"`
-	Readiness      query.CacheReadiness `json:"readiness" enum:"absent,building,interrupted,stale_schema,drifted"`
-	RecoveryAction string               `json:"recovery_action"`
+	Error          string                  `json:"error"`
+	Message        string                  `json:"message"`
+	Readiness      cachepub.CacheReadiness `json:"readiness" enum:"absent,building,interrupted,stale_schema,drifted"`
+	RecoveryAction string                  `json:"recovery_action"`
 }
 
 func (s *Server) writeExploreUnavailable(
 	ctx context.Context,
 	w http.ResponseWriter,
-	readiness query.CacheReadiness,
+	readiness cachepub.CacheReadiness,
 ) {
 	if s.analyticsCacheInitializingForContext(ctx) {
 		writeJSON(w, http.StatusServiceUnavailable, ExploreCacheUnavailableResponse{
 			Error: "analytical_cache_unavailable", Message: "The analytical cache is being prepared",
-			Readiness: query.CacheReadiness("building"),
+			Readiness: cachepub.CacheReadiness("building"),
 		})
 		return
 	}

@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/query/parquetviews"
 	"go.kenn.io/msgvault/internal/testutil/dbtest"
 )
@@ -596,9 +597,9 @@ func TestSearchFilesNamesUnavailableCache(t *testing.T) {
 	t.Cleanup(func() { assert.NoError(t, engine.Close()) })
 
 	_, err = engine.SearchFiles(t.Context(), FileSearchRequest{})
-	var unavailable *CacheUnavailableError
+	var unavailable *cachepub.CacheUnavailableError
 	require.ErrorAs(t, err, &unavailable)
-	assert.Equal(t, CacheAbsent, unavailable.Readiness)
+	assert.Equal(t, cachepub.CacheAbsent, unavailable.Readiness)
 }
 
 func TestGroupFilesUsesExactFilteredFilePopulation(t *testing.T) {
@@ -911,9 +912,9 @@ func TestGroupFilesNamesUnavailableCache(t *testing.T) {
 	t.Cleanup(func() { assert.NoError(t, engine.Close()) })
 
 	_, err = engine.GroupFiles(t.Context(), FileGroupRequest{})
-	var unavailable *CacheUnavailableError
+	var unavailable *cachepub.CacheUnavailableError
 	require.ErrorAs(t, err, &unavailable)
-	assert.Equal(t, CacheAbsent, unavailable.Readiness)
+	assert.Equal(t, cachepub.CacheAbsent, unavailable.Readiness)
 }
 
 func TestSearchFilesSentOnlyExcludesDraftAttachments(t *testing.T) {

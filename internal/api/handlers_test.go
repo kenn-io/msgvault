@@ -50,6 +50,7 @@ import (
 	"go.kenn.io/msgvault/internal/opserr"
 	"go.kenn.io/msgvault/internal/personenrichment"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/query/querytest"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/search"
@@ -5763,7 +5764,7 @@ func TestHandleAggregatesCacheUnavailable(t *testing.T) {
 	engine := &querytest.MockEngine{
 		AggregateFunc: func(_ context.Context, viewType query.ViewType, _ query.AggregateOptions) ([]query.AggregateRow, error) {
 			assert.Equal(query.ViewSenders, viewType)
-			return nil, fmt.Errorf("aggregate: %w", query.ErrCacheUnavailable)
+			return nil, fmt.Errorf("aggregate: %w", cachepub.ErrCacheUnavailable)
 		},
 	}
 	srv := newTestServerWithEngine(t, engine)

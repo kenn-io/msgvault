@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -445,7 +446,7 @@ func TestBuildCache_IdentityDriftOnlyRefreshesWithoutMessageRebuild(t *testing.T
 	assert.Equal(before.ModTime(), after.ModTime(), "message shard must be untouched by an identity-only refresh")
 	assert.Equal(before.Size(), after.Size(), "message shard must be untouched by an identity-only refresh")
 
-	state, err := query.ReadCacheSyncState(analyticsDir)
+	state, err := cachepub.ReadCacheSyncState(analyticsDir)
 	require.NoError(err, "ReadCacheSyncState")
 	assert.Equal(wantRevision, state.IdentityRevision, "_last_sync.json identity_revision")
 

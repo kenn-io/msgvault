@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/identityindex"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/query/parquetviews"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/testutil/dbtest"
@@ -76,10 +77,10 @@ func TestDuckDBEngine_CacheRebuiltUnderneath(t *testing.T) {
 	`)
 
 	_, err = engine.SearchFast(ctx, search.Parse("SOFRA"), MessageFilter{}, 10, 0)
-	require.ErrorIs(err, ErrCacheUnavailable)
-	var unavailable *CacheUnavailableError
+	require.ErrorIs(err, cachepub.ErrCacheUnavailable)
+	var unavailable *cachepub.CacheUnavailableError
 	require.ErrorAs(err, &unavailable)
-	assert.Equal(CacheDrifted, unavailable.Readiness)
+	assert.Equal(cachepub.CacheDrifted, unavailable.Readiness)
 }
 
 func TestDuckDBEngineRejectsInterruptedCache(t *testing.T) {
@@ -92,15 +93,15 @@ func TestDuckDBEngineRejectsInterruptedCache(t *testing.T) {
 	require.NoError(err, "open ready cache")
 	t.Cleanup(func() { _ = engine.Close() })
 
-	require.NoError(os.Remove(CacheStatePath(analyticsDir)), "interrupt cache")
+	require.NoError(os.Remove(cachepub.CacheStatePath(analyticsDir)), "interrupt cache")
 	_, err = engine.Aggregate(t.Context(), ViewSenders, DefaultAggregateOptions())
-	require.ErrorIs(err, ErrCacheUnavailable)
+	require.ErrorIs(err, cachepub.ErrCacheUnavailable)
 
 	second, err := NewDuckDBEngine(t.Context(), analyticsDir, "", nil)
 	if second != nil {
 		_ = second.Close()
 	}
-	require.ErrorIs(err, ErrCacheUnavailable)
+	require.ErrorIs(err, cachepub.ErrCacheUnavailable)
 }
 
 func TestDuckDBEngine_LiveSQLWhenCacheUnavailable(t *testing.T) {
@@ -144,7 +145,7 @@ func TestDuckDBEngine_LiveSQLWhenCacheUnavailable(t *testing.T) {
 		requirements.Len(rows, 1)
 		assertions.Equal("old@example.com", rows[0].Key)
 	}
-	requirements.NoError(os.Remove(CacheStatePath(analyticsDir)))
+	requirements.NoError(os.Remove(cachepub.CacheStatePath(analyticsDir)))
 	// Each disabled call catches its own method bypassing the fallback option.
 	for _, enabled := range []bool{false, true} {
 		t.Run(fmt.Sprintf("fallback=%t", enabled), func(t *testing.T) {
@@ -167,7 +168,7 @@ func TestDuckDBEngine_LiveSQLWhenCacheUnavailable(t *testing.T) {
 						if !enabled {
 							// Keep the opt-out check with SQLite available. The interrupted-cache
 							// test has no SQLite connection, so it cannot catch an ignored option.
-							require.ErrorIs(err, ErrCacheUnavailable)
+							require.ErrorIs(err, cachepub.ErrCacheUnavailable)
 							return
 						}
 						require.NoError(err)
@@ -183,7 +184,7 @@ func TestDuckDBEngine_LiveSQLWhenCacheUnavailable(t *testing.T) {
 						assert := assert.New(t)
 						rows, err := engine.SubAggregate(ctx, filter, ViewSenders, DefaultAggregateOptions())
 						if !enabled {
-							require.ErrorIs(err, ErrCacheUnavailable)
+							require.ErrorIs(err, cachepub.ErrCacheUnavailable)
 							return
 						}
 						require.NoError(err)
@@ -199,7 +200,7 @@ func TestDuckDBEngine_LiveSQLWhenCacheUnavailable(t *testing.T) {
 						assert := assert.New(t)
 						stats, err := engine.GetTotalStats(ctx, StatsOptions{})
 						if !enabled {
-							require.ErrorIs(err, ErrCacheUnavailable)
+							require.ErrorIs(err, cachepub.ErrCacheUnavailable)
 							return
 						}
 						require.NoError(err)
@@ -214,7 +215,7 @@ func TestDuckDBEngine_LiveSQLWhenCacheUnavailable(t *testing.T) {
 						assert := assert.New(t)
 						messages, err := engine.ListMessages(ctx, filter)
 						if !enabled {
-							require.ErrorIs(err, ErrCacheUnavailable)
+							require.ErrorIs(err, cachepub.ErrCacheUnavailable)
 							return
 						}
 						require.NoError(err)
@@ -230,7 +231,7 @@ func TestDuckDBEngine_LiveSQLWhenCacheUnavailable(t *testing.T) {
 						assert := assert.New(t)
 						result, err := engine.SearchFastWithStats(ctx, search.Parse("live"), "live", filter, ViewSenders, 10, 0)
 						if !enabled {
-							require.ErrorIs(err, ErrCacheUnavailable)
+							require.ErrorIs(err, cachepub.ErrCacheUnavailable)
 							return
 						}
 						require.NoError(err)
@@ -249,7 +250,7 @@ func TestDuckDBEngine_LiveSQLWhenCacheUnavailable(t *testing.T) {
 						assert := assert.New(t)
 						rows, revision, err := engine.ListConversationsSnapshot(ctx, textFilter)
 						if !enabled {
-							require.ErrorIs(err, ErrCacheUnavailable)
+							require.ErrorIs(err, cachepub.ErrCacheUnavailable)
 							return
 						}
 						require.NoError(err)
@@ -270,7 +271,7 @@ func TestDuckDBEngine_LiveSQLWhenCacheUnavailable(t *testing.T) {
 						assert := assert.New(t)
 						rows, err := engine.TextAggregate(ctx, TextViewContactNames, TextAggregateOptions{SourceID: &textSourceID})
 						if !enabled {
-							require.ErrorIs(err, ErrCacheUnavailable)
+							require.ErrorIs(err, cachepub.ErrCacheUnavailable)
 							return
 						}
 						require.NoError(err)
@@ -287,7 +288,7 @@ func TestDuckDBEngine_LiveSQLWhenCacheUnavailable(t *testing.T) {
 						assert := assert.New(t)
 						stats, err := engine.GetTextStats(ctx, TextStatsOptions{SourceID: &textSourceID})
 						if !enabled {
-							require.ErrorIs(err, ErrCacheUnavailable)
+							require.ErrorIs(err, cachepub.ErrCacheUnavailable)
 							return
 						}
 						require.NoError(err)
@@ -346,10 +347,10 @@ func TestDuckDBEngine_SearchFastWithStatsRejectsMessageParquetDrift(t *testing.T
 	`)
 
 	_, err = engine.SearchFastWithStats(ctx, q, "SOFRA", MessageFilter{}, ViewSenders, 10, 0)
-	require.ErrorIs(err, ErrCacheUnavailable)
-	var unavailable *CacheUnavailableError
+	require.ErrorIs(err, cachepub.ErrCacheUnavailable)
+	var unavailable *cachepub.CacheUnavailableError
 	require.ErrorAs(err, &unavailable)
-	assert.Equal(CacheDrifted, unavailable.Readiness)
+	assert.Equal(cachepub.CacheDrifted, unavailable.Readiness)
 }
 
 func TestDuckDBEngine_SearchFastWithStatsRejectsAttachmentParquetDrift(t *testing.T) {
@@ -390,10 +391,10 @@ func TestDuckDBEngine_SearchFastWithStatsRejectsAttachmentParquetDrift(t *testin
 	rewriteParquetForTest(t, attPath, attachmentsCols, `(1::BIGINT, 1::BIGINT, 123::BIGINT, 'file.pdf', 'application/pdf')`)
 
 	_, err = engine.SearchFastWithStats(ctx, q, "SOFRA", MessageFilter{}, ViewSenders, 10, 0)
-	require.ErrorIs(err, ErrCacheUnavailable)
-	var unavailable *CacheUnavailableError
+	require.ErrorIs(err, cachepub.ErrCacheUnavailable)
+	var unavailable *cachepub.CacheUnavailableError
 	require.ErrorAs(err, &unavailable)
-	assert.Equal(CacheDrifted, unavailable.Readiness)
+	assert.Equal(cachepub.CacheDrifted, unavailable.Readiness)
 }
 
 func TestDuckDBEngine_CacheFingerprintCoversRequiredParquetDirs(t *testing.T) {
@@ -408,7 +409,7 @@ func TestDuckDBEngine_CacheFingerprintCoversRequiredParquetDirs(t *testing.T) {
 	require.NoError(err, "NewDuckDBEngine")
 	t.Cleanup(func() { _ = engine.Close() })
 
-	for _, dir := range RequiredParquetDirs {
+	for _, dir := range cachepub.RequiredParquetDirs {
 		t.Run(dir, func(t *testing.T) {
 			before := engine.cacheFingerprint()
 			touchParquetForTest(t, firstRequiredParquetForTest(t, analyticsDir, dir))
@@ -650,17 +651,17 @@ func TestDuckDBEngine_ReloadsUnsentIDsAfterPublicationAndRetriesFailedRefresh(t 
 // revalidation; and an out-of-band shard mutation without a marker change
 // still forces a full inspection on the next query and is rejected as drift.
 func TestDuckDBEngine_QueryPathMemoizesFullFingerprintWalks(t *testing.T) {
-	// serial: swaps the package global inspectDatasetFingerprint.
+	// serial: swaps the package global cachepub.InspectDatasetFingerprint.
 	require := require.New(t)
 	assert := assert.New(t)
 
 	walks := 0
-	original := inspectDatasetFingerprint
-	inspectDatasetFingerprint = func(analyticsDir string) (string, error) {
+	original := cachepub.InspectDatasetFingerprint
+	cachepub.InspectDatasetFingerprint = func(analyticsDir string) (string, error) {
 		walks++
-		return CacheDatasetFingerprint(analyticsDir)
+		return cachepub.CacheDatasetFingerprint(analyticsDir)
 	}
-	t.Cleanup(func() { inspectDatasetFingerprint = original })
+	t.Cleanup(func() { cachepub.InspectDatasetFingerprint = original })
 
 	analyticsDir, cleanup := buildStandardTestData(t).Build()
 	t.Cleanup(cleanup)
@@ -692,10 +693,10 @@ func TestDuckDBEngine_QueryPathMemoizesFullFingerprintWalks(t *testing.T) {
 	// drifted.
 	touchParquetForTest(t, firstRequiredParquetForTest(t, analyticsDir, parquetviews.DatasetMessages))
 	_, err = engine.Aggregate(ctx, ViewSenders, DefaultAggregateOptions())
-	require.ErrorIs(err, ErrCacheUnavailable)
-	var unavailable *CacheUnavailableError
+	require.ErrorIs(err, cachepub.ErrCacheUnavailable)
+	var unavailable *cachepub.CacheUnavailableError
 	require.ErrorAs(err, &unavailable)
-	assert.Equal(CacheDrifted, unavailable.Readiness)
+	assert.Equal(cachepub.CacheDrifted, unavailable.Readiness)
 	assert.Equal(3, walks, "out-of-band shard change forces a full inspection")
 }
 
@@ -705,16 +706,16 @@ func TestDuckDBEngine_QueryPathMemoizesFullFingerprintWalks(t *testing.T) {
 // publication watermarks advance so the committed revision changes.
 func republishCacheStateForTest(t *testing.T, analyticsDir string) {
 	t.Helper()
-	state, err := ReadCacheSyncState(analyticsDir)
+	state, err := cachepub.ReadCacheSyncState(analyticsDir)
 	require.NoError(t, err, "read cache state")
-	fingerprint, err := CacheDatasetFingerprint(analyticsDir)
+	fingerprint, err := cachepub.CacheDatasetFingerprint(analyticsDir)
 	require.NoError(t, err, "fingerprint swapped cache")
 	state.DatasetFingerprint = fingerprint
 	state.LastSyncAt = state.LastSyncAt.Add(time.Minute)
 	state.PublishedAt = state.PublishedAt.Add(time.Minute)
 	data, err := json.Marshal(state)
 	require.NoError(t, err, "marshal cache state")
-	require.NoError(t, os.WriteFile(CacheStatePath(analyticsDir), data, 0o600), "write cache state")
+	require.NoError(t, os.WriteFile(cachepub.CacheStatePath(analyticsDir), data, 0o600), "write cache state")
 }
 
 // rewriteParquetForTest overwrites an existing Parquet file with a new schema

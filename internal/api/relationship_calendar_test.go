@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/query/querytest"
 )
 
@@ -160,8 +161,8 @@ func TestRelationshipCalendarReportsCacheReadiness(t *testing.T) {
 	t.Parallel()
 	engine := &relationshipCalendarAPIEngine{
 		MockEngine: &querytest.MockEngine{},
-		calendarErr: &query.CacheUnavailableError{
-			Readiness: query.CacheStaleSchema,
+		calendarErr: &cachepub.CacheUnavailableError{
+			Readiness: cachepub.CacheStaleSchema,
 		},
 	}
 	response := postExploreJSON(t, newTestServerWithEngine(t, engine),
@@ -169,7 +170,7 @@ func TestRelationshipCalendarReportsCacheReadiness(t *testing.T) {
 	require.Equal(t, http.StatusServiceUnavailable, response.Code, response.Body.String())
 	var body ExploreCacheUnavailableResponse
 	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &body))
-	assert.Equal(t, query.CacheStaleSchema, body.Readiness)
+	assert.Equal(t, cachepub.CacheStaleSchema, body.Readiness)
 }
 
 func TestRelationshipCalendarRequestRejectsTrailingJSON(t *testing.T) {

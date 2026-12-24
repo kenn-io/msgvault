@@ -22,6 +22,7 @@ import (
 	"go.kenn.io/msgvault/internal/duckdbutil"
 	"go.kenn.io/msgvault/internal/identityindex"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/textutil"
@@ -69,7 +70,7 @@ func (m *contextMutex) Unlock() {
 var BuildMu = newContextMutex()
 
 // CacheBuildFileLock returns the reader-coordination lock (see
-// query.CacheBuildLockPath): DuckDB readers hold it shared per query, and
+// cachepub.CacheBuildLockPath): DuckDB readers hold it shared per query, and
 // cache writers hold it exclusively only while they actually mutate live
 // cache paths — the brief rename+marker publication step, and destructive
 // maintenance (lockCacheAndInvalidateSyncState) while invalidating the marker.
@@ -80,7 +81,7 @@ var BuildMu = newContextMutex()
 // dataset directories, while this stable lock inode must continue excluding
 // other writers. The OS releases the lock if the holder dies.
 func CacheBuildFileLock(analyticsDir string) (*flock.Flock, error) {
-	lockPath := query.CacheBuildLockPath(analyticsDir)
+	lockPath := cachepub.CacheBuildLockPath(analyticsDir)
 	if err := os.MkdirAll(filepath.Dir(lockPath), 0755); err != nil {
 		return nil, fmt.Errorf("create analytics parent dir: %w", err)
 	}
@@ -143,7 +144,7 @@ func LockCacheAndInvalidateSyncState(s *store.Store, analyticsDir string) (func(
 	}
 	defer releasePolicy()
 	if err := InvalidateCacheWithPublicationLock(context.Background(), analyticsDir, func(*flock.Flock) error {
-		return invalidateSyncStateFile(query.CacheStatePath(analyticsDir))
+		return invalidateSyncStateFile(cachepub.CacheStatePath(analyticsDir))
 	}); err != nil {
 		return nil, errors.Join(err, WrapError(builderLock.Unlock(), "unlock cache builder lock"))
 	}
@@ -220,7 +221,7 @@ func WriteCacheStateFile(path string, data []byte, perm os.FileMode) error {
 // columns are added/removed/renamed in the COPY queries below so that
 // incremental builds automatically trigger a full rebuild instead of
 // producing Parquet files with mismatched schemas.
-const cacheSchemaVersion = query.CacheSchemaVersion
+const cacheSchemaVersion = cachepub.CacheSchemaVersion
 
 // sentCacheExportMessageWhere identifies every timestamped durable row eligible
 // for the modality-neutral analytical cache. Modality scoping belongs in query
@@ -937,13 +938,13 @@ func buildCacheLockedAttempt(
 	// Load sync state for incremental updates and for retaining committed
 	// message_records across automatic full rebuilds.
 	var lastMessageID int64
-	var previousState query.CacheSyncState
+	var previousState cachepub.CacheSyncState
 	var hasPreviousState bool
 	var reuseRoot string
-	var committedRecordsState query.CacheSyncState
+	var committedRecordsState cachepub.CacheSyncState
 	var hasCommittedRecordsState bool
 	var fullRecordsReason string
-	readiness, err := query.InspectCacheReadiness(analyticsDir)
+	readiness, err := cachepub.InspectCacheReadiness(analyticsDir)
 	if err != nil {
 		return nil, fmt.Errorf("inspect analytics cache before build: %w", err)
 	}
@@ -952,10 +953,10 @@ func buildCacheLockedAttempt(
 		fullRecordsReason = opts.reason
 	case opts.explicitFullRebuild:
 		fullRecordsReason = "explicit full rebuild"
-	case readiness != query.CacheReady:
+	case readiness != cachepub.CacheReady:
 		fullRecordsReason = fmt.Sprintf("cache %s", readiness)
 	default:
-		state, err := query.ReadCacheSyncState(analyticsDir)
+		state, err := cachepub.ReadCacheSyncState(analyticsDir)
 		if err != nil {
 			return nil, fmt.Errorf("read analytics cache state before build: %w", err)
 		}
@@ -1385,7 +1386,7 @@ func buildCacheLockedAttempt(
 
 	// Every COPY targets a same-filesystem sibling staging directory. Live
 	// Parquet and its commit marker remain untouched until verification passes.
-	for _, subdir := range query.RequiredParquetDirs {
+	for _, subdir := range cachepub.RequiredParquetDirs {
 		if err := os.MkdirAll(filepath.Join(staging.root, subdir), 0755); err != nil {
 			return nil, fmt.Errorf("create %s dir: %w", subdir, err)
 		}
@@ -1646,7 +1647,7 @@ func buildCacheLockedAttempt(
 
 	// Save sync state using the pre-export watermark so any deletion
 	// that occurs during or after the build is detected as stale.
-	state := query.CacheSyncState{
+	state := cachepub.CacheSyncState{
 		ConversationPolicyRevision:          conversationPolicyRevision,
 		ArchivedMessageCount:                expectedTotalCount,
 		LastMessageID:                       maxID,

@@ -9,6 +9,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/msgvault/internal/query/cachepub"
 )
 
 func TestPersonInboxesDeduplicateChatSources(t *testing.T) {
@@ -94,12 +96,12 @@ func TestPersonInboxesDeduplicateChatSources(t *testing.T) {
 	b.unsentMessages = fmt.Sprintf("(SELECT %d::BIGINT AS message_id)", outbox)
 
 	engine := b.BuildEngine()
-	state, err := ReadCacheSyncState(engine.analyticsDir)
+	state, err := cachepub.ReadCacheSyncState(engine.analyticsDir)
 	require.NoError(err)
 	state.IdentityRevision = 9
 	stateData, err := json.Marshal(state)
 	require.NoError(err)
-	require.NoError(os.WriteFile(CacheStatePath(engine.analyticsDir), stateData, 0o600))
+	require.NoError(os.WriteFile(cachepub.CacheStatePath(engine.analyticsDir), stateData, 0o600))
 
 	result, err := engine.ListPersonInboxes(t.Context(), PersonInboxRequest{CanonicalID: subject})
 	require.NoError(err)

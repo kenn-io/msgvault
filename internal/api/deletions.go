@@ -14,6 +14,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/deletion"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/search"
 )
 
@@ -439,7 +440,7 @@ func (s *Server) resolveAuthorizedDeletionSelection(
 	engine := s.queryEngineForContext(r.Context())
 	analyzer, ok := engine.(query.Explorer)
 	if !ok {
-		s.writeExploreUnavailable(r.Context(), w, query.CacheAbsent)
+		s.writeExploreUnavailable(r.Context(), w, cachepub.CacheAbsent)
 		return nil, nil, 0, false
 	}
 	stats, err := analyzer.ExploreSelectionStats(r.Context(), selectionRequest)

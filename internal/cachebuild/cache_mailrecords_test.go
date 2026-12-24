@@ -16,6 +16,7 @@ import (
 	"go.kenn.io/msgvault/internal/mailrecords"
 	"go.kenn.io/msgvault/internal/messageimport"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/cachetest"
@@ -525,7 +526,7 @@ func testMailRecordsCacheRetainsCommittedRecords(t *testing.T) {
 
 	// Check each edit against the same published facts. The staging hook
 	// distinguishes a fresh extraction from blindly retaining a prior row.
-	state, err := query.ReadCacheSyncState(analytics)
+	state, err := cachepub.ReadCacheSyncState(analytics)
 	require.NoError(t, err)
 	stageIDs := func() []int64 {
 		t.Helper()

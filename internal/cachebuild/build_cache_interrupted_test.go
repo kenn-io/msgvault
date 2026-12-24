@@ -11,7 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/jobctx"
-	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/cachetest"
@@ -229,7 +229,7 @@ func TestCacheNeedsBuild_ResumedWriteFreeYield(t *testing.T) {
 
 	// The resumed sync committed one update. Once the marker acknowledges
 	// that update, the same checkpoint must not request another rebuild.
-	state, err := query.ReadCacheSyncState(analyticsDir)
+	state, err := cachepub.ReadCacheSyncState(analyticsDir)
 	require.NoError(t, err)
 	state.LastCacheUpdateCount = 1
 	cachetest.WriteTestCacheState(t, analyticsDir, state)

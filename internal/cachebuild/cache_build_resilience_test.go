@@ -8,7 +8,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil/cachetest"
@@ -63,7 +63,7 @@ func TestCacheSnapshotSyncCatchUp(t *testing.T) {
 			_, err = Build(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
 			require.NoError(err)
 			buildCacheAfterSnapshotHook = nil
-			state, err := query.ReadCacheSyncState(c.AnalyticsDir())
+			state, err := cachepub.ReadCacheSyncState(c.AnalyticsDir())
 			require.NoError(err)
 			assert.Equal(int64(1), state.LastMessageID)
 			assert.Zero(state.LastCacheAdditionCount, "stamp the snapshot's counters")

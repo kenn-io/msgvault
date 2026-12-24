@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/duckdbutil"
 	"go.kenn.io/msgvault/internal/identityindex"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/query/parquetviews"
 	"go.kenn.io/msgvault/internal/search"
 )
@@ -283,19 +284,19 @@ func buildBenchData(tb testing.TB) *DuckDBEngine {
 		OutputRoot:     tmpDir,
 	})
 	requirements.NoError(err, "derive benchmark identity datasets")
-	fingerprint, err := CacheDatasetFingerprint(tmpDir)
+	fingerprint, err := cachepub.CacheDatasetFingerprint(tmpDir)
 	requirements.NoError(err, "fingerprint benchmark cache")
-	state, err := json.Marshal(CacheSyncState{
+	state, err := json.Marshal(cachepub.CacheSyncState{
 		LastMessageID:                       benchMessageCount,
 		LastSyncAt:                          time.Date(2026, 1, 3, 12, 0, 0, 0, time.UTC),
 		PublishedAt:                         time.Date(2026, 1, 3, 12, 1, 0, 0, time.UTC),
-		SchemaVersion:                       CacheSchemaVersion,
+		SchemaVersion:                       cachepub.CacheSchemaVersion,
 		DatasetFingerprint:                  fingerprint,
 		ConversationParticipantsFingerprint: derived.ConversationParticipantsFingerprint,
 		Stats:                               derived.Stats,
 	})
 	requirements.NoError(err, "marshal benchmark cache state")
-	requirements.NoError(os.WriteFile(CacheStatePath(tmpDir), state, 0o600), "write benchmark cache state")
+	requirements.NoError(os.WriteFile(cachepub.CacheStatePath(tmpDir), state, 0o600), "write benchmark cache state")
 
 	engine, err := NewDuckDBEngine(tb.Context(), tmpDir, "", nil)
 	requirements.NoError(err, "NewDuckDBEngine")

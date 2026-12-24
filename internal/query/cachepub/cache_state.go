@@ -1,4 +1,5 @@
-package query
+// Package cachepub coordinates publication and validation of the analytics cache.
+package cachepub
 
 import (
 	"crypto/sha256"
@@ -148,7 +149,7 @@ const (
 
 var (
 	ErrCacheUnavailable  = errors.New("analytics cache unavailable")
-	errInvalidCacheState = errors.New("invalid analytics cache state")
+	ErrInvalidCacheState = errors.New("invalid analytics cache state")
 )
 
 // CacheUnavailableError preserves the named readiness reason while remaining
@@ -197,15 +198,15 @@ func ReadCacheSyncState(analyticsDir string) (CacheSyncState, error) {
 	}
 	var state CacheSyncState
 	if err := json.Unmarshal(data, &state); err != nil {
-		return CacheSyncState{}, fmt.Errorf("%w: %w", errInvalidCacheState, err)
+		return CacheSyncState{}, fmt.Errorf("%w: %w", ErrInvalidCacheState, err)
 	}
 	return state, nil
 }
 
-// inspectDatasetFingerprint indirects CacheDatasetFingerprint for readiness
+// InspectDatasetFingerprint indirects CacheDatasetFingerprint for readiness
 // inspection so tests can count full fingerprint walks. Production code never
 // replaces it.
-var inspectDatasetFingerprint = CacheDatasetFingerprint
+var InspectDatasetFingerprint = CacheDatasetFingerprint
 
 // InspectCacheMarkerReadiness checks the marker without walking Parquet files.
 // Serving paths use it for freshness decisions; DuckDBEngine validates the
@@ -222,7 +223,7 @@ func InspectCacheMarkerReadiness(analyticsDir string) (CacheReadiness, error) {
 	}
 	state, err := ReadCacheSyncState(analyticsDir)
 	switch {
-	case errors.Is(err, os.ErrNotExist), errors.Is(err, errInvalidCacheState):
+	case errors.Is(err, os.ErrNotExist), errors.Is(err, ErrInvalidCacheState):
 		return CacheInterrupted, nil
 	case err != nil:
 		return "", fmt.Errorf("read analytics cache state: %w", err)
@@ -281,7 +282,7 @@ func InspectCacheReadiness(analyticsDir string) (CacheReadiness, error) {
 		if state.PublishedAt.IsZero() || state.DatasetFingerprint == "" {
 			return CacheInterrupted, nil
 		}
-		fingerprint, fingerprintErr := inspectDatasetFingerprint(analyticsDir)
+		fingerprint, fingerprintErr := InspectDatasetFingerprint(analyticsDir)
 		if fingerprintErr != nil {
 			return "", fingerprintErr
 		}
@@ -294,7 +295,7 @@ func InspectCacheReadiness(analyticsDir string) (CacheReadiness, error) {
 			return CacheAbsent, nil
 		}
 		return CacheInterrupted, nil
-	case errors.Is(err, errInvalidCacheState):
+	case errors.Is(err, ErrInvalidCacheState):
 		return CacheInterrupted, nil
 	default:
 		return "", fmt.Errorf("read analytics cache state: %w", err)

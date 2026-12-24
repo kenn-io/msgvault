@@ -35,6 +35,7 @@ import (
 	"go.kenn.io/msgvault/internal/mscalendar"
 	"go.kenn.io/msgvault/internal/oauth"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/slack"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/store/packcatalog"
@@ -1046,9 +1047,9 @@ func TestRemoveAccountCmd_LiveSQLWhileRemovalPausedAfterCascade(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	releaseRead, err := query.AcquireCacheReadLock(ctx, cfg.AnalyticsDir())
+	releaseRead, err := cachepub.AcquireCacheReadLock(ctx, cfg.AnalyticsDir())
 	require.NoError(err, "removal must release the reader lock before rebuilding")
-	_, markerErr := os.Stat(query.CacheStatePath(cfg.AnalyticsDir()))
+	_, markerErr := os.Stat(cachepub.CacheStatePath(cfg.AnalyticsDir()))
 	releaseRead()
 	require.ErrorIs(markerErr, os.ErrNotExist, "removal must invalidate the cache before the cascade")
 	rows, err := engine.Aggregate(ctx, query.ViewSenders, query.DefaultAggregateOptions())
@@ -1117,9 +1118,9 @@ func TestRemoveAccountCmd_FailedCacheRebuildInvalidatesSyncState(t *testing.T) {
 	staleness := cachebuild.NeedsBuild(dbPath, cfg.AnalyticsDir())
 	assert.True(staleness.NeedsBuild && staleness.FullRebuild,
 		"the pre-removal cache must never look fresh after a failed rebuild")
-	readiness, inspectErr := query.InspectCacheReadiness(cfg.AnalyticsDir())
+	readiness, inspectErr := cachepub.InspectCacheReadiness(cfg.AnalyticsDir())
 	require.NoError(inspectErr)
-	assert.Equal(query.CacheInterrupted, readiness)
+	assert.Equal(cachepub.CacheInterrupted, readiness)
 
 	s, openErr := store.Open(dbPath)
 	require.NoError(openErr)
@@ -1127,8 +1128,8 @@ func TestRemoveAccountCmd_FailedCacheRebuildInvalidatesSyncState(t *testing.T) {
 	_, sourceErr := s.GetSourceByIdentifier(t.Context(), "test@example.com")
 	require.ErrorIs(sourceErr, store.ErrSourceNotFound, "source deletion committed")
 
-	_, lockErr := query.AcquireReadyCacheReadLock(testCtx, cfg.AnalyticsDir())
-	assert.ErrorIs(lockErr, query.ErrCacheUnavailable)
+	_, lockErr := cachepub.AcquireReadyCacheReadLock(testCtx, cfg.AnalyticsDir())
+	assert.ErrorIs(lockErr, cachepub.ErrCacheUnavailable)
 }
 
 func TestRemoveAccountCmd_CascadeFailureRestoresCache(t *testing.T) {
@@ -1167,9 +1168,9 @@ func TestRemoveAccountCmd_CascadeFailureRestoresCache(t *testing.T) {
 	require.Error(err, "cascade failure must reach the command")
 	require.ErrorContains(err, "simulated cascade failure")
 
-	readiness, inspectErr := query.InspectCacheReadiness(cfg.AnalyticsDir())
+	readiness, inspectErr := cachepub.InspectCacheReadiness(cfg.AnalyticsDir())
 	require.NoError(inspectErr)
-	assert.Equal(query.CacheReady, readiness, "failed removal must restore the unchanged cache")
+	assert.Equal(cachepub.CacheReady, readiness, "failed removal must restore the unchanged cache")
 	assert.Equal(1, cachetest.CountCachedMessages(t, cfg.AnalyticsDir(), 0))
 
 	s, err = store.Open(dbPath)
@@ -1220,9 +1221,9 @@ func TestRemoveAccountCmd_CascadeFailureJoinsRecoveryFailure(t *testing.T) {
 	require.Error(err)
 	require.ErrorContains(err, "simulated cascade failure")
 	require.ErrorContains(err, "simulated recovery failure")
-	readiness, inspectErr := query.InspectCacheReadiness(cfg.AnalyticsDir())
+	readiness, inspectErr := cachepub.InspectCacheReadiness(cfg.AnalyticsDir())
 	require.NoError(inspectErr)
-	assert.Equal(query.CacheInterrupted, readiness)
+	assert.Equal(cachepub.CacheInterrupted, readiness)
 }
 
 func TestRemoveAccountCmd_LockFailureLeavesSourceUntouched(t *testing.T) {
@@ -1244,7 +1245,7 @@ func TestRemoveAccountCmd_LockFailureLeavesSourceUntouched(t *testing.T) {
 	_, err := cachebuild.Build(t.Context(), dbPath, cfg.AnalyticsDir(), true)
 	require.NoError(err, "initial cache build")
 
-	statePath := query.CacheStatePath(cfg.AnalyticsDir())
+	statePath := cachepub.CacheStatePath(cfg.AnalyticsDir())
 	require.NoError(os.Remove(statePath))
 	require.NoError(os.Mkdir(statePath, 0o755))
 	require.NoError(os.WriteFile(filepath.Join(statePath, "keep"), []byte("x"), 0o600))

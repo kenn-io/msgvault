@@ -11,7 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/config"
-	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/whatsapp"
 )
@@ -208,9 +208,9 @@ func TestImportWhatsAppNoBuildCacheSkipsCacheRefresh(t *testing.T) {
 		})
 		require.NoError(t, command.Execute())
 
-		readiness, err := query.InspectCacheReadiness(cfg.AnalyticsDir())
+		readiness, err := cachepub.InspectCacheReadiness(cfg.AnalyticsDir())
 		require.NoError(t, err)
-		assert.Equal(t, query.CacheAbsent, readiness, "--no-build-cache must skip creating the analytics cache")
+		assert.Equal(t, cachepub.CacheAbsent, readiness, "--no-build-cache must skip creating the analytics cache")
 	})
 
 	t.Run("database", func(t *testing.T) {
@@ -233,8 +233,8 @@ func TestImportWhatsAppNoBuildCacheSkipsCacheRefresh(t *testing.T) {
 		})
 		require.NoError(t, command.Execute())
 
-		readiness, err := query.InspectCacheReadiness(cfg.AnalyticsDir())
+		readiness, err := cachepub.InspectCacheReadiness(cfg.AnalyticsDir())
 		require.NoError(t, err)
-		assert.Equal(t, query.CacheAbsent, readiness, "--no-build-cache must skip creating the analytics cache")
+		assert.Equal(t, cachepub.CacheAbsent, readiness, "--no-build-cache must skip creating the analytics cache")
 	})
 }

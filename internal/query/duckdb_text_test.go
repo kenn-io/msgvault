@@ -9,6 +9,7 @@ import (
 	_ "github.com/duckdb/duckdb-go/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/testutil/dbtest"
 )
@@ -40,12 +41,12 @@ func TestDuckDBTextSnapshotRevisionUsesCommittedCacheMarker(t *testing.T) {
 	require.NoError(err)
 	assert.NotEmpty(first)
 
-	state, err := ReadCacheSyncState(analyticsDir)
+	state, err := cachepub.ReadCacheSyncState(analyticsDir)
 	require.NoError(err)
 	state.PublishedAt = state.PublishedAt.Add(time.Second)
 	data, err := json.Marshal(state)
 	require.NoError(err)
-	require.NoError(os.WriteFile(CacheStatePath(analyticsDir), data, 0o600))
+	require.NoError(os.WriteFile(cachepub.CacheStatePath(analyticsDir), data, 0o600))
 
 	rows, second, err := engine.ListConversationsSnapshot(t.Context(), filter)
 	require.NoError(err)

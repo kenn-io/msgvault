@@ -11,6 +11,7 @@ import (
 	"cloud.google.com/go/civil"
 	"go.kenn.io/kit/civiltime"
 	"go.kenn.io/msgvault/internal/identityindex"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/query/parquetviews"
 )
 
@@ -78,7 +79,7 @@ func (e *DuckDBEngine) ExploreGroups(ctx context.Context, request ExploreGroupRe
 
 func (e *DuckDBEngine) exploreGroups(ctx context.Context, request ExploreGroupRequest, narrowDomain bool) (*ExploreGroupResponse, error) {
 	if e.analyticsDir == "" {
-		return nil, &CacheUnavailableError{Readiness: CacheAbsent}
+		return nil, &cachepub.CacheUnavailableError{Readiness: cachepub.CacheAbsent}
 	}
 	if err := validateExploreAnalysisPage(request.Page, maxExploreLimit); err != nil {
 		return nil, err
@@ -123,7 +124,7 @@ func (e *DuckDBEngine) exploreGroups(ctx context.Context, request ExploreGroupRe
 	if err != nil {
 		return nil, err
 	}
-	state, err := ReadCacheSyncState(e.analyticsDir)
+	state, err := cachepub.ReadCacheSyncState(e.analyticsDir)
 	if err != nil {
 		return nil, fmt.Errorf("read committed cache state: %w", err)
 	}
@@ -634,7 +635,7 @@ func exploreGroupOrder(sort SortSpec) (string, error) {
 
 func (e *DuckDBEngine) ExploreSelectionStats(ctx context.Context, request ExploreSelectionRequest) (*ExploreSelectionStats, error) {
 	if e.analyticsDir == "" {
-		return nil, &CacheUnavailableError{Readiness: CacheAbsent}
+		return nil, &cachepub.CacheUnavailableError{Readiness: cachepub.CacheAbsent}
 	}
 	provenance, err := validateResolvedSearch(request.Explore.Search)
 	if err != nil {
@@ -645,7 +646,7 @@ func (e *DuckDBEngine) ExploreSelectionStats(ctx context.Context, request Explor
 		return nil, err
 	}
 	defer release()
-	state, err := ReadCacheSyncState(e.analyticsDir)
+	state, err := cachepub.ReadCacheSyncState(e.analyticsDir)
 	if err != nil {
 		return nil, fmt.Errorf("read committed cache state: %w", err)
 	}
@@ -732,7 +733,7 @@ ORDER BY anchor_message_id`, args...)
 
 func (e *DuckDBEngine) ExploreFiles(ctx context.Context, request ExploreFilesRequest) (*ExploreFilesResponse, error) {
 	if e.analyticsDir == "" {
-		return nil, &CacheUnavailableError{Readiness: CacheAbsent}
+		return nil, &cachepub.CacheUnavailableError{Readiness: cachepub.CacheAbsent}
 	}
 	if err := validateExploreAnalysisPage(request.Page, maxExploreFilesLimit); err != nil {
 		return nil, err
@@ -746,7 +747,7 @@ func (e *DuckDBEngine) ExploreFiles(ctx context.Context, request ExploreFilesReq
 		return nil, err
 	}
 	defer release()
-	state, err := ReadCacheSyncState(e.analyticsDir)
+	state, err := cachepub.ReadCacheSyncState(e.analyticsDir)
 	if err != nil {
 		return nil, fmt.Errorf("read committed cache state: %w", err)
 	}
@@ -813,7 +814,7 @@ func validateExploreAnalysisPage(page PageSpec, maxLimit int) error {
 
 func (e *DuckDBEngine) ExploreMatchCounts(ctx context.Context, request ExploreMatchCountsRequest) (*ExploreMatchCountsResponse, error) {
 	if e.analyticsDir == "" {
-		return nil, &CacheUnavailableError{Readiness: CacheAbsent}
+		return nil, &cachepub.CacheUnavailableError{Readiness: cachepub.CacheAbsent}
 	}
 	if len(request.RowKeys) == 0 || len(request.RowKeys) > maxExploreLimit {
 		return nil, fmt.Errorf("%w: match-count row keys are outside the supported range", ErrInvalidExploreRequest)
@@ -830,7 +831,7 @@ func (e *DuckDBEngine) ExploreMatchCounts(ctx context.Context, request ExploreMa
 		return nil, err
 	}
 	defer release()
-	state, err := ReadCacheSyncState(e.analyticsDir)
+	state, err := cachepub.ReadCacheSyncState(e.analyticsDir)
 	if err != nil {
 		return nil, fmt.Errorf("read committed cache state: %w", err)
 	}

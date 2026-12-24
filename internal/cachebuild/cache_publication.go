@@ -16,7 +16,7 @@ import (
 	"go.kenn.io/kit/atomicfile"
 	"go.kenn.io/kit/daemon"
 	"go.kenn.io/msgvault/internal/identityindex"
-	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -136,7 +136,7 @@ func cachePublishPlanForMode(replaceAll bool) cachePublishPlan {
 		Replace: make(map[string]bool),
 	}
 	if replaceAll {
-		for _, dataset := range query.RequiredParquetDirs {
+		for _, dataset := range cachepub.RequiredParquetDirs {
 			plan.Replace[dataset] = true
 		}
 		return plan
@@ -178,7 +178,7 @@ func cachePublishPlanForMode(replaceAll bool) cachePublishPlan {
 // cachePublishedDatasets adds the optional datasets, such as the
 // message_records projection, to the datasets every complete cache has.
 func cachePublishedDatasets() []string {
-	return slices.Concat(query.RequiredParquetDirs, query.OptionalParquetDirs)
+	return slices.Concat(cachepub.RequiredParquetDirs, cachepub.OptionalParquetDirs)
 }
 
 func (p cachePublishPlan) datasets() []string {
@@ -360,7 +360,7 @@ func publishCacheWithBeforeMarker(
 			return fmt.Errorf("sync staged cache dataset %s: %w", move.dataset, err)
 		}
 	}
-	var state query.CacheSyncState
+	var state cachepub.CacheSyncState
 	if err := json.Unmarshal(stateData, &state); err != nil {
 		return fmt.Errorf("decode cache policy marker: %w", err)
 	}
@@ -428,7 +428,7 @@ func publishCacheWithBeforeMarker(
 			return err
 		}
 	}
-	fingerprint, err := query.CacheDatasetFingerprint(analyticsDir)
+	fingerprint, err := cachepub.CacheDatasetFingerprint(analyticsDir)
 	if err != nil {
 		return fmt.Errorf("fingerprint published analytics cache: %w", err)
 	}
@@ -442,7 +442,7 @@ func publishCacheWithBeforeMarker(
 }
 
 func commitCacheMarker(analyticsDir string, stateData []byte) error {
-	if err := BuildCacheWriteStateFile(query.CacheStatePath(analyticsDir), stateData, 0o600); err != nil {
+	if err := BuildCacheWriteStateFile(cachepub.CacheStatePath(analyticsDir), stateData, 0o600); err != nil {
 		return fmt.Errorf("commit cache marker: %w", err)
 	}
 	return nil

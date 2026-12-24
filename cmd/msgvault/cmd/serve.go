@@ -65,6 +65,7 @@ import (
 	"go.kenn.io/msgvault/internal/pocket"
 	"go.kenn.io/msgvault/internal/provideridentity"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/query/readonly"
 	"go.kenn.io/msgvault/internal/rederive"
 	"go.kenn.io/msgvault/internal/scheduler"
@@ -142,8 +143,8 @@ var runDerivedCacheSubprocess = func(ctx context.Context, analyticsDir string) e
 		// never create a cache that configuration (engine="sql",
 		// auto_build_cache=false, PostgreSQL) deliberately leaves absent;
 		// the caller reports the cache stale instead.
-		readiness, inspectErr := query.InspectCacheReadiness(analyticsDir)
-		if inspectErr == nil && readiness == query.CacheAbsent {
+		readiness, inspectErr := cachepub.InspectCacheReadiness(analyticsDir)
+		if inspectErr == nil && readiness == cachepub.CacheAbsent {
 			return api.ErrIdentityCacheBuildRequired
 		}
 		if inspectErr != nil {
@@ -2055,7 +2056,7 @@ func runDaemonSQLQueryWithJobs(
 		duckOptions.ConversationPolicyRevision = s.ConversationPolicyRevision
 		duckEngine, err := query.NewArchiveDuckDBEngine(ctx, c.AnalyticsDir(), duckOptions)
 		if err != nil {
-			if errors.Is(err, query.ErrCacheUnavailable) {
+			if errors.Is(err, cachepub.ErrCacheUnavailable) {
 				return acceptUnavailableCacheQuery(c, jobs, options.fresh)
 			}
 			return nil, nil, fmt.Errorf("open archive SQL engine: %w", err)
@@ -2065,7 +2066,7 @@ func runDaemonSQLQueryWithJobs(
 	} else if !ok {
 		duckEngine, err := cachebuild.OpenRequestDuckDBEngine(ctx, c, s)
 		if err != nil {
-			if errors.Is(err, query.ErrCacheUnavailable) {
+			if errors.Is(err, cachepub.ErrCacheUnavailable) {
 				return acceptUnavailableCacheQuery(c, jobs, options.fresh)
 			}
 			return nil, nil, fmt.Errorf("open DuckDB query engine: %w", err)
@@ -2075,7 +2076,7 @@ func runDaemonSQLQueryWithJobs(
 	}
 	result, err := queryCommittedSQL(ctx, querier, sqlStr, staleness)
 	if err != nil {
-		if errors.Is(err, query.ErrCacheUnavailable) {
+		if errors.Is(err, cachepub.ErrCacheUnavailable) {
 			return acceptUnavailableCacheQuery(c, jobs, options.fresh)
 		}
 		return nil, nil, err
@@ -4685,7 +4686,7 @@ func (a *storeAPIAdapter) RefreshIdentityDatasets(ctx context.Context) (int64, e
 		}
 		return 0, err
 	}
-	state, err := query.ReadCacheSyncState(a.analyticsDir)
+	state, err := cachepub.ReadCacheSyncState(a.analyticsDir)
 	if err != nil {
 		if ctx.Err() == nil {
 			a.QueueCardDAVIdentityCacheRefresh(ctx)

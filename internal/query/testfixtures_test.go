@@ -21,6 +21,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/identityindex"
+	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/query/parquetviews"
 	"go.kenn.io/msgvault/internal/testutil/dbtest"
 )
@@ -964,18 +965,18 @@ func (b *parquetBuilder) build() (string, func()) {
 	cleanup := func() { _ = os.RemoveAll(tmpDir) }
 	require.NoError(b.t, os.CopyFS(tmpDir, template.files), "copy parquet template")
 	derived := template.derived
-	fingerprint, err := CacheDatasetFingerprint(tmpDir)
+	fingerprint, err := cachepub.CacheDatasetFingerprint(tmpDir)
 	require.NoError(b.t, err, "fingerprint cache fixture")
-	stateData, err := json.Marshal(CacheSyncState{
+	stateData, err := json.Marshal(cachepub.CacheSyncState{
 		LastSyncAt:                          time.Date(2026, 7, 15, 12, 0, 0, 0, time.UTC),
 		PublishedAt:                         time.Date(2026, 7, 15, 12, 1, 0, 0, time.UTC),
-		SchemaVersion:                       CacheSchemaVersion,
+		SchemaVersion:                       cachepub.CacheSchemaVersion,
 		DatasetFingerprint:                  fingerprint,
 		ConversationParticipantsFingerprint: derived.ConversationParticipantsFingerprint,
 		Stats:                               derived.Stats,
 	})
 	require.NoError(b.t, err, "marshal cache state")
-	require.NoError(b.t, os.WriteFile(CacheStatePath(tmpDir), stateData, 0o600),
+	require.NoError(b.t, os.WriteFile(cachepub.CacheStatePath(tmpDir), stateData, 0o600),
 		"write cache state")
 
 	return tmpDir, cleanup
