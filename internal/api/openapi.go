@@ -525,7 +525,8 @@ import (
 // 5.133.0 marks people list rows whose saved profile covers another row.
 // 5.134.0 preserves fractional seconds in message summaries and details.
 // 5.135.0 tells users how to grant missing provider consent for person briefs.
-const APISchemaVersion = "5.135.0"
+// 5.136.0 accepts visual builds without upload consent only for the built-in model.
+const APISchemaVersion = "5.136.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.
