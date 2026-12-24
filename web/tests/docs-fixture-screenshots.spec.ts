@@ -36,20 +36,15 @@ async function captureEvidence(page: import('@playwright/test').Page, filename: 
 test.describe('documentation fixture capture', () => {
   test.skip(!outputDir, 'documentation screenshot output is configured only for manual capture');
 
-  test('real archive provides Messages and People evidence', async ({ browser, baseURL }) => {
+  test('real archive provides Messages and People evidence', async ({ browser }) => {
     await mkdir(outputDir, { recursive: true });
     const withFreshPage = async (
       theme: 'dark' | 'light',
       density: 'comfortable' | 'compact',
       fn: (page: import('@playwright/test').Page) => Promise<void>
     ) => {
-      const context = await browser.newContext({
-        baseURL,
-        viewport: { width: 1920, height: 1080 },
-        locale: 'en-US',
-        timezoneId: 'UTC',
-        reducedMotion: 'reduce'
-      });
+      // Playwright applies the config's `use` options to every new context.
+      const context = await browser.newContext();
       try {
         const page = await context.newPage();
         await page.clock.setFixedTime(fixedNow);
