@@ -928,7 +928,8 @@ func singleQuoteEnd(s string, openQuote, closeQuote rune, afterColon bool) int {
 				return i
 			}
 			prev, _ := utf8.DecodeLastRuneInString(s[:i])
-			if !unicode.IsLetter(prev) && !unicode.IsDigit(prev) && !(afterColon && unicode.IsSpace(prev) && unicode.IsDigit(next)) {
+			abbreviatedYear := afterColon && unicode.IsSpace(prev) && unicode.IsDigit(next)
+			if !unicode.IsLetter(prev) && !unicode.IsDigit(prev) && !abbreviatedYear {
 				return -1
 			}
 		}
