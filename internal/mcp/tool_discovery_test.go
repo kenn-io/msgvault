@@ -101,6 +101,135 @@ func TestToolDiscoveryUsefulQueriesAndMetadataParity(t *testing.T) {
 	}
 }
 
+func TestToolDiscoveryCalendarGuide(t *testing.T) {
+	opts := daemonProxyMemoryOptions()
+	opts.AllowCalendarWrites = true
+	for _, writes := range []bool{false, true} {
+		listed := toolsByName(t, rawListTools(t, opts, writes))
+		assert.Contains(t, listed[ToolSearchTools]["description"], "Live calendar tools")
+		assert.Contains(t, listed[ToolSearchTools]["description"], "archived events")
+		assert.Contains(t, listed[ToolSearchTools]["description"], calendarWriteGuide)
+		results := searchToolsResponse(t, opts, writes, "availability", 8).Results
+		for _, name := range []string{"calendar_freebusy", "calendar_conflicts"} {
+			assert.True(t, slices.ContainsFunc(results, func(result toolDiscoveryResult) bool { return result.Name == name }), name)
+			description, ok := listed[name]["description"].(string)
+			require.True(t, ok, name)
+			_, rest, _ := strings.Cut(description, ".")
+			assert.True(t, strings.HasPrefix(rest, " "+untrustedCalendarContent+calendarWriteGuide+" A provider error does not mean the time is free."), name)
+		}
+	}
+}
+
+func TestToolDiscoveryArchivedCalendarGuide(t *testing.T) {
+	opts := daemonProxyMemoryOptions()
+	opts.Families = &ArchiveFamilies{CalendarRecords: true}
+	for _, delegated := range []bool{false, true} {
+		opts.DelegatedOnly = delegated
+		opts.GrantPermissions = []string{"calendar.event.read"}
+		listed := toolsByName(t, rawListTools(t, opts, false))
+		require.Contains(t, listed, ToolListCalendarEvents)
+		require.NotContains(t, listed, "calendar_freebusy")
+		for _, query := range []string{"book an appointment", "reschedule my appointment", "cancel my appointment"} {
+			results := searchToolsResponse(t, opts, false, query, 0).Results
+			i := slices.IndexFunc(results, func(result toolDiscoveryResult) bool { return result.Name == ToolSearchTools })
+			require.NotEqual(t, -1, i, query)
+			assert.Contains(t, results[i].Description, calendarWriteGuide, query)
+		}
+	}
+}
+
+func TestToolDiscoveryDelegatedCalendar(t *testing.T) {
+	opts := daemonProxyMemoryOptions()
+	opts.AllowCalendarWrites = true
+	opts.DelegatedOnly = true
+	opts.GrantPermissions = []string{"calendar.read"}
+	listed := toolsByName(t, rawListTools(t, opts, true))
+	require.Contains(t, listed, "calendar_freebusy")
+	assert.NotContains(t, listed, "calendar_create")
+	results := searchToolsResponse(t, opts, true, "book an appointment", 1).Results
+	require.Len(t, results, 1)
+	assert.Contains(t, results[0].Description, calendarWriteGuide)
+
+	opts.GrantPermissions = []string{"calendar.write"}
+	listed = toolsByName(t, rawListTools(t, opts, true))
+	assert.NotContains(t, listed, "calendar_freebusy")
+	assert.Contains(t, listed, "calendar_create")
+	assert.NotContains(t, listed, "calendar_respond")
+
+	opts.GrantPermissions = append(opts.GrantPermissions, "calendar.invite")
+	assert.Contains(t, toolsByName(t, rawListTools(t, opts, true)), "calendar_respond")
+}
+
+func TestToolDiscoveryCalendarInvite(t *testing.T) {
+	opts := daemonProxyMemoryOptions()
+	opts.AllowCalendarWrites = true
+	invite := searchToolsResponse(t, opts, true, "accept the meeting invite", 1).Results
+	require.Len(t, invite, 1)
+	assert.Equal(t, "calendar_respond", invite[0].Name)
+}
+
+func TestToolDiscoveryCalendarWrites(t *testing.T) {
+	opts := daemonProxyMemoryOptions()
+	opts.AllowCalendarWrites = true
+	for _, query := range []string{"add an event to my calendar", "schedule lunch tomorrow", "schedule a call with Sam", "schedule an event"} {
+		results := searchToolsResponse(t, opts, true, query, 1).Results
+		require.Len(t, results, 1, query)
+		assert.Equal(t, "calendar_create", results[0].Name, query)
+	}
+	for _, result := range searchToolsResponse(t, opts, true, "cancel my subscription", 1).Results {
+		assert.NotEqual(t, "calendar_delete", result.Name)
+	}
+}
+
+func TestToolDiscoveryCalendar(t *testing.T) {
+	opts := daemonProxyMemoryOptions()
+	opts.AllowCalendarWrites = true
+	for _, writes := range []bool{false, true} {
+		for _, tc := range []struct{ query, want string }{
+			{"address book", "search_metadata"},
+			{"check for new messages", ""},
+			{"transfer files", ""},
+			{"list scheduled jobs", ""},
+			{"double check my sources", ""},
+			{"set up sync", ""},
+			{"meeting invitation email", ""},
+			{"overlaps between people", ""},
+			{"book recommendations in email", ""},
+			{"flight booking confirmation email", ""},
+			{"find a free slot", "calendar_freebusy"},
+			{"am I free tomorrow?", "calendar_freebusy"},
+			{"am I free on Friday at 3?", "calendar_freebusy"},
+			{"would this meeting double-book me?", "calendar_freebusy"},
+			{"check for meeting conflicts", "calendar_conflicts"},
+			{"check whether I am free", "calendar_freebusy"},
+			{"meeting conflicts", "calendar_conflicts"},
+			{"list archived calendar events", ToolListCalendarEvents},
+			{"book an appointment", "calendar_create"},
+			{"book a meeting with Sam", "calendar_create"},
+			{"book a call with Sam", "calendar_create"},
+			{"cancel my booking", "calendar_delete"},
+			{"am I double booked", "calendar_freebusy"},
+			{"schedule a meeting", "calendar_create"},
+			{"cancel my meeting", "calendar_delete"},
+			{"reschedule my appointment", "calendar_update"},
+			{"cancel my appointment", "calendar_delete"},
+			{"set up a meeting", "calendar_create"},
+		} {
+			results := searchToolsResponse(t, opts, writes, tc.query, 1).Results
+			require.Len(t, results, 1, tc.query)
+			if !writes && slices.Contains([]string{"calendar_create", "calendar_update", "calendar_delete"}, tc.want) {
+				assert.Contains(t, []string{"calendar_freebusy", "calendar_conflicts", ToolSearchTools}, results[0].Name, tc.query)
+				continue
+			}
+			if tc.want == "" {
+				assert.NotContains(t, results[0].Name, "calendar", tc.query)
+			} else {
+				assert.Equal(t, tc.want, results[0].Name, tc.query)
+			}
+		}
+	}
+}
+
 func TestToolDiscoveryVisibilityMatchesToolsList(t *testing.T) {
 	calendar := &calendarMCPFake{}
 	opts := ServeOptions{
