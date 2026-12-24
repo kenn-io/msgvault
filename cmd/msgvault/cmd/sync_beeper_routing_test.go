@@ -150,7 +150,7 @@ func TestFilterBeeperReanchorMarkedAccounts(t *testing.T) {
 
 	blocked, err := st.GetOrCreateSource(sourceTypeBeeper, "blocked")
 	require.NoError(err)
-	_, err = st.GetOrCreateSource(sourceTypeBeeper, "ready")
+	ready, err := st.GetOrCreateSource(sourceTypeBeeper, "ready")
 	require.NoError(err)
 	require.NoError(st.SetArchiveMarker(t.Context(), store.BeeperReanchorMarkerKey(blocked.ID),
 		"manual verification required"))
@@ -179,7 +179,13 @@ func TestFilterBeeperReanchorMarkedAccounts(t *testing.T) {
 
 	retryCtx, queueWork := jobctx.WithPreemption(t.Context())
 	var attempts atomic.Int32
+	var unattended atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") == "Bearer unattended" && unattended.Add(1) == 1 {
+			w.Header().Set("Retry-After", "1")
+			http.Error(w, "busy", http.StatusServiceUnavailable)
+			return
+		}
 		if r.Header.Get("Authorization") == "Bearer busy" && attempts.Add(1) == 1 {
 			queueWork()
 			w.Header().Set("Retry-After", "1")
@@ -215,14 +221,18 @@ func TestFilterBeeperReanchorMarkedAccounts(t *testing.T) {
 	assert.Contains(logs.String(), "access token was rejected")
 	assert.NotContains(logs.String(), "sync-beeper reanchor")
 
-	ctx, requestPreemption := jobctx.WithPreemption(t.Context())
-	requestPreemption()
-	eligible, marked = filter(ctx, "valid")
+	run, err = st.StartSync(ready.ID, sourceTypeBeeper)
+	require.NoError(err)
+	require.NoError(st.CompleteSync(run, cursor))
+	require.NoError(st.SetArchiveMarker(t.Context(), store.BeeperReanchorMarkerKey(ready.ID), "manual verification required"))
+
+	eligible, marked = filter(retryCtx, "busy")
+	assert.Equal(int32(2), attempts.Load())
 	assert.True(marked)
 	assert.Equal([]string{"ready"}, eligible)
 
-	eligible, marked = filter(retryCtx, "busy")
-	assert.Equal(int32(1), attempts.Load())
+	eligible, marked = filter(t.Context(), "unattended")
+	assert.Equal(int32(1), unattended.Load())
 	assert.True(marked)
 	assert.Equal([]string{"ready"}, eligible)
 

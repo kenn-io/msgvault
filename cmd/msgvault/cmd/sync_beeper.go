@@ -410,7 +410,7 @@ func filterBeeperReanchorMarkedAccounts(
 		}
 		if marked {
 			hint := syncalert.ReanchorHint(source.ID, accountID)
-			if imp != nil && !jobctx.PreemptionRequested(ctx) {
+			if imp != nil {
 				err := imp.ClearVerifiedReanchor(ctx, source.ID, accountID)
 				if err == nil {
 					eligible = append(eligible, accountID)

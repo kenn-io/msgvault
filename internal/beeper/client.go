@@ -253,22 +253,18 @@ func (c *Client) fetch(ctx context.Context, path string, maxBytes int64, asset b
 	return nil, fmt.Errorf("beeper GET %s: exhausted %d retries", reqURL, maxRetries)
 }
 
-// yieldRetriesKey marks requests whose retry waits end when the job is asked
-// to yield to queued work. A request already in flight still finishes.
+// yieldRetriesKey defers retries for paused accounts to the next scheduled sync.
 type yieldRetriesKey struct{}
 
 func waitToRetry(ctx context.Context, wait time.Duration) error {
-	var yield <-chan struct{}
 	if ctx.Value(yieldRetriesKey{}) != nil {
-		yield = jobctx.PreemptionSignal(ctx)
+		return jobctx.ErrYieldedToWaiter
 	}
 	timer := time.NewTimer(wait)
 	defer timer.Stop()
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
-	case <-yield:
-		return jobctx.ErrYieldedToWaiter
 	case <-timer.C:
 		return nil
 	}
