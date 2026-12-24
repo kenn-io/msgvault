@@ -56,7 +56,8 @@ func ExploreGroupMembershipSQL(dimension, activity, clusters string) string {
 }
 
 // SaturatedSumSQL adds up values that a sender can declare. DuckDB computes the
-// sum in 128 bits and refuses to cast a larger one to BIGINT.
+// sum in 128 bits and refuses to cast a larger one to BIGINT. LEAST skips NULL, so
+// a value that can be NULL needs COALESCE first.
 func SaturatedSumSQL(value string) string {
 	return "LEAST(COALESCE(SUM(" + value + "), 0), 9223372036854775807)::BIGINT"
 }
@@ -90,7 +91,7 @@ classified AS (
  LEFT JOIN attachment_totals a ON a.message_id = m.id
 ), logical_entries AS (
  SELECT CAST(message_id AS VARCHAR) AS entry_key, entry_kind, message_id AS anchor_message_id,
- conversation_id, occurred_at, LEAST(` + ExploreEstimatedBytesSQL + `, 9223372036854775807)::BIGINT AS estimated_bytes
+ conversation_id, occurred_at, LEAST(COALESCE(` + ExploreEstimatedBytesSQL + `, 0), 9223372036854775807)::BIGINT AS estimated_bytes
  FROM classified WHERE NOT is_chat
  UNION ALL
  SELECT CAST(-conversation_id AS VARCHAR), 'conversation',
