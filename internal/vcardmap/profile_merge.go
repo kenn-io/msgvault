@@ -10,21 +10,14 @@ import (
 	"go.kenn.io/msgvault/internal/vcard"
 )
 
-// ProjectOptions selects the wire spelling of derived chat handles.
-type ProjectOptions struct {
-	Version vcard.Version
-}
-
 // ProjectPersonEnvelope merges one semantic snapshot into an envelope and
 // returns a complete prepared vCard 4 value. The caller commits it with the
-// snapshot fingerprint through the store's revision-qualified API.
-func ProjectPersonEnvelope(snapshot store.PersonVCardSnapshot, envelope vcard.ResourceEnvelope) (vcard.ResourceEnvelope, error) {
-	return ProjectOptions{}.ProjectPersonEnvelope(snapshot, envelope)
-}
-
-func (opts ProjectOptions) ProjectPersonEnvelope(
+// snapshot fingerprint through the store's revision-qualified API. version
+// selects the spelling of derived chat handles and defaults to vCard 4.
+func ProjectPersonEnvelope(
 	snapshot store.PersonVCardSnapshot,
 	envelope vcard.ResourceEnvelope,
+	version ...vcard.Version,
 ) (vcard.ResourceEnvelope, error) {
 	// Canonicalize an imported legacy envelope before anything reads its
 	// tree. Canonicalization can synthesize occurrences — a derived FN for a
@@ -38,7 +31,7 @@ func (opts ProjectOptions) ProjectPersonEnvelope(
 		}
 		envelope = canonical
 	}
-	desired, retained, err := opts.projectPersonProperties(snapshot)
+	desired, retained, err := projectPersonProperties(snapshot, version...)
 	if err != nil {
 		return vcard.ResourceEnvelope{}, err
 	}

@@ -1,6 +1,7 @@
 package vcardmap
 
 import (
+	"cmp"
 	"encoding/base64"
 	"fmt"
 	"strconv"
@@ -177,26 +178,39 @@ type projectionSection func(
 	store.PersonVCardSnapshot,
 ) ([]projectedProperty, []retainedOwner, error)
 
+var projectionSections = []projectionSection{
+	projectNames, projectContactPoints, projectAddresses, projectDates,
+	projectCategories, projectMediaItems, projectEmployments, projectRelationships,
+	projectAttributes,
+}
+
 // projectPersonProperties converts the currently supported semantic snapshot
 // rows into deterministic desired properties and retained owners. The complete
 // mapping table is extended in the structured mapping layer; portable scalar
 // attributes are handled here because their property name is data-driven.
-func (opts ProjectOptions) projectPersonProperties(
-	snapshot store.PersonVCardSnapshot,
+func projectPersonProperties(
+	snapshot store.PersonVCardSnapshot, version ...vcard.Version,
 ) ([]projectedProperty, []retainedOwner, error) {
 	properties := make([]projectedProperty, 0)
 	retained := make([]retainedOwner, 0)
-	for _, section := range []projectionSection{
-		projectNames, opts.projectContactPoints, projectAddresses, projectDates,
-		projectCategories, projectMediaItems, projectEmployments, projectRelationships,
-		projectAttributes,
-	} {
+	for _, section := range projectionSections {
 		sectionProperties, sectionRetained, err := section(snapshot)
 		if err != nil {
 			return nil, nil, err
 		}
 		properties = append(properties, sectionProperties...)
 		retained = append(retained, sectionRetained...)
+	}
+	for _, handle := range snapshot.ChatHandles {
+		projection, serviceParam := handle.VCardProjection(cmp.Or(version...))
+		property, err := contactProperty(projection, serviceParam, store.ValueEnvelope{})
+		if err != nil {
+			return nil, nil, err
+		}
+		properties = append(properties, projectedProperty{
+			Owner: ownerChatHandle.row(handle.ObservationID), Property: property,
+			OwnedParameters: []string{"VALUE", strings.ToUpper(serviceParam), "X-USER"},
+		})
 	}
 	if !hasProjectedProperty(properties, "FN") {
 		derived, ok, err := derivedFullName(snapshot.Profile)
@@ -335,7 +349,7 @@ func derivedFullNameProperty(owner projectedOwner, value string) (projectedPrope
 	return projectedProperty{Owner: owner, FullNameFallback: true, Property: property}, true, nil
 }
 
-func (opts ProjectOptions) projectContactPoints(
+func projectContactPoints(
 	snapshot store.PersonVCardSnapshot,
 ) ([]projectedProperty, []retainedOwner, error) {
 	points := snapshot.Profile.ContactPoints
@@ -352,17 +366,6 @@ func (opts ProjectOptions) projectContactPoints(
 			retained = append(retained,
 				retainInResource(ownerContactPoint.row(point.Envelope.ID), point.Envelope))
 		}
-	}
-	for _, handle := range snapshot.ChatHandles {
-		projection, serviceParam := handle.VCardProjection(opts.Version)
-		property, err := contactProperty(projection, serviceParam, store.ValueEnvelope{})
-		if err != nil {
-			return nil, nil, err
-		}
-		properties = append(properties, projectedProperty{
-			Owner: ownerChatHandle.row(handle.ObservationID), Property: property,
-			OwnedParameters: []string{"VALUE", strings.ToUpper(serviceParam), "X-USER"},
-		})
 	}
 	return properties, retained, nil
 }

@@ -244,7 +244,7 @@ func TestProjectPersonPropertiesPhoneticNameEmitsScriptOnce(t *testing.T) {
 		Person: store.Person{ID: 1}, Names: []store.PersonName{both, scriptOnly},
 	}}
 
-	properties, _, err := ProjectOptions{}.projectPersonProperties(snapshot)
+	properties, _, err := projectPersonProperties(snapshot)
 	require.NoError(err)
 	phonetic := projectedByOwner(t, properties, "person_names", 1, "phonetic")
 	assert.Len(phonetic.Property.ParametersNamed("SCRIPT"), 1)
@@ -314,7 +314,7 @@ func TestProjectPersonPropertiesPostalTypedFieldsWinOverExtendedComponents(t *te
 		}},
 	}}
 
-	properties, _, err := ProjectOptions{}.projectPersonProperties(snapshot)
+	properties, _, err := projectPersonProperties(snapshot)
 	require.NoError(err)
 	postal := projectedByOwner(t, properties, "person_addresses", 41, fieldValue)
 	assert.Equal(";;2 New St;Newtown;;;;Room 5;Floor 3", postal.Property.RawValue,
@@ -343,7 +343,7 @@ func TestProjectPersonPropertiesKeepsLiteralEscapesInStructuredComponents(t *tes
 		}},
 	}}
 
-	properties, _, err := ProjectOptions{}.projectPersonProperties(snapshot)
+	properties, _, err := projectPersonProperties(snapshot)
 	require.NoError(err)
 	unstructured := projectedByOwner(t, properties, "person_addresses", 41, fieldValue)
 	assert.Equal(`;;C:\\new\\dir;Town\, State;;;`, unstructured.Property.RawValue,
@@ -372,7 +372,7 @@ func TestProjectPersonPropertiesRendersPartialDateVariants(t *testing.T) {
 		Person: store.Person{ID: 1}, Dates: dates,
 	}}
 
-	properties, retained, err := ProjectOptions{}.projectPersonProperties(snapshot)
+	properties, retained, err := projectPersonProperties(snapshot)
 	require.NoError(err)
 	for rowID, want := range map[int64]string{1: "1985", 2: "1985-04", 3: "---12", 4: "--04"} {
 		date := projectedByOwner(t, properties, "person_dates", rowID, "date")
