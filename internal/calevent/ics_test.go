@@ -20,14 +20,16 @@ func TestICSCancelRejectsDateOnlyDTSTAMP(t *testing.T) {
 }
 
 func TestICSUTF16BOM(t *testing.T) {
-	text := strings.Replace(icsExample, "Example\\, meeting", "Встреча", 1)
-	raw, err := unicode.UTF16(unicode.LittleEndian, unicode.UseBOM).NewEncoder().Bytes([]byte(text))
-	require.NoError(t, err)
-	components, err := ParseICS(raw, "", "")
-	require.NoError(t, err)
-	require.Len(t, components, 1)
-	assert.Equal(t, "Встреча", components[0].Summary)
-	assert.Equal(t, raw, components[0].Raw)
+	for _, order := range []unicode.Endianness{unicode.LittleEndian, unicode.BigEndian} {
+		text := strings.Replace(icsExample, "Example\\, meeting", "ऊर्जा", 1)
+		raw, err := unicode.UTF16(order, unicode.UseBOM).NewEncoder().Bytes([]byte(text))
+		require.NoError(t, err)
+		components, err := ParseICS(raw, "", "")
+		require.NoError(t, err)
+		require.Len(t, components, 1)
+		assert.Equal(t, "ऊर्जा", components[0].Summary)
+		assert.Equal(t, raw, components[0].Raw)
+	}
 }
 
 func TestICSUTF8BOM(t *testing.T) {

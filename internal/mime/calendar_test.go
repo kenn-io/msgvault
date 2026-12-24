@@ -80,10 +80,13 @@ func TestCalendarDeclaredEncoding(t *testing.T) {
 	require.NoError(t, err)
 	russian, err := charmap.ISO8859_5.NewEncoder().String("Встреча")
 	require.NoError(t, err)
+	windows, err := charmap.Windows1251.NewEncoder().String("Встреча")
+	require.NoError(t, err)
 	for _, tc := range []struct {
 		kind, label, encoded, want string
 		attached                   bool
 	}{
+		{"text/calendar", "windows-1251", windows, "Встреча", true},
 		{"text/calendar", "iso-8859-1", shiftJIS, title, false},
 		{"text/calendar", "iso8859_5", russian, "Встреча", false},
 		{"text/calendar", "iso8859_5", russian, "Встреча", true},
@@ -109,6 +112,9 @@ func TestCalendarDeclaredEncoding(t *testing.T) {
 			assert.Equal(t, tc.want, saved.Attendees[0].DisplayName)
 			if tc.attached {
 				require.Len(t, msg.Attachments, 1)
+				if tc.label == "windows-1251" {
+					calendar = strings.ReplaceAll(calendar, tc.encoded, tc.want)
+				}
 				assert.Equal(t, []byte(calendar), msg.Attachments[0].Content)
 			}
 		})

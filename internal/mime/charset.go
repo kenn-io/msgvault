@@ -73,19 +73,18 @@ func restoreDeclaredCharset(raw []byte, root *enmime.Part) map[*enmime.Part][]by
 			continue
 		}
 		data := source.Content
+		text := data
 		if isCalendarPart(part) {
-			// Keep the transfer-decoded file separate from the text used for events.
-			calendars[part], part.Content = part.Content, data
 			_, params, _, _ := parseMediaTypeLenient(part.Header.Get("Content-Type"))
-			unfolded := textutil.UnfoldICS(string(data))
-			if textutil.IsNonASCIIUTF8([]byte(unfolded)) {
+			text = []byte(textutil.UnfoldICS(string(data)))
+			if textutil.IsNonASCIIUTF8(text) {
 				calendars[part] = data
-			} else if decoded, name := textutil.DecodeDeclared([]byte(unfolded), params["charset"], false); name != "" && name != "utf-8" && name != "us-ascii" && name != "windows-1252" {
+			} else if decoded, name := textutil.DecodeDeclared(text, params["charset"], false); name != "" && name != "utf-8" && name != "us-ascii" && name != "windows-1252" {
 				calendars[part] = []byte(decoded)
 			}
-			continue
 		}
-		if isUTF8Charset(part.OrigCharset) && utf8.Valid(data) {
+		calendarDefault := part.OrigCharset == "" && part.Charset != "" && strings.EqualFold(part.ContentType, "text/calendar")
+		if (calendarDefault || isUTF8Charset(part.OrigCharset)) && !isUTF8Charset(part.Charset) && utf8.Valid(text) {
 			part.Content, part.Charset = data, "utf-8"
 			continue
 		}
