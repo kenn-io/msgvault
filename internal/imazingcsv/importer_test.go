@@ -2345,3 +2345,15 @@ func TestImporterMovesMessageFromNumberToSenderName(t *testing.T) {
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT sender_id FROM messages`).Scan(&sender))
 	assert.Equal(t, name, sender)
 }
+
+func TestMessageIDSenderKeyIgnoresLettersOfSenderNames(t *testing.T) {
+	for value, want := range map[string]string{
+		"X5550000002":   "phone:+15550000002",
+		"X+15550000002": "opaque:X+15550000002",
+		"Shop":          "opaque:Shop",
+	} {
+		sender, err := normalizeIdentity(value, "")
+		require.NoError(t, err)
+		assert.Equal(t, want, messageIDSenderKey(sender), value)
+	}
+}

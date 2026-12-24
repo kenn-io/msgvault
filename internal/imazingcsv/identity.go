@@ -121,7 +121,8 @@ func messageBaseID(row Row, chatKey string, sender participantIdentity) string {
 // must not change, or a new import would add every message again. Letters in a
 // sender name were once ignored, so they still are here.
 func messageIDSenderKey(sender participantIdentity) string {
-	if sender.Kind == identityOpaque && sender.OriginalValue != "" {
+	// A plus sign after the first character was never part of a number.
+	if sender.Kind == identityOpaque && strings.LastIndexByte(sender.OriginalValue, '+') <= 0 {
 		withoutLetters := strings.Map(func(r rune) rune {
 			if unicode.IsLetter(r) {
 				return -1
