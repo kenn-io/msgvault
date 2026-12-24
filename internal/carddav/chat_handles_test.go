@@ -549,3 +549,49 @@ func TestChatHandleRetryOlderDuplicate(t *testing.T) {
 	require.NoError(t, service.ReconcilePublications(ctx))
 	assert.Equal(t, pending.OutgoingBody, fixture.body)
 }
+
+func TestChatHandleKeepsRemoteProfile(t *testing.T) {
+	for _, tc := range []struct{ version, line string }{
+		{"3.0", "X-SOCIALPROFILE;type=telegram;x-user=alice:x-apple:alice"},
+		{"4.0", "SOCIALPROFILE;SERVICE-TYPE=telegram;VALUE=text:alice"},
+	} {
+		for _, serviceType := range []string{"telegram", "Telegram"} {
+			t.Run(tc.version+"/"+serviceType, func(t *testing.T) {
+				ctx := t.Context()
+				fixture := &mutationFixture{exactGet: true}
+				service, st, personID, book := seededMutationService(t, fixture)
+				rediscoverChatBook(t, st, book, store.CardDAVDiscoveredBook{SupportedVCardVersions: []string{tc.version}})
+				linkTelegramHandle(t, st, personID)
+				require.NoError(t, service.PublishPerson(ctx, personID))
+				line := strings.Replace(tc.line, "telegram", serviceType, 1)
+				fixture.setRemote([]byte(strings.Replace(string(fixture.body), "END:VCARD", line+"\r\nEND:VCARD", 1)), `"typed"`)
+				_, err := service.Sync(ctx, SyncOptions{Full: true})
+				require.NoError(t, err)
+
+				roles := BookRoles{WriteTarget: true, Subscribed: true, ChatHandles: new(true)}
+				require.NoError(t, service.SetBookRoles(ctx, book.ID, roles))
+				addProjectedEmail(t, st, personID)
+				require.NoError(t, service.PublishPerson(ctx, personID))
+				check := func() {
+					t.Helper()
+					require.Equal(t, 1, strings.Count(string(fixture.body), "SOCIALPROFILE"))
+					assert.Contains(t, string(fixture.body), line)
+				}
+				check()
+				puts := fixture.puts
+				_, err = service.Sync(ctx, SyncOptions{Full: true})
+				require.NoError(t, err)
+				require.NoError(t, service.ReconcilePublications(ctx))
+				assert.Equal(t, puts, fixture.puts)
+				check()
+				roles.ChatHandles = new(false)
+				require.NoError(t, service.SetBookRoles(ctx, book.ID, roles))
+				require.NoError(t, service.ReconcilePublications(ctx))
+				check()
+				conflicts, err := st.ListCardDAVConflictsContext(ctx, true, store.AllCardDAVAccounts)
+				require.NoError(t, err)
+				assert.Empty(t, conflicts)
+			})
+		}
+	}
+}

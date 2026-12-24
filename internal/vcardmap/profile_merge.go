@@ -130,7 +130,7 @@ func mergeProjectedProperties(
 		return vcard.ResourceEnvelope{}, err
 	}
 	stale := staleMappedOccurrences(envelope, bindings, retainedOwners)
-	bindings = dropRedundantFullName(envelope.PropertyTree, bindings, stale)
+	bindings = dropRedundantAppends(envelope.PropertyTree, bindings, stale)
 	edits, err := projectedEdits(envelope, bindings)
 	if err != nil {
 		return vcard.ResourceEnvelope{}, err
@@ -282,12 +282,10 @@ func staleMappedOccurrences(
 	return stale
 }
 
-// dropRedundantFullName removes the derived FN when the card keeps a
-// non-empty FN of its own that no projected owner claims and that is not
-// about to be retired: the mandatory FN is then the imported one, and deriving
-// another would render two. A derived FN the projection already owns is bound
-// through its persisted mapping and is updated in place instead.
-func dropRedundantFullName(
+// dropRedundantAppends leaves an existing FN or matching chat profile
+// unowned when it can stand in for a derived property. Stale occurrences
+// cannot stand in because the merge will delete them.
+func dropRedundantAppends(
 	tree []vcard.PropertyOccurrence, bindings []projectedBinding,
 	stale []vcard.PropertyIdentity,
 ) []projectedBinding {
@@ -297,13 +295,25 @@ func dropRedundantFullName(
 	}
 	kept := make([]projectedBinding, 0, len(bindings))
 	for _, binding := range bindings {
-		if binding.property.FullNameFallback && binding.appended() &&
-			hasUnclaimedFullName(tree, taken) {
+		if binding.appended() && redundantAppend(binding, tree, taken) {
 			continue
 		}
 		kept = append(kept, binding)
 	}
 	return kept
+}
+
+func redundantAppend(binding projectedBinding, tree []vcard.PropertyOccurrence, taken map[string]struct{}) bool {
+	if binding.property.FullNameFallback {
+		return hasUnclaimedFullName(tree, taken)
+	}
+	if binding.property.Owner.Table != ownerChatHandle.table {
+		return false
+	}
+	return slices.ContainsFunc(tree, func(occurrence vcard.PropertyOccurrence) bool {
+		_, used := taken[occurrence.Identity.Key()]
+		return !used && vcard.SameChatProfile(binding.property.Property, occurrence.Property)
+	})
 }
 
 func hasUnclaimedFullName(tree []vcard.PropertyOccurrence, taken map[string]struct{}) bool {

@@ -360,9 +360,9 @@ contact point suppresses a generated handle only if the card shows it.
 
 msgvault tracks generated lines locally. Pulling a card back doesn't turn
 them into contact points. A later publish can restore a line deleted remotely.
-A profile entered directly in the remote address book or rewritten by the
-provider can appear alongside the generated line. Simultaneous local and
-remote edits can still cause a conflict.
+A profile can still appear alongside the generated line if you spelled it
+differently in the remote address book or the provider rewrote it.
+Simultaneous local and remote edits can still cause a conflict.
 
 ## Connect cards to archived identities
 
