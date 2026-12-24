@@ -28,7 +28,7 @@ reserved for trusted marked CLI requests.
 | `GET /cli/accounts` | Source listing and per-source message counts | Production-adapter blocked-database cancellation regression |
 | `GET /cli/collections`, `GET /cli/collection` | Collection listing, membership hydration, and message counts | Context-aware store/adapter path; list route has production-adapter cancellation coverage |
 | `POST /cli/account` | Account resolution and display-name update | Production-adapter blocked-database cancellation regression |
-| `POST /cli/collections`, `PATCH /cli/collections/{name}/sources`, `DELETE /cli/collections/{name}/sources`, `DELETE /cli/collections/{name}` | Account resolution and collection mutation | Production-adapter blocked-database cancellation regressions |
+| `POST /cli/collections`, `PATCH /cli/collections`, `PATCH /cli/collections/{name}/sources`, `DELETE /cli/collections/{name}/sources`, `DELETE /cli/collections/{name}` | Account resolution and collection mutation | Production-adapter blocked-database cancellation regressions |
 | `GET /cli/identities` | Scope resolution, source listing, and identity listing | Production-adapter blocked-database cancellation regression |
 | `POST /cli/delete-deduped/plan`, `POST /cli/delete-deduped` | Plan counts, optional SQLite backup, and destructive SQL | Context-aware count/backup/delete path; canceled backups remove private staging output, and selected batches roll back as one transaction |
 | `POST /cli/rebuild-fts` | FTS schema maintenance and batched rebuild | Fully context-aware store maintenance path plus production-adapter cancellation regression |

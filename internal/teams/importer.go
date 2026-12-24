@@ -1157,11 +1157,6 @@ func (imp *Importer) recordDeletionFailure(ctx context.Context, sum *ImportSumma
 
 // persistMessage returns the internal ID and whether the message is new.
 func (imp *Importer) persistMessage(ctx context.Context, convID, sourceID int64, sourceMessageID string, gm *ChatMessage, opts ImportOptions, sum *ImportSummary, toRecips []recipientRef) (int64, bool, error) {
-	if gm.DeletedDateTime == nil {
-		if err := imp.store.ClearMessageDeletedFromSourceContext(ctx, sourceID, sourceMessageID); err != nil {
-			return 0, false, err
-		}
-	}
 	exists, err := imp.store.MigrateSourceMessageID(ctx, sourceID, convID, gm.ID, sourceMessageID)
 	if err != nil {
 		return 0, false, err
@@ -1174,6 +1169,9 @@ func (imp *Importer) persistMessage(ctx context.Context, convID, sourceID int64,
 			return 0, false, errDeletionUnsaved
 		}
 		return 0, false, nil
+	}
+	if err := imp.store.ClearMessageDeletedFromSourceContext(ctx, sourceID, sourceMessageID); err != nil {
+		return 0, false, err
 	}
 	msg, text, markup := mapMessage(gm, convID, sourceID, sourceMessageID)
 	if gm.From != nil {

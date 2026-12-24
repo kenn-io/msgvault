@@ -8,7 +8,7 @@ import (
 // UpsertRemoteImageAttachment stores a distinct remote URL occurrence. Matching
 // bytes never establish that a legacy MIME attachment is the same occurrence.
 func (s *Store) UpsertRemoteImageAttachment(ctx context.Context, messageID int64, write AttachmentWrite) error {
-	write = write.normalized()
+	write = write.Normalized()
 	if err := write.validate(); err != nil {
 		return err
 	}

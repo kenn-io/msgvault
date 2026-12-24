@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-12-24
+last_edited: "2026-12-24"
 title: Deduplication
 description: Find and merge duplicate messages across accounts and collections with a reversible, five-rung safety ladder that never deletes anything by default.
 ---
@@ -76,6 +76,13 @@ even when normalized MIME hashes differ.
 
 The survivor inherits the union of labels from the copies it replaces, and
 backfills raw MIME from a non-survivor if it was missing the original payload.
+When msgvault hides an ordinary duplicate, it also copies the duplicate's
+earlier raw versions to the survivor, skipping any the survivor already has.
+The hidden copy keeps its own, and `--undo` leaves the copied versions on the
+survivor. If a copy it would hide is kept only in the archive after an
+`account merge` and has earlier versions, msgvault skips the whole group.
+In [Beeper chat deduplication](#duplicate-beeper-chats-after-an-account-merge),
+a duplicate with earlier versions stays visible for review.
 
 ```mermaid
 flowchart TD
@@ -267,7 +274,7 @@ See [Deleting Email](/docs/usage/deletion/) for the full workflow.
 
 ## What undo restores
 
-`deduplicate --undo <batch-id>` restores the rows that batch hid and cancels any pending remote-deletion manifest the batch staged that has not yet executed. If you pass several `--undo` flags, msgvault undoes those batches in order. You cannot combine `--undo` with `--account`, `--collection`, or `--dry-run`.
+`deduplicate --undo <batch-id>` restores the rows that batch hid and cancels any remote-deletion manifest the batch staged that is pending or has failed messages left to retry. If you pass several `--undo` flags, msgvault undoes those batches in order. You cannot combine `--undo` with `--account`, `--collection`, or `--dry-run`.
 
 Undo is not full time travel. It does not:
 

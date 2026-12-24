@@ -44,7 +44,7 @@ func mergedHistoryCopies(t *testing.T, withMessageID bool) (*store.Store, *dedup
 func TestDedupPreservesRicherMergedHistory(t *testing.T) {
 	for _, grouping := range []string{"message-id", "normalized-hash"} {
 		t.Run(grouping, func(t *testing.T) {
-			for _, content := range []string{"attachment", "different attachment", "hashless attachment", "text", "html", "equivalent"} {
+			for _, content := range []string{"attachment", "different attachment", "hashless attachment", "text", "html", "raw history", "equivalent"} {
 				t.Run(content, func(t *testing.T) {
 					st, engine, historicalID, liveID := mergedHistoryCopies(t, grouping == "message-id")
 					reviewed, err := engine.Scan(t.Context())
@@ -52,6 +52,11 @@ func TestDedupPreservesRicherMergedHistory(t *testing.T) {
 					require.Len(t, reviewed.Groups, 1)
 					assert.Equal(t, grouping, reviewed.Groups[0].KeyType)
 					switch content {
+					case "raw history":
+						current, err := st.GetMessageRawContext(t.Context(), historicalID)
+						require.NoError(t, err)
+						require.NoError(t, st.UpsertMessageRaw(historicalID, []byte("Subject: Earlier\r\n\r\nOriginal body")))
+						require.NoError(t, st.UpsertMessageRaw(historicalID, current))
 					case "text", "html":
 						text, html := sql.NullString{}, sql.NullString{}
 						if content == "text" {
