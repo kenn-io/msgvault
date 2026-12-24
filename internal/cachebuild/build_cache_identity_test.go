@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
+	"go.kenn.io/msgvault/internal/identityindex"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -925,4 +926,58 @@ func TestBuildCache_PeopleAfterMergeAndReversal(t *testing.T) {
 	})
 	require.NoError(err)
 	checkRows(2)
+}
+
+func TestBuildCacheChatDirectionDecayAfterAppend(t *testing.T) {
+	ctx := t.Context()
+	dbPath := filepath.Join(t.TempDir(), "msgvault.db")
+	dir := t.TempDir()
+	st := testutil.NewSQLiteTestStoreAt(t, dbPath)
+	src, err := st.GetOrCreateSource("imessage", "+15550100001")
+	require.NoError(t, err)
+	require.NoError(t, st.AddAccountIdentity(src.ID, "+15550100001", "manual"))
+	conv, err := st.EnsureConversationWithType(src.ID, "thread", "direct_chat", "Chat")
+	require.NoError(t, err)
+	owner, err := st.EnsureParticipantByPhone(ctx, "+15550100001", "Owner", "phone")
+	require.NoError(t, err)
+	friend, err := st.EnsureParticipantByPhone(ctx, "+15550100002", "Friend", "phone")
+	require.NoError(t, err)
+	add := func(key string, at time.Time, from, to int64) {
+		t.Helper()
+		id, err := st.UpsertMessage(&store.Message{
+			ConversationID: conv, SourceID: src.ID, SourceMessageID: key, MessageType: "imessage",
+			IsFromMe: from == owner, SentAt: sql.NullTime{Time: at, Valid: true},
+			SenderID: sql.NullInt64{Int64: from, Valid: true},
+		})
+		require.NoError(t, err)
+		require.NoError(t, st.ReplaceMessageRecipients(id, "from", []int64{from}, []string{""}))
+		require.NoError(t, st.ReplaceMessageRecipients(id, "to", []int64{to}, []string{""}))
+	}
+	now := time.Date(2026, 7, 21, 12, 0, 0, 0, time.UTC)
+	add("send", now.AddDate(0, 0, -730), owner, friend)
+	add("reply", now.AddDate(0, 0, -1), friend, owner)
+	for _, age := range []int{1, 0} {
+		if age == 0 {
+			add("another-reply", now, friend, owner)
+		}
+		result, err := Build(ctx, dbPath, dir, false)
+		require.NoError(t, err)
+		if age == 0 {
+			require.Equal(t, int64(1), result.StagedCount)
+		}
+		engine, err := query.NewDuckDBEngine(ctx, dir, "", nil)
+		require.NoError(t, err)
+		for _, filter := range []query.Context{{}, {MessageTypes: []string{"imessage"}}} {
+			list, err := engine.Relationships(ctx, query.RelationshipsRequest{Context: filter, Now: now})
+			require.NoError(t, err)
+			require.Len(t, list.Rows, 1)
+			row := list.Rows[0]
+			assert.Equal(t, friend, row.CanonicalID)
+			assert.Equal(t, int64(1), row.Signals.SentCount)
+			assert.InDelta(t, identityindex.RelationshipDayWeight(730), row.Signals.SentToThem, 1e-12)
+			assert.InDelta(t, identityindex.RelationshipDayWeight(float64(age)), row.Signals.ReceivedFromThem, 1e-12)
+			assert.True(t, row.Signals.LastInteractionAt.Equal(now.AddDate(0, 0, -age)))
+		}
+		require.NoError(t, engine.Close())
+	}
 }
