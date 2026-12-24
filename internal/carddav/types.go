@@ -257,6 +257,9 @@ type davCollection struct {
 type Member struct {
 	Href, ETag string
 	Body       []byte
+	// Err is set, and Body empty, when the server has the member but it is too
+	// large to read.
+	Err error
 }
 
 // memberPlan is the result of one collection read. ReplaceAll means Members

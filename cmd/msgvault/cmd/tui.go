@@ -175,7 +175,7 @@ func reportTUISession(ctx context.Context, cfg *config.Config, info HTTPStoreInf
 	if inv == nil {
 		return
 	}
-	clientConfig := daemonclient.Config{URL: info.URL, APIKey: httpStoreAPIKey(info, cfg), AllowInsecure: true}
+	clientConfig := daemonclient.Config{URL: info.URL, APIKey: httpStoreAPIKey(info, cfg), LocalDaemonToken: info.localToken, AllowInsecure: true, HTTPClient: info.httpClient(cfg)}
 	if info.Kind == HTTPStoreConfiguredRemote {
 		clientConfig.AllowInsecure = cfg.Remote.AllowInsecure
 	}

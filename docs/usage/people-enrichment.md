@@ -139,6 +139,11 @@ person. This mode does not accept `--provider` or identifier metadata:
 msgvault person enrichment suppress --person 7 --reason opt_out
 ```
 
+The opt-out covers the person as well as those identifiers. It still applies
+after their name, company, or address changes, and after you merge them with
+another person. Lookups also stop when any identifier msgvault knows for a
+person is suppressed, even if the request would not include it.
+
 `--reason` accepts `opt_out` or `data_subject_request`. To suppress a single
 identifier without putting its value in a command argument, provide it on
 standard input:

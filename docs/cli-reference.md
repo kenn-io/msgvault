@@ -710,7 +710,8 @@ never grant draft access or change the mailbox. The host policy applies per
 source. Any owner caller that can reach the daemon (using an API key, browser
 session, or keyless loopback) can create drafts on a granted source. A delegated
 caller using a restricted agent token also needs the target source and selected
-sender in the token's frozen grant; see [agent-token](#agent-token). Choosing a
+sender in the token's frozen grant, and `message.read`, because a reply shows the
+recipients and subject of its parent; see [agent-token](#agent-token). Choosing a
 `From` address only sets the local header and does not prove provider send-as
 permission. Draft creation never sends mail and never moves an IMAP cursor. A
 later sync reconciles the saved membership if the mailbox's UIDVALIDITY changes.
@@ -972,7 +973,8 @@ with `not_supported` for the owner and `not_permitted` for delegated tokens.
 The delegated refusal does not reveal whether the draft exists. Gmail reconciliation works through
 edit and delete retries instead.
 
-Delegated tokens with `draft.create` can create Gmail reply and compose drafts. For a Gmail
+Delegated tokens with `draft.create` can create Gmail compose drafts, and Gmail
+reply drafts when they also have `message.read`. For a Gmail
 or IMAP draft, delegated `draft-get` accepts `draft.create`, `draft.edit`, or
 `draft.delete`, while `draft-edit` requires `draft.edit` and `draft-delete`
 requires `draft.delete`. Every command requires the source's exact type and
@@ -985,8 +987,10 @@ A grant with only `draft.delete` receives lifecycle metadata, including the
 revision, from get and delete responses. Those responses omit `content`,
 `raw_mime`, and `candidate_content` in both JSON and human-readable output,
 including for pending and refused deletes. A matching `draft.create` or
-`draft.edit` grant permits content reads, while delegated recovery still returns
-metadata only.
+`draft.edit` grant permits content reads, except that a draft with verification
+content returns only metadata without `verification.read` and cannot be edited.
+Delegated recovery
+always returns metadata only.
 
 A missing command permission returns HTTP 400 `command_not_allowed`. If a
 permitted command targets another source or an unknown draft ID, it returns
@@ -3145,9 +3149,12 @@ error that the import succeeded. Follow the cache error's
 
 The importer also handles Apple Mail's `N.partial.emlx` files, whose attachments
 live outside the MIME payload in a sibling `Attachments/N/` directory. It
-restores cached attachments directly inside the message's outer multipart, up to
-the message size limit. Attachments inside nested parts, such as some forwarded
-messages, are not restored, and attachments without a cached file stay absent.
+restores cached attachments at any depth in multipart messages, up to the
+message size limit. Files inside an email attached to a message are restored into
+the archived message, but they aren't listed or searchable on their own. The
+summary counts empty placeholders as the importer processes each file it reads
+this run. It excludes skipped files. Another copy of the same message may fill a
+placeholder later in the run.
 An unreadable cached file or directory counts as an error and leaves the `.emlx`
 file to retry on the next import. Re-importing a partial message adds newly
 cached attachments to the existing message without creating a duplicate, and
@@ -6841,6 +6848,11 @@ On newer `main` builds, text output (including `--body-only`) shows
 For iMessage, SMS, or MMS imports with attachments but no text, it shows `[attachment]` once.
 JSON keeps the stored body.
 
+For a reply, text output shows an `In reply to` line with the parent message's
+ID, and JSON output includes it as `reply_to_message_id`. Both are left out when
+no parent is linked or the parent is not visible; see
+[message details](api-server.md#get-apiv1messagesid).
+
 JSON output includes `web_url` when the selected daemon can provide a browser
 link. JSON output also includes the best-effort `hidden_text_present` flag. A
 `true` value means stored HTML likely hides readable text. The check uses
@@ -7840,7 +7852,7 @@ msgvault --agent-url https://archive.example.test \
 | Permission | Granted reads |
 |---|---|
 | `search.read` | Keyword search with snippets and body-match excerpts, metadata lists, fast search, aggregate counts, domain search, and the message change feed (`GET /api/v1/messages/changes` / MCP `list_changes`) |
-| `message.read` | Message bodies and metadata, containing threads, transactional email records (`get_message_records`), meeting records (`get_meeting_record`), and meeting link suggestions (`suggest_meeting_links`) |
+| `message.read` | Message bodies and metadata, containing threads, transactional email records (`get_message_records`), meeting records (`get_meeting_record`), and meeting link suggestions (`suggest_meeting_links`). Reading a calendar event as a message, or a thread that holds one, also needs `calendar.event.read` |
 | `attachment.read` | Attachment metadata and stored bytes; message access alone does not grant bytes |
 | `stats.read` | Statistics within the granted sources; global database size is omitted |
 | `calendar.event.read` | Archived calendar events within granted calendar sources (`GET /api/v1/calendar/events` / MCP `list_calendar_events`), plus provider-derived event details in delegated calendar plans and write receipts |
@@ -7912,7 +7924,7 @@ msgvault agent-token issue --label <name> \
 | Flag | Description |
 |---|---|
 | `--label <name>` | (required) Human-readable name for the grant |
-| `--permissions <perms>` | Comma-separated permissions: `search.read`, `message.read`, `attachment.read`, `stats.read`, `message.archive` for [archive and unarchive](#archive-and-unarchive), and the `verification.read` reveal modifier (see [scoped archive reads](#scoped-archive-reads)); `calendar.read` for availability, `calendar.event.read` for archived calendar events (`GET /api/v1/calendar/events` and MCP `list_calendar_events`) and provider-derived event details in delegated plans and write receipts, `calendar.write` for calendar mutations, and additional `calendar.invite` for guest changes; `draft.create` for `draft-reply`, `draft-compose`, and `draft-get`; `draft.edit` for `draft-get`, `draft-edit`, and `draft-recover`; `draft.delete` for `draft-get`, `draft-delete`, and `draft-recover` (see [managed drafts](#draft-get-draft-edit-draft-delete-and-draft-recover)) |
+| `--permissions <perms>` | Comma-separated permissions: `search.read`, `message.read`, `attachment.read`, `stats.read`, `message.archive` for [archive and unarchive](#archive-and-unarchive), and the `verification.read` reveal modifier (see [scoped archive reads](#scoped-archive-reads)); `calendar.read` for availability, `calendar.event.read` for archived calendar events (`GET /api/v1/calendar/events` and MCP `list_calendar_events`) and provider-derived event details in delegated plans and write receipts, `calendar.write` for calendar mutations, and additional `calendar.invite` for guest changes; `draft.create` for `draft-compose` and `draft-get`, and together with `message.read` for `draft-reply`; `draft.edit` for `draft-get`, `draft-edit`, and `draft-recover`; `draft.delete` for `draft-get`, `draft-delete`, and `draft-recover` (see [managed drafts](#draft-get-draft-edit-draft-delete-and-draft-recover)) |
 | `--source-ids <ids>` | Comma-separated source IDs that the permissions apply to |
 | `--expires <expiry>` | Optional future RFC3339 timestamp or positive duration such as `24h`; the CLI clock converts a duration to absolute expiry |
 | `--sender <source-id>=<address>` | Restrict a source to one confirmed sender identity; repeat for multiple choices |

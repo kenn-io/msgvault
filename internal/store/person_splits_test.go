@@ -312,6 +312,37 @@ func TestSplitPersonMerge_ExactReversal(t *testing.T) {
 	assert.Equal(result.NewPerson.ID, *alias.SurvivingPersonID)
 }
 
+func TestSplitPersonMerge_CardDAVConflictBaseline(t *testing.T) {
+	ctx := t.Context()
+	st, _, book, card := seededCardDAVConflictMapping(t)
+	survivor := mustPromotedPerson(ctx, t, st, "local@example.test", "Local")
+	absorbed, err := st.GetPersonContext(ctx, *card.PersonID)
+	require.NoError(t, err)
+	merged, err := st.MergePersonsContext(ctx, store.PersonMergeRequest{
+		SurvivorID: survivor.ID, AbsorbedID: absorbed.ID,
+		ExpectedSurvivorRevision: survivor.Revision,
+		ExpectedAbsorbedRevision: absorbed.Revision,
+		IdempotencyKey:           "merge-before-conflict", Actor: "test",
+	})
+	require.NoError(t, err)
+	baseline, err := st.GetCardDAVResourceContext(ctx, book.ID, card.Href)
+	require.NoError(t, err)
+	require.NotEqual(t, card.LocalHash, baseline.LocalHash)
+	_, err = st.RecordCardDAVConflictContext(ctx, conflictCapture(baseline))
+	require.NoError(t, err)
+
+	split, err := st.SplitPersonMergeContext(ctx, store.PersonSplitRequest{
+		SourcePersonID: survivor.ID, MergeID: merged.Merge.ID,
+		ExpectedSourceRevision: merged.Person.Revision,
+		IdempotencyKey:         "split-after-conflict", Actor: "test",
+	})
+	require.NoError(t, err)
+	assert.True(t, split.ExactReversal)
+	after, err := st.GetCardDAVResourceContext(ctx, book.ID, card.Href)
+	require.NoError(t, err)
+	assert.Equal(t, baseline.LocalHash, after.LocalHash)
+}
+
 func TestSplitPersonMerge_ZeroParticipantProfile(t *testing.T) {
 	tests := []struct {
 		name                 string
@@ -378,6 +409,7 @@ func TestSplitPersonMerge_ZeroParticipantProfile(t *testing.T) {
 			resource, err = st.GetCardDAVResourceContext(ctx, book.ID, remote.Href)
 			require.NoError(err)
 			require.NotNil(resource.PersonID)
+			assert.Equal(mustPersonSnapshot(t, st, *resource.PersonID).Fingerprint, resource.LocalHash)
 			if test.wantResourceOnSource {
 				assert.Equal(split.SourcePerson.ID, *resource.PersonID)
 			} else {

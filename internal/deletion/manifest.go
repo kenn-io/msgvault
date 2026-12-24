@@ -2,6 +2,7 @@
 package deletion
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -20,6 +21,7 @@ import (
 	"github.com/gofrs/flock"
 	"go.kenn.io/kit/atomicfile"
 	"go.kenn.io/msgvault/internal/fileutil"
+	"go.kenn.io/msgvault/internal/store"
 )
 
 // Digest returns the canonical SHA-256 fingerprint of the complete serialized
@@ -35,6 +37,8 @@ func (m *Manifest) Digest() (string, error) {
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:]), nil
 }
+
+const sourceTypeIMAP = "imap"
 
 // Status represents the state of a deletion batch.
 type Status string
@@ -125,6 +129,26 @@ type Manifest struct {
 	// recipient_name, source_id), so API and all-match TUI staging preserve the
 	// complete input here. It remains absent for explicit TUI/CLI selections.
 	RawFilter jsontext.Value `json:"raw_filter,omitzero"`
+	// MailboxUIDValidity records, for an IMAP batch, the UIDVALIDITY each
+	// mailbox had when the batch was staged. Execution refuses a mailbox the
+	// server has renumbered since, because GmailIDs then name other messages.
+	// The daemon sets it when it saves the batch.
+	MailboxUIDValidity map[string]uint32 `json:"mailbox_uidvalidity,omitzero" hidden:"true"`
+}
+
+// BindMailboxes records the synced UIDVALIDITY of every mailbox in an IMAP
+// batch and discards any value the caller supplied. Other sources need none.
+func (m *Manifest) BindMailboxes(ctx context.Context, st *store.Store) error {
+	m.MailboxUIDValidity = nil
+	if m.Source == nil || m.Source.Type != sourceTypeIMAP {
+		return nil
+	}
+	mailboxes, err := st.IMAPUIDValidityForMessagesContext(ctx, m.Source.ID, m.GmailIDs)
+	if err != nil {
+		return fmt.Errorf("record mailbox state for deletion batch: %w", err)
+	}
+	m.MailboxUIDValidity = mailboxes
+	return nil
 }
 
 // NewManifestForSource creates a source-bound version-2 manifest.

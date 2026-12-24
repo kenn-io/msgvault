@@ -384,7 +384,7 @@ func (s *Store) removeSourceSerialized(
 		}
 	}()
 
-	tx := &loggedTx{manualConn: conn, rebind: s.Rebind, attribution: &attributionLockState{exclusive: true}}
+	tx := &loggedTx{manualConn: conn, rebind: s.Rebind, postgres: s.IsPostgreSQL(), attribution: &attributionLockState{exclusive: true}}
 	policyState, err := s.captureSourceConversationPolicyTx(ctx, tx, sourceID)
 	if err != nil {
 		return false, 0, err

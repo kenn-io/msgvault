@@ -287,10 +287,17 @@ func aggDimensionForView(d Dialect, view ViewType, timeGranularity TimeGranulari
 		}, nil
 	case ViewLabels:
 		return aggDimension{
-			keyExpr: "l.name",
+			keyExpr:   "MIN(l.name)",
+			groupExpr: d.UnicodeLowerExpression("l.name"),
 			joins: `JOIN message_labels ml ON ml.message_id = m.id
 				JOIN labels l ON l.id = ml.label_id`,
-			whereExpr: "",
+			whereExpr: `NOT EXISTS (
+				SELECT 1 FROM message_labels earlier
+				JOIN labels other ON other.id = earlier.label_id
+				WHERE earlier.message_id = ml.message_id
+				  AND earlier.label_id < ml.label_id
+				  AND ` + d.UnicodeLowerExpression("other.name") + " = " + d.UnicodeLowerExpression("l.name") + `
+			)`,
 		}, nil
 	case ViewLists:
 		return aggDimension{
@@ -651,7 +658,7 @@ func (e *SQLiteEngine) buildFilterWithSender(filter MessageFilter, sourceColumn 
 			SELECT 1 FROM message_labels ml_filter
 			JOIN labels l_filter ON l_filter.id = ml_filter.label_id
 			WHERE ml_filter.message_id = m.id
-			  AND LOWER(l_filter.name) = LOWER(?)
+			  AND `+exactLabelCondition(e.dialect, "l_filter.name")+`
 		)`)
 		args = append(args, filter.Label)
 	} else if filter.MatchesEmpty(ViewLabels) {
@@ -687,6 +694,10 @@ func (e *SQLiteEngine) buildFilterWithSender(filter MessageFilter, sourceColumn 
 	}
 
 	return "", conditions, args
+}
+
+func exactLabelCondition(d Dialect, column string) string {
+	return d.UnicodeLowerExpression(column) + " = " + d.UnicodeLowerExpression("?")
 }
 
 // appendExactListIDCondition compares List-Ids literally and without case,
@@ -1716,7 +1727,7 @@ func (e *SQLiteEngine) GetTotalStats(ctx context.Context, opts StatsOptions) (*T
 			return nil
 		},
 		func(ctx context.Context) error {
-			if err := e.queryRowContext(ctx, "SELECT COUNT(*) FROM labels WHERE "+strings.Join(labelConditions, " AND "), labelArgs...).Scan(&stats.LabelCount); err != nil {
+			if err := e.queryRowContext(ctx, "SELECT COUNT(DISTINCT "+e.dialect.UnicodeLowerExpression("name")+") FROM labels WHERE "+strings.Join(labelConditions, " AND "), labelArgs...).Scan(&stats.LabelCount); err != nil {
 				return fmt.Errorf("label count: %w", err)
 			}
 			return nil
@@ -1815,7 +1826,7 @@ func (e *SQLiteEngine) GetDeletionTargetsByFilter(ctx context.Context, filter Me
 		conditions = append(conditions, `EXISTS (
 			SELECT 1 FROM message_labels ml
 			JOIN labels l ON l.id = ml.label_id
-			WHERE ml.message_id = m.id AND LOWER(l.name) = LOWER(?)
+			WHERE ml.message_id = m.id AND `+exactLabelCondition(e.dialect, "l.name")+`
 		)`)
 		args = append(args, filter.Label)
 	}
@@ -2002,9 +2013,13 @@ func (e *SQLiteEngine) GetDeletionTargetsByAggregateSearch(
 	if dim.whereExpr != "" {
 		conditions = append(conditions, dim.whereExpr)
 	}
-	if groupBy == ViewLists {
+	switch groupBy {
+	case ViewLabels:
+		conditions = append(conditions, exactLabelCondition(e.dialect, "l.name"))
+		args = append(args, key)
+	case ViewLists:
 		conditions, args = appendExactListIDCondition(e.dialect, conditions, args, "m.list_id", key)
-	} else {
+	default:
 		conditions = append(conditions, fmt.Sprintf("COALESCE(%s, '') = ?", dim.keyExpr))
 		args = append(args, key)
 	}
@@ -2085,35 +2100,36 @@ func (e *SQLiteEngine) SearchByDomains(ctx context.Context, domains []string, af
 	}
 
 	// Lower-cased placeholders for case-insensitive domain matching.
+	_, pg := e.dialect.(PostgreSQLQueryDialect)
 	placeholders := make([]string, len(domains))
 	args := make([]any, 0, len(domains)+2)
 	for i, d := range domains {
 		placeholders[i] = "?"
+		if !pg {
+			placeholders[i] = fmt.Sprintf("?%d", i+1)
+		}
 		args = append(args, strings.ToLower(d))
 	}
 
-	conditions := []string{emailOnlyFilterM}
-	// Hide dedup losers (deleted_at) and source-deleted rows so this MCP-facing
-	// surface matches the visibility rules of Search/SearchFast.
-	conditions = append(conditions,
-		store.LiveMessagesWhere("m", true), store.FullMessageWhere("m"),
-		fmt.Sprintf(`EXISTS (
-		SELECT 1 FROM message_recipients mr_dom
-		JOIN participants p_dom ON p_dom.id = mr_dom.participant_id
-		WHERE mr_dom.message_id = m.id
-		  AND LOWER(%s) IN (%s)
-		  AND %s
-	)`, identityindex.SenderDomainExpr("mr_dom", "p_dom"), strings.Join(placeholders, ", "), eligibleSenderAddressSQL("mr_dom", "p_dom")))
+	list := strings.Join(placeholders, ", ")
+	match := fmt.Sprintf(`LOWER(%s) IN (%s) AND %s`, identityindex.SenderDomainExpr("mr_dom", "p_dom"), list, eligibleSenderAddressSQL("mr_dom", "p_dom"))
+	recipients := ` FROM message_recipients mr_dom JOIN participants p_dom ON p_dom.id = mr_dom.participant_id`
+	domainFilter := `EXISTS (SELECT 1` + recipients + ` WHERE mr_dom.message_id = m.id AND ` + match + `)`
 
+	conditions := []string{emailOnlyFilterM, store.LiveMessagesWhere("m", true), store.FullMessageWhere("m")}
 	conditions, args = appendSourceFilter(conditions, args, "m.", nil, sourceIDs)
+	var dates []string
+	var dateArgs []any
 	if after != nil {
-		conditions = append(conditions, e.dialect.DateComparison("m.sent_at", ">="))
-		args = append(args, e.dialect.DateParam(*after))
+		dates = append(dates, e.dialect.DateComparison("m.sent_at", ">="))
+		dateArgs = append(dateArgs, e.dialect.DateParam(*after))
 	}
 	if before != nil {
-		conditions = append(conditions, e.dialect.DateComparison("m.sent_at", "<"))
-		args = append(args, e.dialect.DateParam(*before))
+		dates = append(dates, e.dialect.DateComparison("m.sent_at", "<"))
+		dateArgs = append(dateArgs, e.dialect.DateParam(*before))
 	}
+	conditions = append(conditions, dates...)
+	args = append(args, dateArgs...)
 
 	if limit <= 0 {
 		limit = 100
@@ -2122,8 +2138,47 @@ func (e *SQLiteEngine) SearchByDomains(ctx context.Context, domains []string, af
 		limit = 1000
 	}
 
-	// Fetch one row past the page to learn whether another page follows.
 	conditions, args = e.appendIncomingScope(ctx, conditions, args)
+	if !pg {
+		// Prefer walking the date range when many messages match.
+		// Count each message once, even if several recipients match.
+		const messagesPerMatch, maxMatches = 8, 500
+		dateFilter := ""
+		if len(dates) > 0 {
+			dateFilter = " WHERE " + strings.Join(dates, " AND ")
+		}
+		var inRange int
+		if err := e.queryRowContext(ctx, `SELECT COUNT(*) FROM (SELECT 1 FROM messages m`+dateFilter+` LIMIT ?)`,
+			append(dateArgs, maxMatches*messagesPerMatch)...).Scan(&inRange); err != nil {
+			return DomainSearchResult{}, fmt.Errorf("count messages in date range: %w", err)
+		}
+		bound := inRange / messagesPerMatch
+
+		// Match the walk's participant fallback for relays without a domain.
+		relayDomain := identityindex.SenderEnvelopeDomainExpr("mr_dom.email_address")
+		people := `FROM message_recipients mr_dom
+			WHERE (NOT mr_dom.is_relayed OR ` + relayDomain + ` IS NULL)
+			AND mr_dom.participant_id IN (
+				SELECT p.id FROM participants p WHERE LOWER(p.domain) IN (` + list + `)`
+		relays := `FROM message_recipients mr_dom
+			WHERE mr_dom.is_relayed AND ` + relayDomain + ` IN (` + list + `)`
+		// Only check participant visibility when fetching results.
+		var matches int
+		if err := e.queryRowContext(ctx, `SELECT COUNT(*) FROM (SELECT DISTINCT message_id FROM (
+			SELECT mr_dom.message_id `+people+`)
+			UNION ALL SELECT mr_dom.message_id `+relays+`) LIMIT ?)`,
+			slices.Concat(args[:len(domains)], []any{bound + 1})...).Scan(&matches); err != nil {
+			return DomainSearchResult{}, fmt.Errorf("count domain matches: %w", err)
+		}
+		if matches <= bound {
+			domainFilter = `m.id IN (SELECT mr_dom.message_id ` + people + `
+				AND ` + store.FullParticipantValueWhere("p.id", "'email'", "p.email_address") + `)
+				UNION ALL SELECT mr_dom.message_id ` + relays + `)`
+		}
+	}
+	conditions = append([]string{domainFilter}, conditions...)
+
+	// Fetch one row past the page to learn whether another page follows.
 	messages, err := e.executeSearchQuery(ctx, conditions, args, "", limit+1, offset)
 	if err != nil {
 		return DomainSearchResult{}, err
@@ -2183,7 +2238,7 @@ func (e *SQLiteEngine) buildSearchCriteria(ctx context.Context, q *search.Query,
 			SELECT 1 FROM message_labels ml_lbl
 			JOIN labels l_lbl ON l_lbl.id = ml_lbl.label_id
 			WHERE ml_lbl.message_id = m.id
-			  AND LOWER(l_lbl.name) = LOWER(?)
+			  AND `+exactLabelCondition(e.dialect, "l_lbl.name")+`
 		)`)
 		args = append(args, label)
 	}
@@ -3155,7 +3210,7 @@ func (e *SQLiteEngine) getSearchMatchStats(ctx context.Context, conditions []str
 	`, searchMatches)
 	labelStatsQuery := fmt.Sprintf(`
 		WITH search_matches AS (%s)
-		SELECT COUNT(DISTINCT l.name)
+		SELECT COUNT(DISTINCT `+e.dialect.UnicodeLowerExpression("l.name")+`)
 		FROM labels l
 		JOIN message_labels ml ON ml.label_id = l.id
 		JOIN search_matches sm ON sm.id = ml.message_id

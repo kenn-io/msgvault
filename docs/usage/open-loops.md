@@ -89,6 +89,9 @@ These messages neither start nor answer a loop:
   addresses.
 - A message with no text of its own and no file, such as a reply that only
   quotes yours.
+- A WhatsApp deletion notice with no file attached: "You deleted this message"
+  or "This message was deleted", with or without a final period. The notice must
+  be the whole message. Notices in other languages still count as an answer.
 - Drafts.
 
 A message deleted at the provider stays in your archive and still counts.
