@@ -6,16 +6,17 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/query/parquettest"
 	"go.kenn.io/msgvault/internal/search"
 )
 
 func TestDuckDBHiddenTextRows(t *testing.T) {
 	t.Parallel()
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	sourceID := b.AddSourceWithType("reader@example.com", "teams")
-	hiddenID := b.AddMessage(MessageOpt{SourceID: sourceID, ConversationID: 10, MessageType: "teams", Snippet: "hiddenneedle", HiddenTextPresent: true})
-	visibleID := b.AddMessage(MessageOpt{SourceID: sourceID, ConversationID: 10, MessageType: "teams", Snippet: "hiddenneedle"})
-	engine := b.BuildEngine()
+	hiddenID := b.AddMessage(parquettest.MessageOpt{SourceID: sourceID, ConversationID: 10, MessageType: "teams", Snippet: "hiddenneedle", HiddenTextPresent: true})
+	visibleID := b.AddMessage(parquettest.MessageOpt{SourceID: sourceID, ConversationID: 10, MessageType: "teams", Snippet: "hiddenneedle"})
+	engine := BuildEngine(b)
 	q := search.Parse("hiddenneedle")
 	for _, tc := range []struct {
 		name string

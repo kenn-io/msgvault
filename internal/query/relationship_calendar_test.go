@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/query/cachepub"
+	"go.kenn.io/msgvault/internal/query/parquettest"
 )
 
 const relationshipTestTimezoneUTCPlus14 = "Pacific/Kiritimati"
@@ -85,7 +86,7 @@ func TestRelationshipCalendarReturnsLocalDaysAndCachedTemperatureSummary(t *test
 
 func TestRelationshipCalendarValidatesIdentityYearAndTimezone(t *testing.T) {
 	t.Parallel()
-	engine := NewTestDataBuilder(t).BuildEngine()
+	engine := BuildEngine(parquettest.NewBuilder(t))
 	tests := []RelationshipCalendarRequest{
 		{CanonicalID: 0, Year: 2026, Timezone: "UTC"},
 		{CanonicalID: 1, Year: 1969, Timezone: "UTC"},
@@ -117,12 +118,12 @@ func TestRelationshipCalendarAllowsCurrentYearBeyondStaleCacheWatermark(t *testi
 	require := require.New(t)
 	currentYear := time.Now().UTC().Year()
 	effectiveAt := time.Date(currentYear-1, time.December, 31, 12, 0, 0, 0, time.UTC)
-	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	sourceID := b.AddSourceWithType("owner@example.test", "imessage")
 	ownerID := b.AddParticipant("owner@example.test", "example.test", "Owner")
 	personID := b.AddParticipant("person@example.test", "example.test", "Person")
 	b.AddOwnerParticipant(sourceID, ownerID)
-	messageID := b.AddMessage(MessageOpt{
+	messageID := b.AddMessage(parquettest.MessageOpt{
 		SourceID: sourceID, ConversationID: 902,
 		MessageType: "imessage", ConversationType: "direct_chat", SentAt: effectiveAt,
 	})
@@ -130,7 +131,7 @@ func TestRelationshipCalendarAllowsCurrentYearBeyondStaleCacheWatermark(t *testi
 	b.AddTo(messageID, ownerID, "Owner")
 	b.AddConversationParticipant(902, personID)
 	b.AddConversationParticipant(902, ownerID)
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 
 	response, err := engine.RelationshipCalendar(t.Context(), RelationshipCalendarRequest{
 		CanonicalID: personID, Year: currentYear, Timezone: "UTC",
@@ -143,7 +144,7 @@ func TestRelationshipCalendarAllowsCurrentYearBeyondStaleCacheWatermark(t *testi
 
 func TestRelationshipCalendarReadsBothUTCPartitionsAtLocalYearBoundary(t *testing.T) {
 	t.Parallel()
-	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	sourceID := b.AddSourceWithType("owner@example.test", "imessage")
 	ownerID := b.AddParticipant("owner@example.test", "example.test", "Owner")
 	personID := b.AddParticipant("person@example.test", "example.test", "Person")
@@ -152,7 +153,7 @@ func TestRelationshipCalendarReadsBothUTCPartitionsAtLocalYearBoundary(t *testin
 		time.Date(2025, time.December, 31, 23, 30, 0, 0, time.UTC),
 		time.Date(2026, time.January, 2, 12, 0, 0, 0, time.UTC),
 	} {
-		messageID := b.AddMessage(MessageOpt{
+		messageID := b.AddMessage(parquettest.MessageOpt{
 			SourceID: sourceID, ConversationID: int64(700 + index),
 			MessageType: "imessage", ConversationType: "direct_chat", SentAt: when,
 		})
@@ -161,7 +162,7 @@ func TestRelationshipCalendarReadsBothUTCPartitionsAtLocalYearBoundary(t *testin
 		b.AddConversationParticipant(int64(700+index), personID)
 		b.AddConversationParticipant(int64(700+index), ownerID)
 	}
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 
 	response, err := engine.RelationshipCalendar(t.Context(), RelationshipCalendarRequest{
 		CanonicalID: personID, Year: 2026, Timezone: "Asia/Tokyo",
@@ -188,18 +189,18 @@ func TestRelationshipCalendarUsesArchiveWideMeetingCopyForAnnualScore(t *testing
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			b := NewTestDataBuilder(t).WithRelationshipIndex()
+			b := parquettest.NewBuilder(t).WithRelationshipIndex()
 			firstSource := b.AddSourceWithType("first@example.test", "granola")
 			secondSource := b.AddSourceWithType("second@example.test", "zoom")
 			owner := b.AddParticipant("owner@example.test", "example.test", "Owner")
 			person := b.AddParticipant("person@example.test", "example.test", "Person")
 			b.AddOwnerParticipant(firstSource, owner)
 			b.AddOwnerParticipant(secondSource, owner)
-			first := b.AddMessage(MessageOpt{
+			first := b.AddMessage(parquettest.MessageOpt{
 				SourceID: firstSource, MessageType: "meeting_transcript",
 				SentAt: time.Date(2025, time.December, 31, 23, 0, 0, 0, time.UTC),
 			})
-			second := b.AddMessage(MessageOpt{
+			second := b.AddMessage(parquettest.MessageOpt{
 				SourceID: secondSource, MessageType: "meeting_transcript",
 				SentAt: time.Date(2026, time.January, 2, 0, 0, 0, 0, time.UTC),
 			})
@@ -208,11 +209,11 @@ func TestRelationshipCalendarUsesArchiveWideMeetingCopyForAnnualScore(t *testing
 				b.AddTo(first, person, "Person")
 			}
 			b.AddTo(second, person, "Person")
-			b.meetingGroups = fmt.Sprintf(
+			b.MeetingGroups = fmt.Sprintf(
 				"(SELECT %d::BIGINT AS message_id, %d::BIGINT AS group_id UNION ALL SELECT %d, %d)",
 				first, first, second, first,
 			)
-			engine := b.BuildEngine()
+			engine := BuildEngine(b)
 
 			calendar, err := engine.RelationshipCalendar(t.Context(), RelationshipCalendarRequest{
 				CanonicalID: person, Year: 2026, Timezone: "UTC",
@@ -247,12 +248,12 @@ func TestRelationshipCalendarUsesSnapshotInstantForLatestLocalDay(t *testing.T) 
 	assert := assert.New(t)
 	require := require.New(t)
 	effectiveAt := time.Date(2025, time.December, 31, 23, 30, 0, 0, time.UTC)
-	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	sourceID := b.AddSourceWithType("owner@example.test", "imessage")
 	ownerID := b.AddParticipant("owner@example.test", "example.test", "Owner")
 	personID := b.AddParticipant("person@example.test", "example.test", "Person")
 	b.AddOwnerParticipant(sourceID, ownerID)
-	messageID := b.AddMessage(MessageOpt{
+	messageID := b.AddMessage(parquettest.MessageOpt{
 		SourceID: sourceID, ConversationID: 901,
 		MessageType: "imessage", ConversationType: "direct_chat", SentAt: effectiveAt,
 	})
@@ -260,7 +261,7 @@ func TestRelationshipCalendarUsesSnapshotInstantForLatestLocalDay(t *testing.T) 
 	b.AddTo(messageID, ownerID, "Owner")
 	b.AddConversationParticipant(901, personID)
 	b.AddConversationParticipant(901, ownerID)
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 	state, err := cachepub.ReadCacheSyncState(engine.analyticsDir)
 	require.NoError(err)
 	state.LastSyncAt = effectiveAt
@@ -286,26 +287,26 @@ func TestRelationshipCalendarUsesSnapshotInstantForLatestLocalDay(t *testing.T) 
 func TestRelationshipCalendarRejectsMissingAndOwnerPeople(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
-	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	sourceID := b.AddSourceWithType("owner@example.test", "gmail")
 	ownerID := b.AddParticipant("owner@example.test", "example.test", "Owner")
 	personID := b.AddParticipant("person@example.test", "example.test", "Person")
 	draftRecipient := b.AddParticipant("draft@example.test", "example.test", "Draft recipient")
 	b.AddOwnerParticipant(sourceID, ownerID)
-	messageID := b.AddMessage(MessageOpt{
+	messageID := b.AddMessage(parquettest.MessageOpt{
 		SourceID: sourceID, MessageType: "email",
 		SentAt: time.Date(2026, time.January, 1, 12, 0, 0, 0, time.UTC),
 	})
 	b.AddFrom(messageID, ownerID, "Owner")
 	b.AddTo(messageID, personID, "Person")
-	draft := b.AddMessage(MessageOpt{
+	draft := b.AddMessage(parquettest.MessageOpt{
 		SourceID: sourceID, MessageType: "email", IsFromMe: true,
 		SentAt: time.Date(2026, time.January, 2, 12, 0, 0, 0, time.UTC),
 	})
 	b.AddFrom(draft, ownerID, "Owner")
 	b.AddTo(draft, draftRecipient, "Draft recipient")
-	b.unsentMessages = fmt.Sprintf("(SELECT %d::BIGINT AS message_id)", draft)
-	engine := b.BuildEngine()
+	b.UnsentMessages = fmt.Sprintf("(SELECT %d::BIGINT AS message_id)", draft)
+	engine := BuildEngine(b)
 
 	for _, canonicalID := range []int64{ownerID, 999_999, draftRecipient} {
 		_, err := engine.RelationshipCalendar(t.Context(), RelationshipCalendarRequest{
@@ -318,13 +319,13 @@ func TestRelationshipCalendarRejectsMissingAndOwnerPeople(t *testing.T) {
 func TestRelationshipCalendarHandlesExtremeOffsetsDSTFractionalOffsetsAndLeapDays(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
-	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	sourceID := b.AddSourceWithType("owner@example.test", "imessage")
 	ownerID := b.AddParticipant("owner@example.test", "example.test", "Owner")
 	personID := b.AddParticipant("person@example.test", "example.test", "Person")
 	b.AddOwnerParticipant(sourceID, ownerID)
 	addInbound := func(when time.Time) {
-		messageID := b.AddMessage(MessageOpt{
+		messageID := b.AddMessage(parquettest.MessageOpt{
 			SourceID: sourceID, ConversationType: "direct_chat",
 			MessageType: "imessage", SentAt: when,
 		})
@@ -341,7 +342,7 @@ func TestRelationshipCalendarHandlesExtremeOffsetsDSTFractionalOffsetsAndLeapDay
 	} {
 		addInbound(when)
 	}
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 
 	queryDay := func(year int, timezone, date string) RelationshipCalendarDay {
 		response, err := engine.RelationshipCalendar(t.Context(), RelationshipCalendarRequest{
@@ -378,21 +379,21 @@ func TestRelationshipCalendarDeduplicatesLinkedAliasEdgesPerMessage(t *testing.T
 	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
-	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	sourceID := b.AddSourceWithType("owner@example.test", "gmail")
 	ownerID := b.AddParticipant("owner@example.test", "example.test", "Owner")
 	primaryID := b.AddParticipant("person@example.test", "example.test", "Person")
 	aliasID := b.AddParticipant("person@work.example", "work.example", "Person Work")
 	b.LinkCluster(primaryID, aliasID)
 	b.AddOwnerParticipant(sourceID, ownerID)
-	messageID := b.AddMessage(MessageOpt{
+	messageID := b.AddMessage(parquettest.MessageOpt{
 		SourceID: sourceID, MessageType: "email",
 		SentAt: time.Date(2026, time.May, 1, 12, 0, 0, 0, time.UTC),
 	})
 	b.AddFrom(messageID, primaryID, "Person")
 	b.AddTo(messageID, ownerID, "Owner")
 	b.AddCc(messageID, aliasID, "Person Work")
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 
 	response, err := engine.RelationshipCalendar(t.Context(), RelationshipCalendarRequest{
 		CanonicalID: min(primaryID, aliasID), Year: 2026, Timezone: "UTC",
@@ -410,7 +411,7 @@ func TestRelationshipCalendarDeduplicatesLinkedAliasEdgesPerMessage(t *testing.T
 
 func TestRelationshipCalendarAndTimelineReadOnlySubjectAndOwnerRows(t *testing.T) {
 	const rosterSize = 150
-	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	source := b.AddSourceWithType("owner@example.test", "imessage")
 	owner := b.AddParticipant("owner@example.test", "example.test", "Owner")
 	b.AddOwnerParticipant(source, owner)
@@ -426,14 +427,14 @@ func TestRelationshipCalendarAndTimelineReadOnlySubjectAndOwnerRows(t *testing.T
 	const messages = 200
 	for i := range messages {
 		sender := members[i%(rosterSize+1)]
-		id := b.AddMessage(MessageOpt{SourceID: source, ConversationID: 900, ConversationType: "group_chat",
+		id := b.AddMessage(parquettest.MessageOpt{SourceID: source, ConversationID: 900, ConversationType: "group_chat",
 			MessageType: "imessage", SentAt: start.Add(time.Duration(i) * time.Minute), IsFromMe: sender == owner, SenderID: &sender})
 		b.AddFrom(id, sender, "Sender")
 		if sender == owner {
 			b.AddTo(id, members[1], "Person")
 		}
 	}
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 	t.Run("Calendar", func(t *testing.T) {
 		profile, err := profileQuery(t, engine, func() error {
 			response, err := engine.RelationshipCalendar(t.Context(), RelationshipCalendarRequest{CanonicalID: members[1], Year: 2025})
@@ -464,20 +465,20 @@ func TestRelationshipCalendarAndTimelineReadOnlySubjectAndOwnerRows(t *testing.T
 func TestRelationshipCalendarKeepsSourceNativeOwnerWithoutOwnerParticipants(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	source := b.AddSourceWithType("archive@example.test", "imessage")
 	owner := b.AddParticipant("owner@example.test", "example.test", "Owner")
 	subject := b.AddParticipant("person@example.test", "example.test", "Person")
 	start := time.Date(2025, 1, 1, 12, 0, 0, 0, time.UTC)
 	for i := range 2 {
-		id := b.AddMessage(MessageOpt{SourceID: source, ConversationID: 900, ConversationType: "direct_chat",
+		id := b.AddMessage(parquettest.MessageOpt{SourceID: source, ConversationID: 900, ConversationType: "direct_chat",
 			MessageType: "imessage", SentAt: start.AddDate(0, 0, i), IsFromMe: true, SenderID: &owner})
 		b.AddFrom(id, owner, "Owner")
 		b.AddTo(id, subject, "Person")
 	}
 	b.AddConversationParticipant(900, owner)
 	b.AddConversationParticipant(900, subject)
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 	calendar, err := engine.RelationshipCalendar(t.Context(), RelationshipCalendarRequest{CanonicalID: subject, Year: 2025})
 	require.NoError(err)
 	require.Len(calendar.Days, 2)
@@ -503,19 +504,19 @@ func TestRelationshipCalendarCivilDateTransitions(t *testing.T) {
 			require.NoError(t, err)
 			location, err := time.LoadLocation(tc.zone)
 			require.NoError(t, err)
-			b := NewTestDataBuilder(t).WithRelationshipIndex()
+			b := parquettest.NewBuilder(t).WithRelationshipIndex()
 			source := b.AddSourceWithType("owner@example.test", "imessage")
 			owner := b.AddParticipant("owner@example.test", "example.test", "Owner")
 			person := b.AddParticipant("person@example.test", "example.test", "Person")
 			b.AddOwnerParticipant(source, owner)
 			for _, when := range []time.Time{activity, cutoff} {
-				id := b.AddMessage(MessageOpt{SourceID: source, ConversationID: 900, MessageType: "imessage", ConversationType: "direct_chat", SentAt: when})
+				id := b.AddMessage(parquettest.MessageOpt{SourceID: source, ConversationID: 900, MessageType: "imessage", ConversationType: "direct_chat", SentAt: when})
 				b.AddFrom(id, person, "Person")
 				b.AddTo(id, owner, "Owner")
 			}
 			b.AddConversationParticipant(900, person)
 			b.AddConversationParticipant(900, owner)
-			engine := b.BuildEngine()
+			engine := BuildEngine(b)
 			response, err := engine.RelationshipCalendar(t.Context(), RelationshipCalendarRequest{CanonicalID: person, Year: activity.In(location).Year(), Timezone: tc.zone})
 			require.NoError(t, err)
 			last := cutoff.In(location).Format(time.DateOnly)
@@ -542,24 +543,24 @@ func TestRelationshipCalendarCivilDateTransitions(t *testing.T) {
 }
 
 func TestRelationshipCalendarStopsAtLocalDateDuringMidnightRollback(t *testing.T) {
-	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	source := b.AddSourceWithType("owner@example.test", "imessage")
 	owner := b.AddParticipant("owner@example.test", "example.test", "Owner")
 	person := b.AddParticipant("person@example.test", "example.test", "Person")
 	b.AddOwnerParticipant(source, owner)
-	id := b.AddMessage(MessageOpt{SourceID: source, ConversationID: 900, MessageType: "imessage", ConversationType: "direct_chat", SentAt: time.Date(2010, time.November, 7, 2, 31, 0, 0, time.UTC)})
+	id := b.AddMessage(parquettest.MessageOpt{SourceID: source, ConversationID: 900, MessageType: "imessage", ConversationType: "direct_chat", SentAt: time.Date(2010, time.November, 7, 2, 31, 0, 0, time.UTC)})
 	b.AddFrom(id, person, "Person")
 	b.AddTo(id, owner, "Owner")
 	b.AddConversationParticipant(900, person)
 	b.AddConversationParticipant(900, owner)
-	response, err := b.BuildEngine().RelationshipCalendar(t.Context(), RelationshipCalendarRequest{CanonicalID: person, Year: 2010, Timezone: "America/St_Johns"})
+	response, err := BuildEngine(b).RelationshipCalendar(t.Context(), RelationshipCalendarRequest{CanonicalID: person, Year: 2010, Timezone: "America/St_Johns"})
 	require.NoError(t, err)
 	require.NotEmpty(t, response.Days)
 	assert.Equal(t, "2010-11-06", response.Days[len(response.Days)-1].Date)
 }
 
 func TestRelationshipCalendarIncludesActivityBeforeMidnightRollback(t *testing.T) {
-	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	source := b.AddSourceWithType("owner@example.test", "imessage")
 	owner := b.AddParticipant("owner@example.test", "example.test", "Owner")
 	person := b.AddParticipant("person@example.test", "example.test", "Person")
@@ -568,13 +569,13 @@ func TestRelationshipCalendarIncludesActivityBeforeMidnightRollback(t *testing.T
 		time.Date(2010, time.November, 7, 2, 30, 30, 0, time.UTC),
 		time.Date(2010, time.November, 7, 2, 31, 0, 0, time.UTC),
 	} {
-		id := b.AddMessage(MessageOpt{SourceID: source, ConversationID: 900, MessageType: "imessage", ConversationType: "direct_chat", SentAt: when})
+		id := b.AddMessage(parquettest.MessageOpt{SourceID: source, ConversationID: 900, MessageType: "imessage", ConversationType: "direct_chat", SentAt: when})
 		b.AddFrom(id, person, "Person")
 		b.AddTo(id, owner, "Owner")
 	}
 	b.AddConversationParticipant(900, person)
 	b.AddConversationParticipant(900, owner)
-	response, err := b.BuildEngine().RelationshipCalendar(t.Context(), RelationshipCalendarRequest{CanonicalID: person, Year: 2010, Timezone: "America/St_Johns"})
+	response, err := BuildEngine(b).RelationshipCalendar(t.Context(), RelationshipCalendarRequest{CanonicalID: person, Year: 2010, Timezone: "America/St_Johns"})
 	require.NoError(t, err)
 	require.NotEmpty(t, response.Days)
 	last := response.Days[len(response.Days)-1]

@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/explorecatalog"
+	"go.kenn.io/msgvault/internal/query/parquettest"
 )
 
 func TestConversationScopeCountsAgreeAcrossEngines(t *testing.T) {
@@ -47,18 +48,18 @@ func TestConversationScopeCountsAgreeAcrossEngines(t *testing.T) {
 
 func TestConversationScopeNarrowsIdentityActivity(t *testing.T) {
 	t.Parallel()
-	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	source := b.AddSource("owner@example.com")
 	owner := b.AddParticipant("owner@example.com", "example.com", "Owner")
 	person := b.AddParticipant("person@example.com", "example.com", "Person")
 	b.AddOwnerParticipant(source, owner)
 	now := time.Date(2026, 7, 20, 0, 0, 0, 0, time.UTC)
 	for _, room := range []int64{901, 902} {
-		id := b.AddMessage(MessageOpt{SourceID: source, ConversationID: room, IsFromMe: true, SentAt: now})
+		id := b.AddMessage(parquettest.MessageOpt{SourceID: source, ConversationID: room, IsFromMe: true, SentAt: now})
 		b.AddFrom(id, owner, "Owner")
 		b.AddTo(id, person, "Person")
 	}
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 	scope, err := explorecatalog.ParseConversationScope([]string{"conversation:901"})
 	require.NoError(t, err)
 	for _, filters := range []Context{

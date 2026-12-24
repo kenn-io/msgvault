@@ -7,11 +7,13 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/msgvault/internal/query/parquettest"
 )
 
 func newPeopleRankingFixture(t *testing.T) (engine *DuckDBEngine, exact, prefix, substring int64, when time.Time) {
 	t.Helper()
-	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	source := b.AddSourceWithType("archive@example.test", "gmail")
 	exact = b.AddParticipant("exact@example.test", "example.test", "Alice")
 	prefix = b.AddParticipant("prefix@example.test", "example.test", "Alice Example")
@@ -19,24 +21,24 @@ func newPeopleRankingFixture(t *testing.T) (engine *DuckDBEngine, exact, prefix,
 	b.AddParticipantIdentifier(exact, "slack", "alice", "@alice", true)
 	when = time.Date(2026, 8, 22, 9, 0, 0, 0, time.UTC)
 	for index, participantID := range []int64{exact, prefix, substring} {
-		message := b.AddMessage(MessageOpt{
+		message := b.AddMessage(parquettest.MessageOpt{
 			SourceID: source, ConversationID: int64(100 + index),
 			Subject: "people ranking fixture", SentAt: when.Add(time.Duration(index) * time.Minute),
 		})
 		b.AddFrom(message, participantID, "")
 	}
-	return b.BuildEngine(), exact, prefix, substring, when
+	return BuildEngine(b), exact, prefix, substring, when
 }
 
 func TestSearchPeopleRelayedSender(t *testing.T) {
-	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	b.AddSource("owner@example.test")
 	author := b.AddParticipant("", "", "Alice")
 	b.AddParticipantIdentifier(author, "github", "alice", "alice", true)
-	id := b.AddMessage(MessageOpt{SenderID: &author})
+	id := b.AddMessage(parquettest.MessageOpt{SenderID: &author})
 	b.AddRecipientWithEnvelope(id, author, "from", "Alice", "notifications@github.com")
-	b.recipients[len(b.recipients)-1].IsRelayed = true
-	engine := b.BuildEngine()
+	b.Recipients[len(b.Recipients)-1].IsRelayed = true
+	engine := BuildEngine(b)
 	for _, tc := range []struct {
 		query string
 		want  int64
@@ -74,7 +76,7 @@ func TestSearchPeopleRanksExactPrefixAndSubstring(t *testing.T) {
 
 func TestSearchPeopleRanksAtPrefixedUsername(t *testing.T) {
 	t.Parallel()
-	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	source := b.AddSourceWithType("archive@example.test", "gmail")
 	var participants []int64
 	// Vary recency so equal text matches have a visible order.
@@ -89,12 +91,12 @@ func TestSearchPeopleRanksAtPrefixedUsername(t *testing.T) {
 		participant := b.AddParticipant(person.email, "example.test", "")
 		participants = append(participants, participant)
 		b.AddParticipantIdentifier(participant, "slack", person.username, "@"+person.username, false)
-		message := b.AddMessage(MessageOpt{
+		message := b.AddMessage(parquettest.MessageOpt{
 			SourceID: source, SentAt: time.Date(2026, 8, 22, 9, index, 0, 0, time.UTC),
 		})
 		b.AddFrom(message, participant, "")
 	}
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 	assert := assert.New(t)
 	want := []int64{participants[0], participants[1]}
 	response, err := engine.SearchPeople(t.Context(), PersonSearchRequest{
@@ -112,19 +114,19 @@ func TestSearchPeopleRanksAtPrefixedUsername(t *testing.T) {
 
 func TestRoomPersonEligibilityAndExploreRosterGroups(t *testing.T) {
 	assertions, requirements := assert.New(t), require.New(t)
-	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	source := b.AddSourceWithType("archive@example.com", "beeper")
 	alice := b.AddParticipant("alice@example.com", "example.com", "Alice")
 	room := b.AddParticipant("room@resource.calendar.google.com", "resource.calendar.google.com", "Room 4B")
 	otherRoom := b.AddParticipant("room@floor.resource.calendar.google.com", "floor.resource.calendar.google.com", "Room 5B")
 	b.LinkCluster(room, otherRoom)
 	unlinkedRoom := b.AddParticipant("unlinked@resource.calendar.google.com", "resource.calendar.google.com", "Unlinked Room")
-	message := b.AddMessage(MessageOpt{SourceID: source, ConversationID: 201, MessageType: "chat", ConversationType: "group_chat"})
+	message := b.AddMessage(parquettest.MessageOpt{SourceID: source, ConversationID: 201, MessageType: "chat", ConversationType: "group_chat"})
 	b.AddFrom(message, alice, "Alice")
 	for _, id := range []int64{room, otherRoom, unlinkedRoom} {
 		b.AddConversationParticipant(201, id)
 	}
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 	for _, dimension := range []string{"participant", "domain"} {
 		groups, err := engine.ExploreGroups(t.Context(), ExploreGroupRequest{Dimension: dimension, Page: PageSpec{Limit: 25}})
 		requirements.NoError(err)
@@ -147,17 +149,17 @@ func TestRoomPersonEligibilityAndExploreRosterGroups(t *testing.T) {
 func TestLinkedRoomActivityStaysWithPerson(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	source := b.AddSource("archive@example.com")
 	alice := b.AddParticipant("alice@example.com", "example.com", "Alice")
 	room := b.AddParticipant("room@resource.calendar.google.com", "resource.calendar.google.com", "Room")
-	b.participants[len(b.participants)-1].PhoneNumber = "+1 (202) 555-0199"
+	b.Participants[len(b.Participants)-1].PhoneNumber = "+1 (202) 555-0199"
 	b.LinkCluster(room, alice)
-	humanMessage := b.AddMessage(MessageOpt{SourceID: source, ConversationID: 301})
+	humanMessage := b.AddMessage(parquettest.MessageOpt{SourceID: source, ConversationID: 301})
 	b.AddTo(humanMessage, alice, "Alice")
-	roomMessage := b.AddMessage(MessageOpt{SourceID: source, ConversationID: 302})
+	roomMessage := b.AddMessage(parquettest.MessageOpt{SourceID: source, ConversationID: 302})
 	b.AddTo(roomMessage, room, "Room")
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 	people, err := engine.SearchPeople(t.Context(), PersonSearchRequest{Page: PageSpec{Limit: 10}})
 	requirements.NoError(err)
 	requirements.Len(people.Rows, 1)
@@ -184,7 +186,7 @@ func TestSearchPeopleKeepsSameNamePeopleSeparateAndUnifiesExplicitIdentifiers(t 
 	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	emailSource := b.AddSourceWithType("archive-a@example.com", "gmail")
 	chatSource := b.AddSourceWithType("archive-b@example.com", "apple_messages")
 	first := b.AddParticipant("shared-one@example.com", "example.com", "Shared Name")
@@ -194,16 +196,16 @@ func TestSearchPeopleKeepsSameNamePeopleSeparateAndUnifiesExplicitIdentifiers(t 
 	b.AddParticipantIdentifier(second, "email", "shared-two@example.com", "shared-two@example.com", true)
 
 	oldest := time.Date(2026, 7, 10, 9, 0, 0, 0, time.UTC)
-	firstMail := b.AddMessage(MessageOpt{SourceID: emailSource, ConversationID: 101, Subject: "First person mail", SentAt: oldest})
+	firstMail := b.AddMessage(parquettest.MessageOpt{SourceID: emailSource, ConversationID: 101, Subject: "First person mail", SentAt: oldest})
 	b.AddFrom(firstMail, first, "Shared Name")
 	b.AddAttachmentWithMIME(501, firstMail, 100, "first.pdf", "application/pdf")
-	secondMail := b.AddMessage(MessageOpt{SourceID: emailSource, ConversationID: 102, Subject: "Second person mail", SentAt: oldest.Add(time.Hour)})
+	secondMail := b.AddMessage(parquettest.MessageOpt{SourceID: emailSource, ConversationID: 102, Subject: "Second person mail", SentAt: oldest.Add(time.Hour)})
 	b.AddFrom(secondMail, second, "Shared Name")
-	chat := b.AddMessage(MessageOpt{SourceID: chatSource, ConversationID: 103, Subject: "", SentAt: oldest.Add(2 * time.Hour), MessageType: "imessage", ConversationType: "direct_chat"})
+	chat := b.AddMessage(parquettest.MessageOpt{SourceID: chatSource, ConversationID: 103, Subject: "", SentAt: oldest.Add(2 * time.Hour), MessageType: "imessage", ConversationType: "direct_chat"})
 	b.AddFrom(chat, first, "Shared Name")
 	b.AddConversationParticipant(103, first)
 
-	result, err := b.BuildEngine().SearchPeople(t.Context(), PersonSearchRequest{
+	result, err := BuildEngine(b).SearchPeople(t.Context(), PersonSearchRequest{
 		Query: "Shared Name", Sort: SortSpec{Field: "display_label", Direction: "asc"},
 		Page: PageSpec{Limit: 25},
 	})
@@ -236,7 +238,7 @@ func TestSearchPeopleAggregatesLinkedIdentitiesAsOneCanonicalRow(t *testing.T) {
 	assertions := assert.New(t)
 	requirements := require.New(t)
 	b, _, alicePrimary, aliceAlias, bob, start := linkedPeopleFixture(t)
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 	ctx := t.Context()
 
 	searched, err := engine.SearchPeople(ctx, PersonSearchRequest{Query: "other.example", Page: PageSpec{Limit: 25}})
@@ -278,29 +280,29 @@ func TestSearchPeopleAggregatesLinkedIdentitiesAsOneCanonicalRow(t *testing.T) {
 }
 
 func TestPeopleMeetingCountsAcrossFilters(t *testing.T) {
-	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	firstSource := b.AddSourceWithType("first@example.test", "granola")
 	secondSource := b.AddSourceWithType("second@example.test", "zoom")
 	alice := b.AddParticipant("alice@example.test", "example.test", "Alice")
 	bob := b.AddParticipant("bob@example.test", "example.test", "Bob")
 	start := time.Date(2024, 1, 15, 10, 0, 0, 0, time.UTC)
 	deleted := start.Add(time.Hour)
-	first := b.AddMessage(MessageOpt{SourceID: firstSource, MessageType: "meeting_transcript", SentAt: start, DeletedFromSourceAt: &deleted})
-	second := b.AddMessage(MessageOpt{SourceID: secondSource, MessageType: "meeting_transcript", SentAt: start.Add(2 * time.Hour)})
+	first := b.AddMessage(parquettest.MessageOpt{SourceID: firstSource, MessageType: "meeting_transcript", SentAt: start, DeletedFromSourceAt: &deleted})
+	second := b.AddMessage(parquettest.MessageOpt{SourceID: secondSource, MessageType: "meeting_transcript", SentAt: start.Add(2 * time.Hour)})
 	b.AddTo(first, alice, "Alice")
 	b.AddTo(second, alice, "Alice")
 	b.AddTo(second, bob, "Bob")
-	firstAfter := b.AddMessage(MessageOpt{SourceID: firstSource, MessageType: "imessage", SentAt: start.Add(2 * time.Hour)})
+	firstAfter := b.AddMessage(parquettest.MessageOpt{SourceID: firstSource, MessageType: "imessage", SentAt: start.Add(2 * time.Hour)})
 	b.AddTo(firstAfter, alice, "Alice")
-	secondBefore := b.AddMessage(MessageOpt{SourceID: secondSource, MessageType: "imessage", SentAt: start.Add(-time.Hour)})
+	secondBefore := b.AddMessage(parquettest.MessageOpt{SourceID: secondSource, MessageType: "imessage", SentAt: start.Add(-time.Hour)})
 	b.AddTo(secondBefore, alice, "Alice")
 	secondDeletedAt := start.Add(4 * time.Hour)
-	secondDeleted := b.AddMessage(MessageOpt{SourceID: secondSource, MessageType: "imessage", SentAt: start.Add(3 * time.Hour), DeletedFromSourceAt: &secondDeletedAt})
+	secondDeleted := b.AddMessage(parquettest.MessageOpt{SourceID: secondSource, MessageType: "imessage", SentAt: start.Add(3 * time.Hour), DeletedFromSourceAt: &secondDeletedAt})
 	b.AddTo(secondDeleted, alice, "Alice")
-	calendar := b.AddMessage(MessageOpt{SourceID: firstSource, MessageType: "calendar_event", SentAt: start})
+	calendar := b.AddMessage(parquettest.MessageOpt{SourceID: firstSource, MessageType: "calendar_event", SentAt: start})
 	b.AddTo(calendar, alice, "Alice")
-	b.meetingGroups = fmt.Sprintf("(SELECT %d::BIGINT AS message_id, %d::BIGINT AS group_id UNION ALL SELECT %d, %d)", first, first, second, first)
-	engine := b.BuildEngine()
+	b.MeetingGroups = fmt.Sprintf("(SELECT %d::BIGINT AS message_id, %d::BIGINT AS group_id UNION ALL SELECT %d, %d)", first, first, second, first)
+	engine := BuildEngine(b)
 	detail, err := engine.GetPerson(t.Context(), alice, Context{}, nil)
 	require.NoError(t, err)
 	require.NotNil(t, detail)
@@ -393,14 +395,14 @@ func TestPeopleAndDomainsExcludeUnsentActivity(t *testing.T) {
 	b, source, alicePrimary, aliceAlias, _, start := linkedPeopleFixture(t)
 	owner := b.AddParticipant("archive@example.com", "example.com", "Archive Owner")
 	b.AddOwnerParticipant(source, owner)
-	draft := b.AddMessage(MessageOpt{SourceID: source, Subject: "Unsent", SentAt: start.Add(3 * time.Hour), IsFromMe: true})
+	draft := b.AddMessage(parquettest.MessageOpt{SourceID: source, Subject: "Unsent", SentAt: start.Add(3 * time.Hour), IsFromMe: true})
 	b.AddFrom(draft, owner, "Archive Owner")
 	b.AddTo(draft, alicePrimary, "Alice Example")
 	b.AddTo(draft, aliceAlias, "")
 	carol := b.AddParticipant("carol@draft.example", "draft.example", "Carol Example")
 	b.AddTo(draft, carol, "Carol Example")
-	b.unsentMessages = fmt.Sprintf("(SELECT %d::BIGINT AS message_id)", draft)
-	engine := b.BuildEngine()
+	b.UnsentMessages = fmt.Sprintf("(SELECT %d::BIGINT AS message_id)", draft)
+	engine := BuildEngine(b)
 	ctx := t.Context()
 	// A date filter takes the logical-entry path instead of the source rollup.
 	after := start.Add(-time.Minute)
@@ -437,7 +439,7 @@ func TestGetPersonDraftOnlyLinkedAlias(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
-	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	source := b.AddSourceWithType("owner@example.com", "gmail")
 	owner := b.AddParticipant("owner@example.com", "example.com", "Owner")
 	b.AddOwnerParticipant(source, owner)
@@ -446,12 +448,12 @@ func TestGetPersonDraftOnlyLinkedAlias(t *testing.T) {
 	b.AddParticipantIdentifier(primary, "email", "draft@example.org", "draft@example.org", true)
 	b.AddParticipantIdentifier(alias, "email", "alias@example.org", "alias@example.org", true)
 	b.LinkCluster(primary, alias)
-	draft := b.AddMessage(MessageOpt{SourceID: source, IsFromMe: true, SentAt: time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC)})
+	draft := b.AddMessage(parquettest.MessageOpt{SourceID: source, IsFromMe: true, SentAt: time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC)})
 	b.AddFrom(draft, owner, "Owner")
 	b.AddTo(draft, primary, "Draft recipient")
 	b.AddTo(draft, alias, "Draft alias")
-	b.unsentMessages = fmt.Sprintf("(SELECT %d::BIGINT AS message_id)", draft)
-	engine := b.BuildEngine()
+	b.UnsentMessages = fmt.Sprintf("(SELECT %d::BIGINT AS message_id)", draft)
+	engine := BuildEngine(b)
 
 	detail, err := engine.GetPerson(t.Context(), alias, Context{}, []int64{primary, alias})
 	require.NoError(err)
@@ -468,7 +470,7 @@ func TestGetPersonDoesNotJoinChatThroughUnsentRecipient(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
-	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	source := b.AddSourceWithType("owner@example.com", "synctech_sms")
 	owner := b.AddParticipant("owner@example.com", "example.com", "Owner")
 	b.AddOwnerParticipant(source, owner)
@@ -478,14 +480,14 @@ func TestGetPersonDoesNotJoinChatThroughUnsentRecipient(t *testing.T) {
 	b.AddConversationParticipant(710, owner)
 	b.AddConversationParticipant(710, member)
 	start := time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC)
-	sent := b.AddMessage(MessageOpt{SourceID: source, ConversationID: 710, ConversationType: "group_chat", MessageType: "mms", SentAt: start})
+	sent := b.AddMessage(parquettest.MessageOpt{SourceID: source, ConversationID: 710, ConversationType: "group_chat", MessageType: "mms", SentAt: start})
 	b.AddFrom(sent, member, "Member")
 	b.AddTo(sent, owner, "Owner")
-	draft := b.AddMessage(MessageOpt{SourceID: source, ConversationID: 710, ConversationType: "group_chat", MessageType: "mms", SentAt: start.Add(time.Hour), IsFromMe: true})
+	draft := b.AddMessage(parquettest.MessageOpt{SourceID: source, ConversationID: 710, ConversationType: "group_chat", MessageType: "mms", SentAt: start.Add(time.Hour), IsFromMe: true})
 	b.AddFrom(draft, owner, "Owner")
 	b.AddTo(draft, draftRecipient, "Draft recipient")
-	b.unsentMessages = fmt.Sprintf("(SELECT %d::BIGINT AS message_id)", draft)
-	engine := b.BuildEngine()
+	b.UnsentMessages = fmt.Sprintf("(SELECT %d::BIGINT AS message_id)", draft)
+	engine := BuildEngine(b)
 
 	detail, err := engine.GetPerson(t.Context(), draftRecipient, Context{}, nil)
 	require.NoError(err)
@@ -512,9 +514,9 @@ func TestGetPersonDoesNotJoinChatThroughUnsentRecipient(t *testing.T) {
 	assert.Zero(timeline.TotalCount)
 }
 
-func linkedPeopleFixture(t *testing.T) (*TestDataBuilder, int64, int64, int64, int64, time.Time) {
+func linkedPeopleFixture(t *testing.T) (*parquettest.Builder, int64, int64, int64, int64, time.Time) {
 	t.Helper()
-	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	source := b.AddSourceWithType("archive@example.com", "gmail")
 	alicePrimary := b.AddParticipant("alice@example.com", "example.com", "Alice Example")
 	aliceAlias := b.AddParticipant("alice@other.example", "other.example", "")
@@ -524,13 +526,13 @@ func linkedPeopleFixture(t *testing.T) (*TestDataBuilder, int64, int64, int64, i
 	b.LinkCluster(alicePrimary, aliceAlias)
 
 	start := time.Date(2026, 7, 10, 9, 0, 0, 0, time.UTC)
-	primaryMail := b.AddMessage(MessageOpt{SourceID: source, ConversationID: 401, Subject: "From primary", SentAt: start})
+	primaryMail := b.AddMessage(parquettest.MessageOpt{SourceID: source, ConversationID: 401, Subject: "From primary", SentAt: start})
 	b.AddFrom(primaryMail, alicePrimary, "Alice Example")
-	aliasMail := b.AddMessage(MessageOpt{SourceID: source, ConversationID: 402, Subject: "From alias", SentAt: start.Add(time.Hour)})
+	aliasMail := b.AddMessage(parquettest.MessageOpt{SourceID: source, ConversationID: 402, Subject: "From alias", SentAt: start.Add(time.Hour)})
 	b.AddFrom(aliasMail, aliceAlias, "")
 	b.AddAttachmentWithMIME(901, aliasMail, 100, "alias.pdf", "application/pdf")
 	// One entry addressed to BOTH members must count once for the cluster.
-	bothMail := b.AddMessage(MessageOpt{SourceID: source, ConversationID: 403, Subject: "To both", SentAt: start.Add(2 * time.Hour)})
+	bothMail := b.AddMessage(parquettest.MessageOpt{SourceID: source, ConversationID: 403, Subject: "To both", SentAt: start.Add(2 * time.Hour)})
 	b.AddFrom(bothMail, bob, "Bob Example")
 	b.AddTo(bothMail, alicePrimary, "Alice Example")
 	b.AddTo(bothMail, aliceAlias, "")
@@ -541,7 +543,7 @@ func testPersonMeetingCountsUseLiveMembershipWithRetainedCache(t *testing.T) {
 	for _, linkedAtBuild := range []bool{false, true} {
 		t.Run(fmt.Sprintf("linked_at_build=%v", linkedAtBuild), func(t *testing.T) {
 			assertions, requirements := assert.New(t), require.New(t)
-			b := NewTestDataBuilder(t).WithRelationshipIndex()
+			b := parquettest.NewBuilder(t).WithRelationshipIndex()
 			firstSource := b.AddSourceWithType("first@example.test", "granola")
 			secondSource := b.AddSourceWithType("second@example.test", "zoom")
 			primary := b.AddParticipant("primary@example.test", "example.test", "Primary")
@@ -550,20 +552,20 @@ func testPersonMeetingCountsUseLiveMembershipWithRetainedCache(t *testing.T) {
 				b.LinkCluster(primary, alias)
 			}
 			start := time.Date(2024, 1, 15, 10, 0, 0, 0, time.UTC)
-			first := b.AddMessage(MessageOpt{SourceID: firstSource, MessageType: "meeting_transcript", SentAt: start})
-			second := b.AddMessage(MessageOpt{SourceID: secondSource, MessageType: "meeting_transcript", SentAt: start.Add(2 * time.Hour)})
-			other := b.AddMessage(MessageOpt{SourceID: secondSource, MessageType: "meeting_transcript", SentAt: start.Add(3 * time.Hour)})
-			firstActivity := b.AddMessage(MessageOpt{SourceID: firstSource, MessageType: "imessage", SentAt: start.Add(30 * time.Minute)})
+			first := b.AddMessage(parquettest.MessageOpt{SourceID: firstSource, MessageType: "meeting_transcript", SentAt: start})
+			second := b.AddMessage(parquettest.MessageOpt{SourceID: secondSource, MessageType: "meeting_transcript", SentAt: start.Add(2 * time.Hour)})
+			other := b.AddMessage(parquettest.MessageOpt{SourceID: secondSource, MessageType: "meeting_transcript", SentAt: start.Add(3 * time.Hour)})
+			firstActivity := b.AddMessage(parquettest.MessageOpt{SourceID: firstSource, MessageType: "imessage", SentAt: start.Add(30 * time.Minute)})
 			deletedAt := start.Add(5 * time.Hour)
-			deletedActivity := b.AddMessage(MessageOpt{SourceID: secondSource, MessageType: "imessage", SentAt: start.Add(4 * time.Hour), DeletedFromSourceAt: &deletedAt})
+			deletedActivity := b.AddMessage(parquettest.MessageOpt{SourceID: secondSource, MessageType: "imessage", SentAt: start.Add(4 * time.Hour), DeletedFromSourceAt: &deletedAt})
 			b.AddTo(first, primary, "Primary")
 			b.AddTo(second, alias, "Alias")
 			b.AddTo(second, primary, "Primary")
 			b.AddTo(other, alias, "Alias")
 			b.AddTo(firstActivity, alias, "Alias")
 			b.AddTo(deletedActivity, alias, "Alias")
-			b.meetingGroups = fmt.Sprintf("(SELECT %d::BIGINT AS message_id, %d::BIGINT AS group_id UNION ALL SELECT %d, %d)", first, first, second, first)
-			engine := b.BuildEngine()
+			b.MeetingGroups = fmt.Sprintf("(SELECT %d::BIGINT AS message_id, %d::BIGINT AS group_id UNION ALL SELECT %d, %d)", first, first, second, first)
+			engine := BuildEngine(b)
 			members := []int64{primary, alias}
 			if linkedAtBuild {
 				members = nil // The cache still contains the link that was removed.
@@ -615,12 +617,12 @@ func testPersonMeetingCountsUseLiveMembershipWithRetainedCache(t *testing.T) {
 func TestGetPersonUsesLiveMembershipAfterUnlinkWithRetainedCache(t *testing.T) {
 	t.Parallel()
 	b, source, primary, alias, _, start := linkedPeopleFixture(t)
-	draft := b.AddMessage(MessageOpt{SourceID: source, Subject: "Unsent", SentAt: start.Add(3 * time.Hour)})
+	draft := b.AddMessage(parquettest.MessageOpt{SourceID: source, Subject: "Unsent", SentAt: start.Add(3 * time.Hour)})
 	b.AddFrom(draft, primary, "Alice Example")
 	b.AddTo(draft, alias, "")
 	b.AddAttachmentWithMIME(902, draft, 100, "draft.pdf", "application/pdf")
-	b.unsentMessages = fmt.Sprintf("(SELECT %d::BIGINT AS message_id)", draft)
-	engine := b.BuildEngine()
+	b.UnsentMessages = fmt.Sprintf("(SELECT %d::BIGINT AS message_id)", draft)
+	engine := BuildEngine(b)
 
 	linked, err := engine.GetPerson(t.Context(), alias, Context{}, []int64{primary, alias})
 	require.NoError(t, err)
@@ -664,14 +666,14 @@ func TestSearchPeopleShowsPartialIdentityLabelsHonestly(t *testing.T) {
 	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	source := b.AddSourceWithType("archive@example.com", "beeper")
 	person := b.AddParticipant("", "", "   ")
 	b.AddParticipantIdentifier(person, "matrix", "@user:example.invalid", "", true)
-	message := b.AddMessage(MessageOpt{SourceID: source, Subject: "Unlabeled activity", SentAt: time.Date(2026, 7, 11, 9, 0, 0, 0, time.UTC), MessageType: "matrix"})
+	message := b.AddMessage(parquettest.MessageOpt{SourceID: source, Subject: "Unlabeled activity", SentAt: time.Date(2026, 7, 11, 9, 0, 0, 0, time.UTC), MessageType: "matrix"})
 	b.AddFrom(message, person, "")
 
-	result, err := b.BuildEngine().SearchPeople(t.Context(), PersonSearchRequest{Page: PageSpec{Limit: 25}})
+	result, err := BuildEngine(b).SearchPeople(t.Context(), PersonSearchRequest{Page: PageSpec{Limit: 25}})
 	requirements.NoError(err)
 	requirements.Len(result.Rows, 1)
 	assertions.Equal("@user:example.invalid", result.Rows[0].DisplayLabel)
@@ -683,20 +685,20 @@ func TestSearchDomainsSpansSourcesAndModalitiesWithoutOrganizationClaims(t *test
 	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	emailSource := b.AddSourceWithType("archive-a@example.com", "gmail")
 	chatSource := b.AddSourceWithType("archive-b@example.com", "whatsapp")
 	first := b.AddParticipant("one@example.com", "example.com", "One")
 	second := b.AddParticipant("two@example.com", "example.com", "Two")
 	when := time.Date(2026, 7, 12, 9, 0, 0, 0, time.UTC)
-	mail := b.AddMessage(MessageOpt{SourceID: emailSource, ConversationID: 201, Subject: "Mail", SentAt: when})
+	mail := b.AddMessage(parquettest.MessageOpt{SourceID: emailSource, ConversationID: 201, Subject: "Mail", SentAt: when})
 	b.AddFrom(mail, first, "One")
-	chat := b.AddMessage(MessageOpt{SourceID: chatSource, ConversationID: 202, SentAt: when.Add(time.Hour), MessageType: "whatsapp", ConversationType: "group_chat"})
+	chat := b.AddMessage(parquettest.MessageOpt{SourceID: chatSource, ConversationID: 202, SentAt: when.Add(time.Hour), MessageType: "whatsapp", ConversationType: "group_chat"})
 	b.AddFrom(chat, second, "Two")
 	b.AddConversationParticipant(202, second)
 	b.AddAttachmentWithMIME(601, chat, 200, "photo.jpg", "image/jpeg")
 
-	result, err := b.BuildEngine().SearchDomains(t.Context(), DomainSearchRequest{
+	result, err := BuildEngine(b).SearchDomains(t.Context(), DomainSearchRequest{
 		Query: "EXAMPLE", Sort: SortSpec{Field: "activity_count", Direction: "desc"}, Page: PageSpec{Limit: 25},
 	})
 	requirements.NoError(err)
@@ -720,7 +722,7 @@ func TestSearchDomainsCountsLinkedAliasesAsOnePerson(t *testing.T) {
 	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	source := b.AddSourceWithType("archive@example.com", "gmail")
 	alice := b.AddParticipant("alice@example.com", "example.com", "Alice Example")
 	aliceAlias := b.AddParticipant("alice2@example.com", "example.com", "")
@@ -728,14 +730,14 @@ func TestSearchDomainsCountsLinkedAliasesAsOnePerson(t *testing.T) {
 	b.LinkCluster(alice, aliceAlias)
 
 	when := time.Date(2026, 7, 12, 9, 0, 0, 0, time.UTC)
-	toAlice := b.AddMessage(MessageOpt{SourceID: source, ConversationID: 601, Subject: "To alice", SentAt: when})
+	toAlice := b.AddMessage(parquettest.MessageOpt{SourceID: source, ConversationID: 601, Subject: "To alice", SentAt: when})
 	b.AddTo(toAlice, alice, "Alice Example")
-	toAlias := b.AddMessage(MessageOpt{SourceID: source, ConversationID: 602, Subject: "To alias", SentAt: when.Add(time.Hour)})
+	toAlias := b.AddMessage(parquettest.MessageOpt{SourceID: source, ConversationID: 602, Subject: "To alias", SentAt: when.Add(time.Hour)})
 	b.AddTo(toAlias, aliceAlias, "")
-	toBob := b.AddMessage(MessageOpt{SourceID: source, ConversationID: 603, Subject: "To bob", SentAt: when.Add(2 * time.Hour)})
+	toBob := b.AddMessage(parquettest.MessageOpt{SourceID: source, ConversationID: 603, Subject: "To bob", SentAt: when.Add(2 * time.Hour)})
 	b.AddTo(toBob, bob, "Bob Example")
 
-	result, err := b.BuildEngine().SearchDomains(t.Context(), DomainSearchRequest{Page: PageSpec{Limit: 25}})
+	result, err := BuildEngine(b).SearchDomains(t.Context(), DomainSearchRequest{Page: PageSpec{Limit: 25}})
 	requirements.NoError(err)
 	requirements.Len(result.Rows, 1)
 	assertions.Equal("example.com", result.Rows[0].Domain)
@@ -751,7 +753,7 @@ func TestSearchDomainsCountsClusterWithCanonicalOnAnotherDomain(t *testing.T) {
 	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	source := b.AddSourceWithType("archive@example.com", "gmail")
 	// Created first, so the work address is the smallest ID — the canonical.
 	aliceWork := b.AddParticipant("alice@work.example", "work.example", "Alice (Work)")
@@ -759,12 +761,12 @@ func TestSearchDomainsCountsClusterWithCanonicalOnAnotherDomain(t *testing.T) {
 	b.LinkCluster(aliceWork, alice)
 
 	when := time.Date(2026, 7, 12, 9, 0, 0, 0, time.UTC)
-	toAlice := b.AddMessage(MessageOpt{SourceID: source, ConversationID: 701, Subject: "To personal", SentAt: when})
+	toAlice := b.AddMessage(parquettest.MessageOpt{SourceID: source, ConversationID: 701, Subject: "To personal", SentAt: when})
 	b.AddTo(toAlice, alice, "Alice Example")
-	toWork := b.AddMessage(MessageOpt{SourceID: source, ConversationID: 702, Subject: "To work", SentAt: when.Add(time.Hour)})
+	toWork := b.AddMessage(parquettest.MessageOpt{SourceID: source, ConversationID: 702, Subject: "To work", SentAt: when.Add(time.Hour)})
 	b.AddTo(toWork, aliceWork, "Alice (Work)")
 
-	result, err := b.BuildEngine().SearchDomains(t.Context(), DomainSearchRequest{
+	result, err := BuildEngine(b).SearchDomains(t.Context(), DomainSearchRequest{
 		Sort: SortSpec{Field: "display_label", Direction: "asc"}, Page: PageSpec{Limit: 25},
 	})
 	requirements.NoError(err)
@@ -779,13 +781,13 @@ func TestGetPersonAndDomainAreExactAndBounded(t *testing.T) {
 	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	source := b.AddSource("archive@example.com")
 	person := b.AddParticipant("person@example.com", "example.com", "Person")
 	b.AddParticipantIdentifier(person, "email", "person@example.com", "Person <person@example.com>", true)
-	message := b.AddMessage(MessageOpt{SourceID: source, Subject: "One", SentAt: time.Date(2026, 7, 13, 9, 0, 0, 0, time.UTC)})
+	message := b.AddMessage(parquettest.MessageOpt{SourceID: source, Subject: "One", SentAt: time.Date(2026, 7, 13, 9, 0, 0, 0, time.UTC)})
 	b.AddFrom(message, person, "Person")
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 
 	personResult, err := engine.GetPerson(t.Context(), person, Context{}, nil)
 	requirements.NoError(err)
@@ -814,22 +816,22 @@ func TestPersonSummaryCountsMeetingTranscriptsWithoutLoadingMeetingRows(t *testi
 	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
-	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	source := b.AddSourceWithType("archive@example.test", "granola")
 	person := b.AddParticipant("alice@example.test", "example.test", "Alice Example")
 	when := time.Date(2026, 8, 20, 9, 0, 0, 0, time.UTC)
-	meeting := b.AddMessage(MessageOpt{
+	meeting := b.AddMessage(parquettest.MessageOpt{
 		SourceID: source, ConversationID: 701, Subject: "Weekly sync", SentAt: when,
 		MessageType: "meeting_transcript", ConversationType: "meeting",
 	})
 	b.AddFrom(meeting, person, "Alice Example")
-	chat := b.AddMessage(MessageOpt{
+	chat := b.AddMessage(parquettest.MessageOpt{
 		SourceID: source, ConversationID: 702, SentAt: when.Add(time.Hour),
 		MessageType: "whatsapp", ConversationType: "direct_chat",
 	})
 	b.AddFrom(chat, person, "Alice Example")
 	b.AddConversationParticipant(702, person)
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 
 	result, err := engine.GetPerson(t.Context(), person, Context{}, nil)
 	require.NoError(err)
@@ -842,7 +844,7 @@ func TestGetPersonWithClusterMemberIDsSpansIdentifiersAndMetricsAcrossCluster(t 
 	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	mailSource := b.AddSourceWithType("archive-a@example.com", "gmail")
 	chatSource := b.AddSourceWithType("archive-b@example.com", "whatsapp")
 	primary := b.AddParticipant("primary@example.com", "example.com", "Primary")
@@ -850,17 +852,17 @@ func TestGetPersonWithClusterMemberIDsSpansIdentifiersAndMetricsAcrossCluster(t 
 	b.AddParticipantIdentifier(primary, "email", "primary@example.com", "Primary <primary@example.com>", true)
 	b.AddParticipantIdentifier(secondary, "phone", "+15550100002", "+1 555 010 0002", true)
 	primaryAt := time.Date(2026, 7, 16, 9, 0, 0, 0, time.UTC)
-	message := b.AddMessage(MessageOpt{SourceID: mailSource, ConversationID: 301, Subject: "Cluster", SentAt: primaryAt})
+	message := b.AddMessage(parquettest.MessageOpt{SourceID: mailSource, ConversationID: 301, Subject: "Cluster", SentAt: primaryAt})
 	b.AddFrom(message, primary, "Primary")
 	// Activity and an attachment owned only by the linked alias, in a
 	// different source, before and after the primary's single message.
-	aliasEarlier := b.AddMessage(MessageOpt{SourceID: mailSource, ConversationID: 302, Subject: "Alias earlier", SentAt: primaryAt.Add(-time.Hour)})
+	aliasEarlier := b.AddMessage(parquettest.MessageOpt{SourceID: mailSource, ConversationID: 302, Subject: "Alias earlier", SentAt: primaryAt.Add(-time.Hour)})
 	b.AddFrom(aliasEarlier, secondary, "Secondary")
 	b.AddAttachmentWithMIME(801, aliasEarlier, 100, "alias.pdf", "application/pdf")
-	aliasLater := b.AddMessage(MessageOpt{SourceID: chatSource, ConversationID: 303, SentAt: primaryAt.Add(time.Hour), MessageType: "whatsapp", ConversationType: "direct_chat"})
+	aliasLater := b.AddMessage(parquettest.MessageOpt{SourceID: chatSource, ConversationID: 303, SentAt: primaryAt.Add(time.Hour), MessageType: "whatsapp", ConversationType: "direct_chat"})
 	b.AddFrom(aliasLater, secondary, "Secondary")
 	b.AddConversationParticipant(303, secondary)
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 
 	solo, err := engine.GetPerson(t.Context(), primary, Context{}, nil)
 	requirements.NoError(err)
@@ -913,7 +915,7 @@ func TestGetPersonClusterLabelPrefersNamedMember(t *testing.T) {
 	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	source := b.AddSource("archive@example.com")
 
 	primary := b.AddParticipant("old@example.com", "example.com", "")
@@ -925,10 +927,10 @@ func TestGetPersonClusterLabelPrefersNamedMember(t *testing.T) {
 
 	sentAt := time.Date(2026, 7, 16, 9, 0, 0, 0, time.UTC)
 	for _, senderID := range []int64{primary, namelessA, namedSecond} {
-		message := b.AddMessage(MessageOpt{SourceID: source, Subject: "Activity", SentAt: sentAt})
+		message := b.AddMessage(parquettest.MessageOpt{SourceID: source, Subject: "Activity", SentAt: sentAt})
 		b.AddFrom(message, senderID, "")
 	}
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 	ctx := t.Context()
 
 	clustered, err := engine.GetPerson(ctx, primary, Context{}, []int64{primary, alias})
@@ -963,18 +965,18 @@ func TestContextualPersonAndDomainSummariesUseTheExactCanonicalPopulation(t *tes
 	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	mail := b.AddSourceWithType("mail@example.com", "gmail")
 	chat := b.AddSourceWithType("chat@example.com", "matrix")
 	person := b.AddParticipant("person@example.com", "example.com", "Person")
 	firstAt := time.Date(2026, 7, 15, 9, 0, 0, 0, time.UTC)
-	mailMessage := b.AddMessage(MessageOpt{SourceID: mail, Subject: "Included", SentAt: firstAt})
-	chatMessage := b.AddMessage(MessageOpt{SourceID: chat, Subject: "Excluded", SentAt: firstAt.Add(time.Hour)})
+	mailMessage := b.AddMessage(parquettest.MessageOpt{SourceID: mail, Subject: "Included", SentAt: firstAt})
+	chatMessage := b.AddMessage(parquettest.MessageOpt{SourceID: chat, Subject: "Excluded", SentAt: firstAt.Add(time.Hour)})
 	b.AddFrom(mailMessage, person, "Person")
 	b.AddFrom(chatMessage, person, "Person")
 	b.AddAttachmentWithMIME(701, mailMessage, 100, "included.pdf", "application/pdf")
 	b.AddAttachmentWithMIME(702, chatMessage, 100, "excluded.pdf", "application/pdf")
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 	explore := ExploreRequest{Search: SearchSpec{
 		Mode: SearchFullText, Query: "Included", CandidateMessageIDs: []int64{mailMessage}, LexicalIndexRevision: "fts5:context",
 	}}
@@ -1009,7 +1011,7 @@ func TestGetPersonSummaryWithClusterMemberIDsCountsAliasOnlyActivity(t *testing.
 	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	mailSource := b.AddSourceWithType("archive-a@example.com", "gmail")
 	chatSource := b.AddSourceWithType("archive-b@example.com", "whatsapp")
 	alicePrimary := b.AddParticipant("alice@example.com", "example.com", "Alice Example")
@@ -1018,15 +1020,15 @@ func TestGetPersonSummaryWithClusterMemberIDsCountsAliasOnlyActivity(t *testing.
 	b.AddParticipantIdentifier(aliceAlias, "email", "alice@other.example", "alice@other.example", true)
 
 	start := time.Date(2026, 7, 10, 9, 0, 0, 0, time.UTC)
-	primaryChat := b.AddMessage(MessageOpt{SourceID: chatSource, ConversationID: 501, SentAt: start, MessageType: "whatsapp", ConversationType: "direct_chat"})
+	primaryChat := b.AddMessage(parquettest.MessageOpt{SourceID: chatSource, ConversationID: 501, SentAt: start, MessageType: "whatsapp", ConversationType: "direct_chat"})
 	b.AddFrom(primaryChat, alicePrimary, "Alice Example")
 	b.AddConversationParticipant(501, alicePrimary)
 	// The predicate (mail source only) matches activity owned ONLY by the
 	// linked alias, in a different source than the primary's chat message.
-	aliasMail := b.AddMessage(MessageOpt{SourceID: mailSource, ConversationID: 502, Subject: "From alias", SentAt: start.Add(time.Hour)})
+	aliasMail := b.AddMessage(parquettest.MessageOpt{SourceID: mailSource, ConversationID: 502, Subject: "From alias", SentAt: start.Add(time.Hour)})
 	b.AddFrom(aliasMail, aliceAlias, "")
 	b.AddAttachmentWithMIME(902, aliasMail, 100, "alias.pdf", "application/pdf")
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 	ctx := t.Context()
 	explore := ExploreRequest{Context: Context{SourceIDs: []int64{mailSource}}}
 
@@ -1055,7 +1057,7 @@ func TestGetPersonSummaryWithClusterMemberIDsCountsAliasOnlyActivity(t *testing.
 func TestPeopleAndDomainSearchRejectUnboundedOrUnknownSorts(t *testing.T) {
 	t.Parallel()
 	requirements := require.New(t)
-	engine := NewTestDataBuilder(t).BuildEngine()
+	engine := BuildEngine(parquettest.NewBuilder(t))
 	_, err := engine.SearchPeople(t.Context(), PersonSearchRequest{Page: PageSpec{Limit: 501}})
 	requirements.ErrorIs(err, ErrInvalidExploreRequest)
 	_, err = engine.SearchDomains(t.Context(), DomainSearchRequest{Sort: SortSpec{Field: "sql", Direction: "asc"}})
@@ -1066,15 +1068,15 @@ func TestSearchPeopleProjectsResolvedCanonicalSearchCandidates(t *testing.T) {
 	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	source := b.AddSource("archive@example.com")
 	first := b.AddParticipant("first@example.com", "example.com", "Shared Name")
 	second := b.AddParticipant("second@example.com", "example.com", "Shared Name")
-	firstMessage := b.AddMessage(MessageOpt{SourceID: source, Subject: "First", SentAt: time.Date(2026, 7, 14, 9, 0, 0, 0, time.UTC)})
-	secondMessage := b.AddMessage(MessageOpt{SourceID: source, Subject: "Second", SentAt: time.Date(2026, 7, 14, 10, 0, 0, 0, time.UTC)})
+	firstMessage := b.AddMessage(parquettest.MessageOpt{SourceID: source, Subject: "First", SentAt: time.Date(2026, 7, 14, 9, 0, 0, 0, time.UTC)})
+	secondMessage := b.AddMessage(parquettest.MessageOpt{SourceID: source, Subject: "Second", SentAt: time.Date(2026, 7, 14, 10, 0, 0, 0, time.UTC)})
 	b.AddFrom(firstMessage, first, "Shared Name")
 	b.AddFrom(secondMessage, second, "Shared Name")
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 	generation := int64(17)
 
 	for _, test := range []struct {
@@ -1110,16 +1112,16 @@ func TestSearchDomainsProjectsResolvedCanonicalSearchCandidates(t *testing.T) {
 	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	source := b.AddSource("archive@example.com")
 	first := b.AddParticipant("first@example.com", "example.com", "First")
 	second := b.AddParticipant("second@other.example", "other.example", "Second")
-	firstMessage := b.AddMessage(MessageOpt{SourceID: source, Subject: "First", SentAt: time.Date(2026, 7, 14, 9, 0, 0, 0, time.UTC)})
-	secondMessage := b.AddMessage(MessageOpt{SourceID: source, Subject: "Second", SentAt: time.Date(2026, 7, 14, 10, 0, 0, 0, time.UTC)})
+	firstMessage := b.AddMessage(parquettest.MessageOpt{SourceID: source, Subject: "First", SentAt: time.Date(2026, 7, 14, 9, 0, 0, 0, time.UTC)})
+	secondMessage := b.AddMessage(parquettest.MessageOpt{SourceID: source, Subject: "Second", SentAt: time.Date(2026, 7, 14, 10, 0, 0, 0, time.UTC)})
 	b.AddFrom(firstMessage, first, "First")
 	b.AddFrom(secondMessage, second, "Second")
 
-	result, err := b.BuildEngine().SearchDomains(t.Context(), DomainSearchRequest{
+	result, err := BuildEngine(b).SearchDomains(t.Context(), DomainSearchRequest{
 		Explore: ExploreRequest{Search: SearchSpec{Mode: SearchFullText, Query: "Second", CandidateMessageIDs: []int64{secondMessage}, LexicalIndexRevision: "fts5:domain"}},
 		Page:    PageSpec{Limit: 25},
 	})
@@ -1139,7 +1141,7 @@ func TestGetPersonSummarySecondaryParticipantFilterExpandsClusters(t *testing.T)
 	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	source := b.AddSource("archive@example.com")
 	subject := b.AddParticipant("subject@example.com", "example.com", "Subject")
 	canonical := b.AddParticipant("peer@example.com", "example.com", "Peer")
@@ -1147,15 +1149,15 @@ func TestGetPersonSummarySecondaryParticipantFilterExpandsClusters(t *testing.T)
 	b.LinkCluster(canonical, alias)
 
 	when := time.Date(2026, 7, 12, 9, 0, 0, 0, time.UTC)
-	withCanonical := b.AddMessage(MessageOpt{SourceID: source, ConversationID: 901, Subject: "With canonical", SentAt: when})
+	withCanonical := b.AddMessage(parquettest.MessageOpt{SourceID: source, ConversationID: 901, Subject: "With canonical", SentAt: when})
 	b.AddTo(withCanonical, subject, "Subject")
 	b.AddCc(withCanonical, canonical, "Peer")
 	for i := range 2 {
-		withAlias := b.AddMessage(MessageOpt{SourceID: source, ConversationID: int64(902 + i), Subject: "With alias", SentAt: when.Add(time.Duration(i+1) * time.Hour)})
+		withAlias := b.AddMessage(parquettest.MessageOpt{SourceID: source, ConversationID: int64(902 + i), Subject: "With alias", SentAt: when.Add(time.Duration(i+1) * time.Hour)})
 		b.AddTo(withAlias, subject, "Subject")
 		b.AddCc(withAlias, alias, "Peer (Work)")
 	}
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 	ctx := t.Context()
 
 	byCanonical, err := engine.GetPersonSummary(ctx, subject,
@@ -1183,17 +1185,17 @@ func TestGetDomainSummaryMatchesDomainListPersonCount(t *testing.T) {
 	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	source := b.AddSource("archive@example.com")
 	alice := b.AddParticipant("alice@example.com", "example.com", "Alice")
 	dave := b.AddParticipant("dave@roster.example", "roster.example", "Dave")
 	when := time.Date(2026, 7, 12, 9, 0, 0, 0, time.UTC)
-	mail := b.AddMessage(MessageOpt{SourceID: source, ConversationID: 971, Subject: "Mail", SentAt: when})
+	mail := b.AddMessage(parquettest.MessageOpt{SourceID: source, ConversationID: 971, Subject: "Mail", SentAt: when})
 	b.AddFrom(mail, alice, "Alice")
 	b.AddConversationParticipant(971, alice)
 	b.AddConversationParticipant(971, dave)
 
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 	ctx := t.Context()
 
 	list, err := engine.SearchDomains(ctx, DomainSearchRequest{
@@ -1221,7 +1223,7 @@ func TestGetDomainSummaryParticipantFilterExpandsClusters(t *testing.T) {
 	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	source := b.AddSource("archive@example.com")
 	onDomain := b.AddParticipant("target@target.example", "target.example", "Target")
 	canonical := b.AddParticipant("peer@example.com", "example.com", "Peer")
@@ -1229,15 +1231,15 @@ func TestGetDomainSummaryParticipantFilterExpandsClusters(t *testing.T) {
 	b.LinkCluster(canonical, alias)
 
 	when := time.Date(2026, 7, 12, 9, 0, 0, 0, time.UTC)
-	withCanonical := b.AddMessage(MessageOpt{SourceID: source, ConversationID: 951, Subject: "With canonical", SentAt: when})
+	withCanonical := b.AddMessage(parquettest.MessageOpt{SourceID: source, ConversationID: 951, Subject: "With canonical", SentAt: when})
 	b.AddTo(withCanonical, onDomain, "Target")
 	b.AddCc(withCanonical, canonical, "Peer")
 	for i := range 2 {
-		withAlias := b.AddMessage(MessageOpt{SourceID: source, ConversationID: int64(952 + i), Subject: "With alias", SentAt: when.Add(time.Duration(i+1) * time.Hour)})
+		withAlias := b.AddMessage(parquettest.MessageOpt{SourceID: source, ConversationID: int64(952 + i), Subject: "With alias", SentAt: when.Add(time.Duration(i+1) * time.Hour)})
 		b.AddTo(withAlias, onDomain, "Target")
 		b.AddCc(withAlias, alias, "Peer (Work)")
 	}
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 	ctx := t.Context()
 
 	byCanonical, err := engine.GetDomainSummary(ctx, "target.example",
@@ -1257,14 +1259,14 @@ func TestGetDomainSummaryParticipantFilterExpandsClusters(t *testing.T) {
 
 func TestSearchPeopleHonorsRequestedSortAndDefaultRelevance(t *testing.T) {
 	t.Parallel()
-	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	sourceID := b.AddSourceWithType("owner@example.test", "gmail")
 	ownerID := b.AddParticipant("owner@example.test", "example.test", "Owner")
 	hotID := b.AddParticipant("hot@example.test", "example.test", "Alex A Hot")
 	coldID := b.AddParticipant("cold@example.test", "example.test", "Alex Z Cold")
 	b.AddOwnerParticipant(sourceID, ownerID)
 	for index := range 4 {
-		messageID := b.AddMessage(MessageOpt{
+		messageID := b.AddMessage(parquettest.MessageOpt{
 			SourceID: sourceID, MessageType: "email", IsFromMe: true,
 			SentAt: time.Date(2026, time.January, 1+index, 12, 0, 0, 0, time.UTC),
 		})
@@ -1272,14 +1274,14 @@ func TestSearchPeopleHonorsRequestedSortAndDefaultRelevance(t *testing.T) {
 		b.AddTo(messageID, hotID, "Alex A Hot")
 	}
 	for range 5 {
-		newerColdMessage := b.AddMessage(MessageOpt{
+		newerColdMessage := b.AddMessage(parquettest.MessageOpt{
 			SourceID: sourceID, MessageType: "email", IsFromMe: true,
 			SentAt: time.Date(2026, time.February, 1, 12, 0, 0, 0, time.UTC),
 		})
 		b.AddFrom(newerColdMessage, ownerID, "Owner")
 		b.AddTo(newerColdMessage, coldID, "Alex Z Cold")
 	}
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 
 	for _, test := range []struct {
 		name    string
@@ -1320,7 +1322,7 @@ func TestGetPersonByAliasUsesCanonicalRelationshipTemperature(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
-	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	sourceID := b.AddSourceWithType("owner@example.test", "gmail")
 	ownerID := b.AddParticipant("owner@example.test", "example.test", "Owner")
 	canonicalID := b.AddParticipant("person@example.test", "example.test", "Person")
@@ -1328,14 +1330,14 @@ func TestGetPersonByAliasUsesCanonicalRelationshipTemperature(t *testing.T) {
 	b.LinkCluster(canonicalID, aliasID)
 	b.AddOwnerParticipant(sourceID, ownerID)
 	for index := range 3 {
-		messageID := b.AddMessage(MessageOpt{
+		messageID := b.AddMessage(parquettest.MessageOpt{
 			SourceID: sourceID, MessageType: "email", IsFromMe: true,
 			SentAt: time.Date(2026, time.January, 1+index, 12, 0, 0, 0, time.UTC),
 		})
 		b.AddFrom(messageID, ownerID, "Owner")
 		b.AddTo(messageID, aliasID, "Person Work")
 	}
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 	members := []int64{canonicalID, aliasID}
 
 	canonical, err := engine.GetPerson(t.Context(), canonicalID, Context{}, members)
@@ -1357,12 +1359,12 @@ func TestGetPersonByAliasUsesCanonicalRelationshipTemperature(t *testing.T) {
 }
 
 func TestObservedEmailInSearchAndDetail(t *testing.T) {
-	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	source := b.AddSourceWithType("archive@example.com", "gmail")
 	person := b.AddParticipant("Alice@example.com", "example.com", "Alice")
-	message := b.AddMessage(MessageOpt{SourceID: source})
+	message := b.AddMessage(parquettest.MessageOpt{SourceID: source})
 	b.AddFrom(message, person, "Alice")
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 	want := []PersonIdentifier{{Type: "email", Value: "alice@example.com", IsPrimary: true, Provenance: "participants", ParticipantID: person}}
 	response, err := engine.SearchPeople(t.Context(), PersonSearchRequest{Query: "alice@example.com", Page: PageSpec{Limit: 25}})
 	require.NoError(t, err)
@@ -1377,14 +1379,14 @@ func TestObservedEmailInSearchAndDetail(t *testing.T) {
 }
 
 func TestObservedEmailLinkedToChat(t *testing.T) {
-	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	source := b.AddSourceWithType("archive@example.com", "gmail")
 	email := b.AddParticipant("alice@example.com", "example.com", "Alice")
 	chat := b.AddPhoneParticipant("+12025550102", "Alice Chat")
 	b.AddParticipantIdentifier(chat, "whatsapp", "+12025550102", "Alice Chat", true)
 	b.LinkCluster(email, chat)
-	b.AddFrom(b.AddMessage(MessageOpt{SourceID: source}), email, "Alice")
-	engine := b.BuildEngine()
+	b.AddFrom(b.AddMessage(parquettest.MessageOpt{SourceID: source}), email, "Alice")
+	engine := BuildEngine(b)
 	want := []PersonIdentifier{
 		{Type: "email", Value: "alice@example.com", IsPrimary: true, Provenance: "participants", ParticipantID: email},
 		{Type: "phone", Value: "+12025550102", IsPrimary: true, Provenance: "participants", ParticipantID: chat},
@@ -1403,7 +1405,7 @@ func TestObservedEmailLinkedToChat(t *testing.T) {
 }
 
 func TestObservedAddressesDeduplicateWithinMember(t *testing.T) {
-	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	source := b.AddSourceWithType("archive@example.com", "gmail")
 	const formatted = "+44 (0)20 7946 0018"
 	email := b.AddParticipant("Alice@example.com", "example.com", "Alice")
@@ -1420,9 +1422,9 @@ func TestObservedAddressesDeduplicateWithinMember(t *testing.T) {
 	b.AddParticipantIdentifier(stored, "phone", "+12025550103", "", false)
 	b.AddParticipantIdentifier(alias, "imessage", "Alias@example.com", "", true)
 	b.LinkCluster(email, phone, other, legacy, stored, alias)
-	msg := b.AddMessage(MessageOpt{SourceID: source})
+	msg := b.AddMessage(parquettest.MessageOpt{SourceID: source})
 	b.AddFrom(msg, email, "Alice")
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 	want := []PersonIdentifier{
 		{Type: "email", Value: "alice@EXAMPLE.com", DisplayValue: "Alice mail", Provenance: "participant_identifiers", ParticipantID: email},
 		{Type: "whatsapp", Value: "alice@example.com", Provenance: "participant_identifiers", ParticipantID: email},

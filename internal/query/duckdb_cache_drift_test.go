@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/identityindex"
 	"go.kenn.io/msgvault/internal/query/cachepub"
+	"go.kenn.io/msgvault/internal/query/parquettest"
 	"go.kenn.io/msgvault/internal/query/parquetviews"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/testutil/dbtest"
@@ -37,23 +38,23 @@ func TestDuckDBEngine_CacheRebuiltUnderneath(t *testing.T) {
 	assert := assert.New(t)
 
 	// Pre-rebuild: current schema (message_type, sender_id, attachment_count present).
-	const newMessagesCols = messagesCols
+	const newMessagesCols = parquettest.MessagesCols
 	// Post-rebuild: old schema written by a stale cache builder (no new columns).
 	const oldMessagesCols = "id, source_id, source_message_id, conversation_id, subject, snippet, sent_at, size_estimate, has_attachments, deleted_from_source_at, year, month"
 
-	pb := newParquetBuilder(t).
-		addTable("messages", "messages/year=2024", "data.parquet", newMessagesCols, `
+	pb := parquettest.NewTableBuilder(t).
+		AddTable("messages", "messages/year=2024", "data.parquet", newMessagesCols, `
 			(1::BIGINT, 1::BIGINT, 'm1', 100::BIGINT, 'Hello SOFRA', 'snip', TIMESTAMP '2024-01-15 10:00:00', 1000::BIGINT, false, false, 0::INTEGER, NULL::TIMESTAMP, NULL::BIGINT, NULL::BIGINT, 'email', NULL::VARCHAR, false, 2024, 1)
 		`).
-		addTable("sources", "sources", "sources.parquet", sourcesCols, `(1::BIGINT, 'test@gmail.com', 'gmail')`).
-		addTable("participants", "participants", "participants.parquet", participantsCols, `(1::BIGINT, 'alice@test.com', 'test.com', 'Alice', '')`).
-		addTable("message_recipients", "message_recipients", "message_recipients.parquet", messageRecipientsColsWithEnvelope, `(1::BIGINT, 1::BIGINT, 'from', 'Alice', NULL::VARCHAR, NULL::VARCHAR, false)`).
-		addEmptyTable("labels", "labels", "labels.parquet", labelsCols, `(1::BIGINT, 'x')`).
-		addEmptyTable("message_labels", "message_labels", "message_labels.parquet", messageLabelsCols, `(1::BIGINT, 1::BIGINT)`).
-		addEmptyTable("attachments", "attachments", "attachments.parquet", attachmentsCols, `(1::BIGINT, 1::BIGINT, 100::BIGINT, 'x', '')`).
-		addTable("conversations", "conversations", "conversations.parquet", conversationsCols, `(100::BIGINT, 'thread100', '', 'email')`)
+		AddTable("sources", "sources", "sources.parquet", parquettest.SourcesCols, `(1::BIGINT, 'test@gmail.com', 'gmail')`).
+		AddTable("participants", "participants", "participants.parquet", parquettest.ParticipantsCols, `(1::BIGINT, 'alice@test.com', 'test.com', 'Alice', '')`).
+		AddTable("message_recipients", "message_recipients", "message_recipients.parquet", parquettest.MessageRecipientsColsWithEnvelope, `(1::BIGINT, 1::BIGINT, 'from', 'Alice', NULL::VARCHAR, NULL::VARCHAR, false)`).
+		AddEmptyTable("labels", "labels", "labels.parquet", parquettest.LabelsCols, `(1::BIGINT, 'x')`).
+		AddEmptyTable("message_labels", "message_labels", "message_labels.parquet", parquettest.MessageLabelsCols, `(1::BIGINT, 1::BIGINT)`).
+		AddEmptyTable("attachments", "attachments", "attachments.parquet", parquettest.AttachmentsCols, `(1::BIGINT, 1::BIGINT, 100::BIGINT, 'x', '')`).
+		AddTable("conversations", "conversations", "conversations.parquet", parquettest.ConversationsCols, `(100::BIGINT, 'thread100', '', 'email')`)
 
-	analyticsDir, cleanup := pb.build()
+	analyticsDir, cleanup := pb.Build()
 	t.Cleanup(cleanup)
 
 	engine, err := NewDuckDBEngine(t.Context(), analyticsDir, "", nil)
@@ -86,7 +87,7 @@ func TestDuckDBEngine_CacheRebuiltUnderneath(t *testing.T) {
 func TestDuckDBEngineRejectsInterruptedCache(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
-	analyticsDir, cleanup := buildStandardTestData(t).Build()
+	analyticsDir, cleanup := parquettest.Standard(t).Build()
 	t.Cleanup(cleanup)
 
 	engine, err := NewDuckDBEngine(t.Context(), analyticsDir, "", nil)
@@ -108,10 +109,10 @@ func TestDuckDBEngine_LiveSQLWhenCacheUnavailable(t *testing.T) {
 	t.Parallel()
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	b.AddSource("archive@example.com")
 	sender := b.AddParticipant("old@example.com", "example.com", "Old")
-	message := b.AddMessage(MessageOpt{Subject: "old message"})
+	message := b.AddMessage(parquettest.MessageOpt{Subject: "old message"})
 	b.AddFrom(message, sender, "Old")
 	analyticsDir, cleanup := b.Build()
 	t.Cleanup(cleanup)
@@ -311,19 +312,19 @@ func TestDuckDBEngine_SearchFastWithStatsRejectsMessageParquetDrift(t *testing.T
 	require := require.New(t)
 	assert := assert.New(t)
 
-	pb := newParquetBuilder(t).
-		addTable("messages", "messages/year=2024", "data.parquet", messagesCols, `
+	pb := parquettest.NewTableBuilder(t).
+		AddTable("messages", "messages/year=2024", "data.parquet", parquettest.MessagesCols, `
 			(1::BIGINT, 1::BIGINT, 'm1', 100::BIGINT, 'Hello SOFRA', 'snip', TIMESTAMP '2024-01-15 10:00:00', 1000::BIGINT, false, false, 0::INTEGER, NULL::TIMESTAMP, NULL::BIGINT, NULL::BIGINT, 'email', NULL::VARCHAR, false, 2024, 1)
 		`).
-		addTable("sources", "sources", "sources.parquet", sourcesCols, `(1::BIGINT, 'test@gmail.com', 'gmail')`).
-		addTable("participants", "participants", "participants.parquet", participantsCols, `(1::BIGINT, 'alice@test.com', 'test.com', 'Alice', '')`).
-		addTable("message_recipients", "message_recipients", "message_recipients.parquet", messageRecipientsColsWithEnvelope, `(1::BIGINT, 1::BIGINT, 'from', 'Alice', NULL::VARCHAR, NULL::VARCHAR, false)`).
-		addEmptyTable("labels", "labels", "labels.parquet", labelsCols, `(1::BIGINT, 'x')`).
-		addEmptyTable("message_labels", "message_labels", "message_labels.parquet", messageLabelsCols, `(1::BIGINT, 1::BIGINT)`).
-		addEmptyTable("attachments", "attachments", "attachments.parquet", attachmentsCols, `(1::BIGINT, 1::BIGINT, 100::BIGINT, 'x', '')`).
-		addTable("conversations", "conversations", "conversations.parquet", conversationsCols, `(100::BIGINT, 'thread100', '', 'email')`)
+		AddTable("sources", "sources", "sources.parquet", parquettest.SourcesCols, `(1::BIGINT, 'test@gmail.com', 'gmail')`).
+		AddTable("participants", "participants", "participants.parquet", parquettest.ParticipantsCols, `(1::BIGINT, 'alice@test.com', 'test.com', 'Alice', '')`).
+		AddTable("message_recipients", "message_recipients", "message_recipients.parquet", parquettest.MessageRecipientsColsWithEnvelope, `(1::BIGINT, 1::BIGINT, 'from', 'Alice', NULL::VARCHAR, NULL::VARCHAR, false)`).
+		AddEmptyTable("labels", "labels", "labels.parquet", parquettest.LabelsCols, `(1::BIGINT, 'x')`).
+		AddEmptyTable("message_labels", "message_labels", "message_labels.parquet", parquettest.MessageLabelsCols, `(1::BIGINT, 1::BIGINT)`).
+		AddEmptyTable("attachments", "attachments", "attachments.parquet", parquettest.AttachmentsCols, `(1::BIGINT, 1::BIGINT, 100::BIGINT, 'x', '')`).
+		AddTable("conversations", "conversations", "conversations.parquet", parquettest.ConversationsCols, `(100::BIGINT, 'thread100', '', 'email')`)
 
-	analyticsDir, cleanup := pb.build()
+	analyticsDir, cleanup := pb.Build()
 	t.Cleanup(cleanup)
 
 	engine, err := NewDuckDBEngine(t.Context(), analyticsDir, "", nil)
@@ -341,7 +342,7 @@ func TestDuckDBEngine_SearchFastWithStatsRejectsMessageParquetDrift(t *testing.T
 	require.Equal(int64(1), first.Stats.MessageCount)
 
 	msgPath := filepath.Join(analyticsDir, "messages", "year=2024", "data.parquet")
-	rewriteParquetForTest(t, msgPath, messagesCols, `
+	rewriteParquetForTest(t, msgPath, parquettest.MessagesCols, `
 		(1::BIGINT, 1::BIGINT, 'm1', 100::BIGINT, 'Hello SOFRA', 'snip', TIMESTAMP '2024-01-15 10:00:00', 1000::BIGINT, false, false, 0::INTEGER, NULL::TIMESTAMP, NULL::BIGINT, NULL::BIGINT, 'email', NULL::VARCHAR, false, 2024, 1),
 		(2::BIGINT, 1::BIGINT, 'm2', 101::BIGINT, 'Another SOFRA', 'snip', TIMESTAMP '2024-01-16 10:00:00', 2000::BIGINT, false, false, 0::INTEGER, NULL::TIMESTAMP, NULL::BIGINT, NULL::BIGINT, 'email', NULL::VARCHAR, false, 2024, 1)
 	`)
@@ -358,19 +359,19 @@ func TestDuckDBEngine_SearchFastWithStatsRejectsAttachmentParquetDrift(t *testin
 	require := require.New(t)
 	assert := assert.New(t)
 
-	pb := newParquetBuilder(t).
-		addTable("messages", "messages/year=2024", "data.parquet", messagesCols, `
+	pb := parquettest.NewTableBuilder(t).
+		AddTable("messages", "messages/year=2024", "data.parquet", parquettest.MessagesCols, `
 			(1::BIGINT, 1::BIGINT, 'm1', 100::BIGINT, 'Hello SOFRA', 'snip', TIMESTAMP '2024-01-15 10:00:00', 1000::BIGINT, false, false, 0::INTEGER, NULL::TIMESTAMP, NULL::BIGINT, NULL::BIGINT, 'email', NULL::VARCHAR, false, 2024, 1)
 		`).
-		addTable("sources", "sources", "sources.parquet", sourcesCols, `(1::BIGINT, 'test@gmail.com', 'gmail')`).
-		addTable("participants", "participants", "participants.parquet", participantsCols, `(1::BIGINT, 'alice@test.com', 'test.com', 'Alice', '')`).
-		addTable("message_recipients", "message_recipients", "message_recipients.parquet", messageRecipientsColsWithEnvelope, `(1::BIGINT, 1::BIGINT, 'from', 'Alice', NULL::VARCHAR, NULL::VARCHAR, false)`).
-		addEmptyTable("labels", "labels", "labels.parquet", labelsCols, `(1::BIGINT, 'x')`).
-		addEmptyTable("message_labels", "message_labels", "message_labels.parquet", messageLabelsCols, `(1::BIGINT, 1::BIGINT)`).
-		addEmptyTable("attachments", "attachments", "attachments.parquet", attachmentsCols, `(1::BIGINT, 1::BIGINT, 100::BIGINT, 'x', '')`).
-		addTable("conversations", "conversations", "conversations.parquet", conversationsCols, `(100::BIGINT, 'thread100', '', 'email')`)
+		AddTable("sources", "sources", "sources.parquet", parquettest.SourcesCols, `(1::BIGINT, 'test@gmail.com', 'gmail')`).
+		AddTable("participants", "participants", "participants.parquet", parquettest.ParticipantsCols, `(1::BIGINT, 'alice@test.com', 'test.com', 'Alice', '')`).
+		AddTable("message_recipients", "message_recipients", "message_recipients.parquet", parquettest.MessageRecipientsColsWithEnvelope, `(1::BIGINT, 1::BIGINT, 'from', 'Alice', NULL::VARCHAR, NULL::VARCHAR, false)`).
+		AddEmptyTable("labels", "labels", "labels.parquet", parquettest.LabelsCols, `(1::BIGINT, 'x')`).
+		AddEmptyTable("message_labels", "message_labels", "message_labels.parquet", parquettest.MessageLabelsCols, `(1::BIGINT, 1::BIGINT)`).
+		AddEmptyTable("attachments", "attachments", "attachments.parquet", parquettest.AttachmentsCols, `(1::BIGINT, 1::BIGINT, 100::BIGINT, 'x', '')`).
+		AddTable("conversations", "conversations", "conversations.parquet", parquettest.ConversationsCols, `(100::BIGINT, 'thread100', '', 'email')`)
 
-	analyticsDir, cleanup := pb.build()
+	analyticsDir, cleanup := pb.Build()
 	t.Cleanup(cleanup)
 
 	engine, err := NewDuckDBEngine(t.Context(), analyticsDir, "", nil)
@@ -388,7 +389,7 @@ func TestDuckDBEngine_SearchFastWithStatsRejectsAttachmentParquetDrift(t *testin
 	require.Equal(0, first.Messages[0].AttachmentCount)
 
 	attPath := filepath.Join(analyticsDir, "attachments", "attachments.parquet")
-	rewriteParquetForTest(t, attPath, attachmentsCols, `(1::BIGINT, 1::BIGINT, 123::BIGINT, 'file.pdf', 'application/pdf')`)
+	rewriteParquetForTest(t, attPath, parquettest.AttachmentsCols, `(1::BIGINT, 1::BIGINT, 123::BIGINT, 'file.pdf', 'application/pdf')`)
 
 	_, err = engine.SearchFastWithStats(ctx, q, "SOFRA", MessageFilter{}, ViewSenders, 10, 0)
 	require.ErrorIs(err, cachepub.ErrCacheUnavailable)
@@ -402,7 +403,7 @@ func TestDuckDBEngine_CacheFingerprintCoversRequiredParquetDirs(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	analyticsDir, cleanup := buildStandardTestData(t).Build()
+	analyticsDir, cleanup := parquettest.Standard(t).Build()
 	t.Cleanup(cleanup)
 
 	engine, err := NewDuckDBEngine(t.Context(), analyticsDir, "", nil)
@@ -448,16 +449,16 @@ func TestStableOptionalColumnsRetriesWhenFingerprintChanges(t *testing.T) {
 	assert.Equal("after", fp)
 }
 
-func bobExchangeFixture(t *testing.T) (*TestDataBuilder, int64) {
+func bobExchangeFixture(t *testing.T) (*parquettest.Builder, int64) {
 	t.Helper()
-	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	sourceID := b.AddSource("me@example.test")
 	me := b.AddParticipant("me@example.test", "example.test", "Me")
 	bob := b.AddParticipant("bob@example.com", "example.com", "Bob")
-	received := b.AddMessage(MessageOpt{Subject: "Hello from Bob", SentAt: time.Date(2024, 1, 15, 10, 0, 0, 0, time.UTC)})
+	received := b.AddMessage(parquettest.MessageOpt{Subject: "Hello from Bob", SentAt: time.Date(2024, 1, 15, 10, 0, 0, 0, time.UTC)})
 	b.AddFrom(received, bob, "Bob")
 	b.AddTo(received, me, "Me")
-	sent := b.AddMessage(MessageOpt{Subject: "Reply to Bob", SentAt: time.Date(2024, 1, 16, 10, 0, 0, 0, time.UTC), IsFromMe: true})
+	sent := b.AddMessage(parquettest.MessageOpt{Subject: "Reply to Bob", SentAt: time.Date(2024, 1, 16, 10, 0, 0, 0, time.UTC), IsFromMe: true})
 	b.AddFrom(sent, me, "Me")
 	b.AddTo(sent, bob, "Bob")
 	b.AddOwnerParticipant(sourceID, me)
@@ -535,12 +536,12 @@ func TestDuckDBEngine_ReloadsOwnerEventIDsAfterPublication(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	source := b.AddSource("owner@example.test")
 	owner := b.AddParticipant("owner@example.test", "example.test", "Owner")
 	person := b.AddParticipant("person@example.test", "example.test", "Person")
 	b.AddOwnerParticipant(source, owner)
-	event := b.AddMessage(MessageOpt{SourceID: source, MessageType: "calendar_event"})
+	event := b.AddMessage(parquettest.MessageOpt{SourceID: source, MessageType: "calendar_event"})
 	b.AddFrom(event, person, "Person")
 	b.AddTo(event, owner, "Owner")
 	root, cleanup := b.Build()
@@ -555,11 +556,11 @@ func TestDuckDBEngine_ReloadsOwnerEventIDsAfterPublication(t *testing.T) {
 	assert.Equal(event, *before.Rows[0].AnchorMessageID)
 
 	activity := firstRequiredParquetForTest(t, root, identityindex.DatasetActivity)
-	_, err = engine.db.ExecContext(t.Context(), "COPY (SELECT * REPLACE (false AS is_owner) FROM read_parquet('"+escapePath(activity)+"')) TO '"+escapePath(activity)+".tmp' (FORMAT PARQUET)")
+	_, err = engine.db.ExecContext(t.Context(), "COPY (SELECT * REPLACE (false AS is_owner) FROM read_parquet('"+parquettest.EscapePath(activity)+"')) TO '"+parquettest.EscapePath(activity)+".tmp' (FORMAT PARQUET)")
 	require.NoError(err)
 	require.NoError(os.Rename(activity+".tmp", activity))
 	owners := firstRequiredParquetForTest(t, root, parquetviews.DatasetOwnerParticipants)
-	_, err = engine.db.ExecContext(t.Context(), "COPY (SELECT * FROM read_parquet('"+escapePath(owners)+"') WHERE false) TO '"+escapePath(owners)+".tmp' (FORMAT PARQUET)")
+	_, err = engine.db.ExecContext(t.Context(), "COPY (SELECT * FROM read_parquet('"+parquettest.EscapePath(owners)+"') WHERE false) TO '"+parquettest.EscapePath(owners)+".tmp' (FORMAT PARQUET)")
 	require.NoError(err)
 	require.NoError(os.Rename(owners+".tmp", owners))
 	republishCacheStateForTest(t, root)
@@ -577,7 +578,7 @@ func TestDuckDBEngine_ReloadsUnsentIDsAfterPublicationAndRetriesFailedRefresh(t 
 			require := require.New(t)
 			assert := assert.New(t)
 			b, sent := bobExchangeFixture(t)
-			b.unsentMessages = fmt.Sprintf("(SELECT %d::BIGINT AS message_id)", sent)
+			b.UnsentMessages = fmt.Sprintf("(SELECT %d::BIGINT AS message_id)", sent)
 			root, cleanup := b.Build()
 			t.Cleanup(cleanup)
 			engine, err := NewDuckDBEngine(t.Context(), root, "", nil)
@@ -663,7 +664,7 @@ func TestDuckDBEngine_QueryPathMemoizesFullFingerprintWalks(t *testing.T) {
 	}
 	t.Cleanup(func() { cachepub.InspectDatasetFingerprint = original })
 
-	analyticsDir, cleanup := buildStandardTestData(t).Build()
+	analyticsDir, cleanup := parquettest.Standard(t).Build()
 	t.Cleanup(cleanup)
 
 	engine, err := NewDuckDBEngine(t.Context(), analyticsDir, "", nil)
@@ -725,7 +726,7 @@ func rewriteParquetForTest(t *testing.T, path, columns, values string) {
 	db, err := sql.Open("duckdb", "")
 	require.NoError(t, err, "open duckdb")
 	defer func() { _ = db.Close() }()
-	writeTableParquet(t, db, escapePath(path), columns, values, false)
+	parquettest.WriteTableParquet(t, db, parquettest.EscapePath(path), columns, values, false)
 }
 
 func firstRequiredParquetForTest(t *testing.T, analyticsDir, dir string) string {

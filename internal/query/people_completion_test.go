@@ -7,6 +7,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/msgvault/internal/query/parquettest"
 )
 
 func TestPeopleCompletionRanksExactPrefixSubstringAndTypedSources(t *testing.T) {
@@ -48,17 +50,17 @@ func TestPeopleCompletionPreservesCaseAcrossLinkedAliases(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			assert := assert.New(t)
 			require := require.New(t)
-			b := NewTestDataBuilder(t).WithRelationshipIndex()
+			b := parquettest.NewBuilder(t).WithRelationshipIndex()
 			source := b.AddSourceWithType("archive@example.test", "gmail")
 			primary := b.AddParticipant("primary@example.test", "example.test", test.primary)
 			alias := b.AddParticipant("alias@example.test", "example.test", test.alias)
 			b.LinkCluster(primary, alias)
-			message := b.AddMessage(MessageOpt{
+			message := b.AddMessage(parquettest.MessageOpt{
 				SourceID: source, SentAt: time.Date(2026, 8, 22, 9, 0, 0, 0, time.UTC),
 			})
 			b.AddFrom(message, primary, test.primary)
 			b.AddTo(message, alias, test.alias)
-			engine := b.BuildEngine()
+			engine := BuildEngine(b)
 
 			response, err := engine.CompletePeople(t.Context(), PeopleCompletionRequest{Query: "alice", Limit: 8})
 			require.NoError(err)
@@ -73,17 +75,17 @@ func TestPeopleCompletionPreservesCaseAcrossLinkedAliases(t *testing.T) {
 
 func TestPeopleCompletionMatchesPhoneDigitsAcrossLinkedAliases(t *testing.T) {
 	t.Parallel()
-	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	source := b.AddSourceWithType("archive@example.test", "sms")
 	primary := b.AddParticipant("alice@example.test", "example.test", "Alice Example")
 	alias := b.AddPhoneParticipant("+12025550123", "")
 	b.LinkCluster(primary, alias)
-	message := b.AddMessage(MessageOpt{
+	message := b.AddMessage(parquettest.MessageOpt{
 		SourceID: source, ConversationID: 200, Subject: "phone fixture",
 		SentAt: time.Date(2026, 8, 22, 10, 0, 0, 0, time.UTC), MessageType: "sms",
 	})
 	b.AddFrom(message, alias, "")
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 
 	response, err := engine.CompletePeople(t.Context(), PeopleCompletionRequest{
 		Query: "(202) 555-0123", Limit: 8,
@@ -99,16 +101,16 @@ func TestPeopleCompletionMatchesPhoneDigitsAcrossLinkedAliases(t *testing.T) {
 
 func TestPeopleCompletionMatchesAtPrefixedUsername(t *testing.T) {
 	t.Parallel()
-	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	source := b.AddSourceWithType("archive@example.test", "slack")
 	participantID := b.AddParticipant("alice@example.test", "example.test", "Alice")
 	b.AddParticipantIdentifier(participantID, "slack", "alice", "@alice", true)
 	when := time.Date(2026, 8, 22, 11, 0, 0, 0, time.UTC)
-	message := b.AddMessage(MessageOpt{
+	message := b.AddMessage(parquettest.MessageOpt{
 		SourceID: source, ConversationID: 201, Subject: "username fixture", SentAt: when,
 	})
 	b.AddFrom(message, participantID, "")
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 
 	response, err := engine.CompletePeople(t.Context(), PeopleCompletionRequest{
 		Query: "@alice", Limit: 8,
@@ -123,7 +125,7 @@ func TestPeopleCompletionMatchesAtPrefixedUsername(t *testing.T) {
 
 func TestPeopleCompletionValidatesQueryAndLimit(t *testing.T) {
 	t.Parallel()
-	engine := NewTestDataBuilder(t).BuildEngine()
+	engine := BuildEngine(parquettest.NewBuilder(t))
 
 	tests := []PeopleCompletionRequest{
 		{Query: "   ", Limit: 8},
@@ -141,27 +143,27 @@ func TestPeopleCompletionUsesTemperatureBeforeRecencyForEqualTextMatches(t *test
 	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
-	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	sourceID := b.AddSourceWithType("owner@example.test", "gmail")
 	ownerID := b.AddParticipant("owner@example.test", "example.test", "Owner")
 	hotID := b.AddParticipant("hot@example.test", "example.test", "Alex Hot")
 	coldID := b.AddParticipant("cold@example.test", "example.test", "Alex Cold")
 	b.AddOwnerParticipant(sourceID, ownerID)
 	for index := range 4 {
-		messageID := b.AddMessage(MessageOpt{
+		messageID := b.AddMessage(parquettest.MessageOpt{
 			SourceID: sourceID, MessageType: "email", IsFromMe: true,
 			SentAt: time.Date(2026, time.January, 1+index, 12, 0, 0, 0, time.UTC),
 		})
 		b.AddFrom(messageID, ownerID, "Owner")
 		b.AddTo(messageID, hotID, "Alex Hot")
 	}
-	newerColdMessage := b.AddMessage(MessageOpt{
+	newerColdMessage := b.AddMessage(parquettest.MessageOpt{
 		SourceID: sourceID, MessageType: "email", IsFromMe: true,
 		SentAt: time.Date(2026, time.February, 1, 12, 0, 0, 0, time.UTC),
 	})
 	b.AddFrom(newerColdMessage, ownerID, "Owner")
 	b.AddTo(newerColdMessage, coldID, "Alex Cold")
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 
 	response, err := engine.CompletePeople(t.Context(), PeopleCompletionRequest{
 		Query: "alex", Limit: 8,

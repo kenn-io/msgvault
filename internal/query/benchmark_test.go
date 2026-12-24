@@ -13,6 +13,7 @@ import (
 	"go.kenn.io/msgvault/internal/duckdbutil"
 	"go.kenn.io/msgvault/internal/identityindex"
 	"go.kenn.io/msgvault/internal/query/cachepub"
+	"go.kenn.io/msgvault/internal/query/parquettest"
 	"go.kenn.io/msgvault/internal/query/parquetviews"
 	"go.kenn.io/msgvault/internal/search"
 )
@@ -256,7 +257,7 @@ func buildBenchData(tb testing.TB) *DuckDBEngine {
 	for _, t := range tables {
 		dir := filepath.Join(tmpDir, t.subdir)
 		requirements.NoError(os.MkdirAll(dir, 0o755), "mkdir %s", dir)
-		path := escapePath(filepath.Join(dir, t.file))
+		path := parquettest.EscapePath(filepath.Join(dir, t.file))
 		q := fmt.Sprintf("COPY (%s) TO '%s' (FORMAT PARQUET)", t.query, path)
 		_, err = db.ExecContext(tb.Context(), q)
 		requirements.NoError(err, "write parquet %s", t.file)
@@ -265,7 +266,7 @@ func buildBenchData(tb testing.TB) *DuckDBEngine {
 	// Messages are hive-partitioned by year.
 	msgDir := filepath.Join(tmpDir, "messages")
 	requirements.NoError(os.MkdirAll(msgDir, 0o755), "mkdir messages")
-	msgPath := escapePath(msgDir)
+	msgPath := parquettest.EscapePath(msgDir)
 	msgCopy := fmt.Sprintf(`
 		COPY (
 			SELECT id, source_id, source_message_id, conversation_id,

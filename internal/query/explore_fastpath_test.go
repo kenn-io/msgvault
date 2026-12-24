@@ -10,6 +10,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/msgvault/internal/query/parquettest"
 )
 
 // buildFastPathEquivalenceEngine assembles an archive exercising every shape
@@ -22,7 +24,7 @@ import (
 // messages.
 func buildFastPathEquivalenceEngine(t *testing.T) (*DuckDBEngine, fastPathFixtureIDs) {
 	t.Helper()
-	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	gmail := b.AddSource("owner@example.com")
 	chats := b.AddSourceWithType("+15550001111", "imessage")
 
@@ -36,40 +38,40 @@ func buildFastPathEquivalenceEngine(t *testing.T) (*DuckDBEngine, fastPathFixtur
 
 	base := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
 
-	email1 := b.AddMessage(MessageOpt{Subject: "Quarterly report", SentAt: base, SizeEstimate: 100, SourceID: gmail, SenderID: &alice})
+	email1 := b.AddMessage(parquettest.MessageOpt{Subject: "Quarterly report", SentAt: base, SizeEstimate: 100, SourceID: gmail, SenderID: &alice})
 	b.AddFrom(email1, alice, "Alice Adams")
 	b.AddTo(email1, owner, "")
 	b.AddAttachmentWithMIME(1, email1, 2048, "report.pdf", "application/pdf")
 	b.AddAttachmentWithMIME(2, email1, 512, "notes.txt", "text/plain")
 
-	email2 := b.AddMessage(MessageOpt{Snippet: "hello there", SentAt: base.Add(time.Hour), SourceID: gmail, SenderID: &bob})
+	email2 := b.AddMessage(parquettest.MessageOpt{Snippet: "hello there", SentAt: base.Add(time.Hour), SourceID: gmail, SenderID: &bob})
 	b.AddFrom(email2, bob, "")
 	b.AddTo(email2, owner, "")
 	b.AddCc(email2, alice, "")
 
 	deletedAt := base.Add(30 * time.Minute)
-	emailDeleted := b.AddMessage(MessageOpt{
+	emailDeleted := b.AddMessage(parquettest.MessageOpt{
 		Subject: "Old thread", SentAt: base.Add(2 * time.Hour), SourceID: gmail, DeletedFromSourceAt: &deletedAt,
 	})
 	b.AddFrom(emailDeleted, alice, "")
 	b.AddAttachmentWithMIME(3, emailDeleted, 9000, "archive.zip", "application/zip")
 
-	b.AddMessage(MessageOpt{Subject: "Orphan draft", SentAt: base.Add(3 * time.Hour), SourceID: gmail})
+	b.AddMessage(parquettest.MessageOpt{Subject: "Orphan draft", SentAt: base.Add(3 * time.Hour), SourceID: gmail})
 
-	event := b.AddMessage(MessageOpt{
+	event := b.AddMessage(parquettest.MessageOpt{
 		Subject: "Standup", MessageType: messageTypeCalendar, SentAt: base.Add(4 * time.Hour), SourceID: gmail,
 	})
 	b.AddFrom(event, alice, "")
-	b.AddMessage(MessageOpt{
+	b.AddMessage(parquettest.MessageOpt{
 		Subject: "Weekly sync", MessageType: "meeting_transcript", SentAt: base.Add(5 * time.Hour), SourceID: gmail,
 	})
 
 	const directConv = int64(900)
-	chat1 := b.AddMessage(MessageOpt{
+	chat1 := b.AddMessage(parquettest.MessageOpt{
 		Snippet: "yo", MessageType: messageTypeIMessage, ConversationType: "direct_chat",
 		ConversationID: directConv, SourceID: chats, SenderID: &carol, SentAt: base.Add(10 * time.Minute),
 	})
-	chat2 := b.AddMessage(MessageOpt{
+	chat2 := b.AddMessage(parquettest.MessageOpt{
 		Snippet: "hey!", MessageType: messageTypeIMessage, ConversationType: "direct_chat",
 		ConversationID: directConv, SourceID: chats, SenderID: &ownerAlias, IsFromMe: true,
 		SentAt: base.Add(20 * time.Minute),
@@ -79,12 +81,12 @@ func buildFastPathEquivalenceEngine(t *testing.T) (*DuckDBEngine, fastPathFixtur
 	b.AddConversationParticipant(directConv, ownerAlias)
 
 	const groupConv = int64(901)
-	group1 := b.AddMessage(MessageOpt{
+	group1 := b.AddMessage(parquettest.MessageOpt{
 		Snippet: "dinner?", MessageType: messageTypeIMessage, ConversationType: "group_chat",
 		ConversationID: groupConv, ConversationTitle: "Family", SourceID: chats,
 		SenderID: &carol, SentAt: base.Add(6 * time.Hour),
 	})
-	b.AddMessage(MessageOpt{
+	b.AddMessage(parquettest.MessageOpt{
 		Snippet: "sure", MessageType: messageTypeIMessage, ConversationType: "group_chat",
 		ConversationID: groupConv, SourceID: chats, SenderID: &ownerAlias, IsFromMe: true,
 		SentAt: base.Add(6*time.Hour + time.Minute),
@@ -93,7 +95,7 @@ func buildFastPathEquivalenceEngine(t *testing.T) (*DuckDBEngine, fastPathFixtur
 	b.AddConversationParticipant(groupConv, ownerAlias)
 	b.AddConversationParticipant(groupConv, alice)
 
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 	return engine, fastPathFixtureIDs{
 		gmailSource: gmail, chatSource: chats, alice: alice,
 		email1: email1, email2: email2, chat1: chat1, chat2: chat2, group1: group1,
@@ -392,18 +394,18 @@ func TestSearchFilesFastPathMatchesLegacy(t *testing.T) {
 func TestExploreFastPathBoundsParticipantEnrichment(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	source := b.AddSource("owner@example.com")
 	person := b.AddParticipant("person@example.com", "example.com", "Person")
 	other := b.AddParticipant("other@example.org", "example.org", "Other")
 	at := time.Date(2026, 10, 15, 12, 0, 0, 0, time.UTC)
 	for i := range 3 {
-		b.AddMessage(MessageOpt{SourceID: source, SenderID: &person, SentAt: at.Add(time.Duration(i) * time.Minute)})
+		b.AddMessage(parquettest.MessageOpt{SourceID: source, SenderID: &person, SentAt: at.Add(time.Duration(i) * time.Minute)})
 	}
 	for range 32 {
-		b.AddMessage(MessageOpt{SourceID: source, SenderID: &other, SentAt: at.Add(3 * time.Minute)})
+		b.AddMessage(parquettest.MessageOpt{SourceID: source, SenderID: &other, SentAt: at.Add(3 * time.Minute)})
 	}
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 	request := ExploreRequest{Context: Context{ParticipantIDs: []int64{person}}, Page: PageSpec{Limit: 1}}
 	profile, err := profileDomainPopulation(t, engine, request)
 	require.NoError(err)
@@ -425,13 +427,13 @@ func TestExploreFastPathBoundsParticipantEnrichment(t *testing.T) {
 // A participant filter matches the participant as sender, as recipient, and
 // as a conversation roster member, and nothing else.
 func TestExploreRelayedSenderDomain(t *testing.T) {
-	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	b.AddSource("owner@example.test")
 	author := b.AddParticipant("alice@work.test", "work.test", "Alice")
-	id := b.AddMessage(MessageOpt{Subject: "Relay", SenderID: &author})
+	id := b.AddMessage(parquettest.MessageOpt{Subject: "Relay", SenderID: &author})
 	b.AddRecipientWithEnvelope(id, author, "from", "Alice", "notifications@github.com")
-	b.recipients[len(b.recipients)-1].IsRelayed = true
-	engine := b.BuildEngine()
+	b.Recipients[len(b.Recipients)-1].IsRelayed = true
+	engine := BuildEngine(b)
 	for _, tc := range []struct {
 		domain string
 		want   int64

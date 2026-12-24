@@ -5,19 +5,20 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/query/parquettest"
 	"go.kenn.io/msgvault/internal/search"
 )
 
 func TestDuckDBSearchFastPipeOR(t *testing.T) {
 	t.Parallel()
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	b.AddSource("test@example.com")
-	first := b.AddMessage(MessageOpt{Subject: "alpha beta"})
-	second := b.AddMessage(MessageOpt{Subject: "gamma"})
-	b.AddMessage(MessageOpt{Subject: "alpha only"})
+	first := b.AddMessage(parquettest.MessageOpt{Subject: "alpha beta"})
+	second := b.AddMessage(parquettest.MessageOpt{Subject: "gamma"})
+	b.AddMessage(parquettest.MessageOpt{Subject: "alpha only"})
 	other := b.AddSource("other@example.com")
-	b.AddMessage(MessageOpt{Subject: "gamma", SourceID: other})
-	engine := b.BuildEngine()
+	b.AddMessage(parquettest.MessageOpt{Subject: "gamma", SourceID: other})
+	engine := BuildEngine(b)
 	q := search.ParseOR("alpha beta | gamma")
 	filter := MessageFilter{SourceIDs: []int64{1}, HideDeletedFromSource: true}
 	rows, err := engine.SearchFast(t.Context(), q, filter, 50, 0)
@@ -32,14 +33,14 @@ func TestDuckDBSearchFast_RecipientMetadata(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	b.AddSource("test@example.com")
 	senderID := b.AddParticipant("sender@example.com", "example.com", "Sender")
 	recipientID := b.AddParticipant("recipientneedle@example.com", "example.com", "Recipient Needle")
-	messageID := b.AddMessage(MessageOpt{Subject: "ordinary subject", Snippet: "ordinary preview"})
+	messageID := b.AddMessage(parquettest.MessageOpt{Subject: "ordinary subject", Snippet: "ordinary preview"})
 	b.AddFrom(messageID, senderID, "Sender")
 	b.AddTo(messageID, recipientID, "Recipient Needle")
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 
 	q := &search.Query{TextTerms: []string{"recipientneedle"}}
 	messages, err := engine.SearchFast(t.Context(), q, MessageFilter{}, 50, 0)
@@ -56,14 +57,14 @@ func TestDuckDBSearchFast_AllFromParticipantsMetadata(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	b.AddSource("test@example.com")
 	primaryFromID := b.AddParticipant("primary@example.com", "example.com", "Primary Sender")
 	secondaryFromID := b.AddParticipant("secondaryneedle@example.com", "example.com", "Secondary Needle")
-	messageID := b.AddMessage(MessageOpt{Subject: "ordinary subject", Snippet: "ordinary preview"})
+	messageID := b.AddMessage(parquettest.MessageOpt{Subject: "ordinary subject", Snippet: "ordinary preview"})
 	b.AddFrom(messageID, primaryFromID, "Primary Sender")
 	b.AddFrom(messageID, secondaryFromID, "Secondary Needle")
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 
 	q := &search.Query{TextTerms: []string{"secondaryneedle"}}
 	messages, err := engine.SearchFast(t.Context(), q, MessageFilter{}, 50, 0)
@@ -78,18 +79,18 @@ func TestDuckDBSearchFast_AllFromParticipantsMetadata(t *testing.T) {
 
 func TestDuckDBSearchFast_DomainFilterTreatsWildcardsLiterally(t *testing.T) {
 	t.Parallel()
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	b.AddSource("test@example.com")
 	wantedSenderID := b.AddParticipant("sender@team_ops.example", "team_ops.example", "Wanted Sender")
 	otherSenderID := b.AddParticipant("sender@teamXops.example", "teamXops.example", "Other Sender")
-	wantedMessageID := b.AddMessage(MessageOpt{Subject: "domain filter needle"})
-	otherMessageID := b.AddMessage(MessageOpt{Subject: "domain filter needle"})
-	secondaryMatchMessageID := b.AddMessage(MessageOpt{Subject: "domain filter needle"})
+	wantedMessageID := b.AddMessage(parquettest.MessageOpt{Subject: "domain filter needle"})
+	otherMessageID := b.AddMessage(parquettest.MessageOpt{Subject: "domain filter needle"})
+	secondaryMatchMessageID := b.AddMessage(parquettest.MessageOpt{Subject: "domain filter needle"})
 	b.AddFrom(wantedMessageID, wantedSenderID, "Wanted Sender")
 	b.AddFrom(otherMessageID, otherSenderID, "Other Sender")
 	b.AddFrom(secondaryMatchMessageID, otherSenderID, "Other Sender")
 	b.AddFrom(secondaryMatchMessageID, wantedSenderID, "Wanted Sender")
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 
 	messages, err := engine.SearchFast(t.Context(), search.Parse("domain filter needle"), MessageFilter{
 		Domain: "team_ops.example",
@@ -136,7 +137,7 @@ func TestDuckDBSearchFast_UnscopedIncludesCachedMessageTypes(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	b.AddSource("test@example.com")
 
 	messageTypes := []string{
@@ -151,20 +152,20 @@ func TestDuckDBSearchFast_UnscopedIncludesCachedMessageTypes(t *testing.T) {
 	var wantSize int64
 	for i, messageType := range messageTypes {
 		size := int64((i + 1) * 100)
-		wantIDs = append(wantIDs, b.AddMessage(MessageOpt{
+		wantIDs = append(wantIDs, b.AddMessage(parquettest.MessageOpt{
 			Subject:      "cachewide needle " + messageType,
 			MessageType:  messageType,
 			SizeEstimate: size,
 		}))
 		wantSize += size
 	}
-	b.AddMessage(MessageOpt{
+	b.AddMessage(parquettest.MessageOpt{
 		Subject:      "unrelated email",
 		MessageType:  messageTypeEmail,
 		SizeEstimate: 9999,
 	})
 	b.SetEmptyAttachments()
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 	ctx := t.Context()
 
 	q := search.Parse("cachewide needle")

@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/query/cachepub"
+	"go.kenn.io/msgvault/internal/query/parquettest"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/testutil/dbtest"
 )
@@ -18,10 +19,10 @@ func TestDuckDBTextSnapshotRevisionUsesCommittedCacheMarker(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	sourceID := b.AddSourceWithType("owner@chat.test", "imessage")
 	participantID := b.AddPhoneParticipant("+15550000011", "Alice")
-	messageID := b.AddMessage(MessageOpt{MessageType: "imessage", SourceID: sourceID, SenderID: &participantID})
+	messageID := b.AddMessage(parquettest.MessageOpt{MessageType: "imessage", SourceID: sourceID, SenderID: &participantID})
 	b.AddFrom(messageID, participantID, "Alice")
 
 	analyticsDir, cleanup := b.Build()
@@ -63,10 +64,10 @@ func TestDuckDBTextSnapshotRevisionTracksHybridSQLiteTimeline(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	sourceID := b.AddSourceWithType("owner@chat.test", "whatsapp")
 	participantID := b.AddPhoneParticipant("+15550000011", "Alice")
-	b.AddMessage(MessageOpt{
+	b.AddMessage(parquettest.MessageOpt{
 		MessageType:    "whatsapp",
 		SourceID:       sourceID,
 		SenderID:       &participantID,
@@ -118,11 +119,11 @@ func TestDuckDBTextSnapshotRevisionTracksHybridSQLiteTimeline(t *testing.T) {
 
 func TestDuckDBListConversationMessagesUsesIDTiebreakerForEqualTimestamps(t *testing.T) {
 	t.Parallel()
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	sourceID := b.AddSourceWithType("owner@chat.test", "whatsapp")
 	participantID := b.AddPhoneParticipant("+15550000011", "Alice")
 	for range 3 {
-		messageID := b.AddMessage(MessageOpt{
+		messageID := b.AddMessage(parquettest.MessageOpt{
 			MessageType:    "whatsapp",
 			SourceID:       sourceID,
 			SenderID:       &participantID,
@@ -131,7 +132,7 @@ func TestDuckDBListConversationMessagesUsesIDTiebreakerForEqualTimestamps(t *tes
 		})
 		b.AddFrom(messageID, participantID, "Alice")
 	}
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 
 	for _, tc := range []struct {
 		name      string
@@ -164,7 +165,7 @@ func TestDuckDBListConversationMessagesUsesIDTiebreakerForEqualTimestamps(t *tes
 // includes an email message that must be excluded from text aggregates.
 func buildTextContactsEngine(t *testing.T) *DuckDBEngine {
 	t.Helper()
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 
 	smsSrc := b.AddSourceWithType("me@imessage.local", "imessage")
 	emailSrc := b.AddSourceWithType("me@gmail.com", "gmail")
@@ -174,21 +175,21 @@ func buildTextContactsEngine(t *testing.T) *DuckDBEngine {
 	emailSender := b.AddParticipant("carol@example.com", "example.com", "Carol")
 
 	// Two iMessages from Alice, sender on messages.sender_id (direct shape).
-	m1 := b.AddMessage(MessageOpt{MessageType: "imessage", SourceID: smsSrc, SenderID: &alice})
-	m2 := b.AddMessage(MessageOpt{MessageType: "imessage", SourceID: smsSrc, SenderID: &alice})
+	m1 := b.AddMessage(parquettest.MessageOpt{MessageType: "imessage", SourceID: smsSrc, SenderID: &alice})
+	m2 := b.AddMessage(parquettest.MessageOpt{MessageType: "imessage", SourceID: smsSrc, SenderID: &alice})
 	b.AddFrom(m1, alice, "Alice")
 	b.AddFrom(m2, alice, "Alice")
 
 	// One SMS from Bob, sender recorded ONLY via the 'from' recipient row
 	// (no messages.sender_id) — exercises the COALESCE fallback.
-	m3 := b.AddMessage(MessageOpt{MessageType: "sms", SourceID: smsSrc})
+	m3 := b.AddMessage(parquettest.MessageOpt{MessageType: "sms", SourceID: smsSrc})
 	b.AddFrom(m3, bob, "Bob")
 
 	// One email — must NOT appear in the text contacts aggregate.
-	m4 := b.AddMessage(MessageOpt{MessageType: "email", SourceID: emailSrc, SenderID: &emailSender})
+	m4 := b.AddMessage(parquettest.MessageOpt{MessageType: "email", SourceID: emailSrc, SenderID: &emailSender})
 	b.AddFrom(m4, emailSender, "Carol")
 
-	return b.BuildEngine()
+	return BuildEngine(b)
 }
 
 // TestDuckDBTextAggregate_Contacts guards the DuckDB text Contacts aggregate.
@@ -257,7 +258,7 @@ func TestDuckDBListConversationsParticipantMembership(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	sourceID := b.AddSourceWithType("owner@chat.test", "imessage")
 	otherSourceID := b.AddSourceWithType("owner@other.test", "imessage")
 
@@ -276,34 +277,34 @@ func TestDuckDBListConversationsParticipantMembership(t *testing.T) {
 		unrelatedFallbackConversation = int64(707)
 	)
 
-	b.AddMessage(MessageOpt{SourceID: sourceID, ConversationID: receivedConversationID, MessageType: "imessage", SenderID: &aliceID})
+	b.AddMessage(parquettest.MessageOpt{SourceID: sourceID, ConversationID: receivedConversationID, MessageType: "imessage", SenderID: &aliceID})
 	b.AddConversationParticipant(receivedConversationID, aliceID)
 
-	b.AddMessage(MessageOpt{SourceID: sourceID, ConversationID: ownerConversationID, MessageType: "imessage", SenderID: &aliceAliasID})
-	b.AddMessage(MessageOpt{SourceID: sourceID, ConversationID: ownerConversationID, MessageType: "imessage", SenderID: &ownerID})
+	b.AddMessage(parquettest.MessageOpt{SourceID: sourceID, ConversationID: ownerConversationID, MessageType: "imessage", SenderID: &aliceAliasID})
+	b.AddMessage(parquettest.MessageOpt{SourceID: sourceID, ConversationID: ownerConversationID, MessageType: "imessage", SenderID: &ownerID})
 	b.AddConversationParticipant(ownerConversationID, aliceAliasID)
 	b.AddConversationParticipant(ownerConversationID, ownerID)
 
-	b.AddMessage(MessageOpt{SourceID: sourceID, ConversationID: sameNameConversationID, MessageType: "imessage", SenderID: &sameNameID})
+	b.AddMessage(parquettest.MessageOpt{SourceID: sourceID, ConversationID: sameNameConversationID, MessageType: "imessage", SenderID: &sameNameID})
 	b.AddConversationParticipant(sameNameConversationID, sameNameID)
 
-	b.AddMessage(MessageOpt{SourceID: otherSourceID, ConversationID: otherSourceConvID, MessageType: "imessage", SenderID: &aliceID})
+	b.AddMessage(parquettest.MessageOpt{SourceID: otherSourceID, ConversationID: otherSourceConvID, MessageType: "imessage", SenderID: &aliceID})
 	b.AddConversationParticipant(otherSourceConvID, aliceID)
 
 	// Direct chats imported without conversation_participants must still be
 	// discoverable through sender and recipient edges. Once an edge matches,
 	// the filter keeps the complete conversation rather than only that message.
-	b.AddMessage(MessageOpt{SourceID: sourceID, ConversationID: senderFallbackConversationID, MessageType: "imessage", SenderID: &aliceID})
-	b.AddMessage(MessageOpt{SourceID: sourceID, ConversationID: senderFallbackConversationID, MessageType: "imessage", SenderID: &ownerID})
+	b.AddMessage(parquettest.MessageOpt{SourceID: sourceID, ConversationID: senderFallbackConversationID, MessageType: "imessage", SenderID: &aliceID})
+	b.AddMessage(parquettest.MessageOpt{SourceID: sourceID, ConversationID: senderFallbackConversationID, MessageType: "imessage", SenderID: &ownerID})
 
-	recipientMatchMessageID := b.AddMessage(MessageOpt{SourceID: sourceID, ConversationID: recipientFallbackConversation, MessageType: "imessage", SenderID: &ownerID})
+	recipientMatchMessageID := b.AddMessage(parquettest.MessageOpt{SourceID: sourceID, ConversationID: recipientFallbackConversation, MessageType: "imessage", SenderID: &ownerID})
 	b.AddTo(recipientMatchMessageID, aliceAliasID, "Alice Alias")
-	b.AddMessage(MessageOpt{SourceID: sourceID, ConversationID: recipientFallbackConversation, MessageType: "imessage", SenderID: &ownerID})
+	b.AddMessage(parquettest.MessageOpt{SourceID: sourceID, ConversationID: recipientFallbackConversation, MessageType: "imessage", SenderID: &ownerID})
 
-	b.AddMessage(MessageOpt{SourceID: sourceID, ConversationID: unrelatedFallbackConversation, MessageType: "imessage", SenderID: &sameNameID})
-	b.AddTo(b.AddMessage(MessageOpt{SourceID: sourceID, ConversationID: unrelatedFallbackConversation, MessageType: "imessage", SenderID: &ownerID}), sameNameID, "Alice Cluster")
+	b.AddMessage(parquettest.MessageOpt{SourceID: sourceID, ConversationID: unrelatedFallbackConversation, MessageType: "imessage", SenderID: &sameNameID})
+	b.AddTo(b.AddMessage(parquettest.MessageOpt{SourceID: sourceID, ConversationID: unrelatedFallbackConversation, MessageType: "imessage", SenderID: &ownerID}), sameNameID, "Alice Cluster")
 
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 	rows, err := engine.ListConversations(t.Context(), TextFilter{
 		SourceID:       &sourceID,
 		ParticipantIDs: []int64{aliceID, aliceAliasID},
@@ -338,18 +339,18 @@ func TestDuckDBUnnamedParticipantsAcrossViews(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			assert := assert.New(t)
 			require := require.New(t)
-			b := NewTestDataBuilder(t)
+			b := parquettest.NewBuilder(t)
 			source := b.AddSourceWithType("1", tc.source)
 			participant := b.AddParticipant("", "", "")
 			b.AddParticipantIdentifier(participant, tc.identifier, tc.value, tc.value, true)
 			if tc.additionalLINE {
 				b.AddParticipantIdentifier(participant, "line", "line-id", "line-id", false)
 			}
-			b.AddMessage(MessageOpt{MessageType: tc.messageType, SourceID: source, SenderID: &participant, ConversationID: 701, ConversationType: "direct_chat"})
-			explicit := b.AddMessage(MessageOpt{MessageType: tc.messageType, SourceID: source, SenderID: &participant, ConversationID: 701, ConversationType: "direct_chat"})
+			b.AddMessage(parquettest.MessageOpt{MessageType: tc.messageType, SourceID: source, SenderID: &participant, ConversationID: 701, ConversationType: "direct_chat"})
+			explicit := b.AddMessage(parquettest.MessageOpt{MessageType: tc.messageType, SourceID: source, SenderID: &participant, ConversationID: 701, ConversationType: "direct_chat"})
 			b.AddFrom(explicit, participant, "")
 			b.AddConversationParticipant(701, participant)
-			engine := b.BuildEngine()
+			engine := BuildEngine(b)
 			messages, err := engine.ListConversationMessages(t.Context(), 701, TextFilter{})
 			require.NoError(err)
 			require.Len(messages, 2)
@@ -394,11 +395,11 @@ func TestDuckDBUnnamedParticipantsAcrossViews(t *testing.T) {
 
 func TestDuckDBHybridUnnamedLINEParticipants(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	source := b.AddSourceWithType("owner", "line")
 	participant := b.AddParticipant("", "", "")
 	b.AddParticipantIdentifier(participant, "line", "line-id", "line-id", true)
-	b.AddMessage(MessageOpt{MessageType: "line", SourceID: source, SenderID: &participant, ConversationID: 701, ConversationType: "direct_chat"})
+	b.AddMessage(parquettest.MessageOpt{MessageType: "line", SourceID: source, SenderID: &participant, ConversationID: 701, ConversationType: "direct_chat"})
 	analyticsDir, cleanup := b.Build()
 	t.Cleanup(cleanup)
 	tdb := dbtest.NewTestDB(t, "../store/schema.sql")

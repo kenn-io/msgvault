@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/identityindex"
+	"go.kenn.io/msgvault/internal/query/parquettest"
 	"go.kenn.io/msgvault/internal/query/parquetviews"
 )
 
@@ -209,7 +210,7 @@ func TestRelationshipIndexMatchesLegacyForAuthoredLinkedCoRecipient(t *testing.T
 	t.Parallel()
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	builder := NewTestDataBuilder(t).WithRelationshipIndex()
+	builder := parquettest.NewBuilder(t).WithRelationshipIndex()
 	now := time.Date(2026, 7, 15, 0, 0, 0, 0, time.UTC)
 	sourceID := builder.AddSource("owner@example.com")
 	ownerID := builder.AddParticipant("owner@example.com", "example.com", "Owner")
@@ -218,14 +219,14 @@ func TestRelationshipIndexMatchesLegacyForAuthoredLinkedCoRecipient(t *testing.T
 	builder.AddOwnerParticipant(sourceID, ownerID)
 	builder.LinkCluster(authorID, coRecipientID)
 
-	messageID := builder.AddMessage(MessageOpt{
+	messageID := builder.AddMessage(parquettest.MessageOpt{
 		SourceID: sourceID,
 		SentAt:   now,
 	})
 	builder.AddFrom(messageID, authorID, "Author")
 	builder.AddTo(messageID, ownerID, "Owner")
 	builder.AddCc(messageID, coRecipientID, "Alias")
-	engine := builder.BuildEngine()
+	engine := BuildEngine(builder)
 
 	rows := compareRelationshipIndexWithLegacy(t, engine, RelationshipsRequest{
 		Now: now, Limit: 25, ShowAll: true,
@@ -241,7 +242,7 @@ func TestRelationshipIndexMatchesLegacyAcrossAdversarialSemantics(t *testing.T) 
 	t.Parallel()
 	requirementsForTest := require.New(t)
 	assertionsForTest := assert.New(t)
-	builder := NewTestDataBuilder(t).WithRelationshipIndex()
+	builder := parquettest.NewBuilder(t).WithRelationshipIndex()
 	now := time.Date(2026, 7, 15, 0, 0, 0, 0, time.UTC)
 	sourceID := builder.AddSource("owner@example.com")
 	ownerID := builder.AddParticipant("owner@example.com", "example.com", "Owner")
@@ -256,7 +257,7 @@ func TestRelationshipIndexMatchesLegacyAcrossAdversarialSemantics(t *testing.T) 
 	builder.LinkCluster(contactID, contactAliasID)
 
 	nonChatConversationID := int64(900)
-	incomingID := builder.AddMessage(MessageOpt{
+	incomingID := builder.AddMessage(parquettest.MessageOpt{
 		SourceID: sourceID, ConversationID: nonChatConversationID,
 		SentAt: now.AddDate(0, 0, -4),
 	})
@@ -264,7 +265,7 @@ func TestRelationshipIndexMatchesLegacyAcrossAdversarialSemantics(t *testing.T) 
 	builder.AddTo(incomingID, ownerID, "Owner")
 	builder.AddConversationParticipant(nonChatConversationID, conversationOnlyID)
 
-	outgoingID := builder.AddMessage(MessageOpt{
+	outgoingID := builder.AddMessage(parquettest.MessageOpt{
 		SourceID: sourceID, IsFromMe: true,
 		SentAt: now.AddDate(0, 0, -3),
 	})
@@ -273,14 +274,14 @@ func TestRelationshipIndexMatchesLegacyAcrossAdversarialSemantics(t *testing.T) 
 
 	chatConversationID := int64(901)
 	chatAt := now.AddDate(0, 0, -2).Add(10 * time.Hour)
-	incomingChatID := builder.AddMessage(MessageOpt{
+	incomingChatID := builder.AddMessage(parquettest.MessageOpt{
 		SourceID: sourceID, ConversationID: chatConversationID,
 		MessageType: "imessage", ConversationType: "imessage",
 		SentAt: chatAt, IsFromMe: false,
 	})
 	builder.AddFrom(incomingChatID, contactAliasID, "Contact Chat")
 	builder.AddTo(incomingChatID, ownerID, "Owner")
-	outgoingChatID := builder.AddMessage(MessageOpt{
+	outgoingChatID := builder.AddMessage(parquettest.MessageOpt{
 		SourceID: sourceID, ConversationID: chatConversationID,
 		MessageType: "imessage", ConversationType: "imessage",
 		SentAt: chatAt, IsFromMe: true,
@@ -288,42 +289,42 @@ func TestRelationshipIndexMatchesLegacyAcrossAdversarialSemantics(t *testing.T) 
 	builder.AddFrom(outgoingChatID, ownerID, "Owner")
 	builder.AddTo(outgoingChatID, contactAliasID, "Contact Chat")
 
-	meetingID := builder.AddMessage(MessageOpt{
+	meetingID := builder.AddMessage(parquettest.MessageOpt{
 		SourceID: sourceID, MessageType: "meeting_transcript",
 		SentAt: now.AddDate(0, 0, -1),
 	})
 	builder.AddFrom(meetingID, ownerID, "Owner")
 	builder.AddTo(meetingID, contactID, "Contact")
 
-	ownerlessMeetingID := builder.AddMessage(MessageOpt{
+	ownerlessMeetingID := builder.AddMessage(parquettest.MessageOpt{
 		SourceID: sourceID, MessageType: "meeting_note",
 		SentAt: now.Add(-12 * time.Hour),
 	})
 	builder.AddFrom(ownerlessMeetingID, contactID, "Contact")
 	builder.AddTo(ownerlessMeetingID, bystanderID, "Bystander")
 
-	itemID := builder.AddMessage(MessageOpt{
+	itemID := builder.AddMessage(parquettest.MessageOpt{
 		SourceID: sourceID, MessageType: "slack",
 		SentAt: now.Add(-6 * time.Hour),
 	})
 	builder.AddFrom(itemID, contactID, "Contact")
 	builder.AddTo(itemID, ownerID, "Owner")
 
-	futureID := builder.AddMessage(MessageOpt{
+	futureID := builder.AddMessage(parquettest.MessageOpt{
 		SourceID: sourceID, IsFromMe: true,
 		SentAt: now.AddDate(0, 0, 2),
 	})
 	builder.AddFrom(futureID, ownerID, "Owner")
 	builder.AddTo(futureID, contactID, "Contact")
 
-	unnamedIDMessage := builder.AddMessage(MessageOpt{
+	unnamedIDMessage := builder.AddMessage(parquettest.MessageOpt{
 		SourceID: sourceID, IsFromMe: true,
 		SentAt: now.AddDate(0, 0, -5),
 	})
 	builder.AddFrom(unnamedIDMessage, ownerID, "Owner")
 	builder.AddTo(unnamedIDMessage, unnamedID, "")
 
-	engine := builder.BuildEngine()
+	engine := BuildEngine(builder)
 	_, err := engine.db.ExecContext(t.Context(), "SET TimeZone = 'America/New_York'")
 	requirementsForTest.NoError(err,
 		"equivalence must not depend on DuckDB's session or host timezone")
@@ -360,8 +361,8 @@ func TestRelationshipIndexMatchesLegacyAcrossAdversarialSemantics(t *testing.T) 
 	assertionsForTest.Equal(1, chatFiltered[0].Signals.Modalities)
 }
 
-func futureIDTime(builder *TestDataBuilder, messageID int64) time.Time {
-	for _, message := range builder.messages {
+func futureIDTime(builder *parquettest.Builder, messageID int64) time.Time {
+	for _, message := range builder.Messages {
 		if message.ID == messageID {
 			return message.SentAt
 		}
@@ -371,7 +372,7 @@ func futureIDTime(builder *TestDataBuilder, messageID int64) time.Time {
 
 func TestRelationshipIndexDeletionScopesMatchLegacy(t *testing.T) {
 	t.Parallel()
-	builder := NewTestDataBuilder(t).WithRelationshipIndex()
+	builder := parquettest.NewBuilder(t).WithRelationshipIndex()
 	sourceID := builder.AddSourceWithType("archive@example.com", "gmail")
 	ownerID := builder.AddParticipant("owner@example.com", "example.com", "Owner")
 	activeID := builder.AddParticipant("active@example.com", "example.com", "Active")
@@ -379,7 +380,7 @@ func TestRelationshipIndexDeletionScopesMatchLegacy(t *testing.T) {
 	builder.AddOwnerParticipant(sourceID, ownerID)
 	now := time.Date(2026, 7, 25, 0, 0, 0, 0, time.UTC)
 
-	activeMessage := builder.AddMessage(MessageOpt{
+	activeMessage := builder.AddMessage(parquettest.MessageOpt{
 		SourceID: sourceID,
 		IsFromMe: true,
 		SentAt:   now.Add(-24 * time.Hour),
@@ -387,7 +388,7 @@ func TestRelationshipIndexDeletionScopesMatchLegacy(t *testing.T) {
 	builder.AddFrom(activeMessage, ownerID, "Owner")
 	builder.AddTo(activeMessage, activeID, "Active")
 	deletedAt := now.Add(-time.Hour)
-	deletedMessage := builder.AddMessage(MessageOpt{
+	deletedMessage := builder.AddMessage(parquettest.MessageOpt{
 		SourceID:            sourceID,
 		IsFromMe:            true,
 		SentAt:              now.Add(-48 * time.Hour),
@@ -395,7 +396,7 @@ func TestRelationshipIndexDeletionScopesMatchLegacy(t *testing.T) {
 	})
 	builder.AddFrom(deletedMessage, ownerID, "Owner")
 	builder.AddTo(deletedMessage, deletedID, "Deleted")
-	engine := builder.BuildEngine()
+	engine := BuildEngine(builder)
 
 	for _, deletion := range []DeletionFilter{DeletionActive, DeletionDeleted} {
 		rows := compareRelationshipIndexWithLegacy(t, engine, RelationshipsRequest{

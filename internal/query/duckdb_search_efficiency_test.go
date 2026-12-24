@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/query/parquettest"
 	"go.kenn.io/msgvault/internal/query/parquetviews"
 	"go.kenn.io/msgvault/internal/search"
 )
@@ -54,14 +55,14 @@ func searchSenderGroupRows(profile domainPopulationProfile) []int64 {
 
 func TestMetadataSearchCachedPageSenderProfile(t *testing.T) {
 	t.Parallel()
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	b.AddSource("owner@example.com")
 	sender := b.AddParticipant("sender@example.com", "example.com", "Sender")
 	for range 4 {
-		id := b.AddMessage(MessageOpt{Subject: "invoice", HasAttachments: true, SenderID: &sender})
+		id := b.AddMessage(parquettest.MessageOpt{Subject: "invoice", HasAttachments: true, SenderID: &sender})
 		b.AddFrom(id, sender, "Sender")
 	}
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 	profile, err := profileQuery(t, engine, func() error {
 		_, err := engine.SearchFastWithStats(t.Context(), search.Parse("has:attachment"), "has:attachment", MessageFilter{}, ViewNoStats, 2, 0)
 		return err
@@ -72,13 +73,13 @@ func TestMetadataSearchCachedPageSenderProfile(t *testing.T) {
 
 func TestMetadataSearchPageSenders(t *testing.T) {
 	t.Parallel()
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	b.AddSource("owner@example.com")
 	phone := b.AddPhoneParticipant("+12025550123", "Phone Sender")
-	first := b.AddMessage(MessageOpt{Subject: "invoice", HasAttachments: true, SenderID: &phone})
-	second := b.AddMessage(MessageOpt{Subject: "invoice", HasAttachments: true, SenderID: &phone})
+	first := b.AddMessage(parquettest.MessageOpt{Subject: "invoice", HasAttachments: true, SenderID: &phone})
+	second := b.AddMessage(parquettest.MessageOpt{Subject: "invoice", HasAttachments: true, SenderID: &phone})
 	b.AddFrom(second, phone, "Header Sender")
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 	listed, err := engine.ListMessages(t.Context(), MessageFilter{})
 	require.NoError(t, err)
 	require.Len(t, listed, 2)
@@ -114,14 +115,14 @@ func TestMetadataSearchPageSenders(t *testing.T) {
 }
 
 func TestDuckDBSearchColdPageDirectSender(t *testing.T) {
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	b.AddSource("archive@example.com")
 	sender := b.AddParticipant("sender@example.com", "example.com", "Sender")
-	fullID := b.AddMessage(MessageOpt{Subject: "needle", SenderID: &sender})
-	coldID := b.AddMessage(MessageOpt{Subject: "needle", SenderID: &sender})
+	fullID := b.AddMessage(parquettest.MessageOpt{Subject: "needle", SenderID: &sender})
+	coldID := b.AddMessage(parquettest.MessageOpt{Subject: "needle", SenderID: &sender})
 	dir, cleanup := b.Build()
 	t.Cleanup(cleanup)
-	rewriteParquetForTest(t, firstRequiredParquetForTest(t, dir, parquetviews.DatasetMessages), messagesCols+", conversation_tier", `
+	rewriteParquetForTest(t, firstRequiredParquetForTest(t, dir, parquetviews.DatasetMessages), parquettest.MessagesCols+", conversation_tier", `
 		(1::BIGINT, 1::BIGINT, 'msg1', 200::BIGINT, 'needle', 'Preview', TIMESTAMP '2024-01-15 10:00:00', 0::BIGINT, false, false, 0, NULL::TIMESTAMP, 1::BIGINT, NULL::BIGINT, 'email', NULL::VARCHAR, false, 2024, 1, 'full'),
 		(2::BIGINT, 1::BIGINT, 'msg2', 201::BIGINT, 'needle', 'Preview', TIMESTAMP '2024-01-15 10:00:00', 0::BIGINT, false, false, 0, NULL::TIMESTAMP, 1::BIGINT, NULL::BIGINT, 'email', NULL::VARCHAR, false, 2024, 1, 'cold')`)
 	republishCacheStateForTest(t, dir)

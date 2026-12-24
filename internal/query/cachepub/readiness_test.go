@@ -1,4 +1,4 @@
-package query
+package cachepub_test
 
 import (
 	"encoding/json"
@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/query/cachepub"
+	"go.kenn.io/msgvault/internal/query/parquettest"
 	"go.kenn.io/msgvault/internal/query/parquetviews"
 )
 
@@ -169,7 +170,7 @@ func TestInspectCacheReadinessPrefersStaleSchemaWhenNewDatasetIsMissing(t *testi
 
 func completeReadinessCache(t *testing.T) string {
 	t.Helper()
-	dir, cleanup := buildStandardTestData(t).Build()
+	dir, cleanup := parquettest.Standard(t).Build()
 	t.Cleanup(cleanup)
 	return dir
 }

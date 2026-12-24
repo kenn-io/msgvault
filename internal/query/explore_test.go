@@ -14,17 +14,18 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/query/cachepub"
+	"go.kenn.io/msgvault/internal/query/parquettest"
 )
 
 func TestExploreDayGroupsHeatLevelsRequireCompletePage(t *testing.T) {
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	source := b.AddSource("archive@example.com")
 	for day := 1; day <= 4; day++ {
 		for range day {
-			b.AddMessage(MessageOpt{SourceID: source, SentAt: time.Date(2026, 7, day, 12, 0, 0, 0, time.UTC)})
+			b.AddMessage(parquettest.MessageOpt{SourceID: source, SentAt: time.Date(2026, 7, day, 12, 0, 0, 0, time.UTC)})
 		}
 	}
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 
 	for _, tc := range []struct {
 		name     string
@@ -60,24 +61,24 @@ func TestExploreDayGroupsHeatLevelsRequireCompletePage(t *testing.T) {
 
 func TestExploreSentOnlyExcludesDraftsBeforePagination(t *testing.T) {
 	t.Parallel()
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	source := b.AddSourceWithType("owner@example.com", "gmail")
 	owner := b.AddParticipant("owner@example.com", "example.com", "Owner")
 	b.AddOwnerParticipant(source, owner)
 	alice := b.AddParticipant("alice@example.net", "example.net", "Alice")
 	bob := b.AddParticipant("bob@example.org", "example.org", "Bob")
 	july1 := time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC)
-	received := b.AddMessage(MessageOpt{SourceID: source, Subject: "Received", SentAt: july1})
+	received := b.AddMessage(parquettest.MessageOpt{SourceID: source, Subject: "Received", SentAt: july1})
 	b.AddFrom(received, bob, "Bob")
 	b.AddTo(received, owner, "Owner")
-	bobDraft := b.AddMessage(MessageOpt{SourceID: source, Subject: "Bob draft", SentAt: july1.AddDate(0, 0, 19), IsFromMe: true})
+	bobDraft := b.AddMessage(parquettest.MessageOpt{SourceID: source, Subject: "Bob draft", SentAt: july1.AddDate(0, 0, 19), IsFromMe: true})
 	b.AddFrom(bobDraft, owner, "Owner")
 	b.AddTo(bobDraft, bob, "Bob")
-	aliceDraft := b.AddMessage(MessageOpt{SourceID: source, Subject: "Alice draft", SentAt: july1.AddDate(0, 0, 20), IsFromMe: true})
+	aliceDraft := b.AddMessage(parquettest.MessageOpt{SourceID: source, Subject: "Alice draft", SentAt: july1.AddDate(0, 0, 20), IsFromMe: true})
 	b.AddFrom(aliceDraft, owner, "Owner")
 	b.AddTo(aliceDraft, alice, "Alice")
-	b.unsentMessages = fmt.Sprintf("(SELECT unnest([%d::BIGINT, %d::BIGINT]) AS message_id)", bobDraft, aliceDraft)
-	engine := b.BuildEngine()
+	b.UnsentMessages = fmt.Sprintf("(SELECT unnest([%d::BIGINT, %d::BIGINT]) AS message_id)", bobDraft, aliceDraft)
+	engine := BuildEngine(b)
 
 	for _, tc := range []struct {
 		name     string
@@ -153,22 +154,22 @@ func TestSharedChatClassificationSQL(t *testing.T) {
 func TestExploreKeepsSemanticMatchStateConstantPerLogicalRow(t *testing.T) {
 	t.Parallel()
 	requirements := require.New(t)
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	sourceID := b.AddSourceWithType("+15550000000", messageTypeIMessage)
 	const conversationID = int64(700)
-	first := b.AddMessage(MessageOpt{
+	first := b.AddMessage(parquettest.MessageOpt{
 		SourceID: sourceID, ConversationID: conversationID, MessageType: messageTypeIMessage,
 		ConversationType: "direct_chat", SentAt: time.Date(2026, 7, 18, 10, 0, 0, 0, time.UTC),
 	})
-	second := b.AddMessage(MessageOpt{
+	second := b.AddMessage(parquettest.MessageOpt{
 		SourceID: sourceID, ConversationID: conversationID, MessageType: messageTypeIMessage,
 		ConversationType: "direct_chat", SentAt: time.Date(2026, 7, 18, 11, 0, 0, 0, time.UTC),
 	})
-	b.AddMessage(MessageOpt{
+	b.AddMessage(parquettest.MessageOpt{
 		SourceID: sourceID, ConversationID: conversationID, MessageType: messageTypeIMessage,
 		ConversationType: "direct_chat", SentAt: time.Date(2026, 7, 18, 12, 0, 0, 0, time.UTC),
 	})
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 	generation := int64(7)
 
 	tests := []struct {
@@ -211,14 +212,14 @@ func TestExploreKeepsSemanticMatchStateConstantPerLogicalRow(t *testing.T) {
 }
 
 func TestExploreKindFilterUsesConversationFallback(t *testing.T) {
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	b.AddSource("archive@example.com")
-	email := b.AddMessage(MessageOpt{Subject: "Legacy email", LegacyEmptyMessageType: true})
-	chat := b.AddMessage(MessageOpt{
+	email := b.AddMessage(parquettest.MessageOpt{Subject: "Legacy email", LegacyEmptyMessageType: true})
+	chat := b.AddMessage(parquettest.MessageOpt{
 		Snippet: "Legacy group chat", LegacyEmptyMessageType: true,
 		ConversationID: 700, ConversationType: "group_chat",
 	})
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 
 	groups, err := engine.ExploreGroups(t.Context(), ExploreGroupRequest{
 		Dimension: "kind", Page: PageSpec{Limit: 10},
@@ -263,20 +264,20 @@ func TestExploreMessageTypeEmailIncludesLegacyRows(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	b.AddSource("owner@example.com")
 	base := time.Date(2024, 3, 1, 9, 0, 0, 0, time.UTC)
-	legacyEmail := b.AddMessage(MessageOpt{
+	legacyEmail := b.AddMessage(parquettest.MessageOpt{
 		Subject: "legacy email", LegacyEmptyMessageType: true, SentAt: base,
 	})
-	typedEmail := b.AddMessage(MessageOpt{
+	typedEmail := b.AddMessage(parquettest.MessageOpt{
 		Subject: "typed email", MessageType: "email", SentAt: base.Add(time.Hour),
 	})
-	sms := b.AddMessage(MessageOpt{
+	sms := b.AddMessage(parquettest.MessageOpt{
 		Snippet: "sms text", MessageType: messageTypeSMS,
 		ConversationType: "direct_chat", SentAt: base.Add(2 * time.Hour),
 	})
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 
 	anchorIDs := func(response *ExploreResponse) []int64 {
 		ids := make([]int64, 0, len(response.Rows))
@@ -306,19 +307,19 @@ func TestExploreCoverageStreamsExactLiveMessagesInOneScan(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	selected := b.AddSource("selected@example.com")
 	other := b.AddSource("other@example.com")
 	deletedAt := time.Date(2026, 7, 19, 8, 0, 0, 0, time.UTC)
 
 	const liveCount = 600
 	for range liveCount {
-		b.AddMessage(MessageOpt{SourceID: selected, MessageType: "email"})
+		b.AddMessage(parquettest.MessageOpt{SourceID: selected, MessageType: "email"})
 	}
-	b.AddMessage(MessageOpt{SourceID: selected, MessageType: "email", InternalDeletedAt: &deletedAt})
-	b.AddMessage(MessageOpt{SourceID: selected, MessageType: "email", DeletedFromSourceAt: &deletedAt})
-	b.AddMessage(MessageOpt{SourceID: other, MessageType: "email"})
-	engine := b.BuildEngine()
+	b.AddMessage(parquettest.MessageOpt{SourceID: selected, MessageType: "email", InternalDeletedAt: &deletedAt})
+	b.AddMessage(parquettest.MessageOpt{SourceID: selected, MessageType: "email", DeletedFromSourceAt: &deletedAt})
+	b.AddMessage(parquettest.MessageOpt{SourceID: other, MessageType: "email"})
+	engine := BuildEngine(b)
 
 	var got []int64
 	batchCalls := 0
@@ -346,12 +347,12 @@ func TestExploreCoverageStopsVisitingAfterCancellationBetweenBatches(t *testing.
 	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	source := b.AddSource("selected@example.com")
 	for range 5 {
-		b.AddMessage(MessageOpt{SourceID: source, MessageType: "email"})
+		b.AddMessage(parquettest.MessageOpt{SourceID: source, MessageType: "email"})
 	}
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -369,12 +370,12 @@ func TestExploreCoverageStopsVisitingAfterCancellationBetweenBatches(t *testing.
 func TestExploreCoverageStopsOnVisitError(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	source := b.AddSource("selected@example.com")
 	for range 5 {
-		b.AddMessage(MessageOpt{SourceID: source, MessageType: "email"})
+		b.AddMessage(parquettest.MessageOpt{SourceID: source, MessageType: "email"})
 	}
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 
 	visitErr := errors.New("intersection backend failed")
 	visitCalls := 0
@@ -389,10 +390,10 @@ func TestExploreCoverageStopsOnVisitError(t *testing.T) {
 
 func TestExploreCoverageHonorsCancellation(t *testing.T) {
 	t.Parallel()
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	source := b.AddSource("selected@example.com")
-	b.AddMessage(MessageOpt{SourceID: source})
-	engine := b.BuildEngine()
+	b.AddMessage(parquettest.MessageOpt{SourceID: source})
+	engine := BuildEngine(b)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
@@ -413,7 +414,7 @@ func TestExploreLogicalRowUnitsAndStableArchiveOrdering(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	gmail := b.AddSourceWithType("archive-a@example.com", "gmail")
 	maildir := b.AddSourceWithType("archive-b@example.com", "imap")
 	chat := b.AddSourceWithType("+15550000000", "imessage")
@@ -425,16 +426,16 @@ func TestExploreLogicalRowUnitsAndStableArchiveOrdering(t *testing.T) {
 	phone := b.AddPhoneParticipant("+15550000001", "Test Contact")
 
 	equalTime := time.Date(2026, 7, 18, 12, 0, 0, 0, time.UTC)
-	firstEmail := b.AddMessage(MessageOpt{SourceID: gmail, Subject: "Archive A", SentAt: equalTime, MessageType: "email"})
+	firstEmail := b.AddMessage(parquettest.MessageOpt{SourceID: gmail, Subject: "Archive A", SentAt: equalTime, MessageType: "email"})
 	b.AddFrom(firstEmail, alice, "Alice")
-	secondEmail := b.AddMessage(MessageOpt{SourceID: maildir, Subject: "Archive B", SentAt: equalTime, MessageType: "email"})
+	secondEmail := b.AddMessage(parquettest.MessageOpt{SourceID: maildir, Subject: "Archive B", SentAt: equalTime, MessageType: "email"})
 	b.AddFrom(secondEmail, bob, "Bob")
 	b.AddAttachment(secondEmail, 42, "agenda.pdf")
 
 	const chatConversationID = int64(900)
 	const chatMessages = 50
 	for i := range chatMessages {
-		messageID := b.AddMessage(MessageOpt{
+		messageID := b.AddMessage(parquettest.MessageOpt{
 			SourceID: chat, ConversationID: chatConversationID,
 			ConversationType: "direct_chat", ConversationTitle: "Synthetic chat",
 			MessageType: "imessage", SenderID: &phone,
@@ -443,17 +444,17 @@ func TestExploreLogicalRowUnitsAndStableArchiveOrdering(t *testing.T) {
 		b.AddFrom(messageID, phone, "Test Contact")
 	}
 
-	event := b.AddMessage(MessageOpt{SourceID: calendar, MessageType: "calendar_event", ConversationType: "calendar", Subject: "Planning", SentAt: equalTime.Add(-time.Hour)})
+	event := b.AddMessage(parquettest.MessageOpt{SourceID: calendar, MessageType: "calendar_event", ConversationType: "calendar", Subject: "Planning", SentAt: equalTime.Add(-time.Hour)})
 	b.AddFrom(event, alice, "Alice")
-	note := b.AddMessage(MessageOpt{SourceID: meeting, MessageType: "meeting_transcript", ConversationType: "meeting", Subject: "Weekly notes", SentAt: equalTime.Add(-2 * time.Hour)})
+	note := b.AddMessage(parquettest.MessageOpt{SourceID: meeting, MessageType: "meeting_transcript", ConversationType: "meeting", Subject: "Weekly notes", SentAt: equalTime.Add(-2 * time.Hour)})
 	b.AddFrom(note, bob, "Bob")
-	item := b.AddMessage(MessageOpt{SourceID: other, MessageType: "bookmark", ConversationType: "items", Subject: "Durable item", SentAt: equalTime.Add(-3 * time.Hour)})
+	item := b.AddMessage(parquettest.MessageOpt{SourceID: other, MessageType: "bookmark", ConversationType: "items", Subject: "Durable item", SentAt: equalTime.Add(-3 * time.Hour)})
 	b.AddFrom(item, alice, "Alice")
 	deletedAt := equalTime.Add(-4 * time.Hour)
-	deleted := b.AddMessage(MessageOpt{SourceID: gmail, MessageType: "email", Subject: "Deleted at source", SentAt: deletedAt, DeletedFromSourceAt: &deletedAt})
+	deleted := b.AddMessage(parquettest.MessageOpt{SourceID: gmail, MessageType: "email", Subject: "Deleted at source", SentAt: deletedAt, DeletedFromSourceAt: &deletedAt})
 	b.AddFrom(deleted, alice, "Alice")
 
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 	response, err := engine.Explore(t.Context(), ExploreRequest{Page: PageSpec{Limit: 20}})
 	require.NoError(err)
 	require.Len(response.Rows, 7)
@@ -474,20 +475,20 @@ func TestExploreFlattensTitleOnlyWhenFallenBackToSnippet(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	gmail := b.AddSourceWithType("archive-a@example.com", "gmail")
 	when := time.Date(2026, 7, 18, 12, 0, 0, 0, time.UTC)
-	withSubject := b.AddMessage(MessageOpt{
+	withSubject := b.AddMessage(parquettest.MessageOpt{
 		SourceID: gmail, Subject: "Re: 2 ** 3 == 8?", Snippet: "### Meeting notes\n- Action item", SentAt: when,
 	})
 	alice := b.AddParticipant("alice@example.com", "example.com", "Alice")
 	b.AddFrom(withSubject, alice, "Alice")
-	fallback := b.AddMessage(MessageOpt{
+	fallback := b.AddMessage(parquettest.MessageOpt{
 		SourceID: gmail, Subject: "", Snippet: "### Meeting notes\n- Action item", SentAt: when.Add(-time.Minute),
 	})
 	b.AddFrom(fallback, alice, "Alice")
 
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 	response, err := engine.Explore(t.Context(), ExploreRequest{Page: PageSpec{Limit: 20}})
 	require.NoError(err)
 	require.Len(response.Rows, 2)
@@ -499,7 +500,7 @@ func TestExploreAppliesContextBeforeChatAggregation(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	chat := b.AddSourceWithType("+15550000000", "sms")
 	alice := b.AddParticipant("alice@example.com", "example.com", "Alice")
 	bob := b.AddParticipant("bob@other.test", "other.test", "Bob")
@@ -509,11 +510,11 @@ func TestExploreAppliesContextBeforeChatAggregation(t *testing.T) {
 		if i == 2 {
 			sender = bob
 		}
-		id := b.AddMessage(MessageOpt{SourceID: chat, ConversationID: conversationID, ConversationType: "group_chat", MessageType: "sms", SenderID: &sender})
+		id := b.AddMessage(parquettest.MessageOpt{SourceID: chat, ConversationID: conversationID, ConversationType: "group_chat", MessageType: "sms", SenderID: &sender})
 		b.AddFrom(id, sender, "")
 	}
 
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 	response, err := engine.Explore(t.Context(), ExploreRequest{
 		Context: Context{ParticipantIDs: []int64{alice}}, Page: PageSpec{Limit: 10},
 	})
@@ -527,24 +528,24 @@ func TestExploreIdentityDirectionSeparatesSenderAndRecipientWithinSource(t *test
 	t.Parallel()
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	sourceA := b.AddSource("archive-a@example.com")
 	sourceB := b.AddSource("archive-b@example.com")
 	identityID := b.AddParticipant("identity@example.com", "example.com", "Identity")
 	otherID := b.AddParticipant("other@example.net", "example.net", "Other")
 	base := time.Date(2026, 8, 3, 12, 0, 0, 0, time.UTC)
 
-	sent := b.AddMessage(MessageOpt{SourceID: sourceA, Subject: "sent", SentAt: base})
+	sent := b.AddMessage(parquettest.MessageOpt{SourceID: sourceA, Subject: "sent", SentAt: base})
 	b.AddFrom(sent, otherID, "Other")
 	b.AddFrom(sent, identityID, "Identity")
 	b.AddTo(sent, otherID, "Other")
-	received := b.AddMessage(MessageOpt{SourceID: sourceA, Subject: "received", SentAt: base.Add(-time.Hour)})
+	received := b.AddMessage(parquettest.MessageOpt{SourceID: sourceA, Subject: "received", SentAt: base.Add(-time.Hour)})
 	b.AddFrom(received, otherID, "Other")
 	b.AddTo(received, identityID, "Identity")
-	otherSource := b.AddMessage(MessageOpt{SourceID: sourceB, Subject: "other source", SentAt: base.Add(time.Hour)})
+	otherSource := b.AddMessage(parquettest.MessageOpt{SourceID: sourceB, Subject: "other source", SentAt: base.Add(time.Hour)})
 	b.AddFrom(otherSource, identityID, "Identity")
 
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 	explore := func(direction IdentityDirection) *ExploreResponse {
 		result, err := engine.Explore(t.Context(), ExploreRequest{
 			Context: Context{Identity: &IdentityPredicate{
@@ -580,20 +581,20 @@ func TestExploreIdentitySenderUsesDirectSenderOnlyWithoutFromRows(t *testing.T) 
 	t.Parallel()
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	source := b.AddSource("archive@example.com")
 	identityID := b.AddParticipant("identity@example.com", "example.com", "Identity")
 	explicitFromID := b.AddParticipant("explicit@example.net", "example.net", "Explicit")
 	base := time.Date(2026, 8, 3, 12, 0, 0, 0, time.UTC)
 
-	multiFrom := b.AddMessage(MessageOpt{SourceID: source, Subject: "multi from", SenderID: &explicitFromID, SentAt: base})
+	multiFrom := b.AddMessage(parquettest.MessageOpt{SourceID: source, Subject: "multi from", SenderID: &explicitFromID, SentAt: base})
 	b.AddFrom(multiFrom, explicitFromID, "Explicit")
 	b.AddFrom(multiFrom, identityID, "Identity")
-	directConflict := b.AddMessage(MessageOpt{SourceID: source, Subject: "direct conflict", SenderID: &identityID, SentAt: base.Add(-time.Hour)})
+	directConflict := b.AddMessage(parquettest.MessageOpt{SourceID: source, Subject: "direct conflict", SenderID: &identityID, SentAt: base.Add(-time.Hour)})
 	b.AddFrom(directConflict, explicitFromID, "Explicit")
-	b.AddMessage(MessageOpt{SourceID: source, Subject: "direct fallback", SenderID: &identityID, SentAt: base.Add(-2 * time.Hour)})
+	b.AddMessage(parquettest.MessageOpt{SourceID: source, Subject: "direct fallback", SenderID: &identityID, SentAt: base.Add(-2 * time.Hour)})
 
-	result, err := b.BuildEngine().Explore(t.Context(), ExploreRequest{
+	result, err := BuildEngine(b).Explore(t.Context(), ExploreRequest{
 		Context: Context{Identity: &IdentityPredicate{
 			SourceID: source, ParticipantIDs: []int64{identityID}, Direction: IdentityDirectionSender,
 		}},
@@ -609,20 +610,20 @@ func TestExploreIdentityPredicateAppliesBeforeChatAggregation(t *testing.T) {
 	t.Parallel()
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	source := b.AddSourceWithType("+15550000000", messageTypeIMessage)
 	identityID := b.AddParticipant("identity@example.com", "example.com", "Identity")
 	otherID := b.AddParticipant("other@example.net", "example.net", "Other")
 	const conversationID = int64(812)
 
-	sent := b.AddMessage(MessageOpt{SourceID: source, ConversationID: conversationID, MessageType: messageTypeIMessage, ConversationType: "direct_chat", SenderID: &identityID})
+	sent := b.AddMessage(parquettest.MessageOpt{SourceID: source, ConversationID: conversationID, MessageType: messageTypeIMessage, ConversationType: "direct_chat", SenderID: &identityID})
 	b.AddFrom(sent, identityID, "Identity")
 	b.AddTo(sent, otherID, "Other")
-	received := b.AddMessage(MessageOpt{SourceID: source, ConversationID: conversationID, MessageType: messageTypeIMessage, ConversationType: "direct_chat", SenderID: &otherID})
+	received := b.AddMessage(parquettest.MessageOpt{SourceID: source, ConversationID: conversationID, MessageType: messageTypeIMessage, ConversationType: "direct_chat", SenderID: &otherID})
 	b.AddFrom(received, otherID, "Other")
 	b.AddCc(received, identityID, "Identity")
 
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 	for _, test := range []struct {
 		direction IdentityDirection
 		wantCount int64
@@ -648,12 +649,12 @@ func TestExploreIdentityPredicateValidatesSourceIDsParticipantsAndDirection(t *t
 	t.Parallel()
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	source := b.AddSource("archive@example.com")
 	identityID := b.AddParticipant("identity@example.com", "example.com", "Identity")
-	messageID := b.AddMessage(MessageOpt{SourceID: source})
+	messageID := b.AddMessage(parquettest.MessageOpt{SourceID: source})
 	b.AddFrom(messageID, identityID, "Identity")
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 
 	tests := []struct {
 		name      string
@@ -709,25 +710,25 @@ func TestExploreIdentityFilterPrefersEnvelopeAddressOverMergedParticipant(t *tes
 	t.Parallel()
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	source := b.AddSource("archive@example.com")
 	survivorID := b.AddParticipant("alias-b@example.com", "example.com", "Survivor")
 	otherID := b.AddParticipant("other@example.net", "example.net", "Other")
 	base := time.Date(2026, 8, 3, 12, 0, 0, 0, time.UTC)
 
-	sentViaA := b.AddMessage(MessageOpt{SourceID: source, Subject: "sent via a", SentAt: base})
+	sentViaA := b.AddMessage(parquettest.MessageOpt{SourceID: source, Subject: "sent via a", SentAt: base})
 	b.AddRecipientWithEnvelope(sentViaA, survivorID, "from", "Survivor", "alias-a@example.com")
 	b.AddTo(sentViaA, otherID, "Other")
-	sentViaB := b.AddMessage(MessageOpt{SourceID: source, Subject: "sent via b", SentAt: base.Add(-time.Hour)})
+	sentViaB := b.AddMessage(parquettest.MessageOpt{SourceID: source, Subject: "sent via b", SentAt: base.Add(-time.Hour)})
 	b.AddRecipientWithEnvelope(sentViaB, survivorID, "from", "Survivor", "alias-b@example.com")
-	receivedAtA := b.AddMessage(MessageOpt{SourceID: source, Subject: "received at a", SentAt: base.Add(-2 * time.Hour)})
+	receivedAtA := b.AddMessage(parquettest.MessageOpt{SourceID: source, Subject: "received at a", SentAt: base.Add(-2 * time.Hour)})
 	b.AddFrom(receivedAtA, otherID, "Other")
 	b.AddRecipientWithEnvelope(receivedAtA, survivorID, "to", "Survivor", "alias-a@example.com")
-	receivedAtB := b.AddMessage(MessageOpt{SourceID: source, Subject: "received at b", SentAt: base.Add(-3 * time.Hour)})
+	receivedAtB := b.AddMessage(parquettest.MessageOpt{SourceID: source, Subject: "received at b", SentAt: base.Add(-3 * time.Hour)})
 	b.AddFrom(receivedAtB, otherID, "Other")
 	b.AddRecipientWithEnvelope(receivedAtB, survivorID, "cc", "Survivor", "alias-b@example.com")
 
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 	explore := func(direction IdentityDirection, emailIdentifier string) *ExploreResponse {
 		result, err := engine.Explore(t.Context(), ExploreRequest{
 			Context: Context{Identity: &IdentityPredicate{
@@ -767,20 +768,20 @@ func TestExploreIdentityFilterFallsBackToParticipantForRowsWithoutEnvelope(t *te
 	t.Parallel()
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	source := b.AddSource("archive@example.com")
 	identityID := b.AddParticipant("identity@example.com", "example.com", "Identity")
 	otherID := b.AddParticipant("other@example.net", "example.net", "Other")
 	base := time.Date(2026, 8, 3, 12, 0, 0, 0, time.UTC)
 
-	legacySent := b.AddMessage(MessageOpt{SourceID: source, Subject: "legacy sent", SentAt: base})
+	legacySent := b.AddMessage(parquettest.MessageOpt{SourceID: source, Subject: "legacy sent", SentAt: base})
 	b.AddFrom(legacySent, identityID, "Identity")
-	unrelated := b.AddMessage(MessageOpt{SourceID: source, Subject: "unrelated", SentAt: base.Add(-time.Hour)})
+	unrelated := b.AddMessage(parquettest.MessageOpt{SourceID: source, Subject: "unrelated", SentAt: base.Add(-time.Hour)})
 	b.AddFrom(unrelated, otherID, "Other")
-	directChat := b.AddMessage(MessageOpt{SourceID: source, Subject: "direct chat", SenderID: &identityID, SentAt: base.Add(-2 * time.Hour)})
+	directChat := b.AddMessage(parquettest.MessageOpt{SourceID: source, Subject: "direct chat", SenderID: &identityID, SentAt: base.Add(-2 * time.Hour)})
 	_ = directChat
 
-	result, err := b.BuildEngine().Explore(t.Context(), ExploreRequest{
+	result, err := BuildEngine(b).Explore(t.Context(), ExploreRequest{
 		Context: Context{Identity: &IdentityPredicate{
 			SourceID:        source,
 			ParticipantIDs:  []int64{identityID},
@@ -805,18 +806,18 @@ func TestExploreIdentitySenderSuppressesFallbackWhenAnyEnvelopeExists(t *testing
 	t.Parallel()
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	source := b.AddSource("archive@example.com")
 	identityID := b.AddParticipant("identity@example.com", "example.com", "Identity")
 	base := time.Date(2026, 8, 3, 12, 0, 0, 0, time.UTC)
 
-	mixed := b.AddMessage(MessageOpt{SourceID: source, Subject: "mixed envelopes", SentAt: base})
+	mixed := b.AddMessage(parquettest.MessageOpt{SourceID: source, Subject: "mixed envelopes", SentAt: base})
 	b.AddFrom(mixed, identityID, "Identity")
 	b.AddRecipientWithEnvelope(mixed, identityID, "from", "Outside", "outside@example.net")
-	legacy := b.AddMessage(MessageOpt{SourceID: source, Subject: "legacy only", SentAt: base.Add(-time.Hour)})
+	legacy := b.AddMessage(parquettest.MessageOpt{SourceID: source, Subject: "legacy only", SentAt: base.Add(-time.Hour)})
 	b.AddFrom(legacy, identityID, "Identity")
 
-	result, err := b.BuildEngine().Explore(t.Context(), ExploreRequest{
+	result, err := BuildEngine(b).Explore(t.Context(), ExploreRequest{
 		Context: Context{Identity: &IdentityPredicate{
 			SourceID:        source,
 			ParticipantIDs:  []int64{identityID},
@@ -839,19 +840,19 @@ func TestExploreIdentityFilterMatchesEnvelopeWithoutParticipantEvidence(t *testi
 	t.Parallel()
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	source := b.AddSource("archive@example.com")
 	survivorID := b.AddParticipant("alias-b@example.com", "example.com", "Survivor")
 	base := time.Date(2026, 8, 3, 12, 0, 0, 0, time.UTC)
 
-	sentViaA := b.AddMessage(MessageOpt{SourceID: source, Subject: "sent via a", SentAt: base})
+	sentViaA := b.AddMessage(parquettest.MessageOpt{SourceID: source, Subject: "sent via a", SentAt: base})
 	b.AddRecipientWithEnvelope(sentViaA, survivorID, "from", "Survivor", "alias-a@example.com")
-	sentViaB := b.AddMessage(MessageOpt{SourceID: source, Subject: "sent via b", SentAt: base.Add(-time.Hour)})
+	sentViaB := b.AddMessage(parquettest.MessageOpt{SourceID: source, Subject: "sent via b", SentAt: base.Add(-time.Hour)})
 	b.AddRecipientWithEnvelope(sentViaB, survivorID, "from", "Survivor", "alias-b@example.com")
-	directOnly := b.AddMessage(MessageOpt{SourceID: source, Subject: "direct only", SenderID: &survivorID, SentAt: base.Add(-2 * time.Hour)})
+	directOnly := b.AddMessage(parquettest.MessageOpt{SourceID: source, Subject: "direct only", SenderID: &survivorID, SentAt: base.Add(-2 * time.Hour)})
 	_ = directOnly
 
-	result, err := b.BuildEngine().Explore(t.Context(), ExploreRequest{
+	result, err := BuildEngine(b).Explore(t.Context(), ExploreRequest{
 		Context: Context{Identity: &IdentityPredicate{
 			SourceID:        source,
 			EmailIdentifier: "alias-a@example.com",
@@ -872,19 +873,19 @@ func TestExploreIdentityFilterLegacyCacheWithoutEnvelopeColumnFallsBack(t *testi
 	t.Parallel()
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	b.SetLegacyRecipientSchema()
 	source := b.AddSource("archive@example.com")
 	identityID := b.AddParticipant("identity@example.com", "example.com", "Identity")
 	otherID := b.AddParticipant("other@example.net", "example.net", "Other")
 	base := time.Date(2026, 8, 3, 12, 0, 0, 0, time.UTC)
 
-	sent := b.AddMessage(MessageOpt{SourceID: source, Subject: "legacy cache sent", SentAt: base})
+	sent := b.AddMessage(parquettest.MessageOpt{SourceID: source, Subject: "legacy cache sent", SentAt: base})
 	b.AddFrom(sent, identityID, "Identity")
-	unrelated := b.AddMessage(MessageOpt{SourceID: source, Subject: "unrelated", SentAt: base.Add(-time.Hour)})
+	unrelated := b.AddMessage(parquettest.MessageOpt{SourceID: source, Subject: "unrelated", SentAt: base.Add(-time.Hour)})
 	b.AddFrom(unrelated, otherID, "Other")
 
-	result, err := b.BuildEngine().Explore(t.Context(), ExploreRequest{
+	result, err := BuildEngine(b).Explore(t.Context(), ExploreRequest{
 		Context: Context{Identity: &IdentityPredicate{
 			SourceID:        source,
 			ParticipantIDs:  []int64{identityID},
@@ -902,20 +903,20 @@ func TestExploreIdentityPredicateScopesCountsGroupsSelectionAndSearchCandidates(
 	t.Parallel()
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	source := b.AddSource("archive@example.com")
 	identityID := b.AddParticipant("identity@example.com", "example.com", "Identity")
 	otherID := b.AddParticipant("other@example.net", "example.net", "Other")
 	base := time.Date(2026, 8, 3, 12, 0, 0, 0, time.UTC)
-	matchingFirst := b.AddMessage(MessageOpt{SourceID: source, Subject: "matching first", SentAt: base})
+	matchingFirst := b.AddMessage(parquettest.MessageOpt{SourceID: source, Subject: "matching first", SentAt: base})
 	b.AddFrom(matchingFirst, identityID, "Identity")
 	b.AddAttachment(matchingFirst, 10, "first.txt")
-	matchingSecond := b.AddMessage(MessageOpt{SourceID: source, Subject: "matching second", SentAt: base.Add(-time.Hour)})
+	matchingSecond := b.AddMessage(parquettest.MessageOpt{SourceID: source, Subject: "matching second", SentAt: base.Add(-time.Hour)})
 	b.AddFrom(matchingSecond, identityID, "Identity")
-	nonmatching := b.AddMessage(MessageOpt{SourceID: source, Subject: "nonmatching", SentAt: base.Add(-2 * time.Hour)})
+	nonmatching := b.AddMessage(parquettest.MessageOpt{SourceID: source, Subject: "nonmatching", SentAt: base.Add(-2 * time.Hour)})
 	b.AddFrom(nonmatching, otherID, "Other")
 	b.AddAttachment(nonmatching, 20, "other.txt")
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 	identityContext := Context{Identity: &IdentityPredicate{
 		SourceID: source, ParticipantIDs: []int64{identityID}, Direction: IdentityDirectionSender,
 	}}
@@ -989,7 +990,7 @@ func TestExploreIdentityPredicateScopesRelationshipTimeline(t *testing.T) {
 	t.Parallel()
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	sourceA := b.AddSource("archive-a@example.com")
 	sourceB := b.AddSource("archive-b@example.com")
 	identityID := b.AddParticipant("identity@example.com", "example.com", "Identity")
@@ -997,17 +998,17 @@ func TestExploreIdentityPredicateScopesRelationshipTimeline(t *testing.T) {
 	counterpartID := b.AddParticipant("counterpart@example.org", "example.org", "Counterpart")
 	base := time.Date(2026, 8, 3, 12, 0, 0, 0, time.UTC)
 
-	matching := b.AddMessage(MessageOpt{SourceID: sourceA, Subject: "matching", SentAt: base})
+	matching := b.AddMessage(parquettest.MessageOpt{SourceID: sourceA, Subject: "matching", SentAt: base})
 	b.AddFrom(matching, identityID, "Identity")
 	b.AddTo(matching, counterpartID, "Counterpart")
-	nonmatching := b.AddMessage(MessageOpt{SourceID: sourceA, Subject: "nonmatching", SentAt: base.Add(-time.Hour)})
+	nonmatching := b.AddMessage(parquettest.MessageOpt{SourceID: sourceA, Subject: "nonmatching", SentAt: base.Add(-time.Hour)})
 	b.AddFrom(nonmatching, otherID, "Other")
 	b.AddTo(nonmatching, counterpartID, "Counterpart")
-	otherSource := b.AddMessage(MessageOpt{SourceID: sourceB, Subject: "other source", SentAt: base.Add(time.Hour)})
+	otherSource := b.AddMessage(parquettest.MessageOpt{SourceID: sourceB, Subject: "other source", SentAt: base.Add(time.Hour)})
 	b.AddFrom(otherSource, identityID, "Identity")
 	b.AddTo(otherSource, counterpartID, "Counterpart")
 
-	result, err := b.BuildEngine().RelationshipTimeline(t.Context(), RelationshipTimelineRequest{
+	result, err := BuildEngine(b).RelationshipTimeline(t.Context(), RelationshipTimelineRequest{
 		CanonicalID: counterpartID,
 		Context: Context{SourceIDs: []int64{sourceA}, Identity: &IdentityPredicate{
 			SourceID: sourceA, ParticipantIDs: []int64{identityID}, Direction: IdentityDirectionSender,
@@ -1025,20 +1026,20 @@ func TestExploreIdentityPredicateScopesPeopleGrouping(t *testing.T) {
 	t.Parallel()
 	requirements := require.New(t)
 	assertions := assert.New(t)
-	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	source := b.AddSource("archive@example.com")
 	identityID := b.AddParticipant("identity@example.com", "example.com", "Identity")
 	otherID := b.AddParticipant("other@example.net", "example.net", "Other")
 	counterpartID := b.AddParticipant("counterpart@example.org", "example.org", "Counterpart")
 
-	matching := b.AddMessage(MessageOpt{SourceID: source, Subject: "matching"})
+	matching := b.AddMessage(parquettest.MessageOpt{SourceID: source, Subject: "matching"})
 	b.AddFrom(matching, identityID, "Identity")
 	b.AddTo(matching, counterpartID, "Counterpart")
-	nonmatching := b.AddMessage(MessageOpt{SourceID: source, Subject: "nonmatching"})
+	nonmatching := b.AddMessage(parquettest.MessageOpt{SourceID: source, Subject: "nonmatching"})
 	b.AddFrom(nonmatching, otherID, "Other")
 	b.AddTo(nonmatching, counterpartID, "Counterpart")
 
-	result, err := b.BuildEngine().SearchPeople(t.Context(), PersonSearchRequest{
+	result, err := BuildEngine(b).SearchPeople(t.Context(), PersonSearchRequest{
 		Explore: ExploreRequest{Context: Context{Identity: &IdentityPredicate{
 			SourceID: source, ParticipantIDs: []int64{identityID}, Direction: IdentityDirectionSender,
 		}}},
@@ -1055,7 +1056,7 @@ func TestExploreKeepsDurableCallsAsIndividualItemsInsideChatConversations(t *tes
 	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	voice := b.AddSourceWithType("voice@example.com", "google_voice")
 	caller := b.AddPhoneParticipant("+15550000002", "Test Caller")
 	const conversationID = int64(902)
@@ -1064,14 +1065,14 @@ func TestExploreKeepsDurableCallsAsIndividualItemsInsideChatConversations(t *tes
 		"google_voice_voicemail",
 		"synctech_sms_call",
 	} {
-		b.AddMessage(MessageOpt{
+		b.AddMessage(parquettest.MessageOpt{
 			SourceID: voice, ConversationID: conversationID,
 			ConversationType: "direct_chat", MessageType: messageType,
 			SenderID: &caller,
 		})
 	}
 
-	response, err := b.BuildEngine().Explore(t.Context(), ExploreRequest{})
+	response, err := BuildEngine(b).Explore(t.Context(), ExploreRequest{})
 	require.NoError(err)
 	require.Len(response.Rows, 3, "durable call and voicemail records must not collapse into a chat row")
 	for _, row := range response.Rows {
@@ -1084,19 +1085,19 @@ func TestExploreAggregatesRCSFragmentsIntoOneConversation(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	rcsSource := b.AddSourceWithType("rcs@example.com", "synctech_sms")
 	sender := b.AddPhoneParticipant("+15550000006", "RCS Contact")
 	const conversationID = int64(904)
 	for range 3 {
-		b.AddMessage(MessageOpt{
+		b.AddMessage(parquettest.MessageOpt{
 			SourceID: rcsSource, ConversationID: conversationID,
 			ConversationType: "direct_chat", ConversationTitle: "RCS chat",
 			MessageType: "rcs", SenderID: &sender,
 		})
 	}
 
-	response, err := b.BuildEngine().Explore(t.Context(), ExploreRequest{})
+	response, err := BuildEngine(b).Explore(t.Context(), ExploreRequest{})
 	require.NoError(err)
 	require.Len(response.Rows, 1)
 	assert.Equal(EntryConversation, response.Rows[0].Kind)
@@ -1107,7 +1108,7 @@ func TestExploreIncludesDirectSendersAndConversationMembership(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
-	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	beeper := b.AddSourceWithType("beeper@example.com", "beeper")
 	alice := b.AddPhoneParticipant("+15550000003", "Alice")
 	bob := b.AddPhoneParticipant("+15550000004", "Bob")
@@ -1118,7 +1119,7 @@ func TestExploreIncludesDirectSendersAndConversationMembership(t *testing.T) {
 		if i == 1 {
 			sender = bob
 		}
-		b.AddMessage(MessageOpt{
+		b.AddMessage(parquettest.MessageOpt{
 			SourceID: beeper, ConversationID: conversationID,
 			ConversationType: "direct_chat", ConversationTitle: "Beeper chat",
 			MessageType: "beeper", SenderID: &sender,
@@ -1128,19 +1129,19 @@ func TestExploreIncludesDirectSendersAndConversationMembership(t *testing.T) {
 	b.AddConversationParticipant(conversationID, bob)
 	b.AddConversationParticipant(conversationID, carol)
 
-	response, err := b.BuildEngine().Explore(t.Context(), ExploreRequest{})
+	response, err := BuildEngine(b).Explore(t.Context(), ExploreRequest{})
 	require.NoError(err)
 	require.Len(response.Rows, 1)
 	assert.Equal([]int64{alice, bob, carol}, response.Rows[0].ParticipantIDs)
 	assert.Equal([]string{"Alice", "Bob", "Carol"}, response.Rows[0].ParticipantLabels)
 
-	memberResponse, err := b.BuildEngine().Explore(t.Context(), ExploreRequest{
+	memberResponse, err := BuildEngine(b).Explore(t.Context(), ExploreRequest{
 		Context: Context{ParticipantIDs: []int64{carol}},
 	})
 	require.NoError(err)
 	require.Len(memberResponse.Rows, 1, "conversation membership must participate in person context")
 
-	domainResponse, err := b.BuildEngine().Explore(t.Context(), ExploreRequest{
+	domainResponse, err := BuildEngine(b).Explore(t.Context(), ExploreRequest{
 		Context: Context{Domains: []string{"members.example"}},
 	})
 	require.NoError(err)
@@ -1151,10 +1152,10 @@ func TestExploreReturnsSearchIndexProvenance(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	sourceID := b.AddSource("archive@example.com")
-	messageID := b.AddMessage(MessageOpt{SourceID: sourceID, Subject: "Needle"})
-	engine := b.BuildEngine()
+	messageID := b.AddMessage(parquettest.MessageOpt{SourceID: sourceID, Subject: "Needle"})
+	engine := BuildEngine(b)
 	generation := int64(17)
 
 	tests := []struct {
@@ -1201,10 +1202,10 @@ func TestExploreReturnsSearchIndexProvenance(t *testing.T) {
 
 func TestExploreRejectsModeInapplicableSearchFields(t *testing.T) {
 	t.Parallel()
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	sourceID := b.AddSource("archive@example.com")
-	messageID := b.AddMessage(MessageOpt{SourceID: sourceID, Subject: "Needle"})
-	engine := b.BuildEngine()
+	messageID := b.AddMessage(parquettest.MessageOpt{SourceID: sourceID, Subject: "Needle"})
+	engine := BuildEngine(b)
 	generation := int64(17)
 
 	tests := []struct {
@@ -1253,10 +1254,10 @@ func TestExploreEmptyAnalyticsDirReturnsTypedAbsentCache(t *testing.T) {
 
 func TestExploreRejectsUnresolvedSearchCandidatesAndProvenance(t *testing.T) {
 	t.Parallel()
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	sourceID := b.AddSource("archive@example.com")
-	b.AddMessage(MessageOpt{SourceID: sourceID, Subject: "Needle"})
-	engine := b.BuildEngine()
+	b.AddMessage(parquettest.MessageOpt{SourceID: sourceID, Subject: "Needle"})
+	engine := BuildEngine(b)
 	generation := int64(23)
 
 	tests := []struct {
@@ -1309,10 +1310,10 @@ func TestExploreRejectsUnresolvedSearchCandidatesAndProvenance(t *testing.T) {
 
 func TestExploreResolvedEmptySearchCandidatesReturnNoRows(t *testing.T) {
 	t.Parallel()
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	sourceID := b.AddSource("archive@example.com")
-	b.AddMessage(MessageOpt{SourceID: sourceID, Subject: "Needle"})
-	engine := b.BuildEngine()
+	b.AddMessage(parquettest.MessageOpt{SourceID: sourceID, Subject: "Needle"})
+	engine := BuildEngine(b)
 	generation := int64(23)
 
 	searches := []SearchSpec{
@@ -1330,10 +1331,10 @@ func TestExploreResolvedEmptySearchCandidatesReturnNoRows(t *testing.T) {
 
 func TestExploreRejectsUnsupportedPresentationAndSort(t *testing.T) {
 	t.Parallel()
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	sourceID := b.AddSource("archive@example.com")
-	b.AddMessage(MessageOpt{SourceID: sourceID})
-	engine := b.BuildEngine()
+	b.AddMessage(parquettest.MessageOpt{SourceID: sourceID})
+	engine := BuildEngine(b)
 
 	tests := []struct {
 		name    string
@@ -1354,11 +1355,11 @@ func TestExploreRejectsUnsupportedPresentationAndSort(t *testing.T) {
 
 func TestExploreAcceptsExplicitTableDateDescending(t *testing.T) {
 	t.Parallel()
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	sourceID := b.AddSource("archive@example.com")
-	b.AddMessage(MessageOpt{SourceID: sourceID})
+	b.AddMessage(parquettest.MessageOpt{SourceID: sourceID})
 
-	response, err := b.BuildEngine().Explore(t.Context(), ExploreRequest{
+	response, err := BuildEngine(b).Explore(t.Context(), ExploreRequest{
 		Presentation: Presentation("table"),
 		Sort:         []SortSpec{{Field: "sent_at", Direction: "desc"}},
 	})
@@ -1368,10 +1369,10 @@ func TestExploreAcceptsExplicitTableDateDescending(t *testing.T) {
 
 func TestExplorePreservesTotalCountBeyondLastPage(t *testing.T) {
 	t.Parallel()
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	sourceID := b.AddSource("archive@example.com")
-	b.AddMessage(MessageOpt{SourceID: sourceID, Subject: "Only row"})
-	engine := b.BuildEngine()
+	b.AddMessage(parquettest.MessageOpt{SourceID: sourceID, Subject: "Only row"})
+	engine := BuildEngine(b)
 
 	response, err := engine.Explore(t.Context(), ExploreRequest{Page: PageSpec{Limit: 1, Offset: 10}})
 	require.NoError(t, err)
@@ -1394,7 +1395,7 @@ func TestExploreCounterpartParticipantIDExcludesOwnerAndRooms(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	srcID := b.AddSource("owner@example.com")
 	ownerID := b.AddParticipant("owner@example.com", "example.com", "Owner")
 	b.AddOwnerParticipant(srcID, ownerID)
@@ -1402,13 +1403,13 @@ func TestExploreCounterpartParticipantIDExcludesOwnerAndRooms(t *testing.T) {
 	counterpartA := b.AddParticipant("alice@example.com", "example.com", "Alice")
 	counterpartB := b.AddParticipant("bob@example.com", "example.com", "Bob")
 
-	msgID := b.AddMessage(MessageOpt{SourceID: srcID, IsFromMe: true})
+	msgID := b.AddMessage(parquettest.MessageOpt{SourceID: srcID, IsFromMe: true})
 	b.AddFrom(msgID, ownerID, "Owner")
 	b.AddTo(msgID, room, "Room")
 	b.AddTo(msgID, counterpartA, "Alice")
 	b.AddTo(msgID, counterpartB, "Bob")
 
-	fast, legacy := runExploreBothPaths(t, b.BuildEngine(), ExploreRequest{})
+	fast, legacy := runExploreBothPaths(t, BuildEngine(b), ExploreRequest{})
 	for _, response := range []*ExploreResponse{fast, legacy} {
 		require.Len(response.Rows, 1)
 		require.NotNil(response.Rows[0].CounterpartParticipantID)
@@ -1420,24 +1421,24 @@ func TestExploreCounterpartParticipantIDExcludesOwnerAndRooms(t *testing.T) {
 
 func TestExploreCounterpartCorrectOnSmallPages(t *testing.T) {
 	t.Parallel()
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	source := b.AddSource("archive@example.com")
 	a := b.AddParticipant("a@example.com", "example.com", "A")
 	bID := b.AddParticipant("b@example.com", "example.com", "B")
 	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	first := b.AddMessage(MessageOpt{SourceID: source, Subject: "first", SentAt: base, IsFromMe: true, OwnerParticipantID: &a})
+	first := b.AddMessage(parquettest.MessageOpt{SourceID: source, Subject: "first", SentAt: base, IsFromMe: true, OwnerParticipantID: &a})
 	b.AddFrom(first, a, "A")
 	b.AddTo(first, bID, "B")
-	second := b.AddMessage(MessageOpt{SourceID: source, Subject: "second", SentAt: base.Add(time.Hour), IsFromMe: true, OwnerParticipantID: &bID})
+	second := b.AddMessage(parquettest.MessageOpt{SourceID: source, Subject: "second", SentAt: base.Add(time.Hour), IsFromMe: true, OwnerParticipantID: &bID})
 	b.AddFrom(second, bID, "B")
 	b.AddTo(second, a, "A")
-	b.AddMessage(MessageOpt{SourceID: source, Subject: "unrelated", SentAt: base.Add(2 * time.Hour)})
+	b.AddMessage(parquettest.MessageOpt{SourceID: source, Subject: "unrelated", SentAt: base.Add(2 * time.Hour)})
 	const conversation = int64(900)
-	b.AddMessage(MessageOpt{SourceID: source, ConversationID: conversation, MessageType: messageTypeIMessage, ConversationType: "direct_chat", SentAt: base.Add(3 * time.Hour), SenderID: &a, IsFromMe: true, OwnerParticipantID: &a})
-	b.AddMessage(MessageOpt{SourceID: source, ConversationID: conversation, MessageType: messageTypeIMessage, ConversationType: "direct_chat", SentAt: base.Add(4 * time.Hour), SenderID: &bID})
+	b.AddMessage(parquettest.MessageOpt{SourceID: source, ConversationID: conversation, MessageType: messageTypeIMessage, ConversationType: "direct_chat", SentAt: base.Add(3 * time.Hour), SenderID: &a, IsFromMe: true, OwnerParticipantID: &a})
+	b.AddMessage(parquettest.MessageOpt{SourceID: source, ConversationID: conversation, MessageType: messageTypeIMessage, ConversationType: "direct_chat", SentAt: base.Add(4 * time.Hour), SenderID: &bID})
 	b.AddConversationParticipant(conversation, a)
 	b.AddConversationParticipant(conversation, bID)
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 	want := []*int64{&bID, nil, &a, &bID}
 	for _, page := range []PageSpec{{Limit: 10}, {Limit: 1}, {Limit: 1, Offset: 1}, {Limit: 1, Offset: 2}, {Limit: 1, Offset: 3}} {
 		fast, legacy := runExploreBothPaths(t, engine, ExploreRequest{Page: page})
@@ -1456,16 +1457,16 @@ func TestExploreCounterpartCorrectOnSmallPages(t *testing.T) {
 func TestExploreCounterpartParticipantIDNilWhenOwnerOnly(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	srcID := b.AddSource("owner@example.com")
 	ownerID := b.AddParticipant("owner@example.com", "example.com", "Owner")
 	b.AddOwnerParticipant(srcID, ownerID)
 
-	msgID := b.AddMessage(MessageOpt{SourceID: srcID, IsFromMe: true})
+	msgID := b.AddMessage(parquettest.MessageOpt{SourceID: srcID, IsFromMe: true})
 	b.AddFrom(msgID, ownerID, "Owner")
 	b.AddTo(msgID, ownerID, "Owner")
 
-	response, err := b.BuildEngine().Explore(t.Context(), ExploreRequest{})
+	response, err := BuildEngine(b).Explore(t.Context(), ExploreRequest{})
 	require.NoError(err)
 	require.Len(response.Rows, 1)
 	assert.Nil(t, response.Rows[0].CounterpartParticipantID)
@@ -1483,7 +1484,7 @@ func TestExploreCounterpartSkipsOwnerIdentityFromAnotherSource(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	srcA := b.AddSource("owner@personal.example")
 	srcB := b.AddSource("owner@work.example")
 	personalID := b.AddParticipant("owner@personal.example", "personal.example", "Owner Personal")
@@ -1492,16 +1493,16 @@ func TestExploreCounterpartSkipsOwnerIdentityFromAnotherSource(t *testing.T) {
 	b.AddOwnerParticipant(srcB, workID)
 	bobID := b.AddParticipant("bob@example.com", "example.com", "Bob")
 
-	forwardID := b.AddMessage(MessageOpt{SourceID: srcB, Subject: "Forwarded with Bob"})
+	forwardID := b.AddMessage(parquettest.MessageOpt{SourceID: srcB, Subject: "Forwarded with Bob"})
 	b.AddFrom(forwardID, personalID, "Owner Personal")
 	b.AddTo(forwardID, workID, "Owner Work")
 	b.AddTo(forwardID, bobID, "Bob")
 
-	selfMailID := b.AddMessage(MessageOpt{SourceID: srcB, Subject: "Note to self"})
+	selfMailID := b.AddMessage(parquettest.MessageOpt{SourceID: srcB, Subject: "Note to self"})
 	b.AddFrom(selfMailID, personalID, "Owner Personal")
 	b.AddTo(selfMailID, workID, "Owner Work")
 
-	response, err := b.BuildEngine().Explore(t.Context(), ExploreRequest{
+	response, err := BuildEngine(b).Explore(t.Context(), ExploreRequest{
 		Context: Context{SourceIDs: []int64{srcB}},
 	})
 	require.NoError(err)
@@ -1527,16 +1528,16 @@ func TestExploreCounterpartSkipsOwnerIdentityFromAnotherSource(t *testing.T) {
 func TestExploreCounterpartParticipantIDNilWhenOwnerUnknown(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	srcID := b.AddSource("archive@example.com")
 	senderID := b.AddParticipant("alice@example.com", "example.com", "Alice")
 	recipientID := b.AddParticipant("bob@example.com", "example.com", "Bob")
 
-	msgID := b.AddMessage(MessageOpt{SourceID: srcID})
+	msgID := b.AddMessage(parquettest.MessageOpt{SourceID: srcID})
 	b.AddFrom(msgID, senderID, "Alice")
 	b.AddTo(msgID, recipientID, "Bob")
 
-	response, err := b.BuildEngine().Explore(t.Context(), ExploreRequest{})
+	response, err := BuildEngine(b).Explore(t.Context(), ExploreRequest{})
 	require.NoError(err)
 	require.Len(response.Rows, 1)
 	assert.Nil(t, response.Rows[0].CounterpartParticipantID)
@@ -1552,20 +1553,20 @@ func TestExploreCoverageParticipantFilterMatchesExploreAcrossClusters(t *testing
 	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	source := b.AddSource("archive@example.com")
 	canonical := b.AddParticipant("alice@example.com", "example.com", "Alice")
 	alias := b.AddParticipant("alice@work.example", "work.example", "Alice (Work)")
 	b.LinkCluster(canonical, alias)
 
 	when := time.Date(2026, 7, 12, 9, 0, 0, 0, time.UTC)
-	toCanonical := b.AddMessage(MessageOpt{SourceID: source, MessageType: "email", SentAt: when})
+	toCanonical := b.AddMessage(parquettest.MessageOpt{SourceID: source, MessageType: "email", SentAt: when})
 	b.AddTo(toCanonical, canonical, "Alice")
-	toAliasFirst := b.AddMessage(MessageOpt{SourceID: source, MessageType: "email", SentAt: when.Add(time.Hour)})
+	toAliasFirst := b.AddMessage(parquettest.MessageOpt{SourceID: source, MessageType: "email", SentAt: when.Add(time.Hour)})
 	b.AddTo(toAliasFirst, alias, "Alice (Work)")
-	toAliasSecond := b.AddMessage(MessageOpt{SourceID: source, MessageType: "email", SentAt: when.Add(2 * time.Hour)})
+	toAliasSecond := b.AddMessage(parquettest.MessageOpt{SourceID: source, MessageType: "email", SentAt: when.Add(2 * time.Hour)})
 	b.AddTo(toAliasSecond, alias, "Alice (Work)")
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 	ctx := t.Context()
 
 	filter := Context{ParticipantIDs: []int64{canonical}}
@@ -1599,23 +1600,23 @@ func TestExploreAdditionalParticipantGroupsIntersectRatherThanUnion(t *testing.T
 	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	source := b.AddSource("archive@example.com")
 	alice := b.AddParticipant("alice@example.com", "example.com", "Alice")
 	bob := b.AddParticipant("bob@example.com", "example.com", "Bob")
 	carol := b.AddParticipant("carol@example.com", "example.com", "Carol")
 
 	when := time.Date(2026, 7, 12, 9, 0, 0, 0, time.UTC)
-	onlyAlice := b.AddMessage(MessageOpt{SourceID: source, MessageType: "email", SentAt: when})
+	onlyAlice := b.AddMessage(parquettest.MessageOpt{SourceID: source, MessageType: "email", SentAt: when})
 	b.AddFrom(onlyAlice, alice, "Alice")
 	b.AddTo(onlyAlice, carol, "Carol")
-	onlyBob := b.AddMessage(MessageOpt{SourceID: source, MessageType: "email", SentAt: when.Add(time.Hour)})
+	onlyBob := b.AddMessage(parquettest.MessageOpt{SourceID: source, MessageType: "email", SentAt: when.Add(time.Hour)})
 	b.AddFrom(onlyBob, bob, "Bob")
 	b.AddTo(onlyBob, carol, "Carol")
-	both := b.AddMessage(MessageOpt{SourceID: source, MessageType: "email", SentAt: when.Add(2 * time.Hour)})
+	both := b.AddMessage(parquettest.MessageOpt{SourceID: source, MessageType: "email", SentAt: when.Add(2 * time.Hour)})
 	b.AddFrom(both, alice, "Alice")
 	b.AddTo(both, bob, "Bob")
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 	ctx := t.Context()
 
 	response, err := engine.Explore(ctx, ExploreRequest{
@@ -1641,23 +1642,23 @@ func TestExploreAdditionalDomainGroupsIntersectRatherThanUnion(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
-	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	source := b.AddSource("archive@example.com")
 	alice := b.AddParticipant("alice@domain-a.example", "domain-a.example", "Alice")
 	bob := b.AddParticipant("bob@domain-b.example", "domain-b.example", "Bob")
 	carol := b.AddParticipant("carol@domain-c.example", "domain-c.example", "Carol")
 
 	when := time.Date(2026, 7, 12, 9, 0, 0, 0, time.UTC)
-	onlyA := b.AddMessage(MessageOpt{SourceID: source, MessageType: "email", SentAt: when})
+	onlyA := b.AddMessage(parquettest.MessageOpt{SourceID: source, MessageType: "email", SentAt: when})
 	b.AddFrom(onlyA, alice, "Alice")
 	b.AddTo(onlyA, carol, "Carol")
-	onlyB := b.AddMessage(MessageOpt{SourceID: source, MessageType: "email", SentAt: when.Add(time.Hour)})
+	onlyB := b.AddMessage(parquettest.MessageOpt{SourceID: source, MessageType: "email", SentAt: when.Add(time.Hour)})
 	b.AddFrom(onlyB, bob, "Bob")
 	b.AddTo(onlyB, carol, "Carol")
-	both := b.AddMessage(MessageOpt{SourceID: source, MessageType: "email", SentAt: when.Add(2 * time.Hour)})
+	both := b.AddMessage(parquettest.MessageOpt{SourceID: source, MessageType: "email", SentAt: when.Add(2 * time.Hour)})
 	b.AddFrom(both, alice, "Alice")
 	b.AddTo(both, bob, "Bob")
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 	ctx := t.Context()
 
 	response, err := engine.Explore(ctx, ExploreRequest{
@@ -1682,7 +1683,7 @@ func TestExploreAdditionalParticipantGroupExpandsThroughIdentityClusters(t *test
 	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	source := b.AddSource("archive@example.com")
 	alice := b.AddParticipant("alice@example.com", "example.com", "Alice")
 	bobCanonical := b.AddParticipant("bob@example.com", "example.com", "Bob")
@@ -1691,14 +1692,14 @@ func TestExploreAdditionalParticipantGroupExpandsThroughIdentityClusters(t *test
 	carol := b.AddParticipant("carol@example.com", "example.com", "Carol")
 
 	when := time.Date(2026, 7, 12, 9, 0, 0, 0, time.UTC)
-	onlyAlice := b.AddMessage(MessageOpt{SourceID: source, MessageType: "email", SentAt: when})
+	onlyAlice := b.AddMessage(parquettest.MessageOpt{SourceID: source, MessageType: "email", SentAt: when})
 	b.AddFrom(onlyAlice, alice, "Alice")
 	b.AddTo(onlyAlice, carol, "Carol")
 	// This entry involves Bob's CANONICAL identity, never the alias.
-	aliceAndBobCanonical := b.AddMessage(MessageOpt{SourceID: source, MessageType: "email", SentAt: when.Add(time.Hour)})
+	aliceAndBobCanonical := b.AddMessage(parquettest.MessageOpt{SourceID: source, MessageType: "email", SentAt: when.Add(time.Hour)})
 	b.AddFrom(aliceAndBobCanonical, alice, "Alice")
 	b.AddTo(aliceAndBobCanonical, bobCanonical, "Bob")
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 	ctx := t.Context()
 
 	// Filtering by Alice AND the alias must still match the entry recorded
@@ -1714,26 +1715,26 @@ func TestExploreAdditionalParticipantGroupExpandsThroughIdentityClusters(t *test
 }
 
 func TestExploreSenderLabelsUseEnvelopeAndDirectSender(t *testing.T) {
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	b.AddSource("archive@example.com")
 	alice := b.AddParticipant("alice@example.com", "example.com", "Alice")
 	bob := b.AddParticipant("bob@example.com", "example.com", "Bob")
-	first := b.AddMessage(MessageOpt{})
+	first := b.AddMessage(parquettest.MessageOpt{})
 	b.AddFrom(first, alice, "Personal Alias")
-	preferred := b.AddMessage(MessageOpt{SenderID: &bob})
+	preferred := b.AddMessage(parquettest.MessageOpt{SenderID: &bob})
 	b.AddFrom(preferred, alice, "Alice")
-	direct := b.AddMessage(MessageOpt{SenderID: &alice})
+	direct := b.AddMessage(parquettest.MessageOpt{SenderID: &alice})
 	phoneSender := b.AddPhoneParticipant("+12025550123", "")
-	phone := b.AddMessage(MessageOpt{SenderID: &phoneSender})
+	phone := b.AddMessage(parquettest.MessageOpt{SenderID: &phoneSender})
 	emailSender := b.AddParticipant("sender@example.com", "example.com", "")
-	email := b.AddMessage(MessageOpt{SenderID: &emailSender})
+	email := b.AddMessage(parquettest.MessageOpt{SenderID: &emailSender})
 	deletedAt := time.Date(2026, 7, 19, 0, 0, 0, 0, time.UTC)
-	deleted := b.AddMessage(MessageOpt{SenderID: &alice, DeletedFromSourceAt: &deletedAt})
-	unknown := b.AddMessage(MessageOpt{})
+	deleted := b.AddMessage(parquettest.MessageOpt{SenderID: &alice, DeletedFromSourceAt: &deletedAt})
+	unknown := b.AddMessage(parquettest.MessageOpt{})
 	chatSource := b.AddSourceWithType("+12025550100", "imessage")
-	chat := b.AddMessage(MessageOpt{SourceID: chatSource, SenderID: &alice, MessageType: messageTypeIMessage, ConversationType: "direct_chat"})
+	chat := b.AddMessage(parquettest.MessageOpt{SourceID: chatSource, SenderID: &alice, MessageType: messageTypeIMessage, ConversationType: "direct_chat"})
 	labels := map[int64]string{first: "Personal Alias", preferred: "Alice", direct: "Alice", phone: "+12025550123", email: "sender@example.com", deleted: "Alice", unknown: "", chat: "Alice"}
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 	assert := assert.New(t)
 	fast, legacy := runExploreBothPaths(t, engine, ExploreRequest{Context: Context{Deletion: DeletionAny}, Page: PageSpec{Limit: 20}})
 	assert.Equal(legacy, fast)
@@ -1751,17 +1752,17 @@ func TestExploreSenderLabelsUseEnvelopeAndDirectSender(t *testing.T) {
 }
 
 func TestPageSenderLabelsAggregationIsBounded(t *testing.T) {
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	b.AddSource("archive@example.com")
 	sender := b.AddParticipant("sender@example.com", "example.com", "Sender")
 	recipient := b.AddParticipant("recipient@example.com", "example.com", "Recipient")
 	for range 200 {
-		id := b.AddMessage(MessageOpt{})
+		id := b.AddMessage(parquettest.MessageOpt{})
 		b.AddFrom(id, sender, "Sender")
 		b.AddTo(id, recipient, "Recipient")
 		b.AddAttachment(id, 10, "example.pdf")
 	}
-	e := b.BuildEngine()
+	e := BuildEngine(b)
 	for _, variant := range []struct {
 		name   string
 		legacy bool

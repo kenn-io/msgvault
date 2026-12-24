@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/query/parquettest"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -60,19 +61,19 @@ func TestRelayedSenderViews(t *testing.T) {
 				requirements.Len(detail.From, 1)
 				assertions.Equal("notifications@github.com", detail.From[0].Email)
 			} else {
-				b := NewTestDataBuilder(t)
+				b := parquettest.NewBuilder(t)
 				b.AddSource("reader@example.test")
 				author := b.AddParticipant("author@example.test", "example.test", "Author")
-				ordinary := b.AddMessage(MessageOpt{Subject: "Ordinary", SenderID: &author})
+				ordinary := b.AddMessage(parquettest.MessageOpt{Subject: "Ordinary", SenderID: &author})
 				b.AddRecipientWithEnvelope(ordinary, author, "from", "Author", "old@old.test")
-				relayID = b.AddMessage(MessageOpt{Subject: "Relay", SenderID: &author})
+				relayID = b.AddMessage(parquettest.MessageOpt{Subject: "Relay", SenderID: &author})
 				b.AddRecipientWithEnvelope(relayID, author, "from", "Author", "notifications@github.com")
-				b.recipients[len(b.recipients)-1].IsRelayed = true
+				b.Recipients[len(b.Recipients)-1].IsRelayed = true
 				unnamed := b.AddParticipant("", "", "")
-				id := b.AddMessage(MessageOpt{Subject: "Notice", SenderID: &unnamed})
+				id := b.AddMessage(parquettest.MessageOpt{Subject: "Notice", SenderID: &unnamed})
 				b.AddRecipientWithEnvelope(id, unnamed, "from", "", "notifications@github.com")
-				b.recipients[len(b.recipients)-1].IsRelayed = true
-				duck := b.BuildEngine()
+				b.Recipients[len(b.Recipients)-1].IsRelayed = true
+				duck := BuildEngine(b)
 				engine = duck
 				var name string
 				err := duck.db.QueryRowContext(t.Context(), `SELECT from_name FROM v_senders WHERE from_email = 'notifications@github.com'`).Scan(&name)

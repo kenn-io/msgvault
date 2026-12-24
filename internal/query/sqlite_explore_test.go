@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/query/cachepub"
+	"go.kenn.io/msgvault/internal/query/parquettest"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -34,19 +35,19 @@ func liveExploreFixture(t *testing.T) sqliteExploreFixture {
 	require.NoError(err)
 	t.Cleanup(func() { require.NoError(st.Close()) })
 	require.NoError(st.InitSchema())
-	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	source := b.AddSource("archive@example.test")
 	other := b.AddSourceWithType("chat@example.test", "whatsapp")
 	alice := b.AddParticipant("alice@example.test", "example.test", "Alice")
 	bob := b.AddParticipant("bob@other.test", "ömail.test", "Bob")
 	base := time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC)
-	first := b.AddMessage(MessageOpt{SourceID: source, Subject: "First", SentAt: base, ListID: new("<lïst@example.test>")})
+	first := b.AddMessage(parquettest.MessageOpt{SourceID: source, Subject: "First", SentAt: base, ListID: new("<lïst@example.test>")})
 	b.AddFrom(first, alice, "Alice envelope")
 	b.AddTo(first, bob, "Bob")
-	b.recipients[0].EmailAddress = "älïce@example.test"
+	b.Recipients[0].EmailAddress = "älïce@example.test"
 	b.AddAttachment(first, 128, "file.txt")
 	for i, typ := range []string{"whatsapp", "whatsapp", "event", "meeting", "item", "email"} {
-		opt := MessageOpt{SourceID: other, MessageType: typ, SentAt: base.Add(time.Duration(i) * time.Hour), Subject: typ, SenderID: &alice}
+		opt := parquettest.MessageOpt{SourceID: other, MessageType: typ, SentAt: base.Add(time.Duration(i) * time.Hour), Subject: typ, SenderID: &alice}
 		if i < 2 {
 			opt.ConversationID = 900
 			opt.ConversationType = "group_chat"
@@ -60,22 +61,22 @@ func liveExploreFixture(t *testing.T) sqliteExploreFixture {
 	}
 	// Microseconds distinguish imported chat timestamps and adjacent date bounds.
 	for _, microsecond := range []int{100, 200} {
-		b.AddMessage(MessageOpt{SourceID: source, Subject: fmt.Sprintf("Precision %d", microsecond), SentAt: base.Add(10*time.Hour + time.Duration(microsecond)*time.Microsecond)})
+		b.AddMessage(parquettest.MessageOpt{SourceID: source, Subject: fmt.Sprintf("Precision %d", microsecond), SentAt: base.Add(10*time.Hour + time.Duration(microsecond)*time.Microsecond)})
 	}
 	for _, microsecond := range []int{200, 100} {
-		b.AddMessage(MessageOpt{SourceID: other, MessageType: "whatsapp", ConversationID: 901, ConversationType: "group_chat", ConversationTitle: "Precision chat", SentAt: base.Add(11*time.Hour + time.Duration(microsecond)*time.Microsecond)})
+		b.AddMessage(parquettest.MessageOpt{SourceID: other, MessageType: "whatsapp", ConversationID: 901, ConversationType: "group_chat", ConversationTitle: "Precision chat", SentAt: base.Add(11*time.Hour + time.Duration(microsecond)*time.Microsecond)})
 	}
 	b.AddConversationParticipant(900, bob)
 	b.AddAttachment(2, 256, "chat.txt")
 	// These rows compare UTC instants whose textual ordering disagrees.
-	b.messages[2].SentAt = base.Add(30 * time.Minute)
-	for _, s := range b.sources {
+	b.Messages[2].SentAt = base.Add(30 * time.Minute)
+	for _, s := range b.Sources {
 		_, err := st.DB().ExecContext(t.Context(), "INSERT INTO sources(id, source_type, identifier) VALUES(?, ?, ?)", s.ID, s.SourceType, s.AccountEmail)
 		require.NoError(err)
 	}
-	for _, c := range b.conversations {
+	for _, c := range b.Conversations {
 		src := source
-		for _, m := range b.messages {
+		for _, m := range b.Messages {
 			if m.ConversationID == c.ID {
 				src = m.SourceID
 				break
@@ -84,25 +85,25 @@ func liveExploreFixture(t *testing.T) sqliteExploreFixture {
 		_, err := st.DB().ExecContext(t.Context(), "INSERT INTO conversations(id,source_id,source_conversation_id,conversation_type,title) VALUES(?,?,?,?,?)", c.ID, src, c.SourceConversationID, c.ConversationType, c.Title)
 		require.NoError(err)
 	}
-	for _, p := range b.participants {
+	for _, p := range b.Participants {
 		_, err := st.DB().ExecContext(t.Context(), "INSERT INTO participants(id,email_address,domain,display_name,phone_number) VALUES(?,?,?,?,NULLIF(?,''))", p.ID, p.Email, p.Domain, p.DisplayName, p.PhoneNumber)
 		require.NoError(err)
 	}
-	for i, m := range b.messages {
+	for i, m := range b.Messages {
 		var sent any = m.SentAt
 		if i == 2 {
 			sent = m.SentAt.Format(time.RFC3339)
 		}
-		_, err := st.DB().ExecContext(t.Context(), `INSERT INTO messages(id,source_id,source_message_id,conversation_id,message_type,subject,snippet,sent_at,sender_id,has_attachments,deleted_from_source_at,list_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, m.ID, m.SourceID, m.SourceMessageID, m.ConversationID, m.resolvedMessageType(), m.Subject, m.Snippet, sent, m.SenderID, m.HasAttachments, m.DeletedFromSourceAt, m.ListID)
+		_, err := st.DB().ExecContext(t.Context(), `INSERT INTO messages(id,source_id,source_message_id,conversation_id,message_type,subject,snippet,sent_at,sender_id,has_attachments,deleted_from_source_at,list_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, m.ID, m.SourceID, m.SourceMessageID, m.ConversationID, m.ResolvedMessageType(), m.Subject, m.Snippet, sent, m.SenderID, m.HasAttachments, m.DeletedFromSourceAt, m.ListID)
 		require.NoError(err)
 	}
-	for _, r := range b.recipients {
+	for _, r := range b.Recipients {
 		_, err := st.DB().ExecContext(t.Context(), "INSERT INTO message_recipients(message_id,participant_id,recipient_type,display_name,email_address) VALUES(?,?,?,?,NULLIF(?,''))", r.MessageID, r.ParticipantID, r.Type, r.DisplayName, r.EmailAddress)
 		require.NoError(err)
 	}
 	_, err = st.DB().ExecContext(t.Context(), "INSERT INTO conversation_participants(conversation_id,participant_id) VALUES(900,?)", bob)
 	require.NoError(err)
-	for _, a := range b.attachments {
+	for _, a := range b.Attachments {
 		_, err := st.DB().ExecContext(t.Context(), "INSERT INTO attachments(id,message_id,size,filename,storage_path) VALUES(?,?,?,?,?)", a.ID, a.MessageID, a.Size, a.Filename, "synthetic")
 		require.NoError(err)
 	}
@@ -111,8 +112,8 @@ func liveExploreFixture(t *testing.T) sqliteExploreFixture {
 	require.NoError(err)
 	// One Gmail email is in the Inbox and unread; the others have no labels
 	// and unknown state. The cache carries the state the archive projects.
-	for _, m := range b.messages {
-		if m.SourceID == source && m.resolvedMessageType() == "email" {
+	for _, m := range b.Messages {
+		if m.SourceID == source && m.ResolvedMessageType() == "email" {
 			_, err := st.DB().ExecContext(t.Context(), `INSERT INTO labels(id, source_id, source_label_id, name, label_type)
 				VALUES (9001, ?, 'INBOX', 'Inbox', 'system'), (9002, ?, 'UNREAD', 'Unread', 'system')`, source, source)
 			require.NoError(err)
@@ -128,13 +129,13 @@ func liveExploreFixture(t *testing.T) sqliteExploreFixture {
 		var id int64
 		var inbox, read string
 		require.NoError(rows.Scan(&id, &inbox, &read))
-		b.mailboxStates = append(b.mailboxStates, fmt.Sprintf("(%d::BIGINT, '%s', '%s')", id, inbox, read))
+		b.MailboxStates = append(b.MailboxStates, fmt.Sprintf("(%d::BIGINT, '%s', '%s')", id, inbox, read))
 	}
 	require.NoError(rows.Err())
-	require.NotEmpty(b.mailboxStates)
+	require.NotEmpty(b.MailboxStates)
 	live := NewLiveExploreEngine(st.DB(), path)
 	t.Cleanup(func() { require.NoError(live.Close()) })
-	return sqliteExploreFixture{live, b.BuildEngine(), st, path}
+	return sqliteExploreFixture{live, BuildEngine(b), st, path}
 }
 
 func TestSQLiteExploreMatchesCache(t *testing.T) {
@@ -339,7 +340,7 @@ func conversationCounterpartFixture(t *testing.T, accountIdentity, inboundLatest
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, st.Close()) })
 	require.NoError(t, st.InitSchema())
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	identifier := "chat"
 	if accountIdentity {
 		identifier = "owner@example.test"
@@ -366,24 +367,24 @@ func conversationCounterpartFixture(t *testing.T, accountIdentity, inboundLatest
 		sender = bob
 	}
 	at := time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC)
-	b.AddMessage(MessageOpt{SourceID: source, ConversationID: 900, ConversationType: "direct_chat", MessageType: "whatsapp", SenderID: &sender, IsFromMe: !accountIdentity, SentAt: at})
+	b.AddMessage(parquettest.MessageOpt{SourceID: source, ConversationID: 900, ConversationType: "direct_chat", MessageType: "whatsapp", SenderID: &sender, IsFromMe: !accountIdentity, SentAt: at})
 	if secondOwner {
-		b.AddMessage(MessageOpt{SourceID: source, ConversationID: 900, ConversationType: "direct_chat", MessageType: "whatsapp", SenderID: &ownerTwo, IsFromMe: true, SentAt: at.Add(time.Minute)})
+		b.AddMessage(parquettest.MessageOpt{SourceID: source, ConversationID: 900, ConversationType: "direct_chat", MessageType: "whatsapp", SenderID: &ownerTwo, IsFromMe: true, SentAt: at.Add(time.Minute)})
 	}
 	if inboundLatest {
-		b.AddMessage(MessageOpt{SourceID: source, ConversationID: 900, ConversationType: "direct_chat", MessageType: "whatsapp", SenderID: &bob, SentAt: at.Add(time.Hour)})
+		b.AddMessage(parquettest.MessageOpt{SourceID: source, ConversationID: 900, ConversationType: "direct_chat", MessageType: "whatsapp", SenderID: &bob, SentAt: at.Add(time.Hour)})
 	}
-	for _, src := range b.sources {
+	for _, src := range b.Sources {
 		_, err = st.DB().ExecContext(t.Context(), `INSERT INTO sources(id, source_type, identifier) VALUES (?, ?, ?)`, src.ID, src.SourceType, src.AccountEmail)
 		require.NoError(t, err)
 	}
-	for _, participant := range b.participants {
+	for _, participant := range b.Participants {
 		_, err = st.DB().ExecContext(t.Context(), `INSERT INTO participants(id,email_address,domain,display_name) VALUES (?, ?, ?, ?)`, participant.ID, participant.Email, participant.Domain, participant.DisplayName)
 		require.NoError(t, err)
 	}
 	_, err = st.DB().ExecContext(t.Context(), `INSERT INTO conversations(id,source_id,source_conversation_id,conversation_type) VALUES (900,?, 'direct', 'direct_chat')`, source)
 	require.NoError(t, err)
-	for _, participant := range b.conversationParticipants {
+	for _, participant := range b.ConversationParticipants {
 		_, err = st.DB().ExecContext(t.Context(), `INSERT INTO conversation_participants(conversation_id,participant_id) VALUES (?,?)`, participant.ConversationID, participant.ParticipantID)
 		require.NoError(t, err)
 	}
@@ -393,13 +394,13 @@ func conversationCounterpartFixture(t *testing.T, accountIdentity, inboundLatest
 		_, err = st.DB().ExecContext(t.Context(), `INSERT INTO participant_links(participant_a,participant_b) VALUES (?,?)`, owner, alias)
 		require.NoError(t, err)
 	}
-	for _, message := range b.messages {
+	for _, message := range b.Messages {
 		_, err = st.DB().ExecContext(t.Context(), `INSERT INTO messages(id,source_id,source_message_id,conversation_id,message_type,sender_id,is_from_me,source_is_from_me,sent_at) VALUES (?,?,?,?,?,?,?,?,?)`, message.ID, message.SourceID, message.SourceMessageID, message.ConversationID, message.MessageType, message.SenderID, message.IsFromMe, message.IsFromMe, message.SentAt)
 		require.NoError(t, err)
 	}
 	live := NewLiveExploreEngine(st.DB(), path)
 	t.Cleanup(func() { require.NoError(t, live.Close()) })
-	return sqliteExploreFixture{live, b.BuildEngine(), st, path}
+	return sqliteExploreFixture{live, BuildEngine(b), st, path}
 }
 
 func TestExploreConversationCounterpartAcrossEngines(t *testing.T) {

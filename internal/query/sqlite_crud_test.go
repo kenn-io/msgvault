@@ -11,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/query/parquettest"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/store"
@@ -2239,7 +2240,7 @@ func TestGetTotalStats_FilteredCountsMatchDuckDBPopulation(t *testing.T) {
 	env.AddMessageLabel(message2, label2)
 	env.AddMessageLabel(message3, label3)
 
-	builder := NewTestDataBuilder(t)
+	builder := parquettest.NewBuilder(t)
 	duckSource1 := builder.AddSource("first@example.com")
 	duckSource2 := builder.AddSource("second@example.com")
 	duckSource3 := builder.AddSource("third@example.com")
@@ -2247,15 +2248,15 @@ func TestGetTotalStats_FilteredCountsMatchDuckDBPopulation(t *testing.T) {
 	duckLabel1B := builder.AddLabel("Filtered First B")
 	duckLabel2 := builder.AddLabel("Filtered Second")
 	duckLabel3 := builder.AddLabel("Filtered Third")
-	duckMessage1 := builder.AddMessage(MessageOpt{SourceID: duckSource1, Subject: "filterpopulationneedle first"})
-	duckMessage2 := builder.AddMessage(MessageOpt{SourceID: duckSource2, Subject: "ordinary second"})
-	duckMessage3 := builder.AddMessage(MessageOpt{SourceID: duckSource3, Subject: "filterpopulationneedle third"})
+	duckMessage1 := builder.AddMessage(parquettest.MessageOpt{SourceID: duckSource1, Subject: "filterpopulationneedle first"})
+	duckMessage2 := builder.AddMessage(parquettest.MessageOpt{SourceID: duckSource2, Subject: "ordinary second"})
+	duckMessage3 := builder.AddMessage(parquettest.MessageOpt{SourceID: duckSource3, Subject: "filterpopulationneedle third"})
 	builder.AddMessageLabel(duckMessage1, duckLabel1A)
 	builder.AddMessageLabel(duckMessage1, duckLabel1B)
 	builder.AddMessageLabel(duckMessage2, duckLabel2)
 	builder.AddMessageLabel(duckMessage3, duckLabel3)
 	builder.SetEmptyAttachments()
-	duckEngine := builder.BuildEngine()
+	duckEngine := BuildEngine(builder)
 
 	tests := []struct {
 		name         string

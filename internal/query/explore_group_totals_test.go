@@ -7,10 +7,12 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/msgvault/internal/query/parquettest"
 )
 
 func TestExploreGroupTotalsMatchLiveGroups(t *testing.T) {
-	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	gmail := b.AddSourceWithType("owner@example.test", "gmail")
 	beeper := b.AddSourceWithType("chat@example.test", "beeper")
 	alice := b.AddParticipant("alice@alpha.test", "alpha.test", "Alice")
@@ -20,18 +22,18 @@ func TestExploreGroupTotalsMatchLiveGroups(t *testing.T) {
 	b.LinkCluster(alice, alias)
 	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	list := "<list@example.test>"
-	mail := b.AddMessage(MessageOpt{SourceID: gmail, SenderID: &alice, SizeEstimate: 100, SentAt: at, ListID: &list})
+	mail := b.AddMessage(parquettest.MessageOpt{SourceID: gmail, SenderID: &alice, SizeEstimate: 100, SentAt: at, ListID: &list})
 	b.AddTo(mail, alias, "")
 	b.AddAttachment(mail, 20, "mail.txt")
-	chat := b.AddMessage(MessageOpt{SourceID: beeper, ConversationID: 500, MessageType: "beeper", SenderID: &alias, SizeEstimate: 10, SentAt: at.Add(time.Hour)})
+	chat := b.AddMessage(parquettest.MessageOpt{SourceID: beeper, ConversationID: 500, MessageType: "beeper", SenderID: &alias, SizeEstimate: 10, SentAt: at.Add(time.Hour)})
 	b.AddAttachment(chat, 30, "chat.txt")
-	b.AddMessage(MessageOpt{SourceID: beeper, ConversationID: 500, MessageType: "beeper", SenderID: &alice, SizeEstimate: 20, SentAt: at.Add(2 * time.Hour)})
+	b.AddMessage(parquettest.MessageOpt{SourceID: beeper, ConversationID: 500, MessageType: "beeper", SenderID: &alice, SizeEstimate: 20, SentAt: at.Add(2 * time.Hour)})
 	b.AddConversationParticipant(500, roster)
-	draft := b.AddMessage(MessageOpt{SourceID: gmail, SenderID: &draftPerson, SentAt: at.Add(3 * time.Hour)})
-	b.unsentMessages = "(SELECT " + strconv.FormatInt(draft, 10) + "::BIGINT AS message_id)"
-	invite := b.AddMessage(MessageOpt{SourceID: gmail, MessageType: "calendar_event", SenderID: &alice, ArchiveOnly: true, SentAt: at.Add(4 * time.Hour)})
+	draft := b.AddMessage(parquettest.MessageOpt{SourceID: gmail, SenderID: &draftPerson, SentAt: at.Add(3 * time.Hour)})
+	b.UnsentMessages = "(SELECT " + strconv.FormatInt(draft, 10) + "::BIGINT AS message_id)"
+	invite := b.AddMessage(parquettest.MessageOpt{SourceID: gmail, MessageType: "calendar_event", SenderID: &alice, ArchiveOnly: true, SentAt: at.Add(4 * time.Hour)})
 	b.AddTo(invite, draftPerson, "")
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 	before := at.Add(-time.Hour)
 	for _, dimension := range []string{"participant", "domain"} {
 		for _, field := range []string{"key", "count", "estimated_bytes", "latest_at"} {
@@ -59,22 +61,22 @@ func TestExploreGroupTotalsMatchLiveGroups(t *testing.T) {
 }
 
 func TestExploreGroupTotalsNullMessageSize(t *testing.T) {
-	b := NewTestDataBuilder(t).WithRelationshipIndex()
+	b := parquettest.NewBuilder(t).WithRelationshipIndex()
 	source := b.AddSourceWithType("owner@example.test", "gmail")
 	person := b.AddParticipant("alice@example.test", "example.test", "Alice")
 	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	message := b.AddMessage(MessageOpt{SourceID: source, SenderID: &person, SentAt: at})
+	message := b.AddMessage(parquettest.MessageOpt{SourceID: source, SenderID: &person, SentAt: at})
 	b.AddAttachment(message, 100, "attachment.txt")
 
-	pb := newParquetBuilder(t)
-	pb.relationshipIndex = true
-	b.addMessageTables(pb)
-	values := b.messages[0].sqlValues()
+	pb := parquettest.NewTableBuilder(t)
+	pb.RelationshipIndex = true
+	b.AddMessageTables(pb)
+	values := b.Messages[0].SQLValues()
 	values[7] = "NULL::BIGINT"
-	pb.tables[0].values = formatMessageFixture(t, messagesColumns, values)
-	b.addAuxiliaryTables(pb)
-	b.addAttachmentsTable(pb)
-	dir, cleanup := pb.build()
+	pb.Tables[0].Values = parquettest.FormatMessageFixture(t, parquettest.MessagesColumns, values)
+	b.AddAuxiliaryTables(pb)
+	b.AddAttachmentsTable(pb)
+	dir, cleanup := pb.Build()
 	t.Cleanup(cleanup)
 	engine, err := NewDuckDBEngine(t.Context(), dir, "", nil)
 	require.NoError(t, err)

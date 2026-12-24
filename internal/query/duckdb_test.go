@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/query/cachepub"
+	"go.kenn.io/msgvault/internal/query/parquettest"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store"
@@ -28,14 +29,14 @@ import (
 // It registers cleanup via t.Cleanup so callers don't need defer.
 func newParquetEngine(t *testing.T) *DuckDBEngine {
 	t.Helper()
-	return buildStandardTestData(t).BuildEngine()
+	return BuildEngine(parquettest.Standard(t))
 }
 
 // newEmptyBucketsEngine creates a DuckDBEngine backed by Parquet test data
 // that includes messages with empty senders, recipients, domains, and labels.
 func newEmptyBucketsEngine(t *testing.T) *DuckDBEngine {
 	t.Helper()
-	return buildEmptyBucketsTestData(t).BuildEngine()
+	return BuildEngine(buildEmptyBucketsTestData(t))
 }
 
 // newSQLiteEngine creates a DuckDBEngine backed by the standard SQLite test data.
@@ -50,18 +51,18 @@ func newSQLiteEngine(t *testing.T) *DuckDBEngine {
 
 func newMessageTypeParquetEngine(t *testing.T) *DuckDBEngine {
 	t.Helper()
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	b.AddSource("test@example.com")
 	aliceID := b.AddParticipant("alice@example.com", "example.com", "Alice")
 	bobID := b.AddParticipant("bob@example.com", "example.com", "Bob")
-	smsID := b.AddMessage(MessageOpt{
+	smsID := b.AddMessage(parquettest.MessageOpt{
 		Subject:      "lunch plan",
 		Snippet:      "sushi lunch details",
 		MessageType:  "sms",
 		SentAt:       time.Date(2024, 4, 10, 10, 0, 0, 0, time.UTC),
 		SizeEstimate: 321,
 	})
-	emailID := b.AddMessage(MessageOpt{
+	emailID := b.AddMessage(parquettest.MessageOpt{
 		Subject:      "lunch receipt",
 		Snippet:      "email lunch details",
 		MessageType:  "email",
@@ -72,7 +73,7 @@ func newMessageTypeParquetEngine(t *testing.T) *DuckDBEngine {
 	b.AddTo(smsID, bobID, "Bob")
 	b.AddFrom(emailID, aliceID, "Alice")
 	b.AddTo(emailID, bobID, "Bob")
-	return b.BuildEngine()
+	return BuildEngine(b)
 }
 
 // searchFast is a test helper that parses a query string and calls SearchFast.
@@ -137,66 +138,6 @@ func assertSubjects(t *testing.T, messages []MessageSummary, want ...string) {
 		assert.True(t, got[s], "expected subject %q not found in results", s)
 	}
 	assert.Len(t, messages, len(want), "messages count")
-}
-
-// buildStandardTestData creates a TestDataBuilder with the standard test data set:
-// 1 source, 4 participants, 5 messages, 3 labels, and 3 attachments.
-func buildStandardTestData(t *testing.T) *TestDataBuilder {
-	t.Helper()
-	b := NewTestDataBuilder(t)
-
-	// Source
-	b.AddSource("test@gmail.com")
-
-	// Participants: alice(1), bob(2), carol(3), dan(4)
-	b.AddParticipant("alice@example.com", "example.com", "Alice")
-	b.AddParticipant("bob@company.org", "company.org", "Bob")
-	b.AddParticipant("carol@example.com", "example.com", "Carol")
-	b.AddParticipant("dan@other.net", "other.net", "Dan")
-
-	// Messages
-	convAB := int64(101) // shared conversation for msg1+msg2
-	msg1 := b.AddMessage(MessageOpt{Subject: "Hello World", SentAt: makeDate(1, 15), SizeEstimate: 1000, ConversationID: convAB})
-	msg2 := b.AddMessage(MessageOpt{Subject: "Re: Hello", SentAt: makeDate(1, 16), SizeEstimate: 2000, HasAttachments: true, ConversationID: convAB})
-	msg3 := b.AddMessage(MessageOpt{Subject: "Follow up", SentAt: makeDate(2, 1), SizeEstimate: 1500, ConversationID: 102})
-	msg4 := b.AddMessage(MessageOpt{Subject: "Question", SentAt: makeDate(2, 15), SizeEstimate: 3000, HasAttachments: true, ConversationID: 103})
-	msg5 := b.AddMessage(MessageOpt{Subject: "Final", SentAt: makeDate(3, 1), SizeEstimate: 500, ConversationID: 104})
-
-	// Recipients
-	b.AddFrom(msg1, 1, "Alice")
-	b.AddTo(msg1, 2, "Bob")
-	b.AddTo(msg1, 3, "Carol")
-	b.AddFrom(msg2, 1, "Alice")
-	b.AddTo(msg2, 2, "Bob")
-	b.AddCc(msg2, 4, "Dan")
-	b.AddFrom(msg3, 1, "Alice")
-	b.AddTo(msg3, 2, "Bob")
-	b.AddFrom(msg4, 2, "Bob")
-	b.AddTo(msg4, 1, "Alice")
-	b.AddFrom(msg5, 2, "Bob")
-	b.AddTo(msg5, 1, "Alice")
-
-	// Labels: INBOX(1), Work(2), IMPORTANT(3)
-	inbox := b.AddLabel("INBOX")
-	work := b.AddLabel("Work")
-	important := b.AddLabel("IMPORTANT")
-
-	// Message labels
-	b.AddMessageLabel(msg1, inbox)
-	b.AddMessageLabel(msg1, work)
-	b.AddMessageLabel(msg2, inbox)
-	b.AddMessageLabel(msg2, important)
-	b.AddMessageLabel(msg3, inbox)
-	b.AddMessageLabel(msg4, inbox)
-	b.AddMessageLabel(msg4, work)
-	b.AddMessageLabel(msg5, inbox)
-
-	// Attachments
-	b.AddAttachment(msg2, 10000, "document.pdf")
-	b.AddAttachment(msg2, 5000, "image.png")
-	b.AddAttachment(msg4, 20000, "report.xlsx")
-
-	return b
 }
 
 // TestDuckDBEngine_SQLiteEngineReuse verifies that DuckDBEngine reuses a single
@@ -595,18 +536,18 @@ func TestDuckDBEngine_AggregateBySender(t *testing.T) {
 // participants.display_name (see break-test F4).
 func TestDuckDBEngine_AggregateBySenderName_PerMessageNames(t *testing.T) {
 	t.Parallel()
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	b.AddSource("test@gmail.com")
 	// Sticky participant name that must NOT absorb all traffic.
 	listID := b.AddParticipant("git@apache.org", "apache.org", "amoeba (via GitHub)")
-	m1 := b.AddMessage(MessageOpt{Subject: "PR 1", SentAt: makeDate(6, 1), SizeEstimate: 1000})
-	m2 := b.AddMessage(MessageOpt{Subject: "PR 2", SentAt: makeDate(6, 2), SizeEstimate: 1000})
-	m3 := b.AddMessage(MessageOpt{Subject: "PR 3", SentAt: makeDate(6, 3), SizeEstimate: 1000})
+	m1 := b.AddMessage(parquettest.MessageOpt{Subject: "PR 1", SentAt: parquettest.Date(6, 1), SizeEstimate: 1000})
+	m2 := b.AddMessage(parquettest.MessageOpt{Subject: "PR 2", SentAt: parquettest.Date(6, 2), SizeEstimate: 1000})
+	m3 := b.AddMessage(parquettest.MessageOpt{Subject: "PR 3", SentAt: parquettest.Date(6, 3), SizeEstimate: 1000})
 	b.AddFrom(m1, listID, "alice via GitHub")
 	b.AddFrom(m2, listID, "alice via GitHub")
 	b.AddFrom(m3, listID, "bob via GitHub")
 	b.SetEmptyAttachments()
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 
 	ctx := t.Context()
 	results, err := engine.Aggregate(ctx, ViewSenderNames, DefaultAggregateOptions())
@@ -626,18 +567,18 @@ func TestDuckDBEngine_AggregateBySenderName_PerMessageNames(t *testing.T) {
 
 func TestDuckDBEngine_SubAggregateSourceIDsTakePrecedence(t *testing.T) {
 	t.Parallel()
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	sourceOne := b.AddSource("one@example.com")
 	sourceTwo := b.AddSource("two@example.com")
 	aliceID := b.AddParticipant("alice@example.com", "example.com", "Alice")
 	bobID := b.AddParticipant("bob@example.com", "example.com", "Bob")
 
-	messageOne := b.AddMessage(MessageOpt{SourceID: sourceOne, SenderID: &aliceID})
+	messageOne := b.AddMessage(parquettest.MessageOpt{SourceID: sourceOne, SenderID: &aliceID})
 	b.AddFrom(messageOne, aliceID, "Alice")
-	messageTwo := b.AddMessage(MessageOpt{SourceID: sourceTwo, SenderID: &bobID})
+	messageTwo := b.AddMessage(parquettest.MessageOpt{SourceID: sourceTwo, SenderID: &bobID})
 	b.AddFrom(messageTwo, bobID, "Bob")
 	b.SetEmptyAttachments()
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 
 	selectedSource := sourceOne
 	opts := DefaultAggregateOptions()
@@ -651,14 +592,14 @@ func TestDuckDBEngine_SubAggregateSourceIDsTakePrecedence(t *testing.T) {
 
 func TestDuckDBEngine_SubAggregateSourceScopePrecedence(t *testing.T) {
 	t.Parallel()
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	sourceOne := b.AddSource("one@example.com")
 	sourceTwo := b.AddSource("two@example.com")
 	senderID := b.AddParticipant("scope-sender@example.com", "example.com", "Scope Sender")
-	messageID := b.AddMessage(MessageOpt{SourceID: sourceTwo, SenderID: &senderID})
+	messageID := b.AddMessage(parquettest.MessageOpt{SourceID: sourceTwo, SenderID: &senderID})
 	b.AddFrom(messageID, senderID, "Scope Sender")
 	b.SetEmptyAttachments()
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 
 	sourceTwoID := sourceTwo
 	cases := []struct {
@@ -745,15 +686,15 @@ func TestDuckDBEngine_SenderEmailAndName_SameFromRow(t *testing.T) {
 	require := require.New(t)
 	ctx := t.Context()
 
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	b.AddSource("test@gmail.com")
 	authorA := b.AddParticipant("author-a@example.com", "example.com", "Author A")
 	authorB := b.AddParticipant("author-b@example.com", "example.com", "Author B")
-	msg := b.AddMessage(MessageOpt{Subject: "Two Authors", SentAt: makeDate(6, 10), SizeEstimate: 1000})
+	msg := b.AddMessage(parquettest.MessageOpt{Subject: "Two Authors", SentAt: parquettest.Date(6, 10), SizeEstimate: 1000})
 	b.AddFrom(msg, authorA, "Author A")
 	b.AddFrom(msg, authorB, "Author B")
 	b.SetEmptyAttachments()
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 
 	gmailID := fmt.Sprintf("msg%d", msg)
 
@@ -809,15 +750,15 @@ func TestDuckDBEngine_RecipientEmailAndName_SameToRow(t *testing.T) {
 	require := require.New(t)
 	ctx := t.Context()
 
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	b.AddSource("test@gmail.com")
 	recipA := b.AddParticipant("recip-a@example.com", "example.com", "Recip A")
 	recipB := b.AddParticipant("recip-b@example.com", "example.com", "Recip B")
-	msg := b.AddMessage(MessageOpt{Subject: "Two Recipients", SentAt: makeDate(6, 10), SizeEstimate: 1000})
+	msg := b.AddMessage(parquettest.MessageOpt{Subject: "Two Recipients", SentAt: parquettest.Date(6, 10), SizeEstimate: 1000})
 	b.AddTo(msg, recipA, "Recip A")
 	b.AddTo(msg, recipB, "Recip B")
 	b.SetEmptyAttachments()
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 
 	gmailID := fmt.Sprintf("msg%d", msg)
 
@@ -865,13 +806,13 @@ func TestDuckDBEngine_RecipientPhoneFilter(t *testing.T) {
 	require := require.New(t)
 	ctx := t.Context()
 
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	b.AddSource("test@gmail.com")
 	recipient := b.AddPhoneParticipant("+15551234567", "Phone Recipient")
-	messageID := b.AddMessage(MessageOpt{Subject: "Phone recipient", SentAt: makeDate(6, 10), SizeEstimate: 1000})
+	messageID := b.AddMessage(parquettest.MessageOpt{Subject: "Phone recipient", SentAt: parquettest.Date(6, 10), SizeEstimate: 1000})
 	b.AddTo(messageID, recipient, "Phone Recipient")
 	b.SetEmptyAttachments()
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 
 	for _, filter := range []MessageFilter{
 		{Recipient: "+15551234567"},
@@ -908,19 +849,19 @@ func TestDuckDBEngine_AggregateBySenderName_EmptyStringFallback(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	// Build Parquet data with an empty-string and whitespace display_name
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	b.AddSource("test@gmail.com")
 	empty := b.AddParticipant("empty@test.com", "test.com", "")
 	spaces := b.AddParticipant("spaces@test.com", "test.com", "   ")
-	msg1 := b.AddMessage(MessageOpt{Subject: "Hello", SentAt: makeDate(1, 15), SizeEstimate: 1000})
-	msg2 := b.AddMessage(MessageOpt{Subject: "World", SentAt: makeDate(1, 16), SizeEstimate: 1000})
+	msg1 := b.AddMessage(parquettest.MessageOpt{Subject: "Hello", SentAt: parquettest.Date(1, 15), SizeEstimate: 1000})
+	msg2 := b.AddMessage(parquettest.MessageOpt{Subject: "World", SentAt: parquettest.Date(1, 16), SizeEstimate: 1000})
 	// Per-message names are also empty/whitespace, so the whole chain
 	// (mr.display_name → participant.display_name → phone) is empty and the
 	// key falls back to the email address.
 	b.AddFrom(msg1, empty, "")
 	b.AddFrom(msg2, spaces, "   ")
 	b.SetEmptyAttachments()
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 
 	ctx := t.Context()
 	results, err := engine.Aggregate(ctx, ViewSenderNames, DefaultAggregateOptions())
@@ -947,13 +888,13 @@ func TestDuckDBEngine_AggregateBySenderName_EmptyStringFallback(t *testing.T) {
 // phone_number is COALESCEd to ” on export — NULLIF squashes it correctly.
 func TestDuckDBEngine_AggregateBySenderName_PhoneFallback(t *testing.T) {
 	t.Parallel()
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	b.AddSource("test@gmail.com")
 	phoneOnly := b.AddPhoneParticipant("+15551234567", "")
-	msg := b.AddMessage(MessageOpt{Subject: "SMS", SentAt: makeDate(1, 15), SizeEstimate: 1000})
+	msg := b.AddMessage(parquettest.MessageOpt{Subject: "SMS", SentAt: parquettest.Date(1, 15), SizeEstimate: 1000})
 	b.AddFrom(msg, phoneOnly, "")
 	b.SetEmptyAttachments()
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 
 	ctx := t.Context()
 	results, err := engine.Aggregate(ctx, ViewSenderNames, DefaultAggregateOptions())
@@ -971,16 +912,16 @@ func TestDuckDBEngine_AggregateBySenderName_PhoneFallback(t *testing.T) {
 // aggregate but disappear when the user searches for that same phone.
 func TestDuckDBEngine_AggregateBySenderName_SearchByPhone(t *testing.T) {
 	t.Parallel()
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	b.AddSource("test@gmail.com")
 	phoneOnly := b.AddPhoneParticipant("+15551234567", "")
 	other := b.AddParticipant("alice@test.com", "test.com", "Alice")
-	smsMsg := b.AddMessage(MessageOpt{Subject: "SMS", SentAt: makeDate(1, 15), SizeEstimate: 1000})
+	smsMsg := b.AddMessage(parquettest.MessageOpt{Subject: "SMS", SentAt: parquettest.Date(1, 15), SizeEstimate: 1000})
 	b.AddFrom(smsMsg, phoneOnly, "")
-	emailMsg := b.AddMessage(MessageOpt{Subject: "Hello", SentAt: makeDate(1, 16), SizeEstimate: 1000})
+	emailMsg := b.AddMessage(parquettest.MessageOpt{Subject: "Hello", SentAt: parquettest.Date(1, 16), SizeEstimate: 1000})
 	b.AddFrom(emailMsg, other, "Alice")
 	b.SetEmptyAttachments()
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 
 	ctx := t.Context()
 	opts := DefaultAggregateOptions()
@@ -993,22 +934,22 @@ func TestDuckDBEngine_AggregateBySenderName_SearchByPhone(t *testing.T) {
 
 func TestDuckDBEngine_SearchFast_MessageTypeConflictReturnsNoMatches(t *testing.T) {
 	t.Parallel()
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	b.AddSource("test@gmail.com")
-	b.AddMessage(MessageOpt{
+	b.AddMessage(parquettest.MessageOpt{
 		Subject:      "zzducktypeterm email",
-		SentAt:       makeDate(1, 15),
+		SentAt:       parquettest.Date(1, 15),
 		SizeEstimate: 1000,
 		MessageType:  "email",
 	})
-	b.AddMessage(MessageOpt{
+	b.AddMessage(parquettest.MessageOpt{
 		Subject:      "zzducktypeterm sms",
-		SentAt:       makeDate(1, 16),
+		SentAt:       parquettest.Date(1, 16),
 		SizeEstimate: 1000,
 		MessageType:  messageTypeSMS,
 	})
 	b.SetEmptyAttachments()
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 
 	q := &search.Query{
 		TextTerms:    []string{"zzducktypeterm"},
@@ -1023,22 +964,22 @@ func TestDuckDBEngine_SearchFast_MessageTypeConflictReturnsNoMatches(t *testing.
 
 func TestDuckDBEngine_SearchFast_MessageTypeFilterReturnsScopedType(t *testing.T) {
 	t.Parallel()
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	b.AddSource("test@gmail.com")
-	b.AddMessage(MessageOpt{
+	b.AddMessage(parquettest.MessageOpt{
 		Subject:      "zzducktypeterm email",
-		SentAt:       makeDate(1, 15),
+		SentAt:       parquettest.Date(1, 15),
 		SizeEstimate: 1000,
 		MessageType:  "email",
 	})
-	b.AddMessage(MessageOpt{
+	b.AddMessage(parquettest.MessageOpt{
 		Subject:      "zzducktypeterm sms",
-		SentAt:       makeDate(1, 16),
+		SentAt:       parquettest.Date(1, 16),
 		SizeEstimate: 1000,
 		MessageType:  messageTypeSMS,
 	})
 	b.SetEmptyAttachments()
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 
 	q := &search.Query{
 		TextTerms:    []string{"zzducktypeterm"},
@@ -1054,14 +995,14 @@ func TestDuckDBEngine_SearchFast_MessageTypeFilterReturnsScopedType(t *testing.T
 func TestDuckDBEngine_ListMessages_MatchEmptySenderName(t *testing.T) {
 	t.Parallel()
 	// Build Parquet data with a message that has no sender
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	b.AddSource("test@gmail.com")
 	alice := b.AddParticipant("alice@test.com", "test.com", "Alice")
-	msg1 := b.AddMessage(MessageOpt{Subject: "Has Sender", SentAt: makeDate(1, 15), SizeEstimate: 1000})
-	_ = b.AddMessage(MessageOpt{Subject: "No Sender", SentAt: makeDate(1, 16), SizeEstimate: 1000})
+	msg1 := b.AddMessage(parquettest.MessageOpt{Subject: "Has Sender", SentAt: parquettest.Date(1, 15), SizeEstimate: 1000})
+	_ = b.AddMessage(parquettest.MessageOpt{Subject: "No Sender", SentAt: parquettest.Date(1, 16), SizeEstimate: 1000})
 	b.AddFrom(msg1, alice, "Alice")
 	b.SetEmptyAttachments()
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 
 	ctx := t.Context()
 	// msg2 has no 'from' recipient, so MatchEmptySenderName should find it
@@ -1082,15 +1023,15 @@ func TestDuckDBEngine_ListMessages_MatchEmptySenderName(t *testing.T) {
 // so backfilled contact names show up in message lists.
 func TestDuckDBEngine_ListMessages_RecipientNameEmptyFallsBackToParticipant(t *testing.T) {
 	t.Parallel()
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	b.AddSource("test@gmail.com")
 	// Phone-only participant with a vCard-backfilled display name.
 	alice := b.AddPhoneParticipant("+15551234567", "Alice Backfilled")
-	msg := b.AddMessage(MessageOpt{Subject: "SMS", SentAt: makeDate(1, 15), SizeEstimate: 1000})
+	msg := b.AddMessage(parquettest.MessageOpt{Subject: "SMS", SentAt: parquettest.Date(1, 15), SizeEstimate: 1000})
 	// Empty recipient display_name — what import-imessage writes.
 	b.AddFrom(msg, alice, "")
 	b.SetEmptyAttachments()
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 
 	ctx := t.Context()
 	results, err := engine.ListMessages(ctx, MessageFilter{})
@@ -1104,15 +1045,15 @@ func TestDuckDBEngine_ListMessages_PhoneBackedSMSParticipants(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	b.AddSourceWithType("sms-backup", "synctech-sms")
 	sender := b.AddPhoneParticipant("+15551234567", "SMS Sender")
 	recipient := b.AddPhoneParticipant("+15557654321", "Me")
-	msg := b.AddMessage(MessageOpt{Subject: "", Snippet: "known sms snippet", SentAt: makeDate(4, 1), SizeEstimate: 17})
+	msg := b.AddMessage(parquettest.MessageOpt{Subject: "", Snippet: "known sms snippet", SentAt: parquettest.Date(4, 1), SizeEstimate: 17})
 	b.AddFrom(msg, sender, "")
 	b.AddTo(msg, recipient, "")
 	b.SetEmptyAttachments()
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 
 	ctx := t.Context()
 	results, err := engine.ListMessages(ctx, MessageFilter{})
@@ -1209,17 +1150,17 @@ func TestDuckDBEngine_ListsAggregateAndDrill(t *testing.T) {
 	announce := "<dev_1@example.test>"
 	digest := "<devA1@example.test>"
 	empty := ""
-	builder := NewTestDataBuilder(t)
+	builder := parquettest.NewBuilder(t)
 	sourceID := builder.AddSource("test@example.com")
 	inbox := builder.AddLabel("INBOX")
 	work := builder.AddLabel("Work")
 
-	first := builder.AddMessage(MessageOpt{SourceID: sourceID, Subject: "First", SizeEstimate: 100, ListID: &announce})
+	first := builder.AddMessage(parquettest.MessageOpt{SourceID: sourceID, Subject: "First", SizeEstimate: 100, ListID: &announce})
 	announceVariant := "<DEV_1@EXAMPLE.TEST>"
-	second := builder.AddMessage(MessageOpt{SourceID: sourceID, Subject: "Second", SizeEstimate: 200, ListID: &announceVariant})
-	third := builder.AddMessage(MessageOpt{SourceID: sourceID, Subject: "Third", ListID: &digest})
-	fourth := builder.AddMessage(MessageOpt{SourceID: sourceID, Subject: "Empty", ListID: &empty})
-	builder.AddMessage(MessageOpt{SourceID: sourceID, Subject: "Missing"})
+	second := builder.AddMessage(parquettest.MessageOpt{SourceID: sourceID, Subject: "Second", SizeEstimate: 200, ListID: &announceVariant})
+	third := builder.AddMessage(parquettest.MessageOpt{SourceID: sourceID, Subject: "Third", ListID: &digest})
+	fourth := builder.AddMessage(parquettest.MessageOpt{SourceID: sourceID, Subject: "Empty", ListID: &empty})
+	builder.AddMessage(parquettest.MessageOpt{SourceID: sourceID, Subject: "Missing"})
 	builder.AddMessageLabel(first, inbox)
 	builder.AddMessageLabel(first, work)
 	builder.AddMessageLabel(second, work)
@@ -1228,7 +1169,7 @@ func TestDuckDBEngine_ListsAggregateAndDrill(t *testing.T) {
 	builder.AddAttachment(first, 30, "first.txt")
 	builder.AddAttachment(second, 70, "second.txt")
 
-	engine := builder.BuildEngine()
+	engine := BuildEngine(builder)
 	defer func() { _ = engine.Close() }()
 
 	rows, err := engine.Aggregate(t.Context(), ViewLists, DefaultAggregateOptions())
@@ -1316,13 +1257,13 @@ func TestDuckDBEngine_ListsAggregateAndDrill(t *testing.T) {
 }
 
 func TestDuckDBSearchStoredAttachmentCount(t *testing.T) {
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	b.AddSource("reader@example.test")
-	withFiles := b.AddMessage(MessageOpt{Subject: "Seaglass", HasAttachments: true})
+	withFiles := b.AddMessage(parquettest.MessageOpt{Subject: "Seaglass", HasAttachments: true})
 	// A partial import can record the count before individual attachment rows exist.
-	b.messages[0].AttachmentCount = 2
-	empty := b.AddMessage(MessageOpt{Subject: "Seaglass"})
-	engine := b.BuildEngine()
+	b.Messages[0].AttachmentCount = 2
+	empty := b.AddMessage(parquettest.MessageOpt{Subject: "Seaglass"})
+	engine := BuildEngine(b)
 
 	check := func(messages []MessageSummary) {
 		t.Helper()
@@ -1435,7 +1376,7 @@ func TestDuckDBEngine_SearchFastRecipientOperatorParity(t *testing.T) {
 	requirements.NoError(err)
 	sqliteEngine := NewSQLiteEngine(tdb.DB)
 
-	builder := buildStandardTestData(t)
+	builder := parquettest.Standard(t)
 	recipientID := builder.AddParticipant("recipient@example.net", "example.net", "Test Recipient")
 	phoneRecipientID := builder.AddPhoneParticipant("+15551234567", "Phone Recipient")
 	builder.AddTo(1, recipientID, "Test Recipient")
@@ -1444,7 +1385,7 @@ func TestDuckDBEngine_SearchFastRecipientOperatorParity(t *testing.T) {
 	builder.AddTo(1, phoneRecipientID, "Phone Recipient")
 	builder.AddCc(2, phoneRecipientID, "Phone Recipient")
 	builder.AddRecipient(3, phoneRecipientID, "bcc", "Phone Recipient")
-	duckDBEngine := builder.BuildEngine()
+	duckDBEngine := BuildEngine(builder)
 
 	for _, testCase := range []struct {
 		query string
@@ -1493,20 +1434,20 @@ func TestDuckDBEngine_SearchFast_MessageTypeFilter(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	b.AddSource("test@example.com")
-	emailMsg := b.AddMessage(MessageOpt{
+	emailMsg := b.AddMessage(parquettest.MessageOpt{
 		Subject:     "lunch plans",
 		Snippet:     "lunch tacos",
 		MessageType: "email",
 	})
-	smsMsg := b.AddMessage(MessageOpt{
+	smsMsg := b.AddMessage(parquettest.MessageOpt{
 		Subject:     "lunch plans",
 		Snippet:     "lunch sushi",
 		MessageType: "sms",
 	})
 
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 	results, err := engine.SearchFast(t.Context(), search.Parse("message_type:sms lunch"), MessageFilter{}, 100, 0)
 	require.NoError(err, "SearchFast")
 	require.Len(results, 1, "message_type:sms should scope the text search")
@@ -1519,15 +1460,15 @@ func TestDuckDBMessageSummariesIncludeSourceID(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	b.AddSource("email@example.com")
 	meetingSourceID := b.AddSource("meeting-source")
-	messageID := b.AddMessage(MessageOpt{
+	messageID := b.AddMessage(parquettest.MessageOpt{
 		SourceID:    meetingSourceID,
 		Subject:     "sourceidentityneedle",
 		MessageType: messageTypeMeetingTranscript,
 	})
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 
 	listed, err := engine.ListMessages(t.Context(), MessageFilter{MessageType: messageTypeMeetingTranscript})
 	require.NoError(err, "ListMessages")
@@ -1564,22 +1505,22 @@ func TestDuckDBEngine_SearchFastWithStats_MessageTypeFilter(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	b.AddSource("test@example.com")
-	b.AddMessage(MessageOpt{
+	b.AddMessage(parquettest.MessageOpt{
 		Subject:      "lunch plans",
 		Snippet:      "lunch tacos",
 		SizeEstimate: 1000,
 		MessageType:  "email",
 	})
-	smsMsg := b.AddMessage(MessageOpt{
+	smsMsg := b.AddMessage(parquettest.MessageOpt{
 		Subject:      "lunch plans",
 		Snippet:      "lunch sushi",
 		SizeEstimate: 2000,
 		MessageType:  "sms",
 	})
 
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 	result, err := engine.SearchFastWithStats(
 		t.Context(),
 		search.Parse("message_type:sms lunch"),
@@ -1601,22 +1542,22 @@ func TestDuckDBEngine_GetTotalStats_MessageTypeFilter(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	b.AddSource("test@example.com")
-	b.AddMessage(MessageOpt{
+	b.AddMessage(parquettest.MessageOpt{
 		Subject:      "lunch plans",
 		Snippet:      "lunch tacos",
 		SizeEstimate: 1000,
 		MessageType:  "email",
 	})
-	b.AddMessage(MessageOpt{
+	b.AddMessage(parquettest.MessageOpt{
 		Subject:      "lunch plans",
 		Snippet:      "lunch sushi",
 		SizeEstimate: 2000,
 		MessageType:  "sms",
 	})
 
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 	stats, err := engine.GetTotalStats(t.Context(), StatsOptions{
 		SearchQuery: "message_type:sms lunch",
 	})
@@ -1629,20 +1570,20 @@ func TestDuckDBEngine_GetTotalStats_SearchScope(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	b.AddSource("test@example.com")
-	b.AddMessage(MessageOpt{
+	b.AddMessage(parquettest.MessageOpt{
 		Subject:      "ordinary email",
 		MessageType:  messageTypeEmail,
 		SizeEstimate: 100,
 	})
-	meetingID := b.AddMessage(MessageOpt{
+	meetingID := b.AddMessage(parquettest.MessageOpt{
 		Subject:      "cross-type stats needle",
 		MessageType:  messageTypeMeetingTranscript,
 		SizeEstimate: 420,
 	})
 	b.AddAttachment(meetingID, 84, "transcript.txt")
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 	ctx := t.Context()
 
 	defaultStats, err := engine.GetTotalStats(ctx, StatsOptions{})
@@ -1701,9 +1642,9 @@ func TestDuckDBEngine_GetTotalStats_SearchScopeUsesDeepSearchEngine(t *testing.T
 	require.NoError(err, "insert transcript body")
 	env.EnableFTS()
 
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	b.AddSource("test@example.com")
-	b.AddMessage(MessageOpt{
+	b.AddMessage(parquettest.MessageOpt{
 		Subject:      "ordinary cached meeting subject",
 		Snippet:      "ordinary cached preview",
 		MessageType:  messageTypeMeetingTranscript,
@@ -1735,7 +1676,7 @@ func TestDuckDBEngine_DefaultAnalyticsExcludeNonEmailMessages(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	b.AddSource("test@example.com")
 
 	typedSender := b.AddParticipant("typed@email.example", "email.example", "Typed Email")
@@ -1752,10 +1693,10 @@ func TestDuckDBEngine_DefaultAnalyticsExcludeNonEmailMessages(t *testing.T) {
 	meetingLabel := b.AddLabel("Meeting Label")
 	chatLabel := b.AddLabel("Chat Label")
 
-	typedEmail := b.AddMessage(MessageOpt{Subject: "typed email", MessageType: "email", SizeEstimate: 100})
-	legacyEmail := b.AddMessage(MessageOpt{Subject: "legacy email", MessageType: "", SizeEstimate: 200})
-	meeting := b.AddMessage(MessageOpt{Subject: "meeting", MessageType: messageTypeMeetingTranscript, SizeEstimate: 300})
-	chat := b.AddMessage(MessageOpt{Subject: "chat", MessageType: "whatsapp", SizeEstimate: 400})
+	typedEmail := b.AddMessage(parquettest.MessageOpt{Subject: "typed email", MessageType: "email", SizeEstimate: 100})
+	legacyEmail := b.AddMessage(parquettest.MessageOpt{Subject: "legacy email", MessageType: "", SizeEstimate: 200})
+	meeting := b.AddMessage(parquettest.MessageOpt{Subject: "meeting", MessageType: messageTypeMeetingTranscript, SizeEstimate: 300})
+	chat := b.AddMessage(parquettest.MessageOpt{Subject: "chat", MessageType: "whatsapp", SizeEstimate: 400})
 
 	b.AddFrom(typedEmail, typedSender, "Typed Email")
 	b.AddTo(typedEmail, typedRecipient, "Typed Recipient")
@@ -1771,7 +1712,7 @@ func TestDuckDBEngine_DefaultAnalyticsExcludeNonEmailMessages(t *testing.T) {
 	b.AddMessageLabel(meeting, meetingLabel)
 	b.AddMessageLabel(chat, chatLabel)
 
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 	ctx := t.Context()
 	defaultOpts := DefaultAggregateOptions()
 
@@ -1934,8 +1875,8 @@ func TestDuckDBEngine_ListMessages_DateFilter(t *testing.T) {
 	ctx := t.Context()
 
 	// Test data: msg1-3 Jan 2024, msg4 Feb 2024, msg5 Mar 2024
-	feb1 := makeDate(2, 1)
-	mar1 := makeDate(3, 1)
+	feb1 := parquettest.Date(2, 1)
+	mar1 := parquettest.Date(3, 1)
 
 	// After Feb 1 (>=): msg3 (Feb 1 09:00), msg4 (Feb 15), msg5 (Mar 1) = 3
 	results, err := engine.ListMessages(ctx, MessageFilter{After: &feb1})
@@ -1998,7 +1939,7 @@ func TestDuckDBOffsetDateBoundsMatchSQLite(t *testing.T) {
 	}
 	sqliteEngine := NewSQLiteEngine(db)
 
-	builder := NewTestDataBuilder(t)
+	builder := parquettest.NewBuilder(t)
 	sourceID := builder.AddSource("offset@example.com")
 	for _, fixture := range []struct {
 		subject string
@@ -2009,12 +1950,12 @@ func TestDuckDBOffsetDateBoundsMatchSQLite(t *testing.T) {
 		{subject: "inside bound", sentAt: time.Date(2024, 1, 15, 15, 30, 0, 0, time.UTC), size: 200},
 		{subject: "upper bound", sentAt: time.Date(2024, 1, 15, 16, 30, 0, 0, time.UTC), size: 300},
 	} {
-		builder.AddMessage(MessageOpt{
+		builder.AddMessage(parquettest.MessageOpt{
 			SourceID: sourceID, Subject: fixture.subject, SentAt: fixture.sentAt, SizeEstimate: fixture.size,
 		})
 	}
 	builder.SetEmptyAttachments()
-	parquetEngine := builder.BuildEngine()
+	parquetEngine := BuildEngine(builder)
 
 	t.Run("search", func(t *testing.T) {
 		want, err := sqliteEngine.Search(ctx, parsed, 50, 0)
@@ -2099,7 +2040,7 @@ func TestDuckDBEngine_AggregateBySender_DateFilter(t *testing.T) {
 	ctx := t.Context()
 
 	// After Feb 1 (>=): msg3 from alice, msg4 from bob, msg5 from bob
-	feb1 := makeDate(2, 1)
+	feb1 := parquettest.Date(2, 1)
 	opts := DefaultAggregateOptions()
 	opts.After = &feb1
 
@@ -2118,7 +2059,7 @@ func TestDuckDBEngine_SubAggregate_DateFilter(t *testing.T) {
 	engine := newParquetEngine(t)
 	ctx := t.Context()
 
-	feb1 := makeDate(2, 1)
+	feb1 := parquettest.Date(2, 1)
 	filter := MessageFilter{Sender: "alice@example.com"}
 	opts := DefaultAggregateOptions()
 	opts.After = &feb1
@@ -2151,7 +2092,7 @@ func TestDuckDBEngine_AggregateByDomain_DateFilter(t *testing.T) {
 	engine := newParquetEngine(t)
 	ctx := t.Context()
 
-	feb1 := makeDate(2, 1)
+	feb1 := parquettest.Date(2, 1)
 	opts := DefaultAggregateOptions()
 	opts.After = &feb1
 
@@ -2405,13 +2346,13 @@ func TestDuckDBEngine_GetDeletionTargetsByFilter_MessageTypeEmailIncludesLegacy(
 	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	b.AddSource("test@example.com")
-	typedEmailID := b.AddMessage(MessageOpt{Subject: "typed email", MessageType: "email"})
-	legacyEmailID := b.AddMessage(MessageOpt{Subject: "legacy email", MessageType: ""})
-	b.AddMessage(MessageOpt{Subject: "meeting", MessageType: "meeting_transcript"})
-	b.AddMessage(MessageOpt{Subject: "text", MessageType: "sms"})
-	engine := b.BuildEngine()
+	typedEmailID := b.AddMessage(parquettest.MessageOpt{Subject: "typed email", MessageType: "email"})
+	legacyEmailID := b.AddMessage(parquettest.MessageOpt{Subject: "legacy email", MessageType: ""})
+	b.AddMessage(parquettest.MessageOpt{Subject: "meeting", MessageType: "meeting_transcript"})
+	b.AddMessage(parquettest.MessageOpt{Subject: "text", MessageType: "sms"})
+	engine := BuildEngine(b)
 
 	ids, err := deletionTargetSourceMessageIDs(engine.GetDeletionTargetsByFilter(t.Context(), MessageFilter{MessageType: "email"}))
 	require.NoError(err)
@@ -2425,10 +2366,10 @@ func TestDuckDBEngine_GetDeletionTargetsByAggregateSearch(t *testing.T) {
 	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	builder := buildStandardTestData(t)
+	builder := parquettest.Standard(t)
 	listID := "<dev@example.test>"
-	builder.messages[0].ListID = &listID
-	builder.messages[1].ListID = &listID
+	builder.Messages[0].ListID = &listID
+	builder.Messages[1].ListID = &listID
 	analyticsDir, cleanup := builder.Build()
 	t.Cleanup(cleanup)
 	tdb := dbtest.NewTestDB(t, "../store/schema.sql")
@@ -2464,7 +2405,7 @@ func TestDuckDBEngine_AggregateSearchAndDeletionShareBodyScope(t *testing.T) {
 	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	builder := buildStandardTestData(t)
+	builder := parquettest.Standard(t)
 	analyticsDir, cleanup := builder.Build()
 	t.Cleanup(cleanup)
 	tdb := dbtest.NewTestDB(t, "../store/schema.sql")
@@ -2497,9 +2438,9 @@ func TestDuckDBEngine_GetDeletionTargetsUseAuthoritativeSQLiteScope(t *testing.T
 	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	builder := buildStandardTestData(t)
+	builder := parquettest.Standard(t)
 	sourceDeletedAt := time.Date(2026, 9, 3, 12, 0, 0, 0, time.UTC)
-	builder.messages[1].DeletedFromSourceAt = &sourceDeletedAt
+	builder.Messages[1].DeletedFromSourceAt = &sourceDeletedAt
 	analyticsDir, cleanup := builder.Build()
 	t.Cleanup(cleanup)
 	tdb := dbtest.NewTestDB(t, "../store/schema.sql")
@@ -2582,9 +2523,9 @@ func TestDuckDBEngine_GetDeletionTargetsUseAuthoritativeSQLiteScope(t *testing.T
 
 // buildEmptyBucketsTestData creates a TestDataBuilder with messages that have
 // empty senders, recipients, domains, and labels for testing MatchEmpty* filters.
-func buildEmptyBucketsTestData(t *testing.T) *TestDataBuilder {
+func buildEmptyBucketsTestData(t *testing.T) *parquettest.Builder {
 	t.Helper()
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 
 	// Source
 	b.AddSource("test@gmail.com")
@@ -2595,12 +2536,12 @@ func buildEmptyBucketsTestData(t *testing.T) *TestDataBuilder {
 	nodomain := b.AddParticipant("nodomain", "", "No Domain")
 
 	// Messages
-	msg1 := b.AddMessage(MessageOpt{Subject: "Normal 1", SentAt: makeDate(1, 15), SizeEstimate: 1000})
-	msg2 := b.AddMessage(MessageOpt{Subject: "Normal 2", SentAt: makeDate(1, 16), SizeEstimate: 2000})
-	msg3 := b.AddMessage(MessageOpt{Subject: "No Sender", SentAt: makeDate(1, 17), SizeEstimate: 1500})
-	msg4 := b.AddMessage(MessageOpt{Subject: "No Recipients", SentAt: makeDate(1, 18), SizeEstimate: 3000})
-	msg5 := b.AddMessage(MessageOpt{Subject: "No Labels", SentAt: makeDate(1, 19), SizeEstimate: 500})
-	msg6 := b.AddMessage(MessageOpt{Subject: "Empty Domain", SentAt: makeDate(1, 20), SizeEstimate: 600})
+	msg1 := b.AddMessage(parquettest.MessageOpt{Subject: "Normal 1", SentAt: parquettest.Date(1, 15), SizeEstimate: 1000})
+	msg2 := b.AddMessage(parquettest.MessageOpt{Subject: "Normal 2", SentAt: parquettest.Date(1, 16), SizeEstimate: 2000})
+	msg3 := b.AddMessage(parquettest.MessageOpt{Subject: "No Sender", SentAt: parquettest.Date(1, 17), SizeEstimate: 1500})
+	msg4 := b.AddMessage(parquettest.MessageOpt{Subject: "No Recipients", SentAt: parquettest.Date(1, 18), SizeEstimate: 3000})
+	msg5 := b.AddMessage(parquettest.MessageOpt{Subject: "No Labels", SentAt: parquettest.Date(1, 19), SizeEstimate: 500})
+	msg6 := b.AddMessage(parquettest.MessageOpt{Subject: "Empty Domain", SentAt: parquettest.Date(1, 20), SizeEstimate: 600})
 
 	// Recipients
 	b.AddFrom(msg1, alice, "Alice")
@@ -3237,12 +3178,12 @@ func TestAggregateByLabel_WithLabelSearch(t *testing.T) {
 
 func TestDuckDBEngine_AggregateLabelSearchStatsCorrelateFilterAndText(t *testing.T) {
 	t.Parallel()
-	b := buildStandardTestData(t)
+	b := parquettest.Standard(t)
 	needle := b.AddLabel("Needle")
 	b.AddMessageLabel(1, needle)
 	workNeedle := b.AddLabel("Work Needle")
 	b.AddMessageLabel(2, workNeedle)
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 	ctx := t.Context()
 	searchQuery := "label:Work Needle"
 
@@ -3318,7 +3259,7 @@ func TestDuckDBEngine_SearchFastConversationIDFilter(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
-	engine := buildStandardTestData(t).BuildEngine()
+	engine := BuildEngine(parquettest.Standard(t))
 
 	results, err := engine.SearchFast(t.Context(), &search.Query{
 		ConversationIDs: []int64{101, 104},
@@ -3344,7 +3285,7 @@ func TestDuckDBEngine_ConversationIDFilterScopesAggregatesAndStats(t *testing.T)
 	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
-	engine := buildStandardTestData(t).BuildEngine()
+	engine := BuildEngine(parquettest.Standard(t))
 	ctx := t.Context()
 	const query = "conversation_id:101"
 
@@ -3438,29 +3379,29 @@ func TestDuckDBEngine_AggregateByRecipientName_EmptyStringFallback(t *testing.T)
 	t.Parallel()
 	assert := assert.New(t)
 	// Build Parquet data with empty-string and whitespace display_names on recipients
-	engine := createEngineFromBuilder(t, newParquetBuilder(t).
-		addTable("messages", "messages/year=2024", "data.parquet", messagesCols, `
+	engine := createEngineFromBuilder(t, parquettest.NewTableBuilder(t).
+		AddTable("messages", "messages/year=2024", "data.parquet", parquettest.MessagesCols, `
 			(1::BIGINT, 1::BIGINT, 'msg1', 100::BIGINT, 'Hello', 'Snippet', TIMESTAMP '2024-01-15 10:00:00', 1000::BIGINT, false, false, 0, NULL::TIMESTAMP, NULL::BIGINT, NULL::BIGINT, 'email', NULL::VARCHAR, false, 2024, 1),
 			(2::BIGINT, 1::BIGINT, 'msg2', 101::BIGINT, 'World', 'Snippet', TIMESTAMP '2024-01-16 10:00:00', 1000::BIGINT, false, false, 0, NULL::TIMESTAMP, NULL::BIGINT, NULL::BIGINT, 'email', NULL::VARCHAR, false, 2024, 1)
 		`).
-		addTable("sources", "sources", "sources.parquet", sourcesCols, `
+		AddTable("sources", "sources", "sources.parquet", parquettest.SourcesCols, `
 			(1::BIGINT, 'test@gmail.com', 'gmail')
 		`).
-		addTable("participants", "participants", "participants.parquet", participantsCols, `
+		AddTable("participants", "participants", "participants.parquet", parquettest.ParticipantsCols, `
 			(1::BIGINT, 'sender@test.com', 'test.com', 'Sender', ''),
 			(2::BIGINT, 'empty@test.com', 'test.com', '', ''),
 			(3::BIGINT, 'spaces@test.com', 'test.com', '   ', '')
 		`).
-		addTable("message_recipients", "message_recipients", "message_recipients.parquet", messageRecipientsCols, `
+		AddTable("message_recipients", "message_recipients", "message_recipients.parquet", parquettest.MessageRecipientsCols, `
 			(1::BIGINT, 1::BIGINT, 'from', 'Sender'),
 			(1::BIGINT, 2::BIGINT, 'to', ''),
 			(2::BIGINT, 1::BIGINT, 'from', 'Sender'),
 			(2::BIGINT, 3::BIGINT, 'cc', '   ')
 		`).
-		addEmptyTable("labels", "labels", "labels.parquet", labelsCols, `(1::BIGINT, 'x')`).
-		addEmptyTable("message_labels", "message_labels", "message_labels.parquet", messageLabelsCols, `(1::BIGINT, 1::BIGINT)`).
-		addEmptyTable("attachments", "attachments", "attachments.parquet", attachmentsCols, `(1::BIGINT, 1::BIGINT, 100::BIGINT, 'x', '')`).
-		addTable("conversations", "conversations", "conversations.parquet", conversationsCols, `
+		AddEmptyTable("labels", "labels", "labels.parquet", parquettest.LabelsCols, `(1::BIGINT, 'x')`).
+		AddEmptyTable("message_labels", "message_labels", "message_labels.parquet", parquettest.MessageLabelsCols, `(1::BIGINT, 1::BIGINT)`).
+		AddEmptyTable("attachments", "attachments", "attachments.parquet", parquettest.AttachmentsCols, `(1::BIGINT, 1::BIGINT, 100::BIGINT, 'x', '')`).
+		AddTable("conversations", "conversations", "conversations.parquet", parquettest.ConversationsCols, `
 			(100::BIGINT, 'thread100', '', 'email'),
 			(101::BIGINT, 'thread101', '', 'email')
 		`))
@@ -3487,26 +3428,26 @@ func TestDuckDBEngine_AggregateByRecipientName_EmptyStringFallback(t *testing.T)
 func TestDuckDBEngine_ListMessages_MatchEmptyRecipientName(t *testing.T) {
 	t.Parallel()
 	// Build Parquet data with a message that has no recipients
-	engine := createEngineFromBuilder(t, newParquetBuilder(t).
-		addTable("messages", "messages/year=2024", "data.parquet", messagesCols, `
+	engine := createEngineFromBuilder(t, parquettest.NewTableBuilder(t).
+		AddTable("messages", "messages/year=2024", "data.parquet", parquettest.MessagesCols, `
 			(1::BIGINT, 1::BIGINT, 'msg1', 100::BIGINT, 'Has Recipient', 'Snippet', TIMESTAMP '2024-01-15 10:00:00', 1000::BIGINT, false, false, 0, NULL::TIMESTAMP, NULL::BIGINT, NULL::BIGINT, 'email', NULL::VARCHAR, false, 2024, 1),
 			(2::BIGINT, 1::BIGINT, 'msg2', 101::BIGINT, 'No Recipient', 'Snippet', TIMESTAMP '2024-01-16 10:00:00', 1000::BIGINT, false, false, 0, NULL::TIMESTAMP, NULL::BIGINT, NULL::BIGINT, 'email', NULL::VARCHAR, false, 2024, 1)
 		`).
-		addTable("sources", "sources", "sources.parquet", sourcesCols, `
+		AddTable("sources", "sources", "sources.parquet", parquettest.SourcesCols, `
 			(1::BIGINT, 'test@gmail.com', 'gmail')
 		`).
-		addTable("participants", "participants", "participants.parquet", participantsCols, `
+		AddTable("participants", "participants", "participants.parquet", parquettest.ParticipantsCols, `
 			(1::BIGINT, 'alice@test.com', 'test.com', 'Alice', ''),
 			(2::BIGINT, 'bob@test.com', 'test.com', 'Bob', '')
 		`).
-		addTable("message_recipients", "message_recipients", "message_recipients.parquet", messageRecipientsCols, `
+		AddTable("message_recipients", "message_recipients", "message_recipients.parquet", parquettest.MessageRecipientsCols, `
 			(1::BIGINT, 1::BIGINT, 'from', 'Alice'),
 			(1::BIGINT, 2::BIGINT, 'to', 'Bob')
 		`).
-		addEmptyTable("labels", "labels", "labels.parquet", labelsCols, `(1::BIGINT, 'x')`).
-		addEmptyTable("message_labels", "message_labels", "message_labels.parquet", messageLabelsCols, `(1::BIGINT, 1::BIGINT)`).
-		addEmptyTable("attachments", "attachments", "attachments.parquet", attachmentsCols, `(1::BIGINT, 1::BIGINT, 100::BIGINT, 'x', '')`).
-		addTable("conversations", "conversations", "conversations.parquet", conversationsCols, `
+		AddEmptyTable("labels", "labels", "labels.parquet", parquettest.LabelsCols, `(1::BIGINT, 'x')`).
+		AddEmptyTable("message_labels", "message_labels", "message_labels.parquet", parquettest.MessageLabelsCols, `(1::BIGINT, 1::BIGINT)`).
+		AddEmptyTable("attachments", "attachments", "attachments.parquet", parquettest.AttachmentsCols, `(1::BIGINT, 1::BIGINT, 100::BIGINT, 'x', '')`).
+		AddTable("conversations", "conversations", "conversations.parquet", parquettest.ConversationsCols, `
 			(100::BIGINT, 'thread100', '', 'email'),
 			(101::BIGINT, 'thread101', '', 'email')
 		`))
@@ -3627,17 +3568,17 @@ func TestDuckDBEngine_GetTotalStats_GroupedSearchMatchesVisibleRows(t *testing.T
 
 func TestDuckDBEngine_GetTotalStats_NameGroupSearchMatchesVisibleRows(t *testing.T) {
 	t.Parallel()
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	b.AddSource("test@gmail.com")
 	listSender := b.AddParticipant("list@example.org", "example.org", "List Sender")
 	phoneRecipient := b.AddPhoneParticipant("+15551234567", "")
 
-	senderNameMessage := b.AddMessage(MessageOpt{Subject: "Sender name", SizeEstimate: 1000})
+	senderNameMessage := b.AddMessage(parquettest.MessageOpt{Subject: "Sender name", SizeEstimate: 1000})
 	b.AddFrom(senderNameMessage, listSender, "Alice via List")
-	recipientNameMessage := b.AddMessage(MessageOpt{Subject: "Recipient name", SizeEstimate: 2000})
+	recipientNameMessage := b.AddMessage(parquettest.MessageOpt{Subject: "Recipient name", SizeEstimate: 2000})
 	b.AddTo(recipientNameMessage, phoneRecipient, "")
 	b.SetEmptyAttachments()
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 
 	tests := []struct {
 		name    string
@@ -4041,7 +3982,7 @@ func TestDuckDBEngine_SubAggregate_AllViewTypes(t *testing.T) {
 func TestDuckDBEngine_Aggregate_DomainExcludesEmpty(t *testing.T) {
 	t.Parallel()
 	// Build test data with a participant that has an empty domain
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	b.AddSource("test@gmail.com")
 
 	// Participants: one with valid domain, one with empty domain
@@ -4049,8 +3990,8 @@ func TestDuckDBEngine_Aggregate_DomainExcludesEmpty(t *testing.T) {
 	nodom := b.AddParticipant("nodom@", "", "No Domain") // empty domain
 
 	// Messages
-	msg1 := b.AddMessage(MessageOpt{Subject: "From Alice", SentAt: makeDate(1, 15), SizeEstimate: 1000})
-	msg2 := b.AddMessage(MessageOpt{Subject: "From NoDomain", SentAt: makeDate(1, 16), SizeEstimate: 1000})
+	msg1 := b.AddMessage(parquettest.MessageOpt{Subject: "From Alice", SentAt: parquettest.Date(1, 15), SizeEstimate: 1000})
+	msg2 := b.AddMessage(parquettest.MessageOpt{Subject: "From NoDomain", SentAt: parquettest.Date(1, 16), SizeEstimate: 1000})
 
 	// Senders
 	b.AddFrom(msg1, alice, "Alice")
@@ -4059,7 +4000,7 @@ func TestDuckDBEngine_Aggregate_DomainExcludesEmpty(t *testing.T) {
 	// Empty recipients, labels, attachments
 	b.SetEmptyAttachments()
 
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 	ctx := t.Context()
 
 	// Top-level aggregate should only return example.com, not empty string
@@ -4237,25 +4178,25 @@ func TestDuckDBEngine_VARCHARParquetColumns(t *testing.T) {
 	// Create Parquet where conversation_id, size_estimate, and has_attachments
 	// are VARCHAR (no ::BIGINT/boolean cast), and attachment size is a VARCHAR
 	// string, to reproduce type mismatches in COALESCE, JOINs, and TRY_CAST paths.
-	engine := createEngineFromBuilder(t, newParquetBuilder(t).
-		addTable("messages", "messages/year=2024", "data.parquet", messagesCols, `
+	engine := createEngineFromBuilder(t, parquettest.NewTableBuilder(t).
+		AddTable("messages", "messages/year=2024", "data.parquet", parquettest.MessagesCols, `
 			(1::BIGINT, 1::BIGINT, 'msg1', '100', 'Hello World', 'snippet1', TIMESTAMP '2024-01-15 10:00:00', '1000', '0', '0', '0', NULL::TIMESTAMP, NULL::BIGINT, NULL::BIGINT, 'email', NULL::VARCHAR, false, 2024, 1),
 			(2::BIGINT, 1::BIGINT, 'msg2', '101', 'Goodbye', 'snippet2', TIMESTAMP '2024-01-16 10:00:00', '2000', '1', '0', '0', NULL::TIMESTAMP, NULL::BIGINT, NULL::BIGINT, 'email', NULL::VARCHAR, false, 2024, 1)
 		`).
-		addTable("sources", "sources", "sources.parquet", sourcesCols, `
+		AddTable("sources", "sources", "sources.parquet", parquettest.SourcesCols, `
 			(1::BIGINT, 'test@gmail.com', 'gmail')
 		`).
-		addTable("participants", "participants", "participants.parquet", participantsCols, `
+		AddTable("participants", "participants", "participants.parquet", parquettest.ParticipantsCols, `
 			(1::BIGINT, 'alice@test.com', 'test.com', 'Alice', '')
 		`).
-		addTable("message_recipients", "message_recipients", "message_recipients.parquet", messageRecipientsCols, `
+		AddTable("message_recipients", "message_recipients", "message_recipients.parquet", parquettest.MessageRecipientsCols, `
 			(1::BIGINT, 1::BIGINT, 'from', 'Alice'),
 			(2::BIGINT, 1::BIGINT, 'from', 'Alice')
 		`).
-		addEmptyTable("labels", "labels", "labels.parquet", labelsCols, `(1::BIGINT, 'x')`).
-		addEmptyTable("message_labels", "message_labels", "message_labels.parquet", messageLabelsCols, `(1::BIGINT, 1::BIGINT)`).
-		addEmptyTable("attachments", "attachments", "attachments.parquet", attachmentsCols, `(1::BIGINT, 1::BIGINT, '100', 'x', '')`).
-		addTable("conversations", "conversations", "conversations.parquet", conversationsCols, `
+		AddEmptyTable("labels", "labels", "labels.parquet", parquettest.LabelsCols, `(1::BIGINT, 'x')`).
+		AddEmptyTable("message_labels", "message_labels", "message_labels.parquet", parquettest.MessageLabelsCols, `(1::BIGINT, 1::BIGINT)`).
+		AddEmptyTable("attachments", "attachments", "attachments.parquet", parquettest.AttachmentsCols, `(1::BIGINT, 1::BIGINT, '100', 'x', '')`).
+		AddTable("conversations", "conversations", "conversations.parquet", parquettest.ConversationsCols, `
 			(100::BIGINT, 'thread100', '', 'email'),
 			(101::BIGINT, 'thread101', '', 'email')
 		`))
@@ -4496,15 +4437,15 @@ func TestDuckDBEngine_HideDeletedFromSource(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	now := time.Now()
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	b.AddSource("test@gmail.com")
 	b.AddParticipant("alice@example.com", "example.com", "Alice")
 	b.AddParticipant("bob@company.org", "company.org", "Bob")
 
 	// msg1: deleted, msg2+msg3: not deleted
-	msg1 := b.AddMessage(MessageOpt{Subject: "Deleted msg", SentAt: makeDate(1, 15), SizeEstimate: 1000, DeletedAt: &now})
-	msg2 := b.AddMessage(MessageOpt{Subject: "Active msg", SentAt: makeDate(1, 16), SizeEstimate: 2000})
-	msg3 := b.AddMessage(MessageOpt{Subject: "Another active", SentAt: makeDate(2, 1), SizeEstimate: 1500})
+	msg1 := b.AddMessage(parquettest.MessageOpt{Subject: "Deleted msg", SentAt: parquettest.Date(1, 15), SizeEstimate: 1000, DeletedAt: &now})
+	msg2 := b.AddMessage(parquettest.MessageOpt{Subject: "Active msg", SentAt: parquettest.Date(1, 16), SizeEstimate: 2000})
+	msg3 := b.AddMessage(parquettest.MessageOpt{Subject: "Another active", SentAt: parquettest.Date(2, 1), SizeEstimate: 1500})
 
 	b.AddFrom(msg1, 1, "Alice")
 	b.AddTo(msg1, 2, "Bob")
@@ -4518,7 +4459,7 @@ func TestDuckDBEngine_HideDeletedFromSource(t *testing.T) {
 	b.AddMessageLabel(msg2, inbox)
 	b.AddMessageLabel(msg3, inbox)
 
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 	ctx := t.Context()
 
 	// Aggregate without filter: all 3 messages counted
@@ -4594,29 +4535,29 @@ func TestDuckDBEngine_StaleParquetSchema(t *testing.T) {
 	const oldParticipantsCols = "id, email_address, domain, display_name"
 	const oldConversationsCols = "id, source_conversation_id"
 
-	pb := newParquetBuilder(t).
-		addTable("messages", "messages/year=2024", "data.parquet", messagesCols, `
+	pb := parquettest.NewTableBuilder(t).
+		AddTable("messages", "messages/year=2024", "data.parquet", parquettest.MessagesCols, `
 			(1::BIGINT, 1::BIGINT, 'msg1', 100::BIGINT, 'Stale Hello', 'snip1', TIMESTAMP '2024-01-15 10:00:00', 1000::BIGINT, false, false, 0::INTEGER, NULL::TIMESTAMP, NULL::BIGINT, NULL::BIGINT, 'email', NULL::VARCHAR, false, 2024, 1),
 			(2::BIGINT, 1::BIGINT, 'msg2', 101::BIGINT, 'Stale Goodbye', 'snip2', TIMESTAMP '2024-01-16 10:00:00', 2000::BIGINT, true, false, 0::INTEGER, NULL::TIMESTAMP, NULL::BIGINT, NULL::BIGINT, 'email', NULL::VARCHAR, false, 2024, 1)
 		`).
-		addTable("sources", "sources", "sources.parquet", sourcesCols, `
+		AddTable("sources", "sources", "sources.parquet", parquettest.SourcesCols, `
 			(1::BIGINT, 'test@gmail.com', 'gmail')
 		`).
-		addTable("participants", "participants", "participants.parquet", participantsCols, `
+		AddTable("participants", "participants", "participants.parquet", parquettest.ParticipantsCols, `
 			(1::BIGINT, 'alice@test.com', 'test.com', 'Alice', '')
 		`).
-		addTable("message_recipients", "message_recipients", "message_recipients.parquet", messageRecipientsCols, `
+		AddTable("message_recipients", "message_recipients", "message_recipients.parquet", parquettest.MessageRecipientsCols, `
 			(1::BIGINT, 1::BIGINT, 'from', 'Alice'),
 			(2::BIGINT, 1::BIGINT, 'from', 'Alice')
 		`).
-		addEmptyTable("labels", "labels", "labels.parquet", labelsCols, `(1::BIGINT, 'x')`).
-		addEmptyTable("message_labels", "message_labels", "message_labels.parquet", messageLabelsCols, `(1::BIGINT, 1::BIGINT)`).
-		addEmptyTable("attachments", "attachments", "attachments.parquet", attachmentsCols, `(1::BIGINT, 1::BIGINT, 100::BIGINT, 'x', '')`).
-		addTable("conversations", "conversations", "conversations.parquet", conversationsCols, `
+		AddEmptyTable("labels", "labels", "labels.parquet", parquettest.LabelsCols, `(1::BIGINT, 'x')`).
+		AddEmptyTable("message_labels", "message_labels", "message_labels.parquet", parquettest.MessageLabelsCols, `(1::BIGINT, 1::BIGINT)`).
+		AddEmptyTable("attachments", "attachments", "attachments.parquet", parquettest.AttachmentsCols, `(1::BIGINT, 1::BIGINT, 100::BIGINT, 'x', '')`).
+		AddTable("conversations", "conversations", "conversations.parquet", parquettest.ConversationsCols, `
 			(100::BIGINT, 'thread100', '', 'email'),
 			(101::BIGINT, 'thread101', '', 'email')
 		`)
-	analyticsDir, cleanup := pb.build()
+	analyticsDir, cleanup := pb.Build()
 	t.Cleanup(cleanup)
 	rewriteParquetForTest(t,
 		filepath.Join(analyticsDir, "messages", "year=2024", "data.parquet"),
@@ -4744,14 +4685,14 @@ func TestDuckDBEngine_GetDeletionTargetsByMessageIDsExcludesNonEmailAndEmptyProv
 	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	b.AddSource("test@example.com")
-	typedEmailID := b.AddMessage(MessageOpt{Subject: "typed email", MessageType: "email"})
-	legacyEmailID := b.AddMessage(MessageOpt{Subject: "legacy email", LegacyEmptyMessageType: true})
-	chatID := b.AddMessage(MessageOpt{Subject: "Google Chat", MessageType: store.MessageTypeGoogleChat})
-	emptyProviderID := b.AddMessage(MessageOpt{Subject: "missing provider ID"})
-	b.messages[len(b.messages)-1].SourceMessageID = ""
-	engine := b.BuildEngine()
+	typedEmailID := b.AddMessage(parquettest.MessageOpt{Subject: "typed email", MessageType: "email"})
+	legacyEmailID := b.AddMessage(parquettest.MessageOpt{Subject: "legacy email", LegacyEmptyMessageType: true})
+	chatID := b.AddMessage(parquettest.MessageOpt{Subject: "Google Chat", MessageType: store.MessageTypeGoogleChat})
+	emptyProviderID := b.AddMessage(parquettest.MessageOpt{Subject: "missing provider ID"})
+	b.Messages[len(b.Messages)-1].SourceMessageID = ""
+	engine := BuildEngine(b)
 
 	targets, err := engine.GetDeletionTargetsByMessageIDs(t.Context(), []int64{typedEmailID, legacyEmailID, chatID, emptyProviderID})
 
@@ -4790,11 +4731,11 @@ func TestDuckDBFilenameFilterParquet(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	b.AddSource("archive@example.com")
 	alice := b.AddParticipant("alice@example.com", "example.com", "Alice")
-	match := b.AddMessage(MessageOpt{Subject: "Plan", SentAt: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)})
-	other := b.AddMessage(MessageOpt{Subject: "Plan", SentAt: time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)})
+	match := b.AddMessage(parquettest.MessageOpt{Subject: "Plan", SentAt: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)})
+	other := b.AddMessage(parquettest.MessageOpt{Subject: "Plan", SentAt: time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)})
 	b.AddFrom(match, alice, "Alice")
 	b.AddFrom(other, alice, "Alice")
 	b.AddAttachment(match, 10, "Budget%_Plan.PDF")
@@ -4827,18 +4768,18 @@ func TestDuckDBFilenameFilterParquet(t *testing.T) {
 
 func TestDuckDBEngine_AggregateByRecipient_CountsMessageOnceAcrossRoles(t *testing.T) {
 	t.Parallel()
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	b.AddSource("owner@example.com")
 	sender := b.AddParticipant("sender@example.com", "example.com", "Sender")
 	reader := b.AddParticipant("reader@example.net", "example.net", "Reader")
-	toOnly := b.AddMessage(MessageOpt{Subject: "To only", SentAt: makeDate(6, 1), SizeEstimate: 500})
-	toAndCc := b.AddMessage(MessageOpt{Subject: "To and Cc", SentAt: makeDate(6, 2), SizeEstimate: 500})
+	toOnly := b.AddMessage(parquettest.MessageOpt{Subject: "To only", SentAt: parquettest.Date(6, 1), SizeEstimate: 500})
+	toAndCc := b.AddMessage(parquettest.MessageOpt{Subject: "To and Cc", SentAt: parquettest.Date(6, 2), SizeEstimate: 500})
 	b.AddFrom(toOnly, sender, "Sender")
 	b.AddTo(toOnly, reader, "Reader")
 	b.AddFrom(toAndCc, sender, "Sender")
 	b.AddTo(toAndCc, reader, "Reader")
 	b.AddCc(toAndCc, reader, "Reader")
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 
 	listed, err := engine.ListMessages(t.Context(), MessageFilter{Recipient: "reader@example.net"})
 	require.NoError(t, err, "ListMessages(recipient)")
@@ -4854,18 +4795,18 @@ func TestDuckDBEngine_AggregateByRecipient_CountsMessageOnceAcrossRoles(t *testi
 
 func TestDuckDBLabelAggregateMergedMessages(t *testing.T) {
 	t.Parallel()
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	src := b.AddSource("owner@example.com")
 	first, second := b.AddLabel("Work"), b.AddLabel("work")
-	mail := b.AddMessage(MessageOpt{SourceID: src, SizeEstimate: 100})
+	mail := b.AddMessage(parquettest.MessageOpt{SourceID: src, SizeEstimate: 100})
 	b.AddAttachment(mail, 30, "file.txt")
-	chat := b.AddMessage(MessageOpt{SourceID: src, MessageType: "sms"})
+	chat := b.AddMessage(parquettest.MessageOpt{SourceID: src, MessageType: "sms"})
 	for _, id := range []int64{mail, chat} {
 		b.AddMessageLabel(id, first)
 		b.AddMessageLabel(id, second)
 	}
-	b.AddMessageLabel(b.AddMessage(MessageOpt{SourceID: src, SizeEstimate: 200}), second)
-	engine := b.BuildEngine()
+	b.AddMessageLabel(b.AddMessage(parquettest.MessageOpt{SourceID: src, SizeEstimate: 200}), second)
+	engine := BuildEngine(b)
 	stats, err := engine.GetTotalStats(t.Context(), StatsOptions{})
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), stats.LabelCount)

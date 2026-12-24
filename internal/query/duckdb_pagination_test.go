@@ -6,6 +6,8 @@ import (
 
 	_ "github.com/duckdb/duckdb-go/v2"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/msgvault/internal/query/parquettest"
 )
 
 // TestDuckDBPaginationStability_IdenticalSortKey is the C3 regression for the
@@ -23,7 +25,7 @@ import (
 // asserting the union is disjoint-and-complete pins the deterministic order.
 func TestDuckDBPaginationStability_IdenticalSortKey(t *testing.T) {
 	t.Parallel()
-	b := NewTestDataBuilder(t)
+	b := parquettest.NewBuilder(t)
 	src := b.AddSource("me@gmail.com")
 	alice := b.AddParticipant("alice@example.com", "example.com", "Alice")
 
@@ -37,7 +39,7 @@ func TestDuckDBPaginationStability_IdenticalSortKey(t *testing.T) {
 	wantConvIDs := make(map[int64]struct{}, n)
 	for i := range n {
 		convID := int64(100 + i)
-		mid := b.AddMessage(MessageOpt{
+		mid := b.AddMessage(parquettest.MessageOpt{
 			MessageType:    "sms",
 			SourceID:       src,
 			ConversationID: convID,
@@ -48,7 +50,7 @@ func TestDuckDBPaginationStability_IdenticalSortKey(t *testing.T) {
 		wantConvIDs[convID] = struct{}{}
 	}
 
-	engine := b.BuildEngine()
+	engine := BuildEngine(b)
 	ctx := t.Context()
 
 	t.Run("ListMessages", func(t *testing.T) {
