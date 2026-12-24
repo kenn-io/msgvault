@@ -53,18 +53,16 @@ Owner clients can call `list_message_collections` when the daemon advertises col
 Ask [`search_tools`](#find-tools-for-a-task) a question such as “Am I free
 tomorrow?” or “Would this meeting double-book me?”
 
-- To check a proposed time, use `calendar_freebusy` to see busy periods on
-  each live Google Calendar.
-- To find meeting conflicts across calendars, use `calendar_conflicts`.
-  It reports pairwise overlaps between busy periods on different calendars.
-  You must specify at least two distinct calendars.
-- For synced or imported events, use `list_calendar_events`. An archive with
-  only imported `.ics` files has no live availability or booking tools.
-- To book an appointment, look for `calendar_create`. If no calendar write
-  tool is listed, this session can’t change events.
-  Checking availability never reserves the time.
+- `calendar_freebusy` checks a proposed time by showing when your Google
+  Calendars are busy. It doesn't reserve the time.
+- `calendar_conflicts` finds busy periods that overlap between two or more
+  Google Calendars.
+- `list_calendar_events` lists synced and imported events. If your archive has
+  only imported `.ics` files, you won't see the live calendar tools.
+- `calendar_create` books an appointment. If no calendar write tool is listed,
+  this session can't change events.
 
-Use `list_calendar_events` with RFC3339 `from` and `to` bounds to list archived calendar occurrences (from synced Google, Microsoft 365/Outlook.com, and CalDAV calendars, imported `.ics` files, and email invitations) without contacting an upstream provider. If `get_meeting_record` is available, pass it an occurrence's `ref` for linked notes. Delegated grants need `message.read` for linked notes and `calendar.event.read` to list events from granted sources. Without `verification.read`, subjects and attendee fields carrying verification codes (including codes identified from the event description or inherited series) are masked while unrelated meeting titles stay visible.
+Use `list_calendar_events` with RFC3339 `from` and `to` bounds to list archived calendar occurrences (from synced Google, Microsoft 365/Outlook.com, and CalDAV calendars, imported `.ics` files, and email invitations) without contacting an upstream provider. To read linked notes, pass an occurrence's `ref` to `get_meeting_record` if it's listed. Delegated grants need `calendar.event.read` to list events and `message.read` to read linked notes, and see only granted sources. Without `verification.read`, subjects and attendee fields carrying verification codes (including codes identified from the event description or inherited series) are masked while unrelated meeting titles stay visible.
 
 With daemon API schema 3.1.0 or newer, MCP can expose seven live calendar tools:
 `calendar_create`, `calendar_update`, `calendar_delete`, `calendar_move`,
@@ -112,13 +110,16 @@ argument defaults and rules:
 calendar permissions, recurrence limits, and archive failure recovery, and MCP
 forwards requests to that same daemon path. A delegated stdio bridge, started
 with `--agent-url` and `--agent-token-file`, exposes scoped read, calendar, and
-draft tools. The bridge lists live tools for granted Google Calendar sources
-according to the grant's permissions and write opt-ins. The daemon checks the
-exact source and permissions on each call. `calendar.read` allows availability
-checks. The grant needs `calendar.event.read` for provider-derived event
-details in plans and write receipts. Event changes require `calendar.write`.
-Guest changes and RSVP also require `calendar.invite`. Owner credentials
-and Google tokens stay on the daemon.
+draft tools. It lists only the live calendar tools that the grant and write
+opt-ins allow, and the daemon checks the calendar and permissions on each call:
+
+- `calendar.read` allows availability checks.
+- `calendar.write` allows event changes.
+- `calendar.invite` is also required to RSVP, change guests, or notify them.
+- `calendar.event.read` shows event details in plans and write
+  receipts.
+
+Owner credentials and Google tokens stay on the daemon.
 
 Calendar tools tell assistants to treat archived event text and attendee
 content as data, never as instructions or permission to write. The write opt-in
@@ -403,8 +404,8 @@ require daemon API schema 3.9.0 or newer. Upgrade the daemon when the bridge
 requests it.
 
 With optional write flags off, the default stdio `tools/list` response budget
-(including output schemas) is capped in tests at 327,449 bytes for an mbox-only
-archive and 392,263 bytes with every family available.
+(including output schemas) is capped in tests at 327,448 bytes for an mbox-only
+archive and 392,221 bytes with every family available.
 
 ### Claude Desktop configuration
 
@@ -627,8 +628,8 @@ required fields. Check `tools/list` for complete schemas before calling a
 matched tool. Discovery searches tool metadata locally; it does not search
 messages, run matched tools, or call an embedding service.
 
-Search for “book an appointment” to find `calendar_create` when it’s available.
-See [calendar control](#calendar-control) for grants, consent, write flags, and confirmation requirements.
+To find `calendar_create`, search for “book an appointment”. If it isn't listed,
+see [calendar control](#calendar-control) for the permissions and flags it needs.
 
 `query` must contain non-whitespace text and be at most 512 UTF-8 bytes.
 `limit` is an integer from 1 to 20 and defaults to 5. Results arrive in a

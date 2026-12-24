@@ -7894,14 +7894,14 @@ fails, it also reports `unverified` and the next owner search checks again. Each
 MCP attachment chunk is re-authorized on every call, including cached
 continuations.
 
-The delegated MCP catalog lists read tools and `archive_message` only with
-the required grant permissions. Archived events require `calendar.event.read`.
-For Google Calendar sources, live availability requires `calendar.read`.
-Event changes require `calendar.write` and the
-[MCP write opt-ins](usage/chat.md#calendar-control). RSVP also requires
-`calendar.invite`, as do changes to guests. Draft tools are listed by source
-family. The daemon checks each call against the token, and a denial names
-the permission the call needs.
+A delegated MCP session lists read tools, calendar tools, and `archive_message`
+only when the grant has the permissions they need. Archived events need
+`calendar.event.read`. For Google Calendar sources, live availability needs
+`calendar.read`, and event changes need `calendar.write` and the
+[MCP write opt-ins](usage/chat.md#calendar-control). You also need
+`calendar.invite` to RSVP, change guests, or notify them. Draft tools are listed
+by source family. The daemon checks each call against the token, and a denial
+names the permission the call needs.
 
 Sync, deletion, configuration, account and token administration, SQL, exports,
 people administration, and all other ungranted routes are rejected. Existing

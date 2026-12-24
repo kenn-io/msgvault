@@ -56,12 +56,12 @@ var stableCalendarTools = sync.OnceValue(func() []toolDefinition {
 	var pendingApprovals calendarApprovalStore
 	for _, tool := range []struct{ action, purpose string }{
 		{"create", "Schedule a meeting or appointment with a live Google Calendar event."},
-		{"update", "Update or reschedule a live Google Calendar event, including its time or guests."},
+		{"update", "Update or reschedule a live Google Calendar event, or change its guests."},
 		{"delete", "Delete or cancel a live Google Calendar event."},
 		{"move", "Move a live Google Calendar event to another calendar."},
-		{"respond", "Respond to a live Google Calendar invitation with your RSVP."},
+		{"respond", "RSVP to a live Google Calendar invitation."},
 		{"freebusy", "Check live Google Calendar free/busy availability for a proposed meeting time."},
-		{"conflicts", "Find meeting conflicts across calendars from pairwise overlaps in live busy periods."},
+		{"conflicts", "Find meeting conflicts: live busy periods that overlap between Google Calendars."},
 	} {
 		action := tool.action
 		properties := map[string]*jsonschema.Schema{
@@ -209,14 +209,14 @@ var stableCalendarTools = sync.OnceValue(func() []toolDefinition {
 		description := tool.purpose + " " + untrustedCalendarContent
 		var definition toolDefinition
 		if calcontrol.IsRead(action) {
-			description += " Use only authorized calendars. Provider errors never mean free time."
+			description += " A provider error does not mean the time is free."
 			definition = readDefinition("calendar_"+action, description, closedObject(properties, required...), outputSchemaFor[calcontrol.Result](), handler)
 			if action == "conflicts" {
-				definition.description += " Provide at least two distinct calendars. Use calendar_freebusy to check a proposed time."
+				definition.description += " Requires at least two different calendars. To check a proposed time, use calendar_freebusy."
 			}
 			definition.description += calendarWriteGuide
 		} else {
-			description += " Writes require configured calendar IDs and grants; guest changes require calendar.invite. calendar.read permits availability only; delegated plans and write receipts include provider-derived event details only with calendar.event.read. Each non-dry-run mutation requires out-of-band user confirmation. send_updates defaults to none. Completed writes include archive receipts."
+			description += " The calendar must be configured for writes. Delegated grants need calendar.write, plus calendar.invite to RSVP, change guests, or notify them, and calendar.event.read to see event details in plans and receipts. The user must confirm each change outside the tool call unless dry_run is true. send_updates defaults to none. Receipts for completed writes include the archive result."
 			definition = writeDefinition("calendar_"+action, description, closedObject(properties, required...), outputSchemaFor[calcontrol.Result](), handler)
 			definition.security = toolSecurityCalendarWrite
 		}
