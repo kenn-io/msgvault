@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -85,5 +86,31 @@ func TestSlowCommandContinuesWhileTheServerSends(t *testing.T) {
 		data, err := search(t.Context(), client)
 		require.NoError(t, err)
 		assert.Equal(t, []imap.UID{7}, data.AllUIDs())
+	})
+}
+
+func TestTLSHandshakeEndsWhenTheServerGoesSilent(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		local, remote := net.Pipe()
+		go func() { _, _ = io.Copy(io.Discard, remote) }()
+		client := NewClient(&Config{Host: "imap.example.test", TLS: true}, "")
+		start := time.Now()
+		_, err := client.handshakeTLS(t.Context(), local)
+		require.ErrorIs(t, err, os.ErrDeadlineExceeded)
+		assert.Equal(t, connectTimeout, time.Since(start))
+		_ = local.Close()
+	})
+}
+
+func TestLoginEndsWhenTheServerGoesSilent(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		stop := make(chan struct{})
+		defer close(stop)
+		client := pipedClient(t, func(net.Conn, string) { <-stop })
+		conn := client.conn
+		start := time.Now()
+		err := waitAuthenticationContext(t.Context(), conn, func() error { return conn.Login("user", "password").Wait() })
+		require.ErrorIs(t, err, os.ErrDeadlineExceeded)
+		assert.Equal(t, commandSilence, time.Since(start))
 	})
 }

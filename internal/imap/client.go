@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"maps"
 	"net"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -501,7 +502,7 @@ func (c *Client) connectTransportOnce(ctx context.Context) (*imapclient.Client, 
 		}
 	}
 	imapOpts := &imapclient.Options{UnilateralDataHandler: handler}
-	rawConn, err := (&net.Dialer{Timeout: 30 * time.Second}).DialContext(ctx, "tcp", addr)
+	rawConn, err := (&net.Dialer{Timeout: connectTimeout}).DialContext(ctx, "tcp", addr)
 	if err != nil {
 		return nil, isRetryableTransportError(err), fmt.Errorf("dial IMAP %s: %w", addr, err)
 	}
@@ -510,7 +511,12 @@ func (c *Client) connectTransportOnce(ctx context.Context) (*imapclient.Client, 
 		probe := &transportProbe{Conn: rawConn, received: &c.received}
 		startTLSOpts := *imapOpts
 		startTLSOpts.TLSConfig = c.newTLSConfig(false)
-		conn, err := newStartTLSContext(ctx, probe, &startTLSOpts)
+		var conn *imapclient.Client
+		// One limit covers the greeting, the reply to STARTTLS and the handshake.
+		err := withinLimit(ctx, 3*connectTimeout, func(ctx context.Context) (err error) {
+			conn, err = newStartTLSContext(ctx, probe, &startTLSOpts)
+			return err
+		})
 		if err != nil {
 			_ = rawConn.Close()
 			return nil, retryableConnect(err, probe), fmt.Errorf("IMAP STARTTLS from %s: %w", addr, err)
@@ -520,8 +526,8 @@ func (c *Client) connectTransportOnce(ctx context.Context) (*imapclient.Client, 
 
 	greetingConn := rawConn
 	if c.config.TLS {
-		tlsConn := tls.Client(rawConn, c.newTLSConfig(true))
-		if err := tlsConn.HandshakeContext(ctx); err != nil {
+		tlsConn, err := c.handshakeTLS(ctx, rawConn)
+		if err != nil {
 			_ = rawConn.Close()
 			return nil, retryableConnect(err, nil), fmt.Errorf("TLS handshake with %s: %w", addr, err)
 		}
@@ -534,6 +540,28 @@ func (c *Client) connectTransportOnce(ctx context.Context) (*imapclient.Client, 
 		return nil, retryableConnect(err, probe), fmt.Errorf("IMAP greeting from %s: %w", addr, err)
 	}
 	return conn, false, nil
+}
+
+// connectTimeout bounds the connection, and then the TLS handshake on it. The
+// IMAP client itself bounds the wait for the greeting.
+const connectTimeout = 30 * time.Second
+
+// withinLimit runs a step that waits for the server. A step that takes longer
+// ends with a timeout of the connection, so it is retried like one, unless the
+// caller itself gave up.
+func withinLimit(ctx context.Context, limit time.Duration, step func(context.Context) error) error {
+	limited, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	err := step(limited)
+	if err != nil && limited.Err() != nil && ctx.Err() == nil {
+		return fmt.Errorf("no answer within %s: %w", limit, os.ErrDeadlineExceeded)
+	}
+	return err
+}
+
+func (c *Client) handshakeTLS(ctx context.Context, conn net.Conn) (*tls.Conn, error) {
+	tlsConn := tls.Client(conn, c.newTLSConfig(true))
+	return tlsConn, withinLimit(ctx, connectTimeout, tlsConn.HandshakeContext)
 }
 
 func (c *Client) newTLSConfig(implicit bool) *tls.Config {
@@ -599,18 +627,20 @@ func newStartTLSContext(
 func waitAuthenticationContext(
 	ctx context.Context, conn *imapclient.Client, authenticate func() error,
 ) error {
-	result := make(chan error, 1)
-	go func() { result <- authenticate() }()
-	select {
-	case err := <-result:
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return ctxErr
+	return withinLimit(ctx, commandSilence, func(ctx context.Context) error {
+		result := make(chan error, 1)
+		go func() { result <- authenticate() }()
+		select {
+		case err := <-result:
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return ctxErr
+			}
+			return err
+		case <-ctx.Done():
+			_ = conn.Close()
+			return ctx.Err()
 		}
-		return err
-	case <-ctx.Done():
-		_ = conn.Close()
-		return ctx.Err()
-	}
+	})
 }
 
 // reconnect closes the current connection and re-establishes it.
@@ -2127,6 +2157,8 @@ func (c *Client) Close() error {
 	c.conn = nil
 	c.selectedMailbox = ""
 	c.selectedUIDValidity = 0
+	limit := time.AfterFunc(connectTimeout, func() { _ = conn.Close() })
+	defer limit.Stop()
 	if err := conn.Logout().Wait(); err != nil {
 		return fmt.Errorf("IMAP logout: %w", err)
 	}
