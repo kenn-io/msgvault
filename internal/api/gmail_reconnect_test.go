@@ -38,6 +38,7 @@ type gmailReconnect struct {
 
 func newGmailReconnect(t *testing.T, clientKind string, redirectURIs ...string) *gmailReconnect {
 	t.Helper()
+	lockGoogleCallbackPort(t)
 	fixture := &gmailReconnect{actual: reconnectAccount}
 	google := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
