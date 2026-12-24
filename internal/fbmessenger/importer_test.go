@@ -1106,6 +1106,27 @@ func writeMultiThreadFixture(t *testing.T, n int) string {
 	return tmp
 }
 
+// seedInterruptedImport records a stopped import that saved the given position.
+// Unless saved names a root, it gets root and the threads root holds now.
+func seedInterruptedImport(t *testing.T, st *store.Store, root string, saved fbmessengerCheckpoint) {
+	t.Helper()
+	require := require.New(t)
+	if saved.RootDir == "" {
+		threads, err := Discover(root)
+		require.NoError(err)
+		saved.RootDir = root
+		saved.ThreadPrefix = threadPrefixes(threads)[saved.ThreadIndex]
+	}
+	src, err := st.GetOrCreateSource("facebook_messenger", "test.user@facebook.messenger")
+	require.NoError(err)
+	syncID, err := st.StartSync(src.ID, "import-messenger")
+	require.NoError(err)
+	token, err := json.Marshal(saved)
+	require.NoError(err)
+	require.NoError(st.UpdateSyncCheckpoint(syncID, &store.Checkpoint{PageToken: string(token)}))
+	require.NoError(st.FailSync(syncID, "context canceled"))
+}
+
 // TestImportDYI_ResumeFromCheckpoint seeds a failed sync with a prior
 // fbmessengerCheckpoint pointing past the first thread, then runs
 // ImportDYI and verifies that (a) WasResumed is true and (b) the
@@ -1128,24 +1149,9 @@ func TestImportDYI_ResumeFromCheckpoint(t *testing.T) {
 
 	// Simulate an interrupted run with a checkpoint whose ThreadIndex == 2
 	// (two threads already done).
-	src, err := st.GetOrCreateSource("facebook_messenger", "test.user@facebook.messenger")
-	require.NoError(err)
-	syncID, err := st.StartSync(src.ID, "import-messenger")
-	require.NoError(err)
-	absRoot, err := filepath.Abs(root)
-	require.NoError(err)
-	cpJSON, err := json.Marshal(fbmessengerCheckpoint{
-		RootDir:     absRoot,
-		ThreadIndex: 2,
-		UnreadDates: 3, UnreadDateExample: "Jan 06, 2025 10:00:15 am",
+	seedInterruptedImport(t, st, root, fbmessengerCheckpoint{
+		ThreadIndex: 2, UnreadDates: 3, UnreadDateExample: "Jan 06, 2025 10:00:15 am",
 	})
-	require.NoError(err)
-	require.NoError(st.UpdateSyncCheckpoint(syncID, &store.Checkpoint{
-		PageToken:         string(cpJSON),
-		MessagesProcessed: 2,
-		MessagesAdded:     2,
-	}))
-	require.NoError(st.FailSync(syncID, "worker stopped"))
 
 	// Second run: should detect the active checkpoint and resume,
 	// processing only the 3rd thread.
@@ -1165,7 +1171,7 @@ func TestImportDYI_ResumeFromCheckpoint(t *testing.T) {
 	}
 	// All three threads must still be present.
 	var n int
-	err = st.DB().QueryRowContext(
+	err := st.DB().QueryRowContext(
 		t.Context(),
 		`SELECT COUNT(*) FROM conversations WHERE source_conversation_id LIKE 'inbox/thread_%_OK'`,
 	).Scan(&n)
@@ -1180,20 +1186,9 @@ func TestImportDYI_ResumeWrongRootRejected(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	root := writeMultiThreadFixture(t, 2)
 
-	src, err := st.GetOrCreateSource("facebook_messenger", "test.user@facebook.messenger")
-	require.NoError(err)
-	syncID, err := st.StartSync(src.ID, "import-messenger")
-	require.NoError(err)
-	cpJSON, err := json.Marshal(fbmessengerCheckpoint{
-		RootDir:     "/some/other/dir",
-		ThreadIndex: 1,
-	})
-	require.NoError(err)
-	require.NoError(st.UpdateSyncCheckpoint(syncID, &store.Checkpoint{
-		PageToken: string(cpJSON),
-	}))
+	seedInterruptedImport(t, st, root, fbmessengerCheckpoint{RootDir: "/some/other/dir", ThreadIndex: 1})
 
-	_, err = ImportDYI(t.Context(), st, ImportOptions{
+	_, err := ImportDYI(t.Context(), st, ImportOptions{
 		Me:             "test.user@facebook.messenger",
 		RootDir:        root,
 		AttachmentsDir: t.TempDir(),
@@ -1218,24 +1213,7 @@ func TestImportDYI_ResumeFromFailedSync(t *testing.T) {
 	// Simulate a failed (interrupted) sync: create a sync run, save a
 	// checkpoint, then mark it failed — mimicking what happens when the
 	// user hits Ctrl-C.
-	src, err := st.GetOrCreateSource("facebook_messenger", "test.user@facebook.messenger")
-	require.NoError(err)
-	syncID, err := st.StartSync(src.ID, "import-messenger")
-	require.NoError(err)
-	absRoot, err := filepath.Abs(root)
-	require.NoError(err)
-	cpJSON, err := json.Marshal(fbmessengerCheckpoint{
-		RootDir:     absRoot,
-		ThreadIndex: 2,
-	})
-	require.NoError(err)
-	require.NoError(st.UpdateSyncCheckpoint(syncID, &store.Checkpoint{
-		PageToken:         string(cpJSON),
-		MessagesProcessed: 2,
-		MessagesAdded:     2,
-	}))
-	// Mark the sync as failed, simulating a graceful interrupt.
-	require.NoError(st.FailSync(syncID, "context canceled"))
+	seedInterruptedImport(t, st, root, fbmessengerCheckpoint{ThreadIndex: 2})
 
 	// The next run must find the failed sync's checkpoint and resume.
 	second := importFixture(t, st, root)
@@ -1251,28 +1229,12 @@ func TestImportDYI_ResumeFromFailedSync(t *testing.T) {
 // forward) so a user-visible interrupt during thread 0 is reflected in
 // the next run's summary.
 func TestImportDYI_ResumeFromFirstThreadCheckpoint(t *testing.T) {
-	require := require.New(t)
 	assert := assert.New(t)
 	st := testutil.NewTestStore(t)
 	root := writeMultiThreadFixture(t, 2)
 
 	// Seed a failed sync whose checkpoint is mid-first-thread.
-	src, err := st.GetOrCreateSource("facebook_messenger", "test.user@facebook.messenger")
-	require.NoError(err)
-	syncID, err := st.StartSync(src.ID, "import-messenger")
-	require.NoError(err)
-	absRoot, err := filepath.Abs(root)
-	require.NoError(err)
-	cpJSON, err := json.Marshal(fbmessengerCheckpoint{
-		RootDir:           absRoot,
-		MessagesProcessed: 1,
-		MessagesAdded:     1,
-	})
-	require.NoError(err)
-	require.NoError(st.UpdateSyncCheckpoint(syncID, &store.Checkpoint{
-		PageToken: string(cpJSON),
-	}))
-	require.NoError(st.FailSync(syncID, "context canceled"))
+	seedInterruptedImport(t, st, root, fbmessengerCheckpoint{MessagesProcessed: 1, MessagesAdded: 1})
 
 	summary := importFixture(t, st, root)
 	assert.True(summary.WasResumed, "WasResumed should be true for first-thread checkpoint")
@@ -1294,33 +1256,42 @@ func TestImportDYI_InvalidFormatRejected(t *testing.T) {
 	assert.Contains(t, err.Error(), "unknown --format")
 }
 
-// An export that lost threads since the interrupted run is read from the start,
-// so the saved totals must not use up its limit.
-func TestImportDYI_ShrunkExportRestartsTotals(t *testing.T) {
-	assert, require := assert.New(t), require.New(t)
-	st := testutil.NewTestStore(t)
-	root := writeMultiThreadFixture(t, 1)
-	src, err := st.GetOrCreateSource("facebook_messenger", "test.user@facebook.messenger")
-	require.NoError(err)
-	syncID, err := st.StartSync(src.ID, "import-messenger")
-	require.NoError(err)
-	absRoot, err := filepath.Abs(root)
-	require.NoError(err)
-	cpJSON, err := json.Marshal(fbmessengerCheckpoint{
-		RootDir: absRoot, ThreadIndex: 2, MessagesProcessed: 2, MessagesAdded: 2,
-	})
-	require.NoError(err)
-	require.NoError(st.UpdateSyncCheckpoint(syncID, &store.Checkpoint{PageToken: string(cpJSON)}))
-	require.NoError(st.FailSync(syncID, "context canceled"))
+// An import that cannot use the saved position reads the export from the start,
+// so the saved totals must not be added to its own or use up its limit.
+func TestImportDYI_UnusablePositionRestartsTotals(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		seed func(t *testing.T, st *store.Store, root string)
+	}{
+		{"position past the end of a shrunken export", func(t *testing.T, st *store.Store, root string) {
+			t.Helper()
+			extra := filepath.Join(root, "your_activity_across_facebook/messages/inbox/thread_02_OK")
+			require.NoError(t, os.Mkdir(extra, 0o755))
+			writeMessengerFile(t, extra, messengerJSON(""))
+			seedInterruptedImport(t, st, root, fbmessengerCheckpoint{ThreadIndex: 3, MessagesProcessed: 2, MessagesAdded: 2})
+			require.NoError(t, os.RemoveAll(extra))
+		}},
+		{"position saved without its threads by an earlier version", func(t *testing.T, st *store.Store, root string) {
+			t.Helper()
+			seedInterruptedImport(t, st, root, fbmessengerCheckpoint{RootDir: root, MessagesProcessed: 2, MessagesAdded: 2})
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert, require := assert.New(t), require.New(t)
+			st := testutil.NewTestStore(t)
+			root := writeMultiThreadFixture(t, 2)
+			tc.seed(t, st, root)
 
-	summary, err := ImportDYI(t.Context(), st, ImportOptions{
-		Me: "test.user@facebook.messenger", RootDir: root, AttachmentsDir: t.TempDir(), Limit: 2,
-	})
-	require.NoError(err)
-	assert.False(summary.WasResumed)
-	assert.Equal(int64(1), summary.MessagesProcessed)
-	assert.Equal(int64(1), summary.MessagesAdded)
-	assert.Equal([]string{"hello from 0"}, storedBodies(t, st))
+			summary, err := ImportDYI(t.Context(), st, ImportOptions{
+				Me: "test.user@facebook.messenger", RootDir: root, AttachmentsDir: t.TempDir(), Limit: 2,
+			})
+			require.NoError(err)
+			assert.False(summary.WasResumed)
+			assert.Equal(int64(2), summary.MessagesProcessed)
+			assert.Equal(int64(2), summary.MessagesAdded)
+			assert.Equal([]string{"hello from 0", "hello from 1"}, storedBodies(t, st))
+		})
+	}
 }
 
 // TestImportDYI_StaleFailedCheckpointIgnoredAfterCompletion verifies that a
@@ -1337,20 +1308,7 @@ func TestImportDYI_StaleFailedCheckpointIgnoredAfterCompletion(t *testing.T) {
 	root := writeMultiThreadFixture(t, 3)
 
 	// Seed a failed sync with a checkpoint pointing past thread 0.
-	src, err := st.GetOrCreateSource("facebook_messenger", "test.user@facebook.messenger")
-	require.NoError(err)
-	failID, err := st.StartSync(src.ID, "import-messenger")
-	require.NoError(err)
-	absRoot, err := filepath.Abs(root)
-	require.NoError(err)
-	cpJSON, err := json.Marshal(fbmessengerCheckpoint{
-		RootDir: absRoot, ThreadIndex: 2, MessagesProcessed: 2, MessagesAdded: 2,
-	})
-	require.NoError(err)
-	require.NoError(st.UpdateSyncCheckpoint(failID, &store.Checkpoint{
-		PageToken: string(cpJSON),
-	}))
-	require.NoError(st.FailSync(failID, "context canceled"))
+	seedInterruptedImport(t, st, root, fbmessengerCheckpoint{ThreadIndex: 2, MessagesProcessed: 2, MessagesAdded: 2})
 
 	// Run a successful import after the failed run. This becomes the
 	// latest sync, so a future re-import must NOT resume from the older
