@@ -5,7 +5,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/binary"
-	"encoding/json"
+	"encoding/json/v2"
 	"fmt"
 	"io/fs"
 	"os"
@@ -18,8 +18,9 @@ import (
 	"testing/fstest"
 	"time"
 
-	_ "github.com/duckdb/duckdb-go/v2"
+	_ "github.com/duckdb/duckdb-go/v2" // Register the DuckDB driver for synthetic Parquet writes.
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kit/atomicfile"
 	"go.kenn.io/msgvault/internal/identityindex"
 	"go.kenn.io/msgvault/internal/query/cachepub"
 	"go.kenn.io/msgvault/internal/query/parquetviews"
@@ -494,7 +495,7 @@ func joinRows[T any](items []T, format func(T) string) string {
 	return strings.Join(rows, ",\n")
 }
 
-// toSQL converts a MessageFixture to a SQL VALUES row string.
+// SQLValues returns the column values for one message fixture.
 func (m MessageFixture) SQLValues() []string {
 	deletedFromSourceAt := "NULL::TIMESTAMP"
 	if m.DeletedFromSourceAt != nil {
@@ -707,8 +708,8 @@ const (
 	ParticipantsCols           = "id, email_address, domain, display_name, phone_number"
 	participantIdentifiersCols = "participant_id, identifier_type, identifier_value, display_value, is_primary"
 	MessageRecipientsCols      = "message_id, participant_id, recipient_type, display_name"
-	// messageRecipientsColsWithEnvelope adds the resolved recipient address
-	// and the raw header address (cache schema v26). messageRecipientsCols
+	// MessageRecipientsColsWithEnvelope adds the resolved recipient address
+	// and the raw header address (cache schema v26). MessageRecipientsCols
 	// stays for fixtures that model pre-v17 caches without either column.
 	MessageRecipientsColsWithEnvelope = "message_id, participant_id, recipient_type, display_name, email_address, envelope_address, is_relayed"
 	LabelsCols                        = "id, name"
@@ -988,7 +989,7 @@ func (b *TableBuilder) buildTemplate() (fstest.MapFS, identityindex.BuildResult)
 		currentPath := recipientPath + ".current"
 		_, err = db.ExecContext(b.t.Context(), "COPY (SELECT *, NULL::VARCHAR AS email_address, NULL::VARCHAR AS envelope_address FROM read_parquet('"+EscapePath(recipientPath)+"')) TO '"+EscapePath(currentPath)+"' (FORMAT PARQUET)")
 		require.NoError(b.t, err)
-		require.NoError(b.t, os.Rename(currentPath, recipientPath))
+		require.NoError(b.t, atomicfile.Replace(currentPath, recipientPath))
 	}
 	var derived identityindex.BuildResult
 	options := identityindex.BuildOptions{
@@ -1006,6 +1007,7 @@ func (b *TableBuilder) buildTemplate() (fstest.MapFS, identityindex.BuildResult)
 	}
 	require.NoError(b.t, err, "derive identity fixture datasets")
 	if b.legacyRecipientSchema {
+		// #nosec G703 -- The file name is fixed inside this builder’s temporary directory.
 		require.NoError(b.t, os.WriteFile(recipientPath, legacyRecipients, 0o600))
 	}
 	files := fstest.MapFS{}
@@ -1246,7 +1248,7 @@ func (b *TableBuilder) buildParquetTable(db *sql.DB, file string, tbl parquetTab
 		}
 		_, err := db.ExecContext(b.t.Context(), "COPY ("+current+" FROM read_parquet('"+path+"')) TO '"+path+".v36' (FORMAT PARQUET)")
 		require.NoError(b.t, err)
-		require.NoError(b.t, os.Rename(filepath.FromSlash(path+".v36"), filepath.FromSlash(path)))
+		require.NoError(b.t, atomicfile.Replace(filepath.FromSlash(path+".v36"), filepath.FromSlash(path)))
 	}
 	contents, err := os.ReadFile(file)
 	require.NoError(b.t, err, "read parquet table %s", tbl.name)
