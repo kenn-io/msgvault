@@ -529,7 +529,7 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 	if plain == "" && emptyAt >= 0 && strings.TrimSpace(msgmime.StripHTML(original)) == "" {
 		return original[:emptyAt] + draftHTMLText(edited, 0, 0) + original[emptyAt:], nil
 	}
-	formatting := errors.New("this edit touches formatting; edit the formatted text in your mail client")
+	formatting := errors.New("this edit touches formatting, such as bold text, a list, or an image; make it in your mail client")
 	delta := 0
 	for _, edit := range edits {
 		i := sort.Search(len(spans), func(i int) bool { return spans[i].end > edit.Start })

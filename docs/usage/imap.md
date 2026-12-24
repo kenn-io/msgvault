@@ -342,7 +342,8 @@ source on the daemon host.
       --body 'Thanks for the update. I will review it tomorrow.' --json
     ```
 
-    Leave out `--all` for a direct reply. To target a different live IMAP
+    Leave out `--all` for a direct reply. If you sent the parent yourself, a
+    direct reply goes to the people you sent it to. To target a different live IMAP
     destination, pass `--account <account>` or `--source-id <id>`. If the parent
     is offline, one of those selectors is required.
 
@@ -375,6 +376,10 @@ msgvault chooses the draft's From address in this order:
 3. The destination's only eligible confirmed identity. Compose and forward start
     here.
 
+To set the name on the From line, pass `--from 'Ann Lee <ann@example.com>'`.
+Otherwise msgvault uses the name that appears most often on archived mail sent
+from that address in the same account, or only the address if there is none.
+
 For delegated callers, the token freezes the allowed sender identities when an
 owner issues it. A draft's From header is a local choice and does not prove
 send-as permission with your provider.
@@ -406,6 +411,9 @@ When you create a draft, the result includes an opaque `draft_id` and revision
 msgvault draft-get <draft-id> --json
 ```
 
+The result shows the sender, recipients, subject, and attachment names, so you
+can check who the draft goes to before you send it.
+
 `draft-get` never connects to IMAP or changes pending operations. It also reads
 discarded drafts and works even when the source's draft mutation grant is
 disabled or its provider configuration is unavailable.
@@ -429,8 +437,11 @@ delegated action grant. None of these commands sends mail.
 Editing supports plain-text drafts, supported matching text and HTML alternatives
 with attachments, and forwarded drafts created with `draft forward` (where
 `--body` replaces only your note and keeps the quoted message and attachments).
+In a formatted draft, you can change words, including bold text and list items,
+and delete whole paragraphs or list items. To add a list item, or text directly
+after a bold word that ends a line, use your mail client.
 See the [draft editing reference](../cli-reference.md#draft-get-draft-edit-draft-delete-and-draft-recover)
-for supported MIME structures. Unsupported structures and edits that cannot be
+for other limits, formatting markers, and supported MIME structures. Unsupported structures and edits that cannot be
 mapped safely are rejected. `--body=` sets an empty body. An edit keeps the From,
 Sender, To, Cc, Bcc, Reply-To, Subject, In-Reply-To, and References headers. msgvault appends one replacement, records
 the new revision, removes the exact old UID, and confirms that it is gone.

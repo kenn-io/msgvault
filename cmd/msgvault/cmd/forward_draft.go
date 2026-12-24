@@ -13,7 +13,7 @@ func newDraftForwardCommand() *cobra.Command {
 		Args:  cobra.ExactArgs(1),
 		RunE:  runDaemonCLICommandHTTPFromCobra,
 	}
-	command.Flags().String(draftFromFlag, "", "confirmed destination source identity for the draft")
+	command.Flags().String(draftFromFlag, "", "confirmed destination source identity for the draft, optionally as 'Name <address>'")
 	command.Flags().StringArray("to", nil, "recipient address, repeatable")
 	command.Flags().StringArray("cc", nil, "Cc recipient address, repeatable")
 	command.Flags().StringArray("bcc", nil, "Bcc recipient address, repeatable")

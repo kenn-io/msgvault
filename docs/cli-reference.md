@@ -682,12 +682,39 @@ msgvault draft-reply <message-id> --all --account <account> --from <address> --b
 msgvault draft-reply <message-id> --source-id 42 --body= --json
 ```
 
+A direct reply goes to the parent's Reply-To or From address. If you sent the
+parent and its replies come to you, the draft goes to its To recipients instead,
+without your own addresses. If the To line names nobody else, the reply goes to
+you.
+
 Pass `--all` to include the parent sender along with the To and Cc recipients.
 msgvault deduplicates them in order, strips the destination account's confirmed
 identities, and never copies the parent's Bcc recipients. If that leaves no
 recipients, msgvault uses the same recipients as a direct reply. Pass `--account` or
 `--source-id` to choose a destination. An offline parent requires one of those selectors, and msgvault never treats
 imported provenance as provider credentials.
+
+When a reply uses the parent's To or Cc line, msgvault accepts some malformed
+lines, such as one with semicolons between addresses. If any entry on such a line
+isn't a readable address, the command returns `invalid_reply_metadata` and
+creates no draft. To write to those people anyway, start a new message with
+[`draft-compose`](#draft-compose).
+
+### Sender name
+
+`draft-reply`, `draft-compose`, and `draft-forward` put a name on an email
+draft's From line. To choose it, include it in `--from`:
+
+```bash
+msgvault draft-reply <message-id> --from 'Ann Lee <ann@example.com>' --body <text>
+```
+
+Without a name in `--from`, a Gmail draft uses the display name of the matching
+Gmail send-as address. An IMAP draft, or a Gmail address with no display name,
+uses the name that appears most often on archived mail sent from that address in
+the same account. If there is none, the From line shows only the address.
+
+### Draft access and delivery
 
 The daemon appends the composed message to the configured literal mailbox with
 the `\Draft` flag, then saves the local message and its `(mailbox, uidvalidity,
@@ -934,8 +961,27 @@ In a draft created with `draft-forward`, `draft-edit --body` replaces your note
 and keeps the quoted text and attachments. A draft saved by a mail client with
 plain-text and HTML alternatives can also be edited; the edit updates
 both alternatives and preserves unrelated formatting, inline images, and
-attachments. Plain-only decorations such as link URLs and quote prefixes can be
-retained when the edit can be located safely in the HTML. Supported structures
+attachments.
+
+The plain text of these drafts can show formatting as markers: link URLs, `>`
+before quotes, `*` around bold text, and `- ` or `1. ` before list items. Keep
+the markers as they are and change the words around them. New markers don't
+create formatting: `*word*` stays literal text.
+
+To delete a paragraph, list item, or other whole line, leave it out of `--body`.
+Its links go with it. If the draft has formatting, delete lines in one edit and
+change words in another, and don't renumber a list you delete from.
+
+These edits are refused when the draft has formatting:
+
+- Adding text directly after a bold word that ends a line, including a new
+  paragraph there. You can change the bold word itself.
+- Adding a list item that starts with `- ` or a number.
+- Deleting a line whose plain text shows an `[image: ...]` marker.
+
+Make those changes in your mail client.
+
+Supported structures
 include a two-part `multipart/alternative` with plain text and HTML (including a `multipart/related` HTML part), optionally as the primary
 part of `multipart/mixed` or `multipart/related`. An alternative containing a
 `multipart/mixed` part is unsupported. HTML-only drafts, edits that cannot be
@@ -945,6 +991,13 @@ insertions immediately at its boundaries, including separate words; update those
 in the mail client instead. An edit is also rejected if a nonempty
 attachment lacks a retained archive reference or was not stored, for example
 because it exceeded an attachment limit. The provider draft remains unchanged.
+
+For an email draft, `draft-get` shows the sender, recipients, subject, and
+attachment names above the content. Text output has `from:`, `to:`, `cc:`,
+`bcc:`, `subject:`, and `attachments:` lines and omits empty ones. `--json`
+returns `from`, `subject`, `attachments`, and `recipients`, which holds `to`,
+`cc`, and `bcc` arrays. These fields are omitted whenever the content is
+withheld from a delegated token.
 
 `draft-get` reads retained archive content, including discarded drafts, without
 connecting to a provider or needing the source's draft mutation grant. For IMAP
@@ -987,7 +1040,8 @@ checks the adopted draft's sender again before returning it.
 
 A grant with only `draft.delete` receives lifecycle metadata, including the
 revision, from get and delete responses. Those responses omit `content`,
-`raw_mime`, and `candidate_content` in both JSON and human-readable output,
+`raw_mime`, `candidate_content`, and the sender, recipient, subject, and
+attachment fields in both JSON and human-readable output,
 including for pending and refused deletes. A matching `draft.create` or
 `draft.edit` grant permits content reads, except that a draft with verification
 content returns only metadata without `verification.read` and cannot be edited.

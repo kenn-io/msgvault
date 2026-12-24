@@ -140,7 +140,7 @@ func messageIDList(id string) []string {
 // HeaderAddresses reads repeated address headers, refusing partial recovery of a damaged list.
 func HeaderAddresses(header mail.Header, name string) ([]*mail.Address, error) {
 	var result []*mail.Address
-	invalid := fmt.Errorf("parent has invalid %s header", name)
+	invalid := fmt.Errorf("the original message's %s line has an entry that is not a readable email address", name)
 	for _, value := range headerValues(header, name) {
 		if strings.TrimSpace(value) == "" {
 			continue
