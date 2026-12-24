@@ -380,7 +380,10 @@ func TestStageDeletionSourceID(t *testing.T) {
 		require.NoError(t, err)
 		if tc.wantErr != "" {
 			require.True(t, res.IsError)
-			assert.Contains(t, res.Content[0].(*sdkmcp.TextContent).Text, tc.wantErr)
+			require.NotEmpty(t, res.Content)
+			text, ok := res.Content[0].(*sdkmcp.TextContent)
+			require.True(t, ok, "expected text error content")
+			assert.Contains(t, text.Text, tc.wantErr)
 			assert.Nil(t, saver.manifest)
 			continue
 		}
