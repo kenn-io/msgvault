@@ -3,7 +3,6 @@ package mcp
 import (
 	"context"
 	"errors"
-	"go.kenn.io/msgvault/internal/mcp/messages"
 	"log/slog"
 	"net/http/httptest"
 	"sync/atomic"
@@ -72,7 +71,7 @@ func TestStaleAccountCatalogNeverRejectsConfirmedAlias(t *testing.T) {
 	require.NoError(err)
 	t.Cleanup(func() { _ = client.Close() })
 	adapter := daemonclient.NewEngineAdapter(client)
-	h := &handlers{Handlers: messages.Handlers{Engine: adapter}}
+	h := &handlers{Engine: adapter}
 
 	_, err = h.ResolveAccount(t.Context(), "work@example.org")
 	require.NoError(err, "the warm catalog knows work@")

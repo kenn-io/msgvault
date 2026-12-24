@@ -540,17 +540,15 @@ func newMCPServerWithPolicy(
 		opts.downloads = &download.Cache{}
 	}
 	h := &handlers{
-		Handlers: messages.Handlers{
-			DelegatedOnly:      opts.DelegatedOnly,
-			Engine:             opts.Engine,
-			HybridSearcher:     opts.HybridSearcher,
-			SimilarSearcher:    opts.SimilarSearcher,
-			PersonFileSearcher: opts.PersonFileSearcher,
-			HybridEngine:       opts.HybridEngine,
-			VectorCfg:          opts.VectorCfg,
-			Backend:            opts.Backend,
-			VisualSearcher:     opts.VisualSearcher,
-		},
+		DelegatedOnly:        opts.DelegatedOnly,
+		Engine:               opts.Engine,
+		HybridSearcher:       opts.HybridSearcher,
+		SimilarSearcher:      opts.SimilarSearcher,
+		PersonFileSearcher:   opts.PersonFileSearcher,
+		HybridEngine:         opts.HybridEngine,
+		VectorCfg:            opts.VectorCfg,
+		Backend:              opts.Backend,
+		VisualSearcher:       opts.VisualSearcher,
 		embeddingStatus:      opts.EmbeddingStatus,
 		sensitiveConfirm:     opts.ConfirmSensitiveDrafts,
 		downloads:            opts.downloads,

@@ -217,7 +217,7 @@ func TestStageDeletionThroughRemoteDaemonStagesEveryMatchWithOneBoundedSearchReq
 		t.Helper()
 		saver := &captureDeletionManifestSaver{}
 		h := &handlers{
-			Handlers:      messages.Handlers{Engine: daemon},
+			Engine:        daemon,
 			manifestSaver: saver,
 		}
 		result := mcptest.RunTool[stageDeletionResponse](t, "stage_deletion", h.stageDeletion, args)
@@ -238,7 +238,7 @@ func TestStageDeletionThroughRemoteDaemonStagesEveryMatchWithOneBoundedSearchReq
 		assert := assert.New(t)
 		// The daemon refuses to stage by text until its first index check finishes.
 		probe := &handlers{
-			Handlers:      messages.Handlers{Engine: daemon},
+			Engine:        daemon,
 			manifestSaver: &captureDeletionManifestSaver{},
 		}
 		for {

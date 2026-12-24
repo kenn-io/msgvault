@@ -5,8 +5,7 @@ import (
 	"go.kenn.io/msgvault/internal/query"
 )
 
-// The following named response types make every catalog output schema visible
-// without changing existing JSON field names.
+// SearchMetadataResponse is the output schema for search_metadata.
 type SearchMetadataResponse struct {
 	paginatedResponse[query.MessageSummary]
 

@@ -104,7 +104,7 @@ func TestForwardedAccountResolvesAddressesAndKeys(t *testing.T) {
 func TestAccountSelectionIntersectsQueryAccounts(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	selection := accountSelection{Scope: &search.AccountScope{Addresses: []string{"work@example.org"}}}
+	selection := AccountSelection{Scope: &search.AccountScope{Addresses: []string{"work@example.org"}}}
 	q := search.Parse("invoice account:work@example.org account:other@example.org")
 	require.NoError(selection.ApplyToQuery(q))
 	assert.Equal([]string{"work@example.org"}, q.AccountAddrs)
@@ -116,7 +116,7 @@ func TestAccountSelectionIntersectsQueryAccounts(t *testing.T) {
 	require.ErrorIs(selection.ApplyToQuery(search.Parse("received:other@example.org")), errAccountSelectionConflict)
 
 	source := int64(1)
-	unattributed := accountSelection{SourceID: &source, Scope: &search.AccountScope{SourceID: &source, Unattributed: true}}
+	unattributed := AccountSelection{SourceID: &source, Scope: &search.AccountScope{SourceID: &source, Unattributed: true}}
 	for _, text := range []string{"account:work@example.org", "received:work@example.org"} {
 		assert.ErrorIs(unattributed.ApplyToQuery(search.Parse(text)), errAccountSelectionConflict,
 			"unattributed mail has no address for %s to match", text)

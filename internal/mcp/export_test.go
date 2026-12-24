@@ -7,7 +7,6 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
-	"go.kenn.io/msgvault/internal/mcp/messages"
 	"maps"
 	"testing"
 	"time"
@@ -293,11 +292,9 @@ func TestGetAttachmentChunks(t *testing.T) {
 	hash := hex.EncodeToString(sum[:])
 	createAttachmentFixture(t, tmpDir, hash, content)
 	h := &handlers{
-		Handlers: messages.Handlers{
-			Engine: &querytest.MockEngine{Attachments: map[int64]*query.AttachmentInfo{
-				10: {ID: 10, Filename: "sheet.xlsx", MimeType: "application/octet-stream", Size: int64(len(content)), ContentHash: hash},
-			}},
-		},
+		Engine: &querytest.MockEngine{Attachments: map[int64]*query.AttachmentInfo{
+			10: {ID: 10, Filename: "sheet.xlsx", MimeType: "application/octet-stream", Size: int64(len(content)), ContentHash: hash},
+		}},
 		downloads:      &download.Cache{},
 		attachmentsDir: tmpDir,
 	}

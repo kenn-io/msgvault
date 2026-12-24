@@ -23,6 +23,7 @@ import (
 
 type handlers struct {
 	messages.Handlers
+
 	toolDiscovery        toolDiscovery
 	embeddingStatus      EmbeddingStatusReader
 	sensitiveConfirm     bool

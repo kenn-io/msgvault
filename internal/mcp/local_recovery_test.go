@@ -81,7 +81,7 @@ func TestRemoteDaemonUnavailableCodeKeepsExistingClassification(t *testing.T) {
 	})(t.Context(), &sdkmcp.CallToolRequest{}, nil)
 	requirements.Error(err)
 	assertions.Contains(err.Error(), "internal server error")
-	h := &handlers{Handlers: messages.Handlers{PersonFileSearcher: unavailablePersonFiles{remote}}}
+	h := &handlers{PersonFileSearcher: unavailablePersonFiles{remote}}
 	result := mcptest.RunToolExpectError(t, messages.ToolSearchPersonFiles, h.SearchPersonFiles, map[string]any{"person_id": float64(7)})
 	assertions.Equal("person file search failed: "+remote.Error(), mcptest.ResultText(t, result))
 }

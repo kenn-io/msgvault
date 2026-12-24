@@ -66,7 +66,7 @@ type getMessageResp struct {
 // newTestHandlers creates a handlers instance with the given mock engine.
 func newTestHandlers(eng query.Engine) *handlers {
 	return &handlers{
-		Handlers:  messages.Handlers{Engine: eng},
+		Engine:    eng,
 		downloads: &download.Cache{},
 	}
 }
@@ -592,7 +592,7 @@ func TestGetAttachment(t *testing.T) {
 		},
 	}
 	h := &handlers{
-		Handlers:       messages.Handlers{Engine: eng},
+		Engine:         eng,
 		attachmentsDir: tmpDir,
 	}
 
@@ -624,11 +624,9 @@ func TestGetAttachment(t *testing.T) {
 		createAttachmentFixture(t, tmpDir, noMimeHash, noMimeContent)
 
 		h2 := &handlers{
-			Handlers: messages.Handlers{
-				Engine: &querytest.MockEngine{
-					Attachments: map[int64]*query.AttachmentInfo{
-						50: {ID: 50, Filename: "data.bin", MimeType: "", Size: int64(len(noMimeContent)), ContentHash: noMimeHash},
-					},
+			Engine: &querytest.MockEngine{
+				Attachments: map[int64]*query.AttachmentInfo{
+					50: {ID: 50, Filename: "data.bin", MimeType: "", Size: int64(len(noMimeContent)), ContentHash: noMimeHash},
 				},
 			},
 			attachmentsDir: tmpDir,
@@ -649,11 +647,9 @@ func TestGetAttachment(t *testing.T) {
 		assert := assert.New(t)
 		var gotHash string
 		h2 := &handlers{
-			Handlers: messages.Handlers{
-				Engine: &querytest.MockEngine{
-					Attachments: map[int64]*query.AttachmentInfo{
-						52: {ID: 52, Filename: "remote.pdf", MimeType: "application/pdf", Size: 12, ContentHash: hash},
-					},
+			Engine: &querytest.MockEngine{
+				Attachments: map[int64]*query.AttachmentInfo{
+					52: {ID: 52, Filename: "remote.pdf", MimeType: "application/pdf", Size: 12, ContentHash: hash},
 				},
 			},
 			attachmentReader: attachmentReaderFunc(func(_ context.Context, contentHash string) ([]byte, error) {
@@ -679,11 +675,9 @@ func TestGetAttachment(t *testing.T) {
 		createAttachmentFixture(t, tmpDir, unicodeHash, unicodeContent)
 
 		h2 := &handlers{
-			Handlers: messages.Handlers{
-				Engine: &querytest.MockEngine{
-					Attachments: map[int64]*query.AttachmentInfo{
-						51: {ID: 51, Filename: "report 2024✓.pdf", MimeType: "application/pdf", Size: int64(len(unicodeContent)), ContentHash: unicodeHash},
-					},
+			Engine: &querytest.MockEngine{
+				Attachments: map[int64]*query.AttachmentInfo{
+					51: {ID: 51, Filename: "report 2024✓.pdf", MimeType: "application/pdf", Size: int64(len(unicodeContent)), ContentHash: unicodeHash},
 				},
 			},
 			attachmentsDir: tmpDir,
@@ -756,7 +750,7 @@ func TestGetAttachment(t *testing.T) {
 	for _, tt := range customErrorCases {
 		t.Run(tt.name, func(t *testing.T) {
 			h2 := &handlers{
-				Handlers:       messages.Handlers{Engine: &querytest.MockEngine{Attachments: tt.attachments}},
+				Engine:         &querytest.MockEngine{Attachments: tt.attachments},
 				attachmentsDir: tt.attDir,
 			}
 			r := mcptest.RunToolExpectError(t, "get_attachment", h2.getAttachment, tt.args)
@@ -773,11 +767,9 @@ func TestGetAttachment(t *testing.T) {
 		require.NoError(t, os.Truncate(bigPath, maxAttachmentSize+1), "Truncate")
 
 		h2 := &handlers{
-			Handlers: messages.Handlers{
-				Engine: &querytest.MockEngine{
-					Attachments: map[int64]*query.AttachmentInfo{
-						40: {ID: 40, Filename: "huge.bin", MimeType: "application/octet-stream", Size: maxAttachmentSize + 1, ContentHash: bigHash},
-					},
+			Engine: &querytest.MockEngine{
+				Attachments: map[int64]*query.AttachmentInfo{
+					40: {ID: 40, Filename: "huge.bin", MimeType: "application/octet-stream", Size: maxAttachmentSize + 1, ContentHash: bigHash},
 				},
 			},
 			attachmentsDir: tmpDir,
@@ -799,7 +791,7 @@ func TestExportAttachment(t *testing.T) {
 		},
 	}
 	h := &handlers{
-		Handlers:       messages.Handlers{Engine: eng},
+		Engine:         eng,
 		attachmentsDir: srcDir,
 	}
 
@@ -937,11 +929,9 @@ func TestExportAttachment_EdgeFilenames(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			destDir := t.TempDir()
 			h := &handlers{
-				Handlers: messages.Handlers{
-					Engine: &querytest.MockEngine{
-						Attachments: map[int64]*query.AttachmentInfo{
-							1: {ID: 1, Filename: tc.filename, MimeType: "application/pdf", Size: int64(len(content)), ContentHash: hash},
-						},
+				Engine: &querytest.MockEngine{
+					Attachments: map[int64]*query.AttachmentInfo{
+						1: {ID: 1, Filename: tc.filename, MimeType: "application/pdf", Size: int64(len(content)), ContentHash: hash},
 					},
 				},
 				attachmentsDir: srcDir,
@@ -972,10 +962,8 @@ func TestGetAttachment_RejectsOversizedBeforeFileIO(t *testing.T) {
 	}
 
 	h := &handlers{
-		Handlers: messages.Handlers{
-			Engine: &querytest.MockEngine{
-				Attachments: map[int64]*query.AttachmentInfo{99: oversizeAtt},
-			},
+		Engine: &querytest.MockEngine{
+			Attachments: map[int64]*query.AttachmentInfo{99: oversizeAtt},
 		},
 		attachmentsDir: t.TempDir(), // empty dir — file does NOT exist on disk
 	}
@@ -998,10 +986,8 @@ func TestExportAttachment_RejectsOversizedBeforeFileIO(t *testing.T) {
 	}
 
 	h := &handlers{
-		Handlers: messages.Handlers{
-			Engine: &querytest.MockEngine{
-				Attachments: map[int64]*query.AttachmentInfo{99: oversizeAtt},
-			},
+		Engine: &querytest.MockEngine{
+			Attachments: map[int64]*query.AttachmentInfo{99: oversizeAtt},
 		},
 		attachmentsDir: t.TempDir(),
 	}
@@ -1040,8 +1026,8 @@ func TestStageDeletion(t *testing.T) {
 	t.Run("structured filter staging", func(t *testing.T) {
 		dataDir := t.TempDir()
 		h := &handlers{
-			Handlers: messages.Handlers{Engine: eng},
-			dataDir:  dataDir,
+			Engine:  eng,
+			dataDir: dataDir,
 		}
 
 		resp := mcptest.RunTool[stageDeletionResponse](
@@ -1058,7 +1044,7 @@ func TestStageDeletion(t *testing.T) {
 		dataDir := t.TempDir()
 		saver := &captureDeletionManifestSaver{}
 		h := &handlers{
-			Handlers:      messages.Handlers{Engine: eng},
+			Engine:        eng,
 			dataDir:       dataDir,
 			manifestSaver: saver,
 		}
@@ -1079,8 +1065,8 @@ func TestStageDeletion(t *testing.T) {
 	t.Run("whitespace-only query rejected", func(t *testing.T) {
 		dataDir := t.TempDir()
 		h := &handlers{
-			Handlers: messages.Handlers{Engine: eng},
-			dataDir:  dataDir,
+			Engine:  eng,
+			dataDir: dataDir,
 		}
 
 		r := mcptest.RunToolExpectError(
@@ -1094,8 +1080,8 @@ func TestStageDeletion(t *testing.T) {
 	t.Run("query and filters rejected", func(t *testing.T) {
 		dataDir := t.TempDir()
 		h := &handlers{
-			Handlers: messages.Handlers{Engine: eng},
-			dataDir:  dataDir,
+			Engine:  eng,
+			dataDir: dataDir,
 		}
 
 		r := mcptest.RunToolExpectError(
@@ -1112,8 +1098,8 @@ func TestStageDeletion(t *testing.T) {
 	t.Run("no filters rejected", func(t *testing.T) {
 		dataDir := t.TempDir()
 		h := &handlers{
-			Handlers: messages.Handlers{Engine: eng},
-			dataDir:  dataDir,
+			Engine:  eng,
+			dataDir: dataDir,
 		}
 
 		r := mcptest.RunToolExpectError(
@@ -1131,8 +1117,8 @@ func TestStageDeletion(t *testing.T) {
 			GmailIDs:          nil,
 		}
 		h := &handlers{
-			Handlers: messages.Handlers{Engine: emptyEng},
-			dataDir:  dataDir,
+			Engine:  emptyEng,
+			dataDir: dataDir,
 		}
 
 		r := mcptest.RunToolExpectError(
@@ -1159,8 +1145,8 @@ func TestStageDeletion(t *testing.T) {
 			},
 		}
 		h := &handlers{
-			Handlers: messages.Handlers{Engine: eng},
-			dataDir:  dataDir,
+			Engine:  eng,
+			dataDir: dataDir,
 		}
 
 		mcptest.RunTool[stageDeletionResponse](
@@ -1177,8 +1163,8 @@ func TestStageDeletion(t *testing.T) {
 	t.Run("invalid account rejected", func(t *testing.T) {
 		dataDir := t.TempDir()
 		h := &handlers{
-			Handlers: messages.Handlers{Engine: eng},
-			dataDir:  dataDir,
+			Engine:  eng,
+			dataDir: dataDir,
 		}
 
 		r := mcptest.RunToolExpectError(
@@ -1201,8 +1187,8 @@ func TestStageDeletion(t *testing.T) {
 			},
 		}
 		h := &handlers{
-			Handlers: messages.Handlers{Engine: ambiguous},
-			dataDir:  dataDir,
+			Engine:  ambiguous,
+			dataDir: dataDir,
 		}
 
 		r := mcptest.RunToolExpectError(
@@ -1223,7 +1209,7 @@ func TestStageDeletion(t *testing.T) {
 			return nil, 100001, nil
 		}}
 		h := &handlers{
-			Handlers:      messages.Handlers{Engine: engine},
+			Engine:        engine,
 			manifestSaver: saver,
 		}
 		result := mcptest.RunToolExpectError(t, "stage_deletion", h.stageDeletion, map[string]any{"query": "from:news"})
@@ -1237,7 +1223,7 @@ func TestStageDeletion(t *testing.T) {
 			return make([]query.DeletionTarget, 100001), nil
 		}}
 		h := &handlers{
-			Handlers:      messages.Handlers{Engine: engine},
+			Engine:        engine,
 			manifestSaver: saver,
 		}
 		result := mcptest.RunToolExpectError(t, "stage_deletion", h.stageDeletion, map[string]any{"domain": "example.com"})
@@ -1261,7 +1247,7 @@ func TestStageDeletion(t *testing.T) {
 				return tc.targets, tc.matched, nil
 			}}
 			h := &handlers{
-				Handlers:      messages.Handlers{Engine: engine},
+				Engine:        engine,
 				manifestSaver: saver,
 			}
 			if len(tc.targets) == 0 {
@@ -1295,7 +1281,7 @@ func TestStageDeletionRejectsInvalidOrEmptyParsedQuery(t *testing.T) {
 		WithSourceMessageID("unrelated-message").
 		WithSubject("Unrelated message").
 		Create(t, f.Store)
-	h := &handlers{Handlers: messages.Handlers{Engine: query.NewEngine(f.Store.DB(), f.Store.IsPostgreSQL())}}
+	h := &handlers{Engine: query.NewEngine(f.Store.DB(), f.Store.IsPostgreSQL())}
 
 	for _, queryText := range []string{"list:", "list:(example.org)"} {
 		t.Run(queryText, func(t *testing.T) {
@@ -1683,7 +1669,7 @@ func TestStageDeletionPipeORUsesSearch(t *testing.T) {
 			}
 			saver := &captureDeletionManifestSaver{}
 			h := &handlers{
-				Handlers:      messages.Handlers{Engine: engine},
+				Engine:        engine,
 				manifestSaver: saver,
 			}
 			args := map[string]any{"query": tc.query}

@@ -2,7 +2,6 @@ package mcp
 
 import (
 	"context"
-	"go.kenn.io/msgvault/internal/mcp/messages"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -32,8 +31,8 @@ func TestUnattributedAccountNarrowsTextQueries(t *testing.T) {
 		},
 	}
 	h := &handlers{
-		Handlers: messages.Handlers{Engine: engine},
-		dataDir:  t.TempDir(),
+		Engine:  engine,
+		dataDir: t.TempDir(),
 	}
 	key := store.VirtualUnattributedKey(1)
 

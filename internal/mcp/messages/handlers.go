@@ -415,7 +415,7 @@ func bodySearchError(err error) (*contract.Result, error) {
 	}
 }
 
-// translateVectorErr maps well-known vector sentinel errors to MCP tool
+// TranslateVectorErr maps well-known vector sentinel errors to MCP tool
 // error results. Returns nil if the error is not a known sentinel
 // (callers should wrap it themselves).
 func TranslateVectorErr(err error) *contract.Result {
@@ -506,7 +506,7 @@ type searchMessageItem struct {
 	Score            *hybridScoreBreakdown    `json:"score,omitzero"`
 }
 
-// searchMessages preserves the legacy combined search tool while clients
+// SearchMessages preserves the legacy combined search tool while clients
 // migrate to the split tools. An omitted mode retains metadata-search
 // semantics; vector and hybrid modes delegate to semantic_search_messages.
 func (h *Handlers) SearchMessages(ctx context.Context, req contract.Request) (*contract.Result, error) {
@@ -523,7 +523,7 @@ func (h *Handlers) SearchMessages(ctx context.Context, req contract.Request) (*c
 	}
 }
 
-// searchMetadata searches message metadata only (subject, sender, recipients,
+// SearchMetadata searches message metadata only (subject, sender, recipients,
 // labels, dates). Use search_message_bodies for full-body keyword, vector, or
 // hybrid search.
 func (h *Handlers) SearchMetadata(ctx context.Context, req contract.Request) (*contract.Result, error) {
@@ -574,7 +574,7 @@ func metadataSearchResult(messages []query.MessageSummary, total int64, offset i
 	return contract.JSONResult(SearchMetadataResponse{paginatedResponse: newPaginatedResponse(messages, total, offset), IndexState: state, Warnings: warnings, Hints: hints})
 }
 
-// searchMessageBodies searches message bodies by keyword, vector, or hybrid.
+// SearchMessageBodies searches message bodies by keyword, vector, or hybrid.
 // It returns messages whose body matches the query, plus matches — short
 // excerpts centered on each matched term. Requires at least one free-text term
 // for keyword mode; use search_metadata for filter-only queries.
@@ -668,7 +668,7 @@ func (h *Handlers) SearchMessageBodies(ctx context.Context, req contract.Request
 	})
 }
 
-// semanticSearchMessages runs vector/hybrid body search. Unlike
+// SemanticSearchMessages runs vector/hybrid body search. Unlike
 // searchMessageBodies (keyword), mode defaults to hybrid and keyword is
 // rejected. Vector availability, the free-text requirement, and index
 // staleness are all enforced by the shared searchMessageBodiesHybrid path,
@@ -713,7 +713,7 @@ type hybridScoreBreakdown struct {
 	SubjectBoosted bool     `json:"subject_boosted,omitzero"`
 }
 
-// searchMessageBodiesResponse is the paginated body for search_message_bodies.
+// SearchMessageBodiesResponse is the paginated body for search_message_bodies.
 // It is returned for all modes (keyword, vector, hybrid); Mode/PoolSaturated/Generation
 // are only meaningful for vector/hybrid.
 type SearchMessageBodiesResponse struct {
@@ -753,7 +753,7 @@ func (h *Handlers) searchMessageBodiesHybrid(
 	account := contract.StringArgument(args, contract.ArgAccount)
 	limit := SearchLimitArg(args)
 	offset := contract.IntArg(args, contract.ArgOffset, 0)
-	var selection accountSelection
+	var selection AccountSelection
 	var err error
 	if _, ok := args["collection"]; ok {
 		selection, err = h.ResolveReadSelection(ctx, account, args)
@@ -963,7 +963,7 @@ func (h *Handlers) searchMessageBodiesHybrid(
 
 func (h *Handlers) searchMessageBodiesHybridViaSearcher(
 	ctx context.Context, args map[string]any,
-	queryStr string, mode string, explain bool, selection accountSelection, started time.Time,
+	queryStr string, mode string, explain bool, selection AccountSelection, started time.Time,
 ) (*contract.Result, error) {
 	limit := SearchLimitArg(args)
 	offset := contract.IntArg(args, contract.ArgOffset, 0)
@@ -1102,7 +1102,7 @@ func (h *Handlers) searchMessageBodiesHybridViaSearcher(
 	})
 }
 
-// similarMessagesResponse is the full response body for
+// SimilarMessagesResponse is the full response body for
 // find_similar_messages.
 type SimilarMessagesResponse struct {
 	SeedMessageID int64                          `json:"seed_message_id"`
@@ -1114,7 +1114,7 @@ type SimilarMessagesResponse struct {
 	Messages      []query.MessageSummary         `json:"messages"`
 }
 
-// findSimilarMessages returns nearest-neighbour messages to a seed
+// FindSimilarMessages returns nearest-neighbour messages to a seed
 // message using the active vector index. The seed is excluded from
 // results. Structured filters (account, after, before, has_attachment)
 // are applied at the backend level.
@@ -1943,7 +1943,7 @@ func (h *Handlers) ListMessages(ctx context.Context, req contract.Request) (*con
 	return contract.JSONResult(ListMessagesResponse(newPaginatedResponseNoTotal(results, offset, hasMore)))
 }
 
-// getStatsResponse is the JSON body returned by the get_stats MCP tool.
+// GetStatsResponse is the JSON body returned by the get_stats MCP tool.
 // VectorSearch is omitempty so archives without vector search do not
 // surface an empty sub-object to callers.
 type GetStatsResponse struct {

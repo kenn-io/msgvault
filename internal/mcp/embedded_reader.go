@@ -24,7 +24,7 @@ type EmbeddedReader struct {
 func NewEmbeddedReader(st *store.Store, attachmentsDir string) *EmbeddedReader {
 	downloads := &download.Cache{}
 	h := &handlers{
-		Handlers:       messages.Handlers{Engine: query.NewEngine(st.DB(), st.IsPostgreSQL()), DelegatedOnly: true},
+		Engine: query.NewEngine(st.DB(), st.IsPostgreSQL()), DelegatedOnly: true,
 		attachmentsDir: attachmentsDir,
 		downloads:      downloads,
 	}

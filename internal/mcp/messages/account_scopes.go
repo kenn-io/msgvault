@@ -12,9 +12,9 @@ import (
 	"go.kenn.io/msgvault/internal/store"
 )
 
-// accountSelection is a resolved account argument: a physical source, a
+// AccountSelection is a resolved account argument: a physical source, a
 // virtual account of one source, or an address matched on every source.
-type accountSelection struct {
+type AccountSelection struct {
 	SourceID  *int64
 	Scope     *search.AccountScope
 	sourceIDs []int64
@@ -23,47 +23,47 @@ type accountSelection struct {
 var errAccountSelectionConflict = errors.New(
 	"the account argument and the query's account: or received: operator select different addresses")
 
-// resolveAccount reads the account argument. A physical source identifier
+// ResolveAccount reads the account argument. A physical source identifier
 // keeps its old meaning; a virtual account key from get_stats selects one
 // identity or the unattributed rows of its source; the exact address of a
 // confirmed identity selects mail attributed to it on every source. Any other
 // value is "account not found", so a typo never silently matches nothing.
-func (h *Handlers) ResolveAccount(ctx context.Context, account string) (accountSelection, error) {
+func (h *Handlers) ResolveAccount(ctx context.Context, account string) (AccountSelection, error) {
 	if account == "" {
-		return accountSelection{}, nil
+		return AccountSelection{}, nil
 	}
 	if _, scopes, err := virtualAccountScopes(account); err != nil {
-		return accountSelection{}, err
+		return AccountSelection{}, err
 	} else if len(scopes) > 0 {
 		sourceID := *scopes[0].SourceID
 		accounts, err := h.Engine.ListAccounts(ctx)
 		if err != nil {
-			return accountSelection{}, contract.NewInternalError("list accounts", err)
+			return AccountSelection{}, contract.NewInternalError("list accounts", err)
 		}
 		if !slices.ContainsFunc(accounts, func(a query.AccountInfo) bool { return a.ID == sourceID }) {
-			return accountSelection{}, &expectedHandlerError{message: "account not found: " + account}
+			return AccountSelection{}, &expectedHandlerError{message: "account not found: " + account}
 		}
-		return accountSelection{SourceID: &sourceID, Scope: &scopes[0]}, nil
+		return AccountSelection{SourceID: &sourceID, Scope: &scopes[0]}, nil
 	}
 	sourceID, err := h.getAccountID(ctx, account)
 	if err == nil {
-		return accountSelection{SourceID: sourceID}, nil
+		return AccountSelection{SourceID: sourceID}, nil
 	}
 	if !isAccountNotFound(err) {
-		return accountSelection{}, err
+		return AccountSelection{}, err
 	}
 	address, parseErr := search.ParseAccountAddress(account)
 	if parseErr != nil {
-		return accountSelection{}, err
+		return AccountSelection{}, err
 	}
 	known, knownErr := h.isConfirmedIdentity(ctx, address)
 	if knownErr != nil {
-		return accountSelection{}, contract.NewInternalError("list virtual accounts", knownErr)
+		return AccountSelection{}, contract.NewInternalError("list virtual accounts", knownErr)
 	}
 	if !known {
-		return accountSelection{}, err
+		return AccountSelection{}, err
 	}
-	return accountSelection{Scope: &search.AccountScope{Addresses: []string{address}}}, nil
+	return AccountSelection{Scope: &search.AccountScope{Addresses: []string{address}}}, nil
 }
 
 // isConfirmedIdentity reports whether any source lists address as a confirmed
@@ -88,24 +88,24 @@ func (h *Handlers) isConfirmedIdentity(ctx context.Context, address string) (boo
 }
 
 // scopes returns the selection as filter scopes.
-func (a accountSelection) scopes() []search.AccountScope {
+func (a AccountSelection) scopes() []search.AccountScope {
 	if a.Scope == nil {
 		return nil
 	}
 	return search.CloneAccountScopes([]search.AccountScope{*a.Scope})
 }
 
-// applyToFilter narrows a message filter to the selection.
-func (a accountSelection) ApplyToFilter(filter *query.MessageFilter) {
+// ApplyToFilter narrows a message filter to the selection.
+func (a AccountSelection) ApplyToFilter(filter *query.MessageFilter) {
 	filter.SourceID = a.SourceID
 	filter.SourceIDs = a.sourceIDs
 	filter.AccountScopes = append(filter.AccountScopes, a.scopes()...)
 }
 
-// applyToQuery narrows a parsed query. An address selection becomes the
+// ApplyToQuery narrows a parsed query. An address selection becomes the
 // account: operator; the unattributed bucket, which no operator can express,
 // rides the query's structured scopes.
-func (a accountSelection) ApplyToQuery(q *search.Query) error {
+func (a AccountSelection) ApplyToQuery(q *search.Query) error {
 	if a.sourceIDs != nil {
 		q.AccountIDs = slices.Clone(a.sourceIDs)
 	} else if a.SourceID != nil {
