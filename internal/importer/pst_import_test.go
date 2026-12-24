@@ -1,6 +1,7 @@
 package importer
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"log/slog"
@@ -166,4 +167,19 @@ func TestPstFolderItemIDsKeepFolderOmissionsApart(t *testing.T) {
 	if pstFolderItemID("pst-folder-x-", hashed, "") == pstFolderItemID("pst-folder-x-", parent, "#subfolders") {
 		t.Fatal("a folder's messages and another's subfolders use one ID")
 	}
+}
+
+func TestImportPstCanceledDuringSetup(t *testing.T) {
+	st := openTestStorePst(t)
+	path := filepath.Join(t.TempDir(), "mail.pst")
+	require.NoError(t, os.WriteFile(path, make([]byte, 4096), 0o600))
+	var logs bytes.Buffer
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err := ImportPst(ctx, st, path, PstImportOptions{
+		Identifier: "user@example.com",
+		Logger:     slog.New(slog.NewTextHandler(&logs, nil)),
+	})
+	require.ErrorIs(t, err, context.Canceled)
+	assert.NotContains(t, logs.String(), "level=WARN")
 }

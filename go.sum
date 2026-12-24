@@ -419,6 +419,8 @@ github.com/paulmach/orb v0.14.0/go.mod h1:6scRWINywA2Jf05dcjOfLfxrUIMECvTSG2MVbR
 github.com/pborman/getopt v0.0.0-20170112200414-7148bc3a4c30/go.mod h1:85jBQOZwpVEaDAr341tbn15RS4fCAsIst0qp7i8ex1o=
 github.com/pdfcpu/pdfcpu v0.16.4 h1:XW7q98xu3vNAimTSX93fIWnTDA2F0zz8mu88wiXoMjU=
 github.com/pdfcpu/pdfcpu v0.16.4/go.mod h1:zMjQF5nYZ6A0yaG2d4GAj1QrzM5U8BZYDFHpuRwPuxQ=
+github.com/pelletier/go-toml/v2 v2.4.3 h1:GTRvJQutkOSftxIFD5xw9aepkYNuPWmVJpffdDPYVpY=
+github.com/pelletier/go-toml/v2 v2.4.3/go.mod h1:2gIqNv+qfxSVS7cM2xJQKtLSTLUE9V8t9Stt+h56mCY=
 github.com/philhofer/fwd v1.2.1 h1:UtpS73q8bFgy/yH3gCq8LSNvj5gv/FowNOiWZa7uKwQ=
 github.com/philhofer/fwd v1.2.1/go.mod h1:RqIHx9QI14HlwKwm98g9Re5prTQ6LdeRQn+gXJFxsJM=
 github.com/pierrec/lz4/v4 v4.1.33 h1:GjG1TJ1V4IzKP8L96muuuDNpTwd7D+l2ccXrjAbe014=
@@ -546,14 +548,12 @@ go.duckdb.org/libduckdb/linux-arm64 v0.20001.0 h1:ZhiKCwn6WVUc5yzKBLZImd1gLoUiNw
 go.duckdb.org/libduckdb/linux-arm64 v0.20001.0/go.mod h1:6M2OstXvJldvfXMYleJHkJjx7HM1R9cjElMB2cCffAw=
 go.duckdb.org/libduckdb/windows-amd64 v0.20001.0 h1:Lh/jDl3JPP6xogVLSYHi2kc+abkEDfBvKZgVy4YIM/4=
 go.duckdb.org/libduckdb/windows-amd64 v0.20001.0/go.mod h1:2SrAepeNwMN8CZux9TKF1sKdKs2sy2ESpcauEE0Mzx0=
-go.kenn.io/docbank v0.22.1-0.20261224064942-57239303c5dc h1:guEF8iI2ZCbEs1Sca3vQ6Xm+smYgOvC0qFJBj7LREM4=
-go.kenn.io/docbank v0.22.1-0.20261224064942-57239303c5dc/go.mod h1:BEckPJIryFW/V0KQR/IgH1gztMs9gQCNOE2WrURmzcs=
-go.kenn.io/docbank v0.22.1-0.20261224113157-fb79430795d6 h1:x7LSxXK08hmLI5RMFbVRc+KdcvxLyYbefiJEnnfiC/E=
-go.kenn.io/docbank v0.22.1-0.20261224113157-fb79430795d6/go.mod h1:BEckPJIryFW/V0KQR/IgH1gztMs9gQCNOE2WrURmzcs=
+go.kenn.io/docbank v0.22.1-0.20261224160816-430a99a0c317 h1:D10ko9IGNn18bLde02cD92mz+k8ioGoJ8JI3U8VpfD0=
+go.kenn.io/docbank v0.22.1-0.20261224160816-430a99a0c317/go.mod h1:Hac0Ag/9NHq/HBKjZoLmoHry14FjpT1brShEa4Xwp6w=
 go.kenn.io/kata v0.28.0 h1:NlxV0zGX3XlWHrELEKelA/PLLRzPfOYVFGXnWDKbOt0=
 go.kenn.io/kata v0.28.0/go.mod h1:Ir7u2yEj3waNBu40dbbcnxHw/BsnTLWh7m6Vfp6TPZo=
-go.kenn.io/kit v0.72.0 h1:fYfoRxeWfdzzb2s+NXDpQ5OBQFUBTSodt2cucfnBGds=
-go.kenn.io/kit v0.72.0/go.mod h1:wi5ZOG9MA7pMtzKc7x048GjW8FaD18yopMstsrusbv8=
+go.kenn.io/kit v0.72.1-0.20261224154503-248aa5905f56 h1:qdgzo+roXur/90qnXm87bc+UnswXrymShM7aZFE1q5s=
+go.kenn.io/kit v0.72.1-0.20261224154503-248aa5905f56/go.mod h1:ajPC8Y7fVFgbhvECTtlEYMTtSN3Z5qvhTR9PYpfU/tw=
 go.mau.fi/util v0.11.0 h1:JNEpkVRxfTdJUC0DIGKiRlLKzl4G/qLX/eVzoP7QuwY=
 go.mau.fi/util v0.11.0/go.mod h1:04AEFVsc4zNdIkDC1gkdqbg/nZFolHY50pyXh2DSy7s=
 go.mongodb.org/mongo-driver/v2 v2.10.0 h1:BYJLuVSu3/xDvToG+VQyoTPS+jxq9tuQDf+1nAlFKSE=
