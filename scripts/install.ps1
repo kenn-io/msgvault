@@ -361,8 +361,9 @@ function Install-Msgvault {
         Write-Host ""
         Write-Info "Installation complete!"
         if ($previous) {
-            Write-Warn "Close and reopen any running msgvault programs. If you run the daemon, also run: & '$($destPath.Replace("'", "''"))' daemon restart"
-            Write-Warn "The web UI's address can change on restart: close its open tabs and open the address msgvault daemon status shows."
+            $command = "& '$($destPath.Replace("'", "''"))'"
+            Write-Warn "Close and reopen any running msgvault programs. If you run the daemon, also run: $command daemon restart"
+            Write-Warn "The web UI's address can change on restart. Close its open tabs and open the address shown by: $command daemon status"
         }
         Write-Host ""
 
