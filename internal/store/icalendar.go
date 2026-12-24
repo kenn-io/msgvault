@@ -62,22 +62,27 @@ func (p PreparedICS) EditedSeries() string {
 // keeps generating its occurrence undid the edit; one that excludes the
 // occurrence, or ends the series before it, cancelled it.
 func CalendarSeriesGenerates(ctx context.Context, series, edit PreparedICS) bool {
+	generated, known := calendarSeriesGenerates(ctx, series, edit)
+	return known && generated
+}
+
+func calendarSeriesGenerates(ctx context.Context, series, edit PreparedICS) (generated, known bool) {
 	original := edit.component.Event.Original
 	if original == nil {
-		return false
+		return false, false
 	}
 	set, duration, days, err := prepareCalendarRecurrence(series.component.Event)
 	if err != nil || set.AllDay != original.AllDay {
-		return false
+		return false, false
 	}
 	start, err := calendarOriginalStart(*original, series.component.Event)
 	if err != nil || start.IsZero() {
-		return false
+		return false, false
 	}
 	occurrences, _, err := calrecur.Expand(ctx, set, duration, days, start.Add(-time.Minute), start.Add(time.Minute), calrecur.SeriesReadBudget)
-	return err == nil && slices.ContainsFunc(occurrences, func(o calrecur.Occurrence) bool {
+	return slices.ContainsFunc(occurrences, func(o calrecur.Occurrence) bool {
 		return o.Original.Key() == original.Key()
-	})
+	}), err == nil
 }
 
 // SupersedeICalendarEditContext keeps an archived occurrence edit that its
@@ -203,6 +208,7 @@ func icsRevisionNewer(c calevent.ICSComponent, old calevent.ICSMetadata) bool {
 // The caller holds the participant directory lock before writing calendar events.
 func (s *Store) persistICalendarWith(ctx context.Context, tx *loggedTx, sourceID int64, items []PreparedICS, summary *ICalendarImportSummary) error {
 	q := boundQuerier{ctx: ctx, q: tx}
+	families := map[string]bool{}
 	for _, item := range items {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -241,6 +247,9 @@ func (s *Store) persistICalendarWith(ctx context.Context, tx *loggedTx, sourceID
 		if err != nil {
 			return err
 		}
+		if item.fromEmail && (e.Kind == calendarSeriesKind || e.Original != nil) {
+			families[familyKey] = true
+		}
 		apply := !exists || item.current || icsRevisionNewer(item.component, old)
 		if apply && exists && e.Status == SyncStatusCancelled && !item.current {
 			old.Sequence, old.Stamp, old.Status = item.meta.Sequence, item.meta.Stamp, SyncStatusCancelled
@@ -263,7 +272,79 @@ func (s *Store) persistICalendarWith(ctx context.Context, tx *loggedTx, sourceID
 			summary.Unchanged++
 		}
 	}
+	for family := range families {
+		if err := s.reconcileEmailSeries(ctx, tx, sourceID, family, summary); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+// Revisit the retained series even on replay: mail may arrive newest first.
+func (s *Store) reconcileEmailSeries(ctx context.Context, tx *loggedTx, sourceID int64, family string, summary *ICalendarImportSummary) error {
+	rows, err := tx.QueryContext(ctx, `SELECT m.id,m.metadata,r.raw_data,r.compression
+ FROM messages m JOIN conversations c ON c.id=m.conversation_id
+ JOIN message_raw r ON r.message_id=m.id
+ WHERE m.source_id=? AND c.source_id=? AND c.source_conversation_id=? AND r.raw_format=?`, sourceID, sourceID, family, rawFormatICS)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rows.Close() }()
+	type retained struct {
+		id   int64
+		item PreparedICS
+	}
+	var series PreparedICS
+	var edits []retained
+	for rows.Next() {
+		var id int64
+		var metadata, compression sql.NullString
+		var raw []byte
+		if err := rows.Scan(&id, &metadata, &raw, &compression); err != nil {
+			return err
+		}
+		data, err := decompressArchivedRaw(id, raw, compression)
+		if err != nil {
+			continue
+		}
+		items, err := PrepareCalendarResource(data, "")
+		if err != nil || len(items) != 1 {
+			continue
+		}
+		item := items[0]
+		if json.Unmarshal([]byte(metadata.String), &item.meta) != nil {
+			continue
+		}
+		switch item.component.Event.Kind {
+		case calendarSeriesKind:
+			series = item
+		case calendarExceptionKind:
+			edits = append(edits, retained{id, item})
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if series.meta.Status == SyncStatusCancelled || series.component.Event.Kind != calendarSeriesKind {
+		return nil
+	}
+	for _, edit := range edits {
+		meta := edit.item.meta
+		generated, known := calendarSeriesGenerates(ctx, series, edit.item)
+		if !known {
+			continue
+		}
+		hide := !generated && !meta.Stamp.IsZero() && series.meta.Stamp.After(meta.Stamp)
+		if meta.Superseded == hide {
+			continue
+		}
+		meta.Superseded = hide
+		if err := s.setICSMetadataWith(ctx, tx, edit.id, meta); err != nil {
+			return err
+		}
+		summary.Changed++
+	}
+	return ctx.Err()
 }
 
 const icsFamilyQuery = `SELECT COALESCE(

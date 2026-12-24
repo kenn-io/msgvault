@@ -806,3 +806,46 @@ func TestEmailedSeriesMakeRoomForMovedOccurrence(t *testing.T) {
 	requirements.Len(page.Unexpandable, 1)
 	assertions.Equal(emailed[0], page.Unexpandable[0].MessageID)
 }
+
+func TestEmailCalendarRetimedSeries(t *testing.T) {
+	for _, tc := range []struct {
+		name                     string
+		reverse, keep, unstamped bool
+	}{
+		{"forward", false, false, false}, {"reverse", true, false, false}, {"title", false, true, false}, {"unstamped", false, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := newRFC822IDBackfillBackendStore(t)
+			series := "DTSTART:20270302T120000Z\r\nDURATION:PT1H\r\nRRULE:FREQ=WEEKLY;COUNT=3"
+			edit := "RECURRENCE-ID:20270309T120000Z\r\nDTSTART:20270309T140000Z\r\nDURATION:PT1H"
+			if !tc.unstamped {
+				edit += "\r\nDTSTAMP:20270202T120000Z"
+			}
+			update := series + "\r\nSEQUENCE:2\r\nSUMMARY:New\r\nDTSTAMP:20270203T120000Z"
+			if !tc.keep {
+				update = strings.Replace(update, "T120000Z", "T150000Z", 1)
+			}
+			mail := []string{series + "\r\nDTSTAMP:20270201T120000Z", edit, update}
+			if tc.reverse {
+				mail[0], mail[2] = mail[2], mail[0]
+			}
+			for i, props := range mail {
+				persistInviteEmail(t, st, fmt.Sprint(i), inviteEmail(emailCalendarDocument(props)))
+			}
+			start := time.Date(2027, 3, 1, 0, 0, 0, 0, time.UTC)
+			page, err := st.ListCalendarOccurrencesContext(t.Context(), start, start.AddDate(0, 1, 0))
+			require.NoError(t, err)
+			var hours []int
+			for _, o := range page.Occurrences {
+				hours = append(hours, o.Start.UTC().Hour())
+			}
+			want := []int{15, 15, 15}
+			if tc.keep {
+				want = []int{12, 14, 12}
+			} else if tc.unstamped {
+				want = []int{15, 14, 15, 15}
+			}
+			assert.Equal(t, want, hours)
+		})
+	}
+}
