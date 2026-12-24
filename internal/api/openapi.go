@@ -523,8 +523,9 @@ import (
 // 5.131.0 reports in visual status whether the built-in model runs locally.
 // 5.132.0 reports matched and skipped counts when staging deletions by message ID.
 // 5.133.0 marks people list rows whose saved profile covers another row.
-// 5.134.0 requires calendar.event.read for delegated message and thread reads of calendar events.
-const APISchemaVersion = "5.134.0"
+// 5.134.0 preserves fractional seconds in message summaries and details.
+// 5.135.0 requires calendar.event.read for delegated message and thread reads of calendar events.
+const APISchemaVersion = "5.135.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.

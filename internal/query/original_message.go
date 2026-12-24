@@ -131,11 +131,11 @@ func (e *SQLiteEngine) ReadOriginalMessage(ctx context.Context, ref MessageRef, 
 	var compressed []byte
 	var format, compression sql.NullString
 	var storedBytes int64
-	rawColumn, rawSize := messageRawColumns("", maxBytes)
+	rawColumn := messageRawColumn(maxBytes)
 	err = e.queryRowContext(ctx, fmt.Sprintf(`
 		SELECT %s, mr.raw_format, mr.compression, %s
 		FROM message_raw mr WHERE mr.message_id = ?
-	`, rawColumn, rawSize), record.MessageID).Scan(&compressed, &format, &compression, &storedBytes)
+	`, rawColumn, messageRawSizeSQL), record.MessageID).Scan(&compressed, &format, &compression, &storedBytes)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && format.String != "mime") {
 		return nil, fmt.Errorf("message %d: %w", record.MessageID, ErrOriginalMIMEUnavailable)
 	}
