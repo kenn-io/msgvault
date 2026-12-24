@@ -519,6 +519,18 @@ func (s *Store) ListTimelinePersonMeetingsContext(
 			if len(batch) == 0 {
 				return nil
 			}
+			if undated {
+				for _, row := range batch {
+					if row.Event.Kind != calendarSeriesKind {
+						continue
+					}
+					end, known := recurrenceEnds[row.MessageID]
+					if !known || end.After(to) || (row.Event.Start != nil && row.Event.Start.Before(from)) {
+						result.Truncated = true
+						break
+					}
+				}
+			}
 			relatedRows, err := s.meetingRelatedRows(ctx, batch, from, to, &budget)
 			if err != nil {
 				return err

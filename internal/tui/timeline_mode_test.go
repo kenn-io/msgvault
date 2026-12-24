@@ -228,7 +228,7 @@ func TestTimelinePagingMovesSelectionAndEndReachesTrailingNotes(t *testing.T) {
 
 	end, _ := sendKey(t, m, key('G'))
 	assert.Equal(len(end.timelineState.entries)-1, end.timelineState.cursor)
-	assert.Contains(strings.Join(timelineBodyLines(end), "\n"), "Results capped to per-section limits")
+	assert.Contains(strings.Join(timelineBodyLines(end), "\n"), "Some entries may not be shown")
 	assert.Contains(timelineSelectedLine(t, end), "History item 40")
 
 	home, _ := sendKey(t, end, keyHome())

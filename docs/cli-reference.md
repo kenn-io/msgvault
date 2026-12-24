@@ -55,7 +55,7 @@ msgvault timeline --around msg:42 --before 5 --after 5
 | `--date YYYY-MM-DD` | One local date. |
 | `--from`, `--to YYYY-MM-DD` | Inclusive local date range (at most 31 days); pass both together. |
 | `--days N` | Days ending today (1–31; default 2 when no other date bound is set). |
-| `--with <ref>` | Relationship view for `person:<id>`, `participant:<id>`, email address, or exact display name. Prints disambiguation candidates to stderr on ambiguous names. |
+| `--with <ref>` | Relationship view for `person:<id>`, `participant:<id>`, email address, or exact display name. Without dates, covers about a year of each recurring meeting. Prints disambiguation candidates to stderr on ambiguous names. |
 | `--around <ref>` | Anchor view around `msg:<id>`, `conv:<id>`, `evt:<id>[@occurrence]`, `YYYY-MM-DD`, or RFC3339 timestamp. |
 | `--before N`, `--after N` | Anchor neighbor bursts before and after the target (0–50; default 5). |
 | `--json` | Output compact JSON instead of Markdown. |

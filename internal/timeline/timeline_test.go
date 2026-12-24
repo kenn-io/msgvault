@@ -1385,8 +1385,9 @@ func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 		assert.Equal("burst", relTL.History[1].Kind)
 	})
 
-	t.Run("undated relationship view includes older completed recurring series", func(t *testing.T) {
-		require, assert := require.New(t), assert.New(t)
+	testSeries := func(t *testing.T, rule string, dated bool, future int) *timeline.Timeline {
+		t.Helper()
+		require := require.New(t)
 		fresh := storetest.New(t)
 		colleaguePart := fresh.EnsureParticipant("former-colleague@example.test", "Former Colleague", "example.test")
 		_, _, err := fresh.Store.CreatePersonFromParticipant(colleaguePart)
@@ -1396,20 +1397,28 @@ func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 		require.NoError(err)
 		require.NoError(fresh.Store.UpdateSourceSyncConfig(t.Context(), calSrc.ID, `{"calendar_id":"owner@example.test","time_zone":"UTC"}`))
 
-		// Completed 3-occurrence weekly series from March 2023 (over 3 years before clock in Oct 2026).
-		seriesStart := time.Date(2023, 3, 1, 15, 0, 0, 0, time.UTC)
-		seriesEnd := seriesStart.Add(30 * time.Minute)
-		rawSeries := fmt.Sprintf(`{"id":"evt-old-series","status":"confirmed","start":{"dateTime":%q,"timeZone":"UTC"},"end":{"dateTime":%q,"timeZone":"UTC"},"recurrence":["RRULE:FREQ=WEEKLY;COUNT=3"],"attendees":[{"email":"former-colleague@example.test","displayName":"Former Colleague"}]}`,
-			seriesStart.Format(time.RFC3339), seriesEnd.Format(time.RFC3339))
-		seriesID, err := fresh.Store.PersistMessage(&store.MessagePersistData{
-			Message:      &store.Message{SourceID: calSrc.ID, SourceMessageID: "cal-old-series", MessageType: "calendar_event", SentAt: sql.NullTime{Time: seriesStart, Valid: true}, Subject: sql.NullString{String: "2023 Weekly Sync", Valid: true}},
-			Conversation: &store.ConversationPersistData{SourceConversationID: "cal-old-series", ConversationType: "calendar", Title: "2023 Weekly Sync"},
-			RawMIME:      []byte(rawSeries), RawFormat: "gcal_json",
-			Metadata: &sql.NullString{String: `{"calendar_id":"owner@example.test"}`, Valid: true},
-		})
-		require.NoError(err)
-		require.NoError(fresh.Store.ReplaceMessageRecipients(seriesID, "to", []int64{colleaguePart}, []string{"Former Colleague"}))
+		seed := func(key string, seriesStart time.Time, rule string) {
+			recurrence := ""
+			if rule != "" {
+				recurrence = fmt.Sprintf(`"recurrence":["RRULE:%s"],`, rule)
+			}
+			seriesEnd := seriesStart.Add(30 * time.Minute)
+			rawSeries := fmt.Sprintf(`{"id":%q,"status":"confirmed","start":{"dateTime":%q,"timeZone":"UTC"},"end":{"dateTime":%q,"timeZone":"UTC"},%s"attendees":[{"email":"former-colleague@example.test","displayName":"Former Colleague"}]}`,
+				key, seriesStart.Format(time.RFC3339), seriesEnd.Format(time.RFC3339), recurrence)
+			seriesID, err := fresh.Store.PersistMessage(&store.MessagePersistData{
+				Message:      &store.Message{SourceID: calSrc.ID, SourceMessageID: key, MessageType: "calendar_event", SentAt: sql.NullTime{Time: seriesStart, Valid: true}, Subject: sql.NullString{String: key, Valid: true}},
+				Conversation: &store.ConversationPersistData{SourceConversationID: key, ConversationType: "calendar", Title: key},
+				RawMIME:      []byte(rawSeries), RawFormat: "gcal_json",
+				Metadata: &sql.NullString{String: `{"calendar_id":"owner@example.test"}`, Valid: true},
+			})
+			require.NoError(err)
+			require.NoError(fresh.Store.ReplaceMessageRecipients(seriesID, "to", []int64{colleaguePart}, []string{"Former Colleague"}))
 
+		}
+		seed("Lunch", time.Date(2023, 3, 1, 15, 0, 0, 0, time.UTC), rule)
+		for i := range future {
+			seed(fmt.Sprintf("future-%d", i), time.Date(2027, 10, 22, 18, 0, 0, 0, time.UTC), "FREQ=MONTHLY")
+		}
 		proj, err := activity.NewProjector(fresh.Store, activity.Options{Timezone: "UTC"})
 		require.NoError(err)
 		_, err = proj.RunOnce(t.Context())
@@ -1420,11 +1429,33 @@ func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 			Location: time.UTC,
 			Clock:    func() time.Time { return time.Date(2026, 10, 22, 18, 0, 0, 0, time.UTC) },
 		}
-		tl, err := timeline.Build(t.Context(), freshSrc, timeline.Request{
+		req := timeline.Request{
 			With:  "former-colleague@example.test",
 			Scope: timeline.Scope{Owner: true, AllowCalendar: true},
-		})
+		}
+		if dated {
+			req.From, req.To = "2023-03-01", "2023-03-31"
+		}
+		tl, err := timeline.Build(t.Context(), freshSrc, req)
 		require.NoError(err)
+		return tl
+	}
+	t.Run("undated relationship view warns about partial series", func(t *testing.T) {
+		assert.True(t, testSeries(t, "FREQ=MONTHLY", false, 0).Truncated)
+		assert.True(t, testSeries(t, "FREQ=MONTHLY;COUNT=24", false, 0).Truncated)
+		assert.False(t, testSeries(t, "FREQ=MONTHLY", true, 0).Truncated)
+	})
+	t.Run("future series do not crowd out an older lunch", func(t *testing.T) {
+		tl := testSeries(t, "", false, 201)
+		require.Len(t, tl.History, 1)
+		require.NotNil(t, tl.History[0].Meeting)
+		assert.Equal(t, "Lunch", tl.History[0].Meeting.Title.Text)
+		assert.False(t, tl.Truncated)
+	})
+	t.Run("undated relationship view includes older completed recurring series", func(t *testing.T) {
+		require, assert := require.New(t), assert.New(t)
+		tl := testSeries(t, "FREQ=WEEKLY;COUNT=3", false, 0)
+		assert.False(tl.Truncated)
 		require.Len(tl.History, 3, "undated relationship view must include completed recurring series older than 1 year")
 		assert.Equal("2023-03-15", tl.History[0].Time.UTC().Format(time.DateOnly))
 		assert.Equal("2023-03-08", tl.History[1].Time.UTC().Format(time.DateOnly))
