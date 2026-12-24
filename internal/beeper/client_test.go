@@ -463,7 +463,7 @@ func TestClientStopsReadingLargeJSON(t *testing.T) {
 				if header != "" {
 					w.Header().Set("Content-Length", header)
 				} else {
-					w.(http.Flusher).Flush() // chunked
+					assert.NoError(t, http.NewResponseController(w).Flush()) // chunked
 				}
 				_, _ = w.Write([]byte(`{"id":"1","text":"0123456789"}` + " "))
 			}))
