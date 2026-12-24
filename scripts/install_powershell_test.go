@@ -63,6 +63,15 @@ function Invoke-WebRequest($Uri, $Method, $OutFile, [switch]$UseBasicParsing) {
     [IO.File]::WriteAllText($source, 'new')
     Compress-Archive -Path $source -DestinationPath $OutFile
 }
+if ($PSVersionTable.Platform -eq 'Unix') {
+    # Unix can delete a running program, so keep the replaced one as Windows would.
+    function Remove-Item {
+        [CmdletBinding()]
+        param([string]$LiteralPath, [switch]$Recurse, [switch]$Force)
+        if ($LiteralPath -like '*.old' -and (Get-Item -LiteralPath $LiteralPath -Force).Length -gt 0) { return }
+        Microsoft.PowerShell.Management\Remove-Item @PSBoundParameters
+    }
+}
 Get-Content -Raw ./install.ps1 | Invoke-Expression
 if ($ProgressPreference -ne 'Continue' -or $ErrorActionPreference -ne 'Continue') { exit 2 }
 `
@@ -84,12 +93,14 @@ if ($ProgressPreference -ne 'Continue' -or $ErrorActionPreference -ne 'Continue'
 	assert.FileExists(t, manual)
 	assert.NoFileExists(t, stale)
 	const tabAdvice = "The web UI's address can change on restart."
-	if runtime.GOOS == "windows" {
-		assert.Contains(t, upgrade, "Close and reopen any running msgvault programs")
-		assert.Contains(t, upgrade, "msgvault daemon restart")
-		assert.Contains(t, upgrade, tabAdvice)
-		assert.Contains(t, upgrade, "msgvault daemon status")
-	}
+	assert.Contains(t, upgrade, "Close and reopen any running msgvault programs")
+	assert.Contains(t, upgrade, tabAdvice)
+	// An older copy can come first on PATH, so the commands must name the installed one.
+	assert.Contains(t, upgrade, `& "FULL_PATH" daemon restart`)
+	assert.Contains(t, upgrade, `& "FULL_PATH" daemon status`)
+	assert.NotContains(t, upgrade, "msgvault daemon")
+	assert.Contains(t, upgrade, `FULL_PATH is the path shown after "Installed" below`)
+	assert.Contains(t, upgrade, "Installed "+dest)
 
 	fresh := run(t.TempDir())
 	assert.NotContains(t, fresh, "Close and reopen", "fresh install")

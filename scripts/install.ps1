@@ -209,9 +209,8 @@ function Install-msgvault {
         }
 
         if ($restart) {
-            Write-WarningMessage 'Close and reopen any running msgvault programs. If you run the daemon, also run: msgvault daemon restart'
-            Write-WarningMessage 'The web UI''s address can change on restart. Close its open tabs and open the address shown by: msgvault daemon status'
-            Write-WarningMessage 'If msgvault isn''t found, or runs an older copy, replace its name in those commands with & "FULL_PATH", using the full path shown after "Installed" below.'
+            Write-WarningMessage 'Close and reopen any running msgvault programs. If you run the daemon, also run this, where FULL_PATH is the path shown after "Installed" below: & "FULL_PATH" daemon restart'
+            Write-WarningMessage 'The web UI''s address can change on restart. Close its open tabs and open the address shown by: & "FULL_PATH" daemon status'
         }
         Write-Info "Installed $destination"
         if (-not (Test-EnvBool 'MSGVAULT_NO_MODIFY_PATH')) {
