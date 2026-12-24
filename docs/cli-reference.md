@@ -6967,9 +6967,10 @@ A self-hosted Meta bridge can carry Messenger or Instagram. When either source
 has Messenger history, each `sh-meta` source must have at least one chat whose
 recorded bridge type is `facebookgo`. This also applies when both sources use
 `sh-meta` or one already contains a previous merge. A chat with no bridge type
-or the type `meta` doesn't prove the source is Messenger. A source with no
-Messenger service name or bridge type can't join Messenger history. Any other recorded
-bridge type, such as `instagramgo`, blocks the merge.
+or the type `meta` doesn't prove the source is Messenger. If a chat records
+`meta`, its source needs a `facebookgo` service name or bridge type to join
+Messenger history. A source with no network information can still merge.
+Any other recorded bridge type, such as `instagramgo`, blocks the merge.
 
 If the only missing evidence is the bridge type and Beeper now reports
 `facebookgo`, run `msgvault sync-beeper --full --account <accountID>` for that

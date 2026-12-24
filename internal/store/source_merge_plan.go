@@ -587,7 +587,7 @@ func buildSourceMergePlan(ctx context.Context, tx *loggedTx, from, into int64, r
 // Provider-recorded families are stronger evidence than mutable display names.
 func validateMergeBeeperFamilies(ctx context.Context, tx *loggedTx, from, into int64) error {
 	type bridgeEvidence struct {
-		messenger, other bool
+		messenger, meta, other bool
 	}
 	// A true value marks an observation consistent with conversation metadata.
 	read := func(sourceID int64, evidence *bridgeEvidence) (map[string]bool, error) {
@@ -614,7 +614,9 @@ func validateMergeBeeperFamilies(ctx context.Context, tx *loggedTx, from, into i
 				switch metadata.Route.Network {
 				case "facebookgo":
 					evidence.messenger = true
-				case "", "meta":
+				case "meta":
+					evidence.meta = true
+				case "":
 				default:
 					evidence.other = true
 				}
@@ -668,7 +670,7 @@ func validateMergeBeeperFamilies(ctx context.Context, tx *loggedTx, from, into i
 			reason = ": conflicting bridge type recorded for Messenger"
 		case leftMeta && !fromBridge.messenger || rightMeta && !intoBridge.messenger:
 			reason = ": no recorded facebookgo bridge type on sh-meta"
-		case !leftMessenger || !rightMessenger:
+		case fromBridge.meta && !leftMessenger || intoBridge.meta && !rightMessenger:
 			reason = ": no recorded Messenger network on one source"
 		}
 	}
