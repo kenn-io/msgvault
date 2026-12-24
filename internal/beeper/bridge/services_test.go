@@ -1,4 +1,4 @@
-package beeper
+package bridge
 
 import (
 	"testing"
@@ -60,7 +60,7 @@ func TestResolveBridgeServiceLadder(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
 			st := testutil.NewTestStore(t)
-			resolver := newBridgeServiceResolver(st)
+			resolver := NewResolver(st)
 
 			service, ok, err := resolver.resolve(
 				t.Context(), test.accountID, test.network, test.userID)
@@ -78,7 +78,7 @@ func TestResolveUnknownBridgeRegistersItLosslessly(t *testing.T) {
 	assert := assert.New(t)
 	st := testutil.NewTestStore(t)
 	ctx := t.Context()
-	resolver := newBridgeServiceResolver(st)
+	resolver := NewResolver(st)
 
 	service, ok, err := resolver.resolve(ctx, "example-bridge", "Example Bridge", "@example-bridge_alice:beeper.local")
 	require.NoError(err, "resolve unknown bridge")
@@ -110,7 +110,7 @@ func TestResolveUnknownBridgeUsesUserIDPrefixWithOpaqueAccountID(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	st := testutil.NewTestStore(t)
-	resolver := newBridgeServiceResolver(st)
+	resolver := NewResolver(st)
 
 	service, ok, err := resolver.resolve(
 		t.Context(), "acct-opaque-7", "Mystery Bridge",
@@ -127,7 +127,7 @@ func TestResolveUnknownBridgeCacheSeparatesUserIDPrefixes(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	st := testutil.NewTestStore(t)
-	resolver := newBridgeServiceResolver(st)
+	resolver := NewResolver(st)
 	ctx := t.Context()
 
 	first, ok, err := resolver.resolve(
@@ -160,7 +160,7 @@ func TestResolveConfiguredAccountServicePrecedesUserIDPrefix(t *testing.T) {
 	require.NoError(err, "create configured account service")
 	require.True(created)
 
-	service, ok, err := newBridgeServiceResolver(st).resolve(
+	service, ok, err := NewResolver(st).resolve(
 		ctx, "acct-custom", "Mystery Bridge", "@bridge-a_alice:beeper.local")
 	require.NoError(err, "resolve configured account service")
 	require.True(ok)
@@ -175,13 +175,13 @@ func TestResolvePersistedOpaqueFallbackDoesNotHideUserIDPrefix(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	ctx := t.Context()
 
-	fallback, ok, err := newBridgeServiceResolver(st).resolve(
+	fallback, ok, err := NewResolver(st).resolve(
 		ctx, "acct-persisted", "", "@-invalid_alice:beeper.local")
 	require.NoError(err, "register opaque account fallback")
 	require.True(ok)
 	assert.Equal("acct-persisted", fallback.Slug)
 
-	service, ok, err := newBridgeServiceResolver(st).resolve(
+	service, ok, err := NewResolver(st).resolve(
 		ctx, "acct-persisted", "Mystery Bridge", "@bridge-a_alice:beeper.local")
 	require.NoError(err, "resolve qualified participant in a later run")
 	require.True(ok)
@@ -194,7 +194,7 @@ func TestResolveInvalidBridgePrefixFallsBackToAccountID(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	st := testutil.NewTestStore(t)
-	resolver := newBridgeServiceResolver(st)
+	resolver := NewResolver(st)
 
 	service, ok, err := resolver.resolve(
 		t.Context(), "acct-fallback", "", "@-invalid_alice:beeper.local")
@@ -209,7 +209,7 @@ func TestResolveUnclassifiableBridgeIsNotGuessed(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	st := testutil.NewTestStore(t)
-	resolver := newBridgeServiceResolver(st)
+	resolver := NewResolver(st)
 
 	service, ok, err := resolver.resolve(t.Context(), "!!!", "", "alice")
 	require.NoError(err, "resolve must not fail the import")
@@ -270,7 +270,7 @@ func TestServiceScopeFollowsPolicyAndNeverFabricates(t *testing.T) {
 			service, err := st.ResolveCommunicationServiceContext(t.Context(), test.slugOrAlias)
 			require.NoError(err, "resolve %s", test.slugOrAlias)
 
-			kind, value := serviceScope(service, test.accountID, test.userID)
+			kind, value := ServiceScope(service, test.accountID, test.userID)
 			if test.wantKind == "" {
 				assert.Nil(kind, "scope kind")
 				assert.Nil(value, "scope value")
@@ -292,7 +292,7 @@ func TestServiceScopeOfNilServiceIsEmpty(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
 
-	kind, value := serviceScope(nil, "acct-1", "@alice:example.org")
+	kind, value := ServiceScope(nil, "acct-1", "@alice:example.org")
 	assert.Nil(kind)
 	assert.Nil(value)
 }

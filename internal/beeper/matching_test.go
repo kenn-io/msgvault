@@ -12,6 +12,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/beeper/bridge"
 	"go.kenn.io/msgvault/internal/beeper/wire"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/personmatch"
@@ -291,7 +292,7 @@ func TestIDOnlyUsersProduceNonExportableStableEvidenceAndMatch(t *testing.T) {
 		Raw: []byte(`{"id":"@telegram_id_only_left:beeper.local","providerID":"native-id-only"}`),
 	}
 	assert.Equal("provider:8:telegram:7:account:8:telegram:14:native-id-only",
-		providerUserIDScoped("telegram", "telegram", nil, nil, idOnlyUser))
+		bridge.ProviderUserIDScoped("telegram", "telegram", nil, nil, idOnlyUser))
 	assert.Len(observedAddresses(idOnlyUser,
 		"provider:8:telegram:7:account:8:telegram:14:native-id-only"), 1)
 	cc := captureContext{

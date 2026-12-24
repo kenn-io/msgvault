@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/beeper/bridge"
 	"go.kenn.io/msgvault/internal/beeper/wire"
 	"go.kenn.io/msgvault/internal/beeperidentity"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
@@ -296,7 +297,7 @@ func TestObservationDedupKeepsChangedProviderIdentity(t *testing.T) {
 	require.NotNil(second[0].Observation.ProviderUserID)
 	assert.NotEqual(fallbackID, *second[0].Observation.ProviderUserID)
 	assert.Equal(
-		providerIdentityKey("telegram", "account", "telegram", "native-user-id"),
+		bridge.ProviderIdentityKey("telegram", "account", "telegram", "native-user-id"),
 		*second[0].Observation.ProviderUserID,
 	)
 }
@@ -1389,7 +1390,7 @@ func TestChatHandleSignalCapture(t *testing.T) {
 		cc.ConversationID = fullBeeperObservationRoom(t, st, cc.SourceID)
 		legacy, err := st.RecordContactObservationContext(ctx, pid, recordRequest{
 			ConversationID: cc.ConversationID, SourceID: cc.SourceID, AddressKind: store.ContactAddressUsername,
-			ProviderUserID: providerUserIDScoped("signal", cc.AccountID, nil, nil, &u), OriginalValue: u.Username,
+			ProviderUserID: bridge.ProviderUserIDScoped("signal", cc.AccountID, nil, nil, &u), OriginalValue: u.Username,
 			ObservedAt: time.Now().UTC(), SourceRef: observationSourceRef(cc.AccountID, u.ID), SourceUserID: u.ID,
 		}.input())
 		require.NoError(t, err)

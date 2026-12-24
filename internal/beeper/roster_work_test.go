@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/beeper/bridge"
 	"go.kenn.io/msgvault/internal/beeper/wire"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/store"
@@ -431,7 +432,7 @@ func TestRosterReplaysOnceForReceiptsSavedBeforeRoomLinks(t *testing.T) {
 	items := detail.Participants.Items
 	bridgePrefix := ""
 	if !detail.Participants.HasMore {
-		bridgePrefix = participantBridgePrefix(items)
+		bridgePrefix = bridge.ParticipantPrefix(items)
 	}
 	provider := rosterProvider(chat.ID)
 	receipts, err := st.BeeperRosterReceiptsContext(t.Context(), sum.SourceID, provider)
