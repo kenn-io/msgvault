@@ -425,12 +425,12 @@ func TestSearchCoverageSkipsArchiveScanWithoutUsableGeneration(t *testing.T) {
 	}{
 		{name: "disabled", status: VectorStatusDisabled, wantStatus: SearchCoverageDisabled},
 		{
-			name: "first build in progress", status: VectorStatusInitializing,
+			name: "interrupted first build", status: VectorStatusInitializing,
 			backend: &filteredCoverageBackend{
 				activeErr: vector.ErrNoActiveGeneration,
 				building:  &vector.Generation{ID: 8, Fingerprint: fingerprint, State: vector.GenerationBuilding},
 			},
-			wantStatus: SearchCoverageInitializing,
+			wantStatus: SearchCoverageUnavailable,
 		},
 		{
 			name: "backend unavailable", status: VectorStatusReady,
@@ -712,6 +712,11 @@ func TestSearchCoverageRetryDoesNotRequireCLIRunner(t *testing.T) {
 	assert.Equal([]SearchCoverageAction{SearchCoverageActionRetry}, body.Actions)
 }
 
+// buildingEmbeddingsStore reports a manual embeddings build in flight.
+type buildingEmbeddingsStore struct{ *mockStore }
+
+func (*buildingEmbeddingsStore) EmbeddingsBuildRunning() bool { return true }
+
 func TestSearchCoverageResolvesGenerationStateAndRefreshesStale(t *testing.T) {
 	t.Parallel()
 	vectorCfg := vector.Config{
@@ -722,20 +727,62 @@ func TestSearchCoverageResolvesGenerationStateAndRefreshesStale(t *testing.T) {
 	}
 	fingerprint := vectorCfg.GenerationFingerprint()
 	matching := vector.Generation{ID: 7, Fingerprint: fingerprint, State: vector.GenerationActive}
+	oldCfg := vectorCfg
+	oldCfg.Embeddings.Model = "old-model"
 	tests := []struct {
-		name       string
-		status     VectorStatus
-		backend    *filteredCoverageBackend
-		wantStatus SearchCoverageStatus
-		wantAction []SearchCoverageAction
+		name                     string
+		status                   VectorStatus
+		backend                  *filteredCoverageBackend
+		wantStatus               SearchCoverageStatus
+		wantDetail               string
+		manual, scheduled, local bool
+		wantAction               []SearchCoverageAction
 	}{
 		{
-			name: "matching first build", status: VectorStatusReady,
+			name: "starting first build", manual: true, status: VectorStatusReady,
+			backend:    &filteredCoverageBackend{activeErr: vector.ErrNoActiveGeneration},
+			wantStatus: SearchCoverageInitializing,
+		},
+		{
+			name: "scheduled job without an index", scheduled: true, status: VectorStatusReady,
+			backend:    &filteredCoverageBackend{activeErr: vector.ErrNoActiveGeneration},
+			wantStatus: SearchCoverageUnavailable,
+			wantAction: []SearchCoverageAction{SearchCoverageActionRetry, SearchCoverageActionBuildIndex},
+		},
+		{
+			name: "unfinished first build from a newer version", status: VectorStatusReady,
+			backend: &filteredCoverageBackend{
+				activeErr: vector.ErrNoActiveGeneration,
+				building:  &vector.Generation{ID: 8, Fingerprint: fingerprint + ":zfuture:dabc", State: vector.GenerationBuilding},
+			},
+			wantStatus: SearchCoverageUnavailable,
+			wantDetail: "This version of msgvault can't finish the semantic index. Update msgvault, then try again.",
+			wantAction: []SearchCoverageAction{SearchCoverageActionRetry},
+		},
+		{
+			name: "local setup resuming first build", local: true, status: VectorStatusReady,
 			backend: &filteredCoverageBackend{
 				activeErr: vector.ErrNoActiveGeneration,
 				building:  &vector.Generation{ID: 8, Fingerprint: fingerprint, State: vector.GenerationBuilding},
 			},
 			wantStatus: SearchCoverageInitializing,
+		},
+		{
+			name: "manual first build", manual: true, status: VectorStatusReady,
+			backend: &filteredCoverageBackend{
+				activeErr: vector.ErrNoActiveGeneration,
+				building:  &vector.Generation{ID: 8, Fingerprint: fingerprint, State: vector.GenerationBuilding},
+			},
+			wantStatus: SearchCoverageInitializing,
+		},
+		{
+			name: "scheduled matching first build", scheduled: true, status: VectorStatusReady,
+			backend: &filteredCoverageBackend{
+				activeErr: vector.ErrNoActiveGeneration,
+				building:  &vector.Generation{ID: 8, Fingerprint: fingerprint, State: vector.GenerationBuilding},
+			},
+			wantStatus: SearchCoverageInitializing,
+			wantDetail: "The first semantic index build is in progress",
 		},
 		{
 			name: "no generation", status: VectorStatusReady,
@@ -746,13 +793,23 @@ func TestSearchCoverageResolvesGenerationStateAndRefreshesStale(t *testing.T) {
 			wantAction: []SearchCoverageAction{SearchCoverageActionRetry, SearchCoverageActionBuildIndex},
 		},
 		{
-			name: "different first build", status: VectorStatusReady,
+			name: "scheduled first build with different settings", scheduled: true, status: VectorStatusReady,
+			backend: &filteredCoverageBackend{
+				activeErr: vector.ErrNoActiveGeneration,
+				building:  &vector.Generation{ID: 8, Fingerprint: oldCfg.GenerationFingerprint(), State: vector.GenerationBuilding},
+			},
+			wantStatus: SearchCoverageUnavailable,
+			wantDetail: "The first semantic index build stopped before it finished.",
+			wantAction: []SearchCoverageAction{SearchCoverageActionRetry, SearchCoverageActionBuildIndex},
+		},
+		{
+			name: "manual first build with different settings", manual: true, status: VectorStatusReady,
 			backend: &filteredCoverageBackend{
 				activeErr: vector.ErrNoActiveGeneration,
 				building:  &vector.Generation{ID: 8, Fingerprint: "different", State: vector.GenerationBuilding},
 			},
-			wantStatus: SearchCoverageUnavailable,
-			wantAction: []SearchCoverageAction{SearchCoverageActionRetry},
+			wantStatus: SearchCoverageInitializing,
+			wantDetail: "A vector build is running for a different embedding configuration",
 		},
 		{
 			name: "latched stale refreshed", status: VectorStatusStale,
@@ -811,12 +868,24 @@ func TestSearchCoverageResolvesGenerationStateAndRefreshesStale(t *testing.T) {
 				Config: cfg, Store: &mockStore{stats: &StoreStats{}}, Engine: newExploreDuckDBFixture(t),
 				Backend: tt.backend, VectorCfg: vectorCfg, VectorStatus: tt.status, Logger: testLogger(),
 			})
+			srv.localSetup.Running = tt.local
+			if tt.manual {
+				srv.store = &buildingEmbeddingsStore{mockStore: &mockStore{stats: &StoreStats{}}}
+			}
+			if tt.scheduled {
+				srv.scheduler = &embeddingStatusScheduler{mockScheduler: newMockScheduler(), status: vector.EmbeddingStatus{
+					Job: vector.EmbeddingJobState{State: "running"},
+				}}
+			}
 			if tt.status == VectorStatusStale {
 				srv.SetVectorStale("old status")
 			}
 
 			body := getSearchCoverage(t, srv, `{}`)
 			assert.Equal(tt.wantStatus, body.Status)
+			if tt.wantDetail != "" {
+				assert.Equal(tt.wantDetail, body.Detail)
+			}
 			assert.ElementsMatch(tt.wantAction, body.Actions)
 		})
 	}

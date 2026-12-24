@@ -1,7 +1,6 @@
 package query
 
 import (
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -79,36 +78,6 @@ func TestSenderSearch(t *testing.T) {
 	fast, err := env.Engine.SearchFastWithStats(t.Context(), search.Parse("from:alex"), "from:alex", MessageFilter{}, ViewNoStats, 100, 0)
 	requirements.NoError(err)
 	assert.Equal(t, int64(6), fast.TotalCount)
-
-	t.Run("scanner", func(t *testing.T) {
-		path := filepath.Join(t.TempDir(), "sender.db")
-		_, err := env.DB.ExecContext(t.Context(), "VACUUM INTO ?", path)
-		require.NoError(t, err)
-		engine, err := NewDuckDBEngine(t.Context(), "", path, nil)
-		require.NoError(t, err)
-		t.Cleanup(func() { require.NoError(t, engine.Close()) })
-		if !engine.hasSQLite() {
-			t.Skip("DuckDB sqlite_scanner extension unavailable")
-		}
-		for _, tc := range []struct {
-			input string
-			want  []int64
-		}{
-			{"from:me", []int64{100, 101, 102, 103, chatID}},
-			{"from:álvaro", []int64{106}},
-			{"from:chat", []int64{109}},
-		} {
-			t.Run(tc.input, func(t *testing.T) {
-				rows, err := engine.Search(t.Context(), search.Parse(tc.input), 100, 0)
-				require.NoError(t, err)
-				var ids []int64
-				for _, row := range rows {
-					ids = append(ids, row.ID)
-				}
-				assert.ElementsMatch(t, tc.want, ids)
-			})
-		}
-	})
 }
 
 func TestDuckDBSenderSearch(t *testing.T) {

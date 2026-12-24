@@ -1785,7 +1785,7 @@ func (b *Backend) filteredMessageIDsLimit(ctx context.Context, f vector.Filter, 
 		args = append(args, *f.SmallerThan)
 	}
 	for _, term := range f.SubjectSubstrings {
-		clauses = append(clauses, `m.subject LIKE ? ESCAPE '\'`)
+		clauses = append(clauses, `m.subject IS NOT NULL AND `+sqliteutil.UnicodeLowerFunction+`(m.subject) LIKE `+sqliteutil.UnicodeLowerFunction+`(?) ESCAPE '\'`)
 		args = append(args, "%"+escapeLikeSubject(term)+"%")
 	}
 	for _, filename := range f.FilenameSubstrings {
