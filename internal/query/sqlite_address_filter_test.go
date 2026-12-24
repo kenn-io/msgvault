@@ -235,10 +235,16 @@ func TestSearchChecksCommonSenderOnNarrowHits(t *testing.T) {
 	env.SeedStandardDataSet()
 	sender := env.AddParticipant(dbtest.ParticipantOpts{DisplayName: new("Morgan Reed")})
 	// Each filter alone reaches the cap, but only two messages match both.
-	for range 2048 {
-		env.AddMessage(dbtest.MessageOpts{Subject: "Meeting", FromID: sender, SentAt: "2020-01-01"})
-		env.AddMessage(dbtest.MessageOpts{Subject: "Routine", SentAt: "2025-01-01"})
-	}
+	_, err := env.DB.ExecContext(t.Context(), `WITH RECURSIVE seq(x) AS (
+		VALUES(1) UNION ALL SELECT x+1 FROM seq WHERE x < 2048
+	) INSERT INTO messages (id, source_message_id, source_id, conversation_id, message_type, sent_at, subject)
+	SELECT 10000+x, 'meeting-' || x, 1, 1, 'email', '2020-01-01', 'Meeting' FROM seq
+	UNION ALL
+	SELECT 20000+x, 'routine-' || x, 1, 1, 'email', '2025-01-01', 'Routine' FROM seq`)
+	require.NoError(t, err)
+	_, err = env.DB.ExecContext(t.Context(), `INSERT INTO message_recipients (message_id, participant_id, recipient_type)
+		SELECT id, ?, 'from' FROM messages WHERE id BETWEEN 10001 AND 12048`, sender)
+	require.NoError(t, err)
 	want := env.AddMessage(dbtest.MessageOpts{Subject: "Zanzibar meeting", FromID: sender, SentAt: "2026-12-21"})
 	env.AddMessage(dbtest.MessageOpts{Subject: "Zanzibar meeting", SentAt: "2026-12-22"})
 	env.EnableFTS()

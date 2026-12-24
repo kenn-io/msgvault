@@ -2176,10 +2176,6 @@ func (e *SQLiteEngine) buildSearchCriteriaWithFTS(ctx context.Context, q *search
 	if expr != "" {
 		if arg != "" {
 			ftsJoin = e.dialect.FTSJoin()
-			if rowIDs && ftsJoin != "" {
-				expr = store.SQLiteFTSRowIDCondition(expr)
-				ftsJoin = ""
-			}
 			args = append(args, arg)
 		}
 		conditions = append(conditions, expr)
@@ -2214,6 +2210,11 @@ func (e *SQLiteEngine) buildSearchCriteriaWithFTS(ctx context.Context, q *search
 		}
 	} else {
 		conditions, args = e.appendSQLiteAddressCondition(ctx, conditions, args, q.FromAddrs, "from")
+	}
+	// Keep MATCH on the join until the sender probe can stop at its limit.
+	if rowIDs && ftsJoin != "" {
+		conditions[0] = store.SQLiteFTSRowIDCondition(conditions[0])
+		ftsJoin = ""
 	}
 	conditions, args = e.appendSQLiteAddressCondition(ctx, conditions, args, q.ToAddrs, "to")
 	conditions, args = e.appendSQLiteAddressCondition(ctx, conditions, args, q.CcAddrs, "cc")
