@@ -522,7 +522,7 @@ func TestExploreHybridLexicalBranchResolvesWithFilters(t *testing.T) {
 	srv.lexicalCandidateCap = 2
 
 	response := postExploreJSON(t, srv, "/api/v1/explore", `{
-		"query":"is there a zebra parcel","search_mode":"hybrid","limit":10,
+		"query":"is a Zebra Parcel","search_mode":"hybrid","limit":10,
 		"filters":[{"dimension":"source","values":["1"]}]
 	}`)
 	requirements.Equal(http.StatusOK, response.Code, response.Body.String())
@@ -531,18 +531,13 @@ func TestExploreHybridLexicalBranchResolvesWithFilters(t *testing.T) {
 	requirements.NotNil(store.searchMessagesQueryLast)
 	got := store.searchMessagesQueryLast
 	assertions.Equal(search.DeletionScopeActive, got.DeletionScope)
-	assertions.Empty(got.TextTerms)
-	requirements.Len(got.Alternatives, 2)
-	for i, word := range []string{"zebra", "parcel"} {
-		assertions.Equal([]string{word}, got.Alternatives[i].TextTerms)
-	}
 	requirements.NotNil(backend.fusedLast)
 	assertions.Equal([]string{"zebra", "parcel"}, backend.fusedLast.SubjectTerms)
 	assertions.Equal([]int64{1}, got.AccountIDs, "the hybrid lexical branch must resolve with filters")
 	assertions.False(body.CandidatePoolSaturated, "saturation reflects the filtered lexical membership")
 	requirements.NotEmpty(body.CandidateSnapshotID)
 	snapshot, ok := srv.exploreState.snapshot(body.CandidateSnapshotID, exploreSnapshotRequestHash(ExploreHTTPRequest{
-		Query: "is there a zebra parcel", SearchMode: exploreSearchModeHybrid,
+		Query: "is a Zebra Parcel", SearchMode: exploreSearchModeHybrid,
 		Filters: []ExploreFilter{{Dimension: "source", Values: []string{"1"}}},
 	}))
 	requirements.True(ok)
@@ -1001,6 +996,20 @@ func TestLexicalDeletionScope(t *testing.T) {
 	assertions.Equal(search.DeletionScopeDeleted, lexicalDeletionScope(query.DeletionDeleted))
 	assertions.Equal(search.DeletionScopeActive, lexicalDeletionScope(query.DeletionFilter("bogus")),
 		"unknown values fail closed to the narrowest population")
+}
+
+func TestWithActiveDeletionFilterPinsHybridLexicalScope(t *testing.T) {
+	t.Parallel()
+	pinned := withActiveDeletionFilter([]ExploreFilter{
+		{Dimension: "source", Values: []string{"1"}},
+		{Dimension: exploreFilterDeletion, Values: []string{"any"}},
+	})
+	assert.Equal(t, []ExploreFilter{
+		{Dimension: "source", Values: []string{"1"}},
+		{Dimension: exploreFilterDeletion, Values: []string{"active"}},
+	}, pinned, "an existing deletion filter is replaced, not duplicated")
+	assert.Equal(t, []ExploreFilter{{Dimension: exploreFilterDeletion, Values: []string{"active"}}},
+		withActiveDeletionFilter(nil), "the active pin is added when no deletion filter exists")
 }
 
 func TestExploreSemanticRejectsDeletedOnlyFilter(t *testing.T) {

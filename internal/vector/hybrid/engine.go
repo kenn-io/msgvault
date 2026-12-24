@@ -354,10 +354,6 @@ func ftsTerms(terms []string) (matches, subjectTerms []string) {
 			term = strings.ToLower(term)
 			kept = append(kept, term)
 			word := sqldialect.CanonicalFTSText(term)
-			switch word {
-			case "there", "what", "was", "when", "will", "we", "have":
-				continue
-			}
 			if !lexical.IsStopWord(word) {
 				content = append(content, term)
 				if utf8.RuneCountInString(word) >= 2 {
@@ -370,18 +366,4 @@ func ftsTerms(terms []string) (matches, subjectTerms []string) {
 		return content, subjectTerms
 	}
 	return kept, nil
-}
-
-// LexicalQuery selects the same messages as the word signal before ranking.
-func LexicalQuery(q search.Query) *search.Query {
-	terms, _ := ftsTerms(q.TextTerms)
-	q.TextTerms = nil
-	if len(terms) == 1 {
-		q.TextTerms = terms
-	} else {
-		for _, term := range terms {
-			q.Alternatives = append(q.Alternatives, &search.Query{TextTerms: []string{term}})
-		}
-	}
-	return &q
 }

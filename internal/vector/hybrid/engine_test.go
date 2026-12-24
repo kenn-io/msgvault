@@ -261,7 +261,8 @@ func TestFTSTerms(t *testing.T) {
 		{"??? ,,, !!!", nil, nil},
 		{"", nil, nil},
 		{"--- budget ???", []string{"budget"}, []string{"budget"}},
-		{"there what was when will we have x é zebra", []string{"x", "é", "zebra"}, []string{"zebra"}},
+		{"there x é zebra", []string{"there", "x", "é", "zebra"}, []string{"there", "zebra"}},
+		{"parcel\tzebra\n\"annual plan\"", []string{"parcel", "zebra", "annual plan"}, []string{"parcel", "zebra", "annual plan"}},
 		{"is a", []string{"is", "a"}, nil},
 	} {
 		t.Run(tc.query, func(t *testing.T) {

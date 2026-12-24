@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // Query represents a parsed search query with all supported filters.
@@ -930,7 +931,7 @@ func tokenize(queryStr string, pipeOR bool) ([]string, []int, bool) {
 			pipes = append(pipes, len(tokens))
 			tokens = append(tokens, "|")
 			afterColon = false
-		} else if char == ' ' && !inQuotes {
+		} else if !inQuotes && unicode.IsSpace(char) {
 			if current.Len() > 0 {
 				literalOR = literalOR || current.String() == "OR"
 				tokens = append(tokens, current.String())

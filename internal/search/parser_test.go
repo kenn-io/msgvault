@@ -160,6 +160,11 @@ func TestParse(t *testing.T) {
 					want:  Query{TextTerms: []string{"hello", "world"}},
 				},
 				{
+					name:  "whitespace outside quotes",
+					query: "hello\tworld\n\"annual\tplan\"\u2003from:alice@example.com",
+					want:  Query{TextTerms: []string{"hello", "world", "annual\tplan"}, FromAddrs: []string{"alice@example.com"}},
+				},
+				{
 					name:  "bare text with apostrophe",
 					query: "O'Neil",
 					want:  Query{TextTerms: []string{"O'Neil"}},
