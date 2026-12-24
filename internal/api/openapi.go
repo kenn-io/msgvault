@@ -536,8 +536,9 @@ import (
 // 5.144.0 reports successful deletions in failed batches and allows cancelling them.
 // 5.145.0 rejects saved views when an account filter matches no existing source.
 // 5.146.0 adds PATCH /api/v1/cli/collections to rename a collection in place.
-// 5.147.0 adds account and email domain rules to delivery policies.
-const APISchemaVersion = "5.147.0"
+// 5.147.0 adds group_by=conversation to CLI, metadata and body search.
+// 5.148.0 adds account and email domain rules to delivery policies.
+const APISchemaVersion = "5.148.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.

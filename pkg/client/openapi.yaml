@@ -3413,6 +3413,10 @@ components:
       type: object
     CliSearchResponse:
       properties:
+        conversations:
+          items:
+            $ref: "#/components/schemas/ConversationHit"
+          type: array
         has_more:
           type: boolean
         hints:
@@ -3739,6 +3743,26 @@ components:
       required:
         - state
         - evidence
+      type: object
+    ConversationHit:
+      properties:
+        message:
+          $ref: "#/components/schemas/CLIQueryMessageSummary"
+        message_count:
+          format: int64
+          type: integer
+        newest_at:
+          format: date-time
+          type: string
+        participants:
+          items:
+            type: string
+          type: array
+      required:
+        - message
+        - newest_at
+        - message_count
+        - participants
       type: object
     ConversationParticipant:
       properties:
@@ -4125,6 +4149,10 @@ components:
         body_contexts:
           items:
             $ref: "#/components/schemas/BodySearchContext"
+          type: array
+        conversations:
+          items:
+            $ref: "#/components/schemas/ConversationHit"
           type: array
         count:
           format: int64
@@ -17049,6 +17077,12 @@ components:
             format: int64
             type: integer
           type: array
+        conversations:
+          items:
+            $ref: "#/components/schemas/ConversationHit"
+          type: array
+        has_more:
+          type: boolean
         hints:
           items:
             $ref: "#/components/schemas/SearchHint"
@@ -19679,7 +19713,7 @@ components:
       type: apiKey
 info:
   title: msgvault API
-  version: 5.147.0
+  version: 5.148.0
 openapi: 3.0.3
 paths:
   /api/daemon/identity:
@@ -23819,6 +23853,11 @@ paths:
           name: include_snippet
           schema:
             type: boolean
+        - description: Group results by conversation
+          in: query
+          name: group_by
+          schema:
+            type: string
         - description: Search query; full text accepts standalone pipe-separated OR alternatives
           in: query
           name: q
@@ -36376,6 +36415,11 @@ paths:
     get:
       operationId: deepSearch
       parameters:
+        - description: Group results by conversation (requires scope=body)
+          in: query
+          name: group_by
+          schema:
+            type: string
         - description: Search query; full text accepts standalone pipe-separated OR alternatives
           in: query
           name: q
@@ -36595,6 +36639,11 @@ paths:
     get:
       operationId: fastSearch
       parameters:
+        - description: Group results by conversation
+          in: query
+          name: group_by
+          schema:
+            type: string
         - description: Search query; full text accepts standalone pipe-separated OR alternatives
           in: query
           name: q
