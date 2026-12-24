@@ -357,7 +357,7 @@
   function startFeature(action: Extract<OverviewAction, { kind: 'start' }>): void {
     void build(action.id, async () => {
       if (action.id === 'messages') return createExploreAPI(client).runCoverageAction('build_index', coverage?.status ?? 'unavailable');
-      const result = await runOperationAction(action.id, client);
+      const result = await runOperationAction(action.id, client, Boolean(action.consent));
       if (result.outcome !== 'succeeded') throw new Error(result.message);
     });
   }
