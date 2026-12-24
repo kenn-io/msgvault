@@ -156,16 +156,19 @@ type Attachment struct {
 // Message is one message event. type distinguishes regular content
 // (TEXT/NOTICE/media types/LOCATION) from REACTION events.
 type Message struct {
-	ID              string       `json:"id"` // numeric string, unique per installation
-	ChatID          string       `json:"chatID"`
-	AccountID       string       `json:"accountID"`
-	SenderID        string       `json:"senderID"`
-	SenderName      string       `json:"senderName"`
-	Timestamp       time.Time    `json:"timestamp"`
-	SortKey         string       `json:"sortKey"`
-	Type            string       `json:"type"`
-	Text            string       `json:"text"`
-	EditedTimestamp *time.Time   `json:"editedTimestamp"`
+	ID              string     `json:"id"` // numeric string, unique per installation
+	ChatID          string     `json:"chatID"`
+	AccountID       string     `json:"accountID"`
+	SenderID        string     `json:"senderID"`
+	SenderName      string     `json:"senderName"`
+	Timestamp       time.Time  `json:"timestamp"`
+	SortKey         string     `json:"sortKey"`
+	Type            string     `json:"type"`
+	Text            string     `json:"text"`
+	EditedTimestamp *time.Time `json:"editedTimestamp"`
+	SendStatus      struct {
+		Status string `json:"status"`
+	} `json:"sendStatus"`
 	IsSender        bool         `json:"isSender"`
 	IsHidden        bool         `json:"isHidden"`
 	IsDeleted       bool         `json:"isDeleted"`

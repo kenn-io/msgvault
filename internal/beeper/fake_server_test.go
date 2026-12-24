@@ -30,6 +30,7 @@ type fakeMsg struct {
 	Text            string
 	SenderID        string
 	SenderName      string
+	SendStatus      string
 	IsSender        bool
 	IsDeleted       bool
 	IsHidden        bool
@@ -641,6 +642,9 @@ func (f *fakeBeeper) messageJSON(ch *fakeChat, m *fakeMsg) map[string]any {
 		"type":       typ,
 		"isSender":   m.IsSender,
 		"isDeleted":  m.IsDeleted,
+	}
+	if m.SendStatus != "" {
+		out["sendStatus"] = map[string]string{"status": m.SendStatus}
 	}
 	if !m.OmitAccountID {
 		accountID := ch.AccountID

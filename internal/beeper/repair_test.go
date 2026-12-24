@@ -670,3 +670,30 @@ func TestRepairSourceSavesCheckpointWhenCancelledMidBatch(t *testing.T) {
 	require.NoError(json.Unmarshal([]byte(source.SyncConfig.String), &saved))
 	assert.Equal(firstID, saved.AfterID, "the checkpoint must cover the repaired row")
 }
+
+func TestFailedReplyRetryAndRepair(t *testing.T) {
+	f := newFakeBeeper(t)
+	ch := e2eChat()
+	ch.Msgs = ch.Msgs[:2]
+	m := &ch.Msgs[1]
+	m.IsSender, m.SenderID = true, "@me:beeper.local"
+	f.addChat(ch)
+	imp, st, done := newTestImporter(t, f)
+	defer done()
+	check := func(want bool) {
+		var sent bool
+		require.NoError(t, st.DB().QueryRowContext(t.Context(), "SELECT is_sent FROM messages WHERE source_message_id='m1'").Scan(&sent))
+		assert.Equal(t, want, sent)
+	}
+	for _, status := range []string{"FAIL_PERMANENT", "PENDING", "SUCCESS", "FAIL_RETRIABLE"} {
+		m.SendStatus = status
+		_, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal", Full: true})
+		require.NoError(t, err)
+		check(status == "SUCCESS")
+	}
+	_, err := st.DB().ExecContext(t.Context(), "UPDATE messages SET is_sent=TRUE")
+	require.NoError(t, err)
+	_, err = imp.RepairSource(t.Context(), beeperSourceID(t, st), nil)
+	require.NoError(t, err)
+	check(false)
+}

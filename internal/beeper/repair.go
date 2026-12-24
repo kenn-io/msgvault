@@ -184,6 +184,13 @@ func (imp *Importer) repairMessage(ctx context.Context, item *store.ArchivedRawM
 	// sync would now write.
 	msg, text := mapMessage(&m, item.ConversationID, sourceID)
 
+	if msg.IsSent.Valid && !msg.IsSent.Bool {
+		if err := imp.store.SetMessageSentContext(ctx, item.MessageID, false); err != nil {
+			sum.Errors++
+			return
+		}
+	}
+
 	// Refresh the whole derived-text tuple even when the body is current.
 	// Snippet and FTS state can drift independently, and the store commits all
 	// three fields atomically so a failure leaves the row retryable.

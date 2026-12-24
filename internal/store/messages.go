@@ -9725,3 +9725,9 @@ func (s *Store) ResolveDeferredMessageRepliesContext(ctx context.Context, source
 		}
 	}
 }
+
+// SetMessageSentContext corrects the delivery state from archived provider metadata.
+func (s *Store) SetMessageSentContext(ctx context.Context, id int64, sent bool) error {
+	_, err := s.db.ExecContext(ctx, s.Rebind("UPDATE messages SET is_sent = ? WHERE id = ?"), sent, id)
+	return err
+}
