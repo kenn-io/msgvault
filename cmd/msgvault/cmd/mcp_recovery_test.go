@@ -482,3 +482,19 @@ func TestMCPDaemonUpgradeRequiresOlderOwner(t *testing.T) {
 	current.Close()
 	assert.False(t, mcpDaemonUpgradePending(t.Context(), cfg))
 }
+
+type departingOwnerContext struct {
+	context.Context
+	release func()
+}
+
+func (c departingOwnerContext) Err() error {
+	c.release()
+	return c.Context.Err()
+}
+
+func TestMCPUpgradeOwnerLeavesBeforeListing(t *testing.T) {
+	cfg, lock, _ := mcpUpgradeFixture(t)
+	ctx := departingOwnerContext{t.Context(), func() { require.NoError(t, lock.Close()) }}
+	assert.False(t, mcpDaemonUpgradePending(ctx, cfg))
+}

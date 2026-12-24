@@ -292,26 +292,32 @@ func listLiveDaemonRuntimeRecords(dataDir string) ([]daemon.RuntimeRecord, error
 }
 
 func listLiveDaemonRuntimeRecordsContext(ctx context.Context, dataDir string) ([]daemon.RuntimeRecord, error) {
+	records, _, err := inspectDaemonRuntimeRecords(ctx, dataDir)
+	return records, err
+}
+
+// inspectDaemonRuntimeRecords reports ownership only when there are records to validate.
+func inspectDaemonRuntimeRecords(ctx context.Context, dataDir string) ([]daemon.RuntimeRecord, bool, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	store := daemonRuntimeStore(dataDir)
 	_, _ = store.CleanupDead()
 	records, err := store.List()
 	if err != nil {
-		return nil, fmt.Errorf("list daemon runtimes: %w", err)
+		return nil, false, fmt.Errorf("list daemon runtimes: %w", err)
 	}
 	if len(records) == 0 {
 		// Probing takes the ownership lock briefly. Leave startup free to claim
 		// it while there are no runtime records to validate.
-		return records, nil
+		return records, false, nil
 	}
 	ownershipHeld, err := daemonOwnerLockHeld(dataDir)
 	if err != nil {
-		return nil, fmt.Errorf("inspect daemon ownership: %w", err)
+		return nil, false, fmt.Errorf("inspect daemon ownership: %w", err)
 	}
 	alive := make([]daemon.RuntimeRecord, 0, len(records))
 	for _, rec := range records {
@@ -332,7 +338,7 @@ func listLiveDaemonRuntimeRecordsContext(ctx context.Context, dataDir string) ([
 			proved, proofErr := proveDaemonRuntimeIdentity(ctx, rec)
 			if proofErr != nil {
 				if ctxErr := ctx.Err(); ctxErr != nil {
-					return nil, ctxErr
+					return nil, false, ctxErr
 				}
 				continue
 			}
@@ -342,7 +348,7 @@ func listLiveDaemonRuntimeRecordsContext(ctx context.Context, dataDir string) ([
 		}
 		alive = append(alive, rec)
 	}
-	return alive, nil
+	return alive, ownershipHeld, nil
 }
 
 func daemonRuntimeFromRecord(rec daemon.RuntimeRecord) *DaemonRuntime {

@@ -43,12 +43,8 @@ func mcpDaemonUpgradePending(ctx context.Context, cfg *config.Config) bool {
 	if policy == config.DaemonAutoRestartNever {
 		return false
 	}
-	held, err := daemonOwnerLockHeld(cfg.Data.DataDir)
+	records, held, err := inspectDaemonRuntimeRecords(ctx, cfg.Data.DataDir)
 	if err != nil || !held {
-		return false
-	}
-	records, err := listLiveDaemonRuntimeRecordsContext(ctx, cfg.Data.DataDir)
-	if err != nil {
 		return false
 	}
 	found := false
