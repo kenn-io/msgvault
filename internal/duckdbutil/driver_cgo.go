@@ -19,3 +19,10 @@ func IsOutOfMemory(err error) bool {
 	resourceErr, ok := errors.AsType[*duckdb.Error](err)
 	return ok && resourceErr.Type == duckdb.ErrorTypeOutOfMemory
 }
+
+// MapEntries returns the keys and values of a scanned MAP. ok is false for a
+// value of another type.
+func MapEntries(value any) (keys, values []any, ok bool) {
+	entries, ok := value.(duckdb.OrderedMap)
+	return entries.Keys(), entries.Values(), ok
+}
