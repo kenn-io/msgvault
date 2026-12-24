@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -265,4 +267,147 @@ func TestTextHeaderHasNoTotalOverMessages(t *testing.T) {
 	search = textPress(t, search, keyEnter())
 	require.True(t, search.textState.globalSearchTimeline)
 	assert.NotContains(t, search.textHeaderView(), "msgs")
+}
+
+func TestTextListFooterOffersKeysThatWork(t *testing.T) {
+	assertFooter := func(model Model, back bool) {
+		t.Helper()
+		footer := model.textFooterView()
+		assert.Contains(t, footer, "A acct")
+		assert.LessOrEqual(t, lipgloss.Width(footer), model.width)
+		if back {
+			assert.Contains(t, footer, "Esc back")
+		} else {
+			assert.NotContains(t, footer, "Esc back")
+		}
+	}
+
+	model := textDrillModel(t)
+	model.width = 80
+	assertFooter(model, false) // first conversation list
+
+	model = textPress(t, model, keyTab())
+	assertFooter(model, false) // grouped list reached with Tab
+
+	model = textPress(t, model, keyEnter())
+	require.Equal(t, textLevelDrillConversations, model.textState.level)
+	assertFooter(model, true) // opened row of a grouped list
+
+	model = textPress(t, model, keyTab())
+	assertFooter(model, true) // grouped list inside the opened row
+
+	for model.textState.viewType != query.TextViewConversations {
+		model = textPress(t, model, keyTab())
+	}
+	assertFooter(model, true) // conversation list reached with Tab
+
+	model = textPress(t, model, keyEsc())
+	assertFooter(model, false)
+}
+
+func TestTextListFooterFitsNarrowTerminalWithManyRows(t *testing.T) {
+	model := textDrillModel(t)
+	model.width = 80
+	model = textPress(t, model, keyTab())
+	model = textPress(t, model, keyEnter())
+	model.textState.conversations = make([]query.ConversationRow, 2000)
+	model.textState.cursor = 1999
+
+	footer := model.textFooterView()
+	assert.LessOrEqual(t, lipgloss.Width(footer), model.width)
+	assert.Contains(t, footer, "2000/2000")
+}
+
+// failingTextSearchEngine fails its searches while fail is set.
+type failingTextSearchEngine struct {
+	query.TextEngine
+
+	fail *bool
+}
+
+func (e failingTextSearchEngine) TextSearch(
+	ctx context.Context, text string, sourceID *int64, limit, offset int,
+) ([]query.MessageSummary, error) {
+	if *e.fail {
+		return nil, errors.New("synthetic")
+	}
+	return e.TextEngine.TextSearch(ctx, text, sourceID, limit, offset)
+}
+
+// retryTextSearch presses r on the error box and applies the search it repeats.
+func retryTextSearch(t *testing.T, model Model) Model {
+	t.Helper()
+	model, cmd := sendKey(t, model, key('r'))
+	require.NotNil(t, cmd)
+	msg := cmd()
+	if batch, ok := msg.(tea.BatchMsg); ok {
+		msg = batch[len(batch)-1]() // the spinner runs first
+	}
+	return sendMsg(t, model, msg)
+}
+
+func TestFailedTextSearchLeavesNoBackStep(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	model := textDrillModel(t)
+	fail := true
+	model.textEngine = failingTextSearchEngine{TextEngine: model.textEngine, fail: &fail}
+
+	failed := runTextSearch(t, model, "hello")
+	require.Error(failed.err)
+	assert.Empty(failed.textState.breadcrumbs)
+	assert.NotContains(failed.textFooterView(), "Esc back")
+
+	again := retryTextSearch(t, failed)
+	assert.Empty(again.textState.breadcrumbs, "a retry that fails")
+
+	fail = false
+	found := retryTextSearch(t, again)
+	require.True(found.textState.globalSearchTimeline)
+	assert.Len(found.textState.breadcrumbs, 1)
+
+	// Searching again from the results saves no step, so a failure keeps the
+	// one that returns to the list.
+	fail = true
+	refined := runTextSearch(t, found, "hello")
+	require.Error(refined.err)
+	assert.Len(refined.textState.breadcrumbs, 1)
+}
+
+// submitTextSearch submits a search and returns its load still pending.
+func submitTextSearch(t *testing.T, model Model) (Model, tea.Cmd) {
+	t.Helper()
+	model, _ = sendKey(t, model, key('/'))
+	model.searchInput.SetValue("hello")
+	model, cmd := sendKey(t, model, keyEnter())
+	require.NotNil(t, cmd)
+	return model, cmd
+}
+
+func TestTextSearchResubmittedWhileLoadingSavesOneBackStep(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	list := textDrillModel(t)
+	list = sendMsg(t, list, list.loadTextData()())
+	require.Len(list.textState.conversations, 3)
+
+	model, first := submitTextSearch(t, list)
+	model, _ = sendKey(t, model, key('j')) // the list still takes keys
+	model, second := submitTextSearch(t, model)
+	model = sendMsg(t, sendMsg(t, model, first()), second())
+	require.True(model.textState.globalSearchTimeline)
+	assert.Len(model.textState.breadcrumbs, 1)
+
+	back := textPress(t, model, keyEsc())
+	assert.Equal(textLevelConversations, back.textState.level)
+	assert.Equal(1, back.textState.cursor, "the row of the latest search")
+	assert.NotContains(back.textFooterView(), "Esc back")
+
+	fail := true
+	list.textEngine = failingTextSearchEngine{TextEngine: list.textEngine, fail: &fail}
+	model, first = submitTextSearch(t, list)
+	model, second = submitTextSearch(t, model)
+	model = sendMsg(t, sendMsg(t, model, first()), second())
+	require.Error(model.err)
+	assert.Empty(model.textState.breadcrumbs, "both searches fail")
 }
