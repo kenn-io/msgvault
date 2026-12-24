@@ -300,10 +300,11 @@ func (m *Model) pushTextSearchStep() {
 		top := steps[last]
 		top.cursor, top.scrollOffset = step.cursor, step.scrollOffset
 		if reflect.DeepEqual(top, step) {
-			steps = steps[:last]
+			steps[last] = step
+			return
 		}
 	}
-	m.textState.breadcrumbs = append(steps, step)
+	m.textState.breadcrumbs = append(m.textState.breadcrumbs, step)
 }
 
 // cycleTextViewType cycles through text view types.

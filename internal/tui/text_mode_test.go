@@ -375,10 +375,10 @@ func TestFailedTextSearchLeavesNoBackStep(t *testing.T) {
 }
 
 // submitTextSearch submits a search and returns its load still pending.
-func submitTextSearch(t *testing.T, model Model, text string) (Model, tea.Cmd) {
+func submitTextSearch(t *testing.T, model Model) (Model, tea.Cmd) {
 	t.Helper()
 	model, _ = sendKey(t, model, key('/'))
-	model.searchInput.SetValue(text)
+	model.searchInput.SetValue("hello")
 	model, cmd := sendKey(t, model, keyEnter())
 	require.NotNil(t, cmd)
 	return model, cmd
@@ -391,9 +391,9 @@ func TestTextSearchResubmittedWhileLoadingSavesOneBackStep(t *testing.T) {
 	list = sendMsg(t, list, list.loadTextData()())
 	require.Len(list.textState.conversations, 3)
 
-	model, first := submitTextSearch(t, list, "hello")
+	model, first := submitTextSearch(t, list)
 	model, _ = sendKey(t, model, key('j')) // the list still takes keys
-	model, second := submitTextSearch(t, model, "hello")
+	model, second := submitTextSearch(t, model)
 	model = sendMsg(t, sendMsg(t, model, first()), second())
 	require.True(model.textState.globalSearchTimeline)
 	assert.Len(model.textState.breadcrumbs, 1)
@@ -405,8 +405,8 @@ func TestTextSearchResubmittedWhileLoadingSavesOneBackStep(t *testing.T) {
 
 	fail := true
 	list.textEngine = failingTextSearchEngine{TextEngine: list.textEngine, fail: &fail}
-	model, first = submitTextSearch(t, list, "hello")
-	model, second = submitTextSearch(t, model, "hello")
+	model, first = submitTextSearch(t, list)
+	model, second = submitTextSearch(t, model)
 	model = sendMsg(t, sendMsg(t, model, first()), second())
 	require.Error(model.err)
 	assert.Empty(model.textState.breadcrumbs, "both searches fail")
