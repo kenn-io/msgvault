@@ -1038,15 +1038,13 @@ func endpointOrigin(endpoint string) string {
 	}
 	scheme := strings.ToLower(parsed.Scheme)
 	if parsed.Host != "" {
-		// IPv6 interface zones are case-sensitive destination identities.
-		host, zone, zoned := strings.Cut(parsed.Host, "%")
+		address := parsed.Host
 		// The default port names the same destination as no port.
-		switch scheme {
-		case "https":
-			host = strings.TrimSuffix(host, ":443")
-		case "http":
-			host = strings.TrimSuffix(host, ":80")
+		if port := parsed.Port(); scheme == "https" && port == "443" || scheme == "http" && port == "80" {
+			address = strings.TrimSuffix(address, ":"+port)
 		}
+		// IPv6 interface zones are case-sensitive destination identities.
+		host, zone, zoned := strings.Cut(address, "%")
 		origin := scheme + "://" + strings.ToLower(host)
 		if zoned {
 			origin += "%" + zone
