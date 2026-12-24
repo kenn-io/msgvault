@@ -203,6 +203,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/sourceops \
 	./internal/store \
 	./internal/store/packcatalog \
+	./internal/store/savedcontact \
 	./internal/timeline \
 	./internal/sync \
 	./internal/synctechsms \

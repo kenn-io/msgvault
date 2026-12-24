@@ -1,16 +1,76 @@
-package store_test
+package savedcontact_test
 
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
+
+// curatedContact saves value on an existing person and returns that person.
+func curatedContact(f *storetest.Fixture, kind store.ContactAddressKind, value string, service *string) int64 {
+	existing, err := f.Store.CreateStandalonePersonContext(f.T.Context(),
+		store.PersonCreateInput{Name: "Existing Example"})
+	require.NoError(f.T, err)
+	_, err = f.Store.AddPersonContactPointContext(f.T.Context(), existing.ID, store.PersonContactPointInput{
+		AddressKind: kind, ServiceSlug: service, OriginalValue: value,
+		Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+	})
+	require.NoError(f.T, err)
+	return existing.ID
+}
+
+// telegramObservedPhone records value as a Telegram phone observation, as a
+// bridge import does for a contact's phone number.
+func telegramObservedPhone(f *storetest.Fixture, value string) {
+	participantID := f.EnsureParticipant("primary@example.org", "Existing Example", "example.org")
+	_, err := f.Store.RecordContactObservationContext(f.T.Context(), participantID,
+		store.ParticipantContactObservationInput{
+			AddressKind: store.ContactAddressPhone, ServiceSlug: new("telegram"), OriginalValue: value,
+			Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceArchiveObservation},
+		})
+	require.NoError(f.T, err)
+}
+
+func upsertPairCandidate(
+	t *testing.T, st *store.Store, left, right int64,
+) *store.IdentityMatchCandidate {
+	t.Helper()
+	require := require.New(t)
+
+	candidate, _, err := st.UpsertIdentityMatchCandidateContext(
+		t.Context(), store.IdentityMatchCandidateInput{
+			LeftKind: store.IdentityMatchParticipant, LeftID: left,
+			RightKind: store.IdentityMatchParticipant, RightID: right,
+			Basis:           store.IdentityMatchStableProviderID,
+			NormalizedValue: new("beeper:@alice:beeper.local"),
+			State:           store.IdentityMatchStateCandidate,
+			Source:          store.ProvenanceArchiveObservation,
+		})
+	require.NoError(err, "UpsertIdentityMatchCandidateContext")
+	return candidate
+}
+
+func policyObservationFixture(t *testing.T) (*store.Store, int64, int64) {
+	t.Helper()
+	s := testutil.NewTestStore(t)
+	s.DB().SetMaxOpenConns(1)
+	_, err := s.ConfigureConversationPolicy(t.Context(), conversationpolicy.RecommendedSettings(), time.Now())
+	require.NoError(t, err)
+	source, err := s.GetOrCreateSource("beeper", "observation-account")
+	require.NoError(t, err)
+	full, err := s.EnsureConversation(t.Context(), source.ID, "full", "Full")
+	require.NoError(t, err)
+	require.NoError(t, s.SetConversationPolicyOverride(t.Context(), source.ID, "full", conversationpolicy.Full))
+	return s, source.ID, full
+}
 
 func assertSavedOwner(t *testing.T, st *store.Store, id, owner int64) {
 	t.Helper()
@@ -37,9 +97,9 @@ func TestSavedContactUnmatched(t *testing.T) {
 			require.NoError(t, err)
 			switch scenario {
 			case "shared":
-				curatedContact(f, store.ContactAddressPhone, phone)
+				curatedContact(f, store.ContactAddressPhone, phone, nil)
 			case "formatted":
-				telegramCuratedPhone(f, store.ContactAddressPhone, "+1 202 555 0143")
+				curatedContact(f, store.ContactAddressPhone, "+1 202 555 0143", new("telegram"))
 			}
 			id, err := f.Store.EnsurePhoneParticipantContext(ctx, phone, "Dana")
 			require.NoError(t, err)
@@ -62,7 +122,7 @@ func TestSavedContactPromote(t *testing.T) {
 	const email = "dana@example.com"
 	id, err := f.Store.EnsureParticipantContext(ctx, email, "Dana", "example.com")
 	require.NoError(t, err)
-	owner := curatedContact(f, store.ContactAddressEmail, email)
+	owner := curatedContact(f, store.ContactAddressEmail, email, nil)
 	name := "New Name"
 	p, created, err := f.Store.CreatePersonFromParticipantWithDisplayNameContext(ctx, id, &name)
 	require.NoError(t, err)
@@ -119,7 +179,7 @@ func TestSavedContactRetryAndUnrelatedUnlink(t *testing.T) {
 	assertSavedOwner(t, st, second, person.ID)
 	left := f.EnsureParticipant("left@example.com", "Left", "example.com")
 	right := f.EnsureParticipant("right@example.com", "Right", "example.com")
-	candidate := upsertPairCandidate(t, st, left, right, store.IdentityMatchStableProviderID)
+	candidate := upsertPairCandidate(t, st, left, right)
 	_, _, err = st.AcceptIdentityMatchCandidateContext(ctx, candidate.ID, "system", new("stable provider ID"))
 	require.NoError(t, err)
 	_, err = st.DecideIdentityMatchCandidateContext(ctx, candidate.ID, store.IdentityMatchStateRejected, "user", new("different people"))
@@ -148,7 +208,7 @@ func TestSavedContactOwnershipChanges(t *testing.T) {
 				require.NoError(t, err)
 				assert.Nil(t, owner)
 			}
-			candidate := upsertPairCandidate(t, st, id, email, store.IdentityMatchStableProviderID)
+			candidate := upsertPairCandidate(t, st, id, email)
 			_, _, err = st.AcceptIdentityMatchCandidateContext(ctx, candidate.ID, "system", new("stable provider ID"))
 			require.NoError(t, err)
 			if change == "linked before sync" {
@@ -178,14 +238,14 @@ func TestSavedContactIdentifierSurvivesUnrelatedEdit(t *testing.T) {
 	f := storetest.New(t)
 	st, ctx := f.Store, t.Context()
 	const email = "dana@example.com"
-	owner := curatedContact(f, store.ContactAddressEmail, email)
+	owner := curatedContact(f, store.ContactAddressEmail, email, nil)
 	id, err := st.EnsureParticipantByIdentifierContext(ctx, "imessage", strings.ToUpper(email), "Dana")
 	require.NoError(t, err)
 	// Twilio and Bland complete their runs without replacing the cursor.
 	require.NoError(t, st.CompleteSyncAndPreserveSourceCursorContext(ctx, f.StartSync(), f.Source.ID, ""))
 	assertSavedOwner(t, st, id, owner)
 
-	other := curatedContact(f, store.ContactAddressEmail, email)
+	other := curatedContact(f, store.ContactAddressEmail, email, nil)
 	point, err := st.AddPersonContactPointContext(ctx, other, store.PersonContactPointInput{
 		AddressKind: store.ContactAddressPhone, OriginalValue: "+12025550143", Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
 	})
@@ -200,7 +260,7 @@ func TestSavedContactObservation(t *testing.T) {
 			f := storetest.New(t)
 			st, ctx := f.Store, t.Context()
 			const phone = "+12025550143"
-			owner := curatedContact(f, store.ContactAddressPhone, phone)
+			owner := curatedContact(f, store.ContactAddressPhone, phone, nil)
 			id := f.EnsureParticipant("primary@example.com", "Dana", "example.com")
 			_, err := st.RecordContactObservationContext(ctx, id, store.ParticipantContactObservationInput{
 				AddressKind: store.ContactAddressPhone, OriginalValue: phone,
@@ -214,7 +274,7 @@ func TestSavedContactObservation(t *testing.T) {
 				assert.False(t, created)
 				assert.Equal(t, owner, p.ID)
 			case "conflict":
-				curatedContact(f, store.ContactAddressEmail, "primary@example.com")
+				curatedContact(f, store.ContactAddressEmail, "primary@example.com", nil)
 				require.NoError(t, st.CompleteSync(f.StartSync(), ""))
 				p, err := st.PersonForParticipantsContext(ctx, []int64{id})
 				require.NoError(t, err)
@@ -230,12 +290,12 @@ func TestSavedContactObservation(t *testing.T) {
 func TestSavedContactKeepsFormattedPhone(t *testing.T) {
 	f := storetest.New(t)
 	st, ctx := f.Store, t.Context()
-	owner := curatedContact(f, store.ContactAddressPhone, "+12025550143")
+	owner := curatedContact(f, store.ContactAddressPhone, "+12025550143", nil)
 	email, err := st.AddPersonContactPointContext(ctx, owner, store.PersonContactPointInput{
 		AddressKind: store.ContactAddressEmail, OriginalValue: "primary@example.org", Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
 	})
 	require.NoError(t, err)
-	telegramObservedPhone(f, store.ContactAddressPhone, "+1 202 555 0143")
+	telegramObservedPhone(f, "+1 202 555 0143")
 	id := f.EnsureParticipant("primary@example.org", "Existing Example", "example.org")
 	require.NoError(t, st.CompleteSync(f.StartSync(), ""))
 	assertSavedOwner(t, st, id, owner)
@@ -250,7 +310,7 @@ func TestSavedContactAttachedEmailConflict(t *testing.T) {
 	id := f.EnsureParticipant(email, "Dana", "example.com")
 	_, _, err := st.CreatePersonFromParticipantWithDisplayNameContext(ctx, id, nil)
 	require.NoError(t, err)
-	curatedContact(f, store.ContactAddressEmail, email)
+	curatedContact(f, store.ContactAddressEmail, email, nil)
 	sender, err := st.EnsureParticipantByIdentifierContext(ctx, "imessage", strings.ToUpper(email), "Dana")
 	require.NoError(t, err)
 	require.NotEqual(t, id, sender)
@@ -262,8 +322,8 @@ func TestSavedContactAttachedEmailConflict(t *testing.T) {
 
 func TestSavedContactFormattedObservationOnly(t *testing.T) {
 	f := storetest.New(t)
-	owner := curatedContact(f, store.ContactAddressPhone, "+12025550143")
-	telegramObservedPhone(f, store.ContactAddressPhone, "+1 202 555 0143")
+	owner := curatedContact(f, store.ContactAddressPhone, "+12025550143", nil)
+	telegramObservedPhone(f, "+1 202 555 0143")
 	id := f.EnsureParticipant("primary@example.org", "Existing Example", "example.org")
 	require.NoError(t, f.Store.CompleteSync(f.StartSync(), ""))
 	assertSavedOwner(t, f.Store, id, owner)
@@ -272,13 +332,13 @@ func TestSavedContactFormattedObservationOnly(t *testing.T) {
 func TestSavedContactAutomaticLink(t *testing.T) {
 	f := storetest.New(t)
 	st, ctx := f.Store, t.Context()
-	owner := curatedContact(f, store.ContactAddressPhone, "+12025550143")
-	curatedContact(f, store.ContactAddressEmail, "other@example.org")
+	owner := curatedContact(f, store.ContactAddressPhone, "+12025550143", nil)
+	curatedContact(f, store.ContactAddressEmail, "other@example.org", nil)
 	id, err := st.EnsureParticipantByPhone(ctx, "+12025550143", "Dana", "imessage")
 	require.NoError(t, err)
 	require.NoError(t, st.CompleteSync(f.StartSync(), ""))
 	email := f.EnsureParticipant("other@example.org", "Other", "example.org")
-	candidate := upsertPairCandidate(t, st, id, email, store.IdentityMatchStableProviderID)
+	candidate := upsertPairCandidate(t, st, id, email)
 	_, _, err = st.AcceptIdentityMatchCandidateContext(ctx, candidate.ID, "system", new("stable provider ID"))
 	require.NoError(t, err)
 	require.NoError(t, st.CompleteSync(f.StartSync(), ""))
@@ -289,7 +349,7 @@ func TestSavedContactAutomaticLink(t *testing.T) {
 func TestSavedContactRoomEvidence(t *testing.T) {
 	for _, scenario := range []string{"cold", "unverified"} {
 		t.Run(scenario, func(t *testing.T) {
-			st, source, room, _, _ := policyObservationFixture(t)
+			st, source, room := policyObservationFixture(t)
 			ctx := t.Context()
 			const email = "member@example.org"
 			_, err := st.CreateStandalonePersonContext(ctx, store.PersonCreateInput{Name: "Dana", Emails: []store.PersonCreateContact{{Value: email}}})
@@ -328,8 +388,8 @@ func observationEmails(observations []store.ParticipantContactObservation) []str
 
 func TestSavedContactLocalPhone(t *testing.T) {
 	f := storetest.New(t)
-	owner := curatedContact(f, store.ContactAddressPhone, "+12025550143")
-	telegramObservedPhone(f, store.ContactAddressPhone, "(202) 555-0143")
+	owner := curatedContact(f, store.ContactAddressPhone, "+12025550143", nil)
+	telegramObservedPhone(f, "(202) 555-0143")
 	id := f.EnsureParticipant("primary@example.org", "Existing Example", "example.org")
 	require.NoError(t, f.Store.CompleteSync(f.StartSync(), ""))
 	assertSavedOwner(t, f.Store, id, owner)
@@ -338,8 +398,8 @@ func TestSavedContactLocalPhone(t *testing.T) {
 func TestSavedContactOtherPersonEdit(t *testing.T) {
 	f := storetest.New(t)
 	st, ctx := f.Store, t.Context()
-	owner := curatedContact(f, store.ContactAddressPhone, "+12025550143")
-	other := curatedContact(f, store.ContactAddressEmail, "bob@example.org")
+	owner := curatedContact(f, store.ContactAddressPhone, "+12025550143", nil)
+	other := curatedContact(f, store.ContactAddressEmail, "bob@example.org", nil)
 	id := f.EnsureParticipant("primary@example.org", "Dana", "example.org")
 	obs, err := st.RecordContactObservationContext(ctx, id, store.ParticipantContactObservationInput{
 		AddressKind: store.ContactAddressPhone, OriginalValue: "+12025550143",
@@ -357,7 +417,7 @@ func TestSavedContactOtherPersonEdit(t *testing.T) {
 	assertSavedOwner(t, st, id, owner)
 	left := f.EnsureParticipant("left@example.com", "Left", "example.com")
 	right := f.EnsureParticipant("right@example.com", "Right", "example.com")
-	candidate := upsertPairCandidate(t, st, left, right, store.IdentityMatchStableProviderID)
+	candidate := upsertPairCandidate(t, st, left, right)
 	_, _, err = st.AcceptIdentityMatchCandidateContext(ctx, candidate.ID, "system", new("stable provider ID"))
 	require.NoError(t, err)
 	_, err = st.DecideIdentityMatchCandidateContext(ctx, candidate.ID, store.IdentityMatchStateRejected, "user", new("different people"))
