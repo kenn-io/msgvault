@@ -105,7 +105,7 @@ func FuzzExploreDomainPopulationShared(f *testing.F) {
 
 func TestExploreDomainPopulationKeepsMembershipAndPages(t *testing.T) {
 	t.Parallel()
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	source := b.AddSource("owner@example.com")
 	alpha := b.AddParticipant("sender@alpha.example", "alpha.example", "Alpha")
 	beta := b.AddParticipant("recipient@beta.example", "beta.example", "Beta")
@@ -215,7 +215,7 @@ func TestExploreEmptyDomainGroupsKeepScalarRescans(t *testing.T) {
 // Matching different groups in separate fragments must not qualify the chat.
 func TestExploreDomainIntersectionIsPerMessage(t *testing.T) {
 	t.Parallel()
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	source := b.AddSource("owner@example.com")
 	alpha := b.AddParticipant("person@alpha.example", "alpha.example", "Alpha")
 	beta := b.AddParticipant("person@beta.example", "beta.example", "Beta")
@@ -277,7 +277,7 @@ func (p domainPopulationProfile) maxCardinality() int {
 }
 
 func TestDomainMembersMatchLivePredicate(t *testing.T) {
-	b := NewTestDataBuilder(t)
+	b := NewTestDataBuilder(t).WithRelationshipIndex()
 	source := b.AddSource("owner@example.test")
 	sender := b.AddParticipant("sender@sender.test", "sender.test", "Sender")
 	mixed := b.AddParticipant("member@mixed.test", "Mixed.Test", "Member")

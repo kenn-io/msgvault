@@ -18,6 +18,10 @@ import (
 
 const peopleSweepJobName = "people-sweep"
 
+// peopleSweepMaxStartDelay keeps an overnight sweep that was missed while the
+// computer slept from starting local-model work during the day.
+const peopleSweepMaxStartDelay = time.Hour
+
 func addPeopleSweepJob(
 	s *scheduler.Scheduler,
 	cfg peoplesweep.Config,
@@ -26,7 +30,10 @@ func addPeopleSweepJob(
 	if !cfg.Enabled {
 		return nil
 	}
-	return s.AddJob(scheduler.Job{Name: peopleSweepJobName, Schedule: cfg.Schedule, Run: run})
+	return s.AddJob(scheduler.Job{
+		Name: peopleSweepJobName, Schedule: cfg.Schedule, Run: run,
+		MaxStartDelay: peopleSweepMaxStartDelay,
+	})
 }
 
 func newPeopleSweepScheduledRun(
@@ -104,7 +111,8 @@ func newProductionPersonSweepWorker(
 		Config: sweepConfig, Store: st, Source: st,
 		Context: peoplesweep.NewContextRetriever(st), Sink: st,
 		Runner: runner, Catalog: st, Brief: st, Archive: st,
-		Clock: time.Now, NewID: uuid.NewString,
+		SenderAuthPins: cfg.SenderAuth.Pins(),
+		Clock:          time.Now, NewID: uuid.NewString,
 		WorkerID: peopleSweepJobName + "-" + uuid.NewString(),
 	}, nil
 }

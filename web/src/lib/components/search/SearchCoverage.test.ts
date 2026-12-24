@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/svelte';
+import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { describe, expect, it, vi } from 'vitest';
 
 import SearchCoverage from './SearchCoverage.svelte';
@@ -45,6 +45,34 @@ describe('SearchCoverage', () => {
     expect(screen.queryByRole('button', { name: 'Build index' })).toBeNull();
     await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
     expect(onaction).toHaveBeenCalledWith('retry');
+  });
+
+  it('says finished work is kept before building an unavailable index', async () => {
+    const onaction = vi.fn();
+    render(SearchCoverage, {
+      props: { coverage: { ...base, status: 'unavailable', actions: ['build_index'] }, onaction }
+    });
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Build index' }));
+    expect(screen.getByText("Build the semantic index? Any finished work is kept if your settings and account scope still match.")).toBeDefined();
+    expect(screen.queryByText(/full rebuild/i)).toBeNull();
+    await fireEvent.click(screen.getByRole('button', { name: 'Confirm build' }));
+    expect(onaction).toHaveBeenCalledExactlyOnceWith('build_index');
+  });
+
+  it('disables Build index while the build it started is pending', async () => {
+    let finish!: () => void;
+    const onaction = vi.fn(() => new Promise<void>(resolve => { finish = resolve; }));
+    render(SearchCoverage, {
+      props: { coverage: { ...base, status: 'unavailable', actions: ['build_index'] }, onaction }
+    });
+    const button = () => screen.getByRole('button', { name: 'Build index' });
+
+    await fireEvent.click(button());
+    await fireEvent.click(screen.getByRole('button', { name: 'Confirm build' }));
+    expect(button()).toHaveProperty('disabled', true);
+    finish();
+    await waitFor(() => expect(button()).toHaveProperty('disabled', false));
   });
 
   it('requires explicit confirmation before requesting a full rebuild', async () => {

@@ -206,7 +206,7 @@ func TestFusedSearch_MainFileURIWithQuery(t *testing.T) {
 		Path:     uriPath,
 		RawQuery: "cache=shared",
 	}).String()
-	b, err := Open(ctx, Options{
+	b, err := openFixtureBackend(ctx, Options{
 		Path:      filepath.Join(t.TempDir(), "vectors.db"),
 		MainPath:  mainDSN,
 		Dimension: 768,
@@ -342,7 +342,7 @@ func TestFusedSearch_BM25TopKRespectsRank(t *testing.T) {
 	}
 
 	vecPath := filepath.Join(dir, "vectors.db")
-	b, err := Open(ctx, Options{
+	b, err := openFixtureBackend(ctx, Options{
 		Path:      vecPath,
 		MainPath:  mainPath,
 		Dimension: 768,
@@ -414,7 +414,7 @@ func TestFusedSearch_BM25TopKRespectsRank(t *testing.T) {
 func openFusedMainWithSchema(t *testing.T, path string) *sql.DB {
 	t.Helper()
 	testutil.SkipIfPostgres(t, "SQLite fixtures require SQLite")
-	db, err := sql.Open("sqlite3", path)
+	db, err := sql.Open("sqlite3", path+"?_synchronous=OFF")
 	require.NoError(t, err, "open main")
 	t.Cleanup(func() { _ = db.Close() })
 	// sent_at is DATETIME (text) to match the production schema.
@@ -452,7 +452,7 @@ CREATE TABLE message_recipients (
 func openFusedMainWithoutMessageType(t *testing.T, path string) *sql.DB {
 	t.Helper()
 	testutil.SkipIfPostgres(t, "SQLite fixtures require SQLite")
-	db, err := sql.Open("sqlite3", path)
+	db, err := sql.Open("sqlite3", path+"?_synchronous=OFF")
 	require.NoError(t, err, "open main")
 	t.Cleanup(func() { _ = db.Close() })
 	schema := `
@@ -595,7 +595,7 @@ func TestFusedSearch_AfterBeforeBoundaries_TextDate(t *testing.T) {
 		require.NoErrorf(err, "insert fts %d", r.id)
 	}
 
-	b, err := Open(ctx, Options{
+	b, err := openFixtureBackend(ctx, Options{
 		Path:      filepath.Join(dir, "vectors.db"),
 		MainPath:  mainPath,
 		Dimension: 768,
@@ -685,7 +685,7 @@ func TestFusedSearch_MessageTypeFilter(t *testing.T) {
 		require.NoErrorf(err, "insert fts %d", r.id)
 	}
 
-	b, err := Open(ctx, Options{
+	b, err := openFixtureBackend(ctx, Options{
 		Path:      filepath.Join(dir, "vectors.db"),
 		MainPath:  mainPath,
 		Dimension: 768,
@@ -745,7 +745,7 @@ func TestFusedSearch_LegacySchemaWithoutMessageType(t *testing.T) {
 		1, "legacy topic", "topic body")
 	require.NoError(err, "insert fts")
 
-	b, err := Open(ctx, Options{
+	b, err := openFixtureBackend(ctx, Options{
 		Path:      filepath.Join(dir, "vectors.db"),
 		MainPath:  mainPath,
 		Dimension: 768,
@@ -816,7 +816,7 @@ func TestFusedSearch_SenderMatchesFromRecipientOnly(t *testing.T) {
 		require.NoErrorf(err, "insert fts %d", id)
 	}
 
-	b, err := Open(ctx, Options{
+	b, err := openFixtureBackend(ctx, Options{
 		Path:      filepath.Join(dir, "vectors.db"),
 		MainPath:  mainPath,
 		Dimension: 768,

@@ -40,6 +40,7 @@ var syncReadOnlyMethods = map[uint32]string{
 	tg.UsersGetUsersRequestTypeID:           "users.getUsers",
 	tg.MessagesGetDialogsRequestTypeID:      "messages.getDialogs",
 	tg.MessagesGetHistoryRequestTypeID:      "messages.getHistory",
+	tg.UploadGetFileRequestTypeID:           "upload.getFile",
 }
 
 var loginReadOnlyMethods = map[uint32]string{

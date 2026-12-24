@@ -37,7 +37,7 @@ func TestImportGoogleChatRefreshesCacheAfterPartialFailure(t *testing.T) {
 	cfg := lifecycleTestConfig(t.TempDir())
 	cfg.Data.DataDir = t.TempDir()
 	root := t.TempDir()
-	testutil.WriteFile(t, root, "Groups/DM a/messages.json", []byte(`{"messages":[{"message_id":"a/topic/one","creator":{"email":"owner@example.com"},"text":"committed synthetic text","created_date":"Monday, January 18, 2021 at 1:27:33 PM UTC"}]}`))
+	testutil.WriteFile(t, root, "Groups/DM a/messages.json", []byte(`{"messages":[{"message_id":"a/topic/one","creator":{"email":"owner@example.com"},"text":"committed synthetic text","reactions":[{"emoji":{"unicode":"👍"},"reactor_emails":["peer@example.com"]}],"created_date":"Monday, January 18, 2021 at 1:27:33 PM UTC"}]}`))
 	testutil.WriteFile(t, root, "Groups/Space b/messages.json", []byte(`{"messages":[`))
 	command := &cobra.Command{Use: "google-chat"}
 	command.SetContext(withStoreResolverConfig(t, cfg))
@@ -46,6 +46,7 @@ func TestImportGoogleChatRefreshesCacheAfterPartialFailure(t *testing.T) {
 	command.SetErr(io.Discard)
 	err := runImportGoogleChat(command, []string{root}, googleChatCLIOptions{Me: "owner@example.com"})
 	require.ErrorContains(err, "JSON")
+	assert.Contains(t, out.String(), "Reactions: 1 supplied")
 	db, err := sql.Open("duckdb", "")
 	require.NoError(err)
 	t.Cleanup(func() { require.NoError(db.Close()) })

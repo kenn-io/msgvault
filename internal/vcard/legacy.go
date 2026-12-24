@@ -91,22 +91,7 @@ func ParseFileWithOptions(path string, options ParseFileOptions) ([]Contact, err
 			}
 		}
 		if contact.FullName == "" {
-			// N is only a fallback name, so an undecodable one is skipped
-			// rather than failing the import of the card's phones and emails.
-			for _, property := range card.PropertiesNamed("N") {
-				raw, decodeErr := DecodeLegacyRawValue(property)
-				if decodeErr != nil {
-					continue
-				}
-				components, splitErr := SplitStructuredText(raw)
-				if splitErr != nil {
-					continue
-				}
-				if name := structuredNameText(components); name != "" {
-					contact.FullName = name
-					break
-				}
-			}
+			contact.FullName = card.structuredName()
 		}
 		if contact.FullName != "" || len(contact.Phones) > 0 || len(contact.Emails) > 0 {
 			contacts = append(contacts, contact)
@@ -148,6 +133,42 @@ func DecodeLegacyRawValue(property Property) (string, error) {
 	raw, quotedPrintable, err := decodeLegacyTransfer(property)
 	if err != nil {
 		return "", err
+	}
+	if quotedPrintable {
+		raw = escapeDecodedLineBreaks(raw)
+	}
+	return raw, nil
+}
+
+// FullNameValue returns the text of an FN property, undoing legacy transfer and
+// character-set encoding. FN is always text, so a VALUE parameter does not
+// exempt it from the text checks. An undecodable name keeps its undecoded text,
+// so a malformed card still shows a name and cannot fail the sync that carries
+// it.
+func FullNameValue(version Version, property Property) (string, error) {
+	if raw, err := decodeLegacyRawText(version, property); err == nil {
+		if value, err := UnescapeText(raw); err == nil {
+			return value, nil
+		}
+	}
+	raw := strings.ToValidUTF8(property.RawValue, "\uFFFD")
+	if version == Version21 {
+		raw = escapeLegacyBackslashes(raw)
+	}
+	return UnescapeText(raw)
+}
+
+// decodeLegacyRawText undoes a value's legacy encoding and returns it with the
+// text escapes vCard 3 and 4 expect. vCard 2.1 knows no backslash escapes
+// beyond "\;", so its literal backslashes are escaped before the decoded line
+// breaks are.
+func decodeLegacyRawText(version Version, property Property) (string, error) {
+	raw, quotedPrintable, err := decodeLegacyTransfer(property)
+	if err != nil {
+		return "", err
+	}
+	if version == Version21 {
+		raw = escapeLegacyBackslashes(raw)
 	}
 	if quotedPrintable {
 		raw = escapeDecodedLineBreaks(raw)
@@ -305,4 +326,45 @@ func TelephoneParameters(raw string) []string {
 // TelephoneNumber extracts the subscriber and phone context without URI parameters.
 func TelephoneNumber(raw string) string {
 	return normalizeLegacyPhone(strings.TrimSpace(raw), func(value string) string { return value })
+}
+
+func (c Card) structuredName() string {
+	for _, property := range c.PropertiesNamed("N") {
+		if name := structuredNameText(fallbackComponents(property)); name != "" {
+			return name
+		}
+	}
+	return ""
+}
+
+// Skip unreadable fallback fields so the rest of the card can still be imported.
+func fallbackComponents(property Property) []string {
+	raw, err := DecodeLegacyRawValue(property)
+	if err != nil {
+		return nil
+	}
+	parts, err := SplitStructuredText(raw)
+	if err != nil {
+		return nil
+	}
+	return parts
+}
+
+// FallbackFullName prefers a structured name to the organization without its units.
+func (e ResourceEnvelope) FallbackFullName() string {
+	var card Card
+	for _, occurrence := range e.PropertyTree {
+		card.Properties = append(card.Properties, occurrence.Property)
+	}
+	if name := card.structuredName(); name != "" {
+		return name
+	}
+	for _, property := range card.PropertiesNamed("ORG") {
+		if parts := fallbackComponents(property); len(parts) > 0 {
+			if name := strings.TrimSpace(parts[0]); name != "" {
+				return name
+			}
+		}
+	}
+	return ""
 }

@@ -8,6 +8,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/cachebuild"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
@@ -32,7 +33,7 @@ func TestRunRepairLabelsLocalDryRunApplyAndNoop(t *testing.T) {
 	t.Cleanup(func() { cfg = savedCfg })
 
 	messageID := newLabelRepairArchive(t, "labels@example.test", cfg)
-	_, err := buildCache(t.Context(), cfg.DatabaseDSN(), cfg.AnalyticsDir(), true)
+	_, err := cachebuild.Build(t.Context(), cfg.DatabaseDSN(), cfg.AnalyticsDir(), true)
 	require.NoError(err)
 	beforeRevision := labelRepairArchiveRevision(t, cfg)
 	beforeCacheState, err := query.ReadCacheSyncState(cfg.AnalyticsDir())
@@ -181,7 +182,7 @@ func TestRunRepairLabelsLocalRebuildsCacheDespitePartialFailure(t *testing.T) {
 
 	newLabelRepairArchive(t, "one@example.test", cfg)
 	newLabelRepairArchive(t, "two@example.test", cfg)
-	_, err := buildCache(t.Context(), cfg.DatabaseDSN(), cfg.AnalyticsDir(), true)
+	_, err := cachebuild.Build(t.Context(), cfg.DatabaseDSN(), cfg.AnalyticsDir(), true)
 	require.NoError(err)
 	beforeRevision := labelRepairArchiveRevision(t, cfg)
 

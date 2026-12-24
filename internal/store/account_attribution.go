@@ -725,6 +725,10 @@ func (s *Store) calendarAccountAddressTx(
 	return address, nil
 }
 
+type messageHeaderDecodeError struct{ error }
+
+func (e messageHeaderDecodeError) Unwrap() error { return e.error }
+
 // MessageHeaderBlockContext returns a bounded outer MIME header block.
 func (s *Store) MessageHeaderBlockContext(ctx context.Context, id int64) ([]byte, error) {
 	prefix, compression, err := s.messageRawHeaderPrefix(ctx, ReadDBContext(ctx, s.db.DB), id)
@@ -736,7 +740,7 @@ func (s *Store) MessageHeaderBlockContext(ctx context.Context, id int64) ([]byte
 	}
 	block, err := decodeMessageRawHeaderBounded(prefix, compression, emailattribution.MaxHeaderBytes)
 	if err != nil {
-		return nil, err
+		return nil, messageHeaderDecodeError{err}
 	}
 	return terminateHeaderBlock(block), nil
 }

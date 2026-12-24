@@ -21,7 +21,7 @@ concurrency:
 jobs:
   pinned-artifact:
     # Ubuntu 22.04 permits the unprivileged user namespaces used by Bubblewrap.
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v7.0.1
@@ -29,7 +29,7 @@ jobs:
         with:
           go-version-file: go.mod
           cache: 'true'
-      - uses: kenn-io/kit/.github/actions/kit-retry@v0.71.0
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.72.0
       - name: Install Bubblewrap
         # CI only needs Ubuntu packages; runner-added repositories can fail independently.
         run: kit-retry 3 5 sudo apt-get -o Dir::Etc::sourcelist=sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o APT::Update::Error-Mode=any update && kit-retry 3 5 sudo apt-get install -y bubblewrap

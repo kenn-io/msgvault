@@ -647,18 +647,22 @@ func planTextSearch(loaded *config.Config, detection setupDetection) setupLanePl
 	case detection.server != nil:
 		lane.Action, lane.Provider, lane.Model = planActionEnable, "server", detection.server.Model
 		lane.Reason = "the embedding server named in the shared choice"
-		if lane.Model == embedlocal.Nemotron35Embed8BModel {
-			lane.Action, lane.Reason = planActionSkip, "select Nemotron explicitly with msgvault setup providers --embedding-server URL --embedding-model "+lane.Model
-			return lane
-		}
 		doc, query := serverTextPrefixes(detection.server.Model)
+		values := map[string]any{
+			"api_format": string(vector.APIFormatKit), "local_only": false, "endpoint": kitServerBase(detection.server.URL),
+			"api_key_env": "", "model": detection.server.Model, "dimension": detection.server.Dimensions,
+			"document_prefix": doc, "query_prefix": query,
+		}
+		if lane.Model == embedlocal.Nemotron35Embed8BModel {
+			recipe := nemotronRecipe(embeddings, detection.server.URL)
+			values["max_input_chars"] = recipe.MaxInputChars
+			if !detection.configKeys.IsDefined("vector", "embeddings", "batch_size") {
+				values["batch_size"] = recipe.BatchSize
+			}
+		}
 		lane.edits = append([]config.TableEdit{vectorEdit, {
-			Path: []string{tomlTableVector, tomlTableEmbeddings},
-			Values: map[string]any{
-				"api_format": string(vector.APIFormatKit), "local_only": false, "endpoint": kitServerBase(detection.server.URL),
-				"api_key_env": "", "model": detection.server.Model, "dimension": detection.server.Dimensions,
-				"document_prefix": doc, "query_prefix": query,
-			},
+			Path:   []string{tomlTableVector, tomlTableEmbeddings},
+			Values: values,
 		}}, setupScheduleEdits(detection.configKeys, "embed")...)
 	default:
 		if detection.embeddingError != nil && !errors.Is(detection.embeddingError, embedlocal.ErrNotFound) {
@@ -917,7 +921,7 @@ func gateDisclosure(gate string, plan *setupProvidersPlan) string {
 		if plan.laneOn(lanePersonSearch) && textLaneProvider(plan) == "voyage" {
 			lines = append(lines, "  - one curated, non-sensitive attribute document per person")
 		}
-		if plan.laneOn(laneVisualSearch) {
+		if plan.laneOn(laneVisualSearch) && laneProvider(plan, laneVisualSearch) == "voyage" {
 			lines = append(lines, "  - eligible image and video attachment bytes with bounded message context, after `msgvault multimodal build --yes`")
 		}
 	case gateOpenAI:
@@ -966,8 +970,12 @@ func localSwitchDisclosure(gate string) []string {
 }
 
 func textLaneProvider(plan *setupProvidersPlan) string {
+	return laneProvider(plan, laneTextSearch)
+}
+
+func laneProvider(plan *setupProvidersPlan, lane string) string {
 	for _, item := range plan.Lanes {
-		if item.Lane == laneTextSearch {
+		if item.Lane == lane {
 			return item.Provider
 		}
 	}
