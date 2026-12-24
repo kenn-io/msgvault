@@ -2130,10 +2130,8 @@ func (s *Syncer) prepareMessage(
 
 	// Build message record
 	rfc822ID := sql.NullString{}
-	if parsed.MessageID != "" {
-		rfc822ID = sql.NullString{
-			String: parsed.MessageID, Valid: true,
-		}
+	if id := mime.StorableMessageID(parsed.MessageID); id != "" {
+		rfc822ID = sql.NullString{String: id, Valid: true}
 	}
 	listID := sql.NullString{}
 	if parsed.ListID != "" {
