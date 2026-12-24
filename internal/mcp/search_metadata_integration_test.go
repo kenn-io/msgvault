@@ -3,6 +3,7 @@
 package mcp
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"log/slog"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -131,20 +133,28 @@ func TestRemoteSearchFastZeroLimitKeepsDefaultPage(t *testing.T) {
 	assert.Len(observer.Statements(), 3)
 }
 
-// TestSearchByDomainsPagesThroughDaemon pages a real archive across offset
-// 1000 through MCP, the daemon adapter, and the HTTP handler.
+// Observe the bounds that reach the real query engine after MCP and HTTP parsing.
+type observedDomainSearch struct {
+	query.Engine
+
+	limit, offset atomic.Int64
+}
+
+func (e *observedDomainSearch) SearchByDomains(ctx context.Context, domains []string, after, before *time.Time, limit, offset int, sourceIDs []int64) (query.DomainSearchResult, error) {
+	e.limit.Store(int64(limit))
+	e.offset.Store(int64(offset))
+	return e.Engine.SearchByDomains(ctx, domains, after, before, limit, offset, sourceIDs)
+}
+
 func TestSearchByDomainsPagesThroughDaemon(t *testing.T) {
-	const total = 1501
 	db, _ := sqlobserve.Open(t, nil)
 	seedMetadataSearch(t, db)
-	_, err := db.ExecContext(t.Context(), `WITH RECURSIVE n(i) AS (SELECT 4 UNION ALL SELECT i+1 FROM n WHERE i < ?)
- INSERT INTO messages (id,conversation_id,source_id,source_message_id,message_type,sent_at,subject,snippet)
- SELECT i,1,1,'m'||i,'email',datetime('2024-02-01', '+'||i||' seconds'),'note '||i,'preview' FROM n;
- INSERT INTO participants (id,email_address,domain) VALUES (1,'peer@example.com','example.com');
- INSERT INTO message_recipients (message_id,participant_id,recipient_type) SELECT id,1,'to' FROM messages;`, total)
+	_, err := db.ExecContext(t.Context(), `INSERT INTO participants (id,email_address,domain) VALUES (1,'peer@example.com','example.com');
+ INSERT INTO message_recipients (message_id,participant_id,recipient_type) SELECT id,1,'to' FROM messages;`)
 	require.NoError(t, err)
 	var requests atomic.Int32
-	h := newTestHandlers(metadataDaemon(t, query.NewSQLiteEngine(db), &requests))
+	engine := &observedDomainSearch{Engine: query.NewSQLiteEngine(db)}
+	h := newTestHandlers(metadataDaemon(t, engine, &requests))
 
 	type page struct {
 		returned, offset int
@@ -152,11 +162,11 @@ func TestSearchByDomainsPagesThroughDaemon(t *testing.T) {
 	}
 	var pages []page
 	var got []int64
-	offset := 1000
+	offset := 0
 	for range 3 {
 		resp := mcptest.RunTool[messages.SearchByDomainsResponse](t, "search_by_domains", h.SearchByDomains, map[string]any{
 			"domains": "example.com",
-			"limit":   float64(5000),
+			"limit":   float64(2),
 			"offset":  float64(offset),
 		})
 		pages = append(pages, page{resp.Returned, resp.Offset, resp.HasMore})
@@ -169,12 +179,26 @@ func TestSearchByDomainsPagesThroughDaemon(t *testing.T) {
 		offset += resp.Returned
 	}
 
-	assert.Equal(t, []page{{500, 1000, true}, {1, 1500, false}}, pages)
-	want := make([]int64, total-1000)
-	for i := range want {
-		want[i] = int64(total - 1000 - i)
-	}
-	assert.Equal(t, want, got, "newest first, each message once")
+	assert.Equal(t, []page{{2, 0, true}, {1, 2, false}}, pages)
+	assert.Equal(t, []int64{3, 2, 1}, got, "newest first, each message once")
+	beyond := mcptest.RunTool[messages.SearchByDomainsResponse](t, "search_by_domains", h.SearchByDomains, map[string]any{"domains": "example.com", "limit": float64(5000), "offset": float64(1500)})
+	assert.Equal(t, int64(500), engine.limit.Load())
+	assert.Equal(t, int64(1500), engine.offset.Load())
+	assert.Equal(t, 1500, beyond.Offset)
+	assert.Empty(t, beyond.Data)
+	assert.False(t, beyond.HasMore)
+}
+
+type observedDeletionSearch struct {
+	query.Engine
+
+	t        *testing.T
+	resolver query.BoundedDeletionTargetSearchResolver
+}
+
+func (e observedDeletionSearch) GetDeletionTargetsBySearchBounded(ctx context.Context, q *search.Query, filter query.MessageFilter, mode query.DeletionSearchMode, maxResults int) ([]query.DeletionTarget, int, error) {
+	assert.Equal(e.t, query.MaxDeletionTargetSearchResults, maxResults, "the resolver must request one overflow result")
+	return e.resolver.GetDeletionTargetsBySearchBounded(ctx, q, filter, mode, maxResults)
 }
 
 func TestStageDeletionThroughRemoteDaemonStagesEveryMatchWithOneBoundedSearchRequest(t *testing.T) {
@@ -191,12 +215,12 @@ func TestStageDeletionThroughRemoteDaemonStagesEveryMatchWithOneBoundedSearchReq
 		req.NoError(err)
 	}
 	var metadataIDs, bodyIDs []string
-	for i := range 600 {
+	for i := range 3 {
 		id := fmt.Sprintf("meta-%03d", i)
 		persist(id, "selectionmarker", "filler")
 		metadataIDs = append(metadataIDs, id)
 	}
-	for i := range 150 {
+	for i := range 2 {
 		id := fmt.Sprintf("body-%03d", i)
 		persist(id, "plain", "bodyneedle")
 		bodyIDs = append(bodyIDs, id)
@@ -204,13 +228,13 @@ func TestStageDeletionThroughRemoteDaemonStagesEveryMatchWithOneBoundedSearchReq
 	req.NoError(tx.Commit())
 	indexed, err := st.BackfillFTS(nil)
 	req.NoError(err)
-	req.Equal(int64(750), indexed)
-	// Without statistics PostgreSQL can plan the search to run for minutes.
-	_, err = st.DB().ExecContext(t.Context(), "ANALYZE")
-	req.NoError(err)
+	req.Equal(int64(len(metadataIDs)+len(bodyIDs)), indexed)
 	var requests atomic.Int32
 	var boundedRequests atomic.Int32
-	daemon := metadataDaemonWithPeer(t, query.NewEngine(st.DB(), st.IsPostgreSQL()), &requests,
+	engine := query.NewEngine(st.DB(), st.IsPostgreSQL())
+	resolver, ok := engine.(query.BoundedDeletionTargetSearchResolver)
+	req.True(ok)
+	daemon := metadataDaemonWithPeer(t, observedDeletionSearch{Engine: engine, resolver: resolver, t: t}, &requests,
 		&boundedRequests, "203.0.113.9:4242", st)
 
 	stage := func(t *testing.T, args map[string]any) (*captureDeletionManifestSaver, stageDeletionResponse) {
@@ -230,7 +254,7 @@ func TestStageDeletionThroughRemoteDaemonStagesEveryMatchWithOneBoundedSearchReq
 		before := boundedRequests.Load()
 		saver, result := stage(t, map[string]any{"query": "subject:selectionmarker"})
 		assert.ElementsMatch(metadataIDs, saver.manifest.GmailIDs)
-		assert.Equal(600, result.MessageCount)
+		assert.Equal(len(metadataIDs), result.MessageCount)
 		assert.Equal(before+1, boundedRequests.Load())
 		assert.Zero(requests.Load(), "bounded staging must not call paginated fast search")
 	})
@@ -251,7 +275,7 @@ func TestStageDeletionThroughRemoteDaemonStagesEveryMatchWithOneBoundedSearchReq
 		before := boundedRequests.Load()
 		saver, result := stage(t, map[string]any{"query": "bodyneedle"})
 		assert.ElementsMatch(bodyIDs, saver.manifest.GmailIDs)
-		assert.Equal(150, result.MessageCount)
+		assert.Equal(len(bodyIDs), result.MessageCount)
 		assert.Equal(before+2, boundedRequests.Load())
 		assert.Zero(requests.Load(), "bounded staging must not call paginated fast search")
 	})

@@ -1219,15 +1219,17 @@ func TestStageDeletion(t *testing.T) {
 	t.Run("structured selection over the limit is refused without a batch", func(t *testing.T) {
 		saver := &captureDeletionManifestSaver{}
 		engine := &querytest.MockEngine{GetDeletionTargetsByFilterFunc: func(_ context.Context, f query.MessageFilter) ([]query.DeletionTarget, error) {
-			assert.Equal(t, 100001, f.Pagination.Limit)
-			return make([]query.DeletionTarget, 100001), nil
+			assert.Equal(t, 3, f.Pagination.Limit)
+			return make([]query.DeletionTarget, 3), nil
 		}}
 		h := &handlers{
-			Engine:        engine,
-			manifestSaver: saver,
+			Engine:             engine,
+			manifestSaver:      saver,
+			stageDeletionLimit: 2,
 		}
 		result := mcptest.RunToolExpectError(t, "stage_deletion", h.stageDeletion, map[string]any{"domain": "example.com"})
 		assert.Contains(t, mcptest.ResultText(t, result), "before:/after: or account")
+		assert.Contains(t, mcptest.ResultText(t, result), "at most 2 per call")
 		assert.Nil(t, saver.manifest)
 	})
 	for _, tc := range []struct {

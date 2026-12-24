@@ -32,6 +32,7 @@ type handlers struct {
 	attachmentsDir       string
 	attachmentReader     AttachmentReader
 	manifestSaver        DeletionManifestSaver
+	stageDeletionLimit   int // Zero uses maxStageDeletionResults.
 	dataDir              string
 	mediaSearcher        MediaSearcher
 	peopleBackend        peoplebrowser.Backend
@@ -271,6 +272,11 @@ func (h *handlers) stageDeletion(ctx context.Context, req contract.Request) (*co
 		return h.stageDeletionSelection(ctx, req)
 	}
 
+	limit := h.stageDeletionLimit
+	if limit == 0 {
+		limit = maxStageDeletionResults
+	}
+
 	// Look up account filter
 	account, _ := args[contract.ArgAccount].(string)
 	selection, err := h.ResolveAccount(ctx, account)
@@ -338,15 +344,15 @@ func (h *handlers) stageDeletion(ctx context.Context, req contract.Request) (*co
 		}
 		filter := query.MessageFilter{SourceID: sourceID}
 		var matched int
-		targets, matched, err = resolver.GetDeletionTargetsBySearchBounded(ctx, q, filter, mode, maxStageDeletionResults+1)
+		targets, matched, err = resolver.GetDeletionTargetsBySearchBounded(ctx, q, filter, mode, limit+1)
 		if err == nil && mode == query.DeletionSearchFast && matched == 0 && q.HasTextTerms() {
-			targets, matched, err = resolver.GetDeletionTargetsBySearchBounded(ctx, q, filter, query.DeletionSearchDeep, maxStageDeletionResults+1)
+			targets, matched, err = resolver.GetDeletionTargetsBySearchBounded(ctx, q, filter, query.DeletionSearchDeep, limit+1)
 		}
 		if err != nil {
 			return messages.DependencyError("search messages for deletion", err)
 		}
-		if matched > maxStageDeletionResults {
-			return contract.ErrorResult(fmt.Sprintf("more than %d Gmail, Microsoft Graph, or IMAP messages match; stage_deletion stages at most %d per call. Narrow the selection with before:/after: or account and stage each part", maxStageDeletionResults, maxStageDeletionResults)), nil
+		if matched > limit {
+			return contract.ErrorResult(fmt.Sprintf("more than %d Gmail, Microsoft Graph, or IMAP messages match; stage_deletion stages at most %d per call. Narrow the selection with before:/after: or account and stage each part", limit, limit)), nil
 		}
 		if matched > 0 && len(targets) == 0 {
 			return contract.ErrorResult(fmt.Sprintf("%d messages match, but none can be deleted from their source", matched)), nil
@@ -367,7 +373,7 @@ func (h *handlers) stageDeletion(ctx context.Context, req contract.Request) (*co
 			After:               afterDate,
 			Before:              beforeDate,
 			Pagination: query.Pagination{
-				Limit: maxStageDeletionResults + 1,
+				Limit: limit + 1,
 			},
 		}
 		selection.ApplyToFilter(&filter)
@@ -378,8 +384,8 @@ func (h *handlers) stageDeletion(ctx context.Context, req contract.Request) (*co
 			return nil, contract.NewInternalError("filter messages for deletion", err)
 		}
 
-		if len(targets) > maxStageDeletionResults {
-			return contract.ErrorResult(fmt.Sprintf("more than %d messages match; stage_deletion stages at most %d per call. Narrow the selection with before:/after: or account and stage each part", maxStageDeletionResults, maxStageDeletionResults)), nil
+		if len(targets) > limit {
+			return contract.ErrorResult(fmt.Sprintf("more than %d messages match; stage_deletion stages at most %d per call. Narrow the selection with before:/after: or account and stage each part", limit, limit)), nil
 		}
 
 		// Build description from filters
