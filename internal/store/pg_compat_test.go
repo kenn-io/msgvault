@@ -18,9 +18,7 @@ import (
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
-// Subject filters use literal, case-insensitive substring matching on both
-// backends, including accented and Greek subjects. They do not normalize
-// composed/decomposed forms or remove accents as a full-text tokenizer might.
+// Subject filters match literal substrings and ignore case and Latin accents.
 func TestSearchMessagesQuery_SubjectLikeCaseInsensitive(t *testing.T) {
 	setupRequire := require.New(t)
 	f := storetest.New(t)
@@ -49,9 +47,9 @@ func TestSearchMessagesQuery_SubjectLikeCaseInsensitive(t *testing.T) {
 		{"subject:%", []int64{literal}},
 		{"subject:_", []int64{literal}},
 		{`subject:\`, []int64{literal}},
-		{"subject:café", []int64{composed}},
-		{"subject:cafe\u0301", []int64{decomposed}},
-		{"subject:ecole", nil},
+		{"subject:café", []int64{composed, decomposed}},
+		{"subject:cafe\u0301", []int64{composed, decomposed}},
+		{"subject:ecole", []int64{accent}},
 		{"subject:école subject:résumé", []int64{accent}},
 		{"subject:école | subject:σχολειο", []int64{accent, greek}},
 		{"subject:résumé -subject:école", nil},

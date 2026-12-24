@@ -47,7 +47,7 @@ func TestSearchOperatorsPreserveResults(t *testing.T) {
 	requirements.NoError(f.Store.ReplaceMessageRecipients(ids[12], "from", []int64{zoe}, nil))
 	accent := f.EnsureLabels(map[string]string{"office": "Büro"}, "user")
 	requirements.NoError(f.Store.AddMessageLabels(t.Context(), ids[12], []int64{accent["office"]}))
-	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET subject='Café タナガ' WHERE id=?`), ids[12])
+	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET subject='Café タナガ が 각' WHERE id=?`), ids[12])
 	requirements.NoError(err)
 	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`INSERT INTO attachments(message_id,storage_path,content_hash,filename) VALUES (?, '', 'hash', 'Résumé.pdf')`), ids[12])
 	requirements.NoError(err)
@@ -64,6 +64,8 @@ func TestSearchOperatorsPreserveResults(t *testing.T) {
 		{"from:タナカ\u3099", []int64{ids[12]}},
 		{"from:한", []int64{ids[12]}},
 		{"subject:タナカ", []int64{ids[12]}},
+		{"subject:か", nil},
+		{"subject:가", nil},
 		{"from:zoe", []int64{ids[12]}},
 		{"-from:zoe", except(ids[12])},
 		{"from:李zoe", []int64{ids[12]}},
