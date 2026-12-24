@@ -1043,7 +1043,7 @@ const cardDAVPublicationHeld = `EXISTS (
 ) OR EXISTS (
     SELECT 1 FROM identity_match_candidates
     WHERE left_kind = 'carddav_resource' AND right_kind = 'person' AND right_id = p.id
-    AND state IN ('candidate', 'conflict') AND decided_at IS NULL
+    AND state IN ('candidate', 'conflict')
 )`
 
 func (s *Store) ListCardDAVAutoPublishPersonIDsContext(ctx context.Context, accountID int64) ([]int64, error) {

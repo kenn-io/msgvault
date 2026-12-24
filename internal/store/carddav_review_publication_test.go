@@ -276,7 +276,7 @@ func TestCurrentPublicationPreparationRechecksRenderedPlan(t *testing.T) {
 	all := store.CardDAVBookRoles{IsWriteTarget: true, IsSubscribed: true, IsLookupSource: true, PublishPolicy: "all"}
 	for _, change := range []string{
 		"before first publish", "unpublish", "manual", "transfer", "new publication",
-		"identity candidate", "source conflict", "source conflict during reconciliation",
+		"identity candidate", "decided identity conflict", "source conflict", "source conflict during reconciliation",
 	} {
 		t.Run(change, func(t *testing.T) {
 			ctx := t.Context()
@@ -286,7 +286,7 @@ func TestCurrentPublicationPreparationRechecksRenderedPlan(t *testing.T) {
 			require.NoError(t, st.SetCardDAVBookRolesContext(ctx, target.ID, all, nil))
 			require.NotNil(t, mapping.PersonID)
 			id := *mapping.PersonID
-			if change == "identity candidate" {
+			if change == "identity candidate" || change == "decided identity conflict" {
 				id = inferenceReviewPerson(t, st)
 			}
 			ids, err := st.ListCardDAVAutoPublishPersonIDsContext(ctx, account.ID)
@@ -332,13 +332,17 @@ func TestCurrentPublicationPreparationRechecksRenderedPlan(t *testing.T) {
 				require.NoError(t, st.SetCardDAVBookRolesContext(ctx, target.ID, manual, nil))
 			case "transfer":
 				require.NoError(t, st.SetCardDAVBookRolesContext(ctx, source.ID, all, nil))
-			case "identity candidate":
-				_, _, err = st.UpsertIdentityMatchCandidateContext(ctx, store.IdentityMatchCandidateInput{
+			case "identity candidate", "decided identity conflict":
+				candidate, _, err := st.UpsertIdentityMatchCandidateContext(ctx, store.IdentityMatchCandidateInput{
 					LeftKind: store.IdentityMatchCardDAVResource, LeftID: mapping.ID,
 					RightKind: store.IdentityMatchPerson, RightID: id,
 					Basis: store.IdentityMatchEmail, State: store.IdentityMatchStateCandidate, Source: store.ProvenanceCardDAVImport,
 				})
 				require.NoError(t, err)
+				if change == "decided identity conflict" {
+					_, err = st.DecideIdentityMatchCandidateContext(ctx, candidate.ID, store.IdentityMatchStateConflict, string(store.ProvenanceUser), nil)
+					require.NoError(t, err)
+				}
 			case "source conflict", "source conflict during reconciliation":
 				// The source changes without invalidating the target book's fence.
 				_, err = st.RecordCardDAVConflictContext(ctx, conflictCapture(mapping))
