@@ -319,6 +319,30 @@ func TestListReturnsCanceledOriginalRead(t *testing.T) {
 	assert.False(result.CoverageIncomplete)
 }
 
+func TestInterruptedScansKeepCompletedEvidence(t *testing.T) {
+	for _, scan := range []string{"list", "warm"} {
+		t.Run(scan, func(t *testing.T) {
+			f := storetest.New(t)
+			for i := range 2 {
+				f.PersistEmail(storetest.EmailSpec{From: alex, To: []string{me}, Body: "Any update?", SentAt: ago(4*day + time.Duration(i)*time.Minute)})
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			st := &cancelOriginalReadStore{Store: f.Store, cancel: cancel}
+			var err error
+			if scan == "warm" {
+				err = loops.Warm(ctx, st, 0)
+			} else {
+				_, err = loops.List(ctx, st, loops.Options{}, now)
+			}
+			require.ErrorIs(t, err, context.Canceled)
+			counted := &countingStore{Store: f.Store}
+			require.NoError(t, loops.Warm(t.Context(), counted, 0))
+			assert.Equal(t, 1, counted.bodies, "only the unfinished message needs classification")
+		})
+	}
+}
+
 func TestListPersonFilterRetainsUnansweredQuestionAfterAnotherPersonIsAnswered(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)

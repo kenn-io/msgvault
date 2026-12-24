@@ -765,37 +765,32 @@ type LoopMessageEvidence struct {
 // without reserving a computation, so a reader that must not write can still
 // use the cache.
 func (s *Store) CachedLoopMessageEvidenceContext(ctx context.Context, id int64, version int) (LoopMessageEvidence, bool, error) {
-	var e LoopMessageEvidence
-	var facts sql.NullString
-	err := s.db.QueryRowContext(ctx, `SELECT facts FROM loop_message_evidence
- WHERE message_id = ? AND rule_version = ?`, id, version).Scan(&facts)
-	if errors.Is(err, sql.ErrNoRows) || (err == nil && !facts.Valid) {
-		return e, false, nil
-	}
-	if err != nil {
-		return e, false, err
-	}
-	err = json.Unmarshal([]byte(facts.String), &e)
-	return e, err == nil, err
+	e, _, hit, err := s.readLoopEvidence(ctx, id, version)
+	return e, hit, err
 }
 
-// LoopMessageEvidenceContext returns cached facts only for the requested rules.
-// A version mismatch replaces derived evidence so every reader can make progress.
-func (s *Store) LoopMessageEvidenceContext(ctx context.Context, id int64, version int, page ...int64) (LoopMessageEvidence, string, bool, error) {
+func (s *Store) readLoopEvidence(ctx context.Context, id int64, version int) (LoopMessageEvidence, string, bool, error) {
 	var e LoopMessageEvidence
 	var token string
 	var facts sql.NullString
 	err := s.db.QueryRowContext(ctx, `SELECT token, facts FROM loop_message_evidence
  WHERE message_id = ? AND rule_version = ?`, id, version).Scan(&token, &facts)
-	if err == nil && !facts.Valid {
-		return e, token, false, nil
+	if errors.Is(err, sql.ErrNoRows) {
+		return e, "", false, nil
 	}
-	if err == nil {
-		err = json.Unmarshal([]byte(facts.String), &e)
-		return e, token, err == nil, err
+	if err != nil || !facts.Valid {
+		return e, token, false, err
 	}
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return e, "", false, err
+	err = json.Unmarshal([]byte(facts.String), &e)
+	return e, token, err == nil, err
+}
+
+// LoopMessageEvidenceContext returns cached facts only for the requested rules.
+// A version mismatch replaces derived evidence so every reader can make progress.
+func (s *Store) LoopMessageEvidenceContext(ctx context.Context, id int64, version int, page ...int64) (LoopMessageEvidence, string, bool, error) {
+	e, token, hit, err := s.readLoopEvidence(ctx, id, version)
+	if err != nil || token != "" || hit {
+		return e, token, hit, err
 	}
 	// Reserve the loaded page on the first miss. A token is scoped to
 	// its message ID, and changes only when that message is invalidated.
@@ -815,18 +810,7 @@ func (s *Store) LoopMessageEvidenceContext(ctx context.Context, id int64, versio
 	if err != nil {
 		return e, "", false, err
 	}
-	err = s.db.QueryRowContext(ctx, `SELECT token, facts FROM loop_message_evidence WHERE message_id = ? AND rule_version = ?`, id, version).Scan(&token, &facts)
-	if errors.Is(err, sql.ErrNoRows) {
-		return e, "", false, nil
-	}
-	if err != nil {
-		return e, "", false, err
-	}
-	if facts.Valid {
-		err = json.Unmarshal([]byte(facts.String), &e)
-		return e, token, err == nil, err
-	}
-	return e, token, false, nil
+	return s.readLoopEvidence(ctx, id, version)
 }
 
 // SaveLoopMessageEvidenceContext saves only while the computation's token is

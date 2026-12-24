@@ -136,27 +136,34 @@ func (r *storeReader) flush() error {
 	if len(r.pending) == 0 {
 		return nil
 	}
-	err := r.st.SaveLoopEvidenceBatchContext(r.ctx, evidenceVersion, r.pending)
+	// Finish this checkpoint even if the scan is canceled during the write.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.ctx), 5*time.Second)
+	defer cancel()
+	err := r.st.SaveLoopEvidenceBatchContext(ctx, evidenceVersion, r.pending)
 	r.pending = r.pending[:0]
-	return err
+	if err != nil {
+		return err
+	}
+	return r.ctx.Err()
+}
+
+func (r *storeReader) finish(err *error) {
+	if saveErr := r.flush(); saveErr != nil && (*err == nil || errors.Is(*err, ErrEvidenceIncomplete)) {
+		*err = saveErr
+	}
 }
 
 // find derives loops only from conversations whose detection completed. It
 // reads conversations oldest activity first, so a request that stops at
 // MaxListEvidenceComputations has reached the oldest ones.
-func find(ctx context.Context, st Store, q store.LoopQuery, now time.Time, marks map[int64]store.LoopMark, found func(Loop) error) (int, error) {
+func find(ctx context.Context, st Store, q store.LoopQuery, now time.Time, marks map[int64]store.LoopMark, found func(Loop) error) (unparsed int, err error) {
 	reader := &storeReader{ctx: ctx, st: st, left: listEvidenceBudget}
-	var unparsed int
+	defer reader.finish(&err)
 	for conv, err := range st.LoopConversationsContext(ctx, q) {
 		if err != nil {
 			return unparsed, err
 		}
 		detection, err := Detect(conv, reader.in(conv))
-		if errors.Is(err, ErrEvidenceIncomplete) {
-			if saveErr := reader.flush(); saveErr != nil {
-				return unparsed, saveErr
-			}
-		}
 		if err != nil {
 			return unparsed, err
 		}
@@ -169,12 +176,13 @@ func find(ctx context.Context, st Store, q store.LoopQuery, now time.Time, marks
 			}
 		}
 	}
-	return unparsed, reader.flush()
+	return unparsed, nil
 }
 
 // Warm prepares evidence for a person, or all conversations when personID is zero.
-func Warm(ctx context.Context, st Store, personID int64) error {
+func Warm(ctx context.Context, st Store, personID int64) (err error) {
 	reader := &storeReader{ctx: ctx, st: st, left: math.MaxInt}
+	defer reader.finish(&err)
 	for conv, err := range st.LoopConversationsContext(ctx, store.LoopQuery{PersonID: personID}) {
 		if err != nil {
 			return err
@@ -183,7 +191,7 @@ func Warm(ctx context.Context, st Store, personID int64) error {
 			return err
 		}
 	}
-	return reader.flush()
+	return nil
 }
 
 // graceElapsed is whether a question has waited long enough to list: a reply
