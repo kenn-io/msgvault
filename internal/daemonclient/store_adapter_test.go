@@ -867,11 +867,11 @@ func TestGetCLIStats_Success(t *testing.T) {
 func TestGetCLISearchRejectsUnsupportedRelevance(t *testing.T) {
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, "/api/v1/health", r.URL.Path)
-		writeJSONResponse(t, w, map[string]any{"status": "ok", "api_schema_version": "5.146.0"})
+		writeJSONResponse(t, w, map[string]any{"status": "ok", "api_schema_version": "5.147.0"})
 	}))
 	defer srv.Close()
 	_, err := newTestStore(srv, "key").GetCLISearch(t.Context(), CLISearchRequest{Query: "plan", Sort: "relevance"})
-	require.ErrorContains(t, err, "5.147.0")
+	require.ErrorContains(t, err, "5.148.0")
 }
 
 func TestGetCLISearch_Success(t *testing.T) {

@@ -346,6 +346,9 @@ type SearchCLIQuery struct {
 	// IncludeSnippet Include attachment names and bounded FTS match context
 	IncludeSnippet *bool `json:"include_snippet,omitempty"`
 
+	// GroupBy Group results by conversation
+	GroupBy *string `json:"group_by,omitempty"`
+
 	// Q Search query; full text accepts standalone pipe-separated OR alternatives
 	Q string `json:"q" validate:"required"`
 
@@ -1463,6 +1466,9 @@ func (s SearchMessagesQuery) Validate() error {
 }
 
 type DeepSearchQuery struct {
+	// GroupBy Group results by conversation (requires scope=body)
+	GroupBy *string `json:"group_by,omitempty"`
+
 	// Q Search query; full text accepts standalone pipe-separated OR alternatives
 	Q string `json:"q" validate:"required"`
 
@@ -1571,6 +1577,9 @@ func (s SearchMessagesByDomainsQuery) Validate() error {
 }
 
 type FastSearchQuery struct {
+	// GroupBy Group results by conversation
+	GroupBy *string `json:"group_by,omitempty"`
+
 	// Q Search query; full text accepts standalone pipe-separated OR alternatives
 	Q string `json:"q" validate:"required"`
 

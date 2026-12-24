@@ -4026,6 +4026,7 @@ msgvault search <query> [flags]
 | Flag | Description |
 |---|---|
 | `-n`, `--limit N` | Maximum number of results (default: 50) |
+| `--group-by conversation` | Show one row per matching conversation, including the excerpt. Requires `--mode fts`. |
 | `--offset N` | Skip first N results (only valid for `--mode fts`) |
 | `--json` | Output results as JSON |
 | `--account` | Limit results to a specific account |
@@ -4038,6 +4039,12 @@ msgvault search <query> [flags]
 | `--explain` | Include per-signal scores (RRF, BM25, vector) in the output. Only applies to `--mode vector` and `--mode hybrid`. |
 | `--snippet` | Add a bounded match-context column. |
 | `--sort` | Result order: `date` (newest first) or `relevance` (best match first). Defaults to `date` for `--mode fts` and `relevance` for `--mode vector` and `--mode hybrid`. |
+
+On newer `main` builds, `--group-by conversation` makes `--limit` and
+`--offset` count conversations. JSON adds `newest_at`, `message_count`,
+`participants` and, when available, `conversation_title` to the best matching
+message. A chat can have a title even when its `subject` is empty. See
+[Find conversations](usage/searching.md#find-conversations) for an example.
 
 Both `search` and `stats` reject an explicitly empty collection with
 `empty_scope` for owners and agents.
@@ -4087,7 +4094,7 @@ msgvault search 'how did we approve the budget from:sender@example.com after:202
 msgvault search 'release planning newer_than:90d' --mode vector --sort date --snippet
 ```
 
-With `--mode fts`, `--sort relevance` ranks every match before choosing the page. It requires daemon API schema 5.147.0 or newer.
+With `--mode fts`, `--sort relevance` ranks every match before choosing the page. It requires daemon API schema 5.148.0 or newer.
 Searches with ` | `, searches with only filters, and archives without a full-text
 index stay newest first.
 

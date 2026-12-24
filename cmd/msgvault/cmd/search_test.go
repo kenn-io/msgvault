@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/daemon"
+	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
@@ -25,6 +26,8 @@ import (
 )
 
 func TestSummaryTableText(t *testing.T) {
+	assert.Equal(t, "Group chat", summaryTableText("  ", "Group\nchat", "Body"))
+
 	tests := []struct {
 		name, subject, snippet, want string
 	}{
@@ -160,6 +163,7 @@ func captureStderr(t *testing.T) func() string {
 
 func resetSearchFlags() {
 	searchSourceID = 0
+	searchGroupBy = ""
 	searchShowSnippet = false
 	searchSort = ""
 	searchAccount = ""
@@ -368,7 +372,7 @@ func TestSearchCmd_DeletionScopeForwardsToRemoteFTS(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				if r.URL.Path == "/api/v1/health" {
-					_, _ = w.Write([]byte(`{"status":"ok","api_schema_version":"5.147.0"}`))
+					_, _ = w.Write([]byte(`{"status":"ok","api_schema_version":"5.148.0"}`))
 					return
 				}
 				searchRequests.Add(1)
@@ -520,6 +524,7 @@ func TestSearchCmd_FTSUsesLocalDaemonHTTPAndPreservesJSONOutput(t *testing.T) {
 
 	assert.Equal(1, int(searchRequests.Load()), "search endpoint calls")
 	assert.Contains(out, `"subject": "Lunch"`, "JSON output should preserve local result shape")
+	assert.Contains(out, `"match_snippet": "Lunch plans"`)
 	assert.Contains(out, `"hidden_text_present": true`)
 	assert.NotContains(out, `"total"`, "local JSON search output is a bare result array")
 }
@@ -608,6 +613,7 @@ func searchHTTPDaemon(t *testing.T) (*httptest.Server, *atomic.Int32) {
 			http.Error(w, "missing query", http.StatusBadRequest)
 			return
 		}
+		assert.Equal(t, "true", r.URL.Query().Get("include_snippet"))
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{
 			"results": [{
@@ -615,6 +621,7 @@ func searchHTTPDaemon(t *testing.T) (*httptest.Server, *atomic.Int32) {
 				"source_message_id": "remote-42",
 				"conversation_id": 7,
 				"subject": "Lunch",
+				"match_snippet": "Lunch plans",
 				"snippet": "see you there",
 				"hidden_text_present": true,
 				"from_email": "alice@example.com",
@@ -1305,4 +1312,71 @@ func TestOutputSearchResultsJSONIncludesBrowserURL(t *testing.T) {
 	require.NoError(json.Unmarshal([]byte(done()), &result))
 	require.Len(result, 1)
 	assert.Equal("https://archive.example/messages/42", result[0]["web_url"])
+}
+
+func TestSearchCmdConversation(t *testing.T) {
+	defer resetSearchFlags()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/api/v1/health" {
+			_, _ = w.Write([]byte(`{"status":"ok","api_schema_version":"` + api.APISchemaVersion + `"}`))
+			return
+		}
+		assert.Equal(t, "/api/v1/cli/search", r.URL.Path)
+		assert.Equal(t, "conversation", r.URL.Query().Get("group_by"))
+		assert.Equal(t, "2", r.URL.Query().Get("offset"))
+		_, _ = w.Write([]byte(`{"results":[],"conversations":[{"newest_at":"2026-01-03T00:00:00.0003Z","message":{"id":42,"conversation_id":9,"source_conversation_id":"thread","subject":"","conversation_title":"Project chat","match_snippet":"estimated cost","sent_at":"2026-01-02T03:04:05.123456789Z"},"message_count":12,"participants":["writer@example.org","reader@example.org"]}],"has_more":true,"hybrid_available":true}`))
+	}))
+	t.Cleanup(srv.Close)
+	cfg := &config.Config{HomeDir: t.TempDir()}
+	cfg.Data.DataDir = cfg.HomeDir
+	cfg.Remote.URL = srv.URL
+	cfg.Remote.AllowInsecure = true
+	root := newTestRootCmd()
+	root.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
+	root.AddCommand(searchCmd)
+	var stderr bytes.Buffer
+	root.SetErr(&stderr)
+	root.SetArgs([]string{"search", "--group-by", "conversation", "--offset", "2", "--json", "project"})
+	done := captureStdout(t)
+	err := root.Execute()
+	out := done()
+	require.NoError(t, err)
+	var rows []map[string]any
+	require.NoError(t, json.Unmarshal([]byte(out), &rows))
+	require.Len(t, rows, 1)
+	assert.InDelta(t, 42, rows[0]["id"], 0)
+	assert.Equal(t, "2026-01-03T00:00:00.0003Z", rows[0]["newest_at"])
+	assert.Equal(t, "2026-01-02T03:04:05.123456789Z", rows[0]["sent_at"])
+	assert.Equal(t, "thread", rows[0]["source_conversation_id"])
+	assert.Empty(t, rows[0]["subject"])
+	assert.Equal(t, "Project chat", rows[0]["conversation_title"])
+	assert.InDelta(t, 12, rows[0]["message_count"], 0)
+	assert.Equal(t, []any{"writer@example.org", "reader@example.org"}, rows[0]["participants"])
+	assert.Equal(t, "estimated cost", rows[0]["match_snippet"])
+	assert.Contains(t, stderr.String(), "more conversations match; use --offset 3")
+	assert.NotContains(t, stderr.String(), "--mode hybrid")
+}
+
+func TestOutputConversationSearchJSONEmpty(t *testing.T) {
+	done := captureStdout(t)
+	require.NoError(t, outputConversationSearchJSON(nil))
+	assert.JSONEq(t, "[]", done())
+}
+
+func TestSearchCmdConversationUsageErrors(t *testing.T) {
+	for _, tc := range []struct{ name, value, mode, want string }{
+		{"empty group", "", "fts", "invalid --group-by"},
+		{"unknown group", "subject", "fts", "invalid --group-by"},
+		{"hybrid mode", "conversation", "hybrid", "requires --mode=fts"},
+		{"vector mode", "conversation", "vector", "requires --mode=fts"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			defer resetSearchFlags()
+			root := newTestRootCmd()
+			root.AddCommand(searchCmd)
+			root.SetArgs([]string{"search", "--group-by=" + tc.value, "--mode", tc.mode, "project"})
+			require.ErrorContains(t, root.Execute(), tc.want)
+		})
+	}
 }
