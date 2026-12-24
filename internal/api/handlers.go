@@ -4388,8 +4388,8 @@ func (s *Server) handleGmailIDsByFilter(w http.ResponseWriter, r *http.Request) 
 			writeError(w, http.StatusBadRequest, "include_cold_lexical_only", "include:cold is for lexical search only; remove it before selecting provider deletion targets")
 			return
 		}
-		// The other modes match subjects and senders without the index.
-		if searchMode == string(query.DeletionSearchDeep) && parsed.HasAnyTextTerms() {
+		// A fast search matches subjects and senders without the index.
+		if searchMode != string(query.DeletionSearchFast) && parsed.HasAnyTextTerms() {
 			if !s.requireCompleteSearchIndex(w, r) {
 				return
 			}
