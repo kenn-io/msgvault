@@ -46,7 +46,9 @@ func (s *Store) WithChatDeliveryAdmissionContext(ctx context.Context, sourceID i
 func (s *Store) chatsAfterDeliveryApprovalTx(ctx context.Context, tx *loggedTx, personUID, where string, args ...any) (bool, error) {
 	later := "c.created_at > approval.created_at"
 	if !s.IsPostgreSQL() {
-		later = "julianday(c.created_at) > julianday(approval.created_at)"
+		// SQLite records the chat only to the second. A chat from the second of
+		// the approval counts as later, because the order is not known.
+		later = "unixepoch(c.created_at) >= unixepoch(approval.created_at)"
 	}
 	var found bool
 	err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM conversations c,
