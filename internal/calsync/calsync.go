@@ -8,7 +8,6 @@
 package calsync
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json/v2"
@@ -19,6 +18,7 @@ import (
 	"strings"
 
 	"go.kenn.io/msgvault/internal/gcal"
+	"go.kenn.io/msgvault/internal/meetingarchive"
 	"go.kenn.io/msgvault/internal/rederive"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -428,7 +428,7 @@ func (s *Syncer) persistOne(ctx context.Context, sourceID int64, cal gcal.Calend
 	}
 	result.InsertedIDs = append(result.InsertedIDs, id)
 	old, exists := stored[key]
-	changed := exists && !bytes.Equal(old.Raw, ev.Raw)
+	changed := exists && !meetingarchive.JSONEvidenceEqual(old.Raw, ev.Raw)
 	if !exists {
 		result.EventsAdded++
 	} else if changed {

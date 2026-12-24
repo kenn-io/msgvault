@@ -505,7 +505,7 @@ func TestFull_IdempotentReRun(t *testing.T) {
 	s, st := newSyncer(t, m, Options{})
 
 	event := &m.FullEvents["primary"][0][0]
-	event.Raw = []byte(`{"summary":"One"}`)
+	event.Raw = []byte(`{"id":"e1","summary":"One"}`)
 	res, err := s.Full(t.Context())
 	require.NoError(err)
 	assert.Equal([]int{1, 0, 1}, []int{res.EventsAdded, res.EventsUpdated, res.EventsCancelled})
@@ -514,6 +514,7 @@ func TestFull_IdempotentReRun(t *testing.T) {
 	assert.Equal(2, countMessages(t, st, src.ID))
 
 	// Re-run: no duplicate rows, stable ids.
+	event.Raw = []byte(`{"summary":"One","id":"e1"}`)
 	res, err = s.Full(t.Context())
 	require.NoError(err)
 	assert.Equal([]int{0, 0, 0}, []int{res.EventsAdded, res.EventsUpdated, res.EventsCancelled})
@@ -522,7 +523,7 @@ func TestFull_IdempotentReRun(t *testing.T) {
 	assert.Equal(first.id, again.id, "message id stable across re-sync")
 
 	event.Summary = "Renamed"
-	event.Raw = []byte(`{"summary":"Renamed"}`)
+	event.Raw = []byte(`{"summary":"Renamed","id":"e1"}`)
 	res, err = s.Full(t.Context())
 	require.NoError(err)
 	assert.Equal([]int{0, 1, 0}, []int{res.EventsAdded, res.EventsUpdated, res.EventsCancelled})
