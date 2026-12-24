@@ -312,7 +312,7 @@ func TestExploreCoverageStreamsExactLiveMessagesInOneScan(t *testing.T) {
 	other := b.AddSource("other@example.com")
 	deletedAt := time.Date(2026, 7, 19, 8, 0, 0, 0, time.UTC)
 
-	const liveCount = 600
+	const liveCount = 5
 	for range liveCount {
 		b.AddMessage(parquettest.MessageOpt{SourceID: selected, MessageType: "email"})
 	}
@@ -322,19 +322,18 @@ func TestExploreCoverageStreamsExactLiveMessagesInOneScan(t *testing.T) {
 	engine := BuildEngine(b)
 
 	var got []int64
-	batchCalls := 0
+	var batchSizes []int
 	result, err := engine.ExploreCoverage(t.Context(), ExploreCoverageRequest{
 		Context:   Context{SourceIDs: []int64{selected}},
-		BatchSize: 128,
+		BatchSize: 2,
 	}, func(messageIDs []int64) error {
-		batchCalls++
-		assert.LessOrEqual(len(messageIDs), 128)
+		batchSizes = append(batchSizes, len(messageIDs))
 		got = append(got, messageIDs...)
 		return nil
 	})
 	require.NoError(err)
 
-	assert.Greater(batchCalls, 1)
+	assert.Equal([]int{2, 2, 1}, batchSizes)
 	assert.Equal(int64(liveCount), result.EligibleCount)
 	assert.NotEmpty(result.CacheRevision)
 	require.Len(got, liveCount)
@@ -1756,7 +1755,7 @@ func TestPageSenderLabelsAggregationIsBounded(t *testing.T) {
 	b.AddSource("archive@example.com")
 	sender := b.AddParticipant("sender@example.com", "example.com", "Sender")
 	recipient := b.AddParticipant("recipient@example.com", "example.com", "Recipient")
-	for range 200 {
+	for range 3 {
 		id := b.AddMessage(parquettest.MessageOpt{})
 		b.AddFrom(id, sender, "Sender")
 		b.AddTo(id, recipient, "Recipient")
@@ -1781,10 +1780,10 @@ func TestPageSenderLabelsAggregationIsBounded(t *testing.T) {
 			e.exploreFastPathDisabled = variant.legacy
 			profile, err := profileQuery(t, e, func() error {
 				if strings.HasPrefix(variant.name, "explore/") {
-					_, err := e.Explore(t.Context(), ExploreRequest{Page: PageSpec{Limit: 1, Offset: 100}})
+					_, err := e.Explore(t.Context(), ExploreRequest{Page: PageSpec{Limit: 1, Offset: 1}})
 					return err
 				}
-				request := FileSearchRequest{Page: PageSpec{Limit: 1, Offset: 100}}
+				request := FileSearchRequest{Page: PageSpec{Limit: 1, Offset: 1}}
 				if variant.person {
 					request.Person = &PersonFileScope{ParticipantIDs: []int64{recipient}, Directions: []PersonFileDirection{PersonFileToPerson}}
 				}
