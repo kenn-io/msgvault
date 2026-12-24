@@ -1067,56 +1067,44 @@ it('keeps credential and provider saves immediate while workspace drafts remain 
   expect(seen.find(request => request.path.endsWith('/providers/primary'))?.body).toMatchObject({ endpoint: 'https://changed.example.test' });
 });
 
-it('starts the visual index from Overview and refreshes its row', async () => {
-  let built = false;
-  const { client, operationsController, onStatusChange } = fixture(settingsDoc(), request => {
-    if (request.url.endsWith('/operations/status')) return Response.json({ lanes: lanes(lane('visual_embedding', { supported_actions: built ? [] : ['visual_build'] })) });
-    if (request.url.endsWith('/multimodal/status')) return Response.json(visualStatus);
-    if (request.url.endsWith('/multimodal/build')) {
-      built = true;
-      return Response.json({});
-    }
-  });
-  render(SettingsWorkspace, { client, operationsController, onStatusChange });
-  const name = 'Build visual index, Visual search';
-  await fireEvent.click(await screen.findByRole('button', { name }));
-  await waitFor(() => expect(screen.queryByRole('button', { name })).toBeNull());
-});
-
-it.each([
-  { provider: 'hosted', local: false },
-  { provider: 'built-in', local: true },
-])('confirms a $provider visual build only when its row showed the warning', async ({ local }) => {
+it('warns before a hosted visual build and refreshes the Overview row afterward', async () => {
   let body: unknown;
   const { client, operationsController, onStatusChange } = fixture(settingsDoc(), async request => {
-    if (request.url.endsWith('/operations/status')) return Response.json({ lanes: lanes(lane('visual_embedding', { supported_actions: ['visual_build'] })) });
-    if (request.url.endsWith('/multimodal/status')) return Response.json({ ...visualStatus, local });
+    if (request.url.endsWith('/operations/status')) return Response.json({ lanes: lanes(lane('visual_embedding', { supported_actions: body ? [] : ['visual_build'] })) });
+    if (request.url.endsWith('/multimodal/status')) return Response.json({ ...visualStatus, local: false });
     if (request.url.endsWith('/multimodal/build')) {
       body = await request.json();
       return Response.json({});
     }
   });
   render(SettingsWorkspace, { client, operationsController, onStatusChange });
-  const button = await screen.findByRole('button', { name: 'Build visual index, Visual search' });
-  expect(screen.queryByText('Sends attachments to your search provider.') === null).toBe(local);
-  if (local) expect(button.getAttribute('aria-describedby')).toBeNull();
-  else expect(screen.getByRole('button', { name: 'Build visual index, Visual search', description: 'Sends attachments to your search provider.' })).toBe(button);
+  const name = 'Build visual index, Visual search';
+  const description = 'Sends attachments to your search provider.';
+  const button = await screen.findByRole('button', { name, description });
+  expect(screen.getByText(description)).toBeDefined();
   await fireEvent.click(button);
-  await waitFor(() => expect(body).toEqual({ consent: !local }));
+  await waitFor(() => expect(body).toEqual({ consent: true }));
+  await waitFor(() => expect(screen.queryByRole('button', { name })).toBeNull());
 });
 
-it('shows the upload warning after a build is refused because the provider became hosted', async () => {
+it('requests a built-in visual build without consent and warns if the provider became hosted', async () => {
   let local = true;
-  const { client, operationsController, onStatusChange } = fixture(settingsDoc(), request => {
+  let body: unknown;
+  const { client, operationsController, onStatusChange } = fixture(settingsDoc(), async request => {
     if (request.url.endsWith('/operations/status')) return Response.json({ lanes: lanes(lane('visual_embedding', { supported_actions: ['visual_build'] })) });
     if (request.url.endsWith('/multimodal/status')) return Response.json({ ...visualStatus, local });
     if (request.url.endsWith('/multimodal/build')) {
+      body = await request.json();
       local = false;
       return Response.json({ error: 'visual_consent_required', message: 'Confirm the upload.' }, { status: 400 });
     }
   });
   render(SettingsWorkspace, { client, operationsController, onStatusChange });
-  await fireEvent.click(await screen.findByRole('button', { name: 'Build visual index, Visual search' }));
+  const button = await screen.findByRole('button', { name: 'Build visual index, Visual search' });
+  expect(screen.queryByText('Sends attachments to your search provider.')).toBeNull();
+  expect(button.getAttribute('aria-describedby')).toBeNull();
+  await fireEvent.click(button);
+  await waitFor(() => expect(body).toEqual({ consent: false }));
   await screen.findByText('This build now sends attachments to your search provider. To confirm, start it again.');
   await screen.findByText('Sends attachments to your search provider.');
 });

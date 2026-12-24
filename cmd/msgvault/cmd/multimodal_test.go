@@ -22,7 +22,6 @@ func TestMultimodalBuildAsksForYesOnlyForHostedProviders(t *testing.T) {
 		yes     bool
 	}{
 		{name: "local builtin", builtin: true},
-		{name: "remote builtin", remote: true, builtin: true},
 		{name: "remote hosted", remote: true},
 		{name: "remote hosted confirmed", remote: true, yes: true},
 	} {

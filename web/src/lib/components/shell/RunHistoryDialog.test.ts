@@ -1,3 +1,5 @@
+import * as api from '../../api/generated/api/api';
+import { tick } from 'svelte';
 import { lane, lanes, visualStatus } from '../../../test/operations';
 import { fireEvent, render, screen, within } from '@testing-library/svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -67,6 +69,7 @@ describe('Past runs', () => {
     { provider: 'built-in', status: () => Response.json({ ...visualStatus, local: true }), warned: false },
     { provider: 'unreadable', status: () => Response.json({}, { status: 503 }), warned: true },
   ])('confirms a $provider build only when it showed the upload warning', async ({ status, warned }) => {
+    const readStatus = vi.spyOn(api, 'getVisualAttachmentStatus');
     let body: unknown;
     const client = createAPIClient(async input => {
       const request = input as Request;
@@ -83,6 +86,10 @@ describe('Past runs', () => {
       state: { ...defaultOperationsState(), operationRunID: run.id },
       onNavigate: vi.fn(), onclose: vi.fn(), onConfigure: vi.fn() });
     const button = await screen.findByRole('button', { name: 'Build visual index' });
+    await vi.waitFor(() => expect(readStatus).toHaveBeenCalled());
+    await readStatus.mock.results[0].value;
+    readStatus.mockRestore();
+    await tick();
     await vi.waitFor(() => expect(screen.queryByText('Sends attachments to your search provider.') !== null).toBe(warned));
     if (warned) expect(screen.getByRole('button', { name: 'Build visual index', description: 'Sends attachments to your search provider.' })).toBe(button);
     else expect(button.getAttribute('aria-describedby')).toBeNull();
