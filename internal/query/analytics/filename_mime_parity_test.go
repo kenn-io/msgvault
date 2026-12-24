@@ -42,7 +42,7 @@ func TestFilenameMIMEFamilyParity(t *testing.T) {
 		{"application/pdf; charset=utf-8", "other"}, {" application/pdf", "other"},
 	} {
 		var got string
-		require.NoError(db.QueryRowContext(t.Context(), `SELECT `+sqlFileMIMEFamilyExpr()+` FROM (SELECT CAST(? AS VARCHAR) AS mime_type) AS a`, tc.mime).Scan(&got))
+		require.NoError(db.QueryRowContext(t.Context(), `SELECT `+sqlFileMIMEFamilyExpr()+` FROM (SELECT CAST(? AS VARCHAR) AS mime_type, CAST(NULL AS VARCHAR) AS filename) AS a`, tc.mime).Scan(&got))
 		assert.Equal(t, tc.want, got, "%v", tc.mime)
 	}
 }
