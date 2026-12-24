@@ -117,6 +117,23 @@ describe('CardDAVController', () => {
     controller.destroy();
   });
 
+  it('says how many people a sync published and held back', async () => {
+    const fetchFn = vi.fn<typeof fetch>(async (input) => {
+      const path = new URL(requestOf(input).url).pathname;
+      if (path.endsWith('/status')) return Response.json(idleStatus);
+      if (path.endsWith('/books')) return Response.json({ books: [] });
+      if (path.endsWith('/runs')) return Response.json({ runs: [] });
+      return Response.json({ books: 1, created: 0, updated: 0, removed: 0, auto_published: 4, publication_held: 1 });
+    });
+    const controller = new CardDAVController(createAPIClient(fetchFn));
+    await controller.load();
+
+    await controller.sync();
+
+    expect(controller.syncStatus).toBe('CardDAV sync completed. Published 4 people. Held back 1 person.');
+    controller.destroy();
+  });
+
   it('restores sync after an idle Connections summary replaces a failed status read', async () => {
     const fetchFn = vi.fn<typeof fetch>(async (input) => {
       const request = requestOf(input);

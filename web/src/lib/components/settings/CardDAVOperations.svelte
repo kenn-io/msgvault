@@ -45,7 +45,10 @@
 
   function changeRole(book: CardDAVBook, field: keyof CardDAVBookRoles, checked: boolean): void {
     const next = { ...controller.rolesFor(book), [field]: checked };
-    if (field === 'write_target' && checked) next.subscribed = true;
+    if (field === 'write_target' && checked) {
+      next.subscribed = true;
+      next.publish_policy ??= book.publish_policy;
+    }
     if (field === 'subscribed' && !checked) next.write_target = false;
     controller.setBookDraft(book.id, next);
   }

@@ -284,14 +284,15 @@ export class CardDAVController {
         refreshBooks = succeeded || data.status === 'partial';
         reconcile = true;
         this.bindingConflicts = data.binding_conflicts;
+        const publication = publicationSummary(data.auto_published, data.publication_held);
         if (!succeeded) {
           const names = (data.connections ?? [])
             .filter((outcome) => outcome.status !== 'succeeded')
             .map((outcome) => outcome.connection);
-          this.syncError = `CardDAV sync ${data.status}. Connections needing attention: ${names.join(', ')}.`;
+          this.syncError = `CardDAV sync ${data.status}. Connections needing attention: ${names.join(', ')}.${publication}`;
         }
         if (succeeded) {
-          this.syncStatus = 'CardDAV sync completed.';
+          this.syncStatus = `CardDAV sync completed.${publication}`;
         }
       } else if (isCardDAVPausedForUpgrade(response.status, error?.error)) {
         this.syncError = CARDDAV_PAUSED_FOR_UPGRADE_MESSAGE;
@@ -622,6 +623,10 @@ function normalizedRoles(roles: CardDAVBookRoles): CardDAVBookRoles {
     lookup_source: roles.lookup_source,
     write_target: roles.write_target,
   };
+}
+function publicationSummary(published = 0, held = 0): string {
+  const people = (count: number) => `${count.toLocaleString()} ${count === 1 ? 'person' : 'people'}`;
+  return (published ? ` Published ${people(published)}.` : '') + (held ? ` Held back ${people(held)}.` : '');
 }
 function uniqueRuns(runs: CardDAVRun[]): CardDAVRun[] {
   const seen = new Set<number>();
