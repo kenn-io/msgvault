@@ -59,9 +59,6 @@ func forwardedSourceSelection(account string, args map[string]any) (accountSelec
 }
 
 func (h *handlers) sourceExists(ctx context.Context, id int64) (bool, error) {
-	if lookup, ok := h.engine.(query.SourceLookup); ok {
-		return lookup.SourceExists(ctx, id)
-	}
 	accounts, err := h.engine.ListAccounts(ctx)
 	if err != nil {
 		return false, err

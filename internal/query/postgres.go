@@ -38,14 +38,6 @@ var _ DeletionTargetSearchResolver = (*pgEngine)(nil)
 var _ BoundedDeletionTargetSearchResolver = (*pgEngine)(nil)
 var _ DeletionTargetAggregateSearchResolver = (*pgEngine)(nil)
 
-func (e *pgEngine) SourceExists(ctx context.Context, id int64) (bool, error) {
-	lookup, ok := e.Engine.(SourceLookup)
-	if !ok {
-		return false, ErrNotImplemented
-	}
-	return lookup.SourceExists(ctx, id)
-}
-
 type deletionTargetsByMessageIDsResolver interface {
 	GetDeletionTargetsByMessageIDs(ctx context.Context, ids []int64) ([]DeletionTarget, error)
 }

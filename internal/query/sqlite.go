@@ -1541,15 +1541,6 @@ func (e *SQLiteEngine) ListVirtualAccounts(ctx context.Context) (map[int64][]sto
 	return store.ReadVirtualAccountsContext(ctx, e.db, e.dialect.Rebind, e.dialect.UnicodeLowerExpression)
 }
 
-func (e *SQLiteEngine) SourceExists(ctx context.Context, id int64) (bool, error) {
-	if ids := sourcescope.IDs(ctx); ids != nil && !slices.Contains(ids, id) {
-		return false, nil
-	}
-	var exists bool
-	err := e.queryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM sources WHERE id = ?)", id).Scan(&exists)
-	return exists, err
-}
-
 // ListAccounts returns all source accounts.
 func (e *SQLiteEngine) ListAccounts(ctx context.Context) ([]AccountInfo, error) {
 	conditions, args := appendIDFilter([]string{"TRUE"}, nil, "id", nil, sourcescope.IDs(ctx))

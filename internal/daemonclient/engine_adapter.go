@@ -1409,18 +1409,6 @@ func (e *Engine) SearchByDomains(ctx context.Context, domains []string, after, b
 	}, nil
 }
 
-func (e *Engine) SourceExists(ctx context.Context, id int64) (bool, error) {
-	_, err := APIResponse(e.store, func(client *apiclient.Client) (*generated.ListSourceIdentitiesResp, error) {
-		return client.ListSourceIdentitiesWithResponse(ctx, &generated.ListSourceIdentitiesRequestOptions{
-			PathParams: &generated.ListSourceIdentitiesPath{SourceID: id},
-		})
-	})
-	if apiErr, ok := errors.AsType[*APIError](err); ok && apiErr.Code == "source_not_found" {
-		return false, nil
-	}
-	return err == nil, err
-}
-
 // ListAccounts returns all archive source accounts.
 func (e *Engine) ListAccounts(ctx context.Context) ([]query.AccountInfo, error) {
 	accounts, err := e.store.GetCLIAccounts(ctx)

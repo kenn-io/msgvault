@@ -88,6 +88,8 @@ func TestAgentReadsThroughMCPSDK(t *testing.T) {
 		{ToolGetMessage, map[string]any{"id": ids[1]}, true},
 		{ToolGetStats, map[string]any{}, false},
 		{ToolListMessages, map[string]any{}, false},
+		{ToolListMessages, map[string]any{"source_id": src.ID}, false},
+		{ToolListMessages, map[string]any{"source_id": other.ID}, true},
 		{ToolSearchByDomains, map[string]any{"domains": "example.test"}, false},
 		{ToolSearchMessageBodies, map[string]any{"query": "glacier"}, st.IsPostgreSQL()},
 	} {
@@ -99,6 +101,9 @@ func TestAgentReadsThroughMCPSDK(t *testing.T) {
 			requirements.NoError(err)
 			requirements.NotNil(result)
 			assertions.Equal(tc.denied, result.IsError, task5SDKResultText(result))
+			if tc.name == ToolListMessages && tc.denied {
+				assertions.Contains(task5SDKResultText(result), fmt.Sprintf("source not found: %d", other.ID))
+			}
 			if !tc.denied {
 				assertions.NotContains(task5SDKResultText(result), other.Identifier)
 			}
