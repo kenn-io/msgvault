@@ -22,15 +22,16 @@ func messageByteLimit(ctx context.Context) int64 {
 	return value
 }
 
-// messageRawColumns returns the raw_data column (NULL when over the limit) and its stored size.
-func messageRawColumns(limit int64) (string, string) {
-	rawSize := "length(mr.raw_data)"
+const messageRawSizeSQL = "length(mr.raw_data)"
+
+// messageRawColumn returns the raw_data column, or NULL when the row is over the limit.
+func messageRawColumn(limit int64) string {
 	if limit <= 0 {
-		return "mr.raw_data", rawSize
+		return "mr.raw_data"
 	}
 	// zlib output is never much larger than its input, so this only skips rows that would inflate past limit.
 	return fmt.Sprintf("CASE WHEN %s <= CASE WHEN mr.compression = 'zlib' THEN %d ELSE %d END THEN mr.raw_data END",
-		rawSize, compressedMessageByteLimit(limit), limit), rawSize
+		messageRawSizeSQL, compressedMessageByteLimit(limit), limit)
 }
 
 func compressedMessageByteLimit(limit int64) int64 {

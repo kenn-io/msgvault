@@ -3,11 +3,8 @@ package query
 import (
 	"context"
 	"database/sql"
-	"os"
-	"path/filepath"
 	"testing"
 
-	_ "github.com/mattn/go-sqlite3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/testutil/dbtest"
@@ -16,20 +13,6 @@ import (
 type messageDetailReader interface {
 	GetMessage(ctx context.Context, id int64) (*MessageDetail, error)
 	GetMessageBySourceID(ctx context.Context, sourceMessageID string, sourceIDs []int64) (*MessageDetail, error)
-}
-
-func seedMessageDetailSenderFixture(t *testing.T) (string, *sql.DB) {
-	t.Helper()
-	dbtest.SkipIfPostgres(t, "SQLite fixtures require SQLite")
-	dbPath := filepath.Join(t.TempDir(), "msgvault.db")
-	db, err := sql.Open("sqlite3", dbPath)
-	require.NoError(t, err, "open sqlite fixture")
-	schema, err := os.ReadFile("../store/schema.sql")
-	require.NoError(t, err, "read schema")
-	_, err = db.ExecContext(t.Context(), string(schema))
-	require.NoError(t, err, "create schema")
-	seedMessageDetailSenderRows(t, db)
-	return dbPath, db
 }
 
 func seedMessageDetailSenderRows(t *testing.T, db *sql.DB) {

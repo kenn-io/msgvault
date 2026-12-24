@@ -437,10 +437,10 @@ func extractBodyFromRawShared(ctx context.Context, db store.SQLReader, rebind re
 	var storedBytes int64
 
 	limit := messageByteLimit(ctx)
-	rawColumn, rawSize := messageRawColumns(limit)
+	rawColumn := messageRawColumn(limit)
 	err := db.QueryRowContext(ctx, rebind(fmt.Sprintf(`
 		SELECT %s, mr.compression, %s FROM message_raw mr WHERE mr.message_id = ?
-	`, rawColumn, rawSize)), messageID).Scan(&compressed, &compression, &storedBytes)
+	`, rawColumn, messageRawSizeSQL)), messageID).Scan(&compressed, &compression, &storedBytes)
 	if err != nil {
 		return "", err
 	}
@@ -475,13 +475,13 @@ func getMessageRawShared(ctx context.Context, db store.SQLReader, rebind rebindF
 	var storedBytes int64
 
 	limit := messageByteLimit(ctx)
-	rawColumn, rawSize := messageRawColumns(limit)
+	rawColumn := messageRawColumn(limit)
 	err := db.QueryRowContext(ctx, rebind(fmt.Sprintf(`
 		SELECT %s, mr.compression, %s
 		FROM message_raw mr
 		JOIN messages m ON m.id = mr.message_id
 		WHERE mr.message_id = ? AND mr.raw_format = 'mime' AND %s
-	`, rawColumn, rawSize, store.LiveMessagesWhere("m", false))), messageID).Scan(&compressed, &compression, &storedBytes)
+	`, rawColumn, messageRawSizeSQL, store.LiveMessagesWhere("m", false))), messageID).Scan(&compressed, &compression, &storedBytes)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
