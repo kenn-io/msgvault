@@ -545,7 +545,8 @@ variable holding the key. Both flags require `--http`, and the file flag takes
 priority over the environment variable. If the selected source is empty,
 missing, or unreadable, the command fails before connecting to the backend.
 When you pass neither flag, the effective `[server]` key remains the inbound
-credential. See [Configuration](../configuration.md#server) for file security
+credential. If you replace that key and restart the daemon, the MCP server
+stops, because it would still accept the old key. Start it again. See [Configuration](../configuration.md#server) for file security
 and remote backend environment controls. You can also set `MSGVAULT_REMOTE_URL`,
 `MSGVAULT_REMOTE_API_KEY_FILE`, and `MSGVAULT_REMOTE_ALLOW_INSECURE` to select
 a backend without config seeding.
