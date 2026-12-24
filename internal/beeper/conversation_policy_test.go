@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"testing"
 	"time"
 
@@ -617,7 +618,7 @@ func TestStubRetention(t *testing.T) {
 		_, err := imp.Import(t.Context(), opts)
 		require.NoError(t, err)
 		for i := maxTailProbePages; i > 0; i-- {
-			f.prependMsgs(chat.ID, fakeMsg{ID: fmt.Sprint(i), SortKey: i, Timestamp: now.Add(-time.Duration(maxTailProbePages+1-i) * time.Minute), Text: "noise", SenderID: "peer"})
+			f.prependMsgs(chat.ID, fakeMsg{ID: strconv.Itoa(i), SortKey: i, Timestamp: now.Add(-time.Duration(maxTailProbePages+1-i) * time.Minute), Text: "noise", SenderID: "peer"})
 		}
 		sum, err := imp.Import(t.Context(), opts)
 		require.NoError(t, err)
