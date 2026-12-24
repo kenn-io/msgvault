@@ -2882,7 +2882,7 @@ func (a *storeAPIAdapter) ListMessagesContext(
 
 var _ api.MessageBodyLoader = (*storeAPIAdapter)(nil)
 
-func (a *storeAPIAdapter) ForeignContactValuesContext(ctx context.Context, messageIDs []int64) (map[int64][]string, error) {
+func (a *storeAPIAdapter) ForeignContactValuesContext(ctx context.Context, messageIDs []int64) (map[int64]store.ForeignContactValues, error) {
 	return a.store.ForeignContactValuesContext(ctx, messageIDs)
 }
 

@@ -194,14 +194,14 @@ func withholdRows[T any](s *Server, w http.ResponseWriter, r *http.Request, rows
 
 // foreignContactReader finds contact details that a source scope does not cover.
 type foreignContactReader interface {
-	ForeignContactValuesContext(ctx context.Context, messageIDs []int64) (map[int64][]string, error)
+	ForeignContactValuesContext(ctx context.Context, messageIDs []int64) (map[int64]store.ForeignContactValues, error)
 }
 
 // foreignContacts returns the names and phone numbers to leave out of each
 // message, because only accounts outside the caller's sources provide them.
-func (s *Server) foreignContacts(ctx context.Context, ids ...int64) (map[int64][]string, error) {
+func (s *Server) foreignContacts(ctx context.Context, ids ...int64) (map[int64]store.ForeignContactValues, error) {
 	if !sourcescope.Restricted(ctx) {
-		return map[int64][]string{}, nil
+		return map[int64]store.ForeignContactValues{}, nil
 	}
 	reader, ok := s.store.(foreignContactReader)
 	if !ok {
@@ -215,34 +215,45 @@ func (s *Server) foreignContacts(ctx context.Context, ids ...int64) (map[int64][
 	return values, nil
 }
 
-// withoutForeign removes the listed names and numbers from a contact label,
-// either on their own or as the name in "Name <address>".
-func withoutForeign(label string, foreign []string) string {
-	for _, value := range foreign {
-		if strings.TrimSpace(label) == value {
-			return ""
-		}
-		if address, ok := strings.CutPrefix(strings.TrimSpace(label), value+" <"); ok {
-			return strings.TrimSuffix(address, ">")
-		}
+// cleanContactLabel applies foreign to a label that is a name, an address, or
+// "Name <address>".
+func cleanContactLabel(label string, foreign store.ForeignContactValues) string {
+	i := strings.LastIndex(label, " <")
+	if i < 0 || !strings.HasSuffix(label, ">") {
+		cleaned, _ := foreign.Clean(label, "")
+		return cleaned
 	}
-	return label
+	name, address := foreign.Clean(label[:i], label[i+2:len(label)-1])
+	switch {
+	case strings.TrimSpace(name) == "":
+		return address
+	case address == "":
+		return name
+	default:
+		return name + " <" + address + ">"
+	}
 }
 
-func removeForeignAddresses(addresses []query.Address, foreign []string) {
+func cleanContactAddresses(addresses []query.Address, foreign store.ForeignContactValues) {
 	for i := range addresses {
-		addresses[i].Name = withoutForeign(addresses[i].Name, foreign)
+		addresses[i].Name, addresses[i].Email = foreign.Clean(addresses[i].Name, addresses[i].Email)
 	}
 }
 
-func removeForeignLabels(labels []string, foreign []string) {
+func cleanContactLabels(labels []string, foreign store.ForeignContactValues) {
 	for i := range labels {
-		labels[i] = withoutForeign(labels[i], foreign)
+		labels[i] = cleanContactLabel(labels[i], foreign)
 	}
+}
+
+// cleanSender applies foreign to the separate fields of a sender.
+func cleanSender(name, email, phone *string, foreign store.ForeignContactValues) {
+	*name, *email = foreign.Clean(*name, *email)
+	_, *phone = foreign.Clean("", *phone)
 }
 
 // maskForeignContacts applies foreignContacts to each row.
-func maskForeignContacts[T any](s *Server, w http.ResponseWriter, r *http.Request, rows []T, id func(*T) int64, mask func(*T, []string)) bool {
+func maskForeignContacts[T any](s *Server, w http.ResponseWriter, r *http.Request, rows []T, id func(*T) int64, mask func(*T, store.ForeignContactValues)) bool {
 	ids := make([]int64, len(rows))
 	for i := range rows {
 		ids[i] = id(&rows[i])
@@ -253,7 +264,7 @@ func maskForeignContacts[T any](s *Server, w http.ResponseWriter, r *http.Reques
 		return false
 	}
 	for i := range rows {
-		if values := foreign[id(&rows[i])]; len(values) > 0 {
+		if values, ok := foreign[id(&rows[i])]; ok {
 			mask(&rows[i], values)
 		}
 	}
@@ -277,34 +288,36 @@ func (s *Server) maskMessageSummaries(w http.ResponseWriter, r *http.Request, ro
 	return ok
 }
 
-func removeForeignFromStoreMessage(row **store.APIMessage, foreign []string) {
+func removeForeignFromStoreMessage(row **store.APIMessage, foreign store.ForeignContactValues) {
 	msg := *row
-	msg.From, msg.FromName, msg.FromPhone = withoutForeign(msg.From, foreign), withoutForeign(msg.FromName, foreign), withoutForeign(msg.FromPhone, foreign)
+	msg.From = cleanContactLabel(msg.From, foreign)
+	cleanSender(&msg.FromName, &msg.FromEmail, &msg.FromPhone, foreign)
 	for _, labels := range [][]string{msg.To, msg.Cc, msg.Bcc} {
-		removeForeignLabels(labels, foreign)
+		cleanContactLabels(labels, foreign)
 	}
 	for i := range msg.ToParticipants {
-		msg.ToParticipants[i].Display = withoutForeign(msg.ToParticipants[i].Display, foreign)
+		msg.ToParticipants[i].Display = cleanContactLabel(msg.ToParticipants[i].Display, foreign)
 	}
 }
 
-func removeForeignFromSummary(row *MessageSummary, foreign []string) {
-	row.From, row.FromName, row.FromPhone = withoutForeign(row.From, foreign), withoutForeign(row.FromName, foreign), withoutForeign(row.FromPhone, foreign)
+func removeForeignFromSummary(row *MessageSummary, foreign store.ForeignContactValues) {
+	row.From = cleanContactLabel(row.From, foreign)
+	cleanSender(&row.FromName, &row.FromEmail, &row.FromPhone, foreign)
 	for _, labels := range [][]string{row.To, row.Cc, row.Bcc} {
-		removeForeignLabels(labels, foreign)
+		cleanContactLabels(labels, foreign)
 	}
 	if row.Recipients != nil {
 		for _, addresses := range [][]query.Address{row.Recipients.To, row.Recipients.Cc, row.Recipients.Bcc} {
-			removeForeignAddresses(addresses, foreign)
+			cleanContactAddresses(addresses, foreign)
 		}
 	}
 }
 
 func (s *Server) maskQuerySummaries(w http.ResponseWriter, r *http.Request, rows []query.MessageSummary) bool {
-	if !maskForeignContacts(s, w, r, rows, func(row *query.MessageSummary) int64 { return row.ID }, func(row *query.MessageSummary, foreign []string) {
-		row.FromName, row.FromPhone = withoutForeign(row.FromName, foreign), withoutForeign(row.FromPhone, foreign)
+	if !maskForeignContacts(s, w, r, rows, func(row *query.MessageSummary) int64 { return row.ID }, func(row *query.MessageSummary, foreign store.ForeignContactValues) {
+		cleanSender(&row.FromName, &row.FromEmail, &row.FromPhone, foreign)
 		for _, addresses := range [][]query.Address{row.To, row.Cc, row.Bcc} {
-			removeForeignAddresses(addresses, foreign)
+			cleanContactAddresses(addresses, foreign)
 		}
 	}) {
 		return false
@@ -324,9 +337,9 @@ func (s *Server) maskQuerySummaries(w http.ResponseWriter, r *http.Request, rows
 }
 
 func (s *Server) maskThread(w http.ResponseWriter, r *http.Request, rows []query.ThreadMessage) bool {
-	if !maskForeignContacts(s, w, r, rows, func(row *query.ThreadMessage) int64 { return row.ID }, func(row *query.ThreadMessage, foreign []string) {
+	if !maskForeignContacts(s, w, r, rows, func(row *query.ThreadMessage) int64 { return row.ID }, func(row *query.ThreadMessage, foreign store.ForeignContactValues) {
 		for _, addresses := range [][]query.Address{row.From, row.To, row.Cc} {
-			removeForeignAddresses(addresses, foreign)
+			cleanContactAddresses(addresses, foreign)
 		}
 	}) {
 		return false
@@ -336,9 +349,9 @@ func (s *Server) maskThread(w http.ResponseWriter, r *http.Request, rows []query
 }
 
 func (s *Server) maskMessageDetail(w http.ResponseWriter, r *http.Request, msg *query.MessageDetail) bool {
-	if !maskForeignContacts(s, w, r, []*query.MessageDetail{msg}, func(msg **query.MessageDetail) int64 { return (*msg).ID }, func(msg **query.MessageDetail, foreign []string) {
+	if !maskForeignContacts(s, w, r, []*query.MessageDetail{msg}, func(msg **query.MessageDetail) int64 { return (*msg).ID }, func(msg **query.MessageDetail, foreign store.ForeignContactValues) {
 		for _, addresses := range [][]query.Address{(*msg).From, (*msg).To, (*msg).Cc, (*msg).Bcc} {
-			removeForeignAddresses(addresses, foreign)
+			cleanContactAddresses(addresses, foreign)
 		}
 	}) {
 		return false

@@ -23,6 +23,7 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	msgexport "go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/vector"
@@ -1383,4 +1384,31 @@ func TestAgentReadsLeaveOutContactDetailsOfOtherAccounts(t *testing.T) {
 	}
 	t.Cleanup(withEngine.agentGrants.Close)
 	t.Cleanup(withStore.agentGrants.Close)
+}
+
+func TestCleanContactLabelKeepsWhatIsAllowed(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	granted, id, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "work@example.com", "message", "glacier", "body")
+	require.NoError(t, err)
+	_, privateID, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "home@example.com", "private", "other", "body")
+	require.NoError(t, err)
+	alice, err := st.EnsureParticipant("alice@example.net", "Alice\t", "example.net")
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE participants SET display_name = ?, phone_number = '+15550100' WHERE id = ?`), "Alice\t", alice)
+	require.NoError(t, err)
+	for _, message := range []int64{id, privateID} {
+		require.NoError(t, st.ReplaceMessageRecipients(message, "from", []int64{alice}, nil))
+	}
+	values, err := st.ForeignContactValuesContext(sourcescope.WithSourceIDs(t.Context(), []int64{granted.ID}), []int64{id})
+	require.NoError(t, err)
+	for label, want := range map[string]string{
+		"Alice\t <alice@example.net>": "alice@example.net",
+		"Alice <+15550100>":           "",
+		"Work Name <+15550100>":       "Work Name",
+		"Work Name <a@example.com>":   "Work Name <a@example.com>",
+		"+15550100":                   "",
+		"alice@example.net":           "alice@example.net",
+	} {
+		assert.Equal(t, want, cleanContactLabel(label, values[id]), label)
+	}
 }

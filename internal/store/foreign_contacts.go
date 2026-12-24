@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -82,46 +83,79 @@ func (s *Store) foreignContactsContext(ctx context.Context, db chunkQuerier, par
 	return found, nil
 }
 
-// ForeignContactValuesContext returns, for each message, the names and phone
-// numbers of its participants that the caller's source scope does not support.
-// Without a scope it returns nothing.
-func (s *Store) ForeignContactValuesContext(ctx context.Context, messageIDs []int64) (map[int64][]string, error) {
-	values := make(map[int64][]string)
+// ForeignContactValues are the shared contact details that must not be shown with
+// a message. Two participants of a message can have the same name, so it also
+// has the email addresses of those whose own name may be shown.
+type ForeignContactValues struct {
+	names, phones map[string]bool
+	named         map[string]bool
+}
+
+// Clean removes a name and an address that the caller's sources do not support.
+// address is the one shown with the name, or empty.
+func (v ForeignContactValues) Clean(name, address string) (cleanName, cleanAddress string) {
+	key := strings.TrimSpace(name)
+	if v.phones[key] || v.names[key] && !v.named[strings.ToLower(strings.TrimSpace(address))] {
+		name = ""
+	}
+	if v.phones[strings.TrimSpace(address)] {
+		address = ""
+	}
+	return name, address
+}
+
+// ForeignContactValuesContext returns, for each message, the contact details of
+// its participants that the caller's source scope does not support. Messages
+// without any are left out. Without a scope it returns nothing.
+func (s *Store) ForeignContactValuesContext(ctx context.Context, messageIDs []int64) (map[int64]ForeignContactValues, error) {
+	values := make(map[int64]ForeignContactValues)
 	if !sourcescope.Restricted(ctx) || len(messageIDs) == 0 {
 		return values, nil
 	}
-	messages := make(map[int64][]int64)
+	messages, emails := make(map[int64][]int64), make(map[int64]string)
 	for _, query := range []string{
-		`SELECT m.sender_id, m.id FROM messages m WHERE m.sender_id IS NOT NULL AND m.id IN (%s)`,
-		`SELECT mr.participant_id, mr.message_id FROM message_recipients mr WHERE mr.message_id IN (%s)`,
+		`SELECT m.sender_id, m.id, COALESCE(p.email_address, '') FROM messages m JOIN participants p ON p.id = m.sender_id WHERE m.id IN (%s)`,
+		`SELECT mr.participant_id, mr.message_id, COALESCE(p.email_address, '') FROM message_recipients mr JOIN participants p ON p.id = mr.participant_id WHERE mr.message_id IN (%s)`,
 	} {
 		if err := queryInChunksContext(ctx, s.db, messageIDs, nil, query, func(rows *loggedRows) error {
 			var participant, message int64
-			if err := rows.Scan(&participant, &message); err != nil {
+			var email string
+			if err := rows.Scan(&participant, &message, &email); err != nil {
 				return err
 			}
 			messages[participant] = append(messages[participant], message)
+			emails[participant] = strings.ToLower(strings.TrimSpace(email))
 			return nil
 		}); err != nil {
 			return nil, fmt.Errorf("list message participants: %w", err)
 		}
 	}
-	participants := make([]int64, 0, len(messages))
-	for id := range messages {
-		participants = append(participants, id)
-	}
-	slices.Sort(participants)
-	foreign, err := s.foreignContactsContext(ctx, s.db, participants)
+	foreign, err := s.foreignContactsContext(ctx, s.db, slices.Sorted(maps.Keys(messages)))
 	if err != nil {
 		return nil, err
 	}
 	for id, contact := range foreign {
 		for _, message := range messages[id] {
-			for _, value := range []string{strings.TrimSpace(contact.name), contact.phone} {
-				// The sender is usually also the "from" recipient.
-				if value != "" && !slices.Contains(values[message], value) {
-					values[message] = append(values[message], value)
-				}
+			value, ok := values[message]
+			if !ok {
+				value = ForeignContactValues{names: map[string]bool{}, phones: map[string]bool{}, named: map[string]bool{}}
+				values[message] = value
+			}
+			if name := strings.TrimSpace(contact.name); name != "" {
+				value.names[name] = true
+			}
+			if contact.phone != "" {
+				value.phones[strings.TrimSpace(contact.phone)] = true
+			}
+		}
+	}
+	for id, email := range emails {
+		if foreign[id].name != "" || email == "" {
+			continue
+		}
+		for _, message := range messages[id] {
+			if value, ok := values[message]; ok {
+				value.named[email] = true
 			}
 		}
 	}

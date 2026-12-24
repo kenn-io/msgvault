@@ -56,17 +56,31 @@ func TestForeignContactValues(t *testing.T) {
 	exec(`UPDATE participants SET display_name = 'Carol' WHERE id = ?`, only)
 	carol := persist(granted, "carol", only, "")
 
+	// Another Alice, whose name comes from a granted account.
+	namesake := contact("alice@example.org")
+	exec(`UPDATE participants SET display_name = 'Alice Private' WHERE id = ?`, namesake)
+	require.NoError(t, st.ReplaceMessageRecipients(unnamed, "to", []int64{namesake}, nil))
+
 	ctx := sourcescope.WithSourceIDs(t.Context(), []int64{granted, chat})
 	ids := []int64{unnamed, bob, carol}
 	values, err := st.ForeignContactValuesContext(ctx, ids)
 	require.NoError(t, err)
-	assert.Equal(t, map[int64][]string{unnamed: {"Alice Private", phones}}, values,
-		"Bob's name is on a granted message, and Carol is known only from granted accounts")
+	require.Len(t, values, 1, "Bob's name is on a granted message, and Carol is known only from granted accounts")
+	type details struct{ name, address string }
+	clean := func(name, address string) details {
+		name, address = values[unnamed].Clean(name, address)
+		return details{name, address}
+	}
+	assert.Equal(t, details{"", "alice@example.net"}, clean("Alice Private", "alice@example.net"))
+	assert.Equal(t, details{"", "relay@example.com"}, clean("Alice Private\u00a0", "relay@example.com"))
+	assert.Equal(t, details{"Alice Private", "alice@example.org"}, clean("Alice Private", "alice@example.org"), "only one of the two names is foreign")
+	assert.Equal(t, details{"", ""}, clean(phones, phones), "a number can stand in for the name and the address")
+	assert.Equal(t, details{"Someone else", "x@example.com"}, clean("Someone else", "x@example.com"))
 
 	persist(chat, "chat", shared, "")
 	values, err = st.ForeignContactValuesContext(ctx, ids)
 	require.NoError(t, err)
-	assert.Equal(t, map[int64][]string{unnamed: {"Alice Private"}}, values, "a granted phone account knows the number")
+	assert.Equal(t, details{"", phones}, clean("Alice Private", phones), "a granted phone account knows the number")
 
 	values, err = st.ForeignContactValuesContext(t.Context(), ids)
 	require.NoError(t, err)
