@@ -102,6 +102,7 @@ it.each([
   { detail: 'the embedding settings in config.toml changed after the daemon started; run `msgvault daemon restart` to search with them', message: 'Search by meaning needs a restart to use your saved settings.' },
   { detail: 'the configured embedding scope now resolves to "src-9" but vector search was initialized with "src-7"; restart the daemon to reinitialize, then run `msgvault embeddings build --full-rebuild` if the new scope is intended', message: 'The embedding account scope changed. Restart, then rebuild the search index if the new scope is intended.' },
   { detail: 'the vector index is stale; the daemon could not yet check whether a restart or a rebuild fixes this; retry in a moment for the recovery step', message: 'Search recovery is still being checked. Retry in a moment.' },
+  { detail: 'the vector index is stale; update msgvault to use the current search index', message: 'Update msgvault to use this search index.' },
 ])('shows the server recovery choice for stale search: $message', ({ detail, message }) => {
   render(SearchCoverage, { coverage: { ...base, status: 'stale', detail } });
   expect(screen.getByText(message)).toBeDefined();
