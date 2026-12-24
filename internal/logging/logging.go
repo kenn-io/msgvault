@@ -444,9 +444,9 @@ func (l *dailyLogFile) Write(record []byte) (int, error) {
 	return l.file.Write(record)
 }
 
-// reopen moves to a new file. Windows cannot rename an open file, so this one is
-// closed first. Another msgvault process can still hold it, and then the log
-// continues in the same file until it has grown by another maxBytes.
+// reopen moves to a new file. On Windows another program can keep the current
+// one from being renamed. The log then continues in the same file until it has
+// grown by another maxBytes.
 func (l *dailyLogFile) reopen() error {
 	previous := l.path
 	_ = l.file.Close()
@@ -454,7 +454,7 @@ func (l *dailyLogFile) reopen() error {
 		return nil
 	}
 	l.file = nil
-	file, err := os.OpenFile(previous, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	file, err := openSharedLog(previous)
 	if err != nil {
 		return fmt.Errorf("reopen log file: %w", err)
 	}
@@ -503,13 +503,27 @@ func openDailyLogFile(
 		return "", nil, fmt.Errorf("stat log file: %w", err)
 	}
 
-	f, err := os.OpenFile(
-		path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600,
-	)
+	f, err := openSharedLog(path)
 	if err != nil {
 		return "", nil, fmt.Errorf("open log file: %w", err)
 	}
 	return path, f, nil
+}
+
+// openSharedLog opens a log for appending so that another process can still
+// rename it. On Windows a file from os.OpenFile cannot be renamed until every
+// process has closed it. Files opened through a folder do not have that limit.
+func openSharedLog(path string) (*os.File, error) {
+	const flags, mode = os.O_APPEND | os.O_CREATE | os.O_WRONLY, 0o600
+	if dir, err := os.OpenRoot(filepath.Dir(path)); err == nil {
+		file, err := dir.OpenFile(filepath.Base(path), flags, mode)
+		_ = dir.Close()
+		if err == nil {
+			return file, nil
+		}
+	}
+	// The log can be a link that leads out of its folder.
+	return os.OpenFile(path, flags, mode)
 }
 
 // rotate moves path -> path.1, path.1 -> path.2, etc., and keeps at most keep
