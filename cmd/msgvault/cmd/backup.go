@@ -275,11 +275,11 @@ func runBackupRestore(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	if backupRestorePermissionsOnly {
-		count, err := secureRestoredTokens(cmd.Context(), r, args[0], backupRestoreTarget, backupRestoreForceUnlock)
+		files, err := secureRestoredTokens(cmd.Context(), r, args[0], backupRestoreTarget, backupRestoreForceUnlock)
 		if err != nil {
 			return fmt.Errorf("securing restored credentials: %w", err)
 		}
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "secured token files: %d\n", count)
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "secured credential files: %d\n", len(files))
 		return nil
 	}
 	if backupRestoreAfterDaemonPreflight != nil {
@@ -317,16 +317,23 @@ func runBackupRestore(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return fmt.Errorf("restoring snapshot: %w", err)
 	}
-	if _, err := secureRestoredTokens(cmd.Context(), r, res.SnapshotID, backupRestoreTarget, false); err != nil {
-		renderer.finish()
-		summaryErr := printBackupRestoreSummary(cmd.OutOrStdout(), backupRestoreTarget, res, looseAttachments)
-		permissionErr := fmt.Errorf("securing restored credentials failed: %w; retry in PowerShell with: msgvault backup restore %s --repo %s --target %s --permissions-only", err, escapeRestoreArg(res.SnapshotID), escapeRestoreArg(repo), escapeRestoreArg(backupRestoreTarget))
+	restored, err := secureRestoredTokens(cmd.Context(), r, res.SnapshotID, backupRestoreTarget, false)
+	renderer.finish()
+	summaryErr := printBackupRestoreSummary(cmd.OutOrStdout(), backupRestoreTarget, res, looseAttachments)
+	if slices.Contains(restored, restoredConfigName) {
+		summaryErr = errors.Join(summaryErr, printRestoredConfigNotice(cmd.OutOrStdout(), backupRestoreTarget))
+	}
+	if err != nil {
+		permissionErr := fmt.Errorf("securing restored credentials failed: %w", err)
+		if runtime.GOOS == "windows" {
+			permissionErr = fmt.Errorf("%w; retry in PowerShell with: msgvault backup restore %s --repo %s --target %s --permissions-only", permissionErr, escapeRestoreArg(res.SnapshotID), escapeRestoreArg(repo), escapeRestoreArg(backupRestoreTarget))
+		}
 		if summaryErr != nil {
 			permissionErr = fmt.Errorf("snapshot %s was restored to %s, but %w", res.SnapshotID, backupRestoreTarget, permissionErr)
 		}
 		return errors.Join(summaryErr, permissionErr)
 	}
-	return printBackupRestoreSummary(cmd.OutOrStdout(), backupRestoreTarget, res, looseAttachments)
+	return summaryErr
 }
 
 func removeSQLiteVectorBackendPath(path string) error {
