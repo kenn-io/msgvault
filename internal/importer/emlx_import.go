@@ -83,6 +83,10 @@ type EmlxImportSummary struct {
 	// earlier run are not counted again.
 	AttachmentsRestored int64
 
+	// AttachmentsUnresolved counts empty placeholders as each file is read and merged.
+	// Another copy of the message may fill them later in the run.
+	AttachmentsUnresolved int64
+
 	Errors     int64
 	HardErrors bool
 }
@@ -331,6 +335,7 @@ func (r *emlxRun) recordFile(mboxIdx int, mboxPath, file string, outcome emlxOut
 	}
 	r.summary.PartialFiles += outcome.partial
 	r.summary.AttachmentsRestored += outcome.restored
+	r.summary.AttachmentsUnresolved += outcome.unresolved
 	switch outcome.kind {
 	case emlxOutcomeUnchanged:
 		r.summary.FilesUnchanged++
