@@ -338,7 +338,6 @@ func localPersonSweepCommandDeps(config peoplesweep.Config, st *store.Store) per
 	return personSweepCommandDeps{
 		config:             configCopy(config),
 		openStore:          func() (personSweepCommandStore, func(), error) { return st, func() {}, nil },
-		openReadStore:      func(context.Context) (personSweepCommandStore, func(), error) { return st, func() {}, nil },
 		isDaemonSubprocess: func() bool { return true },
 	}
 }

@@ -312,7 +312,7 @@ each saved value can change after the sweep:
 | `superseded` | The saved value has since been edited, replaced, or retired. |
 | `unavailable` | The saved row is gone or belongs to another person. |
 
-For a superseded value, `show` names the attempt or owner edit that replaced
+For a superseded value, `show` names the attempt that replaced
 it when the archive identifies one. For attributes, it also gives the new
 value. When a sweep replaces an attribute, `replaced` gives the old
 value. When a sweep ends a job or removes an attribute value, text output says
@@ -327,7 +327,6 @@ be traced. A job can also read as unknown after it changes later, such as by a
 newer sweep or your own edit, or after you change which job is primary, even if
 the sweep created it and replaced nothing.
 
-For visible messages, `show` includes the local message ID.
 For evidence from archived messages, `show` withholds the excerpt and reports
 the evidence as unsupported in any of these cases:
 

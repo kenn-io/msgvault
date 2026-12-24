@@ -506,9 +506,6 @@ func (s *Store) appendSweepEvidenceTx(ctx context.Context, tx *loggedTx, out *pe
 			ref := refs[i]
 			cited := citedMessage{sourceID: ref.SourceID, sourceMessageID: ref.SourceMessageID}
 			e.ExcerptRemoved = ref.MessageID == 0 || !slices.Contains(visible[ref.MessageID], cited)
-			if !e.ExcerptRemoved {
-				e.MessageID = ref.MessageID
-			}
 		}
 		if !e.ExcerptRemoved {
 			if err := hydrateLatestPersonFactStatusTx(ctx, tx, &item); err != nil {
@@ -706,7 +703,6 @@ func (s *Store) sweepNeighborTx(ctx context.Context, tx *loggedTx, row *attribut
 
 func (s *Store) sweepSuccessorTx(ctx context.Context, tx *loggedTx, personID int64, ref *string, source Provenance, p *peoplesweep.AttemptProjection) error {
 	if source == ProvenanceUser {
-		p.SupersededByOwner = true
 		return nil
 	}
 	if ref == nil || !strings.HasPrefix(*ref, personFactDecisionSourceRefPrefix) {

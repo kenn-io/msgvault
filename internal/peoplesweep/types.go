@@ -399,12 +399,10 @@ type AttemptProjection struct {
 
 	State                 string `json:"state"`
 	SupersededByAttemptID string `json:"superseded_by_attempt_id,omitempty"`
-	SupersededByOwner     bool   `json:"superseded_by_owner,omitzero"`
 	SuccessorValue        string `json:"successor_value,omitempty"`
 }
 
 type AttemptEvidence struct {
-	MessageID      int64     `json:"message_id,omitzero"`
 	Key            string    `json:"key"`
 	EventTime      time.Time `json:"event_time"`
 	Excerpt        string    `json:"excerpt,omitempty"`

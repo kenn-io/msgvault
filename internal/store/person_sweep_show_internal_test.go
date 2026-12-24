@@ -151,6 +151,19 @@ func TestPersonSweepShowEmploymentSource(t *testing.T) {
 	row, err := f.store.GetEmploymentContext(t.Context(), result.Generation.Projections[0].RowID)
 	require.NoError(t, err)
 	require.Greater(t, row.Revision, int64(1))
+	title := row.Title
+	retitle := func(value *string) {
+		t.Helper()
+		row, err = f.store.UpdateEmploymentContext(t.Context(), row.ID, row.Revision, EmploymentInput{
+			PersonID: f.personID, OrganizationID: row.OrganizationID, IsCurrent: new(true), Title: value,
+			Department: row.Department, Source: row.Source, SourceRef: row.SourceRef,
+		})
+		require.NoError(t, err)
+	}
+	retitle(new("Manager"))
+	assert.Equal(t, "superseded", state())
+	retitle(title)
+	assert.Equal(t, "current", state())
 	other, err := f.store.CreateOrganizationContext(t.Context(), OrganizationInput{Name: "Other", Kind: OrganizationKindCompany})
 	require.NoError(t, err)
 	for _, edit := range []EmploymentInput{

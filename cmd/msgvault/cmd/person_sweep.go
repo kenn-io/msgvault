@@ -53,7 +53,6 @@ type personSweepCommandDeps struct {
 	bind               func(context.Context) personSweepCommandDeps
 	config             func() peoplesweep.Config
 	openStore          func() (personSweepCommandStore, func(), error)
-	openReadStore      func(context.Context) (personSweepCommandStore, func(), error)
 	newRunner          func(peoplesweep.Config, personSweepCommandStore) (personSweepRunner, error)
 	isDaemonSubprocess func() bool
 	lookupEnv          peoplesweep.CredentialLookup
@@ -100,9 +99,6 @@ func defaultPersonSweepCommandDeps() personSweepCommandDeps {
 			return deps
 		},
 		config: func() peoplesweep.Config { return peoplesweep.Config{} },
-		openReadStore: func(ctx context.Context) (personSweepCommandStore, func(), error) {
-			return openReadOnlyStoreForInvocation(ctx, invocationFromContext(ctx))
-		},
 		openStore: func() (personSweepCommandStore, func(), error) {
 			return nil, nil, errors.New("configuration is unavailable")
 		},
@@ -475,7 +471,7 @@ func newPersonSweepShowCommand(deps personSweepCommandDeps) *cobra.Command {
 				// Trimming before the daemon parses args could turn an ID into a flag.
 				return deps.proxy(command, args, nil)
 			}
-			st, cleanup, err := deps.openReadStore(ctx)
+			st, cleanup, err := deps.openStore()
 			if err != nil {
 				return err
 			}
@@ -557,11 +553,8 @@ func writePersonSweepChanges(w io.Writer, a *peoplesweep.AttemptChanges) error {
 					if p.SuccessorValue != "" {
 						fmt.Fprintf(&b, "  replaced with: %s", clean(p.SuccessorValue))
 					}
-					switch {
-					case p.SupersededByAttemptID != "":
+					if p.SupersededByAttemptID != "" {
 						fmt.Fprintf(&b, "  superseded by: attempt %s", clean(p.SupersededByAttemptID))
-					case p.SupersededByOwner:
-						b.WriteString("  superseded by: an owner edit")
 					}
 				}
 				b.WriteByte('\n')
@@ -578,9 +571,6 @@ func writePersonSweepChanges(w io.Writer, a *peoplesweep.AttemptChanges) error {
 					excerpt = "(excerpt unavailable)"
 				}
 				fmt.Fprintf(&b, "    evidence %s %s", clean(e.Key), e.EventTime.Format(time.RFC3339))
-				if e.MessageID != 0 {
-					fmt.Fprintf(&b, "  message: %d", e.MessageID)
-				}
 				fmt.Fprintf(&b, "  supported now: %t  %s\n", e.Supported, excerpt)
 			}
 		}

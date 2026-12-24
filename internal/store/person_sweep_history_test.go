@@ -569,7 +569,6 @@ func TestPersonSweepShowWithheldEvidence(t *testing.T) {
 				evidence := got.Targets[0].Decisions[0].Evidence
 				require.Len(t, evidence, 1)
 				assert.Equal(t, !visible, evidence[0].ExcerptRemoved)
-				assert.Equal(t, visible, evidence[0].MessageID != 0)
 				assert.Equal(t, visible, evidence[0].Supported)
 				data, err := json.Marshal(got)
 				require.NoError(t, err)

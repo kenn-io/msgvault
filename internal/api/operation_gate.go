@@ -782,7 +782,6 @@ var cliRunReadOnlyCommands = map[string]bool{
 	// Tier previews only read.
 	"person tiers preview": true,
 	"person tiers explain": true,
-	"person sweep show":    true,
 }
 
 // cliRunNonArchiveCommands are proxied CLI commands that do not open the
@@ -890,8 +889,7 @@ func cliRunCommandWords(args []string) string {
 	if strings.HasPrefix(first, "-") {
 		return ""
 	}
-	if first == cliRunPersonCommand && len(args) > 2 &&
-		(args[1] == "tiers" || (args[1] == "sweep" && args[2] == "show")) {
+	if first == cliRunPersonCommand && len(args) > 2 && args[1] == "tiers" {
 		return first + " " + args[1] + " " + args[2]
 	}
 	if !cliRunCommandGroups[first] {
