@@ -259,6 +259,9 @@ func runSyncFullLocal(cmd *cobra.Command, args []string) error {
 		}
 
 		if err := runFullSync(ctx, s, getOAuthMgr, src, state, false); err != nil {
+			if ctx.Err() != nil && importer.OnlyErrorsOf(err, context.Canceled) {
+				break
+			}
 			syncErrors = append(syncErrors, fmt.Sprintf("%s: %v", src.Identifier, err))
 			continue
 		}
@@ -276,10 +279,6 @@ func runSyncFullLocal(cmd *cobra.Command, args []string) error {
 	}
 	if ctx.Err() != nil {
 		cmd.SilenceErrors = true
-		// A stop from the daemon cancels only the command, not main's signal context.
-		if ctx.Err() == context.Canceled && sourceErr == nil && cacheErr == nil {
-			return errors.Join(ErrSyncInterrupted, ctx.Err())
-		}
 	}
 	return errors.Join(sourceErr, cacheErr, ctx.Err())
 }

@@ -245,7 +245,7 @@ func TestImportJobUsesDurableSyncOperationForProgressAndSummary(t *testing.T) {
 		op.Runs[0].MessagesUpdated = 2
 		op.Runs = append(op.Runs, &store.SyncRun{
 			ID: 101, SourceID: 42, StartedAt: time.Now().UTC(), Status: store.SyncStatusRunning,
-			MessagesProcessed: 17, MessagesAdded: 9, MessagesUpdated: 3, ErrorsCount: 1,
+			MessagesProcessed: 5, MessagesAdded: 2, MessagesUpdated: 1, ErrorsCount: 1,
 		})
 		st.mu.Unlock()
 
@@ -263,17 +263,21 @@ func TestImportJobUsesDurableSyncOperationForProgressAndSummary(t *testing.T) {
 		require.NotNil(result.Summary)
 		assert.Equal(ImportJobSummary{Processed: 17, Added: 9, Updated: 3, Skipped: 5, Errors: 1}, *result.Summary)
 
-		st.sources[42].SourceType = "imap"
-		op.Runs[0].MessagesProcessed = 100
-		op.Runs[0].MessagesAdded = 124
-		op.Runs[0].MessagesUpdated = 0
-		op.Runs[1].MessagesProcessed = 100
-		op.Runs[1].MessagesAdded = 159
-		op.Runs[1].MessagesUpdated = 0
+		pause := sql.NullString{Valid: true, String: store.SyncOperationPause}
+		op.Runs = []*store.SyncRun{
+			{Status: store.SyncStatusPaused, ErrorMessage: pause, MessagesProcessed: 100, MessagesAdded: 124, MessagesUpdated: 4, ErrorsCount: 3},
+			{Status: store.SyncStatusPaused, ErrorMessage: pause, MessagesProcessed: 120, MessagesAdded: 159, ErrorsCount: 2},
+			{MessagesProcessed: 110, MessagesAdded: 155, MessagesUpdated: 2, ErrorsCount: 1},
+		}
+		assert.Nil(syncRunStatus(op.Runs[0]).ErrorMessage)
 		_, rescanned, _ := getImportJob(t, srv, created.JobID)
-		assert.EqualValues(159, rescanned.Processed)
-		assert.EqualValues(159, rescanned.Added)
-		assert.Zero(rescanned.Skipped)
+		assert.Equal(&ImportJobSummary{Processed: 163, Added: 159, Updated: 4, Errors: 1}, rescanned.Summary)
+
+		// Gmail pauses for catch-up without retrying the recovery scan.
+		op.Runs[2].Status = store.SyncStatusPaused
+		op.Runs = append(op.Runs, &store.SyncRun{MessagesProcessed: 8, MessagesAdded: 3, MessagesUpdated: 1, ErrorsCount: 2})
+		_, recovered, _ := getImportJob(t, srv, created.JobID)
+		assert.Equal(&ImportJobSummary{Processed: 171, Added: 162, Updated: 5, Skipped: 4, Errors: 3}, recovered.Summary)
 	})
 }
 

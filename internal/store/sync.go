@@ -945,13 +945,20 @@ func (s *Store) recoverSyncSourceIfUnowned(ctx context.Context, sourceID int64) 
 	return true, execution.Release()
 }
 
+// SyncOperationPause distinguishes a daemon yield from a history recovery pause.
+const SyncOperationPause = "paused for a waiting change"
+
+func (r *SyncRun) PausedForChange() bool {
+	return r.Status == SyncStatusPaused && r.ErrorMessage.Valid && r.ErrorMessage.String == SyncOperationPause
+}
+
 // PauseSyncOperationRuns closes runs left open by a stopped child without
 // losing their checkpoints or releasing the operation's source reservation.
 func (s *Store) PauseSyncOperationRuns(ctx context.Context, operationID string) error {
 	_, err := s.db.ExecContext(ctx, fmt.Sprintf(`
-		UPDATE sync_runs SET status = 'paused', completed_at = %s, error_message = NULL
+		UPDATE sync_runs SET status = 'paused', completed_at = %s, error_message = ?
 		WHERE operation_id = ? AND status IN ('running', 'failed')
-	`, s.dialect.Now()), operationID)
+	`, s.dialect.Now()), SyncOperationPause, operationID)
 	return err
 }
 

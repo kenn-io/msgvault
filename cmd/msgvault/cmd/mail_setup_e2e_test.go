@@ -128,6 +128,17 @@ func TestMailSetupIMAPRegistrationAndFirstImport(t *testing.T) {
 	}
 	require.Positive(t, sourceID, stdout.String())
 	require.NotEmpty(t, identifier)
+	t.Run("stop during startup", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(adapter.invocationContext(t.Context()), 15*time.Second)
+		defer cancel()
+		args := cliSyncSubprocessArgs(api.CLISyncRequest{Full: true, SourceIDSet: true, SourceID: sourceID})
+		child, err := newDaemonCLISubprocessCommand(ctx, args, map[string]string{daemonCLIImportCancelEnv: "1"}, "")
+		require.NoError(t, err)
+		child.Stdin = strings.NewReader("\n")
+		output, err := child.CombinedOutput()
+		require.Error(t, err)
+		require.Equal(t, ExitCodeInterrupted, child.ProcessState.ExitCode(), string(output))
+	})
 	response = request(http.MethodPost, "/api/v1/imports", api.ImportJobRequest{Account: identifier, SourceID: sourceID})
 	require.Equal(t, http.StatusAccepted, response.Code, response.Body.String())
 	var job api.ImportJobResponse

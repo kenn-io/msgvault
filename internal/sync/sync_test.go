@@ -3656,6 +3656,29 @@ func TestInitSyncState_NewSync(t *testing.T) {
 	assert.Equal(int64(0), state.checkpoint.MessagesProcessed, "MessagesProcessed")
 }
 
+func TestInitSyncState_RescanAfterPause(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	source := env.CreateSource(t)
+	const operation = "rescan"
+	_, err := env.Store.CreateSyncOperation(source.ID, operation)
+	require.NoError(t, err)
+	id, err := env.Store.StartSyncOperation(t.Context(), source.ID, operation)
+	require.NoError(t, err)
+	require.NoError(t, env.Store.FailSyncWithCheckpoint(id, context.Canceled.Error(), &store.Checkpoint{MessagesProcessed: 10, MessagesAdded: 3, MessagesUpdated: 4}))
+	require.NoError(t, env.Store.PauseSyncOperationRuns(t.Context(), operation))
+	execution, err := env.Store.AcquireSyncExecutionContext(t.Context(), source.ID)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = execution.Release() })
+	env.Syncer.opts.OperationID = operation
+	env.Syncer.opts.NoResume = true
+	state, err := env.Syncer.initSyncState(t.Context(), source.ID, execution)
+	require.NoError(t, err)
+	assert.Zero(t, state.checkpoint.MessagesProcessed)
+	assert.EqualValues(t, 3, state.checkpoint.MessagesAdded)
+	assert.EqualValues(t, 4, state.checkpoint.MessagesUpdated)
+}
+
 func TestInitSyncState_Resume(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)

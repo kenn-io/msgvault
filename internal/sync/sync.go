@@ -607,16 +607,16 @@ func (s *Syncer) initSyncState(
 	}
 
 	// A rescan sees earlier commits as existing messages. Carry their
-	// additions forward without using up the new scan’s page limit.
+	// additions and updates forward without using up the new scan’s page limit.
 	if !state.wasResumed && s.opts.OperationID != "" {
 		op, err := s.store.GetSyncOperation(s.opts.OperationID)
 		if err != nil {
 			return nil, fmt.Errorf("load sync operation: %w", err)
 		}
-		for _, run := range op.Runs {
-			if run.Status == store.SyncStatusPaused {
-				state.checkpoint.MessagesAdded = max(state.checkpoint.MessagesAdded, run.MessagesAdded)
-			}
+		for i := len(op.Runs) - 1; i >= 0 && op.Runs[i].PausedForChange(); i-- {
+			run := op.Runs[i]
+			state.checkpoint.MessagesUpdated = max(state.checkpoint.MessagesUpdated, run.MessagesUpdated)
+			state.checkpoint.MessagesAdded = max(state.checkpoint.MessagesAdded, run.MessagesAdded)
 		}
 	}
 
@@ -1773,7 +1773,9 @@ func (s *Syncer) full(
 			}
 		}
 		if err != nil {
-			state.checkpoint.ErrorsCount = errorsBeforePage // The next attempt retries this page.
+			if ctx.Err() != nil {
+				state.checkpoint.ErrorsCount = errorsBeforePage // The next attempt retries this page.
+			}
 			if checkpointErr := s.saveFullCheckpoint(context.WithoutCancel(ctx), state); checkpointErr != nil {
 				s.logger.Warn("failed to save checkpoint before failing sync", "error", checkpointErr)
 			}

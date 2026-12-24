@@ -274,19 +274,26 @@ func importJobResponse(jobStore importJobStore, op *store.SyncOperation) (Import
 		response.StartedAt = &startedAt
 	}
 	var summary ImportJobSummary
-	if len(op.Runs) > 0 {
-		latest := op.Runs[len(op.Runs)-1]
-		summary.Errors = latest.ErrorsCount
-		// Each attempt includes prior additions. A new run starts with
-		// empty counters until its first checkpoint, and a partial page
-		// can commit messages before its cursor advances.
-		for _, run := range op.Runs {
-			summary.Processed = max(summary.Processed, run.MessagesProcessed)
-			summary.Added = max(summary.Added, run.MessagesAdded)
-			summary.Updated = max(summary.Updated, run.MessagesUpdated)
+	// Only retries after a daemon pause share counters. History recovery
+	// can also pause a run, but its next phase has independent counts.
+	for i := 0; i < len(op.Runs); i++ {
+		run := op.Runs[i]
+		processed, added, updated := run.MessagesProcessed, run.MessagesAdded, run.MessagesUpdated
+		if run.PausedForChange() {
+			for run.PausedForChange() && i+1 < len(op.Runs) {
+				i++
+				run = op.Runs[i]
+				processed = max(processed, run.MessagesProcessed)
+				added = max(added, run.MessagesAdded)
+				updated = max(updated, run.MessagesUpdated)
+			}
+			processed = max(processed, added+updated)
 		}
-		summary.Processed = max(summary.Processed, summary.Added+summary.Updated)
-		summary.Skipped = max(0, summary.Processed-summary.Added-summary.Updated)
+		summary.Processed += processed
+		summary.Added += added
+		summary.Updated += updated
+		summary.Skipped += max(0, processed-added-updated)
+		summary.Errors += run.ErrorsCount
 	}
 	response.Processed = summary.Processed
 	response.Added = summary.Added

@@ -2557,7 +2557,7 @@ func syncRunStatus(run *store.SyncRun) *SyncRunStatus {
 	if run.CompletedAt.Valid {
 		status.CompletedAt = nullableTimePtr(run.CompletedAt.Time)
 	}
-	if run.ErrorMessage.Valid {
+	if run.ErrorMessage.Valid && !run.PausedForChange() {
 		status.ErrorMessage = new(run.ErrorMessage.String)
 	}
 	return status
