@@ -95,6 +95,7 @@ func TestRemoteAgentReadCommands(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	src, id, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "reader@example.test", "message-1", "glacier", "synthetic body")
 	requirements.NoError(err)
+	requirements.NoError(testutil.CheckMessageCodes(t.Context(), st))
 	cfg := &config.Config{Server: config.ServerConfig{APIKey: "owner", AgentAccess: true}}
 	srv := api.NewServerWithOptions(api.ServerOptions{Config: cfg, Store: &storeAPIAdapter{store: st}, Engine: query.NewEngine(st.DB(), st.IsPostgreSQL()), Logger: slog.New(slog.DiscardHandler)})
 	server := httptest.NewServer(srv.Router())

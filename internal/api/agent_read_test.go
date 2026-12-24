@@ -167,7 +167,7 @@ func TestAgentReadAuthorization(t *testing.T) {
 		t.Run(tc.path, func(t *testing.T) {
 			requirements := require.New(t)
 
-			checkMessageCodes(t, st)
+			require.NoError(t, testutil.CheckMessageCodes(t.Context(), st))
 			_, secret, _, err := srv.agentGrants.Issue("reader", []agentgrant.Permission{agentgrant.Permission(tc.permission)}, []agentgrant.SourceRef{{ID: src.ID, Type: src.SourceType, Identifier: src.Identifier}}, time.Time{})
 			requirements.NoError(err)
 			for _, access := range []struct {
@@ -239,7 +239,7 @@ func TestAgentReadAuthorization(t *testing.T) {
 		}
 		assertions.Equal(bodies[1], bodies[0], pair[0])
 	}
-	checkMessageCodes(t, st)
+	require.NoError(t, testutil.CheckMessageCodes(t.Context(), st))
 	_, multiToken, _, err := srv.agentGrants.Issue("multiple sources", []agentgrant.Permission{agentgrant.PermissionSearchRead}, []agentgrant.SourceRef{{ID: src.ID, Type: src.SourceType, Identifier: src.Identifier}, {ID: other.ID, Type: other.SourceType, Identifier: other.Identifier}}, time.Time{})
 	requirements.NoError(err)
 	for _, path := range []string{"/api/v1/cli/search?q=glacier", "/api/v1/cli/search?q=glacier&collection=mixed"} {
@@ -289,7 +289,7 @@ func TestAgentReadSourceFilterPrecedence(t *testing.T) {
 	// Cleanup runs after t.Context() is canceled.
 	t.Cleanup(func() { requirements.NoError(srv.Shutdown(context.WithoutCancel(t.Context()))) })
 	t.Cleanup(srv.agentGrants.Close)
-	checkMessageCodes(t, st)
+	require.NoError(t, testutil.CheckMessageCodes(t.Context(), st))
 	_, token, _, err := srv.agentGrants.Issue("reader", []agentgrant.Permission{agentgrant.PermissionSearchRead, agentgrant.PermissionStatsRead}, refs, time.Time{})
 	requirements.NoError(err)
 	requests := 0
@@ -1067,7 +1067,7 @@ func TestAgentReadUsesFallbackWhileFTSSearchNotReady(t *testing.T) {
 	requirements.NoError(seed.InitSchemaContext(ctx))
 	src, msgID, err := testutil.CreateIndexedSourceMessage(ctx, seed, "agent-fts@example.test", "msg-agent-fts", "AgentFallbackSubject", "AgentBodyOnlyNeedle")
 	requirements.NoError(err)
-	checkMessageCodes(t, seed)
+	require.NoError(t, testutil.CheckMessageCodes(t.Context(), seed))
 	_, err = seed.DB().ExecContext(ctx, `
 		DROP TABLE IF EXISTS messages_fts;
 		DELETE FROM archive_metadata WHERE key = 'metadata_fts_version';
@@ -1423,7 +1423,7 @@ func testContactDetailsOfOtherAccounts(t *testing.T, recorded string) {
 			requirements.NoError(err)
 		}
 	}
-	checkMessageCodes(t, st)
+	require.NoError(t, testutil.CheckMessageCodes(t.Context(), st))
 	cfg := &config.Config{HomeDir: t.TempDir(), Data: config.DataConfig{DataDir: t.TempDir()}, Server: config.ServerConfig{APIKey: "owner", AgentAccess: true}}
 	engine := query.NewEngine(st.DB(), st.IsPostgreSQL())
 	withEngine := NewServerWithOptions(ServerOptions{Config: cfg, Store: st, Engine: engine, Logger: testLogger()})
@@ -1578,13 +1578,4 @@ func TestAgentCalendarEventReadsNeedTheirOwnPermission(t *testing.T) {
 			})
 		}
 	}
-}
-
-// checkMessageCodes lets agents without verification.read search the messages.
-func checkMessageCodes(t *testing.T, st *store.Store) {
-	t.Helper()
-	_, err := st.DB().ExecContext(t.Context(), `UPDATE messages SET content_changed_at = '2020-01-01 00:00:00.000'`)
-	require.NoError(t, err)
-	_, _, err = st.CheckMessageCodesContext(t.Context(), 1000)
-	require.NoError(t, err)
 }
