@@ -49,7 +49,7 @@ WITH message_facts AS (
 	       (m.deleted_from_source_at IS NOT NULL) AS deleted_from_source,
 	       (u.message_id IS NOT NULL) AS unsent,
 	       %s AS email_invite,
-	       year(m.sent_at)::SMALLINT AS occurred_year,
+	       year(m.sent_at)::BIGINT AS occurred_year,
 	       m.sender_id::BIGINT AS sender_id,
 	       m.owner_participant_id::BIGINT AS owner_participant_id
 	FROM %s m

@@ -328,7 +328,10 @@ See [how meetings connect to people](/docs/usage/meetings/#how-meetings-connect-
 
 Linking another cluster into a promoted one expands that profile's participant
 bindings, whereas linking two clusters that already belong to different profiles
-reports a conflict instead of silently merging curated data. Unlinking evidence
+reports a conflict instead of silently merging curated data. If msgvault itself
+made the link and later withdraws it, for example because you removed the account
+that supported it, the contact that the link added leaves the profile again.
+Contacts that you linked or confirmed stay. Unlinking evidence yourself
 does not move or delete profile bindings. After you unlink an address from a
 saved person, both rows in **People** show **Shared profile**, and a profile
 change made on one appears on the other.

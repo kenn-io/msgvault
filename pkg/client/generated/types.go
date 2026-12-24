@@ -49,6 +49,22 @@ func (a AccountListResponse) Validate() error {
 	return errors
 }
 
+type AccountMergeResult struct {
+	// AgentTokensEnded Labels of agent tokens that the merge ends, or would end in a dry run, because it adds messages they were not issued for.
+	AgentTokensEnded    []string `json:"agent_tokens_ended,omitempty"`
+	AlreadyMerged       bool     `json:"already_merged"`
+	AmbiguousMatches    int64    `json:"ambiguous_matches"`
+	AttachmentsCopied   int64    `json:"attachments_copied"`
+	CheckpointConflicts int64    `json:"checkpoint_conflicts"`
+	ConversationsMoved  int64    `json:"conversations_moved"`
+	DryRun              bool     `json:"dry_run"`
+	DuplicatesHidden    int64    `json:"duplicates_hidden"`
+	FromSourceID        int64    `json:"from_source_id"`
+	IdentitiesMerged    int64    `json:"identities_merged"`
+	IntoSourceID        int64    `json:"into_source_id"`
+	MessagesMoved       int64    `json:"messages_moved"`
+}
+
 type AccountScope struct {
 	Addresses    []string `json:"addresses,omitempty"`
 	Inbound      *bool    `json:"inbound,omitempty"`
@@ -2965,6 +2981,7 @@ type CliMessageResponse struct {
 	MessageType       *string                `json:"message_type,omitzero"`
 	ReceivedAt        *time.Time             `json:"received_at" validate:"required"`
 	RelatedMessageID  *int64                 `json:"related_message_id,omitempty"`
+	ReplyToMessageID  *int64                 `json:"reply_to_message_id,omitempty"`
 	Rfc822MessageID   *string                `json:"rfc822_message_id,omitzero"`
 	SenderAuth        *SenderAuthVerdict     `json:"sender_auth,omitempty"`
 
@@ -9148,6 +9165,7 @@ type MessageDetail struct {
 	MessageType      *string            `json:"message_type,omitzero"`
 	Recipients       *MessageRecipients `json:"recipients,omitempty"`
 	RelatedMessageID *int64             `json:"related_message_id,omitempty"`
+	ReplyToMessageID *int64             `json:"reply_to_message_id,omitempty"`
 	SenderAuth       *SenderAuthVerdict `json:"sender_auth,omitempty"`
 
 	// SenderClass Authentication-gated sender identity class, derived at read time.
@@ -17780,20 +17798,6 @@ type SourceIdentityResponse struct {
 
 func (s SourceIdentityResponse) Validate() error {
 	return runtime.ConvertValidatorError(typesValidator.Struct(s))
-}
-
-type SourceMergeResult struct {
-	AlreadyMerged       bool  `json:"already_merged"`
-	AmbiguousMatches    int64 `json:"ambiguous_matches"`
-	AttachmentsCopied   int64 `json:"attachments_copied"`
-	CheckpointConflicts int64 `json:"checkpoint_conflicts"`
-	ConversationsMoved  int64 `json:"conversations_moved"`
-	DryRun              bool  `json:"dry_run"`
-	DuplicatesHidden    int64 `json:"duplicates_hidden"`
-	FromSourceID        int64 `json:"from_source_id"`
-	IdentitiesMerged    int64 `json:"identities_merged"`
-	IntoSourceID        int64 `json:"into_source_id"`
-	MessagesMoved       int64 `json:"messages_moved"`
 }
 
 type SourceReference struct {

@@ -616,6 +616,10 @@ func serveIMAPMemServerWithCaps(
 	memServer := imapmemserver.New()
 	memServer.AddUser(user)
 
+	if caps == nil {
+		// Removing one message needs UIDPLUS, which mail servers commonly offer.
+		caps = imap.CapSet{imap.CapIMAP4rev1: {}, imap.CapUIDPlus: {}}
+	}
 	server := imapserver.New(&imapserver.Options{
 		Caps: caps,
 		NewSession: func(*imapserver.Conn) (imapserver.Session, *imapserver.GreetingData, error) {

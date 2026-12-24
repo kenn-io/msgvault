@@ -183,9 +183,9 @@ func (c *Client) RunVisualBuildPass(ctx context.Context) (*visual.Status, error)
 	return &status, nil
 }
 
-func (c *Client) ConsentVisualBuildPass(ctx context.Context) (*visual.Status, error) {
+func (c *Client) StartVisualBuildPass(ctx context.Context, consent bool) (*visual.Status, error) {
 	response, err := APIResponse(c, func(client *apiclient.Client) (*generated.StartVisualAttachmentBuildResp, error) {
-		return client.StartVisualAttachmentBuildWithResponse(ctx, &generated.StartVisualAttachmentBuildRequestOptions{Body: &generated.StartVisualAttachmentBuildBody{Consent: true}})
+		return client.StartVisualAttachmentBuildWithResponse(ctx, &generated.StartVisualAttachmentBuildRequestOptions{Body: &generated.StartVisualAttachmentBuildBody{Consent: consent}})
 	})
 	if err != nil {
 		return nil, err

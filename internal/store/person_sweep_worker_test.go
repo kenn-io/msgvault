@@ -16,7 +16,7 @@ import (
 type cursorOnlyAssemblySource struct{ peoplesweep.AssemblySource }
 
 func (cursorOnlyAssemblySource) LoadPersonFactState(
-	context.Context, int64, personfacts.Catalog,
+	context.Context, int64, personfacts.Catalog, peoplesweep.FactScope,
 ) (peoplesweep.PersonFactState, error) {
 	return peoplesweep.PersonFactState{}, nil
 }
