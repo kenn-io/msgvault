@@ -22,6 +22,7 @@ type draftTextSpan struct {
 	value              string
 	block              string
 	layout             bool
+	inList             bool
 	linkAddress        bool
 	nonBreakingSpaces  []int
 	positions          []int
@@ -229,9 +230,18 @@ func draftHTMLText(value string, before, after byte) string {
 	return out.String()
 }
 
+const draftListMarker = `[ \t]*(?:-|[0-9]+\.) `
+
+var draftNewListItem = regexp.MustCompile(`\n` + draftListMarker)
 var draftPlainDecorations = regexp.MustCompile(`(?m)<https?://[^>\s]+>|\[image: [^\]\r\n]*\]|^\s*>+ ?|^-- ?$`)
 
-func draftDecorationOnly(gap string) bool {
+func draftDecorationOnly(gap string, bold, list bool) bool {
+	if bold {
+		gap = strings.ReplaceAll(gap, "*", "")
+	}
+	if list {
+		gap = draftNewListItem.ReplaceAllString("\n"+gap, "\n")
+	}
 	return strings.TrimSpace(draftPlainDecorations.ReplaceAllString(gap, "")) == ""
 }
 
@@ -317,6 +327,8 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 	plainAt, htmlAt := 0, 0
 	matcher := newDraftTextMatcher(plain)
 	hidden := ""
+	listDepth := 0
+	var boldGap, listGap bool
 	emptyAt := -1
 	prevTag := ""
 	afterBodyClose := false
@@ -355,6 +367,13 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 			name, hasAttr := tok.TagName()
 			tag := string(name)
 			prevTag = tag
+			if hidden == "" && (tag == "b" || tag == "strong") {
+				boldGap = true
+			}
+			if hidden == "" && tag == "li" && kind == xhtml.StartTagToken {
+				listDepth++
+				listGap = true
+			}
 			if tag == "body" {
 				afterBodyClose = false
 			}
@@ -388,6 +407,12 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 			name, _ := tok.TagName()
 			tag := string(name)
 			prevTag = tag
+			if hidden == "" && (tag == "b" || tag == "strong") {
+				boldGap = true
+			}
+			if hidden == "" && tag == "li" && listDepth > 0 {
+				listDepth--
+			}
 			if tag == "body" {
 				afterBodyClose = true
 			}
@@ -446,9 +471,10 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 				continue
 			}
 			at := plainAt + offset
-			if !draftDecorationOnly(plain[plainAt:at]) {
+			if !draftDecorationOnly(plain[plainAt:at], boldGap, listGap) {
 				return "", errors.New("draft text and HTML alternatives differ")
 			}
+			boldGap, listGap = false, false
 			block := currentBlock()
 			if gap := plain[plainAt:at]; len(spans) > 0 && strings.Contains(gap, "\n") && strings.TrimSpace(gap) == "" {
 				prev := spans[len(spans)-1]
@@ -457,7 +483,7 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 					spans = append(spans, draftTextSpan{start: plainAt, end: at, htmlStart: base, htmlEnd: start, value: gap, layout: true})
 				}
 			}
-			span := draftTextSpan{start: at, end: at + len(positions) - 1, positions: positions, htmlStart: start, htmlEnd: htmlAt, value: decoded, block: block}
+			span := draftTextSpan{start: at, end: at + len(positions) - 1, positions: positions, htmlStart: start, htmlEnd: htmlAt, value: decoded, block: block, inList: listDepth > 0}
 			if decoded != value {
 				for offset, r := range decoded {
 					if r == '\u00a0' {
@@ -494,7 +520,7 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 		}
 	}
 	edits := udiff.Strings(plain, edited)
-	if !draftDecorationOnly(plain[plainAt:]) {
+	if !draftDecorationOnly(plain[plainAt:], boldGap, listGap) {
 		return "", errors.New("draft text and HTML alternatives differ")
 	}
 	if len(edits) == 0 {
@@ -546,6 +572,9 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 			newText := ""
 			if pos == edit.Start {
 				newText = edit.New
+				if span.inList && draftNewListItem.MatchString(newText) {
+					return "", errors.New("adding a list item to a formatted draft is not supported; add it in your mail client")
+				}
 			}
 			span.edits = append(span.edits, udiff.Edit{Start: pos - span.start, End: end - span.start, New: newText})
 			if end == edit.End {

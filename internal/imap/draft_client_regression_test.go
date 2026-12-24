@@ -405,3 +405,19 @@ func BenchmarkRichDraftManyWhitespaceSpans(b *testing.B) {
 		})
 	}
 }
+
+func TestRichDraftFormattingMarkers(t *testing.T) {
+	for _, tc := range []struct{ html, plain string }{
+		{"<b>One</b>", "*One*"}, {"<strong>One</strong>", "*One*"}, {"<ul><li>One</li></ul>", "   - One"}, {"<ol><li>One</li></ol>", "1. One"},
+	} {
+		got, err := editDraftHTML(tc.html+"<div>Next</div>", tc.plain+"\nNext", tc.plain+"\nLast")
+		require.NoError(t, err)
+		require.Equal(t, tc.html+"<div>Last</div>", got)
+	}
+	_, err := editDraftHTML("<p>50</p>", "- 50", "- 60")
+	require.Error(t, err)
+	_, err = editDraftHTML("<p>One</p>", "*One*", "*Two*")
+	require.Error(t, err)
+	_, err = editDraftHTML("<ul><li>pears</li></ul>", "- pears", "- pears\n- plums")
+	require.ErrorContains(t, err, "adding a list item")
+}
