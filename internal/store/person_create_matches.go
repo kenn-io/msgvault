@@ -304,45 +304,64 @@ func (s *Store) savedContactCandidateIDs(ctx context.Context, tx *loggedTx, form
 }
 
 func (s *Store) attachSavedContacts(ctx context.Context) error {
+	// Idle imports can already hold a shared policy fence. Check for a
+	// unique match first, then resolve it again under the write locks.
+	var pending bool
+	err := s.withReadSnapshotContext(ctx, func(tx *loggedTx) error {
+		var err error
+		pending, err = s.matchSavedContactsTx(ctx, tx, false)
+		return err
+	})
+	if err != nil || !pending {
+		return err
+	}
 	return s.withPolicyAttributionTxContext(ctx, func(tx *loggedTx) error {
 		if err := s.lockParticipantDirectoryMutationTxContext(ctx, tx); err != nil {
 			return err
 		}
-		var formatted serviceFormattedContactOwners
-		candidates, err := s.savedContactCandidateIDs(ctx, tx, &formatted)
-		if err != nil {
-			return err
-		}
-		changed := make(cardDAVPersonSet)
-		for _, id := range candidates {
-			members, err := s.linkedMembersTx(ctx, tx, id)
-			if err != nil {
-				return err
-			}
-			bound, err := personIDsForParticipantsTx(ctx, tx, members)
-			if err != nil {
-				return err
-			}
-			if len(bound) != 0 {
-				continue
-			}
-			owner, err := s.savedContactOwner(ctx, tx, members, &formatted)
-			if err != nil {
-				return err
-			}
-			if owner == 0 {
-				continue
-			}
-			inserted, err := s.bindPersonParticipantsOwnedTx(ctx, tx, owner, members, personMemberOwner{match: true})
-			if err != nil {
-				return err
-			}
-			if inserted {
-				changed[owner] = struct{}{}
-			}
-		}
-		return s.finishAutomaticMemberChangesTx(ctx, tx, changed)
+		_, err := s.matchSavedContactsTx(ctx, tx, true)
+		return err
 	})
+}
+
+func (s *Store) matchSavedContactsTx(ctx context.Context, tx *loggedTx, apply bool) (bool, error) {
+	var formatted serviceFormattedContactOwners
+	candidates, err := s.savedContactCandidateIDs(ctx, tx, &formatted)
+	if err != nil {
+		return false, err
+	}
+	changed := make(cardDAVPersonSet)
+	for _, id := range candidates {
+		members, err := s.linkedMembersTx(ctx, tx, id)
+		if err != nil {
+			return false, err
+		}
+		bound, err := personIDsForParticipantsTx(ctx, tx, members)
+		if err != nil {
+			return false, err
+		}
+		if len(bound) != 0 {
+			continue
+		}
+		owner, err := s.savedContactOwner(ctx, tx, members, &formatted)
+		if err != nil {
+			return false, err
+		}
+		if owner == 0 {
+			continue
+		}
+		if !apply {
+			return true, nil
+		}
+		inserted, err := s.bindPersonParticipantsOwnedTx(ctx, tx, owner, members, personMemberOwner{match: true})
+		if err != nil {
+			return false, err
+		}
+		if inserted {
+			changed[owner] = struct{}{}
+		}
+	}
+	return len(changed) != 0, s.finishAutomaticMemberChangesTx(ctx, tx, changed)
 }
 
 // personCreateObservedMatches selects each participant that holds value as its
