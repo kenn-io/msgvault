@@ -371,11 +371,12 @@ func containsWords(text, phrase string) bool {
 // mapMessage converts a Slack Message into a store.Message plus its rendered
 // plain-text body. isFromMe is decided by the caller (archiving user's ID).
 //
-// Message text that the payload already contains as whole lines is not repeated.
+// A user comment always comes first. Bot text already present as whole lines
+// in the payload is not repeated.
 func mapMessage(m *Message, channelID string, conversationID, storeSourceID int64, isFromMe bool, lookupName func(string) string) (store.Message, string) {
 	text := strings.TrimSpace(renderText(m.Text, lookupName))
 	if extra := payloadText(m, text, lookupName); extra != "" {
-		if text == "" || strings.Contains("\n"+extra+"\n", "\n"+text+"\n") {
+		if text == "" || m.BotID != "" && strings.Contains("\n"+extra+"\n", "\n"+text+"\n") {
 			text = extra
 		} else {
 			text += "\n" + extra

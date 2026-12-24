@@ -422,6 +422,12 @@ func TestMapMessagePayloadRules(t *testing.T) {
 		_, text := mapMessage(&m, "C1", 1, 1, false, lookup)
 		assert.Equal(t, "please look @U123\nask @U456\ndeploy tomorrow", text)
 		assert.Equal(t, []string{"U123", "U456"}, m.MentionedUserIDs())
+
+		m.Text = "done"
+		m.Attachments = m.Attachments[:1]
+		m.Attachments[0].Text = "migration steps\ndone\nrollback pending"
+		_, text = mapMessage(&m, "C1", 1, 1, false, lookup)
+		assert.Equal(t, "done\nmigration steps\ndone\nrollback pending", text)
 	})
 
 	t.Run("notification text appears once when blocks repeat it", func(t *testing.T) {
