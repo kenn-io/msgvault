@@ -191,3 +191,31 @@ func TestBuildReplyRefusesAddressTheArchiveDoesNotRead(t *testing.T) {
 func TestReplyLegacySubject(t *testing.T) {
 	assert.Equal(t, "Re: Café", normalizeReplySubject(decodeHeader("=?windows-1252?Q?RE=3A_Caf=E9?=")))
 }
+
+func TestReplyAllDamagedHeaders(t *testing.T) {
+	for _, tc := range []struct {
+		value   string
+		invalid bool
+	}{
+		{"", false}, {`"A, B; hidden@example.org" <a@example.org>; wrong@example.org <b@example.org>`, false},
+		{"a@example.org; bad@", true}, {`"broken <a@example.org>; b@example.org`, true},
+		{"Bob <bob@example.org> Carl <carl@example.org>", true},
+		{"bob@example.org Carl <carl@example.org>", true},
+		{"b@example.org; Carl", true},
+		{"Doe, John <john@example.org>", true},
+		{"a@example.org; wrong@example.org (work) <b@example.org>;", false},
+	} {
+		raw := "From: sender@example.org\r\nTo: " + tc.value + "\r\nCc: \r\n\r\nbody"
+		d, err := BuildReplyWithOptions([]byte(raw), "me@example.org", "reply", ReplyOptions{ReplyAll: true}, time.Now(), "reply@example.org")
+		if tc.invalid {
+			assert.ErrorContains(t, err, "parent has invalid To header", tc.value)
+			continue
+		}
+		require.NoError(t, err)
+		if tc.value != "" {
+			require.Len(t, d.Parsed.To, 3)
+			assert.Equal(t, "a@example.org", d.Parsed.To[1].Email)
+			assert.Equal(t, "b@example.org", d.Parsed.To[2].Email)
+		}
+	}
+}

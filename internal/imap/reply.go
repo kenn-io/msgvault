@@ -137,6 +137,53 @@ func messageIDList(id string) []string {
 	return []string{id}
 }
 
+// HeaderAddresses reads repeated address headers, refusing partial recovery of a damaged list.
+func HeaderAddresses(header mail.Header, name string) ([]*mail.Address, error) {
+	var result []*mail.Address
+	invalid := fmt.Errorf("parent has invalid %s header", name)
+	for _, value := range headerValues(header, name) {
+		if strings.TrimSpace(value) == "" {
+			continue
+		}
+		addresses, err := parentAddressParser.ParseList(value)
+		if err != nil {
+			clean, balanced := msgmime.StripAddressDecorations(value)
+			if !balanced {
+				return nil, invalid
+			}
+			addresses = nil
+			for _, token := range strings.FieldsFunc(clean, func(r rune) bool { return r == ',' || r == ';' }) {
+				token = strings.TrimSpace(token)
+				if token == "" {
+					continue
+				}
+				if prefix, rest, ok := strings.Cut(token, "<"); ok {
+					inner, closed := strings.CutSuffix(rest, ">")
+					if !closed || strings.Contains(prefix, "@") && len(strings.Fields(prefix)) > 1 {
+						return nil, invalid
+					}
+					token = strings.TrimSpace(inner)
+				}
+				found := msgmime.FallbackAddressList(token)
+				if len(found) != 1 || !strings.EqualFold(found[0].Email, token) {
+					return nil, invalid
+				}
+				addresses = append(addresses, &mail.Address{Address: token})
+			}
+			if len(addresses) == 0 {
+				return nil, invalid
+			}
+		}
+		for _, address := range addresses {
+			if validateAddress(address) != nil {
+				return nil, invalid
+			}
+		}
+		result = append(result, addresses...)
+	}
+	return result, nil
+}
+
 func replyRecipients(parentRaw []byte, header mail.Header, from *mail.Address, options ReplyOptions) (to, cc []*mail.Address, err error) {
 	replyTo, absent := header.Get("Reply-To"), header["Reply-To"] == nil
 	if replyTo == "" {
@@ -164,11 +211,11 @@ func replyRecipients(parentRaw []byte, header mail.Header, from *mail.Address, o
 		return primary, nil, nil
 	}
 
-	parentTo, err := parseDraftHeaderAddresses(header, "To", false)
+	parentTo, err := HeaderAddresses(header, "To")
 	if err != nil {
 		return nil, nil, err
 	}
-	parentCc, err := parseDraftHeaderAddresses(header, "Cc", false)
+	parentCc, err := HeaderAddresses(header, "Cc")
 	if err != nil {
 		return nil, nil, err
 	}

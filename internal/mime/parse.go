@@ -340,7 +340,7 @@ func parseSalvagedAddressList(value string) []Address {
 	}
 	list, err := mail.ParseAddressList(value)
 	if err != nil {
-		return fallbackAddressList(value)
+		return FallbackAddressList(value)
 	}
 
 	addresses := make([]Address, 0, len(list))
@@ -493,7 +493,7 @@ func NormalizeListID(value string) string {
 func parseAddressList(env *enmime.Envelope, header string) []Address {
 	list, err := env.AddressList(header)
 	if err != nil || list == nil {
-		return fallbackAddressList(env.GetHeader(header))
+		return FallbackAddressList(env.GetHeader(header))
 	}
 
 	addresses := make([]Address, 0, len(list))
@@ -510,10 +510,10 @@ func parseAddressList(env *enmime.Envelope, header string) []Address {
 	return addresses
 }
 
-// fallbackAddressList keeps address tokens when one malformed token causes
+// FallbackAddressList keeps address tokens when one malformed token causes
 // enmime to reject an otherwise useful address list. A malformed recipient
 // must not hide the valid recipients that share its header.
-func fallbackAddressList(value string) []Address {
+func FallbackAddressList(value string) []Address {
 	var addresses []Address
 	for _, token := range splitAddressTokens(value) {
 		token = stripAddressDecorations(token)
@@ -593,6 +593,12 @@ func splitAddressTokens(value string) []string {
 // salvage scans a single address token. Email-like text in either region is
 // descriptive text, not a recipient address.
 func stripAddressDecorations(value string) string {
+	text, _ := StripAddressDecorations(value)
+	return text
+}
+
+// StripAddressDecorations removes quoted names and comments and reports whether they were closed.
+func StripAddressDecorations(value string) (string, bool) {
 	var stripped strings.Builder
 	stripped.Grow(len(value))
 	quoted := false
@@ -637,7 +643,7 @@ func stripAddressDecorations(value string) string {
 		}
 	}
 
-	return stripped.String()
+	return stripped.String(), !quoted && commentDepth == 0
 }
 
 // ExtractDomain extracts the domain from an email address.
