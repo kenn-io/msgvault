@@ -173,7 +173,7 @@ func defaultSetupProvidersDeps(contexts ...context.Context) setupProvidersDeps {
 		textBuild: func(cmd *cobra.Command) error {
 			return runDaemonCLICommandHTTPWithEnv(cmd, []string{"embeddings", "build", "--full-rebuild", "--setup-if-needed", "--backstop", "--yes"}, nil, false, false)
 		},
-		visualBuild: func(cmd *cobra.Command) error { return runVisualBuildLoop(cmd, true) },
+		visualBuild: func(cmd *cobra.Command) error { return runVisualBuildLoop(cmd, true, true) },
 		personConsent: func(cmd *cobra.Command) error {
 			return runDaemonCLICommandHTTPWithEnv(cmd, []string{"person", "provider", "consent", "--semantic-embeddings", "--yes"}, nil, false, false)
 		},
@@ -921,7 +921,7 @@ func gateDisclosure(gate string, plan *setupProvidersPlan) string {
 		if plan.laneOn(lanePersonSearch) && textLaneProvider(plan) == "voyage" {
 			lines = append(lines, "  - one curated, non-sensitive attribute document per person")
 		}
-		if plan.laneOn(laneVisualSearch) {
+		if plan.laneOn(laneVisualSearch) && laneProvider(plan, laneVisualSearch) == "voyage" {
 			lines = append(lines, "  - eligible image and video attachment bytes with bounded message context, after `msgvault multimodal build --yes`")
 		}
 	case gateOpenAI:
@@ -970,8 +970,12 @@ func localSwitchDisclosure(gate string) []string {
 }
 
 func textLaneProvider(plan *setupProvidersPlan) string {
+	return laneProvider(plan, laneTextSearch)
+}
+
+func laneProvider(plan *setupProvidersPlan, lane string) string {
 	for _, item := range plan.Lanes {
-		if item.Lane == laneTextSearch {
+		if item.Lane == lane {
 			return item.Provider
 		}
 	}

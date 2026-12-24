@@ -233,7 +233,13 @@ limits, notification behavior, and reconciliation instructions.
 The API publishes its generated OpenAPI contract at `/openapi.json`.
 `msgvault openapi` prints the checked-in contract without starting a daemon or
 opening an archive. OpenAPI `info.version` is the **API schema version**;
-it is separate from the binary release version. The current schema is **5.88.0**.
+it is separate from the binary release version. The current schema is **5.136.0**.
+
+Schema 5.136.0 accepts `{"consent":false}` on `POST /api/v1/multimodal/build` only when the daemon uses the built-in model.
+For a hosted provider, the daemon returns 400 `visual_consent_required` before starting a build.
+Send `{"consent":true}` only after the user confirms that attachments, and for Voyage part of the message text, may be sent to the provider.
+
+Schema 5.131.0 adds `local` to visual attachment status, which is true when the built-in model indexes attachments on the daemon's computer.
 
 Schema 5.118.0 adds `needs_sign_in` to source status and `POST /api/v1/mail-sign-in/reconnect` and `POST /api/v1/mail-sign-in/callback`, which [reconnect a Gmail source](#mail-sign-in).
 
@@ -1370,6 +1376,7 @@ Before running, generation checks for these conditions:
 
 | Status | Code | Meaning |
 |---|---|---|
+| `409` | `person_brief_consent_required` | Run `msgvault person provider consent` to review the provider disclosure, then rerun it with `--yes` to grant consent; if you changed the provider since the daemon started, also run `msgvault daemon restart` |
 | `409` | `person_brief_not_enrolled` | Enroll the person first |
 | `409` | `person_brief_lane_disabled` | `[people.sweep.brief] enabled` is `false` |
 | `409` | `person_brief_policy_refused` | The provider profile does not allow sensitive content |
