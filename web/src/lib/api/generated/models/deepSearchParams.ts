@@ -4,6 +4,10 @@
 
 export type DeepSearchParams = {
   /**
+   * Group results by conversation (requires scope=body)
+   */
+  group_by?: string;
+  /**
    * Search query; full text accepts standalone pipe-separated OR alternatives
    */
   q: string;

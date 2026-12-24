@@ -184,6 +184,33 @@ func createStoredMediaFixture(t *testing.T) (string, ImportOptions) {
 	}
 }
 
+func TestImportReportsOversizedMedia(t *testing.T) {
+	waDBPath, opts := createStoredMediaFixture(t)
+	opts.MaxMediaFileSize = int64(len("sticker bytes"))
+	summary, err := NewImporter(testutil.NewSQLiteTestStore(t), nil).Import(t.Context(), waDBPath, opts)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, summary.MediaOversized)
+	assert.EqualValues(t, 1, summary.MediaCopied)
+	assert.Zero(t, summary.MediaMissing)
+	assert.Zero(t, summary.Errors)
+}
+
+func TestImportReportsMediaCopyErrors(t *testing.T) {
+	waDBPath, opts := createStoredMediaFixture(t)
+	opts.AttachmentsDir = filepath.Join(t.TempDir(), "blocked")
+	require.NoError(t, os.WriteFile(opts.AttachmentsDir, nil, 0o600))
+	progress := &importProgressRecorder{}
+	summary, err := NewImporter(testutil.NewSQLiteTestStore(t), progress).Import(t.Context(), waDBPath, opts)
+	require.NoError(t, err)
+	assert.EqualValues(t, 2, summary.Errors)
+	assert.Zero(t, summary.MediaCopied)
+	assert.Zero(t, summary.MediaMissing)
+	require.Len(t, progress.errors, 2)
+	assert.Contains(t, progress.errors[0], "report.pdf")
+	assert.Contains(t, progress.errors[0], "create attachments dir")
+	assert.Contains(t, progress.errors[1], "sticker.webp")
+}
+
 func TestImportRollsBackAttachmentAfterCountFailure(t *testing.T) {
 	waDBPath, opts := createStoredMediaFixture(t)
 	st := testutil.NewSQLiteTestStore(t)
