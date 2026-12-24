@@ -770,26 +770,26 @@ func TestSearchPaginationUpdatesContextStats(t *testing.T) {
 func TestDeepSearchPaginationLoadsKnownRemainingPage(t *testing.T) {
 	assertions := assert.New(t)
 	requirements := require.New(t)
-	firstPage := makeMessages(searchPageSize)
-	secondPage := makeMessages(25)
-	for i := range secondPage {
-		secondPage[i].ID += searchPageSize
-	}
+	const batch = 3
+	messages := makeMessages(5)
+	firstPage := messages[:batch:batch]
+	secondPage := messages[batch:]
 	engine := newMockEngine(MockConfig{})
 	engine.SearchDeepWithStatsFunc = func(
 		_ context.Context, _ *search.Query, _ query.MessageFilter, limit, offset int,
 	) (*query.SearchFastResult, error) {
-		assertions.Equal(searchPageSize, limit)
-		assertions.Equal(searchPageSize, offset)
-		return &query.SearchFastResult{Messages: secondPage, TotalCount: 125}, nil
+		assertions.Equal(batch, limit)
+		assertions.Equal(batch, offset)
+		return &query.SearchFastResult{Messages: secondPage, TotalCount: 5}, nil
 	}
 	model := New(engine, Options{DataDir: t.TempDir()})
+	model.searchBatchSize = batch
 	model.level = levelMessageList
 	model.messages = firstPage
 	model.searchQuery = "invoice"
 	model.searchMode = actions.SearchModeDeep
-	model.searchOffset = searchPageSize
-	model.searchTotalCount = 125
+	model.searchOffset = batch
+	model.searchTotalCount = 5
 	model.cursor = len(firstPage) - 1
 	model.loading = false
 
@@ -808,9 +808,9 @@ func TestDeepSearchPaginationLoadsKnownRemainingPage(t *testing.T) {
 	updated, _ := model.Update(result)
 	model = asModel(t, updated)
 
-	assertions.Len(model.messages, 125)
-	assertions.Equal(125, model.searchOffset)
-	assertions.Equal(int64(125), model.searchTotalCount)
+	assertions.Equal(messages, model.messages)
+	assertions.Equal(5, model.searchOffset)
+	assertions.Equal(int64(5), model.searchTotalCount)
 	assertions.False(model.searchLoadingMore)
 }
 
@@ -922,107 +922,93 @@ func TestFastSearchPaginationTriggersOnNavigation(t *testing.T) {
 // TestMessageListPaginationTriggersOnNavigation verifies that cursor movement
 // near the end of a non-search message list triggers loading more messages.
 func TestMessageListPaginationTriggersOnNavigation(t *testing.T) {
-	t.Run("near end triggers load more", func(t *testing.T) {
-		msgs := makeMessages(messageListPageSize) // Exactly one full page
+	const batch = 4
+	list := func(count int) Model {
 		model := NewBuilder().
-			WithMessages(msgs...).
+			WithMessages(makeMessages(count)...).
 			WithLevel(levelMessageList).
 			WithPageSize(20).
 			Build()
-		model.msgListOffset = messageListPageSize // Simulate having loaded a full page
-		model.cursor = messageListPageSize - 10   // Within threshold of end
+		model.messageBatchSize = batch
+		model.msgListOffset = count
+		return model
+	}
+
+	t.Run("near end triggers load more", func(t *testing.T) {
+		model := list(batch)
+		model.cursor = 1
+		engine := newMockEngine(MockConfig{})
+		var requested query.Pagination
+		engine.ListMessagesFunc = func(_ context.Context, filter query.MessageFilter) ([]query.MessageSummary, error) {
+			requested = filter.Pagination
+			return nil, nil
+		}
+		model.engine = engine
 
 		m, cmd := applyMessageListKeyWithCmd(t, model, keyDown())
 
-		assert.Equal(t, messageListPageSize-9, m.cursor)
-		assert.NotNil(t, cmd, "expected load-more command to be returned for message list pagination")
+		assert.Equal(t, 2, m.cursor)
+		require.NotNil(t, cmd, "expected load-more command to be returned for message list pagination")
 		assert.True(t, m.msgListLoadingMore)
+		cmd()
+		assert.Equal(t, query.Pagination{Limit: batch, Offset: batch}, requested)
 	})
 
 	t.Run("far from end does not trigger load", func(t *testing.T) {
-		msgs := makeMessages(messageListPageSize)
-		model := NewBuilder().
-			WithMessages(msgs...).
-			WithLevel(levelMessageList).
-			WithPageSize(20).
-			Build()
-		model.msgListOffset = messageListPageSize
-		model.cursor = 10 // Far from end
+		// Stay outside the 20-row prefetch window after moving down.
+		model := list(6 * batch)
 
 		m, cmd := applyMessageListKeyWithCmd(t, model, keyDown())
 
-		assert.Equal(t, 11, m.cursor)
+		assert.Equal(t, 1, m.cursor)
 		assert.Nil(t, cmd, "expected no command when cursor is far from end")
 	})
 
 	t.Run("short last page means no more data", func(t *testing.T) {
-		// 300 messages loaded but page size is 500 — last page was short
-		msgs := makeMessages(300)
-		model := NewBuilder().
-			WithMessages(msgs...).
-			WithLevel(levelMessageList).
-			WithPageSize(20).
-			Build()
-		model.msgListOffset = 300
-		model.cursor = 290 // Near end
+		model := list(batch - 1)
+		model.cursor = 1
 
 		m, cmd := applyMessageListKeyWithCmd(t, model, keyDown())
 
-		assert.Equal(t, 291, m.cursor)
+		assert.Equal(t, 2, m.cursor)
 		assert.Nil(t, cmd, "expected no command when last page was short (all data loaded)")
 	})
 
 	t.Run("no pagination during search", func(t *testing.T) {
-		msgs := makeMessages(messageListPageSize)
-		model := NewBuilder().
-			WithMessages(msgs...).
-			WithLevel(levelMessageList).
-			WithPageSize(20).
-			Build()
+		model := list(batch)
 		model.searchQuery = "test"
 		model.searchMode = actions.SearchModeFast
-		model.msgListOffset = messageListPageSize
-		model.cursor = messageListPageSize - 10
-
-		_, cmd := applyMessageListKeyWithCmd(t, model, keyDown())
-
-		// Should use search pagination, not message list pagination
-		// (maybeLoadMoreMessages returns nil when searchQuery is set)
-		// Note: search pagination may or may not fire depending on searchTotalCount
-		_ = cmd // Don't assert — just verify no panic
-	})
-
-	t.Run("contextStats prevents extra load when all loaded", func(t *testing.T) {
-		msgs := makeMessages(messageListPageSize)
-		model := NewBuilder().
-			WithMessages(msgs...).
-			WithLevel(levelMessageList).
-			WithPageSize(20).
-			WithContextStats(&query.TotalStats{MessageCount: int64(messageListPageSize)}).
-			Build()
-		model.msgListOffset = messageListPageSize
-		model.cursor = messageListPageSize - 10
+		model.searchTotalCount = batch
+		model.cursor = 2
 
 		m, cmd := applyMessageListKeyWithCmd(t, model, keyDown())
 
-		assert.Equal(t, messageListPageSize-9, m.cursor)
+		assert.Equal(t, 3, m.cursor)
+		assert.Nil(t, cmd, "all search matches are already loaded")
+		assert.False(t, m.msgListLoadingMore)
+		assert.False(t, m.searchLoadingMore)
+	})
+
+	t.Run("contextStats prevents extra load when all loaded", func(t *testing.T) {
+		model := list(batch)
+		model.contextStats = &query.TotalStats{MessageCount: batch}
+		model.cursor = 2
+
+		m, cmd := applyMessageListKeyWithCmd(t, model, keyDown())
+
+		assert.Equal(t, 3, m.cursor)
 		assert.Nil(t, cmd, "expected no command when contextStats shows all messages loaded")
 	})
 
 	t.Run("append mode preserves cursor and appends messages", func(t *testing.T) {
 		assert := assert.New(t)
-		msgs := makeMessages(messageListPageSize)
-		model := NewBuilder().
-			WithMessages(msgs...).
-			WithLevel(levelMessageList).
-			WithPageSize(20).
-			Build()
-		model.msgListOffset = messageListPageSize
-		model.cursor = 400 // Preserve this cursor position
+		model := list(batch)
+		model.cursor = 2
+		model.msgListLoadingMore = true
 		model.loadRequestID = 5
 
 		// Simulate appended results arriving
-		newMsgs := makeMessages(100)
+		newMsgs := []query.MessageSummary{{ID: 5}, {ID: 6}}
 		loadMsg := messagesLoadedMsg{
 			messages:  newMsgs,
 			requestID: 5,
@@ -1030,20 +1016,14 @@ func TestMessageListPaginationTriggersOnNavigation(t *testing.T) {
 		}
 		m := sendMsg(t, model, loadMsg)
 
-		assert.Len(m.messages, messageListPageSize+100, "after append")
-		assert.Equal(400, m.cursor, "expected cursor preserved")
-		assert.Equal(messageListPageSize+100, m.msgListOffset)
+		assert.Equal(append(makeMessages(batch), newMsgs...), m.messages)
+		assert.Equal(2, m.cursor, "expected cursor preserved")
+		assert.Equal(batch+len(newMsgs), m.msgListOffset)
 		assert.False(m.msgListLoadingMore, "after load completes")
 	})
 
 	t.Run("empty append marks end-of-data", func(t *testing.T) {
-		msgs := makeMessages(messageListPageSize)
-		model := NewBuilder().
-			WithMessages(msgs...).
-			WithLevel(levelMessageList).
-			WithPageSize(20).
-			Build()
-		model.msgListOffset = messageListPageSize
+		model := list(batch)
 		model.loadRequestID = 5
 
 		// Simulate empty append (no more data)
@@ -1055,27 +1035,24 @@ func TestMessageListPaginationTriggersOnNavigation(t *testing.T) {
 		m := sendMsg(t, model, loadMsg)
 
 		assert.True(t, m.msgListComplete, "after empty append")
-		assert.Len(t, m.messages, messageListPageSize, "expected messages unchanged")
+		assert.Len(t, m.messages, batch, "expected messages unchanged")
 
 		// Subsequent navigation near end should NOT trigger another load
-		m.cursor = messageListPageSize - 5
-		m2, cmd := applyMessageListKeyWithCmd(t, m, keyDown())
+		m.cursor = 2
+		m, cmd := applyMessageListKeyWithCmd(t, m, keyDown())
 
 		assert.Nil(t, cmd, "expected no command after end-of-data is known")
-		_ = m2
+		assert.False(t, m.msgListLoadingMore)
 	})
 
 	t.Run("fresh load resets msgListComplete", func(t *testing.T) {
-		model := NewBuilder().
-			WithLevel(levelMessageList).
-			WithPageSize(20).
-			Build()
+		model := list(0)
 		model.msgListComplete = true
 		model.loadRequestID = 5
 
 		// Simulate fresh (non-append) load
 		loadMsg := messagesLoadedMsg{
-			messages:  makeMessages(messageListPageSize),
+			messages:  makeMessages(batch),
 			requestID: 5,
 			append:    false,
 		}
