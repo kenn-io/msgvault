@@ -1017,16 +1017,17 @@ func burstToEntry(b store.TimelineBurst, scope Scope) Entry {
 		Open:       filterOpenTargets(open, scope),
 		HiddenText: b.HiddenText,
 		Burst: &BurstEntry{
-			Channel:         string(b.Channel),
-			People:          people,
-			Inbound:         b.Inbound,
-			Outbound:        b.Outbound,
-			MessageCount:    b.MessageCount,
-			FirstAt:         b.FirstAt,
-			LastAt:          b.LastAt,
-			Subject:         strings.TrimSpace(b.Subject),
-			Snippet:         snippet,
-			AnchorMessageID: b.AnchorMessageID,
+			Channel:           string(b.Channel),
+			ConversationTitle: conversationTitle(b.ConversationType, b.ConversationTitle, people),
+			People:            people,
+			Inbound:           b.Inbound,
+			Outbound:          b.Outbound,
+			MessageCount:      b.MessageCount,
+			FirstAt:           b.FirstAt,
+			LastAt:            b.LastAt,
+			Subject:           strings.TrimSpace(b.Subject),
+			Snippet:           snippet,
+			AnchorMessageID:   b.AnchorMessageID,
 		},
 	}
 }
@@ -1063,11 +1064,12 @@ func messageToEntry(m store.TimelineMessage, scope Scope, anchor bool) Entry {
 		Anchor:     anchor,
 		HiddenText: m.HiddenText,
 		Message: &MessageEntry{
-			Channel:   string(m.Channel),
-			Direction: string(m.Direction),
-			People:    people,
-			Subject:   strings.TrimSpace(m.Subject),
-			Snippet:   snippet,
+			Channel:           string(m.Channel),
+			ConversationTitle: conversationTitle(m.ConversationType, m.ConversationTitle, people),
+			Direction:         string(m.Direction),
+			People:            people,
+			Subject:           strings.TrimSpace(m.Subject),
+			Snippet:           snippet,
 		},
 	}
 }
@@ -1214,6 +1216,9 @@ func maskBursts(ctx context.Context, src Sources, bursts []store.TimelineBurst) 
 	}
 	for i := range bursts {
 		if withheld[bursts[i].AnchorMessageID] {
+			if bursts[i].ConversationTitle != "" {
+				bursts[i].ConversationTitle = verification.Masked
+			}
 			bursts[i].Subject = verification.Masked
 			bursts[i].Snippet = verification.Masked
 		}
@@ -1230,6 +1235,9 @@ func maskMessage(ctx context.Context, src Sources, msg *store.TimelineMessage) e
 		return fmt.Errorf("%w: %w", ErrVerificationUnavailable, err)
 	}
 	if withheld[msg.ID] {
+		if msg.ConversationTitle != "" {
+			msg.ConversationTitle = verification.Masked
+		}
 		msg.Subject = verification.Masked
 		msg.Snippet = verification.Masked
 	}
@@ -1399,6 +1407,26 @@ func appendCalendarWarnings(out *Timeline, unexpandable []store.CalendarUnexpand
 			Reason: u.Reason,
 		})
 	}
+}
+
+// conversationTitle returns the chat name that identifies an entry: a group's
+// or channel's, or another chat's when no person is known. Email has none, and
+// neither does a name that only repeats the listed people.
+func conversationTitle(conversationType, title string, people []Person) string {
+	switch strings.ToLower(conversationType) {
+	case "group_chat", "channel":
+	case "direct_chat", "chat":
+		if len(people) > 0 {
+			return ""
+		}
+	default:
+		return ""
+	}
+	name := clipText(title, maxSnippetRunes).Text
+	if len(people) > 0 && name == joinPeople(people) {
+		return ""
+	}
+	return name
 }
 
 // omittedOccurrence reports whether a calendar occurrence is left out of

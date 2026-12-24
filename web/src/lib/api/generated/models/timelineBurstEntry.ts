@@ -7,6 +7,7 @@ import type { TimelineUntrustedText } from "./timelineUntrustedText";
 export interface TimelineBurstEntry {
   anchor_message_id: number;
   channel: string;
+  conversation_title?: string;
   first_at: string;
   inbound: number;
   last_at: string;

@@ -42,6 +42,9 @@ loops, person briefs, and daily notes through the selected daemon. Defaults to
 Markdown covering the last two days in `[activity].timezone`. If those days have no conversations, it also includes the latest older conversations.
 The timeline leaves out Google Calendar working locations, though
 `--around evt:<id>` still opens one, and labels focus time `[focus time]`.
+A group chat or channel shows its name before its people, such as
+`Weekend plan (Ann Lee, Bo Park)`. Another chat shows its name when no person
+is known. JSON output includes the name as `conversation_title`.
 
 ```bash
 msgvault timeline

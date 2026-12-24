@@ -573,6 +573,15 @@ describe('TimelineWorkspace', () => {
     expect(link.closest('li')!.querySelector('.meta')!.textContent).toMatch(/^\s*Focus time/);
   });
 
+  it('starts a chat row with its name, except when the text is hidden', async () => {
+    const chat = { ...entries[2]!, message: { ...entries[2]!.message!, conversation_title: 'Weekend plan' } };
+    setup(() => Response.json(only({ history: [chat, { ...chat, ref: 'msg:99', hidden_text: true }] })));
+    await screen.findByText('Hidden text');
+    const [shown, hidden] = [...document.querySelectorAll('.meta')].map((meta) => meta.textContent!.trim());
+    expect(shown).toMatch(/^Weekend plan · /);
+    expect(hidden).not.toContain('Weekend plan');
+  });
+
   it('shows an all-day meeting on its calendar date in a zone west of UTC', async () => {
     const allDayMeeting = {
       ...entries[0]!,

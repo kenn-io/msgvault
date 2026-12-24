@@ -204,25 +204,27 @@ type MeetingEntry struct {
 
 // BurstEntry summarizes messages for one conversation on one local date.
 type BurstEntry struct {
-	Channel         string        `json:"channel"`
-	People          []Person      `json:"people,omitempty"`
-	Inbound         int           `json:"inbound"`
-	Outbound        int           `json:"outbound"`
-	MessageCount    int           `json:"message_count"`
-	FirstAt         time.Time     `json:"first_at"`
-	LastAt          time.Time     `json:"last_at"`
-	Subject         string        `json:"subject,omitempty"`
-	Snippet         UntrustedText `json:"untrusted_text"`
-	AnchorMessageID int64         `json:"anchor_message_id"`
+	Channel           string        `json:"channel"`
+	ConversationTitle string        `json:"conversation_title,omitempty"`
+	People            []Person      `json:"people,omitempty"`
+	Inbound           int           `json:"inbound"`
+	Outbound          int           `json:"outbound"`
+	MessageCount      int           `json:"message_count"`
+	FirstAt           time.Time     `json:"first_at"`
+	LastAt            time.Time     `json:"last_at"`
+	Subject           string        `json:"subject,omitempty"`
+	Snippet           UntrustedText `json:"untrusted_text"`
+	AnchorMessageID   int64         `json:"anchor_message_id"`
 }
 
 // MessageEntry describes a single anchor message.
 type MessageEntry struct {
-	Channel   string        `json:"channel"`
-	Direction string        `json:"direction"`
-	People    []Person      `json:"people,omitempty"`
-	Subject   string        `json:"subject,omitempty"`
-	Snippet   UntrustedText `json:"untrusted_text"`
+	Channel           string        `json:"channel"`
+	ConversationTitle string        `json:"conversation_title,omitempty"`
+	Direction         string        `json:"direction"`
+	People            []Person      `json:"people,omitempty"`
+	Subject           string        `json:"subject,omitempty"`
+	Snippet           UntrustedText `json:"untrusted_text"`
 }
 
 // LoopEntry describes an open conversation waiting on a reply.
