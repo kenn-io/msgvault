@@ -487,7 +487,7 @@
               {#each sourceDetails(label(source), sourceTypeLabel(source.source_type)) as detail (detail)}<span class="muted">{detail}</span>{/each}
             </div>
           </td>
-          <td><div class="name"><Chip size="sm" tone={chip.tone} dot uppercase={false}>{chip.label}</Chip>{#if (source.source_type === 'mbox' || source.source_type === 'pst') && state === 'cancelled'}<span class="muted">To resume, import the cancelled file again with {source.identifier}.</span>{/if}{#if source.active_sync}<span class="muted">{source.active_sync.messages_processed.toLocaleString()} processed</span><span class="muted">{source.active_sync.messages_added.toLocaleString()} added · {source.active_sync.errors_count.toLocaleString()} errors</span>{:else if staleLastResult(source)}<span class="muted">This result may be out of date.</span>{/if}
+          <td><div class="name"><Chip size="sm" tone={chip.tone} dot uppercase={false}>{chip.label}</Chip>{#if (source.source_type === 'mbox' || source.source_type === 'pst') && state === 'cancelled'}<span class="muted resume">To resume, import the cancelled file again with {source.identifier}.</span>{/if}{#if source.active_sync}<span class="muted">{source.active_sync.messages_processed.toLocaleString()} processed</span><span class="muted">{source.active_sync.messages_added.toLocaleString()} added · {source.active_sync.errors_count.toLocaleString()} errors</span>{:else if staleLastResult(source)}<span class="muted">This result may be out of date.</span>{/if}
             {#if source.scheduler_queued_at && !source.active_sync}
               <span class="muted">Queued since <time datetime={source.scheduler_queued_at} title={formatDateTime(source.scheduler_queued_at, 'long')}>{formatDateTime(source.scheduler_queued_at)}</time></span>
             {/if}
@@ -495,7 +495,7 @@
               <span class="muted">Next sync <time datetime={source.next_sync_at} title={formatDateTime(source.next_sync_at, 'long')}>{formatDateTime(source.next_sync_at)}</time></span>
             {/if}
           </div></td>
-          <td>{@render lastGood(source.last_successful_sync?.completed_at)}</td>
+          <td class="when">{@render lastGood(source.last_successful_sync?.completed_at)}</td>
           <td class="action">
             {#if source.needs_sign_in && !syncing(source)}
               <Button
@@ -555,7 +555,7 @@
               {#if controller.syncUnknown}<span class="muted" role="alert">Sync state unknown.</span><Button size="sm" label="Retry sync state" disabled={controller.syncPending} onclick={() => void controller.retrySyncState()} />{/if}
               {#if controller.syncError}<span class="muted" role="alert">{controller.syncError}</span>{/if}
             </div></td>
-            <td>{@render lastGood(contactLastGood(connection.status))}</td>
+            <td class="when">{@render lastGood(contactLastGood(connection.status))}</td>
             <td class="action">
               {#if contactCanSync(connection.status) || controller.syncPending}
                 <Button
@@ -707,6 +707,13 @@
   .name__button:focus-visible {
     outline: var(--focus-ring);
     outline-offset: 2px;
+  }
+  .resume {
+    min-width: 24ch;
+    text-wrap: balance;
+  }
+  .when {
+    white-space: nowrap;
   }
   .action {
     text-align: right;
