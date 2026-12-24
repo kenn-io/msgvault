@@ -618,3 +618,20 @@ func TestGmailErrorDetail(t *testing.T) {
 		})
 	}
 }
+
+func TestDraftUploadDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := newDeadlineClient(t, func(r *http.Request) (*http.Response, error) {
+			select {
+			case <-r.Context().Done():
+				return nil, r.Context().Err()
+			case <-time.After(33 * time.Second):
+				return deadlineResponse(200, `{"id":"draft","message":{"id":"message","threadId":"thread"}}`), nil
+			}
+		})
+		_, err := c.CreateDraft(t.Context(), []byte("message"), "")
+		assert.NoError(t, err)
+		_, err = c.UpdateDraft(t.Context(), "draft", []byte("message"), "")
+		assert.NoError(t, err)
+	})
+}
