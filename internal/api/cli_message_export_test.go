@@ -122,7 +122,7 @@ func TestRemoteMessageExportsAreLimited(t *testing.T) {
 	srv := NewServerWithOptions(ServerOptions{Config: &config.Config{HomeDir: home, Data: config.DataConfig{DataDir: home}, Server: config.ServerConfig{
 		APIKey: "owner-key", RemoteClients: []config.RemoteClientConfig{{ClientID: "reader", APIKey: "reader-key"}},
 	}}, Store: st, Logger: testLogger()})
-	require.True(t, srv.messageExportSlots.TryAcquire(remoteExportConcurrency))
+	require.True(t, srv.messageExportSlots.TryAcquire(1))
 	status := func(t *testing.T, key string) int {
 		t.Helper()
 		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/cli/messages/export?start=2026-01-01T00:00:00Z&end=2026-02-01T00:00:00Z", nil)
