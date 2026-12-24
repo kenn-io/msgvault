@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json/v2"
@@ -13,7 +12,6 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/jhillyerd/enmime/v2"
 	"go.kenn.io/msgvault/internal/agentgrant"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
@@ -492,23 +490,17 @@ func (a *storeAPIAdapter) resolveDraftTarget(
 }
 
 func draftHeaderRecipients(raw []byte, recipients []store.MessageRecipient, email *store.DraftEmailAddresses) ([]store.MessageRecipient, error) {
-	message, err := mail.ReadMessage(bytes.NewReader(raw))
+	message, err := mime.ParseWithRecovery(raw, "")
 	if err != nil {
 		return nil, draftReplyError("invalid_parent", fmt.Errorf("read parent headers: %w", err))
 	}
-	for _, role := range []string{"To", "Cc"} {
-		addresses, err := enmime.ParseAddressList(strings.Join(message.Header[role], ", "))
-		if err != nil {
-			continue
-		}
-		for _, address := range addresses {
-			recipients = append(recipients, store.MessageRecipient{EnvelopeAddress: address.Address})
-			if role == "To" {
-				email.To = append(email.To, address.Address)
-			} else {
-				email.Cc = append(email.Cc, address.Address)
-			}
-		}
+	for _, address := range message.To {
+		recipients = append(recipients, store.MessageRecipient{EnvelopeAddress: address.Email})
+		email.To = append(email.To, address.Email)
+	}
+	for _, address := range message.Cc {
+		recipients = append(recipients, store.MessageRecipient{EnvelopeAddress: address.Email})
+		email.Cc = append(email.Cc, address.Email)
 	}
 	return recipients, nil
 }

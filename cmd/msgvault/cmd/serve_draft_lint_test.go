@@ -721,6 +721,19 @@ func TestGmailDraftReplyRepeatedRecipients(t *testing.T) {
 	}
 }
 
+func TestDraftReplyMalformedFirstCc(t *testing.T) {
+	f := newDraftReplyFixture(t)
+	setDraftParentRecipient(t, f.store, f.parentID, "to")
+	raw, err := f.store.GetMessageRaw(f.parentID)
+	require.NoError(t, err)
+	raw = append([]byte("Cc: not an address\r\nCc: "+testutil.IMAPTestUsername+"\r\n"), raw...)
+	require.NoError(t, f.store.UpsertMessageRaw(f.parentID, raw))
+	events, err := f.runAs(t, f.grantedAdapter(), nil, "--body", "Thanks", "--strict", "--json")
+	require.EqualError(t, err, "draft_lint_failed")
+	require.NotEmpty(t, events)
+	assert.Contains(t, events[0].Data, "cc_only")
+}
+
 func TestGmailDraftReplyCcOnly(t *testing.T) {
 	f := newGmailDraftTestFixture(t)
 	require.NoError(t, f.store.AddAccountIdentity(f.source.ID, "SHOP@example.test", "manual"))
