@@ -124,6 +124,7 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 	// Scoped per chat to bound memory; cross-chat quotes won't thread
 	// but that's rare and the quoted text is still in the message body.
 	keyIDToMsgID := make(map[string]int64)
+	shared := make(sharedIDs)
 
 	totalLimit := opts.Limit
 	totalAdded := int64(0)
@@ -240,8 +241,15 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 
 			// Collect message row IDs for batch media/reaction/quote lookups.
 			msgRowIDs := make([]int64, len(messages))
+			keyIDs := make([]string, len(messages))
 			for i, m := range messages {
 				msgRowIDs[i] = m.RowID
+				keyIDs[i] = m.KeyID
+			}
+			stored, err := imp.store.StoredMessagesContext(ctx, source.ID, "whatsapp_json", keyIDs)
+			if err != nil {
+				syncErr = err
+				return nil, fmt.Errorf("load stored messages: %w", err)
 			}
 
 			// Batch-fetch media, reactions, and quotes.
@@ -320,6 +328,11 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 
 				// Build and upsert the message.
 				msg := mapMessage(waMsg, mediaMap[waMsg.RowID].MediaCaption, conversationID, source.ID, senderID)
+				owner, exists := stored[waMsg.KeyID]
+				reused := exists && !SameMessage(owner, &msg)
+				if reused {
+					msg.SourceMessageID = ReusedMessageID(waMsg.KeyID, msg.SentAt.Time)
+				}
 				messageID, err := imp.store.UpsertMessageContext(ctx, &msg)
 				if err != nil {
 					summary.Errors++
@@ -328,7 +341,12 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 				}
 
 				// Track for reply threading.
-				keyIDToMsgID[waMsg.KeyID] = messageID
+				if reused {
+					shared.add(waMsg.KeyID, owner, storedIdentity(messageID, &msg))
+				} else {
+					stored[waMsg.KeyID] = storedIdentity(messageID, &msg)
+					keyIDToMsgID[waMsg.KeyID] = messageID
+				}
 
 				summary.MessagesAdded++
 				chatAdded++
@@ -451,14 +469,19 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 
 				// Handle quoted/reply messages.
 				if quoted, ok := quotedMap[waMsg.RowID]; ok {
-					if replyToMsgID, found := keyIDToMsgID[quoted.QuotedKeyID]; found {
-						if err := imp.setReplyTo(ctx, messageID, replyToMsgID); err != nil {
-							syncErr = err
-							return nil, fmt.Errorf("link reply: %w", err)
+					// The target is 0 if two messages have the ID and the quoted one is not certain.
+					replyToMsgID, found := shared.target(quoted.QuotedKeyID, conversationID)
+					if !found {
+						replyToMsgID, found = keyIDToMsgID[quoted.QuotedKeyID]
+					}
+					if !found {
+						// It can be in the archive from a previous import run or another chat.
+						if dbMsgID, lookupErr := imp.lookupMessageByKeyID(ctx, source.ID, quoted.QuotedKeyID); lookupErr == nil {
+							replyToMsgID = dbMsgID
 						}
-					} else if dbMsgID, lookupErr := imp.lookupMessageByKeyID(ctx, source.ID, quoted.QuotedKeyID); lookupErr == nil && dbMsgID > 0 {
-						// Found in DB from a previous import run or another chat.
-						if err := imp.setReplyTo(ctx, messageID, dbMsgID); err != nil {
+					}
+					if replyToMsgID > 0 {
+						if err := imp.setReplyTo(ctx, messageID, replyToMsgID); err != nil {
 							syncErr = err
 							return nil, fmt.Errorf("link reply: %w", err)
 						}
